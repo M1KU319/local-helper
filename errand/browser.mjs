@@ -312,21 +312,24 @@ function pageOf(t) {
   if (!heard.has(p)) {
     heard.add(p);
     p.on('dialog', (d) => { if (paged(tab)?.page === p) { boxed(d.type(), d.message()); ring?.(); } });
+    p.on('request', (r) => asked(p, r));
+    for (const over of ['requestfinished', 'requestfailed']) p.on(over, (r) => asks.delete(r));
     const c = p.context();                                           // 下载听整个浏览器的：在新标签页里开始的，那一页一闪就关了
-    if (!heard.has(c)) { heard.add(c); listen(c); }
+    if (!heard.has(c)) { heard.add(c); c.on('download', (d) => { const e = { name: whole(d.suggestedFilename(), 200), t: Date.now(), late: 0 }; fell.push(e); d.failure().then((x) => { e.end = x; }, () => { e.end = null; }); }); }
   }
   return p;
 }
 const shut = () => `那一页已经关了（可能是用户关的）：${whole(state.title, 60)} ${state.url}。还要用的话，用 open 重新打开。`;      // 前面的「没做：」「不知道：」由 inTurn 照动没动过手加
-// 浏览器一边在做的两样：下载；还没回完的请求——换一页的、网页脚本自己发的
-function listen(c) {
-  c.on('download', (d) => { const e = { name: whole(d.suggestedFilename(), 200), t: Date.now(), late: 0 }; fell.push(e); d.failure().then((x) => { e.end = x; }, () => { e.end = null; }); });
-  c.on('request', (r) => { if (!r.isNavigationRequest() && !/^(fetch|xhr)$/.test(r.resourceType())) return; const [what, t] = [`${r.method()} ${r.url().split(/[?#]/)[0]}`, Date.now()]; if (t > pressing + 2000) usual.add(what); asks.set(r, { what, t }); });
-  for (const over of ['requestfinished', 'requestfailed']) c.on(over, (r) => asks.delete(r));
+// 这一页还没回完的请求：换一页的、网页脚本自己发的。usual：没按东西的时候也发过两回以上的（来回问有没有新消息的），不算在等它回话；换了一页从头数。pressing：上一次按下去的时刻
+const asks = new Map(), usual = new Map(); let pressing = 0;
+function asked(p, r) {
+  const turn = r.isNavigationRequest(), t = Date.now();
+  if (!turn && !/^(fetch|xhr)$/.test(r.resourceType())) return;
+  const what = `${r.method()} ${r.url().split(/[?#]/)[0]}`;
+  if (turn) { if (r.frame() === p.mainFrame()) usual.clear(); } else if (t > pressing + 2000) usual.set(what, (usual.get(what) ?? 0) + 1);
+  asks.set(r, { what: turn ? '' : what, t });
 }
-// usual：没按东西的时候网页自己也在发的（来回问有没有新消息的），不算在等它回话。pressing：上一次按下去的时刻
-const asks = new Map(), usual = new Set(); let pressing = 0;
-const waiting = () => [...asks.values()].some((x) => x.t >= pressing && !usual.has(x.what));
+const waiting = () => [...asks.values()].some((x) => x.t >= pressing && !(usual.get(x.what) > 1));
 const heard = new WeakSet(), guarded = new Set();        // 已经听着的 Page；见过是密码格的（哪一张网页|ref）
 const at = (ref) => pageOf(tab).locator(`aria-ref=${ref}`);
 // 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限没法定。编号只在 Playwright 自己的那一层里认得（evaluateAll 在网页那一层找，找不到），先拿到东西再问

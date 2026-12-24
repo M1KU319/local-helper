@@ -22,7 +22,7 @@ const events = {
   dialog: (m) => { dialog = m; hears.dialog.forEach((f) => f({ type: () => m.type, message: () => m.message })); },
   download: (m) => { const done = new Promise((ok) => { fell[m.name] = ok; }); hears.download.forEach((f) => f({ suggestedFilename: () => m.name, failure: () => done })); },
   downloaded: (m) => fell[m.name](m.error),
-  request: (m) => { const r = { isNavigationRequest: () => m.kind === 'document', resourceType: () => m.kind, method: () => m.method, url: () => m.url }; going.set(m.id, r); hears.request.forEach((f) => f(r)); },
+  request: (m) => { const r = { isNavigationRequest: () => m.kind === 'document', resourceType: () => m.kind, method: () => m.method, url: () => m.url, frame: () => 'top' }; going.set(m.id, r); hears.request.forEach((f) => f(r)); },
   requestfinished: (m) => hears.requestfinished.forEach((f) => f(going.get(m.id))) };
 function send(o) {
   view ??= (() => { const p = spawn(HERE + 'local-helper-test', { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -74,7 +74,7 @@ const locator = (sel) => {
     elementHandle: async () => handle(await js(`${find} if (!el) throw new Error('locator.elementHandle: Timeout'); return window.__held.push(el) - 1`)) };
 };
 const context = { on: (what, fn) => hears[what].push(fn) };
-const page = { locator, context: () => context, on: (what, fn) => hears[what].push(fn), isClosed: () => false, ariaSnapshot: async () => { await told('snapshot'); return js("return __pw.ariaSnapshotWithRefs(document.body, { mode: 'ai' }).text"); },
+const page = { locator, context: () => context, on: (what, fn) => hears[what].push(fn), isClosed: () => false, mainFrame: () => 'top', ariaSnapshot: async () => { await told('snapshot'); return js("return __pw.ariaSnapshotWithRefs(document.body, { mode: 'ai' }).text"); },
   evaluate: (fn, arg) => js(`return await (${fn})(${J(arg ?? null)})`),
   waitForLoadState: async () => { while ((await send({ js: 'return document.readyState' })) === 'loading') await sleep(20); },
   waitForEvent: (what, { timeout }) => cut((async () => { for (;;) { await sleep(100); if (await js('return !!window.__chooser')) { const k = await js('const el = window.__chooser; window.__chooser = null; return window.__held.push(el) - 1'); return { setFiles: (f) => handle(k).setInputFiles(f) }; } } })(), timeout, 'page.waitForEvent') };

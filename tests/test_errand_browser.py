@@ -711,6 +711,19 @@ def test_the_site_answers_slowly(tool: Tool, body: str, secs: int) -> None:
     assert "预约成功" in tool.do("look")[1] and Site.hits == ["/slow"]
 
 
+def test_a_page_that_always_talks_to_its_site(tool: Tool) -> None:
+    """网页自己隔一会儿就问一次网站的，不算在等网站回话：没变化照说没变化。开页时要过一次的，按了又去要，还没回，算在等。"""
+    Site.wait["/ping"] = 3
+    Site.wait["/list"] = 0
+    visit(tool, "<h1>编的</h1><button>没用的</button><button onclick=\"fetch('/list?q=2').then(() => { n.textContent = '搜到了' })\">搜索</button><p id=n></p><script>fetch('/list'); setInterval(() => fetch('/ping'), 700)</script>")
+    time.sleep(4)
+    text = tool.click('button "没用的')[1]
+    assert text.startswith("做了：") and "没有变化" in text, text
+    Site.wait["/list"], Site.wait["/list?q=2"] = 14, 14
+    text = tool.click('button "搜索')[1]
+    assert text.startswith("不知道：") and "网站还没回话" in text, text
+
+
 @pytest.mark.parametrize("was,now", [("购物车 (0)", "购物车 (1)"), ("收件箱 (12)", "收件箱 (11)"), ("有效期剩余 5 天", "有效期剩余 35 天"), ("每天 09:00:00", "每天 10:00:00")])
 def test_only_a_number_changed(tool: Tool, was: str, now: str) -> None:
     """只变了一个数：说出是哪一处，不说没有变化。边上自己在走的倒计时不算。"""
