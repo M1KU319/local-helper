@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from test_errand import empty, home, inbox  # noqa: F401
+from test_errand import Inbox, empty, home, inbox  # noqa: F401
 from test_errand_kept import Live
 
 FORM = """<!doctype html><meta charset=utf-8><title>预约</title><h1>预约看房</h1><form method=post action=/sent><label>姓名 * <input name=who required></label><label>电话 <input name=tel></label>
@@ -286,6 +286,22 @@ def test_one_at_a_time(hands: Hands) -> None:
     hold.go()
     assert [hands.got()[:2] for _ in range(2)] == [(9, False), (10, False)]
     assert [x for x in Site.asked[before:] if x != "snapshot"] == ["tabs.list", "click", "tabs.list", "fill"]
+
+
+FACE = "😀"
+
+
+@pytest.mark.parametrize("name,kept", [("看" * 199 + FACE + "房", "看" * 199 + FACE), ("看" * 198 + FACE + FACE, "看" * 198 + FACE + FACE), ("看房\ud83d", "看房")], ids=["第 200 个字是表情", "切的地方在表情后面", "网页上本来就有半个"])
+def test_half_a_letter_does_not_stop_the_page(hands: Hands, name: str, kept: str) -> None:
+    """按钮的名字、标题、焦点上的字在表情中间切断，或者网页上本来就有半个字：照样点得下去、记得进总账，半个字去掉。"""
+    poke(f"const b = document.querySelector('button'); b.textContent = {json.dumps(name)}; b.setAttribute('aria-label', b.textContent); document.title = b.textContent; b.focus(); note.textContent += b.textContent")
+    say, text = hands.do("look")
+    assert say == "allow" and "网址：" in text, text
+    ref = next(k for k, i in json.loads((hands.d / "state.json").read_text())["items"].items() if i["role"] == "button" and "提交" not in i["text"])
+    say, text = hands.do("click", ref=ref)
+    assert say in ("allow", "ask") and times(hands) == 1, text
+    on = [r["payload"]["on"] for r in Inbox.got if r["kind"] == "errand.step" and r["payload"]["do"] == "click"][-1]
+    assert kept in on.split(" / ") and "\ufffd" not in on and on.encode()
 
 
 def test_what_is_hidden_is_put_back(hands: Hands) -> None:

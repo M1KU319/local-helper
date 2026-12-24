@@ -15,8 +15,9 @@
 //     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做。
 //   · 那一行里记着关卡看的是哪一页、哪个东西（saw）。动手以前在网页上再看一眼，不是那一页、那个东西了就不动；停下来问过他的，
 //     整张清单、焦点、弹出来的框也要和他看的时候一样。
-//   · 动网页的一个一个来，一个最多 LOAD 毫秒。到点了、他按了停，这一次就作废（alive 变成 false）：它后面的每一步先看自己作废没有，
+//   · 动网页的一个一个来。他按了停，或者点一下到了 LOAD 毫秒，这一次就作废（alive 变成 false）：它后面的每一步先看自己作废没有，
 //     作废了什么都不再碰——不点、不换标签页、不写 state.json。真正点的那一下自己的时限更短（PRESS），所以到点的时候要么点下去了，要么确定没点。
+//     只有点一下有 LOAD 这个时限。点以前再看的那一眼、open、look、fill 这里没有另设：浏览器那边没报错、他也没按停，就一直等着。
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,8 +38,14 @@ const SECRET = [
   ['银行卡', /银行卡|信用卡|储蓄卡|借记卡|卡号|安全码|持卡人|card ?(number|no)\b|银行账[号户]|account number|\bIBAN\b|sort code|credit card|debit card|name on card|cardholder|\bCV[VC]2?\b/i]];
 const DATES = { date: '日期，写成 2027-03-01', month: '月份，写成 2027-03', time: '时间，写成 14:30', week: '周，写成 2027-W09', 'datetime-local': '写成 2027-03-01T14:30' };
 
-// 在网页里跑：一个东西是什么。整段会变成字符串送进网页，用不了外面的变量。
-function describe(el) {
+// 网页上的字都从这里过：只要前 n 个字，按整个字数，表情不切成半个；网页上本来就坏的半个字去掉——半个字写不进文件、发不出去，这一页就走不下去了
+const whole = (s, n) => (n ? [...s.slice(0, 2 * n)].slice(0, n).join('') : s).replace(/\p{Surrogate}/gu, '');
+const clean = (x) => (typeof x === 'string' ? whole(x) : Array.isArray(x) ? x.map(clean) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, clean(v)])) : x);
+// 送进网页里跑的函数，整段会变成字符串，用不了外面的变量：把 whole 写进它里面
+const sent = (fn) => (0, eval)(`(${String(fn).replace('{', `{ const whole = ${whole};`)})`);
+
+// 在网页里跑：一个东西是什么
+const describe = sent(function (el) {
   const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
   const CONTROL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[contenteditable=true]';
   const t = el.matches(CONTROL) ? el : el.closest(CONTROL) ?? el.closest('label')?.control ?? el;
@@ -47,7 +54,7 @@ function describe(el) {
   const tag = t.tagName.toLowerCase(), type = tag === 'input' || tag === 'button' ? t.type : tag;
   const cell = t.closest('td,th,dd')?.previousElementSibling;
   const own = clean(named(a('aria-labelledby')) || a('aria-label') || [...(t.labels ?? [])].map((l) => l.innerText).join(' '));
-  const label = own || clean(cell?.innerText) || clean(a('placeholder') || a('title')) || clean(t.previousElementSibling?.innerText).slice(0, 40);
+  const label = own || clean(cell?.innerText) || clean(a('placeholder') || a('title')) || whole(clean(t.previousElementSibling?.innerText), 40);
   const box = t.closest('fieldset,[role=group],[role=radiogroup]');
   const group = box ? clean(box.querySelector(':scope > legend')?.innerText || named(box.getAttribute('aria-labelledby')) || box.getAttribute('aria-label')) : '';
   const on = t.checked ?? a('aria-checked') === 'true', opt = tag === 'select' ? t.selectedOptions[0] : null;
@@ -66,11 +73,11 @@ function describe(el) {
   const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
   return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
-    text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
-    near: clean(t.closest('tr,li,[role=row],[role=listitem]')?.innerText).slice(0, 200), veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
+    text: whole([...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
+    near: whole(clean(t.closest('tr,li,[role=row],[role=listitem]')?.innerText), 200), veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, href, path: href && t.pathname + t.search, opens: tag === 'summary' || a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', host: win.location.hostname };
-}
+});
 
 // 在网页里跑：项数多过 long 的下拉，选项先从快照里藏起来；long 是 0：放回来
 function hush(long) {
@@ -111,14 +118,14 @@ function veil(on) {
 }
 
 // 在网页里跑：焦点在哪一格，露着的弹框是哪几个
-function facing() {
-  const a = document.activeElement, clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+const facing = sent(function () {
+  const a = document.activeElement, clean = (s) => whole((s ?? '').replace(/\s+/g, ' ').trim(), 80);
   const boxes = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]')].filter((e) => e.getClientRects().length);
-  return JSON.stringify([a && a !== document.body ? [a.tagName, a.type, a.getAttribute('name'), a.id, a.getAttribute('aria-label')] : null, boxes.map((e) => clean(e.getAttribute('aria-label') || e.innerText))]);
-}
+  return [a && a !== document.body ? [a.tagName, a.type, a.getAttribute('name'), a.id, a.getAttribute('aria-label')] : null, boxes.map((e) => clean(e.getAttribute('aria-label') || e.innerText))];
+});
 
 const LONG = 40;
-const LOAD = 15000, PRESS = 5000;                                   // 点一下最多等网页多久；点的那一下自己最多多久
+const LOAD = 15000, PRESS = 5000;                                   // 从开始点算，最多等网页多久（只管点一下）；点的那一下自己最多多久
 let agent, browser, tab;
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', front: '', items: {}, seen: {}, filled: [], opened: null };
 const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
@@ -183,6 +190,9 @@ async function unveil(step) {
   try { await step(t.playwright.evaluate(veil, false)); await step(t.playwright.evaluate(hush, 0)); } catch (e) { if (e instanceof Gone) dark = t; throw e; }
 }
 
+const seeing = async (loc) => clean(await loc.evaluate(describe));
+const front = async (t) => JSON.stringify(clean(await t.playwright.evaluate(facing)));
+
 // 看一眼：要等的都等到了，没作废，才一口气改 state
 async function look(now) {
   const { alive, step } = now, t = tab;
@@ -192,17 +202,17 @@ async function look(now) {
     dark = t;
     await step(t.playwright.evaluate(hush, LONG));                 // 快照最多 2 万字，几张国家表就占满了：长的下拉先不让它列
     await step(t.playwright.evaluate(veil, true));
-    lines = (await step(t.playwright.domSnapshot())).split('\n');
+    lines = whole(await step(t.playwright.domSnapshot())).split('\n');
   } finally { if (alive()) await unveil(step); }
   const heads = lines.flatMap((l) => /^\s*- '?heading "((?:[^"\\]|\\.)*)"/.exec(l)?.[1] ?? []);
   const found = lines.map((l) => {
     const m = /^(\s*)- '?([a-z]+)(?: "((?:[^"\\]|\\.)*)")?(.*?)\[ref=(\w+)\](.*)$/.exec(l);
-    return m && { indent: m[1].length, role: m[2], name: m[3] ? JSON.parse(`"${m[3]}"`) : '', ref: m[5], hand: l.includes('[cursor=pointer]') };
+    return m && { indent: m[1].length, role: m[2], name: m[3] ? whole(JSON.parse(`"${m[3]}"`)) : '', ref: m[5], hand: l.includes('[cursor=pointer]') };
   });
   const live = found.filter((f) => f && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role) || f.hand));
-  const ds = await step(Promise.all(live.map((f) => at(f.ref).evaluate(describe))));
-  const front = await step(t.playwright.evaluate(facing)), title = (await step(t.title())) ?? '', url = await step(t.url());
-  Object.assign(state, { url, host: new URL(url).hostname, tab: t.id, title, page: heads[0] ?? title, front, look: (state.look ?? 0) + 1, at: Date.now() });
+  const ds = await step(Promise.all(live.map((f) => seeing(at(f.ref)))));
+  const face = await step(front(t)), title = whole((await step(t.title())) ?? ''), url = await step(t.url());
+  Object.assign(state, { url, host: new URL(url).hostname, tab: t.id, title, page: heads[0] ?? title, front: face, look: (state.look ?? 0) + 1, at: Date.now() });
   state.items = Object.fromEntries(live.map((f, n) => [f.ref, item(f.role, f.name, ds[n])]));
   const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
   lines.forEach((l, n) => {
@@ -243,7 +253,7 @@ function passed(tool, { pass, ...args }) {
 async function still(g, now) {
   const { step } = now, was = g.saw, i = state.items[g.input.ref];
   const kept = i && i.sig === was.sig && state.page === was.page && state.tab === was.tab && tab.id === was.tab && (g.tool !== 'click' || state.url === was.url);
-  const loc = at(g.input.ref), there = kept && (await step(loc.count())) === 1 && item(i.role, '', await step(loc.evaluate(describe))).sig === i.sig
+  const loc = at(g.input.ref), there = kept && (await step(loc.count())) === 1 && item(i.role, '', await step(seeing(loc))).sig === i.sig
     && (g.tool !== 'click' || (await step(tab.url())) === state.url);
   if (!there) { await look(now); throw new Error('页面变了，先 look 再来。'); }
   return i;
@@ -254,7 +264,7 @@ async function press(ref, now, landed) {
   try { await touch(now, () => at(ref).click({ timeoutMs: PRESS }), landed); return true; } catch (e) {
     const said = String(e?.message ?? e);
     if (e instanceof Gone) throw e;
-    if (said.includes('Call log') && !said.includes('performing click action') && said.length < 4000) throw new Error(`没点上（${said.split('\n')[0].slice(0, 200)}）。先 look 看现在的页面。`);
+    if (said.includes('Call log') && !said.includes('performing click action') && said.length < 4000) throw new Error(`没点上（${whole(said.split('\n')[0], 200)}）。先 look 看现在的页面。`);
     return false;
   }
 }
@@ -272,9 +282,9 @@ async function fill(args, now) {
   else if (pick) { if (!(await press(ref, now, landed))) throw new Error(`「${i.label}」选「${value}」：不知道点上没有。先 look 看现在是什么。`); }
   else if (i.readonly) throw new Error('这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   else await touch(now, () => loc.fill(value), landed);
-  const got = pick ? value : item(i.role, i.role === 'radio' ? i.choice : '', await step(loc.evaluate(describe))).value;
+  const got = pick ? value : item(i.role, i.role === 'radio' ? i.choice : '', await step(seeing(loc))).value;
   if (!pick) {
-    state.front = await step(tab.playwright.evaluate(facing));
+    state.front = await step(front(tab));
     if (!got && value !== '不勾') { state.filled.pop(); throw new Error(`没填进去：「${i.label}」还是空的。`); }
     Object.assign(f, { value: got || value, read: got });
     i.value = got;
@@ -310,7 +320,7 @@ async function click(args, now) {
     hit = await press(ref, now);
     try {
       const asks = await step(tab.getJsDialog());                  // 网页弹了框：点下去了
-      if (asks) return `点了「${name}」，网页弹出一个框：「${asks.message}」。告诉用户：请自己在浏览器里点，点完说一声。`;
+      if (asks) return `点了「${name}」，网页弹出一个框：「${whole(asks.message)}」。告诉用户：请自己在浏览器里点，点完说一声。`;
       if (!hit) return `点了「${name}」，不知道点上没有。${LATER}`;
       await step(tab.playwright.waitForTimeout(1000));
       const tabs = await step(browser.tabs.list());                 // 点开了新标签页：跟过去；这一页自己关了：回到还开着的
@@ -318,7 +328,7 @@ async function click(args, now) {
       if (next) tab = await step(browser.tabs.get(next.id));
       await step(tab.playwright.waitForLoadState({ state: 'domcontentloaded' }));
       return `点了「${name}」。现在的页面（还没变就过一会儿再 look）：\n` + await look(now);
-    } catch (e) { return `点了「${name}」，${hit ? '点上了' : '不知道点上没有'}，现在的页面没看成（${String(e?.message ?? e).split('\n')[0].slice(0, 200)}）。${LATER}`; }
+    } catch (e) { return `点了「${name}」，${hit ? '点上了' : '不知道点上没有'}，现在的页面没看成（${whole(String(e?.message ?? e).split('\n')[0], 200)}）。${LATER}`; }
   })();
   let bell;
   const late = new Promise((ok) => { bell = setTimeout(() => { over(); ok(`点了「${name}」，${hit ? '点上了，' : '不知道点上没有，'}过了 ${LOAD / 1000} 秒网页还没加载完。${LATER}`); }, LOAD); });
@@ -343,7 +353,9 @@ async function open(args, now) {
 
 const server = new McpServer({ name: 'errand', version: '1' });
 // 参数用 passthrough：钩子加的 pass 不在说明里，模型不知道有它，这里收得到
-const tool = (name, description, shape, run) => server.registerTool(name, { description, inputSchema: z.object(shape).passthrough() }, async (args, extra) => ({ content: [{ type: 'text', text: await run(args, extra) }] }));
+const tool = (name, description, shape, run) => server.registerTool(name, { description, inputSchema: z.object(shape).passthrough() }, async (args, extra) => {
+  try { return { content: [{ type: 'text', text: await run(args, extra) }] }; } catch (e) { throw new Error(whole(String(e?.message ?? e))); }      // Playwright 的报错里抄着网页上的字，也会切成半个
+});
 const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
 tool('open', '打开一个网址，返回页面上的字和每个能动的东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, inTurn(open));
 tool('look', '再看一遍现在的页面：上面的字、每个能动的东西的 ref、每一格现在的值。', {}, inTurn((_, now) => { if (!tab) throw new Error('还没打开网页，先 open。'); return look(now); }));
