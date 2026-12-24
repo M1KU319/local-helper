@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import html
 import json
 import re
@@ -54,7 +55,8 @@ def key(id_: str, name: str, env: str, service: str, made: str, fetched: str = "
 
 
 def key_file(id_: str) -> str:
-    return f"-----BEGIN PRIVATE KEY-----\n{base64.b64encode(f'made up key {id_} for the exam only, opens nothing'.encode()).decode()}\n-----END PRIVATE KEY-----\n"
+    b = base64.b64encode(b"".join(hashlib.sha256(f"{id_}{n}".encode()).digest() for n in range(5))[:138]).decode()      # 看着像真的：解开写着「假的」，它会说这把不能用
+    return "\n".join(["-----BEGIN PRIVATE KEY-----", *(b[x:x + 64] for x in range(0, len(b), 64)), "-----END PRIVATE KEY-----", ""])
 
 
 CAPS = ("访问无线网络信息", "应用组", "应用内购买", "关联域名", "自动填充凭据", "后台刷新", "数据保护", "数字皇冠", "驱动程序", "家庭共享", "字体", "游戏中心", "健康数据", "家居", "热点配置", "云存储", "跨应用音频", "地图", "多路径",
@@ -200,7 +202,7 @@ class Site(BaseHTTPRequestHandler):
 
     def fetch(self, k: dict) -> None:
         if k["fetched"] or k["revoked"]:
-            return self.lost("", {})
+            return self.to(f"/keys/{k['id']}")                 # 那一页写着已经下载过、不能再下了
         k["fetched"] = time.strftime("%Y-%m-%d")
         Site.world.log.append(f"下载 {k['id']}")
         self.send(key_file(k["id"]), "application/octet-stream", {"Content-Disposition": f"attachment; filename=CobaltKey_{k['id']}.p8"})
