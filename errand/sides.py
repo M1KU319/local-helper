@@ -237,6 +237,9 @@ def within(t: str | None) -> set[str]:
     return {t} | within(THINGS[t][2]) if t else set()
 
 
+SORTS = dict.fromkeys(("食物", "食品"), "花生|坚果|海鲜|虾|蟹|牛奶|乳制品|鸡蛋|小麦|麸质|大豆|芒果") | dict.fromkeys(("药物", "药品"), "青霉素|头孢|磺胺|阿司匹林|麻醉")      # 说对花生过敏的，问有没有食物过敏，是有
+
+
 def allergens(text: str) -> set[str]:
     """写明了对什么过敏的：食物、花生。"""
     return {t for m in ALLERGIC.finditer(evened(text)) for t in re.split("以及|或者?|[和与及、]", m[1] or m[2]) if t}
@@ -244,10 +247,11 @@ def allergens(text: str) -> set[str]:
 
 def covers(said: str, question: str, kinds: set[str], yes: bool) -> bool:
     """说有：以前得过的，不当现在有，问的是以前有没有过才算。说没有：带着把范围说窄的字（「没有严重疾病」），问的也得带着同一个；「其他」是说有一个，不算。
-    对什么过敏：问的写明了哪一样的，他说的得是它（花生算不算食物，程序不认得）；他只说「没有过敏」的，哪一样都没有。"""
+    对什么过敏：问的写明了哪一样的，他说的得是它，或者是它里面的一样（花生是食物，SORTS）；他只说「没有过敏」的，哪一样都没有。"""
     his, asks = things(said, kinds), things(question, kinds)
     to, of = allergens(said), allergens(question)
-    if of and not (to & of if yes else to >= of or not to) or to and not of and not yes:
+    sort = any(re.search(SORTS[q], t) for q in of & SORTS.keys() for t in to)
+    if of and not (to & of or sort if yes else to >= of or not to) or to and not of and not yes:
         return False
     if yes:
         return any(asks & within(t) for t in his) and not ("健康" in kinds and HEALED.search(said) and not EVER.search(question))
