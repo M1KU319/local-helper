@@ -215,7 +215,7 @@ def test_reference_numbers_become_codes(text):
     assert re.search(r"<(?:编号|证件)1>", out) and not re.search("[Ww]12|345|678|9[Pp][Qq]|[Bb]2[Cc]|[Xx]7|QKZ", CODE_RE.sub("", out)), out
 
 
-@pytest.mark.parametrize("text, out", [("我在房间 B-1204", "我在房间 <地址1>"), ("门牌 B-1204", "门牌 <地址1>"), ("B-1204 室", "<地址1> 室"), ("room B-1204", "room <地址1>")])
+@pytest.mark.parametrize("text, out", [("我在房间 B-1204", "我在房间 <地址1>"), ("门牌 B-1204", "门牌 <地址1>"), ("B-1204 室", "<地址1> 室"), ("到了，3-01 室", "到了,<地址1> 室"), ("room B-1204", "room <地址1>")])
 def test_a_room_number(text, out):
     assert sent(text)[0] == out
 
@@ -333,6 +333,87 @@ def test_names_written_with_or_without_the_space(entry, text, out):
     assert sent(text, [(out[1:3], [entry])])[0] == out
 
 
+@pytest.mark.parametrize("a, b", [("Li Na", "Lina"), ("Li Na", "Li-Na"), ("Jo Anne", "Joanne"), ("Mary Ann Fell", "Maryann Fell"), ("Ana Bel", "Anabel"), ("Lei Lani", "Leilani"), ("O'Dell", "Odell")])
+@pytest.mark.parametrize("how", ["listed", "second", "one", "book"])
+def test_names_with_different_word_boundaries_are_two_people(a, b, how):
+    """有没有词的边界不一样，词典里没写是同一个人：各编各的（只列了一个的，另一个是上一轮的，也一样）。"""
+    for x, y in ((a, b), (b, a)):
+        both = [("人物", x), ("人物", y)]
+        book = Codebook([{"code": "<人物1>", "category": "人物", "value": x, "turn": 1}]) if how == "book" else None
+        text = f"{x} 和 {y} 吃饭，{x} 请客"
+        out, p = sent(text, listed={"listed": both, "one": both[:1], "book": both[1:]}.get(how, []), second=both if how == "second" else [], book=book)
+        assert (how == "one" or len(codes_in([out])) == 2) and back(p, out) == normalize(text), (out, p.book.codes)
+
+
+def test_two_people_in_the_dictionary_with_different_word_boundaries():
+    d = [("人物", ["李娜", "Li Na"]), ("人物", ["Lina"])]
+    out, p = sent("Li Na 和 Lina 吃饭，李娜请客", d)
+    assert out == "<人物1> 和 <人物2> 吃饭,<人物1>请客" and back(p, out) == "李娜 和 Lina 吃饭,李娜请客"
+
+
+@pytest.mark.parametrize("entries, listed", [([], ["李娜", "Lina"]), (["李娜"], ["Lina"]), (["李娜"], [])])
+def test_a_name_that_only_sounds_like_hers(entries, listed):
+    """「Lina」的读音正好是「李娜」：没有词的边界，是另一个人。「Li Na」「lina88」这种拼音写法照认。"""
+    out, p = sent("李娜和 Lina 都来", [("人物", [v]) for v in entries], listed=[("人物", v) for v in listed])
+    assert out == "<人物1>和 <人物2> 都来" and back(p, out) == "李娜和 Lina 都来"
+    assert sent("李娜和 Li Na", [("人物", ["李娜"])])[0] == "<人物1>和 <人物1>"
+
+
+@pytest.mark.parametrize("text", ["看 Emma_Thornton.pdf", "看 emma-thornton.pdf", "看 emma.thornton_v2.pdf", "看 合同-Emma_Thornton-终稿.pdf"])
+def test_a_name_inside_a_file_name_comes_back_as_it_was(text):
+    for kw in ({"entries": [("人物", ["Emma Thornton"])]}, {"listed": [("人物", "Emma Thornton")]}):
+        out, p = sent(text, **kw)
+        assert "hornton" not in out and back(p, out) == text, out
+
+
+def test_the_dictionary_spelling_wins_over_a_listed_one():
+    assert sent("JackMa 和 Jack Ma", [("人物", ["JackMa"])], listed=[("人物", "Jack Ma")])[0] == "<人物1> 和 <人物1>"
+
+
+@pytest.mark.parametrize("a, b", [("Emma Thornton", "EMMA THORNTON"), ("Emma Thornton", "Emma  Thornton"), ("Emma Thornton", "Emma\nThornton"), ("Zoë Marsh", "Zoe Marsh"), ("O'Dell Marsh", "O’Dell Marsh"),
+                                  ("陈小鱼", "陈 小 鱼"), ("陈小鱼", "陳小魚"), ("Emma Thornton", "emma\u00a0thornton")])
+def test_one_name_written_two_ways_is_one_code(a, b):
+    for listed in ([("人物", a)], [("人物", a), ("人物", b)]):
+        out = sent(f"{a} 来了。{b} 走了", listed=listed)[0]
+        assert codes_in([out]) == {"<人物1>"} and not re.search("[Mm]arsh|MARSH|[Tt]hornton|鱼|魚", out), out
+
+
+@pytest.mark.parametrize("name", ["Emma Thornton", "陈小鱼", "Emma", "Kestrel Labs"])
+@pytest.mark.parametrize("before, after", [("", "_事例.pdf"), ("", "_2026.docx"), ("", "__v2.pdf"), ("", "_"), ("合同_", ".pdf"), ("_", "_终稿_.docx"), ("2026_", "_a.txt"), ("", "-事例.pdf"), ("", " _ 事例.pdf"), ("**", "**"), ("__", "__")])
+def test_a_file_name_comes_back_to_the_letter(name, before, after):
+    """名字两边的下划线、横线不是名字的一部分：换回来的文件名一个字都不差。"""
+    text = before + name + after
+    cat = "公司" if "Labs" in name else "人物"
+    for kw in ({"entries": [(cat, [name])]}, {"listed": [(cat, name)]}, {"entries": [("人物", ["Emma Thornton", "Emma"])]} if name == "Emma Thornton" else {"second": [(cat, name)]}):
+        out, p = sent(f"看一下 {text}", **kw)
+        assert name not in out and back(p, out) == f"看一下 {text}", (out, p.book.codes)
+
+
+@pytest.mark.parametrize("path, out", [
+    ("C:\\Users\\Chen Xiao Yu\\a.txt", "~\\a.txt"), ("C:\\Users\\Emma Jane Van Thorn\\Desktop", "~\\Desktop"), ("c:/Users/chen xiao yu/a.txt", "~/a.txt"), ("D:\\Documents and Settings\\chen xiao yu\\a.txt", "~\\a.txt"),
+    ("C:\\Users\\陈 小 鱼\\桌面", "~\\桌面"), ("C:\\Users\\O'Dell Marsh\\x", "~\\x"), ("C:\\\\Users\\\\Chen Xiao Yu\\\\a.txt", "~\\\\a.txt"), ("C:\\Users\\Chen Xiao Yu", "~"), ("C:\\Users\\Chen (Work) Yu\\a.txt", "~\\a.txt"),
+    ("C:\\Users\\chenxy 这个目录", "~ 这个目录"), ("C:\\Users\\chenxy 和 D:\\tools\\x", "~ 和 D:\\tools\\x"), ("C:\\Users\\chenxy 和 src/a.txt", "~ 和 src/a.txt"), ("/Users/chenxy/a.txt", "~/a.txt"), ("/home/chenxy 和 /usr/bin", "~ 和 /usr/bin"),
+    ("/Users/Chen Xiao Yu/a.txt", "~/a.txt"), ("/Users/Chen\\ Xiao\\ Yu/a.txt", "~/a.txt"), ("/mnt/c/Users/Chen Xiao Yu/a.txt", "/mnt/c~/a.txt"),
+])
+def test_a_home_folder_is_cut_at_the_next_slash(path, out):
+    assert sent(f"打开 {path}")[0] == f"打开 {out}"
+
+
+@pytest.mark.parametrize("address", [
+    "文三路 12 号 3-01 室", "文三路 12 号 3-01", "文三路12号3-2-501", "文三路 12 号 3-2-501 室", "枫林路 8 号 2 幢 3-1204", "枫林路 8 号 2 幢 3-1204 室", "枫林路 8 号 A-1204", "枫林路 8 号 B 座 12-03 室", "金沙湖畔花园 7 幢 2-301",
+    "金沙湖畔花园 7 幢 2-301 室", "金沙湖畔花园 7-2-301", "金沙湖畔花园 7-301 室", "金沙湖畔花园 7#2-301", "金沙湖畔花园7#301室", "文三路 12 号 3–01 室", "文三路 12 号 3 - 01 室", "枫林路 8 号 2 单元 3-01 室", "枫林路 8 弄 3 号 5-01 室", "枫林路 8 号 3楼 3-01 室", "金沙湖畔花园 3 期 7-2-301 室",
+])
+def test_the_dashed_end_of_an_address_goes_with_it(address):
+    out, p = sent(f"寄到{address}，周五前")
+    assert out == "寄到<地址1>,周五前" and back(p, out) == normalize(f"寄到{address}，周五前"), (out, p.book.codes)
+
+
+@pytest.mark.parametrize("text", ["文三路 12 号 3-5 天后开门", "文三路 12 号 9-18 点营业", "文三路 12 号 2026-12-24 到期", "文三路 12 号 3-5 人"])
+def test_what_follows_an_address_is_not_a_room(text):
+    out = sent(text)[0]
+    assert out == "<地址1>" + text.removeprefix("文三路 12 号"), out
+
+
 # ───────────── 5 密码 ─────────────
 
 @pytest.mark.parametrize("text, private", [
@@ -349,6 +430,91 @@ def test_passwords_are_deleted(text, private):
     out, p = sent(text)
     assert SECRET in out and not any(v in out for v in private.split()), out
     assert not p.book.codes                       # 不进对照表
+
+
+# 叫法 × 连法 × 值，拼出来的每一句都不许漏：值里每一串字母、数字、汉字，外发的全文里都找不到
+PW_NAMES = """密码 wifi密码 取款密码 口令 暗号 授权码 验证码 动态码 校验码 门禁码 开锁码 安全码 激活码 登录码 恢复码 密匙 密钥 令牌 PIN PIN码 PIN_码 pin_code 密碼 驗證碼
+password passcode pw pwd OTP API_key""".split()
+PW_JOINS = ["", " ", "：", ": ", "=", " = ", "是", "是 ", "为 ", "就是", "改成了", "改回", "换成 ", "我记得是", "好像是 ", "应该是", "可能还是", "写的是", "填", "填的 ", "输", "输入 ", "用的", "那天随手设了个 ",
+            "还是老的那个 ", "跟去年一样 ", " -> ", "→", " – ", "——", "（{}）", "「{}」", "“{}”", " \"{}\"", "【{}】", "我记得好像是：", "（新的）：", "\n", "：\n", "，", "？"]
+PW_VALUES = ["4821", "482913", "0307", "731", "tiger99", "Tiger-99", "Qing2026!", "小满2580", "青梧Kx7", "4 8 2 1", "1234 5678", "8888-6666", "48-21-07", "4、8、2、1", "482 913", "#4471*", "x9$Lm_2", "k.m@77"]
+PW_WHOLE = ["芝麻开门", "我妈生日0307", "qingwu", "青梧 看海", "correct horse battery staple", "$%&*@", "不要忘记", "你猜0307"]          # 有冒号、等号、括号、引号的：后面一整段就是值
+
+PW_NAMES_EN = ["password", "Password", "wifi password", "passcode", "PIN", "pin code", "pw", "pwd", "pass", "passphrase", "OTP", "CVV", "verification code", "security code", "door code", "access code", "wifi key",
+               "API key", "secret", "token"]
+PW_JOINS_EN = [" is ", ": ", ":", "=", " = ", " should be ", " was ", " will be ", " must be ", " -> ", " – ", " ({})", ' "{}"', " is now ", " was changed to ", " is still "]
+PW_JOINS_FAR = [" for the door is ", " I think is ", " to use here: ", " you want is probably ", " ", " for room B "]          # 隔着几个词：只有本来就是密码的叫法认
+
+
+def left(out: str, value: str) -> list[str]:
+    """值里还露着的几截。"""
+    v = normalize(value)
+    return [w for w in [v, *re.findall(r"[0-9]+|[A-Za-z]{2,}|[一-鿿]+", v)] if w and w in out]
+
+
+def joined(join: str, value: str) -> str:
+    return join.replace("{}", value) if "{}" in join else join + value
+
+
+@pytest.mark.parametrize("name", PW_NAMES)
+def test_whatever_follows_a_password_is_deleted(name):
+    name, bad = name.replace("_", " "), []
+    for join in PW_JOINS:
+        whole = PW_WHOLE if re.search(r"[：:=（「“\"【]", join) else []
+        if not join and name in ("PIN", "pw", "OTP", "API key"):          # 粘着英文字母的不是这个词了（Pinterest）
+            continue
+        for value in PW_VALUES + whole:
+            for text in (f"{name}{joined(join, value)}", f"新的{name}{joined(join, value)}，明天去拿"):
+                out = Pseudonymizer(Codebook(), Dictionary(), 1).apply(text)
+                if left(out.replace(name, "").replace(SECRET, ""), value):
+                    bad.append((text, out))
+    assert not bad, (len(bad), bad[:12])
+
+
+@pytest.mark.parametrize("name", PW_NAMES_EN)
+def test_whatever_follows_a_password_in_english_is_deleted(name):
+    bad = []
+    for join in PW_JOINS_EN + (PW_JOINS_FAR if name not in ("pass", "secret", "token") else []):
+        whole = ["qingwu", "correct horse battery staple"] if re.search(r'[:=("]', join) else []
+        for value in [v for v in PW_VALUES if v.isascii()] + whole:
+            for text in (f"{name}{joined(join, value)}", f"The {name}{joined(join, value)}, see you there"):
+                out = Pseudonymizer(Codebook(), Dictionary(), 1).apply(text)
+                if left(out.replace(name, "").replace(SECRET, ""), value):
+                    bad.append((text, out))
+    assert not bad, (len(bad), bad[:12])
+
+
+@pytest.mark.parametrize("text, private", [
+    ("密码改回qingwu", "qingwu"), ("密码我改回 qingwu 了", "qingwu"), ("wifi password 改成 qingwu 了", "qingwu"), ("门禁码 A 栋的是 4821", "4821"), ("密码 qingwu fenglan", "qingwu fenglan"),
+    ("密码是 GitHub", "GitHub"), ("密码：1Password", "1Password"), ("密码改成了1Password", "1Password"), ("密码四八二一", "四八二一"), ("验证码是 三六九二", "三六九二"),
+    ("密码 2580小满", "2580 小满"), ("密码 5 次输错会锁 用 tiger99", "tiger99"), ("验证码 482913 和 551207 都行", "482913 551207"),
+    ("4821 当密码", "4821"), ("把 4821 设成密码了", "4821"), ("482913 这个验证码", "482913"), ("密码 4821 5 分钟内有效", "4821"), ("验证码 4,8,2,1", "4 8 2 1"), ("验证码 4, 8, 2, 1", "4 8 2 1"),
+    ("验证码\n4 8 2 1\n重新发送", "4 8 2 1"), ("密码\n小满2580\n登录", "小满 2580"), ("密码：\n芝麻开门\n登录", "芝麻开门"), ("密码：1990-03-15", "1990 03 15"), ("密码是 1990-03-15", "1990 03 15"), ("密码是 08:21", "08 21"), ("密码 1990-03-15", "1990 03 15"), ("我用 password123", "123"),
+    ("密码 sk-abcdefghijklmnopqrstuvwx1 和 4821", "4821"), ("密码（Tiger-99）：记住了", "Tiger 99"), ("密码（青梧看海）是我的", "青梧看海"), ("密码第 3 个字母大写的 tiger99", "tiger99"),
+    ("The code is 482913", "482913"), ("Your code: 482913", "482913"), ("password is qingwu", "qingwu"), ("Password – qingwu", "qingwu"), ("password tiger99! see you at 9", "tiger99"), ("{'password': 'qing wu'}", "qing wu"),
+    ("密码 `qingwu` 别外传", "qingwu"), ("userPassword=qingwu", "qingwu"), ("DB_PASSWORD=qingwu", "qingwu"), ("密码 0 3 0 7 位", "0 3 7"),
+])
+def test_other_ways_of_writing_a_password(text, private):
+    out, p = sent(text)
+    assert SECRET in out and not left(re.sub(r"密码|password", "", out.replace(SECRET, "")), private), out
+    assert not p.book.codes
+
+
+@pytest.mark.parametrize("text", [
+    "密码 8 位", "密码要 6-16 位", "密码要 6 到 16 位，别太短", "密码连错 3 次会锁 30 分钟", "验证码 60s 后重发", "验证码 5 分钟内有效", "密码写在 3 楼前台", "密码写在本子第 4 页", "密码抄在第 12 行", "密码 90 天换一次",
+    "密码 2026 年 3 月 5 日换过", "密码是 3 月 5 日换的", "密码到 2026-12-24 过期", "密码 8:30 以后能改", "密码晚上 8 点半重置", "密码 9 点 15 分重置", "密码功能 v2.3.1 才有", "改密码要 iOS 19.2 以上", "验证码 100 秒内有效",
+    "密码存在 1Password 里", "密码都放 Bitwarden 了", "密码在 GitHub 设置里改", "验证码用 Google Authenticator 看",
+    "the password must be at least 8 characters", "the password expires in 90 days", "your password was changed 3 times", "use a password of 8-16 characters", "password last changed on 5 March 2026", "the PIN locks after 3 attempts",
+    "a password manager for the family", "the password for the sign-in page", "pass the salt", "I pass by at noon", "the tokens are gone", "a secret garden", "the source code is fine", "token 用了 12000", "怎么改密码？1. 打开设置 2. 点安全", "密码修改成功，请重新登录", "密码改回来了", "password_hash 存在库里",
+])
+def test_quantities_dates_and_apps_after_a_password_stay(text):
+    assert Pseudonymizer(Codebook(), Dictionary(), 1).apply(text) == normalize(text)
+
+
+@pytest.mark.parametrize("text, number", [("验证码发到 13800138000 了", "13800138000"), ("密码发到 138 0013 8000 了", "138 0013 8000"), ("the passcode was sent to 07700 900123", "07700 900123"), ("验证码会发到 +44 7700 900123", "+44 7700 900123")])
+def test_a_phone_after_a_password_gets_a_code(text, number):
+    out, p = sent(text)
+    assert SECRET not in out and [(c["category"], c["value"]) for c in p.book.codes] == [("电话", number)] and back(p, out) == text
 
 
 @pytest.mark.parametrize("text", [
