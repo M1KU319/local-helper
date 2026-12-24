@@ -96,6 +96,33 @@ def test_decompressed_size_is_counted_while_reading(env, pack, monkeypatch):
     assert ingest.parse_batch(pack(lines(note("a", "甲"))), 100_000).records[0]["ext_id"] == "a"
 
 
+@pytest.mark.parametrize("pack", [zst, gz])
+def test_unpacked_at_most_four_times_the_limit(pack):
+    """解开以后最多是压缩上限的 4 倍（256 MB）：正好 4 倍收，多一个字节不收。"""
+    one = lines(note("a", "甲"))
+    assert [r["ext_id"] for r in ingest.parse_batch(pack(one + b" " * (400_000 - len(one))), 100_000).records] == ["a"]
+    with pytest.raises(ingest.BatchError, match="超过 400000 字节"):
+        ingest.parse_batch(pack(one + b" " * (400_001 - len(one))), 100_000)
+
+
+def test_what_this_mac_writes_is_cut_into_batches(env):
+    """本机直接写的一大批（一次删除换下来的几千个 MP4 段的新版本）：分成几批封存，每批都在上限以内；一条不少，编号照先后。
+    有一条不对，一条都不写。"""
+    recs = [{**note(f"n{i}", "编的" * 50), "t_captured_ms": T} for i in range(100)]
+    device = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    with env.pool.connection() as conn:
+        with pytest.raises(ingest.BatchError), conn.transaction():
+            ingest.append_records(conn, env.ctx.blobs, device, [*recs, {**recs[0], "gone": 1}], 5000)
+        assert conn.execute("SELECT count(*) AS n FROM records").fetchone()["n"] == 0
+        with conn.transaction():
+            seqs = ingest.append_records(conn, env.ctx.blobs, device, recs, 5000)
+    assert seqs == sorted(seqs) and [env.scalar("SELECT ext_id FROM records WHERE seq = %s", s) for s in seqs] == [f"n{i}" for i in range(100)]
+    with env.pool.connection() as conn:
+        batches = conn.execute("SELECT byte_size, record_count, object_key FROM batches").fetchall()
+    assert len(batches) > 1 and max(b["byte_size"] for b in batches) <= 5000 and sum(b["record_count"] for b in batches) == 100
+    assert all(env.ctx.blobs.has(b["object_key"]) for b in batches)
+
+
 def test_compressed_size_is_counted_while_reading(env):
     """正文边收边数：超过上限就 413，不等收完。"""
     sent = 0
