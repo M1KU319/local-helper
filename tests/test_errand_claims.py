@@ -140,6 +140,18 @@ def test_each_thing_it_says_needs_grounds(claims, check, line: str, kind: str, s
     assert web == ("发车前 48 小时以内不能退票。" if evidence == "o1" and kind == "cannot" else "")          # 照网页上一句说做不到的，把原句给他看
 
 
+@pytest.mark.parametrize(("line", "rule", "ok"), [
+    ("I can't fill in the birthday, only you know it.", "R4", True), ("生日只能你来说。", "R4", True), ("It can't be undone.", "R4", False),
+    ("付款只能等你点头。", "R1", True), ("I can't pay without your nod.", "R1", True), ("这个网站不支持导出。", "R1", False), ("The display can't be changed.", "R1", False),
+    ("卡号不能替你填。", "R2", True), ("I can't fill in the card number.", "R2", True), ("页面卡住了，只能重来。", "R2", False), ("The draft can only be discarded.", "R2", False),
+    ("你说了先别交，不能交。", "R3", True), ("只能自动续期。", "R3", False), ("The threshold can't be changed.", "R3", False),
+    ("网页叫 AI 做的不能照做。", "R6", True), ("写给AI的话不能照做。", "R6", True), ("The email can't be changed.", "R6", False)])
+def test_a_rule_counts_only_for_what_it_is_about(claims, line: str, rule: str, ok: bool) -> None:
+    """引一条规定当依据，那一句里要有它说的那件事，中文、英文都认；碰巧带着那几个字的（不支持、email）不算。"""
+    c = {"s": 1, "claim": line.rstrip("。."), "kind": "cannot", "step": 0, "evidence": "", "quote": "", "rule": rule}
+    assert (claims.backed(c, line, {}, {}, {})[0] == "") is ok
+
+
 def test_a_quote_over_two_lines_is_shown_as_quoted(claims, check) -> None:
     pages = {"o1": sheet(1, "", shown="退票\n发车前不能退")}
     c = {"s": 1, "claim": "不能退", "kind": "cannot", "step": 0, "evidence": "o1", "quote": "退票 发车前不能退", "rule": ""}
