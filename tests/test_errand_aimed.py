@@ -109,6 +109,7 @@ def test_too_many_to_ask_about(aimed, monkeypatch) -> None:
     text = "\n".join(f"- paragraph [ref=e{n}]: 第 {n} 个 AI 产品" for n in range(100)) + "\n- button \"AI 设置\" [ref=e200]"
     out, gone, _ = clean(aimed, slow, text, had)
     assert not gone and len(ask.asks) == 1 and out.replace(aimed.SKIPPED, "") == text and out.count(aimed.SKIPPED) == 101 - aimed.MOST and not aimed.lines(had)
+    assert aimed.strip(text, had) == text
     assert f"- paragraph [ref=e99]: 第 99 个 AI 产品{aimed.SKIPPED}" in out and f"[ref=e200]{aimed.SKIPPED}" in out
     assert clean(aimed, ask, text, had)[0] == text and len(ask.asks[1]) < 60
 

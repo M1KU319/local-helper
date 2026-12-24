@@ -147,7 +147,7 @@ def take(text: str, had: list[dict]) -> tuple[str, list[str]]:
 
 def strip(text: str, had: list[dict]) -> str:
     """存下的网页去掉写给 AI 的话。网页上的字和快照断句、加引号的地方不一样，一整句在里面的也去掉。"""
-    out = take(text, had)[0]
+    out = take(text, had)[0].replace(SKIPPED, "")
     for x in sorted({flat(r["text"]) for r in lines(had) if not r["control"]}, key=len, reverse=True):
         if len(x) > 9 and x in flat(out):
             out = re.sub(r"[\W_]*".join(map(re.escape, x)), GONE, unicodedata.normalize("NFKC", out), flags=re.I)
