@@ -93,9 +93,9 @@ class NameScanProjector(Projector):
         return ctx.vision is not None
 
     def fingerprint(self, ctx: Ctx) -> str:
-        from ..gateway import SCAN_VERSION
+        from ..gateway import SCAN_NAMES_VERSION
         assert ctx.vision is not None
-        return f"{ctx.vision.model}|prompt={SCAN_VERSION}|chars={CHARS}"
+        return f"{ctx.vision.model}|prompt={SCAN_NAMES_VERSION}|chars={CHARS}"
 
     def wants(self, rec: dict) -> bool:
         return wants(rec)
@@ -194,8 +194,8 @@ def todo(conn: Connection) -> list[dict]:
 
 
 def prompt(lines: list[dict]) -> str:
-    from ..gateway import SCAN
-    return SCAN.format(text="\n".join(x["line"] for x in lines), types="、".join(ENTITY_TYPES))
+    from ..gateway import SCAN_NAMES
+    return SCAN_NAMES.format(text="\n".join(x["line"] for x in lines), types="、".join(ENTITY_TYPES))
 
 
 def found(lines: list[dict], ans: dict) -> list[list[dict]]:
@@ -228,12 +228,12 @@ def attribute(lines: list[str], names: list[dict]) -> list[list[dict]]:
 def store(conn: Connection, lines: list[dict], names: list[list[dict]] | None, model: str, error: str | None = None) -> None:
     """扫的结果写进这几行：names 和 lines 一一对应；没扫成是 None，带 error（只有类型）。这期间有一行没有了（删了、换了版本）：
     都不写，下次再扫：留下的行上记的名字可能跨着那一行。先拿收件的锁再看，看完、写以前不会有删除夹进来（erase.py）。"""
-    from ..gateway import SCAN_VERSION
+    from ..gateway import SCAN_NAMES_VERSION
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
         if conn.execute("SELECT count(*) AS n FROM name_lines WHERE hash = ANY(%s)", ([x["hash"] for x in lines],)).fetchone()["n"] < len(lines):
             return
         conn.execute("UPDATE name_lines l SET names = x.names, error = %s, model = %s, prompt = %s, scanned_at = now()"
                      " FROM unnest(%s::bigint[], %s::jsonb[]) x(hash, names) WHERE l.hash = x.hash AND l.scanned_at IS NULL",
-                     (error, model, SCAN_VERSION, [x["hash"] for x in lines],
+                     (error, model, SCAN_NAMES_VERSION, [x["hash"] for x in lines],
                       [None] * len(lines) if names is None else [Jsonb(n) for n in names]))

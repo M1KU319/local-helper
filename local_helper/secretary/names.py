@@ -15,9 +15,12 @@
     哪一级（LEVEL）：看着是地名的，和三关都过了、要写成公开的，都问。
   · 规矩改了，以前判的自己重判一遍（stale）：判成公开、还在「不换」里的地名和单位；判成拿不准、还在「待确认」里的（RULES 变了）。
     问过你的、你答过的不动，判成隐私的不动。以前拿不准的多，新名字先判，它们一次 PER_PASS 个，歇 IDLE 秒再来，不一直占着模型。
+  · 模型答得不合格式的：先当拿不准写进「待确认」（照样换代号），记下失败几次（failed），排到队尾，别的名字先判；失败满 FAILS 次不再问模型，
+    留着在对话里问你。
   · 只在“音乐”这一类系统 App（MEDIA）里见过的（歌手、歌、节目）：不问模型，直接是公开；以后在别处又见到，重判（stale）。
   · 「关于我」「我的习惯」里记着的名字（memory.py 的 values）：不问模型，直接是隐私；程序以前判成公开、拿不准的也改回来。
 写进词典（dictionary.tend）：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」（照样换代号），行尾带（N 次）。
+  它自己写进「不换」的（总账里判成公开、不是你答的），压不过以后「列成人物」（dictionary.load 的 kept，pseudonym.Pseudonymizer._let）。
   公开的普通词（「需求评审」）不写进「不换」：以后有个人也叫这个名字，写了就换不掉了。
   别的节里已经有的是你写的、挪过的，不动。每判一个写一条决定记录（point name），detail 里有看过哪几条原文。
   先写总账，再照总账改词典：断在中间，下一次（每分钟、每判一个）接着补。词典没了、只剩半截的照上次完整的那一份补回来；读不懂的不动它，告诉你。
@@ -32,7 +35,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
 import uuid
 from datetime import date
@@ -48,7 +50,7 @@ from ..open_names import below, office
 from ..projections import summary
 from ..projections.describe import DESCRIPTION
 from ..projections.screen import SEGMENT
-from ..pseudonym import OTHER, Dictionary, DictionaryError, codes_in, key, normalize, plain_name, public
+from ..pseudonym import OTHER, Dictionary, DictionaryError, cities, codes_in, key, normalize, plain_name, public
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import DECISION, LEARN, PROACTIVE, SERVER, SOURCE, decisions, ledger, memory, outages, when
 from .learn import STATUS, Answered
@@ -60,6 +62,7 @@ PER_PASS = 20                      # 一次最多判断几个，判完重新取�
 IDLE = 60.0                        # 没有要判断的、我们的模型没加载：过几秒再看
 BUSY = 5.0                         # 模型正忙（别人的请求在跑、在换型号）：过几秒再看
 SENTENCES = 3                      # 给模型看几句原文
+FAILS = 3                          # 一个名字模型答不合格式几次就不再问它
 PUBLIC_KINDS = ("软件", "品牌", "名人", "作品", "机构", "公司", "地点", "项目", WORD, OTHER)     # 别的类别没有公开的：说了公开也算拿不准
 # 只放公开内容的系统 App（屏幕记录里的 App 名，中英文系统各叫什么）。「图书」不算：他自己的 PDF 也在里面开；「News」不算：新闻里有市以下的地方
 MEDIA = ("音乐", "Music", "播客", "Podcasts", "TV", "App Store")
@@ -193,7 +196,7 @@ def below_city(name: str) -> str | None:
     """程序自己认得的市以下的：地方（「昆山市」「杭州市西湖区」）是「地点」，名字用它开头的单位（「桐庐县农业农村局」）是「机构」；不是：None。"""
     v = normalize(name).strip()
     for i in range(len(v) - 2):                            # 前面可以带省、市（「江苏省苏州市昆山市」）
-        if (not i or public(v[:i]) or office(v[:i])) and (n := max((n for n in range(3, len(v) - i + 1) if v[i:i + n] in below()[0]), default=0)):
+        if (not i or cities(v[:i]) or public(v[:i]) or office(v[:i])) and (n := max((n for n in range(3, len(v) - i + 1) if v[i:i + n] in below()[0]), default=0)):
             return "地点" if i + n == len(v) else "机构"
     return None
 
@@ -371,11 +374,16 @@ def _chose(name: str, verdict: str, kind: str, said: bool = False) -> str:
 
 
 def unsettled(known: dict[str, dict], pending: set[str], asked: set[str], seen: dict[str, dict]) -> list[dict]:
-    """照以前的规矩（RULES）判成拿不准、还在「待确认」里的，见得多的在前。问过你的不动。pending：「待确认」里程序写的，asked：问过你的，
-    都是 key；seen：candidates，次数用它的（比判的时候又见多了）。"""
-    out = [{**{f: seen.get(k, p["detail"])[f] for f in ("name", "count", "days")}, "before": UNSURE} for k, p in known.items()
-           if p["detail"]["verdict"] == UNSURE and k in pending - asked and p["detail"].get("rules") != RULES]
-    return sorted(out, key=lambda c: -c["count"])
+    """要重判的：照以前的规矩（RULES）判成拿不准、还在「待确认」里的，见得多的在前；模型答得不合格式、还没满 FAILS 次的排在最后，失败少的在前。
+    问过你的不动。pending：「待确认」里程序写的，asked：问过你的，都是 key；seen：candidates，次数用它的（比判的时候又见多了）。"""
+    out = []
+    for k, p in known.items():
+        d = p["detail"]
+        same = d.get("rules") == RULES                                    # 规矩改了，失败的次数从头数
+        failed = d.get("failed", 0) if same else 0
+        if d["verdict"] == UNSURE and k in pending - asked and (not same or 0 < failed < FAILS):
+            out.append({**{f: seen.get(k, d)[f] for f in ("name", "count", "days")}, "before": UNSURE, "failed": failed})
+    return sorted(out, key=lambda c: (c["failed"], -c["count"]))
 
 
 def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict]:
@@ -397,7 +405,13 @@ def _judge(app, c: dict, since: int) -> str:
         got = {"verdict": PUBLIC, "kind": OTHER, "what": f"只在「{'」「'.join(apps)}」里见过", "first": PUBLIC, "look": None, "know": None,
                "level": None, "prompt": None}
     else:
-        got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
+        try:
+            got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
+        except BadAnswer as e:                          # 先当你的隐私，排到队尾（unsettled）
+            app.job_error("names", "判断哪些名字是隐私", e)
+            failed = c.get("failed", 0) + 1
+            got = {"verdict": UNSURE, "kind": OTHER, "what": f"本地模型答得不合格式，第 {failed} 次", "first": None, "look": None, "know": None,
+                   "level": None, "prompt": JUDGE_VERSION, "failed": failed}
     asked = got["prompt"] is not None
     if asked:
         app.model_ok()
@@ -412,7 +426,7 @@ def _judge(app, c: dict, since: int) -> str:
         model=app.ctx.vision.model if asked else None, prompt=got["prompt"],
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
                 "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], **{k: got[k] for k in ("first", "look", "know", "level")},
-                "rules": RULES, **({"media": apps} if apps else {})}), since=since)
+                "rules": RULES, **({"media": apps} if apps else {}), **({"failed": got["failed"]} if "failed" in got else {})}), since=since)
     return verdict
 
 

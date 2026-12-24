@@ -13,7 +13,7 @@ from test_secretary_learn import learns
 from test_secretary_memory import fact, say as tell
 from test_secretary_proactive import proactive
 
-from local_helper import erase, handfile
+from local_helper import dictionary, erase, handfile
 from local_helper.pseudonym import Dictionary
 from local_helper.secretary import LEARN, decisions, names
 from local_helper.secretary.client import ApiError, follow
@@ -343,8 +343,8 @@ def test_user_rows_always_win(lh, env):
 
 
 def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monkeypatch):
-    """模型空着才判（别人的请求在跑：一个也不问，等它空下来）；一次最多 PER_PASS 个，剩下的接着判；回答不合格式：告诉他，别的接着判断，
-    那个下次再来；连不上：停下，不说话。"""
+    """模型空着才判（别人的请求在跑：一个也不问，等它空下来）；一次最多 PER_PASS 个，剩下的接着判；回答不合格式：告诉他，先写进「待确认」，
+    别的判完再来；连不上：停下，不说话。"""
     monkeypatch.setattr(names, "PER_PASS", 2)
     for i, n in enumerate(["甲木科技", "乙火科技", "丙土科技"]):
         seen(env, n, f"{n}的合同", n=5 - i)
@@ -354,7 +354,8 @@ def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monke
     assert lh.local.asked(JUDGE) == []
     lh.local.in_flight = 0
     out, wait = names.step(lh.app)
-    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"]] and (out["judged"], out["left"], wait) == (1, 2, 0)
+    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"]] and (out["judged"], out["unsure"], out["left"], wait) == (2, 1, 1, 0)
+    assert words(lh).counted == ["甲木科技"]
     def failed():
         return [m["text"] for m in proactive(env, "job_failed") if m["problem"] == "job:names"]
     (m,) = failed()
@@ -364,8 +365,45 @@ def test_a_batch_at_a_time_only_when_the_model_is_free_and_errors(lh, env, monke
     lh.local.down = False
     lh.local.answers[JUDGE] = {"what": "客户", "kind": "公司", "verdict": "隐私"}
     out, wait = names.step(lh.app)
-    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"], ["甲木科技"], ["丙土科技"]]
-    assert (out["left"], wait) == (0, names.IDLE)
+    assert [v for _, v in words(lh).entries] == [["张三"], ["乙火科技"], ["丙土科技"], ["甲木科技"]] and words(lh).pending == []
+    assert (out["left"], out["again"], wait) == (0, 0, names.IDLE)
+
+
+def test_names_the_model_cannot_answer_for_go_to_the_end_of_the_queue(lh, env, monkeypatch):
+    """回答一直不合格式的：不挡后面的名字，先当隐私写进「待确认」，记下失败几次；满 FAILS 次不再问模型。"""
+    monkeypatch.setattr(names, "PER_PASS", 2)
+    for i, n in enumerate(["甲木科技", "乙火科技", "丙土科技"]):
+        seen(env, n, f"{n}的合同", n=5 - i)
+    lh.local.answers[JUDGE] = answers({"甲木科技": {"what": "x"}, "乙火科技": {"what": "x"}, "丙土科技": {"what": "客户", "kind": "公司", "verdict": "隐私"}})
+    outs = [names.step(lh.app)[0] for _ in range(6)]
+    assert [v for _, v in words(lh).entries] == [["张三"], ["丙土科技"]] and words(lh).counted == ["甲木科技", "乙火科技"]
+    asked = [n for p in lh.local.asked(JUDGE) for n in ("甲木科技", "乙火科技", "丙土科技") if f"「{n}」" in p.split("\n", 1)[0]]
+    assert asked[:3] == ["甲木科技", "乙火科技", "丙土科技"]
+    assert asked.count("甲木科技") == asked.count("乙火科技") == names.FAILS and outs[-1]["judged"] == 0
+    assert [x["detail"].get("failed") for x in judged(env, "甲木科技")] == [1, 2, 3]
+    monkeypatch.setattr(names, "RULES", names.RULES + 1)                    # 规矩（提示词）改了：从头再问
+    lh.local.answers[JUDGE] = {"what": "客户", "kind": "公司", "verdict": "隐私"}
+    names.step(lh.app)
+    assert words(lh).pending == [] and judged(env, "甲木科技")[-1]["detail"]["verdict"] == "隐私"
+
+
+def test_names_the_program_kept_are_told_from_his(lh, env):
+    """程序自己判成公开、写进「不换」的，和他自己写的分得开（照总账）：它写的压不过「列成人物」，他写的、他答过“不是”的压得过。"""
+    c, path = lh.client(), Path(lh.settings.dictionary)
+    seen(env, "Raycast", "用 Raycast 打开访达")
+    lh.local.answers[JUDGE] = {"what": "启动器", "kind": "软件", "verdict": "公开"}
+    lh.local.answers[LOOK] = {"what": "启动器", "open": "知道", "tied": False}
+    lh.judge()
+    seen(env, "冷启动", "下午三点冷启动")
+    lh.local.answers[JUDGE] = {"what": "一种启动的办法", "kind": "普通词", "verdict": "公开"}
+    lh.judge()
+    path.write_text(path.read_text() + "\n## 不换\n\n- Larkfield\n- 冷启动\n")               # 判成普通词的程序不往里写：这一行是他写的
+    unsure(lh, env, "松针", "项目")
+    chat(lh, c, uid(), "松针怎么样了")
+    c.learn(lh.wait(lambda: learns(env))[0]["learn_id"], answer="no")
+    with env.pool.connection() as conn:
+        d = dictionary.load(conn, path)
+    assert sorted(d.keep) == ["Larkfield", "Raycast", "冷启动", "松针"] and d.kept == ["Raycast"]
 
 
 def test_names_he_told_are_private_without_asking_the_model(lh, env):
