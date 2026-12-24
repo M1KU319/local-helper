@@ -40,6 +40,20 @@ def test_a_refused_request_is_not_a_model_that_is_down(status, error, way):
             list(v.stream([{"type": "text", "text": "问"}], 10, {}, schema=ANSWER))
 
 
+def test_the_tiny_request_is_written_like_the_others():
+    """极小的请求（ping）用的参数和平常的一样：服务不收哪个参数，它也不成，才分得出是服务的事。"""
+    bodies = []
+    v = Vision("http://x/v1", "m", transport=httpx.MockTransport(lambda r: bodies.append(json.loads(r.content)) or httpx.Response(
+        200, json={"choices": [{"message": {"content": '{"answer": "1"}'}}]})))
+    v.ping()
+    v.ask([{"type": "text", "text": "问"}], 1, schema=ANSWER)
+    tiny, usual = bodies
+    assert tiny.pop("messages") != usual.pop("messages") and tiny == usual
+    refusing = Vision("http://x/v1", "m", transport=httpx.MockTransport(lambda r: httpx.Response(400, text="no")))
+    with pytest.raises(ModelUnavailable, match="400"):
+        refusing.ping()
+
+
 def test_an_answer_never_carries_what_the_database_cannot_hold():
     said = json.dumps({"answer": "坏\x00字\ud83d"})
     assert vision(said).ask([{"type": "text", "text": "问"}], schema=ANSWER)[0] == {"answer": "坏字\ufffd"}

@@ -38,7 +38,7 @@ class BadAnswer(Exception):
 
 
 class Rejected(BadAnswer):
-    """模型不收这一个请求（太长、格式不对）：是这一个请求的错，不是断线，再问别的照样能答。"""
+    """模型不收这一个请求（太长、格式不对）。多半是这一个请求的错，再问别的照样能答；服务换了参数、什么都不收，也是这个：拿 ping 分。"""
 
 
 class Vision:
@@ -81,12 +81,11 @@ class Vision:
             raise ModelUnavailable(f"/v1/load 返回 {r.status_code}：{r.text[:300]}")
 
     def ping(self) -> None:
-        """极小的请求：隔一阵发一个，模型就不会因为空闲被卸载（秘书网关要它随时能答）。"""
-        body = {"model": self.model, "messages": [{"role": "user", "content": "1"}], "max_tokens": 1,
-                "reasoning_effort": "none"}
-        r = self._post(f"{self.url}/chat/completions", 300, json=body)
+        """极小的请求，写法和 ask 的一样（只要一个 token）。两处用它：隔一阵发一个，模型就不会因为空闲被卸载（秘书网关要它随时能答）；
+        一个请求被拒、报错了，拿它分是那个请求的事，还是服务的事（换了参数，什么都不收）。没答成：ModelUnavailable。"""
+        r = self._post(f"{self.url}/chat/completions", 300, json=self._body([{"type": "text", "text": "1"}], 1, schema(answer=STRING), "none"))
         if r.status_code != 200:
-            raise ModelUnavailable(f"保持加载的请求返回 {r.status_code}：{r.text[:300]}")
+            raise ModelUnavailable(f"极小的请求返回 {r.status_code}：{r.text[:300]}")
 
     def _body(self, content: list[dict], max_tokens: int, schema: dict, think: str) -> dict:
         return {"model": self.model, "messages": [{"role": "user", "content": content}],

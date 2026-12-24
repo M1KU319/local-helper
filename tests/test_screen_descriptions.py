@@ -101,7 +101,7 @@ class FakeModel:
         self.clock, self.loaded = clock, loaded
         self.swap: dict | None = None
         self.in_flight = 0
-        self.down = False                              # 模型断了：聊天（含保持加载的极小请求）都回 503
+        self.down: int | None = None                   # 模型断了、什么都不收：聊天（含保持加载的极小请求）都回这个
         self.calls: list[str] = []
         self.statuses = 0                              # 看了几次 /v1/status
         self.requests: list[dict] = []                 # 看图描述的请求
@@ -130,7 +130,7 @@ class FakeModel:
             self.loaded = body["model"]
         elif path == "/v1/chat/completions" and self.down:
             self.calls.append("down")
-            return httpx.Response(503, text="loading")
+            return httpx.Response(self.down, text="loading")
         elif path == "/v1/chat/completions" and body.get("max_tokens") == 1:
             # 保持加载的极小请求：没加载或加载着别的型号时，服务先把请求里的型号加载上
             assert body["model"] == QWEN and body["reasoning_effort"] == "none"
@@ -420,8 +420,8 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
 
 
 @pytest.mark.parametrize("answer, asked, error", [
-    (httpx.Response(400, json={"error": "prompt too long"}), ["describe"], "prompt too long"),
-    (httpx.Response(400, content=b"bad\x00image"), ["describe"], "badimage"),
+    (httpx.Response(400, json={"error": "prompt too long"}), ["describe", "ping"], "prompt too long"),
+    (httpx.Response(400, content=b"bad\x00image"), ["describe", "ping"], "badimage"),
     (httpx.Response(500, text="decode failed"), ["describe", "ping"] * 3, "decode failed"),
     ('{"what": "断\x00在', ["describe"] * 3, "断在"),
 ])
@@ -465,28 +465,29 @@ def test_a_summary_or_a_scan_the_model_refuses_does_not_stop_the_rest(env):
     model.answers["2026-12-08 13:00–14:00"] = refused
     model.names = [refused]
     run(env, worker(env, model, clock))
-    assert model.calls == ["ping", "describe", "describe", "hour", "hour", "day"] and len(model.scans) == 1
+    assert model.calls == ["ping", "describe", "describe", "hour", "ping", "hour", "day", "ping"] and len(model.scans) == 1
     got = {s["label"]: s["summary"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]}
     assert got == {"2026-12-08 13:00–14:00": None, "2026-12-08 14:00–15:00": "2026-12-08 14:00–15:00 做了事", "2026-12-08": "2026-12-08 做了事"}
     assert "prompt too long" in env.scalar("SELECT error FROM screen_summaries WHERE error IS NOT NULL")
     assert env.scalar("SELECT json_agg(DISTINCT error) FROM name_lines") == ["Rejected"]
 
 
-def test_a_model_that_is_down_counts_on_no_item(env):
-    """模型断了（极小的请求也不成）：不算在哪一段上，后台活停下等它好；好了接着做这一段。只闪了一下的（503 一次，马上又好了）当场再问。"""
+@pytest.mark.parametrize("status", [503, 400, 422])
+def test_a_model_that_is_down_counts_on_no_item(env, status):
+    """模型断了、换了参数什么都不收（极小的请求也不成）：不算在哪一段上，后台活停下等它好；好了接着做这一段。只闪了一下的（503 一次，马上又好了）当场再问。"""
     env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "字", "red"), shot(env, "2026-12-08T13:11:00", "Notes", "笔记", "二", "blue")])
     env.project()
     clock = Clock("2026-12-08T13:30:00")
     model = FakeModel(clock, loaded=QWEN)
     w = worker(env, model, clock)
     w.step()
-    model.down = True
+    model.down = status
     for _ in range(2):
         with pytest.raises(ModelUnavailable):
             w.step()
     assert model.calls == ["ping"] + ["down"] * 4                  # 每次：问这一段，再发极小的请求
     assert progress(env)["progress"]["waiting_model"] == 2 and progress(env)["errors"] == 0
-    model.down = False
+    model.down = None
     model.answers["13:00:00"] = [httpx.Response(503, text="busy"), {"what": "看航班", "details": [], "entities": [], "category": "沟通"}]
     run(env, w)
     assert model.calls[5:] == ["describe", "ping", "describe", "describe"]
