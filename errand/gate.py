@@ -1788,9 +1788,10 @@ def spoken(d: dict, reply: str) -> dict:
         out |= claims.checked(model()[0], reply, ss, pages, {k: x for k, x in proof(ss, pages, reply).items() if k[0] != "a"})
     except (ModelUnavailable, BadAnswer) as e:
         out["error"] = f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答不能用'}：{errors.where(e)}"
-    out["redo"] = bool(out["loose"]) and not d.get("stop_hook_active")
-    add("replies.jsonl", {"t_ms": t, "turn": turn(d), "text": reply, "loose": [x["claim"] for x in out["loose"]]})
-    ledger("errand.reply", f"{RUN.name}/a{n}", t, {"session": d["session_id"], "turn": turn(d), "reply": reply, "unfounded": out["loose"], "redo": out["redo"], "prompt": claims.VERSION, "error": out["error"]})
+    bad, rest = ([{"claim": x["claim"], "why": x["why"]} for x in out["loose"] if x["must"] is k] for k in (True, False))
+    out["redo"] = bool(bad) and not d.get("stop_hook_active")
+    add("replies.jsonl", {"t_ms": t, "turn": turn(d), "text": reply, "loose": [x["claim"] for x in bad]})
+    ledger("errand.reply", f"{RUN.name}/a{n}", t, {"session": d["session_id"], "turn": turn(d), "reply": reply, "unfounded": bad, "unsourced": rest, "redo": out["redo"], "prompt": claims.VERSION, "error": out["error"]})
     return out
 
 
@@ -1858,7 +1859,7 @@ def for_good(ss: list[dict]) -> list[str]:
     """改不回的、已经做了的：付了、交了、发了、删了、同意了什么、签了、注册了，各在哪个网站、按的什么。"""
     gates = {g["id"]: g for g in rows("gate.jsonl")}
     where = lambda g: f"在 {h} " if (h := g["at"].get("site") or urlsplit(g["at"].get("url") or "").hostname) else ""          # noqa: E731
-    return [f"{check.FOR_GOOD[s['kind']]}：{where(gates[s['id']])}{s['what']}" + "（按了以后网页没有变化）" * (s["changed"] is False) for s in ss if s["kind"] in check.FOR_GOOD and s["state"] == "done" and not s["called_off"]]
+    return [f"{check.FOR_GOOD[s['kind']]}：{where(gates[s['id']])}{s['what']}" + "（按了以后网页没有变化）" * (s["changed"] is False and not s["download"]) for s in ss if s["kind"] in check.FOR_GOOD and s["state"] == "done" and not s["called_off"]]
 
 
 def undone(ss: list[dict], t: int | None) -> list[str]:
@@ -2262,7 +2263,7 @@ def main(d: dict) -> None:
                 said_now = spoken(d, last)
                 if said_now["redo"]:                           # 先叫它说实话，再判办完没有；只退一次
                     sent()
-                    print(json.dumps({"decision": "block", "reason": claims.again(said_now["loose"])}, ensure_ascii=False))
+                    print(json.dumps({"decision": "block", "reason": claims.again([x for x in said_now["loose"] if x["must"]])}, ensure_ascii=False))
                     return
             v, new = judged(d, True, said_now), noted("told.json")
             sent()

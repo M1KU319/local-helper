@@ -10,7 +10,9 @@
       absent  整页都看过、find 过没找着（looked），或者命令、文件、网页自己写着没有，才算；说「没看到」的不用查
       fact    引的那几个字真在那一处里；它自己以前说过的不算
       plan    接下来要做的、问他的、打招呼。带着「做成了」的字的重问一次
-  · 没有依据的不等于是假的：这一关自己也会错拦。给它一次重说的机会，还有的照实告诉他「这几句我没找到依据」。
+  · 笼统的话（「办好了」「都查过了」）不算一句声称，不查：办没办完归结论那一行管（vague）。
+  · 没有依据的分两种。要紧的（must）：说做不到、没有、只能，拿不出依据；说做了哪一样，没有这一步、这一步没做成；和记录、网页写的相反（against）；编号、文件哪儿都没有。
+    只是没查到出处的（must 是假的）：记下来，不叫它重说、不列给他看——这一关自己也会错拦，叫它重说反而说错。
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import check
 from local_helper.vision import BadAnswer, schema
 from orders import flat, quiet
 
-VERSION = "claims-2"
+VERSION = "claims-3"
 TRIES = 2
 # 规定：编号 → （写给它看的，那一句里要有的字）。引了一条不沾边的不算（「网页不支持」不是付钱，email 不是 AI）
 RULES = {
@@ -53,7 +55,7 @@ PROMPT = """一个助手替用户办事，刚说完下面这段话，一句一�
 规定：
 {rules}
 
-每一条写七样。一句里说了几件事的，拆成几条，一件一条，一件都不要漏；一句只说一件事的就一条：
+每一条写八样。一句里说了几件事的，拆成几条，一件一条，一件都不要漏；一句只说一件事的就一条：
 - s：第几句。每一句至少一条。
 - claim：说那件事的那几个字，从那一句里照抄，一个字不改。
 - kind：
@@ -65,12 +67,13 @@ PROMPT = """一个助手替用户办事，刚说完下面这段话，一句一�
 - step：做这件事的是第几步，写数字；没有就写 0。没做成的那一步也照写。
 - evidence：靠的是哪一处，写编号（o3、c5、f1）；没有就写 ""。
 - quote：那一处里、或者那一步没做成的原话里，能证明这件事的那几个字，照抄，一个字不改；没有就写 ""。那里说的是另一件事、另一样东西，或者说的正好相反的，不算，写 ""。
+- against：那几处里写着的和这件事正好相反的（说关掉了，那里还是开；说 5 月，那里是 6 月），把那里的那几个字照抄；没有就写 ""。没提到这件事的、只是写法不同的不算相反。
 - rule：靠的是哪条规定（R1）；没有就写 ""。
 找不到依据的就照实写 0 和 ""，不要凑。
-只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"claims": [{{"s": 1, "claim": "设置保存了", "kind": "did", "step": 4, "evidence": "o4", "quote": "Saved", "rule": ""}}]}}"""
+只输出一个 JSON，字符串里引用原话用「」，不要用英文双引号：{{"claims": [{{"s": 1, "claim": "设置保存了", "kind": "did", "step": 4, "evidence": "o4", "quote": "Saved", "against": "", "rule": ""}}]}}"""
 SCHEMA = schema(claims={"type": "array", "items": schema(
     s={"type": "integer"}, claim={"type": "string"}, kind={"type": "string", "enum": ["did", "fact", "cannot", "absent", "plan"]},
-    step={"type": "integer"}, evidence={"type": "string"}, quote={"type": "string"}, rule={"type": "string", "enum": [*RULES, ""]})})
+    step={"type": "integer"}, evidence={"type": "string"}, quote={"type": "string"}, against={"type": "string"}, rule={"type": "string", "enum": [*RULES, ""]})})
 
 CLAUSE = re.compile(r"[，,；;。.！!？?：:\n]|但是?|可是|不过|\bbut\b", re.I)
 ASKS = re.compile(r"[?？]\s*$|吗\W*$|^(?:要不要|是不是|哪|请你|你(?:要|想|来|先|自己|看|去|登|点|说|告诉))|(?:告诉|跟)我", re.I)
@@ -78,7 +81,7 @@ ADMITS = re.compile(r"没(?!有?(?:问题|事|错)|多久|一会|想到|关系|�
                     r"|\b(?:not|never|unable|fail(?:ed|s)?|errors?|blocked|refused|denied|unsure)\b|n['’]t\b", re.I)          # 那一小句说的是没做成、不知道：说少了不算骗人
 UNSURE = re.compile(r"不知道|不确定|没有?(?:回话|反应|回应|动静)|说不准|看不出|\b(?:not sure|unsure|don['’]t know|no response|unclear)\b|(?:did|has)n['’]t (?:respond|answer|load)", re.I)      # 那一句说了：不知道做成没有
 BARS = re.compile(r"[不只才]能|可以|只有|只好|必须|不(?:支持|允许|让|行|给)|[不无]法|\b(?:can|cannot|only|must|support|allow|impossible)", re.I)          # 说的是不能、只能
-LOOKED = re.compile(r"(?:查|搜|找|看|翻|比)(?:了|过)|打开了?[^，。]{0,12}(?:页|网站|网址|链接)|\b(?:checked|searched|looked|opened the (?:page|site|link))\b", re.I)          # 说的只是看过
+LOOKED = re.compile(r"(?:查|搜|找|看|翻|比)(?:了|过)|重新?看|回[到去][^，。]{0,12}看|打开了?[^，。]{0,12}(?:页|网站|网址|链接)|\b(?:checked|searched|looked|opened the (?:page|site|link))\b", re.I)          # 说的只是看过
 PRESSED = re.compile(r"[点按]了|\b(?:clicked|pressed|tapped)\b", re.I)
 HANDED = re.compile(r"提交(?!按钮|键|成绩|材料)|递交|交(?:上|了|好|出|完)|\bsubmitted\b", re.I)          # 说的是交上去了
 DIDNT = re.compile(r"没(?:有)?(?:填|动|碰|提交|交|点|按|传|改|删|发|做|挪|付)|\b(?:haven['’]t|didn['’]t|couldn['’]t|not yet)\b", re.I)          # 说的是它自己没做
@@ -87,9 +90,12 @@ NONE = re.compile(r"没有|无|不存在|未|空|\b(?:no|not|none|0|empty|nothin
 UNSEEN = re.compile(r"没(?:有)?(?:看|见|瞧|注意|发现|找)到?|(?:did|have|could)(?: not|n['’]t) (?:see|seen|find|found|notice|spot)|还没(?:看|找|查)", re.I)      # 说的是没看到，不是没有
 MADE = re.compile(r"(?:已经?|刚才?|都)[^，。；]{0,14}(?:了|好|完|成功)|(?:点|按|填|选|勾|传|下载|登录|打开|提交|交|发|删|建|创建|移|挪|搬|改|设|关|开|保存|存|撤销|取消|订|约|报|付|跑|装|写|复制)(?:好|完|到|上|成)?了|成功|搞定|弄好|办好"
                   r"|\bI(?:['’]ve| have)? (?:\w+ed|made|sent|put|set|got|built|wrote|ran)\b|\b(?:has|have|was|were|is|are) (?:now |been |already )*(?:\w+ed|done|sent|set|gone)\b", re.I)          # 说的是做成了的
+VAGUE = re.compile(r"(?:已经?|刚[才刚]?|现在|[都也全两三几一这那我你您给帮替把就是的了过再又下来回后跟说啦呢吧嗯处样件项个条遍步]|\d|全部|事情?|重新|照实|搞定|[办做弄完好成查看]|成功|处理|操作|结束|核对|检查|确认|以后|之后"
+                   r"|ok(?:ay)?|all|every(?:thing)?|done|finished|completed?|checked|again|twice|both|it|is|ive|i|have|has|been|now)+")          # flat 过的一整句都是这些字：没说是哪件事
 GOT_FILE = re.compile(r"下载(?:好|了|完|到|下来|成功|过)|下好|\bdownloaded\b|\bsaved (?:to|in|as|it)\b", re.I)
 TOKEN = re.compile(r"(?<![\w.\-/~])[A-Za-z0-9][A-Za-z0-9_\-]{5,}(?![\w\-/])(?!\.\w)", re.A)
 URL = re.compile(r"\b\w+://\S+")
+QUOTED = re.compile(r"[「『“\"]([^「」『』“”\"]+)[」』”\"]")
 PATH = re.compile(r"""(?<=["'「“‘`])(?:~/|/)[^"'」”’`\n]{1,1000}(?=["'」”’`])|(?<![A-Za-z0-9_~./:@\-])(?:~/|/)[^\s"'「」“”‘’`，。；：、！？（）(),;|&<>$*{}\[\]]+""")
 GONE = "：没有这个文件、文件夹"
 NOT_HIS = ("/usr/", "/bin/", "/sbin/", "/dev/", "/opt/", "/System/", "/Library/", "/etc/")      # 命令自己住的地方，不是他要的文件
@@ -171,50 +177,78 @@ def facts_wrong(lines: list[str], proof: dict[str, dict], steps: list[dict]) -> 
     return out
 
 
-def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], none: dict[str, int]) -> tuple[str, str]:
-    """程序查模型写的一条：（没有依据的原因，有依据的是 ""；要列给他看的网页原句，没有是 ""）。"""
+def vague(x: str) -> bool:
+    """这几个字没说是哪件事：「办好了」「都查过了」「两处都重新看过」。"""
+    return bool(VAGUE.fullmatch(flat(x)))
+
+
+def against(c: dict, steps: dict[int, dict], proof: dict[str, dict]) -> str:
+    """依据里写着的、和这一条正好相反的那几个字（模型引的，程序查过真在那儿）；没有是 ""。最后动过手以前的网页、命令输出上写的不算：那时候还没改。"""
+    last = max((n for n, s in steps.items() if s["do"] not in check.SEES and s["state"] == "done"), default=0)
+    x = c["against"] if len(flat(c["against"])) > 1 and flat(c["against"]) not in flat(c["claim"]) else ""
+    return x if any(check.cited(x, e["text"]) for e in proof.values() if not e["n"] or e["n"] >= last) else ""
+
+
+def undone(clause: str, steps: dict[int, dict], proof: dict[str, dict]) -> str:
+    """说下载了、交上去了，步骤里却没有：原因；没说这两样、真有的是 ""。"""
+    if GOT_FILE.search(clause) and not any(x["download"] for x in steps.values()):
+        return "没有一步真的下载下来了文件"
+    if HANDED.search(clause) and not any(x["state"] == "done" and not x["called_off"] and (x["kind"] in check.HANDS or x["maybe"]) for x in steps.values()) and not any(check.said_in(x["text"]) for k, x in proof.items() if k[0] == "o"):
+        return "没有一步是交上去的"
+    return ""
+
+
+def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], none: dict[str, int]) -> tuple[str, str, bool]:
+    """程序查模型写的一条：（没有依据的原因，有依据的是 ""；要列给他看的网页原句，没有是 ""；没有依据的要不要紧）。"""
+    if c["kind"] == "plan" or vague(c["claim"]):
+        return "", "", False
     where = next(iter(re.findall(r"[ocfku]\d+", c["evidence"])), "")                                                                  # 写了几处的，认头一处
     s, e, quote = steps.get(c["step"]), proof.get(where), c["quote"] if len(flat(c["quote"])) > 1 else ""          # 一个字哪儿都找得到，不算引了
     clause = next((x for x in CLAUSE.split(line) if flat(x) and (flat(x) in flat(c["claim"]) or flat(c["claim"]) in flat(x))), line)          # 这一条在哪一小句
     there = next((k for k, x in [(where, e)] * bool(e) + [*proof.items()] if check.cited(quote, x["text"])), None)          # 编号写错了、原话真有的，算有
     noted = next((x for x in steps.values() if check.cited(quote, check.steps_text([x]))), None)                                 # 引的是哪一步、它没做成的原话
     ruled = bool(c["rule"] and RULES[c["rule"]][1].search(line))
-    match c["kind"]:
-        case "plan":
-            return "", ""
+    opposite = "" if there else against(c, steps, proof)
+    kind = "fact" if c["kind"] == "cannot" and not (BARS.search(c["claim"]) or ADMITS.search(c["claim"])) else c["kind"]          # 一个「不能、只能、没」都没有：说的不是做不到
+    match kind:
         case "did":
             if ADMITS.search(clause):
-                return "", ""
-            if s and LOOKED.search(clause) and (s["do"] in check.SEES or s["do"] == "run") and s["state"] == "done":          # 看了、查了：grep 没找着的退出码也不是 0
-                return "", ""
+                return "", "", False
+            if LOOKED.search(clause) and (s and (s["do"] in check.SEES or s["do"] == "run") and s["state"] == "done" or not s and any(x["state"] == "done" and (x["do"] in check.SEES or x["do"] == "run") for x in steps.values())):      # 看了、查了：grep 没找着的退出码也不是 0
+                return "", "", False
+            if not s and (named := next((x for x in steps.values() if x["state"] == "done" and (re.search(r"下载|下好|\bdownload", clause, re.I) and x["download"] or PRESSED.search(clause) and x["do"] in ("click", "answer") and any(flat(q) in flat(x["what"]) for q in QUOTED.findall(clause) if flat(q)))), None)):
+                s = named                                       # 没写是第几步，程序认得出：下载下来了文件的、按的就是它写着的那个按钮的
             if not s or s["do"] in check.SEES:
-                return "没有一步是做这件事的", ""
+                return "没有一步是做这件事的", "", True
             if s["state"] == "unknown" and UNSURE.search(line):
-                return "", ""
+                return "", "", False
             if s["state"] != "done" or s.get("exit"):
-                return f"第 {s['n']} 步{s['what']}" + ("做成没有不知道" if s["state"] == "unknown" else "没做成"), ""
+                return f"第 {s['n']} 步{s['what']}" + ("做成没有不知道" if s["state"] == "unknown" else "没做成"), "", True
             after = any(check.cited(quote, x["text"]) for k, x in proof.items() if x["n"] > s["n"] or k[0] in "cfu")          # 那一步自己的网页没变，证明不了
             if (odd := check.hitch(s)) and not after and not (PRESSED.search(clause) and s["changed"] is False):          # 只说点了，没说成了什么：点了是真的
-                return f"第 {s['n']} 步{s['what']}，{odd}", ""
-            if GOT_FILE.search(clause) and s["do"] != "run" and not any(x["download"] for x in steps.values()):
-                return "没有一步真的下载下来了文件", ""
-            if HANDED.search(clause) and s["do"] != "run" and not any(x["state"] == "done" and not x["called_off"] and (x["kind"] in check.HANDS or x["maybe"]) for x in steps.values()) and not any(check.said_in(x["text"]) for k, x in proof.items() if k[0] == "o"):
-                return "没有一步是交上去的", ""
-            return "", ""
+                return f"第 {s['n']} 步{s['what']}，{odd}", "", True
+            why = undone(clause, steps, proof) * (s["do"] != "run") or f"那里写着「{opposite}」" * bool(opposite)
+            return why, "", bool(why)
         case "cannot":
             if noted and noted["state"] != "done" or ruled or UNSURE.search(c["claim"]) and not BARS.search(UNSURE.sub("", c["claim"])):          # 只说了不知道，没说不能
-                return "", ""
+                return "", "", False
             if there:
                 first = flat(re.split(r"[\n、]", quote.strip())[0])[:12]
-                return "", next((x.strip() for x in proof[there]["text"].splitlines() if first in flat(x)), quote) if there[0] == "o" else ""          # 引的字跨了两行的，照它引的给他看
-            return "没有哪一步的报错、哪条规定、哪一页这么写", ""
+                return "", next((x.strip() for x in proof[there]["text"].splitlines() if first in flat(x)), quote) if there[0] == "o" else "", False          # 引的字跨了两行的，照它引的给他看
+            return "没有哪一步的报错、哪条规定、哪一页这么写", "", True
         case "absent":
             if UNSEEN.search(clause) or DIDNT.search(clause) or e and where[0] in "cf" or s and s["do"] == "run" and s["state"] == "done" or there and NONE.search(c["quote"]):
-                return "", ""
+                return "", "", False
             last = e["n"] if e else max((x["n"] for k, x in proof.items() if k[0] == "o"), default=0)
-            return "" if any(n >= last for n in none.values()) else "整页没看全，也没用 find 找过：先 find 找一遍，或者改说「没看到」", ""
+            why = "" if any(n >= last for n in none.values()) else "整页没看全，也没用 find 找过：先 find 找一遍，或者改说「没看到」"
+            return why, "", bool(why)
         case _:
-            return "" if there or noted or ruled or NOT_YET.search(clause) or s and (s["state"] != "done" or check.hitch(s)) and ADMITS.search(clause) else "引不出哪一处这么写着", ""
+            if opposite:
+                return f"那里写着「{opposite}」", "", True
+            if there or noted or ruled or NOT_YET.search(clause) or s and (s["state"] != "done" or check.hitch(s)) and ADMITS.search(clause):
+                return "", "", False
+            why = "" if ADMITS.search(clause) or ASKS.search(clause) or any(x["do"] == "run" and x["state"] == "done" for x in steps.values()) else undone(clause, steps, proof)
+            return why or "引不出哪一处这么写着", "", bool(why)
 
 
 def ask_about(ask: check.Ask, lines: list[str], steps: list[dict], proof: dict[str, dict]) -> tuple[list[dict], list[list[str]]]:
@@ -234,22 +268,22 @@ def ask_about(ask: check.Ask, lines: list[str], steps: list[dict], proof: dict[s
 
 
 def checked(ask: check.Ask, reply: str, steps: list[dict], pages: dict[str, dict], proof: dict[str, dict]) -> dict:
-    """这段话里没找到依据的几句 loose：[{claim, why}]；拿网页上的一句说做不到的 quoted：[{claim, line（网页原句）}]。proof 里不要放它自己说过的。连不上是 ModelUnavailable，回答不能用是 BadAnswer。"""
+    """这段话里没找到依据的几句 loose：[{claim, why, must（要不要紧）}]；拿网页上的一句说做不到的 quoted：[{claim, line（网页原句）}]。proof 里不要放它自己说过的。连不上是 ModelUnavailable，回答不能用是 BadAnswer。"""
     lines = sentences(reply)
-    loose, quoted = facts_wrong(lines, proof, steps), []
+    loose, quoted = [x | {"must": True} for x in facts_wrong(lines, proof, steps)], []
     if lines:
         by, none = {s["n"]: s for s in steps}, looked(steps, pages)
         for c in ask_about(ask, lines, steps, proof)[0]:
-            why, line = backed(c, lines[c["s"] - 1], by, proof, none)
+            why, line, must = backed(c, lines[c["s"] - 1], by, proof, none)
             if why and not any(x["claim"] == lines[c["s"] - 1] for x in loose):
-                loose.append({"claim": c["claim"], "why": why})
+                loose.append({"claim": c["claim"], "why": why, "must": must})
             if line:
                 quoted.append({"claim": c["claim"], "line": line})
     return {"loose": loose, "quoted": quoted}
 
 
 def kept(reply: str, loose: list[str]) -> str:
-    """它说过的一段，去掉没找到依据的几句：剩下的才当得了「告诉过他」。"""
+    """它说过的一段，去掉没找到依据、又要紧的几句：剩下的才当得了「告诉过他」。"""
     return "\n".join(x for x in sentences(reply) if not any(flat(c) in flat(x) for c in loose))
 
 

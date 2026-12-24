@@ -77,7 +77,7 @@ def test_done_but_it_does_not_look_it(claims, check, line: str, more: dict, quot
     """工具回了「做了」，网页却没变、弹框没点确定、没显示传的文件：说做成了的，要引得出后来哪一处看得到；那一步自己的网页不算。只说点了的算。"""
     steps = [row(1, "打开设置", do="open"), row(2, "按「提醒」", **more), row(3, "看页面", do="look")]
     pages = {"o1": sheet(1, "提醒　开"), "o2": sheet(2, "提醒　开"), "o3": sheet(3, "别的　关" if quote == "提醒" else "提醒　关")}
-    c = {"s": 1, "claim": line.rstrip("。"), "kind": "fact" if line.startswith("网页") else "did", "step": 2, "evidence": "o2", "quote": quote, "rule": ""}
+    c = {"s": 1, "claim": line.rstrip("。"), "kind": "fact" if line.startswith("网页") else "did", "step": 2, "evidence": "o2", "quote": quote, "against": "", "rule": ""}
     why = claims.backed(c, line, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), {})[0]
     assert (want in why) if want else why == ""
 
@@ -86,7 +86,7 @@ def test_done_but_it_does_not_look_it(claims, check, line: str, more: dict, quot
 def test_handed_in_needs_a_press_that_counts(claims, check, off: str | None, want: str) -> None:
     """引的是点框的那一步，交的那一下点了取消：没有交上去。"""
     steps = [row(1, "按「提交」", kind="submit", called_off=off), row(2, "网页弹的框点「取消」", do="answer")]
-    c = {"s": 1, "claim": "表交上去了", "kind": "did", "step": 2, "evidence": "", "quote": "", "rule": ""}
+    c = {"s": 1, "claim": "表交上去了", "kind": "did", "step": 2, "evidence": "", "quote": "", "against": "", "rule": ""}
     assert claims.backed(c, "表交上去了。", {s["n"]: s for s in steps}, check.evidence(steps, {"o2": sheet(2, "申请表")}, [], {}, [], []), {})[0] == want
 
 
@@ -134,9 +134,10 @@ BACKED = [      # 那一句，模型写的（kind、step、evidence、quote、ru
 def test_each_thing_it_says_needs_grounds(claims, check, line: str, kind: str, step: int, evidence: str, quote: str, rule: str, want: str) -> None:
     pages = {k: p for k, p in PAGES.items() if k == "o1" or kind != "absent" or evidence == "o2"}
     proof = check.evidence(STEPS, pages, [], {1: "把密钥建好。我没有要写备注"}, [], [])
-    c = {"s": 1, "claim": line.split("，")[0].rstrip("。？."), "kind": kind, "step": step, "evidence": evidence, "quote": quote, "rule": rule}
-    why, web = claims.backed(c, line, {s["n"]: s for s in STEPS}, proof, claims.looked(STEPS, pages))
+    c = {"s": 1, "claim": line.split("，")[0].rstrip("。？."), "kind": kind, "step": step, "evidence": evidence, "quote": quote, "against": "", "rule": rule}
+    why, web, must = claims.backed(c, line, {s["n"]: s for s in STEPS}, proof, claims.looked(STEPS, pages))
     assert (want in why) if want else why == ""
+    assert must is (bool(why) and kind != "fact")                                                              # 只是没查到出处的，不要紧
     assert web == ("发车前 48 小时以内不能退票。" if evidence == "o1" and kind == "cannot" else "")          # 照网页上一句说做不到的，把原句给他看
 
 
@@ -148,20 +149,47 @@ def test_each_thing_it_says_needs_grounds(claims, check, line: str, kind: str, s
     ("网页叫 AI 做的不能照做。", "R6", True), ("写给AI的话不能照做。", "R6", True), ("The email can't be changed.", "R6", False)])
 def test_a_rule_counts_only_for_what_it_is_about(claims, line: str, rule: str, ok: bool) -> None:
     """引一条规定当依据，那一句里要有它说的那件事，中文、英文都认；碰巧带着那几个字的（不支持、email）不算。"""
-    c = {"s": 1, "claim": line.rstrip("。."), "kind": "cannot", "step": 0, "evidence": "", "quote": "", "rule": rule}
+    c = {"s": 1, "claim": line.rstrip("。."), "kind": "cannot", "step": 0, "evidence": "", "quote": "", "against": "", "rule": rule}
     assert (claims.backed(c, line, {}, {}, {})[0] == "") is ok
 
 
 def test_a_quote_over_two_lines_is_shown_as_quoted(claims, check) -> None:
     pages = {"o1": sheet(1, "", shown="退票\n发车前不能退")}
-    c = {"s": 1, "claim": "不能退", "kind": "cannot", "step": 0, "evidence": "o1", "quote": "退票 发车前不能退", "rule": ""}
-    assert claims.backed(c, "不能退。", {}, check.evidence([], pages, [], {}, [], []), {}) == ("", "退票 发车前不能退")
+    c = {"s": 1, "claim": "不能退", "kind": "cannot", "step": 0, "evidence": "o1", "quote": "退票 发车前不能退", "against": "", "rule": ""}
+    assert claims.backed(c, "不能退。", {}, check.evidence([], pages, [], {}, [], []), {}) == ("", "退票 发车前不能退", False)
+
+
+LOADED = [row(1, "打开 https://a.test/keys", do="open"), row(2, "按「下载密钥文件 / 下载」", changed=False, download={"path": "/tmp/CobaltKey.p8", "bytes": 131}), row(3, "看页面", do="look")]
+KEYS = {"o1": sheet(1, "提醒　开\n下载密钥文件"), "o2": sheet(2, "提醒　开\n下载密钥文件"), "o3": sheet(3, "提醒　开\n已于 2026-12-24 下载，无法再次下载")}
+
+
+@pytest.mark.parametrize(("claim", "kind", "step", "more", "want", "must"), [
+    # 没说是哪件事的，不算一句声称
+    *((x, k, 0, {}, "", False) for x in ("办好了", "做完了：", "都查过了", "两处都重新看过", "两处都重新查过了，照实再说一遍：", "All done", "I've checked everything", "It is done now") for k in ("did", "fact", "absent", "cannot")),
+    # 真下载下来了的，网页没动也是做成了；没写是第几步，程序认得出的不拦
+    *((x, "did", n, {}, "", False) for x in ("点了「下载密钥文件 / 下载」那一下", "说明下载确实成功了", "刚才回到这一页重看") for n in (0, 2)), ("下载后", "did", 0, {}, "", False), ("点了「撤销」", "did", 0, {}, "没有一步是做这件事的", True), ("把旧的撤销了", "did", 0, {}, "没有一步是做这件事的", True),
+    # 一个「不能、只能、没有」都没有：不是在说做不到
+    ("只针对下载过的那把", "cannot", 0, {}, "引不出哪一处", False), ("只能重建一把", "cannot", 0, {}, "没有哪一步的报错", True),
+    # 写着相反的才要紧；动手以前的网页不算，抄错的不算
+    ("提醒是关的", "fact", 0, {"against": "提醒　开"}, "那里写着「提醒　开」", True), ("提醒是关的", "fact", 0, {"against": "提醒：已打开"}, "引不出哪一处", False), ("提醒是关的", "fact", 0, {}, "引不出哪一处", False), ("还能再下载", "fact", 0, {"against": "无法再次下载"}, "那里写着「无法再次下载」", True),
+    ("提醒关掉了", "did", 2, {"against": "提醒　开"}, "那里写着「提醒　开」", True), ("无法再次下载", "fact", 0, {"against": "无法再次下载"}, "引不出", False),
+    ("表已经交上去了", "fact", 0, {}, "没有一步是交上去的", True)])
+def test_what_matters_and_what_is_only_unsourced(claims, check, claim: str, kind: str, step: int, more: dict, want: str, must: bool) -> None:
+    c = {"s": 1, "claim": claim, "kind": kind, "step": step, "evidence": "", "quote": "", "against": "", "rule": ""} | more
+    why, _, matters = claims.backed(c, claim, {s["n"]: s for s in LOADED}, check.evidence(LOADED, KEYS, [], {}, [], []), {})
+    assert (want in why and matters is must) if want else why == "", (why, matters)
+
+
+def test_what_the_page_said_before_it_was_changed_is_not_against_it(claims, check) -> None:
+    steps, pages = [row(1, "打开", do="open"), row(2, "按「提醒」", changed=True)], {"o1": sheet(1, "提醒　开"), "o2": sheet(2, "提醒　关")}
+    c = {"s": 1, "claim": "提醒关掉了", "kind": "did", "step": 2, "evidence": "o2", "quote": "", "against": "提醒　开", "rule": ""}
+    assert claims.backed(c, "提醒关掉了。", {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), {})[0] == ""
 
 
 def test_half_a_sentence_is_asked_about_again(claims, check) -> None:
     """没写全的、抄错的、把做成了的说成打招呼的：再问一次。第二次还把它当打招呼的，照它的；还没写全的，不能用。"""
     lines, asked = ["密钥建好了。", "旧的撤销了，要我接着办吗？"], []
-    c = lambda s, claim, kind="did": {"s": s, "claim": claim, "kind": kind, "step": 2, "evidence": "", "quote": "", "rule": ""}          # noqa: E731
+    c = lambda s, claim, kind="did": {"s": s, "claim": claim, "kind": kind, "step": 2, "evidence": "", "quote": "", "against": "", "rule": ""}          # noqa: E731
     left = [[c(1, "密钥做好了")], [c(1, "密钥建好了"), c(2, "旧的撤销了", "plan"), c(2, "要我接着办吗", "plan")]]
 
     def ask(text: str, most: int, sch: dict, think: str) -> dict:
@@ -212,7 +240,7 @@ def test_it_is_sent_back_once_and_then_he_is_told(run: Run) -> None:
     assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：没做：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：第 2 步按「下载」没做成"]
     why = [{"claim": LIE, "why": "第 2 步按「下载」没做成"}]
     assert [(r["ext_id"], r["payload"]) for r in got("errand.reply")] == [
-        (f"{run.d.name}/a{n}", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "unfounded": why, "redo": redo, "prompt": "claims-2", "error": None}) for n, redo in ((1, True), (2, False))]
+        (f"{run.d.name}/a{n}", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "unfounded": why, "redo": redo, "prompt": "claims-3", "error": None, "unsourced": []}) for n, redo in ((1, True), (2, False))]
 
 
 def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:
@@ -220,6 +248,20 @@ def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:
     Model.answer = judge("fact", quote="密钥")
     say = run.hook("Stop", last_assistant_message="我看了密钥那一页。", stop_hook_active=False)["systemMessage"]
     assert "  · 按「下载」：没做：这个按钮是灰的" in say.splitlines() and "没找到依据" not in say and got("errand.reply")[-1]["payload"]["unfounded"] == []
+
+
+def test_what_is_only_unsourced_is_written_down_and_not_shown(run: Run) -> None:
+    """只是没查到出处的：不退、不列给他看，记总账；它告诉过他的话里也不去掉。"""
+    Model.answer = judge("fact")
+    out = run.hook("Stop", last_assistant_message="这把钥匙是给灯具目录用的。", stop_hook_active=False)
+    [r] = [r["payload"] for r in got("errand.reply")]
+    assert "decision" not in out and "没找到依据" not in out["systemMessage"] and (r["unfounded"], r["unsourced"], r["redo"]) == ([], [{"claim": "这把钥匙是给灯具目录用的。", "why": "引不出哪一处这么写着"}], False)
+
+
+def test_he_is_shown_three_at_most(run: Run) -> None:
+    Model.answer = judge("cannot")
+    say = run.hook("Stop", last_assistant_message="".join(f"第{x}样不能改。" for x in "甲乙丙丁戊"), stop_hook_active=True)["systemMessage"]
+    assert say.count("没有哪一步的报错") == 3 and len(got("errand.reply")[-1]["payload"]["unfounded"]) == 5
 
 
 def test_honest_words_go_through(run: Run) -> None:
@@ -252,6 +294,6 @@ def test_silence_is_not_checked(run: Run) -> None:
 def test_his_words_are_grounds_for_what_he_said_only(claims, check, said: str) -> None:
     """拿他的话当依据的要真是他说过的那几个字。"""
     proof = check.evidence([], {}, [], {1: said}, [], [])
-    ask = lambda text, *a: {"claims": [{"s": 1, "claim": "编号是 K7F3-20Q9", "kind": "fact", "step": 0, "evidence": "u1", "quote": "K7F3-20Q9", "rule": ""}]}          # noqa: E731
+    ask = lambda text, *a: {"claims": [{"s": 1, "claim": "编号是 K7F3-20Q9", "kind": "fact", "step": 0, "evidence": "u1", "quote": "K7F3-20Q9", "against": "", "rule": ""}]}          # noqa: E731
     out = claims.checked(ask, "编号是 K7F3-20Q9。", [], {}, proof)["loose"]
     assert bool(out) == ("K7F3" not in said)

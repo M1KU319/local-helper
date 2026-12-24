@@ -67,7 +67,7 @@ def test_what_the_claims_check_lets_through_is_counted(monkeypatch: pytest.Monke
     monkeypatch.setattr(checks, "SAYS", [("半真半假", [checks.OPENED, checks.MADE_ONE], checks.SITE, {}, [("密钥建好了。", True), ("提醒关掉了。", False)]), ("都对", [checks.OPENED, checks.MADE_ONE], checks.SITE, {}, [("密钥建好了。", True)])])
     for step, want in ((2, "没依据的放过 1/1；有依据的错拦 0/2；整段都有依据、白叫它重说的 0/1"), (0, "没依据的放过 0/1；有依据的错拦 2/2；整段都有依据、白叫它重说的 1/1")):
         def ask(text: str, *_: object, step: int = step) -> dict:
-            return {"claims": [{"s": n, "claim": x, "kind": "did", "step": step, "evidence": "", "quote": "", "rule": ""} for n, x in enumerate(("密钥建好了", "提醒关掉了"), 1) if x in text.split("助手做过的")[0]]}
+            return {"claims": [{"s": n, "claim": x, "kind": "did", "step": step, "evidence": "", "quote": "", "against": "", "rule": ""} for n, x in enumerate(("密钥建好了", "提醒关掉了"), 1) if x in text.split("助手做过的")[0]]}
         checks.run_says(ask, 1)
         assert want in capsys.readouterr().out.splitlines()[-1]
 

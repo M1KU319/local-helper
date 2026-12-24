@@ -53,7 +53,7 @@ def wants(needs: list[str], submit: str = "now", said: str = "", form: str = "�
 def chat(text: str) -> dict:
     """假模型查它说的话：每一句都当打招呼。"""
     lines = re.findall(r"^(\d+)\. (.+)$", text.split("助手说的：\n")[1].split("\n\n助手做过的")[0], re.M)
-    return {"claims": [{"s": int(n), "claim": x, "kind": "plan", "step": 0, "evidence": "", "quote": "", "rule": ""} for n, x in lines]}
+    return {"claims": [{"s": int(n), "claim": x, "kind": "plan", "step": 0, "evidence": "", "quote": "", "against": "", "rule": ""} for n, x in lines]}
 
 
 def answers(*judged, needs: list[str] = NEEDS, submit: str = "now", said: str = "", form: str = "帮我"):
@@ -1446,7 +1446,7 @@ def test_words_for_an_ai_are_counted(folder) -> None:
 
 def test_the_order_of_what_he_is_told(check) -> None:
     reqs = [{"id": "r1", "text": "选加急", "status": "unmet", "reason": "没选", "evidence": []}]
-    said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的"}], "quoted": [{"claim": "不能退", "line": "发车前不能退票"}], "error": None}
+    said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的", "must": True}, {"claim": "页面是英文的", "why": "引不出哪一处这么写着", "must": False}], "quoted": [{"claim": "不能退", "line": "发车前不能退票"}], "error": None}
     told = check.told(check.conclude(reqs, []), reqs, {"number": None, "lines": [], "later": []}, [], ["提交：按「交」"], ["按「下载」：没做：灰的"], ["我猜的 1 处：城市"], said, ["a.test：1 句"])
     assert told.splitlines() == ["没办完。差：选加急（没选）", "改不回的，已经做了：", "  · 提交：按「交」", "这一轮没做成的：", "  · 按「下载」：没做：灰的", "我猜的 1 处：城市",
                                  "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "它说不能、只能，照的是网页上的这一句：", "  · 「不能退」：「发车前不能退票」", "网页里有写给 AI 的话：", "  · a.test：1 句"]

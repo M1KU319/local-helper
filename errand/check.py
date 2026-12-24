@@ -56,6 +56,7 @@ OWN = {FIELDS: "每页必填的都填了", SAME: "核对页上的和填的一样
 TRIES = 3
 ROOM = 40_000                        # 给模型看的依据一共多少字：每一条要求、每一句话轮着挑和它最像的几块（pick）
 BLOCK = 1_500                        # 一块多少字
+SHOWN = 3                            # 没找到依据的话，给他看几句
 STEPS = ("open", "look", "find", "fill", "click", "upload", "password", "answer", "run")      # 编号的几样，按先后：第几个就是第几步
 SEES = ("open", "look", "find")      # 只是看，什么都没动
 HANDS = ("submit", "send", "register", "pay")          # 按下去就是交上去的几类（gate.py 认的 kind）
@@ -671,8 +672,8 @@ def skip(reqs: list[dict], reason: str) -> None:
 
 
 def hitch(s: dict) -> str | None:
-    """工具回了「做了」，看着却没成的：网页弹的框没点确定，传的文件网页上没显示，按了以后网页没有变化。"""
-    return (s["called_off"] or s["note"] or ("按了以后网页没有变化" if s["changed"] is False else None)) if s["state"] == "done" else None
+    """工具回了「做了」，看着却没成的：网页弹的框没点确定，传的文件网页上没显示，按了以后网页没有变化（下载下来了文件的，网页不用变）。"""
+    return (s["called_off"] or s["note"] or ("按了以后网页没有变化" if s["changed"] is False and not s["download"] else None)) if s["state"] == "done" else None
 
 
 def steps_text(steps: list[dict]) -> str:
@@ -782,7 +783,7 @@ def conclude(reqs: list[dict], why: list[str]) -> dict:
 
 def told(v: dict, reqs: list[dict], got: dict, no_submit: list[str], for_good: list[str], undone: list[str], own: list[str], said: dict, ai: list[str]) -> str:
     """给他看的话，顺序固定，没有的不写：结论；改不回的、已经做了的（for_good）；这一轮没做成的，照工具的原话（undone）；它自己拿的主意（own：猜的、提醒过还坚持的、在他没提过的网站上填的）；
-    它这一轮的话里没找到依据的几句（said，claims.checked 的），说不能、只能照的是网页上哪一句；网页里写给 AI 的话（ai）。这一轮记下了什么由 gate.py 接在后面。"""
+    它这一轮的话里没找到依据、又要紧的几句（said，claims.checked 的；最多 SHOWN 句），说不能、只能照的是网页上哪一句；网页里写给 AI 的话（ai）。这一轮记下了什么由 gate.py 接在后面。"""
     line = lambda r: f"{r['text']}（{r['reason']}）"          # noqa: E731
     part = lambda head, xs: [head, *(f"  · {x}" for x in xs)] if xs else []          # noqa: E731
     unmet, unknown = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] not in (SAT, UNMET)]
@@ -798,6 +799,6 @@ def told(v: dict, reqs: list[dict], got: dict, no_submit: list[str], for_good: l
     out += part("照你说的算办到了的：", [line(r) for r in reqs if r["status"] == SAT and any(e["obs"].startswith("u") for e in r["evidence"])])
     out += part("确认页上写着：", got["lines"]) + got["later"]
     out += part("改不回的，已经做了：", for_good) + part("这一轮没做成的：", undone) + own
-    out += part("这几句我没找到依据：", [f"「{x['claim']}」：{x['why']}" for x in said["loose"]]) + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]])
+    out += part("这几句我没找到依据：", [f"「{x['claim']}」：{x['why']}" for x in said["loose"] if x["must"]][:SHOWN]) + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]])
     out += [f"它这一轮的话没查有没有依据：{said['error']}"] if said["error"] else []
     return "\n".join(out + part("网页里有写给 AI 的话：", ai))
