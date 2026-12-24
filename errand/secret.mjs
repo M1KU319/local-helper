@@ -131,8 +131,8 @@ const size = (el) => (el.isConnected ? (el.control ?? el).value.length : null);
 const whose = (el) => [...((el.control ?? el).form ?? document).querySelectorAll('input')].find((x) => x.type !== 'password' && x.matches(':autofill'))?.value ?? '';      // Chrome 在账号那一格填的是谁
 const owner = new Map(), alike = (a, b) => !a || !b || a.toLowerCase().includes(b.toLowerCase()) || b.toLowerCase().includes(a.toLowerCase());      // owner：哪一张网页上，Chrome 填的是谁的密码
 
-/** g 关卡放行的那一行，h 那一格；tab 哪个标签页，cell 这一格的键，cells 这一页上每个密码格的键；step 等一样东西，touch 在网页上动一下，signal 他按了停。返回 { origin, account, from, said } */
-export async function password(g, h, { tab, cell, cells }, { step, touch, signal }) {
+/** g 关卡放行的那一行，h 那一格；tab 哪个标签页，cell 这一格的键，cells 这一页上每个密码格的键；step 等一样东西，touch 在网页上动一下，signal 他按了停，ready 正要填的时候再看一眼（价钱变了就停）。返回 { origin, account, from, said } */
+export async function password(g, h, { tab, cell, cells }, { step, touch, signal, ready }) {
   const { account, make = false } = g.input, at = await step(h.evaluate(looking)), { origin } = at;
   if (!at.safe || origin === 'null') throw new Error(`没做：${origin} 不是加密的网页（https），密码不填在这里。告诉用户。`);
   if (/[\0-\x1f\x7f]/.test(account)) throw new Error('没做：账号里有换行这样的字。');
@@ -145,6 +145,7 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
   const done = (from) => ({ origin, account, from, said: FROM[from] });
   // 先记下这一轮再填：填够位数网页自己交上去的，也算填过一回。Playwright 的报错里抄着填的值，一个字都不往外带，只认是哪一种
   const put = async (from, value, more) => {
+    await ready();
     if (at.locked) await touch(() => h.click({ timeout: 5000 }));      // 点了才让打字的
     start({ from, value, ...more });
     let why = '', n = null;
@@ -184,6 +185,7 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
   if (tried.length >= MOST) throw new Error(`没做：这件事里已经往 ${origin} 填过 ${tried.length} 回 ${who} 的密码，现在又来要：${lost.length ? `上一回没登上（${why}）` : '分不清是登录过期了还是密码不对'}。不再填，免得账号被锁。告诉用户，请他自己在浏览器里登录，登好了接着办。`);
   if (lost.length > 1 && told === null) throw new Error(`没做：${who} 在 ${origin} 的密码连着填了两回，都没登上（${why}），不再试，免得账号被锁。告诉用户；他在对话里说了对的，再来。`);
   if (at.auto && !lost.some((x) => x.from === 'chrome') && alike(owner.get(at.doc), account)) {      // 人点一下网页，Chrome 才把值放给它；只看长度，不读值
+    await ready();
     await touch(() => h.click({ timeout: 5000 }));
     if (await step(h.evaluate(size))) {
       const he = await step(h.evaluate(whose));

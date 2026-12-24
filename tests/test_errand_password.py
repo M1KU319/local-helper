@@ -234,6 +234,18 @@ def test_a_password_that_does_not_go_in(login: Tool, fakes: Fakes) -> None:
     clean(login, fakes, "很长的密码-12345")
 
 
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_price_went_up_before_the_pay_password(login: Tool, fakes: Fakes, asked: bool) -> None:
+    """支付密码填够位数就付了：填以前和按付款一样再比一遍价钱。问过他的比框里写的；没问过的（价钱那时候还没出来），多出一句应付就先不填。"""
+    Site.pages["/pay"] = page("收银台", """<p id=due>%s</p><label>支付密码 <input type=password maxlength=6 oninput="if (value.length === 6) fetch('/in', { method: 'POST', body: 'due=' + due.textContent })"></label><button onclick="due.textContent = '应付 ¥980'">刷新</button>""" % ("应付 ¥680" if asked else "加载中"))
+    fakes.keep(f"{login.origin}|{KEY}", "583920")
+    login.do("open", {"url": login.origin + "/pay"})
+    given = login.gate("password", {"ref": login.ref('textbox "支付密码'), "account": KEY}, "ask" if asked else "allow", named=True, **{"kind": "pay", "pay": {"line": "应付 ¥680", "amount": "¥680", "payee": ""}} if asked else {})
+    login.click('button "刷新')
+    bad, text = login.call("password", given)
+    assert bad and ("网页上的钱变了：原来「应付 ¥680」「¥680」，现在「应付 ¥980」" if asked else "网页刚多出这一句：「应付 ¥980」") in text and Site.got == [] and login.marks(login.n - 1) == {"t"}, text
+
+
 def test_only_password_cells(login: Tool, fakes: Fakes) -> None:
     """不是密码格的不填；http 的网站不填（本机的除外，上面几项都是）。"""
     fakes.keep(f"{login.origin}|lu@example.com", "abc-12345")

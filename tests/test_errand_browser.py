@@ -290,7 +290,7 @@ PAYING = {                                                           # 付款的
     "没变": ("1", None), "焦点换了": (CHANGES["焦点换了"][0], None), "他改了一格": (CHANGES["他改了一格"][0], None), "多了一个大标题": (CHANGES["多了一个大标题"][0], None),
     "填了卡号": ("document.querySelector('form').insertAdjacentHTML('beforeend', '<label>银行卡号 <input name=card value=4000></label>'); fee.insertAdjacentHTML('afterend', '<p>Visa 尾号 1234</p>')", None),
     "别处的价变了": (CHANGES["价钱变了"][0], None), "别处多出一句钱": (CHANGES["多出一句钱"][0], None),
-    "给他看的那一句变了": ("left.textContent = '请在 14 分 58 秒内付款 800 元，剩余 14:58'", "「请在 …内付款 800 元，剩余 …」"), "给他看的那一句没了，原来就写着的另一个价还在": ("left.remove()", "刚才给用户看的「请在 14 分 59 秒内付款 80 元"),
+    "给他看的那一句变了": ("left.textContent = '请在 14 分 58 秒内付款 800 元，剩余 14:58'", "「请在 …内付款 800 元，剩余 …」"), "给他看的那一句没了，原来就写着的另一个价还在": ("left.remove()", "原来「请在 14 分 59 秒内付款 80 元，剩余 14:59」"),
     "只是倒计时走了": (CHANGES["倒计时走了一秒"][0], None), "边上的广告一直在换价": ("setInterval(() => { crowd.textContent = '限时抢购 ¥' + Date.now() % 1000 + ' 起' }, 30)", None),
     "按钮上的字换了": (CHANGES["按钮上的字换了"][0], "上面的字"), "网页清空了一格": (CHANGES["网页清空了一格"][0], "现在空了"),
 }
@@ -313,7 +313,52 @@ def test_the_amount_is_in_a_cell(tool: Tool, line: str, code: str, goes: bool) -
     given = tool.gate("click", {"ref": tool.ref('button "确认')}, "ask", pay={"amount": "", "payee": "", "line": line})
     poke(code)
     bad, text = tool.call("click", given)
-    assert (bad, Site.hits) == ((False, ["/sent"]) if goes else (True, [])) and (goes or "网页上的钱变了：刚才给用户看的「金额：500」现在没有了" in text), text
+    assert (bad, Site.hits) == ((False, ["/sent"]) if goes else (True, [])) and (goes or "网页上的钱变了：原来「金额：500」，现在" in text), text
+
+
+SEND = "fetch('/sent', {method: 'POST'})"
+ORDER = f"""<h1>确认订单</h1><p>商品 ¥680</p><p id=due>应付 ¥680</p><p id=to>收款人：陆遥</p><p id=ship>运费 ¥10 一件</p><label><input type=checkbox id=auto onchange="{SEND}">自动续费</label><button onclick="{SEND}">确认支付</button>"""
+UP, SHIP = "due.textContent = '应付 ¥980'", "ship.textContent = '运费 ¥12 一件'"
+
+
+@pytest.mark.parametrize("decision,line,amount,payee,code,why", [
+    ("ask", "", "¥680", "", UP, "原来「应付 ¥680」，现在「应付 ¥980」"), ("ask", "", "¥680", "", SHIP, ""), ("ask", "应付 ¥680", "¥680", "陆遥", "1", ""), ("ask", "应付 ¥680", "¥680", "陆遥", "to.textContent = '收款人：郑小满'", "原来「陆遥」"),
+    ("ask", "", "", "", UP, "原来「应付 ¥680」，现在「应付 ¥980」"), ("ask", "", "", "", SHIP, "现在「运费 ¥12 一件」"), ("ask", "", "", "陆遥", UP, "原来「应付 ¥680」"), ("ask", "", "", "", "1", ""), ("allow", "", "¥680", "", UP, "原来「应付 ¥680」"), ("allow", "", "¥680", "", "1", "")])
+def test_the_price_went_up_while_the_box_was_open(tool: Tool, decision: str, line: str, amount: str, payee: str, code: str, why: str) -> None:
+    """付钱的那一下，动手以前再比一遍：框里写的那一句、金额、付给谁都要还在，都没写的比说钱的那几句。跟着一笔来的确认（没再弹框）也一样。"""
+    visit(tool, ORDER)
+    given = tool.gate("click", {"ref": tool.ref('button "确认支付')}, decision, kind="pay", pay={"line": line, "amount": amount, "payee": payee})
+    poke(code)
+    bad, text = tool.call("click", given)
+    assert (bad, Site.hits) == ((True, []) if why else (False, ["/sent"])) and (not why or text.startswith("没做：网页上的钱变了：") and why in text), text
+
+
+@pytest.mark.parametrize("code,goes", [(UP, False), ("1", True)])
+def test_a_switch_that_costs(tool: Tool, code: str, goes: bool) -> None:
+    """一打开就扣钱的开关，问过他的：打开以前也比一遍。"""
+    visit(tool, ORDER)
+    given = tool.gate("fill", {"ref": tool.ref('checkbox "自动续费'), "value": "勾上", "basis": "said", "source": "开自动续费"}, "ask", kind="pay", pay={"line": "应付 ¥680", "amount": "¥680", "payee": ""})
+    poke(code)
+    bad, text = tool.call("fill", given)
+    assert (bad, Site.hits) == ((False, ["/sent"]) if goes else (True, [])) and (goes or "网页上的钱变了" in text), text
+
+
+def test_a_price_that_comes_late(tool: Tool) -> None:
+    """它看的时候还在加载，按的时候已经写着要扣多少：不按，说多出来的是哪一句；程序重新看过，再来就按。"""
+    visit(tool, f'<h1>确认</h1><p id=due>加载中</p><button onclick="{SEND}">确认</button>')
+    given = tool.gate("click", {"ref": tool.ref('button "确认')})
+    poke("due.textContent = '应付 ¥680，按下即从尾号 4410 的卡扣款'")
+    bad, text = tool.call("click", given)
+    assert bad and text.startswith("没做：网页刚多出这一句：「应付 ¥680，按下即从尾号 4410 的卡扣款」。再按一次，程序会重新看") and Site.hits == [] and any("¥680" in x for x in tool.state["terms"]), text
+    assert not tool.do("click", {"ref": tool.ref('button "确认')})[0] and Site.hits == ["/sent"]
+
+
+def test_a_total_that_keeps_growing(tool: Tool) -> None:
+    """一直在加的合计：只拦一次，再来就按。"""
+    visit(tool, f"""<h1>资料</h1><p id=ad>今日合计 ¥101</p><button onclick="{SEND}">下一步</button><script>setInterval(() => {{ ad.textContent = '今日合计 ¥' + Date.now() % 100000 }}, 30)</script>""")
+    bad, text = tool.do("click", {"ref": tool.ref('button "下一步')})
+    assert bad and "网页刚多出这一句" in text and Site.hits == [], text
+    assert not tool.do("click", {"ref": tool.ref('button "下一步')})[0] and Site.hits == ["/sent"]
 
 
 def test_a_price_that_keeps_changing(tool: Tool) -> None:
