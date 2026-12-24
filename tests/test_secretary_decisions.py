@@ -44,7 +44,7 @@ def by_point(ds: list[dict]) -> dict[str, list[dict]]:
 
 
 def day_time(ms: int) -> str:
-    return decisions.day_time(datetime.fromtimestamp(ms / 1000).astimezone())
+    return decisions.day_time(datetime.fromtimestamp(ms / 1000).astimezone(), datetime.now())
 
 
 # ───────────── 聊天里明说的提醒（第 7、8 处） ─────────────
@@ -314,7 +314,7 @@ def test_decisions_go_with_the_conversation_turns_memo_and_check(lh, env, tmp_pa
     env.w.upload([note("n1", "暗号甲乙丙", "2026-12-01T08:00:00")])
     env.project()
     lh.local.keywords = ["暗号甲乙丙"]
-    lh.local.answers[ASKED] = {"reminders": [{"what": "对暗号", "when": "明天下午3点", "repeat": None, "until": None}]}
+    lh.local.answers[ASKED] = {"reminders": [{"what": "对暗号甲乙丙", "when": "明天下午3点", "repeat": None, "until": None}]}
     lh.local.answers[INFERRED] = {"followups": []}
     follow(c.send(conv, uid(), "明天下午3点提醒我对暗号甲乙丙"))
     lh.wait(lambda: len(rows(env, conversation_id=conv)) == 6)

@@ -119,7 +119,7 @@
     "how": {
      "rule": "取开始的时刻",
      "said": "明天下午三点",
-     "parser": "phrase-1",
+     "parser": "phrase-2",
      "parsed_as": "明天下午三点"
     }
    }
