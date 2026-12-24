@@ -1,7 +1,9 @@
 """文件库：本机的一个目录（LOCAL_HELPER_BLOB_DIR）。blobs/ 是文件，inbox/ 是封存的批次，tmp/ 是还没放进来的。
 
 所有文件都按内容指纹（SHA-256）命名，所以同一个文件只存一份，重传不会重复。
-传上来的文件进文件库都走 known、keep（8090 的 PUT /v1/blobs/…，秘书入口的分块上传 secretary/uploads.py）。
+传上来的文件进文件库都走 present、keep（8090 的 PUT /v1/blobs/…，秘书入口的分块上传 secretary/uploads.py）。
+“有没有这个文件”只问 present：登记着、文件也在、大小对得上才算有。登记着、文件没了的，再传一遍就补上；
+常驻的投影器每天核对一次少了几个（erase.check_files）。
 “放进来并登记”（keep）和“查没有记录在用、再删”（erase.finish_files）拿同一把锁：收件的锁（ingest.LEDGER_LOCK）。
 登记着、一直没有记录用的，erase.sweep_unused 删；放进来了、没登记成的，照 tmp/ 里留着的那一个删（erase._clean_tmp）。从不扫 blobs/ 找没登记的。
 """
@@ -11,7 +13,7 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator
 
 
 def blob_key(sha256: str) -> str:
@@ -24,15 +26,18 @@ class HashMismatch(ValueError):
         self.expected, self.actual = expected, actual
 
 
-def known(conn, sha256: str) -> dict | None:
-    """文件库里已经有这个文件（登记过）：{sha256, byte_size, mime}；没有是 None。"""
-    return conn.execute("SELECT sha256, byte_size, mime FROM blobs WHERE sha256 = %s", (sha256,)).fetchone()
+def present(conn, store: "BlobStore", shas: Iterable[str]) -> dict[str, dict]:
+    """这些文件里文件库有的：登记着，文件也在，大小和登记的一样。返回 {指纹: {sha256, byte_size, mime}}，没有的不在里面。
+    刚编出来、还等着放进去的 MP4（erase_files）也算没有。"""
+    rows = conn.execute("SELECT sha256, byte_size, mime FROM blobs WHERE sha256 = ANY(%s)", (list(shas),)).fetchall()
+    return {r["sha256"]: r for r in rows if store.size(blob_key(r["sha256"])) == r["byte_size"]}
 
 
 def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str | None, actual: str) -> None:
     """传完的一个文件进文件库。path 是 store.tmp_dir() 里的临时文件，actual 是收的时候算出的指纹；指纹对不上：抛 HashMismatch。
     先放进文件库再登记：顺序反了会出现“有记录、没文件”。临时文件留着（硬链接，不多占地方），调用方在事务提交以后删：
     没登记成（出错、断电）的，后台活照留下的它认出来，连放进去的那一份一起删（erase._clean_tmp）。
+    登记着、文件没了的（present 说没有）：放回去，登记那一行照这一次的大小、时刻写（ingest.register_blob）。
     落盘慢，在拿锁以前做；锁里只改名、登记：清理的那一头（erase.finish_files）也拿这把锁，看到的要么是放进来以前，要么是登记以后。
     彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep）。"""
     from .ingest import LEDGER_LOCK, register_blob     # ingest 引着这个模块
@@ -74,6 +79,13 @@ class BlobStore:
 
     def has(self, key: str) -> bool:
         return (self.root / key).is_file()
+
+    def size(self, key: str) -> int | None:
+        """这个文件多少字节；没有是 None。"""
+        try:
+            return (self.root / key).stat().st_size
+        except FileNotFoundError:
+            return None
 
     def put_file(self, key: str, path: str) -> None:
         """把 tmp/ 里写好、落了盘的一个文件放进来（只改名）。"""

@@ -18,7 +18,7 @@ from test_secretary_memory import explain, fact, found, habit, heads, say
 from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
-from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, ledger,
+from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, correct, decisions, followups, heartbeat, ledger,
                                     memory, memos, remember, rules, when)
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer
@@ -145,7 +145,7 @@ def test_app_changes_become_corrections_on_the_decision(lh, env):
     c.reminder(late, due_ms=ledger.ms(now + timedelta(minutes=10)))
     c.reminder(late, status="done")
     every = asked_record(env, "吃药", now + timedelta(hours=2), repeat=when.cli_repeat("daily", now + timedelta(hours=2), None))
-    c.reminder(every, skip="next")
+    c.reminder(every, skip="next", due_ms=ledger.ms(now + timedelta(hours=2)))
     fired = asked_record(env, "伸懒腰", now + timedelta(days=1), fired=now - timedelta(minutes=1),
                          repeat=when.cli_repeat("daily", now - timedelta(minutes=1), None))
     c.reminder(fired, due_ms=ledger.ms(now + timedelta(minutes=10)))
@@ -439,7 +439,7 @@ def test_chat_retime_and_skip_only_this_time(lh, env):
         assert head(env, rid) == was
     # 没认出是哪一次：不动，请云端问
     talk(lh, c, conv, "练琴这两天不用提醒", [{"target": "r1", "action": "cancel", "when": None, "once": True}])
-    assert head(env, rid) == was and found(cloud_user(lh), "他说「练琴」有一次不用提醒，但没认出是哪一次（没说清是哪几天），没动。请问他是哪天的")
+    assert head(env, rid) == was and found(cloud_user(lh), "他说「练琴」有的不用提醒，但没认出是哪几次（没说清是哪一次），没动。请问他是只有哪天的不用，还是以后都不用")
 
 
 def test_a_message_that_mentions_a_reminder_is_looked_at(lh, env):
@@ -523,7 +523,7 @@ def test_two_reminders_that_fit_his_words_equally(text, target, when, more, riva
     shown = {k: {"kind": "chat.reminder", "p": {"text": t}, "here": k in ("r1", "r2")} for k, t in texts.items()}
     ids = {t: k for k, t in texts.items()}
     found_ = [{"target": ids[t], "action": "cancel", "when": when} for t in (target, *more)]
-    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_)] == rival
+    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_, datetime(2026, 12, 9, 14, 20))] == rival
 
 
 def test_the_list_of_reminders_is_capped(lh, env):
@@ -793,7 +793,7 @@ def test_deadline_reminders_and_the_lead_habit(lh, env):
     assert (t["basis"], t["why"]) == ("self", f"你说“明天下午五点前”，截止是 {cut}，我定在提前 1 小时")
     rid = remind(lh, c, conv, "最晚明天下午五点把合同寄出去，提醒我", "寄合同", "明天下午五点", deadline=True)
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone() == tomorrow - timedelta(hours=1)
-    assert head(env, rid)["how"]["deadline_by"] == "model"
+    assert head(env, rid)["how"]["deadline_by"] == "最晚" and head(env, rid)["how"]["whole"] == "最晚明天下午五点"
     rid = remind(lh, c, conv, "后天之前把房租交了，提醒我", "交房租", "后天之前")
     day = tomorrow + timedelta(days=1)
     (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
@@ -873,7 +873,7 @@ def test_habits_govern_the_window_and_the_daily_count(lh, env):
 
 @pytest.mark.weekly
 def test_weekly_number(lh, env):
-    """星期一：上周它自己定了几处（分开数）、你改了几处，发在“秘书”对话里；只发一次；都是 0 不发。
+    """上周它自己定了几处（分开数）、你改了几处，这一周第一次心跳发在“秘书”对话里（不一定是星期一）；只发一次；都是 0 不发。
     “它替你定的”那一页最上面是这一周到现在的两个数。"""
     c = lh.client()
     today = datetime.now().astimezone()
@@ -889,17 +889,19 @@ def test_weekly_number(lh, env):
                                                  "created_ms": t, "action": "cancel", "point": None, "reason": None}, t))
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, SERVER, recs, 1 << 20)
-    lh.beat(monday)
+    lh.beat(monday + timedelta(days=2))                       # 星期一、二没开机：星期三开机，照发上周的
     (m,) = proactive(env, "weekly")
     assert m["text"] == (f"上周（{last.month} 月 {last.day} 日–{(last + timedelta(days=6)).month} 月 "
                          f"{(last + timedelta(days=6)).day} 日）我自己定了 7 处（听出来的提醒 2、跟进 1、自己定的时间 1、"
                          "压住没说 1、悄悄标完成 1、看清单后告诉你的 1），你改了 1 处。每一处在“它替你定的”里能看到。")
-    lh.beat(monday + timedelta(minutes=30))
+    lh.beat(monday + timedelta(days=2, minutes=30))
+    lh.beat(monday + timedelta(days=4))
     assert len(proactive(env, "weekly")) == 1
     lh.beat(monday + timedelta(days=7))                       # 这一周什么都没定：不发，只留底
     assert len(proactive(env, "weekly")) == 1
     assert lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.weekly'") == 2
-    # 这一周的两个数
+    # 这一周的两个数（钟拨回现在，不然这句话成了三周前说的）
+    lh.now = None
     rid = remind(lh, c, uid(), "明天提醒我交房租", "交房租", "明天")
     c.reminder(rid, status="cancelled")
     wk = c.decisions()["week"]
@@ -1064,6 +1066,27 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check(r("evening", "21:00"), "晚上的提醒放在九点") == {"kind": "evening", "at": "21:00"}
     assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
     assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
+
+
+@pytest.mark.parametrize("line, start, end, want", [
+    ("只在晚上十点到凌晨两点找我", 22, 2, "晚上"), ("晚上十点到早上六点可以找我", 22, 6, "晚上"), ("主动找我只在九点到二十一点", 9, 21, "白天"),
+    ("晚上 10 点到早上 8 点别找我", 8, 22, "白天"), ("早上八点以前、晚上十点以后别给我发消息", 8, 22, "白天"),
+    ("晚上 8 点到 12 点找我", 20, 24, "晚上"),
+    # 和他说的正好相反、不是他说的钟点：不认，这条只进提示词
+    ("晚上 10 点到早上 8 点别找我", 22, 8, None), ("只在晚上十点到凌晨两点找我", 2, 22, None), ("晚上十点以后、早上八点以前别给我发消息", 22, 8, None),
+    ("只在九点到二十一点找我", 9, 22, None), ("只在九点到二十一点找我", 9, 9, None),
+])
+def test_hours_may_cross_midnight_but_never_flip(line, start, end, want):
+    got = rules.check({"kind": "hours", "at": None, "start": start, "end": end, "n": None}, line)
+    assert got == (want and {"kind": "hours", "start": start, "end": end})
+    if want:
+        assert [rules.within((start, end), h) for h in (23, 12)] == [want == "晚上", want == "白天"]
+
+
+def test_hours_across_midnight_let_the_heartbeat_through():
+    day = datetime(2027, 3, 3, 0, 30).astimezone()
+    assert [heartbeat.in_window((22, 2), day.replace(hour=h)) for h in (0, 1, 2, 12, 21, 22, 23)] == [True, True, False, False, False, True, True]
+    assert rules.describe({"kind": "hours", "start": 22, "end": 2}) == "以后只在 22 点到第二天 2 点主动找你"
     lead = {"kind": "lead", "at": None, "start": None, "end": None}
     assert rules.check({**lead, "n": 24}, "有截止的事提前一天提醒我") == {"kind": "lead", "n": 24}
     assert rules.check({**lead, "n": 2}, "截止前两小时提醒我") == {"kind": "lead", "n": 2}
@@ -1191,7 +1214,7 @@ def test_correct_prompt_and_checks():
     now = datetime(2026, 12, 9, 14, 20).astimezone()
     p = correct.prompt(now, "那个不用了", {"r1": {"show": "提醒「交房租」"}})
     assert "r1：提醒「交房租」" in p and "{" not in p.split("只输出一个 JSON：", 1)[0].replace("{\"changes\": []}", "")
-    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "reason": " "}
+    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "which": None, "reason": " "}
     assert correct.check({"changes": [one]}) == [{**one, "what": "买牛奶", "reason": None}]
     for bad in ({**one, "action": "delete"}, {**one, "once": None}):
         with pytest.raises(BadAnswer):

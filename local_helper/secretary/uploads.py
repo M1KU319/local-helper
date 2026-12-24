@@ -22,7 +22,7 @@ from pathlib import Path
 from psycopg_pool import ConnectionPool
 
 from .. import erase
-from ..blobstore import BlobStore, HashMismatch, keep, known
+from ..blobstore import BlobStore, HashMismatch, keep, present
 from ..ingest import LEDGER_LOCK
 
 log = logging.getLogger("local_helper.secretary")
@@ -68,14 +68,14 @@ def _received(conn, store: BlobStore, device_id: str, sha256: str, received: int
 
 def held(conn, store: BlobStore, device_id: str, shas: list[str]) -> dict:
     """这些文件：文件库里已经有的（held），没有的（missing），没有的里面这台设备传到一半的收了多少（partial）。"""
-    have = {r["sha256"] for r in conn.execute("SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (shas,))}
+    have = present(conn, store, shas)
     partial = {}
     with conn.transaction():
         for r in conn.execute("SELECT sha256, received FROM uploads WHERE device_id = %s AND sha256 = ANY(%s)"
                               " AND received > 0 FOR UPDATE", (device_id, [s for s in shas if s not in have])).fetchall():
             if n := _received(conn, store, device_id, r["sha256"], r["received"]):
                 partial[r["sha256"]] = n
-    return {"held": sorted(have), "missing": sorted(set(shas) - have), "partial": partial}
+    return {"held": sorted(have), "missing": sorted(set(shas) - have.keys()), "partial": partial}
 
 
 def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, offset: int, size: int,
@@ -86,7 +86,7 @@ def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, o
     refused = None
     with pool.connection() as conn:
         with conn.transaction():
-            if known(conn, sha256):                   # 已经有了（以前传过，或者别的设备刚传完）：不用再传
+            if present(conn, store, [sha256]):        # 已经有了（以前传过，或者别的设备刚传完）：不用再传
                 if conn.execute("DELETE FROM uploads WHERE device_id = %s AND sha256 = %s",
                                 (device_id, sha256)).rowcount:
                     path.unlink(missing_ok=True)
@@ -154,7 +154,8 @@ def referenced(conn) -> None:
 
 def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:
     """清两样，返回（传到一半的删了几个，传完没人用的删了几个）：
-      · 传到一半的：KEEP 没有新的一块、文件库里已经有了（别的设备传完了）、设备吊销了；
+      · 传到一半的：KEEP 没有新的一块、文件库里已经有了（别的设备传完了）、设备吊销了。登记着、文件没了的不算有：
+        传到一半的这份正是来补它的；
       · 传完的（uploaded）：有记录引用了的不再管；还没有记录引用、设备吊销了的，从文件库里删掉，连登记。
     传到一半的文件在提交以前删。传完没人用的先去掉登记、记下要删的文件（erase_files）、提交，再删文件（erase.finish_files，
     和删除是同一段代码）：提交失败时文件还在，不会“登记着、文件没了”（那样 held 说有，手机就不再传）；提交以后没来得及删的，
@@ -162,10 +163,10 @@ def gc(pool: ConnectionPool, store: BlobStore) -> tuple[int, int]:
     第一样和后两步分开事务：chunk 先锁 uploads 的行、再拿收件的锁，第一样锁 uploads 的行时不能拿着收件的锁。"""
     with pool.connection() as conn:
         with conn.transaction():
+            have = present(conn, store, [r["sha256"] for r in conn.execute("SELECT sha256 FROM uploads")])
             parts = conn.execute(
                 "DELETE FROM uploads u USING devices d WHERE d.device_id = u.device_id AND (u.updated_at < now() - %s"
-                " OR d.revoked_at IS NOT NULL OR EXISTS (SELECT 1 FROM blobs b WHERE b.sha256 = u.sha256))"
-                " RETURNING u.device_id, u.sha256", (KEEP,)).fetchall()
+                " OR d.revoked_at IS NOT NULL OR u.sha256 = ANY(%s)) RETURNING u.device_id, u.sha256", (KEEP, list(have))).fetchall()
             for r in parts:
                 part_path(store, r["device_id"], r["sha256"]).unlink(missing_ok=True)
         with conn.transaction():

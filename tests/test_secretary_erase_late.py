@@ -18,7 +18,7 @@ from test_secretary_learn import corrs, learns, remind, retimed
 from test_secretary_proactive import proactive
 
 from local_helper import erase
-from local_helper.secretary import HABIT, INBOX, cli, correct, followups, ledger, memory
+from local_helper.secretary import HABIT, INBOX, cli, correct, followups, ledger, memory, push
 from local_helper.secretary.client import ApiError, follow
 
 WORD = "阿波罗"
@@ -161,7 +161,7 @@ def test_a_change_is_read_again_and_still_made(lh, env):
 
 
 def test_changes_already_made_are_not_made_twice(lh, env, monkeypatch):
-    """一句话改两处，第一处写好了、第二处写以前别的东西删了：不从头再来（会把改过的再改一遍），备注里说没看完。"""
+    """一句话改两处，第一处写好了、第二处写以前别的东西删了：改过的不再改一遍，第二处没动，备注里请云端问他。"""
     c = lh.client()
     other, conv = uid(), uid()
     remind(lh, c, other, f"后天提醒我接{WORD}", f"接{WORD}", "后天")
@@ -183,7 +183,7 @@ def test_changes_already_made_are_not_made_twice(lh, env, monkeypatch):
     monkeypatch.setattr(correct.Fix, "note", lambda self: notes.append(real_note(self)) or notes[-1])
     said(lh, c, "交水费改到后天上午十点，倒垃圾取消", correct=True, conv=conv)
     assert [x["action"] for x in corrs(env)] == ["retime"] and len(lh.local.asked(CORRECT)) == 1
-    assert "改了：" in notes[-1] and notes[-1].endswith(correct.NOT_CHECKED)
+    assert notes[-1].startswith("- 刚才已经改了：") and "没来得及做，没动" in notes[-1] and correct.NOT_CHECKED not in notes[-1]
 
 
 # ───────────── 后台的：口述备忘、到点的跟进、看清单、学、判断名字 ─────────────
@@ -320,8 +320,9 @@ def test_a_turn_that_carries_an_erased_habit_is_not_written(lh, env):
 
 @pytest.mark.parametrize("replies", [[(200, None)], [(503, "ServiceUnavailable")], [(400, "BadDeviceToken")], [(429, "TooManyRequests"), (200, None)]],
                          ids=["到了", "没发出去", "令牌作废", "等一会儿再试"])
-def test_a_push_receipt_after_the_message_is_erased(lh, env, replies):
+def test_a_push_receipt_after_the_message_is_erased(lh, env, monkeypatch, replies):
     """Apple 还没回，这条消息删了：回执照记（哪台设备、回了什么），不带标题、正文和消息的编号。"""
+    monkeypatch.setattr(push, "RING_WAITS", (0.2,))
     c = lh.client()
     c.push_token("ab" * 32)
 

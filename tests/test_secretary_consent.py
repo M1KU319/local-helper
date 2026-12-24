@@ -21,7 +21,7 @@ from test_secretary_proactive import proactive
 
 from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
-from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names
+from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, steps
 from local_helper.secretary.client import ApiError, follow
 
 WORDS = {"降压药": ("降压药", "健康"), "工资": ("工资", "钱"), "签证": ("签证", "身份和居留")}
@@ -210,7 +210,7 @@ def test_a_way_of_saying_it_the_words_miss(lh, path):
 
 
 def test_the_turn_he_says_it_in_stays_here(lh, env):
-    """他在对话里说了：这一轮只在本机答，不出卡片；停了哪几类写在备注和决定记录里；下一轮不带它。"""
+    """他在对话里说了：这一轮只在本机答，不出卡片；停了哪几类写在备注和决定记录里；这个对话后面也不发，别的对话里不带它。"""
     c = lh.client()
     conv = uid()
     c.set_consent("health", True)
@@ -220,7 +220,9 @@ def test_the_turn_he_says_it_in_stays_here(lh, env):
     assert (p["stay"], p["answered_by"], p["paused"], p["prompts"]["hush"], "outgoing" in p, "held" in p) == ("now", "local", ["health"], sensitive.HUSH_VERSION, False, False)
     assert "因为这句话，〈健康〉先不发给云端了" in p["local_note"] and learns(env) == []
     assert "你在对话里说到发不发云端" in [d for d in decided(env) if d["detail"].get("stopped")][-1]["why"]
-    chat(lh, c, conv, "现在几点", cloud=["三点。"])
+    chat(lh, c, conv, "现在几点")
+    assert (head(env, conv, 2)["stay"], lh.cloud.calls) == ("here", 0)
+    chat(lh, c, uid(), "现在几点", cloud=["三点。"])
     assert "消化" not in got_by_cloud(lh)
 
 
@@ -419,7 +421,7 @@ def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, later, bad
 
 
 @pytest.mark.parametrize("path", ["对话里说的（习惯）", "办事时说的"])
-def test_not_remembered_when_the_look_fails(lh, env, path):
+def test_not_remembered_when_the_look_fails(lh, env, monkeypatch, path):
     """记下一条以前看它的那一下连不上：整条不记，不会记了又当没有别往外说的意思。办事时说的过会儿再来。"""
     c = lh.client()
     down = [True]
@@ -440,6 +442,7 @@ def test_not_remembered_when_the_look_fails(lh, env, path):
     assert memory_lines(env) == []
     down[0] = False
     if path == "办事时说的":
+        monkeypatch.setattr(steps, "AGAIN", 0.0)                    # 别的问得成，只有这一问不成：隔一阵再试
         lh.app.read_errands()
         lh.wait(lambda: [e["hush"] for e in memory_lines(env)] == [False])
 
@@ -1025,9 +1028,9 @@ def test_a_reminder_finished_after_he_said_no(lh, env):
         remind(lh, ("去蓝色盒子那里", said if turn == 3 else None))
         chat(lh, c, conv, said)
         p = head(env, conv, turn)
-        assert "蓝色盒子" in p["local_note"] and p["stay"] and "held" not in p and "outgoing" not in p
+        assert "蓝色盒子" in p["local_note"] and p["stay"] == "here" and "held" not in p and "outgoing" not in p
     assert lh.cloud.calls == 0 and learns(env) == []
-    assert any("有的出自你说过别往外发的地方" in x for s in c.turn(conv, 3)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
+    assert any("这个对话里你说过别往外发" in x for s in c.turn(conv, 3)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
 
 
 def test_changing_a_reminder_made_in_a_held_turn(lh, env):
@@ -1519,7 +1522,7 @@ def test_lines_left_unread_are_looked_at_when_it_starts(lh, env, tmp_path):
 # ───────────── 云端没好好说完（B11） ─────────────
 
 @pytest.mark.parametrize("broken, why", [(["三点", CUT], "断"), (["三点", httpx.ReadError("reset")], "断"), (["三点", {"finish": "length"}], "截"), (["三点", {"finish": "content_filter"}], "拦"),
-                                         (["三点", {"finish": None}], "结束"), ([CUT], "断"), ([], "一个字都没答")], ids=["停在中间", "连接断在中间", "length", "content_filter", "没有结束标记", "一个字没说就断了", "一个字没说"])
+                                         (["三点", {"finish": None}], "结束"), ([CUT], "断"), ([], "一个字都没答"), ([" ", "\n\n"], "一个字都没答")], ids=["停在中间", "连接断在中间", "length", "content_filter", "没有结束标记", "一个字没说就断了", "一个字没说", "只有空白"])
 def test_half_an_answer_is_not_an_answer(lh, env, broken, why):
     c = lh.client()
     conv = uid()

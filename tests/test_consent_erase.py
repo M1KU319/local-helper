@@ -310,7 +310,7 @@ def test_a_turn_that_used_what_was_erased_is_not_history_any_more(lh, env):     
     assert forget_notes(env, 1)["turns"]["erased"] is False
     chat(lh, c, conv, "现在几点", cloud=["三点。"])
     assert head(env, conv, 4)["outgoing"]["history"] == [] and WORD not in str(lh.cloud.bodies[-1]) and "第二层" not in str(lh.cloud.bodies[-1])
-    assert "问：第几层" not in lh.local.asked("改写")[-1] and "问：第几层" in lh.local.asked("定下怎么查")[-1]
+    assert WORD not in lh.local.asked("改写")[-1] and "问：第几层" not in lh.local.asked("改写")[-1] and "问：第几层" in lh.local.asked("定下怎么查")[-1]
     chat(lh, c, conv, "那几号了", cloud=["二十三号。"])
     assert head(env, conv, 5)["outgoing"]["history"] == [4]
 

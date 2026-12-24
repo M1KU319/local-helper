@@ -245,7 +245,7 @@ def test_ask_end_to_end(env, tmp_path):
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
-    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": []}
+    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": [], "wait_why": None}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
@@ -950,7 +950,7 @@ def test_turn_comes_from_the_caller_and_stopping_is_recorded(env, tmp_path):
     device = env.scalar("SELECT device_id FROM devices WHERE device_id <> %s LIMIT 1", DEVICE)
     gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, device)
     # 入口补写的中断记录：记在网关名下，不带代号对照
-    gw._write("c9/1", gw.clock(), {"conversation": "c9", "turn": 1, "status": "failed", "error": "interrupted",
+    gw._write("c9/1", gw.clock(), {"conversation": "c9", "turn": 1, "question": "张三呢？", "status": "failed", "error": "interrupted",
                                    "error_code": "interrupted", "cloud_called": False})
     cloud.answers.append(["<人物1>在", "写代码，", "还没写完"])
     run = gw.ask("c9", 3, "张三在干什么？")
@@ -1059,19 +1059,20 @@ def test_what_the_words_miss_is_asked_first(env, tmp_path):
     assert ask(env, chat(env), "今天星期几")[-1]["type"] == "error" and len(cloud.bodies) == 1
 
 
-def test_the_model_is_not_asked_when_it_changes_nothing(env, tmp_path):
-    """词认出来了、又没有哪一类开着：不问。没配云端、一类都没开着：不问；有一类开着的，问，停的是以后。"""
+def test_every_question_is_read_once(env, tmp_path):
+    """每一句都问一次本机模型，记下认过了：词认出来了的、没配云端的、一类都没开着的也问，这一句以后能不能发照它算。有一类开着的，也停。"""
     local, _ = fakes(env, tmp_path)
     local.hush = {"says": "有"}
-    ask(env, chat(env), "别告诉云端：张三说了什么？")
-    assert local.hushed == []
-    env.http.app.state.cloud = None
-    ask(env, chat(env), "体检的结果就咱俩晓得")
-    assert local.hushed == []
-    grant(env, "health", True)
-    ask(env, chat(env), "体检的结果就咱俩晓得")
+    for n, (cloud, text) in enumerate([(True, "别告诉云端：张三说了什么？"), (False, "体检的结果就咱俩晓得"), (False, "体检的结果就咱俩晓得")], 1):
+        if not cloud:
+            env.http.app.state.cloud = None
+        if n == 3:
+            grant(env, "health", True)
+        got = ask(env, chat(env), text)[-1]
+        v = versions(env, f"{got['conversation']}/1")[-1]
+        assert (len(local.hushed), v["heeded"], v["stay"]) == (n, True, "now")
     with env.pool.connection() as conn:
-        assert len(local.hushed) == 1 and consent.now(conn)["health"]["send"] is None
+        assert consent.now(conn)["health"]["send"] is None
 
 
 def test_a_turn_kept_by_the_words_also_stops_the_topic(env, tmp_path):
@@ -1143,7 +1144,7 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], {"prompt_tokens": 100, "completion_tokens": 20})
     assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": []}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)
-    assert set(v["took_ms"]) == {"history", "plan", "also", "search", "note", "first_token", "local", "total"}
+    assert set(v["took_ms"]) == {"hush", "history", "plan", "also", "search", "note", "first_token", "local", "total"}
     ask(env, headers, "他是谁？", done["conversation"])
     past = f"问：张三约我几点开会？\n答：{done['answer']}\n>>>"
     assert past in local.prompts[-1] and past in local.others[-1]

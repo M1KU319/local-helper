@@ -147,6 +147,30 @@ struct MemoryTests {
         #expect(!m.memory!.contains { $0.id == again.id })
     }
 
+    /// 页停在旧的一句上：改、去掉、撤回、撤销都不写，带回现在的那一句，页上换成它；照现在的再点一次就成。
+    @Test func aStalePageNeverWritesOverAChange() async throws {
+        let (m, fake) = try model()
+        try await m.syncOnce(wait: 0)
+        try await m.loadMemory()
+        let old = m.memory![1]
+        var now = try await fake.rewrite(memory: old.id, "对花生和腰果过敏", seen: old.line)                 // 在 Mac 的文件里改的
+        await #expect(throws: SecretaryError.memoryChanged(now)) { try await m.rewrite(old, "对花生不过敏了") }
+        #expect(m.memory![1] == now && m.cache.memory[old.id]?.line == now.line)
+        await #expect(throws: SecretaryError.memoryChanged(now)) { try await m.drop(old) }
+        await #expect(throws: SecretaryError.memoryChanged(now)) { try await m.undo(old) }
+        #expect(try await fake.memory().memory[1] == now)
+        #expect(SecretaryError.memoryChanged(now).message.contains("「对花生和腰果过敏」"))
+
+        try await m.rewrite(old, now.line)                                                                  // 已经是要改成的样子
+        try await m.rewrite(m.memory![1], "只对花生过敏")
+        #expect(m.memory![1].line == "只对花生过敏")
+        try await m.drop(m.memory![1])
+        let gone = m.memory![1]
+        now = try await fake.rewrite(memory: old.id, "对虾过敏", seen: gone.line)
+        await #expect(throws: SecretaryError.memoryChanged(now)) { try await m.putBack(gone) }
+        #expect(m.memory![1] == now && now.status == .active)
+    }
+
     /// 刚去掉的几条留在原来的位置：跟在原来排在它前面、还在的那条后面；前面没有的放在这一类的最前。
     @Test func droppedOnesStayWhereTheyWere() {
         func e(_ id: String, _ section: String? = nil, dropped: Bool = false) -> MemoryEntry {

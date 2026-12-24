@@ -20,7 +20,7 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from . import (CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
                TRUSTED_SQL, VOICE_MEMO)
-from .rules import managed
+from . import rules
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
@@ -28,6 +28,7 @@ MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在
 # 发不发云端的授权（consent.py）都同步
 ERASE_SOURCE = "local-helper"       # 删除记录（ledger.erase）的来源，和 erase.SOURCE 一样（这里不引 erase：它引着这个包）
 SYNC_BYTES = 1 << 20          # 一页同步最多约 1 MiB
+OFFLINE = 60_000              # 见 late
 
 
 def now_ms() -> int:
@@ -36,6 +37,11 @@ def now_ms() -> int:
 
 def ms(t: datetime) -> int:
     return int(t.timestamp() * 1000)
+
+
+def late(said_ms: int, got_ms: int) -> bool:
+    """说完隔了 OFFLINE 以上才收到的话（手机断网时攒着的）：照说的那一刻算。差得不多的不算：几台设备的钟会差几秒。"""
+    return got_ms - said_ms >= OFFLINE
 
 
 # ───────────── 写 ─────────────
@@ -62,6 +68,12 @@ def head(conn: Connection, kind: str, ext_id: str) -> dict | None:
     """App 记录的当前版本（只认入口和 App 写的）。"""
     return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
                         f" AND {TRUSTED_SQL}" + _HEAD, (SOURCE, kind, ext_id)).fetchone()
+
+
+def versions(conn: Connection, kind: str, ext_id: str) -> list[dict]:
+    """App 记录的各个版本，先写的在前（只认入口和 App 写的，彻底删了的不算）。"""
+    return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s"
+                        f" AND r.erased_by IS NULL AND {TRUSTED_SQL} ORDER BY r.seq", (SOURCE, kind, ext_id)).fetchall()
 
 
 def turn_head(conn: Connection, conversation: str, turn: int) -> dict | None:
@@ -155,8 +167,8 @@ def reminder_obj(r: dict) -> dict:
 
 
 def memory_entry(r: dict) -> dict:
-    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）。"""
-    return {**r["payload"], "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。"""
+    return {**r["payload"], "rule": rules.known(r["payload"].get("rule")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
 def memory_obj(e: dict) -> dict:
@@ -167,7 +179,7 @@ def memory_obj(e: dict) -> dict:
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
+            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
 
 
 def correction_obj(r: dict) -> dict:

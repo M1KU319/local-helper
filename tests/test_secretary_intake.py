@@ -241,19 +241,19 @@ HOUR = 3600_000
 
 
 def test_a_message_written_offline_counts_from_when_he_wrote_it(lh):
-    """手机断着网，他说“明天上午九点提醒我”，二十几个小时以后才到：按他说的那天算。消息的时刻也是那时。"""
-    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None}]}
+    """手机断着网，他说“五天后上午九点提醒我”，二十几个小时以后才到：按他说的那天算。消息的时刻也是那时。"""
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "五天后上午九点", "repeat": None, "until": None}]}
     lh.cloud.answers.append(["记着了。"])
     c, conv, mid, wrote = lh.client(), uid(), uid(), ledger.now_ms() - 26 * HOUR
-    s, end = post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)
+    s, end = post(c, conv, mid, "五天后上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)
     assert (s, end["type"]) == (200, "done")
     (m,) = [i["message"] for i in c.sync("0")["items"] if i["type"] == "message" and i["message"]["role"] == "user"]
     assert m["created_ms"] == wrote
     tz = when.zone("Europe/London")
-    day = datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=1)
+    day = datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=5)
     due = lh.scalar("SELECT payload->>'due_ms' FROM records WHERE kind = 'chat.reminder' ORDER BY seq LIMIT 1")
     assert datetime.fromtimestamp(int(due) / 1000, tz) == datetime.combine(day, clock(9), tz)
-    assert post(c, conv, mid, "明天上午九点提醒我交报告", written_ms=wrote)[1]["type"] == "done" and messages(lh) == 1
+    assert post(c, conv, mid, "五天后上午九点提醒我交报告", written_ms=wrote)[1]["type"] == "done" and messages(lh) == 1
 
 
 def test_a_question_written_offline_is_looked_up_from_when_he_wrote_it(lh):
@@ -291,15 +291,15 @@ def test_a_written_time_that_is_not_one(lh, bad):
 
 def test_a_message_started_again_keeps_its_time(lh, monkeypatch):
     """断网攒着的一句收下了、没起来：重发时照它原来的时刻跑。"""
-    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None}]}
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "五天后上午九点", "repeat": None, "until": None}]}
     lh.cloud.answers.append(["记着了。"])
     c, conv, mid, wrote = lh.client(), uid(), uid(), ledger.now_ms() - 50 * HOUR
     break_once(monkeypatch, "线程")
-    assert post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[0] == 500
-    assert post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[1]["type"] == "done"
+    assert post(c, conv, mid, "五天后上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[0] == 500
+    assert post(c, conv, mid, "五天后上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[1]["type"] == "done"
     tz = when.zone("Europe/London")
     due = lh.scalar("SELECT payload->>'due_ms' FROM records WHERE kind = 'chat.reminder' ORDER BY seq LIMIT 1")
-    assert datetime.fromtimestamp(int(due) / 1000, tz).date() == datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=1)
+    assert datetime.fromtimestamp(int(due) / 1000, tz).date() == datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=5)
 
 
 # ───────────── 断在半路 ─────────────

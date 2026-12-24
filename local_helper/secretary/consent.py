@@ -61,6 +61,7 @@ from .rules import ONLY_CLICKS
 log = logging.getLogger("local_helper.secretary")
 ONCE, ALWAYS, NEVER = "once", "always", "never"
 ANSWERS = tuple(decisions.CLOUD_ANSWERS)
+TRIES = 3                   # 备忘里、办事时说的一段，问本机模型出错：当场再问，一共几次
 QUESTION = "这个问题要把你的{topics}信息发给云端的大模型（名字换成代号），它答得更好。发吗？"
 SPOKEN = {"line": "你写了一句说到发不发出去的话", "talk": "你在对话里说到发不发云端", "memo": "你在口述备忘里说到发不发云端",
           "errand": "你办事的时候说到发不发云端"}
@@ -151,7 +152,7 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, topics: list[str],
 
 def heard(app, said: list[tuple[str, int]], by: dict) -> Iterator[list[str]]:
     """备忘里、办事时他随口说的几段（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，那几类停下来（pause）。停一次给一次停了哪几类。
-    词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush），它认出来的再停一次。回答不成样子：当他说了。
+    词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush），它认出来的再停一次。回答不成样子、只有问它才出错的（Entrance.asking）：当他说了。
     连不上：抛 ModelUnavailable，过会儿整个再来一遍，已经停了的不变。"""
     def stop(told: list[tuple[list[str], int]]) -> list[str]:
         with app.pool.connection() as conn, conn.transaction():
@@ -161,7 +162,7 @@ def heard(app, said: list[tuple[str, int]], by: dict) -> Iterator[list[str]]:
         yield stopped
     for text, t in said:
         try:
-            says = sensitive.hush(app.ctx.vision, text)
+            says = app.asking(lambda: sensitive.hush(app.ctx.vision, text), TRIES)
         except BadAnswer as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
             says = True

@@ -29,7 +29,7 @@ from datetime import datetime
 from .. import erase, sensitive
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
-from ..vision import BadAnswer, ModelUnavailable, schema
+from ..vision import BadAnswer, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, consent, decisions, ledger, memory, rules, when
 from .when import day_time
 
@@ -83,7 +83,8 @@ def prompt(now: datetime, text: str, known: list[dict]) -> str:
 
 
 def check(ans: dict, known: dict[str, dict]) -> list[dict]:
-    """摘出的几件。same、replaces 只认给它看的、同一种的编号（别的当没有）；values 照 memory.check_values 查。"""
+    """摘出的几件。same、replaces 只认给它看的、同一种的编号（别的当没有）；values 照 memory.check_values 查，不对的是 None：照样记下，
+    等后台填（memory.fill），填好以前不发云端。"""
     items = ans.get("items")
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and x.get("type") in memory.KIND and isinstance(x.get("line"), str) and x["line"].strip()
@@ -92,16 +93,13 @@ def check(ans: dict, known: dict[str, dict]) -> list[dict]:
     out = []
     for x in items:
         kind, line = memory.KIND[x["type"]], " ".join(x["line"].split())
-        vals = memory.check_values(x.get("values"), line)
-        if vals is None:
-            raise BadAnswer(f"摘要记住的事的 values 不对：{json.dumps(x, ensure_ascii=False)[:500]}")
         same, rep = (x.get(k) if isinstance(x.get(k), str) and known.get(x.get(k), {}).get("kind") == kind else None
                      for k in ("same", "replaces"))
         # 两样指同一条：是换了说法（2026-12-20 真模型上「没说几点的提醒改成早上 7 点」对着记着的 8 点，两样都写了 h1）。
         # 当成重复会把新说法丢掉；一字不差的重复入口另按原句认
         same = None if same == rep else same
         section = x.get("section") if kind == FACT else None
-        out.append({"kind": kind, "line": line, "values": vals, "same": same, "replaces": rep,
+        out.append({"kind": kind, "line": line, "values": memory.check_values(x.get("values"), line), "same": same, "replaces": rep,
                     "section": section if section in memory.SECTIONS else "其他" if kind == FACT else None,
                     "rule": rules.check(x.get("rule"), line) if kind == HABIT else None})
     return out
@@ -117,7 +115,7 @@ class Hear:
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么摘：plan、words、errand（办事时说的，每一句都摘）
         self.made: list[dict] = []                   # 新记下的几条
-        self.kept_in: set[tuple[str, int]] = set()   # 备注里引着的、以前记的那几条出自哪几轮
+        self.kept_in: set[consent.Source] = set()    # 备注里引着的、以前记的那几条出自哪里
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断要记，或话里有“记住”这类字，就另起一个线程摘。"""
@@ -147,7 +145,7 @@ class Hear:
             self.lines = [NOT_CHECKED]
             self.app.job_error("remember", "记住你说的事", e)
 
-    later = False                                    # 本地模型连不上：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
+    later = False                                    # 没摘成：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
 
     @property
     def audit(self) -> str:
@@ -180,10 +178,10 @@ class Hear:
             if self.abort is not None:
                 self.abort.check()                       # 答完了才点的停止：也不记
             app.model_ok()
-            items = [{**x, "hush": memory.hushed(vision, x["line"], self.abort)} for x in check(ans, by_id)]
+            items = [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in check(ans, by_id)]
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
-            if self.later and isinstance(e, ModelUnavailable):
+            if self.later:
                 raise
             stopped = self.abort is not None and self.abort.fired      # 断开连接引起的错也算停止
             rec["error"], failed = ("cancelled", Cancelled("cancelled")) if stopped else (error_text(e), e)

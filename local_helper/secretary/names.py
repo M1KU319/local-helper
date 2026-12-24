@@ -15,7 +15,7 @@
     哪一级（LEVEL）：看着是地名的，和三关都过了、要写成公开的，都问。
   · 规矩改了，以前判的自己重判一遍（stale）：判成公开、还在「不换」里的地名和单位；判成拿不准、还在「待确认」里的（RULES 变了）。
     问过你的、你答过的不动，判成隐私的不动。以前拿不准的多，新名字先判，它们一次 PER_PASS 个，歇 IDLE 秒再来，不一直占着模型。
-  · 模型答得不合格式的：先当拿不准写进「待确认」（照样换代号），记下失败几次（failed），排到队尾，别的名字先判；失败满 FAILS 次不再问模型，
+  · 模型答得不合格式的、只有问它才出错的（Entrance.asking）：先当拿不准写进「待确认」（照样换代号），记下失败几次（failed），排到队尾，别的名字先判；失败满 FAILS 次不再问模型，
     留着在对话里问你。
   · 只在“音乐”这一类系统 App（MEDIA）里见过的（歌手、歌、节目）：不问模型，直接是公开；以后在别处又见到，重判（stale）。
   · 「关于我」「我的习惯」里记着的名字（memory.py 的 values）：不问模型，直接是隐私；程序以前判成公开、拿不准的也改回来。
@@ -406,11 +406,11 @@ def _judge(app, c: dict, since: int) -> str:
                "level": None, "prompt": None}
     else:
         try:
-            got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
-        except BadAnswer as e:                          # 先当你的隐私，排到队尾（unsettled）
+            got = app.asking(lambda: judge(app.ctx.vision, c["name"], c["count"], c["days"], lines))
+        except BadAnswer as e:                          # 答得不合格式、只有问它才出错：先当你的隐私，排到队尾（unsettled）
             app.job_error("names", "判断哪些名字是隐私", e)
             failed = c.get("failed", 0) + 1
-            got = {"verdict": UNSURE, "kind": OTHER, "what": f"本地模型答得不合格式，第 {failed} 次", "first": None, "look": None, "know": None,
+            got = {"verdict": UNSURE, "kind": OTHER, "what": f"{app.gist(e)}，第 {failed} 次", "first": None, "look": None, "know": None,
                    "level": None, "prompt": JUDGE_VERSION, "failed": failed}
     asked = got["prompt"] is not None
     if asked:
@@ -514,7 +514,7 @@ def consider(app, out: dict, free=lambda: True) -> None:
         out["private"] += 1
 
     def said(q: dict) -> None:
-        got = classify(vision, q["word"], q["line"])
+        got = app.asking(lambda: classify(vision, q["word"], q["line"]))
         app.model_ok()
         _settle(app, q, got["verdict"], got["kind"], f"你说「{q['line']}」", since=since, by=decisions.MODEL, model=vision.model, prompt=SAID_VERSION)
         out["said"] += 1

@@ -77,8 +77,36 @@ def said_leads(line: str) -> set[int]:
     return {n * u for n in said_numbers(line) for u in units}
 
 
+_BA = "(以前|之前|前|以后|之后|后)?"
+_SPAN = re.compile(rf"({_NUM.pattern})\s*(?:(?:点钟?|时|:00)\s*{_BA}|(?=[到至~–—-]))[^0-9零一二两三四五六七八九十]{{0,12}}"
+                   rf"({_NUM.pattern})\s*(?:点钟?|时|:00)\s*{_BA}")
+
+
+def said_window(line: str) -> tuple[int, int] | None:
+    """这句话说的允许的时段，从几点到几点（只到 12 小时制：上午下午由模型分）。说的是不许的（「晚上十点以后、早上八点以前别找我」
+    「10 点到 8 点别找我」）：反过来。看不出是哪一段：None。"""
+    m = _SPAN.search(line)
+    if m is None:
+        return None
+    a, b = _number(m[1]) % 12, _number(m[3]) % 12
+    if (m[2] or "").endswith("前") or (m[4] or "").endswith("后"):        # 「八点以前、十点以后」：说的是十点到八点
+        a, b = b, a
+    return (b, a) if re.search("别|不|勿|免", line) and not re.search("只|仅", line) else (a, b)
+
+
+def within(window: tuple[int, int], hour: int) -> bool:
+    """这个钟点在不在时段里。(22, 2) 是晚上 10 点到第二天 2 点。"""
+    a, b = window
+    return a <= hour < b if a < b else hour >= a or hour < b
+
+
+def window_text(window: tuple[int, int]) -> str:
+    a, b = window
+    return f"{a}–{b} 点" if a < b else f"{a} 点到第二天 {b} 点"
+
+
 def check(raw, line: str) -> dict | None:
-    """模型给的 rule → 程序用的；不是这几样、值不合理（上午定在 15 点、时段倒过来）：None（这条习惯只进提示词）。
+    """模型给的 rule → 程序用的；不是这几样、值不合理（上午定在 15 点、允许的时段和他说的正好相反）：None（这条习惯只进提示词）。
     钟点还要是这条习惯里说到的：2026-12-20 真模型上把提示词例子里的钟点照抄过来（「跟进的事都放在上午问」认成上午 10:00；
     改了提示词以后「只说下午的提醒都定在 4 点」又认成没说几点的定在 8:00），提示词挡不住，程序对一遍。"""
     if not isinstance(raw, dict) or raw.get("kind") not in KINDS:
@@ -100,12 +128,20 @@ def check(raw, line: str) -> dict | None:
         return {"kind": kind, "at": f"{int(m[1]):02d}:{m[2]}"}
     if kind == "hours":
         a, b = raw.get("start"), raw.get("end")
-        return {"kind": kind, "start": a, "end": b} if (isinstance(a, int) and isinstance(b, int) and 0 <= a < b <= 24
-                                                        and a in said and b in said) else None
+        if not (isinstance(a, int) and isinstance(b, int) and 0 <= a <= 23 and 0 <= b <= 24 and a in said and (b in said or b + 24 in said)):
+            return None
+        b = b or 24                                  # 到半夜 12 点
+        return {"kind": kind, "start": a, "end": b} if a != b and said_window(line) == (a % 12, b % 12) else None
     n = raw.get("n")
     if kind == "lead":                               # 提前多久也要是这句话里说到的（同上）
         return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 24 * 31 and n in said_leads(line) else None
     return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 20 else None
+
+
+def known(rule: dict | None) -> dict | None:
+    """总账里记着的 rule → 现在认得的那几样（KINDS）；别的（旧版留下的「可以发给云端」）不算规矩，这条习惯当普通的一句。
+    读记住的事时认这一次（ledger.memory_entry），用的地方不用再认。"""
+    return rule if rule and rule["kind"] in KINDS else None
 
 
 def describe(rule: dict) -> str:
@@ -114,13 +150,15 @@ def describe(rule: dict) -> str:
     if kind in CLOCKS:
         return f"以后{WHAT[kind]}定在 {int(rule['at'][:2])}:{rule['at'][3:]}"
     if kind == "hours":
-        return f"以后只在 {rule['start']}–{rule['end']} 点主动找你"
+        return f"以后只在 {window_text((rule['start'], rule['end']))}主动找你"
     if kind == "lead":
         return f"以后有截止的事提前 {span(rule['n'])}提醒你"
     if kind == "followup":
         return (f"以后跟进的事定在 {int(rule['at'][:2])}:{rule['at'][3:]} 问你" if rule.get("at")
                 else f"以后跟进的事放在{PART_NAME[rule['part']]}问你")
-    return f"以后每天最多主动找你 {rule['n']} 次"
+    if kind == "daily":
+        return f"以后每天最多主动找你 {rule['n']} 次"
+    raise ValueError(kind)
 
 
 def managed(line: str, rule: dict | None, hush: bool | None) -> str | None:

@@ -30,7 +30,7 @@ struct MemoTests {
 
     @Test func syncItemsCarryTheMemo() throws {
         let items = try items("sync_items")
-        guard case .message(_, let m) = items[0], case .reminder(_, let heard) = items[1], case .reminder(_, let inferred) = items[2]
+        guard case .reminder(_, let heard) = items[0], case .reminder(_, let inferred) = items[1], case .message(_, let m) = items[2]
         else { Issue.record("\(items)"); return }
         #expect(m.reason == "memo" && m.proactive && m.reminderID == nil && m.memo == MemoOrigin(extID: memo, tMs: 1_799_748_000_000))
         // 备忘里没说“提醒我”：听出来的。说时间的原话和入口的换算一起到。
@@ -50,7 +50,7 @@ struct MemoTests {
         #expect(cache.reminders.count == 2 && cache.messages.values.joined().count == 1)
         let erased = try items("erased")
         guard case .erased(_, let e) = erased[0] else { Issue.record("\(erased)"); return }
-        #expect(e.memos == [memo] && e.reminders == ["<id-2>", "<id-3>"])
+        #expect(e.memos == [memo] && e.reminders == ["<id-1>", "<id-2>"])
         cache.apply(erased[0])
         #expect(cache.reminders.isEmpty && cache.messages.values.joined().isEmpty)
     }

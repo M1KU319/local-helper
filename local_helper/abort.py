@@ -2,7 +2,7 @@
 
 秘书网关在入口的后台线程里跑，请求是同步的 httpx。点停止时 fire()：对这一轮所有还开着的连接 shutdown，
 阻塞在读上的请求马上报错返回（macOS 上 close 叫不醒另一个线程里的 recv，shutdown 叫得醒）。
-连接靠 httpcore 的 trace 拿到：请求带 extensions={"trace": abort.trace(state)}，建好 TCP（或 TLS）连接时登记它的 socket。
+连接靠 httpcore 的 trace 拿到：请求带 extensions={"trace": abort.trace()}，建好 TCP（或 TLS）连接时登记它的 socket。
 所以用它的客户端都带 Connection: close：每个请求都新建连接（复用的连接不会再报一次“连上了”），本地模型在局域网里多 1 毫秒。
 """
 
@@ -30,8 +30,8 @@ class Abort:
         if self.event.is_set():
             raise Cancelled("cancelled")
 
-    def trace(self, state: dict | None = None):
-        """给一个请求的 trace 回调。state：请求头写出去了就记 state["sent"] = True（算 cloud_called 用）。"""
+    def trace(self):
+        """给一个请求的 trace 回调。"""
         key = object()
 
         def on(name: str, info: dict) -> None:
@@ -41,8 +41,6 @@ class Abort:
                     self._socks[id(key)] = sock          # TLS 时换成包好的那个（原来的 socket 已被它接管）
                 if self.event.is_set():
                     sock.shutdown(socket.SHUT_RDWR)
-            elif name.endswith("send_request_headers.complete") and state is not None:
-                state["sent"] = True
             elif name.endswith("response_closed.complete"):
                 with self._lock:
                     self._socks.pop(id(key), None)

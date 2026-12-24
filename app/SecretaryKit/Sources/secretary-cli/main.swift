@@ -24,9 +24,9 @@ let usage = """
                                           标完成、取消（可以带原因）、推迟到某个时刻
       memory                              记住的事：在用的每一条，一条一行
       remember fact|habit 一句            加一条（关于你、你的习惯），等于在文件里加一行
-      rewrite 编号 一句                   改成这一句，等于在文件里改这一行（不在用的回到在用）
-      drop 编号                           不用了，等于在文件里删这一行
-      undo 编号                           撤销秘书记下的一件事（f12、h3；它换掉的那条回来；不是彻底删除）
+      rewrite 编号 --seen 看到的那句 一句 改成这一句，等于在文件里改这一行（不在用的回到在用）；现在的不是看到的那句就不写
+      drop 编号 --seen 看到的那句         不用了，等于在文件里删这一行
+      undo 编号 --seen 看到的那句         撤销秘书记下的一件事（f12、h3；它换掉的那条回来；不是彻底删除）
       unfix 编号                          撤销在对话里让它改的（改回原来的）
       learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”；问发不发云端的答 once|always|never
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
@@ -220,14 +220,14 @@ do {
         guard args.count > 1, let kind = MemoryEntry.Kind(rawValue: args[0]) else { fail(usage) }
         print(line(try await client.remember(kind, args.dropFirst().joined(separator: " "))))
     case "rewrite":
-        guard args.count > 1 else { fail(usage) }
-        print(line(try await client.rewrite(memory: args[0], args.dropFirst().joined(separator: " "))))
+        guard let seen = option("--seen"), args.count > 1 else { fail(usage) }
+        print(line(try await client.rewrite(memory: args[0], args.dropFirst().joined(separator: " "), seen: seen)))
     case "drop":
-        guard args.count == 1 else { fail(usage) }
-        print(line(try await client.rewrite(memory: args[0], nil)))
+        guard let seen = option("--seen"), args.count == 1 else { fail(usage) }
+        print(line(try await client.rewrite(memory: args[0], nil, seen: seen)))
     case "undo":
-        guard args.count == 1 else { fail(usage) }
-        let e = try await client.undo(memory: args[0])
+        guard let seen = option("--seen"), args.count == 1 else { fail(usage) }
+        let e = try await client.undo(memory: args[0], seen: seen)
         print("\(e.id) \(e.status.rawValue)（\(e.label)）：\(e.line)")
     case "unfix":
         guard args.count == 1 else { fail(usage) }

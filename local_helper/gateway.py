@@ -1946,11 +1946,11 @@ class Gateway:
 
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
         rec["prompts"].update(scan=SCAN_VERSION, words=WORDS_VERSION)
-        # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号。在用的记住的事都把 values 交给它
+        # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号。记过的事里的值都交给它，不在用的也算
         with self.pool.connection() as conn:
-            words = dictionary.load(conn, self.dictionary)
+            words, told = dictionary.load(conn, self.dictionary), memory.values(conn)
             alike = heard(conn, words, rec["found"])
-        p = Pseudonymizer(book, words, turn, named(prep["entities"]), rec["seen"], alike, memory.values(known))
+        p = Pseudonymizer(book, words, turn, named(prep["entities"]), rec["seen"], alike, told)
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": SYSTEM.format(now=hour)}]
         with self.pool.connection() as conn:
@@ -2143,9 +2143,9 @@ class Gateway:
         这一刻的词典）。代号接着这个对话全部的轮次编（codebook）：后面几轮可能已经用掉了下一个号。词典读不懂：DictionaryError；换完太长：Refused。"""
         with self.pool.connection() as conn:
             words = dictionary.load(conn, self.dictionary)
-            known, others = memory.active(conn), known_codes(conn)
+            told, others = memory.values(conn), known_codes(conn)
             book, held, alike = codebook([*turns(conn, conversation), old]), old[part], heard(conn, words, old["found"])
-        p = Pseudonymizer(book, words, old["turn"], named(old["entities"]), old["seen"], alike, memory.values(known))
+        p = Pseudonymizer(book, words, old["turn"], named(old["entities"]), old["seen"], alike, told)
         messages, history = fitted(checked(p, held["messages"], others), held["history"])
         first = len(held["messages"]) - 1 - 2 * len(held["history"])
         lines = [*held["note_lines"][:first], *held["note_lines"][len(held["note_lines"]) - 1 - 2 * len(history):]]

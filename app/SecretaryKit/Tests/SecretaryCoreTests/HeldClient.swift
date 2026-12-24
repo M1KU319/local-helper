@@ -113,8 +113,12 @@ final class HeldClient: SecretaryClient {
     }
 
     func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
-    func rewrite(memory id: String, _ line: String?) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
-    func undo(memory id: String) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
+    func rewrite(memory id: String, _ line: String?, seen: String) async throws -> MemoryEntry {
+        await gate.pass()
+        if answers.memory!.line != seen { throw SecretaryError.memoryChanged(answers.memory!) }
+        return answers.memory!
+    }
+    func undo(memory id: String, seen: String) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
     func undo(correction id: String) async throws -> Correction { await gate.pass(); return answers.correction! }
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { await gate.pass(); return answers.learn! }
 

@@ -10,6 +10,9 @@ struct MemoryView: View {
     /// 正在写的：改哪一条，或者往哪一块加。
     @State private var writing: Writing?
     @State private var draft = ""
+    /// 点“改一句”时看到的那一条；别处改过、又给你看了现在的，就是现在的那一条（`changed`）。
+    @State private var seen: MemoryEntry?
+    @State private var changed = false
     @State private var why: DecisionQuery?
     /// 没取到的说法；取到了是 nil。
     @State private var unreachable: String?
@@ -57,7 +60,7 @@ struct MemoryView: View {
         .task(id: model.memory == nil) {
             guard let id = router.editingMemory, let e = model.memory?.first(where: { $0.id == id }) else { return }
             router.editingMemory = nil
-            start(.edit(id), with: e.line)
+            edit(e)
         }
         // 刚写的一条：Mac 上的本地模型认出它管着哪个默认值以后（几秒），那一句才出来；换掉的旧习惯也是那时没的。
         .task(id: waiting) {
@@ -73,6 +76,7 @@ struct MemoryView: View {
             if case .edit(let id)? = writing, model.cache.isErased(memory: id) {
                 writing = nil
                 draft = ""
+                seen = nil
             }
         }
         .sheet(item: $why) { WhySheet(query: $0) }
@@ -121,9 +125,10 @@ struct MemoryView: View {
     @ViewBuilder
     private func row(_ e: MemoryEntry) -> some View {
         if writing == .edit(e.id) {
-            MemoryEditor(prompt: "改成…", line: $draft, save: { save { try await model.rewrite(e, $0) } }, cancel: { writing = nil })
+            MemoryEditor(prompt: "改成…", now: changed ? seen?.line : nil, line: $draft, save: saveEdit,
+                         cancel: { writing = nil })
         } else {
-            MemoryRow(entry: e, edit: { start(.edit(e.id), with: e.line) }, drop: { run { try await model.drop(e) } },
+            MemoryRow(entry: e, edit: { edit(e) }, drop: { run { try await model.drop(e) } },
                       putBack: { run { try await model.putBack(e) } }, why: { why = DecisionQuery(memoryID: e.id) })
         }
     }
@@ -137,6 +142,28 @@ struct MemoryView: View {
             Button { start(.add(kind), with: "") } label: { Label("加一条", systemImage: "plus") }
                 .buttonStyle(.borderless)
                 .id(kind == .fact ? "add-fact" : "add-habit")
+        }
+    }
+
+    private func edit(_ e: MemoryEntry) {
+        seen = e
+        changed = false
+        start(.edit(e.id), with: e.line)
+    }
+
+    /// 点“记下”的那一下就取出看到的那一条：等送的时候再读，它可能正好彻底删了。
+    private func saveEdit() {
+        guard let seen else { return }
+        save { try await rewrite(seen, $0) }
+    }
+
+    /// 照看到的那一句改。那一句在别处改过了：没有写，写到一半的字留着，给你看现在的那一句，再点一次“记下”照它改。
+    private func rewrite(_ e: MemoryEntry, _ line: String) async throws {
+        do {
+            try await model.rewrite(e, line)
+        } catch SecretaryError.memoryChanged(let now) {
+            if writing == .edit(now.id) { (seen, changed) = (now, true) }
+            throw SecretaryError.memoryChanged(now)
         }
     }
 
@@ -271,6 +298,8 @@ struct MemoryRow: View {
 /// 写一句：改的、加的都用它。只有一行：贴进来的换行变成空格，按回车就是记下。
 struct MemoryEditor: View {
     let prompt: String
+    /// 你写的时候那一条在别处改过了：现在的那一句。
+    var now: String?
     @Binding var line: String
     let save: () -> Void
     let cancel: () -> Void
@@ -279,6 +308,9 @@ struct MemoryEditor: View {
     var body: some View {
         let ok = Self.fits(line)
         VStack(alignment: .leading, spacing: 8) {
+            if let now {
+                Text("在别处改过了，现在是「\(now)」").font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            }
             TextField(prompt, text: $line, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)

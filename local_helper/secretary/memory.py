@@ -4,8 +4,8 @@
   line      给人看的一句（「妈妈叫王芳」「邮件都用英文回」）
   section   关于你分在哪一节（SECTIONS，或你在文件里自己加的标题）；习惯没有固定的节
   values    这一句里要换代号的值 [{value, type}]：人名、地名、机构、证件号、电话、卡号、住址、日期。发云端之前按它们换代号
-            （gateway.py 把它们交给 Pseudonymizer：换的时候先认它们，发出前最后一查也认）。None：还没填（你亲手写、亲手改的，
-            等本地模型填），没填的这一条不进任何发给云端的东西
+            （values() 交给 Pseudonymizer：换的时候先认它们，发出前最后一查也认）；换掉、去掉、改掉的那些版里的也换。None：还没填
+            （你亲手写、亲手改的，模型列的在这一句里对不上的，等本地模型填），没填的这一条不进任何发给云端的东西
   tries     values 填了几次没填上（没填上过、改过字的才有）。到 TRIES 次就不再填，告诉他是哪一条；改了字从头来
   rule      习惯管到程序定的哪一样（rules.py：没说几点的提醒定在几点、主动消息的时段、每天几条）；不是这几样的、关于你的是 None
   hush      这一句里有没有别往外说的意思（sensitive.hush，本机模型看过）。true：不进任何发给云端的东西；None：还没看过，也不进
@@ -26,15 +26,17 @@ append）；词没认出来的一条一条问本机模型（对话、办事时�
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
 Obsidian 的块编号（^f12），文件最末一行是版次（handfile.py，「%% 第 42 版 %%」）。每一版写了哪几条记在表 memory_exports 里
-（编号和摘要，不存原文），先记表、再换文件。读回（sync）照文件自己带的版次比（read_back）：和那一版不一样的才是你改的——改了字的写一版
+（编号和摘要，不存原文；最开头的文档属性只在文件里有，存原文），先记表、再换文件。读回（sync）照文件自己带的版次比（read_back）：和那一版不一样的才是你改的——改了字的写一版
 edited，少了的标成 removed（file），没编号的新行建一条 written；那一版以后程序才加的，你还没见过，不算你删的。然后重写文件（给新行加上
-编号）。断在哪一步，下次读回的结果都一样。你写的字一个都不丢：认不出的写法也当成一条。改、删的是它记下的（你说的、学来的）：
+编号）。断在哪一步，下次读回的结果都一样。你写的字，要么记进总账，要么告诉你没收：认不出的写法也当成一条；写在彻底删过的编号上的，分不清
+是不是删掉的那句，不收，说给你听（push）。改、删的是它记下的（你说的、学来的）：
 另写一条更正记录（corrections.py）；删了又写回来，那条更正不再算数。什么时候读回：入口每一轮用记忆以前、每次心跳、每次写文件
 以前、App 取「记住的事」那一页时；8090 的问答（/v1/gateway/ask）和两个读接口用以前也读回；网关一轮开头、发给云端重答以前、./do 问
 Gemini 以前读回一次（unread），有没读成的就不照打开着的授权发。
 读回和写都拿着 MEMORY_LOCK（跨进程，删除命令也拿），一次只有一个在改。填 values（fill）另外做，不挡着一轮回答：入口有一个后台任务，
 读回、改了记忆就叫醒它（server.fills），心跳自己填一次；问本地模型时不拿着锁。
-App 那一页改一句、去掉、加一条（edit、add）：等于在文件里改这一行、删这一行、加一行，和读回走同一段（rewritten、dropped、written）。
+App 那一页改一句、去掉、加一条（edit、add）：等于在文件里改这一行、删这一行、加一行，和读回走同一段（rewritten、dropped、written）；
+改和去掉带着你看到的那一句，和现在的不一样就不写，给你看现在的（Changed）。
 
 用：gateway.py 每一轮挑相关的几条关于你（本地模型挑资料时一起挑）和全部习惯，换代号以后发云端；本地筛提醒、找跟进、
 到点的跟进、看清单、筛口述备忘的提示词带上全部习惯（没有习惯时提示词和以前一字不差），模型说照着哪条办的（habit），
@@ -61,9 +63,9 @@ from .. import handfile, sensitive
 from ..blobstore import BlobStore
 from ..errors import where
 from ..ingest import LEDGER_LOCK
-from ..pseudonym import normalize
-from ..vision import BadAnswer, schema
-from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, ledger, rules
+from ..pseudonym import OTHER, fold, normalize
+from ..vision import BadAnswer, asking, schema
+from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, decisions, ledger, rules
 
 log = logging.getLogger("local_helper.secretary")
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
@@ -162,9 +164,15 @@ def filling(e: dict) -> bool:
     return e["values"] is None and e.get("tries", 0) < TRIES
 
 
-def values(entries: list[dict]) -> list[tuple[str, str]]:
-    """这些条目里要换代号的值：（类别，原文）。"""
-    return [(v["type"], v["value"]) for e in entries for v in e["values"] or []]
+def values(conn: Connection) -> list[tuple[str, str]]:
+    """发云端以前要换代号的值（类别，原文），后写的在前：没彻底删的每一版里的都算，不管在不在用——换掉、去掉、改掉的那句里的名字、住址
+    一样是隐私。哪一版都没填上的一句，不知道里面哪些是名字：整句当一个值（备注里引着它）。"""
+    rows = conn.execute("SELECT ext_id, payload->>'line' AS line, payload->'values' AS values FROM records WHERE source_id = %s AND kind = ANY(%s)"
+                        " AND device_id = %s AND erased_by IS NULL ORDER BY t_captured DESC, seq DESC", (SOURCE, list(KINDS), SERVER)).fetchall()
+    filled = {(r["ext_id"], r["line"]) for r in rows if r["values"] is not None}
+    return list(dict.fromkeys(x for r in rows for x in (
+        [(v["type"], v["value"]) for v in r["values"]] if r["values"] is not None else
+        [(OTHER, r["line"])] if (r["ext_id"], r["line"]) not in filled else [])))
 
 
 def habits(conn: Connection) -> list[dict]:
@@ -223,6 +231,35 @@ def replacing(entries: list[dict], mid: str, rule: dict | None, cause: dict, t: 
             if e["id"] != mid and e["kind"] == HABIT and e["status"] == "active" and (e.get("rule") or {}).get("kind") == rule["kind"]]
 
 
+def _wrote(conn: Connection, e: dict) -> int:
+    """这一条现在这一句是什么时候写下的：新记的、改了字的、又说了一遍的、写回来的那一版。填值、挪到别的节、撤销了别的一条它跟着回来，都不算。"""
+    at, line, status = 0, None, None
+    for r in conn.execute("SELECT t_event, payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s"
+                          " AND erased_by IS NULL ORDER BY t_captured, seq", (SOURCE, e["kind"], e["id"], SERVER)):
+        p, by = r["payload"], r["payload"]["cause"]["by"]
+        again = by == "said" and "entry" not in p["cause"] or by in ("file", "app") and status != "active"
+        if p["status"] == "active" and (p["line"] != line or again):
+            at = ledger.ms(r["t_event"])
+        line, status = p["line"], p["status"]
+    return at
+
+
+def _one_each(conn: Connection, entries: list[dict], kinds: set[str], cause: dict, t: int) -> list[dict]:
+    """填值时才认出来的规矩（kinds 这几样），在用的习惯里有几条管着同一样：留后写的那条（_wrote，同一刻的比编号），别的标成被它换掉，
+    各写一条决定（只写编号，不引那两句）。哪条先填完不算数。"""
+    out = []
+    for k in sorted(kinds):
+        same = [e for e in entries if (e.get("rule") or {}).get("kind") == k]
+        top = max(same, key=lambda e: (_wrote(conn, e), _num(e["id"])))
+        for v in replacing(same, top["id"], top["rule"], cause, t):
+            old = v["ext_id"]
+            out += [v, decisions.record(
+                decisions.REMEMBER, f"习惯 {old} 换成了 {top['id']}", decisions.HABIT, "本机模型认出来，这两条管着同一样：照后写的那条办",
+                by=decisions.CODE, conversation_id=None, memory_id=old, refs=[{"kind": HABIT, "id": top["id"]}, {"kind": HABIT, "id": old}],
+                detail={"replaced": old}, t_ms=t)]
+    return out
+
+
 class Ids:
     """发新编号：这一种用过的最大号往后数（拿着 MEMORY_LOCK 发，不会撞）。"""
 
@@ -257,39 +294,65 @@ def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
 
 # ───────────── 两个文件 ─────────────
 
-_BLOCK = re.compile(r"\s\^([A-Za-z0-9-]+)\s*$")
+_BLOCK = re.compile(r"\s*(?<!#)\^([fh][0-9]+)(?![A-Za-z0-9-])")      # 编号，在行里哪儿都认。别的 ^ 是他的字；[[关于我#^f12]] 是链接
 _HEADS = set(HEAD.values())
-_ITEM = re.compile(r"^(?:[-*+]|[0-9]+[.)])\s+")
+_ITEM = re.compile(r"^(?:(?:[-*+]|[0-9]+[.)])\s+|[-*+]$)")
+_FRONT = re.compile(r"\A---[ \t]*\r?\n(?:.*\n)*?---[ \t]*(?:\r?\n|\Z)")
 _HEADING = re.compile(r"#{1,6}(?:\s+(.*))?")      # 井号后面空一格才是标题；「#血压 上次 140」是一句话
 _BREAKS = re.compile(r"\s*[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*")
 
 
+def front(text: str) -> str:
+    """文件最开头两行 --- 之间的（Obsidian 的文档属性），连那两行：不是记住的事，不读，重写时原样留在最前面。没有是空的。"""
+    m = _FRONT.match(handfile.bare(text))
+    return m[0] if m else ""
+
+
+def _lines(text: str) -> list[str]:
+    """要读的每一行：文档属性、版次以外的。"""
+    return handfile.bare(text)[len(front(text)):].split("\n")
+
+
+def _join(a: str, b: str, mark: str) -> str:
+    """一条后面接上缩进的一行：他自己写了标点的照他的，没写的用 mark。"""
+    return a + ("" if not a or a[-1] in "：，；、。！？" else " " if a[-1] in ":,;.!?" else mark) + b
+
+
 def parse(text: str) -> list[tuple[str | None, str, str | None]]:
-    """文件 → [(节，一句，编号)]。说明那一行（HEAD，一字不差的）和版次那一行跳过；标题（_HEADING）是节名，还没写名字的不算；空行不算；
-    别的每一行都是一条（去掉列表的记号和行尾的 ^编号；说明那一行被你改过也当成一条，不丢）。"""
-    out, section = [], None
-    for raw in handfile.bare(text).split("\n"):
+    """文件 → [(节，一句，编号)]。说明那一行（HEAD，一字不差的）、版次那一行、文档属性跳过；标题（_HEADING）是节名，还没写名字的不算；
+    空行、只有列表记号的行、没编号又没有一个字的行（分隔线 ---、***、——）不算；别的每一行都是一条（去掉列表的记号和 ^编号，剩下的接起来；说明那一行被你改过也当成一条，不丢）。
+    比上一条缩进两格以上的是它的小项，接到它后面，不另成一条：「妈妈叫王芳：生日 3 月 5 日；对花生过敏」。一条里有几个编号，照第一个。"""
+    out, section, base, last = [], None, None, 0          # base：上一条缩进几格；last：上一行缩进几格
+    for raw in _lines(text):
         s = raw.strip()
         if not s or s in _HEADS:
             continue
         if h := _HEADING.fullmatch(s):
-            section = h[1] or section
+            section, base = h[1] or section, None
             continue
-        m = _BLOCK.search(" " + s)
-        body = _ITEM.sub("", (" " + s)[:m.start()].strip() if m else s).strip()
-        if body:
-            out.append((section, body, m.group(1) if m else None))
-    return out
+        m, body = _BLOCK.search(s), _ITEM.sub("", _BLOCK.sub("", s).strip()).strip()
+        mid, wide = m and m[1], raw.expandtabs(4)
+        if not mid and not re.search(r"\w", body):
+            body = ""
+        pad = len(wide) - len(wide.lstrip(" "))
+        if base is None or pad < base + 2:
+            out.append((section, body, mid))
+            base = pad
+        elif body:
+            sec, line, first = out[-1]
+            out[-1] = sec, _join(line, body, "：" if pad > last else "；"), first or mid
+        last = pad
+    return [x for x in out if x[1]]
 
 
 def headings(text: str) -> list[str]:
     """文件里有哪些标题。你新加的、下面还没写的，重写时留着（render）。"""
-    return [h[1] for raw in handfile.bare(text).split("\n") if (h := _HEADING.fullmatch(raw.strip())) and h[1]]
+    return [h[1] for raw in _lines(text) if (h := _HEADING.fullmatch(raw.strip())) and h[1]]
 
 
 def shown(line: str) -> str:
-    """一句写进文件里的样子：一定是一行，里面没有版次的写法。"""
-    return _BREAKS.sub(" ", handfile.MARK.sub("", line)).strip()
+    """一句写进文件里的样子：一定是一行，里面没有版次、编号的写法。"""
+    return _BREAKS.sub(" ", _BLOCK.sub("", handfile.MARK.sub("", line))).strip()
 
 
 def sections(kind: str, entries: list[dict], more: list[str] = ()) -> list[tuple[str | None, list[dict]]]:
@@ -303,8 +366,8 @@ def sections(kind: str, entries: list[dict], more: list[str] = ()) -> list[tuple
     return [(s, groups.get(s, [])) for s in order if s in groups or s in fixed]
 
 
-def render(kind: str, entries: list[dict], more: list[str] = ()) -> str:
-    """在用的条目 → 文件。关于你的固定几节、more 里的（文件里现有的标题）空的也写出来，好知道往哪儿加。"""
+def render(kind: str, entries: list[dict], more: list[str] = (), top: str = "") -> str:
+    """在用的条目 → 文件。关于你的固定几节、more 里的（文件里现有的标题）空的也写出来，好知道往哪儿加。top：文档属性（front）。"""
     out = [HEAD[kind], ""]
     for sec, items in sections(kind, entries, more):
         if sec is not None:
@@ -312,7 +375,7 @@ def render(kind: str, entries: list[dict], more: list[str] = ()) -> str:
         out += [f"- {shown(e['line'])} ^{e['id']}" for e in items]
         if items:
             out.append("")
-    return "\n".join(out).rstrip("\n") + "\n"
+    return (top and top.rstrip("\n") + "\n") + "\n".join(out).rstrip("\n") + "\n"
 
 
 # 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
@@ -368,10 +431,20 @@ def _last(row: dict) -> dict[str, list[str]]:
     return row["lines"] if row["seen"] is None else row["seen"]
 
 
-def _uncut(kind: str, text: str, now: list[dict]) -> str:
-    """没存完整的文件，断在一行中间的，去掉那半行：没有版次，末尾没有换行，最后一行是程序会写的某一行的前一截，那一行又不在文件里。"""
+def _placed(conn: Connection, kind: str) -> dict | None:
+    """最后写出去的那一版。"""
+    return conn.execute("SELECT version, lines, front FROM memory_exports WHERE kind = %s AND placed ORDER BY version DESC LIMIT 1", (kind,)).fetchone()
+
+
+def _uncut(conn: Connection, kind: str, text: str, now: list[dict]) -> str:
+    """没存完整的文件（没有版次），去掉断开的那一截：整个是文档属性的前一截；或者末尾没有换行，最后一行是程序会写的某一行的前一截，
+    那一行又不在文件里。"""
     before, _, last = text.rpartition("\n")
-    if handfile.versions(text) or not last:
+    if handfile.versions(text):
+        return text
+    if (put := _placed(conn, kind)) and put["front"].startswith(text):
+        return ""
+    if not last:
         return text
     whole, there = render(kind, now).split("\n"), before.split("\n")
     return before if last not in whole and any(x.startswith(last) and x not in there for x in whole) else text
@@ -388,24 +461,26 @@ def _history(conn: Connection, kind: str) -> dict[str, tuple[set[str], set[str]]
     return out
 
 
-def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[dict]:
-    """读回一个文件（调用方在事务里）：返回要写的版本，并在同一个事务里记下这一份读到了什么（下次不会再读成新的改动）。
+def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: dict) -> tuple[list[dict], list[str]]:
+    """读回一个文件（调用方在事务里）：返回（要写的版本，没收的几行的编号），并在同一个事务里记下这一份读到了什么（下次不会再读成新的改动）。
     和他改的那一版（_export）比：
     · 那一行没变：他没碰，总账现在是什么就是什么；变了：他改的，以他手改的为准（总账那边后来改的留在历史里），不在用的也回到在用；
       那一版里没有这一条、文件里有：他写回来的。节照样单独比。
-    · 那一版里有、文件里没有：他删的；这一条后来又变过的，他删的是旧的那句，新的留着。
+    · 那一版里有、文件里没有：他删的；这一条后来又变过的，他删的是旧的那句，新的留着。写出去时还没有、上次读回才有的：另一个编辑器从同一版
+      里加的，这一份里本来就没有，不算他删的，push 写回去。
     · 总账里在用、那一版里没有：程序后来加的，他还没见过，不动，下面 push 写出去。
     · 没编号、编号没见过、抄出来的：先照字找，是文件里没有的哪一条（编号删了、改错了；上次读回了没来得及写上编号）就是那一条；和别的行
-      一字不差的不重复记；剩下的是他新写的。编号见过、却没有一版还在的（彻底删了）：这一行不要。
+      一字不差的不重复记；剩下的是他新写的。
     不知道是哪一版（可能没存完整，可能是开着的旧的一份）：只收他的字，少了的一律不算他删的，push 补回去。哪一行是他写的，照字认：这一条在
     总账里有过这句话的，是旧的，不算他改（不在用的也不回来）；从没有过的才是他改的。没编号的行，是哪一条在用的以前那句的，就是那一条。
-    有几版被彻底删了的那几条，那一版里也没有它了：分不清那是不是删掉的字，文件里写的不算。"""
+    编号有彻底删掉的字的（整条删了，或者删了几版、那一版里也没有它了）：分不清这一行是不是删掉的那句，不收。这句话总账里没有、也不是
+    程序删以前写的（ours，见 push），编号交给 push 去告诉他。"""
     have, used, by = {e["id"]: e for e in heads(conn, (kind,))}, ever(conn, kind), {"by": "file"}
-    items = parse(_uncut(kind, text, [e for e in have.values() if e["status"] == "active"]))
+    items = parse(_uncut(conn, kind, text, [e for e in have.values() if e["status"] == "active"]))
     part = {r["ext_id"] for r in conn.execute("SELECT DISTINCT ext_id FROM records WHERE source_id = %s AND kind = %s"
                                               " AND erased_by IS NOT NULL", (SOURCE, kind))}
-    row = _export(conn, kind, text)
-    had, past = (_last(row), {}) if row else ({}, _history(conn, kind))
+    row, there = _export(conn, kind, text), _history(conn, kind)
+    had, past = (_last(row), {}) if row else ({}, there)
 
     def known(mid: str) -> tuple[set[str], set[str]] | None:
         """他改以前这一条是什么样；None：认不出。"""
@@ -443,15 +518,18 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[
             recs += rewritten(conn, e, body if body != shown(e["line"]) else e["line"], section, by, t)
             now[mid] = body
     for mid in sorted(had.keys() - at.keys(), key=_num):        # 只有知道是哪一版的才走得到这里
-        if mid in now and _d(now[mid]) == had[mid][0]:
+        if mid in row["lines"] and mid in now and _d(now[mid]) == had[mid][0]:
             recs += dropped(conn, have[mid], by, t)
             del now[mid]
-    rows = set(at.values())
+    rows, untaken = {n for mid, n in at.items() if known(mid) is not None}, []
     same = {items[n][1] for n in rows} | set(now.values())
     for n, (section, body, mid) in enumerate(items):
-        if n in rows or body in same or mid in used and mid not in have:
+        if n in rows or body in same:
             continue
-        if mid in have and ((k := known(mid)) is None or _d(body) in k[0]):
+        if mid in used and (mid not in have or known(mid) is None):
+            untaken += [] if _d(body) in there.get(mid, ((),))[0] or _d(body) == ours.get(mid, [None])[0] else [mid]
+            continue
+        if mid in have and _d(body) in known(mid)[0]:
             continue                                            # 同一条的旧的一行（新的一份后面贴了旧的一份）
         new_id = ids(kind)
         recs.append(written(kind, new_id, body, section, by, t))
@@ -459,12 +537,15 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int) -> list[
         same.add(body)
     if row and (state, True) != (_last(row), row["placed"]):    # 这一版的文件读到了什么
         conn.execute("UPDATE memory_exports SET seen = %s, placed = true WHERE kind = %s AND version = %s", (Jsonb(state), kind, row["version"]))
-    return recs
+    if row and front(text) != row["front"]:
+        conn.execute("UPDATE memory_exports SET front = %s WHERE kind = %s AND version = %s", (front(text), kind, row["version"]))
+    return recs, untaken
 
 
-def pull(files: Files, conn: Connection) -> dict[str, str | None]:
-    """读回两个文件（拿着锁），返回读到的全文；文件不在：不读，是 None。写总账和记下读到了什么在同一个事务里：后面的事没做成、
-    文件没重写，下次也不会把同一处再读一遍。不是文字的那个文件（handfile.Unreadable）：入口不读它，返回里也没有它，push 就不去盖它；
+def pull(files: Files, conn: Connection, ours: dict[str, dict] = {}) -> tuple[dict[str, str | None], dict[str, list[str]]]:
+    """读回两个文件（拿着锁），返回（读到的全文，没收的几行的编号）；文件不在：不读，是 None。写总账和记下读到了什么在同一个事务里：后面的事
+    没做成、文件没重写，下次也不会把同一处再读一遍。没收的那几行这时还在文件里，push 换文件时才没有，由它告诉他。
+    不是文字的那个文件（handfile.Unreadable）：入口不读它，返回里也没有它，push 就不去盖它；
     说给用户听，等他改好（带着原来的版次，照样读得回），另一个文件、App 那一页照常。不能说给他听的（删除命令、8090）：报错，不往下做。"""
     texts = {}
     for kind in KINDS:
@@ -475,22 +556,23 @@ def pull(files: Files, conn: Connection) -> dict[str, str | None]:
             if files.tell is None:
                 raise
             files.tell(f"memory_unreadable:{TYPE[kind]}", f"{e}。里面的改动我读不到，也没去动它：改好再存一次就行")
-    _take(files, conn, texts)
-    return texts
+    return texts, _take(files, conn, texts, ours)
 
 
-def _take(files: Files, conn: Connection, texts: dict[str, str | None]) -> None:
-    """读到的两个文件的全文记进总账（拿着锁）。"""
+def _take(files: Files, conn: Connection, texts: dict[str, str | None], ours: dict[str, dict] = {}) -> dict[str, list[str]]:
+    """读到的两个文件的全文记进总账（拿着锁），返回没收的几行的编号。"""
     t = ledger.now_ms()
     with writing(conn):
         ids = Ids(conn)
-        recs = [r for kind, text in texts.items() if text is not None for r in read_back(conn, kind, text, ids, t)]
-        append(files, conn, recs)
+        got = {kind: read_back(conn, kind, text, ids, t, ours.get(kind, {})) for kind, text in texts.items() if text is not None}
+        append(files, conn, [r for recs, _ in got.values() for r in recs])
+    return {kind: untaken for kind, (_, untaken) in got.items()}
 
 
 def unread(files: Files) -> list[str]:
     """往外发以前读回两个文件，返回没读成的那几个的名字（consent.waiting）：里面可能刚写了别往外发。不管什么原因：不是文字、没有权限、
-    写出去过的文件不在了；读到了却记不进总账的，两个都算。原因写进日志，什么都不抛。"""
+    写出去过的文件不在了；读到了却记不进总账的，两个都算。有几行没收的（read_back）也算：里面写了什么不在总账里，说没说别往外发认不了；
+    这里不换文件、不告诉他，等下一次重写（push：每一轮开头、每次心跳）把那几行去掉、说给他听，就不挡了。原因写进日志，什么都不抛。"""
     texts, bad = {}, []
     try:
         with locked(files.pool) as conn:
@@ -505,25 +587,40 @@ def unread(files: Files) -> list[str]:
                 except (OSError, handfile.Unreadable) as e:
                     log.warning("%s 没读成：%s", files.path(kind).name, where(e))
                     bad.append(kind)
-            _take(files, conn, texts)
+            bad += [kind for kind, untaken in _take(files, conn, texts).items() if untaken]
     except Exception as e:  # noqa: BLE001 —— 没读回就不能照开着的授权发，这一轮照常在本机答
         log.error("读回记忆的两个文件：%s", where(e))
         bad = KINDS
     return [files.path(kind).name for kind in bad]
 
 
-def push(files: Files, conn: Connection) -> None:
-    """照总账重写两个文件（拿着锁）。先读回；换文件之前发现他又存过盘，再读回、再来。补回去过几行的，说给用户听。"""
+def ours(conn: Connection) -> dict[str, dict]:
+    """两个文件里程序写的每个编号是哪一行（摘要）。刚 push 完、要彻底删以前取，删完那一次 push 用。"""
+    with conn.transaction():
+        return {kind: r["lines"] for kind in KINDS if (r := _placed(conn, kind))}
+
+
+def push(files: Files, conn: Connection, ours: dict[str, dict] = {}) -> None:
+    """照总账重写两个文件（拿着锁）。先读回；换文件之前发现他又存过盘，再读回、再来。没收的几行、补回去的几行，说给用户听。
+    ours：彻底删以前程序写的那几行，删完第一次重写时给：还是它，就不是他写的，不用说。"""
     while True:
-        texts = pull(files, conn)
+        texts, untaken = pull(files, conn, ours)
         with conn.transaction():
             now = active(conn)
-        if all([_place(files, conn, kind, text, now) for kind, text in texts.items()]):
+        if all([_place(files, conn, kind, text, now, untaken.get(kind, [])) for kind, text in texts.items()]):
             break
     if files.tell is None:
-        return                                                  # 8090、删除命令补回去的：记在表里，入口下次说
+        return                                                  # 8090、删除命令没收的、补回去的：记在表里，入口下次说
     with conn.transaction():
         rows = conn.execute("SELECT kind, sum(restored) AS n FROM memory_exports WHERE placed AND restored > 0 GROUP BY kind ORDER BY kind").fetchall()
+        lost = conn.execute("SELECT kind, version, untaken FROM memory_exports WHERE placed AND untaken <> '[]' ORDER BY kind, version").fetchall()
+    for r in lost:
+        mids = list(dict.fromkeys(r["untaken"]))
+        files.tell(f"memory_untaken:{TYPE[r['kind']]}:{r['version']}",          # 一版一个 key：入口同一个 key 一天只说一次
+                   f"{files.path(r['kind']).name} 里编号 {'、'.join(mids)} 的 {len(r['untaken'])} 行我没收：这个编号有彻底删掉的字，分不清你写的"
+                   f"是不是删掉的那句。想留就去掉行尾的编号（{'、'.join('^' + m for m in mids)}）再写一遍")
+        with conn.transaction():
+            conn.execute("UPDATE memory_exports SET untaken = '[]' WHERE kind = %s AND version = %s", (r["kind"], r["version"]))
     for r in rows:
         files.tell(f"memory_restored:{TYPE[r['kind']]}", f"{files.path(r['kind']).name} 末尾没有我写的“第 N 版”那一行，可能没存完整："
                    f"上次有、这次没有的 {r['n']} 条我补回去了，真不要的再删一次")
@@ -542,23 +639,27 @@ def publish(files: Files, conn: Connection) -> None:
         files.failed(e)
 
 
-def _place(files: Files, conn: Connection, kind: str, seen: str | None, now: list[dict]) -> bool:
-    """写出去一版：先把这一版里有什么提交进表，再换文件，再记上换好了。和文件一样、版次也是最后那一版：不写，不涨版次。seen：读到的
-    全文，没有这个文件是 None。他又存过盘：返回 False。"""
-    body = render(kind, now, headings(_uncut(kind, seen or "", now)))
+def _place(files: Files, conn: Connection, kind: str, seen: str | None, now: list[dict], untaken: list[str]) -> bool:
+    """写出去一版：先把这一版里有什么提交进表，再换文件，再记上换好了。和文件一样、版次也是最后那一版：不写，不涨版次；那一版里有一条删过
+    几版（forget 去掉了它的摘要）、它还在文件里的，另写一版，不然他在那一行上改的认不出。seen：读到的
+    全文，没有这个文件是 None。untaken：里面没收的几行的编号。他又存过盘：返回 False。"""
     with conn.transaction():
-        last = conn.execute("SELECT version, lines FROM memory_exports WHERE kind = %s AND placed ORDER BY version DESC LIMIT 1", (kind,)).fetchone()
-        if seen is not None and last and handfile.bare(seen).rstrip() == body.rstrip() and handfile.versions(seen) == {last["version"]}:
+        last, text = _placed(conn, kind), _uncut(conn, kind, seen or "", now)
+        # 文档属性只在文件里有：带着版次的（存完整了的）照它的，别的里没有就用上次的
+        top = front(text) or ("" if last is None or handfile.versions(text) else last["front"])
+        body = render(kind, now, headings(text), top)
+        lines = {mid: [_d(line), _d(section)] for section, line, mid in parse(body)}
+        if seen is not None and last and (handfile.bare(seen).rstrip(), handfile.versions(seen), last["lines"]) == (body.rstrip(), {last["version"]}, lines):
             return True
         # 认不出是哪一版的文件里少了的（上次写出去过、现在还在用）：补回去几条
         there = {mid for _, _, mid in parse(seen or "")} | {b for _, b, _ in parse(seen or "")}
         lost = 0 if seen is None or last is None or _export(conn, kind, seen) else sum(
             e["kind"] == kind and e["id"] in last["lines"] and e["id"] not in there and shown(e["line"]) not in there for e in now)
         version = conn.execute("SELECT coalesce(max(version), 0) + 1 AS v FROM memory_exports WHERE kind = %s", (kind,)).fetchone()["v"]
-        conn.execute("INSERT INTO memory_exports (kind, version, lines, restored) VALUES (%s, %s, %s, %s)",
-                     (kind, version, Jsonb({mid: [_d(line), _d(section)] for section, line, mid in parse(body)}), lost))
+        conn.execute("INSERT INTO memory_exports (kind, version, lines, restored, untaken, front) VALUES (%s, %s, %s, %s, %s, %s)",
+                     (kind, version, Jsonb(lines), lost, Jsonb(untaken), top))
         conn.execute("DELETE FROM memory_exports a WHERE a.kind = %s AND EXISTS (SELECT 1 FROM memory_exports b WHERE b.kind = a.kind"
-                     " AND b.version > a.version AND b.placed AND b.made_at < now() - %s::interval)", (kind, KEPT))
+                     " AND b.version > a.version AND b.placed AND b.made_at < now() - %s::interval) AND a.untaken = '[]'", (kind, KEPT))
     if not handfile.swap(files.path(kind), seen, f"{body}\n{handfile.mark(version)}\n"):
         return False
     with conn.transaction():
@@ -580,12 +681,12 @@ def sync(files: Files) -> None:
 
 # ───────────── 有没有别往外说的意思 ─────────────
 
-def hushed(vision, line: str, abort=None) -> bool:
-    """这一句里有没有别往外说的意思。词认得出的（says_out）就是有；别的问本机模型（sensitive.hush），回答不成样子也当有。"""
+def hushed(line: str, ask: Callable[[], bool]) -> bool:
+    """这一句里有没有别往外说的意思。词认得出的（says_out）就是有；别的问本机模型（ask：sensitive.hush），回答不成样子、不收这一句也当有。"""
     if sensitive.says_out(line):
         return True
     try:
-        return sensitive.hush(vision, line, abort)
+        return ask()
     except BadAnswer as e:
         log.warning("记住的一条，认它有没有别往外说的意思：%s", where(e))
         return True
@@ -593,12 +694,12 @@ def hushed(vision, line: str, abort=None) -> bool:
 
 def heed(files: Files, vision) -> None:
     """在用、还没看过的条目，一条一条看（hushed），记在这一条的 hush 上。有：它说的那几类停下来，写它以后他又亲手改过的不动。
-    连不上就抛出去（没看过的照旧不发）。
+    连不上就抛出去（没看过的照旧不发）；别的都问得成、只有问这一条才出错的（asking）当有，不挡着别的。
     问的时候不拿着锁；问完拿着锁再看，还是这一句、还没人记过就写（这一会儿填上了 values 不要紧）。"""
     with files.pool.connection() as conn:
         todo = [e for e in active(conn) if e.get("hush") is None]
     for e in todo:
-        says = hushed(vision, e["line"])
+        says = hushed(e["line"], lambda: asking(vision, lambda: sensitive.hush(vision, e["line"]), TRIES))
         with locked(files.pool) as conn, writing(conn):
             now = head(conn, e["kind"], e["id"])
             if now and (now["line"], now["status"], now.get("hush")) == (e["line"], "active", None):
@@ -633,31 +734,48 @@ FILL_HABITS_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": 
                                                                     rule=rules.SCHEMA)})
 
 
+def _flat(text: str) -> tuple[str, list[int]]:
+    """规范化过的文字，每个字在原文里的位置。"""
+    out = [(c, i) for i, ch in enumerate(text) for c in normalize(ch)]
+    return "".join(c for c, _ in out), [i for _, i in out]
+
+
+def _part(value: str, line: str) -> str | None:
+    """这个值在这一句里是哪一段，照这一句的写法：先照原样找（全角、半角算一样），再不算空白和标点找（「林小满」是「林 小满」）。
+    没有，或者只是一个英文词、一个数里的一截（「Lily」里的 Li，换代号时也不会在那儿换）：None。"""
+    def splits(i: int) -> bool:
+        two = normalize(line[i - 1:i + 1]) if 0 < i < len(line) else "，"
+        return two.isdigit() or two.isascii() and two.isalpha()
+    for plain in (_flat, fold):
+        want, (there, at) = plain(value)[0], plain(line)
+        for m in re.finditer(re.escape(want), there) if want else ():
+            a, b = at[m.start()], at[m.end() - 1] + 1
+            if not splits(a) and not splits(b):
+                return line[a:b]
+    return None
+
+
 def check_values(raw, line: str) -> list[dict] | None:
-    """模型给的 values：每个要是 {value, type}，type 在 VALUE_TYPES 里；不在这一句里的值不要（换不到它）。写法不对返回 None。"""
+    """模型给的 values：每个要是 {value, type}，type 在 VALUE_TYPES 里；value 记成这一句里的那一段（_part），换代号照它的写法。
+    写法不对、列的值这一句里没有（里面有要换的，程序找不到是哪几个字）：None，这一条没填好。"""
     if not (isinstance(raw, list) and all(isinstance(v, dict) and isinstance(v.get("value"), str)
                                           and v.get("type") in VALUE_TYPES for v in raw)):
         return None
-    flat = normalize(line)
-    out, keys = [], set()
-    for v in raw:
-        s = v["value"].strip()
-        if s and normalize(s) in flat and (v["type"], s) not in keys:
-            keys.add((v["type"], s))
-            out.append({"value": s, "type": v["type"]})
-    return out
+    got = [(_part(v["value"].strip(), line), v["type"]) for v in raw if v["value"].strip()]
+    return None if any(s is None for s, _ in got) else [{"value": s, "type": k} for s, k in dict.fromkeys(got)]
 
 
 def fill(files: Files, vision) -> list[dict]:
-    """在用的条目：先看有没有别往外说的意思（heed）；values 还没填的，每一种问本地模型一次，填上的写一版（cause fill）。习惯顺带认 rule（rules.py），
-    认出来的换掉管着同一样的旧习惯。连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。
-    没填上的（回答不成样子、漏了这一条）记一次 tries；没填上过的下次单独问，免得一条坏的连累别的。返回这一次满了 TRIES 次、不再填的。
+    """在用的条目先看有没有别往外说的意思（heed）；values 还没填的（不在用的也填：里面的名字照样要换代号，values()），每一种问本地模型一次，
+    填上的写一版（cause fill）。习惯顺带认 rule（rules.py；记下时认过的不变），在用的几条管着同一样的留后写的那条（_one_each）。
+    连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。
+    没填上的（回答不成样子、漏了这一条、别的都问得成只有问它才出错）记一次 tries；没填上过的下次单独问，免得一条坏的连累别的。返回这一次满了 TRIES 次、不再填的。
     问的时候不拿着 MEMORY_LOCK（一次能问几分钟，App 那一页要拿它）；问完拿着锁再认一遍这一条没变过才写。
     同一个进程里一次只有一个在填：后来的等前面的填完，剩下没填的才问。"""
     with _FILLING:
         heed(files, vision)
         with files.pool.connection() as conn:
-            todo = [e for e in active(conn) if filling(e)]
+            todo = [e for e in heads(conn) if filling(e)]
         gave_up = []
         for kind in KINDS:
             mine = [e for e in todo if e["kind"] == kind]
@@ -672,13 +790,13 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
     template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
                                else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
     try:
-        ans, _, _ = vision.ask([{"type": "text", "text": template.format(
+        ans, _, _ = asking(vision, lambda: vision.ask([{"type": "text", "text": template.format(
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
-            types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK)
+            types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK))
         if not isinstance(got := ans.get("lines"), list):
             raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
     except BadAnswer as e:
-        log.warning("%s", e)
+        log.warning("填 values 没成：%s", where(e))
         got = []
     said = {x["id"]: x for x in got if isinstance(x, dict) and x.get("id") in mine}
     recs, gave_up, cause = [], [], {"by": "fill", "model": vision.model, "prompt": version_}
@@ -686,6 +804,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
         pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
         t = ledger.now_ms()
         with writing(conn):
+            ways, ruled = {e["id"]: e for e in habits(conn)}, set()
             for mid, e in mine.items():
                 now, x = head(conn, kind, mid), said.get(mid, {})
                 if not now or now["seq"] != e["seq"]:
@@ -695,10 +814,12 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
                     recs.append(version(e, {"tries": n}, cause, t))
                     gave_up += [e] if n >= TRIES else []
                     continue
-                rule = rules.check(x.get("rule"), e["line"]) if kind == HABIT else None
+                rule = e["rule"] or (rules.check(x.get("rule"), e["line"]) if kind == HABIT else None)
                 recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
-                recs += replacing(active(conn, (HABIT,)), e["id"], rule, cause, t)
-            append(files, conn, recs)
+                if rule and mid in ways:                                    # 不在用的也记着管哪一样：它换掉的撤销了，它会回来
+                    ways[mid] = {**e, "values": vals, "rule": rule}
+                    ruled.add(rule["kind"])
+            append(files, conn, recs + _one_each(conn, [*ways.values()], ruled, cause, t))
         publish(files, conn)
     return gave_up
 
@@ -715,6 +836,14 @@ class Gone(Exception):
 
 class Duplicate(Exception):
     """改成了和别的一条在用的一字不差。"""
+
+
+class Changed(Exception):
+    """他在 App 里看到的那一句已经不是现在的这一句。entry：现在的那一条，给他再看一眼。"""
+
+    def __init__(self, e: dict):
+        super().__init__(e["id"])
+        self.entry = e
 
 
 def find(conn: Connection, mid: str) -> dict:
@@ -736,13 +865,18 @@ def listing(files: Files) -> list[dict]:
     return [e for kind in KINDS for _, items in sections(kind, now) for e in items]
 
 
-def edit(files: Files, mid: str, line: str | None, by: dict) -> dict:
+def edit(files: Files, mid: str, line: str | None, by: dict, seen: str | None = None) -> dict:
     """在 App 里改一条，等于在文件里改这一行（不在用的：把这一行写回去，回到在用）；line 是 None：等于删这一行，
-    不在用的原样返回。by：{by: app, device_id}。返回它现在的样子。"""
+    不在用的原样返回。by：{by: app, device_id}。seen：他看到的那一句；和现在的不一样（文件里、对话里刚改过）：不写，抛 Changed。
+    已经是要改成的样子（同一下来了两次）：照旧算成。返回它现在的样子。"""
     def recs(conn: Connection, t: int) -> tuple[str, list[dict]]:
         e = find(conn, mid)
+        if line is None and e["status"] != "active":
+            return mid, []
+        if seen not in (None, e["line"]) and line != e["line"]:
+            raise Changed(e)
         if line is None:
-            return mid, dropped(conn, e, by, t) if e["status"] == "active" else []
+            return mid, dropped(conn, e, by, t)
         if any(o["line"] == line and o["id"] != mid for o in active(conn, (e["kind"],))):
             raise Duplicate(mid)
         return mid, rewritten(conn, e, line, e["section"], by, t)
@@ -775,10 +909,11 @@ def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dic
 # ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
 
 def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
-         check=None) -> tuple[dict, dict | None]:
+         check=None, seen: str | None = None) -> tuple[dict, dict | None]:
     """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（这一句等于没说过）。已经不在用的原样返回。
     cause：App 里点的 {by: undo, device_id}，对话里说的 {by: said, 对话、轮次、那句话}；where：更正记录里写在哪改的。
     check(conn)：写以前（拿着收件的锁）再认一遍，它自己抛错（对话里说的：那个对话这时被删了，抛 gateway.Erased）。
+    seen：他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。
     返回（这一条的当前版本，写的更正记录；它不是你说的、学来的，或者已经不在用：None）。"""
     kind = kind_of(mid)
     with locked(files.pool) as conn:
@@ -787,6 +922,8 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
             e = find(conn, mid)
             if e["status"] != "active":
                 return e, None
+            if seen not in (None, e["line"]):
+                raise Changed(e)
             t = ledger.now_ms()
             back = [o for o in heads(conn, (kind,)) if o["status"] == "replaced" and o["replaced_by"] == mid]
             recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t)]

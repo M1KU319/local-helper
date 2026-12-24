@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from local_helper import erase, handfile
-from local_helper.secretary import CORRECTION, FACT, HABIT, corrections, ledger, memory
+from local_helper.secretary import FACT, HABIT, corrections, ledger, memory
 
 APP = {"by": "app", "device_id": "dev_test"}
 
@@ -172,7 +172,8 @@ def test_what_he_did_in_the_file_is_read_once(memo, monkeypatch, step):
 
 
 def test_he_changes_it_back_after_a_failed_write(memo, monkeypatch):
-    """他改了一行、删了一行，读回了、文件没重写成；他又改回去、写回来：照他最后写的。"""
+    """他改了一行、删了一行、加了一行，读回了、文件没重写成；他又改回去、写回来：照他最后写的。加的那一行程序还没写出去过，
+    少了分不清是他删的，还是另一个编辑器里没有：留着，写回文件；文件里有了再删，就是删了。"""
     for x in ("妈妈叫王芳", "住在曼城"):
         memo.say(x)
     before = memo.about.read_text()
@@ -183,6 +184,9 @@ def test_he_changes_it_back_after_a_failed_write(memo, monkeypatch):
     mend()
     assert memo.lines() == {"f1": "妈妈叫王方", "f3": "猫叫咪咪"}
     memo.save(before)
+    memo.sync()
+    assert memo.lines() == memo.in_file() == {"f1": "妈妈叫王芳", "f2": "住在曼城", "f3": "猫叫咪咪"}
+    memo.save(memo.about.read_text().replace("- 猫叫咪咪 ^f3\n", ""))
     memo.sync()
     assert memo.lines() == {"f1": "妈妈叫王芳", "f2": "住在曼城"}
 
@@ -232,6 +236,19 @@ def test_both_changed_the_same_line(memo):
     memo.sync()
     assert memo.lines() == {"f1": "住在利兹", "f2": "妈妈叫王芬"}
     assert memo.env.scalar("SELECT json_agg(payload->>'line' ORDER BY seq) FROM records WHERE ext_id = 'f1'") == ["住在曼城", "住在伦敦", "住在利兹"]
+
+
+def test_two_editors_from_the_same_version(memo):
+    """两个编辑器开着同一版，各改各的：后存的那份里没有先存的那份加的一行，不算他删的，写回文件；写出去的那一版里有、后存的里没有的，才是他删的。"""
+    for x in ("妈妈叫王芳", "住在曼城"):
+        memo.say(x)
+    base = memo.about.read_text()
+    memo.save(base.replace("- 妈妈叫王芳 ^f1\n", "- 妈妈叫王芳 ^f1\n- 猫叫咪咪\n"))
+    memo.sync()
+    memo.save(base.replace("- 住在曼城 ^f2\n", "- 狗叫旺财\n"))
+    memo.settled({"f1": "妈妈叫王芳", "f3": "猫叫咪咪", "f4": "狗叫旺财"}, 5, [("f2", "remove", "done")])
+    memo.save(memo.about.read_text().replace("- 猫叫咪咪 ^f3\n", ""))
+    memo.settled({"f1": "妈妈叫王芳", "f4": "狗叫旺财"}, 6, [("f2", "remove", "done")])
 
 
 def test_an_old_buffer_edits_a_line_that_was_dropped(memo):
@@ -444,6 +461,121 @@ def test_hash_lines_and_headings(memo):
     assert "\n## 写东西\n" in memo.habits.read_text()
 
 
+# ───────────── 行尾的编号、缩进的小项、文档属性 ─────────────
+
+READ = [                                          # 他写的一行 → （那一句，编号）
+    ("- 妈妈叫王芳 ^f1", ("妈妈叫王芳", "f1")),
+    ("- 妈妈叫王芳 ^f1，生日 3 月 5 日", ("妈妈叫王芳，生日 3 月 5 日", "f1")),
+    ("- 妈妈叫王芳 ^f1 生日 3 月 5 日", ("妈妈叫王芳 生日 3 月 5 日", "f1")),
+    ("- 妈妈叫王芳^f1", ("妈妈叫王芳", "f1")),
+    ("- ^f12 妈妈叫王芳", ("妈妈叫王芳", "f12")),
+    ("- 妈妈叫王芳 ^f1 ^f2", ("妈妈叫王芳", "f1")),
+    ("- 妈妈叫王芳 ^f1，对花生过敏 ^f2。", ("妈妈叫王芳，对花生过敏。", "f1")),
+    ("- 邮件都用英文回 ^h3", ("邮件都用英文回", "h3")),
+    ("- 公式是 a ^2", ("公式是 a ^2", None)),            # 下面几样是他的字
+    ("- 小名 ^mimi", ("小名 ^mimi", None)),
+    ("- 笑脸 ^-^", ("笑脸 ^-^", None)),
+    ("- 记在这一段 ^f3a91c", ("记在这一段 ^f3a91c", None)),    # Obsidian 自己给一段发的编号
+    ("- 见 [[关于我#^f2]]", ("见 [[关于我#^f2]]", None)),       # 指到一段的链接
+]
+
+
+@pytest.mark.parametrize("raw,want", READ)
+def test_where_a_number_is(raw, want):
+    """编号在行里哪儿都认，去掉它剩下的接起来；两个的照第一个；不是「f、h 加数字」的是他的字。"""
+    assert [(b, i) for _, b, i in memory.parse(raw)] == [want]
+
+
+@pytest.mark.parametrize("kind", [FACT, HABIT])
+def test_typing_after_the_number_changes_that_line(memo, kind):
+    """光标在编号后面接着写：是改这一条，不是去掉旧的、新建一条。"""
+    mid, path = memo.say("邮件都用英文回", None if kind == HABIT else "其他", kind), memo.habits if kind == HABIT else memo.about
+    memo.save(path.read_text().replace(f"邮件都用英文回 ^{mid}", f"邮件都用英文回 ^{mid}，抄送我"), path)
+    memo.settled({mid: "邮件都用英文回，抄送我"}, 2, [(mid, "edit", "done")])
+
+
+def test_a_line_that_mentions_a_number(memo):
+    """记下的一句里带着编号的写法：文件里不写它，不会认成别的那一条。"""
+    memo.say("妈妈叫王芳")
+    memo.say("和 ^f1 说的是一个人")
+    memory.add(memo.files, FACT, "住在曼城 ^f1", APP)
+    want = {"f1": "妈妈叫王芳", "f2": "和 ^f1 说的是一个人", "f3": "住在曼城 ^f1"}
+    for _ in range(2):
+        memo.sync()
+        assert (memo.lines(), memo.versions(), memo.corrections()) == (want, 3, [])
+        assert memo.in_file() == {"f1": "妈妈叫王芳", "f2": "和 说的是一个人", "f3": "住在曼城"}
+
+
+NESTED = [                                        # 他写的几行 → 读成哪几条
+    ("- 妈妈叫王芳\n    - 生日 3 月 5 日\n    - 对花生过敏\n- 住在曼城", ["妈妈叫王芳：生日 3 月 5 日；对花生过敏", "住在曼城"]),
+    ("- 妈妈叫王芳\n\t- 生日 3 月 5 日\n\n\t- 对花生过敏", ["妈妈叫王芳：生日 3 月 5 日；对花生过敏"]),
+    ("- 家人\n  - 妈妈\n    - 对花生过敏\n  - 爸爸\n    - 对海鲜过敏", ["家人：妈妈：对花生过敏；爸爸：对海鲜过敏"]),
+    ("- 妈妈叫王芳，\n  生日 3 月 5 日。\n  - 对花生过敏", ["妈妈叫王芳，生日 3 月 5 日。对花生过敏"]),
+    ("- 过敏：\n  - 花生", ["过敏：花生"]),
+    ("- \n  - 对花生过敏", ["对花生过敏"]),
+    ("  - 妈妈叫王芳\n  - 住在曼城", ["妈妈叫王芳", "住在曼城"]),            # 整个列表缩进两格：还是各一条
+    ("- 妈妈叫王芳\n - 住在曼城", ["妈妈叫王芳", "住在曼城"]),               # 错开一格：不是小项
+    ("妈妈叫王芳\n　　住在曼城", ["妈妈叫王芳", "住在曼城"]),                  # 段首空两格（全角）：不是小项
+    ("- 妈妈叫王芳\n## 健康\n    - 对花生过敏", ["妈妈叫王芳", "对花生过敏"]),    # 隔着标题：不接到上一节去
+]
+
+
+@pytest.mark.parametrize("text,want", NESTED)
+def test_indented_lines_belong_to_the_one_above(text, want):
+    assert [b for _, b, _ in memory.parse(text)] == want
+
+
+def test_a_line_without_a_single_word_is_not_an_entry(memo):
+    """分隔线、只有符号的行不记，重写时不留，也不把下面缩进的接过去；有编号的（App 里加的）照样是一条，删得掉。"""
+    memo.save("- 妈妈叫王芳\n\n---\n***\n- ——\n  - 对花生过敏\n……\n- 3\n")
+    want = {"f1": "妈妈叫王芳", "f2": "对花生过敏", "f3": "3"}
+    memo.settled(want, 3)
+    assert not any(x in memo.about.read_text() for x in ("---", "***", "——", "……"))
+    memory.add(memo.files, FACT, "！！", APP)
+    memo.settled({**want, "f4": "！！"}, 4)
+    memo.save(memo.about.read_text().replace("- ！！ ^f4\n", ""))
+    memo.settled(want, 5)
+
+
+def test_indented_lines_are_read_once(memo):
+    """缩进的小项接到上一条后面：有编号的那条是改了它，没编号的是新的一条。把别的一条缩进来：并进这一条，那一条没了。旧的一份再存一次：不重复。"""
+    for x in ("妈妈叫王芳", "对花生过敏"):
+        memo.say(x)
+    text = memo.about.read_text().replace("- 妈妈叫王芳 ^f1\n- 对花生过敏 ^f2\n",
+                                          "- 妈妈叫王芳 ^f1\n    - 生日 3 月 5 日\n    - 对花生过敏 ^f2\n- 猫叫咪咪\n    - 三岁\n")
+    memo.save(text)
+    want = {"f1": "妈妈叫王芳：生日 3 月 5 日；对花生过敏", "f3": "猫叫咪咪：三岁"}
+    changed = [("f1", "edit", "done"), ("f2", "remove", "done")]
+    memo.settled(want, 5, changed)
+    memo.save(text)
+    memo.settled(want, 5, changed)
+
+
+FRONT = "---\ntags: 秘书\n# 不是标题\n---\n"
+
+
+def test_the_properties_at_the_top_stay(memo):
+    """文件最开头两行 --- 之间的（Obsidian 的文档属性）不当成记住的事，重写时原样留着；他改了照新的，删了就没了。别处的 --- 不是属性。"""
+    memo.save(FRONT + "\n## 家人和朋友\n\n- 妈妈叫王芳\n")
+    memo.settled({"f1": "妈妈叫王芳"}, 1)
+    assert memo.about.read_text().startswith(FRONT + "> 秘书记着") and "## 不是标题" not in memo.about.read_text()
+    memo.say("对花生过敏", "健康")
+    assert memo.about.read_text().startswith(FRONT + "> 秘书记着")
+    memo.save(memo.about.read_text().replace("tags: 秘书", "tags: 家"))
+    memo.settled({"f1": "妈妈叫王芳", "f2": "对花生过敏"}, 2)
+    text = memo.about.read_text()
+    assert text.startswith(FRONT.replace("秘书", "家"))
+    whole = text.encode()                                          # 断在哪个字节：属性也补得回，半截的不当成一条
+    for cut in range(len(whole)):
+        memo.about.write_bytes(whole[:cut])
+        memo.sync()
+        assert (memo.lines(), memo.versions()) == ({"f1": "妈妈叫王芳", "f2": "对花生过敏"}, 2), whole[:cut].decode(errors="replace")[-30:]
+        assert handfile.bare(memo.about.read_text()) == handfile.bare(text)
+    memo.save(memo.about.read_text().replace(FRONT.replace("秘书", "家"), ""))
+    memo.settled({"f1": "妈妈叫王芳", "f2": "对花生过敏"}, 2)
+    assert memo.about.read_text().startswith("> 秘书记着")
+
+
 def test_a_line_that_looks_like_the_version_line(memo):
     """记下的一句里带着版次的写法：文件里不写它，不会认错版次，也不当成他改的。"""
     memo.say("他说 %% 第 3 版 %% 那本书好看")
@@ -523,7 +655,81 @@ def test_a_line_with_odd_line_breaks_stays_one(memo):
         assert list(memo.lines()) == ["f1"] and memo.versions() == 1 and memo.corrections() == []
 
 
+# ───────────── App 停在旧的一页上 ─────────────
+
+def test_the_app_changes_only_the_line_it_shows(memo):
+    """App 改、去掉、撤销时带上他看到的那一句：文件里刚改过、和现在的不一样，不写，把现在的那一条带回去；照现在的再来一次就行。
+    同一下点了两次（第一次的回答没收到）：照旧成了，不报错。"""
+    memo.say("妈妈叫王芳")
+    memo.save(memo.about.read_text().replace("王芳", "王芳，对青霉素过敏"))
+    undo = {"by": "undo", "device_id": "dev_test"}
+    for act in (lambda seen: memory.edit(memo.files, "f1", "妈妈叫王方", APP, seen), lambda seen: memory.edit(memo.files, "f1", None, APP, seen),
+                lambda seen: memory.undo(memo.files, "f1", undo, APP, seen=seen)):
+        with pytest.raises(memory.Changed) as e:
+            act("妈妈叫王芳")
+        assert (e.value.entry["id"], e.value.entry["line"]) == ("f1", "妈妈叫王芳，对青霉素过敏") and "青霉素" not in str(e.value)
+        assert memo.lines() == {"f1": "妈妈叫王芳，对青霉素过敏"} and memo.versions() == 2
+    for _ in range(2):
+        assert memory.edit(memo.files, "f1", "妈妈叫王方，对青霉素过敏", APP, "妈妈叫王芳，对青霉素过敏")["line"] == "妈妈叫王方，对青霉素过敏"
+    for _ in range(2):
+        assert memory.edit(memo.files, "f1", None, APP, "妈妈叫王方，对青霉素过敏")["status"] == "removed"
+    assert memo.versions() == 4
+    assert memory.edit(memo.files, "f1", "妈妈叫王方，对青霉素过敏", APP, "妈妈叫王方，对青霉素过敏")["status"] == "active"       # 撤回
+    for _ in range(2):
+        assert memory.undo(memo.files, "f1", undo, APP, seen="妈妈叫王方，对青霉素过敏")[0]["status"] == "removed"
+
+
 # ───────────── 删除 ─────────────
+
+def test_words_on_an_erased_number_are_told(memo):
+    """他开着旧的一份，里面有一条已经彻底删了：他在那一行上写的分不清是不是删掉的那句，不收，告诉他是哪个文件、哪个编号、怎么留下，不引那一行的字。
+    原样再存一次也说；不能说话的（8090）读回时，记着，入口下次说一次。那一行和在用的一字不差：没丢，不说。"""
+    for x in ("住在港口路", "妈妈叫王芳"):
+        memo.say(x)
+    old = memo.about.read_text()
+    erase.execute(memo.env.pool, memo.env.ctx.blobs, erase.Scope(memory="f1"), by="测试", screenpipe=None, memory_files=memo.files)
+    n = memo.versions()
+    assert memo.env.scalar("SELECT array_agg(version) FROM memory_exports WHERE kind = 'chat.fact' AND placed AND version ="
+                           " (SELECT max(version) FROM memory_exports WHERE kind = 'chat.fact')") == [*handfile.versions(memo.about.read_text())]
+    memo.settled({"f2": "妈妈叫王芳"}, n)
+    assert memo.told == []                                                        # 删的那一行是程序写的，不是他写的
+    memo.save(old.replace("住在港口路", "住在青柠巷 3 号"))
+    memo.settled({"f2": "妈妈叫王芳"}, n)
+    ((key, text),) = memo.told
+    assert key.startswith("memory_untaken:fact") and all(x in text for x in ("关于我.md", " f1 ", "^f1", "再写一遍"))
+    tell, memo.files.tell = memo.files.tell, None
+    memo.save(old.replace("住在港口路", "住在青柠巷 4 号"))
+    memo.sync()
+    assert len(memo.told) == 1
+    memo.files.tell = tell
+    memo.settled({"f2": "妈妈叫王芳"}, n)
+    assert len({k for k, _ in memo.told}) == len(memo.told) == 2                  # 一处一个 key：入口同一天同一个 key 只说一次
+    memo.save(old.replace("住在港口路", "妈妈叫王芳"))
+    memo.settled({"f2": "妈妈叫王芳"}, n)
+    assert len(memo.told) == 2 and not any(x in t for _, t in memo.told for x in ("青柠巷", "港口路"))
+    assert memo.env.scalar("SELECT count(*) FROM memory_exports m WHERE m::text LIKE '%%青柠巷%%' OR m::text LIKE '%%港口路%%'") == 0
+    memo.save(memo.about.read_text().replace("## 其他\n", "## 其他\n\n- 住在青柠巷 3 号\n"))        # 照说的去掉编号再写一遍
+    memo.settled({"f2": "妈妈叫王芳", "f3": "住在青柠巷 3 号"}, n + 1)
+
+
+def test_untaken_words_are_told_once_after_a_failed_write(memo, monkeypatch):
+    """没收的那一行，文件重写断在哪一步：下次说到，也只说一次。"""
+    for step in STEPS:
+        for x in ("住在港口路", "妈妈叫王芳"):
+            memo.say(x + step)
+        memo.told.clear()
+        old, gone = memo.about.read_text(), list(memo.lines())[-2]
+        erase.execute(memo.env.pool, memo.env.ctx.blobs, erase.Scope(memory=gone), by="测试", screenpipe=None, memory_files=memo.files)
+        memo.save(old.replace("住在港口路" + step, "住在青柠巷"))
+        mend = breaks_at(monkeypatch, step)
+        with pytest.raises((Crash, OSError)):
+            memo.sync()
+        mend()
+        assert memo.told == []
+        for _ in range(3):
+            memo.sync()
+        assert len(memo.told) == 1 and f"^{gone}" in memo.told[0][1] and "青柠巷" not in str(memo.lines())
+
 
 @pytest.mark.parametrize("who", ["读回", "App 里改", "App 里去掉", "撤销"])
 def test_an_erase_waits_for_a_write_that_has_read(memo, monkeypatch, who):
