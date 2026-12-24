@@ -1465,6 +1465,45 @@ def test_a_refused_batch_is_neither_lost_nor_counted_as_sent(run: Run) -> None:
     assert run.d.exists() and run.rows("ledger.jsonl")[-1]["kind"] == "errand.run"
 
 
+def test_a_folder_half_deleted_is_finished_next_time(tmp_path: Path) -> None:
+    """收尾删文件夹，删到哪一样断了，下次 ./do 起来都接着删得掉（里面没有东西了的不算）；总账里不会再来一遍，办完那一条还是原来的原因。"""
+    cut = """import os, sys
+n, real, begun = int(sys.argv.pop()), {k: getattr(os, k) for k in ("unlink", "rmdir")}, False
+def broken(k):
+    def f(*a, **more):
+        global n, begun
+        begun = begun or os.path.exists(os.environ["ERRAND_RUN"] + "/over.json")      # 从开始删文件夹数起
+        n -= begun
+        if n < 0:
+            raise PermissionError("断了")
+        return real[k](*a, **more)
+    return f
+for k in real:
+    setattr(os, k, broken(k))
+import runpy
+sys.argv = ["gate.py"]
+runpy.run_path("gate.py", run_name="__main__")"""
+    for n in range(40):
+        d = tmp_path / f"d{n}"
+        d.mkdir()
+        run = Run(d).facts()
+        (d / "g1.work").mkdir()
+        for x in ("g1.work/a", "pages.jsonl", "hosts.jsonl", "used.jsonl", "noted.txt", "asked.txt", "unseen.jsonl"):
+            (d / x).write_text("")
+        (d / "g1.json").write_text(json.dumps({"id": "g1", "t_ms": 1, "state": "done", "question": "编的"}))
+        run.put("e1", T, "姓").filled("e1", "ZHANG", "about_me", "f1")
+        p = subprocess.run([sys.executable, "-c", cut, str(n)], cwd=ERRAND, env=run.env, text=True, capture_output=True,
+                           input=json.dumps({"hook_event_name": "SessionEnd", "session_id": "s", "reason": "prompt_input_exit"}))
+        if not d.exists() or not any(d.iterdir()):
+            assert n > 15
+            return
+        assert "断了" in p.stderr
+        got = len(Inbox.got)
+        p = subprocess.run([sys.executable, "gate.py", "over"], cwd=ERRAND, env=run.env, text=True, capture_output=True)
+        assert p.returncode == 0 and not d.exists() and len(Inbox.got) == got and last(d.name)["reason"] == "prompt_input_exit", (n, p.stderr, sorted(x.name for x in d.iterdir()) if d.exists() else "")
+    raise AssertionError("一直没删完")
+
+
 def test_an_erased_errand_does_nothing_more(run: Run) -> None:
     """他彻底删除了这件事，总账一条都不留：不能当成记上了，这一步不做，他再说什么也不接着办；退出时这里的也删掉。"""
     Inbox.erased, sent, n = True, load(run, "sent.json"), len(Inbox.got)

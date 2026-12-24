@@ -1140,7 +1140,10 @@ def over(reason: str | None) -> None:
         post()
     except Erased:
         pass
-    shutil.rmtree(RUN)
+    last = ("over.json", "id.txt")                             # 删到一半断了，下次还认得出、接着删：送过的账先删，不会再送一遍；这两样最后删
+    for p in [RUN / "ledger.jsonl", *(p for p in RUN.iterdir() if p.name not in ("ledger.jsonl", *last)), *(RUN / x for x in last)]:
+        shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+    RUN.rmdir()
 
 
 def noted(since: str) -> list[str]:
