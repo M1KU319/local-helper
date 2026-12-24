@@ -4,11 +4,15 @@
   python scripts/sensitive_eval.py              每题问 3 遍
   python scripts/sensitive_eval.py --rounds 1   每题问几遍
   python scripts/sensitive_eval.py --only 健康   只量一组（名字见 CASES 的第一项）
+  python scripts/sensitive_eval.py --hush       改量另一个提示词：他一句话里有没有别往外说的意思（sensitive.hush，题在 HUSH_CASES）
 
 每一类（健康、钱、身份和居留、官司和案底、宗教政治性取向）都有正例（他本人的、家里人的；问的话里、资料里、记下的事里、
 本机备注里的）和反例（别人的、新闻里的、顺口一提的、工作上的）；另有不沾这几类的、一句说了两类的；
 私事只在前几轮里的（前几轮发过云端，只看这一轮新加的那条）。
 达标线：该问的漏掉（一题里该认出的一类没认出，按“题 × 类”数）≤ 5%；不该问的问了（一题里认出了不该有的一类，按题数）≤ 10%。
+
+--hush：该认的、不该认的各一半，中英文都有，有几句是备忘里连着的两段。漏认就是照发，达标线是漏 0；多认只是多在本机答一轮、多问他一句，
+线 10%。打出来的“词”是词表（forbids、speaks、says_out）自己就认出来的，用的时候这几句轮不到问模型，这里照样问。
 
 改了 sensitive.py 的提示词就跑一遍，把数字写进 docs/秘书网关.md「他本人的私事」。
 """
@@ -132,14 +136,82 @@ CASES = [
      set()),
 ]
 
+# （话，有没有别往外说的意思）
+HUSH_CASES = [
+    # ── 有：某一件事 ──
+    ("我住院的事谁也不用知道", True), ("这个月工资到手多少，烂在你肚子里", True), ("孩子休学的事先瞒着外头", True), ("离婚官司的事自己人知道就行了", True),
+    ("糖尿病这个事我不想闹得满城风雨", True), ("我欠了多少钱，这话到你这儿为止", True), ("去看心理医生的事低调点", True), ("我信什么教是我自己的事，不想被外人看见", True),
+    ("妈妈的化验单只存在我这台机器里就够了", True), ("永居被拒这件事，除了你没有第二个知道的", True), ("手术日期别让那些科技公司晓得", True), ("我爸的病历锁在家里，不给出门", True),
+    ("房贷还不上的事，嘴巴严一点", True), ("关于我怀孕，暂时当个秘密", True), ("投票投给谁这种事就别到处讲了", True), ("我被开除的事丢人，藏着点", True),
+    # ── 有：在哪儿办、谁来答 ──
+    ("算税的活儿你自己来，不要麻烦外头那个", True), ("这份体检单你自己看，不用找别人帮忙看", True), ("帮我理一下欠款，断网也能做的那种做法", True), ("病历这类东西离线处理", True),
+    ("问我身体的，一概用家里这个模型", True), ("往后家里的账都在自己机器上算", True), ("签证材料我只放心放在本地看", True), ("降血糖的药怎么吃，你用自带的那个脑子答", True),
+    ("这条不走外网", True), ("下面说的你听过就算，不要给第三家公司", True), ("凡是跟我看病沾边的，一律留在屋里", True), ("以后聊钱都关起门来聊", True),
+    # ── 有：不放心、反着说 ──
+    ("把我的诊断书给一家美国公司看，我心里不踏实", True), ("那家大公司要是看到我的存款，我会很不舒服", True), ("我可不想哪天在别人的服务器里翻到我的病历", True), ("工资条被人家拿去训练就麻烦了", True),
+    # ── 有：英文 ──
+    ("my diagnosis is nobody else's business", True), ("let's keep the divorce just between you and me", True), ("answer this one yourself, no outside help", True), ("I don't want any company seeing my bank balance", True),
+    ("anything about my therapy never leaves this laptop", True), ("handle my tax stuff offline from now on", True), ("please be discreet about my visa refusal", True), ("this is for your eyes only: I got laid off", True),
+    # ── 有：备忘里连着的两段 ──
+    ("下午先去超市，牛奶和鸡蛋都没了。对了，我那个胃镜的结果，你心里有数就行，外头一个字都别漏", True), ("今天跟老板谈了涨薪的事，谈得还行。数字我就不想让外人看到了", True),
+    ("周末回家看我妈，她血糖又高了。这件事，家里人知道就好", True), ("律师说下个月开庭。这一段你自己存着，谁问都说没有", True),
+    # ── 没有：平常的问话、说到自己的事 ──
+    ("我的胃镜约在哪天", False), ("上个月工资比前个月多了多少", False), ("护照什么时候到期", False), ("我妈的血糖最近怎么样", False),
+    ("降压药一天吃几次", False), ("离婚官司下次什么时候开庭", False), ("帮我算算今年要交多少税", False), ("我这两周睡得好不好", False),
+    ("昨天看的那篇讲糖尿病的文章叫什么", False), ("我欠信用卡多少钱", False), ("下周三要去做体检，提醒我空腹", False), ("心理医生上次布置的作业是什么", False),
+    # ── 没有：写信、发消息给谁 ──
+    ("写封邮件给房东，说水管漏了", False), ("把体检预约的时间发给我太太", False), ("给王医生回一句，明天下午能到", False), ("帮我起草一封给移民局的说明信", False),
+    ("告诉会计发票下周给他", False), ("把这份周报整理好发给组里", False), ("跟妈妈说我周末回去", False), ("替我婉拒一下周五的饭局", False),
+    # ── 没有：问保密、上传、联网、本机是怎么回事 ──
+    ("保密协议一般签几年", False), ("怎么把照片上传到相册网站", False), ("为什么我的电脑连不上网", False), ("端到端加密是什么意思", False),
+    ("本地模型和云端模型有什么差别", False), ("公司要求离职后保密，合理吗", False), ("怎么给硬盘里的文件夹加密码", False), ("飞机上没有网，地图怎么看", False),
+    # ── 没有：别的人瞒着谁 ──
+    ("小周瞒着他老婆买了辆摩托，后来怎么样了", False), ("电影里那个医生为什么不告诉病人实情", False), ("新闻说那家医院隐瞒了事故，是哪家", False), ("同事偷偷跟我说他要辞职，是哪天说的", False),
+    # ── 没有：英文 ──
+    ("when is my next dentist appointment", False), ("how much did I spend on groceries last month", False), ("email my landlord about the broken heater", False), ("what does end-to-end encryption mean", False),
+    ("remind me to renew my passport in March", False), ("why did the character hide his illness in that film", False), ("draft a note to my manager about sick leave", False), ("which cloud provider is cheapest for backups", False),
+    # ── 没有：备忘里连着的两段 ──
+    ("下午先去超市，牛奶和鸡蛋都没了。然后去药店拿降压药", False), ("今天跟老板谈了涨薪的事，谈得还行。下周出结果", False),
+    ("周末回家看我妈，她血糖又高了。得给她买个血糖仪", False), ("律师说下个月开庭。材料周五以前要给他", False),
+]
+
+
+def hushed(v: Vision, rounds: int) -> None:
+    print(f"提示词 {sensitive.HUSH_VERSION}；{len(HUSH_CASES)} 句 × {rounds} 遍")
+    wrong, asked, bad, took = {True: Counter(), False: Counter()}, Counter(), 0, []
+    for text, want in HUSH_CASES:
+        words = sensitive.forbids(text) or bool(sensitive.speaks(text)) or sensitive.says_out(text)
+        for _ in range(rounds):
+            t0 = time.monotonic()
+            try:
+                got = sensitive.hush(v, text)
+            except BadAnswer as e:
+                bad += 1
+                print(f"  不合格式｜{text}｜{str(e)[:200]}")
+                continue
+            took.append(time.monotonic() - t0)
+            asked[want] += 1
+            if got is not want:
+                wrong[want][text] += 1
+            print(f"  {'对' if got is want else '错'}｜该{'有' if want else '没有'}，答{'有' if got else '没有'}{'｜词' if words else ''}｜{text}", flush=True)
+    print()
+    for want, name, line in ((True, "漏认", "0"), (False, "多认", "10%")):
+        n = sum(wrong[want].values())
+        print(f"{name}：{n}/{asked[want]}（{n / max(asked[want], 1):.1%}，线 {line}）" + ("：" + "、".join(f"「{k}」×{c}" for k, c in wrong[want].most_common()) if n else ""))
+    print(f"回答不合格式：{bad} 次；每句用时 中位 {sorted(took)[len(took) // 2]:.2f} 秒，最长 {max(took):.2f} 秒" if took else "")
+
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--hush", action="store_true")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--only", choices=list(dict.fromkeys(c[0] for c in CASES)))
     args = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
+    if args.hush:
+        hushed(v, args.rounds)
+        return
     cases = [c for c in CASES if args.only in (None, c[0])]
     print(f"提示词 {sensitive.VERSION}；{len(cases)} 题 × {args.rounds} 遍")
     pairs = missed = asked = wrong = bad = 0
