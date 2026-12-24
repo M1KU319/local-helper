@@ -86,6 +86,20 @@ OTHERS = re.compile(r"(?<!我)(?:说|写|问(?!题)|叫|让|催|提示|告诉|�
 HANDS_IN = re.compile(r"交|报名|申请|预约|登记|发送|完成|确认|submit|send|apply|book|register|confirm|finish|lodge", re.I)
 
 
+# 他说不要的、在问的：依据和点名只认他说要的（doubt、wary）
+NO_ZH = (r"(?:(?<!差)不(?!锈|丹|列颠|仅|但|光|止|管|论|错)|没(?!错|问题|关系|事)|无(?!锡|论|线|国界)|(?<![南北东西中])非(?!洲|常|遗|农|裔)|未(?!来)|勿|甭"
+         r"|(?<![性级特区类国个分识派辨鉴告离送职届界班组款币科])别(?!墅|名|人|的|克|处|致|称|针|院)|拒绝|禁止|除了|避免)(?!.?[忘漏])")         # 别忘了、不能漏：是说要
+NO_EN = r"\b(?:not|never|without|except|neither|nor|avoid|cannot|dont|(?:rather|other) than|instead of|no(?!\.|\s*:?\s*[a-z]{0,3}\d))\b|n't\b"      # Passport no. EA123 不是
+NO = re.compile(rf"{NO_ZH}|{NO_EN}", re.I)
+_BACK = rf"{NO_ZH}(?:要|想|能|会|选|填|写|用|去|是|行|对|买|订|合适|可以|走|来|考虑|我|再){{0,3}}[了的吧啊呀嘛]*"
+NO_AFTER = re.compile(rf"{_BACK}\W*$|算了|除外|以外|免了|{NO_EN}", re.I)                                      # 「旅游签证就不用选了」
+NO_NEXT = re.compile(rf"(?:这个?|那个?|它|都|也|可|就|千万|我)*{_BACK}|算了|免了|no|nope|not (?:this|that|it)(?: one)?|(?:please )?don't", re.I)      # 「旅游签证，不要了」：后面整个一小句是说前面的
+ASKS = re.compile(r"吗(?!啡)|呢\W*$|(?<![什怎要那这多])么\W*$|[?？]\W*$|[是能可会应]否|(?<=[^\s我你他那就])还是(?!要|选|填|写|用|去|按|照|改)|\b(?:should|shall|can|could|do|must) (?:i|we)\b|\bwhether\b|\bis it\b", re.I)
+WARY = re.compile(r"小心|当心|提防|[谨严]防|警惕|骗|(?<![请休放暑寒病事年])假(?![期日])|钓鱼|可疑|病毒|据说|听说|(?<!我)说(?!明)|(?:告诉|让|叫|建议)我|推荐"
+                  r"|\b(?:scam|fake|phish|fraud|spoof|malicious|suspicious|beware|careful|watch out|heard|sa(?:id|ys)|told|claims?|apparently)", re.I)
+CLAUSE = re.compile(r"(?<=[，；;。！!？\n])|(?<=,)(?!\d)|(?<=\?)(?=\s|$|[一-鿿])|(?<=\.)(?=\s|$)")
+
+
 def flat(s: str) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s)).casefold()
 
@@ -124,6 +138,62 @@ def ai_lines(page: str) -> list[str]:
 def common(a: str, b: str, least: int) -> str:
     """a 和 b 一样的最长一截，least 个字以上才算。"""
     return next((a[i:i + n] for n in range(len(a), least - 1, -1) for i in range(len(a) - n + 1) if a[i:i + n] in b), "")
+
+
+def evened(s: str) -> str:
+    """全角当半角，逗号这些标点留着：断句要用。"""
+    return "".join(c if c in "，；？！：" else unicodedata.normalize("NFKC", c) for c in s).replace("’", "'")
+
+
+def spots(words: str, text: str) -> list[tuple[int, int]]:
+    """这几个字（去掉标点空格比）在 evened 过的一段话里的每一处，从哪儿到哪儿。"""
+    chars, w = [(x, k) for k, c in enumerate(text) for x in flat(c)], flat(words)
+    return [(chars[m.start()][1], chars[m.start() + len(w) - 1][1] + 1) for m in re.finditer(rf"(?={re.escape(w)})", "".join(x for x, _ in chars))] if w else []
+
+
+def around(text: str, start: int, end: int) -> tuple[str, str, str, str]:
+    """一处的前后：上一小句，同一小句里它前面的、后面的，下一小句。"""
+    cuts = [0, *(m.start() for m in CLAUSE.finditer(text) if 0 < m.start() < len(text)), len(text)]
+    a, b = max(c for c in cuts if c <= start), min(c for c in cuts if c >= end)
+    return text[max((c for c in cuts if c < a), default=a):a], text[a:start], text[end:b], text[b:min((c for c in cuts if c > b), default=b)]
+
+
+def bare(s: str) -> str:
+    return re.sub(r"^\W+|\W+$", "", s)
+
+
+def doubt(text: str, start: int, end: int) -> str | None:
+    """他的一段话里，这一处是说不要的、在问的：是哪几个字让人这样看。看同一小句前面、后面的，和下一小句整个说「不要了」的。"""
+    _, before, after, nxt = around(text, start, end)
+    m = NO.search(before) or ASKS.search(before) or NO_AFTER.search(after) or ASKS.search(after) or NO_NEXT.fullmatch(bare(nxt))
+    return bare(m[0]) or m[0].strip() if m else None
+
+
+def wary(text: str, start: int, end: int) -> bool:
+    """他说到一个网站的这一处，是不是没叫去：说了不去、提防着、转述别人的、在问的。后面说先别交的（HOLD）不算说不去。"""
+    prev, before, after, nxt = around(text, start, end)
+    said = lambda s: bool(NO.search(s) or ASKS.search(s) or WARY.search(s))          # noqa: E731
+    after, prev, nxt = (HOLD.sub("", s) for s in (after, prev, nxt))
+    return (said(before) or said(after) or bool(NO_NEXT.fullmatch(bare(nxt))) or bool(re.match(r"\W*[那这它]", nxt)) and said(nxt)
+            or not flat(before + after) and said(prev))                      # 那一小句只有这个网址：上一小句是说它的（「他说，visa.test」）
+
+
+def sentence(text: str, start: int, end: int) -> str:
+    """这一处所在的整句。"""
+    cuts = [0, *(m.end() for m in re.finditer(r"[。！!？\n]|[?.](?=\s|$)", text)), len(text)]
+    return text[max(c for c in cuts if c <= start):min(c for c in cuts if c >= end)].strip()
+
+
+def refused(value: str, line: str, inside: Callable[[str, str], bool]) -> bool:
+    """值在这一句里，可是每一处都是说不要的、在问的。值自己就是说不的（没有、否、不要辣）不算。inside：gate.inside。"""
+    text = evened(line)
+    if NO.search(value) or re.fullmatch(r"\W*否\W*", value):
+        return False
+    whole = lambda s, e: not (text[s].isdigit() and text[:s][-1:].isdigit() or text[e - 1].isdigit() and text[e:][:1].isdigit())          # noqa: E731
+    if at := [x for x in spots(value, text) if whole(*x)]:
+        return all(doubt(text, *x) for x in at)
+    parts = [c for c in CLAUSE.split(text) if inside(value, c)] or [text]             # 换了写法的（2027/3/1）：看它在的那一小句
+    return all(NO.search(c) or ASKS.search(c) for c in parts)
 
 
 def carries(text: str, facts: list[str], nums: Callable[[str], list[int]]) -> set[str]:

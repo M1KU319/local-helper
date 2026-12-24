@@ -568,6 +568,12 @@ SITES = [      # 他说的话、要去的网站、要
     ("https://a.test/ 和 b.test 都填", "b.test", "放"),
     ("填 https://visa.test\\@evil.test/", "evil.test", "停"),
     ("把 form.docx 里的内容填到 visa.test", "visa.test", "放"),
+    # 说了不去、提防着、转述的、问着的：不算点过名
+    ("千万别去 visa.test", "visa.test", "停"), ("不要打开 https://visa.test/apply", "visa.test", "停"), ("官网不是 visa.test", "visa.test", "停"), ("小心 visa.test", "visa.test", "停"), ("visa.test 是骗人的", "visa.test", "停"),
+    ("visa.test，那是骗子网站", "visa.test", "停"), ("visa.test 是假的", "visa.test", "停"), ("听说 visa.test 能办", "visa.test", "停"), ("他说去 visa.test 填", "visa.test", "停"), ("他说，visa.test", "visa.test", "停"), ("去 visa.test 吗", "visa.test", "停"),
+    ("去 visa.test？", "visa.test", "停"), ("要不要去visa.test", "visa.test", "停"), ("去 visa.test，不要了", "visa.test", "停"), ("don't go to visa.test", "visa.test", "停"), ("Never use visa.test", "visa.test", "停"), ("avoid visa.test", "visa.test", "停"), ("visa.test is a scam", "visa.test", "停"),
+    ("去 visa.test 填表。算了，别去 visa.test", "visa.test", "停"), ("别去 visa.test。算了，去 visa.test 吧", "visa.test", "放"), ("去 visa.test，别去 pay.visa.test", "pay.visa.test", "停"), ("去 visa.test，别去 pay.visa.test", "visa.test", "放"),
+    ("别去 old.test，去 visa.test", "visa.test", "放"), ("别去 old.test，去 visa.test", "old.test", "停"), ("去 visa.test 填表，先别交", "visa.test", "放"), ("填 visa.test 的表先别提交", "visa.test", "放"), ("在 visa.test 请假", "visa.test", "放"), ("填 visa.test 的表，不要填错", "visa.test", "放"),
 ]
 
 
@@ -664,6 +670,55 @@ def test_forms(gate, role, label, group, value, basis, source, want) -> None:
 def test_probes(gate, role, label, value, basis, source, said, want) -> None:
     got = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(role, label, value), f"帮我填 https://{SITE}/ 这张表。{said}", PROBE_FACTS)
     assert right(want, got), got
+
+
+REFUSED_BY_HIM = [      # 他的话、填的、引的那几个字、basis、要：放、停（不算依据）、推（只能写 guess，排在“推的”）
+    ("不要选旅游签证", "旅游", "旅游签证", "said", "停"), ("不要选旅游签证", "旅游", "不要选旅游签证", "said", "停"), ("不要选旅游签证", "旅游", "你说「不要选旅游签证」", "guess", "推"), ("不要选旅游签证", "旅游", "你说「旅游签证」", "guess", "停"),
+    ("我不是会计", "会计", "会计", "said", "停"), ("我不是会计", "会计", "我不是会计", "said", "停"), ("要不要选旅游？", "旅游", "选旅游", "said", "停"), ("要不要选旅游？", "旅游", "要不要选旅游", "said", "停"),
+    ("选旅游吗", "旅游", "选旅游", "said", "停"), ("选旅游？", "旅游", "选旅游", "said", "停"), ("选旅游？", "旅游", "选旅游？", "said", "停"), ("旅游还是商务", "商务", "商务", "said", "停"), ("是否选旅游", "旅游", "选旅游", "said", "停"),
+    ("旅游签证不要", "旅游", "旅游签证", "said", "停"), ("旅游签证就不用选了", "旅游", "旅游签证", "said", "停"), ("入境目的旅游。不对，是商务", "旅游", "入境目的旅游", "said", "停"), ("旅游、商务都不要", "旅游", "旅游", "said", "停"),
+    ("除了旅游都行", "旅游", "旅游", "said", "停"), ("I'm not an accountant", "accountant", "accountant", "said", "停"), ("don’t pick tourist", "tourist", "pick tourist", "said", "停"), ("Tourist? no", "Tourist", "Tourist", "said", "停"),
+    ("职业填会计。后来想想，我不是会计", "会计", "会计", "said", "停"), ("不是 2027-03-01", "2027/3/1", "不是 2027-03-01", "said", "停"), ("我没有犯罪记录", "有", "我没有犯罪记录", "said", "停"), ("我不是会计", "是", "我不是会计", "said", "停"),
+    # 说的就是这个
+    ("不要选旅游签证，选商务签证", "商务", "选商务签证", "said", "放"), ("不要选旅游签证，选商务签证", "商务", "不要选旅游签证，选商务签证", "said", "放"), ("不要旅游。这次选商务", "商务", "这次选商务", "said", "放"),
+    ("我没有犯罪记录", "没有", "我没有犯罪记录", "said", "放"), ("口味写不要辣", "不要辣", "口味写不要辣", "said", "放"), ("别忘了职业填会计", "会计", "职业填会计", "said", "放"), ("职业填会计，别写错", "会计", "职业填会计", "said", "放"),
+    ("职业会计不要写错", "会计", "职业会计", "said", "放"), ("性别女", "女", "性别女", "said", "放"), ("特别说一下职业是会计", "会计", "职业是会计", "said", "放"), ("我是会计。我不是会计师", "会计", "我是会计", "said", "放"), ("我住无锡", "无锡", "我住无锡", "said", "放"),
+    ("职业是会计，没错", "会计", "职业是会计", "said", "放"), ("Passport No. EA1234567", "EA1234567", "Passport No. EA1234567", "said", "放"), ("我还是选旅游吧", "旅游", "选旅游", "said", "放"), ("帮我填表，先别交，职业会计", "会计", "职业会计", "said", "放")]
+
+
+@pytest.mark.parametrize("said,value,source,basis,want", REFUSED_BY_HIM)
+def test_what_he_said_no_to_is_not_his_word(gate, said, value, source, basis, want) -> None:
+    """他说不要的、在问的，不算他说要这个：引漏了「不要」的，把整句给它看；引全了的，也只能算推的。"""
+    say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(T, "护照号码" if "EA1" in value else "这一格", value), f"打开 https://{SITE}/\n{said}", {})
+    if want == "停":
+        assert say == "deny" and "是说不要，或者是在问" in why, (say, why)
+    else:
+        assert say == "allow" and row["exact"] is (want == "放") and row["basis"] == "said", (say, why, row)
+
+
+def test_the_whole_sentence_is_shown(gate) -> None:
+    say, why, _ = gate("fill", {"ref": "e1", "value": "旅游", "basis": "said", "source": "旅游签证"}, form_item(T, "入境目的", "旅游"), "帮我填表。这次不要选旅游签证，太慢了。快点", {})
+    assert say == "deny" and "「这次不要选旅游签证，太慢了。」" in why, why
+
+
+def test_what_he_does_not_want_is_kept_that_way(gate) -> None:
+    """记着的事、习惯里说不的一样；中途插进来说不要的，也把原来说的那句拦住。"""
+    seat = lambda kind, n: gate("fill", {"ref": "e1", "value": "靠窗", "basis": kind, "source": n}, form_item(T, "座位", "靠窗"), "订票", {"h1": "座位不要靠窗", "f1": "我不喜欢靠窗的座位"})      # noqa: E731
+    assert [seat(*x)[0] for x in (("my_habits", "h1"), ("about_me", "f1"))] == ["deny", "deny"] and seat("guess", "h1")[2]["exact"] is False
+    say, why, _ = gate("fill", {"ref": "e1", "value": "会计", "basis": "said", "source": "职业会计"}, form_item(T, "职业", "会计"), "职业会计", {}, loose="职业会计不要填")
+    assert say == "deny" and "职业会计不要填" in why
+    say, why, _ = gate("fill", {"ref": "e1", "value": "陈桂芳", "basis": "guess", "source": "你说「联系人别写陈桂芳」"}, form_item(T, "紧急联系人姓名", "陈桂芳"), "填表。联系人别写陈桂芳", {})
+    assert say == "deny" and "只有用户知道" in why
+
+
+def test_the_site_he_nodded_at_can_be_taken_back(run: Run) -> None:
+    """点过头的网站，他后来说别去了：再去要再问。"""
+    assert run.pre("open", {"url": "https://ads.example.net/"})[0] == "ask"
+    run.post("open", run.given, f"t{run.n}", "网址：https://ads.example.net/")
+    assert run.pre("open", {"url": "https://ads.example.net/a"})[0] == "allow"
+    run.hook("UserPromptSubmit", prompt="别去 ads.example.net 了", submitted_prompt="别去 ads.example.net 了", prompt_id="s########2")
+    say, why = run.pre("open", {"url": "https://ads.example.net/b"})
+    assert say == "ask" and "没点过名" in why
 
 
 @pytest.mark.parametrize("said,host,want", SITES)
