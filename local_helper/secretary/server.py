@@ -949,11 +949,13 @@ class Entrance:
         return rows
 
     async def leftovers(self, rows: list[dict]) -> None:
-        """补做没做完的收尾，一轮一轮来：上次停下时剩的（unfinished），刚答完、找跟进时本地模型连不上的。还是连不上（开机头几分钟
-        常这样）：过一会儿再补。"""
+        """补做没做完的收尾，一轮一轮来：上次停下时剩的（unfinished），刚答完、找跟进时本地模型连不上的。没答完的几轮先说（不用
+        模型），再补要问模型的；还是连不上（开机头几分钟常这样）：过一会儿再补。"""
         for r in rows:
             if r["status"] == "failed":
                 await asyncio.to_thread(self.unanswered, r["conv"], r["turn"])
+        for r in rows:
+            if r["status"] == "failed":
                 continue
             while not await asyncio.to_thread(self.after, r["conv"], r["turn"], r["text"], r["tz"], r["t_ms"],
                                               r["message_id"], tuple(r["did"])):
