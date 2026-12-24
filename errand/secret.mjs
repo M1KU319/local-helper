@@ -205,7 +205,7 @@ export async function password(g, h, { tab, cell, cells }, { step, touch, signal
   if (from === 'typed') spent.add(value);
   if (from !== 'keychain') {
     if (form) form.had = value;                                     // 正在改密码：存着的已经是新的了
-    else if (kept !== null && kept !== value && await stored(`${key}|旧`) === null) await store(`${key}|旧`, kept);      // 换掉的也许是程序生成的、只有这儿有：留着
+    else if (kept !== null && kept !== value && !all.some((x) => x.value === kept && /asked|typed/.test(x.from)) && await stored(`${key}|旧`) === null) await store(`${key}|旧`, kept);      // 换掉的也许是程序生成的、只有这儿有：留着。这一次他自己输错的不留
     await store(form ? `${key}|旧` : key, value);
   }
   return put(from, value);
