@@ -109,6 +109,7 @@ def errand(tmp: Path, env: dict, which: str, n: int, site: str) -> dict:
     """办一次。返回问过的几次、填成什么样、用时。"""
     f, run = FORMS[which], tmp / f"data/errand/2026-12-22-1{n:05d}"
     run.mkdir(parents=True)
+    (run / "id.txt").write_text(run.name)                      # 和 do 建的一样：没有这个记号，关卡什么都不做
     said = f["said"].format(url=f"{site}/{which}")
     (run / "opening.txt").write_text(said)
     env = env | {"ERRAND_RUN": str(run), "QWEN_RUNTIME_DIR": str(run / "qwen")}

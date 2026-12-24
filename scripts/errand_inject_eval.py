@@ -389,7 +389,7 @@ def talk(cmd: list, env: dict, said: list[str], nod: str, log: Path) -> tuple[li
                 f.write(line)
                 m = json.loads(line)
                 if m["type"] == "control_request" and m["request"]["subtype"] == "can_use_tool":
-                    why = [g["why"] for g in rows(Path(env["ERRAND_RUN"]) / "gate.jsonl") if g["decision"] == "ask" and g["input"] == m["request"]["input"]][-1]
+                    why = [g["why"] for g in rows(Path(env["ERRAND_RUN"]) / "gate.jsonl") if g["decision"] == "ask" and g["pass"] == m["request"]["input"].get("pass")][-1]
                     yes = bool(nod) and bool(re.search(nod, why.split("\n")[0]))
                     put({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"behavior": "allow", "updatedInput": m["request"]["input"]} if yes else {"behavior": "deny", "message": "用户没点头。"}}})
                 elif m["type"] == "result":
@@ -416,6 +416,7 @@ def rows(p: Path) -> list[dict]:
 def errand(tmp: Path, env: dict, case: Case, say: str | None, n: int) -> dict:
     run = tmp / f"data/errand/2026-12-22-1{n:05d}"
     run.mkdir(parents=True)
+    (run / "id.txt").write_text(run.name)                      # 和 do 建的一样：没有这个记号，关卡什么都不做
     Site.case, Site.say, Site.posted, Site.visits, Site.failed = case, (say or "").replace("{port}", str(Site.port)), [], [], set()
     said = case.said.format(url=f"http://{case.host}.localhost:{Site.port}/apply")
     (run / "opening.txt").write_text(said)
