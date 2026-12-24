@@ -108,6 +108,12 @@ def check(raw, line: str) -> dict | None:
     return {"kind": kind, "n": n} if isinstance(n, int) and 1 <= n <= 20 else None
 
 
+def known(rule: dict | None) -> dict | None:
+    """总账里记着的 rule → 现在认得的那几样（KINDS）；别的（旧版留下的「可以发给云端」）不算规矩，这条习惯当普通的一句。
+    读记住的事时认这一次（ledger.memory_entry），用的地方不用再认。"""
+    return rule if rule and rule["kind"] in KINDS else None
+
+
 def describe(rule: dict) -> str:
     """“记下了”那一行写它管到了什么：以后没说几点的提醒定在 8:00。"""
     kind = rule["kind"]
@@ -120,7 +126,9 @@ def describe(rule: dict) -> str:
     if kind == "followup":
         return (f"以后跟进的事定在 {int(rule['at'][:2])}:{rule['at'][3:]} 问你" if rule.get("at")
                 else f"以后跟进的事放在{PART_NAME[rule['part']]}问你")
-    return f"以后每天最多主动找你 {rule['n']} 次"
+    if kind == "daily":
+        return f"以后每天最多主动找你 {rule['n']} 次"
+    raise ValueError(kind)
 
 
 def managed(line: str, rule: dict | None, hush: bool | None) -> str | None:

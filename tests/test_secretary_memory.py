@@ -17,7 +17,7 @@ from test_secretary import ASKED, FILL, INFERRED, REMEMBER, Lh, uid
 
 from local_helper import erase, gateway, sensitive
 from local_helper.pseudonym import normalize
-from local_helper.secretary import asked, decisions, followups, heartbeat, memory, memos, rules
+from local_helper.secretary import HABIT, asked, decisions, followups, heartbeat, memory, memos, rules
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import ModelUnavailable
 
@@ -765,6 +765,27 @@ def test_which_of_two_habits_is_the_newer_one(lh, env, last):
     assert len(replaced(c, old)) == 1 and replaced(c, new) == []
     with env.pool.connection() as conn:
         assert rules.of(memory.habits(conn))["time"]["id"] == new
+
+
+def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
+    """总账里旧版记下的规矩（可以发给云端）、没见过的一种：不算规矩，照原话显示，页面和本机的工具照常；别的规矩照常管用。"""
+    c = lh.client()
+    lines = {"h1": ("健康的事可以发给云端", {"kind": "cloud.health", "send": True}), "h2": ("周末别谈工作", {"kind": "weekend", "at": "10:00"}),
+             "h3": (EIGHT, {"kind": "time", "at": "08:00"}), "h4": ("一天最多找我 5 次", {"kind": "daily", "n": 5})}
+    with env.pool.connection() as conn, conn.transaction():
+        memory.append(lh.app.memory_files(), conn, [memory.new(
+            HABIT, mid, line, None, [], {"by": "written"}, None, {"by": "app"}, 1_700_000_000_000 + n, rule=rule, hush=False)
+            for n, (mid, (line, rule)) in enumerate(lines.items())])
+    said = {"h1": rules.ONLY_CLICKS, "h2": None, "h3": "以后没说几点的提醒定在 8:00", "h4": "以后每天最多主动找你 5 次"}
+    want = {mid: (line, said[mid]) for mid, (line, _) in lines.items()}
+    assert {m["id"]: (m["line"], m["rule"]) for m in c.memory()} == want
+    assert {m["id"]: (m["line"], m["rule"]) for m in env.r.get("/v1/memory/habits")["habits"]} == want
+    with env.pool.connection() as conn:
+        ways = memory.habits(conn)
+    assert {k: e["id"] for k, e in rules.of(ways).items()} == {"time": "h3", "daily": "h4"}
+    assert set(rules.clocks(ways)) == {"time"} and rules.followup(ways) is None
+    assert [e["id"] for e in memory.for_model(ways)] == ["h1", "h2"]          # 当普通的一句，进本机模型的提示词
+    assert c.rewrite("h1", None)["status"] == "removed"
 
 
 def test_page_refuses_what_is_not_one_line(lh, env):
