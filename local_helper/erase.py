@@ -96,6 +96,8 @@ VIDEO, ELEMENTS, UI_EVENT, RUN, CONV, LAYOUT = (
     "screen.display_layout")
 NOT_ITEMS = [FRAME, ELEMENTS, UI_EVENT, VIDEO, RUN, LAYOUT]   # 屏幕来源里不是“解析出的条目”（消息、对话、文档）的种类
 ITEMS = [MESSAGE, CONV, "screen.document"]                    # 解析出的条目里常见的几种（清标题时认它们到了没有）
+BY_TITLE = (("frame_id", [FRAME], "screenpipe_frame_id"), ("semantic_run_id", [RUN], "id"),      # 晚到时要靠对话的标题认的三张表：
+            ("semantic_item_id", ITEMS, "id"))        # 搬运器书签里的名字、搬成哪几种记录、payload 里它在 Screenpipe 那边的编号（clear_titles）
 KEEP_SOURCES = [CHAT_SOURCE, GW_SOURCE, SOURCE]   # 按时间窗删不碰：秘书的对话和问答（--turns、--id）、删除记录本身
 SEGMENT_KINDS = ("screen.segment", "screen.description")
 SUMMARY_SPAN = {"screen.hour": ("hour", timedelta(hours=1)), "screen.day": ("day", timedelta(days=1))}
@@ -1716,14 +1718,21 @@ def _without_erased(conn: Connection, raw: bytes) -> bytes:
 
 
 def clear_titles(conn: Connection) -> int:
-    """屏幕上的对话的标题只留到搬运器把窗里的都搬完（晚到的帧只能靠窗口标题认）：搬运器一轮里一张表一张表按编号搬，
-    解析出的条目（消息、对话、文档）在帧、界面元素、解析之后。所以收到了晚于窗尾 5 分钟的条目，窗里的就都到了。
-    解析不算：一轮里解析先搬完、条目还没搬的时候，晚于窗尾的解析已经到了，窗里的条目还没到。
-    之后再送来的，靠以前认出的解析和“同一条再送”认，用不着标题。返回清了几个。"""
+    """屏幕上的对话的标题只留到窗里的都搬来了：晚到的帧、解析、条目要靠它认。搬运器一张表一张表各搬各的，搬不成的一行先记着、以后再试，
+    所以要靠标题认的三张表（BY_TITLE），每一张都要：
+      · 书签的 late 里没有它：书签以前的每一行都有着落，也没有停住（collectors/drain.py）；
+      · 书签过了窗尾：晚于窗尾 5 分钟的已经有一条进了总账，它在 Screenpipe 那边的编号不超过书签。从头再搬的时候书签退回去了，
+        以前送来的那条不算，窗里的又要来一遍。
+    没有书签、书签里没有这张表的：不清。之后再送来的，靠以前认出的解析和“同一条再送”认，用不着标题。返回清了几个。"""
+    arrived = " AND ".join(
+        "EXISTS (SELECT 1 FROM records r WHERE r.source_id = c.source_id AND r.kind = ANY(%s) AND r.t_event > s.t_to + %s"
+        " AND jsonb_typeof(r.payload->%s) = 'number' AND r.payload->%s <= c.cursor->%s)" for _ in BY_TITLE)
     with conn.transaction():
         return conn.execute(
-            "UPDATE erase_scopes s SET title = NULL WHERE title IS NOT NULL AND EXISTS (SELECT 1 FROM records r"
-            " WHERE r.kind = ANY(%s) AND r.t_event > s.t_to + %s)", (ITEMS, timedelta(minutes=5))).rowcount
+            "UPDATE erase_scopes s SET title = NULL FROM sources c WHERE s.title IS NOT NULL AND c.source_id = %s"
+            f" AND NOT coalesce(c.cursor->'late', '{{}}') ?| %s AND {arrived}",
+            [SCREEN, [key for key, *_ in BY_TITLE],
+             *(x for key, kinds, number in BY_TITLE for x in (kinds, timedelta(minutes=5), number, number, key))]).rowcount
 
 
 # ───────────── 只删图的规则 ─────────────

@@ -662,7 +662,7 @@ def test_projector_stops_on_an_erase_it_cannot_clear(env, monkeypatch):
 
 def test_screen_conversation_unchanged_screen_and_reused_numbers(env, no_jpeg_copies):
     """画面不动时 Screenpipe 不新建解析，后来的帧挂到原来那次解析上：几分钟以后的帧也删掉。
-    Screenpipe 的库重建以后解析编号从头数：一个月前编号一样、App 一样的别的对话不删。标题等解析、条目搬过窗尾才清。"""
+    Screenpipe 的库重建以后解析编号从头数：一个月前编号一样、App 一样的别的对话不删。标题等帧、解析、条目都搬过窗尾才清。"""
     old = ms("2026-11-08T10:00:00")
     env.w.upload([      # 一个月前，另一个对话，Screenpipe 那时的解析编号也是 1
         {"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{old}", "t_event_ms": old,
@@ -697,16 +697,17 @@ def test_screen_conversation_unchanged_screen_and_reused_numbers(env, no_jpeg_co
     for w in SECRET:
         assert env.r.get("/v1/search", q=w, mode="keyword")["results"] == []
 
-    # 标题：更晚的帧、解析到了不清（搬运器一轮里条目在解析之后搬，窗里的条目可能还在后面）；更晚的条目到了才清
+    # 标题：帧、解析、条目三张表的书签都过了窗尾才清（test_erase_screenpipe.py）
     later = int((datetime.now(timezone.utc) + timedelta(minutes=10)).timestamp() * 1000)
+    mark = {"mac:screen": {"frame_id": 9, "semantic_run_id": 9, "semantic_item_id": 9}}
     env.w.upload([{"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{later}", "t_event_ms": later,
-                   "payload": {"app": "Finder", "window": "下载", "text": "后来", "display": "monitor_3"}},
+                   "payload": {"app": "Finder", "window": "下载", "text": "后来", "display": "monitor_3", "screenpipe_frame_id": 9}},
                   {"source": "mac:screen", "kind": "screen.semantic_run", "ext_id": "laterrun", "t_event_ms": later,
-                   "payload": {"id": 9, "app": "Notes", "items": []}}])
+                   "payload": {"id": 9, "app": "Notes", "items": []}}], cursors=mark)
     with env.pool.connection() as conn:
         assert erase.clear_titles(conn) == 0
     env.w.upload([{"source": "mac:screen", "kind": "screen.message", "ext_id": "later", "t_event_ms": later,
-                   "payload": {"body": "后来的", "app": "Notes", "run_id": 9}}])
+                   "payload": {"body": "后来的", "app": "Notes", "run_id": 9, "id": 9}}], cursors=mark)
     with env.pool.connection() as conn:
         assert erase.clear_titles(conn) == 1
     assert env.scalar("SELECT title FROM erase_scopes") is None
