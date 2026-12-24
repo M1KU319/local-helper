@@ -81,6 +81,12 @@ def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: b
     return got
 
 
+def read(lh) -> None:
+    """他改的习惯文件读回了，本地模型也认过它管什么（入口里在后台做，这里等它做完）。"""
+    lh.app.sync_memory()
+    lh.app.fill_memory()
+
+
 def fill_rules(by_line: dict[str, dict]):
     """填 values：都说没有要换的；习惯照 by_line 给 rule（没列的是 none）。"""
     def f(prompt: str) -> dict:
@@ -745,6 +751,7 @@ def test_habits_govern_the_default_clock(lh, env):
     hfile.write_text("- 没说几点的提醒都定在早上 8 点\n")
     lh.local.answers[FILL] = fill_rules({"没说几点的提醒都定在早上 8 点": {"kind": "time", "at": "08:00", "start": None,
                                                                     "end": None, "n": None}})
+    read(lh)
     conv = uid()
     rid = remind(lh, c, conv, "明天提醒我交房租", "交房租", "明天")
     assert heads(env)["h1"]["rule"] == {"kind": "time", "at": "08:00"}
@@ -811,6 +818,7 @@ def test_deadline_reminders_and_the_lead_habit(lh, env):
     Path(lh.settings.habits).write_text("- 截止的事提前两小时提醒我\n")
     lh.local.answers[FILL] = fill_rules({"截止的事提前两小时提醒我": {"kind": "lead", "at": None, "start": None, "end": None,
                                                                  "n": 2}})
+    read(lh)
     rid2 = remind(lh, c, conv, "明天下午五点前给王医生回电话", "给王医生回电话", "明天下午五点前")
     assert heads(env)["h1"]["rule"] == {"kind": "lead", "n": 2}
     due = datetime.fromtimestamp(head(env, rid2)["due_ms"] / 1000).astimezone()
@@ -1128,6 +1136,7 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
     c = lh.client()
     Path(lh.settings.habits).write_text("- 跟进的事都放在晚上问\n")
     lh.local.answers[FILL] = fill_rules({"跟进的事都放在晚上问": {**rules.NONE, "kind": "followup", "part": "晚上"}})
+    read(lh)
     conv = uid()
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
     lh.cloud.answers.append(["加油。"])

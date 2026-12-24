@@ -1071,6 +1071,7 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     name_scan.forget(cur, erased)
     cur.execute("DELETE FROM memo_screens WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM errand_seen WHERE record_seq = ANY(%s)", (erased,))
+    memory.forget(cur, sorted({(r["kind"], r["ext_id"]) for r in p.rows if r["kind"] in memory.KINDS}))
     cur.execute("DELETE FROM search_docs WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM chunks WHERE record_seq = ANY(%s)", (erased,))
     spans = sorted({(r["source_id"], bucket_of(r["t_event"])) for r in p.rows if r["kind"] == FRAME})
@@ -1133,11 +1134,12 @@ def execute(pool: ConnectionPool, store: BlobStore, s: Scope, *, by: str, screen
             max_bytes: int = MAX_BYTES, diary: Path | None = None, memory_files: memory.Files | None = None) -> dict:
     """真删。返回 report()，另加 seq（删除记录的编号；什么都没删是 None）。
     diary：日记文件夹（Settings.diary_dir）：删掉了总结的那几天，提交以后马上重写日记；不给就留给常驻的投影器（一分钟内）。
-    memory_files：秘书记住的事的两个文件：删之前读回（你刚改的先记下），删完照剩下的重写；整个过程拿着 MEMORY_LOCK
+    memory_files：秘书记住的事的两个文件：删之前读回、重写（你刚改的先记下，每一行都写上编号：删完再读，有编号的才认得出是删掉的那几条），
+    删完照剩下的重写；整个过程拿着 MEMORY_LOCK
     （入口这时读回会等着：删到一半读回，会把刚回到以前样子的那一条当成你删掉的）。"""
     with memory.locked(pool) if memory_files else nullcontext() as conn:
         if memory_files:
-            memory.pull(memory_files, conn)
+            memory.push(memory_files, conn)
         out = _execute(pool, store, s, by=by, screenpipe=screenpipe, max_bytes=max_bytes, diary=diary)
         if memory_files:
             memory.push(memory_files, conn)

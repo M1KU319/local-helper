@@ -15,7 +15,7 @@
 吊销、换钥匙、测试推送、马上跑一次心跳经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
 到点的提醒：入口盯着 chat_reminders（投影器 chat），明说的（origin asked）、听出来的（heard）到点写一条主动消息、推送。
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）；
-判断哪些名字是隐私另有一个循环，本地模型空着就判（names.step）。
+判断哪些名字是隐私另有一个循环，本地模型空着就判，词典文件也由它看着（names.step）；记住的事里的名字由另一个后台任务补（fills）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
 上次没答完的轮次补写一版 failed（interrupted）。
 手机传文件（第 3.7 节）：分块传、断了接着传；传到一半一天没下文的、传完一天没有记录引用的，每小时清一次，吊销设备时马上清（uploads.py）。
@@ -340,6 +340,7 @@ class Entrance:
         self.health = heartbeat.Health()
         self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起连不上、为什么
         self.warming = False                                  # 向量模型正在热身
+        self.unfilled = asyncio.Event()                       # 记住的事里可能有没填 values 的（fills）
 
     # ───────────── ASGI ─────────────
 
@@ -389,6 +390,7 @@ class Entrance:
         if self.ctx.vision is not None:
             self.spawn(self.forever("筛口述备忘", self.memos()))
             self.spawn(self.forever("读办的事", self.errands()))
+            self.spawn(self.forever("补记忆里的名字", self.fills()))
             if self.judging_on:
                 self.spawn(self.forever("判断名字", self.judging()))
         log.info("入口起来了：网关钥匙 %s，推送发件钥匙 %s", [k.id for k in self.keys.ohttp], [k.id for k in self.keys.push])
@@ -728,11 +730,12 @@ class Entrance:
 
         def note() -> str | None:
             return "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
-        self.sync_memory()
         try:
+            self.sync_memory()
+            self.loop.call_soon_threadsafe(self.unfilled.set)
             fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix)
-            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id)
+            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
             for ev in gw.ask(run.conversation, run.turn, run.text, abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
                 if ev["type"] == "done":
@@ -920,15 +923,14 @@ class Entrance:
     async def do_memory(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         if body:
             raise Api(400, "bad_request", "没有参数：在用的一次全给")
-        out, pulled = await asyncio.to_thread(self._memory)
-        if pulled:                                    # 文件里刚改的、刚写的：补上里面的名字
-            self.spawn(asyncio.to_thread(self.sync_memory))
+        out = await asyncio.to_thread(self._memory)
+        self.unfilled.set()                           # 文件里刚改的、刚写的：补上里面的名字
         await reply.answer(200, out)
 
-    def _memory(self) -> tuple[dict, int]:
-        entries, pulled = memory.listing(self.memory_files())
+    def _memory(self) -> dict:
+        entries = memory.listing(self.memory_files())
         with self.pool.connection() as conn:
-            return {"memory": [memory.entry_obj(e) for e in entries], "freshness": self._freshness(conn)}, pulled
+            return {"memory": [memory.entry_obj(e) for e in entries], "freshness": self._freshness(conn)}
 
     async def do_memory_add(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         kind, line = body.get("kind"), _line(body.get("line"))
@@ -950,8 +952,7 @@ class Entrance:
     async def _by_hand(self, reply: Reply, fn: Callable, *args) -> None:
         """在 App 里写了一条：回它现在的样子，后台补上里面的名字（习惯管着程序哪一样也是这时认的）。"""
         e = await self._memory_call(fn, *args)
-        if e["status"] == "active" and e["values"] is None:
-            self.spawn(asyncio.to_thread(self.sync_memory))
+        self.unfilled.set()
         await reply.answer(200, {"memory": memory.entry_obj(e)})
 
     async def _memory_call(self, fn: Callable, *args):
@@ -965,14 +966,31 @@ class Entrance:
             raise Api(409, "duplicate", "已经记着一样的一句了") from None
 
     def memory_files(self) -> memory.Files:
-        return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits))
+        return memory.Files(self.pool, self.ctx.blobs, self.s.max_batch_bytes, Path(self.s.about_me), Path(self.s.habits),
+                            lambda e: self.job_error("memory", "重写记忆的两个文件", e))
 
     def sync_memory(self) -> None:
-        """读回记忆的两个文件、填 values、重写（memory.sync）。出错告诉用户（job_failed），不挡着别的活。"""
+        """读回记忆的两个文件、重写（memory.sync）。出错告诉用户（job_failed），不挡着别的活。"""
         try:
-            memory.sync(self.memory_files(), self.ctx.vision)
-        except Exception as e:  # noqa: BLE001 —— 读回出错：告诉用户（连不上本地模型的交给心跳），别的照常
+            memory.sync(self.memory_files())
+        except Exception as e:  # noqa: BLE001 —— 读回出错：告诉用户，别的照常
             self.job_error("memory", "读回记忆的两个文件", e)
+
+    def fill_memory(self) -> None:
+        """你亲手写、亲手改的几条还没填 values 的，问本地模型填上（memory.fill；一次能问几分钟）。出错告诉用户（连不上本地模型的
+        交给心跳），没填的下次再填。"""
+        try:
+            memory.fill(self.memory_files(), self.ctx.vision)
+        except Exception as e:  # noqa: BLE001
+            self.job_error("memory", "认记住的事里的名字", e)
+
+    async def fills(self) -> None:
+        """填 values 只有这一个后台任务，读回、改了记忆就叫醒它（unfilled）：一轮回答不等它，连着改几条也只占一个线程。
+        填的时候又改了：填完再看一遍。"""
+        while True:
+            await self.unfilled.wait()
+            self.unfilled.clear()
+            await asyncio.to_thread(self.fill_memory)
 
     # 提醒（第 3.4 节）
 
@@ -1030,7 +1048,9 @@ class Entrance:
     async def do_correction(self, caller: Caller, reply: Reply, body: dict, receive, cid: str) -> None:
         if body != {"status": "undone"}:
             raise Api(400, "bad_request", '只能是 {"status":"undone"}（撤销这一处改动，改回原来的）')
-        await reply.answer(200, {"correction": await asyncio.to_thread(self._unfix, caller.keyid, cid)})
+        out = await asyncio.to_thread(self._unfix, caller.keyid, cid)
+        self.unfilled.set()                           # 回到在用的那一条可能还没填
+        await reply.answer(200, {"correction": out})
 
     def _unfix(self, device_id: str, cid: str) -> dict:
         try:
@@ -1049,7 +1069,9 @@ class Entrance:
                 and "\n" not in line):
             raise Api(400, "bad_request", f'三选一：{{"answer":"yes"}}、{{"answer":"no"}}、{{"answer":"edit","line":"改过的一句"}}'
                       f'（一行，最多 {learn.MAX_LINE} 字）；问发不发云端的：once、always、never')
-        await reply.answer(200, {"learn": await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())})
+        out = await asyncio.to_thread(self._learn, caller.keyid, lid, how, line and line.strip())
+        self.unfilled.set()                           # 答“是”记下的习惯
+        await reply.answer(200, {"learn": out})
 
     def _learn(self, device_id: str, lid: str, how: str, line: str | None) -> dict:
         """答一次“以后都这样吗”（learn.py）、一个名字是不是隐私（names.py）、发不发云端（consent.py）：问的都是 chat.learn。"""
