@@ -149,3 +149,14 @@ def test_his_own_environment(tmp_path: Path, fakes: Fakes, his: dict, monkeypatc
     env = dict(x.split("=", 1) for x in lines if "=" in x)
     assert (d / "do.txt").read_text() == "*||0077\n" and mask == "022"
     assert {k: v for k, v in env.items() if "proxy" in k.lower()} == his and env["PATH"].startswith(f"{tmp_path / 'do'}:") and not [k for k in env if k.startswith("ERRAND_") or k in ("CLI_TITLE", "QWEN_RUNTIME_DIR")]
+
+
+def test_stopped_before_it_started(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """还在问钥匙串（认密码）的时候他按了停：说没做，后来也真的没跑。"""
+    slow = fakes.bin / "security"
+    slow.write_text(slow.read_text().replace("import ", "import time; time.sleep(2)\nimport ", 1))
+    sh.send(7, "run", sh.gate("run", {"command": f"touch {sh.d}/ran", "why": "试一下"}))
+    time.sleep(1)
+    sh.stop(7)
+    time.sleep(3)
+    assert not (sh.d / "ran").exists() and "hand" not in sh.marks()

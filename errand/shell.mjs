@@ -33,13 +33,14 @@ export const stop = () => going.forEach(kill);
 /** began：进程起来的那一刻叫一声。返回 { said 给模型看的, did 记账的 } */
 export async function run({ command, wait = 60 }, { signal, began }) {
   await known();                                                    // 先认得密码，再让它出声
+  if (signal.aborted) throw new Error('没做：停下了。');             // 等钥匙串的时候他按了停：不起了
   const id = ++n, log = `${RUN}/run-${id}.log`, t = Date.now();
   let kept = '', head = '', tail = '', size = 0, end = null, told = false;
   const write = (s) => { fs.appendFileSync(log, s); if (size < HALF) head += s; tail = (tail + s).slice(-HALF); size += s.length; };
   write('');
   const p = spawn('/bin/zsh', ['-c', `umask ${UMASK}; exec /bin/zsh -c "$0" 2>&1`, command], { cwd: os.homedir(), env: { ...env, SUDO_ASKPASS: askpass(), SUDO_FOR: command.slice(0, 500) }, stdio: ['ignore', 'pipe', 'ignore'], detached: true });      // detached：自己一组，关的时候连它叫起来的一起关
+  if (p.pid) { going.add(p); began(); signal.addEventListener('abort', () => kill(p), { once: true }); }
   await new Promise((ok, no) => p.once('spawn', ok).once('error', no));
-  going.add(p); began();
   p.stdout.setEncoding('utf8').on('data', (s) => { kept += s; const cut = kept.length - held(kept); if (cut) write(hide(kept.slice(0, cut))); kept = kept.slice(cut); });
   const flush = () => { if (kept) write(hide(kept)); kept = ''; };
   const closed = new Promise((ok) => p.once('close', () => { going.delete(p); flush(); ok(); }));
@@ -49,7 +50,6 @@ export async function run({ command, wait = 60 }, { signal, began }) {
     if (told) fs.appendFileSync(log, `\n〔跑完了，退出码 ${end}〕\n`);
     ok();
   }));
-  signal.addEventListener('abort', () => kill(p), { once: true });
   let bell;
   await Promise.race([ended, new Promise((ok) => { bell = setTimeout(ok, wait * 1000); })]);
   clearTimeout(bell);
