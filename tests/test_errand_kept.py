@@ -218,14 +218,14 @@ def press(run: Run, text: str, **more) -> tuple[str, str]:
 
 
 def test_which_buttons_leave_the_page(run: Run) -> None:
-    run.put("e1", T, "护照号码", required=True).filled("e1", "E76543210", "about_me", "f4")
-    change(run, "护照号码", value="")
+    run.put("e1", T, "旧护照号码", required=True).filled("e1", "E76543210", "about_me", "f4")
+    change(run, "旧护照号码", value="")
     for text in ("上一步", "返回修改", "添加同行人", "查看须知", "取消"):
         assert press(run, text)[0] != "deny", text
     for n, text in enumerate(("下一步", "保存", "保存并继续", "提交申请", "Next", "Save and continue", "Submit"), 1):
-        change(run, "护照号码", since=n)                                                            # 每次都像刚翻回来
+        change(run, "旧护照号码", since=n)                                                            # 每次都像刚翻回来
         say, why = press(run, text)
-        assert say == "deny" and "「护照号码」原来填的「E76543210」，现在空着" in why, text
+        assert say == "deny" and "「旧护照号码」原来填的「E76543210」，现在空着" in why, text
         assert press(run, text)[0] == ("allow" if text not in ("提交申请", "Submit") else "ask"), text
 
 

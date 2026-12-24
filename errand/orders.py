@@ -97,10 +97,13 @@ AWAY = re.compile(r"算了|免了|除外|以外|之外")                        
 LATER_ON = re.compile(rf"\s+(?:先|就|请|但)*(?:{HOLD.pattern})", re.I)                                                 # 「职业会计 先别交」：隔开说的先别交，不是说前面那样
 # 他说的是以前的、已经不用的（「以前住…」「…停用了」）：和说不要一样
 AGO = (r"以前|之前|此前|先前|原先|原来(?!如此)|从前|曾经|曾(?:用|住|叫)|(?<![依照仍守怀])旧(?!金山|历)|老(?=地址|住址|号|电话|手机|邮箱|护照)|(?<![目当眼])前(?=公司|雇主|单位|东家|妻|夫|任|男友|女友)"
-       r"|\bused to\b|\bprevious(?:ly)?\b|\bformer(?:ly)?\b|(?<!years[- ])(?<!year[- ])(?<!months[- ])(?<!month[- ])(?:(?-i:\bOld\b)(?!\s+(?-i:[A-Z]))|(?-i:\b(?:old|OLD)\b))")
-OVER = r"停用|弃用|注销|作废|过期|失效|离职"
-PAST = re.compile(rf"{AGO}|{OVER}|搬[走离出]|\bexpired\b|\bno longer\b", re.I)                                     # 值前面的
-PAST_AFTER = re.compile(rf"{PAST.pattern}|搬(?!进|来|入|过[来去])", re.I)                                              # 值后面的：「从晨曦路 3 号搬到…」
+       r"|(?:去年|前年|当年|小时候|那时候?)[^，；]{0,3}(?:还|都|是|住|在|用|叫)|\bused to\b|\bprevious(?:ly)?\b|\bformer(?:ly)?\b|(?<!years[- ])(?<!year[- ])(?<!months[- ])(?<!month[- ])(?:(?-i:\bOld\b)(?!\s+(?-i:[A-Z]))|(?-i:\b(?:old|OLD)\b))")
+OVER = (r"停用|弃用|注销|作废|过期|失效|离职|辞职|被裁|丢[了失掉]|遗失|挂失|退租|(?<![可免费能])取消"
+        r"|\b(?:expired|lost|stolen|cancell?ed|resigned|laid off|no longer)\b|(?<!the )(?<!turn )\bleft\b(?! (?:side|hand|seat|aisle|window))")
+PAST = re.compile(rf"{AGO}|{OVER}|搬[走离出]|卖[了掉]", re.I)                                     # 值前面的
+PAST_AFTER = re.compile(rf"{PAST.pattern}|搬(?!进|来|入|过[来去])|换[了新掉过]|退掉|裁[了掉]", re.I)                       # 值后面的：「晨曦路 3 号搬走了」
+INTO = re.compile(r"\s*(?:已经?|就|都|要|想)?(?:改|换|变更?|调整?|挪|搬)(?:成|到|为|去|至)|\s+(?:is |was |has been |have |had )?(?:changed|moved|switched|updated|renamed) to\b", re.I)      # 紧跟在值后面的：「从 A 改成 B」，A 是以前的
+MOVED = re.compile(r"\b(?:mov|chang|switch|updat|renam|relocat)\w*\b[^,.;]*\bfrom\s*$", re.I)                         # 「moved from A to B」的 A；「from London to Paris」不是
 PAST_NEXT = re.compile(rf"(?:已经?|早就?|都|就|现在|这个?|那个?|它|是|也)*(?:{AGO}|{OVER}|搬[走离了]*)[了的]*|(?:it'?s |it is |this is |that'?s |has |now )*(?:expired|old|no longer \w+)", re.I)      # 「护照 E123，已经作废了」：后面一小句整个就是这个
 PAST_ASKED = re.compile(rf"{AGO}|曾(?!祖|孙)|[去到来住用叫做读学被受]过|上一?[次个任]|经历|履历|历史|\b(?:ever|past|prior|history|maiden)\b|\blast (?:address|employer|job|visit|trip|passport|residence)", re.I)      # 格子问的就是以前的
 SINCE = re.compile(r"现在|目前|如今|\bnow\b", re.I)                                                                # 「以前住 A 现在住 B」：B 不是以前的
@@ -206,6 +209,10 @@ def past(value: str, before: str, after: str, nxt: str = "") -> re.Match | None:
             break
     if DATE.fullmatch(value.strip()):
         after = ENDS.sub("", after, count=1) if ENDS.match(after) else after
+    elif until := re.search(r"\buntil\b", after, re.I):
+        return until
+    if INTO.match(after) or re.match(r"\s*to\b", after, re.I) and MOVED.search(before):
+        return INTO.match(after) or MOVED.search(before)
     return PAST.search(BY.sub("", SINCE.split(before)[-1])) or PAST_AFTER.search(BY.sub("", after)) or PAST_NEXT.fullmatch(bare(nxt))
 
 
@@ -235,10 +242,16 @@ def wary(text: str, start: int, end: int) -> bool:
             or not flat(before + after) and said(prev))                      # 那一小句只有这个网址：上一小句是说它的（「他说，visa.test」）
 
 
-def sentence(text: str, start: int, end: int) -> str:
-    """这一处所在的整句。"""
+AROUND = 40      # 他的一整句太长时，引的那几个字前后各留多少字
+
+
+def sentence(said: str, start: int, end: int) -> str:
+    """他的一段话里，这一处（evened 过的从哪儿到哪儿）所在的整句，照他打的样子；太长的两头截掉，写 …。"""
+    text, own = evened(said), [k for k, c in enumerate(said) for _ in evened(c)] + [len(said)]
     cuts = [0, *(m.end() for m in re.finditer(r"[。！!？\n]|[?.](?=\s|$)", text)), len(text)]
-    return text[max(c for c in cuts if c <= start):min(c for c in cuts if c >= end)].strip()
+    a, b = max(c for c in cuts if c <= start), min(c for c in cuts if c >= end)
+    s, e = max(a, start - AROUND), min(b, end + AROUND)
+    return "…" * (s > a) + said[own[s]:own[e]].strip() + "…" * (e < b)
 
 
 def refused(value: str, line: str, inside: Callable[[str, str], bool], was: bool = False) -> bool:

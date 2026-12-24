@@ -727,12 +727,16 @@ NOT_ANY_MORE = [      # 他的话、值、哪一格、算不算他要这个
         ("王芳那个号停用了", "王芳", "联系人"), ("之前用的邮箱是 a@b.test", "a@b.test", "邮箱"), ("旧护照 E76543210", "E76543210", "护照号"), ("护照 E76543210 作废了", "E76543210", "护照号"), ("old number is 07700900123", "07700900123", "Phone number"),
         ("I used to live at 12 Alder Lane", "12 Alder Lane", "Address"), ("my previous employer is Alder Ltd", "Alder Ltd", "Employer"), ("Alder Ltd is my former employer", "Alder Ltd", "Employer"), ("Passport EA1234567 has expired", "EA1234567", "Passport number"),
         ("EA1234567 is no longer valid", "EA1234567", "Passport number"), ("3 月 1 日是原来的出发日", "3 月 1 日", "出发日期"), ("护照 E76543210，已经作废了", "E76543210", "护照号"), ("从晨曦路 3 号搬到梧桐街 5 号", "晨曦路 3 号", "住址"), ("张三以前住晨曦路 3 号", "晨曦路 3 号", "住址"),
-        ("3 月 1 日之前住晨曦路 3 号", "晨曦路 3 号", "住址"), ("我前公司是云杉公司", "云杉公司", "工作单位"), ("OLD NUMBER 07700900123", "07700900123", "Phone number"), ("my former name is Alder", "Alder", "Last name"), ("旧护照 2024 年 5 月 8 日过期", "2024-05-08", "护照到期日"), ("原来定的 2027 年 3 月 1 日出发", "2027-03-01", "出发日期")]),
+        ("3 月 1 日之前住晨曦路 3 号", "晨曦路 3 号", "住址"), ("我前公司是云杉公司", "云杉公司", "工作单位"), ("护照 EB1234567 丢了", "EB1234567", "护照号"), ("EB1234567 那本已经挂失", "EB1234567", "护照号"), ("护照 EB1234567 换新的了", "EB1234567", "护照号"), ("晨曦路 3 号退租了", "晨曦路 3 号", "住址"), ("晨曦路 3 号卖了", "晨曦路 3 号", "住址"),
+        ("我从云杉公司辞职了", "云杉公司", "工作单位"), ("云杉公司把我裁了，被裁的", "云杉公司", "工作单位"), ("云杉公司取消了", "云杉公司", "工作单位"), ("取消云杉公司那个", "云杉公司", "工作单位"), ("去年还住晨曦路 3 号", "晨曦路 3 号", "住址"), ("地址从晨曦路 3 号改成梧桐街 5 号", "晨曦路 3 号", "住址"),
+        ("单位由云杉公司变更为苍松公司", "云杉公司", "工作单位"), ("出发日 3 月 1 日改到 3 月 5 日", "3 月 1 日", "出发日期"), ("I moved from 12 Alder Lane to 9 Birch Road", "12 Alder Lane", "Address"), ("I left Alder Ltd", "Alder Ltd", "Employer"), ("Passport EA1234567 is lost", "EA1234567", "Passport number"),
+        ("Alder Ltd was cancelled", "Alder Ltd", "Employer"), ("12 Alder Lane until May", "12 Alder Lane", "Address"), ("OLD NUMBER 07700900123", "07700900123", "Phone number"), ("my former name is Alder", "Alder", "Last name"), ("旧护照 2024 年 5 月 8 日过期", "2024-05-08", "护照到期日"), ("原来定的 2027 年 3 月 1 日出发", "2027-03-01", "出发日期")]),
     *((s, v, k, True) for s, v, k in [
         ("以前住晨曦路 3 号", "晨曦路 3 号", "以前的住址"), ("以前住晨曦路 3 号", "晨曦路 3 号", "Previous address"), ("旧护照 E76543210", "E76543210", "Old passport number"), ("曾用名陆小满", "陆小满", "曾用名"),
         ("3 月 1 日之前交", "3 月 1 日", "最晚哪天"), ("2027 年 3 月 1 日以前到", "2027-03-01", "最晚哪天"), ("我 3 月 1 日之前到上海", "上海", "到哪儿"), ("下班以前到上海", "上海", "到哪儿"), ("护照 2031 年 5 月 8 日过期", "2031-05-08", "护照到期日"),
         ("Passport expires 8 May 2031", "8 May 2031", "Expiry date"), ("原来如此，选旅游", "旅游", "事由"), ("以前住晨曦路 3 号，现在住梧桐街 5 号", "梧桐街 5 号", "住址"), ("以前住晨曦路 3 号现在住梧桐街 5 号", "梧桐街 5 号", "住址"), ("从晨曦路 3 号搬到梧桐街 5 号", "梧桐街 5 号", "住址"), ("我刚搬家到梧桐街 5 号", "梧桐街 5 号", "住址"),
-        ("目前公司是云杉公司", "云杉公司", "工作单位"), ("以前去过日本", "日本", "去过的国家"), ("周五之前交，选旅游", "旅游", "事由"), ("周五之前到", "周五", "最晚哪天"), ("我去旧金山", "旧金山", "到哪儿"), ("照旧选旅游", "旅游", "事由"), ("I am 30 years old", "30", "Age"), ("Flat 2, 12 Old Street", "Flat 2", "Address line 1")])]
+        ("地址从晨曦路 3 号改成梧桐街 5 号", "梧桐街 5 号", "住址"), ("单位由云杉公司变更为苍松公司", "苍松公司", "工作单位"), ("I moved from 12 Alder Lane to 9 Birch Road", "9 Birch Road", "Address"), ("从上海到北京", "上海", "出发城市"), ("from London to Paris", "London", "From"),
+        ("要能免费取消的双床房", "双床房", "房型"), ("a seat on the left near Gate B", "Gate B", "Where"), ("1 March until 5 March", "1 March", "Arrival"), ("换了新护照 EB7654321", "EB7654321", "护照号"), ("目前公司是云杉公司", "云杉公司", "工作单位"), ("以前去过日本", "日本", "去过的国家"), ("周五之前交，选旅游", "旅游", "事由"), ("周五之前到", "周五", "最晚哪天"), ("我去旧金山", "旧金山", "到哪儿"), ("照旧选旅游", "旅游", "事由"), ("I am 30 years old", "30", "Age"), ("Flat 2, 12 Old Street", "Flat 2", "Address line 1")])]
 
 
 @pytest.mark.parametrize("said,value,label,his", NOT_ANY_MORE)
@@ -743,6 +747,26 @@ def test_what_is_no_longer_so_is_not_his_word(gate, said, value, label, his) -> 
     if not his and said.find(value) > 0:
         say, why, _ = gate("fill", {"ref": "e1", "value": value, "basis": "said", "source": value}, form_item(T, label, value), f"打开 https://{SITE}/\n{said}", {})
         assert say == "deny" and f"「{said}」" in why, why
+
+
+def test_the_list_shows_the_whole_sentence(run: Run) -> None:
+    """依据只引了几个字：清单、总账、App 里都是他那一整句，前后的小句也在里面，太长的两头截掉；引的那几个字另记着。"""
+    said = "住得挺远，联系人写王芳，也许要换人。名字拼音 CHEN MO"
+    long = "一" * 60 + "城市选青岛" + "二" * 60
+    for n, text in enumerate((said, long), 1):
+        run.hook("UserPromptSubmit", prompt=text, submitted_prompt=text, prompt_id=f"s########{n}")
+    run.put("e1", T, "紧急联系人").put("e2", T, "拼音").put("e3", T, "城市").put("e4", "button", "提交申请", form=POST)
+    run.filled("e1", "王芳", "said", "王芳")
+    run.filled("e2", "CHEN MO", "said", "名字拼音 CHEN MO")
+    run.filled("e3", "青岛", "said", "青岛")
+    text = run.pre("click", {"ref": "e4"})[1]
+    cut = "…" + "一" * 37 + "城市选青岛" + "二" * 40 + "…"
+    for line in ("紧急联系人：王芳（你 ", "说的「住得挺远，联系人写王芳，也许要换人。」", "说的「名字拼音 CHEN MO」", f"说的「{cut}」"):
+        assert line in text, text
+    first, second, third = (last(f"t{n}")["cites"][0] for n in (1, 2, 3))
+    assert (first["line"], first["words"]) == ("住得挺远，联系人写王芳，也许要换人。", "王芳") and "words" not in second and (third["line"], third["words"]) == (cut, "青岛")
+    from local_helper.projections import errand
+    assert "说的「住得挺远，联系人写王芳，也许要换人。」" in errand.basis(last("t1"))
 
 
 def test_the_whole_sentence_is_shown(gate) -> None:
@@ -1076,7 +1100,7 @@ def test_the_list_says_where_each_value_came_from(run: Run) -> None:
     assert say == "ask"
     for line in ("〔基本信息〕旧护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕递签城市：上海（没写）", "〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男，中国国籍」，2026-12-01 记的）",
                  "〔基本信息〕返程日期：2027-03-15（你说「3 月 1 号出发」，玩两周；你 ", "〔行程〕食物过敏：有（f8「对花生过敏」，2026-12-01 记的）",
-                 "2026-12-04 改过", "〔行程〕最多停留：30（网页上写的「本次最多停留 30 天」）", "说的「2027-03-01」", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
+                 "2026-12-04 改过", "〔行程〕最多停留：30（网页上写的「本次最多停留 30 天」）", "我 3 月 1 号出发，2027-03-01」）", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
         assert line in text, text
     heads = [text.index(h) for h in ("还空着的必填", "填了以后又变了的 1 处", "我猜的 1 处", "推的，依据在、怎么推的你看一眼 3 处", "照网页上写的填的 1 处", "不是我填的", "按你说的、记着的填的 3 处")]
     assert heads == sorted(heads) and "停留天数：30" not in text                                          # 又变了的不再写成填了

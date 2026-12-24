@@ -46,7 +46,7 @@ def basis(p: dict) -> str:
     if p["basis"] == "guess":
         return ("照 Gemini 的说法：" if p.get("gemini") else "没找到依据，我猜的：") + p["source"] + cut
     how = f"；推出来的：{p['how']}" if p.get("how") else "" if p["exact"] or cut else "；那里没有一模一样的字，是推出来的"
-    return "、".join(cited(c) for c in p["cites"]) + how + cut
+    return "、".join(dict.fromkeys(cited(c) for c in p["cites"])) + how + cut
 
 
 def cited(c: dict) -> str:
