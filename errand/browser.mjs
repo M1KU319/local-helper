@@ -47,10 +47,13 @@ const RUN = process.env.ERRAND_RUN;
 const INPUT = ['textbox', 'searchbox', 'spinbutton', 'combobox', 'listbox', 'checkbox', 'radio', 'switch', 'slider'];
 const CHOICE = ['option', 'gridcell', 'treeitem', 'menuitemradio', 'menuitemcheckbox'];   // 弹出来的列表、日历里的一项：点一下就是填
 const CLICK = ['button', 'link', 'tab', 'menuitem'];
-const SECRET = [
-  ['密码', /密码|口令|password|passwd|passcode|\bPIN\b/i],
-  ['验证码', /验证码|校验码|动态码|captcha|verification code|one.?time.?(code|password)|\bOTP\b/i],
-  ['银行卡', /银行卡|信用卡|储蓄卡|借记卡|卡号|安全码|持卡人|card ?(number|no)\b|银行账[号户]|account number|\bIBAN\b|sort code|credit card|debit card|name on card|cardholder|\bCV[VC]2?\b/i]];
+// PASS 名字里写着密码的；NOT_PASS 说的是密码提示、邮政编码（PIN code）的不是
+const PASS = /密码|口令|password|passwd|passcode|\bPIN\b/i, NOT_PASS = /提示|问题|邮编|邮政|hint|question|reminder|postal|\bzip\b/i;
+const ONCE = /验证码|校验码|动态码|captcha|verification code|one.?time.?(code|password)|\bOTP\b/i;
+const BANK = /银行卡|信用卡|储蓄卡|借记卡|安全码|持卡人|银行账[号户]|\bIBAN\b|sort code|credit card|debit card|name on card|cardholder|\bCV[VC]2?\b/i;
+// 光写着「卡号」的当银行卡，前面写着 NOT_BANK 的不是（就诊卡号；和 gate.py 的那一份一个字不差，测试里比）；Account number 要这一页的格子、大标题里还说着银行（NEAR_BANK）才是，电表、会员也有
+const CARD = /卡号|card ?(?:number|no)\b/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
+const NOT_BANK = /(?:居留|会员|贵宾|医保|社保|学生|校园|就诊|诊疗|图书|借书|借阅|读者|交通|公交|地铁|员工|工作|\b(?:BRP|residence|identity|ID|member(?:ship)?|library|student|staff|travel))\s?$/i;
 const DATES = { date: '日期，写成 2027-03-01', month: '月份，写成 2027-03', time: '时间，写成 14:30', week: '周，写成 2027-W09', 'datetime-local': '写成 2027-03-01T14:30' };
 
 const CONTROL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
@@ -110,10 +113,11 @@ const describe = sent(function (el) {
   const group = box ? clean(box.querySelector(':scope > legend')?.innerText || named(box.getAttribute('aria-labelledby')) || box.getAttribute('aria-label')) : '';
   const on = t.checked ?? a('aria-checked') === 'true', opt = tag === 'select' ? t.selectedOptions[0] : null;
   const picked = (s) => (/^(-+|请选择.*|(please )?(select|choose)\b.*)$/i.test(clean(s)) ? '' : clean(s));      // 下拉里的「请选择」：没选
+  const skin = win.getComputedStyle(t), dots = /^(input|textarea)$/.test(tag) && type !== 'password' && (!/^(none)?$/.test(skin.webkitTextSecurity ?? '') || /security|password/i.test(skin.fontFamily));      // 平常的格子，字盖成圆点的
   const value = type === 'checkbox' || a('role') === 'checkbox' || a('role') === 'switch' ? (on ? '勾上' : '')
     : type === 'radio' || a('role') === 'radio' ? (on ? own || '选中' : '')
     : tag === 'select' ? (!opt || opt.value === '' ? '' : picked(opt.label))
-    : type === 'password' ? (t.value ? '（已填）' : '')                  // 密码不带出网页
+    : type === 'password' || dots ? (t.value ? '（已填）' : '')                  // 密码不带出网页
     : /^(input|textarea)$/.test(tag) ? t.value : a('role') === 'combobox' ? picked(t.innerText) : plain ? '' : clean(t.innerText);
   const to = (u) => new URL(u || '', win.location.href);
   // 真链接：去的是另一个地址（# 后面的不算），自己身上没有 onclick，也不是下载
@@ -163,7 +167,7 @@ const describe = sent(function (el) {
     if (line || said.length <= 300) row = whole(said, 120);
   }
   const unseen = small || clear < 0.05 || r.right + w.scrollX <= 0 || r.bottom + w.scrollY <= 0, veiled = typed && unseen;
-  return { tag, type, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
+  return { tag, type, dots, own, label, group, name: a('name') || t.id || '', set: a('name') || '', autocomplete: a('autocomplete') || '', value,
     hint: clean(a('placeholder')), icon, code,
     row, cell: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: whole([...new Set([words, tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
@@ -352,16 +356,30 @@ const at = (ref) => pageOf(tab).locator(`aria-ref=${ref}`);
 // 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限没法定。编号只在 Playwright 自己的那一层里认得（evaluateAll 在网页那一层找，找不到），先拿到东西再问
 const each = async (ref, fn) => { const [h] = await at(ref).elementHandles(); if (!h) return null; try { return await h.evaluate(fn); } finally { h.dispose(); } };
 
-// 一行快照里的东西 → 关卡要看的样子。words 是 nearby 的几句；hid：这一格原来是密码格，网页上点了「显示密码」才变成平常的格子，也还当密码
-function item(role, name, d, words = [], hid = false) {
+// 真的密码格：值由程序去取，别的工具不填
+const real = (d) => d.type === 'password' || d.dots || /password/.test(d.autocomplete);
+// 这一格是什么：值要盖着的。密码 真的密码格；像密码 平常的格子，名字里写着密码（路由器的 Wi-Fi 密码），或者原来是密码格、点了「显示密码」（hid）：fill、password 都能填。
+// 标题、name 里才写着密码的不算（「找回密码」那一页的邮箱）。says 名字、标题、name；near 这一页的格子、大标题写着什么
+function guarding(d, label, name, says, hid, near) {
+  if (hid || real(d)) return hid && !real(d) ? '像密码' : '密码';
+  if (d.autocomplete === 'one-time-code') return '验证码';
+  if (d.autocomplete.startsWith('cc-')) return '银行卡';
+  if (PASS.test(`${label} ${name}`) && !NOT_PASS.test(says)) return '像密码';
+  if (ONCE.test(says)) return '验证码';
+  const cards = [`${label} ${name}`, says].map((s) => [...s.matchAll(CARD)].map((m) => NOT_BANK.test(s.slice(0, m.index).replace(/卡[\s:：]*$/, '')))).find((x) => x.length) ?? [];      // 名字里写了哪种卡的照名字，没写的看标题、name
+  return BANK.test(says) || cards.includes(false) || (ACCOUNT.test(says) && NEAR_BANK.test(near)) ? '银行卡' : null;
+}
+// 一行快照里的东西 → 关卡要看的样子。words 是 nearby 的几句
+function item(role, name, d, words = [], hid = false, about = '') {
   const pick = role === 'radio' || CHOICE.includes(role), fills = INPUT.includes(role), plain = !fills && !pick && !CLICK.includes(role);
   const label = bare(role === 'radio' ? d.group || d.cell || d.name : CHOICE.includes(role) ? state.opened?.label ?? '' : plain ? whole(name || d.own, 200) : name || d.label || d.name);
   const near = d.to && d.to.length <= ADDRESS;                      // 地址太长的，不当真链接
-  const i = { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: hid ? 'password' : d.type, group: bare(d.group) === label ? '' : bare(d.group), name: role === 'radio' ? d.set : d.name, hint: d.hint, host: d.host, secret: null,
+  const i = { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: role === 'radio' ? d.set : d.name, hint: d.hint, host: d.host, secret: null,
     value: role === 'radio' && d.value ? bare(name || d.own || d.text) : d.value || (fills && d.autofilled ? '（Chrome 填好的）' : ''), required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.cell : ''),
     sig: JSON.stringify(hidden(mark(d, fills, words))), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([plain ? whole(name, 200) : name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), row: d.row, icon: d.icon, code: d.code, form: d.form, href: near ? d.href : null, to: near ? d.to : null, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words, box: d.box, autofilled: d.autofilled, ...(plain && { plain }) };
-  i.secret = i.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
-    : fills && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test([label, d.group, d.name, name].join(' ')))?.[0] ?? null : null;
+  const says = [label, d.group, d.name, name].join(' '), cell = !/^(checkbox|radio|switch)$/.test(role) && !/^(checkbox|radio|file|button|submit|image|reset)$/.test(d.type) && (fills || /^(input|textarea)$/.test(d.tag));      // 选「信用卡」的单选不是卡号；格子外面的 label 也带着它的值，一样盖
+  i.secret = cell || real(d) ? guarding(d, label, name, says, hid, about) : null;
+  i.pass = /密码/.test(i.secret) || (cell && !i.secret && d.type !== 'email' && PASS.test(says) && !NOT_PASS.test(says));      // password 能填的
   if (i.secret) i.value = i.value && '（已填）';
   return i;
 }
@@ -389,7 +407,7 @@ function number(cells) {
   }
 }
 
-const locks = () => Object.values(state.items).filter((i) => i.type === 'password' && INPUT.includes(i.role) && !i.unseen).map(keyOf);      // 这一页上的密码格（它外面的 label 也认成它，不算）
+const locks = () => Object.values(state.items).filter((i) => /密码/.test(i.secret) && INPUT.includes(i.role) && !i.unseen).map(keyOf);      // 这一页上的密码格（它外面的 label 也认成它，不算）
 const mine = (k) => state.filled.findLast((f) => f.key === k && !f.gone);       // 这一格我们最后一次填的
 
 function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
@@ -540,10 +558,11 @@ async function look(now, shot) {
   const money = [...new Set([...shot.money, ...(await step(Promise.all([...inner.values()].map((r) => each(r, terms).then((x) => clean(x ?? [])).catch(soft([])))))).flat()])];
   const face = await step(front());
   Object.assign(state, { url: shot.url, host: new URL(shot.url).hostname, tab: t.id, title: shot.title, page: nameOf(shot), heads: shot.big, front: face, terms: money.slice(0, 40), look: (state.look ?? 0) + 1, at: Date.now() });
-  for (const f of own) if (f.d?.type === 'password') guarded.add(`${f.d.doc}|${f.ref}`);
+  for (const f of own) if (f.d && real(f.d)) guarded.add(`${f.d.doc}|${f.ref}`);
   // 一段字、一格，鼠标移上去又不变成手的，边上的话只留说钱的：一页几千样，每样都抄两百句，关卡读不动
   const near = (f) => { const { d } = f.in ?? f, all = d.pressed ? forms.get(of(f.in ?? f)) : []; return f.quiet || f.in || f.hand || f.up.some((u) => u.hand) ? all : all.filter(costs); };
-  const made = (f, name) => { const { d } = f.in ?? f; return d && item(f.role, name, d, near(f), guarded.has(`${d.doc}|${f.ref}`)); };
+  const about = [...shot.big, ...own.filter((f) => f.d && INPUT.includes(f.role)).flatMap((f) => [f.name, f.d.label, f.d.group, f.d.name])].join('\n');
+  const made = (f, name) => { const { d } = f.in ?? f; return d && item(f.role, name, d, near(f), guarded.has(`${d.doc}|${f.ref}`), about); };
   for (const f of found) if (f.ref) f.i = made(f, f.name);
   for (const f of found) if (f.i?.secret && f.quiet) for (const u of f.up) if (!u.bare) { u.bare = true; if (u.ref) u.i = made(u, ''); }      // 一行、一块地方的名字是拿里面的字拼出来的，密码格里的值也拼进去了：不要这个名字
   state.items = Object.fromEntries(found.filter((f) => f.i).map((f) => [f.ref, f.i]));
@@ -571,7 +590,7 @@ async function look(now, shot) {
     }
     under = INPUT.includes(f.role) ? { indent: f.indent, secret: i.secret } : null;
     const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.nth && `同名的${i.nth.slice(1, -1)}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，用 upload',
-      i.secret && `${{ 密码: '密码，用 password 填', 验证码: '验证码', 银行卡: '银行卡，不归你填：按付款的时候程序请用户填' }[i.secret]}${i.value ? '，已填' : ''}`, i.autofilled && 'Chrome 填好的', bald].filter(Boolean);
+      i.secret && `${{ 密码: '密码，用 password 填', 像密码: '像密码，值不写出来，fill、password 都能填', 验证码: '验证码', 银行卡: '银行卡，不归你填：按付款的时候程序请用户填' }[i.secret]}${i.value ? '，已填' : ''}`, i.autofilled && 'Chrome 填好的', bald].filter(Boolean);
     const line = i.secret ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
     shown.push(line.replace(/(\[ref=\w+\])/, (r) => r + notes.map((x) => `[${x}]`).join('')));
   });
@@ -821,7 +840,7 @@ async function fill(args, now) {
   if (g.pay) { await unchanged(g, x, now); await priced(g, x, view, now); }      // 一打开就扣钱的开关
   const { i, h, d } = x, p = pageOf(tab), before = view;
   const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
-  if (i.type === 'password') throw new Error('没做：密码格用 password 填。');
+  if (i.secret === '密码') throw new Error('没做：密码格用 password 填。');
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');
   if (i.options && !i.options.includes(value.trim())) throw new Error(`没做：没有「${value}」这一项。有这些：${listed(i.options)}`);
   if (i.readonly && !pick) throw new Error('没做：这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
@@ -1088,7 +1107,7 @@ async function upload(args, now) {
 
 async function password(args, now) {
   const g = passed('password', args), x = await hold(g, now), { i, h } = x, before = view;
-  if (i.type !== 'password') throw new Error('没做：这一格不是密码格。用 fill。');
+  if (!i.pass) throw new Error('没做：这一格不是密码格。用 fill。');
   const ready = async () => { if (g.pay) await unchanged(g, x, now); await priced(g, x, g.pay ? view : await take(now), now); };      // 支付密码填够位数就付了：值拿到手、正要填的时候再比一遍价钱
   const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: keyOf(i), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
   add('did.jsonl', { pass: g.pass, ...did });

@@ -612,7 +612,7 @@ def kept_password(origin: str, account: str) -> str:
 def masks() -> list[re.Pattern]:
     """这件事里用过的（改过的，连同改以前的）、他打出来的、命令从钥匙串里打出来的每个密码，连同它的十六进制、base64、网址编码、JSON、HTML 的写法（和 secret.mjs 的 learn 一样）。
     短的、只有字母数字的（admin1、2026）只认单独站着的：夹在日期、文件名、邮箱、别的词里的不是它，抹了记录就读不通了。"""
-    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], who) for r in rows("did.jsonl") if "from" in r for who in (r["account"], f"{r['account']}|旧")] + printed()
+    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], who) for r in rows("did.jsonl") if "from" in r for who in (r["account"], f"{r['account']}|新", f"{r['account']}|旧")] + printed()
     b64, every = lambda v: base64.b64encode(v.encode()).decode(), set()          # noqa: E731
     for v in filter(None, known):
         every |= {v, v.encode().hex(), v.encode().hex().upper(), b64(v), b64(v).rstrip("="), base64.urlsafe_b64encode(v.encode()).decode().rstrip("="), quote(v, safe=""), quote(v, safe="!'()*"), quote_plus(v),
@@ -1283,7 +1283,7 @@ def password(a: dict, st: dict, row: dict) -> dict:
     支付密码填满就付了的，照付钱问他。"""
     i = item(a, st)
     title = (i["label"] or i["text"]) + i.get("nth", "")
-    if i["secret"] != "密码":
+    if not i["pass"]:
         raise Stop(f"「{title}」不是密码格，password 只填密码格。验证码和别的用 fill。")
     host, name = i["host"], called(i["host"], st.get("title") or "")
     n = {"name": title, "named": linked(host) or bool(name) and judge.same_site(answered, name, host, left()), "odd": [["veiled", f"「{title}」在页面上看不见，人不会去填它，多半是认程序用的。要展开才看得见的，先点开。", f"「{title}」这一格在页面上看不见"]] * bool(i.get("veiled"))} \

@@ -234,6 +234,33 @@ def test_a_password_that_does_not_go_in(login: Tool, fakes: Fakes) -> None:
     clean(login, fakes, "很长的密码-12345")
 
 
+CELLS = {      # 一格的写法：state 里的 secret，password 收不收，fill 收不收
+    "找回密码页的邮箱": ("<fieldset><legend>找回密码</legend><label>这一格 <input name=mail></label></fieldset>", None, True, True), "name 里写着密码": ("<label>这一格 <input name=password_reset_email></label>", None, True, True),
+    "邮箱格": ("<label>这一格 <input type=email name='forgot_password[email]'></label>", None, False, True), "账号密码登录的账号": ("<fieldset><legend>账号密码登录</legend><label>这一格 <input name=u></label><label>密码 <input type=password></label></fieldset>", None, True, True),
+    "盖成圆点的": ("<label>这一格 <input style='-webkit-text-security:disc' value=Mango8></label>", "密码", True, False), "autocomplete 写着的": ("<label>这一格 <input autocomplete='section-a new-password'></label>", "密码", True, False), "真的密码格": ("<label>这一格 <input type=password></label>", "密码", True, False),
+    "路由器的 Wi-Fi 密码": ("<label>这一格（Wi-Fi 密码） <input value=Mango8></label>", "像密码", True, True), "点了显示密码": ("<label>这一格 <input id=x type=password value=Mango8></label><script>setTimeout(() => { x.type = 'text' }, 1000)</script>", "像密码", True, True),
+    "邮编": ("<label>这一格 PIN code（邮政编码） <input value=560001></label>", None, False, True), "密码提示问题": ("<label>这一格 密码提示问题 <input></label>", None, False, True), "验证码": ("<label>这一格 验证码 <input name=pin></label>", "验证码", False, True),
+}
+
+
+@pytest.mark.parametrize("name", CELLS)
+def test_what_counts_as_a_password(login: Tool, fakes: Fakes, name: str) -> None:
+    """真的密码格只用 password 填；名字里写着密码的平常格子两样都收，值照样盖着；标题、name 里才写着的，是平常的一格。没有哪一格两样都不收。"""
+    body, secret, by_password, by_fill = CELLS[name]
+    Site.pages["/cell"] = page("办事", f"<form method=post action=/in>{body}<button>好</button></form>")
+    fakes.keep(f"{login.origin}|{KEY}", "存着的-1")
+    login.do("open", {"url": login.origin + "/cell"})
+    time.sleep(1.2)
+    login.do("look")
+    i = login.state["items"][login.ref('textbox "这一格')]
+    assert (i["secret"], i["pass"]) == (secret, by_password) and "Mango8" not in login.shown + json.dumps(login.state) and ("560001" in login.shown) is (name == "邮编"), (i, login.shown)
+    bad, text = put(login, "这一格")
+    assert bad is not by_password and (by_password or "不是密码格。用 fill" in text), text
+    login.do("look")
+    bad, text = login.do("fill", {"ref": login.ref('textbox "这一格'), "value": "他说的 8", "basis": "said", "source": "他说的 8"})
+    assert bad is not by_fill and (by_fill or "密码格用 password 填" in text), text
+
+
 @pytest.mark.parametrize("asked", [True, False])
 def test_the_price_went_up_before_the_pay_password(login: Tool, fakes: Fakes, asked: bool) -> None:
     """支付密码填够位数就付了：填以前和按付款一样再比一遍价钱。问过他的比框里写的；没问过的（价钱那时候还没出来），多出一句应付就先不填。"""

@@ -386,6 +386,25 @@ def test_a_click_the_gate_took_as_a_fill(tool: Tool) -> None:
     assert {(f["label"], f["value"]) for f in tool.state["filled"]} >= {("寄到", "公司")} and "click" not in Site.asked
 
 
+CARDS = [("就诊卡号", "", None), ("就诊卡卡号", "", None), ("会员卡号", "", None), ("居留卡号", "", None), ("Library card number", "", None), ("Account number", "", None), ("卡号", "", "银行卡"), ("银行卡号", "", "银行卡"), ("Card number", "", "银行卡"),
+         ("Account number", "<label>Sort code <input></label>", "银行卡"), ("Account number", "<h2>Your bank details</h2>", "银行卡"), ("有效期", "<fieldset><legend>信用卡</legend>", "银行卡"), ("就诊卡号", "<fieldset><legend>就诊人</legend>", None)]
+
+
+@pytest.mark.parametrize("label,more,secret", CARDS)
+def test_which_card_it_is(tool: Tool, label: str, more: str, secret: str | None) -> None:
+    """就诊卡、会员卡、图书证的卡号，电表的 Account number，不是银行卡：照常填。选「信用卡支付」的单选也不是。"""
+    visit(tool, f"<h1>资料</h1>{more}<label>{label} <input name={'c1' if label in ('Account number', '有效期') else 'cardNumber'}></label><label><input type=radio name=how>信用卡支付</label>")
+    assert tool.state["items"][tool.ref(f'textbox "{label}')]["secret"] == secret and tool.state["items"][tool.ref('radio "信用卡支付')]["secret"] is None
+    bad, text = tool.do("fill", {"ref": tool.ref(f'textbox "{label}'), "value": "0088123456", "basis": "said", "source": "0088123456"})
+    assert not bad and "0088123456" in text
+
+
+def test_the_two_lists_of_cards_are_one() -> None:
+    """「卡号」前面写着什么的不是银行卡：browser.mjs 认格子，gate.py 认他的话，两份名单一个字不差。"""
+    here, there = re.search(r"const NOT_BANK = /(.*)/i;", (ERRAND / "browser.mjs").read_text()), re.search(r'NOT_BANK = re\.compile\(r"(.*?)", re\.I\)', (ERRAND / "gate.py").read_text())
+    assert here[1] == there[1]
+
+
 def test_a_native_choice_is_not_opened(tool: Tool) -> None:
     """原生的下拉框：点开了弹的是系统的菜单，快照里没有，还留在他屏幕上。不点，把有哪几项告诉它。"""
     visit(tool, "<h1>资料</h1><label>国家 <select>" + "".join(f"<option>第 {k} 国</option>" for k in range(70)) + "</select></label>")
