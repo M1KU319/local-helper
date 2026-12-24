@@ -11,8 +11,8 @@ struct SecretaryApp: App {
 
     init() {
         let app = Launch.make()
-        // 采集：后台任务要在启动完成前登记；系统在后台叫醒 App（定位、健康库变了、后台任务）时也走这里。
-        app.collect?.start()
+        // 采集的后台任务要在启动完成前登记；系统在后台叫醒 App（定位、健康库变了、后台任务）时也走这里。
+        app.start()
         _app = State(initialValue: app)
     }
 
@@ -34,7 +34,10 @@ struct SecretaryApp: App {
                     app.collect?.recorder.setForeground(phase == .active)
                     switch phase {
                     case .active:
-                        Task { await app.collect?.run() }
+                        Task {
+                            await app.reopen()      // 在后台启动时没读出来的，这时读得了
+                            await app.collect?.run()
+                        }
                         Task { await SystemHooks.withdrawErased(app.model) }
                     case .background: SystemHooks.enterBackground(app.model)
                     default: break

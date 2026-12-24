@@ -47,7 +47,7 @@ public actor FakeMac: BatchUploader {
     var rejectKind: String?
     /// 编号在里面的记录，带着它的一批整批回这个状态（422：收不了；500：Mac 收的时候出错）。
     var poisoned: [String: Int] = [:]
-    /// 外层正文最多装得下多少字节的记录：超过的回外层 413。
+    /// 外层正文最多装得下多少字节的记录、多大的一块文件：超过的回外层 413。
     var bodyLimit: Int
     /// 来过几批（收没收下都算）。
     public private(set) var uploads = 0
@@ -151,6 +151,7 @@ public actor FakeMac: BatchUploader {
             partial[sha256] = nil
             return .exists
         }
+        guard chunk.data.count <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
         guard !badChunks else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
         guard !brokenChunks else { throw SecretaryError.api(status: 500, code: "internal", detail: "编的：Mac 那边出错了", turn: nil) }
         guard chunk.size <= maxFileBytes, chunk.data.count <= maxChunkBytes else {

@@ -55,13 +55,14 @@ public enum SystemHooks {
         try await enableNotifications(model)
     }
 
-    /// 撤掉通知中心里说的东西已经彻底删了的通知（推送来的、本机弹的都有）；忘掉了配对，对话的全撤。
+    /// 撤掉通知中心里说的东西已经彻底删了的通知（推送来的、本机弹的都有）；忘掉了配对，对话的全撤
+    /// （钥匙只是读不出来的不算忘掉）。
     /// 有东西删了时、回到前台时各做一次：App 没在跑的时候到的推送，那时才看得到。
     public static func withdrawErased(_ model: AppModel) async {
         let center = UNUserNotificationCenter.current()
         let shown = await center.deliveredNotifications().map { ($0.request.identifier, Notice($0.request.content)) }
         let gone = shown.filter { _, n in
-            model.isPaired ? model.cache.isErased(message: n.message, in: n.conversation) : n.conversation != nil
+            model.isPaired || model.keysProblem != nil ? model.cache.isErased(message: n.message, in: n.conversation) : n.conversation != nil
         }
         center.removeDeliveredNotifications(withIdentifiers: gone.map(\.0))
     }

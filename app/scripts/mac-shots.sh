@@ -53,7 +53,8 @@ shoot 38-inbox-old       inbox-old
 shoot 39-inbox-old-open  inbox-old-open
 shoot 41-consent         consent
 shoot 42-consent-offline consent        -LHOffline YES
+shoot 43-pairing-unreadable pairing-unreadable
 # 窗口拉到最窄
-for page in pairing pairing-down chat reminders decisions memory consent errand; do
+for page in pairing pairing-down pairing-unreadable chat reminders decisions memory consent errand; do
     shoot "40-narrow-$page" "$page" -LHShotSize 640x480
 done

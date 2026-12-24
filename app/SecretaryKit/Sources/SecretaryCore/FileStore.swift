@@ -55,40 +55,14 @@ public struct FileStore: Sendable {
     /// 读三个文件。没有的从空的开始。内容坏了（解不开）的改名成 `….broken.json` 放在一边，记进 `setAside`。
     /// 文件在、却读不了（手机重启后还没解锁过、没有权限）抛错：这时不能当成空的，更不能拿空的盖上去。
     public func load() throws -> Stored {
-        // 三个都读得了再动手：不然挪开了一个坏的、下一个读不了，坏的那个就没人说了。
-        let cache = try read(cacheURL), unsent = try read(unsentURL), device = try read(deviceURL)
+        let cache = try JSONFile.read(cacheURL), unsent = try JSONFile.read(unsentURL), device = try JSONFile.read(deviceURL)
         var out = Stored()
-        out.cache = try decode(Cache.self, cache, cacheURL, &out.setAside) ?? Cache()
-        out.unsent = try decode([Message].self, unsent, unsentURL, &out.setAside) ?? []
-        out.device = try decode(DeviceState.self, device, deviceURL, &out.setAside) ?? DeviceState()
+        out.cache = try JSONFile.decode(Cache.self, cache, from: cacheURL, aside: &out.setAside) ?? Cache()
+        out.unsent = try JSONFile.decode([Message].self, unsent, from: unsentURL, aside: &out.setAside) ?? []
+        out.device = try JSONFile.decode(DeviceState.self, device, from: deviceURL, aside: &out.setAside) ?? DeviceState()
         for m in out.unsent { out.cache.add(unsent: m) }
         for m in out.cache.undelivered { out.cache.mark(unsent: m.id, in: m.conversationID, "App 关掉以前没送到。") }
         return out
-    }
-
-    private func read(_ url: URL) throws -> Data? {
-        do {
-            return try Data(contentsOf: url)
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        }
-    }
-
-    private func decode<T: Decodable>(_ type: T.Type, _ data: Data?, _ url: URL, _ setAside: inout [String]) throws -> T? {
-        guard let data else { return nil }
-        do {
-            return try JSONDecoder().decode(type, from: data)
-        } catch {
-            let broken = Self.broken(url)
-            if FileManager.default.fileExists(atPath: broken.path) { try FileManager.default.removeItem(at: broken) }
-            try FileManager.default.moveItem(at: url, to: broken)
-            setAside.append(broken.lastPathComponent)
-            return nil
-        }
-    }
-
-    private static func broken(_ url: URL) -> URL {
-        url.deletingPathExtension().appendingPathExtension("broken.json")
     }
 
     public func save(_ cache: Cache) throws { try put(cache, cacheURL) }
@@ -103,18 +77,14 @@ public struct FileStore: Sendable {
     }
 
     /// 放在一边的坏缓存里可能有刚彻底删了的东西：来了删除就扔掉它。
-    func dropBrokenCache() throws { try remove([Self.broken(cacheURL)]) }
+    func dropBrokenCache() throws { try JSONFile.remove([JSONFile.broken(cacheURL)]) }
 
     /// 放在一边的都扔掉（忘掉配对）。
-    func dropBroken() throws { try remove([cacheURL, unsentURL, deviceURL].map(Self.broken)) }
+    func dropBroken() throws { try JSONFile.remove([cacheURL, unsentURL, deviceURL].map(JSONFile.broken)) }
 
     /// 全部删掉（截图、演示时从头开始）。
     public func reset() throws {
-        try remove([cacheURL, unsentURL, deviceURL].flatMap { [$0, Self.broken($0)] })
-    }
-
-    private func remove(_ urls: [URL]) throws {
-        for url in urls where FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        try JSONFile.remove([cacheURL, unsentURL, deviceURL].flatMap { [$0, JSONFile.broken($0)] })
     }
 }
 

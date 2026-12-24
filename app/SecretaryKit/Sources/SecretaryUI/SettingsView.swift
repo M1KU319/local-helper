@@ -108,6 +108,9 @@ public struct SettingsView: View {
 
             Section {
                 LabeledContent("名字", value: model.device.name)
+                if let problem = model.keysProblem {
+                    Text(SecretaryError.keysUnreadable(problem).message).foregroundStyle(.orange)
+                }
                 if let p = model.pairing {
                     LabeledContent("设备编号") { Text(verbatim: p.deviceID).monospaced().textSelection(.enabled) }
                     LabeledContent("连的地址") {

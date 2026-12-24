@@ -4,7 +4,8 @@ import SecretaryCore
 import VisionKit
 #endif
 
-/// 配对。Mac 版点一下：跟同一台 Mac 上的后台要一份配对的内容，马上用掉。iPhone 扫 Mac 上的二维码；不支持手输配对码（带不了 Mac 的公钥）。
+/// 配对。存着的钥匙读不出来时（不是没配对）说清楚，等它自己读出来；一直读不出来才由他自己点“重新配对”。
+/// Mac 版点一下：跟同一台 Mac 上的后台要一份配对的内容，马上用掉。iPhone 扫 Mac 上的二维码；不支持手输配对码（带不了 Mac 的公钥）。
 struct PairingView: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
@@ -22,24 +23,11 @@ struct PairingView: View {
                     .font(.system(size: 54))
                     .foregroundStyle(.tint)
                     .padding(.top, 48)
-                #if os(iOS)
-                Text("和家里的 Mac 配对").font(.title2.bold())
-                Text("在 Mac 上打开“秘书”，设置里点“添加 iPhone”，再用这台 iPhone 扫它显示的二维码。")
-                Button { scanning = true } label: {
-                    Label("扫描二维码", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+                if let problem = model.keysProblem {
+                    unreadable(problem)
+                } else {
+                    start
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(working)
-                #else
-                Text("和秘书后台配对").font(.title2.bold())
-                Text("后台就在这台 Mac 上，点一下就配好。接着系统会问要不要允许通知，选允许。")
-                Button("配对") { pair { try await model.pairHere() } }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(working)
-                #endif
                 if working {
                     ProgressView("正在配对…")
                 }
@@ -47,9 +35,11 @@ struct PairingView: View {
                     PairFailure(error: failure)
                 }
                 #if os(iOS)
-                Text("配好以后，App 只认这台 Mac 的公钥。二维码 15 分钟内有效，只能用一次。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if model.keysProblem == nil {
+                    Text("配好以后，App 只认这台 Mac 的公钥。二维码 15 分钟内有效，只能用一次。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 #endif
             }
             .multilineTextAlignment(.center)
@@ -69,6 +59,64 @@ struct PairingView: View {
             if router.pressPair { pair { try await model.pairHere() } }
         }
         #endif
+    }
+
+    /// 没配对。
+    @ViewBuilder private var start: some View {
+        #if os(iOS)
+        Text("和家里的 Mac 配对").font(.title2.bold())
+        Text("在 Mac 上打开“秘书”，设置里点“添加 iPhone”，再用这台 iPhone 扫它显示的二维码。")
+        Button { scanning = true } label: {
+            Label("扫描二维码", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(working)
+        #else
+        Text("和秘书后台配对").font(.title2.bold())
+        Text("后台就在这台 Mac 上，点一下就配好。接着系统会问要不要允许通知，选允许。")
+        Button("配对") { pair { try await model.pairHere() } }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .keyboardShortcut(.defaultAction)
+            .disabled(working)
+        #endif
+    }
+
+    /// 配过对，钥匙这时读不出来。
+    @ViewBuilder private func unreadable(_ problem: KeysProblem) -> some View {
+        Text("配对的钥匙现在读不出来").font(.title2.bold())
+        Text("原因：\(problem.text)。")
+        Text("不是没配对，存着的没有动。能读了会自己接着用。")
+        if model.keysStuck {
+            Text("一直这样，就重新配对：读不出来的那份改名留在这台设备上，不删；存的对话配好以后从 Mac 重新同步。")
+            Button("重新配对", action: repair)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(working)
+        }
+    }
+
+    /// 他点了“重新配对”：再读一次，真的读不出来才把那份挪开，接着照没配对的走。
+    private func repair() {
+        guard !working else { return }
+        working = true
+        failure = nil
+        Task {
+            do {
+                try await model.setKeysAside()
+                working = false
+                guard !model.isPaired else { return }       // 这一次读出来了
+                #if os(iOS)
+                scanning = true
+                #else
+                pair { try await model.pairHere() }
+                #endif
+            } catch {
+                failure = error
+                working = false
+            }
+        }
     }
 
     private func pair(_ how: @escaping @MainActor () async throws -> Void) {

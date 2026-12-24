@@ -67,6 +67,15 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
         self.continues = continues
     }
 
+    /// 照它的记录认回来（清单坏过，`Collector.recoverVoice`）。记录里缺东西就认不出来。
+    init?(_ r: CollectRecord, size: Int) {
+        guard let end = r.tEventEndMs, let tz = r.tzOffsetMin, let sha = r.blobs?.first?.sha256,
+              let duration = r.payload["duration_s"]?.number, let stop = r.payload["stop"]?.string.flatMap(Stop.init(rawValue:))
+        else { return nil }
+        self.init(id: r.extID, startMs: r.tEventMs, endMs: end, durationS: duration, tzOffsetMin: tz, sha256: sha, size: size,
+                  stop: stop, continues: r.payload["continues"]?.string)
+    }
+
     /// 录音是 ADTS 的 AAC（`.aac`）：一帧一帧自带帧头，录到一半被杀也读得出来（m4a 要停下时才写样本表，没收尾就整段读不了）。
     static let mime = "audio/aac"
     static let fileExtension = "aac"
@@ -183,9 +192,8 @@ public struct VoiceStore: Sendable {
         return Double(file.length) / file.fileFormat.sampleRate
     }
 
-    func load() throws -> [VoiceMemo] {
-        try Collector.load([VoiceMemo].self, from: listURL) ?? []
-    }
+    /// 坏了放在一边的那份清单里有转出的文字：删录音时一起扔掉。
+    func dropBroken() throws { try JSONFile.remove([JSONFile.broken(listURL)]) }
 
     func save(_ memos: [VoiceMemo]) throws {
         try JSONEncoder().encode(memos).write(to: listURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

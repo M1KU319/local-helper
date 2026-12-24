@@ -60,14 +60,19 @@ public actor Collector {
     var memos: [VoiceMemo]
     /// 删掉了的录音（Mac 上彻底删的、手机上删的）：文件一时删不掉也不再找回，晚回来的一次刷新也不让它们再出现。
     public nonisolated let gone = MemoIDs()
-    /// Mac 连着出错（500）几次了，中间没有送成过。
+    /// 连着几次没送成（`isStuck`）了，中间没有送成过。
     var misses = 0
-    /// 连着错这么多次，就不再把一批拆开找是哪一条了：多半是 Mac 那边整个坏了。
+    /// 连着错这么多次，就不再把一批拆开找是哪一条了：多半是 Mac 那边整个坏了，或者外层什么都不让过。
     static let maxMisses = 30
     /// 联调时用：每传一块停一下（好在传到一半时杀掉 App）。
     var chunkPause: Duration?
 
     /// `root`：App 的数据目录（`FileStore.directory`）。
+    /// 有文件读不了（手机重启后还没解锁过）就抛错，什么都不动，等能读了再来。读得到、内容坏了的改名放到一边，从头来，
+    /// 名字记在 `CollectStatus.broken` 里：
+    /// - 书签没了：健康从头再读一遍、运动读最近 7 天，Mac 上已经有的不重复；
+    /// - 日历上次扫到的没了：整个再送一遍；这中间删掉的日程认不出来，Mac 上还留着；
+    /// - 录音的清单没了：没传到 Mac 的由 `recoverVoice` 照发件箱和录音文件认回来，在那以前一条录音都不送、不删。
     /// `chunkPause`：联调时用，每传一块停一下。
     public init(root: URL, sources: Sources, uploader: any BatchUploader,
                 now: @escaping @Sendable () -> Int = { Clock.nowMs }, timeZone: TimeZone = .current,
@@ -84,10 +89,16 @@ public actor Collector {
         self.now = now
         self.timeZone = timeZone
         self.chunkPause = chunkPause
-        state = try Self.load(CollectState.self, from: stateURL) ?? CollectState()
-        seen = try Self.load([String: CalendarSeen].self, from: calendarURL) ?? [:]
-        memos = try voice.load()
+        let state = try JSONFile.read(stateURL), seen = try JSONFile.read(calendarURL), memos = try JSONFile.read(voice.listURL)
         let points = try Self.journal(trackURL)
+        var broken: [String] = []
+        self.state = try JSONFile.decode(CollectState.self, state, from: stateURL, aside: &broken) ?? CollectState()
+        self.seen = try JSONFile.decode([String: CalendarSeen].self, seen, from: calendarURL, aside: &broken) ?? [:]
+        self.memos = try JSONFile.decode([VoiceMemo].self, memos, from: voice.listURL, aside: &broken) ?? []
+        if !broken.isEmpty {
+            self.state.broken = (self.state.broken ?? []) + broken
+            try Self.write(self.state, to: stateURL)        // 已经改了名，下次打开就看不出来坏过：马上记下
+        }
         trackFirstMs = points.first?.tMs
         trackLastMs = points.last?.tMs
         trackCount = points.count
@@ -185,7 +196,7 @@ public actor Collector {
         guard !records.isEmpty else { return }
         try add(records, .calendar)
         seen = next
-        try write(seen, to: calendarURL)
+        try Self.write(seen, to: calendarURL)
     }
 
     // MARK: - 位置（系统推过来的）
@@ -262,11 +273,11 @@ public actor Collector {
         guard !uploading else { return }
         uploading = true        // 在第一个 await 以前占住：问配没配对的时候又来一次，也只送一遍
         defer { uploading = false }
-        // 没配对：不送，也不算“送出去过”（之后在手机上删掉的不补 gone，Mac 那边什么都没有）。配对以后照常送。
-        guard await uploader.paired else { return }
         // 这一轮跳过的文件（名字），和第一个出的错。
         var skipped = Set<String>(), trouble: (any Error)?
         do {
+            // 没配对：不送，也不算“送出去过”（之后在手机上删掉的不补 gone，Mac 那边什么都没有）。配对以后照常送。
+            guard try await uploader.paired else { return }
             do {
                 try sealTrack()
             } catch {
@@ -291,7 +302,7 @@ public actor Collector {
                     } catch let error where !(error is CancellationError) {
                         trouble = trouble ?? error
                         // 就是这一条的事（Mac 收它时出错、手机上读不出它的文件）：跳过它，接着送下一条录音。
-                        if Self.isMacFault(error) || !(error is SecretaryError) { skipped.insert(voice[0].name) } else { voiceOff = true }
+                        if Self.isStuck(error) || !(error is SecretaryError) { skipped.insert(voice[0].name) } else { voiceOff = true }
                     }
                 } else {
                     var batch: [Outbox.Entry] = [], bytes = 0
@@ -306,7 +317,7 @@ public actor Collector {
                 }
                 try save()
             }
-            state.uploadError = trouble.map(SecretaryError.message)
+            state.uploadError = trouble.map(Self.trouble)
             try save()
         } catch is CancellationError {
         } catch {
@@ -339,8 +350,8 @@ public actor Collector {
                 misses = 0
                 for r in ready { try finish(r.entry, []) }
                 return ([], nil)
-            } catch let error where Self.refusal(error) != nil || Self.isMacFault(error) {
-                if Self.isMacFault(error) { misses += 1 }
+            } catch let error where Self.refusal(error) != nil || Self.isStuck(error) {
+                if Self.isStuck(error) { misses += 1 }
             }
         }
         // 这一批里有不行的：一个文件一个文件地送，里面再对半拆。
@@ -360,8 +371,8 @@ public actor Collector {
             _ = try await uploader.upload(Array(lines))
             misses = 0
             return []
-        } catch let error where Self.refusal(error) != nil || Self.isMacFault(error) {
-            if Self.isMacFault(error) { misses += 1 }
+        } catch let error where Self.refusal(error) != nil || Self.isStuck(error) {
+            if Self.isStuck(error) { misses += 1 }
             guard lines.count > 1, Self.refusal(error) != nil || misses < Self.maxMisses else { return lines.map { ($0, error) } }
             let middle = lines.startIndex + lines.count / 2
             let left = try await sift(lines[..<middle])
@@ -379,18 +390,28 @@ public actor Collector {
         return try outbox.settle(entry, refused: refused.map(\.line), kept: failed.filter { Self.refusal($0.error) == nil }.map(\.line))
     }
 
-    /// Mac 永远收不了（重试也没用）的说法；别的错是 nil。外层 413：正文太大，到不了里面就被拦下。
+    /// Mac 永远收不了（重试也没用）的说法；别的错是 nil。只认加密层里面 Mac 自己答的。
     private static func refusal(_ error: any Error) -> String? {
+        if case SecretaryError.api(status: let status, code: _, detail: let detail, turn: _) = error, [400, 413, 422].contains(status) { detail } else { nil }
+    }
+
+    /// 这一批没送成，拆小了可能送得成；拆到一条（一块）还不行，就留着、这一轮跳过，下一轮再试：
+    /// - Mac 收的时候自己出了错（里面的 5xx）：可能是哪一条惹的，也可能是 Mac 整个坏了；
+    /// - 外层说正文太大（413）：外层没加密，谁都能伪造，不能凭它说 Mac 收不了。一条、一块本来就装得进外层的 1 MiB。
+    private static func isStuck(_ error: any Error) -> Bool {
         switch error {
-        case SecretaryError.api(status: let status, code: _, detail: let detail, turn: _) where [400, 413, 422].contains(status): detail
-        case SecretaryError.appBug(status: 413): "太大，一次送不过去"
-        default: nil
+        case SecretaryError.api(status: 500..., code: _, detail: _, turn: _), SecretaryError.appBug(status: 413): true
+        default: false
         }
     }
 
-    /// Mac 收到了，收的时候自己出了错（里面的 5xx）：可能是这一批里的哪一条惹的，也可能是 Mac 整个坏了。
-    private static func isMacFault(_ error: any Error) -> Bool {
-        if case SecretaryError.api(status: 500..., code: _, detail: _, turn: _) = error { true } else { false }
+    /// 这一轮有没送成的，界面上怎么说。
+    private static func trouble(_ error: any Error) -> String {
+        if case SecretaryError.appBug(status: 413) = error {
+            "有一条单独送也被说太大（外层 413），留在手机上，下次再送。"
+        } else {
+            CollectError.message(error)
+        }
     }
 
     /// 放进隔离区的记一句，界面上一直看得见。
@@ -406,6 +427,7 @@ public actor Collector {
             refuse(.voice, entry.count, "手机上存坏了，读不出来")
             return true
         }
+        guard decoded.allSatisfy({ r in r.gone == true || memos.contains { $0.id == r.extID } }) else { throw CollectError.notListed }
         // 先记下“送出过”（写进清单）：传的时候在手机上删掉、或者送了回答丢了以后重开 App 再删，都会补一条 gone。
         markAttempted(decoded)
         try voice.save(memos)
@@ -466,6 +488,7 @@ public actor Collector {
         guard let memo = memos.first(where: { $0.id == id }) else { return }
         // 清单写好了，这一行才算没了：中途出错的话它还在列表里，再删一次就是。
         let rest = memos.filter { $0.id != id }
+        try voice.dropBroken()
         guard memo.state != .uploaded else {
             try voice.save(rest)
             memos = rest
@@ -495,7 +518,7 @@ public actor Collector {
     /// 文字会更新，Mac 上彻底删了、这台手机没收到删除通知的也能删掉。不然（页开着，每 15 秒）问还在等的和还没问过的
     /// （页开着时刚传上去的）。回答存进清单；`erased` 的这一行连文字删掉。
     public func fetchTexts(opening: Bool) async throws {
-        guard await uploader.paired else { return }
+        guard try await uploader.paired else { return }
         let ask = memos.filter { $0.state == .uploaded && (opening || [nil, .waiting].contains($0.text?.status)) }.map(\.id)
         for start in stride(from: 0, to: ask.count, by: 100) {
             let answers = try await uploader.memos(Array(ask[start..<min(start + 100, ask.count)]))
@@ -526,6 +549,7 @@ public actor Collector {
                 try FileManager.default.removeItem(at: entry.url)
             }
         }
+        attempt { try voice.dropBroken() }
         attempt { try voice.save(memos) }
         if let failure { throw failure }
     }
@@ -596,11 +620,16 @@ public actor Collector {
         }
     }
 
-    /// 发件箱和隔离区里录音的文件，和里面说的是哪几条录音（存坏了、读不出来的没有）。
-    private func voiceEntries() throws -> [(entry: Outbox.Entry, ids: [String])] {
+    /// 发件箱和隔离区里录音的文件，和里面的记录（存坏了、读不出来的没有）。发件箱的在前。
+    private func voiceRecords() throws -> [(entry: Outbox.Entry, records: [CollectRecord])] {
         try (outbox.entries() + outbox.quarantined()).filter { $0.category == .voice }.map { entry in
-            (entry, try outbox.records(in: entry).compactMap { try? JSONDecoder().decode(CollectRecord.self, from: $0).extID })
+            (entry, try outbox.records(in: entry).compactMap { try? JSONDecoder().decode(CollectRecord.self, from: $0) })
         }
+    }
+
+    /// 同上，里面说的是哪几条录音。
+    private func voiceEntries() throws -> [(entry: Outbox.Entry, ids: [String])] {
+        try voiceRecords().map { ($0.entry, $0.records.map(\.extID)) }
     }
 
     private func update(_ sha: String, _ change: (inout VoiceMemo) -> Void) {
@@ -620,14 +649,51 @@ public actor Collector {
         try save()
     }
 
+    /// 清单里没有、却有记录的录音（清单坏过）：文件还在的照记录认回来，原来在等的接着传，Mac 不收的还在隔离区。
+    /// 记录送没送出去过不知道了，当送过的：之后在手机上删掉，会补一条 gone。
+    /// 文件没了的永远传不成：记录放进隔离区，说一句。
+    private func relist() throws -> [String] {
+        var found: [String] = []
+        let waiting = Set(try outbox.entries())
+        for (entry, records) in try voiceRecords() {
+            for r in records where r.gone != true && !gone.contains(r.extID) && !memos.contains(where: { $0.id == r.extID }) {
+                let file = voice.fileURL(r.extID)
+                if FileManager.default.fileExists(atPath: file.path) {
+                    let size = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as! Int
+                    guard var memo = VoiceMemo(r, size: size) else { continue }      // 下面照没有主的文件找回
+                    memo.attempted = true
+                    if !waiting.contains(entry) {
+                        memo.state = .quarantined
+                        memo.problem = "Mac 不收，原因没留下（清单坏过）"
+                    }
+                    memos.append(memo)
+                    found.append(memo.id)
+                } else if waiting.contains(entry) {
+                    try outbox.quarantine([entry])
+                    refuse(.voice, 1, "录音的文件没了")
+                }
+            }
+        }
+        if !found.isEmpty {
+            memos.sort { $0.startMs < $1.startMs }
+            try voice.save(memos)
+        }
+        return found
+    }
+
     /// 打开 App 时找回上次没收尾的录音（App 被划掉、崩了、被系统杀掉，或者存进清单前就没了）：
-    /// `voice/` 里不在清单里的录音文件收进清单、照传，时长从文件里算，停下的原因记“找回的”；
+    /// 先认回清单里丢了的（`relist`）；`voice/` 里不在清单里的录音文件收进清单、照传，时长从文件里算，停下的原因记“找回的”；
     /// 清单里待传、文件还在、但发件箱里没有它的记录的，补上记录。0 字节的文件删掉。
     /// 录音器正在写的（`voice.writing`）跳过：什么时候调都不会收走正在录的文件。删掉了的也跳过。
     /// 一个文件出错不挡别的：出错的记下来，接着做下一个。
     @discardableResult
     public func recoverVoice() throws -> VoiceRecovery {
         var result = VoiceRecovery()
+        do {
+            result.found = try relist()
+        } catch {
+            result.failed.append("清单：\(CollectError.message(error))")
+        }
         for file in try voice.audioFiles() where !voice.writing.contains(file.id) && !gone.contains(file.id)
             && (file.unfinished || !memos.contains(where: { $0.id == file.id })) {
             do {
@@ -712,7 +778,7 @@ public actor Collector {
     public func status(knownAuth: [CollectCategory: CollectAuth]? = nil) async -> CollectStatus {
         var auth = knownAuth ?? [:]
         for c in CollectCategory.allCases where auth[c] == nil { auth[c] = await authorization(c) }
-        let paired = await uploader.paired
+        let paired = (try? await uploader.paired) ?? true       // 钥匙读不出来：不是没配对，原因在 `uploadError` 里
         // 该等的都等完了再照着现在的样子拼：等的时候删掉的录音不会还在里面。
         let pending = (try? outbox.entries()) ?? []
         var categories: [CollectCategory: CategoryStatus] = [:]
@@ -723,7 +789,8 @@ public actor Collector {
         }
         return CollectStatus(categories: categories, trackPoints: trackCount,
                              quarantined: ((try? outbox.quarantined()) ?? []).reduce(0) { $0 + $1.count },
-                             uploadError: state.uploadError, refused: state.refused, memos: memos.reversed(), paired: paired)
+                             uploadError: state.uploadError, refused: state.refused, memos: memos.reversed(), paired: paired,
+                             broken: state.broken ?? [])
     }
 
     // MARK: - 存
@@ -757,16 +824,17 @@ public actor Collector {
     }
 
     private func save() throws {
-        try write(state, to: stateURL)
+        try Self.write(state, to: stateURL)
     }
 
-    private func write(_ value: some Encodable, to url: URL) throws {
+    private static func write(_ value: some Encodable, to url: URL) throws {
         try JSONEncoder().encode(value).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    static func load<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    /// 坏了的文件，界面上说过了。
+    func dismissBroken() throws {
+        state.broken = nil
+        try save()
     }
 }
 
@@ -788,6 +856,8 @@ struct CollectState: Codable {
     var errors: [String: String] = [:]
     var uploadError: String?
     var refused: String?
+    /// 打开时发现坏了、改名放到一边的文件，还没跟他说过。存下来：多半是系统在后台叫醒 App 时发现的，那时没人看。
+    var broken: [String]?
 }
 
 struct CalendarSeen: Codable, Hashable {
@@ -810,6 +880,8 @@ public struct CollectStatus: Sendable, Hashable {
     public var memos: [VoiceMemo] = []
     /// 和 Mac 配好对了没有：没配对时录好的留在手机上，配对以后才传。
     public var paired = true
+    /// 打开时发现坏了、改名放到一边的文件：界面说一句（看完调 `CollectHub.dismissBroken`）。
+    public var broken: [String] = []
 
     public static let empty = CollectStatus(categories: [:], trackPoints: 0, quarantined: 0, uploadError: nil, memos: [])
 

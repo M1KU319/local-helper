@@ -20,6 +20,8 @@ public actor FakeSecretaryClient: SecretaryClient {
         public var inviteFor: Duration = .seconds(15 * 60)
         /// “秘书”对话里只有配对以前攒下的 14 条后台毛病（断了 4 次），都好了。
         public var oldOutages = false
+        /// 配对的钥匙读不出来（截图、测试用）。
+        public var keys: KeysProblem?
 
         public init(pace: Duration = .milliseconds(900), deltaPace: Duration = .milliseconds(40),
                     holdAfter: Int? = nil, offline: Bool = false, cloud: Bool = true) {
@@ -50,7 +52,7 @@ public actor FakeSecretaryClient: SecretaryClient {
         }
     }
 
-    let options: Options
+    var options: Options
     var offline: Bool
     var world: FakeWorld
     /// 这台设备在后台的编号；没配对时为 nil。
@@ -112,6 +114,7 @@ public actor FakeSecretaryClient: SecretaryClient {
     #endif
 
     public func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing {
+        if let why = options.keys { throw SecretaryError.keysUnreadable(why) }
         try reachable()
         guard invite.code.wholeMatch(of: /[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}/) != nil else {
             throw SecretaryError.api(status: 403, code: "bad_code", detail: "配对码不对、过期、用过或作废。", turn: nil)
@@ -373,6 +376,17 @@ public actor FakeSecretaryClient: SecretaryClient {
         current = nil
     }
 
+    public func reopenKeys() async throws -> Pairing? {
+        if let why = options.keys { throw SecretaryError.keysUnreadable(why) }
+        return current.map { Pairing(deviceID: $0, url: options.url, local: "http://127.0.0.1:8091/lh", pairedMs: Clock.nowMs) }
+    }
+
+    public func setKeysAside() async throws -> Pairing? {
+        options.keys = nil
+        current = nil
+        return nil
+    }
+
     // MARK: - 一轮在后台怎么跑
 
     private func accept(_ request: SendRequest, _ continuation: AsyncThrowingStream<TurnEvent, any Error>.Continuation) {
@@ -565,6 +579,11 @@ public actor FakeSecretaryClient: SecretaryClient {
     /// 测试用：连不上 / 又连上了。
     func setOffline(_ value: Bool) {
         offline = value
+    }
+
+    /// 配对的钥匙读不出来 / 读得出来了。
+    func set(keys: KeysProblem?) {
+        options.keys = keys
     }
 
     private func reachable() throws {

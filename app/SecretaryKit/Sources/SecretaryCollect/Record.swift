@@ -109,11 +109,14 @@ public enum CollectError: Error, Sendable, Hashable {
     case locked
     /// 录下来是 0 字节（录音器一开始就失败了）：不存、不传。
     case emptyRecording
+    /// 发件箱里有这条录音的记录，清单里没有它：清单坏过、还没认回来（`Collector.recoverVoice`），或者删了、记录还没删掉。
+    case notListed
 
     public var message: String {
         switch self {
         case .locked: "手机锁着，健康数据要解锁后才读得到，解锁后接着读。"
         case .emptyRecording: "这段录音是空的（0 字节），没有存。"
+        case .notListed: "发件箱里有一段录音，清单里没有它（清单坏过，或者刚删、还没清完），先不传。"
         }
     }
 

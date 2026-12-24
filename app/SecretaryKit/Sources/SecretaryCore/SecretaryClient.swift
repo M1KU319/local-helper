@@ -70,13 +70,20 @@ public protocol SecretaryClient: Sendable {
 
     /// 在这台设备上忘掉配对：删掉本机的钥匙和配对信息（不发请求；吊销在 Mac 上做）。
     func forget() async throws
+
+    /// 钥匙上次没读出来的，再读一次；读出来过的不再读。返回配对（没配对为 nil）。还是读不出来抛 `keysUnreadable`。
+    func reopenKeys() async throws -> Pairing?
+
+    /// 你自己点了“重新配对”：先再读一次，读出来了就用它、返回配对；真的读不出来才把那份改名放到一边，变成没配对（返回 nil）。
+    func setKeysAside() async throws -> Pairing?
 }
 
 /// 把 iPhone 采到的一批记录送到 Mac（docs/protocol.md 第 3 节的记录，一条一个 JSON 对象）。
 /// 真的走加密层（`LiveSecretaryClient`，内层 `POST /v1/batches`），测试和演示用假的 Mac（SecretaryCollect 的 `FakeMac`）。
 public protocol BatchUploader: Sendable {
     /// 和 Mac 配好对了没有。没配对时不送：录好的留在手机上的发件箱里，配对以后照常送。
-    var paired: Bool { get async }
+    /// 钥匙现在读不出来、不知道配没配的，抛 `keysUnreadable`：这一轮不送，说清楚原因。
+    var paired: Bool { get async throws }
 
     /// 一批最多多少字节：记录的 JSON 原文加起来，再加上一条一个的分隔符。
     var maxBatchBytes: Int { get }

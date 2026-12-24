@@ -17,6 +17,7 @@ struct SecretaryMacApp: App {
 
     init() {
         let app = Launch.make()
+        app.start()
         // Mac 版开着就一直同步，窗口关了也是（菜单栏常驻）。
         app.model.setActive(true)
         _app = State(initialValue: app)

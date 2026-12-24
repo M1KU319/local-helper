@@ -13,10 +13,7 @@ extension CollectHub {
                                         calendar: EventKitSource(), microphone: AudioMicrophone())
         let hub = CollectHub(collector: try Collector(root: root, sources: sources, uploader: uploader, chunkPause: chunkPause),
                              recorder: VoiceRecorder(engine: AudioRecorderEngine()), player: VoicePlayer(engine: AudioPlayerEngine()))
-        hub.onStart = { hub in
-            hub.registerBackgroundTasks()
-            hub.observeChanges(health)
-        }
+        hub.onStart = { $0.observeChanges(health) }
         return hub
     }
 
@@ -25,20 +22,21 @@ extension CollectHub {
     static var refreshTask: String { Bundle.main.bundleIdentifier! + ".collect" }
     static var uploadTask: String { Bundle.main.bundleIdentifier! + ".upload" }
 
-    func registerBackgroundTasks() {
-        for id in [Self.refreshTask, Self.uploadTask] {
+    /// 要在 App 启动完成前登记，那时采集不一定打得开：叫醒以后做什么（`run`）到时候再看。
+    public static func registerBackgroundTasks(_ run: @escaping @MainActor () async -> Void) {
+        for id in [refreshTask, uploadTask] {
             BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { task in
                 nonisolated(unsafe) let task = task
-                MainActor.assumeIsolated { self.handle(task) }
+                MainActor.assumeIsolated { handle(task, run) }
             }
         }
         scheduleBackgroundTasks()
     }
 
-    func scheduleBackgroundTasks() {
-        let refresh = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
+    private static func scheduleBackgroundTasks() {
+        let refresh = BGAppRefreshTaskRequest(identifier: refreshTask)
         refresh.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
-        let upload = BGProcessingTaskRequest(identifier: Self.uploadTask)
+        let upload = BGProcessingTaskRequest(identifier: uploadTask)
         upload.requiresNetworkConnectivity = true
         upload.requiresExternalPower = true
         for request in [refresh, upload] as [BGTaskRequest] {
@@ -50,9 +48,9 @@ extension CollectHub {
         }
     }
 
-    private func handle(_ task: BGTask) {
+    private static func handle(_ task: BGTask, _ run: @escaping @MainActor () async -> Void) {
         scheduleBackgroundTasks()
-        let work = Task { await self.run() }
+        let work = Task { await run() }
         nonisolated(unsafe) let task = task
         task.expirationHandler = { work.cancel() }
         Task {

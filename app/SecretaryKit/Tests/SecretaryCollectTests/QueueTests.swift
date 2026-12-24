@@ -78,6 +78,89 @@ struct QueueTests {
         #expect(try pending(c) == 0 && c.outbox.quarantined().isEmpty)
     }
 
+    /// 外层什么都说太大（外层没加密，谁都能伪造）：记录和录音都留着、不进隔离区，说一句；不会一直拆下去。好了以后都送到。
+    @Test func outer413IsNotARefusal() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac, .init(motion: FakeMotion(activities: runs(3000)), calendar: await dentist()))
+        await c.collect(.motion)
+        await c.collect(.calendar)
+        for (i, id) in ["r1", "r2"].enumerated() {
+            try adts(c.voice.recordingURL(id), seconds: 1 + Double(i) / 4)
+            try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
+        }
+        let before = try pending(c)
+        await mac.limitBody(to: 10)
+        await c.upload()
+        #expect(await mac.uploads < 50)
+        #expect(try pending(c) == before && c.outbox.quarantined().isEmpty)
+        var s = await c.status()
+        #expect(s.memos.allSatisfy { $0.state == .pending } && s.refused == nil)
+        #expect(s.uploadError?.contains("太大") == true)
+
+        await mac.limitBody(to: 1_000_000)
+        await c.upload()
+        s = await c.status()
+        #expect(s.pending == 0 && s.uploadError == nil && s.memos.allSatisfy { $0.state == .uploaded })
+        #expect(await mac.current.count == before)
+    }
+
+    /// 只有一条单独送也被外层说太大：它留着，别的都送到；录音的文件传上去了、记录被说太大，也留着。
+    @Test func oneThatTheOuterLayerCallsTooBig() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac, .init(motion: FakeMotion(activities: runs(20))))
+        try c.outbox.add([CollectRecord(.motion, kind: "motion.activity", extID: "long", tEventMs: t0, tCapturedMs: t0,
+                                        payload: ["note": .string(String(repeating: "字", count: 1000))])], .motion)
+        await c.collect(.motion)
+        await mac.limitBody(to: 2000)
+        await c.upload()
+        #expect(await mac.current.count == 20)
+        #expect(try pending(c) == 1 && c.outbox.quarantined().isEmpty)
+        #expect(await c.status().uploadError?.contains("太大") == true)
+
+        let other = TempDir(), mac2 = FakeMac(maxChunkBytes: 100_000)
+        let v = try Collector(root: other.url, sources: .init(), uploader: mac2, now: { t0 })
+        try adts(v.voice.recordingURL("r"), seconds: 0.2)
+        let size = try VoiceStore.fingerprint(v.voice.recordingURL("r")).size
+        try await v.addVoiceMemo(id: "r", file: v.voice.recordingURL("r"), startMs: t0, endMs: t0 + 1000)
+        let record = try v.outbox.entries()[0].bytes
+        try #require(size < record - 1)
+        await mac2.limitBody(to: size)
+        await v.upload()
+        #expect(await mac2.files.count == 1)
+        #expect(await mac2.current.isEmpty)
+        #expect(await v.status().memos.first?.state == .pending)
+        #expect(try v.outbox.entries().count == 1 && v.outbox.quarantined().isEmpty)
+    }
+
+    /// 配对的钥匙这时读不出来：不送、不算没配对，说得出原因；读得出来了照常送。
+    @Test func unreadableKeysAreSaid() async throws {
+        actor Locked: BatchUploader {
+            let mac = FakeMac(maxChunkBytes: 100_000)
+            var problem: KeysProblem? = .locked
+            nonisolated let maxBatchBytes = 1_000_000, maxChunkBytes = 100_000
+            var paired: Bool { get throws { if let problem { throw SecretaryError.keysUnreadable(problem) }; return true } }
+            func unlock() { problem = nil }
+            func upload(_ records: [Data]) async throws -> BatchReceipt { try await mac.upload(records) }
+            func held(_ sha256: [String]) async throws -> BlobsHeld { try await mac.held(sha256) }
+            func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut { try await mac.put(sha256, chunk) }
+            func memos(_ extIDs: [String]) async throws -> [MemoText] { try await mac.memos(extIDs) }
+        }
+        let locked = Locked()
+        let c = try collector(locked)
+        try adts(c.voice.recordingURL("r"), seconds: 1)
+        try await c.addVoiceMemo(id: "r", file: c.voice.recordingURL("r"), startMs: t0, endMs: t0 + 1000)
+        await c.upload()
+        await #expect(throws: SecretaryError.keysUnreadable(.locked)) { try await c.fetchTexts(opening: true) }
+        let s = await c.status()
+        #expect(s.paired && s.memos[0].state == .pending && !s.memos[0].attempted)
+        #expect(s.uploadError == SecretaryError.keysUnreadable(.locked).message)
+        #expect(await locked.mac.uploads == 0)
+        await locked.unlock()
+        await c.upload()
+        let sent = await c.status()
+        #expect(sent.memos[0].state == .uploaded && sent.uploadError == nil)
+    }
+
     /// 十分钟里点特别多的一段定位：切成几条，每条装得下、编号是自己第一个点的时间，一个点都不少；重装一遍不多出来。
     @Test func bigTrackIsCut() async throws {
         let points = (0..<9000).map {

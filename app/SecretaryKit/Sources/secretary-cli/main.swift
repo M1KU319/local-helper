@@ -69,7 +69,7 @@ args.removeFirst()
 let v = ProcessInfo.processInfo.operatingSystemVersion
 let device = DeviceInfo(name: "命令行（\(Host.current().localizedName ?? "Mac")）", platform: .macos,
                         appVersion: "cli 0.1", osVersion: "macOS \(v.majorVersion).\(v.minorVersion)")
-let client = try LiveSecretaryClient(store: FileCredentialStore(url: statePath), endpoint: remote ? .remote : .local)
+let client = LiveSecretaryClient(store: FileCredentialStore(url: statePath), endpoint: remote ? .remote : .local)
 
 func show(_ event: TurnEvent) {
     var n = event.n.map { "\($0) " } ?? ""

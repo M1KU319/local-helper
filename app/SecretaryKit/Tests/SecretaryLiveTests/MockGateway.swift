@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ObliviousX
+import Synchronization
 import SecretaryCore
 @testable import SecretaryLive
 
@@ -31,6 +32,10 @@ final class MockGateway: @unchecked Sendable {
     private var partial: [String: Data] = [:]
     /// 下一个请求照常处理，但回答丢了（外层 502）。
     var dropNextAnswer = false
+    /// 传一块回什么（加密层里面的状态行、回答）；nil 照常。
+    var putAnswer: [[String: Any]]?
+    /// 回答停在半路，等测试放行。
+    var hold: Hold?
     /// `POST /v1/memos` 回什么（照例子写好的回答）。
     var memosAnswer: [String: Any] = ["memos": []]
     /// 外层正文多少字节（最近一个）。
@@ -208,6 +213,8 @@ final class MockGateway: @unchecked Sendable {
             let shas = body["sha256"] as! [String]
             return [["status": 200], ["held": shas.filter { files[$0] != nil }, "missing": shas.filter { files[$0] == nil },
                                       "partial": partial.filter { shas.contains($0.key) }.mapValues(\.count)]]
+        case ("PUT", _) where path.hasPrefix("/v1/blobs/sha256:") && putAnswer != nil:
+            return putAnswer!
         case ("PUT", _) where path.hasPrefix("/v1/blobs/sha256:"):
             // 传文件的一块（3.7）。
             let sha = String(path.dropFirst("/v1/blobs/sha256:".count))
@@ -366,6 +373,23 @@ final class MockGateway: @unchecked Sendable {
     }
 }
 
+/// 一道门：Mac 已经处理完了，回答停在这里，放行才送出去。
+final class Hold: Sendable {
+    private let arrivals = Mutex(0)
+    private let gate = DispatchSemaphore(value: 0)
+
+    func wait() {
+        arrivals.withLock { $0 += 1 }
+        gate.wait()
+    }
+
+    func arrived() async throws {
+        while arrivals.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    func open() { gate.signal() }
+}
+
 /// 把请求交给对应主机名的假入口。回答分成 100 字节一段送出，像流一样。
 final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -373,7 +397,9 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let body = request.httpBody ?? Self.read(request.httpBodyStream!)
-        let (status, headers, data) = MockGateway.find(request.url!.host!).handle(request, body: body)
+        let gateway = MockGateway.find(request.url!.host!)
+        let (status, headers, data) = gateway.handle(request, body: body)
+        gateway.with { $0.hold }?.wait()
         client!.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                                                               headerFields: headers)!,
                             cacheStoragePolicy: .notAllowed)

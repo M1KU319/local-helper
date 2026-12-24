@@ -18,25 +18,25 @@ struct ClientTests {
     let gateway = MockGateway()
     let store = MemoryCredentialStore()
 
-    func client() throws -> LiveSecretaryClient {
+    func client() -> LiveSecretaryClient {
         // 测试里不碰 Secure Enclave。
-        try LiveSecretaryClient(store: store, endpoint: .local, session: MockURLProtocol.session,
-                                newSigningKey: { .software(P256.Signing.PrivateKey()) })
+        LiveSecretaryClient(store: store, endpoint: .local, session: MockURLProtocol.session,
+                            newSigningKey: { .software(P256.Signing.PrivateKey()) })
     }
 
     func paired(_ device: DeviceInfo = mac) async throws -> LiveSecretaryClient {
-        let c = try client()
+        let c = client()
         _ = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: device)
         return c
     }
 
     @Test func pairStoresEverything() async throws {
-        let c = try client()
-        #expect(await c.paired == false)   // 发件箱靠它决定送不送
+        let c = client()
+        #expect(try await c.paired == false)   // 发件箱靠它决定送不送
         await #expect(throws: SecretaryError.notPaired) { try await c.sync(after: "0", limit: 10, wait: 0) }
         let pairing = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: phone)
         #expect(pairing.deviceID.wholeMatch(of: /dev_[0-9a-f]{16}/) != nil)
-        #expect(await c.paired)
+        #expect(try await c.paired)
         let identity = try #require(try store.load())
         #expect(identity.credentials.deviceID == pairing.deviceID)
         #expect(identity.credentials.ohttpKeys == gateway.keyConfigs)
@@ -355,8 +355,8 @@ struct ClientTests {
 
     /// Mac 还没接好隧道时，配对内容里的 url 是空的：iPhone（连 url）给一句清楚的话，不崩。
     @Test func emptyRemoteAddress() async throws {
-        let remote = try LiveSecretaryClient(store: store, endpoint: .remote, session: MockURLProtocol.session,
-                                             newSigningKey: { .software(P256.Signing.PrivateKey()) })
+        let remote = LiveSecretaryClient(store: store, endpoint: .remote, session: MockURLProtocol.session,
+                                         newSigningKey: { .software(P256.Signing.PrivateKey()) })
         var empty = try PairInvite(line: gateway.invite(), nowMs: Clock.nowMs)
         empty.url = ""
         await #expect(throws: SecretaryError.badInvite("Mac 还没有外部地址（Cloudflare 隧道没接好），iPhone 连不上。接好后在 Mac 上重新生成二维码再扫。")) {
@@ -367,7 +367,7 @@ struct ClientTests {
     }
 
     @Test func badInvites() async throws {
-        let c = try client()
+        let c = client()
         let line = gateway.invite(ohttpKeys: Data([1, 2, 3]))
         await #expect(throws: SecretaryError.badInvite("配对内容里 Mac 的钥匙格式不对。")) {
             try await c.pair(PairInvite(line: line, nowMs: Clock.nowMs), as: mac)
@@ -376,7 +376,7 @@ struct ClientTests {
 
     /// App 的界面状态接上真的客户端：配对、同步、问一句、答案落进缓存。
     @Test @MainActor func appModelOnTheLiveClient() async throws {
-        let model = try AppModel(client: client(), device: mac, store: nil, pairing: nil)
+        let model = AppModel(client: client(), device: mac, store: nil, pairing: nil)
         try await model.pair(line: gateway.invite())
         model.setActive(false)
         #expect(model.isPaired)

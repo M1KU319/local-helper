@@ -18,7 +18,9 @@ public struct MenuBarView: View {
                 Spacer()
                 ConnectionText().font(.caption).lineLimit(1)
             }
-            if !model.isPaired {
+            if model.keysProblem != nil {
+                Text("配对的钥匙现在读不出来。打开秘书看看。").font(.callout).foregroundStyle(.orange)
+            } else if !model.isPaired {
                 Text("还没配对。打开秘书，点“配对”。").font(.callout).foregroundStyle(.secondary)
             }
             let due = model.reminders(now: Clock.nowMs).due

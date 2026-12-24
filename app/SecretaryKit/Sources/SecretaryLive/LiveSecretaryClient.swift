@@ -27,15 +27,25 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     let session: URLSession
     let newSigningKey: @Sendable () throws -> SigningKey
     private var identity: Identity?
+    /// 存着的钥匙读不出来的原因：这时 `identity` 是空的，但不是没配对。每个请求都抛它；不生成新钥匙，不盖掉、不删存着的。
+    private var problem: KeysProblem?
+    /// 创建时读到的：配对（没配对为 nil），或者读不出来的原因。之后的看 `reopenKeys`。
+    public nonisolated let atLaunch: (pairing: Pairing?, problem: KeysProblem?)
 
     /// `newSigningKey`：配对时怎么生成签名钥匙。默认真机和 Mac 用 Secure Enclave、模拟器用软件钥匙；测试传软件钥匙。
     public init(store: any CredentialStore, endpoint: Endpoint = .thisDevice, session: URLSession = LiveSecretaryClient.session(),
-                newSigningKey: @escaping @Sendable () throws -> SigningKey = SigningKey.generate) throws {
+                newSigningKey: @escaping @Sendable () throws -> SigningKey = SigningKey.generate) {
         self.store = store
         self.endpoint = endpoint
         self.session = session
         self.newSigningKey = newSigningKey
-        identity = try store.load()
+        do {
+            identity = try store.load()
+            atLaunch = (identity?.credentials.pairing, nil)
+        } catch {
+            problem = KeysProblem(error)
+            atLaunch = (nil, problem)
+        }
     }
 
     /// 不存缓存、不存 cookie；两次收到数据之间最多等 90 秒（长轮询 50 秒、流里每 15 秒一个 ping）。
@@ -59,6 +69,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         guard let keys = Data(base64Encoded: invite.ohttpKeys), let configs = try? KeyConfig.parseList(keys) else {
             throw SecretaryError.badInvite("配对内容里 Mac 的钥匙格式不对。")
         }
+        try readable()
         let signing = try newSigningKey()
         let push: P256.KeyAgreement.PrivateKey? = device.platform == .ios ? P256.KeyAgreement.PrivateKey() : nil
         let body = PairBody(code: invite.code, name: device.name, platform: device.platform.rawValue,
@@ -100,14 +111,46 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
            push.allSatisfy({ Data(base64Encoded: $0.pub).flatMap { try? P256.KeyAgreement.PublicKey(x963Representation: $0) } != nil }) {
             identity.credentials.pushKeys = push
         }
+        // 等回答的时候忘掉了配对、换了一次配对：这个是以前那台设备的，不写。
+        guard self.identity?.credentials.deviceID == identity.credentials.deviceID else { throw SecretaryError.notPaired }
         try store.save(identity)
         self.identity = identity
         return hello
     }
 
     public func forget() async throws {
+        try readable()
         try store.delete()
         identity = nil
+    }
+
+    // MARK: - 钥匙读不出来
+
+    public func reopenKeys() async throws -> Pairing? {
+        if problem != nil {
+            do {
+                identity = try store.load()
+                problem = nil
+            } catch {
+                problem = KeysProblem(error)
+            }
+        }
+        try readable()
+        return identity?.credentials.pairing
+    }
+
+    public func setKeysAside() async throws -> Pairing? {
+        do {
+            return try await reopenKeys()
+        } catch {
+            try store.setAside()
+            problem = nil
+            return nil
+        }
+    }
+
+    private func readable() throws {
+        if let problem { throw SecretaryError.keysUnreadable(problem) }
     }
 
     // MARK: - 接口
@@ -200,7 +243,12 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call("POST", "/v1/blobs/held", HeldBody(sha256: sha256))
     }
 
-    public var paired: Bool { identity != nil }
+    public var paired: Bool {
+        get throws {
+            try readable()
+            return identity != nil
+        }
+    }
 
     public func memos(_ extIDs: [String]) async throws -> [MemoText] {
         let r: MemosAnswer = try await call("POST", "/v1/memos", MemosBody(extIDs: extIDs))
@@ -209,16 +257,19 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
 
     public func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut {
         let r: PutResult = try await call("PUT", "/v1/blobs/sha256:\(sha256)", chunk)
-        switch r.status {
-        case "partial": return .partial(received: r.received!)
-        case "stored": return .stored
-        default: return .exists
+        // `stored`、`exists` 是“传完了”，手机接着就会删录音：别的一律当没传成。
+        switch (r.status, r.received) {
+        case ("partial", let received?): return .partial(received: received)
+        case ("stored", _): return .stored
+        case ("exists", _): return .exists
+        default: throw SecretaryError.outdated
         }
     }
 
     // MARK: - 一个请求
 
     private func pairedIdentity() throws -> Identity {
+        try readable()
         guard let identity else { throw SecretaryError.notPaired }
         return identity
     }
@@ -307,7 +358,8 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
             let task = Task {
                 do {
                     let (bytes, response) = try await session.bytes(for: prepared.request)
-                    try await checkOuter(response as! HTTPURLResponse, bytes: bytes)
+                    guard let http = response as? HTTPURLResponse else { throw SecretaryError.macUnreachable }      // 地址不是 http(s) 的
+                    try await checkOuter(http, bytes: bytes)
                     var reader = ResponseReader(bytes.makeAsyncIterator())
                     var opener = ResponseOpener(sender: prepared.sealed.sender, nonce: try await reader.nonce())
                     var splitter = LineSplitter()
@@ -321,9 +373,9 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
                             }
                             guard s == 200 || s == 201 else {
                                 let e = try JSONDecoder().decode(ErrorLine.self, from: line)
-                                switch (s, e.error) {
-                                case (409, "offset_mismatch"): throw SecretaryError.offsetMismatch(received: e.received!)
-                                case (409, "missing_blobs"): throw SecretaryError.missingBlobs(e.missing!)
+                                switch (s, e.error, e.received, e.missing) {
+                                case (409, "offset_mismatch", let received?, _): throw SecretaryError.offsetMismatch(received: received)
+                                case (409, "missing_blobs", _, let missing?): throw SecretaryError.missingBlobs(missing)
                                 default: throw SecretaryError.api(status: s, code: e.error, detail: e.detail, turn: e.turn)
                                 }
                             }

@@ -54,7 +54,8 @@ public enum SigningKey: Sendable {
     public init(_ stored: Stored) throws {
         switch stored.kind {
         case "secure_enclave": self = .secureEnclave(try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: stored.data))
-        default: self = .software(try P256.Signing.PrivateKey(rawRepresentation: stored.data))
+        case "software": self = .software(try P256.Signing.PrivateKey(rawRepresentation: stored.data))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "不认识的签名钥匙：\(stored.kind)"))
         }
     }
 }

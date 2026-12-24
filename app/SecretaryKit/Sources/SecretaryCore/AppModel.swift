@@ -44,6 +44,10 @@ public final class AppModel {
     @ObservationIgnored private let store: FileStore?
 
     public private(set) var pairing: Pairing?
+    /// 存着的配对钥匙现在读不出来（iPhone 重启后还没解锁过、内容坏了）：不知道配没配，不是没配对。能读了自己接着用（`reopen`）。
+    public private(set) var keysProblem: KeysProblem?
+    /// App 在他眼前时又读过一次，还是读不出来：配对页上给出“重新配对”。
+    public private(set) var keysStuck = false
     public private(set) var notifications: Bool
     public private(set) var cache: Cache
     /// 对话编号 → 正在收的一轮。
@@ -89,6 +93,8 @@ public final class AppModel {
     @ObservationIgnored public var retryAfter: Duration = .seconds(10)
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var followers: [UUID: Follower] = [:]
+    /// 正开着用（iPhone 在前台；Mac 一直是）。
+    @ObservationIgnored private var active = false
     /// iPhone 退到后台了（`enterBackground`），还没回来。
     @ObservationIgnored private var inBackground = false
     /// 第几本总账：配对、忘掉配对、游标重置各加一。请求、流、同步发出去时记下，回来时变了就什么都不写。
@@ -99,17 +105,19 @@ public final class AppModel {
     @ObservationIgnored private var savedUnsent: [Message] = []
     @ObservationIgnored private var savedDevice: DeviceState?
 
-    /// `pairing` 是客户端存着的配对（没配对为 nil）。`store` 为 nil 时只在内存里（测试用）。
-    public init(client: any SecretaryClient, device: DeviceInfo, store: FileStore?, pairing: Pairing?) {
+    /// `pairing` 是客户端存着的配对（没配对为 nil）；读不出来的话 `keysProblem` 是原因。`store` 为 nil 时只在内存里（测试用）。
+    public init(client: any SecretaryClient, device: DeviceInfo, store: FileStore?, pairing: Pairing?, keysProblem: KeysProblem? = nil) {
         self.client = client
         self.device = device
         self.store = store
         self.pairing = pairing
+        self.keysProblem = keysProblem
         notifications = false
         cache = Cache()
         load()
     }
 
+    /// 配好对了。钥匙读不出来时也是 false：要分清是不是真的没配对，看 `keysProblem`。
     public var isPaired: Bool { pairing != nil }
 
     /// 正在收的一条流：哪个对话的。
@@ -134,15 +142,49 @@ public final class AppModel {
         startOver()
         save()
         setActive(true)
-        // 没配对时拿到的推送令牌，现在送。送不成和平时一样只记一句：每次启动都会再登记一次。
-        if let push = unsentPush {
-            unsentPush = nil
-            do {
-                try await client.registerPush(token: push.token, env: push.env)
-            } catch {
-                print("推送令牌登记失败：\(SecretaryError.message(error))")
-            }
+        await sendUnsentPush()
+    }
+
+    /// 没配对（或钥匙还没读出来）时拿到的推送令牌，现在送。送不成和平时一样只记一句：每次启动都会再登记一次。
+    private func sendUnsentPush() async {
+        guard let push = unsentPush else { return }
+        unsentPush = nil
+        do {
+            try await client.registerPush(token: push.token, env: push.env)
+        } catch {
+            print("推送令牌登记失败：\(SecretaryError.message(error))")
         }
+    }
+
+    /// 上次没读出来的再读一次：本机存的内容、配对的钥匙。回到前台、手机解锁以后调；都读出来过的什么都不做。
+    public func reopen() async {
+        load()
+        guard keysProblem != nil else { return }
+        do {
+            await opened(try await client.reopenKeys())
+        } catch {
+            // 等的时候已经读出来了、已经重新配了：这个晚到的结果不算。
+            guard keysProblem != nil else { return }
+            if case SecretaryError.keysUnreadable(let why) = error { keysProblem = why }
+            keysStuck = active
+        }
+    }
+
+    /// 他在配对页上点了“重新配对”：再读一次，还是读不出来就把坏的那份改名放到一边。之后 `isPaired` 不成立的话，照没配对的走。
+    /// 存的对话和没送到的话都不动，配好以后照常处理。
+    public func setKeysAside() async throws {
+        await opened(try await client.setKeysAside())
+    }
+
+    /// 钥匙读出来了（`pairing` 为 nil 是没配对）：接着用。
+    private func opened(_ pairing: Pairing?) async {
+        guard keysProblem != nil else { return }        // 另一次先读出来了
+        self.pairing = pairing
+        keysProblem = nil
+        keysStuck = false
+        guard isPaired else { return }
+        if active { setActive(true) }
+        await sendUnsentPush()
     }
 
     /// 在这台设备上忘掉配对（删掉本机的钥匙和存的对话，没送到的话也删），回到配对页。吊销设备在 Mac 上做。
@@ -194,9 +236,11 @@ public final class AppModel {
 
     /// 前台（iPhone）或一直（Mac）调 `true`：先 hello，再一直长轮询同步。退到后台调 `false`。
     public func setActive(_ active: Bool) {
+        self.active = active
         if active {
             inBackground = false
             load()
+            if keysProblem != nil { Task { await reopen() } }       // 读出来了再开始同步
         }
         if active, isPaired, loop == nil {
             loop = Task { await self.run() }
@@ -764,7 +808,10 @@ public final class AppModel {
 
     // MARK: - 存盘
 
-    /// 读本机的文件。读不了的话先只在内存里，下次回到前台再读。
+    /// 本机存的内容读出来了。没读出来时不知道哪些录音在 Mac 上删了、还没清完：采集等它（`Launched.openCollect`）。
+    public var isLoaded: Bool { store == nil || loaded }
+
+    /// 读本机的文件。读不了的话先只在内存里，下次回到前台、手机解锁以后再读。
     private func load() {
         guard let store, !loaded else { return }
         do {

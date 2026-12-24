@@ -8,10 +8,12 @@ import SecretaryCollect
 /// Mac 没配对就是配对页，配好了是侧栏加内容。
 public struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    #if os(iOS)
+    @Environment(CollectHub.self) private var collect: CollectHub?
+    #endif
 
     public init() {}
-
-    @Environment(Router.self) private var router
 
     public var body: some View {
         Group {
@@ -34,11 +36,27 @@ public struct RootView: View {
         } message: {
             Text(model.erasure?.text ?? "")
         }
-        .alert("存的内容坏了", isPresented: Binding(get: { !model.brokenFiles.isEmpty }, set: { if !$0 { model.dismissBrokenFiles() } })) {
+        .alert("存的内容坏了", isPresented: Binding(get: { !brokenFiles.isEmpty }, set: { if !$0 { dismissBroken() } })) {
             Button("好") {}
         } message: {
-            Text(Self.broken(model.brokenFiles))
+            Text(Self.broken(brokenFiles))
         }
+    }
+
+    /// 打开时发现坏了的：对话那几个，iPhone 上还有采集和录音的。
+    private var brokenFiles: [String] {
+        #if os(iOS)
+        model.brokenFiles + (collect?.status.broken ?? [])
+        #else
+        model.brokenFiles
+        #endif
+    }
+
+    private func dismissBroken() {
+        model.dismissBrokenFiles()
+        #if os(iOS)
+        collect?.dismissBroken()
+        #endif
     }
 
     /// 打开时发现坏了的文件怎么说：各丢了什么、怎么补回来。
@@ -47,6 +65,9 @@ public struct RootView: View {
             switch file.split(separator: ".").first {
             case "cache": "存的对话读不出来，正在从 Mac 重新取。"
             case "unsent": "还没送到 Mac 的话读不出来：里面有的话要重新发。"
+            case "state": "采集读到了哪里的记录读不出来：健康和运动数据重新读一遍，Mac 上已经有的不会重复。"
+            case "calendar": "上次读到的日历读不出来：日程重新送一遍；最近删掉的日程，Mac 上可能还留着。"
+            case "memos": "录音的清单读不出来：还没传到 Mac 的录音从文件里认回来、接着传；传过的在 Mac 上都在，只是不在列表里了。"
             default: "这台设备的开关读不出来，通知要在设置里重新打开。"
             }
         }

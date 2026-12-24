@@ -46,6 +46,8 @@ final class StubClient: SecretaryClient {
     func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent { fatalError() }
     func registerPush(token: String, env: String) async throws { fatalError() }
     func forget() async throws { fatalError() }
+    func reopenKeys() async throws -> Pairing? { fatalError() }
+    func setKeysAside() async throws -> Pairing? { fatalError() }
 
     static func events(_ kinds: [TurnEvent.Kind], thenThrow error: (any Error)? = nil) -> StubClient {
         numbered(kinds.enumerated().map { TurnEvent(n: $0.offset, kind: $0.element) }, thenThrow: error)

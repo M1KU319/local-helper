@@ -33,9 +33,10 @@ public final class CollectHub {
     public let recorder: VoiceRecorder
     public let player: VoicePlayer
     @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var brokenSeen = false
     /// 找回录音以前先做完的：把删除通知里还没清完的录音清掉，不然会被当成还没传的找回来（`Launch.connect`）。
     @ObservationIgnored public var beforeRecovery: () async -> Void = {}
-    /// 启动时再做的事（iPhone 上：登记后台任务、盯健康库和日历的变化）。
+    /// 启动时再做的事（iPhone 上：盯健康库和日历的变化）。
     @ObservationIgnored var onStart: (CollectHub) -> Void = { _ in }
 
     public init(collector: Collector, recorder: VoiceRecorder = VoiceRecorder(engine: FakeRecorderEngine()),
@@ -47,7 +48,7 @@ public final class CollectHub {
         player.recorder = recorder
     }
 
-    /// App 启动时调（在 App 的 `init` 里：后台任务要在启动完成前登记）。先找回上次没收尾的录音。
+    /// 打开以后调一次（在 App 的 `init` 里；那时打不开的，之后打开了再调）。先找回上次没收尾的录音。
     public func start() {
         onStart(self)
         listen()
@@ -83,7 +84,21 @@ public final class CollectHub {
     public func refresh(auth: Bool = true) async {
         var now = await collector.status(knownAuth: auth ? nil : status.categories.mapValues(\.auth))
         now.memos.removeAll { collector.gone.contains($0.id) }
+        if brokenSeen { now.broken = [] }
         status = now
+    }
+
+    /// 坏了的文件说过了，他点了“好”。
+    public func dismissBroken() {
+        brokenSeen = true
+        status.broken = []
+        Task {
+            do {
+                try await collector.dismissBroken()
+            } catch {
+                print("存不进采集的状态：\(error.localizedDescription)")      // 下次打开再说一遍
+            }
+        }
     }
 
     // MARK: - 口述备忘

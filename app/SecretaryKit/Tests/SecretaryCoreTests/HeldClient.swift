@@ -116,4 +116,7 @@ final class HeldClient: SecretaryClient {
     func cancel(in conversationID: String, turn: Int) async throws { fatalError() }
     func registerPush(token: String, env: String) async throws { fatalError() }
     func forget() async throws {}
+    /// 停在半路，放行以后还是读不出来。
+    func reopenKeys() async throws -> Pairing? { await gate.pass(); throw SecretaryError.keysUnreadable(.broken) }
+    func setKeysAside() async throws -> Pairing? { nil }
 }

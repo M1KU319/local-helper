@@ -3,6 +3,11 @@ import Observation
 import SecretaryCore
 import SecretaryLive
 import SecretaryCollect
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// 界面在哪一页。
 @MainActor
@@ -120,17 +125,79 @@ public final class Router {
 }
 
 /// App 启动时装好的一套。
+///
+/// 启动时可能什么都还读不出来：iPhone 重启后、第一次解锁以前，系统会因为位置、健康数据在后台把 App 叫起来。
+/// 这时存的内容、配对的钥匙、采集都先空着，不当成没有；能读了（手机解锁、回到前台）再读一次（`reopen`），接着用。
 @MainActor
-public struct Launched {
+@Observable
+public final class Launched {
     public let model: AppModel
     public let router: Router
     public let notifications: NotificationRouter
-    /// iPhone 上的采集（Mac 上没有）。App 的 `init` 里调 `start()`。
-    public let collect: CollectHub?
-    /// 采集打不开（读本机的数据文件出错）：设置和录音页上说一句，App 照常能聊天。
-    public var collectFailure: String?
+    /// iPhone 上的采集（Mac 上没有）。没打开成时是 nil。
+    public private(set) var collect: CollectHub?
+    /// 采集没打开成的原因：设置和录音页上说一句，App 照常能聊天。
+    public private(set) var collectFailure: String?
     let screen: String?
     let fake: FakeSecretaryClient?
+    @ObservationIgnored private let makeCollect: (() throws -> CollectHub)?
+    @ObservationIgnored private var started = false
+
+    init(model: AppModel, router: Router, screen: String?, fake: FakeSecretaryClient?, makeCollect: (() throws -> CollectHub)?) {
+        self.model = model
+        self.router = router
+        self.screen = screen
+        self.fake = fake
+        self.makeCollect = makeCollect
+        notifications = NotificationRouter(router: router, model: model)
+        openCollect()
+    }
+
+    /// App 的 `init` 里调一次。
+    public func start() {
+        #if os(iOS)
+        // 后台任务要在启动完成前登记，这时采集打没打开都一样。
+        if makeCollect != nil {
+            CollectHub.registerBackgroundTasks { [weak self] in
+                await self?.reopen()
+                await self?.collect?.run()
+            }
+        }
+        let readable = UIApplication.protectedDataDidBecomeAvailableNotification
+        #else
+        let readable = NSApplication.didBecomeActiveNotification
+        #endif
+        NotificationCenter.default.addObserver(forName: readable, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.reopen() }
+        }
+        started = true
+        collect?.start()
+    }
+
+    /// 启动时没读出来的，再读一次；都读出来过的什么都不做。
+    public func reopen() async {
+        await model.reopen()
+        openCollect()
+    }
+
+    /// 打开采集，没打开过才打开。先要读出本机存的内容：在 Mac 上删了、手机上还没清完的录音记在里面，
+    /// 不知道就打开，会把它们当成没传的找回来。
+    private func openCollect() {
+        guard collect == nil, let makeCollect else { return }
+        guard model.isLoaded else {
+            collectFailure = "采集还没打开：先要读出这台设备上存的内容。"
+            return
+        }
+        do {
+            let hub = try makeCollect()
+            Launch.connect(model, hub)
+            collect = hub
+            collectFailure = nil
+            if started { hub.start() }
+        } catch {
+            collectFailure = "采集打不开：\(CollectError.message(error))"
+        }
+    }
 }
 
 /// 默认连真的后台（`LiveSecretaryClient`；配对信息和钥匙 iPhone 存在钥匙串里，Mac 版存在文件里）。
@@ -141,7 +208,7 @@ public struct Launched {
 ///   假后台，直接进某一页，先删掉演示的缓存（截图用）。`collect` 是设置里的“采集”页，数据源和 Mac 都是假的。
 ///   秘书替你定的、记下的、改的、学的（截图用）：`explain`（出差那个对话第 3 轮的“答的过程”：记下了、改了）、
 ///   `why-asked`、`why-heard`、`why-followup`（提醒页上打开一条明说的、听出来的、跟进的“为什么”）、`decisions-mine`
-///   （只看它自己定的）、`pairing-down`（Mac：点了“配对”，后台没在跑）、`add-iphone`、`add-iphone-expired`、`add-iphone-no-url`
+///   （只看它自己定的）、`pairing-down`（Mac：点了“配对”，后台没在跑）、`pairing-unreadable`（存着的钥匙读不出来）、`add-iphone`、`add-iphone-expired`、`add-iphone-no-url`
 ///   （Mac 设置里的“添加 iPhone”：二维码、过期了、隧道还没接）、`errand`、`names`（点进办的一件事、判断过的名字）、`memory`（记住的事）、`memory-edit`（正在改一条）、
 ///   `memory-dropped`（刚去掉一条）、`memory-empty`（什么都没记）、`why-memory`（一条的“为什么”）、`consent`（发不发云端）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）、
 ///   `inbox-fixed`（后台的毛病好了）、`inbox-old`、`inbox-old-open`（配对以前攒下的 14 条、4 次毛病收成一行、展开）。
@@ -180,33 +247,27 @@ public enum Launch {
             #else
             let credentials = KeychainCredentialStore.forThisApp()
             #endif
-            let pairing = try! credentials.load()?.credentials.pairing
-            let client = try! LiveSecretaryClient(store: credentials)
-            let model = AppModel(client: client, device: device, store: store, pairing: pairing)
-            let notifications = NotificationRouter(router: router, model: model)
-            notifications.install()
+            let client = LiveSecretaryClient(store: credentials)
+            let model = AppModel(client: client, device: device, store: store, pairing: client.atLaunch.pairing,
+                                 keysProblem: client.atLaunch.problem)
             model.onErased = { Task { await SystemHooks.withdrawErased(model) } }
             #if os(macOS)
             model.onArrival = { message, title in
                 if model.notifications { SystemHooks.announce(message, conversationTitle: title, model) }
             }
             model.onErasedMemos = { _ in }      // 这台上没有录音，没有要删的
-            let collect: CollectHub? = nil
-            let collectFailure: String? = nil
+            let app = Launched(model: model, router: router, screen: nil, fake: nil, makeCollect: nil)
             #else
             let pause = defaults.object(forKey: "LHUploadPause").map { _ in Duration.milliseconds(Int(defaults.double(forKey: "LHUploadPause") * 1000)) }
-            var collect: CollectHub?, collectFailure: String?
-            do {
-                collect = try CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
-                collect?.recorder.notify = { VoiceText.notify($0) }
-                collect?.recorder.askNotifications = { await SystemHooks.askNotificationsOnce(model) }
-                connect(model, collect!)
-            } catch {
-                collectFailure = "采集打不开：\(CollectError.message(error))"
+            let app = Launched(model: model, router: router, screen: nil, fake: nil) {
+                let hub = try CollectHub.real(root: store.directory, uploader: client, chunkPause: pause)
+                hub.recorder.notify = { VoiceText.notify($0) }
+                hub.recorder.askNotifications = { await SystemHooks.askNotificationsOnce(model) }
+                return hub
             }
             #endif
-            return Launched(model: model, router: router, notifications: notifications, collect: collect,
-                            collectFailure: collectFailure, screen: nil, fake: nil)
+            app.notifications.install()
+            return app
         }
 
         let store = FileStore.standard(demo: true)
@@ -224,25 +285,26 @@ public enum Launch {
         case "stage": options.holdAfter = options.cloud ? 2 : 1      // 停在“换代号”（没配云端的停在“查资料”）
         case "streaming": options.holdAfter = 30   // 停在回答到一半
         case "pairing-down": options.offline = true
+        case "pairing-unreadable": options.keys = .broken
         case "add-iphone-no-url": options.url = ""
         case "add-iphone-expired": options.inviteFor = .seconds(1)
         case "inbox-old", "inbox-old-open": options.oldOutages = true
         default: break
         }
         let fake = FakeSecretaryClient.demo(device: device, deviceID: pairing?.deviceID, options: options)
-        let model = AppModel(client: fake, device: device, store: store, pairing: pairing)
-        let notifications = NotificationRouter(router: router, model: model)
-        notifications.install()
+        let model = AppModel(client: fake, device: device, store: store, pairing: pairing, keysProblem: options.keys)
         #if os(iOS)
-        let collect: CollectHub? = defaults.string(forKey: "LHCollect") == "real"
-            ? try! CollectHub.real(root: store.directory, uploader: FakeMac(log: store.directory.appending(path: "fake-mac.jsonl")))
-            : try! CollectHub.demo(root: store.directory, memos: screen == "voice-list" || screen == "voice-memo" || screen == "collect",
-                                   recordingFor: screen == "voice-recording" || screen == "voice-interrupted" ? 83 : 0)
+        let app = Launched(model: model, router: router, screen: screen ?? "", fake: fake) {
+            defaults.string(forKey: "LHCollect") == "real"
+                ? try CollectHub.real(root: store.directory, uploader: FakeMac(log: store.directory.appending(path: "fake-mac.jsonl")))
+                : try CollectHub.demo(root: store.directory, memos: screen == "voice-list" || screen == "voice-memo" || screen == "collect",
+                                      recordingFor: screen == "voice-recording" || screen == "voice-interrupted" ? 83 : 0)
+        }
         #else
-        let collect: CollectHub? = nil
+        let app = Launched(model: model, router: router, screen: screen ?? "", fake: fake, makeCollect: nil)
         #endif
-        return Launched(model: model, router: router, notifications: notifications, collect: collect, collectFailure: nil,
-                        screen: screen ?? "", fake: fake)
+        app.notifications.install()
+        return app
     }
 
     /// 删除通知里的录音交给录音页那一层；启动时先把上次没清完的清掉，再找回没收尾的录音。
@@ -294,6 +356,7 @@ public enum Launch {
     public static func play(_ app: Launched) async {
         let model = app.model, router = app.router
         guard let fake = app.fake else {
+            await app.reopen()
             await SystemHooks.refreshPushRegistration(model)
             // 这几个参数原样从命令行取（配对那一行是 JSON，不经 UserDefaults 解析）。
             let args = ProcessInfo.processInfo.arguments
