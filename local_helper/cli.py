@@ -31,6 +31,7 @@ import httpx
 
 from . import auth, embedcheck, erase, gateway, query
 from .blobstore import BlobStore
+from .client import lines
 from .config import Settings
 from .db import make_pool, migrate
 from .embedder import make_embedder
@@ -61,7 +62,7 @@ def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
             print(f"出错（HTTP {r.status_code}）：{r.read().decode()}", file=err)
             return 1
         said = ""
-        for line in r.iter_lines():
+        for line in lines(r):
             ev = json.loads(line)
             if ev["type"] == "stage":
                 print(f"（{STAGES[ev['stage']]}…）", file=err, flush=True)
@@ -151,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     q = es.add_parser("conversation", help="删一个对话：屏幕上的（--app 和 --title），或秘书的（--id）")
     q.add_argument("--app")
     q.add_argument("--title", help="对话的标题（聊天窗口的标题）")
-    q.add_argument("--id", help="秘书的对话编号")
+    q.add_argument("--id", help="秘书的对话编号：整个对话一起删，不能和别的条件一起给")
     q.add_argument("--from", dest="t_from")
     q.add_argument("--to", dest="t_to")
     es.add_parser("rules", help="只删图的规则（docs/删除规则.md）现在就跑一遍")
@@ -198,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "project":
             ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       erase_rules=Path(s.erase_rules), errands=Path(s.errand_dir), models=Path(s.models_dir),
-                      dictionary=Path(s.dictionary))
+                      dictionary=Path(s.dictionary), screenpipe=erase.screenpipe_client(s))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -236,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"──── {m['role']} ────\n{m['content']}\n")
             print(gateway.sensitive_line(sens))
         elif args.cmd == "erase":
-            print(erase.cli(args, s, pool))
+            rep = erase.cli(args, s, pool)
+            print(erase.text(rep))
+            return 1 if rep.get("errors") else 0
     except auth.NoDevice as e:
         print(e, file=sys.stderr)
         return 1

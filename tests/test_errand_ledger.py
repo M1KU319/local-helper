@@ -218,10 +218,10 @@ def test_erase_one_errand(lh, env, monkeypatch):
     before = env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL")
     kinds = lambda: env.scalar("SELECT string_agg(DISTINCT kind, ' ' ORDER BY kind) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL")      # noqa: E731
     assert kinds() == "errand.needs errand.page errand.run errand.said errand.step errand.verdict"
-    out = erase.cli(args(), lh.settings, env.pool)
+    out = erase.text(erase.cli(args(), lh.settings, env.pool))
     assert "预演" in out and f"办的一件事 {RUN}" in out and "记住的事：1 条跟着删掉" in out
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL") == before
-    out = erase.cli(args(execute=True), lh.settings, env.pool)
+    out = erase.text(erase.cli(args(execute=True), lh.settings, env.pool))
     assert "已删除" in out and kinds() is None                                                       # 存下的网页、拆的要求、结论跟着删
     left = env.scalar("SELECT string_agg(payload::text, ' ') FROM records WHERE erased_by IS NULL")
     assert not any(x in left for x in ("ZHANG", "会计", "陈桂芳", "酒店", SITE))
@@ -304,7 +304,7 @@ def test_erase_by_time_takes_the_whole_errand(lh, env):
 def test_half_done_errand_folder_goes_too(lh, env):
     run = do_it(lh, close=False)
     read_all(lh)
-    out = erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool)
+    out = erase.text(erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool))
     assert "这一次的文件夹" in out and not run.d.exists()
 
 
@@ -358,11 +358,11 @@ def test_erasing_one_errand_leaves_the_others_and_waits_for_its_window(lh, env):
     window = subprocess.Popen(["qwen", "60"], executable="/bin/sleep")
     try:
         root, runs = Path(lh.settings.errand_dir), []
-        for x in (f"2026-12-24-090000-{window.pid}", "2026-12-24-090000-1"):
+        for x in (f"2026-12-24-090000-{window.pid}", f"2026-12-24-090000-9{window.pid}"):      # 哪个的编号都不是另一个的开头
             (root / x).mkdir(parents=True)
             runs.append(Run(root / x, f"{FIX} https://{SITE}/").facts().put("e1", T, "职业"))
         mine, other = runs
-        out = erase.cli(type("A", (), {"what": "errand", "id": mine.d.name, "turns": False, "execute": True}), lh.settings, env.pool)
+        out = erase.text(erase.cli(type("A", (), {"what": "errand", "id": mine.d.name, "turns": False, "execute": True}), lh.settings, env.pool))
         assert str(mine.d) in out and str(other.d) not in out and "窗口还开着" in out and not mine.d.exists()
         assert (other.d / "id.txt").read_text() == other.d.name and other.filled("e1", "会计", "said", "我是会计")[0] == "allow"
         assert env.scalar("SELECT array_agg(DISTINCT payload->>'errand') FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL") == [other.d.name]
@@ -390,7 +390,7 @@ def test_erase_an_errand_that_never_reached_the_ledger(lh, env, ledger):
     folder = Path(lh.settings.errand_dir) / RUN
     folder.mkdir(parents=True)
     (folder / "ledger.jsonl").write_text("kd7")
-    out = erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool)
+    out = erase.text(erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool))
     assert "这一次的文件夹" in out and not folder.exists()
     said = {"source": "mac:errand", "kind": "errand.said", "ext_id": f"{RUN}/s1", "t_event_ms": 1_797_900_000_000, "payload": {"errand": RUN, "said": "kd7"}}
     assert env.w.upload([said])["refused"] == 1

@@ -101,7 +101,9 @@ POST /v1/pair
 `cursors` 是采集端的书签。它和这批记录在服务器上同时生效。
 App 重装后调用 `POST /v1/exchange {"sources": ["iphone:health"]}` 取回书签，接着往下读。
 
-有一条字段不对（类型不对、缺了、这个入口不收的来源和种类），整批不收（第 2 节的 422）。8090 和秘书入口用的是同一套检查。
+只有上面这几个字段。写了别的（比如把 `payload` 拼错了），这一行不对：不当成没写，不然存下来的是一条空的。来源自己的东西都放在 `payload` 里，里面叫什么都行。
+
+有一条字段不对（类型不对、缺了、多了不认得的、这个入口不收的来源和种类），整批不收（第 2 节的 422）。8090 和秘书入口用的是同一套检查。
 
 ### 同一条记录的版本
 
@@ -124,18 +126,25 @@ Mac 的钟往回拨过也一样，所以按 `seq` 认的（App）和按采集时
 本人删掉的（`local-helper erase`，见 [删除.md](删除.md)）再上传：按身份删的（秘书的对话、问答，整件删掉的办的事的每一条）拒收；落在某次删除的时间窗里、
 符合那次条件的，收下以后马上补删（窗外的版本、窗外的新版本照收）。回答照样成功，`refused` 是这两样一共几条（`new` 里不算），
 封存的批次里不留它们的行。文件照常传：删掉的文件又传上来、没有记录在用，收完就删掉。
-MP4 段（`screen.video`）里有删掉的帧：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是删掉的帧：这一段不收。`gone` 的段不能带文件。
+MP4 段（`screen.video`）里有删掉的帧，或者落在删过的窗里、总账里又没有记录的帧（同一批里送来的算有）：收，那几帧换成黑帧，`frames` 里这几帧记上 `"erased": true`；全是这样的帧：这一段不收。要换黑、可是这个 MP4 编不出来（文件坏了，或者两分钟没编完）：这一行不对，整批不收（第 2 节的 422），`error` 里写着原因。早就在总账里的一段，这一批的帧要它换黑：文件坏了，那一段整段删，这一批照收；没坏、这一次没编成，不对的是帧那几行，过一会儿再送就行。`gone` 的段不能带文件。
 
 ### 书签里没收成的
 
-Mac 上的两个采集器（搬运器、邮件）的书签只走到有着落的地方：取不出来、总账不收的那一个，书签停在它前面，后面的照搬，每一轮再试它。
-这时书签里另有：
+Mac 上的两个采集器（搬运器、邮件）的书签只走到有着落的地方：收进了总账，或者问过、那头已经没有了。书签里另有：
 
-- `ahead`：已经看到第几个；`stuck`：看过、没收成、那头还在的，`{"编号": "为什么（哪天起）"}`。都收成了就没有这两项。
+- `ahead`、`stuck`：有几个自己坏了（取不出来、总账不收，后面的都成）。`ahead` 是已经看到第几个，`stuck` 是没收成、那头还在的，
+  `{"编号": "为什么（哪天起）"}`。书签停在它们前面，后面的照搬，每一轮再试它们。
+- `down`：停住了，这一个起一个也收不成，往后看了五页、又看了最后一页都没有成的，或者整张表、整个文件夹问不出来。
+  `{"from": 从第几个起, "why": 为什么, "day": 哪天开始的, "ids": [试过的那几个]}`。书签不动，每一轮再来；有一个收成了就没有这一项。
+- `lost`：没收成，那头又删掉了，找不回来的。`{"n": 一共几个, "last": 最后一个的编号, "why": 它为什么没收成, "day": 哪天发现的}`，一直留着。
+
+`stuck` 和 `down` 都没有 = 书签以前的每一个都有着落，也没有停住。
+
 - 邮件：写在那个文件夹自己的一项里，`{"mailboxes":{"INBOX":{"uidvalidity":7,"last_uid":41,"ahead":58,"stuck":{"42":"…"}}}}`。
-- 搬运器：放在 `late` 里，按哪张表，`{"frame_id":41,…,"late":{"frame_id":{"ahead":58,"stuck":{"42":"…"}}}}`。
+- 搬运器：前三样放在 `late` 里，按哪张表，`{"frame_id":41,…,"late":{"frame_id":{"ahead":58,"stuck":{"42":"…"}}}}`；`late` 里没有这张表，就是都有着落、没有停住。
+  `lost` 另放一项，`{"lost":{"frame_id":{…}}}`。书签里的 `library` 是这些编号属于哪个 Screenpipe 的库（哪天建的）。
 
-`GET /v1/status` 每个来源的 `stuck` 就是把这些列成一行一个（`INBOX 42：…`、`frame_id 42：…`），空的就是都收了。
+`GET /v1/status` 每个来源的 `stuck` 把没收成的、停住的列成一行一个（`INBOX 42：…`、`frame_id 从第 42 个起停住了（…）：…`），空的就是都收了，`lost` 列丢了的。
 
 ## 4. 各类数据怎么填
 
@@ -192,10 +201,10 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 
 邮件（`mail:<地址>`，`email`，`collectors/imap_mail.py`）：
 
-- `ext_id`：信的 Message-ID，没有就用原信的指纹。同一个 Message-ID 在两个文件夹里字节不一样的，各是一版。
-- `payload`：`subject`、`from`、`to`、`cc`、`date`（原样的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
+- `ext_id`：原信的 SHA-256。同一封从两个文件夹取到、字节一样的是一条；字节不一样的各是一条，Message-ID 相同也一样（那是写信的人填的）。
+- `payload`：`subject`、`from`、`to`、`cc`、`date`、`message_id`（信里的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
 - `t_event_ms`：信自己的 Date。没有、读不懂的，`time_from` 写明从哪儿来：`received`（它自己最上面那个 Received）、`server`（邮箱记的收到时间）、`file`（导入的那个文件的时间）、`unknown`（都没有，时间记成 0）。照 Date 来的没有 `time_from`。
-- `t_captured_ms`：邮箱记的收到时间，没有就和 `t_event_ms` 一样。
+- `t_captured_ms`：和 `t_event_ms` 一样，所以从哪个文件夹取、再取几遍都是同一版。
 
 日历（`iphone:calendar`，`calendar.event`）：
 
@@ -227,7 +236,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 | 数据（Screenpipe 的表） | kind | ext_id | t_event | payload | 文件 |
 |---|---|---|---|---|---|
 | 一帧屏幕（`frames`） | `screen.frame` | 显示器-毫秒时间 | 截图时间 | `app`、`window`、`url`、`text`、`text_source`、`display`、`trigger`、`screenpipe_frame_id`、`width`、`height` | 平时不带（图在 `screen.video` 里）。截下 70 分钟还没压进 MP4 的，再发一版带 JPEG。2026-12-08 22:23 以前的帧带一张 JPEG |
-| 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id` 和它是 MP4 的第几帧 `offset_index`） | MP4（`video/mp4`） |
+| 一个 MP4 段（`video_chunks`） | `screen.video` | MP4 的文件名 | 第一帧到最后一帧 | `video_chunk`（这一段的全部字段）、`frames`（每一帧的 `ext_id`、它是 MP4 的第几帧 `offset_index`、截图时间 `timestamp`） | MP4（`video/mp4`） |
 | 一帧的界面元素和其余的列（`elements`，`frames` 里 `screen.frame` 没带的列） | `screen.elements` | 同一帧的 ext_id | 截图时间 | `screenpipe_frame_id`、`elements_frame_id`（元素是哪一帧的）、`rows`（几个元素）、`focused`、`document_path`、`semantic_run_id` | 这一帧的元素：`elements` 表的行原样排成 JSON 数组、zstd 压缩（`application/zstd`）。没有元素的帧不带 |
 | 一个界面事件（`ui_events`） | `screen.ui_event` | 事件类型-微秒时间，如 `click-1796763606000001` | 事件时间 | `ui_events` 的一行，另加 `frame_ext_id`（对上的那一帧） | |
 | 一次解析（`semantic_runs`、`semantic_run_items`） | `screen.semantic_run` | `input_fingerprint`；分成几条的，第 2 条起加 `\|2`、`\|3` | 解析时间 | 这一行，另加 `items`（解析出的条目，按顺序：`local_id`、`item`（条目的 ext_id）、`kind`、`parent_local_id`、`sort_order`、`source_node_ids`）、最早对上的一帧（`screenpipe_frame_id`、`frame_ext_id`、`app`）。一条放不下的分成几条，见下 | |
@@ -282,7 +291,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 - `told`：给他看的那段话，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后第 6 步按「打印回执」，网页弹了一个框（「…」），你看一眼」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
 - `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：3 次都不能用）；没叫是 `null`。`session`、`turn`：哪一轮末尾判的，结束时补的是 `null`。
 
-这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页不进这一篇）。决定、更正由秘书入口从这里读出来写。
+这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页不进这一篇；缺了一样、类型不对写不出来的那一条不在这一篇里，错记在它自己上）。决定、更正由秘书入口从这里读出来写。
 
 ### 新增一种数据
 
@@ -294,7 +303,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 
 | 接口 | 作用 |
 |---|---|
-| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
+| `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、采集器还没收成的（`stuck`）和丢了的（`lost`，第 3 节）、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
 | `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。全天的日程另有 `start_day`、`end_day` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
 | `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）；邮件另有 `text`（标题、发件人、收件人、抄送、日期、附件名、正文，从原文里取）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
@@ -303,7 +312,7 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总；最多 `limit` 个（默认 10000），还有没给出来的，`truncated` 是 `true` |
-| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天 |
+| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天。邮件里写了几点、没写时区（或者认不出）的：`t_start`、`t_end` 空着，原话在 `data` 里，排在最后，按时间段查不到，按编号查得到 |
 
 `from`、`to` 写 ISO 时间（不写时区按 UTC）、毫秒时间戳（11 到 13 位数字）或秒时间戳（10 位）；别的写法回 422。
 

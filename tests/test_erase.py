@@ -200,19 +200,19 @@ def test_erase_a_time_range(env):
         rep = erase.report(erase.plan(conn, scope, env.ctx.blobs))
     assert rep["records"] == {"health.sample": 1, "note": 1, "screen.elements": 1, "screen.frame": 5, "screen.message": 1,
                               "screen.ui_event": 1, "screen.video": 1}
-    assert (rep["frames"], rep["images"], rep["videos"]) == (5, 1, {"reencoded": 1, "erased": 1, "frames_blacked": 4})
+    assert (rep["frames"], rep["images"], rep["videos"]) == (5, 1, {"reencoded": 1, "erased": 1, "broken": 0, "frames_blacked": 4})
     assert rep["files"]["count"] == 4            # f7 的图、元素文件、MP4 A 的旧文件、MP4 B
     assert rep["summaries"] == {"hour": 1, "day": 1}
     assert rep["turns"] == {"referencing": 1, "later": 0, "checks": 0, "erased": False}
     assert rep["screenpipe"] == {"action": "delete-range", "start": "2026-12-08T13:00:00+00:00",
                                  "end": "2026-12-08T13:04:59.999000+00:00"}
-    out = erase.cli(SimpleNamespace(what="range", t_from="2026-12-08T13:00:00+00:00", t_to="2026-12-08T13:05:00+00:00",
-                                    source=None, app=None, turns=False, execute=False), env.http.app.state.settings, env.pool)
+    out = erase.text(erase.cli(SimpleNamespace(what="range", t_from="2026-12-08T13:00:00+00:00", t_to="2026-12-08T13:05:00+00:00",
+                                               source=None, app=None, turns=False, execute=False), env.http.app.state.settings, env.pool))
     assert out.startswith("预演") and "引用过这段内容的问答：1 轮" in out and "加 --turns 一并删掉" in out
     assert "注意：没限来源，这个窗对所有来源一直有效" in out
     assert snapshot(env) == before
 
-    # 真删：先删 Screenpipe 那边（连同本机文件），再删这边
+    # 真删：删这边，再叫 Screenpipe 删它那边（连同本机文件）
     calls = []
     old_mp4 = {r["ext_id"]: env.r.get(f"/v1/records/{r['seq']}")["blobs"][0]["sha256"]
                for r in env.r.get("/v1/records", kind="screen.video")["records"]}
@@ -517,7 +517,11 @@ def test_shared_elements_outside_the_window(env, no_jpeg_copies):
     sp.add(2, "2026-12-08T14:10:00+00:00", "Claude", "Claude", "窗外", color=None, ref=1)
     refused = []
     real_upload = env.w.upload
-    env.w.upload = lambda *a, **kw: refused.append(real_upload(*a, **kw)["refused"]) or {"status": "stored"}
+
+    def upload(*a, **kw):
+        refused.append((out := real_upload(*a, **kw))["refused"])
+        return out
+    env.w.upload = upload
     sync(sp.client(), env.w, cursor)
     env.w.upload = real_upload
     assert sum(refused) == 0
@@ -612,19 +616,25 @@ def test_failures_leave_nothing_behind(env, monkeypatch):
     with pytest.raises(SystemExit, match="--source 是空的"):
         erase.cli(SimpleNamespace(what="range", t_from="2026-12-08T13:00:00", t_to="2026-12-08T13:05:00", source="",
                                   app=None, turns=False, execute=False), env.http.app.state.settings, env.pool)
+    # 用不上的条件不能不作声就丢掉：整个对话、整条、整件一起删，不能只删一段
+    for whole in ({"conversation": "c1"}, {"memory": "f1"}, {"errand": "2026-12-20-153012"}):
+        for part in ({"t_from": utc("2026-12-08T13:00")}, {"t_to": utc("2026-12-08T13:05")}, {"app": "WeChat"}, {"app": "WeChat", "title": "x"},
+                     {"source": "mac:screen"}, *([{"turns": True}] if "errand" not in whole else [])):
+            with pytest.raises(ValueError, match="一起"):
+                erase.execute(env.pool, env.ctx.blobs, Scope(**whole, **part), by="测试", screenpipe=None)
+    with pytest.raises(SystemExit, match="--id 不能和 --from 一起给：整个对话一起删，不能只删一段"):
+        erase.cli(SimpleNamespace(what="conversation", id="c1", t_from="2026-12-08T13:00:00", t_to=None, app=None, title=None, turns=False, execute=True),
+                  env.http.app.state.settings, env.pool)
     with pytest.raises(NotConfigured):
         erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
-    # Screenpipe 回 500：什么都没动
-    calls = []
-    with pytest.raises(httpx.HTTPStatusError):
-        erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls, 500))
     assert snapshot(env) == before
-    # 编码以后、提交以前出错：临时文件删掉，文件库里不多一个文件
+    # 编码以后、提交以前出错：临时文件删掉，文件库里不多一个文件，也没叫 Screenpipe 删
+    calls = []
     monkeypatch.setattr(ingest, "append_records", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("写坏了")))
     with pytest.raises(RuntimeError):
         erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls))
     monkeypatch.undo()
-    assert snapshot(env)[0] == before[0] and snapshot(env)[1] == before[1]
+    assert snapshot(env)[0] == before[0] and snapshot(env)[1] == before[1] and calls == []
 
     # 提交以后要动的文件：本来就不在的不算做完，报出来；上一次删到一半、已经删掉了的（dropping_at 有值）算
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=fake_screenpipe(calls))
@@ -638,7 +648,7 @@ def test_failures_leave_nothing_behind(env, monkeypatch):
     with env.pool.connection() as conn:
         errors = dict(erase.finish_files(conn, env.ctx.blobs))
         assert set(errors) == {"blobs/00/00/" + "0" * 64, "inbox/2026/12/gone.jsonl"} and all("没见过" in e for e in errors.values())
-        assert erase._pending(conn) == {"batches": 1, "videos": 0, "files": 1, "diary_days": 0, "errand_folders": 0}
+        assert erase._pending(conn) == {"batches": 1, "videos": 0, "files": 1, "diary_days": 0, "errand_folders": 0, "screenpipe": 0}
 
 
 def test_projector_stops_on_an_erase_it_cannot_clear(env, monkeypatch):
@@ -662,7 +672,7 @@ def test_projector_stops_on_an_erase_it_cannot_clear(env, monkeypatch):
 
 def test_screen_conversation_unchanged_screen_and_reused_numbers(env, no_jpeg_copies):
     """画面不动时 Screenpipe 不新建解析，后来的帧挂到原来那次解析上：几分钟以后的帧也删掉。
-    Screenpipe 的库重建以后解析编号从头数：一个月前编号一样、App 一样的别的对话不删。标题等解析、条目搬过窗尾才清。"""
+    Screenpipe 的库重建以后解析编号从头数：一个月前编号一样、App 一样的别的对话不删。标题等帧、解析、条目都搬过窗尾才清。"""
     old = ms("2026-11-08T10:00:00")
     env.w.upload([      # 一个月前，另一个对话，Screenpipe 那时的解析编号也是 1
         {"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{old}", "t_event_ms": old,
@@ -697,16 +707,17 @@ def test_screen_conversation_unchanged_screen_and_reused_numbers(env, no_jpeg_co
     for w in SECRET:
         assert env.r.get("/v1/search", q=w, mode="keyword")["results"] == []
 
-    # 标题：更晚的帧、解析到了不清（搬运器一轮里条目在解析之后搬，窗里的条目可能还在后面）；更晚的条目到了才清
+    # 标题：帧、解析、条目三张表的书签都过了窗尾才清（test_erase_screenpipe.py）
     later = int((datetime.now(timezone.utc) + timedelta(minutes=10)).timestamp() * 1000)
+    mark = {"mac:screen": {"frame_id": 9, "semantic_run_id": 9, "semantic_item_id": 9}}
     env.w.upload([{"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{later}", "t_event_ms": later,
-                   "payload": {"app": "Finder", "window": "下载", "text": "后来", "display": "monitor_3"}},
+                   "payload": {"app": "Finder", "window": "下载", "text": "后来", "display": "monitor_3", "screenpipe_frame_id": 9}},
                   {"source": "mac:screen", "kind": "screen.semantic_run", "ext_id": "laterrun", "t_event_ms": later,
-                   "payload": {"id": 9, "app": "Notes", "items": []}}])
+                   "payload": {"id": 9, "app": "Notes", "items": []}}], cursors=mark)
     with env.pool.connection() as conn:
         assert erase.clear_titles(conn) == 0
     env.w.upload([{"source": "mac:screen", "kind": "screen.message", "ext_id": "later", "t_event_ms": later,
-                   "payload": {"body": "后来的", "app": "Notes", "run_id": 9}}])
+                   "payload": {"body": "后来的", "app": "Notes", "run_id": 9, "id": 9}}], cursors=mark)
     with env.pool.connection() as conn:
         assert erase.clear_titles(conn) == 1
     assert env.scalar("SELECT title FROM erase_scopes") is None
@@ -809,7 +820,7 @@ def test_frames_missing_from_the_payload(env):
     """MP4 段里有 payload 没列的帧（搬之前 Screenpipe 那边删了它们的行，文件里还有画面）：
     · 换黑帧以后的帧数和原文件自己的比：删得了；不是按时间段删的，没列的帧不动。
     · 按时间段删（Screenpipe 那边也删）以后才收进来的段：没列的帧换黑（它们的行是 delete-range 删的）。
-    · 调 Screenpipe 以后、拿到锁以前收进来的段（收的时候窗还没记下）：删除在锁里补上，一样换黑。"""
+    · 叫 Screenpipe 删的时候收进来的段：窗已经记下了，收的时候一样换黑。"""
     def segment(frames: list[tuple[str, str]], listed: list[int]) -> dict:
         seg = video(env, frames)
         seg["payload"]["frames"] = [f for f in seg["payload"]["frames"] if f["offset_index"] in listed]
@@ -861,8 +872,8 @@ def test_erase_again_before_the_new_mp4_is_in(env, monkeypatch):
     """新编的 MP4 还在 tmp/ 等着放进文件库时，又删到同一段：收件补删、再下一次删除都照常做，从原文件编，黑帧取并集。
     这期间没删的帧一直从原文件读得出（读图接口、看图描述读的 video.read）。"""
     f = {t: shot(env, f"2026-12-08T{t}", app, app, text) for t, app, text in (
-        ("13:00:00", "WeChat", "天王盖地虎"), ("13:02:00", "Finder", "下载 宝塔镇河妖"), ("13:10:00", "Claude", "苹果派"))}
-    late = shot(env, "2026-12-08T13:01:00", "WeChat", "小王", "宝塔镇河妖")                 # 这一帧的记录晚到
+        ("13:00:00", "WeChat", "天王盖地虎"), ("13:01:00", "Safari", "宝塔镇河妖"), ("13:02:00", "Finder", "下载 宝塔镇河妖"), ("13:10:00", "Claude", "苹果派"))}
+    late = shot(env, "2026-12-08T13:01:00", "WeChat", "小王", "宝塔镇河妖")                 # 这一帧又来一版，App 是微信
     env.w.upload(list(f.values()))
     seg = video(env, [("2026-12-08T13:00:00", "red"), ("2026-12-08T13:01:00", "blue"), ("2026-12-08T13:02:00", "yellow"),
                       ("2026-12-08T13:10:00", "lime")])
@@ -1038,7 +1049,7 @@ def test_image_rules(env):
     job = RulesJob(env.pool, env.ctx, p, clock=rules_clock)
 
     # 预演不建规则文件；默认没有规则：后台活建一个只有写法说明的文件，什么都不删
-    out = erase.cli(SimpleNamespace(what="rules", execute=False), settings, env.pool)
+    out = erase.text(erase.cli(SimpleNamespace(what="rules", execute=False), settings, env.pool))
     assert "没有规则，什么都不删" in out and not env.ctx.erase_rules.exists()
     assert job.step() == erase.TICK
     assert erase.load_rules(env.ctx.erase_rules) == [] and "## 只删图" in env.ctx.erase_rules.read_text()
@@ -1064,7 +1075,7 @@ def test_image_rules(env):
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, Scope(rules=erase.load_rules(env.ctx.erase_rules), now=rules_clock()), env.ctx.blobs))
     assert (rep["mode"], rep["frames"], rep["images"], rep["videos"], rep["files"]["count"], rep["records"]) == (
-        "images", 2, 1, {"reencoded": 1, "erased": 0, "frames_blacked": 1}, 2, {})
+        "images", 2, 1, {"reencoded": 1, "erased": 0, "broken": 0, "frames_blacked": 1}, 2, {})
     rules_clock.set("2026-12-09T14:00:00")
     job.step()
     assert state()["rules_error"] is None
@@ -1196,12 +1207,24 @@ def test_turns_only_the_segments_that_held_erased_frames(env):
     assert rep["turns"]["referencing"] == 1
     assert live(env, "kind = 'gateway.turn' AND ext_id = 'c1/1'") == 1 and live(env, "kind = 'gateway.turn' AND ext_id = 'c2/1'") == 0
     (log,) = env.r.get("/v1/records", kind="ledger.erase")["records"]
-    assert log["payload"]["segment_starts"] == [wechat]
+    assert env.scalar("SELECT segment_starts FROM erase_lists WHERE erase_seq = %s", log["seq"]) == [wechat] and "segment_starts" not in log["payload"]
     with env.pool.connection() as conn:
         assert not erase.touches_erased(conn, [{"kind": "screen.segment", "seq": chrome, "t": "2026-12-08T10:00:00+00:00"}],
                                         since)
         assert erase.touches_erased(conn, [{"kind": "screen.description", "seq": wechat, "t": "2026-12-08T10:00:50+00:00"}],
                                     since)
+
+
+def test_a_long_range_fits_in_the_erase_record(env, monkeypatch):
+    """删的范围里有几百个片段、几百条要换进检索的消息：删除记录的大小不跟着涨。一条记录最多 512 KB，这里按比例缩小。"""
+    t = lambda i: (utc("2026-12-08T10:00") + timedelta(minutes=2 * i)).strftime("%Y-%m-%dT%H:%M:%S")      # noqa: E731
+    env.w.upload([shot(env, t(i), "Claude", f"窗口{i}", f"编的字 {i}") for i in range(300)])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM screen_segments") == 300
+    monkeypatch.setattr(ingest, "MAX_PAYLOAD_BYTES", 1500)
+    rep = erase.execute(env.pool, env.ctx.blobs, Scope(utc("2026-12-08T00:00"), utc("2026-12-10T00:00")), by="测试", screenpipe=fake_screenpipe([]))
+    assert rep["segments"] == 300 and live(env, "kind = 'screen.frame'") == 0
+    assert env.scalar("SELECT cardinality(segment_starts) FROM erase_lists") == 300
 
 
 def test_recut_waits_for_the_segment_projector(env):

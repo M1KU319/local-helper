@@ -85,6 +85,8 @@ NOT_BY_RECORD = {
     "erase_files": "删除自己的：要动的文件",
     "diary_days": "删除自己的：要重写的日子",
     "errand_folders": "删除自己的：要删的文件夹",
+    "erase_lists": "删除自己的：牵涉到的片段、消息的编号",
+    "screenpipe_ranges": "删除自己的：要叫 Screenpipe 删的时间段",
     "erased_blobs": "删除自己的：删掉的文件的指纹",
     "tombstones": "删除自己的：拒收的编号",
     # 不是从记录来的

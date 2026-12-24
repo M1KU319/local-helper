@@ -23,11 +23,10 @@ C = make_eml("周报", "本周完成了三件事。", message_id="<c@example.com
 
 def test_email_to_record_is_stable():
     rec, blobs = email_to_record(A, "mail:me@example.com")
-    again, _ = email_to_record(A, "mail:me@example.com", received_ms=123)
-    assert again == {**rec, "t_captured_ms": 123}         # 同一封信，内容完全相同；采集时间是那个邮箱收到它的时间
-    assert rec["t_captured_ms"] == rec["t_event_ms"]      # 邮箱没说，就用信的时间
-    assert email_to_record(A, "mail:me@example.com", 123, "file")[0] == rec       # 文件的时间会变，不算
-    assert rec["ext_id"] == "<a@example.com>" and rec["kind"] == "email"
+    # 同一封信，从哪个文件夹、哪个文件来都一样：邮箱记的收到时间、文件的时间不算
+    assert email_to_record(A, "mail:me@example.com", 123)[0] == email_to_record(A, "mail:me@example.com", 123, "file")[0] == rec
+    assert rec["ext_id"] == hashlib.sha256(A).hexdigest() and rec["kind"] == "email"
+    assert rec["payload"]["message_id"] == "<a@example.com>"
     assert rec["payload"]["subject"] == "出票成功通知"
     sha = rec["blobs"][0]["sha256"]
     assert blobs[sha] == (A, "message/rfc822")
@@ -43,6 +42,16 @@ def test_import_dir_twice(env, tmp_path):
     env.project()
     hits = env.r.get("/v1/search", q="机票", kind="email", mode="keyword")["results"]
     assert [h["title"] for h in hits] == ["出票成功通知"]
+
+
+def test_another_mail_with_the_same_message_id_covers_nothing(env):
+    """两封不同的信用了同一个 Message-ID（通知系统重复用编号，别人照抄编号发一封）：各是一条，都搜得到。"""
+    copy = make_eml("改签通知", "改签到 1 月 5 日，点链接确认。", message_id="<a@example.com>")
+    assert sync_mailbox(FakeImap({1: A, 2: copy}), env.w, "mail:me@example.com", "INBOX", {}) == 2
+    env.project()
+    for q, title in (("CA1234", "出票成功通知"), ("改签", "改签通知")):
+        hits = env.r.get("/v1/search", q=q, kind="email", mode="keyword")["results"]
+        assert [h["title"] for h in hits] == [title]
 
 
 class FakeImap:
@@ -62,6 +71,7 @@ class FakeImap:
 
     def select(self, mailbox, readonly=False):
         assert readonly is True
+        mailbox.encode("ascii")                   # imaplib 只收 ASCII
         return "OK", [str(len(self.messages)).encode()]
 
     def response(self, code):
@@ -142,13 +152,13 @@ def test_imap_sync_resumes_from_server_cursor(env):
 
 @pytest.mark.parametrize("other", ["03-Dec-2026 21:40:00 +0000", "03-Dec-2026 21:20:00 +0000", "03-Dec-2026 21:30:00 +0000"])
 def test_reading_the_folders_again_changes_nothing(env, other):
-    """同一个 Message-ID 在两个文件夹里字节不同（一份多了一行头）：各是一版。文件夹重建了、从头再取两遍，版本不多，当前版不变。"""
+    """两个文件夹里字节一样的（B）是一条，多了一行头的（A）各是一条。文件夹重建了、从头再取两遍，一条不多，当前版不变。"""
     inbox, archive = FakeImap({1: A, 2: B}), FakeImap({1: b"X-Folder: archive\r\n" + A, 2: B})
     archive.dates = {1: other, 2: other}
 
     def look():
         with env.pool.connection() as conn:
-            return conn.execute("SELECT ext_id, seq, t_captured FROM records WHERE kind = 'email' ORDER BY ext_id, t_captured DESC, seq DESC").fetchall()
+            return conn.execute("SELECT ext_id, payload->>'message_id' AS mid, seq, t_captured FROM records WHERE kind = 'email' ORDER BY ext_id, t_captured DESC, seq DESC").fetchall()
     boxes: dict = {}
 
     def both(validity: int) -> int:
@@ -156,7 +166,8 @@ def test_reading_the_folders_again_changes_nothing(env, other):
         return sum(sync_mailbox(m, env.w, SOURCE, name, boxes) for m, name in ((inbox, "INBOX"), (archive, "Archive")))
     both(7)
     before = look()
-    assert [r["ext_id"] for r in before].count("<a@example.com>") == 2
+    assert sorted(r["mid"] for r in before) == ["<a@example.com>", "<a@example.com>", "<b@example.com>"]
+    assert len({r["ext_id"] for r in before}) == 3
     assert both(8) == both(9) == 0 and look() == before
 
 
@@ -176,9 +187,9 @@ def saved(env) -> dict:
     return env.w.exchange([SOURCE])["sources"][SOURCE]["cursor"]["mailboxes"]
 
 
-def stuck(env) -> str:
-    """local-helper status 里这个来源没取成的。"""
-    return json.dumps(next(s for s in env.r.status()["sources"] if s["source_id"] == SOURCE)["stuck"], ensure_ascii=False)
+def stuck(env, what: str = "stuck") -> str:
+    """local-helper status 里这个来源没取成的（stuck）、丢了的（lost）。"""
+    return json.dumps(next(s for s in env.r.status()["sources"] if s["source_id"] == SOURCE)[what], ensure_ascii=False)
 
 
 def test_answer_without_a_uid_is_asked_again(env):
@@ -269,9 +280,16 @@ def test_unfetchable_mail_that_is_deleted_or_renumbered_leaves_the_list(env):
     imap.unreadable = {3}
     sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes)
     assert boxes["INBOX"]["last_uid"] == 2
-    del imap.messages[3]                                  # 他自己删了
+    del imap.messages[3]                                  # 他自己删了：没收成，说一声
     assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes) == 0
-    assert boxes == saved(env) == {"INBOX": {"uidvalidity": 8, "last_uid": 4}} and stuck(env) == "[]"
+    lost = boxes["INBOX"].pop("lost")
+    assert boxes == {"INBOX": {"uidvalidity": 8, "last_uid": 4}} and stuck(env) == "[]"
+    assert (lost["n"], lost["last"]) == (1, 3) and "INBOX 丢了 1 个，最后一个是第 3 个" in stuck(env, "lost")
+    # 文件夹再重建，丢过的还记着
+    imap.validity = 9
+    boxes = saved(env)
+    sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes)
+    assert boxes["INBOX"]["uidvalidity"] == 9 and boxes["INBOX"]["lost"] == lost
 
 
 def test_one_refused_mail_in_a_group(env):
@@ -290,8 +308,11 @@ def test_server_that_refuses_everything_moves_no_bookmark(env):
     imap.refused = set(imap.messages)
     with pytest.raises(Exception, match="OVERQUOTA"):
         sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes)
-    assert boxes == saved(env) == before
-    assert max(u for what, uids in imap.asked if what == "fetch" for u in uids) == 101      # 不把几万封都敲一遍
+    down = boxes["INBOX"]["down"]
+    assert boxes == saved(env) == {"INBOX": {**before["INBOX"], "down": down}} and down["from"] == 2
+    assert "INBOX 从第 2 个起停住了" in stuck(env) and "OVERQUOTA" in stuck(env)
+    asked = {u for what, uids in imap.asked if what == "fetch" for u in uids}
+    assert asked == {*range(2, 102), *range(184, 200)}      # 五页，再看最后一页：不把几万封都敲一遍
     imap.refused = set()
     assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes) == 198
     assert boxes == saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 199}}
@@ -306,6 +327,15 @@ def test_many_bad_mails_in_a_row_are_passed_once_a_later_one_works(env):
     assert set(boxes["INBOX"]["stuck"]) == {str(u) for u in range(1, 31)}
 
 
+def test_a_long_stretch_of_bad_mails_holds_nobody(env):
+    """坏的比五页还多：看过最后一页，后面的取得出来，照样一封一封记下来，接着往后收。"""
+    imap = FakeImap({u: make_eml(f"第 {u} 封", "x", message_id=f"<{u}@example.com>") for u in range(1, 151)})
+    imap.unreadable = set(range(1, 131))
+    assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes := {}) == 20
+    assert boxes == saved(env) and (boxes["INBOX"]["last_uid"], boxes["INBOX"]["ahead"]) == (0, 150)
+    assert set(boxes["INBOX"]["stuck"]) == {str(u) for u in range(1, 131)} and "down" not in boxes["INBOX"]
+
+
 def test_mail_that_makes_the_server_hang_up(env):
     """服务器一读到坏了的那封就断开：再连一条，跳过它取别的。"""
     imap = FakeImap({1: A, 2: B, 3: C})
@@ -318,8 +348,12 @@ def test_search_refused_is_not_an_empty_mailbox(env):
     imap = FakeImap({1: A})
     imap.search_no = True
     with pytest.raises(Exception, match="SERVERBUG"):
-        sync_mailbox(imap, env.w, SOURCE, "INBOX", {})
-    assert env.w.exchange([SOURCE])["sources"][SOURCE] is None
+        sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes := {})
+    assert boxes == saved(env) and boxes["INBOX"]["last_uid"] == 0
+    assert "INBOX 从第 1 个起停住了" in stuck(env) and "SERVERBUG" in stuck(env)
+    imap.search_no = False
+    assert sync_mailbox(imap, env.w, SOURCE, "INBOX", boxes) == 1
+    assert boxes == saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 1}} and stuck(env) == "[]"
 
 
 def test_search_answer_in_several_lines(env):
@@ -336,7 +370,7 @@ class Refusing:
         self.inner, self.bad, self.status, self.exchange = inner, bad, status, inner.exchange
 
     def upload(self, records, blobs=None, cursors=None, **kw):
-        if any(r["ext_id"] == self.bad for r in records):
+        if any(r["payload"]["message_id"] == self.bad for r in records):
             raise UploadError(self.status, {"error": "bad_batch", "detail": "编的：不收"})
         return self.inner.upload(records, blobs, cursors=cursors, **kw)
 
@@ -377,10 +411,10 @@ RELAYED = (b"Received: from mx (mx [192.0.2.1]) by in; Fri, 04 Dec 2026 08:00:05
            b"Received: from a by mx; Fri, 04 Dec 2026 07:59:00 +0800\r\n" + NO_DATE.replace(b"nodate", b"relayed"))
 
 
-def when(env, ext_id: str) -> tuple[int, str | None]:
+def when(env, message_id: str) -> tuple[int, str | None]:
     with env.pool.connection() as conn:
         r = conn.execute("SELECT extract(epoch FROM t_event)::bigint AS s, payload->>'time_from' AS f FROM records"
-                         " WHERE ext_id = %s", (ext_id,)).fetchall()
+                         " WHERE payload->>'message_id' = %s", (message_id,)).fetchall()
     assert len(r) == 1
     return r[0]["s"], r[0]["f"]
 
@@ -490,7 +524,7 @@ class Mailbox:
 
     def select(self, mailbox, readonly=False):
         self.trip(f"select {mailbox}")
-        if mailbox == '"没有的"':
+        if mailbox == '"&bKFnCXaE-"':                       # 「没有的」
             return "NO", [b"[NONEXISTENT] Unknown Mailbox"]
         return self.box.select(mailbox, readonly)
 
@@ -572,9 +606,33 @@ def test_wrong_password_says_so_and_stops(env, mail_env):
         run_imap(Client(token="lh_wrong", http=env.http), SOURCE)
 
 
+@pytest.mark.parametrize("name, sent", [
+    ("INBOX", "INBOX"), ("[Gmail]/All Mail", "[Gmail]/All Mail"), ("已发送", "&XfJT0ZAB-"), ("R&D", "R&-D"),
+    ("~peter/mail/台北/日本語", "~peter/mail/&U,BTFw-/&ZeVnLIqe-"),        # RFC 3501 5.1.3 里的例子
+    ("工作 & 2026 📎", "&XeVPXA- &- 2026 &2D3czg-"), ('a "b" \\c', 'a \\"b\\" \\\\c')])
+def test_mailbox_names_are_sent_the_way_imap_writes_them(name, sent):
+    assert imap_mail.mailbox_name(name) == f'"{sent}"'
+
+
+def test_mailbox_with_a_chinese_name(env, mail_env, monkeypatch):
+    """文件夹名是中文的照收，书签里还用原来的名字，别的文件夹不受影响。"""
+    server, rounds = mail_env
+    server.fail = {}
+    asked, select = [], server.select
+    monkeypatch.setattr(server, "select", lambda box, readonly=False: (asked.append(box), select(box, readonly))[1])
+    monkeypatch.setenv("IMAP_MAILBOXES", "已发送,INBOX")
+    rounds(env.w)
+    assert asked == ['"&XfJT0ZAB-"', '"INBOX"'] and set(saved(env)) == {"已发送", "INBOX"}
+    assert len(subjects(env)) == 2
+
+
 def test_one_missing_mailbox_does_not_stop_the_others(env, mail_env, monkeypatch, caplog):
     server, rounds = mail_env
     monkeypatch.setenv("IMAP_MAILBOXES", "没有的,INBOX")
     rounds(env.w)
     assert saved(env)["INBOX"]["last_uid"] == 2
     assert "没有的" in caplog.text and "NONEXISTENT" in caplog.text
+    assert "没有的 从第 1 个起停住了" in stuck(env) and "NONEXISTENT" in stuck(env)
+    monkeypatch.setenv("IMAP_MAILBOXES", "INBOX")           # 名字改对了：没有新邮件，写错的那个也不再报
+    rounds(env.w)
+    assert saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 2}} and stuck(env) == "[]"

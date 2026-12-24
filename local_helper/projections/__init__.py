@@ -5,7 +5,8 @@
   · 版本号变了、指纹变了（比如换了向量模型），或执行 `local-helper replay 名字`：清空自己的存储，从日志开头重放。
   · 新增一种存储：写一个新的投影器并登记进 REGISTRY，它会自动从头补齐。
   · 各投影器轮着来，一次一批：一个落后很多、出了错，别的照常（run_all）。
-  · 外部服务暂时用不了（比如向量模型的机器关了），或者整批出错：它的位置不动，原因记在 projections.last_error，稍后重试。
+  · 外部服务暂时用不了（比如向量模型的机器关了）、数据库自己出了毛病（断线、死锁、磁盘满），或者整批出错：它的位置不动，
+    原因记在 projections.last_error，稍后重试，不记在哪一条上（not_the_records）。
   · 有一条投不出来：记进 projection_errors，往下走；它以前的版本投影出来的清掉（_failed）。
   · 总账以外的输入变了（比如新写好一条看图描述、一条总结）：往 projection_touches 里写“某个投影器重算某个 10 分钟”
     （touch），那个投影器下一轮和新记录一起处理。
@@ -29,12 +30,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
 
+import httpx
 import psycopg
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore, blob_key
+from ..client import storable
 from ..embedder import Embedder
 from ..errors import where
 from ..ingest import ERASE
@@ -50,14 +53,24 @@ class RetryLater(Exception):
     """暂时性失败（比如外部接口不通）：这一批整体回滚，位置不动，稍后重试。"""
 
 
+def not_the_records(e: Exception) -> None:
+    """投一条记录时出的错：不怪这条的，往上抛，这一批回滚、过后再试，一条都不记。
+    RetryLater；数据库自己的毛病（OperationalError：断线、死锁、磁盘满、内存不够、被取消）。
+    54 开头的除外（ProgramLimitExceeded：一条的字太长，建不成索引）：是这一条的事，再试也一样。"""
+    if isinstance(e, RetryLater):
+        raise e
+    if isinstance(e, psycopg.OperationalError) and not (e.sqlstate or "").startswith("54"):
+        raise RetryLater(f"数据库出错：{where(e)}") from e
+
+
 def why(e: BaseException) -> str:
     """为什么停下，写进 last_error、state.error 和日志：RetryLater 是我们自己写的话，照写；别的只写 where。"""
-    return _text(str(e)) if isinstance(e, RetryLater) and str(e) else where(e)
+    return error_text(str(e)) if isinstance(e, RetryLater) and str(e) else where(e)
 
 
-def _text(s: str) -> str:
-    """异常的文字里可能有数据库存不了的字（空字符、半个字）。"""
-    return s.replace("\0", "").encode("utf-8", "replace").decode()[:2000]
+def error_text(s: str) -> str:
+    """记进库里的出错原因。异常的文字里可能有数据库存不了的字（空字符、半个字）。"""
+    return storable(s)[:2000]
 
 
 @dataclass
@@ -70,6 +83,7 @@ class Ctx:
     errands: Path | None = None     # 办的事每一次的文件夹放在这里（data/errand），删掉的由 erase.py 的后台活接着删
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
     dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
+    screenpipe: httpx.Client | None = None    # Screenpipe 的本机接口：删除的后台活叫它把那边还没删的删掉（erase.drop_ranges）
 
     def get_blob(self, sha256: str) -> bytes:
         return self.blobs.get_bytes(blob_key(sha256))
@@ -110,6 +124,14 @@ class Projector:
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         """把攒着的行写出去（批量写入的投影器用）。"""
+
+    def lacking(self) -> dict:
+        """这一批照现在的样子做下来，还差哪些要问外部服务才有的东西（向量）；拿走就清掉。有差的，这一批整个不算（run_projector）。"""
+        return {}
+
+    def fetch(self, ctx: Ctx, lacking: dict) -> None:
+        """在事务外面把差的问来，留着给重做的那一遍用。服务暂时用不了就抛 RetryLater。"""
+        raise NotImplementedError
 
     def discard(self) -> None:
         """丢掉攒着但还没写的行。"""
@@ -177,25 +199,28 @@ def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> Non
             with cur.connection.transaction():
                 p.clear(cur, head, [v["seq"] for v in versions])
                 p.flush(cur, ctx)
-        except RetryLater:
+        except Exception as err:  # noqa: BLE001  清的时候要重算的那一片也算不出来：留着，错已经记下
             p.discard()
-            raise
-        except Exception:  # noqa: BLE001  清的时候要重算的那一片也算不出来：留着，错已经记下
-            p.discard()
+            not_the_records(err)
         _clear_errors(cur, p, versions)
+    note_error(cur, p.name, head["seq"], f"{type(e).__name__}: {e}")
+
+
+def note_error(cur: Cursor, name: str, seq: int, error: str) -> None:
+    """name 这个投影器投不出 seq 这条记录，原因记下来。"""
     cur.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
-                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (p.name, head["seq"], _text(f"{type(e).__name__}: {e}")))
+                " ON CONFLICT (name, record_seq) DO UPDATE SET error = EXCLUDED.error, at = now()", (name, seq, error_text(error)))
 
 
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
     """一条删除记录：它清空的每条记录，以前投影出来的（所有版本）清掉，再按现在的当前版本重投（窗外没删的版本还在的话）。
     不看 wants：内容清空了，按内容判断要不要的投影器（时间序列）认不出来了；clear 按完整的身份删自己投影出来的。
-    reindex：同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的）。"""
+    同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的，记在 erase_lists）。"""
     for r in cur.execute("SELECT DISTINCT ON (source_id, kind, ext_id) * FROM records WHERE erased_by = %s"
                          " ORDER BY source_id, kind, ext_id, seq", (erase["seq"],)).fetchall():
         _refresh(ctx, cur, p, r, _versions(cur, r))
-    for seq in erase["payload"].get("reindex", []):
-        rec = cur.execute("SELECT * FROM records WHERE seq = %s", (seq,)).fetchone()
+    for rec in cur.execute("SELECT r.* FROM erase_lists l JOIN records r ON r.seq = ANY(l.reindex) WHERE l.erase_seq = %s ORDER BY r.seq",
+                           (erase["seq"],)).fetchall():
         _apply(ctx, cur, p, rec, True)
     p.erased()
 
@@ -233,19 +258,32 @@ def _reset_if_changed(conn: Connection, ctx: Ctx, p: Projector, fp: str) -> None
 
 
 def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = None) -> int:
-    """处理一批记录，返回这次推进了多少条。"""
-    p.discard()             # 上一批失败时攒着没写的不带过来：这之间可能删过东西（erase.py）
+    """处理一批记录，返回这次推进了多少条。
+
+    问外部服务（算向量）不在事务里：事务开着就锁着 projections 里它那一行，删除（erase._quiet）要等它，收件和别的后台活又等着删除。
+    所以这一批差向量的话整个回滚，在事务外面问来，再从头做一遍：这之间删了的、变了的，照新的样子，还差就再问。"""
     limit = limit or p.batch_size
     fp = p.fingerprint(ctx)  # 可能要问一下外部服务，所以放在事务外面
     _reset_if_changed(conn, ctx, p, fp)
+    while True:
+        n, lacking = _batch(conn, ctx, p, fp, limit)
+        if not lacking:
+            return n
+        p.fetch(ctx, lacking)
 
+
+def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tuple[int, dict]:
+    """一个事务做一批：（推进了多少条，还差的）。有差的就整个回滚。"""
+    p.discard()             # 上一批失败时攒着没写的不带过来：这之间可能删过东西（erase.py）
+    p.lacking()
+    lacking: dict = {}
     with conn.transaction():
         cur = conn.cursor()
         row = cur.execute(
             "SELECT version, fingerprint, cursor_seq FROM projections WHERE name = %s FOR UPDATE", (p.name,)
         ).fetchone()
         if row["version"] != p.version or row["fingerprint"] != fp:
-            return 0  # 两步之间别的进程改了它；下一轮再来
+            return 0, {}  # 两步之间别的进程改了它；下一轮再来
         cursor_seq = row["cursor_seq"]
 
         touches = cur.execute("DELETE FROM projection_touches WHERE name = %s RETURNING source_id, bucket",
@@ -254,7 +292,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
             "SELECT * FROM records WHERE seq > %s ORDER BY seq LIMIT %s", (cursor_seq, limit)
         ).fetchall()
         if not recs and not touches:
-            return 0
+            return 0, {}
         seqs = [r["seq"] for r in recs]
 
         by_seq: dict[int, list] = {}
@@ -272,6 +310,7 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
             " SELECT 1 FROM records o WHERE o.source_id = r.source_id AND o.kind = r.kind"
             " AND o.ext_id = r.ext_id AND o.seq <> r.seq)", (seqs,))}
 
+        failed: dict[str, int] = {}      # 出错的地方 → 这一批里几条
         try:
             with conn.transaction():
                 for t in touches:
@@ -279,39 +318,37 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
                 for r in recs:
                     _handle(ctx, cur, p, r, r["seq"] in multi)
                 p.flush(cur, ctx)
-        except RetryLater:
-            p.discard()
-            raise
-        except Exception:
+        except Exception as e:
             # 整批失败：改成一条一条来，出错的那条记进 projection_errors，其余照常。
             # 要重算的 10 分钟先单独做；它出错就整轮报错，touches 回滚，下一轮再来。
             p.discard()
+            not_the_records(e)
             if touches:
                 with conn.transaction():
                     for t in touches:
                         p.touch(t["source_id"], t["bucket"])
                     p.flush(cur, ctx)
-            failed: dict[str, int] = {}      # 出错的地方 → 这一批里几条
             for r in recs:
                 try:
                     with conn.transaction():
                         _handle(ctx, cur, p, r, r["seq"] in multi)
                         p.flush(cur, ctx)
-                except RetryLater:
-                    p.discard()
-                    raise
                 except Exception as e:  # noqa: BLE001
                     p.discard()
+                    not_the_records(e)
                     if r["kind"] == ERASE:     # 删掉的内容不能留在投影里：停在这条删除记录上，直到清掉
                         raise RetryLater(f"清不掉删除记录 {r['seq']}：{where(e)}") from e
                     failed[where(e)] = failed.get(where(e), 0) + 1
                     _failed(ctx, cur, p, r, e)
-            for at, n in failed.items():
-                log.error("投影器 %s：%d 条投不出来，记进 projection_errors：%s", p.name, n, at)
+        if lacking := p.lacking():
+            raise psycopg.Rollback
+        for at, n in failed.items():
+            log.error("投影器 %s：%d 条投不出来，记进 projection_errors：%s", p.name, n, at)
         if recs:
             cur.execute("UPDATE projections SET cursor_seq = %s, updated_at = now() WHERE name = %s",
                         (seqs[-1], p.name))
-        return len(recs)
+        return len(recs), {}
+    return 0, lacking
 
 
 def _note_error(pool: ConnectionPool, p: Projector, error: str | None) -> None:
@@ -398,10 +435,11 @@ def _stop(p: Projector, e: Exception, backoff: dict | None) -> None:
 
 
 def touch(cur: Connection | Cursor, names: Iterable[str], source_id: str, bucket: datetime) -> None:
-    """让这些投影器下一轮把这个来源从 bucket 起的 10 分钟重算一遍。"""
-    for name in names:
+    """让这些投影器下一轮把这个来源从 bucket 起的 10 分钟重算一遍。已经记着的那一行也要锁住（DO UPDATE）：正要拿走它的投影器
+    等这个事务提交，再照改完的样子算；不锁的话，它拿走这一行、照旧的样子算完，这里改的就再也没有人算。名字按固定的次序写，不会互相等死。"""
+    for name in sorted(names):
         cur.execute("INSERT INTO projection_touches (name, source_id, bucket) VALUES (%s, %s, %s)"
-                    " ON CONFLICT DO NOTHING", (name, source_id, bucket))
+                    " ON CONFLICT (name, source_id, bucket) DO UPDATE SET bucket = EXCLUDED.bucket", (name, source_id, bucket))
 
 
 def request_replay(conn: Connection, name: str) -> None:

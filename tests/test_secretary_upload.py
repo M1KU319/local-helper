@@ -257,8 +257,21 @@ def test_registering_failed_after_the_file_moved(lh, env, monkeypatch):
     assert c.upload([memo("M-1", sha)])["new"] == 1
 
 
+def sweep(env) -> int:
+    """常驻的投影器每分钟那一遍：没有记录用的文件删掉。返回几个。"""
+    with env.pool.connection() as conn:
+        keys = erase.sweep_unused(conn)
+        assert erase.finish_files(conn, env.ctx.blobs) == []
+    return len(keys)
+
+
+def a_day_later(env) -> None:
+    with env.pool.connection() as conn:
+        conn.execute("UPDATE blobs SET created_at = created_at - interval '25 hours'")
+
+
 def test_unused_files_are_deleted_after_a_day(lh, env):
-    """经入口传完、一天还没有记录引用的：从文件库里删掉，连登记。有记录引用的、8090 传的、别的记录在用的：不动。"""
+    """传完一天还没有记录引用的：从文件库里删掉，连登记，经入口传的、8090 传的都一样。有记录引用的、别的记录在用的：不动。"""
     c = lh.client()
     lonely, used, shared = os.urandom(3000), os.urandom(3000), os.urandom(3000)
     s_lonely, s_used, s_shared = (c.put_file(x, "audio/mp4") for x in (lonely, used, shared))
@@ -267,14 +280,13 @@ def test_unused_files_are_deleted_after_a_day(lh, env):
     other = os.urandom(3000)
     s_other = env.w.put_blob(other, "audio/mp4")                         # 8090 传的，也没有记录
     env.w.upload([{**memo("M-2", s_shared), "source": "iphone:notes", "kind": "note", "payload": {"text": "编的"}}])
-    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 0)                # 还不到一天
-    with env.pool.connection() as conn:
-        conn.execute("UPDATE uploaded SET stored_at = now() - interval '25 hours'")
-    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 1)
-    assert not env.ctx.blobs.has(blob_key(s_lonely))
-    assert not env.scalar("SELECT count(*) FROM blobs WHERE sha256 = %s", s_lonely)
-    assert all(stored(env, s) for s in (s_used, s_shared, s_other))
-    assert env.scalar("SELECT count(*) FROM uploaded") == 0
+    assert sweep(env) == 0                                               # 还不到一天
+    a_day_later(env)
+    assert sweep(env) == 2
+    for s in (s_lonely, s_other):
+        assert not env.ctx.blobs.has(blob_key(s)) and not env.scalar("SELECT count(*) FROM blobs WHERE sha256 = %s", s)
+    assert stored(env, s_used) and stored(env, s_shared)
+    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 0) and env.scalar("SELECT count(*) FROM uploaded") == 0
     # 记录后来才到：409，传一遍再送
     with pytest.raises(ApiError) as e:
         c.upload([memo("M-3", s_lonely)])
@@ -288,8 +300,7 @@ def test_unused_file_stays_when_the_commit_fails(lh, env):
     import psycopg
     c = lh.client()
     sha = c.put_file(os.urandom(3000), "audio/mp4")
-    with env.pool.connection() as conn:
-        conn.execute("UPDATE uploaded SET stored_at = now() - interval '25 hours'")
+    a_day_later(env)
     with env.pool.connection() as conn:          # 提交的时候才报错（延到提交时检查的触发器），只在这个测试里
         conn.execute("CREATE FUNCTION fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS"
                      " $$ BEGIN RAISE EXCEPTION '提交失败'; END $$")
@@ -297,13 +308,13 @@ def test_unused_file_stays_when_the_commit_fails(lh, env):
                      " FOR EACH ROW EXECUTE FUNCTION fail_at_commit()")
     try:
         with pytest.raises(psycopg.errors.RaiseException):
-            uploads.gc(env.pool, env.ctx.blobs)
+            sweep(env)
         assert stored(env, sha) and env.scalar("SELECT count(*) FROM uploaded") == 1
     finally:
         with env.pool.connection() as conn:
             conn.execute("DROP TRIGGER fail_at_commit ON blobs")
             conn.execute("DROP FUNCTION fail_at_commit()")
-    assert uploads.gc(env.pool, env.ctx.blobs) == (0, 1) and not stored(env, sha)
+    assert sweep(env) == 1 and not stored(env, sha)
 
 
 def test_revoking_a_device_cleans_up_its_files(lh, env):

@@ -8,19 +8,23 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import anyio
 import httpx
 import pytest
 from conftest import DSN, VISION_MODEL, frame, ms, reply
 from fastapi.testclient import TestClient
+from late import Job, settled, stop
 from mcp.client import Client
 
 from local_helper.db import migrate
 from local_helper.mcp_server import build as build_mcp
+from local_helper.projections import describe, touch
+from local_helper.projections import worker as projections_worker
 from local_helper.projections.describe import DESCRIPTION, SCHEMA, doc_text
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.worker import Worker
@@ -97,11 +101,12 @@ class FakeModel:
         self.clock, self.loaded = clock, loaded
         self.swap: dict | None = None
         self.in_flight = 0
+        self.down: int | None = None                   # 模型断了、什么都不收：聊天（含保持加载的极小请求）都回这个
         self.calls: list[str] = []
         self.statuses = 0                              # 看了几次 /v1/status
         self.requests: list[dict] = []                 # 看图描述的请求
         self.prompts: list[str] = []                   # 总结的提示词
-        # 片段开始的时刻、小时或天的名字 → 回答（dict；字符串是断在半截的；或 httpx.Response）；给一串（list）就按次序一次用一个
+        # 片段开始的时刻、小时或天的名字 → 回答（dict；字符串是断在半截的；或 httpx.Response；函数：给它提示词，它答）；给一串（list）就按次序一次用一个
         self.answers: dict[str, object] = {}
         self.after_chat = None                         # 回答完马上做的事（比如别人这时换了型号）
         self.scans: list[str] = []                     # 扫名字（name_scan.py）的提示词：不记进 calls
@@ -123,6 +128,9 @@ class FakeModel:
             assert request.headers["content-type"] == "application/json"
             self.calls.append(f"load {body['model']}")
             self.loaded = body["model"]
+        elif path == "/v1/chat/completions" and self.down:
+            self.calls.append("down")
+            return httpx.Response(self.down, text="loading")
         elif path == "/v1/chat/completions" and body.get("max_tokens") == 1:
             # 保持加载的极小请求：没加载或加载着别的型号时，服务先把请求里的型号加载上
             assert body["model"] == QWEN and body["reasoning_effort"] == "none"
@@ -135,7 +143,7 @@ class FakeModel:
                 self.scans.append(text)
                 ans = self.names.pop(0) if self.names else {"names": []}
                 ans = ans(text) if callable(ans) else ans
-                return reply(body, ans)
+                return ans if isinstance(ans, httpx.Response) else reply(body, ans)
             if m := re.search(r"这一小时：(.+)", text):
                 kind, key = "hour", m.group(1)
                 ans = self.answers.get(key, {"summary": f"{key} 做了事", "blocks": [], "entities": []})
@@ -156,6 +164,8 @@ class FakeModel:
                 self.after_chat(self)
             if isinstance(ans, list):
                 ans = ans.pop(0)
+            if callable(ans):
+                ans = ans(text)
             if isinstance(ans, httpx.Response):
                 return ans
             return reply(body, ans, prompt_tokens=3000, completion_tokens=60)
@@ -202,7 +212,8 @@ def prompt(body: dict) -> str:
     return body["messages"][0]["content"][-1]["text"]
 
 
-def test_each_segment_gets_a_description(env):
+def test_each_segment_gets_a_description(env, monkeypatch):
+    monkeypatch.setattr(describe, "IMAGE_WAIT", timedelta(days=36500))      # /v1/status 用的是真的钟，这几帧是 2026-12-08 的
     env.w.upload([
         shot(env, "2026-12-08T12:30:00", "Claude", "Claude", "侧边栏\n旧对话：周末计划", "white"),
         shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "侧边栏\n旧对话：周末计划\n问：CA938 改签到哪天", "red"),
@@ -323,7 +334,7 @@ def test_each_segment_gets_a_description(env):
     run(env, d)
     assert model.calls.count("describe") == 10 and segment_descriptions(env)["13:13:00"]["what"] == "在 Notes 里看东西"
     assert progress(env)["errors"] == 2
-    assert "CalledProcessError" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Preview'")
+    assert env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Preview'").startswith("取不出图：ffmpeg 解不开")
 
     # 换提示词（或模型、图的宽度）：指纹变了，描述全部清空，检索里的也删掉，再从头描述
     import local_helper.projections.describe as describe_module
@@ -343,7 +354,7 @@ def test_each_segment_gets_a_description(env):
 
 
 def test_bad_answers_are_asked_again_and_can_be_retried(env):
-    """回答不能用：当场再问，一共 3 次；还不行记下错。连不上模型不再问（照框架的做法过一会儿再试）。
+    """回答不能用：当场再问，一共 3 次；还不行记下错。
     local-helper retry screen_descriptions 重做记下错的：做成的进检索、向量，那一小时、那一天的总结跟着重做。"""
     def at(t: str, app: str, text: str, color: str) -> dict:
         rec = shot(env, t, app, app, text, color)
@@ -363,18 +374,14 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
         "23:10:00": [bad, bad, {"what": "在 Claude 里改签航班", "details": [], "entities": ["CA938"],
                                                 "category": "沟通"}],
         "23:20:00": bad,
-        "23:30:00": [httpx.Response(503, text="loading"), {"what": "在 Notes 里记买牛奶", "details": [],
-                                                            "entities": [], "category": "其他"}],
+        "23:30:00": {"what": "在 Notes 里记买牛奶", "details": [], "entities": [], "category": "其他"},
         "23:40:00": bad,
     })
     w = worker(env, model, clock)
 
-    # 23:10 两次断在半截，第 3 次答对了；23:20 三次都不行，记下错；23:30 连不上（503），不再问，这一步出错
-    with pytest.raises(ModelUnavailable):
-        run(env, w)
-    assert model.calls == ["ping"] + ["describe"] * (3 + 3 + 1)
+    # 23:10 两次断在半截，第 3 次答对了；23:20、23:40 三次都不行，记下错
     run(env, w)
-    assert model.calls[8:] == ["describe"] + ["describe"] * 3 + ["hour", "day"]
+    assert model.calls == ["ping"] + ["describe"] * (3 + 3 + 1 + 3) + ["hour", "day"]
     desc = segment_descriptions(env)
     assert desc["23:10:00"]["what"] == "在 Claude 里改签航班" and desc["23:30:00"]["what"] == "在 Notes 里记买牛奶"
     assert desc["23:20:00"] is None and desc["23:40:00"] is None
@@ -392,7 +399,7 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
     model.answers["23:20:00"] = mail
     model.loaded = None
     assert w.retry("screen_descriptions") == {"retried": 2, "done": 1, "failed": 1, "stale": 1}
-    assert model.calls[14:] == [f"load {QWEN}"] + ["describe"] * 4
+    assert model.calls[13:] == [f"load {QWEN}"] + ["describe"] * 4
     assert segment_descriptions(env)["23:20:00"] == mail and segment_descriptions(env)["23:40:00"] is None
     p = progress(env)
     assert (p["progress"]["failed"], p["errors"], p["state"]["note"]) == (1, 1, "没有要做的")   # 后台活的状态不动
@@ -405,11 +412,182 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
     assert env.scalar("SELECT count(*) FROM chunks WHERE kind = %s", DESCRIPTION) == 3
     assert env.r.get("/v1/summaries")["summaries"] == []
     run(env, w)
-    assert model.calls[19:] == ["hour", "day"]
+    assert model.calls[18:] == ["hour", "day"]
     assert "23:20–23:20｜Mail｜Mail｜在 Mail 里看账单｜账单 300 元\n" in model.prompts[-2]
     assert "23:40–23:40｜Finder｜Finder｜（没有描述）｜\n" in model.prompts[-2]
     assert [s["level"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]] == ["day", "hour"]
     assert all(p["lag"] == 0 for p in env.r.status()["projections"])
+
+
+@pytest.mark.parametrize("answer, asked, error", [
+    (httpx.Response(400, json={"error": "prompt too long"}), ["describe", "ping"], "prompt too long"),
+    (httpx.Response(400, content=b"bad\x00image"), ["describe", "ping"], "badimage"),
+    (httpx.Response(500, text="decode failed"), ["describe", "ping"] * 3, "decode failed"),
+    ('{"what": "断\x00在', ["describe"] * 3, "断在"),
+])
+def test_one_request_the_model_cannot_do_does_not_stop_the_rest(env, answer, asked, error):
+    """模型不收这一段的请求（400 这些）、只在这一段上报错（500，极小的请求照样能答）、答的字数据库存不下：
+    错只记在这一段上，别的段、那一小时的总结接着做。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "很长很长的字", "red"),
+                  *(shot(env, f"2026-12-08T13:{m}:00", "Notes", "笔记", f"第 {m} 分", "blue") for m in (11, 21))])
+    env.project()
+    clock = Clock("2026-12-08T15:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["13:00:00"] = answer
+    run(env, worker(env, model, clock))
+    assert model.calls == ["ping", *asked, "describe", "describe", "hour"]
+    assert [d and d["what"] for d in segment_descriptions(env).values()] == [None, "在 Notes 里看东西", "在 Notes 里看东西"]
+    assert progress(env)["progress"]["failed"] == 1 and error in env.scalar("SELECT error FROM screen_descriptions WHERE error IS NOT NULL")
+    seq = env.r.get("/v1/segments", order="asc")["segments"][0]["frames"][0]
+    assert env.scalar("SELECT json_agg(json_build_array(name, record_seq)) FROM projection_errors") == [["screen_descriptions", seq]]
+
+
+@pytest.mark.parametrize("what, kept", [("坏\x00字", "坏字"), ("坏\ud83d字", "坏\ufffd字")])
+def test_an_answer_the_database_cannot_hold_is_kept_without_those_characters(env, what, kept):
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "字", "red")])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["13:00:00"] = json.dumps({"what": what, "details": [what], "entities": [], "category": "沟通"})
+    run(env, worker(env, model, clock))
+    d = segment_descriptions(env)["13:00:00"]
+    assert (d["what"], d["details"]) == (kept, [kept])
+
+
+def test_a_summary_or_a_scan_the_model_refuses_does_not_stop_the_rest(env):
+    """总结、扫名字也一样：一小时的请求不收，记在这一小时上，下一小时、那一天照做；一段字扫不了，记在那几行上。"""
+    recs = [shot(env, f"2026-12-08T{h}:10:00", "Claude", "Claude", f"第 {h} 点", "red") for h in (13, 14)]
+    env.w.upload([{**r, "tz_offset_min": 0} for r in recs])
+    env.project()
+    clock = Clock("2026-12-09T03:00:00")
+    model = FakeModel(clock, loaded=QWEN)
+    refused = httpx.Response(400, json={"error": "prompt too long"})
+    model.answers["2026-12-08 13:00–14:00"] = refused
+    model.names = [refused]
+    run(env, worker(env, model, clock))
+    assert model.calls == ["ping", "describe", "describe", "hour", "ping", "hour", "day", "ping"] and len(model.scans) == 1
+    got = {s["label"]: s["summary"] for s in env.r.get("/v1/summaries", order="asc")["summaries"]}
+    assert got == {"2026-12-08 13:00–14:00": None, "2026-12-08 14:00–15:00": "2026-12-08 14:00–15:00 做了事", "2026-12-08": "2026-12-08 做了事"}
+    assert "prompt too long" in env.scalar("SELECT error FROM screen_summaries WHERE error IS NOT NULL")
+    assert env.scalar("SELECT json_agg(DISTINCT error) FROM name_lines") == ["Rejected"]
+
+
+@pytest.mark.parametrize("status", [503, 400, 422])
+def test_a_model_that_is_down_counts_on_no_item(env, status):
+    """模型断了、换了参数什么都不收（极小的请求也不成）：不算在哪一段上，后台活停下等它好；好了接着做这一段。只闪了一下的（503 一次，马上又好了）当场再问。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "字", "red"), shot(env, "2026-12-08T13:11:00", "Notes", "笔记", "二", "blue")])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    w.step()
+    model.down = status
+    for _ in range(2):
+        with pytest.raises(ModelUnavailable):
+            w.step()
+    assert model.calls == ["ping"] + ["down"] * 4                  # 每次：问这一段，再发极小的请求
+    assert progress(env)["progress"]["waiting_model"] == 2 and progress(env)["errors"] == 0
+    model.down = None
+    model.answers["13:00:00"] = [httpx.Response(503, text="busy"), {"what": "看航班", "details": [], "entities": [], "category": "沟通"}]
+    run(env, w)
+    assert model.calls[5:] == ["describe", "ping", "describe", "describe"]
+    assert segment_descriptions(env)["13:00:00"]["what"] == "看航班" and progress(env)["errors"] == 0
+
+
+@pytest.mark.parametrize("why", ["没有这个程序", "被杀掉", "出错退出", "过了时限", "读不到文件"])
+def test_trouble_on_this_mac_counts_on_no_segment(env, monkeypatch, tmp_path, why):
+    """取图时出的错不是截图坏了：一段都不记错，照样等着；好了以后接着描述。"""
+    env.w.upload([shot(env, f"2026-12-08T13:0{i}:00", app, "窗口", "字", c) for i, (app, c) in enumerate([("Claude", "red"), ("Mail", "blue")])])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    w = worker(env, FakeModel(clock, loaded=QWEN), clock)
+    w.step()                                                    # 保持加载的极小请求
+    with monkeypatch.context() as m:
+        if why == "没有这个程序":
+            m.setenv("PATH", str(tmp_path))
+        elif why == "读不到文件":
+            m.setattr(env.ctx.blobs, "get_bytes", lambda key: (_ for _ in ()).throw(PermissionError(key)))
+        else:
+            (tmp_path / "ffmpeg").write_text("#!/bin/sh\n" + {"被杀掉": "kill -9 $$", "出错退出": "exit 244"}.get(why, "exec sleep 60"))      # 244：内存不够
+            (tmp_path / "ffmpeg").chmod(0o755)
+            m.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+            m.setattr(projections_worker.video, "LIMIT", 1 if why == "过了时限" else 60)
+        failed = 0
+        for _ in range(6):                                      # 两段轮着试；中间没有别的事了，去扫名字
+            try:
+                w.step()
+            except (OSError, subprocess.SubprocessError):
+                failed += 1
+    assert failed >= 3 and progress(env)["errors"] == 0 and progress(env)["progress"]["described"] == 0
+    run(env, w)
+    assert progress(env)["errors"] == 0 and {d["what"] for d in segment_descriptions(env).values()} == {"在 Claude 里看东西", "在 Mail 里看东西"}
+
+
+def test_a_segment_that_never_gets_its_image_does_not_hold_up_the_rest(env, monkeypatch):
+    """有一段的图每次都取不出来（不是坏了，是超时）：它一直等着、一直报错，别的段、别的小时照做。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Preview", "怪图", "字", "red"), shot(env, "2026-12-08T13:05:00", "Mail", "收件箱", "字", "blue"),
+                  shot(env, "2026-12-08T14:05:00", "Notes", "笔记", "字", "lime")])
+    env.project()
+    clock = Clock("2026-12-08T15:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    real = projections_worker.video.frame_jpeg
+    odd = jpeg("red")
+
+    def slow(data, *a):
+        if data == odd:
+            raise subprocess.TimeoutExpired("ffmpeg", 120)
+        return real(data, *a)
+    monkeypatch.setattr(projections_worker.video, "frame_jpeg", slow)
+    failed = 0
+    for _ in range(12):
+        try:
+            w.step()
+        except subprocess.TimeoutExpired:
+            failed += 1
+        env.project()
+    assert model.calls == ["ping", "describe", "describe", "hour"] and "14:00–15:00" in model.prompts[0]
+    assert failed >= 3 and progress(env)["errors"] == 0 and segment_descriptions(env)["13:00:00"] is None
+
+
+def test_an_image_that_never_comes_is_waited_for_eight_days(env):
+    """有一帧的图一直没到：截下以后等满 8 天，用字描述，那一小时、那一天跟着总结。没满 8 天的照样等。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "有图", "red"),
+                  shot(env, "2026-12-08T13:20:00", "Notes", "笔记", "图一直没到"),
+                  shot(env, "2026-12-08T14:20:00", "Notes", "笔记", "下一小时", "blue")])
+    env.project()
+    clock = Clock("2026-12-16T13:20:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    run(env, w)
+    assert model.calls == ["ping", "describe", "describe", "hour"]                  # 13 点还等着那一帧的图，14 点总结了
+    clock.set("2026-12-16T13:20:01")
+    run(env, w)
+    assert model.calls[4:] == ["describe", "hour", "day"]
+    assert images(model.requests[-1]) == [] and "<<<\n图一直没到\n>>>" in prompt(model.requests[-1])
+    assert all(segment_descriptions(env).values())
+
+
+def test_a_bucket_already_waiting_is_not_taken_before_the_new_description_is_in(env, monkeypatch):
+    """这 10 分钟已经记着要重算，又写好一条描述、还没提交：投影器等它提交再拿走这一行，描述进得了检索、向量。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "问航班", "red")])
+    env.project()
+    clock = Clock("2026-12-08T13:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    w.step()
+    with env.pool.connection() as conn:
+        touch(conn, ["vectors", "search", "screen_summaries"], SCREEN, datetime(2026, 12, 8, 13, tzinfo=timezone.utc))
+    stored = stop(monkeypatch, projections_worker, "touch", after=True)
+    job = Job(w.step)
+    stored.reached()
+    proj = Job(env.project)
+    assert not settled(env, proj)                      # 在等那个事务
+    stored.go.set()
+    job.done(), proj.done()
+    for table in ("search_docs", "chunks"):
+        assert env.scalar(f"SELECT count(*) FROM {table} WHERE kind = %s", DESCRIPTION) == 1
+    assert env.scalar("SELECT count(*) FROM projection_touches") == 0
 
 
 def test_model_is_used_whenever_there_is_work(env):

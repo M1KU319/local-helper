@@ -338,7 +338,7 @@ def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_arg
             conn.execute(f"SET LOCAL enable_indexscan = {index}")
             rows = conn.execute(
                 "SELECT c.source_id, c.kind, c.ext_id, c.record_seq, c.t_event, c.text,"
-                " c.embedding <=> %s::vector AS dist FROM chunks c WHERE c.space = %s" + f_sql +
+                " c.embedding <=> %s::vector AS dist FROM chunks c WHERE c.space = %s AND c.refused IS NULL" + f_sql +
                 " ORDER BY c.embedding <=> %s::vector LIMIT %s", [qv, space, *f_args, qv, n]).fetchall()
             if len(rows) == n:
                 break
@@ -615,12 +615,22 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
     return conn.execute(sql + " ORDER BY t_start DESC NULLS LAST LIMIT %s", [*args, limit]).fetchall()
 
 
-def _stuck(cursor, name: str = "") -> list[str]:
-    """采集器的书签里还没收成的（collectors/drain.py）：是哪个文件夹、哪张表的第几个，为什么。"""
-    if not isinstance(cursor, dict):
-        return []
-    return [line for k, v in cursor.items() for line in (
-        [f"{name} {i}：{why}" for i, why in v.items()] if k == "stuck" and isinstance(v, dict) else _stuck(v, k))]
+def _bookmark(cursor, name: str = "") -> tuple[list[str], list[str]]:
+    """采集器的书签（collectors/drain.py 的 Mark）里说的：还没收成的（没搬成的那几个，和从第几个起停住了），丢了的。
+    是哪个文件夹、哪张表的第几个，为什么。"""
+    stuck, lost = [], []
+    for k, v in cursor.items() if isinstance(cursor, dict) else ():
+        if k == "stuck" and isinstance(v, dict):
+            stuck += [f"{name} {i}：{why}" for i, why in v.items()]
+        elif k == "down" and isinstance(v, dict):
+            stuck.append(f"{name} 从第 {v.get('from')} 个起停住了（{v.get('day')} 起）：{v.get('why')}")
+        elif k == "lost" and isinstance(v, dict):       # 邮件写在文件夹自己那一项里；搬运器放在一起，按哪张表
+            lost += [f"{table} 丢了 {x.get('n')} 个，最后一个是第 {x.get('last')} 个（{x.get('day')}）：{x.get('why')}"
+                     for table, x in ({name: v} if "n" in v else v).items() if isinstance(x, dict)]
+        else:
+            more = _bookmark(v, k)
+            stuck, lost = stuck + more[0], lost + more[1]
+    return stuck, lost
 
 
 def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
@@ -633,7 +643,8 @@ def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
         age = (now - s["last_received"]).total_seconds() / 3600 if s["last_received"] else None
         s["hours_since_last_received"] = round(age, 2) if age is not None else None
         s["stale"] = age is None or age > stale_hours
-        s["stuck"] = _stuck(s.pop("cursor"))        # 那头还有、一直没收成的；空的就是都收了
+        # stuck：那头还有、没收成的；空的就是都收了。lost：没收成，那头又删掉了的，找不回来
+        s["stuck"], s["lost"] = _bookmark(s.pop("cursor"))
 
     head = conn.execute("SELECT COALESCE(max(seq), 0) AS head FROM records").fetchone()["head"]
     rows = {r["name"]: r for r in conn.execute("SELECT * FROM projections")}

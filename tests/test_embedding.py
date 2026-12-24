@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import psycopg
 import pytest
 import testdb
-from conftest import DSN, email_record, make_eml, note
+from conftest import DSN, email_record, frame, make_eml, note
 from fastapi.testclient import TestClient
+from late import Gate, Job, settled
 
-from local_helper import auth, embedcheck, query
+from local_helper import auth, embedcheck, erase, query
 from local_helper.api import create_app
 from local_helper.client import Client
 from local_helper.config import Settings
@@ -21,7 +22,7 @@ from local_helper.db import SQL_DIR, migrate
 from local_helper.embedder import (EmbedderError, FakeEmbedder, OpenAICompatEmbedder, fake_vector,
                               make_embedder, vector_literal)
 from local_helper.ingest import sha256_hex
-from local_helper.projections import run_all
+from local_helper.projections import request_replay, run_all, touch
 
 QWEN_QUERY_PREFIX = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
 
@@ -139,6 +140,7 @@ def test_client_errors_say_whose_problem_it_is():
         with pytest.raises(EmbedderError) as err:
             e.embed_documents(["甲"])
         assert err.value.per_input is per_input, status
+        assert str(status) in str(err.value) and "nope" not in str(err.value)       # 服务回的正文里可能有送去的字：不抄
 
     _, transport = fake_server(respond=lambda r, b: httpx.Response(200, text="<html>"))
     with pytest.raises(EmbedderError, match="看不懂"):
@@ -276,20 +278,163 @@ def test_model_offline_search_falls_back_and_vectors_catch_up_later(env):
     assert env.scalar("SELECT count(*) FROM chunks") == 3
 
 
-class Picky(FakeEmbedder):
-    def _raw_embed(self, texts):
-        if any("太长" in t for t in texts):
-            raise EmbedderError("向量接口拒收了这批文字（400）：input too long", per_input=True)
-        return super()._raw_embed(texts)
+# ───────────── 有一段字算不出向量 ─────────────
+
+def served(bad: dict[str, int] | None = None, down: list | None = None) -> tuple[OpenAICompatEmbedder, list]:
+    """真的客户端，假的服务。bad：带这几个字的一批回这个状态码；down 不是空的：什么都回它的第一个状态码。返回（客户端，每次送了哪几段）。"""
+    calls: list[list[str]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        texts = json.loads(request.content)["input"]
+        calls.append(texts)
+        code = down[0] if down else next((c for w, c in (bad or {}).items() if any(w in t for t in texts)), None)
+        if code:
+            return httpx.Response(code, json={"error": {"message": "抄着送来的字：" + " ".join(texts)}})
+        return httpx.Response(200, json={"data": [{"index": i, "embedding": fake_vector(t, 64)} for i, t in enumerate(texts)]})
+    return OpenAICompatEmbedder("http://127.0.0.1:11434/v1", "m", transport=httpx.MockTransport(handle)), calls
 
 
-def test_text_the_model_rejects_only_skips_that_record(env):
-    env.ctx.embedder = Picky()
-    env.w.upload([note("good1", "甲"), note("bad", "这段太长"), note("good2", "丙")])
+def with_vectors(env, kind: str = "note") -> str | None:
+    return env.scalar("SELECT string_agg(ext_id || ':' || ordinal, ',' ORDER BY ext_id, ordinal) FROM chunks WHERE kind = %s AND embedding IS NOT NULL", kind)
+
+
+def errors(env) -> list:
+    return env.scalar("SELECT coalesce(json_agg(json_build_array(record_seq, error) ORDER BY record_seq), '[]') FROM projection_errors WHERE name = 'vectors'")
+
+
+@pytest.mark.parametrize("status", [400, 413, 422, 500])
+def test_a_text_the_model_cannot_do_costs_only_itself(env, status):
+    """一段字算不出向量（不收，或者算它就出错）：错记在它那条记录上，同一条记录的别的段、别的记录照样有向量，后面的照样往下走。"""
+    env.ctx.embedder, calls = served({"坏字": status})
+    long = "好" * 750 + "坏字" + "好" * 1300            # 三段，坏字在头一段的最后、第二段的开头以前
+    env.w.upload([note("a", "甲"), note("b", long), note("c", "丙"), *(note(f"n{i}", f"笔记 {i}") for i in range(5))])
     env.project()
-    assert env.scalar("SELECT string_agg(ext_id, ',' ORDER BY ext_id) FROM chunks") == "good1,good2"
-    assert "拒收" in env.scalar("SELECT error FROM projection_errors WHERE name = 'vectors'")
-    assert vectors_status(env)["lag"] == 0 and vectors_status(env)["errors"] == 1
+    assert with_vectors(env) == "a:0,b:2,c:0,n0:0,n1:0,n2:0,n3:0,n4:0"
+    assert errors(env) == [[2, f"算不出向量：向量接口{'返回 500（型号 m）' if status == 500 else f'拒收了这段文字（{status}）'}"]]
+    st = vectors_status(env)
+    assert (st["lag"], st["errors"], st["last_error"]) == (0, 1, None)
+    assert env.scalar("SELECT count(*) FROM embed_cache") == 8
+
+    # 按意思找：没有向量的那一段不出来，别的照常；按关键词照样找得到它
+    assert "b" in {h["ext_id"] for h in env.r.get("/v1/search", q="坏字", mode="keyword")["results"]}
+    r = env.r.get("/v1/search", q="甲", mode="vector")
+    assert r["vector"]["status"] == "ok" and {h["ext_id"] for h in r["results"]} == {"a", "b", "c", "n0", "n1", "n2", "n3", "n4"}
+
+    # 这条改好了：错没了；模型收得下它了，从头重放就有向量，算过的不再算
+    env.w.upload([{**note("b", "改好了"), "t_captured_ms": 4_000_000_000_000}])
+    env.project()
+    assert errors(env) == [] and with_vectors(env).startswith("a:0,b:0,c:0")
+
+
+@pytest.mark.parametrize("status", [400, 413, 422, 500])
+def test_a_service_that_fails_on_everything_is_down_not_the_texts(env, status):
+    """服务什么都不收（坏了，换了参数）：不算在哪一段字上，原地等着；好了接着补，一条错都没有。"""
+    down = [status]
+    env.ctx.embedder, calls = served(down=down)
+    env.ctx.embedder._native_dim = 64
+    env.w.upload([note("a", "甲"), note("b", "乙")])
+    env.project()
+    st = vectors_status(env)
+    assert st["lag"] == 2 and errors(env) == [] and st["last_error"].startswith("送一段固定的短话也不行") and str(status) in st["last_error"]
+    assert "抄着" not in st["last_error"] and env.scalar("SELECT count(*) FROM chunks") == 0
+    down.clear()
+    env.project()
+    assert with_vectors(env) == "a:0,b:0" and vectors_status(env)["last_error"] is None and errors(env) == []
+
+
+@pytest.mark.parametrize("how", [{"unsure": True}, {"per_input": True}])
+def test_one_failure_of_the_service_is_not_the_texts(env, how):
+    """服务刚好没了一下（一次），马上又好了：再送一次，不算在这段字上。"""
+    env.ctx.embedder, calls = served()
+    env.ctx.embedder._native_dim = 64
+    real, failed = env.ctx.embedder._raw_embed, []
+
+    def once(texts):
+        if "甲" in texts and not failed:
+            failed.append(1)
+            raise EmbedderError("刚好没了一下", **how)
+        return real(texts)
+    env.ctx.embedder._raw_embed = once
+    env.w.upload([note("a", "甲")])
+    env.project()
+    assert with_vectors(env) == "a:0" and errors(env) == [] and calls == [["维度探测 dimension probe"], ["甲"]]
+
+
+def test_one_bad_text_costs_its_ten_minutes_nothing_else(env):
+    """同一个 10 分钟里一段的字算不出向量：别的段照样有；错记在这一段的第一帧上。这一段变了、没有那句字了，错跟着没；和从头重放一样。"""
+    env.ctx.embedder, _ = served({"坏字": 400})
+    env.w.upload([frame("2026-12-08T13:01:00", "Safari", "a", "好的第一段"), frame("2026-12-08T13:03:00", "Notes", "b", "坏字"),
+                  frame("2026-12-08T13:05:00", "Mail", "c", "好的第三段")])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM chunks WHERE kind = 'screen.segment' AND embedding IS NOT NULL") == 2
+    assert [seq for seq, _ in errors(env)] == [2]
+    fixed = frame("2026-12-08T13:03:00", "Notes", "b", "改好了")
+    env.w.upload([{**fixed, "t_captured_ms": 4_000_000_000_000}])
+    env.project()
+    assert errors(env) == [] and env.scalar("SELECT count(*) FROM chunks WHERE kind = 'screen.segment' AND embedding IS NOT NULL") == 3
+
+
+def test_a_bad_description_does_not_stop_the_vectors(env):
+    """要重算的 10 分钟里有一段字算不出向量（刚写好的描述）：后来的记录照样有向量，不会停在这里。"""
+    env.ctx.embedder, _ = served({"坏字": 500})
+    env.w.upload([frame("2026-12-08T13:01:00", "Safari", "a", "一段")])
+    env.project()
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, what, details, entities, model, prompt, image_width,"
+                     " image_seqs, took_ms) SELECT source_id, ext_id, frame_seqs, t_start, t_end, '看到坏字', '{}', '{}', 'm', 'p', 1, '{}', 1 FROM screen_segments")
+        touch(conn, ["vectors"], "mac:screen", datetime(2026, 12, 8, 13, tzinfo=timezone.utc))
+    env.w.upload([note("n1", "后来的笔记")])
+    env.project()
+    assert with_vectors(env) == "n1:0" and vectors_status(env)["lag"] == 0
+    assert env.scalar("SELECT count(*) FROM chunks WHERE kind = 'screen.segment' AND embedding IS NOT NULL") == 1
+    assert [seq for seq, _ in errors(env)] == [1]
+
+
+# ───────────── 问模型不在事务里 ─────────────
+
+def test_nothing_waits_for_the_vector_model(env):
+    """向量还没算完：删除、收件都不等它。这时删掉的字，算出来的向量哪儿都不留；没删的照样有向量。"""
+    gate = Gate()
+
+    class Slow(FakeEmbedder):
+        def _raw_embed(self, texts):
+            if any("慢" in t for t in texts):
+                gate()
+            return super()._raw_embed(texts)
+    env.ctx.embedder = Slow()
+    env.w.upload([note("a", "慢的，要删", "2026-12-01T08:00:00"), note("b", "慢的，留着", "2026-12-02T08:00:00")])
+    proj = Job(env.project)
+    gate.reached()
+    t = datetime(2026, 12, 1, 8, tzinfo=timezone.utc)
+    er = Job(lambda: erase.execute(env.pool, env.ctx.blobs, erase.Scope(t, t + timedelta(minutes=1), source="iphone:notes"), by="测试", screenpipe=None))
+    assert settled(env, er)                           # 不在等锁：做完了
+    er.done()
+    env.w.upload([note("c", "新来的", "2026-12-03T08:00:00")])
+    gate.go.set()
+    proj.done()
+    assert with_vectors(env) == "b:0,c:0"
+    assert env.scalar("SELECT json_agg(text_sha256) FROM embed_cache WHERE text_sha256 = %s", sha256_hex("慢的，要删".encode())) is None
+    assert env.scalar("SELECT count(*) FROM embed_cache") == 2
+
+
+def test_the_model_is_never_asked_inside_a_transaction(env):
+    """连着收、换版本、从头重放：每次问模型的时候，投影器的连接都没开着事务。"""
+    open_ = []
+
+    class Watching(FakeEmbedder):
+        def _raw_embed(self, texts):
+            open_.append(env.scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%%'"))
+            return super()._raw_embed(texts)
+    env.ctx.embedder = Watching()
+    env.w.upload([note("a", "甲"), frame("2026-12-08T13:01:00", "Safari", "a", "一段")])
+    env.project()
+    env.w.upload([{**note("a", "甲改"), "t_captured_ms": 4_000_000_000_000}])
+    env.project()
+    with env.pool.connection() as conn:
+        conn.execute("DELETE FROM embed_cache")
+        request_replay(conn, "vectors")
+    env.project()
+    assert len(open_) == 3 and set(open_) == {0}
 
 
 # ───────────── 试模型的命令 ─────────────
