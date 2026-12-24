@@ -549,8 +549,49 @@ def test_recording_ffmpeg_cannot_read_says_why(tmp_path, monkeypatch):
 def test_ffmpeg_that_hangs_is_killed(tmp_path, monkeypatch):
     monkeypatch.setattr(transcribe, "QUIET", 0.5, raising=False)
     got, pid = segments(tmp_path, monkeypatch, SOUND + "exec sleep 600")
-    assert isinstance(got, Exception) and "没动静" in str(got)
+    assert isinstance(got, Exception) and "没解出声音" in str(got)
     assert not alive(pid)
+
+
+def clock(monkeypatch, tick: float) -> list[float]:
+    """pcm 看的钟换成假的：看一次走 tick 秒。返回 [现在几点]，测试可以拨。"""
+    now = [0.0]
+
+    def monotonic() -> float:
+        now[0] += tick
+        return now[0]
+    monkeypatch.setattr(transcribe, "time", SimpleNamespace(monotonic=monotonic))
+    return now
+
+
+COMPLAINS = "yes '编的：这一帧坏了' | head -c %d >&2\n"
+
+
+def test_ffmpeg_that_only_complains_is_killed(tmp_path, monkeypatch):
+    """一直往外写错误、又不出声音：报错的字不算动静，照样停。先出过一点声音的也一样。"""
+    clock(monkeypatch, 1.0)
+    got, pid = segments(tmp_path, monkeypatch, SOUND + COMPLAINS % 200_000_000)
+    assert isinstance(got, RuntimeError) and "60 秒没解出声音" in str(got) and "这一帧坏了" in str(got)
+    assert not alive(pid)
+
+
+def test_ffmpeg_that_complains_and_goes_on_is_left_alone(tmp_path, monkeypatch):
+    """一边报错一边出声音，一共过了好几个 60 秒：每出一次声音重新算。"""
+    now = clock(monkeypatch, 1.0)
+    got, _pid = segments(tmp_path, monkeypatch, (COMPLAINS % 40_000 + SOUND) * 30)
+    assert isinstance(got, list) and got[-1]["end"] > 89 and now[0] > 2 * transcribe.QUIET
+
+
+def test_time_we_spend_transcribing_is_not_ffmpegs(tmp_path, monkeypatch):
+    """转写一段要很久，这段时间没去读，不算 ffmpeg 没动静。"""
+    (tmp_path / "bin").mkdir()
+    script(tmp_path / "bin" / "ffmpeg", "dd if=/dev/zero bs=32000 count=45 2>/dev/null\n")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    now, size = clock(monkeypatch, 0.0), 0
+    for data in transcribe.pcm(tmp_path / "a.m4a"):
+        now[0] += 1000
+        size += len(data)
+    assert size == 45 * 32000 and now[0] == 5000
 
 
 def child(env, tmp_path, monkeypatch, body: str) -> VoiceWorker:
