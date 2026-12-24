@@ -151,7 +151,6 @@ class _Seen:
     repeat: str | None = None
 
 
-_LIST = re.compile("(?:我|一共|总共|就|还){0,2}(?:有|要|得)?(?:这|那)?(?:几|好几|两|[0-9]|[一二三四五六七八九十])[件个](?:要[办做]的)?事情?(?:要提醒我?|提醒我)?|的?(?:安排|计划|日程|行程|待办)(?:是|有|如下)?")
 _USUAL = re.compile("以后|往后|今后|固定|一直|平时|通常")             # 「以后周六都十点」：没说「每」，说的也可能是每周六
 # 接着上回说的那一条：「五点半再提醒我出门」；前一截整截都是的（「再加一个，」「还有两件，」「最后一条：」）；英文在原话里找（norm 以后没有空格，too 会认到 tooth 里去）
 _MORE = re.compile("再(?!说)|还有?(?!是)|也|然后|接着|另|顺便|顺带|之后|随后")
@@ -245,10 +244,15 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
     fields = [[f for f in (bare, rep) if f] for (_, bare), rep in zip(cut, reps)]
     every = [next((w.v.unit or "week" if w.kind == "V" else "day" for f in fs for w in phrase.words(f, base) if w.kind in "VH"), None) for fs in fields]
 
+    def given_to(i: int, k: _Spot) -> bool:
+        """不是哪一件的时间的一天（k），是不是给后面几件说的：打头的一句、「明天提醒我」、紧挨着第 i 件的钟点。"""
+        end = next(w.b for w in x.ws if w.a == k.a)
+        return end == at[i] or bool(plain.REMIND.match(x.t, end)) or k.a in x.heads
+
     def mine_too(i: int, k: _Spot) -> bool:
-        """不是哪一件的时间的一天（k），第 i 件是不是那天的。"""
-        end, here = next(w.b for w in x.ws if w.a == k.a), x.part(k.a)
-        return end == at[i] or bool(plain.REMIND.match(x.t, end)) or bool(_LIST.fullmatch(x.t[end:x.parts[here][1]])) or any(
+        """这样的一天（k），第 i 件是不是那天的。"""
+        here = x.part(k.a)
+        return given_to(i, k) or any(
             x.part(a) == here for a, _ in names[i]) or _dates(phrase.words(cut[i][0], base)) == k.dates and any(a is not None and x.part(a) == here for a in at)
 
     def due(i: int, d: Day, said: str) -> list[datetime]:
@@ -328,8 +332,9 @@ def following(items: list[dict], text: str, now: datetime, clocks: dict | None =
         # 这一句里前面还说了别的哪一天，又不是哪一件的（「后天要开会」）
         loose = [_Spot(w.a, n, Day(w.said), _dates([w])) for w in x.ws if w.kind in "DS" and w.a < a and x.parts[x.part(w.a)][2] == n
                  and not named[w.a] and not used[w.a] and not (w.kind == "D" and w.v[0].options and w.v[0].options[0] < base)]
-        if not before and len(own := [k for k in loose if mine_too(i, k)]) == 1:
-            before, loose = own, []
+        if not before and len(own := [k for k in loose if mine_too(i, k)]) == 1 or (
+                before and loose and loose[-1].a > before[-1].a and given_to(i, loose[-1]) and (own := loose[-1:])):
+            before, loose = own, []                           # 「明天提醒我九点交表，后天提醒我十点体检」：体检是后天
         if given and any(_usual(x, k.a, was[i]) and k.dates == _dates(phrase.words(given, base)) for k in before):      # 「以后周六都十点提醒我洗车」
             out[i] = {**it, "when": said}, [Day(given), Day("", _each(phrase.words(given, base)), it["until"])]
             continue
@@ -652,6 +657,7 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
     now：说这段话的时刻，时间都从它算；real：现在，算出来已经过了的（passed）和没说清的一样不建，gone 是 true；说不准他是不是要提醒的
     （plain.Doubt）doubt 是 true；不知道是哪一天的（只说了几点，几种接法不一样；「那天」）undated 是 true。
     不止一种读法的（Either）clear 是 true：话里别的字都看过了；早上晚上也说不准的，both 是 true。ahead：他说的提前多久，那几个字。
+    几件里他说了哪一件不用提醒的（plain.refused），那一件不建也不问。
     同一件事（what 一样）在几件里、或一件里有几个时刻：都算得出才建，有一个算不出就这件事一个都不建，
     免得只留下一个时刻（「每天早晚8点」只剩晚上那次）。rest：同一件事里说清了的另外几个时刻，等那一个补上了一起建（这一轮没说到它们，after 当「没有」）。
     pending：上一轮没说清、等他补的（pending_out）；before：说那几样的原话；last：这个对话里上回说的提醒是哪天的（last_day）。
@@ -706,6 +712,8 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
         return judge(it, words(it, old), said_at, clocks, [*group, *rest(it)], text, done, days.get(id(it), []))
     for key, group in groups.items():
         old = waiting.get(key)
+        if not old and len(groups) > 1 and all(plain.refused(text, it.get("spoken") or it["what"], it["when"] or "", now.date()) for it in group):
+            continue                                 # 「明天九点提醒我交表，十一点开会不用提醒」：开会不要，不用再问
         if old:
             both = [joined(it, old, before, text, now.date()) for it in group]
             for it, new in zip(group, both):
