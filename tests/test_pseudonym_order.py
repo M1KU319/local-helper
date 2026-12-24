@@ -1601,6 +1601,8 @@ def test_a_password_named_in_one_message_goes_from_all():
     ("[x](https://a.example.com/x)，<人物1>来了", "[x](https://a.example.com/x)， 佟芷兮来了"), ("](https://a.example.com/x)<人物1>", "](https://a.example.com/x) 佟芷兮"), ("[x](说明)<人物1>", "[x](说明)佟芷兮"),
     ("https://a.example.com/x](说明)<人物1>", "https://a.example.com/x](说明) 佟芷兮"),
     ("https://a.example.com/x 好，<人物1>来了", "https://a.example.com/x 好，佟芷兮来了"), ("a<b，<人物1> 说好", "a<b，佟芷兮 说好"), ("a<b时<人物1> 说好", "a<b时佟芷兮 说好"),
+    ("https://a.example.com/x<b：<人物1>", "https://a.example.com/x<b： 佟芷兮"), ("https://a.example.com/x<b><人物1>", "https://a.example.com/x<b> 佟芷兮"),
+    ("<!https://a.example.com/x><人物1>", "<!https://a.example.com/x> 佟芷兮"), ("<b ：https://a.example.com/x><人物1>", "<b ：https://a.example.com/x> 佟芷兮"), ("<https://a.example.com/x><人物1>", "<https://a.example.com/x>佟芷兮"),
     ("https://a.example.com/x?n=<人物1>，<人物1>来了", "https://a.example.com/x?n=<人物1>， 佟芷兮来了"),
     ("<网址1>/<人物1>", "https://b.example.net/y/<人物1>"), ("<网址1>?n=<人物1>", "https://b.example.net/y?n=<人物1>"), ("<网址1>#<人物1><人物1>", "https://b.example.net/y#<人物1><人物1>"),
     ("<网址1>，<人物1>来了", "https://b.example.net/y，佟芷兮来了"), ("<网址1>,<人物1>（<人物1>）", "https://b.example.net/y,佟芷兮（佟芷兮）"), ("<网址1> 和 a/<人物1>", "https://b.example.net/y 和 a/佟芷兮"),
@@ -1613,3 +1615,35 @@ def test_where_a_link_ends_when_names_come_back(text, out):
     for size in (1, 3, len(text)):
         r = Restorer(book, {"<人物1>", "<网址1>"})
         assert "".join(r.feed(text[i:i + size]) for i in range(0, len(text), size)) + r.flush() == (out or text)
+
+
+# ── 光是字母的密码，换个说法说的 ──
+
+SAID_PASSWORDS = """changed the passcode to X|I set my wifi password to X|reset the door code to X yesterday|we switched the gate code over to X|updating the password to X tonight|set the password as X|let's make the new password X
+the password was changed from X|we changed the password from X to another one|X is the password|X is my wifi password|X was the old password|X's the password|X is the password for the wifi|X will be the new password|so X is the passcode then
+X is Nora's password|please use X as the password|use X as your passcode|I use X for my wifi password|log in with X as the password|we went with X as the password|X is what I use as password|X, that's the password|type X when it asks for the password
+enter X as the pin|just put X in as the password|made X the password|is X still the wifi password|X – wifi password|New password X|pw X|the password's X|the password's still X|wifi password X, second floor|My password X.|passcode X, thanks|door code X (front)
+my old password X stopped working|user lee pw X|the password for the wifi is X|the password we use is X|The password on the back door is still X|password stays X|the password begins with X|the password hasn't changed, X|same password as last time, X
+password's the same as before - X|password, X|the password, which is X, is old|用 X 当密码|X 是密码|密码跟上次一样，X|密码没变，X|密码没有变，用 X|密码不用改，X 就行|密码跟以前一样，还是 X|密码换了，X|家里 wifi 的密码我改了，X|密码嘛，X|拿 X 来当密码
+把 X 设成密码|把 X 设为 wifi 密码|设 X 为密码|X 设成新密码了|X 就是密码|X 是我家 wifi 的密码|X 是他给我的密码|X 是我昨天改的密码|X 当 wifi 密码|用X做密码|我用 X 做的密码|以后 X 就当密码吧|X 这个密码|X，这是密码|X（wifi 密码）|X 是不是密码|X 不是密码了
+密码框里输 X|密码框填 X|输入 X 就是密码|pw 跟上次一样，X|password 和之前一样，X|用 X 当 password""".replace("\n", "|").split("|")
+
+
+@pytest.mark.parametrize("said", SAID_PASSWORDS)
+def test_a_password_of_letters_goes_however_it_is_said(said):
+    """光是字母、不是平常的词的：怎么说是密码都删，别处再出现也删。"""
+    for word in ("marrowfell", "Quenbridge", "OSTERLEIGH"):
+        p = Pseudonymizer(Codebook(), Dictionary(), 1)
+        first, then = p.apply(said.replace("X", word)), p.apply(f"然后试试 {word} 行不行")
+        assert word.lower() not in first.lower() and SECRET in first and (word.lower() not in then.lower()), (first, then)
+
+
+@pytest.mark.parametrize("text", """changed the password to something longer|reset the password to continue|reset the password to troubleshoot the sync|password autofill 怎么关|password manager 哪个好|does password autofill work|password hashing 用什么算法|password vault 是什么
+password keychain 里有没有|password policy 太严了|password leaked|password unchanged, thanks|set the password to expire in 30 days|Can you send me the password, Priya?|Thanks for the password, Priya.|I forgot the password, Priya can help|Priya has the password
+Priya is the one with the password|Priya is the password admin|ask Priya about the wifi password|Larkfield is our password provider|the password for the Larkfield wifi is on the fridge|I changed the password at Larkfield yesterday|use Larkfield to reset the password
+use Larkfield for passwords|set the password as Priya asked|the password that Priya chose is weak|the password Larkfield uses is weak|Priya, is the password still valid?|Hi Priya, the password works now|the password hasn't changed, Priya says so|the pin number Priya gave me
+pin Larkfield on the map|Priya 是管密码的|Priya 是问密码的|Priya 是用密码登录的|Priya 改了密码|Priya 换密码了|Priya 用密码登录|Priya 做了密码重置|Priya 为了密码吵了一架|Priya 说密码改了|用 Priya 的密码登录|用 Larkfield 存密码|Larkfield 做密码管理|Larkfield 是需要密码的网站
+Larkfield 改密码的页面|密码多少，Priya？|密码是什么，Priya|密码改了，Priya 说的|密码改了，Larkfield 那边也改了|密码一样，Priya 也能进|密码没变，Priya 可以登|把 Larkfield 改成新域名，密码不变|绕口令 8.6%，吵的 16%""".replace("\n", "|").split("|"))
+def test_words_beside_a_password_that_are_not_one_stay(text):
+    out, _ = sent(text)
+    assert SECRET not in out, out
