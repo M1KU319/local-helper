@@ -66,6 +66,7 @@ def go_round() -> None:
     orders.run("改时间 例会；句：以后周二的例会改到四点；四点；哪次：周二")
     orders.run("取消 看牙；句：算了，看牙太贵了")
     orders.run("取消 看牙；句：算了，I still have to go to 看牙")
+    plain.others("Al 明天来", {"Al"}), plain.owner("手机号是 077", "手机号", "她的手机号是 077", set())
 
 
 def test_every_pattern_put_together_on_the_spot_answers_at_once(monkeypatch):
@@ -96,6 +97,10 @@ def noting(text: str) -> None:
 def answering(text: str) -> None:
     """问了他，他答了这一句：是不是答应、是不是说不用、说的是不是他自己、光是一个号、是不是已经这样了，后面要不要写哪天说的。"""
     plain.agrees(text), plain.declines(text), plain.myself(text), plain.bare_value(text), plain.settled(text, "车停在 C4", "车停在 B2")
+    for one, more in ((text, "看牙"), ("看牙", text)):
+        plain.copied(one, more, [text]), plain.borrowed(one, more, text), plain.owner(one, one, more, {"看牙", "Al"}), plain.others(one, {"Al"}), plain.himself(one)
+    plain.others(text + " al", {"al"}), plain.owner("x", text, "她" + text, set()), plain.owner("x", "车", "她" + text, set())
+    remember._rest(text, [text]), remember._rest(text, ["看牙"]), remember.unowned({"line": text, "values": []}, text, [text], {"Al"})
     plain.missed(text, plain.parts(text)), plain.undated(plain.dated(text, NOW.date())), plain.near(text, "看牙"), plain.near("看牙", text)
 
 

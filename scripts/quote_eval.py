@@ -256,6 +256,8 @@ CASES = {
         materials="\n".join(f"- {m}" for m in c[1]), said="（没有）"), 1024, heartbeat.CHECK_SCHEMA, _check_list)),
     "摘要记的事": (REMEMBERS, lambda t: (remember.prompt(NOW, remember.own_words(t), []), 2048, remember.SCHEMA,
                                     lambda a: remember.check(a, {}, ""))),
+    "摘要记的事，前面说过话": (REMEMBERS, lambda t: (remember.prompt(NOW, remember.own_words(t), [], ["我妹妹在利兹上学", " ".join(remember.own_words(t).split())]), 2048, remember.SCHEMA,
+                                          lambda a: remember.check(a, {}, ""))),
     "叫它记的": (REMEMBERS, lambda t: (remember.jot_prompt(remember.linked([], remember.own_words(t)), []), 2048, remember.jot_schema([]),
                                    lambda a: remember.check_jots(a, remember.linked([], remember.own_words(t)), []))),
     "叫它记的，接着答": (REMEMBERS, lambda t: (remember.jot_prompt(remember.linked([("记一下：快递单号", "（助手问他：内容是什么，他接着说）")], remember.own_words(t)), []), 2048, remember.jot_schema([]),
@@ -276,10 +278,10 @@ VERSIONS = {"定查什么": "plan", "挑资料": gateway.PREPARE_VERSION, "挑�
             "再看一遍": gateway.SCAN_VERSION, "认私事": sensitive.VERSION, "本机回答": gateway.LOCAL_VERSION, "换个说法": gateway.ALSO_VERSION, "本机打开看以后": gateway.LOCAL_VERSION,
             "摘提醒": asked.PROMPT_VERSION, "口述备忘摘提醒": memos.PROMPT_VERSION, "找跟进": followups.INFER_VERSION,
             "口述备忘找跟进": memos.MEMO_INFER_VERSION, "到点的跟进": followups.FOLLOWUP_VERSION, "看清单": heartbeat.CHECK_VERSION,
-            "摘要记的事": remember.PROMPT_VERSION, "叫它记的": remember.JOT_VERSION, "叫它记的，接着答": remember.JOT_VERSION, "是不是说了一件事": remember.SAID_VERSION, "是不是提醒": remember.ORDER_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,
+            "摘要记的事": remember.PROMPT_VERSION, "摘要记的事，前面说过话": remember.PROMPT_VERSION, "叫它记的": remember.JOT_VERSION, "叫它记的，接着答": remember.JOT_VERSION, "是不是说了一件事": remember.SAID_VERSION, "是不是提醒": remember.ORDER_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,
             "认改动": correct.PROMPT_VERSION, "起草习惯": learn.PROMPT_VERSION, "认取消过的": followups.CANCELLED_VERSION}
 THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "本机打开看以后": gateway.LOCAL_THINK, "口述备忘摘提醒": memos.THINK, "找跟进": followups.THINK, "口述备忘找跟进": followups.THINK, "到点的跟进": followups.THINK,
-          "摘要记的事": remember.THINK, "填值": memory.FILL_THINK, "习惯填值": memory.FILL_THINK, "认改动": correct.THINK,
+          "摘要记的事": remember.THINK, "摘要记的事，前面说过话": remember.THINK, "填值": memory.FILL_THINK, "习惯填值": memory.FILL_THINK, "认改动": correct.THINK,
           "起草习惯": learn.THINK}         # 没写的不思考
 
 

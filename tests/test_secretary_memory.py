@@ -130,7 +130,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
-    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-8")
+    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-9")
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]
@@ -203,7 +203,7 @@ def test_not_quite_the_same_replaces_what_was_there(lh, env):
     note = lh.cloud.bodies[-1]["messages"][-1]["content"]
     assert found(note, "记下了（关于你）：对花生不过敏。换掉了以前记的「对花生过敏」") and "以前就记着" not in note
     assert explain(c, conv, 2)["记住"][1] == "记下了（关于你）：对花生不过敏，换掉了以前记的「对花生过敏」"
-    say(lh, c, "又过敏了", [fact("对花生又过敏了", "健康", same="f2"), fact("花生一点都不能吃", "健康", same="f2")], conv)       # 两件都指着同一条
+    say(lh, c, "又过敏了，一点都不能吃", [fact("对花生又过敏了", "健康", same="f2"), fact("花生一点都不能吃", "健康", same="f2")], conv)       # 两件都指着同一条
     h = heads(env)
     assert [(h[k]["status"], h[k]["replaced_by"]) for k in ("f2", "f3", "f4")] == [("replaced", "f3"), ("active", None), ("active", None)]
 

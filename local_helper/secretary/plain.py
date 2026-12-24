@@ -72,6 +72,25 @@ def lent(new: str, said: str, other: str) -> bool:
     return bool((_bits(new) - _bits(said)) & _bits(other))
 
 
+_TOO = re.compile("也(?!许)|一样|同样|(?<![a-z])(?:too|same|so (?:do|am|is|does)|neither)(?![a-z])", re.I)
+_SMALL = {"a", "an", "the", "is", "are", "am", "was", "s", "my", "i", "me", "in", "at", "on", "to", "of", "and", "it", "he", "she", "her", "his", "they", "their"}
+
+
+def _marks(x: str) -> set[str]:
+    """一句里去掉虚字以后的一个一个的字、英文词、数。"""
+    return {*"".join(r for r in core(x) if not r.isascii()), *re.findall("[a-z]+", x.lower()), *re.findall("[0-9]+", phrase.flat(x))} - _SMALL
+
+
+def borrowed(new: str, said: str, other: str) -> bool:
+    """本机模型写出来的一句（new）里，有没有他这一句没说（said）、他前面说的一句（other）里有的字：一个字也算，宁可多算。"""
+    return bool((_marks(new) - _marks(said)) & _marks(other))
+
+
+def copied(new: str, said: str, others: list[str]) -> bool:
+    """本机模型写出来的一句（new）是不是从他前面说的（others）抄来的：和他这一句（said）一个一样的字、词、数都没有，和前面哪一句有。「我也是」说的就是前面那件，不算抄。"""
+    return not _TOO.search(said) and not _marks(new) & _marks(said) and any(_marks(new) & _marks(x) for x in others)
+
+
 # ───────────── 共用的字 ─────────────
 
 def _any(*words: str) -> str:
@@ -1200,3 +1219,49 @@ def settled(text: str, new: str, old: str) -> bool:
     （「没有，停 D1 了」），看说它的那一小句（happened）。"""
     more = {c for c in phrase.norm(new) if c.isalnum()} - set(phrase.norm(old))
     return happened(text, new, old) and (bool(more & set(phrase.norm(text))) or not _NOT_YET.search(phrase.norm(text)))
+
+
+# ───────────── 说的是谁（remember.py）─────────────
+
+SOMEONE = re.compile(r"(?<![其吉])(?:他|她|它)们?(?![人乡])|那个?人|对方|(?<![a-z])(?:he|she|they|him|her|them|his|hers|their)(?![a-z])", re.I)       # 单独拿出来，不知道是谁
+_SURNAME = ("[王李张刘陈杨黄赵周吴徐孙马朱胡郭何林罗高梁郑谢宋唐许韩冯邓曹彭曾肖田董袁潘蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶"
+            "黎贺顾毛郝龚邵万钱严覃武戴莫孔汤尤]")
+# 别的人的称呼
+PEOPLE = re.compile("妈|爸|爹|母亲|父亲|父母|哥哥|姐姐|弟弟|妹妹|(?:我|表|堂|大|二|三|小)[哥姐弟妹]|老婆|老公|媳妇|妻子|丈夫|爱人|对象|[男女]友|孩子|儿子|女儿|宝宝|闺女|爷爷|奶奶|外公|外婆|"
+                    "姥姥|姥爷|公公|婆婆|岳父|岳母|舅舅?|姑姑|姨|叔|伯[父母伯]|婶|嫂|外甥|侄[子女]|亲戚|家人|老板|领导|同事|客户|老师|导师|医生|大夫|护士|房东|朋友|同学|室友|邻居|师傅|快递员|客人|经理|"
+                    f"助理|先生|女士|司机|律师|中介|[小老阿]{_SURNAME}|{_SURNAME}(?:总|哥|姐|工(?![作资具程人业厂地]))|"
+                    "(?<![a-z])(?:mum|mom|mother|dad|father|wife|husband|son|daughter|brother|sister|boss|landlord|landlady|flatmate|roommate|housemate|friend|colleague|teacher|doctor|neighbou?r|"
+                    "partner|girlfriend|boyfriend|manager|aunt|uncle|cousin|grandma|grandpa)s?(?![a-z])", re.I)
+_DATE = re.compile(r"[\d年月日号点时分周星期一二三四五六七八九十/.:-]+")
+_HEARSAY = re.compile("有人|听说|据说|大家|别人|人家|记得|告诉|[说讲听]")
+_PLACE = re.compile("公司|单位|学校|办公室|家里|医院|店里|酒店")
+_I = re.compile("我|咱|(?<![a-z])(?:i|my|me|mine|we|our|ours)(?![a-z])", re.I)
+_KIN = re.compile(f"(?:(?:我|咱)们?的?|(?<![a-z])(?:my|our) )(?=[哥姐弟妹]|{PEOPLE.pattern})", re.I)               # 「我姐」：说的不是他自己
+
+
+def himself(text: str) -> bool:
+    """他这一句里说没说到自己（「我」）。「我姐姐」说的不是他自己。"""
+    return _I.search(_KIN.sub("", text)) is not None
+
+
+def others(text: str, names: set[str]) -> bool:
+    """这一句里说没说到别的人：称呼，或者认得的人名（names；英文的要是单独的词，Al 不在 salmon 里）。"""
+    low = text.lower()
+    return PEOPLE.search(text) is not None or any((re.search(rf"(?<![a-z]){re.escape(n)}(?![a-z])", low) if n.isascii() else n in low) for n in map(str.lower, names) if n in low)
+
+
+def owner(line: str, whom: str, own: str, names: set[str]) -> str:
+    """本机模型写出来的一句（line），看不看得出说的是谁。whom：打头说的是谁、是什么（remember.subject）；own：他这一句。返回：
+      ""    看得出，或者说的是一样东西
+      她    说的是谁只有「她、那个人」这样的字；或者他这一句说的是「她」，写出来的丢了（「她搬到利兹了」→「住在利兹」，「她的手机号是……」→「手机号是……」）
+      没写  谁都没写（「对羽绒过敏」）：说的可能是他自己"""
+    if others(line, names) or _PLACE.search(line):
+        return ""
+    whom = "" if _DATE.fullmatch(whom) else whom                          # 「5 月 3 日生日」：打头的是日子，没写是谁
+    if (m := SOMEONE.search(line)) and not core(_HEARSAY.sub("", line[:m.start()])):         # 「物业不给他们的电话」说的是物业
+        return "她"
+    head = phrase.norm(own)
+    at = head.find(phrase.norm(line)[:2])                                 # 他这一句里「她」在前、写出来的几个字在后，或者换了说法
+    if not himself(own) and any(re.match(f"家?里?的?{re.escape(whom)}", head[m.end():]) if whom else not 0 <= at < m.end() for m in SOMEONE.finditer(head)):
+        return "她"
+    return "" if whom else "没写"

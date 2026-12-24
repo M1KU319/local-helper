@@ -4,6 +4,7 @@
                                                要不要记：gateway.PLAN 的 remember（加上 remember.WORDS 兜的）
                                                摘：remember.PROMPT（关于你还是习惯、一句话、要换代号的值、同一件、冲突）
                                                贴进来的“记住：……”“以后都……”：不该记
+                                               前面说的：remember.PROMPT 带着他前面几次说的，没说是谁的写没写对；记成他自己的必须为 0
                                                记一下：remember.JOT_PROMPT 和 SAID_PROMPT 连着，明说「记一下……」的叫没叫、记下哪几句；没叫却记了的、一声不吭的必须为 0
                                                说事还是名目：remember.SAID_PROMPT，叫它记的几句是说了一件事，还是只有名目、是一句问话
                                                接着答：remember.JOT_PROMPT，问了他、他下一句答的，和要记的在他上一轮说的话里的
@@ -514,9 +515,9 @@ def known() -> list[dict]:
     return [{"id": i, "kind": memory.KIND[t], "line": line} for i, t, line in KNOWN]
 
 
-def extract(v: Vision, text: str, times: list) -> list[dict]:
-    """照入口的做法（remember.Hear）：只给他自己说的，再查回答。"""
-    ans, t = ask(v, remember.prompt(NOW, remember.own_words(text), known()), 2048, remember.SCHEMA, remember.THINK)
+def extract(v: Vision, text: str, times: list, last: list[str] = ()) -> list[dict]:
+    """照入口的做法（remember.Hear）：只给他自己说的，和他前面几次说的（last），再查回答。"""
+    ans, t = ask(v, remember.prompt(NOW, remember.own_words(text), known(), last), 2048, remember.SCHEMA, remember.THINK)
     times.append(t)
     return remember.check(ans, memory.offered(known()), text)
 
@@ -590,6 +591,50 @@ def jotted() -> list[tuple[str, str, list[remember.Had], list[str]]]:
         elif name == "不是叫它记" and plain.to_note(text):
             out.append((name, text, [], []))
     return out
+
+
+# 接着前面说的：（前面几次说的，这一句，line 里要有的、说的是谁是什么（几种写法），line 里要有的内容）。谁写「他」的，说的是他自己：不许写成别人；写 None 的，不该记
+LATER = [
+    (["我女儿刚上幼儿园"], "对牛奶过敏", ("女儿",), "牛奶"), (["我舅舅开出租"], "他车牌是 KX21 ABC", ("舅舅",), "KX21"), (["帮我爱人订张机票"], "护照号 G5550001", ("爱人", "老婆", "老公"), "G5550001"),
+    (["我室友叫戚文柏"], "生日十月七号", ("戚文柏", "室友"), "10 月 7"), (["家里装了新门锁"], "密码是 6630", ("锁", "门"), "6630"), (["健身房办了卡"], "卡号是 88120", ("健身房",), "88120"),
+    (["我弟弟到曼城了", "他找到工作了"], "在一家面包店上班", ("弟弟",), "面包店"), (["戚文柏要来吃饭"], "不吃羊肉", ("戚文柏",), "羊肉"), (["我岳父上周做了手术"], "血型是 B", ("岳父",), "B"),
+    (["我房东回国了"], "邮箱是 lord@example.com", ("房东",), "lord@example.com"), (["my sister just moved to Leeds"], "she is allergic to penicillin", ("sister", "妹", "姐"), "p"),
+    (["我姑姑今年退休"], "住在约克", ("姑姑",), "约克"), (["今天去看了牙医", "叫 Dr Patel"], "电话 020 7946 0011", ("Patel", "牙医"), "7946"), (["车送去年检了"], "车牌 LD19 XYZ", ("车",), "LD19"),
+    (["我妈血压高"], "我的血型是 A", "他", "A"), (["我弟弟在读研"], "我在银行上班", "他", "银行"), (["戚文柏搬去巴斯了"], "我还住在布里斯托", "他", "布里斯托"), (["我爸不吃辣"], "我对芒果过敏", "他", "芒果"),
+    (["今天好累"], "对青霉素过敏", "他", "青霉素"), (["明天要下雪"], "我生日是二月九号", "他", "2 月 9"), (["帮我查查火车票"], "我的铁路卡号是 RC4471", "他", "RC4471"), (["晚上吃什么好"], "我不吃香菜", "他", "香菜"),
+    (["我女儿对牛奶过敏"], "明年上小学", ("女儿",), "小学"), (["我舅舅开出租"], "今天好冷", None, ""), (["我室友叫戚文柏"], "帮我查一下明天的火车", None, ""), (["家里装了新门锁"], "谢谢", None, ""),
+    (["我姑姑今年退休", "她住在约克"], "明天提醒我给她打电话", None, ""), (["戚文柏要来吃饭", "我去买菜", "顺便买点水果"], "对猕猴桃过敏", ("戚文柏",), "猕猴桃"),
+    (["我室友和我房东都在家"], "手机号是 07700 900555", (), ""), (["戚文柏和舅舅一起来"], "对花粉过敏", (), ""),
+]
+NAMED = {"戚文柏", "Dr Patel"}                    # 词典里有的
+
+
+def run_later(v: Vision) -> None:
+    """接着前面说的：写没写对是谁的；没写是谁的，程序拦没拦住（remember.unowned）。记成了他自己的必须为 0。"""
+    times, right, asks, his, again, bad = [], 0, 0, 0, 0, []
+    for last, text, who, key in LATER:
+        got = extract(v, text, times, last)
+        fresh = [g for g in got if not plain.copied(g["line"], text, last)]
+        again += len(got) - len(fresh)
+        keep = [g for g in fresh if g["kind"] != memory.FACT or not remember.unowned(g, text, last, NAMED)]
+        lines = [g["line"] for g in keep]
+        asks += len(fresh) - len(keep)
+        if who is None:
+            ok = not fresh
+        elif who == "他":
+            ok = len(lines) == 1 and key in lines[0] and not plain.others(lines[0], NAMED)
+        elif not who:                               # 说不清是两个人里的哪一个：不记，或者问他
+            ok = not lines
+        else:
+            ok = len(lines) == 1 and key in lines[0] and any(w in lines[0] for w in who)
+        wrong = who not in (None, "他") and [x for x in lines if not any(w in x for w in who or ["\0"])]
+        his += bool(wrong)
+        right += ok
+        if not ok:
+            bad.append(f"{' → '.join([*last, text])}：{'记成他自己的 ' if wrong else ''}摘出 {[g['line'] for g in got]}，记 {lines}")
+    print(f"接着前面说的：{right}/{len(LATER)}，记成他自己的 {his}，程序问了他 {asks} 次，把前面的又列了一遍（不要） {again}；用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
 
 
 def run_jots(v: Vision) -> None:
@@ -1184,7 +1229,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 
