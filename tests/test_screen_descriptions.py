@@ -489,6 +489,24 @@ def test_a_model_that_is_down_counts_on_no_item(env):
     assert segment_descriptions(env)["13:00:00"]["what"] == "看航班" and progress(env)["errors"] == 0
 
 
+def test_an_image_that_never_comes_is_waited_for_eight_days(env):
+    """有一帧的图一直没到：截下以后等满 8 天，用字描述，那一小时、那一天跟着总结。没满 8 天的照样等。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "有图", "red"),
+                  shot(env, "2026-12-08T13:20:00", "Notes", "笔记", "图一直没到"),
+                  shot(env, "2026-12-08T14:20:00", "Notes", "笔记", "下一小时", "blue")])
+    env.project()
+    clock = Clock("2026-12-16T13:20:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    run(env, w)
+    assert model.calls == ["ping", "describe", "describe", "hour"]                  # 13 点还等着那一帧的图，14 点总结了
+    clock.set("2026-12-16T13:20:01")
+    run(env, w)
+    assert model.calls[4:] == ["describe", "hour", "day"]
+    assert images(model.requests[-1]) == [] and "<<<\n图一直没到\n>>>" in prompt(model.requests[-1])
+    assert all(segment_descriptions(env).values())
+
+
 def test_a_bucket_already_waiting_is_not_taken_before_the_new_description_is_in(env, monkeypatch):
     """这 10 分钟已经记着要重算，又写好一条描述、还没提交：投影器等它提交再拿走这一行，描述进得了检索、向量。"""
     env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "问航班", "red")])
