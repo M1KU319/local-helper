@@ -19,7 +19,7 @@ NOW = datetime(2026, 12, 24, 10, 0, tzinfo=LONDON)       # 星期四
 TABLE = Path(__file__).with_name("orders.txt")
 DO = {"取消": "cancel", "改时间": "retime", "改内容": "reword", "撤销": "undo"}
 DAY = re.compile(r"(?:(\d{4}) 年 )?(\d+) 月 (\d+) 日（星期.）")
-KEYS = {"哪次": "which", "成": "what", "因": "reason"}
+KEYS = {"哪次": "which", "成": "what", "因": "reason", "后": "after"}
 
 
 def once(text: str, at: str, origin: str = "asked") -> dict:
@@ -46,13 +46,19 @@ def shown(only: str | None = None, more: list[dict] = ()) -> dict[str, dict]:
             **{f"f{i}": {"kind": "chat.fact", "e": {"line": x}} for i, x in enumerate(MEMS, 1) if only is None}}
 
 
-def change(do: str, name: str, text: str, when_: str | None = None, sees: dict | None = None, also: list[tuple] = (), **ch) -> str:
-    """模型说他要改 name 这一条：入口会怎么做。also：这一轮别的几处改动（动作，哪一条，改到什么时候）。"""
+def change(do: str, name: str, text: str, when_: str | None = None, sees: dict | None = None, also: list[tuple] = (), just: list[str] | None = None, **ch) -> str:
+    """模型说他要改 name 这一条：入口会怎么做。also：这一轮别的几处改动（动作，哪一条，改到什么时候）。just：刚说到的是哪几条（correct.near），
+    没给的就是模型指的这几条。"""
     sees = sees or shown()
     at = {(x["p"]["text"] if "p" in x else x["e"]["line"]): k for k, x in reversed(sees.items())}
-    blank = {"what": None, "which": None, "once": False, "reason": None}
+    blank = {"what": None, "which": None, "once": False, "reason": None, "after": "没有"}
     ch = {**blank, "target": at[name], "action": DO[do], "when": when_, **ch}
     found, t = [ch, *({**blank, "target": at[n], "action": DO[a], "when": w} for a, n, w in also)], sees[at[name]]
+    ps = [x["p"] for x in sees.values() if x["kind"] == REMINDER]
+    just = [n for a, n, _ in [(do, name, None), *also] if a == do] if just is None else just
+    by = correct.Near([p for p in ps if p["text"] in just], False, ps)
+    if t["kind"] == REMINDER and (like := correct.pointed(text, ch, sees, found, by, NOW)) is not None:
+        return "问：没说是哪一条，只能是 " + "、".join(p["text"] for p in like)
     if t["kind"] == REMINDER and (like := correct.rivals(text, ch, sees, found, NOW)):
         return "问：是哪一条，像的还有 " + "、".join(when.day_time(datetime.fromtimestamp(p["due_ms"] / 1000, LONDON)) + p["text"] for p in like)
     if no := correct.doubt(text, ch, sees, found, NOW):
@@ -86,8 +92,8 @@ def build(name: str, text: str, items: list[dict]) -> str:
 def run(left: str) -> str:
     head, *rest = left.split("；")
     do, name = head.split(" ", 1)
-    text, bare, ch, also, items, more, only = "", None, {}, [], [], [], None
-    it = {"what": name, "when": None, "repeat": None, "until": None, "deadline": False}
+    text, bare, ch, also, items, more, only, just = "", None, {}, [], [], [], None, None
+    it = {"what": name, "when": None, "repeat": None, "until": None, "deadline": False, "after": "没有"}
     for x in rest:
         k, _, v = x.partition("：")
         if k == "句":
@@ -98,10 +104,14 @@ def run(left: str) -> str:
             it["deadline"] = True
         elif x == "只有它":
             only = name
+        elif k == "刚说":
+            just = [n for n in v.split("、") if n]
         elif k == "同名":
             more.append(once(name, v))
         elif k in ("重复", "到"):
             it["repeat" if k == "重复" else "until"] = v or None
+        elif k == "后" and do == "建":
+            it["after"] = v
         elif k in KEYS:
             ch[KEYS[k]] = v
         elif k == "还改":
@@ -109,12 +119,12 @@ def run(left: str) -> str:
             also.append((a, n, w[0] if w else None))
         elif k == "另有":
             n, w = v.split("|")
-            items.append({"what": n, "when": w, "repeat": None, "until": None, "deadline": False})
+            items.append({"what": n, "when": w, "repeat": None, "until": None, "deadline": False, "after": "没有"})
         else:
             bare = x
     if do == "建":
         return build(name, text, [{**it, "when": bare}, *items])
-    return change(do, name, text, bare, shown(only, more), also, **ch)
+    return change(do, name, text, bare, shown(only, more), also, just, **ch)
 
 
 def rows() -> list[tuple[str, str, str]]:

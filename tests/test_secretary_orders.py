@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -16,8 +17,9 @@ from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import consent, ledger, server, when
+from local_helper.secretary import asked, consent, correct, ledger, memos, server, when
 from local_helper.secretary.client import follow
+from local_helper.vision import BadAnswer
 
 DAY = 86_400_000
 
@@ -84,6 +86,36 @@ def test_not_an_order_to_cancel(lh, env, text):
 def test_not_an_order_to_remind(lh, env):
     note = say(lh, lh.client(), uid(), "明天下午3点开会，你别提醒我了", items(("开会", "明天下午3点")))
     assert reminders(env) == [] and "没建" in note
+
+
+def test_the_model_says_he_went_on_to_take_it_back(lh, env):
+    """词表认不出的（「主任又变卦了」）：模型说他接着又说不办了、还没定，就不动、问他；说的是缘由的照办。"""
+    c, conv = lh.client(), uid()
+    text, it = "明天下午3点提醒我开会，主任又变卦了", items(("开会", "明天下午3点"))
+    note = say(lh, c, conv, text, {"reminders": [{**it["reminders"][0], "after": "不办了"}]})
+    assert reminders(env) == [] and "没建提醒：说完又像是这件事不办了" in note and "要不要到时候提醒" in note
+    (why,) = lh.scalar("SELECT json_agg(payload->>'why') FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'unclear'")
+    assert "说完又像是这件事不办了" in why and "没有把握就不建" in why
+    say(lh, c, conv, "还是要，明天下午3点提醒我", it)
+    assert [r["text"] for r in reminders(env)] == ["开会"]
+    rid = reminders(env)[0]["reminder_id"]
+    note = say(lh, c, conv, "开会取消吧，老板那边八字没一撇", change=changes({"action": "cancel", "after": "没定"}))
+    assert head(env, rid)["status"] == "active" and "不能确定他是不是要取消（说完又像是还没定）" in note
+    say(lh, c, conv, "开会取消吧，老板出差了", change=changes({"action": "cancel", "after": "没有"}))
+    assert head(env, rid)["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("after", [None, "", "有", "不办了吧"])
+def test_an_answer_that_does_not_say_what_came_after_is_not_used(after):
+    more = {} if after is None else {"after": after}
+    with pytest.raises(BadAnswer):
+        asked.check({"reminders": [{**items(("开会", "明天下午3点"))["reminders"][0], **more}]})
+    with pytest.raises(BadAnswer):
+        memos.check({"reminders": [{**items(("开会", "明天下午3点"))["reminders"][0], "type": 2, **more}]})
+    with pytest.raises(BadAnswer):
+        correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], **more}]})
+    with pytest.raises(BadAnswer):                    # 改动没有「不办了」这一个
+        correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], "after": "不办了"}]})
 
 
 def test_the_day_he_named_belongs_to_the_other_one(lh, env):
@@ -163,6 +195,178 @@ def test_a_memo_and_a_chat_do_not_build_the_same_one_twice(lh, env):
         put(lh, env, "交房租", int((tomorrow - now).total_seconds() // 3600) + 1, None)
     screened(lh, ext_id)
     assert [r["due_ms"] for r in reminders(env)] == [ledger.ms(tomorrow)]
+
+
+def test_the_model_says_a_memo_went_on_to_take_it_back(lh, env):
+    """备忘里说完一件又说不办了的：模型写了「不办了」，不建，在「秘书」对话里说清；同一条备忘里别的照建。"""
+    c, now = lh.client(), datetime.now(when.zone("Europe/London"))
+    (a, b) = items(("去看牙", "明天下午三点"), ("交水电费", "明天上午十点"))["reminders"]
+    lh.local.answers[MEMO] = {"reminders": [{**a, "type": 2, "after": "不办了"}, {**b, "type": 2}]}
+    ext_id, _ = upload(lh, c, ["明天下午三点去看牙，诊所那边又变卦了", "明天上午十点交水电费"], now - timedelta(minutes=5))
+    transcribe_all(lh)
+    screened(lh, ext_id)
+    assert [r["text"] for r in reminders(env)] == ["交水电费"]
+    (m,) = [p for p in proactive(env, "memo")]
+    assert "「去看牙」没建：说完又像是这件事不办了" in m["text"] and "交水电费" in m["text"]
+
+
+# ───────────── 没说是哪一条：程序自己算，不听模型的 ─────────────
+
+def two(lh, env, c, conv: str) -> tuple[str, str]:
+    """两句话先后建两条：看牙（r2），开会（r1，后建的）。"""
+    say(lh, c, conv, "后天下午3点提醒我看牙", items(("看牙", "后天下午3点")))
+    say(lh, c, conv, "后天下午4点提醒我开会", items(("开会", "后天下午4点")))
+    at = {r["text"]: r["reminder_id"] for r in reminders(env)}
+    return at["看牙"], at["开会"]
+
+
+def test_what_he_does_not_name_is_what_was_just_talked_about(lh, env):
+    c, conv = lh.client(), uid()
+    tooth, meet = two(lh, env, c, conv)
+    was = head(env, meet)["due_ms"]
+    note = say(lh, c, conv, "那条取消吧", change=changes({"target": "r2", "action": "cancel"}))
+    assert head(env, tooth)["status"] == "active" and "没说清是哪一条（像是" in note and "，开会）" in note and "看牙" not in note
+    note = say(lh, c, conv, "推迟一个小时", change=changes({"when": "推迟一个小时"}))          # 上一轮问的就是这一条
+    assert head(env, meet)["due_ms"] == was + 3_600_000 and "改了：" in note
+    say(lh, c, conv, "你好")
+    note = say(lh, c, conv, "那条取消吧", change=changes({"action": "cancel"}))                # 刚才没说到哪条：这个对话里有两条
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and "，看牙" in note and "，开会" in note
+    note = say(lh, c, conv, "刚才那条取消", change=changes({"action": "cancel"}))              # 刚说到的是两条
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and "没说清是哪一条" in note
+    both = changes({"action": "cancel"}, {"target": "r2", "action": "cancel"})
+    note = say(lh, c, conv, "取消吧", change=both)
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and note.count("没说清是哪一条") == 1
+    say(lh, c, conv, "都取消", change=both)
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["cancelled"] * 2
+
+
+def test_the_one_that_was_just_cancelled_is_what_he_means(lh, env):
+    """刚取消了一条，接着说「推迟一个小时」：说的多半是那一条，剩下的那条不动。"""
+    c, conv = lh.client(), uid()
+    tooth, meet = two(lh, env, c, conv)
+    was = head(env, tooth)["due_ms"]
+    say(lh, c, conv, "开会取消吧", change=changes({"action": "cancel"}))
+    assert head(env, meet)["status"] == "cancelled"
+    note = say(lh, c, conv, "推迟一个小时", change=changes({"when": "推迟一个小时"}))
+    assert head(env, tooth)["due_ms"] == was and "没说清是哪一条" in note
+
+
+def test_the_one_that_has_just_rung_is_what_he_means(lh, env):
+    c, conv = lh.client(), uid()
+    tooth, meet = two(lh, env, c, conv)
+    say(lh, c, conv, "你好")
+    rung(lh, env, tooth)
+    t, was = head(env, tooth)["fired_ms"], head(env, meet)["due_ms"]
+    note = say(lh, c, conv, "推迟一个小时", change=changes({"target": "r2", "when": "推迟一个小时"}))      # r1 是刚响的看牙
+    assert head(env, meet)["due_ms"] == was and "没说清是哪一条（像是" in note and "看牙" in note and "开会" not in note
+    say(lh, c, conv, "推迟一个小时", change=changes({"when": "推迟一个小时"}))
+    assert head(env, tooth)["due_ms"] > t + 3_000_000 and head(env, meet)["due_ms"] == was
+
+
+def test_the_failed_turn_with_the_same_words_is_not_the_last_thing_he_said(lh, env, cloud_down):
+    c, conv = lh.client(), uid()
+    tooth, meet = two(lh, env, c, conv)
+    cloud_down(True)
+    lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": []}
+    assert follow(c.send(conv, uid(), "那条取消吧"))["end"]["type"] != "done"
+    cloud_down(False)
+    say(lh, c, conv, "那条取消吧", change=changes({"action": "cancel"}))
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active", "cancelled"]
+
+
+def test_words_that_came_late_point_at_what_was_talked_about_when_he_said_them(lh, env):
+    """手机断网攒着的「那条取消吧」是两小时前说的：那时候刚说到的是看牙，后来在 Mac 上又建的开会不算。"""
+    c, conv, now = lh.client(), uid(), ledger.now_ms()
+    lh.local.remind, lh.local.answers[ASKED] = True, items(("看牙", "后天下午3点"))
+    lh.cloud.answers.append(["好"])
+    follow(c.send(conv, uid(), "后天下午3点提醒我看牙", written_ms=now - 3 * 3_600_000))
+    say(lh, c, conv, "后天下午4点提醒我开会", items(("开会", "后天下午4点")))
+    at = {r["text"]: r["reminder_id"] for r in reminders(env)}
+    lh.local.remind, lh.local.correct = False, True
+    for target in ("r1", "r2"):
+        lh.local.answers[CORRECT] = changes({"target": target, "action": "cancel"})
+        lh.cloud.answers.append(["好"])
+        assert [head(env, at[x])["status"] for x in ("看牙", "开会")] == ["active"] * 2
+        follow(c.send(conv, uid(), "那条取消吧" if target == "r1" else "那条取消", written_ms=now - 2 * 3_600_000))
+    assert [head(env, at[x])["status"] for x in ("看牙", "开会")] == ["cancelled", "active"]
+
+
+def rung(lh, env, rid: str, ago_ms: int = 0) -> None:
+    """这条到点响过了（ago_ms 以前）。"""
+    t = ledger.now_ms() - ago_ms
+    with env.pool.connection() as conn:
+        ledger.append(conn, env.ctx.blobs, server.SERVER, [ledger.record("chat.reminder", rid, {**head(env, rid), "due_ms": t - 1, "fired_ms": t}, ledger.now_ms())], 1 << 20)
+    lh.app.catch_up()
+
+
+def listed(lh) -> list[str]:
+    """最近一次认改动，给模型看的是哪几条提醒，照 r1、r2 的先后。"""
+    return re.findall("^r[0-9]+：提醒「(.+?)」", lh.local.asked(CORRECT)[-1], re.M)
+
+
+def test_the_one_he_was_asked_about_needs_no_name(lh, env):
+    """别的对话里建的，问过他是不是它了：他接着说的就是它，不再问一遍同一句。"""
+    c, x, y = lh.client(), uid(), uid()
+    say(lh, c, x, "后天下午3点提醒我看牙", items(("看牙", "后天下午3点")))
+    say(lh, c, y, "后天下午4点提醒我开会", items(("开会", "后天下午4点")))
+    say(lh, c, y, "你好")
+    tooth = next(r["reminder_id"] for r in reminders(env) if r["text"] == "看牙")
+    note = say(lh, c, y, "提醒取消吧", change=changes({"target": "r2", "action": "cancel"}))
+    assert head(env, tooth)["status"] == "active" and "开会" in note and "看牙" not in note      # 指的是别处的：这个对话里只有开会
+    note = say(lh, c, y, "看牙是不是该取消", change=changes({"target": "r2", "action": "cancel"}))
+    assert head(env, tooth)["status"] == "active" and "「看牙」没动" in note
+    say(lh, c, y, "取消吧", change=changes({"target": "r2", "action": "cancel"}))
+    assert head(env, tooth)["status"] == "cancelled"
+
+
+def test_the_one_that_has_just_rung_elsewhere_is_shown_to_the_model(lh, env):
+    c, x, y = lh.client(), uid(), uid()
+    say(lh, c, x, "后天下午3点提醒我看牙", items(("看牙", "后天下午3点")))
+    say(lh, c, y, "后天下午4点提醒我开会", items(("开会", "后天下午4点")))
+    tooth = next(r["reminder_id"] for r in reminders(env) if r["text"] == "看牙")
+    rung(lh, env, tooth)
+    note = say(lh, c, y, "推迟一个小时", change=changes({"when": "推迟一个小时"}))
+    assert listed(lh) == ["开会", "看牙"] and "没说清是哪一条" in note and "看牙" in note
+    was = head(env, tooth)["fired_ms"]
+    say(lh, c, y, "就是刚响的看牙那条，推迟一个小时", change=changes({"target": "r2", "when": "推迟一个小时"}))
+    assert head(env, tooth)["due_ms"] > was + 3_000_000
+
+
+def test_only_what_rang_within_a_day_has_just_rung(lh, env):
+    """新开的对话头一句：很久以前响过的不算刚响。"""
+    c, x = lh.client(), uid()
+    old = [put(lh, env, name, 24, None, x)[0] for name in ("交甲表", "交乙表", "交丙表")]
+    for i, rid in enumerate(old):
+        rung(lh, env, rid, (i + 2) * DAY - 3_600_000)
+    new, _ = put(lh, env, "看牙", 24, None, x)
+    rung(lh, env, new, 3_600_000)
+    was = head(env, new)["fired_ms"]
+    lh.local.correct, lh.local.answers[CORRECT] = True, changes({"when": "推迟一个小时"})
+    lh.cloud.answers.append(["好"])
+    assert follow(c.send(uid(), uid(), "推迟一个小时"))["end"]["type"] == "done"
+    assert listed(lh) == ["看牙"] and head(env, new)["due_ms"] > was
+
+
+def test_all_of_them_is_more_than_the_one_just_built(lh, env):
+    c, conv = lh.client(), uid()
+    ids = two(lh, env, c, conv)
+    say(lh, c, conv, "后天下午5点提醒我买鸡蛋", items(("买鸡蛋", "后天下午5点")))
+    note = say(lh, c, conv, "全部取消", change=changes({"action": "cancel"}))                    # 模型只指了刚建的那条
+    assert all(head(env, x)["status"] == "active" for x in ids) and all(x in note for x in ("看牙", "开会", "买鸡蛋"))
+    say(lh, c, conv, "你好")
+    say(lh, c, conv, "后天下午6点提醒我交表", items(("交表", "后天下午6点")))
+    say(lh, c, conv, "所有提醒都取消", change=changes(*({"target": f"r{i}", "action": "cancel"} for i in range(1, 5))))
+    assert {r["status"] for r in reminders(env)} == {"cancelled"}
+
+
+def test_the_one_the_answer_just_named_is_what_he_means(lh, env):
+    c, x, y = lh.client(), uid(), uid()
+    rid, _ = put(lh, env, "看牙", 24, None, x)
+    put(lh, env, "交表", 48, None, x)
+    lh.cloud.answers.append(["明天有一条：看", "牙。"])
+    follow(c.send(y, uid(), "我明天有什么提醒"))
+    say(lh, c, y, "取消吧", change=changes({"action": "cancel"}))
+    assert {r["text"]: r["status"] for r in reminders(env)} == {"看牙": "cancelled", "交表": "active"} and head(env, rid)["status"] == "cancelled"
 
 
 def test_after_a_restart_the_turns_that_need_no_model_come_first():
