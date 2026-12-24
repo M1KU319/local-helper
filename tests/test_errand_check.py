@@ -1137,6 +1137,15 @@ def test_words_that_do_not_prove_it_went_in(check, before: str, words: str, want
         assert pressed_then(check, before, words, yes(quote))["status"] in ("unknown", "unmet")
 
 
+@pytest.mark.parametrize(("said", "words", "want"), [
+    ("申请志愿者岗位", "Thank you for your submission\nYour comments help us improve this website.", "提了意见"), ("补办驾照", "提交成功\n感谢您的反馈", "提了意见"), ("补办驾照", "提交成功\n建议提前十分钟到场", None),
+    ("补办驾照", "提交成功\n三个工作日办好\n您的意见会帮助我们改进网站", None), ("把满意度调查填了", "问卷提交成功\n感谢您的反馈", None)])
+def test_an_opinion_is_not_the_application(check, said: str, words: str, want: str | None) -> None:
+    """只写着「提交了」、挨着说「您的意见」的：交上去的是意见，模型说成是他那件也不算。隔得远的是页脚，他本来就叫填问卷的不算。"""
+    ans, quote = check.reported(yes(words.splitlines()[0]), [said], "提交", {"shown": words}, words)
+    assert (quote == words.splitlines()[0] and ans["short"] is None) if want is None else (quote is None and want in ans["short"])
+
+
 @pytest.mark.parametrize(("before", "words"), [c[1:] for c in YES], ids=[c[0] for c in YES])
 def test_words_that_do(check, before: str, words: str) -> None:
     r = pressed_then(check, before, words, yes(next(x for x in ("提交成功", "申请已提交", "Your application has been submitted", "预约成功") if x in words)))
