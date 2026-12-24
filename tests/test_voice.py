@@ -632,3 +632,12 @@ def test_a_missing_recording_is_not_a_bad_one(env, tmp_path, monkeypatch):
         w.step()
     away.rename(path)
     assert w.step() == 0 and progress(env)["progress"]["transcribed"] == 1
+
+
+def test_other_line_separators_in_the_words(env, tmp_path, monkeypatch):
+    """转出的字里有 U+2028、U+0085：子进程写的还是一段一行。"""
+    env.w.upload([memo(env, "m-1", "2026-12-01T09:00:00")])
+    env.project()
+    w = child(env, tmp_path, monkeypatch, says(tmp_path, "甲\u2028乙", "丙\x85丁"))
+    assert w.step() == 0
+    assert env.r.get(f"/v1/records/{seq_of(env, 'm-1')}")["transcript"]["text"] == "甲\u2028乙\n丙\x85丁"

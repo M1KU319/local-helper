@@ -166,7 +166,7 @@ def run(models: Path, audio: Path, threads: int = THREADS) -> dict:
     if p.returncode != 0:
         kind = re.findall(r"^(?:\w+\.)*(\w+(?:Error|Exception|Expired))\b", err, re.M)[-1:]
         raise Stopped(f"转写的子进程没转完：{'，'.join([f'退出码 {p.returncode}', *kind])}")
-    *segs, end = storable([json.loads(x) for x in p.stdout.decode().splitlines()])
+    *segs, end = storable([json.loads(x) for x in p.stdout.decode().split("\n") if x])      # 只按换行分：转出的字里可以有别的分行符（U+2028）
     return {"segments": segs, "text": "\n".join(s["text"] for s in segs), "audio_s": end["audio_s"],
             "load_s": end["load_s"]}
 

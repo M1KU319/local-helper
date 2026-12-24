@@ -22,7 +22,7 @@ import httpx
 from pydantic_core import from_json
 
 from .abort import Abort
-from .client import storable
+from .client import lines, storable
 from .config import Settings
 
 
@@ -113,7 +113,7 @@ class Vision:
             with self._http.stream("POST", f"{self.url}/chat/completions", json=body, timeout=httpx.Timeout(300, connect=5.0),
                                    extensions={"trace": abort.trace()} if abort else None) as r:
                 _ok(r)
-                for line in r.iter_lines():
+                for line in lines(r):
                     if line == "data: [DONE]":
                         break
                     if not line.startswith("data: "):            # 空行；还没轮到、还在读提示时的 ": keep-alive"
