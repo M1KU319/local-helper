@@ -608,8 +608,7 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
         if "library" in cursor:
             log.warning("Screenpipe 换了一个库（%s 建的，以前那个是 %s）：每张表从头搬", born, cursor["library"])
             mp4_size.cache_clear()              # 段的编号也从头数
-            to = {"library": born}
-            for t in TABLES:                    # 旧库里还没搬成的，再也搬不成了
+            for t in TABLES:                    # 书签回到 0；旧库里还没搬成的，再也搬不成了
                 gone = {**dict.fromkeys(marks[t.key].down.get("ids", []), marks[t.key].down.get("why")), **marks[t.key].stuck}
                 to = with_mark(to, t.key, Mark(lost=marks[t.key].lose(gone).lost))
                 tell(t.key, {}, gone)
