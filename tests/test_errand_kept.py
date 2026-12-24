@@ -134,7 +134,7 @@ def live(clinic, home: Path, tmp_path: Path):  # noqa: F811
 def to_the_check(r: Live, url: str) -> None:
     """填完两步，到核对那一步。"""
     assert r.do("open", url=url)[0] == "allow"
-    assert r.put_in('textbox "就诊人', "郑小满", "郑小满")[0] == "allow" and r.click("下一步")[0] == "allow"
+    assert r.put_in('textbox "就诊人', "郑小满", "郑小满")[0] == "allow" and r.click("下一步")[0] == "ask"          # 头一回按，认不出是不是最后一步
     for what, value, source in (('textbox "就诊日期', "2027-03-12", "2027-03-12 上午"), ('combobox "院区', "东院", "去东院"), ('combobox "时段', "上午", "2027-03-12 上午")):
         assert r.put_in(what, value, source)[0] == "allow"
     r.pick("内科")
@@ -226,7 +226,7 @@ def test_which_buttons_leave_the_page(run: Run) -> None:
         change(run, "旧护照号码", since=n)                                                            # 每次都像刚翻回来
         say, why = press(run, text)
         assert say == "deny" and "「旧护照号码」原来填的「E76543210」，现在空着" in why, text
-        assert press(run, text)[0] == ("allow" if text not in ("提交申请", "Submit") else "ask"), text
+        assert press(run, text)[0] == "ask", text
 
 
 def test_required_and_never_filled(run: Run) -> None:
@@ -235,10 +235,10 @@ def test_required_and_never_filled(run: Run) -> None:
     run.state["seen"] |= {"a": empty_one | {"label": "职业"}, "b": empty_one | {"label": "验证码", "secret": "验证码"}, "c": empty_one | {"label": "别的页上的", "look": 0}, "d": empty_one | {"label": "中间名", "required": False}}
     say, why = press(run, "下一步")
     assert say == "deny" and "这一页还有 2 格不对：「职业」必填，还空着；「验证码」必填，还空着，要用户自己填。" in why
-    assert press(run, "下一步")[0] == "allow"
+    assert press(run, "下一步")[0] == "ask"
     run.state["seen"]["a"]["value"] = "教师"
     run.hook("UserPromptSubmit", prompt="验证码填好了", submitted_prompt="验证码填好了")
-    assert press(run, "下一步")[0] == "allow"                                                        # 验证码他说填好了，还没再看一眼：不拦
+    assert press(run, "下一步")[0] == "ask"                                                          # 验证码他说填好了，还没再看一眼：不拦
 
 
 def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
@@ -255,7 +255,7 @@ def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
     assert say == "deny" and "「到店说明」原来填的「上海」，现在空着" in why
     run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id="s########3")
     change(run, "到店说明", value="", since=9)                                                     # 又翻走、翻回来
-    assert press(run, "下一步")[0] == "allow"
+    assert press(run, "下一步")[0] == "ask"
 
 
 CASES = [      # 名字、种类、填的、填以前、现在、后来他说的、算没了、算变了

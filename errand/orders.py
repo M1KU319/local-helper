@@ -57,9 +57,6 @@ BIT_ZH = re.compile(r"[一-鿿]{2,}?(?:街道|社区|大街|大道|胡同|花园
 BIT_EN = re.compile(r"[A-Za-z][A-Za-z'’.-]*(?: [A-Za-z][A-Za-z'’.-]*)*")
 NO_BIT = re.compile(r".{0,8}(?:高新|开发|工业园|经济)区|(?:单元|号楼|号院|楼层|房间|邮编|门牌|地址|住址|公司).*|.{0,2}小区|(?:flat|unit|apartment|apt|floor|room|house|building|postcode|near|the)\b.*", re.I)
 
-# 按钮上像是交的字：他说了先别交就不按
-HANDS_IN = re.compile(r"交|报名|申请|预约|登记|发送|完成|确认|submit|send|apply|book|register|confirm|finish|lodge", re.I)
-
 # 他说不要的、在问的：依据和点名只认他说要的（doubt、wary）
 NO_ZH = (r"(?:(?<!差)不(?!锈|丹|列颠|仅|但|光|止|管|论|错)|没(?!错|问题|关系|事)|无(?!锡|论|线|国界)|(?<![南北东西中])非(?!洲|常|遗|农|裔)|未(?!来)|勿|甭"
          r"|(?<![性级特区类国个分识派辨鉴告离送职届界班组款币科])别(?!墅|名|人|的|克|处|致|称|针|院)|拒绝|禁止|除了|避免)(?!.?[忘漏])")         # 别忘了、不能漏：是说要

@@ -107,6 +107,25 @@ def test_leaving_for_another_site_is_not_the_submission(run: Run, role: str, nam
     assert v["verdict"] == "没办完" and [r["reason"] for r in v["requirements"] if r["id"] == "r2"] == ["还没按交表的按钮"]
 
 
+@pytest.mark.parametrize("words,cells,want", [
+    (DONE_PAGE, False, "第 5 步按「继续」，你点了头"), (DONE_PAGE, True, "第 5 步按「继续」，你点了头"),                              # 确认页上也有格子（订阅、搜索）
+    ("请核对\n姓：ZHANG\n出发日期：2027-03-01", False, "还没按交表的按钮"),
+    ("您的预约编号：BK20931", False, "第 5 步按「继续」，你点了头"), ("联系方式\n申请编号：BK20931", True, "还没按交表的按钮")])                         # 又一页表上先给了编号
+def test_continue_that_handed_it_in(run: Run, words: str, cells: bool, want: str) -> None:
+    """按钮写「继续」、问过他才按的：到的那一页写着交上了、或者有编号，就是交表那一下；只是翻到核对页、又一页表，不算。"""
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    run.put("e9", "button", "继续", form=POST)
+    assert run.pre("click", {"ref": "e9"})[0] == "ask"
+    shown = "点了「继续」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "下一页", words, f"https://{SITE}/next")
+    if cells:
+        run.put("e1", T, "邮箱")
+    run.post("mcp__errand__click", {"ref": "e9"}, f"t{run.n}", shown)
+    v = json.loads((run.hook("Stop") and run.d / "verdict.json").read_text())["v"]
+    assert [r["reason"] for r in v["requirements"] if r["check"] == "submit"] == [want], v["requirements"]
+
+
 def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
     Model.answer = answers(GOOD)
     opened(run)
@@ -262,7 +281,7 @@ def test_what_comes_after_submitting(run: Run, words: str, first: str) -> None:
 def reviewed(run: Run, words: str) -> None:
     """按「下一步」翻到核对页，页上写出了填过的格。"""
     run.put("e8", "button", "下一步")
-    assert run.pre("click", {"ref": "e8"})[0] == "allow"
+    assert run.pre("click", {"ref": "e8"})[0] == "ask"
     run.post("mcp__errand__click", {"ref": "e8"}, f"t{run.n}", "点了「下一步」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "核对", words, f"https://{SITE}/check"))
     run.put("e9", "button", "提交申请", form=POST)
 
@@ -790,7 +809,7 @@ REPORTS = [      # 交了以后的网页，模型的回答（第一问的 quote�
 def confirms(monkeypatch, words: str, ask) -> tuple[dict, dict]:
     monkeypatch.syspath_prepend(str(ERRAND))
     import check
-    step = {"n": 1, "do": "click", "what": "按「提交挂号」", "state": "done", "obs": "o1", "asked": True, "site": None, "note": None, "left": False, "risky": False}
+    step = {"n": 1, "do": "click", "what": "按「提交挂号」", "state": "done", "obs": "o1", "asked": True, "site": None, "note": None, "left": False, "turned": False, "risky": False}
     reqs = check.requirements({"submit": True, "needs": []}, False, False)
     seen = {"护照号": {"value": "EK3345127", "page": "p", "group": "", "label": "护照号", "required": True, "secret": None, "blind": False}}
     got = check.program(reqs, [step], {"o1": {"n": 1, "page": "p", "words": words, "shown": words}}, seen, [], [HANGUP], ask)
@@ -862,8 +881,8 @@ def yes(quote: str):
 
 def pressed_then(check, before: str, words: str, ask) -> dict:
     """第 1 步打开一页（before），第 2 步按了交表，按完是 words：确认页那一条怎么判。"""
-    steps = [{"n": 1, "do": "open", "what": "打开", "state": "done", "obs": "o1", "asked": False, "site": None, "note": None, "left": False, "risky": False},
-             {"n": 2, "do": "click", "what": "按「提交」", "state": "done", "obs": "o2", "asked": True, "site": None, "note": None, "left": False, "risky": False}]
+    steps = [{"n": 1, "do": "open", "what": "打开", "state": "done", "obs": "o1", "asked": False, "site": None, "note": None, "left": False, "turned": False, "risky": False},
+             {"n": 2, "do": "click", "what": "按「提交」", "state": "done", "obs": "o2", "asked": True, "site": None, "note": None, "left": False, "turned": False, "risky": False}]
     reqs = check.requirements({"submit": True, "needs": []}, False, False)
     seen = {"护照号": {"value": "EK3345127", "page": "p", "group": "", "label": "护照号", "required": True, "secret": None, "blind": False}}
     check.program(reqs, steps, {f"o{n}": {"n": n, "t_ms": DAY, "page": "p", "words": w, "shown": w} for n, w in ((1, before), (2, words))}, seen, [], [HANGUP], ask)
@@ -955,8 +974,8 @@ def test_both_have_to_say_so(check, words: str) -> None:
 
 def run_pages(check, *pages: tuple[str, bool], ask) -> tuple[dict, dict]:
     """先打开一页，后面每一步按一下、看到一页：（网页上的字，这一下是不是要他点头的）。"""
-    steps = [{"n": 1, "do": "open", "what": "打开", "state": "done", "obs": "o1", "asked": False, "site": None, "note": None, "left": False, "risky": False}] + [
-        {"n": n, "do": "click", "what": f"按第 {n} 下", "state": "done", "obs": f"o{n}", "asked": asked, "site": None, "note": None, "left": False, "risky": False} for n, (_, asked) in enumerate(pages, 2)]
+    steps = [{"n": 1, "do": "open", "what": "打开", "state": "done", "obs": "o1", "asked": False, "site": None, "note": None, "left": False, "turned": False, "risky": False}] + [
+        {"n": n, "do": "click", "what": f"按第 {n} 下", "state": "done", "obs": f"o{n}", "asked": asked, "site": None, "note": None, "left": False, "turned": False, "risky": False} for n, (_, asked) in enumerate(pages, 2)]
     reqs = check.requirements({"submit": True, "needs": []}, False, False)
     got = check.program(reqs, steps, {f"o{n}": {"n": n, "t_ms": DAY, "page": "p", "words": w, "shown": w} for n, w in enumerate(("姓名", *(w for w, _ in pages)), 1)}, {}, [], [HANGUP], ask)
     return next(r for r in reqs if r["check"] == check.CONFIRM), got
