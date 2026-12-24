@@ -35,6 +35,10 @@ class BadAnswer(Exception):
     """这一次的回答不能用（断在半截，或意思上不对）：记下来，跳过。"""
 
 
+class Rejected(BadAnswer):
+    """模型不收这一个请求（太长、格式不对）：是这一个请求的错，不是断线，再问别的照样能答。"""
+
+
 class Vision:
     def __init__(self, url: str, model: str, *, key: str | None = None,
                  transport: httpx.BaseTransport | None = None):
@@ -130,8 +134,11 @@ class Vision:
 
 
 def _ok(r: httpx.Response) -> None:
+    """不是 200 的分两种：服务那边的（5xx，忙：409、429，等太久：408，钥匙、地址、型号不对：401、403、404——换哪个请求都一样）是连不上；
+    别的 4xx 是这一个请求的错。"""
     if r.status_code != 200:
-        raise ModelUnavailable(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
+        down = r.status_code >= 500 or r.status_code in (401, 403, 404, 408, 409, 429)
+        raise (ModelUnavailable if down else Rejected)(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
 
 
 def _parsed(text: str) -> dict:

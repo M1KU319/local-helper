@@ -24,7 +24,7 @@ import time
 from datetime import datetime
 
 from ..gateway import Erased, error_text
-from ..vision import BadAnswer, ModelUnavailable, schema
+from ..vision import BadAnswer, schema
 from . import AUDIT_REMEMBER, FACT, HABIT, decisions, ledger, memory, rules, when
 from .when import day_time
 
@@ -136,7 +136,7 @@ class Hear:
             self.lines = [NOT_CHECKED]
             self.app.job_error("remember", "记住你说的事", e)
 
-    later = False                                    # 本地模型连不上：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
+    later = False                                    # 没摘成：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
 
     @property
     def audit(self) -> str:
@@ -169,7 +169,7 @@ class Hear:
             items = check(ans, by_id)
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
-            if self.later and isinstance(e, ModelUnavailable):
+            if self.later:
                 raise
             rec["error"], failed = error_text(e), e
         with memory.locked(files.pool) as conn:

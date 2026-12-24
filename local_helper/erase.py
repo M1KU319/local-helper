@@ -1060,6 +1060,7 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     cur.execute("DELETE FROM projection_errors WHERE record_seq = ANY(%s)", (erased + p.segments,))
     # 当场删，不等投影器：删除一返回，取记录、检索、总结都不带。投影器之后照常按删完的总账重算、重建。
     #   · 口述备忘的文字（转写表）、筛过的记录（secretary/memos.py）；办的事处理过的记录（secretary/errands.py）；
+    #     两样做到一半的（secretary/steps.py：里面有备忘的原话）；
     #   · 扫名字的字（name_scan.forget）：被删记录的那一行，别的记录里都没有的行和列出的名字；
     #   · 检索、向量里被删记录自己的行（备忘自己带来的文字、转写、笔记、消息……）；被删的帧所在的 10 分钟里按 10 分钟算的
     #     那几种（屏幕片段、看图描述、总结、转写：search.BUCKET_DOCS），和检索投影器 flush 删的一样；
@@ -1071,6 +1072,7 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
     name_scan.forget(cur, erased)
     cur.execute("DELETE FROM memo_screens WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM errand_seen WHERE record_seq = ANY(%s)", (erased,))
+    cur.execute("DELETE FROM job_steps WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM search_docs WHERE record_seq = ANY(%s)", (erased,))
     cur.execute("DELETE FROM chunks WHERE record_seq = ANY(%s)", (erased,))
     spans = sorted({(r["source_id"], bucket_of(r["t_event"])) for r in p.rows if r["kind"] == FRAME})

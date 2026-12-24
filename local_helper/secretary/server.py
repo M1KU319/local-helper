@@ -1246,8 +1246,8 @@ class Entrance:
                 pass
 
     def screen_memos(self) -> None:
-        """筛到没有等着的为止。本地模型连不上：停下，过一会儿再来（交给心跳的系统检查）。别的错：告诉用户，停下，过一会儿再来
-        （出错的那条已经记成筛过了，不会一直重来）。筛的时候被删了：什么都没写，接着下一条。"""
+        """筛到没有等着的为止。本地模型连不上：停下，过一会儿再来（交给心跳的系统检查）。哪一步没做成：过几分钟再补那一步，
+        先筛别的（memos.screen）；收尾没写成的也一样，告诉用户。筛的时候被删了：什么都没写，接着下一条。"""
         while (job := memos.next_waiting(self)) is not None:
             try:
                 memos.screen(self, job)
@@ -1258,7 +1258,7 @@ class Entrance:
                 log.info("口述备忘 %s 筛的时候被彻底删了：什么都没写", job["ext_id"])
             except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
                 self.job_error("memo", "筛口述备忘", e)
-                return
+                steps.missed(self, job["record_seq"], f"{job['audio_sha256']}/finish", e)
 
     async def errands(self) -> None:
         """办的事（./do）进了总账的，一条一条读（errands.py）。有新记录就醒；最多 60 秒看一次。"""
@@ -1271,10 +1271,10 @@ class Entrance:
                 pass
 
     def read_errands(self) -> None:
-        """读到没有等着的为止。出错和筛备忘的一样（screen_memos）。"""
+        """读到没有等着的为止。哪一条没读成：过几分钟再读它，先读别的（errands.read）。"""
         while (r := errands.next_waiting(self)) is not None:
             try:
-                errands.handle(self, r)
+                errands.read(self, r)
             except ModelUnavailable as e:
                 self.model_failed(e)
                 return
@@ -1339,11 +1339,12 @@ class Entrance:
     # ───────────── 主动：说一句、出错、心跳 ─────────────
 
     def write(self, recs: list[dict], *, conv: str | None = None, message_id: str | None = None,
-              memo: dict | None = None, errand: int | None = None, reminder_id: str | None = None,
+              memo: dict | None = None, step: tuple[str, dict] | None = None, errand: int | None = None, reminder_id: str | None = None,
               found: tuple[list[dict] | None, int] | None = None, read: list[tuple[str, str]] = ()) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         conv、message_id：这批属于这个对话（这一轮你发的那句）。它已经彻底删了（erase.py）：不写，抛 gateway.Erased。
-        memo：这批是从这条口述备忘（这一版）筛出来的（memos.py）：这一版已经删了一样不写；写的同时记下筛过了（memo_screens）。
+        memo：这批是从这条口述备忘（这一版）筛出来的（memos.py）：这一版已经删了一样不写；写的同时记下做成了哪一步（step），
+        没有 step 是整条筛完了（memos.claim）。
         errand：这批是从办事的这一条记录（它的 seq）写出来的（errands.py）：同上，处理过了记在 errand_seen。
         reminder_id：这批是因为这条提醒写的（到点发的消息、跟进的结论和留底）：这条提醒已经彻底删了（拒收名单里有它：
         删了它所在的对话、它出自的备忘、或者 --turns 删了建它的那一轮）一样不写。“秘书”对话本身不会删，只能靠这个认。
@@ -1365,12 +1366,7 @@ class Entrance:
                                      (SOURCE, [k for k, _ in read], [x for _, x in read])).fetchone():
                 raise gateway.Erased("读过的消息")
             if memo is not None:
-                if conn.execute("SELECT erased_by FROM records WHERE seq = %s", (memo["record_seq"],)).fetchone()["erased_by"]:
-                    raise gateway.Erased(memo["ext_id"])
-                if not conn.execute("INSERT INTO memo_screens (record_seq, source_id, ext_id, audio_sha256)"
-                                    " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                                    (memo["record_seq"], memo["source_id"], memo["ext_id"], memo["audio_sha256"])).rowcount:
-                    return []                        # 这一版已经筛过了（不会有两个人同时筛，这里只是不写第二遍）
+                memos.claim(conn, memo, step)
             if errand is not None:
                 errands.claim(conn, errand)
             seqs = ledger.append(conn, self.ctx.blobs, SERVER, recs, self.s.max_batch_bytes)
@@ -1407,7 +1403,7 @@ class Entrance:
                 del self.runs[key]
 
     def say(self, conv: str, reason: str, text: str, summary: str, *, reminder_id: str | None = None,
-            extra: dict | None = None, also: list[dict] = (), memo: dict | None = None,
+            extra: dict | None = None, also: list[dict] = (), memo: dict | None = None, errand: int | None = None,
             found: tuple[list[dict] | None, int] | None = None, message_id: str | None = None,
             read: list[tuple[str, str]] = (), push: bool = True) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
@@ -1462,9 +1458,29 @@ class Entrance:
             self.model_failed(e)
             return
         log.error("%s 出错：%s", label, where(e))
-        gist = ("本地模型的回答格式不对" if isinstance(e, BadAnswer) else "数据库出错" if isinstance(e, psycopg.Error)
+        self.failed(f"job:{name}", f"{label}出错了：{self.gist(e)}，这一次没做成。详细的在 secretary.log 和总账的留底里。")
+
+    @staticmethod
+    def gist(e: BaseException) -> str:
+        """给他看的出错原因：哪一种错。不带异常的原文（里面可能有模型的回答、网址、堆栈）。"""
+        return ("本地模型连不上" if isinstance(e, ModelUnavailable) else "本地模型不收这个请求" if isinstance(e, Rejected)
+                else "本地模型的回答格式不对" if isinstance(e, BadAnswer) else "数据库出错" if isinstance(e, psycopg.Error)
                 else f"程序出错（{type(e).__name__}）")
-        self.failed(f"job:{name}", f"{label}出错了：{gist}，这一次没做成。详细的在 secretary.log 和总账的留底里。")
+
+    def step_failed(self, label: str, seq: int, step: str, e: BaseException) -> dict:
+        """后台的一步没做成：记一次（steps.missed），返回那一行。"""
+        log.error("%s（记录 %d）有一步没做成：%s", label, seq, where(e))
+        return steps.missed(self, seq, step, e)
+
+    def asking(self, part: Callable[[], Any]) -> Any:
+        """跑一段要问本地模型的后台活。问不成（连不上、5xx）时再问一句最短的：也问不成，模型真的断了，照样抛 ModelUnavailable，
+        整个活停下等它好；问成了，是这一个请求的错，换成 Rejected：这一件记成没做成，别的接着做。"""
+        try:
+            return part()
+        except ModelUnavailable as e:
+            self.ctx.vision.ping()
+            self.model_ok()
+            raise Rejected(str(e)) from e
 
     def model_ok(self) -> None:
         self.model_down = None
