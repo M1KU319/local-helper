@@ -134,18 +134,18 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]
-    out = c.call("PATCH", "/v1/memory/f1", {"status": "removed"})["memory"]
+    out = c.undo("f1")
     assert (out["status"], out["removed_by"]) == ("removed", "undo")
     assert "妈妈叫王芳" not in about.read_text()
     assert heads(env)["f1"]["status"] == "removed" and versions(env, "f1") == 2
     assert [(m["id"], m["status"]) for m in mem_items(c, cursor)] == [("f1", "removed")]
-    assert c.call("PATCH", "/v1/memory/f1", {"status": "removed"})["memory"]["status"] == "removed"   # 再点一次：原样
+    assert c.undo("f1")["status"] == "removed"   # 再点一次：原样
     assert versions(env, "f1") == 2
     with pytest.raises(ApiError) as e:
         c.call("PATCH", "/v1/memory/f1", {"status": "active"})
     assert e.value.status == 400
     with pytest.raises(ApiError) as e:
-        c.call("PATCH", "/v1/memory/f9", {"status": "removed"})
+        c.undo("f9", "没有这一条")
     assert e.value.status == 404
 
 
@@ -172,7 +172,7 @@ def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
     assert explain(c, conv, 4)["记住"][1] == "以前就记着（关于你）：住在曼城"
     assert found(json.dumps(lh.cloud.bodies[-1], ensure_ascii=False), "这件事以前就记着（关于你）")
     # 撤销曼城：伦敦回来
-    c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
+    c.undo("f2")
     h = heads(env)
     assert (h["f1"]["status"], h["f1"]["replaced_by"], h["f2"]["status"]) == ("active", None, "removed")
     assert "- 住在伦敦 ^f1" in about.read_text() and "住在曼城" not in about.read_text()
@@ -544,7 +544,7 @@ def test_erasing_a_conversation_takes_only_what_came_from_there(lh, env):
     assert gone["memory"] == ["h1"] and gone["conversations"] == [a]
     assert [i for i in page if i["type"] == "memory"] == []          # f1 是在删掉的对话里说的：App 跟着对话删
     with pytest.raises(ApiError) as e:                                # 跟着对话删掉的，撤销也回 410
-        c.call("PATCH", "/v1/memory/h1", {"status": "removed"})
+        c.undo("h1")
     assert e.value.status == 410
     # 新编号不重用删掉的
     say(lh, c, "以后邮件都用英文回", [habit("邮件都用英文回")], b)
@@ -576,7 +576,7 @@ def test_erase_one_entry_by_id(lh, env):
     assert [i["erased"]["memory"] for i in page if i["type"] == "erased"] == [["f2"]]
     assert [(m["id"], m["status"]) for m in mem_items(c, cursor)] == [("f1", "active")]   # 回到了以前
     with pytest.raises(ApiError) as e:
-        c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
+        c.undo("f2")
     assert e.value.status == 410
     with pytest.raises(ValueError):
         erase.Scope(memory="x1").check()
@@ -680,6 +680,49 @@ def test_page_drop_and_put_back(lh, env):
     assert rows(c) == [] and c.decisions()["week"]["corrected"] == 1
     about.write_text(text)
     assert [r[0] for r in rows(c)] == ["f2"] and c.decisions()["week"]["corrected"] == 0
+    # 撤销“记下了”、又写回来，一样：那一下不再算他改了。跟着回来的那一条不动
+    c.undo("f2")
+    assert c.decisions()["week"]["corrected"] == 1 and heads(env)["f1"]["status"] == "active"
+    assert c.rewrite("f2", "住在曼城")["status"] == "active" and c.decisions()["week"]["corrected"] == 0
+    (d,) = c.decisions(memory_id="f2")["decisions"]
+    assert [(k["action"], k["status"]) for k in d["corrections"]] == [("remove", "undone"), ("remove", "undone"), ("undo", "undone")]
+    assert heads(env)["f1"]["status"] == "active"
+
+
+def test_page_changes_only_the_line_he_saw(lh, env):
+    """改、不用了、撤销都带着他看到的那一句：文件里、对话里、另一台上刚改过，和现在的不一样，什么都不写，回 409 和现在的那一条；
+    照现在的再点一次就成。同一下来了两次、已经不在用的又去掉：照旧成。没带的、不是一句话的：400。"""
+    c, pad = lh.client(), lh.client("macos", "测试 Mac")
+    about = Path(lh.settings.about_me)
+    lh.local.answers[FILL] = fill_from({"王方": "人物", "赵敏": "人物"})
+    say(lh, c, "记住我妈叫王芳", [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物"))])
+    acts = [{"line": "妈妈叫赵敏"}, {"line": None}, {"status": "removed"}]
+
+    def stale(body: dict, seen: str, now: str) -> None:
+        with pytest.raises(ApiError) as e:
+            c.call("PATCH", "/v1/memory/f1", {**body, "seen": seen})
+        assert (e.value.status, e.value.body["error"]) == (409, "changed")
+        assert {k: e.value.body["memory"][k] for k in ("id", "line", "status")} == {"id": "f1", "line": now, "status": "active"}
+    about.write_text(about.read_text().replace("王芳", "王方"))
+    stale(acts[0], "妈妈叫王芳", "妈妈叫王方")
+    lh.wait(lambda: heads(env)["f1"]["values"] == [{"value": "王方", "type": "人物"}])         # 没改成，读回来的那一句也补上名字
+    n = versions(env, "f1")
+    for body in acts:
+        stale(body, "妈妈叫王芳", "妈妈叫王方")
+        for bad in ({}, {"seen": None}, {"seen": 1}, {"seen": ["妈妈叫王方"]}):
+            with pytest.raises(ApiError) as e:
+                c.call("PATCH", "/v1/memory/f1", {**body, **bad})
+            assert (e.value.status, e.value.body["error"]) == (400, "bad_request")
+    assert versions(env, "f1") == n and "- 妈妈叫王方 ^f1" in about.read_text()
+    assert pad.rewrite("f1", "妈妈叫赵敏", "妈妈叫王方")["line"] == "妈妈叫赵敏"
+    for body in acts[1:]:                                                                     # 另一台上还停在旧的一句
+        stale(body, "妈妈叫王方", "妈妈叫赵敏")
+    assert c.rewrite("f1", "妈妈叫赵敏", "妈妈叫王方")["line"] == "妈妈叫赵敏"                # 已经是要改成的样子
+    assert [c.rewrite("f1", None, seen)["status"] for seen in ("妈妈叫赵敏", "妈妈叫赵敏", "妈妈叫王方")] == ["removed"] * 3
+    assert c.rewrite("f1", "妈妈叫赵敏", "妈妈叫赵敏")["status"] == "active"                 # 撤回
+    assert [c.undo("f1", seen)["status"] for seen in ("妈妈叫赵敏", "妈妈叫赵敏", "妈妈叫王方")] == ["removed"] * 3
+    lh.wait(lambda: heads(env)["f1"]["values"] is not None)
+    assert versions(env, "f1") == n + 6                                                       # 改字、看过、补名字、去掉、撤回、撤销
 
 
 def test_page_add(lh, env):
@@ -784,7 +827,7 @@ def test_only_one_habit_manages_one_thing(lh, env, how):
         c.rewrite("h2", "回答都简短一点")                       # h2 不再管这一样
         lh.wait(lambda: heads(env)["h2"]["values"] is not None)
         add(six)
-        c.call("PATCH", "/v1/memory/h2", {"status": "removed"})  # 撤销 h2：h1 回来，h3 比它后写
+        c.undo("h2")  # 撤销 h2：h1 回来，h3 比它后写
         keep, gone = "h3", "h1"
     h = heads(env)
     assert (h[keep]["status"], h[gone]["status"], h[gone]["replaced_by"]) == ("active", "replaced", keep)
@@ -824,7 +867,7 @@ def test_a_replaced_habit_filled_later_counts_again_when_it_comes_back(lh, env, 
     unfilled()
     h = heads(env)
     assert (h["h1"]["status"], h["h1"]["rule"], h["h2"]["status"]) == ("replaced", clock_rule("08:00"), "active") and replaced(c, "h1") == []
-    c.call("PATCH", "/v1/memory/h2", {"status": "removed"})
+    c.undo("h2")
     with env.pool.connection() as conn:
         assert {k: (e["id"], e["rule"]) for k, e in rules.of(memory.habits(conn)).items()} == {"time": ("h1", clock_rule("08:00"))}
 
@@ -937,7 +980,7 @@ def test_memory_tools(lh, env):
     c = lh.client()
     say(lh, c, "记住：我妈叫王芳，我对花生过敏，以后邮件都用英文回",
         [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物")), fact("对花生过敏", "健康"), habit("邮件都用英文回")])
-    c.call("PATCH", "/v1/memory/f2", {"status": "removed"})
+    c.undo("f2")
     _, (facts, some, habits) = call_tools(env, [("about_me", {}), ("about_me", {"q": "王芳 猫"}), ("my_habits", {})])
     facts, some, habits = (json.loads(r.content[0].text) for r in (facts, some, habits))
     assert [(f["id"], f["line"], f["section"], f["origin"], f["values_filled"]) for f in facts["facts"]] == [

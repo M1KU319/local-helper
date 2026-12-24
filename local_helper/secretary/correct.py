@@ -214,7 +214,7 @@ def check(ans: dict) -> list[dict]:
     if not (isinstance(items, list) and all(
             isinstance(x, dict) and x.get("action") in ("cancel", "retime", "reword", "undo") and isinstance(x.get("once"), bool)
             and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("target", "what", "when", "which", "reason")) for x in items)):
-        raise BadAnswer(f"认改动的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("认改动的回答不对", json.dumps(ans, ensure_ascii=False))
     return [{"target": x.get("target"), "action": x["action"], "once": x["once"],
              **{k: (x.get(k) or "").strip() or None for k in ("what", "when", "which", "reason")}} for x in items]
 

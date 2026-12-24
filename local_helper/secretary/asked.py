@@ -94,7 +94,7 @@ def check(ans: dict) -> list[dict]:
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip()
             and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("when", "repeat", "until"))
             and x.get("deadline") in (None, True, False) for x in items)):
-        raise BadAnswer(f"摘提醒的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
+        raise BadAnswer("摘提醒的回答不对", json.dumps(ans, ensure_ascii=False))
     return [{"what": x["what"].strip(), **{k: (x.get(k) or "").strip() or None for k in ("when", "repeat", "until")},
              "deadline": x.get("deadline") is True} for x in items]
 
