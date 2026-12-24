@@ -427,8 +427,9 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     上次说过成了的那一页网页没变，照上次的，不再问：不然后面再做一步、模型正好连不上，办完了就变成要你看。他又说了话（办的事可能变了）、上次没问成的，那一页再问一遍。
     返回 {number, lines：确认页上摘出来的（没看到确认页是空的）；at：交上了的话确认页是第几步的；
     later：交完以后做没做成不知道、不要紧的几步，告诉他一句；risky：交完以后又按了改不回的，要他看；
+    left：填完网页自己走了、那以后又没按过交表的；
     report：最后问的那一句 {prompt, page（第几步的网页）, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
-    steps：每一步 {n, do, what, state, obs, asked, site, risky}；pages：o 几 → {n, page, words, shown}；seen：走过的每一格现在的值；shown：review() 的。
+    steps：每一步 {n, do, what, state, obs, asked, site, risky, left}；pages：o 几 → {n, page, words, shown}；seen：走过的每一格现在的值；shown：review() 的。
     交表的那一下：要他点头的、没跳到别的网站的 click（表单交到别的域名的算，gate.steps 分），做成了的，或者网页一直没回话（不知道）的。
     交上了：按了以后哪一页上有确认的字和申请号，本机模型也说成了；交表的那一下是这一页以前最后按的那一下。之后再按什么都抹不掉，只看那几步要不要他看。"""
     at = lambda p: [{"step": p["n"], "obs": f"o{p['n']}"}]          # noqa: E731
@@ -468,10 +469,11 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
             break
     press = [s for s in pressed if not sure or s["n"] <= sure["n"]][-1] if pressed else None
     after = [p for p in order if press and p["n"] >= press["n"] and p["words"] is not None]
+    left = [f"第 {s['n']} 步{s['what']}以后，网页自己走了，看不出是不是交上了" for s in steps if s["left"] and not (press and press["n"] > s["n"])]
     number, which = number_of(sure) if sure else (None, None)
     old = None if sure or not after else twice(after[-1]) or (twice(claims[-1]) if claims and not confirmed else None)
     got = {"number": number, "lines": [x.strip() for x in sure["words"].splitlines() if NEWS.search(x)][:8] if sure else [],
-           "at": sure["n"] if number else None, "later": [], "risky": [], "report": report}
+           "at": sure["n"] if number else None, "later": [], "risky": [], "left": left, "report": report}
     for s in steps if number else []:
         if s["n"] <= sure["n"] or s["do"] == "look" or s["state"] not in ("done", "unknown"):
             continue
@@ -513,6 +515,8 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, SAT, f"第 {press['n']} 步{press['what']}，你点了头；网页当时没回话，后来 o{sure['n']} 上有确认的字", at(sure))
                 elif press:
                     set_(r, UNKNOWN, f"第 {press['n']} 步{press['what']}，你点了头，网页没回话，不知道交上没有")
+                elif left:
+                    set_(r, UNKNOWN, left[-1])
                 elif draft and not any(said_in(p["words"] or "") for p in pages.values()):
                     set_(r, UNMET, f"o{draft['n']} 上写着：{next(x for x in clean(draft['words']) if DRAFT.search(x))[:80]}（存成了草稿，没交）")
                 elif any(said_in(p["words"] or "") for p in pages.values()):
@@ -522,7 +526,11 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 else:
                     set_(r, UNMET, "还没按交表的按钮")
             case "confirm":
-                if not press:
+                if not press and left:
+                    set_(r, UNKNOWN, left[-1])
+                elif not press and any(said_in(p["words"] or "") for p in pages.values()):
+                    set_(r, UNKNOWN, "没按过交表的按钮，看不出是不是这一次交上的")
+                elif not press:
                     set_(r, UNMET, "还没交")
                 elif sure and number:
                     set_(r, SAT, f"o{sure['n']} 上" + ("有确认的字，本机模型也说成了" if sure in claims else f"写着「{report['quote']}」（本机模型认的）") + f"，申请号 {number}", at(sure))

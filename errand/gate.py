@@ -903,6 +903,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     """每一步（编号、做了什么、做成没有、做完以后的网页是哪一页），和存下来的每一页（o 几 → 那一页）。
     做成了：存下了网页；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是网页一直没加载完（LATE）。
     site：跳到了他没点过名的别的网站（链接、表单里的下一步）；交表的按钮交到别的域名的不算跳走，照样是交表那一下。
+    left：填完网页自己走了（一选就交、一选就换一页）。
     risky：关卡停下来问过、按钮上的字认得出是改不回的动作（撤回、取消、付款……；只是认不出的、打印不算）。"""
     pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
     gates = {g["id"]: g for g in rows("gate.jsonl")}
@@ -912,7 +913,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         state = ("done" if obs in pages else "failed" if after.get(i, {}).get("failed") else "refused" if after.get(i, {}).get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" else None, "asked": g["decision"] == "ask",
-                    "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"), "note": after.get(i, {}).get("failed"),
+                    "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"), "note": after.get(i, {}).get("failed"), "left": "left" in after.get(i, {}),
                     "risky": g["tool"] == "click" and g["decision"] == "ask" and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))})
     return out, pages
 
@@ -991,7 +992,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     if unsure := [s for s in ss if s["do"] != "look" and s["state"] == "unknown" and not any(p["n"] > s["n"] for p in pages.values())      # 后面又存下了网页的：看得到后来怎样了
                   and not (got["at"] and s["n"] > got["at"])]:                                                                         # 交上以后的几步 check.program 看过了
         why.append(f"有 {len(unsure)} 步做没做成不知道：" + "、".join(f"第 {s['n']} 步{s['what']}" for s in unsure))
-    why += got["risky"]
+    why += got["risky"] + ([] if any(r["check"] == "submit" for r in reqs) else got["left"])
     v = check.conclude(reqs, why)
     nodded = {g["id"] for g in rows("gate.jsonl") if g["tool"] == "fill" and g["decision"] == "ask"}          # 同意、声明：他点了头的不算猜的
     guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and f["id"] not in nodded] if st.get("filled") else []
@@ -1024,6 +1025,8 @@ def before(d: dict) -> None:
     try:
         if (RUN / "unheard").exists():
             raise Stop("用户刚说的一句没记下来，不知道他说了什么。什么都先别做，停下来请他再说一遍。")
+        if name not in FREE and orders.held(heard()) and any(r.get("left") == turn(d) for r in rows("after.jsonl")):
+            raise Stop("用户说了先别交，刚才填的一格一选，网页自己走了，可能已经交上去了。现在就停下来告诉他，什么都先别做，等他说话。")
         if long:
             raise Stop("参数太长，总账放不下，这一步不做。写短一点。")
         if name in FREE:
@@ -1095,7 +1098,8 @@ def after(d: dict) -> None:
     shown, st = "".join(p["text"] for p in d["tool_response"]["llmContent"]), load("state.json")
     back = bool(g and g.get("submits") and not LATE.match(shown) and all(st.get(k) == g["at"].get(k) for k in ("url", "page")) and same_cells(g["cells"], cells(st)))      # 交了，还在这一页
     gone, marks = shaken(st) if g and g["tool"] in ACTS and WHOLE.search(shown) else ("", [])
-    add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"shaken": marks} if marks else {}))
+    left = any(x.get("left") for x in st.get("filled", []) if x["id"] == d["tool_use_id"])                   # 填完网页自己走了
+    add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"shaken": marks} if marks else {}) | ({"left": g["turn"]} if left else {}))
     if more := "\n".join(x for x in (stuck(g) if back else "", gone) if x):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": more}}, ensure_ascii=False))
     if g and g["tool"] in ACTS and not LATE.match(shown):
@@ -1105,8 +1109,8 @@ def after(d: dict) -> None:
         return
     if g.get("host"):
         add("hosts.jsonl", {"t_ms": now(), "host": g["host"]})
-    f = next(x for x in load("state.json")["filled"] if x["id"] == g["id"]) if g["tool"] == "fill" else None
-    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"typed": altered(f), "exact": False} if f and altered(f) else {}), **({"late": True} if LATE.match(shown) else {}))      # late：网页一直没回话，点上没有不知道
+    f = next(x for x in st["filled"] if x["id"] == g["id"]) if g["tool"] == "fill" else None
+    step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"typed": altered(f), "exact": False} if f and altered(f) else {}), **({"late": True} if LATE.match(shown) else {}), **({"left": True} if left else {}))      # late：网页一直没回话，点上没有不知道
     sent()
 
 

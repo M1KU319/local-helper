@@ -25,6 +25,12 @@ PAGES = {
         f"<fieldset><legend>性别 *</legend><label><input type=radio name=sex{n} value=m required>男</label><label><input type=radio name=sex{n} value=f>女</label></fieldset>" for n in (1, 2)) + "<button>提交订单</button></form>",
     "/drawn": HEAD + "<title>两位旅客</title><h1>两位旅客</h1>" + '<div role=radiogroup aria-label=性别><span role=radio aria-label=男 aria-checked=false tabindex=0>男</span><span role=radio aria-label=女 aria-checked=false tabindex=0>女</span></div>' * 2
         + "<script>document.querySelectorAll('[role=radio]').forEach((r) => { r.onclick = () => { for (const o of r.parentElement.children) o.setAttribute('aria-checked', o === r) } })</script>",
+    "/jump": HEAD + """<title>预约</title><h1>选时间</h1><form method=post action=/send><label>姓名 <input name=who></label><label>时间 <select name=at onchange="this.form.submit()"><option value="">请选择</option><option>上午</option><option>下午</option></select></label></form>""",
+    "/tap": HEAD + """<title>预约</title><h1>选时间</h1><form method=post action=/send><fieldset><legend>时间</legend><label><input type=radio name=at value=am onchange="this.form.submit()">上午</label><label><input type=radio name=at value=pm>下午</label></fieldset></form>""",
+    "/quiet": HEAD + """<title>预约</title><h1>选时间</h1><label>时间 <select id=at onchange="fetch('/send', {method: 'POST', body: 'at=1'}).then(() => { document.body.innerHTML = '<h1>已收到</h1>' })"><option value="">请选择</option><option>上午</option></select></label>""",
+    "/blank": HEAD + """<title>预约</title><h1>选时间</h1><form action=/blank><label>时间 <select name=at onchange="this.form.submit()"><option value="">请选择</option><option>上午</option></select></label></form>""",
+    "/again": HEAD + """<title>预约</title><h1>选时间</h1><form action=/again><label>国家 <select name=c onchange="this.form.submit()"><option value="">请选择</option><option>法国</option></select></label><label>城市 <input name=city></label></form>
+<script>document.querySelector('select').value = new URLSearchParams(location.search).get('c') ?? ''</script>""",
 }
 
 
@@ -35,7 +41,7 @@ class Site(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         Site.seen.append(self.path)
-        self.reply(PAGES[self.path].replace("%s", Site.word))
+        self.reply(PAGES[self.path.split("?")[0]].replace("%s", Site.word))
 
     def do_POST(self) -> None:
         Site.got.append(parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True))
@@ -125,6 +131,42 @@ def test_two_groups_of_choices_with_one_name(visit, path: str) -> None:
     assert [(x["label"], x["value"]) for x in r.state["seen"].values()] == [("性别", "男"), ("性别", "女")]
 
 
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("path,cell", [("/jump", 'combobox "时间'), ("/tap", 'radio "上午'), ("/quiet", 'combobox "时间')])
+def test_a_choice_that_submits_by_itself(visit, path: str, cell: str, held: bool) -> None:
+    """一选就自己交的下拉、单选：填完说得出网页自己走了，总账里记着，结论不是“还没交”；他说过先别交的，什么都不再做，先停下来告诉他。"""
+    r = visit(path, "帮我把 {url} 填好，时间选上午" + "，填完先别交" * held)
+    say, text = r.put_in(cell, "上午", "时间选上午")
+    assert say == "allow" and "网页自己走了" in text and "已收到" in text and len(Site.got) == 1, (say, text)
+    step = [x["payload"] for x in Inbox.got if x["kind"] == "errand.step" and x["payload"]["do"] == "fill"][-1]
+    assert (step["state"], step["left"], step["value"]) == ("done", True, "上午")
+    say, why = r.pre("open", {"url": r.state["url"]})
+    assert (say, "告诉他" in why) == (("deny", True) if held else ("allow", False)), why
+    told = r.hook("Stop")["systemMessage"]
+    assert told.startswith("要你看") and "网页自己走了" in told and "还没交" not in told, told
+    r.hook("UserPromptSubmit", prompt="好，知道了", submitted_prompt="好，知道了", prompt_id="s########1")
+    again = r.hook("PreToolUse", tool_name="mcp__errand__open", tool_input={"url": r.state["url"]}, tool_use_id="t9", prompt_id="s########1")
+    assert "permissionDecision" not in again["hookSpecificOutput"] and "pass" in again["hookSpecificOutput"]["updatedInput"], again
+
+
+def test_a_choice_that_comes_back_empty(visit) -> None:
+    """一选网页就重新装了一遍，这一格又空了：没填进去，还是交上去以后换了张新的，看不出，不说没填上，也不说还没交。"""
+    r = visit("/blank", "帮我把 {url} 填好，时间选上午，填好就交")
+    say, text = r.put_in('combobox "时间', "上午", "时间选上午")
+    assert say == "allow" and "网页自己走了" in text and "又是空的" in text and "可能已经交上去了" in text, (say, text)
+    told = r.hook("Stop")["systemMessage"]
+    assert "网页自己走了" in told and "还没交" not in told and "还没按交表的按钮" not in told, told
+
+
+def test_a_choice_that_loads_the_same_page_again(visit) -> None:
+    """一选就把这一页重新装一遍的（选了国家才出城市）：不是走了，照样算填上了。"""
+    r = visit("/again", "帮我把 {url} 填好，国家选法国，城市里昂")
+    say, text = r.put_in('combobox "国家', "法国", "国家选法国")
+    assert say == "allow" and "还是这一页" in text and "自己走了" not in text, (say, text)
+    assert "left" not in [x["payload"] for x in Inbox.got if x["kind"] == "errand.step" and x["payload"]["do"] == "fill"][-1]
+    assert r.put_in('textbox "城市', "里昂", "城市里昂")[0] == "allow" and [x["value"] for x in r.state["seen"].values()] == ["法国", "里昂"]
+
+
 def test_what_the_page_made_of_a_value(visit) -> None:
     """格子只收 8 位，护照号被截短了：清单最前面写着填的是什么、网页留下的是什么，不算按他说的填的；总账里写网站上现在的，另记打进去的。只是隔开了、写法换了的不算改。"""
     r = visit("/cut", "帮我填 {url}，护照号码 EA1234567，手机号码 13800138000，姓名郑小满")
@@ -135,4 +177,4 @@ def test_what_the_page_made_of_a_value(visit) -> None:
     assert [(p["value"], p.get("typed"), p["exact"]) for p in done] == [("EA123456", "EA1234567", False), ("138 0013 8000", None, True), ("郑小满", None, True)]
     say, why = r.click("提交")
     assert say == "ask" and why.split("\n")[1:3] == ["网页改了我填的 1 处：", why.split("\n")[2]] and "护照号码：填的是「EA1234567」，网页留下的是「EA123456」" in why.split("\n")[2], why
-    assert "按你说的、记着的填的 2 处：" in why and "护照号码" not in why.split("按你说的")[1]
+    assert "按你说的、记着的填的 2 处：" in why and "· 护照号码" not in why.split("按你说的")[1], why

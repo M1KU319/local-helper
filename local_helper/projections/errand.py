@@ -32,7 +32,7 @@ def name(p: dict) -> str:
 
 def did(p: dict) -> str:
     """打开、填、点的这一下，一句。"""
-    half = "（做成没有不知道）" * bool(p.get("late"))
+    half = "（做成没有不知道）" * bool(p.get("late")) + "（填完网页自己走了）" * bool(p.get("left"))
     if p["do"] == "open":
         return f"打开 {p['url']}{half}"
     if p["do"] == "click":

@@ -130,7 +130,7 @@ const LONG = 40;
 // 标题、网址、回给模型的一段、报的错最多多少字：网页想写多长写多长，太长了总账放不下（一条 512 KB，gate.py 的 ledger），这一步就没记上
 const TITLE = 300, ADDRESS = 20000, REPLY = 24000, ERROR = 4000;
 const address = (u) => whole(u, ADDRESS);
-const LOAD = 15000, PRESS = 5000;                                   // 从开始点算，最多等网页多久（只管点一下）；点的那一下自己最多多久
+const LOAD = 15000, PRESS = 5000, SETTLE = 500;                     // 从开始点算，最多等网页多久；点的那一下自己最多多久；选了一项以后，给网页多久自己动
 let agent, browser, tab;
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', front: '', items: {}, seen: {}, filled: [], opened: null };
 const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
@@ -295,11 +295,27 @@ async function press(ref, now, landed) {
   }
 }
 
+// 在网页里跑：记一笔，网页自己动身要走（beforeunload）就改掉；换了一张网页，这一笔就没有了
+function stay() {
+  if (window.__errandStay === undefined) { window.__errandStay = true; addEventListener('beforeunload', () => { window.__errandStay = false; }, { once: true }); }
+}
+
+// 填完网页自己走了没有（一选就交、一选就换一页的下拉、单选）：没走 null；走了，等新的一页出来看一眼，回那一页，等不到是 ''。看的时候网页正好在换，也是走了
+async function moved(ref, now, wait) {
+  const { step } = now, until = Date.now() + LOAD, staying = () => step(tab.playwright.evaluate(() => window.__errandStay ?? null)).catch((e) => { if (e instanceof Gone) throw e; return null; });
+  if (wait) await step(tab.playwright.waitForTimeout(SETTLE));
+  if (await staying() === true && await step(at(ref).count()) === 1) return null;
+  while (await staying() === false) { if (Date.now() > until) return ''; await step(tab.playwright.waitForTimeout(200)); }
+  await step(tab.playwright.waitForLoadState({ state: 'domcontentloaded' }));
+  return look(now);
+}
+
 async function fill(args, now) {
   const g = passed('fill', args), { step } = now, { ref, value } = g.input, i = await still(g, now), loc = at(ref);
   const pick = CHOICE.includes(i.role), called = i.label + (i.nth ?? ''), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   const f = { id: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value, was, read: null, call: g.input, t: 0 };
   const landed = () => { f.t = Date.now(); state.filled.push(f); save(); };      // 填上了就算我们填的：他这时按了停，清单上也不写成「页面上已经有的」
+  await step(tab.playwright.evaluate(stay));
   if (i.options) {
     if (!i.options.includes(value.trim())) throw new Error(`没有「${value}」这一项。有这些：${i.options.slice(0, 60).join('、')}${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
     await touch(now, () => loc.selectOption({ label: value.trim() }), landed);
@@ -308,6 +324,14 @@ async function fill(args, now) {
   else if (pick) { if (!(await press(ref, now, landed))) throw new Error(`「${i.label}」选「${value}」：不知道点上没有。先 look 看现在是什么。`); }
   else if (i.readonly) throw new Error('这一格不能直接打字。先 click 它，再在弹出来的列表或日历里 fill 要选的那一项。');
   else await touch(now, () => loc.fill(value), landed);
+  const typed = !pick && !i.options && !['radio', 'checkbox', 'switch'].includes(i.role), next = await moved(ref, now, !typed);
+  if (next !== null) {
+    const same = next && Object.values(state.items).find((x) => keyOf(x) === key), blank = same && !same.value && value !== '不勾';      // 又空了：没填进去，还是交上去以后换了张新的，看不出
+    Object.assign(f, same && !blank ? { value: same.value || value, read: same.value } : { left: true });
+    save();
+    if (same && !blank) return `「${called}」现在是「${f.value}」。填完网页自己换了一遍，还是这一页，现在的页面：\n${next}`;
+    return `「${called}」填了「${value}」，网页自己走了，没有按按钮${blank ? '；现在这一格又是空的' : ''}：可能已经交上去了，也可能没有。马上告诉用户。` + (next ? `现在的页面：\n${next}` : `过了 ${LOAD / 1000} 秒新的一页还没出来，过一会儿用 look 看。`);
+  }
   const got = pick ? value : item(i.role, i.role === 'radio' ? i.choice : '', await step(seeing(loc))).value;
   if (!pick) {
     state.front = await step(front(tab));
