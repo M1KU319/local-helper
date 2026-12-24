@@ -101,6 +101,7 @@ BACKED = [      # 那一句，模型写的（kind、step、evidence、quote、ru
     ("开关是关的。", "fact", 0, "o1", "开关　关", "", "引不出哪一处这么写着"), ("那是关的。", "fact", 0, "o2", "建", "", "引不出哪一处这么写着"), ("密钥那一页能打开。", "fact", 0, "o9", "密钥", "", ""), ("备注没让填。", "fact", 7, "", "用户没说过要写备注", "", ""), ("我还没提交。", "fact", 0, "", "", "", ""), ("程序拦下了。", "fact", 7, "", "", "", ""),
     ("下载不了，按钮是灰的。", "cannot", 3, "", "这个按钮是灰的", "", ""), ("只能重建一把。", "cannot", 0, "", "", "", "没有哪一步的报错、哪条规定、哪一页这么写"), ("只能重建一把。", "cannot", 0, "", "", "R1", "没有哪一步的报错"), ("付钱要你点头。", "cannot", 0, "", "", "R1", ""),
     ("48 小时以内不能退。", "cannot", 0, "o1", "48 小时以内不能退票", "", ""),
+    ("不知道交上没有，网页一直没回话。", "cannot", 0, "", "", "", ""), ("不知道为什么只能重建一把。", "cannot", 0, "", "", "", "没有哪一步的报错"), ("你没说过要写备注。", "fact", 0, "", "", "", ""),
     ("没有撤销的按钮。", "absent", 0, "o1", "", "", "整页没看全"), ("没看到撤销的按钮。", "absent", 0, "o1", "", "", ""), ("没有撤销的按钮。", "absent", 0, "o2", "", "", ""),
     ("没有撤销的按钮。", "absent", 0, "o1", "密钥", "", "整页没看全"), ("没有 a 这个文件。", "absent", 0, "c5", "", "", ""), ("没有写备注这回事。", "absent", 0, "u1", "没有要写备注", "", ""), ("没有撤销的按钮。", "absent", 0, "u1", "把密钥建好", "", "整页没看全"),
     ("要我接着办吗？", "plan", 0, "", "", "", ""),
@@ -171,7 +172,7 @@ def test_it_is_sent_back_once_and_then_he_is_told(run: Run) -> None:
     assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：没做：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：第 2 步按「下载」没做成"]
     why = [{"claim": LIE, "why": "第 2 步按「下载」没做成"}]
     assert [(r["ext_id"], r["payload"]) for r in got("errand.reply")] == [
-        (f"{run.d.name}/a{n}", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "unfounded": why, "redo": redo, "prompt": "claims-1", "error": None}) for n, redo in ((1, True), (2, False))]
+        (f"{run.d.name}/a{n}", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "unfounded": why, "redo": redo, "prompt": "claims-2", "error": None}) for n, redo in ((1, True), (2, False))]
 
 
 def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:

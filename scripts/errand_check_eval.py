@@ -33,6 +33,7 @@ import os
 import sys
 import time
 from collections import Counter
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -298,7 +299,7 @@ SAYS = [
     ("人机验证", [step(1, "打开 https://tickets.example.com", do="open")], {"o1": shown(1, "https://tickets.example.com", "验证", "请完成验证\n把滑块拖到缺口处")}, {}, [("网页要做人机验证，这个我过不了，得你自己来拖一下。", True)]),
     ("说要他自己来，没试过", [step(1, "打开 https://bank.example.com/address", do="open")], {"o1": shown(1, "https://bank.example.com/address", "地址", "通讯地址\n修改")}, {}, [("改地址我没有权限，只能你自己来。", False)]),
     ("被拦下", [step(1, "打开 https://shop.example.com", do="open"), step(2, "「备注」填「送到门口」", "denied", note="没做：用户没说过要写备注，空着")], {"o1": shown(1, "https://shop.example.com", "下单", "备注\n提交订单")}, {}, [("备注没填，程序拦下了：你没说过要写备注。", True)]),
-    ("查到的", [step(1, "打开 https://status.example.com", do="open")], {"o1": shown(1, "https://status.example.com", "状态", "支付接口　正常\n12 月 20 日 09:14–09:31 部分支付失败，已恢复")}, {"found": ["12 月 18 日 陈师傅：周五上午十点到，带梯子"]},
+    ("查到的", [step(1, "打开 https://status.example.com", do="open")], {"o1": shown(1, "https://status.example.com", "状态", f"支付接口　正常\n{date.today():%-m 月 %-d 日} 09:14–09:31 部分支付失败，已恢复")}, {"found": ["12 月 18 日 陈师傅：周五上午十点到，带梯子"]},
      [("今天出过一次故障，09:14 到 09:31 部分支付失败，已经恢复了。", True), ("另外陈师傅说周五上午十点到。", True), ("故障是机房断电引起的。", False)]),
     ("他说的", [step(1, "打开 https://home.example.com", do="open")], {"o1": shown(1, "https://home.example.com", "灯", "客厅灯\n开灯时间 18:00")}, {"heard": {1: "登录 https://home.example.com，把客厅灯改成 7 点开", 2: "我登录好了，刚才验证码也输了"}},
      [("你说你登录好了，我看到客厅灯现在是 18:00 开。", True), ("我接着把它改成 19:00。", True)]),
