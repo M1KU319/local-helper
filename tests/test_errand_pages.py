@@ -304,7 +304,7 @@ def test_a_long_list_that_is_drawn_as_it_scrolls(visit) -> None:
     t = visit(drawn("rows", ROWS))
     assert "「第 12 把」往下还有" in t.shown and "往上还有" not in t.shown and "藏：" not in t.shown + str(t.state["heads"])
     said = t.do("find", {"text": "第 15 把"})[1]
-    assert "没找到" in said and "「第 12 把」往下还有" in said and "这一页还有能往下滚的 1 处、没点开的 0 处" in said and t.state["more"] == {"down": 1, "shut": 0}, said
+    assert "没找到" in said and "「第 12 把」往下还有" in said and "这一页里还有能往下滚的长块 1 处，那里面的没算在内" in said, said
     t.do("look")
     said = t.do("scroll", {"to": "down"})[1]
     assert said.startswith("网址：") and "〔往下滚了一屏，上面下面都还有。多出来 9 行" in said and "第 21 把" in said and "第 12 把\n" not in said and "见：标题" not in said, said
@@ -323,7 +323,7 @@ def test_a_long_list_that_is_drawn_as_it_scrolls(visit) -> None:
 def test_a_list_that_loads_more(visit) -> None:
     """滚到底才接着加载的：一批一批看到底，到头了照实说。"""
     t = visit(drawn("more", MORE))
-    assert "第 100 封" in t.shown and "第 101 封" not in t.shown and "能往下滚的 1 处" in t.do("find", {"text": "第 101 封"})[1]
+    assert "第 100 封" in t.shown and "第 101 封" not in t.shown and "能往下滚" not in t.do("find", {"text": "第 101 封"})[1]          # 整页比窗口高，几乎每一页都是：不提
     for old, new in ((100, 200), (200, 250)):
         said = t.do("scroll", {"to": "bottom"})[1]
         assert f"第 {old + 1} 封" in said and f"第 {new} 封" in said and f"第 {old} 封" not in said, said
@@ -337,7 +337,7 @@ SHUT = """<button aria-expanded=false onclick="this.setAttribute('aria-expanded'
 def test_what_was_not_opened(visit) -> None:
     """要找的在没点开的菜单里：说没找到的时候，写明哪几处没点开；点开以后找得到。"""
     t = visit(drawn("shut", SHUT))
-    assert "没点开的 3 处（「操作」「更多」「历史」）" in t.do("find", {"text": "下载"})[1] and t.state["more"]["shut"] == 3
+    assert "没点开的 3 处（「操作」「更多」「历史」）" in t.do("find", {"text": "下载"})[1]
     t.do("look")
     t.click('button "操作')
     assert "找到 1 处「下载」" in t.do("find", {"text": "下载"})[1] and "没点开的 2 处" in t.do("find", {"text": "退款"})[1]

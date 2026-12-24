@@ -25,7 +25,6 @@ NO_EN = r"\b(?:not|never|without|except|neither|nor|avoid|cannot|dont|(?:rather|
 NO = re.compile(rf"{NO_ZH}|{NO_EN}", re.I)
 AWAY = re.compile(r"算了|免了|除外|以外|之外")                                                               # 值后面的，没有否定的字也是说不要
 ASKS = re.compile(r"吗(?!啡)|呢\W*$|(?<![什怎要那这多])么\W*$|[?？]\W*$|[是能可会应]否|(?<=[^\s我你他那就])还是(?!要|选|填|写|用|去|按|照|改)|(?<!不管)(?<!无论)多少(?!都|也)|\bhow (?:much|many)\b|\b(?:should|shall|can|could|do|must) (?:i|we)\b|\bwhether\b|\bis it\b", re.I)
-SENTENCE = re.compile(r"(?<=[。！？!?\n])|(?<=[.])(?=\s)")
 CLAUSE = re.compile(r"(?<=[，；;。！!？\n])|(?<=,)(?!\d)|(?<=\?)(?=\s|$|[一-鿿])|(?<=\.)(?=\s|$)")
 
 

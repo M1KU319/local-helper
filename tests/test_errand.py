@@ -84,8 +84,8 @@ def grounds(text: str, **more) -> dict:
     found = [value for x in lines if flat(value) and flat(value) in flat(x)] + [w for x in lines for w, d in days(x) if d in [v for _, v in days(value)]] \
         + [m[0] for x in lines if len(long) == 10 for m in [re.search(r"\+?[\d -]*" + " ?-?".join(long), x)] if m] + [m[0] for x in lines if value == "有" and "过敏" in cell for m in [re.search("对.*过敏", x)] if m]
     at = "" if "备注" in cell and len(long) > 6 or not found else found[0]
-    only = re.search("姓名|名字|生日|出生|护照|证件|身份证|电话|手机|邮箱|住址|犯罪|拒签|疾病|病史|过敏|收入|Passport|Email", cell)
-    return {"about": "", "quote": at, "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes", "stands": "now" if at else "none"} | more
+    only = re.search("推荐编号|姓名|名字|生日|出生|护照|证件|身份证|电话|手机|邮箱|住址|犯罪|拒签|疾病|病史|过敏|收入|Passport|Email", cell)
+    return {"who": "用户", "about": "", "quote": at, "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes", "stands": "now" if at else "none"} | more
 
 
 class Model(BaseHTTPRequestHandler):
@@ -448,9 +448,9 @@ def test_the_list_shows_the_whole_sentence(run: Run) -> None:
 
 def test_his_own_words_are_shown(gate) -> None:
     """说得正相反的：拦下的话里是他的原话。"""
-    Model.answer = lambda text: grounds(text, fits="against", quote="不要选旅游签证") if "撑不撑得住" in text else Model.plain(text)
+    Model.answer = lambda text: grounds(text, fits="against", quote="不要选旅游签证", stands="no") if "撑不撑得住" in text else Model.plain(text)
     say, why, _ = gate("fill", {"ref": "e1", "value": "旅游", "basis": "said", "source": "旅游签证"}, form_item(T, "入境目的", "旅游"), "帮我填表。这次不要选旅游签证，太慢了。快点", {})
-    assert say == "deny" and "用户说的是「不要选旅游签证」" in why and "对不上" in why, why
+    assert say == "deny" and "用户说的是「不要选旅游签证」，像是说这个以前的、不要了" in why and "对不上" not in why, why
 
 
 def test_what_is_about_someone_else_is_listed_apart(run: Run) -> None:

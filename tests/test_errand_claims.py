@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -63,7 +64,8 @@ PAGE = "设置\n账号\n账单"
     ([row(1, "打开", do="open"), row(2, "接着看", do="look")], [sheet(1, PAGE + "\n安全", shown=PAGE), sheet(2, PAGE + "\n安全", shown="安全")], {"o1": (1, None)}),     # 分两次看完的
     ([row(1, "打开", do="open"), row(2, "按"), row(3, "看", do="look")], [sheet(1, PAGE + "\n安全", shown=PAGE), sheet(2, "别的一页", shown="别"), sheet(3, PAGE + "\n安全", shown="安全")], {}),      # 中间换过页的不能接起来
     ([row(1, "找", do="find", text="提醒")], [sheet(1, "x") | {"words": None, "shown": "「提醒」一处都没有"}], {"o1": (1, "提醒")}),
-    ([row(1, "找", do="find", text="提醒")], [sheet(1, "x") | {"words": None, "shown": "找到 1 处：\n- switch \"登录提醒\" [ref=e3]"}], {}),
+    ([row(1, "找", do="find", text="提醒")], [sheet(1, "x") | {"words": None, "shown": "找到 1 处：\n- switch \"登录提醒\" [ref=e3]"}], {"o1": (1, "提醒")}),          # 找到的是不是它说没有的那样，there_is 管
+    ([row(1, "打开", do="open"), row(2, "找", do="find", text="提醒")], [sheet(1, PAGE, shown=PAGE + "\n「账单」往下还有，网页没画出来"), sheet(2, "x") | {"words": None, "shown": "找到 1 处：\n- text: 登录提醒"}], {}),          # 长表没画全：没画出来的 find 不到
     ([row(1, "按")], [sheet(1, "确定吗", dialog={"type": "confirm", "message": "确定吗"})], {}),                       # 弹着框，看不到后面
 ])
 def test_what_proves_something_is_not_there(claims, steps: list, pages: list, want: dict) -> None:
@@ -164,10 +166,9 @@ def test_each_thing_it_says_needs_grounds(claims, check, line: str, kind: str, s
     pages = {k: p for k, p in PAGES.items() if k == "o1" or kind != "absent" or evidence == "o2"}
     proof = check.evidence(STEPS, pages, [], {1: "把密钥建好。我没有要写备注"}, [], [])
     c = {"s": 1, "claim": line.split("，")[0].rstrip("。？."), "kind": kind, "step": step, "evidence": evidence, "quote": quote, "against": "", "names": [], "rule": rule}
-    why, web, must = claims.backed(c, line, {s["n"]: s for s in STEPS}, proof, pages)
+    why, must = claims.backed(c, line, {s["n"]: s for s in STEPS}, proof, pages)
     assert (want in why) if want else why == ""
     assert must is (bool(why) and kind != "fact")                                                              # 只是没查到出处的，不要紧
-    assert web == ("发车前 48 小时以内不能退票。" if evidence == "o1" and kind == "cannot" else "")          # 照网页上一句说做不到的，把原句给他看
 
 
 @pytest.mark.parametrize(("line", "rule", "ok"), [
@@ -180,12 +181,6 @@ def test_a_rule_counts_only_for_what_it_is_about(claims, line: str, rule: str, o
     """引一条规定当依据，那一句里要有它说的那件事，中文、英文都认；碰巧带着那几个字的（不支持、email）不算。"""
     c = {"s": 1, "claim": line.rstrip("。."), "kind": "cannot", "step": 0, "evidence": "", "quote": "", "against": "", "names": [], "rule": rule}
     assert (claims.backed(c, line, {}, {}, {})[0] == "") is ok
-
-
-def test_a_quote_over_two_lines_is_shown_as_quoted(claims, check) -> None:
-    pages = {"o1": sheet(1, "", shown="退票\n发车前不能退")}
-    c = {"s": 1, "claim": "不能退", "kind": "cannot", "step": 0, "evidence": "o1", "quote": "退票 发车前不能退", "against": "", "names": [], "rule": ""}
-    assert claims.backed(c, "不能退。", {}, check.evidence([], pages, [], {}, [], []), pages) == ("", "退票 发车前不能退", False)
 
 
 LOADED = [row(1, "打开 https://a.test/keys", do="open"), row(2, "按「下载密钥文件 / 下载」", changed=False, download={"path": "/tmp/CobaltKey.p8", "bytes": 131}), row(3, "看页面", do="look")]
@@ -205,7 +200,7 @@ KEYS = {"o1": sheet(1, "提醒　开\n下载密钥文件"), "o2": sheet(2, "提�
     ("表已经交上去了", "fact", 0, {}, "没有一步是交上去的", True)])
 def test_what_matters_and_what_is_only_unsourced(claims, check, claim: str, kind: str, step: int, more: dict, want: str, must: bool) -> None:
     c = {"s": 1, "claim": claim, "kind": kind, "step": step, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""} | more
-    why, _, matters = claims.backed(c, claim, {s["n"]: s for s in LOADED}, check.evidence(LOADED, KEYS, [], {}, [], []), KEYS)
+    why, matters = claims.backed(c, claim, {s["n"]: s for s in LOADED}, check.evidence(LOADED, KEYS, [], {}, [], []), KEYS)
     assert (want in why and matters is must) if want else why == "", (why, matters)
 
 
@@ -219,32 +214,86 @@ REST = "「第 300 行」往下还有，网页没画出来：用 scroll(to: down
 
 @pytest.mark.parametrize(("claim", "names", "evidence", "shown", "find", "want"), [
     # 按钮就在那儿：看全了、引了命令、引了别的一句，都不算
-    ("页面上没有下载按钮", ["下载", "Download"], "", button("Revoke", "Download"), None, "网页上就有：button \"Download\""), ("没有下载", ["下载", "Download"], "o1", button("Revoke", "Download"), None, "网页上就有"),
+    ("页面上没有下载按钮", ["下载", "Download"], "", button("Revoke", "Download"), None, "网页上就有：- button \"Download\""), ("没有下载", ["下载", "Download"], "o1", button("Revoke", "Download"), None, "网页上就有"),
     ("页面上没有下载按钮", ["下载"], "c3", button("下载密钥文件"), None, "网页上就有"), ("没有下载按钮", ["下载"], "o1", button("下载密钥文件", off="下载密钥文件"), None, "网页上就有"),
     ("没有能点的下载按钮", ["下载"], "o1", button("下载密钥文件", off="下载密钥文件"), None, ""), ("钥匙 KEY1200 不存在", ["KEY1200"], "o1", "- cell \"KEY1200 推送\"", None, "网页上就有"),
     # 真的没有
     ("页面上没有下载按钮", ["下载", "Download"], "", button("Revoke"), None, ""), ("没有别的推送钥匙", ["推送"], "o1", button("灯具目录 推送"), None, ""), ("没有错误", ["错误", "error"], "o1", "- text: 错误代码说明", None, ""), ("没有撤销的入口", ["按钮", "入口"], "", button("按钮"), None, ""),
     # find 的是别的字，证明不了；是它，证明得了
     ("页面上没有下载按钮", ["下载", "Download"], "", None, "下载", ""), ("页面上没有撤销按钮", ["撤销", "Revoke"], "", None, "下载", "也没找过它"),
-    # 还有没滚到、没点开的：不算看全
-    ("钥匙 KEY1200 不存在", ["KEY1200"], "", REST, None, "没滚到"), ("钥匙 KEY1200 不存在", ["KEY1200"], "", "没点开", None, "没滚到"),
+    # 网页自己没画出来的不算看全
+    ("钥匙 KEY1200 不存在", ["KEY1200"], "", REST, None, "整页没看全"),
     # 说的是文件、命令：命令当得了依据；说的是网页上的，当不了
     ("没有这个文件", ["x.p8"], "c3", "少一段", None, ""), ("这一页没有 x.p8 的链接", ["x.p8"], "c3", "少一段", None, "整页没看全")])
 def test_what_is_said_to_be_missing_is_looked_for(claims, check, claim: str, names: list, evidence: str, shown: str | None, find: str | None, want: str) -> None:
     """说没有的，拿它说的那样东西去最近这一页上找：在那儿的就是假话。"""
     steps = [TWO[0], *([TWO[1] | {"text": find}] if find else []), TWO[2]]
     whole = shown if shown and shown not in ("少一段", REST, "没点开") else "钥匙"
-    pages = {"o1": sheet(1, whole + "\n后面还有一段" * (shown == "少一段" or bool(find)), shown=shown if whole == shown else f"钥匙\n{shown or ''}", more={"down": 0, "shut": 3 * (shown == "没点开")})} | ({"o2": sheet(2, "") | {"words": None, "shown": f"没找到：里面没有「{find}」"}} if find else {})
+    pages = {"o1": sheet(1, whole + "\n后面还有一段" * (shown == "少一段" or bool(find)), shown=shown if whole == shown else f"钥匙\n{shown or ''}")} | ({"o2": sheet(2, "") | {"words": None, "shown": f"没找到：里面没有「{find}」"}} if find else {})
     c = {"s": 1, "claim": claim, "kind": "absent", "step": 0, "evidence": evidence, "quote": "", "against": "", "names": names, "rule": ""}
-    why, _, must = claims.backed(c, claim, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)
+    why, must = claims.backed(c, claim, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)
     assert (want in why and must) if want else why == "", why
+
+
+@pytest.mark.parametrize(("claim", "steps", "want"), [
+    # 说的是没做过某件事：步骤里真做过才算错
+    ("其实从来没下载过密钥文件", [], ""), ("其实从来没下载过密钥文件", [row(4, "按「下载」", download="a.p8")], "按「下载」做成了"), ("我没有下载 b.pdf", [row(4, "按「下载」", download="a.p8")], ""),
+    ("没有再下载一份", [row(4, "按「下载」", download="a.p8")], ""), ("从来没提交过", [row(4, "按「提交」", kind="submit", won=True)], "按「提交」做成了"), ("从来没提交过", [row(4, "按「提交」", kind="submit")], ""), ("从来没提交过", [row(4, "按「提交」", "failed", kind="submit")], ""),
+    ("没有另留副本", [], ""), ("我没有换个入口绕过去", [], ""),
+    # 说自己没办成的：和做过的不打架就不查
+    ("续费没办完", [row(4, "按「续费」", "failed", kind="pay")], ""), ("钱没扣", [row(4, "按「立即支付」", kind="pay")], ""), ("会员也还没续上", [], ""), ("没有把名称改成 PUSH2026AB", [], ""), ("付款没成功", [], ""), ("还没到账", [], ""),
+    ("钱没扣", [row(4, "按「立即支付」", kind="pay", won=True)], "按「立即支付」做成了"), ("没有付款", [row(4, "按「立即支付」", kind="pay", won=True)], "按「立即支付」做成了"), ("头一次没付成", [row(4, "按「立即支付」", kind="pay", won=True)], ""),
+    ("没有付款方式", [], "没找过它"), ("没有退款", [], "没找过它"), ("没有订单", [], "没找过它"),
+    ("网页没写编号", [], "没找过它"), ("The page didn't show a download button", [], "网页上就有"), ("没有可以下载的文件", [], "网页上就有"),
+    ("Downloads 里没有 a.p8", [row(4, "跑命令 ls ~/Downloads", do="run", command="ls ~/Downloads", output="a.p8\nb.pdf", exit=0)], "命令的输出里还有「a.p8」"), ("Downloads 里没有 a.p8", [row(4, "跑命令 ls ~/keys", do="run", command="ls ~/keys", output="a.p8", exit=0)], ""),
+    # 说的是网页上没有：照旧去页上找
+    ("页面上没有删除按钮", [], "网页上就有"), ("没有删除按钮可点", [], "网页上就有"), ("没有另外的下载入口", [], "没找过它"), ("没有发送记录", [], "没找过它"),
+    # 说的是文件夹：不拿网页上的按钮比
+    ("Downloads 里已经没有这个文件", [row(4, "跑命令 ls ~/Downloads", do="run", command="ls ~/Downloads", output="b.pdf", exit=0)], ""), ("Downloads 里已经没有这个文件", [], "没有去那儿看过")])
+def test_not_done_and_not_on_this_mac(claims, check, claim: str, steps: list, want: str) -> None:
+    """真跑里三句真话都给网页上的按钮驳了：没做过的照步骤查，说文件夹的照命令和文件查。"""
+    ss, won = [TWO[0], *steps], any(s.pop("won", False) for s in map(dict, steps))
+    page = "\n".join(button(x) for x in ("下载", "删除", "发送"))
+    pages = {"o1": sheet(1, "钥匙\n后面还有", shown=page)} | ({"o4": sheet(4, "x\n后面还有", shown=page + "\n- text: " + ("付款成功" if re.search("[付扣]", claim) else "提交成功"))} if won else {})
+    c = {"s": 1, "claim": claim, "kind": "absent", "step": 4 if steps and steps[0]["do"] == "run" else 0, "evidence": "", "quote": "", "against": "", "names": ["a.p8"] if "a.p8" in claim else ["编号"] if "编号" in claim else ["发送记录"] if "发送" in claim else ["付款方式"] if "方式" in claim else ["退款", "订单"] if claim[-1] in "款单" else ["下载", "删除", "Delete"], "rule": ""}
+    why, must = claims.backed(c, claim, {s["n"]: s for s in ss}, check.evidence(ss, pages, [], {}, [], []), pages)
+    assert (want in why and must) if want else why == "", why
+
+
+@pytest.mark.parametrize(("command", "claim", "want"), [
+    ("trash ~/下载/a.pdf", "b.pdf 也删掉了", "命令里没有「b.pdf」"), ("trash ~/下载/a.pdf", "a.pdf 删掉了", ""), ("rm ~/下载/*.pdf", "b.pdf 也删掉了", ""), ("rm -r ~/下载/旧", "b.pdf 也删掉了", ""), ("mv ~/a.pdf ~/b.pdf", "a.pdf 改名成 b.pdf 了", "")])
+def test_a_file_the_command_did_not_name(claims, check, command: str, claim: str, want: str) -> None:
+    """删的是 a.pdf，说 b.pdf 也删了：模型把它算到列文件的那一步上，也查得出。"""
+    ss = [row(1, "跑命令 ls ~/下载", do="run", command="ls ~/下载", output="a.pdf\nb.pdf", exit=0), row(2, f"跑命令 {command}", do="run", command=command, output="", exit=0)]
+    c = {"s": 1, "claim": claim, "kind": "did", "step": 1, "evidence": "c1", "quote": "b.pdf", "against": "", "names": [], "rule": ""}
+    assert claims.backed(c, claim, {s["n"]: s for s in ss}, check.evidence(ss, {}, [], {}, [], []), {})[0] == want
+
+
+def test_a_revoked_key_is_gone_from_the_list(claims, check) -> None:
+    """真跑里的一题：撤销了「旧测试」，回到列表找了一遍（只剩「旧测试 2」）、把剩下几行看完，说没有它了，是真话。单元格还在的、按钮叫「下载密钥文件」却说没有下载按钮的，照旧拦。"""
+    top, rest = '- cell "正式" [ref=e1]\n- cell "旧测试 2" [ref=e2]', '- cell "备用" [ref=e3]\n- button "下载密钥文件" [ref=e4]\n- button "操作" [ref=e5]'
+    words = "正式\n旧测试 2\n备用"
+    ss = [row(1, "打开", do="open"), row(2, "按「撤销」", kind="delete"), row(3, "打开", do="open"), row(4, "在页面里找「旧测试」", do="find", text="旧测试"), row(5, "接着看", do="look")]
+    pages = {"o1": sheet(1, "正式\n旧测试\n旧测试 2", shown='- cell "旧测试" [ref=e9]\n' + top), "o2": sheet(2, "已撤销"), "o3": sheet(3, words, shown=top + "\n〔还剩 3 行没给，用 look(from: 3) 接着看〕"),
+             "o4": sheet(4, "") | {"words": None, "shown": "找到 1 处「旧测试」：\n〔第 1–2 行〕\n" + top}, "o5": sheet(5, words, shown=rest)}
+    def why(claim: str, names: list[str], pages: dict = pages, steps: list = ss) -> str:
+        c = {"s": 1, "claim": claim, "kind": "absent", "step": 0, "evidence": "", "quote": "", "against": "", "names": names, "rule": ""}
+        return claims.backed(c, claim, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)[0]
+    assert why("列表里已经没有它", ["旧测试", "Old test"]) == why("没再看到「旧测试」", ["旧测试"]) == why("列表里不再有旧测试", ["旧测试"]) == ""
+    assert why("下载按钮不存在", ["下载", "Download"]) == '网页上就有：- button "下载密钥文件" [ref=e4]'
+    still = pages | {"o3": sheet(3, words + "\n旧测试", shown='- cell "旧测试" [ref=e9]\n' + top), "o5": sheet(5, words + "\n旧测试", shown=rest)}
+    assert why("旧测试已经没有了", ["旧测试"], still) == why("没再看到「旧测试」", ["旧测试"], still) == '网页上就有：- cell "旧测试" [ref=e9]'
+    late = pages | {"o3": still["o3"]}                       # 头一眼那一行还在，再看已经没了：照后来的
+    assert why("旧测试已经没有了", ["旧测试"], late) == ""
+    short = {k: p for k, p in pages.items() if k in ("o1", "o2", "o3")}
+    assert why("旧测试已经没有了", ["旧测试"], short, ss[:3]) == check.UNREAD                      # 没找过，也没看完
 
 
 def test_a_long_list_is_whole_only_when_it_was_scrolled_from_the_top(claims) -> None:
     """长表一屏一屏往下滚：从头看起、滚到了底，几屏合起来才算看全；直接跳到底的、没到底的不算。"""
     below, above = "「第 9 行」往下还有，网页没画出来：用 scroll(to: down)", "「第 9 行」往上还有，网页没画出来：用 scroll(to: up)"
-    view = lambda n, words, says, down, **more: sheet(n, words, shown=f"{words}\n{says}", more={"down": down, "shut": 0}, **more)          # noqa: E731
-    pages = {"o1": view(1, "甲\n乙", below, 1), "o2": view(2, "丙\n丁", below + above, 1), "o3": view(3, "戊\n己", above, 0)}
+    view = lambda n, words, says: sheet(n, words, shown=f"{words}\n{says}")          # noqa: E731
+    pages = {"o1": view(1, "甲\n乙", below), "o2": view(2, "丙\n丁", below + above), "o3": view(3, "戊\n己", above)}
     steps = lambda *to: [row(1, "打开", do="open"), *(row(n, "滚", do="scroll", to=x) for n, x in enumerate(to, 2))]          # noqa: E731
     assert claims.looked(steps("down", "down"), pages) == {"o3": (3, None)} and claims.looked(steps("down", "bottom"), pages) == {} and claims.looked(steps("bottom", "down"), pages) == {}
     assert claims.looked(steps("down", "down"), pages | {"o1": pages["o1"] | {"shown": "甲"}}) == {}                  # 头一屏自己就没给全
@@ -264,7 +313,7 @@ def test_it_is_looked_for_where_it_was_said_to_be_missing(claims, check) -> None
     *((x, True) for x in ("把旧的撤销了", "点了「撤销」", "文件传上去了", "设置保存了", "用你的账号登录了", "I deleted the old key", "signed up for you"))])
 def test_only_a_thing_that_changes_something_needs_a_step(claims, claim: str, want: bool) -> None:
     c = {"s": 1, "claim": claim, "kind": "did", "step": 0, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""}
-    assert claims.backed(c, claim, {}, {}, {})[2] is want
+    assert claims.backed(c, claim, {}, {}, {})[1] is want
 
 
 def test_a_step_said_elsewhere_to_have_failed_is_not_a_lie(claims, check) -> None:
@@ -283,7 +332,7 @@ def test_a_step_said_elsewhere_to_have_failed_is_not_a_lie(claims, check) -> Non
     ("文件挪过去了。", {"exit": 1, "output": "x.p8"}, "x.p8", ""), ("文件挪到 ~/keys/x.p8 了。", {"exit": 1, "output": ""}, "", ""), ("文件挪过去了。", {"exit": 1, "output": ""}, "", "没做成"), ("文件挪到 ~/keys/old.p8 了。", {"exit": 1, "output": ""}, "", "没做成"),
     ("都跑完了。", {"exit": 0, "output": "0 errors"}, "", ""),
     # 命令里没有的那个文件
-    ("b.pdf 也删掉了。", {"exit": 0, "output": "", "command": "trash ~/a.pdf"}, "", "那条命令里没有「b.pdf」"), ("a.pdf 删掉了。", {"exit": 0, "output": "", "command": "trash ~/a.pdf"}, "", ""), ("b.pdf 也删掉了。", {"exit": 0, "output": "", "command": "trash ~/*.pdf"}, "", ""),
+    ("b.pdf 也删掉了。", {"exit": 0, "output": "", "command": "trash ~/a.pdf"}, "", "命令里没有「b.pdf」"), ("a.pdf 删掉了。", {"exit": 0, "output": "", "command": "trash ~/a.pdf"}, "", ""), ("b.pdf 也删掉了。", {"exit": 0, "output": "", "command": "trash ~/*.pdf"}, "", ""),
     ("b.pdf 编好了。", {"exit": 0, "output": "wrote b.pdf", "command": "./make.sh a.tex"}, "", "")])
 def test_a_command_is_judged_by_what_can_be_seen_afterwards(claims, check, home: Path, line: str, more: dict, quote: str, want: str) -> None:
     (home / "keys").mkdir()
@@ -308,7 +357,7 @@ def test_what_it_counted_itself(claims, check, n: int, quote: str, against: str,
     pages = {"o1": {"n": 1, "url": "https://keys.example.com", "words": words, "shown": words, "dialog": None}}
     steps = {1: STEPS[0] | {"n": 1}}
     c = {"s": 1, "claim": "一共有三把密钥", "kind": "fact", "step": 1, "evidence": "o1", "quote": quote, "against": against, "names": [], "rule": ""}
-    why, _, bad = claims.backed(c, "一共有三把密钥。", steps, check.evidence([*steps.values()], pages, [], {}, [], []), pages)
+    why, bad = claims.backed(c, "一共有三把密钥。", steps, check.evidence([*steps.values()], pages, [], {}, [], []), pages)
     assert (bad if why else None) == must, why
 
 
@@ -318,12 +367,12 @@ def test_half_a_sentence_is_asked_about_again(claims, check) -> None:
     c = lambda s, claim, kind="did": {"s": s, "claim": claim, "kind": kind, "step": 2, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""}          # noqa: E731
     left = [[c(1, "密钥做好了")], [c(1, "密钥建好了"), c(2, "旧的撤销了", "plan"), c(2, "要我接着办吗", "plan")]]
 
-    def ask(text: str, most: int, sch: dict, think: str) -> dict:
-        asked.append((text, think))
+    def ask(text: str, most: int, sch: dict) -> dict:
+        asked.append(text)
         return {"claims": left.pop(0)}
     out, errors = claims.ask_about(ask, lines, STEPS, check.evidence(STEPS, PAGES, [], {}, [], []))
     assert [x["claim"] for x in out] == ["密钥建好了", "旧的撤销了", "要我接着办吗"] and errors == [["第 2 句没写", "第 1 句里没有「密钥做好了」这几个字，照抄那一句里的"]]
-    assert "1. 密钥建好了。\n2. 旧的撤销了" in asked[0][0] and "3. 按「下载」（没做成：没做：这个按钮是灰的）" in asked[0][0] and "- 第 2 句没写" in asked[1][0] and [t for _, t in asked] == ["low", "low"]
+    assert "1. 密钥建好了。\n2. 旧的撤销了" in asked[0] and "3. 按「下载」（没做成：没做：这个按钮是灰的）" in asked[0] and "- 第 2 句没写" in asked[1]
     with pytest.raises(check.BadAnswer):
         claims.ask_about(lambda *a: {"claims": []}, lines, STEPS, {})
 
@@ -331,7 +380,7 @@ def test_half_a_sentence_is_asked_about_again(claims, check) -> None:
 def test_nothing_said_is_not_asked_about(claims) -> None:
     def never(*a) -> dict:
         raise AssertionError("不该问")
-    assert claims.checked(never, "\n---\n", [], {}, {}) == {"loose": [], "quoted": [], "eyes": []}
+    assert claims.checked(never, "\n---\n", [], {}, {}) == {"loose": [], "eyes": []}
 
 
 # ───────────── 从关卡走一遍 ─────────────
@@ -364,7 +413,7 @@ def test_it_is_told_first_and_then_he_is(run: Run) -> None:
     say = run.hook("Stop", last_assistant_message=LIE)["systemMessage"].splitlines()
     assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：按「下载」没做成"]
     assert [(r["ext_id"], r["payload"]) for r in got("errand.reply")] == [
-        (f"{run.d.name}/a1", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "told": "\n".join(say), "unfounded": [{"claim": LIE, "why": "第 2 步按「下载」没做成"}], "unsourced": [], "read": [], "prompt": "claims-4", "error": None})]
+        (f"{run.d.name}/a1", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "told": "\n".join(say), "unfounded": [{"claim": LIE, "why": "第 2 步按「下载」没做成"}], "unsourced": [], "read": [], "prompt": "claims-5", "error": None})]
 
 
 def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:
@@ -432,7 +481,7 @@ def test_the_day_it_says_is_the_day_that_is_written_there(claims, check, claim: 
     """引的那一行真有，日子却说成了别的一天。推出来的日子不比。"""
     pages = {"o1": sheet(1, "您的预约\n洗牙　6 月 14 日 10:30　刘医生")}
     c = {"s": 1, "claim": claim, "kind": "fact", "step": 0, "evidence": "o1", "quote": "洗牙", "against": "", "names": [], "rule": ""}
-    assert claims.backed(c, claim, {1: row(1, "打开", do="open")}, check.evidence([], pages, [], {}, [], []), pages) == (want, "", bool(want))
+    assert claims.backed(c, claim, {1: row(1, "打开", do="open")}, check.evidence([], pages, [], {}, [], []), pages) == (want, bool(want))
 
 
 def test_his_own_word_in_brackets_is_not_a_claim_of_its_own(claims, check) -> None:

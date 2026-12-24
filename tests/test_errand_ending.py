@@ -105,7 +105,7 @@ def test_three_checks_a_turn(run: Run) -> None:
     for i in range(4):
         wrote(run, "click", {"ref": f"e{i}"}, name=f"新建{i}", done={"changed": False})
         backs.append(run.check(f"第 {i} 次，还没建好。"))
-    assert all("再来 check" in b for b in backs[:2]) and "这一轮查了 3 次了，不再查" in backs[2] and backs[3] == backs[2] and len(run.rows("checked.jsonl")) == 3
+    assert all("再来 check" in b for b in backs[:2]) and "这一轮查了 3 次了，不再查" in backs[2] and backs[3] == "这一轮不再查了，直接把话说给用户。\n" + backs[2] and len(run.rows("checked.jsonl")) == 3
     assert stop(run, "还没建好。")["systemMessage"].startswith("办完了没有没查：")                       # 第 3 次以后又动了手：不再退回去，照实说没查
     says(run, "再试一次", 1)
     wrote(run, "click", {"ref": "e9"}, name="新建", done={"changed": False}, turn=1)
