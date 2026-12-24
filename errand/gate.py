@@ -842,9 +842,27 @@ def place(quote_: str, bits: list[Bit]) -> dict | None:
 
 
 def literal(value: str, text: str, i: dict) -> bool:
-    """这个值原样在这一处：写法不同、中间隔着空格的算，差一个字的不算。"""
+    """这个值原样在这一处：写法不同、中间隔着空格的算，差一个字的不算。邮箱只有 @ 两边的空格不算，少了前面一截的是另一个邮箱。"""
+    if "@" in value:
+        near = lambda s: re.sub(r"\s*@\s*", "@", evenly(s))          # noqa: E731
+        return bool(re.search(rf"(?<![a-z0-9._%+-]){re.escape(near(value))}(?![a-z0-9@]|[.-][a-z0-9])", near(text)))
     tight = lambda s: re.sub(r"[\s-]", "", evenly(s))          # noqa: E731
     return inside(value, text, i) or len(tight(value)) > 4 and bool(re.search(rf"(?<![a-z0-9]){re.escape(tight(value))}(?![a-z0-9])", tight(text)))
+
+
+# 中间不该有空格的：邮箱、网址、电话，和有五个以上数字的编号
+WHOLE_ONE = re.compile(r"[^\s@]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:https?://|www\.)\S+|(?=(?:\D*\d){5})[+(]*[a-z0-9]+(?:[()._/-]+[a-z0-9]+)*", re.I)
+
+
+def unspaced(value: str) -> str:
+    """模型抄邮箱、号码时爱在中间多打一个空格（「lu @example.com」）：去掉空白，和他打的、记着的、查到的一处里完整的一段一模一样，就换成那一段，不退回去让它重写。
+    少一位的、只是一长串里的一截，不算；名字、地址、一句话，空格本来就有意思，不换。"""
+    tight = re.sub(r"\s+", "", value)
+    if tight == value or not WHOLE_ONE.fullmatch(tight):
+        return value
+    whole = re.compile(rf"(?<![A-Za-z0-9@_+%/.-]){re.escape(tight)}(?![A-Za-z0-9@_%/#&=+-]|[.?:][A-Za-z0-9])")
+    texts = [*(r["text"] for r in heard()), *(f["line"] for f in looked_up().values()), *(r["text"] for r in rows("found.jsonl") if not r.get("web") and not made(tight, r["t_ms"]))]
+    return tight if any(whole.search(x) for x in texts) else value
 
 
 # 除了格子的名字和值，那一小句里只剩这些：说得明明白白（spelled_out）
@@ -1670,6 +1688,8 @@ def before(d: dict) -> None:
     if long := payload_bytes(a) > ROOM:                        # 不做，只记开头
         a = {k: v if isinstance(v, bool) else str(v)[:200] for k, v in a.items()}
     i, page = st.get("items", {}).get(a.get("ref"), {}), {k: st.get(k) for k in ("url", "title", "page")}
+    if (k := {"fill": "value", "password": "account"}.get(short)) and not (i.get("options") or i.get("choice")):
+        a[k] = unspaced(a[k])
     at = ({"url": a["url"], "site": None} if short == "open" else dict.fromkeys(("url", "title", "page", "site", "group")) if short == "run" else page | {"site": urlsplit(st.get("url") or "").hostname, "group": None} if short == "answer"
           else page | {"site": i.get("host"), "group": i.get("group")} | ({"form": i.get("form")} if short in ("click", "press") else {}))
     row = {"t_ms": now(), "id": d["tool_use_id"], "session": d["session_id"], "turn": turn(d), "tool": short, "input": a,

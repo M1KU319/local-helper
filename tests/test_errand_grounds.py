@@ -76,6 +76,46 @@ def test_a_number_must_be_there_to_the_digit(fill, label, value, line, ok) -> No
     assert (say == "allow") is ok and (ok or f"「{line}」" in why and "对不上" in why), why
 
 
+@pytest.mark.parametrize("label,value,said,facts,put", [
+    ("邮箱", "zhiyao.lu @example.com", "用 zhiyao.lu@example.com 注册", {}, "zhiyao.lu@example.com"), ("邮箱", "zhiyao.lu@ example.com", HIM, {"f1": "邮箱zhiyao.lu@example.com。"}, "zhiyao.lu@example.com"),
+    ("手机号码", "138 0013 8000", HIM, {"f1": "手机号 13800138000"}, "13800138000"), ("护照号码", "EA 1234567", HIM, {"f1": "护照号 EA1234567，2031 年到期"}, "EA1234567"),
+    ("网址", "https://a.example/ x1", "网址填 https://a.example/x1", {}, "https://a.example/x1")])
+def test_a_space_that_slipped_in(run: Run, label, value, said, facts, put) -> None:  # noqa: F811
+    """模型抄邮箱、号码时多打了一个空格：当场换成原处写着的那几个字，不退回去；记下来的、依据，都是换好的。"""
+    run.hook("UserPromptSubmit", prompt=said, submitted_prompt=said)
+    run.post("mcp__local-helper__about_me", {}, "x", json.dumps({"facts": [{"id": k, "line": v, "created_ms": 1, "changed_ms": 1} for k, v in facts.items()]}))
+    say, why = run.put("e1", T, label).pre("fill", {"ref": "e1", "value": value, "basis": "said", "source": "他说的"})
+    row = run.rows("gate.jsonl")[-1]
+    assert (say, run.given["value"], row["input"]["value"], row["exact"], row["basis"]) == ("allow", put, put, True, "about_me" if facts else "said"), why
+
+
+@pytest.mark.parametrize("label,value,line", [("手机号码", "1380013 800", "手机号 13800138000"), ("手机号码", "138 0013 8001", "手机号 13800138000"), ("邮箱", "lu @example.com", "邮箱 zhiyao.lu@example.com"), ("邮箱", "zhiyao.lu @example.co", "邮箱 zhiyao.lu@example.com"),
+                                              ("护照号码", "EA 123456", "护照号 EA1234567")])
+def test_a_missing_letter_is_not_a_space(run: Run, label, value, line) -> None:  # noqa: F811
+    """去掉空格也对不上的、只是一截的：照旧不算，也不换。"""
+    run.post("mcp__local-helper__about_me", {}, "x", json.dumps({"facts": [{"id": "f1", "line": line, "created_ms": 1, "changed_ms": 1}]}))
+    assert run.put("e1", T, label).pre("fill", {"ref": "e1", "value": value, "basis": "about_me", "source": "f1"})[0] == "deny"
+    assert run.rows("gate.jsonl")[-1]["input"]["value"] == value
+
+
+@pytest.mark.parametrize("label,value,said", [("姓名", "陆 小满", "我叫陆小满"), ("姓名", "ZHANG MINGYUAN", "护照上是 ZHANGMINGYUAN"), ("门牌", "8 号 502", "住 8号502"), ("备注", "晚点 到", "备注写晚点到")])
+def test_a_space_that_belongs(run: Run, label, value, said) -> None:  # noqa: F811
+    """名字、地址、一句话：空格不动，照原来的比法。"""
+    run.hook("UserPromptSubmit", prompt=said, submitted_prompt=said)
+    assert run.put("e1", T, label).pre("fill", {"ref": "e1", "value": value, "basis": "said", "source": said})[0] == "allow"
+    assert run.given["value"] == value and run.rows("gate.jsonl")[-1]["basis"] == "said"
+
+
+def test_a_space_in_the_account(run: Run) -> None:  # noqa: F811
+    """登录用的账号也一样。选项、单选的字不动：要和网页上的一样。"""
+    said = f"登录 https://{SITE}/，账号 lu@example.com"
+    run.hook("UserPromptSubmit", prompt=said, submitted_prompt=said)
+    run.put("e1", T, "密码", type="password", secret="密码").pre("password", {"ref": "e1", "account": "lu @example.com"})
+    assert run.given["account"] == run.rows("gate.jsonl")[-1]["input"]["account"] == "lu@example.com"
+    run.put("e2", S, "账号", options=["lu @example.com", "b@example.com"]).pre("fill", {"ref": "e2", "value": "lu @example.com", "basis": "said", "source": said})
+    assert run.rows("gate.jsonl")[-1]["input"]["value"] == "lu @example.com"
+
+
 # ───────────── 撑不住 ─────────────
 
 @pytest.mark.parametrize("answer,word", [({"fits": "against", "quote": "我 1995 年 5 月 2 日出生"}, "用户说的是「我 1995 年 5 月 2 日出生」，和「1994-05-02」对不上"), ({"fits": "other", "quote": "我 1995 年 5 月 2 日出生", "whose": "王芳"}, "说的是王芳"),
