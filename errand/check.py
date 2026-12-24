@@ -401,7 +401,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     later：交完以后做没做成不知道、不要紧的几步，告诉他一句；risky：交完以后又按了改不回的，要他看；
     report：最后问的那一句 {prompt, page（第几步的网页）, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
     steps：每一步 {n, do, what, state, obs, asked, site, risky}；pages：o 几 → {n, page, words, shown}；seen：走过的每一格现在的值；shown：review() 的。
-    交表的那一下：要他点头的、没跳到别的网站的 click，做成了的，或者网页一直没回话（不知道）的。
+    交表的那一下：要他点头的、没跳到别的网站的 click（表单交到别的域名的算，gate.steps 分），做成了的，或者网页一直没回话（不知道）的。
     交上了：按了以后哪一页上有确认的字和申请号，本机模型也说成了；交表的那一下是这一页以前最后按的那一下。之后再按什么都抹不掉，只看那几步要不要他看。"""
     at = lambda p: [{"step": p["n"], "obs": f"o{p['n']}"}]          # noqa: E731
     order = sorted(pages.values(), key=lambda p: p["n"])

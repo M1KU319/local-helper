@@ -817,6 +817,7 @@ def act(g: dict) -> str:
 def steps() -> tuple[list[dict], dict[str, dict]]:
     """每一步（编号、做了什么、做成没有、做完以后的网页是哪一页），和存下来的每一页（o 几 → 那一页）。
     做成了：存下了网页；没做成：工具报错；拦下：关卡不让；没点头：停下来问了、没做；不知道：放行了，工具没回话，或者回的是网页一直没加载完（LATE）。
+    site：跳到了他没点过名的别的网站（链接、表单里的下一步）；交表的按钮交到别的域名的不算跳走，照样是交表那一下。
     risky：关卡停下来问过、按钮上的字认得出是改不回的动作（撤回、取消、付款……；只是认不出的、打印不算）。"""
     pages, after = {f"o{p['n']}": p for p in rows("pages.jsonl")}, {r["id"]: r for r in rows("after.jsonl")}
     gates = {g["id"]: g for g in rows("gate.jsonl")}
@@ -826,7 +827,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         state = ("done" if obs in pages else "failed" if after.get(i, {}).get("failed") else "refused" if after.get(i, {}).get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" and not begun(g) else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" else None, "asked": g["decision"] == "ask",
-                    "site": g.get("host"), "note": after.get(i, {}).get("failed"),
+                    "site": None if g.get("submits") and not undoable(g.get("name") or "") else g.get("host"), "note": after.get(i, {}).get("failed"),
                     "risky": g["tool"] == "click" and g["decision"] == "ask" and acts(re.sub(r"^(打印|print(?![a-z]))\s*", "", (g.get("name") or "").strip(), flags=re.I))})
     return out, pages
 

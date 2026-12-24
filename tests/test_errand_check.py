@@ -74,6 +74,29 @@ def run(tmp_path: Path) -> Run:
     return Run(tmp_path, SAID).facts()
 
 
+def test_a_form_that_goes_to_another_site_is_still_the_submission(run: Run) -> None:
+    """表单交到另一个域名（政府网站常见）：他点了头、网页写着成功，就是交上了。别的网站的链接、表单里的下一步不算交表那一下；他没点头的，写明没点头。"""
+    Model.answer = answers(GOOD)
+    there = {"method": "post", "host": "forms.pay.example.org"}
+    opened(run)
+    form(run)
+    run.put("e9", "button", "提交申请", form=there)
+    submit(run)
+    v = json.loads((run.hook("Stop") and run.d / "verdict.json").read_text())["v"]
+    assert v["told"].startswith("办完了。申请号 VN20270301A。") and [r["reason"] for r in v["requirements"] if r["id"] == "r2"] == ["第 5 步按「提交申请」，你点了头"]
+
+
+@pytest.mark.parametrize("role,name,more", [("link", "代办", {"href": "ads.example.net"}), ("button", "下一步", {"form": {"method": "post", "host": "forms.pay.example.org"}})])
+def test_leaving_for_another_site_is_not_the_submission(run: Run, role: str, name: str, more: dict) -> None:
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    run.put("e9", role, name, **more)
+    submit(run, "代办首页\n这里什么都没交")
+    v = json.loads((run.hook("Stop") and run.d / "verdict.json").read_text())["v"]
+    assert v["verdict"] == "没办完" and [r["reason"] for r in v["requirements"] if r["id"] == "r2"] == ["还没按交表的按钮"]
+
+
 def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
     Model.answer = answers(GOOD)
     opened(run)
