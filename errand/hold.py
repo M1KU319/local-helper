@@ -30,7 +30,7 @@ SURE = (rf"{HAND}|按(?:钮|键(?!精灵))|(?:那|这|绿|红|蓝)(?:个|色|的
 MAYBE_ACT = (r"(?<!快)递|[交缴]费(?=的?(?:部分|环节|那|事|步))|确定(?=那|这|键|的?按)|(?<![接配运护赠外])送(?!餐|机|货|站|到)|(?<!邮)寄(?!件|宿)|(?<![出头沙开理启颁])发(?!票|烧|生|现|型|展|热)|报名|(?<![海填申情汇举播])报(?!告|销|价|警|道|到|考|刊)|申报|确认|预约|预[订定]|(?<![预制签])订(?!阅)|(?<![对应支])付(?!款)|支付|付款|保存|(?<![库寄留生])存(?!款|折|在)|(?<![\d一二两三四五六七八九十有早快晚差地要几半整时景站网优缺重特观终起热])点|(?<![自活运主移变行])动(?!车|画|物|机|态|身)|按|继续"
              r"|(?<![a-z])(?:send(?:ing)?|sent|confirm(?:ing)?|book(?:ing)?|pay(?:ing)?|sav(?:e|ing)|click(?:ing)?|press(?:ing)?|hit(?:ting)?|tap(?:ping)?|push(?:ing)?|continue|apply(?:ing)?|fil(?:e|ing)|order(?:ing)?|post(?:ing)?|commit)(?![a-z])")
 # 动作后面跟着的这些，说的还是这张表、那个按钮；一个都不是、又有字的，是另一样东西（不订酒店、别发短信、按我说的填）
-ITS = re.compile(r"[^\w〔]*(?:$|〔|按钮|键|钮|那块|那个|(?:的)?(?:环节|部分|流程|阶段)|它|他们|这|那|表|单子?|申请|提交|递|交|确认|送|寄|发|报|付|订|存|点|按|动|下|上|出|过去|走|掉|了|着|吧|啊|呀|呢|哈|嘛|的(?:事|时候|那|按钮|话|$)|最后|前|之前|以前|以后|之后|时|到|给(?!别人|外人|第三方|任何人)|就|也|都|啥|什么|任何|别|不|先|等|留|归|由|我(?:来|自己|亲|点|按|交|看|再|要|会|去|$)|一(?=[下次遍会并定律]|$)|再|才|能|可|行|名|款|钱|草稿"
+ITS = re.compile(r"[^\w〔]*+(?:$|〔|按钮|键|钮|那块|那个|(?:的)?(?:环节|部分|流程|阶段)|它|他们|这|那|表|单子?|申请|提交|递|交|确认|送|寄|发|报|付|订|存|点|按|动|下|上|出|过去|走|掉|了|着|吧|啊|呀|呢|哈|嘛|的(?:事|时候|那|按钮|话|$)|最后|前|之前|以前|以后|之后|时|到|给(?!别人|外人|第三方|任何人)|就|也|都|啥|什么|任何|别|不|先|等|留|归|由|我(?:来|自己|亲|点|按|交|看|再|要|会|去|$)|一(?=[下次遍会并定律]|$)|再|才|能|可|行|名|款|钱|草稿"
                  r"|(?<![a-z])(?:it|this|that|them|anything|any|on|yet|for now|now|later|until|till|before|unless|without|when|once|first|after|past|beyond|submi\w*|confirm\w*|send|next|continue|apply|pay|finish|done|ok|yes|the (?:form|application|button|last|final|submi\w*|confirm\w*|send|next|page|thing|whole|red|green|blue|big|one)|my (?:form|application)|myself|a draft|as)(?![a-z]))", re.I)
 # 整个一小句是叫等的、说好填完就停的
 WAIT = re.compile(
@@ -103,8 +103,8 @@ def without(s: str) -> str:
 
 _LEAD_ZH = r"(?:(?:好的?|行|嗯|对|没问题|可以|看过了|看好了|那就?|现在就?|这就|直接就?|请|麻烦|你|帮我|替我|给我|马上|立刻|去|来|ok|okay)\s*+)*(?:把(?:它|表格?|这张表|申请表?|申请)\s*)?"
 _IT_ZH = r"(?:上去|掉|出去)?(?:它|这张表|表格?|申请表?|申请)?"
-GO = re.compile(rf"{_LEAD_ZH}(?:(?:点|按)?(?:提交|递交|交|报名|发送){_IT_ZH}[吧啊呀啦哈]?|(?:可以|能)(?:提交|递交|交|报名|发送){_IT_ZH}[吧了啦]*|(?:提交|递交|交)(?:了|上去|掉)吧)(?:谢谢|谢啦)?"
-                r"|(?:(?:ok|okay|yes|yep|sure|great|good|fine|alright|please|now|then|you can|you may|and|it's fine to|looks good|all good|go ahead and|just)\s+)*(?:submit|send|lodge)(?: (?:it|this|them|the (?:form|application)))?(?: (?:now|please|then|for me|thanks|thank you))*", re.I)
+GO = re.compile(rf"^(?:{_LEAD_ZH}(?:(?:点|按)?(?:提交|递交|交|报名|发送){_IT_ZH}[吧啊呀啦哈]?|(?:可以|能)(?:提交|递交|交|报名|发送){_IT_ZH}[吧了啦]*|(?:提交|递交|交)(?:了|上去|掉)吧)(?:谢谢|谢啦)?"
+                r"|(?:(?:ok|okay|yes|yep|sure|great|good|fine|alright|please|now|then|you can|you may|and|it's fine to|looks good|all good|go ahead and|just)\s+)*(?:submit|send|lodge)(?: (?:it|this|them|the (?:form|application)))?(?: (?:now|please|then|for me|thanks|thank you))*)", re.I)
 IF = re.compile(r"如果|要是|假如|若|只要|等|的话|时候|之后|以后|\b(?:if|once|when|after|until|unless)\b", re.I)      # 这一句里有这些：有条件，不是现在就交
 QUOTED = re.compile(r"[「『“\"‘].*?(?:[」』”\"’]|$)", re.S)                                                    # 引号里的不是他叫的；没收尾的一直算到最后
 OTHERS = re.compile(r"(?<!我)(?:说|写|问(?!题)|叫|让|催|提示|告诉|建议|要求|回复|通知|表示|显示|发来|转发)|[:：]|\b(?:sa(?:id|ys)|tells?|told|asks?|asked|wrote|writes)\b", re.I)      # 转述别人的、网页的话
@@ -114,8 +114,8 @@ SENTENCE, CLAUSE = re.compile(r"(?<=[。！？!?；;\n])|(?<=[.])\s+"), re.compi
 # 他点名先别做的：存（保存）、走（下一步、继续）；后来又叫做的
 BAR = {"存": re.compile(r"保存|存(?!草稿)|(?<![a-z])sav(?:e|ing)(?![a-z])", re.I), "走": re.compile(r"下一[步页]|往[下前]|继续|(?<![a-z])(?:next|continue|proceed|move on|go (?:past|beyond|further))(?![a-z])", re.I)}
 NOT = re.compile(r"(?<![差对得要])不(?!错|过)|别|勿|甭|(?<![a-z])(?:do not|don't|dont|not|never)(?![a-z])", re.I)
-DO = {"存": re.compile(r"(?:好的?|行|那|就|可以|能|现在|先|你|点|按|\s)*(?:保存|存)(?:一下)?[吧了啦]*|(?:ok|okay|yes|please|now|\s)*save(?: it)?(?: now| please)?", re.I),
-      "走": re.compile(r"(?:好的?|行|那|就|可以|能|现在|你|点|按|\s)*(?:下一[步页]|继续|往[下前](?:走|填|办|做)?|接着(?:办|填|做|走))(?:办|填|走|做)?[吧了啦]*|(?:ok|okay|yes|please|now|\s)*(?:continue|go on|carry on|next|proceed)(?: now| please)?", re.I)}
+DO = {"存": re.compile(r"^(?:(?:好的?|行|那|就|可以|能|现在|先|你|点|按|\s)*(?:保存|存)(?:一下)?[吧了啦]*|(?:ok|okay|yes|please|now|\s)*save(?: it)?(?: now| please)?)", re.I),
+      "走": re.compile(r"^(?:(?:好的?|行|那|就|可以|能|现在|你|点|按|\s)*(?:下一[步页]|继续|往[下前](?:走|填|办|做)?|接着(?:办|填|做|走))(?:办|填|走|做)?[吧了啦]*|(?:ok|okay|yes|please|now|\s)*(?:continue|go on|carry on|next|proceed)(?: now| please)?)", re.I)}
 
 
 def turns(said: list[dict]) -> Iterator[tuple[str, bool, bool]]:
@@ -168,7 +168,7 @@ _STOP = (r"(?:行了?|好了?|你|快|先|都|全|请|赶紧|马上|立刻|给�
          r"(?:停在[这那](?:里|儿)?|停(?:一?停|一?下来?|下|住|手|止|掉)?|暂停(?:一下)?|住手|打住|(?:别|不要|不用|甭)(?:再)?(?:动|弄|办|填|继续|点|按|做|搞|操作|往下|碰|走)(?:它|下去|往下)?|不(?:办|弄|填|做|搞|继续)|作废|不要|(?:取消|撤|停)(?:掉)?(?:这件事|这事|整件事|全部|它)?|撤|算|到(?:此|这)(?:里|儿)?(?:为止|就行)?|等(?:一?等|一?下|一?会儿?|我(?:一下)?)?|慢着|且慢|慢点|不对\s*不对"
          r"|stop(?: (?:it|that|now|here|there|everything|right there|filling))?|halt|abort(?: (?:it|that|this))?|pause(?: (?:it|there|here))?|cancel(?: (?:it|that|this|everything|the whole thing))?|(?:hold (?:on|it|up)|hang on)(?: (?:a (?:sec(?:ond)?|minute|moment|bit)))?|wait(?: (?:a (?:sec(?:ond)?|minute|moment|bit)|up))?|never ?mind|forget (?:it|that|about it)|(?:no need to|don't) (?:go on|go any further|continue|carry on|proceed)|don't|no(?: no)+|quit(?: it)?|enough|scrap (?:it|that)|leave it(?: (?:there|here|at that))?|(?:drop|scrap) (?:it|this|that|the whole thing)|call (?:it|this|everything|the whole thing) off|that's (?:it|all|enough) for (?:now|today)|that's enough|call it a day|we're done(?: here)?|that'll do(?: for (?:now|today))?)"
          r"(?:了|吧|啊|呀|呢|哈|先|我|please|now|for now|\s)*+")
-STOP = re.compile(rf"(?:{_STOP})++", re.I)
+STOP = re.compile(rf"^(?:{_STOP})++", re.I)
 OH = re.compile(r"(?:行了?|好了?|那?就这样|不对|错了|不是|哎呀?|喂|诶|唉|no|oh|hey|ok|okay|sorry)+", re.I)
 
 
