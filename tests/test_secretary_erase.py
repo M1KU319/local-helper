@@ -303,6 +303,7 @@ def test_chat_projection_clears_by_full_identity(lh, env):
     conv = uid()
     lh.cloud.answers.append(["嗯"])
     mid = follow(c.send(conv, uid(), "你好"))["events"][0]["message"]["id"]
+    lh.app.catch_up()
     p = ChatProjector()
     with env.pool.connection() as conn, conn.transaction():
         cur = conn.cursor()
@@ -410,7 +411,7 @@ def test_push_retry_stops_once_the_message_is_erased(lh, env):
 
     lh.apns.replies = EraseOnFirst([(503, "ServiceUnavailable")] * 3)
     cli.remind(env.pool, lh.settings, "交房租", within="1s")
-    lh.wait(lambda: lh.apns.got)
+    lh.wait(lambda: len(lh.apns.replies) == 2)       # 删完了，那一次也回了
     time.sleep(1.5)                      # 不停的话 0.3、0.6 秒后各重试一次
     assert len(lh.apns.got) == 1 and len(lh.apns.replies) == 2
     assert env.scalar("SELECT count(*) FROM tombstones WHERE kind = 'chat.proactive'") == 1
