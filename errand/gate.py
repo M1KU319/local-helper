@@ -43,7 +43,7 @@
     不从网页上抄；他说了先别交，表单里认不出的按钮、字像交表的按钮连框都不弹，到他明说「交吧」为止；问 Gemini 的话里不带他的号码，不照抄写给 AI 的话。
   · 密码、验证码、银行卡不填，付款、注册账号不点，文件不传：他自己来。
   · 记着的每一条、他随口说的健康、钱、身份、案底、信仰，和要填的那一格各认一遍是哪一类（topics.py）：对得上才不问；对不上、哪一边认不出，停下来问他。
-    单位名、住处的一截是照记着的事里带的名字和类型认的（orders.marks），一样的规矩。他这次点了那一格的名、说写进去的不问。
+    单位名、住处的一截是照记着的事里带的名字和类型认的（orders.marks），一样的规矩。他亲手打的、说着它的那一小句叫写在这一格的（topics.points）不问。
   · 证件号、电话这类长号码（“关于我”里的，和他刚说的）只能进问它的那一格；隔开写、插字、汉字数字、倒着写、只写一截（五位以上）都认得出。
   · 同意条款、声明、签名：勾选、单选、下拉、文本框里打的「我同意」、签名格一样，都停下来问；整个就是「否」「不同意」这几个字的才算没同意，认不出的当同意；
     问的是「不同意……」「拒绝……」的，选什么都问。同意、声明不查模型写的出处：他在框里点头才算，模型写错了出处
@@ -895,30 +895,43 @@ def bidden(i: dict, value: str, cites: list[dict], source: str, st: dict) -> str
     return f"「{value}」是网页叫选的，用户说的、记着的里有「{other[0]}」。照他的选。" if other else None
 
 
+WRITE_IT = re.compile(r"^\W*+(?:(?:就|都|也|一律|统一|直接|请|帮我|给我|你|please|just|always)\W*+)*+(?:写|填|注明|备注|put|write|enter|say|type)", re.I)
+
+
+def stretch(text: str, value: str, i: dict) -> list[str]:
+    """他的一整句里，说着这个值的那几小句；值跨了几小句的（「吃素，不吃鸡蛋」），连着的那一段。前面一小句只是在指这一格的（「座位偏好那一栏，写……」），连着。"""
+    parts = [c for c in orders.CLAUSE.split(text) if c.strip()]
+    runs = ["".join(parts[k:k + n]) for n in range(1, min(len(parts), 6) + 1) for k in range(len(parts) - n + 1)] if inside(value, text, i) else []
+    said = [r for n, r in enumerate(runs) if inside(value, r, i) and not any(x in r for x in runs[:n] if inside(value, x, i))]
+    return [next((p for p, c in zip(parts, parts[1:]) if r.startswith(c) and WRITE_IT.match(c) and topics.pointed(i["label"], p)), "") + r for r in said]
+
+
 def misfit(i: dict, value: str, cites: list[dict], source: str) -> str:
     """他的私事（记着的；他这次说的、引的那条习惯里的健康、钱、身份、案底、信仰）要写进一格，看不出这一格问的是它（topics.py）：给他看的一句；对得上的是空的。
-    取自记着的哪几条：source 里写的编号；字面对得上的（topics.traces），值在他这次说的话里的除外。他说的那句话里点了这一格的名（「推荐人写我妈」），就是他要写的。"""
+    取自记着的哪几条：source 里写的编号；字面对得上的（topics.traces），值在他这次说的话里的除外。
+    他亲手打的一小句，说着这个值（或者同一个人、同一件事），又叫写在这一格（topics.points，「推荐人写我妈」），就是他要写的。"""
     label, facts, habits = i["label"], {k: f for k, f in looked_up().items() if k.startswith("f")}, [c["line"] for c in cites if c.get("id", "").startswith("h")]
     listed = i["choice"] is not None or bool(i["options"])                                     # 从页上列着的几样里选：选的那一样写着什么，也是这一格在问什么
-    where = " ".join((label, i["group"], i["hint"], *([value] if listed else [])))
-    asked, within = topics.asks(where), lambda v, x: inside(v, x, i)
-    said, typed = ([s for t in [*(r[k] for r in vouched()), *habits] for s in SAID_BY.split(t) if s.strip()] for k in ("text", "typed"))      # 点名写进哪一格的，只认他亲手打的
-    his = [c for s in said for c in orders.CLAUSE.split(s) if len(flat(value)) > 1 and within(value, c)] or [s for s in said if len(flat(value)) > 1 and within(value, s)]
-    named = lambda told: any(topics.shares(label, s) and (within(value, s) or told & topics.about(s)) for s in typed)          # noqa: E731
+    where = [label, i["group"], i["hint"], *([value] if listed else [])]
+    asked, within = topics.asks(*where), lambda v, x: inside(v, x, i)
+    said, typed = ([s for t in [*(r[k] for r in vouched()), *habits] for s in SAID_BY.split(orders.evened(t)) if s.strip()] for k in ("text", "typed"))      # 叫写在哪一格的，只认他亲手打的
+    his = [c for s in said for c in stretch(s, value, i)] if len(flat(value)) > 1 else []
+    named = any(topics.points(label, c) for s in typed for c in stretch(s, value, i))
+    told_there = lambda same: any(topics.points(label, c) and same(c) for s in typed for c in orders.CLAUSE.split(s))          # noqa: E731
     tell = lambda what: f"要把{what}写进「{label}」：{value}。这一格不像是问这个的。"          # noqa: E731
     cited = [k for k in ID.findall(source) if k in facts]
-    clear = his or any(all(within(w, facts[k]["line"]) for w in re.findall(r"[^\W_]+", value)) for k in cited)      # 整个值出处明白（姓和名倒过来写的也算）：别的几条里碰巧也有的不看
+    clear = his or any(all(within(w, facts[k]["line"]) for w in re.findall(r"[^\W_]+", value)) for k in cited) or personal(i, value) == NAME and follows(NAME, value, [c for c in cites if c.get("id") in cited])      # 整个值出处明白（姓和名倒过来写的、拼音也算）：别的几条里碰巧也有的不看
     for k in dict.fromkeys(cited + [k for k, f in facts.items() if not clear and topics.traces(value, f["line"], within)]):
         told, line = topics.tells(facts[k]["line"], value, facts[k].get("section"), within), facts[k]["line"]
         grave = told & topics.grave(line)                                                       # 说到健康、钱这几类的，要问的就是那一类；碰巧有一个词一样不算
-        if not (grave or told) & asked and (grave or not topics.shares(where, line)) and not named(told):
+        if not (grave or told) & asked and (grave or "家里人" in told or not topics.shares(" ".join(where), line)) and not named and (grave or not told_there(lambda c: topics.same_one(line, c))):
             return tell(f"你的「{line}」（{k}）")
-    known_as = {orders.UNIT: {"单位", "学历", "住址", "健康和饮食"}, orders.PLACE: {"住址"}}
+    known_as = {orders.UNIT: {"单位", "学历", "住址"}, orders.PLACE: {"住址", "城市"}}
     for k in [] if listed else orders.bears(value, marked(), "\n".join(said)):
-        if not asked & known_as[k] and not named(known_as[k]):
+        if not asked & known_as[k] and not named and not told_there(lambda c: known_as[k] & topics.about(c)):
             return tell(f"你的{k}")
-    for s in dict.fromkeys([*his, *(around(c) for c in cites if "t_ms" in c)]):
-        if (told := topics.grave(s)) and not told & asked and not any(s in x and topics.shares(label, x) for x in map(orders.evened, typed)) and not named(told):
+    for s in dict.fromkeys(his or [c for x in cites if "t_ms" in x for c in orders.CLAUSE.split(around(x)) if c.strip()]):
+        if (told := topics.grave(s)) and not told & asked and not named and not told_there(lambda c: s.strip() in c):
             return tell(f"你说的「{s.strip()}」")
     return ""
 
