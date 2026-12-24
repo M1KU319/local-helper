@@ -38,15 +38,15 @@ THINGS = {t: (k, re.compile(p, re.I), up) for k, t, p, up in (
     ("入境", "逾期", r"逾期|滞留|overstay", None), ("入境", "遣返", r"驱逐|遣返|遣送|deport|removed from", None), ("入境", "吊销", r"吊销", None), ("入境", "非法入境", r"非法(?:入境|居留|停留)", None))}
 TOPIC = re.compile(r"(?:健康|身体)(?!问题)|精神状况|\b(?:health\w*|medical)\b(?! (?:condition|treatment|problem|issue))", re.I)      # 只说了是哪方面，没说有什么：「身体健康」
 
-_WORD = "(?:" + "|".join(p.pattern for p in GRAVE.values()) + r")(?:\w*[a-z])?"
+_WORD = "(?:" + "|".join(p.pattern for p in GRAVE.values()) + r")[a-z]*+"
 _ANY = rf"{_WORD}(?:(?: (?=[a-z]))?(?!被){_WORD})*"                             # 「刑事犯罪」「criminal convictions」是一样
 NOT = re.compile(r"不|没|无|未|非(?!法)|否|别|\b(?:no|not|never|none|nor|neither|without|false|nil|nope|cannot)\b|n't\b", re.I)
 _NOT = r"(?:没有?|无|未曾?|不(?:曾|存在|具有|患有|是|(?=过敏))|非(?!法)|\b(?:no|not|never|none|nor|neither|without)\b|n't\b)"
 _FILL = (r"(?:有|被|受到?|遭|过|得|患|犯|做|曾|因|任何|什么|哪个|国家|其[他它]|重大|严重|慢性|遗传|这[些类样]|那[些类样]|上述|以上|以下|下列|的|\s|\b(?:been|be|have|has|had|having|am|is|are|was|were|ever|any|an?|the|of|by|previous(?:ly)?|prior"
          r"|known|other|such|suffer(?:ed|ing)?|from|serious|major|chronic|current(?:ly)?|get|got|to|past|with|infectious|contagious|history|records?)\b)")
 _TAIL = r"(?:记录|史|经历|情况|的|过|[两几三这那]|[项样个]|\s|\b(?:history|records?|conditions?|a|an|visas?|entry|for|to|any|of)\b)"
-_MORE = (rf"(?:{_TAIL}*(?:(?:或者?|\bor\b)\s*{_FILL}*|(?:和|、|及|以及|与|/|\band\b)\s*(?!被|有))|\s+(?:of|by|for|from|with|to)\s+(?:any |an? |the )?)")      # 否定管到后面的几样；「没有犯罪记录、被拒签过」的后一半不归它管
-JOINED = re.compile(rf"{_NOT}{_FILL}*{_ANY}(?:{_MORE}{_ANY})*{_TAIL}*|{_ANY}(?:记录|史|经历|情况|的[事话]?|这?回?事|\s|history|records?)*\s*[:：]?\s*(?:都|是|也|全|从来)*(?:没有?过?|无|否|none|no|nil)\W*$", re.I)      # 「没被拒签过」「没有犯罪记录和拒签史」；「犯罪记录：无」
+_MORE = (rf"(?:{_TAIL}*(?:(?:或者?|\bor\b)\s*+{_FILL}*|(?:和|、|及|以及|与|/|\band\b)\s*(?!被|有))|\s+(?:of|by|for|from|with|to)\s+(?:any |an? |the )?)")      # 否定管到后面的几样；「没有犯罪记录、被拒签过」的后一半不归它管
+JOINED = re.compile(rf"{_NOT}{_FILL}*{_ANY}(?:{_MORE}{_ANY})*{_TAIL}*|{_ANY}(?:记录|史|经历|情况|的[事话]?|这?回?事|\s|history|records?)*+[:：]?\s*+(?:都|是|也|全|从来)*(?:没有?过?|无|否|none|no|nil)\W*$", re.I)      # 「没被拒签过」「没有犯罪记录和拒签史」；「犯罪记录：无」
 LISTED = re.compile(rf"(?<=[a-z]),\s*(?:or\s+|and\s+)?(?={_ANY}\b[^,.;]*\b(?:or|and)\b|(?<=, or ){_ANY}|(?<=, and ){_ANY})", re.I)                             # 「arrested, convicted or charged」是一串，不是三小句
 ASKING = re.compile(r"有无|有没有|是否|是不是|有否|有或(?:没有|无)|有/无|是/否|\byes ?(?:/|or) ?no\b|\b(?:whether )?or not\b|过没有?(?=\W*$)"
                     r"|(?:如果?|若|要是)?(?:没有|无)(?:的话|者|则)?\s*[，,]?\s*(?:请|可以?|就)?(?:填写?|写|选|勾|留空|跳过|不填)[^，。；）)]{0,6}|\bif (?:none|not|no)\b[^.)]*", re.I)      # 问法里的这些不是说没有

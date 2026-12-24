@@ -54,7 +54,7 @@ CONFIRMED = re.compile(r"提交成功|已提交|成功提交|申请成功|报名
                        r"we have received|received your|(application|form|booking|request) (has been )?received|thank you for (your )?(application|submission|applying)|"
                        r"application (is )?complete", re.I)
 NUMBER = re.compile(r"(?:申请号|申请编号|受理号|受理编号|报名号|预约号|确认号|参考号|流水号|编号|(?<!电话|手机|护照|证件|份证)号码|单号|\b(?:application|booking|appointment|registration|order|ticket|request) (?:no\.?|number|id)|confirmation (?:no|number|code)|"
-                    r"reference(?: (?:no|number|code))?|ref\.?(?: no\.?)?|tracking (?:no|number))\s*(?:[是为]|is\b)?\s*[:：#]?\s*([A-Z0-9][A-Z0-9-]{4,})", re.I)
+                    r"reference(?: (?:no|number|code))?|ref\.?(?: no\.?)?|tracking (?:no|number))\s*+(?:[是为]|is\b)?\s*+[:：#]?\s*+([A-Z0-9][A-Z0-9-]{4,})", re.I)
 FAILED = re.compile(r"失败|出错|错误|不能为空|请填写|格式不正确|格式不对|未受理|没有受理|不予受理|\berror\b|\bfailed\b|invalid|is required|try again|not accepted", re.I)
 PENDING = re.compile(r"处理中|正在处理|正在提交|请稍候|请稍后|稍后再|服务器(错误|繁忙|异常|出错)|系统(繁忙|异常|维护)|(http|错误|error|状态码)\s*5\d\d\b|\b5\d\d\s*(error|错误|bad|service|internal|gateway)|"
                      r"bad gateway|service unavailable|internal server error|gateway time-?out|processing|pending", re.I)      # 交了以后确认不了：看不出，先于 FAILED 查

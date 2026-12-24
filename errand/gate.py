@@ -101,7 +101,8 @@ AGREE = re.compile(r"同意|接受|条款|声明|承诺|授权|协议|隐私|知
 AGREE_HOW = "同意、声明这一类用 fill 填「勾上」（选项写那一项的字），basis 写 guess，source 写为什么要勾。程序会弹框请用户点头，他点了才勾；不要在对话里另外问他。"
 SIGN = re.compile(r"签名|签字|签署|signature|\bsign\b(?![ -]?(?:in|up|on|out)\b)|initials", re.I)
 ANSWER = re.compile(rf"{YES_NO.pattern}|是的|不是|有的|没|需要|不需要|不用|y|n|none", re.I)                 # 是、否这类回答：一处出处都没有的，弹框问
-REPLY = re.compile(rf"(?:{ANSWER.pattern}|我|都|全|也|就|是|填|选|写|答|说|过|从来|这|那|上面|第?[\d一二两三四五六七八九十几]+|[个格项条]|问题|吧|的|了|啊|嗯|对|\b(?:i|have|not|never|all|both|to|of|them|those|these|the|for|answer|is|it)\b|[\W_])+", re.I)      # 他那一小句只有这些：是在回它停下来问的那一问（replied）
+REPLY = re.compile(r"(?:(?<![a-z])(?:yes|no|none|true|false|y|n|i|have|not|never|all|both|to|of|them|those|these|the|for|answer|is|it)(?![a-z])|不需要|不[是用]|需要|从来|上面|问题|第?[\d一二两三四五六七八九十几]++"
+                   r"|[是否有无没我都全也就填选写答说过这那个格项条吧的了啊嗯对]|[\W_])++", re.I)      # 他那一小句只有这些：是在回它停下来问的那一问（replied）
 CONSENT = re.compile(r"同意|接受|授权|允许|愿意|自愿|agree|accept|consent|authori[sz]|\ballow\b|permission", re.I)      # 问的是同不同意：没依据就答「否」，不用问
 KNOWS = re.compile(r"明白|了解|知道|清楚|理解|将被|会被|\b(?:understand|aware|(?:will|may) be)\b", re.I)                    # 「我明白信息不实将被拒签」：说的是后果，不是他有没有过
 REFUSED = re.compile(r"(?:我)?(?:否|不|不是|不同意|不接受|不愿意?|不需要|不要|不用|不授权|不允许|不参加|不服从|拒绝|无|没有|无需|暂不同意)|no|none|never|n|disagree|decline|reject|refuse|no,? thank(?:s| you)"

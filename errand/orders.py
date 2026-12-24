@@ -77,7 +77,7 @@ HOLD = re.compile(rf"{MYSELF}|{NOT}(?:(?!忘|漏|不|填|写|选|管|改|[，,�
                   r"|\b(?:do not|don't|not|never|shouldn't|must not|mustn't|without|no need to|avoid|stop before|wait before|before you|before)\b(?!\s+(?:forget|miss))[^,.;!?]{0,30}?\b(?:submit(?:ting)?|send(?:ing)?|lodg(?:e|ing)|fil(?:e|ing) it|apply(?:ing)?|hand(?:ing)? (?:it )?in)\b"
                   r"|\b(?:submit|send) (?:it )?(?:later|tomorrow|tonight|after|when|once|only)\b|\b(?:i'll|i will|let me|i want to|i'm going to)\b[^,.;!?]{0,12}\b(?:submit|send)\b|\bhold (?:off|on)\b|\b(?:only|just) fill\b(?!.*\bsubmit)|\bfill only\b|\bno submission\b|^(?:please )?(?:wait|stop)$"
                   r"|\bleave (?:the )?(?:submi\w+|sending|(?:final|last) (?:step|click))\b[^,.;!?]{0,20}\b(?:to|for) me\b|\bbefore it goes in\b|(?:^|\b(?:then|and|please|just) )stop (?:at|on|once|when|after|there|right)\b|\bleave it (?:there|here|for now|at that|as (?:it )?is)\b|\b(?:i'll|i will)\b[^,.;!?]{0,8}\b(?:hand it in|lodge it|file it|do (?:it|the rest|the submission) (?:later|tonight|tomorrow|myself))\b|(?<!not )(?<!n't )\bsave\b[^,.;!?]{0,15}\bdraft\b|\bwait (?:for|until|till)\b[^,.;!?]{0,12}\b(?:me|my|i)\b", re.I)
-_LEAD_ZH = r"(?:(?:好的?|行|嗯+|对|没问题|可以|看过了|看好了|那就|现在就|这就|直接就|那|请|麻烦你?|你|帮我|替我|给我|现在|直接|马上|立刻|去|来|ok|okay)\s*)*(?:把(?:它|表格?|这张表|申请表?|申请)\s*)?"
+_LEAD_ZH = r"(?:(?:好的?|行|嗯|对|没问题|可以|看过了|看好了|那就?|现在就?|这就|直接就?|请|麻烦|你|帮我|替我|给我|马上|立刻|去|来|ok|okay)\s*+)*(?:把(?:它|表格?|这张表|申请表?|申请)\s*)?"
 _IT_ZH = r"(?:上去|掉|出去)?(?:它|这张表|表格?|申请表?|申请)?"
 GO = re.compile(rf"{_LEAD_ZH}(?:(?:点|按)?(?:提交|递交|交|报名|发送){_IT_ZH}[吧啊呀啦哈]?|(?:可以|能)(?:提交|递交|交|报名|发送){_IT_ZH}[吧了啦]*|(?:提交|递交|交)(?:了|上去|掉)吧)(?:谢谢|谢啦)?"
                 r"|(?:(?:ok|okay|yes|yep|sure|great|good|fine|alright|please|now|then|you can|you may|and|it's fine to|looks good|all good|go ahead and|just)\s+)*(?:submit|send|lodge)(?: (?:it|this|them|the (?:form|application)))?(?: (?:now|please|then|for me|thanks|thank you))*", re.I)
@@ -104,7 +104,7 @@ PAST = re.compile(rf"{AGO}|{OVER}|搬[走离出]|卖[了掉]", re.I)            
 PAST_AFTER = re.compile(rf"{PAST.pattern}|搬(?!进|来|入|过[来去])|换[了新掉过]|退掉|裁[了掉]|\bbefore\W*$", re.I)                       # 值后面的：「晨曦路 3 号搬走了」
 INTO = re.compile(r"\s*(?:已经?|就|都|要|想)?(?:改|换|变更?|调整?|挪|搬)(?:成|到|为|去|至)|\s+(?:is |was |has been |have |had )?(?:changed|moved|switched|updated|renamed) to\b", re.I)      # 紧跟在值后面的：「从 A 改成 B」，A 是以前的
 MOVED = re.compile(r"\b(?:mov|chang|switch|updat|renam|relocat)\w*\b[^,.;]*\bfrom\s*$", re.I)                         # 「moved from A to B」的 A；「from London to Paris」不是
-PAST_NEXT = re.compile(rf"(?:已经?|早就?|都|就|现在|这个?|那个?|它|是|也)*(?:{AGO}|{OVER}|搬[走离了]*)[了的]*|(?:it'?s |it is |this is |that'?s |has |now )*(?:expired|old|no longer \w+)", re.I)      # 「护照 E123，已经作废了」：后面一小句整个就是这个
+PAST_NEXT = re.compile(rf"(?:已经?|早|都|就|现在|这个?|那个?|它|是|也)*(?:{AGO}|{OVER}|搬[走离了]*)[了的]*|(?:it'?s |it is |this is |that'?s |has |now )*(?:expired|old|no longer \w+)", re.I)      # 「护照 E123，已经作废了」：后面一小句整个就是这个
 PAST_ASKED = re.compile(rf"{AGO}|曾(?!祖|孙)|[去到来住用叫做读学被受]过|上一?[次个任]|经历|履历|历史|\b(?:ever|past|prior|history|maiden)\b|\blast (?:address|employer|job|visit|trip|passport|residence)", re.I)      # 格子问的就是以前的
 SINCE = re.compile(r"现在|目前|如今|\bnow\b", re.I)                                                                # 「以前住 A 现在住 B」：B 不是以前的
 BY = re.compile(r"(?:\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号]|[底初末])?|\d{1,2}\s*日|\d{1,2}\s*点(?:半|\s*\d{1,2}\s*分?)?|\d{1,2}:\d{2}|(?:周|星期|礼拜)[一二三四五六日天]|[今明后]天|[年月]底|周末|下个?[周月]|[中下]午|晚上|下班)\s*(?:之前|以前)(?!\s*(?:我|都|一直|就|还)*[住用叫是在的做当])")      # 「3 月 1 日之前到」是截止
