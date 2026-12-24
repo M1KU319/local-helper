@@ -1035,6 +1035,9 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
 
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
     days = plan.get("days") or []
+    loose = bool(days and not (f or t))         # 只说到了以后哪几天，没说查哪段时间：日历找那几天的，别的都不照时间筛
+    if loose:
+        f, t = (datetime.combine(d, datetime.min.time(), now.tzinfo) for d in (days[0], days[-1] + timedelta(days=1)))
     missing = [] if missing is None else missing
     failed: list[dict] = []                     # 按意思搜没做成（query.search 的 vector）
     crowded: set[str] = set()                   # 对上的比取的多的
@@ -1059,7 +1062,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     if clipped:
         missing.append("以前的记录里说到那几天的不止这些，只找了最近的一部分")
     weights = query.rarity(conn, word_weights(question, plan))
-    ahead = bool(f and f >= now)                # 问的全是以后：那段时间里只有日历，要找的是说到它的
+    ahead = loose or bool(f and f >= now)       # 问的全是以后：那段时间里只有日历，要找的是说到它的
     if ahead:
         f = t = gap = None
     span = {"t_from": f, "t_to": t, "but": [gap] if gap else []}         # 只在他问的那段时间里找
@@ -1782,7 +1785,7 @@ class Gateway:
                fresh: looked.Fresh | None = None) -> None:
         """本机的前两步，结果一路记进 rec（rec 要带 usage）：定查什么（再另问一次还有哪些说法）→ 在本机查。conversation：他在对话里问的才有；
         模型定了时间、话里又说了是哪段时间的（「昨天晚上」），照程序算的查（when.asked_span，说法记进 plan 的 said），不照模型定的；
-        模型说他没说时间的，不替它填。t_event 带着他那里的时区（now）。没查全的地方一条一句记进 rec["missing"]（given 给模型看）。
+        模型说他没说时间的，不替它填：话里说到了以后哪几天的，只多找说到那几天的。t_event 带着他那里的时区（now）。没查全的地方一条一句记进 rec["missing"]（given 给模型看）。
         done：这个对话前几轮，给模型看的是最近的 HISTORY 轮。facts：找同一个人别的叫法时用的记着的事，不给是在用的全部。
         fresh：看检查清单的一条，从什么时候看起由它定（见 gather）。"""
         rec["prompts"] = {**rec.get("prompts", {}), "plan": PLAN_VERSION, "also": ALSO_VERSION}
@@ -1800,6 +1803,9 @@ class Gateway:
             if gap:
                 plan["gap"] = [x.astimezone(timezone.utc) for x in gap]
         days = when.days_ahead(plan["from"], plan["to"], t_event, ABOUT_SPAN)
+        if conversation and not (plan["from"] or plan["to"]):       # 没有时间可筛，话里却说到了以后的哪几天（「这周六的课还上吗」）
+            named = {d for _, d in when.named_days(question, t_event.date(), True) if d >= t_event.date()}
+            days = sorted(named) if len(named) <= ABOUT_SPAN else []
         if plan["from"] and plan["to"] and plan["from"] < t_event < plan["to"] and "gap" not in plan:
             plan["to"] = t_event.astimezone(timezone.utc)
         if fresh:                       # 不靠模型读对问句里写的时间
