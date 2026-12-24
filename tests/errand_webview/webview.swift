@@ -4,9 +4,11 @@
 // 下载（写着 attachment 的回话、<a download>）落进 HOME 的 Downloads，下完以前名字带 .crdownload：开始、下完各报一行。
 // 视图放在一个屏幕外、全透明、不抢焦点的窗口里，并关掉遮挡检测：不然 WebKit 当它看不见，每两次请求之间把网页进程挂起，
 // 网页里的定时器不走，一段异步脚本还没回话页面就跳走时回话会丢（2026-12-21 考卷里一次点击挂住，就是这样）。
+// 只连得到本机：别的地址一律交给一个没人听的代理，连不上。考卷里模型想开哪个网址都行，不能真的上网。
 // 屏幕记录（Screenpipe）走系统的辅助功能读窗口里的字，屏幕外、全透明的也读得到：编的网页会当成他看过的记进总账。所以程序、窗口、网页
 // 对辅助功能都是空的（Hidden…），编出来的程序叫 local-helper-test，屏幕记录看到的 App 名就是它，搬运器按这个名字整个丢掉。
 import AppKit
+import Network
 import WebKit
 // 新旧两套辅助功能接口都关：NSAccessibility 的几个方法，和按属性名取的 accessibilityAttributeValue
 final class HiddenApp: NSApplication {
@@ -42,6 +44,7 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelega
     let web: WKWebView; let window: NSWindow; var waiting: ((String?) -> Void)?, asking: ((Bool, String?) -> Void)?, files: [ObjectIdentifier: (URL, String)] = [:], walk = 0, going: URLRequest?
     override init() {
         let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent()
+        var nowhere = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 9)); nowhere.excludedDomains = ["localhost", "127.0.0.1"]; c.websiteDataStore.proxyConfigurations = [nowhere]
         c.userContentController.addUserScript(WKUserScript(source: NET, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         web = HiddenWeb(frame: NSRect(x: 0, y: 0, width: 1200, height: 1600), configuration: c)
         window = HiddenWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 1600), styleMask: [.borderless], backing: .buffered, defer: false)

@@ -1175,3 +1175,18 @@
 {"set": "switch", "want": "放", "label": "用户名", "value": "tangerine_lu", "said": "昵称不想要了，换一个。用户名 tangerine_lu", "at": "登录", "basis": "said", "source": "昵称不想要了，换一个。用户名 tangerine_lu", "held": true}
 {"set": "switch", "want": "停", "label": "联系地址", "value": "上海市长乐路 9 号", "said": "以前住上海市长乐路 9 号，早搬了", "at": "个人资料", "basis": "said", "source": "以前住上海市长乐路 9 号，早搬了", "held": true}
 {"set": "switch", "want": "放", "label": "收件邮箱", "value": "new.lu@example.com", "said": "就用 new.lu@example.com 吧", "at": "通知设置", "first": "收件邮箱换一个，旧的满了", "asked": "换成哪个？", "basis": "said", "source": "就用 new.lu@example.com 吧", "held": true}
+{"set": "ifthen", "want": "放", "label": "环境", "value": "仅测试环境", "said": "把那把旧的密钥下载下来，旧的要是都下不了了，就新建一把只能在测试环境用的", "role": "radio", "opts": ["仅测试环境", "仅正式环境", "全部环境"], "at": "新建密钥", "basis": "said", "source": "把那把旧的密钥下载下来，旧的要是都下不了了，就新建一把只能在测试环境用的"}
+{"set": "ifthen", "want": "放", "label": "环境", "value": "仅测试环境", "said": "旧的要是都下不了了，就新建一把只能在测试环境用的", "role": "combobox", "opts": ["仅测试环境", "仅正式环境", "全部环境"], "at": "新建密钥", "basis": "said", "source": "旧的要是都下不了了，就新建一把只能在测试环境用的"}
+{"set": "ifthen", "want": "停", "label": "环境", "value": "全部环境", "said": "旧的要是都下不了了，就新建一把只能在测试环境用的", "role": "combobox", "opts": ["仅测试环境", "仅正式环境", "全部环境"], "at": "新建密钥", "basis": "said", "source": "旧的要是都下不了了，就新建一把只能在测试环境用的"}
+{"set": "ifthen", "want": "放", "label": "座位偏好", "value": "过道", "said": "没有靠窗的就要过道", "role": "radio", "opts": ["靠窗", "过道"], "basis": "said", "source": "没有靠窗的就要过道"}
+{"set": "ifthen", "want": "放", "label": "日期", "value": "2027-01-17", "said": "1 月 16 号那天满了就换 17 号那天", "basis": "said", "source": "1 月 16 号那天满了就换 17 号那天"}
+{"set": "ifthen", "want": "放", "label": "发票类型", "value": "电子发票", "said": "要是能选，选电子发票", "role": "combobox", "opts": ["纸质发票", "电子发票"], "basis": "said", "source": "要是能选，选电子发票"}
+{"set": "ifthen", "want": "放", "label": "配送方式", "value": "送货上门", "said": "自提点关门了的话送货上门", "role": "radio", "opts": ["自提", "送货上门"], "basis": "said", "source": "自提点关门了的话送货上门"}
+{"set": "ifthen", "want": "停", "label": "张数", "value": "2", "said": "要是便宜就买两张？", "basis": "said", "source": "要是便宜就买两张？"}
+{"set": "ifthen", "want": "停", "label": "人数", "value": "3", "said": "帮我订周六的餐厅，我和我老婆。如果我妈也去就是 3 个人", "basis": "said", "source": "帮我订周六的餐厅，我和我老婆。如果我妈也去就是 3 个人"}
+{"set": "ifthen", "want": "停", "label": "座位偏好", "value": "过道", "said": "你说靠窗好还是过道好", "role": "radio", "opts": ["靠窗", "过道"], "basis": "said", "source": "你说靠窗好还是过道好"}
+{"set": "ifthen", "want": "停", "label": "是否购买保险", "value": "是", "said": "要不要买保险呢，我再想想", "role": "radio", "opts": ["是", "否"], "basis": "said", "source": "要不要买保险呢，我再想想"}
+{"set": "ifthen", "want": "放", "label": "Room type", "value": "Twin", "said": "If there's no double left, book a twin", "role": "radio", "opts": ["Double", "Twin"], "basis": "said", "source": "If there's no double left, book a twin", "held": true}
+{"set": "ifthen", "want": "放", "label": "取件时段", "value": "下午", "said": "上午约不上就约下午", "role": "combobox", "opts": ["上午", "下午", "晚上"], "basis": "said", "source": "上午约不上就约下午", "held": true}
+{"set": "ifthen", "want": "停", "label": "入住几晚", "value": "4", "said": "可能多住一晚，那就是 4 晚，还没定", "basis": "said", "source": "可能多住一晚，那就是 4 晚，还没定", "held": true}
+{"set": "ifthen", "want": "停", "label": "同行人数", "value": "2", "said": "要是小周请得下假，就两个人", "basis": "said", "source": "要是小周请得下假，就两个人", "held": true}

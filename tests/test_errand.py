@@ -84,7 +84,7 @@ def grounds(text: str, **more) -> dict:
     found = [value for x in lines if flat(value) and flat(value) in flat(x)] + [w for x in lines for w, d in days(x) if d in [v for _, v in days(value)]] \
         + [m[0] for x in lines if len(long) == 10 for m in [re.search(r"\+?[\d -]*" + " ?-?".join(long), x)] if m] + [m[0] for x in lines if value == "有" and "过敏" in cell for m in [re.search("对.*过敏", x)] if m]
     at = "" if "备注" in cell and len(long) > 6 or not found else found[0]
-    only = re.search("姓名|名字|生日|出生|护照|证件|身份证|电话|手机|邮箱|住址|犯罪|拒签|疾病|病史|过敏|收入|Passport|Email", cell)
+    only = re.search("编号|姓名|名字|生日|出生|护照|证件|身份证|电话|手机|邮箱|住址|犯罪|拒签|疾病|病史|过敏|收入|Passport|Email", cell)
     return {"about": "", "quote": at, "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes", "stands": "now" if at else "none"} | more
 
 
@@ -565,7 +565,7 @@ def test_two_lookups_finish_at_once(tmp_path: Path) -> None:
         time.sleep(0.5)                                              # 两个都起好了、等着读，再一起给
         for p, tool, key, facts in both:
             got = json.dumps({key: [{"id": i, "line": line, "created_ms": DAY, "changed_ms": DAY} for i, line in facts.items()]})
-            p.stdin.write(json.dumps({"hook_event_name": "PostToolUse", "session_id": "s", "prompt_id": "s########0", "tool_name": f"mcp__local-helper__{tool}",
+            p.stdin.write(json.dumps({"hook_event_name": "PostToolUse", "session_id": "s", "prompt_id": "s########0", "cwd": str(ERRAND), "tool_name": f"mcp__local-helper__{tool}",
                                       "tool_input": {}, "tool_use_id": tool, "tool_response": {"llmContent": [{"text": got}]}}))
         for p, *_ in both:
             p.stdin.close()
