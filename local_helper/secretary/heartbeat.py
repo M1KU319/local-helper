@@ -193,7 +193,7 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     try:
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
         look = {"usage": rec["usage"]}
-        prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now, look)
+        prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look)
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"])
         with app.pool.connection() as conn:
             said = conn.execute(

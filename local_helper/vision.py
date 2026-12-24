@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 import httpx
 from pydantic_core import from_json
@@ -122,7 +122,8 @@ class Vision:
                     usage.update(chunk.get("usage") or {})
                     if piece := "".join(c["delta"].get("content") or "" for c in chunk["choices"]):
                         text += piece
-                        yield from_json(text, allow_partial="trailing-strings")
+                        if text.strip():                         # 开头可以先来几个空白
+                            yield _parsed(text, lambda x: from_json(x, allow_partial="trailing-strings"))
                 else:                                            # 流里不写总长：断了线看着和正常结束一样，只差最后这一行
                     raise ModelUnavailable(f"模型 {self.url} 答到一半断了")
         except httpx.HTTPError as e:
@@ -135,11 +136,15 @@ def _ok(r: httpx.Response) -> None:
         raise ModelUnavailable(f"模型返回 {r.status_code}：{r.read().decode(errors='replace')[:300]}")
 
 
-def _parsed(text: str) -> dict:
+def _parsed(text: str | None, read: Callable[[str], Any] = json.loads) -> dict:
+    """回答的字 → JSON 对象。没有字（思考把 token 用完了，content 是 null）、不是 JSON、不是对象：BadAnswer。"""
     try:
-        return json.loads(text)
+        ans = read(text or "")
     except ValueError as e:
-        raise BadAnswer(f"回答不是 JSON：{text[:500]}") from e
+        raise BadAnswer(f"回答不是 JSON：{(text or '（空的）')[:500]}") from e
+    if not isinstance(ans, dict):
+        raise BadAnswer(f"回答不是 JSON 对象：{text[:500]}")
+    return ans
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

@@ -329,6 +329,17 @@ def test_time_period_and_buckets():
     assert when.bucket("今晚", late).due == datetime(2026, 12, 10, 9, 0, tzinfo=SHANGHAI)
 
 
+def test_the_question_is_read_on_the_clock_where_he_is(lh, env):
+    """他在外地问「昨天」：查的是他那里的昨天，不是 Mac 这里的。"""
+    c, conv, t0 = lh.client(), uid(), datetime.now(SHANGHAI)
+    day = (t0 - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    lh.local.span = (f"{day:%Y-%m-%dT%H:%M}", f"{day + timedelta(days=1):%Y-%m-%dT%H:%M}")
+    lh.cloud.answers.append(["没查到。"])
+    assert follow(c.send(conv, uid(), "昨天我看了什么", tz="Asia/Shanghai"))["end"]["type"] == "done"
+    plan = env.scalar("SELECT payload->'plan' FROM records WHERE kind = 'gateway.turn' AND ext_id = %s ORDER BY seq DESC LIMIT 1", f"{conv}/1")
+    assert datetime.fromisoformat(plan["from"]) == day and plan["said"] == "昨天"
+
+
 # ───────────── 明说的提醒 ─────────────
 
 def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
