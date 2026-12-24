@@ -824,7 +824,7 @@ class Screen:
 
     def told_in(self) -> set[consent.Source]:
         """备注里的话还出自哪里：接着以前没说清的，算说它的那几轮；哪天是从上回那条提醒来的（last_day），算那一条的出处；模型写的事里有他没说、他的哪条习惯里有的字，也出自那一条（plain.lent），
-        给它看了的习惯里不能发的几条，看不出抄没抄，都算。没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
+        给它看了的习惯里不能发的几条，看不出抄没抄，都算。已经有了、没再建的那一条（多半是别的对话里建的），它的出处。没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
         return self.past if self.lines else set()
 
     def start(self, because: str) -> None:
@@ -895,6 +895,7 @@ class Screen:
         self.lines += [f"- 已经有了（上一轮建的），没再建：{again.line(p, now)}。" for p in old]
         if old:
             with app.pool.connection() as conn:
+                self.past |= set().union(*consent.reminded_in(conn, [p["reminder_id"] for p in old]).values()) - {(self.conv, n) for n in turns}      # 那几轮的话就是这一句
                 notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_ASKED, f"{self.conv}/{n}")) is not None]
             first = next(n for n in notes if n["made"])                       # 建它们的那一轮的留底：没说清的接着等他补
             rec["pending_out"] = first["pending_out"]
@@ -919,7 +920,8 @@ class Screen:
             for it, w in made:
                 due = ledger.ms(w.due)
                 with app.pool.connection() as conn:
-                    p = again.same_reminder(conn, it["what"], due, w.repeat)
+                    if p := again.same_reminder(conn, it["what"], due, w.repeat):
+                        self.past |= consent.reminded_in(conn, [p["reminder_id"]])[p["reminder_id"]]
                 if p:
                     self.lines.append(f"- 已经有了，没再建：{again.line(p, now)}。")
                     continue

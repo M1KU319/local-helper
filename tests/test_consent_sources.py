@@ -1092,6 +1092,29 @@ def test_what_came_of_a_memo_that_may_go(lh, env):                       # noqa:
     assert len(lh.local.asked(HUSH)) == n + 1                                  # 只有他刚问的那一句
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["说了", "没说"])
+def test_a_note_about_a_reminder_made_elsewhere(lh, env, held):          # noqa: F811
+    """同样的事、同样的时刻，别的对话里建过一条：不再建，备注、备忘的「记下了什么」里引着那一条。建它的时候说了别告诉别人的，这一轮只在本机答，那一句也不发、
+    横幅上不写。没说的照常。"""
+    c, conv, other = lh.client(), uid(), uid()
+    remind(lh, ("去邮局", "明天早上8点"))
+    chat(lh, c, conv, "明天早上8点提醒我去邮局" + ("，别告诉别人" if held else ""), cloud=None if held else ["好。"])
+    n = lh.cloud.calls
+    if not held:
+        lh.cloud.answers.append(["好。"])
+    follow(c.send(other, uid(), "明天早上8点提醒我去邮局"))
+    p = head(env, other, 1)
+    assert len(reminders(env)) == 1 and "已经有了，没再建" in p["local_note"] and (conv, 1) in consent.unpack(p["note_from"])
+    assert (p.get("stay"), lh.cloud.calls - n) == (("past", 0) if held else (None, 1))
+    remind(lh)
+    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": "去邮局", "when": "明天早上八点", "deadline": False, "repeat": None, "until": None}]}
+    recorded(lh, c, "明天早上八点去邮局")
+    [m] = lh.wait(lambda: proactive(env, "memo"))
+    assert len(reminders(env)) == 1 and "已经有了，没再建" in m["text"] and (conv, 1) in consent.unpack(m["seen"])
+    with env.pool.connection() as conn:
+        assert consent.banner(conn, m["message_id"], m["summary"]) == (consent.QUIET if held else m["summary"])
+
+
 # ───────────── 横幅、锁屏上的那一句 ─────────────
 
 def pushed(lh, c, n: int = 1) -> list[str]:                              # noqa: F811
