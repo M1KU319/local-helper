@@ -18,7 +18,7 @@ struct MemoTests {
     /// 例子里会变的值是占位：seq 依次编号，created_ms 换成一个编的数。
     func items(_ key: String) throws -> [SyncItem] {
         var text = try String(contentsOf: Self.vector, encoding: .utf8)
-            .replacingOccurrences(of: "\"<created_ms>\"", with: "1799748070000")
+            .replacingOccurrences(of: "\"<created_ms>\"", with: "1799748070000").replacingOccurrences(of: "\"<place>\"", with: "100")
         var n = 100
         while let r = text.range(of: "\"<seq>\"") {
             text.replaceSubrange(r, with: String(n))

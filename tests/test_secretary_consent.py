@@ -1413,6 +1413,41 @@ def test_a_click_on_a_card_that_has_changed_counts_for_nothing(lh, env, how):
         assert grants(lh)["health"] is (how == "always") and lh.cloud.calls == 2
 
 
+def places(items: list[dict], conv: str) -> dict[str, int]:
+    """同步的一页里这个对话每条消息的 {编号: place}；同一条的几版都一样。"""
+    got: dict[str, set] = {}
+    for i in items:
+        if i["type"] == "message" and i["message"]["conversation_id"] == conv:
+            got.setdefault(i["message"]["id"], set()).add(i["message"]["place"])
+    assert all(len(x) == 1 for x in got.values()), got
+    return {k: x.pop() for k, x in got.items()}
+
+
+def test_a_message_stays_where_it_was_first_written(lh, env):
+    """三轮问答，后来改写了：第 1 轮重答，卡片改了字，三轮都擦掉了一条彻底删了的习惯。每条消息的 place 都是它头一次写下的位置，流里、
+    同步里、从头同步都一样：照它排，每一轮的回答都跟在问的后面。"""
+    from test_secretary_erase_late import forget, keep
+    c, conv, line = lh.client(), uid(), keep(lh)
+    asked = {n: chat(lh, c, conv, t, cloud=a) for n, t, a in ((1, "我的降压药还剩几天", None), (2, "明天下雨吗", ["不下。"]), (3, "后天呢", ["也不下。"]))}
+    page = c.sync("0")
+    was = places(page["items"], conv)
+    lh.cloud.answers.append([CUT])                                          # 头一次没做成：卡片改了字
+    click(lh, c, card(lh)["learn_id"], "once")
+    lh.wait(lambda: "没做成" in proactive(env, "cloud")[-1]["text"] and not lh.app.resending)
+    lh.cloud.answers.append(["吃到下周三。"])
+    click(lh, c, card(lh)["learn_id"], "once")
+    lh.wait(lambda: head(env, conv, 1)["answered_by"] == "cloud" and not lh.app.resending)
+    forget(lh, line)
+    later, again = c.sync(page["cursor"])["items"], c.sync("0")["items"]
+    assert {*(f"{conv}/{n}" for n in (1, 2, 3)), proactive(env, "cloud")[-1]["message_id"]} <= places(later, conv).keys()
+    assert all(was[k] == p for k, p in places(later, conv).items()) and places(again, conv) == was
+    order = sorted(was, key=was.get)
+    for n, got in asked.items():
+        q, a = got["events"][0]["message"], got["end"]["message"]
+        assert q["place"] == q["seq"] == was[q["id"]] and a["place"] == was[a["id"]] <= a["seq"] and a["id"] == f"{conv}/{n}"
+        assert order.index(a["id"]) == order.index(q["id"]) + 1
+
+
 @pytest.mark.parametrize("first, second", [("always", "always"), ("once", "always"), ("never", "always")])
 def test_two_devices_click_at_the_same_time(lh, env, monkeypatch, first, second):
     """两台设备上都是只问〈钱〉的那张，同时点：先到的算数，一样的那一下不多做什么，不一样的不收。等它没发成，晚到的一下也不算。"""

@@ -11,7 +11,7 @@ public struct Cache: Sendable, Hashable {
     /// 同步游标。`"0"` 表示还没同步过。
     public private(set) var cursor = "0"
     public private(set) var conversations: [String: Conversation] = [:]
-    /// 对话编号 → 消息，按总账顺序；本机刚发、还没被收下的排在最后。
+    /// 对话编号 → 消息，按第一次写进总账的先后（`place`）；本机刚发、还没被收下的排在最后。
     public private(set) var messages: [String: [Message]] = [:]
     /// `TurnKey.id` → 轮次摘要。
     public private(set) var turns: [String: Turn] = [:]
@@ -46,7 +46,7 @@ public struct Cache: Sendable, Hashable {
     // MARK: - 合并
 
     /// 合并一条消息：按编号，`seq` 大的覆盖小的；没有 `seq` 的（本机刚发的）总被有 `seq` 的覆盖。
-    /// 秘书主动发的改过以后（后台的毛病好了）留在原来的位置。返回这条是不是第一次见；删过的不收，返回 false。
+    /// 改写过的还在原来的位置（`place`）；字没变的，看没看过照旧。返回这条是不是第一次见；删过的不收，返回 false。
     @discardableResult
     public mutating func merge(_ message: Message) -> Bool {
         guard !isErased(message) else { return false }
@@ -61,7 +61,7 @@ public struct Cache: Sendable, Hashable {
             case let (.some(o), .some(n)) where n < o: return false
             default: list.remove(at: i)
             }
-            if message.proactive { message.place = old.place ?? old.seq }
+            if message.text == old.text { message.textSeq = old.textSeq ?? old.seq }
         }
         let at = list.firstIndex { Self.precedes(message, $0) } ?? list.endIndex
         list.insert(message, at: at)
@@ -71,7 +71,7 @@ public struct Cache: Sendable, Hashable {
     }
 
     static func precedes(_ a: Message, _ b: Message) -> Bool {
-        (a.place ?? a.seq ?? .max, a.createdMs) < (b.place ?? b.seq ?? .max, b.createdMs)
+        (a.place ?? .max, a.createdMs) < (b.place ?? .max, b.createdMs)
     }
 
     /// 合并一条同步条目。返回第一次见的秘书消息（弹通知用）。
@@ -404,13 +404,13 @@ public struct Cache: Sendable, Hashable {
         }
     }
 
-    /// `unread`：这台设备上次打开这个对话之后来的秘书消息条数。好了的后台毛病不算。
+    /// `unread`：这台设备上次打开这个对话之后来的、或者字改了的秘书消息条数。好了的后台毛病不算。
     public func unread(in conversationID: String) -> Int {
         messages[conversationID]?.count(where: isUnread) ?? 0
     }
 
     public func isUnread(_ m: Message) -> Bool {
-        m.role == .assistant && (m.seq ?? 0) > readUpTo[m.conversationID] ?? 0 && m.fixedMs == nil
+        m.role == .assistant && (m.textSeq ?? m.seq ?? 0) > readUpTo[m.conversationID] ?? 0 && m.fixedMs == nil
     }
 
     public mutating func markRead(_ conversationID: String) {

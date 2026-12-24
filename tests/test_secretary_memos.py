@@ -333,9 +333,9 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 
 def normalize(x, ids: dict):
-    """会变的换成占位：seq、cursor、created_ms、transcribed_ms；入口现生成的编号（UUID）按出现的先后换成 <id-1>…"""
+    """会变的换成占位：seq、place、cursor、created_ms、transcribed_ms；入口现生成的编号（UUID）按出现的先后换成 <id-1>…"""
     if isinstance(x, dict):
-        return {k: (f"<{k}>" if k in ("seq", "cursor", "created_ms", "transcribed_ms") and v is not None
+        return {k: (f"<{k}>" if k in ("seq", "place", "cursor", "created_ms", "transcribed_ms") and v is not None
                     else normalize(v, ids)) for k, v in x.items()}
     if isinstance(x, list):
         return [normalize(v, ids) for v in x]
@@ -380,7 +380,7 @@ def test_memo_vector(lh, env):
         "about": ("一条口述备忘（docs/秘书接口.md 第 3.8 节、3.2 节）：手机传上来（3.6、3.7）、Mac 转成文字、秘书筛出一条提醒和一条跟进、"
                   "在“秘书”对话里说一句记下了什么；手机取这条的文字；Mac 上彻底删除以后同步里的删除通知、再取文字。"
                   "request 是加密层里面的信封，response 是状态行的 status 和第二行的对象。会变的换成了占位："
-                  "seq、cursor、created_ms、transcribed_ms 写成 <字段名>，入口现生成的编号写成 <id-1>、<id-2>……（同一个编号同一个占位）。"
+                  "seq、place、cursor、created_ms、transcribed_ms 写成 <字段名>，入口现生成的编号写成 <id-1>、<id-2>……（同一个编号同一个占位）。"
                   "时间按伦敦（UTC+0）：备忘 2027-01-12 10:00 开始录。tests/test_secretary_memos.py 跑真的入口生成、逐字对。"),
         "memo": rec | {"blobs": [{**rec["blobs"][0], "sha256": "<录音的指纹>"}]},
         "memos": steps,
