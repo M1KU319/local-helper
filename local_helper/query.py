@@ -117,14 +117,27 @@ def _edge(body: str, at: int, step: int) -> int:
     return next((i for rx in (_BREAK, _SPACE) for i in near if not 0 < i < len(body) or rx.match(body, i - 1) or rx.match(body, i)), at)
 
 
+# 规范化以后几个字还是几个字的一截，和别的字（连着后面叠在它上面的符号）一个一个来
+_CHARS = re.compile(r"([\x00-\x7f一-鿿，。、；：？！“”‘’]+(?![\u0300-\u036f\u3099\u309a\uff9e\uff9f]))|.[\u0300-\u036f\u1160-\u11ff\u20d0-\u20ff\u3099\u309a\ufe00-\ufe0f\uff9e\uff9f]*", re.S)
+
+
+def _lowered(body: str) -> tuple[str, list[int]]:
+    """（规范化、小写以后的 body，它的每个字是 body 的第几个字来的）。「…」「½」「™」各变成几个字：前面有几十个，后面的位置就差出去几十个字。"""
+    out, at = [], []
+    for m in _CHARS.finditer(body):
+        out.append(cjk.normalize(m[0]))
+        at += range(m.start(), m.end()) if m[1] else [m.start()] * len(out[-1])
+    return "".join(out), at
+
+
 def best_part(body: str, terms: dict[str, float], chars: int) -> tuple[float, str]:
     """body 里最对得上的一段，大约 chars 个字：（有多对得上，那一段）。terms：词 → 多要紧；一段里出现的不同的词加起来越要紧越好，一样的取靠前的；
     一个词都没有的（0）从头取。"""
-    low, marks = cjk.normalize(body), []
+    (low, where), marks = _lowered(body), []
     for t, w in terms.items():
         t = cjk.normalize(t)
         rx = ("(?<![a-z0-9])" if re.match("[a-z0-9]", t) else "") + re.escape(t) + ("(?![a-z0-9])" if re.fullmatch("[a-z0-9]{1,3}", t) else "")
-        marks += [(m.start(), m.end(), t, w) for m in re.finditer(rx, low)] if t else []
+        marks += [(where[m.start()], where[m.end() - 1] + 1, t, w) for m in re.finditer(rx, low)] if t else []
     marks.sort()
     best, at, first = 0.0, 0, 0
     for i, _, _, _ in marks:
@@ -267,6 +280,32 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
         h["score"] = round(h["score"], 6)
         if width:
             h["snippet"] = _snippet(h["snippet"], [h["about"]] if "about" in h else terms, width)
+    _dress(conn, results)
+    return {
+        "query": q,
+        "expanded_terms": terms,
+        "results": results,
+        "vector": vector,
+        "more": more or matched > sum("keyword" in h["matched"] for h in results),
+        "freshness": freshness_for(conn, found={h["source"] for h in results}, source=source, kinds=kinds),
+    }
+
+
+def by_id(conn: Connection, docs: list[tuple[str, str, str]]) -> list[list[dict]]:
+    """不搜，照 docs（来源，种类，ext_id）的次序取检索里的这几篇，一篇一组（长的分几截存），写法和 search 的 results 一样，snippet 是那一截全文。没有的跳过。"""
+    out: dict[tuple, list[dict]] = {d: [] for d in docs}
+    for r in conn.execute("SELECT source_id, kind, ext_id, record_seq, t_event, title, body FROM search_docs"
+                          " WHERE (source_id, kind, ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[])) ORDER BY seg",
+                          [[d[i] for d in docs] for i in range(3)]):
+        out[r["source_id"], r["kind"], r["ext_id"]].append({
+            "seq": r["record_seq"], "source": r["source_id"], "kind": r["kind"], "ext_id": r["ext_id"], "t_event": r["t_event"], "title": r["title"],
+            "snippet": r["body"], "score": 0.0, "matched": []})
+    _dress(conn, [h for g in out.values() for h in g])
+    return [g for g in out.values() if g]
+
+
+def _dress(conn: Connection, results: list[dict]) -> None:
+    """搜到的几条里：屏幕片段、全天的日程、总结各补上它们另带的那几样（search 的说明）。"""
     segs = [h for h in results if h["kind"] in SEGMENT_KINDS]
     if segs:
         info = {(r.pop("source_id"), r.pop("ext_id")): r for r in conn.execute(
@@ -292,14 +331,6 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             r = info.get((h["source"], "hour" if h["kind"] == HOUR else "day", h["t_event"]))
             if r:   # 正好在重写这一条时，先不带
                 h.update(t_end=r["t_end"], summary=_summary(r))
-    return {
-        "query": q,
-        "expanded_terms": terms,
-        "results": results,
-        "vector": vector,
-        "more": more or matched > sum("keyword" in h["matched"] for h in results),
-        "freshness": freshness_for(conn, found={h["source"] for h in results}, source=source, kinds=kinds),
-    }
 
 
 def unread(conn: Connection, name: str) -> dict:

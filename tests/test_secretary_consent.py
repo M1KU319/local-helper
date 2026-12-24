@@ -1162,7 +1162,7 @@ def test_the_check_list_sees_everything(lh, env):
     chat(lh, c, uid(), "我的降压药放在蓝色盒子里")
     env.project()
     lh.local.keywords, rec = ["蓝色盒子"], {"usage": {}}
-    gw = gateway.Gateway(env.pool, lh.app.ctx, None, lh.settings, SERVER, preview=True)            # heartbeat.check 就是这样建的
+    gw = gateway.Gateway(env.pool, lh.app.ctx, None, lh.settings, SERVER)            # heartbeat.check 就是这样建的
     gw.look("盒子里的东西", datetime.now().astimezone(), rec)
     assert "蓝色盒子里" in lh.local.asked("改写")[-1]
 

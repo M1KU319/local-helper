@@ -7,8 +7,8 @@
      数据”：不看来源有多久没新数据（电脑没人用、屏幕关着时本来就没有）；拿不准的信号（投影器没往前走、后台活报错、常驻任务
      不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
-     → 挑资料）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
-     这一条以前发过的消息，说过的不重复。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
+     → 挑资料；什么都不发）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
+     清单最近说过的几条（不分是哪一行说的），说过的不重复。改了几个字的那一行接着看（line_ids）。每条单独调模型，不带无关的上下文。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
@@ -30,6 +30,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .. import erase
@@ -50,7 +51,8 @@ MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连�
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
 UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
 HEALTH = ("model", "projector", "worker", "service")          # 系统检查看的几种毛病（outages.KINDS）
-SAID = 5               # 判断清单的一条时，带上它以前发过的几条消息
+SAID = 5               # 判断清单的一条时，带上清单最近说过的几条
+LIKE = 0.8             # 清单里新出现的一行，短的那一句里和一行刚不在了的一样的字超过这么多，就是改了几个字的那一行
 
 # check-4：资料里带引号、代码时回答常不成 JSON，输出前另起一行写引原话用「」、不照抄 ``` 和换行。写进“只输出一个 JSON”那句里的两版
 # （check-2、check-3）说不说变了：要回的邮件 4/8 没说、35 元的正常消费 8/8 说了（docs/模型接口.md「话里带引号」）
@@ -175,33 +177,57 @@ def load_checklist(path: Path) -> list[Item]:
     return items
 
 
-def last_checked(conn, item: Item) -> datetime | None:
+def _likeness(a: str, b: str) -> float:
+    """两行说的有多像：短的那一句里，几成的字照着次序也在另一句里。标点、空白不算。"""
+    a, b = (re.sub(r"[\W_]+", "", when.flat(x)) for x in (a, b))
+    same = sum(m.size for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    return same / max(1, min(len(a), len(b)))
+
+
+def line_ids(conn, item: Item, items: list[Item]) -> list[str]:
+    """这一行的编号，和它改字以前的编号（看到哪儿了、给过什么、没放下什么都接着用）。items：清单现在的几行。
+    编号是照字算的，改一个字就换一个。它最近一次看过以后（没看过的不论），有一行看过、现在不在清单里了、又像它（LIKE）的，就是它改以前的；
+    只往回认到清单最近一次有人看以前 looked.BACK（隔得更久才看一次的，那么久）。一行只接一次：后来已经有别的行接着看的不算。"""
+    rows = conn.execute("SELECT DISTINCT ON (payload->>'item_id') payload->>'item_id' AS id, payload->>'item' AS what, payload->'was' AS was, t_event AS t, seq,"
+                        " max(t_event) OVER () AS latest FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+                        " AND payload->>'error' IS NULL ORDER BY payload->>'item_id', t_event DESC, seq DESC", (SOURCE, AUDIT_CHECK, SERVER)).fetchall()
+    here, at = {i.id for i in items}, {r["id"]: (r["t"], r["seq"]) for r in rows}
+    mine = next((r for r in rows if r["id"] == item.id), None)
+    taken = {i for r in rows for i in r["was"] or [] if at.get(i, at[r["id"]]) < at[r["id"]]}
+    gone = [(_likeness(r["what"], item.what), *at[r["id"]], r) for r in rows
+            if r["id"] not in here | taken and (mine is None or at[r["id"]] > at[item.id]) and r["t"] >= r["latest"] - max(looked.BACK, item.every)]
+    like, *_, old = max((x for x in gone if x[0] > LIKE), default=(0, None))
+    return list(dict.fromkeys([item.id, *([old["id"], *(old["was"] or [])] if like else (mine and mine["was"]) or [])]))
+
+
+def last_checked(conn, ids: list[str]) -> datetime | None:
+    """清单里编号是 ids 的那一条（line_ids）上次看的时刻。"""
     return conn.execute("SELECT max(t_event) AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-                        " AND erased_by IS NULL AND payload->>'item_id' = %s AND payload->>'error' IS NULL",
-                        (SOURCE, AUDIT_CHECK, SERVER, item.id)).fetchone()["t"]
+                        " AND erased_by IS NULL AND payload->>'item_id' = ANY(%s) AND payload->>'error' IS NULL",
+                        (SOURCE, AUDIT_CHECK, SERVER, ids)).fetchone()["t"]
 
 
-def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
-    """看一条：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
+def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None) -> bool:
+    """看一条（ids：line_ids，last：last_checked）：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
     返回 False，下一次心跳再看。"""
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
-        fresh = looked.fresh(conn, item.id, now, last, item.every, app.ctx.embedder is not None)
+        fresh = looked.fresh(conn, ids, now, last, item.every, app.ctx.embedder is not None)
     start = fresh.since
-    rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
+    rec = {"item_id": item.id, "was": ids[1:], "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
            "found": None, "upto": None, "left": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
-        gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
+        gw = Gateway(app.pool, app.ctx, None, app.s, SERVER)            # 什么都不发
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record(look["found"]))
         with app.pool.connection() as conn:
             said = conn.execute(
                 "SELECT ext_id, t_event, payload->>'text' AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
-                " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
+                " AND erased_by IS NULL AND payload->>'check_id' IS NOT NULL ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, SAID)
             ).fetchall()
             hs = memory.for_model(memory.habits(conn))      # 只给模型看的那几条（程序照办的不给）
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
@@ -252,12 +278,13 @@ def checklist(app, now: datetime, out: dict, daily: int) -> None:
         if left(app, now, daily) <= 0:
             return
         with app.pool.connection() as conn:
-            last = last_checked(conn, item)
+            ids = line_ids(conn, item, items)
+            last = last_checked(conn, ids)
         if last is not None and now - last < item.every - timedelta(seconds=BEAT / 2):
             continue
         out["checked"] += 1
         try:
-            out["told"] += app.asking(lambda: check(app, item, now, last))
+            out["told"] += app.asking(lambda: check(app, item, ids, now, last))
         except ModelUnavailable as e:
             app.model_failed(e)
             return                                   # 连不上：这次的都不看了，留到下次

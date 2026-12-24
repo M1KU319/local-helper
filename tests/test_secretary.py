@@ -95,6 +95,7 @@ class FakeLocal:
                         CHECK: {"tell": False, "message": "", "alert": ""}}
         self.prepare = {"materials": [], "question": "你好吗？", "entities": []}
         self.keywords: list[str] = []       # “定下怎么查”时给的关键词
+        self.also: list[str] = []           # 同样的东西别的说法
         self.span: tuple[str | None, str | None] = (None, None)   # “定下怎么查”时给的时间段（ISO 写法）
         self.hold: tuple[str, object] | None = None   # （提示词里的一句，threading.Event）：问到它时先等这个 Event
 
@@ -122,7 +123,7 @@ class FakeLocal:
             ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
                    "remember": self.remember, "correct": self.correct}
         elif "多半会印着的词写出来" in text:
-            ans = {"words": []}
+            ans = {"words": self.also}
         else:
             ans = next((a for k, a in self.answers.items() if k in text), self.prepare)
             ans = ans(text) if callable(ans) else ans
