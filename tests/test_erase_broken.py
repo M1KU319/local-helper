@@ -133,7 +133,8 @@ def test_a_late_frame_of_a_broken_segment_is_taken(env, nested):
     if nested:
         raw = lines(*batch)
         with env.pool.connection() as conn, conn.transaction():
-            out = ingest.append_batch(conn, env.ctx.blobs, "dev_x", ingest.sha256_hex(raw), raw, 1 << 20, local=True)
+            dev = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+            out = ingest.append_batch(conn, env.ctx.blobs, dev, ingest.sha256_hex(raw), raw, 1 << 20, local=True)
     else:
         out = env.w.upload(batch)
     assert (out["new"], out["refused"]) == (1, 1)

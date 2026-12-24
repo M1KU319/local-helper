@@ -25,7 +25,8 @@ def lock_is_free() -> bool:
 
 
 def temporary(env) -> list[str]:
-    return [p.name for p in Path(env.ctx.blobs.tmp_dir()).iterdir()]
+    """没人认领的临时文件。封存批次的标记（batch-…）不算：删除记录那一批的留到后台活看过才去掉（ingest.clean_pending）。"""
+    return [p.name for p in Path(env.ctx.blobs.tmp_dir()).iterdir() if not p.name.startswith("batch-")]
 
 
 def frames(env) -> list[dict]:
