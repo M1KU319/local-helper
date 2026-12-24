@@ -67,8 +67,8 @@ def record(d: dict | None, action: str, target: dict, before: str, after: str, w
         "memory_id": None if target["kind"] in (REMINDER, work.STEP) else target["id"]}, t)
 
 
-def reminder_line(p: dict) -> str:
-    return f"提醒「{p['text']}」（{day_time(datetime.fromtimestamp(p['due_ms'] / 1000, when.zone(p['tz'])))}）"
+def _day(ms: int, p: dict, now: datetime) -> str:
+    return day_time(datetime.fromtimestamp(ms / 1000, when.zone(p["tz"])), now)
 
 
 ORIGIN = {"asked": "你明说要提醒的", "heard": "我从口述备忘里听出来的", "inferred": "我自己要回头问你的跟进"}
@@ -83,7 +83,7 @@ def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict]]:
     groups: dict[str, list[tuple[str, str, dict]]] = {"还没到点": [], "到点提醒过": [], "办完了": [], "取消了": []}
     for r in rows:
         p = r["payload"]
-        at = lambda ms: day_time(datetime.fromtimestamp(ms / 1000, when.zone(p["tz"])))     # noqa: E731
+        at = lambda ms: _day(ms, p, now)                      # noqa: E731
         rang = p["fired_ms"] and at(p["fired_ms"])
         if p["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"]):
             state, said = "还没到点", ((f"{p['repeat']['text']}提醒，下一次 " if p.get("repeat") else "定在 ") + at(p["due_ms"])
@@ -109,9 +109,10 @@ def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: st
     after：这一次改到什么时候、跳过了哪几次。before 是原来的规则。applied、restore 是下一次和规则两项。"""
     if p["status"] != "active":
         return None
+    at = datetime.fromtimestamp(now / 1000, when.zone(p["tz"]))
     keys = ("text",) if "text" in change else ("due_ms", "repeat") if "repeat" in change else ("status", "due_ms", "fired_ms", "done_ms")
     if change.get("status") == "cancelled":
-        action, before, after, early = CANCEL, reminder_line(p), "取消了", True
+        action, before, after, early = CANCEL, f"提醒「{p['text']}」（{_day(p['due_ms'], p, at)}）", "取消了", True
     elif "repeat" in change:
         action, before, early = RETIME if scope else SKIP, p["repeat"]["text"], scope == ALWAYS
         after = after or change["repeat"]["text"]
@@ -120,9 +121,8 @@ def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: st
                  and not (p.get("repeat") and p["fired_ms"] and change["due_ms"] < p["due_ms"]))
         if not early and where["by"] != "chat":
             return None
-        z = when.zone(p["tz"])
         action = RETIME
-        before, after = (day_time(datetime.fromtimestamp(x["due_ms"] / 1000, z)) for x in (p, change))
+        before, after = (_day(x["due_ms"], p, at) for x in (p, change))
     elif "text" in change and change["text"] != p["text"]:
         action, before, after, early = REWORD, p["text"], change["text"], True
     else:

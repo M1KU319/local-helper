@@ -480,7 +480,7 @@ def test_the_error_of_a_replaced_description_is_replaced_too(env):
     w = worker(env, model, clock)
     run(env, w)
     assert errors(env) == [1]
-    env.w.upload([{**old, "t_captured_ms": old["t_captured_ms"] + 1000, "payload": {**old["payload"], "text": "新的字"}}])
+    env.w.upload([{**old, "payload": {**old["payload"], "text": "新的字"}}])
     run_all(env.pool, env.ctx, [p for p in REGISTRY if p.name == "screen_segments"])
     w.step()
     assert errors(env) == [2]

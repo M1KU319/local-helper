@@ -166,7 +166,7 @@ def test_long_memo_late_and_overdue(lh, env):
     assert set(rs) == {"吃药"} and rs["吃药"]["due_ms"] > time.time() * 1000 and rs["吃药"]["fired_ms"] is None
     (msg,) = memo_messages(lh)
     due = at(t + timedelta(seconds=91), 1, 9)
-    assert f"「交报告」没建：「明天上午九点」该在 {when.day_time(due)} 提醒，已经过了" in msg["text"]
+    assert f"「交报告」没建：「明天上午九点」该在 {when.day_time(due, datetime.now())} 提醒，已经过了" in msg["text"]
     assert "照你说的第一次" in msg["text"] and audit["unclear"][0]["gone"]
     time.sleep(1)
     assert len(memo_messages(lh)) == 1                                    # 到点的提醒没有再发

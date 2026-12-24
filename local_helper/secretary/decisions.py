@@ -88,6 +88,7 @@ DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小�
              ("半个月按 15 天", "半个月我按 15 天算"),
              ("说的是一段时间：取开始", "说的是一段时间，我定在开始的时候"),
              ("没有这一天的月份在最后一天", "没有这一天的月份，我定在最后一天"),
+             ("没有第五个", "没有第五个的月份不提醒"),
              ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
 CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), ("截止是一段日子：取第一天", "（说的是一段日子，取第一天）"),
        ("截止是一段日子：取最后一天", "（说的是一段日子，取最后一天）"), ("截止是一段时长", "（从现在算）"))   # 截止怎么读出来的
@@ -104,9 +105,9 @@ def _local(ms: int, zone) -> datetime:
 
 
 def _at(ms: int, zone, ref_ms: int) -> str:
-    """说那句话的时刻：和 ref_ms 同一天写“14:20”，不是写“12 月 9 日 14:20”。"""
+    """说那句话的时刻：和 ref_ms 同一天写“14:20”，不是写“12 月 9 日 14:20”，不是同一年的写出年份。"""
     t, ref = _local(ms, zone), _local(ref_ms, zone)
-    return f"{t:%H:%M}" if t.date() == ref.date() else f"{t.month} 月 {t.day} 日 {t:%H:%M}"
+    return f"{t:%H:%M}" if t.date() == ref.date() else (f"{t.year} 年 " if t.year != ref.year else "") + f"{t.month} 月 {t.day} 日 {t:%H:%M}"
 
 
 def label(kind: str) -> str:
@@ -192,31 +193,31 @@ def _time(p: dict, cause: dict, lines: dict[str, str]) -> dict:
     """时间怎么定的。明说的、听出来的：程序换算（when.py），规则里有补出来的那几样就是“我自己定的”；跟进：模型挑的档。
     lines：照它定的那几条习惯的原话，{编号: 那一句}（提醒里只记着编号）。"""
     zone = when.zone(p["tz"])
-    due, how = _local(p["due_ms"], zone), p.get("how") or {}
+    due, made, how = _local(p["due_ms"], zone), _local(p["created_ms"], zone), p.get("how") or {}
     rule = how.get("rule") or ""
     detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": rule}
     if p["origin"] == "inferred":
         why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "换成明天上午" in rule else "")
         if fh := how.get("followup_habit"):          # 跟进在一天里什么时候问照你的习惯（rules.followup、when.bucket）
             part = how.get("part_habit")
-            why += (f"（{day_time(datetime.fromisoformat(how['bucket_due']).astimezone(zone))}）；按你的习惯「{lines[fh['id']]}」"
-                    f"定在 {day_time(due)}" + (f"（这个时段按你的习惯「{lines[part['id']]}」是 {due:%H:%M}）" if part else ""))
-            return record(TIME, f"定在 {day_time(due)}", HABIT, why, by=MODEL, model=p["model"], prompt=p["prompt"],
+            why += (f"（{day_time(datetime.fromisoformat(how['bucket_due']).astimezone(zone), made)}）；按你的习惯「{lines[fh['id']]}」"
+                    f"定在 {day_time(due, made)}" + (f"（这个时段按你的习惯「{lines[part['id']]}」是 {due:%H:%M}）" if part else ""))
+            return record(TIME, f"定在 {day_time(due, made)}", HABIT, why, by=MODEL, model=p["model"], prompt=p["prompt"],
                           refs=[cause, *({"kind": HABIT_KIND, "id": h["id"]} for h in (fh, part) if h)], detail=detail,
                           **_on(p))
-        return record(TIME, f"定在 {day_time(due)}", SELF, why, by=MODEL, model=p["model"], prompt=p["prompt"],
+        return record(TIME, f"定在 {day_time(due, made)}", SELF, why, by=MODEL, model=p["model"], prompt=p["prompt"],
                       refs=[cause], detail=detail, **_on(p))
     if p["repeat"]:
         rep, at, until = (how.get("said") or [None, None, None])[:3]
         said = how.get("whole") or (rep or "") + (at or "")       # whole：照原话接全了的（模型少摘了几个字，asked.judge）
-        chose = f"定成{p['repeat']['text']}，下一次 {day_time(due)}"
+        chose = f"定成{p['repeat']['text']}，下一次 {day_time(due, made)}"
     else:
-        said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due)}"
-    quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "")
+        said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due, made)}"
+    quoted = f"你说“{said}”" + (f"，到“{until}”为止" if until else "") + (f"，“{how['ahead']}”提醒" if how.get("ahead") else "")
     note = "".join(text for key, text in CUT if key in rule)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
         c = datetime.fromisoformat(cut)
-        quoted += "，截止是 " + (day_time(c) if "T" in cut else f"{c.month} 月 {c.day} 日（星期{'一二三四五六日'[c.weekday()]}）") + note
+        quoted += "，截止是 " + (day_time if "T" in cut else when.day_name)(c, made) + note
     if every := how.get("deadline_every"):           # 重复的截止：每次的截止（when.repeating）
         quoted += f"，截止是{every}" + note
     filled = [text.format(hm=f"{due:%H:%M}") for key, text in DEFAULTED if key in rule]
@@ -263,7 +264,8 @@ def unclear(it: dict, *, conversation_id: str, tz: str, model: str, prompt: str,
     else:
         ref, said, quote = {"kind": MESSAGE, "id": message_id}, "你", "，让云端问你哪天几点"
     return record(UNCLEAR, f"没建提醒「{it['what']}」，先问你", SAID,
-                  (f"{said}说的{it['why']}，我不替你挪到别的时候" if it.get("gone") else f"{said}没说清什么时候（{it['why']}），我不替你定") + quote, by=CODE, conversation_id=conversation_id,
+                  (f"{said}说的{it['why']}，我不替你挪到别的时候" if it["gone"] else f"{it['why'].to_you}，没有把握就不建" if it["doubt"] else
+                   f"{said}没说清什么时候（{it['why']}），我不替你定") + quote, by=CODE, conversation_id=conversation_id,
                   turn=turn, memo=memo, refs=[ref], detail={"what": it["what"], "why": it["why"], "tz": tz},
                   model=model, prompt=prompt)
 
@@ -274,7 +276,7 @@ def late(p: dict, first_due: datetime, now: datetime, *, message_id: str | None 
     zone = when.zone(p["tz"])
     cause, _, said = _cause(p, message_id, said_ms)
     chose = "这个时候已经过了，下次心跳就来问" if p["origin"] == "inferred" else (
-        f"照你说的第一次（{day_time(first_due.astimezone(zone))}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone))} 开始提醒")
+        f"照你说的第一次（{day_time(first_due.astimezone(zone), now)}）已经过了，从下一次 {day_time(_local(p['due_ms'], zone), now)} 开始提醒")
     return record(LATE, chose, SELF, f"{said}，{day_time(now.astimezone(zone))} 才看到，那时已经过了点：这是程序的默认做法",
                   by=CODE, refs=[cause], detail={"due_ms": ledger.ms(first_due)}, **_on(p))
 
@@ -283,7 +285,7 @@ def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None
     """跟进到点了没马上说。kind：window（不在允许的时段里，limit 是 (几点, 几点)）、quota（今天说满了，limit 是每天几条）。
     habit：这个时段、条数是你的习惯定的（rules.py）；None 是默认的规矩。"""
     due = _local(p["due_ms"], now.tzinfo)
-    at = f"{due:%H:%M}" if due.date() == now.date() else f"{due.month} 月 {due.day} 日 {due:%H:%M}"
+    at = f"{due:%H:%M}" if due.date() == now.date() else day_time(due, now)
     rule = f"你的习惯「{habit['line']}」" if habit else None
     if kind == "window":
         chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {window_text(limit)}说”的默认规矩")
@@ -576,7 +578,7 @@ def _span(f: str | None, t: str | None) -> str:
 
 
 def _due(iso: str) -> str:
-    return day_time(datetime.fromisoformat(iso).astimezone())
+    return day_time(datetime.fromisoformat(iso).astimezone(), datetime.now())
 
 
 def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | None = None,

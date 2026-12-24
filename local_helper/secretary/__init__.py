@@ -9,6 +9,7 @@
   pairing.py  配对的内容：命令和 pair.sock（同一台 Mac 上的 App 来要的口）共用
   cli.py      local-helper secretary …：配对、设备、吊销、换钥匙、测试推送、建提醒
   phrase.py   说时间的话怎么拆：每个字都要有着落，有剩的就说出是哪几个字
+  plain.py    他这句话是不是干脆的吩咐：建提醒、改提醒、撤销记下的都先过这一处
   when.py     时间的说法 → 具体时刻、重复的规则，推断的跟进的几档时间
   asked.py    明说的提醒：一轮里筛、建、给云端的本机备注
   followups.py  推断的跟进：一轮答完后找，到点先看办没办再发
