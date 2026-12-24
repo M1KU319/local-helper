@@ -519,6 +519,17 @@ def test_stopped_halfway(his, box) -> None:
     assert (his.asks()[-1]["state"], his.asks()[-1]["sent"], his.asks()[-1]["error"]) == ("failed", True, "发出去了，没等到回答就停了")
 
 
+def test_it_waits_only_so_long(his, box) -> None:
+    """到点还没回答：agy 停掉，它的目录删掉，算没问到。Qwen Code 等这个工具的时间比它长，不会先放手。"""
+    (box / "do.json").write_text(json.dumps({"sleep": 60, "response": "x"}))
+    assert his.pre(ASK, {"question": HARD})[0] == "allow"
+    p = subprocess.run([sys.executable, "-c", "import expert, sys; print(expert.LIMIT); expert.LIMIT = 2; expert.main('ask', 'g1')"], cwd=ERRAND, env=his.env, capture_output=True, text=True, timeout=50)
+    assert p.returncode == 1 and p.stderr.startswith("没问到 Gemini：") and "没有回答，停掉了" in p.stderr
+    assert (his.asks()[-1]["state"], his.asks()[-1]["sent"]) == ("failed", True) and "没有回答，停掉了" in his.asks()[-1]["error"]
+    assert subprocess.run(["pgrep", "-f", f"^{os.environ['LOCAL_HELPER_AGY']}"], capture_output=True).returncode == 1 and not (his.d / "g1.work").exists()
+    assert p.stdout.split()[0] == "600" and json.loads((ERRAND / "mcp.json").read_text())["mcpServers"]["errand"]["timeout"] >= 1000 * (600 + 240)
+
+
 def test_agy_leaves_nothing_behind(his, box) -> None:
     """它在原有的文件里接着写、新写的（问过的话都在里面）：写在拷贝里，问完一起删。data/agy 里每个文件和问以前一个字节不差。"""
     (box / "conversations").mkdir()
