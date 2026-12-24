@@ -1011,7 +1011,7 @@ def walked() -> str:
 def overlap(a: str, b: str, n: int) -> bool:
     """a 和 b 有没有连着 n 个字一样，标点空格不算。"""
     x, y = flat(a), flat(b)
-    return any(x[k:k + n] in y for k in range(len(x) - n + 1))
+    return not {x[k:k + n] for k in range(len(x) - n + 1)}.isdisjoint(y[k:k + n] for k in range(len(y) - n + 1))      # 命令能有上万字、网页有几十页：一段一段去整页里找要好几秒
 
 
 def ai_told(text: str) -> bool:
