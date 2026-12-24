@@ -294,8 +294,9 @@ def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: d
     line, repeated = (t["p"]["text"], bool(t["p"].get("repeat"))) if t["kind"] == REMINDER else (t["e"]["line"], False)
     also = [c[k] for c in found if c is not ch and c["target"] == ch["target"] for k in ("what", "when") if c[k]]
     others = beside(t, shown)
-    if no := plain.change(text, line, ch["action"], now.date(), ch["when"], ch["what"], ch["reason"], others, repeated, also + ([t["was"]] if "was" in t else [])):
-        return f"「{no}」这几个字没弄明白"
+    if no := plain.change(text, line, ch["action"], now.date(), ch["when"], ch["what"], ch["reason"], others, repeated, also + ([t["was"]] if "was" in t else []),
+                         t["kind"] == REMINDER and t["p"]["origin"] == "inferred"):
+        return no if isinstance(no, plain.Doubt) else f"「{no}」这几个字没弄明白"
     # 「那两条都取消」：摘出来的不是两条，就一条都不动
     many = len({c["target"] for c in found if c["action"] == ch["action"] and (x := shown.get(c["target"])) and (x["kind"] == REMINDER) == (c["action"] != "undo")})
     if said := next((s for s, n in plain.counted(text, ch["action"], [line, *others, ch["what"] or ""], now.date()) if n != many), None):

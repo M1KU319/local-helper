@@ -146,6 +146,16 @@ def test_not_an_order_to_cancel(lh, env, text):
     assert head(env, rid)["status"] == "cancelled"
 
 
+@pytest.mark.parametrize("text,said", [
+    ("算了，交水费不用提前了", "不用提前了"), ("交水费别改了，取消吧", "别改了"), ("算了。交水费还是按原来的时间", "交水费还是按原来的时间"), ("不用提前了，算了", "不用提前了")])
+def test_never_mind_may_be_about_the_change_and_not_the_reminder(lh, env, text, said):
+    """「算了」没说不要的是什么，另一小句说的是不用改：不动，备注里两种都写上。"""
+    c, conv = lh.client(), uid()
+    rid, _ = put(lh, env, "交水费", 48, None, conv)
+    note = say(lh, c, conv, text, change=changes({"action": "cancel"}))
+    assert head(env, rid)["status"] == "active" and f"不知道是「{said}」，还是这一条不要了" in note and "改了：" not in note
+
+
 def test_not_an_order_to_remind(lh, env):
     note = say(lh, lh.client(), uid(), "明天下午3点开会，你别提醒我了", items(("开会", "明天下午3点")))
     assert reminders(env) == [] and "没建" in note

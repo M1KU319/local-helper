@@ -156,11 +156,11 @@ def _said(x: str) -> str:
 # ───────────── 改以前的：取消、改时间、改内容、撤销记下的 ─────────────
 
 _DO = "去开做吃打买学练看办搞弄搬约见交取寄还上下跑走赶接送拿订修洗喝倒"
-_NOT_REMIND = ("(?:不用|不要|别|不必|不需要|没必要|用不着|甭|无需|不)(?:再|来|给我|我|都|每次|每天|天天|每周|每月|总|老|继续|麻烦){0,3}(?:提醒|叫|喊|通知|问|跟进|惦记|管|催|响|盯|记着)"
+_NOT_REMIND = ("(?:不用|不要|别|不必|不需要|没必要|用不着|甭|无需|不)(?:再|来|给我|我|都|每次|每天|天天|每周|每月|总|老|继续|麻烦){0,3}(?:提醒|[叫喊]醒?(?![^,我你它他她醒了啦])|通知|问|跟进|惦记|管(?!它)|催|响|盯|记着|留着)"
                "(?:我|它|这个|这事|这件事|了|啦|也行|也可以|也成|就行|就好){0,3}")
 ACT = {
     "cancel": f"取消|删[掉除]?|撤[掉销]?|去掉|关[掉了闭]|停[掉了]?|跳过|作废|免了|算[了啦]|划掉|拿掉|清掉|{_NOT_REMIND}|(?:不用|不要|不需要|不必)[了啦]|"
-              f"不(?:再|想|用|要|能|打算)?[{_DO}](?P<thing>[^,了]{{0,5}})了|[{_DO}]不[了成]了?",
+              f"(?<![约赶排挂])不(?:再|想|用|要|能|打算)?[{_DO}](?P<thing>[^,了]{{0,5}})了|[{_DO}]不[了成]了?",
     "retime": "改(?:过去(?!的)|[成到为在])?|换[成到]?|推(?:迟|后|延)?[到在成]?|挪[到在]?|移[到在]?|延(?:后|迟|期)?[到在]?|调[到整成]?|提[前早]?[到在]?|往[前后][推挪移延]?[到在]?|"
               "拖到|放[到在]|定[到在成]?|约[到在]|顺延|变[成到]|缓|早|晚|再(?:提醒|叫|喊|说|来|问|响)|叫我",
     "reword": "改[成为问]?|换[成个]?|[再还]?加[上个一]?句?|带上|写[上进明]去?|[写说]成|叫[做成]|名字叫|去掉|删掉|不用|不要|别|补[上充]|添[上加]|备注|注明|而不是|而是|就行|就好|当面",
@@ -171,7 +171,7 @@ ACT = {k: re.compile(v) for k, v in ACT.items()}
 # 小句里有这几个字，说的就是在动这一条（改时间的单个「早、晚」不算，「我起得早」也有）
 STRONG = {"cancel": ACT["cancel"], "undo": ACT["undo"], "retime": re.compile("改|换[成到]|推[迟后延到]|挪|延[后迟期]|提[前早]|往[前后][推挪移延]"),
           "reword": re.compile("改|换|[再还]加|加[上一]|去掉|删掉|写[上进]")}
-KEEP = {"cancel": re.compile("留着|保留|(?:别|不要|不用|先不|不)(?:动|删|取消|撤|停)|照[旧常]|还要(?:提醒|的?$)|继续提醒|还是(?:得|要|会|想|应该)?去(?:吧|看看|看?$|一趟|[的了])"),
+KEEP = {"cancel": re.compile("(?<!不用)(?<!不要)(?<!不必)(?<!需要)(?<!别)(?<![用要必别]再)留着|保留|(?:别|不要|不用|先不|不)(?:动|删|取消|撤|停)|照[旧常]|还要(?:提醒|的?$)|继续提醒|还是(?:得|要|会|想|应该)?去(?:吧|看看|看?$|一趟|[的了])"),
         "retime": re.compile("(?:别|不要|不用|先不|不)(?:动|改|变|挪|推)|照[旧常]|保持"), "undo": re.compile("留着|保留|(?:别|不要|不用|不)(?:动|删|撤|取消)")}
 # 说改的字：新内容、原来的内容里的不算。「明天去看牙」「带医保卡去看牙」没有这样的字，是在说那件事，没叫你改
 _REWRITES = re.compile("改|换|[写说]成|写[上进明]|叫[做成]|名字叫|应该是|内容|[再还]?加|[补添][上充加]|备注|注明|去掉|删掉|不用|不要|别|而是|不是[^。!?]{1,20}?是")
@@ -186,6 +186,15 @@ _GONE = re.compile(f"不(?:再|想|能|用|打算)?[{_DO}]|[{_DO}]不[了成]") 
 _WORDS = re.compile(_CHANGE)
 _EVERY = re.compile(_any(_CHANGE, "以后|往后(?![推挪移延])|今后|从此|每次|每回|开始|起|固定"))
 _REWORD = re.compile(_any(_CHANGE, "一句|一条|内容|应该是|问|问问|提一下|顺便|时候|的时候"))
+# 光一个「算了」「取消吧」「不要了」没说不要的是什么：别的小句里说着这一条、说的是不用做别的（「看牙不用提前了」「别带医保卡了」）、不改了、改不成
+# （「提前不了」）、照原来的（「还是三点」「就这样吧」），就不知道是不是连这一条也不要了
+_NEED = re.compile("不用|(?<!要)不要(?!紧)|(?<![特个区级分差])别(?![的人处家])|不必|不需要|没必要|用不着|甭|无需|犯不着|no ?need(?: ?to)?|don'?t")
+_SHIFT = "改|换|挪|推(?!荐|销)|提[前早]|延[后迟期长]|调[整到成]"
+_ASIDE = re.compile(f"不(?:再|想|打算|准备)?(?:{_SHIFT}|动|带|写|备注|加|请|叫(?!我)|告诉|确认|回|折腾)|带上|写[上进明]|加上|叫上|备注")
+_CHANGED = re.compile(f"(?:{_SHIFT})[^,]{{0,6}}[了啦]$")                  # 「看牙改期了」「换诊所了」：那边改的，是缘由；「懒得改了」「提前太麻烦了」不是
+_AS_IS = re.compile("(?:就|先|还是)[这那]样|照[旧常原]|按(?:原|那个|说好|定好|约好|之前|计划)|原样|原来的?(?:时间|日子|那个|那天|安排|来|样)|保持|维持|不变|放着|leave|keep|as ?it ?is|as ?is")
+_STILL = re.compile("(?:还是|就|仍然?|依旧|依然)(?:在|定在|按|照)?$")
+_ITSELF = re.compile(_any(_CHANGE, "叫|喊|催|盯|管(?!它)|惦记|响|记着|记|留着|留|办|弄|搞|做|开"))
 _SHOULD = re.compile("应该(?!是)|估计|可能|也许|大概|恐怕|好像|差点|打算|准备|差不多(?=可以|该|能|要|得|行|就)")
 
 
@@ -248,11 +257,11 @@ def _about(cs: list[Clause], line: str, others: list[str]) -> list[Clause]:
 
 
 def change(text: str, line: str, action: str, base: date, when: str | None = None, what: str | None = None, reason: str | None = None,
-           others: list[str] = (), repeated: bool = False, also: list[str] = ()) -> str | None:
+           others: list[str] = (), repeated: bool = False, also: list[str] = (), follows: bool = False) -> str | None:
     """他是不是在干脆地吩咐改这一条（line：它的内容）。是：None；不是、说不准：他的哪几个字没弄明白。
     when：改到什么时候的那几个字；what：改成什么；reason：模型摘的原因，动手的那一小句里他自己的缘由照它认（「看牙太贵了取消吧」），
     别人说的、让的、想的不算（「我妈让我把看牙取消」）；others：给模型看过的别的几条的内容；
-    repeated：这一条是重复的；also：这一条同时还要改的另一处摘出来的字（「换成买豆浆，放到周五」）。"""
+    repeated：这一条是重复的；follows：是到点来问他的跟进；also：这一条同时还要改的另一处摘出来的字（「换成买豆浆，放到周五」）。"""
     t, cs = clauses(text)
     if but := next((c.text for c in cs if re.search(_VOID, c.text) or _spared(c.text, base, phrase.norm(when or "") if action == "retime" else "")), None):
         return but
@@ -280,6 +289,10 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
         if strong and was(x, action):
             past = past or x
             continue
+        # 「看牙不用打电话了」「看牙不用问我了」：不用的是别的。它是到点来问他的那种（follows），「不用问我了」就是不要它了
+        if action == "cancel" and any("问" in m[0] and not follows and "问" not in line or (thing := m["thing"]) and not phrase.commons(thing, line)
+                                      and rest(thing, words, base, (line,), single) for m in act.finditer(x)):
+            return x
         if action == "retime":
             strong = strong or most > 0 and sum(s in x for s in at) == most
         elif action == "reword":
@@ -311,11 +324,31 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
         held = [s for n in (line, news) for s in phrase.commons(t, n)]
         if not any(c.a <= m.start() < c.b and not any(a <= m.start() and m.end() <= b for a, b in held) for m in _REWRITES.finditer(t) for c in about):
             return done[0].text
+    if action in ("cancel", "undo") and not any(_names(c.text, line, act) for c in done) and (
+            lost := next((x for c in about if c not in done and (x := _aside(c.text, line, base))), None)):
+        return Doubt(f"不知道是「{lost}」，还是这一条不要了")
     if lost := _around(cs, about, done, line, action, action != "retime" or turned):
         return lost
     if action in ("retime", "reword"):                        # 「取快递改到八点，我老公已经取了」：不知道还要不要
         return next((c.text for c in about if c.a > done[0].a and c not in done and (_done(c.text, line, base, repeated) or repeated and _unless(c.text, line, base, True))), None)
     return None
+
+
+def _names(x: str, line: str, act: re.Pattern) -> bool:
+    """动手的这一小句说没说不要的是什么：说了它的名字、「提醒」「那条」，或者说的就是不用提醒、不去了。「算了」「取消吧」「这事算了」没说。"""
+    return bool(phrase.commons(x, line) or re.search(f"提醒|跟进|闹钟|[这那]一?条|{_NOT_REMIND}", x) or any(m.groupdict().get("thing") is not None or _GONE.match(m[0]) for m in act.finditer(x)))
+
+
+def _aside(x: str, line: str, base: date) -> str | None:
+    """说这一条的这一小句说的是不用做别的、改不成、照原来的：哪几个字。说的就是不用提醒、不去、不办的（「看牙不用去了」），是缘由的（「看牙那天我不在家」）：None。"""
+    y = _without(x, phrase.commons(x, line))
+    for m in _NEED.finditer(y):
+        told = y[m.end():]
+        if rest(told, _ITSELF, base, (line,), "".join(c for c in line if c not in NO)) or any(w.kind in phrase.TIME for w in phrase.words(told, base)) or re.search(f"{_SHIFT}|带|写|备注|请假", y[:m.start()]):
+            return x[m.start():] if told.strip() else x
+    if m := _ASIDE.search(y):
+        return x[m.start():]
+    return x if re.search(_SHIFT, y) and (re.search("[太不没别莫免勿懒]", y) or not _CHANGED.search(y)) or _AS_IS.search(y) or any(_STILL.search(y[:w.a]) for w in phrase.words(y, base) if w.kind in phrase.TIME) else None
 
 
 def _spared(x: str, base: date, new: str) -> bool:
