@@ -72,6 +72,7 @@ struct PairingView: View {
     }
 
     private func pair(_ how: @escaping @MainActor () async throws -> Void) {
+        guard !working else { return }      // 一行配对只能用一次，同时配两遍会有一遍失败
         working = true
         failure = nil
         Task {

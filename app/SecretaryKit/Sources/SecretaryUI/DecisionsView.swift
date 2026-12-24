@@ -80,8 +80,11 @@ struct DecisionsView: View {
     }
 
     private func load(before: Int?) async {
+        let mine = mine
         do {
             let page = try await model.decisions(DecisionQuery(limit: 50, before: before, mine: mine ? true : nil))
+            // 等的时候换了开关、又点了一次“再往前看”：这一页不是现在要的，不接。
+            guard mine == self.mine, before == nil || before == rows.last?.seq else { return }
             rows = (before == nil ? [] : rows) + page.decisions
             more = page.more
             week = page.week
@@ -240,8 +243,11 @@ struct NamesView: View {
     }
 
     private func load(before: Int?) async {
+        let mine = mine
         do {
             let page = try await model.decisions(DecisionQuery(limit: 50, before: before, mine: mine ? true : nil, point: "name"))
+            // 等的时候换了开关、又点了一次“再往前看”：这一页不是现在要的，不接。
+            guard mine == self.mine, before == nil || before == rows.last?.seq else { return }
             rows = (before == nil ? [] : rows) + page.decisions
             more = page.more
         } catch {
