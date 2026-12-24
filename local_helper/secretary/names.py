@@ -15,9 +15,12 @@
     哪一级（LEVEL）：看着是地名的，和三关都过了、要写成公开的，都问。
   · 规矩改了，以前判的自己重判一遍（stale）：判成公开、还在「不换」里的地名和单位；判成拿不准、还在「待确认」里的（RULES 变了）。
     问过你的、你答过的不动，判成隐私的不动。以前拿不准的多，新名字先判，它们一次 PER_PASS 个，歇 IDLE 秒再来，不一直占着模型。
+  · 模型答得不合格式的：先当拿不准写进「待确认」（照样换代号），记下失败几次（failed），排到队尾，别的名字先判；失败满 FAILS 次不再问模型，
+    留着在对话里问你。
   · 只在“音乐”这一类系统 App（MEDIA）里见过的（歌手、歌、节目）：不问模型，直接是公开；以后在别处又见到，重判（stale）。
   · 「关于我」「我的习惯」里记着的名字（memory.py 的 values）：不问模型，直接是隐私；程序以前判成公开、拿不准的也改回来。
-写进词典（pseudonym.place）：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」（照样换代号），行尾带（N 次）。
+写进词典（pseudonym.place）：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」（照样换代号）；后两种行尾带（N 次），看得出是程序写的：
+  它写进「不换」的，压不过以后「列成人物」（pseudonym.Pseudonymizer._let）。
   公开的普通词（「需求评审」）不写进「不换」：以后有个人也叫这个名字，写了就换不掉了。
   别的节里已经有的是你写的、挪过的，不动。每判一个写一条决定记录（point name），detail 里有看过哪几条原文。
 顺口问（ask，一轮答完后）：这一轮发出去的文字里有「待确认」的名字（程序判成拿不准的），在同一个对话里问一句，一轮最多一个，
@@ -57,6 +60,7 @@ PER_PASS = 20                      # 一次最多判断几个，判完重新取�
 IDLE = 60.0                        # 没有要判断的、我们的模型没加载：过几秒再看
 BUSY = 5.0                         # 模型正忙（别人的请求在跑、在换型号）：过几秒再看
 SENTENCES = 3                      # 给模型看几句原文
+FAILS = 3                          # 一个名字模型答不合格式几次就不再问它
 PRIVATE, PUBLIC, UNSURE = decisions.VERDICTS
 WORD = "普通词"
 # 类别 → 判成隐私时写进词典的哪一节
@@ -361,11 +365,16 @@ def _chose(name: str, verdict: str, kind: str, said: bool = False) -> str:
 
 
 def unsettled(known: dict[str, dict], pending: set[str], asked: set[str], seen: dict[str, dict]) -> list[dict]:
-    """照以前的规矩（RULES）判成拿不准、还在「待确认」里的，见得多的在前。问过你的不动。pending：「待确认」里程序写的，asked：问过你的，
-    都是 key；seen：candidates，次数用它的（比判的时候又见多了）。"""
-    out = [{**{f: seen.get(k, p["detail"])[f] for f in ("name", "count", "days")}, "before": UNSURE} for k, p in known.items()
-           if p["detail"]["verdict"] == UNSURE and k in pending - asked and p["detail"].get("rules") != RULES]
-    return sorted(out, key=lambda c: -c["count"])
+    """要重判的：照以前的规矩（RULES）判成拿不准、还在「待确认」里的，见得多的在前；模型答得不合格式、还没满 FAILS 次的排在最后，失败少的在前。
+    问过你的不动。pending：「待确认」里程序写的，asked：问过你的，都是 key；seen：candidates，次数用它的（比判的时候又见多了）。"""
+    out = []
+    for k, p in known.items():
+        d = p["detail"]
+        same = d.get("rules") == RULES                                    # 规矩改了，失败的次数从头数
+        failed = d.get("failed", 0) if same else 0
+        if d["verdict"] == UNSURE and k in pending - asked and (not same or 0 < failed < FAILS):
+            out.append({**{f: seen.get(k, d)[f] for f in ("name", "count", "days")}, "before": UNSURE, "failed": failed})
+    return sorted(out, key=lambda c: (c["failed"], -c["count"]))
 
 
 def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict]:
@@ -388,7 +397,13 @@ def _judge(app, c: dict) -> str:
         got = {"verdict": PUBLIC, "kind": OTHER, "what": f"只在「{'」「'.join(apps)}」里见过", "first": PUBLIC, "look": None, "know": None,
                "level": None, "prompt": None}
     else:
-        got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
+        try:
+            got = judge(app.ctx.vision, c["name"], c["count"], c["days"], lines)
+        except BadAnswer as e:                          # 先当你的隐私，排到队尾（unsettled）
+            app.job_error("names", "判断哪些名字是隐私", e)
+            failed = c.get("failed", 0) + 1
+            got = {"verdict": UNSURE, "kind": OTHER, "what": f"本地模型答得不合格式，第 {failed} 次", "first": None, "look": None, "know": None,
+                   "level": None, "prompt": JUDGE_VERSION, "failed": failed}
     asked = got["prompt"] is not None
     if asked:
         app.model_ok()
@@ -404,8 +419,8 @@ def _judge(app, c: dict) -> str:
         model=app.ctx.vision.model if asked else None, prompt=got["prompt"],
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
                 "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], **{k: got[k] for k in ("first", "look", "know", "level")},
-                "rules": RULES, **({"media": apps} if apps else {})}),
-        section=section, movable=(PENDING, KEEP) if c.get("before") == PUBLIC else (PENDING,), count=c["count"] if verdict == UNSURE else None,
+                "rules": RULES, **({"media": apps} if apps else {}), **({"failed": got["failed"]} if "failed" in got else {})}),
+        section=section, movable=(PENDING, KEEP) if c.get("before") == PUBLIC else (PENDING,), count=c["count"] if section in (KEEP, PENDING) else None,
         found=(found, top))
     return verdict
 
