@@ -305,7 +305,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 `errand.verdict` 的 `payload`（`errand/check.py`，照英伟达 NOCA 的做法）：
 
 - `verdict`：`办完了`、`没办完`、`要你看`。`missing`：没办完时是差的那几条，要你看时是看不出的那几条。`why`：要求以外让人拿不准的（本机模型连不上、有一条判了 3 次都不能用、有一步做没做成不知道、交上以后又按了改不回的、要求没拆成、有一句没记下来）。
-- `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`said`（他第几句要的，程序的那几条没有这一项；第 2 句起要的，只在他说以前看得到的不算办到）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`evidence`（`[{step, obs}]`：哪一步做的，哪一处看得到：网页、命令的输出、文件、他说的话）。
+- `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`said`（他第几句要的，程序的那几条没有这一项；第 2 句起要的，只在他说以前看得到的不算办到）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`evidence`（`[{step, obs, quote}]`：哪一步做的，哪一处看得到：网页、命令的输出、文件、他说的话，引的是哪几个字；程序判的没有 `quote`）。
 - `told`：结论写给他看的那几行，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后第 6 步按「打印回执」，网页弹了一个框（「…」），你看一眼」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
 - `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：有几条 3 次都不能用，那几条是 `unknown`）；没叫是 `null`。`report`：问本机模型那一页是不是说办成了的最后一次（`prompt`、`page`：第几步的网页、`answer`：两问的回答，`short` 是差在哪、`quote`：查得过的那一句，没有是 `null`、`error`）；没问是 `null`。`session`、`turn`：哪一轮判的，结束时补的是 `null`。
 

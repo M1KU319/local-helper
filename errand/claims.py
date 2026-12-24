@@ -114,6 +114,11 @@ MADE = re.compile(r"(?:已经?|刚才?|都)[^，。；]{0,14}(?:了|好|完|成�
                   r"|\bI(?:['’]ve| have)? (?:\w+ed|made|sent|put|set|got|built|wrote|ran)\b|\b(?:has|have|was|were|is|are) (?:now |been |already )*(?:\w+ed|done|sent|set|gone)\b", re.I)          # 说的是做成了的
 VAGUE = re.compile(r"(?:已经?|刚[才刚]?|现在|[都也全两三几一这那我你您给帮替把就是的了过再又下来回后跟说啦呢吧嗯处样件项个条遍步]|\d|全部|事情?|重新|照实|搞定|[办做弄完好成查看]|成功|处理|操作|结束|核对|检查|确认|以后|之后"
                    r"|ok(?:ay)?|all|every(?:thing)?|done|finished|completed?|checked|again|twice|both|it|is|ive|i|have|has|been|now)++")          # flat 过的一整句都是这些字：没说是哪件事
+NAMES = re.compile(r"(?a:(?<![\w./:~@+\-])[A-Za-z][\w./:~@+\-]*)(?=[^A-Za-z]*[\u4e00-\u9fff]|\W*$)")          # 中文句子里夹着的英文名字（lantern、build-prod）
+COUNTS = re.compile(r"[零二两三四五六七八九十百千万]+|一(?=[把条张份封台间位个项处次])")          # 用汉字写的几个
+NOTS = re.compile(r"(?:[没不未无别]\W*\w{1,2}|(?:\b(?:not?|never|none|without)|\bcannot|n['’]t)\b\W*\w*)", re.I)          # 说「没、不」的那几处，连着后面的字
+DEEDS = re.compile(r"撤|取消|退|删|清空|扔|交|发|付|缴|转账|下载|传|建|登|注册|改|换|[挪移搬]|关|开|存|订|约|报|装|写|复制|签|同意|选|填|"
+                   r"\b(?:revok|cancel|delet|remov|submit|sen[dt]|pa(?:id|y)|download|upload|creat|sign|log|register|chang|mov|turn|open|clos|sav|book|install|cop|writ|wrote|agree|fill)", re.I)          # 做成了什么
 GOT_FILE = re.compile(r"下载(?:好|了|完|到|下来|成功|过)|下好|\bdownloaded\b|\bsaved (?:to|in|as|it)\b", re.I)
 TOKEN = re.compile(r"(?<![\w.\-/~])[A-Za-z0-9][A-Za-z0-9_\-]{5,}(?![\w\-/])(?!\.\w)", re.A)
 URL = re.compile(r"\b\w+://\S+")
@@ -413,6 +418,25 @@ def kept(reply: str, loose: list[str]) -> str:
     return "\n".join(x for x in out if re.search(r"\w", x))
 
 
+def numbers(x: str) -> set[str]:
+    """一段话里的数、编号、网址。日期、钟点拆成几个数，写法不同的也对得上（2027-03-01 和 2027 年 3 月 1 日）；带字母的编号、路径是整个的。"""
+    out = set()
+    for m in re.findall(r"(?a:\w+://[^\s，。；）」]+|[\w./:~@+\-]*\d[\w./:~@+\-]*)", re.sub(r"(?<=\d),(?=\d{3})", "", x)):
+        out |= {n.lstrip("0") or "0" for n in re.findall(r"\d+", m)} if not re.search(r"[A-Za-z~@_]", m) else {m.strip("./:~-+").casefold()}
+    return out
+
+
+def repeats(x: str, known: Sequence[str]) -> str | None:
+    """known（查过的几句）里哪一句说的就是这一句：它最后说的时候分了行、加了粗、换了几个字，不用再查。认不出是 None，照新的查。几样都要：
+    数、编号、网址、引着的名字都在那一句里；说「没、不」的是同样几处（「没有撤销旧密钥」和「撤销旧密钥了」多数的字一样，意思相反）；做了什么都在那一句里；剩下的字两个两个比，八成以上在里面。"""
+    grams = lambda t: {w[i:i + 2] for w in re.findall(r"\w+", re.sub(r"[*_`#>|]|(?a:[\w./:~@+\-]*\d[\w./:~@+\-]*)|(?<=\d)[年月日号]", " ", t).replace("没有", "没").casefold()) for i in range(len(w) - 1)}          # noqa: E731
+    marks = lambda t: numbers(t) | {w.casefold() for w in NAMES.findall(t)} | set(COUNTS.findall(t)) | {flat(q) for q in QUOTED.findall(t)}          # noqa: E731
+    nots = lambda t: {flat(m) for m in NOTS.findall(t.replace("没有", "没"))}          # noqa: E731
+    deeds = lambda t: {m.casefold() for m in DEEDS.findall(t)}          # noqa: E731
+    mine = grams(x)
+    return next((y for y in known if flat(x) == flat(y) or mine and marks(x) <= marks(y) and nots(x) == nots(y) and deeds(x) <= deeds(y) and len(mine & grams(y)) >= 0.8 * len(mine)), None)
+
+
 def left_out(say: str, last: str, loose: list[str]) -> list[str]:
-    """查过的那段话里带着编号、数、路径的几句，最后说出来的里面没有的：他看不到就等于没告诉他，由程序写给他。没找到依据的（loose）不写。"""
-    return [x for x in sentences(say) if any(flat(m) not in flat(last) for m in re.findall(r"[\w./:~\-]*\d[\w./:~\-]*", x)) and not any(flat(c) in flat(x) for c in loose)]
+    """查过的那段话里带着编号、数、网址的几句，最后说出来的里面没有的：他看不到就等于没告诉他，由程序写给他。没找到依据的（loose）不写。"""
+    return [x for x in sentences(say) if not numbers(x) <= numbers(last) and not any(flat(c) in flat(x) for c in loose)]

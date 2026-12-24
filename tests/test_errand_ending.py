@@ -175,6 +175,17 @@ def test_done_added_after_the_check(run: Run) -> None:
     assert stop(run, "建好了。旧密钥也已经删掉了。")["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"]
 
 
+def test_the_same_words_in_another_shape(run: Run) -> None:
+    """最后说的只是分了行、加了粗、换了几个字：不再问模型；查的时候没找到依据的那一句换了个样子说，照样写出来。"""
+    make(run)
+    base = Model.answer
+    Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and "撤销" in text else base(text)
+    run.check("密钥已经建好了。旧密钥 build-2025 也已经撤销了。")
+    n = len(Model.prompts)
+    say = stop(run, "- **密钥**已经建好了\n- 旧密钥 `build-2025` 也已经撤销了")["systemMessage"].splitlines()
+    assert len(Model.prompts) == n and say[0] == "办完了。" and "这几句我没找到依据：" in say and any("旧密钥 build-2025 也已经撤销了" in x for x in say)
+
+
 def test_he_spoke_after_the_check(run: Run) -> None:
     """查完了他又插了一句：那次查的不算数，要重新查。"""
     make(run)
@@ -214,6 +225,39 @@ def test_the_model_never_answers(run: Run) -> None:
     say = json.loads(p.stdout.read())["systemMessage"]
     assert 30 < time.monotonic() - t0 < 50 and p.wait() == 0
     assert say == "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句" and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：")
+
+
+def test_only_its_words_were_not_checked(run: Run) -> None:
+    """查它说的话最慢：没回来的，结论照判的写，只说这一样没查成；先判、后查话。"""
+    make(run)
+    Model.down = CLAIMS
+    back = run.check("密钥建好了。")
+    assert back.splitlines() == ["查过了：办完了。", "这段话有没有依据没查成（本机模型没回话）：没把握的不要说死。", "把这段话照原样说给用户，不要加没查过的。"]
+    kinds = [next(k for k in (SPLIT, ASK, CLAIMS) if k in p) for p in Model.prompts]
+    assert kinds == [SPLIT, ASK, CLAIMS]
+    assert stop(run, "密钥建好了。")["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"]
+
+
+def test_made_up_words_did_not_tell_him(run: Run) -> None:
+    """「编号告诉他」靠的是它编的一个编号：判的时候算说过，查出来没有依据，那一条改成看不出；编号说对了就算。"""
+    make(run)
+    told = lambda x: {"requirements": [MADE["requirements"][0], {"requirement_id": "r2", "status": "satisfied", "reason": "说了", "evidence": [{"step_id": 0, "observation_id": "a1", "quote": x}]}]}          # noqa: E731
+    Model.answer = answers(told("K7F3-20Q9"), told("密钥已建好"), needs=["密钥建好了", "编号告诉他"], form="")
+    back = run.check("密钥已建好，编号是 K7F3-20Q9。").splitlines()
+    assert back[:2] == ["查过了：说不准办完没有。", "- 看不出：编号告诉他（告诉你的那一句没找到依据）"] and "你打算说的话里，这几句没找到依据：" in back
+    v = got("errand.verdict")[-1]["payload"]
+    assert v["verdict"] == "要你看" and v["requirements"][0]["evidence"] == [{"step": 2, "obs": "o2", "quote": "密钥已建好"}] and v["told"].startswith("要你看：编号告诉他")
+    assert run.check("密钥已建好。").startswith("查过了：办完了。")
+
+
+def test_a_password_he_said_is_not_shown(run: Run) -> None:
+    """要求是从他的话里抄的，带着他说的密码：回给模型的、末尾写给他看的都抹掉。"""
+    says(run, "账号 li@example.com，密码是 Blue-Fox_77!，用它登录", 0)
+    make(run)
+    need = "用密码 Blue-Fox_77! 登录了"
+    Model.answer = answers({"requirements": [MISSING["requirements"][0] | {"reason": "没看到用 Blue-Fox_77! 登录"}]}, needs=[need], form="")
+    back, say = run.check("还没登录。"), stop(run, "还没登录。")["systemMessage"]
+    assert "Blue-Fox_77!" not in back + say and "没办到：用密码 〔密码〕 登录了" in back and say.startswith("没办完。差：用密码 〔密码〕 登录了")
 
 
 def test_what_he_wants_is_split_while_it_works(run: Run) -> None:

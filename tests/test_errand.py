@@ -76,7 +76,7 @@ class Inbox(BaseHTTPRequestHandler):
 
 
 class Model(BaseHTTPRequestHandler):
-    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503；slow 是几秒以后才回。
+    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503（写的是几个字，只有带着这几个字的那一问回 503）；slow 是几秒以后才回。
     prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
     prompts: list[str] = []
     formats: list[dict] = []
@@ -98,7 +98,7 @@ class Model(BaseHTTPRequestHandler):
         ans = (Model.answer or Model.plain)(text)
         time.sleep(Model.slow)
         out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
-        self.send_response(503 if Model.down else 200)
+        self.send_response(503 if Model.down is True or Model.down and Model.down in text else 200)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
