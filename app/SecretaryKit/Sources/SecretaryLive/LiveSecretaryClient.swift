@@ -27,15 +27,30 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     let session: URLSession
     let newSigningKey: @Sendable () throws -> SigningKey
     private var identity: Identity?
+    /// 存着的钥匙读不出来的原因：这时 `identity` 是空的，但不是没配对。每个请求都抛它；不生成新钥匙，不盖掉、不删存着的。
+    private var problem: KeysProblem?
+    /// 创建时读到的：配对（没配对为 nil），或者读不出来的原因。之后的看 `reopenKeys`。
+    public nonisolated let atLaunch: (pairing: Pairing?, problem: KeysProblem?)
+    /// 配好对、忘掉配对各加一：等回答的时候变了，那个回答就不写。
+    private var pairings = 0
+    /// 来回超过这么久的，不拿来算时差（`offset`）。
+    private let slowest: Duration
 
     /// `newSigningKey`：配对时怎么生成签名钥匙。默认真机和 Mac 用 Secure Enclave、模拟器用软件钥匙；测试传软件钥匙。
     public init(store: any CredentialStore, endpoint: Endpoint = .thisDevice, session: URLSession = LiveSecretaryClient.session(),
-                newSigningKey: @escaping @Sendable () throws -> SigningKey = SigningKey.generate) throws {
+                slowest: Duration = .seconds(10), newSigningKey: @escaping @Sendable () throws -> SigningKey = SigningKey.generate) {
         self.store = store
+        self.slowest = slowest
         self.endpoint = endpoint
         self.session = session
         self.newSigningKey = newSigningKey
-        identity = try store.load()
+        do {
+            identity = try store.load()
+            atLaunch = (identity?.credentials.pairing, nil)
+        } catch {
+            problem = KeysProblem(error)
+            atLaunch = (nil, problem)
+        }
     }
 
     /// 不存缓存、不存 cookie；两次收到数据之间最多等 90 秒（长轮询 50 秒、流里每 15 秒一个 ping）。
@@ -59,6 +74,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         guard let keys = Data(base64Encoded: invite.ohttpKeys), let configs = try? KeyConfig.parseList(keys) else {
             throw SecretaryError.badInvite("配对内容里 Mac 的钥匙格式不对。")
         }
+        try readable()
         let signing = try newSigningKey()
         let push: P256.KeyAgreement.PrivateKey? = device.platform == .ios ? P256.KeyAgreement.PrivateKey() : nil
         let body = PairBody(code: invite.code, name: device.name, platform: device.platform.rawValue,
@@ -66,7 +82,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
                             pushPub: push?.publicKey.x963Representation.base64EncodedString(),
                             appVersion: device.appVersion, osVersion: device.osVersion)
         let target = try address(endpoint == .local ? invite.local : invite.url)
-        let sent = Clock.nowMs
+        let sent = ContinuousClock.now, before = pairings
         let result: PairResult
         do {
             result = try await call(Self.prepare(Envelope(method: "POST", path: "/v1/pair", body: body), keyID: "pair",
@@ -77,20 +93,31 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         }
         let credentials = Credentials(deviceID: result.deviceID, url: invite.url, local: invite.local, ohttpKeys: keys,
                                       pushKeys: invite.pushKeys,
-                                      clockOffsetMs: Self.offset(server: result.serverTimeMs, sent: sent, received: Clock.nowMs),
+                                      clockOffsetMs: offset(server: result.serverTimeMs, sent: sent) ?? 0,
                                       pairedMs: Clock.nowMs)
         let identity = Identity(credentials: credentials, signingKey: signing, pushKey: push)
+        // 等回答的时候又点了忘掉配对，或者另一次先配好了：这一次的不写。
+        guard before == pairings else { throw SecretaryError.notPaired }
         try store.save(identity)
         self.identity = identity
+        pairings += 1
         return credentials.pairing
     }
 
     public func hello(_ device: DeviceInfo) async throws -> Hello {
         var identity = try pairedIdentity()
-        let sent = Clock.nowMs
-        let hello: Hello = try await call("POST", "/v1/hello",
-                                          HelloBody(appVersion: device.appVersion, osVersion: device.osVersion))
-        identity.credentials.clockOffsetMs = Self.offset(server: hello.serverTimeMs, sent: sent, received: Clock.nowMs)
+        let envelope = try Envelope(method: "POST", path: "/v1/hello", body: HelloBody(appVersion: device.appVersion, osVersion: device.osVersion))
+        var sent = ContinuousClock.now
+        let hello: Hello
+        do {
+            hello = try await call(prepare(envelope, identity))
+        } catch SecretaryError.clockSkew where identity.credentials.clockOffsetMs != 0 {
+            // 错的可能是存着的时差，不是钟：当成两边一样，再签一次。只再试这一次。
+            identity.credentials.clockOffsetMs = 0
+            sent = .now
+            hello = try await call(prepare(envelope, identity))
+        }
+        if let offset = offset(server: hello.serverTimeMs, sent: sent) { identity.credentials.clockOffsetMs = offset }
         // 回答是用现有钥匙的会话加密的，可信：钥匙和存的不同就整张换掉；格式不对就不换。
         if let keys = hello.ohttpKeys.flatMap({ Data(base64Encoded: $0) }), keys != identity.credentials.ohttpKeys,
            (try? KeyConfig.parseList(keys)) != nil {
@@ -100,14 +127,47 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
            push.allSatisfy({ Data(base64Encoded: $0.pub).flatMap { try? P256.KeyAgreement.PublicKey(x963Representation: $0) } != nil }) {
             identity.credentials.pushKeys = push
         }
+        // 等回答的时候忘掉了配对、换了一次配对：这个是以前那台设备的，不写。
+        guard self.identity?.credentials.deviceID == identity.credentials.deviceID else { throw SecretaryError.notPaired }
         try store.save(identity)
         self.identity = identity
         return hello
     }
 
     public func forget() async throws {
+        try readable()
         try store.delete()
         identity = nil
+        pairings += 1
+    }
+
+    // MARK: - 钥匙读不出来
+
+    public func reopenKeys() async throws -> Pairing? {
+        if problem != nil {
+            do {
+                identity = try store.load()
+                problem = nil
+            } catch {
+                problem = KeysProblem(error)
+            }
+        }
+        try readable()
+        return identity?.credentials.pairing
+    }
+
+    public func setKeysAside() async throws -> Pairing? {
+        do {
+            return try await reopenKeys()
+        } catch {
+            try store.setAside()
+            problem = nil
+            return nil
+        }
+    }
+
+    private func readable() throws {
+        if let problem { throw SecretaryError.keysUnreadable(problem) }
     }
 
     // MARK: - 接口
@@ -117,11 +177,11 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     }
 
     public nonisolated func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> {
-        stream("POST", "/v1/messages", request)
+        stream("POST", "/v1/messages") { try await self.onMacClock(request) }
     }
 
     public nonisolated func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> {
-        stream("GET", "/v1/conversations/\(conversationID)/turns/\(turn)/events", EventsBody(after: n ?? -1))
+        stream("GET", "/v1/conversations/\(conversationID)/turns/\(turn)/events") { EventsBody(after: n ?? -1) }
     }
 
     public func cancel(in conversationID: String, turn: Int) async throws {
@@ -170,6 +230,15 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         return result.learn
     }
 
+    public func consents() async throws -> [Consent] {
+        let page: ConsentPage = try await call("GET", "/v1/consent", Empty())
+        return page.topics
+    }
+
+    public func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent {
+        try await call("PUT", "/v1/consent/\(topic)", ConsentChange(choice))
+    }
+
     public func registerPush(token: String, env: String) async throws {
         let _: JSONValue = try await call("PUT", "/v1/push-token", PushTokenBody(token: token, env: env))
     }
@@ -191,7 +260,12 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call("POST", "/v1/blobs/held", HeldBody(sha256: sha256))
     }
 
-    public var paired: Bool { identity != nil }
+    public var paired: Bool {
+        get throws {
+            try readable()
+            return identity != nil
+        }
+    }
 
     public func memos(_ extIDs: [String]) async throws -> [MemoText] {
         let r: MemosAnswer = try await call("POST", "/v1/memos", MemosBody(extIDs: extIDs))
@@ -200,16 +274,19 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
 
     public func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut {
         let r: PutResult = try await call("PUT", "/v1/blobs/sha256:\(sha256)", chunk)
-        switch r.status {
-        case "partial": return .partial(received: r.received!)
-        case "stored": return .stored
-        default: return .exists
+        // `stored`、`exists` 是“传完了”，手机接着就会删录音：别的一律当没传成。
+        switch (r.status, r.received) {
+        case ("partial", let received?): return .partial(received: received)
+        case ("stored", _): return .stored
+        case ("exists", _): return .exists
+        default: throw SecretaryError.outdated
         }
     }
 
     // MARK: - 一个请求
 
     private func pairedIdentity() throws -> Identity {
+        try readable()
         guard let identity else { throw SecretaryError.notPaired }
         return identity
     }
@@ -218,8 +295,18 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try prepare(Envelope(method: method, path: path, body: body))
     }
 
+    /// 按下发送的时刻折成 Mac 的时间：两边的钟差多少，请求签名的时刻就补多少，这里也一样。
+    private func onMacClock(_ request: SendRequest) throws -> SendRequest {
+        var request = request
+        request.writtenMs += try pairedIdentity().credentials.clockOffsetMs
+        return request
+    }
+
     private func prepare(_ envelope: Envelope) throws -> Prepared {
-        let identity = try pairedIdentity()
+        try prepare(envelope, pairedIdentity())
+    }
+
+    private func prepare(_ envelope: Envelope, _ identity: Identity) throws -> Prepared {
         let c = identity.credentials
         return try Self.prepare(envelope, keyID: c.deviceID,
                                 signing: identity.signingKey, gateway: try KeyConfig.parseList(c.ohttpKeys)[0],
@@ -238,11 +325,12 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call(prepare(method, path, body))
     }
 
-    private nonisolated func stream(_ method: String, _ path: String, _ body: some Encodable & Sendable) -> AsyncThrowingStream<TurnEvent, any Error> {
+    private nonisolated func stream<Body: Encodable & Sendable>(_ method: String, _ path: String, _ body: @escaping @Sendable () async throws -> Body)
+        -> AsyncThrowingStream<TurnEvent, any Error> {
         AsyncThrowingStream<TurnEvent, any Error> { continuation in
             let task = Task {
                 do {
-                    let prepared = try await self.prepare(method, path, body)
+                    let prepared = try await self.prepare(method, path, body())
                     for try await line in Self.lines(prepared, session: self.session) {
                         continuation.yield(try JSONDecoder().decode(TurnEvent.self, from: line))
                     }
@@ -287,7 +375,10 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         for try await line in Self.lines(prepared, session: session) where value == nil {
             value = try JSONDecoder().decode(T.self, from: line)
         }
-        guard let value else { throw SecretaryError.incomplete }
+        guard let value else {
+            try Task.checkCancellation()        // 自己取消的，不是断线
+            throw SecretaryError.incomplete
+        }
         return value
     }
 
@@ -297,8 +388,9 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         AsyncThrowingStream<Data, any Error> { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await session.bytes(for: prepared.request)
-                    try await checkOuter(response as! HTTPURLResponse, bytes: bytes)
+                    let (bytes, response) = try await session.bytes(for: prepared.request, delegate: StayHome())
+                    guard let http = response as? HTTPURLResponse else { throw SecretaryError.macUnreachable }      // 地址不是 http(s) 的
+                    try await checkOuter(http, bytes: bytes)
                     var reader = ResponseReader(bytes.makeAsyncIterator())
                     var opener = ResponseOpener(sender: prepared.sealed.sender, nonce: try await reader.nonce())
                     var splitter = LineSplitter()
@@ -312,9 +404,9 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
                             }
                             guard s == 200 || s == 201 else {
                                 let e = try JSONDecoder().decode(ErrorLine.self, from: line)
-                                switch (s, e.error) {
-                                case (409, "offset_mismatch"): throw SecretaryError.offsetMismatch(received: e.received!)
-                                case (409, "missing_blobs"): throw SecretaryError.missingBlobs(e.missing!)
+                                switch (s, e.error, e.received, e.missing) {
+                                case (409, "offset_mismatch", let received?, _): throw SecretaryError.offsetMismatch(received: received)
+                                case (409, "missing_blobs", _, let missing?): throw SecretaryError.missingBlobs(missing)
                                 default: throw SecretaryError.api(status: s, code: e.error, detail: e.detail, turn: e.turn)
                                 }
                             }
@@ -347,10 +439,14 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     static func checkOuter(_ response: HTTPURLResponse, bytes: URLSession.AsyncBytes) async throws {
         switch response.statusCode {
         case 200:
-            return
+            // 别人答的（占了这个口的别的程序、要登录的 Wi-Fi）也会是 200。
+            guard response.mimeType == Wire.responseContentType else { throw SecretaryError.badResponse }
         case 400:
             var body = Data()
-            for try await b in bytes where body.count < 4096 { body.append(b) }
+            for try await b in bytes {
+                body.append(b)
+                if body.count == 4096 { break }
+            }
             let type = (try? JSONDecoder().decode(Problem.self, from: body))?.type ?? ""
             if type.hasSuffix("#date") { throw SecretaryError.clockSkew }
             if type.hasSuffix("#ohttp-key") { throw SecretaryError.needsRepair }
@@ -364,10 +460,19 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         }
     }
 
-    /// 时差 = Mac 的时间 − 发出和收到的中点。
-    static func offset(server: Int, sent: Int, received: Int) -> Int {
-        server - (sent + received) / 2
+    /// 时差 = Mac 的时间 − 发出和收到的中点。来回拖得久的说不准中点在哪，不算（nil）：错过 60 秒，之后每个请求都会被拒。
+    /// 来回多久看不受调钟影响的那个钟。
+    private func offset(server: Int, sent: ContinuousClock.Instant) -> Int? {
+        let trip = ContinuousClock.now - sent
+        guard trip <= slowest else { return nil }
+        return server - (Clock.nowMs - Int(trip / .milliseconds(2)))
     }
+}
+
+/// 外层叫转到别处的（307、308 之类）一律不跟：请求只去配对时给的那个地址。那个回答照外层的错处理，算连不上。
+final class StayHome: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
 }
 
 // MARK: - 请求和回答里的小对象

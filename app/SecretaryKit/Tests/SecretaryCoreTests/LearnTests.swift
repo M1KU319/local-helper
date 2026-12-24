@@ -79,7 +79,7 @@ struct LearnTests {
     func model() throws -> (AppModel, FakeSecretaryClient) {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
                                             options: .init(pace: .milliseconds(5), deltaPace: .zero))
-        return (try AppModel(client: fake, device: me, store: nil, pairing: nil), fake)
+        return (AppModel(client: fake, device: me, store: nil, pairing: nil), fake)
     }
 
     /// App 里取消它记下的跟进、写了原因：挂在那条决定下面，这一周“你改了”加一；空的原因不发。

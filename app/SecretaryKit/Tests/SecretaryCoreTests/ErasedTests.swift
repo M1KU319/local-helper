@@ -31,7 +31,6 @@ struct ErasedTests {
         c.apply(.correction(seq: 8, Correction(id: "k1", action: "cancel", line: "取消了提醒「t」", conversationID: "c9", turn: 1,
                                                createdMs: 8)))
         c.apply(.learn(seq: 9, Learn(id: "l1", line: "邮件都用英文回", messageID: "m7", createdMs: 9)))
-        c.details["c1/1"] = nil
         c.apply(item)
         #expect(c.corrections.isEmpty && c.learns.isEmpty)
         #expect(c.conversations.keys.sorted() == ["c2"] && c.messages["c1"] == nil)
@@ -41,10 +40,11 @@ struct ErasedTests {
         #expect(c.conversations.keys.sorted() == ["c2"])
     }
 
-    func model() throws -> (AppModel, FakeSecretaryClient) {
+    /// `holdAfter`：回答出了这么多个事件就停在那里，等取消、等删除。
+    func model(holdAfter: Int? = nil) throws -> (AppModel, FakeSecretaryClient) {
         let fake = FakeSecretaryClient.demo(device: me, deviceID: "dev_3fa109bc77de0a1b",
-                                            options: .init(pace: .milliseconds(50), deltaPace: .zero))
-        return (try AppModel(client: fake, device: me, store: nil, pairing: nil), fake)
+                                            options: .init(pace: .milliseconds(50), deltaPace: .zero, holdAfter: holdAfter))
+        return (AppModel(client: fake, device: me, store: nil, pairing: nil), fake)
     }
 
     /// 同步带来删除通知：本机那一份没了；正开着这个对话的说一句（界面退回列表），没开着的不说。
@@ -64,7 +64,8 @@ struct ErasedTests {
         #expect(m.erasure == nil)
     }
 
-    /// 往已删的对话里发消息：410 erased，删掉本机那一份，说一句；不当成“没发出去、可以重发”。
+    /// 往已删的对话里发消息：410 erased。这一句删掉、说一句，不当成“没发出去、可以重发”；
+    /// 是整个对话删了还是只删了这一句，回答里分不出，对话等随后的删除通知来删。
     @Test func sendingIntoAnErasedConversation() async throws {
         let (m, fake) = try model()
         try await m.syncOnce(wait: 0)
@@ -72,14 +73,17 @@ struct ErasedTests {
         m.open(FakeDemo.review)
         m.send("还在吗", in: FakeDemo.review)
         while m.isRunning(FakeDemo.review) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(m.messages(in: FakeDemo.review).allSatisfy { $0.text != "还在吗" } && m.cache.unsent.isEmpty)
+        #expect(m.erasure?.text == "这个对话（或这一句）已经在 Mac 上彻底删了，这台设备上的也删了。")
+        #expect(m.cache.conversations[FakeDemo.review] != nil)
+        try await m.syncOnce(wait: 0)
         #expect(m.cache.conversations[FakeDemo.review] == nil && m.cache.messages[FakeDemo.review] == nil)
-        #expect(m.cache.unsent.isEmpty)
         #expect(m.erasure?.conversationID == FakeDemo.review)
     }
 
     /// 回答到一半对话被删：流里出 erased，这一轮在本机删掉；随后的删除通知删掉整个对话。
     @Test func erasedWhileAnswering() async throws {
-        let (m, fake) = try model()
+        let (m, fake) = try model(holdAfter: 1)
         try await m.syncOnce(wait: 0)
         m.open(FakeDemo.vaccine)
         m.send("慢慢说", in: FakeDemo.vaccine)

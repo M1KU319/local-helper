@@ -33,7 +33,7 @@ def code(text, entities=(), dictionary=None, seen=()):
     ("在国家移民管理局、学信网、交管12123 上查，美国的交给 USCIS", [("机构", n) for n in ("国家移民管理局", "学信网", "交管12123", "USCIS")]),
     ("Father: retired. Her mother and husband live nearby", [("人物", "Father"), ("人物", "mother"), ("人物", "Her mother"), ("人物", "husband")]),
     ("吃了奥希替尼、阿托伐他汀钙片 20mg 和 omeprazole 20 mg", [("其他", "奥希替尼"), ("其他", "阿托伐他汀钙片 20mg"), ("项目", "omeprazole")]),
-    ("波兰签证和 UKVI account 都办好了", [("项目", "波兰签证"), ("账号", "Poland visa"), ("机构", "UKVI account")]),
+    ("波兰签证和 UKVI account 都办好了", [("其他", "波兰签证"), ("账号", "Poland visa"), ("其他", "UKVI account")]),          # 列成项目、机构的照换：test_pseudonym.py
 ])
 def test_left_alone(text, entities):
     assert code(text, entities) == normalize(text)
@@ -45,7 +45,7 @@ def test_left_alone(text, entities):
     ("去西湖区税务局、桐庐县公安局", [("机构", "西湖区税务局"), ("机构", "桐庐县公安局")], "去#、#"),
     ("Stockport Council called", [("机构", "Stockport Council")], "# called"),
     ("Poland Street Dental 的预约", [("机构", "Poland Street Dental")], "# 的预约"),
-    ("「使馆」群里说：丢了护照找中国驻英国大使馆", [("账号", "使馆"), ("机构", "中国驻英国大使馆")], "「#」群里说:丢了护照找中国驻英国大使馆"),     # 群名是公开名字的一截
+    ("「使馆」群里说：丢了护照找中国驻英国大使馆", [("账号", "使馆"), ("机构", "中国驻英国大使馆")], "「#」群里说:丢了护照找中国驻英国大#"),     # 群名是公开名字的一截：公开的名单压不过列出来的
     ("玉林说这周在广西玉林出差", [("人物", "玉林"), ("地点", "广西玉林")], "#说这周在广西#出差"),                    # 认得的人压过名单
     ("Kent rang about the keys", [("人物", "Kent")], "# rang about the keys"),
     ("去桥头派出所，问瓶窑镇政府", [("机构", "桥头派出所"), ("机构", "瓶窑镇政府")], "去#,问#"),

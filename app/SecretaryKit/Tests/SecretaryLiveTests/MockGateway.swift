@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ObliviousX
+import Synchronization
 import SecretaryCore
 @testable import SecretaryLive
 
@@ -31,6 +32,16 @@ final class MockGateway: @unchecked Sendable {
     private var partial: [String: Data] = [:]
     /// 下一个请求照常处理，但回答丢了（外层 502）。
     var dropNextAnswer = false
+    /// 传一块回什么（加密层里面的状态行、回答）；nil 照常。
+    var putAnswer: [[String: Any]]?
+    /// 外层 200 回这个 `Content-Type`；nil 是对的那个。
+    var contentType: String?
+    /// 外层叫转到这里（307）。
+    var redirect: URL?
+    /// 正文发完了也不收尾，连接一直开着。
+    var neverEnds = false
+    /// 回答停在半路，等测试放行。
+    var hold: Hold?
     /// `POST /v1/memos` 回什么（照例子写好的回答）。
     var memosAnswer: [String: Any] = ["memos": []]
     /// 外层正文多少字节（最近一个）。
@@ -137,7 +148,7 @@ final class MockGateway: @unchecked Sendable {
             dropNextAnswer = false
             return (502, [:], Data())
         }
-        return (200, ["Content-Type": Wire.responseContentType],
+        return (200, ["Content-Type": contentType ?? Wire.responseContentType],
                 respond(lines, recipient: decapsulator.recipient, enc: header.encapsulatedKey))
     }
 
@@ -201,13 +212,15 @@ final class MockGateway: @unchecked Sendable {
                 return [["status": 409], ["error": "missing_blobs", "detail": "文件还没传", "missing": missing]]
             }
             batches.append(records)
-            return [["status": 200], ["records": records.count, "new": records.count, "refused": 0]]
+            return [["status": 200], ["records": records.count, "new": records.count, "same": 0, "refused": 0]]
         case ("POST", "/v1/memos"):
             return [["status": 200], memosAnswer]
         case ("POST", "/v1/blobs/held"):
             let shas = body["sha256"] as! [String]
             return [["status": 200], ["held": shas.filter { files[$0] != nil }, "missing": shas.filter { files[$0] == nil },
                                       "partial": partial.filter { shas.contains($0.key) }.mapValues(\.count)]]
+        case ("PUT", _) where path.hasPrefix("/v1/blobs/sha256:") && putAnswer != nil:
+            return putAnswer!
         case ("PUT", _) where path.hasPrefix("/v1/blobs/sha256:"):
             // 传文件的一块（3.7）。
             let sha = String(path.dropFirst("/v1/blobs/sha256:".count))
@@ -238,8 +251,8 @@ final class MockGateway: @unchecked Sendable {
                                            "tz": "Europe/London", "status": "active", "created_ms": 1, "fired_ms": 50]
             if let status = body["status"] { reminder["status"] = status }
             if let reason = body["reason"] as? String { reminder["text"] = "打电话（\(reason)）" }
-            if let due = body["due_ms"] { reminder["due_ms"] = due; reminder["fired_ms"] = NSNull() }
-            if body["skip"] as? String == "next" {
+            if body["skip"] == nil, let due = body["due_ms"] { reminder["due_ms"] = due; reminder["fired_ms"] = NSNull() }
+            if body["skip"] as? String == "next", body["due_ms"] as? Int == 100 {
                 reminder["repeat"] = ["text": "每天 08:00", "rule": "DTSTART:20261209T080000\nRRULE:FREQ=DAILY", "until_ms": NSNull()]
                 reminder["due_ms"] = 86_400_100
                 reminder["done_ms"] = nowMs
@@ -261,6 +274,15 @@ final class MockGateway: @unchecked Sendable {
             entry.merge(["kind": body["kind"]!, "line": body["line"]!, "section": NSNull(), "origin": "written",
                          "conversation_id": NSNull(), "turn": NSNull(), "values_filled": false]) { $1 }
             return [["status": 200], ["memory": entry]]
+        case ("GET", "/v1/consent"):
+            return [["status": 200], ["topics": [Self.consent("health", "健康", true), Self.consent("money", "钱", false),
+                                                 Self.consent("status", "身份和居留", NSNull())], "freshness": [String: Any]()]]
+        case ("PUT", _) where parts.count == 3 && parts[1] == "consent":
+            guard parts[2] == "health" else { return [["status": 404], ["error": "not_found", "detail": "没有这一类"]] }
+            guard body.count == 1, let send = body["send"], send is NSNull || CFGetTypeID(send as CFTypeRef) == CFBooleanGetTypeID() else {
+                return [["status": 400], ["error": "bad_request", "detail": "send 只能是 true、false、null"]]
+            }
+            return [["status": 200], Self.consent("health", "健康", send)]
         case ("PATCH", _) where parts.count == 3 && parts[1] == "corrections":
             guard parts[2] != "k409" else { return [["status": 409], ["error": "changed", "detail": "改完以后这一条又被改过了，没有撤销"]] }
             return [["status": 200], ["correction": ["id": parts[2], "action": "cancel", "line": "取消了提醒「打电话」（明天 09:00）",
@@ -294,6 +316,11 @@ final class MockGateway: @unchecked Sendable {
         default:
             return error(404, "not_found", "没有这个接口。")
         }
+    }
+
+    static func consent(_ topic: String, _ name: String, _ send: Any) -> [String: Any] {
+        ["topic": topic, "name": name, "send": send, "changed_ms": send is NSNull ? NSNull() : 1 as Any,
+         "why": send is NSNull ? NSNull() : "你在 App 里改的" as Any]
     }
 
     private func error(_ status: Int, _ code: String, _ detail: String) -> [Any] {
@@ -352,6 +379,23 @@ final class MockGateway: @unchecked Sendable {
     }
 }
 
+/// 一道门：Mac 已经处理完了，回答停在这里，放行才送出去。
+final class Hold: Sendable {
+    private let arrivals = Mutex(0)
+    private let gate = DispatchSemaphore(value: 0)
+
+    func wait() {
+        arrivals.withLock { $0 += 1 }
+        gate.wait()
+    }
+
+    func arrived() async throws {
+        while arrivals.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    func open() { gate.signal() }
+}
+
 /// 把请求交给对应主机名的假入口。回答分成 100 字节一段送出，像流一样。
 final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -359,7 +403,18 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let body = request.httpBody ?? Self.read(request.httpBodyStream!)
-        let (status, headers, data) = MockGateway.find(request.url!.host!).handle(request, body: body)
+        let gateway = MockGateway.find(request.url!.host!)
+        if let to = gateway.with({ $0.redirect }) {
+            var next = request
+            next.url = to
+            let answer = HTTPURLResponse(url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1", headerFields: ["Location": to.absoluteString])!
+            client!.urlProtocol(self, wasRedirectedTo: next, redirectResponse: answer)
+            // 不跟的话，这个 307 就是回答；跟了的话，系统不再理这一头。
+            client!.urlProtocol(self, didReceive: answer, cacheStoragePolicy: .notAllowed)
+            return client!.urlProtocolDidFinishLoading(self)
+        }
+        let (status, headers, data) = gateway.handle(request, body: body)
+        gateway.with { $0.hold }?.wait()
         client!.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                                                               headerFields: headers)!,
                             cacheStoragePolicy: .notAllowed)
@@ -368,7 +423,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             client!.urlProtocol(self, didLoad: data[i..<min(i + 100, data.count)])
             i += 100
         }
-        client!.urlProtocolDidFinishLoading(self)
+        if !gateway.with({ $0.neverEnds }) { client!.urlProtocolDidFinishLoading(self) }
     }
 
     override func stopLoading() {}

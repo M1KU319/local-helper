@@ -250,7 +250,7 @@ class Asker(Run):
         say, why = self.pre(ASK, {"question": question})
         if say == "deny" or say == "ask" and not nod:
             return say, why
-        [r] = self.tool((ASK, {"question": question}))
+        [r] = self.tool((ASK, self.given))
         text, args = r["content"][0]["text"], {"tool_name": f"mcp__errand__{ASK}", "tool_input": {"question": question}, "tool_use_id": f"t{self.n}"}
         if r.get("isError"):
             self.hook("PostToolUseFailure", **args, error=text)
@@ -296,13 +296,14 @@ def test_asks_with_codes_and_answers_with_names(his, box) -> None:
 
 
 def test_the_model_cannot_send_its_own_words(his, box) -> None:
-    """没过关卡的不做；同一份不发第二次；工具带的别的参数不看；没有等他点头的编号拦下。"""
+    """没过关卡的不做；同一份不发第二次；参数和关卡看的不一样的不做；没有等他点头的编号拦下。"""
     [r] = his.tool((ASK, {"question": f"{MOM}的电话是 {PHONE}"}))
     assert r["isError"] and "关卡没有跑" in r["content"][0]["text"] and not list(his.d.glob("g*"))
     his.ask(HARD)
     sent = len(his.asks())
-    [r] = his.tool((ASK, {"question": HARD, "text": MOM}))                   # 钩子没跑，工具拿着上次的参数再来
-    assert r["isError"] and "一份只发一次" in r["content"][0]["text"] and len(his.asks()) == sent
+    for args, why in (({"question": HARD, "text": MOM}, "关卡没有跑"), ({**his.given, "text": MOM}, "关卡没有跑"), (his.given, "已经用过了")):      # 钩子没跑，工具拿着上次的参数再来
+        [r] = his.tool((ASK, args))
+        assert r["isError"] and why in r["content"][0]["text"] and len(his.asks()) == sent
     for q in ("g1", "g7"):
         assert his.ask(q) == ("deny", f"没有等用户点头的 {q}。")
 
@@ -361,7 +362,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
     q = "会员号一三八零零一三八零零零怎么填？"
     assert his.pre(ASK, {"question": q})[0] == "allow"
     his.facts()
-    [r] = his.tool((ASK, {"question": q}))                                 # 关卡看的时候还没查到这个号码：换代号那一步再查一遍，换掉了，或者不发
+    [r] = his.tool((ASK, his.given))                                       # 关卡看的时候还没查到这个号码：换代号那一步再查一遍，换掉了，或者不发
     assert "一三八" not in json.loads((his.d / "g1.json").read_text()).get("outgoing", {}).get("text", "") and ("里面还有用户的电话" in r["content"][0]["text"] or (his.d / "g1.sent").exists())
     say, why = his.ask(q)
     assert say == "deny" and "问话里写着用户的电话" in why and not (his.d / "g2.json").exists()

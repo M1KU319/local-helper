@@ -54,7 +54,8 @@ public enum SigningKey: Sendable {
     public init(_ stored: Stored) throws {
         switch stored.kind {
         case "secure_enclave": self = .secureEnclave(try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: stored.data))
-        default: self = .software(try P256.Signing.PrivateKey(rawRepresentation: stored.data))
+        case "software": self = .software(try P256.Signing.PrivateKey(rawRepresentation: stored.data))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "不认识的签名钥匙：\(stored.kind)"))
         }
     }
 }
@@ -197,5 +198,12 @@ public enum PushBox {
         let plaintext = try open(enc: e, ciphertext: c, pushKey: pushKey,
                                  sender: try P256.KeyAgreement.PublicKey(x963Representation: pub))
         return try JSONDecoder().decode(PushMessage.self, from: plaintext)
+    }
+}
+
+extension PushMessage {
+    /// 通知上写的。说的那条消息、那个对话已经彻底删了（删了以后才到的）：不写原来的字。
+    public func shown(erased: Set<String>) -> (title: String, body: String) {
+        erased.contains(messageID) || erased.contains(conversationID) ? ("秘书", "这条已经删了") : (title, body)
     }
 }

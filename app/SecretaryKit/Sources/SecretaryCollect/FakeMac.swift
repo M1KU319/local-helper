@@ -2,7 +2,9 @@ import Foundation
 import SecretaryCore
 
 /// 假的 Mac：照 `local_helper/ingest.py` 的规矩收记录（测试和演示用）。
-/// 同一个 `(source, kind, ext_id)`：内容没变什么都不做；变了追加一版（内容不算 `t_captured_ms`）。
+///
+/// 同一条 = 同一个 `(source, kind, ext_id)`，存哪几版见 `hear`。现在的一版是读到的时间最晚的，同一时刻的取后到的：
+/// 晚到的旧版盖不了新版，删了又出现的活过来。
 public actor FakeMac: BatchUploader {
     public enum Mode: Sendable {
         case accept
@@ -42,6 +44,12 @@ public actor FakeMac: BatchUploader {
     var maxFileBytes = 268_435_456
     /// 带这种记录的一批回 422。
     var rejectKind: String?
+    /// 编号在里面的记录，带着它的一批整批回这个状态（422：收不了；500：Mac 收的时候出错）。
+    var poisoned: [String: Int] = [:]
+    /// 外层正文最多装得下多少字节的记录、多大的一块文件：超过的回外层 413。
+    var bodyLimit: Int
+    /// 来过几批（收没收下都算）。
+    public private(set) var uploads = 0
     /// 传块回 400（格式不对）。
     var badChunks = false
     /// 传块回 500（Mac 那边出错，下次再试）。
@@ -49,8 +57,13 @@ public actor FakeMac: BatchUploader {
     /// 和这台“手机”配好对了没有。
     public private(set) var paired = true
     public private(set) var mode = Mode.accept
-    /// 每条的各个版本，按收到的顺序。
+    /// 现在这台“手机”配对得来的设备编号，和每条录音是哪一台送的：文字只答自己送的（接口 3.8）。
+    var device = 1
+    var senders: [String: Set<Int>] = [:]
+    /// 每条的各个版本，按存下的顺序。
     public private(set) var versions: [Key: [CollectRecord]] = [:]
+    /// 每条说过的每一次（没变的也记着），按读到的时间、谁先到排。
+    private var said: [Key: [Said]] = [:]
     /// 成功收下的批数、每批几条。
     public private(set) var batches: [Int] = []
     /// 收下的每一条的原文，按收到的顺序。
@@ -58,6 +71,7 @@ public actor FakeMac: BatchUploader {
 
     public init(maxBatchBytes: Int = 1_000_000, maxChunkBytes: Int = 524_288, log: URL? = nil) {
         self.maxBatchBytes = maxBatchBytes
+        bodyLimit = maxBatchBytes
         self.maxChunkBytes = maxChunkBytes
         self.log = log
     }
@@ -96,6 +110,16 @@ public actor FakeMac: BatchUploader {
         rejectKind = kind
     }
 
+    /// 测试用：带着这一条的一批整批回这个状态；nil 是好了。
+    public func poison(_ extID: String, status: Int?) {
+        poisoned[extID] = status
+    }
+
+    /// 测试用：外层正文装不下这么多（App 按 `maxBatchBytes` 凑的）。
+    public func limitBody(to bytes: Int) {
+        bodyLimit = bytes
+    }
+
     /// 测试用：传块回 400。
     public func refuseChunks(_ on: Bool) {
         badChunks = on
@@ -104,6 +128,11 @@ public actor FakeMac: BatchUploader {
     /// 测试用：没配对 / 配好对了。
     public func setPaired(_ on: Bool) {
         paired = on
+    }
+
+    /// 测试用：忘掉配对、重新配了一次：Mac 给了新的设备编号。
+    public func pairAgain() {
+        device += 1
     }
 
     /// 测试用：传块回 500。
@@ -131,7 +160,8 @@ public actor FakeMac: BatchUploader {
             partial[sha256] = nil
             return .exists
         }
-        guard !badChunks else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
+        guard chunk.data.count <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
+        guard !badChunks, !chunk.data.isEmpty else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
         guard !brokenChunks else { throw SecretaryError.api(status: 500, code: "internal", detail: "编的：Mac 那边出错了", turn: nil) }
         guard chunk.size <= maxFileBytes, chunk.data.count <= maxChunkBytes else {
             throw SecretaryError.api(status: 413, code: "too_large", detail: "文件超过 256 MiB，或一块超过 512 KiB", turn: nil)
@@ -167,6 +197,7 @@ public actor FakeMac: BatchUploader {
     }
 
     public func upload(_ records: [Data]) async throws -> BatchReceipt {
+        uploads += 1
         switch mode {
         case .accept: break
         case .unreachable: throw SecretaryError.macUnreachable
@@ -174,11 +205,23 @@ public actor FakeMac: BatchUploader {
         case .reject: throw SecretaryError.api(status: 422, code: "bad_batch", detail: "第 1 行：kind 不合法", turn: nil)
         case .revoked: throw SecretaryError.rejected
         }
+        // 照真的：数据库存不了 \u0000。一行不行，整批一条都不收（接口 3.6）。
+        if let i = records.firstIndex(where: { String(decoding: $0, as: UTF8.self).contains("\\u0000") }) {
+            throw SecretaryError.api(status: 422, code: "bad_batch", detail: "第 \(i + 1) 行：字符串里有 \\u0000", turn: nil)
+        }
         let bytes = records.reduce(records.count - 1) { $0 + $1.count }
-        guard bytes <= maxBatchBytes else { throw SecretaryError.appBug(status: 413) }
+        guard bytes <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
         let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
-        if let rejectKind, decoded.contains(where: { $0.kind == rejectKind }) {
-            throw SecretaryError.api(status: 422, code: "bad_batch", detail: "第 1 行：编的格式不对", turn: nil)
+        for (i, r) in decoded.enumerated() {
+            func refuse(_ why: String) -> SecretaryError { .api(status: 422, code: "bad_batch", detail: "第 \(i + 1) 行：\(why)", turn: nil) }
+            if r.kind == rejectKind || poisoned[r.extID] == 422 { throw refuse("编的格式不对") }
+            // 照 ingest.py：`payload` 不转义的 UTF-8 紧凑 JSON 最多 512 KiB。
+            guard try CollectRecord.encoder().encode(r.payload).count <= 512 * 1024 else {
+                throw refuse("payload 太大；大块内容请作为文件上传，在 blobs 里引用")
+            }
+            if poisoned[r.extID] == 500 {
+                throw SecretaryError.api(status: 500, code: "internal", detail: "编的：Mac 收这一批时出错了", turn: nil)
+            }
         }
         if dropFilesBeforeNextBatch {
             files = [:]
@@ -189,9 +232,10 @@ public actor FakeMac: BatchUploader {
         var new = 0
         for r in decoded {
             let key = Key(source: r.source, kind: r.kind, extID: r.extID)
-            if let last = versions[key]?.last, Self.content(last) == Self.content(r) { continue }
-            versions[key, default: []].append(r)
-            new += 1
+            if r.kind == "voice.memo" { senders[r.extID, default: []].insert(device) }
+            let stored = Self.hear(r, &said[key, default: []])
+            versions[key, default: []] += stored
+            if !stored.isEmpty { new += 1 }
         }
         batches.append(records.count)
         received += records
@@ -202,7 +246,7 @@ public actor FakeMac: BatchUploader {
             try handle.write(contentsOf: records.reduce(Data()) { $0 + $1 + Data([0x0A]) })
             try handle.close()
         }
-        return BatchReceipt(records: records.count, new: new)
+        return BatchReceipt(records: records.count, new: new, same: records.count - new)
     }
 
     // MARK: - 口述备忘的文字（接口 3.8）
@@ -234,6 +278,7 @@ public actor FakeMac: BatchUploader {
         try reachable()
         memoAsks.append(extIDs)
         return extIDs.map { id in
+            guard senders[id]?.contains(device) == true else { return MemoText(extID: id, status: .unknown) }
             if erasedMemos.contains(id) { return MemoText(extID: id, status: .erased) }
             guard let r = current[Key(source: "iphone:voice", kind: "voice.memo", extID: id)] else {
                 return MemoText(extID: id, status: .unknown)
@@ -243,9 +288,35 @@ public actor FakeMac: BatchUploader {
         }
     }
 
-    /// 现在的版本：每条最后收到的那版。
+    /// 每条现在的一版。
     public var current: [Key: CollectRecord] {
-        versions.compactMapValues(\.last)
+        versions.compactMapValues(Self.latest)
+    }
+
+    /// 读到的时间最晚的；同一时刻的取后到的。
+    static func latest(_ versions: [CollectRecord]) -> CollectRecord? {
+        versions.enumerated().max { ($0.element.tCapturedMs, $0.offset) < ($1.element.tCapturedMs, $1.offset) }?.element
+    }
+
+    /// 来源说的一次；`own`：存成了一版。
+    struct Said {
+        var record: CollectRecord
+        var own: Bool
+    }
+
+    /// 来源又说了一次，返回要存的版。规则和总账的一样（local_helper/ingest.py 的 `History`，例子在 tests/vectors/versions.json）：
+    /// 同一刻说过一样的，是重传；和不晚于它的里头最新的那次一样，没变；别的存成一版。它插在一次“没变”前面时，来源那时候是又变回去了，
+    /// 那一次也补一版；那一刻后来又改了的不用补。
+    static func hear(_ r: CollectRecord, _ said: inout [Said]) -> [CollectRecord] {
+        func t(_ i: Int) -> Int { said[i].record.tCapturedMs }
+        guard !said.contains(where: { $0.record.tCapturedMs == r.tCapturedMs && content($0.record) == content(r) }) else { return [] }
+        let i = said.firstIndex { $0.record.tCapturedMs > r.tCapturedMs } ?? said.count
+        let own = i == 0 || content(said[i - 1].record) != content(r)
+        said.insert(Said(record: r, own: own), at: i)
+        let after = i + 1
+        guard own, after < said.count, !said[after].own, after + 1 == said.count || t(after + 1) != t(after) else { return own ? [r] : [] }
+        said[after].own = true
+        return [r, said[after].record]
     }
 
     /// 一共几版（重复的不算）。
@@ -253,9 +324,11 @@ public actor FakeMac: BatchUploader {
         versions.values.reduce(0) { $0 + $1.count }
     }
 
+    /// 除了读到的时间以外的全部。附件的先后不算。
     static func content(_ r: CollectRecord) -> CollectRecord {
         var r = r
         r.tCapturedMs = 0
+        r.blobs?.sort { ($0.sha256, $0.role, $0.name, $0.mime) < ($1.sha256, $1.role, $1.name, $1.mime) }
         return r
     }
 }

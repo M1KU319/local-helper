@@ -36,10 +36,10 @@ struct DecisionsView: View {
                     Text("没有").foregroundStyle(.secondary)
                 }
                 ForEach(rows) { d in
-                    switch d.point {
-                    case "errand":
-                        NavigationLink(value: Router.DecisionsPage.errand(d.errandID!)) { GroupRow(decision: d) }
-                    case "names":
+                    switch (d.point, d.errandID) {
+                    case ("errand", let id?):
+                        NavigationLink(value: Router.DecisionsPage.errand(id)) { GroupRow(decision: d) }
+                    case ("names", _):
                         NavigationLink(value: Router.DecisionsPage.names(mine: mine)) { GroupRow(decision: d) }
                     default:
                         Button { router.open(d, cache: model.cache) } label: {
@@ -62,6 +62,7 @@ struct DecisionsView: View {
             case .errand(let id): ErrandView(id: id)
             case .names(let mine): NamesView(mine: mine)
             case .memory: MemoryView()
+            case .consent: ConsentView()
             }
         }
         .onAppear {
@@ -72,12 +73,19 @@ struct DecisionsView: View {
         }
         .task(id: mine) { await load(before: nil) }
         .refreshable { await load(before: nil) }
+        .onChange(of: model.erasures) {
+            rows.removeAll { model.cache.isErased($0) }
+            Task { await load(before: nil) }
+        }
         .errorAlert($failure)
     }
 
     private func load(before: Int?) async {
+        let mine = mine
         do {
             let page = try await model.decisions(DecisionQuery(limit: 50, before: before, mine: mine ? true : nil))
+            // 等的时候换了开关、又点了一次“再往前看”：这一页不是现在要的，不接。
+            guard mine == self.mine, before == nil || before == rows.last?.seq else { return }
             rows = (before == nil ? [] : rows) + page.decisions
             more = page.more
             week = page.week
@@ -180,6 +188,8 @@ struct ErrandView: View {
         #endif
         .task { await load() }
         .refreshable { await load() }
+        // 办的事删了没有通知：别的东西删的时候重新取一次，它也没了就看得出来。
+        .onChange(of: model.erasures) { Task { await load() } }
         .errorAlert($failure)
     }
 
@@ -226,12 +236,19 @@ struct NamesView: View {
         #endif
         .task { await load(before: nil) }
         .refreshable { await load(before: nil) }
+        .onChange(of: model.erasures) {
+            rows.removeAll { model.cache.isErased($0) }
+            Task { await load(before: nil) }
+        }
         .errorAlert($failure)
     }
 
     private func load(before: Int?) async {
+        let mine = mine
         do {
             let page = try await model.decisions(DecisionQuery(limit: 50, before: before, mine: mine ? true : nil, point: "name"))
+            // 等的时候换了开关、又点了一次“再往前看”：这一页不是现在要的，不接。
+            guard mine == self.mine, before == nil || before == rows.last?.seq else { return }
             rows = (before == nil ? [] : rows) + page.decisions
             more = page.more
         } catch {
@@ -345,6 +362,10 @@ struct WhySheet: View {
             #else
             TurnDetailView(key: key)
             #endif
+        }
+        .onChange(of: model.erasures) {
+            rows?.removeAll { model.cache.isErased($0) }
+            if model.cache.isErased(query) { dismiss() }
         }
         .task {
             do {

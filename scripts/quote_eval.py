@@ -190,7 +190,7 @@ def _prepare(q, facts=False):
 def _scan(q):
     """发出前再看一遍：要发的那一段是换过代号的问题加一条资料。"""
     text = f"{q}\n\n查到的资料:\n- 12 月 8 日 13 点,<人物1>在<账号1>里说「下周上线」,文件在 ~\\Documents\\报告.docx。"
-    return gateway.SCAN.format(text=text, types="、".join(gateway.ENTITY_TYPES)), 1024, gateway.SCAN_SCHEMA, \
+    return gateway.SCAN.format(text=text, types="、".join(gateway.SCAN_TYPES)), 1024, gateway.SCAN_SCHEMA, \
         lambda a: gateway.check_scan(a, text)[0]
 
 
