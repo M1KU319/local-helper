@@ -23,6 +23,11 @@ def fill(gate):  # noqa: F811
     return go
 
 
+def asked() -> bool:
+    """依据那一问问过没有（刹车那一问每次都问，不算）。"""
+    return any("撑不撑得住" in x for x in Model.prompts)
+
+
 def again(gate, value: str, basis: str = "guess", source: str = "没说") -> dict:  # noqa: F811
     """看过提醒，原样再来一次。"""
     import gate as g
@@ -270,26 +275,33 @@ def test_signing(fill) -> None:
 def test_said_outright(fill, said, label, value, plain) -> None:
     """他刚亲手打的一小句里就写着格子的名字和值，别的什么都没说：不用问。"""
     say, why, row = fill(label, value, said=said, answer={"fits": "unsure", "quote": "", "asks": "no"})
-    assert bool(Model.prompts) is not plain and (say == "allow") is plain, why
+    assert asked() is not plain and (say == "allow") is plain, why
     assert not plain or (row["basis"], row["exact"]) == ("said", True)
 
 
 def test_said_outright_but_for_another_group(fill) -> None:
     """两组里都有一格叫这个名字：说的是哪一格要问。"""
     fill("姓名", "小满", said="姓名写小满", items={"e2": Run.item("e2", T, "姓名", group="紧急联系人")})
-    assert Model.prompts
+    assert asked()
 
 
 @pytest.mark.parametrize("more,value,word", [({"secret": "密码"}, "x", "用 password 填"), ({"secret": "银行卡"}, "x", "直接按付款"), ({"type": "file"}, "x", "用 upload"), ({"secret": "验证码"}, "482913", "验证码不能编"), ({"role": "button"}, "x", "要点它用 click"), ({"role": C}, "是", "写「勾上」或「不勾」"),
                                              ({"role": R, "choice": "是"}, "否", "value 要写「是」")])
 def test_not_a_matter_of_grounds(fill, more, value, word) -> None:
     say, why, _ = fill("某一格", value, more=more)
-    assert say == "deny" and word in why and not Model.prompts
+    assert say == "deny" and word in why and not asked()
 
 
 def test_a_code_that_came_is_filled(fill) -> None:
     say, why, row = fill("短信验证码", "482913", said="收到的是 482913", more={"secret": "验证码"})
-    assert (say, row["basis"]) == ("allow", "said") and not Model.prompts, why
+    assert (say, row["basis"]) == ("allow", "said") and not asked(), why
+
+
+@pytest.mark.parametrize("label,value,want", [("Day", "2", "allow"), ("Day", "11", "deny"), ("Month", "11", "allow"), ("Month", "November", "allow"), ("Month", "2", "deny"), ("Year", "1988", "allow")])
+def test_one_part_of_a_birthday(fill, label, value, want) -> None:
+    """生日拆成三格，模型把月看成了日：程序照那一句里的日期再对一次。"""
+    say, why, _ = fill(label, value, "born 2 November 1988", "born 2 November 1988", basis="said", answer={"fits": "yes", "quote": "born 2 November 1988", "asks": "yes"}, more={"group": "Date of birth"})
+    assert say == want and (want == "allow" or "对不上" in why), why
 
 
 PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ" * 3 + "\n-----END OPENSSH PRIVATE KEY-----"
@@ -324,7 +336,7 @@ def test_the_model_is_away(fill, gate) -> None:  # noqa: F811
 def test_what_the_model_is_shown(fill) -> None:
     """这一格的名字、组名、提示、能选的；他说过的每一句，带着在答什么；记着的每一条；引了的网页；今天和这两周的日历。"""
     fill("座位", "靠窗", "网页上写着座位说明", said="先帮我看看", then="靠窗的", asked="要靠窗还是过道？", facts={"f1": "怕冷", "h1": "都要靠前的"}, page="座位说明：靠窗的有电源。", more={"role": S, "options": ["靠窗", "过道"], "group": "去程", "hint": "可改", "required": True})
-    text = Model.prompts[-1]
+    text = next(x for x in Model.prompts if "撑不撑得住" in x)
     for x in ("「座位」，在「去程」这一组里，边上的提示：「可改」，从这几样里选：靠窗／过道，必填", "要填的：靠窗", "用户说：「先帮我看看」", "助手问：「要靠窗还是过道？」用户答：「靠窗的」", "记着的 f1：「怕冷」", "他的习惯 h1：「都要靠前的」", "这张网页上写着：「座位说明：靠窗的有电源。」"):
         assert x in text, x
     import datetime

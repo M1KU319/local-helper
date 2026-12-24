@@ -76,13 +76,16 @@ class Inbox(BaseHTTPRequestHandler):
 
 
 def grounds(text: str, **more) -> dict:
-    """假的本机模型看一格的依据（errand/grounds.py）：值原样在哪一处材料里，就是撑得住；都没有的，没说到。more：这几样照这里写的。"""
+    """假的本机模型看一格的依据（errand/grounds.py）：值在哪一处材料里（日期、电话换个写法也算；「有」看问的那件事），就是撑得住；都没有的，号码写进备注的，没说到。more：这几样照这里写的。"""
     flat = lambda x: re.sub(r"[\W_]+", "", x).casefold()          # noqa: E731
+    days = lambda x: [(m[0], [*map(int, m.groups())]) for m in re.finditer(r"(\d{4}) ?[-年] ?(\d{1,2}) ?[-月] ?(\d{1,2})", x)]          # noqa: E731
     cell, value = re.search(r"^这一格：(.*)\n要填的：(.*)", text, re.M).groups()
-    lines = text.split("材料：\n")[1].split("\n\n这一格：")[0].split("\n")
-    at = next((x for x in lines if flat(value) and flat(value) in flat(x)), "")
+    lines, long = text.split("材料：\n")[1].split("\n\n这一格：")[0].split("\n"), re.sub(r"\D", "", value)[-10:]
+    found = [value for x in lines if flat(value) and flat(value) in flat(x)] + [w for x in lines for w, d in days(x) if d in [v for _, v in days(value)]] \
+        + [m[0] for x in lines if len(long) == 10 for m in [re.search(r"\+?[\d -]*" + " ?-?".join(long), x)] if m] + [m[0] for x in lines if value == "有" and "过敏" in cell for m in [re.search("对.*过敏", x)] if m]
+    at = "" if "备注" in cell and len(long) > 6 or not found else found[0]
     only = re.search("姓名|名字|生日|出生|护照|证件|身份证|电话|手机|邮箱|住址|犯罪|拒签|疾病|病史|过敏|收入|Passport|Email", cell)
-    return {"about": "", "quote": value if at else "", "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes"} | more
+    return {"about": "", "quote": at, "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes"} | more
 
 
 class Model(BaseHTTPRequestHandler):
@@ -438,14 +441,16 @@ def test_the_list_shows_the_whole_sentence(run: Run) -> None:
     for line in ("紧急联系人：王芳（你 ", "说的「住得挺远，联系人写王芳，也许要换人。」", "说的「名字拼音 CHEN MO」", f"说的「{cut}」"):
         assert line in text, text
     first, second, third = (last(f"t{n}")["cites"][0] for n in (1, 2, 3))
-    assert (first["line"], first["words"]) == ("住得挺远，联系人写王芳，也许要换人。", "王芳") and "words" not in second and (third["line"], third["words"]) == (cut, "青岛")
+    assert (first["line"], first["words"]) == ("住得挺远，联系人写王芳，也许要换人。", "王芳") and second["words"] == "CHEN MO" and (third["line"], third["words"]) == (cut, "青岛")
     from local_helper.projections import errand
     assert "说的「住得挺远，联系人写王芳，也许要换人。」" in errand.basis(last("t1"), 0)
 
 
-def test_the_whole_sentence_is_shown(gate) -> None:
+def test_his_own_words_are_shown(gate) -> None:
+    """说得正相反的：拦下的话里是他的原话。"""
+    Model.answer = lambda text: grounds(text, fits="against", quote="不要选旅游签证") if "撑不撑得住" in text else Model.plain(text)
     say, why, _ = gate("fill", {"ref": "e1", "value": "旅游", "basis": "said", "source": "旅游签证"}, form_item(T, "入境目的", "旅游"), "帮我填表。这次不要选旅游签证，太慢了。快点", {})
-    assert say == "deny" and "「这次不要选旅游签证，太慢了。」" in why, why
+    assert say == "deny" and "用户说的是「不要选旅游签证」" in why and "对不上" in why, why
 
 
 def test_what_is_about_someone_else_is_listed_apart(run: Run) -> None:
@@ -625,6 +630,8 @@ def test_a_cut_number_said_later_is_still_a_cut_number(gate) -> None:
 
 def test_the_list_says_where_each_value_came_from(run: Run) -> None:
     says(run, "食物过敏：有", 1)
+    how = {"称谓": "男", "返程日期": "3 月 1 号出发", "最多停留": "本次最多停留 30 天", "停留天数": "本次最多停留 30 天"}
+    Model.answer = lambda text: grounds(text, fits="yes", quote=how[m[1]]) if (m := re.search("^这一格：「(.*?)」", text, re.M)) and m[1] in how else Model.plain(text)
     run.put("e1", T, "旧护照号码").put("e2", T, "递签城市").put("e8", T, "称谓").put("e9", T, "返程日期").put("e3", R, "食物过敏", choice="有").put("e4", T, "住址").put("e5", T, "停留天数").put("e6", T, "入境日期").put("e10", T, "最多停留")
     run.filled("e1", "E76543210", "about_me", "f4")
     run.filled("e2", "上海", "guess", "没写")
@@ -644,7 +651,7 @@ def test_the_list_says_where_each_value_came_from(run: Run) -> None:
     assert say == "ask"
     for line in ("〔基本信息〕旧护照号码：E76543210（f4「旧护照 E76543210，已作废」，2026-12-01 记的）", "〔基本信息〕递签城市：上海（没写）", "〔基本信息〕称谓：Mr（f2 写着男，英文称谓是 Mr；f2「生日 1991 年 7 月 23 日，男，中国国籍」，2026-12-01 记的）",
                  "〔基本信息〕返程日期：2027-03-15（你说「3 月 1 号出发」，玩两周；你 ", "〔行程〕食物过敏：有（你 ", "说的「食物过敏：有」",
-                 "2026-12-04 改过", "〔行程〕最多停留：30（网页上写的「本次最多停留 30 天」）", "我 3 月 1 号出发，2027-03-01」）", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
+                 "2026-12-04 改过", "〔行程〕最多停留：30（网页上写的「本次最多停留 30 天。」）", "我 3 月 1 号出发，2027-03-01」）", "还空着的必填 1 处：〔行程〕配偶姓名", "〔行程〕接收推广邮件：勾上", "停留天数：现在是「15」，填的是「30」"):
         assert line in text, text
     heads = [text.index(h) for h in ("还空着的必填", "填了以后又变了的 1 处", "我猜的 1 处", "推的，依据在、怎么推的你看一眼 3 处", "照网页上写的填的 1 处", "不是我填的", "按你说的、记着的填的 3 处")]
     assert heads == sorted(heads) and "停留天数：30" not in text                                          # 又变了的不再写成填了
@@ -666,7 +673,7 @@ def test_every_step_goes_to_the_ledger_as_it_happens(run: Run) -> None:
     assert (v2["state"], v2["value"], v2["cell"], v2["errand"]) == ("done", "ZHANG", "基本信息|姓", run.d.name)
     assert v2["model"] == "编的模型" and v2["prompt"].startswith("errand-")
     run.pre("fill", {"ref": "e2", "value": "EA1234567", "basis": "guess", "source": "x"})                 # 拦下：原因记在 note，不记值；why 只在弹框问过他时有
-    assert (last("t2")["state"], last("t2")["on"], last("t2")["why"]) == ("denied", "备注", None) and "证件号" in last("t2")["note"] and "EA1234567" not in json.dumps(Inbox.got)
+    assert (last("t2")["state"], last("t2")["on"], last("t2")["why"]) == ("denied", "备注", None) and "选填" in last("t2")["note"] and "EA1234567" not in json.dumps(Inbox.got)
     run.pre("fill", {"ref": "e5", "value": "小明", "basis": "guess", "source": "随便起的"})               # 放行了，没做成
     run.hook("PostToolUseFailure", tool_name="mcp__errand__fill", tool_input={}, tool_use_id="t3", error="页面变了")
     assert (last("t3")["state"], last("t3")["error"]) == ("failed", "页面变了")
@@ -674,7 +681,7 @@ def test_every_step_goes_to_the_ledger_as_it_happens(run: Run) -> None:
     run.post("mcp__errand__click", {"ref": "e4"}, "t4")
     assert (last("t4")["do"], last("t4")["on"], last("t4")["state"]) == ("click", "下一步", "done") and [last("t4")[k] for k in ("why", "kind", "note", "insisted")] == [None] * 4
     run.pre("click", {"ref": "e3"})                                                                  # 问了，他没点头，说了句别的
-    assert last("t5")["state"] == "asking" and "我猜的" not in last("t5")["why"] and "推的，依据在、怎么推的你看一眼 1 处" in last("t5")["why"] and "ZHANG MINGYUAN" in last("t5")["why"]
+    assert last("t5")["state"] == "asking" and "我猜的" not in last("t5")["why"] and "按你说的、记着的填的 1 处" in last("t5")["why"] and "ZHANG MINGYUAN" in last("t5")["why"]
     run.hook("UserPromptSubmit", prompt="姓写错了", submitted_prompt="姓写错了", prompt_id="s########1")
     assert (last("t5")["state"], last("t5")["answer"]) == ("refused", "姓写错了") and last("s2")["said"] == "姓写错了"
     run.pre("click", {"ref": "e3"})
@@ -711,7 +718,7 @@ def test_words_the_ledger_could_not_take_reach_it_later(run: Run) -> None:
     says("先别交", 2)                                                                                 # 插进来的
     Inbox.down = False
     seen = says("接着办", 3, submitted_prompt="接着办")["hookSpecificOutput"]["additionalContext"]
-    assert [x in seen for x in ("「我住在青岛」", "「接着办」", "「先别交」（", "不当依据")] == [True] * 4
+    assert [x in seen for x in ("「我住在青岛」", "「接着办」", "「先别交」", "不当依据")] == [True, True, True, False]
     assert says("好", 4, submitted_prompt="好") == {}
     assert [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"][1:] == ["我住在青岛", "接着办", "先别交", "接着办", "好"]
     run.put("e1", T, "城市")
@@ -727,7 +734,7 @@ def test_what_is_known_waits_for_its_marks(run: Run) -> None:
     got = json.dumps({"facts": [{"id": "f1", "line": "姓 ZHANG", "created_ms": DAY, "changed_ms": DAY}]})
     assert run.gate("PostToolUse", tool_name="mcp__local-helper__about_me", tool_input={}, tool_use_id="x", tool_response={"llmContent": [{"text": got}]}).returncode != 0
     Inbox.down = False
-    run.put("e1", T, "姓").put("e2", T, "昵称")
+    run.put("e1", T, "姓名").put("e2", T, "昵称")
     fill = {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"}
     assert run.pre("fill", fill)[0] == "deny" and not run.rows("facts.jsonl")
     run.facts()
@@ -775,27 +782,28 @@ def test_a_big_paste_counts_as_what_he_gave(run: Run) -> None:
     assert run.pre("password", {"ref": "e3", "account": "li"})[0] == "allow" and run.rows("gate.jsonl")[-1]["named"] is False
 
 
-PHONES = [      # 记着的、格子里填的、是不是同一个号（None：只有一截，看不出是不是，放行，标成推的；False：不是，或者带 0 的写法看不出是哪国的，拦下，空着问他）
+PHONES = [      # 记着的、格子里填的、是不是同一个号（没带国家码的也算；False：不是，或者带 0 的写法看不出是哪国的，拦下，空着问他）
     ("+44 7700 900123", "07700900123", True), ("+44 7700 900123", "07700 900 123", True), ("+44 (0)7700 900123", "07700900123", True),
     ("0044 7700 900123", "07700900123", True), ("07700 900123", "+447700900123", True), ("07700 900123", "447700900123", True),
-    ("+44 7700 900123", "7700900123", None), ("+49 30 901820", "030 901820", False), ("020 7946 0958", "+44 20 7946 0958", True),
+    ("+44 7700 900123", "7700900123", True), ("+49 30 901820", "030 901820", False), ("020 7946 0958", "+44 20 7946 0958", True),
     ("+353 85 012 3456", "0850123456", False), ("13800138000", "+86 138 0013 8000", True), ("+86 13800138000", "13800138000", True),
-    ("+1 202 555 0143", "(202) 555-0143", None),
+    ("+1 202 555 0143", "(202) 555-0143", True),
     ("+44 7700 900123", "07700900124", False), ("+44 7700 900123", "+86 7700900123", False), ("07700 900123", "17700900123", False),
     ("07700 900123", "0770090012", False), ("+44 7700 900123", "447700900", False),
 ]
 
 
 @pytest.mark.parametrize("have,want,same", PHONES)
-def test_country_code_or_a_leading_zero(tmp_path: Path, have: str, want: str, same: bool | None) -> None:
+def test_country_code_or_a_leading_zero(tmp_path: Path, have: str, want: str, same: bool) -> None:
+    """本机模型说就是那个号（它看不出差一位）：关卡一位一位再对。"""
     run = Run(tmp_path)
     run.post("mcp__local-helper__about_me", {}, "x", json.dumps({"facts": [{"id": "f1", "line": f"手机号 {have}", "created_ms": DAY, "changed_ms": DAY}]}))
-    run.put("e1", T, "手机号码").put("e2", T, "备注").put("e3", "button", "立即支付", form=POST)
+    run.put("e1", T, "手机号码").put("e3", "button", "立即支付", form=POST)
+    Model.press, Model.answer = {"pays": "now"}, lambda text: grounds(text, fits="yes", quote=have, whose="用户", asks="yes") if "撑不撑得住" in text else Model.plain(text)
     args = {"ref": "e1", "value": want, "basis": "about_me", "source": "f1"}
-    if same is not False:
-        run.filled(**args)
-        assert ("按你说的、记着的填的 1 处" if same else "推的，") in run.pre("click", {"ref": "e3"})[1]
-        assert run.pre("fill", {**args, "ref": "e2"})[0] == "deny"                                      # 换个写法也进不了别的格子
+    if same:
+        assert run.filled(**args)[0] == "allow"
+        assert "按你说的、记着的填的 1 处" in run.pre("click", {"ref": "e3"})[1]
     else:
         assert run.pre("fill", args)[0] == "deny" and run.pre("fill", {**args, "basis": "guess"})[0] == "deny"
 
@@ -1215,7 +1223,7 @@ def test_only_the_lines_it_was_given_count(run: Run) -> None:
     give(0, ["f1", "f2"], "后面还有 1 条：再查一次，skip 填 2")
     assert run.pre("fill", name)[0] == "allow"
     say, why = run.pre("fill", passport)
-    assert say == "deny" and "f3" in why and "more" in why
+    assert say == "deny" and "先自己查：about_me" in why
     give(2, ["f3"], None)
     assert run.pre("fill", passport)[0] == "allow" and run.pre("fill", name)[0] == "allow"
 
@@ -1333,6 +1341,7 @@ def test_the_hidden_view_shows_nothing_to_a_screen_reader(home: Path) -> None:
 
 def test_the_whole_form_in_a_hidden_view(home: Path) -> None:
     """和真 Chrome 里试的是同一个脚本：填三页、提交，核对网站收到的和清单。"""
+    Model.answer = lambda text: Model.plain(text) | ({"pays": "now"} if re.search("^要按的：.*提交申请", text, re.M) else {})                  # 这一页写着签证费
     p = subprocess.run([NODE, ERRAND / "try/try.mjs"], env={**os.environ, "HOME": str(home)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100)
     assert p.returncode == 0 and p.stdout.rstrip().endswith("都对"), p.stdout + p.stderr
 

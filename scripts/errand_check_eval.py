@@ -710,7 +710,7 @@ def run_report(ask, rounds: int, head: str, cases: list[tuple]) -> None:
         for _ in range(rounds):
             reqs = check.requirements({"form": True, "submit": True, "needs": []}, False, False)
             t0 = time.monotonic()
-            got = check.program(reqs, [step(1, f"按「{button}」", do="click", kind="submit")], {"o1": shown(1, "https://service.example.com/apply", "办理", words) | {"page": "办理"}}, {}, [], [said], ask)
+            got = check.program(reqs, [step(1, f"按「{button}」", do="click", kind="submit")], {"o1": shown(1, "https://service.example.com/apply", "办理", words) | {"page": "办理"}}, {}, {}, [], [said], ask)
             took.append(time.monotonic() - t0)
             if got["report"] and got["report"]["error"]:       # 没问成：不算没判错
                 failed += 1
