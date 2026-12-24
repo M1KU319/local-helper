@@ -93,6 +93,10 @@ NO += (                                                                         
     "a room not facing the street｜I don't eat meat｜no smoking please｜book two seats not next to each other｜the last page asks for my passport number, it's ZX90817｜"
     "step-free access please｜test date 12 March｜trial class on Monday｜payment method: card｜I'll be travelling alone｜"
     "I'd like a window seat｜I need a wheelchair｜the first two nights at the hotel").split("｜")
+NO += (                                                                              # 给谁办的
+    "给我女儿报名｜给我妈订一张票｜给我老婆预约体检｜给我爸预约周三的号｜给我儿子报个游泳班｜给我们全家订机票｜给我和我妈订两张票｜给我孩子报名夏令营｜给我公司订会议室｜给我同事报名｜给我小孩预约疫苗｜给我岳母预约挂号｜"
+    "给我两个孩子报名｜给我大女儿报名｜给我婆婆交水费｜给我的猫预约疫苗｜给我家孩子报名｜给我们一家四口订票｜给我女儿在 a.test 上报名").split("｜")
+HOLD += ("填好给我老婆看过再交", "交之前先给我女儿看一眼", "填完给我妈看看再提交", "最后一步给我", "提交给我来", "剩下的给我，我来交")
 R12_STOP = (
     "停｜停下｜停！｜快停｜停停停｜暂停｜住手｜别动｜别动了｜先别弄了｜先别办了｜先别填了｜不要继续｜别继续｜不对不对｜等等｜等一下｜等会儿｜慢着｜且慢｜打住｜不要了｜不办了｜取消｜stop｜STOP!｜stop it｜stop now｜"
     "please stop｜hold on｜hang on｜wait｜wait wait｜cancel that｜no no no｜pause｜don't｜abort｜halt｜别按｜先别按｜别点｜先别点｜别点了｜先停手｜撤｜"
