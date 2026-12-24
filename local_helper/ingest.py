@@ -30,7 +30,7 @@ import zstandard
 from psycopg import Connection, Cursor, pq
 from psycopg.types.json import Jsonb
 
-from .blobstore import BlobStore, batch_key, blob_key
+from .blobstore import BlobStore, batch_key, blob_key, present
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 GZIP_MAGIC = b"\x1f\x8b"
@@ -447,9 +447,8 @@ def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, 
     recs = _allowed(cur, [dict(r) for r in batch.records])        # 下面会改：可能要从头再来
     wanted = {b["sha256"] for r in recs for b in r["blobs"]}
     if wanted:
-        have = {r["sha256"] for r in cur.execute("SELECT sha256 FROM blobs WHERE sha256 = ANY(%s)", (list(wanted),))}
-        if wanted - have:
-            raise MissingBlobs(sorted(wanted - have))
+        if missing := wanted - present(conn, blobs, wanted).keys():
+            raise MissingBlobs(sorted(missing))
     files = erase.black_incoming(cur, encoder, recs)
     key = _append(cur, device_id, batch_sha, len(raw), batch, recs, now, local)
     gone, more = erase.rerun(conn, blobs, recs, max_bytes, encoder)
@@ -730,9 +729,8 @@ def _store(cur: Cursor, device_id: str, batch_sha: str, recs: list[dict], now: d
     return added
 
 
-def register_blob(conn: Connection, sha256: str, size: int, mime: str | None) -> bool:
-    with conn.transaction():
-        cur = conn.execute(
-            "INSERT INTO blobs (sha256, byte_size, mime) VALUES (%s, %s, %s)"
-            " ON CONFLICT (sha256) DO NOTHING", (sha256, size, mime))
-        return cur.rowcount == 1
+def register_blob(conn: Connection, sha256: str, size: int, mime: str | None) -> None:
+    """文件放进了文件库，登记。本来就登记着的（文件没了、又传来的）：大小、时刻照这一次的，类型不动。
+    时刻是“没有记录用的留多久”从哪儿算起（erase.sweep_unused）：照以前的算，刚补回来的马上就会被当成早没人用的删掉。"""
+    conn.execute("INSERT INTO blobs (sha256, byte_size, mime) VALUES (%s, %s, %s)"
+                 " ON CONFLICT (sha256) DO UPDATE SET byte_size = EXCLUDED.byte_size, created_at = now()", (sha256, size, mime))

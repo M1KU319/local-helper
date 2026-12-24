@@ -21,6 +21,7 @@ import zstandard
 from collectors import drain, screenpipe
 from collectors.screenpipe import CURSOR, SOURCE, check, print_check, sync
 from local_helper import ingest
+from local_helper.blobstore import blob_key
 from local_helper.client import Client, UploadError
 from local_helper.projections import request_replay
 from local_helper.video import frame_jpeg
@@ -583,6 +584,7 @@ class Direct:
 
     def upload(self, recs, blobs=None, cursors=None):
         for sha_, (data, mime) in (blobs or {}).items():
+            self.env.ctx.blobs.put_bytes(blob_key(sha_), data)
             ingest.register_blob(self.conn, sha_, len(data), mime)
         raw = b"".join(json.dumps(x, ensure_ascii=False).encode() + b"\n" for x in [{"local_helper_batch": 1, "cursors": cursors or {}}, *recs])
         return ingest.append_batch(self.conn, self.env.ctx.blobs, self.device, hashlib.sha256(raw).hexdigest(), raw, 1 << 26)
