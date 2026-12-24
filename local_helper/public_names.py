@@ -57,7 +57,7 @@ Revolut、Monzo、IBM、Oracle、SAP、Salesforce、Shopify、eBay、Alibaba Clo
 BBC、CNN、Reuters、路透社、Bloomberg、彭博社、The Guardian、New York Times、纽约时报、Financial Times、The Economist
 Wall Street Journal、华尔街日报
 Screenpipe、Qwen Code、Open WebUI、Tailscale、ngrok、cloudflared、OpenCC、pypinyin、Presidio、gitleaks、pgvector、FFmpeg
-1Password、Bitwarden、KeePass、LastPass、Dashlane、NordPass、Google Authenticator、Microsoft Authenticator、Authy、钥匙串、Keychain
+1Password、Bitwarden、KeePass、KeePassXC、LastPass、Dashlane、NordPass、Proton Pass、Google Authenticator、Microsoft Authenticator、Authy、钥匙串、iCloud 钥匙串、Keychain
 AirDrop、Microsoft Remote Desktop、Remote Desktop、YouTube Kids、Minecraft、LEGO、乐高、Kindle Paperwhite、Clubcard、Nectar
 NHS、HMRC、HM Revenue & Customs、DVLA、Home Office、GOV.UK、Royal Mail、Evri、DPD、DHL、UPS、FedEx、Parcelforce
 UKVI、GWF、UAN、BRP、CAS、CoS、IHS、eVisa、EUSS、USCIS、SEVIS

@@ -504,6 +504,36 @@ def test_quantities_dates_and_apps_after_a_password_stay(text):
     assert Pseudonymizer(Codebook(), Dictionary(), 1).apply(text) == normalize(text)
 
 
+@pytest.mark.parametrize("text", [
+    # 密码管理的软件；不是密码的名称
+    "密码太多记不住，1Password 能导入吗", "密码放哪儿好，Bitwarden 行吗", "密码管理器用哪个，KeePassXC 还是 Dashlane？", "密码管理软件 2 个里挑，Proton Pass 还是 LastPass", "密码存在 iCloud 钥匙串里", "1Password 和 NordPass 差多少钱",
+    "密码框写成 width 320px", "密码输入框 A2 那一版好看", "密码强度 score 3", "a password manager like KeePass or LastPass", "the password manager v2 plan",
+    # 算法、文件、格式和协议
+    "密码存的是 bcrypt 还是 argon2？", "密码用 SHA-256 算过", "密码改成用 md5 存了", "the password is hashed with scrypt", "密钥是 ed25519 的", "SSH 密钥把 rsa 换成 ecdsa", "密钥算法选 aes-256 吧", "口令转成 base64 再发",
+    "密码写进 .env 了", "密码都在 deploy/secrets.yaml 里", "the API key lives in settings.json", "密钥从 id_rsa 换成 id_ed25519.pub", "密码抄进 notes.md 了", "密码导出成 csv 行吗", "密码走 HTTPS 传，不走 HTTP", "验证码用 SMS 发", "the password goes over TLS", "密码连 VPN 用的",
+    # 年份、长度、第几、百分之百
+    "the password policy changed in 2025", "I have used this password since 2019", "change the password before 2027", "密钥长度 3072 够不够", "密钥要 4096 位", "密钥长度是 2048 还是 4096", "an API key of 256 bits", "密码 100% 安全吗",
+    "密码在邮件第 3 段", "密码写在第 5 封里", "密码在表里第 2 项", "验证码在第 4 组", "密码贴在第 6 排", "密码第 2 轮再改",
+    # 汉字的数量、是哪一种
+    "密码要六位的", "密码是十二位的", "密码改成八位了", "密码输错三次就锁", "密码改成指纹了", "密码换成人脸行不行", "密码是数字和字母混着的", "密码是大小写都有的", "密码改成大写字母开头的", "密码二〇二六年换的", "密码改成二〇二六年的那个",
+])
+def test_what_is_plainly_not_a_password_stays(text):
+    assert Pseudonymizer(Codebook(), Dictionary(), 1).apply(text) == normalize(text)
+
+
+@pytest.mark.parametrize("text, private", [
+    ("密码管理器的主密码是 Tiger-99", "Tiger 99"), ("1Password 的主密码 tiger99", "tiger99"), ("1Password: Tiger-99", "Tiger 99"), ("密码管理器里那个密码 tiger99", "tiger99"), ("my password manager password is tiger99", "tiger99"), ("密码强度不够，密码改成 Tiger-99", "Tiger 99"),
+    ("密码框填 4821", "4821"), ("密码框里输入 tiger99", "tiger99"), ("密码输入框：tiger99", "tiger99"),
+    ("密码重置成 4821", "4821"), ("密码长度 8 位 就用 4821", "4821"), ("密码是数字 4821", "4821"), ("密码改成大写 TIGER", "TIGER"), ("密码是六位数字 482913", "482913"), ("密码改成字母加数字 qing4821", "qing4821"), ("密码是二〇二六", "二〇二六"),
+    ("密码 2048", "2048"), ("密码是 1024", "1024"), ("密钥 4096", "4096"), ("the PIN is 2026", "2026"), ("for the password type in 2026", "2026"), ("the password was changed in 2025 to tiger99", "tiger99"), ("the password by 2026 is Tiger-99", "Tiger 99"),
+    ("密码 rsa99", "rsa99"), ("密码 sha-2567", "2567"), ("密码是 id_rsa99", "rsa99"), ("密码 md5x", "md5x"), ("密码：bcrypt", "bcrypt"), ("密码写进 .env 了 是 tiger99", "tiger99"), ("密码 .env99", "env99"), ("密码 100%Tiger", "Tiger"),
+    ("密码在第 3 段 4821", "4821"), ("密码选哪个好，tiger99 还是 Bitwarden", "tiger99"), ("密码改成Bitwarden", "Bitwarden"), ("密码是三次元", "三次元"),
+])
+def test_a_password_next_to_such_words_is_still_deleted(text, private):
+    out, p = sent(text)
+    assert SECRET in out and not left(re.sub(r"密码|password", "", out.replace(SECRET, "")), private), out
+
+
 @pytest.mark.parametrize("text, number", [("验证码发到 13800138000 了", "13800138000"), ("密码发到 138 0013 8000 了", "138 0013 8000"), ("the passcode was sent to 07700 900123", "07700 900123"), ("验证码会发到 +44 7700 900123", "+44 7700 900123")])
 def test_a_phone_after_a_password_gets_a_code(text, number):
     out, p = sent(text)
