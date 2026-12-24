@@ -71,6 +71,14 @@ def turn_head(conn: Connection, conversation: str, turn: int) -> dict | None:
                         (GW_SOURCE, TURN, f"{conversation}/{turn}", GATEWAY)).fetchone()
 
 
+def answered(conn: Connection, conversation: str, turn: int) -> dict:
+    """答完的这一轮的当前版本；它这时已经彻底删了：抛 gateway.Erased。"""
+    from ..gateway import Erased        # 网关也用这个包
+    if (r := turn_head(conn, conversation, turn)) is None:
+        raise Erased(f"{conversation}/{turn}")
+    return r
+
+
 def question(conn: Connection, conversation: str, turn: int) -> dict | None:
     """这一轮你发的那条消息。"""
     return conn.execute(f"SELECT {_COLS} FROM records r WHERE r.source_id = %s AND r.kind = %s"

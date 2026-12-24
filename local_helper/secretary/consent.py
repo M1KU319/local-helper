@@ -275,10 +275,10 @@ def _decision(p: dict, sens: dict, *, message_id: str | None, t: int) -> dict:
 
 def after(app, conversation: str, turn: int) -> str | None:
     """一轮答完：认出了私事就写决定记录；有要问的类，发卡片。返回问的编号（没问是 None）。
-    读那一轮到写之间有记录被彻底删了：抛 gateway.Stale，调用方重来。"""
+    读那一轮到写之间有记录被彻底删了：抛 gateway.Stale，调用方重来；这一轮自己删了：抛 gateway.Erased。"""
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-        p = ledger.turn_head(conn, conversation, turn)["payload"]
+        p = ledger.answered(conn, conversation, turn)["payload"]
     sens, t = p.get("sensitive"), ledger.now_ms()
     if p.get("stay"):
         app.write([decisions.record(decisions.CLOUD, "这一轮只在本机答，没发给云端", decisions.SAID if p["stay"] == "now" else decisions.SELF,

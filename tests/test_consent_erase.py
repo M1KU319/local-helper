@@ -20,7 +20,7 @@ from test_secretary_learn import learns, retimed
 from test_secretary_proactive import proactive
 
 from local_helper import erase, gateway, sensitive
-from local_helper.secretary import INBOX, consent, memory, memos
+from local_helper.secretary import INBOX, consent, followups, ledger, memory, memos
 from local_helper.secretary.client import follow
 
 WORD = "港口"
@@ -40,6 +40,11 @@ def something_else(env) -> None:
     """删一条谁都没用到的。"""
     env.w.upload([note("别的", "没人用到的一条", "2026-12-03T08:00:00")])
     forget_notes(env, 3)
+
+
+def gone(env, conv: str, turn: int) -> bool:
+    with env.pool.connection() as conn:
+        return ledger.turn_head(conn, conv, turn) is None
 
 
 def nowhere(env, tmp_path, *words: str) -> None:
@@ -220,8 +225,8 @@ def test_giving_up_is_told_when_something_else_was_erased(lh, env, monkeypatch):
 
 # ───────────── 删了一条资料：点了不发，正在答的不要 ─────────────
 
-def looked_up(lh, c, conv: str) -> str:      # noqa: F811
-    """问降压药在哪，查到 12 月 1 日那条笔记，挑进了要发的；只在本机答。返回卡片的编号。"""
+def ask_where(lh, c, conv: str) -> None:     # noqa: F811
+    """问降压药在哪，查到 12 月 1 日那条笔记，挑进了要发的；只在本机答。"""
     lh.env.w.upload([note("n1", "药箱在港口的蓝色柜子里", "2026-12-01T08:00:00")])
     lh.env.project()
     lh.local.keywords = ["蓝色柜子"]
@@ -229,6 +234,11 @@ def looked_up(lh, c, conv: str) -> str:      # noqa: F811
     chat(lh, c, conv, "降压药放哪了")
     lh.local.keywords = []
     del lh.local.answers["改写"]
+
+
+def looked_up(lh, c, conv: str) -> str:      # noqa: F811
+    """问了，留着没发。返回卡片的编号。"""
+    ask_where(lh, c, conv)
     p = head(lh.env, conv, 1)
     assert WORD in str(p["held"]) and [x["kind"] for x in p["found"]].count("note") == 1
     return card(lh)["learn_id"]
@@ -247,11 +257,14 @@ def test_a_turn_whose_record_was_erased_is_not_sent(lh, env, tmp_path, how):    
     assert WORD not in got_by_cloud(lh)
 
 
+T1 = datetime.fromisoformat("2026-12-01T00:00:00+00:00")
+USED = erase.Scope(T1, T1 + timedelta(days=1), source="iphone:notes", turns=True)        # 那条笔记，连同用到它的那几轮
+
+
 def test_erased_with_the_turns_that_used_it(lh, env, tmp_path):          # noqa: F811
     c, conv = lh.client(), uid()
     looked_up(lh, c, conv)
-    t = datetime.fromisoformat("2026-12-01T00:00:00+00:00")
-    erase.execute(env.pool, env.ctx.blobs, erase.Scope(t, t + timedelta(days=1), source="iphone:notes", turns=True), by="测试", screenpipe=None)
+    erase.execute(env.pool, env.ctx.blobs, USED, by="测试", screenpipe=None)
     nowhere(env, tmp_path)
     assert learns(env) == [] and decided(env) == []
 
@@ -293,6 +306,31 @@ def test_the_card_is_written_when_something_else_was_erased(lh, env, monkeypatch
     lh.wait(lambda: len(decided(env)) > n)
     lh.app.catch_up()
     assert len(decided(env)) == n + 1 and len(proactive(env, "cloud")) == len(learns(env)) == (what == "要问的")
+
+
+@pytest.mark.parametrize("when", ["读以前", "读过、还没写"])
+@pytest.mark.parametrize("what", ["这一轮", "整个对话"])
+def test_a_turn_erased_before_its_card_is_written(lh, env, tmp_path, monkeypatch, what, when):       # noqa: F811
+    """答完了，决定、卡片还没写，这一轮自己删了：什么都不写，也不说出错了。"""
+    c, conv, ended, bad, infer = lh.client(), uid(), threading.Event(), [], followups.infer
+
+    def last(*a):                            # 答完以后的几件事里最后一件
+        try:
+            return infer(*a)
+        except Exception as e:
+            bad.append(e)
+            raise
+        finally:
+            ended.set()
+    monkeypatch.setattr(followups, "infer", last)
+    first_erase(monkeypatch, *((consent, "after") if when == "读以前" else (lh.app, "say")), lambda: erase.execute(
+        env.pool, env.ctx.blobs, USED if what == "这一轮" else erase.Scope(conversation=conv), by="测试", screenpipe=None))
+    ask_where(lh, c, conv)
+    assert ended.wait(20) and gone(env, conv, 1) and all(isinstance(e, gateway.Erased) for e in bad)
+    lh.app.catch_up()
+    assert proactive(env, "cloud") == proactive(env, "job_failed") == learns(env) == decided(env) == []
+    if what == "这一轮":                     # 删对话不删它用到的笔记
+        nowhere(env, tmp_path)
 
 
 @pytest.mark.parametrize("which", ["别的一条", "这条备忘"])
