@@ -101,7 +101,7 @@ function strong(most) {
 
 // 网站|账号 → 填过的几轮。同一页上换了一格再来的（再输一遍的确认格）是同一轮；别的都是又试一次
 const rounds = new Map();
-const looking = (e) => ({ origin: location.origin, safe: location.protocol === 'https:' || /^(localhost|127\.0\.0\.1|\[::1\]|.+\.localhost)$/.test(location.hostname), auto: e.matches(':autofill'), most: e.maxLength > 0 ? e.maxLength : 20, doc: performance.timeOrigin });
+const looking = (e) => ({ origin: location.origin, safe: location.protocol === 'https:' || /^(localhost|127\.0\.0\.1|\[::1\]|.+\.localhost)$/.test(location.hostname), auto: e.matches(':autofill'), most: e.maxLength > 0 ? e.maxLength : 20, doc: window.__errandDoc ??= Math.random() });      // doc：哪一张网页，和 browser.mjs 的 describe 用同一个
 const size = (e) => e.value.length;
 
 /** g 关卡放行的那一行，h 那一格，cell 它的键；now：step 等一样东西，touch 在网页上动一下，signal 他按了停。返回 { origin, account, from, said } */

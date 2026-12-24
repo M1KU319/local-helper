@@ -36,7 +36,7 @@ const cut = (p, ms, what) => Promise.race([p, sleep(ms).then(() => { throw new E
 const handle = (k) => {
   const on = (code) => js(`const el = window.__held[${k}]; if (!el?.isConnected) throw new Error('Element is not attached to the DOM'); ${code}`);
   const failed = (what, ms, log) => new Error(`elementHandle.${what}: Timeout ${ms}ms exceeded.\nCall log:\n  - attempting ${what} action\n${log.map((l) => `  - ${l}\n`).join('')}`);
-  const h = {
+  const h = { dispose: async () => {},
     evaluate: (fn, arg) => js(`const el = window.__held[${k}]; if (!el) throw new Error('Execution context was destroyed'); return await (${fn})(el, ${J(arg ?? null)})`),
     click: async ({ timeout = 5000, position } = {}) => {            // 和 Playwright 一样：看不见、灰着、被别的东西挡住的一直等，到了时限报错，以后也不会再点
       const now = await Promise.race([told('click', { k }), sleep(timeout).then(() => ({ error: failed('click', timeout, ['waiting for element to be visible, enabled and stable']).message }))]);
@@ -64,7 +64,7 @@ const handle = (k) => {
 };
 const locator = (sel) => {
   const find = `const el = __pw.querySelector(__pw.parseSelector(${J(sel)}), document, true);`;
-  return { count: () => js(`return __pw.querySelectorAll(__pw.parseSelector(${J(sel)}), document).length`), evaluateAll: (fn) => js(`return await (${fn})(__pw.querySelectorAll(__pw.parseSelector(${J(sel)}), document))`),
+  return { count: () => js(`return __pw.querySelectorAll(__pw.parseSelector(${J(sel)}), document).length`), elementHandles: async () => (await js(`return __pw.querySelectorAll(__pw.parseSelector(${J(sel)}), document).map((el) => window.__held.push(el) - 1)`)).map(handle),
     elementHandle: async () => handle(await js(`${find} if (!el) throw new Error('locator.elementHandle: Timeout'); return window.__held.push(el) - 1`)) };
 };
 const page = { locator, on: (what, fn) => hears[what]?.push(fn), isClosed: () => false, ariaSnapshot: async () => { await told('snapshot'); return js("return __pw.ariaSnapshotWithRefs(document.body, { mode: 'ai' }).text"); },

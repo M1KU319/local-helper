@@ -123,7 +123,7 @@ const describe = sent(function (el) {
     hint: clean(a('placeholder')),
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
     text: whole([...new Set([clean(plain ? brief : t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...(plain && brief ? [] : [...t.querySelectorAll('img[alt]')].slice(0, 5)).map((i) => clean(i.alt))])].filter(Boolean).join(' / '), 200),
-    veiled, unseen, plain, spot, pressed, autofilled: t.matches(':autofill'), doc: win.performance.timeOrigin, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
+    veiled, unseen, plain, spot, pressed, autofilled: t.matches(':autofill'), doc: win.__errandDoc ??= Math.random(), required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, href: link ? t.hostname : null, to: link ? t.href : null, blank: link && !/^(|_self|_top|_parent)$/i.test(t.target), summary: tag === 'summary' && a('onclick') === null && !t.onclick,
     sends: !!inside && sends, list: a('aria-haspopup') === 'listbox' && !sends, opens: a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', box: inside ? [...t.ownerDocument.forms].indexOf(inside) : -1, host: win.location.hostname };
@@ -257,8 +257,8 @@ function pageOf(t) {
 }
 const heard = new WeakSet(), fell = [], guarded = new Set();        // 已经听着的 Page；开始了的下载；见过是密码格的（哪一张网页|ref）
 const at = (ref) => pageOf(tab).locator(`aria-ref=${ref}`);
-// 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限也没法定
-const each = (ref, fn) => at(ref).evaluateAll((0, eval)(`(([el]) => (el ? (${fn})(el) : null))`));
+// 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限没法定。编号只在 Playwright 自己的那一层里认得（evaluateAll 在网页那一层找，找不到），先拿到东西再问
+const each = async (ref, fn) => { const [h] = await at(ref).elementHandles(); if (!h) return null; try { return await h.evaluate(fn); } finally { h.dispose(); } };
 
 // 一行快照里的东西 → 关卡要看的样子。words 是 nearby 的几句；hid：这一格原来是密码格，网页上点了「显示密码」才变成平常的格子，也还当密码
 function item(role, name, d, words = [], hid = false) {
