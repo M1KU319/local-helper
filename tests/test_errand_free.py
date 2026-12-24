@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
-from test_errand import ABOUT, ERRAND, POST, S, SITE, T, Inbox, Model, Run, empty, form_item, gate, inbox, last, run, says  # noqa: F401
+from test_errand import ABOUT, ERRAND, POST, S, SITE, T, Inbox, Model, Run, empty, form_item, gate, inbox, interject, last, run, says  # noqa: F401
 
 SAID = f"帮我在 https://{SITE}/ 办好这件事"
 OTHER = "ads.example.net"
@@ -581,6 +581,8 @@ def test_a_short_password_does_not_eat_the_records(run: Run) -> None:  # noqa: F
 
 TYPED = [      # 他打的一句、里面的密码
     ("密码 Mango!tree88", ["Mango!tree88"]), ("密码是「芝麻 开门」", ["芝麻 开门"]), ("密码：P@ssw0rd!", ["P@ssw0rd!"]), ("password is a@b#c9", ["a@b#c9"]), ("密码 19910723", ["19910723"]), ("pin: 4821.", ["4821"]), ("密码改成 xK/9f2q", ["xK/9f2q"]), ("密码「2026-12-24」", ["2026-12-24"]),
+    ("密码用 Kx7#pQ9zLm", ["Kx7#pQ9zLm"]), ("密码还是 Kx7#pQ9zLm", ["Kx7#pQ9zLm"]), ("密码改成了Kx7#pQ9zLm", ["Kx7#pQ9zLm"]), ("PIN 码 4821", ["4821"]), ("pin 1234", ["1234"]), ("用 Kx7#pQ9zLm 做密码。", ["Kx7#pQ9zLm"]), ("Kx7#pQ9zLm 是我的密码", ["Kx7#pQ9zLm"]),
+    ("密钥编号是 P4XT7Q2LMA", []), ("KF-20418 是密码重置的单号", []), ("li@a.test 是密码", []), ("以前就是密码不对", []),
     ("密码 2026-12-24 改过", []), ("密码 2026/12/24 14:05 改过", []), ("密码 12.24 改过", []), ("密码 2026年改的", []), ("密码 14:05 重置的", []), ("密码 2026-12-24T14:05 改的", []), ("密码 8-16 位", []), ("密码 1000 块钱买的", []),
     ("密码 https://a.test/reset?x=1 上改", []), ("密码 a.test/reset 上改", []), ("password reset.example.com", []), ("密码 li@a.test 收", []), ("密码 ~/Documents/pw.txt 里有", []), ("密码 /etc/passwd 里没有", []), ("密码 notes.txt 里", []),
     ("密码 ¥1,200.00 一年", []), ("密码 $120 一年", []), ("密码 100% 对", []), ("password doesn't work", []), ("password sign-in page", []), ("password reset!", []), ("the password: see below", []),
@@ -605,6 +607,46 @@ def test_the_wifi_password_is_not_written_down(run: Run) -> None:  # noqa: F811
     Model.down = True
     run.hook("Stop", last_assistant_message="是 Lighthouse42，另一个是 Harbour77，第 13 行。", stop_hook_active=True)
     assert next(r["payload"]["reply"] for r in reversed(Inbox.got) if r["kind"] == "errand.reply") == "是 〔密码〕，另一个是 〔密码〕，第 13 行。" and not [x for x in ("Lighthouse42", "Harbour77") if x in (run.d / "ledger.jsonl").read_text()]
+
+
+# 编的密钥拆开写：连着写的，git 的检查会当成真的
+KEYS = ["sk_" + "live_4eC39HqLyjWDarjtT1zdp7dc", "ghp_" + "k7Qm2Xv9Lr4Tz8Wb1Nc6Yd3Hf5Jg0PsAeUoI", "sk-" + "a81f0c7d5e3b42968f7a1c0d2e4b6f83", "lh_" + "Qm2Xv9Lr4Tz8Wb1Nc6Yd3Hf5",
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQEFAASC"]
+NAMED = [("postgres://u:p@h/db", "postgres://u:〔密码〕@h/db"), ("redis://:ab@cd@h", "redis://:〔密码〕@h"), ("https://a.test/?password=Kx7#pQ9zLm&next=/home", "https://a.test/?password=〔密码〕&next=/home"),
+         ('{"password": "Kx7#pQ9zLm", "n": 3}', '{"password": "〔密码〕", "n": 3}'), ('{\\"api_key\\": \\"a8f3k2m9x7q1w5e4\\"}', '{\\"api_key\\": \\"〔密码〕\\"}'), ("x --password Kx7#pQ9zLm --port 5432", "x --password 〔密码〕 --port 5432"),
+         ("Authorization: Bearer a8f3k2m9x7q1w5e4r6", "Authorization: Bearer 〔密码〕"), ("密钥是 a8f3k2m9x7q1w5e4，别丢", "密钥是 〔密码〕，别丢"), ("curl -u li:Kx7pQ9z https://a.test/", "curl -u 〔密码〕 https://a.test/")]
+PLAIN = ["密钥编号 P4XT7Q2LMA", "密钥编号：P4XT7Q2LMA", "密钥编号是 P4XT7Q2LMA", "密钥 · Cobalt 开发者平台", '- button "撤销此密钥" [ref=e5]', '- textbox "密码" [ref=e12][必填]', "password: [ref=e12]", "API key ID: AKQ83JF72LQP0XW4", '"token_id": "8f14e45fceea167a5a36dedd4bea2543"',
+         "密码：请输入密码", "密码: 手机验证", "password: required", "Password reset link sent", "token=2026-12-24T14:05", "max_tokens: 4096", "密钥 创建于 2026-12-24，最近使用 3 天前", "验证码 482913", "提交 9df5fc5d1c0a895d4377a07303d8d2d58e38b19", "basic plan2026 for all teams",
+         "https://a.test:8080/x@y", "单号 KF-20418-2026-1224"]
+
+
+def test_only_what_looks_like_a_key_is_masked(gate) -> None:  # noqa: F811
+    """总账只在本机，原始数据全留：长得就是密钥的抹，网页上写着「密钥」「密码」的别的字、编号都留着，那正是他要的答案。"""
+    import gate as g
+    for key in KEYS:
+        assert g.keyless(f"看到 {key}\n\n后面的") == "看到 〔密码〕\n\n后面的", key
+    for text, want in NAMED:
+        assert g.keyless(text) == want
+    for text in PLAIN:
+        assert g.keyless(text) == text
+
+
+@pytest.mark.parametrize("typed,said", [("密码用 Kx7#pQ9zLm，编号 P4XT7Q2LMA 的那把密钥别动", None), ("照贴的登录：[Pasted Content 1301 chars]", "账号 li\n密码：Kx7#pQ9zLm\n密钥编号 P4XT7Q2LMA"), ("", "插一句，密码是 Kx7#pQ9zLm，编号 P4XT7Q2LMA")], ids=["打的", "贴进来的", "插进来的"])
+def test_the_password_he_said_is_gone_everywhere(run: Run, typed: str, said: str | None) -> None:  # noqa: F811
+    """他说的密码，那句话里、后来的步骤和回话里抄着的，总账里都没有。拿去填的只用他亲手打的那种。"""
+    says(run, "先登录", 1)
+    if typed:
+        run.hook("UserPromptSubmit", prompt=f"{typed}\n<clipboard-paste>\n{said}\n</clipboard-paste>" if said else typed, submitted_prompt=typed, prompt_id="s########2")
+    else:
+        interject(run, said)
+        says(run, "接着办", 2)
+    run.pre("run", {"command": "echo 'Kx7#pQ9zLm' P4XT7Q2LMA", "why": "用 Kx7#pQ9zLm 登录"})
+    Model.down = True
+    run.hook("Stop", last_assistant_message="用 Kx7#pQ9zLm 登录好了，密钥编号 P4XT7Q2LMA。")
+    kept = [r for r in run.rows("ledger.jsonl") if r["kind"] in ("errand.said", "errand.step", "errand.reply")]
+    assert {r["kind"] for r in kept} == {"errand.said", "errand.step", "errand.reply"} and "Kx7#pQ9zLm" not in str(run.rows("ledger.jsonl")) + str(Inbox.got)
+    assert all(any("P4XT7Q2LMA" in str(r["payload"]) and "〔密码〕" in str(r["payload"]) for r in kept if r["kind"] == k) for k in ("errand.said", "errand.step", "errand.reply")), kept
+    assert [(r["value"], r.get("hide", False)) for r in json.loads((run.d / "secrets.json").read_text())] == [("Kx7#pQ9zLm", not typed or said is not None)]
 
 
 def test_keys_are_scrubbed_too(run: Run) -> None:  # noqa: F811

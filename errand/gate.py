@@ -100,7 +100,7 @@ import topics
 import whose
 import words
 from cells import HOME, NAME, YES_NO, free, notes, personal, piece
-from local_helper import errors
+from local_helper import errors, secret_rules
 from local_helper.abort import Abort
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
 from local_helper.vision import BadAnswer, ModelError, ModelUnavailable, Vision
@@ -605,18 +605,31 @@ def now() -> int:
     return int(time.time() * 1000)
 
 
-# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；验证码只能用一次，不在这里
-PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z]))\s*(?:现在|应该|已经)?(?:是|为|用|改成|改为|设成|设为|换成|(?<![a-z])(?:is|to)(?![a-z]))?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?!\s*[年月日号点时分秒位个次元块天]))", re.I)
+# 他在对话里打的密码：「密码 Mango!tree88」「密码是「芝麻 开门」」「用 Kx7#pQ9zLm 做密码」。没加引号的要带数字或中间的符号：「password reset」「password doesn't work」不是；验证码只能用一次，不在这里
+PASSWORD = re.compile(r"(?:密码|口令|(?<![a-z])(?:pass(?:word|wd|code)|pw|pwd|pin)(?![a-z])(?:\s*码)?)\s*(?:现在|应该|已经|还|就|都)?(?:是|为|用|叫|改成|改为|设成|设为|设置成|设置为|换成|(?<![a-z])(?:is|to)(?![a-z]))?了?\s*[:：=]?\s*(?:[「“\"'`]([^「」“”\"'`\n]{4,64})[」”\"'`]|([!-~]{4,64})(?!\s*[年月日号点时分秒位个次元块天]))"
+                      r"|(?<![!-~])([!-~]{4,64})\s*(?:就是|是|当|做|作)(?:我的|新的|登录)?(?:密码|口令)(?=[\s，。,.;；!！]|$)", re.I)
 # 跟在「密码」后面、整个是这几样的不是密码：日期、钟点、几到几、网址、邮箱、文件、金额、百分数。当成了，以后总账里那串全被抹掉
 NOT_ONE = re.compile(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?(?:[T,]?\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?(?:[ap]m)?|\d+-\d+|\S*://\S*|[^@\s]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+(?:[/?#]\S*)?|(?:~|\.{1,2})?/\S*|[\w.-]+(?:/[\w.-]+)+\.[a-z]\w{0,4}"
                      r"|(?:[¥$€£]|rmb|usd|gbp)?\d[\d,]*(?:\.\d+)?(?:%|rmb|usd|gbp|yuan)|(?:[¥$€£]|rmb|usd|gbp)\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+", re.I)
-# 有这些字的才拿认密钥的规则表过一遍：装它要半秒
-SECRETISH = re.compile(r"密码|口令|验证码|校验码|令牌|密钥|私钥|passw|pwd|passcode|secret|token|api.?key|PRIVATE KEY|bearer|://[^/\s:@]+:[^/\s@]+@|\bcurl\b.*\s-u|[A-Za-z0-9_+/-]{32,}", re.I)
+# 总账只在本机，原始数据全留：不照「密码」「密钥」这些字猜（网页上的「密钥编号 P4XT…」「撤销此密钥」都留着），只抹长得就是密钥的。
+# 发出去的另有一套，宁可多删（local_helper/pseudonym.py）。这里是规则表以外的四样：私钥整段（没有结尾的，到空一行为止）；规则表里没有、只认一种长短的几家的开头（sk-、ghp_、lh_、ya29.、AKID）；网址里的「用户:密码@」；
+# 「password=」「"api_key": "」「Bearer 」紧跟着的一串，又长又乱的才算（jumbled）。「token_id=」「密钥编号：」不是紧跟着的
+KEYLIKE = re.compile(r"""-----BEGIN[ A-Z0-9]*PRIVATE[ ]KEY(?:[ ]BLOCK)?-----(?:[\s\S]*?-----END[ A-Z0-9]*PRIVATE[ ]KEY(?:[ ]BLOCK)?-----|[^\n]*(?:\n(?![ \t]*\n)[^\n]*)*)
+    |(?<![A-Za-z0-9])(?:sk-|gh[pousr]_|lh_|ya29\.|AKID)(?=[\w-]{0,60}[0-9])[\w-]{20,}
+    |://[^/\s:@"'`<>]*:(?P<url>[^/\s"'`<>]+)@
+    |(?:(?:pass(?:word|wd|code|phrase)|pwd|secret|token|api[ _-]?key|(?:access|private|secret|auth)[_-]?key|密码|口令|令牌|密钥|私钥)["'`\\]{0,3}[ \t]*(?:[:=：＝]>?|是|为)[ \t]*
+       |(?<![\w-])--[\w-]{0,30}?(?:pass(?:word|wd|code|phrase)|pwd|secret|token|key)[ ]+|(?<![A-Za-z])(?:bearer|basic)[ ]+)["'`\\]{0,3}(?P<named>[^\s"'`\\<>&;，。；、）]{10,})""", re.I | re.X)
+
+
+def jumbled(x: str) -> bool:
+    """又长又乱：带字母也带数字；大写、小写、数字、符号里有三样的 10 个字以上，只有两样的 16 个字以上。日期、网址、文件、金额不是。"""
+    kinds = sum(bool(re.search(p, x)) for p in ("[a-z]", "[A-Z]", "[0-9]", "[^A-Za-z0-9]"))
+    return x.isascii() and bool(re.search("[A-Za-z]", x) and re.search("[0-9]", x)) and len(x) >= (10 if kinds > 2 else 16) and not NOT_ONE.fullmatch(x)
 
 
 def typed_passwords(text: str) -> list[str]:
     bare = lambda x: len(x) > 3 and re.search(r"\d|[^A-Za-z'./_-].", x) and not NOT_ONE.fullmatch(x)          # noqa: E731
-    return [x for m in PASSWORD.finditer(text) if (x := m[1] or m[2].rstrip(".,;:)")) and (m[1] or bare(x))]
+    return [x for m in PASSWORD.finditer(text) if (x := m[1] or (m[2] or m[3]).rstrip(".,;:)")) and (m[1] or bare(x))]
 
 
 @functools.cache
@@ -658,17 +671,19 @@ def scrub(x, hide: list[re.Pattern]):
         return x
     for p in hide:
         x = p.sub("〔密码〕", x)
-    return "〔密码〕".join(map(keyless, x.split("〔密码〕")))      # 抹过的不再认一遍：「密码〔密码〕，下一句」的下一句会被当成密码
+    return keyless(x)
 
 
 def keyless(x: str) -> str:
-    """照认密钥的规则表，认到的换掉。"""
-    if not SECRETISH.search(x):
-        return x
-    from local_helper import pseudonym
-    p = pseudonym.Pseudonymizer(pseudonym.Codebook(), pseudonym.Dictionary(), 0)
+    """长得就是密钥的换掉：gitleaks 的规则表（各家的固定写法），和 KEYLIKE 那几样。规则表里的 generic-api-key 不用：它照「key」「access」这些字猜。"""
+    found = [span for r in secret_rules.rules_for(x) if r.id != "generic-api-key" for span in secret_rules.matches(r, x)]
+    for m in KEYLIKE.finditer(x):
+        if word := (m["named"] or "").rstrip(".,:)]}"):
+            found += [(m.start("named"), m.start("named") + len(word))] * jumbled(word)
+        else:
+            found.append(m.span("url" if m["url"] else 0))
     out, end = "", 0
-    for a, b in sorted((a, b) for _, find in p._secret_rules(x) for a, b, _ in find(x)):      # 几条规则认到的会叠在一起
+    for a, b in sorted(found):                                 # 几条规则认到的会叠在一起
         out += (x[end:a] + "〔密码〕") * (a >= end)
         end = max(end, b)
     return out + x[end:]
@@ -2274,8 +2289,9 @@ def main(d: dict) -> None:
                 to = {"asked": (RUN / "asked.txt").read_text()}
                 (RUN / "asked.txt").unlink()
             add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed or "", **loose, **to})
-            if found := typed_passwords(typed or ""):          # 先存下来，下面那条总账才抹得掉
-                locked("secrets.json", json.dumps([*(load("secrets.json") or []), *({"value": x, "t_ms": t} for x in found)], ensure_ascii=False))
+            mine = typed_passwords(typed or "")
+            if found := dict.fromkeys(mine + typed_passwords(text)):      # 先存下来，下面那条总账才抹得掉。贴进来的、插进来的也抹；拿去填的只用他亲手打的（hide：只抹）
+                locked("secrets.json", json.dumps([*(load("secrets.json") or []), *({"value": x, "t_ms": t, **({} if x in mine else {"hide": True})} for x in found)], ensure_ascii=False))
             ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed or "", **loose, **to})
             try:
                 post()
