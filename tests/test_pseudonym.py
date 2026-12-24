@@ -8,8 +8,8 @@ from collections import Counter, defaultdict
 import pytest
 
 from local_helper.gateway import COPY_CHARS, copied
-from local_helper.pseudonym import (CODE_RE, KEEP, PENDING, SECRET, TEMPLATE, Codebook, Dictionary, DictionaryError, Pseudonymizer,
-                                    Restorer, codes_in, fold, is_random, key, normalize, open_name, pinyin_forms, place, plain_name)
+from local_helper.pseudonym import (CODE_RE, KEEP, PENDING, SECRET, TEMPLATE, Codebook, Dictionary, DictionaryError, DictionaryText, Pseudonymizer,
+                                    Restorer, codes_in, fold, is_random, key, normalize, open_name, pinyin_forms, plain_name)
 
 D = Dictionary([("你", ["李明", "limingzhou"]), ("人物", ["张三", "小张"]), ("公司", ["盈科资本"]),
                 ("家人", ["李小红"]), ("人物", ["欧阳娜娜"]), ("人物", ["张乐"]), ("电话", ["07700 900123"])],
@@ -1117,8 +1117,13 @@ def test_restore_only_codes_that_were_sent():
 # ───────────── 词典 ─────────────
 
 def test_dictionary_file(tmp_path):
-    """程序往词典里记名字（place）：别的节里有的一律不动（用户写的、挪过的），「待确认」里的整行连别名挪走。"""
+    """程序往词典里记名字（DictionaryText.place）：别的节里有的一律不动（用户写的、挪过的），「待确认」里的整行连别名挪走。"""
     path = tmp_path / "词典.md"
+
+    def place(text: str, *a, **k) -> str:
+        book = DictionaryText(text)
+        book.place(*a, **k)
+        return book.text()
 
     def load(text: str) -> Dictionary:
         path.write_text(text)

@@ -462,37 +462,77 @@ def dictionary_rows(text: str) -> list[tuple[int, str, str, list[str]]]:
     return out
 
 
-def add_row(text: str, section: str, row: str) -> str:
-    """在 section 这一节末尾加一行，没有这一节就在最后新建。"""
-    lines = text.rstrip("\n").split("\n")
-    start = next((i for i, x in enumerate(lines) if _title(x) == section), None)
-    if start is None:
-        lines += ["", f"## {section}", "", f"- {row}"]
-    else:
-        stop = next((i for i in range(start + 1, len(lines)) if _title(lines[i]) is not None), len(lines))
-        end = next(i for i in range(stop, start, -1) if lines[i - 1].strip())          # 这一节最后一行有字的后面
-        lines[end:end] = ["", f"- {row}"] if end == start + 1 else [f"- {row}"]
-    return "\n".join(lines) + "\n"
+@dataclass(eq=False)
+class _Line:
+    section: str
+    row: str                                         # 去掉列表记号的一行
+    values: list[str]
+    at: int | None                                   # 在原文第几行；None：新加的
 
 
-def place(text: str, name: str, section: str | None, *, movable: tuple[str, ...] = (PENDING,), count: int | None = None) -> str:
-    """词典的全文里记一个名字，放进 section 这一节（没有就在最后新建；None：只拿掉），返回新的全文。它已经在 movable 的节里：整行连别名、
-    说明挪过去；在别的节里：那是用户写的、挪过的，不动。名字里的「|」换成「/」、换行一类的字换成空格；会被拆开的写法用反引号括起来。
-    count：行尾写（N 次）。"""
-    rows = [(i, at, v) for i, at, v, values in dictionary_rows(text) if key(name) in map(key, values)]
-    if any(sec == section for _, sec, _ in rows) or any(sec not in movable for _, sec, _ in rows) or section is None and not rows:
-        return text
-    out = {i for i, _, _ in rows}
-    text = "\n".join(x for i, x in enumerate(text.split("\n")) if i not in out)
-    if section is None:
-        return text
-    row = " | ".join(" | ".join(map(_unmarked, _BAR.split(r))) for _, _, r in rows)
-    if key(name) not in map(key, _values(row, section)):
+class DictionaryText:
+    """词典的全文，往里加、挪名字。只读一遍，记下每个名字在哪几行；改的都先记着，text() 一起写出来：几千个名字也只读这一遍。"""
+
+    def __init__(self, text: str):
+        self._was, self._lines = text, text.rstrip("\n").split("\n")
+        self._out: set[int] = set()                  # 拿掉了的原文的行
+        self._new: dict[str, list[_Line]] = {}       # 节 → 加在它末尾的行
+        self._rows: dict[str, list[_Line]] = {}      # key(写法) → 有它的行，照先后
+        for at, section, row, values in dictionary_rows(text):
+            self._know(_Line(section, row, values, at))
+
+    def __contains__(self, value: str) -> bool:
+        return key(value) in self._rows
+
+    def _know(self, x: _Line) -> None:
+        for k in dict.fromkeys(map(key, x.values)):
+            self._rows.setdefault(k, []).append(x)
+
+    def add(self, section: str, row: str) -> None:
+        """在 section 这一节末尾加一行，没有这一节就在最后新建。"""
+        x = _Line(section, row, _values(row, section), None)
+        self._new.setdefault(section, []).append(x)
+        self._know(x)
+
+    def _drop(self, x: _Line) -> None:
+        for k in dict.fromkeys(map(key, x.values)):
+            self._rows[k].remove(x)
+            if not self._rows[k]:
+                del self._rows[k]
+        self._new[x.section].remove(x) if x.at is None else self._out.add(x.at)
+
+    def place(self, name: str, section: str | None, *, movable: tuple[str, ...] = (PENDING,), count: int | None = None) -> None:
+        """记一个名字，放进 section 这一节（None：只拿掉）。它已经在 movable 的节里：整行连别名、说明挪过去；在别的节里：那是用户写的、
+        挪过的，不动。名字里的「|」换成「/」、换行一类的字换成空格；会被拆开的写法用反引号括起来。写出来的一定读得回：开头的「[x]」（像待办）
+        换成全角的括号，没有一个字的不写。count：行尾写（N 次）。"""
         one = re.sub(r"\s+", " ", "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in name)).replace("`", "").strip()
-        one = _BAR.sub("/", one)
-        one = one if count is not None or _row(one, section) == ([one], []) else f"`{one}`"
-        row = f"{one} | {row}" if rows else one
-    return add_row(text, section, row + (f"（{count} 次）" if count is not None else ""))
+        one = re.sub(r"^\[([ xX])\]", r"［\1］", _BAR.sub("/", one))
+        rows = list(dict.fromkeys(x for k in (key(name), key(one)) for x in self._rows.get(k, ())))
+        if not key(one) or any(x.section == section or x.section not in movable for x in rows):
+            return
+        for x in rows:
+            self._drop(x)
+        if section is None:
+            return
+        row = " | ".join(" | ".join(map(_unmarked, _BAR.split(x.row))) for x in rows)
+        if key(name) not in map(key, _values(row, section)):
+            one = one if count is not None or _row(one, section) == ([one], []) else f"`{one}`"
+            row = f"{one} | {row}" if rows else one
+        self.add(section, row + (f"（{count} 次）" if count is not None else ""))
+
+    def text(self) -> str:
+        new = {section: [f"- {x.row}" for x in xs] for section, xs in self._new.items() if xs}
+        if not new and not self._out:
+            return self._was
+        lines = [x for n, x in enumerate(self._lines) if n not in self._out]
+        titles = [(n, title) for n, x in enumerate(lines) if (title := _title(x)) is not None]
+        for (start, title), (stop, _) in reversed(list(zip(titles, [*titles[1:], (len(lines), None)]))):      # 从后往前插，前面的行号不变
+            if title in new and title not in [x for n, x in titles if n < start]:                             # 同名的几节：加在头一个
+                end = next(n for n in range(stop, start, -1) if lines[n - 1].strip())                         # 这一节最后一行有字的后面
+                lines[end:end] = [*([""] if end == start + 1 else []), *new.pop(title)]
+        for section, rows in new.items():
+            lines += ["", f"## {section}", "", *rows]
+        return "\n".join(lines) + "\n"
 
 
 def mark_short(text: str) -> str:

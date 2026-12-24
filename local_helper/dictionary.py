@@ -14,8 +14,7 @@ from pathlib import Path
 from psycopg import Connection
 
 from . import handfile
-from .pseudonym import (KEEP, OTHER, PENDING, TEMPLATE, Dictionary, DictionaryError, add_row, dictionary_rows, key, mark_short, place,
-                        read_dictionary)
+from .pseudonym import KEEP, OTHER, PENDING, TEMPLATE, Dictionary, DictionaryError, DictionaryText, dictionary_rows, key, mark_short, read_dictionary
 from .secretary import DECISION, SERVER, SOURCE, decisions
 
 PRIVATE, PUBLIC, UNSURE = decisions.VERDICTS
@@ -69,16 +68,19 @@ def load(conn: Connection, path: Path) -> Dictionary:
         raise DictionaryError(f"词典 {path} 是空的，先不发：秘书一分钟内会补好，再发一次")
     d = Dictionary.parse(text, path)
     kept, there = set(map(key, d.keep)), {key(v) for v in [*(v for _, vs in d.entries for v in vs), *d.pending]}
+    shut = set()                                         # 在「不换」里、又不算他放行的
     for k, x in known.items():
         verdict, name = x["detail"]["verdict"], x["detail"]["name"]
         if verdict == PUBLIC or k in there or k in kept and _his(x, at):
             continue
-        d.keep = [v for v in d.keep if key(v) != k]
+        shut.add(k)
         if verdict == PRIVATE:
             d.entries.append((SECTION[x["detail"]["kind"]], [name]))
         else:
             d.pending.append(name)
             d.counted.append(name)
+    if shut & kept:
+        d.keep = [v for v in d.keep if key(v) not in shut]
     return d
 
 
@@ -92,11 +94,11 @@ def tend(conn: Connection, path: Path) -> str | None:
         except FileNotFoundError:
             raw, text = None, ""
         text, at, said = _whole(text, known, copy, path, lambda text: _version(conn, text))
-        text = handfile.bare(text).rstrip() + "\n"
+        book = DictionaryText(handfile.bare(text).rstrip() + "\n")
         for d in sorted(known.values(), key=lambda d: d["seq"]):
             if at is None or d["seq"] > at:
-                text = _settled(text, d, at)
-        body = mark_short(text)
+                _settle(book, d, at)
+        body = mark_short(book.text())
         Dictionary.parse(body, path)                     # 自己写的也要读得出，读不出不换
         text = f"{body}\n{handfile.mark(max([at or 0, *(d['seq'] for d in known.values())]))}\n"
         if text != raw and not handfile.swap(path, raw, text):
@@ -107,7 +109,7 @@ def tend(conn: Connection, path: Path) -> str | None:
         return said
 
 
-def _settled(text: str, d: dict, at: int | None) -> str:
+def _settle(book: DictionaryText, d: dict, at: int | None) -> None:
     """一条决定写进词典：隐私写进对应的节，公开写进「不换」，拿不准写进「待确认」。别的节里已经有的是他写的、挪过的，不动。
     公开的普通词不写进「不换」（以后有个人也叫这个名字，写了就换不掉了），他答的照写。没有版次的文件里没有公开的那几个：可能是他拿走的，不补。"""
     x, name = d["detail"], d["detail"]["name"]
@@ -118,11 +120,11 @@ def _settled(text: str, d: dict, at: int | None) -> str:
     elif d["basis"] == decisions.SAID:
         section = KEEP
     elif at is None:
-        return text
+        return
     else:
         section = None if x["kind"] == WORD else KEEP
-    return place(text, name, section, movable=(PENDING,) if x["verdict"] == PUBLIC or _his(d, at) else (PENDING, KEEP),
-                 count=x.get("count", 0) if x["verdict"] == UNSURE else None)
+    book.place(name, section, movable=(PENDING,) if x["verdict"] == PUBLIC or _his(d, at) else (PENDING, KEEP),
+               count=x.get("count", 0) if x["verdict"] == UNSURE else None)
 
 
 def _whole(text: str, known: dict[str, dict], copy: str | None, path: Path, version) -> tuple[str, int | None, str | None]:
@@ -137,8 +139,9 @@ def _whole(text: str, known: dict[str, dict], copy: str | None, path: Path, vers
     if copy is None or at is not None:
         return text, at, None
     # 可能没存完整：他写的都留着，上次有、这次没有的行补回去（「不换」里的不补：可能是他拿走的）
-    have, n = {key(v) for _, _, _, values in dictionary_rows(text) for v in values}, 0
+    book, n = DictionaryText(text), 0
     for _, section, row, values in dictionary_rows(copy):
-        if section != KEEP and any(key(v) not in have for v in values):
-            text, n = add_row(text, section, row), n + 1
-    return text, None, f"词典末尾少了“第 N 版”那一行，可能没存完整：上次有、这次没有的 {n} 行我补回去了，真不要的再删一次" if n else None
+        if section != KEEP and any(v not in book for v in values):
+            book.add(section, row)
+            n += 1
+    return book.text(), None, f"词典末尾少了“第 N 版”那一行，可能没存完整：上次有、这次没有的 {n} 行我补回去了，真不要的再删一次" if n else None

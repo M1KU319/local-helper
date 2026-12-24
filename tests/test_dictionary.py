@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
 from test_secretary import JUDGE, Lh, uid
 from test_secretary_names import answers, judged, on_screen, seen
 
-from local_helper.pseudonym import Codebook, Dictionary, DictionaryError, Pseudonymizer
+from local_helper import dictionary, handfile
+from local_helper.pseudonym import TEMPLATE, Codebook, Dictionary, DictionaryError, DictionaryText, Pseudonymizer, key, mark_short
+from local_helper.secretary import DECISION, SERVER, decisions, ledger
 from local_helper.secretary.client import follow
 
 
@@ -48,6 +51,65 @@ def said(lh, text: str) -> tuple[dict, str]:
 def notices(lh) -> list[str]:
     return lh.scalar("SELECT coalesce(json_agg(payload->>'text' ORDER BY seq), '[]') FROM records WHERE kind = 'chat.proactive'"
                      " AND payload->>'reason' = 'job_failed'")
+
+
+# ───────────── 词典很大 ─────────────
+
+MANY = [a + b + c for a in "沈陆顾温岑裴傅骆" for b in "晚之清砚知予南书云望时景和舒言星一" for c in "舟桐棠岚遥声宁川野溪禾澄眠渡秋辞屿"]
+
+
+@pytest.mark.parametrize("how", ["头一次用上版次", "没了", "少了一半又没有版次", "一批改判"])
+def test_a_big_dictionary_is_mended_in_no_time(env, tmp_path, how):
+    """判过两千多个名字：头一次用上版次、整个重建、补回一半、一批改判，都在两秒以内（这期间每一问都发不出去）。补完一个不少。"""
+    path, n = tmp_path / "大词典.md", 2270
+    kinds = [("人物", "隐私"), ("公司", "隐私"), ("机构", "拿不准"), ("软件", "公开")]
+
+    def judge_all(conn, verdict=None) -> None:
+        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(DECISION, f"d{verdict}{i}", {
+            "point": decisions.NAME, "basis": decisions.FOUND, "detail": {"name": name, "kind": kinds[i % 4][0], "verdict": verdict or kinds[i % 4][1], "count": 3}},
+            ledger.now_ms()) for i, name in enumerate(MANY[:n])], 1 << 24)
+    with env.pool.connection() as conn:
+        judge_all(conn)
+        conn.commit()
+        dictionary.tend(conn, path)
+        conn.commit()
+        whole = path.read_text()
+        if how == "头一次用上版次":
+            path.write_text(handfile.bare(whole))
+            conn.execute("DELETE FROM dictionary_copy")
+        elif how == "没了":
+            path.unlink()
+            conn.execute("DELETE FROM dictionary_copy")
+        elif how == "少了一半又没有版次":
+            path.write_text("".join(x for i, x in enumerate(handfile.bare(whole).splitlines(True)) if i % 2 or not x.startswith("- ")))
+        else:
+            judge_all(conn, "隐私")
+        conn.commit()
+        t = time.process_time()
+        dictionary.tend(conn, path)
+        assert time.process_time() - t < 2
+        t = time.process_time()
+        d = dictionary.load(conn, path)
+        assert time.process_time() - t < 1
+    used = {v for _, vs in d.entries for v in vs} | set(d.pending)
+    want = {name for i, name in enumerate(MANY[:n]) if kinds[i % 4][1] != "公开" or how == "一批改判"}
+    assert used == want and len(handfile.versions(path.read_text())) == 1
+    if how in ("头一次用上版次", "没了"):
+        assert handfile.bare(path.read_text()) == handfile.bare(whole)
+
+
+def test_whatever_is_judged_can_be_read_back(tmp_path):
+    """判过的名字什么怪样子都有：程序写进词典的一定读得回；读不回，以后每一次补词典都停在这里。"""
+    for name in ("[x]晨星", "[ ] 灰雁", "晨星|灰雁", "晨星\u2028灰雁", "晨星（灰雁）", "# 晨星", "- 晨星", "1. 晨星", "`晨星`", "晨星（3 次）", "|", "`", "\n", "%%"):
+        for section, count in (("人物", None), ("公司", None), ("待确认", 3), ("不换", None)):
+            book = DictionaryText(TEMPLATE)
+            book.place(name, section, count=count)
+            once = mark_short(book.text())
+            d = Dictionary.parse(once, tmp_path)
+            assert not key(name.strip("|")) or d.keep or d.pending or d.entries, name
+            book = DictionaryText(once)
+            book.place(name, section, count=count)
+            assert book.text() == once, name                              # 再来一次不多写一行
 
 
 # ───────────── 文件没了、坏了 ─────────────
