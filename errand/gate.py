@@ -1759,7 +1759,9 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     return out, pages
 
 
-ONCE, ROUND, QUICK = 60, 120, 35          # 问本机模型：一次最多等几秒；一次 check 一共等几秒；一轮末尾一共等几秒（Qwen Code 的钩子 60 秒就算坏了，还要留 10 秒送总账）
+# 问本机模型：一次最多等几秒；一次 check 一共等几秒；一轮末尾一共等几秒。前两个先照指挥定的，编的题上查话一段 12.5 秒，拆、判还没在真事上量过，常常没查成就放到 300（check 是工具，时限 15 分钟）；
+# 末尾的照 Qwen Code 定：钩子 60 秒就算坏了，还要留 10 秒送总账
+ONCE, ROUND, QUICK = 60, 120, 35
 LIST = 8                                  # 做了什么最多列几样
 
 
@@ -1949,7 +1951,7 @@ def checking(say: str) -> str:
 
 def ending(d: dict, last: str) -> dict:
     """一轮末尾（Stop）回给 Qwen Code 的。叫过 check、那以后没再动手他也没再说话的：照那次查的写，不叫模型。动过手没叫的：拦一次，叫它先 check；还是不叫，照记录写做了什么、没做成什么。
-    没动手的一轮不写结论，结论和上一轮一样的也不再写。check 以后新加的话、没动手那一轮的话，有做不到、没有这样的字的才查；他有新的要求、它一步没做却说做了的也查。一共等 QUICK 秒。它说的话先记下再查：查到一半给停掉了，也算说过了。"""
+    没动手的一轮不写结论，结论和上一轮一样的也不再写。还要查的（new）：check 以后新加的话，说做不到、没有的，说做成了的；没动手那一轮的话，说做不到、没有的，和他有新的要求、它一步没做却说做成了的。一共等 QUICK 秒，没查成的照实写。它说的话先记下再查：查到一半给停掉了，也算说过了。"""
     t, (ss, pages) = turn(d), steps()
     mine = [r for r in rows("checked.jsonl") if r["turn"] == t]
     fresh = mine[-1] if mine and mine[-1]["said"] == len(heard()) and not any(hand(s) and s["state"] in ("done", "unknown") for s in ss[mine[-1]["steps"]:]) else None
@@ -1967,7 +1969,7 @@ def ending(d: dict, last: str) -> dict:
     v = load("verdict.json").get("v", {})
     known, settled = {orders.flat(x) for x in claims.sentences(fresh["say"])} if fresh else set(), {r["text"] for r in v.get("requirements", [])}
     news = not fresh and any(x not in settled for x in load("needs.json").get("needs", []))
-    if (fresh or not acted) and (new := [x for x in claims.sentences(last) if orders.flat(x) not in known and (claims.CANT.search(x) or news and claims.MADE.search(x))]):
+    if (fresh or not acted) and (new := [x for x in claims.sentences(last) if orders.flat(x) not in known and not claims.vague(x) and (claims.CANT.search(x) or (fresh or news) and claims.MADE.search(x))]):
         record()
         more = examined("\n".join(new), ss, pages, Waits(QUICK))
         now_, checked = {k: now_[k] + more[k] for k in ("loose", "quoted", "eyes")} | {"error": now_["error"] or more["error"]}, True
@@ -2453,7 +2455,7 @@ if __name__ == "__main__":
         print(checking(storable(sys.stdin.buffer.read().decode())))
     elif sys.argv[1:] == ["needs"]:                            # 他说完话以后在后台拆要求（split_early）：拆完他又说了的，接着拆
         ours()
-        while load("needs.json").get("said") != len(vouched()):
+        while (n := len(vouched())) and load("needs.json").get("said") != n:          # wanted 每次都把拆到第几句存下（没拆成的也存），一定往前走；一句有出处的都没有的，没有可拆的
             wanted(Waits(ROUND))
     else:
         d = storable(json.load(sys.stdin))

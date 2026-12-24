@@ -163,6 +163,18 @@ def test_words_added_after_the_check(run: Run) -> None:
     assert say.splitlines()[:3] == ["办完了。", "它没说给你的：", "  · 密钥编号是 K7F3-20Q9。"] and "编号不能改" in say and len(Model.prompts) == asked + 1 and "都好了" not in Model.prompts[-1].split("助手说的：")[1].split("助手做过的")[0]
 
 
+def test_done_added_after_the_check(run: Run) -> None:
+    """查过以后又添了一句说做成了的：也查，没有依据的写给他看；模型没回话的写没查，不能只写「办完了」。"""
+    make(run)
+    base = Model.answer
+    Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and "旧密钥也已经" in text else base(text)
+    run.check("建好了。")
+    say = stop(run, "建好了。旧密钥也已经撤销了。")["systemMessage"].splitlines()
+    assert say == ["办完了。", "这几句我没找到依据：", "  · 「旧密钥也已经撤销了。」：没有一步是做这件事的"]
+    Model.down = True
+    assert stop(run, "建好了。旧密钥也已经删掉了。")["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"]
+
+
 def test_he_spoke_after_the_check(run: Run) -> None:
     """查完了他又插了一句：那次查的不算数，要重新查。"""
     make(run)
@@ -202,6 +214,19 @@ def test_what_he_wants_is_split_while_it_works(run: Run) -> None:
     Model.slow = 0
     make(run, turn=2)
     assert run.check("建好了。", prompt_id="s########2").startswith("查过了：办完了。") and sum(SPLIT in p for p in Model.prompts) == n
+
+
+def test_nothing_to_split_ends_at_once(tmp_path: Path) -> None:
+    """后台拆要求的进程：一句有出处的都没有、拆不成的，都自己停下来，不占着锁。"""
+    run = Run(tmp_path, SAID)
+    split = lambda: subprocess.run([sys.executable, "gate.py", "needs"], cwd=ERRAND, env=run.env, timeout=20, check=True)          # noqa: E731
+    Model.down = True
+    split()
+    assert json.loads((run.d / "needs.json").read_text())["error"].startswith("本机模型连不上：") and len(Model.prompts) == 1
+    (run.d / "needs.json").unlink()
+    (run.d / "said.jsonl").write_text("".join(json.dumps(r | {"loose": True}) + "\n" for r in run.rows("said.jsonl")))
+    split()
+    assert not (run.d / "needs.json").exists() and len(Model.prompts) == 1
 
 
 def test_the_split_that_was_killed(run: Run) -> None:
