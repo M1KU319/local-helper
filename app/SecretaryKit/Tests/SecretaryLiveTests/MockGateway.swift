@@ -261,6 +261,15 @@ final class MockGateway: @unchecked Sendable {
             entry.merge(["kind": body["kind"]!, "line": body["line"]!, "section": NSNull(), "origin": "written",
                          "conversation_id": NSNull(), "turn": NSNull(), "values_filled": false]) { $1 }
             return [["status": 200], ["memory": entry]]
+        case ("GET", "/v1/consent"):
+            return [["status": 200], ["topics": [Self.consent("health", "健康", true), Self.consent("money", "钱", false),
+                                                 Self.consent("status", "身份和居留", NSNull())], "freshness": [String: Any]()]]
+        case ("PUT", _) where parts.count == 3 && parts[1] == "consent":
+            guard parts[2] == "health" else { return [["status": 404], ["error": "not_found", "detail": "没有这一类"]] }
+            guard body.count == 1, let send = body["send"], send is NSNull || CFGetTypeID(send as CFTypeRef) == CFBooleanGetTypeID() else {
+                return [["status": 400], ["error": "bad_request", "detail": "send 只能是 true、false、null"]]
+            }
+            return [["status": 200], Self.consent("health", "健康", send)]
         case ("PATCH", _) where parts.count == 3 && parts[1] == "corrections":
             guard parts[2] != "k409" else { return [["status": 409], ["error": "changed", "detail": "改完以后这一条又被改过了，没有撤销"]] }
             return [["status": 200], ["correction": ["id": parts[2], "action": "cancel", "line": "取消了提醒「打电话」（明天 09:00）",
@@ -294,6 +303,11 @@ final class MockGateway: @unchecked Sendable {
         default:
             return error(404, "not_found", "没有这个接口。")
         }
+    }
+
+    static func consent(_ topic: String, _ name: String, _ send: Any) -> [String: Any] {
+        ["topic": topic, "name": name, "send": send, "changed_ms": send is NSNull ? NSNull() : 1 as Any,
+         "why": send is NSNull ? NSNull() : "你在 App 里改的" as Any]
     }
 
     private func error(_ status: Int, _ code: String, _ detail: String) -> [Any] {

@@ -170,6 +170,15 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         return result.learn
     }
 
+    public func consents() async throws -> [Consent] {
+        let page: ConsentPage = try await call("GET", "/v1/consent", Empty())
+        return page.topics
+    }
+
+    public func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent {
+        try await call("PUT", "/v1/consent/\(topic)", ConsentChange(choice))
+    }
+
     public func registerPush(token: String, env: String) async throws {
         let _: JSONValue = try await call("PUT", "/v1/push-token", PushTokenBody(token: token, env: env))
     }

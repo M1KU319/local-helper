@@ -111,7 +111,12 @@ struct MainView: View {
             Tab("设置", systemImage: "gearshape", value: Router.Tab.settings) {
                 NavigationStack(path: $router.settingsPath) {
                     SettingsView()
-                        .navigationDestination(for: Router.SettingsPage.self) { _ in CollectView() }
+                        .navigationDestination(for: Router.SettingsPage.self) {
+                            switch $0 {
+                            case .collect: CollectView()
+                            case .consent: ConsentView()
+                            }
+                        }
                 }
             }
         }
@@ -139,6 +144,8 @@ struct MainView: View {
                     .tag(Router.Item.decisions)
                 Label("记住的事", systemImage: "bookmark")
                     .tag(Router.Item.memory)
+                Label("发不发云端", systemImage: "cloud")
+                    .tag(Router.Item.consent)
                 Section("对话") {
                     ForEach(model.conversations) { c in
                         ConversationRow(conversation: c).tag(Router.Item.conversation(c.id))
@@ -161,6 +168,8 @@ struct MainView: View {
                 NavigationStack(path: $router.decisionsPath) { DecisionsView() }
             case .memory?:
                 MemoryView()
+            case .consent?:
+                ConsentView()
             case .conversation(let id)?:
                 ChatView(conversationID: id).id(id)
             case nil:

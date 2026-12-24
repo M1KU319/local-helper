@@ -286,11 +286,11 @@ public actor FakeSecretaryClient: SecretaryClient {
         case .no: (status, line) = (.no, l.line)
         case .edit(let text): (status, line) = (.edited, text)
         case .once: (status, line) = (.once, l.line)
-        case .always: (status, line) = (.always, l.line)
-        case .never: (status, line) = (.never, l.line)
+        case .always: (status, line) = (.always, "\(l.line)的事以后都发给云端（名字换成代号）")
+        case .never: (status, line) = (.never, "\(l.line)的事不发给云端，只在本机答")
         }
         if l.status != .asked {
-            guard l.status == status, l.line == line else {
+            guard l.status == status, l.line == line || l.about == .cloud else {
                 throw SecretaryError.api(status: 409, code: "answered", detail: "这一次已经答过了，答的不一样", turn: nil)
             }
             return l
@@ -301,9 +301,31 @@ public actor FakeSecretaryClient: SecretaryClient {
             world.put(MemoryEntry(id: id, kind: .habit, line: line, origin: "learned", conversationID: nil, turn: nil, createdMs: now))
             l.habitID = id
         }
+        if status == .always || status == .never {
+            for c in world.consents where l.line.components(separatedBy: "、").contains(c.name) {
+                world.put(Consent(topic: c.topic, name: c.name, choice: status == .always ? .send : .stay, changedMs: now,
+                                  why: status == .always ? "你点了“这类以后都发”" : "你点了“这类不发”"))
+            }
+        }
         (l.status, l.line, l.changedMs) = (status, line, now)
         world.put(l)
         return l
+    }
+
+    public func consents() async throws -> [Consent] {
+        try authorized()
+        return world.consents
+    }
+
+    public func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent {
+        try authorized()
+        guard var c = world.consents.first(where: { $0.topic == topic }) else {
+            throw SecretaryError.api(status: 404, code: "not_found", detail: "没有这一类", turn: nil)
+        }
+        guard c.choice != choice else { return c }
+        (c.choice, c.changedMs, c.why) = (choice, Clock.nowMs, "你在 App 里改的")
+        world.put(c)
+        return c
     }
 
     public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
@@ -507,6 +529,15 @@ public actor FakeSecretaryClient: SecretaryClient {
         world.correctedReminders[k.id] = id
         world.put(k)
         return k
+    }
+
+    /// 测试用：这一轮有这几类私事，在“秘书”对话里问一句发不发云端。
+    public func ask(cloud names: [String], id: String) {
+        let now = Clock.nowMs, topics = names.joined(separator: "、")
+        world.put(Learn(id: id, about: .cloud, line: topics, messageID: "msg-\(id)", createdMs: now))
+        world.put(Message(id: "msg-\(id)", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
+                          text: "这个问题要把你的\(topics)信息发给云端的大模型（名字换成代号），它答得更好。发吗？",
+                          createdMs: now, deviceID: nil, turn: nil, reason: "cloud", learnID: id))
     }
 
     /// 测试用：在 Mac 上彻底删一条口述备忘（删除通知里的 `memos`）。

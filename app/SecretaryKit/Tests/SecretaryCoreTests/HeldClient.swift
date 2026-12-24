@@ -40,6 +40,9 @@ final class HeldClient: SecretaryClient {
         var learn: Learn?
         var detail: TurnDetail?
         var decisions: DecisionPage?
+        /// “发不发云端”那一页：一次取一份，按请求到的先后。
+        var consents: [[Consent]] = []
+        var consent: Consent?
     }
 
     let gate = Gate()
@@ -99,6 +102,13 @@ final class HeldClient: SecretaryClient {
     func undo(memory id: String) async throws -> MemoryEntry { await gate.pass(); return answers.memory! }
     func undo(correction id: String) async throws -> Correction { await gate.pass(); return answers.correction! }
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { await gate.pass(); return answers.learn! }
+
+    func consents() async throws -> [Consent] {
+        let i = asked.withLock { $0 += 1; return $0 - 1 }
+        await gate.pass()
+        return answers.consents[i]
+    }
+    func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent { await gate.pass(); return answers.consent! }
 
     func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing { fatalError() }
     func localInvite() async throws -> String { fatalError() }

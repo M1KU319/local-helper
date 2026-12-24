@@ -62,6 +62,7 @@ struct DecisionsView: View {
             case .errand(let id): ErrandView(id: id)
             case .names(let mine): NamesView(mine: mine)
             case .memory: MemoryView()
+            case .consent: ConsentView()
             }
         }
         .onAppear {

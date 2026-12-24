@@ -61,7 +61,7 @@ struct DecodingTests {
         #expect(once.answerText == "这次发了：云端重答，回答换成云端的")
         var never = learn
         (never.status, never.line) = (.never, "健康的事不发给云端，只在本机答")
-        #expect(never.answerText == "记下了（你的习惯）：健康的事不发给云端，只在本机答")
+        #expect(never.answerText == "定下了：健康的事不发给云端，只在本机答。在“发不发云端”里能改")
     }
 
     @Test func unknownEventsAreSkipped() throws {

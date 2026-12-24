@@ -59,6 +59,12 @@ public protocol SecretaryClient: Sendable {
     /// `PATCH /v1/learn/{id}`（接口 3.12）：答“以后都这样吗”。答过、答法不一样的抛 `409 answered`。
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn
 
+    /// `GET /v1/consent`（接口 3.13）：五类私事各自发不发云端。
+    func consents() async throws -> [Consent]
+
+    /// `PUT /v1/consent/{topic}`：你亲手改一类。返回它现在的样子。
+    func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent
+
     /// `PUT /v1/push-token`：每次拿到推送令牌都登记一次，新的替掉旧的。只有 iPhone 调。
     func registerPush(token: String, env: String) async throws
 

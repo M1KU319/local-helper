@@ -12,17 +12,17 @@ public final class Router {
     /// 本机通知里写这个键（值是 `Tab` 的名字）：点开就跳到那一页（录音停了的通知跳到录音页）。
     public nonisolated static let tabKey = "tab"
     /// Mac 版侧栏里的一项。
-    public enum Item: Hashable { case reminders, decisions, memory, conversation(String) }
+    public enum Item: Hashable { case reminders, decisions, memory, consent, conversation(String) }
     /// iPhone：设置页里点进去的。
-    public enum SettingsPage: Hashable { case collect }
+    public enum SettingsPage: Hashable { case collect, consent }
 
     public var tab: Tab = .chats
     /// iPhone：对话页的栈（对话编号）。
     public var path: [String] = []
     /// iPhone：设置页的栈。
     public var settingsPath: [SettingsPage] = []
-    /// “它替你定的”点进去的：办的一件事、名字；iPhone 上“记住的事”也从这里进。
-    public enum DecisionsPage: Hashable { case errand(String), names(mine: Bool), memory }
+    /// “它替你定的”点进去的：办的一件事、名字；iPhone 上“记住的事”、它里面的“发不发云端”也从这里进。
+    public enum DecisionsPage: Hashable { case errand(String), names(mine: Bool), memory, consent }
     public var decisionsPath: [DecisionsPage] = []
     /// iPhone：录音页里点开的那一条（备忘编号）。
     public var voicePath: [String] = []
@@ -74,6 +74,14 @@ public final class Router {
     public func openDecisions() {
         tab = .decisions
         selection = .decisions
+    }
+
+    public func openConsent() {
+        tab = .decisions
+        #if os(iOS)
+        decisionsPath = [.memory, .consent]
+        #endif
+        selection = .consent
     }
 
     public func openMemory() {
@@ -135,7 +143,7 @@ public struct Launched {
 ///   `why-asked`、`why-heard`、`why-followup`（提醒页上打开一条明说的、听出来的、跟进的“为什么”）、`decisions-mine`
 ///   （只看它自己定的）、`pairing-down`（Mac：点了“配对”，后台没在跑）、`add-iphone`、`add-iphone-expired`、`add-iphone-no-url`
 ///   （Mac 设置里的“添加 iPhone”：二维码、过期了、隧道还没接）、`errand`、`names`（点进办的一件事、判断过的名字）、`memory`（记住的事）、`memory-edit`（正在改一条）、
-///   `memory-dropped`（刚去掉一条）、`memory-empty`（什么都没记）、`why-memory`（一条的“为什么”）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）、
+///   `memory-dropped`（刚去掉一条）、`memory-empty`（什么都没记）、`why-memory`（一条的“为什么”）、`consent`（发不发云端）、`inbox-name`（答了一个名字不是隐私）、`cancel-reason`（提醒页上取消一条跟进，问原因）、`inbox-answered`（“以后都这样吗”答了“是”）、
 ///   `inbox-fixed`（后台的毛病好了）、`inbox-old`、`inbox-old-open`（配对以前攒下的 14 条、4 次毛病收成一行、展开）。
 /// - `-LHCollect real`（和 `-LHDemo YES` 一起）：采集用这台设备真的数据源，送给 App 里的假 Mac（收到的记在
 ///   演示目录的 `fake-mac.jsonl`），直接进“采集”页。模拟器里验证采集用。`-LHSeedCalendar YES`：模拟器里先放三个编的日程。
@@ -152,7 +160,7 @@ public struct Launched {
 /// - `-LHReminder '文字:done|skip|cancel'`：同步完对这条提醒点“完成这一次 / 跳过下一次 / 以后都不提醒”。
 /// - `-LHSeedCalendar YES`、`-LHCollectAsk 类`：模拟器里验证采集用（见下面的 `-LHCollect real`）。
 /// - `-LHOpen 对话编号`：打开这个对话。`-LHShowTurn 对话编号/轮次`：打开这一轮的“发给云端的原文”。
-/// - `-LHTab reminders|decisions|memory|settings|collect|voice`：切到提醒、“它替你定的”、“记住的事”、设置、设置里的“采集”，或录音页。
+/// - `-LHTab reminders|decisions|memory|consent|settings|collect|voice`：切到提醒、“它替你定的”、“记住的事”、“发不发云端”、设置、设置里的“采集”，或录音页。
 ///   Mac 版 `add-iphone`：设置里的“添加 iPhone”（设置窗口要开着，和 `-LHShotView settings` 一起用）。
 /// - `-LHErrand 编号`：打开“它替你定的”里办的这一件事。
 /// - `-LHVoiceFile 文件`（可以给几次）：模拟器里把现成的 `.aac`（ADTS）当成刚录完的；`-LHUploadPause 秒`：传录音时每传一块停一下；
@@ -366,6 +374,7 @@ public enum Launch {
             case "reminders": router.openReminders()
             case "decisions": router.openDecisions()
             case "memory": router.openMemory()
+            case "consent": router.openConsent()
             case "settings": router.tab = .settings
             case "collect":
                 router.tab = .settings
@@ -461,6 +470,8 @@ public enum Launch {
             for e in (try? await fake.memory().memory) ?? [] { _ = try? await fake.rewrite(memory: e.id, nil) }
             await synced(model)
             router.openMemory()
+        case "consent":
+            router.openConsent()
         case "why-memory":
             router.openMemory()
             await synced(model)

@@ -67,6 +67,12 @@ public final class AppModel {
     public private(set) var memoryNews = 0
     /// 在这一页改过几次、本机删过几次：取的时候又改了、又删了，取到的是以前的，再取一次。
     @ObservationIgnored private var memoryEdits = 0
+    /// “发不发云端”那一页：五类私事现在的样子。只在内存里，进那一页就取；取不到是 nil，不拿旧的当现在的。
+    public private(set) var consents: [Consent]?
+    /// 变一次加一：那一页要重新取。
+    public private(set) var consentNews = 0
+    /// 正在改的那几类：等到 Mac 的回答再能点下一次，先点的不会后到。
+    public private(set) var choosing: Set<String> = []
 
     /// 新来的秘书消息（不在正看着的对话里；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知。
     /// 参数是消息和对话标题。
@@ -155,6 +161,7 @@ public final class AppModel {
         dropRequests()
         cache.startOver(keepingUndelivered: keepingUndelivered)
         memory = nil
+        consents = nil
         swept()
     }
 
@@ -310,6 +317,7 @@ public final class AppModel {
         }
         if erased { swept() }
         if page.items.contains(where: \.touchesMemory) { memoryNews += 1 }
+        if page.items.contains(where: { if case .consent = $0 { true } else { false } }) { consentsChanged() }
         if let open = openConversationID { cache.markRead(open) }
         // 同步先带来了这一轮的结局（比如流断了）：不用再边收边显示了。
         for case .turn(_, let t) in page.items where t.status != .sent && live[t.conversationID]?.turn == t.turn {
@@ -326,6 +334,8 @@ public final class AppModel {
             || l.turn.map({ cache.isErased(turn: TurnKey(conversationID: conversation, turn: $0)) }) == true {
             live[conversation] = nil
         }
+        for i in (consents ?? []).indices { consents![i].why = nil }       // 里面可能引着删掉的那一句
+        consentsChanged()
         memory?.removeAll { cache.isErased($0) }
         memoryEdits += 1
         memoryNews += 1
@@ -621,6 +631,40 @@ public final class AppModel {
     /// 重复的提醒跳过下一次（这次提前做了）。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
     public func skipNext(_ reminder: Reminder) async throws {
         try await patch(reminder, .skipNext(dueMs: reminder.dueMs))
+    }
+
+    // MARK: - 发不发云端
+
+    /// 取“发不发云端”那一页（接口 3.13）。取的时候又变了：再取一次。
+    public func loadConsents() async throws {
+        let library = library
+        var page: [Consent], news: Int
+        repeat {
+            news = consentNews
+            do {
+                page = try await client.consents()
+            } catch {
+                if library == self.library, !Task.isCancelled { consents = nil }
+                throw error
+            }
+            guard library == self.library else { return }
+        } while news != consentNews
+        consents = page
+    }
+
+    /// 你亲手改一类。改完（没等到回答的也算：改没改成不知道）那一页重新取。
+    public func choose(_ choice: Consent.Choice, for topic: String) async throws {
+        guard choosing.insert(topic).inserted else { return }
+        defer { choosing.remove(topic) }
+        let library = library, erasures = erasures
+        defer { if library == self.library { consentsChanged() } }
+        let now = try await client.choose(choice, consent: topic)
+        guard library == self.library, erasures == self.erasures, let i = consents?.firstIndex(where: { $0.topic == topic }) else { return }
+        consents![i] = now
+    }
+
+    private func consentsChanged() {
+        consentNews += 1
     }
 
     // MARK: - 记住的事

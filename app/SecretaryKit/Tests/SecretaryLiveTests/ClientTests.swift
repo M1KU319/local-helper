@@ -151,6 +151,18 @@ struct ClientTests {
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["kind": "habit", "line": "回答先说结论"])
         #expect(added.kind == .habit && added.section == nil && added.originText == "你写的" && added.turn == nil)
 
+        #expect(try await c.consents().map(\.choice) == [.send, .stay, .ask])
+        #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/consent")
+        for (choice, sent) in [(Consent.Choice.send, true as Bool?), (.stay, false), (.ask, nil)] {
+            #expect(try await c.choose(choice, consent: "health").choice == choice)
+            #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/consent/health")
+            let body = gateway.with { $0.envelopes.last!["body"] as? [String: Any] }
+            #expect(body?.count == 1 && body?["send"] as? Bool == sent && (sent != nil || body?["send"] is NSNull))    // 先问我要写明 null
+        }
+        await #expect(throws: SecretaryError.api(status: 404, code: "not_found", detail: "没有这一类", turn: nil)) {
+            try await c.choose(.send, consent: "love")
+        }
+
         let unfixed = try await c.undo(correction: "k1")
         #expect(gateway.with { $0.envelopes.last!["path"] as? String } == "/v1/corrections/k1")
         #expect(gateway.with { $0.envelopes.last!["body"] as? [String: String] } == ["status": "undone"])

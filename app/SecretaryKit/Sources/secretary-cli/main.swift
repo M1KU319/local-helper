@@ -127,6 +127,7 @@ func item(_ item: SyncItem) -> String {
         "\(s) erased 对话 \(e.conversations) 消息 \(e.messages.count) 条 提醒 \(e.reminders) 轮次 \(e.turns.map(\.id))"
             + (e.memory.isEmpty ? "" : " 记下的事 \(e.memory)") + (e.corrections.isEmpty ? "" : " 改动 \(e.corrections)")
             + (e.learns.isEmpty ? "" : " 问过的 \(e.learns)")
+    case .consent(let s): "\(s) consent"
     case .unknown(let s, let type): "\(s) \(type)（不认识，跳过）"
     }
 }

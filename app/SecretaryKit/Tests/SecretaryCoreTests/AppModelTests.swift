@@ -42,6 +42,8 @@ final class StubClient: SecretaryClient {
     func undo(memory id: String) async throws -> MemoryEntry { fatalError() }
     func undo(correction id: String) async throws -> Correction { fatalError() }
     func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn { fatalError() }
+    func consents() async throws -> [Consent] { fatalError() }
+    func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent { fatalError() }
     func registerPush(token: String, env: String) async throws { fatalError() }
     func forget() async throws { fatalError() }
 

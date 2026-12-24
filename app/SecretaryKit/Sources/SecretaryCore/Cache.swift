@@ -92,7 +92,7 @@ public struct Cache: Sendable, Hashable {
             if !isErased(l), newer("learn:\(l.id)", seq) { learns[l.id] = l }
         case .erased(_, let e):
             erase(e)
-        case .unknown:
+        case .consent, .unknown:
             break
         }
         return nil

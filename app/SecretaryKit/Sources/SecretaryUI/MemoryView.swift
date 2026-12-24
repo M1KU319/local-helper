@@ -94,6 +94,13 @@ struct MemoryView: View {
                 if let unreachable {
                     Label("\(unreachable)下面是上一次取到的。", systemImage: "wifi.exclamationmark").font(.callout).foregroundStyle(.orange)
                 }
+                Section {
+                    #if os(iOS)
+                    NavigationLink(value: Router.DecisionsPage.consent) { Label("发不发云端", systemImage: "cloud") }
+                    #else
+                    Button { router.openConsent() } label: { Label("发不发云端", systemImage: "cloud") }.buttonStyle(.link)
+                    #endif
+                }
                 ForEach(Self.groups(entries)) { g in
                     Section(g.title) {
                         if g.entries.isEmpty, !entries.contains(where: { $0.kind == g.kind }) {

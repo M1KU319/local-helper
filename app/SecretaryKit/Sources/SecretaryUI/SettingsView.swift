@@ -15,6 +15,7 @@ public struct SettingsView: View {
     #if os(macOS)
     @Environment(Router.self) private var router
     @State private var launchAtLogin = SystemHooks.LoginItem.isOn
+    @State private var showConsent = false
     #endif
 
     public init() {}
@@ -72,6 +73,18 @@ public struct SettingsView: View {
             }
             #endif
 
+            if model.isPaired {
+                Section {
+                    #if os(iOS)
+                    NavigationLink("发不发云端", value: Router.SettingsPage.consent)
+                    #else
+                    Button("发不发云端…") { showConsent = true }
+                    #endif
+                } footer: {
+                    Text("你本人和家里人的健康、钱、身份这几类事，哪些可以发给云端的大模型。")
+                }
+            }
+
             Section {
                 Toggle("通知", isOn: Binding(get: { model.notifications }, set: { setNotifications($0) }))
                 #if os(macOS)
@@ -119,6 +132,7 @@ public struct SettingsView: View {
         .navigationTitle("设置")
         #if os(macOS)
         .sheet(isPresented: Binding(get: { router.addingPhone }, set: { router.addingPhone = $0 })) { AddPhoneView() }
+        .sheet(isPresented: $showConsent) { ConsentSheet() }
         #endif
         .confirmationDialog("忘掉这次配对？", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("忘掉配对，重新配对", role: .destructive) { run { try await model.forgetPairing() } }

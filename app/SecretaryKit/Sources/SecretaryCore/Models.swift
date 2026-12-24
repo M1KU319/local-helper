@@ -808,6 +808,8 @@ public enum SyncItem: Decodable, Sendable, Hashable {
     case correction(seq: Int, Correction)
     /// 一次“以后都这样吗”（接口 3.12）。
     case learn(seq: Int, Learn)
+    /// 有一类私事发不发云端变了（接口 3.13）：“发不发云端”那一页要重新取。哪一类、变成什么不看，以取到的为准。
+    case consent(seq: Int)
     /// 在 Mac 上彻底删掉了（接口 3.2 的删除通知）。
     case erased(seq: Int, Erased)
     /// 不认识的类型：跳过。
@@ -816,7 +818,7 @@ public enum SyncItem: Decodable, Sendable, Hashable {
     public var seq: Int {
         switch self {
         case .conversation(let s, _), .message(let s, _), .turn(let s, _), .reminder(let s, _), .memory(let s, _),
-             .correction(let s, _), .learn(let s, _), .erased(let s, _), .unknown(let s, _): s
+             .correction(let s, _), .learn(let s, _), .consent(let s), .erased(let s, _), .unknown(let s, _): s
         }
     }
 
@@ -846,6 +848,7 @@ public enum SyncItem: Decodable, Sendable, Hashable {
         case "memory": self = .memory(seq: seq, try c.decode(MemoryEntry.self, forKey: .memory))
         case "correction": self = .correction(seq: seq, try c.decode(Correction.self, forKey: .correction))
         case "learn": self = .learn(seq: seq, try c.decode(Learn.self, forKey: .learn))
+        case "consent": self = .consent(seq: seq)
         case "erased": self = .erased(seq: seq, try c.decode(Erased.self, forKey: .erased))
         default: self = .unknown(seq: seq, type: type)
         }
@@ -979,12 +982,13 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// 答过以后那一句：“记下了（你的习惯）：…”“好，不记”；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
-    /// 问发不发云端的：“这次发了，云端重答”，或记下的习惯。
+    /// 问发不发云端的：“这次发了，云端重答”，或这一类以后怎么办（那不是习惯，在“发不发云端”那一页改）。
     public var answerText: String? {
         switch status {
         case .asked: nil
         case _ where about == .name: "记下了：\(line)"
-        case .yes, .edited, .always, .never: "记下了（你的习惯）：\(line)"
+        case .yes, .edited: "记下了（你的习惯）：\(line)"
+        case .always, .never: "定下了：\(line)。在“发不发云端”里能改"
         case .no: "好，不记"
         case .once: "这次发了：云端重答，回答换成云端的"
         }
@@ -1114,6 +1118,76 @@ public struct MemoryPage: Codable, Sendable, Hashable {
     public init(memory: [MemoryEntry], freshness: Freshness = [:]) {
         self.memory = memory
         self.freshness = freshness
+    }
+}
+
+/// 你本人和家里人的一类私事（健康、钱……）发不发云端（接口 3.13）。
+public struct Consent: Decodable, Sendable, Hashable, Identifiable {
+    public enum Choice: Sendable, Hashable, CaseIterable {
+        /// 每次先问我（`null`，没定过的也是）。
+        case ask
+        /// 可以发（`true`）。
+        case send
+        /// 不发（`false`）。
+        case stay
+    }
+
+    public var topic: String
+    public var name: String
+    public var choice: Choice
+    public var changedMs: Int?
+    /// 怎么定成这样的，一句话；没定过是 nil。
+    public var why: String?
+    public var id: String { topic }
+
+    public init(topic: String, name: String, choice: Choice = .ask, changedMs: Int? = nil, why: String? = nil) {
+        self.topic = topic
+        self.name = name
+        self.choice = choice
+        self.changedMs = changedMs
+        self.why = why
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case topic, name, send, why
+        case changedMs = "changed_ms"
+    }
+
+    /// `send` 正好是 `true` 才算可以发，正好是 `false` 才算不发；别的（没有、认不出）都是先问我。
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        topic = try c.decode(String.self, forKey: .topic)
+        name = try c.decode(String.self, forKey: .name)
+        choice = switch try c.decodeIfPresent(JSONValue.self, forKey: .send) {
+        case .bool(true): .send
+        case .bool(false): .stay
+        default: .ask
+        }
+        changedMs = try c.decodeIfPresent(Int.self, forKey: .changedMs)
+        why = try c.decodeIfPresent(String.self, forKey: .why)
+    }
+}
+
+/// `GET /v1/consent` 的回答：五类，先后固定。
+public struct ConsentPage: Decodable, Sendable, Hashable {
+    public var topics: [Consent]
+}
+
+/// `PUT /v1/consent/{类}`：`{"send": true}`、`{"send": false}`、`{"send": null}`。
+public struct ConsentChange: Encodable, Sendable {
+    public var choice: Consent.Choice
+
+    public init(_ choice: Consent.Choice) {
+        self.choice = choice
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: Consent.CodingKeys.self)
+        switch choice {
+        case .ask: try c.encodeNil(forKey: .send)
+        case .send: try c.encode(true, forKey: .send)
+        case .stay: try c.encode(false, forKey: .send)
+        }
     }
 }
 

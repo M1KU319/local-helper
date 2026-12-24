@@ -33,6 +33,14 @@ struct RouterTests {
         #expect(router.tab == .voice && Router.tabKey == "tab")
     }
 
+    /// 发不发云端：三样的字，和进得去的那一页。
+    @Test func consentPage() {
+        #expect(Consent.Choice.allCases.map(ConsentView.label) == ["先问我", "可以发", "不发"])
+        let router = Router()
+        router.openConsent()
+        #expect(router.tab == .decisions && router.selection == .consent)
+    }
+
     /// “记住的事”：关于你按节分，“其他”放最后（加的一条记在那里），再是你的习惯；空的那一块只有一节。
     @Test func memoryPageBlocks() {
         func e(_ id: String, _ section: String?, _ kind: MemoryEntry.Kind = .fact) -> MemoryEntry {
