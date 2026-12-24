@@ -9,6 +9,7 @@ import random
 import re
 import signal
 import time
+from collections import Counter
 from contextlib import contextmanager
 
 import pytest
@@ -690,7 +691,7 @@ def test_a_line_between_two_passwords(value):
     assert not left(out.replace(SECRET, ""), value) and "仓库:老王" in out, out
 
 
-@pytest.mark.parametrize("value, again", [("x9Kp27", "x9Kp27"), ("x9Kp27", "X9KP27"), ("wu#qing", "wu#qing"), ("#44*1", "#44*1"), ("春江花月", "春江花月"), ("7719", "7719"), ("48-21-07", "482107"), ("小满2580", "小满 2580"), ("生日0423", "生日0423")])
+@pytest.mark.parametrize("value, again", [("x9Kp27", "x9Kp27"), ("x9Kp27", "X9KP27"), ("wu#qing", "wu#qing"), ("#44*1", "#44*1"), ("7719", "7719"), ("48-21-07", "482107"), ("小满2580", "小满 2580"), ("生日0423", "生日0423")])
 def test_a_deleted_password_is_deleted_wherever_it_stands(value, again):
     """规则删过的一个值，这一次要发的别处再出现也删：同一条里前面、后面，别的几条里，哪一条先看都一样。"""
     texts = [f"上回说的 {again} 是哪家的", f"阁楼密码：{value}\n| 豆瓣 | {again} |", f"{again} 连不上"]
@@ -706,6 +707,62 @@ def test_the_same_letters_that_are_plainly_something_else_stay(value, text):
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     p.apply(f"阁楼密码：{value}")
     assert p.final_check(p.apply(text)) == normalize(text)
+
+
+@pytest.mark.parametrize("line, value", [
+    ("mysql -uroot -p{v} 报错", "quince77"), ("sshpass -p {v} ssh pi@nas.example.net", "Maple-771"), ("redis-cli -a {v} ping", "Fern-2291"), ("curl -u pi:{v} https://nas.example.net/a", "quince77"),
+    ("psql postgres://pi:{v}@db.example.net/x 连不上", "quince77"), ("打开 https://pi:{v}@nas.example.net", "Maple-771"), ("Authorization: Bearer {v}", "a1B2c3D4e5F6g7H8"),
+    ("WIFI:S:Larkhall;T:WPA;P:{v};;", "quince77"), ("DB_PASSWORD={v}", "quince77"), ("阁楼的密码是{v}", "春江花月"), ("阁楼的密码改成{v}了", "春江花月"), ("阁楼的口令叫「{v}」", "春江花月")])
+def test_every_rule_that_deletes_a_password_remembers_it(line, value):
+    """命令行里的、网址里的、令牌、二维码里的，和写明是密码的一样：别处再出现也删，哪一段先看都一样；他前几轮说过的也算。"""
+    texts = [f"{value} 上周刚换过", line.format(v=value), f"再试 {value}"]
+    for order in (texts, texts[::-1]):
+        p = Pseudonymizer(Codebook(), Dictionary([("人物", ["Fern Whitlock"])]), 1)
+        p.notice(order)
+        for out in [p.final_check(t) for t in [p.apply(t) for t in order]]:
+            assert not left(out.replace(SECRET, ""), value), out
+        assert not any(left(c["value"], value) for c in p.book.codes if c["category"] != "网址")
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    p.recall(line.format(v=value))
+    assert not p.removed and not p.book.codes and p.final_check(p.apply(f"{value} 上周刚换过")) == f"{SECRET} 上周刚换过"
+
+
+def test_a_password_in_a_link_may_be_written_with_escapes():
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert p.final_check(p.apply("https://pi:qu%40nce77@nas.example.net/ 打不开，qu@nce77 是对的")) == f"<网址1> 打不开,{SECRET} 是对的"
+
+
+def test_what_was_sent_before_is_not_read_as_passwords():
+    """前几轮发出去的那一份里「[已删除的密钥]」这几个字自己带着「密钥」：旁边的字不是值。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    text = f"文件在 ~/Desktop;key 是 {SECRET}。"
+    p.notice([text])
+    assert p.final_check(p.apply(text, coded=True)) == text
+
+
+@pytest.mark.parametrize("line, text", [
+    ("会议室的 WiFi 密码：没有设置", "昨晚没有设置闹钟"), ("密码：短信验证", "短信验证要等一分钟"), ("怎么改密码：设置 - 账户安全", "账户安全页面打不开"), ("密码\n稍后再说", "这件事稍后再说"),
+    ("mysql -uroot -p$MYSQL_ROOT_PASSWORD", "echo $MYSQL_ROOT_PASSWORD"), ("mysql -uroot -p'****' x", "**** 重点 ****")])
+def test_an_explanation_after_a_password_is_deleted_only_there(line, text):
+    """冒号、换行后面光是汉字的，多半是说明：只删那一处，别处一样的平常话留着。程序里的变量名、星号也一样。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1)
+    assert SECRET in p.apply(line) and p.final_check(p.apply(text)) == text
+
+
+@pytest.mark.parametrize("line", ["WIFI:S:Larkhall;T:WPA;P:{v};;", "WIFI:T:WPA;P:{v};S:Larkhall;H:true;;", "パスワード：{v}", "パスワードは {v} です", "暗証番号は {v}", "Passwort: {v}", "Das Passwort ist {v}",
+                                  "mot de passe : {v}", "Le mot de passe est {v}", "contraseña: {v}", "La contraseña es {v}", "비밀번호: {v}", "비밀번호는 {v}", "门锁码 {v}", "柜门码是 {v}", "单元门码：{v}",
+                                  "密码箱密码是 {v}", "密码本\n豆瓣 {v}", "密码本：{v}", "口令红包的口令是 {v}"])
+def test_passwords_named_in_other_ways(line):
+    out, _ = sent(line.format(v="quince77"))
+    assert not left(out.replace(SECRET, ""), "quince77"), out
+
+
+@pytest.mark.parametrize("text", [
+    "密码箱 20 寸的，1299 元", "密码箱：银色那只", "密码箱里有 4821 元", "密码本：蓝色封面", "我买了密码本和笔", "密码学作业交了", "口令红包 188 元", "口令红包：恭喜发财", "发了个口令红包，恭喜发财",
+    "门锁码记得改", "柜门码是多少", "パスワードを変更しました", "Passwort vergessen?", "He olvidado mi contraseña", "mot de passe oublié"])
+def test_things_with_password_in_their_name_are_not_passwords(text):
+    out, _ = sent(text)
+    assert out == normalize(text)
 
 
 def test_passwords_he_said_before_are_remembered():
@@ -999,6 +1056,164 @@ def comes_back(p: Pseudonymizer, out: str, text: str) -> bool:
     return re.fullmatch("".join(x for pair in zip([re.escape(key(b)) for b in bits[::2]], [*said, ""]) for x in pair), key(text)) is not None
 
 
+# ───────────── 认不准是不是同一个，另编一个号 ─────────────
+
+def same_again(text: str, **kw) -> str:
+    """发出去的全文；换回来要和原文一字不差，一个代号只有一个真名。"""
+    out, p = sent(text, **kw)
+    assert back(p, out) == normalize(text), (out, p.book.codes)
+    assert len({c["code"] for c in p.book.codes}) == len(p.book.codes) == len({c["value"] for c in p.book.codes})
+    return out
+
+
+@pytest.mark.parametrize("entry, text, out", [
+    (("人物", ["陆星野"]), "星野小学周三放假，陆星野去接", "<机构1>周三放假,<人物1>去接"),
+    (("人物", ["Nora Fenwick"]), "Fenwick Dental 改到周四。Nora Fenwick 知道了", "<机构1> 改到周四。<人物1> 知道了"),
+    (("公司", ["云栈证券"]), "云栈科技有限公司发了发票，云栈证券也发了", "<公司2>发了发票,<公司1>也发了"),
+    (("公司", ["Harbourne Capital"]), "Harbourne Dental 约了周二，Harbourne Capital 也打来了", "<机构1> 约了周二,<公司1> 也打来了"),
+])
+def test_a_guessed_short_name_never_takes_a_known_name(entry, text, out):
+    """程序照尾巴猜的单位，它的简称是词典里、列了的名字的一截：词典的、列的先占地方。"""
+    got = same_again(text, entries=[entry])
+    assert sorted(re.sub("[0-9]", "", got)) == sorted(re.sub("[0-9]", "", out)) and not left(got, entry[1][0]), got
+    same_again(text, listed=[(entry[0], entry[1][0])])
+
+
+@pytest.mark.parametrize("kw, text", [
+    ({"entries": [("公司", ["云栈证券"])]}, "云栈科技有限公司来电，云栈那边说周五签"),
+    ({"entries": [("公司", ["云栈证券"])]}, "云栈那边说周五签。云栈科技有限公司来电"),          # 先说简称也一样
+    ({"entries": [("公司", ["云栈银行"]), ("机构", ["云栈小学"])]}, "云栈那边说周五签"),
+    ({"listed": [("机构", "云栈小学")]}, "云栈小学开会，云栈证券的顾问说佣金万一，云栈那边两天开户"),
+    ({"listed": [("机构", "云栈小学")]}, "云栈小学开会，云栈汽配换了轮胎，云栈那边说好了"),
+    ({"listed": [("机构", "Larkfield Primary")]}, "Larkfield Primary 放假，Larkfield House 是一栋楼，Larkfield 说好了"),
+    ({"entries": [("人物", ["陆星野"])]}, "星野小学周三放假，星野说好了"),                    # 他的名，也是学校的简称
+    ({}, "云栈小学开会，云栈诊所也开会，云栈说好了"),
+    ({"entries": [("人物", ["Zoe Holt"])]}, "Zoe Chen 到了，Zoe 说堵车"),                        # 同名的另一个人也在
+    ({"entries": [("人物", ["陆星野"])]}, "蔡星野到了，星野说堵车"),
+    ({"entries": [("人物", ["Rowan Lee"])]}, "Rowan Dental 到了，Rowan 说堵车"),                # 和平常的词同形的名
+])
+def test_a_short_name_two_have_belongs_to_neither(kw, text):
+    same_again(text, **kw)
+
+
+@pytest.mark.parametrize("text", ["Mr Chase 到了", "Chase Lindqvist 到了，Chase 说堵车", "Chase 说堵车。Chase Lindqvist 到了"])
+def test_a_name_that_is_also_a_word_may_be_someone_else(text):
+    """和平常的词同形的名（一处一处问本机模型的）：前面是 Mr、还有同名的另一个人，也不当是他。"""
+    out, p = sent(text, entries=[("人物", ["Chase Whitlock"])])
+    assert back(p, out) == normalize(text), (out, p.book.codes)
+    assert back(*reversed(sent("Chase 说堵车", entries=[("人物", ["Chase Whitlock"])]))) == "Chase Whitlock 说堵车"
+
+
+def test_a_plain_word_after_a_given_name_is_not_another_person():
+    out, p = sent("Zoe PDF 发我。Zoe 说堵车", entries=[("人物", ["Zoe Holt"])])
+    assert back(p, out) == "Zoe PDF 发我。Zoe Holt 说堵车"
+
+
+def test_the_order_of_what_is_sent_does_not_matter():
+    """问题里说「云栈那边」，后面的资料里才有另一家云栈：先换的那一段也不用词典里那家的代号。"""
+    p = Pseudonymizer(Codebook(), Dictionary([("公司", ["云栈证券"])]), 1)
+    parts = ["云栈那边怎么说？", "云栈科技有限公司来电。"]
+    p.notice(parts)
+    out = [p.apply(x) for x in parts]
+    assert [back(p, x) for x in out] == [normalize(x) for x in parts], out
+
+
+@pytest.mark.parametrize("known, second, text", [
+    ([("公司", "Larchmont Ltd")], [("公司", "Arch")], "Larchmont Ltd 来信，Arch 说可以"),
+    ([("公司", "Northgate")], [("公司", "Thga")], "Northgate 来信，Thga 说可以"),
+    ([("机构", "Birch Side Dental")], [("公司", "Side")], "Birch Side Dental 改期，Side 说可以"),
+    ([("公司", "太平和顺精密")], [("公司", "平和")], "太平和顺精密发货了，平和说可以"),
+    ([("公司", "蓝石科技")], [("公司", "石科")], "蓝石科技发货了，石科说可以"),
+    ([("公司", "Willowmere Bakery")], [("公司", "Bakery")], "Willowmere Bakery 送来了，对面的 Bakery 也送来了"),
+    ([("人物", "周云栈"), ("公司", "云栈科技")], [("公司", "云栈")], "周云栈去了云栈科技，云栈说行"),
+])
+def test_a_short_name_seen_later_is_not_a_piece_of_a_long_one(known, second, text):
+    """再看一遍列的短名字，只是一个长名字的一截：另编一个号。"""
+    same_again(text, listed=known, second=second)
+
+
+def test_a_short_name_seen_later_is_the_long_one_without_its_ending():
+    out, p = sent("辰砂精密制造有限公司发货了，辰砂精密制造说行", listed=[("公司", "辰砂精密制造有限公司")], second=[("公司", "辰砂精密制造")])
+    assert out == "<公司1>发货了,<公司1>说行"
+
+
+@pytest.mark.parametrize("name, text, whole", [
+    ("Lee Marsden", "Kim Lee 说周五交", "Kim Lee"),
+    ("Lee Marsden", "KIM LEE 说周五交", "KIM LEE"),
+    ("Lee Marsden", "I met Smith Lee at noon", "Smith Lee"),
+    ("Lee Marsden", "Will Lee is my tutor", "Will Lee"),
+    ("Lee Marsden", "Mr Lee 说周五交", "Lee"),
+    ("Lee Marsden", "Dear Dr. Lee, thanks", "Lee"),
+    ("Lee Marsden", "Lee-Ann Marsden 来了", "Lee-Ann Marsden"),
+    ("Lee Marsden", "Lee Ann Marsden 来了", "Lee Ann Marsden"),
+    ("Lee Marsden", "Sue-Lee 来了", "Sue-Lee"),
+    ("Lee Marsden", "Lee McAllister 来了", "Lee McAllister"),
+    ("Lee Marsden", "Lee de Souza 来了", "Lee de Souza"),
+    ("Lee Marsden", "Lee Müller 来了", "Lee Müller"),
+    ("Thornton Ellis", "Priya Thornton 来了", "Priya Thornton"),
+    ("Priya Whitcombe", "Joanna Whitcombe 来了", "Joanna Whitcombe"),
+    ("Angela Chen", "Angela Chen-Wu 来了", "Angela Chen-Wu"),
+    ("李娜", "LINA CHEN 的预订", "LINA CHEN"),
+    ("李娜", "Lina Chen 的预订", "Lina Chen"),
+    ("李娜", "LINA 的预订", "LINA"),
+])
+def test_a_known_word_inside_someone_elses_name(name, text, whole):
+    """认得的人单写的名、姓旁边还连着别的名字，或者前面是 Mr：另一个人，整个一个新代号。"""
+    for kw in ({"entries": [("人物", [name])]}, {"listed": [("人物", name)]}):
+        out, p = sent(text, **kw)
+        assert back(p, out) == normalize(text) and whole in {c["value"] for c in p.book.codes}, (out, p.book.codes)
+
+
+@pytest.mark.parametrize("text", ["Dear Lee, thanks", "Thanks Lee!", "Hiya Lee", "Ask Lee about it", "Meeting Lee at 3", "Will Lee come?", "Uncle Lee 来了", "In May Lee moved out",
+                                  "Lee Monday 有空", "Lee-approved 的版本", "Lee 说周五交", "tell lee about it"])
+def test_a_plain_word_next_to_his_name_is_not_a_name(text):
+    out, p = sent(text, entries=[("人物", ["Lee Marsden"])], ordinary=True)
+    assert out == normalize(re.sub("Lee|lee", "<人物1>", text)), out
+
+
+@pytest.mark.parametrize("entries, listed, text, out", [
+    ([("人物", ["张明月"]), ("公司", ["明月饼店"])], [], "张明月饼店开门了", "<公司1>开门了"),
+    ([("公司", ["云栈科技"])], [("地址", "科技园南路")], "在云栈科技园南路上", "在<地址1>上"),
+    ([("人物", ["Rowan Kestrel"])], [("公司", "Kestrel Bakery")], "Rowan Kestrel Bakery 开门了", "<公司1> 开门了"),
+])
+def test_two_names_that_share_letters_are_one_code(entries, listed, text, out):
+    assert same_again(text, entries=entries, listed=listed) == out
+
+
+SUR, GIVEN = "王李张陈周何林苏谢方", "晓月 思远 云栈 明 芳 安琪 子轩 静怡 远山 星野".split()
+FIRST, LAST = "Priya Tom Zoe Angela Lee Kim Nadia Owen Rowan".split(), "Raman Okafor Chen Lee Holt Kim Brady Fenwick Kestrel".split()
+ZH_NAMES, ZH_KINDS = "云栈 华汐 远山 蓝湾 思远 星野 青陶".split(), "科技有限公司 小学 诊所 物业 证券 汽配".split()
+EN_NAMES, EN_KINDS = "Larkfield Kestrel Fenwick Rowan Northmere Arkwell".split(), "Ltd|Dental|Primary School|Hotel".split("|")
+PLAIN = ["今天放假", "昨晚没睡好，所以迟到", "周五之前要交表", "the train was late again", "下雨了，带伞", "三点开会", "See you at noon"]
+
+
+def test_random_names_come_back_to_the_letter():
+    """词典里的人和单位、猜得出来的单位、它们的简称、别人的名字、平常的话，拼成一段，换成代号再换回：和原文一字不差（单写的名、简称只属于一个的，
+    换回他的全名）；一个代号只有一个真名。"""
+    rng = random.Random(24)
+    for _ in range(700):
+        people = [rng.choice(SUR) + rng.choice(GIVEN) for _ in range(2)] + [f"{rng.choice(FIRST)} {rng.choice(LAST)}" for _ in range(2)]
+        units = [rng.choice(ZH_NAMES) + rng.choice(ZH_KINDS) for _ in range(2)] + [f"{rng.choice(EN_NAMES)} {rng.choice(EN_KINDS)}" for _ in range(2)]
+        names = list(dict.fromkeys(people + units))
+        entries = [("人物" if v in people else "公司", [v]) for v in rng.sample(names, rng.randint(1, 3))]
+        known, bits, want, said = [v for _, vs in entries for v in vs], [], [], []
+        short = lambda v: v.split(" ")[0] if " " in v else v[1:] if v in people else v[:2]          # noqa: E731,B023
+        for v in rng.sample(names, 5):
+            w = rng.choice([v, v, short(v)])
+            before, after = rng.choice([("", "说好了"), ("找", "吃饭"), ("、", "，"), ("听 ", " 说的"), ("\n", "\n")])
+            bits += [before + w + after, rng.choice(PLAIN) + rng.choice("。\n")]
+            said.append(w)
+            want += [normalize(before), w, normalize(after + bits[-1])]
+        text, listed = "".join(bits), rng.sample(names, 2)
+        whose = Counter(short(v) for v in {*known, *listed, *said} & set(names))
+        full = {short(v): v for v in {*known, *listed, *said} & set(names) if whose[short(v)] == 1}
+        want = [f"(?:{re.escape(w)}|{re.escape(full.get(w, w))})" for w in want]
+        out, p = sent(text, entries=entries, listed=[("人物" if v in people else "公司", v) for v in listed], ordinary=True)
+        assert re.fullmatch("".join(want), back(p, out)), (entries, text, out, back(p, out))
+        assert not [v for v in known if key(v) in loose(out)], (entries, out)
+        assert len({c["code"] for c in p.book.codes}) == len(p.book.codes) == len({c["value"] for c in p.book.codes}), p.book.codes
+
+
 # ───────────── 一长串也马上有回话 ─────────────
 
 @contextmanager
@@ -1042,3 +1257,128 @@ def test_not_only_dates_and_amounts(text):
 
 def test_pinyin_syllables_in_a_row():
     assert _syllabled("xizhou") and _syllabled("zhuang" * 200) and not _syllabled("zhuang" * 200 + "k") and not _syllabled("k") and not _syllabled("didsbury")
+
+
+# ── 词典里的人怎么拆 ──
+
+@pytest.mark.parametrize("name, given, surname", [
+    ("Inés Carballo", "Inés", "Carballo"), ("Łucja Brzezińska", "Łucja", "Brzezińska"), ("Bjørn Æskeland", "Bjørn", "Æskeland"), ("Renée Dufourc", "RENÉE", "DUFOURC"),
+    ("Orla M. Keaveney", "Orla", "Keaveney"), ("Orla M Keaveney", "Orla", "Keaveney"), ("Orla J.P. Keaveney", "Orla", "Keaveney"), ("Trần Minh Khuê", "Khuê", "Trần"),
+    ("Joana Beatriz Moura dos Santos Prado", "Joana", "Prado"), ("Pieter van der Heijden", "Pieter", "Heijden"), ("Yusuf bin Tarmizi", "Yusuf", "Tarmizi"),
+    ("Damian 蔡", "Damian", "蔡先生"), ("Damian蔡", "Damian", "Mr Cai"), ("Damian 蔡景澄", "Damian", "蔡先生"), ("陆景澄", "景澄", "陆先生")])
+def test_a_known_name_is_known_by_each_half(name, given, surname):
+    """带音标的、有缩写的中间名、五六个词的、英文名加中文姓的：单写名是他，单写姓换成一个代号。"""
+    entries = [("人物", [name])]
+    for text in (f"{given} 说周五来", f"你问问{given}吧", f"Hi {given}, are you in?", f"谢谢。\n{given} x"):
+        out, p = sent(text, entries=entries)
+        assert "<人物1>" in out and given not in out and p.book.get("<人物1>")["value"] == name, (text, out)
+    for text in (f"{surname} 也来", f"请转告{surname}"):
+        out, p = sent(text, entries=entries)
+        assert surname.split()[-1].removesuffix("先生") not in out and back(p, out) == normalize(text), (text, out)
+
+
+@pytest.mark.parametrize("name, whole", [
+    ("Orla M. Keaveney", "Orla Keaveney"), ("Joana Beatriz Moura dos Santos Prado", "Joana Beatriz"), ("Joana Beatriz Moura dos Santos Prado", "Joana Prado"),
+    ("Inés Carballo", "Ines Carballo"), ("Łucja Brzezińska", "Lucja Brzezinska"), ("Bjørn Æskeland", "Bjorn Aeskeland"), ("Damian 蔡", "Damian Cai"), ("Trần Minh Khuê", "Khue Tran")])
+def test_a_known_name_written_another_way(name, whole):
+    """中间名省了、音标没写、姓写成拼音：还是他。"""
+    out, p = sent(f"{whole} 说周五来", entries=[("人物", [name])])
+    assert out == "<人物1> 说周五来" and p.book.get("<人物1>")["value"] == name
+
+
+def test_the_small_words_in_a_name_are_not_names():
+    """姓前面的 van、de、bin 单写不是名字；中间的名单写，不知道是谁，自己一个代号。"""
+    out, _ = sent("la vie de Paris。den 和 bin 都是词", entries=[("人物", ["Pieter van der Heijden"]), ("人物", ["Yusuf bin Tarmizi"])])
+    assert out == "la vie de Paris。den 和 bin 都是词"
+    text = "Beatriz 也来"
+    out, p = sent(text, entries=[("人物", ["Joana Beatriz Prado"])])
+    assert out == "<姓名1> 也来" and back(p, out) == text
+
+
+@pytest.mark.parametrize("name, text", [
+    ("Hanna Böhm", "Dear Ms Böhm,"), ("Hanna Böhm", "Dr. Böhm 说可以"), ("Hanna Böhm", "Mr BÖHM 到了"), ("Iker Ibáñez", "Mr Ibáñez 到了"), ("Iker Ibáñez", "祝好\nI. Ibáñez"),
+    ("Damian 蔡", "張總、蔡總和蔡总都来"), ("Hanna Böhm", "Ms Böhm and Mr Bohm"), ("Iker Ibáñez", "Mr Ibanez 和 Ms Ibáñez，Ibanez 也来")])
+def test_a_surname_comes_back_as_it_was_written(name, text):
+    """不知道是谁的姓：音标、繁简照原文换回；写法不一样的各一个代号。"""
+    out, p = sent(text, entries=[("人物", [name])])
+    assert "<姓名1>" in out and back(p, out) == normalize(text) and not re.search("[Bb][oö]hm|BÖHM|Ib[aá][nñ]ez|蔡", out), out
+
+
+def test_a_known_surname_written_first_with_an_accent():
+    out, p = sent("Böhm, Hanna 说周五来", entries=[("人物", ["Hanna Böhm"])])
+    assert out == "<人物1> 说周五来"
+
+
+@pytest.mark.parametrize("name, him, someone", [
+    ("Mary-Ellen Fenwick", ("Mary", "Mary-Ellen", "Mary Ellen", "Mary Fenwick", "Hi Mary"), ("Ellen", "Fenwick", "Mr Fenwick")),
+    ("Odette Marchand-Vasseur", ("Odette", "Odette Vasseur", "Odette Marchand"), ("Marchand", "Vasseur", "Marchand-Vasseur", "Mr Vasseur")),
+    ("Anne-Sophie 蔡", ("Anne", "Anne-Sophie"), ("Sophie", "蔡总"))])
+def test_half_of_a_name_with_a_hyphen(name, him, someone):
+    """头一半的名是他；别的半截不知道是谁，自己一个代号。"""
+    for text in him:
+        out, p = sent(f"{text} 又催了", entries=[("人物", [name])])
+        assert out.removeprefix("Hi ") == "<人物1> 又催了" and p.book.value("<人物1>") == name, (text, out)
+    for text in someone:
+        out, p = sent(f"{text} 又催了", entries=[("人物", [name])])
+        assert out.removeprefix("Mr ") == "<姓名1> 又催了" and back(p, out) == f"{text} 又催了", (text, out)
+
+
+def test_the_same_half_with_another_half_is_someone_else():
+    text = "Mary-Beth 来了，Mary Ellen 没来，Hugo Marchand 也没来"
+    out, p = sent(text, entries=[("人物", ["Mary-Ellen Fenwick"]), ("人物", ["Odette Marchand-Vasseur"])])
+    assert not re.search("Mary|Marchand|Hugo", out) and len(codes_in([out])) == 3
+    assert {p.book.value(c) for c in codes_in([out])} == {"Mary-Beth", "Mary-Ellen Fenwick", "Hugo Marchand"}
+
+
+@pytest.mark.parametrize("glued, apart", [("Nadia老师", "Nadia 老师"), ("教练Nadia", "教练 Nadia"), ("Nadia阿姨", "Nadia 阿姨"), ("Nadia老板", "Nadia 老板"), ("Nadia姐", "Nadia 姐"),
+                                          ("芷兮老师", "芷兮 老师"), ("Nadia老师（瑜伽课）", "Nadia 老师（瑜伽课）")])
+def test_a_title_written_right_after_a_name_in_the_dictionary(glued, apart, tmp_path):
+    """词典里称呼连着写、隔开写一样：单写名字是他。"""
+    for row in (glued, apart):
+        d = Dictionary.parse(f"## 人物\n- {row}\n", tmp_path)
+        name = "芷兮" if "芷" in row else "Nadia"
+        p = Pseudonymizer(Codebook(), d, 1)
+        assert p.final_check(p.apply(f"{name}说好")) == "<人物1>说好" and p.book.value("<人物1>") == name
+
+
+def test_a_title_written_right_after_a_name_he_told_it():
+    """记住的事里写的「Nadia老师」：单写 Nadia 也是她。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, memory=[("人物", "Nadia老师")])
+    assert p.final_check(p.apply("Nadia 说好，Nadia老师也来")) == "<人物1> 说好,<人物1>老师也来"
+
+
+@pytest.mark.parametrize("row, text", [("数学老师", "数学考了 95"), ("楼下阿姨", "楼下在装修"), ("房东阿姨", "房东说可以"), ("钢琴老师", "钢琴几点到"), ("Yoga老师", "周三的 yoga 取消了")])
+def test_a_title_after_a_plain_word_in_the_dictionary(row, text, tmp_path):
+    """称呼前面是平常的词：整个才是他，那个词单写不换。"""
+    p = Pseudonymizer(Codebook(), Dictionary.parse(f"## 人物\n- {row}\n", tmp_path), 1)
+    assert p.final_check(p.apply(f"{row}来了，{text}")) == f"<人物1>来了,{text}"
+
+
+def test_someones_mother_is_not_that_child(tmp_path):
+    """「芷兮妈妈」是另一个人：芷兮自己一个代号，两个人不会成一个。"""
+    p = Pseudonymizer(Codebook(), Dictionary.parse("## 人物\n- 芷兮妈妈 | 何月琴\n", tmp_path), 1)
+    out = p.final_check(p.apply("何月琴说芷兮病了，芷兮妈妈请假"))
+    assert not re.search("何月琴|芷兮", out)
+    values = [p.book.value(canonical) for canonical in re.findall("<人物[0-9]>", out)]
+    assert values[0] == values[2] and values[1] == "芷兮" != values[0]
+
+
+@pytest.mark.parametrize("listed", ["Tony 张总", "Tony张总", "Tony 张工", "张总 Tony", "Tony 王老师", "李阿姨 Tony", "Tony 欧阳老师", "Tony 欧阳总经理", "Tony 张", "Damian 蔡", "Amy 陈"])
+def test_a_listed_english_name_with_a_chinese_surname_and_title(listed):
+    """列的「Tony 张总」是一个人：单写 Tony 是他，单写张总不知道是谁。"""
+    given, zh = re.search("[A-Za-z]+", listed)[0], re.search("[一-鿿]+", listed)[0]
+    surname = "欧阳" if zh.startswith("欧阳") else zh[0]
+    for kw in ("listed", "second"):
+        out, p = sent(f"{given} 说好", **{kw: [("人物", listed)]})
+        assert out == "<人物1> 说好" and given in p.book.value("<人物1>")
+        text = f"{surname}总也说好，{listed} 都好"
+        out, p = sent(text, **{kw: [("人物", listed)]})
+        assert given not in out and surname not in out and key(back(p, out)) == key(text), out
+
+
+def test_a_listed_english_name_beside_a_chinese_name():
+    """「Tony 张明远」「Grace/王芳」列的是一个人的两个名字：哪个单写都是他，和平常的词同形的英文名也算。"""
+    for listed in ("Tony 张明远", "Grace/王芳"):
+        for one in re.findall("[A-Za-z]+|[一-鿿]+", listed):
+            out, _ = sent(f"昨天 {one} 来过", listed=[("人物", listed)])
+            assert out == "昨天 <人物1> 来过"

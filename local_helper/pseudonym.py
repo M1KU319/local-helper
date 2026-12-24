@@ -8,12 +8,14 @@
     和它整个相等的那个词（_let）。
   · 放行（_release、open_name、common）只认整个对得上，锁住的只是那几个字，不往两边扩。
   · 像号码的先当号码：电话、卡、证件、账号排在金额、日期、编号前面。
-  · 两个不同的人、不同的号不会是同一个代号（identity、_owner_of）；拿不准就给两个。
-  · 密码、口令、验证码删掉，不编代号。
+  · 两个不同的人、不同的号不会是同一个代号（identity、_owner_of）；拿不准就给两个：一个简称、一个名两家都有的（notice 先把要发的每一段看一遍），
+    旁边还连着别的名字的（_whole_en、_other_org），都另编一个号。
+  · 密码、口令、验证码删掉，不编代号。换以前先把要发的每一段（notice）、他在这个对话里说过的每一句（recall）看一遍：哪一段写明是密码的，别的几段里也删。
   · 类别只有固定的几种（CATEGORIES）：词典里自起的节名写成「其他」。
 
 Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类字符），再按这个顺序换（rules），换过的地方不再动：
-  1. 密钥、密码、令牌、验证码：删掉，写成 [已删除的密钥]，不进对照表。gitleaks 的规则表 + 这里补的写法（中文、JSON、Basic……）+ 写明是密码的（_passwords）。
+  1. 密钥、密码、令牌、验证码：删掉，写成 [已删除的密钥]，不进对照表。gitleaks 的规则表 + 这里补的写法（中文、JSON、Basic……）+ 写明是密码的（_passwords）
+     + 网址里冒号到 @ 的那一段（_login_urls）；这几样删过的值（_note），别处再出现也删（_repeated）。
   2. 网址（带不带协议都认）：userinfo 删掉；主机整个在公开名单里的留主机、路径换成代号，别的（用户自己能起的子域名也是）整个网址换成代号。邮箱（含 at/dot 写法）。
   3. 放行的先锁住（_release）：「不换」里的词、官方表格的编号（「P85 表」「SA100」，_form_names）、漏洞和标准的编号（_public_ids）。
   4. 本地模型列的整段地址、地点、号码（还有词典、这个对话的对照表里的这几类），规则会把它切开的，先整段换成一个代号（_listed）。
@@ -25,14 +27,15 @@ Pseudonymizer.apply()：先规范化（normalize：NFKC，去掉 Unicode Cf 类�
   7. 按尾巴认的单位名（_orgs）。
   8. 名字（_names）：词典、口述备忘里听着像词典里名字的写法（heard，和词典里那个名字同一个代号）、这个对话已有的代号、
      本地模型列的实体、词典「待确认」。在折叠过的写法上找（见 fold），不跨过标点去配（见 _joined）；抢同一个地方时
-     词典的先，其次长的先；长的把词典的整个包在里面的，长的先（见 _hits）。
+     词典的先，其次长的先；长的把词典的整个包在里面的，长的先（见 _hits）；字咬在一起的整段换（_bitten）。
+     程序认出来的单位名的简称排在 9 的后面（_org_shorts），只在剩下的字里找。
      人名也认拼音；认得的人只写名（明远、Mingyuan）也认，名本身是平常的词的不认（_parts、_ordinary）。
   9. 称呼、落款这种位置上认得的人的名和姓（_calls）：「Hi Lei」「Dear Mr Zhang」「陈阿姨」「小张」。「三年级 2 班」整个换。
      和平常的词同形的英文名（Will、Grace、May）在 8、9、scan 里都不换：全文换完以后，一处一处问本机模型这一处是不是人（spots、settle）。
   10. 写着是他的单号、账号的（_his_numbers）；日期、金额、版本号原样留着（_keep_numbers）；剩下 7 位以上的数字串 → <号码N>。
   最后，紧挨着地址、地点代号的门牌零头（Flat 2、no. 212）并进地址代号；紧挨着班级代号的年级和「班」（Year 3 <Willow 班>）并进那个代号。
 Pseudonymizer.final_check()：发出前最后一查。3、8、9 三步再走一遍（_look），加上屏幕描述和总结里认出的专有名词、别的对话的对照表。查到就换，记进 caught。
-Pseudonymizer.scan()：发出前再看一遍，本地模型列的还剩的名字、号码当成这一轮列的，照同一个 _look 再找一遍（简称用全称的代号；列的整段地址、
+Pseudonymizer.scan()：发出前再看一遍，本地模型列的还剩的名字、号码当成这一轮列的，照同一个 _look 再找一遍（正好是一家去掉尾巴的简称，用全称的代号，_short_for；列的整段地址、
 号码里夹着代号的，连代号换成一个新的），密码在每一条里都删掉，记进 scanned。
 Pseudonymizer.spots()、settle()：最后一步（gateway.worded）。和平常的词同形的英文名，列出每一处给本机模型认，是人的那几处换，记进 scanned。
 Restorer：边收边换回，见它的说明。
@@ -54,6 +57,7 @@ from functools import cached_property, lru_cache
 from itertools import accumulate, islice, product
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
+from urllib.parse import unquote
 
 import opencc
 from pypinyin import Style, pinyin
@@ -93,6 +97,9 @@ _T2S = opencc.OpenCC("t2s")
 _SEPARATORS = set(" -_.·・/\\,，、|()（）[]【】{}<>《》'\"‘’“”`:：;；+=~*&#!！?？")
 
 
+_PLAIN_LATIN = {"ł": "l", "ø": "o", "đ": "d", "ð": "d", "ħ": "h", "ı": "i", "æ": "ae", "œ": "oe", "þ": "th"}          # Unicode 不拆成字母加音标的
+
+
 @lru_cache(maxsize=1 << 16)
 def _fold_char(ch: str) -> str:
     if ch.isspace() or ch in _SEPARATORS or (kind := unicodedata.category(ch)) in ("Cf", "Pd") or ch == "−":
@@ -101,7 +108,7 @@ def _fold_char(ch: str) -> str:
         return str(unicodedata.digit(ch))
     if "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿":
         ch = _T2S.convert(ch)
-    return "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c)).casefold()
+    return "".join(_PLAIN_LATIN.get(c, c) for c in "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c)).casefold())
 
 
 @lru_cache(maxsize=1 << 16)
@@ -749,6 +756,7 @@ _SECRETS = [(name, re.compile(p)) for name, p in (
     ("密码", r"(?<![\w.-])(?:(?:mysql(?:dump|admin|import|check|show|slap|sh)?|mariadb(?:-[a-z]+)?|7z[az]?|rar|unrar)(?:\.exe)?[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-p"
      r"|(?:sshpass|mongo[a-z]*|docker login|podman login)[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-p[ =]?|redis-cli[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-a[ ]?|(?:un)?zip[ \t](?:[^\n;|]|\\\n){0,300}?(?<=\s)-P[ ]?)"
      r"(?:\"(?P<v>[^\"\n]+)\"|'(?P<v2>[^'\n]+)'|(?P<v3>(?!-|[0-9]+:[0-9]+(?![0-9A-Za-z]))[^\s\"'`;|&<>)，。；、）]+))"),
+    ("密码", r"(?<![A-Za-z0-9])WIFI:(?:(?:\\[^\n]|[^;\\\n]){0,120};){0,6}?P:(?P<v>(?:\\[^\n]|[^;\\\n]){1,120})"),          # WiFi 二维码里的字
     # 拆成两段（换行、空格）的 key：前缀 + 一段，后面跟着带数字的一段
     ("拆开的 key", _L + _PREFIX + r"[A-Za-z0-9_-]{4}(?:[A-Za-z0-9_-]*+(?:(?:[ \t]++\n?|\n)[ \t]*+(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,}+)++|(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,}+)"),
     ("Bearer 令牌", r"(?i:bearer)[ \t]*:?[ \t]+(?P<v>[A-Za-z0-9._~+/=-]{12,})"),
@@ -757,12 +765,13 @@ _SECRETS = [(name, re.compile(p)) for name, p in (
 _SECRET_GROUPS = ("v", "v2", "v3")
 
 # 写明是密码、口令、验证码的（_password_spans）：叫法在下面，在换成简体的文字上找。英文的 pass、token、secret、my code 平常的意思多，后面写着值才算
-# 「密码管理器」「密码框」「密码强度」和管密码的软件（1Password）不是密码的名称，它们旁边带数字、符号的一串还是当密码（_PW_WEAK）
-_PW_WEAK = re.compile(r"密[ ]{0,4}码(?:管理(?:器|软件)|(?:输入)?框|强度)|(?i:pass ?words?[ ]managers?(?![A-Za-z])|(?<![A-Za-z0-9])(?:"
+# 「密码管理器」「密码框」「密码强度」「密码箱」「口令红包」和管密码的软件（1Password）不是密码的名称，它们旁边带数字、符号的一串还是当密码（_PW_WEAK）
+_PW_WEAK = re.compile(r"密[ ]{0,4}码(?:管理(?:器|软件)|(?:输入)?框|强度|箱|本(?![ ]*[:=]?[ ]*(?:\n|$)))|口令红包|(?i:pass ?words?[ ]managers?(?![A-Za-z])|(?<![A-Za-z0-9])(?:"
                       + "|".join(sorted((re.escape(n) for n in NAMES if re.search("(?i)pass", n)), key=len, reverse=True)) + "))")
 _PW_NAME = (r"密[ ]{0,4}码(?![学子])[锁箱牌本]?|口令|暗号|助记词|[密秘][钥匙]|令牌"
-            r"|(?:密保|安全|提示)问题的?答案|密保的?答案|(?:授权|验证|动态|校验|门禁|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
+            r"|(?:密保|安全|提示)问题的?答案|密保的?答案|(?:授权|验证|动态|校验|门禁|门锁|柜门|单元门|取件|取货|提货|开锁|解锁|开门|提取|安全|通行|激活|邀请|解压|登录|登陆|配对|锁屏|访问|兑换|短信|备用|恢复)码"
             r"|(?i:pass ?words?|passwd|pwd|pass ?codes?|pass ?phrases?)(?:(?![A-Za-z])|(?=[!-~]*[0-9]))"
+            r"|(?:パスワード|暗[証证]番[号號])(?=(?:[ ]?(?:は|が|[:=]))?[ ]{0,2}[\n「『\"'(]{0,3}[!-~])|비밀번호|(?<![A-Za-z])(?i:(?:pass|kenn)wort|mots?[ ]de[ ]passe|contrase[ñn]as?|senha|wachtwoord)(?![A-Za-z])"
             r"|(?<![A-Za-z0-9])(?i:pin(?:[ -]?(?:码|codes?|numbers?)|s)?|pw|otp|cvv2?|cvc2?|pass ?key|(?:seed|recovery)[ ]phrase"
             r"|(?:verification|security|login|sign-in|one-time|access|door|entry|gate|unlock|auth|authentication|alarm|safe|lock|key|activation|invite|backup|recovery|pairing|wi-?fi|sms)[ ]codes?"
             r"|(?:wi-?fi|wlan|wpa[23]?|wep|network|encryption|recovery)[ _-]?key|(?:licen[cs]e|product|activation)[ ]key|(?:wpa[23]?[ _-]?)?psk"
@@ -777,6 +786,7 @@ _PW_IS = re.compile(r"[ ]?(?:(?:我|我们|你|他|她)?(?:记得|觉得|猜)?(?
                     r"(?:是|为|叫|(?:改|换|设|变|重置|设置|更新|修改)(?:成(?!功)|为|回(?![来去到答复]))了?)[ ]?)+"
                     r"|(?:[ ](?i:is|was|are|has been|(?:should|will|must|may|might|could)[ ]be|now|still|(?:set|changed|reset|updated)[ ]to)(?![A-Za-z]))+[ ]?")
 _PW_TIE = re.compile(r"是|为|成了?|回|叫|填的?|输入?|(?i:(?<![A-Za-z])(?:is|was|be|to|now)(?![A-Za-z]))")          # 值和它前面的话在这里分开（「改成了小满2580」）
+_PW_SAID_ZH = re.compile(r"(?:是|为|叫|(?:改|换|设|变|重置|设置|更新|修改)成了?)[ ]?[\"'“‘「『《(【]?$")          # 光是汉字的值前面是这些：是他说出来的
 _PW_TIED = re.compile(f"(?:{_PW_TIE.pattern})$")
 # 后面的分句里的值（_pw_after）。分句的开头是一串，前面最多是这些连着的词：「就是」「新的是」「改成」「or」「new one」
 _PW_JOIN = (r"(?:(?i:(?:(?:or|and|now|new|old|other|one|the|an?|no|nope|not|wait|sorry|actually|maybe|probably|perhaps|possibly|previously|formerly|i\.e\.?|e\.g\.?|aka|meaning|namely|then|also|just|like|say|so|well|ok|okay|oh|u[mh]+|hm+"
@@ -1248,7 +1258,7 @@ def _password_spans(text: str, at: int, stop: int, name: str, clauses: list[tupl
 def _pw_near_box(text: str, at: int, stop: int, clauses: list[tuple[int, int, int]], owned: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """「密码框」「密码强度」「1Password」后面（到 at 为止是它，分句到 stop 完）的值在哪几处：带数字、符号的每一串；紧跟着冒号、等号、箭头、引号的一整段。"""
     m = re.compile(r"[ ]?(?:(?:[:=]|[-=]+>|→)[ ]*|[ ]?(?=[\"“‘「『]))").match(text, at)
-    if m and text[m.end():_pw_run(text, m.end())].rstrip("?") not in _PW_APPS and m.end() < stop:
+    if m and (v := text[m.end():_pw_run(text, m.end())].rstrip("?")) not in _PW_APPS and m.end() < stop and not (text[at - 1:at] in tuple("箱本包") and re.fullmatch("[一-鿿]+", v)):
         return _password_spans(text, at, stop, "密码", clauses, owned)[0]
     here = _pw_strings(text, at, stop, 4, owned)
     after = [v] if text[stop:stop + 1] == "\n" and not text[at:stop].strip() and (v := _pw_line(text, stop + 1, False)) else _pw_after(text, stop, clauses, owned, here) if text[stop:stop + 1] in tuple(",;!?.。") else []
@@ -2133,7 +2143,7 @@ _TRADES_ZH = "(?:" + "|".join(sorted(open_names.simplest({*(k for k in _ORG_KIND
 化妆 代办 代购 代账 代写 财税 财务 记账 会计 税务 审计 法律 法务 律师 翻译 公证 认证 贷款 理财 信贷 担保 典当 拍卖 招聘 劳务 外包 培训 辅导 补习 家教 托管 托班 幼教 考研 考公
 雅思 托福 日语 韩语 法语 德语 编程 书法 钢琴 琴行 健身 瑜伽 普拉提 游泳 武术 跆拳道 击剑 旅行 旅行社 票务 民宿 外卖 烘焙 蛋糕 甜品 茶饮 奶茶 咖啡 火锅 烧烤 小吃 水果 生鲜 花艺 鲜花 兽医
 宠物店 眼镜 配镜 验光 母婴 童装 服饰 服装 家居 家具 建材 门窗 橱柜 地板 瓷砖 灯饰 电器 家电 维修 开锁 换锁 疏通 管道 空调 洗衣 干洗 改衣 裁缝 汽修 汽配 洗车 修车 二手车 车行 车务 快运 速运 速递
-速达 仓储 集运 印刷 图文 打印 策划 直播 电商 安保 保安 园林 绿化 检测 殡葬 回收 典藏 古玩 珠宝 钟表 乐器 棋牌""".split()}), key=len, reverse=True)) + ")+"
+速达 仓储 集运 印刷 图文 打印 策划 直播 电商 安保 保安 园林 绿化 检测 殡葬 回收 典藏 古玩 珠宝 钟表 乐器 棋牌 证券 银行 基金 期货 信托 资本 药业 影业 饼店 茶馆""".split()}), key=len, reverse=True)) + ")+"
 _TRADE_ENDS = "(?:机构|中心|顾问|公司|门店|店铺|店|馆|行|社|部|网|平台|服务部|工作室|事务所|学校|集团|有限公司|有限责任公司|股份有限公司)?"
 # 跟这些行业连着说的修饰词，不是名字（「配偶签证」「长途搬家」「全屋装修」）
 _NOT_TRADE_NAMES = set("""配偶 家属 探亲 雇主 出境 入境 过境 落地 加急 长途 短途 同城 异地 跨省 全屋 整屋 半包 全包 旧房 老房 毛坯 精装 二手 无痛 隐形 金牌 王牌 住家 不住家 黑心 良心 无良
@@ -2791,6 +2801,7 @@ class _Form:
     cased: bool = False       # 首字母大写的英文的公司、机构、地方名（Willow、Green Lane）：小写的英文句子里的小写写法不算（_in_prose）
     word: bool = False        # 地名去掉县乡镇村、单位名去掉尾巴的简称（临桂、明德）：在它那串汉字里自己成一段才算（_own_word；「龙潭虎穴」里的不算）
     gaps: dict[int, set[str]] = field(default_factory=dict)    # 这个写法自己带的分隔符：第几个字前面，哪几个
+    derived: bool = False     # 从一家单位、一个地方、一个项目的名字推出来的（简称、拼音、别的叫法），他和模型都没写过
     capital: bool = False     # 整个由平常的词拼成的英文人名（Will Young、Rich Page）：小写的平常话（「the will young people make」）不算
     asked: bool = False       # 和平常的词同形的人名（_two_ways）：独立成词的那几处（_a_word）不在这里换，一处一处问（Pseudonymizer.spots）；
                               # 后面粘着数字的用户名（like88）、中间有大写的（LiKe）不是平常的词，照换
@@ -2817,9 +2828,11 @@ class _Forms(list):
 
 _SURNAMES = set("赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳"
                 "唐罗薛伍余米贝姚孟顾尹江钟傅邓邱熊谭贾夏石田史龙叶黎易武戴莫汪毛程丁宋郭林高梁崔段侯邵万覃赖龚洪温翁耿关焦庄卢董杜阮纪舒屈项祝"
-                "徐胡黄曾萧肖汤白刘廖雷康牛樊邢路安常乐倪殷毕郝齐伏")
+                "徐胡黄曾萧肖汤白刘廖雷康牛樊邢路安常乐倪殷毕郝齐伏"
+                "蔡陆贺闫庞颜翟申欧柯童凌霍涂盛祁蒙鲍滕饶牟缪娄岑晏臧卞姬栾隋佘邝鞠荆郁胥谌冼蔺阚")
 _NAME_STARTS = _SURNAMES | set("小老阿")
-_ALL_SURNAMES = _SURNAMES | set("于时佟阎单查辛简尚车聂岳燕冉桑桂苟仇甄裴蒲敖冷卓蓝闵柴瞿阳骆游艾景詹解应宗宣邬包左吉乔符封芮储靳巫班仲伊宫宁")       # 连不常见的：标签、词典已经说了是人名
+_ALL_SURNAMES = _SURNAMES | set("于时佟阎单查辛简尚车聂岳燕冉桑桂苟仇甄裴蒲敖冷卓蓝闵柴瞿阳骆游艾景詹解应宗宣邬包左吉乔符封芮储靳巫班仲伊宫宁"
+                                 "付文兰甘梅季谷曲管房穆芦麦党卜席边商刁沙荣寇丛虞巩池麻苑迟谈匡惠冀原栗楚鄢粟楼屠漆")       # 连不常见的：标签、词典已经说了是人名
 
 
 def _joined(text: str, at: list[int], form: _Form) -> bool:
@@ -2979,12 +2992,9 @@ _STUCK = {False: re.compile("(?:_*[A-Za-z0-9])*"), True: re.compile("(?:(?:_*|-)
 _THINGS = ("公司", "机构", "地点", "地址", "项目", "账号", OTHER)     # 单位、地方、项目、群的名字：把词典里的名字包在里面的，长的赢
 
 
-def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
-    """在折叠过的文字里找各种写法，映射回原文，不重叠：抢同一个地方时词典的先，其次长的先；长的把词典的整个包在里面的，长的先，
-    用它自己的代号：单位、地方、项目、群的名字（_THINGS）不管里面是词典哪一节的、有几个（「<青栎>发货群」「<岚溪县>文化旅游局」都整个换），
-    人名要里面只有一个、又不是「你」（「张薇薇」对词典的「薇薇」、「欧阳青梧」对词典里公司的「青梧」；「张薇李雷」各换各的，「老<你>」）。英文、数字开头结尾的写法，旁边不能再连着同一类字（小写字母紧跟着大写字母的
-    地方算隔开，见 _camel；名字后面复数的 s 留在外面，见 _plural）；英文名字嵌在用户名里（zhangsan88、limingzhou_1990），整个词换掉。
-    不跨过标点去配（见 _joined）。"""
+def _finds(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
+    """各种写法出现在哪几处，抢同一个地方的都在（_hits）。英文、数字开头结尾的写法，旁边不能再连着同一类字（小写字母紧跟着大写字母的地方算隔开，见 _camel；
+    名字后面复数的 s 留在外面，见 _plural）；英文名字嵌在用户名里（zhangsan88、limingzhou_1990），整个词换掉。不跨过标点去配（见 _joined）。"""
     f, idx = fold(text)
     found = []
     for form in [*(forms.candidates(f) if isinstance(forms, _Forms) else forms), *_sounds(text, forms)]:
@@ -3012,9 +3022,11 @@ def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
             if form.capital and text[a].islower() and (" " in text[a:b] or form.s in NAME_WORDS) or form.asked and _a_word(text, a, b) and not _LOGIN.match(text, b) and not re.search("[a-z][A-Z]", text[a:b]):
                 continue
             if form.part and _han(form.s[0]):
-                if b - a != len(form.s) or _AN_ORG.match(text, b) or not _own_word(text, a, b, 8):
+                if b - a != len(form.s) or not _own_word(text, a, b, 8):
                     continue
-                a = _surname_before(text, a)
+                if (y := _kind_after(text, a, b)) > b:
+                    form = replace(form, cat=OTHER, part=False, derived=True, shared=True)           # noqa: PLW2901
+                a, b = _surname_before(text, a), y
             if form.digits and a > 0 and text[a - 1] == "+":
                 a -= 1
             if form.cat == KEEP and (_ascii_alnum(form.s[0]) and a > 0 and _in_word(text[a - 1]) or _ascii_alnum(form.s[-1]) and b < len(text) and _in_word(text[b])):
@@ -3024,9 +3036,21 @@ def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
                 a -= len(_STUCK[dash].match(text[:a][::-1]).group())
             if not form.digits and _ascii_alnum(form.s[-1]) and not camel_b:
                 b = _STUCK[dash].match(text, b).end()
-            if form.part and _ascii_alnum(form.s[0]):
-                a, b = _whole_en(text, a, b, form.family)
+            if (form.part or form.cat in (ME, *PERSONS)) and _ascii_alnum(form.s[0]) and not form.digits:
+                if form.part and _TITLED_BEFORE.search(text, max(0, a - 16), a):
+                    form = replace(form, shared=True)           # noqa: PLW2901
+                a, b = _whole_en(text, a, b, form.family, form.part or (form.first or not form.said) and text[a].isupper() and text[a:b].isalpha(), form.first)
+            if form.derived and (span := _other_org(text, a, b, form)) != (a, b):
+                (a, b), form = span, replace(form, cat=form.cat if _ANOTHER.search(text[a:span[1]]) else OTHER, shared=True, exact=())           # noqa: PLW2901
             found.append((a, b, form))
+    return found
+
+
+def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
+    """在折叠过的文字里找各种写法，映射回原文，不重叠：抢同一个地方时词典的先，其次长的先；长的把词典的整个包在里面的，长的先，
+    用它自己的代号：单位、地方、项目、群的名字（_THINGS）不管里面是词典哪一节的、有几个（「<青栎>发货群」「<岚溪县>文化旅游局」都整个换），
+    人名要里面只有一个、又不是「你」（「张薇薇」对词典的「薇薇」、「欧阳青梧」对词典里公司的「青梧」；「张薇李雷」各换各的，「老<你>」）。字咬在一起的，见 _bitten。"""
+    found = _finds(text, forms)
     for i, (a, b, form) in enumerate(found):
         if not form.first and not form.part:
             inside = [g for x, y, g in found if g.first and a <= x and y <= b]
@@ -3036,7 +3060,60 @@ def _hits(text: str, forms: list[_Form]) -> list[tuple[int, int, _Form]]:
     for a, b, form in sorted(found, key=lambda h: (not h[2].first, -len(h[2].s), h[1] - h[0], h[0])):
         if all(b <= x or a >= y for x, y, _ in taken):
             taken.append((a, b, form))
-    return sorted(taken, key=lambda h: h[0])
+    return sorted(_bitten(text, found, taken), key=lambda h: h[0])
+
+
+def _bitten(text: str, found: list[tuple[int, int, _Form]], taken: list[tuple[int, int, _Form]]) -> list[tuple[int, int, _Form]]:
+    """两个名字的字咬在一起（「张明月饼店」里的张明月和明月饼店）：不知道说的是哪一个，从头到尾是一段，自己一个代号，不留露着的一截。
+    「不换」的不并：放行只认整个对得上。"""
+    left, spans = [h for h in found if h[2].cat != KEEP], {(a, b) for a, b, _ in taken}
+    left, again = [h for h in left if h[:2] not in spans], True
+    while again:
+        again, taken = False, sorted(taken, key=lambda t: t[0])
+        starts = [t[0] for t in taken]
+        for a, b, form in left:
+            i = max(bisect_right(starts, a) - 1, 0)
+            over = [t for t in taken[i:bisect_left(starts, b)] if a < t[1]]
+            if any(x < a < y or x < b < y for x, y, _ in over) and any(c.isalnum() and not any(x <= k < y for x, y, _ in over) for k, c in enumerate(text[a:b], a)):
+                forms = [form, *(t[2] for t in over)]
+                cat = next((f.cat for f in forms if f.cat in _THINGS), next((f.cat for f in forms if f.cat not in ("", ME)), "姓名"))
+                taken = [t for t in taken if t not in over] + [(min(a, over[0][0]), max(b, over[-1][1]), _Form("", cat, "", (), shared=True, first=any(f.first for f in forms)))]
+                again = True
+                break
+    return taken
+
+
+# 名、单位名的简称后面紧跟着这些：是另一家、另一个地方（「明远中学」，「启明证券」对「启明小学」的「启明」）
+_ANOTHER = re.compile(r"(?:科技|教育|文化|奖|杯|湖|村|楼|站|市|中学|大学|小学|学校|学院|幼儿园|驾校|集团|公司|医院|诊所|口腔|牙科|齿科|眼科|大厦|花园|小区|广场|公园|酒店|宾馆|客栈|民宿|旅行社|餐厅|餐饮|食品|火锅|烧烤"
+                      r"|烘焙|蛋糕|奶茶|茶馆|饼店|水果|生鲜|超市|书店|花店|花艺|琴行|瑜伽|健身|美发|美甲|医美|摄影|婚庆|宠物|眼镜|服饰|家居|家具|建材|橱柜|电器|家电|汽车|汽修|汽配|装饰|物业"
+                      r"|药房|药业|医疗|生物|能源|控股|证券|银行|基金|期货|信托|保险|资本|地产|置业|房产|中介|传媒|影视|影业|印刷|图文|仓储|物流|速运|快运|速递|路|街|镇|县|桥)")
+
+
+_ANOTHER_EN = set("house court hall road street lane park gardens square bridge cottage farm tower towers place wharf mill manor villa library museum church station arms tavern market arcade".split())
+
+
+def _kind_after(text: str, a: int, b: int) -> int:
+    """text[a:b]（名、单位名的简称）后面连着写的是另一家、另一个地方的（_ANOTHER），到哪里为止；不是的话是 b。照分词看：「明远路上说」的「路」不算。"""
+    if not (m := _ANOTHER.match(text, b)):
+        return b
+    y = b
+    while y < min(len(text), b + 8) and _han(text[y]):
+        y += 1
+    return m.end() if m.end() - b in accumulate(map(len, _segment(key(text[b:y])))) else b
+
+
+def _other_org(text: str, a: int, b: int, form: _Form) -> tuple[int, int]:
+    """推出来的简称（text[a:b]）旁边连着写的，说明说的是另一家、另一个人（「启明证券」对「启明小学」的「启明」，「何思远」对「思远物业」的「思远」，
+    「Angela Fenwick」对「Fenwick Hotel」的「Fenwick」）：连着的一起，占到哪里；不是的话就是 (a, b)。"""
+    if _han(form.s[0]):
+        y = _kind_after(text, a, b)
+        return (_surname_before(text, a) if b - a == 2 else a), (b if key(form.name).startswith(key(text[a:y])) else y)
+    if text[a].isupper():
+        x = _name_before(text, a, b)
+        a = x if x < a and not public(text[x:a].strip()) and not ((m := _TWO_BEFORE.search(text, max(0, a - 40), a)) and public(m["w"])) else a          # 「Kwik Fit Didsbury」：前面是一个牌子
+        if (m := _NEXT_WORD.match(text, b)) and (m["w"].lower() in _ANOTHER_EN or _nameish(m["w"].lower()) and not public(m["w"])) and not key(form.name).startswith(key(text[a:m.end()])):
+            b = m.end()
+    return a, b
 
 
 _COMPOUND = {"欧阳", "司马", "上官", "诸葛", "东方", "皇甫", "尉迟", "公孙", "慕容", "长孙", "宇文", "司徒", "夏侯", "令狐", "端木",
@@ -3075,10 +3152,10 @@ _TITLED_ZH = re.compile(r"(?:" + _TITLE_ZH + r")[ ]?(?P<v>.+)|(?P<w>.+?)[ ]?(?:"
 
 @lru_cache(maxsize=1 << 15)
 def _untitled(v: str) -> str | None:
-    """去掉连着的称呼（「Mrs Grace Okafor」「李雷老师」「教练Tom」）；没有称呼、去掉只剩一个姓的（「王老师」「Mrs Okafor」）返回 None。"""
+    """去掉连着的称呼（「Mrs Grace Okafor」「李雷老师」「教练Tom」「Amy姐」）；没有称呼、去掉只剩一个姓的（「王老师」「Mrs Okafor」）返回 None。"""
     if m := _TITLED_EN.fullmatch(v):
         return m["v"] if " " in m["v"] else None
-    if m := _TITLED_ZH.fullmatch(v):
+    if m := _TITLED_ZH.fullmatch(v) or _SUFFIXED_EN.fullmatch(v):
         rest = m["v"] or m["w"]
         return None if len(rest) == 1 or rest in _COMPOUND else rest
     return None
@@ -3100,6 +3177,24 @@ def _named_by(v: str) -> str | None:
     return None
 
 
+# 名字后面是这些：说的是他的家里人，是另一个人
+_OF_SOMEONE = re.compile("(?:妈|爸|妈妈|爸爸|父亲|母亲|爷爷|奶奶|外公|外婆|姥姥|姥爷|公公|婆婆|岳父|岳母|老公|老婆|丈夫|妻子|太太|儿子|女儿|孩子|哥哥|姐姐|弟弟|妹妹|舅舅|舅妈|姑姑|姑父|表[哥姐弟妹]|堂[哥姐弟妹]|家人|家长)$")
+
+
+def _title_off(cat: str, v: str) -> str | None:
+    """词典里、记住的一个人连着称呼（「Amy老师」）：那个名字（_named_by）；剩下的是平常的词、公开的名字的（「数学老师」「楼下阿姨」「房东阿姨」）：None，整个算一个名字。"""
+    bare = _named_by(normalize(v).strip()) if cat == ME or cat in PERSONS else None
+    if not bare or open_name(bare, PERSONS[0]):
+        return None
+    common = _words().get(key(bare), 99) < 9.5 if _han(bare[0]) else " " not in bare and _en_common(bare.lower()) and bare.lower() not in PLAIN_NAMES | NAME_WORDS
+    return None if common else bare
+
+
+def _himself(cat: str, v: str) -> str:
+    """词典里、记住的一个写法，去掉连着的称呼（_title_off）；说的是谁的家里人的不动。"""
+    return v if _OF_SOMEONE.search(v) else _title_off(cat, v) or v
+
+
 # ── 认得的人只写了一部分：只写名、姓加称呼（_parts、_calls）──
 
 _ROLE_ZH = "|".join(sorted({t for t in (*TITLES, *KIN) if len(t) > 1 and not t.isascii()}
@@ -3107,8 +3202,6 @@ _ROLE_ZH = "|".join(sorted({t for t in (*TITLES, *KIN) if len(t) > 1 and not t.i
                            key=len, reverse=True))
 _SUFFIX_ZH = "总工哥姐叔姨伯嫂董导"           # 一个字的称呼：「张总」「桂芳姐」
 _SYLLABLE = re.compile(r"(?:[zcs]h|[bpmfdtnlgkhjqxrzcsyw])?(?:i?[ao]ng|uang|[eiu]ng?|[iu]?ang?|u?en|iao|ao|ou|u?ai|[eu]i|iu|[iuv]e|ia|u[ao]|er|[aoeiuv])")
-# 名后面跟着这些字：是一个地方、一家单位的名字（「明远中学」）
-_AN_ORG = re.compile(r"(?:中学|大学|小学|学校|学院|幼儿园|集团|公司|科技|教育|文化|传媒|医院|诊所|大厦|花园|小区|广场|公园|酒店|餐厅|书店|超市|路|街|楼|村|镇|县|市|湖|桥|站|奖|杯)")
 # 英文名后面接着一个大写开头的词：多半是姓（「Sarah Jones」是另一个人），连它一起换；这些词除外
 _NOT_SURNAMES = set("""i i'm i'll i've i'd thanks thank you your you're we we're our us the this that these those there here please can could would will
 shall should is are am was were do does did don't have has had it it's its just hope hoping how what when where why who which my me on in at if and or
@@ -3117,9 +3210,31 @@ monday tuesday wednesday thursday friday saturday sunday january february march 
 online offline away busy edit profile settings reply forward send sent call message messages chat today yesterday tomorrow now new view open share
 joined left added changed updated shared liked commented invited accepted declined pm gmt bst mr mrs ms miss dr prof""".split())
 _FUNCTION = _NOT_SURNAMES - NAME_WORDS        # 太常见，没法一处一处问的：拼音的姓和它们同形（He、She、You、An）时，只在称呼、落款这种位置上认（_calls）
-_NEXT_WORD = re.compile(r"[ ](?:[A-HJ-Z]\.?[ ])?(?P<w>[A-Z][a-z'’-]+|[A-Z]{2,})(?![A-Za-z0-9@])")
-_WORD_BEFORE = re.compile(r"(?<![A-Za-z])(?P<w>[A-Z][a-z]+|[A-Z]{2,})[ ]$")
-_FAMILY_BEFORE = re.compile(r"(?<![A-Za-z'’-])(?P<w>[A-Za-z][A-Za-z'’-]+)(?:,[ ]?|[ /])$")
+_LATIN = [chr(c) for c in (*range(0xC0, 0x250), *range(0x1E00, 0x1F00)) if chr(c).isalpha()]          # 带音标的字母
+_BARE = str.maketrans({c: b.upper() if c.isupper() else b for c in _LATIN if len(b := _fold_char(c)) == 1})          # 去掉音标，大小写、长度不变（æ、ß 不动）
+_UP, _LO = "A-Z" + "".join(c for c in _LATIN if c.isupper()), "a-z" + "".join(c for c in _LATIN if not c.isupper())
+_AZ = _UP + _LO
+_PARTICLES = "de|da|di|del|della|dos|das|du|van|von|der|den|la|le|al|el|bin|ibn|binti|ten|ter|thi"          # 姓前面的小词（「de Souza」）：不单独当名字
+_FAMILY_FIRST = set("nguyen tran pham hoang huynh phan dang bui ngo duong truong trinh dinh".split())          # 越南人的姓，写在最前面
+_NEXT_WORD = re.compile(rf"[ ](?:[A-HJ-Z]\.?[ ])?(?P<w>(?:(?:{_PARTICLES})[ ]){{0,3}}(?:(?:Mc|Mac|O['’]|D['’])?[{_UP}][{_LO}'’-]+|[{_UP}]{{2,}}))(?![{_AZ}0-9@])")
+# 和平常的词同形的英文姓：跟在名后面、大写开头的才算（「Sarah Brown」）
+_SURNAMES_EN = set("""brown green white black hall hill wood woods cook turner wright fox price khan ali campbell evans robinson thompson moore field fields rice ross cox day best little small
+short sharp bush banks waters rivers brooks parks moss burns wells cole carr ford webb hunt gill mills barnes watts lamb wise power hughes singh bird boyle cross farmer gardner parsons""".split())
+_LOW_NEXT = re.compile(r"[ ](?P<w>[a-z]+)(?![A-Za-z0-9@'’-])")
+_HYPHEN_NEXT, _HYPHEN_BEFORE = re.compile(rf"-(?P<w>[{_AZ}][{_AZ}'’]+)(?![0-9@])"), re.compile(rf"(?<![{_AZ}0-9'’.@-])(?P<w>[{_AZ}][{_AZ}'’]+)-$")
+_WORD_BEFORE = re.compile(rf"(?<![{_AZ}0-9'’.@-])(?P<w>[{_AZ}][{_AZ}'’]+)[ ]$")
+_TWO_BEFORE = re.compile(rf"(?<![{_AZ}0-9'’.@-])(?P<w>[{_UP}][{_AZ}'’]+[ ][{_UP}][{_AZ}'’]+)[ ]$")
+# 名字前面大写开头、却不是名字的词：打招呼的、叫家里人的、身份
+_NOT_GIVEN = _NOT_SURNAMES - NAME_WORDS | set("""hiya heya howdy cheerio ciao hola bonjour hallo apologies oi goodnight xoxo congrats greetings btw fyi asap attn sadly luckily
+fortunately emailing texting manager director boss coach teacher tutor agent chef host ceo cto cfo coo vp hr president chairman engineer uncle aunt auntie granny grandma grandpa nanny grandad mummy daddy cousin nephew niece landlord landlady""".split())
+# 一句开头的 Will、May 后面跟着名字：再后面是汉字、标点、变了形的动词的，是一个人的名（「Will Lee is …」），不是「Will Lee come?」
+_FINITE_NEXT = re.compile(r"(?:['’]s)?(?:[ ]?[一-鿿]|[ ](?:is|was|has|had|does|did|said|will|would|can|could|should|[a-z]+ed|[a-z]+s)(?![a-z])|[ ]?(?:[,.;:)]|\n|$))")
+_WHEN_BEFORE = re.compile(r"(?:(?<![A-Za-z])(?i:in|on|since|last|next|this|by|until|till|from|of|during|early|late|mid)|[0-9](?:st|nd|rd|th)?)[ ]$")
+# 单写的名前面有这些：说的是姓这个的另一个人（「Mr Lee」对 Lee Marsden）
+_TITLED_BEFORE = re.compile(r"(?<![A-Za-z])(?:(?i:mr|mrs|dr|prof|mx|professor|doctor)|M[sS]|Miss|MISS|Sir|Madam|Lord|Lady|Judge|Captain|Officer|Sergeant|Detective"
+                            r"|Inspector|Reverend|Rev)(?:\.[ ]?|[ ])(?:[A-Z]\.?[ ])?$")
+_FAMILY_BEFORE = re.compile(rf"(?<![{_AZ}'’-])(?P<w>[{_AZ}][{_AZ}'’-]+)(?:,[ ]?|[ /])$")
+_SUFFIXED_EN = re.compile(rf"(?P<v>[{_AZ}][{_AZ}'’. -]*[{_AZ}])[ ]?[{_SUFFIX_ZH}]")          # 「Amy姐」
 _INITIAL = re.compile(r"[ ][A-HJ-Z](?![A-Za-z'’])\.?")
 
 
@@ -3133,25 +3248,51 @@ def _pinyin_surnames() -> set[str]:
     return {"".join(c) for s in (*_ALL_SURNAMES, *_COMPOUND) for c in product(*map(_syllables, s))}
 
 
+def _surname_titled(v: str) -> str | None:
+    """「张总」「欧阳老师」这样姓连着称呼的：那个姓；不是：None。"""
+    n = _surname_len(v)
+    return v[:n] if n and re.fullmatch(f"{_ROLE_ZH}|[{_SUFFIX_ZH}]", v[n:]) else None
+
+
+def _halves(w: str) -> list[str]:
+    """名、姓用横线连着的（emma-jane、dubois-laurent）：整个和每一半。"""
+    return [w, *(x for x in w.split("-") if len(x) > 1)] if "-" in w else [w]
+
+
 def _parts(v: str) -> tuple[list[str], list[str]]:
-    """一个人名拆成（姓的写法，名的写法），小写：张明远 → ([张, zhang], [明远, mingyuan])，Sarah Whitfield → ([whitfield], [sarah])。
-    「Mr Stone」只有姓；不像人名的、张总这样的都是空的。"""
-    v = normalize(v).strip()
-    if (m := _TITLED_EN.fullmatch(v)) and re.fullmatch(r"[A-Za-z][A-Za-z'’-]+", m["v"]):
+    """一个人名拆成（姓的写法，名的写法），小写、去掉音标：张明远 → ([张, zhang], [明远, mingyuan])，Zoë J. Whitfield → ([whitfield], [zoe])，
+    David 张 → ([张, zhang], [david])。姓后面接着写中间的名（Ana Lucia Moura → ([moura, lucia], [ana])）：单写的时候和姓一样，不知道说的是谁。
+    名、姓用横线连着的，头一半的名也是他（Emma-Jane Smith → ([smith, jane], [emma-jane, emma])），别的半截和姓一样。
+    「Tony 张总」和「Tony 张」一样。「Mr Stone」「J. Stone」只有姓；不像人名的、张总这样的都是空的。"""
+    v = normalize(v).translate(_BARE).strip()
+    if (m := _TITLED_EN.fullmatch(v)) and re.fullmatch(rf"[{_AZ}][{_AZ}'’-]+", m["v"]):
         return [m["v"].lower()], []
     v = _untitled(v) or v
     if re.fullmatch(r"[一-鿿]{2,4}", v):
         v = key(v)
         n = _surname_len(v)
-        if not n or re.fullmatch(f"{_ROLE_ZH}|[{_SUFFIX_ZH}]", v[n:]):
+        if not n or _surname_titled(v):
             return [], []
         return tuple([x, *dict.fromkeys("".join(c) for c in islice(product(*map(_syllables, x)), 64))] for x in (v[:n], v[n:]))
-    words = v.lower().split()
-    if not (2 <= len(words) <= 4 and all(re.fullmatch(r"[a-z][a-z'’-]+", w) for w in words)) or re.fullmatch(_TITLE_EN, words[0], re.I):
+    if m := re.fullmatch(rf"(?P<en>[{_AZ}][{_AZ}'’-]+)[ ]?(?P<zh>[一-鿿]{{1,6}})|(?P<zh2>[一-鿿]{{1,6}})[ ]?(?P<en2>[{_AZ}][{_AZ}'’-]+)", v):
+        (en, *half), zh = _halves((m["en"] or m["en2"]).lower()), key(m["zh"] or m["zh2"])          # 「David 张」「David 张明远」
+        zh = _surname_titled(zh) or zh
+        if zh in _ALL_SURNAMES or zh in _COMPOUND:
+            return [zh, *dict.fromkeys("".join(c) for c in product(*map(_syllables, zh))), *half[1:]], [en, *half[:1]]
+        family, names = _parts(zh)
+        return ([*family, *half[1:]], [en, *half[:1], *names]) if family else ([], [])
+    if not re.fullmatch(rf"[{_AZ}][{_AZ}'’-]*(?:(?:[ ]|\.[ ]?)[{_AZ}][{_AZ}'’-]*){{1,5}}", v):
         return [], []
+    words, small = [w for w in _words_en(v) if len(w) > 1], _PARTICLES.split("|")                # 缩写的名（J.）不算
+    if not words or re.fullmatch(_TITLE_EN, words[0], re.I) or len(words) > 4 and any(w[0].islower() and w not in small for w in v.split()):          # 「the lady at the front desk」
+        return [], []
+    if len(words) == 1:
+        return words, []
     if words[0] in _pinyin_surnames() and all(map(_pinyin, words[1:])) and (len(words) > 2 or words[1] not in _pinyin_surnames()):
         return [words[0]], ["".join(words[1:])]                # ZHANG MINGYUAN
-    return [words[-1]], [words[0]]
+    first, last = (words[-1], words[0]) if words[0] in _FAMILY_FIRST else (words[0], words[-1])
+    (first, *half), last = _halves(first), _halves(last)
+    return [*last, *(x for w in words[1:-1] if w not in small for x in _halves(w)), *half[1:]], [first, *half[:1]]
 
 
 def _pinyin(w: str) -> bool:
@@ -3190,17 +3331,70 @@ def _surname_before(text: str, a: int) -> int:
     return a - len(last) if last in _COMPOUND or (last in _SURNAMES and last != "祝") else a
 
 
-def _whole_en(text: str, a: int, b: int, family: frozenset[str]) -> tuple[int, int]:
-    """英文、拼音的名连着姓：连姓一起（「Sarah Jones」「Li Mingyuan」是同名的另一个人）。姓在前的（「Thornton, Emma J.」）只认 family 里的姓。"""
-    for _ in range(2):
-        if (m := _NEXT_WORD.match(text, b)) and m["w"].lower() not in _NOT_SURNAMES:
-            b = m.end()
-    if (m := _WORD_BEFORE.search(text, max(0, a - 20), a)) and m["w"].lower() in _pinyin_surnames() and _pinyin(key(text[a:b])):
+def _words_en(v: str) -> list[str]:
+    """里面的英文词，小写、去掉音标。"""
+    return [_bare_en(w) for w in re.findall(rf"[{_AZ}][{_AZ}'’-]*", v)]
+
+
+def _bare_en(w: str) -> str:
+    """一个英文词拿去对名单的样子：小写、去掉音标。"""
+    return w.translate(_BARE).lower().replace("’", "'")
+
+
+def _nameish(w: str) -> bool:
+    """连在认得的人旁边的一个词（小写的）像不像名字：不是常用词，或者常拿来当名字、是拼音的姓。"""
+    return w not in _NOT_GIVEN and (not _en_common(w) and (not public(w) or key(w) in CITY_KEYS) or w in PLAIN_NAMES or w in NAME_WORDS or w in _pinyin_surnames())
+
+
+def _name_before(text: str, a: int, b: int) -> int:
+    """认得的人单写的名、姓（text[a:b]）前面连着的别的名字从哪里开始（「Kim Lee」）；没有就是 a。句首大写的平常词（「Dear Lee」「Thanks Lee」）不算；
+    前面还有小写的英文词的，不是句首，大写就算。小写的只认常见的名（「kim lee」）。"""
+    m = _WORD_BEFORE.search(text, max(0, a - 24), a)
+    if not m or (w := m["w"].lower()) in _NOT_GIVEN or w in _EN_LEAD:
+        return a
+    if m["w"][0].islower():
+        return m.start() if w in PLAIN_NAMES and text[a].islower() else a
+    if w in _NOT_SURNAMES:                                                   # May、Will、April
+        return m.start() if _FINITE_NEXT.match(text, b) and not _WHEN_BEFORE.search(text, max(0, m.start() - 8), m.start()) else a
+    return m.start() if _nameish(w) or not public(w) and re.search(r"[a-z][ ]$", text[max(0, m.start() - 2):m.start()]) else a
+
+
+def _namesakes(text: str, forms: _Forms) -> Iterator[tuple[str, str]]:
+    """汉字的名、简称前面连着一个姓的：（名，连着姓的），「陈晓月」对「李晓月」的「晓月」、对「晓月科技」的「晓月」。只拿来看这个名是不是还有别人也有，
+    所以不管它在那串汉字里是不是自己成一段。"""
+    text = simplified(text)
+    for form in forms.candidates(fold(text)[0]):
+        if (form.part or form.derived) and len(form.s) > 1 and _han(form.s[0]):
+            at = text.find(form.s)
+            while at >= 0:
+                if (x := _surname_before(text, at)) < at:
+                    yield form.s, text[x:at + len(form.s)]
+                at = text.find(form.s, at + 1)
+
+
+def _whole_en(text: str, a: int, b: int, family: frozenset[str], single: bool = True, sure: bool = False) -> tuple[int, int]:
+    """英文、拼音的名、姓（text[a:b]）旁边还连着别的名字：是另一个人，连着的一起（「Sarah Jones」「Kim Lee」「LINA CHEN」「Lee-Ann」「Li Mingyuan」）。
+    姓在前的（「Thornton, Emma J.」）只认 family 里的姓。single 是假的（名和姓都写全了）：只看用横线连着的（「Angela Chen-Wu」）。
+    sure：他在词典里就只写了这一个词，后面的平常词（「Claude Code」）不算。"""
+    joined = lambda m: m and (_nameish(w := m["w"].lower()) and m["w"][0].isupper() and text[a].isupper() or w in PLAIN_NAMES)      # noqa: E731
+    if joined(m := _HYPHEN_NEXT.match(text, b)):
+        b = m.end()
+    if joined(m := _HYPHEN_BEFORE.search(text, max(0, a - 24), a)):
         a = m.start()
-    elif (m := _FAMILY_BEFORE.search(text, max(0, a - 24), a)) and (w := m["w"].lower().replace("’", "'")) in family and (m["w"][0].isupper() or not _en_common(w)):
+    if not single:
+        return a, b
+    for _ in range(2):
+        if (m := _NEXT_WORD.match(text, b)) and (w := m["w"].lower()) not in _NOT_SURNAMES and (not sure or _nameish(w)) or text[a].islower() and (m := _LOW_NEXT.match(text, b)) and m["w"] in PLAIN_NAMES:
+            b = m.end()
+    if (m := _WORD_BEFORE.search(text, max(0, a - 20), a)) and m["w"][0].isupper() and m["w"].lower() in _pinyin_surnames() and _pinyin(key(text[a:b])):
+        a = m.start()
+    elif (m := _FAMILY_BEFORE.search(text, max(0, a - 24), a)) and (w := _bare_en(m["w"])) in family and (m["w"][0].isupper() or not _en_common(w)):
         a = m.start()
         if m := _INITIAL.match(text, b):
             b = m.end()
+    else:
+        for _ in range(2):
+            a = _name_before(text, a, b)
     return a, b
 
 
@@ -3278,7 +3472,6 @@ class _Known:
 
 # ── 和平常的词同形的英文名：每一处是不是人，问本机模型（Pseudonymizer.spots、settle；gateway.worded）──
 
-_AZ, _UP = "A-Za-zÀ-ÖØ-öø-ÿ", "A-ZÀ-ÖØ-Þ"
 _EN_WORD = re.compile(rf"(?<![{_AZ}])(?<![{_AZ}]['’])[{_AZ}]+(?![{_AZ}])")
 
 
@@ -3293,10 +3486,10 @@ def _a_word(text: str, a: int, b: int) -> bool:
 
 _TITLE_BEFORE = re.compile(r"(?<![A-Za-z])(?:Mr|Mrs|Ms|Miss|Dr|Prof)\.?[ ](?:[A-Z]\.?[ ])?$")
 # 后面连着写的姓：「Okafor」「McCarthy」「O'Connor」「de Souza」「Müller」
-_NAME_AFTER = re.compile(rf"(?:[ ]{{1,2}}|-)(?:[A-HJ-Z]\.?[ ])?(?P<w>(?:(?:de|da|di|del|della|dos|van|von|der|den|la|le|bin|ten|ter)[ ]){{0,3}}"
-                         rf"(?:[{_UP}](?=[{_AZ}]*[a-zß-ÿ])[{_AZ}]+(?:['’-][{_AZ}]{{2,}})*|[{_UP}]['’][{_UP}][{_AZ}]+|[{_UP}]{{2,}}))(?![{_AZ}@])")
+_NAME_AFTER = re.compile(rf"(?:[ ]{{1,2}}|-)(?:[A-HJ-Z]\.?[ ])?(?P<w>(?:(?:{_PARTICLES})[ ]){{0,3}}"
+                         rf"(?:[{_UP}](?=[{_AZ}]*[{_LO}])[{_AZ}]+(?:['’-][{_AZ}]{{2,}})*|[{_UP}]['’][{_UP}][{_AZ}]+|[{_UP}]{{2,}}))(?![{_AZ}@])")
 _LOW_AFTER = re.compile(r"[ ](?P<w>[a-z]{4,})(?![A-Za-z0-9@])")                # 都小写的：「grace okafor」
-_NAME_BEFORE = re.compile(r"(?<![A-Za-z'’.-])(?:(?P<w>[A-Z][a-z'’-]+)[ -]|[A-Z]\.[ ]?)$")                                       # 前面连着写的名、缩写
+_NAME_BEFORE = re.compile(rf"(?<![{_AZ}'’.-])(?:(?P<w>[{_UP}][{_LO}'’-]+)[ -]|[A-Z]\.[ ]?)$")                                       # 前面连着写的名、缩写
 # 写法像名字：大写开头，后面不是小写的英文词（「Dean of Research」「Will you come」）；月份、季节旁边还不能是数字（「3 May」「Summer 2026」）
 _LIKE_NAME = re.compile(r"(?!(?:(?<=[0-9])|(?<=[0-9][ ])|(?<=[0-9](?:st|nd|rd|th)[ ])){0})(?!{0}[ ]?[0-9])[A-Z][A-Za-z]*(?![A-Za-z]|[ ][a-z])".format(_MONTH))
 _LOGIN = re.compile(rf"(?<!(?i:april))(?<!(?i:august))(?<!(?i:june|july))(?<!(?i:may))(?<!(?i:spring|summer|autumn|winter))[0-9]")      # 「like88」「grace2」是用户名；「May2026」不是
@@ -3340,7 +3533,7 @@ def _span(text: str, a: int, b: int, low: int, high: int, family: frozenset[str]
     for _ in range(2):
         if b + 1 in people and text[b] in " -":
             b = people[b + 1]
-        elif b + 2 in people and text[b:b + 2] == ", " and text[a:b].lower() in family:
+        elif b + 2 in people and text[b:b + 2] == ", " and _bare_en(text[a:b]) in family:
             b = people[b + 2]
         elif (m := _NAME_AFTER.match(text, b, high)) and not known(m["w"], m.end()) and (not m["w"].isupper() or text[a:b].isupper()):
             b = whole(m.end())
@@ -3348,7 +3541,7 @@ def _span(text: str, a: int, b: int, low: int, high: int, family: frozenset[str]
             b = m.end()
     if (m := _NAME_BEFORE.search(text, max(low, a - 24), a)) and (not m["w"] or not known(m["w"], a) and (not _en_common(m["w"]) or m["w"].lower() in PLAIN_NAMES)):
         a = m.start()
-    elif (m := _FAMILY_BEFORE.search(text, max(low, a - 24), a)) and m["w"].lower() in family and m["w"][0].isupper():
+    elif (m := _FAMILY_BEFORE.search(text, max(low, a - 24), a)) and _bare_en(m["w"]) in family and m["w"][0].isupper():
         a = m.start()
     return a, b
 
@@ -3663,10 +3856,14 @@ _NAME_PARTS = re.compile(r"[ ]?\(([^()]+)\)$|[ ]?[/|][ ]?|(?<=[一-鿿])[ ]?[-_ 
 
 def name_parts(v: str) -> list[str]:
     """列成人物的一个写法里写着几个名字（「王芳（Fiona）」「Fiona Wang (王芳)」「王芳/Fiona」「王芳 | 设计部」）：像名字的那几截；
-    写的只是一个名字的，返回空。"""
+    写的只是一个名字的，返回空；英文名加一个姓的（「Tony 张」「Tony 张总」）是一个名字。"""
+    if m := re.fullmatch(rf"[{_AZ}'’-]+[ ]?([一-鿿]+)|([一-鿿]+)[ ]?[{_AZ}'’-]+", normalize(v).strip()):
+        zh = key(m[1] or m[2])
+        if zh in _ALL_SURNAMES or zh in _COMPOUND or _surname_titled(zh):
+            return []
     parts = [x.strip() for x in _NAME_PARTS.split(normalize(v)) if x and x.strip()]
     names = [x for x in parts if re.fullmatch(r"[一-鿿]{2,4}", x) and (_surname_len(x) or _named_zh(x))
-             or re.fullmatch(r"[A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+){0,2}", x) and not (" " not in x and _en_common(x))]
+             or re.fullmatch(r"[A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+){0,2}", x) and not (" " not in x and _en_common(x) and x.lower() not in PLAIN_NAMES | NAME_WORDS)]
     return names if len(parts) > 1 and names else []
 
 
@@ -3711,14 +3908,72 @@ def _target_forms(cat: str, name: str, also: tuple[str, ...], v: str, person: bo
             if gap := v[idx[k - 1] + 1:idx[k]] or " " * _camel(v, idx[k]):          # 「GreenLeaf」也写成「Green Leaf」
                 gaps.setdefault(k, set()).update(gap)
         capital = cat in (ME, *PERSONS) and " " in v and all(_two_ways(w) or w in _FUNCTION for w in v.lower().split())
-        out.append((_Form(s, cat, name, also, said=v, short=short, first=named, cased=cased, word=word, gaps=gaps, capital=capital), True))
+        out.append((_Form(s, cat, name, also, said=v, short=short, first=named, cased=cased, word=word, gaps=gaps, capital=capital,
+                          derived=cat in _THINGS and not named and s not in map(key, (name, *also))), True))
     if person or cat == ME:              # 拼音本身是公开的名字的不要（「小米」的 xiaomi）
         out += [(_Form(p, cat, name, also), False) for p in pinyin_forms(v) if p not in PUBLIC_KEYS]
     elif cat in ("地点", "地址"):                 # 汉字的地名，文里写成拼音（「Shicheng Lanting Hotel」）
-        out += [(_Form(p, cat, name, also), False) for p in _place_pinyin(v)]
+        out += [(_Form(p, cat, name, also, derived=True), False) for p in _place_pinyin(v)]
     elif cat in ("公司", "机构", "项目", OTHER) and re.fullmatch(r"[一-鿿]{2,4}", s):      # 单位名、项目名写成拼音（「Qingwu Technology」）
-        out += [(_Form(p, cat, name, also), False) for p in _han_pinyin(s, 5)]
+        out += [(_Form(p, cat, name, also, derived=True), False) for p in _han_pinyin(s, 5)]
     return tuple(out)
+
+
+@lru_cache(maxsize=512)
+def _org_spans(text: str) -> tuple[tuple[int, int, str], ...]:
+    """按尾巴认出的单位名占的地方：（开始，结束，类别），可能重叠（_orgs）。"""
+    found, orig, text = [], text, simplified(text)        # 繁体按简体认（「離開公司」「相關公司」），位置不变
+    for m in _ORG_TAIL_ZH.finditer(text):
+        x, y = m.start(), m.end()
+        while x > max(0, m.start() - 12) and _han(text[x - 1]):
+            x -= 1
+        while y < min(len(text), m.end() + 4) and _han(text[y]):
+            y += 1
+        cuts = set(accumulate(map(len, _segment(text[x:y])), initial=x))
+        if m.end() not in cuts and not (text[m.end()] == "里" and {m.end() - 1, m.end() + 1} <= cuts):
+            continue                   # 「大学生」「高中文」；分成「局里」「所里」的算
+        start = m.start("tail") if m.start() not in cuts and m.start("tail") in cuts else m.start()
+        # 「高科技公司」：名字从「公司」前面往前找；「博爱医院」「北京师范大学」分词是一段：从种类前面找
+        a = _zh_org_name(text, start)
+        if a == start and (n := re.search(r"(?<![A-Za-z0-9'’&-])((?:[A-Z][A-Za-z'’-]+[ ]){0,3}[A-Z][A-Za-z'’-]+)[ ]?$", text[:a])):
+            words = n[1].split(" ")
+            k = max((i + 1 for i, w in enumerate(words) if w.lower() in _PLAIN_EN | _EN_LEAD), default=0)
+            if words[k:] and _en_org_name(words[k:]):
+                a = n.start(1) + sum(len(w) + 1 for w in words[:k])   # 「Call Whitcombe诊所」：从「Call」后面算
+        if a < start and not public(text[a:start]):     # 「字节跳动科技有限公司」
+            found.append((a, m.end(), _ORG_TAILS_ZH[m["tail"]]))
+    text = orig
+    for m in _ORG_TAIL_EN.finditer(text):
+        if span := _en_org(text, m):
+            found.append((*span, _ORG_TAILS_EN[m["tail"]]))
+    return tuple(found)
+
+def _en_org(text: str, m: re.Match) -> tuple[int, int] | None:
+    """英文单位名占的地方（_orgs）。尾巴在后：往前收首字母大写的词（种类并进尾巴，名字最多 4 个词），碰到表单上的词、虚词就停；
+    名字只有一个英文常用词的不算（「Royal Hotel」「Cheap Hotel deals」）。尾巴在前（「Hotel Rivoli Vienna」「University of Northbridge」）：往后收。"""
+    tail = m["tail"]
+    if tail in _ORG_FIRST_EN or tail in _ORG_OF_EN:
+        at = m.end() + (3 if tail in _ORG_OF_EN and text.startswith(" of", m.end()) else 0)
+        words, ends = [], [at]
+        while len(words) < 4 and (n := _EN_NAME_AFTER.match(text, ends[-1])) and n["w"].lower() not in _PLAIN_EN:
+            words.append(n["w"])
+            ends.append(n.end())
+        if (tail in _ORG_FIRST_EN or at > m.end()) and words and _en_org_name(words) and not _branded([tail, *words]):
+            return m.start(), ends[-1]
+    words, starts = [], [m.start()]
+    while len(words) < 7 and (n := _EN_NAME_BEFORE.search(text, 0, starts[0])):
+        if n["w"] != "&" and n["w"].lower() in _PLAIN_EN | _EN_LEAD and n["w"].lower() not in _ORG_KINDS_EN:
+            break
+        words.insert(0, n["w"])
+        starts.insert(0, n.start())
+    while words and words[0] == "&":
+        words, starts = words[1:], starts[1:]
+    names = list(words)
+    while names and names[-1].lower() in _ORG_KINDS_EN:
+        names.pop()
+    if not names or len(names) > 4 or not _en_org_name(names) or _branded([*words, tail]):
+        return None                    # 「Didsbury Premier Inn」：带着人人都知道的牌子
+    return starts[0], m.end()
 
 
 class Pseudonymizer:
@@ -3741,6 +3996,7 @@ class Pseudonymizer:
         self.scanned: list[dict] = []
         self.guessed: list[tuple[str, str]] = []
         self._guessed_at, self._guessed_forms = 0, []
+        self._rivals: dict[str, set[str]] = {}                                # 程序在要发的字里认出来的单位（notice）：写法（全称、简称）→ 有它的几家的全称
         self._again: dict[str, dict[int, set[str]]] = {}                      # 规则删过的值（_note）：头 4 个字 → 多长 → 哪几个，别处再出现也删（_repeated）
         self._wiped: list[str] = []                                           # 再看一遍列出来的密码：哪一条消息里有都删
         self._unsure: dict[str, tuple[str, str, tuple[str, ...]]] = {}      # 和平常的词同形的人名（小写）：是谁（_forms）
@@ -3748,6 +4004,11 @@ class Pseudonymizer:
         # 两头的符号、群名后面的人数不算名字的一部分（tidy）：「青栎发货群(6)」和「青栎发货群」是一个。节名不是固定的那几类的，记成其他：节名自己会说出是谁
         entries = [(cat if cat in (ME, *CATEGORIES) else OTHER, values) for cat, values in dictionary.entries]
         entries = [(cat, values, list(dict.fromkeys(tidy(cat, v) for v in values))) for cat, values in entries]
+        # 「Amy老师」：名字是 Amy；「子轩妈妈」是另一个人，词典里没有子轩的，另算一个
+        kin = dict.fromkeys(bare for cat, _, new in entries for v in new if _OF_SOMEONE.search(v) and (bare := _title_off(cat, v)))
+        entries = [(cat, old, list(dict.fromkeys(_himself(cat, v) for v in new))) for cat, old, new in entries]
+        there = {key(v) for _, _, new in entries for v in new}
+        entries += [(PERSONS[0], [v], [v]) for v in kin if key(v) not in there]
         pending = list(dict.fromkeys(tidy(OTHER, v) for v in dictionary.pending))
         self._named = {key(v) for _, old, new in entries for v in [*old, *new]}
         keep = [v for v in dictionary.keep if key(v) not in self._named and len(key(v)) >= 2]
@@ -3764,8 +4025,9 @@ class Pseudonymizer:
         rows = {**{key(v): (OTHER, v, (v,)) for v in pending if not self._let(OTHER, v)}, **self._dict}
         # 词典 > 记住的事 > 备忘里的同音写法 > 这个对话已有的代号 > 本地模型列的实体 > 词典「待确认」；同一个写法归谁看 _owner_of
         targets = [(cat, new[0], tuple(new), v, True) for cat, _, new in entries for v in new]
-        self._remembered = {key(v) for _, v in self._split(memory)}
-        mem = [(*d, v, d[0] in PERSONS) for cat, v in self._split(memory) if not self._let(cat, v)
+        told = [(cat, _himself(cat, v)) for cat, v in self._split(memory)]
+        self._remembered = {key(v) for _, v in told}
+        mem = [(*d, v, d[0] in PERSONS) for cat, v in told if not self._let(cat, v)
                for d in [self._dict.get(key(v), (cat, v, (v,)))]]
         targets += mem
         targets += [(*rows[key(name)], h, True) for h, name in heard if key(name) in rows]
@@ -3777,15 +4039,18 @@ class Pseudonymizer:
         kinds = {c: {key(v) for cat, v in entities if cat in c} for c in (PERSONS, ("地点", "地址"))}
         spots = kinds["地点", "地址"] - kinds[PERSONS]
         self._seen = [(OTHER, v, (v,), v, False) for v in seen if key(v) not in NAME_WORDS and not self._public(v, "地点" if key(v) in spots else "")]
-        self._known = self._people(self._targets)
-        self._apply_forms = self._known.forms
-        self._name_forms = _Forms(f for f in self._apply_forms if f.cat not in WHOLE)
-        self._listed_keys = {f.s for f in self._apply_forms}
+        self._know()
         self._memory_forms = _Forms(self._forms(mem))
         whole = [(cat, name, also, v) if key(v) in self._named else (cat, (u := _unlabeled(cat, v)), (u,), u)
                  for cat, name, also, v, _ in self._targets if cat in WHOLE]
         self._whole_forms = _Forms(self._forms([(*t, False) for t in whole if not self._not_number(t[0], t[3])]))
         self._keep_forms = _Forms(form for v in dict.fromkeys(self._kept.values()) for form, _ in _target_forms(KEEP, v, (v,), v, False, False, True, False))
+
+    def _know(self) -> None:
+        self._known = self._people(self._targets)
+        self._apply_forms = self._known.forms
+        self._name_forms = _Forms(f for f in self._apply_forms if f.cat not in WHOLE)
+        self._listed_keys = {f.s for f in self._apply_forms}
 
     def _let(self, category: str, v: str) -> bool:
         """「不换」里写了这个词，整个相等。列成人物的只认他自己写的：程序写进去的压不过「列成人物」。"""
@@ -3884,8 +4149,56 @@ class Pseudonymizer:
             if found[k].shared:                   # 列的「Zhang Wei」就是词典里的张伟：从它推出来的「Wei Zhang」也是他，不算两个人
                 roots = [found.get(r[3]) for r in rows]
                 found[k] = self._owner_of([(replace(r[0], cat=o.cat, name=o.name, also=o.also) if r[3] != k and o and not o.shared else r[0], *r[1:]) for r, o in zip(rows, roots)])
+        for k in self._rivals.keys() & found.keys():          # 推出来的简称，要发的字里还有另一家也是它
+            form = found[k]
+            if form.derived and self._another(k, form.name):
+                found[k] = replace(form, name=form.said or k, also=(), shared=True, exact=())
         self._shared |= {k for k, form in found.items() if form.shared}
         return list(found.values())
+
+    def _another(self, k: str, name: str) -> bool:
+        """写法 k 是不是还有别家也有：不是 name，也不是它的全称、简称、别的叫法。"""
+        name = key(name)
+        return any(other != k and name not in other and other not in name and other not in self._rivals.get(name, ()) for other in self._rivals.get(k, ()))
+
+    def notice(self, texts: list[str]) -> None:
+        """换以前先把要发的每一段看一遍（和先换哪一段没有关系）：里面的密码记下来，别的几段里单写也删；程序照尾巴认出来的单位，见 _name_rivals。"""
+        for text in texts:
+            self.recall(text)
+        self._name_rivals(texts)
+
+    def _name_rivals(self, texts: Iterable[str]) -> None:
+        """记下程序照尾巴认得出的单位（_org_spans），和简称后面连着说明是另一家的（_other_org）。一个简称两家都有的，
+        哪家的代号都不用。"""
+        before = {k: set(v) for k, v in self._rivals.items()}
+        for text in map(normalize, texts):
+            orgs = [(cat, text[a:b]) for a, b, cat in _org_spans(text)]
+            orgs = [(cat, v) for cat, v in dict.fromkeys(orgs) if not self._public(v, cat)]
+            for cat, v in orgs:
+                for w in (v, *_aliases(cat, v)):
+                    for form, _ in _target_forms(cat, v, (v,), w, False, False, False, False):
+                        self._rivals.setdefault(form.s, set()).add(key(v))
+            for forms in (self._name_forms, _Forms(self._forms(self._short_targets(orgs)))):
+                for w, v in _namesakes(text, forms):
+                    if key(v) not in self._listed_keys:
+                        self._rivals.setdefault(w, set()).add(key(v))
+                for a, b, form in _finds(text, forms):
+                    v = text[a:b]
+                    if form.part and key(v) != form.s and not re.search("[0-9_]", v):          # 同名的另一个人（「Zoe Chen」对 Zoe Holt）
+                        words = _words_en(v)
+                        if not (len(words) > 1 and (self._who(words, "," in v, self._known) or not all(w == form.s or _nameish(w) or w in _SURNAMES_EN for w in words))):
+                            self._rivals.setdefault(form.s, set()).add(key(v))
+                    elif form.derived and form.shared and key(v) != form.s:                       # 简称后面、前面连着别的（_other_org）
+                        self._rivals.setdefault(form.s, set()).add(key(v))
+        if new := {k for k, v in self._rivals.items() if v != before.get(k)}:
+            self._guessed_at = -1
+            if new & (self._listed_keys | {key(w) for w in self._known.given}):
+                self._know()
+
+    @staticmethod
+    def _short_targets(orgs: Iterable[tuple[str, str]]) -> list[tuple]:
+        """程序认出来的单位名和它们的简称。"""
+        return [(cat, v, (v,), w, False) for cat, v in orgs for w in (v, *_aliases(cat, v))]
 
     @staticmethod
     def _owner_of(rows: list[tuple[_Form, bool, bool, str, bool]]) -> _Form:
@@ -3931,10 +4244,10 @@ class Pseudonymizer:
         return form if gaps == form.gaps and first == form.first else replace(form, gaps=gaps, first=first)
 
     def _people(self, targets) -> _Known:
-        """认得的人。他的名和别的单位、地方、项目推出来的简称一样（「何思远」和「思远文化」的「思远」）：当他的名认，不当简称。"""
-        forms, given, surnames, free, last = self._forms(targets), {}, {}, {}, {}
+        """认得的人。他的名和一家单位、一个地方、一个项目推出来的简称一样（「何思远」和「思远文化」的「思远」）：不知道说的是谁，自己一个代号；
+        连着姓的（「王思远」）还是一个人。"""
+        forms, given, surnames, free, last, unsure = self._forms(targets), {}, {}, {}, {}, set()
         whole = {f.s: f for f in forms}
-        derived = lambda f: not f.first and not f.shared and f.cat != ME and f.cat not in PERSONS and f.s != key(f.name)      # noqa: E731
         for cat, name, also, v, _ in targets:
             if (cat == ME or cat in PERSONS) and (f := whole.get(key(v))):      # 同一个人的拼音写法（ZHANG MINGYUAN）算词典里那个
                 if f.shared or f.cat != ME and f.cat not in PERSONS:
@@ -3943,14 +4256,16 @@ class Pseudonymizer:
                 surnames.setdefault(f.name, set()).update(family)
                 for w in names:
                     given.setdefault(w, {})[f.name] = f
-                    if (key(w) not in whole or derived(whole[key(w)])) and not _ordinary(w, family) and not _two_ways(w):
-                        free[w] = _Form(key(w), "", w, (), part=True)
+                    if (key(w) not in whole or whole[key(w)].derived) and not _ordinary(w, family) and not _two_ways(w):
+                        free[w] = _Form(key(w), "", w, (), part=True, shared=key(w) in whole or key(w) in self._rivals)
+                    elif key(w) in whole and whole[key(w)].derived:          # 不当名来认的（和平常的词同形：Rowan）：照样不知道说的是谁
+                        unsure.add(key(w))
                 for w in family:                   # 认得出来的英文的姓（_last）
                     if (not _han(w[0]) and key(w) not in whole and len(w) >= 4 and w not in _pinyin_surnames() and (not _en_common(w) or w in PLAIN_NAMES)
                             and not _two_ways(w) and not public(w)):
                         last[w] = _Form(key(w), "姓名", w, ())
         every, mine = frozenset().union(*surnames.values()), {f.s for f in free.values()}
-        return _Known(_Forms([*(f for f in forms if f.s not in mine), *(replace(f, family=every) for f in free.values())]), given, surnames, every,
+        return _Known(_Forms([*(replace(f, shared=True) if f.s in unsure else f for f in forms if f.s not in mine), *(replace(f, family=every) for f in free.values())]), given, surnames, every,
                       _Forms(last.values()))
 
     def _protected(self, text: str) -> list[Piece]:
@@ -3982,13 +4297,13 @@ class Pseudonymizer:
         """找到的一处（v：原文里占的那一段）写成什么。v 和这个写法是同一个名字、同一个号的（same_name），用它的代号；词典里写了的名字，
         在哪儿隔开都认（「JackMa」「Jack Ma」）。占得更宽的（名字嵌在用户名里：zhangsan88、zotero_lihua88；larch-api）、隔开的地方不一样的
         （「Lina」对「Li Na」）、几个人都有的写法：自己一个代号，换回来还是原来的写法。"""
-        if form.part:
-            return self._part(form.name, v, known) if key(v) == form.s else self._whole(v, known)
+        if form.part or form.cat in (ME, *PERSONS) and key(v) != form.s and re.search("[ -]", v):          # 后一种：旁边还连着别的名字（「LINA CHEN」）
+            return self._whole(v, known) if key(v) != form.s else self._part(form.name, v, known, form.shared)
         if form.shared:
             f = next((f for k, f in form.exact if same_name(f.cat, k, v)), None)
             return self._target(f.cat, f.name, f.also) if f else self.book.code(form.cat, v, self.turn)
         same = key(v) == form.s
-        if not form.said and _han(form.name[0]) and re.fullmatch("[A-Z][a-z]+", v):          # 「Lina」对「李娜」：读音一样，没有词的边界，不当成一个人
+        if not form.said and _han(form.name[0]) and re.fullmatch("[A-Z]([a-z]+|[A-Z]+)", v):          # 「Lina」「LINA」对「李娜」：读音一样，没有词的边界，不当成一个人
             return self.book.code(form.cat if form.cat != ME else "姓名", v, self.turn)
         if same and (form.digits and form.cat not in _MARKED or same_name(form.cat, v, form.said or form.s)
                      or not re.search("[0-9]", v) and (not form.said or form.s in self._named)):
@@ -4014,6 +4329,7 @@ class Pseudonymizer:
         def find(text):
             for m in rx.finditer(text):
                 g = next((g for g in _SECRET_GROUPS if g in rx.groupindex and m.group(g)), 0)
+                self._note(text, *m.span(g))
                 yield self._drop(kind, m.start(g), m.end(g))
         return find
 
@@ -4048,26 +4364,38 @@ class Pseudonymizer:
                     spans += _pw_near_box(plain, m.end(), min([clauses[k][2], *(x.start() for x in names[n + 1:n + 2])]), clauses, owned)
                 low = max(low, ends.get(m.start(), m.end()))
             for a, b in lists.settle(text, spans, base):
-                self._note(text[a:b])
+                self._note(text, a, b)
                 yield self._drop(PASSWORD, a, b)
             base += len(text)
         return find
 
-    def recall(self, text: str) -> None:
-        """前几轮他说过的话（原文，只在本机看）：里面写着的密码这一轮再出现也删。"""
-        removed, text = self.removed, normalize(text)
-        self.removed = []
-        for _ in self._passwords(text)(text):
-            pass
-        self.removed = removed
+    def _login_urls(self, text: str) -> Iterator[tuple[int, int, str]]:
+        """网址里写着「用户:密码@」的：照别的网址换（_url），冒号到 @ 的那一段是密码，别处再出现也删。"""
+        for m in _SCHEME_URL.finditer(text):
+            if ":" in (m["user"] or ""):
+                user, _, word = m["user"].partition(":")
+                for v in {word, unquote(word)} - {user}:          # 和用户名一样的：别处写的是用户名、项目名
+                    self._note(v)
+                yield self._url(text, m, m["scheme"])
 
-    def _note(self, value: str) -> None:
-        """记下规则删掉的一处，一处里列着几个的一个一个记：带字母又带数字、带符号的 4 个字以上，汉字 4 个字以上，光是数字的 4 位以上、不像年份。
-        光是字母的不记：平常的词太多；说密码是什么的话（「我的生日」「手机号后六位」）也不记，别处说的多半就是生日、手机号。"""
+    def recall(self, text: str) -> None:
+        """他在这个对话里说过的话（原文，只在本机看）：里面当密码删的（_secret_rules），要发的字里再出现也删。"""
+        ps = self._protected(text := normalize(text))          # 前几轮发出去的那一份里，换过的、删掉的不看
+        with self._peek():
+            for _, find in self._secret_rules(text):
+                ps = _sub(ps, find)
+
+    def _note(self, text: str, a: int = 0, b: int | None = None) -> None:
+        """记下规则删掉的一处（text[a:b]），一处里列着几个的一个一个记：带字母又带数字、带符号的 4 个字以上，光是数字的 4 位以上、不像年份；
+        光是汉字的 4 个字以上，要原文是用「是」「改成」「叫」说出来的（_PW_SAID_ZH）：冒号、换行后面的多半是说明（「密码：手机验证」）。
+        光是字母的不记：平常的词太多；说密码是什么的话（「我的生日」「手机号后六位」）也不记，别处说的多半就是生日、手机号。程序里的变量名（$DB_PASS）不是值。"""
+        value = text[a:b]
+        said = bool(_PW_SAID_ZH.search(simplified(text[max(0, a - 12):a])))
         parts = [m.group() for m in re.finditer(r"[^\s、,/|&]+", value) if not _pw_other(value[m.start():m.end() + 8], 0)]
-        for v in {x.strip(" <>()[]{}\"'`:;,") for x in (value, *parts)}:
+        for v in {x.strip(" <>()[]{}\"'`:;,") for x in (value, *parts, *(re.sub("[了啊呀吧哦呢啦]$", "", x) for x in (value, *parts)))}:
             han, digits = re.fullmatch("[一-鿿]+", v), re.fullmatch("[0-9]+", v)
-            if len(v) < 4 or v in SECRET or public(v) or _PW_TOLD.search(v) and not re.search(r"[!-~]{4}", v) or re.fullmatch(r"(?:19|20)[0-9]{2}", v) or not (han or digits or _pw_odd(v)):
+            if (len(v) < 4 or v in SECRET or public(v) or _PW_TOLD.search(v) and not re.search(r"[!-~]{4}", v) or re.fullmatch(r"(?:19|20)[0-9]{2}", v)
+                    or not re.search(r"[^\W_]", v) or re.fullmatch(r"\$(?:\{\w+\}?|[A-Z]+(?:_[A-Z]+)+)", v) or not (said if han else digits or _pw_odd(v))):
                 continue
             k = key(v)
             k = v if len(k) < 4 or k.isascii() and k.isalpha() else k          # 「oak!」「wu#qing」去掉符号就是平常的词：照原样找
@@ -4119,6 +4447,9 @@ class Pseudonymizer:
     def _gitleaks(self, rule) -> Finder:
         def find(text):
             for a, b in secret_rules.matches(rule, text):
+                self._note(text, a, b)
+                if rule.id == "curl-auth-user":                  # 「用户:密码」
+                    self._note(text[a:b].partition(":")[2])
                 yield self._drop(f"gitleaks:{rule.id}", a, b)
         return find
 
@@ -4144,9 +4475,10 @@ class Pseudonymizer:
         按尾巴认的单位名。放行的规则（_release）都压不过它们。"""
         with self._peek():
             return [*((a, b, f.cat in (ME, "姓名", *PERSONS)) for a, b, f in _hits(text, forms)),
+                    *((a, b, False) for a, b, _ in _hits(text, self._guesses())),
                     *((a, b, True) for find in (self._called, self._last) for a, b, _ in find(text, known)),
                     *((a, b, False) for a, b, _ in [*self._ruled(text), *self._his_numbers(text)]),
-                    *((a, b, False) for a, b, cat in self._org_spans(text) if not self._public(text[a:b], cat))]
+                    *((a, b, False) for a, b, cat in _org_spans(text) if not self._public(text[a:b], cat))]
 
     def _release(self, text: str, forms: list[_Form], known: _Known) -> Iterator[tuple[int, int, str]]:
         """放行：「不换」里的词、官方表格的编号（_form_names）、漏洞和标准的编号（_public_ids）原样留着，后面的都不动它。
@@ -4617,14 +4949,14 @@ class Pseudonymizer:
         以后和本地模型列的一样交给 secretary/names.py 判断。词典、列的名字正好是它的，照那个的类别；把它包在里面、和它交叉的，
         里面有人名的，让给那个名字（_names），代号旁边的零头再由 _glue 并进去；里面是地方、单位、项目的名字（「<岚溪县>文化旅游局」），
         整个换成一个单位。尾巴要在分词的一段的末尾：「大学生」「科技园」不算。"""
-        found = self._org_spans(text)
+        found = _org_spans(text)
         names = _hits(text, self._apply_forms) if found else []
         last = 0
         for a, b, cat in sorted(found, key=lambda f: (f[0], -f[1])):
             v = text[a:b]
             if a < last or self._public(v, cat):
                 continue
-            same = next((f for x, y, f in names if (x, y) == (a, b)), None)
+            same = next((f for x, y, f in names if (x, y) == (a, b) and not (f.shared and f.s != key(v))), None)
             if not same and any(x < b and a < y and not (a <= x and y <= b)
                                 or a <= x and y <= b and f.cat not in _THINGS and not _same_kind(f.cat, cat) for x, y, f in names):
                 continue                   # 词典、列的名字把它包在里面或者交叉；里面有人名（「<薇薇>花店」「<Sarah> Rivoli Hotel」）
@@ -4641,70 +4973,16 @@ class Pseudonymizer:
                 yield a, b, self._code(cat, v)
             last = b
 
-    def _org_spans(self, text: str) -> list[tuple[int, int, str]]:
-        """按尾巴认出的单位名占的地方：（开始，结束，类别），可能重叠（_orgs）。"""
-        found, orig, text = [], text, simplified(text)        # 繁体按简体认（「離開公司」「相關公司」），位置不变
-        for m in _ORG_TAIL_ZH.finditer(text):
-            x, y = m.start(), m.end()
-            while x > max(0, m.start() - 12) and _han(text[x - 1]):
-                x -= 1
-            while y < min(len(text), m.end() + 4) and _han(text[y]):
-                y += 1
-            cuts = set(accumulate(map(len, _segment(text[x:y])), initial=x))
-            if m.end() not in cuts and not (text[m.end()] == "里" and {m.end() - 1, m.end() + 1} <= cuts):
-                continue                   # 「大学生」「高中文」；分成「局里」「所里」的算
-            start = m.start("tail") if m.start() not in cuts and m.start("tail") in cuts else m.start()
-            # 「高科技公司」：名字从「公司」前面往前找；「博爱医院」「北京师范大学」分词是一段：从种类前面找
-            a = _zh_org_name(text, start)
-            if a == start and (n := re.search(r"(?<![A-Za-z0-9'’&-])((?:[A-Z][A-Za-z'’-]+[ ]){0,3}[A-Z][A-Za-z'’-]+)[ ]?$", text[:a])):
-                words = n[1].split(" ")
-                k = max((i + 1 for i, w in enumerate(words) if w.lower() in _PLAIN_EN | _EN_LEAD), default=0)
-                if words[k:] and _en_org_name(words[k:]):
-                    a = n.start(1) + sum(len(w) + 1 for w in words[:k])   # 「Call Whitcombe诊所」：从「Call」后面算
-            if a < start and not public(text[a:start]):     # 「字节跳动科技有限公司」
-                found.append((a, m.end(), _ORG_TAILS_ZH[m["tail"]]))
-        text = orig
-        for m in _ORG_TAIL_EN.finditer(text):
-            if span := self._en_org(text, m):
-                found.append((*span, _ORG_TAILS_EN[m["tail"]]))
-        return found
-
-    def _en_org(self, text: str, m: re.Match) -> tuple[int, int] | None:
-        """英文单位名占的地方（_orgs）。尾巴在后：往前收首字母大写的词（种类并进尾巴，名字最多 4 个词），碰到表单上的词、虚词就停；
-        名字只有一个英文常用词的不算（「Royal Hotel」「Cheap Hotel deals」）。尾巴在前（「Hotel Rivoli Vienna」「University of Northbridge」）：往后收。"""
-        tail = m["tail"]
-        if tail in _ORG_FIRST_EN or tail in _ORG_OF_EN:
-            at = m.end() + (3 if tail in _ORG_OF_EN and text.startswith(" of", m.end()) else 0)
-            words, ends = [], [at]
-            while len(words) < 4 and (n := _EN_NAME_AFTER.match(text, ends[-1])) and n["w"].lower() not in _PLAIN_EN:
-                words.append(n["w"])
-                ends.append(n.end())
-            if (tail in _ORG_FIRST_EN or at > m.end()) and words and _en_org_name(words) and not _branded([tail, *words]):
-                return m.start(), ends[-1]
-        words, starts = [], [m.start()]
-        while len(words) < 7 and (n := _EN_NAME_BEFORE.search(text, 0, starts[0])):
-            if n["w"] != "&" and n["w"].lower() in _PLAIN_EN | _EN_LEAD and n["w"].lower() not in _ORG_KINDS_EN:
-                break
-            words.insert(0, n["w"])
-            starts.insert(0, n.start())
-        while words and words[0] == "&":
-            words, starts = words[1:], starts[1:]
-        names = list(words)
-        while names and names[-1].lower() in _ORG_KINDS_EN:
-            names.pop()
-        if not names or len(names) > 4 or not _en_org_name(names) or _branded([*words, tail]):
-            return None                    # 「Didsbury Premier Inn」：带着人人都知道的牌子
-        return starts[0], m.end()
-
     def _org_shorts(self, text: str) -> Iterator[tuple[int, int, str]]:
-        """程序认出来的单位名的简称（_org_bare：「Fernhill」「明德」）：用那个单位名的代号。"""
+        """程序认出来的单位名的简称（_org_bare：「Fernhill」「明德」）：用那个单位名的代号。只在名字、称呼、姓都换过以后剩下的字里找。"""
         for a, b, form in _hits(text, self._guesses()):
             yield a, b, self._found(form, text[a:b], self._known)
 
     def _guesses(self) -> list[_Form]:
         """guessed 里的单位名和它们的简称的写法（最后一查也用）。"""
         if self._guessed_at != len(self.guessed):
-            self._guessed_forms = self._forms([(cat, v, (v,), s, False) for cat, v in self.guessed for s in (v, *_aliases(cat, v))])
+            given = {key(w) for w in self._known.given}          # 也是认得的人的名：不知道说的是谁
+            self._guessed_forms = _Forms(replace(f, shared=True) if f.derived and f.s in given else f for f in self._forms(self._short_targets(self.guessed)))
             self._guessed_at = len(self.guessed)
         return self._guessed_forms
 
@@ -4721,7 +4999,7 @@ class Pseudonymizer:
             if sure + bool(m or of) < 2:
                 continue
             if longer is None:
-                longer = [(x, y) for x, y, _ in [*self._org_spans(text), *_hits(text, self._name_forms)]]
+                longer = [(x, y) for x, y, _ in [*_org_spans(text), *_hits(text, self._name_forms)]]
             if any(x <= a and b <= y and (x, y) != (a, b) for x, y in longer):
                 continue
             yield a, b, self._code("地点", text[a:b])
@@ -4798,7 +5076,7 @@ class Pseudonymizer:
                 yield a, b, self._found(form, text[a:b], known)
 
     def _name_rules(self, forms: list[_Form], known: _Known, log: list[dict] | None = None) -> list[tuple[str, Finder]]:
-        """找名字的三步：名字、称呼、姓。换、最后一查、再看一遍都用它；查到的记进 log。"""
+        """找名字的四步：名字、称呼、姓，程序认出来的单位名的简称。换、最后一查、再看一遍都用它；查到的记进 log。"""
         def noted(find: Finder) -> Finder:
             def run(text):
                 for a, b, new in find(text):
@@ -4806,51 +5084,70 @@ class Pseudonymizer:
                         log.append({"value": (self.book.get(new) or {"value": text[a:b]})["value"], "code": new, "found": text[a:b]})
                     yield a, b, new
             return run
-        return [("名字", noted(lambda t: self._names(t, forms, known))), ("称呼", noted(lambda t: self._called(t, known))), ("姓", noted(lambda t: self._last(t, known)))]
+        return [("名字", noted(lambda t: self._names(t, forms, known))), ("称呼", noted(lambda t: self._called(t, known))), ("姓", noted(lambda t: self._last(t, known))),
+                ("单位名的简称", noted(self._org_shorts))]
 
     def _look(self, ps: list[Piece], forms: list[_Form], known: _Known, log: list[dict]) -> str:
         """换过一遍以后再找一遍名字（最后一查、再看一遍）：放行的先锁住，再照 _name_rules 找，长的名字赢，零头并进代号。"""
         for _, find in [("不换", lambda t: self._release(t, forms, known)), *self._name_rules(forms, known, log)]:
             ps = _sub(ps, find)
-        return _join(self._glue(self._longer(ps, forms, known)))
+        return _join(self._glue(self._longer(ps, _Forms([*forms, *self._guesses()]), known)))
 
     def _whole(self, v: str, known: _Known) -> str:
-        """英文的名连着姓（_whole_en）：名和姓都对得上认得的一个人（「Thornton, Emma J.」），用他的代号；不然是另一个人（「Sarah Jones」）。
-        嵌在用户名里的（mingyuan88）是一个账号。"""
-        words = [w.lower().replace("’", "'") for w in re.findall(r"[A-Za-z][A-Za-z'’-]+", v)]
-        pairs = ((words[0], words[-1]), (words[1], words[0])) if len(words) > 1 else ()
-        who = {f.name: f for g, s in pairs for f in known.given.get(g, {}).values() if s in known.family[f.name]}
+        """英文的名连着姓（_whole_en）：名和姓都对得上认得的一个人（「Thornton, Emma J.」），用他的代号；不然是另一个人（「Sarah Jones」「Kim Lee」）。
+        中间夹着他没有的名的（「Lee Ann Marsden」），也是另一个人。嵌在用户名里的（mingyuan88）是一个账号。"""
         if re.search("[0-9_]", v):
             return self.book.code("账号", v, self.turn)
-        f = next(iter(who.values())) if len(who) == 1 else None
+        words = _words_en(v)
+        if len(words) < 2:                               # 「李明远」对张明远
+            return self.book.code("人物", v, self.turn)
+        f = self._who(words, "," in v, known)
         return self._target(f.cat, f.name, f.also) if f else self.book.code("人物", v, self.turn)
 
-    def _part(self, w: str, v: str, known: _Known) -> str:
-        """认得的人只写了一部分。只写名、对得上的只有一个人：他的代号。只写姓（「张总」「陈阿姨」「Mr Zhang」）、几个人同名：不知道是谁，
-        另给一个代号，换回原来的写法。"""
+    @staticmethod
+    def _who(words: list[str], turned: bool, known: _Known) -> _Form | None:
+        """英文的一串名和姓（小写的；turned：姓在前面）是认得的哪一个人。"""
+        first, last = (words[1], words[0]) if turned else (words[0], words[-1])
+        rest = [w for w in words if w not in (first, last)]
+        who = {f.name: f for g, s in ((first, last), (last, first)) for f in known.given.get(g, {}).values() if s in known.family[f.name]}
+        if len(who) != 1:
+            return None
+        f = next(iter(who.values()))
+        his = {w for x in (f.name, *f.also) for w in _words_en(normalize(x))}
+        return f if all(w in his or len(w) == 1 and (len(his) < 3 or w in {x[0] for x in his}) for w in rest) else None
+
+    def _part(self, w: str, v: str, known: _Known, unsure: bool = False) -> str:
+        """认得的人只写了一部分。只写名、对得上的只有一个人：他的代号。只写姓（「张总」「陈阿姨」「Mr Zhang」）、几个人同名、unsure（名前面是 Mr，说的是
+        姓这个的；和一家单位的简称一样）：不知道是谁，另给一个代号，换回原来的写法。"""
         who = [*known.given.get(w, {}).values()]
-        return self._target(who[0].cat, who[0].name, who[0].also) if len(who) == 1 else self.book.code("姓名", v, self.turn)
+        return self._target(who[0].cat, who[0].name, who[0].also) if len(who) == 1 and not unsure else self.book.code("姓名", v, self.turn)
 
     def _called(self, text: str, known: _Known) -> Iterator[tuple[int, int, str]]:
         """称呼、落款这种位置上认得的人的名和姓（_calls）：「Hi Lei」「Dear Mr Zhang」「陈阿姨」「小张」「祝好\n建国」。"""
         out: list[tuple[int, int, str]] = []
-        for rx in known.calls(text):
-            for m in rx.finditer(text):
-                (a, b), v = m.span("v"), m["v"]
-                if (v[0] != "姓" and not _own_word(text, a, b)) if _han(v[0]) else v.lower() in _FUNCTION and not v[0].isupper():
+        for rx in known.calls(bare := simplified(text.translate(_BARE))):
+            for m in rx.finditer(bare):
+                (a, b), w = m.span("v"), m["v"].lower().replace("’", "'")          # w：去掉音标，拿去对是谁；换回来的是原文那几个字
+                v = text[a:b]
+                if (v[0] != "姓" and not _own_word(text, a, b)) if _han(v[0]) else w in _FUNCTION and not v[0].isupper():
                     continue
                 x, y = (a, b) if _han(v[0]) else _whole_en(text, a, b, known.every)
                 if not any(x < q and p < y for p, q, _ in out):
-                    out.append((x, y, self._part(v.lower().replace("’", "'"), v, known) if (x, y) == (a, b) else self._whole(text[x:y], known)))
+                    out.append((x, y, self._part(w, v, known, not _han(v[0]) and bool(_TITLED_BEFORE.search(text, max(0, a - 16), a)))
+                                if (x, y) == (a, b) else self._whole(text[x:y], known)))
         yield from sorted(out)
 
     def _last(self, text: str, known: _Known) -> Iterator[tuple[int, int, str]]:
         """认得的人的英文的姓单独写（「Whitcombe 一家」「the Nairs」「Nair 回邮件了」）：首字母大写的才算（「the turner」不算）；不是英文常用词、
-        不是拼音的姓。不知道说的是谁（家里人、同姓的几个人），另给一个代号（「姓名」），换回原来的写法。称呼、落款里的（「Mr Nair」「Nair, P.」）
-        由「称呼」那一步先认。"""
-        for a, b, form in _hits(text, known.last):
-            if text[a].isupper():
-                yield a, b, self.book.code("姓名", text[a:b], self.turn)
+        不是拼音的姓。不知道说的是谁（家里人、同姓的几个人），另给一个代号（「姓名」），换回原来的写法；旁边还连着别的名字的（「Kim Whitcombe」）一起换。
+        称呼、落款里的（「Mr Nair」「Nair, P.」）由「称呼」那一步先认。"""
+        at = 0
+        for a, b, _ in _hits(text, known.last):
+            if text[a].isupper() and a >= at:
+                x, y = _whole_en(text, a, b, frozenset())
+                x = max(x, at)
+                yield x, y, self.book.code("姓名", text[a:b], self.turn) if (x, y) == (a, b) else self._whole(text[x:y], known)
+                at = y
 
     def _everyone(self) -> _Known:
         """认得的人，加上这一轮到现在代号表里新有的。"""
@@ -4861,8 +5158,8 @@ class Pseudonymizer:
         （「Mr Stone」）、紧跟在人的代号后面的（「<人物1> Bell」）里 _two_ways 的；写着身份的（「同事 Priya」「老师 Austin」），不是平常的词也问。
         「不换」里的、公开网站的网址里的不算。认得的人的名、姓后面多一个 s 的（「Graces email」「the Bakers」）也算，s 不算进去。"""
         known, n, out = self._everyone(), 0, []
-        mine = {*self._unsure, *known.given, *known.every, *(w for c in self.book.codes if c["category"] == "姓名" for w in c["value"].lower().split())}
-        titled = {m[m.lastgroup].lower() for t in texts for m in _BY_TITLE.finditer(t)}
+        mine = {*self._unsure, *known.given, *known.every, *(w for c in self.book.codes if c["category"] == "姓名" for w in _words_en(c["value"]))}
+        titled = {m[m.lastgroup].lower() for t in texts for m in _BY_TITLE.finditer(t.translate(_BARE))}
         ours = {w for w in mine if _two_ways(w)}
         kept = {k for k, program in self._kept if not (program and k in self._unsure)}
         words = (NAME_WORDS | ours | {w for w in titled if _two_ways(w)}
@@ -4903,14 +5200,19 @@ class Pseudonymizer:
         for cat, name, also, v, _ in self._targets:
             if cat in PERSONS and (p := _parts(v)) and p[0] and not p[1]:
                 alone.setdefault(p[0][0], (cat, name, also))
+        found: list[list[tuple[int, int, int]]] = []                     # 每一段里的人名：（开始，结束，编号）
         for i, text in enumerate(texts):
             here = [s for s in spots if s.text == i]
-            people, stops = [s for s in here if s.n not in ordinary], [s.a for s in here if s.n in ordinary]
-            done, at = "", 0
+            people, stops, at = [s for s in here if s.n not in ordinary], [s.a for s in here if s.n in ordinary], 0
+            found.append([])
             for s in people:
-                if s.a < at:
-                    continue                                             # 「Will Stone」：前一个的姓
-                a, b = _span(text, s.a, s.b, at, next((x for x in stops if x > s.a), len(text)), known.every, {x.a: x.b for x in people})
+                if s.a >= at:                                            # 「Will Stone」：前一个的姓
+                    a, at = _span(text, s.a, s.b, at, next((x for x in stops if x > s.a), len(text)), known.every, {x.a: x.b for x in people})
+                    found[-1].append((a, at, s.n))
+        namesakes = {w for text, spans in zip(texts, found) for a, b, _ in spans if len(ws := _words_en(text[a:b])) > 1 and not self._who(ws, "," in text[a:b], known) for w in ws}
+        for text, spans in zip(texts, found):
+            done, at = "", 0
+            for a, b, n in spans:
                 v, w = text[a:b], key(text[a:b])
                 if w in self._shared:
                     new = self.book.code("姓名", v, self.turn)
@@ -4919,11 +5221,12 @@ class Pseudonymizer:
                 elif not v.isalpha():
                     new = self._whole(v, known)
                 elif len(who := [*known.given.get(w, {}).values()]) == 1:
-                    new = self._target(who[0].cat, who[0].name, who[0].also)
+                    # 前面是 Mr 的（n 是 0）、别处有同名的另一个人的：不知道是不是他
+                    new = self._target(who[0].cat, who[0].name, who[0].also) if n and w not in namesakes else self.book.code("姓名", v, self.turn)
                 elif who := self._unsure.get(w) or alone.get(w):
                     new = self._target(*who)
                 else:
-                    new = self.book.code("姓名" if _two_ways(w) or public(w) else "人物", v, self.turn, (w, w.title(), w.upper()))
+                    new = self.book.code("姓名" if _two_ways(w) or public(w) else "人物", v, self.turn, (v.lower(), v.title(), v.upper()))
                 self.scanned.append({"value": v, "code": new, "found": v})
                 done += text[at:a] + new
                 at = b
@@ -4995,13 +5298,17 @@ class Pseudonymizer:
     def rules(self, text: str, guess: bool = True) -> list[tuple[str, Finder]]:
         """apply 按这个次序一样一样换：（名字，找法）。scripts/pseudonym_stats.py 按名字数每一样换了几处。
         guess：程序自己认单位名（_orgs）；plain_name 不用它（认出来的单位名要留给 names.py 判断）。"""
-        return [*[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[:2]],
-                *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
-                *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]], ("密钥:密码", self._passwords(text)), ("密钥:又出现的密码", self._repeated),
+        return [*self._secret_rules(text), ("密钥:又出现的密码", self._repeated),
                 ("网址", self._scheme_urls), ("git 地址", self._regex(_GIT_SSH, "网址")), ("邮箱", self._regex(_EMAIL, "邮箱")), ("邮箱 at 写法", self._emails_at),
                 ("不带协议的网址", self._bare_urls), ("中文网址", self._han_urls), ("不换", lambda t: self._release(t, self._apply_forms, self._known)), ("列的整段", self._listed), ("标签", self._labelled),
-                *self._shapes(), *([("单位名", self._orgs), ("单位名的简称", self._org_shorts)] if guess else []), *self._name_rules(self._apply_forms, self._known),
+                *self._shapes(), *([("单位名", self._orgs)] if guess else []), *self._name_rules(self._apply_forms, self._known),
                 ("班级", self._regex(_CLASS, "机构")), ("写明的号码", self._his_numbers), ("留着的数（日期、金额、版本号）", self._keep_numbers), ("中文数字", self._zh_numbers), ("长数字", self._numbers)]
+
+    def _secret_rules(self, text: str) -> list[tuple[str, Finder]]:
+        """删密钥、密码的规则（recall 也走这几样）：删掉的都记下（_note），别处再出现也删（_repeated）。"""
+        return [*[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[:2]],
+                *[("密钥:gitleaks", self._gitleaks(rule)) for rule in secret_rules.rules_for(text)],
+                *[(f"密钥:{kind}", self._secrets(rx, kind)) for kind, rx in _SECRETS[2:]], ("密钥:密码", self._passwords(text)), ("网址里的密码", self._login_urls)]
 
     def _shapes(self) -> list[tuple[str, Finder]]:
         """名字以前的那些规则：记住的事，和按写法认的号码、设备、地址。"""
@@ -5025,6 +5332,8 @@ class Pseudonymizer:
         """换成代号。coded：历史里已经换过的几段，这个对话的代号照认；不是的，原文里长得像代号的写法（网页上写着「<人物1>」）换成〈人物1〉，
         换回的时候不会当成代号。"""
         text = CODE_RE.sub(lambda m: m.group() if coded and self.book.get(canonical(m)) else f"〈{m['cat']}{m['n']}〉", normalize(text))
+        if guess:
+            self._name_rivals([text])
         ps = self._protected(text)
         for _, find in self.rules(text, guess):
             ps = _sub(ps, find)
@@ -5037,30 +5346,38 @@ class Pseudonymizer:
         known = self._everyone()
         others = [(cat, v) for cat, v in others if cat in GLOBAL and not self._public(v, "" if cat in PERSONS else cat)]
         forms = _Forms(known.forms + self._forms([*self._seen, *[(cat, v, (v,), s, cat in PERSONS and s == v) for cat, v in others
-                                                                  for s in (v, *_aliases(cat, v))]]) + self._guesses())
+                                                                  for s in (v, *_aliases(cat, v))]]))
         ps = [q for t, done in _sub([(normalize(text), False)], self._wipe) for q in ([(t, True)] if done else self._protected(t))]
         return self._look(_sub(ps, self._repeated), forms, known, self.caught)
 
     def scan(self, text: str, items: Iterable[tuple[str, str]]) -> str:
         """发出前再看一遍（gateway.py 第 7 步：本地模型只看要发的这一段，列出还剩的名字、号码、密码）：密码删掉；别的和一开始就列了的一样，
-        当成这一轮列的，照最后一查的办法（_look）再找一遍，记进 scanned。列的是认得的一家单位、一个项目、一个地方的简称（「青石」对「青石科技」，
-        同一类里只有一个包着它）：用它的代号。人人都知道的、「不换」里的不换。"""
+        当成这一轮列的，照最后一查的办法（_look）再找一遍，记进 scanned。列的是认得的一家单位、一个项目、一个地方的简称的（_short_for）：用它的代号。
+        人人都知道的、「不换」里的不换。"""
         items = [(cat, tidy(cat, normalize(v).strip())) for cat, v in items]
         self._wiped += [v for cat, v in items if cat == PASSWORD and re.search(r"\S", _PW_LABEL.sub("", _PW_WEAK.sub("", simplified(v))))]          # 光是「密码」「密码框」的不是值
         ps = _sub([(normalize(text), False)], self._wipe)
         items = [x for x in items if x[0] != PASSWORD]
-        known = [*self._targets, *self._coded()]
-        listed = []
-        for t in self._listing(items):
-            cat, v = t[0], t[3]
-            same = {} if cat in PERSONS or re.search("[0-9]", v) else \
-                {identity(k[0], k[1]): k for k in known if _FAMILY.get(cat) and _FAMILY.get(k[0]) == _FAMILY[cat] and key(v) in key(k[3]) and not re.search("[0-9]", k[1])}
-            listed.append((*next(iter(same.values()))[:3], v, False) if len(same) == 1 else t)
-        self._targets = [*self._targets, *self._with_aliases(listed)]
+        listed = self._listing(items)
+        known = {(cat, name): (cat, name, also) for cat, name, also, *_ in [*self._targets, *self._coded(), *listed]}
+        self._targets = [*self._targets, *self._with_aliases([(*long, t[3], False) if (long := self._short_for(t[0], t[3], known.values())) else t for t in listed])]
         ps = _sub(ps, lambda t: self._around_codes(t, [x for x in items if x[0] in WHOLE]))
         ps = [q for t, done in ps for q in ([(t, True)] if done else self._protected(t))]
         known = self._everyone()
         return self._look(ps, known.forms, known, self.scanned)
+
+    @staticmethod
+    def _short_for(cat: str, v: str, known: Iterable[tuple[str, str, tuple[str, ...]]]) -> tuple[str, str, tuple[str, ...]] | None:
+        """列的 v 是不是认得的（known：类别，真名，别的写法）里一家的简称：同一类，那个名字去掉尾巴正好就是它（_aliases），别的名字里也没有一个有它
+        （英文看整个词；「青石科技研发部」包着「青石科技」，不算别的）。认不准的返回 None，它自己一个代号：认成两家，云端只是看不出是一家；
+        认成一家，回答就是错的。"""
+        if cat not in _FAMILY or cat in PERSONS or re.search("[0-9]", v):
+            return None
+        k, word = key(v), re.compile(rf"(?<![{_AZ}0-9]){re.escape(normalize(v))}(?![{_AZ}0-9])", re.I)
+        has = [t for t in known if key(t[1]) != k and any(k in key(x) if _han(v[0]) else word.search(normalize(x)) for x in (t[1], *t[2]))]
+        same = [t for t in has if _FAMILY.get(t[0]) == _FAMILY[cat] and k in {key(s) for x in (t[1], *t[2]) for s in _aliases(t[0], x)}]
+        long = min(same, key=lambda t: len(key(t[1])), default=None)
+        return long if long and all(key(long[1]) in key(t[1]) for t in has) else None
 
     def _around_codes(self, text: str, items: list[tuple[str, str]]) -> Iterator[tuple[int, int, str]]:
         """再看一遍列的整段地址、号码里夹着换好的代号的（「Unit 5, <地址1>」）：露着的是门牌、号码的一截，连代号换成一个新代号。
