@@ -33,13 +33,13 @@ from bisect import bisect_right
 from datetime import timezone
 from email.message import Message
 from email.parser import BytesHeaderParser
-from email.policy import default as default_policy
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
 from collectors.drain import Mark, NotNow, drain, each, said
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
+from local_helper.textview import MAIL
 
 log = logging.getLogger("collectors.imap_mail")
 CHUNK = 20
@@ -54,10 +54,7 @@ imaplib._MAXLINE = 10_000_000
 
 
 def _header(headers: Message, name: str) -> str:
-    try:
-        return str(headers.get(name) or "")
-    except Exception:  # noqa: BLE001  写坏了的头，email 库什么错都可能抛：用原样的那一行
-        return next(str(v) for k, v in headers.raw_items() if k.lower() == name.lower())
+    return str(headers.get(name) or "")
 
 
 def _ms(date: str) -> int | None:
@@ -81,7 +78,7 @@ def email_to_record(raw: bytes, source: str, received_ms: int | None = None,
 
     采集时间和信的时间一样，不写现在，也不写邮箱记的收到时间：总账按它排先后，从哪个文件夹取、再取几遍都是它，才认得出是同一版。"""
     sha = hashlib.sha256(raw).hexdigest()
-    headers = BytesHeaderParser(policy=default_policy).parsebytes(raw)
+    headers = BytesHeaderParser(policy=MAIL).parsebytes(raw)
     payload = {k: v for k, h in
                (("subject", "Subject"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("date", "Date"),
                 ("message_id", "Message-ID")) if (v := _header(headers, h).strip())}
