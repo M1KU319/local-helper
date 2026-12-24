@@ -192,12 +192,12 @@ def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> Non
 def _forget(ctx: Ctx, cur: Cursor, p: Projector, erase: dict) -> None:
     """一条删除记录：它清空的每条记录，以前投影出来的（所有版本）清掉，再按现在的当前版本重投（窗外没删的版本还在的话）。
     不看 wants：内容清空了，按内容判断要不要的投影器（时间序列）认不出来了；clear 按完整的身份删自己投影出来的。
-    reindex：同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的）。"""
+    同一句话去重后进检索的消息，留在检索里的那条被删了：换成没删的那几条（erase.py 删的时候挑好的，记在 erase_lists）。"""
     for r in cur.execute("SELECT DISTINCT ON (source_id, kind, ext_id) * FROM records WHERE erased_by = %s"
                          " ORDER BY source_id, kind, ext_id, seq", (erase["seq"],)).fetchall():
         _refresh(ctx, cur, p, r, _versions(cur, r))
-    for seq in erase["payload"].get("reindex", []):
-        rec = cur.execute("SELECT * FROM records WHERE seq = %s", (seq,)).fetchone()
+    for rec in cur.execute("SELECT r.* FROM erase_lists l JOIN records r ON r.seq = ANY(l.reindex) WHERE l.erase_seq = %s ORDER BY r.seq",
+                           (erase["seq"],)).fetchall():
         _apply(ctx, cur, p, rec, True)
     p.erased()
 

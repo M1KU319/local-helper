@@ -717,13 +717,13 @@ def touches_erased(conn: Connection | Cursor, found: list[dict] | None, since: i
     只能写的时候自己认。不看带没带 --turns：那是删不删已经写好的几轮；还没写的，写进去就是把删掉的又写回来。"""
     if not found:
         return False
-    erases = conn.execute("SELECT seq, payload->'segment_starts' AS starts FROM records WHERE source_id = %s AND kind = %s"
-                          " AND seq > %s", (SOURCE, ERASE, since)).fetchall()
+    erases = conn.execute("SELECT r.seq, l.segment_starts FROM records r JOIN erase_lists l ON l.erase_seq = r.seq"
+                          " WHERE r.source_id = %s AND r.kind = %s AND r.seq > %s", (SOURCE, ERASE, since)).fetchall()
     if not erases:
         return False
     erased = conn.execute("SELECT seq, source_id, kind, t_event FROM records WHERE erased_by = ANY(%s)",
                           ([e["seq"] for e in erases],)).fetchall()
-    hit = _hit(conn, found, erased, {x for e in erases for x in e["starts"] or []})
+    hit = _hit(conn, found, erased, {x for e in erases for x in e["segment_starts"]})
     return any(hit(e) for e in found)
 
 
@@ -1038,7 +1038,6 @@ def report(p: Plan) -> dict:
         "summaries": p.summaries,
         "turns": {**p.turns, "erased": bool(p.scope.turns and (p.turns["referencing"] or p.turns["checks"]))},
         "scrubbed": sorted(x for _, kind, x in p.scrubbed if kind == TURN),     # 留着、擦掉了几个字的问答：对话/第几轮
-        "reindex": p.reindex,
         "transcripts": p.transcripts,
         "names": p.names,
         "memory": {k: len(v) for k, v in p.memory.items()},
@@ -1146,12 +1145,11 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoded: dict
         lines.append(_version(v.head, v.frames, e.sha, v.mime, v.name, now))
     tz = int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
     lines.append({"source": SOURCE, "kind": ERASE, "ext_id": f"{now}-{secrets.token_hex(4)}", "t_event_ms": now,
-                  "t_captured_ms": now, "tz_offset_min": tz,
-                  # segment_starts：重切以前含被删帧的片段的第一帧（touches_erased 认片段用；片段这时已经重切了）
-                  "payload": {"by": by, **rep, "segment_starts": p.segments}})
+                  "t_captured_ms": now, "tz_offset_min": tz, "payload": {"by": by, **rep}})
     for device in sorted({d for d, _ in p.scrub}):
         ingest.append_records(conn, store, device, [x for d, x in p.scrub if d == device], max_bytes)
     seq = ingest.append_records(conn, store, DEVICE, lines, max_bytes)[-1]
+    cur.execute("INSERT INTO erase_lists (erase_seq, segment_starts, reindex) VALUES (%s, %s, %s)", (seq, p.segments, p.reindex))
 
     erased = [r["seq"] for r in p.rows]
     cur.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:' || seq, erased_by = %s"

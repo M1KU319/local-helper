@@ -7,3 +7,14 @@ CREATE TABLE screenpipe_ranges (
   t_from    timestamptz NOT NULL,
   t_to      timestamptz NOT NULL
 );
+
+-- 一次删除牵涉到的编号，只有数字，没有内容。不写进删除记录：删的时间长了有几万个，一条记录最多 512 KB，放不下就整个删不成
+CREATE TABLE erase_lists (
+  erase_seq      bigint PRIMARY KEY,      -- 哪一条删除记录
+  segment_starts bigint[] NOT NULL,       -- 重切以前含被删帧的屏幕片段的第一帧：片段重切以后，靠它认出哪些回答用过（erase.touches_erased）
+  reindex        bigint[] NOT NULL        -- 换进检索的消息：同一句话去重后留在检索里的那条被删了，换成没删的这几条（projections._forget）
+);
+INSERT INTO erase_lists
+SELECT seq, coalesce((SELECT array_agg(x::bigint) FROM jsonb_array_elements_text(payload->'segment_starts') x), '{}'),
+       coalesce((SELECT array_agg(x::bigint) FROM jsonb_array_elements_text(payload->'reindex') x), '{}')
+FROM records WHERE source_id = 'local-helper' AND kind = 'ledger.erase';

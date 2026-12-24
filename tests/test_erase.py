@@ -1203,12 +1203,24 @@ def test_turns_only_the_segments_that_held_erased_frames(env):
     assert rep["turns"]["referencing"] == 1
     assert live(env, "kind = 'gateway.turn' AND ext_id = 'c1/1'") == 1 and live(env, "kind = 'gateway.turn' AND ext_id = 'c2/1'") == 0
     (log,) = env.r.get("/v1/records", kind="ledger.erase")["records"]
-    assert log["payload"]["segment_starts"] == [wechat]
+    assert env.scalar("SELECT segment_starts FROM erase_lists WHERE erase_seq = %s", log["seq"]) == [wechat] and "segment_starts" not in log["payload"]
     with env.pool.connection() as conn:
         assert not erase.touches_erased(conn, [{"kind": "screen.segment", "seq": chrome, "t": "2026-12-08T10:00:00+00:00"}],
                                         since)
         assert erase.touches_erased(conn, [{"kind": "screen.description", "seq": wechat, "t": "2026-12-08T10:00:50+00:00"}],
                                     since)
+
+
+def test_a_long_range_fits_in_the_erase_record(env, monkeypatch):
+    """删的范围里有几百个片段、几百条要换进检索的消息：删除记录的大小不跟着涨。一条记录最多 512 KB，这里按比例缩小。"""
+    t = lambda i: (utc("2026-12-08T10:00") + timedelta(minutes=2 * i)).strftime("%Y-%m-%dT%H:%M:%S")      # noqa: E731
+    env.w.upload([shot(env, t(i), "Claude", f"窗口{i}", f"编的字 {i}") for i in range(300)])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM screen_segments") == 300
+    monkeypatch.setattr(ingest, "MAX_PAYLOAD_BYTES", 1500)
+    rep = erase.execute(env.pool, env.ctx.blobs, Scope(utc("2026-12-08T00:00"), utc("2026-12-10T00:00")), by="测试", screenpipe=fake_screenpipe([]))
+    assert rep["segments"] == 300 and live(env, "kind = 'screen.frame'") == 0
+    assert env.scalar("SELECT cardinality(segment_starts) FROM erase_lists") == 300
 
 
 def test_recut_waits_for_the_segment_projector(env):
