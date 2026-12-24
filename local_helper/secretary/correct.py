@@ -253,7 +253,11 @@ def refused(text: str, p: dict, ch: dict, others: list[str]) -> str | None:
 
 
 def part(text: str, p: dict, ch: dict, found: list[dict]) -> str:
-    """一句话里改好几条的：只留说这一条的那几截（提到它的、有摘出的那几个字的），别把另一条的日子算到它头上。"""
+    """一句话里改好几条的：只留说这一条的那几截（提到它的、有摘出的那几个字的），别把另一条的日子算到它头上。同一条改两处时间的，
+    另一处的「提前」「推迟」拿掉（retime.own）。"""
+    for c in found:
+        if c["target"] == ch["target"] and c["when"] and ch["when"] and c["when"] != ch["when"]:
+            text = retime.own(text, c["when"])
     if len({c["target"] for c in found}) < 2:
         return text
     return "，".join(x for x in PART.split(text) if mentions(x, p["text"]) or any(ch[k] and ch[k] in x for k in ("when", "which"))) or text

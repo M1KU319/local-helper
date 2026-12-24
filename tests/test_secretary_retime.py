@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from local_helper.secretary import ledger, retime, when
+from local_helper.secretary import correct, ledger, retime, when
 
 ZONE = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZONE)
@@ -219,3 +219,101 @@ def test_this_time_is_the_next_one_only_when_the_days_agree():
     for which in ("这次", None):
         with pytest.raises(retime.Unclear, match="没说清是哪一次"):
             retime.skip(which, "明天有客人来，练琴这次不用了", PIANO, NOW)
+
+
+# ───────────── 「提前」「推迟」：模型多半只摘后面的日子、钟点 ─────────────
+
+THU = datetime(2026, 12, 10, 10, 0, tzinfo=ZONE)              # 星期四上午，例会是今天下午 2 点
+MON, SUN, TWO = series("跑步", "每周一", "早上7点"), series("洗车", "每周日", "上午10点"), series("值日", "每两周的周一", "早上7点")
+LOAN, NOON = series("还款", "每月1号", "上午9点"), series("吃药", "每天", "中午12点")
+
+
+@pytest.mark.parametrize("p, now, said, which, text, next2", [
+    (MEET, THU, "周三", None, "这次的例会提前到周三", None),                                      # 昨天过了：不能变成下周三
+    (MEET, THU, "周三", None, "这次的例会推迟到周三", "12-16 14:00、12-17 14:00"),
+    (MEET, NOW, "周三", "下周", "下周的例会提前到周三", "12-10 14:00、12-16 14:00"),
+    (MEET, NOW, "提前到周三", "下周", "下周的例会提前到周三", "12-10 14:00、12-16 14:00"),            # 模型把「提前到」也摘了
+    (MON, NOW, "周日", "周一", "周一的跑步提前到周日", "12-13 07:00、12-21 07:00"),                    # 前一天，不是同一周的周日
+    (MON, NOW, "周日", "周一", "周一的跑步改到周日", "12-20 07:00、12-21 07:00"),                      # 没说往哪头：同一周的
+    (MON, NOW, "周日", "周一那次", "跑步提前一下吧，周一那次改到周日", None),                       # 不挨着：不拿它选日子，对不上就问
+    (MON, NOW, "周日", "周一", "老师要提早走，周一的跑步改到周日", None),
+    (MON, NOW, "周日", "周一", "周一的跑步提前一下吧，周日", "12-13 07:00、12-21 07:00"),
+    (SUN, NOW, "周一", None, "这次洗车往后推到周一", "12-14 10:00、12-20 10:00"),
+    (LOAN, NOW, "28号", "下个月", "下个月的还款提前到28号", "12-28 09:00、02-01 09:00"),
+    (LOAN, NOW, "28号", "下个月", "下个月的还款推迟到28号", "01-28 09:00、02-01 09:00"),
+    (PILL, NOW, "七点", "明天", "明天的药早到七点", "12-10 07:00、12-11 08:00"),
+    (PILL, NOW, "九点", "明天", "明天的药提前到九点", None),
+    (PILL, NOW, "七点", "明天", "明天的药晚到七点", None),
+    (PILL, NOW, "八点", "明天", "明天的药推后到八点", None),                                        # 就是原来那一刻
+    (PILL, NOW, "九点", "明天", "上次提前了，明天的药推迟到九点", "12-10 09:00、12-11 08:00"),              # 紧挨着新时间的那个说了算
+    (PILL, NOW, "九点", "明天", "刚才提到的药，明天改到九点", "12-10 09:00、12-11 08:00"),                # 「提到」不是提前到
+    (MON, NOW, "半小时", "周一", "周一的跑步提前半小时", "12-14 06:30、12-21 07:00"),
+])
+def test_this_one_moves_the_way_he_said(p, now, said, which, text, next2):
+    """他说了提前还是推迟：反了、原地不动的都不改；只说周几、几号的，取往那头数最近的，过了的问他。"""
+    if next2 is None:
+        with pytest.raises(retime.Unclear):
+            retime.once(said, which, text, p, now, {})
+    else:
+        assert times({**p, **retime.once(said, which, text, p, now, {})[0]}, 2, now) == next2
+
+
+@pytest.mark.parametrize("p, said, text, rule, next2", [
+    (MEET, "周三", "例会以后提前到周三", "每周三 14:00", "12-10 14:00、12-16 14:00"),                    # 今天的钟点过了：这次照旧
+    (MEET, "周三", "例会以后推迟到周三", "每周三 14:00", "12-16 14:00、12-23 14:00"),
+    (MON, "周日", "跑步以后提前到周日", "每周日 07:00", "12-13 07:00、12-20 07:00"),
+    (MON, "每周日", "跑步以后都提前到每周日", "每周日 07:00", "12-13 07:00、12-20 07:00"),
+    (SUN, "周一", "洗车以后推迟到周一", "每周一 10:00", "12-14 10:00、12-21 10:00"),
+    (TWO, "周日", "值日以后提前到周日", "每 2 周的周日 07:00", "12-20 07:00、01-03 07:00"),
+    (LOAN, "28号", "还款以后提前到28号", "每月 28 日 09:00", "12-28 09:00、01-28 09:00"),
+    (LOAN, "28号", "还款以后推迟到28号", "每月 28 日 09:00", "01-28 09:00、02-28 09:00"),
+    (LOAN, "月底", "还款以后提前到月底", "每月最后一天 09:00", "12-31 09:00、01-31 09:00"),
+    (PILL, "九点", "吃药以后提前到九点", None, None),
+    (PILL, "八点", "吃药以后提前到八点", None, None),
+    (NOON, "十点", "吃药以后往后挪到十点", None, None),
+    (series("练琴", "每周三", "晚上8点"), "周一和周五", "练琴以后推迟到周一和周五", None, None),             # 两天在两头：不替他定从哪天起
+    (series("练琴", "每周一", "晚上8点"), "周二到周四", "练琴以后推迟到周二到周四", "每周二、三、四 20:00", "12-15 20:00、12-16 20:00"),
+])
+def test_every_one_moves_the_way_he_said(p, said, text, rule, next2):
+    if rule is None:
+        with pytest.raises(retime.Unclear, match="他说的是往"):
+            retime.every(said, text, p, NOW, {})
+        return
+    q = {**p, **retime.every(said, text, p, NOW, {})}
+    assert (q["repeat"]["text"], times(q, 2)) == (rule, next2)
+
+
+@pytest.mark.parametrize("said, text, old, new", [
+    ("周三", "体检提前到周三", (17, 9, 0), "12-16 09:00"),                # 下周四的，不是今天
+    ("周三", "体检提前到周三", (10, 9, 0), None),                       # 今天 9 点过了
+    ("周三", "体检推迟到周三", (17, 9, 0), "12-23 09:00"),
+    ("周三", "体检改到周三", (17, 9, 0), "12-16 09:00"),                # 没说往哪头：离现在最近的，和以前一样
+    ("28号", "体检提前到28号", (31, 9, 0), "12-28 09:00"),
+    ("28号", "体检延后到28号", (31, 9, 0), "01-28 09:00"),
+    ("十点", "体检提前到十点", (17, 9, 0), None),
+    ("明天", "体检推后到明天", (17, 9, 0), None),
+    ("九点", "体检推迟到九点", (17, 9, 0), None),                       # 就是原来那一刻
+    ("明天", "体检推迟吧，明天再说", (9, 20, 0), "12-10 20:00"),
+    ("半小时后", "体检推迟吧，半小时后再提醒", (17, 9, 0), None),
+    ("周日下午五点前", "体检提前到周日下午五点前", (12, 9, 0), None),       # 说成截止的一样
+])
+def test_a_one_time_reminder_moves_the_way_he_said(said, text, old, new):
+    p = {"text": "体检", "due_ms": ledger.ms(datetime(2026, 12, *old, tzinfo=ZONE)), "status": "active", "fired_ms": None, "tz": "Europe/London"}
+    if new is None:
+        with pytest.raises(retime.Unclear) as e:
+            retime.one(said, text, p, NOW, {})
+        assert str(e.value) != retime.SAME                    # 不说「本来就是这样」：他要的是挪
+    else:
+        assert f"{datetime.fromtimestamp(retime.one(said, text, p, NOW, {})['due_ms'] / 1000, ZONE):%m-%d %H:%M}" == new
+
+
+def test_the_way_in_a_name_or_in_the_other_change_does_not_count():
+    """提醒的名字里的「提前」、同一条另一处改动的「提前半小时」，不算这一处的。"""
+    p = {"text": "提前交材料", "due_ms": ledger.ms(datetime(2026, 12, 14, 10, 0, tzinfo=ZONE)), "status": "active", "fired_ms": None, "tz": "Europe/London"}
+    assert retime.one("周二", "提前交材料那条改到周二", p, NOW, {})["due_ms"] > p["due_ms"]
+    text, found = "这次的例会改到周五，提前半小时提醒我", [
+        {"target": "r1", "action": "retime", "what": None, "when": w, "which": "这次", "once": True, "reason": None} for w in ("周五", "提前半小时")]
+    q = MEET
+    for ch in found:
+        q = {**q, **correct.change_of(q, ch, correct.part(text, q, ch, found), NOW, {})[0]}
+    assert times(q, 2) == "12-11 13:30、12-17 14:00"
