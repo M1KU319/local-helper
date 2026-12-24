@@ -189,7 +189,9 @@
     "body": {
      "records": 1,
      "new": 1,
-     "refused": 0
+     "same": 0,
+     "refused": 0,
+     "bad": []
     }
    }
   },

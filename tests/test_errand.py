@@ -48,7 +48,7 @@ class Inbox(BaseHTTPRequestHandler):
         lines = zstandard.ZstdDecompressor().decompress(self.rfile.read(int(self.headers["Content-Length"])), 1 << 26).decode().splitlines()
         if not Inbox.down:
             Inbox.got += [json.loads(x) for x in lines[1:]]
-        out = b"{}"
+        out = b"{}" if Inbox.down else b'{"bad": []}'
         self.send_response(503 if Inbox.down else 200)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()

@@ -896,9 +896,9 @@ def test_8090_refuses_app_records_codes_and_conversations(lh, env):
     # 收件接口拒收只能由本机进程写的来源和种类
     for src, kind in (("secretary", "chat.reminder"), ("mac:gateway", "gateway.turn"), ("iphone:x", "chat.message"),
                       ("iphone:x", "push.sent")):
-        with pytest.raises(Exception) as e:
-            env.w.upload([{"source": src, "kind": kind, "ext_id": "x", "t_event_ms": ledger.now_ms(), "payload": {}}])
-        assert "只能由这台 Mac 上的入口和秘书网关直接写" in str(e.value)
+        out = env.w.upload([{"source": src, "kind": kind, "ext_id": "x", "t_event_ms": ledger.now_ms(), "payload": {}}])
+        assert out["new"] == 0 and "只能由这台 Mac 上的入口和秘书网关直接写" in out["bad"][0]["error"]
+    assert env.scalar("SELECT count(*) FROM records WHERE ext_id = 'x'") == 0
     # 秘书 App 的配对码在 8090 换不到令牌，码还能在 8091 用
     inv = json.loads(lh.invite())
     r = env.http.post("/v1/pair", json={"code": inv["code"], "name": "x"})
@@ -937,15 +937,16 @@ def test_untrusted_versions_are_ignored_by_the_chat_projector(lh, env):
 
 
 def test_append_returns_the_seq_of_its_own_write(env):
-    """同一条内容再写一次（ON CONFLICT 不插）：拿到的是那一条的编号，不是这条记录最新那一版的。"""
+    """拿到的是这次写成的那一版的编号；和现在的一样、没存新的，是现在那一版的。改回旧的样子也是新的一版。"""
     t = ledger.now_ms()
     rec = ledger.record("chat.conversation", "c1", {"conversation_id": "c1", "title": "一"}, t)
     with env.pool.connection() as conn:
         (first,) = ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
-        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("chat.conversation", "c1",
-                                                                  {"conversation_id": "c1", "title": "二"}, t)], 1 << 20)
-        (again,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 5}], 1 << 20)
-    assert again == first
+        (same,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 5}], 1 << 20)
+        (second,) = ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record("chat.conversation", "c1",
+                                                                              {"conversation_id": "c1", "title": "二"}, t)], 1 << 20)
+        (back,) = ledger.append(conn, env.ctx.blobs, SERVER, [{**rec, "t_captured_ms": t + 10}], 1 << 20)
+    assert same == first < second < back
 
 
 def test_background_loops_exit_the_process(lh, env):

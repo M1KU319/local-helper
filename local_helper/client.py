@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 
 import httpx
 import zstandard
+
+log = logging.getLogger("local_helper.client")
 
 
 class UploadError(Exception):
@@ -86,9 +89,13 @@ class Client:
         return self.put_batch(("\n".join(lines) + "\n").encode("utf-8"), compress)
 
     def put_batch(self, jsonl: bytes, compress: bool = True) -> dict:
+        """返回服务器的回答（docs/protocol.md 第 2 节）。写坏了的几条（bad）没进总账，再送也没用：记一行日志，别的都收下了。"""
         raw = zstandard.ZstdCompressor(level=6).compress(jsonl) if compress else jsonl
         sha = hashlib.sha256(raw).hexdigest()
-        return self._check(self.http.put(f"/v1/batches/sha256:{sha}", content=raw, headers=self.headers))
+        out = self._check(self.http.put(f"/v1/batches/sha256:{sha}", content=raw, headers=self.headers))
+        for b in out["bad"]:
+            log.error("这一批的第 %d 行写坏了，没进总账：%s", b["line"], b["error"])
+        return out
 
     def get(self, path: str, **params) -> dict:
         return self._check(self.http.get(path, params={k: v for k, v in params.items() if v is not None},

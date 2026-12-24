@@ -1196,8 +1196,8 @@ def black_incoming(cur: Cursor, store: BlobStore, recs: list[dict], made: list[s
     另外，这一段的时间碰到按时间段删过的窗（Screenpipe 那边也删了的那种）：文件里有、payload 里没列的帧也换黑。
     那是 Screenpipe 压好这一段、搬运器还没搬的时候，delete-range 删掉了它们的行（文件留着），这些帧的画面就是删掉的。
     返回 erase_files 里这次的 key。"""
-    videos = [r for r in recs if r["kind"] == VIDEO]
-    frames = [(r["source"], f["ext_id"]) for r in videos for f in r["payload"].get("frames", []) if not f.get("erased")]
+    videos = [r for r in recs if r["kind"] == VIDEO and not r["gone"]]
+    frames = [(r["source"], f["ext_id"]) for r in videos for f in r["payload"]["frames"] if not f.get("erased")]
     if not frames:
         return []
     gone = {(r["s"], r["x"]) for r in cur.execute(
@@ -1224,7 +1224,6 @@ def black_incoming(cur: Cursor, store: BlobStore, recs: list[dict], made: list[s
         _register(cur, e, old["mime"])
         keys.append(_put_later(cur, e, None))
         r["blobs"] = [{**b, "sha256": e.sha} if b is old else b for b in r["blobs"]]
-        r["content_sha256"] = ingest._content_sha(r)
     return keys
 
 

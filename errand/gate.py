@@ -283,11 +283,13 @@ def post() -> None:
         return
     env = settings()
     try:
-        Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10)).upload(recs[n:])
+        out = Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10)).upload(recs[n:])
     except httpx.TransportError as e:
         raise Unsent(f"{env['LOCAL_HELPER_URL']} 连不上：{type(e).__name__}") from e
     except UploadError as e:
         raise Unsent(str(e)) from e
+    if out["bad"]:
+        raise Unsent("有 {} 条写坏了，总账没收：{}".format(len(out["bad"]), out["bad"][0]["error"]))
     (RUN / "sent.json").write_text(json.dumps({"n": len(recs)}))
 
 

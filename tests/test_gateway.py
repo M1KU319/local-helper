@@ -842,8 +842,8 @@ def test_history_only_from_the_gateway(env, tmp_path):
                         "outgoing": {"messages": [{"role": "user", "content": "张三的手机 13800001111"}]},
                         "answer_raw": "伪造的回答",
                         "codes": [{"code": "<人物1>", "category": "人物", "value": "我们", "turn": 1}]}}
-    with pytest.raises(Exception, match="只能由这台 Mac 上的入口和秘书网关直接写"):
-        env.w.upload([line])
+    out = env.w.upload([line])
+    assert out["new"] == 0 and "只能由这台 Mac 上的入口和秘书网关直接写" in out["bad"][0]["error"]
     raw = (json.dumps(line, ensure_ascii=False) + "\n").encode()
     collector = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
     with env.pool.connection() as conn:
