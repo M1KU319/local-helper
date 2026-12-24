@@ -53,7 +53,7 @@ DICTIONARY = """# 词典
 
 
 class FakeLocal:
-    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍 / 一处一处认英文名 / 认私事 / 只在本机答），回答测试给的 JSON。
+    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍 / 一处一处认英文名 / 认私事 / 说没说到别往外说的事 / 只在本机答），回答测试给的 JSON。
     一处一处认英文名：people 里的词是人名，别的是平常的词。
     prepare、scan、sensitive 也可以是一个函数：拿提示词，给回答（看它拿到了什么）。认私事、本机答的提示词另记（不占 prompts 的位置）。"""
 
@@ -64,6 +64,7 @@ class FakeLocal:
         self.sensitive: dict = {"items": []}
         self.hush: dict = {"says": "没有"}    # 他这句话里有没有别往外说的意思
         self.hushed: list[str] = []
+        self.told: dict = {"told": []}        # 要发的里面说到了他说过别往外说的哪几句
         self.local: dict = {"answer": "本机答的"}
         self.also: list[str] = []            # 换个说法：想到的别的写法
         self.asked_also: list[str] = []
@@ -76,7 +77,7 @@ class FakeLocal:
         body = json.loads(request.content)
         text = body["messages"][0]["content"][-1]["text"]
         assert body["model"] == VISION_MODEL and body["reasoning_effort"] == (
-            "low" if "几类私事" in text or "这一轮只在他自己的电脑上答" in text or "每一处都标了编号" in text else "none")
+            "low" if "几类私事" in text or "他说过不想让外人知道的几句话" in text or "这一轮只在他自己的电脑上答" in text or "每一处都标了编号" in text else "none")
         if "每一处都标了编号" in text:
             self.others.append(text)
             return reply(body, {n: "人名" if w in self.people else "平常的词" for n, w in re.findall(r"【([0-9]+) ([A-Za-z]+)】", text.split("<<<")[1])})
@@ -91,6 +92,9 @@ class FakeLocal:
             if '"points"' in text:
                 ans = {"points": [], **ans}
             return reply(body, ans)
+        if "他说过不想让外人知道的几句话" in text:
+            self.others.append(text)
+            return reply(body, self.told)
         if "他这句话说的是哪一种" in text:               # sensitive.hush 的第二问
             return reply(body, {"says": "别往外说"})
         if "不想让外面的公司、外面的模型或者别人知道" in text:
@@ -241,7 +245,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
+    assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive", "kept",
                                  "write", "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
@@ -819,7 +823,7 @@ def test_codes_in_the_system_prompt_were_never_sent():
     messages = [{"role": "system", "content": gateway.SYSTEM}, {"role": "user", "content": "<人物1>在哪?"}]
     here = SimpleNamespace(cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
     rec, answer = {"usage": {}, "codes": codes, "outgoing": {"messages": messages}}, []
-    list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None))
+    list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None, SimpleNamespace(covers=lambda *a: True)))
     assert "".join(answer) == "张三在<公司2>。" and rec["unknown_codes"] == ["<公司2>"]
 
 

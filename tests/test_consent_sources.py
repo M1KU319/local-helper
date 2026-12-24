@@ -27,7 +27,7 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, kept, ledger, memory, memos, steps
 from local_helper.secretary.client import ApiError
 from local_helper.secretary.heartbeat import TEMPLATE
 
@@ -115,14 +115,19 @@ def test_said_before_a_cloud_was_configured(lh, env, said):              # noqa:
 
 @pytest.mark.parametrize("said", [True, False], ids=["说了", "没说"])
 def test_a_turn_nobody_read_yet(lh, env, said):                          # noqa: F811
-    """说没说别往外发没认成（本机模型回答不成样子）的那一轮：它说的、它前面几轮说的，别的对话里不发。这个对话里再问一句，先把它补认了：
-    说了的，这一句只在本机答；没说的，照常发，历史照常带。"""
+    """说没说别往外发没认成（本机模型回答不成样子）的那一轮：它说的、它前面几轮说的，不发。在哪个对话里再问一句，都先把它补认了：
+    说了的，它和它前面几轮说的别处不发，这个对话后面的只在本机答；没说的，照常发，历史照常带。"""
     c, conv = lh.client(), uid()
     chat(lh, c, conv, "我在和青栎公司谈跳槽", cloud=["祝顺利。"])
-    lh.local.answers[HUSH] = {}
+    lh.local.answers[HUSH] = lambda prompt: {} if "天知地知" in prompt else {"says": "没有"}
     assert follow(c.send(conv, uid(), "刚才那件事只有天知地知"))["end"]["type"] == "error" and "heeded" not in head(env, conv, 2)
-    lh.local.answers[HUSH] = says("天知地知") if said else says()
     kept_back(asked(lh, env, c), "chat.message")
+    lh.local.answers[HUSH] = says("天知地知") if said else says()
+    p = asked(lh, env, c)
+    if said:
+        kept_back(p, "chat.message")
+    else:
+        assert WORD in p["sent"]
     chat(lh, c, conv, "现在几点", cloud=None if said else ["三点。"])
     p, q = head(env, conv, 2), head(env, conv, 3)
     assert (p["heeded"], p["status"], p["error_code"], p.get("stay")) == (True, "failed", "local_model", "now" if said else None)
@@ -1018,6 +1023,7 @@ def test_the_hour_while_the_memos_are_transcribed_again(lh, env, monkeypatch, wh
     lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.memo'"))
     at = env.scalar("SELECT t_event FROM voice_transcripts")
     monkeypatch.setattr(transcribe, "VERSION", "新的模型")
+    monkeypatch.setattr(kept, "_to_compare", lambda *a: [])         # 有备忘没转成字的时候，别往外说的一查一律拦下（test_kept.py）；这里只看照出处认的
     hour(env, "口述了和青栎公司谈跳槽的事。", at)
     around(lh, at)
     for left in (1, 0):                      # 建好了行、等着转；投影器还没追上，一行都没有
@@ -1036,6 +1042,7 @@ def test_an_hour_with_a_memo_nobody_has_read_yet(lh, env, monkeypatch):  # noqa:
     """那一小时里有一条还没转完的备忘：他说了什么还不知道，总结不发。转完了、里面没人说话的，不算。"""
     c, at = lh.client(), datetime.now().astimezone() - timedelta(minutes=1)
     lh.asr = FakeAsr()
+    monkeypatch.setattr(kept, "_to_compare", lambda *a: [])         # 同上一项
     upload(lh, c, [], at)
     hour(env, "他在看跳槽的网页。", at)
     around(lh, at)
@@ -1653,7 +1660,7 @@ def test_where_he_ever_said_it(lh, env, monkeypatch, tmp_path):          # noqa:
         lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
         lh.now = None
         assert ever(env) == where
-    assert set(consent.PLACES) == set(get_args(consent.Told))                       # 他说话的每一种地方都数
+    assert set(consent._LINES) == set(get_args(consent.Told))                       # 他说话的每一种地方都数
 
 
 # ───────────── 换代号到发出去之间，词典变了 ─────────────

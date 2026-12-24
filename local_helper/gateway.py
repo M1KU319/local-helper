@@ -1,5 +1,6 @@
 """秘书网关：问一句话 → 本机查资料 → 本地模型挑资料、改写提问、列出实体 → 换成代号 → 本地模型再看一遍要发的那段 →
-认他本人的私事（sensitive.py：他定了不发、还没定的，这一轮只在本机答）→ 云端大模型回答 → 边收边换回真名。
+认他本人的私事（sensitive.py：他定了不发、还没定的，这一轮只在本机答）→ 别往外说的一查：说没说到他说过别往外说的事（secretary/kept.py：说到了，
+这一轮只在本机答）→ 云端大模型回答 → 边收边换回真名。
 没配云端的 key：查完资料就只在本机答，后面几步都不做（什么都不发）。挑出的资料、改写的问题照抄了一大段原文：也不发，在本机答。
 他这句话里说了别往外发（_heed：先按词认，没认出来的问本机模型）：也只在本机答，不问（stay now）。
 什么能发：只看发的那一刻的授权（secretary/consent.py，一类一条，只有他点的能打开）。发出去的全文是两样拼的：
@@ -12,7 +13,9 @@
                                 就是这一轮的出处，以后别的一轮要带它，顺着往回算
   本机备注、习惯                  和它们的出处一起记进 from；备注里引着的话不能发：这一轮也只在本机答（stay past）
   出处带着的、没开着的那几类      算这一轮认出的（sensitive.PAST），照授权办
-写下 sent 那一版的同一个事务里再照授权定一遍、筛一遍历史（_send_off、resend）；换代号用的词典这一会儿变了，先照新的再查一遍名字。写完紧接着就发。
+出处认不出的（他换个说法自己新问的、录下来的聊天窗口、漏记的），字还在：发以前再问一次本机模型，说没说到他说过别往外说的哪一件事（kept.py）。
+写下 sent 那一版的同一个事务里再照授权定一遍、筛一遍历史（_send_off、resend），再数一遍他说过的那几句，多了一句没比过的就不发；换代号用的词典
+这一会儿变了，先照新的再查一遍名字，也再问一遍。写完紧接着就发。
 要发的全文里每一段字的来路和出处，一张表在 docs/秘书网关.md「每一段字出自哪里」：加了新的一段，就在那里加一行。
 做法见 docs/秘书网关.md。换代号、最后一查、换回在 pseudonym.py；云端在 cloud.py；本地模型是 vision.py 的那台。
 
@@ -34,7 +37,8 @@ values 没填的、说到“发不发出去”的不发。发之前和别的一�
    "unknown_codes", "took_ms"}                                             收尾；answered_by 是 cloud / local；outgoing 是这一轮
                                                                            发给云端的全文（本机答的是 null）；sensitive 是认出的私事
                                                                            和照哪条授权办的（没走到认这一步，是 null）；refused 是照抄了
-                                                                           原文、没发的原因（没这回事是 null）；stay 是他说了别往外发
+                                                                           原文、没发的原因（没这回事是 null）；stay 是没发、
+                                                                           也不问的原因（同留底里的 stay）
 出错直接抛出来，不兜底、不改走别的路；error_code() 说是哪一头的错（local_model / cloud / internal）。
 调用方中途不要了（关掉这个生成器，或 abort）：记一版 failed，error 和 error_code 写 cancelled；abort 的抛 Cancelled。
 Gateway.preview(对话编号, 这句话)：走到发出前为止，返回（将要发给云端的消息，认出的私事）；不发、不留底。
@@ -47,12 +51,13 @@ dev_gateway 名下），只增不改：发给云端之前写一版（status=sent
 （status=done：加上原始回答、换回后的回答、用时）；出错写一版 status=failed、原因 error 和 error_code。云端的回答没好好说完
 （断在半截、截短、被拦下，cloud.py）也是出错。outgoing 是发出去的全文 {model, messages, history：带着哪几轮, topics：里面有哪几类私事}。
 只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
-记 refused：原因，没认就不发的记 stay：now 他这句话里说了别往外发，past 接着的是不能发的那几轮的话；都没有 held）。
+记 refused：原因，没发、也不问的记 stay：now 他这句话里说了别往外发，here 这个对话里他以前说过，past 用到的有一处不能发，kept 要发的里面说到了他说过
+别往外说的事；都没有 held）。kept：别往外说的一查比了几句，说到的是哪几处（总账里的哪一条，不抄那几句），没认出来的为什么。
 heeded：认过他这句话里说没说别往外发。history：本机的几步看过前面第几轮；shown：写要发的那一份的时候给它看过第几轮；from：给它看过的资料、
 记着的事、本机备注，和它们的出处（consent.pack）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
 unread：这一轮开头没读成的那两个文件。
 之后发了（resend），重答走到哪一步写在 resent.state：sending 发出去了还没答完 → done 答完了（answered_by 改成 cloud，本机的回答留在
-local_answer）/ failed 出错 / withdrawn 点了以后又收回了，没发 / interrupted 没答完入口就重启了（consent.restarted 写的）。
+local_answer）/ failed 出错 / withdrawn 点了以后又收回了、说到了他说过别往外说的事，没发 / interrupted 没答完入口就重启了（consent.restarted 写的）。
 status 一直是 done，除了 done 那一版，held 都留着，回答还是本机的：他能再点一次。
 每一版都有 cloud_called：请求发没发到云端。同一对话的下一轮从总账里读上一轮的代号对照和历史（只认 dev_gateway 写的），
 所以编号前后一致。记录里不用 text、summary 这类字段名，全文检索、向量、时间序列都不收它（它是留底，不是资料）。
@@ -91,7 +96,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, WHOLE, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
-from .secretary import consent, corrections, looked, memory, when
+from .secretary import consent, corrections, kept, looked, memory, when
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
@@ -2014,22 +2019,28 @@ class Gateway:
         if stopped:
             rec["paused"] = [k for k in sensitive.TOPICS if k in [*rec.get("paused", []), *stopped]]
 
-    def _unheeded(self, conversation: str, turn: int) -> list[dict]:
-        """要发云端以前得补认的几轮（总账里的行）：这个对话里在这一轮以前的、别的对话里在此刻开着的授权打开以后说的，他说没说别往外发还没认过
-        （heeded：入口重启、本机模型出错、他按了停）。没配云端的什么都不发，不用补。"""
+    def _unheeded(self, conversation: str, turn: int) -> list[tuple[dict, bool]]:
+        """要发云端以前得补认的几轮（总账里的行）：别的每一轮，不管多早、在哪个对话，他说没说别往外发还没认过的（heeded：入口重启、本机模型出错、他按了停、
+        那时候还没有这一步）。认过的写进总账，以后不再问。没配云端的什么都不发，不用补。
+        True 的是非认出来不可的：这个对话里在这一轮以前的，别的对话里在此刻开着的授权打开以后说的（他可能叫停了）。"""
         if not self.sends:
             return []
         with self.pool.connection() as conn:
-            since = min((x["changed_ms"] for x in consent.now(conn).values() if x["send"] is True), default=None)
-            return conn.execute(_turns_sql(True) + " AND r.payload->'heeded' IS NULL AND (r.payload->>'conversation' = %s AND (r.payload->>'turn')::int < %s"
-                                " OR r.payload->>'conversation' <> %s AND r.t_event > to_timestamp(%s / 1000.0)) ORDER BY r.seq",
-                                (SOURCE, TURN, DEVICE, conversation, turn, conversation, since)).fetchall()
+            opened = min((x["changed_ms"] for x in consent.now(conn).values() if x["send"] is True), default=None)
+            rows = conn.execute(_turns_sql(True) + " AND r.payload->'heeded' IS NULL AND r.ext_id <> %s ORDER BY r.seq", (SOURCE, TURN, DEVICE, f"{conversation}/{turn}")).fetchall()
+        return [(r, r["payload"]["turn"] < turn if r["payload"]["conversation"] == conversation else opened is not None and r["t_event"].timestamp() * 1000 > opened) for r in rows]
 
     def _catch_up(self, conversation: str, turn: int, abort: Abort | None) -> None:
-        """补认 _unheeded 的几轮，认的结果写成那一轮的新版本。连不上本机模型的照常抛：正在办的这一轮出错，什么都不发。"""
-        for r in self._unheeded(conversation, turn):
+        """补认 _unheeded 的几轮，认的结果写成那一轮的新版本。连不上本机模型的照常抛：正在办的这一轮出错，什么都不发。回答不成样子的，非认出来不可的也抛；
+        别的先放着，还是没认过：当他说了别往外说，照拿去和要发的比（kept.py）。一句认不成，不能让别的对话都发不了。"""
+        for r, must in self._unheeded(conversation, turn):
             p = {**r["payload"]}
-            self._heed(p["question"], p, _Clock(), partial(self._pause, p, said_ms=int(r["t_event"].timestamp() * 1000)), abort)
+            try:
+                self._heed(p["question"], p, _Clock(), partial(self._pause, p, said_ms=int(r["t_event"].timestamp() * 1000)), abort)
+            except BadAnswer:
+                if must:
+                    raise
+                continue
             ext_id = f"{p['conversation']}/{p['turn']}"
             with self.pool.connection() as conn, conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
@@ -2047,11 +2058,11 @@ class Gateway:
         return [{**p, "answered_by": None} if held.get(p["turn"], []) is None else p for p in last if not p.get("stay")]
 
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime, since: int,
-                 abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
+                 last: kept.Look, abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
                  note: Callable[[], tuple[str | None, set]] | None = None) -> Generator[dict, None, tuple[Callable[..., str], Dictionary | None]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec，要发的那一份是 rec["outgoing"]；吐出阶段事件，
         最后返回（只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的；换代号用的词典）。没配云端、
-        没认就不发的（rec["stay"]）、挑资料时照抄了原文的（rec["refused"]）：没有要发的，也没有词典。since：这一轮开始时总账写到哪一行。"""
+        没认就不发的（rec["stay"]）、挑资料时照抄了原文的（rec["refused"]）：没有要发的，也没有词典。since：这一轮开始时总账写到哪一行。last：别往外说的一查（kept.py）。"""
         # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：没跑到那一步的（入口补写的中断记录）是空的
         with self.pool.connection() as conn:
             before = [p for p in turns(conn, conversation) if p["turn"] < turn]
@@ -2156,7 +2167,23 @@ class Gateway:
         with self.pool.connection() as conn:
             self._decide(conn, here, rec, items, since)
         clock.mark("sensitive")
+        # 9. 别往外说的一查：里面说没说到他说过别往外说的事。要先问他发不发的也查：点了也发不出去的，不拿去问他
+        if "outgoing" in rec and (rec["sensitive"]["action"] == "cloud" or rec["sensitive"]["ask"]):
+            _check(abort)
+            self._looked(rec, last, last.at(rec["outgoing"]["messages"], rec["codes"]))
+            clock.mark("kept")
         return local, words
+
+    def _looked(self, rec: dict, last: kept.Look, clear: bool) -> bool:
+        """别往外说的一查的结果（clear：没说到）记进 rec。说到了：这一轮只在本机答（stay kept），要发的那一份丢掉。返回能不能发。"""
+        rec["kept"] = last.note()
+        if last.usage:
+            rec["usage"]["kept"] = last.usage
+        if not clear:
+            rec["stay"] = "kept"
+            del rec["outgoing"]
+            rec.pop("sensitive", None)
+        return clear
 
     def _decide(self, conn: Connection, here: consent.Round, rec: dict, items: list[dict], since: int) -> bool:
         """照这一刻的授权定这一轮发不发（rec["sensitive"]），要发的那一份里的历史也照它筛（rec["outgoing"]）。返回发不发。
@@ -2177,26 +2204,30 @@ class Gateway:
         rec["outgoing"] = cleared(conn, here[0], rec["outgoing"], [*rec["sensitive"]["found"], *past], grants, here)
         return rec["sensitive"]["action"] == "cloud"
 
-    def _send_off(self, here: consent.Round, ext_id: str, t_event: datetime, rec: dict, words: Dictionary, gone: Callable | None, since: int) -> bool:
+    def _send_off(self, here: consent.Round, ext_id: str, t_event: datetime, rec: dict, words: Dictionary, gone: Callable | None, since: int, last: kept.Look) -> bool:
         """写下 sent 这一版，写完紧接着就发。同一个事务里（拿着收件的锁，改授权的、判名字的也拿它）再定一遍：
-          换代号用的词典（words）和这一刻的不一样了：照这一刻的再过一遍最后一查（_masked，不拿着锁），从头来
-          照这一刻的授权不能发了：什么都不写，返回 False"""
+          换代号用的词典（words）和这一刻的不一样了：照这一刻的再过一遍最后一查（_masked，不拿着锁），字变了，说没说到别往外说的事也再查一遍，从头来
+          照这一刻的授权不能发了；查完以后他又说了一句别往外说的（last.later）：什么都不写，返回 False"""
         while True:
             with self.pool.connection() as conn, conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
                 if dictionary.load(conn, self.dictionary) == words:
                     if not self._decide(conn, here, rec, rec["sensitive"]["items"], since):
                         return False
+                    if last.later(conn):
+                        return self._looked(rec, last, False)
                     rec.update(status="sent", cloud_called=True)
                     if self._append(conn, ext_id, t_event, rec, gone, since) is None:
                         raise Erased(ext_id)
                     return True
             fresh, words = self._masked(here[0], rec, "outgoing")
             rec.update(fresh)
+            if not self._looked(rec, last, last.at(rec["outgoing"]["messages"], rec["codes"])):
+                return False
 
     def preview(self, conversation: str | None, question: str) -> tuple[list[dict], dict]:
         """走到发出前为止：（将要发给云端的消息，认出的私事和这一轮发不发：rec["sensitive"]）。不发、不写总账。照抄了原文、不会发的：抛 Copied；
-        他这句话里说了别往外发的：抛 Refused。"""
+        他这句话里说了别往外发的、里面说到他说过别往外说的事的：抛 Refused。"""
         conversation = conversation or new_conversation()
         with self.pool.connection() as conn:
             turn = next_turn(conn, conversation)
@@ -2208,7 +2239,7 @@ class Gateway:
             self._heed(p["question"], p, _Clock(), lambda: None)
             if p["conversation"] == conversation and p.get("stay") == "now":
                 rec.setdefault("stay", "here")
-        steps = self._prepare(conversation, turn, question, rec, clock, self.now(), since)
+        steps = self._prepare(conversation, turn, question, rec, clock, self.now(), since, kept.Look(self.pool, self.vision, here=(conversation, turn)))
         while True:
             try:
                 next(steps)
@@ -2219,9 +2250,11 @@ class Gateway:
                     raise Refused(f"{sensitive.STAY[rec['stay']]}：这一轮只在本机答，什么都不发")
                 return rec["outgoing"]["messages"], rec["sensitive"]
 
-    def _stream(self, rec: dict, raw: list[str], answer: list[str], state: dict, clock: _Clock, abort: Abort | None) -> Iterator[dict]:
-        """8. 把写进总账的那一版（rec 的 outgoing）发给云端，回答边生成边传回；9. 边收边换回真名（只换发出去过的代号，链接里的不换）。答完记进 rec。"""
+    def _stream(self, rec: dict, raw: list[str], answer: list[str], state: dict, clock: _Clock, abort: Abort | None, last: kept.Look) -> Iterator[dict]:
+        """10. 把写进总账的那一版（rec 的 outgoing）发给云端，回答边生成边传回；11. 边收边换回真名（只换发出去过的代号，链接里的不换）。答完记进 rec。
+        全部的云端请求都从这里走：发的每一条都要查过说没说到别往外说的事（last）。"""
         messages = rec["outgoing"]["messages"]
+        assert last.covers(messages, rec["codes"]), "要发的里面有一条没查过说没说到他说过别往外说的事"
         back, usage = Restorer(Codebook(rec["codes"]), codes_in(m["content"] for m in messages if m["role"] != "system")), {}          # 系统提示词里举例的代号不算发出去过
         for piece in self.cloud.stream(messages, usage, state, abort):
             _check(abort)
@@ -2247,7 +2280,7 @@ class Gateway:
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再发（resend）。没配云端：每一轮都这样在本机答，
         没有要发的消息，也没有 held（rec["no_cloud"]）；挑资料时照抄了原文的这一轮也是（rec["refused"]：原因），他说了别往外发的、
-        在那个对话里后来说的也是（rec["stay"]）。他这句话里说到发不发云端：先把开着的授权都停了（rec["paused"]），再往下走。
+        在那个对话里后来说的、要发的里面说到他说过别往外说的事的（别往外说的一查，kept.py）也是（rec["stay"]）。他这句话里说到发不发云端：先把开着的授权都停了（rec["paused"]），再往下走。
         一开头先读回记住的事那两个文件：没读成的记进 rec["unread"]，这一轮打开着的授权都不算数（consent.sendable）。"""
         t_event, clock = self.now(tz, at), _Clock()
         unread = memory.unread(self.files)
@@ -2258,18 +2291,19 @@ class Gateway:
         raw: list[str] = []            # 云端的原始回答，一块一块
         answer: list[str] = []         # 换回真名后的
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）
+        last = kept.Look(self.pool, self.vision, here=(conversation, turn), abort=abort)
         try:
             self._heed(question, rec, clock, partial(self._pause, rec), abort)
             self._catch_up(conversation, turn, abort)
             with unsent():
-                local, words = yield from self._prepare(conversation, turn, question, rec, clock, t_event, since, abort, on_plan, note)
+                local, words = yield from self._prepare(conversation, turn, question, rec, clock, t_event, since, last, abort, on_plan, note)
                 due = rec.pop("reminders")
-                off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since)
+                off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since, last)
             if off:
                 clock.mark("write")
                 _check(abort)
                 yield {"type": "stage", "stage": "cloud", "t_ms": _ms()}
-                yield from self._stream(rec, raw, answer, state, clock, abort)
+                yield from self._stream(rec, raw, answer, state, clock, abort, last)
             else:
                 if "outgoing" in rec:
                     rec["held"] = rec.pop("outgoing")
@@ -2328,14 +2362,15 @@ class Gateway:
     def resend(self, conversation: str, turn: int, why: dict, gone: Callable | None = None) -> None:
         """这一轮先只在本机答了（held），他点了发：发给云端重答。why：他点的那一下（secretary/consent.py 的 answer：by、learn_id，
         topics 问的哪几类，seq 那一下在总账里的编号），记进 resent。
-        先读回记住的事那两个文件（memory.unread），照这一刻的词典再查一遍（_masked，不拿着锁）；再在一个事务里（拿着收件的锁）核一遍。
+        先读回记住的事那两个文件（memory.unread），照这一刻的词典再查一遍（_masked），再查里面说没说到他说过别往外说的事（kept.Look），都不拿着锁；再在一个事务里（拿着收件的锁）核一遍。
         这一轮、词典在这之间变了：从头来。
           held 的出处（consent.origin）里，写下以后有一样彻底删了：不发，写一版 resent.state gone。held 里抄着它，删掉的不能再发出去；以后再点也不发
           出处里有一处这会儿不能发（他后来说了别往外发、还没认过）；那两个文件有没读成的，点了以后写进去的有一条还没看过；
           认出的、出处带着的有一类，不是他这次点的（点了以后那一类的授权又动过也不算），此刻也没开着：
+          里面说到他说过别往外说的事，或者查完以后他又说了一句别往外说的（这个对话里点以前说的不算）：
           不发，写一版 resent.state withdrawn、为什么、是哪几类没开着（back：卡片再问的时候把它们也写上）
           都是：历史照这一刻的授权再筛一遍，真正要发的写进 outgoing，写一版 sending，写完紧接着就发
-        答完写一版 done（answered_by cloud，本机的回答留在 local_answer）。出错（词典读不懂的也是，什么都没发）：写一版 failed（本机的回答照旧，
+        答完写一版 done（answered_by cloud，本机的回答留在 local_answer）。出错（词典读不懂的、连不上本机模型没法查的也是，什么都没发）：写一版 failed（本机的回答照旧，
         held 留着，换过的代号也留着；请求到了云端的，cloud_called、outgoing 也留着：发出去过就要留底），再抛出去。答的时候用到的删了：云端答的不要，写一版 gone（_dropped）。
         每一版 status 都是 done，App 不当它在跑。
         不是本机答的（已经有云端的回答）：什么都不做。"""
@@ -2359,8 +2394,10 @@ class Gateway:
                 return
             try:
                 fresh, words = self._masked(conversation, old, "held")
-                rec = self._resending(conversation, ext_id, row, fresh, words, unread, why, resent, gone, since)
-            except (DictionaryError, Refused) as e:
+                last = kept.Look(self.pool, self.vision, clicked=(conversation, why["seq"]))
+                last.at(fresh["held"]["messages"], fresh["codes"])
+                rec = self._resending(conversation, ext_id, row, fresh, words, unread, why, resent, gone, since, last)
+            except (DictionaryError, Refused, ModelUnavailable) as e:
                 failed(e, False, {})
                 raise
         if rec["resent"]["state"] != "sending":
@@ -2368,7 +2405,7 @@ class Gateway:
         raw: list[str] = []
         state = {"called": False}
         try:
-            for _ in self._stream(rec, raw, [], state, clock, None):
+            for _ in self._stream(rec, raw, [], state, clock, None, last):
                 pass
         except Exception as e:
             clock.total()
@@ -2381,8 +2418,9 @@ class Gateway:
             self._dropped(ext_id, resent, True, gone)
 
     def _resending(self, conversation: str, ext_id: str, row: dict, fresh: dict, words: Dictionary, unread: list[str], why: dict, resent: dict,
-                   gone: Callable | None, since: int) -> dict | None:
-        """resend 拿着锁的那一步：发不发定下来，写一版。row：刚才读的那一版；fresh：它照 words 这本词典再查过一遍的样子（_masked）；unread：没读成的文件。
+                   gone: Callable | None, since: int, last: kept.Look) -> dict | None:
+        """resend 拿着锁的那一步：发不发定下来，写一版。row：刚才读的那一版；fresh：它照 words 这本词典再查过一遍的样子（_masked）；unread：没读成的文件；
+        last：fresh 查过说没说到别往外说的事。
         返回写下的这一版；这一轮已经不是 row 了、词典已经不是 words 了：什么都不写，返回 None。"""
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
@@ -2395,17 +2433,18 @@ class Gateway:
             clicked = [k for k in why["topics"] if grants[k]["seq"] < why["seq"]]
             back = [k for k in found if k not in clicked and grants[k]["send"] is not True]
             wait = consent.waiting(conn, unread, why["seq"]) or next((grants[k]["wait"] for k in back if grants[k]["wait"]), None)
+            said = last.later(conn) or last.hit
             if consent.gone(conn, sources):
                 rec = {**old, "resent": {**resent, "state": "gone", "why": GONE}}
-            elif back or wait or past is None:
+            elif back or wait or past is None or said:
                 closed = [k for k in back if not grants[k]["wait"]]
                 asked, more = [k for k in closed if k in why["topics"]], [k for k in closed if k not in why["topics"]]
-                rec = {**old, "resent": {**resent, "state": "withdrawn", "back": closed, "why": "；".join(
+                rec = {**old, "kept": last.note(), "resent": {**resent, "state": "withdrawn", "back": closed, "why": "；".join(
                     [*([f"点了以后{sensitive.names(asked)}又改成了不发或者先问"] if asked else []), *([f"里面还有你的{sensitive.names(more)}，这会儿没开着"] if more else []),
-                     *([HELD] if past is None else []), *([wait] if wait else [])])}}
+                     *([HELD] if past is None else []), *([sensitive.STAY["kept"]] if said else []), *([wait] if wait else [])])}}
             else:
                 out = cleared(conn, conversation, fresh["held"], found, grants)
-                rec = {**fresh, "cloud_called": True, "outgoing": {**out, "model": self.cloud.model}, "resent": {**resent, "state": "sending"},
+                rec = {**fresh, "kept": last.note(), "cloud_called": True, "outgoing": {**out, "model": self.cloud.model}, "resent": {**resent, "state": "sending"},
                        "models": {**old["models"], "cloud": self.cloud.model}, "usage": {**old["usage"]}}
                 self._apart(conn, ext_id, rec, since)
             if self._append(conn, ext_id, row["t_event"], rec, gone, None) is None:
