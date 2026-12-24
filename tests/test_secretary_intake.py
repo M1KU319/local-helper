@@ -7,24 +7,25 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, time as clock, timedelta
 
 import pytest
-from test_secretary import FILL, LOCAL_ANSWER, REMEMBER, SENSITIVE, Lh, lh, uid  # noqa: F401 —— lh 是夹具
+from test_secretary import ASKED, FILL, LOCAL_ANSWER, REMEMBER, SENSITIVE, Lh, lh, uid  # noqa: F401 —— lh 是夹具
 from test_secretary_memory import fact
 
 from local_helper import cli, gateway
-from local_helper.secretary import AUDIT_ASKED, CONVERSATION, GATEWAY, MESSAGE, SERVER, ledger, server
+from local_helper.secretary import AUDIT_ASKED, CONVERSATION, GATEWAY, MESSAGE, SERVER, ledger, server, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.server import MAX_RUNNING
 
 
-def post(c, conv: str, mid: str, text: str) -> tuple[int, dict]:
+def post(c, conv: str, mid: str, text: str, **k) -> tuple[int, dict]:
     """发一句，收到结尾：（状态码，结尾的事件或错误）。15 秒没有结尾：这一轮一直转圈，算没过。"""
     got = []
 
     def run() -> None:
         try:
-            got.append((200, follow(c.send(conv, mid, text))["end"]))
+            got.append((200, follow(c.send(conv, mid, text, **k))["end"]))
         except ApiError as e:
             got.append((e.status, e.body))
     t = threading.Thread(target=run, daemon=True)
@@ -234,6 +235,61 @@ def test_an_old_message_is_not_started_after_later_turns(lh, monkeypatch):
     assert c.turn(conv, 1)["turn"]["status"] == "failed" and c.turn(conv, 2)["turn"]["status"] == "done"
 
 
+# ───────────── 断网攒着的（written_ms）─────────────
+
+HOUR = 3600_000
+
+
+def test_a_message_written_offline_counts_from_when_he_wrote_it(lh):
+    """手机断着网，他说“明天上午九点提醒我”，二十几个小时以后才到：按他说的那天算。消息的时刻也是那时。"""
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None}]}
+    lh.cloud.answers.append(["记着了。"])
+    c, conv, mid, wrote = lh.client(), uid(), uid(), ledger.now_ms() - 26 * HOUR
+    s, end = post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)
+    assert (s, end["type"]) == (200, "done")
+    (m,) = [i["message"] for i in c.sync("0")["items"] if i["type"] == "message" and i["message"]["role"] == "user"]
+    assert m["created_ms"] == wrote
+    tz = when.zone("Europe/London")
+    day = datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=1)
+    due = lh.scalar("SELECT payload->>'due_ms' FROM records WHERE kind = 'chat.reminder' ORDER BY seq LIMIT 1")
+    assert datetime.fromtimestamp(int(due) / 1000, tz) == datetime.combine(day, clock(9), tz)
+    assert post(c, conv, mid, "明天上午九点提醒我交报告", written_ms=wrote)[1]["type"] == "done" and messages(lh) == 1
+
+
+@pytest.mark.parametrize("early, used", [(None, False), (59_000, False), (-5 * HOUR, False), (61_000, True), (400 * 24 * HOUR, True)])
+def test_when_the_written_time_is_used(lh, early, used):
+    """早一分钟以上才算断网攒着的；差得不多、比现在还晚（手机的钟快了）、没带：算收到的时刻。"""
+    lh.cloud.answers.append(["好的。"])
+    c, conv, t0 = lh.client(), uid(), ledger.now_ms()
+    k = {} if early is None else {"written_ms": t0 - early}
+    assert post(c, conv, uid(), "一句", **k)[0] == 200
+    t = lh.scalar("SELECT extract(epoch FROM t_event) * 1000 FROM records WHERE kind = 'chat.message'")
+    assert round(t) == t0 - early if used else t0 <= round(t) <= ledger.now_ms()
+
+
+@pytest.mark.parametrize("bad", ["1", 1.5, -1, True, [], {}])
+def test_a_written_time_that_is_not_one(lh, bad):
+    c = lh.client()
+    with pytest.raises(ApiError) as e:
+        list(c.send(uid(), uid(), "一句", written_ms=bad))
+    assert e.value.status == 400 and messages(lh) == 0
+
+
+def test_a_message_started_again_keeps_its_time(lh, monkeypatch):
+    """断网攒着的一句收下了、没起来：重发时照它原来的时刻跑。"""
+    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天上午九点", "repeat": None, "until": None}]}
+    lh.cloud.answers.append(["记着了。"])
+    c, conv, mid, wrote = lh.client(), uid(), uid(), ledger.now_ms() - 50 * HOUR
+    break_once(monkeypatch, "线程")
+    assert post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[0] == 500
+    assert post(c, conv, mid, "明天上午九点提醒我交报告", tz="Europe/London", written_ms=wrote)[1]["type"] == "done"
+    tz = when.zone("Europe/London")
+    due = lh.scalar("SELECT payload->>'due_ms' FROM records WHERE kind = 'chat.reminder' ORDER BY seq LIMIT 1")
+    assert datetime.fromtimestamp(int(due) / 1000, tz).date() == datetime.fromtimestamp(wrote / 1000, tz).date() + timedelta(days=1)
+
+
+# ───────────── 断在半路 ─────────────
+
 def test_a_turn_that_breaks_before_the_gateway_ends(lh, monkeypatch):
     """起了线程、还没交给网关就出错：这一轮有结尾（记成出错），名额还了，能接着问。"""
     c, conv, mid = lh.client(), uid(), uid()
@@ -257,6 +313,11 @@ STEPS = {"收下了没起活": None, "起了活没写": "定下怎么查", "在�
          "发到云端没回来": 0, "云端答了一半": 1}
 
 
+# 被杀的入口留下的线程：库的连接池、事件循环都关了，它写什么都出错
+killed = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+
+
+@killed
 @pytest.mark.parametrize("step", STEPS)
 def test_recovery_cli(lh, env, tmp_path, capsys, monkeypatch, step):
     """入口断在这一步，重新起来：那一轮写着中断（和平常的一轮同一个结构），App 收得到结尾、不会一直转圈，留底看得了，
@@ -319,6 +380,7 @@ def test_brief_reads_old_and_empty_records():
         assert "sent" not in cli._brief({**old, "outgoing": out})
 
 
+@killed
 def test_a_killed_resend_does_not_stay_sending(lh, env, tmp_path):
     """先在本机答了、他点了发，发到一半入口被杀：重启以后不再写着“正在发”，写着没发成，回答还是本机的。"""
     c, conv = lh.client(), uid()

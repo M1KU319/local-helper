@@ -76,6 +76,7 @@ KEEP = 600.0           # 一轮结束后事件在内存里留 10 分钟
 SEEN = 180             # 防重放表只留 180 秒
 WRONG_CODES = 5        # 配对码错几次就作废所有没用的码
 MAX_TEXT = 20_000
+OFFLINE = 60_000       # 消息带的“按下发送的时刻”比收到早多少毫秒，算断网时攒着的
 MAX_RUNNING = 4        # 同时在跑的轮次最多几轮：本地模型一次只跑一个请求，多了只是花云端的钱
 ONE_ENTRANCE = 727275  # 咨询锁：同一个库只能有一个入口（LEDGER_LOCK 是 727274）
 END = ("done", "error")
@@ -149,7 +150,7 @@ class Run:
                  tz: str, t_ms: int):
         self.conversation, self.turn, self.device_id, self.message_id, self.text = (
             conversation, turn, device_id, message_id, text)
-        self.tz, self.t_ms = tz, t_ms                    # 消息的时区和到达的时刻：提醒的时间按它们算
+        self.tz, self.t_ms = tz, t_ms                    # 消息的时区和他说这句话的时刻（_accept）：提醒的时间按它们算
         self.events: list[dict] = [{"n": 0, **accepted}]
         self.pending: list[dict] = []
         self.listeners: set[Listener] = set()
@@ -655,10 +656,12 @@ class Entrance:
     # 发消息、接着收、停止、看一轮（第 3.3 节）
 
     async def do_messages(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
-        conv, mid, text, tz = body.get("conversation_id"), body.get("message_id"), body.get("text"), body.get("tz")
+        conv, mid, text, tz, written = (body.get(k) for k in ("conversation_id", "message_id", "text", "tz", "written_ms"))
         if not (isinstance(conv, str) and re.fullmatch(UUID, conv) and isinstance(mid, str) and re.fullmatch(UUID, mid)
                 and _str(text) and (tz is None or _str(tz))):
             raise Api(400, "bad_request", "conversation_id、message_id 是小写 UUID，text 是字符串，tz 不写或是时区名")
+        if not (written is None or isinstance(written, int) and not isinstance(written, bool) and written >= 0):
+            raise Api(400, "bad_request", "written_ms 不写，或者是按下发送那一刻的毫秒数（整数）")
         if not text.strip():
             raise Api(400, "bad_request", "消息是空的")
         if len(text) > MAX_TEXT:
@@ -668,11 +671,11 @@ class Entrance:
         except ValueError as e:
             raise Api(400, "bad_request", f"{e}（写 IANA 的时区名，如 Europe/London）") from None
         # 这个请求半路取消也做完：消息写进了总账，这一轮就要跑起来
-        task = asyncio.ensure_future(self._take(caller.keyid, conv, mid, text, tz or when.local_zone()))
+        task = asyncio.ensure_future(self._take(caller.keyid, conv, mid, text, tz or when.local_zone(), written))
         task.add_done_callback(lambda t: t.cancelled() or t.exception())      # 没人等它了也算看过：不让 asyncio 把出错的内容打进日志
         await self.stream(caller, reply, (conv, await asyncio.shield(task)), -1, receive)
 
-    async def _take(self, device_id: str, conv: str, mid: str, text: str, tz: str) -> int:
+    async def _take(self, device_id: str, conv: str, mid: str, text: str, tz: str, written: int | None) -> int:
         """收下一句，把这一轮跑起来，返回第几轮。同一个对话一次只收一句。同一个 message_id 重发：在跑的、有结果的就是那一轮；
         写下了却没跑起来的（写完以后、起线程以前出过错），现在跑起来，不再写一遍。
         名额（MAX_RUNNING）在等数据库以前占住：几个对话一起来，也只有这么多轮在跑；没跑起来就还回去。"""
@@ -688,7 +691,7 @@ class Entrance:
             try:
                 gw = gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, device_id)
                 run = await asyncio.to_thread(self._again, old) if old else await asyncio.to_thread(
-                    self._accept, device_id, conv, mid, text, tz)
+                    self._accept, device_id, conv, mid, text, tz, written)
                 if isinstance(run, int):                 # 查过以后、写以前，同一句已经写进去了
                     return run
                 threading.Thread(target=self.work, args=(run, gw), name=f"turn {conv}/{run.turn}", daemon=True).start()
@@ -728,11 +731,15 @@ class Entrance:
         return Run(p["conversation_id"], p["turn"], old["device_id"], old["ext_id"], p["text"],
                    {"type": "accepted", "turn": p["turn"], "message": ledger.message_obj(old)}, p["tz"], ledger.ms(old["t_event"]))
 
-    def _accept(self, device_id: str, conv: str, mid: str, text: str, tz: str) -> Run | int:
+    def _accept(self, device_id: str, conv: str, mid: str, text: str, tz: str, written: int | None) -> Run | int:
         """定轮次，写下你的消息（新对话先写 chat.conversation），交给秘书网关之前。tz：消息的时区（App 带的，没带是这台 Mac 的）。
+        written：你按下发送的时刻（App 带的）。断网时攒着、过后才到的（早 OFFLINE 以上）：这句话算那时说的，“明天”从那天算起；
+        差得不多、比现在还晚（手机的钟快了）、没带的：算收到的时刻。
         对话各有各的锁，同一个编号可以从两个对话同时来：拿着收件的锁再查一遍，已经写过了就返回它是第几轮（内容不同：409）。"""
         self.catch_up()
         t = ledger.now_ms()
+        if written is not None and t - written >= OFFLINE:
+            t = written
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))     # 查“删了没有”到写进去之间删不进来
             if self._gone(conn, conv, mid):            # 对话删了；或者只删了后面几轮，又用被删的那句的编号重发

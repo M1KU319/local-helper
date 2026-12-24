@@ -159,10 +159,11 @@ class Client:
     def sync(self, after: str = "0", *, limit: int = 200, wait: int = 0) -> dict:
         return self.call("GET", "/v1/sync", {"after": after, "limit": limit, "wait": wait})
 
-    def send(self, conversation_id: str, message_id: str, text: str, tz: str | None = None) -> Iterator[dict]:
-        """tz：这台设备的时区（IANA 名字）；不给，入口按 Mac 的时区算提醒的时间。"""
+    def send(self, conversation_id: str, message_id: str, text: str, tz: str | None = None, written_ms: int | None = None) -> Iterator[dict]:
+        """tz：这台设备的时区（IANA 名字）；不给，入口按 Mac 的时区算提醒的时间。written_ms：按下发送的时刻；不给，算收到的时刻。"""
         return self.stream("POST", "/v1/messages", {"conversation_id": conversation_id, "message_id": message_id,
-                                                    "text": text, **({"tz": tz} if tz else {})})
+                                                    "text": text, **({"tz": tz} if tz else {}),
+                                                    **({} if written_ms is None else {"written_ms": written_ms})})
 
     def events(self, conversation_id: str, turn: int, after: int | None = None) -> Iterator[dict]:
         return self.stream("GET", f"/v1/conversations/{conversation_id}/turns/{turn}/events",
