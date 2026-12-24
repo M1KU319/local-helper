@@ -21,6 +21,7 @@ from local_helper.projections.registry import REGISTRY
 
 D = "2026-12-08T"
 A, B, C = D + "14:00:00", D + "14:01:00", D + "14:02:00"
+MP4: dict[str, bytes] = {}         # 送来过的 MP4：指纹 → 文件（again）
 WANT = {"black": BLACK, "red": RED, "lime": LIME, "blue": BLUE, "yellow": YELLOW}
 
 
@@ -43,7 +44,16 @@ def segment(env, frames: list[tuple[str, str]]) -> dict:
     seg = video(env, frames)
     for f in seg["payload"]["frames"]:
         f["timestamp"] += "+00:00"
+    sha = seg["blobs"][0]["sha256"]
+    MP4[sha] = env.ctx.blobs.get_bytes(blob_key(sha))
     return {**seg, "t_captured_ms": seg["t_event_ms"]}
+
+
+def again(env, seg: dict) -> dict:
+    """同一段又搬来一遍：原来的 MP4 换下来、删掉了，先再传一遍。"""
+    sha = seg["blobs"][0]["sha256"]
+    env.w.put_blob(MP4[sha], "video/mp4")
+    return env.w.upload([seg])
 
 
 def without(seg: dict, i: int) -> dict:
@@ -95,7 +105,6 @@ def test_a_listed_frame_without_a_record_goes_black(env, no_jpeg_copies, kw):
 @pytest.mark.parametrize("kw", [{}, {"app": "WeChat"}], ids=["按时间", "按App"])
 def test_a_segment_moved_after_the_erase_lists_a_frame_without_a_record(env, no_jpeg_copies, kw):
     """删的时候段、界面元素都还没搬来（帧搬不成）；后来搬来：收的时候换黑、补删，和删的时候同一个判断。"""
-    sp = FakeScreenpipe()
     wipe(env, "14:00:30", "14:01:30", **kw)
     sp, _ = one_frame_stuck(env)
     assert pictures(env) == [["lime", "black", "blue"]] and everywhere(env, ["宝塔镇河妖"], env.ctx.blobs.root) == {}
@@ -150,7 +159,7 @@ def test_image_rules_take_old_frames_without_a_record(env):
     job.step()
     assert len(env.r.get("/v1/records", kind="ledger.erase")["records"]) == 1
     # 同一段从头再搬、少列了一帧：以前换黑的那一格还是黑的
-    env.w.upload([without(old, 0)])
+    again(env, without(old, 0))
     assert pictures(env) == [["blue", "yellow"], ["lime", "black"]]
 
 
@@ -173,8 +182,8 @@ def test_a_frame_only_an_older_version_lists(env, kw):
     assert rep["videos"] == {"reencoded": 1, "erased": 0, "frames_blacked": 1}
     assert pictures(env) == [["lime", "black", "blue"]] and sorted(listed(env, seg)) == [(0, False), (1, True), (2, False)]
     # 少列的、原样的两种再搬来，都还是黑的；再删一次没有要换的
-    env.w.upload([without(seg, 1)])
-    env.w.upload([seg])
+    again(env, without(seg, 1))
+    again(env, seg)
     assert pictures(env) == [["lime", "black", "blue"]]
     assert wipe(env, "14:00:30", "14:01:30", **kw)["videos"]["reencoded"] == 0
 
@@ -184,7 +193,7 @@ def test_a_shorter_version_arrives_after_the_erase(env):
     seg = three(env)
     env.project()
     wipe(env, "14:00:30", "14:01:30", app="WeChat")
-    env.w.upload([without(seg, 1)])
+    again(env, without(seg, 1))
     assert pictures(env) == [["lime", "black", "blue"]]
 
 
