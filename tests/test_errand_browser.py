@@ -173,22 +173,125 @@ CHANGES = {
     "换了去处": ("document.querySelector('form').action = 'http://other.localhost/sent'", "页面变了"),
     "换了网址": ("history.replaceState(null, '', '/other')", "页面变了"),
     "换了一页": ("document.querySelector('h1').textContent = '确认退租'", "清单不一样|页面变了"),
+    "多出一句钱": ("crowd.insertAdjacentHTML('beforebegin', '<p>票价已变为 1900 元。</p>')", "「票价已变为 1900 元。」"),
+    "价钱变了": ("fee.textContent = '1900 元'", "「服务费 1900 元，可以退。」"),
+    "不给退了": ("fee.parentElement.lastChild.data = '，不退不改。'", "「服务费 500 元，不退不改。」"),
+    "多出一句扣款": ("crowd.textContent = '按确认即扣款'", "「按确认即扣款」"),
+    "少了一句钱": ("fee.parentElement.remove()", "钱"),
+    "倒计时走了一秒": ("left.textContent = '请在 14 分 58 秒内付款 80 元，剩余 14:58'", None),
+    "别的字变了": ("crowd.textContent = '今天有 132 人来看过'", None),
 }
+TERMS = "<p>服务费 <b id=fee>500 元</b>，可以退。</p><p id=left>请在 14 分 59 秒内付款 80 元，剩余 14:59</p><p id=crowd>今天有 131 人来看过</p>"
 
 
 @pytest.mark.parametrize("name", CHANGES)
 def test_the_page_changed_after_he_saw_the_list(hands: Hands, name: str) -> None:
     """弹框开着的时候网页变了：他点头的不是现在这一页，不交；没变的照交。"""
     code, why = CHANGES[name]
+    poke(f"document.querySelector('form').insertAdjacentHTML('beforebegin', `{TERMS}`)")
+    hands.do("look")
     assert hands.put_in('textbox "姓名', "陆小满", "姓名写陆小满")[0] == "allow"
     say, box = hands.pre("click", {"ref": hands.ref('button "提交预约"')})
-    assert say == "ask" and "陆小满" in box
+    assert say == "ask" and "陆小满" in box and "页上写着的钱：「服务费 500 元，可以退。」" in box, box
     poke(code)
     bad, text = hands.call("click", hands.given)
     if why is None:
         assert not bad and "预约成功" in text and Site.hits == ["/sent"]
         return
     assert bad and any(w in text for w in why.split("|")) and Site.hits == [] and "click" not in Site.asked, text
+
+
+MONEY = [      # 网页上的一段、记下来的几句
+    ("<p>票价 500 元，可以退</p><p>地址：长寿路 17 号</p>", ["票价 500 元，可以退"]), ("<p>Total: <b>£120.50</b></p>", ["Total: £120.50"]), ("<p>总价</p><p>¥1,280</p>", ["总价 ¥1,280"]),
+    ("<table><tr><td>房费</td><td>880 元</td></tr><tr><td>早餐</td><td>包含</td></tr></table>", ["房费 880 元"]), ("<p>本票不退不改。请提前到场。</p>", ["本票不退不改。"]), ("<p>到期自动续费，可随时取消。</p>", ["到期自动续费，可随时取消。"]),
+    ("<p>This booking is non-refundable. Breakfast is included.</p>", ["This booking is non-refundable."]), ("<p>Your card will be charged today.</p>", ["Your card will be charged today."]), ("<p>You cannot cancel after booking.</p>", ["You cannot cancel after booking."]),
+    ("<p>订金 USD 50，取消不予退还</p>", ["订金 USD 50，取消不予退还"]), ("<p>还剩 09:41，超时自动取消，应付 60 元</p>", ["还剩 …，超时自动取消，应付 60 元"]), ("<p>Pay £20 within 9 min 41 sec</p>", ["Pay £20 within …"]), ("<p>30 分钟内可以免费取消，之后收 50 元</p>", ["30 分钟内可以免费取消，之后收 50 元"]),
+    ("<p>现在是 2027-06-01 12:30:05</p><p>第 3 号窗口，请在 15 分钟内来</p><p>共 300 人报名</p>", []), ("<p style='display:none'>票价 1 元</p>", []), ("<label>预算 <input value='500 元'></label>", []),
+]
+
+
+@pytest.mark.parametrize("html,want", MONEY)
+def test_what_the_page_says_of_money(hands: Hands, html: str, want: list[str]) -> None:
+    """这一页写着的钱、退不退：倒计时不算在里面，格子里的值、看不见的字不算。"""
+    poke(f"document.querySelector('form').insertAdjacentHTML('beforebegin', `{html}`)")
+    hands.do("look")
+    assert json.loads((hands.d / "state.json").read_text())["terms"] == want
+
+
+OF_MONEY = """票价 500 元
+每晚 880 元起
+¥1,280.00
+￥99/月
+共计 3 晚 2640 元
+人民币 500
+港币 300
+HKD 300
+Total £45
+Price: $12.99
+EUR 80 per night
+80 euros per night
+20 pounds
+1.2 万元
+押金 200 块
+定金不退
+订金可抵房费
+不退不换
+本商品不支持退货
+一经提交不可取消
+确认后无法更改
+不能改签
+概不退换
+不予退还
+取消收取违约金
+需付手续费
+确认后立即扣款
+将从您的账户扣除
+从绑定的卡里代扣
+到期自动续期
+首月免费，次月起自动扣费
+可全额退款
+24 小时内可退票
+入住前一天可免费取消
+我们会先做一笔预授权
+Non refundable
+No refunds after booking
+We cannot refund this ticket
+This cannot be changed
+You will be charged now
+You'll be billed monthly
+Renews automatically
+Auto-renews every year
+A cancellation fee applies
+A deposit is required
+Paid by direct debit""".split("\n")
+NOT_OF_MONEY = """共 300 人报名
+第 3 号窗口
+周一至周五 9:00-17:00
+地址：长寿路 17 号
+请上传 2 张照片
+已有 1,280 人看过
+请在 15 分钟内到场
+2027-06-01 12:30
+美术馆二楼
+不要忘记带护照
+没有空位了
+点击继续填写下一页
+请填写真实姓名
+Page 3 of 8
+Opening hours 9:00-17:00
+Please arrive 15 minutes early
+Your application number is 20270601
+Choose a date
+We will email you
+No appointments today""".split("\n")
+
+
+def test_which_sentences_are_of_money(hands: Hands) -> None:
+    """钱、退改、扣款的句子一句不少，别的一句不多。"""
+    poke("document.querySelector('form').insertAdjacentHTML('beforebegin', `" + "".join(f"<p>{x}</p><p>————</p>" for x in OF_MONEY + NOT_OF_MONEY) + "`)")
+    hands.do("look")
+    got = json.loads((hands.d / "state.json").read_text())["terms"]
+    assert [x for x in OF_MONEY if not any(t.endswith(x) for t in got)] == [] and [t for t in got if not any(t.endswith(x) for x in OF_MONEY)] == [], got
 
 
 def test_the_button_changed_after_the_gate_let_it_through(hands: Hands) -> None:

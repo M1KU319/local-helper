@@ -8,6 +8,7 @@
 //   seen    走过的每一页上的每一格现在是什么值、是不是必填（翻页以后还在）；blind：我们填过、网页上读不出值（网页自己画的下拉）
 //           名字一样的几格（两位旅客两个「姓名」）各是各的，nth 是写给人看的「（第 2 个）」，照页上的先后；删掉一行，后面的往前顶
 //   filled  我们真填上的，按先后；was 是填以前的值，read 是填完读出来的（null：还没读出来过）；gone：那一行后来被网页删掉了
+//   terms   这一页上说钱的句子：带钱数的、不退不改、会扣款、自动续费的（倒计时的数字换成「…」）
 //   text    网页上写的字（不含格子里的值、选项、按钮）：依据写“网页上写的”时对着它查
 // 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
 // 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
@@ -16,7 +17,7 @@
 //   · 关卡放行一次就给一个号（pass，钩子加进这一次调用的参数里，模型看不见）。open、fill、click、ask_expert 动手以前拿号去 gate.jsonl 里找那一行：
 //     没有号就是钩子没跑（没批准），不做；号用掉就记进 used.jsonl，同一个号第二次不做；真要动网页了再记一行（hand），没点上的再记一行（missed）。
 //   · 那一行里记着关卡看的是哪一页、哪个东西（saw）。动手以前在网页上再看一眼，不是那一页、那个东西了就不动；停下来问过他的，
-//     整张清单、焦点、弹出来的框也要和他看的时候一样。
+//     整张清单、说钱的句子、焦点、弹出来的框也要和他看的时候一样。
 //   · 点一个真链接（<a href> 去另一个地址、自己身上没有 onclick），关卡没停下来问的，不在网页上按它，直接去那个地址：网页的脚本接不到这一下。他点了头的才真按。
 //   · 动网页的一个一个来。他按了停，或者点一下到了 LOAD 毫秒，这一次就作废（alive 变成 false）：它后面的每一步先看自己作废没有，
 //     作废了什么都不再碰——不点、不换标签页、不写 state.json。真正点的那一下自己的时限更短（PRESS），所以到点的时候要么点下去了，要么确定没点。
@@ -158,13 +159,39 @@ const heads = sent(function () {
   return [...document.querySelectorAll('h1,h2,[role=heading][aria-level="1"],[role=heading][aria-level="2"]')].filter((e) => e.getClientRects().length).map((e) => whole((e.innerText ?? '').replace(/\s+/g, ' ').trim(), 200)).filter(Boolean);
 });
 
+// 在网页里跑（看不见的字已经拿掉的时候）：这一页上写着钱数的、说不退不改、会扣款、自动续费的句子，说总数、扣款、不退的在前。只在这里认，关卡照抄。
+// 倒计时、时钟每一秒都变，换成「…」。按钮上的不算：按的那个东西自己变没变另外比
+const terms = sent(function () {
+  const COIN = 'rmb|cny|usd|gbp|eur|hkd|jpy|aud|cad|sgd|chf', clean = (s) => s.replace(/\s+/g, ' ').trim();
+  const sum = new RegExp(`[¥￥$£€₩₹]\\s*\\d[\\d,.]*|(?<![\\d.]|\\d,)\\d[\\d,.]*\\s*[万千百]?\\s*(?:元|块钱?|人民币|港币|美[元金]|英镑|欧元|日元|澳元|加元|新币|(?:${COIN}|pounds?|dollars?|euros?)(?![a-z]))|(?:人民币|[港美日澳加新欧]元|港币|美金|新币|英镑)\\s*\\d[\\d,.]*|\\b(?:${COIN})\\s*\\d[\\d,.]*`, 'gi');
+  const deal = /[不无没][能可予许得法有支持]{0,2}\s*(?:退|取消|改签|更改)|概不|不改(?!变)|扣[款费除取]|代扣|自动[续扣]|续[费订]|预授权|违约金|手续费|滞纳金|押金|[定订]金|退[款费票订改还]|免费取消|refund|(?:cannot|can't|can not|no) (?:be )?(?:cancel|chang)|(?:will|'ll) (?:be )?(?:charg|bill|debit)|auto-?renew|renews? (?:automatically|every|each)|cancellation (?:fee|charge)|deposit|direct debit/i;
+  const first = /总[价计额]|合计|共计|应付|实付|不退|扣[款费]|自动续|不[可能予]|total|amount due|non-?refundable|charged|renew/i;
+  const ticks = [/(?<!\d)(?:\d{1,6}\s?(?:天|days?|小时|时|hours?|hrs?|h|分钟?|min(?:ute)?s?|m)\s?){0,3}\d{1,6}\s?(?:秒钟?|sec(?:ond)?s?|s)(?![a-z\d])/gi, /\d{1,2}[:：]\d{2}[:：]\d{2}/g, /(?<!\d)\d{1,4}[:：]\d{2}(?=\s?(?:内|后|left|remaining))/gi,
+    /(?<=(?:剩余?|还[剩有]|倒计时|left|remaining|expires? in|ends in)[^\d，。,.]{0,8})(?:\d{1,4}[:：]\d{2}|(?:\d{1,6}\s?(?:天|days?|小时|时|hours?|hrs?|分钟?|min(?:ute)?s?)\s?){1,3})/gi];
+  const row = (e) => { while (e !== document.body && /^(inline|contents)/.test(getComputedStyle(e).display)) e = e.parentElement; return e.closest('tr,[role=row]') ?? e; };
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), lines = []; let last = null;
+  while (walk.nextNode()) {
+    const n = walk.currentNode, e = n.parentElement;
+    if (!n.data.trim() || e.closest('script,style,noscript,option,textarea,button,[role=button]') || !e.getClientRects().length || getComputedStyle(e).visibility === 'hidden') continue;
+    const at = row(e), cell = e.closest('td,th,[role=cell]');
+    if (at !== last?.at) lines.push(''); else if (cell !== last.cell) lines[lines.length - 1] += ' ';
+    lines[lines.length - 1] += n.data; last = { at, cell };
+  }
+  const said = lines.flatMap((l, k) => {
+    const s = clean(l), alone = s.match(sum) && s.replace(sum, '').replace(/[^\p{L}]/gu, '').length < 2;      // 这一行只有钱数：是上一行说的那一样的
+    return (alone && k ? `${clean(lines[k - 1]).slice(-40)} ${s}` : s).split(/(?<=[。！!？?；;])|(?<=\.)\s+/).map(clean);
+  }).map((s) => ticks.reduce((x, t) => x.replace(t, '…'), s)).filter((s) => s.match(sum) || deal.test(s));
+  const all = [...new Set(said)];
+  return [...all.filter((s) => first.test(s)), ...all.filter((s) => !first.test(s))].map((s) => whole(s));
+});
+
 const LONG = 40;
 // 标题、网址、回给模型的一段、报的错最多多少字：网页想写多长写多长，太长了总账放不下（一条 512 KB，gate.py 的 ledger），这一步就没记上
 const TITLE = 300, ADDRESS = 20000, REPLY = 24000, ERROR = 4000;
 const address = (u) => whole(u, ADDRESS);
 const LOAD = 15000, PRESS = 5000, SETTLE = 500;                     // 从开始点算，最多等网页多久；点的那一下自己最多多久；选了一项以后，给网页多久自己动
 let agent, browser, tab;
-const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', items: {}, seen: {}, filled: [], opened: null };
+const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], items: {}, seen: {}, filled: [], opened: null };
 const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(state)); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
 // 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl 只有这里写
 function add(name, row) {
@@ -261,12 +288,13 @@ const front = async (t) => JSON.stringify(clean(await t.playwright.evaluate(faci
 async function look(now) {
   const { alive, step } = now, t = tab;
   await unveil(step);
-  let lines;
+  let lines, money;
   try {
     dark = t;
     await step(t.playwright.evaluate(hush, LONG));                 // 快照最多 2 万字，几张国家表就占满了：长的下拉先不让它列
     await step(t.playwright.evaluate(veil, true));
     lines = whole(await step(t.playwright.domSnapshot())).split('\n');
+    money = await step(t.playwright.evaluate(terms));
   } finally { if (alive()) await unveil(step); }
   const names = lines.flatMap((l) => /^\s*- '?heading "((?:[^"\\]|\\.)*)"/.exec(l)?.[1] ?? []);
   const found = lines.map((l) => {
@@ -276,7 +304,7 @@ async function look(now) {
   const live = found.filter((f) => f && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role) || f.hand));
   const ds = await step(Promise.all(live.map((f) => seeing(at(f.ref)))));
   const face = await step(front(t)), big = clean(await step(t.playwright.evaluate(heads))), title = whole((await step(t.title())) ?? '', TITLE), url = await step(t.url());
-  Object.assign(state, { url: address(url), host: new URL(url).hostname, tab: t.id, title, page: names[0] ?? title, heads: big, front: face, look: (state.look ?? 0) + 1, at: Date.now() });
+  Object.assign(state, { url: address(url), host: new URL(url).hostname, tab: t.id, title, page: names[0] ?? title, heads: big, front: face, terms: money, look: (state.look ?? 0) + 1, at: Date.now() });
   state.items = Object.fromEntries(live.map((f, n) => [f.ref, item(f.role, f.name, ds[n])]));
   const cells = Object.values(state.items).filter((i) => INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options));      // 弹出来的列表不是一格
   number(cells);
@@ -387,7 +415,7 @@ async function fill(args, now) {
   return `「${called}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
 }
 
-// 他点头的是那张清单：页面、格子里的值、焦点、弹框变了要重新问。要离开这一页的（leaves），关卡看过以后又空了的也要再过一遍关卡
+// 他点头的是那张清单：页面、格子里的值、页上写着的钱、焦点、弹框变了要重新问。要离开这一页的（leaves），关卡看过以后又空了的也要再过一遍关卡
 async function unchanged(g, now) {
   const was = g.saw, then = new Map(was.cells.map(([k, v]) => [k, v]));
   if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
@@ -397,6 +425,10 @@ async function unchanged(g, now) {
   if (gone.length) throw new Error(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
   if (g.decision !== 'ask') return;
   if (JSON.stringify(list) !== JSON.stringify(was.cells)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
+  if (JSON.stringify(state.terms) !== JSON.stringify(was.terms)) {
+    const now = state.terms.filter((s) => !was.terms.includes(s)).slice(0, 3).map((s) => `「${whole(s, 100)}」`).join('');
+    throw new Error(`页上写着的钱、退不退和刚才问用户的时候不一样了${now && `，现在写着${now}`}。再点一次，重新问用户。`);
+  }
   if (state.front !== was.front) throw new Error('页面上的焦点或者弹出来的框和刚才问用户的时候不一样了，再点一次。');
 }
 

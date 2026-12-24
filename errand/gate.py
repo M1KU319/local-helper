@@ -1171,7 +1171,7 @@ def altered(f: dict) -> str | None:
 
 
 def listing(first: str, st: dict) -> str:
-    """停下来问他时看的那张清单，照页面上现在的样子：网页改了的、空着的必填、填了又变了的在最前，再是猜的，终端只露得出前面十几行。"""
+    """停下来问他时看的那张清单，照页面上现在的样子：页上写着的钱（browser.mjs 认的）、网页改了的、空着的必填、填了又变了的在最前，再是猜的，终端只露得出前面十几行。"""
     ours, seen = done(st), st["seen"]
     pages = {f["page"] for f in ours} | {s["page"] for s in seen.values()}
     at = lambda x: (f"〔{x['page']}〕" if len(pages) > 1 else "") + (f"{x['group']} / " if x["group"] else "") + x["label"] + seen.get(x.get("key"), x).get("nth", "")
@@ -1182,7 +1182,8 @@ def listing(first: str, st: dict) -> str:
     read = lambda f: None if f["key"] not in seen or seen[f["key"]].get("blind") else seen[f["key"]]["value"].strip()      # noqa: E731
     still = [f for f in ours if f["key"] not in lost | other | blank and f not in cut and (read(f) != "" or f["value"] == "不勾")]      # 他叫清空的，现在空着，也不算填了
     there = [s for k, s in seen.items() if k not in keys and s["value"] and not s["secret"]]
-    out = [first]
+    terms = st.get("terms", [])
+    out = [first] + ["页上写着的钱：" + "".join(f"「{t[:80]}{'…' * (len(t) > 80)}」" for t in terms[:5]) + f"，还有 {len(terms) - 5} 句" * (len(terms) > 5)] * bool(terms)
     out += [f"网页改了我填的 {len(cut)} 处："] * bool(cut) + [f"  · {at(f)}：填的是「{altered(f)}」，网页留下的是「{read(f) or f['value']}」" for f in cut]
     out += [f"还空着的必填 {len(blank)} 处：" + "、".join(at(s) + (f"（填过「{lost[k]['value']}」，后来没了）" if k in lost else "") for k, s in blank.items())] * bool(blank)
     out += [f"填了以后又变了的 {len(changed)} 处："] * bool(changed) + [f"  · {at(f)}：" + (f"现在是「{seen[k]['value']}」" if seen[k]["value"].strip() else "现在空着") + f"，填的是「{f['value']}」" for k, f in changed.items()]
@@ -1341,8 +1342,8 @@ def judged(d: dict | None, ask: bool) -> dict | None:
 # ───────────── 每件事 ─────────────
 
 def saw(st: dict, i: dict) -> dict:
-    """关卡放行、问他的时候看着的：哪一页、哪个东西、清单上每一格、焦点和弹框。动手以前 browser.mjs 拿它和网页上现在的比，不一样就不动。"""
-    return {k: st.get(k) for k in ("url", "page", "tab", "front")} | {"sig": i.get("sig"), "cells": [[k, s["value"], s["required"]] for k, s in st.get("seen", {}).items()]}
+    """关卡放行、问他的时候看着的：哪一页、哪个东西、清单上每一格、页上写着的钱、焦点和弹框。动手以前 browser.mjs 拿它和网页上现在的比，不一样就不动。"""
+    return {k: st.get(k) for k in ("url", "page", "tab", "front", "terms")} | {"sig": i.get("sig"), "cells": [[k, s["value"], s["required"]] for k, s in st.get("seen", {}).items()]}
 
 
 def before(d: dict) -> None:
