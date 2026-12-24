@@ -155,6 +155,7 @@ _LIST = re.compile("(?:我|一共|总共|就|还){0,2}(?:有|要|得)?(?:这|那
 _USUAL = re.compile("以后|往后|今后|固定|一直|平时|通常")             # 「以后周六都十点」：没说「每」，说的也可能是每周六
 _MORE = re.compile("再(?!说)|还有?(?!是)|也|然后|接着|另外")                      # 「五点半再提醒我出门」：接着上回说的那一条
 UNSAID = "没说清是哪天"
+_THAT = re.compile("那一?天|当天|到时")                      # 「那天下午三点」：说的是哪天，程序不知道
 _AFTER = re.compile("(?:然后|接着|随后|之后|完了|再)[^,]{0,3}$")      # 「然后两小时后」：从哪一刻算
 
 
@@ -625,7 +626,7 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
            real: datetime | None = None, done: list[str] = ()) -> tuple[list[tuple[dict, when.When]], list[dict]]:
     """摘出的几件 → （要建的：[(那一件, 一个时刻)]，没说清的：[{那一件, why, times, rest, said_ms}]）。
     now：说这段话的时刻，时间都从它算；real：现在，算出来已经过了的（passed）和没说清的一样不建，gone 是 true；说不准他是不是要提醒的
-    （plain.Doubt）doubt 是 true；不知道是哪一天的（只说了几点，几种接法不一样）undated 是 true。
+    （plain.Doubt）doubt 是 true；不知道是哪一天的（只说了几点，几种接法不一样；「那天」）undated 是 true。
     不止一种读法的（Either）clear 是 true：话里别的字都看过了；早上晚上也说不准的，both 是 true。ahead：他说的提前多久，那几个字。
     同一件事（what 一样）在几件里、或一件里有几个时刻：都算得出才建，有一个算不出就这件事一个都不建，
     免得只留下一个时刻（「每天早晚8点」只剩晚上那次）。rest：同一件事里说清了的另外几个时刻，等那一个补上了一起建（这一轮没说到它们，after 当「没有」）。
@@ -708,7 +709,7 @@ def settle(items: list[dict], text: str, now: datetime, clocks: dict | None = No
             late = {w.kind for w in phrase.words(phrase.norm(first["when"] or first["repeat"] or ""), now.date())} & set("BWXZ")
             unclear.append({**first, **({"when": None, "until": None} if gone else {}), "why": plain.his(why, text, before), "deadline": first["deadline"] or bool(late),
                             "ahead": lead[0][2].said if lead else None,
-                            "undated": first.get("undated") or either and not why.one_day, "clear": either, "both": either and why.both, "gone": bool(gone), "doubt": bool(bad) and isinstance(bad[0][1], plain.Doubt), "times": len(group), "said_ms": first.get("said_ms", ledger.ms(now)),
+                            "undated": bool(first.get("undated") or either and not why.one_day or _THAT.search(first["when"] or "")), "clear": either, "both": either and why.both, "gone": bool(gone), "doubt": bool(bad) and isinstance(bad[0][1], plain.Doubt), "times": len(group), "said_ms": first.get("said_ms", ledger.ms(now)),
                             "rest": [{**{k: it[k] for k in (*TIMES, "deadline")}, "said_ms": it.get("said_ms", ledger.ms(now))} for it in left]})
         else:
             seen: set = set()                        # 两件算出来是同一个时刻的（「早上8点」和「8点」）：只建一条
@@ -726,7 +727,7 @@ def last_day(conn, conversation: str, turn: int, now: datetime) -> date | str | 
         if asked and (left := asked["pending_out"]):
             said = phrase.norm(left[-1]["when"] or "")
             days = [w for w in phrase.words(said, datetime.fromtimestamp(left[-1]["said_ms"] / 1000, now.tzinfo).date()) if w.kind in "DSNML"]
-            if left[-1].get("undated") or re.search("那天|当天|到时", said) or days and not (days[0].kind == "D" and days[0].v[0].options):
+            if left[-1].get("undated") or days and not (days[0].kind == "D" and days[0].v[0].options):
                 unsaid = UNSAID
                 continue
             day = days[0].v[0].options[0] if days and not left[-1]["repeat"] else None
