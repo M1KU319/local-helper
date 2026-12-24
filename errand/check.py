@@ -15,7 +15,7 @@ evidence 的 step_id 和 observation_id）、查回答的几样（每条都判�
   · 程序能查的程序查（program）：必填格空没空；核对页上写的和填的一不一样（填的、选的、勾的都比，页上的名字说法不同也认，
     写法不同能证明是一回事的不算不一样，看不出是不是一回事的要他看，见 same.py）；按没按过交表的按钮（照关卡认的是哪一类，不管问没问过他；网页弹框来问、点了取消的不算；
     按了网页没变的，不知道）；按了以后的网页上有没有确认的字。网页写了申请号就告诉他，没写不算差。交了以后网页写着出错、没收、
-    存成草稿：没办到；写着处理中、服务器出错（5xx）、没认出确认页、按了以后网页一直没回话：看不出。
+    存成草稿：没办到；写着处理中、服务器出错（5xx）、没看到确认页、按了以后网页一直没回话：看不出。
     确认的字只算按了以后才有的、说已经成了的：步骤条和导航栏上的、按以前就在网页上的、「提交成功后会收到短信」这种说以后的、问句、
     很久以前交的那一次，都不算；申请号按以前就在网页上、同一种写了好几个的，看不出是不是这一次的。
     哪一页上有了确认的字就算交上了，之后再按什么都抹不掉；之后又按了改不回的（撤回、取消……）要他看，
@@ -43,13 +43,14 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
+from urllib.parse import urlsplit
 
 from local_helper import errors as err
 from local_helper.vision import BadAnswer, ModelUnavailable, schema
 from orders import flat, quiet
 from same import found, real, same
 
-DONE, UNDONE, LOOK = "办完了", "没办完", "要你看"
+DONE, UNDONE, LOOK, WAIT = "办完了", "没办完", "要你看", "等你说交"
 SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"
 FIELDS, SAME, SUBMIT, CONFIRM, TELL = "fields", "same", "submit", "confirm", "tell"
 OWN = {FIELDS: "每页必填的都填了", SAME: "核对页上的和填的一样", SUBMIT: "交上去", CONFIRM: "交完看到确认页", TELL: "把要付的钱、约的时间、下一步告诉你"}
@@ -402,7 +403,7 @@ def reported(ask: Ask, said: list[str], what: str, page: dict, new: str) -> tupl
     if ans["left"] != "nothing" or todo:
         return ans | {"short": SHORT.get(ans["left"], SHORT["more"]) + (f"：「{todo[:80]}」" if todo else "")}, None
     if not sure or not about:
-        return ans | {"short": "本机模型说不准做成了什么" if not quote or line and sure else f"本机模型引的「{quote[:60]}」" + ("在那一页上查不到" if not line else "说的不像是已经成了")}, None
+        return ans | {"short": "看不出做成了什么" if not quote or line and sure else f"「{quote[:60]}」说的不像是已经成了" if line else "看不出哪一句说的是交上了"}, None
     ans |= ask(THE_ONE.format(what=what, about=about, quote=quote, said="\n".join(said)), 128, THE_ONE_SCHEMA)
     if ans["thing"] != "his":
         return ans | {"short": f"{THING[ans['thing']]}：{ans['did'][:40]}"}, None
@@ -453,6 +454,12 @@ def alike(a: str, b: str) -> int:
 def blank(seen: dict[str, dict]) -> dict[str, dict]:
     """必填、还空着的格。填过、网页上却读不出值的（blind，网页自己画的下拉）不算空着。"""
     return {k: s for k, s in seen.items() if s["required"] and not s["value"].strip() and not s.get("blind")}
+
+
+def due(seen: dict[str, dict], filled: list[dict]) -> dict[str, dict]:
+    """要交的那张表的格：最后看的那一页上的，和以前填过东西的几页上的。以前路过、一格没填的不算（他自己登录的那一页，我们看着一直是空的）；以前那几页上的密码、验证码也不算：过得去，就是他自己填过了。"""
+    last, mine = max(seen.values(), key=lambda s: s["look"])["page"] if seen else None, {f["page"] for f in filled}
+    return {k: s for k, s in seen.items() if s["page"] == last or s["page"] in mine and not s["secret"]}
 
 
 def cells(seen: dict[str, dict], filled: list[dict]) -> list[dict]:
@@ -540,14 +547,14 @@ def review(pages: dict[str, dict], seen: dict[str, dict], filled: list[dict]) ->
     return out
 
 
-def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: dict[str, dict], shown: list[dict], said: list[str], ask: Ask | None, known: dict | None = None, heard: bool = False) -> dict:
+def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: dict[str, dict], sheet: dict[str, dict], shown: list[dict], said: list[str], ask: Ask | None, known: dict | None = None, heard: bool = False) -> dict:
     """程序那几条，就地写上 status、reason、evidence。said：他的话；ask：问本机模型一句这一页是不是说办成了（reported），None 不问（中途退出）；known：上次问的那一句（report）；heard：那以后他又说了话。
     上次说过成了的那一页网页没变，照上次的，不再问：不然后面再做一步、模型正好连不上，办完了就变成要你看。他又说了话（办的事可能变了）、上次没问成的，那一页再问一遍。
     返回 {number, lines：确认页上摘出来的（没看到确认页是空的）；at：交上了的话确认页是第几步的；
     later：交完以后做没做成不知道、不要紧的几步，告诉他一句；risky：交完以后又按了改不回的，要他看；
     left：填完网页自己走了、那以后又没按过交表的；
     report：最后问的那一句 {prompt, page（第几步的网页）, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
-    steps：每一步（gate.steps）；pages：o 几 → {n, page, words, dialog, shown}；seen：走过的每一格现在的值；shown：review() 的。
+    steps：每一步（gate.steps）；pages：o 几 → {n, page, words, dialog, shown}；seen：走过的每一格现在的值；sheet：其中要交的那张表的（due）；shown：review() 的。
     交表的那一下：没跳到别的网站的（表单交到别的域名的算，gate.steps 分）、按下去就是交的（kind 是 HANDS 里的，点的按钮、网页弹的框里点的「确定」都算），或者认不出是不是最后一步的「继续」（maybe）、不只是翻了一页的
     （看到的那一页：有确认的字就算；不在表里了的一页，有编号也算；没看到那一页，算）；别的按钮（认不出是哪一类的），按了以后网页才写着交上了，也算。要做成了的，或者网页一直没回话（不知道）的；
     网页弹出框来问、点了「取消」的、还没点的不算（called_off）。弹没弹过框问他，不管。
@@ -616,14 +623,16 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     for r in reqs:
         match r["check"]:
             case "fields":
-                empty = blank(seen).values()
-                where = lambda s: (f"〔{s['page']}〕" if len({x["page"] for x in seen.values()}) > 1 else "") + (f"{s['group']} / " if s["group"] else "") + s["label"] + s.get("nth", "") + ("（要你自己填）" if s["secret"] else "")      # noqa: E731
+                empty = blank(sheet).values()
+                where = lambda s: (f"〔{s['page']}〕" if len({x["page"] for x in sheet.values()}) > 1 else "") + (f"{s['group']} / " if s["group"] else "") + s["label"] + s.get("nth", "") + ("（要你自己填）" if s["secret"] else "")      # noqa: E731
                 last = {p["page"]: p for p in sorted(pages.values(), key=lambda p: p["n"])}
-                if empty:
+                if sure:
+                    set_(r, SAT, "交上去了，网页收下了", at(sure))
+                elif empty:
                     set_(r, UNMET, "还空着：" + "、".join(where(s) for s in empty), [])
                 else:
-                    walked = {s["page"] for s in seen.values()}
-                    set_(r, SAT, f"走过的 {len(walked)} 页上必填的都有值", [e for p in walked if p in last for e in at(last[p])] if walked <= set(last) else [])
+                    walked = {s["page"] for s in sheet.values()}
+                    set_(r, SAT, f"这张表的 {len(walked)} 页上必填的都有值", [e for p in walked if p in last for e in at(last[p])] if walked <= set(last) else [])
             case "same":
                 both = lambda xs: "；".join(f"o{x['page']['n']} 上「{x['as']}」是「{x['shown']}」，填的" + (f"「{x['label']}」" if alike(x["as"], x["label"]) != 2 else "") + f"是「{x['filled']}」" for x in xs)          # noqa: E731
                 on = lambda xs: [e for n in sorted({x["page"]["n"] for x in xs}) for e in at(pages[f"o{n}"])]          # noqa: E731
@@ -672,7 +681,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 elif confirmed:
                     c = asked if asked in confirmed else confirmed[-1]
                     set_(r, UNKNOWN, f"o{c['n']} 上写着「{said_in(new[c['n']])[:80]}」，" + (
-                        "没问本机模型（中途退出），看不出交上没有" if not report else "问本机模型没问成，看不出交上没有" if report["error"] else report["answer"]["short"]), at(c))
+                        "没查（中途退出），看不出交上没有" if not report else "没查成，看不出交上没有" if report["error"] else report["answer"]["short"]), at(c))
                 elif claims:
                     c = claims[-1]
                     set_(r, UNKNOWN, f"o{c['n']} 上既写着「{no[:60]}」，又写着「{said_in(new[c['n']])[:60]}」，对不上" if (no := not_in(c)) else f"o{c['n']} 上写的是 {long_ago(c)} 交的，看不出是不是这一次的")
@@ -683,8 +692,8 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 elif after and (bad := FAILED.search(after[-1]["words"]) or DRAFT.search(after[-1]["words"])):
                     set_(r, UNMET, f"交了以后 o{after[-1]['n']} 上写着：" + next(x for x in clean(after[-1]["words"]) if bad.re.search(x))[:80])
                 else:
-                    set_(r, UNKNOWN, "交了以后没存下网页" if not after else f"o{report['page']} 上没有认得的确认的字，{report['answer']['short']}" if report and not report["error"]
-                         else "交了以后的网页上没认出确认页" + "（问本机模型没问成）" * bool(report))
+                    set_(r, UNKNOWN, "交了以后没存下网页" if not after else f"o{report['page']} 上没看到写着交上了的字，{report['answer']['short']}" if report and not report["error"]
+                         else "交了以后的网页上没看到确认页" + "（没查成）" * bool(report))
             case "tell":
                 if sure:
                     set_(r, SAT, "确认页上的写给你了" if got["lines"] else "确认页上没写要付的钱、约的时间、下一步", at(sure))
@@ -808,11 +817,35 @@ def plain(error: str) -> str:
     return "家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句" if error.startswith(OFF) else "家里那台电脑上的模型答得不对，这次没查成，你自己看一眼"
 
 
-def conclude(reqs: list[dict], why: list[str]) -> dict:
-    """死规矩。why：要求以外让人拿不准的（要求没拆成、有一步做没做成不知道、模型连不上……）。没有要求、也没有拿不准的：没有结论（verdict 是 None）。"""
-    unmet, unknown, why = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] not in (SAT, UNMET)], [*dict.fromkeys(why)]
+def conclude(reqs: list[dict], why: list[str], hold: Sequence[str] = ()) -> dict:
+    """死规矩。why：要求以外让人拿不准的（要求没拆成、有一步做没做成不知道、模型连不上……）。hold：他说先别交的原话：别的都办到了、只差交的，是等他说。没有要求、也没有拿不准的：没有结论（verdict 是 None）。"""
+    (unmet, unknown), why = lacking(reqs), [*dict.fromkeys(why)]
+    if hold and not unknown and not why and [r["check"] for r in unmet] == [SUBMIT]:
+        return {"verdict": WAIT, "missing": [], "why": [f"你说过「{'」「'.join(hold)}」"]}
     verdict = UNDONE if unmet else LOOK if unknown or why else DONE if reqs else None
     return {"verdict": verdict, "missing": [r["text"] for r in unmet or unknown], "why": why}
+
+
+def lacking(reqs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """没办到的、看不出的，各是哪几条。没交的，「看到确认页」「把钱和时间告诉你」说的是同一件，不另列；没看到确认页的，也不另列「告诉你」。"""
+    state = {r["check"]: r["status"] for r in reqs if r["check"]}
+    left = [r for r in reqs if not (r["check"] == CONFIRM and state[SUBMIT] == UNMET == r["status"] or r["check"] == TELL and state[CONFIRM] != SAT)]
+    return [r for r in left if r["status"] == UNMET], [r for r in left if r["status"] not in (SAT, UNMET)]
+
+
+def named(steps: list[dict], pages: dict[str, dict], proof: dict[str, dict]) -> dict[str, str]:
+    """程序自己用的编号，给他看的时候叫什么：第几步是做了什么，o 几是哪个网站的哪一页，别的依据是哪一样。"""
+    page = lambda p: (urlsplit(p["url"] or "").hostname or "") + (f"「{t}」那一页" if (t := (p["page"] or p["title"] or "").strip()) else "那一页")          # noqa: E731
+    kinds = {"c": "那条命令的输出", "k": "查到的记录", "u": "你说的话", "a": "它说过的话"}
+    return {f"第 {s['n']} 步": s["what"] for s in steps} | {k: page(pages[k]) if k in pages else x["text"].split("：")[0] if k[0] == "f" else kinds[k[0]] for k, x in proof.items()}
+
+
+def human(text: str, names: dict[str, str]) -> str:
+    """给他看的：「第 3 步按「提交」」只写「按「提交」」，「o4 上写着」写成哪一页上写着。引着的原话不动：网页上自己也写「第 2 步」。"""
+    def one(m: re.Match) -> str:
+        what = names.get(k := m[0].rstrip(" "))
+        return m[0] if not what else what if k[0] != "第" else "" if text.startswith(what, m.end()) else f"{what}那一步"
+    return re.sub(r"「[^」]*」|第 \d+ 步|(?<![A-Za-z0-9])[ocfkua]\d+(?![A-Za-z0-9])(?: (?=[\u4e00-\u9fff]))?", one, text)
 
 
 def part(head: str, xs: Sequence[str]) -> list[str]:
@@ -822,19 +855,21 @@ def part(head: str, xs: Sequence[str]) -> list[str]:
 
 def told(v: dict, needs: dict) -> str:
     """给他看的结论：第一行是结论，后面是确认页上写着的、照他说的算办到了的、不用交的。没有结论的是空的。"""
-    line, reqs, got = lambda r: f"{r['text']}（{r['reason']}）", v["requirements"], v["got"]          # noqa: E731
-    unmet, unknown = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] not in (SAT, UNMET)]
+    got, reqs = v["got"], v["requirements"]
+    line, why, (unmet, unknown) = lambda r: f"{r['text']}（{human(r['reason'], got['names'])}）", [human(x, got["names"]) for x in v["why"]], lacking(reqs)          # noqa: E731
     if not v["verdict"]:
         return ""
     if v["verdict"] == DONE:
         out = ["办完了。" + (f"申请号 {got['number']}。" if got["number"] else "")]
     elif v["verdict"] == UNDONE:
-        out = ["没办完。差：" + "；".join(map(line, unmet))] + (["还看不出的：" + "；".join(map(line, unknown))] if unknown else []) + (["另外：" + "；".join(v["why"])] if v["why"] else [])
+        out = ["没办完。差：" + "；".join(map(line, unmet))] + (["还看不出的：" + "；".join(map(line, unknown))] if unknown else []) + (["另外：" + "；".join(why)] if why else [])
+    elif v["verdict"] == WAIT:
+        out = [f"填好了，等你说交。{'；'.join(why)}。"]
     else:
-        out = ["要你看：" + "；".join([*map(line, unknown), *v["why"]])]
+        out = ["要你看：" + "；".join([*map(line, unknown), *why])]
     out += [f"没查交没交：你说过「{'」「'.join(needs['no_submit'])}」"] if needs.get("form") and needs["no_submit"] else []
     out += part("照你说的算办到了的：", [line(r) for r in reqs if r["status"] == SAT and any(e["obs"].startswith("u") for e in r["evidence"])])
-    return "\n".join(out + part("确认页上写着：", got["lines"]) + got["later"])
+    return "\n".join(out + part("确认页上写着：", got["lines"]) + [human(x, got["names"]) for x in got["later"]])
 
 
 def doubts(said: dict, shown: str) -> list[str]:
@@ -847,14 +882,14 @@ def doubts(said: dict, shown: str) -> list[str]:
 
 def back(v: dict, said: dict, last: bool) -> str:
     """check 工具回给模型的：结论；没办到的、看不出的各一条，写差什么；它打算说的话里站不住的几句，写为什么；接下来怎么办。last：这一轮不再查了。"""
-    unmet, unknown, loose = [r for r in v["requirements"] if r["status"] == UNMET], [r for r in v["requirements"] if r["status"] not in (SAT, UNMET)], [x for x in said["loose"] if x["must"]]
-    out = [{DONE: "查过了：办完了。", UNDONE: "查过了：没办完。", LOOK: "查过了：说不准办完没有。"}.get(v["verdict"], "查过了：用户没有要办的事。")]
-    out += [f"- 没办到：{r['text']}（{r['reason']}）" for r in unmet] + [f"- 看不出：{r['text']}（{r['reason']}）" for r in unknown] + [f"- {x}" for x in v["why"]]
+    (unmet, unknown), loose, plainly = lacking(v["requirements"]), [x for x in said["loose"] if x["must"]], lambda x: human(x, v["got"]["names"])          # noqa: E731
+    out = [{DONE: "查过了：办完了。", UNDONE: "查过了：没办完。", LOOK: "查过了：说不准办完没有。", WAIT: "查过了：填好了，只差交。用户叫你先别交，现在不要交，等他说。"}.get(v["verdict"], "查过了：用户没有要办的事。")]
+    out += [f"- {head}：{r['text']}（{plainly(r['reason'])}）" for head, rs in (("没办到", unmet), ("看不出", unknown)) for r in rs] * (v["verdict"] != WAIT) + [f"- {plainly(x)}" for x in v["why"]]
     out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" for x in loose]) if loose else []
     out += [f"这段话有没有依据没查成（本机模型{'没回话' if said['error'].startswith(OFF) else '答得不对'}）：没把握的不要说死。"] if said["error"] else []
     if any(e.startswith(OFF) for es in (v["judge"] or {}).get("errors", []) for e in es) or any(x == plain(OFF) for x in v["why"]):
         out.append("本机模型没回话，没查完。不用再来 check：照实告诉用户做了什么、这次没查成，停下来。")
-    elif not loose and v["verdict"] in (DONE, None):
+    elif not loose and v["verdict"] in (DONE, WAIT, None):
         out.append("把这段话照原样说给用户，不要加没查过的。")
     elif last:
         out.append(f"这一轮查了 {MOST} 次了，不再查。照上面的把那段话改好说给用户：没办到的照实说没办到，看不出的说不知道。然后停下来。")

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from test_errand import ERRAND, SITE, Model, Run, empty, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
-from test_errand_check import ASK, CLAIMS, SPLIT, answers, chat, got, row, sheet, wrote
+from test_errand_check import ASK, CLAIMS, SPLIT, answers, chat, got, opened, row, sheet, wrote
 
 
 @pytest.fixture
@@ -401,13 +401,15 @@ def test_when_the_model_is_down_he_is_told_it_was_not_checked(run: Run) -> None:
     assert "不用再来 check" in run.rows("checked.jsonl")[-1]["back"] and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：") and got("errand.needs")[-1]["payload"]["error"].startswith("本机模型连不上：")
 
 
-def test_what_it_told_him_leaves_out_what_had_no_grounds(run: Run) -> None:
-    """「编号告诉他」拿它说的话当依据：没找到依据的那几句不在里面。"""
-    base = answers({"requirements": [{"requirement_id": "r1", "status": "unknown", "reason": "看不出", "evidence": []}]}, needs=["密钥编号告诉他"], form="")
+@pytest.mark.parametrize(("quote", "want"), [("密钥弄好了", ("unknown", "告诉你的那一句没找到依据")), ("我看了密钥那一页", ("satisfied", "说了"))], ids=["编的那一句", "有依据的那一句"])
+def test_what_it_told_him_leaves_out_what_had_no_grounds(run: Run, quote: str, want: tuple) -> None:
+    """「编号告诉他」拿它说的话当依据：先判、后查话，查出来没有依据的那一句不算告诉过他。"""
+    base = answers({"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "说了", "evidence": [{"step_id": 1, "observation_id": "a1", "quote": quote}]}]}, needs=["密钥编号告诉他"], form="")
     Model.answer = lambda text: {"claims": [x | {"kind": "plan" if "看了" in x["claim"] else "did"} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
+    opened(run)
     run.check("我看了密钥那一页。密钥弄好了。")
-    seen = next(p for p in Model.prompts if ASK in p)
-    assert "a1（助手对用户说过的）：\n我看了密钥那一页。\n" in seen + "\n" and "密钥弄好了" not in seen
+    r = got("errand.verdict")[-1]["payload"]["requirements"][-1]
+    assert (r["status"], r["reason"]) == want
 
 
 def test_silence_is_not_checked(run: Run) -> None:

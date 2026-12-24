@@ -175,8 +175,8 @@ def verdict(p: dict) -> dict:
 
 
 def gist(v: dict) -> str:
-    """结论一句：办完了；没办完，差：…；要你看：…。"""
-    return {"办完了": "办完了", "没办完": "没办完，差：" + "；".join(v["missing"])}.get(v["verdict"], "要你看：" + "；".join(v["missing"] + v["why"]))
+    """结论一句：办完了；没办完，差：…；填好了，等你说交；要你看：…。"""
+    return {"办完了": "办完了", "没办完": "没办完，差：" + "；".join(v["missing"]), "等你说交": "填好了，等你说交（" + "；".join(v["why"]) + "）"}.get(v["verdict"], "要你看：" + "；".join(v["missing"] + v["why"]))
 
 
 def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]]:
