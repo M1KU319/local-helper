@@ -884,6 +884,39 @@ def test_a_line_on_the_check_list_changed_or_taken_away(lh, env, tmp_path):     
     assert not waits() and ever(env) == "检查清单"
 
 
+@pytest.mark.parametrize("line, asks", [("以后健康的事别发云端", 0), ("大提琴修好了没有，只有天知地知", 1)])
+def test_a_line_on_the_check_list_written_again(lh, env, tmp_path, line, asks):      # noqa: F811
+    """清单上说了别往外发的一行，他后来点开了健康，去掉那一行又写回来：是又说了一遍，再停一次，不用再问本机模型。只是去掉，点开的不动，说过还是说过。"""
+    c = lh.client()
+    lh.local.answers[HUSH] = says("天知地知")
+
+    def on(*lines: str) -> bool | None:
+        listing(tmp_path, *lines)
+        lh.app.hear_typed()
+        return grants(lh)["health"]
+    c.set_consent("health", True)
+    assert on(f"- 每周：{line}") is None
+    c.set_consent("health", True)
+    assert on(f"- 每天：{line}") is True                                            # 只改了多久看一次
+    assert on() is True and ever(env) == "检查清单"
+    assert on(f"- 每周：{line}") is None and len(lh.local.asked(HUSH)) == asks
+
+
+@pytest.mark.parametrize("above", ["这里的事都别发到云端", "- 每天：大提琴修好了没有"])
+def test_a_line_above_the_check_list(lh, env, tmp_path, above):          # noqa: F811
+    """他写在「## 清单」上面的一行：不看它，也不当没看见。告诉他第几行，改好以前开着的授权都不算数。空行、整行用 %% 关掉的不碍事。"""
+    c, path = lh.client(), tmp_path / "检查清单.md"
+    c.set_consent("health", True)
+    path.write_text(f"\n%% 随手记的 %%\n{above}\n{TEMPLATE}")
+    chat(lh, c, conv := uid(), "我的降压药还剩几天")
+    assert "检查清单.md 没读成" in head(env, conv, 1)["sensitive"]["wait_why"] and grants(lh)["health"] is True
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
+    lh.now = None
+    assert "第 3 行写在「## 清单」上面，我不看，要看的写到下面去" in proactive(env, "job_failed")[0]["text"]
+    path.write_text(f"\n%% 随手记的 %%\n{TEMPLATE}")
+    chat(lh, c, uid(), "我的降压药还剩几天", cloud=["三天。"])
+
+
 def test_a_line_on_the_check_list_he_wrote_wrong(lh, env, tmp_path):     # noqa: F811
     """清单里有一行写错了：里面说没说别往外发认不了，开着的授权都不算数；心跳说的那一句抄着那一行：不发。"""
     c = lh.client()

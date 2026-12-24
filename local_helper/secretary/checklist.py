@@ -41,12 +41,13 @@ TEMPLATE = """# 检查清单
 %% - 每天：有没有要我回复、我还没回的邮件 %%
 """
 
+_ABOVE = {x.strip() for x in TEMPLATE.split("\n## ")[0].splitlines()}      # 「## 清单」上面写着的几行。他手上那一份是照这几行建的：改了这几行，那一份就算写错了
 _ITEM = re.compile(r"[-*+]\s+每\s*(?:(\d+)\s*)?(分钟|小时|天|周)\s*[：:]\s*(\S.*)")
 _UNIT = {"分钟": timedelta(minutes=1), "小时": timedelta(hours=1), "天": timedelta(days=1), "周": timedelta(weeks=1)}
 
 
 class ChecklistError(ValueError):
-    """检查清单里有认不出的行。"""
+    """检查清单里有认不出的行，或者写错了地方的行。"""
 
 
 @dataclass
@@ -58,7 +59,7 @@ class Item:
 
 
 def load(path: Path) -> list[Item]:
-    """清单上现在的几行。没有这个文件：一行都没有。认不出的行抛 ChecklistError，不是文字的抛 handfile.Unreadable。"""
+    """清单上现在的几行。没有这个文件：一行都没有。认不出的行、写在「## 清单」上面的抛 ChecklistError，不是文字的抛 handfile.Unreadable。"""
     try:
         text = handfile.read(path)
     except FileNotFoundError:
@@ -69,7 +70,11 @@ def load(path: Path) -> list[Item]:
         if s.startswith("## "):
             inside = True
             continue
-        if not inside or not s or (len(s) >= 4 and s.startswith("%%") and s.endswith("%%")):
+        if not s or (len(s) >= 4 and s.startswith("%%") and s.endswith("%%")):
+            continue
+        if not inside:
+            if s not in _ABOVE:
+                raise ChecklistError(f"第 {n} 行写在「## 清单」上面，我不看，要看的写到下面去")
             continue
         m = _ITEM.fullmatch(s)
         if not m:

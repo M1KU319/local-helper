@@ -231,10 +231,15 @@ CHECKLIST = "checklist"     # Typed 的 kind：检查清单上的一行，编号
 
 
 def _lines(conn: Connection) -> dict[str, dict]:
-    """读到过的清单上的每一行（编号 → 留底最后一版，seq：总账里的编号）。"""
+    """读到过的清单上的每一行（编号 → 留底最后一版，seq：总账里的编号；gone：这会儿不在清单上）。"""
     return {r["payload"]["id"]: {**r["payload"], "seq": r["seq"]} for r in conn.execute(
         "SELECT DISTINCT ON (ext_id) seq, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND payload->>'kind' = %s"
         " AND erased_by IS NULL ORDER BY ext_id, seq DESC", (SOURCE, AUDIT_TYPED, SERVER, CHECKLIST))}
+
+
+def _counted(conn: Connection) -> dict[str, dict]:
+    """清单上读到过的、算他说过的每一行：去掉了的，认过的照样算，还没认就去掉的不算。"""
+    return {i: p for i, p in _lines(conn).items() if p["stay"] is not None or not p["gone"]}
 
 
 def unheard_lines(conn: Connection, after: int = 0) -> set[str]:
@@ -244,24 +249,24 @@ def unheard_lines(conn: Connection, after: int = 0) -> set[str]:
 
 def on_list(files, items: list, before: Callable[[Connection, object], list[str]], wrote: int) -> None:
     """检查清单上这会儿写着的几行（checklist.Item；wrote：文件最后动过的时刻）。没见过的，和 typed 一样：词认得出的当场停授权、算他说了（那以后他点开的不动）；
-    别的先记下还没认，等后台问本机模型（line）。一样的几个字认一次。before：一行改字以前是哪几行（was），补上别往外说的，照着以前那几行说的也算。
-    还没认就不在清单上了的，记下不用认了（gone）；认过的照旧算数。"""
+    别的先记下还没认，等后台问本机模型（line）。before：一行改字以前是哪几行（was），补上别往外说的，照着以前那几行说的也算。
+    不在清单上了的记下来（gone）：认过的照旧算数，还没认的不用认了（_counted）。又写回来的，是他又说了一遍：一样的几个字不再问，认过说了的，授权照这时候再停一次。"""
     here = {x.id: x for x in items}
 
-    def changed(conn: Connection) -> tuple[list, list[dict]]:
+    def changed(conn: Connection) -> tuple[list[tuple], list[dict]]:
         known = _lines(conn)
-        return [x for i, x in here.items() if i not in known or known[i]["gone"]], [p for i, p in known.items() if p["stay"] is None and not p["gone"] and i not in here]
+        return [(x, known.get(i)) for i, x in here.items() if i not in known or known[i]["gone"]], [p for i, p in known.items() if not p["gone"] and i not in here]
     with files.pool.connection() as conn:
         if not any(changed(conn)):
             return
         with conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))       # 几处同时读到：先后来，一行只记一次
             new, left = changed(conn)
-            said = {x.id for x in new if sensitive.speaks(x.what)}
-            if said:
+            stay = {x.id: sensitive.speaks(x.what) or (old["stay"] if old else None) for x, old in new}
+            if True in stay.values():
                 pause(conn, files.blobs, files.max_bytes, {"by": "check"}, wrote)
-            recs = [_noted(Typed(CHECKLIST, x.id), True if x.id in said else None, was=before(conn, x), said_ms=wrote, gone=False) for x in new]
-            recs += [_noted(Typed(CHECKLIST, p["id"]), None, was=p["was"], said_ms=p["said_ms"], gone=True) for p in left]
+            recs = [_noted(Typed(CHECKLIST, x.id), stay[x.id], was=list(dict.fromkeys(before(conn, x) + (old["was"] if old else []))), said_ms=wrote, gone=False) for x, old in new]
+            recs += [_noted(Typed(CHECKLIST, p["id"]), p["stay"], was=p["was"], said_ms=p["said_ms"], gone=True) for p in left]
             if recs:
                 assert len(ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes)) == len(recs)
 
@@ -626,7 +631,7 @@ def _judged(conn: Connection, which: set[Told]) -> dict[Told, bool | None]:
     ids, memos = [x.id for x in which if isinstance(x, Errand)], [x for x in which if isinstance(x, Memo)]
     out: dict[Told, bool | None] = dict.fromkeys(which)
     if listed := [x for x in which if isinstance(x, Typed) and x.kind == CHECKLIST]:
-        known, later = {i: p for i, p in _lines(conn).items() if not p["gone"]}, defaultdict(set)
+        known, later = _counted(conn), defaultdict(set)
         for r in [*known.values(), *conn.execute("SELECT DISTINCT payload->>'item_id' AS id, payload->'was' AS was FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                                                  " AND erased_by IS NULL AND jsonb_array_length(payload->'was') > 0", (SOURCE, AUDIT_CHECK, SERVER))]:
             for i in r["was"]:
@@ -821,7 +826,7 @@ def told(conn: Connection) -> set[Told]:
     return (_memos(conn) | {Typed(r["kind"], r["ext_id"]) for r in conn.execute(f"SELECT kind, ext_id FROM {_TYPED}", _IN)}
             | {Errand(r["id"]) for r in conn.execute("SELECT DISTINCT split_part(ext_id, '/', 1) AS id FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL",
                                                      (errand.SOURCE, errand.SAID))}
-            | {Typed(CHECKLIST, i) for i, p in _lines(conn).items() if not p["gone"]})
+            | {Typed(CHECKLIST, i) for i in _counted(conn)})
 
 
 def ever(conn: Connection, but: str) -> str | None:
