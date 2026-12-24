@@ -330,10 +330,8 @@ def test_a_ticked_promotion_is_taken_off(gate, label: str) -> None:  # noqa: F81
 
 @pytest.mark.parametrize("label", lines(KEEP))
 def test_anything_else_ticked_is_told_to_him(gate, label: str) -> None:  # noqa: F811
-    """别的本来勾着的，去掉了要告诉他；说了先别交的，先问。"""
+    """别的本来勾着的，去掉了要告诉他。"""
     assert untick(gate, label) == ("allow", "原来勾着，用户没说过不要")
-    say, why = untick(gate, label, "帮我填好这张表，先别交")
-    assert say == "ask" and label in why, why
 
 
 @pytest.mark.parametrize("label,said,source", [("含早餐", "订房，不要早餐", "不要早餐"), ("需要接机", "不需要接机", "不需要接机"), ("自动续费", "别勾自动续费", "别勾自动续费"), ("Include breakfast", "Book a room, no breakfast", "no breakfast"),
@@ -358,6 +356,5 @@ UNSIGNED = [("姓名", ""), ("姓名", "申请人信息"), ("姓名", "签证申
 @pytest.mark.parametrize("label,group,want", [(*x, "sign") for x in SIGNED] + [(*x, None) for x in UNSIGNED])
 def test_a_name_under_a_declaration_is_a_signature(gate, label: str, group: str, want: str | None) -> None:  # noqa: F811
     for value, basis, source in (("陈桂芳", "about_me", "f1"), ("陈桂芳", "said", "名字写陈桂芳")):
-        for held in ("", "，先别交"):
-            say, why, row = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item("textbox", label, value, group), f"打开 {SITE} 填表，名字写陈桂芳{held}", HIS)
-            assert (say, row["kind"], "签名" in why) == ("ask" if want and held else "allow", want, bool(want and held)), why
+        say, _, row = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item("textbox", label, value, group), f"打开 {SITE} 填表，名字写陈桂芳", HIS)
+        assert (say, row["kind"]) == ("allow", want)

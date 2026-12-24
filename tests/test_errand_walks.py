@@ -1,8 +1,9 @@
-"""./do 正常办一件事，一共弹几次框：编的四张整表（签证、订房、入学报名，中英文），从头填到尾。真的关卡、真的 browser.mjs、不露面的网页；不用模型，不碰数据库，不碰 Chrome。"""
+"""./do 正常办一件事，一共弹几次框：编的四张整表（签证、订房、入学报名，中英文），从头填到尾。真的关卡、真的 browser.mjs、不露面的网页；本机模型是假的，不碰数据库，不碰 Chrome。"""
 
 from __future__ import annotations
 
 import json
+import re
 import threading
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from test_errand import DAY, empty, home, inbox  # noqa: F401
+from test_errand import DAY, Model, empty, home, inbox  # noqa: F401
 from test_errand_kept import Live
 
 FACTS = {"f1": "叫林知远，拼音 LIN ZHIYUAN", "f2": "1991-07-23 出生，出生在杭州", "f3": "护照号 EA1234567，2031-05-08 到期", "f4": "电话 13900001111，邮箱 zhiyuan.lin@mail.test", "f5": "住在杭州市西湖区文三路 100 号 3 幢 501，邮编 310012",
@@ -130,16 +131,22 @@ def walk(d: Path, home: Path, said: str, pages: list) -> list[tuple[str, str, st
 
 
 WALKS = {      # 哪张表：（他的话和每一页，该停下来的几处，网站收到几页）
-    "签证，一页一问，先别交": (VISA, [("您的姓名", "按「继续」", "问"), ("核对您的回答", "按「提交申请」", "拦")], len(VISA[1]) - 1),
+    "签证，一页一问，先别交": (VISA, [("核对您的回答", "按「提交申请」", "拦")], len(VISA[1]) - 1),
     "Visa, one question a page": (VISA_EN, [("Check your answers", "按「Submit application」", "问")], len(VISA_EN[1])),
     "Hotel": (HOTEL, [("Review your booking", "按「Book now」", "问")], len(HOTEL[1])),
     "入学报名": (SCHOOL, [], len(SCHOOL[1])),
 }
 
 
+def answered(text: str) -> dict:
+    """按最后那一下才付钱；他说了先别交的，管着的只有交上去那一下。"""
+    return Model.plain(text) | ({"pays": "now"} if re.search("^要按的：.*(Submit application|Book now)", text, re.M) else {}) | ({"he": "held", "quote": "先别交"} if re.search("马上要做的：.*按「提交申请」", text) else {})
+
+
 @pytest.mark.parametrize("name", WALKS)
 def test_how_many_times_he_is_asked(home: Path, tmp_path: Path, name: str) -> None:  # noqa: F811
-    """只有写着钱的那一下问；签名、同意、交表都不问。说了先别交的，头一次往前走问一次，最后那一下拦住，网站没收到。"""
+    """只有付钱的那一下问；签名、同意、交表都不问。说了先别交的，一页一页照样往前走，最后那一下拦住，网站没收到。"""
+    Model.answer = answered
     (said, pages), want, sent = WALKS[name]
     got = walk(tmp_path, home, said, pages)
     assert [(page, what, {"ask": "问", "deny": "拦"}[why.split("：")[0]]) for page, what, why in got] == want, "\n".join(f"{a} {b} {c[:160]}" for a, b, c in got)

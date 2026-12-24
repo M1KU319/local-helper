@@ -117,6 +117,7 @@ def do_it(lh: Lh, *, close: bool = True, pay: bool = False) -> Run:
     if pay:
         at(run, "付款", text="签证申请费 ¥680")
         run.put("e1", "button", "支付 ¥680", form=POST)
+        Model.press = {"pays": "now", "amount": "¥680"}
         say = run.pre("click", {"ref": "e1"})
         assert say[0] == "ask", say
     run.hook("UserPromptSubmit", prompt=FIX, submitted_prompt=FIX, prompt_id="s########1")
@@ -128,6 +129,7 @@ def do_it(lh: Lh, *, close: bool = True, pay: bool = False) -> Run:
         at(run, "付款", text="签证申请费 ¥680")
         run.put("e1", "button", "支付 ¥680", form=POST)
         assert press(run, "e1")[0] == "ask"
+        Model.press = {}
     at(run, "提交", text="已付款，请提交")
     run.put("e1", "button", "提交申请", form=POST)
     run.pre("click", {"ref": "e1"})                                                                # 不问，交上了
