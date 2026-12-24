@@ -729,14 +729,14 @@ def test_a_line_on_the_check_list_stops_the_grants(lh, env):
     every_one(c)
     listed_line(lh, c, "药吃完了没有，只有天知地知")                                    # 文件又存了一次，这一行认过了
     assert set(grants(lh).values()) == {True}
-    n = env.scalar("SELECT count(*) FROM records WHERE kind = %s", (AUDIT_CHECK,))
+    n = env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_CHECK)
     listed_line(lh, c, "药吃完了没有，只有天知地知，别发云端")
-    assert set(grants(lh).values()) == {None} and env.scalar("SELECT count(*) FROM records WHERE kind = %s", (AUDIT_CHECK,)) == n
+    assert set(grants(lh).values()) == {None} and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_CHECK) == n
     every_one(c)
     os.utime(Path(lh.settings.checklist), (time.time() - 3600,) * 2)
     lh.beat(datetime.now().astimezone().replace(hour=12, minute=0))
     lh.now = None
-    assert set(grants(lh).values()) == {True} and env.scalar("SELECT count(*) FROM records WHERE kind = %s", (AUDIT_CHECK,)) == n + 1
+    assert set(grants(lh).values()) == {True} and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_CHECK) == n + 1
 
 
 SHUT = FORBID + ["停止把我的健康信息发给云端", "撤销授权", "把健康的授权关掉，收回授权", "没让你发健康的事", "谁允许你把我的病发出去的", "以后问我一声再发", "发之前先问我", "这个问题就在这台电脑上解决", "签证被拒的事不想让任何人知道",
