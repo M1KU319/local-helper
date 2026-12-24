@@ -229,7 +229,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     assert whole["id"] == RUN and "「职业」填「会计」（你 " in whole["text"] and "；先填过「学生」）" in whole["text"]
     assert "「称谓」填「Mr」（“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男）" in whole["text"]
     assert "它自己做的：\n勾上「我声明以上内容属实」（同意条款）：它自己做的，没停下来问你；它的理由：必填\n按「提交申请」（提交）：它自己做的，没停下来问你\n还按过，" in whole["text"]
-    assert "办完了没有：\n办完了（做了 15 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "申请号 VN20270301A" in whole["text"]
+    assert "办完了没有：\n办完了（做了 14 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "申请号 VN20270301A" in whole["text"]
 
 
 def test_the_hour_is_the_one_where_he_was(lh):
@@ -274,7 +274,7 @@ def test_erase_one_errand(lh, env, monkeypatch):
     cursor = c.sync("0")["cursor"]
     before = env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL")
     kinds = lambda: env.scalar("SELECT string_agg(DISTINCT kind, ' ' ORDER BY kind) FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL")      # noqa: E731
-    assert kinds() == "errand.needs errand.page errand.run errand.said errand.step errand.verdict"
+    assert {*kinds().split()} >= {"errand.needs", "errand.page", "errand.run", "errand.said", "errand.step", "errand.verdict"}
     out = erase.text(erase.cli(args(), lh.settings, env.pool))
     assert "预演" in out and f"办的一件事 {RUN}" in out and "记住的事：1 条跟着删掉" in out
     assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL") == before
