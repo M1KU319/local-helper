@@ -295,6 +295,12 @@ def sent(text: str, start: int, end: int) -> bool:
 AROUND = 40      # 他的一整句太长时，引的那几个字前后各留多少字
 
 
+def slice_(said: str, start: int, end: int) -> str:
+    """evened 过的从哪儿到哪儿，照原来的样子。"""
+    own = [k for k, c in enumerate(said) for _ in evened(c)] + [len(said)]
+    return said[own[start]:own[end]].strip()
+
+
 def sentence(said: str, start: int, end: int) -> str:
     """他的一段话里，这一处（evened 过的从哪儿到哪儿）所在的整句，照他打的样子；太长的两头截掉，写 …。"""
     text, own = evened(said), [k for k, c in enumerate(said) for _ in evened(c)] + [len(said)]
