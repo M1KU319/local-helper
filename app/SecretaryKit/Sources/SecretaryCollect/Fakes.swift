@@ -12,6 +12,9 @@ public actor FakeHealth: HealthSource {
     var log: [String: [Change]] = [:]
     /// 下一次读时手机锁着。
     var locked = false
+    /// 转不了的样本：和真的库一样，一页里有一个，整页都读不出来。
+    var unreadable: Set<String> = []
+    struct Unreadable: Error {}
     public private(set) var reads = 0
     /// 问了几次权限（录音页刷新时不该问）。
     public private(set) var authCalls = 0
@@ -24,6 +27,7 @@ public actor FakeHealth: HealthSource {
 
     public func set(_ auth: CollectAuth) { self.auth = auth }
     public func lock(_ on: Bool) { locked = on }
+    public func garble(_ uuids: Set<String>) { unreadable = uuids }
 
     public func add(_ samples: [HealthSample]) {
         for s in samples { log[s.type, default: []].append(.add(s)) }
@@ -42,7 +46,17 @@ public actor FakeHealth: HealthSource {
         if auth == .notAsked { auth = .asked }
     }
 
-    public func read(_ type: String, after anchor: Data?, limit: Int) throws -> HealthPage {
+    public func read(_ type: String, after anchor: Data?, limit: Int) async throws -> HealthPage {
+        try await HealthReading.page(limit: limit, unreadable: { $0 is Unreadable }, read: { try page(type, after: anchor, limit: $0) },
+                                     skip: { _ in
+            let from = anchor.map { Int(String(decoding: $0, as: UTF8.self))! } ?? 0
+            guard case .add(let s) = log[type]![from] else { throw Unreadable() }
+            return HealthPage(samples: [], deleted: [], anchor: Data(String(from + 1).utf8), done: false,
+                              bad: [HealthPage.Bad(uuid: s.uuid, type: type, reason: "读不懂它")])
+        })
+    }
+
+    private func page(_ type: String, after anchor: Data?, limit: Int) throws -> HealthPage {
         if locked { throw CollectError.locked }
         reads += 1
         let changes = log[type] ?? []
@@ -51,6 +65,7 @@ public actor FakeHealth: HealthSource {
         var samples: [HealthSample] = [], deleted: [String] = []
         for c in page {
             switch c {
+            case .add(let s) where unreadable.contains(s.uuid): throw Unreadable()
             case .add(let s): samples.append(s)
             case .delete(let id): deleted.append(id)
             }
@@ -130,6 +145,7 @@ public actor FakeCalendar: CalendarSource {
 
     public func put(_ item: CalendarItem) { items[item.extID] = item }
     public func remove(_ extID: String) { items[extID] = nil }
+    public func clear() { items = [:] }
     public func authorization() -> CollectAuth { auth }
     public func requestAuthorization() { if auth == .notAsked { auth = .allowed } }
 

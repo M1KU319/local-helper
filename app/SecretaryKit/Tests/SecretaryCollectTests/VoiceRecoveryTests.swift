@@ -15,6 +15,40 @@ func adts(_ url: URL, seconds: Double, cut: Int = 0) throws {
     }
 }
 
+extension Collector {
+    /// 照这一行现在的样子点删除（确认框一开就点）。
+    @discardableResult
+    func deleteVoiceMemo(_ id: String) throws -> Bool {
+        try deleteVoiceMemo(#require(memos.first { $0.id == id }))
+    }
+}
+
+/// 送记录的那一刻（Mac 收下以前）先做一件事的 Mac：仿“刚好在这时出事”“卡在路上”。
+actor HookMac: BatchUploader {
+    let mac: FakeMac
+    nonisolated let maxBatchBytes = 1_000_000
+    nonisolated let maxChunkBytes = 100_000
+    var onUpload: @Sendable () async throws -> Void = {}
+
+    init(_ mac: FakeMac = FakeMac(maxChunkBytes: 100_000)) { self.mac = mac }
+
+    func beforeUpload(_ work: @escaping @Sendable () async throws -> Void) { onUpload = work }
+
+    var paired: Bool { true }
+    func upload(_ records: [Data]) async throws -> BatchReceipt {
+        try await onUpload()
+        return try await mac.upload(records)
+    }
+    func held(_ sha256: [String]) async throws -> BlobsHeld { try await mac.held(sha256) }
+    func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut { try await mac.put(sha256, chunk) }
+    func memos(_ extIDs: [String]) async throws -> [MemoText] { try await mac.memos(extIDs) }
+}
+
+/// 这个文件改不了、删不掉（仿盘出错）；`false` 是好了。
+func freeze(_ url: URL, _ on: Bool) throws {
+    try FileManager.default.setAttributes([.immutable: on], ofItemAtPath: url.path)
+}
+
 struct VoiceRecoveryTests {
     let dir = TempDir()
 
@@ -277,7 +311,127 @@ struct VoiceRoundTwoTests {
         m.continues = "z"
         m.state = .uploaded
         #expect(m.statusText() == "接着上一段 · 已传到 Mac")
-        #expect(m.deletingText.hasPrefix("这里删的只是列表里这一行"))
+        #expect(m.rowOnly && m.deletingText.hasPrefix("这里删的只是列表里这一行"))
+        m.deleting = true
+        #expect(!m.rowOnly && m.statusText() == "正在删" && m.deletingText == "上次没删完，接着删。")
+    }
+}
+
+/// 删和收下做到一半断了，重开以后接得上。
+struct VoiceHalfwayTests {
+    let dir = TempDir()
+
+    func collector(_ mac: any BatchUploader) throws -> Collector {
+        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: TimeZone(identifier: "UTC")!)
+    }
+
+    func memo(_ c: Collector, _ id: String, seconds: Double = 1) async throws {
+        try adts(c.voice.recordingURL(id), seconds: seconds)
+        try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
+    }
+
+    /// Mac 收下了，清单还没存下：录音文件还在。重开以后再送一遍（Mac 上不多一条），那一行是“已传到 Mac”；
+    /// 再删它只删这一行，Mac 上的不动。
+    @Test func theFileStaysUntilTheListSaysUploaded() async throws {
+        let mac = HookMac()
+        let c = try collector(mac)
+        try await memo(c, "a")
+        let list = c.voice.listURL, file = c.voice.fileURL("a")
+        await mac.beforeUpload { try freeze(list, true) }
+        await c.upload()
+        #expect(await mac.mac.current.count == 1 && FileManager.default.fileExists(atPath: file.path))
+        try freeze(list, false)
+        await mac.beforeUpload {}
+
+        let again = try collector(mac)
+        #expect(await again.status().memos.first?.state == .pending)
+        try await again.recoverVoice()
+        await again.upload()
+        #expect(await again.status().memos.first?.state == .uploaded)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        try await again.deleteVoiceMemo("a")
+        await again.upload()
+        let versions = await mac.mac.versions[key(.voice, "voice.memo", "a")]
+        #expect(versions?.count == 1 && versions?.first?.gone == nil)
+    }
+
+    /// 清单存好了、录音文件还没删就被杀：重开时删掉文件，不当成没存过的找回来，也不再传。
+    @Test func aLeftoverFileOfAnUploadedMemoIsRemoved() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        try await memo(c, "a")
+        let file = c.voice.fileURL("a"), audio = try Data(contentsOf: file)
+        await c.upload()
+        try audio.write(to: file)
+        let puts = await mac.puts
+
+        let again = try collector(mac)
+        #expect(try await again.recoverVoice() == VoiceRecovery())
+        await again.upload()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(await again.status().memos.map(\.state) == [.uploaded])
+        #expect(await mac.puts == puts)
+        #expect(await mac.versionCount == 1)
+
+        // 没重开就删这一行：文件也一起删，下次不会又冒出来。
+        try audio.write(to: file)
+        try await again.deleteVoiceMemo("a")
+        #expect(try await collector(mac).recoverVoice().found.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// 文件还没删掉的那一行不会被挤出最近 50 条：不然它的文件会被当成没存过的，重新传一遍。
+    @Test func aRowWithALeftoverFileIsNotDropped() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        func add(_ i: Int) async throws {
+            let url = c.voice.recordingURL("h\(i)")
+            try Data(repeating: UInt8(i), count: 100 + i).write(to: url)
+            try await c.addVoiceMemo(id: "h\(i)", file: url, startMs: t0 + i, endMs: t0 + i + 1, durationS: 0.001)
+        }
+        for i in 0..<50 { try await add(i) }
+        await c.upload()
+        try Data(repeating: 0, count: 100).write(to: c.voice.fileURL("h0"))
+        try await add(50)
+        await c.upload()
+        #expect(await c.status().memos.count == 51)
+        #expect(try await c.recoverVoice().found.isEmpty)
+        try await add(51)
+        await c.upload()
+        let rows = await c.status().memos
+        #expect(rows.count == 50 && !rows.contains { $0.id == "h0" || $0.id == "h1" })
+    }
+
+    /// 删到一半断了（文件删不掉）：那一行写“正在删”，不传、不能放；重开以后接着删，做完那一行才没。
+    /// 送出去过的，Mac 上最后是 gone；没送出去过的，Mac 什么都收不到。
+    @Test(arguments: [false, true]) func deletingGoesOnAfterRestart(sent: Bool) async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        try await memo(c, "a")
+        if sent {
+            await mac.set(.noEndpoint)
+            await c.upload()
+            await mac.set(.accept)
+        }
+        let file = c.voice.fileURL("a")
+        try freeze(file, true)
+        await #expect(throws: (any Error).self) { try await c.deleteVoiceMemo("a") }
+
+        let again = try collector(mac)
+        #expect(try await again.recoverVoice().undeleted.count == 1)
+        await again.upload()
+        let row = try #require(await again.status().memos.first)
+        #expect(row.statusText() == "正在删" && !row.rowOnly)
+        #expect(await again.voiceFile("a") == nil)
+        #expect(await mac.current.values.allSatisfy { $0.gone == true })
+
+        try freeze(file, false)
+        let last = try collector(mac)
+        #expect(try await last.recoverVoice() == VoiceRecovery())
+        #expect(try await last.status().memos.isEmpty && last.voice.audioFiles().isEmpty)
+        await last.upload()
+        #expect(await mac.current[key(.voice, "voice.memo", "a")]?.gone == (sent ? true : nil))
+        #expect(await mac.versionCount == (sent ? 1 : 0))
     }
 }
 
@@ -351,21 +505,23 @@ struct VoiceRoundThreeTests {
         #expect(memos.first { $0.id == "small" }?.state == .uploaded)
     }
 
-    /// M4：删除时先补 gone 再写清单：写清单出错（像崩在两步之间），gone 已经在发件箱里，文件也删了。
-    @Test func deleteWritesGoneBeforeTheList() async throws {
+    /// 清单存不下：第一步就停，什么都没动，说没删成；存得下了再删，Mac 上是 gone。
+    @Test func nothingIsDeletedWhenTheListCannotBeSaved() async throws {
         let mac = FakeMac(maxChunkBytes: 100_000)
         let c = try collector(mac)
         try await memo(c, "d1")
         await mac.set(.unreachable)
         await c.upload()                       // 送出去过（回答没回来）
-        let list = c.voice.directory.appending(path: "memos.json")
-        try FileManager.default.removeItem(at: list)
-        try FileManager.default.createDirectory(at: list.appending(path: "x"), withIntermediateDirectories: true)
+        try freeze(c.voice.listURL, true)
         await #expect(throws: (any Error).self) { try await c.deleteVoiceMemo("d1") }
-        let gone = try c.outbox.entries().flatMap { try c.outbox.records(in: $0) }
-            .map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
-        #expect(gone.map(\.extID) == ["d1"] && gone[0].gone == true)
-        #expect(!FileManager.default.fileExists(atPath: c.voice.fileURL("d1").path))
+        let row = try #require(await c.status().memos.first)
+        #expect(row.deleting != true && FileManager.default.fileExists(atPath: c.voice.fileURL("d1").path))
+        try freeze(c.voice.listURL, false)
+        await mac.set(.accept)
+        try await c.deleteVoiceMemo("d1")
+        await c.upload()
+        #expect(await mac.current[key(.voice, "voice.memo", "d1")]?.gone == true)
+        #expect(try await c.status().memos.isEmpty && c.voice.audioFiles().isEmpty)
     }
 }
 
@@ -543,7 +699,8 @@ struct VoiceRecorderTests {
         player.finish()
         #expect(h.player.playing == nil && player.releases == 1)
         try await h.togglePlay("old")
-        try await h.deleteMemo("old")
+        await h.refresh(auth: false)
+        try await h.deleteMemo(#require(h.status.memos.first))
         #expect(h.player.playing == nil && player.playingURL == nil && player.releases == 2)
     }
 

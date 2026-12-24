@@ -71,9 +71,7 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
             live = Task.detached {
                 do {
                     for try await update in CLLocationUpdate.liveUpdates() {
-                        if let location = update.location {
-                            continuation.yield(.points([LocationPoint(location)]))
-                        }
+                        if let point = update.location.flatMap(LocationPoint.init) { continuation.yield(.points([point])) }
                     }
                 } catch {
                     print("连续定位停了：\(error.localizedDescription)")
@@ -83,7 +81,7 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
     }
 
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        continuation.yield(.points(locations.map(LocationPoint.init)))
+        continuation.yield(.points(locations.compactMap(LocationPoint.init)))
     }
 
     public func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {

@@ -13,6 +13,7 @@ struct VoiceView: View {
     @Environment(\.scenePhase) private var phase
     @State private var deleting: VoiceMemo?
     @State private var failure: String?
+    @State private var alsoOnMac = false
 
     var body: some View {
         if let hub {
@@ -57,7 +58,7 @@ struct VoiceView: View {
         .navigationDestination(for: String.self) { MemoDetailView(id: $0) }
         .confirmationDialog("删掉这段录音？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { memo in
-            Button(memo.state == .uploaded ? "只删这一行" : "删掉，不再传", role: .destructive) { delete(memo, hub) }
+            Button(memo.rowOnly ? "只删这一行" : "删掉，不再传", role: .destructive) { delete(memo, hub) }
             Button("先不删", role: .cancel) {}
         } message: { memo in
             Text(memo.deletingText)
@@ -78,6 +79,11 @@ struct VoiceView: View {
             }
         }
         .errorAlert($failure)
+        .alert("删掉了", isPresented: $alsoOnMac) {
+            Button("好") {}
+        } message: {
+            Text("这段已经传到 Mac 了，也一起去掉了。")
+        }
     }
 
     private func play(_ memo: VoiceMemo, _ hub: CollectHub) {
@@ -93,9 +99,10 @@ struct VoiceView: View {
     private func delete(_ memo: VoiceMemo, _ hub: CollectHub) {
         Task {
             do {
-                try await hub.deleteMemo(memo.id)
+                alsoOnMac = try await hub.deleteMemo(memo)
             } catch {
-                failure = SecretaryError.message(error)
+                let marked = hub.status.memos.contains { $0.id == memo.id && $0.deleting == true }
+                failure = (marked ? "没删完，下次打开 App 接着删：" : "没删成：") + CollectError.message(error)
             }
         }
     }
@@ -175,7 +182,9 @@ private struct MemoRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if memo.state == .uploaded {
+            if memo.deleting == true {
+                Image(systemName: "trash.circle.fill").font(.title2).foregroundStyle(.secondary)
+            } else if memo.state == .uploaded {
                 Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.green)
             } else {
                 Button(action: play) {
@@ -188,7 +197,7 @@ private struct MemoRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(Fmt.short(memo.startMs)) · \(VoiceText.clock(memo.durationS))")
                 Text(memo.statusText(paired: paired)).font(.caption).foregroundStyle(VoiceText.color(memo))
-                if let preview = memo.textPreview {
+                if memo.deleting != true, let preview = memo.textPreview {
                     Text(preview)
                         .font(.callout)
                         .lineLimit(3)
@@ -196,7 +205,7 @@ private struct MemoRow: View {
                 }
             }
             Spacer()
-            if memo.state != .uploaded {
+            if !memo.rowOnly {
                 Button(action: delete) {
                     Image(systemName: "trash").foregroundStyle(.red)
                 }

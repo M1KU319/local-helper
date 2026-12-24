@@ -144,6 +144,68 @@ struct VoiceTests {
         #expect(gone.gone == true && gone.blobs == nil && gone.payload == [:])
     }
 
+    /// 确认框开着的时候传完了：照框里写的“不再传”办，Mac 上最后是 gone，并且说得出“已经传到了”。
+    @Test func uploadedWhileTheBoxIsOpen() async throws {
+        let mac = FakeMac(maxChunkBytes: 1000)
+        let c = try collector(mac)
+        try await c.addVoiceMemo(id: "o1", file: try recording(c, "o1", bytes: 1200), startMs: t0, endMs: t0 + 2000, durationS: 2)
+        let shown = try #require(await memo(c, "o1"))
+        #expect(shown.deletingText.hasPrefix("删了就不再传"))
+        await c.upload()
+        #expect(await memo(c, "o1")?.state == .uploaded)
+        #expect(try await c.deleteVoiceMemo(shown))
+        await c.upload()
+        #expect(await mac.current[key(.voice, "voice.memo", "o1")]?.gone == true)
+        #expect(await memo(c, "o1") == nil)
+        // 又点了一次（框还没收起来）：什么都不多做。
+        #expect(try await !c.deleteVoiceMemo(shown))
+        #expect(try c.outbox.entries().isEmpty)
+    }
+
+    /// 框开着的时候传完了，还被后来传完的挤出了列表：照样补 gone。
+    @Test func uploadedAndDroppedWhileTheBoxIsOpen() async throws {
+        let mac = FakeMac(maxChunkBytes: 1000)
+        let c = try collector(mac)
+        func add(_ i: Int) async throws {
+            try await c.addVoiceMemo(id: "p\(i)", file: try recording(c, "p\(i)", bytes: 100 + i), startMs: t0 + i, endMs: t0 + i + 1,
+                                     durationS: 0.001)
+        }
+        try await add(0)
+        let shown = try #require(await memo(c, "p0"))
+        for i in 1..<52 { try await add(i) }
+        await c.upload()
+        #expect(await memo(c, "p0") == nil)
+        #expect(try await c.deleteVoiceMemo(shown))
+        await c.upload()
+        #expect(await mac.current[key(.voice, "voice.memo", "p0")]?.gone == true)
+    }
+
+    /// 框开着的时候在 Mac 上彻底删了：点下去什么都不送。
+    @Test func erasedOnTheMacWhileTheBoxIsOpen() async throws {
+        let mac = FakeMac(maxChunkBytes: 1000)
+        let c = try collector(mac)
+        try await c.addVoiceMemo(id: "q1", file: try recording(c, "q1", bytes: 1200), startMs: t0, endMs: t0 + 2000, durationS: 2)
+        let shown = try #require(await memo(c, "q1"))
+        await c.upload()
+        try await c.eraseMemos(["q1"])
+        #expect(try await !c.deleteVoiceMemo(shown))
+        #expect(try c.outbox.entries().isEmpty)
+    }
+
+    /// 点了删，要告诉 Mac 的马上送，不等下一次叫醒。
+    @Test @MainActor func deletingIsToldToTheMacRightAway() async throws {
+        let mac = FakeMac(maxChunkBytes: 1000)
+        let c = try collector(mac)
+        try await c.addVoiceMemo(id: "r1", file: try recording(c, "r1", bytes: 1200), startMs: t0, endMs: t0 + 2000, durationS: 2)
+        let hub = CollectHub(collector: c)
+        await hub.refresh()
+        let shown = try #require(hub.status.memos.first)
+        await hub.upload()
+        #expect(try await hub.deleteMemo(shown) && hub.status.memos.isEmpty)
+        for _ in 0..<500 where await mac.versionCount < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await mac.current[key(.voice, "voice.memo", "r1")]?.gone == true)
+    }
+
     /// 传到 Mac 的只留最近 50 条。
     @Test func keepsTheLast50Uploaded() async throws {
         let mac = FakeMac(maxChunkBytes: 1000)

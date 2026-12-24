@@ -56,9 +56,9 @@ public final class CollectHub {
             await beforeRecovery()
             do {
                 let recovered = try await collector.recoverVoice()
-                if !recovered.failed.isEmpty {
-                    recorder.report("有 \(recovered.failed.count) 段上次的录音没能找回：\(recovered.failed.joined(separator: "；"))")
-                }
+                let problems = [("段上次的录音没能找回", recovered.failed), ("段要删的录音还是没删完，下次打开 App 接着删", recovered.undeleted)]
+                    .filter { !$0.1.isEmpty }.map { "有 \($0.1.count) \($0.0)：\($0.1.joined(separator: "；"))" }
+                if !problems.isEmpty { recorder.report(problems.joined(separator: "\n")) }
             } catch {
                 recorder.report("找回上次的录音时出错：\(CollectError.message(error))")
             }
@@ -156,11 +156,16 @@ public final class CollectHub {
         }
     }
 
-    /// 删一条录音（`Collector.deleteVoiceMemo`）。正在放的就先停掉。
-    public func deleteMemo(_ id: String) async throws {
-        if player.playing == id { player.stop() }
-        try await collector.deleteVoiceMemo(id)
-        await refresh()
+    /// 删一条录音（`Collector.deleteVoiceMemo`）。`shown`：点开确认框那一刻的样子。正在放的就先停掉；要告诉 Mac 的马上送。
+    /// 返回 true：框开着的时候已经传到 Mac 了，也一起去掉了。
+    @discardableResult
+    public func deleteMemo(_ shown: VoiceMemo) async throws -> Bool {
+        if player.playing == shown.id { player.stop() }
+        let result: Result<Bool, any Error>
+        do { result = .success(try await collector.deleteVoiceMemo(shown)) } catch { result = .failure(error) }
+        await refresh(auth: false)
+        if !shown.rowOnly { Task { await upload() } }
+        return try result.get()
     }
 
     /// 点“允许”：弹系统的权限框，答完接着读。
@@ -170,13 +175,15 @@ public final class CollectHub {
         await run()
     }
 
-    /// 收系统推来的位置。满一块、有到访就送（在后台时向系统多要一点时间）。
-    private func listen() {
+    /// 收系统推来的位置：来一个写一个，不等上一次送完（送得慢的时候，后来的只在内存里，App 一被杀就没了）。
+    /// 满一块、有到访就另起一个去送（在后台时向系统多要一点时间）；已经在送的，那一趟会把后写进发件箱的也带上。
+    func listen() {
         guard let location = collector.sources.location, listening == nil else { return }
         let collector = collector
         listening = Task {
             for await event in location.events {
-                if await collector.record(event) {
+                guard await collector.record(event) else { continue }
+                Task {
                     await withBackgroundTime { await collector.upload() }
                     await refresh()
                 }

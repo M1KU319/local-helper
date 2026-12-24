@@ -152,6 +152,7 @@ public actor Collector {
                     try Task.checkCancellation()
                     let page = try await health.read(type, after: state.healthAnchors[type], limit: Self.healthPage)
                     try add(Mapping.records(page, type: type, capturedMs: now(), parts: state.parts), .health)
+                    try setAside(page.bad)
                     state.healthAnchors[type] = page.anchor
                     try save()
                     done = page.done
@@ -165,6 +166,17 @@ public actor Collector {
             }
         }
         if let failure { throw failure }
+    }
+
+    /// 转不了的样本放进隔离区，等人看：只有编号、类型、原因。书签照样往后挪，别的样本不等它。
+    private func setAside(_ bad: [HealthPage.Bad]) throws {
+        for b in bad {
+            let t = now()
+            try outbox.setAside(CollectRecord(.health, kind: Mapping.healthKind(b.type), extID: b.uuid, tEventMs: t, tCapturedMs: t,
+                                              payload: ["type": .string(Mapping.name(b.type)), "identifier": .string(b.type),
+                                                        "problem": .string(b.reason)]), .health, id: b.uuid)
+            refuse(.health, 1, "\(Mapping.name(b.type)) 的一个样本转不了，\(b.reason)")
+        }
     }
 
     /// 运动：从上次读到的那段往后（最多 7 天前）。
@@ -216,7 +228,8 @@ public actor Collector {
                 }
                 return sealed
             case .visit(let visit):
-                try add([Mapping.visit(visit, capturedMs: now(), tz: timeZone)], .location)
+                guard let record = Mapping.visit(visit, capturedMs: now(), tz: timeZone) else { return false }
+                try add([record], .location)
                 try save()
                 return true
             }
@@ -481,35 +494,62 @@ public actor Collector {
         return memo
     }
 
-    /// 删一条。已经传到 Mac 的：只删清单里这一行（要彻底删在 Mac 上做）。
-    /// 还没被 Mac 收下的：文件、清单里那一行、发件箱和隔离区里的记录都删掉，不再传；
-    /// 记录送出去过（正在传、或者回答丢了，Mac 可能已经收下）：再送一条 `gone`。
-    public func deleteVoiceMemo(_ id: String) throws {
-        guard let memo = memos.first(where: { $0.id == id }) else { return }
-        // 清单写好了，这一行才算没了：中途出错的话它还在列表里，再删一次就是。
-        let rest = memos.filter { $0.id != id }
+    /// 删一条，照确认框里说的办。`shown`：点开框那一刻的样子，框里的字是照它写的（`VoiceMemo.deletingText`）。
+    /// - 框里写“删的只是列表里这一行”（那时已经传到 Mac 了）：只去掉这一行，Mac 上的不动。
+    /// - 框里写“不再传”：手机上的文件和记录都删掉；记录送出去过的补一条 `gone`，Mac 上最后一定是删了，框开着的时候传完了也一样。
+    /// 返回 true：框开着的时候已经传到 Mac 了，也一起去掉了（界面说一句）。
+    @discardableResult
+    public func deleteVoiceMemo(_ shown: VoiceMemo) throws -> Bool {
+        guard !gone.contains(shown.id) else { return false }        // 删过了，或者 Mac 上刚彻底删了
         try voice.dropBroken()
-        guard memo.state != .uploaded else {
-            try voice.save(rest)
-            memos = rest
-            gone.insert(id)
-            return
+        let now = memos.firstIndex { $0.id == shown.id }
+        if shown.rowOnly {
+            if now != nil { try unlist(shown.id) }
+            return false
         }
-        // 顺序：删文件、删发件箱里的记录、补 gone、最后写清单。崩在中间的话：文件已经没了，打开 App 时的找回
-        // 不会把它收回来再传；gone 在清单之前写好，这一行还在列表里的话，再删一次就是，Mac 最后还是 gone。
-        if FileManager.default.fileExists(atPath: voice.fileURL(id).path) {
-            try FileManager.default.removeItem(at: voice.fileURL(id))
+        guard let now else {
+            // 框开着的时候传完了，这一行又被后来传完的挤出了最近的 `keepUploaded` 条：手机上什么都没有了，Mac 上的去掉。
+            try addGone(shown)
+            try save()
+            gone.insert(shown.id)
+            return true
         }
-        for (entry, ids) in try voiceEntries() where ids == [id] { try FileManager.default.removeItem(at: entry.url) }
-        if memo.attempted {
-            let t = now()
-            try add([CollectRecord(.voice, kind: "voice.memo", extID: id, tEventMs: memo.startMs, tCapturedMs: t, gone: true,
-                                   payload: [:])], .voice)
-        }
+        var marked = memos
+        marked[now].deleting = true
+        try voice.save(marked)
+        memos = marked
+        try finishDeleting(marked[now])
+        return marked[now].state == .uploaded
+    }
+
+    /// 标了“正在删”的，把剩下的做完：删记录、补 `gone`、删文件，最后才去掉清单里那一行。
+    /// 每一步都能重来：断在哪里，那一行还在，标着“正在删”，下次打开 App 接着做（`recoverVoice`）。
+    private func finishDeleting(_ memo: VoiceMemo) throws {
+        for (entry, ids) in try voiceEntries() where ids == [memo.id] { try FileManager.default.removeItem(at: entry.url) }
+        if memo.attempted { try addGone(memo) }
+        try unlist(memo.id)
+        try save()
+    }
+
+    /// 告诉 Mac 手机上删了这一条。
+    private func addGone(_ memo: VoiceMemo) throws {
+        try add([CollectRecord(.voice, kind: "voice.memo", extID: memo.id, tEventMs: memo.startMs, tCapturedMs: now(), gone: true,
+                               payload: [:])], .voice)
+    }
+
+    /// 清单里去掉这一行，它的文件先删（已经传到 Mac 的本来没有文件；断在 `delivered` 中间的还有）：
+    /// 不然下次打开 App 会把文件当成没收尾的录音找回来。
+    private func unlist(_ id: String) throws {
+        try removeFile(id)
+        let rest = memos.filter { $0.id != id }
         try voice.save(rest)
         memos = rest
         gone.insert(id)
-        try save()
+    }
+
+    private func removeFile(_ id: String) throws {
+        let file = voice.fileURL(id)
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
     }
 
     // MARK: - 口述备忘的文字（接口 3.8）
@@ -519,7 +559,7 @@ public actor Collector {
     /// （页开着时刚传上去的）。回答存进清单；`erased` 的这一行连文字删掉。
     public func fetchTexts(opening: Bool) async throws {
         guard try await uploader.paired else { return }
-        let ask = memos.filter { $0.state == .uploaded && (opening || [nil, .waiting].contains($0.text?.status)) }.map(\.id)
+        let ask = memos.filter { $0.state == .uploaded && $0.deleting != true && (opening || [nil, .waiting].contains($0.text?.status)) }.map(\.id)
         for start in stride(from: 0, to: ask.count, by: 100) {
             let answers = try await uploader.memos(Array(ask[start..<min(start + 100, ask.count)]))
             for a in answers where a.status != .erased {
@@ -554,9 +594,9 @@ public actor Collector {
         if let failure { throw failure }
     }
 
-    /// 还没被 Mac 收下的录音文件（可以放）。
+    /// 还没被 Mac 收下、也不在删的录音文件（可以放）。
     public func voiceFile(_ id: String) -> URL? {
-        guard let memo = memos.first(where: { $0.id == id }), memo.state != .uploaded else { return nil }
+        guard let memo = memos.first(where: { $0.id == id }), memo.state != .uploaded, memo.deleting != true else { return nil }
         return voice.fileURL(id)
     }
 
@@ -566,7 +606,7 @@ public actor Collector {
         let answer = try await uploader.held(shas)
         for sha in answer.held { update(sha) { $0.sentBytes = $0.size } }
         for sha in answer.missing {
-            guard let memo = memos.first(where: { $0.sha256 == sha && $0.state == .pending }) else { return false }
+            guard let memo = memos.first(where: { $0.sha256 == sha && $0.waiting }) else { return false }
             guard try await sendFile(memo, from: answer.partial[sha] ?? 0) else { return false }
         }
         return true
@@ -611,12 +651,12 @@ public actor Collector {
                 update(memo.sha256) { $0.sentBytes = $0.size }
                 try voice.save(memos)
                 // 最后一块在路上时手机上删掉了：记录不送了（已经补了 gone）。
-                return memos.contains { $0.id == memo.id && $0.state == .pending }
+                return memos.contains { $0.id == memo.id && $0.waiting }
             }
             try voice.save(memos)
             if let chunkPause { try await Task.sleep(for: chunkPause) }
             // 传的时候在手机上删掉了：不传了。
-            guard memos.contains(where: { $0.id == memo.id && $0.state == .pending }) else { return false }
+            guard memos.contains(where: { $0.id == memo.id && $0.waiting }) else { return false }
         }
     }
 
@@ -681,22 +721,31 @@ public actor Collector {
         return found
     }
 
-    /// 打开 App 时找回上次没收尾的录音（App 被划掉、崩了、被系统杀掉，或者存进清单前就没了）：
-    /// 先认回清单里丢了的（`relist`）；`voice/` 里不在清单里的录音文件收进清单、照传，时长从文件里算，停下的原因记“找回的”；
+    /// 打开 App 时把上次做到一半的做完，找回没收尾的录音（App 被划掉、崩了、被系统杀掉，或者存进清单前就没了）：
+    /// 标着“正在删”的删完；认回清单里丢了的（`relist`）；已经传到 Mac、文件还没删的（断在 `delivered` 中间）删掉文件；
+    /// `voice/` 里不在清单里的录音文件收进清单、照传，时长从文件里算，停下的原因记“找回的”；
     /// 清单里待传、文件还在、但发件箱里没有它的记录的，补上记录。0 字节的文件删掉。
     /// 录音器正在写的（`voice.writing`）跳过：什么时候调都不会收走正在录的文件。删掉了的也跳过。
     /// 一个文件出错不挡别的：出错的记下来，接着做下一个。
     @discardableResult
     public func recoverVoice() throws -> VoiceRecovery {
         var result = VoiceRecovery()
+        for memo in memos where memo.deleting == true {
+            do { try finishDeleting(memo) } catch { result.undeleted.append(CollectError.message(error)) }
+        }
         do {
             result.found = try relist()
         } catch {
             result.failed.append("清单：\(CollectError.message(error))")
         }
-        for file in try voice.audioFiles() where !voice.writing.contains(file.id) && !gone.contains(file.id)
-            && (file.unfinished || !memos.contains(where: { $0.id == file.id })) {
+        for file in try voice.audioFiles() where !voice.writing.contains(file.id) && !gone.contains(file.id) {
+            let listed = file.unfinished ? nil : memos.first { $0.id == file.id }
+            if let listed, listed.state != .uploaded { continue }       // 在等着传的、Mac 不收的：文件该在
             do {
+                if listed != nil {                                      // 清单说已经传到 Mac 了
+                    try FileManager.default.removeItem(at: file.url)
+                    continue
+                }
                 let attributes = try FileManager.default.attributesOfItem(atPath: file.url.path)
                 guard (attributes[.size] as! Int) > 0 else {
                     try FileManager.default.removeItem(at: file.url)
@@ -714,7 +763,7 @@ public actor Collector {
             }
         }
         let queued = Set(try voiceEntries().flatMap(\.ids))
-        for memo in memos where memo.state == .pending && !queued.contains(memo.id)
+        for memo in memos where memo.waiting && !queued.contains(memo.id)
             && FileManager.default.fileExists(atPath: voice.fileURL(memo.id).path) {
             do {
                 try add([memo.record(capturedMs: now())], .voice)
@@ -733,22 +782,22 @@ public actor Collector {
         for i in memos.indices where ids.contains(memos[i].id) { memos[i].attempted = true }
     }
 
-    /// Mac 收下了这一批：录音文件删掉，清单里留一行（已经传到 Mac 的最多留 50 条）。
+    /// Mac 收下了这一批。先存清单（`uploaded`），再删录音文件：断在中间，清单说已经传到了，剩下的文件下次打开 App 时删
+    /// （`recoverVoice`）。最后只留最近 `keepUploaded` 条已经传到 Mac 的：文件还没删掉的不去掉，不然它会被当成没存过的找回来。
     private func delivered(_ records: [CollectRecord], at t: Int) throws {
         let ids = Set(records.filter { $0.kind == "voice.memo" && $0.gone != true }.map(\.extID))
-        guard !ids.isEmpty else { return }
+        guard memos.contains(where: { ids.contains($0.id) }) else { return }
         for i in memos.indices where ids.contains(memos[i].id) {
             memos[i].state = .uploaded
             memos[i].uploadedMs = t
             memos[i].sentBytes = memos[i].size
-            let file = voice.fileURL(memos[i].id)
-            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
         }
-        let uploaded = memos.filter { $0.state == .uploaded }
-        if uploaded.count > VoiceStore.keepUploaded {
-            let drop = Set(uploaded.prefix(uploaded.count - VoiceStore.keepUploaded).map(\.id))
-            memos.removeAll { drop.contains($0.id) }
-        }
+        try voice.save(memos)
+        for memo in memos where ids.contains(memo.id) { try removeFile(memo.id) }
+        let done = memos.filter { $0.state == .uploaded && $0.deleting != true }
+        guard done.count > VoiceStore.keepUploaded else { return }
+        let drop = Set(done.prefix(done.count - VoiceStore.keepUploaded).map(\.id))
+        memos.removeAll { drop.contains($0.id) && !FileManager.default.fileExists(atPath: voice.fileURL($0.id).path) }
         try voice.save(memos)
     }
 

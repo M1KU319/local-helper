@@ -54,7 +54,10 @@ struct EventFacts: Sendable {
 extension CalendarItem {
     /// 不重复的日程用日程的编号；重复的再加上这一次原定的开始时间（改到别的时间也不变）。
     /// 时区差按日程自己的时区算；全天的、不带时区的为 nil。
-    init(_ e: EventFacts) {
+    ///
+    /// 全天的日程说的是哪一天，不是哪个时刻：手机换了时区，系统给的起止时刻跟着变，日子不变。所以日子另写在 `start_day`、
+    /// `end_day`（最后一天，含），重复的那一次也用原定的日子编号。`tz`：手机现在的时区（系统照它给起止时刻）。
+    init(_ e: EventFacts, in tz: TimeZone) {
         var p: [String: JSONValue] = [
             "title": .string(e.title), "place": .string(e.place), "note": .string(e.note),
             "calendar": .string(e.calendar), "calendar_id": .string(e.calendarID), "account": .string(e.account),
@@ -72,7 +75,9 @@ extension CalendarItem {
         if let ms = e.createdMs { p["created_ms"] = .number(Double(ms)) }
         if let ms = e.modifiedMs { p["modified_ms"] = .number(Double(ms)) }
         if let o = e.organizer { p["organizer"] = Self.person(o) }
-        if !e.attendees.isEmpty { p["attendees"] = .array(e.attendees.map(Self.person)) }
+        // 系统每次给的先后不一定一样：排好再写，不然人没变也会当成改过。
+        let people = e.attendees.sorted { ($0.url, $0.name ?? "") < ($1.url, $1.name ?? "") }
+        if !people.isEmpty { p["attendees"] = .array(people.map(Self.person)) }
         if !e.rules.isEmpty { p["recurrence"] = .array(e.rules.map(Self.rule)) }
         if !e.alarms.isEmpty {
             p["alarms"] = .array(e.alarms.map { a in
@@ -83,9 +88,23 @@ extension CalendarItem {
             p["place_lat"] = .number(lat)
             p["place_lon"] = .number(lon)
         }
-        let tz = e.timeZone.flatMap(TimeZone.init(identifier:)).map { $0.secondsFromGMT(for: Date(ms: e.startMs)) / 60 }
-        self.init(extID: e.recurring ? "\(e.itemID)|\(e.occurrenceMs)" : e.itemID, startMs: e.startMs, endMs: e.endMs,
-                  tzOffsetMin: tz, payload: .object(p))
+        if e.allDay {
+            p["start_day"] = .string(Self.day(e.startMs, in: tz))
+            // 系统给的结束是最后一天的 23:59:59；写成第二天 0 点的也算到前一天。
+            p["end_day"] = .string(Self.day(max(e.startMs, e.endMs - 1), in: tz))
+        }
+        let offset = e.timeZone.flatMap(TimeZone.init(identifier:)).map { $0.secondsFromGMT(for: Date(ms: e.startMs)) / 60 }
+        let occurrence = e.allDay ? Self.day(e.occurrenceMs, in: tz) : String(e.occurrenceMs)
+        self.init(extID: e.recurring ? "\(e.itemID)|\(occurrence)" : e.itemID, startMs: e.startMs, endMs: e.endMs,
+                  tzOffsetMin: offset, payload: .object(p))
+    }
+
+    /// 这一刻在 `tz` 是哪一天：`2026-12-25`。总是公历，不跟着手机设的历法走。
+    static func day(_ ms: Int, in tz: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = tz
+        let d = calendar.dateComponents([.year, .month, .day], from: Date(ms: ms))
+        return String(format: "%04d-%02d-%02d", d.year!, d.month!, d.day!)
     }
 
     /// 系统的枚举值 → 名字；以后新加的值写数字。

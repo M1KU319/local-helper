@@ -46,6 +46,8 @@ public struct HealthSample: Sendable, Hashable {
     public var startMs: Int
     public var endMs: Int
     public var fields: JSONValue
+    /// 里面的点（路线、心跳、心电图的电压）没查到：先送没有点的，记录里写明 `details_missing`。
+    public var detailsMissing = false
 
     public init(uuid: String, type: String, startMs: Int, endMs: Int, fields: JSONValue) {
         self.uuid = uuid
@@ -63,12 +65,29 @@ public struct HealthPage: Sendable {
     public var anchor: Data
     /// 读完了（这一页没装满）。
     public var done: Bool
+    /// 这一页里转不了的样本：进隔离区，书签照样往后挪，不挡着别的。
+    public var bad: [Bad]
 
-    public init(samples: [HealthSample], deleted: [String], anchor: Data, done: Bool) {
+    /// 转不了的一个样本：只有编号、类型和原因，不带里面的数值。
+    public struct Bad: Sendable, Hashable {
+        public var uuid: String
+        /// HealthKit 的类型编号。
+        public var type: String
+        public var reason: String
+
+        public init(uuid: String, type: String, reason: String) {
+            self.uuid = uuid
+            self.type = type
+            self.reason = reason
+        }
+    }
+
+    public init(samples: [HealthSample], deleted: [String], anchor: Data, done: Bool, bad: [Bad] = []) {
         self.samples = samples
         self.deleted = deleted
         self.anchor = anchor
         self.done = done
+        self.bad = bad
     }
 }
 
@@ -88,7 +107,7 @@ public enum LocationEvent: Sendable, Hashable {
     case visit(Visit)
 }
 
-/// 一个定位点。系统标成无效的（精度是负数）不写。
+/// 一个定位点。系统标成无效的不写（`init(system:…)`）。
 public struct LocationPoint: Codable, Sendable, Hashable {
     public var tMs: Int
     public var lat: Double
@@ -121,6 +140,20 @@ public struct LocationPoint: Codable, Sendable, Hashable {
         self.simulated = simulated
     }
 
+    /// 系统给的原始数字 → 点。系统拿负数当“无效”：水平精度是负的，这个点就不在那儿，整个不要（nil）；
+    /// 高度看垂直精度；速度、方向看自己和自己的精度，有一个是负的就不写。连续定位和锻炼路线都走这里。
+    init?(system tMs: Int, lat: Double, lon: Double, accuracyM: Double, altitude: Double, verticalAccuracyM: Double,
+          speed: Double, speedAccuracy: Double?, course: Double, courseAccuracy: Double?, floor: Int?, simulated: Bool = false) {
+        guard accuracyM >= 0 else { return nil }
+        let hasAltitude = verticalAccuracyM >= 0
+        let hasSpeed = speed >= 0 && speedAccuracy ?? 0 >= 0, hasCourse = course >= 0 && courseAccuracy ?? 0 >= 0
+        self.init(tMs: tMs, lat: lat, lon: lon, accuracyM: accuracyM,
+                  altitude: hasAltitude ? altitude : nil, verticalAccuracyM: hasAltitude ? verticalAccuracyM : nil,
+                  speed: hasSpeed ? speed : nil, speedAccuracy: hasSpeed ? speedAccuracy : nil,
+                  course: hasCourse ? course : nil, courseAccuracy: hasCourse ? courseAccuracy : nil,
+                  floor: floor, simulated: simulated ? true : nil)
+    }
+
     enum CodingKeys: String, CodingKey {
         case lat, lon, altitude, speed, course, floor, simulated
         case tMs = "t_ms"
@@ -131,7 +164,7 @@ public struct LocationPoint: Codable, Sendable, Hashable {
     }
 }
 
-/// 一次到访。刚到时只有到达时间，走了以后系统再报一次，带上离开时间。
+/// 一次到访。刚到时只有到达时间，走了以后系统再报一次，带上离开时间。两个时间系统都没给的不记。
 public struct Visit: Sendable, Hashable {
     public var arrivalMs: Int?
     public var departureMs: Int?

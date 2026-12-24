@@ -24,7 +24,7 @@ public enum CollectVectors {
         let health = FakeHealth(types: [heartRate, headache, Mapping.sleep, Mapping.workout, Mapping.route], samples: samples)
         await health.delete(uuid(6), type: heartRate)
         let calendar = FakeCalendar()
-        for e in events { await calendar.put(CalendarItem(e)) }
+        for e in events { await calendar.put(CalendarItem(e, in: tz)) }
         let motion = FakeMotion(activities: [
             MotionActivity(startMs: 1_784_013_300_000, confidence: 2, walking: true),
             MotionActivity(startMs: 1_784_014_800_000, confidence: 1, stationary: true, automotive: true),
@@ -40,7 +40,7 @@ public enum CollectVectors {
         // 大英博物馆：到了，后来离开了（同一个 ext_id 的两版）。
         let museum = (lat: 51.51939, lon: -0.12697)
         _ = await c.record(.visit(Visit(arrivalMs: 1_784_016_000_000, departureMs: nil, lat: museum.lat, lon: museum.lon, accuracyM: 35)))
-        _ = await c.record(.points(trafalgar.map(LocationPoint.init)))
+        _ = await c.record(.points(trafalgar.compactMap(LocationPoint.init)))
         await c.collect(.location)
         _ = await c.record(.visit(Visit(arrivalMs: 1_784_016_000_000, departureMs: 1_784_025_000_000, lat: museum.lat, lon: museum.lon,
                                         accuracyM: 35)))
@@ -95,7 +95,7 @@ public enum CollectVectors {
         case "health.sample": return "\(r.kind)\(type)：" + (r.payload["unit"] == nil ? "类别型" : "数量型")
         case "location.visit": return "\(r.kind)：" + (r.tEventEndMs == nil ? "到了" : "离开了（同一个 ext_id 的第二版）")
         case "calendar.event":
-            if r.payload["all_day"] == .bool(true) { return "\(r.kind)：全天" }
+            if r.payload["all_day"] == .bool(true) { return "\(r.kind)：全天" + (r.payload["recurrence"] == nil ? "" : "，重复日程的一次") }
             return "\(r.kind)：" + (r.payload["recurrence"] == nil ? "普通" : "重复日程的一次")
         default: return "\(r.kind)\(type)"
         }
@@ -197,6 +197,15 @@ public enum CollectVectors {
                        calendarID: "C0FFEE00-0000-4000-8000-000000000002", account: "iCloud", allDay: true, status: 0,
                        availability: 1, eventID: "C0FFEE00:7C1D2E3F-0003", externalID: nil, url: nil, timeZone: nil,
                        createdMs: 1_783_500_000_000, modifiedMs: 1_783_500_000_000),
+            // 重复的全天日程的一次：每年的结婚纪念日，编号里是日子。
+            EventFacts(itemID: "7C1D2E3F-0000-4000-8000-000000000004", recurring: true, detached: false,
+                       occurrenceMs: 1_784_588_400_000, startMs: 1_784_588_400_000, endMs: 1_784_674_799_000,
+                       title: "编的：结婚纪念日", place: "", note: "", calendar: "家里",
+                       calendarID: "C0FFEE00-0000-4000-8000-000000000002", account: "iCloud", allDay: true, status: 0,
+                       availability: 1, eventID: "C0FFEE00:7C1D2E3F-0004", externalID: nil, url: nil, timeZone: nil,
+                       createdMs: 1_783_600_000_000, modifiedMs: 1_783_600_000_000,
+                       rules: [EventFacts.Rule(frequency: 3, interval: 1, firstWeekday: 2, monthDays: nil, months: nil,
+                                               yearWeeks: nil, yearDays: nil, positions: nil)]),
         ]
     }
 }

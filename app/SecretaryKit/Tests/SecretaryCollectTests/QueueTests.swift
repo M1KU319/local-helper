@@ -57,7 +57,7 @@ struct QueueTests {
         let mac = FakeMac()
         let c = try collector(mac, .init(calendar: await dentist()))
         for (id, bytes) in [("big", 1_100_000), ("payload", 600_000)] {
-            let r = Mapping.records(huge(id, bytes: bytes), capturedMs: t0)
+            let r = try Mapping.records(huge(id, bytes: bytes), capturedMs: t0)
             try c.outbox.add(r, .health)
         }
         await c.collect(.calendar)
@@ -399,6 +399,26 @@ struct QueueTests {
         await slow.mac.set(.accept)
         await c.upload()
         #expect(await slow.mac.current.count == 6)
+    }
+
+    /// 上一趟还卡在路上时又来了一次到访：马上写进发件箱，不在内存里等（这时 App 被杀就没了）；卡着的那一趟通了，把它也带上。
+    @Test @MainActor func anEventIsWrittenWhileTheLastUploadIsStuck() async throws {
+        let slow = SlowMac(), location = FakeLocation()
+        let hub = CollectHub(collector: try collector(slow, .init(location: location)))
+        func visit(_ i: Int) { location.send(.visit(Visit(arrivalMs: t0 + i, departureMs: nil, lat: 1, lon: 2, accuracyM: 5))) }
+        func until(_ done: () async throws -> Bool) async throws {
+            for _ in 0..<500 where try await !done() { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        hub.listen()
+        visit(1)
+        try await until { await slow.asked == 1 }
+        visit(2)
+        try await until { try pending(hub.collector) == 2 }
+        #expect(try pending(hub.collector) == 2)
+        #expect(await slow.mac.uploads == 0)
+        await slow.answer(true)
+        try await until { await slow.mac.current.count == 2 }
+        #expect(await slow.mac.current.count == 2)
     }
 
     // MARK: 文件名（B25）

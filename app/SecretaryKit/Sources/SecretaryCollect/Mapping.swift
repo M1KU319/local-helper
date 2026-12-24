@@ -61,10 +61,10 @@ enum Mapping {
     static let sleepStages = ["in_bed", "asleep", "awake", "asleep_core", "asleep_deep", "asleep_rem"]
 
     /// `parts`：分成几条送的样本（锻炼路线、特别长的心跳序列）的 uuid → 送过的各条的 `ext_id`。删掉它时每条各送一条 `gone`。
-    static func records(_ page: HealthPage, type: String, capturedMs: Int, parts: [String: [String]]) -> [CollectRecord] {
+    static func records(_ page: HealthPage, type: String, capturedMs: Int, parts: [String: [String]]) throws -> [CollectRecord] {
         var out: [CollectRecord] = []
         for s in page.samples {
-            out += records(s, capturedMs: capturedMs)
+            out += try records(s, capturedMs: capturedMs)
         }
         for uuid in page.deleted {
             // HealthKit 不说删掉的样本原来是什么时候的：时间写发现删除的时间。
@@ -86,8 +86,9 @@ enum Mapping {
 
     /// 一个样本一条记录：HealthKitReporter 给的字段原样放，另加 `type`、`value`、`unit`。
     /// 睡眠：`type` 是阶段、`value` 是分钟。锻炼：`type` 是运动种类、`value` 是分钟。锻炼路线：按 600 个点一条，点在 `samples` 里。
-    static func records(_ s: HealthSample, capturedMs: Int) -> [CollectRecord] {
+    static func records(_ s: HealthSample, capturedMs: Int) throws -> [CollectRecord] {
         guard case .object(var p) = s.fields else { preconditionFailure("HealthKitReporter 的样本应当是一个对象") }
+        if s.detailsMissing { p["details_missing"] = true }
         let harmonized = s.fields["harmonized"]
         let end = s.endMs == s.startMs ? nil : s.endMs
         let minutes = JSONValue.number(Double(s.endMs - s.startMs) / 60_000)
@@ -113,16 +114,15 @@ enum Mapping {
             p["harmonized"] = .object(h)
             p["type"] = "workout_route"
             p["route"] = .string(s.uuid)
-            let points = routes.flatMap { r -> [JSONValue] in
+            let points = routes.flatMap { r -> [LocationPoint] in
                 guard case .array(let locations)? = r["locations"] else { return [] }
-                return locations.map(routePoint)
+                return locations.compactMap(routePoint)
             }
-            return stride(from: 0, to: max(points.count, 1), by: routeChunk).map { i in
+            return try stride(from: 0, to: max(points.count, 1), by: routeChunk).map { i in
                 let chunk = Array(points[i..<min(i + routeChunk, points.count)])
                 var q = p
-                q["samples"] = .array(chunk)
-                let first = chunk.first?["t_ms"]?.number.map { Int($0) } ?? s.startMs
-                return record(q, extID: "\(s.uuid)|\(first)")
+                q["samples"] = try JSONValue(encoding: chunk)
+                return record(q, extID: "\(s.uuid)|\(chunk.first?.tMs ?? s.startMs)")
             }
         default:
             p["type"] = .string(name(s.type))
@@ -132,19 +132,14 @@ enum Mapping {
         return [record(p, extID: s.uuid)]
     }
 
-    /// HealthKitReporter 的一个路线点 → 和 `location.track` 一样的点。
-    static func routePoint(_ l: JSONValue) -> JSONValue {
-        var o: [String: JSONValue] = [
-            "t_ms": .number(((l["timestamp"]?.number ?? 0) * 1000).rounded()),
-            "lat": l["latitude"] ?? .null, "lon": l["longitude"] ?? .null,
-            "accuracy_m": l["horizontalAccuracy"] ?? .null, "altitude": l["altitude"] ?? .null,
-            "vertical_accuracy_m": l["verticalAccuracy"] ?? .null, "speed": l["speed"] ?? .null,
-            "course": l["course"] ?? .null,
-        ]
-        if let a = l["speedAccuracy"], case .number = a { o["speed_accuracy"] = a }
-        if let a = l["courseAccuracy"], case .number = a { o["course_accuracy"] = a }
-        if let f = l["floor"], case .number = f { o["floor"] = f }
-        return .object(o)
+    /// HealthKitReporter 的一个路线点 → 和 `location.track` 一样的点（同一段判断）。系统说位置无效的是 nil。
+    /// 除了三样可以没有的，字段它总是写。
+    static func routePoint(_ l: JSONValue) -> LocationPoint? {
+        func n(_ key: String) -> Double { l[key]!.number! }
+        return LocationPoint(system: Int((n("timestamp") * 1000).rounded()), lat: n("latitude"), lon: n("longitude"),
+                             accuracyM: n("horizontalAccuracy"), altitude: n("altitude"), verticalAccuracyM: n("verticalAccuracy"),
+                             speed: n("speed"), speedAccuracy: l["speedAccuracy"]?.number, course: n("course"),
+                             courseAccuracy: l["courseAccuracy"]?.number, floor: l["floor"]?.number.map { Int($0) })
     }
 
     // MARK: 太大的一条
@@ -220,12 +215,12 @@ enum Mapping {
     }
 
     /// 一次到访：`ext_id` 是到达时间。离开以后再送一版，带上离开时间。
-    /// 系统不知道什么时候到的（App 开始记以前就在那儿了）：用离开时间，前面加 `d`。
-    static func visit(_ v: Visit, capturedMs: Int, tz: TimeZone) -> CollectRecord {
+    /// 系统不知道什么时候到的（App 开始记以前就在那儿了）：用离开时间，前面加 `d`。两个时间都没有：不知道是哪一次，nil。
+    static func visit(_ v: Visit, capturedMs: Int, tz: TimeZone) -> CollectRecord? {
+        guard let start = v.arrivalMs ?? v.departureMs else { return nil }
         var p: [String: JSONValue] = ["lat": .number(v.lat), "lon": .number(v.lon), "accuracy_m": .number(v.accuracyM)]
         if let a = v.arrivalMs { p["arrival_ms"] = .number(Double(a)) }
         if let d = v.departureMs { p["departure_ms"] = .number(Double(d)) }
-        let start = v.arrivalMs ?? v.departureMs!
         return CollectRecord(.location, kind: "location.visit", extID: v.arrivalMs.map(String.init) ?? "d\(start)",
                              tEventMs: start, tEventEndMs: v.arrivalMs == nil ? nil : v.departureMs,
                              tzOffsetMin: tzOffsetMin(atMs: start, in: tz), tCapturedMs: capturedMs, payload: .object(p))

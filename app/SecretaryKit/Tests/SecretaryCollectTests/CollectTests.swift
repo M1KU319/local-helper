@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Testing
 import SecretaryCore
@@ -155,6 +156,63 @@ struct CollectTests {
         #expect(await c.status().categories[.health]?.error == nil)
     }
 
+    /// 有几个样本转不了（真的库是整页都不给）：别的照样到 Mac，书签往后挪，坏的进隔离区，只有编号、类型、原因。
+    @Test func aSampleThatCannotBeConvertedDoesNotHoldTheOthers() async throws {
+        let health = FakeHealth(types: [hr, steps], samples: (0..<1200).map {
+            FakeHealth.quantity(hr, 61.5, unit: "count/min", atMs: t0 - $0 * 60_000, uuid: "HR-\($0)")
+        } + [FakeHealth.quantity(steps, 100, unit: "count", atMs: t0, uuid: "ST")])
+        let bad: Set = ["HR-0", "HR-700", "HR-701", "HR-1199"]
+        await health.garble(bad)
+        let mac = FakeMac()
+        let c = try collector(.init(health: health), mac)
+        await c.collect(.health)
+        await c.upload()
+        #expect(await mac.current.count == 1197)
+        #expect(await Set(mac.current.keys.map(\.extID)).isDisjoint(with: bad))
+        let status = await c.status()
+        #expect(status.quarantined == 4 && status.categories[.health]?.error == nil && status.categories[.health]?.recorded == 1197)
+        #expect(status.refused == "健康 1 条：heart_rate 的一个样本转不了，读不懂它")
+        let kept = try c.outbox.quarantined().flatMap { try c.outbox.records(in: $0) }.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
+        #expect(Set(kept.map(\.extID)) == bad)
+        #expect(kept.allSatisfy { $0.payload == ["type": "heart_rate", "identifier": .string(hr), "problem": "读不懂它"] })
+
+        // 再读：没有新的，不再碰坏的那几个。
+        let reads = await health.reads
+        await c.collect(.health)
+        #expect(try await health.reads == reads + 2 && c.outbox.entries().isEmpty)
+
+        // 书签没存下就被杀，从头重读：隔离区里不多一份。
+        try FileManager.default.removeItem(at: dir.url.appending(path: "collect/state.json"))
+        let again = try collector(.init(health: health), mac)
+        await again.collect(.health)
+        await again.upload()
+        #expect(await again.status().quarantined == 4)
+        #expect(await mac.versionCount == 1197)
+    }
+
+    /// 里面的点查不到的（路线、心跳、心电图）：没有点的那一条照样送，写明少了点；后来在手机上删了也对得上。
+    @Test func aSeriesWithoutItsPointsIsSentAndSaysSo() async throws {
+        var route = HealthSample(uuid: "R", type: Mapping.route, startMs: t0, endMs: t0 + 60_000,
+                                 fields: ["uuid": "R", "harmonized": ["count": 60, "routes": []]])
+        route.detailsMissing = true
+        var beats = HealthSample(uuid: "B", type: "HKDataTypeIdentifierHeartbeatSeries", startMs: t0, endMs: t0 + 60_000,
+                                 fields: ["uuid": "B", "harmonized": ["count": 70, "measurements": []]])
+        beats.detailsMissing = true
+        let health = FakeHealth(types: [route.type, beats.type], samples: [route, beats])
+        let mac = FakeMac()
+        let c = try collector(.init(health: health), mac)
+        await c.collect(.health)
+        await c.upload()
+        let current = await mac.current
+        let r = current[key(.health, "health.route", "R|\(t0)")], b = current[key(.health, "health.sample", "B")]
+        #expect(current.count == 2 && r?.payload["details_missing"] == true && samples(r).isEmpty)
+        #expect(b?.payload["details_missing"] == true && b?.payload["type"] == "heartbeat_series")
+        await health.delete("R", type: route.type)
+        await c.collect(.health)
+        await c.upload()
+        #expect(await mac.current[key(.health, "health.route", "R|\(t0)")]?.gone == true)
+    }
+
     @Test func trackIsChunkedEveryTenMinutesAndSurvivesARestart() async throws {
         let mac = FakeMac()
         // 25 分钟，每秒一个点。
@@ -190,6 +248,15 @@ struct CollectTests {
         #expect(await mac.versions[k]?.count == 2)
         #expect(await mac.current[k]?.tEventEndMs == t0 + 3_600_000)
         #expect(await mac.current[k]?.payload["departure_ms"] == .number(Double(t0 + 3_600_000)))
+    }
+
+    /// 到达、离开两个时间系统都没给：跳过这一次，后面的照记。
+    @Test func aVisitWithoutAnyTimeIsSkipped() async throws {
+        let c = try collector(.init(location: FakeLocation()), FakeMac())
+        #expect(await !c.record(.visit(Visit(arrivalMs: nil, departureMs: nil, lat: 37.33, lon: -122.0, accuracyM: 20))))
+        #expect(try pending(c) == 0)
+        #expect(await c.record(.visit(Visit(arrivalMs: nil, departureMs: t0, lat: 37.33, lon: -122.0, accuracyM: 20))))
+        #expect(try pending(c) == 1)
     }
 
     @Test func motionPicksUpAfterTheLastActivity() async throws {
@@ -241,6 +308,59 @@ struct CollectTests {
         await calendar.put(FakeCalendar.event("b", "看牙", atMs: t0 + 2 * hour))
         await c.collect(.calendar)
         #expect(try pending(c) == 1)
+    }
+
+    /// 全天的日程：手机换了时区，系统给的起止时刻变了，日子和编号都不变；Mac 上还是那几条，没有一条被当成删了。
+    @Test func allDayEventsKeepTheirDayInAnotherTimeZone() async throws {
+        // 2026-12-25、2026-12-26 两天；从 23 号起重复的全天日程，26 号那一次。
+        func facts(_ id: String, _ tz: TimeZone, days: ClosedRange<Int>, repeats: Bool, midnight: Bool = false) -> EventFacts {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            func at(_ day: Int) -> Int { cal.date(from: DateComponents(year: 2026, month: 12, day: day))!.ms }
+            return EventFacts(itemID: id, recurring: repeats, detached: false, occurrenceMs: at(days.lowerBound), startMs: at(days.lowerBound),
+                              endMs: at(days.upperBound + 1) - (midnight ? 0 : 1000), title: "编的", place: "", note: "", calendar: "家里",
+                              calendarID: "c", account: "iCloud", allDay: true, status: 0, availability: 1, eventID: id)
+        }
+        let mac = FakeMac(), calendar = FakeCalendar()
+        let c = try collector(.init(calendar: calendar), mac)
+        for zone in ["Asia/Shanghai", "America/Los_Angeles", "Pacific/Kiritimati"] {
+            let tz = TimeZone(identifier: zone)!
+            await calendar.clear()
+            for f in [facts("trip", tz, days: 25...26, repeats: false), facts("pill", tz, days: 26...26, repeats: true),
+                      facts("midnight", tz, days: 25...25, repeats: false, midnight: true)] {
+                await calendar.put(CalendarItem(f, in: tz))
+            }
+            clock.advance(1000)
+            await c.collect(.calendar)
+            await c.upload()
+            let now = await mac.current
+            #expect(Set(now.keys.map(\.extID)) == ["trip", "pill|2026-12-26", "midnight"], "\(zone)")
+            #expect(now.values.allSatisfy { $0.gone != true })
+            func days(_ id: String) -> [String?] {
+                let p = now[key(.calendar, "calendar.event", id)]?.payload
+                return [p?["start_day"]?.string, p?["end_day"]?.string]
+            }
+            #expect(days("trip") == ["2026-12-25", "2026-12-26"], "\(zone)")
+            #expect(days("pill|2026-12-26") == ["2026-12-26", "2026-12-26"] && days("midnight") == ["2026-12-25", "2026-12-25"], "\(zone)")
+        }
+    }
+
+    /// 不是全天的不写日子；重复的照原定的毫秒编号。参与人的先后变了不算改过。
+    @Test func timedEventsAndAttendeeOrder() throws {
+        func person(_ name: String?, _ url: String) -> EventFacts.Person {
+            EventFacts.Person(name: name, url: url, status: 2, role: 1, type: 1, isMe: false)
+        }
+        let people = [person("编的甲", "mailto:a@example.org"), person("编的乙", "mailto:b@example.org"), person(nil, "mailto:b@example.org")]
+        func item(_ attendees: [EventFacts.Person]) -> CalendarItem {
+            CalendarItem(EventFacts(itemID: "x", recurring: true, detached: false, occurrenceMs: t0, startMs: t0 + 60_000, endMs: t0 + 120_000,
+                                    title: "编的周会", place: "", note: "", calendar: "工作", calendarID: "c", account: "iCloud", allDay: false,
+                                    status: 0, availability: 0, eventID: "x", attendees: attendees), in: TimeZone(identifier: "Asia/Tokyo")!)
+        }
+        let a = item(people)
+        #expect(a.extID == "x|\(t0)" && a.payload["start_day"] == nil && a.payload["end_day"] == nil)
+        for other in [item(people.reversed()), item([people[1], people[0], people[2]])] {
+            #expect(try Mapping.fingerprint(Mapping.event(other, capturedMs: 1)) == Mapping.fingerprint(Mapping.event(a, capturedMs: 2)))
+        }
     }
 
     @Test func rejectedBatchesGoToQuarantineRevokedOnesStay() async throws {
@@ -336,19 +456,19 @@ struct MappingTests {
     }
 
     @Test func sleepAndWorkoutAreMinutes() throws {
-        let sleep = Mapping.records(FakeHealth.sleep(stage: 4, fromMs: t0, toMs: t0 + 90 * 60_000, uuid: "s"), capturedMs: t0)
+        let sleep = try Mapping.records(FakeHealth.sleep(stage: 4, fromMs: t0, toMs: t0 + 90 * 60_000, uuid: "s"), capturedMs: t0)
         #expect(sleep.count == 1 && sleep[0].kind == "health.sleep" && sleep[0].tEventEndMs == t0 + 90 * 60_000)
         #expect(sleep[0].payload["type"] == "asleep_deep" && sleep[0].payload["value"] == 90 && sleep[0].payload["unit"] == "min")
 
         let workout = HealthSample(uuid: "w", type: Mapping.workout, startMs: t0, endMs: t0 + 45 * 60_000, fields: [
             "uuid": "w", "harmonized": ["value": 50, "description": "Traditional Strength Training", "totalEnergyBurned": 210],
         ])
-        let w = Mapping.records(workout, capturedMs: t0)[0]
+        let w = try Mapping.records(workout, capturedMs: t0)[0]
         #expect(w.kind == "health.workout" && w.payload["type"] == "traditional_strength_training" && w.payload["value"] == 45)
         #expect(w.payload["harmonized"]?["totalEnergyBurned"] == 210)
     }
 
-    @Test func workoutRoutesAreChunkedLikeTracks() {
+    @Test func workoutRoutesAreChunkedLikeTracks() throws {
         let locations: [JSONValue] = (0..<1300).map {
             ["timestamp": .number(Double(t0) / 1000 + Double($0)), "latitude": 37.33, "longitude": -122.0, "altitude": 10,
              "horizontalAccuracy": 4, "verticalAccuracy": 3, "speed": 2.5, "course": 90, "speedAccuracy": 0.3]
@@ -356,12 +476,117 @@ struct MappingTests {
         let route = HealthSample(uuid: "r", type: Mapping.route, startMs: t0, endMs: t0 + 1_299_000, fields: [
             "uuid": "r", "harmonized": ["count": 1, "routes": [["locations": .array(locations), "done": true]]],
         ])
-        let records = Mapping.records(route, capturedMs: t0)
+        let records = try Mapping.records(route, capturedMs: t0)
         #expect(records.map(\.extID) == ["r|\(t0)", "r|\(t0 + 600_000)", "r|\(t0 + 1_200_000)"])
         #expect(records.map { samples($0).count } == [600, 600, 100])
         #expect(records.allSatisfy { $0.kind == "health.route" && $0.payload["harmonized"]?["routes"] == nil })
         let p = samples(records[0])[0]
         #expect(p["t_ms"] == .number(Double(t0)) && p["lat"] == 37.33 && p["accuracy_m"] == 4 && p["speed_accuracy"] == 0.3)
+    }
+}
+
+/// 读健康库时不碰 HealthKit 的那几处判断（iPhone 上由 `HealthKitSource` 接上真的查询）。
+struct HealthReadingTests {
+    struct Garbled: Error {}
+    struct Broken: Error {}
+
+    func sample(_ uuid: String) -> HealthSample { FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0, uuid: uuid) }
+
+    /// 少读一半、再少一半，直到只剩坏的那一个，才跳过它。和样本没关系的错原样抛，不跳过谁。
+    @Test func aPageShrinksUntilOnlyTheBadOneIsLeft() async throws {
+        var tried: [Int] = []
+        // 第 40 个（从 0 数）是坏的。
+        let page = try await HealthReading.page(limit: 500, unreadable: { $0 is Garbled }, read: { n in
+            tried.append(n)
+            if n > 40 { throw Garbled() }
+            return HealthPage(samples: (0..<n).map { sample("\($0)") }, deleted: [], anchor: Data(), done: false)
+        }, skip: { _ in throw Broken() })
+        #expect(tried == [500, 250, 125, 62, 31] && page.samples.count == 31)
+
+        let skipped = try await HealthReading.page(limit: 3, unreadable: { $0 is Garbled }, read: { _ in throw Garbled() }, skip: { error in
+            #expect(error is Garbled)
+            return HealthPage(samples: [], deleted: [], anchor: Data("next".utf8), done: false, bad: [.init(uuid: "x", type: hr, reason: "")])
+        })
+        #expect(skipped.bad.map(\.uuid) == ["x"])
+
+        for error in [CollectError.locked as any Error, Broken()] {
+            await #expect(throws: (any Error).self) {
+                _ = try await HealthReading.page(limit: 500, unreadable: { $0 is Garbled }, read: { _ in throw error }, skip: { _ in
+                    Issue.record("不该跳过")
+                    return HealthPage(samples: [], deleted: [], anchor: Data(), done: true)
+                })
+            }
+        }
+    }
+
+    /// 写不成 JSON 的只丢它自己，原因里不带数值。
+    @Test func samplesAreConvertedOneByOne() {
+        let (good, bad) = HealthReading.convert([1, .nan, 3], type: hr, uuid: { "u\($0)" }) { v in
+            HealthSample(uuid: "u\(v)", type: hr, startMs: t0, endMs: t0, fields: try JSONValue(encoding: ["value": v]))
+        }
+        #expect(good.map(\.uuid) == ["u1.0", "u3.0"])
+        #expect(bad == [HealthPage.Bad(uuid: "unan", type: hr, reason: "里面有写不成 JSON 的值")])
+    }
+
+    /// 里面的点：查到了用查到的；查不到的（出错、没有这个样本）写明少了；锁屏、取消不算查不到。
+    @Test func missingDetailsAreMarkedLockedIsNot() async throws {
+        let s = sample("a")
+        let found = try await HealthReading.detailed(s) { ["points": 3] }
+        #expect(found.fields == ["points": 3] && !found.detailsMissing)
+        let none = try await HealthReading.detailed(s) { nil }
+        let failed = try await HealthReading.detailed(s) { throw Broken() }
+        #expect(none.detailsMissing && failed.detailsMissing && none.fields == s.fields && failed.fields == s.fields)
+        await #expect(throws: CollectError.locked) { try await HealthReading.detailed(s) { throw CollectError.locked } }
+        await #expect(throws: CancellationError.self) { try await HealthReading.detailed(s) { throw CancellationError() } }
+    }
+
+    /// 心电图的电压只留一串数；没查到点的是空的一串。
+    @Test func voltagesBecomeAListOfNumbers() {
+        func ecg(_ measurements: JSONValue) -> JSONValue { ["uuid": "e", "harmonized": ["count": 2, "voltageMeasurements": measurements]] }
+        let full = HealthReading.compactVoltages(ecg([["harmonized": ["value": 0.1, "unit": "mcV"]], ["harmonized": ["value": -0.2, "unit": "mcV"]]]))
+        #expect(full == ["uuid": "e", "harmonized": ["count": 2, "voltages": [0.1, -0.2], "voltage_unit": "mcV"]])
+        #expect(HealthReading.compactVoltages(ecg([])) == ["uuid": "e", "harmonized": ["count": 2, "voltages": [], "voltage_unit": .null]])
+    }
+}
+
+/// 系统给的定位点里，标成无效（负数）的不写；连续定位和锻炼路线一个样。
+struct InvalidPointTests {
+    /// 同一个点的两条来路：Core Location 给的，和 HealthKitReporter 从锻炼路线里读出来的。
+    func both(accuracy: Double = 5, vertical: Double = 4, course: Double = 90, courseAccuracy: Double = 8, speed: Double = 1.5,
+              speedAccuracy: Double = 0.5) -> [LocationPoint?] {
+        [LocationPoint(CLLocation(coordinate: CLLocationCoordinate2D(latitude: 51.5, longitude: -0.12), altitude: 20, horizontalAccuracy: accuracy,
+                                  verticalAccuracy: vertical, course: course, courseAccuracy: courseAccuracy, speed: speed,
+                                  speedAccuracy: speedAccuracy, timestamp: Date(ms: t0))),
+         Mapping.routePoint(["timestamp": .number(Double(t0) / 1000), "latitude": 51.5, "longitude": -0.12, "altitude": 20,
+                             "horizontalAccuracy": .number(accuracy), "verticalAccuracy": .number(vertical), "course": .number(course),
+                             "courseAccuracy": .number(courseAccuracy), "speed": .number(speed), "speedAccuracy": .number(speedAccuracy)])]
+    }
+
+    @Test func invalidValuesAreLeftOut() throws {
+        let full = LocationPoint(tMs: t0, lat: 51.5, lon: -0.12, accuracyM: 5, altitude: 20, verticalAccuracyM: 4, speed: 1.5,
+                                 speedAccuracy: 0.5, course: 90, courseAccuracy: 8)
+        #expect(both() == [full, full])
+        var still = full
+        (still.speed, still.speedAccuracy, still.course, still.courseAccuracy) = (nil, nil, nil, nil)
+        #expect(both(course: -1, speed: -1) == [still, still])                          // 值是 -1，精度没说
+        #expect(both(courseAccuracy: -1, speedAccuracy: -1) == [still, still])          // 精度是 -1
+        var flat = full
+        (flat.altitude, flat.verticalAccuracyM) = (nil, nil)
+        #expect(both(vertical: -1) == [flat, flat])
+        #expect(both(accuracy: -1) == [nil, nil])                                       // 位置本身无效：整个点不要
+        #expect(both(course: 0, courseAccuracy: 0, speed: 0, speedAccuracy: 0).allSatisfy { $0?.speed == 0 && $0?.course == 0 })
+    }
+
+    /// 路线里全是无效的点：和没有点一样，还是一条。
+    @Test func aRouteOfInvalidPointsStillGoesOut() throws {
+        let route = HealthSample(uuid: "r", type: Mapping.route, startMs: t0, endMs: t0 + 1000, fields: [
+            "uuid": "r", "harmonized": ["count": 1, "routes": [["locations": [[
+                "timestamp": .number(Double(t0) / 1000), "latitude": 0, "longitude": 0, "altitude": 0, "horizontalAccuracy": -1,
+                "verticalAccuracy": -1, "course": -1, "speed": -1,
+            ]], "done": true]]],
+        ])
+        let records = try Mapping.records(route, capturedMs: t0)
+        #expect(records.map(\.extID) == ["r|\(t0)"] && records[0].payload["samples"] == [] && records[0].payload["details_missing"] == nil)
     }
 }
 
