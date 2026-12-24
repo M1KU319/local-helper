@@ -69,9 +69,11 @@ _WAITS = re.compile(f"等(?!会|下|一下|我一下).{{1,12}}(?:了|完|好|到
 _SAYS = re.compile("(?:说|讲|问|告诉我|建议|要求|(?<![别不要用])(?:让我|叫我)|希望|觉得|以为|提到|回复|通知)(?:我)?$")
 _MINE = re.compile("(?:我|就)(?:是|想|再|就)?(?:说|讲|问|觉得|希望)$")
 _NOTE = re.compile("(?:帮我|给我|你|请|麻烦)*(?:再|先|就)?(?:记(?:一下|下来?|着|个|一条|住)|备忘录?|待办|任务|提醒(?:我|事项)?|建个提醒|设个提醒|安排|事情?|时间|秘书|小助手)?")
-_BACK = re.compile("(?:这个|这事|这件事|那|就|还是|要不(?!要)|不过|但是?|先){0,3}(?:(?:不用|不要|不必|别)[了吧啊呢]{0,3}$|算了(?![一下算账钱命])|等等|等一下|等会儿?$)|"
+# 「我妈让我」「诊所想」「老板通知」「被诊所」：别人说的、让的、想的，或者没说是谁
+_THEIRS = re.compile("(?<!我)(?<!我[不没也就又还都是想])(?:说|讲|让|叫|喊|想|建议|要求|希望|劝|催|通知|告诉|觉得|打算|安排|打电话|来电|发消息|发短信|发微信|回复|联系|同意|答应|被)")
+_BACK = re.compile("(?:这个|这事|这件事|那|就|还是|要不(?!要)|不过|但是?|先){0,3}(?:(?:(?:不用|不要|不必|别)[了啦吧啊呢]{0,3}){1,3}$|(?:(?:没事|不)[了啦]){1,3}[吧啊呢]{0,2}$|算[了啦](?![一下算账钱命])|等等|等一下|等会儿?$)|"
                    "(?:这个|这事|这件事|那|就|还是){0,2}(?:先[放搁缓别不]|还是[别不]|别了|不对|说错|不不)")
-_HM = re.compile("^[哦噢喔呃嗯诶欸哎唉啊额哈嘿哟]+")                 # 「哦不用」「哎还是别了」：话头上的语气词
+_HM = re.compile("^[哦噢喔呃嗯诶欸哎唉啊额哈嘿哟呀哇嗨啦唷]+")                 # 「哦不用」「哎还是别了」：话头上的语气词
 _SELF = re.compile("[^,怕]{0,6}?我(?:还是|就)?自己(?:会|能|可以)?(?:来|设|定|建|加|弄|搞|想着|盯|看着|掐|记|行)(?!不|错|性|忘|混|岔)|"
                    "我(?:自己)?(?:会|能|可以|都)?记(?:得住?|着|住)[的了吧呢啦啊]{0,3}$")                    # 「还是我自己记吧」；「我自己记不住」不是
 _LATER = re.compile("(?:还是|要不|那|就|这个|这事|不过|但是?|先){0,3}(?:改天|下次|下回|回头|以后|过[两几]天|过阵子|晚点|到时候?|等会儿?|待会儿?|之后|过后|有空|有时间)"
@@ -152,7 +154,7 @@ _DO = "去开做吃打买学练看办搞弄搬约见交取寄还上下跑走赶�
 _NOT_REMIND = ("(?:不用|不要|别|不必|不需要|没必要|用不着|甭|无需|不)(?:再|来|给我|我|都|每次|每天|天天|每周|每月|总|老|继续|麻烦){0,3}(?:提醒|叫|喊|通知|问|跟进|惦记|管|催|响|盯|记着)"
                "(?:我|它|这个|这事|这件事|了|啦|也行|也可以|也成|就行|就好){0,3}")
 ACT = {
-    "cancel": f"取消|删[掉除]?|撤[掉销]?|去掉|关[掉了闭]|停[掉了]?|跳过|作废|免了|算了|划掉|拿掉|清掉|{_NOT_REMIND}|(?:不用|不要|不需要|不必)[了啦]|"
+    "cancel": f"取消|删[掉除]?|撤[掉销]?|去掉|关[掉了闭]|停[掉了]?|跳过|作废|免了|算[了啦]|划掉|拿掉|清掉|{_NOT_REMIND}|(?:不用|不要|不需要|不必)[了啦]|"
               f"不(?:再|想|用|要|能|打算)?[{_DO}](?P<thing>[^,了]{{0,5}})了|[{_DO}]不[了成]了?",
     "retime": "改(?:过去(?!的)|[成到为在])?|换[成到]?|推(?:迟|后|延)?[到在成]?|挪[到在]?|移[到在]?|延(?:后|迟|期)?[到在]?|调[到整成]?|提[前早]?[到在]?|往[前后][推挪移延]?[到在]?|"
               "拖到|放[到在]|定[到在成]?|约[到在]|顺延|变[成到]|缓|早|晚|再(?:提醒|叫|喊|说|来|问|响)|叫我",
@@ -193,7 +195,8 @@ def _about(cs: list[Clause], line: str, others: list[str]) -> list[Clause]:
 def change(text: str, line: str, action: str, base: date, when: str | None = None, what: str | None = None, reason: str | None = None,
            others: list[str] = (), repeated: bool = False, also: list[str] = ()) -> str | None:
     """他是不是在干脆地吩咐改这一条（line：它的内容）。是：None；不是、说不准：他的哪几个字没弄明白。
-    when：改到什么时候的那几个字；what：改成什么；reason：模型摘的原因；others：给模型看过的别的几条的内容；
+    when：改到什么时候的那几个字；what：改成什么；reason：模型摘的原因，动手的那一小句里他自己的缘由照它认（「看牙太贵了取消吧」），
+    别人说的、让的、想的不算（「我妈让我把看牙取消」）；others：给模型看过的别的几条的内容；
     repeated：这一条是重复的；also：这一条同时还要改的另一处摘出来的字（「换成买豆浆，放到周五」）。"""
     t, cs = clauses(text)
     line, others, act = phrase.norm(line), [phrase.norm(o) for o in others], ACT[action]
@@ -235,8 +238,12 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
         if action == "retime" and not turned and _TAG.search(x)[0] and all(
                 any(w.kind in phrase.TIME and w.a <= a and b <= w.b for w in phrase.words(x, base)) for a, b in hits):
             return x + "?"
-        if lost := _order(x, c.asks, hits + known, words, base, (line, *others, *map(phrase.norm, also), cause) + ((news,) if news else ()),
+        # 连动手的字一起摘进去的（「诊所改到周五了」）、别人的意思，抵不掉
+        own = "" if _THEIRS.search(cause) or any(a <= h[0] and h[1] <= b for a, b in phrase.commons(x, cause) for h in hits) else cause
+        if lost := _order(x, c.asks, hits + known, words, base, (line, *others, *map(phrase.norm, also), own) + ((news,) if news else ()),
                           single + (news if action == "reword" else ""), KEEP["reword"] if action == "reword" else None, (line, news)):
+            if x in cause:                                # 整句都是缘由（「医生说可以停药了」）：吩咐在另一小句
+                continue
             return lost
         done.append(c)
     if not done or past and not turned:
@@ -255,7 +262,7 @@ def was(x: str, action: str) -> bool:
 
 def gone(x: str, action: str) -> bool:
     """这一小句说的是不去了、去不了（「那天我去不了」），没有别的动手的字。"""
-    return action == "cancel" and bool(_GONE.search(x)) and not re.search(f"取消|删|撤|去掉|关掉|停|跳过|作废|免了|算了|划掉|拿掉|清掉|提醒|不[用要](?![{_DO}])", x)
+    return action == "cancel" and bool(_GONE.search(x)) and not re.search(f"取消|删|撤|去掉|关掉|停|跳过|作废|免了|算[了啦]|划掉|拿掉|清掉|提醒|不[用要](?![{_DO}])", x)
 
 
 def _order(x: str, asks: bool, spans: list, words: re.Pattern, base: date, whole: tuple[str, ...], chars: str, no: re.Pattern | None,
@@ -319,7 +326,7 @@ _ME = ("提醒(?:一下|下|我一下|我)?|叫(?:醒|一下|一声)?我(?:一�
        "跟我说(?:一声|一下)|(?:说|吱|喊|叫|吭)一?声|(?:别|不要)让我(?:再)?忘(?:记|了)?|闹钟|闹铃|remindme|remind|wakeme(?:up)?|callme|tellme|letmeknow")
 REMIND = re.compile(_ME + "|催我")
 _TURNED = re.compile(f"(?:别|不要|不用|不必|不需要|没必要|用不着|甭|无需|不许|不准|勿|先不|没让你|没叫你|没要你|don't|donot|no需)(?:再|要|都|来|给我|你|总|老|每次|必){{0,3}}(?:{_ME}|叫|喊)|"
-                     "(?:[提叫喊]?不(?:提醒|叫|喊|通知)|[要用]不[要用]提醒)我?[也都]?(?:行|可以|没事|没关系|无所谓|成|罢了|算了)|可(?:提醒)?可不(?:提醒)?")
+                     "(?:[提叫喊]?不(?:提醒|叫|喊|通知)|[要用]不[要用]提醒)我?[也都]?(?:行|可以|没事|没关系|无所谓|成|罢了|算[了啦])|可(?:提醒)?可不(?:提醒)?")
 _FORGOT = re.compile("(?:别|不要|千万别|可别)(?:让我)?(?:再)?忘(?:记|了)?")
 _LEAD = re.compile(_any(_FILL, "到时候?|到点|到那时|再|还|可以|能|先|准时|准点|定|定个|设|设个|设置|建|建个|加|加个|来|来个|弄个|整个|开个|叫你|让你|要你|想让你|"
                         "设一个|定一个|建一个|加一个|来一个|以后|从此|今后|开始|起|每次|等下|等会|等会儿|待会|待会儿|一会儿|回头|晚点|分别|稍微|大概|大约|左右|差不多|之|是|大家|早点|提早|提前|canyou|couldyou|would|can|you|at|on|by|to|around|in|for|and|also|"
@@ -346,7 +353,7 @@ _TOLD = re.compile("(?:提醒|叫|喊|通知|催|说)过(?![来去])")
 _SETUP = re.compile(f"(?:我|手机|已经|刚刚?|昨天|之前|上次|自己|都|也){{0,4}}{_SET.pattern}(?:[一两几三]?个)?(?:{_THING}|提醒|日程)[了啦]?")
 _USED = re.compile("以前|过去|从前|原来|本来|之前(?!提醒)|那时候|小时候")
 _FREED = re.compile("提醒(?:就|也|都|这个|那个|什么的)*(?:免|算|省|取消|停)[了吧]")
-_STOPPED = re.compile("(?<!的)(?:别|不要|不用|不必)(?:急着|着急)?(?:设|建|加|定|弄|管)|(?:现在|后来|今后|以后)?(?:都|已经|就)?不(?:用|要|需要|必)(?:了|再?提醒|再?叫)|^(?:还是)?算了$|取消了?吧?$|(?:^|提醒|闹钟|这个|那个|就|都)停了")
+_STOPPED = re.compile("(?<!的)(?:别|不要|不用|不必)(?:急着|着急)?(?:设|建|加|定|弄|管)|(?:现在|后来|今后|以后)?(?:都|已经|就)?不(?:用|要|需要|必)(?:了|再?提醒|再?叫)|^(?:还是)?算[了啦]$|取消了?吧?$|(?:^|提醒|闹钟|这个|那个|就|都)停了")
 
 
 class Doubt(str):
@@ -394,7 +401,7 @@ def _wanted(text: str, what: str, base: date, times: list[str], others: list[str
             return m[0]
     if not said:
         for c in home or cs:
-            if m := _STOPPED.search(c.text) or re.search(f"^(?:不用|不要|算了|别)|{_MIGHT}", c.text):
+            if m := _STOPPED.search(c.text) or re.search(f"^(?:不用|不要|算[了啦]|别)|{_MIGHT}", c.text):
                 return m[0]
         return next((c.text for c in here if home and c.a > home[0].a and c.a not in homes and _undone(c.text, what, base, marks, repeated)), None)
     first = next((c for c in mine if c.a in homes), None) or next((c for c in mine if home and c.a > home[0].a), None) or mine[-1]
@@ -509,7 +516,7 @@ def _needless(x: str, what: str, base: date, marks: set[str], repeated: bool) ->
     return not any(w.kind in "DSNHPC" and w.said not in marks and w.said not in ("现在", "今天") for w in phrase.words(x, base))
 
 
-_IF = re.compile(f"(?P<if>[^,]{{1,10}}?)(?:的?时候?|的话)?(?:就|那就|则|也|都)?(?:算了|免了|除外|例外|不算|跳过|停[掉用]?|不(?:用|要|必|需要)(?:提醒|叫|去|做|了){{0,2}}|别(?:提醒|叫)|不(?P<do>[{_WORK}])(?P<it>[^,了]{{0,4}}))我?[了吧啦]{{0,2}}")
+_IF = re.compile(f"(?P<if>[^,]{{1,10}}?)(?:的?时候?|的话)?(?:就|那就|则|也|都)?(?:算[了啦]|免了|除外|例外|不算|跳过|停[掉用]?|不(?:用|要|必|需要)(?:提醒|叫|去|做|了){{0,2}}|别(?:提醒|叫)|不(?P<do>[{_WORK}])(?P<it>[^,了]{{0,4}}))我?[了吧啦]{{0,2}}")
 _WEATHER = re.compile("(?:[下有]大?雨|[下有]大?雪|刮风|台风|雾霾|天气|天冷|天热|太热|太冷|降温|高温|[雨雪阴晴]天|[春夏秋冬][天季]|入[春夏秋冬]|雨季|旺季|淡季|出差|生病|感冒|加班)[^,]{0,6}?(?:就|改|换|停|免|才|再|别|不用|不要|不去)")
 _ONLY = re.compile("(?:只有?|仅)(?:在|限|是)?(?P<a>[^,]{1,10})|(?P<b>[^,]{1,10})才(?:提醒|叫|喊|响|算|去)")
 

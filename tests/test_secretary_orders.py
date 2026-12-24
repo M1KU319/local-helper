@@ -143,7 +143,7 @@ def test_a_follow_up_moved_into_the_quiet_hours_says_when_it_will_be_asked(lh, e
             "reminder_id": rid, "conversation_id": uid(), "text": "面试怎么样", "due_ms": ledger.ms(due), "tz": "Europe/London", "status": "active", "fired_ms": None,
             "turn": None, "created_ms": t, "origin": "inferred", "when": "x", "how": {}, "repeat": None, "model": "m", "prompt": "p", "seen": consent.pack(set())}, t)], 1 << 20)
     lh.app.catch_up()
-    note = say(lh, c, conv, "面试那个跟进改到明晚十点问我", change=changes({"when": "明晚十点"}))
+    note = say(lh, c, conv, "面试那个跟进改到明晚十点再问我", change=changes({"when": "明晚十点"}))
     assert f"{local(head(env, rid)['due_ms']):%H:%M}" == "22:00"
     after = due + timedelta(days=1)
     assert "这个点不主动说话" in note and f"{after.month} 月 {after.day} 日" in note
