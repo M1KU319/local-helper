@@ -150,6 +150,7 @@ def build(http: httpx.Client) -> MCPServer:
         和停下来问过用户什么；整篇用 get_record 看。问“上次那张表里某一格填的什么”就找它。
         对上的不止这些、或者太长放不下时，more 里写着怎么接着查（这时 frames 写成 250-270 这样的区间）。
         日历上全天的日程（kind 是 calendar.event）带 start_day、end_day：是哪天到哪天（都含），看它，不看 t_event。
+        keyword、vector 里的 behind 是收到了、还没整理进检索的有几条，failed 是整理时出了错的有几条：不是 0 时，搜到搜不到都要告诉用户可能没查全。
         必须有关键词；只想知道某段时间在干什么，用 screen_timeline。"""
         text = get("/v1/search", q=q, kind=kind, source=source, limit=limit, **{"from": start, "to": end})
         data = json.loads(text)

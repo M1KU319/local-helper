@@ -439,7 +439,7 @@ def test_broken_or_missing_dictionary_does_not_stop_transcribing(env):
     assert "第 5 行" in progress(env)["state"]["dictionary_error"]
     env.ctx.dictionary.unlink()
     assert d.step() == 0
-    assert progress(env)["state"]["dictionary_error"].startswith("FileNotFoundError")
+    assert progress(env)["state"]["dictionary_error"] == f"DictionaryError: 词典 {env.ctx.dictionary} 不在了，秘书一分钟内会补好"
     assert d.step() == POLL and len(asr.calls) == 2
     env.project()
     for ext in ("b-2", "b-3"):

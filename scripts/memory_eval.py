@@ -615,7 +615,7 @@ def run_pick(v: Vision) -> None:
                 try:
                     prep = prepare(v, q, [], times)
                 except BadAnswer as e:
-                    print(f"    回答不合格式｜{q}｜{e}")
+                    print(f"    回答不合格式｜{q}｜{e.shown()}")
                     n["bad"] += 1
                     continue
                 got = set(prep["facts"])
@@ -973,7 +973,7 @@ def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list
     try:
         return followups.check_found(ans)
     except BadAnswer as e:
-        print(f"    回答不合格式：{e}")
+        print(f"    回答不合格式：{e.shown()}")
         return []
 
 

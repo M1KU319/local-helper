@@ -102,7 +102,7 @@ def check(ans: dict) -> list[dict]:
     for x in ans["items"]:
         keys = topics_in(x["topic"])
         if not keys:
-            raise BadAnswer(f"认私事的回答里有认不出的一类：{json.dumps(x, ensure_ascii=False)[:300]}")
+            raise BadAnswer("认私事的回答里有认不出的一类", json.dumps(x, ensure_ascii=False))
         whose = "".join(x["whose"].split())
         out += [{"what": x["what"].strip(), "topic": k, "whose": whose, "his": whose not in NOT_HIS} for k in keys]
     return out
@@ -261,5 +261,5 @@ def hush(vision, text: str, abort=None) -> bool:
     from .gateway import plain           # 秘书网关也用这个文件
     ans, _, _ = vision.ask([{"type": "text", "text": HUSH.format(text=plain(text))}], 32, abort, schema=HUSH_SCHEMA, think="none")
     if (says := ans.get("says")) not in ("有", "没有"):
-        raise BadAnswer(f"认他说没说别往外说的回答不对：{json.dumps(ans, ensure_ascii=False)[:300]}")
+        raise BadAnswer("认他说没说别往外说的回答不对", json.dumps(ans, ensure_ascii=False))
     return says == "有"

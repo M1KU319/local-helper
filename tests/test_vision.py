@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from local_helper.vision import STRING, BadAnswer, ModelUnavailable, Rejected, Vision, schema
+from local_helper.vision import STRING, BadAnswer, ModelUnavailable, Rejected, Vision, asking, schema
 
 ANSWER = schema(answer=STRING)
 
@@ -59,7 +59,7 @@ def test_an_answer_never_carries_what_the_database_cannot_hold():
     assert vision(said).ask([{"type": "text", "text": "问"}], schema=ANSWER)[0] == {"answer": "坏字\ufffd"}
     with pytest.raises(BadAnswer) as e:
         vision('{"answer": "断\x00在').ask([{"type": "text", "text": "问"}], schema=ANSWER)
-    assert "\x00" not in str(e.value)
+    assert e.value.answer == '{"answer": "断在'
     assert stream('{"answer": "坏\\u0000', '字"}')[-1] == {"answer": "坏字"}
 
 
@@ -85,3 +85,51 @@ def test_blanks_before_the_answer_are_only_blanks():
 def test_a_stream_that_is_not_an_object_is_a_bad_answer(pieces):
     with pytest.raises(BadAnswer):
         stream(*pieces)
+
+
+SECRET = "王芳的护照号"
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={"choices": [{"message": {"content": SECRET}}]}),
+                                    httpx.Response(200, json={"choices": [{"message": {"content": f'["{SECRET}"]'}}]}),
+                                    httpx.Response(200, json={"error": SECRET}), httpx.Response(200, text=SECRET),
+                                    httpx.Response(400, text=SECRET), httpx.Response(500, text=SECRET),
+                                    httpx.Response(200, content=f"data: {json.dumps({'error': SECRET}, ensure_ascii=False)}\n\n".encode()),
+                                    httpx.Response(200, content=f"data: {json.dumps({'choices': [{'delta': {'content': SECRET}}]}, ensure_ascii=False)}\n\n".encode())])
+@pytest.mark.parametrize("way", ["ask", "stream"])
+def test_what_went_wrong_is_said_without_the_words(answer, way):
+    """出错的话写进错误列、状态、日志，彻底删除清不到：里面没有模型答的、服务回的原文。原文在 answer 上，评测才看。"""
+    v = Vision("http://x/v1", "m", transport=httpx.MockTransport(lambda r: httpx.Response(answer.status_code, content=answer.content)))
+    with pytest.raises((BadAnswer, ModelUnavailable)) as e:
+        v.ask([{"type": "text", "text": "问"}], schema=ANSWER) if way == "ask" else list(v.stream([{"type": "text", "text": "问"}], 10, {}, schema=ANSWER))
+    assert SECRET not in str(e.value) and SECRET not in repr(e.value)
+    if way == "ask":
+        assert SECRET in json.dumps(e.value.answer, ensure_ascii=False) and SECRET in e.value.shown()
+
+
+NOTHING = [{}, [], 3, {"choices": []}, {"choices": None}, {"choices": [{}]}, {"choices": [{"message": None}]}, {"choices": [{"message": {}}]},
+           {"choices": [{"message": {"content": ["好"]}}]}]
+
+
+@pytest.mark.parametrize("body", NOTHING)
+def test_a_200_without_an_answer(body):
+    """回了 200、里面没有回答：是这一件没问成；极小的请求也这样，是服务的事，不算在哪一件上。"""
+    v = Vision("http://x/v1", "m", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)))
+    ask = lambda v: v.ask([{"type": "text", "text": "问"}], schema=ANSWER)      # noqa: E731
+    with pytest.raises(Rejected):
+        ask(v)
+    with pytest.raises(ModelUnavailable):
+        asking(v, lambda: ask(v))
+    ping = {"choices": [{"message": {"content": None}, "finish_reason": "length"}]}
+    v = Vision("http://x/v1", "m", transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=ping if json.loads(r.content)["max_tokens"] == 1 else body)))
+    with pytest.raises(Rejected):
+        asking(v, lambda: ask(v))
+
+
+@pytest.mark.parametrize("line", ["{}", '{"choices": null}', '{"choices": [{"delta": null}]}', "[]", "3", '{"choi'])
+def test_a_broken_piece_of_a_stream_is_a_broken_stream(line):
+    body = f'data: {{"choices": [{{"delta": {{"content": "{{"}}}}]}}\n\ndata: {line}\n\ndata: [DONE]\n\n'
+    v = Vision("http://x/v1", "m", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body.encode())))
+    with pytest.raises(ModelUnavailable, match="断了"):
+        list(v.stream([{"type": "text", "text": "问"}], 10, {}, schema=ANSWER))

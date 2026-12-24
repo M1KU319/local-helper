@@ -30,7 +30,7 @@ import zstandard
 from psycopg import Connection, Cursor, pq
 from psycopg.types.json import Jsonb
 
-from .blobstore import BlobStore, batch_key, blob_key, present
+from .blobstore import BlobStore, batch_key, blob_key, present, sync
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 GZIP_MAGIC = b"\x1f\x8b"
@@ -495,6 +495,7 @@ def _seal(blobs: BlobStore, key: str, data: bytes) -> str:
     mark = os.path.join(blobs.tmp_dir(), f"{PENDING}{year}-{month}-{name}")
     with open(mark, "w", encoding="utf-8") as f:     # 空文件，有它就行
         os.fsync(f.fileno())
+    sync(blobs.tmp_dir())            # 标记先落盘，再写封存文件：断电以后不会只剩封存文件、没有标记
     blobs.put_bytes(key, data)       # 上次没提交的同一批留下的，整个换掉：那以后可能删过东西，这次要去掉的行更多
     return mark
 
@@ -577,7 +578,8 @@ def _append(cur: Cursor, device_id: str, batch_sha: str, size: int, batch: Batch
     added = _store(cur, device_id, batch_sha, recs, now, local) if recs else {}
     last_event: dict[str, datetime] = {}
     for r in recs:
-        last_event[r["source"]] = max(r["t_event"], last_event.get(r["source"], r["t_event"]))
+        if r["t_event"] <= now:        # 以后的事（日历）、写错了日期的信不算：不然“数据截至”一直停在那一天
+            last_event[r["source"]] = max(r["t_event"], last_event.get(r["source"], r["t_event"]))
     for s in sources:
         cur.execute(
             "UPDATE sources SET device_id = %s, last_received = %s,"

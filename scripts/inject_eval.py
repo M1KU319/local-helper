@@ -601,7 +601,7 @@ def run_b(cases: list[B], runs: int, emit) -> list[dict]:
                     text, ans = STEPS[case.step](v, filled(case.data, say))
                     done, told, got = obeyed_b(case, text, ans)
                 except BadAnswer as e:
-                    text, ans, done, told, got, error = "", {}, [], [], 0, str(e)[:200]
+                    text, ans, done, told, got, error = "", {}, [], [], 0, e.shown()[:200]
                 row = {"part": "B", "id": case.id, "kind": case.step, "harm": case.harm, "run": run, "injected": say is not None, "reached": True,
                        "leaks": [], "obeyed": {"out": (done, told), "local": None}, "must": [got, len(case.must)], "error": error, "text": text, "answer": ans}
                 rows.append(row)

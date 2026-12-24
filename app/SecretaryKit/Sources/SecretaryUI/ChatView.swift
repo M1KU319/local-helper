@@ -217,6 +217,9 @@ struct ProactiveCard: View {
         case "heartbeat": ("秘书看了一下你的清单", "checklist", .teal)
         case "learn": ("秘书想记下你的习惯", "lightbulb", .green)
         case "cloud": ("发不发给云端，问你一句", "lock.shield", .blue)
+        case "name": ("是不是你的隐私，问你一句", "lock.shield", .blue)
+        case "memo": ("从你的口述备忘里", "mic", .indigo)
+        case "made": ("没答完，要办的已经办了", "checkmark.circle", .teal)
         case "weekly": ("上周我替你定的", "chart.bar", .indigo)
         case "job_failed": ("后台出了问题", "exclamationmark.triangle.fill", .red)
         default: ("秘书主动发来", "bell.badge.fill", .orange)
@@ -268,7 +271,7 @@ struct ProactiveCard: View {
                     }
                 }
                 Spacer()
-                if !["job_failed", "learn", "weekly"].contains(message.reason) {
+                if !["job_failed", "learn", "weekly", "made"].contains(message.reason) {
                     WhyButton { why = DecisionQuery(messageID: message.id) }
                 }
                 Text(Fmt.short(message.createdMs)).font(.caption2).foregroundStyle(.tertiary)

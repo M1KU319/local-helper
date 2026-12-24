@@ -13,7 +13,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
-import judged
 import pytest
 from test_secretary import ASKED, CORRECT, CUT, HUSH, REMEMBER, SENSITIVE, Lh, uid
 from test_secretary_learn import learns
@@ -1701,7 +1700,6 @@ def test_erasing_the_memo_wipes_what_was_private_about_its_reminder(lh, env):
     from test_secretary_learn import retimed
     c = lh.client()
     _, t = heard(lh, c, "吃降压药")
-    judged.memos(env)
     lh.local.correct = True
     lh.local.answers[CORRECT] = {"changes": [{**retimed("r1", "后天下午四点"), "what": None, "reason": None}]}
     chat(lh, c, INBOX, "那条提醒改到后天下午四点")

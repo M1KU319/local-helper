@@ -24,7 +24,7 @@ import jwt
 import plists
 import pytest
 import uvicorn
-from conftest import DSN, VISION_MODEL, sse
+from conftest import DSN, VISION_MODEL, reply, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
@@ -110,7 +110,7 @@ class FakeLocal:
         if self.refusing:
             return httpx.Response(400, text="unknown parameter")
         if body["max_tokens"] == 1:                          # ping
-            return httpx.Response(200, json={})
+            return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
         thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS))

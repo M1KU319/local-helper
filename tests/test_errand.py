@@ -20,7 +20,7 @@ from local_helper import ingest
 
 ROOT = Path(__file__).resolve().parent.parent
 ERRAND, QWEN = ROOT / "errand", Path.home() / ".qwen/browser-use/node_modules"
-NODE = json.loads((ERRAND / "mcp.json").read_text())["mcpServers"]["errand"]["command"]
+NODE = shutil.which(json.loads((ERRAND / "mcp.json").read_text())["mcpServers"]["errand"]["command"])
 DAY = 1796119200000                                                  # 2026-12-01
 SITE = "visa.example.com"
 

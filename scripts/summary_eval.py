@@ -98,7 +98,7 @@ def main() -> None:
                 ans, usage, _ = v.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS, schema=summary.SCHEMA["hour"])
             except BadAnswer as e:     # 回答不能用：记下来，接着量
                 failed += 1
-                print(f"--- 第 {i + 1} 次：回答不能用（{type(e).__name__}: {str(e)[:200]}）")
+                print(f"--- 第 {i + 1} 次：回答不能用（{type(e).__name__}: {e.shown()[:200]}）")
                 continue
             took = time.monotonic() - t0
             times.append(took)

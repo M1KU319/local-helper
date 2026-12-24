@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import psycopg
 import pytest
 from conftest import note
 from late import everywhere
@@ -22,6 +23,7 @@ from local_helper import erase, ingest
 from local_helper.blobstore import blob_key
 from local_helper.client import Client
 from local_helper.erase import Scope
+from local_helper.projections import summary
 from local_helper.secretary import uploads
 
 D = "2026-12-08T"
@@ -106,6 +108,58 @@ def test_the_mover_died_between_the_segment_and_its_batch(env, monkeypatch, no_j
     env.project()
     background(env, None)
     assert left(env) == {} and [p for p in (env.ctx.blobs.root / "blobs").rglob("*") if p.is_file()] == []
+
+
+CHORES = ((erase, "sweep_unused"), (erase, "finish_files"), (summary, "write_diaries"), (erase, "drop_errands"),
+          (ingest, "clean_pending"), (erase, "clear_titles"), (erase, "drop_ranges"), (erase, "check_files"))
+
+
+def chores(monkeypatch, broken: str, work) -> list[str]:
+    """后台活的几样都记下叫过没有；broken 那一样改成做 work。"""
+    called = []
+    for owner, name in CHORES:
+        def wrapped(*a, _name=name, _real=getattr(owner, name)):
+            called.append(_name)
+            return work(*a) if _name == broken else _real(*a)
+        monkeypatch.setattr(owner, name, wrapped)
+    return called
+
+
+@pytest.mark.parametrize("broken", [name for _, name in CHORES])
+def test_one_chore_that_fails_does_not_stop_the_others(env, monkeypatch, broken):
+    """后台活每分钟的几样，哪一样出错都记下来（不带内容），别的照做，照规则删图那一样也照做。"""
+    def fails(*a):
+        raise ValueError("天王盖地虎")
+    called = chores(monkeypatch, broken, fails)
+    state = background(env, None)["state"]
+    assert called == [name for _, name in CHORES] and state["ran_at"]
+    (error,) = state["files_errors"]
+    assert error["error"].startswith("ValueError（") and "天王盖地虎" not in str(state)
+    assert ("files_check" in state) == (broken != "check_files")
+
+
+def test_the_chores_stop_when_the_database_is_gone(env, monkeypatch):
+    called = chores(monkeypatch, "sweep_unused", lambda conn: conn.execute("SELECT pg_terminate_backend(pg_backend_pid())"))
+    with pytest.raises(psycopg.OperationalError):
+        background(env, None)
+    assert called == ["sweep_unused"]
+
+
+def test_only_plain_files_are_cleaned_out_of_tmp(env, monkeypatch):
+    """tmp/ 里有个旧文件夹、一个链接，还有一个打不开的旧文件：前两样不是程序留下的，不动；打不开的记下来；别的旧文件照删，Screenpipe 照叫。"""
+    env.w.upload([note("n1", "kd7", D + "14:01:00")])
+    erase.execute(env.pool, env.ctx.blobs, Scope(utc(D + "14:00:00"), utc(D + "14:02:00")), by="测试", screenpipe=fake_screenpipe([], status=500))
+    tmp, calls = Path(env.ctx.blobs.tmp_dir()), []
+    (tmp / "a-folder").mkdir()
+    (tmp / "b-link").symlink_to(tmp / "a-folder")
+    (tmp / "c-locked").write_bytes(b"kd7")
+    (tmp / "d-left").write_bytes(b"kd7")
+    older(env, 7)
+    os.utime(tmp / "b-link", (1, 1), follow_symlinks=False)
+    (tmp / "c-locked").chmod(0)
+    state = background(env, fake_screenpipe(calls))
+    assert sorted(p.name for p in tmp.iterdir()) == ["a-folder", "b-link", "c-locked"] and len(calls) == 1
+    assert [e["key"] for e in state["state"]["files_errors"]] == ["tmp/c-locked"] and state["progress"]["pending"]["screenpipe"] == 0
 
 
 def test_a_wrong_folder_loses_nothing(env):

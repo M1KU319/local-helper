@@ -22,7 +22,8 @@ from local_helper.db import SQL_DIR, migrate
 from local_helper.embedder import (EmbedderError, FakeEmbedder, OpenAICompatEmbedder, fake_vector,
                               make_embedder, vector_literal)
 from local_helper.ingest import sha256_hex
-from local_helper.projections import request_replay, run_all, touch
+from local_helper.projections import request_replay, run_all, run_projector, touch
+from local_helper.projections.vectors import VectorProjector
 
 QWEN_QUERY_PREFIX = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
 
@@ -202,7 +203,7 @@ def test_switching_model_rebuilds_the_vector_store(env):
     assert env.scalar("SELECT string_agg(DISTINCT space, ',') FROM chunks") == "fake-small@64"
     r = env.r.get("/v1/search", q=text, mode="vector")
     assert r["results"][0]["ext_id"] == "n1"
-    assert r["vector"] == {"status": "ok", "space": "fake-small@64", "behind": 0}
+    assert r["vector"] == {"status": "ok", "space": "fake-small@64", "behind": 0, "failed": 0}
 
     # 换成一个 3000 维的模型又没设维度：向量库原样不动，卡住的原因在状态里写清楚
     env.ctx.embedder = FakeEmbedder("fake-big", native_dim=3000)
@@ -415,6 +416,31 @@ def test_nothing_waits_for_the_vector_model(env):
     assert with_vectors(env) == "b:0,c:0"
     assert env.scalar("SELECT json_agg(text_sha256) FROM embed_cache WHERE text_sha256 = %s", sha256_hex("慢的，要删".encode())) is None
     assert env.scalar("SELECT count(*) FROM embed_cache") == 2
+
+
+def test_a_replay_past_a_deletion_asks_the_model_for_nothing(env):
+    """从头重放，半路有一条删除记录：它后面的记录用的还是缓存里的向量，一段都不重算。追上总账以后才清没有片段在用的；中间重启过也不忘。"""
+    env.w.upload([note(f"n{i}", f"前 {i}", f"2026-12-0{i}T08:00:00") for i in range(1, 4)])
+    env.project()
+    t = datetime(2026, 12, 1, 8, tzinfo=timezone.utc)
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(t, t + timedelta(minutes=1), source="iphone:notes"), by="测试", screenpipe=None)
+    env.w.upload([note(f"m{i}", f"后 {i}", f"2026-12-1{i}T08:00:00") for i in range(6)])
+    env.project()
+    asked = env.embedder.texts_embedded
+    unused = "SELECT count(*) FROM embed_cache e WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_sha256 = e.text_sha256)"
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO embed_cache (text_sha256, space, embedding) SELECT repeat('0', 64), space, embedding FROM embed_cache LIMIT 1")
+        request_replay(conn, "vectors")
+        while True:                                  # 每一批都像刚重启过：内存里什么都没有
+            conn.commit()
+            p = VectorProjector()
+            n = run_projector(conn, env.ctx, p, 3)
+            p.committed(conn, env.ctx)
+            if n < 3:
+                break
+            assert conn.execute("SELECT count(*) AS n FROM embed_cache").fetchone()["n"] == 9      # 半路不清
+    assert env.embedder.texts_embedded == asked and env.scalar(unused) == 0 and env.scalar("SELECT count(*) FROM embed_cache") == 8
+    assert not env.scalar("SELECT state FROM projections WHERE name = 'vectors'")
 
 
 def test_the_model_is_never_asked_inside_a_transaction(env):
