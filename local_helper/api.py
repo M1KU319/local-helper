@@ -15,7 +15,7 @@
   GET  /v1/summaries                每小时、每天的总结
   GET  /v1/frames/{seq}/image       一帧屏幕的图：老帧给它自带的 JPEG，新帧从它所在的 MP4 段里取
   GET  /v1/blobs/sha256:<指纹>      取回原始文件
-  GET  /v1/series   /v1/series/{名字}   时间序列
+  GET  /v1/series   /v1/series/{名字}   时间序列；到 limit 截断了的，truncated 是 true
   GET  /v1/events                   结构化事件
   GET  /v1/memory/facts  /v1/memory/habits   秘书记住的事：关于你（可以带 q 只要含这些词的；values=1 连每条里的名字和类型一起给，./do 的关卡用）、你的习惯；在用的，真名；
                                     读以前先读回两个文件（memory.sync，不填 values）
@@ -42,6 +42,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -62,6 +63,7 @@ from .secretary import SOURCE as SECRETARY, memory
 from .vision import make_vision
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+CONVERSATION = r"^[A-Za-z0-9_-]{1,64}$"
 _UNSET = object()
 log = logging.getLogger("local_helper.api")
 
@@ -93,11 +95,20 @@ class HeldIn(BaseModel):
 
 class AskIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
-    conversation: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")   # 不给：开一个新对话
+    conversation: str | None = Field(default=None, pattern=CONVERSATION)   # 不给：开一个新对话
 
 
-def _csv(v: str | None) -> list[str] | None:
-    return [x for x in v.split(",") if x] if v else None
+Order = Literal["asc", "desc"]
+Given = Annotated[str | None, Query(min_length=1)]      # 筛的条件：给了就不能是空的。空的当成没有条件，会把全部都给出去
+
+
+def _kinds(kind: str | None = None) -> list[str] | None:
+    """?kind=note,email。给了却一种都没写（空的、只有逗号）：422，道理同上。"""
+    if kind is None:
+        return None
+    if not (kinds := [x.strip() for x in kind.split(",") if x.strip()]):
+        raise HTTPException(422, "kind 里一种都没写：不筛种类就不要带 kind")
+    return kinds
 
 
 def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
@@ -257,7 +268,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             return query.status(conn, settings.stale_hours, REGISTRY, ctx)
 
     @app.get("/v1/search")
-    def get_search(q: str, kind: str | None = None, source: str | None = None,
+    def get_search(q: str, kinds: list[str] | None = Depends(_kinds), source: Given = None,
                    t_from: str | None = Query(None, alias="from"),
                    t_to: str | None = Query(None, alias="to"),
                    limit: int = Query(20, ge=1, le=200), mode: str = "auto", expand: bool = True,
@@ -266,49 +277,49 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(422, "mode 只能是 auto、keyword、vector")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
-            return query.search(conn, ctx.embedder, q, kinds=_csv(kind), source=source, t_from=f, t_to=t,
+            return query.search(conn, ctx.embedder, q, kinds=kinds, source=source, t_from=f, t_to=t,
                                 limit=limit, mode=mode, expand=expand)
 
     @app.get("/v1/records")
-    def get_records(kind: str | None = None, source: str | None = None,
+    def get_records(kinds: list[str] | None = Depends(_kinds), source: Given = None,
                     t_from: str | None = Query(None, alias="from"),
                     t_to: str | None = Query(None, alias="to"),
-                    limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                    limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
                     _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
-            recs = query.list_records(conn, kinds=_csv(kind), source=source, t_from=f,
-                                      t_to=t, limit=limit, newest_first=order != "asc")
+            recs = query.list_records(conn, kinds=kinds, source=source, t_from=f,
+                                      t_to=t, limit=limit, newest_first=order == "desc")
             return {"records": recs,
                     "freshness": query.freshness_for(conn, found={r["source"] for r in recs},
-                                                     source=source, kinds=_csv(kind))}
+                                                     source=source, kinds=kinds)}
 
     @app.get("/v1/segments")
-    def get_segments(source: str | None = None,
+    def get_segments(source: Given = None,
                      t_from: str | None = Query(None, alias="from"),
                      t_to: str | None = Query(None, alias="to"),
-                     limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                     limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
                      _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
             segs = query.list_segments(conn, source=source, t_from=f, t_to=t, limit=limit,
-                                       newest_first=order != "asc")
+                                       newest_first=order == "desc")
             return {"segments": segs,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in segs},
                                                      source=source, kinds=[SEGMENT])}
 
     @app.get("/v1/summaries")
-    def get_summaries(level: str | None = None, source: str | None = None,
+    def get_summaries(level: str | None = None, source: Given = None,
                       t_from: str | None = Query(None, alias="from"),
                       t_to: str | None = Query(None, alias="to"),
-                      limit: int = Query(100, ge=1, le=1000), order: str = "desc",
+                      limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
                       _c: Caller = Depends(need("read"))):
         if level not in (None, "hour", "day"):
             raise HTTPException(422, "level 只能是 hour、day")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
             sums = query.list_summaries(conn, level=level, source=source, t_from=f, t_to=t, limit=limit,
-                                        newest_first=order != "asc")
+                                        newest_first=order == "desc")
             return {"summaries": sums,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in sums},
                                                      source=source, kinds=[HOUR])}
@@ -374,7 +385,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(422, str(e)) from None
 
     @app.get("/v1/events")
-    def get_events(type: str | None = None, id: str | None = None,
+    def get_events(type: Given = None, id: Given = None,
                    t_from: str | None = Query(None, alias="from"),
                    t_to: str | None = Query(None, alias="to"),
                    limit: int = Query(50, ge=1, le=500), _c: Caller = Depends(need("read"))):
@@ -436,15 +447,15 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/gateway/turns")
-    def gateway_turns(conversation: str | None = None,
+    def gateway_turns(conversation: str | None = Query(None, pattern=CONVERSATION),
                       t_from: str | None = Query(None, alias="from"),
                       t_to: str | None = Query(None, alias="to"),
-                      limit: int = Query(20, ge=1, le=500), order: str = "desc",
+                      limit: int = Query(20, ge=1, le=500), order: Order = "desc",
                       _c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
             return {"turns": gateway.list_turns(conn, conversation=conversation, t_from=f, t_to=t, limit=limit,
-                                                newest_first=order != "asc"),
+                                                newest_first=order == "desc"),
                     "freshness": query.freshness(conn, [gateway.SOURCE])}
 
     return app
