@@ -48,23 +48,15 @@ struct SecretaryApp: App {
     }
 }
 
-/// 拿到推送令牌就登记（接口 3.4）：Xcode 直接装的一律是 Debug 编译，令牌是 sandbox 的。
+/// 拿到推送令牌就登记（接口 3.4）。令牌属于哪个环境，看签名用的 `aps-environment`：它和 Info.plist 里的 `LHPushEnvironment`
+/// 都写 `$(LH_APS_ENV)`（Config/App.xcconfig），不看是 Debug 还是 Release。
 final class PushDelegate: NSObject, UIApplicationDelegate {
     var model: AppModel?
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        #if DEBUG
-        let env = "sandbox"
-        #else
-        let env = "production"
-        #endif
-        Task {
-            do {
-                try await model?.registerPush(token: deviceToken, env: env)
-            } catch {
-                print("推送令牌登记失败：\(SecretaryError.message(error))")
-            }
-        }
+        let aps = Bundle.main.object(forInfoDictionaryKey: "LHPushEnvironment") as! String
+        let env = ["development": "sandbox", "production": "production"][aps]!
+        Task { await model?.registerPush(token: deviceToken, env: env) }
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {

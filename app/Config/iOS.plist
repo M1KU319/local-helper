@@ -5,6 +5,9 @@
 	<!-- 真机：推送私钥和 push_keys 放这个共享钥匙串组，通知扩展要读。前缀要签名的 Team 才有。 -->
 	<key>LHSharedKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)$(LH_BUNDLE_ID).shared</string>
+	<!-- 推送令牌属于哪个环境，和签名里的 aps-environment 是同一个值（App.xcconfig）。 -->
+	<key>LHPushEnvironment</key>
+	<string>$(LH_APS_ENV)</string>
 	<!-- 采集：定位在后台也收；锁屏、切到后台接着录音；系统的后台任务（隔一阵读一遍、充电时把攒下的送完）。名字和代码里的一样。 -->
 	<key>UIBackgroundModes</key>
 	<array>

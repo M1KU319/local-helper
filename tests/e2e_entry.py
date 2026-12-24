@@ -69,8 +69,8 @@
 - 钥匙、文件库、日记、词典都在 $TMPDIR/local-helper-e2e/，每次起时重建。词典是编的。
 - 向量模型用本机的 Ollama：只从 .env 里读 LOCAL_HELPER_EMBED_URL、LOCAL_HELPER_EMBED_MODEL 两行。
 - 配对文字里的 url 和 local 都是 http://127.0.0.1:8092/lh。
-- Mac 版 App 配对连的套接字在 ~/Library/Application Support/bid.smarttally.secretary.test/pair.sock：用测试的 bundle id 编的那份 App
-  （xcodebuild … LH_BUNDLE_ID=bid.smarttally.secretary.test）找到的就是这个入口。`-LHPair YES` 启动它就自己配上，
+- Mac 版 App 配对连的套接字在 ~/Library/Application Support/bid.smarttally.secretary.test/pair.sock：测试构建的那份 App
+  （`make -C app mac` 编的，bundle id 就是这个）找到的就是这个入口。`-LHPair YES` 启动它就自己配上，
   不问通知的权限；`open -g -j` 起不露窗口。
 - 假本地模型：定查什么 → 什么都不查，问题里有“提醒”“叫我”就判断为要提醒；挑资料改写 → 问题原样、认出编的几个名字；
   摘提醒 → 用正则摘“提醒我”后面的事、“明天上午 9 点”“10 分钟后”“早晚8点”“早上7点和晚上10点”这类时间、“每天”“每周一”
