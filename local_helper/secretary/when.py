@@ -109,8 +109,8 @@ IN_24 = re.compile(r"(?<!\d)(?:0\d?|1[3-9]|2\d)(?=点|:)|零点|十[三四五六
 DONE = re.compile("了|过|在[干做看忙]")
 DAY, HALF_DAY, SECOND = timedelta(days=1), timedelta(hours=12), timedelta(seconds=1)
 
-RANGE = re.compile(r"从?(.+?)(?:到|(?<![冬夏])至(?!今)|[~—–]+)(.+)")                 # 「A 到 B」
-DASH = re.compile("从?([^-]+)-([^-]+)")                                          # 「12 月 1-10 号」；「2026-12-01」有两道，不是
+RANGE = re.compile(r"^从?(.+?)(?:到|(?<![冬夏])至(?!今)|[~—–]+)(.+)")                 # 「A 到 B」
+DASH = re.compile("^从?([^-]+)-([^-]+)")                                         # 「12 月 1-10 号」；「2026-12-01」有两道，不是
 _NO = r"(?:\d{1,2}|[一二两三四五六七八九十]{1,3})"
 DATED = re.compile(f"{_NO}[号日]")
 FEAST = "|".join(sorted({*phrase.FIXED, *phrase.MOVING}, key=len, reverse=True))
@@ -301,7 +301,7 @@ _D = r"(3[01]|[12]\d|0?[1-9])"
 _HAN = "(?:三十一?|二?十[一二三四五六七八九]?|[一二三四五六七八九])"
 _HAN_DAY = re.compile(rf"(?<![一二两三四五六七八九十百千零〇])(十[一二]?|[一二三四五六七八九])(?=\s*月\s*(?:{_HAN}|\d{{1,2}})\s*[号日])|(?<=月)\s*({_HAN})(?=\s*[号日])|(?<![\d一二两三四五六七八九十百千万零〇第.点])({_HAN})(?=\s*号)")
 # 「14 号」后面是这些的，是第几号的东西；「29 号机场接人」「30 号门诊」是日子
-_THING = r"\d|[楼院馆内厅]|线(?!上|下)|店(?!庆)|门(?!诊)|机(?!场|票)|桌(?!游)|车(?!票|检|险)|房(?!东|租|贷)|路(?!上)|街(?!上)|位(?!于)|元(?!旦)|会议室|教室|选手|电池|游"
+_THING = r"\d|[楼院馆内厅]|线(?!上|下)|店(?!庆)|门(?!诊)|机(?!场|票)|桌(?!游)|车(?!票|检|险)|房(?!东|租|贷)|路(?!上)|街(?!上)|位(?!于)|元(?!旦)|会议室|教室|选手|电池|游|窗口|技师|球衣|文件|公交|台风(?![天登要来会过到])"
 _PLACE = "[第路街巷弄道栋楼座]"
 _ALONE = rf"(?<![\d月./–—~～-])(?<!\d[:：])(?<![月–—~～-]\s)(?<!{_PLACE})(?<!{_PLACE}[\s（(])"             # 「14 号」前面不是这些：是单独说的一天。「老宋：14 号来搬」「面试（30 号）」都是
 # 写着的日子：（正则，年、月、日、一段里先写的那一天各是第几组；没有的是 0）
@@ -317,9 +317,11 @@ _NAMED = [(re.compile(rx, re.I), at) for rx, at in (
     (rf"{_ALONE}{_D}\s*(?:[号日]\s*(?:[–—~～-]|至|到)|(?:至|到)(?=\s*\d+\s*号))\s*{_D}\s*[号日](?!{_THING})", (0, 0, 2, 1)),
     (rf"{_ALONE}{_D}\s*[号日](?!{_THING}|\s*(?:[–—~～-]|至|到)\s*\d{{1,2}}(?!\d|\s*月))", (0, 0, 1, 0)),
     (rf"(?<![\d.:]){_D}(?:st|nd|rd|th)(?![a-z])(?! (?:of )?(?:{_MONTH})| (?:floor|century|place|birthday|anniversary))", (0, 0, 1, 0)))]
-_SLASH = re.compile(r"(\d+)/(\d+)")                                      # 「5/1」说不准哪个是月：两个数里有一个大于 12 的才认
-# 「3 号楼到 14 号」「走到 14 号」：到的是一个地方。「文三路 14 号到 20 号」：前面那个没认成日子的，后面的也不是
-_TO_PLACE = re.compile(r"(?:[楼线院馆店门站路街巷弄道栋座号日\d]\s*[到至]|[走跑坐骑送寄爬]到)\s*$")
+_SLASH = re.compile(r"^(\d+)/(\d+)")                                     # 「5/1」说不准哪个是月：两个数里有一个大于 12 的才认
+# 「14 号」前面是这些的不是日子。「3 号楼到 14 号」「走到 14 号」：到的是一个地方；「文三路 14 号到 20 号」：前面那个没认成日子的，后面的也不是；
+# 「门牌 26 号」「我住 26 号」「我排在 26 号」。「手术排在 26 号」「我是 26 号飞」是日子，「我是 26 号，他是 27 号」不是（_THAT_IS、_ENDS_HERE）
+_NOT_A_DAY = re.compile(r"(?:[楼线院馆店门站路街巷弄道栋座号日\d]\s*[到至]|[走跑坐骑送寄爬]到|(?:门牌|座位|工号)号?(?:\s*+[是：:])?+|(?<!入)住|[我你他她]排在)\s*$")
+_THAT_IS, _ENDS_HERE = re.compile(r"[我你他她]是\s*$"), re.compile(r"\s{0,3}(?:[，,。.；;、！!？?\n]|$)")
 # 节日（phrase.py 的两张表；JioNLP 不认「清明节」，认「清明」）。后面是这些的不是说那一天：「圣诞树到了」「春节快乐」；「周五一起」里没有五一
 _FEASTS = "|".join(sorted({*phrase.FIXED, *phrase.MOVING} - {"清明节"}, key=len, reverse=True))
 FEAST_SAID = re.compile(rf"(?:(20\d\d)\s*年\s*的?|([去今明])年的?)?(?<![周期拜第\d一二三四五六七八九十])({_FEASTS})(?![个起次共定直下般样些]|快乐|树|老人|帽|歌|卡|礼|袜|装饰|市场|市集|季|月饼|粽|上河图|路|街|大道|广场)")
@@ -368,7 +370,8 @@ def named_days(text: str, day: date, spoken: bool = False) -> list[tuple[str, da
                 continue
             n, a = int(m[d]), int(m[first] or 0) if first else 0
             if not mo:
-                if _TO_PLACE.search(plain[max(0, m.start() - 9):m.start()]):
+                before = plain[max(0, m.start() - 9):m.start()]
+                if _NOT_A_DAY.search(before) or _THAT_IS.search(before) and _ENDS_HERE.match(plain, m.end()):
                     continue
                 months = [day + relativedelta(day=1, months=k) for k in range(3)]
                 on = next((x for q in months if (x := _on(q.year, q.month, n)) and x >= day), None)

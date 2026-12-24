@@ -137,7 +137,7 @@ def best_part(body: str, terms: dict[str, float], chars: int) -> tuple[float, st
     for t, w in terms.items():
         t = cjk.normalize(t)
         rx = ("(?<![a-z0-9])" if re.match("[a-z0-9]", t) else "") + re.escape(t) + ("(?![a-z0-9])" if re.fullmatch("[a-z0-9]{1,3}", t) else "")
-        if re.fullmatch(rf"(?=[a-z]*+\d)[a-z0-9]{{{cjk.SHORTEST},{cjk.LONGEST}}}", t):          # 号码：正文里分几组写的也是它
+        if re.fullmatch(rf"(?<![a-z0-9])(?=[a-z]*+\d)[a-z0-9]{{{cjk.SHORTEST},{cjk.LONGEST}}}", t):          # 号码：正文里分几组写的也是它
             rx = r"(?<!\d)" + "[ -]?".join(t)
         marks += [(where[m.start()], where[m.end() - 1] + 1, t, w) for m in re.finditer(rx, low)] if t else []
     marks.sort()

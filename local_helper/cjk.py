@@ -25,10 +25,11 @@ SEGMENT_CHARS = 4000          # 长文切段，保证位置不超上限
 SEGMENT_OVERLAP = 200
 MAX_WORD = 200
 
-# 号码的一组：带数字的，或者几个大写字母（正文里平常的英文词不算；查的词可以是小写的）。中间隔一个空格或者横线
+# 号码的一组：带数字的，或者几个大写字母（正文里平常的英文词不算；查的词可以是小写的）。中间隔一个空格或者横线。
+# 前面不接着字母、数字：很长的一串只从头看一次
 _DIGITS = r"(?=[A-Za-z]*+\d)[A-Za-z0-9]++"
-_GROUP = re.compile(rf"[A-Z]{{1,4}}|{_DIGITS}")
-_ASKED = re.compile(rf"(?:{_DIGITS}|[A-Za-z]{{1,4}}(?![A-Za-z0-9]))(?:-(?:{_DIGITS}|[A-Za-z]{{1,4}}(?![A-Za-z0-9])))*+")
+_GROUP = re.compile(rf"(?<![A-Za-z0-9])(?:[A-Z]{{1,4}}|{_DIGITS})")
+_ASKED = re.compile(rf"(?<![A-Za-z0-9-])(?:{_DIGITS}|[A-Za-z]{{1,4}}(?![A-Za-z0-9]))(?:-(?:{_DIGITS}|[A-Za-z]{{1,4}}(?![A-Za-z0-9])))*+")
 GROUPS, SHORTEST, LONGEST = 6, 6, 24         # 一个号码最多几组，连起来几个字到几个字
 
 
