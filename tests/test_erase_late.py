@@ -360,7 +360,7 @@ def test_a_summary_stored_while_the_erase_is_not_committed(env, monkeypatch):
     d = worker(env, model, clock)
     run(env, d)
     clock.set(D + "14:10:00")
-    gate = stop(monkeypatch, summary, "current_basis", after=True)
+    gate = stop(monkeypatch, summary, "stands", after=True)
     late = Job(d.step)
     gate.reached()
     second = Job(wipe, env, "13:00", "13:10", "mac:screen")

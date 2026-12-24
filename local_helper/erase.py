@@ -1313,7 +1313,7 @@ BY_RECORD = ("ts_points", "events", "voice_transcripts", "memo_screens", "errand
 def _quiet(conn: Connection) -> None:
     """拿了收件的锁以后、算删什么以前：等投影器正在跑的那一批都提交，到这个事务提交为止不让新的一批开始。
     它们早把内容读进了内存，不等的话，会在删除提交以后把删掉的写进检索、向量。锁整张表：还没有自己那一行的投影器（第一次跑）也挡得住。
-    只挡写和锁行的，读（/v1/status）照常。向量投影器在一批里问模型，要等几秒。"""
+    只挡写和锁行的，读（/v1/status）照常。投影器问模型不在事务里（projections.run_projector），这里等的只是写库。"""
     conn.execute("LOCK TABLE projections IN EXCLUSIVE MODE")
 
 

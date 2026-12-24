@@ -1093,6 +1093,24 @@ def test_image_that_may_still_come_is_waited_for(env, how):
     assert [r["payload"]["width"] for r in records(env, "screen.frame")] == [64] * 3
 
 
+@pytest.mark.parametrize("trouble", [subprocess.CalledProcessError(-9, "ffprobe"), subprocess.TimeoutExpired("ffprobe", 60)])
+def test_a_killed_ffprobe_is_not_a_missing_image(env, no_jpeg_copies, monkeypatch, trouble):
+    """读 MP4 宽高的 ffprobe 被杀掉、超时：不是没有图，这一帧下一轮再试。"""
+    sp = FakeScreenpipe()
+    recent(sp, 30, 20)
+    sp.compact([1])
+
+    def stopped(mp4):
+        raise trouble
+    with monkeypatch.context() as m:
+        m.setattr(screenpipe.video, "size", stopped)
+        sync(sp.client(), env.w, {})
+    assert set(frame_seqs(env)) == {2} and type(trouble).__name__ in stuck(env)[0]
+    sync(sp.client(), env.w, saved_cursor(env))
+    assert set(frame_seqs(env)) == {1, 2} and stuck(env) == []
+    assert [r["payload"]["width"] for r in records(env, "screen.frame")] == [64] * 2
+
+
 @pytest.mark.parametrize("how", ["500", "超时"])
 def test_image_that_never_came_does_not_hold_the_text(env, how):
     """截下 70 分钟以后还是 500、超时：不再等，只搬它的字。"""

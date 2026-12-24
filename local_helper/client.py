@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 import time
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 import zstandard
@@ -52,6 +52,16 @@ def storable(v: Any) -> Any:
     if isinstance(v, dict):
         return {storable(k): storable(x) for k, x in v.items()}
     return [storable(x) for x in v] if isinstance(v, list) else v
+
+
+def lines(r: httpx.Response) -> Iterator[str]:
+    """正在收的回答，一行一行，只按 \\n 分。httpx 的 iter_lines 见了 U+2028、U+0085 这些也分：字里有它们，一行 JSON 就断成两截。"""
+    rest = b""
+    for part in r.iter_bytes():
+        *whole, rest = (rest + part).split(b"\n")
+        yield from (x.decode("utf-8", "replace").removesuffix("\r") for x in whole)
+    if rest:
+        yield rest.decode("utf-8", "replace")
 
 
 def payload_bytes(payload: dict) -> int:

@@ -1023,6 +1023,19 @@ def test_the_command_does_not_take_half_an_answer(broken):
     assert "吃到" in out.getvalue() and "没答完" in err.getvalue() and "不是完整的回答" in err.getvalue()
 
 
+def test_other_line_separators_do_not_cut_an_answer():
+    """云端的回答里有 U+2028、U+0085，原样写在流里：回答是完整的，命令行也照样打出来。"""
+    said = "第一行\u2028第二行\x85完"
+    cloud = Cloud("https://x/v1", "m", "key", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=(
+        f'data: {json.dumps({"choices": [{"delta": {"content": said}, "finish_reason": "stop"}]}, ensure_ascii=False)}\n\ndata: [DONE]\n\n').encode())))
+    assert "".join(cloud.stream([{"role": "user", "content": "问"}], {}, {})) == said
+    done = {"type": "done", "answer": said, "conversation": "c", "turn": 1, "caught": [], "answered_by": "cloud"}
+    http = httpx.Client(base_url="http://x", transport=httpx.MockTransport(lambda r: httpx.Response(200, content="".join(
+        json.dumps(x, ensure_ascii=False) + "\n" for x in ({"type": "delta", "text": said}, done)).encode())))
+    out = io.StringIO()
+    assert cli_ask(http, "问", None, out=out, err=io.StringIO()) == 0 and out.getvalue() == said + "\n"
+
+
 def grant(env, topic: str, send: bool | None) -> None:
     with env.pool.connection() as conn, conn.transaction():
         consent.put(conn, env.ctx.blobs, 1 << 20, topic, send, {"by": "cli"}, said="编的")

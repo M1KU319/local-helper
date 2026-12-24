@@ -15,6 +15,7 @@ from typing import Iterator
 import httpx
 
 from .abort import Abort
+from .client import lines
 from .config import Settings
 
 
@@ -46,7 +47,7 @@ class Cloud:
                                    extensions={"trace": abort.trace(sent)} if abort else None) as r:
                 if r.status_code != 200:
                     raise CloudError(f"云端返回 {r.status_code}：{r.read().decode(errors='replace')[:500]}")
-                for line in r.iter_lines():
+                for line in lines(r):
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()

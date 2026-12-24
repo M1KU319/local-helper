@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+import itertools
 import json
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 
 import anyio
+import pytest
 from fastapi.testclient import TestClient
 from mcp.client import Client
 from test_screen_descriptions import QWEN, SCREEN, Clock, FakeModel, run, shot, video, worker
@@ -630,3 +633,127 @@ def test_names_in_memo_hours(env):
     run(env, w)
     assert model.calls[6:] == ["hour", "day"] and "读音和词典里的名字一样" not in model.prompts[-2]
     assert "<<<\n23:30 开始录，录了 1 分：\n明天给杭一周打电话\n>>>" in model.prompts[-2]
+
+
+def test_a_file_that_is_no_day_does_not_stop_the_replay(env):
+    """总结的文件夹里有个名字不是日子的文件：清空重算照做，那个文件不动。"""
+    env.ctx.diary.mkdir(exist_ok=True)
+    other = env.ctx.diary / "2026-13-45.md"
+    other.write_text("我自己写的")
+    clock = Clock("2026-12-09T16:05:00")
+    worker(env, FakeModel(clock, loaded=QWEN), clock)              # 有了本地模型，这个投影器才跑
+    env.project()
+    with env.pool.connection() as conn:
+        request_replay(conn, "screen_summaries")
+    env.project()
+    assert progress(env)["last_error"] is None and other.read_text() == "我自己写的"
+
+
+# ───────────── 别的时区 ─────────────
+
+INDIA = 330
+
+
+def at(rec: dict, offset_min: int) -> dict:
+    return {**rec, "tz_offset_min": offset_min}
+
+
+def labels(env, level: str = "hour") -> list[tuple[str, int]]:
+    return [(s["label"], s["tz_offset_min"]) for s in summaries(env, level=level)]
+
+
+def all_day(env, asr: FakeAsr, model: FakeModel) -> None:
+    """备忘转完、总结做到没有要做的。"""
+    transcribe_all(env, asr)
+    run(env, worker(env, model, Clock("2026-12-10T00:00:00")))
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("屏幕", "备忘", "早一点的备忘"))))
+def test_a_half_hour_zone_shares_the_hours_of_the_others(env, order):
+    """屏幕是伦敦时区，备忘是印度时区（差半小时）：有哪几个小时只看有什么资料，和先来后到没有关系；做得完，不会一直重做。
+    11:10（印度 16:40）的 UTC 那一小时里有屏幕，归它；10:40（印度 16:10）的那一小时里没有，按印度的整点起一小时（10:30–11:30）。
+    两个小时叠着的半小时，两边的资料里都有。"""
+    asr, model = FakeAsr(), FakeModel(Clock("2026-12-10T00:00:00"), loaded=QWEN)
+    recs = {"屏幕": at(shot(env, "2026-12-08T11:20:00", "Claude", "Claude", "问航班", "red"), 0),
+            "备忘": at(voice_memo(env, "v", "2026-12-08T11:10:00"), INDIA), "早一点的备忘": at(voice_memo(env, "u", "2026-12-08T10:40:00"), INDIA)}
+    asr.said = {sha(recs["备忘"]): ["记得买牛奶"], sha(recs["早一点的备忘"]): ["记得取快递"]}
+    for name in order:
+        env.w.upload([recs[name]])
+        env.project()
+        all_day(env, asr, model)
+    assert labels(env) == [("2026-12-08 16:00–17:00", INDIA), ("2026-12-08 11:00–12:00", 0)]
+    last = {p.split("这一小时：")[1].split("\n")[0]: p for p in model.prompts if "这一小时：" in p}
+    assert [[x in last[k] for x in ("记得取快递", "记得买牛奶", "在 Claude 里看东西")] for k in ("2026-12-08 16:00–17:00", "2026-12-08 11:00–12:00")] == [
+        [True, True, True], [False, True, True]]
+    assert labels(env, "day") == [("2026-12-08", INDIA)] and progress(env)["progress"]["due_hours"] == 0
+
+    # 屏幕那一帧彻底删了：那一小时没有了，11:10 那条备忘归印度的那一小时
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 8, 11, 20, tzinfo=timezone.utc),
+                                                       datetime(2026, 12, 8, 11, 21, tzinfo=timezone.utc), app="Claude"),
+                  by="测试", screenpipe=None, diary=env.ctx.diary)
+    env.project()
+    all_day(env, asr, model)
+    assert labels(env) == [("2026-12-08 16:00–17:00", INDIA)] and "记得买牛奶" in model.prompts[-2] and "记得取快递" in model.prompts[-2]
+
+
+def test_an_hour_from_another_zone_changes_its_day(env):
+    """本地日期是 12-08（北京）的一条备忘晚到，它的时刻在 12-08 那天（按伦敦算的）开始以前：那一天照样重做。
+    彻底删了，那一小时、那一天的总结在同一个事务里就没了，重做时没有它。"""
+    asr, model = FakeAsr(), FakeModel(Clock("2026-12-10T00:00:00"), loaded=QWEN)
+    m = at(voice_memo(env, "v", "2026-12-07T20:10:00"), BEIJING)
+    asr.said[sha(m)] = ["记得买牛奶"]
+    env.w.upload([at(shot(env, "2026-12-08T10:10:00", "Claude", "Claude", "问航班", "red"), 0)])
+    env.project()
+    all_day(env, asr, model)
+    assert model.calls == ["ping", "describe", "hour", "day"]
+    model.answers["2026-12-08 04:00–05:00"] = {"summary": "口述：买牛奶。", "blocks": [], "entities": []}
+    model.answers["2026-12-08"] = lambda text: {"summary": "买牛奶、问航班" if "买牛奶" in text else "问航班", "done": [], "open": [], "timeline": []}
+    env.w.upload([m])
+    env.project()
+    all_day(env, asr, model)
+    assert model.calls[4:] == ["ping", "hour", "day"] and summaries(env, level="day")[0]["summary"] == "买牛奶、问航班"
+    # 这一天从第一个小时的时区的零点起，到最后一个小时的时区的零点
+    assert [(s["t_start"], s["t_end"]) for s in summaries(env, level="day")] == [("2026-12-07T16:00:00+00:00", "2026-12-09T00:00:00+00:00")]
+
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime(2026, 12, 7, 20, 10, tzinfo=timezone.utc),
+                                                       datetime(2026, 12, 7, 20, 11, tzinfo=timezone.utc), source=VOICE),
+                  by="测试", screenpipe=None, diary=env.ctx.diary)
+    assert where(env, "买牛奶") == []
+    env.project()
+    all_day(env, asr, model)
+    assert labels(env) == [("2026-12-08 10:00–11:00", 0)] and summaries(env, level="day")[0]["summary"] == "问航班"
+
+
+# ───────────── 换夏令时的那天 ─────────────
+
+@pytest.fixture
+def london(monkeypatch):
+    """这台 Mac 的时区是伦敦。"""
+    monkeypatch.setenv("TZ", "Europe/London")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("first, last, offsets, span", [
+    ("2026-03-29T08:00", "2026-03-29T20:00", (60, 60), ("2026-03-29T00:00", "2026-03-29T23:00")),      # 拨快：零点还是 GMT
+    ("2026-10-25T09:00", "2026-10-25T20:00", (0, 0), ("2026-10-24T23:00", "2026-10-26T00:00")),        # 拨慢：零点还是夏令时
+    ("2026-07-01T09:00", "2026-07-01T20:00", (60, 60), ("2026-06-30T23:00", "2026-07-01T23:00")),      # 平常
+    ("2026-03-29T01:00", "2026-03-29T14:00", (480, 480), ("2026-03-28T16:00", "2026-03-29T16:00")),    # 在别处记的
+])
+def test_midnight_is_in_the_zone_of_midnight(london, first, last, offsets, span):
+    hours = [{"t_start": datetime.fromisoformat(t).replace(tzinfo=timezone.utc), "tz_offset_min": o} for t, o in zip((first, last), offsets)]
+    d = summary.Day(SCREEN, datetime.fromisoformat(first).date(), hours)
+    assert tuple(t.strftime("%Y-%m-%dT%H:%M") for t in (d.t_start, d.t_end)) == span
+
+
+def test_the_minutes_of_the_night_before_stay_out_of_a_day_that_springs_forward(env, london):
+    """拨快那天：前一天晚上 23 点多用的 Safari 不算进这一天的各 App 用时。"""
+    def used(t: datetime, n: int, app: str, offset: int) -> list[dict]:
+        return [at(shot(env, (t + timedelta(seconds=30 * i)).isoformat(), app, "窗口", f"字{i}", withheld=True), offset) for i in range(n)]
+    env.w.upload(used(datetime(2026, 3, 28, 23, 10), 20, "Safari", 0) + used(datetime(2026, 3, 29, 8, 10), 10, "Claude", 60))
+    env.project()
+    model = FakeModel(Clock("2026-03-31T00:00:00"), loaded=QWEN)
+    run(env, worker(env, model, model.clock))
+    assert {s["label"]: [a["app"] for a in s["apps"]] for s in summaries(env, level="day")} == {"2026-03-28": ["Safari"], "2026-03-29": ["Claude"]}

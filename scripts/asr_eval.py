@@ -114,7 +114,7 @@ def run(models: Path, audio: Path, threads: int) -> dict:
     err = p.stderr.decode("utf-8", "replace")
     if p.returncode != 0:
         raise SystemExit(f"转写失败：{err[-2000:]}")
-    *segs, end = [json.loads(x) for x in p.stdout.decode().splitlines()]
+    *segs, end = [json.loads(x) for x in p.stdout.decode().split("\n") if x]
     rss = int(re.search(r"(\d+)\s+maximum resident set size", err).group(1))
     wall = float(re.search(r"([\d.]+) real", err).group(1))
     return {**end, "wall_s": wall, "rss_gb": rss / 1e9, "text": " ".join(s["text"] for s in segs), "segments": len(segs),
