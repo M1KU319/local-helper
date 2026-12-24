@@ -110,6 +110,8 @@ PICK = "[选挑填写订定买报去坐住用要]"
 THING = r"(?![了的也都就才最更很太吧啊呀嘛呢着到行可好])[^\W\d_]{2,}"                                       # 另一样东西的名字；「不选也行」「不选最好」不是
 NO_NEXT = re.compile(rf"(?:这个?|那个?|它|都|也|可|就|千万|我)*{NO_ZH}(?:要|想|能|会|选|填|写|用|去|是|行|对|买|订|合适|可以|走|来|考虑|我|再){{0,3}}[了的吧啊呀嘛]*|算了|免了|no|nope|not (?:this|that|it)(?: one)?|(?:please )?don't", re.I)      # 「旅游签证，不要了」：后面整个一小句是说前面的
 ASKS = re.compile(r"吗(?!啡)|呢\W*$|(?<![什怎要那这多])么\W*$|[?？]\W*$|[是能可会应]否|(?<=[^\s我你他那就])还是(?!要|选|填|写|用|去|按|照|改)|\b(?:should|shall|can|could|do|must) (?:i|we)\b|\bwhether\b|\bis it\b", re.I)
+ASKED = re.compile(rf"{ASKS.pattern}|有没有|有无|是不是|[?？]|请(?:你|您)?(?:告诉|回答|说明|确认|提供)", re.I)                                      # 它停下来说的话里，在问的
+DONE = re.compile(r"[填选写勾](?:了|好|上|成|的是)|已经?|filled|entered|selected", re.I)
 WARY = re.compile(r"小心|当心|提防|[谨严]防|警惕|骗|(?<![请休放暑寒病事年])假(?![期日])|钓鱼|可疑|病毒|据说|听说|(?<!我)说(?!明)|(?:告诉|让|叫|建议)我|推荐"
                   r"|\b(?:scam|fake|phish|fraud|spoof|malicious|suspicious|beware|careful|watch out|heard|sa(?:id|ys)|told|claims?|apparently)", re.I)
 CLAUSE = re.compile(r"(?<=[，；;。！!？\n])|(?<=,)(?!\d)|(?<=\?)(?=\s|$|[一-鿿])|(?<=\.)(?=\s|$)")
@@ -158,6 +160,12 @@ def common(a: str, b: str, least: int) -> str:
 def evened(s: str) -> str:
     """全角当半角，逗号这些标点留着：断句要用。"""
     return "".join(c if c in "，；？！：" else unicodedata.normalize("NFKC", c) for c in s).replace("’", "'")
+
+
+def questions(text: str) -> str:
+    """它停下来说的一段话里在问的那几句；同一句里说填好了什么的那半句（「犯罪记录填好了，还有别的要求吗？」）不是在问它。"""
+    asks = [s for s in re.split(r"(?<=[。！!？?\n；;])", evened(text)) if ASKED.search(s)]
+    return "\n".join(c for s in asks for c in CLAUSE.split(s) if ASKED.search(c) or not DONE.search(c))
 
 
 def spots(words: str, text: str) -> list[tuple[int, int]]:

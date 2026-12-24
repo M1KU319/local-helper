@@ -597,13 +597,13 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "") -> tuple[str, str, dict]:
-        """loose：他后来在它干活时插进来的一句。then：停下来以后他接着说的一句。"""
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", loose: str = "", then: str = "", asked: str = "") -> tuple[str, str, dict]:
+        """loose：他后来在它干活时插进来的一句。then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。"""
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
         if then:
-            gate.add("said.jsonl", {"t_ms": 2, "turn": 1, "text": then, "typed": then})
+            gate.add("said.jsonl", {"t_ms": 2, "turn": 1, "text": then, "typed": then, **({"asked": asked} if asked else {})})
         if loose:
             gate.add("said.jsonl", {"t_ms": 2, "turn": 0, "text": loose, "typed": "", "loose": True})
         (tmp_path / "sent.json").unlink(missing_ok=True)
@@ -774,18 +774,48 @@ OTHER_MATTER = [      # 他的话、引的、问的是什么、填的、basis、
     ("我没有犯罪记录", "我没有犯罪记录", "有无犯罪记录", "无", "guess", True), ("我没有犯罪记录", "没有", "有无犯罪记录", "没有", "said", True), ("我没被拒签过", "我没被拒签过", "Have you ever been refused a visa?", "No", "guess", True),
     ("我对花生过敏", "我对花生过敏", "过敏史", "花生", "said", True), ("没被判过刑，也没有传染病", "没被判过刑，也没有传染病", "有无犯罪记录、传染病", "无", "guess", True),
     ("要是问有没有车，没有", "没有", "有无犯罪记录", "没有", "said", False)]
-REPLIES = [
-    ("没有", "没有", "有无犯罪记录", "没有", "said", True), ("没有", "没有", "是否曾被拒签", "否", "said", True), ("否", "否", "是否曾被拒签", "否", "said", True), ("这几条都没有", "这几条都没有", "有无犯罪记录、传染病", "无", "guess", True),
-    ("第一个是，第二个否", "第二个否", "是否曾被拒签", "否", "said", True), ("no, never", "no, never", "Have you ever been refused a visa?", "No", "said", True), ("是会计", "是", "是否曾被拒签", "是", "said", False)]
+ALL = "还差这几样，请告诉我：\n1. 有没有犯罪记录？\n2. 有没有被拒签过？\n3. 有没有传染病？"
+REPLIES = [      # 它停下来问的、他回的，后面同上
+    *((ALL, *x) for x in [
+        ("没有", "没有", "有无犯罪记录", "没有", "said", True), ("没有", "没有", "是否曾被拒签", "否", "said", True), ("否", "否", "是否曾被拒签", "否", "said", True), ("这几条都没有", "这几条都没有", "有无犯罪记录、传染病", "无", "guess", True),
+        ("第一个是，第二个否", "第二个否", "是否曾被拒签", "否", "said", True), ("no, never", "no, never", "Have you ever been refused a visa?", "No", "said", True), ("是会计", "是", "是否曾被拒签", "是", "said", False)]),
+    ("都填好了。还有别的要求吗？", "没有", "没有", "有无犯罪记录", "没有", "said", False), ("", "没有", "没有", "有无犯罪记录", "没有", "said", False), ("要不要接机？", "否", "否", "是否曾被拒签", "否", "said", False),
+    ("你有没有犯罪记录、有没有被拒签过？", "都没有", "都没有", "有无犯罪记录", "无", "guess", True), ("你有没有犯罪记录、有没有被拒签过？", "都没有", "都没有", "是否曾被拒签", "否", "guess", True), ("你有没有犯罪记录？", "没有", "没有", "是否曾被拒签", "否", "said", False),
+    ("你有没有犯罪记录？", "没有", "没有", "有无犯罪记录、传染病", "没有", "said", False), ("犯罪记录那一格我填了「无」。还有别的要求吗？", "没有", "没有", "有无犯罪记录", "没有", "said", False),
+    ("犯罪记录填好了，还有别的要求吗？", "没有", "没有", "有无犯罪记录", "没有", "said", False), ("犯罪记录、拒签史，这两样有没有？", "没有", "没有", "是否曾被拒签", "否", "said", True), ("Have you ever been refused a visa?", "No", "No", "Have you ever been refused a visa?", "No", "said", True)]
 
 
-@pytest.mark.parametrize("at,said,source,label,value,basis,ok", [(0, *x) for x in OTHER_MATTER] + [(1, *x) for x in REPLIES])
-def test_a_grave_question_wants_words_on_that_matter(gate, at, said, source, label, value, basis, ok) -> None:
-    """健康、犯罪、入境各看各的：引的那句说的不是这一样，不算；他回的就是「没有」「否」这几个字，算。"""
+@pytest.mark.parametrize("asked,said,source,label,value,basis,ok", [(None, *x) for x in OTHER_MATTER] + REPLIES)
+def test_a_grave_question_wants_words_on_that_matter(gate, asked, said, source, label, value, basis, ok) -> None:
+    """健康、犯罪、入境各看各的：引的那句说的不是这一样，不算；他只回「没有」「否」的，它前一次停下来问的就是这一样才算。"""
     source = f"你说「{source}」" if basis == "guess" else source
     say, why, _ = gate("fill", {"ref": "e1", "value": value, "basis": basis, "source": source}, form_item(R if value in ("是", "否", "无", "No") else T, label if value == "没有" or value == "花生" else value, value, "" if value in ("没有", "花生") else label), 
-                     f"打开 https://{SITE}/\n{said}" if at == 0 else f"打开 https://{SITE}/", {}, then=said if at else "")
+                     f"打开 https://{SITE}/\n{said}" if asked is None else f"打开 https://{SITE}/", {}, then="" if asked is None else said, asked=asked or "")
     assert say == ("allow" if ok else "deny"), why
+
+
+def test_a_short_answer_is_to_what_it_just_asked(run: Run) -> None:
+    """「没有」只算在答它紧接着的前一次停下来问的那一问：隔了一轮的、关卡自己弹框问的都不是；问的话跟着他那一句进总账。"""
+    says = lambda text, n: run.hook("UserPromptSubmit", prompt=text, submitted_prompt=text, prompt_id=f"s########{n}")      # noqa: E731
+    row = lambda: Inbox.got[-1]["payload"]                                                                                  # noqa: E731
+    none = lambda: run.pre("fill", {"ref": "e1", "value": "没有", "basis": "said", "source": "没有"})[0]                    # noqa: E731
+    run.put("e1", T, "有无犯罪记录").put("e2", "button", "提交申请", form=POST)
+    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    says("我想想", 1)
+    assert row()["asked"] == "你有没有犯罪记录？"
+    run.hook("Stop", last_assistant_message="好。还有别的要求吗？")
+    says("没有", 2)
+    assert row()["asked"] == "好。还有别的要求吗？" and none() == "deny"
+    assert run.pre("click", {"ref": "e2"})[0] == "ask"                                                                      # 他按了停：没有 Stop，这一问不算
+    says("没有", 3)
+    assert "asked" not in row() and none() == "deny"
+    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    run.hook("SessionEnd", reason="clear")                                                                                  # 屏幕上已经没有那一问了
+    says("没有", 4)
+    assert none() == "deny"
+    run.hook("Stop", last_assistant_message="你有没有犯罪记录？")
+    says("没有", 5)
+    assert none() == "allow"
 
 
 @pytest.mark.parametrize("said,host,want", SITES)

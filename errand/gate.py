@@ -1,6 +1,6 @@
 """./do 的关卡：Qwen Code 的钩子，每件事发生时跑一次（从标准输入收一个 JSON）。设置在 .qwen/settings.json。
 
-  UserPromptSubmit  他说的每一句记进 said.jsonl，并记总账。有出处、算他亲手打的只有两种：submitted_prompt（在对话里打的；贴进来的一大段在里面
+  UserPromptSubmit  他说的每一句记进 said.jsonl，并记总账；紧接着它停下来说的，带上它停下来时最后说的话（asked）。有出处、算他亲手打的只有两种：submitted_prompt（在对话里打的；贴进来的一大段在里面
                     只剩一个占位，换回全文，见 pasted），和 ./do 后面跟的那句（do 写在 opening.txt 里）。它干活时插进来的、按 ↑ 翻历史再发的，
                     Qwen Code 不给出处：记成 loose，只能按住、拦下（heard），不当依据、不算点名、什么都放不开（vouched），当场告诉模型
   PreToolUse        放行、拦下，或停下来问他。先记总账，记进去了才放行；每次都写一行 gate.jsonl。放行的、问他的带一个只能用一次的号（pass），
@@ -10,7 +10,7 @@
   SessionEnd        把没点头的、办完记总账，都记进去了就把这次的文件夹删掉
 
 总账（docs/protocol.md「办事」）：来源 mac:errand，一件事的编号是这次文件夹的名字。走收件接口，用搬运器的那个令牌。
-  errand.said       他说的一句（编号/s几）
+  errand.said       他说的一句（编号/s几），和他是在答什么
   errand.step       打开、填一格、点一下，各一条（编号/这次调用的编号），一步一步写新的一版：doing 放行了、asking 停下来问了 →
                     done 做成了、refused 他没点头、failed 没做成；denied 是关卡拦下的（不带值）
   errand.page       每一步（打开、看、填、点）做完以后的网页（编号/o 加第几步），办完了没有拿它当证据
@@ -100,7 +100,7 @@ AGREE = re.compile(r"同意|接受|条款|声明|承诺|授权|协议|隐私|知
 AGREE_HOW = "同意、声明这一类用 fill 填「勾上」（选项写那一项的字），basis 写 guess，source 写为什么要勾。程序会弹框请用户点头，他点了才勾；不要在对话里另外问他。"
 SIGN = re.compile(r"签名|签字|签署|signature|\bsign\b(?![ -]?(?:in|up|on|out)\b)|initials", re.I)
 ANSWER = re.compile(rf"{YES_NO.pattern}|是的|不是|有的|没|需要|不需要|不用|y|n|none", re.I)                 # 是、否这类回答：一处出处都没有的，弹框问
-REPLY = re.compile(rf"(?:{ANSWER.pattern}|我|都|全|也|就|是|填|选|写|答|说|过|从来|这|那|上面|第?[\d一二两三四五六七八九十几]+|[个格项条]|问题|吧|的|了|啊|嗯|对|\b(?:i|have|not|never|all|both|to|of|them|those|these|the|for|answer|is|it)\b|[\W_])+", re.I)      # 停下来问了以后，他那一小句只有这些：是在回那一问
+REPLY = re.compile(rf"(?:{ANSWER.pattern}|我|都|全|也|就|是|填|选|写|答|说|过|从来|这|那|上面|第?[\d一二两三四五六七八九十几]+|[个格项条]|问题|吧|的|了|啊|嗯|对|\b(?:i|have|not|never|all|both|to|of|them|those|these|the|for|answer|is|it)\b|[\W_])+", re.I)      # 他那一小句只有这些：是在回它停下来问的那一问（replied）
 CONSENT = re.compile(r"同意|接受|授权|允许|愿意|自愿|agree|accept|consent|authori[sz]|\ballow\b|permission", re.I)      # 问的是同不同意：没依据就答「否」，不用问
 KNOWS = re.compile(r"明白|了解|知道|清楚|理解|将被|会被|\b(?:understand|aware|(?:will|may) be)\b", re.I)                    # 「我明白信息不实将被拒签」：说的是后果，不是他有没有过
 # 答错就是假的，不许猜：健康、犯罪、入境，各要说的是那一样的话
@@ -491,6 +491,13 @@ def told(words: str, i: dict) -> dict | None:
     return {"line": words, "t_ms": hit[0]["t_ms"], "turn": hit[0]["turn"], "pasted": flat(words) not in flat(hit[0]["typed"])} if hit else None
 
 
+def replied(c: dict) -> set[str]:
+    """他回的就是「没有」「是」这样的短话：它紧接着的前一次停下来，问的是健康、犯罪、入境里的哪几样（没记到的，一样都没有）。"""
+    if "t_ms" not in c or not REPLY.fullmatch(around(c)):
+        return set()
+    return grave(orders.questions(next(r.get("asked", "") for r in heard() if r["t_ms"] == c["t_ms"])))
+
+
 def around(c: dict) -> str:
     """引的那几个字所在的那一小句：只引了「没有」，要看是没有什么。记着的事、习惯是那一整条。"""
     if "t_ms" not in c:
@@ -674,9 +681,9 @@ def fill(a: dict, st: dict) -> dict:
     title = label + i.get("nth", "")                                         # 同名的几格，写明是第几个
     his, answer = [c for c in cites if "id" in c or "t_ms" in c], ANSWER.fullmatch(tidy)
     matter = grave(label) | (grave(i["group"]) if pick or answer else set())
-    if not agree and value != "不勾" and not (check and KNOWS.search(label)) and matter and not matter <= {k for c in his for k in grave(around(c))} \
-            and not (his and exact and not answer) and not any(c.get("turn") and REPLY.fullmatch(around(c)) for c in his):
-        raise Stop(f"「{title}」只有用户知道，不能猜，网页上写的、别的事上推的都不算。空着，把这一页别的都填好，再停下来一次问清；他说了照他的话填。")
+    if not agree and value != "不勾" and not (check and KNOWS.search(label)) and matter and not matter <= {k for c in his for k in grave(around(c)) | replied(c)} \
+            and not (his and exact and not answer):
+        raise Stop(f"「{title}」只有用户知道，不能猜，网页上写的、别的事上推的都不算。空着，把这一页别的都填好，再停下来一次问清，问句里写明是哪几样：他只回「没有」的，只算在答你紧接着的前一次问的那几样。他说了照他的话填。")
     said = by_expert(a["source"]) if a["basis"] == GUESS and not agree else []
     if a["basis"] == GUESS and not (cites and exact) and not agree:
         ask, number = personal(i, value), RUN5.search(CLOCK.sub("年", DATE.sub("年", digits(value))))
@@ -1163,9 +1170,12 @@ def main(d: dict) -> None:
             if not loose:                                      # 插进来的不算开口：他没点头的那一件，还是不再问
                 refused(text)
             (RUN / "unheard").unlink(missing_ok=True)
-            t, n = now(), len(heard()) + 1
-            add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed or "", **loose})
-            ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed or "", **loose})
+            t, n, to = now(), len(heard()) + 1, {}
+            if (RUN / "asked.txt").exists():                   # 紧接着它停下来说的：在答它那一问
+                to = {"asked": (RUN / "asked.txt").read_text()}
+                (RUN / "asked.txt").unlink()
+            add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed or "", **loose, **to})
+            ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed or "", **loose, **to})
             try:
                 post()
             except Unsent as e:
@@ -1185,11 +1195,16 @@ def main(d: dict) -> None:
                 step(g, "done", late=True) if cut else step(g, "failed", error=d["error"])
                 sent()
         case "Stop":                                           # 他看到的最后一段话由程序写：模型自己说办完了不算
+            (RUN / "asked.txt").unlink(missing_ok=True)
+            if (last := d.get("last_assistant_message")) and payload_bytes({"asked": last}) <= ROOM:           # 他接着说的那一句是在答它；没记到的就算没问过
+                (RUN / "asked.txt").write_text(last)
             v, new = judged(d, ask=True), noted("told.json")
             sent()
             if say := [v["told"]] * bool(v) + [f"这一轮记下了 {len(new)} 条：" + "；".join(new)] * bool(new):
                 print(json.dumps({"systemMessage": "\n".join(say)}, ensure_ascii=False))
-        case "SessionEnd" if d.get("reason") != "clear":       # /clear 只清对话，事还在办
+        case "SessionEnd" if d.get("reason") == "clear":       # /clear 只清对话，事还在办；它问的那一句他看不到了
+            (RUN / "asked.txt").unlink(missing_ok=True)
+        case "SessionEnd":
             try:
                 over(d.get("reason"))
             except Unsent:
