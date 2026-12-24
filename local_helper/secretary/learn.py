@@ -90,7 +90,7 @@ def _decision(conn, did: str | None) -> dict | None:
         return None
     r = conn.execute("SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NULL"
                      " ORDER BY seq DESC LIMIT 1", (SOURCE, DECISION, did)).fetchone()
-    return r and r["payload"]
+    return r and decisions.over(conn, [r["payload"]])[0]
 
 
 def did(c: dict) -> str:

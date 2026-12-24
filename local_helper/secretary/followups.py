@@ -233,7 +233,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
              "created_ms": t, "origin": "inferred", "when": it["when"], "how": w.how, "repeat": None,
              "model": vision.model, "prompt": rec["prompt"]}
         recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
-            p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given))]
+            p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
         if w.due <= (real := app.now()):             # 手机断网攒着的话，几个小时后才看到：下次心跳就来问
             recs.append(decisions.late(p, w.due, real, message_id=message_id, said_ms=t_ms))
         rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat()})

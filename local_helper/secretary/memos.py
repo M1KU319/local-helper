@@ -350,7 +350,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[list[dict
                                           memo={**link(job), "at_s": said}))
         for it, w in made:
             _reminder(app, job, it["what"], w, origin_of(part, it), it["when"], prompt, said, tz, now, recs, out,
-                      memory.pick(it.get("habit"), given))
+                      memory.pick(it.get("habit"), given), hs)
     return recs, out, since
 
 
@@ -381,7 +381,7 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[list[d
         known.add(when.flat(it["what"]))
         said = _said_at(part, {"said": it["said"], "what": it["what"]})     # 说这件事的那一段：出处和时间都从它算
         _reminder(app, job, it["what"], when.bucket(it["when"], start + timedelta(seconds=said), rules.followup(hs)), "inferred",
-                  it["when"], prompt, said, tz, now, recs, out, memory.pick(it.get("habit"), given))
+                  it["when"], prompt, said, tz, now, recs, out, memory.pick(it.get("habit"), given), hs)
     return recs, out, since
 
 
@@ -401,7 +401,7 @@ def origin_of(chunk: list[dict], it: dict) -> str:
 
 
 def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, prompt: str, at_s: float, tz: str, real_now: datetime,
-              recs: list[dict], out: dict, habit: dict | None = None) -> None:
+              recs: list[dict], out: dict, habit: dict | None, habits: list[dict]) -> None:
     """建一条（明说的、听出来的、推断的），记在“秘书”对话里，带出处，连同两条决定记录（decisions.of_reminder）；写进 recs、out。
     同样的事、同样的时刻、同样的重复，已经有一条在等着响：不再建（again.same_reminder）。
     照说的那一刻算的时刻已经过了：重复的已经挪到了现在以后的下一次（asked.passed），推断的照常交给心跳（下次心跳就来问），
@@ -418,7 +418,7 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
     p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": "active",
          "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said, "how": w.how,
          "repeat": repeat, "model": app.ctx.vision.model, "prompt": prompt, "memo": {**link(job), "at_s": at_s}}
-    recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, habit=habit)]
+    recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, habit=habit, habits=habits)]
     if late:
         recs.append(decisions.late(p, first, real_now))
     out["made"].append({"reminder_id": rid, "what": what, "origin": origin, "due": due.isoformat(), "late": late,
