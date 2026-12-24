@@ -304,7 +304,8 @@ def test_a_grant_waits_until_every_line_was_looked_at(lh, env, later, vals, hush
     p = head(env, conv, 1)
     assert (p["answered_by"], p["sensitive"]["action"], p["sensitive"]["wait"], p["sensitive"]["ask"]) == ("local", "local", ["health"], [])
     assert grants(lh)["health"] is True and learns(env) == []
-    assert p["sensitive"]["wait_why"] == sensitive.WAIT and sensitive.WAIT in decided(env)[-1]["why"] and decided(env)[-1]["basis"] == "self"
+    d = lh.wait(lambda: decided(env))[-1]                            # 答完以后才写的
+    assert p["sensitive"]["wait_why"] == sensitive.WAIT and sensitive.WAIT in d["why"] and d["basis"] == "self"
     assert any(sensitive.WAIT in x for s in decisions.explain({**p, "turn": 1}, None, None) for x in s["lines"])
     chat(lh, c, conv, "今天星期几", cloud=["星期四。"])
     assert "降压药" not in got_by_cloud(lh)
