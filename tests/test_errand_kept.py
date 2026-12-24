@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from test_errand import C, ERRAND, NODE, POST, S, SITE, T, Run, empty, home, inbox, run  # noqa: F401
+from test_errand import C, ERRAND, NODE, POST, S, SITE, T, Model, Run, empty, home, inbox, run  # noqa: F401
 
 COMBO = "combobox"
 FORM = """<!doctype html><meta charset=utf-8><title>挂号</title><h1>预约挂号</h1><form method=post action="/">%s</form>
@@ -159,6 +159,7 @@ def test_what_the_page_emptied_is_filled_again(live: Live, clinic) -> None:
     assert say == "deny" and "「就诊科室」原来填的「内科」，现在空着" in why and "只提醒这一次" in why
     live.pick("内科")
     assert live.click("下一步")[0] == "allow"
+    Model.press = {"pays": "now"}
     say, why = live.click("支付并提交挂号")
     assert say == "ask" and "空着" not in why and "又变了" not in why and "就诊科室：内科" in why and "时段：下午" in why and "时段：上午" not in why
     assert "挂号成功" in live.shown and Clinic.got == {"who": "郑小满", "day": "2027-03-12", "site": "东院", "slot": "下午", "dept": "内科", "note": ""}
@@ -172,6 +173,7 @@ def test_the_second_press_goes_through_and_the_list_says_so(live: Live, clinic) 
     assert "第三步" in live.shown
     text = goes_back(live)
     assert "「就诊科室」原来填的「内科」，现在空着" in text and live.click("下一步")[0] == "deny" and live.click("下一步")[0] == "allow"
+    Model.press = {"pays": "now"}
     say, why = live.click("支付并提交挂号")
     assert say == "ask" and why.splitlines()[3] == "还空着的必填 1 处：就诊科室（填过「内科」，后来没了）" and "就诊科室：内科" not in why
     live.finish()
@@ -183,6 +185,7 @@ def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic) -> N
     to_the_check(live, clinic)
     assert "注意" not in goes_back(live) and live.put_in('combobox "时段', "下午", "时段改成下午")[0] == "allow"
     assert live.click("下一步")[0] == "allow"
+    Model.press = {"pays": "now"}
     say, why = live.click("支付并提交挂号")
     assert say == "ask" and "空着" not in why and "又变了" not in why and "就诊科室：内科" in why
     assert Clinic.got["dept"] == "内科" and Clinic.got["slot"] == "下午"
@@ -239,19 +242,12 @@ def test_required_and_never_filled(run: Run) -> None:
     assert press(run, "下一步")[0] == "allow"                                                        # 验证码他说填好了，还没再看一眼：不拦
 
 
-def test_words_put_in_do_not_excuse_a_cell(run: Run) -> None:
-    """它干活时他插进来的：不算叫清空，先停下来；他正常说了才算。"""
-    run.state["at"] = time.time() * 1000
+def test_words_put_in_excuse_a_cell_too(run: Run) -> None:
+    """它干活时他插进来的，和别的话一样算：叫清空的那一格空着不用再问。"""
     run.put("e1", T, "到店说明", required=False).filled("e1", "上海", "guess", "没写")
-    empty_one = {"page": "基本信息", "group": "", "role": T, "value": "", "required": True, "secret": "验证码", "look": 1, "since": 1, "label": "验证码"}
-    run.state["seen"] |= {"b": empty_one}
     change(run, "到店说明", value="")
-    words = "把到店说明清空，验证码填好了"
-    run.hook("UserPromptSubmit", prompt=words, prompt_id="s########1")
-    run.hook("UserPromptSubmit", prompt="接着办", submitted_prompt="接着办", prompt_id="s########2")
-    say, why = press(run, "下一步")
-    assert say == "deny" and "「到店说明」原来填的「上海」，现在空着" in why
-    run.hook("UserPromptSubmit", prompt=words, submitted_prompt=words, prompt_id="s########3")
+    assert press(run, "下一步")[0] == "deny"
+    run.hook("UserPromptSubmit", prompt="把到店说明清空", prompt_id="s########1")
     change(run, "到店说明", value="", since=9)                                                     # 又翻走、翻回来
     assert press(run, "下一步")[0] == "allow"
 
@@ -308,6 +304,7 @@ def test_the_list_shows_the_page_as_it_is(run: Run) -> None:
     change(run, "停留天数", value="15")
     change(run, "入境日期", value="2027年3月1日")
     change(run, "称谓", value="", required=True)
+    Model.press = {"pays": "now"}
     press(run, "立即支付")
     say, text = press(run, "立即支付")
     lines = text.splitlines()

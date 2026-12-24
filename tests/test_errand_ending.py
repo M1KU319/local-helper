@@ -278,14 +278,14 @@ def test_what_he_wants_is_split_while_it_works(run: Run) -> None:
 
 
 def test_nothing_to_split_ends_at_once(tmp_path: Path) -> None:
-    """后台拆要求的进程：一句有出处的都没有、拆不成的，都自己停下来，不占着锁。"""
+    """后台拆要求的进程：他一句话都没说、拆不成的，都自己停下来，不占着锁。"""
     run = Run(tmp_path, SAID)
     split = lambda: subprocess.run([sys.executable, "gate.py", "needs"], cwd=ERRAND, env=run.env, timeout=20, check=True)          # noqa: E731
     Model.down = True
     split()
     assert json.loads((run.d / "needs.json").read_text())["error"].startswith("本机模型连不上：") and len(Model.prompts) == 1
     (run.d / "needs.json").unlink()
-    (run.d / "said.jsonl").write_text("".join(json.dumps(r | {"loose": True}) + "\n" for r in run.rows("said.jsonl")))
+    (run.d / "said.jsonl").unlink()
     split()
     assert not (run.d / "needs.json").exists() and len(Model.prompts) == 1
 
