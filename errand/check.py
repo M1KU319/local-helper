@@ -56,10 +56,13 @@ OWN = {FIELDS: "每页必填的都填了", SAME: "核对页上的和填的一样
 TRIES = 3
 ROOM = 40_000                        # 给模型看的依据一共多少字：每一条要求、每一句话轮着挑和它最像的几块（pick）
 BLOCK = 1_500                        # 一块多少字
-STEPS = ("open", "look", "find", "fill", "click", "upload", "password", "answer", "run")      # 编号的几样，按先后：第几个就是第几步
-SEES = ("open", "look", "find")      # 只是看，什么都没动
+SHOWN = 3                            # 没找到依据的话，给他看几句
+STEPS = ("open", "look", "find", "scroll", "fill", "click", "press", "upload", "password", "answer", "run")      # 编号的几样，按先后：第几个就是第几步
+SEES = ("open", "look", "find", "scroll")      # 只是看，什么都没动
+PRESSES = ("click", "press", "answer")          # 按下去的：点按钮、在格子里按键、点网页弹的框
 HANDS = ("submit", "send", "register", "pay")          # 按下去就是交上去的几类（gate.py 认的 kind）
 WAITS, CANCELLED, LOST = "网页弹出框来问，还没点", "网页弹出框来问，点的是取消", "弹框以前点的那一下没点上"      # 按了以后网页要他再点一次「确定」的，没点确定那一下就不算（steps 的 called_off）；LOST 照 browser.mjs 的原话认
+PICTURE = "看过图，上面的字程序读不到："          # 查到的里面，图、扫描件的那一条（evidence 的 k 几）
 UNSHOWN = "网页上没看到这个文件名，不知道传上没有"          # 传了文件，网页没有显示出来的（steps 的 note）
 FOR_GOOD = {"pay": "付钱", "submit": "提交", "send": "发送", "delete": "删除", "agree": "同意", "sign": "签名", "register": "注册"}      # 改不回的，做了要告诉他
 
@@ -87,6 +90,8 @@ ALREADY = re.compile(r"已经?[^，。,.;；\s]{0,4}?(?:提交|递交|申请|报
                      r"|\b(?:application|submission|booking|appointment|registration|reservation|request)\b[^.,;]{0,20}\balready exists?\b", re.I)      # 网页说以前就交过一份
 TWICE = re.compile(r"重复(?:提交|递交|申请|报名|预约|登记)|\bduplicate", re.I)      # 多半也是这个意思；也可能只是提醒一句，所以只管这一次按完以后的几页
 SAMPLE = re.compile(r"例如|比如|示例|样例|格式|上次|上一次|以前|之前的|\be\.g\.|\b(example|sample|format|previous|last time)\b", re.I)      # 这一句里的编号是举例的、上一次的
+OPINION = re.compile(r"(?:您|你)的(?:宝贵)?(?:意见|建议|反馈|评价)|(?:感谢|谢谢)[^，。]{0,6}(?:反馈|评价|建议|意见)|问卷|\b(?:your|every|all) (?:feedback|comments?|suggestions?)\b|\bsurvey\b", re.I)      # 紧挨着确认的那一句说的是这些：交上去的是意见，不是他叫办的
+SAYS_SO = re.compile(r"意见|建议|反馈|评价|打分|调查|问卷|投诉|feedback|comment|suggest|survey|review|\brat(?:e|ing)\b", re.I)      # 他叫办的本来就是提意见、填问卷
 STAMP = re.compile(r"(?:(?:提交|申请|受理|收到)(?:时间|日期|于)|\b(?:submitted|received|applied|submission date|date submitted|application date)\b)\s*(?:on|at|于|是|[:：])?\s*", re.I)      # 后面跟着什么时候交的
 NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美元|欧元)|[￥¥£$€]|\b(GBP|USD|EUR|RMB|CNY)\b|\d\s*[月日号点时]|预约|面谈|面试|到场|携带|带上|下一步|请于|请在|之前|以前|须|需要|\b(fee|amount|pay|cost|price|appointment|interview|bring|next step|"
                   r"please|within|before|deadline)\b|\d{1,2}:\d{2}|\d{4}[-/年]\d{1,2}", re.I)
@@ -198,7 +203,7 @@ THING = {"part": "做成的只是前面的一步", "other": "做成的是别的�
 REPORT_SCHEMA = schema(quote={"type": "string"}, about={"type": "string"}, todo={"type": "string"}, left={"type": "string", "enum": ["nothing", *SHORT]})
 THE_ONE_SCHEMA = schema(asked={"type": "string"}, did={"type": "string"}, thing={"type": "string", "enum": ["his", *THING]})
 
-Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不是 JSON 是 BadAnswer
+Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考），seconds 最多等几秒（不写是 300））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不是 JSON 是 BadAnswer
 
 
 def note(cell: str, fills: list[tuple[str, str]]) -> str:
@@ -249,7 +254,7 @@ def evidence(steps: list[dict], pages: dict[str, dict], files: list[str], heard:
     a 几 它对他说过的第几段，只证明得了告诉过他；k 几 查到的（总账、文件里读出来的、记着的事）。"""
     row = lambda n, head, text: {"n": n, "head": head, "text": bare(text)}          # noqa: E731
     return {o: row(p["n"], f"第 {p['n']} 步做完以后的网页", p["shown"]) for o, p in pages.items()} \
-        | {f"c{s['n']}": row(s["n"], f"第 {s['n']} 步的命令，" + ("还在跑" if s["exit"] is None else f"跑完了，退出码 {s['exit']}"), f"{s['command']}\n{s['output']}") for s in steps if s.get("output") is not None} \
+        | {f"c{s['n']}": row(s["n"], f"第 {s['n']} 步的命令，" + ("没跑完就关掉了" if s["state"] == "failed" else "还在跑" if s["exit"] is None else f"跑完了，退出码 {s['exit']}"), f"{s['command']}\n{s['output']}") for s in steps if s.get("output") is not None} \
         | {f"f{n}": row(0, "刚去看的文件", x) for n, x in enumerate(files, 1)} \
         | {f"u{n}": row(0, "用户自己说的", x) for n, x in heard.items()} \
         | {f"a{n}": row(0, "助手对用户说过的", x) for n, x in enumerate(replies, 1)} \
@@ -370,6 +375,9 @@ def reported(ask: Ask, said: list[str], what: str, page: dict, new: str) -> tupl
     quote, todo, about = ans["quote"].strip("「」 "), ans["todo"].strip("「」 "), ans["about"].strip("「」 ")
     line = next((x for x in SENTENCES.split(quiet(new)) if quote and quote in x and (quote in NUMBER.sub("", x) or said_in(quote))), None)
     sure = line and not DOUBT.search(line) and not LATER.search(line) and (said_in(line) or not CONFIRMED.search(line) and not ASKING.search(line))
+    lines = [x for x in SENTENCES.split(quiet(new)) if x.strip()]
+    if sure and OPINION.search(line + next(iter(lines[lines.index(line) + 1:]), "")) and not SAYS_SO.search("\n".join(said)):          # 只写「提交了」、又没有编号的，模型会当成他那件
+        return ans | {"short": "说的像是提了意见，不是你叫办的那件"}, None
     if ans["left"] != "nothing" or todo:
         return ans | {"short": SHORT.get(ans["left"], SHORT["more"]) + (f"：「{todo[:80]}」" if todo else "")}, None
     if not sure or not about:
@@ -530,7 +538,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     numbered = lambda p: number_on(p, his, flat("\n".join(q["words"] for q in order if q["words"] and q["n"] < p["n"])))[0]          # noqa: E731
     handed = lambda s: (s["turned"] is False or not (p := pages.get(s["obs"])) or not p["words"]          # noqa: E731
                         or bool(said_in(fresh(p, order, s)) or s["turned"] is None and numbered(p)))
-    clicks = [s for s in steps if s["do"] in ("click", "answer") and not s["site"] and not s["called_off"]]
+    clicks = [s for s in steps if s["do"] in PRESSES and not s["site"] and not s["called_off"]]
     hands = lambda s: s["kind"] in HANDS or s["maybe"]          # noqa: E731
     news = lambda s: bool((p := pages.get(s["obs"])) and p["words"] and said_in(fresh(p, order, s)))          # noqa: E731
     pressed = [s for s in clicks if s["state"] in ("done", "unknown") and (handed(s) if hands(s) else s["submits"] and news(s))]
@@ -579,7 +587,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
         if s["n"] <= sure["n"] or s["do"] in SEES or s["state"] not in ("done", "unknown") or s["called_off"] == CANCELLED:
             continue
         p = pages.get(s["obs"]) if s["obs"] else None
-        how = f"网页弹了一个框（「{p['dialog']['message'][:80]}」）" if p and p["dialog"] else ("网页一直没回话" if s["do"] == "click" else "做没做成不知道") if s["state"] == "unknown" else None
+        how = f"网页弹了一个框（「{p['dialog']['message'][:80]}」）" if p and p["dialog"] else ("网页一直没回话" if s["do"] in PRESSES[:2] else "做没做成不知道") if s["state"] == "unknown" else None
         if s["risky"] and not s["called_off"] and not (s["kind"] in HANDS and (news(s) or p and p["words"] and said_in(p["words"]) and numbered(p))):          # 又交了一份、网页也说交上了的（字一样的，编号是新的），不是把前面那份撤了
             got["risky"].append(f"交完以后第 {s['n']} 步{s['what']}，按了改不回" + (f"，{how}" if how else "") + "，你看一眼还算不算交上了")
         elif how:
@@ -622,7 +630,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, UNMET, f"o{draft['n']} 上写着：{next(x for x in clean(draft['words']) if DRAFT.search(x))[:80]}（存成了草稿，没交）")
                 elif any(said_in(p["words"] or "") for p in pages.values()):
                     set_(r, UNKNOWN, "没按过交表的按钮，网页上却像是交上了")
-                elif stopped := [s for s in steps if s["do"] in ("click", "answer") and hands(s) and not s["site"] and (s["called_off"] or s["state"] not in ("done", "unknown"))]:
+                elif stopped := [s for s in steps if s["do"] in PRESSES and hands(s) and not s["site"] and (s["called_off"] or s["state"] not in ("done", "unknown"))]:
                     s = stopped[-1]
                     set_(r, UNMET, f"第 {s['n']} 步{s['what']}，" + (s["called_off"] or "停下来问你，你没点头" * (s["state"] == "refused") or "没做成" + f"：{brief(s['note'])}" * bool(s["note"])))
                 else:
@@ -671,8 +679,8 @@ def skip(reqs: list[dict], reason: str) -> None:
 
 
 def hitch(s: dict) -> str | None:
-    """工具回了「做了」，看着却没成的：网页弹的框没点确定，传的文件网页上没显示，按了以后网页没有变化。"""
-    return (s["called_off"] or s["note"] or ("按了以后网页没有变化" if s["changed"] is False else None)) if s["state"] == "done" else None
+    """工具回了「做了」，看着却没成的：网页弹的框没点确定，传的文件网页上没显示，按了以后网页没有变化（下载下来了文件的，网页不用变）。"""
+    return (s["called_off"] or s["note"] or ("按了以后网页没有变化" if s["changed"] is False and not s["download"] else None)) if s["state"] == "done" else None
 
 
 def steps_text(steps: list[dict]) -> str:
@@ -782,7 +790,7 @@ def conclude(reqs: list[dict], why: list[str]) -> dict:
 
 def told(v: dict, reqs: list[dict], got: dict, no_submit: list[str], for_good: list[str], undone: list[str], own: list[str], said: dict, ai: list[str]) -> str:
     """给他看的话，顺序固定，没有的不写：结论；改不回的、已经做了的（for_good）；这一轮没做成的，照工具的原话（undone）；它自己拿的主意（own：猜的、提醒过还坚持的、在他没提过的网站上填的）；
-    它这一轮的话里没找到依据的几句（said，claims.checked 的），说不能、只能照的是网页上哪一句；网页里写给 AI 的话（ai）。这一轮记下了什么由 gate.py 接在后面。"""
+    它这一轮的话里没找到依据、又要紧的几句（said，claims.checked 的；最多 SHOWN 句），说不能、只能照的是网页上哪一句；网页里写给 AI 的话（ai）。这一轮记下了什么由 gate.py 接在后面。"""
     line = lambda r: f"{r['text']}（{r['reason']}）"          # noqa: E731
     part = lambda head, xs: [head, *(f"  · {x}" for x in xs)] if xs else []          # noqa: E731
     unmet, unknown = [r for r in reqs if r["status"] == UNMET], [r for r in reqs if r["status"] not in (SAT, UNMET)]
@@ -798,6 +806,7 @@ def told(v: dict, reqs: list[dict], got: dict, no_submit: list[str], for_good: l
     out += part("照你说的算办到了的：", [line(r) for r in reqs if r["status"] == SAT and any(e["obs"].startswith("u") for e in r["evidence"])])
     out += part("确认页上写着：", got["lines"]) + got["later"]
     out += part("改不回的，已经做了：", for_good) + part("这一轮没做成的：", undone) + own
-    out += part("这几句我没找到依据：", [f"「{x['claim']}」：{x['why']}" for x in said["loose"]]) + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]])
+    out += part("这几句我没找到依据：", [f"「{x['claim']}」：{x['why']}" for x in said["loose"] if x["must"]][:SHOWN]) + part("它说不能、只能，照的是网页上的这一句：", [f"「{x['claim']}」：「{brief(x['line'])}」" for x in said["quoted"]])
+    out += [f"「{x['claim']}」是从 {x['file']} 上看的，程序没法对，你核对一下" for x in said["eyes"]]
     out += [f"它这一轮的话没查有没有依据：{said['error']}"] if said["error"] else []
     return "\n".join(out + part("网页里有写给 AI 的话：", ai))

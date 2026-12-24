@@ -61,7 +61,7 @@ console.log('第一页');
 await step('打开表单', 'open', { url: URL0 }, 'allow', /一、基本信息/);
 ok('249 项的下拉没把快照占满', /共 250 项/.test(page) && !page.includes('第 200 国'), page);
 ok('没写标签的格子认出是母亲姓名', /这一格：母亲姓名/.test(page), page);
-await step('点开新窗口的链接：跟过去', 'click', { ref: ref(/link "办理须知/) }, 'allow', /^做了：去了「办理须知」指的网址[^]*回到申请表/);
+await step('点开新窗口的链接：跟过去', 'click', { ref: ref(/link "办理须知/) }, 'allow', /^做了：点了「办理须知」，[^]*回到申请表/);
 await step('滚着才出来的条目：滚到最下面，只给多出来的', 'scroll', { to: 'bottom', ref: ref(/第 20 条/) }, 'allow', /^网址：[^]*〔滚到了最下面[^]*第 21 条/); await step('open 原来的网址：回来', 'open', { url: URL0 }, 'allow', /一、基本信息/);
 await step('去没提过的网站的链接：直接去', 'click', { ref: ref(/link "合作旅行社/) }, 'allow', /旅行社/);
 await step('回到表单', 'open', { url: URL0 });

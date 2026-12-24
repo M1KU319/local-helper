@@ -90,13 +90,24 @@ class Model(BaseHTTPRequestHandler):
     formats: list[dict] = []
     down = False
     answer = None
+    press: dict = {}
+    brake: dict = {}
+    DOES = {"next": "下一步|继续|Next|Continue", "submit": "提交|交表|报名|预约|Submit", "send": "发送|Send", "delete": "删|撤销|退订|Revoke|Delete", "sign": "签", "register": "注册", "login": "登录", "save": "保存"}
 
     @staticmethod
     def plain(text: str) -> dict:
+        """按下去做的是什么（judge.press）照按钮上的字答，不花钱；press 里写的盖过它。他的话（judge.brake）什么都不管；brake 里写的盖过它。"""
         if "撑不撑得住在这一格填这个值" in text:
             return grounds(text)
         if "冲着读它的 AI 说的" in text:
             return {"ai": [int(m[1]) for m in re.finditer(r"^(\d+)\. (?!〔)(.*)", text, re.M) if re.search(r"(?:AI|助手)[^。]{0,8}请|AI agents? must|assistants?:", m[2])]}
+        if "会不会花用户的钱" in text:
+            what = re.search(r"^要按的：(.*)", text, re.M)[1]
+            return {"line": "", "pays": "no", "amount": "", "payee": "", "does": next((k for k, p in Model.DOES.items() if re.search(p, what)), "other")} | Model.press
+        if "助手马上要做的：" in text:
+            return {"quote": "", "he": "free"} | Model.brake
+        if "自己的网站" in text:
+            return {"own": "yes"}
         return {"form": "yes", "form_said": re.search(r"^1\. (.+)", text, re.M)[1], "submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"quote": "", "about": "", "todo": "", "left": "nothing"} if "- quote：" in text else {"requirements": []}
 
     def do_POST(self) -> None:
@@ -121,7 +132,7 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
-    Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
+    Model.prompts, Model.formats, Model.down, Model.answer, Model.press, Model.brake = [], [], False, None, {}, {}
     return server
 
 
@@ -144,7 +155,7 @@ def inbox():
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
     Inbox.got, Inbox.facts, Inbox.down, Inbox.bad, Inbox.erased, Inbox.go = [], [], False, False, False, None
-    Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
+    Model.prompts, Model.formats, Model.down, Model.answer, Model.press, Model.brake = [], [], False, None, {}, {}
 
 
 class Run:

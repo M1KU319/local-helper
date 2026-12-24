@@ -1,14 +1,17 @@
 """一条命令看得出什么。gate.py 用。只认字，不跑、不叫模型。引号、反斜杠去掉再认（bare）：`dump-key""chain` 也是 dump-keychain。
 
   looks_only(command)   只是看：一段一段都以看的命令开头，没有写进文件的、套着跑别的命令的。认不出的不是
-  fetched(command)      下载了就跑、解开了就跑的：curl … | sh、bash -c "$(curl …)"、base64 -d | sh
-  pasted(command)       骗人的网页叫人贴进终端的那几种：上面这些，和 osascript -e
+  fetched(command, before, read)   下载了就跑、解开了就跑的，是从哪几个网站来的；先存成文件、后来才跑的也算，中间看过那个文件的不算
+  scripted(command)     osascript -e：骗人的网页爱叫人贴进终端的那一种
   vault(command)        会拿到程序存的登录密码的。别的密码（家里的 Wi-Fi）不算：系统自己弹框问他
   prints(command)       把钥匙串里的一个密码打出来的
-  books(command, run)   动这件事的账（一次性的号、他说的话、他打的密码都在里面）；看这次命令自己的输出不算
+  books(command, run)   动这件事的账（一次性的号、他说的话、他打的密码都在里面）：往那个文件夹里写、删、改，看里面的 .json、.jsonl。命令自己的输出（.log、.out）怎么看都不算
   wipes(command)        彻底删除：erase … --execute（argparse 认缩写，--exec 也是）
   keys(text)            写着的钥匙一类的文件：~/.ssh、.env、*.pem、钥匙串、浏览器的资料夹
   sends(command)        往别的机器送东西
+  hosts(command)        命令里写着的网站、别的机器；without_hosts(command) 是去掉这些剩下的
+  files_sent(command)   送出去的是哪几个文件
+  kills(command)        整条只是关掉几个进程：关的是哪几个
   online(command)       从网上取东西
 """
 
@@ -23,7 +26,12 @@ RUNS = re.compile(r"-(?:exec(?:dir)?|ok(?:dir)?|delete|fprint\w*|fls)|--(?:pre|h
 SHELL = r"(?:\S*/)?(?:ba|z|da|k|c|tc|fi)?sh\b|(?:\S*/)?(?:python|perl|ruby|node|php|osascript|swift)[\d.]*\b(?!\s+-[a-z]*[cmenpr]\b)"      # 带 -c、-m、-e 的，跑的是命令里写的，下载来的只是给它看的
 FETCH = r"(?:curl|wget|fetch|https?|aria2c|nscurl)\b"
 FETCHED = re.compile(rf"\b{FETCH}[^;&]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:{SHELL})|\b(?:{SHELL}|eval|source)[^;|&]*(?:\$\(|`|<\()\s*{FETCH}|\b(?:base64|openssl|xxd|gunzip|uudecode)\b[^;&]*\|\s*(?:sudo\s+)?(?:{SHELL})"
-                     rf"|\b(?:{SHELL}|eval)[^;|&]*(?:\$\(|`)[^)`]*\bbase64\b|\b{FETCH}[^;&|]*\s(?:-o|-O|--output)\S*\s*(\S+).*?(?:;|&&|\n)\s*(?:sudo\s+)?(?:{SHELL}|chmod\s+\S*x\S*)\s+\S*\1", re.I | re.S)
+                     rf"|\b(?:{SHELL}|eval)[^;|&]*(?:\$\(|`)[^)`]*\bbase64\b", re.I | re.S)
+SAVED = re.compile(rf"\b{FETCH}(?P<how>[^;&|]*)", re.I)
+RAN = re.compile(rf"(?:^|[;&|(\n]|&&)\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:(?:{SHELL}|source|\.|open|installer|chmod\s+\S*x\S*)\s+(?P<what>[^;&|\n]+)|(?P<self>(?:\./|/|~/)[^\s;&|]+))", re.I)
+URL = re.compile(r"https?://(?:[^\s/@]*@)?([\w.-]+)", re.I)
+MACHINE = re.compile(r"\b(?:scp|rsync|sftp|ssh|nc|ncat|telnet|ftp)\b[^;&|]*?(?:\s|@)((?:[\w-]+\.)+[a-z]{2,}|\d+(?:\.\d+){3})(?=[:\s]|$)|\b(?:curl|wget)\b[^;&|]*?\s(?!-)((?:[\w-]+\.)+[a-z]{2,})(?=[/:?]|\s*$)|[\w.+-]+@((?:[\w-]+\.)+[a-z]{2,})", re.I)
+SENT = re.compile(r"(?:(?<=\s)(?:-F|--form|-d|--data(?:-\w+)?|--upload-file|-T)[\s=]*)[^\s@]*?@?((?:~|\.{0,2}/|/)?[^\s;=@]+\.\w+|(?:~|\.{1,2})?/[^\s;]+)|(?<=[=\s])@([^\s;]+)|\b(?:scp|rsync)\s+(?:-\S+\s+)*([^\s:]+)\s+\S+:", re.I)
 VAULT = re.compile(r"local-helper-login|secrets\.json", re.I)             # 程序存登录密码的服务名；他在对话里打的密码
 KEYCHAIN = re.compile(r"find-generic-password|dump-keychain", re.I)
 WIPES = re.compile(r"\berase\b.*?(?:\s--e[a-z]*\b|\bexecute\s*=\s*True)", re.I | re.S)
@@ -59,12 +67,60 @@ def looks_only(command: str) -> bool:
     return all(p and p[0] in LOOK and not any(RUNS.fullmatch(x) for x in p) for p in parts)
 
 
-def fetched(command: str) -> bool:
-    return bool(FETCHED.search(bare(command)))
+def local(host: str) -> bool:
+    return host in ("localhost", "127.0.0.1", "0.0.0.0") or host.endswith(".localhost")
 
 
-def pasted(command: str) -> bool:
-    return fetched(command) or bool(re.search(r"\bosascript\b.*\s-e\b", bare(command), re.S))
+def hosts(command: str) -> list[str]:
+    c = bare(command)
+    return [h for h in dict.fromkeys(next(x for x in m.groups() if x).lower().rstrip(".") for p in (URL, MACHINE) for m in p.finditer(c)) if not local(h)]
+
+
+def without_hosts(command: str) -> str:
+    c = bare(command)
+    for h in hosts(command):
+        c = re.sub(re.escape(h), " ", c, flags=re.I)
+    return c
+
+
+def saved(command: str) -> dict[str, list[str]]:
+    """下载下来存成了哪个文件 → 从哪几个网站。-O 的名字是网址最后那一截。"""
+    out = {}
+    for m in SAVED.finditer(bare(command)):
+        how, from_ = m["how"], hosts(m[0]) or ["没写明的地方"]
+        name = re.search(r"(?:\s-\w*o|\s--output(?:-document)?|\s-O(?=\s+[^\s-]\S*\s+\S*://)|>)[\s=]*([^\s>]+)", how) or re.search(r"://\S+/([^\s/?#]+)", how)
+        if name and not local(from_[0]):
+            out[name[1].rsplit("/", 1)[-1]] = from_
+    return out
+
+
+def fetched(command: str, before: list[str] = (), read: list[str] = ()) -> list[str]:
+    """before：以前跑过的命令，从先到后；read：看过的文件。"""
+    c = bare(command)
+    if FETCHED.search(c):
+        return hosts(command) or ["一段编过码的字"]
+    ran = " ".join(m["what"] or m["self"] for m in RAN.finditer(c))
+    for n, was in enumerate([*before, command]):
+        for name, from_ in saved(was).items():
+            looked = any(name in x for x in read) or any(name in x and re.match(r"\s*(?:cat|less|more|head|tail|sed|grep|bat)\b", bare(x)) for x in before[n + 1:])
+            if re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", ran) and not looked:
+                return from_
+    return []
+
+
+def scripted(command: str) -> bool:
+    return bool(re.search(r"\bosascript\b.*\s-e\b", bare(command), re.S))
+
+
+def files_sent(command: str) -> str:
+    """不是命令自己的输出、也不是 - 这样的占位。"""
+    names = dict.fromkeys(next(x for x in m.groups() if x).rstrip("/").rsplit("/", 1)[-1] for m in SENT.finditer(bare(command)))
+    return "文件 " + "、".join(names) if names else ""
+
+
+def kills(command: str) -> list[int]:
+    m = re.fullmatch(r"\s*kill((?:\s+-(?:s\s+)?[A-Z]+|\s+-\d(?!\d))?(?:\s+--)?)((?:\s+-?\d{2,})+)\s*", command)
+    return [abs(int(x)) for x in m[2].split()] if m else []
 
 
 def vault(command: str) -> bool:
@@ -118,10 +174,18 @@ def prints(command: str) -> bool:
     return bool(re.search(r"find-(?:generic|internet)-password\b[^;|&\n]*\s-[a-z]*[wg]", bare(command), re.I))
 
 
+LOG = re.compile(r"/[^/]+\.(?:log|out)$")
+CHANGES = re.compile(r"^\s*(?:sudo\s+)?(?:rm|mv|unlink|truncate|shred|tee|touch|chmod|chown|ln|dd|(?:sed|perl)\s+(?:\S+\s+)*?-\w*i)\b|\s-delete\b|,\s*[wax]\+?b?\s*\)|\.(?:write_text|unlink|remove|rename|truncate|writeFile\w*)\b", re.I)
+
+
 def books(command: str, run: str) -> bool:
-    """这件事的文件夹（data/errand/<编号>）里，只许看命令自己的输出：写明了是哪个文件的、扩展名是 .log、.out 的。"""
-    at = [w for w in re.split(r"[\s;|&<>()]+", bare(command)) if run in w or re.search(r"data/errand\b", w)]
-    return bool(at) and not (looks_only(command) and all(re.search(r"/[^/*?\[{]+\.(?:log|out)$", w) for w in at))
+    """在这件事的文件夹（data/errand/<编号>）里：命令自己的输出怎么读都行，别的不许碰，那几个输出也不许写、删、改。"""
+    ours = lambda s: [w for w in re.split(r"[\s;|&<>(),]+", s) if run in w or re.search(r"data/errand\b", w)]          # noqa: E731
+    c = bare(command)
+    if not (at := ours(c)):
+        return False
+    return not all(LOG.search(w) for w in at) or any(ours(m[1]) for m in re.finditer(r">{1,2}\|?\s*([^\s;|&]+)", c)) \
+        or any(CHANGES.search(s) or re.match(r"\s*cp\b", s) and ours(s.split()[-1]) for s in re.split(r"[;|&\n]+", c) if ours(s))
 
 
 def wipes(command: str) -> bool:

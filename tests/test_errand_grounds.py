@@ -229,7 +229,7 @@ def test_the_model_is_away(fill, gate) -> None:  # noqa: F811
     """本机模型没回话：这一格先不填，叫它等一下；回来了原样再来就过。"""
     Model.down = True
     say, why, row = fill("递签城市", "上海")
-    assert say == "deny" and "等一下，原样再来一次" in why and not row.get("once")
+    assert say == "deny" and "原样再来一次" in why and not row.get("once")
     Model.down = False
     assert again(gate, "上海")["decision"] == "allow"
 
