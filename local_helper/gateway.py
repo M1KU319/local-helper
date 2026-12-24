@@ -632,10 +632,11 @@ def _about(conn: Connection, days: list[date], now: datetime, skip: set[int]) ->
 
 
 def _lacking(conn: Connection, f: datetime | None, t: datetime | None, now: datetime, by_meaning: bool, stale: timedelta) -> list[str]:
-    """问的那段时间（f、t，None 是不限）的记录里，这会儿查不到的有哪些、为什么，一条一句：收到了还没整理进检索的（投影器卡住了、正在从头重算），
-    屏幕记录断了的、那段时间一条都没有的。只看屏幕记录：别的来源（邮件、手机）没有新的不等于断了。什么都不缺就是空的。"""
+    """问的那段时间（f、t，None 是不限）的记录里，这会儿查不到的有哪些、为什么，一条一句：收到了还没整理进检索的（投影器卡住了、正在从头重算）、
+    整理的时候出错跳过了的；屏幕记录一条都没有的、断了 stale 以上的。只看屏幕记录：别的来源（邮件、手机）没有新的不等于断了。什么都不缺就是空的。"""
     out, late = [], {}
-    for name in ("search", "screen_segments", "events_calendar", *(["vectors"] if by_meaning else [])):
+    readers = ["search", "screen_segments", "events_calendar", *(["vectors"] if by_meaning else [])]
+    for name in readers:
         done = conn.execute("SELECT cursor_seq FROM projections WHERE name = %s", (name,)).fetchone()
         done = done["cursor_seq"] if done else 0
         first = conn.execute("SELECT t_received FROM records WHERE seq > %s ORDER BY seq LIMIT 1", (done,)).fetchone()
@@ -647,16 +648,42 @@ def _lacking(conn: Connection, f: datetime | None, t: datetime | None, now: date
         out.append(f"{_hm(min(rest), now)} 以后收到的还没整理好，可能查不到")
     elif late:
         out.append(f"{_hm(late['vectors'], now)} 以后收到的还不能按意思搜，只按关键词查了")
+    failed = conn.execute(                      # 投影器一条投不出来就记下错、往下走：那条查不到
+        "SELECT count(*) FILTER (WHERE lost) AS lost, count(*) FILTER (WHERE NOT lost) AS words_only FROM ("
+        " SELECT bool_or(e.name <> 'vectors') AS lost FROM projection_errors e JOIN records r ON r.seq = e.record_seq WHERE e.name = ANY(%s)"
+        " AND r.t_event >= COALESCE(%s, '-infinity'::timestamptz) AND r.t_event < COALESCE(%s, 'infinity'::timestamptz) GROUP BY e.record_seq) x",
+        (readers, f, t)).fetchone()
+    if failed["lost"]:
+        out.append(f"有 {failed['lost']} 条记录没能整理进检索，可能查不到")
+    if failed["words_only"]:
+        out.append(f"有 {failed['words_only']} 条记录不能按意思搜，只按关键词查了")
     if f and f >= now:
         return out
+
+    def frame(sign: str, at: datetime) -> datetime | None:
+        """at 以前最后一帧、从 at 起第一帧。"""
+        x = conn.execute(f"SELECT t_event FROM records WHERE kind = 'screen.frame' AND t_event {sign} %s"
+                         f" ORDER BY t_event {'DESC' if sign == '<' else 'ASC'} LIMIT 1", (at,)).fetchone()
+        return x and x["t_event"]
+
     end = min(t or now, now)
-    last, next_ = (conn.execute(f"SELECT t_event FROM records WHERE kind = 'screen.frame' AND t_event {sign} %s ORDER BY t_event {order} LIMIT 1", (end,)).fetchone()
-                   for sign, order in (("<", "DESC"), (">=", "ASC")))
-    last, next_ = last and last["t_event"], next_ and next_["t_event"]
-    if t and t < now and (last or next_) and (not last or f and last < f):
+    last, next_ = frame("<", end), frame(">=", end)
+    if (last or next_) and (last is None or f and last < f) and (f or t and t < now):
         near = [*([f"前一条是 {_hm(last, now)}"] if last else []), f"后一条是 {_hm(next_, now)}" if next_ else "后面还没有"]
-        out.append(f"问的那段时间一条屏幕记录都没有（{'，'.join(near)}）")
-    elif last and not next_ and end - last > stale:
+        return [*out, f"问的那段时间{'' if t and t < now else '到现在'}一条屏幕记录都没有（{'，'.join(near)}）"]
+    if last and f:                              # 那段里有：看头尾和中间有没有断。前后各多看一帧，断的那一截只算落在那段里的
+        before, first = frame("<", f), frame(">=", f)
+        if not before and first - f > stale:
+            out.append(f"屏幕记录从 {_hm(first, now)} 才开始有")
+        gaps = conn.execute(
+            "SELECT a, b, count(*) OVER () AS n FROM (SELECT t_event AS b, lag(t_event) OVER (ORDER BY t_event) AS a FROM records"
+            " WHERE kind = 'screen.frame' AND t_event BETWEEN %s AND %s) x WHERE a IS NOT NULL AND LEAST(b, %s) - GREATEST(a, %s) > %s"
+            " ORDER BY LEAST(b, %s) - GREATEST(a, %s) DESC LIMIT 3", (before or first, next_ or last, end, f, stale, end, f)).fetchall()
+        if gaps:
+            n = gaps[0]["n"]
+            out.append(f"问的那段时间里有 {n} 段没有屏幕记录{'，最长的 3 段' if n > 3 else ''}："
+                       + "；".join(f"{_hm(x['a'], now)} 到 {_hm(x['b'], now)}" for x in sorted(gaps, key=lambda x: x["a"])))
+    if last and not next_ and end - last > stale:
         out.append(f"屏幕记录只到 {_hm(last, now)}，后面的没有")
     return out
 

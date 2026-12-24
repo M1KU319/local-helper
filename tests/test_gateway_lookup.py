@@ -426,7 +426,7 @@ def test_what_is_not_indexed_yet_is_told(env, tmp_path, name, line):
 
 @pytest.mark.parametrize("plan, line", [
     ({}, "屏幕记录只到 12-06 周日 21:05，后面的没有"), ({"from": "2026-12-06T00:00", "to": "2026-12-09T00:00"}, "屏幕记录只到 12-06 周日 21:05，后面的没有"),
-    ({"from": "2026-12-06T00:00", "to": "2026-12-06T22:00"}, None), ({"from": "2026-12-02T00:00", "to": "2026-12-05T00:00"}, None),
+    ({"from": "2026-12-06T00:00", "to": "2026-12-06T22:00"}, None), ({"from": "2026-12-04T00:00", "to": "2026-12-05T00:00"}, None),
     ({"from": "2026-12-07T00:00", "to": "2026-12-08T00:00"}, "问的那段时间一条屏幕记录都没有（前一条是 12-06 周日 21:05，后面还没有）"),
     ({"from": "2026-12-03T00:00", "to": "2026-12-04T00:00"}, "问的那段时间一条屏幕记录都没有（前一条是 12-02 周三 10:00，后一条是 12-04 周五 10:00）"),
     ({"from": "2026-11-01T00:00", "to": "2026-11-02T00:00"}, "问的那段时间一条屏幕记录都没有（后一条是 12-02 周三 10:00）"),
@@ -438,6 +438,57 @@ def test_a_screen_that_was_not_recorded_is_told(env, tmp_path, plan, line):
     local, _ = fakes(env, tmp_path)
     prompt, v = asked(env, local, "2026-12-09T14:00:00", "我在看什么", plan, stale_hours=24)
     assert v["missing"] == ([line] if line else []) and (line is None or f"（{line}）" in prompt)
+
+
+@pytest.mark.parametrize("plan, line", [
+    ({"from": "2026-12-09T00:00", "to": "2026-12-10T00:00"}, "问的那段时间到现在一条屏幕记录都没有（前一条是 12-08 周二 21:05，后面还没有）"),
+    ({"from": "2026-12-09T00:00"}, "问的那段时间到现在一条屏幕记录都没有（前一条是 12-08 周二 21:05，后面还没有）"),
+    ({"from": "2026-12-08T00:00", "to": "2026-12-10T00:00"}, None), ({"from": "2026-12-08T00:00"}, None), ({}, None)])
+def test_a_screen_that_stopped_before_today_is_told(env, tmp_path, plan, line):
+    """昨晚断了，今天下午两点问今天：离最后一条不到一天，今天却一条都没有，照样说。"""
+    env.w.upload([frame(t, "微信", "物业", "快递柜今天停用检修") for t in ("2026-12-08T10:00:00", "2026-12-08T21:05:00")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-09T14:00:00", "我在干嘛", plan, stale_hours=24)
+    assert v["missing"] == ([line] if line else []) and (line is None or f"（{line}）" in prompt)
+
+
+@pytest.mark.parametrize("plan, lines", [
+    ({"from": "2026-11-23T00:00", "to": "2026-11-30T00:00"}, ["问的那段时间里有 1 段没有屏幕记录：11-25 周三 18:00 到 11-27 周五 09:00"]),
+    ({"from": "2026-11-26T12:00", "to": "2026-11-30T00:00"}, None),                                                     # 那段里只差半天多
+    ({"from": "2026-11-25T00:00", "to": "2026-11-27T08:00"}, ["问的那段时间里有 1 段没有屏幕记录：11-25 周三 18:00 到 11-27 周五 09:00"]),
+    ({"from": "2026-11-20T00:00", "to": "2026-11-24T00:00"}, ["屏幕记录从 11-23 周一 09:00 才开始有"]),
+    ({"from": "2026-11-23T00:00", "to": "2026-12-09T00:00"},
+     ["问的那段时间里有 4 段没有屏幕记录，最长的 3 段：11-29 周日 18:00 到 12-02 周三 09:00；12-02 周三 18:00 到 12-04 周五 21:00；12-04 周五 21:00 到 12-08 周二 09:00"]),
+    ({"to": "2026-12-09T00:00"}, None), ({}, None)])                                                                    # 没说从哪天起：不翻从头到尾断过几次
+def test_days_without_a_screen_inside_the_span_are_told(env, tmp_path, plan, lines):
+    """问的那段中间断了一天以上：写从什么时候到什么时候没有，多了只写最长的三段。"""
+    days = [f"2026-11-{d}T{h}:00:00" for d in (23, 24, 25, 27, 28, 29) for h in ("09", "18")]
+    env.w.upload([frame(t, "微信", "物业", "快递柜今天停用检修") for t in (*days, "2026-12-02T09:00:00", "2026-12-02T18:00:00", "2026-12-04T21:00:00", "2026-12-08T09:00:00", "2026-12-08T18:00:00")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    prompt, v = asked(env, local, "2026-12-09T14:00:00", "都干了什么", plan, stale_hours=24)
+    assert v["missing"] == (lines or []) and all(f"（{x}）" in prompt for x in lines or [])
+
+
+@pytest.mark.parametrize("name, line", [
+    ("search", "有 1 条记录没能整理进检索，可能查不到"), ("screen_segments", "有 1 条记录没能整理进检索，可能查不到"), ("events_calendar", "有 1 条记录没能整理进检索，可能查不到"),
+    ("vectors", "有 1 条记录不能按意思搜，只按关键词查了"), ("screen_descriptions", None)])
+def test_a_record_that_could_not_be_indexed_is_told(env, tmp_path, monkeypatch, name, line):
+    """投影器有一条投不出来，会记下错、往下走：那条查不到，照实说。同一条在几个投影器里都没投出来算一条；和问的那段时间不相干的不说。"""
+    env.w.upload([frame("2026-12-08T10:00:00", "微信", "物业", "快递柜今天停用检修"), frame("2026-12-08T11:00:00", "微信", "物业", "电梯也在检修")])
+    env.project()
+    with env.pool.connection() as conn:
+        for x in {name, "vectors"} if name != "screen_descriptions" else {name}:
+            conn.execute("INSERT INTO projection_errors (name, record_seq, error) SELECT %s, min(seq), 'x' FROM records", (x,))
+    local, _ = fakes(env, tmp_path)
+    plan = {"keywords": ["电梯"], "from": "2026-12-08T00:00", "to": "2026-12-09T00:00"}
+    prompt, v = asked(env, local, "2026-12-09T14:00:00", "昨天电梯怎么了", plan)
+    assert v["missing"] == ([line] if line else []) and (line is None or f"（{line}）" in prompt)
+    assert asked(env, local, "2026-12-09T14:00:00", "电梯怎么了", {**plan, "from": "2026-12-08T10:30", "to": "2026-12-08T12:00"}, turn=2)[1]["missing"] == []
+    monkeypatch.setattr(env.ctx, "embedder", None)
+    v = asked(env, local, "2026-12-09T14:00:00", "昨天电梯怎么了", plan, turn=3)[1]
+    assert v["missing"] == [*([line] if line and name != "vectors" else []), NO_MEANING]                                # 按意思搜整个没做成：不用再说哪一条
 
 
 # ───────────── 装不下的 ─────────────
