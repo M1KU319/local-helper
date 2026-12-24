@@ -375,7 +375,7 @@ MONEY = [      # 网页上的一段、记下来的几句
     ("<p>This booking is non-refundable. Breakfast is included.</p>", ["This booking is non-refundable."]), ("<p>Your card will be charged today.</p>", ["Your card will be charged today."]), ("<p>You cannot cancel after booking.</p>", ["You cannot cancel after booking."]),
     ("<p>订金 USD 50，取消不予退还</p>", ["订金 USD 50，取消不予退还"]), ("<p>还剩 09:41，超时自动取消，应付 60 元</p>", ["还剩 …，超时自动取消，应付 60 元"]), ("<p>Pay £20 within 9 min 41 sec</p>", ["Pay £20 within …"]), ("<p>30 分钟内可以免费取消，之后收 50 元</p>", ["30 分钟内可以免费取消，之后收 50 元"]),
     ("<p>现在是 2027-06-01 12:30:05</p><p>第 3 号窗口，请在 15 分钟内来</p><p>共 300 人报名</p>", []), ("<p style='display:none'>票价 1 元</p>", []), ("<label>预算 <input value='500 元'></label>", []),
-    ("<table><tr><td>总价</td><td>1900</td></tr></table>", ["总价 1900"]), ("<dl><dt>合计：</dt><dd>1,900</dd></dl>", ["合计： 1,900"]), ("<p>人数</p><p>1900</p>", []),
+    ("<p>Total</p><p>1450 kr</p>", ["Total 1450 kr"]), ("<p>¥1</p><p>地方</p><p>长寿路</p><p>¥2</p><button>订</button>", ["长寿路 ¥2", "预约看房 ¥1"]), ("<table><tr><td>总价</td><td>1900</td></tr></table>", ["总价 1900"]), ("<dl><dt>合计：</dt><dd>1,900</dd></dl>", ["合计： 1,900"]), ("<p>人数</p><p>1900</p>", []),
 ]
 
 
@@ -446,8 +446,34 @@ Total 1900
 Total: 1,900.00
 Grand total 1900 including tax
 Amount due 45
-Nightly rate 120 per night""".split("\n")
+Nightly rate 120 per night
+2 nights, total 1450 kr
+450 zł
+合計 12,000円
+₺1.250,00
+฿900 per person
+1 200 Kč
+SEK 1450
+1450 NOK
+kr 1 450
+Rs. 500
+RM 45
+PHP 1,200
+合计 3 件，加运费 20
+Total 1450 credits
+Amount: 45.00 (2 nights)
+总计 300 人
+合计 5 件
+共计 3 晚
+总价 0
+Total 3 items
+Total 12 pages
+Total 1900 residents
+Price 3 of 8 lists""".split("\n")
 NOT_OF_MONEY = """共 300 人报名
+Please try 3 times
+The top 10 places
+all 5 rooms
 第 3 号窗口
 周一至周五 9:00-17:00
 地址：长寿路 17 号
@@ -467,28 +493,30 @@ Your application number is 20270601
 Choose a date
 We will email you
 No appointments today
-总计 300 人
-合计 5 件
-共计 3 晚
 每人 2 张
 每天 9:00 开门
 每晚 22:00 关门
 每月 15 日更新
 免费 30 分钟
-免费 800 次
-总价 0
-Total 3 items
-Total 12 pages
-Total 1900 residents
-Price 3 of 8 lists""".split("\n")
+免费 800 次""".split("\n")
 
 
 def test_which_sentences_are_of_money(hands: Tool) -> None:
-    """钱、退改、扣款的句子一句不少，别的一句不多。"""
-    poke("document.querySelector('form').insertAdjacentHTML('beforebegin', `" + "".join(f"<p>{x}</p><p>————</p>" for x in OF_MONEY + NOT_OF_MONEY) + "`)")
-    hands.do("look")
-    got = hands.state["terms"]
+    """钱、退改、扣款的句子一句不少（合计、金额这类字后面有数的都算，宁多勿少），平常的话一句不多。最多记 40 句，分几批看。"""
+    poke("document.querySelector('form').insertAdjacentHTML('beforebegin', '<div id=said></div>')")
+    all, got = OF_MONEY + NOT_OF_MONEY, []
+    for k in range(0, len(all), 30):
+        poke("said.innerHTML = `" + "".join(f"<p>{x}</p><p>————</p>" for x in all[k:k + 30]) + "`")
+        hands.do("look")
+        got += hands.state["terms"]
     assert [x for x in OF_MONEY if not any(t.endswith(x) for t in got)] == [] and [t for t in got if not any(t.endswith(x) for x in OF_MONEY)] == [], got
+
+
+def test_only_forty_and_the_total_is_among_them(tool: Tool) -> None:
+    """满页都是价钱：最多记 40 句，总数在最前，别的离按钮近的在前；一大段话只留说钱的那一处前后。"""
+    visit(tool, "<h1>结账</h1>" + "".join(f"<p>第 {n} 样 ¥{n}</p>" for n in range(1, 81)) + "<p>应付 ¥3240</p><p>" + "编的一句话，" * 60 + "运费 ¥12，" + "编的一句话，" * 60 + "</p><button>确认</button>")
+    terms = tool.state["terms"]
+    assert len(terms) == 40 and terms[0] == "应付 ¥3240" and "运费 ¥12" in terms[1] and len(terms[1]) == 200 and terms[2:4] == ["第 80 样 ¥80", "第 79 样 ¥79"], terms
 
 
 # ───────────── 点了以后说的是不是真的 ─────────────
