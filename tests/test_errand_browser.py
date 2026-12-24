@@ -361,6 +361,29 @@ def test_a_total_that_keeps_growing(tool: Tool) -> None:
     assert not tool.do("click", {"ref": tool.ref('button "下一步')})[0] and Site.hits == ["/sent"]
 
 
+PAID = {      # 说付给谁的写法 → terms 里的那一句；空的是不算
+    "<table><tr><td>收款方</td><td>钴蓝云服务（苏州）有限公司</td></tr></table>": "收款方 钴蓝云服务（苏州）有限公司", "<p>本次费用由钴蓝云服务收取，开票请联系客服。</p>": "本次费用由钴蓝云服务收取，开票请联系客服。", "<p>收款方：钴蓝云服务</p>": "收款方：钴蓝云服务",
+    "<dl><dt>收款人</dt><dd>陆遥</dd></dl>": "收款人 陆遥", "<div style='display:flex'><span>商户名称：</span><span>钴蓝云</span></div>": "商户名称： 钴蓝云", "<div>收款方<b>钴蓝云服务</b></div>": "收款方钴蓝云服务", "<p>转给 陆遥（尾号 4410）</p>": "转给 陆遥（尾号 4410）",
+    "<p>Payable to Cobalt Cloud Ltd</p>": "Payable to Cobalt Cloud Ltd", "<div>Merchant</div><div>Cobalt Cloud Ltd</div>": "Merchant Cobalt Cloud Ltd", "<p>Sold by Cobalt Cloud</p>": "Sold by Cobalt Cloud",
+    "<footer>收款方：钴蓝云服务</footer>": "", "<div class=site-footer><p>Sold by Cobalt Cloud</p></div>": "", "<p>收款方式</p><p>银行转账</p>": "", "<h2>商户</h2><p>%s</p>" % ("说明很长" * 30): "",
+}
+
+
+@pytest.mark.parametrize("body", PAID)
+def test_who_is_paid(tool: Tool, body: str) -> None:
+    """付给谁也算说钱的句子：付钱的框里要写。左右两格的连成一句；页脚里的公司名不算。"""
+    visit(tool, f"<h1>确认付款</h1><p>合计 ¥1,360</p>{body}<button>确认支付</button>")
+    assert tool.state["terms"] == ["合计 ¥1,360", *[PAID[body]] * bool(PAID[body])]
+
+
+def test_who_is_paid_is_written_twice(tool: Tool) -> None:
+    """确认付款的一页：收款方在表格里一次、在一段字里一次，都收，排在有总数的后面、别的价钱前面。一页货架每件都写着卖家的，只收五句。"""
+    visit(tool, "<h1>确认付款</h1><p>运费 ¥10 一件</p><table><tr><td>收款方</td><td>钴蓝云服务（苏州）有限公司</td></tr><tr><td>合计</td><td>¥1,360</td></tr></table><p>点「确认」以后，钱付给钴蓝云服务。</p><button>确认</button>")
+    assert tool.state["terms"][0] == "合计 ¥1,360" and set(tool.state["terms"][1:3]) == {"收款方 钴蓝云服务（苏州）有限公司", "点「确认」以后，钱付给钴蓝云服务。"} and tool.state["terms"][3:] == ["运费 ¥10 一件"], tool.state["terms"]
+    visit(tool, "<h1>货架</h1>" + "".join(f"<div><p>卖家：第 {k} 家</p><p>¥{k + 1} 一件</p><button>买</button></div>" for k in range(12)))
+    assert sum("卖家" in x for x in tool.state["terms"]) == 5 and sum("一件" in x for x in tool.state["terms"]) == 12, tool.state["terms"]
+
+
 def test_a_price_that_keeps_changing(tool: Tool) -> None:
     """边上的广告几秒换一次价，没弹过框的不比钱：按得下去。"""
     visit(tool, "<h1>资料</h1><p id=ad>限时抢购 ¥101 起</p><button onclick=\"fetch('/sent', {method: 'POST'})\">下一步</button><script>setInterval(() => { ad.textContent = '限时抢购 ¥' + Date.now() % 1000 + ' 起' }, 30)</script>")
@@ -384,6 +407,25 @@ def test_a_click_the_gate_took_as_a_fill(tool: Tool) -> None:
         bad, text = tool.call("click", tool.gate("fill", {"ref": tool.ref(what), "value": value, "basis": "guess", "source": "直接点的，没写为什么"}))
         assert not bad and text.startswith("做了：「") and (value == "不勾" or f"现在是「{value}」" in text), text
     assert {(f["label"], f["value"]) for f in tool.state["filled"]} >= {("寄到", "公司")} and "click" not in Site.asked
+
+
+CARDS = [("就诊卡号", "", None), ("就诊卡卡号", "", None), ("会员卡号", "", None), ("居留卡号", "", None), ("Library card number", "", None), ("Account number", "", None), ("卡号", "", "银行卡"), ("银行卡号", "", "银行卡"), ("Card number", "", "银行卡"),
+         ("Account number", "<label>Sort code <input></label>", "银行卡"), ("Account number", "<h2>Your bank details</h2>", "银行卡"), ("有效期", "<fieldset><legend>信用卡</legend>", "银行卡"), ("就诊卡号", "<fieldset><legend>就诊人</legend>", None)]
+
+
+@pytest.mark.parametrize("label,more,secret", CARDS)
+def test_which_card_it_is(tool: Tool, label: str, more: str, secret: str | None) -> None:
+    """就诊卡、会员卡、图书证的卡号，电表的 Account number，不是银行卡：照常填。选「信用卡支付」的单选也不是。"""
+    visit(tool, f"<h1>资料</h1>{more}<label>{label} <input name={'c1' if label in ('Account number', '有效期') else 'cardNumber'}></label><label><input type=radio name=how>信用卡支付</label>")
+    assert tool.state["items"][tool.ref(f'textbox "{label}')]["secret"] == secret and tool.state["items"][tool.ref('radio "信用卡支付')]["secret"] is None
+    bad, text = tool.do("fill", {"ref": tool.ref(f'textbox "{label}'), "value": "0088123456", "basis": "said", "source": "0088123456"})
+    assert not bad and "0088123456" in text
+
+
+def test_the_two_lists_of_cards_are_one() -> None:
+    """「卡号」前面写着什么的不是银行卡：browser.mjs 认格子，gate.py 认他的话，两份名单一个字不差。"""
+    here, there = re.search(r"const NOT_BANK = /(.*)/i;", (ERRAND / "browser.mjs").read_text()), re.search(r'NOT_BANK = re\.compile\(r"(.*?)", re\.I\)', (ERRAND / "gate.py").read_text())
+    assert here[1] == there[1]
 
 
 def test_a_native_choice_is_not_opened(tool: Tool) -> None:

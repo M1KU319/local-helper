@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from test_errand import home  # noqa: F401
+from test_errand import ERRAND, NODE, home  # noqa: F401
 from test_errand_browser import Tool
 
 SECURITY = '''#!{python}
@@ -234,6 +234,33 @@ def test_a_password_that_does_not_go_in(login: Tool, fakes: Fakes) -> None:
     clean(login, fakes, "很长的密码-12345")
 
 
+CELLS = {      # 一格的写法：state 里的 secret，password 收不收，fill 收不收
+    "找回密码页的邮箱": ("<fieldset><legend>找回密码</legend><label>这一格 <input name=mail></label></fieldset>", None, True, True), "name 里写着密码": ("<label>这一格 <input name=password_reset_email></label>", None, True, True),
+    "邮箱格": ("<label>这一格 <input type=email name='forgot_password[email]'></label>", None, False, True), "账号密码登录的账号": ("<fieldset><legend>账号密码登录</legend><label>这一格 <input name=u></label><label>密码 <input type=password></label></fieldset>", None, True, True),
+    "盖成圆点的": ("<label>这一格 <input style='-webkit-text-security:disc' value=Mango8></label>", "密码", True, False), "autocomplete 写着的": ("<label>这一格 <input autocomplete='section-a new-password'></label>", "密码", True, False), "真的密码格": ("<label>这一格 <input type=password></label>", "密码", True, False),
+    "路由器的 Wi-Fi 密码": ("<label>这一格（Wi-Fi 密码） <input value=Mango8></label>", "像密码", True, True), "点了显示密码": ("<label>这一格 <input id=x type=password value=Mango8></label><script>setTimeout(() => { x.type = 'text' }, 1000)</script>", "像密码", True, True),
+    "邮编": ("<label>这一格 PIN code（邮政编码） <input value=560001></label>", None, False, True), "密码提示问题": ("<label>这一格 密码提示问题 <input></label>", None, False, True), "验证码": ("<label>这一格 验证码 <input name=pin></label>", "验证码", False, True),
+}
+
+
+@pytest.mark.parametrize("name", CELLS)
+def test_what_counts_as_a_password(login: Tool, fakes: Fakes, name: str) -> None:
+    """真的密码格只用 password 填；名字里写着密码的平常格子两样都收，值照样盖着；标题、name 里才写着的，是平常的一格。没有哪一格两样都不收。"""
+    body, secret, by_password, by_fill = CELLS[name]
+    Site.pages["/cell"] = page("办事", f"<form method=post action=/in>{body}<button>好</button></form>")
+    fakes.keep(f"{login.origin}|{KEY}", "存着的-1")
+    login.do("open", {"url": login.origin + "/cell"})
+    time.sleep(1.2)
+    login.do("look")
+    i = login.state["items"][login.ref('textbox "这一格')]
+    assert (i["secret"], i["pass"]) == (secret, by_password) and "Mango8" not in login.shown + json.dumps(login.state) and ("560001" in login.shown) is (name == "邮编"), (i, login.shown)
+    bad, text = put(login, "这一格")
+    assert bad is not by_password and (by_password or "不是密码格。用 fill" in text), text
+    login.do("look")
+    bad, text = login.do("fill", {"ref": login.ref('textbox "这一格'), "value": "他说的 8", "basis": "said", "source": "他说的 8"})
+    assert bad is not by_fill and (by_fill or "密码格用 password 填" in text), text
+
+
 @pytest.mark.parametrize("asked", [True, False])
 def test_the_price_went_up_before_the_pay_password(login: Tool, fakes: Fakes, asked: bool) -> None:
     """支付密码填够位数就付了：填以前和按付款一样再比一遍价钱。问过他的比框里写的；没问过的（价钱那时候还没出来），多出一句应付就先不填。"""
@@ -247,13 +274,23 @@ def test_the_price_went_up_before_the_pay_password(login: Tool, fakes: Fakes, as
 
 
 def test_only_password_cells(login: Tool, fakes: Fakes) -> None:
-    """不是密码格的不填；http 的网站不填（本机的除外，上面几项都是）。"""
-    fakes.keep(f"{login.origin}|lu@example.com", "abc-12345")
+    """不是密码格的不填；http 的网站提醒一次，再来就填，说明它不是加密的（本机、家里局域网的不提醒）。"""
+    out = login.origin.replace("127.0.0.1", "[::ffff:7f00:1]")
+    fakes.keep(f"{out}|lu@example.com", "abc-12345")
     bad, text = put(login, "邮箱")
     assert bad and text.startswith("没做：这一格不是密码格") and login.marks() == {"t"}, text
-    assert login.do("open", {"url": login.origin.replace("127.0.0.1", "[::ffff:7f00:1]") + "/"}, at={"site": "[::ffff:7f00:1]"})[0] is False
+    assert login.do("open", {"url": out + "/"}, at={"site": "[::ffff:7f00:1]"})[0] is False
     bad, text = put(login)
-    assert bad and "不是加密的网页" in text and login.marks() == {"t"} and fakes.boxes() == [], text
+    assert bad and "不是加密的网页" in text and "再来一次就填" in text and login.marks() == {"t"} and fakes.boxes() == [], text
+    bad, text = put(login)
+    assert not bad and "这个网站不是加密的，做完告诉用户" in text and login.did() == {"pass": f"p{login.n}", "origin": out, "account": "lu@example.com", "from": "keychain", "plain": True}, text
+
+
+def test_addresses_at_home() -> None:
+    """家里局域网的地址不提醒：整个对得上才算，装成这样的网站不是。"""
+    home_, away = ["192.168.1.1", "10.0.0.138", "172.16.0.1", "172.31.9.9", "169.254.3.4", "nas.local", "router", "localhost", "127.0.0.1", "[::1]", "a.localhost"], ["example.com", "192.168.1.1.example.com", "10.example.com", "172.32.0.1", "172.15.0.1", "193.168.1.1", "nas.local.example.com", "[::ffff:7f00:1]", "8.8.8.8"]
+    out = subprocess.run([NODE, "--input-type=module", "-e", f"import {{ nearby }} from {json.dumps(str(ERRAND / 'secret.mjs'))}; console.log(JSON.stringify({json.dumps(home_ + away)}.map(nearby)))"], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == [True] * len(home_) + [False] * len(away)
 
 
 def test_what_chrome_filled_in(login: Tool, fakes: Fakes, home: Path) -> None:  # noqa: F811

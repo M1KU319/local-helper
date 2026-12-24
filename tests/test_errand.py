@@ -222,7 +222,7 @@ class Run:
         """browser.mjs 的 item。href 给了网站名就是真链接，去它的 path；form 给了就是那张表单的提交按钮。"""
         i = {"role": role, "label": label, "choice": None, "type": "text", "group": "", "name": ref, "host": SITE, "secret": None, "value": "", "hint": "", "required": False, "readonly": False, "options": None,
              "text": label, "form": None, "href": None, "blank": False, "summary": False, "list": False, "opens": False, "words": [], "box": -1, "row": "", "icon": "", "code": ""} | more
-        return {"to": i["href"] and f"https://{i['href']}{path}", "sends": bool(i["form"])} | i
+        return {"to": i["href"] and f"https://{i['href']}{path}", "sends": bool(i["form"]), "pass": i["secret"] in ("密码", "像密码")} | i
 
     def pre(self, tool: str, args: dict, together: bool = False) -> tuple[str, str]:
         """关卡说的。放行、停下来问的，given 是带上了号的参数：真叫工具时用它。together：和上一次在同一条消息里（那条消息还没做完）。"""
