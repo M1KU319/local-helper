@@ -215,7 +215,7 @@ def test_erasing_a_memo_halfway_clears_its_steps(lh, env):
     t = datetime.now().astimezone() - timedelta(hours=1)
     upload(lh, c, [f"明天上午九点提醒我接{WORD}"], t)
     transcribe_all(lh)
-    lh.wait(lambda: left(env) == 2)
+    lh.wait(lambda: left(env) == 3)                                          # 认他说没说别往外说、摘提醒，和没做成的找跟进
     assert everywhere(env, [WORD])["job_steps.result"] == 1
     run(env, lh, the_memo(t))
     assert left(env) == 0 and listed(lh) == []
