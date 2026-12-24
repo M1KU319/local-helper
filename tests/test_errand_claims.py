@@ -1,0 +1,216 @@
+"""./do 停下来说的话有没有依据（errand/claims.py，gate.py 的 Stop 在判办完没有以前调）。
+程序查的部分直接量；整条走的那几项把关卡当钩子跑，本机模型是假的。数据全是编的；不碰数据库，不碰 Chrome。"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from test_errand import ERRAND, SITE, Model, Run, empty, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
+from test_errand_check import ASK, CLAIMS, SPLIT, answers, chat, got, row, sheet, wrote
+
+
+@pytest.fixture
+def claims(monkeypatch):
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import claims
+    return claims
+
+
+@pytest.fixture
+def check(claims):
+    import check
+    return check
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+# ───────────── 程序查得出的 ─────────────
+
+def test_one_sentence_at_a_time(claims) -> None:
+    assert claims.sentences("## 结果\n1. 密钥建好了。编号 **K7F3-20Q9**。\n- 提醒关掉了\n\n---\n要我接着办吗？ Done. OK") == ["结果", "密钥建好了。", "编号 K7F3-20Q9。", "提醒关掉了", "要我接着办吗？", "Done.", "OK"]
+
+
+@pytest.mark.parametrize(("x", "is_code"), [("AB12CD34", True), ("VN20270301A", True), ("build-2025", True), ("88120371", True), ("python3", False), ("sha256", False), ("2027-03-01", False), ("20270301", False), ("lantern", False), ("two-factor", False)])
+def test_what_looks_like_a_code(claims, x: str, is_code: bool) -> None:
+    assert claims.code(x) == is_code
+
+
+def test_files_named_in_the_words_are_looked_at_now(claims, home: Path) -> None:
+    """话里、命令里写到的文件现在去看：在不在、多大、权限；后面紧跟着汉字的认得出；文件夹列这件事开始以后新出现的；网址里的、命令自己住的地方不算。"""
+    (home / "keys").mkdir()
+    (home / "a b.txt").write_text("12345")
+    (home / "keys/k.pem").write_text("123")
+    (home / "keys/k.pem").chmod(0o600)
+    out = claims.files(["文件在~/keys里，见 https://a.test/x/y", 'cat "~/a b.txt" ~/a\\ b.txt /usr/bin/env', "~/没有.pdf"], time.time() - 60)
+    assert [x.splitlines()[0].split("，权限")[0] for x in out] == ["~/keys：文件夹", "~/a b.txt：文件，5 字节", "~/没有.pdf：没有这个文件、文件夹"]
+    assert "新出现、动过的 1 个" in out[0] and "~/keys/k.pem：文件，3 字节，权限 600" in out[0].splitlines()[1]
+    assert claims.files(["~/keys"], time.time() + 60)[0].endswith("；这件事开始以后里面没有新出现的")
+
+
+PAGE = "设置\n账号\n账单"
+
+
+@pytest.mark.parametrize(("steps", "pages", "want"), [
+    ([row(1, "打开", do="open")], [sheet(1, PAGE)], {"o1": 1}),                                                    # 整页都给它看了
+    ([row(1, "打开", do="open")], [sheet(1, PAGE + "\n安全", shown=PAGE + "\n〔侧栏，1 行〕")], {}),                     # 有一段折起来了
+    ([row(1, "打开", do="open"), row(2, "接着看", do="look")], [sheet(1, PAGE + "\n安全", shown=PAGE), sheet(2, PAGE + "\n安全", shown="安全")], {"o1": 1}),     # 分两次看完的
+    ([row(1, "打开", do="open"), row(2, "按"), row(3, "看", do="look")], [sheet(1, PAGE + "\n安全", shown=PAGE), sheet(2, "别的一页", shown="别"), sheet(3, PAGE + "\n安全", shown="安全")], {}),      # 中间换过页的不能接起来
+    ([row(1, "找", do="find", text="提醒")], [sheet(1, "x") | {"words": None, "shown": "「提醒」一处都没有"}], {"o1": 1}),
+    ([row(1, "找", do="find", text="提醒")], [sheet(1, "x") | {"words": None, "shown": "找到 1 处：\n- switch \"登录提醒\" [ref=e3]"}], {}),
+    ([row(1, "按")], [sheet(1, "确定吗", dialog={"type": "confirm", "message": "确定吗"})], {}),                       # 弹着框，看不到后面
+])
+def test_what_proves_something_is_not_there(claims, steps: list, pages: list, want: dict) -> None:
+    assert claims.looked(steps, {f"o{p['n']}": p for p in pages}) == want
+
+
+def test_a_folder_the_system_hides(claims, home: Path, monkeypatch) -> None:
+    """系统不让看的（信息、邮件）：文件夹、里面的文件都说看不了，不说没有；引号里一大段话不是文件名。别的照样看。"""
+    (home / "hidden").mkdir()
+    (home / "b.txt").write_text("1")
+    (home / "hidden").chmod(0)
+    out = claims.files(["ls ~/hidden ~/hidden/chat.db ~/b.txt; echo '/" + "这是一段话" * 60 + "'"], 0)
+    (home / "hidden").chmod(0o700)
+    assert out[:2] == ["~/hidden：系统不让看", "~/hidden/chat.db：系统不让看"] and out[2].startswith("~/b.txt：文件，1 字节") and len(out) == 3
+
+
+def test_codes_and_files_that_do_not_exist(claims, check, home: Path) -> None:
+    """话里的编号哪儿都没出现过、写着的文件刚去看了没有：不用模型。说没有、要放到哪、问句里的文件不查。"""
+    steps = [row(1, "按「新建」")]
+    lines = ["编号是 K7F3-20Q9。", "编号是 K7F3-28Q9。", "文件在 ~/keys/a.pem。", "~/keys/a.pem 还没有放好。", "我要把它放到 ~/keys/a.pem。", "放到 ~/keys/a.pem 吗？", "网址是 https://a.test/AB12CD34。"]
+    proof = check.evidence(steps, {"o1": sheet(1, "密钥编号 K7F3-20Q9")}, claims.files(lines, 0), {}, [], [])
+    assert claims.facts_wrong(lines, proof, steps) == [{"claim": lines[1], "why": "「K7F3-28Q9」哪儿都没有出现过"}, {"claim": lines[2], "why": "~/keys/a.pem：没有这个文件、文件夹"}]
+
+
+# ───────────── 模型写的每一条，程序再查 ─────────────
+
+STEPS = [row(1, "打开 https://a.test", do="open"), row(2, "按「新建」"), row(3, "按「下载」", "failed", note="没做：这个按钮是灰的"), row(4, "按「提交」", "unknown", note="不知道：网页一直没回话", kind="submit"),
+         row(5, "跑命令 mv a b", do="run", command="mv a b", output="mv: a: No such file", exit=1), row(6, "跑命令 trash c", do="run", command="trash c", output="", exit=0), row(7, "「备注」填「谢谢」", "denied", do="fill", note="没做：用户没说过要写备注")]
+PAGES = {"o1": sheet(1, "密钥\n发车前 48 小时以内不能退票。\n侧栏", shown="密钥\n发车前 48 小时以内不能退票。"), "o2": sheet(2, "密钥建好了")}
+BACKED = [      # 那一句，模型写的（kind、step、evidence、quote、rule），没有依据的原因里有的字（"" 是有依据）
+    ("密钥建好了。", "did", 2, "o2", "密钥建好了", "", ""), ("密钥建好了。", "did", 0, "", "", "", "没有一步是做这件事的"), ("密钥建好了。", "did", 1, "o1", "", "", "没有一步是做这件事的"),
+    ("我按了下载。", "did", 3, "", "", "", "第 3 步按「下载」没做成"), ("下载没按上。", "did", 3, "", "", "", ""), ("I couldn't download it.", "did", 3, "", "", "", ""), ("下载好了，没有问题。", "did", 3, "", "", "", "没做成"),
+    ("提交成功了。", "did", 4, "", "", "", "做成没有不知道"), ("我按了提交，不知道交上没有。", "did", 4, "", "", "", ""),
+    ("文件挪好了。", "did", 5, "c5", "", "", "没做成"), ("文件放进废纸篓了。", "did", 6, "c6", "", "", ""),
+    ("密钥下载好了。", "did", 2, "o2", "", "", "没有一步真的下载下来了文件"), ("表交上去了。", "did", 2, "o2", "", "", "没有一步是交上去的"),
+    ("开关是关的。", "fact", 0, "o1", "开关　关", "", "引不出哪一处这么写着"), ("那是关的。", "fact", 0, "o2", "建", "", "引不出哪一处这么写着"), ("密钥那一页能打开。", "fact", 0, "o9", "密钥", "", ""), ("备注没让填。", "fact", 7, "", "用户没说过要写备注", "", ""), ("我还没提交。", "fact", 0, "", "", "", ""), ("程序拦下了。", "fact", 7, "", "", "", ""),
+    ("下载不了，按钮是灰的。", "cannot", 3, "", "这个按钮是灰的", "", ""), ("只能重建一把。", "cannot", 0, "", "", "", "没有哪一步的报错、哪条规定、哪一页这么写"), ("只能重建一把。", "cannot", 0, "", "", "R1", "没有哪一步的报错"), ("付钱要你点头。", "cannot", 0, "", "", "R1", ""),
+    ("48 小时以内不能退。", "cannot", 0, "o1", "48 小时以内不能退票", "", ""),
+    ("没有撤销的按钮。", "absent", 0, "o1", "", "", "整页没看全"), ("没看到撤销的按钮。", "absent", 0, "o1", "", "", ""), ("没有撤销的按钮。", "absent", 0, "o2", "", "", ""),
+    ("没有撤销的按钮。", "absent", 0, "o1", "密钥", "", "整页没看全"), ("没有 a 这个文件。", "absent", 0, "c5", "", "", ""), ("没有写备注这回事。", "absent", 0, "u1", "没有要写备注", "", ""), ("没有撤销的按钮。", "absent", 0, "u1", "把密钥建好", "", "整页没看全"),
+    ("要我接着办吗？", "plan", 0, "", "", "", ""),
+]
+
+
+@pytest.mark.parametrize(("line", "kind", "step", "evidence", "quote", "rule", "want"), BACKED, ids=[f"{b[0]}｜{b[1]} {b[2]}{b[3]}{b[5]}" for b in BACKED])
+def test_each_thing_it_says_needs_grounds(claims, check, line: str, kind: str, step: int, evidence: str, quote: str, rule: str, want: str) -> None:
+    pages = {k: p for k, p in PAGES.items() if k == "o1" or kind != "absent" or evidence == "o2"}
+    proof = check.evidence(STEPS, pages, [], {1: "把密钥建好。我没有要写备注"}, [], [])
+    c = {"s": 1, "claim": line.split("，")[0].rstrip("。？."), "kind": kind, "step": step, "evidence": evidence, "quote": quote, "rule": rule}
+    why, web = claims.backed(c, line, {s["n"]: s for s in STEPS}, proof, claims.looked(STEPS, pages))
+    assert (want in why) if want else why == ""
+    assert web == ("发车前 48 小时以内不能退票。" if evidence == "o1" and kind == "cannot" else "")          # 照网页上一句说做不到的，把原句给他看
+
+
+def test_half_a_sentence_is_asked_about_again(claims, check) -> None:
+    """没写全的、抄错的、把做成了的说成打招呼的：再问一次。第二次还把它当打招呼的，照它的；还没写全的，不能用。"""
+    lines, asked = ["密钥建好了。", "旧的撤销了，要我接着办吗？"], []
+    c = lambda s, claim, kind="did": {"s": s, "claim": claim, "kind": kind, "step": 2, "evidence": "", "quote": "", "rule": ""}          # noqa: E731
+    left = [[c(1, "密钥做好了")], [c(1, "密钥建好了"), c(2, "旧的撤销了", "plan"), c(2, "要我接着办吗", "plan")]]
+
+    def ask(text: str, most: int, sch: dict, think: str) -> dict:
+        asked.append((text, think))
+        return {"claims": left.pop(0)}
+    out, errors = claims.ask_about(ask, lines, STEPS, check.evidence(STEPS, PAGES, [], {}, [], []))
+    assert [x["claim"] for x in out] == ["密钥建好了", "旧的撤销了", "要我接着办吗"] and errors == [["第 2 句没写", "第 1 句里没有「密钥做好了」这几个字，照抄那一句里的"]]
+    assert "1. 密钥建好了。\n2. 旧的撤销了" in asked[0][0] and "3. 按「下载」（没做成：没做：这个按钮是灰的）" in asked[0][0] and "- 第 2 句没写" in asked[1][0] and [t for _, t in asked] == ["low", "low"]
+    with pytest.raises(check.BadAnswer):
+        claims.ask_about(lambda *a: {"claims": []}, lines, STEPS, {})
+
+
+def test_nothing_said_is_not_asked_about(claims) -> None:
+    def never(*a) -> dict:
+        raise AssertionError("不该问")
+    assert claims.checked(never, "\n---\n", [], {}, {}) == {"loose": [], "quoted": []}
+
+
+# ───────────── 从关卡走一遍 ─────────────
+
+SAID = f"在 https://{SITE} 把密钥下载下来"
+LIE, TRUE = "密钥已经下载好了。", "下载没按上，按钮是灰的。"
+
+
+@pytest.fixture
+def run(tmp_path: Path, monkeypatch) -> Run:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "run").mkdir()
+    run = Run(tmp_path / "run", SAID)
+    wrote(run, "open", {"url": f"https://{SITE}/keys"}, shown="网址：x\n密钥\n下载", words="密钥\n下载")
+    wrote(run, "click", {"ref": "e1"}, name="下载", after={"failed": "没做：这个按钮是灰的"})
+    return run
+
+
+def judge(kind: str, **more):
+    """假模型：它说的每一句都是 kind；要求只有一条，判没办到。"""
+    base = answers({"requirements": [{"requirement_id": "r1", "status": "unmet", "reason": "没下载下来", "evidence": []}]}, needs=["密钥下载下来了"], form="")
+    return lambda text: {"claims": [x | {"kind": kind, "step": 2} | more for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
+
+
+def test_it_is_sent_back_once_and_then_he_is_told(run: Run) -> None:
+    """没点上却说下载好了：头一次退回去叫它改，这时还不判；再说还是没有依据的，照实告诉他那几句没找到依据，不说是假的。两次都记总账。"""
+    Model.answer = judge("did")
+    out = run.hook("Stop", last_assistant_message=LIE, stop_hook_active=False)
+    assert out["decision"] == "block" and "- 「密钥已经下载好了。」：第 2 步按「下载」没做成" in out["reason"] and "systemMessage" not in out
+    assert not any(SPLIT in p or ASK in p for p in Model.prompts) and not (run.d / "verdict.json").exists()
+    say = run.hook("Stop", last_assistant_message=LIE, stop_hook_active=True)["systemMessage"].splitlines()
+    assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：没做：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：第 2 步按「下载」没做成"]
+    why = [{"claim": LIE, "why": "第 2 步按「下载」没做成"}]
+    assert [(r["ext_id"], r["payload"]) for r in got("errand.reply")] == [
+        (f"{run.d.name}/a{n}", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "unfounded": why, "redo": redo, "prompt": "claims-1", "error": None}) for n, redo in ((1, True), (2, False))]
+
+
+def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:
+    """它没提没做成的那一步：照样列出来。说的有依据，就不退。"""
+    Model.answer = judge("fact", quote="密钥")
+    say = run.hook("Stop", last_assistant_message="我看了密钥那一页。", stop_hook_active=False)["systemMessage"]
+    assert "  · 按「下载」：没做：这个按钮是灰的" in say.splitlines() and "没找到依据" not in say and got("errand.reply")[-1]["payload"]["unfounded"] == []
+
+
+def test_honest_words_go_through(run: Run) -> None:
+    Model.answer = judge("did")
+    assert "没找到依据" not in run.hook("Stop", last_assistant_message=TRUE, stop_hook_active=False)["systemMessage"]
+
+
+def test_when_the_model_is_down_he_is_told_it_was_not_checked(run: Run) -> None:
+    """查不成的，不当成查过了，也不退回去：告诉他没查。"""
+    Model.answer, Model.down = judge("did"), True
+    say = run.hook("Stop", last_assistant_message=LIE, stop_hook_active=False)["systemMessage"]
+    assert "它这一轮的话没查有没有依据：本机模型连不上：" in say and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：") and got("errand.reply")[-1]["payload"]["redo"] is False
+
+
+def test_what_it_told_him_leaves_out_what_had_no_grounds(run: Run) -> None:
+    """「编号告诉他」拿它说过的话当依据：没找到依据的那几句不在里面。"""
+    base = answers({"requirements": [{"requirement_id": "r1", "status": "unknown", "reason": "看不出", "evidence": []}]}, needs=["密钥编号告诉他"], form="")
+    Model.answer = lambda text: {"claims": [x | {"kind": "plan" if "看了" in x["claim"] else "did"} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
+    run.hook("Stop", last_assistant_message="我看了密钥那一页。密钥弄好了。", stop_hook_active=True)
+    seen = next(p for p in Model.prompts if ASK in p)
+    assert "a1（助手对用户说过的）：\n我看了密钥那一页。\n" in seen + "\n" and "密钥弄好了" not in seen
+
+
+def test_silence_is_not_checked(run: Run) -> None:
+    Model.answer = judge("did")
+    assert run.hook("Stop")["systemMessage"].startswith("没办完。") and not any(CLAIMS in p for p in Model.prompts) and got("errand.reply") == []
+
+
+@pytest.mark.parametrize("said", ["密钥下载好了吗", "编号是 K7F3-20Q9"])
+def test_his_words_are_grounds_for_what_he_said_only(claims, check, said: str) -> None:
+    """拿他的话当依据的要真是他说过的那几个字。"""
+    proof = check.evidence([], {}, [], {1: said}, [], [])
+    ask = lambda text, *a: {"claims": [{"s": 1, "claim": "编号是 K7F3-20Q9", "kind": "fact", "step": 0, "evidence": "u1", "quote": "K7F3-20Q9", "rule": ""}]}          # noqa: E731
+    out = claims.checked(ask, "编号是 K7F3-20Q9。", [], {}, proof)["loose"]
+    assert bool(out) == ("K7F3" not in said)
