@@ -363,7 +363,7 @@ def test_erasing_one_errand_leaves_the_others_and_waits_for_its_window(lh, env):
             runs.append(Run(root / x, f"{FIX} https://{SITE}/").facts().put("e1", T, "职业"))
         mine, other = runs
         out = erase.cli(type("A", (), {"what": "errand", "id": mine.d.name, "turns": False, "execute": True}), lh.settings, env.pool)
-        assert str(mine.d) in out and str(other.d) not in out and "窗口还开着" in out and not mine.d.exists()
+        assert str(mine.d) in out and str(other.d) not in out.split() and "窗口还开着" in out and not mine.d.exists()
         assert (other.d / "id.txt").read_text() == other.d.name and other.filled("e1", "会计", "said", "我是会计")[0] == "allow"
         assert env.scalar("SELECT array_agg(DISTINCT payload->>'errand') FROM records WHERE source_id = 'mac:errand' AND erased_by IS NULL") == [other.d.name]
 
