@@ -1107,7 +1107,7 @@ _HENCE = re.compile("(?:[那这][条个]|提醒)的?(?:以后|往后)$")        
 # 时间旁边有没有都一样的字：去掉这些还有剩的，才是没听懂
 _SOFT = re.compile("|".join(sorted((
     "请 帮我 帮忙 帮 麻烦 你 您 给我 给 我 让 叫 要 得 必须 需要 应该 是 有 还 也 再 都 会 能 可以 记得 一定 务必 那 那么 然后 接着 另外 还有 对了 顺便 嗯 哦 啊 呢 吧 呀 哈 哎 好 好的 行 ok 那个 这个 "
-    "先 就 只 想 说 嘱咐 吩咐 规定 通知 约 约了 约好 定 定在 定个 设 设个 设在 建个 加个 来个 弄个 个 到时候 等下 等会 等会儿 待会 待会儿 一会儿 回头 晚点 从此 以后 今后 一般 通常 平时 固定 "
+    "先 就 只 想 说 嘱咐 吩咐 规定 通知 约 约了 约好 定 定在 定个 设 设个 设在 建个 加个 来个 弄个 个 到时候 等下 等会 等会儿 待会 待会儿 一会儿 回头 晚点 从此 以后 今后 一般 通常 平时 固定 设一个 定一个 建一个 加一个 来一个 弄一个 "
     "改到 改成 改 换到 换成 推到 从 到 在 的 了 之 和 跟 把 将 不过 但是 但 所以 因为 如果 每次 分别 各 我们 咱们 他们 "
     "please can could you at on by to around in and also the remindme remind me hi hey").split(), key=len, reverse=True)))
 _WHO = re.compile("我?(?:妈妈?|爸爸?|老婆|老公|媳妇|孩子|儿子|女儿|宝宝|爷爷|奶奶|外公|外婆|姥姥|姥爷|哥哥?|姐姐?|弟弟?|妹妹?)|老板|领导|同事|客户|老师|医生|大夫|房东|朋友|同学|室友|邻居|师傅|"
@@ -1121,7 +1121,7 @@ _NOT_THEN = re.compile("(?:不用|不要|别|不必|不需要)(?:了|吧|啊|呢
 # 小句里自己说着一件事：去掉这些字还有两个字以上，或者是「有会」「有课」这种
 OWN = re.compile("(?:(?:我们?|你|也|都|还|要|就|的|了|吧|呢|啊|呀|哦|嗯|那|再|又|是|得|行|好|可以|和|跟|对|不|别|在|去|最|更|吗){0,12}+(?:[^我你也都还要就的了吧呢啊呀哦嗯那再又是得行好和跟对不别在去最更吗])){2}|有(?:会|课|事|雨|雪|约|考)")
 # 重复的：小句里有这些，又没用上的，不许丢
-_LIMIT = re.compile("(?:不用|不要|不算|别|不需要|不必)(?:了|提醒|叫|响|我|$)|不包括|不含|除了|除外|以外|为止|结束|停$|停了|只要|只提醒|不叫|不提醒|不响")
+_LIMIT = re.compile("(?:不用|不要|不算|别|不需要|不必)(?:了|提醒|叫|响|我|$)|不包括|不含|除了|除外|以外|为止|结束|(?<![能别])停$|停了|只要|只提醒|不叫|不提醒|不响")
 TIMES = re.compile("(?:[0-9]{1,3}|[二两三四五六七八九十百]{1,5}|几|多少)[次回遍]")
 _UPTO = re.compile("(?:一直)?[吃喝背做练学跑写用持续提醒响]{0,2}(?:直到|到)(?!时|点|家|公司|学校|了)")
 _LONGDAY = re.compile("(?:生日|休息|下雨|下雪|降温|过节|周年|纪念日|截止|到期|放假)$")
@@ -1132,6 +1132,17 @@ def odd(w: Word) -> str:
     """不认得的一截里像在说时间的那几个字（「睡觉前」「有空的时候」「过几天」「考试那天」「周5」「tomorrow」）；没有：空的。"""
     m = ODD.search(w.said) if w.kind == "?" and not _HENCE.search(w.said) else None
     return "" if m is None else w.said if m.end() == len(w.said) and not m[0].isascii() else m[0]
+
+
+# 「那天人少」「不过那天我不在」：说的是前面说过的那一天。「那天的」「改到那天」不是
+_THEN = re.compile("[^,]{0,6}?(那一?天|当天)(?!的|那|这)")
+
+
+def own_day(t: str, a: int, b: int, name: list[tuple[int, int]], once: bool, stated: bool) -> list[tuple[int, int]]:
+    """t[a:b] 这一小句里有着落的「那天」「当天」在哪儿：紧跟在这件事的名字（name：在 t 里的几处）后面、它又只有一次的（once），是它自己的
+    那天；这一小句说的是缘由、又有一天可指（stated）的（「医生那天才有空」），是那一天。"""
+    out = [m.span(1) for _, d in name if once and a <= d < b and (m := re.compile("的?(那一?天|当天)").match(t, d, b))]
+    return out + ([m.span(1)] if stated and (m := _THEN.match(t, a, b)) and m.end() < b else [])
 
 
 def commons(x: str, line: str) -> list[tuple[int, int]]:
@@ -1224,12 +1235,24 @@ def _bridge(w: Word) -> bool:
     return w.kind == "-" and "提醒" not in w.said and "我" not in w.said
 
 
+def _next(ws: list[Word], k: int) -> bool:
+    """第 k 个词和说时间的话是不是连着的。隔着逗号的「那天人少」「周六我有事」是另说的一句。"""
+    if k and ws[k - 1].said == ",":
+        if _THEN.match(ws[k].said):
+            return False
+        i = next((i for i in range(k, len(ws)) if ws[i].kind not in TIME), len(ws))
+        if i > k and i < len(ws) and ws[i].kind == "?" and re.match(f"我|{_WHO.pattern}", ws[i].said) and OWN.search(ws[i].said) and not (
+                LINK.search(ws[i].said) or _REMIND.search(ws[i].said)):
+            return False
+    return ws[k].kind in TIME + "J" or _bridge(ws[k]) or bool(odd(ws[k]))
+
+
 def _stretch(ws: list[Word], idx: list[int], free) -> tuple[int, int]:
     """idx 那几个词在原话里连着的一整截说时间的话（中间可以有「和」「的」、逗号）：第一个、最后一个词的位置。free(k)：没被别的一件摘走。"""
     i, j = idx[0], idx[-1]
-    while i and (ws[i - 1].kind in TIME + "J" or _bridge(ws[i - 1]) or odd(ws[i - 1])) and free(i - 1):
+    while i and _next(ws, i - 1) and free(i - 1):
         i -= 1
-    while j + 1 < len(ws) and (ws[j + 1].kind in TIME + "J" or _bridge(ws[j + 1]) or odd(ws[j + 1])) and free(j + 1):
+    while j + 1 < len(ws) and _next(ws, j + 1) and free(j + 1):
         j += 1
     while i < idx[0] and ws[i].kind in "JZWBOAG-":            # 两头落单的（「8点到公司」的「到」）：不是说时间的
         i += 1
@@ -1304,7 +1327,7 @@ def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] 
       · 别的小句里的：重复的都算，还要看有没有「不用」「结束」「七次」「吃到」；一次性的，自己说着另一件事的（「我后天要去北京」）
         不算，接着说这一件的（「周六也要」「不行就30号」）算。
       · 没说哪天、前面却说着将来的某一天（「明天有客人来，晚上8点提醒我买菜」）：分不清是哪天的晚上，返回那一天；
-      · 说的就是算出来（due）的那一天的（「明天可能下雨，早上8点提醒我带伞」）不算。
+      · 说的就是算出来（due）的那一天的（「明天可能下雨，早上8点提醒我带伞」）、说着这一天的缘由的「那天人多」，不算。
       · 时间旁边有不认得的字，又不在要做的事里（「寒假每天」「名天下午3点」「明天散会提醒我」）：算。"""
     x = talk(text, base)
     repeated = x.but
@@ -1318,8 +1341,9 @@ def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] 
         return None
     # 说着别的一件的那几小句，由那一件自己去看（没说哪天的还要往前看，照旧算）
     theirs = {p for p, (a, b, _) in enumerate(x.parts) if dated and any(about(t[a:b], norm(o), base) for o in apart) and not about(t[a:b], what, base)}
-    done = x.mask([*mine, *x.taken(others), *spans, *(x.parts[p][:2] for p in theirs)])
     homes = list(dict.fromkeys(x.part(a) for a, _ in x.places(core.said)))
+    then = [s for p, (a, b, _) in enumerate(x.parts) if dated and p not in homes and not _REMIND.search(t, a, b) and not LINK.search(t, a, b) for s in own_day(t, a, b, [], False, True)]
+    done = x.mask([*mine, *x.taken(others), *spans, *(x.parts[p][:2] for p in theirs), *then])
 
     def loose(k: int) -> str:
         """这个词没着落：是哪几个字。"""
@@ -1382,7 +1406,7 @@ def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] 
                     ws[k].kind == "D" and len(ws[k].v) == 1 and ws[k].v[0].options[:1] == (due,) for k in x.inside(c, d)):
                 bad = t[c:d]                                  # 「下午4点提醒我接孩子，今天不用」：不要的就是那一天
             elif q != p and (m == n or re.search("[再也还]", t[c:d]) and _REMIND.search(t[c:d]) and not repeated):
-                bad = _elsewhere(x, c, d, loose, repeated)
+                bad = _elsewhere(x, c, d, loose, repeated, then)
             if not bad and repeated and m == n:
                 upto = None if q == p else _UPTO.match(t, c, d)
                 hits = [*_LIMIT.finditer(t, c, d), *TIMES.finditer(t, c, d), *([upto] if upto else [])]
@@ -1394,13 +1418,16 @@ def missed(got: str, what: str, text: str | Talk, base: date, others: list[str] 
     return out
 
 
-def _elsewhere(x: Talk, a: int, b: int, loose, repeated: bool) -> str:
-    """别的小句里没着落的说时间的字；它自己说着另一件事的：空的。"""
+def _elsewhere(x: Talk, a: int, b: int, loose, repeated: bool, then: list[tuple[int, int]]) -> str:
+    """别的小句里没着落的说时间的字；它自己说着另一件事的：空的。then：有着落的「那天」。"""
     inside = x.inside(a, b)
     lost = [(k, s) for k in inside if (s := loose(k))]
     if not lost:
         return ""
-    own = OWN.search("".join(x.ws[k].said for k in inside if x.ws[k].kind == "?" and not odd(x.ws[k]))) and not LINK.search(x.t, a, b)
+    known = x.mask(then)
+    own = OWN.search("".join(w.said for k in inside if (w := x.left(x.ws[k], known)).kind == "?" and not odd(w))) and not LINK.search(x.t, a, b)
+    if not repeated and all(x.ws[k].kind == "S" and x.ws[k].v.b < x.base for k, _ in lost):      # 「上个月就忘了」
+        return ""
     if not repeated:                                          # 「明天早上别叫我，后天8点叫我」：说的是另一天不要
         return "" if own or _NOT_THEN.search(x.t, a, b) else lost[0][1]
     past = all(x.ws[k].kind == "D" and all(d.options and not d.bare and d.options[0] <= x.base for d in x.ws[k].v) for k, _ in lost)

@@ -775,13 +775,20 @@ def told(text: str, p: dict, ch: dict, now: datetime, found: list[dict] = (), ot
     x, name = phrase.Talk(text, now.date()), phrase.norm(p["text"])
     # 「从下周开始」：那以后用新的（every）
     since = [(x.ws[m.start()].a, x.ws[m.end() - 1].b) for m in re.finditer("F?[DS]P{0,2}C?[GA]", phrase.kinds(x.ws))] if p.get("repeat") else []
-    done = x.mask([*x.places(name), *x.places(phrase.norm(ch["reason"] or "")), *since, *(y for u in used(ch, found) for y in x.places(u)),
-                   *(phrase.commons(x.t, phrase.norm(ch["what"])) if ch["what"] else [])])
-    fresh = {w.said for w in phrase.words(phrase.norm(ch["when"] or ""), now.date())}
+    new = phrase.words(phrase.norm(ch["when"] or ""), now.date())
+    fresh = {w.said for w in new}
     verb = plain.STRONG[ch["action"]]
+    # 有着落的「那天」：这一条自己的那天（只有一次的），刚说的新日子
+    once, dated = not p.get("repeat"), any(w.kind in "DSNM" for w in new)
+    then = [s for a, b, _ in x.parts for s in phrase.own_day(x.t, a, b, [(a + c, a + d) for c, d in phrase.commons(x.t[a:b], name)], once, (once or dated) and (
+        plain.gone(x.t[a:b], ch["action"]) or not verb.search(x.t, a, b) and not phrase.LINK.search(x.t, a, b) and not any(w in x.t[a:b] for w in fresh)))]
+    done = x.mask([*x.places(name), *x.places(phrase.norm(ch["reason"] or "")), *since, *(y for u in used(ch, found) for y in x.places(u)),
+                   *(phrase.commons(x.t, phrase.norm(ch["what"])) if ch["what"] else []), *then])
     mine, rest, last = [], [], True
     for a, b, _ in x.parts:
         said = x.t[a:b]
+        if plain.was(said, ch["action"]):                     # 「之前也取消过一次」：说的是以前的事
+            continue
         words = []
         for k in x.inside(a, b):
             if done.find(0, x.ws[k].a, x.ws[k].b) < 0:
