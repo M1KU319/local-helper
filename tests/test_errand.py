@@ -2185,7 +2185,7 @@ def test_the_hidden_view_shows_nothing_to_a_screen_reader(home: Path) -> None:
     for x in ({"id": 1, "load": "data:text/html,<h1>secret</h1><input value=x autofocus>"}, {"id": 2, "ax": True}):
         p.stdin.write(json.dumps(x) + "\n")
         p.stdin.flush()
-        got = json.loads(p.stdout.readline())
+        got = next(m for m in map(json.loads, p.stdout) if m.get("id") == x["id"])          # 网页发的请求也各报一行
     p.stdin.close()
     assert p.wait(20) == 0 and got["value"] == {"app": "local-helper-test", "sees": []}
 

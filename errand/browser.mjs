@@ -312,21 +312,24 @@ function pageOf(t) {
   if (!heard.has(p)) {
     heard.add(p);
     p.on('dialog', (d) => { if (paged(tab)?.page === p) { boxed(d.type(), d.message()); ring?.(); } });
+    p.on('request', (r) => asked(p, r));
+    for (const over of ['requestfinished', 'requestfailed']) p.on(over, (r) => asks.delete(r));
     const c = p.context();                                           // 下载听整个浏览器的：在新标签页里开始的，那一页一闪就关了
-    if (!heard.has(c)) { heard.add(c); listen(c); }
+    if (!heard.has(c)) { heard.add(c); c.on('download', (d) => { const e = { name: whole(d.suggestedFilename(), 200), t: Date.now(), late: 0 }; fell.push(e); d.failure().then((x) => { e.end = x; }, () => { e.end = null; }); }); }
   }
   return p;
 }
 const shut = () => `那一页已经关了（可能是用户关的）：${whole(state.title, 60)} ${state.url}。还要用的话，用 open 重新打开。`;      // 前面的「没做：」「不知道：」由 inTurn 照动没动过手加
-// 浏览器一边在做的两样：下载；还没回完的请求——换一页的、网页脚本自己发的
-function listen(c) {
-  c.on('download', (d) => { const e = { name: whole(d.suggestedFilename(), 200), t: Date.now(), late: 0 }; fell.push(e); d.failure().then((x) => { e.end = x; }, () => { e.end = null; }); });
-  c.on('request', (r) => { if (!r.isNavigationRequest() && !/^(fetch|xhr)$/.test(r.resourceType())) return; const [what, t] = [`${r.method()} ${r.url().split(/[?#]/)[0]}`, Date.now()]; if (t > pressing + 2000) usual.add(what); asks.set(r, { what, t }); });
-  for (const over of ['requestfinished', 'requestfailed']) c.on(over, (r) => asks.delete(r));
+// 这一页还没回完的请求：换一页的、网页脚本自己发的。usual：没按东西的时候也发过两回以上的（来回问有没有新消息的），不算在等它回话；换了一页从头数。pressing：上一次按下去的时刻
+const asks = new Map(), usual = new Map(); let pressing = 0;
+function asked(p, r) {
+  const turn = r.isNavigationRequest(), t = Date.now();
+  if (!turn && !/^(fetch|xhr)$/.test(r.resourceType())) return;
+  const what = `${r.method()} ${r.url().split(/[?#]/)[0]}`;
+  if (turn) { if (r.frame() === p.mainFrame()) usual.clear(); } else if (t > pressing + 2000) usual.set(what, (usual.get(what) ?? 0) + 1);
+  asks.set(r, { p, what: turn ? '' : what, t });
 }
-// usual：没按东西的时候网页自己也在发的（来回问有没有新消息的），不算在等它回话。pressing：上一次按下去的时刻
-const asks = new Map(), usual = new Set(); let pressing = 0;
-const waiting = () => [...asks.values()].some((x) => x.t >= pressing && !usual.has(x.what));
+const waiting = () => [...asks.values()].some((x) => x.p === paged(tab)?.page && x.t >= pressing && !(usual.get(x.what) > 1));      // 换到新标签页以后，老的那一张还在发的不算
 const heard = new WeakSet(), guarded = new Set();        // 已经听着的 Page；见过是密码格的（哪一张网页|ref）
 const at = (ref) => pageOf(tab).locator(`aria-ref=${ref}`);
 // 问这个编号的东西一句。快照以后没了的回 null，不等它回来：一页几千样东西一起问，等的时限没法定。编号只在 Playwright 自己的那一层里认得（evaluateAll 在网页那一层找，找不到），先拿到东西再问
@@ -1022,18 +1025,21 @@ async function upload(args, now) {
     if (!chooser) throw new Error(`不知道：点了「${brief(i.text || i.label)}」${hit ? '' : '（不知道点上没有）'}，没有弹出选文件的框，文件没有传。先 look 看现在的页面。`);
     await touch(now, () => chooser.setFiles(what, { timeout: LOAD }));
   }
-  let last, shot, more;                                             // 等到多出来的那几行不再变、网站也回完了，最多半分钟：一秒的时候写着的多半是「正在上传 6%」
-  for (const until = pressing + 2 * LOAD; ; last = more.join('\n')) {
+  // 等到多出来的那几行不再变（文件那一行连数字也不变）、网站也回完了，最多半分钟：一秒的时候写着的多半是「正在上传 6%」。写着传成了的，不管网站还在说别的什么
+  const stem = path.parse(name).name, there = (all) => all.some((l) => l.includes(stem) && THERE.test(l) && !REFUSED.test(l));
+  let last, is, shot;
+  for (const until = pressing + 2 * LOAD; ; last = is) {
     await step(sleep(1000));
-    shot = await take(now); more = diff(before, shot).more.map((k) => shot.flat[k]);
-    if (Date.now() > until || (last === more.join('\n') && !waiting() && !more.some((l) => COMING.test(l)))) break;
+    shot = await take(now); const more = diff(before, shot).more.map((k) => shot.flat[k]);
+    is = more.map((l) => (l.includes(stem) ? l : dig(l))).join('\n');
+    if (Date.now() > until || (last === is && (there(more) || (!waiting() && !more.some((l) => COMING.test(l)))))) break;
   }
   await look(now, shot);
-  const held = i.type === 'file' ? await step(h.evaluate((e) => (e.control ?? e).files?.[0]?.name ?? null)).catch(soft(null)) : null, stem = path.parse(name).name;
+  const held = i.type === 'file' ? await step(h.evaluate((e) => (e.control ?? e).files?.[0]?.name ?? null)).catch(soft(null)) : null;
   const lines = diff(before, view).more.map((k) => view.shown[k]?.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').trim()).filter(Boolean), shown = lines.find((l) => l.includes(stem)) ?? held;
-  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = lines.some((l) => l.includes(stem) && THERE.test(l) && !REFUSED.test(l)), bad = !fine && lines.find((l) => REFUSED.test(l)), coming = lines.find((l) => COMING.test(l));
+  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = there(lines), bad = !fine && lines.find((l) => REFUSED.test(l)), coming = lines.find((l) => COMING.test(l));
   if (bad) return `不知道：${to}，网页上写着「${whole(bad, 200)}」，看着没传上，别当成传好了${news(before, g.input.ref)}`;
-  if (coming || waiting()) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
+  if (!fine && (coming || waiting())) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
   add('did.jsonl', { pass: g.pass, path: file, bytes: stat.size, sha256: createHash('sha256').update(buffer).digest('hex'), shown: shown && whole(shown, 200) });
   return `做了：${to}。${shown ? `网页上现在显示：${whole(shown, 200)}` : '网页上没看到这个文件名，别当成传好了'}${news(before, g.input.ref)}`;
 }
