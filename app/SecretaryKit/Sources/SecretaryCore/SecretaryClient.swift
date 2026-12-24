@@ -213,18 +213,21 @@ public enum BatchBody {
     }
 }
 
-/// Mac 收下一批的回执。
+/// Mac 收下一批的回执。每一条都有着落：`records` = `new` + `same` + `refused`。
 public struct BatchReceipt: Codable, Sendable, Hashable {
     /// 这批有几条。
     public var records: Int
-    /// 其中几条是新的（同一条内容没变就不算）。
+    /// 新存的几条。
     public var new: Int
+    /// 内容没变、没存的几条。
+    public var same: Int
     /// 几条被拒收或收下后马上删掉（落在本人在 Mac 上删过的时间窗里）。也算送到了，不用管。
     public var refused: Int
 
-    public init(records: Int, new: Int, refused: Int = 0) {
+    public init(records: Int, new: Int, same: Int = 0, refused: Int = 0) {
         self.records = records
         self.new = new
+        self.same = same
         self.refused = refused
     }
 }

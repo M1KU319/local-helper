@@ -257,7 +257,7 @@ struct ClientTests {
                 case "/v1/batches":
                     let records = try (body["records"] as! [[String: Any]]).map { try JSONSerialization.data(withJSONObject: $0) }
                     let r = try await c.upload(records)
-                    got = ["records": r.records, "new": r.new, "refused": r.refused]
+                    got = ["records": r.records, "new": r.new, "same": r.same, "refused": r.refused]
                 default:
                     let chunk = BlobChunk(offset: body["offset"] as! Int, size: body["size"] as! Int, mime: body["mime"] as? String,
                                           data: Data(base64Encoded: body["data"] as! String)!)

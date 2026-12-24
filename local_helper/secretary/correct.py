@@ -27,7 +27,8 @@ import time
 from datetime import datetime
 from typing import Callable
 
-from ..gateway import Erased, error_text
+from .. import erase
+from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, corrections, ledger, memory, retime, rules, when
 from .remember import own_words
@@ -251,7 +252,14 @@ class Fix:
 
     def run(self) -> None:
         try:
-            self._run()
+            while True:
+                try:
+                    return self._run()
+                except Stale:                        # 他要改的不能跟着别的东西丢了：重新读、重新认
+                    if self.made:                    # 已经改了几处：再来一遍会把改过的又改一次。剩下的不改了，备注里说没看完
+                        self.lines.append(NOT_CHECKED)
+                        return
+                    self.lines, self.touched = [], []
         except Erased:                               # 对话（或这一句）刚好被彻底删了：什么都不写
             self.lines = self.made = []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
@@ -263,6 +271,7 @@ class Fix:
         now, text = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)), own_words(self.text)
         app.catch_up()
         with app.pool.connection() as conn:
+            self.since = erase.ledger_top(conn)
             shown = targets(conn, self.conv, text)
             clocks = rules.clocks(memory.habits(conn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "targets": len(shown), "found": None,
@@ -292,8 +301,12 @@ class Fix:
         if failed is not None:
             self.lines = [NOT_CHECKED]
         rec["took_ms"], rec["reminder_ids"] = round((time.monotonic() - t0) * 1000), list(dict.fromkeys(self.touched))
-        app.write([ledger.record(AUDIT_CORRECT, f"{self.conv}/{self.turn}", rec, ledger.now_ms())],
-                  conv=self.conv, message_id=self.message_id, read=[(REMINDER, x) for x in self.touched])
+        try:
+            app.write([ledger.record(AUDIT_CORRECT, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,
+                      conv=self.conv, message_id=self.message_id)
+        except Stale:
+            if not self.made:                        # 改好了几处的不重来，只是这份留底不写
+                raise
         if failed is not None:
             raise failed
 
@@ -334,7 +347,7 @@ class Fix:
             # 这一会儿已经不在等了（到点发完、被改了、删了），或者本来就是这样
             if c is None or "repeat" in change and (cur["due_ms"], cur["repeat"]) != (p["due_ms"], p["repeat"]):
                 return
-            app.write([ledger.record(REMINDER, p["reminder_id"], {**cur, **change}, c["t_event_ms"]), c],
+            app.write([ledger.record(REMINDER, p["reminder_id"], {**cur, **change}, c["t_event_ms"]), c], since=self.since,
                       conv=self.conv, message_id=self.message_id, reminder_id=p["reminder_id"])
         line = corrections.said(c["payload"])
         rec["made"].append({"id": c["ext_id"], "line": line})
@@ -346,9 +359,11 @@ class Fix:
         app = self.app
         said = {"conversation_id": self.conv, "turn": self.turn, "message_id": self.message_id}
 
-        def guard(conn) -> None:                     # 写以前（拿着收件的锁）：这个对话、这一句刚被删了就什么都不写
+        def guard(conn) -> None:                     # 写以前（拿着收件的锁）：和 Entrance.write 查的一样
             if app._gone(conn, self.conv, self.message_id):
                 raise Erased(self.conv)
+            if erase.wiped(conn, self.since):
+                raise Stale(self.conv)
         try:
             _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard)
         except memory.Gone:                          # 这一条这一会儿被彻底删了
@@ -364,8 +379,9 @@ class Fix:
 
 def undo(app, cid: str, device_id: str) -> dict:
     """照更正记录里的 restore 改回去，这条记一版 undone（不再算数）。已经撤销过：原样返回。
-    彻底删了：memory.Gone；没有：memory.NotFound；那条提醒（记下的事）后来又改过：Changed。"""
+    彻底删了：memory.Gone；没有：memory.NotFound；那条提醒（记下的事）后来又改过：Changed；读到写之间有记录被彻底删了：Stale。"""
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         h = corrections.head(conn, cid)
         if h is None:
             gone = conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s LIMIT 1",
@@ -390,13 +406,16 @@ def undo(app, cid: str, device_id: str) -> dict:
             if back is None:
                 raise Changed(cid)
             app.write([ledger.record(REMINDER, target["id"], {**cur, **back}, t),
-                       ledger.record(CORRECTION, cid, undone, t)], reminder_id=target["id"])
+                       ledger.record(CORRECTION, cid, undone, t)], since=since, reminder_id=target["id"])
     else:
         files, kind = app.memory_files(), target["kind"]
         cause = {"by": "restore", "correction_id": cid, "device_id": device_id}
         with memory.locked(files.pool) as conn:
             memory.pull(files, conn)
             with conn.transaction():
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (memory.LEDGER_LOCK,))
+                if erase.wiped(conn, since):
+                    raise Stale(cid)
                 e = memory.head(conn, kind, target["id"])
                 if e is None:
                     raise memory.Gone(cid)
@@ -408,7 +427,7 @@ def undo(app, cid: str, device_id: str) -> dict:
                     if o is not None and o["status"] == "active":
                         recs.append(memory.version(o, {"status": "replaced", "replaced_by": e["id"]}, {**cause, "entry": e["id"]}, t))
                 memory.append(files, conn, [*recs, ledger.record(CORRECTION, cid, undone, t)])
-            memory.push(files, conn)
+            memory.publish(files, conn)
     with app.pool.connection() as conn:
         return corrections.obj(corrections.head(conn, cid))
 

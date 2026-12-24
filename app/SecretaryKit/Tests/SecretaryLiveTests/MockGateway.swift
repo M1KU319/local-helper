@@ -212,7 +212,7 @@ final class MockGateway: @unchecked Sendable {
                 return [["status": 409], ["error": "missing_blobs", "detail": "文件还没传", "missing": missing]]
             }
             batches.append(records)
-            return [["status": 200], ["records": records.count, "new": records.count, "refused": 0]]
+            return [["status": 200], ["records": records.count, "new": records.count, "same": 0, "refused": 0]]
         case ("POST", "/v1/memos"):
             return [["status": 200], memosAnswer]
         case ("POST", "/v1/blobs/held"):

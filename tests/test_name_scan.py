@@ -100,13 +100,13 @@ def test_each_line_is_scanned_once_and_feeds_the_candidates(env):
     assert next(p for p in env.r.status()["projections"] if p["name"] == "name_scan")["progress"] == {
         "texts": 6, "lines": 13, "scanned": 13, "failed": 0, "named": 7, "waiting_chars": 0}
 
-    # 回答一直不能用：问 3 次，这几行记下原因，不再扫
+    # 回答一直不能用：问 3 次，这几行记下哪一类错，不再扫。不记回答的原话：里面可能有一起扫的别的行上的字，那一行删了这里清不到
     env.w.upload([note("n2", "周日和阿岚爬山")])
     env.project()
     model.names = ['{"names": [{"text": "断在'] * 3
     run(env, d)
     assert len(model.scans) == 5
-    assert env.scalar("SELECT error FROM name_lines WHERE line = '周日和阿岚爬山'").startswith("回答不是 JSON")
+    assert env.scalar("SELECT error FROM name_lines WHERE line = '周日和阿岚爬山'") == "BadAnswer"
     run(env, d)
     assert len(model.scans) == 5
 
@@ -124,7 +124,7 @@ def test_erase_takes_the_lines_and_names_with_it(env):
     t = datetime(2026, 12, 8, 9, tzinfo=timezone.utc)
     scope = erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes")
     with env.pool.connection() as conn:
-        assert erase.report(erase.plan(conn, scope))["names"] == 1
+        assert erase.report(erase.plan(conn, scope, env.ctx.blobs))["names"] == 1
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
     assert set(lines(env)) == {"联系人 林晓棠", "群聊", "好的"} and set(found(env)) == {"林晓棠"}
     assert env.scalar("SELECT count(*) FROM name_lines WHERE line LIKE %s OR names::text LIKE %s", "%韩医生%", "%韩医生%") == 0

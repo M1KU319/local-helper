@@ -1,0 +1,274 @@
+"""同一份总账，边收边投影和从空的重放，每张派生的表都一样。随机的一串记录：换值、丢字段、换形状、删了又恢复、乱序、重传、
+投不了的；投影随时插进来，一次投几条也随机。"""
+
+from __future__ import annotations
+
+import json
+import random
+
+import pytest
+from conftest import make_eml, ms
+
+from local_helper import ingest, query
+from local_helper.projections import request_replay, run_all
+from local_helper.projections.registry import REGISTRY
+from local_helper.secretary import GATEWAY, SERVER
+
+DAY = ms("2026-12-01T08:00:00")
+# 不比的列：自增的编号、写的时间、随机的向量、扫名字的先后（只定先扫哪行）
+SKIP = {"id", "chunk_id", "event_id", "at", "embedding", "first_seq", "pos", "created_at"}
+
+
+def tables(env) -> dict[str, list[str]]:
+    names = sorted({t for p in REGISTRY for t in p.tables} | {"events", "projection_errors"})
+    with env.pool.connection() as conn:
+        return {t: sorted(json.dumps({k: v for k, v in r["j"].items() if k not in SKIP}, sort_keys=True, ensure_ascii=False)
+                          for r in conn.execute(f"SELECT to_jsonb(_row) AS j FROM {t} _row")) for t in names}
+
+
+def replayed(env) -> dict[str, list[str]]:
+    with env.pool.connection() as conn:
+        for p in REGISTRY:
+            request_replay(conn, p.name)
+    env.project()
+    return tables(env)
+
+
+def same(env) -> None:
+    env.project()
+    now = tables(env)
+    again = replayed(env)
+    for t in now:
+        assert now[t] == again[t], t
+
+
+def put(env, recs: list[dict], device: str | None = None) -> None:
+    """device：照这台设备直接写（入口、网关，或者混进来的采集端）。"""
+    if device is None:
+        env.w.upload(recs)
+        return
+    raw = b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in recs)
+    with env.pool.connection() as conn:
+        ingest.append_batch(conn, env.ctx.blobs, device, ingest.sha256_hex(raw + str(random.random()).encode()), raw, 1 << 20, local=True)
+
+
+# ───────────── 一样一样的 ─────────────
+
+def health(payload: dict, t: int, **extra) -> dict:
+    return {"source": "iphone:health", "kind": "health.sample", "ext_id": "H-1", "t_event_ms": DAY, "t_captured_ms": DAY + t, "payload": payload, **extra}
+
+
+@pytest.mark.parametrize("after", [{"note": "数值没了"}, {}, {"value": None}, {"value": "62"}, {"samples": []}, {"samples": [], "value": 5}])
+def test_a_new_version_without_numbers_clears_the_old_points(env, after):
+    """新的一版没有数值了：以前的点清掉（审查 B08）。"""
+    env.w.upload([health({"type": "heart_rate", "value": 62}, 1)])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM ts_points") == 1
+    env.w.upload([health(after, 2)])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM ts_points") == 0
+    env.w.upload([health({"type": "heart_rate", "value": 63}, 3)])
+    same(env)
+    assert env.scalar("SELECT value FROM ts_points") == 63
+
+
+def test_a_restored_event_comes_back(env):
+    """删了又恢复的日程：时间线、检索、事件里都回来（审查 B07）。"""
+    e = {"source": "iphone:calendar", "kind": "calendar.event", "ext_id": "E-1", "t_event_ms": DAY, "payload": {"title": "牙医复查"}}
+    for t, more in enumerate([{}, {"gone": True, "payload": {}}, {}]):
+        env.w.upload([{**e, "t_captured_ms": DAY + t, **more}])
+        env.project()
+        n = 0 if more else 1
+        assert (env.scalar("SELECT count(*) FROM events"), len(env.r.get("/v1/search", q="牙医", mode="keyword")["results"]),
+                len(env.r.get("/v1/records", kind="calendar.event")["records"])) == (n, n, n)
+    same(env)
+
+
+def message(ext_id: str, body: str | None, t: int = 0, **extra) -> dict:
+    return {"source": "mac:screen", "kind": "screen.message", "ext_id": ext_id, "t_event_ms": DAY, "t_captured_ms": DAY + t,
+            "payload": {"app": "微信", "app_id": "wx", "conversation": "群", "actor": "甲", "body": body}, **extra}
+
+
+def test_the_same_sentence_seen_again_takes_over(env):
+    """同一句话只进检索一次：留着的那条改了、删了，换成还在说这句的那条里编号最小的。"""
+    env.w.upload([message("1", "周五聚餐"), message("2", "周五聚餐"), message("3", "周五聚餐"), message("4", "别的")])
+    env.project()
+    env.w.upload([message("1", "周六聚餐", 1), message("2", None, 1, gone=True)])
+    env.project()
+    for t in ("search_docs", "chunks"):
+        assert env.scalar(f"SELECT array_agg(DISTINCT record_seq ORDER BY record_seq) FROM {t}") == [3, 4, 5]
+    same(env)
+    env.w.upload([message("4", "周五聚餐", 2)])           # 改成一样的：还是编号小的那条
+    env.project()
+    assert env.scalar("SELECT array_agg(DISTINCT record_seq ORDER BY record_seq) FROM chunks") == [3, 5]
+    same(env)
+
+
+def video(env, ext_id: str, frames: list[str], t: int = 0, **extra) -> dict:
+    sha = env.w.put_blob(f"编的 MP4 {ext_id}".encode())
+    return {"source": "mac:screen", "kind": "screen.video", "ext_id": ext_id, "t_event_ms": DAY, "t_captured_ms": DAY + t,
+            "payload": {"frames": [{"ext_id": f, "offset_index": i} for i, f in enumerate(frames)]}, "blobs": [{"sha256": sha}]} | extra
+
+
+def test_a_frame_in_two_videos(env):
+    """重新压过一次，同一帧在两段里：认后收到的那段；那段没了，退回原来的。"""
+    def where() -> str:
+        with env.pool.connection() as conn:
+            got = {f: query.frame_video(conn, "mac:screen", f) for f in ("f1", "f2", "f3")}
+        return ",".join(f + v["ext_id"] for f, v in got.items() if v)
+    env.w.upload([video(env, "A", ["f1", "f2"])])
+    env.w.upload([video(env, "B", ["f2", "f3", "f3"])])
+    env.project()
+    assert where() == "f1A,f2B,f3B" and env.scalar("SELECT count(*) FROM projection_errors") == 0
+    env.w.upload([video(env, "B", [], 1, gone=True, blobs=[])])
+    env.project()
+    assert where() == "f1A,f2A"
+    same(env)
+
+
+def test_a_frame_that_moves_to_another_ten_minutes(env):
+    """一帧的时间改到别的 10 分钟：新的 10 分钟先被别的帧碰到时也算得出来，错不记在不相干的帧上。"""
+    f = lambda x, minute, t: {"source": "mac:screen", "kind": "screen.frame", "ext_id": x, "t_event_ms": DAY + minute * 60_000, "t_captured_ms": DAY + t,      # noqa: E731
+                              "payload": {"app": "Safari", "window": x, "text": f"字{x}", "display": "1"}}
+    env.w.upload([f("a", 1, 1), f("b", 21, 1)])
+    env.project()
+    env.w.upload([f("c", 2, 1), f("b", 3, 2)])
+    run_all(env.pool, env.ctx, limit=1)
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0
+    assert env.scalar("SELECT string_agg(ext_id, '' ORDER BY t_start) FROM screen_segments") == "acb"
+    same(env)
+
+
+def test_a_broken_frame_does_not_take_its_neighbours_along(env):
+    """同一个 10 分钟里有一帧的字不是字：别的帧照样进检索。"""
+    f = lambda x, **p: {"source": "mac:screen", "kind": "screen.frame", "ext_id": x, "t_event_ms": DAY, "payload": {"app": "Safari", "window": x, "text": f"会议纪要{x}", **p}}      # noqa: E731
+    env.w.upload([f("a"), f("b", text=5, window={"x": 1}), f("c")])
+    env.project()
+    assert len(env.r.get("/v1/search", q="会议纪要", mode="keyword")["results"]) == 2
+    same(env)
+
+
+def test_a_message_written_again_keeps_the_state_of_its_turn(env):
+    """一轮答完以后，那条消息又写了一版（擦掉一处时会）：这一轮的状态还在。"""
+    m = {"source": "secretary", "kind": "chat.message", "ext_id": "m1", "t_event_ms": DAY, "payload": {"conversation_id": "c1", "turn": 1, "text": "问"}}
+    put(env, [m], SERVER)
+    put(env, [{"source": "mac:gateway", "kind": "gateway.turn", "ext_id": "c1/1", "t_event_ms": DAY,
+               "payload": {"conversation": "c1", "turn": 1, "status": "done", "question": "问", "answer": "答", "codes": []}}], GATEWAY)
+    env.project()
+    put(env, [{**m, "payload": {**m["payload"], "text": "改过"}}], SERVER)
+    env.project()
+    assert env.scalar("SELECT status FROM chat_turns") == "done"
+    same(env)
+
+
+def test_codes_of_a_turn_when_another_device_writes_it(env):
+    """别的设备写的一版不清掉网关记的代号。"""
+    turn = {"source": "mac:gateway", "kind": "gateway.turn", "ext_id": "c1/1", "t_event_ms": DAY, "payload": {
+        "conversation": "c1", "turn": 1, "status": "done", "question": "问", "answer": "答", "codes": [{"code": "<人物1>", "category": "人物", "value": "甲乙丙", "turn": 1}]}}
+    put(env, [turn], GATEWAY)
+    env.project()
+    put(env, [{**turn, "payload": {**turn["payload"], "codes": []}}], env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'"))
+    env.project()
+    assert env.scalar("SELECT value FROM gateway_codes") == "甲乙丙"
+    same(env)
+
+
+def test_an_errand_record_that_is_gone(env):
+    """办的事里有一条来源说删了：那一篇照剩下的写，不出错。"""
+    r = lambda x, t, **e: {"source": "mac:errand", "kind": "errand.said", "ext_id": f"run/{x}", "t_event_ms": DAY, "t_captured_ms": DAY + t, "payload": {"said": f"帮我填{x}"}, **e}      # noqa: E731
+    env.w.upload([r("表一", 1), r("表二", 1)])
+    env.project()
+    env.w.upload([r("表二", 2, gone=True, payload={})])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0
+    assert [("表一" in b, "表二" in b) for b in [env.scalar("SELECT body FROM search_docs WHERE kind = 'errand.doc'")]] == [(True, False)]
+    same(env)
+
+
+POISON = {"samples": [{"t_ms": 1e300, "value": 1}]}       # 收得下、投不了
+
+
+def test_a_version_that_cannot_be_projected(env):
+    """新的一版投不出来：旧的那版的点不留着冒充现在的；错记在现在这版上；再来一版好的，错也清掉。"""
+    env.w.upload([health({"value": 62}, 1)])
+    env.project()
+    env.w.upload([health(POISON, 2)])
+    env.project()
+    assert env.scalar("SELECT count(*) FROM ts_points") == 0
+    assert env.scalar("SELECT array_agg(record_seq) FROM projection_errors WHERE name = 'timeseries'") == [2]
+    same(env)
+    env.w.upload([health({"value": 64}, 3)])
+    env.project()
+    assert env.scalar("SELECT value FROM ts_points") == 64 and env.scalar("SELECT count(*) FROM projection_errors") == 0
+    same(env)
+
+
+# ───────────── 随机 ─────────────
+
+def pool(env, rng: random.Random) -> list[tuple[str, list[dict]]]:
+    """每条记录：（谁写，它能说的几种样子）。"""
+    audio = [env.w.put_blob(f"编的录音 {i}".encode()) for i in range(2)]
+    jpeg = env.w.put_blob("编的截图".encode())
+    ld = '<script type="application/ld+json">{"@type": "Order", "orderNumber": "%s", "seller": "书店"}</script>'
+    mails = [env.w.put_blob(make_eml(s, "正文", html=f"<p>x</p>{ld % s}" if s != "没有订单" else None, message_id=f"<{i}@example.com>"))
+             for i, s in enumerate(("订单甲", "订单乙", "没有订单"))]
+    out = []
+    add = lambda who, base, ways: out.append((who, [{**base, "t_event_ms": DAY, **w} for w in ways]))      # noqa: E731
+    gone = {"payload": {}, "gone": True}
+    for i in range(3):
+        add(None, {"source": "iphone:notes", "kind": "note", "ext_id": f"n{i}"},
+            [{"payload": {"text": x}} for x in ("买牛奶", "买咖啡")] + [{"payload": {}}, {"payload": {"lat": 51.5, "lon": -0.1}}, gone])
+        add(None, {"source": "iphone:health", "kind": "health.sample", "ext_id": f"h{i}"},
+            [{"payload": p} for p in ({"value": 1}, {"value": 2, "type": "x"}, {"samples": [{"t_ms": DAY, "value": 3}, {"t_ms": DAY + 5, "value": 4}]},
+                                      {"metrics": {"a": 1, "b": 2}}, {"note": "没有数"}, POISON)] + [gone])
+        add(None, {"source": "iphone:calendar", "kind": "calendar.event", "ext_id": f"e{i}"},
+            [{"payload": {"title": "牙医"}}, {"payload": {"title": "牙医"}, "tz_offset_min": 60}, {"payload": {"title": "体检"}, "t_event_ms": DAY + 86_400_000}, gone])
+        add(None, {"source": "mac:screen", "kind": "screen.frame", "ext_id": f"f{i}"},
+            [{"payload": {"app": a, "window": "w", "text": x, "display": "1"}, "t_event_ms": DAY + t, **b} for a, x, t, b in (
+                ("Safari", "第一行\n第二行", i * 1000, {}), ("Safari", "第一行\n第二行", i * 1000, {"blobs": [{"sha256": jpeg}]}), ("微信", "聊天", i * 1000, {}),
+                ("Safari", "挪走了", 900_000 + i * 1000, {}))] + [gone])
+        add(None, {"source": "mac:screen", "kind": "screen.message", "ext_id": f"m{i}"},
+            [{"payload": message("", b)["payload"]} for b in ("周五聚餐", "周六聚餐", None)] + [gone])
+        add(None, {"source": "mac:screen", "kind": "screen.video", "ext_id": f"v{i}"},
+            [{k: video(env, f"v{i}", fs)[k] for k in ("payload", "blobs")} for fs in (["f0", "f1"], ["f1", "f2"], ["f2"])] + [gone])
+        add(None, {"source": "imap:x", "kind": "email", "ext_id": f"mail{i}"}, [{"payload": {}, "blobs": [{"sha256": s}]} for s in mails] + [{"payload": {}}, gone])
+        add(None, {"source": "iphone:voice", "kind": "voice.memo", "ext_id": f"vm{i}"},
+            [{"payload": {"duration_s": 3}, "blobs": [{"sha256": s}]} for s in audio] + [{"payload": {"duration_s": 3}}, gone])
+        add(None, {"source": "mac:errand", "kind": "errand.said", "ext_id": f"run{i % 2}/{i}"}, [{"payload": {"said": x}} for x in ("填表", "再填一张")] + [gone])
+        turn = lambda s, v: {"conversation": "c", "turn": i + 1, "status": s, "question": "问", "answer": "答", "codes": [  # noqa: E731,B023
+            {"code": f"<人物{i}>", "category": "人物", "value": v, "turn": i + 1}]}  # noqa: B023
+        add(GATEWAY, {"source": "mac:gateway", "kind": "gateway.turn", "ext_id": f"c/{i + 1}"}, [{"payload": turn(s, v)} for s, v in (("sent", "甲"), ("done", "甲"), ("failed", "乙"))])
+        add(SERVER, {"source": "secretary", "kind": "chat.message", "ext_id": f"msg{i}"},
+            [{"payload": {"conversation_id": "c", "turn": i + 1, "text": x}} for x in ("问一", "问二")])
+        add(SERVER, {"source": "secretary", "kind": "chat.reminder", "ext_id": f"rem{i}"},
+            [{"payload": {"conversation_id": "c", "text": "交房租", "due_ms": DAY, "tz": "Europe/London", "status": s, "fired_ms": None, "origin": "asked"}}
+             for s in ("active", "done", "cancelled")])
+    add(SERVER, {"source": "secretary", "kind": "chat.conversation", "ext_id": "c"}, [{"payload": {"conversation_id": "c", "title": x}} for x in ("一", "二")])
+    rng.shuffle(out)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_ledger(env, seed):
+    rng = random.Random(seed)
+    stranger = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    things = pool(env, rng)
+    sent: list[dict] = []
+    for _ in range(60):
+        part: dict[str | None, list[dict]] = {}
+        for who, ways in rng.choices(things, k=rng.randrange(1, 6)):
+            if who and rng.random() < 0.15:
+                who = stranger                      # 别的设备写的一版：入口、网关的表不认
+            part.setdefault(who, []).append({**rng.choice(ways), "t_captured_ms": DAY + rng.randrange(40) * 1000})
+        if sent and rng.random() < 0.4:
+            part.setdefault(None, []).extend(rng.sample(sent, min(3, len(sent))))        # 重传
+        sent += part.get(None, [])
+        for who, recs in part.items():
+            put(env, recs, who)
+        if rng.random() < 0.6:
+            run_all(env.pool, env.ctx, rng.sample(REGISTRY, rng.randrange(1, len(REGISTRY))), limit=rng.choice([1, 2, 7, 500]))
+    assert env.scalar("SELECT count(*) FROM records") > 120
+    same(env)
+    full = [t for t in ("ts_points", "events", "search_docs", "chunks", "screen_segments", "screen_frame_video", "voice_transcripts", "gateway_codes",
+                        "chat_turns", "name_texts") if env.scalar(f"SELECT count(*) FROM {t}")]
+    assert len(full) >= 8           # 不是拿空表对空表

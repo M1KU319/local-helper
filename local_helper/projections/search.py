@@ -25,12 +25,13 @@ BUCKET_DOCS = [screen.SEGMENT, describe.DESCRIPTION, summary.HOUR, summary.DAY, 
 
 class SearchProjector(Projector):
     name = "search"
-    version = 9              # 6：办的事一件一篇（errand.py）；7：那一篇里加上办完了没有；8：加上问 Gemini 的；9：重建时总结不再丢（summary.starts）
+    version = 10             # 9：重建时总结不再丢（summary.starts）；10：改回旧值、删了又恢复的也收得到（总账的版本规则），邮件正文换了提取的写法（textview.py）
     tables = ("search_docs",)
 
     def __init__(self) -> None:
         self._buckets = screen.Touched()     # 要重算的 10 分钟：屏幕帧、口述备忘碰到的，新写好描述、总结、文字的
         self._errands = errand.Touched()     # 要重做的那几件事
+        self._said = screen.Said()           # 要重新挑由哪条占着的那几句消息
 
     def fingerprint(self, ctx: Ctx) -> str:
         return f"screen={screen.SEGMENTER}"
@@ -46,6 +47,7 @@ class SearchProjector(Projector):
             return
         if rec["kind"] == screen.MESSAGE:
             cur.execute("DELETE FROM search_docs WHERE kind = %s AND record_seq = ANY(%s)", (screen.MESSAGE, seqs))
+            self._said.add_versions(cur, seqs)
             return
         if rec["kind"] == voice.MEMO:     # 转出的文字那一条在 flush 里跟着重算
             self._buckets.add_versions(cur, seqs)
@@ -76,18 +78,26 @@ class SearchProjector(Projector):
             cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = ANY(%s) AND t_event >= %s"
                         " AND t_event < %s", (source_id, BUCKET_DOCS, start, start + screen.BUCKET))
             segs = screen.segments(cur, source_id, start)
-            for s in segs:
-                self._insert(cur, *s.doc())
-            for d in describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start, True):
+            docs = [s.doc() for s in segs] + describe.docs(cur, segs) + summary.docs(cur, source_id, start) + voice.docs(cur, source_id, start, True)
+            # 时间改到这个 10 分钟里来的：原来那个 10 分钟里的先去掉（同 screen.py 的片段表）
+            cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s)",
+                        (source_id, BUCKET_DOCS, [d[0]["ext_id"] for d in docs]))
+            for d in docs:
                 self._insert(cur, *d)
         if ids := self._errands.take():
             cur.execute("DELETE FROM search_docs WHERE kind = %s AND ext_id = ANY(%s)", (errand.DOC, ids))
             for d in errand.docs(cur, ids):
                 self._insert(cur, *d)
+        said, heads = self._said.take(cur)
+        for source_id, key in said:
+            cur.execute("DELETE FROM search_docs WHERE source_id = %s AND kind = %s AND ext_id = %s", (source_id, screen.MESSAGE, key))
+        for h in heads:
+            self._insert(cur, *screen.message_doc(h))
 
     def discard(self) -> None:
         self._buckets.clear()
         self._errands.take()
+        self._said.clear()
 
     def touch(self, source_id: str, bucket: datetime) -> None:
         self._buckets.add_bucket(source_id, bucket)

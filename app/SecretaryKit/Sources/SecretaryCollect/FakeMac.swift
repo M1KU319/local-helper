@@ -3,9 +3,8 @@ import SecretaryCore
 
 /// 假的 Mac：照 `local_helper/ingest.py` 的规矩收记录（测试和演示用）。
 ///
-/// 同一条 = 同一个 `(source, kind, ext_id)`。来了一版：同一个 `t_captured_ms`、内容一样的已经有了，是重传，不存；
-/// 读到的时间不晚于它的那些版里最新的一版内容一样，是没变，不存；别的都存。内容是除了 `t_captured_ms` 以外的全部。
-/// 现在的一版是读到的时间最晚的，同一时刻的取后到的：晚到的旧版盖不了新版，删了又出现的活过来。
+/// 同一条 = 同一个 `(source, kind, ext_id)`，存哪几版见 `hear`。现在的一版是读到的时间最晚的，同一时刻的取后到的：
+/// 晚到的旧版盖不了新版，删了又出现的活过来。
 public actor FakeMac: BatchUploader {
     public enum Mode: Sendable {
         case accept
@@ -61,8 +60,10 @@ public actor FakeMac: BatchUploader {
     /// 现在这台“手机”配对得来的设备编号，和每条录音是哪一台送的：文字只答自己送的（接口 3.8）。
     var device = 1
     var senders: [String: Set<Int>] = [:]
-    /// 每条的各个版本，按收到的顺序。
+    /// 每条的各个版本，按存下的顺序。
     public private(set) var versions: [Key: [CollectRecord]] = [:]
+    /// 每条说过的每一次（没变的也记着），按读到的时间、谁先到排。
+    private var said: [Key: [Said]] = [:]
     /// 成功收下的批数、每批几条。
     public private(set) var batches: [Int] = []
     /// 收下的每一条的原文，按收到的顺序。
@@ -232,9 +233,9 @@ public actor FakeMac: BatchUploader {
         for r in decoded {
             let key = Key(source: r.source, kind: r.kind, extID: r.extID)
             if r.kind == "voice.memo" { senders[r.extID, default: []].insert(device) }
-            guard Self.isNew(r, among: versions[key] ?? []) else { continue }
-            versions[key, default: []].append(r)
-            new += 1
+            let stored = Self.hear(r, &said[key, default: []])
+            versions[key, default: []] += stored
+            if !stored.isEmpty { new += 1 }
         }
         batches.append(records.count)
         received += records
@@ -245,7 +246,7 @@ public actor FakeMac: BatchUploader {
             try handle.write(contentsOf: records.reduce(Data()) { $0 + $1 + Data([0x0A]) })
             try handle.close()
         }
-        return BatchReceipt(records: records.count, new: new)
+        return BatchReceipt(records: records.count, new: new, same: records.count - new)
     }
 
     // MARK: - 口述备忘的文字（接口 3.8）
@@ -297,11 +298,25 @@ public actor FakeMac: BatchUploader {
         versions.enumerated().max { ($0.element.tCapturedMs, $0.offset) < ($1.element.tCapturedMs, $1.offset) }?.element
     }
 
-    /// 来的这一版要不要存。
-    static func isNew(_ r: CollectRecord, among versions: [CollectRecord]) -> Bool {
-        let same = content(r)
-        if versions.contains(where: { $0.tCapturedMs == r.tCapturedMs && content($0) == same }) { return false }
-        return latest(versions.filter { $0.tCapturedMs <= r.tCapturedMs }).map(content) != same
+    /// 来源说的一次；`own`：存成了一版。
+    struct Said {
+        var record: CollectRecord
+        var own: Bool
+    }
+
+    /// 来源又说了一次，返回要存的版。规则和总账的一样（local_helper/ingest.py 的 `History`，例子在 tests/vectors/versions.json）：
+    /// 同一刻说过一样的，是重传；和不晚于它的里头最新的那次一样，没变；别的存成一版。它插在一次“没变”前面时，来源那时候是又变回去了，
+    /// 那一次也补一版；那一刻后来又改了的不用补。
+    static func hear(_ r: CollectRecord, _ said: inout [Said]) -> [CollectRecord] {
+        func t(_ i: Int) -> Int { said[i].record.tCapturedMs }
+        guard !said.contains(where: { $0.record.tCapturedMs == r.tCapturedMs && content($0.record) == content(r) }) else { return [] }
+        let i = said.firstIndex { $0.record.tCapturedMs > r.tCapturedMs } ?? said.count
+        let own = i == 0 || content(said[i - 1].record) != content(r)
+        said.insert(Said(record: r, own: own), at: i)
+        let after = i + 1
+        guard own, after < said.count, !said[after].own, after + 1 == said.count || t(after + 1) != t(after) else { return own ? [r] : [] }
+        said[after].own = true
+        return [r, said[after].record]
     }
 
     /// 一共几版（重复的不算）。
@@ -309,9 +324,11 @@ public actor FakeMac: BatchUploader {
         versions.values.reduce(0) { $0 + $1.count }
     }
 
+    /// 除了读到的时间以外的全部。附件的先后不算。
     static func content(_ r: CollectRecord) -> CollectRecord {
         var r = r
         r.tCapturedMs = 0
+        r.blobs?.sort { ($0.sha256, $0.role, $0.name, $0.mime) < ($1.sha256, $1.role, $1.name, $1.mime) }
         return r
     }
 }

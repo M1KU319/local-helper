@@ -564,10 +564,12 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     out = []
     plan = r.get("plan")
     if plan:
+        gap = f"（没说上午还是下午，中间 {_span(*plan['gap'])} 没查）" if plan.get("gap") else ""
         lines = ["搜的词：" + "、".join(plan["keywords"]) if plan["keywords"] else "没定关键词，只按意思搜了你这句话",
                  *(["记录里可能的别的写法，也搜了：" + "、".join(plan["also"])] if plan.get("also") else []),
-                 (f"时间：{_span(plan['from'], plan['to'])}" + (f"（照你说的「{plan['said']}」算的）" if plan.get("said") else ""))
-                 if plan["from"] or plan["to"] else "没限定时间"]
+                 (f"时间：{_span(plan['from'], plan['to'])}{gap}" + (f"（照你说的「{plan['said']}」算的）" if plan.get("said") else ""))
+                 if plan["from"] or plan["to"] else "没限定时间",
+                 *(f"没查全：{x}" for x in r.get("missing", ()))]
         if "found" in r:
             found, total = r["found"], r.get("found_total", len(r["found"]))
             lines.append(f"找到 {total} 条，用了 {len(found)} 条（资料最多给本地模型 2 万字，装不下的没用上）"
@@ -658,6 +660,8 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
     if kept is None:          # 没另外摘（入口以外问的没有这一步：remind_check 也没有）
         lines = ["没有当成要记住的事：本地模型判断你这句话里没有以后一直用得上的事，话里也没有“记住”“以后都”这类字"
                  ] if r.get("remind_check") is not None else []
+    elif kept["error"] == "cancelled":
+        lines = ["你点了停止：有没有要记住的事没看完，什么都没记"]
     elif kept["error"]:
         lines = [f"看了有没有要记住的事：{BECAUSE_REMEMBER[kept['because']]}", "没能检查（出错了），什么都没记"]
     else:

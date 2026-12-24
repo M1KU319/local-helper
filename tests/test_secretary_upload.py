@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from test_secretary import Lh
+from test_secretary import Lh, revoke
 
 from local_helper import erase
 from local_helper.blobstore import blob_key
@@ -168,7 +168,7 @@ def test_batch_with_files(lh, env):
     assert (e.value.status, e.value.body["error"], e.value.body["missing"]) == (409, "missing_blobs", [sb])
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'voice.memo'") == 0
     c.put_file(b, "audio/mp4")
-    assert c.upload(recs) == {"records": 2, "new": 2, "refused": 0}
+    assert c.upload(recs) == {"records": 2, "new": 2, "same": 0, "refused": 0}
     env.project()
     hits = env.r.get("/v1/search", q="水电费", mode="keyword")["results"]
     assert [(h["kind"], h["ext_id"]) for h in hits] == [("voice.memo", "M-1")]
@@ -187,13 +187,13 @@ def test_erased_window_refuses_the_memo_and_sweeps_the_file(lh, env):
     data = os.urandom(3000)
     sha = c.put_file(data, "audio/mp4")
     assert stored(env, sha)
-    assert c.upload([memo("M-9", sha)]) == {"records": 1, "new": 0, "refused": 1}
+    assert c.upload([memo("M-9", sha)]) == {"records": 1, "new": 0, "same": 0, "refused": 1}
     assert not env.ctx.blobs.has(blob_key(sha))
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'voice.memo' AND erased_by IS NULL") == 0
     # 窗外的照收
     other = os.urandom(3000)
     s2 = c.put_file(other, "audio/mp4")
-    assert c.upload([memo("M-10", s2, T + 3_600_000)]) == {"records": 1, "new": 1, "refused": 0}
+    assert c.upload([memo("M-10", s2, T + 3_600_000)]) == {"records": 1, "new": 1, "same": 0, "refused": 0}
     assert stored(env, s2)
 
 
@@ -316,7 +316,7 @@ def test_revoking_a_device_cleans_up_its_files(lh, env):
     s_lonely, s_used = phone.put_file(lonely), phone.put_file(used)
     phone.upload([memo("M-1", s_used)])
     s_mac = mac.put_file(macs)
-    assert cli.revoke(env.pool, phone.device_id)
+    revoke(env, phone.device_id)
     lh.wait(lambda: not env.ctx.blobs.has(blob_key(s_lonely)))
     assert parts(env) == [] and env.scalar("SELECT count(*) FROM uploads") == 0
     assert stored(env, s_used) and stored(env, s_mac)

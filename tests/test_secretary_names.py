@@ -13,7 +13,7 @@ from test_secretary_learn import learns
 from test_secretary_memory import fact, say as tell
 from test_secretary_proactive import proactive
 
-from local_helper import erase
+from local_helper import erase, handfile
 from local_helper.pseudonym import Dictionary
 from local_helper.secretary import LEARN, decisions, names
 from local_helper.secretary.client import ApiError, follow
@@ -192,10 +192,11 @@ def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
     lh.app.write([decisions.record(decisions.NAME, f"「{n}」谁都知道（{k}），不换成代号", decisions.FOUND, "以前的理由", by=decisions.MODEL,
                                    conversation_id=None, model="m", prompt="name-2+name-look-2",
                                    detail={"name": n, "verdict": "公开", "kind": k, "count": 3, "days": ["2026-12-08"], "found": [], "first": "公开",
-                                           "look": {"what": "有名", "open": True, "tied": False}}) for n, k in old.items()])
+                                           "look": {"what": "有名", "open": True, "tied": False}}) for n, k in old.items()], since=None)
     path = Path(lh.settings.dictionary)
-    keep = "".join(f"- {n}\n" for n in old if n not in ("余姚", "Didsbury"))              # 余姚他删了，Didsbury 他挪到了人物
-    path.write_text(path.read_text().replace("- Croydon\n", f"- Croydon\n{keep}").replace("- 张三\n", "- 张三\n- Didsbury\n"))
+    assert names.tend(lh.app) and len(words(lh).keep) == 8
+    path.write_text(path.read_text().replace("- 余姚\n", "").replace("- Didsbury\n", "")                    # 余姚他删了，Didsbury 他挪到了人物
+                    .replace("- 张三\n", "- 张三\n- Didsbury\n"))
     assert len(words(lh).keep) == 6
     lh.local.answers[JUDGE] = answers({n: {"what": "一个地方", "kind": "地点", "verdict": "公开"} for n in old})
     lh.local.answers[LOOK] = {"what": "很有名", "open": "知道", "tied": False}
@@ -331,7 +332,8 @@ def test_user_rows_always_win(lh, env):
                                        "灰雁": {"what": "他公司的项目", "kind": "项目", "verdict": "隐私"}})
     lh.judge()
     assert words(lh).entries[-1] == ("公司", ["青石科技"]) and words(lh).counted == ["白鹭"]
-    path.write_text("# 词典\n\n## 人物\n\n- 张三\n- 白鹭 | 小白\n\n## 待确认\n\n- 蓝鲸计划\n- 灰雁（7 次）\n")   # 挪了白鹭、删了青石科技
+    path.write_text("# 词典\n\n## 人物\n\n- 张三\n- 白鹭 | 小白\n\n## 待确认\n\n- 蓝鲸计划\n- 灰雁（7 次）\n\n"   # 挪了白鹭、删了青石科技
+                    + handfile.mark(*handfile.versions(path.read_text())) + "\n")
     seen(env, "蓝鲸计划", "蓝鲸计划延期了", day=12)
     lh.judge()
     d = words(lh)
@@ -468,9 +470,9 @@ def test_answers_no_and_edit(lh, env):
     ln = lh.wait(lambda: [x for x in learns(env) if x["word"] == "松针"])[0]
     path = Path(lh.settings.dictionary)
     path.write_text(path.read_text().replace("- 松针（2 次）\n", "").replace("- 张三\n", "- 张三\n- 松针\n"))
-    before = path.read_text()
+    before = handfile.bare(path.read_text())
     c.learn(ln["learn_id"], answer="no")
-    assert path.read_text() == before
+    assert handfile.bare(path.read_text()) == before
 
 
 def test_name_questions_do_not_reach_the_habit_learner(lh, env):
@@ -512,7 +514,7 @@ def test_erase(lh, env):
     t = datetime.fromtimestamp(ms("2026-12-08T08:00:00") / 1000, timezone.utc)
     scope = erase.Scope(t - timedelta(minutes=1), t + timedelta(minutes=1), source="iphone:notes")
     with env.pool.connection() as conn:
-        assert erase.report(erase.plan(conn, scope))["records"]["chat.decision"] == 1
+        assert erase.report(erase.plan(conn, scope, env.ctx.blobs))["records"]["chat.decision"] == 1
     erase.execute(env.pool, env.ctx.blobs, scope, by="测试", screenpipe=None)
     assert judged(env) == [] and ("机构", ["蓝湖诊所"]) in words(lh).entries
     assert env.scalar("SELECT count(*) FROM records WHERE kind = %s AND erased_by IS NULL", LEARN) == 0

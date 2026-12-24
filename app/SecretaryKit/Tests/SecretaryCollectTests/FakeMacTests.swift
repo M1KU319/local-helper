@@ -19,6 +19,45 @@ struct FakeMacTests {
 
     var now: CollectRecord? { get async { await mac.current.values.first } }
 
+    /// 和总账同一份例子（tests/vectors/versions.json，后台那头是 tests/test_versions.py）：每条算不算新的、最后几版、现在是哪一版；
+    /// 全部再送一遍，一版都不多。
+    @Test func storesTheSameVersionsAsTheLedger() async throws {
+        struct Case: Decodable {
+            var name: String
+            var records: [[String: JSONValue]]
+            var new: [Bool]
+            var versions: Int
+            var current: Int
+            var current_t_captured_ms: Int
+        }
+        struct Vectors: Decodable {
+            var base: [String: JSONValue]
+            var files: [String: String]
+            var cases: [Case]
+        }
+        let file = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "tests/vectors/versions.json")
+        let v = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: file))
+        #expect(v.cases.count >= 25)
+        for c in v.cases {
+            let mac = FakeMac()
+            for (sha, text) in v.files {
+                let data = Data(text.utf8)
+                _ = try await mac.put(sha, BlobChunk(offset: 0, size: data.count, mime: "application/pdf", data: data))
+            }
+            let records = c.records.map { JSONValue.object(v.base.merging($0) { $1 }) }
+            for (r, new) in zip(records, c.new) {
+                #expect(try await mac.upload([CollectRecord.encoder().encode(r)]).new == (new ? 1 : 0), "\(c.name)")
+            }
+            var want = try JSONDecoder().decode(CollectRecord.self, from: JSONEncoder().encode(records[c.current]))
+            want.tCapturedMs = c.current_t_captured_ms
+            #expect(await mac.current.values.first == want, "\(c.name)")
+            #expect(await mac.versionCount == c.versions, "\(c.name)")
+            for r in records { #expect(try await mac.upload([CollectRecord.encoder().encode(r)]).new == 0, "\(c.name)") }
+            #expect(await mac.versionCount == c.versions, "\(c.name)")
+        }
+    }
+
     /// 改过去又改回来：三版都存，现在的是第三版。
     @Test func changedBackIsAThirdVersion() async throws {
         try await send(record("甲", at: 1), record("乙", at: 2), record("甲", at: 3))

@@ -181,21 +181,19 @@ def last_checked(conn, item: Item) -> datetime | None:
 
 def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
     """看一条：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
-    写成了才推送。用到的资料、读给模型的“以前说过的”在这期间被带 --turns 的删除删了（写的时候拿着收件的锁查，
-    erase.touches_erased、拒收名单）：
-    这一次作废，消息、留底、推送都没有，返回 False。"""
+    写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
+    返回 False，下一次心跳再看。"""
     vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
-    since = last or now - item.every
-    rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": since.isoformat(), "plan": None,
+    start = last or now - item.every
+    rec = {"item_id": item.id, "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
            "found": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
-    read: list[tuple[str, str]] = []   # 读给模型的“以前说过的”：其中一条这期间被删了也作废（读之前出的错：没有）
     try:
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, preview=True)
         look = {"usage": rec["usage"]}
-        prep = gw.look(f"{item.what}（只看 {since.astimezone():%m-%d %H:%M} 以后的）", now, look)
+        prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look)
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"])
         with app.pool.connection() as conn:
             said = conn.execute(
@@ -203,10 +201,9 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
                 " AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, item.id, SAID)
             ).fetchall()
             hs = memory.for_model(memory.habits(conn))      # 只给模型看的那几条（程序照办的不给）
-        read = [(PROACTIVE, r["ext_id"]) for r in said]
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": (CHECK_H if hs else CHECK).format(
-            what=item.what, every=item.every_said, now=day_time(now), last=day_time(since.astimezone()),
+            what=item.what, every=item.every_said, now=day_time(now), last=day_time(start.astimezone()),
             materials="\n".join(f"- {m}" for m in prep["materials"]) or "（没有）",
             said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['t']}" for r in reversed(said)) or "（没有）",
             habits=memory.block(hs))}], 1024, schema=CHECK_SCHEMA_H if hs else CHECK_SCHEMA)
@@ -220,20 +217,20 @@ def check(app, item: Item, now: datetime, last: datetime | None) -> bool:
             audit = _audit(item, now, rec, t0)
             told = decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"], vision.model,
                                   rec["prompt"], audit["t_event_ms"])
-            app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), extra={"check_id": item.id},
+            app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), since=top, extra={"check_id": item.id},
                     also=[audit, decisions.follow(told, memory.pick(ans.get("habit"), memory.offered(hs)))],
-                    found=(rec["found"], top), message_id=rec["message_id"], read=read)
+                    message_id=rec["message_id"])
         else:
-            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top), read=read)
+            app.write([_audit(item, now, rec, t0)], since=top)
     except Erased:
-        log.info("看清单「%s」：用到的资料刚被彻底删了，这一次作废", item.id)
+        log.info("看清单「%s」：看的时候有记录被彻底删了，这一次作废", item.id)
         return False
     except Exception as e:
         rec.update(error=error_text(e), message_id=None)           # 出错时消息没写成（消息和留底同一批写）
         try:
-            app.write([_audit(item, now, rec, t0)], found=(rec["found"], top), read=read)
+            app.write([_audit(item, now, rec, t0)], since=top)
         except Erased:                               # 留底作废（出错原因里可能抄着读过的话）；出的错照样报
-            log.info("看清单「%s」：用到的资料刚被彻底删了，这一次的留底不写", item.id)
+            log.info("看清单「%s」：看的时候有记录被彻底删了，这一次的留底不写", item.id)
         raise
     return bool(rec["tell"])
 
@@ -345,6 +342,8 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     心跳循环带着整个入口退出，launchd 重新拉起来。做完写一条 audit.beat（这一次的结果），返回它。
     时段外也读回记忆的两个文件（memory.sync）：你夜里改的，下一轮就用上。"""
     app.sync_memory()
+    if app.ctx.vision is not None:
+        app.fill_memory()                              # 时段、每天几条照习惯定：刚写的习惯要先认出来
     lim = limits(app)
     if not force and not in_window(lim.window, now):
         return None
@@ -408,7 +407,8 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         except Exception as e:  # noqa: BLE001 —— 告诉用户，接着做下一件
             app.job_error(name, label, e)
     out.update(left=left(app, now, lim.daily), took_ms=round((time.monotonic() - t0) * 1000))
-    app.write([ledger.record(AUDIT_BEAT, beat_id or f"timer-{ledger.now_ms()}", out, int(now.timestamp() * 1000))])
+    app.write([ledger.record(AUDIT_BEAT, beat_id or f"timer-{ledger.now_ms()}", out, int(now.timestamp() * 1000))],
+              since=None)                            # 只有几个数、习惯的编号和后台的毛病（投影器、常驻任务、清单哪一行写错）
     f = out["followups"]
     log.info("心跳（%s）：跟进到点 %d 条、发了 %d 条、悄悄完成 %d 条；系统问题新说了 %d 个、好了 %d 个；清单看了 %d 条、说了 %d 条；"
              "今天还能说 %d 条；用了 %.1f 秒", "手工" if force else "定时", f["due"], f["sent"], f["done"],

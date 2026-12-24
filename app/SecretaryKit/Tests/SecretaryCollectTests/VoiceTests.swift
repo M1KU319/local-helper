@@ -293,7 +293,7 @@ struct UploadVectorTests {
 
         func upload(_ records: [Data]) async throws -> BatchReceipt {
             let r = try next("POST", "/v1/batches", JSONSerialization.jsonObject(with: BatchBody.json(records)))!["body"] as! [String: Any]
-            return BatchReceipt(records: r["records"] as! Int, new: r["new"] as! Int, refused: r["refused"] as! Int)
+            return BatchReceipt(records: r["records"] as! Int, new: r["new"] as! Int, same: r["same"] as! Int, refused: r["refused"] as! Int)
         }
     }
 

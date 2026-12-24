@@ -12,7 +12,7 @@
     和跟进、清单的消息一样守时段和每天的条数（heartbeat.left）。
   · 答（answer，PATCH /v1/learn/{id}）：是 → 记一条习惯（origin learned，指到这次问和那条更正）进「我的习惯.md」，
     写一条决定记录（remember）；改一下再记 → 照你改的字记；不是 → 记下你不要，同样的以后不再问。
-    记下的习惯下一次读回时（下一轮、下一次心跳）本地模型填 values，顺带认它管不管得到程序定的那几样（rules.py）。
+    记下的习惯随后由后台的本地模型填 values（memory.fill），顺带认它管不管得到程序定的那几样（rules.py）。
 留底：每看完一条更正写一条 audit.learn（ext_id 是更正的编号）：为什么问、没问，模型的草稿、提示词版本、用时。
 本地模型出错：不写留底，往上抛（心跳告诉你），下次心跳再看这一条。
 每次问写一条 chat.learn（ext_id 是它自己的编号）：pending（还没发）→ asked（发了，带消息编号）→ yes / edited / no。
@@ -29,6 +29,7 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
+from .. import erase
 from ..gateway import Erased
 from ..vision import BadAnswer, schema
 from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, SERVER, SOURCE, corrections, decisions, ledger, memory, when
@@ -127,29 +128,35 @@ def asks(c: dict) -> bool:
 
 
 def consider(app, now: datetime) -> int:
-    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。"""
+    """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。看的时候有记录被彻底删了：停下，没写的
+    下次心跳再看。"""
     vision, made = app.ctx.vision, 0
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         seen = {r["ext_id"] for r in conn.execute(
             "SELECT DISTINCT ext_id FROM records WHERE source_id = %s AND kind = %s", (SOURCE, AUDIT_LEARN))}
         todo = sorted((r for r in corrections.heads(conn, " AND (r.payload->>'counts')::boolean")
                        if asks(r["payload"]) and r["payload"]["status"] == "done" and r["ext_id"] not in seen),
                       key=lambda r: r["payload"]["created_ms"])
     for r in todo:
-        made += _one(app, vision, r, now)
+        try:
+            made += _one(app, vision, r, since)
+        except Erased:
+            break
     return made
 
 
-def _one(app, vision, r: dict, now: datetime) -> int:
+def _one(app, vision, r: dict, since: int) -> int:
+    """since：读这些更正以前总账的最大编号。"""
     c, cid, t0 = r["payload"], r["ext_id"], time.monotonic()
     rec = {"correction_id": cid, "trigger": None, "previous": None, "drafted": None, "learn_id": None, "skipped": None,
            "model": None, "prompt": None, "usage": None, "took_ms": None}
     with app.pool.connection() as conn:
         d = _decision(conn, c["decision_id"])
-        since = c["created_ms"] - int(AGAIN.total_seconds() * 1000)
+        start = c["created_ms"] - int(AGAIN.total_seconds() * 1000)
         same = [x for x in corrections.heads(conn, " AND (r.payload->>'counts')::boolean AND r.payload->>'point' = %s"
                                              " AND r.payload->>'action' = %s", (c["point"] or "", c["action"]))
-                if asks(x["payload"]) and x["payload"]["status"] == "done" and x["ext_id"] != cid and since <= x["payload"]["created_ms"] <= c["created_ms"]]
+                if asks(x["payload"]) and x["payload"]["status"] == "done" and x["ext_id"] != cid and start <= x["payload"]["created_ms"] <= c["created_ms"]]
         learns = [x["payload"] for x in heads(conn)]
         active = [e["line"] for e in memory.active(conn, (HABIT,))]
         prev = max(same, key=lambda x: x["payload"]["created_ms"]) if same else None
@@ -185,16 +192,17 @@ def _one(app, vision, r: dict, now: datetime) -> int:
                 "point": c["point"], "action": c["action"], "status": "pending", "message_id": None, "habit_id": None,
                 "answered": None, "created_ms": t, "model": vision.model, "prompt": PROMPT_VERSION}, t)
             rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-            app.write([learn, ledger.record(AUDIT_LEARN, cid, rec, t)])
+            app.write([learn, ledger.record(AUDIT_LEARN, cid, rec, t)], since=since)
             return out
     rec["took_ms"] = round((time.monotonic() - t0) * 1000)
-    app.write([ledger.record(AUDIT_LEARN, cid, rec, ledger.now_ms())])
+    app.write([ledger.record(AUDIT_LEARN, cid, rec, ledger.now_ms())], since=since)
     return out
 
 
 def send(app, now: datetime, room) -> int:
     """发还没发的“以后都这样吗”。room()：今天还能发几条（heartbeat.left）。返回发了几条。"""
     with app.pool.connection() as conn:
+        since = erase.ledger_top(conn)
         todo = sorted((r for r in heads(conn) if r["payload"]["status"] == "pending"), key=lambda r: r["payload"]["created_ms"])
     sent = 0
     for r in todo:
@@ -203,10 +211,10 @@ def send(app, now: datetime, room) -> int:
         p, mid = r["payload"], str(uuid.uuid4())
         ask = f"以后都这样吗：{p['line']}"
         try:
-            app.say(INBOX, "learn", p["because"] + ask, ask[:60], message_id=mid, extra={"learn_id": r["ext_id"]},
+            app.say(INBOX, "learn", p["because"] + ask, ask[:60], since=since, message_id=mid, extra={"learn_id": r["ext_id"]},
                     also=[ledger.record(LEARN, r["ext_id"], {**p, "status": "asked", "message_id": mid}, ledger.now_ms())])
-        except Erased:
-            continue
+        except Erased:                               # 读出来以后有记录被彻底删了：下次心跳照新的来
+            break
         sent += 1
     return sent
 
@@ -246,7 +254,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
                     refs=[{"kind": LEARN, "id": lid}, {"kind": HABIT, "id": hid}], t_ms=t)]
             memory.append(files, conn, [*recs, ledger.record(LEARN, lid, done, t)])
             r = heads(conn, " AND r.ext_id = %s", (lid,))[0]
-        memory.push(files, conn)
+        memory.publish(files, conn)
     return ledger.learn_obj(r)
 
 
@@ -267,11 +275,11 @@ def weekly(app, now: datetime) -> bool:
     rec = {"week": key, "from": start.isoformat(), "to": end.isoformat(), **n, "message_id": None}
     t = ledger.now_ms()
     if not n["mine_total"] and not n["corrected"]:
-        app.write([ledger.record(AUDIT_WEEKLY, key, rec, t)])
+        app.write([ledger.record(AUDIT_WEEKLY, key, rec, t)], since=None)          # 只有几个数，没有内容
         return False
     rec["message_id"] = mid = str(uuid.uuid4())
     app.say(INBOX, "weekly", text(start, n), f"上周我自己定了 {n['mine_total']} 处，你改了 {n['corrected']} 处",
-            message_id=mid, also=[ledger.record(AUDIT_WEEKLY, key, rec, t)])
+            since=None, message_id=mid, also=[ledger.record(AUDIT_WEEKLY, key, rec, t)])
     return True
 
 

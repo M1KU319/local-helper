@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -79,6 +80,12 @@ def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: b
     lh.local.correct, lh.local.answers[CORRECT] = False, {"changes": []}
     assert got["end"]["type"] == "done", got["end"]
     return got
+
+
+def read(lh) -> None:
+    """他改的习惯文件读回了，本地模型也认过它管什么（入口里在后台做，这里等它做完）。"""
+    lh.app.sync_memory()
+    lh.app.fill_memory()
 
 
 def fill_rules(by_line: dict[str, dict]):
@@ -745,6 +752,7 @@ def test_habits_govern_the_default_clock(lh, env):
     hfile.write_text("- 没说几点的提醒都定在早上 8 点\n")
     lh.local.answers[FILL] = fill_rules({"没说几点的提醒都定在早上 8 点": {"kind": "time", "at": "08:00", "start": None,
                                                                     "end": None, "n": None}})
+    read(lh)
     conv = uid()
     rid = remind(lh, c, conv, "明天提醒我交房租", "交房租", "明天")
     assert heads(env)["h1"]["rule"] == {"kind": "time", "at": "08:00"}
@@ -753,7 +761,7 @@ def test_habits_govern_the_default_clock(lh, env):
     assert t["basis"] == "habit" and {"kind": "chat.habit", "id": "h1"} in [{k: r[k] for k in ("kind", "id")} for r in t["refs"]]
     assert "按你的习惯「没说几点的提醒都定在早上 8 点」定了 08:00" in t["why"]
     assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == ["以后没说几点的提醒定在 8:00"]
-    hfile.write_text("")
+    hfile.write_text(re.sub(r"(?m)^- .*\n", "", hfile.read_text()))            # 每一行都删了，版次那一行留着
     rid2 = remind(lh, c, conv, "后天提醒我交水费", "交水费", "后天")
     assert datetime.fromtimestamp(head(env, rid2)["due_ms"] / 1000).astimezone().strftime("%H:%M") == "09:00"
     (t2,) = [d for d in c.decisions(reminder_id=rid2)["decisions"] if d["point"] == "time"]
@@ -811,6 +819,7 @@ def test_deadline_reminders_and_the_lead_habit(lh, env):
     Path(lh.settings.habits).write_text("- 截止的事提前两小时提醒我\n")
     lh.local.answers[FILL] = fill_rules({"截止的事提前两小时提醒我": {"kind": "lead", "at": None, "start": None, "end": None,
                                                                  "n": 2}})
+    read(lh)
     rid2 = remind(lh, c, conv, "明天下午五点前给王医生回电话", "给王医生回电话", "明天下午五点前")
     assert heads(env)["h1"]["rule"] == {"kind": "lead", "n": 2}
     due = datetime.fromtimestamp(head(env, rid2)["due_ms"] / 1000).astimezone()
@@ -855,7 +864,7 @@ def test_habits_govern_the_window_and_the_daily_count(lh, env):
     (q,) = [d for d in env.scalar("SELECT json_agg(payload) FROM records WHERE kind = 'chat.decision'")
             if d["point"] == "held" and d["reminder_id"] == b]
     assert q["basis"] == "habit" and q["why"].endswith("今天已经说满 1 条，按你的习惯「每天最多找我一次」")
-    hfile.write_text("")
+    hfile.write_text(re.sub(r"(?m)^- .*\n", "", hfile.read_text()))            # 每一行都删了，版次那一行留着
     lh.beat(d3.replace(hour=10, minute=30))
     assert b in {m["reminder_id"] for m in proactive(env, "followup")}
 
@@ -1016,7 +1025,7 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     assert env.scalar(quoted.format("search_docs", "body")) > 0
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv)))
+        rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv), env.ctx.blobs))
     assert rep["records"]["chat.correction"] == 1 and rep["records"]["chat.learn"] == 1 and rep["records"]["audit.learn"] == 1
     assert rep["learned"] == ["h1"]
     assert "从这段对话里的改动学来的习惯 1 条（h1），不跟着删；要删：local-helper erase memory 编号" in erase.text(rep)
@@ -1035,12 +1044,12 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     # 删一条记住的事：说清那句话在哪
     conv2, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, erase.Scope(memory="f1")))
+        rep = erase.report(erase.plan(conn, erase.Scope(memory="f1"), env.ctx.blobs))
     assert rep["said"] == [{"conversation_id": conv2, "turn": 1}] and "learned" not in rep
     assert (f"你说它的那句话还留在对话 {conv2} 第 1 轮里（不跟着删）；要连那句话一起删：local-helper erase conversation "
             f"--id {conv2}（整个对话）") in erase.text(rep)
     with env.pool.connection() as conn:
-        rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv2)))
+        rep = erase.report(erase.plan(conn, erase.Scope(conversation=conv2), env.ctx.blobs))
     assert rep["learned"] == [] and "学来的习惯" not in erase.text(rep)
 
 
@@ -1128,6 +1137,7 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
     c = lh.client()
     Path(lh.settings.habits).write_text("- 跟进的事都放在晚上问\n")
     lh.local.answers[FILL] = fill_rules({"跟进的事都放在晚上问": {**rules.NONE, "kind": "followup", "part": "晚上"}})
+    read(lh)
     conv = uid()
     lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
     lh.cloud.answers.append(["加油。"])
