@@ -3152,10 +3152,10 @@ _TITLED_ZH = re.compile(r"(?:" + _TITLE_ZH + r")[ ]?(?P<v>.+)|(?P<w>.+?)[ ]?(?:"
 
 @lru_cache(maxsize=1 << 15)
 def _untitled(v: str) -> str | None:
-    """去掉连着的称呼（「Mrs Grace Okafor」「李雷老师」「教练Tom」）；没有称呼、去掉只剩一个姓的（「王老师」「Mrs Okafor」）返回 None。"""
+    """去掉连着的称呼（「Mrs Grace Okafor」「李雷老师」「教练Tom」「Amy姐」）；没有称呼、去掉只剩一个姓的（「王老师」「Mrs Okafor」）返回 None。"""
     if m := _TITLED_EN.fullmatch(v):
         return m["v"] if " " in m["v"] else None
-    if m := _TITLED_ZH.fullmatch(v):
+    if m := _TITLED_ZH.fullmatch(v) or _SUFFIXED_EN.fullmatch(v):
         rest = m["v"] or m["w"]
         return None if len(rest) == 1 or rest in _COMPOUND else rest
     return None
@@ -3175,6 +3175,24 @@ def _named_by(v: str) -> str | None:
         rest = m["v"].strip()
         return None if len(key(rest)) < 2 or rest in _COMPOUND else rest
     return None
+
+
+# 名字后面是这些：说的是他的家里人，是另一个人
+_OF_SOMEONE = re.compile("(?:妈|爸|妈妈|爸爸|父亲|母亲|爷爷|奶奶|外公|外婆|姥姥|姥爷|公公|婆婆|岳父|岳母|老公|老婆|丈夫|妻子|太太|儿子|女儿|孩子|哥哥|姐姐|弟弟|妹妹|舅舅|舅妈|姑姑|姑父|表[哥姐弟妹]|堂[哥姐弟妹]|家人|家长)$")
+
+
+def _title_off(cat: str, v: str) -> str | None:
+    """词典里、记住的一个人连着称呼（「Amy老师」）：那个名字（_named_by）；剩下的是平常的词、公开的名字的（「数学老师」「楼下阿姨」「房东阿姨」）：None，整个算一个名字。"""
+    bare = _named_by(normalize(v).strip()) if cat == ME or cat in PERSONS else None
+    if not bare or open_name(bare, PERSONS[0]):
+        return None
+    common = _words().get(key(bare), 99) < 9.5 if _han(bare[0]) else " " not in bare and _en_common(bare.lower()) and bare.lower() not in PLAIN_NAMES | NAME_WORDS
+    return None if common else bare
+
+
+def _himself(cat: str, v: str) -> str:
+    """词典里、记住的一个写法，去掉连着的称呼（_title_off）；说的是谁的家里人的不动。"""
+    return v if _OF_SOMEONE.search(v) else _title_off(cat, v) or v
 
 
 # ── 认得的人只写了一部分：只写名、姓加称呼（_parts、_calls）──
@@ -3215,7 +3233,8 @@ _WHEN_BEFORE = re.compile(r"(?:(?<![A-Za-z])(?i:in|on|since|last|next|this|by|un
 # 单写的名前面有这些：说的是姓这个的另一个人（「Mr Lee」对 Lee Marsden）
 _TITLED_BEFORE = re.compile(r"(?<![A-Za-z])(?:(?i:mr|mrs|dr|prof|mx|professor|doctor)|M[sS]|Miss|MISS|Sir|Madam|Lord|Lady|Judge|Captain|Officer|Sergeant|Detective"
                             r"|Inspector|Reverend|Rev)(?:\.[ ]?|[ ])(?:[A-Z]\.?[ ])?$")
-_FAMILY_BEFORE = re.compile(r"(?<![A-Za-z'’-])(?P<w>[A-Za-z][A-Za-z'’-]+)(?:,[ ]?|[ /])$")
+_FAMILY_BEFORE = re.compile(rf"(?<![{_AZ}'’-])(?P<w>[{_AZ}][{_AZ}'’-]+)(?:,[ ]?|[ /])$")
+_SUFFIXED_EN = re.compile(rf"(?P<v>[{_AZ}][{_AZ}'’. -]*[{_AZ}])[ ]?[{_SUFFIX_ZH}]")          # 「Amy姐」
 _INITIAL = re.compile(r"[ ][A-HJ-Z](?![A-Za-z'’])\.?")
 
 
@@ -3229,10 +3248,22 @@ def _pinyin_surnames() -> set[str]:
     return {"".join(c) for s in (*_ALL_SURNAMES, *_COMPOUND) for c in product(*map(_syllables, s))}
 
 
+def _surname_titled(v: str) -> str | None:
+    """「张总」「欧阳老师」这样姓连着称呼的：那个姓；不是：None。"""
+    n = _surname_len(v)
+    return v[:n] if n and re.fullmatch(f"{_ROLE_ZH}|[{_SUFFIX_ZH}]", v[n:]) else None
+
+
+def _halves(w: str) -> list[str]:
+    """名、姓用横线连着的（emma-jane、dubois-laurent）：整个和每一半。"""
+    return [w, *(x for x in w.split("-") if len(x) > 1)] if "-" in w else [w]
+
+
 def _parts(v: str) -> tuple[list[str], list[str]]:
     """一个人名拆成（姓的写法，名的写法），小写、去掉音标：张明远 → ([张, zhang], [明远, mingyuan])，Zoë J. Whitfield → ([whitfield], [zoe])，
     David 张 → ([张, zhang], [david])。姓后面接着写中间的名（Ana Lucia Moura → ([moura, lucia], [ana])）：单写的时候和姓一样，不知道说的是谁。
-    「Mr Stone」「J. Stone」只有姓；不像人名的、张总这样的都是空的。"""
+    名、姓用横线连着的，头一半的名也是他（Emma-Jane Smith → ([smith, jane], [emma-jane, emma])），别的半截和姓一样。
+    「Tony 张总」和「Tony 张」一样。「Mr Stone」「J. Stone」只有姓；不像人名的、张总这样的都是空的。"""
     v = normalize(v).translate(_BARE).strip()
     if (m := _TITLED_EN.fullmatch(v)) and re.fullmatch(rf"[{_AZ}][{_AZ}'’-]+", m["v"]):
         return [m["v"].lower()], []
@@ -3240,15 +3271,16 @@ def _parts(v: str) -> tuple[list[str], list[str]]:
     if re.fullmatch(r"[一-鿿]{2,4}", v):
         v = key(v)
         n = _surname_len(v)
-        if not n or re.fullmatch(f"{_ROLE_ZH}|[{_SUFFIX_ZH}]", v[n:]):
+        if not n or _surname_titled(v):
             return [], []
         return tuple([x, *dict.fromkeys("".join(c) for c in islice(product(*map(_syllables, x)), 64))] for x in (v[:n], v[n:]))
-    if m := re.fullmatch(rf"(?P<en>[{_AZ}][{_AZ}'’-]+)[ ]?(?P<zh>[一-鿿]{{1,4}})|(?P<zh2>[一-鿿]{{1,4}})[ ]?(?P<en2>[{_AZ}][{_AZ}'’-]+)", v):
-        en, zh = (m["en"] or m["en2"]).lower(), key(m["zh"] or m["zh2"])          # 「David 张」「David 张明远」
+    if m := re.fullmatch(rf"(?P<en>[{_AZ}][{_AZ}'’-]+)[ ]?(?P<zh>[一-鿿]{{1,6}})|(?P<zh2>[一-鿿]{{1,6}})[ ]?(?P<en2>[{_AZ}][{_AZ}'’-]+)", v):
+        (en, *half), zh = _halves((m["en"] or m["en2"]).lower()), key(m["zh"] or m["zh2"])          # 「David 张」「David 张明远」
+        zh = _surname_titled(zh) or zh
         if zh in _ALL_SURNAMES or zh in _COMPOUND:
-            return [zh, *dict.fromkeys("".join(c) for c in product(*map(_syllables, zh)))], [en]
+            return [zh, *dict.fromkeys("".join(c) for c in product(*map(_syllables, zh))), *half[1:]], [en, *half[:1]]
         family, names = _parts(zh)
-        return family, [en, *names] if family else []
+        return ([*family, *half[1:]], [en, *half[:1], *names]) if family else ([], [])
     if not re.fullmatch(rf"[{_AZ}][{_AZ}'’-]*(?:(?:[ ]|\.[ ]?)[{_AZ}][{_AZ}'’-]*){{1,5}}", v):
         return [], []
     words, small = [w for w in _words_en(v) if len(w) > 1], _PARTICLES.split("|")                # 缩写的名（J.）不算
@@ -3259,7 +3291,8 @@ def _parts(v: str) -> tuple[list[str], list[str]]:
     if words[0] in _pinyin_surnames() and all(map(_pinyin, words[1:])) and (len(words) > 2 or words[1] not in _pinyin_surnames()):
         return [words[0]], ["".join(words[1:])]                # ZHANG MINGYUAN
     first, last = (words[-1], words[0]) if words[0] in _FAMILY_FIRST else (words[0], words[-1])
-    return [last, *(w for w in words[1:-1] if w not in small)], [first]
+    (first, *half), last = _halves(first), _halves(last)
+    return [*last, *(x for w in words[1:-1] if w not in small for x in _halves(w)), *half[1:]], [first, *half[:1]]
 
 
 def _pinyin(w: str) -> bool:
@@ -3300,7 +3333,12 @@ def _surname_before(text: str, a: int) -> int:
 
 def _words_en(v: str) -> list[str]:
     """里面的英文词，小写、去掉音标。"""
-    return [w.translate(_BARE).lower().replace("’", "'") for w in re.findall(rf"[{_AZ}][{_AZ}'’-]*", v)]
+    return [_bare_en(w) for w in re.findall(rf"[{_AZ}][{_AZ}'’-]*", v)]
+
+
+def _bare_en(w: str) -> str:
+    """一个英文词拿去对名单的样子：小写、去掉音标。"""
+    return w.translate(_BARE).lower().replace("’", "'")
 
 
 def _nameish(w: str) -> bool:
@@ -3350,7 +3388,7 @@ def _whole_en(text: str, a: int, b: int, family: frozenset[str], single: bool = 
             b = m.end()
     if (m := _WORD_BEFORE.search(text, max(0, a - 20), a)) and m["w"][0].isupper() and m["w"].lower() in _pinyin_surnames() and _pinyin(key(text[a:b])):
         a = m.start()
-    elif (m := _FAMILY_BEFORE.search(text, max(0, a - 24), a)) and (w := m["w"].lower().replace("’", "'")) in family and (m["w"][0].isupper() or not _en_common(w)):
+    elif (m := _FAMILY_BEFORE.search(text, max(0, a - 24), a)) and (w := _bare_en(m["w"])) in family and (m["w"][0].isupper() or not _en_common(w)):
         a = m.start()
         if m := _INITIAL.match(text, b):
             b = m.end()
@@ -3495,7 +3533,7 @@ def _span(text: str, a: int, b: int, low: int, high: int, family: frozenset[str]
     for _ in range(2):
         if b + 1 in people and text[b] in " -":
             b = people[b + 1]
-        elif b + 2 in people and text[b:b + 2] == ", " and text[a:b].lower() in family:
+        elif b + 2 in people and text[b:b + 2] == ", " and _bare_en(text[a:b]) in family:
             b = people[b + 2]
         elif (m := _NAME_AFTER.match(text, b, high)) and not known(m["w"], m.end()) and (not m["w"].isupper() or text[a:b].isupper()):
             b = whole(m.end())
@@ -3503,7 +3541,7 @@ def _span(text: str, a: int, b: int, low: int, high: int, family: frozenset[str]
             b = m.end()
     if (m := _NAME_BEFORE.search(text, max(low, a - 24), a)) and (not m["w"] or not known(m["w"], a) and (not _en_common(m["w"]) or m["w"].lower() in PLAIN_NAMES)):
         a = m.start()
-    elif (m := _FAMILY_BEFORE.search(text, max(low, a - 24), a)) and m["w"].lower() in family and m["w"][0].isupper():
+    elif (m := _FAMILY_BEFORE.search(text, max(low, a - 24), a)) and _bare_en(m["w"]) in family and m["w"][0].isupper():
         a = m.start()
     return a, b
 
@@ -3818,10 +3856,14 @@ _NAME_PARTS = re.compile(r"[ ]?\(([^()]+)\)$|[ ]?[/|][ ]?|(?<=[一-鿿])[ ]?[-_ 
 
 def name_parts(v: str) -> list[str]:
     """列成人物的一个写法里写着几个名字（「王芳（Fiona）」「Fiona Wang (王芳)」「王芳/Fiona」「王芳 | 设计部」）：像名字的那几截；
-    写的只是一个名字的，返回空。"""
+    写的只是一个名字的，返回空；英文名加一个姓的（「Tony 张」「Tony 张总」）是一个名字。"""
+    if m := re.fullmatch(rf"[{_AZ}'’-]+[ ]?([一-鿿]+)|([一-鿿]+)[ ]?[{_AZ}'’-]+", normalize(v).strip()):
+        zh = key(m[1] or m[2])
+        if zh in _ALL_SURNAMES or zh in _COMPOUND or _surname_titled(zh):
+            return []
     parts = [x.strip() for x in _NAME_PARTS.split(normalize(v)) if x and x.strip()]
     names = [x for x in parts if re.fullmatch(r"[一-鿿]{2,4}", x) and (_surname_len(x) or _named_zh(x))
-             or re.fullmatch(r"[A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+){0,2}", x) and not (" " not in x and _en_common(x))]
+             or re.fullmatch(r"[A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+){0,2}", x) and not (" " not in x and _en_common(x) and x.lower() not in PLAIN_NAMES | NAME_WORDS)]
     return names if len(parts) > 1 and names else []
 
 
@@ -3962,6 +4004,11 @@ class Pseudonymizer:
         # 两头的符号、群名后面的人数不算名字的一部分（tidy）：「青栎发货群(6)」和「青栎发货群」是一个。节名不是固定的那几类的，记成其他：节名自己会说出是谁
         entries = [(cat if cat in (ME, *CATEGORIES) else OTHER, values) for cat, values in dictionary.entries]
         entries = [(cat, values, list(dict.fromkeys(tidy(cat, v) for v in values))) for cat, values in entries]
+        # 「Amy老师」：名字是 Amy；「子轩妈妈」是另一个人，词典里没有子轩的，另算一个
+        kin = dict.fromkeys(bare for cat, _, new in entries for v in new if _OF_SOMEONE.search(v) and (bare := _title_off(cat, v)))
+        entries = [(cat, old, list(dict.fromkeys(_himself(cat, v) for v in new))) for cat, old, new in entries]
+        there = {key(v) for _, _, new in entries for v in new}
+        entries += [(PERSONS[0], [v], [v]) for v in kin if key(v) not in there]
         pending = list(dict.fromkeys(tidy(OTHER, v) for v in dictionary.pending))
         self._named = {key(v) for _, old, new in entries for v in [*old, *new]}
         keep = [v for v in dictionary.keep if key(v) not in self._named and len(key(v)) >= 2]
@@ -3978,8 +4025,9 @@ class Pseudonymizer:
         rows = {**{key(v): (OTHER, v, (v,)) for v in pending if not self._let(OTHER, v)}, **self._dict}
         # 词典 > 记住的事 > 备忘里的同音写法 > 这个对话已有的代号 > 本地模型列的实体 > 词典「待确认」；同一个写法归谁看 _owner_of
         targets = [(cat, new[0], tuple(new), v, True) for cat, _, new in entries for v in new]
-        self._remembered = {key(v) for _, v in self._split(memory)}
-        mem = [(*d, v, d[0] in PERSONS) for cat, v in self._split(memory) if not self._let(cat, v)
+        told = [(cat, _himself(cat, v)) for cat, v in self._split(memory)]
+        self._remembered = {key(v) for _, v in told}
+        mem = [(*d, v, d[0] in PERSONS) for cat, v in told if not self._let(cat, v)
                for d in [self._dict.get(key(v), (cat, v, (v,)))]]
         targets += mem
         targets += [(*rows[key(name)], h, True) for h, name in heard if key(name) in rows]
@@ -5077,14 +5125,15 @@ class Pseudonymizer:
     def _called(self, text: str, known: _Known) -> Iterator[tuple[int, int, str]]:
         """称呼、落款这种位置上认得的人的名和姓（_calls）：「Hi Lei」「Dear Mr Zhang」「陈阿姨」「小张」「祝好\n建国」。"""
         out: list[tuple[int, int, str]] = []
-        for rx in known.calls(bare := text.translate(_BARE)):
+        for rx in known.calls(bare := simplified(text.translate(_BARE))):
             for m in rx.finditer(bare):
-                (a, b), v = m.span("v"), m["v"]
-                if (v[0] != "姓" and not _own_word(text, a, b)) if _han(v[0]) else v.lower() in _FUNCTION and not v[0].isupper():
+                (a, b), w = m.span("v"), m["v"].lower().replace("’", "'")          # w：去掉音标，拿去对是谁；换回来的是原文那几个字
+                v = text[a:b]
+                if (v[0] != "姓" and not _own_word(text, a, b)) if _han(v[0]) else w in _FUNCTION and not v[0].isupper():
                     continue
                 x, y = (a, b) if _han(v[0]) else _whole_en(text, a, b, known.every)
                 if not any(x < q and p < y for p, q, _ in out):
-                    out.append((x, y, self._part(v.lower().replace("’", "'"), v, known, not _han(v[0]) and bool(_TITLED_BEFORE.search(text, max(0, a - 16), a)))
+                    out.append((x, y, self._part(w, v, known, not _han(v[0]) and bool(_TITLED_BEFORE.search(text, max(0, a - 16), a)))
                                 if (x, y) == (a, b) else self._whole(text[x:y], known)))
         yield from sorted(out)
 
@@ -5109,7 +5158,7 @@ class Pseudonymizer:
         （「Mr Stone」）、紧跟在人的代号后面的（「<人物1> Bell」）里 _two_ways 的；写着身份的（「同事 Priya」「老师 Austin」），不是平常的词也问。
         「不换」里的、公开网站的网址里的不算。认得的人的名、姓后面多一个 s 的（「Graces email」「the Bakers」）也算，s 不算进去。"""
         known, n, out = self._everyone(), 0, []
-        mine = {*self._unsure, *known.given, *known.every, *(w for c in self.book.codes if c["category"] == "姓名" for w in c["value"].lower().split())}
+        mine = {*self._unsure, *known.given, *known.every, *(w for c in self.book.codes if c["category"] == "姓名" for w in _words_en(c["value"]))}
         titled = {m[m.lastgroup].lower() for t in texts for m in _BY_TITLE.finditer(t.translate(_BARE))}
         ours = {w for w in mine if _two_ways(w)}
         kept = {k for k, program in self._kept if not (program and k in self._unsure)}
@@ -5177,7 +5226,7 @@ class Pseudonymizer:
                 elif who := self._unsure.get(w) or alone.get(w):
                     new = self._target(*who)
                 else:
-                    new = self.book.code("姓名" if _two_ways(w) or public(w) else "人物", v, self.turn, (w, w.title(), w.upper()))
+                    new = self.book.code("姓名" if _two_ways(w) or public(w) else "人物", v, self.turn, (v.lower(), v.title(), v.upper()))
                 self.scanned.append({"value": v, "code": new, "found": v})
                 done += text[at:a] + new
                 at = b

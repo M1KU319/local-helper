@@ -1293,3 +1293,92 @@ def test_the_small_words_in_a_name_are_not_names():
     text = "Beatriz 也来"
     out, p = sent(text, entries=[("人物", ["Joana Beatriz Prado"])])
     assert out == "<姓名1> 也来" and back(p, out) == text
+
+
+@pytest.mark.parametrize("name, text", [
+    ("Hanna Böhm", "Dear Ms Böhm,"), ("Hanna Böhm", "Dr. Böhm 说可以"), ("Hanna Böhm", "Mr BÖHM 到了"), ("Iker Ibáñez", "Mr Ibáñez 到了"), ("Iker Ibáñez", "祝好\nI. Ibáñez"),
+    ("Damian 蔡", "張總、蔡總和蔡总都来"), ("Hanna Böhm", "Ms Böhm and Mr Bohm"), ("Iker Ibáñez", "Mr Ibanez 和 Ms Ibáñez，Ibanez 也来")])
+def test_a_surname_comes_back_as_it_was_written(name, text):
+    """不知道是谁的姓：音标、繁简照原文换回；写法不一样的各一个代号。"""
+    out, p = sent(text, entries=[("人物", [name])])
+    assert "<姓名1>" in out and back(p, out) == normalize(text) and not re.search("[Bb][oö]hm|BÖHM|Ib[aá][nñ]ez|蔡", out), out
+
+
+def test_a_known_surname_written_first_with_an_accent():
+    out, p = sent("Böhm, Hanna 说周五来", entries=[("人物", ["Hanna Böhm"])])
+    assert out == "<人物1> 说周五来"
+
+
+@pytest.mark.parametrize("name, him, someone", [
+    ("Mary-Ellen Fenwick", ("Mary", "Mary-Ellen", "Mary Ellen", "Mary Fenwick", "Hi Mary"), ("Ellen", "Fenwick", "Mr Fenwick")),
+    ("Odette Marchand-Vasseur", ("Odette", "Odette Vasseur", "Odette Marchand"), ("Marchand", "Vasseur", "Marchand-Vasseur", "Mr Vasseur")),
+    ("Anne-Sophie 蔡", ("Anne", "Anne-Sophie"), ("Sophie", "蔡总"))])
+def test_half_of_a_name_with_a_hyphen(name, him, someone):
+    """头一半的名是他；别的半截不知道是谁，自己一个代号。"""
+    for text in him:
+        out, p = sent(f"{text} 又催了", entries=[("人物", [name])])
+        assert out.removeprefix("Hi ") == "<人物1> 又催了" and p.book.value("<人物1>") == name, (text, out)
+    for text in someone:
+        out, p = sent(f"{text} 又催了", entries=[("人物", [name])])
+        assert out.removeprefix("Mr ") == "<姓名1> 又催了" and back(p, out) == f"{text} 又催了", (text, out)
+
+
+def test_the_same_half_with_another_half_is_someone_else():
+    text = "Mary-Beth 来了，Mary Ellen 没来，Hugo Marchand 也没来"
+    out, p = sent(text, entries=[("人物", ["Mary-Ellen Fenwick"]), ("人物", ["Odette Marchand-Vasseur"])])
+    assert not re.search("Mary|Marchand|Hugo", out) and len(codes_in([out])) == 3
+    assert {p.book.value(c) for c in codes_in([out])} == {"Mary-Beth", "Mary-Ellen Fenwick", "Hugo Marchand"}
+
+
+@pytest.mark.parametrize("glued, apart", [("Nadia老师", "Nadia 老师"), ("教练Nadia", "教练 Nadia"), ("Nadia阿姨", "Nadia 阿姨"), ("Nadia老板", "Nadia 老板"), ("Nadia姐", "Nadia 姐"),
+                                          ("芷兮老师", "芷兮 老师"), ("Nadia老师（瑜伽课）", "Nadia 老师（瑜伽课）")])
+def test_a_title_written_right_after_a_name_in_the_dictionary(glued, apart, tmp_path):
+    """词典里称呼连着写、隔开写一样：单写名字是他。"""
+    for row in (glued, apart):
+        d = Dictionary.parse(f"## 人物\n- {row}\n", tmp_path)
+        name = "芷兮" if "芷" in row else "Nadia"
+        p = Pseudonymizer(Codebook(), d, 1)
+        assert p.final_check(p.apply(f"{name}说好")) == "<人物1>说好" and p.book.value("<人物1>") == name
+
+
+def test_a_title_written_right_after_a_name_he_told_it():
+    """记住的事里写的「Nadia老师」：单写 Nadia 也是她。"""
+    p = Pseudonymizer(Codebook(), Dictionary(), 1, memory=[("人物", "Nadia老师")])
+    assert p.final_check(p.apply("Nadia 说好，Nadia老师也来")) == "<人物1> 说好,<人物1>老师也来"
+
+
+@pytest.mark.parametrize("row, text", [("数学老师", "数学考了 95"), ("楼下阿姨", "楼下在装修"), ("房东阿姨", "房东说可以"), ("钢琴老师", "钢琴几点到"), ("Yoga老师", "周三的 yoga 取消了")])
+def test_a_title_after_a_plain_word_in_the_dictionary(row, text, tmp_path):
+    """称呼前面是平常的词：整个才是他，那个词单写不换。"""
+    p = Pseudonymizer(Codebook(), Dictionary.parse(f"## 人物\n- {row}\n", tmp_path), 1)
+    assert p.final_check(p.apply(f"{row}来了，{text}")) == f"<人物1>来了,{text}"
+
+
+def test_someones_mother_is_not_that_child(tmp_path):
+    """「芷兮妈妈」是另一个人：芷兮自己一个代号，两个人不会成一个。"""
+    p = Pseudonymizer(Codebook(), Dictionary.parse("## 人物\n- 芷兮妈妈 | 何月琴\n", tmp_path), 1)
+    out = p.final_check(p.apply("何月琴说芷兮病了，芷兮妈妈请假"))
+    assert not re.search("何月琴|芷兮", out)
+    values = [p.book.value(canonical) for canonical in re.findall("<人物[0-9]>", out)]
+    assert values[0] == values[2] and values[1] == "芷兮" != values[0]
+
+
+@pytest.mark.parametrize("listed", ["Tony 张总", "Tony张总", "Tony 张工", "张总 Tony", "Tony 王老师", "李阿姨 Tony", "Tony 欧阳老师", "Tony 欧阳总经理", "Tony 张", "Damian 蔡", "Amy 陈"])
+def test_a_listed_english_name_with_a_chinese_surname_and_title(listed):
+    """列的「Tony 张总」是一个人：单写 Tony 是他，单写张总不知道是谁。"""
+    given, zh = re.search("[A-Za-z]+", listed)[0], re.search("[一-鿿]+", listed)[0]
+    surname = "欧阳" if zh.startswith("欧阳") else zh[0]
+    for kw in ("listed", "second"):
+        out, p = sent(f"{given} 说好", **{kw: [("人物", listed)]})
+        assert out == "<人物1> 说好" and given in p.book.value("<人物1>")
+        text = f"{surname}总也说好，{listed} 都好"
+        out, p = sent(text, **{kw: [("人物", listed)]})
+        assert given not in out and surname not in out and key(back(p, out)) == key(text), out
+
+
+def test_a_listed_english_name_beside_a_chinese_name():
+    """「Tony 张明远」「Grace/王芳」列的是一个人的两个名字：哪个单写都是他，和平常的词同形的英文名也算。"""
+    for listed in ("Tony 张明远", "Grace/王芳"):
+        for one in re.findall("[A-Za-z]+|[一-鿿]+", listed):
+            out, _ = sent(f"昨天 {one} 来过", listed=[("人物", listed)])
+            assert out == "昨天 <人物1> 来过"
