@@ -358,11 +358,17 @@ def test_the_thing_itself_changed(hands: Tool, do: str, what: str, code: str, wa
 
 
 def test_an_old_number(hands: Tool) -> None:
-    """同一个网址重新开一遍，编号又从头数，不是同一张网页；快照里没有的编号，说编号旧了，不说网页上没有。"""
-    old = hands.gate("click", {"ref": hands.ref('button "提交预约"')})
+    """同一个网址重新开一遍，编号又从头数，不照旧编号点别的东西：照字和位置认出来的，点的是原来那个；没有它了的，不点。快照里没有的编号，说编号旧了，不说网页上没有。"""
+    old = hands.gate("click", {"ref": hands.ref('button "查看房源"')})
     assert hands.do("open", {"url": hands.url})[0] is False
     bad, text = hands.call("click", old)
-    assert bad and "网页重新加载过了" in text and "click" not in Site.asked, text
+    assert not bad and times(hands) == 1, text
+    assert hands.do("open", {"url": hands.url})[0] is False
+    old = hands.gate("click", {"ref": hands.ref('button "提交预约"')})
+    assert hands.do("open", {"url": f"{hands.url.rsplit('/', 1)[0]}/p"})[0] is False
+    Site.asked.clear()
+    bad, text = hands.call("click", old)
+    assert bad and text.startswith("没做：") and "click" not in Site.asked, text
     bad, text = hands.do("click", {"ref": "e999"})
     assert bad and "e999 是上一次快照里的编号" in text and "没有" not in text, text
 
