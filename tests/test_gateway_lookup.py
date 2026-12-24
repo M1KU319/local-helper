@@ -7,7 +7,7 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -36,6 +36,12 @@ def event(i: str, a: str, b: str | None, title: str, **p) -> dict:
     """手机日历上的一条。"""
     return {"source": "iphone:calendar", "kind": "calendar.event", "ext_id": i, "t_event_ms": ms(a), **({"t_event_end_ms": ms(b)} if b else {}),
             "payload": {"title": title, **p}}
+
+
+def whole(i: str, a: str, b: str, title: str, zone: str = "Europe/London", **p) -> dict:
+    """手机日历上全天的一条，a 到 b 这几天（都含）：起止的毫秒数是手机当时那个时区的零点，日期另外写着。"""
+    t = [datetime.combine(date.fromisoformat(d) + timedelta(days=n), datetime.min.time(), ZoneInfo(zone)) - timedelta(seconds=n) for d, n in ((a, 0), (b, 1))]
+    return event(i, *(f"{x.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%S}" for x in t), title, all_day=True, start_day=a, end_day=b, **p)
 
 
 def told(env, *texts: str, at: str = "2026-12-01T10:00:00") -> None:
@@ -332,19 +338,64 @@ def material(env, plan: dict, now: str = "2026-12-09T12:00:00", question: str = 
 
 def test_what_is_going_on_that_day_is_there(env):
     """日历按重叠取：那天正在进行的（出差、全天、跨夜的）都在，头一天结束的、第二天才开始的不在。"""
-    env.w.upload([event("trip", "2026-12-10T00:00:00", "2026-12-20T23:59:59", "去里斯本出差", all_day=True), event("tooth", "2026-12-15T09:00:00", "2026-12-15T09:30:00", "补牙"),
+    env.w.upload([whole("trip", "2026-12-10", "2026-12-20", "去里斯本出差"), event("tooth", "2026-12-15T09:00:00", "2026-12-15T09:30:00", "补牙"),
                   event("night", "2026-12-14T22:00:00", "2026-12-15T02:00:00", "跨夜的聚会"), event("open", "2026-12-15T18:00:00", None, "没写到几点的"),
-                  event("camp", "2026-12-13T09:00:00", "2026-12-16T18:00:00", "露营"), event("long", "2026-12-15T00:00:00", "2026-12-16T00:00:00", "搬家", all_day=True),
-                  event("before", "2026-12-14T00:00:00", "2026-12-14T23:59:59", "头一天的", all_day=True), event("till", "2026-12-14T20:00:00", "2026-12-15T00:00:00", "到零点为止的"),
+                  event("camp", "2026-12-13T09:00:00", "2026-12-16T18:00:00", "露营"), whole("long", "2026-12-15", "2026-12-15", "搬家"),
+                  whole("before", "2026-12-14", "2026-12-14", "头一天的"), event("till", "2026-12-14T20:00:00", "2026-12-15T00:00:00", "到零点为止的"),
                   event("after", "2026-12-16T00:00:00", "2026-12-16T01:00:00", "第二天的")])
     env.project()
     text, missing = material(env, {"from": utc("2026-12-15T00:00:00"), "to": utc("2026-12-16T00:00:00"), "days": [datetime(2026, 12, 15).date()]})
-    assert "12-10 周四 到 12-20 周日 全天 日历｜去里斯本出差" in text and "12-15 周二 09:00–09:30 日历｜补牙" in text
+    assert "12 月 10 日到 20 日，全天 日历｜去里斯本出差" in text and "12-15 周二 09:00–09:30 日历｜补牙" in text
     assert "12-14 周一 22:00–02:00 日历｜跨夜的聚会" in text and "12-15 周二 18:00 日历｜没写到几点的" in text
     assert "12-13 周日 09:00 到 12-16 周三 18:00 日历｜露营" in text and "12-15 周二 全天 日历｜搬家" in text
     assert not any(x in text for x in ("头一天的", "到零点为止的", "第二天的")) and missing == []
     got = env.r.get("/v1/events", type="calendar", **{"from": "2026-12-15T00:00:00Z", "to": "2026-12-16T00:00:00Z"})["events"]
     assert {e["title"] for e in got} == {"去里斯本出差", "补牙", "跨夜的聚会", "没写到几点的", "露营", "搬家"}
+
+
+@pytest.mark.parametrize("made, day", [("Europe/London", "2026-07-15"), ("Asia/Shanghai", "2026-12-25"), ("Pacific/Auckland", "2026-12-25")])
+@pytest.mark.parametrize("here", ["Europe/London", "Asia/Shanghai", "Pacific/Auckland"])
+def test_an_all_day_event_stays_on_its_own_day(env, made, day, here):
+    """全天的日程记的是日期：在哪个时区写的、他现在在哪个时区，都是那一天；按日期找、按关键词找、打开看都一样。伦敦是夏令时的一天。"""
+    d, zone = date.fromisoformat(day), ZoneInfo(here)
+    env.w.upload([whole("rent", day, day, "交房租", made), whole("trip", str(d - timedelta(days=1)), str(d + timedelta(days=1)), "去里斯本出差", made)])
+    env.project()
+    now = datetime.combine(d + timedelta(days=3), datetime.min.time(), zone) + timedelta(hours=12)
+    for off in (-2, -1, 0, 1, 2):
+        a, b = (datetime.combine(d + timedelta(days=off + n), datetime.min.time(), zone) for n in (0, 1))
+        for words in ([], ["房租", "里斯本"]):
+            with env.pool.connection() as conn:
+                text = gateway.gather(conn, None, "那天有什么安排", {"keywords": words, "from": a.astimezone(timezone.utc), "to": b.astimezone(timezone.utc)}, now)[0].split(gateway.OUTSIDE)[0]
+            assert (f"{d:%m-%d} 周{'一二三四五六日'[d.weekday()]} 全天 日历｜交房租" in text, "交房租" in text) == (off == 0,) * 2
+            assert (f"{d.month} 月 {d.day - 1} 日到 {d.day + 1} 日，全天 日历｜去里斯本出差" in text, "里斯本" in text) == (abs(off) < 2,) * 2
+        got = env.r.get("/v1/events", type="calendar", **{"from": a.isoformat(), "to": b.isoformat()})["events"]
+        assert {e["title"] for e in got} == ({"交房租"} if off == 0 else set()) | ({"去里斯本出差"} if abs(off) < 2 else set())
+    [hit] = env.r.get("/v1/search", q="房租", mode="keyword")["results"]
+    assert (hit["start_day"], hit["end_day"]) == (day, day)
+
+
+def test_an_all_day_event_is_opened_on_its_own_day(env, tmp_path):
+    env.w.upload([whole("move", "2026-12-25", "2026-12-25", "搬家", "Pacific/Auckland", note="带上钥匙"), whole("ny", "2026-12-30", "2027-01-02", "跨年", "Pacific/Auckland")])
+    env.project()
+    local, _ = fakes(env, tmp_path)
+    texts = opening(local, "日历｜")
+    asked(env, local, "2026-12-20T12:00:00", "搬家那几天有什么安排", {"from": "2026-12-25T00:00", "to": "2027-01-03T00:00"})
+    assert "12-25 周五 全天 日历｜搬家" in texts[0] and "12 月 30 日到 2027 年 1 月 2 日，全天 日历｜跨年" in texts[0]
+    more = texts[1].split(gateway.OPENED)[1]
+    assert "12-25 周五 全天 日历｜搬家" in more and "带上钥匙" in more and "12 月 30 日到 2027 年 1 月 2 日，全天 日历｜跨年" in more
+
+
+@pytest.mark.parametrize("days", [{"start_day": "12/25", "end_day": "12/25"}, {"start_day": 20261225, "end_day": None}, {"start_day": "2026-13-45", "end_day": "2026-13-45"},
+                                  {"start_day": "2026-12-25", "end_day": "2026-12-24"}])
+def test_a_day_that_is_not_a_date_is_not_taken_apart(env, days):
+    """手机传来的日期认不出：照起止的时刻算，不报错。"""
+    env.w.upload([event("odd", "2026-12-25T09:00:00", "2026-12-25T10:00:00", "搬家", **days)])
+    env.project()
+    for span in ({"from": None, "to": None}, {"from": utc("2026-12-25T00:00:00"), "to": utc("2026-12-26T00:00:00")}):
+        text, _ = material(env, {**span, "keywords": ["搬家"]})
+        assert "12-25 周五 09:00–10:00 日历｜搬家" in text and gateway.OUTSIDE not in text
+    [hit] = env.r.get("/v1/search", q="搬家", mode="keyword")["results"]
+    assert "start_day" not in hit
 
 
 def test_what_comes_next_looks_four_weeks_ahead(env):

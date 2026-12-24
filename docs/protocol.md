@@ -139,7 +139,8 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 日历（`iphone:calendar`，`calendar.event`）：
 
 - `ext_id`：不重复的日程是日程的编号；重复的日程每次一条，`<日程的编号>|<这一次原定开始的毫秒>`（改到别的时间也不变）。起止用 `t_event_ms`、`t_event_end_ms`；`tz_offset_min` 按日程自己的时区，全天的、不带时区的不填。
-- `payload`：`title`、`place`、`note`、`calendar`、`calendar_id`、`account`、`all_day`、`status`（`none` / `confirmed` / `tentative` / `canceled`）、`availability`、`event_id`、`occurrence_ms`、`detached`（从重复的日程里单独改过的那一次）；有的话还有 `external_id`、`url`、`time_zone`、`created_ms`、`modified_ms`、`organizer`、`attendees`、`recurrence`、`alarms`、`place_lat`、`place_lon`。
+- 全天的另写 `start_day`、`end_day`：第一天和最后一天的日期（`"2026-12-25"`，最后一天也算；只有一天的两个一样），手机日历上显示的是哪几天就写哪几天。读的一方只看这两个日期，在哪个时区都是那几天；`t_event_ms`、`t_event_end_ms` 是手机当时那个时区的零点，换了时区就差一天，不看。不是全天的不写这两个。
+- `payload`：`title`、`place`、`note`、`calendar`、`calendar_id`、`account`、`all_day`、`start_day` 和 `end_day`（全天的才有，见上）、`status`（`none` / `confirmed` / `tentative` / `canceled`）、`availability`、`event_id`、`occurrence_ms`、`detached`（从重复的日程里单独改过的那一次）；有的话还有 `external_id`、`url`、`time_zone`、`created_ms`、`modified_ms`、`organizer`、`attendees`、`recurrence`、`alarms`、`place_lat`、`place_lon`。
 - 人（`organizer`、`attendees` 的每一项）：`name`、`url`（多半是 `mailto:`）、`status`、`role`、`type`、`me`（是不是机主）。
 - 每次全扫，只送新的和改了的；删掉的送一条 `gone`（`payload` 是空的）。没有改动就不送，`local-helper status` 过 24 小时把这个来源标成 stale，不要紧。
 - 进检索（关键词和按意思：标题、地点、备注，加组织者、参与人的名字）和事件表 `events`，一个日程一行，`type` 是 `calendar`，`extractor` 是 `events_calendar`，`data` 是 payload 原样，`identifiers` 是 `event_id`、`external_id` 和 `ext_id`；改了换掉，`gone` 清掉。锻炼、到访不进 `events`，在时间序列里。
@@ -230,15 +231,17 @@ App 直接用一个新的 `kind` 上传即可，服务器不用改。来源 `sec
 | 接口 | 作用 |
 |---|---|
 | `GET /v1/status` | 每个来源最后一次收到数据的时间、是否超时没更新、各存储追到哪儿了（`lag` 条没处理）、卡住的原因（`last_error`）、用的哪个向量模型（`embedder`） |
-| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector` |
+| `GET /v1/search?q=机票&kind=email&from=2026-12-01&to=2027-01-01` | 检索。空格是“并且”，`\|` 是“或者”；`mode` 可选 `auto`、`keyword`、`vector`。`more`：对上关键词的不止返回的这些。全天的日程另有 `start_day`、`end_day` |
 | `GET /v1/records?kind=note&from=…&to=…` | 时间线 |
-| `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
+| `GET /v1/records/{seq}` | 一条记录、它的文件、它的全部版本、来源的最后更新时间；屏幕帧另有 `video`（图在哪个 MP4 段的第几帧）；邮件另有 `text`（标题、发件人、收件人、抄送、日期、附件名、正文，从原文里取）。彻底删掉的：`payload` 是 `{}`，`erased_by` 是删除记录的编号；图删了的帧：`image_erased_by` |
 | `GET /v1/segments?from=…&to=…` | 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧 |
 | `GET /v1/frames/{seq}/image` | 一帧屏幕的图：带着图的老帧原样给，其余从它所在的 MP4 段里取出来给 JPEG；还没压进 MP4、图删了时 404 |
 | `GET /v1/blobs/sha256:<指纹>` | 取回原始文件 |
 | `GET /v1/series` | 有哪些时间序列、各有多少个点 |
 | `GET /v1/series/{名字}?key=…&from=…&to=…&bucket=1h&agg=avg` | 原始采样点，或按时间段汇总 |
-| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻） |
+| `GET /v1/events?type=FlightReservation&id=ABC123&from=…&to=…` | 结构化事件：和这段时间有重叠的（没写结束的看开始那一刻）。全天的日程按日期比：`from`、`to` 在它们自己写的时区（没写的、毫秒的是 UTC）是哪天 |
+
+`from`、`to` 写 ISO 时间（不写时区按 UTC）、毫秒时间戳（11 到 13 位数字）或秒时间戳（10 位）；别的写法回 422。
 
 每个读接口的结果里都有 `freshness`：每个相关来源最后一次收到数据的时间（`last_received`），
 和它送来的数据里最新一条发生的时间（`last_event`）。按来源筛选时只列那个来源；按种类筛选时列记录过这些种类的来源；

@@ -38,6 +38,7 @@ dev_gateway 名下），只增不改：发给云端之前写一版（status=sent
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import secrets
@@ -712,14 +713,40 @@ def _grams(text: str) -> set[str]:
     return {text[i:i + 8] for i in range(max(1, len(text) - 7))}
 
 
-def _calendar_line(e: dict, now: datetime) -> str:
-    d, a, b = e["data"], e["t_start"].astimezone(now.tzinfo), e["t_end"] and e["t_end"].astimezone(now.tzinfo)
-    last = max(a, b - timedelta(seconds=1)).date() if b else a.date()            # 全天的到那天 23:59:59，或者第二天零点
-    if d.get("all_day"):
-        at = f"{_date(a.date(), now)}" + (f" 到 {_date(last, now)}" if last > a.date() else "") + " 全天"
+_ISO_DAY = re.compile(r"\d{4}-\d\d-\d\d")
+
+
+def _all_day(e: dict) -> tuple[date, date] | None:
+    """全天的日程是哪几天（第一天，最后一天）：手机写的日期，和时区没有关系（query.ALL_DAY）。不是全天的、日期认不出的（先后反了的）是 None。"""
+    a, b = (str(e["data"].get(k)) for k in ("start_day", "end_day"))
+    if not (_ISO_DAY.fullmatch(a) and _ISO_DAY.fullmatch(b)):
+        return None
+    with contextlib.suppress(ValueError):          # 「2026-13-45」
+        return (date.fromisoformat(a), date.fromisoformat(b)) if a <= b else None
+    return None
+
+
+def _calendar_at(e: dict, now: datetime) -> datetime:
+    """排在哪个时刻：全天的是第一天的零点，照他现在的时区。"""
+    days = _all_day(e)
+    return datetime.combine(days[0], datetime.min.time(), now.tzinfo) if days else e["t_start"]
+
+
+def _calendar_head(e: dict, now: datetime) -> str:
+    """日历上的一条是什么时候的：12-25 周五 全天；12 月 24 日到 26 日，全天；12-15 周二 09:00–09:30。"""
+    if days := _all_day(e):
+        a, b = days
+        year = f"{b.year} 年 " if b.year != a.year else ""
+        at = (f"{_date(a, now)} 全天" if a == b else f"{f'{a.year} 年 ' if a.year != now.year else ''}{a.month} 月 {a.day} 日到 "
+              + (year + f"{b.month} 月 " if (a.year, a.month) != (b.year, b.month) else "") + f"{b.day} 日，全天")
     else:
+        a, b = e["t_start"].astimezone(now.tzinfo), e["t_end"] and e["t_end"].astimezone(now.tzinfo)
         at = _hm(a, now) + (f" 到 {_hm(b, now)}" if b and b - a >= timedelta(days=1) else f"–{b:%H:%M}" if b else "")
-    return f"{at} 日历{'（取消了）' if d.get('status') == 'canceled' else ''}｜" + "｜".join(str(x) for x in (e["title"], d.get("place"), d.get("note")) if x)
+    return f"{at} 日历{'（取消了）' if e['data'].get('status') == 'canceled' else ''}"
+
+
+def _calendar_line(e: dict, now: datetime) -> str:
+    return _calendar_head(e, now) + "｜" + "｜".join(str(x) for x in (e["title"], e["data"].get("place"), e["data"].get("note")) if x)
 
 
 def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dict, now: datetime,
@@ -773,7 +800,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
             elif h.get("summary"):
                 add_summary(h["source"], h["summary"], h["seq"])
             elif h["seq"] in dated:
-                add(k, h["t_event"], _calendar_line(dated[h["seq"]], now), h["kind"], h["seq"])
+                add(k, _calendar_at(dated[h["seq"]], now), _calendar_line(dated[h["seq"]], now), h["kind"], h["seq"])
             elif h["ext_id"] in talks:
                 at, line, refs = talks[h["ext_id"]]
                 items.setdefault(k, (at, line, refs, [], None))
@@ -848,11 +875,14 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     if f or t:
         end = max(t, datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), now.tzinfo)) if days else t or max(f, now) + CALENDAR_SPAN
         start = f or (now if t > now else t - CALENDAR_SPAN)
-        dated = {e["record_seq"]: e for e in _spread(query.list_events(conn, type_="calendar", t_from=start, t_to=end, limit=SAMPLE, but=[gap] if gap else [], evenly=True))}
+        dated = {e["record_seq"]: e for e in _spread(query.list_events(conn, type_="calendar", t_from=start, t_to=end, limit=SAMPLE, but=[gap] if gap else [], evenly=True, tz=now.tzinfo))}
         unseen += next((e["total"] - len(dated) for e in dated.values()), 0)
-        if not t and conn.execute("SELECT 1 FROM events WHERE type = 'calendar' AND t_start >= %s LIMIT 1", (end,)).fetchone():
+        first, last = (x.astimezone(now.tzinfo).date().isoformat() for x in (start, end - timedelta(microseconds=1)))
+        if not t and conn.execute(f"SELECT 1 FROM events WHERE type = 'calendar' AND CASE WHEN {query.ALL_DAY} THEN data->>'start_day' > %s ELSE t_start >= %s END LIMIT 1",
+                                  (last, end)).fetchone():
             missing.append(f"他没说到哪天为止：日历上 {_date(end.astimezone(now.tzinfo).date(), now)}以后的没放进来")
-        if not f and t <= now and conn.execute("SELECT 1 FROM events WHERE type = 'calendar' AND COALESCE(t_end, t_start) < %s LIMIT 1", (start,)).fetchone():
+        if not f and t <= now and conn.execute(f"SELECT 1 FROM events WHERE type = 'calendar' AND CASE WHEN {query.ALL_DAY} THEN data->>'end_day' < %s"
+                                               " ELSE COALESCE(t_end, t_start) < %s END LIMIT 1", (first, start)).fetchone():
             missing.append(f"他没说从哪天起：日历上 {_date(start.astimezone(now.tzinfo).date(), now)}以前的没放进来")
     about, clipped = _about(conn, days, now, said) if days else ({}, False)
     if clipped:
@@ -888,7 +918,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
     talks = _talks(conn, [h for g in [*best, *words, *alike, *more, *better, *about.values()] for h in g], weights, now)
     planned = list(dated.items())
     for seq, e in planned[:CALENDAR_MOST]:
-        add(("calendar.event", seq), e["t_start"], _calendar_line(e, now), "calendar.event", seq)
+        add(("calendar.event", seq), _calendar_at(e, now), _calendar_line(e, now), "calendar.event", seq)
     dated |= {e["record_seq"]: e for e in conn.execute("SELECT record_seq, title, t_start, t_end, data FROM events WHERE type = 'calendar' AND record_seq = ANY(%s)",
                                                        ([h["seq"] for g in [*best, *words, *alike, *more, *better] for h in g if h["kind"] == "calendar.event"],))}
     if ahead:
@@ -901,6 +931,8 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         add_summary(s["source"], s)
     add_hits(turns_of([words, alike]) if f or t else words + more + alike)          # 那段时间里一个常见的词就能搜到几十件，按意思搜到的排在后面就装不下了：轮着装
     inner |= {item(h) for g in words + alike for h in g}
+    if f or t:                               # 日历上的，在不在那段时间里照 list_events：搜的时候只比时刻，全天的会差一天
+        inner = {k for k in inner if k[0] != "calendar.event"} | {("calendar.event", seq) for seq, _ in planned}
     add_hits(more)
     add_hits(list(about.values()))
     outer = {k for k, x in items.items() if k not in inner and (f and x[0] < f or t and x[0] >= t or gap and gap[0] <= x[0] < gap[1])}
@@ -915,7 +947,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         add((s["source"], SEGMENT, s["ext_id"]), s["t_start"], _segment_line(s, now), SEGMENT, s["frames"][0],
             (s.get("description") or {}).get("entities"))
     for seq, e in planned[CALENDAR_MOST:]:
-        add(("calendar.event", seq), e["t_start"], _calendar_line(e, now), "calendar.event", seq)
+        add(("calendar.event", seq), _calendar_at(e, now), _calendar_line(e, now), "calendar.event", seq)
     total = sum(len(x[2]) for x in items.values()) + unseen       # 下面并在一起时 refs 会接长，先数好
     room = MATERIALS if after is None else OPEN_CHARS
     longest, took, texts = room // 2, [], []        # longest：一条最多占一半（日历的备注能有几万字）。texts：装进去的每一条的字（_grams）、是哪个窗口
@@ -1464,8 +1496,9 @@ class Gateway:
                     lines.append(f"[{n}] {plain(_talk_line(rows, t_event))}")
                     new += [{"kind": MESSAGE, "seq": y["seq"], "t": y["t_event"].isoformat(), "n": n} for y, _ in rows]
                 else:
-                    head = "屏幕" if kind in (SEGMENT, DESCRIPTION) else LABELS.get(kind, kind)
-                    lines.append(f"[{n}] {_hm(x['t_event'], t_event)} {head}｜{x['title'] or ''}：{body}")
+                    e = conn.execute("SELECT t_start, t_end, data FROM events WHERE type = 'calendar' AND record_seq = %s", (x["seq"],)).fetchone() if kind == "calendar.event" else None
+                    head = _calendar_head(e, t_event) if e else f"{_hm(x['t_event'], t_event)} {'屏幕' if kind in (SEGMENT, DESCRIPTION) else LABELS.get(kind, kind)}"
+                    lines.append(f"[{n}] {head}｜{plain(f"{x['title'] or ''}：{body}")}")
         new = [x for x in new if (x["kind"], x["seq"], x["t"]) not in had]
         rec.update(found=rec["found"] + new, found_total=rec["found_total"] + len(new))
         if opened:

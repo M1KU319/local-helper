@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Callable
 
 import psycopg
@@ -170,6 +170,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
     t_event 是开始时间，另给 t_end、app、window、url、这段里每一帧的编号 frames
     （拿去 /v1/records/{seq} 取那一帧，/v1/frames/{seq}/image 取它的图）和这段的描述 description（还没写是 null）。
+    全天的日程（kind = calendar.event）另给 start_day、end_day：是哪天到哪天（都含），t_event 只是手机当时那个时区的零点。
     每小时、每天的总结各成一条（kind = screen.hour、screen.day）：t_event 到 t_end 是那一小时、那一天，
     另给 summary（和 /v1/summaries 的一项一样）。
     口述备忘转出的文字另成一条（kind = voice.transcript）：seq、ext_id、t_event 是那条备忘的，全文用 get_record 取。
@@ -266,6 +267,11 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
             ([h["source"] for h in segs], [h["ext_id"] for h in segs]))}
         for h in segs:
             h.update(info.get((h["source"], h["ext_id"]), {}))   # 片段表正在重算这 10 分钟时，这一条先不带
+    if dated := [h["seq"] for h in results if h["kind"] == "calendar.event"]:      # 全天的日程是哪几天，照手机写的日期（ALL_DAY）
+        days = {r.pop("record_seq"): r for r in conn.execute(
+            f"SELECT record_seq, data->>'start_day' AS start_day, data->>'end_day' AS end_day FROM events WHERE record_seq = ANY(%s) AND {ALL_DAY}", (dated,))}
+        for h in results:
+            h.update(days.get(h["seq"], {}))
     sums = [h for h in results if h["kind"] in SUMMARY_KINDS]
     if sums:
         info = {(r["source"], r["level"], r["t_start"]): r for r in conn.execute(
@@ -566,11 +572,21 @@ def query_series(conn: Connection, series: str, *, key: str | None = None, t_fro
     return {"series": series, "bucket": bucket, "agg": agg, "points": rows}
 
 
+# 全天的日程：手机另写着是哪几天（start_day、end_day，都含），在哪个时区都是那几天。起止的毫秒数是手机当时那个时区的零点，换了时区就差一天：不看它。
+# 日期认不出的、先后反了的不算（gateway._all_day 是同一个规矩），照起止的时刻
+ALL_DAY = ("(" + " AND ".join(rf"data->>'{k}' ~ '^\d{{4}}-\d\d-\d\d$' AND pg_input_is_valid(data->>'{k}', 'date')" for k in ("start_day", "end_day"))
+           + " AND data->>'start_day' <= data->>'end_day')")
+
+
 def list_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None,
-                t_from=None, t_to=None, limit: int = 50, but=(), evenly: bool = False) -> list[dict]:
-    """事件表：和 [t_from, t_to) 有重叠的（没写到什么时候为止的，看开始那一刻）。but 同 search，evenly 见 _evenly。"""
+                t_from=None, t_to=None, limit: int = 50, but=(), evenly: bool = False, tz: tzinfo | None = None) -> list[dict]:
+    """事件表：和 [t_from, t_to) 有重叠的（没写到什么时候为止的，看开始那一刻）。全天的日程按日期比：t_from、t_to 在 tz（没给就是它们自己带的时区）是哪天。
+    but 同 search（全天的不去掉：but 是一天里的一段），evenly 见 _evenly。"""
+    def day(t: datetime) -> str:
+        return (t.astimezone(tz) if tz else t).date().isoformat()
+
     sql, args = _but(but, "t_start", "COALESCE(t_end, t_start)")
-    where = "TRUE" + sql
+    where = f"({ALL_DAY} IS TRUE OR (TRUE{sql}))"
     if type_:
         where += " AND type = %s"
         args.append(type_)
@@ -578,11 +594,11 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
         where += " AND identifiers @> ARRAY[%s]"
         args.append(identifier)
     if t_from:
-        where += " AND (t_start >= %s OR t_end > %s)"
-        args += [t_from, t_from]
+        where += f" AND CASE WHEN {ALL_DAY} THEN data->>'end_day' >= %s ELSE t_start >= %s OR t_end > %s END"
+        args += [day(t_from), t_from, t_from]
     if t_to:
-        where += " AND t_start < %s"
-        args.append(t_to)
+        where += f" AND CASE WHEN {ALL_DAY} THEN data->>'start_day' <= %s ELSE t_start < %s END"
+        args += [day(t_to - timedelta(microseconds=1)), t_to]
     sql = ("SELECT event_id, type, t_start, t_end, title, identifiers, data, source_id AS source,"
            f" record_seq, extractor, extractor_version FROM events WHERE {where}")
     if evenly:
