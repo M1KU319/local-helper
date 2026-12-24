@@ -71,7 +71,9 @@ function typed() {
   return last[0].value;
 }
 
+// 先 activate：框是后台弹的，不叫到最前面，他打的字就进了别的窗口
 const BOX = `on run argv
+  activate
   try
     set r to display dialog (item 1 of argv) default answer "" with hidden answer with title "local-helper" buttons {"取消", "好"} default button "好" cancel button "取消" giving up after 600
   on error number -128

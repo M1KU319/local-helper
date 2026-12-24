@@ -121,3 +121,14 @@ def test_sudo_asks_in_a_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
     fakes.answers("开机密码")
     bad, text = run(sh, 'v=$("$SUDO_ASKPASS" "Password:"); [ "$v" = "ok开机密码" ] && echo 给了 ${#v}')
     assert not bad and "给了 6" in text and any('SUDO_ASKPASS" "Password:"' in x for x in fakes.boxes()), (text, fakes.boxes())
+
+
+def test_nobody_answers_the_sudo_box(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
+    """两个框的脚本都读得懂（只编译，不弹）；开机密码那个没人理当取消，不给 sudo 一个空的再弹两次。"""
+    run(sh, "true")
+    line = (sh.d / "askpass.sh").read_text().split("\n")[1]
+    secret = re.search("const BOX = `([^`]+)`", (Path(__file__).parent.parent / "errand/secret.mjs").read_text())[1]
+    for text in ("\n".join(re.findall("-e '([^']*)'", line)), secret):
+        subprocess.run(["/usr/bin/osacompile", "-o", sh.d / "box.scpt", "-e", text], check=True)
+        assert text.split("\n")[1].strip() == "activate" and "giving up after 600" in text
+    assert "if gave up of r then error number -128" in line

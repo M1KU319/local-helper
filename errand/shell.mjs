@@ -10,11 +10,11 @@ import { BIN, held, hide, known } from './secret.mjs';
 const RUN = process.env.ERRAND_RUN, HALF = 10000, going = new Set();      // 回给模型的输出，头尾各多少字；还在跑的
 let n = 0;
 
-// sudo -A 叫的小脚本：框里写着是哪一条命令要的
+// sudo -A 叫的小脚本：框里写着是哪一条命令要的；10 分钟没人理当取消，不然 sudo 拿着空的再弹两次
 function askpass() {
   const f = `${RUN}/askpass.sh`;
   fs.writeFileSync(f, `#!/bin/sh
-exec ${BIN}/osascript -e 'on run argv' -e 'text returned of (display dialog "要用管理员权限跑这条命令：" & return & (item 1 of argv) & return & return & "输入这台 Mac 的开机密码。只用这一次，不存。" default answer "" with hidden answer with title "local-helper" giving up after 600)' -e 'end run' "$SUDO_FOR"
+exec ${BIN}/osascript -e 'on run argv' -e 'activate' -e 'set r to display dialog "要用管理员权限跑这条命令：" & return & (item 1 of argv) & return & return & "输入这台 Mac 的开机密码。只用这一次，不存。" default answer "" with hidden answer with title "local-helper" giving up after 600' -e 'if gave up of r then error number -128' -e 'text returned of r' -e 'end run' "$SUDO_FOR"
 `, { mode: 0o700 });
   return f;
 }
