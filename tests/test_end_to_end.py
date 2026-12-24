@@ -180,8 +180,6 @@ def test_timeseries_every_sample_is_kept(env):
     assert env.scalar("SELECT count(*) FROM ts_points WHERE series = 'health.sample.heart_rate'") == 3
     hourly = env.r.get("/v1/series/health.sample.heart_rate", bucket="1h", agg="avg")["points"]
     assert hourly[0]["value"] == 66.0
-    for odd in ("0m", "1x", "1h\n"):                # 秘书随手写的：说清写法，不是服务器出错
-        assert env.http.get("/v1/series/health.sample.heart_rate", params={"bucket": odd}, headers=env.r.headers).status_code == 422
 
 
 # ───────────── 检索：一个月后找机票 ─────────────

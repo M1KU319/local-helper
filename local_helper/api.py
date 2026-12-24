@@ -59,6 +59,7 @@ from .projections.registry import REGISTRY
 from .projections.screen import SEGMENT
 from .projections.summary import HOUR
 from .secretary import SOURCE as SECRETARY, memory
+from .textview import text_of
 from .vision import make_vision
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -317,6 +318,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             rec = query.get_record(conn, seq)
         if not rec:
             raise HTTPException(404, "没有这条记录")
+        if rec["kind"] == "email" and any(b["role"] == "original" for b in rec["blobs"]):      # 邮件的字都在原文里，payload 只有邮箱名
+            rec["text"] = "\n".join(text_of(rec, ctx.get_blob))
         return rec
 
     @app.get("/v1/frames/{seq}/image")

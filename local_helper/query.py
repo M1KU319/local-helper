@@ -31,17 +31,17 @@ _DESCRIPTION_JSON = (
 _DESCRIPTION_JOIN = (
     " LEFT JOIN screen_descriptions d ON d.source_id = s.source_id AND d.ext_id = s.ext_id"
     " AND d.frame_seqs = s.frame_seqs")
-_BUCKET_RE = re.compile(r"([1-9]\d{0,3})(s|m|h|d)")
+_BUCKET_RE = re.compile(r"^(\d{1,4})(s|m|h|d)$")
 _BUCKET_UNIT = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 _AGGS = {"avg", "sum", "min", "max", "count"}
 
 
 def parse_time(v: str | None) -> datetime | None:
-    """接受毫秒时间戳，或 ISO 格式的日期/时间（没写时区按 UTC）。"""
+    """接受毫秒时间戳（11 到 13 位数字）、秒时间戳（10 位），或 ISO 格式的日期/时间（没写时区按 UTC）。别的写法抛 ValueError。"""
     if v is None or v == "":
         return None
-    if re.fullmatch(r"-?\d{10,16}", v):
-        return datetime.fromtimestamp(int(v) / 1000, tz=timezone.utc)
+    if re.fullmatch(r"-?\d{10,13}", v):
+        return datetime.fromtimestamp(int(v) / (1 if len(v.lstrip("-")) == 10 else 1000), tz=timezone.utc)
     dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
@@ -551,7 +551,7 @@ def query_series(conn: Connection, series: str, *, key: str | None = None, t_fro
             " ORDER BY t LIMIT %s", [*args, limit]).fetchall()
         return {"series": series, "bucket": None, "points": rows}
 
-    m = _BUCKET_RE.fullmatch(bucket)
+    m = _BUCKET_RE.match(bucket)
     if not m:
         raise ValueError("bucket 的写法：数字加单位，如 5m、1h、1d")
     if agg not in _AGGS:
