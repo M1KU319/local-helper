@@ -854,7 +854,7 @@ class Entrance:
             hear.planned(plan)
             return screen.planned(plan)
 
-        def note() -> tuple[str | None, set[consent.Round]]:
+        def note() -> tuple[str | None, set[consent.Source]]:
             text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
             with self.pool.connection() as conn:     # 原话和这一轮一样、没答完的那几轮：说的就是这一句，这一轮自己会认，不算以前的
                 same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text)}

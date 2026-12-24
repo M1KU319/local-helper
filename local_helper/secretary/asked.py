@@ -41,7 +41,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, REMINDER, again, decisions, ledger, memory, phrase, rules, when
+from . import AUDIT_ASKED, REMINDER, again, consent, decisions, ledger, memory, phrase, rules, when
 from .when import day_time
 
 PROMPT_VERSION = "asked-6"            # asked-6：输出前加了引原话用「」（话里带引号时回答常不成 JSON）
@@ -239,7 +239,7 @@ class Screen:
         self.message_id, self.fix, self.abort, self.got = message_id, fix, abort or Abort(), app.now()
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
-        self.past: set[int] = set()                  # 备注里接着哪几轮说的（told_in）
+        self.past: set[consent.Source] = set()       # 备注里接着哪几轮说的（told_in）
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
         self.read()
 
@@ -253,7 +253,7 @@ class Screen:
                 raise Erased(self.conv)
             prev = ledger.head(conn, AUDIT_ASKED, f"{self.conv}/{self.turn - 1}") if self.turn > 1 else None
         self.pending = prev["payload"]["pending_out"] if prev else []
-        self.past = {n for p in self.pending for n in p["turns"]}
+        self.past = {(self.conv, n) for p in self.pending for n in p["turns"]}
 
     def planned(self, plan: dict) -> dict:
         """网关的钩子：上一轮在等他补时间、定查什么判断为要提醒、话里有“提醒我”这类字，有一样就筛。返回筛没筛、为什么
@@ -273,9 +273,9 @@ class Screen:
         self.thread.join()
         return "\n".join(self.lines) or None
 
-    def told_in(self) -> set[tuple[str, int]]:
+    def told_in(self) -> set[consent.Source]:
         """备注里的话出自以前哪几轮：接着以前没说清的，算说它的那几轮（没答完的那一轮建过了的，算它接着的那几轮）。"""
-        return {(self.conv, n) for n in self.past} if self.lines else set()
+        return self.past if self.lines else set()
 
     def start(self, because: str) -> None:
         if self.thread is None:
@@ -337,7 +337,7 @@ class Screen:
                 notes = [h["payload"] for n in turns if (h := ledger.head(conn, AUDIT_ASKED, f"{self.conv}/{n}")) is not None]
             first = next(n for n in notes if n["made"])                       # 建它们的那一轮的留底：没说清的接着等他补
             rec["pending_out"] = first["pending_out"]
-            self.past |= {n for p in first["pending_in"] for n in p["turns"]}
+            self.past |= {(self.conv, n) for p in first["pending_in"] for n in p["turns"]}
             self.lines += [x for x in first["local_note"].splitlines() if "没建。" in x]
         recs = []
         for it in unclear:
@@ -367,7 +367,7 @@ class Screen:
                      "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
                      "prompt": version}
                 recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
-                    p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given))]
+                    p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
                 if first := w.how.get("first"):
                     recs.append(decisions.late(p, datetime.fromisoformat(first), self.got, message_id=self.message_id, said_ms=self.t_ms))
                 rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat(),

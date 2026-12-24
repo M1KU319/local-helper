@@ -20,8 +20,10 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from psycopg import Connection
 from pypinyin import Style, pinyin
 
+from . import dictionary
 from .pseudonym import Dictionary, key
 
 RULES = "same-sound-v2"    # 规矩改了就改这个：转写表里的名字跟着重算（voice.py）
@@ -111,6 +113,6 @@ def _same(heard: tuple[str, int], forms: tuple[tuple[str, int], ...], tone: bool
     return any(b == base and (not tone or n == t or n == 0 or t == 0) for b, n in forms)
 
 
-def load(path: Path) -> Names:
-    """读词典（pseudonym.Dictionary.load：没有这个文件、有认不出的行都直接报错，和秘书网关一样）。"""
-    return Names(Dictionary.load(path))
+def load(conn: Connection, path: Path) -> Names:
+    """要认的名字：和要换代号发出去时用的是同一本词典（dictionary.load：文件里的，加上总账里判过的；读不了报错）。"""
+    return Names(dictionary.load(conn, path))

@@ -263,19 +263,19 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 | kind | `ext_id` | 什么时候写 | `payload` |
 |---|---|---|---|
-| `errand.said` | `<编号>/s<第几句>` | 他说了一句 | `session`、`turn`、`said`（全文，贴进来的也在内）、`typed`（他自己敲的，贴进来的一大段是一个占位） |
+| `errand.said` | `<编号>/s<第几句>` | 他说了一句 | `session`、`turn`、`said`（全文，贴进来的也在内）、`typed`（他自己敲的，贴进来的一大段是一个占位）、`loose`（`true`：它干活时插进来的、翻历史再发的，不知道是不是他亲手打的，`typed` 是空的；别的没有这一项）、`asked`（它停下来时最后说的那段话，他这一句紧接着它；中间按了停、清了对话的没有这一项） |
 | `errand.step` | `<编号>/<这次调用的编号>` | 打开、填一格、点一下，走一步写一版 | 见下 |
 | `errand.page` | `<编号>/o<第几步>` | 打开、看、填、点做完以后，存下当时的网页 | 见下 |
-| `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求；他改过主意的格，提示词里带上改前改后，从 `errand.step` 里看得到）、`said`（用到他的第几句）、`model`、`prompt`、`error`（没拆成的原因） |
+| `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求；他改过主意的格，提示词里带上改前改后，从 `errand.step` 里看得到）、`said`（用到他的第几句，`loose` 的不用）、`model`、`prompt`、`error`（没拆成的原因） |
 | `errand.verdict` | `<编号>/verdict` | 这一轮末尾判办完了没有，结论变了写新的一版；中途退出的，结束时不叫模型再判一版 | 见下 |
 | `errand.ask` | `<编号>/g<第几次>` | 难题问 Gemini，走一步写一版，发出去以前一定写过一版 | 见下 |
 | `errand.run` | `<编号>` | 办完 | `state`（`over`）、`reason`（怎么结束的） |
 
 `errand.step` 的 `payload`：
 
-- `do`：`open`、`fill`、`click`。`state`：`doing`（放行了）、`asking`（停下来问了）→ `done`、`refused`（他没点头，`answer` 是他接着说的那句）、`failed`（`error`）；`denied` 是关卡拦下的，不带填的值。
-- 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`cell`（同一格的记号，填过几次都一样）。
-- 填的：`value`、`basis`（`said`、`about_me`、`habit`、`page`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文）、`exact`（值原样在原文里是 `true`，推出来的是 `false`）、`how`（怎么推的，推出来、翻译过来的才有）。`basis` 是关卡认定的：模型写 `guess`、`source` 里却有真编号或者引了他的原话，记成那一种；都没有的，和值里有数、引的那几处里却没有数的，是 `guess`。
+- `do`：`open`、`fill`、`click`。`state`：`doing`（放行了）、`asking`（停下来问了）→ `done`、`refused`（他没点头，`answer` 是他接着说的那句）、`failed`（`error`）；`done` 带着 `late`（`true`）的，做成没有不知道（网页一直没回话，或者动过网页以后停了、报错了）；填的一格带着 `left`（`true`）的，填完网页自己走了，可能就此交上去了；`denied` 是关卡拦下的，不带填的值。
+- 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`form`（点的是表单里的按钮：`method` 是网页写着怎么交，没写是 `null`；`host` 是交到哪个网站；不在表单里是 `null`）、`cell`（同一格的记号，填过几次都一样）。
+- 填的：`value`（填上以后网站上的值）、`typed`（打进去的；网页把它截短了、换成别的了才有，这时 `exact` 是 `false`）、`basis`（`said`、`about_me`、`habit`、`page`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文：`line` 是他说的那一整句、记着的那一整条，他那一句太长的两头截掉；`words` 是模型引的那几个字，引的就是整句的没有）、`exact`（值原样在原文里是 `true`，推出来的是 `false`）、`how`（怎么推的，推出来、翻译过来的才有）、`whose`（依据说的是别人、这一格又没说是问别人的才有：他话里的那个称呼；替别人办的事上说的是他自己，写「你自己」）。`basis` 是关卡认定的：模型写 `guess`、`source` 里却有真编号或者引了他的原话，记成那一种；都没有的，和值里有数、引的那几处里却没有数的，是 `guess`。
 - 问的：`why`（当时给他看的清单；没停下来问是 `null`）、`new_site`（要去他没点过名的哪个网站）。
 - `errand`、`session`、`turn`、`model`、`prompt`（提示词的版本）。
 
@@ -292,10 +292,10 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 `errand.verdict` 的 `payload`（`errand/check.py`，照英伟达 NOCA 的做法）：
 
-- `verdict`：`办完了`、`没办完`、`要你看`。`missing`：没办完时是差的那几条，要你看时是看不出的那几条。`why`：要求以外让人拿不准的（本机模型连不上、判了 3 次回答都不能用、有一步做没做成不知道、交上以后又按了改不回的、要求没拆成）。
+- `verdict`：`办完了`、`没办完`、`要你看`。`missing`：没办完时是差的那几条，要你看时是看不出的那几条。`why`：要求以外让人拿不准的（本机模型连不上、判了 3 次回答都不能用、有一步做没做成不知道、交上以后又按了改不回的、要求没拆成、最后有一句是中途插进来的、有一句没记下来）。
 - `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`evidence`（`[{step, obs}]`：哪一步做的，哪一页看得到）。
 - `told`：给他看的那段话，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后第 6 步按「打印回执」，网页弹了一个框（「…」），你看一眼」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
-- `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：3 次都不能用）；没叫是 `null`。`session`、`turn`：哪一轮末尾判的，结束时补的是 `null`。
+- `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：3 次都不能用）；没叫是 `null`。`report`：问本机模型那一页是不是说办成了的最后一次（`prompt`、`page`：第几步的网页、`answer`：两问的回答，`short` 是差在哪、`quote`：查得过的那一句，没有是 `null`、`error`）；没问是 `null`。`session`、`turn`：哪一轮末尾判的，结束时补的是 `null`。
 
 这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页不进这一篇；缺了一样、类型不对写不出来的那一条不在这一篇里，错记在它自己上）。决定、更正由秘书入口从这里读出来写。
 

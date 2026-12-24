@@ -68,7 +68,7 @@ console.log('第二页');
 await step('展开常见问题：放行', 'click', { ref: ref(/button "常见问题"/) }, 'allow', /周末不办理/);
 await fill(/入境目的/, '旅游', 'said', '旅游签证'); await fill(/计划入境日期/, '2027-03-01', 'said', '我 2027-03-01 出发');
 await fill(/手机号码/, '+8613800138000', 'about_me', 'f7、h1');
-await fill(/radio "有"/, '有', 'about_me', 'f8'); await fill(/职业/, '工程师', 'about_me', 'f1', 'deny');
+await fill(/radio "有"/, '有', 'about_me', 'f8', 'ask', /对花生过敏/); await fill(/职业/, '工程师', 'about_me', 'f1', 'deny');
 await hook('UserPromptSubmit', { submitted_prompt: '职业写工程师，待两周，14 天', prompt: '职业写工程师，待两周，14 天' });      // 这一页只有他知道的两处，一次问清
 await fill(/职业/, '工程师', 'said', '职业写工程师'); await fill(/停留天数/, '14', 'said', '待两周，14 天');
 await step('网页自己画的下拉：先点开', 'click', { ref: ref(/combobox "递签城市/) }, 'allow', /option "上海"/); await fill(/option "上海"/, '上海', 'guess', '离得近', 'allow', /「递签城市」选了「上海」/);

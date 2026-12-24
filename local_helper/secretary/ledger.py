@@ -169,7 +169,7 @@ def reminder_obj(r: dict) -> dict:
 
 def memory_entry(r: dict) -> dict:
     """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。"""
-    return {**r["payload"], "rule": rules.known(r["payload"].get("rule")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    return {**r["payload"], "rule": rules.known(r["payload"].get("rule"), r["payload"]["line"]), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
 def memory_obj(e: dict) -> dict:
