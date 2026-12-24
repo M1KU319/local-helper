@@ -17,6 +17,7 @@ import zstandard
 from conftest import DSN, email_record, make_eml, ms, note
 from late import Job, cut_short, everywhere, settled, stop
 from test_erase import BLACK, colors, fake_screenpipe, near, utc
+from test_erase_unrecorded import again, pictures, segment
 from test_screen_descriptions import QWEN, Clock, FakeModel, run, shot, video, worker
 from test_voice import FakeAsr, memo, sha
 from test_voice import worker as voice_worker
@@ -24,11 +25,12 @@ from test_voice import worker as voice_worker
 from local_helper import erase, ingest, projections
 from local_helper import video as video_tools
 from local_helper.blobstore import BlobStore, blob_key
-from local_helper.client import Client
+from local_helper.client import Client, UploadError
 from local_helper.config import PATHS, ROOT, Settings
 from local_helper.erase import RulesJob, Scope
 from local_helper.projections import describe, run_all, summary
 from local_helper.projections.registry import REGISTRY
+from local_helper.secretary import memory
 
 WORDS = ("kd7",)
 D = "2026-12-08T"
@@ -208,6 +210,68 @@ def test_a_copied_version_does_not_hide_the_batch_it_came_from(env):
     restart(env)
     assert left(env) == {} and undone(env) == 0
     assert everywhere(env, ["留下的甲"], *folders(env)) and everywhere(env, ["留下的乙"], *folders(env))
+
+
+@pytest.mark.parametrize("how", ["又搬来一遍", "又搬来一遍，没提交成", "临时文件坏了"])
+def test_the_new_mp4_has_only_one_copy_waiting(env, monkeypatch, how):
+    """收下一段（换黑一帧）、提交了，还没放进文件库，同一个新文件又编了一份：先编的那份当场删掉，
+    不留在 tmp/ 里没人管：之后再删这一段里的另一帧，它还露着那一帧。"""
+    env.w.upload([shot(env, D + t, app, "窗口", x) for t, app, x in (("14:00:00", "WeChat", "kd7one"), ("14:01:00", "Safari", "kd7two"), ("14:02:00", "Claude", "留下"))])
+    env.project()
+    wipe(env, "14:00", "14:01")
+    seg = segment(env, [(D + "14:00:00", "lime"), (D + "14:01:00", "red"), (D + "14:02:00", "blue")])
+    gate = stop(monkeypatch, erase, "finish_files")
+    first = Job(env.w.upload, [seg])
+    gate.reached()
+    waiting = lambda: list(Path(env.ctx.blobs.tmp_dir()).glob("erase-*"))      # noqa: E731
+    (one,) = waiting()
+    if how == "临时文件坏了":
+        one.write_bytes(one.read_bytes() + b"x")
+    elif how == "又搬来一遍":
+        again(env, seg)
+    else:
+        with monkeypatch.context() as m, pytest.raises(UploadError, match="500"):
+            m.setattr(ingest, "_seal", lambda *a: (_ for _ in ()).throw(RuntimeError("断在提交以前")))
+            again(env, seg)
+    gate.go.set()
+    first.done()
+    assert undone(env) == 0 and waiting() == []
+    if how == "又搬来一遍，没提交成":                # 传了文件、那一批没成：搬运器再来
+        again(env, seg)
+    assert pictures(env) == [["black", "red", "blue"]]
+    wipe(env, "14:01", "14:02")
+    assert pictures(env) == [["black", "black", "blue"]] and waiting() == [] and undone(env) == 0
+
+
+# ───────────── 提交以后出错 ─────────────
+
+@pytest.mark.parametrize("what", ["文件", "日记", "办的事", "记住的事", "Screenpipe"])
+def test_an_error_after_the_commit_still_says_what_was_erased(env, tmp_path, monkeypatch, what):
+    """提交了就是删了：后面哪一步出错，都照样给编号和还剩几样，别的几步照做，命令打出是哪一步没做成（不带内容）。"""
+    env.w.upload([note("n1", "kd7", D + "14:01:00")])
+    files, calls, pushes = memory.Files(env.pool, env.ctx.blobs, 1 << 20, tmp_path / "关于我.md", tmp_path / "我的习惯.md"), [], []
+    broken = {"文件": (erase, "finish_files"), "日记": (summary, "write_diaries"), "办的事": (erase, "drop_errands"),
+              "记住的事": (memory, "push"), "Screenpipe": (erase, "drop_ranges")}
+    for name, (owner, fn) in broken.items():
+        def work(*a, _name=name, _real=getattr(owner, fn), **kw):
+            if _name == "记住的事":
+                pushes.append(1)
+                if len(pushes) == 1:                  # 删以前那一次
+                    return _real(*a, **kw)
+            calls.append(_name)
+            if _name == what:
+                raise ValueError("天王盖地虎")
+            return _real(*a, **kw)
+        monkeypatch.setattr(owner, fn, work)
+    told = []
+    rep = erase.execute(env.pool, env.ctx.blobs, Scope(utc(D + "14:00:00"), utc(D + "14:02:00")), by="测试", screenpipe=fake_screenpipe(told),
+                        diary=env.ctx.diary, errands=tmp_path / "errand", memory_files=files)
+    assert rep["seq"] == env.scalar("SELECT erased_by FROM records WHERE ext_id = 'n1'") and sorted(calls) == sorted(broken)
+    assert len(told) == (what != "Screenpipe") and rep["pending"]["screenpipe"] == (what == "Screenpipe")
+    (error,) = rep["errors"]
+    assert "ValueError" in error[1]
+    said = erase.text(rep)
+    assert f"删除记录 {rep['seq']}" in said and f"没做成：{error[0]}" in said and "天王盖地虎" not in said
 
 
 # ───────────── 日记 ─────────────

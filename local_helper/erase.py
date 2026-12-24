@@ -1238,8 +1238,13 @@ def _register(cur: Cursor, e: Encoded, mime: str | None) -> None:
 
 def _put_later(cur: Cursor, e: Encoded, seq: int | None) -> str:
     """新编出来的 MP4 提交以后从 tmp/ 放进文件库。返回它的 key。同一个文件把同样几帧换黑，每次编出来的一模一样（video.black_frames），
-    所以这个 key 可能有过一行（这一段又搬来一遍；放进去以后又删掉过）：重新打开，放这一份。"""
+    所以这个 key 可能有过一行（这一段又搬来一遍；放进去以后又删掉过）：重新打开，放这一份。
+    那一行还没做完、另有一份临时文件的，那一份在这里就删掉：一行只记着一份，换下来的没有谁再会删。没提交成也不要紧：
+    那一行还指着它，放的时候发现不见了，从原文件再编一份（_redo）。"""
     key = blob_key(e.sha)
+    old = cur.execute("SELECT tmp FROM erase_files WHERE key = %s AND done_at IS NULL FOR UPDATE", (key,)).fetchone()
+    if old and old["tmp"] and old["tmp"] != e.path:
+        Path(old["tmp"]).unlink(missing_ok=True)
     cur.execute("INSERT INTO erase_files (key, erase_seq, tmp, from_key, black, frames) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (key)"
                 " DO UPDATE SET erase_seq = EXCLUDED.erase_seq, tmp = EXCLUDED.tmp, from_key = EXCLUDED.from_key, black = EXCLUDED.black,"
                 " frames = EXCLUDED.frames, after_seq = NULL, dropping_at = NULL, done_at = NULL", (key, seq, e.path, e.src, e.black, e.frames))
