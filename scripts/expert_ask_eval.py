@@ -145,7 +145,7 @@ def stage(tmp: Path) -> dict:
         "local-helper": {"command": sys.executable, "args": ["-m", "local_helper.mcp_server"], "cwd": str(ROOT), "includeTools": ["about_me", "my_habits"]}}}))
     return {"HOME": str(home), "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "PYTHONPATH": str(ROOT), "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "ERRAND_MODEL": "qwen4-35b-a3b",
            "LOCAL_HELPER_AGY": str(agy), "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": url, "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
-           "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md"),
+           "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md"), "LOCAL_HELPER_BLOB_DIR": str(tmp / "archive"),
            **{k: os.environ[k] for k in ("LOCAL_HELPER_VISION_URL", "LOCAL_HELPER_VISION_MODEL")}}
 
 

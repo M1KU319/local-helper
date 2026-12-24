@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
+import judged
 import pytest
 from test_secretary import ASKED, CORRECT, CUT, HUSH, REMEMBER, SENSITIVE, Lh, uid
 from test_secretary_learn import learns
@@ -209,7 +210,7 @@ def test_a_way_of_saying_it_the_words_miss(lh, path):
 
 
 def test_the_turn_he_says_it_in_stays_here(lh, env):
-    """他在对话里说了：这一轮只在本机答，不出卡片；停了哪几类写在备注和决定记录里；下一轮不带它。"""
+    """他在对话里说了：这一轮只在本机答，不出卡片；停了哪几类写在备注和决定记录里；这个对话后面也不发，别的对话里不带它。"""
     c = lh.client()
     conv = uid()
     c.set_consent("health", True)
@@ -219,7 +220,9 @@ def test_the_turn_he_says_it_in_stays_here(lh, env):
     assert (p["stay"], p["answered_by"], p["paused"], p["prompts"]["hush"], "outgoing" in p, "held" in p) == ("now", "local", ["health"], sensitive.HUSH_VERSION, False, False)
     assert "因为这句话，〈健康〉先不发给云端了" in p["local_note"] and learns(env) == []
     assert "你在对话里说到发不发云端" in [d for d in decided(env) if d["detail"].get("stopped")][-1]["why"]
-    chat(lh, c, conv, "现在几点", cloud=["三点。"])
+    chat(lh, c, conv, "现在几点")
+    assert (head(env, conv, 2)["stay"], lh.cloud.calls) == ("here", 0)
+    chat(lh, c, uid(), "现在几点", cloud=["三点。"])
     assert "消化" not in got_by_cloud(lh)
 
 
@@ -301,7 +304,7 @@ def test_a_grant_waits_until_every_line_was_looked_at(lh, env, later, vals, hush
     p = head(env, conv, 1)
     assert (p["answered_by"], p["sensitive"]["action"], p["sensitive"]["wait"], p["sensitive"]["ask"]) == ("local", "local", ["health"], [])
     assert grants(lh)["health"] is True and learns(env) == []
-    assert sensitive.WAIT == "有一条刚记下的还没看完，这次先不发" and sensitive.WAIT in decided(env)[-1]["why"] and decided(env)[-1]["basis"] == "self"
+    assert p["sensitive"]["wait_why"] == sensitive.WAIT and sensitive.WAIT in decided(env)[-1]["why"] and decided(env)[-1]["basis"] == "self"
     assert any(sensitive.WAIT in x for s in decisions.explain({**p, "turn": 1}, None, None) for x in s["lines"])
     chat(lh, c, conv, "今天星期几", cloud=["星期四。"])
     assert "降压药" not in got_by_cloud(lh)
@@ -401,7 +404,7 @@ def test_a_line_that_cannot_be_filled_does_not_block_forever(lh, env, later, bad
     mid, other = put_line(lh, "体检报告都存成 PDF", None, False), put_line(lh, "回答都写短一点", None, False)
     for i in range(1, memory.TRIES + 1):
         with env.pool.connection() as conn:
-            assert consent.sendable(conn)["health"]["wait"] is True
+            assert consent.sendable(conn, [])["health"]["wait"] == sensitive.WAIT
         later()
         assert (line_of(env, mid)["values"], line_of(env, mid)["tries"]) == (None, i)
     assert line_of(env, other)["values"] == []                       # 第一次一起问，跟着坏了；第二次单独问，填上了
@@ -561,13 +564,14 @@ def test_opened_in_the_middle_of_a_recording(lh, quiet):
     assert grants(lh)["health"] is None
 
 
-def test_memos_are_not_asked_about_when_nothing_is_open(lh):
-    """一类都没开着，或者他说的那一类没开着：停不停都一样，不问模型。"""
+def test_memos_are_asked_about_when_nothing_is_open(lh):
+    """一类都没开着也问模型：说到的那一类记一版，值不变。后说的算数。"""
     c = lh.client()
-    memo_at(lh, c, datetime.now().astimezone(), "今天开完会了")
-    c.set_consent("money", True)
-    memo_at(lh, c, datetime.now().astimezone(), "降压药吃完了")
-    assert lh.local.asked(HUSH) == []
+    lh.local.answers[HUSH] = says(QUIET[1])
+    memo_at(lh, c, datetime.now().astimezone(), "今天开完会了", QUIET[1])
+    got = {x["topic"]: (x["send"], x["why"]) for x in c.consent()}
+    assert len(lh.local.asked(HUSH)) == 2 and got.pop("health") == (None, "你在口述备忘里说到发不发云端，照旧每次先问你")
+    assert set(got.values()) == {(None, None)}
 
 
 def test_a_memo_whose_answer_cannot_be_read_counts_as_said(lh, env):
@@ -1024,9 +1028,9 @@ def test_a_reminder_finished_after_he_said_no(lh, env):
         remind(lh, ("去蓝色盒子那里", said if turn == 3 else None))
         chat(lh, c, conv, said)
         p = head(env, conv, turn)
-        assert "蓝色盒子" in p["local_note"] and p["stay"] and "held" not in p and "outgoing" not in p
+        assert "蓝色盒子" in p["local_note"] and p["stay"] == "here" and "held" not in p and "outgoing" not in p
     assert lh.cloud.calls == 0 and learns(env) == []
-    assert any("前面说过的事" in x for s in c.turn(conv, 3)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
+    assert any("这个对话里你说过别往外发" in x for s in c.turn(conv, 3)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
 
 
 def test_changing_a_reminder_made_in_a_held_turn(lh, env):
@@ -1062,7 +1066,7 @@ def picking(lh, ids: list[str], seen: list[str]) -> None:
 
 
 def test_a_fact_said_in_a_held_turn(lh, env):
-    """扣下的那一轮里记下的事：这一轮用得上，归那一类，先问；用不上，挑资料那一步看不到它，照常发。他亲手改过的一句不再算那一轮的。"""
+    """扣下的那一轮里记下的事：这一轮用得上，归那一类，先问；用不上，挑资料那一步看不到它，照常发。他亲手改了字，还是那一轮里说的。"""
     c, seen = lh.client(), []
     mid = remembered(lh, env, c, "早上要吃两粒白色的")
     blind(lh)
@@ -1079,9 +1083,8 @@ def test_a_fact_said_in_a_held_turn(lh, env):
     c.rewrite(mid, "早上要吃两粒白色的维生素")
     lh.wait(lambda: next(e for e in memory_heads(env) if e["id"] == mid)["values"] is not None)
     picking(lh, [mid], seen)
-    lh.cloud.answers.append(["吃维生素。"])
-    assert follow(c.send(uid(), uid(), "早饭前要做什么"))["end"]["type"] == "done"
-    assert lh.cloud.calls == 2 and "白色的维生素" in got_by_cloud(lh)
+    assert follow(c.send(conv := uid(), uid(), "早饭前要做什么"))["end"]["type"] == "done"
+    assert lh.cloud.calls == 1 and head(env, conv, 1)["sensitive"]["found"] == ["health"]
 
 
 @pytest.mark.parametrize("kind", ["fact", "habit"])
@@ -1698,6 +1701,7 @@ def test_erasing_the_memo_wipes_what_was_private_about_its_reminder(lh, env):
     from test_secretary_learn import retimed
     c = lh.client()
     _, t = heard(lh, c, "吃降压药")
+    judged.memos(env)
     lh.local.correct = True
     lh.local.answers[CORRECT] = {"changes": [{**retimed("r1", "后天下午四点"), "what": None, "reason": None}]}
     chat(lh, c, INBOX, "那条提醒改到后天下午四点")

@@ -301,7 +301,7 @@ class Fix:
         self.lines: list[str] = []
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
-        self.kept_in: set[tuple[str, int]] = set()   # 撤销的那几条记住的事出自哪几轮
+        self.kept_in: set[consent.Source] = set()    # 撤销的那几条记住的事出自哪里
         self.because: str | None = None              # 为什么看：plan、words、mention
 
     def planned(self, plan: dict) -> None:
@@ -323,8 +323,8 @@ class Fix:
         self.thread.join()
         return "\n".join(self.lines) or None
 
-    def told_in(self) -> set[tuple[str, int]]:
-        """备注里的话出自以前哪几轮：改的、问他的那几条提醒，撤销的那几条记住的事，内容是在哪几轮里说的。"""
+    def told_in(self) -> set[consent.Source]:
+        """备注里的话出自哪里：改的、问他的那几条提醒，撤销的那几条记住的事，各自的出处。"""
         with self.app.pool.connection() as conn:
             return self.kept_in.union(*consent.reminded_in(conn, self.touched).values())
 

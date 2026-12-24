@@ -24,7 +24,7 @@
 
 程序把的关：
   · 只有六个工具能用，别的一律拦。.env 里配了 LOCAL_HELPER_AGY 的，另有第七个 ask_expert：难题问 Gemini。这里只记下问话、给个编号；
-    换代号、发都在 expert.py 里，发出去的是它换好、查过的那一份。里面有他本人的私事、那一类他没开着的，和他说过别往外发的，停下来给他看全文，他点头才发，只管那一次。
+    换代号、发都在 expert.py 里，发出去的是它换好、查过的那一份。里面有他本人的私事、那一类他没开着的，和他说过有事别往外说的（在哪儿说的都算），停下来给他看全文，他点头才发，只管那一次。
     同一格拦了 3 次、同一页交了 2 次都没过，回话里叫模型去问。照 Gemini 说的填的格子算猜的；只有他知道的，Gemini 的说法不算依据。
   · 网址、填的格子、点了要去的地方，都得在他点名的网站上；别的网站停下来问，他点头了这一次对话里就算点过名。
     网址里有动作的（/logout、/orders/cancel），他没给过、也没到过的，打开以前也问：打开和点那个链接是一回事。
@@ -482,8 +482,8 @@ def expert(a: dict, row: dict) -> dict:
     if not (x := load(f"{q}.json")) or x["state"] not in ("asking", "refused"):
         raise Stop(f"没有等用户点头的 {q}。")
     text, sens = x["outgoing"]["text"].split("\n\n", 1)[1], x["sensitive"]
-    about = "；".join([*(f"里面说到你的{sensitive.seen({**sens, 'found': sens[k]}, x['codes'])}，{why}" for k, why in (("ask", "这一类没有打开“以后都发”"), ("wait", sensitive.WAIT))
-                        if sens[k]), *(["你说过别往外发"] if x["stay"] else [])])
+    about = "；".join([*(f"里面说到你的{sensitive.seen({**sens, 'found': sens[k]}, x['codes'])}，{why}" for k, why in (("ask", "这一类没有打开“以后都发”"), ("wait", sens["wait_why"]))
+                        if sens[k]), *([x["stay"]] if x["stay"] else [])])
     return {"decision": "ask", "ask": q, "name": None, "why": f"有个难题要问 Gemini，{about}。\n"
             "回车：只这一次发。Esc：不发。想以后都这样，到 App「发不发云端」里打开；说一句话打不开。\n"
             f"要发的全文（名字、号码已经换成代号；前面另有一段固定的话，讲代号是什么）：\n{text}"}

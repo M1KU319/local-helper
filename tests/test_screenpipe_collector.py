@@ -1479,6 +1479,58 @@ def test_events_that_do_not_say_whose_they_are(env, no_jpeg_copies):
         assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []
 
 
+OWN = [("秘书", "秘书"), ("Secretary", None), ("终端", "errand — local-helper-do — qwen — 120×40"), ("iTerm2", "Qwen - errand")]
+
+
+@pytest.mark.parametrize("app, window", OWN)
+def test_its_own_windows_never_enter_the_ledger(env, no_jpeg_copies, app, window):
+    """秘书自己的窗口（秘书 App、./do 的终端）上是他问的、它答的原话，总账里已经有：帧、元素、事件、解析、图都不搬，混在一段里的那几帧是黑的。
+    同一个终端 App 别的窗口照搬。对账不算缺。"""
+    sp = FakeScreenpipe()
+    for i, (a, w, color) in enumerate((("终端", "zsh", "red"), (app, window, "lime"), ("终端", "zsh", "blue")), 1):
+        sp.add(i, f"2026-12-08T21:00:{i * 10:02d}+00:00", a, w, "别告诉别人" if i == 2 else f"第 {i} 帧", color=color)
+        sp.add_elements(i, [("ocr", "block", "别告诉别人" if i == 2 else "元素")])
+        sp.add_event(f"2026-12-08T21:00:{i * 10:02d}.5+00:00", "click", app_name=a, frame_id=i)
+    sp.parse(2, "2026-12-08T21:00:20.300+00:00", "别告诉别人", [("[user]", "别告诉别人")])
+    sp.compact([1, 2, 3])
+    sync(sp.client(), env.w, {})
+    kinds = ("screen.frame", "screen.elements", "screen.ui_event", "screen.semantic_run", "screen.message", "screen.conversation", "screen.video")
+    assert [len(records(env, k)) for k in kinds] == [2, 2, 2, 0, 0, 0, 1]
+    with env.pool.connection() as conn:
+        assert "别告诉" not in " ".join(str(r) for r in conn.execute("SELECT payload FROM records"))
+    v = env.r.get(f"/v1/records/{records(env, 'screen.video')[0]['seq']}")
+    assert [f["screenpipe_frame_id"] for f in v["payload"]["frames"]] == [1, 3]
+    mp4 = env.http.get(f"/v1/blobs/sha256:{v['blobs'][0]['sha256']}", headers=env.r.headers).content
+    assert looks(frame_jpeg(mp4, 0), "red") and max(rgb(frame_jpeg(mp4, 1))) < 20 and looks(frame_jpeg(mp4, 2), "blue")
+    env.project()
+    with env.pool.connection() as conn:
+        assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []
+
+
+def test_events_in_a_terminal_go_by_its_title(env, no_jpeg_copies):
+    """事件写了 App 是终端：窗口照它自己写的标题算；没写的，照它对上的那一帧，再照一分钟内最近的、同一个 App 的那一帧。"""
+    sp = FakeScreenpipe()
+    sp.add(1, "2026-12-08T21:00:00+00:00", "终端", "local-helper-do", "x")
+    sp.add(2, "2026-12-08T21:05:00+00:00", "终端", "zsh", "x")
+
+    def click(ts, app="终端", **cols):
+        return sp.add_event(ts, "click", app_name=app, **cols)
+    drop = [click("2026-12-08T21:00:05+00:00"), click("2026-12-08T21:00:06+00:00", None), click("2026-12-08T21:05:06+00:00", frame_id=1),
+            click("2026-12-08T21:05:07+00:00", window_title="local-helper-do")]
+    keep = [click("2026-12-08T21:05:05+00:00"), click("2026-12-08T21:00:07+00:00", window_title="zsh"), click("2026-12-08T21:00:08+00:00", frame_id=2),
+            click("2026-12-08T21:00:09+00:00", "Claude"), click("2026-12-08T21:03:00+00:00")]
+    assert at(sync(sp.client(), env.w, {}), ui_event_id=len(drop) + len(keep))
+    assert {r["payload"]["id"] for r in records(env, "screen.ui_event")} == set(keep)
+    with env.pool.connection() as conn:
+        assert [i for i in check(sp.client(), conn) if i["missing_count"]] == []
+
+
+def test_the_window_of_an_errand_has_that_title():
+    """./do 让 Qwen Code 写的窗口标题，搬运器认得。"""
+    [title] = re.findall(r"^export CLI_TITLE=(\S+)", (Path(__file__).resolve().parent.parent / "do").read_text(), re.M)
+    assert screenpipe.dropped("终端", f"errand — {title} — 80×24") and not screenpipe.dropped("终端", "errand — zsh")
+
+
 def test_leftover_jpegs_of_the_test_window_stay_out(env):
     sp = FakeScreenpipe()
     sp.add(1, "2026-12-08T21:00:00+00:00", screenpipe.TEST_APP, "编的", "编的")

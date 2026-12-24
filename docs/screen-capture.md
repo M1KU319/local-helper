@@ -364,7 +364,9 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
   每张表从头搬。问不出来这一轮就不搬，下一轮再问。采集时间由那一行自己的时间算出来（带 JPEG 的那一版晚 70 分钟），总账认得出是同一版，不会多出来。
 - App 名是 `local-helper-test` 的不搬：秘书办事的考卷、测试用的窗口，里面全是编的。帧、元素、事件、解析都丢掉；和别的帧压在同一段 MP4 里的，那几帧换成黑帧。
   解析看它最早对上的那一帧，也看它自己写着的 App 和程序文件。事件没写 App 的看它对上的那一帧，也没有的看它以前一分钟内最近的一帧；还是说不出是谁的，照搬。
-  它露在别的 App 的整屏截图里，搬运器认不出来，靠下面“隐私”里的 `--ignored-windows` 不录。
+- 秘书自己的窗口也这样不搬（`secretary/__init__.py` 的 `own_window`）：App 名是「秘书」「Secretary」的，标题里有 `local-helper-do`（`./do` 的终端，标题由它自己定）或 `Qwen - errand`（没定标题时 Qwen Code 写的）的。
+  上面是你问它的、它答的原话。你说过「别告诉别人」的那一轮，那一轮不发云端，屏幕上那份录下来就成了一条普通的屏幕记录，认不出是哪一轮，会当资料发出去。原话在总账里本来就有一份。
+- 这两种窗口露在别的 App 的整屏截图里，搬运器认不出来，靠下面“隐私”里的 `--ignored-windows` 不录。`./do` 的终端没有加进去：它和你别的终端是同一个 App，按标题配的写法没有验证过。
 - 连 Screenpipe 不走代理：电脑上开了代理，屏幕上的字也不经过它。
 - 编号和时间偶尔不同序：等 2 分钟、70 分钟的那几张表，碰到一行还没到时候就停在它前面，不跳过。时间在将来的一行（钟走快过）算早就到了，照搬。
 - 已经压进 MP4 的帧不向 Screenpipe 要图：它从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数。
@@ -380,7 +382,7 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 
 | 开关 | 作用 | 现在 |
 |---|---|---|
-| `--ignored-windows` / `--included-windows` | 不录 / 只录某些 App 或窗口，写法 `App` 或 `App::标题` | 不录“密码”App（`Passwords::`）、“钥匙串访问”（`Keychain::`）和测试窗口（`local-helper-test::`） |
+| `--ignored-windows` / `--included-windows` | 不录 / 只录某些 App 或窗口，写法 `App` 或 `App::标题` | 不录“密码”App（`Passwords::`）、“钥匙串访问”（`Keychain::`）、测试窗口（`local-helper-test::`）和秘书 App（`秘书::`） |
 | `--url-block` / `--url-allow` | 不录 / 只录某些网站 | 没设 |
 | `--ignore-incognito-windows` | 不录浏览器无痕窗口 | 开 |
 | `--use-pii-removal` | 去掉文字里的个人信息（具体去哪些没核实） | 开 |

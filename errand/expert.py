@@ -1,9 +1,10 @@
 """难题问 Gemini：./do 的第七个工具 ask_expert（browser.mjs）叫的就是它，关卡（gate.py）放行、记下问话以后才起。
 
-  expert.py ask g1    g1.json 是关卡记的那一次。换代号（mask）→ 认他本人的私事 → 发（send）；有一类他没开着、或者他在这件事里说过
-                      别往外发的先不发，叫模型再叫一次 ask_expert、只写编号：关卡弹框给他看全文，他点头了走 send，只管这一次
+  expert.py ask g1    g1.json 是关卡记的那一次。换代号（mask）→ 认他本人的私事 → 发（send）；有一类他没开着、或者他说过有事别往外说的
+                      （held）先不发，叫模型再叫一次 ask_expert、只写编号：关卡弹框给他看全文，他点头了走 send，只管这一次
   expert.py send g1   他点过头的：发
-发不发看的是和秘书同一套授权（secretary/consent.py，sensitive.decide）：认完看一遍，发以前再看一遍。
+发不发看的是和秘书同一套授权（secretary/consent.py，sensitive.decide）：认完看一遍，发以前再看一遍；看以前先读回记住的事那两个文件，
+有没读成的，开着的也不算。这句问话是执行模型写的，里面有没有他不让说的那件事，程序不猜：总账里他说过一次别往外说，每一次都停下来给他看。
   expert.py login     开一个能打字的 agy，他在里面登录、关掉收集（errand/login）
 
 发出去的只有这里换过代号、查过的那一份（g1.json 的 outgoing）：工具只传编号，模型给不了别的。每一份只发一次（g1.sent）。
@@ -41,7 +42,9 @@ from psycopg.rows import dict_row
 import gate
 from gate import RUN
 from local_helper import dictionary, sensitive
+from local_helper.blobstore import BlobStore
 from local_helper.config import ROOT, Settings
+from local_helper.db import make_pool
 from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, fitted, known_codes, list_names, rescanned
 from local_helper.pseudonym import CODE_RE, Codebook, Pseudonymizer, Restorer, codes_in, normalize
 from local_helper.secretary import consent, memory
@@ -73,13 +76,32 @@ class Unasked(Exception):
 # ───────────── 换代号 ─────────────
 
 def grants() -> dict[str, dict]:
-    """这一刻的授权。"""
+    """这一刻的授权。先读回记住的事那两个文件（memory.unread）：没读成的，里面可能刚写了别往外发，开着的也不算。"""
+    s = Settings.from_env()
+    with make_pool(s.dsn, max_size=1) as pool:
+        unread = memory.unread(memory.Files(pool, BlobStore(s.blob_dir), s.max_batch_bytes, Path(s.about_me), Path(s.habits)))
+        with pool.connection() as conn:
+            return consent.sendable(conn, unread)
+
+
+def held(vision) -> str | None:
+    """他说过有事别往外说的，在哪儿说的，一句；没说过是 None。这件事里：他打的、贴进来的、中途插进来的每一句，词认不出的再问本机模型。
+    别处：总账里的对话、别的办的事、备忘、记住的事（consent.ever，还没认过的也算）。"""
+    said = [r["text"] for r in gate.rows("said.jsonl")]
+    if any(sensitive.forbids(x) or sensitive.speaks(x) for x in said) or any(sensitive.hush(vision, x) for x in said):
+        return "你在这件事里说过别往外发"
+    return elsewhere()
+
+
+def elsewhere() -> str | None:
+    """这件事以外他说过有事别往外说的，在哪儿，一句。只查总账，不问模型。"""
     with psycopg.connect(Settings.from_env().dsn, row_factory=dict_row) as conn:
-        return consent.sendable(conn)
+        where = consent.ever(conn, RUN.name)
+    return where and f"你说过有的事别往外说，或者有几句还没认过说没说（在{where}里），这句问话里有没有它，程序不猜"
 
 
 def mask(a: dict) -> dict:
-    """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权、他在这件事里说没说过别往外发（stay）。
+    """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条授权、他说没说过有事别往外说（stay：为什么停，held）。
     换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
     s = Settings.from_env()
     vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
@@ -99,10 +121,10 @@ def mask(a: dict) -> dict:
     items = [{**x, "his": x["whose"] != PUBLIC} for x in items]    # 办的是他的事，问话却常写成「我在帮人填表，申请人……」，本机模型就当成别人的：都算他的
     if VISA.search(normalize(a["question"])) and CODE_RE.search(text) and not any(x["his"] and x["topic"] == "status" for x in items):       # 说签证、又带着他的东西（有代号）：就是他的签证。模型偶尔一条都不列
         items.append({"what": "他的签证、居留", "topic": "status", "whose": "他本人", "his": True})
-    said = [r["text"] if r.get("loose") else r["typed"] for r in gate.rows("said.jsonl")]      # 它干活时插进来的也算：只会多问一句
+    stay = held(vision)
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, grants())},
-            "stay": any(sensitive.forbids(x) or sensitive.speaks(x) for x in said) or any(sensitive.hush(vision, x) for x in said),      # 词认不出的再问本机模型
+            "stay": stay,
             "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "hush": sensitive.HUSH_VERSION, "preface": PREFACE_VERSION}}
 
 
@@ -124,7 +146,7 @@ def ask(a: dict) -> str:
         raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names(no)}，他定了这一类不发。换个不带这件事的问法，或者停下来问用户。")
     gate.asked(a, "asking")
     why = "；".join([*([f"里面说到用户的{sensitive.names(sens['ask'])}，这一类他没开着"] if sens["ask"] else []),
-                     *([f"里面说到用户的{sensitive.names(sens['wait'])}，{sensitive.WAIT}"] if sens["wait"] else []), *(["他说过别往外发"] if a["stay"] else [])])
+                     *([f"里面说到用户的{sensitive.names(sens['wait'])}，{sens['wait_why']}"] if sens["wait"] else []), *(["他说过有的事别往外说"] if a["stay"] else [])])
     return (f"还没有发。{why}。现在再叫一次 ask_expert，question 只写 {a['id']}："
             "程序会弹框给他看要发的全文，他点头了就发。不要在对话里另外问他。")
 
@@ -225,7 +247,7 @@ def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, d
 
 def send(a: dict, nodded: list[str]) -> str:
     """把换过代号的那一份发出去，等回答，换回真名。返回给模型看的话。nodded：弹框里他点了头的那几类，只管这一次；
-    认出的别的类此刻都要开着，认完到现在他可能收回了：不发。"""
+    认出的别的类此刻都要开着，认完到现在他可能收回了：不发。没弹过框的（没有要他点头的），认完到现在他在别处说了有事别往外说的，也不发。"""
     a = gate.asked(a, "doing")
     try:
         gate.post()                                                        # 先记总账再发
@@ -234,9 +256,12 @@ def send(a: dict, nodded: list[str]) -> str:
         raise Unasked(f"总账记不进去，没有发给 Gemini（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。") from e
     got = grants()
     if back := [k for k in a["sensitive"]["found"] if k not in nodded and got[k]["send"] is not True]:
-        why = sensitive.WAIT if got[back[0]]["wait"] else "刚改成了不发或者先问"
+        why = got[back[0]]["wait"] or "刚改成了不发或者先问"
         gate.asked(a, "denied", why=f"{sensitive.names(back)}：{why}")
         raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names(back)}，{why}。换个不带这件事的问法，或者停下来问用户。")
+    if not nodded and not a["stay"] and (why := elsewhere()):
+        gate.asked(a, "denied", why=why)
+        raise Unasked(f"没有发给 Gemini：{why}。再问一次，程序会弹框给他看全文；或者停下来问用户。")
     (RUN / f"{a['id']}.sent").touch(exist_ok=False)
     a, work, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", time.monotonic()
     work.mkdir(mode=0o700)
