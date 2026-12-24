@@ -41,7 +41,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
@@ -456,10 +456,12 @@ def blank(seen: dict[str, dict]) -> dict[str, dict]:
     return {k: s for k, s in seen.items() if s["required"] and not s["value"].strip() and not s.get("blind")}
 
 
-def due(seen: dict[str, dict], filled: list[dict]) -> dict[str, dict]:
-    """要交的那张表的格：最后看的那一页上的，和以前填过东西的几页上的。以前路过、一格没填的不算（他自己登录的那一页，我们看着一直是空的）；以前那几页上的密码、验证码也不算：过得去，就是他自己填过了。"""
+def due(seen: dict[str, dict], filled: list[dict], aside: Collection[int] = ()) -> dict[str, dict]:
+    """要交的那张表的格：最后看的那一页上的，和以前填过东西的几页上的。以前路过、一格没填的不算（他自己登录的那一页，我们看着一直是空的）；以前那几页上的密码、验证码也不算：过得去，就是他自己填过了。
+    一页上有几张表的（box）：以前那几页只算填过东西的那张，网页放它过去了；最后那一页不算页脚的订阅、搜索（aside，gate.sides），除非填的就是它。"""
     last, mine = max(seen.values(), key=lambda s: s["look"])["page"] if seen else None, {f["page"] for f in filled}
-    return {k: s for k, s in seen.items() if s["page"] == last or s["page"] in mine and not s["secret"]}
+    boxes = {(s["page"], s.get("box")) for f in filled if (s := seen.get(f["key"]))}
+    return {k: s for k, s in seen.items() if (at := (s["page"], s.get("box"))) in boxes and not (s["secret"] and s["page"] != last) or s["page"] == last and at[1] not in aside}
 
 
 def cells(seen: dict[str, dict], filled: list[dict]) -> list[dict]:

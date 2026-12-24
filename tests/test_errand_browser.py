@@ -566,6 +566,18 @@ def test_a_click_that_did_not_land_says_so(tool: Tool, code: str, why: str) -> N
     assert bad and text.startswith("没做：没点上（" + why) and tool.marks() == {"t", "hand", "missed"} and tool.rows("did.jsonl") == [], text
 
 
+def test_which_form_a_cell_is_in(tool: Tool, monkeypatch) -> None:
+    """同一页上两张表，记着哪一格在哪张里：页脚的订阅邮箱必填空着，不算这张表没填完。"""
+    visit(tool, "<form><label>姓名<input required></label><label>手机<input required></label><button>提交</button></form><footer><form><label>邮箱<input required></label><button>订阅</button></form></footer>")
+    st = tool.state
+    assert {s["label"]: s["box"] for s in st["seen"].values()} == {"姓名": 0, "手机": 0, "邮箱": 1}
+    monkeypatch.syspath_prepend(str(ERRAND))
+    monkeypatch.setenv("ERRAND_RUN", str(tool.d))
+    import check
+    import gate
+    assert [s["label"] for s in check.blank(check.due(st["seen"], [], gate.sides(st) - {-1})).values()] == ["姓名", "手机"]
+
+
 def test_a_file_cell_is_not_clicked(tool: Tool) -> None:
     """上传的格子不点：点了会在他屏幕上弹出选文件的框。"""
     visit(tool, "<h1>材料</h1><input type=file aria-label=护照页>")

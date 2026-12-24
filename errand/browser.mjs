@@ -379,7 +379,7 @@ function remember(i) {        // 把这一格现在的样子记进 seen；单选
   const k = keyOf(i), old = state.seen[k], f = mine(k);
   const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
   if (f?.read === null && value && (value !== f.was || value === f.value)) f.read = value;
-  state.seen[k] = { page: state.page, group: i.group, label: i.label, nth: i.nth, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
+  state.seen[k] = { page: state.page, group: i.group, label: i.label, nth: i.nth, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, box: i.box, look: state.look,
     since: old && old.look >= state.look - 1 ? old.since : state.look, ...(f?.read === null && { blind: true }) };
 }
 

@@ -1134,9 +1134,14 @@ def doors(st: dict) -> list[dict]:
     return [x for x in st["items"].values() if x["role"] in ("button", "link") and not ELSE.search(x["text"]) and not ASIDE.search(x["text"]) and not only(ENDS, x["text"]) and (ONWARD.search(x["text"]) or HANDS_IN.search(x["text"]))]
 
 
+def sides(st: dict) -> set[int]:
+    """这一页上订阅、搜索、评价那几小块是哪几张表。"""
+    return {x["box"] for x in st.get("items", {}).values() if x["role"] == "button" and ASIDE.search(x["text"])}
+
+
 def inside_form(st: dict, menu: list[str]) -> bool:
     """这一页还在表里：有要填的格子（订阅、搜索、评价那一小块的不算），或者有往前走、交表的按钮、链接。menu：上一页就有的（链接看去哪儿，按钮看字），是每一页都有的菜单，不算；在一张要交的表单里的按钮不是菜单；「下一步」这样的按钮除外。"""
-    aside = {x["box"] for x in st["items"].values() if x["role"] == "button" and ASIDE.search(x["text"])}
+    aside = sides(st)
     return any(x["role"] in CELL and not x["readonly"] and x["box"] not in aside for x in st["items"].values()) or any(ONWARD.search(x["text"]) and not x["to"] or (x["form"] or {}).get("method") == "post" or (x["to"] or x["text"]) not in menu for x in doors(st))
 
 
@@ -1805,7 +1810,7 @@ def _judge(needs: dict, n: int, ss: list[dict], pages: dict[str, dict], have: di
     seen = st.get("seen", {})
     shown = check.review(pages, seen, done(st))
     reqs = check.requirements(needs or {"form": None, "submit": None, "needs": []}, bool(seen), bool(shown))
-    got = check.program(reqs, ss, pages, seen, check.due(seen, done(st)), shown, [r["text"] for r in heard()], waits and waits.ask("report", check.REPORT_VERSION), old.get("report"), bool(old) and old["upto"]["said"] < n)
+    got = check.program(reqs, ss, pages, seen, check.due(seen, done(st), sides(st) - {-1}), shown, [r["text"] for r in heard()], waits and waits.ask("report", check.REPORT_VERSION), old.get("report"), bool(old) and old["upto"]["said"] < n)
     theirs, judge = [r for r in reqs if r["by"] == "model"], None
     why = ["你有一句它没收到，不知道你说的是什么；再说一遍"] * (RUN / "unheard").exists()
     why += [check.plain(needs["error"])] if needs.get("error") else [] if not n else [f"还没从你的话里拆出要求（{unasked}）"] if not needs else [f"你后来说的话还没拆成要求（{unasked}）"] if needs["said"] != n else ["看不出这件事是不是要交一张表"] if needs["form"] is None and any(s["kind"] in check.HANDS and s["state"] in ("done", "unknown") and not s["called_off"] for s in ss) else []

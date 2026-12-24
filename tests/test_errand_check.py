@@ -1558,7 +1558,7 @@ def test_only_the_form_he_is_filling_has_to_be_full(check) -> None:
     """登录那一页是他自己登的、路过的页，空着不算；填过的前几页、最后停着的那一页，必填空着的算。"""
     cell = lambda page, label, look, value="", secret=None: {f"{page}|{label}": {"page": page, "group": "", "label": label, "role": "textbox", "value": value, "required": True, "secret": secret, "look": look}}          # noqa: E731
     seen = cell("登录", "邮箱", 1) | cell("登录", "密码", 1, secret="密码") | cell("第一页", "姓名", 2, "张明") | cell("第一页", "手机", 2) | cell("第一页", "验证码", 2, secret="验证码") | cell("第二页", "职业", 3)
-    assert [*check.blank(check.due(seen, [{"page": "第一页"}]))] == ["第一页|手机", "第二页|职业"] and check.due({}, []) == {}
+    assert [*check.blank(check.due(seen, [{"page": "第一页", "key": "第一页|姓名"}]))] == ["第一页|手机", "第二页|职业"] and check.due({}, []) == {}
     assert [*check.blank(check.due({k: s for k, s in seen.items() if s["page"] == "登录"}, []))] == ["登录|邮箱", "登录|密码"]              # 停在登录页上：还没登进去
 
 
@@ -1612,6 +1612,11 @@ def test_the_order_of_what_he_is_told(check) -> None:
     lines = ["查过了：没办完。", "- 没办到：选加急（没选）", "你打算说的话里，这几句没找到依据：", "- 「都好了」：没有一步是做这件事的"]
     assert check.back(v, said, False).splitlines() == [*lines, more] and check.back(v, said, True).splitlines()[:4] == lines and "不再查" in check.back(v, said, True).splitlines()[4]
 
+    two = {k: s | {"box": 2 if "订阅" in k else 0 if "第一" in k else -1} for k, s in (seen | cell("第一页", "订阅邮箱", 2) | cell("第二页", "订阅邮箱", 3)).items()}
+    mine = [{"page": "第一页", "key": "第一页|姓名"}]
+    assert [*check.blank(check.due(two, mine, {2}))] == ["第一页|手机", "第二页|职业"]                      # 页脚的订阅是另一张表
+    assert [*check.blank(check.due(two, [*mine, {"page": "第二页", "key": "第二页|订阅邮箱"}], {2}))] == ["第一页|手机", "第二页|职业", "第二页|订阅邮箱"]          # 他要的就是订阅
+    assert "第二页|订阅邮箱" in check.blank(check.due(two, mine))                      # 认不出是订阅的那张，空着照样说
 
 def test_a_box_on_the_page_is_kept(folder, monkeypatch) -> None:
     """网页弹着框的，存下的字是框里的；命令没有网页，不存。"""
