@@ -785,7 +785,7 @@ def test_deadline_reminders_and_the_lead_habit(lh, env):
     assert (t["basis"], t["why"]) == ("self", f"你说“明天下午五点前”，截止是 {cut}，我定在提前 1 小时")
     rid = remind(lh, c, conv, "最晚明天下午五点把合同寄出去，提醒我", "寄合同", "明天下午五点", deadline=True)
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone() == tomorrow - timedelta(hours=1)
-    assert head(env, rid)["how"]["deadline_by"] == "model"
+    assert head(env, rid)["how"]["deadline_by"] == "最晚" and head(env, rid)["how"]["whole"] == "最晚明天下午五点"
     rid = remind(lh, c, conv, "后天之前把房租交了，提醒我", "交房租", "后天之前")
     day = tomorrow + timedelta(days=1)
     (t,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
@@ -864,7 +864,7 @@ def test_habits_govern_the_window_and_the_daily_count(lh, env):
 
 @pytest.mark.weekly
 def test_weekly_number(lh, env):
-    """星期一：上周它自己定了几处（分开数）、你改了几处，发在“秘书”对话里；只发一次；都是 0 不发。
+    """上周它自己定了几处（分开数）、你改了几处，这一周第一次心跳发在“秘书”对话里（不一定是星期一）；只发一次；都是 0 不发。
     “它替你定的”那一页最上面是这一周到现在的两个数。"""
     c = lh.client()
     today = datetime.now().astimezone()
@@ -880,12 +880,13 @@ def test_weekly_number(lh, env):
                                                  "created_ms": t, "action": "cancel", "point": None, "reason": None}, t))
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, SERVER, recs, 1 << 20)
-    lh.beat(monday)
+    lh.beat(monday + timedelta(days=2))                       # 星期一、二没开机：星期三开机，照发上周的
     (m,) = proactive(env, "weekly")
     assert m["text"] == (f"上周（{last.month} 月 {last.day} 日–{(last + timedelta(days=6)).month} 月 "
                          f"{(last + timedelta(days=6)).day} 日）我自己定了 7 处（听出来的提醒 2、跟进 1、自己定的时间 1、"
                          "压住没说 1、悄悄标完成 1、看清单后告诉你的 1），你改了 1 处。每一处在“它替你定的”里能看到。")
-    lh.beat(monday + timedelta(minutes=30))
+    lh.beat(monday + timedelta(days=2, minutes=30))
+    lh.beat(monday + timedelta(days=4))
     assert len(proactive(env, "weekly")) == 1
     lh.beat(monday + timedelta(days=7))                       # 这一周什么都没定：不发，只留底
     assert len(proactive(env, "weekly")) == 1
@@ -1055,7 +1056,6 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check(r("evening", "21:00"), "晚上的提醒放在九点") == {"kind": "evening", "at": "21:00"}
     assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
     assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
-    lead = {"kind": "lead", "at": None, "start": None, "end": None}
 
 
 @pytest.mark.parametrize("line, start, end, want", [
@@ -1077,6 +1077,7 @@ def test_hours_across_midnight_let_the_heartbeat_through():
     day = datetime(2027, 3, 3, 0, 30).astimezone()
     assert [heartbeat.in_window((22, 2), day.replace(hour=h)) for h in (0, 1, 2, 12, 21, 22, 23)] == [True, True, False, False, False, True, True]
     assert rules.describe({"kind": "hours", "start": 22, "end": 2}) == "以后只在 22 点到第二天 2 点主动找你"
+    lead = {"kind": "lead", "at": None, "start": None, "end": None}
     assert rules.check({**lead, "n": 24}, "有截止的事提前一天提醒我") == {"kind": "lead", "n": 24}
     assert rules.check({**lead, "n": 2}, "截止前两小时提醒我") == {"kind": "lead", "n": 2}
     assert rules.check({**lead, "n": 48}, "截止前两小时提醒我") is None
