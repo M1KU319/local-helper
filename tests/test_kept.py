@@ -528,13 +528,14 @@ def answer_pushed(lh, c, text: str = ANSWERED) -> None:                   # noqa
 
 @pytest.mark.parametrize("told", [True, False], ids=["说到了", "没说到"])
 def test_an_answer_on_the_lock_screen(lh, env, told):                     # noqa: F811
-    """推送真的送出去的那一句，走的是这一查。"""
+    """推送真的送出去的那一句，走的是这一查。他一句都没说过别往外说的：从发云端到推送，一次都不多问本机模型。"""
     c = lh.client()
     if told:
         chat(lh, c, uid(), SAID)
     c.push_token("ab" * 32)
     answer_pushed(lh, c)
     assert pushed(lh, c) == [consent.QUIET if told else ANSWERED]
+    assert bool(asked(lh)) is told
 
 
 def test_an_answer_erased_while_it_is_being_read(lh, env):                # noqa: F811

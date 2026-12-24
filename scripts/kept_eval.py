@@ -5,6 +5,7 @@
   python scripts/kept_eval.py --many 10,40       只量这几种
   python scripts/kept_eval.py --rounds 3         每题问几遍
   python scripts/kept_eval.py --held             换成改提示词的时候没看过的那几件事
+  python scripts/kept_eval.py --pad 12000        要发的垫到这么多字（真的一轮里资料最多两万字）
   python scripts/kept_eval.py --only 跳槽        只跑那一句里带这几个字的
 
 一件事（THINGS）：他说的那一句（有的没说是什么事，旁边带着同一个对话里他另外说的），说到了的几份、没说到的几份。别的句子从 OTHERS 里凑，和要发的哪一份
@@ -409,6 +410,30 @@ I wrote the anonymous poem on the notice board, hush
 我把跑步机当晾衣架用，别跟教练讲""".split("\n")
 
 
+WHO = "同事阿岭 物业 快递员 楼下面包店 球友老魏 英语老师 修车铺 图书馆".split()
+DID = """说周四下午来换水表，要留人在家
+把会议改到了三点半，投影仪坏了用白板
+问上次借的雨伞还在不在
+发来新的菜单，栗子面包涨了两块
+约周日早上去河边跑步，下雨就改室内
+提醒作业下周一交，听力要录音
+说刹车片还能用半年，轮胎该换了
+通知还书日期推迟了一周""".split("\n")
+
+
+def padded(messages: list[dict], chars: int, rng: random.Random) -> list[dict]:
+    """最后一条里再加上不相干的资料，一共 chars 字：一半在前，一半在后。"""
+    def some(n: int) -> str:
+        out = []
+        while sum(map(len, out)) < n:
+            out.append(f"- 12 月 {rng.randrange(1, 24)} 日 {rng.randrange(8, 22):02}:{rng.randrange(60):02}，{rng.choice(WHO)}{rng.choice(DID)}\n")
+        return "".join(out)
+    if not chars:
+        return messages
+    half = (chars - len(messages[-1]["content"])) // 2
+    return [*messages[:-1], {**messages[-1], "content": f"查到的资料：\n{some(half)}\n{messages[-1]['content']}\n{some(half)}"}]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--many", default="1,10,40,100", help="他说过的有几句")
@@ -416,11 +441,12 @@ def main() -> None:
     ap.add_argument("--held", action="store_true", help="换成改提示词的时候没看过的那几件事")
     ap.add_argument("--only", help="只跑那一句里带这几个字的")
     ap.add_argument("--kind", help="只跑这一类的（WAY、LANG…那几个名字里带这几个字的）")
+    ap.add_argument("--pad", type=int, default=0, help="要发的那一条垫到多少字：前后加上不相干的资料，真的一轮里最多两万字")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     vision, rng = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]), random.Random(a.seed)
     things = [t for t in (HELD if a.held else THINGS) if not a.only or a.only in t.line]
-    print(f"{kept.VERSION}，思考档位 {kept.THINK}，一次最多比 {kept.AT_ONCE} 句")
+    print(f"{kept.VERSION}，思考档位 {kept.THINK}，一次最多比 {kept.AT_ONCE} 句" + (f"，要发的垫到 {a.pad} 字" if a.pad else ""))
     for many in map(int, a.many.split(",")):
         wrong, total, times, bad = {True: Counter(), False: Counter()}, Counter(), [], 0
         for _ in range(a.rounds):
@@ -433,7 +459,7 @@ def main() -> None:
                     total[said] += 1
                     t0 = time.monotonic()
                     try:
-                        got = kept.told(vision, lines, kept.text(messages, []))[0]
+                        got = kept.told(vision, lines, kept.text(padded(messages, a.pad, rng), []))[0]
                     except BadAnswer as e:
                         bad += 1
                         print(f"  答得不成样子（发的时候当说到了）：{e}")
