@@ -55,6 +55,7 @@ MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
+FIT = "提醒现在的日子、钟点对他还合不合适"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
@@ -90,7 +91,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, FIT: {"is": "和它无关", "words": None}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
@@ -118,7 +119,7 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, FIT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:

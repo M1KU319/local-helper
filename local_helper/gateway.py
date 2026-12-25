@@ -1454,11 +1454,11 @@ def user_message(question: str, materials: list[str], note: str | None = None, f
 
 
 def quoting(p: dict, said: set[str], gone: set[int]) -> list[str]:
-    """问过为什么的一轮（gateway.turn 的内容），资料里当时的依据有哪几条出自删了的那几行（gone）、写着删了的记住的事（said）。别的资料不看。"""
+    """问过为什么的一轮（gateway.turn 的内容），资料里当时的依据有哪几条出自删了的那几行（gone）、引着删了的记住的事（said：整句在「」里，太长截短了的也算；别的事里碰巧有这几个字的不算）。别的资料不看。"""
     whys = p.get("why") or []
     bad = {x["n"] for x in p.get("found") or [] if x.get("n") in whys and x["seq"] in gone}
     return [x for x in (p.get("local_materials") or "").split("\n") if (m := re.match(r"\[(\d+)\] ", x)) and int(m[1]) in whys
-            and (int(m[1]) in bad or any(plain(t) in x for t in said))]
+            and (int(m[1]) in bad or any(f"「{plain(q)}」" in x for t in said for q in (t, decisions.short(t))))]
 
 
 def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None, gone: set[int] = frozenset()) -> list[dict]:

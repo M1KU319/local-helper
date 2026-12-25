@@ -339,6 +339,8 @@ class Local(BaseHTTPRequestHandler):
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
+        elif "提醒现在的日子、钟点对他还合不合适" in prompt:         # 问过为什么以后说的一件事（correct.FIT）
+            ans = {"is": "和它无关", "words": None}
         elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 归纳习惯（secretary/learn.py）：时间改到几点就归纳成那个钟点
             m = re.search(r"他的改动：时间从 .+ 改到 .*?([0-9]{1,2}):00", prompt)
             ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}

@@ -8,7 +8,7 @@
            他说出名字的（named）：提醒（不管现在怎样）、记住的事（换掉的也算）、清单上的、办的事、名字、秘书发的话，和他自己说到它的那一轮；新的在前
            没说出名字的、说「刚才」「上面」「这次」的（before）：这个对话里的上一轮，和那一轮定下的；上一轮在问为什么的，是它问的那几件；
            秘书后来又说过话的，是它那一句
-         哪几条提醒算是他在问的（Line.asked），也在这里定：他说全了名字的、上一轮刚定下的。接着说的「改到两点」照它认是哪一条（correct.near）"""
+         哪几条提醒算是他在问的（Line.asked），也在这里定：他问秘书自己做的事、说全了名字的，上一轮刚定下的。接着说的「改到两点」照它认是哪一条（correct.near）"""
 
 from __future__ import annotations
 
@@ -130,12 +130,14 @@ def named(conn: Connection, question: str, said: set[str], his: bool, conversati
     things = _things(conn, question)
     fits = [(m, 1.0 if m.kind == decisions.NAME else _fit(said, text)) for m, text in things]
     well = any(f >= 0.5 for _, f in fits)
-    got = [replace(m, sure=f == 1) for m, f in fits if f >= 0.5 or f and his and not well]
+    asked = topic(question) if own(question) else set()       # 问的是秘书自己做的事，那条提醒自己的字又都在他这一句里的，才是他在问的那一条（sure）：问体检的，不是「把体检报告发给李医生」
+    full = {m for m, text in things if (mine := _pairs(text)) and mine <= asked}
+    got = [replace(m, sure=m in full) for m, f in fits if f >= 0.5 or f and his and not well]
     whole = {m for m, text in things if text and phrase.norm(text) in phrase.norm(question)}      # 他一字不差说出来的在前：里面的几个名字别把它挤掉
     here = {x for m in got for x in _within(conn, m)}
     turns = [x for x in _turns(conn, said, conversation, turn) if x[0].id not in here] if his else []
-    asked = sorted([*got, *(m for m, ran in turns if ran)], key=lambda m: (m not in whole, -m.at))
-    return [*asked, *(m for m, ran in turns if not ran)]
+    first = sorted([*got, *(m for m, ran in turns if ran)], key=lambda m: (m not in whole, -m.at))
+    return [*first, *(m for m, ran in turns if not ran)]
 
 
 def _things(conn: Connection, question: str) -> list[tuple[Matter, str]]:

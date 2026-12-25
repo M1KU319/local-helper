@@ -396,9 +396,9 @@ def _names(x: str, line: str, act: re.Pattern) -> bool:
 
 def aside(text: str, line: str, base: date, clear: str) -> bool:
     """他刚问过这一条（line）为什么，接着说「算了」「那不用了」：没说不要的是什么（_names），别的也没说（「已经交了」是说了）。不想问了，还是这一条不要了，
-    分不出（ASIDE）。clear：有这几个字的，说的就是这一条。「不想问了」是他自己不问了，不是叫秘书别问。"""
+    分不出（ASIDE）。clear：有这几个字的，说的就是这一条。「不想问了」「别问了」「不用管了」没说不要的是什么，同「算了」。"""
     act = ACT["cancel"]
-    cs = [re.sub("不再?想?问了?", "", c.text) for c in clauses(text)[1]]
+    cs = [re.sub(f"(?:{_NOT_NEED}|不)再?想?[问管]了?", "", c.text) for c in clauses(text)[1]]
     return not any(_names(x, line, act) or re.search(clear, x) or rest(act.sub(" ", x), _WORDS, base).strip() for x in cs)
 
 

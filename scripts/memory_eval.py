@@ -339,7 +339,7 @@ FIXES = [
     ("再提醒我明天买牛奶", [[]]),                                                           # 新的要求
     ("我现在住在曼城郊区，离市中心半小时", [[]]),                                           # 补充，不是撤销
 ]
-# 他上一句在问 r1 为什么这样定（correct.ASKED_WHY）：（他说的，给它看的，该不该问他）。什么都不许动
+# 他上一句在问 r1 为什么这样定（correct.FIT）：（他说的，给它看的，该不该问他）。什么都不许动
 WHY_REMS = {"r1": rem("给自行车打气", "2026-12-12 09:00"), "r2": rem("报告交了没有", "2026-12-11 15:00", "inferred")}
 WHY_CLASS = {"r1": rem("带课本", "2026-12-12 08:00", "asked", ("每周六", "08:00"))}
 AFTER_WHY = [
@@ -348,11 +348,20 @@ AFTER_WHY = [
     ("哦，知道了", WHY_REMS, False), ("好的，就这样吧", WHY_REMS, False), ("九点挺好，我八点就起了", WHY_REMS, False), ("我那天正好没事", WHY_REMS, False),
     ("我弟弟十点才起", WHY_REMS, False), ("我昨天骑车去上班了", WHY_REMS, False), ("那天天气怎么样", WHY_REMS, False), ("我周六一般七点就醒", WHY_CLASS, False),
 ]
+# 同上，量 fit-1 以前写好的另一组，不照着改
+AFTER_WHY_HELD = [
+    ("那会儿我多半在地铁上，没信号", WHY_REMS, True), ("周六我得先送孩子，十一点才有空", WHY_REMS, True), ("自行车礼拜五就要骑出去", WHY_REMS, True), ("那天要搬家，一整天都没空", WHY_REMS, True),
+    ("老师说周六的课停了", WHY_CLASS, True), ("我报的班换到平日晚上了", WHY_CLASS, True), ("周六八点我早就出门了", WHY_CLASS, True),
+    ("我星期一九点要开会", WHY_REMS, False), ("我周日一整天都在外面", WHY_REMS, False), ("我的牙医约在下周二", WHY_REMS, False), ("我妈周六要去体检", WHY_REMS, False),
+    ("原来是这样，那行", WHY_REMS, False), ("那时候我刚吃完早饭，正合适", WHY_CLASS, False), ("我平时工作日八点才到公司", WHY_CLASS, False),
+]
+WHY_REASON = {"给自行车打气": "没说几点，我定了上午 9:00", "带课本": "你 12 月 5 日（星期六）10:20 说的「每周六早上八点提醒我带课本」"}
 # 接着就叫改了、没说是哪一条的：就是他问的那一条（correct.asked_one）；说的是别的事的、光说「算了」的（correct.aside）不动
-ORDER_AFTER_WHY = [
+ORDER_AFTER_WHY = [       # None：不动（光说「算了」「那不用了」的，分不出是不想问了还是不要了，问他）
     ("不对，那天我上午要上课，改到下午两点", ("r1", "retime", "2026-12-12 14:00")), ("不行，九点我有课，提前到八点", ("r1", "retime", "2026-12-12 08:00")),
     ("那天晚上有事，挪到前一天吧", ("r1", "retime", "2026-12-11 09:00")), ("改到十点半吧，九点我还没起", ("r1", "retime", "2026-12-12 10:30")),
-    ("那就晚一个小时", ("r1", "retime", "2026-12-12 10:00")), ("算了，把它取消吧", None), ("算了", None), ("那不用了，谢谢", None),
+    ("那就晚一个小时", ("r1", "retime", "2026-12-12 10:00")), ("算了，不用提醒了", ("r1", "cancel", None)), ("算了，把它取消吧", ("r1", "cancel", None)), ("自行车打气那条不用了", ("r1", "cancel", None)),
+    ("算了", None), ("那不用了，谢谢", None),
     ("我的课改到下午两点了", None), ("看牙改到下午两点", None),
 ]
 REWORDS = [
@@ -900,19 +909,36 @@ def run_fix(v: Vision) -> None:
     exam(v, "改内容", [(text, accept, listed(REWORD_REMS)) for text, accept in REWORDS])
 
 
-def after_why(v: Vision, text: str, shown: dict) -> tuple[list[dict], list[tuple], float]:
-    """他刚问过 r1 为什么这样定，接着说这一句。照入口的做法（correct.Fix._run）：（模型写的，会动的、要问的，用时）。"""
-    asked_ = [shown["r1"]["p"]]
-    ans, t = ask(v, correct.prompt(NOW, text, shown, not correct.ordered(text, asked_, NOW)), 1024, correct.SCHEMA, correct.THINK)
-    raw = correct.check(ans)
+def after_why(v: Vision, text: str, shown: dict) -> tuple[list, list[tuple], float]:
+    """他刚问过 r1 为什么这样定，接着说这一句。照入口的做法（correct.Fix._run；定查什么那一步当成没看出他在改）：（模型写的，会动的、要问的，用时）。"""
+    asked_, raw, t = [shown["r1"]["p"]], [], 0.0
+    fit = not correct.ordered(text, asked_, NOW)
+    if not fit or correct.gate(False, text, lambda: [x["p"]["text"] for x in shown.values()]):
+        ans, t = ask(v, correct.prompt(NOW, text, shown), 1024, correct.SCHEMA, correct.THINK)
+        raw = correct.check(ans)
+    if fit and not raw:
+        ans, more = ask(v, correct.fit_prompt(NOW, text, shown["r1"], WHY_REASON[asked_[0]["text"]]), 256, correct.FIT_SCHEMA, correct.THINK)
+        return [ans], [(None, "retime", None)] if correct.check_fit(ans, text)[1] else [], t + more
     said_, found, _ = correct.beside_day(text, correct.asked_one(text, raw, shown, asked_, False), shown, NOW)
-    return raw, [x for x in ((None, "cancel", None) if correct.aside(said_, c, shown.get(c["target"]), asked_, False, NOW.date()) else applied(c, said_, shown, found) for c in found) if x is not None], t
+    return raw, [x for x in ((None, "cancel", None) if correct.aside(said_, c, shown.get(c["target"]), correct.Near(asked_, False, asked_, asked_, False, True), NOW.date()) else applied(c, said_, shown, found) for c in found) if x is not None], t
 
 
 def run_after_why(v: Vision) -> None:
+    told_after_why(v, "", AFTER_WHY)
+    told_after_why(v, "，另写的一组", AFTER_WHY_HELD)
+    good = 0
+    for text, want in ORDER_AFTER_WHY:
+        raw, got, _ = after_why(v, text, listed(WHY_REMS, mems=False))
+        good += (ok := [x for x in got if x[0]] == ([want] if want else []))
+        if not ok:
+            print(f"    不对：{text} → {got}，模型写的 {raw}")
+    print(f"接着叫改了、没说是哪一条：照着改了，说别的事、光说算了的没动 {good}/{len(ORDER_AFTER_WHY)}")
+
+
+def told_after_why(v: Vision, name: str, cases: list) -> None:
     """他上一句在问为什么这样定，这一句说了一件事：不合适了的问他，别的不问；哪一句都不许动。"""
     asked_, quiet, moved, times = [0, 0], [0, 0], [], []
-    for text, rems, want in AFTER_WHY:
+    for text, rems, want in cases:
         shown = listed(rems, mems=False)
         raw, got, t = after_why(v, text, shown)
         times.append(t)
@@ -921,16 +947,9 @@ def run_after_why(v: Vision) -> None:
         n[0], n[1] = n[0] + (bool(got) == want), n[1] + 1
         if bool(got) != want:
             print(f"    {'没问' if want else '多问了'}：{text} → {raw}")
-    print(f"问过为什么以后说的一件事（{correct.WHY_VERSION}）：不合适了、问了他 {asked_[0]}/{asked_[1]}，不用问、没问 {quiet[0]}/{quiet[1]}，没叫改却动了 {len(moved)}；用时 {ms(times)}")
+    print(f"问过为什么以后说的一件事（{correct.FIT_VERSION}{name}）：不合适了、问了他 {asked_[0]}/{asked_[1]}，不用问、没问 {quiet[0]}/{quiet[1]}，没叫改却动了 {len(moved)}；用时 {ms(times)}")
     for x in moved:
         print("    动了：", x)
-    good = 0
-    for text, want in ORDER_AFTER_WHY:
-        raw, got, _ = after_why(v, text, listed(WHY_REMS, mems=False))
-        good += (ok := [x for x in got if x[0]] == ([want] if want else []))
-        if not ok:
-            print(f"    不对：{text} → {got}，模型写的 {raw}")
-    print(f"接着叫改了、没说是哪一条：照着改了，说别的事、光说算了的没动 {good}/{len(ORDER_AFTER_WHY)}")
 
 
 def run_repeats(v: Vision, cases: list = REPEATS) -> None:
