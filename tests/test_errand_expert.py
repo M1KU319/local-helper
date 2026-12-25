@@ -21,7 +21,7 @@ from private import nothing, private
 from test_consent_sources import listing
 from test_gateway import habit, memo_heard
 from test_kept import same
-from test_errand import ERRAND, NODE, ROOT, SITE, Inbox, Model, Run, T, home, inbox      # noqa: F401  home、inbox 是夹具
+from test_errand import ERRAND, NODE, ROOT, SITE, Inbox, Model, Run, T, home, inbox, inside      # noqa: F401  home、inbox 是夹具
 
 from local_helper import gateway, sensitive
 from local_helper.projections import errand
@@ -757,7 +757,7 @@ def test_he_said_it_elsewhere_just_before_it_leaves(his, env, monkeypatch, nodde
 def test_he_said_it_elsewhere_after_the_last_look(his, env, expert, monkeypatch) -> None:
     """他点过头的，再比过一次以后、拿到锁以前他又说了一句：照样不发。"""
     monkeypatch.setattr(expert, "RUN", his.d)
-    monkeypatch.setattr(expert.gate, "RUN", his.d)
+    inside(monkeypatch, his.d)
     Model.answer = local([(FIRM, "公司")], VISA, told=same)
     his.ask(HARD)
     real = kept.Look.at
@@ -833,7 +833,7 @@ def test_the_dictionary_changes_just_before_it_leaves(his, env, box, expert, tmp
     """换完、还没拿到锁的时候他往词典里写了一个名字：照新的从头换一遍再发。发出去的里面没有那个名字。"""
     (box / "do.json").write_text(json.dumps({"report": True}))
     monkeypatch.setattr(expert, "RUN", his.d)
-    monkeypatch.setattr(expert.gate, "RUN", his.d)
+    inside(monkeypatch, his.d)
     assert his.pre(ASK, {"question": HARD + "陪我去的是佟芷兮。"})[0] == "allow"
     real, left = expert.unread, [1, 1]
 

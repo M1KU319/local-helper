@@ -27,7 +27,7 @@ const append = (f, s) => there(() => fs.appendFileSync(f, s)), row = (x) => ther
 const orphans = rows('runs.jsonl').filter((x, _, all) => x.pid && !all.some((y) => y.n === x.n && !y.pid));      // 有头没尾的：工具进程断以前起的，说不准还在跑
 
 // 命令用他平时的环境：do 为了不经过代理改掉的几个（代理、NO_PROXY）和建文件的权限（umask），原来的值它另存在 ERRAND_HIS_* 里，这里放回去；./do 自己的几个变量不给
-const HIS = 'ERRAND_HIS_', OURS = /^(ERRAND_.*|no_proxy|CLI_TITLE|QWEN_RUNTIME_DIR|QWEN_CODE_LEGACY_MCP_BLOCKING|LOCAL_HELPER_AGY)$/i;
+const HIS = 'ERRAND_HIS_', OURS = /^(ERRAND_.*|no_proxy|CLI_TITLE|QWEN_RUNTIME_DIR|QWEN_CODE_(LEGACY_MCP_BLOCKING|MCP_TOOL_IDLE_TIMEOUT_MS|SYSTEM_SETTINGS_PATH)|LOCAL_HELPER_AGY)$/i;
 const { UMASK = '022', ...his } = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith(HIS)).map(([k, v]) => [k.slice(HIS.length), v]));
 const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !OURS.test(k))), ...his };
 

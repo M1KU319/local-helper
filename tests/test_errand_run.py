@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_errand import ERRAND, NODE, copied, home, start  # noqa: F401
+from test_errand import ERRAND, NODE, copied, fake_model, home, start  # noqa: F401
 from test_errand_browser import Tool
 from test_errand_password import Fakes, fakes  # noqa: F401
 
@@ -262,13 +262,15 @@ def test_his_own_environment(tmp_path: Path, fakes: Fakes, his: dict, monkeypatc
         monkeypatch.delenv(k.lower(), raising=False)
     go = "import('./shell.mjs').then((m) => m.run({ command: 'umask; env' }, { signal: new AbortController().signal, began() {} })).then((r) => require('fs').copyFileSync(r.did.log, process.env.ERRAND_RUN + '/env.txt'))"
     copied(tmp_path / "do", f'echo "$NO_PROXY|$https_proxy|$(umask)" > "$ERRAND_RUN/do.txt"; {NODE} -e "{go}" || exit 9')
+    model = fake_model(monkeypatch)
     p = start(tmp_path / "do", "试一下", ERRAND_BIN=str(fakes.bin), **his)
     assert p.communicate(timeout=60)[1] == "" and p.returncode == 0
+    model.shutdown()
     d = next((tmp_path / "do/data/errand").iterdir())
     mask, *lines = (d / "env.txt").read_text().split("\n")
     env = dict(x.split("=", 1) for x in lines if "=" in x)
     assert (d / "do.txt").read_text() == "*||0077\n" and mask == "022"
-    assert {k: v for k, v in env.items() if "proxy" in k.lower()} == his and env["PATH"].startswith(f"{tmp_path / 'do'}:") and not [k for k in env if k.startswith("ERRAND_") or k in ("CLI_TITLE", "QWEN_RUNTIME_DIR")]
+    assert {k: v for k, v in env.items() if "proxy" in k.lower()} == his and env["PATH"].startswith(f"{tmp_path / 'do'}:") and not [k for k in env if k.startswith(("ERRAND_", "QWEN_")) or k == "CLI_TITLE"]
 
 
 def test_stopped_before_it_started(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
