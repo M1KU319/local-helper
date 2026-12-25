@@ -15,7 +15,7 @@ from test_errand_ledger import RUN, do_it, ledger, read_all  # noqa: F401 ——
 from test_errand_ledger import lh as errand_lh  # noqa: F401 —— fixture
 from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, fill_none, uid
 from test_secretary_erase import holding, turn, unanswered
-from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, talk  # noqa: F401 —— fixture
+from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, sees, talk  # noqa: F401 —— fixture
 from test_secretary_memory import ask, explain, fact, found, habit, heads, say
 from test_secretary_names import judged, seen
 from test_secretary_proactive import inferred, proactive
@@ -452,10 +452,10 @@ def test_a_way_he_moved_among_the_habits_is_still_followed(lh, env):            
 
 def test_a_learned_habit_he_moved_is_named_in_the_preview(lh, env):              # noqa: F811
     """答了“以后都这样吗”记下的习惯，他挪进「关于我」：删那个对话的预演里两个编号都写着，不跟着删。"""
-    c, line = lh.client(), "面试的事不用跟进"
+    c = lh.client()
     conv = uid()
     cancelled(lh, c, conv, "面试怎么样了", "我自己有数")
-    lh.local.answers[LEARN] = {"habit": line, "same": []}
+    lh.local.answers[LEARN] = sees("面试")
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(days=1))
     c.learn(learns(env)[0]["learn_id"], answer="yes")
     settle(lh, c)
@@ -617,7 +617,7 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
     """「以后都这样吗」答了是记下的习惯：问的那条消息、归纳那一句的留底也跟着删。归纳出来、因为已经记着没问的，也没有那一句。"""
     c, line = lh.client(), "面试的事不用跟进"
     day = datetime.now().astimezone().replace(hour=10, minute=0)
-    lh.local.answers[LEARN] = {"habit": line, "same": []}
+    lh.local.answers[LEARN] = sees("面试")
     for i in (1, 2):
         lh.local.answers[INFERRED] = {"followups": [{"what": f"第 {i} 次面试怎么样了", "when": "明天上午"}]}
         conv, _ = ask(lh, c, f"明天第 {i} 次面试")
@@ -627,8 +627,8 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
         lh.beat(day + timedelta(days=i))
         if i == 1:
             c.learn(learns(env)[0]["learn_id"], answer="yes")
-    drafted = env.scalar("SELECT json_agg(payload->'skipped' ORDER BY seq) FROM records WHERE kind = 'audit.learn' AND payload->>'drafted' = %s", line)
-    assert drafted == [None, "已经记着"] and heads(env)["h1"]["line"] == line
+    wrote = env.scalar("SELECT json_agg(payload->'skipped' ORDER BY seq) FROM records WHERE kind = 'audit.learn' AND payload->>'line' = %s", line)
+    assert wrote == [None, "已经记着"] and heads(env)["h1"]["line"] == line
     wipe(lh, memory="h1")
     nowhere(lh, tmp_path, line)
     assert len(corrs(env)) == 2
@@ -641,7 +641,7 @@ def test_a_question_with_the_same_words_goes_with_it(lh, env, tmp_path, answer):
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     for i, x, said in ((1, other, "no"), (2, line, answer)):
         cancelled(lh, c, uid(), f"第 {i} 件怎么样了", "我自己有数")
-        lh.local.answers[LEARN] = {"habit": x, "same": []}
+        lh.local.answers[LEARN] = sees(x.removesuffix("的事不用跟进"))
         lh.beat(day + timedelta(days=i))
         if said:
             c.learn(next(q["learn_id"] for q in learns(env) if q["line"] == x), answer=said)

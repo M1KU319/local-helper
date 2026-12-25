@@ -83,8 +83,8 @@
   「没说几点的提醒都定在（早上/上午）N 点」认成管着默认钟点的习惯。
   学你改的（docs/秘书后台.md「它怎么学」）：同一个对话里「明天提醒我交房租」→「交房租那个不用了，因为已经交了」取消（那一轮
   下面出“改了”，同步里有 type 是 correction 的条目，secretary-cli unfix 编号 改回去）；「后天提醒我交水费」→
-  「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“你把“交水费”从 09:00 改到 10:00，
-  说“9 点在开会”。以后都这样吗：没说几点的提醒都定在早上 10 点”→ secretary-cli learn 编号 yes|no|edit 一句 → 之后「明天提醒我…」定在 10:00（按你的习惯）。
+  「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“你把周六的“交水费”从 09:00 改到 10:00，
+  说“9 点在开会”。以后都这样吗：周六没说几点的提醒都定在上午 10 点（别的日子的还照上午 9 点）”（照后天是星期几）→ secretary-cli learn 编号 yes|no|edit 一句 → 之后那个星期几的「提醒我…」定在 10:00（按你的习惯）。
   哪些名字是隐私（docs/秘书后台.md「哪些名字是隐私」）：说一句“蓝湖诊所几点开门，白鹭呢，Raycast 呢”→ 一分钟内（入口模型空着就判）：白鹭当隐私、
   Raycast 公开、蓝湖诊所拿不准（看临时目录里的词典，“它替你定的”里各一条）→ 再说一句带“蓝湖诊所”的：答完在同一个对话里
   问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ 一分钟内归类。
@@ -349,9 +349,8 @@ class Local(BaseHTTPRequestHandler):
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
-        elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 归纳习惯（secretary/learn.py）：时间改到几点就归纳成那个钟点
-            m = re.search(r"他的改动：时间从 .+ 改到 .*?([0-9]{1,2}):00", prompt)
-            ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}
+        elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 他为什么改、是哪一类事（secretary/learn.py）：原因里说到工作的是工作，那一句由程序写
+            ans = {"kind": "pattern", "about": "工作" if "工作" in prompt.split("他说的原因：", 1)[1].split("\n", 1)[0] else None, "same": [], "until": None}
         elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
             ans = {"names": []}
         elif "每一处都标了编号" in prompt:                             # 一处一处认英文名（gateway.worded）

@@ -956,7 +956,7 @@ class Fix:
                 raise Stale(self.conv)
         try:
             with app.pool.connection() as conn:
-                olds = memory.swapped_by(conn, e)
+                olds = memory.swapped_by(memory.as_now(conn, (e["kind"],)), e)
             _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard, more=drew, again=back)
         except memory.Gone:                          # 这一条这一会儿被彻底删了
             return
@@ -966,9 +966,9 @@ class Fix:
         rec["made"].append({"id": c["correction_id"], "line": line})
         self.undone.append(e["id"])
         self.gone.append(e["id"])
-        named = "、".join(f"「{o['line']}」" for o in olds)
         self.undone += [o["id"] for o in olds]
-        self.lines.append(f"- 改了：{line}。" + ("" if not olds else f"它换掉过的{named}又在用了。" if back else f"它换掉过的{named}没有回来，还要的话请他再说一遍。"))
+        on, off = ("、".join(f"「{period.unmarked(o['line'])}」" for o in olds if o["status"] == how) for how in ("active", "replaced"))          # 说好了哪天才换掉的，那天还没到：一直在用
+        self.lines.append(f"- 改了：{line}。" + (f"{on}照旧。" if on else "") + ("" if not off else f"它换掉过的{off}又在用了。" if back else f"它换掉过的{off}没有回来，还要的话请他再说一遍。"))
 
 
 # ───────────── 撤销“改了”（PATCH /v1/corrections/{id}）─────────────
@@ -1017,12 +1017,11 @@ def undo(app, cid: str, device_id: str) -> dict:
                     raise memory.Gone(cid)
                 if (e["status"], e["removed_by"]) != ("removed", "undo"):
                     raise Changed(cid)
-                recs = [memory.version(e, {"status": "active", "removed_by": None}, cause, t)]
+                recs, now = [memory.version(e, {"status": "active", "removed_by": None}, cause, t)], memory.as_now(conn, (kind,))
+                starts = period.spans(e["line"])[0] if period.coming(e["line"]) else None
                 for oid in p["restore"].get("reactivated", []):
-                    o = memory.head(conn, kind, oid)
-                    if o is not None and o["status"] == "active":
-                        starts = period.spans(e["line"])[0] if period.coming(e["line"]) else None
-                        recs += memory.swapped(conn, o, e["id"], cause, t, period.today(), starts)
+                    if (o := now.get(oid)) is not None and o["status"] == "active" and o["replaced_by"] != e["id"]:
+                        recs += memory.put(now, memory.swapped(now, o, e["id"], cause, t, period.today(), starts))
                 memory.append(files, conn, [*recs, ledger.record(CORRECTION, cid, undone, t)])
             memory.publish(files, conn)
     with app.pool.connection() as conn:

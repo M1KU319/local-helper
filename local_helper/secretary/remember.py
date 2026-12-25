@@ -812,6 +812,12 @@ def about(it: dict, e: dict, text: str, folk: people.Who = people.NOBODY) -> boo
     return not who or new is None or new["line"] != it["line"]
 
 
+def managed(line: str, it: dict, hush: bool | None) -> str:
+    """备注里写的，这一句管到了程序的哪一样。"""
+    what = rules.managed(line, it["rule"], hush) or it["unread"]
+    return f"（{what}）" if what else ""
+
+
 class Hear:
     def __init__(self, app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None,
                  abort: Abort | None = None, fix=None, screen=None):
@@ -1236,6 +1242,7 @@ class Hear:
             n = next(n for n, k in enumerate(every) if k[0] == a)
             by = [text[slice(*every[m])] for m in (n - 1, n + 1) if 0 <= m < len(every) and period.alone(text[slice(*every[m])], day)]
             found.append(next((b for b in (period.begins(c, day) for c in [text[slice(*every[n])], *by]) if b), None))
+        found = found or [b for k in every if (b := period.begins(text[slice(*k)], day))]          # 「不对，是从后天起改成周四」：没有一小句认得出说的是钢琴课
         begin = found[0] if found else None
         if any((b and b.day) != (begin and begin.day) for b in found):
             begin = period.Begin(None, "", period.VAGUE)
@@ -1653,67 +1660,62 @@ class Hear:
     def _records(self, conn, items: list[dict], said: dict, rec: dict, since: int) -> list[dict]:
         """摘出的几件 → 要写的版本、决定记录；本机备注写进 self.lines，留底写进 rec（拿着锁，按这时的当前版本定）。
         新的一条出自他这一句；里面有他没说、记着的哪一条里有的字，也出自那一条（_lent）；换掉了哪一条，也出自那一条（memory.append）。备注里引着哪一条，备注就出自那一条。"""
-        def managed(line: str, it: dict, hush: bool | None) -> str:
-            what = rules.managed(line, it["rule"], hush) or it["unread"]
-            return f"（{what}）" if what else ""
         vision, recs, ids, t = self.app.ctx.vision, [], memory.Ids(conn), ledger.now_ms()
         said_in = None if said.get("errand") else said         # 说它的那一轮；办事时说的不在哪一轮里
-        now = {e["id"]: e for e in memory.heads(conn)}
+        now = memory.as_now(conn)
         for it in items:
             kind, label = it["kind"], memory.LABEL[it["kind"]]
             line = dated(it["line"], it["day"]) if kind == FACT and not it.get("twin") else it["line"]
-            starts = it["begin"].day if it.get("begin") else None
-            over = period.spans(line)[1]             # 他说了只到哪天的（_until）
-            it = {**it, "line": line if it.get("twin") else period.mark(line, starts, over)}
+            starts = b.day if (b := it.get("begin")) and b.day and b.day > period.today() else None
+            until, bare = period.spans(line)[1], period.unmarked(line)          # until：他说了只到哪天的（_until）
             self.kept_in |= it["from"]
-            twin = next((e for e in now.values() if e["kind"] == kind and e["status"] == "active"
-                         and (e["id"] == it.get("twin") or period.spans(e["line"])[0] == starts and (period.spans(e["line"])[1] == over or not over and not rules.temporary(e)) and (memory.alike(period.unmarked(e["line"]), period.unmarked(line))
-                                                                                                                         or kind == FACT and same_said({**it, "line": line}, e, self.folk)))), None)
-            cause = {"by": "said", **said}
-            if twin is not None:                     # 又说了一遍：来源换成这一句（一版，不新建）
-                rec["same"].append(twin["id"])
-                self.kept_in |= consent.recalled([twin], since)
-                rule = twin["rule"] or it["rule"]            # 上次没读准的，这次单独说清楚了
-                recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said_in, "rule": rule}, cause, t, it["from"]))
-                if rule and not twin["rule"]:
-                    recs.append(decisions.ruled(twin, rule, model=vision.model, prompt=PROMPT_VERSION, t_ms=t))
-                self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}{managed(twin['line'], {**it, 'rule': rule}, twin.get('hush'))}。没有再记一条。")
-                continue
             old = now.get(it["replaces"] or it["same"])
             old = old if old is not None and old["status"] == "active" else None
             if "was" in it and (old is None or old["line"] != it["was"]):          # 换掉的那一条，问的时候不是这个样子
                 raise Stale(self.audit)
-            mid, origin = ids(kind), {"by": "said", **said}
+            alike = [e for e in now.values() if e["kind"] == kind and e["status"] == "active"
+                     and (e["id"] == it.get("twin") or (period.spans(e["line"])[1] == until or not until and not rules.temporary(e))
+                          and (memory.alike(period.unmarked(e["line"]), bare) or kind == FACT and same_said({**it, "line": line}, e, self.folk)))]
+            twin = next((e for e in alike if e["id"] == it.get("twin") or period.later(e["line"]) == starts), None) or next((e for e in alike if period.coming(e["line"])), None)
+            cause, origin = {"by": "said", **said}, {"by": "said", **said}
+            so = it["day"] if it.get("so") else None
+            if twin is not None:                     # 又说了一遍：来源换成这一句（一版，不新建）
+                recs += self._again_said(now, twin, old if old is not twin else None, it, starts, so, cause, t, said_in, rec, since)
+                continue
+            mid = ids(kind)
             more, asked = (set(), JOT_VERSION) if it.get("raw") else (self._lent(it["line"]), PROMPT_VERSION)       # raw：他的原话，没有别处来的字
+            over = old and period.spans(old["line"])[1]
+            next_ = now.get(old["replaced_by"]) if over and (starts is None or starts < over) else None          # 旧的那条说好了哪天改成另一条的：这一条接着它，到那天照改
+            it = {**it, "line": period.mark(line, starts, until or (over if next_ else None))}
             r = memory.new(kind, mid, it["line"], it["section"], it["values"], origin, said_in, cause, t,
-                           vision.model, asked, it["rule"], it["hush"], seen=consent.born(origin) | more | it["from"])
+                           vision.model, asked, it["rule"], it["hush"], seen=consent.born(origin) | more | it["from"], by=next_ and next_["id"])
             recs.append(r)
             e = {**r["payload"], "id": mid, "kind": kind}
             self.made.append(e)
             now[mid] = e
             if old is not None:
-                self.kept_in |= consent.recalled([old], since)
-                gone = memory.swapped(conn, old, mid, cause, t, it["day"] if it.get("so") else None, starts)
-                recs += gone
-                now.update({r["ext_id"]: {**now[r["ext_id"]], **r["payload"]} for r in gone})
+                self.kept_in |= consent.recalled([x for x in (old, next_) if x], since)
+                recs += memory.put(now, memory.swapped(now, old, mid, cause, t, so, starts))
             recs.append(decisions.remembered(e, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz,
                                              model=vision.model, prompt=asked))
             rec["made"].append({"id": mid, "replaced": old and old["id"]})
+            rec["quoted"] += [next_["id"]] if next_ else []
             beside, near_by = rules.beside(e, [x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and x["id"] != mid])
             self.kept_in |= consent.recalled(near_by, since)
             rec["quoted"] += [x["id"] for x in near_by]
             self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it, it['hush'])}"
                               + ("" if old is None else f"。以前记的「{period.unmarked(old['line'])}」到那天以前照旧" if now[old["id"]]["status"] == "active" else f"。换掉了以前记的「{old['line']}」")
                               + (f"。{beside}" if beside else "") + "。"
+                              + (f"以前说好的「{next_['line']}」照旧，不改了的话他说一声。" if next_ else "")
                               + (f"以前记着的{'、'.join('「' + e['line'] + '」' for e in it['stays'])}也还留着，他要去掉说一声就行。" if it.get("stays") else ""))
             if kind == HABIT and tell_me(it["line"]) and (no := next((x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and rules.quiet(x["rule"]) and not period.coming(x["line"])), None)):
                 self.kept_in |= consent.recalled([no], since)              # 他说过别主动找他：照旧，到时候不说；现在就告诉他
                 rec["quoted"].append(no["id"])
                 self.lines.append(f"- 他说过「{no['line']}」，这一件{'那些日子' if no['rule'].get('on') else '到时候'}也不会主动告诉他。请告诉他：要说的话，说一声可以主动找他了。")
-        # 他说不对的几条，没换掉的（没摘出来、没认准）：问他。说好了哪天换掉的，算换掉了
+        # 他说不对的几条，没换掉的（没摘出来、没认准）：问他。说好了哪天换掉的、他又说了一遍的，不问
         made = {x["id"] for x in rec["made"]}
         for x in self.left:
-            if all(i in now and now[i]["status"] == "active" and now[i]["replaced_by"] not in made for i in x["ids"]):
+            if all(i in now and now[i]["status"] == "active" and now[i]["replaced_by"] not in made and i not in rec["same"] for i in x["ids"]):
                 self.lines.append(x["line"])
                 if x["more"]:                        # 问要撤的是哪一条的，correct.py 记着
                     self.opens.append({"piece": own_words(self.text), "lack": HOW, "of": x["ids"], "jot": False, "seen": consent.pack(set()),
@@ -1722,6 +1724,33 @@ class Hear:
         if self.fix is not None and self.fix.besides and not self.made and not rec["same"] and not self.asks:
             self.lines.append(f"- 他撤销那一条时还说了「{self.fix.besides}」，没单独记。")
         rec["asked"], rec["open"] = len(self.asks) + rec.pop("unsure", 0), self.opens
+        return recs
+
+    def _again_said(self, now: dict[str, dict], e: dict, old: dict | None, it: dict, starts: date | None, so: date | None, cause: dict, t: int,
+                    said_in: dict | None, rec: dict, since: int) -> list[dict]:
+        """记着的一条（e）他又说了一遍（it）：来源换成这一句，不另记。还没到日子的一条，这次说的是另一天起的（「不对，是后天起」「已经改了」）：改成那天，它要换掉的跟着改。
+        说的时候换掉了另一条（old：「钢琴课不改了，还是每周三」对着说好了的每周四）：那一条换掉，e 不再有到哪天。"""
+        vision, label, line = self.app.ctx.vision, memory.LABEL[e["kind"]], e["line"]
+        rule = e["rule"] or it["rule"]               # 上次没读准的，这次单独说清楚了
+        rec["same"].append(e["id"])
+        self.kept_in |= consent.recalled([x for x in (e, old) if x], since)
+        (start, over), new = period.spans(line), {"origin": {"by": "said", **{k: v for k, v in cause.items() if k != "by"}}, "said_in": said_in, "rule": rule}
+        put_off = not it.get("twin") and period.later(line) != starts
+        if put_off:
+            line = period.mark(line, starts, over)
+        if old is not None and over:
+            line, new["replaced_by"] = period.mark(line, period.spans(line)[0]), None
+        recs = memory.put(now, [memory.version(e, {**new, "line": line}, cause, t, it["from"])])
+        if put_off:
+            recs += memory.put(now, [r for o in memory.swapped_by(now, e) if o["status"] == "active" for r in memory.swapped(now, o, e["id"], cause, t, period.today(), starts)])
+        if old is not None:
+            recs += memory.put(now, memory.swapped(now, old, e["id"], cause, t, so, starts))
+        if rule and not e["rule"]:
+            recs.append(decisions.ruled(e, rule, model=vision.model, prompt=PROMPT_VERSION, t_ms=t))
+        if put_off or old is not None:
+            recs.append(decisions.remembered({**now[e["id"]], "created_ms": t}, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz, model=vision.model, prompt=PROMPT_VERSION))
+        said = f"- 这件事以前就记着（{label}）：{e['line']}{managed(e['line'], {**it, 'rule': rule}, e.get('hush'))}。没有再记一条。"
+        self.lines.append(said if not put_off and old is None else f"- 记下了（{label}）：{line}。以前记的「{(old or e)['line']}」不算了。")
         return recs
 
     def _aimed(self, items: list[dict], rec: dict, since: int) -> list[dict]:
@@ -1796,6 +1825,10 @@ class Hear:
             if it.get("sure"):                       # 问了他要不要改成这一句，他答应了
                 swap(it, to)
                 continue
+            if (here := next((e for e in wrong if memory.alike(undated(e["line"]), it["line"])), None)) is not None:
+                if not never or (b := it.get("begin")) and b.day != period.spans(here["line"])[0]:          # 他没说不对，又说了一遍；或者内容照旧，说的是另一天起
+                    swap(it, here["id"])
+                continue
             old = now[to] if to in now and now[to]["status"] == "active" else None
             if old is None or it["kind"] == FACT and self._elsewhere(it, old, text, never or old in wrong):
                 to = old = None
@@ -1818,8 +1851,6 @@ class Hear:
             if old is not None and (it := whose(first := it, old, text)) is None:
                 if old["id"] not in left:
                     ask(f"记着的「{old['line']}」没动：他说的「{first['line']}」没说清是谁的", "请问他该怎么写。", HOW, first, [old])
-                continue
-            if any(memory.alike(undated(e["line"]), it["line"]) for e in wrong):
                 continue
             # 看不出是谁的（_lost）。说了换掉哪一条的：旧的那句里有是谁的，上面补上了；没有的（「她搬到利兹了」换掉他自己的「住在布里斯托」），也问
             if it.get("lost") and (to is None or it["lost"] == "她" and it["line"] == was):

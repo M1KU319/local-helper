@@ -7,8 +7,8 @@ import re
 from datetime import datetime, timedelta
 
 import pytest
-from test_secretary import ASKED, FILL, FOLLOWUP, INFERRED, LEARN, MEMO, uid
-from test_secretary_learn import cloud_user, head, learns, looked, moved, rang, talk, ten
+from test_secretary import ASKED, FILL, FOLLOWUP, INFERRED, MEMO, uid
+from test_secretary_learn import cloud_user, head, learns, moved, on, talk, ten
 from test_secretary_learn import lh  # noqa: F401
 from test_secretary_memory import found, habit, heads, say
 from test_secretary_period import days  # noqa: F401
@@ -22,14 +22,6 @@ GEN = "没说几点的提醒定在早上 8 点"
 WEEKEND = "周末没说几点的提醒定在上午 11 点"
 STUDY = "周末学习的提醒，没说几点的定在中午 12 点"
 ASKS = "他有几条规矩只管某一类事、某种时候"            # 提示词里只有这种习惯才有的那一段
-
-
-def on(day: int) -> str:
-    """下一个星期几（0 是周一，不是今天）是几月几号：说「周三」分不清是哪一周的。"""
-    d = datetime.now().astimezone() + timedelta(days=1)
-    while d.weekday() != day:
-        d += timedelta(days=1)
-    return f"{d.month}月{d.day}号"
 
 
 def answered(line: str) -> dict:
@@ -265,15 +257,15 @@ def test_a_condition_the_model_dropped_is_not_taken(lh, env):
 
 
 def test_narrowing_the_line_on_the_card(lh, env):
-    """问“以后都这样吗”的卡片上，他把那一句改窄成「周末……」再记：记下的就是窄的，周三的照旧。"""
+    """问“以后都这样吗”的卡片上问的是「周末……」，他改窄成「周六……」再记：记下的就是窄的，周日、周三的照旧。"""
     c = lh.client()
     moved(lh, env, c, "擦窗", 2, on(5))
     moved(lh, env, c, "洗车", 2, on(6))
     lh.beat(ten())
-    got = c.learn(learns(env)[0]["learn_id"], answer="edit", line=WEEKEND)
-    assert got["effect"] == "记下了，以后周末没说几点的提醒定在 11:00"
-    (sat,), (wed,) = remind(lh, c, "理发", on(5)), remind(lh, c, "交电费", on(2))
-    assert (at(env, sat), at(env, wed)) == ("11:00", "09:00")
+    got = c.learn(learns(env)[0]["learn_id"], answer="edit", line=WEEKEND.replace("周末", "周六"))
+    assert got["effect"] == "记下了，以后周六没说几点的提醒定在 11:00"
+    ids = [remind(lh, c, what, on(d))[0] for what, d in (("理发", 5), ("买花", 6), ("交电费", 2))]
+    assert [at(env, i) for i in ids] == ["11:00", "09:00", "09:00"]
 
 
 # ───────────── 重复的、以后再改的、截止、跟进 ─────────────
@@ -462,48 +454,3 @@ def test_erasing_a_line_takes_the_reasons_that_quoted_it(lh, env):
     assert "看不出算不算「学习」" in timed(c, rid)["why"]
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="h3"), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     assert env.scalar(HOLDS_STUDY) is None and at(env, rid) == "11:00"
-
-
-# ───────────── 归纳“以后都这样吗”：还没带条件（learn.py，下一步做） ─────────────
-
-NEXT = "归纳出来的一句还不带条件：learn.py 是下一步的活"
-
-
-@pytest.mark.xfail(strict=True, reason=NEXT)
-def test_two_weekend_study_changes_make_a_narrow_card(lh, env):
-    c = lh.client()
-    moved(lh, env, c, "复习日语", 2, on(5))
-    moved(lh, env, c, "复习统计", 2, on(6))
-    lh.beat(ten())
-    assert all("周" in x["line"] for x in learns(env)), learns(env)
-
-
-@pytest.mark.xfail(strict=True, reason=NEXT)
-def test_a_draft_the_program_cannot_read_is_never_widened(lh, env):
-    c = lh.client()
-    remind(lh, c, "复习日语", on(5))
-    draft = "周末下午学习的提醒都定在 3 点"
-    lh.local.answers[LEARN] = {"habit": draft, "same": []}
-    talk(lh, c, uid(), "复习日语改成上午十一点，周末学习我想晚点开始", [{"target": "r1", "action": "retime", "when": "上午十一点", "reason": "周末学习我想晚点开始"}])
-    lh.beat(ten())
-    assert learns(env) == [] and draft in str(looked(env)[-1])
-
-
-@pytest.mark.weekly
-@pytest.mark.xfail(strict=True, reason=NEXT)
-def test_what_he_puts_off_every_weekend_makes_a_narrow_card(lh, env):
-    c, now = lh.client(), datetime.now().astimezone()
-    for i, n in enumerate([n for n in range(1, 30) if (now - timedelta(days=n)).weekday() > 4][:3]):
-        rang(lh, env, c, f"复习第 {i} 课", "11:00", day=n)
-    lh.beat(ten())
-    assert all("周末" in x["line"] for x in learns(env)), learns(env)
-
-
-@pytest.mark.xfail(strict=True, reason=NEXT)
-def test_correcting_a_habit_on_weekends_offers_an_exception(lh, env):
-    c = lh.client()
-    keep(lh, c, GEN)
-    moved(lh, env, c, "复习日语", 3, on(5))
-    moved(lh, env, c, "复习统计", 3, on(6))
-    lh.beat(ten())
-    assert [x["line"] for x in learns(env)] and all("周末" in x["line"] for x in learns(env)), learns(env)

@@ -10,21 +10,16 @@ from datetime import datetime, timedelta
 import pytest
 from test_erase_memory import wipe
 from test_secretary import CORRECT, LEARN, uid
-from test_secretary_learn import asked_record, cancelled, corrs, head, learns, lh, looked, rang, ten  # noqa: F401
+from test_secretary_learn import asked_record, cancelled, corrs, head, learns, lh, looked, on, past, rang, sees, ten  # noqa: F401
 from test_secretary_memory import heads
-from test_secretary_proactive import proactive
-from test_secretary_scope import GEN, at, keep, on, remind, timed
+from test_secretary_proactive import inferred, proactive
+from test_secretary_scope import GEN, at, keep, remind, timed
 
 from local_helper import erase
 from local_helper.secretary import corrections, decisions, learn, ledger, period, rules
 from local_helper.secretary.client import follow
 
 STUDY = "周末学习的提醒，没说几点的都定在上午 11 点"
-
-
-def sees(about: str | None = None, of: str = "$^", kind: str = "pattern", until: str | None = None):
-    """本机模型看出来的：这几处是哪一类事；列给它的几处里，名字对得上 of 的也是这一类。"""
-    return lambda prompt: {"kind": kind, "about": about, "same": [i for i, x in re.findall(r"^([cdk]\d+)：([^；]+)；", prompt, re.M) if re.search(of, x)], "until": until}
 
 
 def move(lh, env, c, what: str, day: str, to: int) -> str:
@@ -291,6 +286,17 @@ def test_undone_while_the_model_was_thinking(lh, env):  # noqa: F811
     assert card(env)["status"] == "dropped" and proactive(env, "learn") == [] and [i for i in c.sync("0")["items"] if i["type"] == "learn"] == []
 
 
+def test_a_line_he_set_himself_is_not_traded_for_a_learned_one(lh, env):  # noqa: F811
+    """改了以后他自己写了「周末……8 点」：以前改成 11 点的几处凑够了，也不问要不要换掉它。"""
+    c = lh.client()
+    lh.local.answers[LEARN] = sees()
+    move(lh, env, c, "洗车", on(5), 11)
+    move(lh, env, c, "买花", on(6), 11)
+    keep(lh, c, "周末没说几点的提醒定在早上 8 点")
+    lh.beat(ten())
+    assert learns(env) == [] and looked(env)[-1]["skipped"] == "一样的事，他定过别的"
+
+
 # ───────────── 照习惯定的 ─────────────
 
 def test_correcting_a_habit_on_weekends_offers_an_exception(lh, env):  # noqa: F811
@@ -310,6 +316,16 @@ def test_correcting_a_habit_on_weekends_offers_an_exception(lh, env):  # noqa: F
     assert {k: (e["line"], e["status"]) for k, e in heads(env).items()} == {"h1": (GEN, "active"), "h2": (STUDY, "active")}
     ids = [remind(lh, c, what, on(d), {"学习": f})[0] for what, d, f in (("背单词", 5, "是"), ("洗车", 5, "不是"), ("练听力", 2, "是"))]
     assert [at(env, i) for i in ids] == ["11:00", "08:00", "08:00"]
+
+
+def test_the_habit_that_set_it_is_not_the_one_that_lost(lh, env):  # noqa: F811
+    """两条都说到的，照窄的定：他改的是窄的那一条定的，和没照的那一条不相干。"""
+    c = lh.client()
+    keep(lh, c, GEN, "周末没说几点的提醒定在下午 3 点")
+    for what, d in (("洗车", 5), ("买花", 6)):
+        move(lh, env, c, what, on(d), 17 if d == 5 else 19)
+    lh.beat(ten())
+    assert (card(env)["about"], card(env)["line"]) == ("habit:h2", "周末没说几点的提醒定在下午 3 点")
 
 
 def test_changed_to_different_hours_the_habit_itself_is_asked_about(lh, env):  # noqa: F811
@@ -417,17 +433,12 @@ def test_no_to_a_wide_one_does_not_cover_the_narrower_ones(lh, env):  # noqa: F8
 
 # ───────────── 推后的 ─────────────
 
-def weekend_days(n: int) -> list[int]:
-    now = datetime.now().astimezone()
-    return [i for i in range(1, 40) if (now - timedelta(days=i)).weekday() > 4][:n]
-
-
 @pytest.mark.weekly
 def test_what_he_puts_off_every_weekend_makes_a_narrow_card(lh, env):  # noqa: F811
     """响了以后三条周末的复习都推到 11 点：和改时间的走同一处，问的一句带着那几天、那一类；问模型一次。那几条里哪一条提醒彻底删了，问的也跟着删。"""
     c = lh.client()
     lh.local.answers[LEARN] = sees("学习", "复习")
-    ids = [rang(lh, env, c, f"复习第 {i} 课", "11:00", day=n) for i, n in enumerate(weekend_days(3))]
+    ids = [rang(lh, env, c, f"复习第 {i} 课", "11:00", day=n) for i, n in enumerate(past({5, 6}, 3))]
     lh.beat(ten())
     x = card(env)
     assert (x["line"], x["stays"], {*x["of"]}) == (STUDY, "别的事、平日的还照上午 9 点", {*ids})
@@ -441,7 +452,7 @@ def test_what_he_puts_off_every_weekend_makes_a_narrow_card(lh, env):  # noqa: F
 def test_put_off_while_the_model_is_down_is_looked_at_later(lh, env):  # noqa: F811
     c = lh.client()
     lh.local.answers[LEARN] = sees("学习", "复习")
-    for i, n in enumerate(weekend_days(3)):
+    for i, n in enumerate(past({5, 6}, 3)):
         rang(lh, env, c, f"复习第 {i} 课", "11:00", day=n)
     lh.local.down = True
     lh.beat(ten())
@@ -456,7 +467,7 @@ def test_putting_off_what_a_habit_set_on_weekends_offers_an_exception(lh, env): 
     c = lh.client()
     keep(lh, c, GEN)
     lh.local.answers[LEARN] = sees("学习", "复习")
-    for i, n in enumerate(weekend_days(3)):
+    for i, n in enumerate(past({5, 6}, 3)):
         rang(lh, env, c, f"复习第 {i} 课", "11:00", day=n, how="只说了哪天：按你的习惯取 08:00", habit="h1", hour=8)
     lh.beat(ten())
     assert (card(env)["line"], card(env)["stays"]) == (STUDY, "别的还照早上 8 点") and card(env)["because"].startswith(f"照你的习惯「{GEN}」定的提醒，")
@@ -525,6 +536,21 @@ def test_a_cancelled_follow_up_is_about_one_kind_of_thing(lh, env):  # noqa: F81
     cancelled(lh, c, uid(), "灯修好了吗", "以后别回头问我了")
     lh.beat(ten(minutes=60))
     assert learns(env)[-1]["line"] == "不用跟进"
+
+
+def test_follow_ups_he_let_stand_hold_it_back(lh, env):  # noqa: F811
+    """工作上的跟进取消了两条，另两条照问了他、他没取消：先不问。"""
+    c, t = lh.client(), ten(20)
+    lh.local.answers[LEARN] = sees("工作", "周报|合同|报价|排期")
+    for what in ("周报写完了吗", "合同寄了吗"):
+        cancelled(lh, c, uid(), what, None)
+    for what in ("报价回了吗", "排期定了吗"):
+        rid = inferred(env, what, t - timedelta(days=5))
+        with env.pool.connection() as conn:              # 到点问过他了
+            ledger.append(conn, env.ctx.blobs, "dev_secretary", [ledger.record("chat.reminder", rid, {**ledger.head(conn, "chat.reminder", rid)["payload"], "fired_ms": ledger.ms(t - timedelta(days=5))}, ledger.now_ms())], 1 << 20)
+    env.project()
+    lh.beat(t)
+    assert learns(env) == [] and looked(env)[-1]["skipped"] == learn.QUIET and len(looked(env)[-1]["shown"]) == 3
 
 
 # ───────────── 删、两件事一起 ─────────────

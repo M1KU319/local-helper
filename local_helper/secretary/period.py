@@ -54,10 +54,15 @@ def within(a: str, b: str) -> bool:
     return (first or date.min) <= (start or date.min) and (end or date.max) <= (last or date.max) and (end is None or end > today())
 
 
+def later(line: str) -> date | None:
+    """以后的哪天起才是这样；现在就是这样了的：None。"""
+    start, _ = spans(line)
+    return start if start is not None and start > today() else None
+
+
 def coming(line: str) -> bool:
     """还没到时候：以后的哪天起才是这样。"""
-    start, _ = spans(line)
-    return start is not None and start > today()
+    return later(line) is not None
 
 
 def was(line: str, told: date, ended: date) -> str:

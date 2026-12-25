@@ -16,6 +16,7 @@ import httpx
 import pytest
 from conftest import frame, note
 from test_secretary import CHECK, CORRECT, FILL, FOLLOWUP, HUSH, INFERRED, LEARN, LOCAL_ANSWER, MEMO, REMEMBER, uid
+from test_secretary_learn import sees
 from test_secretary_consent import (answered_by_cloud, card, chat, click, decided, files, follow, got_by_cloud, grants, head, held_back, item, learns, lh, line_of,  # noqa: F401
                                     looked_again, memory_heads, name_him, picking, remembered, remind, says, spoken_memo, tell, write)
 from test_secretary_erase import erase_conversation
@@ -611,7 +612,7 @@ def test_the_reason_he_typed_in_the_app(lh, env, reason, held):          # noqa:
     lh.local.answers[INFERRED] = {"followups": [{"what": "大提琴修好了没有", "when": "明天上午"}]}
     chat(lh, c, uid(), "大提琴送去修了", cloud=["好的。"])
     r = lh.wait(lambda: next((r for r in reminders(env) if "大提琴" in r["text"]), None))
-    lh.local.answers[INFERRED], lh.local.answers[LEARN] = {"followups": []}, {"habit": "乐器的事不用跟进", "same": []}
+    lh.local.answers[INFERRED], lh.local.answers[LEARN] = {"followups": []}, sees("乐器")
     c.call("PATCH", f"/v1/reminders/{r['reminder_id']}", {"status": "cancelled", "reason": reason})
     lh.app.hear_typed()
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
@@ -989,7 +990,7 @@ def test_a_habit_learned_from_what_he_changed(lh, env, where, twice):    # noqa:
         lh.local.answers[CORRECT] = {"changes": [{"target": "r1", "action": "cancel", "when": None, "what": None, "once": False, "reason": "乐器的事不用跟进"}]}
         chat(lh, c, uid(), "大提琴修好了没有不用问了，乐器的事不用跟进，别告诉别人")
         lh.local.correct = False
-    lh.local.answers[LEARN] = {"habit": "乐器的事不用跟进", "same": []}
+    lh.local.answers[LEARN] = sees("乐器")
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
     lh.now = None
     [m] = proactive(env, "learn")
@@ -1020,7 +1021,7 @@ def test_asking_beside_a_line_he_turned_down(lh, env, reason, held):     # noqa:
     lh.local.answers[INFERRED] = {"followups": [{"what": "大提琴修好了没有", "when": "明天上午"}]}
     chat(lh, c, uid(), "大提琴送去修了", cloud=["好的。"])
     r = lh.wait(lambda: next((r for r in reminders(env) if "大提琴" in r["text"]), None))
-    lh.local.answers[INFERRED], lh.local.answers[LEARN] = {"followups": []}, {"habit": "乐器的事不用跟进", "same": []}
+    lh.local.answers[INFERRED], lh.local.answers[LEARN] = {"followups": []}, sees("乐器")
     c.call("PATCH", f"/v1/reminders/{r['reminder_id']}", {"status": "cancelled", "reason": reason})
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
     lh.now = None

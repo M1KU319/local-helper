@@ -12,7 +12,7 @@ from test_secretary_memory import fact, habit, lh  # noqa: F401
 from test_secretary_remembered import active, turn
 
 from local_helper import erase
-from local_helper.secretary import memory, period, remember, rules
+from local_helper.secretary import correct, corrections, memory, period, remember, rules
 
 DAY = date(2026, 12, 25)                        # 星期五
 STILL = {"same": "是", "one": "是", "old": "还对"}
@@ -155,6 +155,127 @@ def test_changed_again_before_it_started(lh, env, days):  # noqa: F811
     days(1)
     assert lines(lh) == [f"钢琴课每周五（{at}起）", f"钢琴课每周三（以前的：{today}记下，{at}起不是了）"]
 
+
+def saved(lh, change) -> None:
+    """他在文件里改了几处，存了一次盘。change：全文 → 全文。"""
+    path = lh.app.memory_files().about_me
+    path.write_text(change(path.read_text()))
+    lh.app.sync_memory()
+
+
+@pytest.mark.parametrize("how,want", [
+    ("both gone", []),
+    ("new gone", ["钢琴课每周二"]),
+    ("new put off", ["钢琴课每周二（{3}起不是了）", "钢琴课每周四（{3}起）"]),
+    ("old kept for good", ["钢琴课每周三"]),
+    ("old kept for good, new put off", ["钢琴课每周三", "钢琴课每周四（{3}起）"])])
+def test_two_lines_of_one_change_are_edited_in_one_save(lh, env, how, want):  # noqa: F811
+    """说好了哪天换的两条，他在一次存盘里都动了：一起看。都删了的一条都不回来；旧的改了字、新的删了或者改了哪天起，他改的字还在，到哪天跟着新的那条。"""
+    _, old, new, _ = moved(lh)
+    end = f"（{later()}起不是了）"
+    saved(lh, lambda t: {
+        "both gone": lambda: "\n".join(x for x in t.split("\n") if "钢琴课" not in x),
+        "new gone": lambda: "\n".join(x for x in t.replace("每周三", "每周二").split("\n") if "每周四" not in x),
+        "new put off": lambda: t.replace("每周三", "每周二").replace(f"每周四（{later()}起）", f"每周四（{later(3)}起）"),
+        "old kept for good": lambda: "\n".join(x for x in t.replace(end, "").split("\n") if "每周四" not in x),
+        "old kept for good, new put off": lambda: t.replace(end, "").replace(f"（{later()}起）", f"（{later(3)}起）")}[how]())
+    assert active(heads(env)) == [x.replace("{3}", later(3)) for x in want]
+    text = lh.app.memory_files().about_me.read_text()
+    lh.app.sync_memory()
+    assert lh.app.memory_files().about_me.read_text() == text and [x[2:].split(" ^")[0] for x in text.split("\n") if "钢琴课" in x] == active(heads(env))
+
+
+@pytest.mark.parametrize("how", ["undo", "said", "drop", "file"])
+def test_the_second_change_is_taken_back(lh, env, days, how):  # noqa: F811
+    """从明天起改成周四，又改成周五：撤销周五，周四回来，周三还是到明天为止；去掉周五，周四不回来，周三没有到哪天了。不会有两条从同一天起都算数。再撤回那一下撤销，和撤销以前一样。"""
+    conv, old, new, _ = moved(lh)
+    turn(lh, conv, 3, "不对，是周五", points=[{"target": new, "action": "undo"}], heard=[fact("钢琴课每周五", "其他", replaces=new)])
+    files, [third] = lh.app.memory_files(), set(heads(env)) - {old, new}
+    before = active(heads(env))
+    if how == "undo":
+        memory.undo(files, third, APP, APP)
+        assert active(heads(env)) == [f"钢琴课每周三（{later()}起不是了）", f"钢琴课每周四（{later()}起）"] and heads(env)[old]["replaced_by"] == new
+        with env.pool.connection() as conn:
+            [c] = corrections.heads(conn)[-1:]
+        correct.undo(lh.app, c["ext_id"], "k1")
+        assert active(heads(env)) == before and heads(env)[old]["replaced_by"] == heads(env)[new]["replaced_by"] == third
+        return
+    if how == "said":
+        note = turn(lh, conv, 4, "刚才那条不要了", points=[{"target": third, "action": "undo"}])
+        assert "「钢琴课每周三」照旧。它换掉过的「钢琴课每周四」没有回来" in note, note
+    elif how == "drop":
+        memory.edit(files, third, None, APP, heads(env)[third]["line"])
+    else:
+        saved(lh, lambda t: "\n".join(x for x in t.split("\n") if "每周五" not in x))
+    assert active(heads(env)) == ["钢琴课每周三"] and heads(env)[old]["replaced_by"] is None
+
+GONE = {"same": "是", "one": "是", "old": "不对了"}
+
+
+@pytest.mark.parametrize("said,points", [("钢琴课不改了，还是每周三", True), ("钢琴课不改了，还是每周三", False), ("不对，钢琴课还是每周三", True)])
+def test_the_coming_change_is_called_off(lh, env, days, said, points):  # noqa: F811
+    """说好了从明天起改成周四，他说不改了、还是周三：周四那条不算了，周三没有到哪天，明天也还是它；不另记一条。"""
+    conv, old, new, _ = moved(lh)
+    lh.local.answers[SWAP] = GONE
+    note = turn(lh, conv, 3, said, remember=True, points=[{"target": new, "action": "undo"}] if points else [], heard=[fact("钢琴课每周三", "其他", replaces=new)])
+    assert active(heads(env)) == ["钢琴课每周三"] and len(heads(env)) == 2 and f"以前记的「钢琴课每周四（{later()}起）」不算了" in note, note
+    days(1)
+    assert lines(lh) == ["钢琴课每周三"]
+
+
+@pytest.mark.parametrize("said,points,day", [
+    ("不对，是从后天起改成周四", True, 2), ("钢琴课是从后天起改成周四", False, 2), ("不对，钢琴课从今天起就改成周四了", True, None)])
+def test_the_day_it_starts_is_moved(lh, env, days, said, points, day):  # noqa: F811
+    """内容照旧，说的是另一天起：改那一天，旧的跟着改；不另记一条，也不当成没说清。"""
+    conv, old, new, _ = moved(lh)
+    lh.local.answers[SWAP] = GONE
+    note = turn(lh, conv, 3, said, remember=True, points=[{"target": new, "action": "undo"}] if points else [], heard=[fact("钢琴课每周四", "其他", replaces=new)])
+    if day is None:                                                                      # 「今天起」不是以后的一天，读不出是哪天：问他，不猜
+        assert "请问他是从哪天起" in note or "请问他" in note or active(heads(env)) == ["钢琴课每周四"], note
+        return
+    assert active(heads(env)) == [f"钢琴课每周三（{later(day)}起不是了）", f"钢琴课每周四（{later(day)}起）"] and len(heads(env)) == 2, note
+    assert "请问" not in note
+
+
+@pytest.mark.parametrize("points", ["old", "new", None])
+def test_the_same_change_said_again_elsewhere(lh, env, points):  # noqa: F811
+    """在另一个对话里又说了一遍同一次改动：还是那两条，不问他改成什么。"""
+    conv, old, new, _ = moved(lh)
+    lh.local.answers[SWAP] = GONE
+    note = turn(lh, uid(), 1, "钢琴课从明天起改成周四", remember=True, heard=[fact("钢琴课每周四", "其他", replaces={"old": old, "new": new, None: None}[points])])
+    assert active(heads(env)) == [f"钢琴课每周三（{later()}起不是了）", f"钢琴课每周四（{later()}起）"] and len(heads(env)) == 2
+    assert "以前就记着" in note and "请问" not in note, note
+
+
+@pytest.mark.parametrize("points", ["old", "new", None])
+def test_a_finished_change_said_again_elsewhere(lh, env, points):  # noqa: F811
+    conv, old = keep(lh, "钢琴课每周三")
+    lh.local.answers[SWAP] = GONE
+    turn(lh, conv, 2, "钢琴课改成周四了", remember=True, heard=[fact("钢琴课每周四", "其他", replaces=old)])
+    [new] = set(heads(env)) - {old}
+    note = turn(lh, uid(), 1, "钢琴课改成周四了", remember=True, heard=[fact("钢琴课每周四", "其他", replaces={"old": old, "new": new, None: None}[points])])
+    assert active(heads(env)) == ["钢琴课每周四"] and len(heads(env)) == 2 and "以前就记着" in note and "请问" not in note, note
+
+
+def test_changed_now_while_another_change_is_coming(lh, env, days):  # noqa: F811
+    """说好了从明天起改成周四，又记下现在是周五（换掉的是现在的那条）：周五到明天为止，明天照说好的换；不会明天起两条都算数。告诉他说好的那条还在。"""
+    conv, old, new, _ = moved(lh)
+    lh.local.answers[SWAP] = GONE
+    note = turn(lh, uid(), 1, "这周钢琴老师打来电话，每周三那节挪走了，现在每周五上", remember=True, heard=[fact("钢琴课每周五", "其他", replaces=old)])
+    [third] = set(heads(env)) - {old, new}
+    assert period.spans(heads(env)[third]["line"])[1] == period.today() + timedelta(days=1) and heads(env)[third]["replaced_by"] == new and heads(env)[old]["replaced_by"] == third
+    assert active(heads(env))[0] == f"钢琴课每周四（{later()}起）" and f"以前说好的「钢琴课每周四（{later()}起）」照旧" in note, note
+    days(1)
+    assert [x for x in lines(lh) if "以前的" not in x] == [f"钢琴课每周四（{period.day_text(period.today())}起）"]
+
+
+def test_the_middle_change_is_taken_back(lh, env):  # noqa: F811
+    """周三，明天起周四，大后天起周五：去掉周四，周三到大后天为止。又是周三了（App 里点的）也一样，到大后天照换。"""
+    conv, old, new, _ = moved(lh)
+    turn(lh, conv, 3, "钢琴课从大后天起改成周五", remember=True, heard=[fact("钢琴课每周五", "其他", replaces=new)])
+    assert active(heads(env)) == [f"钢琴课每周三（{later()}起不是了）", f"钢琴课每周四（{later()}起）（{later(3)}起不是了）", f"钢琴课每周五（{later(3)}起）"]
+    memory.edit(lh.app.memory_files(), new, None, APP, heads(env)[new]["line"])
+    assert active(heads(env)) == [f"钢琴课每周三（{later(3)}起不是了）", f"钢琴课每周五（{later(3)}起）"]
 
 @pytest.mark.parametrize("answer,day", [("明天", 1), ("已经改了", 0)])
 def test_not_clear_from_which_day(lh, env, answer, day):  # noqa: F811
