@@ -858,7 +858,7 @@ def test_a_visa_number_in_the_question(his) -> None:
 
 
 def test_nothing_goes_when_something_is_wrong(his, box) -> None:
-    """号码没换干净、本机模型不能用、总账记不进去：都不发，说清是哪一样。"""
+    """号码没换干净、本机模型不能用、用哪个型号读不出来、总账记不进去：都不发，说清是哪一样。"""
     q = "会员号一三八零零一三八零零零怎么填？"
     assert his.pre(ASK, {"question": q})[0] == "allow"
     his.facts()
@@ -871,6 +871,13 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
     _, text = his.ask(BARE)
     assert "本机模型这会儿用不了" in text and his.asks()[-1]["state"] == "failed" and "outgoing" not in his.asks()[-1]
     Model.down = False
+    choice, n_asked = his.d.parents[2] / "model-choice.json", len(Model.prompts)
+    choice.write_text("{")
+    was, his.env["LOCAL_HELPER_MODEL_CHOICE"] = his.env["LOCAL_HELPER_MODEL_CHOICE"], str(choice)
+    _, text = his.ask(BARE)
+    assert "没有发给 Gemini：不知道在用哪个本地模型" in text and "用 local-helper model use 型号 重新定" in text and "把这句话告诉用户" in text
+    assert his.asks()[-1]["state"] == "failed" and "outgoing" not in his.asks()[-1] and len(Model.prompts) == n_asked
+    his.env["LOCAL_HELPER_MODEL_CHOICE"] = was
     book, words = his.d.parents[2] / "词典.md", (his.d.parents[2] / "词典.md").read_text()
     book.unlink()
     _, text = his.ask(BARE)
@@ -882,7 +889,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
         return local()(t)
     Model.answer = then_down
     _, text = his.ask(BARE)
-    assert "总账记不进去，没有发" in text and "原样再问一次" in text and not (his.d / "g4.sent").exists()
+    assert "总账记不进去，没有发" in text and "原样再问一次" in text and (his.d / "g5.json").exists() and not (his.d / "g5.sent").exists()
     Inbox.down = False
     his.finish()
     assert his.asks()[-1]["state"] == "failed" and "没有发" in his.asks()[-1]["error"] and len(his.asks()) > n
