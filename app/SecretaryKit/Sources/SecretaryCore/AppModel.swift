@@ -487,7 +487,7 @@ public final class AppModel {
         }
         let message = Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
                               role: .user, proactive: false, text: text, createdMs: Clock.nowMs,
-                              deviceID: pairing?.deviceID, turn: nil)
+                              deviceID: pairing?.deviceID, turn: nil, tz: TimeZone.current.identifier)
         // 先落盘再发：发到一半 App 没了，下次打开它还在，能再发。
         cache.add(unsent: message)
         save()
@@ -520,7 +520,7 @@ public final class AppModel {
     private func start(_ message: Message) {
         live[message.conversationID] = LiveTurn(questionID: message.id)
         let request = SendRequest(conversationID: message.conversationID, messageID: message.id, text: message.text,
-                                  tz: TimeZone.current.identifier, writtenMs: message.createdMs)
+                                  tz: message.tz, writtenMs: message.createdMs)
         follow(client.send(request), in: message.conversationID, question: message.id)
     }
 
