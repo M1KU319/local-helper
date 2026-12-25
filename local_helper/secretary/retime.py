@@ -713,6 +713,8 @@ def is_once(said: str | None, which: str | None, text: str, flagged: bool, now: 
     if said is None and since is not None and since > now.date():      # 「从下周开始不用提醒了」：这周的还要，不能整条取消
         raise Unclear("说的是从哪天起不用，那以前的还要")
     if since is not None or FOR_GOOD.search(t):
+        if plain.just_once(text, False):
+            raise Unclear("又说就这一次，又说以后，没说清哪一条、哪一次")
         return False
     if plain.just_once(text, False):
         return True

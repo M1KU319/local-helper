@@ -113,6 +113,79 @@ def test_just_this_once_of_a_repeated_one(lh, env, rest):
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 15
 
 
+ONE, ALL = ("浇花", "下午三点", "once"), ("量血压", "晚上八点半", "every")          # 说的哪一条、改到几点、记成什么
+
+
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("text, wants", [
+    ("浇花就这一次放到下午三点，平常的不变，量血压以后都改到晚上八点半", [ONE, ALL]),
+    ("量血压以后都改到晚上八点半，浇花就这一次放到下午三点，平常的不变", [ALL, ONE]),
+    ("浇花放到下午三点，就这一次，量血压以后都改到晚上八点半", [ONE, ALL]),
+    ("量血压以后都改到晚上八点半，浇花放到下午三点，就这一次", [ALL, ONE]),
+    ("量血压以后都改到晚上八点半，浇花就这一次放到下午三点，别的照旧", [ALL, ONE]),
+    ("浇花放到下午三点，量血压改到晚上八点半，就这一次", [ONE, ("量血压", "晚上八点半", "once")]),
+    ("浇花放到下午三点，量血压改到晚上八点半，平常的不变", []),
+])
+def test_once_and_from_now_on_in_one_message_each_keep_their_own(lh, env, text, wants, flagged):
+    """一句话里一处只这一次、一处以后都这样：各算各的，先说哪一处都一样。单说的一小句归它前面说过的，说了以后都这样的那一处除外。"""
+    c, conv = lh.client(), uid()
+    ids = {w: remind(lh, c, conv, f"每天早上八点提醒我{w}", w, None, repeat="每天早上八点") for w in ("浇花", "量血压")}
+    talk(lh, c, conv, text, [{"target": {"量血压": "r1", "浇花": "r2"}[w], "action": "retime", "when": when, "once": flagged and scope == "once"} for w, when, scope in wants or [(*x[:2], "once") for x in (ONE, ALL)]])          # 后建的在前
+    if not wants:                                       # 没说是哪一次：问他，哪一条都不改成以后都这样
+        assert not corrs(env) and "没说清" in cloud_user(lh)
+    got = {k["target"]["line"]: k for k in corrs(env)}
+    for w, _, scope in wants:
+        assert w in got and got[w]["scope"] == scope, (w, cloud_user(lh))
+        assert head(env, ids[w])["repeat"]["text"].startswith("每天 08:00" if scope == "once" else "每天 20:30"), w
+
+
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("text", [
+    "浇花就这一次放到下午三点，量血压以后都改到下午三点", "量血压以后都改到下午三点，浇花就这一次放到下午三点",
+    "浇花那条，就这一次放到下午三点，量血压那条，以后都改到下午三点", "量血压那条，以后都改到下午三点，浇花那条，就这一次放到下午三点",
+    "浇花放到下午三点，就这一次，平常的不变，量血压以后都改到下午三点", "量血压以后都改到下午三点，浇花放到下午三点，就这一次，平常的不变"])
+def test_the_same_hour_does_not_mix_up_two_reminders(lh, env, text, flagged):
+    """两条改到同一个钟点：认哪一截说的是哪一条，看名字，不看钟点。"""
+    c, conv = lh.client(), uid()
+    ids = {w: remind(lh, c, conv, f"每天早上八点提醒我{w}", w, None, repeat="每天早上八点") for w in ("浇花", "量血压")}
+    both = [{"target": "r2", "action": "retime", "when": "下午三点", "once": flagged}, {"target": "r1", "action": "retime", "when": "下午三点"}]
+    talk(lh, c, conv, text, both if text.index("浇花") < text.index("量血压") else both[::-1])
+    assert {k["target"]["line"]: k["scope"] for k in corrs(env)} == {"浇花": "once", "量血压": "every"}, cloud_user(lh)
+    assert [head(env, ids[w])["repeat"]["text"][:8] for w in ("浇花", "量血压")] == ["每天 08:00", "每天 15:00"]
+
+
+@pytest.mark.parametrize("text", ["一条就这一次放到下午三点，一条以后都改到下午三点", "一条以后都改到下午三点，一条就这一次放到下午三点", "浇花呢，量血压以后都改到下午三点，那个就这一次放到下午三点"])
+def test_which_one_is_only_once_is_asked_when_he_did_not_say(lh, env, text):
+    """没说清哪一条是只这一次：问他，不把它改成以后都这样。"""
+    c, conv = lh.client(), uid()
+    ids = [remind(lh, c, conv, f"每天早上八点提醒我{w}", w, None, repeat="每天早上八点") for w in ("浇花", "量血压")]
+    talk(lh, c, conv, text, [{"target": t, "action": "retime", "when": "下午三点"} for t in ("r2", "r1")])
+    assert [k["target"]["line"] for k in corrs(env)] == ["量血压"] * ("量血压" in text), cloud_user(lh)
+    assert [head(env, i)["repeat"]["text"][:8] for i in ids] == ["每天 08:00", "每天 15:00" if "量血压" in text else "每天 08:00"]
+
+
+@pytest.mark.parametrize("text", ["浇花就这一次放到下午三点，平常的不变，量血压改到晚上八点半", "量血压改到晚上八点半，浇花就这一次放到下午三点，平常的不变"])
+def test_only_the_one_he_called_once_is_not_counted(lh, env, text):
+    """两条都是它定的几点：说了就这一次的那条不算数，另一条照样算。"""
+    c, conv = lh.client(), uid()
+    for w in ("浇花", "量血压"):
+        remind(lh, c, conv, f"明天提醒我{w}", w, "明天")
+    both = [{"target": "r2", "action": "retime", "when": "下午三点", "once": True}, {"target": "r1", "action": "retime", "when": "晚上八点半"}]
+    talk(lh, c, conv, text, both)
+    assert {k["target"]["line"]: (k["scope"], k["counts"]) for k in corrs(env)} == {"浇花": ("once", False), "量血压": (None, True)}, cloud_user(lh)
+
+
+@pytest.mark.parametrize("text", ["吃药就这一次放到下午三点，以后都改到早上九点", "吃药以后都改到早上九点，就这一次放到下午三点"])
+def test_once_and_from_now_on_for_the_same_reminder(lh, env, text):
+    """同一条：这一次一个时间，以后另一个时间。只这一次的不把以后的也变成一次，以后的也不把这一次的变成每一次。"""
+    c, conv = lh.client(), uid()
+    rid = remind(lh, c, conv, "每天早上八点提醒我吃药", "吃药", None, repeat="每天早上八点")
+    both = [{"target": "r1", "action": "retime", "when": "下午三点", "once": True}, {"target": "r1", "action": "retime", "when": "早上九点", "once": False}]
+    talk(lh, c, conv, text, both if text.index("三点") < text.index("九点") else both[::-1])
+    assert {k["scope"] for k in corrs(env)} == {"once", "every"}, cloud_user(lh)
+    assert head(env, rid)["repeat"]["text"].startswith("每天 09:00")
+
+
 @pytest.mark.parametrize("repeat", [None, "每天早上八点"])
 def test_the_rest_left_open_is_asked_about(lh, env, repeat):
     """「平常的也看着办」：平常的要不要改没说清，不动，问他。"""

@@ -1285,7 +1285,7 @@ def run_topics(v: Vision) -> None:
         if not a[of]:
             n["没摘出来"] += 1
         for x in a[of][:1]:
-            for i, got in memory.fitted(x["topics"], lines).items():
+            for i, got in memory.fitted(x["topics"], lines, x["what"]).items():
                 topic = rules.topic(next(e for e in lines if e["id"] == i)["rule"]["on"])
                 how = ("错成是" if got == rules.YES else "两可") if topic in either else "对" if got == (rules.YES if topic in yes else rules.NO) else "看不出" if got == rules.UNSURE else "错成是" if got == rules.YES else "错成不是"
                 n[how] += 1

@@ -73,7 +73,22 @@ def cited(d: dict) -> list[str]:
 def test_a_guitar_is_a_topic():
     """「吉他」「维他命」里的「他」不是在说谁：哪一类事照样认得出，不会成了记着、不照着办。"""
     assert rules.read("以后周末练吉他的提醒，没说几点就定在上午十一点") == {"kind": "time", "at": "11:00", "on": {"days": [5, 6], "about": "练吉他"}}
-    assert rules.read("吃维他命的提醒，没说几点的定在早上 8 点")["on"] == {"about": "吃维他命"} and rules.read("他的提醒，没说几点的定在早上 8 点") is None
+    for x in ("吃维他命", "自我提升", "看排他条款", "帮他取药"):
+        assert rules.read(f"{x}的提醒，没说几点的定在早上 8 点")["on"] == {"about": x}
+    for x in ("他", "他们", "我妈", "她的课"):
+        assert rules.read(f"{x}的提醒，没说几点的定在早上 8 点") is None
+
+
+@pytest.mark.parametrize("line, what, hit", [
+    ("以后练吉他的提醒，没说几点就定在上午十一点", "练吉他", True), ("自我提升的提醒，没说几点的定在上午十一点", "听自我提升课", True),
+    ("看排他条款的提醒，没说几点的定在上午十一点", "看排他条款", True), ("帮他取药的提醒，没说几点的定在上午十一点", "帮他取药", True),
+    ("帮他取药的提醒，没说几点的定在上午十一点", "帮我爸取药", False), ("陪她复诊的提醒，没说几点的定在上午十一点", "陪老周复诊", False)])
+def test_a_topic_that_may_name_a_person_holds_only_where_he_says_it_again(lh, env, line, what, hit):
+    """哪一类事里有「他」「她」「我」的，分不清是不是在说谁：提醒里也有那几个字的才照办；没有的，模型说是，也不照着定，不把说这个人的用到另一个人头上。"""
+    c = lh.client()
+    keep(lh, c, line)
+    (rid,) = remind(lh, c, what, on(2), {rules.topic(rules.read(line)["on"]): "是"})
+    assert (at(env, rid) == "11:00") is hit
 
 
 # ───────────── 平常的一条和例外 ─────────────
@@ -149,7 +164,7 @@ def test_cannot_tell_means_the_default_and_he_is_told(lh, env):
     assert memory.topics_block(lines).count("学习") == 1                   # 两条说的是同一类：只问一次
     for raw, want in ((None, "unsure"), ([], "unsure"), ([{"id": "h9", "fits": "是"}], "unsure"), ([{"id": "h2", "fits": "是"}, {"id": "h2", "fits": "不是"}], "unsure"),
                       ([{"id": "h2", "fits": "也许"}], "unsure"), ([{"id": "h2", "fits": "是"}], "yes")):
-        assert memory.fitted(raw, lines) == {"h2": want, "h3": want}
+        assert memory.fitted(raw, lines, "交作业") == {"h2": want, "h3": want}
     (other,) = remind(lh, c, "交作业", on(5), {"学习": "是"})                # 看准了的不说
     assert at(env, other) == "12:00" and "看不出" not in cloud_user(lh)
 

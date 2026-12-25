@@ -369,7 +369,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     if mh:
         items = [{**it, "habit": x.get("habit")} for it, x in zip(items, ans["reminders"])]
     if kinds:
-        items = [{**it, "fits": memory.fitted(x.get("topics"), kinds)} for it, x in zip(items, ans["reminders"])]
+        items = [{**it, "fits": memory.fitted(x.get("topics"), kinds, it["what"])} for it, x in zip(items, ans["reminders"])]
     out = {"found": items, "made": [], "asked_again": [], "unclear": [], "lines": [], "model": usage["model"], "prompt": prompt, "usage": usage,
            "seen": consent.pack({_memo(job)} | consent.recalled([*mh, *memory.drawn(kinds, close, items, text)], since)), "noted": consent.pack(set())}
     spoken = [{**it, "spoken": as_heard(it["what"], job["names"])} for it in items]

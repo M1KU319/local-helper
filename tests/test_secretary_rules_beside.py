@@ -162,7 +162,7 @@ def test_a_condition_written_by_hand_is_asked_again_too(lh, env):  # noqa: F811
     lh.wait(lambda: any("我自己认不准" in p["text"] for p in proactive(env)))          # 入口自己也在后台认，说这一句的可能是它
 
 
-@pytest.mark.parametrize("order, says", [(item(1, 2, kind=DO, now=TAKEN_BACK), "又收回了"), (item(1, kind=DO), "没看准"), (item(1, 2, kind=DO, long=ONCE), "只是这一次")])
+@pytest.mark.parametrize("order, says", [(item(1, 2, kind=DO, now=TAKEN_BACK), "又收回了"), (item(1, kind=DO), "没看准"), (item(1, 2, kind=DO, long=ONCE), "没看准")])
 def test_taking_it_back_is_no_rule(lh, env, order, says):  # noqa: F811
     """「我反悔了」：收回了的不记。漏了的一段既不是条件也没说不相干，照不了。"""
     reads(lh, order)

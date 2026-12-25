@@ -276,9 +276,14 @@ def _about(x: str) -> str | None:
     t = m["t"] if (m := _ABOUT.fullmatch(x)) else ""
     if x.endswith(",") and m and not x[m.end("t"):].strip(",") and not _SOMETIME.search(t):          # 用逗号隔开的，要写明是哪一类：「周末休息，没说几点的……」的「休息」不是
         return None
-    if not 2 <= len(t) <= 20 or not re.fullmatch(r"[\w、·&+/]+", t) or _NOT_ABOUT.search(t) or re.search("[我她它]|(?<![吉维])他", t) and not _SOMETIME.search(t):
+    if not 2 <= len(t) <= 20 or not re.fullmatch(r"[\w、·&+/]+", t) or _NOT_ABOUT.search(t) or re.match("[我他她它]", t) and not _SOMETIME.search(t):
         return None
-    return t if {w.kind for w in phrase.words(t, _ANY.date())} <= {"?", "-", "J"} else None
+    return t if {w.kind for w in phrase.words(t, _ANY.date())} <= {"?", "-", "J", "F"} else None          # F：后面没有日子的「从」「自」（「自我提升」），说的不是从哪天起
+
+
+def named_again(topic: str, said: str) -> bool:
+    """哪一类事（topic）里有「他」「她」「我」的（「练吉他」「帮他取药」），分不清是不是在说谁：说的那件事（said）里也有那几个字，连着前后各一个字，才算说到了它。没有这些字的：算。"""
+    return all(m in phrase.norm(said) for m in re.findall(r"\w?[我他她它]\w?", phrase.norm(topic)))
 
 
 def _cond(x: str) -> dict | None:

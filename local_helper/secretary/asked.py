@@ -896,7 +896,7 @@ class Screen:
                 if mh:
                     rec["found"] = [{**it, "habit": x.get("habit")} for it, x in zip(rec["found"], ans["reminders"])]
                 if kinds:
-                    rec["found"] = [{**it, "fits": memory.fitted(x.get("topics"), kinds)} for it, x in zip(rec["found"], ans["reminders"])]
+                    rec["found"] = [{**it, "fits": memory.fitted(x.get("topics"), kinds, it.get("spoken") or it["what"])} for it, x in zip(rec["found"], ans["reminders"])]
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e

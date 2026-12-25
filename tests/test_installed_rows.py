@@ -179,9 +179,9 @@ KINDS = {
 }
 
 
-def test_every_kind_of_row_is_in_the_recording():
+def test_every_kind_of_row_is_in_the_recording(raw):
     had: dict[str, list[dict]] = {}
-    for r in json.loads(RAW)["tables"]["records"]:
+    for r in json.loads(raw)["tables"]["records"]:
         had.setdefault(r["kind"], []).append(r["payload"])
     assert KINDS.keys() <= had.keys()
     for kind, look in KINDS.items():
@@ -190,7 +190,7 @@ def test_every_kind_of_row_is_in_the_recording():
 
 
 # 假模型在心跳里答什么。提示词、回答的样子改了：改这里，不改下面的步骤
-ANSWERS = {LEARN: {"habit": "寄东西的事不用跟进"}, FOLLOWUP: {"done": False, "message": "钥匙配好了吗？", "alert": "钥匙"},
+ANSWERS = {LEARN: {"kind": "pattern", "about": "寄东西", "same": [], "until": None, "on": None, "but": None}, FOLLOWUP: {"done": False, "message": "钥匙配好了吗？", "alert": "钥匙"},
            CHECK: {"tell": True, "message": "大提琴修好了，可以去取了", "alert": "大提琴"}}
 
 

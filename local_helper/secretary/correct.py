@@ -436,6 +436,40 @@ def part(text: str, p: dict, ch: dict, found: list[dict]) -> str:
                     or any(ch[k] and ch[k] in x for k in ("when", "which"))) or text
 
 
+def scoped(text: str, p: dict, ch: dict, found: list[dict], others: list[str]) -> str:
+    """一句话里改好几处的：看这一处是只这一次还是以后都这样，用的那几截。others：别的几条的内容。
+    · 一截说的是哪一条，先看名字；没写名字的才看有没有它改成的那几个字，两条改成一样的归前面刚说到名字的那一条。
+    · 单说的（「……，就这一次」「平常的不变」）归它前面说过的几处，往前数到自己说清了是一次还是以后的那一处为止；前面没有的归后面的。自己那截说了以后都这样的，不归它。
+    认不出哪几截是它的：整句。里面一次、以后都有的，retime.is_once 问他。"""
+    if len(found) < 2:
+        return text
+    xs = PART.split(text)
+
+    def says(c: dict, x: str) -> bool:
+        return any(c[k] and c[k] in x for k in ("when", "which", "what"))
+
+    def told(x: str) -> bool:
+        return bool(retime.FOR_GOOD.search(plain.changing(x))) or plain.just_once(x, False)
+    rivals = [c for c in found if c["target"] != ch["target"]]
+    named = any(mentions(x, p["text"]) and says(ch, x) for x in xs)
+    mine, theirs, last = [], set(), None                     # last：前面刚说到名字的是不是这一条
+    for n, x in enumerate(xs):
+        me, them = mentions(x, p["text"]), any(mentions(x, o) for o in others)
+        last = me if me or them else last
+        if me and (says(ch, x) or not any(says(c, x) for c in found)) or not me and not them and says(ch, x) and (
+                not any(says(c, x) for c in rivals) or not named and last is not False):
+            mine.append(n)
+        elif me or them or any(says(c, x) for c in found):
+            theirs.add(n)
+    if not mine or any(says(ch, x) for x in xs) and not any(says(ch, xs[n]) for n in mine):
+        return text
+    own = "，".join(xs[n] for n in mine)
+    if retime.FOR_GOOD.search(plain.changing(own)):
+        return own
+    return "，".join(x for n, x in enumerate(xs) if n in mine or n not in theirs and (
+        n < min({*mine, *theirs}) or n > mine[0] and not any(told(xs[m]) for m in theirs if mine[0] < m < n)))
+
+
 def _dated(w: phrase.Word) -> bool:
     return w.kind in "DN" or w.kind == "L" and w.v.dated
 
@@ -477,8 +511,9 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
               found: list[dict] = (), others: list[str] = ()) -> tuple[dict, str | None, str | None]:
     """他要的一处改动 → 这条提醒要改的几项；重复的改时间：只这一次还是以后每一次（scope），这一次改到什么时候、跳过了哪几次
     （corrections.of_reminder）。没说清：retime.Unclear。text：他的整句话；found：这一轮的几处改动；others：别的几条提醒的内容。"""
-    alone, ch = plain.just_once(text, ch["once"]), {**ch, "once": ch["once"] or plain.unchanged(text) == "usual"}          # 「平常的不变」：改的只是这一次
-    text = plain.changing(text)
+    own = scoped(text, p, ch, found, others)
+    alone, ch = plain.just_once(own, ch["once"]), {**ch, "once": ch["once"] or plain.unchanged(own) == "usual"}          # 「平常的不变」：改的只是这一次
+    text, own = plain.changing(text), plain.changing(own)
     clocks = clocks.about((p.get("how") or {}).get("fits"), p.get("created_ms"))          # 建它的时候看过它是不是哪几条习惯说的那一类
     if ch["action"] == "retime" and ch["when"]:
         ch = _that_day(text, p, ch, now, clocks, found, real)
@@ -487,7 +522,7 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
         # 模型少摘了紧挨着的字（「下周三下午三点」只摘了「下午三点」）：接回来。「提前半小时」说的是挪多少，前后的日子不是它的
         t = phrase.norm(text)
         name = max((t[a:b] for a, b in phrase.commons(t, phrase.norm(p["text"]))), key=len, default=p["text"])      # 「交房租」他说成「房租」
-        ch = {**ch, "when": phrase.whole(ch["when"], text, now.date(), [x for x in (ch["which"], ch["reason"], *retime.used(ch, found)) if x], name)}
+        ch = {**ch, "when": phrase.whole(ch["when"], own, now.date(), [x for x in (ch["which"], ch["reason"], *retime.used(ch, found)) if x], name)}
     retime.stray(text, p, ch, now, found, others)
     if ch["action"] == "reword":
         if ch["what"] is None:
@@ -506,7 +541,7 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
     if ch["action"] == "cancel":
         if not p.get("repeat") and then and p["fired_ms"] != then["fired_ms"]:
             raise retime.Past(f"{day_time(datetime.fromtimestamp(p['due_ms'] / 1000, now.tzinfo), real)} 已经响过了")
-        if not (p.get("repeat") and retime.is_once(None, ch["which"], text, ch["once"], now, p["text"])):
+        if not (p.get("repeat") and retime.is_once(None, ch["which"], own, ch["once"], now, p["text"])):
             return {"status": "cancelled"}, None, None
         change, gone = retime.skip(ch["which"], text, p, now, then, real)
         return change, None, (f"{day_time(gone[0], now)} 这一次" if len(gone) == 1
@@ -515,10 +550,10 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
         raise retime.Unclear("没说改到什么时候")
     if not p.get("repeat"):
         return retime.one(ch["when"], text, p, now, clocks, real), corrections.ONCE if alone else None, None
-    if retime.is_once(ch["when"], ch["which"], text, ch["once"], now, p["text"]):
-        change, new = retime.once(ch["when"], ch["which"], text, p, now, clocks, then, real)
+    if retime.is_once(ch["when"], ch["which"], own, ch["once"], now, p["text"]):
+        change, new = retime.once(ch["when"], ch["which"], own, p, now, clocks, then, real)
         return change, corrections.ONCE, day_time(new, now)
-    return retime.every(ch["when"], text, p, now, clocks, real), corrections.ALWAYS, None
+    return retime.every(ch["when"], own, p, now, clocks, real), corrections.ALWAYS, None
 
 
 class Fix:
@@ -874,7 +909,8 @@ class Fix:
                 # 看的这一会儿它响了、在别处改了、取消了：算好的几项是照原来那一版算的，不能盖上去。整条取消不看时刻
                 stale = cur is None or cur["status"] != "active" or change != {"status": "cancelled"} and any(
                     cur.get(k) != p.get(k) for k in ("text", "due_ms", "repeat"))
-                c = None if stale else corrections.of_reminder(conn, cur, change, self.where(), ch["reason"], ledger.now_ms(), scope, after, plain.unchanged(text) is not None)
+                c = None if stale else corrections.of_reminder(conn, cur, change, self.where(), ch["reason"], ledger.now_ms(), scope, after,
+                                                                    plain.unchanged(scoped(text, p, ch, found, beside(t, shown))) is not None)
             if c is None:
                 self._ask(rec, ch, *(("这一会儿刚变过", f"「{p['text']}」这一会儿刚响过，或者在别处改过、取消了，没改成。请他看一眼现在的样子，还要改再说。")
                                      if stale else (AS_IS, f"「{p['text']}」本来就是这样，没动。")))

@@ -186,7 +186,7 @@ def check_found(ans: dict, keep: tuple[str, ...] = (), topics: list[dict] = ()) 
             isinstance(x, dict) and isinstance(x.get("what"), str) and x["what"].strip() and isinstance(x.get("when"), str)
             for x in items)):
         raise BadAnswer("找跟进的回答不对", json.dumps(ans, ensure_ascii=False))
-    return [{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}, **({"fits": memory.fitted(x.get("topics"), topics)} if topics else {})} for x in items]
+    return [{"what": x["what"].strip(), "when": x["when"], **{k: x.get(k) for k in keep}, **({"fits": memory.fitted(x.get("topics"), topics, x["what"])} if topics else {})} for x in items]
 
 
 def check_due(ans: dict) -> dict:

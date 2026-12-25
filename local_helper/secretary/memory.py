@@ -1308,10 +1308,12 @@ def drawn(kinds: list[dict], closed: list[dict], items: list[dict], said: str) -
     return [e for e in kinds if e not in closed or one(e)]
 
 
-def fitted(raw, lines: list[dict]) -> dict[str, str]:
-    """模型答的 topics → 这件事是不是每一条说的那一类。没答到的、答了两样的：看不出。"""
+def fitted(raw, lines: list[dict], what: str) -> dict[str, str]:
+    """模型答的 topics → 这件事（what）是不是每一条说的那一类。没答到的、答了两样的、说是可分不清是不是同一个人的（rules.named_again）：看不出。"""
     said: dict[str, set[str]] = {}
     for x in raw if isinstance(raw, list) else []:
         if isinstance(x, dict) and x.get("fits") in FITS:
             said.setdefault(str(x.get("id")), set()).add(FITS[x["fits"]])
-    return {i: next(iter(got)) if len(got := said.get(first, set())) == 1 else rules.UNSURE for first, ids in _topics(lines).items() for i in ids}
+    topic = {e["id"]: rules.topic(e["rule"]["on"]) for e in lines}
+    return {i: next(iter(got)) if len(got := said.get(first, set())) == 1 and (got != {rules.YES} or rules.named_again(topic[i], what)) else rules.UNSURE
+            for first, ids in _topics(lines).items() for i in ids}
