@@ -110,7 +110,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
+DSN = "postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_e2e"
 os.environ["LOCAL_HELPER_TEST_DSN"] = DSN       # 联调只用这一个库，不看终端里设的
 
 import testdb  # noqa: E402

@@ -1,6 +1,6 @@
-"""测试库的入口（testdb.py）：连错了库，第一条会写的语句以前就停下。
+"""测试库的入口（testdb.py）：连错了库、用错了角色，第一条会写的语句以前就停下。
 
-拿来试的只有测试库自己：去掉标记（用完补回）、或者当它是 .env 里正式用的那个。正式库连都不连。"""
+拿来试的只有测试库自己（去掉标记，用完补回；或者当它是 .env 里正式用的那个），和两个现建现删的库（SPARE、HIS）。正式库连都不连。"""
 
 import os
 import re
@@ -20,9 +20,11 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg_pool import ConnectionPool
 
 from local_helper.config import PATHS, Settings
+from local_helper.db import migrate
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = conninfo_to_dict(DSN)["dbname"]
+SPARE, HIS = "local_helper_test_role", "local_helper_test_role2"        # 试建库用的；当他的正式库用的
 
 
 def raw(**over) -> psycopg.Connection:
@@ -100,7 +102,7 @@ def test_what_counts_is_the_database_actually_connected_to(kept, monkeypatch):
     """DSN 里写着测试库的名字，连到的是另一个。"""
     monkeypatch.setattr(testdb, "NAME", re.compile("local_helper_test_written"))
     with pytest.raises(testdb.NotATestDatabase, match=f"连到的是库 {NAME}"):
-        testdb.reset(DSN.replace(f"/{NAME}", f"/local_helper_test_written?dbname={NAME}"))
+        testdb.reset(f"{DSN.rpartition('/')[0]}/local_helper_test_written?dbname={NAME}")
 
 
 @pytest.mark.parametrize("name", ["local_helper", "local_helper_", "local_helper_prod", "local_helper_e2e2", "local_helper_testé", "postgres",
@@ -117,6 +119,93 @@ def test_nothing_in_a_test_process_connects_anywhere_else(kept):
         for connect in (psycopg.connect, ConnectionPool(DSN, open=False).connection_class.connect):
             with pytest.raises(testdb.NotATestDatabase):
                 connect(DSN)
+
+
+@pytest.fixture()
+def his(monkeypatch, tmp_path) -> Iterator[psycopg.Connection]:
+    """现建一个库当他的正式库，谁都连得上（刚 createdb 出来就是这样）。给出超级用户的连接。两个库的名字写死，几份测试同时跑就排队用，用完删掉。"""
+    assert NAME not in (SPARE, HIS)
+    (tmp_path / ".env").write_text(f"LOCAL_HELPER_DSN=postgresql://u:secret@h/{HIS}\n")
+    monkeypatch.setattr(testdb, "home", lambda: tmp_path)
+    with testdb.admin(DSN) as c:
+        c.execute("SELECT pg_advisory_lock(%s)", (testdb.LOCK,))
+        try:
+            for name in (SPARE, HIS):                       # 上一次被杀在半路，留下的
+                c.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(name)))
+            c.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(HIS)))
+            yield c
+        finally:
+            for name in (SPARE, HIS):
+                c.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(name)))
+
+
+def revoke(c: psycopg.Connection) -> None:
+    """docs/mac.md 第 2 步收回权限的那一条，库名换成 HIS。"""
+    command = re.search(r'^psql postgres -c "(REVOKE CONNECT ON DATABASE )local_helper( FROM PUBLIC;)"', (ROOT / "docs/mac.md").read_text(), re.M)
+    c.execute(command[1] + HIS + command[2])
+
+
+def test_the_role_of_the_tests_cannot_enter_his_database(kept, his):
+    """没引入 testdb 的程序拿着测试的 DSN、改了库名：数据库不让进。权限收回以前，测试一步都不走。"""
+    for use in (testdb.reset, testdb.create, psycopg.connect):
+        with pytest.raises(testdb.NotATestDatabase, match=f"角色 {testdb.ROLE} 有权连 .env 里正式用的那个库") as e:
+            use(DSN)
+        assert HIS not in str(e.value) and "secret" not in str(e.value)
+    revoke(his)
+    with pytest.raises(psycopg.OperationalError, match="CONNECT privilege"):
+        raw(dbname=HIS)
+    with raw() as c, pytest.raises(psycopg.errors.InsufficientPrivilege):       # 能建库，也不能照着它复制一个出来
+        c.execute(sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(SPARE), sql.Identifier(HIS)))
+    testdb.verify(DSN)
+
+
+def test_a_superuser_is_refused(kept):
+    with testdb.admin(DSN, NAME) as c:
+        dsn = make_conninfo(DSN, user=c.info.user)
+        for use in (testdb.reset, psycopg.connect):
+            with pytest.raises(testdb.NotATestDatabase, match=f"角色 {c.info.user} 是超级用户"):
+                use(dsn)
+        with pytest.raises(testdb.NotATestDatabase, match=f"测试用 {testdb.ROLE} 这个角色"):
+            testdb.create(dsn)
+        c.execute("BEGIN")                                  # 自己不是，可它能变成一个是的。check 自己回滚，这个角色从来没有提交过
+        c.execute("CREATE ROLE local_helper_test_boss SUPERUSER")
+        c.execute(sql.SQL("GRANT local_helper_test_boss TO {}").format(sql.Identifier(testdb.ROLE)))
+        c.execute(sql.SQL("SET LOCAL SESSION AUTHORIZATION {}").format(sql.Identifier(testdb.ROLE)))
+        with pytest.raises(testdb.NotATestDatabase, match=f"角色 {testdb.ROLE} 是超级用户（或者能变成超级用户）"):
+            testdb.check(c)
+        assert c.execute("SELECT count(*) FROM pg_roles WHERE rolname = 'local_helper_test_boss'").fetchone() == (0,)
+
+
+def test_create_makes_a_database_the_tests_can_clear_and_build_again(his):
+    dsn, spare = make_conninfo(DSN, dbname=SPARE), sql.Identifier(SPARE)
+
+    def there() -> tuple | None:
+        return his.execute("SELECT pg_get_userbyid(datdba)::text, shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = %s", (SPARE,)).fetchone()
+    with pytest.raises(testdb.NotATestDatabase, match=f"不建 {SPARE}：角色 {testdb.ROLE} 有权连"):
+        testdb.create(dsn)
+    assert there() is None
+    revoke(his)
+    his.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(spare, sql.Identifier(testdb.ROLE)))          # 建到一半断了，剩下的就是这个
+    with pytest.raises(testdb.NotATestDatabase, match="没有测试标记"):
+        testdb.create(dsn)
+    his.execute(sql.SQL("DROP DATABASE {}").format(spare))
+    testdb.create(dsn)
+    assert there() == (testdb.ROLE, testdb.MARK)
+    try:
+        for _ in range(2):                                  # 清空以后 vector 还在，升级脚本从头再跑一遍
+            testdb.reset(dsn)
+            assert migrate(dsn)[0] == 1
+        with psycopg.connect(dsn) as c:
+            assert c.execute("SELECT extnamespace::regnamespace::text FROM pg_extension WHERE extname = 'vector'").fetchone() == ("extensions",)
+    finally:
+        testdb._held.pop(dsn).close()
+    testdb.create(dsn)                                      # 已经有的不动
+    with psycopg.connect(dsn) as c:
+        assert c.execute("SELECT count(*) FROM schema_migrations").fetchone() != (0,)
+    his.execute(sql.SQL("ALTER DATABASE {} OWNER TO CURRENT_USER").format(spare))
+    for use in (testdb.reset, testdb.create):
+        with pytest.raises(testdb.NotATestDatabase, match=f"测试库 {SPARE} 归角色 {his.info.user}，不归 {testdb.ROLE}.*dropdb {SPARE} && python tests/testdb.py create {SPARE}"):
+            use(dsn)
 
 
 @contextmanager
@@ -236,10 +325,10 @@ def sources(*folders: str) -> Iterator[tuple[str, str]]:
 
 
 def test_nothing_else_clears_or_drops_a_database():
-    """清库、删库、建库只在 testdb.py 里；断连接只断自己这个库的。"""
+    """清库、删库、建库、用超级用户连只在 testdb.py 里；断连接只断自己这个库的。"""
     found = [(name, m[0]) for name, text in [*sources("tests", "scripts", "collectors", "errand", "app", "launchd", "local_helper"),
                                              *((n, (ROOT / n).read_text()) for n in ("ask", "do"))]
-             for m in re.finditer(r"(?i)\b(?:(?:drop|create|alter)\s+(?:schema|database)|dropdb|createdb|truncate\s+\S+|delete\s+from\s+records)\b", text)
+             for m in re.finditer(r"(?i)\b(?:(?:drop|create|alter)\s+(?:schema|database)|dropdb|createdb|truncate\s+\S+|delete\s+from\s+records|testdb\.admin)\b", text)
              # 投影器清自己从总账算出来的表；028 里的是拦它的触发器
              if not (m[0].startswith("TRUNCATE ") and name.startswith("local_helper/projections/"))
              and not (name == "local_helper/sql/028_append_only.sql" and m[0] == "TRUNCATE ON")

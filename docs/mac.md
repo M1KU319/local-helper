@@ -25,6 +25,7 @@ Homebrew 装的 PostgreSQL，默认用你的 Mac 用户名就能登录：
 ```bash
 psql postgres -c "CREATE ROLE local_helper LOGIN SUPERUSER PASSWORD 'local_helper';"
 createdb -O local_helper local_helper         # 正式用的库
+psql postgres -c "REVOKE CONNECT ON DATABASE local_helper FROM PUBLIC;"      # 只有 local_helper 和超级用户进得去，测试用的角色进不去
 ```
 
 **3. 装项目，跑测试**
@@ -33,25 +34,33 @@ createdb -O local_helper local_helper         # 正式用的库
 cd local-helper
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test
-python tests/testdb.py create local_helper_test      # 跑测试用的库（测试会清空它）
+export LOCAL_HELPER_TEST_DSN=postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_test
+python tests/testdb.py create local_helper_test      # 跑测试用的角色和库（测试会清空它）
 python -m pytest -q                 # 全部通过才算装好（测试要用 ffmpeg，第 7 步装）
 ```
 
-跑测试用的库：正式库和测试库在同一个 PostgreSQL 里，测试和会写库的评测脚本每次都清空自己那个库，所以都从 `tests/testdb.py` 进。
-它一连上就核对实际连到的那个库，三样都对才往下走，不对就报错退出，什么都不动：
+跑测试用的库：正式库和测试库在同一个 PostgreSQL 里，测试和会写库的评测脚本每次都清空自己那个库。隔开它们的有两层：
+
+测试用自己的角色 `local_helper_test`（密码同名）：不是超级用户，没有权限连正式库。拿着测试的 DSN、把库名写成正式的，数据库不让进。
+这台 Mac 的 PostgreSQL 不核对密码（Homebrew 的默认，`pg_hba.conf` 里本机都是 `trust`），隔开靠的是 DSN 里写的用户，所以测试的 DSN 里不写 `local_helper`。
+
+测试和脚本都从 `tests/testdb.py` 进。它一连上就核对实际连到的那个库、实际用的角色，六样都对才往下走，不对就报错退出，什么都不动：
 
 - 库名是 `local_helper_test……` 或 `local_helper_e2e`；
 - 不是 `.env` 里 `LOCAL_HELPER_DSN` 用的那个库；
-- 库上有测试标记。正式库永远不打。
+- 库上有测试标记。正式库永远不打；
+- 角色不是超级用户，也变不成超级用户；
+- 角色没有权限连正式库（第 2 步的 `REVOKE`）；
+- 库归这个角色。
 
 用哪个库只看 `LOCAL_HELPER_TEST_DSN`，没设就报错退出，没有默认的。一个库同一时间只归一个程序：第一次清库时占下，占到它结束（被杀也会放掉）；
 别人正占着就报错，写出是哪个进程，什么都不动。几个人同时跑，各用各的库。
 
-`testdb.py create 库名` 建库、打标记一步做完。已经有的库它不动；确定里面没有要留的东西，才手工打：
+`testdb.py create 库名` 一步做完：没有测试角色先建角色，建库、归它，装 `vector` 扩展，打标记。建角色、装扩展要超级用户，它和 `psql postgres` 一样用你的 Mac 用户名登录。
+扩展装在单独的 `extensions` 里，清空 `public` 时还在。已经有的库它不动；不对的（没有标记、归别的角色）确定里面没有要留的东西，删掉重建：
 
 ```bash
-psql postgres -c "COMMENT ON DATABASE local_helper_test IS 'local-helper test database';"
+dropdb local_helper_test && python tests/testdb.py create local_helper_test
 ```
 
 **4. 写设置文件**
