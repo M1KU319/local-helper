@@ -193,16 +193,35 @@ def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: 
         return None
     here = [] if by.over or JUST.search(phrase.norm(text)) else by.here
     pool = by.just or here
+    one = lambda ps: len({one_said(p) or p["reminder_id"] for p in ps}) == 1          # noqa: E731 —— 拆成几条的，是一条
     many = {n for _, n in plain.counted(text, ch["action"], [t["p"]["text"], *others, ch["what"] or ""], base)}
     every = plain.everything(text, ch["action"], ch["when"], [t["p"]["text"], *others]) or bool(plain.LEFT.search(text))
     if many and len(by.just) not in many and len(here) in many:
         pool = here
     elif every and not many and len(by.just) == 1:
         pool = [*by.just, *(p for p in here if p["reminder_id"] != by.just[0]["reminder_id"])]
-    ok = len(pool) in many if many else len(pool) == 1 or every
+    ok = len(pool) in many or 1 in many and one(pool) if many else one(pool) or every
     if ok and {p["reminder_id"] for p in pool} in [{shown[k]["p"]["reminder_id"] for k in ks} for ks in (same, loose)]:
         return None
     return pool
+
+
+def one_said(p: dict) -> tuple | None:
+    """他一句话说的一个重复的提醒，几天里照的习惯不一样，拆成了几条的（when._apart）：是哪一句。不是重复的：None。"""
+    return (p["conversation_id"], p.get("turn"), json.dumps(p.get("memo")), p["text"], str((p.get("how") or {}).get("said"))) if p.get("repeat") else None
+
+
+def together(text: str, shown: dict[str, dict], found: list[dict], now: datetime) -> list[dict]:
+    """他改的是一句话说的一个重复的提醒，我拆成了几条的（one_said），模型只指了一条、他没说是哪天的那条（retime.told）：几条一起改。"""
+    out = []
+    for c in found:
+        t = shown.get(c["target"])
+        said = one_said(t["p"]) if t and t["kind"] == REMINDER and c["action"] != "undo" and not c["which"] and not c["once"] else None
+        rest = [k for k, x in shown.items() if said and x is not t and x["kind"] == REMINDER and one_said(x["p"]) == said and x["p"]["status"] == "active"]
+        if any(x["target"] in rest for x in found) or rest and retime.told(text, t["p"], c, now, found, beside(t, shown))[0]:
+            rest = []
+        out += [c, *({**c, "target": k} for k in rest)]
+    return out
 
 
 def rivals(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: datetime) -> list[dict]:
@@ -351,8 +370,10 @@ def doubt(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: d
 
 def miscounted(text: str, ch: dict, shown: dict[str, dict], found: list[dict], line: str, others: list[str], now: datetime) -> str | None:
     """「那两条都取消」：摘出来的不是两条，就一条都不动；模型说他接着又收回了、还没定的（after），也不动。为什么；没有这样的事：None。"""
-    many = len({c["target"] for c in found if c["action"] == ch["action"] and (x := shown.get(c["target"])) and (x["kind"] == REMINDER) == (c["action"] != "undo")})
-    if said := next((s for s, n in plain.counted(text, ch["action"], [line, *others, ch["what"] or ""], now.date()) if n != many), None):
+    mine = [c["target"] for c in found if c["action"] == ch["action"] and (x := shown.get(c["target"])) and (x["kind"] == REMINDER) == (c["action"] != "undo")]
+    many = len({*mine})
+    if said := next((s for s, n in plain.counted(text, ch["action"], [line, *others, ch["what"] or ""], now.date())
+                     if n not in (many, len({"p" in shown[k] and one_said(shown[k]["p"]) or k for k in mine}))), None):
         return f"他说了「{said}」，认出来的是 {many} 条，没说清是哪几条"
     return plain.AGAIN_CHANGE.get(ch["after"])
 
@@ -713,7 +734,7 @@ class Fix:
             self.lines.append("- 他要撤销的那一条已经不在用了，没有别的改动。")
         for e in picked:
             self._memory({"kind": e["kind"], "e": e}, {"target": e["id"], "action": "undo", "what": None, "when": None, "which": None, "reason": None}, shown, rec, self.back)
-        text, found, self.put = beside_day(text, rec["found"] or [], shown, now)
+        text, found, self.put = beside_day(text, together(text, shown, rec["found"] or [], now), shown, now)
         found = [{**c, "action": "undo"} if c["target"] in shown and shown[c["target"]]["kind"] != REMINDER else c for c in found]      # 记下的一条只有撤不撤
         for ch in found:
             t = shown.get(ch["target"]) if ch["target"] else None
@@ -839,6 +860,9 @@ class Fix:
                 "retime": f"他要把「{p['text']}」改个时间，但没说清改到什么时候（{why}），没动。请问他改到哪天几点"
                           + ("，是只这一次还是以后都这样。" if p.get("repeat") else "。")}[ch["action"]])
             return
+        if change.get("repeat") and any(x is not t and x["kind"] == REMINDER and x["p"]["status"] == "active" and one_said(x["p"]) == one_said(p)
+                                        and x["p"]["repeat"]["text"] == change["repeat"]["text"] for x in shown.values()):          # 一句话拆成的几条，改完成了一样的：留一条
+            change, scope, after = {"status": "cancelled"}, None, None
         with app.reminder_lock:
             with app.pool.connection() as conn:
                 h = ledger.head(conn, REMINDER, p["reminder_id"])

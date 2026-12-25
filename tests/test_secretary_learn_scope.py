@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import threading
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from test_erase_memory import wipe
@@ -64,7 +64,7 @@ def test_two_weekend_study_changes_make_one_narrow_habit(lh, env):  # noqa: F811
     (m,) = proactive(env, "learn")
     assert m["text"] == ("你把周六的“复习日语”从 09:00 改到 11:00，又把周日的“复习统计”从 09:00 改到 11:00。"
                          f"以后都这样吗：{STUDY}（别的事、平日的还照上午 9 点）")
-    assert len(lh.local.asked(LEARN)) == 1 and looked(env)[-1]["drafted"] == {"kind": "pattern", "about": "学习", "same": ["c1"], "until": None}
+    assert len(lh.local.asked(LEARN)) == 1 and looked(env)[-1]["drafted"] == {"kind": "pattern", "about": "学习", "same": ["c1"], "until": None, "on": None, "but": None}
     got = c.learn(card(env)["learn_id"], answer="yes")
     assert got["effect"] == "记下了，以后周末学习的事，没说几点的提醒定在 11:00"
     assert heads(env)["h1"]["rule"] == {"kind": "time", "at": "11:00", "on": {"days": [5, 6], "about": "学习"}}
@@ -210,7 +210,10 @@ def test_a_kind_the_program_cannot_write_is_not_widened(lh, env):  # noqa: F811
     ("周末学习我想晚点开始", "学习", STUDY), ("我每天十点才到家", None, "没说几点的提醒都定在上午 11 点"), ("我十点才起床", None, "周六没说几点的提醒都定在上午 11 点"),
     ("出差的时候我想晚点", "出差的时候", "周六出差的时候，没说几点的提醒都定在上午 11 点"),
     # 条件、日子没认准的，模型没说出来的：不问
-    ("出差的时候我想晚点", None, None), ("出差的时候学习我想晚点", "学习", None), ("除了周末我都想早点", None, None), ("周六要上课，周日才有空", None, None), ("学习除了英语都晚点", "学习", None), ("平日学习我想晚点", "学习", None)])
+    ("出差的时候我想晚点", None, None), ("出差的时候学习我想晚点", "学习", None), ("除了周末我都想早点", None, None), ("周六要上课，周日才有空", None, None), ("学习除了英语都晚点", "学习", None), ("平日学习我想晚点", "学习", None),
+    # 说的不是哪天都这样；说了几处日子、隔周的、从哪天起到哪天为止没认准的
+    ("冬天天亮得晚", None, "周六没说几点的提醒都定在上午 11 点"), ("下午要去总部开会", None, "周六没说几点的提醒都定在上午 11 点"), ("隔周的周六要送孩子", None, None), ("到一月十号我周六都有课", None, None),
+    ("每月第一个周六要开会", None, None), ("周六要接孩子，一月十号以后就不用了", None, None), ("这学期周六有课", None, None)])
 def test_a_reason_keeps_its_conditions(lh, env, reason, about, line):  # noqa: F811
     """说了原因的，一次就问：他说的日子、情形都在那一句里；有一样没认准的，不问。"""
     c = lh.client()
@@ -237,6 +240,41 @@ def test_a_one_off_or_a_mistake_teaches_nothing(lh, env, reason, kind, asked):  
     move(lh, env, c, "洗车", on(5), 11)
     lh.beat(ten(minutes=30))
     assert len(learns(env)) == (kind == "unsure") and (kind == "unsure" or looked(env)[-1]["skipped"] == "第一次，没说原因")
+
+
+@pytest.mark.parametrize("more, line", [({"on": "周末学习"}, STUDY), ({"on": "周末学习", "but": "学习"}, None), ({"on": "我值班"}, None), ({"on": "周末考完试的学习"}, None)])
+def test_the_condition_the_model_read_has_to_be_in_the_line(lh, env, more, line):  # noqa: F811
+    """模型认出的条件、例外（on、but，和记习惯的时候一样）写不进那一句的、不是他的字的：不问，不悄悄丢下。"""
+    c = lh.client()
+    remind(lh, c, "复习日语", on(5))
+    lh.local.answers[LEARN] = sees("学习", **more)
+    told(lh, c, "复习日语", "上午十一点", "周末学习我值班起不来" if more["on"] == "我值班" else "周末学习我想晚点")
+    lh.beat(ten())
+    assert [x["line"] for x in learns(env)] == ([line] if line else []), looked(env)
+    assert line or looked(env)[-1]["skipped"] == learn.UNSURE
+
+
+def test_this_month_on_means_from_now_on(lh, env):  # noqa: F811
+    """「这个月起我十点上班」是已经这样了，不是只到月底。"""
+    c = lh.client()
+    remind(lh, c, "复习日语", on(5))
+    lh.local.answers[LEARN] = sees()
+    told(lh, c, "复习日语", "上午十一点", "这个月起我十点上班")
+    lh.beat(ten())
+    assert card(env)["line"] == "周六没说几点的提醒都定在上午 11 点"
+
+
+BASE = date(2026, 12, 25)          # 周五
+
+
+@pytest.mark.parametrize("reason, want", [
+    ("我每天十点才到家", rules.Said(rules.ALL)), ("天天都要早起", rules.Said(rules.ALL)), ("冬天天亮得晚", rules.Said()), ("这几天天冷，起不来", rules.Said()), ("下午要去总部开会", rules.Said()), ("孩子每天七点起床", rules.Said()),
+    ("这个月起我十点上班", rules.Said()), ("这周开始我上早班", rules.Said()), ("今年起我上晚班", rules.Said()), ("下个月起我十点上班", rules.Said(None, date(2027, 1, 1))), ("到一月十四号我都在布展", rules.Said(None, None, date(2027, 1, 15))),
+    ("到周五我都在外面", rules.Said(None, None, date(2026, 12, 26))), ("我周三要接孩子", rules.Said(frozenset({2}))), ("周二和周四要上课", rules.Said(frozenset({1, 3}))), ("因为我周末学习", rules.Said(rules.WEEKEND)),
+    *((x, rules.Said(unclear=True)) for x in ("周三要接孩子，一月十号以后就不用了", "一月十号起就不用早起了", "这周以后就不用了", "到一月十号我周三都有课", "一月份我周三有课", "隔周的周三要送孩子", "每月第一个周三要开会", "单数周的周三要上课",
+                                              "下学期周三有课", "这学期周三有课", "周三和下周五有课", "孩子周三上课", "三天后要考试"))])
+def test_the_days_in_a_reason(reason, want):
+    assert rules.heard(reason, BASE) == want
 
 
 def test_a_habit_until_a_day_he_said(lh, env):  # noqa: F811
@@ -328,6 +366,67 @@ def test_the_habit_that_set_it_is_not_the_one_that_lost(lh, env):  # noqa: F811
     assert (card(env)["about"], card(env)["line"]) == ("habit:h2", "周末没说几点的提醒定在下午 3 点")
 
 
+@pytest.mark.parametrize("have, what, days, about, stays", [
+    ((GEN, "周末没说几点的提醒定在上午 11 点"), ("洗车", "买花"), (1, 2), None, "周末的还照上午 11 点"), (("周末没说几点的提醒定在上午 11 点",), ("洗车", "买花"), (1, 2), None, "周末的还照上午 11 点"),
+    ((STUDY,), ("复习日语", "复习统计"), (1, 2), "学习", "别的事、周末的还照上午 9 点；周末学习的还照上午 11 点")])
+def test_the_card_says_what_the_other_days_really_follow(lh, env, have, what, days, about, stays):  # noqa: F811
+    """别的几天照什么，照真管着那几天的一条说：周末有自己的一条的，不说周末还照默认。"""
+    c = lh.client()
+    keep(lh, c, *have)
+    lh.local.answers[LEARN] = sees(about, "复习")
+    for w, d in zip(what, days):
+        move(lh, env, c, w, on(d), 7)
+    lh.beat(ten())
+    x = card(env)
+    assert x["line"].startswith("工作日") and stays.split("；")[-1] in x["stays"], x["stays"]
+    assert "周末的还照上午 9 点" not in x["stays"] or about
+
+
+def widens(lh, env, c) -> dict:  # noqa: F811
+    """记着「周末学习的……11 点」，平日的学习也改到 11 点两次：问的宽的一句，写明换掉那一条。"""
+    keep(lh, c, STUDY)
+    lh.local.answers[LEARN] = sees("学习", "复习")
+    for what, d in (("复习日语", 1), ("复习统计", 3)):
+        (rid,) = remind(lh, c, what, on(d), {"学习": "是"})
+        c.reminder(rid, due_ms=head(env, rid)["due_ms"] + 2 * 3_600_000)
+    lh.beat(ten())
+    return card(env)
+
+
+@pytest.mark.parametrize("edit, status", [(None, "replaced"), ("周末学习的提醒，没说几点的都定在下午 2 点", "active")])
+def test_a_yes_replaces_only_what_the_card_showed(lh, env, edit, status):  # noqa: F811
+    """问的时候写明要换掉的那一条，后来他自己改过了：答「是」也不换它。"""
+    c = lh.client()
+    x = widens(lh, env, c)
+    assert x["over"] == [{"id": "h1", "line": STUDY}]
+    if edit:
+        keep(lh, c)
+        c.rewrite("h1", edit)
+    c.learn(x["learn_id"], answer="yes")
+    assert heads(env)["h1"]["status"] == status and heads(env)["h1"]["line"] == (edit or STUDY)
+
+
+@pytest.mark.parametrize("how", ["no", "yes"])
+def test_an_answer_about_a_line_he_rewrote_since_leaves_it(lh, env, how):  # noqa: F811
+    """问“这条还照着办吗”以后他自己改过那一句：答的是以前那一句，现在这一句不去掉。"""
+    c = lh.client()
+    keep(lh, c, GEN)
+    move(lh, env, c, "复习日语", on(5), 11)
+    move(lh, env, c, "洗车", on(6), 14)
+    lh.beat(ten())
+    x, new = card(env), "没说几点的提醒都定在早上 7 点"
+    c.rewrite("h1", new)
+    assert c.learn(x["learn_id"], answer=how)["effect"] == "那条习惯你后来改过了，没动它"
+    assert {k: (e["line"], e["status"]) for k, e in heads(env).items()} == {"h1": (new, "active")}
+
+
+def test_an_edit_that_ends_does_not_cost_the_lasting_one(lh, env):  # noqa: F811
+    """他把那一句改成只到哪天的：换掉的一条都不换，那天以后还照以前的。"""
+    c, last = lh.client(), datetime.now().astimezone() + timedelta(days=9)
+    c.learn(widens(lh, env, c)["learn_id"], answer="edit", line=f"到{last.month}月{last.day}号为止，学习的提醒，没说几点的都定在上午 11 点")
+    assert {k: e["status"] for k, e in heads(env).items()} == {"h1": "active", "h2": "active"}
+
+
 def test_changed_to_different_hours_the_habit_itself_is_asked_about(lh, env):  # noqa: F811
     """照习惯定的改了两次，改到的钟点不一样：问那条习惯还照不照着办，不用模型。改一下再记成只管一部分的：原来那条还在。"""
     c = lh.client()
@@ -411,16 +510,10 @@ def test_a_new_default_leaves_the_exception_alone(lh, env):  # noqa: F811
 
 
 def test_more_of_the_same_on_other_days_widens_it(lh, env):  # noqa: F811
-    """记着「周末学习的……11 点」，平日的学习也有两条改到 11 点：问宽的一句，写明换掉哪一条；答了「是」只剩宽的。"""
+    """平日的学习也有两条改到 11 点：问宽的一句，写明换掉哪一条；答了「是」只剩宽的。"""
     c = lh.client()
-    keep(lh, c, STUDY)
-    lh.local.answers[LEARN] = sees("学习", "复习")
-    for what, d in (("复习日语", 1), ("复习统计", 3)):
-        (rid,) = remind(lh, c, what, on(d), {"学习": "是"})
-        c.reminder(rid, due_ms=head(env, rid)["due_ms"] + 2 * 3_600_000)
-    lh.beat(ten())
-    x = card(env)
-    assert (x["line"], x["over"], x["stays"]) == ("学习的提醒，没说几点的都定在上午 11 点", ["h1"], f"换掉「{STUDY}」；别的事还照上午 9 点")
+    x = widens(lh, env, c)
+    assert (x["line"], x["over"], x["stays"]) == ("学习的提醒，没说几点的都定在上午 11 点", [{"id": "h1", "line": STUDY}], f"换掉「{STUDY}」；别的事还照上午 9 点")
     c.learn(x["learn_id"], answer="yes")
     hs = heads(env)
     assert (hs["h1"]["status"], hs["h1"]["replaced_by"], hs["h2"]["status"]) == ("replaced", "h2", "active")
@@ -517,13 +610,28 @@ def test_putting_off_what_a_habit_set_on_weekends_offers_an_exception(lh, env): 
 
 # ───────────── 表单里的一格 ─────────────
 
-def refilled(lh, env, name: str, value: str, site: str = "visa.example", whose: str | None = None, said: str = "换一个", point: str = "fill") -> None:  # noqa: F811
-    """办事时它填的一格，他说了一句，照他的话换了。"""
+def refilled(lh, env, name: str, value: str, site: str = "visa.example", whose: str | None = None, said: str = "换一个", point: str = "fill", order: str | None = None) -> None:  # noqa: F811
+    """办事时它填的一格，他说了一句，照他的话换了。order：他叫办这件事的时候说的（空的：没有这一条记录）。"""
+    order = (f"帮我{whose}填申请表" if whose else "帮我填申请表") if order is None else order
     t, eid = ledger.now_ms(), f"2026-12-2{len(corrs(env))}-101010"
     d = decisions.record(point, f"「{name}」填了「学生」", "self", "我猜的", by="model", conversation_id=None, errand={"id": eid, "step": f"{eid}/3"}, detail={"value": "学生", "exact": False}, t_ms=t)
     k = corrections.of_errand({"ext_id": d["ext_id"], "payload": d["payload"]}, {"group": None, "on": name, "site": site, "value": value, "cites": [{"line": said}], **({"whose": whose} if whose else {})},
                               {"id": eid, "step": f"{eid}/5"}, t)
     lh.app.write([d, k], since=None)
+    if order:
+        env.w.upload([{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": order}}])
+
+
+@pytest.mark.parametrize("orders, whose, line", [
+    (("帮我妈填养老金的申请表", "再帮我妈填一次养老金的申请表"), None, None), (("帮我填签证申请表", "帮我妈填养老金的申请表"), None, None), (("填一下签证申请表", "帮我填签证申请表"), None, "在 visa.example 办事时「职业」填「退休」"),
+    (("帮我妈填养老金的申请表", "给妈妈填申请表"), "妈妈", "在 visa.example 给妈妈办事时「职业」填「退休」"), (("帮我填签证申请表", "帮我妈填养老金的申请表"), "妈妈", None), (("帮我给我妈填申请表",) * 2, "妈妈", "在 visa.example 给妈妈办事时「职业」填「退休」"), (("帮我和我妈填申请表",) * 2, None, None),
+    (("", ""), None, None)])
+def test_whose_form_it_was_comes_from_the_order(lh, env, orders, whose, line):  # noqa: F811
+    """给谁办的，照他叫办那件事的话看：说到了别人、模型又没记下是谁的，一处也不算；记下了是谁的，他说的也要是那个人。看不到他怎么说的，不算。"""
+    for x in orders:
+        refilled(lh, env, "职业", "退休", whose=whose, said="职业填退休", order=x)
+    lh.beat(ten())
+    assert [x["line"] for x in learns(env)] == ([line] if line else []), looked(env)
 
 
 def test_a_box_belongs_to_one_site_and_one_person(lh, env):  # noqa: F811
@@ -543,7 +651,7 @@ def test_a_box_belongs_to_one_site_and_one_person(lh, env):  # noqa: F811
     assert [x["line"] for x in learns(env)][1:] == ["在 visa.example 办事时「职业」填「退休」"]
 
 
-@pytest.mark.parametrize("more, why", [({"said": "我妈退休了"}, "说的是别人，没认准是谁"), ({"whose": "别人"}, "说的是别人，没认准是谁"), ({"point": "act"}, "同意、签名只认他自己点的"),
+@pytest.mark.parametrize("more, why", [({"said": "我妈退休了"}, "没认准是给谁办的"), ({"whose": "别人"}, "没认准是给谁办的"), ({"point": "act"}, "同意、签名只认他自己点的"),
                                        ({"value": "4242 4242 4242 4242"}, "像是卡号，不记")])
 def test_boxes_that_never_become_a_habit(lh, env, more, why):  # noqa: F811
     for _ in range(2):
@@ -628,6 +736,28 @@ def test_erasing_a_reminder_takes_what_was_learned_from_seeing_it(lh, env):  # n
     assert any(i[1] == "audit.learn" for i in got) and all(i[1] != "chat.learn" for i in got)
 
 
+def test_erasing_what_it_was_shown_keeps_the_mark_that_it_was_a_one_off(lh, env):  # noqa: F811
+    """看那一处的时候给模型看过的一条彻底删了：他说只是那一次的，记号还在，以后不拿那一处凑数。模型写的字不留。"""
+    c = lh.client()
+    lh.local.answers[LEARN] = sees()
+    move(lh, env, c, "买花", on(6), 15)                                          # 看复习日语那一处时，给模型看过它
+    lh.beat(ten())
+    rid = corrs(env)[-1]["target"]["id"]
+    remind(lh, c, "复习日语", on(5))
+    lh.local.answers[LEARN] = sees(kind="once")
+    told(lh, c, "复习日语", "上午十一点", "有点事")
+    lh.beat(ten(minutes=10))
+    (mark,) = [x for x in looked(env) if x["kind"] == "once"]
+    assert mark["shown"], mark
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=head(env, rid)["conversation_id"]), by="测试", screenpipe=None)
+    (left,) = [x for x in looked(env) if x["kind"] == "once"]
+    assert left["correction_id"] == mark["correction_id"] and left["shown"] == [] and left["drafted"] is None
+    lh.local.answers[LEARN] = sees()
+    move(lh, env, c, "洗车", on(5), 11)
+    lh.beat(ten(minutes=30))
+    assert learns(env) == []
+
+
 def test_two_changes_at_the_same_moment_make_one_question(lh, env):  # noqa: F811
     """两个对话里同时改的两条，说的是一样的原因：一次心跳只问一次。"""
     c = lh.client()
@@ -640,18 +770,6 @@ def test_two_changes_at_the_same_moment_make_one_question(lh, env):  # noqa: F81
     [t.join() for t in ts]
     lh.beat(ten())
     assert card(env)["line"] == STUDY and len(card(env)["of"]) == 2 and len(looked(env)) == 2
-
-
-# ───────────── 规矩旁边说的原因（rules.told） ─────────────
-
-@pytest.mark.parametrize("text, rule", [
-    ("没说几点的提醒都定在晚上七点，我白天在布展", {"kind": "time", "at": "19:00"}), ("因为要接孩子，没说几点的提醒定在早上 8 点", {"kind": "time", "at": "08:00"}),
-    ("没说几点的提醒都定在上午 10 点，我九点才起床", {"kind": "time", "at": "10:00"}),
-    # 可能是条件、反悔、别人说的：读不出，不丢下它
-    ("没说几点的提醒定在早上 8 点，我周末不算", None), ("没说几点的提醒定在早上 8 点，我改主意了", None), ("没说几点的提醒定在早上 8 点，我觉得九点好", None),
-    ("没说几点的提醒定在 8 点，我妈说九点", None), ("没说几点的提醒定在早上 8 点，我不在家", None), ("没说几点的提醒定在早上 8 点，要是下雨就算了", None)])
-def test_a_reason_beside_a_rule_does_not_cost_the_rule(text, rule):
-    assert rules.read(text) == rule and [r for _, r in rules.told(text)] == ([rule] if rule else [])
 
 
 def test_whatever_the_program_writes_is_read_back_the_same():

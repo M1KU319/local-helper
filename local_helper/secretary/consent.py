@@ -837,6 +837,12 @@ def offer(conn: Connection, things: list[dict], said: str | None, since: int, he
     return [things[i] for i in shown], [things[i] for i in shown if i in no]
 
 
+def closed(conn: Connection, things: list[dict], since: int, here: Round | None = None) -> list[dict]:
+    """things（同 _ways）里此刻不能照常发的几条。"""
+    no = held(conn, dict(enumerate(_ways(conn, things, since))), here)
+    return [x for i, x in enumerate(things) if i in no]
+
+
 def told(conn: Connection) -> set[Told]:
     """总账里对话以外他说过话的每一处（没删的）：办的每件事，每条带录音的备忘，清单上读到过的每一行（还没认就去掉了的不算），在别处打的每一句。"""
     return (_memos(conn) | {Typed(r["kind"], r["ext_id"]) for r in conn.execute(f"SELECT kind, ext_id FROM {_TYPED}", _IN)}

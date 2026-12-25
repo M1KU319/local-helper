@@ -358,7 +358,7 @@ class Local(BaseHTTPRequestHandler):
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
         elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 他为什么改、是哪一类事（secretary/learn.py）：原因里说到工作的是工作，那一句由程序写
-            ans = {"kind": "pattern", "about": "工作" if "工作" in prompt.split("他说的原因：", 1)[1].split("\n", 1)[0] else None, "same": [], "until": None}
+            ans = {"kind": "pattern", "about": "工作" if "工作" in prompt.split("他说的原因：", 1)[1].split("\n", 1)[0] else None, "same": [], "until": None, "on": None, "but": None}
         elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
             ans = {"names": []}
         elif "每一处都标了编号" in prompt:                             # 一处一处认英文名（gateway.worded）

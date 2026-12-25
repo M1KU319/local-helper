@@ -358,7 +358,8 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
         since = erase.ledger_top(conn)
         hs = memory.governing(conn)
         mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
-        kinds, _ = consent.offer(conn, rules.topical(hs, rules.ASKED), text, since)             # 只管哪一类事的几条
+        kinds = rules.topical(hs, rules.ASKED)               # 只管哪一类事的几条（asked.Screen）
+        close = consent.closed(conn, kinds, since)
     given, prompt = memory.offered(mh), version(PROMPT_VERSION, mh, topics=kinds)
     at = start + timedelta(seconds=part[0]["start"])
     ans, usage, _ = vision.ask([{"type": "text", "text": ask_prompt(at, text, job["names"], mh, kinds)}], 1024,
@@ -370,7 +371,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     if kinds:
         items = [{**it, "fits": memory.fitted(x.get("topics"), kinds)} for it, x in zip(items, ans["reminders"])]
     out = {"found": items, "made": [], "asked_again": [], "unclear": [], "lines": [], "prompt": prompt, "usage": usage,
-           "seen": consent.pack({_memo(job)} | consent.recalled([*mh, *kinds], since)), "noted": consent.pack(set())}
+           "seen": consent.pack({_memo(job)} | consent.recalled([*mh, *memory.drawn(kinds, close, items, text)], since)), "noted": consent.pack(set())}
     spoken = [{**it, "spoken": as_heard(it["what"], job["names"])} for it in items]
     by_time: dict[float, list[dict]] = {}
     for it in spoken:
@@ -405,7 +406,8 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
         gone = cancelled(conn, now)
         listing, _ = consent.offer(conn, have, text, since)
         mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
-        kinds, _ = consent.offer(conn, rules.topical(hs, rules.FOLLOWED), text, since)
+        kinds = rules.topical(hs, rules.FOLLOWED)
+        close = consent.closed(conn, kinds, since)
     given, prompt = memory.offered(mh), version(MEMO_INFER_VERSION, mh, gone, kinds)
     at = start + timedelta(seconds=part[0]["start"])
     ans, usage, _ = vision.ask([{"type": "text", "text": infer_prompt(at, text, listed(listing, start.tzinfo), job["names"], mh, kinds)}], 1024,
@@ -418,7 +420,7 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
            "noted": consent.pack(set())}
     keep, out["same"], shown = drop_cancelled(app, fresh, gone, text, since)
     with app.pool.connection() as conn:
-        out["seen"] = consent.pack({_memo(job)} | consent.given(conn, [*listing, *shown, *mh, *kinds], since))
+        out["seen"] = consent.pack({_memo(job)} | consent.given(conn, [*listing, *shown, *mh, *memory.drawn(kinds, close, keep, text)], since))
     for it in keep:
         if when.flat(it["what"]) in known:
             continue

@@ -532,7 +532,8 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
       · 秘书网关的那一轮，和同一个对话后面的几轮（发出去的历史里抄着它）：gateway.scrub；
       · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；摘要记住的事的留底：问了他、等他答的那几个字（open）不留；
         筛提醒的留底：备注里引着被删的记住的事的那几行不留；口述备忘里记下了什么的那条消息：括号里引着它的不留（rules.undoubted）；
-      · 这一轮发不发云端的那条决定：认出的是什么事不留。"""
+      · 这一轮发不发云端的那条决定：认出的是什么事不留；
+      · 看别的一处改动的时候给模型看过被删的，他说那一处只是那一次的、弄错了的：只留是哪一种（audit.learn 的 kind），模型写的字不留。"""
     from . import sensitive
     from .gateway import scrub           # 秘书网关也用这个文件
     from .secretary.rules import undoubted
@@ -574,6 +575,10 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->>'point' = 'cloud' AND r.payload->>'conversation_id' = %s"
                              " AND (r.payload->>'turn')::int = ANY(%s)", [CHAT_SOURCE, DECISION, conv, list(seen)]):
             again(h, {**h["payload"], "why": h["payload"]["why"].replace(*seen[h["payload"]["turn"]])})
+    gone = [i[2] for i in ids if i[:2] in ((CHAT_SOURCE, CORRECTION), (CHAT_SOURCE, REMINDER))]
+    for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->'shown' ?| %s", [CHAT_SOURCE, AUDIT_LEARN, gone]) if gone else []:
+        if (CHAT_SOURCE, AUDIT_LEARN, h["ext_id"]) not in ids:
+            again(h, {**h["payload"], "shown": [x for x in h["payload"]["shown"] if x not in gone], "drafted": None, "line": None})
     for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload ? 'memo'", [CHAT_SOURCE, PROACTIVE]) if said else []:
         if (CHAT_SOURCE, PROACTIVE, h["ext_id"]) not in ids:
             again(h, {**h["payload"], "text": undoubted(h["payload"]["text"], said)})
@@ -815,8 +820,9 @@ def _followers(cur: Cursor, ids: set) -> set:
                             (CHAT_SOURCE, DECISION, [r["ext_id"] for r in learns])))
     out |= _check_ids(cur, [r["ext_id"] for r in cur.execute("SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s"
                                                              " AND payload->>'item_id' = ANY(%s)", (CHAT_SOURCE, AUDIT_CHECK, picked(HABIT)))])
-    return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"
-                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->'of' ?| %s OR payload->'shown' ?| %s OR payload->>'learn_id' = ANY(%s))",
+    return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"          # 他说只是那一次的、弄错了的，只是看的时候给模型看过它：那个记号留着（_scrub）
+                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->'of' ?| %s"
+                                   " OR payload->'shown' ?| %s AND coalesce(payload->>'kind', '') NOT IN ('once', 'wrong') OR payload->>'learn_id' = ANY(%s))",
                                    (CHAT_SOURCE, AUDIT_LEARN, fixes, cases, cases, [r["ext_id"] for r in learns])))
             | {(CHAT_SOURCE, LEARN, r["ext_id"]) for r in learns} | {(CHAT_SOURCE, PROACTIVE, m) for m in said}
             | _pushes(cur, said))

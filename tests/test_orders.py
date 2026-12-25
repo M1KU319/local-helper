@@ -24,7 +24,7 @@ KEYS = {"哪次": "which", "成": "what", "因": "reason", "后": "after"}
 
 def once(text: str, at: str, origin: str = "asked") -> dict:
     return {"reminder_id": f"{text} {at}", "text": text, "due_ms": ledger.ms(datetime.fromisoformat(at).replace(tzinfo=LONDON)), "repeat": None,
-            "status": "active", "fired_ms": None, "tz": "Europe/London", "origin": origin, "how": {}}
+            "status": "active", "fired_ms": None, "tz": "Europe/London", "origin": origin, "how": {}, "conversation_id": "c1", "turn": None}
 
 
 def again(text: str, each: str, at: str) -> dict:

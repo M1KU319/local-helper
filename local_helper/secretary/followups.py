@@ -218,7 +218,8 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         gone = cancelled(conn, now)
         listing, _ = consent.offer(conn, have, text, since)
         mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
-        kinds, _ = consent.offer(conn, rules.topical(hs, rules.FOLLOWED), text, since)          # 只管哪一类事的几条
+        kinds = rules.topical(hs, rules.FOLLOWED)            # 只管哪一类事的几条（asked.Screen）
+        close = consent.closed(conn, kinds, since)
     given, (prompt, form) = memory.offered(mh), FORMS[bool(mh), bool(kinds)]
     rec["prompt"] = version(INFER_VERSION, mh, gone, kinds)
     history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {r['t']}" for r in reversed(before)) + "\n>>>\n"
@@ -244,7 +245,8 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
     known = {when.flat(r["text"]) for r in [*have, *gone]}
     if keep:
         with app.pool.connection() as conn:          # 出自他说的这几轮，和给模型看过的每一样：抄没抄哪一条、换没换说法，程序认不出
-            seen = consent.pack({(conversation, n) for n in [turn, *(r["turn"] for r in before)]} | consent.given(conn, [*listing, *shown, *mh, *kinds], since))
+            seen = consent.pack({(conversation, n) for n in [turn, *(r["turn"] for r in before)]}
+                                | consent.given(conn, [*listing, *shown, *mh, *memory.drawn(kinds, close, keep, f"{history}{text}")], since))
     for it in keep:
         if when.flat(it["what"]) in known:
             continue
@@ -365,7 +367,7 @@ def handle(app, rid: str, now: datetime, limits: Callable[[date], Limits]) -> st
                 slot = decisions.hold_slot(_local(p["due_ms"], now.tzinfo))
                 then = limits(slot.date())
                 waited = not rules.within(then.window, slot.hour) and rules.within(limits(now.date()).window, now.hour)
-                held = [decisions.held(p, "window", now, then.window, then.window_way, message_id=mid)] if waited else []
+                held = [decisions.held(p, "window", now, then.window, rules.barring(then.window_way, slot.hour), message_id=mid)] if waited else []
                 rec["message_id"] = app.say(conv, "followup", out["message"], out["alert"] or out["message"], since=since, seen=seen, reminder_id=rid,
                                             message_id=mid,
                                             also=[ledger.record(REMINDER, rid, {**p, "fired_ms": t}, t), *held])

@@ -504,6 +504,8 @@ def _habit(how: dict, way: Way | None, key: str = "habit") -> None:
         how[key] = {"id": way.habit["id"], **({"doubt": way.doubt} if way.doubt else {})}
     if way and way.lost:
         how["lost"] = [*how.get("lost", []), *({"id": e["id"], "why": why} for e, why in way.lost)]
+    if way and way.open:
+        how["open"] = [*how.get("open", []), *way.open]
 
 
 def _ask(clocks: Ways | None, kind: str, day: date | frozenset[int]) -> Way | None:
@@ -711,11 +713,16 @@ def _deadline(m: phrase.Moment, by: str, now: datetime, clocks: Ways | None, daw
         return When(datetime.fromtimestamp(int(end.timestamp() - back), now.tzinfo), how)
     how["deadline"] = day.isoformat()
     days = max(1, -(-lead // 24)) if lead else 1
-    day -= timedelta(days=days)
-    at, rule, clock = _clock(phrase.Moment([]), now, clocks, dawn, day)
-    how["rule"] = first + (f"说的是截止的那天：按你的习惯提前 {days} 天" if lead else "说的是截止的那天：定在前一天") + f"；{rule}{tail}"
-    _habit(how, way, "lead_habit")
-    due = put(datetime.combine(day, time()) + at.off, now)
+
+    def before(days: int) -> tuple[datetime | None, str, Way | None]:
+        at, rule, clock = _clock(phrase.Moment([]), now, clocks, dawn, day - timedelta(days=days))
+        return put(datetime.combine(day - timedelta(days=days), time()) + at.off, now), rule, clock
+    due, rule, clock = before(days)
+    late = due is None and days > 1                  # 按习惯提前的那天已经过了：还赶得上前一天
+    if late:
+        due, rule, clock = before(1)
+    how["rule"] = first + (f"说的是截止的那天：按你的习惯提前 {days} 天" + ("已经过了，定在前一天" if late else "") if lead else "说的是截止的那天：定在前一天") + f"；{rule}{tail}"
+    _habit(how, way._replace(habit=None, lost=((way.habit, "late"), *way.lost)) if late else way, "lead_habit")
     if due is None:
         raise Unclear("截止的前一天已经过了")
     _habit(how, clock)

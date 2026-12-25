@@ -157,3 +157,14 @@ def test_a_long_run_of_the_same_is_answered_in_seconds(run):
         return time.process_time() - began
     for step, f in steps.items():                             # 机器忙的时候分到慢的核上，一次两次会超
         assert any(seconds(f) < 4 for _ in range(3)), f"{step}：连着三次都超过 4 秒"
+
+
+def test_a_long_text_that_never_repeats_is_answered_in_seconds():
+    """贴进来的一长篇，每一小句都不一样：找里面定几点、几条的规矩（rules.runs），读过的留不住，照样几秒。"""
+    text = "".join(f"我{'去来买看听写读'[n % 7]}{n}{'米天点号次'[n % 5]}，" for n in range(3300))[:19_900]
+
+    def seconds() -> float:
+        began = time.process_time()
+        standing.find(text, [], [])
+        return time.process_time() - began
+    assert any(seconds() < 6 for _ in range(3))

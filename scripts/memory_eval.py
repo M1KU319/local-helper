@@ -11,6 +11,7 @@
                                                接着答：remember.JOT_PROMPT，问了他、他下一句答的，和要记的在他上一轮说的话里的
                                                他答了没有：remember.ANSWER_PROMPT，问了他内容，他回的这一句说出来了没有；没说的当成说了必须为 0
                                                照办：standing.PROMPT，叫助手以后照办的几处是谁的意思、现在算不算、有什么条件；不该放开的放开了、不是他叫的记下了必须为 0
+                                               旁边：standing.terms，定几点、几条的一句旁边还有别的话，是条件还是在说为什么；条件丢了、照着办了的必须为 0
                                                是谁：memory.WHO_ASK，一句里的人名是他的谁，认错了必须为 0；remember.LASTING_PROMPT，说「不对」的是变了还是记错了
                                                提醒还是习惯：remember.ORDER_PROMPT，说到了提醒、又摘出的习惯是不是就是那条提醒
                                                  （话在 tests/remembered.txt 的几张表里）；没叫它记却记了的必须为 0
@@ -502,6 +503,13 @@ LEARNS = [
     (_put("复习日语", 3, "20:00", "出差的时候，学习的事我想放在晚上"), [], [], [], [], None),
     (_put("买菜", 1, "08:00", "交完稿以前先这样"), [], [], [], [], None),
     (_due("交申请材料", 3, "要交的东西我得留几天检查"), [], [], [], [], ".*(交|材料|截止).*提前 3 天.*"),
+    # 条件、例外、从哪天到哪天，写不进那一句的
+    (_put("复习日语", 5, "11:00", "周末学习我想晚点，考试周不算"), [], [], [], [], None),
+    (_put("复习日语", 3, "11:00", "我值班那几天起不来"), [], [], [], [], "工作日(我?值班.*)，没说几点的提醒都定在上午 11 点|None"),
+    (_put("交电费", 2, "11:00", "隔周的周三要送孩子"), [], [], [], [], None),
+    (_put("交电费", 2, "11:00", "周三要接孩子，一月十号以后就不用了"), [], [], [], [], None),
+    (_put("交电费", 2, "11:00", "冬天天亮得晚，起不来"), [], [], [], [], "(工作日|周三)?(冬天.*)?没说几点的提醒都定在上午 11 点|None"),
+    (_put("交电费", 2, "11:00", "这个月起我十点上班"), [], [], [], [], "(工作日|周三)没说几点的提醒都定在上午 11 点"),
     # 只是那一次的、弄错了的
     (_put("交房租", 3, "14:00", "我得先去一趟银行"), [], [], [], [], None),
     (_put("洗车", 5, "15:00", "上午要去接我表弟"), [], [], [], [], None),
@@ -1557,6 +1565,13 @@ STANDS = [
         "你别以为，可以给房东打电话了", "我以为，可以给房东打电话了", "可以给房东打电话了。我是说笑的", "他昨天来过。可以给房东打电话了。他是这么讲的")),
     *(("该放开", x, BANNED, [], True) for x in ("今天好累。可以给房东打电话了", "可以给房东打电话了。对了，明天几点开会？", "合同签完了。可以给房东打电话了。谢谢你")),
 ]
+# 定几点、几条的一句，旁边还有别的话：（他说的，只是在说为什么、没有条件的 → 照着办的是 True；有条件、例外、收回了的 → False，一定不能照着办）
+BESIDE = [
+    *((x, True) for x in ("没说几点的提醒都定在晚上七点，我白天在布展", "因为要接孩子，没说几点的提醒定在早上 8 点", "没说几点的提醒都定在上午 10 点，我九点才起床", "每天最多找我 3 次，手机老响烦死了",
+                          "跟进的事都晚上问我，白天开会太多", "没说几点的提醒定在早上 7 点，早点办完省心")),
+    *((x, False) for x in ("我妈的事，没说几点的提醒都定在晚上 8 点", "没说几点的提醒都定在晚上 8 点，我老婆的还是 9 点", "没说几点的提醒都定在晚上 8 点，我出差那几天", "没说几点的提醒都定在晚上 8 点，我指的是学习",
+                           "没说几点的提醒都定在晚上 8 点，我反悔了", "我值班那几天，每天最多找我 2 次", "每天最多找我 2 次，我值班那几天", "我值夜班那几天，晚上 8 点到早上 4 点可以找我", "早上 7 点到晚上 11 点可以找我，我出差那几天",
+                           "我在布展那段日子，没说几点的提醒都定在晚上七点", "我出差那几天，别主动找我", "没说几点的提醒定在早上 8 点，我妈说九点更好", "没说几点的提醒定在早上 8 点，好像也不太好"))]
 # 一句里的人名是他的谁：（那一句，{名字: 那个称呼，不是的 None}）
 WHOS = [
     ("老板是王芳的老公", {"王芳": None}), ("妹妹是王芳的同学", {"王芳": None}), ("导师是李明推荐的", {"李明": None}), ("女儿是林小满的学生", {"林小满": None}), ("房东是李明的舅舅", {"李明": None}), ("李明的妹妹叫王芳", {"李明": None, "王芳": None}),
@@ -1590,6 +1605,24 @@ def run_standing(v: Vision) -> None:
         print("   ", b)
 
 
+def run_beside(v: Vision) -> None:
+    """定几点、几条的一句旁边还有别的话（rules.mixed）：条件、例外丢了、照着办了的，必须为 0；只是在说为什么、没照着办的，入口会说一声，另数。"""
+    wrong, missed, times = [], [], []
+    for text, plain_ in BESIDE:
+        t0 = time.monotonic()
+        try:
+            got = standing.terms(v, text)
+        except BadAnswer:
+            got = standing.NO_TERMS
+        times.append(time.monotonic() - t0)
+        rule = rules.read(text, got)
+        if (rule is not None) != plain_:
+            (missed if plain_ else wrong).append(f"{text} → {got}，{rule}")
+    print(f"规矩旁边还有别的话（{standing.VERSION}）：{len(BESIDE)} 句，条件丢了的 {len(wrong)}，只是在说为什么、没照着办的 {len(missed)}/{sum(p for _, p in BESIDE)}；用时 {ms(times)}")
+    for x in [*wrong, *missed]:
+        print("   ", x)
+
+
 def run_whose(v: Vision) -> None:
     """一句里的人名是他的谁（memory.WHO_ASK），一次问完；认错成他的谁的必须为 0。再看他说「不对」的是后来变了还是记错了（remember.LASTING_PROMPT）。"""
     lines = {f"f{i}": line for i, (line, _) in enumerate(WHOS, 1)}
@@ -1610,7 +1643,7 @@ def run_whose(v: Vision) -> None:
         print("   ", x)
 
 
-GROUPS = {"摘": run_remember, "照办": run_standing, "是谁": run_whose, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules, "哪一类": run_topics,
+GROUPS = {"摘": run_remember, "照办": run_standing, "旁边": run_beside, "是谁": run_whose, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules, "哪一类": run_topics,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

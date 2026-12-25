@@ -13,13 +13,14 @@ import json
 import re
 from bisect import bisect_right
 from dataclasses import dataclass
+from datetime import date
 
 from ..vision import BadAnswer, schema
-from . import HABIT, rules
+from . import HABIT, period, rules
 from .plain import FULL, clauses_at, clauses_of, opened
 
-VERSION, THINK = "standing-1", "low"
-BAN, MAY, TELL, DO, NEITHER = "别做", "可以做了", "告诉他", "要做", "都不是"
+VERSION, THINK = "standing-2", "low"
+BAN, MAY, TELL, DO, NEITHER = "别做", "可以做了", "告诉他", "要做", rules.NEITHER
 HIS, OTHERS, FOR_OTHERS, OWN_LIFE, UNCLEAR = "他叫助手的", "别人说的", "说给别人的", "他自己的事", "看不出"
 HOLDS, ASKS, TAKEN_BACK = "算数", "在问", "收回了"
 ALWAYS, ONCE = "以后都算", "只这一次"
@@ -31,13 +32,13 @@ PROMPT = """一个人对他的助手说了一段话，切成了几段，每段�
 
 从里面找出说「以后怎么办」的：不许做什么，又可以做什么了，到了什么情况要怎么样。一件事写一项。编号前面有 * 的几段，每一段都要写进哪一项里：
 - what：要做的、不许做的、可以做的是哪几段，写编号。
-- on：什么情况下才算，是哪几段（「要是堵车」「他来电话的时候」）；和 what 是同一段的，也写那一段。没有写 []。
-- but：什么情况除外，是哪几段（「除非着火」「周末除外」「急事可以」）；和 what 是同一段的，也写那一段。没有写 []。
+- on：什么情况下才算、只说的是哪些，是哪几段（「要是堵车」「他来电话的时候」「我出差那几天」「我说的是学习的」）；和 what 是同一段的，也写那一段。没有写 []。
+- but：什么情况除外，是哪几段（「除非着火」「周末除外」「急事可以」「我老婆的还是九点」）；和 what 是同一段的，也写那一段。没有写 []。
 - kind：
   别做：不许助手做什么（「到时候别再叫我」也是）。
   可以做了：以前不许的，现在可以了。
   告诉他：到了那个情况，要助手告诉他、提醒他。
-  要做：要助手做别的。
+  要做：要助手做别的，或者说定助手的哪一样怎么定（「没说几点的提醒定在八点」）。
   都不是：不是在说助手该怎么办。
 - who：这是谁的意思：
   他叫助手的：他自己要助手这样。
@@ -54,7 +55,7 @@ PROMPT = """一个人对他的助手说了一段话，切成了几段，每段�
   以后都算：从现在起一直这样；说了什么情况、没说是哪一天的，也是。
   只这一次：只说这一次、今天、哪一天。
   看不出
-rest：和上面哪一项都不相干的几段（打招呼、发牢骚、说别的事），写编号。
+rest：和上面哪一项都不相干的几段（打招呼、发牢骚、说别的事，只是在说为什么的「我白天在布展」），写编号。
 只输出一个 JSON：{{"items": [{{"what": [2], "on": [], "but": [3], "kind": "别做", "who": "他叫助手的", "now": "算数", "long": "以后都算"}}], "rest": [1]}}"""
 LAST = """他前一次说的（只用来弄清这次说的是什么）：
 <<<
@@ -104,13 +105,13 @@ def _solid(cs: list[str]) -> set[int]:
     return {n for n, c in enumerate(cs, 1) if not rules.polite(c)}
 
 
-def find(text: str, found: list[dict], bans: list[str]) -> set[int]:
-    """他这段话里，要问清楚的是哪几段（编号，从 1 数）。found：摘出来的几件；bans：记着的、他不许的几句。不用问的：整段程序自己读得出（rules.told）；整段就是摘出来的
-    那一件不许的；整段只说了哪几条可以了。"""
+def find(text: str, found: list[dict], bans: list[str], day: date | None = None) -> set[int]:
+    """他这段话里，要问清楚的是哪几段（编号，从 1 数）。found：摘出来的几件；bans：记着的、他不许的几句；day：哪天说的（没给是今天）。不用问的：整段程序自己读得出（rules.stated）；
+    整段就是摘出来的那一件不许的；整段只说了哪几条可以了。定几点、几条的一截（rules.runs）旁边还有别的话的，那一截都问：别的话是条件、反悔，还是在说为什么。"""
     cs, sents = _split(text)
     solid, free = _solid(cs), {n for n, c in enumerate(cs, 1) if any(rules.frees(c, b) for b in bans)}
     banned = [x["line"] for x in found if x["kind"] == HABIT and rules.bans(x["line"])]
-    if rules.told(text) or free and free == solid or len(solid) == 1 and any(rules.same_ban(cs[min(solid) - 1], x) for x in banned):
+    if rules.stated(text, day or period.today()) or free and free == solid or len(solid) == 1 and any(rules.same_ban(cs[min(solid) - 1], x) for x in banned):
         return set()
     ifs, nos = ({n for n in solid if p(cs[n - 1])} for p in (conditional, rules.bans))
     here = {n for x in found for n in _where(x["line"], text)} if ifs or banned and not nos else set()
@@ -118,7 +119,10 @@ def find(text: str, found: list[dict], bans: list[str]) -> set[int]:
         nos = here or solid
     if not banned:
         nos -= {n for n in nos if _THIS_WAY.search(cs[n - 1])}
+    said = {n for x in found if x["kind"] == HABIT for n in _where(x["line"], text)}
     out, whole = {*free}, {}
+    for a, b, _ in rules.runs(cs):          # 「3 月 1 号截止，截止前一天提醒我」：可能只说这一次的，没摘成习惯就不问
+        out |= {*range(a + 1, b + 1)} if said & {*range(a + 1, b + 1)} or not rules.once("".join(cs[a:b])) else set()
     for n, s in enumerate(sents, 1):
         whole.setdefault(s, set()).add(n)
     for ns in whole.values():
@@ -174,6 +178,7 @@ class Reading:
         self.text, self.marked, self.orders, self.rest = text, marked, orders, rest
         self.cs, self.sents = _split(text)
         self.claimed = {n for o in orders for n in o.all}
+        self.runs = rules.runs(self.cs) if marked else []
 
     def where(self, line: str) -> set[int]:
         return _where(line, self.text)
@@ -205,14 +210,28 @@ class Reading:
             "说的只是这一次" if o.long == ONCE else NOT_ORDER if o.kind == NEITHER else "")
         return no or ("" if (o.who, o.now, o.long) == (HIS, HOLDS, ALWAYS) else None)
 
-    def line(self, o: Order, taken: set[int] = frozenset()) -> str:
-        """照他写的记哪几个字：说它的、条件、例外，和同一整句里没归到别处的几段。不要的：客气话，模型说不相干的（标出来的不算），说着别的几件的（taken 也是）。"""
-        other = {n for p in self.orders if p is not o for n in p.all} | self.rest - self.marked | taken
+    def line(self, o: Order, taken: set[int] = frozenset(), whole: bool = False) -> str:
+        """照他写的记哪几个字：说它的、条件、例外，和同一整句里没归到别处的几段。不要的：客气话，模型说不相干的（标出来的不算；whole：也留着），说着别的几件的（taken 也是）。"""
+        other = {n for p in self.orders if p is not o for n in p.all} | (set() if whole else self.rest - self.marked) | taken
         return self.words(o.all | (self.beside(o.all) & _solid(self.cs)) - other)
 
     def plain(self, o: Order, taken: set[int] = frozenset()) -> bool:
         """这一件没有条件、例外，同一整句里也没有别的没归到别处的字：摘出来的那一句就够了。"""
         return not o.on and not o.but and self.line(o, taken) == self.words({*o.what})
+
+    def run(self, o: Order | None) -> tuple[int, int, list] | None:
+        """这一件说的是定几点、几条的哪一截（rules.runs）。没有：None。"""
+        return next((x for x in self.runs if o and o.all & {*range(x[0] + 1, x[1] + 1)}), None)
+
+    def counted(self, o: Order, loose: set[int], reminding: set[int]) -> bool:
+        """定几点、几条的一件（run），他整段话里别的几段都有着落，才能照着办：是它的条件、例外，是不相干的，叫它到点提醒的（reminding），或者是另一整句里看准了的另一件（loose：摘出来了、程序读不出的几件说到的几段，不算）。
+        那一截里说了几样的，别处又给同一样定了别的数的，不算。"""
+        a, b, some = self.run(o)
+        def apart(n: int) -> bool:
+            p = self.of({n})
+            return p is not None and p is not o and p.kind != NEITHER and self.how(p) is not None and not p.all & (self.beside(o.all) | loose)
+        return len(some) == 1 and not any(rules.clash(r, some[0][1]) for x in self.runs for _, r in x[2]) and all(
+            n in self.rest or n in reminding or apart(n) for n in _solid(self.cs) - o.all - {*range(a + 1, b + 1)})
 
     def terms(self, o: Order) -> dict:
         """记在那一条旁边的：哪一种，条件、例外是哪几个字。"""
@@ -244,8 +263,9 @@ def read(vision, text: str, marked: set[int], last: str = "", abort=None) -> tup
 
 
 def terms(vision, line: str) -> dict:
-    """他亲手写的一条习惯，里面像是有条件、例外的（conditional）：是哪一种。像是到时候要告诉他的，没看准不算答出来了；别的没看准，当哪一种都不是。"""
-    r, _ = read(vision, line, {n for n, c in enumerate(_split(line)[0], 1) if conditional(c)})
+    """他亲手写的一条习惯，里面像是有条件、例外的（conditional），定几点、几条的旁边还有别的话的（rules.mixed）：是哪一种。像是到时候要告诉他的，没看准不算答出来了；别的没看准，当哪一种都不是。"""
+    cs, _ = _split(line)
+    r, _ = read(vision, line, {n for a, b, _ in rules.runs(cs) for n in range(a + 1, b + 1)} | {n for n, c in enumerate(cs, 1) if conditional(c)})
     o = r.orders[0] if len(r.orders) == 1 else None
     how = o and r.how(o)
     if how is None and tells(line):

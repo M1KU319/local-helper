@@ -670,9 +670,9 @@ def moved(lh, env, c, what: str, hours: float, day: str | None = None) -> str:
     return rid
 
 
-def sees(about: str | None = None, of: str = "$^", kind: str = "pattern", until: str | None = None):
+def sees(about: str | None = None, of: str = "$^", kind: str = "pattern", until: str | None = None, on: str | None = None, but: str | None = None):
     """本机模型看出来的：这几处是哪一类事；列给它的几处里，名字对得上 of 的也是这一类。"""
-    return lambda prompt: {"kind": kind, "about": about, "same": [i for i, x in re.findall(r"^([cdk]\d+)：([^；]+)；", prompt, re.M) if re.search(of, x)], "until": until}
+    return lambda prompt: {"kind": kind, "about": about, "same": [i for i, x in re.findall(r"^([cdk]\d+)：([^；]+)；", prompt, re.M) if re.search(of, x)], "until": until, "on": on, "but": but}
 
 
 TEN = "周六没说几点的提醒都定在上午 10 点"
@@ -1007,6 +1007,7 @@ def test_the_same_box_filled_the_same_way_twice(lh, env):
         d = decisions.record("fill", f"「{name}」填了「靠窗」", "self", "我猜的", by="model", conversation_id=None, errand={"id": eid, "step": f"{eid}/3"}, detail={"value": "靠窗", "exact": False}, t_ms=t)
         k = corrections.of_errand({"ext_id": d["ext_id"], "payload": d["payload"]}, {"group": None, "on": name, "site": "train.example", "value": value, "cites": [{"line": "换一个"}]}, {"id": eid, "step": f"{eid}/5"}, t)
         lh.app.write([d, k], since=None)
+        env.w.upload([{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": "帮我订去里士满的票"}}])
     refilled("座位", "靠走道")
     refilled("餐食", "素食")
     lh.beat(ten())

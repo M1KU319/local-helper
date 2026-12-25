@@ -205,7 +205,7 @@ def _time(p: dict, cause: dict, habits: dict[str, dict]) -> dict:
     detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": rule, **{k: how[k] for k in ("lost", "fits") if k in how}}
     if p["origin"] == "inferred":
         why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "换成明天上午" in rule else "")
-        if fh := how.get("followup_habit"):          # 跟进在一天里什么时候问照你的习惯（rules.followup、when.bucket）
+        if fh := how.get("followup_habit"):          # 跟进在一天里什么时候问照你的习惯（rules.Ways.followup、when.bucket）
             part = how.get("part_habit")
             why += (f"（{day_time(datetime.fromisoformat(how['bucket_due']).astimezone(zone), made)}）；按你的习惯「{lines[fh['id']]}」"
                     + ("那天不在这时候问，挪到 " if fh.get("past") else "定在 ") + day_time(due, made)

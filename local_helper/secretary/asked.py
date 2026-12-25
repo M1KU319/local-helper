@@ -48,7 +48,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, AUDIT_CORRECT, REMINDER, again, consent, decisions, ledger, memory, phrase, plain, rules, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, REMINDER, SOURCE, again, consent, decisions, ledger, memory, phrase, plain, rules, when
 from .when import day_time
 
 PROMPT_VERSION = "asked-7"            # asked-6：输出前加了引原话用「」（话里带引号时回答常不成 JSON）；asked-7：说完以后又说了什么（after）
@@ -763,6 +763,12 @@ def settle(items: list[dict], text: str, now: datetime, clocks: rules.Ways | Non
     return made, unclear
 
 
+def _quoted(conn, habit: str, now: datetime) -> bool:
+    """这一周里，建提醒的备注引过这一条习惯没有（留底的 quoted）。"""
+    return conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL AND t_event > %s AND payload->'quoted' ? %s LIMIT 1",
+                        (SOURCE, AUDIT_ASKED, now - timedelta(days=7), habit)).fetchone() is not None
+
+
 def last_day(conn, conversation: str, turn: int, now: datetime) -> tuple[date | str | None, set[consent.Source]]:
     """这个对话里、这一轮以前（往回二十轮），最近一次说的提醒（建了、没说清问了他、说到要改）是哪天的。它自己没说清是哪天（「那天下午三点」）：再往前一次的那天，也没有
     就是 UNSAID。是重复的、没说过提醒：None。跟着返回那天出自哪里（说它的那一轮，或者那条提醒的出处）；没有哪一天的，空的。"""
@@ -868,7 +874,8 @@ class Screen:
             last, of = last_day(conn, self.conv, self.turn, now)
             said = "\n".join([self.text, *(p["what"] for p in self.pending)])
             mh, held = consent.offer(conn, memory.for_model(hs), said, self.since, (self.conv, self.turn))
-            kinds, close = consent.offer(conn, rules.topical(hs, rules.ASKED), said, self.since, (self.conv, self.turn))      # 只管哪一类事的几条
+            kinds = rules.topical(hs, rules.ASKED)                                   # 只管哪一类事的几条：不能发的也给本机模型看是哪一类，不然照不了它
+            close = consent.closed(conn, kinds, self.since, (self.conv, self.turn))
         given, version = memory.offered(mh), "+".join(
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([memory.TOPICS_VERSION] if kinds else []), *([FIXED_VERSION] if fixed else [])])
         prompt, form = FORMS[bool(mh), bool(kinds)]
@@ -900,6 +907,7 @@ class Screen:
         if of and settled(None) != (made, unclear):  # 「再加一个，三点……」：哪天是从上回那条来的
             self.past |= of
         wrote = [it["what"] for it in [*unclear, *(it for it, _ in made)]]
+        kinds = memory.drawn(kinds, close, rec["found"] or [], said)
         self.past |= consent.recalled([e for e in [*mh, *kinds] if wrote and (e in held or e in close) or any(plain.lent(x, said, e["line"]) for x in wrote)], self.since)
         # 建的提醒出自哪里：这一轮说的，接着的那几轮，给模型看过的习惯、这一轮改过的几条
         seen = {(self.conv, self.turn), *self.past, *consent.recalled([*mh, *kinds], self.since), *(self.fix.told_in() if fixed else ())}
@@ -950,13 +958,14 @@ class Screen:
                     recs.append(decisions.late(p, datetime.fromisoformat(first), self.got, message_id=self.message_id, said_ms=self.t_ms))
                 rec["made"].append({"reminder_id": rid, "what": it["what"], "due": w.due.isoformat(),
                                     "repeat": w.repeat and w.repeat["text"]})
-                unsure = rules.doubts(w.how, hs)
+                with app.pool.connection() as conn:
+                    unsure = [e for e in rules.doubts(w.how, hs) if not (rules.passing(e) and (e["id"] in rec["quoted"] or _quoted(conn, e["id"], self.got)))]
                 self.past |= consent.recalled(unsure, self.since)             # 引着那一句
                 rec["quoted"] += [e["id"] for e in unsure]                    # 那条习惯彻底删了，备注里这一行跟着擦（erase._scrub）
                 told = "，".join(x for x in (when.assumed(w), rules.doubted(unsure)) if x)
                 self.lines.append((f"- 已建重复提醒：{again.line(p, now)}。" if w.repeat else f"- 已建提醒：{again.line(p, now)}。")
                                   + (f"照他说的第一次是 {day_time(datetime.fromisoformat(first), now)}，已经过了。" if first else "")
-                                  + (f"{told}，请在回答里说清楚。" if told else ""))
+                                  + (f"{told}，请在回答里说清楚{'；时间要改，他说一声改到几点就行' if unsure else ''}。" if told else ""))
             if failed is not None:
                 self.lines = [NOT_CHECKED]
             rec["local_note"], rec["seen"] = "\n".join(self.lines) or None, consent.pack(self.told_in())

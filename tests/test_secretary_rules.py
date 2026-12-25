@@ -127,7 +127,7 @@ def test_whatever_the_model_says_the_rule_means_what_he_said(line, monkeypatch):
     want = READ.get(line)
     assert rules.read(line) == want
     forbids = rules.forbids(line)
-    monkeypatch.setattr(rules, "read", lambda _: want)          # 一样的一句不用读几千遍
+    monkeypatch.setattr(rules, "read", lambda *_: want)          # 一样的一句不用读几千遍
     monkeypatch.setattr(rules, "forbids", lambda _: forbids)
     got = [r for a in answers() if (r := rules.check(a, line))]
     assert got == [want] * len(got) and bool(got) == bool(want) and (not forbids or len(got) == len([*answers()]))
@@ -252,7 +252,7 @@ NEW_YEAR = "2099 年 1 月 1 日"
 @pytest.mark.parametrize("line, others, want", [
     ("没说几点的提醒都定在早上 7 点", [MINE], "周末学习的还照中午 12 点"), (MINE, [EIGHT], "别的还照早上 8 点"),
     (STUDY, [WEEKENDS], f"「{WEEKENDS}」还照旧，两条都管得到的照刚说的这条"), (EIGHT, [f"我上夜班的时候，{EIGHT.replace('8', '10')}"], "我上夜班的时候还照上午 10 点"),
-    ("工作日没说几点的提醒定在早上 7 点", [WEEKENDS], ""), (EIGHT, ["跟进的事晚上问我"], ""), (EIGHT, [EIGHT.replace("8", "7")], ""),
+    ("工作日没说几点的提醒定在早上 7 点", [WEEKENDS], "周末的还照上午 11 点"), (EIGHT, ["跟进的事晚上问我"], ""), (EIGHT, [EIGHT.replace("8", "7")], ""),
     (f"{EIGHT}（{NEW_YEAR}起不是了）", [EIGHT.replace("8", "7")], "过了那天还照早上 7 点"), (EIGHT, [f"{EIGHT.replace('8', '7')}（{NEW_YEAR}起不是了）"], f"「{EIGHT.replace('8', '7')}（{NEW_YEAR}起不是了）」还照旧"),
     (f"{EIGHT}（2098 年 1 月 1 日起不是了）", [f"{WEEKENDS}（{NEW_YEAR}起）"], ""), ("周末别主动找我", ["每天最多找我 3 次"], "别的还照每天 3 次"),
     ("每天最多找我 3 次", ["周末别主动找我"], "「周末别主动找我」还在，它说的那些日子还是一条都不主动说"), ("以后别主动找我", ["周末每天最多找我 3 次"], "「周末每天最多找我 3 次」还在，现在说的这条先算"),

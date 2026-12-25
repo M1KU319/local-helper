@@ -76,7 +76,7 @@ from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
 from ..vision import BadAnswer, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, decisions, ledger, people, period, rules, standing
-from .plain import undated
+from .plain import lent, undated
 
 log = logging.getLogger("local_helper.secretary")
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
@@ -195,8 +195,8 @@ def unrelated(e: dict) -> bool:
 
 
 def unweighed(e: dict) -> bool:
-    """一条习惯里像是有条件、例外，还没问过是哪一种（standing.py）。"""
-    return e["kind"] == HABIT and not e.get("terms") and standing.conditional(e["line"])
+    """一条习惯里像是有条件、例外的，定几点、几条的旁边还有别的话的（rules.mixed），还没问过是哪一种（standing.py）。"""
+    return e["kind"] == HABIT and not e.get("terms") and (standing.conditional(e["line"]) or rules.mixed(e["line"]))
 
 
 def values(conn: Connection) -> list[tuple[str, str]]:
@@ -912,7 +912,7 @@ def heed(files: Files, vision) -> None:
 
 def weigh(files: Files, vision) -> list[tuple[dict, str]]:
     """在用的习惯里像是有条件、例外，还没问过是哪一种的（他亲手写的、学来的），一条问一次（standing.terms），记在 terms 上。没答准的当哪一种都不是；其中像是要到时候告诉他的，
-    返回（那一条，怎么跟他说）。连不上就抛出去。问的时候不拿着锁；问完拿着锁再看，没变过才写。"""
+    他亲手写的、定几点、几条的一句，照不了的（rules.read）：返回（那一条，怎么跟他说）。连不上就抛出去。问的时候不拿着锁；问完拿着锁再看，没变过才写。"""
     unsure = []
     with files.pool.connection() as conn:
         todo = [e for e in active(conn, (HABIT,)) if unweighed(e)]
@@ -927,7 +927,10 @@ def weigh(files: Files, vision) -> list[tuple[dict, str]]:
             if now is None or now["line"] != e["line"] or now.get("terms"):
                 continue
             append(files, conn, [version(now, {"terms": got}, {"by": "fill", "model": vision.model, "prompt": standing.VERSION}, ledger.now_ms())])
-        if got is standing.NO_TERMS and standing.tells(e["line"]):
+            his = _by_him(conn, e)
+        if his and rules.mixed(e["line"]) and rules.read(e["line"], got) is None:
+            unsure.append((e, f"习惯里的「{e['line']}」{rules.unread(rules.NONE, e['line'])}。"))
+        elif got is standing.NO_TERMS and standing.tells(e["line"]):
             unsure.append((e, f"习惯里的「{e['line']}」，没看准是不是要我到时候告诉你，我不会去盯它。要的话换个说法再写一遍，例如「要是……就告诉我」。"))
     return unsure
 
@@ -1049,7 +1052,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
                     whose = {v["value"]: v["who"] for v in vals if v["type"] == people.PERSON}
                     vals = [{**v, "who": whose.get(v["value"])} if v["type"] == people.PERSON else v for v in e["values"]]
                 # 不在用的也认：换掉它的那条撤销了，它会回来。只在对话里说过的一句，说的时候照他的原话认过了（remember.py），不再认
-                rule = e["rule"] or (rules.check(x.get("rule"), e["line"]) if kind == HABIT and _by_him(conn, e) else None)
+                rule = e["rule"] or (rules.check(x.get("rule"), e["line"], terms=now.get("terms")) if kind == HABIT and _by_him(conn, e) else None)
                 recs.append(version(e, {"values": vals, "rule": rule}, cause, t))
                 if rule and not e["rule"]:
                     ruled[mid] = rule
@@ -1286,6 +1289,14 @@ def asks_topics(s: dict, of: str) -> dict:
     one["properties"]["topics"] = TOPIC_PROP
     one["required"].append("topics")
     return s
+
+
+def drawn(kinds: list[dict], closed: list[dict], items: list[dict], said: str) -> list[dict]:
+    """给本机模型看过是哪一类的几条（kinds）里，写出来的几件（items：what、fits）出自哪几条。closed：不能照常发的那几条，也给它看，看了才知道照不照它；说这件是那一类的、看不出的，
+    写出来的字里有那一类的字、他又没说（said）的，才算出自它。别的几条抄没抄认不出，都算。"""
+    def one(e: dict) -> bool:
+        return any(it.get("fits", {}).get(e["id"]) in (rules.YES, rules.UNSURE) or lent(it["what"], said, rules.topic(e["rule"]["on"])) for it in items)
+    return [e for e in kinds if e not in closed or one(e)]
 
 
 def fitted(raw, lines: list[dict]) -> dict[str, str]:

@@ -1348,7 +1348,7 @@ _SURNAME = ("[王李张刘陈杨黄赵周吴徐孙马朱胡郭何林罗高梁郑
 # 别的人的称呼
 PEOPLE = re.compile("妈|爸|爹|母亲|父亲|父母|哥哥|姐姐|弟弟|妹妹|(?:我|表|堂|大|二|三|小)[哥姐弟妹]|老婆|老公|媳妇|妻子|丈夫|爱人|对象|[男女]友|孩子|儿子|女儿|宝宝|闺女|爷爷|奶奶|外公|外婆|"
                     "姥姥|姥爷|公公|婆婆|岳父|岳母|舅舅?|姑姑|姨|叔|伯[父母伯]|婶|嫂|外甥|侄[子女]|亲戚|家人|老板|领导|同事|客户|老师|导师|医生|大夫|护士|房东|朋友|同学|室友|邻居|师傅|快递员|客人|经理|"
-                    f"助理|先生|女士|司机|律师|中介|[小老阿]{_SURNAME}|{_SURNAME}(?:总|哥|姐|工(?![作资具程人业厂地]))|"
+                    f"助理|先生|女士|司机|律师|中介|(?<!养)[小老阿]{_SURNAME}|{_SURNAME}(?:总|哥|姐|工(?![作资具程人业厂地]))|"
                     "(?<![a-z])(?:mum|mom|mother|dad|father|wife|husband|son|daughter|brother|sister|boss|landlord|landlady|flatmate|roommate|housemate|friend|colleague|teacher|doctor|neighbou?r|"
                     "partner|girlfriend|boyfriend|manager|aunt|uncle|cousin|grandma|grandpa)s?(?![a-z])", re.I)
 _DATE = re.compile(r"[\d年月日号点时分周星期一二三四五六七八九十/.:-]+")
