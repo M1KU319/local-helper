@@ -7,7 +7,8 @@
 每个请求写的是哪个型号都记着（named），什么路径、收不收都记。
 
   python tests/basalt.py 18080      顶在真的服务的位置上，让装好的常驻服务先起一次：什么请求都收下，记下几点、哪个型号（不记内容），一直回
-                                    keep-alive，不答。没人写得出东西，也没人算它断了。Ctrl-C 停，停以前先停常驻服务
+                                    keep-alive，不答。没人写得出东西，也没人算它断了。起它以前先停 local-helper.model-relay（那个口归它）；
+                                    Ctrl-C 停，停以前先停常驻服务：断在半截的请求算模型断了
 """
 
 from __future__ import annotations

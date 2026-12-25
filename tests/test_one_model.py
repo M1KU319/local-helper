@@ -3,7 +3,7 @@
 真的程序各自的进程起，照 launchd/ 里写的命令：接口、投影器、入口；还有 `local-helper ask`，装好的 Qwen Code 里的 ./ask、./do（./do 开在伪终端里）。
 用的是项目的一份拷贝：.env 就是 .env.example，只换成测试的库、端口、令牌；模型那几行不动，考的就是它们。家目录是假的，里面的 Qwen Code 和用户自己的
 一样平常用 Qwen，几个小型号也都写成 Qwen。模型那头是 basalt.py：两个型号都有，说自己加载着 Qwen、平常也用 Qwen；来过的每个请求写的是哪个型号都记着。
-子进程都关在沙箱里：只连得到本机，连不到正式的模型转发、接口、入口、向量模型。话全是编的，回答照 Schema 随便填。
+子进程都关在沙箱里：只连得到本机，连不到正式的模型转发、接口、入口、向量模型；用户的家目录（他的 ~/.qwen、装着的这个项目）一个字都写不进去。话全是编的，回答照 Schema 随便填。
 
 每一项先看 JOBS 里的每件活都真的问过，再看写的是哪个型号：一件没问，考的就是空的。没有固定等几秒的地方：等到了就往下走，到了时限还没有就是没过。
 """
@@ -18,6 +18,7 @@ import json
 import os
 import plistlib
 import pty
+import random
 import re
 import select
 import shutil
@@ -58,7 +59,8 @@ from local_helper.secretary.client import ApiError, Client, follow
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAMS = ("api", "secretary", "projector")
-JAIL = ('(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote unix-socket) (remote ip "localhost:*"))'
+JAIL = (f'(version 1)(allow default)(deny file-write* (subpath "{Path.home()}"))'
+        '(deny network-outbound)(allow network-outbound (remote unix-socket) (remote ip "localhost:*"))'
         + "".join(f'(deny network-outbound (remote ip "localhost:{p}"))' for p in (18080, 8090, 8091, 11434, 3030)))
 QUICK, SLOW = 20.0, 90.0          # 等一件事最多几秒：一步、整套活做一遍
 
@@ -143,8 +145,14 @@ class Outside(BaseHTTPRequestHandler):
 
 
 def free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as s:
-        return s.getsockname()[1]
+    """不在系统随手分的那一段（49152 以上）里：那一段随时会被别的程序拿走，连一个没人听的口还可能连到自己。"""
+    for port in random.sample(range(20000, 45000), 50):
+        try:
+            with socket.create_server(("127.0.0.1", port)):
+                return port
+        except OSError:
+            continue
+    raise OSError("找不到空着的口")
 
 
 def until(what: str, cond, timeout: float = QUICK):
@@ -164,7 +172,7 @@ class World:
         self.repo, self.home, self.choice = self.tmp / "repo", self.tmp / "home", self.tmp / "repo/data/model-choice.json"
         self.outside = ThreadingHTTPServer(("127.0.0.1", 0), Outside)
         threading.Thread(target=self.outside.serve_forever, daemon=True).start()
-        self.basalt, self.ps, self.n = Basalt(answer, loaded=QWEN), {}, 0
+        self.basalt, self.ps, self.n = Basalt(answer, loaded=QWEN, port=free_port()), {}, 0
         self.ports = {"8090": free_port(), "8091": free_port()}
         self._database()
         self._project()
@@ -341,8 +349,8 @@ class World:
     def written(self) -> dict:
         """常驻服务问了模型以后会写的东西：总账里几条（心跳的留底、从「关于我」读回的几行不问模型，不算），描述、总结、扫过的行、筛过的备忘、出过的错。"""
         return {t: self.scalar(f"SELECT count(*) FROM {q}") for t, q in {
-            "总账": "records WHERE kind NOT LIKE 'audit.%' AND NOT (kind = 'chat.fact' AND payload->'cause'->>'by' = 'file')", "描述": "screen_descriptions", "总结": "screen_summaries", "扫过的行": "name_lines WHERE names IS NOT NULL",
-            "出错": "projection_errors", "后台活的错": "projections WHERE state->>'error' IS NOT NULL", "备忘": "memo_screens"}.items()}
+            "总账": "records WHERE kind NOT LIKE 'audit.%' AND NOT (kind = 'chat.fact' AND payload->'cause'->>'by' = 'file')", "描述": "screen_descriptions",
+            "总结": "screen_summaries", "扫过的行": "name_lines WHERE names IS NOT NULL", "出错": "projection_errors", "后台活的错": "projections WHERE state->>'error' IS NOT NULL", "备忘": "memo_screens"}.items()}
 
     def login(self) -> None:
         """登录：三个常驻服务都起来。入口最后起：判断名字的循环看到加载着的不是在用的那个，要过一分钟才再看，等投影器先把它叫起来。"""
@@ -363,10 +371,10 @@ class World:
     def phone(self) -> Client:
         """配对好的一台手机（第一次叫的时候配）。"""
         if not self.paired:
-            inv = cli.pair(self.pool, self.s, out=io.StringIO())
-            self.paired = Client.from_invite(json.dumps(inv, ensure_ascii=False), platform="ios")
-            self.paired.pair("编的 iPhone")
-            self.paired.hello()
+            c = Client.from_invite(json.dumps(cli.pair(self.pool, self.s, out=io.StringIO()), ensure_ascii=False), platform="ios")
+            c.pair("编的 iPhone")
+            c.hello()
+            self.paired = c
         return self.paired
 
     def say(self, text: str = "今天下午去交表，明天早上九点提醒我带伞") -> dict:
@@ -415,12 +423,13 @@ class World:
 
     def nothing(self, since: int, *, programs: bool) -> None:
         """选的型号读不懂：每一处都试过、都没办成、都说了怎么办；模型服务一个请求都没收到，连看状态的都没有。programs：终端里的、后台的也看。"""
+        named = lambda: [(x.path, x.model) for x in self.basalt.named[since:]]                                    # noqa: E731
         got = self.together(programs=programs)
+        assert (len(named()), named()) == (0, []), got
         if programs:
-            got["投影器"] = "说了", until("投影器说做不了", lambda: self.scalar(        # 看 local-helper status 的人看到的
-                "SELECT state->>'note' FROM projections WHERE name = 'screen_descriptions' AND state->>'error' IS NOT NULL"))
-        asked_ = [(x.path, x.model) for x in self.basalt.named[since:]]
-        assert asked_ == [], f"发了 {len(asked_)} 个请求；{got}"
+            until("投影器说怎么办（local-helper status 里看得到）", lambda: self.scalar(
+                "SELECT 1 FROM projections WHERE name = 'screen_descriptions' AND state->>'error' LIKE '%local-helper model use%'"))
+            assert named() == []
         assert not {k: x for k, x in got.items() if x[0] in ("done", "broke", 0) or "local-helper model use" not in x[1]}
         assert self.ps["secretary"].poll() is None                      # 说一声就好，不许整个退出
 
@@ -457,6 +466,8 @@ def w(world):
     world.seed()
     yield world
     world.basalt.answering.set()
+    for name in PROGRAMS:                                                 # 没过的，跟着打出来
+        print(f"── {name}.log\n{world.log(name)[-2000:]}")
 
 
 OLD = {"单独定过几件活": {"default": MISTRAL, "jobs": {j: QWEN for j in ("answer", "errand", "judge", "check", "memory", "remind", "privacy", "describe", "summary", "scan")}},
@@ -611,7 +622,7 @@ def test_a_server_that_only_holds(w):
     port, said = w.basalt.server_address[1], w.tmp / "held.txt"
     w.basalt.shutdown()
     w.basalt.server_close()
-    before = w.written()
+    before, logs = w.written(), {name: len(w.log(name)) for name in PROGRAMS}
     with said.open("w") as out:
         p = subprocess.Popen([sys.executable, str(ROOT / "tests/basalt.py"), str(port)], stdout=out, stderr=out)
         try:
@@ -619,6 +630,7 @@ def test_a_server_that_only_holds(w):
             w.start()
             until("投影器、入口都问过", lambda: said.read_text().count(MISTRAL) >= 2, SLOW)      # 投影器停在它头一个请求上，第二个是入口的
             assert w.written() == before
+            assert not re.findall(".*(?:用不了|连不上|出错).*", "".join(w.log(name)[n:] for name, n in logs.items()))
             w.kill()
             assert w.written() == before
         finally:
