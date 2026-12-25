@@ -207,7 +207,7 @@ struct RepeatingRow: View {
                 .accessibilityLabel("重复的提醒")
             VStack(alignment: .leading, spacing: 4) {
                 Text(reminder.text)
-                Text(reminder.repeats!.text).font(.caption).foregroundStyle(.secondary)
+                Text(Fmt.rule(reminder)).font(.caption).foregroundStyle(.secondary)
                 OriginLines(reminder: reminder, now: now)
                 if let line = Self.thisTime(reminder, now: now) {
                     Text(line).font(.caption).foregroundStyle(.red)

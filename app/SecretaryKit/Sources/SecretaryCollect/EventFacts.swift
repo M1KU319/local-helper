@@ -37,6 +37,8 @@ struct EventFacts: Sendable {
     var startMs, endMs: Int
     var title, place, note: String
     var calendar, calendarID, account: String
+    /// 他自己能不能改这个日历里的日程（`CalendarItem.editable`）。
+    var editable: Bool
     var allDay: Bool
     var status: Int
     /// -1：这个日历不分忙闲。
@@ -96,7 +98,8 @@ extension CalendarItem {
         let offset = e.timeZone.flatMap(TimeZone.init(identifier:)).map { $0.secondsFromGMT(for: Date(ms: e.startMs)) / 60 }
         let occurrence = e.allDay ? Self.day(e.occurrenceMs, in: tz) : String(e.occurrenceMs)
         self.init(extID: e.recurring ? "\(e.itemID)|\(occurrence)" : e.itemID, startMs: e.startMs, endMs: e.endMs,
-                  tzOffsetMin: offset, payload: .object(p))
+                  tzOffsetMin: offset, calendarID: e.calendarID, editable: e.editable, externalID: e.externalID ?? e.itemID,
+                  payload: .object(p))
     }
 
     /// 这一刻在 `tz` 是哪一天：`2026-12-25`。总是公历，不跟着手机设的历法走。

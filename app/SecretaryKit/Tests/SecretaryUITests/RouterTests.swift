@@ -94,7 +94,7 @@ struct RouterTests {
         func ms(_ d: Date) -> Int { Int(d.timeIntervalSince1970 * 1000) }
         let eight = cal.date(bySettingHour: 8, minute: 0, second: 0, of: now)!
         let tomorrow = cal.date(byAdding: .day, value: 1, to: eight)!
-        var r = Reminder(id: "r", conversationID: "c", text: "吃药", dueMs: ms(tomorrow), tz: "Europe/London", status: .active,
+        var r = Reminder(id: "r", conversationID: "c", text: "吃药", dueMs: ms(tomorrow), tz: TimeZone.current.identifier, status: .active,
                          createdMs: 0, firedMs: ms(eight), origin: "asked", turn: 1,
                          repeats: Reminder.Repeat(text: "每天 08:00", rule: "DTSTART:20261209T080000\nRRULE:FREQ=DAILY"))
         #expect(ReminderNote(reminder: r, cancel: { _ in }, why: { _ in }).header == "已建重复提醒，每天 08:00：")
@@ -107,6 +107,22 @@ struct RouterTests {
         r.status = .cancelled
         #expect(ReminderNote(reminder: r, cancel: { _ in }, why: { _ in }).header == "已建重复提醒，每天 08:00：（已取消）")
         #expect(ProactiveCard.repeatLine(r, r.occurrence(firedAtMs: ms(eight)), now: now) == "已取消，以后都不提醒")
+    }
+
+    /// 在别的时区建的重复提醒：规则照那边的钟点，写明是哪儿的时间；“下一次”照这台设备的。两边钟点一样的不写。
+    @Test func repeatingReminderFromAnotherZone() {
+        let here = TimeZone.current.secondsFromGMT()
+        let (zone, name) = [("Asia/Tokyo", "日本时间"), ("Europe/London", "英国时间")]
+            .first { TimeZone(identifier: $0.0)!.secondsFromGMT() != here }!
+        var r = Reminder(id: "r", conversationID: "c", text: "吃药", dueMs: Int(Date.now.timeIntervalSince1970 * 1000), tz: zone,
+                         status: .active, createdMs: 0, origin: "asked", turn: 1, repeats: Reminder.Repeat(text: "每天 08:00", rule: ""))
+        #expect(Fmt.rule(r) == "\(name)每天 08:00")
+        #expect(ReminderNote(reminder: r, cancel: { _ in }, why: { _ in }).header == "已建重复提醒，\(name)每天 08:00：")
+        #expect(ProactiveCard.repeatLine(r, .waiting) == "\(name)每天 08:00，下一次：\(Fmt.due(r))")
+        r.tz = TimeZone.current.identifier
+        #expect(Fmt.rule(r) == "每天 08:00")
+        r.tz = "Mars/Olympus"       // 认不出的：时间旁边已经写着原来的时区名
+        #expect(Fmt.rule(r) == "每天 08:00")
     }
 
     /// “它替你定的”里点一条：提醒还在就去提醒页；提醒已经办完、或者是跟进问的、看清单说的，去它所在的对话。
