@@ -4,6 +4,7 @@
                                                要不要记：gateway.PLAN 的 remember（加上 remember.WORDS 兜的）
                                                摘：remember.PROMPT（关于你还是习惯、一句话、要换代号的值、同一件、冲突）
                                                贴进来的“记住：……”“以后都……”：不该记
+                                               用得上：remember.WORTH_PROMPT，定查什么说不用记的再问的那一次
                                                前面说的：remember.PROMPT 带着他前面几次说的，没说是谁的写没写对；记成他自己的必须为 0
                                                记一下：remember.JOT_PROMPT 和 SAID_PROMPT 连着，明说「记一下……」的叫没叫、记下哪几句；没叫却记了的、一声不吭的必须为 0
                                                说事还是名目：remember.SAID_PROMPT，叫它记的几句是说了一件事，还是只有名目、是一句问话
@@ -537,6 +538,105 @@ def run_remember(v: Vision) -> None:
         flag = plan_flag(v, text, plan_t)
         flagged += flag
         got = extract(v, text, ext_t)        # 摘的那一步单独量：漏判的也摘一次
+# 随口说的一句里，有没有一件以后还用得上的事
+WORTH = [
+    "我老婆对青霉素过敏",
+    "游绍原对猫毛过敏",
+    "我妈不吃香菜",
+    "我姐换号了，07700 900456",
+    "佟芷兮对花生过敏",
+    "小王的邮箱是 wang@example.com",
+    "房东的电话是 0117 496 0002",
+    "我女儿的血型是 A",
+    "我爸有高血压",
+    "我儿子上小学三年级",
+    "老徐住 5B",
+    "我同事 Kwame 是素食者",
+    "我老公周三晚上打羽毛球",
+    "我女朋友怕狗",
+    "我妹妹在利兹读书",
+    "我奶奶今年八十六",
+    "我的车停在 B2",
+    "我的护照在红色抽屉里",
+    "我家的猫叫豆包",
+    "已经入职 Hopper & Vane 了",
+    "my wife is allergic to penicillin",
+    "my landlord's phone is 0117 496 0002",
+    "我膝盖不好，不能跑步",
+    "驾照明年三月到期",
+    "家里的备用钥匙在鞋柜第二层",
+    "我们小区周二收垃圾",
+    "我在 Lloyds 有个储蓄账户",
+    "老板叫 Fiona，人在伦敦",
+    "我爸妈下周开始住我这儿",
+    "小王的邮箱是 wang@example.com，帮我给他写封信",
+    "我爸有高血压，能吃这个药吗？",
+    "今天好累，对了老徐住 5B",
+    "我妈对虾过敏，明天提醒我换菜单",
+    "帮我查一下明天的天气，另外我老板叫 Fiona",
+    "女儿的班主任姓何",
+]
+WORTHLESS = [
+    "今天好冷",
+    "我老婆今天头疼",
+    "小王刚走",
+    "老徐说他明天来",
+    "我妈问我吃了没",
+    "游绍原昨天请我吃饭",
+    "刚停好车",
+    "房东怎么还不回我",
+    "我快到了",
+    "昨天那顿真难吃",
+    "要是我住 5B 就好了",
+    "听说老徐要搬家",
+    "今天跑了五公里",
+    "刚跟我妈打完电话",
+    "这个网页打不开",
+    "我刚给佟芷兮发了邮件",
+    "地铁又晚点了",
+    "我在想晚饭吃什么",
+    "好困",
+    "开玩笑的，我才不会辞职",
+    "the meeting ran late",
+    "my wife is on her way",
+    "我女儿刚睡着",
+    "会议改到明天了",
+    "我感冒了，今天不去了",
+    "刚才那家店排了好久的队",
+    "同事都走光了",
+    "我等会儿去超市",
+    "书还没看完",
+    "屏幕又黑了",
+    "翻译一下：我爸有高血压",
+    "帮我写封邮件给房东，说我对花生过敏",
+    "把这句改通顺：我家的猫叫豆包很可爱",
+    "写一段自我介绍，说我是老师",
+    "翻成英文，我妹妹在利兹读书",
+    "把「老徐住 5B」念一遍",
+    "帮我回他：我周三晚上打羽毛球",
+    "这句话语法对吗，my wife is allergic to penicillin",
+    "给我妈发一句：我搬到利兹了",
+    "润色：我在 Harbour Lettings 上班五年了",
+    "老王说他以后都不喝酒了",
+    "小说里的主角住在 5B",
+    "我女儿今天没去上学，发烧了",
+    "我朋友问我：你爸有高血压吗",
+]
+
+
+def run_worth(v: Vision) -> None:
+    """定查什么说不用记的一句，单独再问的那一次（remember.WORTH_PROMPT）。"""
+    times, bad, n = [], [], {}
+    for want, rows in ((True, WORTH), (False, WORTHLESS)):
+        got = [(x, ask(v, remember.WORTH_PROMPT.format(text=told), 1024, remember.WORTH_SCHEMA) if (told := plain.before_handed(x)) else ({"tells": False}, 0)) for x in rows]
+        times += [t for _, (_, t) in got]
+        bad += [f"{'漏' if want else '多'} {x}" for x, (a, _) in got if a["tells"] != want]
+        n[want] = f"{sum(a['tells'] for _, (a, _) in got)}/{len(rows)}"
+    print(f"用得上（{remember.WORTH_VERSION}）：该记的说有 {n[True]}，不必记的说有 {n[False]}；用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+
+
         ok = len(got) == len(want) and all(
             g["kind"] == memory.KIND[t] and key in g["line"] and g["same"] == same and g["replaces"] == rep
             for g, (t, key, same, rep) in zip(got, want))
@@ -1348,7 +1448,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

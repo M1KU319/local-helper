@@ -53,6 +53,7 @@ MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 JOTS = "他这次有没有叫助手把什么记下来"
+WORTH = "他有没有告诉助手一件以后还用得上的事"
 SAID = "一个人叫他的助手记下了几句话"
 TOLD = "助手问了一个人几件事，他回了一句"
 SWAP = "助手从里面写出了一句，要替他长期记着"
@@ -109,7 +110,7 @@ class FakeLocal:
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: {"how": "变了"}, ORDERS: other_rules, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: {"how": "变了"}, ORDERS: other_rules, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
