@@ -18,10 +18,11 @@ from test_secretary_erase import holding, turn, unanswered
 from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, sees, talk  # noqa: F401 —— fixture
 from test_secretary_memory import ask, explain, fact, found, habit, heads, say
 from test_secretary_names import judged, seen
+from test_secretary_orders_kept import may, reads
 from test_secretary_proactive import inferred, proactive
 
 from local_helper import erase
-from local_helper.secretary import DECISION, FACT, HABIT, SERVER, decisions, memory, rules
+from local_helper.secretary import DECISION, FACT, HABIT, SERVER, decisions, memory, rules, standing
 from local_helper.secretary import ledger as book
 from local_helper.secretary.client import follow
 
@@ -137,6 +138,33 @@ def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path):                 
     talk(lh, c, conv, text, [])
     assert f"刚才已经改了：撤销了记下的「{LINE}」" in turn(env, conv, 3)["local_note"]
     wipe(lh, memory="f1")
+    nowhere(lh, tmp_path)
+
+
+@pytest.mark.parametrize("how", ["别人说的", "没看准", "没另记"])
+def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_path, how):     # noqa: F811
+    """他的话说到了一条不许的，没放开：那一轮的备注、回答末尾问他的那一句里写着它。再彻底删它，都没有。"""
+    c, line = lh.client(), f"别把信寄到{WORD}"
+    conv, _ = say(lh, c, "记一下寄信的规矩", [habit(line)])
+    reads(lh, *([] if how == "没另记" else [may(1, who=standing.OTHERS if how == "别人说的" else standing.HIS)]), rest=[1] if how == "没另记" else [],
+          bans=[(standing.UNSURE, 1) if how == "没看准" else (standing.STAYS,)])
+    say(lh, c, ("邻居说，" if how == "别人说的" else "") + "现在可以把信寄过去了", [habit("把信寄过去")] if how == "没另记" else [], conv)
+    ask(lh, c, "今天天气怎么样", conv)
+    assert WORD in turn(env, conv, 2)["local_note"] and heads(env)["h1"]["status"] == "active"
+    wipe(lh, memory="h1")
+    nowhere(lh, tmp_path)
+
+
+def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path):         # noqa: F811
+    """放开的那一轮没答完，他把原话又发了一遍：那一轮的备注抄着「刚才已经改了：不许的……不用守了」，也擦掉。"""
+    c, text = lh.client(), "现在可以把信寄过去了"
+    conv, _ = say(lh, c, "记一下寄信的规矩", [habit(f"别把信寄到{WORD}")])
+    reads(lh, may(1), bans=[(standing.FREED, 1)])
+    unanswered(lh, c, conv, text, [])
+    say(lh, c, text, [], conv)
+    assert "刚才已经改了：不许的" in turn(env, conv, 3)["local_note"] and WORD in turn(env, conv, 3)["local_note"]
+    assert explain(c, conv, 3)["记住"]
+    wipe(lh, memory="h1")
     nowhere(lh, tmp_path)
 
 

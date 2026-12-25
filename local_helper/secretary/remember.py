@@ -869,6 +869,7 @@ class Hear:
         self.shown: tuple[list[dict], list[dict], int] = ([], [], 0)     # 摘的时候给模型看过哪几条、里面不能发的是哪几条、照总账的哪一处（_run）
         self.bans: list[dict] = []                   # 记着的、他不许的几条（_run）
         self.about: list[dict] = []                  # 其中他这段话可能说到了的（_concerned），给模型看的先后
+        self.named: list[str] = []                   # 其中备注里引着的（_named），编号
         self.reading = standing.Reading("")          # 他叫助手以后照办的几处是谁的意思、现在算不算、有什么条件，about 的几条还守不守（_read）
         self.drops: list[dict] = []                  # 放开的几条（_released、_said_yes）；until：到那天才不用守了的
         self.until: date | None = None
@@ -1110,8 +1111,9 @@ class Hear:
             self._lent(line)
             self.told.append(f"- 他说的「{line}」没记：他不许的{self._named(self.about)}还照旧。请告诉他：要放开的话，说一声那一条不要了。")
 
-    @staticmethod
-    def _named(es: list[dict]) -> str:
+    def _named(self, es: list[dict]) -> str:
+        """备注里引着记着的这几条：编号记进这一轮的留底（quoted），以后彻底删哪一条，找得到这一轮的备注。"""
+        self.named += [e["id"] for e in es]
         return "、".join(f"「{e['line']}」" for e in es)
 
     def _released(self, day: date) -> None:
@@ -1190,8 +1192,15 @@ class Hear:
         with self.app.pool.connection() as conn:
             ids = [i for n in self.skip if (h := ledger.head(conn, AUDIT_REMEMBER, f"{self.conv}/{n}")) for i in h["payload"].get("dropped", [])]
             es = [e for i in ids if (e := memory.head(conn, HABIT, i))]
-            self.kept_in |= consent.recalled(es, erase.ledger_top(conn))
-        self.lines = [f"- 刚才已经改了：不许的{self._named(es)}不用守了。"] if es else []
+            self.kept_in |= consent.recalled(es, since := erase.ledger_top(conn))
+        if es:
+            self.lines, self.because = [f"- 刚才已经改了：不许的{self._named(es)}不用守了。"], self.because or "ban"
+            rec = {**self._begun_rec(), "quoted": self.named, "took_ms": 0}
+            try:
+                self.app.write([ledger.record(AUDIT_REMEMBER, self.audit, rec, ledger.now_ms())], since=since, conv=self.conv, message_id=self.message_id)
+            except Stale:                            # 查完、写以前有东西彻底删了：重新看
+                self.named = []
+                return self._freed_before()
         return bool(ids)
 
     def said_before(self, conn) -> list[Said]:
@@ -1378,12 +1387,15 @@ class Hear:
         if self.app._gone(conn, self.conv, self.message_id):
             raise Erased(self.conv)
 
+    def _begun_rec(self) -> dict:
+        """这一轮的留底，还什么都没看的样子。"""
+        return {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "copied": 0, "made": [], "same": [], "quoted": [], "after": None,
+                "model": self.app.ctx.vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None, **({} if self.stay is None else {"stay": self.stay})}
+
     def _run(self) -> None:
-        app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
+        app, t0 = self.app, time.monotonic()
         files, said = app.memory_files(), self.said()
-        rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "copied": 0, "made": [],
-               "same": [], "quoted": [], "after": self.open[0]["turn"] if self.open else None, "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None,
-               **({} if self.stay is None else {"stay": self.stay})}
+        rec = self._begun_rec() | {"after": self.open[0]["turn"] if self.open else None}
         with app.pool.connection() as conn:
             since = erase.ledger_top(conn)
             entries = memory.active(conn)
@@ -1411,6 +1423,7 @@ class Hear:
                 if erase.wiped(conn, since):
                     raise Stale(self.audit)
                 recs, sends = self._records(conn, items, said, rec, since), consent.now(conn)
+                rec["quoted"] = list(dict.fromkeys([*rec["quoted"], *self.named]))
                 memory.append(files, conn, [*recs, ledger.record(AUDIT_REMEMBER, self.audit, {
                     **rec, "took_ms": round((time.monotonic() - t0) * 1000)}, ledger.now_ms())])
                 self.kept_in |= consent.recalled([memory.head(conn, e["kind"], e["id"]) for e in self.made], since)
