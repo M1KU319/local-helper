@@ -256,5 +256,5 @@ def test_every_script_that_can_reach_a_database_goes_through_testdb_or_only_read
              if re.search(r"psycopg|make_pool|create_app|open_app|LOCAL_HELPER_DSN|\bbuild\(tmp", text)}
     only_reads = {name for name, text in reach.items() if 'conn.execute("SET TRANSACTION READ ONLY")' in text}
     assert only_reads == {f"scripts/{x}_stats.py" for x in ("name_scan", "names", "pseudonym")}
-    through = {name for name, text in reach.items() if re.search(r"^import (testdb|leak_eval)\b", text, re.M)}
+    through = {name for name, text in reach.items() if re.search(r"^import (testdb|leak_eval|errand_stage)\b", text, re.M)}
     assert set(reach) == only_reads | through
