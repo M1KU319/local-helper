@@ -489,7 +489,17 @@ async function unveil(step) {
 }
 
 const seeing = async (h) => clean(await h.evaluate(describe));
-const nameOf = (shot) => shot.lines.map((l) => /^\s*- '?heading "((?:[^"\\]|\\.)*)"/.exec(l)?.[1]).find((x) => x !== undefined) ?? shot.title;
+// 快照的一行：「- cell "名字" [ref=e5]: 里面的字」。字里有「: 」「 #」这样的，照 YAML 的写法外面多套一层引号：前半句整个套单引号（取来就拆掉，见 take），后半句套双引号
+const LINE = /^(\s*)- (\/?[a-z]+)(?: "((?:[^"\\]|\\.)*)"| (\/.*\/)(?= \[|:|$))?((?: ?\[[^\]]*\])*)(?:: ?(.*))?$/;
+const unquoted = (x) => whole(JSON.parse(`"${x.replace(/\\./g, (m) => (m === '\\x' ? '\\u00' : m))}"`));
+const single = (l) => l.replace(/^(\s*- )'((?:[^']|'')*)'(?=:|$)/, (_, a, b) => a + b.replaceAll("''", "'"));
+function parsed(l) {
+  const [, , role = '', quoted, bare, marks = '', rest = ''] = LINE.exec(l) ?? [], tail = /^"((?:[^"\\]|\\.)*)"$/.exec(rest);
+  return { role, name: quoted ? unquoted(quoted) : bare ?? '', said: tail ? unquoted(tail[1]) : rest, ref: /\[ref=(\w+)\]/.exec(marks)?.[1] };
+}
+// 这一行里网页上写着的字，和网页上一字不差。不是一行的开头（太长拆开的）原样
+const worded = (l) => { const { role, name, said } = parsed(l); return role ? [role[0] === '/' ? `${role}:` : '', name, said].filter(Boolean).join(' ') : l.trim(); };
+const nameOf = (shot) => shot.lines.filter((l) => /^\s*- heading /.test(l)).map(parsed).find((x) => x.name)?.name ?? shot.title;
 
 // 取一份整页的快照，不动 state：人看不见的字先拿掉，长的下拉先不让它列
 async function take(now) {
@@ -499,9 +509,9 @@ async function take(now) {
     dark = p;
     await step(p.evaluate(hush, LONG));
     await step(p.evaluate(veil, true));
-    const lines = whole(await step(p.ariaSnapshot({ mode: 'ai', timeout: LOAD }))).split('\n'), money = await step(p.evaluate(terms)), big = clean(await step(p.evaluate(heads))), rest = clean(await step(p.evaluate(unread)));
+    const lines = whole(await step(p.ariaSnapshot({ mode: 'ai', timeout: LOAD }))).split('\n').map(single), money = await step(p.evaluate(terms)), big = clean(await step(p.evaluate(heads))), rest = clean(await step(p.evaluate(unread)));
     // flat 拿来比前后两眼：ref 的编号、焦点在哪儿不算；表格一行、一格的名字是拿里面的字拼的，里面变没变另有几行说
-    return { lines, money, big, rest, flat: lines.map((l) => l.replace(/ ?\[(?:ref=\w+|active|cursor=pointer)\]/g, '').replace(/^(\s*- '?(?:row|cell|gridcell)) "(?:[^"\\]|\\.)*"(?=.*:$)/, '$1').trim()), title: whole((await step(tab.title())) ?? '', TITLE), url: address(await step(tab.url())), t: Date.now() };
+    return { lines, money, big, rest, flat: lines.map((l) => l.replace(/ ?\[(?:ref=\w+|active|cursor=pointer)\]/g, '').replace(/^(\s*- (?:row|cell|gridcell)) "(?:[^"\\]|\\.)*"(?=.*:$)/, '$1').trim()), title: whole((await step(tab.title())) ?? '', TITLE), url: address(await step(tab.url())), t: Date.now() };
   } finally { if (alive()) await unveil(step); }
 }
 
@@ -543,7 +553,7 @@ const unread = sent(function () {
 
 // 这一眼里说钱的句子，连里面有格子、按钮的 iframe（嵌进来的付款框）写着的
 async function sums({ lines, money }, { step }) {
-  const inner = new Map(lines.map((l) => /^\s*- '?(\w+).*\[ref=((f\d+)\w+)\]/.exec(l)).filter((m) => m && (m[1] === 'button' || INPUT.includes(m[1]))).map(([, , ref, frame]) => [frame, ref]));
+  const inner = new Map(lines.map((l) => /^\s*- (\w+).*\[ref=((f\d+)\w+)\]/.exec(l)).filter((m) => m && (m[1] === 'button' || INPUT.includes(m[1]))).map(([, , ref, frame]) => [frame, ref]));
   return [...new Set([...money, ...(await step(Promise.all([...inner.values()].map((r) => each(r, terms).then((x) => clean(x ?? [])).catch(soft([])))))).flat()])];
 }
 
@@ -553,7 +563,7 @@ async function look(now, shot) {
   shot ??= await take(now);
   const { lines } = shot, up = [];                                   // up：现在这一行外面套着的几层
   const found = lines.map((l) => {
-    const m = /^(\s*)- '?(\/?[a-z]+)(?: "((?:[^"\\]|\\.)*)")?(.*?)(?:\[ref=(\w+)\]|$)/.exec(l) ?? [], f = { indent: l.search(/\S/), role: m[2] ?? '', name: m[3] ? whole(JSON.parse(`"${m[3]}"`)) : '', ref: m[5], hand: l.includes('[cursor=pointer]') };
+    const { role, name, ref } = parsed(l), f = { indent: l.search(/\S/), role, name, ref, hand: l.includes('[cursor=pointer]') };
     while (up.length && up.at(-1).indent >= f.indent) up.pop();
     Object.assign(f, { quiet: Boolean(f.ref) && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role)), up: [...up] });
     f.in = f.quiet ? null : f.up.findLast((u) => u.quiet);           // 套在按钮、链接、格子里的一块：说的就是外面那一个
@@ -584,7 +594,7 @@ async function look(now, shot) {
     for (const u of found[n].up.toReversed()) {
       const a = found.indexOf(u); let b = a + 1; while (b < found.length && found[b].indent > u.indent) if (++b - a > 60) return '';
       const words = lines.slice(a + 1, b).filter((_, k) => { const x = found[a + 1 + k]; return a + 1 + k !== n && !INPUT.includes(x.role) && !x.up.some((y) => INPUT.includes(y.role)) && !x.bare && x.role !== '/url'; })
-        .map((l) => l.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').replace(/"((?:[^"\\]|\\.)*)"/, '$1').replace(/[:']+$/, '').replace(/\s+/g, ' ').trim()).filter((x, k, all) => x && all.indexOf(x) === k).join(' ');
+        .map(worded).filter((x, k, all) => x && all.indexOf(x) === k).join(' ');
       if (words) return words.length > 120 ? '' : `；旁边写着「${whole(words, 60)}」`;
     }
     return '';
@@ -604,7 +614,7 @@ async function look(now, shot) {
     const line = i.secret ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
     shown.push(line.replace(/(\[ref=\w+\])/, (r) => r + notes.map((x) => `[${x}]`).join('')));
   });
-  state.text = whole(plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, ''), TEXT);
+  state.text = whole(plain.map(worded).join('\n'), TEXT);
   cells.forEach(remember);
   saw(t.id, state.text.split('\n'), locks(), cells.map((i) => mine(keyOf(i))?.value).filter(Boolean), [state.page, ...state.heads, ...Object.values(state.items).filter((i) => i.role === 'button' && !i.unseen).map((i) => i.name || i.label)].map(dig));
   await step(settle(t.id)).catch(soft());      // 钥匙串这时候出错，不说成这一步没做；哪一个都还存着，没丢
@@ -699,7 +709,7 @@ function find({ text }) {
   const flat = (s) => s.normalize('NFKC').toLowerCase(), words = flat(text).split(/\s+/).filter(Boolean), { page } = view, top = `网址：${view.url}\n标题：${view.title}\n`, all = (s) => words.every((w) => s.includes(w));
   let hits = page.map((l) => flat(l.replace(/\[ref=\w+\]/g, ''))).flatMap((l, k) => (all(l) ? [[k, k]] : [])), split = '';
   if (!hits.length && /[^\s"':]/.test(words.join(''))) {           // 一句话里夹着加粗、链接的，表格的几格，快照里是挨着的几行：最多八行连起来看，空格不算
-    const said = page.map((l) => flat(l.replace(/\[[^\]]*\]/g, '').replace(/^\s*- '?\/?[a-z]+/, '')).replace(/[\s"':]+/g, '')), want = words.map((w) => w.replace(/["':]+/g, '')), run = (a, b) => { const s = said.slice(a, b).join(''); return want.every((w) => s.includes(w)); };
+    const said = page.map((l) => flat(worded(l)).replace(/[\s"':]+/g, '')), want = words.map((w) => w.replace(/["':]+/g, '')), run = (a, b) => { const s = said.slice(a, b).join(''); return want.every((w) => s.includes(w)); };
     hits = said.flatMap((_, k) => { if (!run(k, k + 8) || run(k + 1, k + 8)) return []; let e = k + 1; while (!run(k, e)) e++; return [[k, e - 1]]; });
     split = '，分在挨着的几行里';
   }
@@ -1115,7 +1125,7 @@ async function upload(args, now) {
   }
   await look(now, shot);
   const held = i.type === 'file' ? await step(h.evaluate((e) => (e.control ?? e).files?.[0]?.name ?? null)).catch(soft(null)) : null;
-  const lines = diff(before, view).more.map((k) => view.shown[k]?.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').trim()).filter(Boolean), shown = lines.find((l) => l.includes(stem)) ?? held;
+  const lines = diff(before, view).more.map((k) => view.shown[k]).filter(Boolean).map(worded).filter(Boolean), shown = lines.find((l) => l.includes(stem)) ?? held;
   const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = there(lines), bad = !fine && lines.find(no), coming = lines.find((l) => COMING.test(l));
   if (bad) return `不知道：${to}，网页上写着「${whole(bad, 200)}」，看着没传上，别当成传好了${news(before, g.input.ref)}`;
   if (!fine && (coming || waiting())) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
