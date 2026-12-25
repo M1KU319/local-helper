@@ -714,6 +714,8 @@ def is_once(said: str | None, which: str | None, text: str, flagged: bool, now: 
         raise Unclear("说的是从哪天起不用，那以前的还要")
     if since is not None or FOR_GOOD.search(t):
         return False
+    if plain.just_once(text, False):
+        return True
     if any(not d.bare for w in ws if w.kind == "D" for d in w.v):
         return True
     if _named(text, now, said) or re.search("[这那下]一?[次回]|期间", text):

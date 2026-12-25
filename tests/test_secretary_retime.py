@@ -206,6 +206,9 @@ def test_one_time_reminders(said, text, old, new):
     ("九点", None, "今天的药改到九点，以后再说", False, None),               # 「以后再说」不是以后都这样
     ("九点", "今天", "今天的药改到九点，往后再看", False, True),
     (None, None, "周五的药不用提醒了，以后的以后再说", False, None),
+    ("九点", None, "练琴就这一次改到九点", False, True),
+    ("九点", None, "练琴改到九点，别的不动", False, False),                  # 别的几条不动，这一条是改了
+    ("九点", None, "练琴改到九点，不是就这一次，以后都这样", False, False),
 ])
 def test_once_or_always(said, which, text, flagged, want):
     """话里说到某一天、某一次的，绝不当成整条：拿不准就问。"""

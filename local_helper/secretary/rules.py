@@ -276,7 +276,7 @@ def _about(x: str) -> str | None:
     t = m["t"] if (m := _ABOUT.fullmatch(x)) else ""
     if x.endswith(",") and m and not x[m.end("t"):].strip(",") and not _SOMETIME.search(t):          # 用逗号隔开的，要写明是哪一类：「周末休息，没说几点的……」的「休息」不是
         return None
-    if not 2 <= len(t) <= 20 or not re.fullmatch(r"[\w、·&+/]+", t) or _NOT_ABOUT.search(t) or re.search("[我他她它]", t) and not _SOMETIME.search(t):
+    if not 2 <= len(t) <= 20 or not re.fullmatch(r"[\w、·&+/]+", t) or _NOT_ABOUT.search(t) or re.search("[我她它]|(?<![吉维])他", t) and not _SOMETIME.search(t):
         return None
     return t if {w.kind for w in phrase.words(t, _ANY.date())} <= {"?", "-", "J"} else None
 

@@ -477,6 +477,8 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
               found: list[dict] = (), others: list[str] = ()) -> tuple[dict, str | None, str | None]:
     """他要的一处改动 → 这条提醒要改的几项；重复的改时间：只这一次还是以后每一次（scope），这一次改到什么时候、跳过了哪几次
     （corrections.of_reminder）。没说清：retime.Unclear。text：他的整句话；found：这一轮的几处改动；others：别的几条提醒的内容。"""
+    alone, ch = plain.just_once(text, ch["once"]), {**ch, "once": ch["once"] or plain.unchanged(text) == "usual"}          # 「平常的不变」：改的只是这一次
+    text = plain.changing(text)
     clocks = clocks.about((p.get("how") or {}).get("fits"), p.get("created_ms"))          # 建它的时候看过它是不是哪几条习惯说的那一类
     if ch["action"] == "retime" and ch["when"]:
         ch = _that_day(text, p, ch, now, clocks, found, real)
@@ -512,7 +514,7 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
     if ch["when"] is None:
         raise retime.Unclear("没说改到什么时候")
     if not p.get("repeat"):
-        return retime.one(ch["when"], text, p, now, clocks, real), None, None
+        return retime.one(ch["when"], text, p, now, clocks, real), corrections.ONCE if alone else None, None
     if retime.is_once(ch["when"], ch["which"], text, ch["once"], now, p["text"]):
         change, new = retime.once(ch["when"], ch["which"], text, p, now, clocks, then, real)
         return change, corrections.ONCE, day_time(new, now)
@@ -872,7 +874,7 @@ class Fix:
                 # 看的这一会儿它响了、在别处改了、取消了：算好的几项是照原来那一版算的，不能盖上去。整条取消不看时刻
                 stale = cur is None or cur["status"] != "active" or change != {"status": "cancelled"} and any(
                     cur.get(k) != p.get(k) for k in ("text", "due_ms", "repeat"))
-                c = None if stale else corrections.of_reminder(conn, cur, change, self.where(), ch["reason"], ledger.now_ms(), scope, after)
+                c = None if stale else corrections.of_reminder(conn, cur, change, self.where(), ch["reason"], ledger.now_ms(), scope, after, plain.unchanged(text) is not None)
             if c is None:
                 self._ask(rec, ch, *(("这一会儿刚变过", f"「{p['text']}」这一会儿刚响过，或者在别处改过、取消了，没改成。请他看一眼现在的样子，还要改再说。")
                                      if stale else (AS_IS, f"「{p['text']}」本来就是这样，没动。")))

@@ -70,6 +70,12 @@ def cited(d: dict) -> list[str]:
     return [r["id"] for r in d["refs"] if r["kind"] == "chat.habit"]
 
 
+def test_a_guitar_is_a_topic():
+    """「吉他」「维他命」里的「他」不是在说谁：哪一类事照样认得出，不会成了记着、不照着办。"""
+    assert rules.read("以后周末练吉他的提醒，没说几点就定在上午十一点") == {"kind": "time", "at": "11:00", "on": {"days": [5, 6], "about": "练吉他"}}
+    assert rules.read("吃维他命的提醒，没说几点的定在早上 8 点")["on"] == {"about": "吃维他命"} and rules.read("他的提醒，没说几点的定在早上 8 点") is None
+
+
 # ───────────── 平常的一条和例外 ─────────────
 
 def test_a_default_and_its_exception_are_both_in_force(lh, env):

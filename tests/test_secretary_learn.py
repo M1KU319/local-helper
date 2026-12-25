@@ -83,6 +83,46 @@ def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: b
     return got
 
 
+THE_REST = ["平常的不变", "别的照旧", "以后还是老样子", "其他不动"]
+
+
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("rest", THE_REST)
+def test_the_rest_stays_as_it_is_is_no_question(lh, env, rest, flagged):
+    """「浇花这条就这一次放到下午三点，平常的不变」：照办，不问；记成只这一次，不算以后的习惯，第二次也不问「以后都这样吗」。"""
+    c, conv, noon = lh.client(), uid(), datetime.now().astimezone().replace(hour=12, minute=0)
+    lh.local.answers[LEARN] = {"habit": "没说几点的提醒都定在下午 3 点"}
+    for what in ("给阳台的花浇水", "给楼道的花浇水"):
+        rid = remind(lh, c, conv, f"明天提醒我{what}", what, "明天")
+        talk(lh, c, conv, f"{what}这条就这一次放到下午三点，{rest}", [{"target": "r1", "action": "retime", "when": "下午三点", "once": flagged}])
+        k = corrs(env)[-1]
+        assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 15 and (k["action"], k["scope"], k["counts"]) == ("retime", "once", False)
+        c.reminder(rid, status="done")
+        lh.beat(noon)
+    assert not learns(env) and not lh.local.asked(LEARN)
+
+
+@pytest.mark.parametrize("rest", ["", *(f"，{x}" for x in THE_REST)])
+def test_just_this_once_of_a_repeated_one(lh, env, rest):
+    """重复的：就这一次的只挪这一次，规则不动；不看模型说没说是只这一次。"""
+    c, conv = lh.client(), uid()
+    rid = remind(lh, c, conv, "每天早上八点提醒我吃药", "吃药", None, repeat="每天早上八点")
+    talk(lh, c, conv, f"吃药就这一次放到下午三点{rest}", [{"target": "r1", "action": "retime", "when": "下午三点", "once": False}])
+    k = corrs(env)[-1]
+    assert (k["scope"], k["counts"]) == ("once", False) and head(env, rid)["repeat"]["text"].startswith("每天 08:00")
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 15
+
+
+@pytest.mark.parametrize("repeat", [None, "每天早上八点"])
+def test_the_rest_left_open_is_asked_about(lh, env, repeat):
+    """「平常的也看着办」：平常的要不要改没说清，不动，问他。"""
+    c, conv = lh.client(), uid()
+    rid = remind(lh, c, conv, f"{repeat or '明天'}提醒我吃药", "吃药", None if repeat else "明天", repeat=repeat)
+    was = head(env, rid)
+    talk(lh, c, conv, "吃药这一次放到下午三点，平常的也看着办", [{"target": "r1", "action": "retime", "when": "下午三点", "once": True}])
+    assert head(env, rid)["due_ms"] == was["due_ms"] and not corrs(env)
+
+
 def cancelled(lh, c, conv: str, what: str, reason: str | None) -> None:
     """说起一件事，它自己记下一条跟进，他在 App 里取消，说了原因（或没说）。"""
     lh.local.answers[INFERRED] = {"followups": [{"what": what, "when": "明天上午"}]}

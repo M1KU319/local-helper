@@ -260,6 +260,11 @@ _PAST = re.compile("过(?![去来期])")                             # 「取消
 # 「帮我看看能不能取消」「麻烦问一下能改到周三吗」：是去打听，不是吩咐
 _LOOK = re.compile("(?:帮我?|帮忙|请|麻烦|劳驾|替我|给我)[你您再先去来我]{0,3}(?:看看|问问|查查|[看问查瞧][一两]?[下眼]|确认|打听|核实|核对|了解)(?:一下|下|清楚)?")
 _GONE = re.compile(f"不(?:再|想|能|用|打算)?[{_DO}]|[{_DO}]不[了成]")   # 「那天我去不了」「我不去了」
+# 「平常的不变」「以后还是老样子」「别的照旧」「其他不动」：整小句说的只是别的都照原来的。usual：说的是这一条平常的那几次
+UNCHANGED = re.compile(f"(?:{_TURN})?(?:(?P<usual>平[常时]|以后|往后|今后)|别的|其[他它余]|剩下)(?:的|那?几[次条个]|每[次天周月]|提醒|事情?|时间|时候)*(?:都|也|就|还是|还|仍然?|依旧|按|照|跟|和|以前)*"
+                        f"(?:{KEEP['retime'].pattern}|老样子|原样|原来|一样)(?:不[变动改]|那样|的|了|吧|啦|啊|哈|就[行好])*")
+_JUST = "(?<!不)(?<!不是)[就只仅](?:是|有)?(?:改|动|挪|推|换|放)?[这那]一?[次回]"          # 「就这一次」「只改这一次」
+_USUAL = re.compile(f"(?:{_TURN})?平[常时]的")
 _WORDS = re.compile(_CHANGE)
 _EVERY = re.compile(_any(_CHANGE, "以后|往后(?![推挪移延])|今后|从此|每次|每回|开始|起|固定"))
 _REWORD = re.compile(_any(_CHANGE, "一句|一条|内容|应该是|问|问问|提一下|顺便|时候|的时候"))
@@ -393,6 +398,8 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
             continue
         if not strong or _OTHER.match(x) and any(d is not c for d in about) and KEEP[action].search(x):
             continue
+        if len(about) > 1 and re.fullmatch(_JUST + "(?:而已|吧|啊|的|哈)*", x):          # 「放到下午三点，只改这一次」
+            continue
         if done and gone(x, action):                          # 「看牙取消吧，医生说不用看了」：前面说过取消了，这是缘由
             continue
         # 「这两天不用提醒」：是吩咐，哪几天没说清由 retime.stray 去问。「看牙那天我去不了」：就是它自己的那天
@@ -418,7 +425,7 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
     if action in ("cancel", "undo") and not any(_names(c.text, line, act) for c in done) and (
             lost := next((c.text for c in about if c not in done and not _dropped(c.text, line, action, base, repeated)), None)):
         return Doubt(f"不知道是「{_topic(lost, line)}」，还是这一条不要了")
-    if lost := _around(cs, about, done, line, action, action != "retime" or turned):
+    if lost := _around(cs, about, done, line, action, action != "retime" or turned, base):
         return lost
     if action in ("retime", "reword"):                        # 「取快递改到八点，我老公已经取了」：不知道还要不要
         return next((c.text for c in about if c.a > done[0].a and c not in done and (_done(c.text, line, base, repeated) or repeated and _unless(c.text, line, base, True))), None)
@@ -478,6 +485,22 @@ def _spared(x: str, base: date, new: str) -> bool:
     return any(m[0] not in new for m in re.finditer("除[了去开]|[以之除]外|除(?!夕)[^,]{1,8}外", x))
 
 
+def unchanged(text: str) -> str | None:
+    """他还说了别的都照原来的（UNCHANGED）：说的是这一条平常的那几次，是 "usual"；说的是别的，是 "others"。没说：None。"""
+    said = [m for c in clauses(text)[1] if not c.asks and (m := UNCHANGED.fullmatch(c.text))]
+    return next(("usual" for m in said if m["usual"]), "others" if said else None)
+
+
+def changing(text: str) -> str:
+    """去掉说别的都照原来的那几小句（UNCHANGED）：「以后还是老样子」的「以后」不是新时间里的字。"""
+    return "".join(x for x in (text[slice(*k)] for k in clauses_at(text)) if not UNCHANGED.fullmatch(phrase.norm(x).strip(",.;!。")))
+
+
+def just_once(text: str, flagged: bool) -> bool:
+    """他说了这处改动只是这一次的：「就这一次」，平常的不变；只说了「这次」的，模型也这么看（flagged）才算。"""
+    return unchanged(text) == "usual" or bool(re.search(_JUST + "|[这那]一?[次回]" * flagged, phrase.norm(text)))
+
+
 def was(x: str, action: str) -> bool:
     """这一小句说的是以前改过、取消过（「看牙取消过一次了」）。"""
     return any(_PAST.match(x, m.end()) for m in ACT[action].finditer(x))
@@ -510,7 +533,7 @@ def _order(x: str, asks: bool, spans: list, words: re.Pattern, base: date, whole
     return x if _LOOK.search(bare) or re.search(f"{_MIGHT}|{_UNSETTLED}", bare) else f"{x}?" if asks and not polite else None
 
 
-def _around(cs: list[Clause], about: list[Clause], done: list[Clause], line: str, action: str, told: bool) -> str | None:
+def _around(cs: list[Clause], about: list[Clause], done: list[Clause], line: str, action: str, told: bool, base: date) -> str | None:
     """说缘由的那几小句里有没有假设、没定、别人说的、收回的、要留着的。told：话里有动手的字（没有的：「看牙周五三点，行吗」是在问）。"""
     first, lines, acted, its = done[0], {c.n for c in done}, {c.a for c in done}, {c.a for c in about}
     for i, c in enumerate(cs):
@@ -522,8 +545,10 @@ def _around(cs: list[Clause], about: list[Clause], done: list[Clause], line: str
             return m[0]
         if near and i + 1 < len(cs) and cs[i + 1].a in acted and _SAYS.search(x) and not _MINE.search(x):
             return x
-        if c.a not in its:
+        if c.a not in its or not c.asks and UNCHANGED.fullmatch(x):
             continue
+        if (m := _USUAL.match(x)) and rest(x[m.end():], _EVERY, base, (line,)):          # 「平常的也看着办」：平常的要不要也改，没说清
+            return x
         if near and (m := re.search(f"{_MIGHT}|{_UNSETTLED}", x)):
             return m[0]
         if near and c.a < first.a and _LOOK.fullmatch(x) and re.search(f"{_ASK}|能|可以|[吗么]$", first.text):

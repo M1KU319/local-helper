@@ -56,7 +56,7 @@ def record(d: dict | None, action: str, target: dict, before: str, after: str, w
     """一条更正记录（ledger.record，和改动同一批写）。target：{kind, id}；applied：这次改成的几项（撤销时先认它们还在）；
     restore：撤销时改回去的几项。on：指到哪个对话、哪一轮、哪条提醒（备忘）、哪条记忆——有挂的决定就照决定的抄，
     删除（erase.py）按这几项删决定的时候一起删到它。errand：办哪件事、哪一步照你的话重填的。
-    scope：重复的提醒改时间，只这一次（once）还是以后每一次（every）；别的是 null。"""
+    scope：改时间，只这一次（once）还是以后每一次（every，重复的才有）；没说的是 null。"""
     cid, p = str(uuid.uuid4()), (d or {}).get("payload") or {}
     link = {k: p.get(k) for k in ("conversation_id", "turn", "memo")} if d else on
     return ledger.record(CORRECTION, cid, {
@@ -102,11 +102,12 @@ def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict]]:
 
 
 def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: str | None, now: int,
-                scope: str | None = None, after: str | None = None) -> dict | None:
+                scope: str | None = None, after: str | None = None, alone: bool = False) -> dict | None:
     """改一条提醒（p：改以前的版本）。取消、到点以前改时间、改内容：一条更正记录；别的（推后、标完成、跳过、
     改成和原来一样的）：None。改内容的 applied、restore 只有 text，和改时间的几项不重叠：先后改了两样，撤销一样，另一样还在。
     在对话里说的改时间到点以后也写（“改了”要能撤销），只是不算数。
     重复的提醒在对话里改的时间（change 带 repeat，retime.py 算的）：scope 是只这一次还是以后每一次，没有的是跳过；
+    一次性的提醒，他说了就这一次的，scope 也是只这一次。alone：他说了别的都照原来的。这两样都不算数：不是以后都这样。
     after：这一次改到什么时候、跳过了哪几次。before 是原来的规则。applied、restore 是下一次和规则两项。"""
     if p["status"] != "active":
         return None
@@ -129,7 +130,7 @@ def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: st
     else:
         return None
     d = decision_of(conn, points=POINTS[action], reminder_id=p["reminder_id"])
-    counts = bool(d) and d["payload"]["basis"] in (*MINE, HIS) and early
+    counts = bool(d) and d["payload"]["basis"] in (*MINE, HIS) and early and not alone and scope != ONCE
     return record(d, action, {"kind": REMINDER, "id": p["reminder_id"], "line": p["text"]}, before, after, where, reason,
                   {k: p.get(k) for k in keys}, {k: {**p, **change}.get(k) for k in keys}, now, counts,
                   {"conversation_id": p["conversation_id"], "turn": p.get("turn"), "memo": p.get("memo")}, scope=scope)
@@ -179,9 +180,9 @@ def _timing(p: dict) -> str:
     """改时间改了什么：从 A 改到 B；重复的：从「每天 08:00」改成「每天 09:00」；这一次改到 B（跳过哪一次），以后还是每天 08:00。"""
     if p.get("scope") == ALWAYS:
         return f"从「{p['before']}」改成「{p['after']}」"
-    if p["action"] == SKIP or p.get("scope") == ONCE:
+    if p["action"] == SKIP or p.get("scope") == ONCE and "repeat" in p["applied"]:
         return f"{'跳过' if p['action'] == SKIP else '这一次改到 '}{p['after']}，以后还是{p['before']}"
-    return f"从 {p['before']} 改到 {p['after']}"
+    return f"从 {p['before']} 改到 {p['after']}" + ("（只这一次）" if p.get("scope") == ONCE else "")
 
 
 def what(p: dict) -> str:
