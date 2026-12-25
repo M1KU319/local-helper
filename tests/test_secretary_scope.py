@@ -428,6 +428,11 @@ def test_erasing_a_line_takes_the_reasons_that_quoted_it(lh, env):
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="h1"), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     assert env.scalar("SELECT count(*) FROM records WHERE payload::text LIKE %s", f"%{GEN}%") == 0
     assert at(env, rid) == "11:00" and c.memory()[0]["id"] == "h2"
+    keep(lh, c, STUDY)
+    (rid,) = remind(lh, c, "背单词", on(5), {"学习": "看不出"})
+    assert "看不出算不算「学习」" in timed(c, rid)["why"]
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="h3"), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
+    assert env.scalar("SELECT count(*) FROM records WHERE payload::text LIKE '%%学习%%'") == 0 and at(env, rid) == "11:00"
 
 
 # ───────────── 归纳“以后都这样吗”：还没带条件（learn.py，下一步做） ─────────────
