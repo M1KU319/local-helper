@@ -9,7 +9,7 @@
                                             （screen_descriptions | screen_summaries | voice_transcripts）
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
   local-helper model                        本地模型：服务上有哪几个、能做什么、加载着哪个，在用哪个（docs/模型接口.md）
-  local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启
+  local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启；开着 ./ask、./do 的时候不换
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
