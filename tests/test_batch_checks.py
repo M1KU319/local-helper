@@ -347,10 +347,8 @@ def test_an_errand_step_the_ledger_refuses_stops_the_errand(env, tmp_path, monke
     """办事的关卡：总账不收，当成没记进去，这一步不做；不当成送到了。"""
     monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
     monkeypatch.syspath_prepend(str(ERRAND))
-    import asking
     import gate
-    for m in (gate, asking):
-        monkeypatch.setattr(m, "RUN", tmp_path)
+    monkeypatch.setattr(gate, "RUN", tmp_path)
     monkeypatch.setattr(gate.httpx, "Client", lambda **kw: env.http)
     monkeypatch.setenv("LOCAL_HELPER_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("LOCAL_HELPER_TOKEN", env.w.headers["Authorization"].removeprefix("Bearer "))
