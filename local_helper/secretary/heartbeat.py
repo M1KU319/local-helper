@@ -51,7 +51,7 @@ MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
 UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
-OUT = tuple(c.__name__ for c in (ModelUnavailable, *ModelUnavailable.__subclasses__()))      # 后台活停着是因为模型：算模型的毛病，不另说后台活出错
+OUT = tuple(c.__name__ for c in (ModelUnavailable, *ModelUnavailable.__subclasses__()))      # 后台活说是模型用不了：再问模型一句，它也不成算模型的毛病，它答得了才算后台活停着
 HEALTH = ("model", "choice", "projector", "worker", "service")      # 系统检查看的几种毛病（outages.KINDS）
 SAID = 5               # 判断清单的一条时，带上清单最近说过的几条
 LIKE = 0.8             # 清单里新出现的一行，短的那一句里和一行刚不在了的一样的字超过这么多，就是改了几个字的那一行
@@ -347,7 +347,7 @@ class Health:
         seen: dict[str, datetime] = {}                   # 现在有的毛病 → 从什么时候起
         unsure: list[str] = []                           # 入口起来后第一眼就落后的投影器：正在处理还是停着，下一次才知道
         events: list[tuple[str, str, dict]] = []
-        out = False                                      # 后台活刚说过模型用不了
+        out: list[str] = []                              # 后台活刚说过模型用不了的
         app.catch_up()                                   # 投影器 chat 入口自己也跑：先追上，不算它停着
         with app.pool.connection() as conn:
             head = conn.execute("SELECT coalesce(max(seq), 0) AS m FROM records").fetchone()["m"]
@@ -365,7 +365,7 @@ class Health:
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
                 if st.get("error") and err_at and now - err_at < timedelta(minutes=15):
                     if st["error"].startswith(OUT):
-                        out = True
+                        out.append(f"worker:{name}")
                     else:
                         seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
             told = conn.execute("SELECT t->>'problem' AS key, t->>'until' AS until, t->'pushes' AS pushes FROM records r,"
@@ -411,8 +411,10 @@ class Health:
                 else:
                     app.ctx.vision.ping()
                     app.model_ok()
+                    seen |= {key: self.first.get(key, now) for key in out}      # 模型答得了，它却用不了（要用的状态页、数 token 坏了）：是后台活停着
             except ModelUnavailable as e:
                 app.model_failed(e)
+                unsure += out                            # 模型断着，后台活自己好没好看不见
         broken = {k: t for k, t in seen.items() if now - t >= PERSIST}
         if app.model_down is not None:
             key = app.model_down[2]

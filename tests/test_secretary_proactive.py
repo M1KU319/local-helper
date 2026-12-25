@@ -1613,6 +1613,76 @@ def test_a_model_that_answers_nothing_is_an_outage(env, tmp_path, how):
         s.server_close()
 
 
+@pytest.fixture()
+def health(env, tmp_path):
+    """真的一问一答的模型服务，后台活每次再试都把错写进状态：照真的那个客户端看状态、数 token。"""
+    s = Basalt(lambda model, body: {}, loaded=MISTRAL)
+    h = Lh(env, tmp_path, local_url=s.url)
+    t = local(2027, 3, 1, 10)
+    h.app.started, h.ctx.vision.choice = t - timedelta(hours=5), Choice(tmp_path / "choice.json", MISTRAL)
+
+    def beat(minutes: int) -> dict[str, tuple[int, int | None]]:
+        """这一次心跳以后，说过的每一条：{毛病: (从第几分钟起, 第几分钟好的)}。"""
+        now, error = t + timedelta(minutes=minutes), None
+        env.project()                                                      # 投影器都没停着
+        try:
+            h.ctx.vision.status(), h.ctx.vision.tokens("字")
+        except ModelUnavailable as e:
+            error = {"error": f"{type(e).__name__}：{e}", "error_at": now.isoformat()}
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE projections SET state = %s WHERE name = 'screen_descriptions'", (Jsonb(error or {}),))
+        h.beat(now)
+        since = lambda ms: ms and (ms - ledger.ms(t)) // 60_000            # noqa: E731
+        return {m["problem"]: (since(m["since_ms"]), since(m["fixed_ms"])) for m in outages(env)}
+    yield s, beat
+    h.stop()
+    s.shutdown()
+    s.server_close()
+
+
+WORKER = "worker:screen_descriptions"
+
+
+@pytest.mark.parametrize("how", ["状态里缺东西", "没有状态页", "数不了 token"])
+def test_background_work_stopped_while_the_model_still_answers(health, monkeypatch, how):
+    """模型一问就答，后台活要用的状态页、数 token 却用不了：看图描述、总结一直停着，和它出别的错一样说一次；好了改成好了的。"""
+    s, beat = health
+    real = s.status
+    if how == "状态里缺东西":
+        monkeypatch.setattr(s, "status", lambda: {k: v for k, v in real().items() if k != "loaded"})
+    else:
+        path, code = ("status", 404) if how == "没有状态页" else ("tokenize", 500)
+        s.heard = lambda n: setattr(s, "refuse", code if n.path.endswith(path) else None)
+    assert beat(0) == {}
+    assert beat(30) == beat(60) == {WORKER: (0, None)}
+    monkeypatch.undo()
+    s.heard, s.refuse = lambda n: None, None
+    assert beat(90) == {WORKER: (0, 90)}
+
+
+def test_background_work_that_only_just_met_an_outage_is_not_told(health):
+    """模型断过，刚好：后台活还留着断的时候的错，下一次再试就好了，不另说它。断着的时候说的是模型。"""
+    s, beat = health
+    s.refuse = 503
+    assert beat(0) == {} and beat(30) == {"model": (0, None)}
+    s.heard = lambda n: setattr(s, "refuse", None if n.path.endswith(("completions", "models")) else 503)       # 这一次心跳看见的：模型答了，错还在
+    assert beat(60) == {"model": (0, 60)}
+    s.heard, s.refuse = lambda n: None, None
+    assert beat(90) == {"model": (0, 60)}
+
+
+def test_a_model_that_goes_down_does_not_mend_the_background_work(health):
+    """说过后台活停着，模型后来也断了：看不见后台活好没好，那一条不说好了。"""
+    s, beat = health
+    s.heard = lambda n: setattr(s, "refuse", 500 if n.path.endswith("tokenize") else None)
+    assert beat(0) == {} and beat(30) == {WORKER: (0, None)}
+    s.heard, s.refuse = lambda n: None, 503
+    assert beat(60) == {WORKER: (0, None)}
+    assert beat(90) == {WORKER: (0, None), "model": (60, None)}
+    s.refuse = None
+    assert beat(120) == {WORKER: (0, 120), "model": (60, 120)}
+
+
 def test_long_messages_still_fit_the_model(lh, env):
     """他前面贴过几大段、后来又贴了几大段：给模型看的一共只有那么多字，短的整句留着，长的留头留尾、写着少了多少。"""
     c, conv, long = lh.client(), uid(), "头" + "编" * 19_000 + "尾"
