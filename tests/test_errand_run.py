@@ -270,7 +270,7 @@ def test_his_own_environment(tmp_path: Path, fakes: Fakes, his: dict, monkeypatc
     mask, *lines = (d / "env.txt").read_text().split("\n")
     env = dict(x.split("=", 1) for x in lines if "=" in x)
     assert (d / "do.txt").read_text() == "*||0077\n" and mask == "022"
-    assert {k: v for k, v in env.items() if "proxy" in k.lower()} == his and env["PATH"].startswith(f"{tmp_path / 'do'}:") and not [k for k in env if k.startswith("ERRAND_") or k in ("CLI_TITLE", "QWEN_RUNTIME_DIR")]
+    assert {k: v for k, v in env.items() if "proxy" in k.lower()} == his and env["PATH"].startswith(f"{tmp_path / 'do'}:") and not [k for k in env if k.startswith(("ERRAND_", "QWEN_")) or k == "CLI_TITLE"]
 
 
 def test_stopped_before_it_started(sh: Tool, fakes: Fakes) -> None:  # noqa: F811
