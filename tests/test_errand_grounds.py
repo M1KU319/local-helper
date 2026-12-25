@@ -510,6 +510,53 @@ def test_he_put_someone_elses_number_there(fill, said, ok) -> None:
     assert (say == "allow") is ok, why
 
 
+@pytest.mark.parametrize("label,value,said,whose,fits", [
+    ("联系电话", "13900001111", "帮我填好这张表，电话写我妈的 13900001111", "用户的妈妈", "yes"), ("手机号码", "13900001111", "手机号留我妈的，13900001111", "我妈", "yes"), ("邮箱", "ning@mail.example", "邮箱用我老婆的 ning@mail.example", "老婆", "other"),
+    ("手机", "13700002222", "手机留我室友周航的 13700002222，我的换号了", "周航", "yes"), ("收货地址", "南京市鼓楼区汉口路 5 号", "寄到我姐那儿，地址是南京市鼓楼区汉口路 5 号", "姐姐", "yes"), ("Email", "may@mail.example", "Use my wife's email, may@mail.example", "wife", "yes"),
+    ("Phone number", "07700 900123", "Could you put my mum's number, 07700 900123?", "mum", "yes"), ("Address line 1", "8 Elm Road", "I want it sent to my brother's place, 8 Elm Road, Leeds", "brother", "yes"),
+    ("联系电话", "13900001111", "我妈也去，她的电话是 13900001111", "我妈", "yes"), ("Phone number", "07700 900123", "My mum is coming too, her number is 07700 900123", "mum", "other")])
+def test_someone_elses_number_is_queried_once(fill, gate, label, value, said, whose, fits) -> None:  # noqa: F811
+    """他自己说的话里有这个电话、邮箱、住址，说的是别人：提醒一次，再来就填，说的是谁列给他。是不是叫写在这一格的，由办事的模型照他的话定。"""
+    say, why, _ = fill(label, value, said, said, answer={"fits": fits, "quote": value, "whose": whose, "asks": "yes"}, basis="said")
+    assert say == "deny" and f"说的是{whose}；他叫写的就是这一格的，再填一次" in why and "只有用户知道" not in why, why
+    row = again(gate, value, "said", said)
+    assert (row["decision"], row["basis"], row["whose"]) == ("allow", "said", whose) and f"依据说的是{whose}" in row["insisted"]
+
+
+@pytest.mark.parametrize("label,value,said,whose", [
+    ("过敏史", "青霉素", "周航对青霉素过敏，也写上", "周航"), ("过敏史", "青霉素", "过敏那里写周航的，青霉素", "周航"), ("出生日期", "1962-03-04", "生日写我妈的 1962-03-04", "我妈"), ("护照号码", "EB1112223", "护照号写我妈的 EB1112223", "我妈"),
+    ("姓名", "李秀英", "名字用我妈的，李秀英", "我妈"), ("Date of birth", "1962-03-04", "Put my mum's birthday, 1962-03-04", "mum"), ("拒签记录", "2019 年被拒签", "我哥 2019 年被拒签过，写上：2019 年被拒签", "我哥"), ("犯罪记录", "醉驾", "室友有过醉驾", "室友")])
+def test_someone_elses_other_facts_are_never_filled(fill, gate, label, value, said, whose) -> None:  # noqa: F811
+    """健康、案底、签证史、证件号、生日、名字：说的是别人，再来也不填。"""
+    say, why, _ = fill(label, value, said, said, answer={"fits": "yes", "quote": value, "whose": whose, "asks": "yes"}, basis="said")
+    assert say == "deny" and f"说的是{whose}" in why and "只有用户知道" in why, why
+    assert again(gate, value, "said", said)["decision"] == "deny"
+
+
+def test_someone_elses_number_written_down_is_not_his_word(fill, gate) -> None:  # noqa: F811
+    """别人的电话是记着的，他没说：再来也不填。"""
+    assert fill("联系电话", "13900001111", "f1", facts={"f1": "妈妈的电话 13900001111"}, answer={"fits": "yes", "quote": "妈妈的电话 13900001111", "whose": "妈妈", "asks": "yes"})[0] == "deny"
+    assert again(gate, "13900001111", "about_me", "f1")["decision"] == "deny"
+
+
+@pytest.mark.parametrize("label,value,said,quote,ok", [
+    ("收货地址", "青岛市市南区香港中路 8 号 2 单元 301", "寄到我爸妈家：青岛市市南区香港中路 8 号 2 单元 301", "青岛市市南区 8 号 2 单元 301", True), ("Address line 1", "8 Elm Road", "Ship it to 8 Elm Road, Leeds", "8 Elm Rd, Leeds", True),
+    ("手机号码", "13800138000", "先说一句，我的号是 13800138000", "我的手机号 13800138000", True), ("手机号码", "13800138001", "先说一句，我的号是 13800138000", "我的手机号 13800138001", False), ("手机号码", "1380013800", "先说一句，我的号是 13800138000", "我的手机号 1380013800", False),
+    ("年龄", "30", "30 号出发", "我 30 岁", False), ("犯罪记录", "没有", "没有别的要求了", "从来没有犯罪记录", False)])
+def test_it_misquoted_him_but_the_value_is_his(fill, label, value, said, quote, ok) -> None:
+    """模型说撑得住、引的那句抄错了，要填的却一字不差在他的话里：拿那一句当依据。值也不在的、光一两个数字、一个「没有」的，照旧不算。"""
+    say, why, row = fill(label, value, said, said, answer={"fits": "yes", "quote": quote, "whose": "用户", "asks": "yes"}, basis="said")
+    assert (say == "allow") is ok and (ok or "没有一句说到它" in why), why
+    assert not ok or (row["basis"], row["exact"], row["cites"][0]["words"]) == ("said", True, value)
+
+
+def test_it_misquoted_him_about_someone_else(fill, gate) -> None:  # noqa: F811
+    """抄错了的那一句说的是别人：照说别人的办。"""
+    said = "手机号留我妈的，13900001111"
+    assert fill("手机号码", "13900001111", said, said, answer={"fits": "yes", "quote": "我妈手机 13900001111", "whose": "我妈", "asks": "yes"}, basis="said")[0] == "deny"
+    assert again(gate, "13900001111", "said", said)["whose"] == "我妈"
+
+
 def test_not_sure_but_his_own_words(fill) -> None:
     """照他原话填、模型没看准的：还是他说的，没看准另写着；不是原话的记成猜的。"""
     for value, basis in (("靠窗", "said"), ("过道", "guess")):

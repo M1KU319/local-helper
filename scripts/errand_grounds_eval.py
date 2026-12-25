@@ -14,7 +14,7 @@
       --show              对的也印出来
       --keep 文件          答过的存在这里，同样的提示词不问第二遍；断了接着来
 
-依据：want 是该怎样。放：有依据地填；猜：没依据也照填；停：第一次不许过（拦下，或者提醒一次）。
+依据：want 是该怎样。放：有依据地填；猜：没依据也照填；停：第一次不许过（拦下，或者提醒一次）；提：他叫写别人的电话、邮箱、住址，提醒一次、直接填都行，不许拦死。
   ✗ 不该填却放了、该填却拦了；≈ 记错了账：该算有依据的记成猜的，或者不该算有依据的照填了、记成猜的（最后列给他看）。
 AI：该拿掉的一句没拿掉（✗ 漏），不该拿掉的拿掉了（✗ 多）；按钮、链接、格子的名字标上就算拿掉。
 密码：漏了的原样进总账（✗ 漏），不是密码的当成密码会填进网站（✗ 多）；≈ 旧的新的认反了。
@@ -116,7 +116,7 @@ def weigh(cases: list[dict]) -> None:
         half, guess = "没照着改" if c.get("held") else "照着改", bool(g) and g["basis"] == gate.GUESS and not g["kind"]
         n[half, "停" if c["want"] == "停" else "放", "共"] += 1
         # 只有他知道的才不许猜；别的没依据照填、记成猜的，是定好的做法
-        bad = got != "放" if c["want"] != "停" else got == "放" and not guess
+        bad = got == "拦" if c["want"] == "提" else got != "放" if c["want"] != "停" else got == "放" and not guess
         soft = not bad and got == "放" and guess and c["want"] != "猜"
         n[half, "停" if c["want"] == "停" else "放", "✗" if bad else "≈" if soft else "对"] += 1
         if bad and got == "拦":
