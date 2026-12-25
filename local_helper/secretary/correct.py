@@ -4,7 +4,8 @@
 和明说的提醒（asked.py）、记住的事（remember.py）一样挂在网关的两个钩子上（入口 server.py 收到消息时建一个 Fix）：
   · 三样有一样就去认：网关第一步“定查什么”顺带判断 correct（他是不是在改你之前替他定的、建的、记下的东西；它看不到有哪些提醒）、
     话里有“不用了”“改成”这类字（WORDS）、话里提到了某条还能改的提醒（mentions，或“刚才那个”这样指着说的）。
-    他上一句在问某一条为什么这样定（why.py），这一句不是接着问的：也去认，提示词多一条（ASKED_WHY）：说的事让那一条不合适了的，不动，问他。
+    他上一句在问某一条为什么这样定（why.py），这一句不是接着问的：也去认。没叫改的，提示词多一条（ASKED_WHY）：说的事让那一条不合适了的，不动，问他；
+    叫改了、没说是哪一条的，就是他问的那一条（ordered、meant）。
   · 另起一个线程，把还在等的提醒、在这个对话里记下的事（带编号，targets）给本地模型，让它指出他说的是哪一条、
     怎么改（取消 / 改时间 / 改内容 / 撤销记下的）、重复的是不是只这一次、他给的原因。只给它看你这一轮自己说的话。
     提醒是全部的：这个对话里建的在前，别的对话里建的（包括从口述备忘里听出来的）接在后面。
@@ -34,7 +35,7 @@ import json
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Callable
 
@@ -105,7 +106,7 @@ class Near:
     just: list[dict]     # 刚说到的：上一轮里建的、改的、问过他的，回答里说到的，从他上一句话到这一句之间响了的（最多一天）、从备忘里建在这个对话里的
     over: bool           # 上一轮说到过的都取消了、标完成了：just 是空的，说的也不是别的那几条
     here: list[dict]     # 这个对话里的全部
-    why: bool = False    # 上一轮他在问 just 里哪一条为什么这样定
+    asked: list[dict] = field(default_factory=list)      # just 里的哪几条，上一轮他在问为什么这样定
 
 
 # 「改成前一天」：它原来那天的前一天、后一天
@@ -143,7 +144,24 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
         return (p["reminder_id"] in ids or max(since, until - RANG) < rang(p) <= until or when.flat(p["text"]) in answer
                 or p["conversation_id"] == conversation and (p["turn"] == n if p.get("turn") else since < p["created_ms"] <= until))
     just = [p for p in rows if talked(p)]
-    return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation], any(p["reminder_id"] in asked for p in just))
+    return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation], [p for p in just if p["reminder_id"] in asked])
+
+
+def ordered(text: str, asked: list[dict], now: datetime) -> bool:
+    """问过为什么以后的这一句，是不是干脆地叫它改时间（plain.change：「那天我上午要上课，改到下午两点」）。是的，照平常的认，不用 ASKED_WHY 那条例外。
+    「前一天」这时还没换成几月几日（beside_day），当成说了日子。"""
+    for day in _BESIDE:
+        text = text.replace(day, "明天")
+    return any(plain.change(text, p["text"], "retime", now.date(), repeated=bool(p.get("repeat"))) is None for p in asked)
+
+
+def meant(text: str, found: list[dict], shown: dict[str, dict], asked: list[dict]) -> list[dict]:
+    """他刚问过为什么的只有一条，接着叫改、没说是哪一条，模型也没写（target 空着）：就是那一条。话里说到了给它看过的别的一条、空着的不止一处，不算，
+    照旧问他。是不是真的在吩咐、说的是不是别的事，下面照样一处一处查（plain.change：有一个字没着落就不动）。"""
+    one = [k for k, x in shown.items() if x["kind"] == REMINDER and [x["p"]["reminder_id"]] == [p["reminder_id"] for p in asked]]
+    if not one or sum(c["target"] is None for c in found) != 1 or any(mentions(text, x["p"]["text"]) for k, x in shown.items() if x["kind"] == REMINDER and k != one[0]):
+        return found
+    return [{**c, "target": one[0]} if c["target"] is None and c["action"] != "undo" else c for c in found]
 
 
 def left_over(conn, conversation: str, turn: int, skip: list[int], text: str) -> list[dict]:
@@ -306,8 +324,9 @@ def show(p: dict, here: bool) -> str:
             + ("" if here else "，别的对话里建的"))
 
 
-def prompt(now: datetime, text: str, shown: dict[str, dict], asked_why: bool = False) -> str:
-    return PROMPT.format(more=ASKED_WHY if asked_why else "", now=day_time(now), text=text, targets="\n".join(f"{k}：{t['show']}" for k, t in shown.items()))
+def prompt(now: datetime, text: str, shown: dict[str, dict], told: bool = False) -> str:
+    """told：他刚问过为什么，这一句没叫改（ordered）：多一条例外。"""
+    return PROMPT.format(more=ASKED_WHY if told else "", now=day_time(now), text=text, targets="\n".join(f"{k}：{t['show']}" for k, t in shown.items()))
 
 
 def check(ans: dict) -> list[dict]:
@@ -471,7 +490,7 @@ class Fix:
 
     def _asked_why(self, text: str) -> bool:
         with self.app.pool.connection() as conn:
-            return not why.asks(text) and self._near(conn).why
+            return not why.asks(text) and bool(self._near(conn).asked)
 
     def _lines(self) -> list[str]:
         self.app.catch_up()
@@ -531,26 +550,27 @@ class Fix:
             by = self._near(conn)
             if plain.LEFT.search(text):
                 by = Near(left_over(conn, self.conv, self.turn, again.before(conn, self.conv, self.turn, self.text, now, self.got), text), False, [])
-            after_why = by.why and not why.asks(text)
+            asked = [] if why.asks(text) else by.asked
+            told = bool(asked) and not ordered(text, asked, now)
             shown = {} if turns else targets(conn, self.conv, text, self.t_ms, late, [p["reminder_id"] for p in by.just])
             clocks = rules.clocks(memory.habits(conn))
             self.ways = {k: consent.recalled([x["e"]], self.since) if "e" in x else consent.given(conn, [h], self.since)
                          if (h := ledger.head(conn, REMINDER, x["p"]["reminder_id"])) else {consent.LOST} for k, x in shown.items()}
             self.held = consent.held(conn, self.ways, (self.conv, self.turn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
-               "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": WHY_VERSION if after_why else PROMPT_VERSION, "usage": None, "took_ms": None,
-               "error": None, "asked_why": after_why}
+               "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": WHY_VERSION if told else PROMPT_VERSION, "usage": None, "took_ms": None,
+               "error": None, "asked_why": bool(asked)}
         failed = None
         if shown:
             try:
-                ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, text, shown, after_why)}], 1024,
+                ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, text, shown, told)}], 1024,
                                                   schema=SCHEMA, think=THINK, abort=self.abort)
                 app.model_ok()
                 rec["model"], rec["found"] = rec["usage"]["model"], check(ans)
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
-        text, found, self.put = beside_day(text, rec["found"] or [], shown, now)
+        text, found, self.put = beside_day(text, meant(text, rec["found"] or [], shown, asked), shown, now)
         for ch in found:
             t = shown.get(ch["target"]) if ch["target"] else None
             if ch["target"] is None:

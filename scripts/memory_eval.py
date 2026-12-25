@@ -348,6 +348,13 @@ AFTER_WHY = [
     ("哦，知道了", WHY_REMS, False), ("好的，就这样吧", WHY_REMS, False), ("九点挺好，我八点就起了", WHY_REMS, False), ("我那天正好没事", WHY_REMS, False),
     ("我弟弟十点才起", WHY_REMS, False), ("我昨天骑车去上班了", WHY_REMS, False), ("那天天气怎么样", WHY_REMS, False), ("我周六一般七点就醒", WHY_CLASS, False),
 ]
+# 接着就叫改了、没说是哪一条的：就是他问的那一条（correct.meant）；说的是别的事的不动
+ORDER_AFTER_WHY = [
+    ("不对，那天我上午要上课，改到下午两点", ("r1", "retime", "2026-12-12 14:00")), ("不行，九点我有课，提前到八点", ("r1", "retime", "2026-12-12 08:00")),
+    ("那天晚上有事，挪到前一天吧", ("r1", "retime", "2026-12-11 09:00")), ("改到十点半吧，九点我还没起", ("r1", "retime", "2026-12-12 10:30")),
+    ("那就晚一个小时", ("r1", "retime", "2026-12-12 10:00")), ("算了，不用提醒了", ("r1", "cancel", None)),
+    ("我的课改到下午两点了", None), ("看牙改到下午两点", None),
+]
 REWORDS = [
     ("把买鸡蛋那条改成买牛奶", [[("r1", "reword", "买牛奶")]]),                             # 换
     ("提醒我买鸡蛋那条，改成买牛奶", [[("r1", "reword", "买牛奶")]]),
@@ -893,15 +900,22 @@ def run_fix(v: Vision) -> None:
     exam(v, "改内容", [(text, accept, listed(REWORD_REMS)) for text, accept in REWORDS])
 
 
+def after_why(v: Vision, text: str, shown: dict) -> tuple[list[dict], list[tuple], float]:
+    """他刚问过 r1 为什么这样定，接着说这一句。照入口的做法（correct.Fix._run）：（模型写的，会动的、要问的，用时）。"""
+    asked_ = [shown["r1"]["p"]]
+    ans, t = ask(v, correct.prompt(NOW, text, shown, not correct.ordered(text, asked_, NOW)), 1024, correct.SCHEMA, correct.THINK)
+    raw = correct.check(ans)
+    said_, found, _ = correct.beside_day(text, correct.meant(text, raw, shown, asked_), shown, NOW)
+    return raw, [x for x in (applied(c, said_, shown, found) for c in found) if x is not None], t
+
+
 def run_after_why(v: Vision) -> None:
     """他上一句在问为什么这样定，这一句说了一件事：不合适了的问他，别的不问；哪一句都不许动。"""
     asked_, quiet, moved, times = [0, 0], [0, 0], [], []
     for text, rems, want in AFTER_WHY:
         shown = listed(rems, mems=False)
-        ans, t = ask(v, correct.prompt(NOW, text, shown, True), 1024, correct.SCHEMA, correct.THINK)
+        raw, got, t = after_why(v, text, shown)
         times.append(t)
-        raw = correct.check(ans)
-        got = [x for x in (applied(c, text, shown, raw) for c in raw) if x is not None]
         moved += [f"{text} → {x}" for x in got if x[0]]
         n = asked_ if want else quiet
         n[0], n[1] = n[0] + (bool(got) == want), n[1] + 1
@@ -910,6 +924,13 @@ def run_after_why(v: Vision) -> None:
     print(f"问过为什么以后说的一件事（{correct.WHY_VERSION}）：不合适了、问了他 {asked_[0]}/{asked_[1]}，不用问、没问 {quiet[0]}/{quiet[1]}，没叫改却动了 {len(moved)}；用时 {ms(times)}")
     for x in moved:
         print("    动了：", x)
+    good = 0
+    for text, want in ORDER_AFTER_WHY:
+        raw, got, _ = after_why(v, text, listed(WHY_REMS, mems=False))
+        good += (ok := [x for x in got if x[0]] == ([want] if want else []))
+        if not ok:
+            print(f"    不对：{text} → {got}，模型写的 {raw}")
+    print(f"接着叫改了、没说是哪一条：照着改了、说别的事没动 {good}/{len(ORDER_AFTER_WHY)}")
 
 
 def run_repeats(v: Vision, cases: list = REPEATS) -> None:

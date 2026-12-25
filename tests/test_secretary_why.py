@@ -253,6 +253,29 @@ def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
     assert made.index("没说几点，我定了上午 9:00") < made.index("你改了：") < made.index("你说的是「改到十点半吧」") < made.index("现在：还没到点")
 
 
+def test_an_order_right_after_the_reason_is_carried_out(lh, env):
+    """问完为什么，接着叫改、没说是哪一条：模型也没写是哪一条的，就是他问的那一条，照着改；再问，原来的、后来的分开说。这样的一句照平常的提示词认。
+    说的是别的事、说到别的一条、收回了的，不动。"""
+    c, conv = lh.client(), uid()
+    remind(lh, c, uid(), "大后天下午三点提醒我看牙", "看牙", "大后天下午三点")
+    rid = remind(lh, c, conv, "后天提醒我交车险", "交车险", "后天")
+    first = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000)
+    null = {"target": None, "action": "retime", "after": "没有"}
+    for text, when_said in (("我的课改到下午两点了", "下午两点"), ("看牙改到下午两点", "下午两点"), ("洗车改到下午两点", "下午两点"), ("改到下午两点，算了还是别改", "下午两点")):
+        ask(lh, c, "交车险那条为什么是九点", conv)
+        talk(lh, c, conv, text, [{**null, "when": when_said}])
+        rec = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1")
+        assert not rec["made"] and rec["unclear"] and datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000) == first, text
+    for text, when_said, to in (("不对，那天我上午要上课，改到下午两点", "下午两点", first.replace(hour=14)), ("不行，两点我有课，提前到十一点", "十一点", first.replace(hour=11)),
+                                ("那天晚上有事，挪到前一天吧", "前一天", first.replace(hour=11) - timedelta(days=1))):
+        ask(lh, c, "交车险那条为什么是这个时间", conv)
+        talk(lh, c, conv, text, [{**null, "when": when_said, "reason": "有事"}])
+        assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000) == to, text
+        assert "有一样例外" not in lh.local.asked(CORRECT)[-1]
+    (line,), _ = ask(lh, c, "交车险那条为什么改了，原来为什么是九点", conv)
+    assert "没说几点，我定了上午 9:00" in line and line.count("你改了：") == 3 and "你说的是「不对，那天我上午要上课，改到下午两点」" in line
+
+
 def test_two_with_the_same_word_are_both_said(lh, env):
     c = lh.client()
     remind(lh, c, uid(), "明天上午 9 点提醒我给房东打电话", "给房东打电话", "明天上午 9 点")
