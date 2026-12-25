@@ -13,7 +13,7 @@ from typing import NamedTuple
 from . import phrase
 from .plain import agrees
 
-_MARK = re.compile(r"\s*（\s*([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日起(不是了)?\s*）\s*$")
+_MARK = re.compile(r"(?<!\s)\s*+（\s*([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日起(不是了)?\s*）\s*$")
 
 
 def today() -> date:
