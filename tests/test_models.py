@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from basalt import MISTRAL, QWEN, Basalt, status
+from basalt import MISTRAL, MODELS, QWEN, Basalt, status
 from conftest import DSN, note, serving
 from test_screen_descriptions import Clock, shot
 
@@ -391,6 +391,40 @@ def test_the_background_gives_way_while_he_waits(env, tmp_path, basalt, monkeypa
     assert w.step() == GIVE
     env.w.upload([{"source": ERRAND, "kind": "errand.run", "ext_id": "r1", "t_event_ms": ledger.now_ms(), "t_captured_ms": ledger.now_ms(), "payload": {"state": "over"}}])
     assert w.step() == 0 and len(asked(basalt)) == 3                                 # 办完了：接着做
+
+
+@pytest.fixture
+def switched_midway(env, tmp_path, monkeypatch, basalt) -> Worker:
+    """后台活问到一半断了，再问以前他换成了上下文短的型号。"""
+    monkeypatch.setitem(MODELS, MISTRAL, (20_000, MODELS[MISTRAL][1]))
+    basalt.loaded = QWEN
+    v = choosing(tmp_path, basalt, QWEN)
+    real = v.ping
+    monkeypatch.setattr(v, "ping", lambda: (setattr(basalt, "refuse", None), v.choice.use(MISTRAL), real()))      # 断了以后先发极小的请求：这一会儿换的
+    basalt.heard = lambda n: n.path.endswith("completions") and v.model == QWEN and setattr(basalt, "refuse", 503)
+    return working(env, v)
+
+
+def test_a_description_asked_again_after_a_switch_fits_the_new_model(env, switched_midway, basalt):
+    """看图描述再问的那一次照新的型号重新放，不把给原来那个写的长提示原样发给它；记的是真写了它的那个。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "编的 App", "窗口", "\n".join(f"第 {i} 行编的字" for i in range(3000)), withheld=True)])
+    env.project()
+    with env.pool.connection() as conn:
+        (seg,) = describe.todo(conn, switched_midway.clock())
+    assert switched_midway._describe(seg)
+    assert env.scalar("SELECT model FROM screen_descriptions") == MISTRAL and "放不下" in str(basalt.asked[-1])
+
+
+def test_a_summary_asked_again_after_a_switch_fits_the_new_model(monkeypatch, switched_midway, basalt):
+    """总结也是。"""
+    seg = lambda m: {"t_start": Clock(f"2026-12-08T13:{m:02d}:00").t, "t_end": Clock(f"2026-12-08T13:{m:02d}:30").t, "app": "编的 App", "window_name": "窗口",      # noqa: E731
+                     "what": f"第 {m} 件" + "长" * 900, "details": [], "frame_seqs": [1]}
+    hour = summary.Hour("mac:screen", Clock("2026-12-08T13:00:00").t, timezone.utc, [seg(m) for m in range(20)])
+    monkeypatch.setattr(summary, "store", lambda conn, row: kept.append(row) or False)
+    kept = []
+    switched_midway._summarize(hour)
+    (row,) = kept
+    assert (row["error"], row["model"]) == (None, MISTRAL) and "段更短的没列" in str(basalt.asked[-1])
 
 
 def test_another_or_no_model_loaded_is_put_right(env, tmp_path):
