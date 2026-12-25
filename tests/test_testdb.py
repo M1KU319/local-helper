@@ -333,7 +333,7 @@ def test_nothing_else_clears_or_drops_a_database():
              if not (m[0].startswith("TRUNCATE ") and name.startswith("local_helper/projections/"))
              and not (name == "local_helper/sql/028_append_only.sql" and m[0] == "TRUNCATE ON")
              # 编的三个星期（life_clock.py）只动自己的那个 schema：拨过的钟
-             and not re.match(r"(?i) (?:if exists )?life\b", text[m.end():])
+             and not (m[0] == "TRUNCATE life.clock" or re.match(r" IF (?:NOT )?EXISTS life\b", text[m.end():]))
              and not name == "tests/test_end_to_end.py"]                            # 那里试的是触发器拦不拦得住
     assert found == []
     for name, text in sources("tests", "scripts", "collectors", "errand", "app", "local_helper"):

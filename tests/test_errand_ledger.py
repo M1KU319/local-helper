@@ -168,7 +168,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     [row] = page["decisions"]
     assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：办完了，填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 3 次，按了「提交申请」")
     assert {k: v for k, v in row["errand"].items() if k != "verdict"} == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 8, "guessed": 1, "corrected": 1, "asked": 3,
-                                                                       "pressed": ["提交申请"], "over": True, "said": SAID}
+                                                                       "pressed": ["提交申请"], "unsure": [], "over": True, "said": SAID}
     v = row["errand"]["verdict"]
     assert (v["verdict"], v["missing"], v["why"]) == ("办完了", [], []) and v["requirements"][1] == {"id": "r2", "text": "交上去", "status": "satisfied",
                                                                                                 "reason": "第 13 步按「提交申请」，你点了头"}

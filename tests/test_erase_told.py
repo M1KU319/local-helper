@@ -11,22 +11,40 @@ import pytest
 from conftest import DSN, note
 from late import everywhere
 from test_erase import fake_screenpipe
-from test_errand_ledger import RUN, cell, ledger, put_in  # noqa: F401 —— fixture（ledger：errand_lh 用它）
+from test_errand import SITE
+from test_errand_ledger import RUN, ledger, rows  # noqa: F401 —— fixture（ledger：errand_lh 用它）
 from test_errand_ledger import lh as errand_lh  # noqa: F401 —— fixture
-from test_secretary import uid
+from test_secretary import Lh, uid
 from test_secretary_erase import heard, holding, preview, run, the_memo, turn
 from test_secretary_learn import lh, remind, talk  # noqa: F401 —— fixture
 
 from local_helper import erase
 from local_helper.cli import main
-from local_helper.secretary import INBOX, cli
+from local_helper.secretary import INBOX, cli, errands
 
 PASSPORT = "护照号码 EA1234567，2030 年到期"
 OLD = "2026-12-01T08:00:00"
+PAGE = {"state": "done", "url": f"https://{SITE}/apply", "site": SITE, "title": "签证申请", "page": "提交", "group": "", "on": None, "new_site": None, "why": None,
+        "kind": None, "note": None, "insisted": None, "model": "编的模型", "prompt": "errand-2"}
 
 
 def old(t: str) -> datetime:
     return datetime.fromisoformat(t).astimezone()
+
+
+def cell(on: str, value: str, basis: str = "said", **more) -> dict:
+    return PAGE | {"do": "fill", "on": on, "cell": f"提交|{on}", "value": value, "basis": basis, "source": "照这个填", "cites": [], "exact": True} | more
+
+
+def put_in(lh: Lh, *payloads: dict, kind: str = "errand.step", at: str = "t", start: int = 1) -> list[dict]:
+    """一条一条记进总账，等秘书后台读完、投影器跑完。回总账里的这几条。"""
+    now = int(time.time() * 1000)
+    lh.env.w.upload([{"source": "mac:errand", "kind": kind, "ext_id": f"{RUN}/{at}{n}", "t_event_ms": now + n, "t_captured_ms": now + n, "tz_offset_min": 0,
+                      "payload": {"errand": RUN, **p}} for n, p in enumerate(payloads, start)])
+    lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    lh.env.project()
+    assert lh.scalar("SELECT count(*) FROM projection_errors") == 0
+    return rows(lh, kind)
 
 
 def cites(seq: int, line: str = PASSPORT) -> dict:

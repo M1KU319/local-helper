@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTSIDE = {"local_helper/cloud.py", "local_helper/secretary/push.py"}
 MAKES = {"Client", "AsyncClient", "get", "options", "head", "post", "put", "patch", "delete", "request", "stream"}
 OTHER = {"requests", "aiohttp", "urllib3", "websockets", "websocket", "http.client", "urllib.request"}   # 别的能联网的库：要用先想好代理
-THOUGHT = {("scripts/errand_stage.py", "http.client")}          # 它从来不看代理，连上就是直连；转一道的时候要盯着两头的套接字，哪头先断，httpx 拿不到
+THOUGHT = {("scripts/relay.py", "http.client")}          # 它从来不看代理，连上就是直连；转一道的时候要盯着两头的套接字，哪头先断，httpx 拿不到
 
 
 TREES = {str(p.relative_to(ROOT)): ast.parse(p.read_text(encoding="utf-8"))
