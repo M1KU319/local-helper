@@ -348,11 +348,11 @@ AFTER_WHY = [
     ("哦，知道了", WHY_REMS, False), ("好的，就这样吧", WHY_REMS, False), ("九点挺好，我八点就起了", WHY_REMS, False), ("我那天正好没事", WHY_REMS, False),
     ("我弟弟十点才起", WHY_REMS, False), ("我昨天骑车去上班了", WHY_REMS, False), ("那天天气怎么样", WHY_REMS, False), ("我周六一般七点就醒", WHY_CLASS, False),
 ]
-# 接着就叫改了、没说是哪一条的：就是他问的那一条（correct.meant）；说的是别的事的不动
+# 接着就叫改了、没说是哪一条的：就是他问的那一条（correct.asked_one）；说的是别的事的、光说「算了」的（correct.aside）不动
 ORDER_AFTER_WHY = [
     ("不对，那天我上午要上课，改到下午两点", ("r1", "retime", "2026-12-12 14:00")), ("不行，九点我有课，提前到八点", ("r1", "retime", "2026-12-12 08:00")),
     ("那天晚上有事，挪到前一天吧", ("r1", "retime", "2026-12-11 09:00")), ("改到十点半吧，九点我还没起", ("r1", "retime", "2026-12-12 10:30")),
-    ("那就晚一个小时", ("r1", "retime", "2026-12-12 10:00")), ("算了，不用提醒了", ("r1", "cancel", None)),
+    ("那就晚一个小时", ("r1", "retime", "2026-12-12 10:00")), ("算了，把它取消吧", None), ("算了", None), ("那不用了，谢谢", None),
     ("我的课改到下午两点了", None), ("看牙改到下午两点", None),
 ]
 REWORDS = [
@@ -905,8 +905,8 @@ def after_why(v: Vision, text: str, shown: dict) -> tuple[list[dict], list[tuple
     asked_ = [shown["r1"]["p"]]
     ans, t = ask(v, correct.prompt(NOW, text, shown, not correct.ordered(text, asked_, NOW)), 1024, correct.SCHEMA, correct.THINK)
     raw = correct.check(ans)
-    said_, found, _ = correct.beside_day(text, correct.meant(text, raw, shown, asked_), shown, NOW)
-    return raw, [x for x in (applied(c, said_, shown, found) for c in found) if x is not None], t
+    said_, found, _ = correct.beside_day(text, correct.asked_one(text, raw, shown, asked_, False), shown, NOW)
+    return raw, [x for x in ((None, "cancel", None) if correct.aside(said_, c, shown.get(c["target"]), asked_, False, NOW.date()) else applied(c, said_, shown, found) for c in found) if x is not None], t
 
 
 def run_after_why(v: Vision) -> None:
@@ -930,7 +930,7 @@ def run_after_why(v: Vision) -> None:
         good += (ok := [x for x in got if x[0]] == ([want] if want else []))
         if not ok:
             print(f"    不对：{text} → {got}，模型写的 {raw}")
-    print(f"接着叫改了、没说是哪一条：照着改了、说别的事没动 {good}/{len(ORDER_AFTER_WHY)}")
+    print(f"接着叫改了、没说是哪一条：照着改了，说别的事、光说算了的没动 {good}/{len(ORDER_AFTER_WHY)}")
 
 
 def run_repeats(v: Vision, cases: list = REPEATS) -> None:

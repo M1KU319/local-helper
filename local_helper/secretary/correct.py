@@ -5,7 +5,7 @@
   · 三样有一样就去认：网关第一步“定查什么”顺带判断 correct（他是不是在改你之前替他定的、建的、记下的东西；它看不到有哪些提醒）、
     话里有“不用了”“改成”这类字（WORDS）、话里提到了某条还能改的提醒（mentions，或“刚才那个”这样指着说的）。
     他上一句在问某一条为什么这样定（why.py），这一句不是接着问的：也去认。没叫改的，提示词多一条（ASKED_WHY）：说的事让那一条不合适了的，不动，问他；
-    叫改了、没说是哪一条的，就是他问的那一条（ordered、meant）。
+    叫改了、没说是哪一条的，就是他问的那一条（ordered、asked_one）。
   · 另起一个线程，把还在等的提醒、在这个对话里记下的事（带编号，targets）给本地模型，让它指出他说的是哪一条、
     怎么改（取消 / 改时间 / 改内容 / 撤销记下的）、重复的是不是只这一次、他给的原因。只给它看你这一轮自己说的话。
     提醒是全部的：这个对话里建的在前，别的对话里建的（包括从口述备忘里听出来的）接在后面。
@@ -36,7 +36,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from .. import erase
@@ -162,7 +162,7 @@ def ordered(text: str, asked: list[dict], now: datetime) -> bool:
     return any(plain.change(text, p["text"], "retime", now.date(), repeated=bool(p.get("repeat"))) is None for p in asked)
 
 
-def meant(text: str, found: list[dict], shown: dict[str, dict], asked: list[dict], drop: bool) -> list[dict]:
+def asked_one(text: str, found: list[dict], shown: dict[str, dict], asked: list[dict], drop: bool) -> list[dict]:
     """他刚问过为什么的只有一条，接着叫改时间、改内容，没说是哪一条，模型也没写（target 空着）：就是那一条。话里说到了给它看过的别的一条、空着的不止一处，
     不算，照旧问他。取消不算：没说是哪一条的，问他；正问着他是不是不要这一条（drop）、他说不要的，才是它。
     是不是真的在吩咐、说的是不是别的事，下面照样一处一处查（plain.change：有一个字没着落就不动）。"""
@@ -176,6 +176,14 @@ def meant(text: str, found: list[dict], shown: dict[str, dict], asked: list[dict
 def clear(drop: bool) -> str:
     """问过为什么以后，有哪几个字的，说的是不要这一条，不是不想问了（plain.aside）。正问着他是哪一样的，「不要」是在答。"""
     return "取消|删|不要" if drop else "取消|删"
+
+
+def aside(text: str, ch: dict, t: dict | None, asked: list[dict], drop: bool, base: date) -> dict | None:
+    """他刚问过为什么的那一条，模型说要取消，他说的只是「算了」「那不用了」（plain.aside）：是哪一条，不动，问他。t：模型指的那一条，没指的是 None。"""
+    if ch["action"] != "cancel":
+        return None
+    p = next((p for p in asked if t and t["kind"] == REMINDER and p["reminder_id"] == t["p"]["reminder_id"] or ch["target"] is None and len(asked) == 1), None)
+    return p if p and plain.aside(text, p["text"], base, clear(drop)) else None
 
 
 def left_over(conn, conversation: str, turn: int, skip: list[int], text: str) -> list[dict]:
@@ -584,11 +592,10 @@ class Fix:
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
-        text, found, self.put = beside_day(text, meant(text, rec["found"] or [], shown, asked, by.drop), shown, now)
+        text, found, self.put = beside_day(text, asked_one(text, rec["found"] or [], shown, asked, by.drop), shown, now)
         for ch in found:
             t = shown.get(ch["target"]) if ch["target"] else None
-            if ch["action"] == "cancel" and (p := next((p for p in asked if t and t["kind"] == REMINDER and p["reminder_id"] == t["p"]["reminder_id"] or ch["target"] is None and len(asked) == 1), None)) \
-                    and plain.aside(text, p["text"], now.date(), clear(by.drop)):
+            if p := aside(text, ch, t, asked, by.drop, now.date()):
                 self.touched.append(p["reminder_id"])
                 self._ask(rec, ch, plain.ASIDE, f"「{p['text']}」没动：他刚问过这一条为什么，{plain.ASIDE}。请问他一句，不要说已经取消了。")
             elif ch["target"] is None:
