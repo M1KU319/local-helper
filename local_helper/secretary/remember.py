@@ -60,7 +60,7 @@ from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text, plain
 from ..pseudonym import PERSONS
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, REMINDER, SOURCE, again, consent, corrections, decisions, ledger, memory, people, period, phrase, rules, standing, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, REMINDER, again, consent, corrections, decisions, ledger, memory, people, period, phrase, rules, standing, when
 from .plain import (JOT, PEOPLE, SOMEONE, WHO, Part, agrees, alone, always, as_written, bare_value, before_handed, between, borrowed, clauses_at, clauses_of, codes, copied, core, dated, declines, denied, disown, himself,
                     inside, is_reminder, joined, kin, lent, mentions, missed, myself, near, nearest, opened, others, owner, parts, persons, picks, refs, sentence, tells, that_day, there, to_note, to_remind, undated)
 from .plain import his as in_his
