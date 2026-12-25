@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from psycopg import Connection
 
 from ..projections import errand as work
-from . import CORRECTION, DECISION, REMINDER, SERVER, SOURCE, ledger, when
+from . import CORRECTION, DECISION, FACT, HABIT, REMINDER, SERVER, SOURCE, ledger, when
 from .when import day_time
 
 CANCEL, RETIME, SKIP, REWORD, UNDO, EDIT, REMOVE, REFILL = "cancel", "retime", "skip", "reword", "undo", "edit", "remove", "refill"
@@ -75,28 +75,58 @@ ORIGIN = {"asked": "你明说要提醒的", "heard": "我从口述备忘里听�
 ENDED = timedelta(days=14)      # 响过的、办完的、取消的，这么久以内动过的还列
 
 
-def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict]]:
-    """他的提醒清单，给本地模型看：[(编号, 一行, 是哪条记录 {kind, seq, t})]。还没到点的全部，再加最近响过、办完、取消的，每样按到点的先后。
-    状态写在最前面，时间带星期。"""
-    rows = conn.execute("SELECT c.reminder_id AS id, r.seq, r.t_event, r.payload, r.t_captured FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
+STATES = WAITING, UNSAID, RANG, DONE, PUT_AWAY, CANCELLED = (
+    "还没到点", "到点了还没说", "到点提醒过", "办完了", "我自己收起来的，你没说办完", "取消了")
+
+
+def ref(r: dict) -> dict:
+    """总账的一行 → 用到的资料里的一项（网关的 found）。"""
+    return {"kind": r["kind"], "seq": r["seq"], "t": r["t_event"].isoformat()}
+
+
+def causes(conn: Connection, ids: list[str]) -> dict[tuple[str, str], dict]:
+    """这几条提醒最后一次压着没说（held）、它自己收起来（closed）的那条决定：{(提醒, point): 总账的一行}。"""
+    return {(r["payload"]["reminder_id"], r["payload"]["point"]): r for r in conn.execute(
+        "SELECT seq, ext_id, kind, t_event, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+        " AND payload->>'point' IN ('held', 'closed') AND payload->>'reminder_id' = ANY(%s) ORDER BY seq", (SOURCE, DECISION, SERVER, ids))}
+
+
+def state(p: dict, now: datetime, told: dict[tuple[str, str], dict]) -> tuple[str, str, dict | None]:
+    """一条提醒现在怎么样：（状态，后面跟的那一句，说得出原因的那条决定）。told：causes。
+    它自己收起来的不是「办完了」：你没说过。到点了还压着的不是「还没到点」。重复的响完最后一次的，办没办你没说。"""
+    at = lambda ms: _day(ms, p, now)                          # noqa: E731
+    rang = p["fired_ms"] and at(p["fired_ms"])
+    if p["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"]):
+        if p["due_ms"] <= ledger.ms(now):
+            d = told.get((p["reminder_id"], "held"))
+            return UNSAID, f"该在 {at(p['due_ms'])} 说", d if d and d["payload"]["detail"]["due_ms"] == p["due_ms"] else None     # 改时间以前压过的那一次不算
+        return WAITING, ((f"{p['repeat']['text']}提醒，下一次 " if p.get("repeat") else "定在 ") + at(p["due_ms"])
+                         + (f"，上一次提醒是 {rang}" if rang else "" if p.get("repeat") else " 提醒")), None
+    if p["status"] == "active":
+        return RANG, f"{rang}，办没办他没说", None
+    if p.get("done_by") == "repeat_end":
+        return RANG, f"最后一次是 {rang}，后面没有了，办没办他没说", None
+    said = f"{rang} 提醒过" if rang else f"本来定在 {at(p['due_ms'])}"
+    if p["status"] == "cancelled" or not p.get("done_by"):
+        return CANCELLED if p["status"] == "cancelled" else DONE, said, None
+    return PUT_AWAY, said, told.get((p["reminder_id"], "closed"))
+
+
+def reminders(conn: Connection, now: datetime, why: bool = True) -> list[tuple[str, str, list[dict]]]:
+    """他的提醒清单，给本地模型看：[(编号, 一行, 是哪几条记录 [{kind, seq, t}])]：提醒自己在前，后面是引着记住的事的那条原因（压着没说）。
+    why 是 False：不写原因，只有提醒自己（可能发给云端的资料里用：原因里抄着他的习惯）。
+    还没说的全部，再加最近响过、办完、取消的，每样按到点的先后。状态写在最前面，时间带星期。"""
+    rows = conn.execute("SELECT c.reminder_id AS id, r.seq, r.kind, r.t_event, r.payload, r.t_captured FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
                         " WHERE r.erased_by IS NULL ORDER BY c.due_ms").fetchall()
-    groups: dict[str, list[tuple[str, str, dict]]] = {"还没到点": [], "到点提醒过": [], "办完了": [], "取消了": []}
+    told, groups = causes(conn, [r["id"] for r in rows]), {x: [] for x in STATES}
     for r in rows:
         p = r["payload"]
-        at = lambda ms: _day(ms, p, now)                      # noqa: E731
-        rang = p["fired_ms"] and at(p["fired_ms"])
-        if p["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"]):
-            state, said = "还没到点", ((f"{p['repeat']['text']}提醒，下一次 " if p.get("repeat") else "定在 ") + at(p["due_ms"])
-                                   + (f"，上一次提醒是 {rang}" if rang else "" if p.get("repeat") else " 提醒"))
-        elif r["t_captured"] < now - ENDED:
+        now_, said, d = state(p, now, told)
+        if now_ not in (WAITING, UNSAID) and r["t_captured"] < now - ENDED:
             continue
-        elif p["status"] == "active":
-            state, said = "到点提醒过", f"{rang}，办没办他没说"
-        else:
-            state = "办完了" if p["status"] == "done" else "取消了"
-            said = f"{rang} 提醒过" if rang else f"本来定在 {at(p['due_ms'])}"
-        groups[state].append((r["id"], f"{state}：{p['text']}（{said}；{ORIGIN[p['origin']]}）",
-                              {"kind": REMINDER, "seq": r["seq"], "t": r["t_event"].isoformat()}))
+        because = f"，{_day(ledger.ms(d['t_event']), p, now)} 记下的原因：{d['payload']['why']}" if d and why else ""
+        quoted = [ref(d)] if because and any(x["kind"] in (FACT, HABIT) for x in d["payload"]["refs"]) else []
+        groups[now_].append((r["id"], f"{now_}：{p['text']}（{said}{because}；{ORIGIN[p['origin']]}）", [ref(r), *quoted]))
     return [x for g in groups.values() for x in g]
 
 
