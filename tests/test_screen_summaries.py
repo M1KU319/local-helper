@@ -228,6 +228,36 @@ def test_hours_and_days_are_summarized_in_local_time(env):
         "70da5ab46f0e853c", "f83f934222646cd8", "be0b6f8cacc9cd9f", "43e59061fe0ca4ff", "82c87ec4cf87cd21"]
 
 
+def test_what_is_not_written_yet_is_not_nothing(env):
+    """有记录、还没总结的小时和天数得出来，不当成那段时间什么都没有；试过没写成的，在工具里带着原因。"""
+    day = {"from": "2026-12-07T16:00:00Z", "to": "2026-12-08T16:00:00Z"}                   # 本地 12-08 这一天
+
+    def unwritten(**kw) -> int:
+        return env.r.get("/v1/summaries", **{**day, **kw})["unwritten"]
+    assert unwritten() == 0
+    env.w.upload([bj(env, "2026-12-08T01:10:00", "Claude", "Claude", "改签航班"), bj(env, "2026-12-08T03:10:00", "Mail", "收件箱", "账单", "blue"),
+                  bj(env, "2026-12-09T03:10:00", "Notes", "笔记", "买牛奶", "lime"),        # 本地 09 点、11 点，第二天 11 点
+                  {"source": VOICE, "kind": "note", "ext_id": "n", "t_event_ms": ms("2026-12-01T00:00:00"), "payload": {"text": "只为有这个来源"}}])
+    env.project()
+    assert (unwritten(), unwritten(level="hour"), unwritten(level="day"), unwritten(source=SCREEN), unwritten(source=VOICE)) == (3, 2, 1, 3, 0)
+    assert unwritten(**{"from": "2026-12-08T02:00:00Z", "to": "2026-12-08T04:00:00Z"}) == 2   # 11 点那一小时、这一天
+    assert env.r.get("/v1/summaries")["unwritten"] == 5
+
+    clock = Clock("2026-12-09T03:30:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers.update({"2026-12-08 09:00–10:00": '{"summary": "断在', "2026-12-08": DAY_8})
+    run(env, worker(env, model, clock))
+    env.project()
+    assert unwritten() == 0 and env.r.get("/v1/summaries")["unwritten"] == 2                # 剩下没过完的那一小时、那一天
+    server = build_mcp(TestClient(env.http.app, headers=env.r.headers))
+
+    async def ask() -> dict:
+        async with Client(server) as c:
+            return json.loads((await c.call_tool("screen_summaries", {"start": "2026-12-08T00:00:00+08:00", "end": "2026-12-10T00:00:00+08:00", "level": "hour"})).content[0].text)
+    got = anyio.run(ask)
+    assert got["unwritten"] == 1 and [(s["summary"] is None, "error" in s) for s in got["summaries"]] == [(True, True), (False, False)]
+
+
 def test_bad_answer_is_asked_again_recorded_and_retried(env):
     env.w.upload([bj(env, "2026-12-08T15:10:00", "Claude", "Claude", "改签航班 CA938")])
     env.project()

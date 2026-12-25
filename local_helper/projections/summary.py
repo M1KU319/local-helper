@@ -394,10 +394,27 @@ def apps_text(apps: list[dict]) -> str:
 
 # ───────────── 哪些到期了 ─────────────
 
+def _pending(conn: Connection, now: datetime) -> list[Hour]:
+    """有记录、还没有总结的小时，到没到期都算，按时间。"""
+    uncovered = conn.execute(_UNCOVERED, (_offset(zone(now, None)),)).fetchall()
+    return _hours(conn, {hour_of(r["t_start"], r["tz_offset_min"])[0] for r in uncovered})
+
+
+def unwritten(conn: Connection, level: str | None, source: str | None, t_from: datetime | None, t_to: datetime | None) -> int:
+    """和 [t_from, t_to) 有重叠、有记录、总结还没写出来的有几个（小时、天各算一个；没到时候写的也算）。试过没写成的不算：表里有它，带着原因。"""
+    hours = [{"source_id": h.source_id, "day": h.day, "t_start": h.t_start, "t_end": h.t_end, "tz_offset_min": _offset(h.tz)}
+             for h in _pending(conn, datetime.now(timezone.utc))]
+    have = {r["day"] for r in conn.execute("SELECT day FROM screen_summaries WHERE level = 'day'")}
+    seen = sorted([*hours, *conn.execute(_UNSUMMED).fetchall()], key=lambda h: (h["day"], h["t_start"]))
+    days = [{"source_id": g[0]["source_id"], "t_start": _midnight(day, g[0]), "t_end": _midnight(day + timedelta(days=1), g[-1])}
+            for day, g in ((day, list(g)) for day, g in groupby(seen, key=lambda h: h["day"])) if day not in have]
+    return sum(source in (None, x["source_id"]) and (t_from is None or x["t_end"] > t_from) and (t_to is None or x["t_start"] < t_to)
+               for x in {"hour": hours, "day": days, None: hours + days}[level])
+
+
 def due(conn: Connection, now: datetime) -> tuple[list[Hour], list[Day]]:
     """现在就能总结的小时、天，按时间。"""
-    uncovered = conn.execute(_UNCOVERED, (_offset(zone(now, None)),)).fetchall()
-    pending = _hours(conn, {hour_of(r["t_start"], r["tz_offset_min"])[0] for r in uncovered})
+    pending = _pending(conn, now)
     hours = [h for h in pending if now >= h.t_end + SETTLE and all(s["described"] for s in h.segs)]
     waiting = {h.day for h in pending}
     days = []

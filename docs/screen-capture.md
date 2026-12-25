@@ -569,7 +569,8 @@ Screenpipe 每压好一个 MP4 段，发成一条 `screen.video`，MP4 是它的
 **读**：
 
 - `GET /v1/summaries?level=hour|day&from=&to=&order=asc`：和这段时间有重叠的总结，带 `freshness`。每项有 `label`（本地时间，如 `2026-12-08 20:00–21:00`）、
-  `t_start`、`t_end`（UTC）和回答的几项；`blocks`、`timeline` 里的时间是本地的 HH:MM。
+  `t_start`、`t_end`（UTC）和回答的几项；`blocks`、`timeline` 里的时间是本地的 HH:MM。`unwritten` 是这段时间里有记录、总结还没写出来的有几个
+  （Windows 那台关着、换了模型以后正在重写、还没到时候）：不是 0，空着的那几个小时不是没有记录。
 - 检索：每条总结另成一条，`kind` 是 `screen.hour`、`screen.day`，关键词和按意思都找得到；结果里带 `t_end` 和 `summary`（同上）。
 - 秘书：工具 `screen_summaries`，见 [秘书.md](秘书.md)。
 - 日记：每天一个文件 `docs/总结/YYYY-MM-DD.md`（用 Obsidian 读）：这一天的总结（有结果、没做完、时间线、各 App），下面按小时列出各小时的总结和时间块；

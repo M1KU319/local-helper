@@ -60,7 +60,7 @@ from .config import Settings
 from .db import make_pool
 from .embedder import Embedder, make_embedder
 from .errors import where
-from .projections import Ctx, errand
+from .projections import Ctx, errand, summary
 from .projections.registry import REGISTRY
 from .projections.screen import MESSAGE, SEGMENT
 from .projections.search import BUCKET_DOCS
@@ -411,9 +411,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             known(conn, source=source)
             late = query.unread(conn, "screen_segments", "screen_summaries")         # 总结是照片段写的
+            waiting = summary.unwritten(conn, level, source, f, t)                     # 先数：数完才写出来的，多算一个不要紧，不会漏说
             sums = query.list_summaries(conn, level=level, source=source, t_from=f, t_to=t, limit=limit,
                                         newest_first=order == "desc")
-            return {"summaries": sums, **late,
+            return {"summaries": sums, **late, "unwritten": waiting,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in sums},
                                                      source=source, kinds=[HOUR])}
 
