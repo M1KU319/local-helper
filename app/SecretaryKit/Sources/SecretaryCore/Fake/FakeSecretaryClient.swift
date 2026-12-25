@@ -371,7 +371,7 @@ public actor FakeSecretaryClient: SecretaryClient {
                 throw SecretaryError.api(status: 400, code: "bad_request", detail: "只有还在提醒的重复提醒能跳过下一次", turn: nil)
             }
             guard dueMs == r.dueMs else { return r }      // 这一次已经跳过了
-            r.doneMs = now
+            r.skippedMs = dueMs
             let next = r.dueMs + period
             if let until = r.repeats?.untilMs, next > until { r.status = .done } else { r.dueMs = next }
         }

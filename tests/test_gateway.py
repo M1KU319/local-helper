@@ -17,6 +17,7 @@ import judged
 import pytest
 from conftest import VISION_MODEL, frame, ms, note, reply
 from fastapi.testclient import TestClient
+from private import nothing, private
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
 from local_helper import auth, erase, gateway, homophones, ingest, sensitive
@@ -53,7 +54,7 @@ DICTIONARY = """# 词典
 
 
 class FakeLocal:
-    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍 / 一处一处认英文名 / 认私事 / 只在本机答），回答测试给的 JSON。
+    """本地模型：按提示词认出是哪一次调用（定查什么 / 挑资料改写列实体 / 发出前再看一遍 / 一处一处认英文名 / 认私事 / 说没说到别往外说的事 / 只在本机答），回答测试给的 JSON。
     一处一处认英文名：people 里的词是人名，别的是平常的词。
     prepare、scan、sensitive 也可以是一个函数：拿提示词，给回答（看它拿到了什么）。认私事、本机答的提示词另记（不占 prompts 的位置）。"""
 
@@ -61,9 +62,10 @@ class FakeLocal:
         self.plan: dict = {"keywords": [], "from": None, "to": None}
         self.prepare: dict = {}
         self.scan: dict = {"names": []}
-        self.sensitive: dict = {"items": []}
+        self.sensitive = nothing
         self.hush: dict = {"says": "没有"}    # 他这句话里有没有别往外说的意思
         self.hushed: list[str] = []
+        self.told: dict = {"told": []}        # 要发的里面说到了他说过别往外说的哪几句
         self.local: dict = {"answer": "本机答的"}
         self.also: list[str] = []            # 换个说法：想到的别的写法
         self.asked_also: list[str] = []
@@ -76,7 +78,7 @@ class FakeLocal:
         body = json.loads(request.content)
         text = body["messages"][0]["content"][-1]["text"]
         assert body["model"] == VISION_MODEL and body["reasoning_effort"] == (
-            "low" if "几类私事" in text or "这一轮只在他自己的电脑上答" in text or "每一处都标了编号" in text else "none")
+            "low" if "几类私事" in text or "他说过不想让外人知道的几句话" in text or "这一轮只在他自己的电脑上答" in text or "每一处都标了编号" in text else "none")
         if "每一处都标了编号" in text:
             self.others.append(text)
             return reply(body, {n: "人名" if w in self.people else "平常的词" for n, w in re.findall(r"【([0-9]+) ([A-Za-z]+)】", text.split("<<<")[1])})
@@ -91,6 +93,9 @@ class FakeLocal:
             if '"points"' in text:
                 ans = {"points": [], **ans}
             return reply(body, ans)
+        if "他说过不想让外人知道的几句话" in text:
+            self.others.append(text)
+            return reply(body, self.told)
         if "他这句话说的是哪一种" in text:               # sensitive.hush 的第二问
             return reply(body, {"says": "别往外说"})
         if "不想让外面的公司、外面的模型或者别人知道" in text:
@@ -241,20 +246,21 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
+    assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive", "kept",
                                  "write", "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
-    assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
-    assert t["sensitive"] == {"prompt": "sensitive-3", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": [], "wait_why": None}
+    assert "几类私事" in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
+    assert [seen] == [x[0] for x in sensitive.asks(body["messages"][-1]["content"])] and "\n[2]（资料）12 月 8 日 13 点,<人物1>在<其他1>里说" in seen
+    assert t["sensitive"] == {"prompt": "sensitive-4", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": [], "wait_why": None}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
     assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20}, "also": {"prompt_tokens": 100, "completion_tokens": 20},
                           "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
                           "scan": {"prompt_tokens": 100, "completion_tokens": 20},
-                          "sensitive": {"prompt_tokens": 100, "completion_tokens": 20},
+                          "sensitive": [{"prompt_tokens": 100, "completion_tokens": 20}],
                           "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
     assert t["scan"] == {"listed": [], "dropped": [], "replaced": [], "words": []}
 
@@ -776,10 +782,10 @@ def test_a_password_answered_here_is_deleted_from_the_next_question(env, tmp_pat
     """上一轮只在本机答，答里写着密码；这一轮他照抄那一串问，改写的问题里也有：删掉。"""
     local, cloud = fakes(env, tmp_path)
     local.prepare = {"materials": [], "question": "我的降压药放哪了？", "entities": []}
-    local.sensitive, local.local = health(), {"answer": "药箱的密码是 quince77。"}
+    local.sensitive, local.local = private({"降压药": "健康"}), {"answer": "药箱的密码是 quince77。"}
     done = ask(env, chat(env), "我的降压药放哪了？", "local")[-1]
     assert done["answered_by"] == "local"
-    local.sensitive = {"items": []}
+    local.sensitive = nothing
     local.prepare = {"materials": [], "question": "quince77 打不开箱子怎么办？", "entities": []}
     cloud.answers.append(["好的。"])
     assert ask(env, chat(env), "quince77 打不开箱子怎么办", "local")[-1]["type"] == "done"
@@ -819,7 +825,7 @@ def test_codes_in_the_system_prompt_were_never_sent():
     messages = [{"role": "system", "content": gateway.SYSTEM}, {"role": "user", "content": "<人物1>在哪?"}]
     here = SimpleNamespace(cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
     rec, answer = {"usage": {}, "codes": codes, "outgoing": {"messages": messages}}, []
-    list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None))
+    list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None, SimpleNamespace(covers=lambda *a: True)))
     assert "".join(answer) == "张三在<公司2>。" and rec["unknown_codes"] == ["<公司2>"]
 
 
@@ -1286,8 +1292,11 @@ def habit(env, mid: str, line: str, hush: bool | None = False) -> None:
         ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
 
 
-def health(whose: str = "他本人", topic: str = "健康") -> dict:
-    return {"items": [{"what": "他的降压药", "topic": topic, "whose": whose}]}
+HEALTH = private({"降压药|血压药": "健康"})
+class Blind:
+    """一样都认不出来的本机模型。"""
+    def ask(self, content, *a, **k):
+        return nothing(content[0]["text"]), None, 0.0
 
 
 NOTHING_SET = {k: {"send": None, "why": None, "wait": False} for k in sensitive.TOPICS}
@@ -1305,9 +1314,6 @@ NOTHING_SET = {k: {"send": None, "why": None, "wait": False} for k in sensitive.
 ])
 def test_visa_references_are_his_status(text, what):
     """签证、居留的编号换成代号以后，模型常当成普通单号：程序认，算他的身份和居留。只说这个词、没跟着号码的不算。"""
-    class Blind:
-        def ask(self, *a, **k):
-            return {"items": []}, None, 0.0
     items, _ = sensitive.classify(Blind(), [{"content": "前几轮的 GWF <单号9>"}, {"content": text}], originals=[])
     assert [x["what"] for x in items] == what
     assert all(x["topic"] == "status" and x["his"] for x in items)
@@ -1320,9 +1326,6 @@ def test_visa_references_are_his_status(text, what):
     ("GWF 号是什么？在哪儿能查到？", False), ("快递 SF1234567890 到哪了", False), ("签证 2026-12-08 到期的规定是哪年出的", False), ("eVisa 是 2025 年开始的吗", False)])
 def test_a_visa_number_is_seen_before_it_is_coded(text, want):
     """「我的 GWF012345678」换完代号只剩一个 <编号1>，看不出是签证的：在换代号以前的原文上认。写进记录的是「GWF的编号」，没有号码。"""
-    class Blind:
-        def ask(self, *a, **k):
-            return {"items": []}, None, 0.0
     items, _ = sensitive.classify(Blind(), [{"content": "我的 <编号1> 到哪一步了"}], originals=["查到的别的资料", text])
     assert [x["topic"] for x in items] == (["status"] if want else [])
     assert not re.search("[0-9]{3}", json.dumps(items, ensure_ascii=False))
@@ -1358,7 +1361,7 @@ def test_his_health_is_answered_here_until_he_says(env, tmp_path):
     local, cloud = fakes(env, tmp_path)
     headers = chat(env)
     local.prepare = {"materials": ["张三说降压药在盈科资本楼下的药店买。"], "question": "我的降压药在哪买的？", "entities": []}
-    local.sensitive, local.local = health(), {"answer": "张三说在盈科资本楼下的药店买的。"}
+    local.sensitive, local.local = HEALTH, {"answer": "张三说在盈科资本楼下的药店买的。"}
     events = ask(env, headers, "我的降压药在哪买的？")
     assert [e["stage"] for e in events if e["type"] == "stage"] == ["search", "pseudonymize", "local"]
     done = events[-1]
@@ -1374,9 +1377,8 @@ def test_his_health_is_answered_here_until_he_says(env, tmp_path):
     assert (v["status"], v["cloud_called"], v["answered_by"], v["answer"]) == ("done", False, "local", done["answer"])
     assert "outgoing" not in v and "<人物1>说降压药在<公司1>楼下的药店买" in v["held"]["messages"][-1]["content"]
     assert "张三" not in json.dumps(v["held"], ensure_ascii=False) and v["prompts"]["local"] == gateway.LOCAL_VERSION
-    assert v["sensitive"]["items"] == [{"what": "他的降压药", "topic": "health", "whose": "他本人", "his": True}]
+    assert v["sensitive"]["items"] == [{"what": x, "topic": "health", "his": True} for x in ("我的降压药在哪买的?", "<人物1>说降压药在<公司1>楼下的药店买")]
     # 下一轮没有私事：发云端，历史里没有本机答的那一轮
-    local.sensitive = {"items": []}
     local.prepare = {"materials": [], "question": "那家店几点关门？", "entities": []}
     cloud.answers.append(["九点。"])
     events = ask(env, headers, "那家店几点关门？", done["conversation"])
@@ -1390,19 +1392,19 @@ def grant(env, topic: str, send: bool | None) -> None:
 
 
 @pytest.mark.parametrize("sends, said, action, ask_", [
-    ({"health": True}, [health()], "cloud", []),
-    ({"health": False}, [health()], "local", []),
-    ({"health": True}, [health(), health(topic="钱")], "local", ["money"]),
-    ({"health": False}, [health(), health(topic="钱")], "local", []),     # 有一类不发：不问别的
-    ({}, [health("别人"), health("新闻")], "cloud", []),                    # 别人的、新闻里的不算
-    ({}, [health("说不清")], "local", ["health"]),                          # 说不清是谁的：当他的
+    ({"health": True}, {"血压药": "健康"}, "cloud", []),
+    ({"health": False}, {"血压药": "健康"}, "local", []),
+    ({"health": True}, {"血压药": "健康", "够吃": "钱"}, "local", ["money"]),
+    ({"health": False}, {"血压药": "健康", "够吃": "钱"}, "local", []),     # 有一类不发：不问别的
+    ({}, {}, "cloud", []),
+    ({}, {"血压药": "健康"}, "local", ["health"]),
 ])
 def test_his_grants_decide(env, tmp_path, sends, said, action, ask_):
     local, cloud = fakes(env, tmp_path)
     for k, send in sends.items():
         grant(env, k, send)
     local.prepare = {"materials": [], "question": "我的血压药够吃吗？", "entities": []}
-    local.sensitive = {"items": [x for d in said for x in d["items"]]}
+    local.sensitive = private(said)
     cloud.answers.append(["够。"])
     done = ask(env, chat(env), "我的血压药够吃吗？")[-1]
     sens = done["sensitive"]
@@ -1416,9 +1418,9 @@ def test_a_line_about_sending_opens_nothing_and_is_not_sent(env, tmp_path, line)
     """习惯里写着发不发云端的一句：说到健康照样先在本机答；没说到的照常发，这一句不在发出去的里。"""
     local, cloud = fakes(env, tmp_path)
     habit(env, "h1", line)
-    local.prepare, local.sensitive = {"materials": [], "question": "我的血压药够吃吗？", "entities": []}, health()
+    local.prepare, local.sensitive = {"materials": [], "question": "我的血压药够吃吗？", "entities": []}, HEALTH
     assert ask(env, chat(env), "我的血压药够吃吗？")[-1]["sensitive"]["ask"] == ["health"] and cloud.bodies == []
-    local.prepare, local.sensitive = {"materials": [], "question": "现在几点？", "entities": []}, {"items": []}
+    local.prepare = {"materials": [], "question": "现在几点？", "entities": []}
     cloud.answers.append(["三点。"])
     ask(env, chat(env), "现在几点？")
     assert "发给云端" not in cloud.bodies[0]["messages"][-1]["content"]
@@ -1429,7 +1431,7 @@ def test_resend_sends_what_was_held(env, tmp_path):
     云端出错：回答还是本机的，记着出错的原因，held 留着，再点能再发。他只点了那一次，后面的历史里没有它。"""
     local, cloud = fakes(env, tmp_path)
     local.prepare = {"materials": ["张三说降压药在药店买。"], "question": "我的降压药在哪买的？", "entities": []}
-    local.sensitive = health()
+    local.sensitive = HEALTH
     done = ask(env, chat(env), "我的降压药在哪买的？")[-1]
     conv = done["conversation"]
     held = versions(env, f"{conv}/1")[0]["held"]
@@ -1458,7 +1460,6 @@ def test_resend_sends_what_was_held(env, tmp_path):
     gw.resend(conv, 2, {**why, "topics": ["money"]})
     assert versions(env, f"{conv}/2")[-1]["resent"]["state"] == "withdrawn" and len(cloud.bodies) == 2
     # 下一轮：只发过那一次的不进发云端的历史
-    local.sensitive = {"items": []}
     local.prepare = {"materials": [], "question": "那家药店几点关门？", "entities": []}
     cloud.answers.append(["九点。"])
     done = ask(env, chat(env), "那家药店几点关门？", conv)[-1]
@@ -1469,7 +1470,7 @@ def test_a_name_that_is_a_word_written_down_before_he_clicks_send(env, tmp_path)
     """留着没发的那一份里露着「Baker」，他看见了写进词典，再点“发”：和平常的词同形，这时没有本机模型可问，照样换掉。"""
     local, cloud = fakes(env, tmp_path)
     local.prepare = {"materials": ["Baker 说降压药在药店买。", "输 pear5521 开柜子。"], "question": "我的降压药在哪买的？柜子密码是 pear5521", "entities": []}
-    local.sensitive = health()
+    local.sensitive = HEALTH
     conv = ask(env, chat(env), "我的降压药在哪买的？")[-1]["conversation"]
     assert "Baker" in versions(env, f"{conv}/1")[0]["held"]["messages"][-1]["content"]
     (tmp_path / "词典.md").write_text(DICTIONARY.replace("- 张三 | 小张\n", "- 张三 | 小张\n- Nora Baker\n"))

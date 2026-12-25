@@ -757,7 +757,7 @@ public final class AppModel {
         try await patch(reminder, .cancelled(reason: reason?.isEmpty == false ? reason : nil))
     }
 
-    /// 重复的提醒跳过下一次（这次提前做了）。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
+    /// 重复的提醒跳过下一次。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
     public func skipNext(_ reminder: Reminder) async throws {
         try await patch(reminder, .skipNext(dueMs: reminder.dueMs))
     }

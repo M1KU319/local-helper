@@ -65,8 +65,8 @@ from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..vision import BadAnswer, ModelUnavailable, Rejected, asking, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, consent, correct, corrections, decisions, errands,
-               followups, heartbeat, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, checklist, consent, correct, corrections, decisions, errands,
+               followups, heartbeat, kept, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -373,6 +373,7 @@ class Entrance:
         self.say_lock, self.fail_lock, self.beat_lock = threading.Lock(), threading.Lock(), threading.Lock()
         self.resending: set[tuple[str, int]] = set()          # 正在发给云端重答的那几轮
         self.resend_lock = threading.Lock()
+        self.line_lock = threading.Lock()            # 认检查清单上的一行（consent.line）
         self.health = heartbeat.Health()
         self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起连不上、为什么
         self.warming = False                                  # 向量模型正在热身
@@ -418,7 +419,7 @@ class Entrance:
             self.apns = make_apns(s)
         if self.apns is None:
             log.info("没配 APNs（.env 里的 LOCAL_HELPER_APNS_…）：不发推送")
-        self.pusher = Pusher(self.pool, self.ctx.blobs, self.keys, self.apns, s.max_batch_bytes,
+        self.pusher = Pusher(self.pool, self.ctx.blobs, self.keys, self.apns, s.max_batch_bytes, self.ctx.vision,
                              wait_429=self.waits[0], wait_5xx=self.waits[1],
                              on_error=lambda e: self.spawn(asyncio.to_thread(self.job_error, "push", "发推送", e)))
         await asyncio.to_thread(self.keys.rotate)
@@ -1144,7 +1145,7 @@ class Entrance:
 
     def _banner(self, message_id: str) -> dict:
         """秘书的一条消息（主动说的，或一轮的回答「对话/第几轮」），此刻弹出来的通知上写什么：Mac 版 App 弹以前问。标题、一句话和推送的一样，
-        也过 consent.banner。它可能要问本机模型，几秒：删没删放在它后面看，这几秒里删了的也不给。"""
+        也过 kept.banner。它可能要问本机模型，几秒，那时候不拿着数据库连接：删没删放在它后面看，这几秒里删了的也不给。"""
         conv, _, turn = message_id.partition("/")
         with self.pool.connection() as conn:
             if turn:
@@ -1153,7 +1154,8 @@ class Entrance:
             else:
                 h = ledger.head(conn, PROACTIVE, message_id)
                 title, text = (banner_title(h["payload"]["reason"]), h["payload"]["summary"]) if h else (None, None)
-            line = None if text is None else consent.banner(conn, message_id, text)
+        line = None if text is None else kept.banner(self.pool, self.ctx.vision, message_id, text)
+        with self.pool.connection() as conn:
             gone = self._gone(conn, conv, turn=int(turn)) if turn else Pusher.erased(conn, message_id)
             if gone:
                 raise Api(410, "erased", "这一条已经彻底删了（local-helper erase）")
@@ -1292,8 +1294,8 @@ class Entrance:
         """改提醒。同一个请求来两遍、两台设备各点一次，和点一次一样：改了也还是现在这个样子的，什么都不写，原样回。
           · 标完成：一次性的整条完成；重复的只标已经到点、还没标完成的那一次（记下 done_ms），没有这样的一次就不变。
           · 取消：整条取消。已经不在等的（取消了、完成了）不变。
-          · 跳过下一次（{"skip":"next","due_ms":界面上看到的那一次}）：现在的下一次就是它才跳，算提前做了（done_ms）；
-            不是它（跳过了、到点了、挪过了）的不变。
+          · 跳过下一次（{"skip":"next","due_ms":界面上看到的那一次}）：现在的下一次就是它才跳，记下跳过的是哪一次（skipped_ms），
+            响过、还没标完成的那一次照旧等着标；不是它（跳过了、到点了、挪过了）的不变。
           · 推迟（{"due_ms":…}）：到那时再响。已经挪到这个时刻的不变，响过了也不再响一遍。重复的只影响这一次（retime.postpone）；
             整条取消了的重复提醒不会因为推迟又回来。
         取消、到点以前改时间：同一个事务里另写一条更正记录（记在入口名下，corrections.py；reason 是取消时写的原因）。"""
@@ -1508,7 +1510,7 @@ class Entrance:
                     steps.missed(self, job["record_seq"], f"{job['audio_sha256']}/finish", e)
 
     async def errands(self) -> None:
-        """办的事（./do）进了总账的，一条一条读（errands.py）；他在 App、命令行里打的，一句一句认（consent.listen）。有新记录就醒；最多 60 秒看一次。"""
+        """办的事（./do）进了总账的，一条一条读（errands.py）；他在 App、命令行里打的，写在检查清单上的，一句一句认（hear_typed）。有新记录就醒；最多 60 秒看一次。"""
         while True:
             changed = self.changed_event()
             await asyncio.to_thread(self.hear_typed)
@@ -1519,18 +1521,20 @@ class Entrance:
                 pass
 
     def hear_typed(self) -> None:
-        """他打的、词没认出来的，问本机模型说没说别往外说。问不成的留着，出自它的不发。"""
-        while (r := consent.unheard(self)) is not None:
-            try:
-                consent.listen(self, r)
-            except ModelUnavailable as e:
-                self.model_failed(e)
-                return
-            except gateway.Erased:
-                log.info("认他打的一句的时候有记录被彻底删了：什么都没写")
-            except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
-                self.job_error("typed", "认你打的一句", e)
-                return
+        """他打的（consent.listen）、写在检查清单上的（checklist.hear），词没认出来的，问本机模型说没说别往外说。问不成的留着，出自它的不发。"""
+        try:
+            while (r := consent.unheard(self)) is not None:
+                try:
+                    consent.listen(self, r)
+                except gateway.Erased:
+                    log.info("认他打的一句的时候有记录被彻底删了：什么都没写")
+            checklist.hear(self)
+        except ModelUnavailable as e:
+            self.model_failed(e)
+        except gateway.Erased:
+            log.info("认清单上的一行的时候有记录被彻底删了：什么都没写，下一趟再认")
+        except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户
+            self.job_error("typed", "认你打的一句", e)
 
     def read_errands(self) -> None:
         """读到没有等着的为止。哪一条没读成：过几分钟再读它，先读别的（errands.read）。"""

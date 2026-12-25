@@ -63,14 +63,17 @@ struct RepeatTests {
         var pill = try #require(await fake.world.reminders["rem-pill"])
         #expect(pill.awaitingDone)
         let due = pill.dueMs
+        // 这一次还没标完成就跳过下一次：这一次还是没标。
+        pill = try await fake.update(reminder: "rem-pill", .skipNext(dueMs: due))
+        #expect(pill.awaitingDone && pill.skippedMs == due && pill.dueMs == due + 86_400_000)
         pill = try await fake.update(reminder: "rem-pill", .done)
-        #expect(!pill.awaitingDone && pill.status == .active && pill.dueMs == due && pill.doneMs != nil)
+        #expect(!pill.awaitingDone && pill.status == .active && pill.dueMs == due + 86_400_000 && pill.doneMs != nil)
         let again = try await fake.update(reminder: "rem-pill", .done)
         #expect(again == pill)
-        let skipped = try await fake.update(reminder: "rem-pill", .skipNext(dueMs: due))
-        #expect(skipped.dueMs == due + 86_400_000 && skipped.status == .active)
+        let skipped = try await fake.update(reminder: "rem-pill", .skipNext(dueMs: due + 86_400_000))
+        #expect(skipped.dueMs == due + 2 * 86_400_000 && skipped.status == .active && skipped.doneMs == pill.doneMs)
         // 同一下又送了一遍（回答丢了）：说的那一次已经跳过了，不再跳。
-        #expect(try await fake.update(reminder: "rem-pill", .skipNext(dueMs: due)) == skipped)
+        #expect(try await fake.update(reminder: "rem-pill", .skipNext(dueMs: due + 86_400_000)) == skipped)
 
         var words = try #require(await fake.world.reminders["rem-words"])
         while words.status == .active { words = try await fake.update(reminder: "rem-words", .skipNext(dueMs: words.dueMs)) }

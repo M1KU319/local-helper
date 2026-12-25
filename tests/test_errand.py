@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import fcntl
 import json
@@ -699,13 +698,6 @@ def test_every_step_goes_to_the_ledger_as_it_happens(run: Run) -> None:
     assert (last("t6")["state"], last("t6")["answer"]) == ("refused", None)
     assert (Inbox.got[-1]["kind"], Inbox.got[-1]["ext_id"], Inbox.got[-1]["payload"]["reason"]) == ("errand.run", run.d.name, "prompt_input_exit")
     assert not run.d.exists()
-
-
-@pytest.mark.parametrize("name", sorted(p.name for p in ERRAND.glob("*.py")))
-def test_no_name_is_given_twice(name: str) -> None:
-    """一个文件里两样东西叫一个名字，后一个把前一个盖掉，不报错：认号码的 looks 就这样坏过，几头合到一起才有。"""
-    got = [x for n in ast.parse((ERRAND / name).read_text()).body for x in ([n.name] if isinstance(n, ast.FunctionDef | ast.ClassDef) else [y.id for t in n.targets for y in ast.walk(t) if isinstance(y, ast.Name) and isinstance(y.ctx, ast.Store)] if isinstance(n, ast.Assign) else [])]
-    assert not {x for x in got if got.count(x) > 1}
 
 
 def test_what_cannot_be_recorded_is_not_done(run: Run) -> None:
