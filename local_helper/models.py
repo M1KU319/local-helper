@@ -87,6 +87,16 @@ def qwen_code(m: Model, url: str, key: str | None) -> dict:
         "generationConfig": {"modalities": {"image": bool(m.images), "pdf": bool(m.images)}, **({"contextWindowSize": m.context} if m.context else {})}}]}}
 
 
+def put(path: Path, d: dict) -> None:
+    """写成 JSON 文件。先写好一份，落了盘再换上去：断在哪一步、别人正在读，看到的都是完整的旧的或者新的。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False) as f:
+        json.dump(d, f, ensure_ascii=False)
+    sync(f.name)
+    os.replace(f.name, path)
+    sync(path.parent)
+
+
 class Choice:
     """在用哪个型号，记在 data/model-choice.json：{"model": 型号}，只由 `local-helper model use 型号` 改。没有这个文件：用 .env 里的那个（start）。"""
 
@@ -104,10 +114,4 @@ class Choice:
         raise ValueError("里面不是正好 {\"model\": 型号}")
 
     def use(self, name: str) -> None:
-        """换成它。先写好一份，落了盘再换上去：断在哪一步，文件都是完整的旧的或者新的。"""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile("w", dir=self.path.parent, prefix=f".{self.path.name}.", delete=False) as f:
-            json.dump({"model": name}, f)
-        sync(f.name)
-        os.replace(f.name, self.path)
-        sync(self.path.parent)
+        put(self.path, {"model": name})

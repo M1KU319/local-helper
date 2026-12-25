@@ -857,12 +857,19 @@ def test_do_refuses(args) -> None:
     assert p.returncode == 2 and "./do" in p.stderr and set((ROOT / "data").glob("errand/*")) == before
 
 
+@pytest.mark.parametrize("args", [["-m", "x"], ["-mx", "问"], ["问", "--model=x"], ["--fallback-model", "x", "问"]])
+def test_ask_takes_no_model(args) -> None:
+    p = subprocess.run([ROOT / "ask", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env={**os.environ, "PATH": "/usr/bin:/bin"})
+    assert p.returncode == 2 and "local-helper model use" in p.stderr
+
+
 def test_do_finishes_what_was_left(tmp_path: Path) -> None:
     """在抄出来的一份里跑，qwen 换成什么也不干的。以前留下的：没正常退出的（一天没动过）、没送进总账的，收尾送进去再删；还开着的不动。"""
     shutil.copytree(ERRAND, tmp_path / "errand", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "do", tmp_path / "do")
-    for name in (".venv", "local_helper"):
-        (tmp_path / name).symlink_to(ROOT / name)
+    shutil.copytree(ROOT / "local_helper", tmp_path / "local_helper", ignore=shutil.ignore_patterns("__pycache__"))
+    (tmp_path / ".venv").symlink_to(ROOT / ".venv")
+    (tmp_path / ".env").write_text(f"LOCAL_HELPER_VISION_MODEL={LOCAL}\nLOCAL_HELPER_VISION_URL={os.environ['LOCAL_HELPER_VISION_URL']}\n")
     (tmp_path / "qwen").write_text('#!/bin/sh\necho "$ERRAND_MODEL $*" > "$ERRAND_RUN/asked.txt"\n')
     (tmp_path / "qwen").chmod(0o755)
     now = time.time()
@@ -875,7 +882,7 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
             os.utime(d / f, (now - touched * 86400,) * 2)
         os.utime(d, (now - 3 * 86400,) * 2)
     a, b = pty.openpty()
-    subprocess.run([tmp_path / "do", "填表"], stdin=b, stdout=b, env={**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True, timeout=20)
+    subprocess.run([tmp_path / "do", "填表"], stdin=b, stdout=b, env={**os.environ, "LOCAL_HELPER_VISION_MODEL": "终端里留着的旧型号", "PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True, timeout=20)
     os.close(a), os.close(b)
     left = {d.name for d in (tmp_path / "data/errand").iterdir()} - {"开着没关的"}
     run = tmp_path / "data/errand" / left.pop()

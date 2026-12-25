@@ -252,7 +252,7 @@ SCAN_NAMES = SCAN.replace(SCAN_PASSWORDS, "")
 # 写法像名字的再问一次漏 0 处（scripts/words_eval.py 的 32 段各 3 遍）
 WORDS_VERSION = "words-1"
 WORDS_THINK = "low"
-WORDS_AT_ONCE = 40            # 一次最多问几处（一行不拆开）：192 处一次问，思考 8,500 token，快到上限（models.THINK_TOKENS），再多会断在半截
+WORDS_AT_ONCE = 40            # 一次最多问几处（一行不拆开）：192 处一次问，思考 8,500 token，快到上限（vision.THINK_TOKENS），再多会断在半截
 WORDS = """下面这几行里，有些英文词既能当人的名字，又是平常的词。这样的每一处都标了编号：【3 Will】。一处一处判断：这一处写的是不是一个人。
 <<<
 {text}

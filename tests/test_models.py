@@ -124,8 +124,8 @@ def test_a_choice_that_may_not_be_opened_asks_nothing(tmp_path, basalt):
 
 def test_the_command(tmp_path, basalt, monkeypatch, capsys):
     f = tmp_path / "choice.json"
-    for k, x in {"VISION_URL": basalt.url, "VISION_MODEL": MISTRAL, "MODEL_CHOICE": str(f)}.items():
-        monkeypatch.setenv(f"LOCAL_HELPER_{k}", x)
+    monkeypatch.setattr(cli, "dotenv_values", lambda path: {f"LOCAL_HELPER_{k}": x for k, x in {"VISION_URL": basalt.url, "VISION_MODEL": MISTRAL, "MODEL_CHOICE": str(f)}.items()})
+    monkeypatch.setenv("LOCAL_HELPER_VISION_MODEL", QWEN)                                # 终端里留着的旧型号不算：照 .env，和常驻服务一样
     run = lambda *a: (cli.main(["model", *a]), capsys.readouterr())           # noqa: E731
     code, out = run()
     assert code == 0 and f"在用的：{MISTRAL}\n" in out.out and "加载着的不是它" not in out.out
@@ -444,6 +444,10 @@ def test_what_is_kept_with_an_answer_is_who_wrote_it(env, tmp_path, basalt):
         *_, done = Gateway(env.pool, env.ctx, None, s, "x").ask("c", turn, "编的问题")
         assert done["answer"] == "编的" and {b["model"] for b in basalt.asked[n:]} == {name}
         assert env.scalar("SELECT payload->'models'->>'local' FROM records WHERE ext_id = %s ORDER BY seq DESC LIMIT 1", f"c/{turn}") == name
+    broken(tmp_path / "choice.json", BROKEN["以前的格式"])
+    n = len(basalt.asked)
+    *_, end = Gateway(env.pool, env.ctx, None, s, "x").ask("c", 3, "编的问题")
+    assert (end["type"], end["error"]) == ("error", "local_model") and "local-helper model use" in end["detail"] and len(basalt.asked) == n
 
 
 # ───────────── 放得下 ─────────────

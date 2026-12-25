@@ -101,8 +101,7 @@ def model(args: argparse.Namespace, v: Vision) -> int:
     try:
         if args.do == "settings":
             m = v.spec
-            args.file.parent.mkdir(parents=True, exist_ok=True)
-            args.file.write_text(json.dumps(models.qwen_code(m, v.url, args.key), ensure_ascii=False, indent=2))
+            models.put(args.file, models.qwen_code(m, v.url, args.key))
             print(m.name)
             return 0
         have = v.models()
@@ -230,8 +229,8 @@ def main(argv: list[str] | None = None) -> int:
         print("已执行：" + (", ".join(f"{v:03d}" for v in applied) if applied else "无（已是最新）"))
         return 0
 
-    if args.cmd == "model":                       # 不用先读进 .env；环境里设了的照环境里的
-        s = Settings.from_env({**dotenv_values(ROOT / ".env"), **os.environ})
+    if args.cmd == "model":                       # 不用先读进 .env。两处都有的照 .env，和常驻服务一样（dotenv run）：终端里留着的旧型号不算
+        s = Settings.from_env({**os.environ, **dotenv_values(ROOT / ".env")})
         if (v := make_vision(s)) is None:
             print("没配本地模型：在 .env 里设 LOCAL_HELPER_VISION_URL 和 LOCAL_HELPER_VISION_MODEL", file=sys.stderr)
             return 1

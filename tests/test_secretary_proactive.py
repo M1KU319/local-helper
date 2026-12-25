@@ -27,12 +27,13 @@ from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, u
 from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.errors import where
+from local_helper.models import Choice
 from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, ledger, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.heartbeat import TEMPLATE, Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
-from local_helper.vision import ModelUnavailable, Silent
+from local_helper.vision import ModelChoiceUnreadable, ModelUnavailable, Silent
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -1538,11 +1539,29 @@ def test_two_times_in_one_message_make_two_reminders(lh, env):
     assert nk("已建重复提醒：每天 08:00，量血压。") in note and nk("已建重复提醒：每天 20:00，量血压。") in note
 
 
+def test_a_choice_that_cannot_be_read_is_told_like_an_outage(lh, env, tmp_path):
+    """在用哪个型号读不出来：什么都不发，状态也不看；过了半小时说一次、说得出怎么修，重新定了把那一条改成好了的。"""
+    t, f = local(2027, 3, 1, 10), tmp_path / "choice.json"
+    lh.app.started, lh.ctx.vision.choice = t, Choice(f, VISION_MODEL)
+    f.write_text(json.dumps({"default": VISION_MODEL, "jobs": {}}))
+    came, real = [], lh.ctx.vision._http._transport
+    lh.ctx.vision._http._transport = httpx.MockTransport(lambda r: came.append(r) or real.handle_request(r))
+    lh.beat(t)
+    lh.judge()
+    lh.beat(t + timedelta(minutes=60))
+    (m,) = outages(env)
+    assert came == [] and m["problem"] == "choice" and m["summary"] == "在用哪个本地模型从 3 月 1 日 10:00 起读不出来" and "local-helper model use" in m["text"]
+    lh.ctx.vision.choice.use(VISION_MODEL)
+    lh.beat(t + timedelta(minutes=90))
+    (m,) = outages(env)
+    assert came and m["fixed_ms"] and m["text"] == "在用哪个本地模型 3 月 1 日 10:00 到 11:30 读不出来，现在好了。"
+
+
 def test_a_model_that_went_away_is_one_outage(lh, env):
     """看图描述那个线程停着是因为模型用不了：只算模型断了，不另说它的后台活出错。连不上、没有动静了都是；它自己出的错照说。"""
     now = datetime.now().astimezone()
     env.project()
-    for e, own in ((ModelUnavailable("x"), False), (Silent("x"), False), (RuntimeError("x"), True)):
+    for e, own in ((ModelUnavailable("x"), False), (Silent("x"), False), (ModelChoiceUnreadable("x"), False), (RuntimeError("x"), True)):
         with env.pool.connection() as conn:
             conn.execute("UPDATE projections SET state = %s WHERE name = 'screen_descriptions'", (Jsonb({"error": where(e), "error_at": now.isoformat()}),))
         _, watching, _, _ = lh.app.health.run(lh.app, now)
