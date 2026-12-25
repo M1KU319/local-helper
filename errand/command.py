@@ -1,6 +1,6 @@
 """一条命令看得出什么。gate.py 用。只认字，不跑、不叫模型。引号、反斜杠去掉再认（bare）：`dump-key""chain` 也是 dump-keychain。
 
-  looks_only(command)   只是看：一段一段都以看的命令开头，没有写进文件的、套着跑别的命令的。认不出的不是
+  looks_only(command)   只是看：一段一段都是看的命令（git status、curl 只取不送、sqlite3 只有 select 的也是），没有写进文件的、套着跑别的命令的。认不出的不是
   fetched(command, before, read)   下载了就跑、解开了就跑的，是从哪几个网站来的；先存成文件、后来才跑的也算，中间看过那个文件的不算
   scripted(command)     osascript -e：骗人的网页爱叫人贴进终端的那一种
   vault(command)        会拿到程序存的登录密码的。别的密码（家里的 Wi-Fi）不算：系统自己弹框问他
@@ -23,7 +23,22 @@ import os
 import re
 import shlex
 
+from judge import DEEDS
+
 LOOK = {"ls", "cat", "head", "tail", "grep", "rg", "find", "stat", "file", "wc", "pwd", "date", "mdfind", "mdls", "shasum", "diff", "du", "df", "which", "echo"}
+NOISE = re.compile(r"(?:[12&]?>\s*/dev/null(?![\w/.])|2>&1)(?=\s|[|;&)]|$)")          # 只是不要那些输出
+URL_ONLY = re.compile(r"-[sSLfIi46kv]+|--(?:silent|show-error|location|fail|head|include|compressed)|https?://[^\s$]+", re.I)          # curl 只取不送的写法
+SELECT = re.compile(r"\s*select\b(?!.*(?:;\s*\S|\b(?:writefile|load_extension|edit|fts3_tokenizer)\s*\())", re.I | re.S)
+OPTION = {                                                     # 有的写法只是看，有的会动手：命令名后面的几个词怎样才算看
+    "ps": lambda a: True,
+    "git": lambda a: (a := a[2:] if a[:1] == ["-C"] else a)[:1] and (a[0] in ("status", "log", "diff", "show") and not any(x.startswith(("--output", "--ext-diff")) for x in a) or a[0] == "branch" and all(re.fullmatch(r"-[arv]+|--(?:all|remotes|list|show-current)", x) for x in a[1:])),
+    "defaults": lambda a: a[:1] == ["read"],
+    "brew": lambda a: a[:1] in (["list"], ["outdated"], ["info"]),
+    "sqlite3": lambda a: len(b := [x for x in a if not re.fullmatch(r"--?(?:readonly|header|csv|json|line|column|list)", x)]) == 2 and bool(SELECT.match(b[1])),
+    "curl": lambda a: bool(a) and all(URL_ONLY.fullmatch(x) and not DEEDS.search(re.sub(r"^[^/]*//[^/?#]*", "", x) if "//" in x else "") for x in a),
+    "sort": lambda a: all(re.fullmatch(r"-[bdfghnruV]+|-k\S+|(?!-).+", x) for x in a),
+    "pdftotext": lambda a: a[-1:] == ["-"],
+}
 RUNS = re.compile(r"-(?:exec(?:dir)?|ok(?:dir)?|delete|fprint\w*|fls)|--(?:pre|hostname-bin)(?:=.*)?")                                      # find、rg 里会动手的几样
 SHELL = r"(?:\S*/)?(?:ba|z|da|k|c|tc|fi)?sh\b|(?:\S*/)?(?:python|perl|ruby|node|php|osascript|swift)[\d.]*\b(?!\s+-[a-z]*[cmenpr]\b)"      # 带 -c、-m、-e 的，跑的是命令里写的，下载来的只是给它看的
 FETCH = r"(?:curl|wget|fetch|https?|aria2c|nscurl)\b"
@@ -61,7 +76,8 @@ def split(command: str) -> list[str] | None:
 
 
 def looks_only(command: str) -> bool:
-    if re.search(r"[>`\n]|\$\(|<\(", command) or (words := split(command)) is None:
+    command = NOISE.sub(" ", command)
+    if re.search(r"[`\n]|\$\(", command) or (words := split(command)) is None:          # > 和 <( 单独拆成一个词，下面拦；引号里的（select … where n > 3）不是写文件
         return False
     parts: list[list[str]] = [[]]
     for w in words:
@@ -71,7 +87,7 @@ def looks_only(command: str) -> bool:
             parts.append([])
         else:
             parts[-1].append(w)
-    return all(p and p[0] in LOOK and not any(RUNS.fullmatch(x) for x in p) for p in parts)
+    return all(p and (p[0] in LOOK and not any(RUNS.fullmatch(x) for x in p) or p[0] in OPTION and bool(OPTION[p[0]](p[1:]))) for p in parts)
 
 
 def local(host: str) -> bool:

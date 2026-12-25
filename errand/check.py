@@ -45,6 +45,7 @@ from collections.abc import Callable, Collection, Sequence
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
+import aimed
 from local_helper import errors as err
 from local_helper.vision import BadAnswer, ModelUnavailable, schema
 from orders import flat
@@ -68,6 +69,7 @@ PRESSES = ("click", "press", "answer")          # 按下去的：点按钮、在
 HANDS = ("submit", "send", "register", "pay")          # 按下去就是交上去的几类（gate.py 认的 kind）
 WAITS, CANCELLED, LOST = "网页弹出框来问，还没点", "网页弹出框来问，点的是取消", "弹框以前点的那一下没点上"      # 按了以后网页要他再点一次「确定」的，没点确定那一下就不算（steps 的 called_off）；LOST 照 browser.mjs 的原话认
 PICTURE = "看过图，上面的字程序读不到："          # 查到的里面，图、扫描件的那一条（evidence 的 k 几）
+RUNNING = "（还在跑）"
 UNSHOWN = "网页上没看到这个文件名，不知道传上没有"          # 传了文件，网页没有显示出来的（steps 的 note）
 FOR_GOOD = {"pay": "付钱", "submit": "提交", "send": "发送", "delete": "删除", "agree": "同意", "sign": "签名", "register": "注册"}      # 改不回的，做了要告诉他
 
@@ -275,7 +277,8 @@ def evidence(steps: list[dict], pages: dict[str, dict], files: list[str], heard:
     o 几 那一步做完以后的网页；c 几 那一步跑的命令、退出码、输出；f 几 现在去看的文件；u 几 他自己说的第几句（heard：贴进来的、插进来的不在里面）；
     a 几 它对他说过的第几段，只证明得了告诉过他；k 几 查到的（总账、文件里读出来的、记着的事）。"""
     row = lambda n, head, text: {"n": n, "head": head, "text": bare(text)}          # noqa: E731
-    return {o: row(p["n"], f"第 {p['n']} 步做完以后的网页", p["shown"]) for o, p in pages.items()} \
+    told = lambda p: "；".join(brief(x.strip("〔〕")) for x in aimed.ASIDE.findall(p["shown"]) if not x.startswith("〔第"))          # noqa: E731  找到几处、还剩几行：工具写的，不是网页上的字，引不得
+    return {o: row(p["n"], f"第 {p['n']} 步做完以后的网页" + f"；工具说：{told(p)}" * bool(told(p)), aimed.ASIDE.sub("", p["shown"])) for o, p in pages.items()} \
         | {f"c{s['n']}": row(s["n"], f"第 {s['n']} 步的命令，" + ("没跑完就关掉了" if s["state"] == "failed" else "还在跑" if s["exit"] is None else f"跑完了，退出码 {s['exit']}"), f"{s['command']}\n{s['output']}") for s in steps if s.get("output") is not None} \
         | {f"f{n}": row(0, "刚去看的文件", x) for n, x in enumerate(files, 1)} \
         | {f"u{n}": row(0, "用户自己说的", x) for n, x in heard.items()} \
@@ -315,6 +318,24 @@ def pick(asks: list[str], proof: dict[str, dict]) -> str:
             body = "".join(blocks[i][1] if i in kept else "……\n" * (i - 1 in kept or i == mine[0]) for i in mine)
             out.append(f"{k}（{e['head']}）：\n{body.strip() or '（空的）'}")
     return "\n\n".join(out) or "（没有）"
+
+
+PAID = re.compile(r"(?:支付|付款|扣款|缴费|续费|购买)已?(?:成功|完成)|已(?:支付|付款|扣款|缴费)|\bpaid\b|payment (?:successful|complete|received)", re.I)          # 网页写着钱付出去了
+UNPAID = re.compile(r"(?:支付|付款|扣款|缴费|续费|购买|撤销|删除|取消|发送|注册|保存)(?:失败|未成功|没有?成功|不成功)|余额不足|(?:没有?|未)扣款|被拒|\b(?:declined|insufficient)\b", re.I)          # 付钱、删、发没成的
+BLANKS = re.compile(r"请(?:先)?(?:填写|选择|输入)|不能为空|(?:格式|填写)(?:不正确|不对|有误)|is required|invalid", re.I)          # 退回来了：表还没填对
+
+
+def came(new: str, name: str, kind: str | None) -> bool:
+    """按了以后没等到回话的那一下（按钮叫 name、哪一类 kind），后来的网页新写的字（new，fresh）里看得到成了：确认的字、付成了、「已撤销」「撤销成功」。"""
+    said = [x for x in SENTENCES.split(new) if not (NOT_IN.search(x) or UNPAID.search(x) or ASKING.search(x) or IF.search(x))]
+    return bool(said_in(new)) or any(kind == "pay" and PAID.search(x) or name and re.search(rf"已(?:经|被|成功)?{re.escape(name)}|{re.escape(name)}(?:已|成功|完成)", x) for x in said)
+
+
+def fell(new: str, back: bool) -> str | None:
+    """按了改不回的那一下以后，网页新写的字里说没成的那一句：失败、没扣款、名额满；还在原来那一页的（back），「请填写」「不能为空」也算。同时写着成了的不算。"""
+    if said_in(new) or PAID.search(new) and not UNPAID.search(new):
+        return None
+    return next((x.strip() for x in SENTENCES.split(new) if (m := NOT_IN.search(x) or UNPAID.search(x) or back and BLANKS.search(x)) and not IF.search(x[:m.start()])), None)
 
 
 def not_in(p: dict) -> str | None:
@@ -719,15 +740,15 @@ def skip(reqs: list[dict], reason: str) -> None:
 
 
 def hitch(s: dict) -> str | None:
-    """工具回了「做了」，看着却没成的：网页弹的框没点确定，传的文件网页上没显示，按了以后网页没有变化（下载下来了文件的，网页不用变）。"""
-    return (s["called_off"] or s["note"] or ("按了以后网页没有变化" if s["changed"] is False and not s["download"] else None)) if s["state"] == "done" else None
+    """工具回了「做了」，看着却没成的：网页弹的框没点确定，传的文件网页上没显示，网页写着没成（fell），按了以后网页没有变化（下载下来了文件的，网页不用变）。"""
+    return (s["called_off"] or s["note"] or s.get("fell") and f"网页写着没成：「{brief(s['fell'])}」" or ("按了以后网页没有变化" if s["changed"] is False and not s["download"] else None)) if s["state"] == "done" else None
 
 
 def steps_text(steps: list[dict], when: Sequence[int] = ()) -> str:
     """给模型看的：每一步一行，做成没有、没做成的原话、做完以后的依据是哪几个。when：他说每一句以前做到了第几步，第 2 句起插一行。"""
     end = {"failed": "没做成", "denied": "程序拦下了，没做", "refused": "停下来问用户，他没点头，没做", "unknown": "做成没有不知道"}
     refs = lambda s: "、".join([s["obs"]] * bool(s["obs"]) + [f"c{s['n']}"] * (s.get("output") is not None))          # noqa: E731
-    how = lambda s: f"（{end[s['state']]}" + (f"：{brief(s['note'])}" if s["note"] else "") + "）" if s["state"] in end else f"（退出码 {s['exit']}）" if s.get("exit") else f"（{why}）" if (why := hitch(s)) else ""          # noqa: E731
+    how = lambda s: f"（当时没等到回话，后来 {s['came']} 上看得到成了）" if s.get("came") else f"（{end[s['state']]}" + (f"：{brief(s['note'])}" if s["note"] else "") + "）" if s["state"] in end else f"（退出码 {s['exit']}）" if s.get("exit") else f"（{why}）" if (why := hitch(s)) else ""          # noqa: E731
     lines = [(s["n"], f"{s['n']}. {s['what']}" + (f" → {refs(s)}" if refs(s) else "") + how(s)) for s in steps]
     lines += [(n + 0.5, f"—— 用户说了第 {k} 句 ——") for k, n in enumerate(when, 1) if k > 1]
     return "\n".join(x for _, x in sorted(lines, key=lambda x: x[0]))
@@ -768,12 +789,14 @@ def wrong(x: dict, r: dict, steps: dict[int, dict], proof: dict[str, dict], when
             out.append(f"{i} 引的 {o} 没有")
         elif o[0] in "oc" and n not in steps:
             out.append(f"{i} 引的第 {n} 步没有")
-        elif o[0] in "oc" and steps[n]["state"] != "done":
+        elif o[0] in "oc" and steps[n]["state"] != "done" and not steps[n].get("came"):
             out.append(f"{i} 引的第 {n} 步没做成")
         elif o[0] in "oc" and proof[o]["n"] < n:
             out.append(f"{i} 引的 {o} 在第 {n} 步之前，证明不了第 {n} 步")
         elif not cited(quote, proof[o]["text"]):
             out.append(f"{i} 引的「{quote[:60]}」在 {o} 里没有，照抄那里面的字")
+        elif o[0] == "c" and steps[int(o[1:])]["exit"] and not cited(quote, steps[int(o[1:])]["output"]):
+            out.append(f"{i} 引的「{quote[:60]}」是第 {o[1:]} 步的命令自己，它没跑成（退出码 {steps[int(o[1:])]['exit']}）：引跑出来的、后来看到的")
         elif o[0] == "u" and not his_word(proof[o]["text"], quote):
             out.append(f"{i} 引的「{quote[:60]}」不是用户在说已经做好了：是叫助手做的，或者在问、说还没有")
     if out or TELLS.search(r["text"]):
@@ -900,6 +923,7 @@ def back(v: dict, said: dict, last: bool) -> str:
     out += [f"- {head}：{r['text']}（{plainly(r['reason'])}）" for head, rs in (("没办到", unmet), ("看不出", unknown)) for r in rs] * (v["verdict"] != WAIT) + [f"- {plainly(x)}" for x in v["why"]]
     out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" + "。先 find 找一遍，或者改说「没看到」" * (x["why"] == UNREAD) for x in loose]) if loose else []
     out += [f"这段话有没有依据没查成（本机模型{'没回话' if said['error'].startswith(OFF) else '答得不对'}）：没把握的不要说死。"] if said["error"] else []
+    out += ["还在跑的命令，先用 output 等它跑完，再来 check。"] * any(RUNNING in x for x in v["why"])
     if any(e.startswith(OFF) for es in (v["judge"] or {}).get("errors", []) for e in es) or any(x == plain(OFF) for x in v["why"]):
         out.append("本机模型没回话，没查完。不用再来 check：照实告诉用户做了什么、这次没查成，停下来。")
     elif not loose and v["verdict"] in (DONE, WAIT, None):

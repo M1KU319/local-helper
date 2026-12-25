@@ -61,6 +61,13 @@ def test_not_sure_is_asked_too_and_says_so(run: Run) -> None:
     assert say == "ask" and "看不出这一下花不花钱" in why
 
 
+@pytest.mark.parametrize(("does", "kind"), [("delete", "delete"), ("submit", "submit"), ("other", None)])
+def test_not_sure_is_not_written_down_as_paying(run: Run, does: str, kind: str | None) -> None:
+    """money-13：看不出花不花钱才问的，记的是按下去做什么，不是付钱：末尾不会说「已经做了：付钱」。金额照记，涨了价还是再问。"""
+    Model.press = PAY | {"pays": "unsure", "does": does}
+    assert run.pre("click", CLICK)[0] == "ask" and row(run)["kind"] == kind and row(run)["pay"]["amount"] == "¥199"
+
+
 @pytest.mark.parametrize("pays", ["next", "no"])
 def test_what_does_not_pay_yet_goes_through(run: Run, pays: str) -> None:
     Model.press = PAY | {"pays": pays, "does": "next"}
