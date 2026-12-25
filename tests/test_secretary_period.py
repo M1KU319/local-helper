@@ -269,6 +269,30 @@ def test_changed_now_while_another_change_is_coming(lh, env, days):  # noqa: F81
     assert [x for x in lines(lh) if "以前的" not in x] == [f"钢琴课每周四（{period.day_text(period.today())}起）"]
 
 
+@pytest.mark.parametrize("how", ["undo", "said", "drop", "file"])
+def test_the_coming_one_is_taken_back_after_another_change(lh, env, days, how):  # noqa: F811
+    """说好了从明天起改成周四，又记下现在是周五（一写下来就到明天为止，没有更早的样子）：不要周四那条了，周五没有到哪天，周三不回来。以后照常能记。"""
+    conv, old, new, _ = moved(lh)
+    lh.local.answers[SWAP] = GONE
+    turn(lh, uid(), 1, "这周钢琴老师打来电话，每周三那节挪走了，现在每周五上", remember=True, heard=[fact("钢琴课每周五", "其他", replaces=old)])
+    [third] = set(heads(env)) - {old, new}
+    assert heads(env)[third]["replaced_by"] == new
+    files = lh.app.memory_files()
+    if how == "undo":
+        memory.undo(files, new, APP, APP)
+    elif how == "said":
+        turn(lh, conv, 5, "刚才那条不要了", points=[{"target": new, "action": "undo"}])
+    elif how == "drop":
+        memory.edit(files, new, None, APP, heads(env)[new]["line"])
+    else:
+        saved(lh, lambda t: "\n".join(x for x in t.split("\n") if "每周四" not in x))
+    line = heads(env)[third]["line"]
+    assert "每周五" in line and active(heads(env)) == [line] and heads(env)[third]["replaced_by"] is None
+    days(1)
+    turn(lh, uid(), 1, "我住在约克", remember=True, heard=[fact("住在约克", "其他")])
+    assert active(heads(env)) == [line, "住在约克"]
+
+
 def test_the_middle_change_is_taken_back(lh, env):  # noqa: F811
     """周三，明天起周四，大后天起周五：去掉周四，周三到大后天为止。又是周三了（App 里点的）也一样，到大后天照换。"""
     conv, old, new, _ = moved(lh)

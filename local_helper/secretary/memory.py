@@ -294,13 +294,14 @@ def back(e: dict, cause: dict, t: int, over: date | None = None, by: str | None 
 
 def freed(conn: Connection, now: dict[str, dict], e: dict, cause: dict, t: int, again: bool) -> list[dict]:
     """e 不算数了（撤销、去掉）：它说好了哪天换掉、那天还没到的几条，换掉了的（again）几条，回到没有它的样子。它自己说好了哪天让另一条换掉的，那几条到那天由另一条换；
-    它是接着换的（周三改到周四，还没到日子又改到周五），原来换它们的那一条也跟着回来了：照旧到那天由那一条换。别的不再有到哪天。"""
+    它是接着换的（周三改到周四，还没到日子又改到周五），原来换它们的那一条也跟着回来了：照旧到那天由那一条换。一写下来就说好了让 e 换掉的，没有更早的样子：照它自己。别的不再有到哪天。"""
     olds, out, over = [o for o in swapped_by(now, e) if again or o["status"] == "active"], [], period.spans(e["line"])[1]
     for o in olds:
-        was = over and e["replaced_by"] and e or conn.execute(
+        row = None if over and e["replaced_by"] else conn.execute(
             "SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s AND erased_by IS NULL"
-            " AND payload->>'replaced_by' IS DISTINCT FROM %s ORDER BY t_captured DESC, seq DESC LIMIT 1", (SOURCE, o["kind"], o["id"], SERVER, e["id"])).fetchone()["payload"]
-        heir = was["replaced_by"] if was is e or was["replaced_by"] in {x["id"] for x in olds} else None
+            " AND payload->>'replaced_by' IS DISTINCT FROM %s ORDER BY t_captured DESC, seq DESC LIMIT 1", (SOURCE, o["kind"], o["id"], SERVER, e["id"])).fetchone()
+        was = e if over and e["replaced_by"] else row and row["payload"]
+        heir = was["replaced_by"] if was is e or was and was["replaced_by"] in {x["id"] for x in olds} else None
         out.append(back(o, {**cause, "entry": e["id"]}, t, period.spans(was["line"])[1] if heir else None, heir))
     return out
 
