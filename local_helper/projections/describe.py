@@ -203,7 +203,10 @@ def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
     for f in shown:
         sha, index = f.image
         if sha not in files:      # 删除刚编出来的新 MP4 还没放进文件库时读原文件（video.read）
-            files[sha] = video.read(conn, ctx.blobs, sha)
+            try:
+                files[sha] = video.read(conn, ctx.blobs, sha)
+            except FileNotFoundError:        # 文件库读得了，少的只是它：等不来，和坏了一样，记下来跳过。补传以后 local-helper retry
+                raise video.Unreadable("文件库里没有这个文件") from None
         jpeg = video.frame_jpeg(files[sha], index, WIDTH)
         content.append({"type": "text", "text": f"截图 {_local(f.t):%H:%M:%S}："})
         content.append({"type": "image_url",
