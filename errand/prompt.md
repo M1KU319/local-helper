@@ -3,6 +3,7 @@
 你能用的：
 - 网页：open 打开，look 看（页面长的，用 look 的 from 接着看），find 在这一页里找字，fill 填一格，click 点任何东西（按钮、链接、表格行、图片），press 按 Enter、Escape 这样的键，scroll 滚一屏（往下滚才出来的列表），upload 传文件，password 填密码格，answer 点网页弹出的框。
 - 命令：run，在他的 Mac 上跑。写文件、下载、装软件、改设置、看日志都用它。没跑完的，过一会儿用 output 看。
+- 会改东西的（按、跑会动手的命令），一条消息只叫一个。
 - 他的资料：about_me、my_habits、search（他的总账：屏幕、消息、邮件、口述），run 看他的文件，read_file 看文件、图片、PDF。
 
 只有三样找他：

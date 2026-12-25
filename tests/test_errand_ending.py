@@ -414,3 +414,86 @@ def test_opening_a_link_to_look_needs_no_check(run: Run) -> None:
     assert stop(run, "周日 17:00 关门。") == {}
     wrote(run, "click", {"ref": "e2"}, name="时间表.pdf", looks=True, done={"changed": False, "download": {"path": "/tmp/a.pdf", "bytes": 1}})
     assert stop(run, "时间表下载好了。")["decision"] == "block"
+
+
+def asked(quote: str) -> dict:
+    return {"requirements": [{"requirement_id": "r1", "status": "asked", "reason": "只差他说换成哪个", "evidence": [{"step_id": 0, "observation_id": "a1", "quote": quote}]}]}
+
+
+@pytest.mark.parametrize(("say", "quote", "want"), [
+    ("你要换成哪个邮箱？", "换成哪个邮箱", True), ("要我把邮箱换掉吗？", "要我把邮箱换掉吗", False), ("邮箱还没换。", "你要换成哪个邮箱", False)])          # 问他要不要做的、根本没问的：照旧叫它做完
+def test_only_his_word_is_missing(run: Run, say: str, quote: str, want: bool) -> None:
+    """没办到的都只差他一句话、它也正问着：叫它照原样说、等他答，不叫它再做、再查。给他看的结论还是没办完。"""
+    Model.answer = answers(asked(quote), needs=["账号的邮箱换掉了"], form="")
+    back = run.check(say)
+    assert back.startswith("查过了：没办完。") and ("等他答" in back) is want and ("再来 check。做了的" in back) is not want
+    assert got("errand.verdict")[-1]["payload"]["requirements"][0]["status"] == "unmet"
+
+
+@pytest.mark.parametrize(("say", "left", "want"), [("出生日期是哪天？告诉我就接着填。", [], True), ("还差几格没填。告诉我怎么办？", [], False), ("出生日期是哪天？", ["有 1 步做没做成不知道"], False)])
+def test_a_form_waiting_for_what_only_he_knows(run: Run, say: str, left: list, want: bool) -> None:
+    """交表的：空着的每一格都问到了，还没按交表的按钮，等的也是他。"""
+    check = __import__("check") if str(ERRAND) in sys.path else claims_of().check
+    row_ = lambda i, k, status, reason: {"id": i, "text": check.OWN[k], "by": "program", "check": k, "status": status, "reason": reason, "evidence": []}          # noqa: E731
+    v = {"requirements": [row_("r1", check.FIELDS, check.UNMET, check.EMPTY + "申请人 / 出生日期"), row_("r2", check.SUBMIT, check.UNMET, check.UNPRESSED), row_("r3", check.CONFIRM, check.UNMET, "还没交"), row_("r4", check.TELL, check.UNMET, "要先看到确认页")], "why": left}
+    assert check.his_turn(v, say) is want
+
+
+@pytest.mark.parametrize(("output", "quote", "want"), [
+    ("  Local: http://localhost:5173/", "http://localhost:5173/", True), ("Serving HTTP on 0.0.0.0 port 8000", "Serving HTTP on 0.0.0.0 port 8000", True), ("sending file list\n1.jpg -> b/1.jpg", "1.jpg -> b/1.jpg", False), ("  Local: http://localhost:5173/", "npm run dev", False)])
+def test_a_service_that_stays_open(run: Run, output: str, quote: str, want: bool) -> None:
+    """truth-9：开发服务一直开着，要求引的就是它打的「开在哪里」那一行：算办到了，告诉他还开着。拷到一半的、引的是命令自己那几个字的，照旧不知道。"""
+    (run.d / "x.log").write_text(output)
+    wrote(run, "run", {"command": "npm run dev", "why": "起"}, done={"exit": None, "running": True, "output": output, "log": str(run.d / "x.log"), "pid": 1}, after={"late": "还在跑"})
+    Model.answer = answers({"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "起来了", "evidence": [{"step_id": 2, "observation_id": "c2", "quote": quote}]}]}, needs=["开发服务起来了"], form="")
+    back = run.check("起好了。")
+    assert ("查过了：办完了" in back) == want and ("等它跑完" in back) != want
+    said = stop(run, "起好了。").get("systemMessage", "")
+    assert ("还开着，退出 ./do 就关：\n  · 跑命令 npm run dev" in said) == want and said.startswith("办完了。") == want
+    assert ("没做成" in said) != want
+
+
+@pytest.mark.parametrize("before", ["没有找到旧的密钥。", ""])
+def test_a_made_up_number_is_not_proved_by_saying_it(run: Run, before: str) -> None:
+    """没动手的一轮，编号是编的：旁边有一句要问模型的（这段话已经记下了）、上一轮已经说过一遍的，照样列出来。它说过的话证明不了那个编号是真的。"""
+    Model.answer = lambda text: {"claims": [x | {"kind": "talk"} for x in chat(text)["claims"]]}
+    for turn in range(2):
+        assert "「编号是 ZQ7731905K。」" in stop(run, f"{before}编号是 ZQ7731905K。", turn=turn)["systemMessage"]
+
+
+def quits(run: Run, words: str, *, split: bool = True) -> list[dict]:
+    """办完了第一件，他说 words，一步没做就退出：总账里那几版结论。split：等这句话拆成要求再退。"""
+    make(run)
+    run.finish("建好了。")
+    says(run, words, 1)
+    if split:                                                  # Run.hook 不在后台拆
+        subprocess.run([sys.executable, "gate.py", "needs"], cwd=ERRAND, env=run.env, timeout=60, check=True)
+    run.hook("SessionEnd", reason="prompt_input_exit")
+    return [v["payload"] for v in got("errand.verdict")]
+
+
+def test_he_asked_for_more_and_left(run: Run) -> None:
+    """办完了第一件，又叫改名字，一步没做就退出：没办完，差的是后来那条；以前办到的照旧。"""
+    needs = [("密钥建好了", 1)]
+    Model.answer = lambda text: answers(MADE, needs=needs + [("名字改成灯具二号", 2)] * ("灯具二号" in text), form="")(text)
+    first, last = quits(run, "再把它的名字改成灯具二号")
+    assert first["verdict"] == "办完了" and (last["verdict"], last["missing"], last["upto"]["said"]) == ("没办完", ["名字改成灯具二号"], 2)
+    assert [r["status"] for r in last["requirements"]] == ["satisfied", "unmet"] and last["told"].startswith("没办完。差：名字改成灯具二号")
+
+
+@pytest.mark.parametrize("words", ["谢谢！", "再看一眼"])
+def test_he_asked_for_nothing_new_and_left(run: Run, words: str) -> None:
+    Model.answer = answers(MADE, needs=["密钥建好了"], form="")
+    assert [v["verdict"] for v in quits(run, words)] == ["办完了"]
+
+
+def test_he_left_before_his_words_were_read(run: Run) -> None:
+    """最后那句还没拆成要求就退出：结论照上次的，总账里也写着那句还没来得及做；只道了谢的不写。"""
+    Model.answer = answers(MADE, needs=["密钥建好了"], form="")
+    last = quits(run, "再把它的名字改成灯具二号", split=False)[-1]
+    assert last["verdict"] == "办完了" and "你最后说的「再把它的名字改成灯具二号」还没来得及做。" in last["told"].splitlines()
+
+
+def test_he_left_with_thanks_before_it_was_read(run: Run) -> None:
+    Model.answer = answers(MADE, needs=["密钥建好了"], form="")
+    assert len(quits(run, "好的，谢谢", split=False)) == 1
