@@ -176,6 +176,14 @@ def test_two_rows_with_the_same_button_are_told_apart(told: Run) -> None:
     assert [told.pre("click", {"ref": x})[0] for x in ("a", "b", "a", "b")] == ["deny", "deny", "allow", "allow"]
 
 
+def test_a_button_without_words_does_not_borrow_its_neighbours(told: Run) -> None:
+    """一格写着「生产」，旁边一个垃圾桶：问的话里它是没写字的、图标叫 trash，不叫「生产」。链接一样，也不当成只是去看的。"""
+    told.put("a", "button", "生产", text="", icon="fa-trash", row="生产").put("b", "button", "生产", text="", icon="fa-trash").put("c", "link", "生产", text="", icon="fa-trash", href=SITE)
+    for ref, says_ in (("a", "按钮「没写字」，图标在代码里叫 fa-trash（这一行：生产）"), ("b", "按钮「没写字」，图标在代码里叫 fa-trash，旁边写着「生产」"), ("c", "链接「没写字」，图标在代码里叫 fa-trash，旁边写着「生产」，去 ")):
+        assert told.pre("click", {"ref": ref})[0] == "allow" and says_ in asked("钱")[-1], ref
+        assert "上按" + "链接" * (ref == "c") + "「没写字的按钮，图标在代码里叫 fa-trash" in asked("钱")[-1].split("马上要做的：")[-1], ref
+
+
 def test_looking_filling_and_going_on_keep_it_the_same_purchase(run: Run) -> None:
     Model.press = PAY
     run.put("e4", T, "短信验证码").put("e5", "button", "下一步", words=["¥199"])

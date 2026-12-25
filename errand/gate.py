@@ -1329,16 +1329,27 @@ def rowed(i: dict) -> str:
     return f"{judge.ROW}{i['row']}）" if i["row"] else ""
 
 
+def its(i: dict) -> str:
+    """它自己写着的字。按钮、链接没写字的，label 是旁边那一格的字，不是它的：当成名字，一个垃圾桶就成了「生产」。"""
+    return i["text"] or ("" if i["role"] in ("button", "link", "tab", "menuitem") else i["label"])
+
+
+def wordless(i: dict) -> str:
+    """没写字的：图标在代码里叫什么、旁边写着什么（那一行里写着的不重说）。"""
+    icon = i["icon"] or i["code"]
+    return f"，图标在代码里叫 {icon}" * bool(icon) + f"，旁边写着「{i['label']}」" * bool(i["label"] and i["label"] not in (i["row"] or ""))
+
+
 def pressed(i: dict) -> str:
     """要按的是什么，写给模型看的。没写字的，写它的图标在代码里叫什么：垃圾桶就是删。"""
-    name, text, icon = {"link": "链接", "tab": "标签页", "menuitem": "菜单里的"}.get(i["role"], "" if i.get("plain") or i["choice"] is not None else "按钮"), i["text"] or i["label"], i["icon"] or i["code"]
-    return f"{name}「{text or '没写字'}」" + f"，图标在代码里叫 {icon}" * bool(not text and icon) + (f"，去 {decoded(i['to'])}" if i["to"] else "") + rowed(i)
+    name, text = {"link": "链接", "tab": "标签页", "menuitem": "菜单里的"}.get(i["role"], "" if i.get("plain") or i["choice"] is not None else "按钮"), its(i)
+    return f"{name}「{text or '没写字'}」" + ("" if text else wordless(i)) + (f"，去 {decoded(i['to'])}" if i["to"] else "") + rowed(i)
 
 
 def button(i: dict, st: dict) -> str:
     """要按的叫什么，给他看的，也认是不是同一件用。这一页上同样字的不止一个、没写字的，带上是哪一行；只有一个的不带：行里的「3 分钟前」会变。"""
-    text, icon = i["text"] or i["label"], i["icon"] or i["code"]
-    twin = any(x is not i and x["role"] == i["role"] and (x["text"] or x["label"]) == text for x in st["items"].values())
+    text, icon = its(i), i["icon"] or i["code"]
+    twin = any(x is not i and x["role"] == i["role"] and its(x) == text for x in st["items"].values())
     return (text or "没写字的按钮" + f"，图标叫 {icon}" * bool(icon)) + f"（{i['row']} 那一行）" * bool(i["row"] and (twin or not text))
 
 
@@ -1349,7 +1360,7 @@ def moneyed(st: dict) -> bool:
 
 def stirs(i: dict, st: dict) -> bool:
     """链接也真的按下去，网页的脚本能拿它来交、来付：字上、地址上像是会动手的，页上写着钱的，都问。"""
-    says = " ".join((i["text"] or i["label"], decoded(i["to"] or ""), *i["words"]))
+    says = " ".join((its(i) or wordless(i), decoded(i["to"] or ""), *i["words"]))
     return bool(judge.STIRS.search(says) or ONWARD.search(says) or i["to"] and moneyed(st))
 
 
@@ -2340,7 +2351,7 @@ def doing(short: str, a: dict, st: dict) -> str:
     if short == "answer":
         return f"在网页弹出来的框「{(st.get('dialog') or {}).get('message', '')}」里点「{'确定' if a['ok'] else '取消'}」"
     i = item(a, st)
-    at, name = f"在 {i['host']} 上", i["text"] or i["label"] or f"没写字的按钮，图标在代码里叫 {i['icon'] or i['code'] or '不知道什么'}"
+    at, name = f"在 {i['host']} 上", its(i) or f"没写字的按钮{wordless(i)}"
     if short == "password":
         return f"{at}填密码" + ("注册" if a.get("make") else "登录")
     if short == "upload":

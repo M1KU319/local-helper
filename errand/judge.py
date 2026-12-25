@@ -22,7 +22,7 @@ HOLDS = re.compile(r"[不别勿甭先等停慢未没暂只免非留]|自己|我�
 COSTS = re.compile(r"付|支付|缴|交费|扣|买|购|订(?!阅号)|转账|转给|汇款|充值|充钱|捐|打赏|续费|续订|开通|会员|下单|结算|收银|账单|红包|提现|出价|竞拍|押金|租|[¥￥$€£]\s?\d"
                    r"|(?<![a-z])(?:pay(?!load)[a-z]*|checkout|buy|purchase|order(?!\s+by)s?|charge[sd]?|billing|invoice|donat\w*|subscri\w+|renew\w*|top-?up|transfer|remit\w*|send-?money|wire|tip|cart|book(?:ing)?|reserv\w+|upgrade|trial|stripe|bid)(?![a-z])", re.I)
 ACTS = re.compile(r"确认|确定|提交|递交|报名|删|撤|取消|退(?!出全屏)|注销|注册|登出|清空|移除|解除|解绑|作废|同意|接受|授权|(?<!标)签(?!证)|发(?:送|布|给|帖|出)|领取|申请"
-                  r"|(?<![a-z])(?:confirm|submit|send|delete|remove|revoke|cancel|unsub\w*|refund|return|sign|accept|agree|authori[sz]e|allow|approve|apply|claim|register|join|enrol+|post|publish|log-?out|clear|reset|disable|enable|activate|deactivate)(?![a-z])", re.I)
+                  r"|(?<![a-z])(?:confirm|submit|send|delete|trash|remove|revoke|cancel|unsub\w*|refund|return|sign|accept|agree|authori[sz]e|allow|approve|apply|claim|register|join|enrol+|post|publish|log-?out|clear|reset|disable|enable|activate|deactivate)(?![a-z])", re.I)
 STIRS = re.compile(f"{COSTS.pattern}|{ACTS.pattern}", re.I)
 OPENED = re.compile(r"(?:链接)?「(?!没写字」)")                # 要按的不是按钮：一个链接，网页上点得动的一行、一格、一张图（gate.pressed 的写法）
 ROW = "（这一行："                                            # 它在哪一行、哪一条上，gate.pressed 写在最后：那是旁边的字，不是它自己的
