@@ -1686,3 +1686,38 @@ def test_a_box_on_the_page_is_kept(folder, monkeypatch) -> None:
         gate.keep(g, "做了：点了「交」")
     [p] = run.rows("pages.jsonl")
     assert (p["n"], p["words"], p["dialog"]) == (1, "已提交", {"type": "alert", "message": "已提交"})
+
+
+@pytest.mark.parametrize(("name", "kind", "line"), [
+    ("撤销", "delete", "已撤销"), ("撤销", "delete", "撤销成功"), ("撤销", "delete", "密钥 AuthKey_1 已撤销。"), ("撤销", "delete", "已成功撤销密钥"), ("确认支付", "pay", "支付成功，订单号 123"), ("立即支付", "pay", "您已支付 ¥128"),
+    ("提交", "submit", "您的申请已提交"), ("确认提交", "submit", "申请已提交，3 个工作日内审核"), ("删除", "delete", "已删除 1 项"), ("发送", "send", "消息已发送"), ("取消订单", "delete", "您已取消订单"), ("取消订单", "delete", "订单已取消"), ("取消预约", "delete", "预约取消成功"),
+    ("退订", "delete", "已退订"), ("Revoke", "delete", "Revoked"), ("Revoke", "delete", "Key has been revoked."), ("Delete", "delete", "Deleted 1 item"), ("Send", "send", "Message sent"), ("Cancel order", "delete", "Order cancelled"),
+    ("Cancel subscription", "delete", "Subscription canceled"), ("Remove", "delete", "Item removed from your list"), ("Save changes", "save", "Changes saved"), ("Submit registration", "submit", "Registration submitted"), ("Revoke", "delete", "API key revoked on 3 Jan 2027"), ("Pay £18", "pay", "Your payment was successful."), ("Pay now", "pay", "Payment complete")])
+def test_a_page_that_says_it_was_done(check, name: str, kind: str, line: str) -> None:
+    """按了没等到回话，后来的网页上写着做成了：中文、英文的按钮都照它自己那个动词认。"""
+    assert check.came(line, name, kind)
+
+
+@pytest.mark.parametrize(("name", "kind", "line"), [
+    ("撤销", "delete", "已撤销的密钥不能再使用。"), ("撤销", "delete", "撤销成功后，使用这把密钥的程序会马上失效。"), ("删除", "delete", "删除已完成的任务"), ("取消", "delete", "取消已付款的订单要联系客服"), ("取消", "delete", "已取消订单"), ("撤销", "delete", "查看已撤销"),
+    ("确认支付", "pay", "支付完成后请勿关闭页面"), ("确认支付", "pay", "已支付的订单可以在这里查看"), ("立即支付", "pay", "为什么已支付还显示待付款"), ("提交", "submit", "提交成功后会收到邮件"), ("提交", "submit", "已提交的申请不能修改"), ("提交", "submit", "上次已提交"),
+    ("删除", "delete", "删除后不能恢复"), ("发送", "send", "已发送的邮件"), ("撤销", "delete", "密钥没有撤销成功"), ("撤销", "delete", "确定要撤销吗？"), ("取消预约", "delete", "取消"), ("Pay", "pay", "Paid plans"), ("Pay", "pay", "How to get paid faster"), ("Pay", "pay", "Payment received will be shown here"),
+    ("Pay now", "pay", "You will be charged once payment is completed"), ("Revoke", "delete", "Revoked keys can't be used"), ("Revoke", "delete", "If your key is revoked, apps stop working"), ("Send", "send", "Sent items"), ("Delete", "delete", "Deleted items"), ("Delete", "delete", "Recently deleted"), ("Cancel booking", "delete", "Once cancelled, it cannot be restored")])
+def test_a_page_that_only_talks_about_it(check, name: str, kind: str, line: str) -> None:
+    """说的是哪一种、以后会怎样、一栏的名字，不是这一下做成了。"""
+    assert not check.came(line, name, kind)
+
+
+@pytest.mark.parametrize(("line", "back"), [
+    ("支付失败，余额不足", False), ("您的卡被拒，请换一张", False), ("Your card was declined.", False), ("Insufficient funds.", False), ("提交失败：名额已满", False), ("名额已满", False), ("删除失败，请稍后再试", False), ("出错了，请稍后再试", False), ("Something went wrong. Please try again.", False),
+    ("Please try again later.", False), ("邮箱格式不正确", True), ("Phone number is required", True), ("Invalid phone number", True), ("请填写手机号", True), ("姓名不能为空", True)])
+def test_a_page_that_says_it_failed(check, line: str, back: bool) -> None:
+    assert check.fell(line, back, ["联系方式 / 手机号", "姓名"])
+
+
+@pytest.mark.parametrize(("line", "back"), [
+    ("支付失败怎么办？", False), ("怎样处理支付失败", False), ("付款失败可在 30 分钟内重试", False), ("常见问题：银行卡被拒 余额不足 怎么处理", False), ("如付款失败，请联系客服", False), ("删除失败的任务", False), ("支付失败记录", False), ("What if my card is declined?", False), ("Declined transactions", False),
+    ("Your card may be declined if the bank blocks it", False), ("已付款，未扣款的联系客服", False), ("请选择下一步", True), ("请输入搜索词", True), ("请填写手机号", False), ("Phone number is required", False), ("Invoice is required for refunds", True), ("支付成功。支付失败怎么办？", False)])
+def test_a_page_that_did_not_say_it_failed(check, line: str, back: bool) -> None:
+    """在问的、说的是哪一种的、格子里的提示，不是这一下没成。"""
+    assert check.fell(line, back, ["联系方式 / 手机号", "姓名"]) is None

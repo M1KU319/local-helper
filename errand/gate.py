@@ -1561,11 +1561,12 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         g = gates[s["id"]]
         if s["do"] == "upload" and (s["state"] == "unknown" or s["note"] == check.UNSHOWN) or s["do"] in check.PRESSES and s["state"] == "unknown":
             end = next((x["n"] for x in out[s["n"]:] if hand(x)), len(out) + 1)
-            new = {p["n"]: check.fresh(p, order_, s) for p in order_ if s["n"] < p["n"] < end and p["words"]}
-            s["came"] = next((f"o{n}" for n, x in new.items() if (flat(Path(g["input"]["path"]).name) in flat(x) if s["do"] == "upload" else check.came(x, g.get("name") or "", s["kind"]))), None)
+            was = {p["url"]: p["words"] for p in order_ if p["n"] < s["n"] and p["words"]}
+            s["came"] = next((f"o{p['n']}" for p in order_ if s["n"] < p["n"] < end and p["words"] and (new := check.fresh(p, order_, s))
+                              and (flat(Path(g["input"]["path"]).name) in flat(new) if s["do"] == "upload" else check.came(new, g.get("name") or "", s["kind"], was.get(p["url"]), p["words"]))), None)
             s["note"] = None if s["came"] else s["note"]
         elif s["kind"] in check.FOR_GOOD and s["do"] in check.PRESSES and s["obs"] and (p := seen[s["obs"]])["words"]:
-            s["fell"] = check.fell(check.fresh(p, order_, s), (p["url"], p["page"]) == (g["at"].get("url"), g["at"].get("page")))
+            s["fell"] = check.fell(check.fresh(p, order_, s), (p["url"], p["page"]) == (g["at"].get("url"), g["at"].get("page")), g.get("cells") or ())
         if had:                                                # 没做成的原话、命令的输出里也会抄着写给 AI 的话：判的模型、他都看不到
             s |= {"note": s["note"] and aimed.strip(s["note"], had, s["do"]), "output": s["output"] and aimed.strip(s["output"], had)}
     return out, seen

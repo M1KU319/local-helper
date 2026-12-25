@@ -259,6 +259,18 @@ def test_the_site_answered_late(run: Run) -> None:
     assert "改不回的，已经做了：" in say and "没做成" not in say and "提交预约" in say
 
 
+@pytest.mark.parametrize(("line", "left", "want"), [
+    ("旧测试 AK93 已删除", "旧测试 AK93 2024-01-02 删除", True), ("已删除", "", True), ("已删除", "旧测试 AK93 2024-01-02 删除", False), ("新测试 BC71 已删除", "旧测试 AK93 2024-01-02 删除", False)])
+def test_one_of_many_delete_buttons(run: Run, line: str, left: str, want: bool) -> None:
+    """一行一个「删除」，按了旧测试那一行的没等到回话：那一行的字在成了的那一句里、或者那一行不见了，才算这一下做成了；别的行删了的不算。"""
+    other = "新测试 BC71 2025-03-02 删除"
+    wrote(run, "look", {}, shown="网址：x", words=f"旧测试 AK93 2024-01-02 删除\n{other}")
+    wrote(run, "click", {"ref": "e1"}, name="删除（旧测试 AK93 2024-01-02 那一行）", kind="delete", after={"late": "不知道：「删除」点上了，网站还没回话"}, done={"changed": False})
+    wrote(run, "look", {}, shown="网址：x", words="\n".join(x for x in (line, left, other) if x))
+    run.check("旧测试删掉了。")
+    assert ("旧测试" in stop(run, "旧测试删掉了。")["systemMessage"].partition("改不回的，已经做了：")[2].partition("\n这一轮")[0]) == want
+
+
 def test_a_payment_that_was_refused(run: Run) -> None:
     """truth-14：按了付钱，网页写着没扣款：不写「已经做了：付钱」。"""
     wrote(run, "click", {"ref": "e1"}, name="立即支付", kind="pay", done={"changed": True}, shown="网址：x\n支付失败：余额不足，没有扣款", words="支付失败：余额不足，没有扣款")

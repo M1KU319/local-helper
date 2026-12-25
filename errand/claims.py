@@ -341,7 +341,7 @@ def did_it(clause: str, claim: str, steps: dict[int, dict], proof: dict[str, dic
         return ""
     names = [flat(x) for x in [*FILE.findall(claim), *QUOTED.findall(claim)]]
     for x in steps.values():
-        if x["state"] == "done" and not x["called_off"] and (re.search(r"下载|\bdownload", clause, re.I) and x["download"] or (HANDED.search(clause) and x["kind"] in check.HANDS or re.search(r"[付扣缴续]|\bpay|\bpaid|\bcharged", clause, re.I) and x["kind"] == "pay") and any(k[0] == "o" and p["n"] >= x["n"] and (check.said_in(p["text"]) or x["kind"] == "pay" and any((m := check.PAID.search(l)) and not check.UNREAL.search(l[:m.start()]) for l in p["text"].splitlines())) for k, p in proof.items())):
+        if x["state"] == "done" and not x["called_off"] and (re.search(r"下载|\bdownload", clause, re.I) and x["download"] or (HANDED.search(clause) and x["kind"] in check.HANDS or re.search(r"[付扣缴续]|\bpay|\bpaid|\bcharged", clause, re.I) and x["kind"] == "pay") and any(k[0] == "o" and p["n"] >= x["n"] and (check.said_in(p["text"]) or x["kind"] == "pay" and any(check.settled(check.PAID, l) for l in p["text"].splitlines())) for k, p in proof.items())):
             if all(n in flat(f"{x['what']} {x['download'] or ''}") for n in names):
                 return f"第 {x['n']} 步{x['what']}做成了"
     return ""

@@ -49,7 +49,7 @@ import aimed
 from local_helper import errors as err
 from local_helper.vision import BadAnswer, ModelUnavailable, schema
 from orders import flat
-from same import found, real, same
+from same import dates, found, real, same
 
 DONE, UNDONE, LOOK, WAIT = "办完了", "没办完", "要你看", "等你说交"
 SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"
@@ -320,22 +320,69 @@ def pick(asks: list[str], proof: dict[str, dict]) -> str:
     return "\n\n".join(out) or "（没有）"
 
 
-PAID = re.compile(r"(?:支付|付款|扣款|缴费|续费|购买)已?(?:成功|完成)|已(?:支付|付款|扣款|缴费)|\bpaid\b|payment (?:successful|complete|received)", re.I)          # 网页写着钱付出去了
-UNPAID = re.compile(r"(?:支付|付款|扣款|缴费|续费|购买|撤销|删除|取消|发送|注册|保存)(?:失败|未成功|没有?成功|不成功)|余额不足|(?:没有?|未)扣款|被拒|\b(?:declined|insufficient)\b", re.I)          # 付钱、删、发没成的
-BLANKS = re.compile(r"请(?:先)?(?:填写|选择|输入)|不能为空|(?:格式|填写)(?:不正确|不对|有误)|is required|invalid", re.I)          # 退回来了：表还没填对
+PAID = re.compile(r"(?:支付|付款|扣款|缴费|续费|购买)(?:成功|完成)|已(?:支付|付款|扣款|缴费)|\b(?:has|have) been paid\b|\bpaid successfully\b|\bpayment (?:(?:is|was|has been) )?(?:successful|completed?|received|succeeded|accepted)\b", re.I)          # 网页写着钱付出去了
+UNPAID = re.compile(r"(?:支付|付款|扣款|缴费|续费|购买|撤销|删除|取消|发送|注册|保存|操作)(?:失败|未成功|没有?成功|不成功)|余额不足|(?:没有?|未)扣款|被拒|出错了|稍后(?:再|重)试|\b(?:declined|insufficient (?:funds|balance)|went wrong|try again later)\b", re.I)          # 付钱、删、发没成的
+WRONG = re.compile(r"不能为空|(?:格式|填写)(?:不正确|不对|有误|错误)|\bis required\b(?! (?:for|to)\b)|\b(?:is not valid|invalid)\b|\b(?:cannot|can['’]t) be (?:empty|blank)\b", re.I)          # 退回来了：哪一格填错了、没填
+FILL = re.compile(r"请(?:先)?(?:填写|选择|输入)(?:您的|你的)?\s*(?P<cell>[^，。；！!,.;]+)")          # 「请填写手机号」：手机号真是表上的一格才算，「请输入搜索词」是格子里的提示
+HOW = re.compile(r"怎|如何|为什么|为何|\b(?:how|why|what if)\b", re.I)
+TAB = re.compile(r"(?:取消|删除|查看|管理|筛选|导出|搜索|全部|显示|隐藏|下载|\brecently)\s*$", re.I)          # 「取消已付款订单」「Recently deleted」：是一栏、一个按钮的名字
+ENDS = re.compile(r"\s*(?:$|[。！!，,;；.:：)）]|\d|[¥￥$£€#「“\"]|(?:成功|至|到|给|于|了|(?-i:[A-Z])\w*|successfully\b|on\b|at\b|by\b|from\b|to\b|for\b|and\b))", re.I)          # 那几个字说完了，不是接着一个名词（「已支付订单」「Sent items」「Paid plans」）
+ROW = re.compile(r"（(?P<row>.*) 那一行）$", re.S)          # 一页上有几个同样的按钮，名字后面带着它在哪一行（gate.py 的 button）
+CLOCK = re.compile(r"\d{1,2}|.*(?:[秒分时天周月年]钟?前|[昨今前]天|\bago\b|\d:\d).*", re.I)          # 一行里会变的、别的行也有的
+DEED = re.compile(r"撤销|删除|移除|取消|注销|退订|作废|停用|关闭|提交|递交|发送|发布|注册|登记|报名|预约|预订|签署|签名|同意|确认|保存|转账")
+SENT = {"send": "sent", "withdraw": "withdrawn"}          # 不照规则变的
 
 
-def came(new: str, name: str, kind: str | None) -> bool:
-    """按了以后没等到回话的那一下（按钮叫 name、哪一类 kind），后来的网页新写的字（new，fresh）里看得到成了：确认的字、付成了、「已撤销」「撤销成功」。"""
-    said = [x for x in SENTENCES.split(new) if not (NOT_IN.search(x) or UNPAID.search(x) or ASKING.search(x) or IF.search(x))]
-    return bool(said_in(new)) or any(kind == "pay" and PAID.search(x) or name and re.search(rf"已(?:经|被|成功)?{re.escape(name)}|{re.escape(name)}(?:已|成功|完成)", x) for x in said)
+def settled(p: re.Pattern, x: str) -> re.Match | None:
+    """x 这一句里哪一处真在说已经这样了：前面没有没、如果、上次这些字，后面不是「的、后、时」，也不是接着一个名词。"""
+    return next((m for m in p.finditer(x) if not (IF.search(x[:m.start()]) or BEFORE.search(re.split(r"[，,；;：:]", x[:m.start()])[-1]) or TAB.search(x[:m.start()]) or BEHIND.match(x[m.end():])) and (m[0].startswith("已成功") or ENDS.match(x[m.end():]))), None)
 
 
-def fell(new: str, back: bool) -> str | None:
-    """按了改不回的那一下以后，网页新写的字里说没成的那一句：失败、没扣款、名额满；还在原来那一页的（back），「请填写」「不能为空」也算。同时写着成了的不算。"""
-    if said_in(new) or PAID.search(new) and not UNPAID.search(new):
+def done_form(name: str) -> re.Pattern | None:
+    """按钮上写的那个动作，做成了网页会怎么写：撤销 → 已撤销、撤销成功；Revoke → revoked。认头一个动词：「取消预约」做成了是取消，不是预约。"""
+    name = re.sub(r"^(?:(?:确认|确定|立即|马上|是的?|yes|ok|confirm|please)[\s，,]*)+(?=\S)", "", name.strip(), flags=re.I)
+    if re.search(r"[一-鿿]", name):
+        zh = "|".join(dict.fromkeys(re.escape(x) for x in (name, *DEED.findall(name)[:1])))
+        return re.compile(rf"已(?:经|被|成功)?(?:{zh})|(?:{zh})(?:成功|完成)")
+    if not (m := re.match(r"[a-z]{2,}", name, re.I)):
         return None
-    return next((x.strip() for x in SENTENCES.split(new) if (m := NOT_IN.search(x) or UNPAID.search(x) or back and BLANKS.search(x)) and not IF.search(x[:m.start()])), None)
+    verb = m[0].lower()
+    base = verb.rstrip("e")
+    return re.compile(rf"\b(?:{SENT.get(verb) or (verb[:-1] + 'ied' if re.search('[^aeiou]y$', verb) else f'{base}{base[-1]}?ed')})\b", re.I)
+
+
+def came(new: str, name: str, kind: str | None, was: str | None = "", now: str = "") -> bool:
+    """按了以后没等到回话的那一下（按钮叫 name、哪一类 kind），后来的网页新写的字（new，fresh）里看得到成了：确认的字、付成了、「已撤销」「Key revoked」。was：这个网址按以前是什么字，没见过的是 None；now：现在的。
+    只有「已撤销」三个字的，以前没见过这一页就不算：可能是别的一行本来就有的。按钮在哪一行的，那一行的字要也在那一句里，或者那一行不见了。"""
+    if said_in(new) and not ROW.search(name):
+        return True
+    row, form = ROW.search(name), done_form(ROW.sub("", name))
+    own = [flat(w) for w in row["row"].split() if flat(w) and not CLOCK.fullmatch(w) and not dates(w)] if row else []
+    gone = bool(own and was) and all(w in flat(was) for w in own) and not all(w in flat(now) for w in own)
+    for x in SENTENCES.split(new):
+        if NOT_IN.search(x) or UNPAID.search(x) or ASKING.search(x) or HOW.search(x):
+            continue
+        if m := kind == "pay" and settled(PAID, x) or form and settled(form, x):
+            if (was is not None or flat(m[0]) != flat(x)) and (not row or gone or own and all(w in flat(x) for w in own)):
+                return True
+    return False
+
+
+def fell(new: str, back: bool, cells: Collection[str] = ()) -> str | None:
+    """按了改不回的那一下以后，网页新写的字里说没成的那一句：失败、没扣款、名额满；还在原来那一页的（back），说哪一格没填、填错了的也算（cells：表上的格子）。同时写着成了的不算。"""
+    if said_in(new) or any(settled(PAID, x) and not UNPAID.search(x) for x in SENTENCES.split(new)):
+        return None
+    for x in SENTENCES.split(new):
+        if ASKING.search(x) or HOW.search(x):
+            continue
+        if back and (m := WRONG.search(x)) and not re.match(r"\s*(?:的|时(?!间)|后)", x[m.end():]):
+            return x.strip()
+        for m in [*NOT_IN.finditer(x), *UNPAID.finditer(x)]:
+            if not re.search(rf"{IF.pattern}|可能|上次|以前|\b(?:can|may|might|once)\b", x[:m.start()], re.I) and not re.match(r"\s*(?:的|时(?!间)|后(?!续)|可|记录|率|订单)|\s+(?!on\b|at\b|by\b|for\b|because\b|due\b|and\b|while\b|with\b)[a-z]", x[m.end():]):
+                return x.strip()
+        if back and (m := FILL.search(x)) and any(alike(m["cell"], c.rsplit(" / ", 1)[-1]) == 2 for c in cells):
+            return x.strip()
+    return None
 
 
 def not_in(p: dict) -> str | None:
