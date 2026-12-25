@@ -38,7 +38,7 @@ _OWN = re.compile(f"你(?![们好家])|刚才|刚刚|提醒|跟进|[这那]条(?
                   "|(?:^|[\\s，,。！？!?次天晚早上午])(?:为什么|为啥|干[嘛吗]|[怎咋]么?)(?:又|还|老|总|突然)?(?:跟我说|给我发|(?:告诉|通知|问|叫|找)我)|当成.{0,8}隐私|(?i:\\byou\\b|\\bremind)")
 _BEFORE = re.compile("刚才|刚刚|上面|这次|这一次")
 # 说的是哪一件以外的字：和一条提醒的字比以前先去掉（谁都会说的词 plain.core 会去）
-_REST = re.compile(f"{_WHY.pattern}|{_BEFORE.pattern}|{_CLOCK}|跟进|记[住着下]|定[在到成]|会?[改换][变动到成]?|告诉|通知|没说|说过|说了|突然|[这那][么样]|[这那]件事|[一二两三几0-9]{{1,2}}次"
+_REST = re.compile(f"{_WHY.pattern}|{_BEFORE.pattern}|{_CLOCK}|跟进|记[住着下]|定[在到成]|会?[改换][变动到成]?|告诉|通知|没说|说过|说了|突然|[这那][么样][定做办]?|[这那](?:条|个|件事)|[一二两三几0-9]{{1,2}}次"
                    r"|(?i:\b(?:the|you|your|my|me|did|didn|do|don|does|not|to|is|was|it|and|of|for|about|remind|reminder|that|this|at|on|in)\b)")
 # 引号里的
 _QUOTED = re.compile("“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^『』]*』|(?<![0-9A-Za-z])\"[^\"\n]*\"")

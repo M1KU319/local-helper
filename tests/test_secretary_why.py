@@ -201,9 +201,11 @@ def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
         assert correct.ASKED_WHY in lh.local.asked(CORRECT)[-1] and head(env, rid) == was
         with env.pool.connection() as conn:
             (r,) = conn.execute("SELECT payload FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1").fetchall()
-        assert (r["payload"]["because"], r["payload"]["prompt"], r["payload"]["made"], r["payload"]["reminder_ids"]) == ("why", correct.WHY_VERSION, [], [rid])
+        assert (r["payload"]["asked_why"], r["payload"]["prompt"], r["payload"]["made"], r["payload"]["reminder_ids"]) == (True, correct.WHY_VERSION, [], [rid])
         assert r["payload"]["local_note"].startswith("- 「交报告」没动：") and "请问他一句" in r["payload"]["local_note"]
-        assert explain(c, conv, r["payload"]["turn"])["改"][0] == "看了你是不是在改我之前定的：你上一句在问我为什么这样定"
+        assert r["payload"]["because"] == "mention"          # 装着的那一版也认得的字：退回去，这一轮照样看得到
+        first, then = explain(c, conv, r["payload"]["turn"])["改"]
+        assert first == "看了你是不是在改我之前定的：你上一句在问我为什么这样定" and then.startswith("你说的这件事像是让它不合适了" if when_said is None else "你要改之前定的，但")
         ask(lh, c, "交报告那条为什么定在九点", conv)
     talk(lh, c, conv, "改到十点半吧", [{"target": "r1", "action": "retime", "when": "十点半"}])
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).strftime("%H:%M") == "10:30"

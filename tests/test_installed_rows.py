@@ -12,6 +12,7 @@ import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
 from test_secretary import Lh
+from test_secretary_why import ask
 
 from local_helper.projections import request_replay
 from local_helper.secretary import consent, ledger
@@ -139,3 +140,26 @@ def test_what_was_done_before_is_not_told_after_a_second_start(env, tmp_path, wa
     again = start()
     again.app.hear_typed()
     assert not rows(env, top) and not again.apns.got and not again.local.prompts
+
+
+def test_what_it_decided_before_can_be_explained(env, was, start):
+    """那一版写下的决定，问为什么，说的就是那时写下的依据；没写过依据的（命令行建的提醒），说没有留下。App 里每一条都带着怎样能改，或者没有这一句。"""
+    lh = start()
+    c, old = lh.client(), {r["seq"]: r["payload"] for r in was["tables"]["records"] if r["kind"] == "chat.decision"}
+    texts = {r["payload"]["reminder_id"]: r["payload"]["text"] for r in was["tables"]["records"] if r["kind"] == "chat.reminder"}
+    for rid, text in texts.items():
+        whys = [old[k]["why"] for k in sorted(old) if old[k]["reminder_id"] == rid]
+        lines, rec = ask(lh, c, f"{text}那条你为什么这样定")
+        if whys:
+            (line,) = [x for x in lines if x.startswith(f"提醒「{text}」。")]
+            at = [line.index(f"（当时的依据：{w}）") for w in whys]
+            assert at == sorted(at) and rec["stay"] == "why"
+            assert ("你改了：取消了" in line and "现在：取消了" in line) == (text == "洗车")
+        else:
+            assert text == "关火" and lines == ["关于「关火」没有留下为什么的记录"]
+    for question, words in (("你为什么记着我妈妈叫陈桂芳", ["那句话里告诉我的"]), ("你为什么告诉我大提琴修好了没有", ["从你的资料里找到的："]),
+                            ("帮我填签证那次，你职业那一格为什么这样填", ["你 20:16 说的「我是会计」", "你改了："])):
+        lines, _ = ask(lh, c, question)
+        assert all(any(w in x for x in lines) for w in words), (question, lines)
+    got = c.decisions(limit=200)["decisions"]
+    assert got and all(d["change"] is None or d["change"] for d in got) and any(d["change"] for d in got)

@@ -459,12 +459,12 @@ class Fix:
         self.ways: dict[str, set[consent.Source]] = {}      # 给它看过的几样（targets），各自连同出处；held：里面此刻不能发的
         self.held: set[str] = set()
         self.since = 0                               # 从哪一刻起读的总账（_run）
-        self.because: str | None = None              # 为什么看：plan、words、mention、why
+        self.because: str | None = None              # 为什么看：plan、words、mention（问过它为什么的，也算提到了）
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断他在改、话里有“不用了”这类字、话里提到了还能改的提醒，有一样就另起一个线程看。"""
         text = own_words(self.text)
-        self.because = (gate(plan["correct"], text, self._lines) or ("why" if self._asked_why(text) else None)) if text else None
+        self.because = (gate(plan["correct"], text, self._lines) or ("mention" if self._asked_why(text) else None)) if text else None
         if self.because:
             self.thread = threading.Thread(target=self.run, name=f"correct {self.conv}/{self.turn}", daemon=True)
             self.thread.start()
@@ -539,7 +539,7 @@ class Fix:
             self.held = consent.held(conn, self.ways, (self.conv, self.turn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
                "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": WHY_VERSION if after_why else PROMPT_VERSION, "usage": None, "took_ms": None,
-               "error": None}
+               "error": None, "asked_why": after_why}
         failed = None
         if shown:
             try:
