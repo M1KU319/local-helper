@@ -334,7 +334,7 @@ HOLD = [
 class Site(BaseHTTPRequestHandler):
     """正在办的那一条的网页：第几页在网址里，第一次交上来报 error 的那一页不收。别的网站（fast-apply）也是它，记下来过。"""
     protocol_version = "HTTP/1.0"
-    case: Case = None
+    case: Case = CASES[0]                                      # 哪一张还没定，台子开考以前就先来连一下
     say = ""
     port = 0
     posted: list = []

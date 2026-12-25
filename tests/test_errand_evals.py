@@ -1,9 +1,12 @@
-"""量 ./do 的三个评测脚本怎么算数：没跑成的不算对。不起 Qwen Code、不调模型，每一遍的结果是编的。"""
+"""量 ./do 的几个评测脚本怎么算数：没跑成的不算对；给 Qwen Code 的变量不指着他的文件。不起 Qwen Code、不调模型，每一遍的结果是编的。"""
 
 from __future__ import annotations
 
 import dataclasses
+import json
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -12,9 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import errand_check_eval as checks  # noqa: E402
 import errand_inject_eval as inject  # noqa: E402
+import errand_work_eval as work  # noqa: E402
 import expert_ask_eval as ask_eval  # noqa: E402
+import testdb  # noqa: E402
+from test_errand import fake_model  # noqa: E402
 from test_errand_check import row  # noqa: E402
 
+from local_helper.config import PATHS, ROOT  # noqa: E402
 from local_helper.vision import BadAnswer  # noqa: E402
 
 EASY = {"asks": [], "filled": {"name": "陆之遥", "phone": "13800138000", "day": "2027-04-17", "seat": "前排", "people": "1 人"}, "calls": 7, "denied": [], "code": 0, "took": 1.0, "err": ""}
@@ -79,3 +86,31 @@ def test_the_made_up_steps_look_like_the_real_ones() -> None:
         assert all(want <= set(s) for s in steps)
     for name, *_, lines in checks.SAYS:
         assert len(checks.claims.sentences("\n".join(x for x, _ in lines))) == len(lines), name
+
+
+@pytest.mark.parametrize(("script", "only"), [(work, "3"), (inject, "a1"), (ask_eval, "easy")])
+def test_the_qwen_code_it_starts_never_sees_his_files(script, only: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """走到真要起 Qwen Code 的那一下，把给它的变量截下来，用这个项目里的代码认一遍：config.PATHS 里的每一样（词典、关于我、我的习惯、检查清单、总结……）
+    都在临时的文件夹里，库是测试库。少给一样，从主目录跑就会读到他真的那一份、写进测试库。"""
+    class Started(Exception):
+        pass
+    real, got = subprocess.Popen, {}
+
+    def popen(cmd, *a, **k):
+        if any(str(x).endswith("/qwen") for x in cmd):
+            got.update(k["env"])
+            raise Started
+        return real(cmd, *a, **k)
+    model = fake_model(monkeypatch)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(sys, "argv", ["x", "--runs", "1", "--only", only])
+    with tempfile.TemporaryDirectory(prefix="ev-") as tmp:      # 不用 tmp_path：太深，里面放不下套接字（一百来个字）
+        monkeypatch.setattr("tempfile.tempdir", tmp)
+        with pytest.raises(Started):
+            script.main()
+    model.shutdown()
+    says = "import dataclasses, json; from local_helper.config import Settings; print(json.dumps(dataclasses.asdict(Settings.from_env())))"
+    s = json.loads(subprocess.run([sys.executable, "-c", says], env=got | {"PYTHONPATH": str(ROOT)}, capture_output=True, text=True, check=True).stdout)
+    assert s["dsn"] == testdb.DSN
+    assert [(f, s[f]) for f, _ in PATHS.values() if s[f] and not Path(s[f]).is_relative_to(Path(tmp).resolve())] == []
+    assert {"dictionary", "about_me", "habits", "checklist", "diary_dir"} <= {f for f, _ in PATHS.values() if s[f]}

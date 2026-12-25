@@ -18,7 +18,7 @@
 (allow file-write* (subpath (param "TMP")) (subpath (param "CACHE")) (subpath "/dev"))
 
 (deny network-outbound)
-(allow network-outbound (remote ip (string-append "localhost:" (param "SITE"))) (remote ip (string-append "localhost:" (param "API"))) (remote ip (string-append "localhost:" (param "MODEL"))) (remote ip (string-append "localhost:" (param "DB")))
+(allow network-outbound (remote ip (string-append "localhost:" (param "SITE"))) (remote ip (string-append "localhost:" (param "API"))) (remote ip (string-append "localhost:" (param "MODEL"))) (remote ip (string-append "localhost:" (param "ASK"))) (remote ip (string-append "localhost:" (param "DB")))
   (remote unix-socket (path-literal (string-append (param "TMP") "/view"))))
 
 (deny appleevent-send)
