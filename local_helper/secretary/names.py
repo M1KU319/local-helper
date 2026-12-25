@@ -1,7 +1,8 @@
 """哪些名字是你的隐私（docs/秘书后台.md「哪些名字是隐私」）：秘书自己判断，记进 docs/词典.md，拿不准的在对话里顺口问一句。
 
 判断（入口里一个循环一直调 step：本地模型空着就判，一次一个请求，一个名字单独问一次模型，不和别的名字放在一起）：
-  · 模型空着：/v1/status 说加载着在用的型号、没在换型号、没有请求在跑、在排队。别人的请求（问答、看图描述）先跑；判一个名字以前都再看一眼。一次最多 PER_PASS 个，判完重新取候选（新扫出来的、你刚改的词典跟着用上）；没有要判的，过 IDLE 秒再看。
+  · 模型空着：/v1/status 说加载着在用的型号、没在换型号、没有请求在跑、在排队，他也没在等回答（Worker.waited：对话里有一轮还没有结果、./do 正在办事，
+    一轮的两次请求中间也不插进去）。别人的请求（问答、看图描述）先跑；判一个名字以前都再看一眼。一次最多 PER_PASS 个，判完重新取候选（新扫出来的、你刚改的词典跟着用上）；没有要判的，过 IDLE 秒再看。
   · 候选是 gateway.candidates：屏幕描述里认出过两次以上的，后台扫过的每条记录里列出的（projections/name_scan.py）、问答里本地模型列过的。
     认出过一次就记住，以后到处都换，不靠模型每次都认出来。判断过的（有决定记录的）不再判断：你删掉的、挪过的，程序不会再写回去。
   · 给本地模型看这个名字、见过几次、哪几天、最多三句原文（evidence），回答隐私 / 公开 / 拿不准，带类别和一句理由。
@@ -49,6 +50,7 @@ from ..open_names import below, office
 from ..projections import summary
 from ..projections.describe import DESCRIPTION
 from ..projections.screen import SEGMENT
+from ..projections.worker import Worker
 from ..pseudonym import OTHER, Dictionary, DictionaryError, cities, codes_in, key, normalize, plain_name, public
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import DECISION, LEARN, PROACTIVE, SERVER, SOURCE, consent, decisions, ledger, memory, outages, when
@@ -451,11 +453,12 @@ def _settle(app, q: dict, verdict: str, kind: str, why: str, *, since: int, by: 
 # ───────────── 一直判 ─────────────
 
 def idle(app) -> bool | None:
-    """本地模型空着没有：加载着在用的型号、没有请求在跑。没加载、正在换、加载着别的型号是 None：不去加载，等看图描述的后台活去加载。"""
+    """本地模型空着没有：加载着在用的型号、没有请求在跑，他也没在等回答（Worker.waited）。没加载、正在换、加载着别的型号是 None：不去加载，等看图描述的后台活去加载。"""
     st = app.ctx.vision.status()
     if not app.ctx.vision.ready(st):
         return None
-    return not st.busy
+    with app.pool.connection() as conn:
+        return not (st.busy or Worker.waited(conn))
 
 
 def step(app) -> tuple[dict, float]:

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from basalt import MISTRAL, QWEN, Basalt, status, text_of
+from basalt import MISTRAL, QWEN, Basalt, status
 from conftest import DSN, note, serving
 from test_screen_descriptions import Clock, shot
 
