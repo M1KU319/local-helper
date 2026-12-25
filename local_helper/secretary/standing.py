@@ -271,12 +271,16 @@ class Reading:
         return self.beside(ns) & self.marked - self.claimed
 
     def how(self, o: Order) -> str | None:
-        """照不照办：照办是空的；不是叫助手以后照办的，是为什么；没看准：None。里面有不许的，同一整句里漏了一段的不算没看准：那一段跟着记（line），是哪一种空着（terms），照不许的守。"""
+        """照不照办：照办是空的；不是叫助手以后照办的，是为什么；没看准：None。定几点、几条的，说只是这一次也不悄悄丢掉（_spell）。里面有不许的，同一整句里漏了一段的不算没看准：那一段跟着记（line），是哪一种空着（terms），照不许的守。"""
         if not o.what or any(p is not o and {*p.what} & {*o.what} for p in self.orders) or o.kind != BAN and not self.mixed(o) and self.missed({*o.what}):
             return None
         no = {OTHERS: "是别人说的", FOR_OTHERS: "是说给别人的", OWN_LIFE: "说的是他自己的事"}.get(o.who) or {ASKS: "他是在问", TAKEN_BACK: "他又收回了"}.get(o.now) or (
-            "说的只是这一次" if o.long == ONCE else NOT_ORDER if o.kind == NEITHER else "")
-        return no or ("" if (o.who, o.now, o.long) == (HIS, HOLDS, ALWAYS) else None)
+            "说的只是这一次" if o.long == ONCE and not self.run(o) else NOT_ORDER if o.kind == NEITHER else "")
+        return no or ("" if (o.who, o.now) == (HIS, HOLDS) and (o.long == ALWAYS or self._spell(o)) else None)
+
+    def _spell(self, o: Order) -> bool:
+        """模型说只是这一阵的一件，定的是几点、几条，带着程序认不出的条件（「没说几点的都定在八点，我妈来住的那阵子」）：照他说的记着，不照着办，告诉他。认得出的、没有条件的：问他。"""
+        return bool(o.long == ONCE and self.run(o) and (o.on or o.but)) and rules.read(self.line(o), self.terms(o)) is None
 
     def mixed(self, o: Order) -> bool:
         """说是到时候要告诉他的一件，里面、同一整句漏掉的几段里有一段是不许的：不能当成告诉他。"""

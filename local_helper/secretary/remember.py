@@ -883,7 +883,7 @@ class Hear:
         if not own_words(self.text):
             return
         own = own_words(self.text)
-        self.because = "plan" if plan["remember"] else "words" if WORDS.search(own) or self._forbidden() or standing.hints(own) else None
+        self.because = "plan" if plan["remember"] else "words" if WORDS.search(own) or any(not rules.once(x) for x, _ in self._stated) or standing.hints(own) else None
         self.thread = threading.Thread(target=self.run, name=f"remember {self.conv}/{self.turn}", daemon=True)
         self.thread.start()
 
@@ -1075,6 +1075,9 @@ class Hear:
             if self._about_it({*o.what}, line):
                 continue
             add({}, o, line, taken) if how == "" and (no_ or not r.run(o)) else unsure(line) if not how else no(line, how)
+        for a, b, _ in r.runs:                       # 定几点、几条的一截，模型没说它是哪一件
+            if not {*range(a + 1, b + 1)} & (r.claimed | mine):
+                unsure(r.words(r.beside({*range(a + 1, b + 1)}) - mine))
         for n in sorted(standing.find(r.text, []) & r.marked - r.claimed):          # 他说以后别做的一段，模型没说它是哪一件
             if rules.bans(r.cs[n - 1]) and not self._about_it({n}, r.cs[n - 1]) and not any(r.cs[n - 1].strip("，,。.；;！! \n") in x for x in [*quoted, *(y["line"] for y in out)]):
                 unsure(r.words(r.beside({n}) - mine | {n}))
@@ -1360,6 +1363,12 @@ class Hear:
                            **({"rule": rule} if rule else {}), **({"among": [*among]} if among else {}), **({"begin": [begin.day and begin.day.isoformat(), begin.why]} if begin else {}),
                            **({"so": True} if so else {}), **({"put": True} if put else {})})
         return f"- {note}。{question}"
+
+    def _unapplied(self, it: dict) -> None:
+        """记着、可程序没照着办的一条（unread）：由程序在回答的末尾告诉他，怎么说才办得到，不靠回答的模型转述。末尾已经有一问的，只写在备注里。"""
+        if it.get("unread") and not it["rule"] and not self.put and self.fix is not None:
+            self.put = f"「{it['line']}」记下了，还没照着办：{it['unread'].removeprefix(rules.AIMS)}。"
+            self.lines.append(f"- 回答的末尾程序会把「{short(it['line'])}」还没照着办、怎么说才办得到告诉他：你不要再说，不要问他是哪几天，也不要说已经照办了。")
 
     def _put(self, note: str, said: str, lack: str, piece: str, of: list[str] = (), **more) -> str:
         """要问他是不是的一处，问话（said）由程序写在回答的末尾（网关的 ask），不靠回答的模型转述：他下一句光说一声「对」，答的就是它（_unanswered）。一轮只问一件：
@@ -2003,6 +2012,7 @@ class Hear:
             beside, near_by = rules.beside(e, [x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and x["id"] != mid])
             self.kept_in |= consent.recalled([x for x in near_by if "seq" in x], since)          # 这一句里刚记下的几条，出处就是这一句
             rec["quoted"] += [x["id"] for x in near_by]
+            self._unapplied(it)
             self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it, it['hush'])}"
                               + ("" if old is None else f"。以前记的「{period.unmarked(old['line'])}」到那天以前照旧" if now[old["id"]]["status"] == "active" else f"。换掉了以前记的「{old['line']}」")
                               + (f"。{'到那天' if starts else ''}换掉以前记的{'、'.join('「' + period.unmarked(x['line']) + '」' for x in out_)}" if out_ else "")
@@ -2071,6 +2081,7 @@ class Hear:
             recs.append(decisions.ruled(e, rule, model=rec["model"], prompt=PROMPT_VERSION, t_ms=t))
         if put_off or old is not None:
             recs.append(decisions.remembered({**now[e["id"]], "created_ms": t}, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz, model=rec["model"], prompt=PROMPT_VERSION))
+        self._unapplied({**it, "line": e["line"], "rule": rule})
         said = f"- 这件事以前就记着（{label}）：{e['line']}{managed(e['line'], {**it, 'rule': rule}, e.get('hush'))}。没有再记一条。"
         self.lines.append(said if not put_off and old is None else f"- 记下了（{label}）：{line}。以前记的「{(old or e)['line']}」不算了。")
         return recs

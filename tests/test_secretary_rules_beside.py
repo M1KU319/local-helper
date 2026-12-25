@@ -109,6 +109,32 @@ def test_a_condition_in_its_own_sentence_is_not_another_matter(lh, env, second, 
         assert heads(env)["h1"]["terms"]["on" if how == standing.ONLY else "but"] == beside
 
 
+def ends(env) -> str | None:
+    """程序自己接在回答末尾的那一句。"""
+    return ((env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND payload->>'status' = 'done' ORDER BY seq DESC LIMIT 1") or {}).get("ask") or {}).get("said")
+
+
+@pytest.mark.parametrize("plan", [True, False])
+@pytest.mark.parametrize("order", [item(1, on=[1, 2], kind=DO, long=ONCE), item(1, on=[2], kind=DO, long=ONCE), item(1, on=[2], kind=DO), item(1, 2, kind=DO, long=ONCE), item(1, kind=DO, who=standing.OWN_LIFE), None])
+def test_an_order_with_a_clock_is_never_dropped(lh, env, order, plan):  # noqa: F811
+    """「没说几点的……，我妈来住的那阵子」：定查什么的没说要记、模型说只是这一阵、说成了他自己的事、一段都没归，都不悄悄丢：记着、说还没照着办，或者问他。都不照着办。"""
+    text = f"{EIGHT}，我妈来住的那阵子"
+    asides(lh, n1=standing.UNCLEAR, n2=standing.ONLY)
+    reads(lh, *([order] if order else []), rest=[] if order else [1, 2])
+    note = turn(lh, uid(), 1, text, remember=plan, heard=sets(EIGHT))
+    assert not any(governs(env).values()) and ends(env), note
+    kept = order and order["on"]
+    assert governs(env) == ({text: None} if kept else {})
+    assert ends(env).startswith(f"「{text}」记下了，还没照着办：") and f"单独说「{EIGHT}」" in ends(env) and "你不要再说" in note if kept else ends(env).endswith("对吗？")
+
+
+@pytest.mark.parametrize("plan", [True, False])
+def test_a_plain_order_with_a_clock_does_not_wait_for_the_plan(lh, env, plan):  # noqa: F811
+    """整句程序自己读得出的：定查什么的说不用记，也看。照着办了的，末尾不另说。"""
+    turn(lh, uid(), 1, EIGHT, remember=plan, heard=sets(EIGHT))
+    assert governs(env) == {EIGHT: {"kind": "time", "at": "20:00"}} and ends(env) is None
+
+
 def test_a_prohibition_in_its_own_sentence_is_kept_whatever_it_is_called(lh, env):  # noqa: F811
     """另说一句的不许，单独问的时候说成了条件：那一条钟点不照着办，不许的照记、照守。"""
     asides(lh, n2=standing.ONLY)
