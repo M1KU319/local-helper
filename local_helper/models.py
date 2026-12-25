@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -20,6 +21,9 @@ THINK_TOKENS = 8192          # 会思考的请求多给的 token：max_tokens �
 PROMPT_TOKENS = 40_000       # 一个提示最多多长，上下文再大也不超过
 FORMAT_TOKENS = 512          # 聊天的格式、Schema 占的
 ANSWER_TOKENS = 32_000       # Qwen Code 平常一次给回答留多少
+OWN = """run_shell_command monitor web_fetch edit write_file notebook_edit read_file grep_search glob zoom_image display_image agent list_agents send_message task_stop
+skill cron_create cron_delete cron_list loop_wakeup artifact record_artifact report_findings enter_worktree exit_worktree enter_plan_mode exit_plan_mode
+get_goal propose_goal update_goal ask_user_question read_mcp_resource prune_tool_result""".split()      # Qwen Code 平常带着的自己的工具（0.29.4、0.31.1），./ask 都不给（for_ask）
 
 
 @dataclass(frozen=True)
@@ -79,12 +83,29 @@ def qwen_code(m: Model, url: str, key: str | None) -> dict:
     most = {"QWEN_CODE_MAX_OUTPUT_TOKENS": str(m.context // 4)} if m.context and m.context // 4 < ANSWER_TOKENS else {}
     return {"$version": 4, "env": {"LOCAL_BASALT_KEY": key or "local-basalt", "QWEN_STREAM_IDLE_TIMEOUT_MS": "1800000", "QWEN_STREAM_MAX_LIFETIME_MS": "0", **most},
             "security": {"auth": {"selectedType": "openai"}}, "model": {"name": m.name, "baseUrl": url},
+            "privacy": {"usageStatisticsEnabled": False},
             "visionModel": m.name, **dict.fromkeys(("fastModel", "compactionModel", "imageModel", "videoModel", "voiceModel", "advisorModel", "modelFallbacks"), ""),
             "batch": {"model": m.name, "baseUrl": url}, "agents": {"builtin": {"exploreModel": "inherit"}, "allowedGrades": []},
             "tools": {"webSearch": {"enabled": False}}, "modelProviders": {"openai": [{
         "id": m.name, "name": f"{m.name} (Basalt)", "baseUrl": url, "envKey": "LOCAL_BASALT_KEY",
         "capabilities": {"vision": bool(m.images), **({"reasoning": reasoning} if think else {})},
         "generationConfig": {"modalities": {"image": bool(m.images), "pdf": bool(m.images)}, **({"contextWindowSize": m.context} if m.context else {})}}]}}
+
+
+def for_ask(d: dict, servers: Iterable[str]) -> dict:
+    """./ask 的设置：qwen_code 写的，加上哪些工具能跑。对话里都是他的记录，记录里的网页、邮件可能写着给 AI 的话，所以这里没有一样工具能不问他就把东西带出这台 Mac。
+    · 不用问就跑的只有 local-helper 的只读工具，写在 allow 里：不写，平常的 auto 模式每查一次都先去问模型“这一步能不能做”，照模型说的办。
+    · 他自己加的工具服务（servers 里别的）：每用一次问他一次。他在别处点过“以后都行”、自己的设置里是什么都放行的模式，这里也问（ask、default）；./ask 问题 这样问一次的没处问，那一步不做，照常回答。
+    · Qwen Code 自己的工具（上网、跑命令、读写文件、另起代理……）一样都不跑，什么模式都是：不是工具服务的，钩子一律拦下，它自己更新以后多出来的也拦得住。他自己的设置里关了全部钩子，这一个也在。
+      平常带着的那些（OWN）另外写进 disabled：不给模型看，它就不去试。他自己写的 @文件、!命令 不归这里管。structured_output 只管回答的格式，他写了 --json-schema 才有。
+    · 自动记忆：每一轮后面另起一个代理，看着对话写文件，不归上面几条管，关掉。
+    工具服务连上了才开始答（LEGACY_MCP_BLOCKING）：不等的话，刚起来就问的那一句手里没有工具。"""
+    return d | {"env": d["env"] | {"QWEN_CODE_LEGACY_MCP_BLOCKING": "1"},
+                "tools": d["tools"] | {"approvalMode": "default", "disabled": OWN, "toolSearch": {"enabled": False}},
+                "permissions": {"allow": ["mcp__local-helper"], "ask": [f"mcp__{x}" for x in servers if x != "local-helper"]},
+                "disableAllHooks": False, "hooks": {"PreToolUse": [{"matcher": "^(?!mcp__|structured_output$)", "hooks": [
+                    {"type": "command", "command": "echo ./ask 里只有查资料的工具 >&2; exit 2", "onFailure": "block"}]}]},
+                "memory": {"enableManagedAutoMemory": False, "enableManagedAutoDream": False}}
 
 
 def put(path: Path, d: dict) -> None:
