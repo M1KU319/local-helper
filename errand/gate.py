@@ -58,6 +58,7 @@ import shutil
 import sys
 import time
 import unicodedata
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -71,7 +72,7 @@ import orders
 from cells import HOME, NAME, YES_NO, free, notes, personal
 from local_helper.client import Client, UploadError
 from local_helper.config import Settings
-from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
+from local_helper.vision import BadAnswer, ModelUnavailable, Rejected, make_vision
 from words import acts, undoable
 
 RUN = Path(os.environ["ERRAND_RUN"])
@@ -716,10 +717,20 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
     return out, pages
 
 
-def model() -> tuple[check.Ask, str]:
-    """本机模型：拆要求、逐条判，不带工具。"""
-    v = make_vision(conf())
-    return lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0], v.model
+def model() -> tuple[check.Ask, Callable[[], str | None]]:
+    """本机模型：拆要求、逐条判，不带工具。（怎么问，最后真答了的是哪个型号：还没答成过就是在用的那个。）"""
+    v, last = make_vision(conf()), {}
+
+    def ask(text: str, most: int, sch: dict) -> dict:
+        ans, usage, _ = v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)
+        last.update(usage)
+        return ans
+    return ask, lambda: last.get("model", v.model)
+
+
+def unasked(e: ModelUnavailable | BadAnswer) -> str:
+    """没问成的是哪一种。"""
+    return "本机模型连不上" if isinstance(e, ModelUnavailable) else "本机模型不收这一问" if isinstance(e, Rejected) else "本机模型的回答一直不能用"
 
 
 def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -741,8 +752,8 @@ def split(said: list[dict]) -> dict:
     try:
         got, error = check.split(ask, [r["text"] for r in said], changed(load("state.json"))), None
     except (ModelUnavailable, BadAnswer) as e:
-        got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{'本机模型连不上' if isinstance(e, ModelUnavailable) else '本机模型的回答一直不能用'}：{str(e)[:300]}"
-    needs = {**got, "said": len(said), "model": name, "prompt": check.NEEDS_VERSION, "error": error}
+        got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{unasked(e)}：{str(e)[:300]}"
+    needs = {**got, "said": len(said), "model": name(), "prompt": check.NEEDS_VERSION, "error": error}
     (RUN / "needs.json").write_text(json.dumps(needs, ensure_ascii=False))
     ledger("errand.needs", f"{RUN.name}/needs", now(), needs)
     return needs
@@ -775,11 +786,11 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     elif theirs:
         ask_, name = model()
         try:
-            judge = check.judge(ask_, theirs, ss, pages) | {"model": name}
-        except ModelUnavailable as e:
-            check.skip(theirs, "本机模型连不上，没能判")
-            judge = {"model": name, "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [], "failed": True}
-            why.append(f"本机模型连不上：{str(e)[:300]}")
+            judge = check.judge(ask_, theirs, ss, pages) | {"model": name()}
+        except (ModelUnavailable, Rejected) as e:
+            check.skip(theirs, f"{unasked(e)}，没能判")
+            judge = {"model": name(), "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [], "failed": True}
+            why.append(f"{unasked(e)}：{str(e)[:300]}")
         if judge.get("failed") and judge["errors"]:
             why.append(f"本机模型判了 {judge['tries']} 次，回答都不能用（最后一次：{'；'.join(judge['errors'][-1])[:300]}）")
     if unsure := [s for s in ss if s["do"] != "look" and s["state"] == "unknown" and not any(p["n"] > s["n"] for p in pages.values())      # 后面又存下了网页的：看得到后来怎样了

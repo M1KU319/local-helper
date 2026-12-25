@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
+from basalt import MISTRAL
 from test_errand import ERRAND, POST, SITE, T, Inbox, Model, Run, empty, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
 
 URL = f"https://{SITE}/apply"
@@ -179,6 +181,48 @@ def test_model_down_means_you_look_and_it_tries_again(run: Run) -> None:
     Model.down = False
     assert run.hook("Stop")["systemMessage"].startswith("办完了。")                                  # 下一轮再拆
     assert [r["payload"]["verdict"] for r in got("errand.verdict")] == ["要你看", "办完了"]
+
+
+def test_a_question_the_model_refuses_is_asked_once(run: Run) -> None:
+    """服务不收（太长、格式不对）：再问还是不收，只问一次；要他看，说的是不收，不是答得不对。"""
+    Model.answer, Model.down = answers(GOOD), 400
+    opened(run)
+    form(run)
+    submit(run)
+    assert run.hook("Stop")["systemMessage"].startswith("要你看：本机模型不收这一问：模型返回 400") and len(Model.prompts) == 1
+    assert got("errand.needs")[-1]["payload"]["error"].startswith("本机模型不收这一问：")
+
+    def answer(text: str) -> dict:
+        Model.down = 400 if ASK in text else False
+        return answers(GOOD)(text)
+    Model.down, Model.answer = False, answer
+    say = run.hook("Stop")["systemMessage"]
+    assert say.startswith("要你看：出发日期是 2027 年 3 月 1 日（本机模型不收这一问，没能判）") and "回答都不能用" not in say
+    assert sum(ASK in p for p in Model.prompts) == 1 and got("errand.verdict")[-1]["payload"]["judge"]["failed"]
+
+
+def test_the_record_says_which_model_judged(run: Run) -> None:
+    """判到一半换了型号：记的是最后真答了的那个。"""
+    choice = Path(os.environ["LOCAL_HELPER_MODEL_CHOICE"])
+    before, judged = choice.read_text(), []
+
+    def answer(text: str) -> dict:
+        if ASK in text and not judged:
+            judged.append(text)
+            choice.write_text(json.dumps({"model": MISTRAL}))
+            return {"requirements": []}
+        return answers(GOOD)(text)
+    Model.answer = answer
+    opened(run)
+    form(run)
+    submit(run)
+    try:
+        assert run.hook("Stop")["systemMessage"].startswith("办完了。")
+    finally:
+        choice.write_text(before)
+    assert got("errand.needs")[-1]["payload"]["model"] == json.loads(before)["model"]
+    judge = got("errand.verdict")[-1]["payload"]["judge"]
+    assert (judge["model"], judge["tries"]) == (MISTRAL, 2)
 
 
 def test_judge_down_is_tried_again_next_round(run: Run) -> None:
@@ -365,6 +409,9 @@ def test_the_judge_sees_the_latest_pages_first(check, monkeypatch) -> None:
     assert lines.splitlines() == ["1. 第1下 → o1", "2. 第2下 → o2", "3. 第3下 → o3", "4. 按「提交」（停下来问用户，他没点头，没做）"]
     assert whole.startswith("（更早的几页太长，没列出来）\n\no3（第 3 步做完以后）") and "o2（" not in whole and "o1（" not in whole
     assert json.dumps(whole, ensure_ascii=False).count("页") == 2
+    pages["o3"]["shown"] = "确认页的头" + "字" * 100                                                 # 最后一页自己就太长：留开头，写着少了多少
+    whole = check.steps_text(steps, pages)[1]
+    assert whole.endswith("确认页的头" + "字" * 25 + "\n（这一页太长，后面 75 字没列出来）") and "o2（" not in whole
 
 
 # ───────────── 核对页：选的格、名字说法不同 ─────────────
