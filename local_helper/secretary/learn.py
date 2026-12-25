@@ -167,7 +167,12 @@ def _kept(cards: list[dict], habit: dict) -> bool:
 
 def _used(cards: list[dict]) -> set[str]:
     """答过的几次问，是因为哪几处改动、哪几条提醒问的：不再拿来凑数。"""
-    return {i for x in cards if _answered(x) for i in x["payload"].get("of") or [x["payload"]["correction_id"]]}
+    return {i for x in cards if _answered(x) for i in _of(x["payload"])}
+
+
+def _of(p: dict) -> list[str]:
+    """这一次问是因为哪几处改动、哪几条提醒。2026-12-25 以前写的只有一处（correction_id）。"""
+    return p.get("of") or [p["correction_id"]]
 
 
 def _apart(conn) -> set[str]:
@@ -730,8 +735,8 @@ def _stale(conn, p: dict) -> bool:
     """还没发的一次用不着问了：那几处改动里有撤销了的；那一句这时已经记着，说的那段日子已经过了；话里说到的几条习惯里有不在用了的，问的那一条、要换掉的几条改了字。"""
     now = {e["id"]: e for e in memory.active(conn, (HABIT,))}
     if (p.get("about") or "").startswith(KEEP):
-        return p["habit_id"] not in now or now[p["habit_id"]]["line"] != p["line"] or _undone(conn, p["of"])
-    return _undone(conn, p["of"]) or period.past(p["line"]) or any(when.flat(e["line"]) == when.flat(p["line"]) for e in now.values()) or not {*p.get("cites", [])} <= {*now} or any(
+        return p["habit_id"] not in now or now[p["habit_id"]]["line"] != p["line"] or _undone(conn, _of(p))
+    return _undone(conn, _of(p)) or period.past(p["line"]) or any(when.flat(e["line"]) == when.flat(p["line"]) for e in now.values()) or not {*p.get("cites", [])} <= {*now} or any(
         now.get(x["id"], x)["line"] != x["line"] for x in p.get("over", []))
 
 
@@ -929,7 +934,7 @@ def pushes(app, now: datetime) -> int:
     week = f"{_week(now):%G-W%V}"
     with app.pool.connection() as conn:
         since, w = erase.ledger_top(conn), ledger.head(conn, AUDIT_WEEKLY, week)
-        todo = {g["about"] for g in w["payload"]["pushed"] if len(g["to"]) >= PUSHES} if w else set()
+        todo = {g["about"] for g in w["payload"].get("pushed", ()) if len(g["to"]) >= PUSHES} if w else set()          # 2026-12-25 以前写的没有这一样
         if todo:
             looked = _looked(conn)
             todo = {x for x in todo if f"{week}/{x}" not in looked}

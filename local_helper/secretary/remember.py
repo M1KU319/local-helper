@@ -834,7 +834,7 @@ def about(it: dict, e: dict, text: str, folk: people.Who = people.NOBODY) -> boo
 def managed(line: str, it: dict, hush: bool | None) -> str:
     """备注里写的，这一句管到了程序的哪一样。"""
     what = rules.managed(line, it["rule"], hush) or it["unread"]
-    if it["rule"] and (more := rules.around(line)):
+    if it["rule"] and (more := [*rules.around(line), *(x for x in it.get("reasons", ()) if x not in line)]):
         what += f"，什么时候都这样；{'、'.join(f'「{x}」' for x in more)}我当是在说为什么。要是只管那些，请他说清楚是哪几天、哪一类事"
     return f"（{what}）" if what else ""
 
@@ -1005,7 +1005,7 @@ class Hear:
             if (run := r.run(o)) is not None:        # 照不照着办，看条件、例外是不是都认得，整段话里别的几段有没有着落
                 loose = {x for z, ns in zip(items, where) if z["unread"] and not ns & o.all for x in ns}
                 rule = rules.check(it.get("sets"), line, terms=terms) if r.counted(o, loose, reminding) else None
-                out[-1] |= {"rule": rule, "unread": None if rule else rules.unread({**rules.NONE, **run[2][0][1]}, line), "replaces": it.get("replaces") if rule else None}
+                out[-1] |= {"rule": rule, "reasons": r.reasons() if rule else [], "unread": None if rule else rules.unread({**rules.NONE, **run[2][0][1]}, line), "replaces": it.get("replaces") if rule else None}
 
         def unsure(line: str, rule: dict | None = None) -> None:
             if line in quoted:

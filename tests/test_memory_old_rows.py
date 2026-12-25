@@ -13,12 +13,13 @@ from test_secretary_learn import corrs, fill_rules, head, learns, read, remind, 
 from test_secretary_memory import fact, heads, say
 from test_secretary_proactive import proactive
 
-from local_helper.secretary import memory, rules
+from local_helper.secretary import learn, memory, rules
 
 
 @pytest.fixture()
 def raw() -> str:
-    return (Path(__file__).parent / "vectors" / "memory-before.json").read_text()
+    """「上一周的数」是那一周的（2026-W51），挪成此刻的上一周。"""
+    return (Path(__file__).parent / "vectors" / "memory-before.json").read_text().replace("2026-W51", f"{learn._week(datetime.now().astimezone()):%G-W%V}")
 
 
 @pytest.fixture()
@@ -80,7 +81,8 @@ def test_he_can_edit_and_drop_what_was_remembered_before(lh, env, old):
 
 
 def test_the_card_asked_before_can_still_be_answered(lh, env, old):
-    """装以前问出去、还没答的那张：答「是」照旧记成习惯；答过不是的，同样的不再问。"""
+    """装以前问出去、还没答的那张：答「是」照旧记成习惯；答过不是的，同样的不再问。写好了还没发出去的那张（只写着一处改动，没有 of），装上以后的头一次心跳就问；
+    那一版写的上一周的数里没有推后的（pushed），也不耽误。"""
     c, was = old
     (card,) = [x for x in learns(env) if x["status"] == "asked"]
     got = c.learn(card["learn_id"], answer="yes")
@@ -88,8 +90,19 @@ def test_the_card_asked_before_can_still_be_answered(lh, env, old):
     assert "家里的事不用跟进" in Path(lh.settings.habits).read_text()
     n = len(proactive(env, "learn"))
     lh.local.answers[LEARN] = {"habit": "没说几点的提醒都定在上午 10 点"}
-    lh.beat(datetime.now().astimezone().replace(hour=12, minute=0))
-    assert len(proactive(env, "learn")) == n
+    now = datetime.now().astimezone().replace(hour=12, minute=0)
+    for _ in range(2):
+        lh.beat(now)
+    assert not proactive(env, "job_failed") and [m["text"].split("以后都这样吗")[-1] for m in proactive(env, "learn")[n:]] == ["：修东西的事晚上再问我"]
+    assert [x["status"] for x in learns(env) if x["line"] == "修东西的事晚上再问我"] == ["asked"]
+    # 装上以后他又改一处，照样看
+    rid = remind(lh, c, uid(), "后天提醒我修门铃", "修门铃", "后天")
+    c.rewrite("f3", "住在约克")
+    seen = env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.learn'")
+    c.reminder(rid, due_ms=head(env, rid)["due_ms"] + 7_200_000)
+    c.undo("f1", "妹妹叫佟芷兮")
+    lh.beat(now)
+    assert not proactive(env, "job_failed") and env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.learn'") > seen
 
 
 def test_changes_from_before_count_with_new_ones(lh, env, old):

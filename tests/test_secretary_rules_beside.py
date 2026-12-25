@@ -94,6 +94,38 @@ def test_a_reason_is_said_to_be_taken_as_one(lh, env):  # noqa: F811
     assert "什么时候都这样；「我白天在布展」我当是在说为什么" in note and "今天好累" not in note.split("什么时候都这样")[1], note
 
 
+@pytest.mark.parametrize("second", [item(2, kind=DO), item(2, kind=MAY), item(2, kind=standing.TELL), item(2, kind=DO, who=standing.OWN_LIFE)])
+@pytest.mark.parametrize("beside, how", [("我妈的事", standing.ONLY), ("我出差那几天", standing.ONLY), ("我老婆的还是照旧", standing.EXCEPT), ("先这么试几天", standing.UNCLEAR), ("我妈的事", standing.WHY)])
+def test_a_condition_in_its_own_sentence_is_not_another_matter(lh, env, second, beside, how):  # noqa: F811
+    """另说一句的条件，模型当成了单独的一件：也再问一次。是条件的归回来，不照着办，告诉他；说是原因、又当成一件吩咐的，也不照着办；照着办了的，一定说出当成了原因的是哪几个字。"""
+    asides(lh, n2=how)
+    reads(lh, item(1, kind=DO), second)
+    note = turn(lh, uid(), 1, f"{EIGHT}。{beside}", remember=True, heard=sets(EIGHT))
+    if any(governs(env).values()):
+        assert how == standing.WHY and second["who"] == standing.OWN_LIFE and f"「{beside}」我当是在说为什么" in note, note
+    else:
+        assert "先照旧" in note or "对吗？" in note, note
+    if how in (standing.ONLY, standing.EXCEPT):
+        assert heads(env)["h1"]["terms"]["on" if how == standing.ONLY else "but"] == beside
+
+
+def test_a_prohibition_in_its_own_sentence_is_kept_whatever_it_is_called(lh, env):  # noqa: F811
+    """另说一句的不许，单独问的时候说成了条件：那一条钟点不照着办，不许的照记、照守。"""
+    asides(lh, n2=standing.ONLY)
+    reads(lh, item(1, kind=DO), item(2))
+    turn(lh, uid(), 1, f"{EIGHT}。以后别给房东打电话", remember=True, heard=[*sets(EIGHT), habit("以后别给房东打电话")])
+    with env.pool.connection() as conn:
+        assert [e["line"] for e in memory.governing(conn) if memory.banned(e)] and not any(e["rule"] for e in memory.governing(conn))
+
+
+@pytest.mark.parametrize("beside", ["我妈的事", "我出差那几天", "就是复诊那些"])
+def test_a_reason_in_its_own_sentence_is_named_too(lh, env, beside):  # noqa: F811
+    """当成了原因的一段在另一整句里、没跟着记的：也说出来。"""
+    reads(lh, item(1, kind=DO), rest=[2])
+    note = turn(lh, uid(), 1, f"{EIGHT}。{beside}", remember=True, heard=sets(EIGHT))
+    assert any(governs(env).values()) and f"「{beside}」我当是在说为什么" in note, note
+
+
 def test_a_condition_written_by_hand_is_asked_again_too(lh, env):  # noqa: F811
     """他亲手写的一句也一样。"""
     asides(lh, n1=standing.ONLY)
@@ -237,7 +269,8 @@ def test_an_exception_the_program_cannot_read_stops_the_default(lh, env):  # noq
 
 
 def test_another_matter_in_the_message_does_not_stop_a_rule(lh, env):  # noqa: F811
-    """别的一整句说的是另一件事、看准了的：不碍着。"""
+    """别的一整句说的是另一件事、看准了的，再问一次也说是另一件：不碍着。"""
+    asides(lh, n2=standing.APART)
     reads(lh, item(1, kind=DO), item(2))
     turn(lh, uid(), 1, f"{EIGHT}。以后别给房东打电话。", remember=True, heard=[*sets(EIGHT), habit("以后别给房东打电话")])
     assert governs(env) == {EIGHT: {"kind": "time", "at": "20:00"}, "以后别给房东打电话": None}

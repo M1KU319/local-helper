@@ -301,6 +301,8 @@ class Reading:
         a, b, some = self.run(o)
         def apart(n: int) -> bool:
             p = self.of({n})
+            if n in self.aside and self.aside[n] != APART and (self.aside[n] != WHY or p is None or self.how(p) == ""):          # 单独问过：不是另一件事；一处当它是吩咐、一处当它是原因，也不算
+                return False
             return p is not None and p is not o and p.kind != NEITHER and self.how(p) is not None and not p.all & (self.beside(o.all) | loose)
         return len(some) == 1 and not any(rules.clash(r, some[0][1]) for x in self.runs for _, r in x[2]) and all(
             n in self.rest or n in reminding or apart(n) for n in self.solid - o.all - {*range(a + 1, b + 1)})
@@ -311,6 +313,10 @@ class Reading:
         if self.beside(o.all) & self.solid - self.claimed - taken - (self.rest if self.run(o) else set()) or self.mixed(o):
             return None
         return {"kind": o.kind, "on": self.words({*o.on}) or None, "but": self.words({*o.but}) or None}
+
+    def reasons(self) -> list[str]:
+        """单独问过、当成在说为什么的几段，他写的字。"""
+        return [self.words({n}) for n, x in sorted(self.aside.items()) if x == WHY]
 
     def clear(self) -> bool:
         """他这段话说了记着的哪几条不用守了，别的什么都没说：每一段都归到了一件（客气话、表情也要，只有标点的不用），每一件说的都是其中哪一条，没有条件、例外、问号；一条正好落在一件里；
@@ -343,12 +349,14 @@ def kinds(ans: dict, ns: list[int]) -> dict[int, str]:
 
 
 def _apart(vision, r: Reading, abort) -> Reading:
-    """定几点、几条的一件要照着办了，他这段话里模型说不相干的几段（rest），再单独问一次各是什么：是条件、例外的，归到那一件里（程序认不出的就不照着办，告诉他怎么说）；
-    没定下来的、看不出的、没答到的，不算有着落。只有在说为什么的、另一件事的，才当不相干。"""
+    """定几点、几条的一件要照着办了，他这段话里别的几段再单独问一次各是什么：模型说不相干的（rest），和另说一句、模型当成了另一件的（「……都定在晚上 8 点。我妈的事。」；那一件自己也是定几点、
+    几条的不问）。是条件、例外的，归到那一件里（程序认不出的就不照着办，告诉他怎么说）；没定下来的、看不出的、没答到的，不算有着落。只有在说为什么的、另一件事的，才当不相干。
+    当成了另一件、其实是条件的，那一件不算；不许的不去掉：两处都记。"""
     seen, orders, rest = {}, [], r.rest
     for o in r.orders:
         run = r.run(o)
-        ns = sorted(r.rest & r.solid - {*range(run[0] + 1, run[1] + 1)}) if run and r.how(o) == "" else []
+        near = r.beside(o.all)
+        ns = sorted((r.rest | {n for p in r.orders if r.run(p) is None and not p.all & near for n in p.all}) & r.solid - {*range(run[0] + 1, run[1] + 1)}) if run and r.how(o) == "" else []
         if ns:
             ans, _, _ = vision.ask([{"type": "text", "text": aside_prompt(r, o, ns)}], 1024, abort, schema=ASIDE_SCHEMA)
             seen |= kinds(ans, ns)
@@ -357,6 +365,7 @@ def _apart(vision, r: Reading, abort) -> Reading:
         orders.append(o)
     if not seen:
         return r
+    orders = [p for p in orders if p.kind == BAN or r.run(p) is not None or not all(seen.get(n) in (ONLY, EXCEPT) for n in p.all & r.solid)]
     out = Reading(r.text, r.marked | {n for n, x in seen.items() if x in (OPEN, UNCLEAR)}, orders, rest, r.bans)
     out.aside = seen
     return out
