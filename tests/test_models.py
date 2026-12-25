@@ -21,7 +21,7 @@ from test_screen_descriptions import Clock, shot
 
 from local_helper import cli, db, models, projections, vision
 from local_helper.config import ROOT, Settings
-from local_helper.gateway import Gateway
+from local_helper.gateway import Gateway, error_code
 from local_helper.models import THINK_TOKENS, Choice, Model, qwen_code
 from local_helper.projections import describe, summary, worker
 from local_helper.projections.errand import SOURCE as ERRAND
@@ -458,8 +458,9 @@ def test_what_is_kept_with_an_answer_is_who_wrote_it(env, tmp_path, basalt):
         assert env.scalar("SELECT payload->'models'->>'local' FROM records WHERE ext_id = %s ORDER BY seq DESC LIMIT 1", f"c/{turn}") == name
     broken(tmp_path / "choice.json", BROKEN["以前的格式"])
     n = len(basalt.asked)
-    *_, end = Gateway(env.pool, env.ctx, None, s, "x").ask("c", 3, "编的问题")
-    assert (end["type"], end["error"]) == ("error", "local_model") and "local-helper model use" in end["detail"] and len(basalt.asked) == n
+    with pytest.raises(ModelChoiceUnreadable, match="local-helper model use") as e:
+        list(Gateway(env.pool, env.ctx, None, s, "x").ask("c", 3, "编的问题"))
+    assert error_code(e.value) == "local_model" and len(basalt.asked) == n
 
 
 # ───────────── 放得下 ─────────────
