@@ -16,7 +16,7 @@ import pytest
 from basalt import MISTRAL
 from test_errand import ERRAND, LOCAL, NODE, POST, SITE, Inbox, Model, Run, empty, home, inbox  # noqa: F401  fixture 带进来：往假的收件口记、叫假的模型
 
-SHORT = "import gate, json, sys, time; gate.UNTIL = time.monotonic() + 1; gate.main(gate.storable(json.load(sys.stdin)))"      # 钩子里只等 1 秒的关卡
+SHORT = "import gate, json, sys, time; gate.UNTIL = time.monotonic() + 1; gate.main(gate.storable(json.load(sys.stdin)))"      # 钩子里只等 1 秒的关卡：量等的时候用；要等到答案的把 short 关掉，机器忙的时候一秒不够
 CLICK = {"ref": "e1"}
 
 
@@ -106,6 +106,7 @@ def test_the_hook_is_killed_while_it_waits(run: Quick, busy) -> None:
 
 def test_killed_between_the_ledger_and_the_pass(run: Quick) -> None:
     """记进了总账、号还没写下来就被杀了：这一步没做，他说下一句的时候照实补一版。"""
+    run.short = False
     assert run.pre("click", CLICK)[0] == "allow"
     (run.d / "gate.jsonl").write_text("")
     run.hook("UserPromptSubmit", prompt="好了吗", submitted_prompt="好了吗", prompt_id="s########1")
@@ -127,7 +128,7 @@ def test_he_speaks_while_a_step_waits(run: Quick, busy) -> None:
 @pytest.mark.parametrize("how", ["断了", "答得不对"])
 def test_a_failure_is_asked_again(run: Quick, how: str) -> None:
     """真断了、答得不成样子：说清楚，再来就重新问；不当成还在等，也不放行。"""
-    Model.down, Model.answer = how == "断了", (lambda text: "嗯") if how != "断了" else None
+    run.short, Model.down, Model.answer = False, how == "断了", (lambda text: "嗯") if how != "断了" else None
     for _ in range(2):
         say, why = run.pre("click", CLICK)
         assert say == "deny" and why.startswith("没做：") and "没答上来" in why and ("ModelUnavailable" if how == "断了" else "BadAnswer") in why
@@ -151,7 +152,7 @@ def test_the_same_question_is_asked_once(run: Quick) -> None:
 
 def test_the_model_in_use_is_read_for_every_question(run: Quick, tmp_path: Path) -> None:
     """用哪个型号，每一问发以前现看。读不出来是哪个：什么都不问，这一步不做，叫它把怎么办告诉用户，不叫它再试；重新定了，照新的问，记下的是真答了的那个。"""
-    choice = tmp_path / "model-choice.json"
+    run.short, choice = False, tmp_path / "model-choice.json"
     run.env["LOCAL_HELPER_MODEL_CHOICE"] = str(choice)
     choice.write_text("{")
     say, why = run.pre("click", CLICK)
@@ -192,7 +193,7 @@ def test_his_words_are_written_down_before_any_question(run: Quick) -> None:
         Model.do_POST = real
     until(lambda: not run.pre("click", CLICK)[1].startswith("等一下："))
     assert "你还没看到" in run.rows("gate.jsonl")[-1]["why"] and [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"][-1] == "停。登录的密码是 〔密码〕"
-    Model.brake = {"he": "held", "quote": "停"}
+    run.short, Model.brake = False, {"he": "held", "quote": "停"}
     assert run.pre("click", CLICK)[1].startswith("没做：用户说了「停」") and "Mango" not in str(Inbox.got)
 
 

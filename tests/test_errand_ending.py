@@ -393,7 +393,7 @@ HALF = '{"form": "ye'
 
 
 @pytest.mark.parametrize(("what", "want"), [
-    ({"down": True}, "家里那台电脑上的模型出错了（模型返回 503）"), ({"cut": True}, "家里那台电脑连不上"), ({"answer": lambda text: HALF, "finish": "length"}, "家里那台电脑上的模型答到一半就断了"),
+    ({"down": True}, "家里那台电脑上的模型出错了（模型返回 503）"), ({"cut": True}, "家里那台电脑连不上"), ({"answer": lambda text: HALF, "ended": "length"}, "家里那台电脑上的模型答到一半就断了"),
     ({"refused": "request exceeds the context window: prompt (70000 tokens) + max tokens (1024) exceeds the context (65536)"}, "要看的东西太长，家里那台电脑上的模型不收"),
     ({"refused": "bad schema"}, "家里那台电脑上的模型不收这一问（模型返回 400）"), ({"answer": lambda text: wants([("密钥建好了", 9)], form="") if SPLIT in text else chat(text)}, "家里那台电脑上的模型答了，答得不能用")],
     ids=["出错", "连不上", "断在半截", "太长", "不收", "答得不对"])
