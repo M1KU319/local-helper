@@ -513,7 +513,7 @@ struct CollectTests {
         await c.collect(.calendar)
         await c.upload()
         let seen = dir.url.appending(path: "collect/calendar.json")
-        let halfway = try CalendarSeen(FakeCalendar.event("e", "编的会", atMs: t0 + 3_600_000), fingerprint: "")
+        let halfway = try CalendarSeen(FakeCalendar.event("e", "编的会", atMs: t0 + 3_600_000), fingerprint: "", today: t0)
         try JSONEncoder().encode(["e": halfway]).write(to: seen)
         let again = try collector(.init(calendar: calendar), mac)
         await again.collect(.calendar)
@@ -675,14 +675,16 @@ struct CollectTests {
         }
         guard !externalToo else { return }
         await fill("c", "Asia/Tokyo", classAt: 0)
-        for week in 1...3 {
-            await calendar.remove("c-class|\(week)")
-            await calendar.put(FakeCalendar.event("c-class|\(week)-early", "编的：课", atMs: t0 - week * 7 * Self.day - hour, calendar: "订阅",
-                                                  external: "class", editable: false))
+        for (was, now, by) in [("", "-early", -hour), ("-early", "-late", hour)] {
+            for week in 1...3 {
+                await calendar.remove("c-class|\(week)\(was)")
+                await calendar.put(FakeCalendar.event("c-class|\(week)\(now)", "编的：课", atMs: t0 - week * 7 * Self.day + by, calendar: "订阅",
+                                                      external: "class", editable: false))
+            }
+            await c.collect(.calendar)
+            await c.upload()
+            #expect(await standing(mac) == Set(all("c").map { $0.contains("class") ? $0 + now : $0 }))
         }
-        await c.collect(.calendar)
-        await c.upload()
-        #expect(await standing(mac) == Set(all("c").map { $0.contains("class") ? $0 + "-early" : $0 }))
     }
 
     /// 只让看的日历，过完的也留着：主办方事后去掉的、到点以前去掉而 App 过后才扫到的，都去掉。还没完的重复日程过去那几次是手机照规则
@@ -707,8 +709,8 @@ struct CollectTests {
         #expect(await standing(mac).isSuperset(of: (-2...2).map { "class|\($0)" } + ["other"]))
     }
 
-    /// 过完一件就去掉一件的订阅，改到后面去的认得出来：讲座推到下周（编号换了，服务器给的没换）、每周的课整个改晚一小时，原来那一次都去掉。
-    /// 课没改，只是过完的去掉了：留着，一周两次的也是。写到一半断了，重新打开也一样。
+    /// 过完一件就去掉一件的订阅，改到后面去的认得出来：讲座推到下周（编号换了，服务器给的没换）、每周的课整个改晚一小时、合唱这一次单独
+    /// 改到晚上（编号换了），原来那一次都去掉。课没改，只是过完的去掉了：留着，一周两次的也是。写到一半断了，重新打开也一样。
     @Test(arguments: [false, true]) func whatWasPutOffIsNotThereTwice(crashed: Bool) async throws {
         let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000
         func put(_ id: String, _ at: Int, external: String) async {
@@ -719,13 +721,15 @@ struct CollectTests {
             await put("yoga|\(week)-10", hour + week * 7 * Self.day, external: "yoga")
             await put("maths|\(week)-a", hour + week * 7 * Self.day, external: "maths")
             await put("maths|\(week)-b", hour + (week * 7 + 2) * Self.day, external: "maths")
+            await put("choir|\(week)", hour + week * 7 * Self.day, external: "choir")
         }
         let c = try collector(.init(calendar: calendar), mac)
         await c.collect(.calendar)
         await c.upload()
-        for id in ["talk", "yoga|0-10", "yoga|1-10", "yoga|2-10", "yoga|3-10", "maths|0-a"] { await calendar.remove(id) }
+        for id in ["talk", "yoga|0-10", "yoga|1-10", "yoga|2-10", "yoga|3-10", "maths|0-a", "choir|0"] { await calendar.remove(id) }
+        await put("choir2|0", 9 * hour, external: "choir")
         await put("talk2", hour + 7 * Self.day, external: "talk")
-        for week in 1...3 { await put("yoga|\(week)-11", 2 * hour + week * 7 * Self.day, external: "yoga") }
+        for week in 0...3 { await put("yoga|\(week)-11", 2 * hour + week * 7 * Self.day, external: "yoga") }
         clock.advance(2 * hour)
         if crashed {
             try freeze(c.outbox.directory, true)
@@ -736,7 +740,115 @@ struct CollectTests {
         let last = try collector(.init(calendar: calendar), mac)
         await last.collect(.calendar)
         await last.upload()
-        #expect(await standing(mac) == Set(["talk2", "maths|0-a", "maths|0-b"] + (1...3).flatMap { ["yoga|\($0)-11", "maths|\($0)-a", "maths|\($0)-b"] }))
+        #expect(await standing(mac) == Set(["talk2", "yoga|0-11", "maths|0-a", "maths|0-b", "choir2|0"]
+                                            + (1...3).flatMap { ["yoga|\($0)-11", "maths|\($0)-a", "maths|\($0)-b", "choir|\($0)"] }))
+    }
+
+    /// 过完一件就去掉一件的订阅，上过的课一直留着：以后主办方怎么改剩下的几次（`Rest`），都不说明上过的没有过。App 每周打开一次，
+    /// 或者改的时候才打开（`late`：最后上过的那一次，这时才知道它不见了）。
+    enum Rest: CaseIterable { case anHourLater, anHourEarlier, inAnotherZone, lastCancelled, lastMoved, allCancelled }
+    @Test(arguments: Rest.allCases, [false, true]) func classesHeTookStay(rest: Rest, late: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000, week = 7 * Self.day
+        func put(_ row: String, _ n: Int, _ at: Int) async {
+            await calendar.put(FakeCalendar.event("\(row)|\(t0 + n * week + (row == "E" ? at : 10) * hour)", "编的课", atMs: t0 + n * week + at * hour,
+                                                  calendar: "订阅", external: "class", editable: false))
+        }
+        for n in 0..<6 { await put("E", n, 10) }
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        let took = (0..<3).map { "E|\(t0 + $0 * week + 10 * hour)" }
+        for n in 0..<3 {
+            clock.advance(n == 0 ? 12 * hour : week)
+            await calendar.remove(took[n])
+            if n < 2 || !late { await c.collect(.calendar) }
+        }
+        if !late { clock.advance(Self.day) }
+        func takeOff(_ n: Int) async { await calendar.remove("E|\(t0 + n * week + 10 * hour)") }
+        switch rest {
+        case .anHourLater: for n in 3..<6 { await takeOff(n); await put("E", n, 11) }
+        case .anHourEarlier: for n in 3..<6 { await takeOff(n); await put("E", n, 9) }
+        case .inAnotherZone: for n in 3..<6 { await takeOff(n); await put("E", n, 2) }
+        case .lastCancelled: await takeOff(5)
+        case .lastMoved: await takeOff(5); await put("D", 5, 58)
+        case .allCancelled: for n in 3..<6 { await takeOff(n) }
+        }
+        for _ in 0..<2 {
+            await c.collect(.calendar)
+            await c.upload()
+            let now = try await calendar.events(fromMs: 0, toMs: .max).map(\.extID)
+            #expect(await standing(mac) == Set(took + now))
+        }
+        clock.advance(4 * week)                                       // 剩下的也过完了，都去掉了
+        await calendar.clear()
+        await calendar.put(FakeCalendar.event("new", "编的课", atMs: clock.now + week, calendar: "订阅", external: "class", editable: false))
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac).isSuperset(of: took + ["new"]))
+    }
+
+    /// 每天一次、时间不带时区的课：上着今天的，飞到早 14 小时的地方，剩下的都换了时刻，明天的落在今天晚上。今天的上过了，留着。
+    @Test func aDailyClassAndALongFlight() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000
+        func put(_ day: Int, _ at: Int) async {
+            let ms = t0 + day * Self.day + at * hour
+            await calendar.put(FakeCalendar.event("E|\(ms)", "编的课", atMs: ms, calendar: "课表", external: "class", editable: false))
+        }
+        for day in 0..<5 { await put(day, 10) }
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        clock.advance(10 * hour + hour / 2)
+        await c.collect(.calendar)
+        await calendar.clear()
+        for day in 1..<5 { await put(day, -4) }
+        clock.advance(hour)
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == Set(["E|\(t0 + 10 * hour)"] + (1..<5).map { "E|\(t0 + $0 * Self.day - 4 * hour)" }))
+    }
+
+    /// 同一个日程每个月改成下一次的日子（服务器给的编号不变），过完就去掉：去过的每一次都留着。去掉了隔一阵才改、开始以后才改（App 在它开始
+    /// 以后看见过它）都一样。
+    @Test(arguments: [false, true]) func theSameEventSetToItsNextDate(atOnce: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000, c = try collector(.init(calendar: calendar), mac)
+        for month in 0..<4 {
+            if atOnce { await calendar.clear() }
+            await calendar.put(FakeCalendar.event("row\(month)", "编的读书会", atMs: clock.now + 5 * Self.day, calendar: "读书会", external: "book", editable: false))
+            await c.collect(.calendar)
+            clock.advance(5 * Self.day + hour / 2)
+            if atOnce { await c.collect(.calendar) }
+            clock.advance(hour)
+            if !atOnce {
+                await calendar.clear()
+                await c.collect(.calendar)
+            }
+            clock.advance(20 * Self.day)
+        }
+        await c.upload()
+        #expect(await standing(mac) == ["row0", "row1", "row2", "row3"])
+    }
+
+    /// 开始了就去掉的日历，说明不了它留着过完的：还列着今天一整天的（到半夜才算过完），或者早就上完了、还列着的一门课。
+    @Test(arguments: [false, true]) func whatStillStandsThereDoesNotProveItKeepsThePast(allDay: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), c = try collector(.init(calendar: calendar), mac), hour = 3_600_000
+        let midnight = t0 / Self.day * Self.day
+        clock.advance(midnight - t0 + 9 * hour)
+        if allDay {
+            await calendar.put(CalendarItem(EventFacts(
+                itemID: "old", recurring: false, detached: false, occurrenceMs: midnight, startMs: midnight, endMs: midnight + Self.day - 1000,
+                title: "编的节日", place: "", note: "", calendar: "节目", calendarID: "节目", account: "节目", editable: false, allDay: true, status: 0,
+                availability: 1, eventID: "old", externalID: "old"), in: TimeZone(identifier: "UTC")!))
+        } else {
+            await calendar.put(FakeCalendar.event("old|1", "编的课", atMs: midnight - 60 * Self.day, calendar: "节目", external: "old", editable: false))
+        }
+        await calendar.put(FakeCalendar.event("gig", "编的演出", atMs: midnight + 22 * hour, minutes: 150, calendar: "节目", editable: false))
+        await c.collect(.calendar)
+        await calendar.remove("gig")
+        clock.advance(allDay ? 16 * hour : 14 * hour)                 // 演出开始以后才扫：半夜过了，那一天也算过完了
+        await c.collect(.calendar)
+        clock.advance(2 * hour)
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == [allDay ? "old" : "old|1", "gig"])
     }
 
     /// 别人共享的日历从能改变成只让看，日程一个没变：也记下，后来不见了的照只让看的算。
