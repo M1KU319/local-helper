@@ -49,13 +49,13 @@ const CHOICE = ['option', 'gridcell', 'treeitem', 'menuitemradio', 'menuitemchec
 const CLICK = ['button', 'link', 'tab', 'menuitem'];
 // PASS 名字里写着密码的；NOT_PASS 说的是密码提示、邮政编码（PIN code）的不是
 const PASS = /密码|口令|password|passwd|passcode|\bPIN\b/i, NOT_PASS = /提示|问题|邮编|邮政|hint|question|reminder|postal|\bzip\b/i;
-const ONCE = /验证码|校验码|动态码|captcha|verification code|one.?time.?(code|password)|\bOTP\b/i;
+const ONCE = /验证码|校验码|动态码|captcha|verification code|security code\b.{0,20}\b(?:sent|texted|emailed)|\b(?:sent|texted|emailed)\b.{0,40}security code|one.?time.?(code|password)|\bOTP\b/i;
 // 银行卡的格子要有凭据才算：认漏了，按付款的时候照样弹框问；认错了，那一格永远填不上。自己写着的（BANK）算；写着「卡号」这些的（CARD）看前面紧挨着的是哪种卡：银行、信用、Visa（ISSUER）是，
 // 没说哪种的（UNSAID：「请输入卡号」「Long card number」「安全码」「持卡人」）要同一张表单里还有别的凭据（PROOF），别的哪种都不是（就诊卡号、Gift card number、护照有效期）。Account number 要这一页还说着银行（NEAR_BANK），电表、会员也有
 const BANK = /银行卡|信用卡|储蓄卡|借记卡|银行账[号户]|\bIBAN\b|sort code|credit card|debit card|\bCV[VC]2?\b/i;
-const CARD = /卡号|card ?(?:number|no)\b|安全码|有效期|持卡人|card ?holder|name on card/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
-const ISSUER = /(?:银行|信用|借记|储蓄|付款|支付|credit|debit|bank|payment|visa|master ?card|amex|american express)\s*卡?$/i, UNSAID = /(?:^|[^\p{L}\p{N}]|[入写的您你我新整]|(?<![a-z])(?:your|the|my|enter|full|new|this))$/iu;
-const PROOF = /\bCV[VC]2?\b|有效期|持卡人|card ?holder|银行|\bIBAN\b|sort code|付款|支付|payment/i;
+const CARD = /卡号|card ?(?:number|no)\b|安全码|security code|有效期|持卡人|card ?holder|name on card/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
+const ISSUER = /(?:银行|信用|借记|储蓄|付款|支付|credit|debit|bank|payment|visa|master ?card|amex|american express)\s*卡?$/i, UNSAID = /(?:^|[^\p{L}\p{N}]|[入写的您你我新整]|(?<![a-z])(?:your|the|my|enter|full|long|new|this)|\d{1,2}[\s–-]*(?:digits?|位(?:数字)?(?:的)?))$/iu;
+const PROOF = /\bCV[VC]2?\b|有效期|\bexpir(?:y|es|ation)\b|持卡人|card ?holder|银行|\bIBAN\b|sort code|付款|支付|payment/i;
 const DATES = { date: '日期，写成 2027-03-01', month: '月份，写成 2027-03', time: '时间，写成 14:30', week: '周，写成 2027-W09', 'datetime-local': '写成 2027-03-01T14:30' };
 
 const CONTROL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
@@ -371,7 +371,7 @@ function guarding(d, label, name, says, hid, near, mates) {
   const terms = [label, name, d.name].flatMap((x) => [...x.matchAll(CARD)].map((m) => [m[0], x.slice(0, m.index).trimEnd()])), of = /^(.*?)\s*(?:卡|\bcards?\b)/i.exec(d.group)?.[1];      // of：这一组写着是哪种卡的
   if (terms.some(([, x]) => ISSUER.test(x))) return '银行卡';
   if (!terms.length || [...terms.map(([, x]) => x), of ?? ''].some((x) => !UNSAID.test(x) && !ISSUER.test(x))) return null;
-  return PROOF.test(mates().replaceAll(terms[0][0], '')) ? '银行卡' : null;      // 有效期自、有效期至，不互相作证
+  return PROOF.test(mates().replaceAll(terms[0][0], '')) ? '银行卡' : /security code/i.test(says) ? '验证码' : null;      // 有效期自、有效期至，不互相作证。登录第二步的 Security code 是验证码
 }
 // 一行快照里的东西 → 关卡要看的样子。words 是 nearby 的几句
 function item(role, name, d, words = [], hid = false, about = '', mates = () => '') {

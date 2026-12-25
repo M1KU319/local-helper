@@ -427,6 +427,8 @@ def test_a_card_that_is_no_bank_card(tool: Tool, more: str) -> None:
 CARDS = [("银行卡号", "", "银行卡"), ("信用卡卡号", "", "银行卡"), ("付款卡号", "", "银行卡"), ("Visa card number", "", "银行卡"), ("Debit card number", "", "银行卡"), ("CVV", "", "银行卡"),
          *[(x, more, "银行卡" if more else None) for x in ("卡号", "请输入卡号", "您的卡号", "Card number", "Your card number", "安全码", "有效期", "持卡人") for more in ("", PAY)], ("卡号", "<button>支付 ¥20</button>", "银行卡"), ("安全码（见图）", "", None), ("有效期", "<label>有效期至 <input></label>", None),
          ("卡号", "</form><form>" + PAY, None), ("卡号", "<label>就诊人 <input></label>", None), ("有效期", "<fieldset><legend>信用卡</legend>", "银行卡"), ("卡号", PAY + "<fieldset><legend>会员卡</legend>", None),
+         *[(x, "<label>Expiry <input name=e1></label>" + PAY, "银行卡") for x in ("Long card number", "16-digit card number", "Card number (16 digits)", "16 位卡号")], ("Long card number", "", None),
+         ("Security code", "<label>Card number <input name=n1></label><label>Expiry <input name=e1></label>", "银行卡"), ("Security code", "", "验证码"), ("Enter the 6-digit security code we sent you", "", "验证码"), ("Enter the 6-digit security code we sent you", PAY, "验证码"),
          ("Account number", "", None), ("Account number", "<label>Sort code <input></label>", "银行卡"), ("Account number", "<h2>Your bank details</h2>", "银行卡")]
 
 
@@ -434,7 +436,7 @@ CARDS = [("银行卡号", "", "银行卡"), ("信用卡卡号", "", "银行卡")
 def test_which_card_it_is(tool: Tool, label: str, more: str, secret: str | None) -> None:
     """没说是哪种卡的「卡号」「安全码」「有效期」：同一张表单里还有别的凭据（CVV、持卡人、付款的按钮）才是银行卡。电表的 Account number 不是。"""
     visit(tool, f"<h1>资料</h1><form>{more}<label>{label} <input name=c1></label></form>" if "</form>" not in more else f"<h1>资料</h1><form><label>{label} <input name=c1></label>{more}</form>")
-    assert tool.state["items"][tool.ref(f'textbox "{label}"')]["secret"] == secret
+    assert tool.state["items"][tool.ref(f'textbox "{re.escape(label)}"')]["secret"] == secret
 
 
 def test_a_card_cell_the_browser_knows(tool: Tool) -> None:
