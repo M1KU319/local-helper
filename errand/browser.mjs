@@ -1030,7 +1030,7 @@ async function hit(tool, args, now) {
   const g = passed(tool, args), { step, over } = now, x = await hold(g, now), { i } = x, { key } = g.input;
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');      // 点了会在他屏幕上弹出选文件的框
   if (i.options && !/^(Enter|Escape|Tab)$/.test(key)) throw new Error(`没做：这是下拉框，点开了也看不见里面的。用 fill 写要选的那一项，有这些：${listed(i.options)}`);      // 点、按方向键，弹出来的是系统的菜单：快照里没有，还留在他屏幕上
-  const name = brief((key && i.label) || i.text || i.label || i.role), did = key ? `在「${name}」里按了 ${key}` : `点了「${name}」`, last = view, asked = g.decision === 'ask' || g.leaves || g.pay;
+  const name = brief((key && i.label) || i.text || i.label || i.role), last = view, asked = g.decision === 'ask' || g.leaves || g.pay;
   if (asked) await unchanged(g, x, now);
   const before = asked ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
   if (drifted(g, x, '这一页的名字', g.saw.page, hide(page))) await refuse(turned('这一页的名字', g.saw.page, page), now, before);
@@ -1039,14 +1039,20 @@ async function hit(tool, args, now) {
   await same(g, x, now, before);
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
   const wants = /下载|导出|download|export/i.test(name);
-  let landed = null, bell;                                          // null 还没点；true 点下去了；false 不知道
+  let landed = null, bell, did, text;                               // null 还没点；true 点下去了；false 不知道
+  // 按下去那一刻它上面写着什么：列表变了、只有数字不一样的照样按，说的要是真按到的那一个
+  const tell = () => {
+    const moved = !(key && i.label) && String(hidden(mark(x.d, INPUT.includes(i.role), [])).exact) !== String(JSON.parse(g.saw.sig).exact); text = moved ? brief([...new Set([x.d.own, ...x.d.text.split(' / ')])].filter(Boolean).join(' / ')) : name;
+    did = (key ? `在「${text}」里按了 ${key}` : `点了「${text}」`) + (moved ? `（看的时候是「${name}」，按的时候是「${text}」）` : '');
+  };
+  tell();
   const LATER = '过一会儿用 look 看现在的页面，不要直接再点一次。', since = Date.now(), busy = () => clearTimeout(bell);
-  const hit = { t: since }, done = (changed, download, said) => { add('did.jsonl', hit.row = { pass: g.pass, changed, download }); return said; };
+  const hit = { t: since }, done = (changed, download, said) => { add('did.jsonl', hit.row = { pass: g.pass, text, changed, download }); return said; };
   const flow = async () => {                                        // 点下去、跟到新标签页、等网页变、看一眼
     let to = null; const here = tab;
     pressing = since; hits.push(hit);
     for (let n = 0; landed === null; n++) try { landed = await (key ? type(x.h, key, now) : strike(x.h, x.d.spot, now)); pressed(here.id); warned.key = ''; } catch (e) {
-      if (e instanceof Off && n < 3) { await same(g, x, now); continue; }      // 每秒重画一遍的列表：认出新的那个，再按
+      if (e instanceof Off && n < 3) { await same(g, x, now); tell(); continue; }      // 每秒重画一遍的列表：认出新的那个，再按
       if (!(e instanceof Boxed)) throw e;
       pressed(here.id);
       return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
@@ -1082,7 +1088,8 @@ async function hit(tool, args, now) {
 const MOST = 11 * 2 ** 20;                                          // 扩展一次最多带 16 MB 的话，文件变成字以后大三分之一
 const COMING = /(?<![\d.])\d{1,2}(?:\.\d+)?\s*[%％]|正在(?:上传|处理|读取)|(?:上传|处理|读取)中|uploading|processing/i;      // 还在传。100% 不算
 const REFUSED = /[太过]大|(?<!不|不得|不能)超[过出]|不支持|不符|格式[不错有]|失败|出错|错误|没有?(?:能)?(?:上)?传|未(?:能)?上传|(?:不能|无法)(?:上传|识别|读取|打开|处理|使用)|重试|拒绝|too (?:large|big)|exceed|unsupported|not (?:supported|allowed|accepted|uploaded)|invalid|fail|error|unable|(?:can(?:no|['’])t|couldn['’]t) (?:be )?(?:upload|read|open|process|accept)|try again|reject/i;
-const THERE = /上传成功|上传完成|已上传|传好了|upload(?:ed)? (?:successful|complete)|successfully uploaded/i;
+const THERE = /(?<![未没不]|没有|[未没]能|not |n['’]t |yet )(?:上传成功|上传完成|已上传|传好了|upload(?:ed)? (?:successful|complete)|successfully uploaded)(?!\s*[:：]?\s*0(?![\d.]))/i;      // 同一行里还说「如有错误请重新上传」「0 个失败」的，也是传上了；转了折再说没收的（「已上传，但格式不支持」）不是
+const FINE = /(?:无|没有)(?:任何)?(?:错误|失败)|(?<![\d.])0\s*[个张份条]?(?:文件)?(?:失败|错误|出错)|(?:失败|错误|errors?|fail(?:ed|ures?)?)\s*[:：]?\s*0(?![\d.])|\b(?:no|without) (?:errors?|failures?)|(?:如有|如果|如遇|若|要是|\bif\b)[^。；;！!\n]*/gi;      // 带着「错误」「失败」，说的不是没传上
 
 async function upload(args, now) {
   const g = passed('upload', args), { step } = now, file = g.input.path.replace(/^~(?=\/)/, os.homedir()), stat = path.isAbsolute(file) ? fs.statSync(file, { throwIfNoEntry: false }) : null;
@@ -1098,7 +1105,7 @@ async function upload(args, now) {
     await touch(now, () => chooser.setFiles(what, { timeout: LOAD }));
   }
   // 等到多出来的那几行不再变（文件那一行连数字也不变）、网站也回完了，最多半分钟：一秒的时候写着的多半是「正在上传 6%」。写着传成了的，不管网站还在说别的什么
-  const stem = path.parse(name).name, there = (all) => all.some((l) => l.includes(stem) && THERE.test(l) && !REFUSED.test(l));
+  const stem = path.parse(name).name, no = (l) => REFUSED.test(l.replace(FINE, '')), there = (all) => all.some((l) => l.includes(stem) && THERE.test(l) && !no(/(?:但|不过|\bbut\b|however)(.*)/i.exec(l)?.[1] ?? ''));
   let last, is, shot;
   for (const until = pressing + 2 * LOAD; ; last = is) {
     await step(sleep(1000));
@@ -1109,7 +1116,7 @@ async function upload(args, now) {
   await look(now, shot);
   const held = i.type === 'file' ? await step(h.evaluate((e) => (e.control ?? e).files?.[0]?.name ?? null)).catch(soft(null)) : null;
   const lines = diff(before, view).more.map((k) => view.shown[k]?.replace(/^\s*- '?(\w+ ?)?|\[[\w=-]+\]:?/g, '').trim()).filter(Boolean), shown = lines.find((l) => l.includes(stem)) ?? held;
-  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = there(lines), bad = !fine && lines.find((l) => REFUSED.test(l)), coming = lines.find((l) => COMING.test(l));
+  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = there(lines), bad = !fine && lines.find(no), coming = lines.find((l) => COMING.test(l));
   if (bad) return `不知道：${to}，网页上写着「${whole(bad, 200)}」，看着没传上，别当成传好了${news(before, g.input.ref)}`;
   if (!fine && (coming || waiting())) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
   add('did.jsonl', { pass: g.pass, path: file, bytes: stat.size, sha256: createHash('sha256').update(buffer).digest('hex'), shown: shown && whole(shown, 200) });

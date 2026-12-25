@@ -665,7 +665,8 @@ def test_anything_can_be_clicked(tool: Tool, what: str, said: str) -> None:
     assert tool.state["items"][ref].get("plain", False) is ("button" not in what)
     bad, text = tool.click(what)
     assert not bad and text.startswith("做了：点了「") and "，网页变了。" in text and said in text, text
-    assert tool.did() == {"pass": f"p{tool.n}", "changed": True, "download": None} and tool.marks() == {"t", "hand"}
+    did = tool.did()
+    assert did == {"pass": f"p{tool.n}", "text": did["text"], "changed": True, "download": None} and f"点了「{did['text']}」" in text and tool.marks() == {"t", "hand"}
 
 
 @pytest.mark.parametrize("what,said,changed", [('button "没用的', "，网页看着没有变化，别当成办成了。", False), ('button "加一', "，网页上只有这几处数字变了：「", True)])
@@ -906,8 +907,20 @@ def test_two_files_at_once_and_a_late_one(tool: Tool, home: Path) -> None:  # no
     while "下载好了" not in text:
         time.sleep(1)
         text = tool.do("look")[1]
-    assert re.search(r"\n〔下载好了：\S+late\.csv（70 字节）。〕$", text) and tool.did() == {"pass": f"p{tool.n}", "changed": False, "download": {"path": re.search(r"/\S+late\.csv", text)[0], "bytes": 70}}, text
+    assert re.search(r"\n〔下载好了：\S+late\.csv（70 字节）。〕$", text) and tool.did() == {"pass": f"p{tool.n}", "text": "导出大表", "changed": False, "download": {"path": re.search(r"/\S+late\.csv", text)[0], "bytes": 70}}, text
     assert "late.csv" not in tool.do("look")[1]
+
+
+def test_what_was_on_the_button_when_pressed(tool: Tool) -> None:
+    """列表变了，那个位置上已经是另一张：只有数字不一样的照样按，回话和记的都是按下去那一刻的字，和看到的不一样就说出来。"""
+    visit(tool, "<h1>发票</h1><button id=b onclick=\"note.textContent = '打开了 ' + b.textContent\">发票 7</button><p id=note>空</p>" + POKE)
+    ref = tool.ref('button "发票 7')
+    text = tool.do("click", {"ref": ref})[1]
+    assert text.startswith("做了：点了「发票 7」，网页变了。") and tool.did()["text"] == "发票 7", text
+    ref = tool.ref('button "发票 7')
+    poke("b.textContent = '发票 8'")
+    text = tool.do("click", {"ref": ref})[1]
+    assert text.startswith("做了：点了「发票 8」（看的时候是「发票 7」，按的时候是「发票 8」），网页") and "打开了 发票 8" in text and tool.did()["text"] == "发票 8", text
 
 
 def test_a_download_that_takes_long(tool: Tool, home: Path) -> None:  # noqa: F811
@@ -979,6 +992,17 @@ def test_an_upload_is_waited_for(tool: Tool, tmp_path: Path, script: str, start:
     bad, text = tool.do("upload", {"ref": tool.ref("护照页.*用 upload"), "path": str(f)})
     assert not bad and text.startswith(start) and says in text and bool(tool.rows("did.jsonl")) == (start == "做了："), text
     assert "来回说话" not in request.node.callspec.id or time.time() - t < 20
+
+
+@pytest.mark.parametrize("words,start", [
+    *[(x, "做了：") for x in ("N 上传成功，如有错误请重新上传", "N 已上传。上传失败的文件请重试（0 个失败）", "N uploaded successfully. Errors: 0", "N 已上传，格式正确，无错误", "N 已上传，请勿重复上传", "N 已上传，不过还没审核", "N（共 1 个文件，0 个失败）")],
+    *[(x, "不知道：") for x in ("N 未上传成功", "N 没有上传成功，请重试", "N 已上传，但格式不支持", "N was uploaded successfully but could not be read: invalid file", "N 上传成功 0 个，失败 1 个", "N：如有问题请联系客服。上传失败")]])
+def test_what_the_page_says_of_an_upload(tool: Tool, tmp_path: Path, words: str, start: str) -> None:
+    """说传上了的那一行里，还带着「错误」「失败」「重试」的，照样是传上了；说没传上的、转了折说没收的，不是。"""
+    visit(tool, f"<h1>材料</h1><label>护照页 <input type=file onchange=\"n.textContent = '{words}'.replace('N', this.files[0].name)\"></label><p id=n></p>")
+    (f := tmp_path / "护照.jpg").write_bytes(b"j" * 5000)
+    bad, text = tool.do("upload", {"ref": tool.ref("护照页.*用 upload"), "path": str(f)})
+    assert not bad and text.startswith(start) and ("看着没传上" in text) == (start == "不知道："), text
 
 
 # ───────────── 填 ─────────────
