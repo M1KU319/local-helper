@@ -377,7 +377,8 @@ class Entrance:
         self.resend_lock = threading.Lock()
         self.line_lock = threading.Lock()            # 认检查清单上的一行（consent.line）
         self.health = heartbeat.Health()
-        self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起用不了、为什么
+        self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起用不了、最近一次是为什么
+        self.no_choice: datetime | None = None                # 在用哪个型号从什么时候起读不出来：这一阵没问过模型，它好没好不知道
         self.synced: dict[str, int] = {}                 # 每台设备上次来同步带的游标：这以前的它都收到了
         self.warming = False                                  # 向量模型正在热身
         self.unfilled = asyncio.Event()                       # 记住的事里可能有没填 values 的（fills）
@@ -1832,11 +1833,13 @@ class Entrance:
             raise
 
     def model_ok(self) -> None:
-        self.model_down = None
+        self.model_down = self.no_choice = None
 
     def model_failed(self, e: BaseException) -> None:
-        if self.model_down is None:
-            self.model_down = (self.now(), str(e)[:300])
+        if isinstance(e, ModelChoiceUnreadable):
+            self.no_choice = self.no_choice or self.now()
+        else:                                          # 问到模型了：在用哪个型号读得出来
+            self.no_choice, self.model_down = None, (self.model_down[0] if self.model_down else self.now(), str(e)[:300])
 
     async def heartbeats(self) -> None:
         """每 30 分钟一次（整点、半点）。"""

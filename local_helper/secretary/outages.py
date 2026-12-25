@@ -79,7 +79,7 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
                 if p.get("fixed_ms") is None:
                     end = None if key in broken or key in watching else now
                     new = words(key, _time(p["since_ms"]), end, detail.get(key, ""))
-                    if new["text"] != p["text"]:
+                    if new["text"] != p["text"] and (end or key in broken):
                         p = rewrite(p, {**new, "created_ms": ledger.ms(said)})
                     if end is None:
                         known.add(key)

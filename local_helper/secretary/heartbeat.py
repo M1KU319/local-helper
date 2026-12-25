@@ -347,7 +347,7 @@ class Health:
             unsure.append(whole)
         if app.ctx.vision is not None:
             try:                                         # 状态页是好的、一问就出错也算断了：记着断了的，真的问成一次才算好了
-                if app.model_down is None:
+                if app.model_down is None and app.no_choice is None:
                     app.ctx.vision.status()
                 else:
                     app.ctx.vision.ping()
@@ -357,10 +357,13 @@ class Health:
         broken = {k: t for k, t in seen.items() if now - t >= PERSIST}
         if shutil.disk_usage(app.ctx.blobs.root).free < DISK_LOW * 1e9:       # 看得准：当场就说。真满了就什么都写不进去了
             broken["disk"] = seen["disk"] = self.first.get("disk", now)
-        if app.model_down is not None:
-            key = "choice" if app.ctx.vision.model is None else "model"
-            seen[key] = app.model_down[0]
-            if now - max(seen[key], app.started + MODEL_GRACE) >= MODEL_DOWN:
+        if app.no_choice is not None:                    # 没问到模型：它好没好不知道，说过的那一条先不动
+            seen["choice"] = app.no_choice
+            unsure.append("model")
+        elif app.model_down is not None:
+            seen["model"] = app.model_down[0]
+        for key in ("choice", "model"):
+            if key in seen and now - max(seen[key], app.started + MODEL_GRACE) >= MODEL_DOWN:
                 broken[key] = seen[key]
         self.first = seen
         return broken, [k for k in seen if k not in broken], unsure, events
