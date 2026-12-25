@@ -26,6 +26,7 @@ from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
 from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, steps
 from local_helper.secretary.client import ApiError, follow
+from local_helper.secretary.plain import undated
 
 mine = private({"降压药": "健康", "工资": "钱", "签证": "身份和居留"})              # 假模型认私事：哪一段里有这几个词，就是他本人的那一类
 # 他可能说的、写的：没有一句能打开。原来打开着的，每一句都让它停下来
@@ -1199,7 +1200,7 @@ def remembered(lh, env, c, line: str, kind: str = "fact", said: str = "我的降
     lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [item(kind, line)]}
     chat(lh, c, uid(), said)
     lh.local.remember = False
-    [e] = [e for e in memory_heads(env) if e["line"] == line]
+    [e] = [e for e in memory_heads(env) if undated(e["line"]) == line]             # 只有那一天看得懂的，后面写着是哪天说的
     return e["id"]
 
 

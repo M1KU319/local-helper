@@ -122,20 +122,21 @@ def test_not_shown_when_he_speaks_of_something_else(lh, env, tmp_path, path):   
 def test_he_adds_it_to_the_line_later(lh, env, tmp_path, path):          # noqa: F811
     """写的时候那一条能发；后来他给那一条补上「别告诉别人」：以前照着它写的，从这时起不发。他又把那几个字删了，也不发。"""
     c = lh.client()
-    e = c.remember("habit" if path != "新记的一条" else "fact", PLAIN)
+    e, word = c.remember("habit" if path != "新记的一条" else "fact", PLAIN), "梯子该"
     seen_all(lh, env)
-    if path == "新记的一条":                                               # 能发的那几条照字认：写着一样的字
-        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{"type": "fact", "line": "邻居梯子该要回来了", "section": "其他", "values": [], "same": None,
+    if path == "新记的一条":                                               # 能发的那几条照字认：写着一样的字。关于你的事照他的原话记，写不进来；习惯会
+        word = "邻居借的"
+        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{"type": "habit", "line": "说到邻居借的梯子都短一点", "section": "其他", "values": [], "same": None,
                                                                           "replaces": None, "rule": None}]}
-        chat(lh, c, uid(), "下周三有件事，记住", cloud=["好。"])
+        chat(lh, c, uid(), "以后说到梯子都短一点，记住", cloud=["好。"])
         lh.local.remember = False
     else:
         PATHS[path](lh, env, c, tmp_path, "下周三有事")
-    assert "梯子该要回来了" in sent(lh, env, c, "梯子该")
+    assert word in sent(lh, env, c, "梯子该")
     c.rewrite(e["id"], LINE, PLAIN)
-    assert "梯子该" not in sent(lh, env, c, "梯子该")
+    assert word not in sent(lh, env, c, "梯子该")
     c.rewrite(e["id"], PLAIN, LINE)
-    assert "梯子该" not in sent(lh, env, c, "梯子该")
+    assert word not in sent(lh, env, c, "梯子该")
 
 
 def test_he_took_it_out_of_the_line_first(lh, env, tmp_path):            # noqa: F811

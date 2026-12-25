@@ -26,6 +26,7 @@ from local_helper import erase, sensitive
 from local_helper.projections import errand as work
 from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import decisions, errands, learn, memory, remember
+from local_helper.secretary.names import tend
 
 RUN = "2026-12-20-153012"
 SAID = f"帮我填 https://{SITE}/apply 这张签证表，2027-03-01 出发"
@@ -511,9 +512,10 @@ def test_decisions_fold_errands_and_names(lh):
         return decisions.record(point, chose, basis, "编的", by="code", conversation_id=None, **more)
     app = lh.client()
     for n in range(3):
-        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "found": []})], since=None)
+        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "kind": "人物", "found": []})], since=None)
         lh.app.write([decision("time", f"时间{n}")], since=None)
-    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "found": []})], since=None)
+    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "kind": "人物", "found": []})], since=None)
+    tend(lh.app)                                         # 判过的写进词典：认他说的是谁要读它
     do_it(lh)
     read_all(lh)
     one = app.decisions()["decisions"]
