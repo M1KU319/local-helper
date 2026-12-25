@@ -685,6 +685,60 @@ struct CollectTests {
         #expect(await standing(mac) == Set(all("c").map { $0.contains("class") ? $0 + "-early" : $0 }))
     }
 
+    /// 只让看的日历，过完的也留着：主办方事后去掉的、到点以前去掉而 App 过后才扫到的，都去掉。还没完的重复日程过去那几次是手机照规则
+    /// 算出来的，不说明这个日历留着过完的：只有它在，过完的讲座没了就还留着。
+    @Test(arguments: [false, true]) func whatTheOrganiserRemovedIsTakenDown(keeps: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000
+        func put(_ id: String, _ at: Int, calendar name: String = "共享", external: String? = nil) async {
+            await calendar.put(FakeCalendar.event(id, "编的：\(id)", atMs: t0 + at, calendar: name, external: external, editable: false))
+        }
+        for week in -2...2 { await put("class|\(week)", week * 7 * Self.day, external: "class") }
+        if keeps { await put("talk", -Self.day) }
+        await put("other", -3 * Self.day, calendar: "别的")
+        await put("dinner", hour)
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        await calendar.remove("dinner")
+        clock.advance(2 * hour)
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac).contains("dinner") == !keeps)
+        #expect(await standing(mac).isSuperset(of: (-2...2).map { "class|\($0)" } + ["other"]))
+    }
+
+    /// 过完一件就去掉一件的订阅，改到后面去的认得出来：讲座推到下周（编号换了，服务器给的没换）、每周的课整个改晚一小时，原来那一次都去掉。
+    /// 课没改，只是过完的去掉了：留着，一周两次的也是。写到一半断了，重新打开也一样。
+    @Test(arguments: [false, true]) func whatWasPutOffIsNotThereTwice(crashed: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000
+        func put(_ id: String, _ at: Int, external: String) async {
+            await calendar.put(FakeCalendar.event(id, "编的：\(external)", atMs: t0 + at, calendar: "订阅", external: external, editable: false))
+        }
+        await put("talk", hour, external: "talk")
+        for week in 0...3 {
+            await put("yoga|\(week)-10", hour + week * 7 * Self.day, external: "yoga")
+            await put("maths|\(week)-a", hour + week * 7 * Self.day, external: "maths")
+            await put("maths|\(week)-b", hour + (week * 7 + 2) * Self.day, external: "maths")
+        }
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        for id in ["talk", "yoga|0-10", "yoga|1-10", "yoga|2-10", "yoga|3-10", "maths|0-a"] { await calendar.remove(id) }
+        await put("talk2", hour + 7 * Self.day, external: "talk")
+        for week in 1...3 { await put("yoga|\(week)-11", 2 * hour + week * 7 * Self.day, external: "yoga") }
+        clock.advance(2 * hour)
+        if crashed {
+            try freeze(c.outbox.directory, true)
+            await c.collect(.calendar)                      // 编号记下了，发件箱写不进：断在中间
+            try freeze(c.outbox.directory, false)
+            #expect(try pending(c) == 0)
+        }
+        let last = try collector(.init(calendar: calendar), mac)
+        await last.collect(.calendar)
+        await last.upload()
+        #expect(await standing(mac) == Set(["talk2", "maths|0-a", "maths|0-b"] + (1...3).flatMap { ["yoga|\($0)-11", "maths|\($0)-a", "maths|\($0)-b"] }))
+    }
+
     /// 别人共享的日历从能改变成只让看，日程一个没变：也记下，后来不见了的照只让看的算。
     @Test func aCalendarThatBecomesReadOnlyIsRemembered() async throws {
         let mac = FakeMac(), calendar = FakeCalendar()
