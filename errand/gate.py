@@ -621,10 +621,11 @@ def masks() -> list[re.Pattern]:
 
 
 def printed() -> list[str]:
-    """命令从钥匙串里打出来的密码（家里的 Wi-Fi）：-w 的整个输出就一行，-g 的写在 password: "…" 里。"""
-    asked_ = {g["pass"] for g in rows("gate.jsonl") if g["tool"] == "run" and "pass" in g and command.prints(g["input"]["command"])}
+    """命令从钥匙串里打出来的密码（家里的 Wi-Fi）：shell.mjs 当场记在 printed.jsonl 里。它接不到的（sh -c "security …"）看输出：-w 的整个输出就一行，-g 的写在 password: "…" 里。"""
+    caught = rows("printed.jsonl")
+    asked_ = {g["pass"] for g in rows("gate.jsonl") if g["tool"] == "run" and "pass" in g and g["id"] not in {r["id"] for r in caught} and command.prints(g["input"]["command"])}
     outs = [r["output"].strip() for r in rows("did.jsonl") if r["pass"] in asked_ and r["exit"] == 0]
-    return [x for out in outs for x in re.findall(r'^password: (?:0x\w+\s+)?"(.+)"$', out, re.M) or [out] if "\n" not in x and len(x) > 5]
+    return [r["value"] for r in caught] + [x for out in outs for x in re.findall(r'^password: (?:0x\w+\s+)?"(.+)"$', out, re.M) or [out] if "\n" not in x and len(x) > 5]
 
 
 def covered(x: str, hide: list[re.Pattern]) -> str:

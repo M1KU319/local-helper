@@ -4,6 +4,7 @@
 //     一次最多等 20 秒（WAIT）：Qwen Code 要等这一条消息里的工具都做完，才把他新打的「停下来」交给钩子；占着几分钟，他喊停就几分钟没人听。
 //   · runs.jsonl：起来的时候一行 { n, id 这一次调用的编号, pid, command, t_ms }；跑完再一行 { n, code, codes, t_ms }，codes 是最后那条管道每一段的退出码，都是 0 的不写；
 //     给关掉的是 { n, killed: true, t_ms }。有头没尾的，就是还在跑的。
+//   · 命令从钥匙串里打出来的密码（家里的 Wi-Fi，他叫看的）照样给它看，另记一份在 printed.jsonl（{ id, value }）：gate.py 的 masks 照它抹，不进总账。见 tells。
 //   · 他按了停：正等着的那一条整组关掉。前面转到后台的不归这里管：他说「停」，关卡照 runs.jsonl 里的 pid 整组关。退出 ./do、关掉终端的窗口，还在跑的全关掉，工具进程断过一次的，断以前起的也关。自己把输出改去别处、另外起的（nohup … >/dev/null 2>&1 &）不管。
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -57,6 +58,15 @@ export function stop() {
 }
 
 const quoted = (x) => `'${x.replaceAll("'", "'\\''")}'`;
+// 每条命令前面放好的一个函数，顶替 security、sudo：照跑真的，只跑一遍（再跑一遍，系统会再弹一次框问他），打的字、退出码都不变；打出密码的（find-…-password 带 -w 的在标准输出，带 -g 的在标准错误里写着 password: "…"），
+// 先往 printed.jsonl 添一行再打。写成一行：报错里的行号还是他那条命令的。他自己定义了同名的函数、别名的，照他的。\${ 是 zsh 的，${ 是这边的
+const tells = (id) => String.raw`function security /usr/bin/security sudo { { emulate -LR zsh } 2>/dev/null; setopt extended_glob; local a=$0 o r v; [[ $a == sudo ]] || a=${quoted(`${BIN}/security`)};
+if (( ! $argv[(I)find-*-password] )) { command $a "$@"; return };
+if (( $argv[(I)-[^acCDdGjlPprst]#w*] )) { o=$(command $a "$@" && r=0 || r=$?; print -rn -- ":$r"); r=\${o##*:} o=\${o%:*}; v=\${o%$'\n'} }
+elif (( $argv[(I)-[^acCDdGjlPprst]#g*] )) { { o=$({ command $a "$@" && r=0 || r=$? } 2>&1 >&4 4>&-; print -rn -- ":$r") } 4>&1; r=\${o##*:} o=\${o%:*}; [[ $o == (#b)*'password: '(0x[0-9A-F]##[[:space:]]##|)'"'(*)'"'* ]] && v=$match[2] }
+else { command $a "$@"; return };
+[[ $v == *$'\n'* || \${#v} -lt 6 ]] || ( umask 077; print -r -- ${quoted(`{"id":${JSON.stringify(id)},"value":"`)}"\${\${v//\\/\\\\}//\"/\\\"}"'"}' >> ${quoted(`${RUN}/printed.jsonl`)} ) 2>/dev/null;
+if (( $argv[(I)-[^acCDdGjlPprst]#w*] )) { print -rn -- "$o" } else { print -rnu2 -- "$o" }; return $r }; `.replaceAll('\n', ' ').replaceAll('\\$', '$');
 /** id 这一次调用的编号；began：进程起来的那一刻叫一声。返回 { said 给模型看的, did 记账的 } */
 export async function run({ command, wait = WAIT }, { id, signal, began }) {
   await known();                                                    // 先认得密码，再让它出声
@@ -66,7 +76,7 @@ export async function run({ command, wait = WAIT }, { id, signal, began }) {
   const write = (s) => { append(log, s); if (size < HALF) head += s; tail = (tail + s).slice(-HALF); size += s.length; };
   write('');
   // 退出的时候记下最后那条管道每一段的退出码。写在同一行：报错里的行号还是他那条命令的
-  const p = r.p = spawn('/bin/zsh', ['-c', `umask ${UMASK}; exec /bin/zsh -c "$0" 2>&1`, `trap ${quoted(`print -r -- $pipestatus >| ${quoted(pipes)}`)} EXIT; ${command}`],
+  const p = r.p = spawn('/bin/zsh', ['-c', `umask ${UMASK}; exec /bin/zsh -c "$0" 2>&1`, `trap ${quoted(`print -r -- $pipestatus >| ${quoted(pipes)}`)} EXIT; ${tells(id)}${command}`],
     { cwd: os.homedir(), env: { ...env, SUDO_ASKPASS: askpass(), SUDO_FOR: command.slice(0, 500) }, stdio: ['ignore', 'pipe', 'ignore'], detached: true });      // detached：自己一组，关的时候连它叫起来的一起关
   if (p.pid) { runs.set(k, r); row({ n: k, id, pid: p.pid, command: hide(command) }); began(); signal.addEventListener('abort', () => { if (r.end === undefined) kill(p.pid); }, { once: true }); }
   await new Promise((ok, no) => p.once('spawn', ok).once('error', no));

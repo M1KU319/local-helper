@@ -280,3 +280,54 @@ def test_stopped_before_it_started(sh: Tool, fakes: Fakes) -> None:  # noqa: F81
     sh.stop(7)
     time.sleep(3)
     assert not (sh.d / "ran").exists() and "hand" not in sh.marks()
+
+
+WIFI = """#!/bin/sh
+case "$*" in
+*" -wa Home"*|*"-s Home -w") echo 一回 >> "%s"; printf '%%s\\n' '%s';;
+*" -ga Home"*) echo 一回 >> "%s"; echo 'keychain: "x"'; echo 'password: "%s"' >&2;;
+*missing*) echo "security: not found" >&2; exit 44;;
+*-swg*) echo "一条叫 wg 的，没有密码";;
+*) exec "%s" "$@";;
+esac
+"""
+AWAY, FIND = 'Light "house\\42 %s', "find-generic-password"
+SAID = f'password: "{AWAY}"\n'
+
+
+@pytest.mark.parametrize("command,code,shown,kept", [
+    (f"security {FIND} -wa Home", 0, f"{AWAY}\n", True), (f"echo Home; /usr/bin/security {FIND} -s Home -w; echo $?", 0, f"Home\n{AWAY}\n0\n", True), (f'echo "Wi-Fi：$(security {FIND} -wa Home)"', 0, f"Wi-Fi：{AWAY}\n", True),
+    (f"security {FIND} -wa Home > wifi.txt; cat wifi.txt", 0, f"{AWAY}\n", True), (f"security {FIND} -wa Home | cut -c1-5", 0, "Light\n", True), (f"sudo -A security {FIND} -wa Home", 0, f"{AWAY}\n", True), (f"set -e; security {FIND} -wa Home; echo 好", 0, f"{AWAY}\n好\n", True),
+    (f"security {FIND} -ga Home; echo $?", 0, f'keychain: "x"\n{SAID}0\n', True), (f"security {FIND} -ga Home 2>&1 | grep ^pass", 0, SAID, True), (f"security {FIND} -ga Home 2>/dev/null", 0, 'keychain: "x"\n', True),
+    (f"security {FIND} -wa missing", 44, "security: not found\n", False), (f"security {FIND} -ga missing", 44, "security: not found\n", False), (f"security {FIND} -swg", 0, "一条叫 wg 的，没有密码\n", False), ("sudo -A echo 好", 0, "好\n", False),
+    ("security() { echo 我的 $1 }; security 甲; function sudo { echo 也是 }; sudo ls", 0, "我的 甲\n也是\n", False), ("alias security='echo 别名' sudo='echo 别的'; eval 'security 甲; sudo 乙'", 0, "别名 甲\n别的 乙\n", False), ("echo a\n没有这条命令", 127, "a\nzsh:2: command not found: 没有这条命令\n", False)])
+def test_a_password_printed_from_the_keychain(sh: Tool, home: Path, fakes: Fakes, command: str, code: int, shown: str, kept: bool) -> None:  # noqa: F811
+    """他叫看家里 Wi-Fi 的密码：给模型看的、退出码、报错的行号都和平常一样，只问钥匙串一回；密码另记一份给关卡抹，夹在别的字里打出来的、存进文件的也记得到。他自己定义了 security、sudo 的照他的。"""
+    times = fakes.d / "times"
+    (fakes.bin / "security").rename(fakes.bin / "real")
+    (fakes.bin / "security").write_text(WIFI % (times, AWAY, times, AWAY, fakes.bin / "real"))
+    (fakes.bin / "sudo").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    for name in ("security", "sudo"):
+        (fakes.bin / name).chmod(0o755)
+    text = run(sh, f"PATH={fakes.bin}:$PATH; cd {home}; {command}")[1]
+    assert text.startswith(f"做了：跑完了，退出码 {code}。") and text.endswith(f"。输出：\n{shown}"), text
+    assert [r["value"] for r in sh.rows("printed.jsonl")] == [AWAY] * kept and (times.read_text() if times.exists() else "") == "一回\n" * kept
+    ask = f"import gate; print(gate.covered({AWAY!r}, gate.masks()))"
+    masked = subprocess.run([sys.executable, "-c", ask], cwd=ERRAND, env={**os.environ, "ERRAND_RUN": str(sh.d), "ERRAND_BIN": str(fakes.bin)}, capture_output=True, text=True)
+    assert masked.stdout == ("〔密码〕" if kept else AWAY) + "\n", masked.stderr
+    if kept:
+        assert (sh.d / "printed.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("command", ["nohup sleep 7331 >/dev/null 2>&1 &", "(sleep 7331 >/dev/null 2>&1 &); echo ok"])
+def test_a_service_left_in_the_background(sh: Tool, command: str) -> None:
+    """它起了一个服务留着：这条命令马上就算跑完了；退出 ./do，服务还在。"""
+    run(sh, "true")
+    run(sh, command)
+    did = sh.did()
+    assert (did["exit"], did["running"]) == (0, False) and did["ms"] < 1500 and "：跑完了，退出码 0。" in sh.do("output", {"n": 2})[1]
+    sh.close()
+    try:
+        assert alive("sleep 7331")
+    finally:
+        subprocess.run(["/usr/bin/pkill", "-f", "sleep 7331"])
