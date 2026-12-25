@@ -6,7 +6,7 @@
 一个字算一个 token，一张图算 1,000 个。
 每个请求写的是哪个型号都记着（named），什么路径、收不收都记。
 
-  python tests/basalt.py 18080      顶在真的服务的位置上，让装好的常驻服务先起一次：什么请求都收下，记下几点、哪个型号（不记内容），一直回
+  python tests/basalt.py 18080      顶在真的服务的位置上，让装好的常驻服务先起一次：看状态、型号的照答；要模型答的都收下，记下几点、哪个型号（不记内容），一直回
                                     keep-alive，不答。没人写得出东西，也没人算它断了。起它以前先停 local-helper.model-relay（那个口归它）；
                                     Ctrl-C 停，停以前先停常驻服务：断在半截的请求算模型断了
 """
@@ -56,15 +56,8 @@ class Named:
     raw: bytes
 
 
-@dataclass
-class Call:
-    """回答是叫一个工具（Qwen Code 问的时候）。"""
-    name: str
-    args: dict
-
-
 class Basalt(ThreadingHTTPServer):
-    """answer(型号, 请求)：回答的对象；没给 Schema 的（Qwen Code）是一句话，或者 Call。loads：先后加载了哪几个；asked：答过的请求；
+    """answer(型号, 请求)：回答的对象；没给 Schema 的（Qwen Code 问的）是一句话。loads：先后加载了哪几个；asked：答过的请求；
     named：来过的每一个请求。past：假装上一个请求过去了几秒。answering 清掉：收下的请求一直等着，每 beat 秒一行 keep-alive，set 了再答。
     refuse：什么都不答，回这个状态码。missing：列表里没有的型号。"""
     daemon_threads = True
@@ -195,20 +188,15 @@ class Handler(BaseHTTPRequestHandler):
         efforts = MODELS[body["model"]][1]
         effort = body.get("reasoning_effort", "high")
         thought = THINKS[effort if effort in efforts else min(efforts, key=THINKS.get)]           # 关不掉的，写 none 也想
-        said = "" if isinstance(ans, Call) else ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)
+        said = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)
         fits = said[:max(0, body["max_tokens"] - thought)]
-        end = "tool_calls" if isinstance(ans, Call) else "stop" if fits == said else "length"
-        calls = [{"index": 0, "id": f"call_{len(self.server.asked)}", "type": "function",
-                  "function": {"name": ans.name, "arguments": json.dumps(ans.args, ensure_ascii=False)}}] if isinstance(ans, Call) else []
+        end = "stop" if fits == said else "length"
         usage = {"prompt_tokens": size, "completion_tokens": thought + len(fits), "total_tokens": size + thought + len(fits)}
         if not body.get("stream"):
-            return self.send(200, {"model": body["model"], "choices": [{"index": 0, "finish_reason": end, "message": {
-                "role": "assistant", "content": fits, **({"tool_calls": calls} if calls else {})}}], "usage": usage})
+            return self.send(200, {"model": body["model"], "choices": [{"index": 0, "finish_reason": end, "message": {"role": "assistant", "content": fits}}], "usage": usage})
         self.chunk({"reasoning_content": "想" * min(thought, body["max_tokens"])})
         for i in range(0, len(fits), 7):
             self.chunk({"content": fits[i:i + 7]})
-        if calls:
-            self.chunk({"tool_calls": calls})
         self.chunk({}, end)
         self.wfile.write(f"data: {json.dumps({'choices': [], 'usage': usage})}\n\ndata: [DONE]\n\n".encode())
 
