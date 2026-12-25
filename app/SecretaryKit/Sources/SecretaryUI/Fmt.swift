@@ -40,6 +40,15 @@ enum Fmt {
         due(r.dueMs, now: now) + (TimeZone(identifier: r.tz) == nil ? "（原来的时区：\(r.tz)）" : "")
     }
 
+    /// 重复提醒的规则，“每天 08:00”。钟点是它自己那个时区的：和这台设备的不一样时写明是哪儿的（“英国时间每天 08:00”），
+    /// 不然和旁边照这台设备写的“下一次”对不上。
+    static func rule(_ r: Reminder) -> String {
+        let due = date(r.dueMs)
+        guard let zone = TimeZone(identifier: r.tz), zone.secondsFromGMT(for: due) != TimeZone.current.secondsFromGMT(for: due)
+        else { return r.repeats!.text }
+        return zone.localizedName(for: .shortGeneric, locale: locale)! + r.repeats!.text
+    }
+
     /// “30 分钟前”“2 天后”；一分钟以内：过去的说“刚才”，将来的说“马上”。
     static func relative(_ ms: Int, now: Date = .now) -> String {
         let d = date(ms).timeIntervalSince(now)

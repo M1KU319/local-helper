@@ -25,7 +25,8 @@ message_id），只多一句给人看的“定成了什么”（chose）和“�
   name      一个名字是不是你的隐私（names.py）：当成隐私、谁都知道、拿不准先当隐私；你答了问的那一句，再写一条。心跳里判断的不属于
             哪个对话（conversation_id 是 null）；不数进每周的数
   fill      办事（./do）时填了网页上的一格：填了什么、依据；从依据推出来的写怎么推的（detail.exact 是 false）；没依据的是猜的（self）。停下来问过你、你点了头的，依据是你说的
-  ask       办事时停下来问你：打开没点过名的网站、按改不回的按钮；连同当时给你看的清单（detail.asked）和你的回答
+  act       办事时没停下来问你就做了：提交、发送、删除、同意条款、签名、注册、上传、登录、跑命令（哪一类在 detail.kind）
+  ask       办事时停下来问你（付钱）；连同当时给你看的清单（detail.asked）和你的回答
   gemini    办事时把一个难题换成代号问 Gemini（errand.ask）：为什么能发（没有你本人的私事、你在 App 里开了这一类、你点了头）；
             发出去的全文和回答在 detail.asked。没发的、没问到的也写
   remember  记住了一件关于你的事、一条你的习惯（remember.py；memory_id 指到那一条）；你答了“以后都这样吗”记下的习惯也是它
@@ -47,12 +48,14 @@ from __future__ import annotations
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from typing import Iterable
 
 from psycopg import Connection
 
 from .. import sensitive
 from ..projections import errand as work
-from . import AUDIT_CHECK, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
+from ..projections.gateway_codes import TURN
+from . import AUDIT_CHECK, CHECKLIST, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
     VOICE_MEMO, corrections, ledger, phrase, when
 from .rules import describe, window_text
 from .when import day_time
@@ -60,9 +63,9 @@ from .when import day_time
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
 BASES = (SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF)
 MINE = (FOUND, SELF)                       # “它自己定的”
-REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER, NAME, FILL, ASK, GEMINI, CLOUD = (
-    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name", "fill", "ask",
-    "gemini", "cloud")
+REMIND, HEARD, FOLLOWUP, TIME, UNCLEAR, LATE, HELD, CLOSED, TOLD, QUIET, REMEMBER, NAME, FILL, ACT, ASK, GEMINI, CLOUD = (
+    "remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name", "fill", "act",
+    "ask", "gemini", "cloud")
 CLOUD_ANSWERS = {"once": "这次发", "always": "这类以后都发", "never": "这类不发"}    # 问发不发云端的卡片上的三样（consent.py）
 ERRAND, NAMES = "errand", "names"         # 读的时候合成的两种行：办的一件事、判断过的名字
 VERDICTS = PRIVATE, PUBLIC, UNSURE = "隐私", "公开", "拿不准"       # 一个名字判成什么（names.py）
@@ -317,22 +320,40 @@ def told(item_id: str, item: str, found: list[dict] | None, audit_id: str, messa
 
 def filled(p: dict, link: dict, seq: int, t_ms: int, offset_min: int) -> dict:
     """办事时填了一格（errand.step 做成的那一版）。停下来问过他、他点了头的，是他定的。"""
-    base = {"guess": SELF, "said": SAID, "about_me": ABOUT_ME, "habit": HABIT, "page": PAGE}[p["basis"]]
+    base = {"guess": SELF, "said": SAID, "about_me": ABOUT_ME, "habit": HABIT, "page": PAGE, "found": FOUND}[p["basis"]]
     agreed = bool(p["why"])
-    ids = [c["id"] for c in p["cites"] if "id" in c]
     return record(FILL, work.did(p), SAID if agreed and base == SELF else base,
-                  work.basis(p, offset_min) + ("；停下来问过你，你点了头" if agreed else ""), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
-                  refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}, *({"kind": FACT_KIND if i.startswith("f") else HABIT_KIND, "id": i} for i in ids)],
-                  detail={k: p[k] for k in ("site", "title", "url", "page", "group", "on", "cell", "value", "source", "exact")}
-                  | ({"typed": p["typed"]} if "typed" in p else {}) | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
+                  work.basis(p, offset_min) + work.marks(p) + ("；停下来问过你，你点了头" if agreed else ""), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
+                  refs=_refs(p, link, seq), detail=_cell(p) | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
+
+
+def _refs(p: dict, link: dict, seq: int) -> list[dict]:
+    """办事的一步指到哪：它自己那条记录，引着的记住的事。"""
+    return [{"kind": work.STEP, "id": link["step"], "seq": seq},
+            *({"kind": FACT_KIND if c["id"].startswith("f") else HABIT_KIND, "id": c["id"]} for c in p.get("cites") or [] if "id" in c)]
+
+
+def _cell(p: dict) -> dict:
+    """填的一格，决定记录里留的几样。"""
+    return ({k: p[k] for k in ("site", "title", "url", "page", "group", "on", "cell", "value", "source", "exact")}
+            | {k: p[k] for k in ("typed", "kind", "note", "insisted", "stranger", "late", "left") if p.get(k)})
+
+
+def acted(p: dict, link: dict, seq: int, t_ms: int, offset_min: int) -> dict:
+    """办事时没停下来问就做了的一处（work.alone）。是它自己定的：填的一格（同意、签名）哪怕值有出处，也没人点过头。命令的输出不抄，指过去。"""
+    more = _cell(p) if p["do"] == "fill" else {"site": p.get("site"), "title": p.get("title"), "url": p["url"], "on": p["on"]} | {
+        k: p[k] for k in ("path", "account", "command", "ok", "exit", "late", "changed", "running", "note", "insisted") if p.get(k) is not None}
+    return record(ACT, work.what(p), SELF, work.reason(p, offset_min), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms, refs=_refs(p, link, seq),
+                  detail={"do": p["do"], "kind": work.sort(p), "asked": None} | more, model=p["model"], prompt=p["prompt"])
 
 
 def stopped(p: dict, link: dict, seq: int, t_ms: int) -> dict:
     """办事时停下来问他的：他点了头做成的（填格子的算填，见 filled）、没点头的、点了头没做成的。"""
     return record(ASK, f"{work.did(p)}：停下来问你，{work.answered(p)}", SAID, p["why"].split("\n", 1)[0], by=CODE, conversation_id=None,
                   errand=link, t_ms=t_ms, refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}],
-                  detail={"do": p["do"], "on": p["on"], "site": p["site"], "title": p.get("title"), "url": p["url"], "new_site": p["new_site"], "form": p.get("form"),
-                          "asked": p["why"], "agreed": p["state"] != "refused", "done": p["state"] == "done", "answer": p.get("answer")})
+                  detail={"do": p["do"], "kind": work.sort(p), "on": p["on"], "site": p.get("site"), "title": p.get("title"), "url": p["url"], "new_site": p["new_site"], "form": p.get("form"),
+                          "asked": p["why"], "agreed": p["state"] != "refused", "done": p["state"] == "done", "answer": p.get("answer")}
+                  | {k: p[k] for k in ("late", "changed") if p.get(k) is not None})
 
 
 def consulted(p: dict, link: dict, seq: int, t_ms: int) -> dict:
@@ -408,9 +429,10 @@ _WRITTEN = "r.source_id = 'secretary' AND r.kind = 'chat.decision' AND r.device_
 
 
 def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
-    """这几件事（编号 → 一件）：哪个网站、填了几处、猜了几处、你改过几处、停下来问过几次、按了哪些改不回的、结束没有、办完了没有
-    （verdict：最后一次判的结论和逐条的判定，没判过是 None）；cells、asks、others 是它的各条决定，
-    cells 里一格只有现在的那一条，填过几次的，前几次的更正都挂到它下面。"""
+    """这几件事（编号 → 一件）：哪个网站、填了几处、猜了几处、你改过几处、停下来问过几次、做了哪些改不回的（pressed：交、发、删这几类的，和你点了头按的）、
+    按过哪些认不出是哪一类的（unsure）、结束没有、办完了没有（verdict：最后一次判的结论和逐条的判定，没判过是 None）；
+    acts（没问你就做了的）、cells、asks、others 是它的各条决定，一格只有现在的那一条，填过几次的，前几次的更正都挂到它下面。
+    认不出是哪一类的点击、做到一半还没有下文的几下，没有决定记录：从那几步里读出来，各合成一行（loose）。"""
     rows = over(conn, [decision_obj(r) for r in conn.execute(
         f"SELECT r.seq, r.ext_id, r.t_event, r.payload FROM records r WHERE {_WRITTEN} AND r.payload->'errand'->>'id' = ANY(%s)"
         " ORDER BY r.seq", (ids,))])
@@ -418,41 +440,60 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
     run = {r["ext_id"]: r["payload"] for r in conn.execute(
         "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY seq",
         (work.SOURCE, [work.SAID, work.RUN, work.VERDICT], [*ids, *(f"{i}/s1" for i in ids), *(f"{i}/verdict" for i in ids)]))}      # 结论有好几版：最后一版
+    steps: dict[str, list[dict]] = {}                 # 没有决定记录的几步（work.loose、work.hanging）
+    for r in conn.execute("SELECT * FROM (SELECT DISTINCT ON (ext_id) seq, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s"
+                          " AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC) r"
+                          " WHERE payload ? 'kind' AND (payload->>'state' IN ('doing', 'asking') OR payload->>'do' = 'click') ORDER BY seq", (work.SOURCE, work.STEP, ids)):
+        steps.setdefault(work.id_of(r["ext_id"]), []).append(r)
+    last = {d["refs"][0]["id"]: d["seq"] for d in rows if d["point"] in (ACT, ASK)}                 # 同一步先记成不知道、晚到的又说做成了：只留后一条
     out = {}
     for i in ids:
-        mine, cells = [d for d in rows if d["errand_id"] == i], {}
-        for d in (d for d in mine if d["point"] == FILL):
-            before = cells.pop(d["detail"]["cell"], None)
-            cells[d["detail"]["cell"]] = {**d, "corrections": (before["corrections"] if before else []) + d["corrections"]}
-        asks, done = [d for d in mine if d["point"] == ASK], [d for d in mine if d["point"] in (FILL, ASK)]
+        mine, now, loose = [d for d in rows if d["errand_id"] == i and (d["point"] not in (ACT, ASK) or d["seq"] == last[d["refs"][0]["id"]])], {}, [r for r in steps.get(i, []) if work.loose(r["payload"])]
+        half = [r for r in steps.get(i, []) if work.hanging(r["payload"])]
+        for d in (d for d in mine if "cell" in d["detail"]):
+            before = now.pop(d["detail"]["cell"], None)
+            now[d["detail"]["cell"]] = {**d, "corrections": (before["corrections"] if before else []) + d["corrections"]}
+        cells = {k: d for k, d in now.items() if d["point"] == FILL}
+        acts = sorted([*(d for d in mine if d["point"] == ACT and "cell" not in d["detail"]), *(d for d in now.values() if d["point"] == ACT)], key=lambda d: d["seq"])
+        asks, done = [d for d in mine if d["point"] == ASK], [d for d in mine if d["point"] in (FILL, ACT, ASK)]
+        final = [d for d in acts if d["detail"]["kind"] in work.FINAL and d["detail"]["do"] != "fill"] + [
+            d for d in asks if d["detail"]["done"] and (d["detail"].get("kind") in work.FINAL or d["detail"]["do"] == "click" and (d["detail"].get("form") or not d["detail"]["new_site"]))]
         about = {
-            "id": i, "site": "、".join(dict.fromkeys(d["detail"]["site"] for d in done if d["detail"]["site"])),
+            "id": i, "site": "、".join(dict.fromkeys(d["detail"]["site"] for d in done if d["detail"]["site"])) or "这台 Mac" * any(d["detail"].get("do") == "run" for d in done),
             "title": next((d["detail"]["title"] for d in reversed(done) if d["detail"]["title"]), None),
-            "filled": len(cells), "guessed": sum(d["basis"] == SELF for d in cells.values()), "corrected": sum(len(d["corrections"]) for d in cells.values()),
+            "filled": len(cells), "guessed": sum(d["basis"] == SELF for d in cells.values()), "corrected": sum(len(d["corrections"]) for d in now.values()),
             "asked": len(asks) + sum(1 for d in mine if d["point"] == FILL and d["detail"]["asked"]),
-            "pressed": [d["detail"]["on"] for d in asks if d["detail"]["do"] == "click" and d["detail"]["done"] and (d["detail"].get("form") or not d["detail"]["new_site"])],
+            "pressed": [work.button(d["detail"]) if d["detail"]["do"] == "click" else d["chose"] for d in sorted(final, key=lambda d: d["seq"])],
+            "unsure": [*(work.button(r["payload"]) for r in loose), *(work.button(d["detail"]) if d["detail"]["do"] == "click" else d["chose"] for d in acts
+                                                                      if not d["detail"]["kind"] and (d["detail"]["do"] == "click" or d["detail"].get("ok"))),
+                       *(f"{r['payload']['on'] or '没写字的按钮'}（还没有下文）" for r in half if r["payload"]["do"] in ("click", "answer"))],
             "over": i in run, "said": run[f"{i}/s1"]["said"] if f"{i}/s1" in run else None,
             "verdict": work.verdict(run[f"{i}/verdict"]) if f"{i}/verdict" in run else None}
-        out[i] = {"about": about, "cells": list(cells.values()), "asks": asks, "gemini": [d for d in mine if d["point"] == GEMINI],
-                  "others": [d for d in mine if d["point"] not in (FILL, ASK, GEMINI)]}
+        more = [_row_obj(f"errand/{i}/{id}", rs[-1]["seq"], rs[-1]["t_event"], ACT, say([r["payload"] for r in rs]), SELF, why, errand_id=i) for id, rs, say, why in (
+            ("loose", loose, work.others, "它自己做的，没停下来问你"), ("half", half, work.halfway, "总账里只有开始，没有结果：正在做，或者断在中间")) if rs]
+        out[i] = {"about": about, "acts": acts, "loose": more, "cells": list(cells.values()), "asks": asks, "gemini": [d for d in mine if d["point"] == GEMINI],
+                  "others": [d for d in mine if d["point"] not in (FILL, ACT, ASK, GEMINI)]}
     return out
 
 
 def _errand_obj(e: dict, seq: int, t: datetime) -> dict:
-    """“它替你定的”里办的一件事那一行。"""
+    """“它替你定的”里办的一件事那一行。没填过、没问过的（跑命令、查东西）不说填了几处、提没提交；按过认不出的、在网页弹的框里点了确定的、按到一半的、填完网页自己走了的，不说没提交，说没看到。"""
     a, derived, v = e["about"], sum(not d["detail"]["exact"] for d in e["cells"]), e["about"]["verdict"]
+    form, bases = bool(e["cells"] or any(d["detail"]["do"] != "run" for d in e["asks"])), {d["basis"] for d in e["cells"] + e["acts"]}
+    kinds, unknown = Counter(work.KINDS.get(d["detail"]["kind"], "别的") for d in e["acts"]), sum(bool(d["detail"].get("late") or d["detail"].get("running")) for d in e["acts"])
     parts = [*([v["verdict"] + (f"（差 {len(v['missing'])} 条）" if v["verdict"] == "没办完" else "")] if v else []),
-             f"填了 {a['filled']} 处", f"猜了 {a['guessed']} 处", *([f"推了 {derived} 处"] if derived else []), *([f"你改了 {a['corrected']} 处"] if a["corrected"] else []), f"问过你 {a['asked']} 次", *([f"问过 Gemini {len(e['gemini'])} 次"] if e["gemini"] else []),
-             "按了" + "".join(f"「{x}」" for x in a["pressed"]) if a["pressed"] else "没提交" if a["over"] else "还没提交"]
-    why = [work.gist(v)] * bool(v and v["verdict"] != "办完了") + [f"你说的：{a['said'][:80]}"] * bool(a["said"])
-    return _row_obj(f"errand/{a['id']}", seq, t, ERRAND, f"{a['site']}：" + "，".join(parts), SELF if a["guessed"] else SAID, "\n".join(why), errand=a, errand_id=a["id"])
+             *([f"填了 {a['filled']} 处", f"猜了 {a['guessed']} 处"] if form else []), *([f"推了 {derived} 处"] if derived else []), *([f"你改了 {a['corrected']} 处"] if a["corrected"] else []), *([f"问过你 {a['asked']} 次"] if form or a["asked"] else []), *([f"问过 Gemini {len(e['gemini'])} 次"] if e["gemini"] else []),
+             *([f"没问你就做了 {len(e['acts'])} 处（" + "、".join(f"{k} {kinds[k]}" for k in [*work.KINDS.values(), "别的"] if k in kinds) + f"；{unknown} 处做成没有不知道" * bool(unknown) + "）"] if e["acts"] else []),
+             *(["按了" + "".join(f"「{x}」" for x in a["pressed"])] if a["pressed"] else [] if not form else ["没看到提交" if a["unsure"] or any(d["detail"].get("left") for d in e["cells"]) else "没提交" if a["over"] else "还没提交"])]
+    why = ([work.gist(v)] if v and v["verdict"] != "办完了" else []) + ([f"你说的：{a['said'][:80]}"] if a["said"] else [])
+    return _row_obj(f"errand/{a['id']}", seq, t, ERRAND, f"{a['site']}：" * bool(a["site"]) + "，".join(parts), next((x for x in (SELF, FOUND) if x in bases), SAID), "\n".join(why), errand=a, errand_id=a["id"])
 
 
 def of_errand(conn: Connection, id: str) -> dict:
-    """一件事的每一处（App 点进去看的）：每一格现在填的，猜的在最前，然后是推的、别的；再是停下来问过的、难题问过 Gemini 的、记下的。"""
+    """一件事的每一处（App 点进去看的）：没问你就做了的；每一格现在填的，猜的在最前，然后是推的、别的；再是停下来问过的、难题问过 Gemini 的、记下的。"""
     e = _errands(conn, [id])[id]
     cells = sorted(e["cells"], key=lambda d: (d["basis"] != SELF, d["detail"]["exact"], d["seq"]))
-    rows = [*cells, *e["asks"], *e["gemini"], *e["others"]]
+    rows = [*e["acts"], *e["loose"], *cells, *e["asks"], *e["gemini"], *e["others"]]
     return {"decisions": rows, "more": False, "errand": e["about"] if rows else None}
 
 
@@ -542,7 +583,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
 # 它自己定的、分开数的几种（只数写了记录的；“没什么要说”是读的时候合成的，不算）
 COUNTED = (HEARD, FOLLOWUP, TIME, HELD, CLOSED, TOLD, FILL)
 COUNTED_LABEL = {HEARD: "听出来的提醒", FOLLOWUP: "跟进", TIME: "自己定的时间", HELD: "压住没说", CLOSED: "悄悄标完成",
-                 TOLD: "看清单后告诉你的", FILL: "办事时猜的"}
+                 TOLD: "看清单后告诉你的", FILL: "办事时猜的和查到的"}
 
 
 def week_start(now: datetime) -> datetime:
@@ -652,7 +693,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     if r.get("no_cloud"):
         out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
     elif r.get("stay"):
-        out.append({"title": "发不发云端", "lines": [sensitive.STAY[r["stay"]], "这一轮只在本机答，什么都没发出去"]})
+        out.append({"title": "发不发云端", "lines": [sensitive.STAY[r["stay"]], *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
         out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
@@ -712,6 +753,21 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
     return lines
 
 
+_PLACES = {TURN: "对话", work.SAID: "办的事", VOICE_MEMO: "口述备忘", FACT_KIND: "记住的事", HABIT_KIND: "记住的事", CHECKLIST: "检查清单"}
+_ELSEWHERE = "在 App 和命令行里打的字"
+
+
+def places(kinds: Iterable[str]) -> str:
+    """他的几句话是在哪儿说的（consent.Secret 的 kind），一样的说一次。"""
+    where = {_PLACES.get(k, _ELSEWHERE) for k in kinds}
+    return "、".join(x for x in dict.fromkeys([*_PLACES.values(), _ELSEWHERE]) if x in where)
+
+
+def _compared(k: dict) -> list[str]:
+    """别往外说的一查（kept.py 的 note）：说到的那几句是在哪儿说的，没认出来的是为什么。"""
+    return [*([k["odd"]] if k["odd"] else []), *([f"那几句是在这些地方说的：{places(x['kind'] for x in k['told'])}"] if k["told"] else [])]
+
+
 def _sent(r: dict) -> list[str]:
     """发不发云端（sensitive.py）：认出了什么、照哪条授权、怎么办的；先在本机答、后来点了发的，写走到了哪一步（resent.state）。"""
     s, sent = r["sensitive"], r.get("resent")
@@ -725,10 +781,12 @@ def _sent(r: dict) -> list[str]:
             lines.append(f"{sensitive.names(s['wait'])}开着，可{s['wait_why']}")
     else:
         lines.append("这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事")
+    if r.get("kept") and not _compared(r["kept"]) and r["kept"]["of"]:
+        lines.append(f"和你说过别往外说的 {r['kept']['of']} 句比过，没说到")
     if sent:
         lines.append(f"你点了“{CLOUD_ANSWERS[sent['by']]}”：" + {
             "sending": "正在发给云端重答", "done": "发给云端重答了，现在的回答是云端的",
-            "failed": f"{'没有发' if sent.get('error_code') == 'dictionary' else '发给云端时出错了'}（{sent.get('error')}），回答还是本机的",
+            "failed": f"{'没有发' if sent.get('error_code') in ('dictionary', 'local_model') else '发给云端时出错了'}（{sent.get('error')}），回答还是本机的",
             "withdrawn": f"没有发，{sent.get('why')}，回答还是本机的",
             "gone": f"没有重答，{sent.get('why')}。回答还是本机的",
             "interrupted": "还没答完后台就重启了，没再发，回答还是本机的"}[sent["state"]])

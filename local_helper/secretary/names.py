@@ -354,7 +354,7 @@ def tend(app) -> bool:
             said = dictionary.tend(conn, Path(app.s.dictionary))
     except DictionaryError as e:
         log.error("词典读不懂，等他改")
-        outages.settle(app, app.now(), ("dictionary",), {"dictionary": app.now()}, detail=str(e))
+        outages.settle(app, app.now(), ("dictionary",), {"dictionary": app.now()}, detail={"dictionary": str(e)})
         return False
     except OSError as e:
         app.job_error("dictionary", "写词典文件", e)

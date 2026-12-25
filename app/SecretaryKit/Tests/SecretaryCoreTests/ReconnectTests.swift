@@ -53,6 +53,23 @@ struct ReconnectTests {
         #expect(client.sent.withLock { $0.map(\.writtenMs) } == [written])
     }
 
+    /// 时区也是写下那句话时的：在纽约写的“明天早上 9 点”，落地伦敦才重发，说的还是纽约那边的明天。
+    @Test func resendCarriesTheZoneItWasWrittenIn() async throws {
+        let store = tempStore(), first = HeldClient()
+        AppModel(client: first, device: me, store: store, pairing: .made).send("明天早上 9 点叫我", in: c)
+        #expect(first.sent.withLock { $0.map(\.tz) } == [TimeZone.current.identifier])
+
+        // 存着的那句改成在别的时区写的（这台设备不在那儿），就是换了时区以后再打开的样子。
+        let there = "Pacific/Chatham"
+        var stored = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store.unsentURL)) as? [[String: Any]])
+        #expect(stored[0]["tz"] as? String == TimeZone.current.identifier)
+        stored[0]["tz"] = there
+        try JSONSerialization.data(withJSONObject: stored).write(to: store.unsentURL)
+        let client = HeldClient(), m = AppModel(client: client, device: me, store: store, pairing: .made)
+        m.resend(m.messages(in: c)[0].id, in: c)
+        #expect(client.sent.withLock { $0.map(\.tz) } == [there])
+    }
+
     // MARK: 卡在“正在回答”
 
     /// 同步先带来了这一轮的结局，`accepted` 才到，流又断了（或者退到后台）：不再占着，这个对话还能接着发。
@@ -80,6 +97,21 @@ struct ReconnectTests {
         }
         #expect(m.live[c] == nil && m.messages(in: c).map(\.text) == ["周五几点", "十点"])
         #expect(m.send("那周六呢", in: c))
+    }
+
+    // MARK: 一直连着
+
+    /// 同步一直没断过（Mac 版开着就不关）：隔一阵也再说一次 hello，新换的网关钥匙从那里来，不然旧的删了就只能重新配对。
+    @Test func aLoopThatNeverBreaksStillSaysHello() async throws {
+        let client = HeldClient(), m = paired(client)
+        client.hello.withLock { $0 = .success(.ok) }
+        await client.helloGate.open()
+        await client.longPoll.open()
+        m.helloEvery = .milliseconds(1)
+        m.setActive(true)
+        await eventually { client.hellos.withLock { $0 } >= 3 }
+        #expect(client.hellos.withLock { $0 } >= 3)
+        m.setActive(false)
     }
 
     // MARK: 停下以后才到的

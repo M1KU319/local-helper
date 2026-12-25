@@ -97,6 +97,12 @@ class Ctx:
         except OSError as e:
             raise RetryLater(f"文件库一时读不了：{where(e)}") from e
 
+    def has_blob(self, sha256: str) -> bool:
+        try:
+            return self.blobs.has(blob_key(sha256))
+        except OSError as e:
+            raise RetryLater(f"文件库一时读不了：{where(e)}") from e
+
 
 class Projector:
     name: str = ""
@@ -203,6 +209,14 @@ def _clear_errors(cur: Cursor, p: Projector, versions: list[dict]) -> None:
         cur.execute("DELETE FROM projection_errors WHERE name = %s AND record_seq = ANY(%s)", (p.name, [v["seq"] for v in versions]))
 
 
+def _back(ctx: Ctx, cur: Cursor, p: Projector) -> list[dict]:
+    """以前少了一个文件、投不出来的记录（错里写着文件的位置，get_blob），那个文件又有了（补传了）：这一批里重投。"""
+    seqs = [r["record_seq"] for r in cur.execute(
+        "SELECT record_seq, substring(error from '[0-9a-f]{64}') AS sha256 FROM projection_errors WHERE name = %s"
+        " AND error ~ '^FileNotFoundError.*[0-9a-f]{64}'", (p.name,)).fetchall() if ctx.has_blob(r["sha256"])]
+    return cur.execute("SELECT * FROM records WHERE seq = ANY(%s) ORDER BY seq", (seqs,)).fetchall() if seqs else []
+
+
 def _failed(ctx: Ctx, cur: Cursor, p: Projector, rec: dict, e: Exception) -> None:
     """这条投不出来：记在它的当前版本上。以前的版本投影出来的清掉，不留着冒充现在的（从头重放也是没有）。"""
     versions = [v for v in _versions(cur, rec) if p.keep(cur, v)]
@@ -304,7 +318,8 @@ def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tup
         recs = cur.execute(
             "SELECT * FROM records WHERE seq > %s ORDER BY seq LIMIT %s", (cursor_seq, limit)
         ).fetchall()
-        if not recs and not touches:
+        back = _back(ctx, cur, p)
+        if not (recs or touches or back):
             return 0, {}
         seqs = [r["seq"] for r in recs]
 
@@ -321,14 +336,14 @@ def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tup
         multi = {r["seq"] for r in cur.execute(
             "SELECT r.seq FROM records r WHERE r.seq = ANY(%s) AND EXISTS ("
             " SELECT 1 FROM records o WHERE o.source_id = r.source_id AND o.kind = r.kind"
-            " AND o.ext_id = r.ext_id AND o.seq <> r.seq)", (seqs,))}
+            " AND o.ext_id = r.ext_id AND o.seq <> r.seq)", (seqs,))} | {r["seq"] for r in back}
 
         failed: dict[str, int] = {}      # 出错的地方 → 这一批里几条
         try:
             with conn.transaction():
                 for t in touches:
                     p.touch(t["source_id"], t["bucket"])
-                for r in recs:
+                for r in back + recs:
                     _handle(ctx, cur, p, r, r["seq"] in multi)
                 p.flush(cur, ctx)
         except Exception as e:
@@ -341,7 +356,7 @@ def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tup
                     for t in touches:
                         p.touch(t["source_id"], t["bucket"])
                     p.flush(cur, ctx)
-            for r in recs:
+            for r in back + recs:
                 try:
                     with conn.transaction():
                         _handle(ctx, cur, p, r, r["seq"] in multi)

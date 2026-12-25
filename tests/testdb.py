@@ -1,17 +1,21 @@
 """测试库：清库、建库只在这里做，测试和 scripts/ 里会写库的脚本都从这里进。
 
-正式库和测试库在同一个 PostgreSQL、同一个角色下，差的只是一个库名。引入这个模块以后，这个进程只连得上测试库：每个连接一连上
-就核对实际连到的那个库（问数据库，不看 DSN 里写的），不是测试库就断开、报错，一条会写的语句都没跑。认不出来的就当不是。
+正式库和测试库在同一个 PostgreSQL 里。测试用自己的角色 local_helper_test：不是超级用户，没有权限连正式库，所以没引入这个模块的程序
+拿着测试的 DSN、改了库名，也进不去正式库。引入这个模块以后，这个进程只连得上测试库：每个连接一连上就核对实际连到的那个库、实际
+用的角色（问数据库，不看 DSN 里写的），有一样不对就断开、报错，一条会写的语句都没跑。认不出来的就当不是。
 
-是测试库，要三样都对：
+要六样都对：
   · 库名是 local_helper_test…… 或 local_helper_e2e；
   · 不是正式用的那个（主目录 .env 里的 LOCAL_HELPER_DSN，只比库名）；
-  · 库上有测试标记：COMMENT ON DATABASE …… IS 'local-helper test database'。标记在库上，不在 schema 里，清空以后还在。
+  · 库上有测试标记：COMMENT ON DATABASE …… IS 'local-helper test database'。标记在库上，不在 schema 里，清空以后还在；
+  · 角色不是超级用户，也变不成超级用户；
+  · 角色没有权限连正式用的那个库；
+  · 库归这个角色：别的角色建的，清不动。
 
 用哪个库由 LOCAL_HELPER_TEST_DSN 说，没有默认的。一个库同一时间只归一个程序：清库以前先占下（hold），占到这个进程结束；
 有别人占着就报错，什么都不动。
 
-  python tests/testdb.py create local_helper_test11      建一个测试库，打上标记（在 LOCAL_HELPER_TEST_DSN 那个 PostgreSQL 里）
+  python tests/testdb.py create local_helper_test11      建一个测试库（在 LOCAL_HELPER_TEST_DSN 那个 PostgreSQL 里），没有测试角色先建角色
 """
 
 from __future__ import annotations
@@ -34,9 +38,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from local_helper.config import PATHS, Settings, home  # noqa: E402
-from local_helper.db import SQL_DIR  # noqa: E402
+from local_helper.db import SQL_DIR, migrate  # noqa: E402
 
 MARK = "local-helper test database"
+ROLE = "local_helper_test"         # 测试用的角色，密码同名：只在本机，只进得去测试库
 NAME = re.compile(r"local_helper_(test[a-z0-9_]*|e2e)")
 LOCK = 727277       # 占库的咨询锁，两个键的那一种：（这个号，占着的进程号）。和总账、入口、记忆那三把（727274 到 727276，一个键）不在一个空间里
 
@@ -52,7 +57,7 @@ class InUse(Exception):
 DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "")
 if not DSN:
     raise NotATestDatabase("没有设 LOCAL_HELPER_TEST_DSN，不知道用哪个测试库（用的时候会清空它，所以没有默认的）。先设成一个没人在用的："
-                           "export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
+                           "export LOCAL_HELPER_TEST_DSN=postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_test")
 
 
 def production() -> str:
@@ -64,17 +69,37 @@ def production() -> str:
         raise NotATestDatabase(".env 里的 LOCAL_HELPER_DSN 读不懂，分不清哪个是正式的库。什么都没动。") from None
 
 
+def too_strong(conn: psycopg.Connection, role: str) -> str | None:
+    """这个角色哪里权限太大，不能拿来测试；没有就是 None。同一个 PostgreSQL 里没有正式用的那个库，就谈不上连不连得进去。"""
+    boss, inside = conn.cursor(row_factory=tuple_row).execute(
+        "SELECT EXISTS (SELECT FROM pg_roles WHERE rolsuper AND pg_has_role(%(role)s, oid, 'MEMBER')),"     # 超级用户自己、能变成它的，都算
+        " EXISTS (SELECT FROM pg_database WHERE datname = %(production)s AND has_database_privilege(%(role)s, oid, 'CONNECT'))",
+        {"role": role, "production": production()}).fetchone()
+    if boss:
+        return f"角色 {role} 是超级用户（或者能变成超级用户），哪个库都进得去。LOCAL_HELPER_TEST_DSN 里的用户和密码都写 {ROLE}，见 docs/mac.md 第 3 步"
+    if inside:
+        return f"角色 {role} 有权连 .env 里正式用的那个库。先收回：docs/mac.md 第 2 步的 REVOKE 那一条"
+    return None
+
+
 def check(conn: psycopg.Connection) -> None:
-    """核对这个连接实际连到的库，不是测试库就报错。"""
-    name, mark = conn.cursor(row_factory=tuple_row).execute(
-        "SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = current_database()").fetchone()
-    conn.rollback()                                         # 查这一下开的事务不留着
+    """核对这个连接实际连到的库、实际用的角色，有一样不对就报错。"""
+    name, mark, owner, role = conn.cursor(row_factory=tuple_row).execute(
+        "SELECT datname, shobj_description(oid, 'pg_database'), pg_get_userbyid(datdba)::text, session_user::text FROM pg_database"
+        " WHERE datname = current_database()").fetchone()
+    strong = too_strong(conn, role)
+    conn.rollback()                                         # 查这几下开的事务不留着
     if not NAME.fullmatch(name):
         why = "测试库叫 local_helper_test…… 或 local_helper_e2e"
     elif name == production():
         why = ".env 里正式用的就是它"
     elif mark != MARK:
         why = "它没有测试标记，见 docs/mac.md「跑测试用的库」"
+    elif strong:
+        raise NotATestDatabase(f"连着库 {name} 的{strong}。什么都没动。")
+    elif owner != role:
+        raise NotATestDatabase(f"测试库 {name} 归角色 {owner}，不归 {role}，清不动。里面只有测试的数据，删掉重建："
+                               f"dropdb {name} && python tests/testdb.py create {name}。什么都没动。")
     else:
         return
     raise NotATestDatabase(f"连到的是库 {name}，不是测试库：{why}。什么都没动。")
@@ -150,6 +175,77 @@ def reset(dsn: str) -> None:
     conn.execute("CREATE SCHEMA public")
 
 
+SHAPE = """SELECT md5(string_agg(x, ' ' ORDER BY x)) FROM (
+  SELECT concat_ws('/', 'schema', oid, xmin) FROM pg_namespace WHERE nspname = 'public'
+  UNION ALL SELECT concat_ws('/', 'class', oid, relname, relkind, relowner, relacl, reloptions) FROM pg_class WHERE relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'column', a.attrelid, a.attnum, a.xmin) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'default', d.oid, d.xmin) FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'index', i.indexrelid, i.xmin) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'trigger', t.oid, t.xmin) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'view', r.oid, r.xmin) FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'constraint', oid, xmin) FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'function', oid, xmin) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'type', oid, xmin) FROM pg_type WHERE typnamespace = 'public'::regnamespace) s(x)"""
+
+
+class _Built:
+    """建表脚本刚跑完的样子：有哪几张表，脚本自己放进去的几行，各个编号走到哪。"""
+
+    def __init__(self, conn: psycopg.Connection):
+        self.tables = [r[0] for r in conn.execute(
+            "SELECT oid::regclass::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') ORDER BY oid")]
+        self.used = "SELECT array_remove(ARRAY[" + ", ".join(f"CASE WHEN EXISTS (SELECT FROM {t}) THEN '{t}' END" for t in self.tables) + "], NULL)"
+        self.rows = []
+        for t in conn.execute(self.used).fetchone()[0]:
+            # 默认是「现在」的那几列不留：放回去的时候又是现在，和重新跑一遍脚本一样
+            cols = conn.execute("SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) FROM pg_attribute LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum"
+                                " WHERE attrelid = %s::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''"
+                                " AND coalesce(pg_get_expr(adbin, adrelid), '') NOT LIKE '%%now()%%'", (t,)).fetchone()[0]
+            with conn.cursor().copy(f"COPY {t} ({cols}) TO STDOUT") as c:
+                self.rows.append((f"COPY {t} ({cols}) FROM STDIN", b"".join(c)))
+        self.numbers = self._numbers(conn)
+        self.shape = conn.execute(SHAPE).fetchone()[0]
+
+    @staticmethod
+    def _numbers(conn: psycopg.Connection) -> dict[str, tuple[int, bool]]:
+        return {r[0]: (r[1], r[2]) for r in conn.execute(
+            "SELECT format('%I.%I', schemaname, sequencename), coalesce(last_value, start_value), last_value IS NOT NULL FROM pg_sequences WHERE schemaname = 'public'")}
+
+    def empty(self, conn: psycopg.Connection) -> None:
+        """有行的表清空，脚本放进去的几行放回去，编号退回去。总账不许清空的那个触发器（028）先关上，清完就开。"""
+        guards = conn.execute("SELECT tgrelid::regclass::text, quote_ident(tgname) FROM pg_trigger WHERE NOT tgisinternal AND tgtype & 32 <> 0 AND tgrelid = ANY(%s::regclass[])",
+                              (self.tables,)).fetchall()
+        with conn.transaction():
+            for t, name in guards:
+                conn.execute(f"ALTER TABLE {t} DISABLE TRIGGER {name}")
+            if used := conn.execute(self.used).fetchone()[0]:
+                conn.execute(f"TRUNCATE {', '.join(used)} CASCADE")
+            for t, name in guards:
+                conn.execute(f"ALTER TABLE {t} ENABLE TRIGGER {name}")
+            for copy, data in self.rows:
+                with conn.cursor().copy(copy) as c:
+                    c.write(data)
+            for name, now in self._numbers(conn).items():
+                if now != self.numbers[name]:
+                    conn.execute("SELECT setval(%s::regclass, %s, %s)", (name, *self.numbers[name]))
+        self.shape = conn.execute(SHAPE).fetchone()[0]
+
+
+_built: dict[str, _Built] = {}
+
+
+def fresh(dsn: str) -> None:
+    """一个刚建好表的空测试库，每个测试前都要一次。头一次，和上一个测试动过表、索引、触发器、函数的时候：清空，建表脚本从头跑一遍（要一秒左右）。
+    别的时候表和刚建好时一模一样（SHAPE），只把有行的清空、脚本自己放的几行放回去（几十毫秒）：测试用的时间原来一半以上花在一遍遍建一样的表上。"""
+    conn = hold(dsn)
+    check(conn)
+    if (b := _built.get(dsn)) and conn.execute(SHAPE).fetchone()[0] == b.shape:
+        return b.empty(conn)
+    reset(dsn)
+    migrate(dsn)
+    _built[dsn] = _Built(conn)
+
+
 @contextmanager
 def upgrading(number: str) -> Iterator[tuple[psycopg.Connection, Callable[[], None]]]:
     """升级脚本 number（比如 024）的测试用。在另一个 schema 里从 001 跑到它前一个，带上 public 里的文件、设备，和登记过的一批 x；
@@ -170,15 +266,37 @@ def upgrading(number: str) -> Iterator[tuple[psycopg.Connection, Callable[[], No
         yield conn, lambda: run([p for p in scripts if p.name >= number])
 
 
+def admin(dsn: str, dbname: str = "postgres") -> psycopg.Connection:
+    """用超级用户连 dsn 那个 PostgreSQL，不核对：和 `psql postgres` 一个身份，这台 Mac 的用户名，不用密码。只给建库用。"""
+    at = {k: v for k, v in conninfo_to_dict(dsn).items() if k in ("host", "hostaddr", "port")}
+    return _connect(psycopg.Connection, dbname=dbname, autocommit=True, **at)
+
+
 def create(dsn: str) -> None:
-    """没有这个库就建一个、打上标记。已经有的不动，也不替它打标记：没有标记的照样报错。"""
-    name = conninfo_to_dict(dsn).get("dbname", "")
+    """没有这个库就建一个，归测试角色，装好 vector 扩展，打上标记；没有测试角色先建角色。已经有的库不动，也不替它打标记：不对的照样报错。
+
+    扩展要超级用户才能装，所以在这里装，装在 public 以外：清空 public 时它还在，升级脚本里的 CREATE EXTENSION IF NOT EXISTS 就什么都不用做。
+    标记最后打：建到一半断了，那个库没有标记，谁都不会用它。"""
+    d = conninfo_to_dict(dsn)
+    name, user = d.get("dbname", ""), d.get("user")
     if not NAME.fullmatch(name) or name == production():
         raise NotATestDatabase(f"不建 {name}：测试库叫 local_helper_test…… 或 local_helper_e2e，不能是 .env 里正式用的那个。")
-    with _connect(psycopg.Connection, make_conninfo(dsn, dbname="postgres"), autocommit=True) as conn:
+    if user != ROLE:
+        raise NotATestDatabase(f"不建 {name}：测试用 {ROLE} 这个角色，DSN 里写的是 {user}。用户和密码都写 {ROLE}，见 docs/mac.md 第 3 步。")
+    role, db = sql.Identifier(ROLE), sql.Identifier(name)
+    with admin(dsn) as conn:
+        if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ROLE,)).fetchone():
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN CREATEDB PASSWORD {}").format(role, sql.Literal(ROLE)))
+        if strong := too_strong(conn, ROLE):
+            raise NotATestDatabase(f"不建 {name}：{strong}。")
         if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
-            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-            conn.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(name), sql.Literal(MARK)))
+            conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(db, role))
+            with admin(dsn, name) as new, new.transaction():
+                new.execute("CREATE SCHEMA extensions")
+                new.execute(sql.SQL("GRANT USAGE ON SCHEMA extensions TO {}").format(role))
+                new.execute("CREATE EXTENSION vector SCHEMA extensions")
+                new.execute(sql.SQL("ALTER DATABASE {} SET search_path = public, extensions").format(db))
+                new.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(db, sql.Literal(MARK)))
     verify(dsn)
 
 
@@ -199,4 +317,4 @@ if __name__ == "__main__":
     if len(sys.argv) != 3 or sys.argv[1] != "create":
         sys.exit(__doc__)
     create(make_conninfo(DSN, dbname=sys.argv[2]))
-    print(f"{sys.argv[2]} 有了，打着测试标记")
+    print(f"{sys.argv[2]} 有了，归 {ROLE}，打着测试标记")

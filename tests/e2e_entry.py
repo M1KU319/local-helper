@@ -110,11 +110,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-DSN = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_e2e"
+DSN = "postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_e2e"
 os.environ["LOCAL_HELPER_TEST_DSN"] = DSN       # 联调只用这一个库，不看终端里设的
 
 import basalt  # noqa: E402
 import testdb  # noqa: E402
+from private import private  # noqa: E402
 
 ENTRY, CLOUD, LOCAL = 8092, 8094, 8095
 TMP = Path(tempfile.gettempdir()) / "local-helper-e2e"
@@ -349,10 +350,11 @@ class Local(BaseHTTPRequestHandler):
             ans = {"says": "别往外说"}
         elif "不想让外面的公司、外面的模型或者别人知道" in prompt:        # 他这句话里有没有别往外说的意思（sensitive.hush）
             ans = {"says": "有" if "就咱俩晓得" in prompt else "没有"}
+        elif "他说过不想让外人知道的几句话" in prompt:                 # 别往外说的一查（secretary/kept.py）：一样的四个字，就是说到了
+            told, text = [x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:]]
+            ans = {"told": [n for n, x in (line.split("：", 1) for line in told.split("\n")) if any(x[i:i + 4] in text for i in range(len(x) - 3))]}
         elif "几类私事" in prompt:                                    # 认他本人的私事（sensitive.py）
-            text = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"items": [{"what": m[0], "topic": topic, "whose": "他本人"} for words, topic in (
-                (r"血压|降压药|体检", "健康"), (r"工资|存款", "钱"), (r"签证", "身份和居留")) if (m := re.search(words, text))]}
+            ans = private({"血压|降压药|体检": "健康", "工资|存款": "钱", "签证": "身份和居留"})(prompt)
         elif "这一轮只在他自己的电脑上答" in prompt:                    # 只在本机答（gateway.py）
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"points": [], "open": [], "answer": f"（这一轮只在这台电脑上答）你电脑上没查到「{question}」的记录。要更详细的回答，可以让我发给云端。"}
@@ -484,7 +486,7 @@ def due(rid: str | None) -> None:
 
 def check(arg: str) -> None:
     """改联调用的检查清单：加一条、加一行认不出的（--bad）、改回只有说明（--reset）。"""
-    from local_helper.secretary.heartbeat import TEMPLATE
+    from local_helper.secretary.checklist import TEMPLATE
 
     path = TMP / "检查清单.md"
     if arg == "--reset" or not path.exists():

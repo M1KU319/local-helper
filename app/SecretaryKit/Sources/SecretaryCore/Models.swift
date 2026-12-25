@@ -60,11 +60,13 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     /// 它第一次写下的位置：同一条改写了（重新答了、擦掉了几个字、毛病好了），`seq` 变大，这个不变。排在哪照它。
     /// 和 `seq` 一样，Mac 还没收下的没有。
     public var place: Int?
+    /// 只在本机：你写这一句时这台设备的时区（IANA 名字），重发也带它。Mac 收下以后的没有。
+    var tz: String?
     /// 只在本机：`text` 是从哪一个 `seq` 起是这几个字的（`Cache.merge` 记）。没有就是从这一版（`seq`）起。
     var textSeq: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, role, proactive, text, turn, reason, memo, place
+        case id, seq, role, proactive, text, turn, reason, memo, place, tz
         case textSeq = "text_seq"
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
@@ -189,8 +191,10 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var turn: Int?
     /// 重复的提醒怎么重复；一次性的为 nil。重复的 `due_ms` 永远是下一次。
     public var repeats: Repeat?
-    /// 重复的提醒最近一次标完成（或跳过下一次）的时刻；一次性的一直是 nil（看 `status`）。
+    /// 重复的提醒最近一次标完成的时刻；一次性的一直是 nil（看 `status`）。
     public var doneMs: Int?
+    /// 重复的提醒最近一次跳过的是哪一次（那一次原来的 `due_ms`）。没跳过为 nil。
+    public var skippedMs: Int? = nil
     /// 从口述备忘筛出来的：哪条备忘、什么时候录的、第几秒说的。别的为 nil。
     public var memo: MemoOrigin?
     /// 说时间的原话（“下周三下午”）；推断的跟进是挑的那一档（“明天上午”）。命令行建的为 nil。
@@ -263,6 +267,7 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
         case firedMs = "fired_ms"
         case repeats = "repeat"
         case doneMs = "done_ms"
+        case skippedMs = "skipped_ms"
     }
 }
 
@@ -482,7 +487,7 @@ public struct Errand: Codable, Sendable, Hashable, Identifiable {
 
 /// 办的一件事办完了没有（接口 3.9）：`./do` 每一轮末尾对着存下的网页逐条判，按死规矩定结论。
 public struct ErrandVerdict: Codable, Sendable, Hashable {
-    /// 「办完了」「没办完」「要你看」。
+    /// 「办完了」「没办完」「要你看」「等你说交」（填好了，他说过先别交）。
     public var verdict: String
     /// 没办完：差的那几条；要你看：看不出的那几条。
     public var missing: [String]
@@ -1311,7 +1316,7 @@ public struct SendRequest: Codable, Sendable, Hashable {
     public var conversationID: String
     public var messageID: String
     public var text: String
-    /// 这台设备现在的时区（IANA 名字）：后台靠它换算“明天 9 点”这类说法。
+    /// 他写这一句时这台设备的时区（IANA 名字），重发的也是那时的：后台靠它换算“明天 9 点”这类说法。
     public var tz: String?
     /// 他第一次按下发送的时刻（毫秒），重发的也是那个时刻：昨晚没送到、今天重发的“明天”，说的是今天。
     /// 这里是这台设备的钟；送出去之前客户端按存着的时差折成 Mac 的时间。

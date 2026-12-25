@@ -1,4 +1,4 @@
-"""看图描述：给每个屏幕片段写一条“这段时间在干什么”，用局域网 Windows 上的 Qwen（vision.py）。
+"""看图描述：给每个屏幕片段写一条“这段时间在干什么”，用在用的那个本机模型（vision.py）。
 
 两部分：
   · 投影器（跟着总账走，很快）：一帧新来、换了版本或被删，把它所在 10 分钟里和片段对不上号的描述删掉。
@@ -227,7 +227,10 @@ def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
     for f in shown:
         sha, index = f.image
         if sha not in files:      # 删除刚编出来的新 MP4 还没放进文件库时读原文件（video.read）
-            files[sha] = video.read(conn, ctx.blobs, sha)
+            try:
+                files[sha] = video.read(conn, ctx.blobs, sha)
+            except FileNotFoundError:        # 文件库读得了，少的只是它：等不来，和坏了一样，记下来跳过。补传以后 local-helper retry
+                raise video.Unreadable("文件库里没有这个文件") from None
         jpeg = video.frame_jpeg(files[sha], index, WIDTH)
         content.append({"type": "text", "text": f"截图 {_local(f.t):%H:%M:%S}："})
         content.append({"type": "image_url",

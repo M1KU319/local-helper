@@ -34,6 +34,7 @@ class World:
         self.rnd, self.rows, self.next = rnd, {}, 1
         self.ledger: set[int] = set()
         self.saved = Mark()
+        self.first = None                   # 那头从旧的删起的：现在最早的是第几个
         self.dead = 0                       # 接下来第几次问那头时断一下，0 是不断
         self.cut = 0                        # 接下来第几次写总账时断，0 是不断；断的时候可能已经写进去了
 
@@ -91,7 +92,7 @@ class World:
     def round(self) -> None:
         try:
             drain.drain(self.saved, what="表", after=self.after, again=self.again, take=self.take, upload=self.upload,
-                        alive=self.ask, ledger=self.ledger_there)
+                        alive=self.ask, ledger=self.ledger_there, first=self.first)
         except (NotNow, httpx.TransportError):
             pass
 
@@ -126,3 +127,33 @@ def test_the_bookmark_never_passes_a_row_without_an_answer(seed):
     m = w.saved
     assert m.more() == {} and set(w.rows) <= w.ledger | {i for i in ever if i <= m.ahead and ever[i] in ("skip", "none")}
     assert m.lost.get("n", 0) >= len(gone)               # 丢了的一个不少地说了
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_rows_deleted_before_anyone_saw_them_are_counted(seed):
+    """那头从旧的删起，停了很久、断了很久：没进总账就删了的，看没看过都数进丢了的，一个不少，也不数两遍。第一次搬以前就删了的不算。"""
+    rnd = random.Random(seed)
+    w = World(rnd)
+    ever: dict[int, str] = {}
+    before: set[int] = set()
+
+    def oldest() -> int | None:
+        w.ask()
+        return min(w.rows, default=None)
+    w.first = oldest
+    for _ in range(12):
+        w.add(rnd.choice((0, 5, 40)), rnd.choice((["ok"], ["bad"], ["ok", "bad", "skip"])))
+        ever |= w.rows
+        w.dead = rnd.choice((0, 0, rnd.randint(1, 3)))
+        w.round()
+        w.dead = 0
+        old = sorted(w.rows)[:rnd.choice((0, 0, 3, 30, len(w.rows)))]
+        before |= set(old) if not (w.saved.ahead or w.saved.down) else set()
+        w.rows = {i: "ok" if kind == "bad" and rnd.random() < 0.3 else kind for i, kind in w.rows.items() if i not in old}
+    w.add(1, ["ok"])
+    w.rows = {i: "ok" if kind == "bad" else kind for i, kind in w.rows.items()}
+    w.round()
+    m = w.saved
+    missing = {i for i, kind in ever.items() if i not in w.ledger and kind != "skip"} - before
+    assert m.more() == {} and set(w.rows) <= w.ledger | {i for i in ever if ever[i] == "skip"}
+    assert len(missing) <= m.lost.get("n", 0) <= max(w.rows) - len(w.ledger)

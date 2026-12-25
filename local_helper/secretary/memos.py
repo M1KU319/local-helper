@@ -295,7 +295,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
     since：读各步的结果以前总账的最大编号。"""
     got = [done[n]["result"] for _, *two in names for n in two if done[n]["done"]]
     rec = {"memo": link(job), "audio": job["audio_sha256"], "stay": stay, "chunks": len(names),
-           **{k: [x for r in got for x in r.get(k, [])] for k in ("found", "inferred", "made", "unclear")},
+           **{k: [x for r in got for x in r.get(k, [])] for k in ("found", "inferred", "made", "asked_again", "unclear")},
            "known": sum(r.get("known", 0) for r in got), "model": "、".join(dict.fromkeys(r["model"] for r in got)),
            "prompts": list(dict.fromkeys(r["prompt"] for r in got)), "usage": [r["usage"] for r in got],
            "took_ms": sum(r["took_ms"] for r in got), "error": None}
@@ -350,7 +350,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     items = check(ans)
     if mh:
         items = [{**it, "habit": x.get("habit")} for it, x in zip(items, ans["reminders"])]
-    out = {"found": items, "made": [], "unclear": [], "lines": [], "model": usage["model"], "prompt": prompt, "usage": usage,
+    out = {"found": items, "made": [], "asked_again": [], "unclear": [], "lines": [], "model": usage["model"], "prompt": prompt, "usage": usage,
            "seen": consent.pack({_memo(job)} | consent.recalled(mh, since)), "noted": consent.pack(set())}
     spoken = [{**it, "spoken": as_heard(it["what"], job["names"])} for it in items]
     by_time: dict[float, list[dict]] = {}
@@ -432,17 +432,21 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
     都另写一条决定记录（late）。"""
     zone, first = when.zone(tz), datetime.fromisoformat(w.how["first"]) if "first" in w.how else w.due
     due, due_ms, repeat, late = w.due, ledger.ms(w.due), w.repeat, first <= real_now
+    have = None
     if origin != "inferred":
         with app.pool.connection() as conn:
             if have := again.same_reminder(conn, what, due_ms, repeat):          # 说给他听的那句里引着它：也出自它的出处
                 out["noted"] = consent.pack(consent.unpack(out["noted"]) | consent.reminded_in(conn, [have["reminder_id"]])[have["reminder_id"]])
-        if have or any(m["what"] == what and (m["due"], m["repeat"]) == (due.isoformat(), repeat and repeat["text"]) for m in out["made"]):
-            out["lines"] += [f"- 已经有了，没再建：{again.line(have, real_now)}。"] if have else []
+        if not have and any(m["what"] == what and (m["due"], m["repeat"]) == (due.isoformat(), repeat and repeat["text"]) for m in out["made"]):
             return
-    rid, t = str(uuid.uuid4()), ledger.now_ms()
+    rid, t = have["reminder_id"] if have else str(uuid.uuid4()), ledger.now_ms()
     p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": "active",
          "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said, "how": w.how,
          "repeat": repeat, "model": out["model"], "prompt": prompt, "memo": {**link(job), "at_s": at_s}, "seen": out["seen"]}
+    if have:                                 # 建它的那一处以后要是彻底删了，它照这一份留着（erase._asked_again）
+        out["asked_again"].append(p)
+        out["lines"].append(f"- 已经有了，没再建：{again.line(have, real_now)}。")
+        return
     recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, habit=habit, habits=habits)]
     if late:
         recs.append(decisions.late(p, first, real_now))

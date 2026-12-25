@@ -14,6 +14,7 @@ import unicodedata
 import uuid
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -28,9 +29,10 @@ from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.errors import where
 from local_helper.models import Choice
-from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, followups, ledger, when
+from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, followups, heartbeat, ledger, when
 from local_helper.secretary.client import ApiError, follow
-from local_helper.secretary.heartbeat import TEMPLATE, Health
+from local_helper.secretary.checklist import TEMPLATE
+from local_helper.secretary.heartbeat import Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
 from local_helper.vision import ModelChoiceUnreadable, ModelUnavailable, Silent
@@ -496,6 +498,7 @@ def test_made_up_time_and_repeats(lh, env):
 
 def test_screening_failure_is_told_once_a_day(lh, env):
     c = lh.client()
+    lh.now = datetime.now().astimezone().replace(hour=12)                               # 后台出错只在平常找他的时段里推送
     c.push_token("ab" * 32)
     lh.local.remind = True
     lh.local.answers[ASKED] = {"oops": 1}
@@ -627,9 +630,9 @@ def test_an_outage_is_told_once_and_then_marked_fixed(lh, env):
     lh.beat(start + timedelta(minutes=30))
     (m,) = outages(env)
     assert m["problem"] == "service:local-helper.api" and m["fixed_ms"] is None and m["since_ms"] == ledger.ms(start)
-    assert m["text"] == ("常驻任务 local-helper.api 从 3 月 1 日 10:00 起没在跑，用 launchctl print gui/$(id -u)/local-helper.api "
+    assert m["text"] == ("常驻任务 local-helper.api 从 3 月 1 日 10:00 起没在干活，用 launchctl print gui/$(id -u)/local-helper.api "
                          "看它的状态，日志在 data/logs/ 下。")
-    assert m["summary"] == "常驻任务 local-helper.api 从 3 月 1 日 10:00 起没在跑"
+    assert m["summary"] == "常驻任务 local-helper.api 从 3 月 1 日 10:00 起没在干活"
     lh.wait(lambda: len(lh.apns.got) == 1)
     said = c.sync("0")
     (was,) = [i["message"] for i in said["items"] if i["type"] == "message"]
@@ -645,7 +648,7 @@ def test_an_outage_is_told_once_and_then_marked_fixed(lh, env):
     lh.down = set()
     lh.beat(start + timedelta(days=3, minutes=30))
     (m,) = outages(env)
-    assert m["text"] == "常驻任务 local-helper.api 3 月 1 日 10:00 到 3 月 4 日 10:30 没在跑，现在好了。"
+    assert m["text"] == "常驻任务 local-helper.api 3 月 1 日 10:00 到 3 月 4 日 10:30 没在干活，现在好了。"
     assert m["fixed_ms"] == ledger.ms(start + timedelta(days=3, minutes=30)) and m["since_ms"] == ledger.ms(start)
     (now,) = [i["message"] for i in c.sync(said["cursor"])["items"] if i["type"] == "message"]
     assert now["id"] == was["id"] and now["seq"] > was["seq"] and now["created_ms"] == was["created_ms"]
@@ -671,11 +674,11 @@ def test_model_down_again_the_same_day_reuses_the_message(lh, env):
     assert outages(env) == []
     lh.beat(t + timedelta(minutes=60))
     (m,) = outages(env)
-    assert m["problem"] == "model" and m["summary"] == "Windows 那台的本地模型从 3 月 1 日 10:00 起连不上"
+    assert m["problem"] == "model" and m["summary"] == "Windows 那台的本地模型从 3 月 1 日 10:00 起用不了"
     lh.local.down = False
     lh.beat(t + timedelta(minutes=90))
     (m,) = outages(env)
-    assert m["text"] == "Windows 那台的本地模型 3 月 1 日 10:00 到 11:30 连不上，现在好了。"
+    assert m["text"] == "Windows 那台的本地模型 3 月 1 日 10:00 到 11:30 用不了，现在好了。"
     # 同一天又断：没到 30 分钟，那一条还是好了的；到了就接着用它，从新的时刻算起
     lh.local.down = True
     lh.beat(t + timedelta(minutes=240))
@@ -684,7 +687,7 @@ def test_model_down_again_the_same_day_reuses_the_message(lh, env):
     lh.beat(t + timedelta(minutes=270))
     (again,) = outages(env)
     assert again["message_id"] == m["message_id"] and again["fixed_ms"] is None
-    assert again["since_ms"] == ledger.ms(t + timedelta(minutes=240)) and "从 3 月 1 日 14:00 起连不上" in again["text"]
+    assert again["since_ms"] == ledger.ms(t + timedelta(minutes=240)) and "从 3 月 1 日 14:00 起用不了" in again["text"]
     assert again["created_ms"] == ledger.ms(t + timedelta(minutes=60))
     lh.beat(t + timedelta(days=1))                                   # 隔天还断着：还是那一条
     assert len(outages(env)) == 1
@@ -702,7 +705,10 @@ def test_an_outage_goes_on_after_a_restart(env, tmp_path):
     cli.remind(env.pool, lh.settings, "一个月后的事", within="30d")
     for m in (0, 30, 60):
         lh.beat(t + timedelta(minutes=m))
-    before = outages(env)
+
+    def said() -> list[dict]:                                        # 问模型时回的是哪一句，重启以后可以不一样：别的都一样
+        return [{k: x.get(k) for k in ("message_id", "problem", "summary", "since_ms", "fixed_ms")} for x in outages(env)]
+    before = said()
     assert {x["problem"] for x in before} == {"service:com.screenpipe.agent", "model", "projector:fake"}
     lh.stop()
     (tmp_path / "again").mkdir()
@@ -712,17 +718,177 @@ def test_an_outage_goes_on_after_a_restart(env, tmp_path):
         lh.local.down, lh.down = True, {"com.screenpipe.agent"}
         for m in (0, 30, 60, 90):                                    # 刚起来还不能算断的那一会儿：说过的那条不动，也不当好了
             lh.beat(t + timedelta(days=1, minutes=m))
-        assert outages(env) == before
+        assert said() == before
         lh.local.down, lh.down = False, set()
         with env.pool.connection() as conn:
             conn.execute("UPDATE projections SET cursor_seq = 1 WHERE name = 'fake'")
         lh.beat(t + timedelta(days=1, minutes=120))
         assert {x["text"] for x in outages(env)} == {
-            "常驻任务 com.screenpipe.agent 3 月 1 日 10:00 到 3 月 2 日 12:00 没在跑，现在好了。",
-            "Windows 那台的本地模型 3 月 1 日 10:00 到 3 月 2 日 12:00 连不上，现在好了。",
+            "常驻任务 com.screenpipe.agent 3 月 1 日 10:00 到 3 月 2 日 12:00 没在干活，现在好了。",
+            "Windows 那台的本地模型 3 月 1 日 10:00 到 3 月 2 日 12:00 用不了，现在好了。",
             "投影器 fake 3 月 1 日 10:00 到 3 月 2 日 12:00 停着，现在好了。"}
     finally:
         lh.stop()
+
+
+def standing(env, *names: str, at: int = 0, **state) -> None:
+    """这几个投影器走到第 at 条；state：后台活的状态。"""
+    with env.pool.connection() as conn:
+        for name in names:
+            conn.execute("INSERT INTO projections (name, version, cursor_seq, state) VALUES (%s, 1, %s, %s)"
+                         " ON CONFLICT (name) DO UPDATE SET cursor_seq = EXCLUDED.cursor_seq, state = EXCLUDED.state", (name, at, json.dumps(state)))
+
+
+def test_a_collector_that_stands_still_or_lost_something_is_told(lh, env):
+    """采集器停住了、有收不进来的：进程还在，新数据一条没有，也说；好了改成好了的。丢了的找不回来，说一共几个，说过的不再说。"""
+    t = local(2027, 3, 1, 10)
+
+    def mark(**late) -> None:
+        env.w.upload([], {}, cursors={"mac:screen": {"frame_id": 8, **late}, "mail:me@example.com": {"INBOX": {"uid": 5}}})
+    mark(late={"frame_id": {"down": {"from": 9, "why": "编的：500", "day": "2027-03-01", "ids": [9]}}})
+    for m in (0, 30, 60):
+        lh.beat(t + timedelta(minutes=m))
+    (m,) = outages(env)
+    assert m["problem"] == "collector:mac:screen" and m["fixed_ms"] is None
+    assert m["text"].startswith("采集器 mac:screen 从 3 月 1 日 10:00 起有收不进来的，") and "local-helper status" in m["text"]
+    mark(lost={"frame_id": {"n": 2, "last": 9, "why": "编的：500", "day": "2027-03-01"}})
+    lh.beat(t + timedelta(minutes=90))
+    assert [x["text"] for x in outages(env)] == [
+        "采集器 mac:screen 3 月 1 日 10:00 到 11:30 有收不进来的，现在好了。",
+        "采集器 mac:screen 有丢了、找不回来的。frame_id 丢了 2 个，最后一个是第 9 个（2027-03-01）：编的：500。"]
+    restart(lh)
+    lh.beat(t + timedelta(days=1))
+    assert len(outages(env)) == 2
+    mark(lost={"frame_id": {"n": 5, "last": 30, "why": "编的：500", "day": "2027-03-02"}, "ui_event_id": {"n": 1, "last": 3, "why": "编的", "day": "2027-02-01"}})
+    lh.beat(t + timedelta(days=1, minutes=30))
+    assert outages(env)[-1]["text"].endswith("frame_id 丢了 5 个，最后一个是第 30 个（2027-03-02）：编的：500。") and len(outages(env)) == 3      # 一个月前丢的不说
+    for d in range(2, 12):
+        lh.beat(t + timedelta(days=d))
+    assert len(outages(env)) == 3
+
+
+def test_the_disk_is_told_before_it_is_full(lh, env, monkeypatch):
+    t, free = local(2027, 3, 1, 10), [21e9]
+    monkeypatch.setattr(heartbeat.shutil, "disk_usage", lambda path: type("U", (), {"free": free[0]}))
+    lh.beat(t)
+    assert outages(env) == []
+    free[0] = 19e9
+    lh.beat(t + timedelta(minutes=30))                               # 看得准的：当场就说
+    (m,) = outages(env)
+    assert m["text"] == "这台 Mac 的磁盘从 3 月 1 日 10:30 起快满了，只剩不到 20 GB。满了以后什么都记不进来，提醒也不响。腾出一些地方。"
+    free[0] = 90e9
+    lh.beat(t + timedelta(minutes=60))
+    assert outages(env)[0]["text"] == "这台 Mac 的磁盘 3 月 1 日 10:30 到 11:00 快满了，现在好了。"
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_the_projector_process_standing_still_is_one_message(lh, env, running):
+    """投影器都是一个进程跑的：它停了（或者还在、一步没走），说它一条，不把每个投影器各说一遍。先前单说过的那个不当好了。"""
+    lh.client().push_token("ab" * 32)
+    t = local(2027, 3, 1, 10)
+    lh.app.started = t
+    cli.remind(env.pool, lh.settings, "一个月后的事", within="30d")
+    standing(env, "search")
+    for m in (0, 30, 60):                                            # 只有它停着：说它
+        lh.beat(t + timedelta(minutes=m))
+    assert [x["problem"] for x in outages(env)] == ["projector:search"]
+    names = [f"编的{i}" for i in range(12)]
+    standing(env, *names)
+    lh.down = set() if running else {"local-helper.projector"}
+    for m in (90, 120, 150, 180):
+        lh.beat(t + timedelta(minutes=m))
+    assert [(x["problem"], x["fixed_ms"]) for x in outages(env)] == [("projector:search", None), ("service:local-helper.projector", None)]
+    assert "常驻任务 local-helper.projector 从 " in outages(env)[1]["text"]
+    lh.wait(lambda: len(lh.apns.got) == 2)
+    restart(lh)
+    lh.app.started = t
+    lh.beat(t + timedelta(minutes=210))                              # 刚重启，看不出停没停：说过的不动
+    assert [x["fixed_ms"] for x in outages(env)] == [None, None]
+    lh.down = set()
+    standing(env, "search", *names, at=10**9)
+    lh.beat(t + timedelta(minutes=240))
+    assert all(x["fixed_ms"] for x in outages(env)) and len(outages(env)) == 2 == len(lh.apns.got)
+
+
+def test_what_the_deletion_job_could_not_do_is_told(lh, env):
+    """删除规则写错、删除没做完、文件库少了文件：以前只在 status 里。他写的那一行不抄进来。"""
+    t = local(2027, 3, 1, 10)
+    standing(env, "erase_rules", at=10**9, rules_error="docs/删除规则.md 第 5 行认不出：- 编的 App 过 30 天删图",
+             files_errors=[{"key": "ab", "error": "OSError"}], files_check={"at": "x", "files": 1, "batches": 0, "first": ["ab"]})
+    for m in (0, 30):
+        lh.beat(t + timedelta(minutes=m))
+    assert {x["problem"] for x in outages(env)} == {"rules", "unerased", "missing"}
+    assert "编的 App" not in env.scalar("SELECT string_agg(payload::text, '') FROM records WHERE kind IN ('chat.proactive', 'audit.beat')")
+    assert "该删的图都没删" in outages(env)[[x["problem"] for x in outages(env)].index("rules")]["text"]
+    standing(env, "erase_rules", at=10**9, rules_error=None, files_errors=None, files_check={"at": "x", "files": 0, "batches": 0, "first": []})
+    lh.beat(t + timedelta(minutes=60))
+    assert all(x["fixed_ms"] for x in outages(env)) and len(outages(env)) == 3
+
+
+def test_a_failing_worker_says_what_stopped(lh, env):
+    t = local(2027, 3, 1, 10)
+    for m in (0, 30):
+        at = (t + timedelta(minutes=m)).isoformat()
+        standing(env, "voice_transcripts", at=10**9, error="FileNotFoundError", error_at=at)
+        standing(env, "screen_summaries", at=10**9, error="FileNotFoundError", error_at=at)
+        lh.beat(t + timedelta(minutes=m))
+    texts = {x["problem"]: x["text"] for x in outages(env)}
+    assert "口述备忘没转成文字" in texts["worker:voice_transcripts"] and "总结" not in texts["worker:voice_transcripts"]
+    assert "总结和日记停着" in texts["worker:screen_summaries"]
+
+
+def test_the_model_message_says_why(lh, env):
+    """电脑开着、上面没有这个型号：说的是它回了什么，不只叫他去看电脑开着没有。"""
+    t = local(2027, 3, 1, 10)
+    lh.app.started = t - timedelta(hours=1)
+    lh.app.model_failed(ModelUnavailable("极小的请求返回 404：model not found"))
+    lh.local.refusing = True                                         # 状态页是好的，一问就不收
+    lh.beat(t + timedelta(minutes=30))
+    (m,) = outages(env)
+    assert "起用不了，" in m["text"] and "极小的请求返回 404：model not found" in m["text"]
+
+
+def test_a_service_that_runs_and_does_not_answer(monkeypatch):
+    """收件接口的进程在、不回话：一样是没在干活。"""
+    pid, answers = ['{ "PID" = 1; }'], [200]
+    monkeypatch.setattr(heartbeat.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=pid[0]))
+
+    def get(url, **_):
+        assert url == "http://127.0.0.1:8090/healthz"
+        if answers[0] is None:
+            raise httpx.ReadTimeout("不回话")
+        return httpx.Response(answers[0])
+    monkeypatch.setattr(heartbeat.httpx, "get", get)
+    assert heartbeat.working("local-helper.api") and heartbeat.working("local-helper.projector")
+    answers[0] = 500
+    assert not heartbeat.working("local-helper.api") and heartbeat.working("local-helper.projector")
+    answers[0] = None
+    assert not heartbeat.working("local-helper.api")
+    pid[0], answers[0] = "{}", 200
+    assert not heartbeat.working("local-helper.api") and not heartbeat.working("local-helper.projector")
+
+
+def test_trouble_at_night_is_written_and_does_not_ring(lh, env, monkeypatch):
+    """不找他的时段里，后台出错只写进对话；他定在夜里的提醒照常响，没响成也说。他说过别找他的：口述备忘的回话也不推送。"""
+    lh.client().push_token("ab" * 32)
+    lh.now = local(2027, 3, 1, 3)
+    lh.app.job_error("names", "判断名字", ValueError("x"))
+    lh.app.say(INBOX, "memo", "编的：记下了", "编的", since=None, seen=set())
+    lh.wait(lambda: len(lh.apns.got) == 1)                          # 默认的时段不是他说的：备忘的回话照推
+    lh.app.say(INBOX, "reminder", "提醒：编的", "编的", since=None, seen=set(), anytime=True)
+    lh.app.failed("reminder:x", "有一条提醒没发成。", since=None, seen=set(), anytime=True)
+    lh.wait(lambda: len(lh.apns.got) == 3)
+    lh.now = local(2027, 3, 1, 10)
+    lh.app.job_error("push", "发推送", ValueError("x"))
+    lh.wait(lambda: len(lh.apns.got) == 4)
+    lh.now = local(2027, 3, 1, 21, 30)
+    his = heartbeat.Limits((9, 21), {"id": "h1", "text": "晚上 9 点到早上 9 点别找我"}, 3, None)
+    monkeypatch.setattr(heartbeat, "limits", lambda app: his)
+    lh.app.say(INBOX, "memo", "编的：又记下了", "编的", since=None, seen=set())
+    lh.app.say(INBOX, "reminder", "提醒：编的", "编的", since=None, seen=set(), anytime=True)
+    lh.wait(lambda: len(lh.apns.got) == 5)
+    time.sleep(0.5)
+    assert len(lh.apns.got) == 5 and len(proactive(env)) == 7
 
 
 def test_events_are_told_once_a_day(lh, env):
@@ -1218,7 +1384,7 @@ def test_turns_are_capped(lh):
 
 def test_second_entrance_on_the_same_database_exits(lh, env, tmp_path):
     other = Entrance(Settings(dsn=env.pool.conninfo, secretary_dir=str(tmp_path / "secretary"), dictionary=str(tmp_path / "词典.md"),
-                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md")))
+                              about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"), checklist=str(tmp_path / "检查清单.md")))
     with pytest.raises(RuntimeError, match="已经有一个入口"):
         asyncio.run(other.startup())
     other.lock.close()
@@ -1421,7 +1587,7 @@ def test_done_never_skips_skip_is_asked_for(lh, env):
     assert (out["status"], out["due_ms"], out["done_ms"]) == ("active", r["due_ms"], None)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.reminder'") == seqs   # 没写新版本
     out = c.reminder(r["reminder_id"], skip="next", due_ms=r["due_ms"])["reminder"]      # 明说跳过下一次：跳到明天
-    assert out["status"] == "active" and out["due_ms"] == r["due_ms"] + 86_400_000 and out["done_ms"]
+    assert (out["status"], out["due_ms"], out["skipped_ms"], out["done_ms"]) == ("active", r["due_ms"] + 86_400_000, r["due_ms"], None)
     once = cli.remind(env.pool, lh.settings, "交房租", within="1h")
     with pytest.raises(ApiError) as e:                                     # 一次性的没有“下一次”
         c.reminder(once["reminder_id"], skip="next", due_ms=once["due_ms"])

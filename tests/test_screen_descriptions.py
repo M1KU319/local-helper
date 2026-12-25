@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from late import Job, settled, stop
 from mcp.client import Client
 
+from local_helper.blobstore import blob_key
 from local_helper.mcp_server import build as build_mcp
 from local_helper.projections import describe, run_all, touch
 from local_helper.projections import worker as projections_worker
@@ -606,6 +607,25 @@ def test_a_segment_that_never_gets_its_image_does_not_hold_up_the_rest(env, monk
         env.project()
     assert model.calls == ["ping", "describe", "describe", "hour"] and "14:00–15:00" in model.prompts[0]
     assert failed >= 3 and progress(env)["errors"] == 0 and segment_descriptions(env)["13:00:00"] is None
+
+
+def test_a_segment_whose_image_is_lost_does_not_hold_up_its_day(env):
+    """有一段的图登记过、文件库里却没了：等不来，记下错，那一小时、那一天照样总结。补传以后 retry 重做得了。"""
+    gone = shot(env, "2026-12-08T13:00:00", "Preview", "怪图", "字", "red")
+    env.w.upload([gone, shot(env, "2026-12-08T13:05:00", "Mail", "收件箱", "字", "blue")])
+    env.project()
+    (env.ctx.blobs.root / blob_key(gone["blobs"][0]["sha256"])).unlink()
+    clock = Clock("2026-12-10T00:00:00")
+    model = FakeModel(clock, loaded=QWEN)
+    w = worker(env, model, clock)
+    run(env, w)
+    assert model.calls == ["ping", "describe", "hour", "day"] and progress(env)["errors"] == 1
+    assert env.scalar("SELECT error FROM screen_descriptions WHERE error IS NOT NULL") == "取不出图：文件库里没有这个文件"
+    env.w.put_blob(jpeg("red"), "image/jpeg")
+    assert w.retry("screen_descriptions") == {"retried": 1, "done": 1, "stale": 0, "failed": 0}
+    env.project()
+    run(env, w)
+    assert model.calls[4:] == ["describe", "hour", "day"] and progress(env)["errors"] == 0
 
 
 def test_an_image_that_never_comes_is_waited_for_eight_days(env):

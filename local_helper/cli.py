@@ -5,8 +5,8 @@
   local-helper token --name 名字 --scopes read   直接发一个令牌（给服务器上的采集器、秘书用）
   local-helper project [--watch]            运行投影器（--watch 常驻；看图描述这类后台活只在常驻时跑）
   local-helper replay 名字                  让某个投影器清空并从头重放
-  local-helper retry 名字                   看图描述、总结、口述备忘的文字里没做成的重做一遍
-                                            （screen_descriptions | screen_summaries | voice_transcripts）
+  local-helper retry 名字                   看图描述、总结、口述备忘的文字、扫名字里没做成的重做一遍
+                                            （screen_descriptions | screen_summaries | voice_transcripts | name_scan）
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
   local-helper model                        本地模型：服务上有哪几个、能做什么、加载着哪个，在用哪个（docs/模型接口.md）
   local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启；开着 ./ask、./do 的时候不换
@@ -40,7 +40,7 @@ from .client import lines
 from .config import ROOT, Settings, home
 from .db import make_pool, migrate, unapplied
 from .embedder import make_embedder
-from .projections import Ctx, request_replay, run_all, watch
+from .projections import Ctx, name_scan, request_replay, run_all, watch
 from .projections.registry import REGISTRY
 from .projections.voice import VoiceWorker
 from .projections.worker import Worker
@@ -179,8 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--watch", action="store_true")
     p = sub.add_parser("replay")
     p.add_argument("name", choices=[x.name for x in REGISTRY])
-    p = sub.add_parser("retry", help="看图描述、总结、口述备忘的文字里没做成的重做一遍（要调模型）")
-    p.add_argument("name", choices=["screen_descriptions", "screen_summaries", "voice_transcripts"])
+    p = sub.add_parser("retry", help="看图描述、总结、口述备忘的文字、扫名字里没做成的重做一遍（要调模型）")
+    p.add_argument("name", choices=["screen_descriptions", "screen_summaries", "voice_transcripts", "name_scan"])
     sub.add_parser("status")
     p = sub.add_parser("model", help="本地模型：有哪几个、能做什么，在用哪个（docs/模型接口.md）")
     ms = p.add_subparsers(dest="do")
@@ -288,6 +288,9 @@ def main(argv: list[str] | None = None) -> int:
             with pool.connection() as conn:
                 request_replay(conn, args.name)
             print(f"{args.name} 将在投影器下次运行时清空并从头重放")
+        elif args.cmd == "retry" and args.name == "name_scan":
+            with pool.connection() as conn:
+                print(f"name_scan：{name_scan.again(conn)} 行放回去了，后台接着扫")
         elif args.cmd == "retry":
             ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       models=Path(s.models_dir), dictionary=Path(s.dictionary))

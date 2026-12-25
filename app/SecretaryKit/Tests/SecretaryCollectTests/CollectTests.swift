@@ -513,11 +513,192 @@ struct CollectTests {
         await c.collect(.calendar)
         await c.upload()
         let seen = dir.url.appending(path: "collect/calendar.json")
-        try JSONEncoder().encode(["e": CalendarSeen(fingerprint: "", startMs: t0)]).write(to: seen)
+        let halfway = try CalendarSeen(FakeCalendar.event("e", "编的会", atMs: t0 + 3_600_000), fingerprint: "")
+        try JSONEncoder().encode(["e": halfway]).write(to: seen)
         let again = try collector(.init(calendar: calendar), mac)
         await again.collect(.calendar)
         await again.upload()
         #expect(await mac.versionCount == 1)
+    }
+
+    static let day = 24 * 3_600_000
+
+    /// Mac 上现在还算数的日程。
+    func standing(_ mac: FakeMac) async -> Set<String> {
+        Set(await mac.current.filter { $0.key.kind == "calendar.event" && $0.value.gone != true }.keys.map(\.extID))
+    }
+
+    /// 手机的日历只同步往前一段（设置里最短 2 周）：早就过完的从手机上不见了，Mac 上还在，过一会儿再扫也在。
+    /// 改回“所有日程”又见到了：没变就不再送。
+    @Test func whatIsLongOverStaysWhenThePhoneNoLongerKeepsIt() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), old = FakeCalendar.event("old", "编的：看牙", atMs: t0 - 40 * Self.day)
+        await calendar.put(old)
+        await calendar.put(FakeCalendar.event("next", "编的：复查", atMs: t0 + Self.day))
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        await calendar.remove("old")
+        for _ in 0..<2 {
+            await c.collect(.calendar)
+            #expect(try pending(c) == 0)
+        }
+        await calendar.put(old)
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == ["old", "next"])
+        #expect(await mac.versionCount == 2)
+    }
+
+    /// 一个账户从手机上退出了，别的日历还在：它那边过完的都还算数，昨天的也是；还没到的跟着手机走。登录回来，没到的再送。
+    @Test func anAccountLeavingThePhoneKeepsWhatTookPlace() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        let work = [("long", -40), ("yesterday", -1), ("ahead", 3)].map {
+            FakeCalendar.event($0.0, "编的：例会", atMs: t0 + $0.1 * Self.day, calendar: "公司")
+        }
+        for e in work { await calendar.put(e) }
+        await calendar.put(FakeCalendar.event("home", "编的：交房租", atMs: t0 + Self.day, calendar: "家里"))
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        for e in work { await calendar.remove(e.extID) }
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == ["long", "yesterday", "home"])
+        for e in work { await calendar.put(e) }
+        await c.collect(.calendar)
+        #expect(try pending(c) == 1)
+        await c.upload()
+        #expect(await standing(mac) == ["long", "yesterday", "ahead", "home"])
+    }
+
+    /// 账户重新同步过，系统给每个日程换了编号（服务器给的编号不变）：Mac 上还是一样多，不会每次看牙变成两次。
+    /// 日程还没下载回来的时候恰好扫了一遍，也一样。
+    @Test(arguments: [false, true]) func aFullSyncDoesNotDoubleThePast(scannedHalfway: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        await calendar.put(FakeCalendar.event("local", "编的：浇花", atMs: t0 + Self.day, calendar: "手机上"))
+        func fill(_ round: String) async {
+            for (name, days) in [("long", -40), ("yesterday", -1), ("ahead", 3)] {
+                await calendar.put(FakeCalendar.event("\(round)-\(name)", "编的：看牙", atMs: t0 + days * Self.day, calendar: "\(round)-家里",
+                                                      external: name))
+            }
+        }
+        await fill("a")
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        for name in ["long", "yesterday", "ahead"] { await calendar.remove("a-\(name)") }
+        if scannedHalfway { await c.collect(.calendar) }
+        await fill("b")
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == ["local", "b-long", "b-yesterday", "b-ahead"])
+    }
+
+    /// 真删了的照样去掉：他自己能改的日历里，刚过完的（没见成，事后删的；或者到点以前就删了，App 过后才扫到），正在进行的，
+    /// 还有重复的日程整个改了时间、原来那几次（多早的都算）。
+    @Test func whatWasReallyDeletedIsTakenDown() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        await calendar.put(FakeCalendar.event("next", "编的：复查", atMs: t0 + Self.day))
+        await calendar.put(FakeCalendar.event("yesterday", "编的：吃饭", atMs: t0 - Self.day))
+        await calendar.put(FakeCalendar.event("trip", "编的：出差", atMs: t0 - 20 * Self.day, minutes: 30 * 24 * 60, calendar: "只有这一条"))
+        for week in 1...6 {
+            await calendar.put(FakeCalendar.event("gym|\(week)-10", "编的：游泳", atMs: t0 - week * 7 * Self.day, external: "gym"))
+        }
+        let c = try collector(.init(calendar: calendar), mac)
+        await c.collect(.calendar)
+        await c.upload()
+        await calendar.remove("yesterday")
+        await calendar.remove("trip")
+        for week in 1...6 {
+            await calendar.remove("gym|\(week)-10")
+            await calendar.put(FakeCalendar.event("gym|\(week)-11", "编的：游泳", atMs: t0 - week * 7 * Self.day + 3_600_000, external: "gym"))
+        }
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == Set(["next"] + (1...6).map { "gym|\($0)-11" }))
+    }
+
+    /// 订阅的日历只列还没过完的（有的只列还没开始的）：听过的讲座、上过的课过后从订阅里没了，Mac 上都还在；没到就取消的照样去掉。
+    @Test(arguments: [false, true]) func aFeedThatDropsWhatTookPlaceDoesNotEraseIt(onceStarted: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000
+        func event(_ id: String, day: Int, minutes: Int = 60, external: String? = nil) -> CalendarItem {
+            FakeCalendar.event(id, "编的：\(id)", atMs: t0 + day * Self.day + 2 * hour, minutes: minutes, calendar: "订阅", external: external,
+                               editable: false)
+        }
+        let events = (0..<5).flatMap { [event("talk\($0)", day: $0), event("class|\($0)", day: $0, external: "class")] }
+            + [event("fair", day: 0, minutes: 3 * 24 * 60), event("cancelled", day: 4)]
+        for e in events { await calendar.put(e) }
+        let c = try collector(.init(calendar: calendar), mac)
+        for day in 0..<5 {
+            for e in events where (onceStarted ? e.startMs : e.endMs) <= clock.now { await calendar.remove(e.extID) }
+            if day == 3 { await calendar.remove("cancelled") }
+            await c.collect(.calendar)
+            await c.upload()
+            clock.advance(Self.day)
+        }
+        #expect(await standing(mac) == Set(events.map(\.extID)).subtracting(["cancelled"]))
+        #expect(await mac.versionCount == events.count + 1)
+    }
+
+    /// 订阅的日历每刷新一次，日程都换一遍编号（有的连服务器给的编号也换）：Mac 上还是一样多，过了多久的都是。
+    /// 全天的认日子：这中间换了时区也一样。主办方把每周的课整个改了时间，原来那几次去掉。
+    @Test(arguments: [false, true]) func aFeedThatRenumbersEverythingDoesNotDoubleThePast(externalToo: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000
+        func fill(_ round: String, _ zone: String, classAt: Int) async {
+            let tz = TimeZone(identifier: zone)!, external = externalToo ? round : ""
+            await calendar.clear()
+            for (name, days) in [("long", -40), ("yesterday", -1), ("ahead", 3)] {
+                await calendar.put(FakeCalendar.event("\(round)-\(name)", "编的：\(name)", atMs: t0 + days * Self.day, calendar: "订阅",
+                                                      external: "\(external)\(name)", editable: false))
+            }
+            for week in 1...3 {
+                await calendar.put(FakeCalendar.event("\(round)-class|\(week)", "编的：课", atMs: t0 - week * 7 * Self.day + classAt * hour,
+                                                      calendar: "订阅", external: "\(external)class", editable: false))
+            }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            let start = cal.date(from: DateComponents(year: 2025, month: 11, day: 20))!.ms
+            await calendar.put(CalendarItem(EventFacts(
+                itemID: "\(round)-holiday", recurring: false, detached: false, occurrenceMs: start, startMs: start, endMs: start + Self.day - 1000,
+                title: "编的：放假", place: "", note: "", calendar: "订阅", calendarID: "订阅", account: "订阅", editable: false, allDay: true, status: 0,
+                availability: 1, eventID: round, externalID: "\(external)holiday"), in: tz))
+        }
+        func all(_ round: String) -> Set<String> {
+            Set(["long", "yesterday", "ahead", "holiday", "class|1", "class|2", "class|3"].map { "\(round)-\($0)" })
+        }
+        let c = try collector(.init(calendar: calendar), mac)
+        for (round, zone) in [("a", "Europe/London"), ("b", "Europe/London"), ("c", "Asia/Tokyo")] {
+            await fill(round, zone, classAt: 0)
+            await c.collect(.calendar)
+            await c.upload()
+            #expect(await standing(mac) == all(round), "\(round)")
+        }
+        guard !externalToo else { return }
+        await fill("c", "Asia/Tokyo", classAt: 0)
+        for week in 1...3 {
+            await calendar.remove("c-class|\(week)")
+            await calendar.put(FakeCalendar.event("c-class|\(week)-early", "编的：课", atMs: t0 - week * 7 * Self.day - hour, calendar: "订阅",
+                                                  external: "class", editable: false))
+        }
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == Set(all("c").map { $0.contains("class") ? $0 + "-early" : $0 }))
+    }
+
+    /// 别人共享的日历从能改变成只让看，日程一个没变：也记下，后来不见了的照只让看的算。
+    @Test func aCalendarThatBecomesReadOnlyIsRemembered() async throws {
+        let mac = FakeMac(), calendar = FakeCalendar()
+        let c = try collector(.init(calendar: calendar), mac)
+        for editable in [true, false] {
+            for (id, days) in [("yesterday", -1), ("next", 1)] {
+                await calendar.put(FakeCalendar.event(id, "编的：值班", atMs: t0 + days * Self.day, editable: editable))
+            }
+            await c.collect(.calendar)
+        }
+        await calendar.remove("yesterday")
+        await c.collect(.calendar)
+        await c.upload()
+        #expect(await standing(mac) == ["yesterday", "next"])
     }
 
     /// 系统一个日历都不给（账户正在重新登录）：这一遍不扫，不当成全删了；给了再照常比。
@@ -560,7 +741,7 @@ struct CollectTests {
             func at(_ day: Int) -> Int { cal.date(from: DateComponents(year: 2026, month: 12, day: day))!.ms }
             return EventFacts(itemID: id, recurring: repeats, detached: false, occurrenceMs: at(days.lowerBound), startMs: at(days.lowerBound),
                               endMs: at(days.upperBound + 1) - (midnight ? 0 : 1000), title: "编的", place: "", note: "", calendar: "家里",
-                              calendarID: "c", account: "iCloud", allDay: true, status: 0, availability: 1, eventID: id)
+                              calendarID: "c", account: "iCloud", editable: true, allDay: true, status: 0, availability: 1, eventID: id)
         }
         let mac = FakeMac(), calendar = FakeCalendar()
         let c = try collector(.init(calendar: calendar), mac)
@@ -594,7 +775,7 @@ struct CollectTests {
         let people = [person("编的甲", "mailto:a@example.org"), person("编的乙", "mailto:b@example.org"), person(nil, "mailto:b@example.org")]
         func item(_ attendees: [EventFacts.Person]) -> CalendarItem {
             CalendarItem(EventFacts(itemID: "x", recurring: true, detached: false, occurrenceMs: t0, startMs: t0 + 60_000, endMs: t0 + 120_000,
-                                    title: "编的周会", place: "", note: "", calendar: "工作", calendarID: "c", account: "iCloud", allDay: false,
+                                    title: "编的周会", place: "", note: "", calendar: "工作", calendarID: "c", account: "iCloud", editable: true, allDay: false,
                                     status: 0, availability: 0, eventID: "x", attendees: attendees), in: TimeZone(identifier: "Asia/Tokyo")!)
         }
         let a = item(people)

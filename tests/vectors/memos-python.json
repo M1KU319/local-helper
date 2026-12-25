@@ -110,6 +110,7 @@
     "turn": null,
     "repeat": null,
     "done_ms": null,
+    "skipped_ms": null,
     "memo": {
      "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
      "t_ms": 1799748000000,
@@ -140,6 +141,7 @@
     "turn": null,
     "repeat": null,
     "done_ms": null,
+    "skipped_ms": null,
     "memo": {
      "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
      "t_ms": 1799748000000,

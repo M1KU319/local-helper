@@ -1,8 +1,10 @@
 """办事（./do，errand/gate.py 记的，docs/protocol.md「办事」）：一件事在检索里是一篇。
 
-标题是哪个网站、那张表叫什么；正文是他说的话（回它停下来问的，带上它问的；它干活时插进来的一句标明没当依据）、办完了没有（最后一次判的结论和逐条的判定，errand/check.py）、每一格填了什么和依据
-（填过几次的写最后一次，带上以前填的）、停下来问他的和他的回答、难题问 Gemini 的问话和回答（真名的；换了代号的那两份不放）。
-存下来的网页（errand.page）不进这一篇。
+标题是哪个网站、那张表叫什么；正文是他说的话（回它停下来问的，带上它问的；它干活时插进来的一句标明没当依据）、办完了没有（最后一次判的结论和逐条的判定，errand/check.py）、
+它没停下来问就做了的（交、发、删、同意、传、登录、跑命令……，alone）、每一格填了什么和依据（填过几次的写最后一次，带上以前填的）、停下来问他的和他的回答、
+难题问 Gemini 的问话和回答（真名的；换了代号的那两份不放）、它每一轮末尾说的话（没找到依据的几句标出来；退回去重说的那一版不放）。
+存下来的网页（errand.page）、命令的输出不进这一篇：输出写着在哪条记录里。
+这一篇会给秘书看：里面的字出自哪里、发不发得了云端，看 consent.py 的 _quoted。
 种类写 errand.doc，ext_id 是这件事的编号，seq 是它最后一条记录（get_record 按它取回整篇）。全文、向量、扫名字三个投影器碰到它的
 任何一条记录就把这一篇重做一遍。
 有一条记录写不出来（缺一样、类型不对）：这一篇里没有它，别的照写；错记在它自己上（indexed）。
@@ -11,6 +13,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from psycopg import Connection, Cursor
@@ -18,7 +21,13 @@ from psycopg import Connection, Cursor
 from . import note_error
 
 SOURCE, SAID, STEP, RUN, DOC = "mac:errand", "errand.said", "errand.step", "errand.run", "errand.doc"
-PAGE, NEEDS, VERDICT, CONSULT = "errand.page", "errand.needs", "errand.verdict", "errand.ask"
+PAGE, NEEDS, VERDICT, CONSULT, REPLY = "errand.page", "errand.needs", "errand.verdict", "errand.ask", "errand.reply"
+# 做的这一下是哪一类（kind，关卡认的）。改不回的在前。只用来告诉他，看不出的是 null
+KINDS = {"pay": "付钱", "submit": "提交", "send": "发送", "delete": "删除", "agree": "同意条款", "sign": "签名", "register": "注册", "upload": "上传", "login": "登录", "command": "跑命令"}
+FINAL = ("pay", "submit", "send", "delete", "agree", "sign", "register")      # 做了就改不回的
+USUAL = {"upload": "upload", "password": "login", "answer": None, "run": "command"}      # 这几种动作一定告诉他，平常是哪一类
+FROM = {"chrome": "用的是 Chrome 存着的", "typed": "用的是你在对话里打的", "keychain": "用的是钥匙串里存着的", "asked": "你当场输的", "new": "新生成的，存进了钥匙串"}
+FOUND = {"run": "命令的输出里", "read_file": "文件里", "grep_search": "文件里"}      # 查到的原文在哪（cites 的 found：工具名）；别的几样查的都是总账
 STATUS = {"satisfied": "办到了", "unmet": "没办到", "unknown": "看不出"}
 PASTE = re.compile(r"\[Pasted Content \d+ chars\](?: #\d+)?")      # 他贴进来的一大段，在 typed 里只剩这个占位
 
@@ -33,22 +42,77 @@ def name(p: dict) -> str:
     return f"{p['group']} / {p['on']}" if p.get("group") else p["on"] or "（没写字的按钮）"
 
 
+def half(p: dict) -> str:
+    """做了，可是不能当成办成了的，补一句。"""
+    if p.get("running"):
+        return "（到最后看的时候还在跑）"
+    return ("（做成没有不知道）" if p.get("late") else "（网页看着没变）" if p.get("changed") is False else "（网页上没看到它的名字）" if not p.get("shown", True)
+            else "（没拿到退出码）" if p.get("exit", 0) is None else "") + "（填完网页自己走了）" * bool(p.get("left"))
+
+
+def button(p: dict) -> str:
+    """按的那一个，和按了以后怎样。"""
+    return (p["on"] or "没写字的按钮") + half(p)
+
+
+def got(p: dict) -> str:
+    """按了以后下载下来的文件。"""
+    return f"，下载了 {p['download']['path']}（{p['download']['bytes']} 字节）" if p.get("download") else ""
+
+
 def did(p: dict) -> str:
-    """打开、填、点的这一下，一句。"""
-    half = "（做成没有不知道）" * bool(p.get("late")) + "（填完网页自己走了）" * bool(p.get("left"))
-    if p["do"] == "open":
-        return f"打开 {p['url']}{half}"
-    if p["do"] == "click":
-        return (f"按「{p['on']}」" if p["on"] else "按那个没写字的按钮") + half
-    return {"勾上": f"勾上「{name(p)}」", "不勾": f"不勾「{name(p)}」"}.get(p["value"], f"「{name(p)}」填「{p['value']}」") + half
+    """做的这一下，一句。"""
+    match p["do"]:
+        case "open":
+            return f"打开 {p['url']}{half(p)}"
+        case "click":
+            return (f"按「{p['on']}」" if p["on"] else "按那个没写字的按钮") + half(p) + got(p)
+        case "upload":
+            return f"把 {p['path']} 传到「{name(p)}」" + (f"（{p['bytes']} 字节）" if "bytes" in p else "") + half(p)
+        case "password":
+            return f"在「{name(p)}」填密码（" + "，".join(x for x in (p.get("account") and f"账号 {p['account']}", FROM.get(p.get("from"))) if x) + "）" + half(p)
+        case "answer":
+            return f"网页弹出「{p['message']}」，点{'确定' if p['ok'] else '取消'}{half(p)}"
+        case "run":
+            return f"跑命令 {p['command']}" + (f"（退出码 {p['exit']}）" if p.get("exit") is not None else "") + half(p)
+    return {"勾上": f"勾上「{name(p)}」", "不勾": f"不勾「{name(p)}」"}.get(p["value"], f"「{name(p)}」填「{p['value']}」") + half(p)
+
+
+def alone(p: dict) -> bool:
+    """没停下来问就做了、要告诉他的：认得出是哪一类的，传文件、填密码、点网页弹的框、跑命令，拦过一次它坚持要点、要打开的。
+    secretary/errands.py 的 WAITING 里用 SQL 写了同样的一句。"""
+    return p["state"] == "done" and not p["why"] and bool(p.get("kind") or p["do"] in USUAL or p["do"] != "fill" and p.get("insisted"))
+
+
+def sort(p: dict) -> str | None:
+    """做的这一下算哪一类。网页弹的框点了取消的，什么都没做成，哪一类都不算。"""
+    return None if p.get("ok") is False else p.get("kind") or USUAL.get(p["do"])
+
+
+def what(p: dict) -> str:
+    """它自己做的一下，带上是哪一类（看动作就知道的不写）。"""
+    kind = sort(p)
+    return did(p) + (f"（{KINDS[kind]}）" if kind and kind != USUAL.get(p["do"]) else "")
+
+
+def marks(p: dict) -> str:
+    """关卡放行时看出来的、拦过一次它坚持的、在他没提过的网站上填的，接在依据后面。"""
+    return (f"；{p['note']}" if p.get("note") else "") + (f"；先拦过一次（{p['insisted'].removeprefix('没做：')}），它坚持" if p.get("insisted") else "") + "；这个网站你没提过" * bool(p.get("stranger"))
+
+
+def reason(p: dict, offset_min: int) -> str:
+    """它自己做的一下，凭什么：命令写为什么跑，填的一格写取自哪里。"""
+    why = f"；为什么跑：{p['for']}" if p.get("for") else "" if p["do"] != "fill" else f"；它的理由：{p['source']}" if p["basis"] == "guess" else f"；填的取自{basis(p, offset_min)}"
+    return "它自己做的，没停下来问你" + why + marks(p)
 
 
 def place(kind: str, p: dict) -> str:
     """一条记录是这件事的哪一处，给人看的（不写填的是什么）。"""
     if kind == STEP:
         p = {"do": None, "on": None, "url": None, "value": None, **p}
-        return f"填「{name(p)}」" if p["do"] == "fill" else did(p)
-    return {SAID: "你说的话", PAGE: "存下的网页", NEEDS: "从你的话里拆出的要求", VERDICT: "办完了没有的判定", CONSULT: "问 Gemini 的难题"}.get(kind, kind)
+        return {"fill": f"填「{name(p)}」", "upload": f"传到「{name(p)}」的文件", "password": f"「{name(p)}」填的密码", "answer": "网页弹的一个框",
+                "run": "跑的一条命令"}.get(p["do"]) or did({**p, "download": None})
+    return {SAID: "你说的话", PAGE: "存下的网页", NEEDS: "从你的话里拆出的要求", VERDICT: "办完了没有的判定", CONSULT: "问 Gemini 的难题", REPLY: "它说的话"}.get(kind, kind)
 
 
 def basis(p: dict, offset_min: int) -> str:
@@ -57,16 +121,38 @@ def basis(p: dict, offset_min: int) -> str:
     if p["basis"] == "guess":
         return ("照 Gemini 的说法：" if p.get("gemini") else "没找到依据，我猜的：") + p["source"] + cut
     how = f"；推出来的：{p['how']}" if p.get("how") else "" if p["exact"] or cut else "；那里没有一模一样的字，是推出来的"
-    return "、".join(dict.fromkeys(cited(c, offset_min) for c in p["cites"])) + (f"；说的是{p['whose']}" if p.get("whose") else "") + how + cut
+    return ("、".join(dict.fromkeys(cited(c, offset_min) for c in p["cites"])) or f"它说的出处「{p['source']}」") + (f"；说的是{p['whose']}" if p.get("whose") else "") + how + cut
 
 
 def cited(c: dict, offset_min: int) -> str:
     """关卡找到的一处原文。"""
+    if "found" in c:
+        return f"{FOUND.get(c['found'], '你的记录里')}查到的「{c['line']}」" + (f"（{c['of']}）" if c.get("of") else "") + (f"（记录 {c['seq']}）" if c.get("seq") else "")
     if "id" in c:
         return ("“关于我”里的 " if c["id"].startswith("f") else "你的习惯 ") + f"{c['id']}「{c['line']}」"
     if "t_ms" in c:
-        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000, timezone(timedelta(minutes=offset_min))):%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」"
+        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000, timezone(timedelta(minutes=offset_min))):%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」" + (f"，答的是「{c['asked']}」" if c.get("asked") else "")
     return f"网页上写的「{c['line']}」"
+
+
+def loose(p: dict) -> bool:
+    """没问就按了、关卡没认出是哪一类的一下（下一步、展开，也可能是交）。没有 kind 这一项的是以前的：那时认不出的都停下来问过。"""
+    return p["do"] == "click" and p["state"] == "done" and not p["why"] and "kind" in p and not alone(p)
+
+
+def others(ps: list[dict]) -> str:
+    """认不出是哪一类的几下（loose），一句。"""
+    return "还按过，没认出是交、发、删这几类的：" + "、".join(x + f" {n} 次" * (n > 1) for x, n in Counter(f"「{button(p)}」{got(p)}" for p in ps).items())
+
+
+def hanging(p: dict) -> bool:
+    """放行了、问了他，还没有下文的一下：正在做，或者做到一半断了（断电、程序没了），下次起 ./do 关卡才补记。以前的（没有 kind）不说。"""
+    return "kind" in p and p["state"] in ("doing", "asking") and p["do"] != "open"
+
+
+def halfway(ps: list[dict]) -> str:
+    """还没有下文的几下（hanging），一句。"""
+    return "做到一半、还没有下文的：" + "、".join(place(STEP, p) + "（停下来问过你）" * (p["state"] == "asking") for p in ps)
 
 
 def answered(p: dict) -> str:
@@ -89,8 +175,8 @@ def verdict(p: dict) -> dict:
 
 
 def gist(v: dict) -> str:
-    """结论一句：办完了；没办完，差：…；要你看：…。"""
-    return {"办完了": "办完了", "没办完": "没办完，差：" + "；".join(v["missing"])}.get(v["verdict"], "要你看：" + "；".join(v["missing"] + v["why"]))
+    """结论一句：办完了；没办完，差：…；填好了，等你说交；要你看：…。"""
+    return {"办完了": "办完了", "没办完": "没办完，差：" + "；".join(v["missing"]), "等你说交": "填好了，等你说交（" + "；".join(v["why"]) + "）"}.get(v["verdict"], "要你看：" + "；".join(v["missing"] + v["why"]))
 
 
 def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]]:
@@ -113,7 +199,7 @@ def _docs(cur: Cursor | Connection, ids: list[str]) -> tuple[list[tuple[dict, st
     for r in cur.execute(
             "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, tz_offset_min, gone, payload FROM records WHERE source_id = %s"
             " AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY kind, ext_id, t_captured DESC, seq DESC) r"
-            " WHERE NOT gone ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT], sorted(ids))):
+            " WHERE NOT gone ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT, REPLY], sorted(ids))):
         try:
             _write([r])
         except Exception as e:  # noqa: BLE001 —— 只算字，不碰别的：出什么错都是这条的内容不对
@@ -131,16 +217,20 @@ def _write(rs: list[dict]) -> tuple[str, str]:
     for r in rs:
         if r["kind"] == STEP and r["payload"]["do"] == "fill" and r["payload"]["state"] == "done":
             cells.setdefault(r["payload"]["cell"], []).append(r)
-    filled = [did(p) + f"（{basis(p, c[-1]['tz_offset_min'])}" + "".join(f"；先填过「{r['payload']['value']}」" for r in c[:-1] if r["payload"]["value"] != p["value"]) + "）"
-              for c in cells.values() for p in [c[-1]["payload"]]]
+    filled = [did(p) + f"（{basis(p, c[-1]['tz_offset_min'])}{marks(p)}" + "".join(f"；先填过「{r['payload']['value']}」" for r in c[:-1] if r["payload"]["value"] != p["value"]) + "）"
+              for c in cells.values() for p in [c[-1]["payload"]] if not alone(p)]
     said = [(f"（它问：{p['asked']}）" if p.get("asked") else "") + p["said"] + "（它干活时插进来的，没当依据）" * bool(p.get("loose")) for r in rs if r["kind"] == SAID for p in [r["payload"]]]
     asked = [f"{did(p)}：{answered(p)}" for p in steps if p["why"] and p["state"] in ("done", "refused", "failed")]
+    own = [f"{what(p)}：{reason(p, r['tz_offset_min'])}" + f"；输出在记录 {r['seq']}" * bool(p.get("output")) for r in rs if r["kind"] == STEP for p in [r["payload"]]
+           if alone(p) and (p["do"] != "fill" or r is cells[p["cell"]][-1])]
+    own += [f(rest) for f, which in ((others, loose), (halfway, hanging)) if (rest := [p for p in steps if which(p)])]
+    replied = [p["reply"] + "".join(f"\n（没找到依据：「{x['claim']}」，{x['why']}）" for x in p["unfounded"]) for r in rs if r["kind"] == REPLY for p in [r["payload"]]]
     gemini = [f"问：{p['question']}\n" + (f"答：{p['answer']}" if p["state"] == "done" else consulted(p)) for r in rs if r["kind"] == CONSULT for p in [r["payload"]]]
     last = next((r["payload"] for r in rs if r["kind"] == VERDICT), None)
     judged = [f"{gist(verdict(last))}（做了 {last['upto']['steps']} 步以后判的）",
               *(f"{x['id']} {x['text']}：{STATUS[x['status']]}，{x['reason']}" for x in last["requirements"])] if last else []
-    out = [(head, lines) for head, lines in (("你说的：", said), ("办完了没有：", judged), ("填的：", filled),
-                                            ("停下来问过你的：", asked), ("难题问过 Gemini 的：", gemini)) if lines]
+    out = [(head, lines) for head, lines in (("你说的：", said), ("办完了没有：", judged), ("它自己做的：", own), ("填的：", filled),
+                                            ("停下来问过你的：", asked), ("难题问过 Gemini 的：", gemini), ("它说的：", replied)) if lines]
     return " ".join(x for x in ("办事", uniq("site"), uniq("title")) if x), "\n".join("\n".join([head, *lines]) for head, lines in out)
 
 

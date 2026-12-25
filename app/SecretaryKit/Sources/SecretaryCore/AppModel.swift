@@ -96,6 +96,8 @@ public final class AppModel {
     @ObservationIgnored public var syncWait = 50
     /// 同步出错后隔多久再连。
     @ObservationIgnored public var retryAfter: Duration = .seconds(10)
+    /// 一直连着的话，隔多久再说一次 hello（对时间、拿新的钥匙）。
+    @ObservationIgnored var helloEvery: Duration = .seconds(24 * 3600)
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var followers: [UUID: Follower] = [:]
     /// 正开着用（iPhone 在前台；Mac 一直是）。
@@ -347,7 +349,9 @@ public final class AppModel {
                 // hello 通了就算连上：之后的长轮询一等就是 50 秒。
                 connection = .online
                 Task { await sendUnsentPush() }
-                while !Task.isCancelled {
+                // 隔一阵回到上面再说一次 hello：Mac 的钥匙每 30 天换一把，新的只从 hello 里来。
+                let again = ContinuousClock.now + helloEvery
+                while !Task.isCancelled, .now < again {
                     try await syncOnce(wait: syncWait)
                 }
             } catch is CancellationError {
@@ -487,7 +491,7 @@ public final class AppModel {
         }
         let message = Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
                               role: .user, proactive: false, text: text, createdMs: Clock.nowMs,
-                              deviceID: pairing?.deviceID, turn: nil)
+                              deviceID: pairing?.deviceID, turn: nil, tz: TimeZone.current.identifier)
         // 先落盘再发：发到一半 App 没了，下次打开它还在，能再发。
         cache.add(unsent: message)
         save()
@@ -520,7 +524,7 @@ public final class AppModel {
     private func start(_ message: Message) {
         live[message.conversationID] = LiveTurn(questionID: message.id)
         let request = SendRequest(conversationID: message.conversationID, messageID: message.id, text: message.text,
-                                  tz: TimeZone.current.identifier, writtenMs: message.createdMs)
+                                  tz: message.tz, writtenMs: message.createdMs)
         follow(client.send(request), in: message.conversationID, question: message.id)
     }
 
@@ -757,7 +761,7 @@ public final class AppModel {
         try await patch(reminder, .cancelled(reason: reason?.isEmpty == false ? reason : nil))
     }
 
-    /// 重复的提醒跳过下一次（这次提前做了）。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
+    /// 重复的提醒跳过下一次。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
     public func skipNext(_ reminder: Reminder) async throws {
         try await patch(reminder, .skipNext(dueMs: reminder.dueMs))
     }
