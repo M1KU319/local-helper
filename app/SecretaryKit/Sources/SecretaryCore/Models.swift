@@ -485,7 +485,7 @@ public struct Errand: Codable, Sendable, Hashable, Identifiable {
 
 /// 办的一件事办完了没有（接口 3.9）：`./do` 每一轮末尾对着存下的网页逐条判，按死规矩定结论。
 public struct ErrandVerdict: Codable, Sendable, Hashable {
-    /// 「办完了」「没办完」「要你看」。
+    /// 「办完了」「没办完」「要你看」「等你说交」（填好了，他说过先别交）。
     public var verdict: String
     /// 没办完：差的那几条；要你看：看不出的那几条。
     public var missing: [String]

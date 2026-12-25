@@ -259,45 +259,70 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 
 ### 办事（由 `./do` 的关卡 `errand/gate.py` 产生）
 
-来源 `mac:errand`。一件事的编号是开始的时刻（`2026-12-20-153012`），`ext_id` 都以它开头。走 `PUT /v1/batches/…`，用搬运器的令牌。先记，记进去了才做；`t_event_ms` 是那一步开始的时刻，`t_captured_ms` 是写这一版的时刻。
+来源 `mac:errand`。一件事的编号是开始的时刻加那个窗口的进程号（`2026-12-20-153012-4711`），`ext_id` 都以它开头。走 `PUT /v1/batches/…`，用搬运器的令牌。先记，记进去了才做。存着的密码、密钥进总账以前抹掉，他在对话里打的密码写成「〔密码〕」。`t_event_ms` 是那一步开始的时刻，`t_captured_ms` 是写这一版的时刻，一定比同一条的上一版晚：电脑的钟往回拨过，就是上一版加 1 毫秒。
 
 | kind | `ext_id` | 什么时候写 | `payload` |
 |---|---|---|---|
-| `errand.said` | `<编号>/s<第几句>` | 他说了一句 | `session`、`turn`、`said`（全文，贴进来的也在内）、`typed`（他自己敲的，贴进来的一大段是一个占位） |
-| `errand.step` | `<编号>/<这次调用的编号>` | 打开、填一格、点一下，走一步写一版 | 见下 |
+| `errand.said` | `<编号>/s<第几句>` | 他说了一句 | `session`、`turn`、`said`（全文，贴进来的也在内）、`typed`（他自己敲的；贴进来的一大段是一个占位，认出是他自己写好的吩咐、资料的，是原文）、`loose`（只有 2026-12-24 以前的记录里有，`true`：它干活时插进来的，那时不算他的话）、`asked`（它停下来时最后说的那段话，他这一句紧接着它；中间按了停、清了对话的没有这一项） |
+| `errand.step` | `<编号>/<这次调用的编号>` | 动手的每一下（打开、填、点、传文件、填密码、点网页弹的框、跑命令），走一步写一版 | 见下 |
 | `errand.page` | `<编号>/o<第几步>` | 打开、看、填、点做完以后，存下当时的网页 | 见下 |
-| `errand.needs` | `<编号>/needs` | 这一轮末尾，他说了新的话就拆一遍要求，写新的一版 | `submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求；他改过主意的格，提示词里带上改前改后，从 `errand.step` 里看得到）、`said`（用到他的第几句）、`model`、`prompt`、`error`（没拆成的原因） |
-| `errand.verdict` | `<编号>/verdict` | 这一轮末尾判办完了没有，结论变了写新的一版；中途退出的，结束时不叫模型再判一版 | 见下 |
+| `errand.needs` | `<编号>/needs` | 他说了新的话，在后台拆一遍要求，写新的一版；它查办完了没有（`check`）时还没拆好的，那时拆 | `form`（办的是不是交一张表、一份申请、一个预约、一单；看不出、没拆成是 `null`，以前写的没有）、`form_said`（他说到它的原话）、`submit`（要不要交上去：他明说了不用交才是 `false`；没拆成是 `null`）、`hold`（他让晚点再交的原话）、`no_submit`（他说不用交的原话）、`needs`（本机模型从他的话里拆的要求，`[{text, said}]`，`said` 是他第几句要的，改过的是最后改的那句，2026-12-24 以前写的是一列字；他改过主意的格、他是在答它问的哪句话，提示词里都带上）、`said`（用到他的第几句，`loose` 的不用）、`model`、`prompt`、`error`（没拆成的原因） |
+| `errand.verdict` | `<编号>/verdict` | 它叫 `check` 时判办完了没有，结论变了写新的一版；动过手没查的一轮末尾、中途退出的，不叫模型判一版；没有要办的事的不写 | 见下 |
+| `errand.reply` | `<编号>/a<第几次>` | 它每一轮末尾说的话 | `session`、`turn`、`reply`（原话）、`unfounded`（没找到依据、又要紧的几句，`[{claim, why}]`：说做不到拿不出依据、说做了没做的、和记录或者网页写着的相反）、`unsourced`（只是没查到出处的几句，同上；没给他看）、`told`（程序接在后面、他看到的那几行；没有是空的）、`prompt`（查这段话用的提示词，没查是 `null`）、`error`（没查成的原因）。先记原话再查，查完写同一条的新一版 |
 | `errand.ask` | `<编号>/g<第几次>` | 难题问 Gemini，走一步写一版，发出去以前一定写过一版 | 见下 |
 | `errand.run` | `<编号>` | 办完 | `state`（`over`）、`reason`（怎么结束的） |
 
+每一条的 `payload` 都有 `read`：从上一条记录到这一条之间，它查到过什么，只写编号和路径，不写内容。没查过是 `[]`，不省掉。同一个 `ext_id` 的后一版带上前一版的。写法（`errand/read.py`）：
+
+| 写法 | 是什么 |
+|---|---|
+| `f3`、`h1` | 记住的事 |
+| `r71` | 总账里的一条：搜到的每一条、打开看的那一条 |
+| `r250-270` | 屏幕时间线一段里的几帧，看到的是哪个 App、哪个窗口和描述 |
+| `screen:<从>/<到>` | 这段时间的总结，它没有编号；没写到几点的，后面空着 |
+| `file:<全路径>` | 本机的一个文件、一个文件夹（在里面搜、列出来的也是） |
+| `run:<这次调用的编号>` | 说不清：这条命令读了哪些文件认不出来。命令在 `errand.step` 的 `<编号>/<这次调用的编号>` 里 |
+
+命令只有几样看得出读了什么：`cat`、`ls`、`head` 这类只是看的，文件又写着全路径的；别的一律是 `run:`。太长、中间截掉了的结果，截掉的那些没看到，不写。
+
 `errand.step` 的 `payload`：
 
-- `do`：`open`、`fill`、`click`。`state`：`doing`（放行了）、`asking`（停下来问了）→ `done`、`refused`（他没点头，`answer` 是他接着说的那句）、`failed`（`error`）；`denied` 是关卡拦下的，不带填的值。
-- 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`cell`（同一格的记号，填过几次都一样）。
-- 填的：`value`、`basis`（`said`、`about_me`、`habit`、`page`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文）、`exact`（值原样在原文里是 `true`，推出来的是 `false`）、`how`（怎么推的，推出来、翻译过来的才有）。`basis` 是关卡认定的：模型写 `guess`、`source` 里却有真编号或者引了他的原话，记成那一种；都没有的，和值里有数、引的那几处里却没有数的，是 `guess`。
-- 问的：`why`（当时给他看的清单；没停下来问是 `null`）、`new_site`（要去他没点过名的哪个网站）。
+- `do`：`open`、`fill`、`click`、`upload`、`password`、`answer`（网页弹的框）、`run`。`state`：`doing`（放行了）、`asking`（停下来问了）→ `done`、`refused`（他没点头，`answer` 是他接着说的那句）、`failed`（`error`）；`done` 带着 `late`（`true`）的，做成没有不知道（网页一直没回话，或者动过网页以后停了、报错了）；填的一格带着 `left`（`true`）的，填完网页自己走了，可能就此交上去了；`denied` 是关卡拦下的，不带填的值。
+- 在哪：`url`、`site`、`title`（网页的标题）、`page`（这一页的大标题）、`group`（哪一组）、`on`（哪一格、哪个按钮）、`form`（点的在一张表单里：`method` 是网页写着怎么交，没写、按钮自己不交的是 `null`；`host` 是交到哪个网站；不在表单里是 `null`）、`cell`（同一格的记号，填过几次都一样）。
+- 填的：`value`（填上以后网站上的值）、`typed`（打进去的；网页把它截短了、换成别的了才有，这时 `exact` 是 `false`）、`basis`（`said`、`about_me`、`habit`、`page`、`found`、`guess`）、`source`（模型说的出处；猜的是为什么这么猜）、`cites`（关卡找到的原文：`line` 是他说的那一整句、记着的那一整条，他那一句太长的两头截掉；`words` 是模型引的那几个字，引的就是整句的没有；他答的是「可以」、值写在问他的那句里的，`asked` 是问他的那一小句）、`exact`（值原样在原文里是 `true`，推出来的是 `false`）、`how`（怎么推的，推出来、翻译过来的才有）、`whose`（依据说的是别人、这一格又没说是问别人的才有：他话里的那个称呼；替别人办的事上说的是他自己，写「你自己」）。`basis` 是关卡认定的：模型写 `guess`、`source` 里却有真编号或者引了他的原话，记成那一种；都没有的，和值里有数、引的那几处里却没有数的，是 `guess`。
+- 查到的（`basis` 是 `found`）：`cites` 里是 `{found, seq, line, of}`，`found` 是哪个工具查到的（`search`、`get_record`、`read_file`、`run`……），`seq` 是总账里哪一条（认得出才有），`line` 是原文，`of` 是那一条的时间、App、窗口、谁发的（总账里查到的才有）。
+- 问的：`why`（当时弹框给他看的；没停下来问过是 `null`，不能当成他点了头）、`new_site`（以前的：要去他没点过名的哪个网站）。
+- 哪一类：`kind` 是 `pay` 付钱、`submit` 提交、`send` 发送、`delete` 删除、`agree` 同意条款、`sign` 签名、`register` 注册、`upload` 上传、`login` 登录、`command` 命令，看不出的是 `null`。只用来事后告诉他。`note`：放行时看出来的（「从图里看的」）；`insisted`：先拦过一次、它坚持要做的，当时拦它的话；`stranger`（`true`）：他没提过的网站。前三样每一步都有，没有的是 `null`；2026-12-24 以前写的没有这几项。
 - `errand`、`session`、`turn`、`model`、`prompt`（提示词的版本）。
+- 各种动作自己的：
+
+| `do` | 多的 |
+|---|---|
+| `click` | 做完：`changed`（网页变了没有）、`download`（`null`，或者 `{path, bytes}`） |
+| `upload` | `path`；做完：`bytes`、`sha256`、`shown`（网页上显示的文件名） |
+| `password` | `account`；做完：`from`（`chrome` Chrome 存着的、`typed` 他在对话里打的、`keychain` 钥匙串里的、`asked` 弹框问他的、`new` 新生成的）。密码本身不记 |
+| `answer` | `message`（框里的话）、`ok`（点的确定还是取消） |
+| `run` | `command`、`for`（为什么跑）；做完：`exit`（退出码，没拿到是 `null`）、`ms`、`running`（最后看的时候还在跑）、`output`（最多 4,000 字）。`url`、`title`、`page` 是 `null` |
 
 `errand.ask` 的 `payload`（`errand/expert.py`）：
 
 - `question`：模型写的问话（真名）。`state`：`doing`（在换代号、在问）、`asking`（停下来问他了）→ `done`、`failed`（没问到，`error`）、`denied`（程序没让发，`why`）、`refused`（他没点头，`answered` 是他接着说的那句）。`sent`：真发出去了是 `true`。
-- 发出去的：`outgoing`（`model`、`text`：换过代号的全文，前面一段固定的话在内）、`codes`（代号对照）、`removed`、`caught`、`scan`（本机模型两次各列了哪些名字、最后一次换了什么）、`sensitive`（认出的私事、照哪条规矩、发不发，和 `gateway.turn` 的一样）、`prompts`（几份提示词的版本）。
+- 发出去的：`outgoing`（`model`、`text`：换过代号的全文，前面一段固定的话在内）、`codes`（代号对照）、`removed`、`caught`、`scan`（本机模型两次各列了哪些名字、最后一次换了什么）、`sensitive`（认出的私事、照哪条授权、发不发，和 `gateway.turn` 的一样）、`stay`（为什么先停下来给他看，一句，几条用「；」连着；不用停是 `null`）、`kept`（别往外说的一查：`prompt`、`of` 比了几句、`told` 说到的是总账里哪几条、`odd` 没认出来的原因）、`unread`（没读成的文件）、`prompts`（几份提示词的版本）。
 - 回来的：`answer_raw`（带代号的）、`answer`（换回真名的）、`took_ms`。`net`：`agy` 这一次要连的几台，`connected`（连了）、`refused`（没让它连）、`failed`（名单上的，没连上）。
 - `errand`、`session`、`turn`、`model`、`prompt`：同 `errand.step`。
 
 `errand.step` 照 Gemini 说的填的那一格另有 `gemini`（是哪几次问的，`["g1"]`），`basis` 一定是 `guess`。
 
-`errand.page` 的 `payload`：`n`（第几步：这次对话里打开、看、填、点的每一次调用按先后编号，被拦下的也占号）、`step`（那次调用的编号，`errand.step` 是 `<编号>/<step>`；看没有 `errand.step`）、`do`、`url`、`title`、`page`、`shown`（工具回给模型的那段：整页，或者「某格现在是什么」）、`words`（页面上的字，不含格子里的值；工具回的是整页才有，不然是 `null`）。
+`errand.page` 的 `payload`：`n`（第几步：这次对话里打开、看、滚、填、点、按键的每一次调用按先后编号，被拦下的也占号）、`step`（那次调用的编号，`errand.step` 是 `<编号>/<step>`；看没有 `errand.step`）、`do`、`url`、`title`、`page`、`shown`（工具回给模型的那段：整页，或者「某格现在是什么」）、`words`（页面上的字，不含格子里的值；工具回的是整页才有，不然是 `null`）、`more`（这一页还有没给它看的：`{down, shut}`，能往下滚的几处、没点开的几处；2026-12-24 以前写的没有）。
 
 `errand.verdict` 的 `payload`（`errand/check.py`，照英伟达 NOCA 的做法）：
 
-- `verdict`：`办完了`、`没办完`、`要你看`。`missing`：没办完时是差的那几条，要你看时是看不出的那几条。`why`：要求以外让人拿不准的（本机模型连不上、判了 3 次回答都不能用、有一步做没做成不知道、交上以后又按了改不回的、要求没拆成）。
-- `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`evidence`（`[{step, obs}]`：哪一步做的，哪一页看得到）。
-- `told`：给他看的那段话，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后第 6 步按「打印回执」，网页弹了一个框（「…」），你看一眼」）。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
-- `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：3 次都不能用）；没叫是 `null`。`session`、`turn`：哪一轮末尾判的，结束时补的是 `null`。
+- `verdict`：`办完了`、`没办完`、`要你看`、`等你说交`（别的都办到了，只差交上去，他说过先别交）。`missing`：没办完时是差的那几条，要你看时是看不出的那几条；没交的，只写交上去那一条，不另写确认页和告诉他。`why`：等他说交时是他的原话；别的时候是要求以外让人拿不准的（本机模型连不上、有一条判了 3 次都不能用、有一步做没做成不知道、交上以后又按了改不回的、要求没拆成、有一句没记下来）。
+- `requirements`：逐条，`id`（`r1`、`r2`……，程序的几条在前）、`text`、`by`（`program`、`model`）、`check`（程序那几条是哪一种：`fields`、`same`（核对页上的和填的一样，后面的页上写出了填过的格才有）、`submit`、`confirm`、`tell`）、`said`（他第几句要的，程序的那几条没有这一项；第 2 句起要的，只在他说以前看得到的不算办到）、`status`（`satisfied`、`unmet`、`unknown`）、`reason`、`asks`（没办到、只差他一句话的：它最后那段话里问他的那几个字；问的不是一样东西的是空的，别的没有这一项）、`evidence`（`[{step, obs, quote}]`：哪一步做的，哪一处看得到：网页、命令的输出、文件、他说的话，引的是哪几个字；程序判的没有 `quote`）。
+- `told`：结论写给他看的那几行，第一行就是结论（「办完了。」「没办完。差：…」「要你看：…」）；交上以后做没做成不知道、不要紧的几步各写一行（「交完以后按「打印回执」，网页弹了一个框（「…」），你看一眼」）。一直开着、算办到了的命令一行（「还开着，退出 ./do 就关」）；中途退出、他最后那句还没拆成要求的一行（「你最后说的「…」还没来得及做。」）。里面没有第几步、`o4` 这样的编号，写的是做了什么、哪个网站的哪一页；`reason` 里有。`upto`：判到第几步（`steps`）、他的第几句（`said`）。
+- `judge`：叫本机模型判的那一次（`model`、`prompt`、`tries`、`errors`：每次回答不能用的原因，`failed`：有几条 3 次都不能用，那几条是 `unknown`）；没叫是 `null`。`report`：问本机模型那一页是不是说办成了的最后一次（`prompt`、`page`：第几步的网页、`answer`：两问的回答，`short` 是差在哪、`quote`：查得过的那一句，没有是 `null`、`error`）；没问是 `null`。`session`、`turn`：哪一轮判的，结束时补的是 `null`。
 
-这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页不进这一篇）。决定、更正由秘书入口从这里读出来写。
+这些记录一条一条不进检索；投影器把一件事写成一篇（`errand.doc`，`local_helper/projections/errand.py`；存下的网页、命令的输出不进这一篇，输出写着在哪条记录里；缺了一样、类型不对写不出来的那一条不在这一篇里，错记在它自己上）。决定、更正由秘书入口从这里读出来写。
 
 ### 新增一种数据
 
