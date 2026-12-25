@@ -1849,7 +1849,8 @@ class Hear:
                 continue
             pairs = [old] if old is not None else [e for e in map(now.get, self.near) if e is not None and e["status"] == "active" and e not in again
                                                    and about(it, e, text, self.folk) and not memory.alike(undated(e["line"]), it["line"])]
-            asked = [(e, v) for e in pairs if (v := self._swap(it["line"], e, rec)) is not None]
+            says = period.mark(it["line"], it["begin"].day) if it.get("begin") else it["line"]          # 以后才这样的写上从哪天起：不写，看着像现在就是这样了
+            asked = [(e, v) for e in pairs if (v := self._swap(says, e, rec)) is not None]
             if old is None and len(over := [e for e, v in asked if _shifted(it, e, text, self.folk) and swaps(v, later=it.get("begin") is not None) and whose(it, e, text) == it]) == 1:          # 没指出来，搬了家、换了工作的正好是这一条
                 old, to = over[0], over[0]["id"]
                 asked = [x for x in asked if x[0] is old]
