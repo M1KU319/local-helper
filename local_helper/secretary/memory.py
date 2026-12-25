@@ -264,19 +264,15 @@ def _wrote(conn: Connection, e: dict) -> int:
 
 def _one_each(conn: Connection, cause: dict, t: int) -> list[dict]:
     """在用的习惯里有几条管着同一样（填值时才认出来的、写回来的、撤销别的一条时跟着回来的）：留后写的那条（_wrote，同一刻的比编号），
-    别的标成被它换掉，各写一条决定（只写编号，不引那两句）。哪条先填完不算数。"""
-    out, ways = [], [e for e in habits(conn) if e["rule"]]
-    for k, n in Counter(e["rule"]["kind"] for e in ways).items():
-        if n == 1:
-            continue
-        same = [e for e in ways if e["rule"]["kind"] == k]
-        top = max(same, key=lambda e: (_wrote(conn, e), _num(e["id"])))
-        for old in same:
-            if old is not top:
-                out += [version(old, {"status": "replaced", "replaced_by": top["id"]}, {**cause, "entry": top["id"]}, t), decisions.record(
-                    decisions.REMEMBER, f"习惯 {old['id']} 换成了 {top['id']}", decisions.HABIT, "这两条管着同一样：照后写的那条办",
-                    by=decisions.CODE, conversation_id=None, memory_id=old["id"], detail={"replaced": old["id"]}, t_ms=t,
-                    refs=[{"kind": HABIT, "id": top["id"]}, {"kind": HABIT, "id": old["id"]}])]
+    它换得掉的（rules.over）标成被它换掉，各写一条决定（只写编号，不引那两句）。哪条先填完不算数。"""
+    out, ways, kinds = [], [e for e in habits(conn) if e["rule"]], Counter(e["rule"]["kind"] for e in habits(conn) if e["rule"])
+    ways = sorted((e for e in ways if kinds[e["rule"]["kind"]] > 1), key=lambda e: (_wrote(conn, e), _num(e["id"])), reverse=True)
+    for n, old in enumerate(ways):
+        if top := next((e for e in ways[:n] if rules.over(e["rule"], old["rule"])), None):
+            out += [version(old, {"status": "replaced", "replaced_by": top["id"]}, {**cause, "entry": top["id"]}, t), decisions.record(
+                decisions.REMEMBER, f"习惯 {old['id']} 换成了 {top['id']}", decisions.HABIT, "这两条管着同一样：照后写的那条办",
+                by=decisions.CODE, conversation_id=None, memory_id=old["id"], detail={"replaced": old["id"]}, t_ms=t,
+                refs=[{"kind": HABIT, "id": top["id"]}, {"kind": HABIT, "id": old["id"]}])]
     return out
 
 
@@ -311,7 +307,7 @@ def writing(conn: Connection) -> Iterator[None]:
 def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     """一批写进总账（调用方在 conn.transaction() 里）。写下的一句（新的、改了字的、又说了一遍的）说到“发不发出去”：
     开着的授权在同一个事务里都停下来。填 values、记 hush 的那几版字没变，不算。
-    写的里面有在用的规矩（rule）：程序定的一样只留一条管着（_one_each）。"""
+    写的里面有在用的规矩（rule）：后写的换掉管着同一样的（_one_each）。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     seqs = ledger.append(conn, files.blobs, SERVER, _heirs(conn, recs), files.max_bytes) if recs else []
     ruled = [r["payload"] for r in recs if r["kind"] == HABIT and r["payload"]["status"] == "active" and r["payload"].get("rule")]
@@ -814,7 +810,7 @@ FILL = """下面几句是一个人亲手写进自己的「{title}」文件里的
 VALUE_SCHEMA = {"type": "array", "items": schema(value={"type": "string"}, type={"type": "string", "enum": list(VALUE_TYPES)})}
 FILL_SCHEMA = schema(lines={"type": "array", "items": schema(id={"type": "string"}, values=VALUE_SCHEMA)})
 # 习惯：顺带认它是不是在定程序的那几样（rules.py）
-FILL_HABITS_VERSION = "fill-habits-5"
+FILL_HABITS_VERSION = "fill-habits-6"
 FILL_HABITS = FILL.replace("每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n",
                            "每个写 value 和 type（type 只能是：{types}）。这一条没有就写 []。\n" + rules.ASK.replace("{", "{{").replace("}", "}}")
                            ).replace('"id": "f12"', '"id": "h3"').replace('[{{"value": "王芳", "type": "人物"}}]}}]}}',

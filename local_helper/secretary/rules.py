@@ -4,7 +4,8 @@
   morning    只说了上午的提醒定在几点（默认 9:00）
   afternoon  只说了下午的（默认 15:00）
   evening    只说了晚上的（默认 20:00）
-  hours      主动消息只在几点到几点说（默认 9–21 点，.env 的 LOCAL_HELPER_PROACTIVE_HOURS）
+  hours      主动消息只在几点到几点说（默认 9–21 点，.env 的 LOCAL_HELPER_PROACTIVE_HOURS）。只说了一头的（「九点以后别找我」）只记那一头
+             （end），另一头照说全了的那条习惯，没有就照默认（window）
   daily      每天最多主动说几条（默认 3 条）
   lead       截止的事提前多久提醒（默认：带钟点的提前 1 小时，只说了哪天的提前 1 天；when.py）
   followup   推断的跟进在一天里什么时候问（默认：模型挑的档自带的钟点，when.BUCKETS）。记钟点（at）或时段（part：morning、
@@ -14,8 +15,8 @@
 
 一条习惯记下时（你说的、亲手写的、学来的都一样），本地模型填 values 的那一步顺带看它是不是在定其中一样（remember.py、
 memory.fill）。模型说的不算数，程序自己再把那句话读一遍（read）：整句每个字都用得上、是同一样、多少也一样，才记在这条习惯上（rule）；
-读不准的（反着说、加了条件、没说清上午下午）一律不收，照旧只进提示词。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
-指到那一条；没有才用默认，依据照旧是 self。两条习惯定同一样：新的换掉旧的（memory.append）。
+不许在哪几个钟点找他的（forbids），程序读得出就收，不等模型也这么说；读不准的（反着说、加了条件、没说清上午下午）一律不收，照旧只进提示词。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
+指到那一条；没有才用默认，依据照旧是 self。两条习惯定同一样：新的换掉旧的（over，memory.append）；只说了一头的换不掉说全了的，两条一起管着。
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ ASK = ("- rule：这条做法是不是在定下面其中一样，是就写出来
        "（「早上 8 点」写 \"08:00\"），他没说具体几点就不是这四样；"
        "followup（你自己要回头问他的跟进——不是他让你提醒的——放在一天里什么时候问：说了钟点的 at 写钟点；"
        "只说了上午 / 下午 / 晚上的 at 写 null，part 写 \"上午\"、\"下午\" 或 \"晚上\"）、"
-       "hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22）、daily（每天最多主动给他发几条，n 写条数）、"
+       "hours（主动给他发消息只在几点到几点，start、end 写钟点，如 8 和 22；只说了一头的，另一头写 null：「九点以后别找我」是晚上九点，end 写 21，「早上八点以前别找我」start 写 8）、daily（每天最多主动给他发几条，n 写条数）、"
        "lead（有截止的事提前多久提醒，n 写换成小时的数：「提前一天」写 24，「提前两小时」写 2）。\n")
 ONLY_CLICKS = "发不发云端只认你点的，在 App「发不发云端」里改"
 NONE = {"kind": "none", "at": None, "part": None, "start": None, "end": None, "n": None}
@@ -139,11 +140,33 @@ def _band(t: str) -> tuple[int, int] | None:
     return (a, b) if a != b % 24 else None
 
 
+def _side(t: str, no: bool, only: bool) -> dict | None:
+    """只说了一头的（「晚上九点以后」「8 点前」）→ 那一头：{"end": 21}、{"start": 8}。没说上午下午的，照平常的意思认：别在 6–11 点以后找他，是晚上；别在 5–11 点以前找他、
+    9–11 点以后才找他，是早上；别的（12 点、1 点）说不清：None。别找他的不是整点的，往严里算（「九点半以后别找我」：21 点以后就不找）。
+    可以找他的，只有「以前」这一头的，要有「只」。"""
+    ws = _words(t)
+    if not (m := re.fullmatch("P?C([AB])", phrase.kinds(ws))) or (got := _hour([w.said for w in ws[:-2]], ws[-2].v)) is None:
+        return None
+    (h, rest), late, clear = got, (m[1] == "A") == no, len(ws) == 3 or ws[-2].v.half
+    if not (no or m[1] == "A" or only and clear) or rest and not no:
+        return None
+    if not clear:
+        if h not in (range(6, 12) if late else range(5, 12) if no else range(9, 12)):
+            return None
+        h += 12 * late
+    h += bool(rest) and not late
+    return {"end": h} if late and 12 <= h <= 24 else {"start": h} if not late and 4 <= h <= 12 else None
+
+
 def _hours(m: re.Match) -> dict | None:
-    """主动消息的时段。说的是哪几个钟点别找他的：反过来，剩下的才是能找他的；那一段要盖住半夜（0 点到 5 点），不然剩下的里有半夜（「晚上 10 点到
+    """主动消息的时段；只说了一头的，只有那一头（_side）。说的是哪几个钟点别找他的：反过来，剩下的才是能找他的；那一段要盖住半夜（0 点到 5 点），不然剩下的里有半夜（「晚上 10 点到
     12 点别找我」），不是他的意思，不收。"""
-    no, got = (m["no"] or "") + (m["not"] or ""), _band(m["t"])
-    if got is None or not (m["what"] or m["talk"]) or no and (m["only"] or m["no"] and m["not"]):
+    no = (m["no"] or "") + (m["not"] or "")
+    if not (m["what"] or m["talk"]) or no and (m["only"] or m["no"] and m["not"]):
+        return None
+    if one := _side(m["t"], bool(no), bool(m["only"])):
+        return {"kind": "hours", **one}
+    if (got := _band(m["t"])) is None:
         return None
     a, b = got
     if not no:
@@ -182,30 +205,49 @@ def read(line: str) -> dict | None:
     return _hours(m) if (m := _HOURS.fullmatch(s)) else None
 
 
-def told(text: str) -> list[dict]:
-    """他在对话里说的整段话里定的几样。整段都是这样的话才算（一句里用逗号连着说几样的也行，客气话不算）；还有一截读不出来的：说不准那一截是不是在
+def forbids(line: str) -> bool:
+    """不许在哪几个钟点找他的、只许在哪几个钟点找他的一句。"""
+    m = _HOURS.fullmatch(phrase.norm(line)) if (read(line) or NONE)["kind"] == "hours" else None
+    return m is not None and bool(m["no"] or m["not"] or m["only"])
+
+
+def once(line: str) -> bool:
+    """管得到程序的一句，说的可能只是这一次：「截止前一天提醒我」「跟进改到 9 点」「九点以后再找我」。不许的（forbids）、说清楚是哪一类事的（「没说几点的提醒」「截止的事」「跟进的事」「每天最多」），不会只是这一次。"""
+    s, kind = phrase.norm(line), (read(line) or NONE)["kind"]
+    if kind == "hours":
+        return not forbids(line)
+    return kind == "lead" and not _LEADS.fullmatch(s)["what"] or kind == "followup" and "的" not in s
+
+
+def over(new: dict, old: dict) -> bool:
+    """后写的一样（new）换不换得掉以前的（old）：管的是同一样；主动消息的时段，以前那条说到的几头，后写的都说到了。"""
+    return new["kind"] == old["kind"] and (new["kind"] != "hours" or {*old} <= {*new})
+
+
+def told(text: str) -> list[tuple[str, dict]]:
+    """他在对话里说的整段话里定的几样：[(哪一句，哪一样)]。整段都是这样的话才算（一句里用逗号连着说几样的也行，客气话不算）；还有一截读不出来的：说不准那一截是不是在
     加条件、反悔、转述别人的，一样都不算。同一样说了两个数的（「……8 点。算了，……9 点」）也不算。"""
-    out: dict[str, dict] = {}
+    out: dict[str, tuple[str, dict]] = {}
     for s in re.split(r"(?<=[。!！；;?？])|\n", text):
         got = _several(s)
-        if not got and not ("?" not in s and "？" not in s and _POLITE.fullmatch(s)) or any(out.setdefault(r["kind"], r) != r for r in got):
+        if not got and not ("?" not in s and "？" not in s and _POLITE.fullmatch(s)) or any(out.setdefault(r["kind"], (x, r))[1] != r for x, r in got):
             return []
     return [*out.values()]
 
 
-def _several(s: str) -> list[dict]:
+def _several(s: str) -> list[tuple[str, dict]]:
     if one := read(s):
-        return [one]
+        return [(s, one)]
     for m in re.finditer("[,，]", s[:2 * LONGEST]):
         if (one := read(s[:m.start()])) and (rest := _several(s[m.end():])):
-            return [one, *rest]
+            return [(s[:m.start()], one), *rest]
     return []
 
 
 def within(window: tuple[int, int], hour: int) -> bool:
-    """这个钟点在不在时段里。(22, 2) 是晚上 10 点到第二天 2 点。"""
+    """这个钟点在不在时段里。(22, 2) 是晚上 10 点到第二天 2 点；(12, 12) 是哪个钟点都不行（window）。"""
     a, b = window
-    return a <= hour < b if a < b else hour >= a or hour < b
+    return a <= hour < b if a <= b else hour >= a or hour < b
 
 
 def window_text(window: tuple[int, int]) -> str:
@@ -215,9 +257,14 @@ def window_text(window: tuple[int, int]) -> str:
 
 def check(raw, line: str, said: str | None = None) -> dict | None:
     """这条习惯管着程序的哪一样。模型说是哪一样（raw，也报了多少），程序照这句话自己读（read），两边一样才收；不是这几样、读不准、和模型的
-    对不上：None（这条习惯只进提示词）。said：在对话里说的，他的原话——line 是模型摘的，他原话里也要是这个意思（told）。"""
-    got = read(line) if isinstance(raw, dict) and raw.get("kind") in KINDS else None
-    if got is None or raw["kind"] != got["kind"] or said is not None and got not in told(said):
+    对不上：None（这条习惯只进提示词）。不许在哪几个钟点找他的（forbids），程序读得出就收，不等模型也这么说。
+    said：在对话里说的，他的原话——line 是模型摘的，他原话里也要是这个意思（told）。"""
+    got = read(line)
+    if got is None or said is not None and got not in [r for _, r in told(said)]:
+        return None
+    if forbids(line):
+        return got
+    if not isinstance(raw, dict) or raw.get("kind") != got["kind"]:
         return None
     return got if all(_given(raw, k) == v for k, v in got.items() if k != "kind") else None
 
@@ -238,7 +285,7 @@ def _given(raw: dict, k: str):
     x = raw.get(k)
     if k == "at":
         return str(x).strip().zfill(5)
-    return PART.get(x) if k == "part" else 24 if k == "end" and x == 0 else x
+    return PART.get(x, x) if k == "part" else 24 if k == "end" and x == 0 else x
 
 
 def known(rule: dict | None, line: str) -> dict | None:
@@ -253,7 +300,7 @@ def describe(rule: dict) -> str:
     if kind in CLOCKS:
         return f"以后{WHAT[kind]}定在 {int(rule['at'][:2])}:{rule['at'][3:]}"
     if kind == "hours":
-        return f"以后只在 {window_text((rule['start'], rule['end']))}主动找你"
+        return f"以后只在 {window_text((rule['start'], rule['end']))}主动找你" if len(rule) == 3 else f"以后 {rule['end']} 点以后不主动找你" if "end" in rule else f"以后 {rule['start']} 点以前不主动找你"
     if kind == "lead":
         return f"以后有截止的事提前 {span(rule['n'])}提醒你"
     if kind == "followup":
@@ -301,9 +348,19 @@ def followup(habits: list[dict]) -> tuple[int, int, dict, dict | None] | None:
 
 
 def window(habits: list[dict], default: tuple[int, int]) -> tuple[tuple[int, int], dict | None]:
-    """主动消息的时段：（几点到几点，管着它的习惯；默认的是 None）。"""
-    e = of(habits).get("hours")
-    return ((e["rule"]["start"], e["rule"]["end"]), e) if e else (default, None)
+    """主动消息的时段：（几点到几点，管着它的习惯，几条一起管着的是后记的那条；默认的是 None）。
+    说全了两头的一条打底，没有就是默认的。只说了一头的：打底的是默认的，照他说的；是说全了的一条的，取严的那个（「只在 8 点到 22 点找我」「九点以后别找我」：8–21 点）。
+    对不上的（22 点到 2 点，「九点以后别找我」），没说的那一头用默认的；还对不上（12 点以前、12 点以后都别找）：哪个钟点都不行。"""
+    ways = sorted((e for e in habits if (e.get("rule") or {}).get("kind") == "hours"), key=lambda e: (e["changed_ms"], int(e["id"][1:])))
+    full = next((e["rule"] for e in reversed(ways) if len(e["rule"]) == 3), None)
+    starts, ends = ([e["rule"][k] for e in ways if len(e["rule"]) == 2 and k in e["rule"]] for k in ("start", "end"))
+    a, b = (full["start"], full["end"]) if full else default
+    if starts or ends:
+        a, b = max([*starts, *([a] if full or not starts else [])]), min([*ends, *([b] if full or not ends else [])])
+        if a >= b:
+            a, b = max(starts, default=default[0]), min(ends, default=default[1])
+        b = max(a, b)
+    return (a, b), ways[-1] if ways else None
 
 
 def daily(habits: list[dict], default: int) -> tuple[int, dict | None]:

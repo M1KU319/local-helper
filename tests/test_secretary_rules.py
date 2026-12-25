@@ -38,6 +38,8 @@ READ = {
     "晚上 10 点到早上 8 点别找我": hours(8, 22), "别在晚上10点到早上8点之间找我": hours(8, 22), "每晚10点到早上8点别找我": hours(8, 22),
     "晚上十点以后、早上八点以前别给我发消息": hours(8, 22), "早上八点以前、晚上十点以后别给我发消息": hours(8, 22),
     "晚上 12 点到早上 8 点不要打扰我": hours(8, 24), "22:00到8:00别找我": hours(8, 22),
+    # 只说了一头的
+    "晚上十点以后别发消息": {"kind": "hours", "end": 22}, "早上八点以前别找我": {"kind": "hours", "start": 8}, "只在晚上九点以前找我": {"kind": "hours", "end": 21}, "以后都十点以后再找我": {"kind": "hours", "start": 10},
     # 每天几条
     "每天最多主动找我两次": {"kind": "daily", "n": 2}, "一天最多给我发 3 条消息": {"kind": "daily", "n": 3},
     "每天找我不要超过五次": {"kind": "daily", "n": 5}, "主动消息每天别超过 3 条": {"kind": "daily", "n": 3},
@@ -58,7 +60,7 @@ NOT_READ = [
     # 说的不是那一刻：以前、以后、约数、说不清上午下午、说了两个
     "没说几点的提醒定在早上 8 点以前", "没说几点的提醒定在早上 8 点或者 9 点", "没说几点的提醒从早上 8 点改到 9 点", "没说几点的提醒早一点",
     "没说几点的提醒定在 12 点", "没说几点的提醒定在晚上 12 点", "只说了下午的提醒定在晚上 8 点", "跟进的事都放在晚上八点以后问", "跟进的事傍晚问",
-    "晚上十点以后别发消息", "早上八点以前别找我", "9 点到 10 点找我", "晚上 10 点半以后、早上 8 点以前别找我", "晚上 10 点到 12 点别找我",
+    "三点以后别找我", "晚上九点以前找我", "9 点到 10 点找我", "晚上 10 点半以后、早上 8 点以前别找我", "晚上 10 点到 12 点别找我",
     "早上 8 点到晚上 10 点别找我", "中午 12 点到 2 点别找我",
     # 没有数、数说的是别的
     "一天别找我太多次", "每天找我几次就行", "每天最多找我两三次", "每天最少找我 3 次", "每天最多提醒我 3 次", "每天最多喝 3 杯咖啡",
@@ -83,18 +85,22 @@ def answers():
         for a in range(24):
             for b in range(25):
                 yield {**rules.NONE, "kind": kind, "start": a, "end": b}
+            yield {**rules.NONE, "kind": kind, "start": a}
+            yield {**rules.NONE, "kind": kind, "end": a}
     yield rules.NONE
     yield None
 
 
 @pytest.mark.parametrize("line", [*READ, *NOT_READ])
 def test_whatever_the_model_says_the_rule_means_what_he_said(line, monkeypatch):
-    """不管模型给什么，程序收下的都要和那句话一个意思；模型说对了才收。"""
+    """不管模型给什么，程序收下的都要和那句话一个意思；模型说对了才收。不许在哪几个钟点找他的，程序读得出就收，模型说什么都一样。"""
     want = READ.get(line)
     assert rules.read(line) == want
+    forbids = rules.forbids(line)
     monkeypatch.setattr(rules, "read", lambda _: want)          # 一样的一句不用读几千遍
+    monkeypatch.setattr(rules, "forbids", lambda _: forbids)
     got = [r for a in answers() if (r := rules.check(a, line))]
-    assert got == [want] * len(got) and bool(got) == bool(want)
+    assert got == [want] * len(got) and bool(got) == bool(want) and (not forbids or len(got) == len([*answers()]))
 
 
 def test_the_model_may_write_the_hour_its_own_way():

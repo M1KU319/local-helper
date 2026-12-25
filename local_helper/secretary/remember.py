@@ -15,7 +15,7 @@
     （_in_his_words），后面几步比的、问的都是换好的这一句。
   · 要换掉记着的一条关于他的事，换以前单独问一次本机模型（SWAP_PROMPT，_aimed、_swap）：是他说的意思、是同一样、旧的不对了，才换（swaps）；说该换的，再问一次只是这一次、还是从此就变了（LASTING_PROMPT，_lasting）。程序先比两句说的是谁、是什么（apart），
     对不上的是另外一件，不问。都在拿锁以前问；拿着锁写的时候，旧的那条已经不是问的时候的样子：Stale，从头来。
-  · 管得到程序的习惯（rule），他没说「以后都、每次」（plain.always）：不知道是不是只这一次的，不记，问他（_ordered）。
+  · 管得到程序的习惯（rule），说的可能只是这一次的（rules.once），他又没说「以后都、每次」（plain.always）：不记，问他（_ordered）。「九点以后别找我」这样不许的，当场记。
   · 摘出来的：和已经记着的意思一样（same）：不新建，给那一条写一版，来源换成这一句（删了这个对话还剩以前那一版，
     删了以前那个对话还剩这一版）；和记着的冲突（replaces，「住在伦敦」→「搬到曼城了」）：旧的标成被换掉（replaced，
     留着不删），建新的；别的建新的。每建一条写一条决定记录（remember，依据是你说的）。习惯顺带认它管不管得到程序定的
@@ -61,7 +61,7 @@ from .plain import (JOT, PEOPLE, SOMEONE, WHO, Part, agrees, alone, always, as_w
 from .plain import his as in_his
 from .when import day_time
 
-PROMPT_VERSION = "remember-9"       # remember-9：给它看他前面三次说的（LAST、WHOSE），写上这一句说的是谁；前面没说过的，和 remember-8 一字不差；开 low 思考
+PROMPT_VERSION = "remember-10"      # remember-10：主动消息的时段只说了一头的怎么写（rules.ASK）；开 low 思考
 THINK = "low"
 PROMPT = """你在帮一个人记住他亲口告诉你的、以后一直用得上的事。现在是 {now}（他那边的时间）。
 他这次说的：
@@ -276,7 +276,7 @@ def check(ans: dict, known: dict[str, dict], text: str) -> list[dict]:
         out.append({"kind": kind, "line": line, "values": memory.check_values(x.get("values"), line), "same": same, "replaces": rep,
                     "section": section if section in memory.SECTIONS else "其他" if kind == FACT else None,
                     "rule": (rule := rules.check(x.get("rule"), line, text) if kind == HABIT else None),
-                    "unread": rules.unread(raw, line) if kind == HABIT and rule is None and (raw := x.get("rule") or rules.NONE)["kind"] != "none" else None})
+                    "unread": rules.unread(raw, line) if kind == HABIT and rule is None and ((raw := x.get("rule") or rules.NONE)["kind"] != "none" or rules.forbids(line)) else None})
     return out
 
 
@@ -773,7 +773,7 @@ class Hear:
         不对、又说了对的是什么（correct），或者说到了记着的一件事（mention），也摘；还是没有，他又不是光在问的，单独问一次（worth）。"""
         if not own_words(self.text):
             return
-        self.because = "plan" if plan["remember"] else "words" if WORDS.search(own_words(self.text)) else None
+        self.because = "plan" if plan["remember"] else "words" if WORDS.search(own_words(self.text)) or self._forbidden() else None
         self.thread = threading.Thread(target=self.run, name=f"remember {self.conv}/{self.turn}", daemon=True)
         self.thread.start()
 
@@ -1294,7 +1294,8 @@ class Hear:
 
     def _ordered(self, habits: list[dict], now: datetime, rec: dict) -> list[dict]:
         """摘出的几条习惯（habits）里，不记的那几条。
-          · 管得到程序的（rule），他没说「以后都、每次」这样的字（plain.always）：不知道是不是只这一次的，不记，问他。答了以后都这样的，_agreed 记。
+          · 管得到程序的（rule），说的可能只是这一次的（rules.once：「截止前一天提醒我」），他没说「以后都、每次」这样的字（plain.always）：不记，问他。答了以后都这样的，
+            _agreed 记。别的（「九点以后别找我」「没说几点的提醒定在 8 点」）当场记、当场照办，管到了什么写在备注里。
           · 就是这一轮说到的那条提醒，换了说法：说到了提醒才问，一次问完（ORDER_PROMPT）。备注里说没另记。
           · 说了几点提醒什么，筛提醒的没认出来，或者那两步有一步出错了：提醒没建成，也不拿它顶上，请云端告诉他再说一遍。提醒该怎么做的（「没说几点的提醒都定在……」）照记。"""
         if not habits:
@@ -1315,7 +1316,7 @@ class Hear:
             if is_it:
                 told = f"- 他说的「{line}」就是那条提醒，没另记成习惯（不用特意跟他说）。"
             elif it["rule"]:
-                if self.fix is None or always(own) or self._for_good(own) and any(x["lack"] == FOR_GOOD and near(line, x["piece"]) for x in self.open):
+                if self.fix is None or always(own) or not rules.once(line) or self._for_good(own) and any(x["lack"] == FOR_GOOD and near(line, x["piece"]) for x in self.open):
                     continue
                 self._lent(line)
                 self.asks.append(self._ask(f"他说的「{line}」没说是不是以后都这样，没记", "请问他是以后都这样，还是只这一次。", FOR_GOOD, line, rule=it["rule"]))

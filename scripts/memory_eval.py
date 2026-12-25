@@ -301,6 +301,14 @@ RULES = [
     ("跟进别放在晚上问", None),
     ("晚上 10 点到 12 点别找我", None),
     ("一天别找我太多次", None),
+    # 只说了一头的
+    ("九点以后别找我", {"kind": "hours", "end": 21}),
+    ("晚上十点以后别找我", {"kind": "hours", "end": 22}),
+    ("早上八点以前别打扰我", {"kind": "hours", "start": 8}),
+    ("21 点以后不要给我发消息", {"kind": "hours", "end": 21}),
+    ("以后都十点以后再找我", {"kind": "hours", "start": 10}),
+    ("今晚九点以后别找我", None),
+    ("三点以后别找我", None),
     ("截止的事别提前一天提醒我", None),
 ]
 # 起草的习惯要能被认成“截止的事提前多久”（learn → memory.FILL_HABITS 的 rule）；最后一格是提前几小时，None 是不该归纳
@@ -1203,10 +1211,12 @@ def run_types(v: Vision) -> None:
 def run_rules(v: Vision) -> None:
     times, right = [], [0, 0]
     lines = {f"h{i + 1}": line for i, (line, _) in enumerate(RULES)}
-    ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
-                                              types="、".join(memory.VALUE_TYPES)), 2048, memory.FILL_HABITS_SCHEMA, memory.FILL_THINK)
-    times.append(t)
-    got = {x["id"]: rules.check(x.get("rule"), lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
+    got, every = {}, [*lines.items()]
+    for at in range(0, len(every), 20):                          # 一次 20 句：回答写得下
+        ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines="\n".join(f"{i}：{x}" for i, x in every[at:at + 20]),
+                                                  types="、".join(memory.VALUE_TYPES)), 2048, memory.FILL_HABITS_SCHEMA, memory.FILL_THINK)
+        times.append(t)
+        got |= {x["id"]: rules.check(x.get("rule"), lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
     for i, (line, want) in enumerate(RULES):
         ok = got.get(f"h{i + 1}") == want
         right[0] += ok

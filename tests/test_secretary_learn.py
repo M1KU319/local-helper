@@ -1112,7 +1112,7 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check(r("time", "06:30"), "没说几点的提醒定在六点半") == {"kind": "time", "at": "06:30"}
     assert rules.check(r("evening", "21:00"), "晚上的提醒放在九点") == {"kind": "evening", "at": "21:00"}
     assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
-    assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
+    assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") == {"kind": "hours", "end": 22}      # 不许的：模型说的是 21 点，照他说的
 
 
 def test_the_deadline_habit_the_draft_is_told_to_write_is_read_as_a_rule():
@@ -1127,14 +1127,38 @@ def test_the_deadline_habit_the_draft_is_told_to_write_is_read_as_a_rule():
     ("晚上 10 点到早上 8 点别找我", 8, 22, "白天"), ("早上八点以前、晚上十点以后别给我发消息", 8, 22, "白天"),
     ("晚上 8 点到 12 点找我", 20, 24, "晚上"),
     # 和他说的正好相反、不是他说的钟点：不认，这条只进提示词
-    ("晚上 10 点到早上 8 点别找我", 22, 8, None), ("只在晚上十点到凌晨两点找我", 2, 22, None), ("晚上十点以后、早上八点以前别给我发消息", 22, 8, None),
-    ("只在九点到二十一点找我", 9, 22, None), ("只在九点到二十一点找我", 9, 9, None),
+    ("晚上十点到早上六点可以找我", 6, 22, None), ("晚上 8 点到 12 点找我", 20, 22, None), ("晚上 8 点到 12 点找我", 20, 20, None),
 ])
 def test_hours_may_cross_midnight_but_never_flip(line, start, end, want):
     got = rules.check({"kind": "hours", "at": None, "start": start, "end": end, "n": None}, line)
     assert got == (want and {"kind": "hours", "start": start, "end": end})
     if want:
         assert [rules.within((start, end), h) for h in (23, 12)] == [want == "晚上", want == "白天"]
+        if rules.forbids(line):                          # 不许的：模型说反了、说了别的钟点，也照他说的
+            assert rules.check({"kind": "hours", "at": None, "start": end, "end": start, "n": None}, line) == got == rules.check(None, line)
+
+
+@pytest.mark.parametrize("line, want", [
+    ("九点以后别找我", {"end": 21}), ("晚上九点以后别找我", {"end": 21}), ("21点以后不要找我", {"end": 21}), ("九点半以后别吵我", {"end": 21}), ("晚上十二点以后别找我", {"end": 24}), ("别在晚上十点以后找我", {"end": 22}),
+    ("下午三点以后别找我", {"end": 15}), ("早上八点以前别找我", {"start": 8}), ("八点前别打扰我", {"start": 8}), ("早上八点半以前别找我", {"start": 9}), ("以后都十点以后再找我", {"start": 10}),
+    ("只在晚上九点以前找我", {"end": 21}), ("主动消息晚上十点以后别发", {"end": 22}),
+    # 说不清是哪个钟点、加了条件、只说那一天、在问：不认
+    *((x, None) for x in ("十二点以后别找我", "三点以后别找我", "凌晨一点以后别找我", "早上九点以后别找我", "晚上九点以前别找我", "七点以后找我", "晚上九点以前找我", "今晚九点以后别找我", "周末九点以后别找我",
+                          "要是下雨九点以后别找我", "九点以后别找我了吗", "他说九点以后别找他", "九点以后别找我也行"))])
+def test_only_one_side_of_the_hours_is_said(line, want):
+    """只说了一头的：只记那一头。没说上午下午的照平常的意思（九点以后别找，是晚上）；说不清的不认。"""
+    assert rules.read(line) == (want and {"kind": "hours", **want})
+
+
+def test_one_side_is_filled_from_the_window_in_force():
+    """只说了一头的，另一头照默认的；说全了两头的一条还在用的，取严的。对不上的，没说的那一头用默认的；两头都不许了，哪个钟点都不行。"""
+    def hours(*said: dict) -> tuple[int, int]:
+        return rules.window([{"id": f"h{n}", "changed_ms": n, "rule": {"kind": "hours", **x}} for n, x in enumerate(said, 1)], (9, 21))[0]
+    whole = {"start": 8, "end": 22}
+    for said, want in (([{"end": 21}], (9, 21)), ([{"end": 23}], (9, 23)), ([{"start": 8}], (8, 21)), ([{"start": 8}, {"end": 22}], (8, 22)), ([whole, {"end": 21}], (8, 21)), ([{"end": 21}, whole], (8, 21)),
+                       ([whole, {"end": 23}], (8, 22)), ([{"start": 22, "end": 2}, {"end": 21}], (9, 21)), ([{"start": 14, "end": 22}, {"end": 12}], (9, 12)), ([{"start": 12}, {"end": 12}], (12, 12))):
+        assert hours(*said) == want, said
+    assert not any(rules.within((12, 12), h) for h in range(24))
 
 
 def test_hours_across_midnight_let_the_heartbeat_through():
@@ -1275,5 +1299,5 @@ def test_correct_prompt_and_checks():
             correct.check({"changes": [bad]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
     assert correct.WORDS.search("房东那条再加一句") and correct.WORDS.search("报告的跟进改问老板看过了没有")
-    assert remember.PROMPT_VERSION == "remember-9"
+    assert remember.PROMPT_VERSION == "remember-10"
     assert memory.FILL_HABITS != memory.FILL and DECISION

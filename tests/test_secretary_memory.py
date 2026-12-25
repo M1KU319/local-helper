@@ -130,7 +130,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
-    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-9")
+    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-10")
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]
@@ -269,8 +269,8 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     about = Path(lh.settings.about_me)
     raw = ["刘雨桐", "E12345678", "07700900123", "曼城牛津路 12 号", "1990 年 3 月 5 日", "周明瀚", "孙悦琪"]
     lh.local.prepare = picks_all_facts          # 问题原样交给云端（换代号以后）
-    conv, _ = say(lh, c, "记住：我妈叫刘雨桐，护照号 E12345678，电话 07700900123，住在曼城牛津路 12 号，"
-                         "生日是 1990 年 3 月 5 日；以后给周明瀚的邮件都抄送我", [
+    conv, _ = say(lh, c, "记住：我护照号 E12345678，电话 07700900123，住在曼城牛津路 12 号，"
+                         "生日是 1990 年 3 月 5 日；我妈叫刘雨桐；以后给周明瀚的邮件都抄送我", [
                              fact("妈妈叫刘雨桐", "家人和朋友", ("刘雨桐", "人物")),
                              fact("护照号 E12345678", "身份", ("E12345678", "证件")),
                              fact("电话 07700900123", "住处和联系方式", ("07700900123", "电话")),
@@ -799,16 +799,16 @@ def test_every_example_of_a_rule_can_be_read():
     assert {k: rules.read(x)["kind"] for k, x in rules.EXAMPLES.items()} == {k: k for k in rules.KINDS}
     for k, x in rules.EXAMPLES.items():
         got = {**rules.NONE, **rules.read(x)}
-        assert rules.check(got, x, x) and rules.unread(got, x).endswith("；单独说这一句就行") and f"例如「{x}」" in rules.unread({**got, "n": 5, "at": "05:00", "start": 1}, "九点以后别找我"), k
+        assert rules.check(got, x, x) and rules.unread(got, x).endswith("；单独说这一句就行") and f"例如「{x}」" in rules.unread({**got, "n": 5, "at": "05:00", "start": 1}, "三点以后别找我"), k
 
 
-@pytest.mark.parametrize("text", ["九点以后别找我", "晚上九点以后别找我"])
+@pytest.mark.parametrize("text", ["三点以后别找我", "十二点以后别找我"])
 def test_a_rule_that_cannot_be_read_is_shown_how_to_say_it(lh, env, text):
     """他说的就这一句，还是读不出来：备注里不叫他单独说一遍，告诉他怎么说；照着说就管用。"""
     c = lh.client()
-    hours = {**rules.NONE, "kind": "hours", "start": 0, "end": 21}
+    hours = {**rules.NONE, "kind": "hours", "end": 21}
     conv, _ = say(lh, c, text, [{**habit(text), "rule": hours}])
-    note = env.scalar("SELECT payload->>'local_note' FROM records WHERE kind = 'chat.turn' AND payload->>'conversation_id' = %s ORDER BY seq DESC LIMIT 1", (conv,))
+    note = env.scalar("SELECT payload->>'local_note' FROM records WHERE kind = 'gateway.turn' AND payload->>'conversation' = %s ORDER BY seq DESC LIMIT 1", conv)
     assert "单独说" not in note and f"记下了（你的习惯）：{text}（像是要改我自己定的几点、几条，可这句话我没读准，先照旧；要说全从几点到几点，例如「只在早上 9 点到晚上 9 点找我」）" in note, note
     say(lh, c, rules.EXAMPLES["hours"], [{**habit(rules.EXAMPLES["hours"]), "rule": {**hours, "start": 9}}], conv)
     assert [e["rule"] for e in heads(env).values()] == [None, {"kind": "hours", "start": 9, "end": 21}]
