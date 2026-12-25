@@ -449,6 +449,20 @@ def test_a_page_that_never_holds_still(visit, name: str) -> None:
 LATER = "<div id=l></div><p id=note>没点</p><script>const d = (...all) => {{ l.innerHTML = '<ul>' + all.map((n) => `<li>订单 ${{n}} <button>取消</button></li>`).join('') + '</ul>' }}; d({0}); l.onclick = (e) => {{ note.textContent = '点到了 ' + e.target.closest('li').firstChild.data }}; setTimeout(() => d({1}), 2500)</script>"
 
 
+def test_the_words_of_a_page_are_kept_as_written(visit) -> None:
+    """字里有「: 」「 #」、引号的，快照会在外面多套一层引号：存下来的一行和网页上的一字不差，页名、边上的字也是。"""
+    values = ["3 幢: 502 室", "Flat 5: 27 Alder Road", 'call "Ann" first: ok', "it's #4: rear", "'quoted': yes", "C:\\tmp\\x: 1", "[1] 见: 附注", "/tmp/a: b/", "8821", "平常的"]
+    cells = "".join(f"<tr><td>第 {k} 格</td><td>{v}</td></tr>" for k, v in enumerate(values))
+    t = visit(drawn("review", f"""<h2>核对</h2><table>{cells}</table><p>门牌: "7 号"</p><table><tr><td>Unit 2: "rear"</td><td><button><img alt="" width=20 height=20></button></td></tr></table>
+<script>document.querySelector('h1').textContent = 'Step 2: "Review" it'</script>"""))
+    lines = t.state["text"].split("\n")
+    assert [x for x in values if x not in lines] == [] and '门牌: "7 号"' in lines, lines
+    assert t.state["page"] == 'Step 2: "Review" it' and not re.search(r"^\s*- '", t.shown, re.M), t.shown
+    assert '旁边写着「Unit 2: "rear"」' in t.shown, t.shown
+    bad, found = t.do("find", {"text": 'call "Ann" first'})
+    assert not bad and "Ann" in found and "没有" not in found.split("\n")[0], found
+
+
 @pytest.mark.parametrize("now,lands", [("1003, 1001, 1002", True), ("1002, 1003", False)], ids=["上面多了一行", "那一行没有了"])
 def test_the_list_was_drawn_again(visit, now: str, lands: bool) -> None:
     """模型看过以后列表重画了：几行里都有「取消」，照那一行的字认，点的还是订单 1001；那一行没有了的，不点到别的订单上。"""

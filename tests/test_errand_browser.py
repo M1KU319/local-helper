@@ -996,11 +996,15 @@ def test_an_upload_is_waited_for(tool: Tool, tmp_path: Path, script: str, start:
 
 @pytest.mark.parametrize("words,start", [
     *[(x, "做了：") for x in ("N 上传成功，如有错误请重新上传", "N 已上传。上传失败的文件请重试（0 个失败）", "N uploaded successfully. Errors: 0", "N 已上传，格式正确，无错误", "N 已上传，请勿重复上传", "N 已上传，不过还没审核", "N（共 1 个文件，0 个失败）")],
-    *[(x, "不知道：") for x in ("N 未上传成功", "N 没有上传成功，请重试", "N 已上传，但格式不支持", "N was uploaded successfully but could not be read: invalid file", "N 上传成功 0 个，失败 1 个", "N：如有问题请联系客服。上传失败")]])
+    *[(x, "不知道：") for x in ("N 未上传成功", "N 没有上传成功，请重试", "N 已上传，但格式不支持", "N was uploaded successfully but could not be read: invalid file", "N 上传成功 0 个，失败 1 个", "N：如有问题请联系客服。上传失败",
+      "杨若涵护照.jpg 上传失败", "杨若涵护照.jpg 文件过大", "杨若涵护照 上传失败", "if-form.pdf upload failed", "已上传的合同.pdf 上传失败", "error_log.txt: invalid file")],
+    *[(x, "做了：") for x in ("错误报告.pdf 100 KB", "错误报告 100 KB", "error_log.txt 12 KB", "error_log.txt 已上传", "满50%减.png 12 KB")]])
 def test_what_the_page_says_of_an_upload(tool: Tool, tmp_path: Path, words: str, start: str) -> None:
-    """说传上了的那一行里，还带着「错误」「失败」「重试」的，照样是传上了；说没传上的、转了折说没收的，不是。"""
+    """说传上了的那一行里，还带着「错误」「失败」「重试」的，照样是传上了；说没传上的、转了折说没收的，不是。
+    文件名自己的字不算网页说的：名字里的「若」不是如果，「错误」不是出错，「50%」不是传到一半。"""
+    name = m[0] if (m := re.match(r"\S+\.(?:jpg|pdf|txt|png)", words)) else {"杨": "杨若涵护照.jpg", "错": "错误报告.pdf"}.get(words[0], "护照.jpg")
     visit(tool, f"<h1>材料</h1><label>护照页 <input type=file onchange=\"n.textContent = '{words}'.replace('N', this.files[0].name)\"></label><p id=n></p>")
-    (f := tmp_path / "护照.jpg").write_bytes(b"j" * 5000)
+    (f := tmp_path / name).write_bytes(b"j" * 5000)
     bad, text = tool.do("upload", {"ref": tool.ref("护照页.*用 upload"), "path": str(f)})
     assert not bad and text.startswith(start) and ("看着没传上" in text) == (start == "不知道："), text
 
