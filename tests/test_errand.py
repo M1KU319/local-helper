@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,7 +65,7 @@ LOCAL = "编的本机模型"
 
 
 class Model(BaseHTTPRequestHandler):
-    """假的本机模型（办完了没有：拆要求、逐条判；check.py），服务上有 LOCAL 这个型号：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时问它回 503（有哪些型号照答）。
+    """假的本机模型（办完了没有：拆要求、逐条判；check.py），服务上有 LOCAL 这个型号：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时问它回 503，是数字就回那个（有哪些型号照答）。
     prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
     prompts: list[str] = []
     formats: list[dict] = []
@@ -81,7 +82,7 @@ class Model(BaseHTTPRequestHandler):
         Model.prompts.append(text)
         Model.formats.append(body["response_format"])
         ans = (Model.answer or Model.plain)(text)
-        self.reply(b"".join(sse(ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False), {})), 503 if Model.down else 200)
+        self.reply(b"".join(sse(ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False), {})), 200 if Model.down is False else 503 if Model.down is True else Model.down)
 
     def do_GET(self) -> None:
         self.reply(json.dumps(listing(LOCAL, LOCAL)).encode(), 200)
@@ -97,11 +98,14 @@ class Model(BaseHTTPRequestHandler):
 
 
 def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
-    """关卡叫的本机模型换成 Model（环境变量先于 .env：测试不碰 .env 里真的模型）。"""
+    """关卡叫的本机模型换成 Model：地址写在环境变量里（先于 .env），型号写成选过的那一个（.env 里写着真的，环境变量盖不过它）。"""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     m.setenv("LOCAL_HELPER_VISION_MODEL", LOCAL)
+    choice = Path(tempfile.mkdtemp()) / "model-choice.json"
+    choice.write_text(json.dumps({"model": LOCAL}))
+    m.setenv("LOCAL_HELPER_MODEL_CHOICE", str(choice))
     Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
     return server
 
@@ -882,7 +886,7 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
             os.utime(d / f, (now - touched * 86400,) * 2)
         os.utime(d, (now - 3 * 86400,) * 2)
     a, b = pty.openpty()
-    subprocess.run([tmp_path / "do", "填表"], stdin=b, stdout=b, env={**os.environ, "LOCAL_HELPER_VISION_MODEL": "终端里留着的旧型号", "PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True, timeout=20)
+    subprocess.run([tmp_path / "do", "填表"], stdin=b, stdout=b, env={**os.environ, "LOCAL_HELPER_VISION_MODEL": "终端里留着的旧型号", "LOCAL_HELPER_MODEL_CHOICE": "", "PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True, timeout=20)
     os.close(a), os.close(b)
     left = {d.name for d in (tmp_path / "data/errand").iterdir()} - {"开着没关的"}
     run = tmp_path / "data/errand" / left.pop()

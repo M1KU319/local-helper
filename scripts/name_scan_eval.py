@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量后台扫名字（local_helper/projections/name_scan.py）：
+"""在真的本地模型（在用的那个，docs/模型接口.md）上量后台扫名字（local_helper/projections/name_scan.py）：
 一次给多少字合适，列得全不全，多列了多少。记录全是编的（屏幕上的字、消息、笔记、邮件），不碰总账。
 
   set -a && . ./.env && set +a
@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import statistics
 import sys
 import time
@@ -22,10 +21,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from local_helper.config import Settings  # noqa: E402
 from local_helper.gateway import SCAN_SCHEMA  # noqa: E402
 from local_helper.projections import name_scan  # noqa: E402
 from local_helper.pseudonym import NUMBERS, key  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, Vision, make_vision  # noqa: E402
 
 # 编的记录：（种类，字）。名字都是编的；公开的是谁都知道的软件、牌子、城市、名人
 RECORDS = [
@@ -210,7 +210,7 @@ def main() -> None:
     ap.add_argument("--chars", type=int, nargs="*", default=[1000, 2000, 4000])
     ap.add_argument("--rounds", type=int, default=1)
     a = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     v.ping()
     total = sum(len(t) for _, t in RECORDS)
     print(f"编的记录 {len(RECORDS)} 条，{total} 字；隐私的名字 {len(set(map(key, PRIVATE)))} 个，公开的 {len(set(map(key, PUBLIC)))} 个")

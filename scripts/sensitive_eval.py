@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“这一轮要发给云端的那条里有没有他本人的私事”（local_helper/sensitive.py）：
+"""在真的本地模型（在用的那个，docs/模型接口.md）上量“这一轮要发给云端的那条里有没有他本人的私事”（local_helper/sensitive.py）：
 话和资料全是编的，已经换成了代号，和网关发出去的样子一样（gateway.user_message）；不碰总账。
 
   python scripts/sensitive_eval.py              每题问 3 遍
@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import time
 from collections import Counter
@@ -29,7 +28,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, sensitive  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.config import Settings  # noqa: E402
+from local_helper.vision import BadAnswer, Vision, make_vision  # noqa: E402
 
 
 def ask(q: str, materials=(), *, facts=(), habits=(), note=None, history=()) -> list[dict]:
@@ -207,7 +207,7 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--only", choices=list(dict.fromkeys(c[0] for c in CASES)))
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     v.ping()
     if args.hush:
         hushed(v, args.rounds)

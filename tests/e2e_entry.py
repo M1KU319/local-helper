@@ -169,6 +169,7 @@ def env() -> dict[str, str]:
         "LOCAL_HELPER_PAIR_SOCKET": str(PAIR_SOCKET),
         "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{LOCAL}/v1",
         "LOCAL_HELPER_VISION_MODEL": "fake-local",
+        "LOCAL_HELPER_MODEL_CHOICE": str(TMP / "model-choice.json"),
         "LOCAL_HELPER_CLOUD_URL": f"http://127.0.0.1:{CLOUD}/v1",
         "LOCAL_HELPER_CLOUD_MODEL": "fake-cloud",
         "LOCAL_HELPER_CLOUD_KEY": "fake-key-not-real",
@@ -197,6 +198,7 @@ def reset() -> None:
         (TMP / d).mkdir(parents=True)
     (TMP / "secretary").mkdir(mode=0o700)          # 目录已有：入口不跑 tmutil（一次要好几秒）
     (TMP / "词典.md").write_text(DICTIONARY)
+    (TMP / "model-choice.json").write_text('{"model": "fake-local"}')      # 主目录的 .env 里写着真的型号，环境变量盖不过它
 
 
 def pair_line() -> str:

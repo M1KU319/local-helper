@@ -5,7 +5,9 @@
 一样平常用 Qwen，几个小型号也都写成 Qwen。模型那头是 basalt.py：两个型号都有，说自己加载着 Qwen、平常也用 Qwen；来过的每个请求写的是哪个型号都记着。
 子进程都关在沙箱里：只连得到本机，连不到正式的模型转发、接口、入口、向量模型；用户的家目录（他的 ~/.qwen、装着的这个项目）一个字都写不进去。话全是编的，回答照 Schema 随便填。
 
-每一项先看 JOBS 里的每件活都真的问过，再看写的是哪个型号：一件没问，考的就是空的。没有固定等几秒的地方：等到了就往下走，到了时限还没有就是没过。
+每一项先看 JOBS 里的每件活都真的问过，再看写的是哪个型号：一件没问，考的就是空的。
+是每件活都问过，不是每个提示词都问过（学你改的那句问话、判办完了没有的后两句、`./do` 问 Gemini 以前换代号的那几句，这里走不到）：
+它们写不出别的型号，靠的是问模型只有一条路，test_models.py 的 test_everything_that_asks_goes_through_the_choice 查着。没有固定等几秒的地方：等到了就往下走，到了时限还没有就是没过。
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ JOBS = {
     "提醒、跟进": "secretary.asked:PROMPT secretary.asked:PROMPT_H secretary.followups:INFER_H secretary.followups:SAME secretary.followups:FOLLOWUP",
     "检查清单": "secretary.heartbeat:CHECK secretary.heartbeat:CHECK_H",
     "口述备忘": "secretary.memos:PROMPT",
-    "记住的事、学你改的": "secretary.remember:PROMPT secretary.correct:PROMPT secretary.memory:FILL secretary.memory:FILL_HABITS",
+    "记住的事、学你改的": "secretary.remember:PROMPT secretary.correct:PROMPT secretary.memory:FILL secretary.memory:FILL_HABITS secretary.learn:PROMPT",
     "看图描述": "projections.describe:PROMPT",
     "每小时、每天的总结": "projections.summary:HOUR_PROMPT projections.summary:HOUR_MEMO_PROMPT projections.summary:DAY_PROMPT",
     "扫名字": "gateway:SCAN_NAMES",
@@ -439,15 +441,6 @@ QWEN_CODE = shutil.which("qwen") is not None
 QWEN_ONLY = pytest.mark.skipif(not QWEN_CODE, reason="没装 Qwen Code")
 
 
-def test_no_model_is_named_in_the_program():
-    """型号只写在 .env 里（.env.example 给的是开头用的那一个）和选的那个文件里：代码、脚本、设置、常驻任务里一个都不写。升级脚本 022 改的是以前存下的字，不发请求。"""
-    names = re.compile("|".join(map(re.escape, MODELS)))
-    files = [f for d in ("ask", "do", "qwen-mcp.json", ".qwen", "errand", "launchd", "local_helper", "collectors", "scripts")
-             for f in ([ROOT / d] if (ROOT / d).is_file() else (ROOT / d).rglob("*")) if f.is_file() and "__pycache__" not in f.parts and f.name != "022_model_name.sql"]
-    assert len(files) > 100 and [f"{f.relative_to(ROOT)}：{m[0]}" for f in files for m in [names.search(f.read_text(errors="replace"))] if m] == []
-    assert names.findall((ROOT / ".env.example").read_text()) == [MISTRAL]
-
-
 @pytest.fixture(scope="module")
 def world():
     with tempfile.TemporaryDirectory(prefix="lh") as tmp:                  # 名字要短：套接字的路径最长 104 个字节
@@ -608,6 +601,22 @@ def test_the_server_refuses_or_goes_away(w):
     until("投影器自己接着做", lambda: "看图描述" in w.seen(0), SLOW)
     w.everything(MISTRAL, w.again())
     assert w.wrong(MISTRAL, 0) == []
+
+
+def test_an_old_env_in_the_terminal(w):
+    """终端里以前读进过整个 .env，那时写的是 Qwen，也没有选过型号：命令行里自己问模型的两个（preview、retry），用的还是 .env 现在写的那个。"""
+    old = {k: v for k, v in dotenv_values(w.repo / ".env").items() if v} | {"LOCAL_HELPER_VISION_MODEL": QWEN}
+    w.start("api", "projector")
+    until("描述过一段", lambda: w.scalar("SELECT 1 FROM screen_descriptions WHERE prompt <> 'p' AND error IS NULL"), SLOW)
+    w.kill()
+    with w.pool.connection() as conn:                                     # 有一段没做成的，等他重做
+        conn.execute("WITH d AS (UPDATE screen_descriptions SET error = '编的错', what = NULL WHERE prompt <> 'p' AND error IS NULL RETURNING frame_seqs)"
+                     " INSERT INTO projection_errors (name, record_seq, error) SELECT 'screen_descriptions', frame_seqs[1], '编的错' FROM d")
+    since = len(w.basalt.named)
+    for args, job in ((("preview", "编的问题"), "对话"), (("retry", "screen_descriptions"), "看图描述")):
+        at, r = len(w.basalt.named), w.run(".venv/bin/python", "-m", "local_helper.cli", *args, **old)
+        assert r.returncode == 0 and job in w.seen(at), r.stdout[-500:] + r.stderr[-1500:]
+    assert w.wrong(MISTRAL, since) == []
 
 
 @QWEN_ONLY

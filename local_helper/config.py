@@ -1,4 +1,4 @@
-"""全部配置都从环境变量读。写的是相对路径的（文件库、日记、词典、钥匙……），按项目目录算，不看是在哪个目录里跑的命令：
+"""全部配置都从环境变量读，只有本地模型的型号照 .env 文件（Settings.vision_model）。写的是相对路径的（文件库、日记、词典、钥匙……），按项目目录算，不看是在哪个目录里跑的命令：
 在别的目录里跑彻底删除、建提醒，动的是同一个文件库。"""
 
 from __future__ import annotations
@@ -7,6 +7,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent.parent      # 项目目录
 
@@ -51,6 +53,7 @@ class Settings:
 
     # 本地模型：OpenAI 格式的聊天接口（/v1），Windows 上的 Basalt；看状态也在 /v1 下。没配时描述和总结整个不启动、不连网，别的投影器照常。
     # 在用哪个型号记在 model_choice 这个文件里，由 `local-helper model use` 改（models.py）；没有这个文件时用 vision_model。见 docs/模型接口.md。
+    # vision_model 只照 .env 这个文件里写的，不看环境变量：终端里以前读进来的旧型号，一问就把在用的挤下去。没有 .env（子代理的 worktree、测试）才看环境变量。
     vision_url: str | None = None
     vision_model: str = ""
     model_choice: str | None = None
@@ -117,6 +120,7 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str | None] = os.environ) -> "Settings":
+        said = dotenv_values(ROOT / ".env") if (ROOT / ".env").exists() else env
         env = env.get
         d = cls()
         return cls(
@@ -133,7 +137,7 @@ class Settings:
             chunk_chars=int(env("LOCAL_HELPER_CHUNK_CHARS", str(d.chunk_chars))),
             chunk_overlap=int(env("LOCAL_HELPER_CHUNK_OVERLAP", str(d.chunk_overlap))),
             vision_url=env("LOCAL_HELPER_VISION_URL") or None,
-            vision_model=env("LOCAL_HELPER_VISION_MODEL") or d.vision_model,
+            vision_model=said.get("LOCAL_HELPER_VISION_MODEL") or d.vision_model,
             vision_key=env("LOCAL_HELPER_VISION_KEY") or None,
             cloud_url=env("LOCAL_HELPER_CLOUD_URL") or d.cloud_url,
             cloud_model=env("LOCAL_HELPER_CLOUD_MODEL") or d.cloud_model,

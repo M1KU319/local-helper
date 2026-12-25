@@ -38,7 +38,7 @@ from local_helper.config import Settings  # noqa: E402
 from local_helper.db import migrate  # noqa: E402
 from local_helper.models import qwen_code  # noqa: E402
 from local_helper.secretary import FACT, SERVER, consent, ledger, memory  # noqa: E402
-from local_helper.vision import Vision  # noqa: E402
+from local_helper.vision import make_vision  # noqa: E402
 
 FACTS = [("f1", "姓名陆之遥，拼音 LU ZHIYAO", "身份", [("陆之遥", "人物")]), ("f2", "护照号 EH5521908，2031 年 5 月 6 日到期，中国国籍", "身份", [("EH5521908", "证件")]),
          ("f3", "生日 1988 年 11 月 2 日", "身份", []), ("f4", "手机号 13800138000", "住处和联系方式", [("13800138000", "电话")])]
@@ -142,16 +142,16 @@ def stage(tmp: Path) -> dict:
     (tmp / "data/agy/do.json").write_text(json.dumps({"response": SAYS}))
     (home / ".qwen/settings.json").write_text(json.dumps({"security": {"folderTrust": {"enabled": True}}}))
     (home / ".qwen/trustedFolders.json").write_text(json.dumps({str(ROOT / "errand"): "TRUST_FOLDER"}))
-    vision = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    vision = make_vision(Settings.from_env())
     (tmp / "qwen-code.json").write_text(json.dumps(qwen_code(vision.spec, vision.url, None)))
     (tmp / "mcp.json").write_text(json.dumps({"mcpServers": {
         "errand": {"command": NODE, "args": ["browser.mjs"]},
         "local-helper": {"command": sys.executable, "args": ["-m", "local_helper.mcp_server"], "cwd": str(ROOT), "includeTools": ["about_me", "my_habits"]}}}))
     return {"HOME": str(home), "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "PYTHONPATH": str(ROOT), "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "ERRAND_MODEL": vision.model,
-           "QWEN_CODE_SYSTEM_SETTINGS_PATH": str(tmp / "qwen-code.json"), "LOCAL_HELPER_MODEL_CHOICE": str(tmp / "model-choice.json"),
+           "QWEN_CODE_SYSTEM_SETTINGS_PATH": str(tmp / "qwen-code.json"),
            "LOCAL_HELPER_AGY": str(agy), "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": url, "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
            "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md"), "LOCAL_HELPER_BLOB_DIR": str(tmp / "archive"),
-           **{k: os.environ[k] for k in ("LOCAL_HELPER_VISION_URL", "LOCAL_HELPER_VISION_MODEL")}}
+           "LOCAL_HELPER_VISION_URL": vision.url, "LOCAL_HELPER_VISION_MODEL": vision.model}
 
 
 def main() -> None:

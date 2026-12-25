@@ -19,7 +19,7 @@ from basalt import MISTRAL, QWEN, Basalt, status
 from conftest import DSN, note, serving
 from test_screen_descriptions import Clock, shot
 
-from local_helper import cli, db, models, projections, vision
+from local_helper import cli, config, db, models, projections, vision
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import Gateway, error_code
 from local_helper.models import THINK_TOKENS, Choice, Model, qwen_code
@@ -152,6 +152,18 @@ def test_the_command(tmp_path, basalt, monkeypatch, capsys):
     code, out = run()
     assert code == 1 and "连不上模型" in out.err and out.out == f"在用的：{MISTRAL}\n"
     assert run("use", QWEN)[0] == 1 and Choice(f, "x").read() == MISTRAL                 # 看不到有没有它：不换
+
+
+def test_only_the_file_names_the_model(tmp_path, monkeypatch):
+    """有 .env：型号只照那个文件里的。终端里以前读进来的旧型号不算，不管哪个命令、哪个脚本、./do 的关卡；文件里没写，就是没写。没有 .env（子代理的 worktree）：环境变量里的。"""
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    stale = {"LOCAL_HELPER_VISION_URL": "http://x/v1", "LOCAL_HELPER_VISION_MODEL": QWEN}
+    now = lambda: Settings.from_env(stale).vision_model           # noqa: E731
+    assert now() == QWEN
+    (tmp_path / ".env").write_text(f"LOCAL_HELPER_VISION_MODEL={MISTRAL}\n")
+    assert now() == MISTRAL
+    (tmp_path / ".env").write_text("LOCAL_HELPER_VISION_URL=http://x/v1\n")
+    assert now() == ""
 
 
 def test_a_model_that_cannot_see_is_not_used(tmp_path, monkeypatch, capsys):
@@ -492,14 +504,18 @@ def test_a_long_screen_keeps_the_top_of_every_frame():
 
 
 def test_nothing_names_a_model():
-    """程序、脚本、设置、常驻任务里不写型号：只有说明、以前的升级脚本、假服务里能提；.env.example 里是没有选过时用的那个。"""
+    """程序、脚本、设置、常驻任务里不写型号：只有说明、以前的升级脚本、假服务里能提；.env.example 里是没有选过时用的那个。指挥的考卷（data/exams，不进 git，
+    只有主目录有）里的脚本也不写：写死了一个，跑一次就把在用的挤下去。"""
     files = subprocess.run(["git", "grep", "-lE", f"{QWEN}|{MISTRAL}", "--", ":!docs", ":!tests", ":!CLAUDE.md", ":!local_helper/sql/022_model_name.sql", ":!.env.example"],
                            cwd=ROOT, capture_output=True, text=True)
     assert files.stdout == files.stderr == ""
     assert QWEN not in (ROOT / ".env.example").read_text()
+    exams = [f for f in (ROOT / "data/exams").rglob("*") if f.suffix in (".py", ".sh")]
+    assert [str(f.relative_to(ROOT)) for f in exams if any(m in f.read_text(errors="replace") for m in (QWEN, MISTRAL))] == []
 
 
 def test_everything_that_asks_goes_through_the_choice():
-    """程序里只有 make_vision 建 Vision：别处自己建的，不看在用哪个。"""
-    made = [(p.name, x.strip()) for d in ("local_helper", "errand", "collectors") for p in (ROOT / d).rglob("*.py") for x in p.read_text().splitlines() if "Vision(" in x]
+    """只有 make_vision 建 Vision，评测的脚本也是：别处自己建的，不看在用哪个。"""
+    made = [(p.name, x.strip()) for d in ("local_helper", "errand", "collectors", "scripts") for p in (ROOT / d).rglob("*.py") for x in p.read_text().splitlines()
+            if "Vision(" in x or "model_choice=" in x]
     assert made == [("vision.py", "return Vision(s.vision_url, s.vision_model, key=s.vision_key, choice=s.model_choice and Path(s.model_choice))")]
