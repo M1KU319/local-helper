@@ -175,7 +175,7 @@ def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
     """一轮发云端能用的：（values 已填的关于你，以前的也在里面、写明了是以前的（facts）；在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out、hush）不发：
     那是对这台电脑说的，云端用不上；还没看过有没有这个意思的也不发。"""
     ready = [e for e in [*facts(conn), *habits(conn)] if e["values"] is not None and e.get("hush") is False and not sensitive.says_out(e["line"])]
-    return [e for e in ready if e["kind"] == FACT], _bans_first([e for e in ready if e["kind"] == HABIT])
+    return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT]
 
 
 def unseen(conn: Connection, after: int = 0) -> bool:
@@ -201,8 +201,8 @@ def values(conn: Connection) -> list[tuple[str, str]]:
 
 
 def habits(conn: Connection) -> list[dict]:
-    """在用的习惯（本地模型看真名，没填 values 的也带），没到日子的（period.py）不算。进本地模型提示词的是 for_model 挑过的。"""
-    return [e for e in governing(conn) if not period.coming(e["line"])]
+    """在用的习惯（本地模型看真名，没填 values 的也带），没到日子的（period.py）不算；他不许的在前面。进本地模型提示词的是 for_model 挑过的。"""
+    return _bans_first([e for e in governing(conn) if not period.coming(e["line"])])
 
 
 def governing(conn: Connection) -> list[dict]:

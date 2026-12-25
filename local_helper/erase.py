@@ -20,7 +20,7 @@
     文件是他的，不动；还写在上面的，下一次读到又记下来，所以不进拒收名单，预演说清还有几行写在上面。
   · 从被删的东西建出来的提醒，后来在别处的对话里改过、问过的那几轮：算“用到了被删的内容”，带 --turns 跟着删；留着的，
     本机写的备注、留底里提到这些提醒的字擦掉（_scrub：写一个擦掉以后的新版本，旧版本清空），他说的话和回答不动。记下、又说了一遍、
-    换掉、撤销被删的记住的事的，带着它发出去过的、留着没发的那几轮也是：备注、留底、全文里那一行擦掉。
+    换掉、撤销被删的记住的事的，建提醒时引着它说看不出算不算那一类的，带着它发出去过的、留着没发的那几轮也是：备注、留底、全文里那一行擦掉。
   · 引着被删的记住的事那一句的：决定记录、更正记录跟着删（_quoting）。
   · 办的事用过被删的内容的（记录、记住的事）：不跟着删（只整件删），逐件报出来（_citing）。
   · 从被删的东西建出来的提醒，他在留着的地方又要过一遍的：不删，改成是那一次要的（_asked_again）。
@@ -498,14 +498,15 @@ def _touched(cur: Cursor, ids: set, lost: dict[str, set[str]] = {}) -> set[tuple
 
 def _noted(cur: Cursor, ids: set, lost: dict[str, set[str]]) -> set[tuple[str, int]]:
     """本机备注里写着不再有的这几条记住的事（lost：编号）的那几轮：记下它的、又说了一遍的、换掉它的、引着它问他的（摘要记住的事的留底里有编号），
-    和记下它以前问他的那一轮（after：那一轮的备注里引着还没记的那一句）。本来就要删的那几轮不算。"""
+    和记下它以前问他的那一轮（after：那一轮的备注里引着还没记的那一句）；建提醒时说看不出算不算它说的那一类的（筛提醒的留底里也有编号）。
+    本来就要删的那几轮不算。"""
     mids = [*lost]
     rows = cur.execute(
         f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, n FROM records r, unnest(ARRAY[{_TURN_NO}, (r.payload->>'after')::int]) n"
-        " WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s AND (r.payload->'same' ?| %s OR r.payload->'quoted' ?| %s"
+        " WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = ANY(%s) AND (r.payload->'same' ?| %s OR r.payload->'quoted' ?| %s"
         " OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.payload->'made') m WHERE m->>'id' = ANY(%s) OR m->>'replaced' = ANY(%s)))",
-        (CHAT_SOURCE, AUDIT_REMEMBER, mids, mids, mids, mids)).fetchall()
-    return {(r["c"], r["n"]) for r in rows if r["n"] is not None and (CHAT_SOURCE, AUDIT_REMEMBER, f"{r['c']}/{r['n']}") not in ids}
+        (CHAT_SOURCE, [AUDIT_REMEMBER, AUDIT_ASKED], mids, mids, mids, mids)).fetchall()
+    return {(r["c"], r["n"]) for r in rows if r["n"] is not None and not ids & {(CHAT_SOURCE, k, f"{r['c']}/{r['n']}") for k in (AUDIT_REMEMBER, AUDIT_ASKED)}}
 
 
 def _from_turns(cur: Cursor, ids: set, used: set[tuple[str, int]]) -> tuple[dict[str, int], set]:
@@ -530,9 +531,11 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
     擦掉，每条记录写一个擦掉以后的新版本，旧版本清空。返回 [(写它的设备, 新版本)]。
       · 秘书网关的那一轮，和同一个对话后面的几轮（发出去的历史里抄着它）：gateway.scrub；
       · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；摘要记住的事的留底：问了他、等他答的那几个字（open）不留；
+        筛提醒的留底：备注里引着被删的记住的事的那几行不留；口述备忘里记下了什么的那条消息：括号里引着它的不留（rules.undoubted）；
       · 这一轮发不发云端的那条决定：认出的是什么事不留。"""
     from . import sensitive
     from .gateway import scrub           # 秘书网关也用这个文件
+    from .secretary.rules import undoubted
     out: list[tuple[str, dict]] = []
 
     def again(h: dict, payload: dict) -> None:
@@ -548,6 +551,7 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
         f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s"
         " AND (r.payload->'memory'->'facts' ?| %s OR r.payload->'memory'->'habits' ?| %s)", (GW_SOURCE, TURN, [*lines], [*lines]))
         if (GW_SOURCE, TURN, f"{r['c']}/{r['n']}") not in ids} if lines else set()
+    said = {x for xs in lines.values() for x in xs}
     for conv in sorted({c for c, _ in noted | carried}):
         ns = {n for c, n in noted if c == conv}
         turns = sorted((h for h in _heads(cur, f"r.source_id = %s AND r.kind = %s AND split_part(r.ext_id, '/', 1) = %s AND {_TURN_NO} >= %s",
@@ -562,11 +566,17 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
                       "erased": True})
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)", [CHAT_SOURCE, AUDIT_REMEMBER, [f"{conv}/{n}" for n in ns]]):
             again(h, {**h["payload"], "open": []} if h["payload"].get("open") else h["payload"])
+        for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)", [CHAT_SOURCE, AUDIT_ASKED, [f"{conv}/{n}" for n in ns]]):
+            if note := h["payload"]["local_note"]:
+                again(h, {**h["payload"], "local_note": "\n".join(x for x in note.split("\n") if not any(t in x for t in said))})
         seen = {h["payload"]["turn"]: [sensitive.seen(p["sensitive"], h["payload"]["codes"]) for p in (h["payload"], q)]
                 for h, q in zip(turns, clean) if q.get("sensitive")}
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->>'point' = 'cloud' AND r.payload->>'conversation_id' = %s"
                              " AND (r.payload->>'turn')::int = ANY(%s)", [CHAT_SOURCE, DECISION, conv, list(seen)]):
             again(h, {**h["payload"], "why": h["payload"]["why"].replace(*seen[h["payload"]["turn"]])})
+    for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload ? 'memo'", [CHAT_SOURCE, PROACTIVE]) if said else []:
+        if (CHAT_SOURCE, PROACTIVE, h["ext_id"]) not in ids:
+            again(h, {**h["payload"], "text": undoubted(h["payload"]["text"], said)})
     return out
 
 

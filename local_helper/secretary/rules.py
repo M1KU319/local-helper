@@ -797,6 +797,13 @@ def doubted(es: list[dict]) -> str:
     return "；".join(f"看不出这件算不算「{topic(e['rule']['on'])}」，{'按不算办' if 'but' in e['rule']['on'] else '没照'}「{e['line']}」" for e in es)
 
 
+def undoubted(text: str, lines: Iterable[str]) -> str:
+    """从说给他听的字里拿掉括号里 doubted 引着这几句的（那条习惯彻底删了，erase._scrub）。"""
+    for x in lines:
+        text = re.sub(rf"（看不出这件算不算「[^「」]*」，(?:按不算办|没照)「{re.escape(x)}」）", "", text)
+    return text
+
+
 def window(habits: list[dict], default: tuple[int, int], day: date) -> tuple[tuple[int, int], Way]:
     """这一天主动消息的时段：（几点到几点，照的哪条习惯，几条一起管着的是后记的那条，别的在 lost 里；照默认的，habit 是 None）。
     只管哪几天的、说到的几头比平常那条先算；后说的不许找他的（forbids）说到了这一天，前面的例外松不开它，照严的。

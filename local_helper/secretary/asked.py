@@ -873,7 +873,7 @@ class Screen:
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([memory.TOPICS_VERSION] if kinds else []), *([FIXED_VERSION] if fixed else [])])
         prompt, form = FORMS[bool(mh), bool(kinds)]
         rec = {"conversation": self.conv, "turn": self.turn, "again": turns if old else [], "pending_in": self.pending, "found": None,
-               "made": [], "asked_again": [], "unclear": [], "pending_out": [], "local_note": None, "model": vision.model, "prompt": version,
+               "made": [], "asked_again": [], "unclear": [], "pending_out": [], "quoted": [], "local_note": None, "model": vision.model, "prompt": version,
                "usage": None, "took_ms": None, "error": None}
         failed = None
         if not old:
@@ -952,6 +952,7 @@ class Screen:
                                     "repeat": w.repeat and w.repeat["text"]})
                 unsure = rules.doubts(w.how, hs)
                 self.past |= consent.recalled(unsure, self.since)             # 引着那一句
+                rec["quoted"] += [e["id"] for e in unsure]                    # 那条习惯彻底删了，备注里这一行跟着擦（erase._scrub）
                 told = "，".join(x for x in (when.assumed(w), rules.doubted(unsure)) if x)
                 self.lines.append((f"- 已建重复提醒：{again.line(p, now)}。" if w.repeat else f"- 已建提醒：{again.line(p, now)}。")
                                   + (f"照他说的第一次是 {day_time(datetime.fromisoformat(first), now)}，已经过了。" if first else "")

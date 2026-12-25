@@ -1709,7 +1709,7 @@ class Hear:
             if kind == HABIT and tell_me(it["line"]) and (no := next((x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and rules.quiet(x["rule"]) and not period.coming(x["line"])), None)):
                 self.kept_in |= consent.recalled([no], since)              # 他说过别主动找他：照旧，到时候不说；现在就告诉他
                 rec["quoted"].append(no["id"])
-                self.lines.append(f"- 他说过「{no['line']}」，{'那些日子' if no['rule'].get('on') else '到时候'}这一件也不会主动告诉他。请告诉他：要说的话，说一声可以主动找他了。")
+                self.lines.append(f"- 他说过「{no['line']}」，这一件{'那些日子' if no['rule'].get('on') else '到时候'}也不会主动告诉他。请告诉他：要说的话，说一声可以主动找他了。")
         # 他说不对的几条，没换掉的（没摘出来、没认准）：问他。说好了哪天换掉的，算换掉了
         made = {x["id"] for x in rec["made"]}
         for x in self.left:

@@ -337,6 +337,9 @@ def test_a_followup_by_kind_of_thing_and_by_day(lh, env):
     assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1") == f"{followups.INFER_VERSION}+{memory.TOPICS_VERSION}"
 
 
+HOLDS_STUDY = "SELECT json_agg(json_build_array(kind, payload)) FROM records WHERE payload::text LIKE '%%学习%%'"      # 总账里还有这个词的
+
+
 def test_the_day_of_a_followup_is_decided_before_the_hour():
     """先定哪一天，再定几点：只管周末的一条，平日的跟进照模型挑的时候；那天的钟点已经过了的，挪到第二天，照第二天的。"""
     now = datetime(2026, 12, 10, 14, 20, tzinfo=when.zone("Europe/London"))                  # 周四
@@ -368,7 +371,33 @@ def test_a_voice_memo_uses_the_same_field(lh, env):
     assert lh.scalar("SELECT payload->'prompts' FROM records WHERE kind = 'audit.memo'") == [
         f"{memos.PROMPT_VERSION}+{memory.TOPICS_VERSION}", f"{memos.MEMO_INFER_VERSION}+{memory.TOPICS_VERSION}"]
     (msg,) = proactive(env, "memo")
-    assert f"看不出这件算不算「学习」，没照「{STUDY}」" in msg["text"], msg["text"]
+    assert f"提醒你：看那本书（你没说“提醒我”，我听出来的）（看不出这件算不算「学习」，没照「{STUDY}」）。" in msg["text"], msg["text"]
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="h1"), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
+    (msg,) = proactive(env, "memo")                                         # 那条习惯彻底删了：消息还在，引着它的那半句没了
+    assert "提醒你：看那本书（你没说“提醒我”，我听出来的）。" in msg["text"] and env.scalar(HOLDS_STUDY) is None
+
+
+def test_a_line_erased_while_the_memo_is_half_done(lh, env):
+    """提醒摘完了、跟进还没找完的时候，那条习惯彻底删了：最后那条消息里没有引着它的半句，提醒照建。"""
+    from test_secretary_memos import screened, transcribe_all, upload
+    from test_voice import FakeAsr
+    lh.asr = FakeAsr()
+    c = lh.client()
+    keep(lh, c, STUDY)
+    lh.local.answers[MEMO] = lambda p: {"reminders": [{"type": 2, "what": "看那本书", "when": on(5), "deadline": False, "repeat": None, "until": None, "topics": fits(p, {})}]}
+    gone = []
+
+    def followups(p: str) -> dict:
+        if not gone:
+            gone.append(erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="h1"), by="测试", screenpipe=None, memory_files=lh.app.memory_files()))
+        return {"followups": []}
+    lh.local.answers[INFERRED] = followups
+    ext, _ = upload(lh, c, [f"{on(5)}提醒我看那本书"], datetime.now().astimezone() - timedelta(hours=1))
+    transcribe_all(lh)
+    screened(lh, ext)
+    (msg,) = proactive(env, "memo")
+    assert gone and "提醒你：看那本书（你没说“提醒我”，我听出来的）。" in msg["text"] and env.scalar(HOLDS_STUDY) is None
+    assert env.scalar("SELECT count(*) FROM job_steps") == 0
 
 
 # ───────────── 主动消息 ─────────────
@@ -432,7 +461,7 @@ def test_erasing_a_line_takes_the_reasons_that_quoted_it(lh, env):
     (rid,) = remind(lh, c, "背单词", on(5), {"学习": "看不出"})
     assert "看不出算不算「学习」" in timed(c, rid)["why"]
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="h3"), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
-    assert env.scalar("SELECT count(*) FROM records WHERE payload::text LIKE '%%学习%%'") == 0 and at(env, rid) == "11:00"
+    assert env.scalar(HOLDS_STUDY) is None and at(env, rid) == "11:00"
 
 
 # ───────────── 归纳“以后都这样吗”：还没带条件（learn.py，下一步做） ─────────────

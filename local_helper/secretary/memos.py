@@ -309,7 +309,15 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
            "took_ms": sum(r["took_ms"] for r in got), "error": None}
     if same := [r["same"] for r in got if r.get("same")]:
         rec["same"] = same
-    lines, lost = [x for r in got for x in r["lines"]], []
+    with app.pool.connection() as conn:
+        hs = {e["id"]: e for e in rules.topical(memory.governing(conn), rules.ASKED)}
+    lines, lost, unsure = [], [], []
+    for x in (x for r in got for x in r["lines"]):
+        if not isinstance(x, str):                   # 看不出算不算哪几条习惯说的那一类：各步只留编号，说的时候才引那一句（这中间删了、改得不分哪一类了的不引）
+            head, ids, tail = x
+            unsure += (es := [hs[i] for i in ids if i in hs])
+            x = head + "".join(f"（{rules.doubted([e])}）" for e in es) + tail
+        lines.append(x)
     for part, asked, inferred in names:
         at = "" if len(names) == 1 else f"第 {int(part[0]['start'] // 60) + 1} 分钟起的那一段"
         for name, label, ask in ((asked, "里要提醒的没筛成", "，请在对话里再跟我说一遍"), (inferred, "里以后要跟进的事没找成", "")):
@@ -325,7 +333,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
                 (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没建提醒，要问你" if rec["unclear"] else
                  "口述备忘里说的已经记着了" if lines else "有一条口述备忘没筛成")
                 + ("，有一段没筛成" if lines and lost else ""),
-                since=since, seen={_memo(job)}.union(*(consent.unpack(r.get(k)) for r in got for k in ("seen", "noted"))), extra={"memo": link(job)}, also=[audit], memo=job)
+                since=since, seen=consent.recalled(unsure, since).union({_memo(job)}, *(consent.unpack(r.get(k)) for r in got for k in ("seen", "noted"))), extra={"memo": link(job)}, also=[audit], memo=job)
     else:
         app.write([audit], since=since, memo=job)
     log.info("口述备忘 %s：%d 块，建了 %d 条，没说清 %d 件，没筛成 %d 步，%.1f 秒", job["ext_id"], len(names), len(rec["made"]),
@@ -380,7 +388,6 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
                 recs.append(decisions.unclear(it, conversation_id=INBOX, tz=tz, model=vision.model, prompt=prompt,
                                               memo={**link(job), "at_s": said}))
             for it, w in made:
-                out["noted"] = consent.pack(consent.unpack(out["noted"]) | consent.recalled(rules.doubts(w.how, hs), since))      # 说给他听的那句里引着
                 _reminder(app, job, it["what"], w, origin_of(part, it), it["when"], prompt, said, tz, now, recs, out,
                           memory.pick(it.get("habit"), given), hs)
         return recs
@@ -467,15 +474,14 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
                         "repeat": repeat and repeat["text"], "at_s": at_s})
     shown, told = day_time(due.astimezone(zone), real_now), when.assumed(w)
     heard = ("（你没说“提醒我”，我听出来的）" if origin == "heard" else "") + (f"（{told.replace('他', '你')}）" if told and origin != "inferred" else "")
-    if origin != "inferred" and (unsure := rules.doubts(w.how, habits)):
-        heard += f"（{rules.doubted(unsure)}）"
+    unsure = [e["id"] for e in rules.doubts(w.how, habits)]
     if origin == "inferred":
         out["lines"].append(f"- {shown} 来问你：{what}" + ("（这个时候已经过了，下次心跳就来问）" if late else ""))
     elif repeat:
-        out["lines"].append(f"- {repeat['text']}提醒你：{what}{heard}。"
-                            + (f"照你说的第一次（{day_time(first.astimezone(zone), real_now)}）已经过了，" if late else "") + f"下一次：{shown}。")
+        out["lines"].append([f"- {repeat['text']}提醒你：{what}{heard}", unsure, "。"
+                             + (f"照你说的第一次（{day_time(first.astimezone(zone), real_now)}）已经过了，" if late else "") + f"下一次：{shown}。"])
     else:
-        out["lines"].append(f"- {shown} 提醒你：{what}{heard}。")
+        out["lines"].append([f"- {shown} 提醒你：{what}{heard}", unsure, "。"])
 
 
 def excerpt(conn, memo: dict) -> tuple[str | None, datetime | None]:
