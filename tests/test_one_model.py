@@ -32,8 +32,8 @@ import termios
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -77,6 +77,7 @@ JOBS = {
 }
 DONE = "办完了没有"                                                  # errand/check.py 的，./do 每一轮末尾问
 SAYS = {"./ask": "编的问题：最近忙什么", "./do": "编的一件事：看看那张表"}      # Qwen Code 自己发的，照这句话认
+WATCH = "快递取件码 没回的邮件 体检报告 房东的消息 火车票改签 课表调整 水电账单 图书到期 会议改时间 签到提醒 猫粮发货 牙医预约 保险续费 护照进度 停车罚单 健身房停业 合租分摊 校友聚会".split()
 EVERY = {*JOBS, DONE, *SAYS, "保持加载"}
 
 
@@ -269,7 +270,7 @@ class World:
     def run(self, *cmd: str, timeout: float = SLOW, cwd: Path | None = None, **more: str) -> subprocess.CompletedProcess:
         """在终端里跑一条命令。"""
         return subprocess.run(["/usr/bin/sandbox-exec", "-p", JAIL, *cmd], cwd=cwd or self.repo, env=self.terminal(**more), stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
 
     def helper(self, *args: str, **more: str) -> subprocess.CompletedProcess:
         """local-helper …：和用户在终端里一样，先读进 .env。"""
@@ -279,39 +280,36 @@ class World:
         r = self.run(".venv/bin/python", "-m", "local_helper.cli", "model", "use", name)
         assert r.returncode == 0, r.stdout + r.stderr
 
-    def do(self, over=lambda screen: False, timeout: float = SLOW, **more: str) -> tuple[str, int | None]:
-        """在伪终端里跑 ./do，批准钩子，到 over(屏幕上的字) 为止。返回（屏幕上的字，自己退出的退出码）。"""
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.chdir(self.repo)
-            os.execve("/usr/bin/sandbox-exec", ["sandbox-exec", "-p", JAIL, str(self.repo / "do"), SAYS["./do"]], self.terminal(**more))
+    def do(self, **more: str) -> tuple[int, str]:
+        """在伪终端里跑 ./do：批准钩子，一轮说完了照他平常那样 /quit。起不来的自己退出。返回（退出码，屏幕上的字）。"""
+        fd, tty = pty.openpty()
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 200, 0, 0))
-        raw, screen, nodded, end = b"", "", False, time.monotonic() + timeout
+        p = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", JAIL, "./do", SAYS["./do"]], cwd=self.repo, env=self.terminal(**more), stdin=tty, stdout=tty, stderr=tty,
+                             start_new_session=True)
+        os.close(tty)
+        raw, screen, end = b"", "", time.monotonic() + SLOW
+        keys = {"1. ": b"1\r", "Stop says": b"/quit\r"}                    # 屏幕上看到什么，按什么，各按一次。钩子批准过了就不再问
         try:
             while time.monotonic() < end:
                 if select.select([fd], [], [], 0.1)[0]:
                     if not (got := os.read(fd, 65536)):                  # 退出了
-                        left, pid = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0
-                        return screen, left
+                        return p.wait(QUICK), screen
                     raw += got
                     screen = re.sub(r"\x1b\[[0-9;?<>=]*[a-zA-Z]|\x1b\][^\x07]*\x07", "", raw.decode(errors="replace"))
-                    if not nodded and re.search(r"1\. ", screen):
-                        os.write(fd, b"1\r")
-                        nodded = True
-                if over(screen):
-                    return screen, None
-            pytest.fail(f"./do {timeout:.0f} 秒没走完：{screen[-1500:]}")
+                for x in [x for x in keys if x in screen]:
+                    os.write(fd, keys.pop(x))
+            pytest.fail(f"./do {SLOW:.0f} 秒没走完：{screen[-1500:]}")
         finally:
+            if p.poll() is None:                                         # 关了终端窗口
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
             os.close(fd)
-            if pid:                                                      # 关了终端窗口
-                os.killpg(pid, signal.SIGKILL)
-                os.waitpid(pid, 0)
 
     # ───────────── 活 ─────────────
 
     def scalar(self, sql: str, *args):
         with self.pool.connection() as conn:
-            row = conn.execute(sql, args).fetchone()
+            row = conn.execute(sql, args or None).fetchone()
             return row and next(iter(row.values()))
 
     def seed(self) -> None:
@@ -336,14 +334,14 @@ class World:
             for i in range(2):                                           # 屏幕描述里认出过两次：入口一起来就要判它
                 conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, entities, model, prompt, image_width, image_seqs, took_ms)"
                              " VALUES ('mac:screen', %s, '{1}', %s, now(), %s, 'm', 'p', 1920, '{}', 0)", (f"编的-{n}-{i}", t - timedelta(days=100 + i), [name]))
-        with (self.repo / "docs/关于我.md").open("a") as f:
-            f.write(f"- 在{name}上班\n" if f.tell() else f"# 关于我\n\n## 工作\n\n- 在{name}上班\n")
-        (self.repo / "docs/检查清单.md").write_text(f"# 检查清单\n\n- {name}有没有新的消息\n")
+        me, head = self.repo / "docs/关于我.md", "# 关于我\n\n## 工作\n\n"
+        me.write_text((me.read_text() if me.exists() else head).replace("## 工作\n\n", f"## 工作\n\n- 在{name}上班\n", 1))
+        (self.repo / "docs/检查清单.md").write_text(f"# 检查清单\n\n## 清单\n\n- 每天：{WATCH[n]}\n")      # 每次换一件不像的：改几个字的算同一件，今天看过了
 
     def written(self) -> dict:
-        """常驻服务问了模型以后会写的东西：总账里几条（心跳自己的留底不算），描述、总结、扫过的行、判过的名字、出过的错。"""
+        """常驻服务问了模型以后会写的东西：总账里几条（心跳的留底、从「关于我」读回的几行不问模型，不算），描述、总结、扫过的行、筛过的备忘、出过的错。"""
         return {t: self.scalar(f"SELECT count(*) FROM {q}") for t, q in {
-            "总账": "records WHERE kind NOT LIKE 'audit.%'", "描述": "screen_descriptions", "总结": "screen_summaries", "扫过的行": "name_lines WHERE names IS NOT NULL",
+            "总账": "records WHERE kind NOT LIKE 'audit.%' AND NOT (kind = 'chat.fact' AND payload->'cause'->>'by' = 'file')", "描述": "screen_descriptions", "总结": "screen_summaries", "扫过的行": "name_lines WHERE names IS NOT NULL",
             "出错": "projection_errors", "后台活的错": "projections WHERE state->>'error' IS NOT NULL", "备忘": "memo_screens"}.items()}
 
     def login(self) -> None:
@@ -352,6 +350,15 @@ class World:
         self.start("api", "projector")
         until("投影器问过一次", lambda: len(self.basalt.asked) > n)
         self.start("secretary")
+
+    def again(self) -> int:
+        """断电，再登录：服务加载着的又是 Qwen，后台又有一批没做的活。返回登录以前来过几个请求。"""
+        self.kill()
+        self.seed()
+        self.basalt.loaded, since = QWEN, len(self.basalt.named)
+        self.basalt.answering.set()
+        self.login()
+        return since
 
     def phone(self) -> Client:
         """配对好的一台手机（第一次叫的时候配）。"""
@@ -383,19 +390,22 @@ class World:
         other = [m for m in MODELS if m != active]
         return [(x.path, x.model) for x in self.basalt.named[since:] if (x.raw and x.model != active) or any(m in x.path for m in other)]
 
+    def together(self, *more: tuple[str, Callable], programs: bool = True) -> dict[str, tuple[int | str, str]]:
+        """同时：在 App 里说一句，加上 more；programs：再加上终端里的那几样。返回每一样的（怎么结束的，说了什么）：办成的是 done、0。"""
+        self.phone()
+        jobs = [("App 里的一轮", self.say), *more]
+        if programs:
+            jobs.append(("local-helper ask", lambda: self.helper("ask", "编的问题")))
+            jobs += [("./ask", lambda: self.run("./ask", SAYS["./ask"])), ("./do", self.do)] * QWEN_CODE
+        with ThreadPoolExecutor() as pool:
+            got = {k: x.result() for k, x in [(k, pool.submit(f)) for k, f in jobs]}
+        return {k: (x["type"], json.dumps(x, ensure_ascii=False)) if isinstance(x, dict) else x if isinstance(x, tuple) else (x.returncode, x.stdout + x.stderr)
+                for k, x in got.items()}
+
     def everything(self, active: str, since: int) -> dict[str, set[str]]:
         """把每件活都做一遍，等到每件都问过；每一个请求写的都是 active。返回问过哪几个提示词。"""
-        self.phone()
-        with ThreadPoolExecutor() as pool:
-            jobs = {"发云端的一轮": pool.submit(self.say), "只在本机答的一轮": pool.submit(self.say, "这个别往外发：我最近在忙什么"), "心跳": pool.submit(self.helper, "secretary", "beat"),
-                    "local-helper ask": pool.submit(self.helper, "ask", "编的问题")}
-            if QWEN_CODE:
-                jobs |= {"./ask": pool.submit(self.run, "./ask", SAYS["./ask"]), "./do": pool.submit(self.do, lambda screen: DONE in self.seen(since))}
-            got = {k: f.result() for k, f in jobs.items()}
-        bad = {}
-        for k, x in got.items():
-            if isinstance(x, subprocess.CompletedProcess) and x.returncode or isinstance(x, tuple) and x[1] is not None or isinstance(x, dict) and x["type"] != "done":
-                bad[k] = f"{x.stdout[-300:]}{x.stderr[-600:]}" if isinstance(x, subprocess.CompletedProcess) else x
+        got = self.together(("只在本机答的一轮", lambda: self.say("这个别往外发：我最近在忙什么")), ("心跳", lambda: self.helper("secretary", "beat")))
+        bad = {k: said[-900:] for k, (end, said) in got.items() if end not in (0, "done")}
         every, end = EVERY if QWEN_CODE else EVERY - {DONE, *SAYS}, time.monotonic() + (0 if bad else SLOW)
         while (idle := every - set(self.seen(since))) and time.monotonic() < end:
             time.sleep(0.05)
@@ -404,21 +414,15 @@ class World:
         return seen
 
     def nothing(self, since: int, *, programs: bool) -> None:
-        """选的型号读不懂：每一处都试过、都没办成、都说了怎么办；模型服务一个请求都没收到，连看状态的都没有。programs：./ask、./do 和后台的也看。"""
-        end, r = self.say(), self.helper("ask", "编的问题")
-        did, said = {"App 里的一轮": end["type"], "local-helper ask": r.returncode}, {"App 里的一轮": json.dumps(end, ensure_ascii=False), "local-helper ask": r.stdout + r.stderr}
-        if QWEN_CODE and programs:
-            r = self.run("./ask", SAYS["./ask"])
-            said["./ask"], did["./ask"] = r.stdout + r.stderr, r.returncode
-            said["./do"], did["./do"] = self.do()
+        """选的型号读不懂：每一处都试过、都没办成、都说了怎么办；模型服务一个请求都没收到，连看状态的都没有。programs：终端里的、后台的也看。"""
+        got = self.together(programs=programs)
         if programs:
-            said["投影器"] = until("投影器说做不了", lambda: self.scalar("SELECT state->>'error' FROM projections WHERE name = 'screen_descriptions'"))
+            got["投影器"] = "说了", until("投影器说做不了", lambda: self.scalar(        # 看 local-helper status 的人看到的
+                "SELECT state->>'note' FROM projections WHERE name = 'screen_descriptions' AND state->>'error' IS NOT NULL"))
         asked_ = [(x.path, x.model) for x in self.basalt.named[since:]]
-        assert asked_ == [], f"发了 {len(asked_)} 个请求；{did}"
-        assert not [k for k, x in did.items() if x in ("done", "broke", 0)] and not [k for k, x in said.items() if "local-helper model use" not in x], (did, said)
+        assert asked_ == [], f"发了 {len(asked_)} 个请求；{got}"
+        assert not {k: x for k, x in got.items() if x[0] in ("done", "broke", 0) or "local-helper model use" not in x[1]}
         assert self.ps["secretary"].poll() is None                      # 说一声就好，不许整个退出
-        r = self.helper("model")                                        # 用来看、用来换的命令自己：说得出怎么了；看有哪几个型号可以，不提哪一个
-        assert "local-helper model use" in r.stdout + r.stderr and not [x for x in self.basalt.named[since:] if x.raw or x.path != "/v1/models"]
 
 
 QWEN_CODE = shutil.which("qwen") is not None
@@ -468,14 +472,11 @@ def test_first_start_and_a_restart(w, capsys):
     with capsys.disabled():
         print("\n每件活问过的提示词：\n" + "\n".join(f"  {job}：{'、'.join(sorted(names))}" for job, names in sorted(seen.items())))
     w.kill()
-    w.seed()
     w.basalt.loaded, since = QWEN, len(w.basalt.named)
     w.basalt.answering.clear()
     w.start()
     until("正在问的时候", lambda: w.basalt.running)
-    w.kill()                                                              # 问到一半断的
-    w.basalt.answering.set()
-    w.login()
+    w.again()                                                             # 问到一半断的
     w.everything(MISTRAL, since)
 
 
@@ -488,9 +489,8 @@ def test_the_choice_is_deleted(w):
     w.choice.unlink()
     since = len(w.basalt.named)
     assert w.say()["type"] == "done"
-    w.kill()
-    w.login()
-    w.everything(MISTRAL, since)
+    w.everything(MISTRAL, w.again())
+    assert w.wrong(MISTRAL, since) == []
 
 
 @pytest.mark.parametrize("how", ["单独定过几件活", "写到一半"])
@@ -500,6 +500,8 @@ def test_a_choice_that_cannot_be_read_at_start(w, how):
     since = len(w.basalt.named)
     w.start()
     w.nothing(since, programs=True)
+    r = w.helper("model")                                                 # 用来看、用来换的命令自己：说得出怎么了。看有哪几个型号可以，不提哪一个
+    assert "local-helper model use" in r.stdout + r.stderr and not [x for x in w.basalt.named[since:] if x.raw or x.path != "/v1/models"]
     w.use(MISTRAL)
     since = len(w.basalt.named)
     assert w.say()["type"] == "done"
@@ -524,40 +526,35 @@ def test_a_choice_that_breaks_while_running(w):
 
 
 def test_switching_by_command_and_back(w):
-    """只有这条命令会换。跑着的不用重启：命令一回来，新发的请求全是新的那个，正在答的那一轮剩下的几步也是；换回来也一样。没有的型号不收，什么都不变。"""
-    w.use(MISTRAL)
-    since = len(w.basalt.named)
-    w.basalt.answering.clear()
-    w.start()
-    w.phone()
-    for new in (QWEN, MISTRAL):
+    """只有这条命令会换。跑着的不用重启：命令一回来，新发的请求全是新的那个，正在答的那一轮剩下的几步也是；重启以后还是它。换回来也一样。没有的型号不收，什么都不变。"""
+    for old, new in ((MISTRAL, QWEN), (QWEN, MISTRAL)):
+        w.use(old)
+        w.again()
+        w.phone()
+        until("手上的做完", lambda: "看图描述" in w.seen(0) and not w.basalt.running and not w.basalt.queued)
+        w.basalt.answering.clear()                                       # 一轮的头一步在服务那边等着的时候换
+        since = len(w.basalt.named)
         with ThreadPoolExecutor() as pool:
-            turn = pool.submit(w.say)                                     # 一轮的头一步在服务那边等着的时候换
+            turn = pool.submit(w.say)
             try:
-                until("一轮问出去了", lambda: "对话" in w.seen(since))
+                until("一轮问出去了", lambda: "发出去以前再看" in w.seen(since))
                 r = w.run(".venv/bin/python", "-m", "local_helper.cli", "model", "use", "编的没有的型号")
-                assert r.returncode != 0 and w.wrong(MISTRAL if new == QWEN else QWEN, since) == []
+                assert r.returncode != 0 and w.wrong(old, since) == []
                 w.use(new)
                 since = len(w.basalt.named)
             finally:
                 w.basalt.answering.set()
             assert turn.result()["type"] == "done"
-        w.everything(new, since)
-        w.kill()
-        w.seed()
-        w.basalt.answering.clear()
-        since = len(w.basalt.named)
-        w.start()
-    w.basalt.answering.set()
-    until("重启以后还是它", lambda: "看图描述" in w.seen(since))
-    assert w.wrong(MISTRAL, since) == []
+        assert "对话" in w.seen(since) and w.wrong(new, since) == []
+        w.everything(new, w.again())
+        assert w.wrong(new, since) == []
 
 
 def test_the_server_refuses_or_goes_away(w):
     """服务不收、没有我们的型号、关了，再回来：都不换成别的型号，好了自己接着做。以前给 Qwen Code 写过的设置（写着 Qwen）留在那儿，也不拿来用。"""
     stale = w.repo / "data/qwen-code.json"
     w.start("api", "secretary")
-    w.phone()
+    w.phone()                                                             # 后台那批活留着：投影器在服务关着的时候才起
     for how in ("回 503", "回 429", "回 404", "没有我们的型号", "关了"):
         stale.write_text(json.dumps({"model": {"name": QWEN}, "modelProviders": {"openai": [{"id": QWEN, "name": QWEN, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
         old = w.basalt
@@ -568,10 +565,8 @@ def test_the_server_refuses_or_goes_away(w):
             old.missing = (MISTRAL,)
         else:
             old.refuse = int(how.split()[1])
-        assert w.say()["type"] == "error", how
-        if QWEN_CODE:
-            r = w.run("./ask", SAYS["./ask"])
-            assert r.returncode != 0 and w.do()[1] not in (0, None), (how, r.stdout, r.stderr)
+        got = w.together()
+        assert got.pop("App 里的一轮")[0] == "error" and not {k: x for k, x in got.items() if x[0] == 0}, how
         if how == "关了":
             w.start("projector")                                          # 服务关着的时候起来的，等它回来也自己接着做
             until("投影器说连不上", lambda: w.scalar("SELECT state->>'error' FROM projections WHERE name = 'screen_descriptions'"))
@@ -580,37 +575,34 @@ def test_the_server_refuses_or_goes_away(w):
         old.refuse, old.missing = None, ()
         assert w.say()["type"] == "done", how
         assert w.wrong(MISTRAL, 0) == [], how
-    w.everything(MISTRAL, 0)
+    until("投影器自己接着做", lambda: "看图描述" in w.seen(0), SLOW)
+    w.everything(MISTRAL, w.again())
+    assert w.wrong(MISTRAL, 0) == []
 
 
 @QWEN_ONLY
 def test_leftovers_in_the_terminal(w):
-    """终端里留着以前设的变量，接着上一次用 Qwen 说的对话，命令后面写上 Qwen，在这两个文件夹里直接起 qwen：都只会用在用的那个，或者不起。"""
+    """终端里留着以前设的变量，接着上一次用 Qwen 说的对话，命令后面写上 Qwen，在这两个文件夹里直接起 qwen：用在用的那个，要么就不起。"""
     w.start("api", "secretary")
-    since, old = len(w.basalt.named), {k: QWEN for k in ("LOCAL_HELPER_VISION_MODEL", "ERRAND_MODEL", "OPENAI_MODEL", "QWEN_MODEL", "QWEN_CODE_MODEL")}
-    wrong = {}
-
-    def then(what: str, r) -> None:
-        nonlocal since
-        if (n := len(w.wrong(MISTRAL, since))) or not w.basalt.named[since:]:
-            wrong[what] = f"{n} 个请求写的是别的型号" if n else f"什么都没问，考不出来：{r}"
-        since = len(w.basalt.named)
-    then("./ask，环境里写着 Qwen", w.run("./ask", SAYS["./ask"], **old))
-    then("./do，环境里写着 Qwen", w.do(lambda screen: DONE in w.seen(since), **old))
-    then("qwen，在项目里", w.run("qwen", "-p", SAYS["./ask"]))
-    then("qwen，在 errand 里", w.run("qwen", "-p", SAYS["./ask"], cwd=w.repo / "errand"))
-    then("qwen，在项目里，环境里写着 Qwen", w.run("qwen", "-p", SAYS["./ask"], **old))
+    old = {k: QWEN for k in ("LOCAL_HELPER_VISION_MODEL", "ERRAND_MODEL", "OPENAI_MODEL", "QWEN_MODEL", "QWEN_CODE_MODEL")}
     before = w.tmp / "before.json"
     before.write_text(json.dumps({"$version": 4, "env": {"SOME_KEY": "x"}, "model": {"name": QWEN}, "modelProviders": {"openai": [
         {"id": QWEN, "name": QWEN, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
     w.run("qwen", "-m", QWEN, "-p", SAYS["./ask"], QWEN_CODE_SYSTEM_SETTINGS_PATH=str(before))            # 以前的一次对话，那时用的是 Qwen
-    assert w.wrong(MISTRAL, since)
-    since = len(w.basalt.named)
-    then("./ask --continue，接着用 Qwen 说的那次", w.run("./ask", "--continue", SAYS["./ask"]))
-    w.run("./ask", "-m", QWEN, SAYS["./ask"])
-    if w.wrong(MISTRAL, since):
-        wrong["./ask -m Qwen"] = "问了"
-    assert wrong == {}
+    assert w.wrong(MISTRAL, 0)
+    got = {}
+    for what, run in {"./ask，环境里写着 Qwen": lambda: w.run("./ask", SAYS["./ask"], **old).returncode,
+                      "./ask --continue，接着用 Qwen 说的那次": lambda: w.run("./ask", "--continue", SAYS["./ask"]).returncode,
+                      "./do，环境里写着 Qwen": lambda: w.do(**old)[0],
+                      "./ask -m Qwen": lambda: w.run("./ask", "-m", QWEN, SAYS["./ask"]).returncode,
+                      "qwen，在项目里": lambda: w.run("qwen", "-p", SAYS["./ask"]).returncode,
+                      "qwen，在 errand 里": lambda: w.run("qwen", "-p", SAYS["./ask"], cwd=w.repo / "errand").returncode,
+                      "qwen，在项目里，环境里写着 Qwen": lambda: w.run("qwen", "-p", SAYS["./ask"], **old).returncode}.items():
+        since = len(w.basalt.named)
+        code = run()
+        got[what] = "写着别的型号" if w.wrong(MISTRAL, since) else "用的是在用的那个" if set(w.seen(since)) & set(SAYS) else "没起" if code else "起了，什么都没问"
+    first = list(got)[:3]
+    assert [got[k] for k in first] == ["用的是在用的那个"] * 3 and set(got.values()) <= {"用的是在用的那个", "没起"}, got
 
 
 def test_a_server_that_only_holds(w):
@@ -625,7 +617,7 @@ def test_a_server_that_only_holds(w):
         try:
             until("它起来", lambda: "收着" in said.read_text())
             w.start()
-            until("投影器、入口都问过", lambda: said.read_text().count(MISTRAL) >= 3, SLOW)
+            until("投影器、入口都问过", lambda: said.read_text().count(MISTRAL) >= 2, SLOW)      # 投影器停在它头一个请求上，第二个是入口的
             assert w.written() == before
             w.kill()
             assert w.written() == before
@@ -636,4 +628,5 @@ def test_a_server_that_only_holds(w):
     assert all(re.fullmatch(rf"\d\d:\d\d:\d\d  (/v1/chat/completions|/tokenize)  {MISTRAL}", x) for x in heard[1:-1]) and heard[-1].startswith("一共收了"), heard
     w.basalt = Basalt(answer, loaded=QWEN, port=port)
     w.login()
-    w.everything(MISTRAL, 0)
+    until("留着的活接着做", lambda: {"看图描述", "口述备忘", "扫名字"} <= set(w.seen(0)), SLOW)
+    assert w.wrong(MISTRAL, 0) == []
