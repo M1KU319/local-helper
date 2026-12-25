@@ -437,7 +437,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     def learning() -> None:
         lr = out["learn"]
         lr["weekly"] = lim.daily > 0 and learn.weekly(app, now)
-        lr["asked"] = learn.consider(app, now)
+        lr["asked"] = learn.pushes(app, now) + learn.consider(app, now)
         lr["sent"] = learn.send(app, now, lambda: left(app, now, lim.daily))
 
     for name, label, part, needs_model in (("followup", "处理到点的跟进", followup, True),

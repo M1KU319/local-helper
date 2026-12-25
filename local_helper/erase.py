@@ -684,7 +684,7 @@ def _gave_up(cur: Cursor, rows: list[dict]) -> set:
 
 def _quoting(cur: Cursor, rows: list[dict]) -> set:
     """要清空的行里有记住的事（整条的、只删几版的）：引着不再有的那一句的一起删——指着它的决定记录和更正记录（照它定的时间、压住的消息、
-    看着它判断的名字、换掉它的那一条），和归纳“以后都这样吗”时写出过一字不差的一句、没记成习惯的（记成了的见 _followers）。
+    看着它判断的名字、换掉它的那一条），问“以后都这样吗”时引着它的（照它定的、它还照旧、要换掉它），和归纳时写出过一字不差的一句、没记成习惯的（记成了的见 _followers）。
     办的事写出来的决定跟着那件事（_citing）。"""
     lines = [(mid, x) for mid, xs in _forgotten(cur, rows).items() for x in xs]
     return _ids(cur.execute(
@@ -694,9 +694,10 @@ def _quoting(cur: Cursor, rows: list[dict]) -> set:
         "      OR r.payload->'detail'->>'replaced' = m.id)"
         " OR r.kind = %s AND r.payload->>'line' = m.line AND NOT EXISTS (SELECT 1 FROM records k WHERE k.source_id = r.source_id"
         "      AND k.kind = r.kind AND k.ext_id = r.ext_id AND k.payload->>'habit_id' IS NOT NULL)"
-        " OR r.kind = %s AND r.payload->>'drafted' = m.line AND r.payload->>'learn_id' IS NULL"
+        " OR r.kind = %s AND r.payload->'cites' ? m.id AND strpos(concat(r.payload->>'because', r.payload->>'stays'), m.line) > 0"
+        " OR r.kind = %s AND m.line IN (r.payload->>'line', r.payload->>'drafted') AND r.payload->>'learn_id' IS NULL"
         " WHERE r.erased_by IS NULL AND r.source_id = %s",
-        ([mid for mid, _ in lines], [x for _, x in lines], [DECISION, CORRECTION], LEARN, AUDIT_LEARN, CHAT_SOURCE))) if lines else set()
+        ([mid for mid, _ in lines], [x for _, x in lines], [DECISION, CORRECTION], LEARN, LEARN, AUDIT_LEARN, CHAT_SOURCE))) if lines else set()
 
 
 def _citing(cur: Cursor, p: Plan) -> list[dict]:
@@ -786,8 +787,8 @@ def _memo_derived(cur: Cursor, seqs: list[int]) -> set:
 
 
 def _followers(cur: Cursor, ids: set) -> set:
-    """跟着删的（按身份）：挂在要删的决定上的更正记录；要删的更正记录、记忆引出的“以后都这样吗”（chat.learn、看它的
-    留底 audit.learn、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
+    """跟着删的（按身份）：挂在要删的决定上的更正记录；要删的更正记录、往后推过的提醒、记忆引出的“以后都这样吗”（chat.learn、看它的
+    留底 audit.learn——给模型看过它的也算、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
     问一个名字是不是隐私的（names.py，也是 chat.learn）：自己要删的、判断它的那条决定要删的，连同问的消息、你答了以后写的决定。
     要删的习惯是条件到了告诉他的（heartbeat.watched）：看它的每一次、照着它说的那几句。
     要删的提醒、更正是在没答完的一轮里建的、改的：那一轮说办了什么的那条主动消息（made，secretary/again.py）。"""
@@ -795,10 +796,11 @@ def _followers(cur: Cursor, ids: set) -> set:
     out = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                            " AND kind = %s AND payload->>'decision_id' = ANY(%s)", (CHAT_SOURCE, CORRECTION, picked(DECISION))))
     fixes = picked(CORRECTION) + [i[2] for i in out]
+    cases = fixes + picked(REMINDER)
     learns = cur.execute("SELECT DISTINCT ext_id, payload->>'message_id' AS m FROM records WHERE erased_by IS NULL"
                          " AND source_id = %s AND kind = %s AND (payload->>'correction_id' = ANY(%s) OR payload->'of' ?| %s OR payload->>'habit_id' = ANY(%s)"
                          " OR ext_id = ANY(%s) OR payload->>'decision_id' = ANY(%s))",
-                         (CHAT_SOURCE, LEARN, fixes, fixes, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
+                         (CHAT_SOURCE, LEARN, fixes, cases, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
     said = [r["m"] for r in learns if r["m"]]
     out |= _ids(cur.execute(
         "SELECT DISTINCT m.source_id, m.kind, m.ext_id FROM records m JOIN records x ON x.source_id = m.source_id AND x.erased_by IS NULL"
@@ -814,8 +816,8 @@ def _followers(cur: Cursor, ids: set) -> set:
     out |= _check_ids(cur, [r["ext_id"] for r in cur.execute("SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s"
                                                              " AND payload->>'item_id' = ANY(%s)", (CHAT_SOURCE, AUDIT_CHECK, picked(HABIT)))])
     return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"
-                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->'of' ?| %s OR payload->>'learn_id' = ANY(%s))",
-                                   (CHAT_SOURCE, AUDIT_LEARN, fixes, fixes, [r["ext_id"] for r in learns])))
+                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->'of' ?| %s OR payload->'shown' ?| %s OR payload->>'learn_id' = ANY(%s))",
+                                   (CHAT_SOURCE, AUDIT_LEARN, fixes, cases, cases, [r["ext_id"] for r in learns])))
             | {(CHAT_SOURCE, LEARN, r["ext_id"]) for r in learns} | {(CHAT_SOURCE, PROACTIVE, m) for m in said}
             | _pushes(cur, said))
 

@@ -235,7 +235,7 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
          f" (r.source_id = %s AND r.kind = ANY(%s) AND {TRUSTED_SQL})"
          " OR (r.source_id = %s AND r.kind = ANY(%s) AND r.device_id = %s AND r.payload->>'said_in' IS NOT NULL)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->'where'->>'by' = 'chat')"
-         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'status' <> 'pending')"
+         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'status' NOT IN ('pending', 'dropped'))"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
          "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s AND c.erased_by IS NULL))"
