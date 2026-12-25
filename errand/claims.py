@@ -419,8 +419,9 @@ def backed(c: dict, line: str, steps: dict[int, dict], proof: dict[str, dict], p
     ruled = bool(c["rule"] and RULES[c["rule"]][1].search(line))
     opposite = "" if there else against(c, steps, proof)
     kind = "fact" if c["kind"] == "cannot" and not (BARS.search(c["claim"]) or ADMITS.search(c["claim"])) else c["kind"]          # 一个「不能、只能、没」都没有：说的不是做不到
-    if not opposite and not (kind == "cannot" and BARS.search(c["claim"])) and any(x.search(deed(clause)) for x in (DIDNT, NEVER, NOT_DONE)) and not THEIRS.search(clause):          # 说自己没做、没办成：做成了的才算错
-        return (why := did_it(clause, c["claim"], steps, proof)), bool(why)
+    if not (kind == "cannot" and BARS.search(c["claim"])) and any(x.search(deed(clause)) for x in (DIDNT, NEVER, NOT_DONE)) and not THEIRS.search(clause):          # 说自己没做、没办成：做成了的才算错
+        if (why := did_it(clause, c["claim"], steps, proof)) or not opposite:
+            return why, bool(why)
     match kind:
         case "did":
             if admits(clause) or WOULD.search(clause):

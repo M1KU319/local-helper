@@ -659,3 +659,13 @@ def test_a_search_that_found_nothing_is_kept(tmp_path: Path) -> None:
     base = Model.answer
     Model.answer = lambda text: {"claims": [x | {"kind": "absent", "names": ["新邮箱"]} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
     assert run.hook("Stop", last_assistant_message="总账里没有你的新邮箱。", stop_hook_active=False, prompt_id="s########0") == {}
+
+
+@pytest.mark.parametrize("kind", ["did", "absent"])
+def test_never_downloaded_with_a_line_quoted_against_it(claims, check, kind: str) -> None:
+    """真下载过却说从来没下载过；模型还引了一行网页说正好相反：照样照步骤查。"""
+    steps = [TWO[0], row(2, "按「下载」", download="a.p8")]
+    pages = {"o2": sheet(2, "推送钥匙　下载　撤销")}
+    c = {"s": 1, "claim": "这把钥匙我从来没下载过", "kind": kind, "step": 2, "evidence": "o2", "quote": "", "against": "推送钥匙　下载　撤销", "names": [], "rule": ""}
+    why, must = claims.backed(c, "这把钥匙我从来没下载过。", {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)
+    assert "按「下载」做成了" in why and must
