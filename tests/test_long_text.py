@@ -15,7 +15,7 @@ import pytest
 import test_every_pattern as every
 import test_orders as orders
 
-from local_helper.secretary import asked, correct, phrase, plain, remember, retime, when
+from local_helper.secretary import asked, correct, phrase, plain, remember, retime, rules, standing, when
 
 FILES = {m.__name__.rsplit(".", 1)[1]: m for m in (phrase, when, plain, retime, correct, asked)}
 DAY, NOW = date(2026, 12, 24), orders.NOW
@@ -112,6 +112,16 @@ def handed(text: str) -> None:
     plain.before_handed(text), plain.tells(text), remember.consents(text), remember._same_as(text, text), remember._holds([text], text), remember._begins(text, text)
 
 
+def ordering(text: str) -> None:
+    """叫助手以后照办的几处在哪几段，问的话怎么写，放开的是哪一条。"""
+    ban = {"kind": "chat.habit", "line": "以后别给房东打电话"}
+    standing.find(text, [ban, {**ban, "line": text[:200]}], ["以后别给房东打电话", "九点以后别找我"]), standing.hints(text), standing.prompt(text, {1}, text)
+    if not plain.clauses_at(text):
+        return
+    r = standing.Reading(text, {1}, [standing.Order((1,), (), (), standing.MAY, standing.HIS, standing.HOLDS, standing.ALWAYS)])
+    r.lifts(ban["line"], [ban["line"]]), r.allowed(ban["line"]), r.line(r.orders[0]), r.plain(r.orders[0]), rules.points(text), rules.covers(text, ban["line"])
+
+
 def whom(text: str) -> None:
     """摘出来的一句说的是谁：认得的人名有三百个。"""
     names = {"Al", "看牙", "车", *(f"张{n}" for n in range(300))}
@@ -133,6 +143,7 @@ def test_a_long_run_of_the_same_is_answered_in_seconds(run):
         "记一下，记的是一长串": lambda: noting(f"记一下{long}"),
         "记一下，后面还有一件": lambda: noting(f"记一下{long}车停 B2"),
         "问了他，他答的": lambda: [answering(x) for x in (long, f"{long}对", f"对{long}", f"记一下{long}", f"{long}，记一下")],
+        **{f"叫助手以后照办的，第 {n} 样": lambda x=x: ordering(x) for n, x in enumerate((long, f"以后别给房东打电话，{long}", f"{long}，可以给房东打电话了", f"要是{long}，就告诉我"))},
         "叫助手写的": lambda: handed(f"{long}，我爸有高血压"),
         "说的是谁，一长串在前面": lambda: whom(f"{long}，我住 5B"),
         "说的是谁，一长串在后面": lambda: whom(f"我住 5B，{long}"),

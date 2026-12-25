@@ -40,7 +40,7 @@ from .. import erase, query, sensitive
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, checklist, consent, decisions, followups, learn, ledger,
-               looked, memory, outages, plain, rules, when)
+               looked, memory, outages, rules, when)
 from .checklist import TEMPLATE, ChecklistError, Item, line_ids
 from .push import RING_FOR
 from .when import day_time
@@ -136,8 +136,8 @@ def last_checked(conn, ids: list[str]) -> datetime | None:
 
 
 def watched(conn) -> list[tuple[Item, dict]]:
-    """他说过条件到了就告诉他的（「房东要是回邮件了就告诉我」，记着的习惯里的，plain.tell_me）：和清单上的一样看，每 2 小时一次。编号就是那条习惯的。"""
-    return [(Item(e["id"], e["line"], timedelta(hours=2), "每 2 小时"), e) for e in memory.habits(conn) if plain.tell_me(e["line"])]
+    """他说过条件到了就告诉他的（「房东要是回邮件了就告诉我」，记着的习惯里的，memory.watches）：和清单上的一样看，每 2 小时一次。编号就是那条习惯的。"""
+    return [(Item(e["id"], e["line"], timedelta(hours=2), "每 2 小时"), e) for e in memory.habits(conn) if memory.watches(e)]
 
 
 def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None, habit: dict | None = None) -> bool:

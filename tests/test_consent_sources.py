@@ -1036,7 +1036,8 @@ def test_what_it_says_about_itself(lh, env):                             # noqa:
     lh.app.failed("job:x", "大提琴投影器出错了：程序出错。", since=None, seen=set())
     goes_out(asked(lh, env, c, "大提琴"), PROACTIVE, "投影器出错了")
     held_line(lh, env, c, "fact", "他在和青栎公司谈跳槽")
-    lh.app.gave_up(fact(env))
+    e = fact(env)
+    lh.app.gave_up(e, f"记住的「{e['line']}」，本机模型看了 3 次")
     kept_back(asked(lh, env, c, "本机模型看了"), PROACTIVE, "本机模型看了")
 
 

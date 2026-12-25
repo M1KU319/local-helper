@@ -234,20 +234,23 @@ _BAN = re.compile("(?<![特分级类区个识鉴派辨送离告性派])别(?![�
 _MAY_NOW = re.compile("(?:可以|能|准|允许|随便)(?:再|继续|照常|直接)?.{0,40}?(?:了|啦|没关系|没事|无所谓)|(?:不用|不必)(?:再|继续)?(?:避|忌|守|管|照).{0,12}|(?:取消|作废|解除|不算数?了|放开|不管用了).{0,6}|.{1,20}(?:取消|作废|解除|不算数?了|放开)(?:了|吧)?|"
                       r"you can .{1,60} (?:again|now)|it['’]?s (?:ok|okay|fine) to .{1,60} (?:again|now)", re.I)
 _SOFT = re.compile("以后|今后|往后|从今天起|从现在起|从今往后|永远|千万|一律|绝对|再|都|也|主动|给我|我|了|请|你")
-_NOT_CLEAR = re.compile("[?？吗嘛么]|能不能|可不可以|要不要|是不是|行不行|不可以|不能|不准|不许|别(?![人的处])|没说|没有?说|要是|如果|假如|假使|万一|除非|只要|的话|(?<!我)说(?:了|是)?(?:可以|能|行|没事)|等.{0,12}[再才就]|才(?:可以|能)|这一?次|这一?回|今天|明天|这[两几]?天|暂时|先|例外|他说|她说|"
-                        r"「|“|\"|\bif\b|\bunless\b|\bonly\b|\bthis time\b", re.I)
+_ASKED_OR_NOT = re.compile("[?？吗嘛么]|能不能|可不可以|要不要|是不是|行不行|不可以|不能|不准|不许|别(?![人的处])")
 
 
 def bans(line: str) -> bool:
-    """他要秘书照办的一句，是不许做的事（「以后别给房东打电话」）。这样的只有他自己说清楚可以了才放开（lifts）。认多了不要紧：换掉它以前多问他一句。"""
+    """他要秘书照办的一句，是不许做的事（「以后别给房东打电话」）。这样的只有他自己说清楚可以了才放开（standing.Reading.lifts）。认多了不要紧：换掉它以前多问他一句。"""
     line = period.unmarked(line)
     return _BAN.search(phrase.norm(line)) is not None or _BAN.search(line) is not None          # norm 去掉了空格，英文照原样看
 
 
 def lifts(clause: str) -> bool:
-    """他的一小句是不是清清楚楚地说可以了（「可以给房东打电话了」「那条取消」）。问着说的、带条件的、只这一次的、转述别人的，都不是。"""
-    s = phrase.norm(clause)
-    return (_MAY_NOW.search(s) or _MAY_NOW.search(clause)) is not None and (_NOT_CLEAR.search(s) or _NOT_CLEAR.search(clause)) is None
+    """他的一小句是不是像在说可以了（「可以给房东打电话了」「那条取消」）：问着说的、反着说的不是。只用来找地方、问他，放不放开不看它（standing.Reading.lifts）。"""
+    return any(_MAY_NOW.search(x) for x in (phrase.norm(clause), clause)) and _ASKED_OR_NOT.search(clause) is None
+
+
+def polite(clause: str) -> bool:
+    """单独成一段的客气话。"""
+    return _POLITE.fullmatch(clause) is not None
 
 
 def covers(clause: str, line: str) -> bool:
@@ -277,10 +280,18 @@ def same_ban(a: str, b: str) -> bool:
 
 
 def frees(clause: str, line: str) -> bool:
-    """他的一小句放开了不许的那一条（line）：清清楚楚说可以了（lifts），去掉「可以……了」「以后别」这些字，剩下的和那一条一字不差、先后一样。多了、少了、换了先后的都不算：
-    「可以给房东的律师打电话了」「房东可以给我打电话了」「我妹可以给房东打电话了」说的是别的事。"""
+    """他的一小句说的是不许的那一条（line）可以了（lifts）：去掉「可以……了」「以后别」这些字，剩下的和那一条一字不差、先后一样。多了、少了、换了先后的都不算：
+    「可以给房东的律师打电话了」「房东可以给我打电话了」「我妹可以给房东打电话了」说的是别的事。引着的、吃不准的（「可以给房东打电话了吧」）也不算。"""
     said, ban = (re.sub("主动|都|也", "", _core(x)) for x in (clause, line))
-    return lifts(clause) and bool(said) and said == ban
+    return lifts(clause) and re.search("[「“\"'‘『]|吧", clause) is None and bool(said) and said == ban
+
+
+def points(text: str) -> bool:
+    """他这句话里有没有指着记下的一条（「给房东打电话那条不要了」「刚才记的取消」）：光说「不用了」「给房东打电话的事取消吧」的没有。"""
+    return _THE_LINE.search(text) is not None
+
+
+_THE_LINE = re.compile("[这那]一?[条句](?!提醒)|记[的下]|规矩|习惯|不算数|作废|解除")
 
 
 def once(line: str) -> bool:

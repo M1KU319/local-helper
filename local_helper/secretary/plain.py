@@ -988,7 +988,7 @@ _TOLD_TO = re.compile(r"(?:(?:别忘(?:了|记)?|不要忘(?:了|记)?|能不能
                    r"(?:jot|write)(?: this| that| it)? down\b(?: that\b)?|keep in mind\b(?: that\b)?|don['’]?t forget\b(?: that\b)?)", re.I)
 _OTHERS = re.compile("(?:[让催教逼派劝求嘱][\u4e00-\u9fff]{0,4}|(?:叫|要求|提醒|告诉|通知)(?:他|她|它|我|你|咱|大家)们?)$")     # 「老师让我记一下作业」：不是叫助手
 _ENDS = re.compile(r"[，。；！？;?\n]|,(?!\d)|\.(?=\s|$)|(?<![0-9A-Za-z])!")            # 一段到这里为止（「1,200」「3.5」「Abc123!」里的不算）
-_FULL = re.compile(r"[。！？!?\n]|\.(?=\s|$)")                                          # 一整句到这里为止
+FULL = re.compile(r"[。！？!?\n]|\.(?=\s|$)")                                          # 一整句到这里为止
 _AFTER = re.compile(r"[\s，。；：！？、,.;:!?~…]*")
 _ASIDE = re.compile(r"(?:另外|对了|还有|顺带|顺便|要不|这个|这条|这事儿?|[\s，,、。])+")       # 紧挨在「记一下」前面、只是引出它的
 _MANNERS = r"好吗|行吗|可以吗|好不好|行不行|谢谢你?|谢谢啦|多谢|辛苦了?|拜托了?|(?:千万)?别忘了?|\b(?:please|thanks|thank you|okay|ok)"
@@ -1045,7 +1045,7 @@ def between(text: str, some: list[Part], want: list[int]) -> list[int]:
     for n, p in enumerate(some, 1):                             # near：第几句 → 里面要记的头一段、末一段
         if n in keep:
             near[s] = (near.get(s, (n,))[0], n)
-        s += _FULL.search(text, p.a, some[n].a if n < len(some) else p.b) is not None
+        s += FULL.search(text, p.a, some[n].a if n < len(some) else p.b) is not None
     return [n for x, y in near.values() for n in range(x, y + 1) if not some[n - 1].told]
 
 
@@ -1381,7 +1381,7 @@ def clauses_of(line: str, text: str) -> list[list[tuple[int, int]]]:
     是对虾」→「佟芷兮对虾过敏」），那几小句跟在后面。没有的：空的。"""
     mine, all_ = _marks(line), [(k, _marks(text[slice(*k)])) for k in clauses_at(text)]
     same = [2 * (phrase.flat(line) in phrase.flat(text[slice(*k)])) + sum(2 if x.isascii() and (len(x) > 2 or x.isalpha()) else 1 for x in m & mine) for k, m in all_]
-    most, ends, near_, more = max(same, default=0), [m.end() for m in _FULL.finditer(text)], {}, {}
+    most, ends, near_, more = max(same, default=0), [m.end() for m in FULL.finditer(text)], {}, {}
     for k, m in all_:
         near_.setdefault(bisect_right(ends, k[0]), []).append((k, m))
 
@@ -1392,40 +1392,9 @@ def clauses_of(line: str, text: str) -> list[list[tuple[int, int]]]:
     return [[k, *rest(bisect_right(ends, k[0]), frozenset(mine - m))] for (k, m), n in zip(all_, same) if n == most > 1]
 
 
-_WHEN_IF = re.compile("要是|如果|假如|假使|假若|倘若|若是|万一|除非|一旦|只要(?!求)|(?<![我你他她它们谁])的话(?=[，,\\s就我你他她把别也都那]|$)|(?<![a-z])(?:if|unless|in case|as long as)(?![a-z])", re.I)
-_TELL_ME = re.compile("(?:就|再|记得|马上|[，,\\s])(?:提醒|告诉|通知|叫)我|(?:就|再|记得|马上|[，,\\s])(?:跟我说|和我说|说一声)|^(?:提醒|告诉|通知|叫)我|(?<![a-z])(?:tell|remind|let) me(?![a-z])", re.I)
-_DO_IT = re.compile("(?:就|的话|[，,\\s]|^)(?:请|你|都|先|直接|再|记得|马上|千万)*(?:别(?!的|人|处)|不要|不许|不准|帮我|替我|把|给|回|发|打(?!算)|问|说|写|用|查|改|取消|删|挪|约|订|联系|转)|" + _TELL_ME.pattern, re.I)
-_HIS_OWN_PLAN = re.compile("(?:我们?|咱们?)就(?!把)|(?:就|[，,\\s])(?:我们?|咱们?)(?:也|都|可能|应该|会|要|想|打算|得|再|才|去|不|可以|能)|就好了|多好|该多|(?<![a-z])i(?:'ll|'d| will| would| might)(?![a-z])", re.I)
-
-
-def conditional(text: str) -> bool:
-    """说了条件的：「要是下雨就把车挪到 C4」「除非我说急」。"""
-    return _WHEN_IF.search(text) is not None
-
-
-def tell_me(text: str) -> bool:
-    """有条件的一句，条件到了要告诉他的（「房东要是回邮件了就告诉我」）。"""
-    return conditional(text) and _TELL_ME.search(text) is not None
-
-
-def if_orders(text: str) -> list[tuple[int, int, bool | None]]:
-    """他的话里带条件的几处，从哪到哪：说条件的那一小句到那一整句完；前一小句就是叫助手做的事的（「提醒我收衣服，要是下雨」），连它一起。末尾那一项：是不是叫助手办的——
-    他自己的打算（「要是下雨我就不去了」）、在问的，False；看不出来的（「如果是工作日我七点起」），None。"""
-    out = []
-    for a, b in clauses_at(text):
-        x, y = sentence(text, a)
-        if not _WHEN_IF.search(text[a:b]) or out and out[-1][1] == y:
-            continue
-        before = [k for k in clauses_at(text) if x <= k[0] < a]
-        first = before[-1][0] if before and _DO_IT.search(text[slice(*before[-1])]) else a
-        said = text[first:y]
-        out.append((first, y, False if _HIS_OWN_PLAN.search(said) or _IS_ASKED.search(said) or re.search("[?？]", said) else _DO_IT.search(said) is not None or None))
-    return out
-
-
 def sentence(text: str, a: int) -> tuple[int, int]:
     """第 a 个字在哪一整句里（从哪到哪）。"""
-    at = [0, *(m.end() for m in _FULL.finditer(text)), len(text)]
+    at = [0, *(m.end() for m in FULL.finditer(text)), len(text)]
     return next((x, y) for x, y in zip(at, at[1:]) if x <= a < y)
 
 

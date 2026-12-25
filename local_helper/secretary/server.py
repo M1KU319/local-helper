@@ -1280,20 +1280,20 @@ class Entrance:
         """记住的事里还没看过的、还没填 values 的，问本地模型（memory.fill；一次能问几分钟）。几次都没填上的告诉他是哪一条；出错告诉用户
         （连不上本地模型的交给心跳），没填的下次再填。看完以前，打开着的授权都不算数（consent.sendable）。"""
         try:
-            for e in memory.fill(self.memory_files(), self.ctx.vision):
-                self.gave_up(e)
+            for e, why in memory.fill(self.memory_files(), self.ctx.vision):
+                self.gave_up(e, why)
         except Exception as e:  # noqa: BLE001
             self.job_error("memory", "认记住的事里的名字", e)
 
-    def gave_up(self, e: dict) -> None:
-        """记住的一条，里面的名字填了几次都没填上（memory.fill 返回的）：告诉他是哪一条。这一会儿他改了、去掉了、彻底删了：不说。
+    def gave_up(self, e: dict, why: str) -> None:
+        """记住的一条，里面的名字填了几次都没填上、条件没看准（memory.fill 返回的）：告诉他是哪一条（why）。这一会儿他改了、去掉了、彻底删了：不说。
         说的时候引着那一句，彻底删了它的时候这条消息一起删（erase._gave_up）。"""
         def part() -> None:
             with self.pool.connection() as conn:
                 since = erase.ledger_top(conn)
                 still = any(x["id"] == e["id"] and x["line"] == e["line"] for x in memory.active(conn))
             if still:
-                self.failed(f"memory:{e['id']}", f"记住的「{e['line']}」里面有哪些名字，本机模型看了 {memory.TRIES} 次都没答上来。这一条不发给云端，别的照常。改一下这一句会重新看。",
+                self.failed(f"memory:{e['id']}", why,
                             since=since, seen=consent.recalled([e], since))
         gateway.afresh(part)
 
