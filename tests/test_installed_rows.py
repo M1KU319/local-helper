@@ -17,7 +17,6 @@ from local_helper.projections import request_replay
 from local_helper.secretary import consent, ledger
 
 DAY = 86_400_000
-RAW = (Path(__file__).parent / "vectors" / "installed-before.json").read_text()
 
 
 def today(raw: str) -> dict:
@@ -31,9 +30,15 @@ FIRST = ("devices", "sources", "batches", "records")          # 别的表指着�
 
 
 @pytest.fixture()
-def was(env, tmp_path) -> dict:
+def raw() -> str:
+    """那一版留下的一份（test_memory_old_rows.py 换成它自己的）。"""
+    return (Path(__file__).parent / "vectors" / "installed-before.json").read_text()
+
+
+@pytest.fixture()
+def was(env, tmp_path, raw) -> dict:
     """库是那一版留下的样子，新版还没起来。向量没留，填一个假的。"""
-    was = today(RAW)
+    was = today(raw)
     for r in was["tables"]["chunks"]:
         r["embedding"] = "[1" + ",0" * (was["dim"] - 1) + "]"
     with env.pool.connection() as conn, conn.transaction():

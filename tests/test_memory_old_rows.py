@@ -3,48 +3,34 @@ about 的那些行。换上新版以后，记着的一条不少、照旧管着�
 
 from __future__ import annotations
 
-import json
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pytest
+from test_installed_rows import start, was  # noqa: F401
 from test_secretary import FILL, LEARN, uid
-from test_secretary_learn import corrs, fill_rules, head, learns, lh, read, remind, talk  # noqa: F401
+from test_secretary_learn import corrs, fill_rules, head, learns, read, remind, talk
 from test_secretary_memory import fact, heads, say
 from test_secretary_proactive import proactive
 
-from local_helper.secretary import SERVER, ledger, memory, rules
-
-DAY = 86_400_000
+from local_helper.secretary import memory, rules
 
 
 @pytest.fixture()
-def old(lh, env):
-    """库里是那一版写的（整天整天地挪到今天，时间照旧；手机换成这一台），两个文件和它写出去过哪几版也是。"""
-    raw = (Path(__file__).parent / "vectors" / "memory-before.json").read_text()
-    c, was = lh.client(), json.loads(raw)
-    on = -(-(ledger.now_ms() - was["now_ms"]) // DAY) * DAY - DAY                  # 都在此刻以前
+def raw() -> str:
+    return (Path(__file__).parent / "vectors" / "memory-before.json").read_text()
 
-    def moved(x):
-        if isinstance(x, dict):
-            return {k: v + first - 1 if k in ("seq", "since") and v is not None else moved(v) for k, v in x.items()}      # 出处里的记录编号
-        if isinstance(x, list):
-            return [moved(v) for v in x]
-        if isinstance(x, int) and not isinstance(x, bool) and x > 1_700_000_000_000:
-            return x + on
-        return str(int(x) + on) if isinstance(x, str) and len(x) == 13 and x.isdigit() else c.device_id if x in phones else x
-    phones = {r["device_id"] for r in was["rows"]} - {SERVER, "dev_gateway"}
-    with env.pool.connection() as conn:
-        first = conn.execute("SELECT coalesce(max(seq), 0) + 1 AS n FROM records").fetchone()["n"]
-        for r in was["rows"]:
-            row = moved({k: v for k, v in r.items() if k not in ("seq", "device_id")})
-            assert ledger.append(conn, lh.ctx.blobs, moved(r["device_id"]), [row], 1 << 20) == [r["seq"] + first - 1]
-        conn.execute("DELETE FROM memory_exports")
-        conn.execute("INSERT INTO memory_exports SELECT * FROM jsonb_populate_recordset(NULL::memory_exports, %s::jsonb)", (json.dumps(was["exports"]),))
-    Path(lh.settings.about_me).write_text(was["files"]["about_me"])
-    Path(lh.settings.habits).write_text(was["files"]["habits"])
+
+@pytest.fixture()
+def lh(start):  # noqa: F811
+    return start()
+
+
+@pytest.fixture()
+def old(lh, was):  # noqa: F811
+    """库是那一版写的，新版在它上面起来了，他的手机是新配的一台。"""
     lh.app.sync_memory()
-    return c, was
+    return lh.client(), was
 
 
 def rows(env) -> int:
@@ -59,7 +45,7 @@ def test_everything_remembered_before_is_still_there_and_governs(lh, env, old):
     assert [{k: m[k] for k in ("id", "kind", "line", "section", "status", "origin")} for m in now] == [
         {k: m[k] for k in ("id", "kind", "line", "section", "status", "origin")} for m in was["memory"]]
     assert [m["rule"] for m in now if m["id"] != "h2"] == [m["rule"] for m in was["memory"] if m["id"] != "h2"]
-    assert rows(env) == n and Path(lh.settings.habits).read_text() == was["files"]["habits"]
+    assert rows(env) == n and Path(lh.settings.habits).read_text() == was["files"]["我的习惯.md"]
     h = heads(env)
     with env.pool.connection() as conn:
         hs, day = memory.governing(conn), datetime.now().date()
@@ -110,7 +96,7 @@ def test_changes_from_before_count_with_new_ones(lh, env, old):
     """以前的改动记录看得到、撤得掉；新的改动接着记。"""
     c, was = old
     before = {k["correction_id"] for k in corrs(env)}
-    assert len(before) == len({r["ext_id"] for r in was["rows"] if r["kind"] == "chat.correction"})
+    assert len(before) == len({r["ext_id"] for r in was["tables"]["records"] if r["kind"] == "chat.correction"})
     conv = was["conversation"]
     talk(lh, c, conv, "妹妹那条不对", [{"target": "f1", "action": "undo"}])
     assert heads(env)["f1"]["status"] == "removed" and len(corrs(env)) == len(before) + 1
