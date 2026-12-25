@@ -35,7 +35,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BIN, hide, password as fillPassword, pressed, saw, settle } from './secret.mjs';
-import { output as outputOf, run as shell, stop as stopCommands } from './shell.mjs';
+import { jot, output as outputOf, rows, run as shell, stop as stopCommands } from './shell.mjs';
 
 const M = os.homedir() + '/.qwen/browser-use/node_modules/';
 const { setupBrowserRuntime, closeBrowserRuntime } = await import(M + '@qwen-code/browser-use/dist/index.js');
@@ -321,13 +321,7 @@ let agent, browser, tab, view = null, views = [];                   // view：�
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], items: {}, seen: {}, filled: [], opened: null, dialog: null };
 if (fs.existsSync(RUN + '/state.json')) Object.assign(state, JSON.parse(fs.readFileSync(RUN + '/state.json', 'utf8')), { tab: null, items: {}, opened: null, dialog: null });      // 进程断了重起的：前面填过的、猜过的、见过的格子接着算；编号、标签页是上一个进程的，不要
 const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(hidden(state))); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
-// 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl、did.jsonl 只有这里写
-function add(name, row) {
-  const f = `${RUN}/${name}`, had = fs.existsSync(f) ? fs.readFileSync(f) : Buffer.alloc(0), end = had.lastIndexOf(10) + 1;
-  if (end < had.length) fs.truncateSync(f, end);
-  fs.appendFileSync(f, JSON.stringify({ ...hidden(clean(row)), pass: row.pass }) + '\n');
-}
-const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);      // 最后没有换行的一截是写到一半断了的
+const add = (name, row) => jot(name, { ...hidden(clean(row)), pass: row.pass });      // used.jsonl、did.jsonl 只有这里写
 const links = new Set(rows('links.jsonl').flatMap((r) => r.links));       // 这件事里看过的网页上看得见的链接，关卡照它认哪些网址不是模型自己拼的
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
@@ -1233,12 +1227,14 @@ if (process.env.LOCAL_HELPER_AGY) tool('ask_expert', '遇到难题问 Gemini：�
   question: z.string().min(1).describe('问话。Gemini 看不见网页，也不知道前面说过什么：把网页上的原话、有哪几个选项、你拿不准什么都写进去。背景只写用户说过的、资料里查到的，照原来的说法写，不推断、不补细节；答这个问题要用到、用户却没说过的，写「没说过，不知道」。程序叫你只写编号时，写 g1 这样的编号'),
 }, ask);
 
-async function leave() {               // 退出：正做着的作废，还在跑的命令关掉，填到一半的页面留在用户的 Chrome 里
-  turn++;
+let left = false;
+async function leave() {               // 退出（/quit、关掉终端的窗口）：正做着的作废，还在跑的命令关掉，填到一半的页面留在用户的 Chrome 里
+  if (left) return;                                                 // 关窗口的时候几样一起来
+  left = true; turn++;
   stopCommands();
   await unveil((p) => p).catch(() => {});                           // 标签页已经关了的，没有要放回去的
   if (tab) await browser.tabs.finalize({ keep: [{ tab, status: 'deliverable' }] });
   await closeBrowserRuntime(); process.exit(0);
 }
-process.stdin.once('end', leave); process.once('SIGTERM', leave);
+process.stdin.once('end', leave); process.on('SIGTERM', leave); process.on('SIGHUP', leave);
 await server.connect(new StdioServerTransport());

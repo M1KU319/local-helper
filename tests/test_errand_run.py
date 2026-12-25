@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
-from test_errand import NODE, copied, home, start  # noqa: F401
+from test_errand import ERRAND, NODE, copied, home, start  # noqa: F401
 from test_errand_browser import Tool
 from test_errand_password import Fakes, fakes  # noqa: F401
 
@@ -129,6 +131,57 @@ def test_leaving_stops_what_still_runs(sh: Tool) -> None:
     assert "还在跑" in run(sh, "sleep 7302; echo 不该到这里", wait=1)[1] and alive("sleep 7302")
     sh.close()
     assert not alive("sleep 7302") and book(sh)[1:] == [{"n": 1, "killed": True}]
+
+
+def test_closing_the_window(sh: Tool) -> None:
+    """关掉终端的窗口（SIGHUP）：和 /quit 一样，还在跑的全关掉，记下来；几样一起来也只退一次。"""
+    for n in (7311, 7312):
+        run(sh, f"sleep {n}; true", wait=1)
+    sh.p.send_signal(signal.SIGHUP)
+    sh.p.stdin.close()
+    assert sh.p.wait(20) == 0 and not alive("sleep 7311") and not alive("sleep 7312") and book(sh)[2:] == [{"n": 1, "killed": True}, {"n": 2, "killed": True}]
+
+
+def test_leaving_after_the_tool_was_started_again(sh: Tool, home: Path, fakes: Fakes) -> None:  # noqa: F811
+    """工具进程断过一次又接上的：退出的时候，断以前起的也关（用 exec 起的、领头的没了组里还有的也认得出）。pid 已经是别人的了，不去碰它。"""
+    for command in ("sleep 7313; true", "exec sleep 7314", "sleep 7315 & true"):
+        run(sh, command, wait=1)
+    other = subprocess.Popen(["/bin/sleep", "7316"], start_new_session=True)
+    sh.p.kill()
+    sh.p.wait()
+    with (sh.d / "runs.jsonl").open("a") as f:                      # 第 3 条的领头跑完了，它在后台另起的还在：当它没记上尾；第 4 条的 pid 现在是别人的
+        f.write(json.dumps({"n": 4, "id": "t4", "pid": other.pid, "command": "make", "t_ms": int(time.time() * 1000) - 3600000}) + "\n")
+    rows = [r for r in sh.rows("runs.jsonl") if not (r["n"] == 3 and "code" in r)]
+    (sh.d / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    t = Tool(sh.d, home, ERRAND_BIN=str(fakes.bin))
+    t.close()
+    try:
+        assert [n for n in (7313, 7314, 7315) if alive(f"sleep {n}")] == [] and other.poll() is None and book(t)[-3:] == [{"n": n, "killed": True} for n in (1, 2, 3)]
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_the_folder_is_gone(sh: Tool) -> None:
+    """文件夹已经彻底删除了：还在打字的那条接着跑，工具不崩；退出的时候每一条都关掉。"""
+    run(sh, "for i in $(seq 1 7317); do echo $i; sleep 0.2; done", wait=1)
+    for n in (7318, 7319):
+        run(sh, f"sleep {n}; true", wait=1)
+    shutil.rmtree(sh.d)
+    time.sleep(1)
+    assert sh.p.poll() is None and alive("seq 1 7317")
+    sh.p.stdin.close()
+    assert sh.p.wait(20) == 0 and [x for x in ("seq 1 7317", "sleep 7318", "sleep 7319") if alive(x)] == [] and not sh.d.exists()
+
+
+def test_a_line_cut_in_half(sh: Tool) -> None:
+    """runs.jsonl 写了半行就断了：读的时候不算，接着写先截掉。"""
+    run(sh, "echo 一")
+    with (sh.d / "runs.jsonl").open("a") as f:
+        f.write('{"n":2,"id":"t2","pid":123,"comm')
+    assert "没有第 2 条命令" in sh.do("output", {"n": 2})[1]
+    run(sh, "echo 二")
+    assert [r["n"] for r in book(sh)] == [1, 1, 2, 2] and "二" in sh.do("output", {"n": 2})[1]
 
 
 def test_a_group_closed_by_the_gate(sh: Tool) -> None:
