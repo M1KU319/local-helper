@@ -18,7 +18,7 @@
   · 投影器 screen_summaries（快）：一帧、一条备忘新来、换了版本、手机上删了（gone）或被彻底删除，
     或者一段的描述、一条备忘的文字、一条总结写好了（projection_touches），把这个 10 分钟所在的小时、天喂给模型的资料重算一遍；
     和写总结时的不一样（basis 变了）、不该有这一小时了，就删掉这条，日记文件跟着重写。一小时的总结写好了、删了，按 day 找它那一天的重看。
-    换模型、总结或描述的提示词，指纹就变，清空重算。
+    换总结或描述的提示词，指纹就变，清空重算。换型号不重算：写好的留着，记着是哪个型号写的，以后的用新的。
   · 后台活（worker.py，和看图描述同一个线程）：描述做完，接着做到期的小时，再做到期的天。
 
 什么时候到期：
@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from bisect import bisect_right
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
@@ -50,7 +51,7 @@ from psycopg.types.json import Jsonb
 from ..blobstore import sync
 from ..errors import where
 from ..ingest import LEDGER_LOCK
-from ..vision import STRING, STRINGS, schema
+from ..vision import STRING, STRINGS, Asker, schema
 from . import Ctx, Projector, describe, screen, touch, voice
 
 log = logging.getLogger("local_helper.summary")
@@ -260,18 +261,22 @@ class Hour:
     def label(self) -> str:
         return f"{self.day} {_clock(self.t_start, self.tz)}–{_clock(self.t_end, self.tz, True)}"
 
-    def lines(self) -> str:
-        """每段一行：起止｜App｜窗口｜what｜details；没有记录满 5 分钟的空档单独一行。"""
+    def lines(self, most: int | None = None) -> str:
+        """每段一行：起止｜App｜窗口｜what｜details；没有记录满 5 分钟的空档单独一行。most：只列最长的几段，别的在末尾写一句有几段没列。"""
         out, at = [], self.t_start
+        long = {id(s) for s in sorted(self.segs, key=lambda s: s["t_start"] - s["t_end"])[:most]}
         for s in self.segs:
             if s["t_start"] - at >= EMPTY:
                 out.append(f"{_clock(at, self.tz)}–{_clock(s['t_start'], self.tz)}｜（没有记录）")
-            out.append("｜".join((f"{_clock(s['t_start'], self.tz)}–{_clock(s['t_end'], self.tz)}",
-                                  s["app"] or "（无）", s["window_name"] or "（无）", s["what"] or "（没有描述）",
-                                  "；".join(s["details"] or []))))
+            if id(s) in long:
+                out.append("｜".join((f"{_clock(s['t_start'], self.tz)}–{_clock(s['t_end'], self.tz)}",
+                                      s["app"] or "（无）", s["window_name"] or "（无）", s["what"] or "（没有描述）",
+                                      "；".join(s["details"] or []))))
             at = max(at, s["t_end"])
         if self.t_end - at >= EMPTY:
             out.append(f"{_clock(at, self.tz)}–{_clock(self.t_end, self.tz, True)}｜（没有记录）")
+        if short := len(self.segs) - len(long):
+            out.append(f"（放不下，还有 {short} 段更短的没列）")
         return "\n".join(out)
 
     def memo_lines(self) -> str:
@@ -285,10 +290,10 @@ class Hour:
                 "\n（读音和词典里的名字一样：" + "、".join(f"「{n['heard']}」→「{n['name']}」" for n in here) + "）" if here else ""))
         return "\n\n".join(out)
 
-    def prompt(self) -> str:
+    def prompt(self, most: int | None = None) -> str:
         if not self.memos:      # 和加备忘以前一字不差：已有总结的 basis 不变
-            return HOUR_PROMPT.format(label=self.label, lines=self.lines())
-        return HOUR_MEMO_PROMPT.format(label=self.label, lines=self.lines(), memos=self.memo_lines())
+            return HOUR_PROMPT.format(label=self.label, lines=self.lines(most))
+        return HOUR_MEMO_PROMPT.format(label=self.label, lines=self.lines(most), memos=self.memo_lines())
 
 
 def hour_of(t: datetime, offset_min: int | None) -> tuple[datetime, timezone]:
@@ -371,7 +376,8 @@ class Day:
     def apps(self, conn: Connection | Cursor) -> list[dict]:
         return conn.execute(_APPS, (screen.GAP, screen.FRAME, self.t_start, self.t_end)).fetchall()
 
-    def prompt(self, apps: list[dict]) -> str:
+    def prompt(self, apps: list[dict], blocks: bool = True) -> str:
+        """blocks：带不带各小时的时间块。"""
         parts, prev = [], None
         for h in self.hours:
             tz = _tz(h["tz_offset_min"])
@@ -381,8 +387,8 @@ class Day:
             if h["summary"] is None:
                 parts.append(f"{head}\n（这一小时的小结没写成）")
             else:
-                parts.append(f"{head}\n小结：{h['summary']}\n时间块：" + "；".join(
-                    f"{b['start']}–{b['end']} {b['title']}" for b in h["blocks"]))
+                parts.append(f"{head}\n小结：{h['summary']}\n时间块：" + ("；".join(
+                    f"{b['start']}–{b['end']} {b['title']}" for b in h["blocks"]) if blocks else "（放不下，没列）"))
             prev = h["t_end"]
         return DAY_PROMPT.format(label=self.label, hours="\n\n".join(parts), apps=apps_text(apps))
 
@@ -433,6 +439,18 @@ def request(conn: Connection | Cursor, period: Hour | Day, model: str) -> tuple[
            "summary": None, "blocks": None, "entities": None, "done": None, "open": None, "timeline": None,
            "apps": apps, "error": None, "model": model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": 0}
     return text, row
+
+
+def fitted(period: Hour | Day, text: str, apps: list[dict] | None, vision: Asker) -> str:
+    """真发给模型的那一份。放得下就是 text（request 给的，basis 照它算：换个型号，写好的照样作数）；放不下（vision.room）：
+    小时只列最长的几段，能列几段列几段；天不带时间块。少了什么都写在里面。"""
+    room = vision.room(MAX_TOKENS)
+    if vision.tokens(text) <= room:
+        return text
+    if isinstance(period, Day):
+        return period.prompt(apps, blocks=False)
+    most = bisect_right(range(1, len(period.segs)), room, key=lambda n: vision.tokens(period.prompt(n)))
+    return period.prompt(most)
 
 
 def _day(conn: Connection | Cursor, day: date) -> Day | None:
@@ -606,8 +624,7 @@ class ScreenSummariesProjector(Projector):
         return ctx.vision is not None
 
     def fingerprint(self, ctx: Ctx) -> str:
-        assert ctx.vision is not None
-        return f"{ctx.vision.model}|prompt={PROMPT_VERSION}|describe={describe.PROMPT_VERSION}"
+        return f"prompt={PROMPT_VERSION}|describe={describe.PROMPT_VERSION}"
 
     def wants(self, rec: dict) -> bool:
         return rec["kind"] in (screen.FRAME, voice.MEMO)

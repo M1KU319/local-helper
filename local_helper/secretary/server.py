@@ -63,7 +63,7 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
-from ..vision import BadAnswer, ModelUnavailable, Rejected, asking, make_vision
+from ..vision import BadAnswer, CutOff, Later, ModelUnavailable, Rejected, Silent, TooLong, asking, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, consent, correct, corrections, decisions, errands,
                followups, heartbeat, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
@@ -908,7 +908,7 @@ class Entrance:
                 post({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e)})
             if isinstance(e, Rejected):               # 是这一句的事，还是换了参数什么都不收：问一句最短的
                 try:
-                    self.ctx.vision.ping()
+                    e.asker.ping()
                 except ModelUnavailable as down:
                     self.model_failed(down)
             return
@@ -1739,8 +1739,10 @@ class Entrance:
 
     def job_error(self, name: str, label: str, e: BaseException) -> None:
         """后台活出错。本地模型连不上的不马上说（常驻任务重启后头 10 分钟本来就连不上），交给心跳：连不上超过 30 分钟才说。"""
+        if isinstance(e, Later):                      # 还没轮到，过一会儿再来
+            return
         if isinstance(e, ModelUnavailable):
-            log.warning("%s：本地模型连不上", label)
+            log.warning("%s：%s", label, where(e))
             self.model_failed(e)
             return
         log.error("%s 出错：%s", label, where(e))
@@ -1749,7 +1751,8 @@ class Entrance:
     @staticmethod
     def gist(e: BaseException) -> str:
         """给他看的出错原因：哪一种错。不带异常的原文（里面可能有模型的回答、网址、堆栈）。"""
-        return ("本地模型连不上" if isinstance(e, ModelUnavailable) else "本地模型不收这个请求" if isinstance(e, Rejected)
+        return ("本地模型没有动静了" if isinstance(e, Silent) else "本地模型连不上" if isinstance(e, ModelUnavailable) else "太长，本地模型不收" if isinstance(e, TooLong)
+                else "本地模型不收这个请求" if isinstance(e, Rejected) else "本地模型的回答断在半截" if isinstance(e, CutOff)
                 else "本地模型的回答格式不对" if isinstance(e, BadAnswer) else "数据库出错" if isinstance(e, psycopg.Error)
                 else f"程序出错（{type(e).__name__}）")
 
@@ -1762,7 +1765,7 @@ class Entrance:
         """跑一段要问本地模型的后台活（vision.asking）。模型真的断了，抛 ModelUnavailable：整个活停下等它好；是这一个请求的错，抛 Rejected：
         这一件记成没做成，别的接着做。"""
         try:
-            return asking(self.ctx.vision, part, tries)
+            return asking(part, tries)
         except Rejected:
             self.model_ok()
             raise
@@ -1771,7 +1774,8 @@ class Entrance:
         self.model_down = None
 
     def model_failed(self, e: BaseException) -> None:
-        if self.model_down is None:
+        """记下断了。还没轮到的（Later）不是断了。"""
+        if self.model_down is None and not isinstance(e, Later):
             self.model_down = (self.now(), gateway.error_text(e))
 
     async def heartbeats(self) -> None:
@@ -1842,7 +1846,7 @@ class Entrance:
             return
         q = ledger.head(conn, MESSAGE, mid)
         p = ({**h["payload"], "cloud_called": ledger.cloud_called(h["payload"])} if h else
-             gateway.blank_turn(conv, turn, q["payload"]["text"], q["device_id"], self.ctx.vision, self.cloud))
+             gateway.blank_turn(conv, turn, q["payload"]["text"], q["device_id"], self.ctx.vision and self.ctx.vision.on("answer"), self.cloud))
         self._turn_version(conn, {**p, "status": "failed", "error": error, "error_code": code}, (h or q)["t_event"])
 
     def _turn_version(self, conn, p: dict, t_event: datetime) -> None:

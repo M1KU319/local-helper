@@ -36,7 +36,7 @@ from pathlib import Path
 
 from .. import erase, sensitive
 from ..gateway import Erased, Gateway, error_text
-from ..vision import BadAnswer, ModelUnavailable, schema
+from ..vision import BadAnswer, Later, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, consent, decisions, followups, learn, ledger,
                looked, memory, outages, rules, when)
 from .push import RING_FOR
@@ -229,7 +229,8 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
     """看一条（ids：line_ids，last：last_checked，wrote：清单文件最后改的时刻）：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
     返回 False，下一次心跳再看。"""
-    vision, t0 = app.ctx.vision, time.monotonic()
+    vision, t0 = app.ctx.vision.on("remind", background=True), time.monotonic()
+    vision.turn()
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
         fresh = looked.fresh(conn, ids, now, last, item.every, app.ctx.embedder is not None)
@@ -240,6 +241,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
     try:
         rec["stay"] = stays(app, item, wrote)
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER)            # 什么都不发
+        gw.vision = vision                                              # 查资料也用看清单的型号：一条里不来回换
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record(look["found"]))
@@ -404,7 +406,7 @@ class Health:
                 if app.model_down is None:
                     app.ctx.vision.status()
                 else:
-                    app.ctx.vision.ping()
+                    app.ctx.vision.on("answer").ping()
                     app.model_ok()
             except ModelUnavailable as e:
                 app.model_failed(e)
@@ -450,8 +452,8 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
                 f[app.asking(lambda: followups.handle(app, rid, now, window=lim.window, window_habit=lim.window_habit))] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
-                f["errors"] += 1
-                return                               # 连不上：这次的都不处理了，留到下次
+                f["errors"] += not isinstance(e, Later)
+                return                               # 连不上、还没轮到：这次的都不处理了，留到下次
             except Exception as e:  # noqa: BLE001 —— 这一条出错告诉用户，别的接着处理
                 f["errors"] += 1
                 app.job_error("followup", "处理到点的跟进", e)

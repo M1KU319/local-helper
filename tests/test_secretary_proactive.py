@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 import httpx
 import psycopg
 import pytest
+from basalt import listing
+from conftest import VISION_MODEL
 from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
 
 from local_helper import auth, ingest
@@ -929,7 +931,21 @@ def test_checklist(lh, env, tmp_path):
 
 # ───────────── 停止马上生效 ─────────────
 
-class Slow(BaseHTTPRequestHandler):
+class Listing(BaseHTTPRequestHandler):
+    """假的本地模型服务：有哪些型号马上回；问它的（do_POST）各写各的。"""
+
+    def do_GET(self) -> None:
+        data = json.dumps(listing(VISION_MODEL)).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class Slow(Listing):
     """很慢的本地模型和云端：收到请求后等很久才回。记下连接是不是被对面断开了。"""
     cut: list[str] = []
 
@@ -941,9 +957,6 @@ class Slow(BaseHTTPRequestHandler):
             Slow.cut.append(self.path if got == b"" else "没断")
         except OSError:
             Slow.cut.append("超时")
-
-    def log_message(self, *args) -> None:
-        pass
 
 
 def test_stop_returns_at_once_and_cuts_the_request(env, tmp_path):
@@ -975,20 +988,17 @@ def test_stop_and_a_cut_line_halfway_through_an_answer_written_here(env, tmp_pat
     """本机的回答出了半句：点停止马上断开；线断了（Basalt 的流不写总长，断了看着像正常结束）记成失败。两样都不把半句记下来。"""
     cuts, hold = [], [True, False]
 
-    class Half(BaseHTTPRequestHandler):
+    class Half(Listing):
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             got = lh.local.handle(httpx.Request("POST", "http://x" + self.path, content=raw)).content
-            stream = json.loads(raw).get("stream")
+            answers = LOCAL_ANSWER in json.loads(raw)["messages"][0]["content"][0]["text"]
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(got[:-400] if stream else got)            # 少了最后几块和 [DONE]
-            if stream and hold.pop(0):
+            self.wfile.write(got[:-400] if answers else got)           # 少了最后几块和 [DONE]
+            if answers and hold.pop(0):
                 self.connection.settimeout(20)
                 cuts.append(self.connection.recv(1))                   # 对面断开时马上读到空
-
-        def log_message(self, *args) -> None:
-            pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Half)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

@@ -170,7 +170,7 @@ def test_it_stops_before_the_model_is_asked(lh, env, broken):            # noqa:
     """词认出他说到了健康的事：当场停。后面问模型那一步出错，这一轮没答成，停了的还在，下一轮不发。"""
     c = lh.client()
     c.set_consent("health", True)
-    http = lh.app.ctx.vision._http._transport
+    http = lh.app.ctx.vision.http._transport
     real = http.handler
     if broken == "连不上":
         http.handler = lambda req: httpx.Response(503, text="busy") if json.dumps(HUSH).strip('"').encode() in req.content or HUSH.encode() in req.content else real(req)

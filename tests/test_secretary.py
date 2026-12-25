@@ -24,7 +24,8 @@ import jwt
 import plists
 import pytest
 import uvicorn
-from conftest import DSN, VISION_MODEL, reply, sse
+from basalt import status
+from conftest import DSN, VISION_MODEL, reply, serving, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
@@ -37,7 +38,8 @@ from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
 from local_helper.secretary.server import ROUTES, Entrance, Listener, Reply
-from local_helper.vision import THINK_TOKENS, Vision
+from local_helper.models import THINK_TOKENS
+from local_helper.vision import Vision
 
 CLOUD_MODEL, CLOUD_KEY = "gemini-4-carbon", "test-key-not-real"
 TEAM, KEY_ID, TOPIC = "TEAM000000", "KEY0000000", "com.example.secretary"
@@ -84,6 +86,7 @@ class FakeLocal:
     def __init__(self):
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
+        self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
@@ -103,8 +106,7 @@ class FakeLocal:
         if self.down:
             return httpx.Response(503, text="down")
         if request.url.path == "/v1/status":
-            return httpx.Response(200, json={"loaded": True, "model": VISION_MODEL, "loading": False, "swap": None,
-                                             "activity": {"in_flight": self.in_flight}})
+            return httpx.Response(200, json=status(VISION_MODEL, busy=self.in_flight) if self.status is None else self.status)
         body = json.loads(request.content)
         if self.broken:
             return httpx.Response(500, text="broken")
@@ -135,10 +137,7 @@ class FakeLocal:
                 if isinstance(ans, dict) and k in ans:
                     ans = {**ans, k: [{"after": "没有", **x} for x in ans[k]]}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
-        usage = {"prompt_tokens": 10, "completion_tokens": 5}
-        if body.get("stream"):
-            return httpx.Response(200, content=b"".join(sse(text, usage)))
-        return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": usage})
+        return httpx.Response(200, content=b"".join(sse(text, {"prompt_tokens": 10, "completion_tokens": 5})))
 
     def asked(self, marker: str) -> list[str]:
         return [t for t in self.prompts if marker in t]
@@ -245,7 +244,7 @@ class Lh:
         Path(self.settings.secretary_dir).mkdir(mode=0o700, exist_ok=True)   # 目录已有：不跑 tmutil（一次 11 秒，单测一项）
         self.ctx = Ctx(blobs=env.ctx.blobs, embedder=env.embedder,
                        vision=Vision(local_url or "http://192.168.1.169:8080/v1", VISION_MODEL,
-                                     transport=None if local_url else httpx.MockTransport(self.local.handle)))
+                                     transport=None if local_url else serving(self.local.handle)))
         self.app = Entrance(self.settings, ctx=self.ctx,
                             cloud=Cloud(cloud_url or Settings().cloud_url, CLOUD_MODEL, CLOUD_KEY,
                                         transport=None if cloud_url else httpx.MockTransport(self.cloud.handle)),

@@ -133,7 +133,7 @@ def check_same(ans: dict, n: int) -> set[int]:
 def drop_cancelled(app, found: list[dict], gone: list[dict], text: str, since: int) -> tuple[list[dict], dict | None, list[dict]]:
     """新找出的跟进里，和你取消了的同一件事的去掉。gone 里此刻不能发的，他的话（text）、新找出的提到了才给看（consent.offer）。
     返回（留下的，留底，给看过的那几条取消了的）；没找出、没有可看的：不问，留底是 None。"""
-    vision = app.ctx.vision
+    vision = app.ctx.vision.on("remind", background=True)
     if found and gone:
         with app.pool.connection() as conn:
             gone, _ = consent.offer(conn, gone, "\n".join([text, *(it["what"] for it in found)]), since)
@@ -192,7 +192,7 @@ def listed(have: list[dict], zone) -> str:
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
     """一轮答完后（入口那一轮的后台线程里）：找以后该跟进的事，建成 inferred 的提醒。不发消息、不推送。
     这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased；别的记录删了：Stale，调用方重来。"""
-    vision, t0, zone = app.ctx.vision, time.monotonic(), when.zone(tz)
+    vision, t0, zone = app.ctx.vision.on("remind", background=True), time.monotonic(), when.zone(tz)
     now = _local(t_ms, zone)
     rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [],
            "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
@@ -284,7 +284,8 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
     问模型的那一会儿里你改了它（换了内容、改了时间、取消了）、有记录被彻底删了：什么都不写，下一次心跳照新的来。
     window：允许说的时段（几点到几点；window_habit：是这条习惯定的）。到点以后第一次心跳不在这个时段里、这时在：消息是等到时段
     开始才发的，另写一条决定记录。"""
-    vision, t0 = app.ctx.vision, time.monotonic()
+    vision, t0 = app.ctx.vision.on("remind", background=True), time.monotonic()
+    vision.turn()
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         h = ledger.head(conn, REMINDER, rid)

@@ -12,6 +12,7 @@ import httpx
 import jsonschema
 import pytest
 import testdb
+from basalt import QWEN, listing
 from fastapi.testclient import TestClient
 from testdb import DSN
 
@@ -24,7 +25,7 @@ from local_helper.embedder import FakeEmbedder
 from local_helper.projections import Ctx, run_all
 from local_helper.vision import Vision
 
-VISION_MODEL = "qwen4-35b-a3b"
+VISION_MODEL = QWEN
 
 
 def pytest_configure(config) -> None:
@@ -40,19 +41,27 @@ def sse(text: str, usage: dict, finish: str = "stop") -> list[bytes]:
 
 
 def reply(body: dict, ans: object, **usage) -> httpx.Response:
-    """假的本地模型照 Basalt 回答（请求里要流式就流式）。每个请求都要带 JSON Schema，回答照着它（真的服务写不出别的样子）；
+    """假的本地模型照 Basalt 回答，一律流式。每个请求都要带 JSON Schema，回答照着它（真的服务写不出别的样子）；
     ans 是字符串：断在半截的回答，原样给。"""
     fmt = body["response_format"]
     assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
     if not isinstance(ans, str):
         jsonschema.validate(ans, fmt["json_schema"]["schema"])
-    text, finish = (ans, "length") if isinstance(ans, str) else (json.dumps(ans, ensure_ascii=bool(body.get("stream"))), "stop")
-    usage = usage or {"prompt_tokens": 100, "completion_tokens": 20}
-    if body.get("stream"):
-        assert body["stream_options"] == {"include_usage": True}
-        return httpx.Response(200, content=b"".join(sse(text, usage, finish)), headers={"content-type": "text/event-stream"})
-    return httpx.Response(200, json={"model": body["model"], "usage": usage,
-                                     "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": finish}]})
+    text, finish = (ans, "length") if isinstance(ans, str) else (json.dumps(ans), "stop")
+    assert body["stream"] and body["stream_options"] == {"include_usage": True}
+    return httpx.Response(200, content=b"".join(sse(text, usage or {"prompt_tokens": 100, "completion_tokens": 20}, finish)),
+                          headers={"content-type": "text/event-stream"})
+
+
+def serving(handle) -> httpx.MockTransport:
+    """假的本地模型服务：有哪些型号、一段字几个 token 照 basalt.py 答，别的交给 handle。"""
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=listing(VISION_MODEL))
+        if request.url.path == "/tokenize":
+            return httpx.Response(200, json={"tokens": list(range(len(json.loads(request.content)["content"])))})
+        return handle(request)
+    return httpx.MockTransport(answer)
 
 
 def no_model_calls(request: httpx.Request) -> httpx.Response:

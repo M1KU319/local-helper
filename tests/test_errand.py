@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 import zstandard
+from basalt import listing
+from conftest import sse
 
 ROOT = Path(__file__).resolve().parent.parent
 ERRAND, QWEN = ROOT / "errand", Path.home() / ".qwen/browser-use/node_modules"
@@ -58,8 +60,11 @@ class Inbox(BaseHTTPRequestHandler):
         pass
 
 
+LOCAL = "编的本机模型"
+
+
 class Model(BaseHTTPRequestHandler):
-    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503。
+    """假的本机模型（办完了没有：拆要求、逐条判；check.py），服务上有 LOCAL 这个型号：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503。
     prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
     prompts: list[str] = []
     formats: list[dict] = []
@@ -76,7 +81,12 @@ class Model(BaseHTTPRequestHandler):
         Model.prompts.append(text)
         Model.formats.append(body["response_format"])
         ans = (Model.answer or Model.plain)(text)
-        out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
+        self.reply(b"".join(sse(ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False), {})))
+
+    def do_GET(self) -> None:
+        self.reply(json.dumps(listing(LOCAL, LOCAL)).encode())
+
+    def reply(self, out: bytes) -> None:
         self.send_response(503 if Model.down else 200)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
@@ -91,7 +101,7 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
-    m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
+    m.setenv("LOCAL_HELPER_VISION_MODEL", LOCAL)
     Model.prompts, Model.formats, Model.down, Model.answer = [], [], False, None
     return server
 
@@ -851,8 +861,9 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
     """在抄出来的一份里跑，qwen 换成什么也不干的。以前留下的：没正常退出的（一天没动过）、没送进总账的，收尾送进去再删；还开着的不动。"""
     shutil.copytree(ERRAND, tmp_path / "errand", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "do", tmp_path / "do")
-    (tmp_path / ".venv").symlink_to(ROOT / ".venv")
-    (tmp_path / "qwen").write_text("#!/bin/sh\nexit 0\n")
+    for name in (".venv", "local_helper"):
+        (tmp_path / name).symlink_to(ROOT / name)
+    (tmp_path / "qwen").write_text('#!/bin/sh\necho "$ERRAND_MODEL $*" > "$ERRAND_RUN/asked.txt"\n')
     (tmp_path / "qwen").chmod(0o755)
     now = time.time()
     row = {"source": "mac:errand", "kind": "errand.said", "ext_id": "x/s1", "t_event_ms": DAY, "t_captured_ms": DAY, "payload": {"said": "编的"}}
@@ -867,7 +878,11 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
     subprocess.run([tmp_path / "do", "填表"], stdin=b, stdout=b, env={**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True, timeout=20)
     os.close(a), os.close(b)
     left = {d.name for d in (tmp_path / "data/errand").iterdir()} - {"开着没关的"}
-    assert len(left) == 1 and (tmp_path / "data/errand" / left.pop() / "opening.txt").read_text() == "填表"
+    run = tmp_path / "data/errand" / left.pop()
+    assert not left and (run / "opening.txt").read_text() == "填表"
+    asked, told = (run / "asked.txt").read_text(), json.loads((run / "qwen-code.json").read_text())      # 用哪个型号、它多长的上下文，照服务说的
+    assert asked.startswith(f"{LOCAL} --mcp-config") and f"-m {LOCAL} " in asked and told["model"]["name"] == LOCAL
+    assert told["modelProviders"]["openai"][0]["generationConfig"]["contextWindowSize"] == 524_288
     assert sorted(r["ext_id"] for r in Inbox.got) == sorted(["没正常退出的", "没正常退出的/s1", "没送进去的/s1"])
 
 

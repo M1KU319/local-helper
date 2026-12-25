@@ -1,16 +1,6 @@
 {
   "$version": 4,
-  "env": {"LOCAL_BASALT_KEY": "local-basalt"},
   "security": {"auth": {"selectedType": "openai"}},
-  "model": {"name": "qwen4-35b-a3b"},
-  "modelProviders": {
-    "openai": [
-      {"id": "qwen4-35b-a3b", "name": "Qwen4-35B-A3B (Basalt)", "baseUrl": "http://127.0.0.1:18080/v1", "envKey": "LOCAL_BASALT_KEY",
-       "capabilities": {"vision": true, "reasoning": {"thinking": true, "efforts": ["low", "high", "xhigh"], "defaultEffort": "high",
-                                                      "profile": "openai-effort", "disableField": "reasoning_effort"}},
-       "generationConfig": {"modalities": {"image": true, "pdf": true}, "contextWindowSize": 524288}}
-    ]
-  },
   "general": {"chatRecording": false},
   "memory": {"enableManagedAutoMemory": false, "enableManagedAutoDream": false},
   "tools": {"toolSearch": {"enabled": false}},

@@ -73,7 +73,7 @@ class Unasked(Exception):
 def mask(a: dict) -> dict:
     """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条规矩。换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
     s = Settings.from_env()
-    vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
+    vision, text, turn = make_vision(s).on("privacy"), a["question"], int(a["id"][1:])
     with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
         facts, habits = memory.for_turn(conn)
         others, cloud = known_codes(conn), rules.cloud_rules(memory.habits(conn))

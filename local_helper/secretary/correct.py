@@ -511,7 +511,7 @@ class Fix:
             self.app.job_error("correct", "认你改了什么", e)
 
     def _run(self) -> None:
-        app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
+        app, vision, t0 = self.app, self.app.ctx.vision.on("memory"), time.monotonic()
         now, text = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)), own_words(self.text)
         app.catch_up()
         with app.pool.connection() as conn:

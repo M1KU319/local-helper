@@ -847,7 +847,7 @@ class Screen:
             self.app.job_error("asked", "筛提醒", e)
 
     def _run(self) -> None:
-        app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
+        app, vision, t0 = self.app, self.app.ctx.vision.on("remind"), time.monotonic()
         now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
         fixed = self.fix.changed()
         app.catch_up()

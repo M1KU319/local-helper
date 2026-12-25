@@ -396,7 +396,7 @@ def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict
                  and (d["kind"] in PLACES or below_city(d["name"]) or _county(d["name"])))]
 
 
-def _judge(app, c: dict, since: int) -> str:
+def _judge(app, vision, c: dict, since: int) -> str:
     """判断一个候选（gateway.candidates、stale 的一项），写下来。返回隐私 / 公开 / 拿不准。since 见 _write。"""
     with app.pool.connection() as conn:
         lines, found = evidence(conn, c["name"])
@@ -406,7 +406,7 @@ def _judge(app, c: dict, since: int) -> str:
                "level": None, "prompt": None}
     else:
         try:
-            got = app.asking(lambda: judge(app.ctx.vision, c["name"], c["count"], c["days"], lines))
+            got = app.asking(lambda: judge(vision, c["name"], c["count"], c["days"], lines))
         except BadAnswer as e:                          # 答得不合格式、只有问它才出错：先当你的隐私，排到队尾（unsettled）
             app.job_error("names", "判断哪些名字是隐私", e)
             failed = c.get("failed", 0) + 1
@@ -423,7 +423,7 @@ def _judge(app, c: dict, since: int) -> str:
     _write(app, decisions.record(
         decisions.NAME, chose, decisions.FOUND if found else decisions.SELF, why, by=decisions.MODEL if asked else decisions.CODE,
         conversation_id=None, refs=[{k: f[k] for k in ("kind", "id", "seq")} for f in found],
-        model=app.ctx.vision.model if asked else None, prompt=got["prompt"],
+        model=vision.model if asked else None, prompt=got["prompt"],
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
                 "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], **{k: got[k] for k in ("first", "look", "know", "level")},
                 "rules": RULES, **({"media": apps} if apps else {}), **({"failed": got["failed"]} if "failed" in got else {})}), since=since)
@@ -452,11 +452,12 @@ def _settle(app, q: dict, verdict: str, kind: str, why: str, *, since: int, by: 
 # ───────────── 一直判 ─────────────
 
 def idle(vision) -> bool | None:
-    """本地模型空着没有：加载着我们的型号、没在换型号、没有请求在跑。没加载、加载着别的型号是 None：不去加载，等看图描述的后台活去加载。"""
+    """本地模型空着没有：加载着我们的型号、没在换型号、没有请求在跑。没加载、加载着别的型号是 None：不去加载，等看图描述的后台活去加载；
+    用的不是对话的型号，没有别的在加载它，就等别人都不用了自己去换（may）。"""
     st = vision.status()
-    if not vision.ready(st):
+    if not vision.ready(st) and not (vision.aside and vision.may(st)):
         return None
-    return not (st["swap"] or st["activity"]["in_flight"])
+    return not (st.moving or st.busy)
 
 
 def step(app) -> tuple[dict, float]:
@@ -464,8 +465,9 @@ def step(app) -> tuple[dict, float]:
     out = {"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "again": 0, "busy": False}
     if not tend(app):
         return out, IDLE
+    vision = app.ctx.vision.on("privacy", background=True)
     try:
-        free = idle(app.ctx.vision)
+        free = idle(vision)
     except ModelUnavailable as e:
         app.model_failed(e)
         return out, IDLE
@@ -473,7 +475,7 @@ def step(app) -> tuple[dict, float]:
         out["busy"] = free is False
         return out, BUSY if free is False else IDLE
     try:
-        consider(app, out, lambda: idle(app.ctx.vision))
+        consider(app, vision, out, lambda: idle(vision))
     except (DictionaryError, FileNotFoundError):            # 刚看好又被改坏、挪走了：下一次 tend 会说
         return out, IDLE
     if out["judged"] or out["said"]:
@@ -482,11 +484,10 @@ def step(app) -> tuple[dict, float]:
     return out, BUSY if out["busy"] else 0.0 if out["left"] and out["judged"] else IDLE
 
 
-def consider(app, out: dict, free=lambda: True) -> None:
+def consider(app, vision, out: dict, free=lambda: True) -> None:
     """判断一批名字（先归类你改过一句的，再看记着的事里有的，剩下的问模型，最多 PER_PASS 个：新的先判，再是以前拿不准的）。out 里记：
     判断了几个（judged）、各判成什么、照你的话归类了几个（said）、还剩几个没判断（left）、几个以前拿不准的还没重判（again）、
     是不是因为模型忙停下的（busy）。free()：问模型以前看一眼它空着没有。"""
-    vision = app.ctx.vision
     d = Dictionary.load(Path(app.s.dictionary))
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
@@ -520,7 +521,7 @@ def consider(app, out: dict, free=lambda: True) -> None:
         out["said"] += 1
 
     def new(c: dict) -> None:
-        out[{PRIVATE: "private", PUBLIC: "public", UNSURE: "unsure"}[_judge(app, c, since)]] += 1
+        out[{PRIVATE: "private", PUBLIC: "public", UNSURE: "unsure"}[_judge(app, vision, c, since)]] += 1
         out["judged"] += 1
         out["again" if c.get("before") == UNSURE else "left"] -= 1
     edited = [q["payload"] for q in asked if q["payload"]["status"] == STATUS["edit"] and q["ext_id"] not in settled]

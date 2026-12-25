@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent      # 项目目录
 PATHS: dict[str, tuple[str, str | None]] = {
     "LOCAL_HELPER_BLOB_DIR": ("blob_dir", "data/archive"),
     "LOCAL_HELPER_MODELS_DIR": ("models_dir", "data/models"),
+    "LOCAL_HELPER_MODEL_CHOICE": ("model_choice", "data/model-choice.json"),
     "LOCAL_HELPER_DICTIONARY": ("dictionary", "docs/词典.md"),
     "LOCAL_HELPER_DIARY_DIR": ("diary_dir", "docs/总结"),
     "LOCAL_HELPER_SECRETARY_DIR": ("secretary_dir", "data/secretary"),
@@ -47,10 +49,11 @@ class Settings:
     chunk_chars: int = 800                   # 每段多少个字
     chunk_overlap: int = 100                 # 相邻两段重叠多少个字
 
-    # 看图模型：给屏幕片段写描述，写每小时、每天的总结。OpenAI 格式的聊天接口（/v1），Windows 上的 Basalt；
-    # 看状态、加载也在 /v1 下（/v1/status、/v1/load）。没配时描述和总结整个不启动、不连网，别的投影器照常。见 docs/模型接口.md。
+    # 本地模型：OpenAI 格式的聊天接口（/v1），Windows 上的 Basalt；看状态也在 /v1 下。没配时描述和总结整个不启动、不连网，别的投影器照常。
+    # vision_model 只是开头用的那个；哪件活用哪个型号记在 model_choice 里，由 `local-helper model` 改（models.py）。见 docs/模型接口.md。
     vision_url: str | None = None
     vision_model: str = ""
+    model_choice: str | None = None
     vision_key: str | None = None
 
     # 语音转文字（docs/语音转文字.md）：Qwen3-ASR 的模型目录和 silero_vad.onnx 放在这里
@@ -105,8 +108,8 @@ class Settings:
     max_blob_bytes: int = 4 * 1024 * 1024 * 1024
 
     @classmethod
-    def from_env(cls) -> "Settings":
-        env = os.environ.get
+    def from_env(cls, env: Mapping[str, str | None] = os.environ) -> "Settings":
+        env = env.get
         d = cls()
         return cls(
             **{f: v and str(ROOT / v) for name, (f, default) in PATHS.items() for v in [env(name) or default]},      # v 是绝对路径时就是它自己

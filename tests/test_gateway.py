@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import httpx
 import judged
 import pytest
-from conftest import VISION_MODEL, frame, ms, note, reply
+from conftest import VISION_MODEL, frame, ms, note, reply, serving
 from fastapi.testclient import TestClient
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
@@ -135,7 +135,7 @@ class FakeCloud:
 def fakes(env, tmp_path) -> tuple[FakeLocal, FakeCloud]:
     (tmp_path / "词典.md").write_text(DICTIONARY)
     local, cloud = FakeLocal(), FakeCloud()
-    env.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(local.handle))
+    env.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=serving(local.handle))
     env.http.app.state.cloud = Cloud(Settings().cloud_url, CLOUD_MODEL, CLOUD_KEY, transport=httpx.MockTransport(cloud.handle))
     return local, cloud
 
@@ -243,7 +243,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert t["entities"] == local.prepare["entities"]
     assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
                                  "write", "first_token", "cloud", "total"}
-    assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
+    assert t["models"] == {"local": VISION_MODEL, "private": VISION_MODEL, "cloud": CLOUD_MODEL}
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
@@ -712,7 +712,7 @@ def test_scan_before_sending(env, tmp_path):
 
     local.scan = '{"names": [{"text": "断在'
     events = ask(env, chat(env), "再问一次", "s1")
-    assert events[-1]["error"] == "local_model" and "回答不是 JSON" in events[-1]["detail"]
+    assert events[-1]["error"] == "local_model" and "断在半截" in events[-1]["detail"]
     assert len(cloud.bodies) == 1
 
 
@@ -829,7 +829,7 @@ def test_many_places_are_asked_in_parts(env, tmp_path):
     local.people = {"Will"}
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     text = "\n".join(["Will may call. " * 10] * 5)
-    [out], words, used = gateway.worded(env.ctx.vision, p, [{"role": "user", "content": text}])
+    [out], words, used = gateway.worded(env.ctx.vision.on("privacy"), p, [{"role": "user", "content": text}])
     assert out["content"] == text.replace("Will", "<姓名1>") and len(words) == 100 and len(used) == 3
     assert [len(re.findall("【", x.split("<<<")[1])) for x in local.others] == [40, 40, 20]
 
@@ -1184,9 +1184,9 @@ def test_a_broken_piece_from_the_local_model_is_not_skipped():
     """本地模型的流里有一块是坏的：后面好好收了尾也不算，少了的那几个字不能悄悄没有。"""
     pieces = [b'data: {"choices": [{"index": 0, "delta": {"content": "{\\"answer\\": \\"\xe4\xb8\x8d"}}]}\n\n', b'data: {"choices": [{"ind\n\n',
               b'data: {"choices": [{"index": 0, "delta": {"content": "\xe5\x8f\x91\\"}"}}]}\n\n', b"data: [DONE]\n\n"]
-    v = Vision("http://x/v1", VISION_MODEL, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"".join(pieces))))
+    v = Vision("http://x/v1", VISION_MODEL, transport=serving(lambda r: httpx.Response(200, content=b"".join(pieces))))
     with pytest.raises(ModelUnavailable, match="答到一半断了"):
-        list(v.stream([{"type": "text", "text": "问"}], 64, {}, schema=schema(answer={"type": "string"})))
+        list(v.on("answer").stream([{"type": "text", "text": "问"}], 64, {}, schema=schema(answer={"type": "string"})))
 
 
 def test_a_person_is_searched_under_every_name():
@@ -1262,15 +1262,15 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
     # 断在半截的（max_tokens）：出过的半句不算回答，这一轮记成失败
     local.local = lambda prompt: '{"points": [], "open": [], "answer": "说到一半\\u4f'
     run, got = gw.ask("c", 2, "再说一遍"), []
-    with pytest.raises(BadAnswer, match="回答不是 JSON"):
+    with pytest.raises(BadAnswer, match="断在半截"):
         got.extend(iter(lambda: next(run), None))
     assert "".join(deltas(got)) == "说到一半"
     (v,) = versions(env, "c/2")
     assert (v["status"], v["error_code"], "answer" in v) == ("failed", "local_model", False)
     # 200 以后才报错的
-    env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'data: {"error": {"message": "out of memory"}}\n\n')))
+    env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=serving(lambda r: httpx.Response(200, content=b'data: {"error": {"message": "out of memory"}}\n\n')))
     with pytest.raises(ModelUnavailable) as e:
-        list(env.ctx.vision.stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
+        list(env.ctx.vision.on("answer").stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
     assert str(e.value) == "模型答到一半报错" and "out of memory" in e.value.answer       # 原文不进话里
 
 

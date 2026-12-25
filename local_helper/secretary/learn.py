@@ -130,7 +130,7 @@ def asks(c: dict) -> bool:
 def consider(app, now: datetime) -> int:
     """看还没看过的、算数的更正，该问的起一次问（chat.learn，pending）。返回起了几次。一处出错告诉用户，别的接着看；
     出错的没写留底，下次心跳再看。看的时候有记录被彻底删了：停下，没写的下次心跳照新的看。"""
-    vision, made = app.ctx.vision, 0
+    vision, made = app.ctx.vision.on("memory", background=True), 0
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         seen = {r["ext_id"] for r in conn.execute(

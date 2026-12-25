@@ -1,6 +1,6 @@
 """看图描述：每个屏幕片段一条描述，后台调 Windows 上的 Qwen；有活就用模型。
 
-模型那头是一个照 Basalt 应答的假服务：/v1/status、/v1/load 和 OpenAI 格式的聊天，
+模型那头是一个照 Basalt 应答的假服务：/v1/status 和 OpenAI 格式的聊天（请求里写的型号没加载，它自己换过去），
 时间用测试自己的钟。local-helper 这头走真实接口和数据库，截图用 ffmpeg 现做。
 """
 
@@ -16,12 +16,11 @@ from datetime import datetime, timedelta, timezone
 import anyio
 import httpx
 import pytest
-from conftest import DSN, VISION_MODEL, frame, ms, reply
+from conftest import VISION_MODEL, frame, ms, reply, serving, sse
 from fastapi.testclient import TestClient
 from late import Job, settled, stop
 from mcp.client import Client
 
-from local_helper.db import migrate
 from local_helper.mcp_server import build as build_mcp
 from local_helper.projections import describe, run_all, touch
 from local_helper.projections import worker as projections_worker
@@ -93,17 +92,17 @@ class Clock:
 
 
 class FakeModel:
-    """照 Windows 上的 Basalt 应答。loaded：加载着哪个型号；swap：正在加载、换型号时的那一块。calls 记下除了 /v1/status 以外的每个
-    调用，聊天按内容记成 describe、hour、day，保持加载的极小请求记成 ping；扫名字的另记在 scans。
-    卸载和别的路径一调就让测试失败。"""
+    """照 Windows 上的 Basalt 应答。loaded：加载着哪个型号；swap：正在加载、换型号时的那一块。calls 记下每个聊天请求：按内容记成
+    describe、hour、day，保持加载的极小请求记成 ping，为它换了型号的前面多一个 load；扫名字的另记在 scans。
+    加载、卸载和别的路径一调就让测试失败：换型号归服务管。"""
 
     def __init__(self, clock: Clock, loaded: str | None = None):
         self.clock, self.loaded = clock, loaded
         self.swap: dict | None = None
         self.in_flight = 0
+        self.last = 0.0                                # 上一个请求的时刻
         self.down: int | None = None                   # 模型断了、什么都不收：聊天（含保持加载的极小请求）都回这个
         self.calls: list[str] = []
-        self.statuses = 0                              # 看了几次 /v1/status
         self.requests: list[dict] = []                 # 看图描述的请求
         self.prompts: list[str] = []                   # 总结的提示词
         # 片段开始的时刻、小时或天的名字 → 回答（dict；字符串是断在半截的；或 httpx.Response；函数：给它提示词，它答）；给一串（list）就按次序一次用一个
@@ -115,68 +114,67 @@ class FakeModel:
     def status(self) -> dict:
         """没加载时 model 写的是默认的那个。"""
         return {"service": "basalt", "model": self.loaded or QWEN, "loaded": bool(self.loaded) and not self.swap,
-                "loading": bool(self.swap), "swap": self.swap, "activity": {"in_flight": self.in_flight},
+                "loading": bool(self.swap), "swap": self.swap, "started": 0, "uptime_s": self.clock().timestamp(),
+                "activity": {"in_flight": self.in_flight, "last_request_at": self.last},
                 "concurrency": {"serving": 1, "running": self.in_flight, "queued": 0}}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/v1/status":
-            self.statuses += 1
             return httpx.Response(200, json=self.status())
         body = json.loads(request.content)
-        if path == "/v1/load":
-            assert request.headers["content-type"] == "application/json"
-            self.calls.append(f"load {body['model']}")
-            self.loaded = body["model"]
-        elif path == "/v1/chat/completions" and self.down:
+        assert path == "/v1/chat/completions", f"不该调 {request.method} {path}"
+        self.last = self.clock().timestamp()
+        if self.down:
             self.calls.append("down")
             return httpx.Response(self.down, text="loading")
-        elif path == "/v1/chat/completions" and body.get("max_tokens") == 1:
-            # 保持加载的极小请求：没加载或加载着别的型号时，服务先把请求里的型号加载上
-            assert body["model"] == QWEN and body["reasoning_effort"] == "none"
+        if self.loaded != body["model"]:               # 没加载、加载着别的型号：服务先把请求里的型号加载上
+            self.calls.append(f"load {body['model']}")
+            self.loaded = body["model"]
+        assert body["model"] == QWEN and body["reasoning_effort"] == "none"
+        if body["max_tokens"] == 1:
             self.calls.append("ping")
-            self.loaded = QWEN
             return reply(body, {"answer": "1"})
-        elif path == "/v1/chat/completions":
-            assert self.loaded == QWEN and body["model"] == QWEN
-            text = body["messages"][0]["content"][-1]["text"]
-            if "马上要发给云端的大模型" in text:
-                self.scans.append(text)
-                ans = self.names.pop(0) if self.names else {"names": []}
-                ans = ans(text) if callable(ans) else ans
-                return ans if isinstance(ans, httpx.Response) else reply(body, ans)
-            if m := re.search(r"这一小时：(.+)", text):
-                kind, key = "hour", m.group(1)
-                ans = self.answers.get(key, {"summary": f"{key} 做了事", "blocks": [], "entities": []})
-            elif m := re.search(r"这一天：(.+)", text):
-                kind, key = "day", m.group(1)
-                ans = self.answers.get(key, {"summary": f"{key} 做了事", "done": [], "open": [], "timeline": []})
-            else:
-                kind = "describe"
-                start, app = re.search(r"时间：\S+ (\S+)–", text).group(1), re.search(r"App：(.*)", text).group(1)
-                ans = self.answers.get(start, {"what": f"在 {app} 里看东西", "details": [], "entities": [app],
-                                               "category": "工作"})
-            self.calls.append(kind)
-            if kind == "describe":
-                self.requests.append(body)
-            else:
-                self.prompts.append(text)
-            if self.after_chat:
-                self.after_chat(self)
-            if isinstance(ans, list):
-                ans = ans.pop(0)
-            if callable(ans):
-                ans = ans(text)
-            if isinstance(ans, httpx.Response):
-                return ans
-            return reply(body, ans, prompt_tokens=3000, completion_tokens=60)
+        text = body["messages"][0]["content"][-1]["text"]
+        if "马上要发给云端的大模型" in text:
+            self.scans.append(text)
+            ans = self.names.pop(0) if self.names else {"names": []}
+            ans = ans(text) if callable(ans) else ans
+            return ans if isinstance(ans, httpx.Response) else reply(body, ans)
+        if m := re.search(r"这一小时：(.+)", text):
+            kind, key = "hour", m.group(1)
+            ans = self.answers.get(key, {"summary": f"{key} 做了事", "blocks": [], "entities": []})
+        elif m := re.search(r"这一天：(.+)", text):
+            kind, key = "day", m.group(1)
+            ans = self.answers.get(key, {"summary": f"{key} 做了事", "done": [], "open": [], "timeline": []})
         else:
-            raise AssertionError(f"不该调 {request.method} {path}")
-        return httpx.Response(200, json={"ok": True})
+            kind = "describe"
+            start, app = re.search(r"时间：\S+ (\S+)–", text).group(1), re.search(r"App：(.*)", text).group(1)
+            ans = self.answers.get(start, {"what": f"在 {app} 里看东西", "details": [], "entities": [app],
+                                           "category": "工作"})
+        self.calls.append(kind)
+        if kind == "describe":
+            self.requests.append(body)
+        else:
+            self.prompts.append(text)
+        if self.after_chat:
+            self.after_chat(self)
+        if isinstance(ans, list):
+            ans = ans.pop(0)
+        if callable(ans):
+            ans = ans(text)
+        if isinstance(ans, httpx.Response):
+            return ans
+        return reply(body, ans, prompt_tokens=3000, completion_tokens=60)
+
+
+def whole(text: str) -> httpx.Response:
+    """写完了的一段字（不断在半截），不管是不是 JSON。"""
+    return httpx.Response(200, content=b"".join(sse(text, {})))
 
 
 def worker(env, model: FakeModel, clock: Clock) -> Worker:
-    env.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(model.handle))
+    env.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=serving(model.handle))
     p = next(p for p in REGISTRY if p.name == "screen_descriptions")
     return Worker(env.pool, env.ctx, p, clock=clock)
 
@@ -325,7 +323,7 @@ def test_each_segment_gets_a_description(env, monkeypatch):
     assert model.calls.count("describe") == 6 + 3
     p = progress(env)
     assert p["progress"]["failed"] == 1 and p["errors"] == 1 and segment_descriptions(env)["13:10:00"] is None
-    assert "回答不是 JSON" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Mail'")
+    assert "断在半截" in env.scalar("SELECT error FROM screen_descriptions WHERE app = 'Mail'")
 
     # 取不出图（文件坏了）：同样记下来跳过，后面的段照常
     bad = shot(env, "2026-12-08T13:12:00", "Preview", "坏图", "坏图")
@@ -396,7 +394,7 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
         conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES ('screen_descriptions', %s, %s)",
                      (first, "BadAnswer: 编的"))
 
-    # local-helper retry screen_descriptions：模型没加载就先加载；23:20 做成，23:40 还是 3 次都不行；过时的那行删掉
+    # local-helper retry screen_descriptions：模型没加载，服务自己加载；23:20 做成，23:40 还是 3 次都不行；过时的那行删掉
     model.answers["23:20:00"] = mail
     model.loaded = None
     assert w.retry("screen_descriptions") == {"retried": 2, "done": 1, "failed": 1, "stale": 1}
@@ -404,7 +402,7 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
     assert segment_descriptions(env)["23:20:00"] == mail and segment_descriptions(env)["23:40:00"] is None
     p = progress(env)
     assert (p["progress"]["failed"], p["errors"], p["state"]["note"]) == (1, 1, "没有要做的")   # 后台活的状态不动
-    assert "回答不是 JSON" in env.scalar("SELECT error FROM projection_errors")
+    assert "断在半截" in env.scalar("SELECT error FROM projection_errors")
 
     # 投影器：检索、向量收进这条描述；那一小时、那一天的资料变了，两条总结删掉，后台活重做
     env.project()
@@ -424,14 +422,14 @@ def test_bad_answers_are_asked_again_and_can_be_retried(env):
     (httpx.Response(400, json={"error": "prompt too long: 秘密"}), ["describe", "ping"], "模型返回 400"),
     (httpx.Response(400, content="bad\x00image 秘密".encode()), ["describe", "ping"], "模型返回 400"),
     (httpx.Response(500, text="decode failed: 秘密"), ["describe", "ping"] * 3, "模型返回 500"),
-    ('{"what": "秘\x00密', ["describe"] * 3, "回答不是 JSON（12 字）"),
-    ("", ["describe"] * 3, "回答是空的"),
-    (httpx.Response(200, json={"error": "秘密"}), ["describe", "ping"], "模型返回 200，里面没有回答"),
-    (httpx.Response(200, json={"choices": []}), ["describe", "ping"], "模型返回 200，里面没有回答"),
-    (httpx.Response(200, text="秘密"), ["describe", "ping"], "模型返回 200，里面没有回答"),
+    ('{"what": "秘\x00密', ["describe"] * 3, "写到 1024 个 token，回答断在半截"),
+    (whole('{"what": "秘\x00密'), ["describe"] * 3, "回答不是 JSON（12 字）"),
+    (whole(""), ["describe"] * 3, "回答是空的"),
+    (httpx.Response(200, json={"error": "秘密"}), ["describe", "ping"] * 3, "模型 http://192.168.1.169:8080/v1 答到一半断了"),
+    (httpx.Response(400, json={"error": {"message": "request exceeds the context window: 秘密"}}), ["describe", "ping"], "模型返回 400：太长"),
 ])
 def test_one_request_the_model_cannot_do_does_not_stop_the_rest(env, answer, asked, error):
-    """模型不收这一段的请求（400 这些）、只在这一段上报错（500，极小的请求照样能答）、回了 200 却没有回答、答的字数据库存不下：
+    """模型不收这一段的请求（400 这些）、只在这一段上报错（500，极小的请求照样能答）、回了 200 却没有回答、断在半截、答的字数据库存不下：
     错只记在这一段上，别的段、那一小时的总结接着做。记下的错里没有模型答的、服务回的原文：里面可能有屏幕上的字。"""
     env.w.upload([shot(env, "2026-12-08T13:00:00", "Claude", "Claude", "很长很长的字", "red"),
                   *(shot(env, f"2026-12-08T13:{m}:00", "Notes", "笔记", f"第 {m} 分", "blue") for m in (11, 21))])
@@ -508,7 +506,7 @@ def test_an_answer_the_database_cannot_hold_is_kept_without_those_characters(env
     env.project()
     clock = Clock("2026-12-08T13:30:00")
     model = FakeModel(clock, loaded=QWEN)
-    model.answers["13:00:00"] = json.dumps({"what": what, "details": [what], "entities": [], "category": "沟通"})
+    model.answers["13:00:00"] = whole(json.dumps({"what": what, "details": [what], "entities": [], "category": "沟通"}))
     run(env, worker(env, model, clock))
     d = segment_descriptions(env)["13:00:00"]
     assert (d["what"], d["details"]) == (kept, [kept])
@@ -659,96 +657,59 @@ def test_model_is_used_whenever_there_is_work(env):
         env.w.upload([shot(env, t, app, app, f"{app} {t}", "red") for t, app in frames])
         env.project()
 
-    # 没活：只发一个保持加载的极小请求（没加载时服务因此把它加载上），不看状态
-    run(env, w)
-    assert model.calls == ["ping"] and model.statuses == 0 and progress(env)["state"]["note"] == "没有要做的"
-    assert model.loaded == QWEN
-    run(env, w)
-    assert model.calls == ["ping"]                     # 50 分钟内不再发
-    model.loaded = None                                # 下面从没加载开始
+    def did() -> list[str]:
+        """跑到它说要等，这一趟调了什么。"""
+        model.calls.clear()
+        run(env, w)
+        return [*model.calls]
 
-    # 1. 没加载：一有能描述的段就加载，不等整点；做完不卸载
+    # 1. 没活、没加载：发一个保持加载的极小请求，服务因此把它加载上；50 分钟内不再发
+    assert did() == [f"load {QWEN}", "ping"] and progress(env)["state"]["note"] == "没有要做的"
+    assert did() == []
     add(("2026-12-08T13:30:00", "Claude"), ("2026-12-08T13:31:00", "Google Chrome"))
-    run(env, w)
-    assert model.calls[1:] == [f"load {QWEN}", "describe", "describe"]
-    assert model.loaded == QWEN
+    assert did() == ["describe", "describe"] and model.loaded == QWEN          # 做完不卸载
 
     # 2. 服务自己卸载了，又有段能描述：马上再加载，不限每小时一次
     model.loaded = None
     add(("2026-12-08T13:35:00", "Finder"))
     clock.set("2026-12-08T13:45:00")
-    run(env, w)
-    assert model.calls[4:] == [f"load {QWEN}", "describe"]
+    assert did() == [f"load {QWEN}", "ping", "describe"]
 
-    # 3. 加载着别的型号（别人在用）：直接换过来
+    # 3. 加载着别的型号，没有人用了：换过来
     model.loaded = OTHER
     add(("2026-12-08T13:40:00", "Obsidian"))
     clock.set("2026-12-08T13:50:00")
-    run(env, w)
-    assert model.calls[6:] == [f"load {QWEN}", "describe"] and model.loaded == QWEN
+    assert did() == [f"load {QWEN}", "ping", "describe"] and model.loaded == QWEN
 
     # 4. 别人有请求在跑：照发（一次只跑一个，请求自己排队）
     model.in_flight = 1
     add(("2026-12-08T13:45:00", "Mail"))
     clock.set("2026-12-08T13:55:00")
-    run(env, w)
-    assert model.calls[8:] == ["describe"]
+    assert did() == ["describe"]
     model.in_flight = 0
 
     # 5. 正在加载、换型号：等它换完再看；做到一半被别人换走：下一轮换回来接着做
     model.swap = {"from": None, "to": QWEN, "phase": "loading", "elapsed_s": 9.0, "waiting": 1}
     add(("2026-12-08T13:50:00", "Claude"), ("2026-12-08T13:51:00", "Finder"))
     clock.set("2026-12-08T14:00:00")
-    run(env, w)
-    assert model.calls[9:] == [] and progress(env)["state"]["note"] == "等模型：正在加载"
+    assert did() == [] and progress(env)["state"]["note"] == "等模型：正在加载"
     model.swap = None
 
     def user_switches(p):
         p.loaded = OTHER
         p.after_chat = None
     model.after_chat = user_switches
-    run(env, w)
-    assert model.calls[9:] == ["describe", f"load {QWEN}", "describe"]
+    assert did() == ["describe", f"load {QWEN}", "describe"]
 
     # 6. 小时过完：描述都做完了，接着总结这一小时；还是不卸载
     clock.set("2026-12-08T14:02:01")
-    run(env, w)
-    assert model.calls[12:] == ["hour"] and model.loaded == QWEN
+    assert did() == ["hour"] and model.loaded == QWEN
     assert progress(env)["progress"] == {"segments": 7, "described": 7, "failed": 0, "waiting_images": 0,
                                          "waiting_model": 0}
     assert progress(env)["state"]["note"] == "没有要做的"
 
-    # 7. 离第一次保持加载满 50 分钟（13:40 → 14:30）：再发一个，服务自己卸载了也就又加载上
-    model.loaded = None
-    clock.set("2026-12-08T14:30:00")
-    run(env, w)
-    assert model.calls[13:] == ["ping"] and model.loaded == QWEN
-
-
-def test_renamed_model_keeps_what_was_written(env):
-    """sql/022：同一个模型换了型号名。升级以后描述、总结、扫过的名字都留着，三个投影器都不重做。"""
-    env.w.upload([shot(env, "2026-12-08T12:30:00", "Claude", "Claude", "周末和林晓棠爬山", "white")])
-    env.project()
-    clock = Clock("2026-12-08T13:30:00")
-    model = FakeModel(clock, loaded=QWEN)
-    w = worker(env, model, clock)
-    run(env, w)
-    assert model.calls == ["ping", "describe", "hour"] and len(model.scans) == 1
-
-    old, written = "qwen4-35b-a3b-ud-iq3_xxs", ("screen_descriptions", "screen_summaries", "name_lines")
-    kept = lambda: [env.scalar(f"SELECT json_agg(to_json(t) ORDER BY to_json(t)::text) FROM {t} t") for t in written]   # noqa: E731
-    state = lambda: env.scalar("SELECT json_object_agg(name, json_build_array(fingerprint, cursor_seq)) FROM projections")   # noqa: E731
-    after = state()
-    with env.pool.connection() as conn:                  # 回到升级以前的样子：指纹、写好的行里都是旧名字
-        for t in written:
-            conn.execute(f"UPDATE {t} SET model = %s", (old,))
-        assert conn.execute("UPDATE projections SET fingerprint = replace(fingerprint, %s, %s) WHERE starts_with(fingerprint, %s)",
-                            (f"{QWEN}|", f"{old}|", f"{QWEN}|")).rowcount == 3
-        conn.execute("DELETE FROM schema_migrations WHERE version = 22")
-    before = kept()
-    assert migrate(DSN) == [22]
-    assert state() == after                              # 只有那三行的旧名字换了，别的投影器的指纹不动
-    env.project()
-    run(env, w)
-    assert kept() == before and state() == after
-    assert model.calls == ["ping", "describe", "hour"] and len(model.scans) == 1
+    # 7. 离上一次保持加载满 50 分钟（13:50 → 14:40）：再发一个
+    clock.set("2026-12-08T14:39:00")
+    assert did() == []
+    clock.set("2026-12-08T14:40:00")
+    assert did() == ["ping"]

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 
 import httpx
 import pytest
+from conftest import VISION_MODEL, serving
 from test_secretary import FOLLOWUP, INFERRED, LEARN, MEMO, REMEMBER, Lh, uid
 from test_secretary_memos import SOURCE, at, memo_messages, record, reminders, screened, transcribe_all, upload
 from test_secretary_proactive import inferred, local, proactive
@@ -447,6 +448,6 @@ def test_one_change_that_cannot_be_asked_about_does_not_hold_up_the_rest(lh, env
                                           (400, False), (413, False), (422, False)])
 def test_which_answers_mean_the_model_is_down(status, down):
     """服务那边的错是断了（换哪个请求都一样）；别的 4xx 是这一个请求的错。"""
-    v = Vision("http://x/v1", "编的模型", transport=httpx.MockTransport(lambda r: httpx.Response(status, text="x")))
+    v = Vision("http://x/v1", VISION_MODEL, transport=serving(lambda r: httpx.Response(status, text="x")))
     with pytest.raises(ModelUnavailable if down else Rejected):
-        v.ask([{"type": "text", "text": "编的"}], 16, schema={"type": "object"})
+        v.on("remind").ask([{"type": "text", "text": "编的"}], 16, schema={"type": "object"})

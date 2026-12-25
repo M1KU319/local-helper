@@ -345,7 +345,7 @@ def test_a_model_that_refuses_everything_counts_on_nothing(lh, env, later):     
     assert (line_of(env, mid)["hush"], line_of(env, mid)["values"], line_of(env, mid).get("tries")) == (None, None, None)
     assert grants(lh)["health"] is True and lh.app.model_down is not None
     with pytest.raises(ModelUnavailable):
-        lh.app.asking(lambda: lh.ctx.vision.ask([{"type": "text", "text": ASKED}], 16, schema={"type": "object"}))
+        lh.app.asking(lambda: lh.ctx.vision.on("remind").ask([{"type": "text", "text": ASKED}], 16, schema={"type": "object"}))
     said(env, "把水费交了", 1)
     lh.app.read_errands()
     assert env.scalar("SELECT count(*) FROM job_steps") == 0

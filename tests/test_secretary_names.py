@@ -580,3 +580,18 @@ def test_model_unavailable_passes_through():
             raise ModelUnavailable("连不上")
     with pytest.raises(ModelUnavailable):
         names.judge(Down(), "x", 1, [], [])
+
+
+def test_a_server_being_replaced_does_not_stop_the_loop(lh, env):
+    """正在换程序的那一刻，/v1/status 回 200，里面没有 loaded：当成这会儿用不了，等着，程序照跑；好了接着判。
+    （2026-12-25 夜里：KeyError 让判断名字的循环死了，整个入口跟着退出，两次。）"""
+    seen(env, "蓝湖诊所", "周五去蓝湖诊所")
+    lh.local.answers[JUDGE] = {"what": "他去的诊所", "kind": "机构", "verdict": "隐私"}
+    for broken in ({}, {"service": "basalt", "loading": False, "swap": None}):
+        lh.app.model_ok()
+        lh.local.status = broken
+        assert names.step(lh.app)[1] == names.IDLE and judged(env) == []
+        assert "没有" in lh.app.model_down[1] and "这会儿用不了" in lh.app.model_down[1]
+    lh.local.status = None
+    names.step(lh.app)
+    assert [d["detail"]["verdict"] for d in judged(env)] == ["隐私"] and lh.app.model_down is None
