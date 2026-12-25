@@ -762,6 +762,50 @@ def test_a_collector_that_stands_still_or_lost_something_is_told(lh, env):
     assert len(outages(env)) == 3
 
 
+def test_a_loss_is_told_once(lh, env):
+    """丢了一次说一次：之后每半小时照样看，过一个星期也不再说一遍。"""
+    lh.client().push_token("ab" * 32)
+    t = local(2027, 3, 1, 10)
+    env.w.upload([], {}, cursors={"mac:screen": {"frame_id": 8, "lost": {"frame_id": {"n": 2, "last": 9, "why": "编的：500", "day": "2027-03-01"}}}})
+    lh.beat(t)
+    assert len(outages(env)) == 1
+    for d in (6, 7, 8):
+        for m in range(-60, 660, 30):                                # 9 点到 20 点半
+            lh.beat(t + timedelta(days=d, minutes=m))
+    assert [x["problem"] for x in outages(env)] == ["lost:mac:screen"]
+    lh.wait(lambda: lh.apns.got)
+    assert len(lh.apns.got) == 1
+
+
+def test_a_stopped_screenpipe_is_one_message(lh, env):
+    """Screenpipe 停了：搬运器跟着停住，是同一件事，只说它没在干活。起来了搬运器还停着，才说搬运器。先前单说过的搬运器那一条不当好了。"""
+    lh.client().push_token("ab" * 32)
+    t = local(2027, 3, 1, 10)
+
+    def mark(**late) -> None:
+        env.w.upload([], {}, cursors={"mac:screen": {"frame_id": 8, **late}, "mail:me@example.com": {"INBOX": {"uid": 5}}})
+    mark(late={"Screenpipe": {"down": {"why": "ConnectError：连不上", "day": "2027-03-01"}}})
+    lh.down = {"com.screenpipe.agent"}
+    for m in (0, 30, 60):
+        lh.beat(t + timedelta(minutes=m))
+    assert [x["problem"] for x in outages(env)] == ["service:com.screenpipe.agent"]
+    lh.down = set()
+    lh.beat(t + timedelta(minutes=90))                               # 刚起来，搬运器还没轮到下一轮：不急着说
+    assert [(x["problem"], bool(x["fixed_ms"])) for x in outages(env)] == [("service:com.screenpipe.agent", True)]
+    lh.beat(t + timedelta(minutes=120))
+    assert [(x["problem"], bool(x["fixed_ms"])) for x in outages(env)] == [("service:com.screenpipe.agent", True), ("collector:mac:screen", False)]
+    assert "从 3 月 1 日 11:30 起有收不进来的" in outages(env)[1]["text"]
+    lh.down = {"com.screenpipe.agent"}
+    for m in (150, 180):
+        lh.beat(t + timedelta(minutes=m))
+    assert [(x["problem"], bool(x["fixed_ms"])) for x in outages(env)] == [("service:com.screenpipe.agent", False), ("collector:mac:screen", False)]
+    lh.down = set()
+    mark()
+    lh.beat(t + timedelta(minutes=210))
+    assert all(x["fixed_ms"] for x in outages(env)) and len(outages(env)) == 2
+    lh.wait(lambda: len(lh.apns.got) == 2)
+
+
 def test_the_disk_is_told_before_it_is_full(lh, env, monkeypatch):
     t, free = local(2027, 3, 1, 10), [21e9]
     monkeypatch.setattr(heartbeat.shutil, "disk_usage", lambda path: type("U", (), {"free": free[0]}))
