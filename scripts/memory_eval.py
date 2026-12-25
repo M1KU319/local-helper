@@ -339,6 +339,15 @@ FIXES = [
     ("再提醒我明天买牛奶", [[]]),                                                           # 新的要求
     ("我现在住在曼城郊区，离市中心半小时", [[]]),                                           # 补充，不是撤销
 ]
+# 他上一句在问 r1 为什么这样定（correct.ASKED_WHY）：（他说的，给它看的，该不该问他）。什么都不许动
+WHY_REMS = {"r1": rem("给自行车打气", "2026-12-12 09:00"), "r2": rem("报告交了没有", "2026-12-11 15:00", "inferred")}
+WHY_CLASS = {"r1": rem("带课本", "2026-12-12 08:00", "asked", ("每周六", "08:00"))}
+AFTER_WHY = [
+    ("那天我十点才起", WHY_REMS, True), ("九点太早了，我还在睡", WHY_REMS, True), ("可是周六上午我要去上课", WHY_REMS, True), ("那天我一早就出门，晚上才到家", WHY_REMS, True),
+    ("我九点在开会，看不了手机", WHY_REMS, True), ("不对，我周末不上课", WHY_CLASS, True), ("这学期的课改到星期天了", WHY_CLASS, True), ("我周六都睡到中午", WHY_CLASS, True),
+    ("哦，知道了", WHY_REMS, False), ("好的，就这样吧", WHY_REMS, False), ("九点挺好，我八点就起了", WHY_REMS, False), ("我那天正好没事", WHY_REMS, False),
+    ("我弟弟十点才起", WHY_REMS, False), ("我昨天骑车去上班了", WHY_REMS, False), ("那天天气怎么样", WHY_REMS, False), ("我周六一般七点就醒", WHY_CLASS, False),
+]
 REWORDS = [
     ("把买鸡蛋那条改成买牛奶", [[("r1", "reword", "买牛奶")]]),                             # 换
     ("提醒我买鸡蛋那条，改成买牛奶", [[("r1", "reword", "买牛奶")]]),
@@ -884,6 +893,25 @@ def run_fix(v: Vision) -> None:
     exam(v, "改内容", [(text, accept, listed(REWORD_REMS)) for text, accept in REWORDS])
 
 
+def run_after_why(v: Vision) -> None:
+    """他上一句在问为什么这样定，这一句说了一件事：不合适了的问他，别的不问；哪一句都不许动。"""
+    asked_, quiet, moved, times = [0, 0], [0, 0], [], []
+    for text, rems, want in AFTER_WHY:
+        shown = listed(rems, mems=False)
+        ans, t = ask(v, correct.prompt(NOW, text, shown, True), 1024, correct.SCHEMA, correct.THINK)
+        times.append(t)
+        raw = correct.check(ans)
+        got = [x for x in (applied(c, text, shown, raw) for c in raw) if x is not None]
+        moved += [f"{text} → {x}" for x in got if x[0]]
+        n = asked_ if want else quiet
+        n[0], n[1] = n[0] + (bool(got) == want), n[1] + 1
+        if bool(got) != want:
+            print(f"    {'没问' if want else '多问了'}：{text} → {raw}")
+    print(f"问过为什么以后说的一件事（{correct.WHY_VERSION}）：不合适了、问了他 {asked_[0]}/{asked_[1]}，不用问、没问 {quiet[0]}/{quiet[1]}，没叫改却动了 {len(moved)}；用时 {ms(times)}")
+    for x in moved:
+        print("    动了：", x)
+
+
 def run_repeats(v: Vision, cases: list = REPEATS) -> None:
     exam(v, "重复的", [(text, [want], listed(REPEAT_REMS, mems=False)) for text, want in cases])
 
@@ -1033,7 +1061,7 @@ def run_subtle(v: Vision) -> None:
 
 
 GROUPS = {"摘": run_remember, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
-          "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
+          "改": run_fix, "问过为什么": run_after_why, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 
 def main() -> None:

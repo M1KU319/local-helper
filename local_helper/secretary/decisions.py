@@ -101,7 +101,7 @@ BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话�
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
                     "words": "话里有“记住”“以后都”这类字"}
 BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
-                   "mention": "话里提到了还在等的提醒"}
+                   "mention": "话里提到了还在等的提醒", "why": "你上一句在问我为什么这样定"}
 
 
 def _local(ms: int, zone) -> datetime:
@@ -406,7 +406,7 @@ def change(p: dict) -> str | None:
         return None
     if p["point"] in CHANGE_ONLY:
         return CHANGE_ONLY[p["point"]]
-    return CHANGE[p["basis"]] if p["basis"] in (HABIT, ABOUT_ME) else CHANGE_AT[p["point"]] if p["point"] in CHANGE_AT else CHANGE[p["basis"]]
+    return CHANGE[p["basis"]] if p["basis"] in (HABIT, ABOUT_ME) else CHANGE_AT.get(p["point"]) or CHANGE.get(p["basis"])      # 找到的、网页上写的，没有一句到处管用的
 
 
 def his_words(conn: Connection, ds: list[dict]) -> None:

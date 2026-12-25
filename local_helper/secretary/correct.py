@@ -4,6 +4,7 @@
 和明说的提醒（asked.py）、记住的事（remember.py）一样挂在网关的两个钩子上（入口 server.py 收到消息时建一个 Fix）：
   · 三样有一样就去认：网关第一步“定查什么”顺带判断 correct（他是不是在改你之前替他定的、建的、记下的东西；它看不到有哪些提醒）、
     话里有“不用了”“改成”这类字（WORDS）、话里提到了某条还能改的提醒（mentions，或“刚才那个”这样指着说的）。
+    他上一句在问某一条为什么这样定（why.py），这一句不是接着问的：也去认，提示词多一条（ASKED_WHY）：说的事让那一条不合适了的，不动，问他。
   · 另起一个线程，把还在等的提醒、在这个对话里记下的事（带编号，targets）给本地模型，让它指出他说的是哪一条、
     怎么改（取消 / 改时间 / 改内容 / 撤销记下的）、重复的是不是只这一次、他给的原因。只给它看你这一轮自己说的话。
     提醒是全部的：这个对话里建的在前，别的对话里建的（包括从口述备忘里听出来的）接在后面。
@@ -41,12 +42,12 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when
+from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when, why
 from .plain import added, lent, mentions
 from .remember import own_words
 from .when import day_time
 
-PROMPT_VERSION = "correct-6"           # correct-5：重复的说的是哪几天、哪一次，摘原话（which）；correct-6：说完以后又说了什么（after）
+PROMPT_VERSION, WHY_VERSION = "correct-6", "correct-6+why1"           # correct-5：重复的说的是哪几天、哪一次，摘原话（which）；correct-6：说完以后又说了什么（after）
 THINK = "low"                          # 不思考时，想改内容的（「买鸡蛋改成买牛奶」）会答成撤销、改时间，「别改了」会答成取消
 PROMPT = """你在帮一个人改你之前替他定的、建的、记下的东西。现在是 {now}（他那边的时间）。
 他这次说的：
@@ -79,7 +80,10 @@ PROMPT = """你在帮一个人改你之前替他定的、建的、记下的东�
   「说不准」：看不出是哪一种；或者这话不是他自己的意思，是别人说的。
 一句话里又改内容又改时间（「取快递那条改成周五上午去寄」）：写两件，target 一样，一件 reword，一件 retime。
 他只是抱怨、评价、问问题、说别的事，或者说他自己办这件事的时候顺便还要做什么（「去超市顺便看看有没有鱼」），没叫你改、没叫你写上带上的：不算，写 {{"changes": []}}。拿不准就不算。
-只输出一个 JSON：{{"changes": [{{"target": "r1", "action": "cancel", "what": null, "when": null, "once": false, "which": null, "reason": null, "after": "没有"}}]}}；没有就 {{"changes": []}}。"""
+{more}只输出一个 JSON：{{"changes": [{{"target": "r1", "action": "cancel", "what": null, "when": null, "once": false, "which": null, "reason": null, "after": "没有"}}]}}；没有就 {{"changes": []}}。"""
+# 他上一句在问为什么这样定，这一句多认一样。写成的一件程序不会动（他没叫改：plain.change），只问他
+ASKED_WHY = """有一样例外：他上一句在问上面某一条为什么定成这样。这一次他没叫你改，可说了一件他自己的事，照这件事，那一条现在的时间、日子对他不合适（「那天我下午才回来」「我星期天不去店里」）：也写一件，action 写 retime，when 写 null，after 写「没定」。现在的时间照样合适的、说的是别人的事、只是说知道了的，不写。
+"""
 SCHEMA = schema(changes={"type": "array", "items": schema(
     target={"type": ["string", "null"]}, action={"type": "string", "enum": ["cancel", "retime", "reword", "undo"]},
     what={"type": ["string", "null"]}, when={"type": ["string", "null"]}, once={"type": "boolean"}, which={"type": ["string", "null"]}, reason={"type": ["string", "null"]},
@@ -101,6 +105,7 @@ class Near:
     just: list[dict]     # 刚说到的：上一轮里建的、改的、问过他的，回答里说到的，从他上一句话到这一句之间响了的（最多一天）、从备忘里建在这个对话里的
     over: bool           # 上一轮说到过的都取消了、标完成了：just 是空的，说的也不是别的那几条
     here: list[dict]     # 这个对话里的全部
+    why: bool = False    # 上一轮他在问 just 里哪一条为什么这样定
 
 
 # 「改成前一天」：它原来那天的前一天、后一天
@@ -117,11 +122,12 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
                  and (not late or ledger.ms(q["t_event"]) <= said_ms)), None)
     since, n = (ledger.ms(last["t_event"]), last["payload"]["turn"]) if last else (0, None)
     ids: set[str] = set()
-    answer = ""
+    answer, asked = "", set()
     if last:
         if (h := ledger.turn_head(conn, conversation, n)) and h["payload"]["status"] == "done":
             answer = when.flat(h["payload"]["answer"])
-        ids = {c["payload"]["target"]["id"] for c in corrections.heads(
+            asked = {ledger.by_seq(conn, x["seq"])["ext_id"] for x in h["payload"]["found"] or [] if x["kind"] == REMINDER and x.get("n") in h["payload"].get("why", [])}
+        ids = asked | {c["payload"]["target"]["id"] for c in corrections.heads(
             conn, " AND r.payload->'where'->>'conversation_id' = %s AND (r.payload->'where'->>'turn')::int = %s", (conversation, n))
             if c["payload"]["target"]["kind"] == REMINDER}
         if h := ledger.head(conn, AUDIT_CORRECT, f"{conversation}/{n}"):
@@ -137,7 +143,7 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
         return (p["reminder_id"] in ids or max(since, until - RANG) < rang(p) <= until or when.flat(p["text"]) in answer
                 or p["conversation_id"] == conversation and (p["turn"] == n if p.get("turn") else since < p["created_ms"] <= until))
     just = [p for p in rows if talked(p)]
-    return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation])
+    return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation], any(p["reminder_id"] in asked for p in just))
 
 
 def left_over(conn, conversation: str, turn: int, skip: list[int], text: str) -> list[dict]:
@@ -300,8 +306,8 @@ def show(p: dict, here: bool) -> str:
             + ("" if here else "，别的对话里建的"))
 
 
-def prompt(now: datetime, text: str, shown: dict[str, dict]) -> str:
-    return PROMPT.format(now=day_time(now), text=text, targets="\n".join(f"{k}：{t['show']}" for k, t in shown.items()))
+def prompt(now: datetime, text: str, shown: dict[str, dict], asked_why: bool = False) -> str:
+    return PROMPT.format(more=ASKED_WHY if asked_why else "", now=day_time(now), text=text, targets="\n".join(f"{k}：{t['show']}" for k, t in shown.items()))
 
 
 def check(ans: dict) -> list[dict]:
@@ -453,15 +459,19 @@ class Fix:
         self.ways: dict[str, set[consent.Source]] = {}      # 给它看过的几样（targets），各自连同出处；held：里面此刻不能发的
         self.held: set[str] = set()
         self.since = 0                               # 从哪一刻起读的总账（_run）
-        self.because: str | None = None              # 为什么看：plan、words、mention
+        self.because: str | None = None              # 为什么看：plan、words、mention、why
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断他在改、话里有“不用了”这类字、话里提到了还能改的提醒，有一样就另起一个线程看。"""
         text = own_words(self.text)
-        self.because = gate(plan["correct"], text, self._lines) if text else None
+        self.because = (gate(plan["correct"], text, self._lines) or ("why" if self._asked_why(text) else None)) if text else None
         if self.because:
             self.thread = threading.Thread(target=self.run, name=f"correct {self.conv}/{self.turn}", daemon=True)
             self.thread.start()
+
+    def _asked_why(self, text: str) -> bool:
+        with self.app.pool.connection() as conn:
+            return not why.asks(text) and self._near(conn).why
 
     def _lines(self) -> list[str]:
         self.app.catch_up()
@@ -521,18 +531,19 @@ class Fix:
             by = self._near(conn)
             if plain.LEFT.search(text):
                 by = Near(left_over(conn, self.conv, self.turn, again.before(conn, self.conv, self.turn, self.text, now, self.got), text), False, [])
+            after_why = by.why and not why.asks(text)
             shown = {} if turns else targets(conn, self.conv, text, self.t_ms, late, [p["reminder_id"] for p in by.just])
             clocks = rules.clocks(memory.habits(conn))
             self.ways = {k: consent.recalled([x["e"]], self.since) if "e" in x else consent.given(conn, [h], self.since)
                          if (h := ledger.head(conn, REMINDER, x["p"]["reminder_id"])) else {consent.LOST} for k, x in shown.items()}
             self.held = consent.held(conn, self.ways, (self.conv, self.turn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
-               "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
+               "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "memory_ids": [], "model": vision.model, "prompt": WHY_VERSION if after_why else PROMPT_VERSION, "usage": None, "took_ms": None,
                "error": None}
         failed = None
         if shown:
             try:
-                ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, text, shown)}], 1024,
+                ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, text, shown, after_why)}], 1024,
                                                   schema=SCHEMA, think=THINK, abort=self.abort)
                 app.model_ok()
                 rec["model"], rec["found"] = rec["usage"]["model"], check(ans)

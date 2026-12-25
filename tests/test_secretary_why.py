@@ -10,15 +10,15 @@ from pathlib import Path
 
 import pytest
 from test_consent_sources import step
-from test_secretary import ASKED, FILL, INFERRED, JUDGE, LOCAL_ANSWER, Lh, uid
+from test_secretary import ASKED, CORRECT, FILL, INFERRED, JUDGE, LOCAL_ANSWER, Lh, uid
 from test_secretary_decisions import rows
-from test_secretary_learn import fill_rules, read, remind, talk
+from test_secretary_learn import explain, fill_rules, head, read, remind, talk
 from test_secretary_memory import fact, say
 from test_secretary_names import answers, seen
 from test_secretary_proactive import inferred, reminders
 
 from local_helper import erase
-from local_helper.secretary import AUDIT_CHECK, INBOX, PROACTIVE, corrections, decisions, ledger, why
+from local_helper.secretary import AUDIT_CHECK, INBOX, PROACTIVE, correct, corrections, decisions, ledger, why
 from local_helper.secretary.client import follow
 
 
@@ -90,7 +90,7 @@ def test_what_was_remembered_reads_as_it_did(lh, env):
     ("why didn't you remind me about the parcel", True, True), ("为什么把青栎当成我的隐私", True, True),
     ("为什么跟我说这个", True, True), ("干嘛突然问我这个", True, True), ("他为什么跟我说这个", True, False), ("告诉我为什么天是蓝的", True, False),
     ("为什么银行要收这笔钱", True, False), ("你知道为什么天是蓝的吗", True, False), ("我为什么总忘记东西", True, False), ("记者为什么写这篇", True, False),
-    ("为什么不定在晚上", True, True), ("什么情况下你会改到晚上", True, True), ("怎样你才会不提醒", True, True), ("怎么才能省钱", True, False),
+    ("交报告那条为什么是十点半", True, True), ("那条路为什么总堵车", True, False), ("为什么不定在晚上", True, True), ("什么情况下你会改到晚上", True, True), ("怎样你才会不提醒", True, True), ("怎么才能省钱", True, False),
     ("她说「你为什么不来」，怎么回她", False, False), ("明天提醒我交报告", False, True)])
 def test_what_counts_as_asking_why(text, asks, own):
     assert (why.asks(text), why.own(text)) == (asks, own)
@@ -108,6 +108,21 @@ def ask(lh, c, text: str, conv: str | None = None) -> tuple[list[str], dict]:
     if rec["answered_by"] == "local" and lh.app.cloud:
         lh.cloud.answers.pop()
     return [m[1] for m in re.finditer(r"(?m)^\[\d+\] 我当时的依据｜(.*)$", seen[-1])] if seen else [], rec
+
+
+def test_every_decision_says_how_to_change_it_or_nothing():
+    """每一处、每一种依据都说得出怎样能改，或者没有这一句：不认识的一处（以后加的）照依据说。"""
+    points = (decisions.REMIND, decisions.HEARD, decisions.FOLLOWUP, decisions.TIME, decisions.UNCLEAR, decisions.LATE, decisions.HELD, decisions.CLOSED,
+              decisions.TOLD, decisions.REMEMBER, decisions.FILL, "以后加的")
+    for point in points:
+        for basis in (decisions.SAID, decisions.ABOUT_ME, decisions.HABIT, decisions.SELF):
+            assert decisions.change({"point": point, "basis": basis, "detail": {}})
+    for point in (decisions.HELD, decisions.CLOSED, decisions.TOLD, decisions.FILL, decisions.NAME):
+        assert decisions.change({"point": point, "basis": decisions.FOUND, "detail": {}})
+    assert decisions.change({"point": decisions.FILL, "basis": decisions.PAGE, "detail": {}})
+    assert not any(decisions.change({"point": x, "basis": decisions.SELF, "detail": {"do": "click"}}) for x in (decisions.ACT, decisions.ASK, decisions.GEMINI, decisions.QUIET))
+    assert decisions.change({"point": decisions.CLOUD, "basis": decisions.SAID, "detail": {}}) is None
+    assert decisions.change({"point": "以后加的", "basis": decisions.FOUND, "detail": {}}) is None
 
 
 def test_why_at_that_hour(lh, env):
@@ -168,6 +183,32 @@ def test_he_keeps_asking_about_the_same_one(lh, env):
         assert [x.split("。")[0] for x in lines] == ["提醒「交报告」"] and rec["stay"] == "why", (text, lines)
         assert "没说几点，我定了上午 9:00" in lines[0] and lines[0].endswith("。" + decisions.CHANGE[decisions.SELF])
     assert ask(lh, c, "今天天气怎么样", conv)[0] == [] and ask(lh, c, "那怎么改", conv)[0] == []
+
+
+def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
+    """问过为什么，接着说了一件事（「那天我十点才起」）：再看一次那一条，没叫改就不动、问他；他说了改到几点才改。再问，当时的、后来的各是各的。
+    没问过为什么的，照原来的规矩，不多看。"""
+    c, conv = lh.client(), uid()
+    rid = remind(lh, c, conv, "后天提醒我交报告", "交报告", "后天")
+    was = head(env, rid)
+    talk(lh, c, conv, "那天我十点才起", plan=False)
+    assert lh.local.asked(CORRECT) == []
+    ask(lh, c, "为什么定在九点", conv)
+    ask(lh, c, "为什么不是晚上", conv)                                   # 接着问的不是告诉它一件事：不看
+    assert lh.local.asked(CORRECT) == []
+    for when_said, after in ((None, "没定"), ("十点", "没有")):          # 模型怎么写都不动：他没叫改
+        talk(lh, c, conv, "那天我十点才起", [{"target": "r1", "action": "retime", "when": when_said, "after": after}], plan=False)
+        assert correct.ASKED_WHY in lh.local.asked(CORRECT)[-1] and head(env, rid) == was
+        with env.pool.connection() as conn:
+            (r,) = conn.execute("SELECT payload FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1").fetchall()
+        assert (r["payload"]["because"], r["payload"]["prompt"], r["payload"]["made"], r["payload"]["reminder_ids"]) == ("why", correct.WHY_VERSION, [], [rid])
+        assert r["payload"]["local_note"].startswith("- 「交报告」没动：") and "请问他一句" in r["payload"]["local_note"]
+        assert explain(c, conv, r["payload"]["turn"])["改"][0] == "看了你是不是在改我之前定的：你上一句在问我为什么这样定"
+        ask(lh, c, "交报告那条为什么定在九点", conv)
+    talk(lh, c, conv, "改到十点半吧", [{"target": "r1", "action": "retime", "when": "十点半"}])
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).strftime("%H:%M") == "10:30"
+    (made, *_), _ = ask(lh, c, "交报告那条为什么是十点半", conv)
+    assert made.index("没说几点，我定了上午 9:00") < made.index("你改了：") < made.index("你说的是「改到十点半吧」") < made.index("现在：还没到点")
 
 
 def test_two_with_the_same_word_are_both_said(lh, env):
