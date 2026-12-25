@@ -21,7 +21,8 @@
     不是的不动，写一行，说出是哪几个字。模型说他接着又收回了、还没定（after）的，也不动。话里说时间的字也都要有着落（retime.stray）：不是新时间、不是哪一次，又和这条提醒对不上的，问他。
   · 撤销记下的，另有一处看（plain.disown）：整句就是这一条不要了、不对，才撤（「那条别留了」「不对」）。又说了对的是什么、是谁的（「不对，是对虾过敏」），
     不撤：等记他说的话的那一步（remember.py）摘出新的一句换掉它，没摘出来的，那一步在备注里请云端问他。认不出的不动，问他。撤的是哪一条也由
-    程序认（meant）：没说到内容的，只能是上一轮刚记下、刚说到要改的那一条。问了他是哪一条的，记进留底的 open，下一轮听他答（_picked）。
+    程序认（meant）：没说到内容的，只能是上一轮刚记下、刚说到要改的那一条。问了他要撤的是哪一条的，记进留底的 open，下一轮听他答（_picked）；
+    问的是说错了的是哪一条的，他指出是哪一条，照他上一轮说的换掉它（_wrong_one）。
     撤掉的那条换掉过一条旧的：他说撤销、改回去的，旧的回来，说不要了的不回来（plain.restores），备注里都写明。模型没指出来的，程序自己看出他在说哪一条不对，也留着问他，不撤（_missed）。
   · 上一轮没答完（没答出来、被停下）、他把原话又发了一遍：上一轮改过的不再改一遍，备注写「刚才已经改了」（again.py）。
   · 每改一处写一条更正记录（corrections.py，where 是这个对话这一轮），App 在这一轮下面显示“改了：……”和“撤销”（undo）。
@@ -46,9 +47,9 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when
-from .plain import added, agrees, declines, lent, mentions, picks, restores
-from .remember import before, lately, own_words, short, unanswered
+from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when
+from .plain import added, agrees, declines, drops, lent, mentions, picks, restores
+from .remember import HOW, before, lately, own_words, short, unanswered
 from .when import day_time
 
 PROMPT_VERSION = "correct-6"           # correct-5：重复的说的是哪几天、哪一次，摘原话（which）；correct-6：说完以后又说了什么（after）
@@ -368,19 +369,23 @@ def unwanted(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now
     return how, more
 
 
+def alike(text: str, e: dict, entries: list[dict]) -> list[dict]:
+    """他这句话说到了 e 的内容（一样的实词；「B2 那条」这样只有一个字的也算）：在用的里，这几个字全有的那几条。没说到内容的：空的。"""
+    t, line = phrase.norm(text), phrase.norm(e["line"])
+    said = plain.pairs(plain.core(t)) & plain.pairs(plain.core(line)) or {m[0] for m in re.finditer("[\u4e00-\u9fff](?=的?[这那][条句个])", t) if m[0] in line and plain.core(m[0])}
+    return [o for o in entries if said and all(x in phrase.norm(o["line"]) for x in said)]
+
+
 def meant(text: str, e: dict, found: list[dict], entries: list[dict], just: list[dict], conversation: str) -> list[dict] | None:
     """他说不要了的（「那条别记了」），是不是模型指的这一条（e）。entries：在用的每一条；just：上一轮记下的、说到要改的那几条（remember.lately）。
     说到了内容的：在用的里只有它对得上（刚说到的只有它，也算）。没说到内容的，只能是 just；上一轮没有，他说「那条、刚才、记的」这样指着的，是这个对话里
     最近记下的那一轮的。那里面有好几条的，要他这一次都不要。是它：None；不是：像的那几条，问他。"""
-    t, line = phrase.norm(text), phrase.norm(e["line"])
-    said = plain.pairs(plain.core(t)) & plain.pairs(plain.core(line)) or {m[0] for m in re.finditer("[\u4e00-\u9fff](?=的?[这那][条句个])", t) if m[0] in line and plain.core(m[0])}
-    if said:
-        like = [o for o in entries if all(x in phrase.norm(o["line"]) for x in said)]
+    if like := alike(text, e, entries):
         near = [o for o in like if o["id"] in {x["id"] for x in just}]
         like = near if len(near) == 1 else like
     else:
         like = just
-        if not like and _THAT_ONE.search(t):
+        if not like and _THAT_ONE.search(phrase.norm(text)):
             here = [o for o in entries if _here(o, conversation)]
             like = [o for o in here if o["said_in"]["turn"] == max(x["said_in"]["turn"] for x in here)]
     ids, gone = {o["id"] for o in like}, {c["target"] for c in found if c["action"] == "undo"} | {e["id"]}
@@ -512,18 +517,21 @@ class Fix:
         self.picked: list[str] = []                  # 答了：要撤的是记下的哪几条
         self.asked_in: set[consent.Source] = set()   # 问他的那一轮
         self.back = False                            # 撤掉的那一条换掉过的旧的一条，回不回来（plain.restores）
+        self.whom: str | None = None                 # 上一轮问了他说错了的是哪一条，他指的是这一条（_wrong_one）：换掉它是 remember.Hear 的事
         self.put = ("", "")
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断他在改、话里有“不用了”这类字、话里提到了还能改的提醒，有一样就另起一个线程看。"""
         text = own_words(self.text)
-        if text and (self._answered(text) or self._picked(text)):
+        if not text:
+            return
+        if self._answered(text) or self._picked(text):
             self.answered = True
-            if not self.picked:
-                return
-            self.because = "answer"
+            self.because = "answer" if self.picked else None
+        elif not (whom := self._wrong_one(text)):
+            self.because = gate(plan["correct"], text, self._lines)
         else:
-            self.because = gate(plan["correct"], text, self._lines) if text else None
+            self.whom = whom
         if self.because:
             self.thread = threading.Thread(target=self.run, name=f"correct {self.conv}/{self.turn}", daemon=True)
             self.thread.start()
@@ -551,19 +559,33 @@ class Fix:
             h = n and ledger.head(conn, AUDIT_CORRECT, f"{self.conv}/{n}")
             if not h or not (asked := h["payload"].get("open")):
                 return False
-            now = {e["id"]: e for e in memory.heads(conn)}
-            asked["ids"] = [i for i in asked["ids"] if i in now]
+            now, heard = {e["id"]: e for e in memory.heads(conn)}, ledger.head(conn, AUDIT_REMEMBER, f"{self.conv}/{n}")
+            moved = {m["replaced"] for m in heard["payload"]["made"]} if heard else set()
+            unasked = {i for ids in asked["left"] if moved & {*ids} for i in ids}                  # 那一轮他说的对的一句换掉了它，就没问
+            if not (ids := [i for i in asked["ids"] if i in now and i not in unasked]):
+                return False
             if agrees(text) and unanswered(conn, self.conv, self.turn, skip):
                 return False
-        want = picks(text, [now[i]["line"] for i in asked["ids"]])
+        want = picks(text, [now[i]["line"] for i in ids])
         if want is None:
             return False
-        self.picked, self.back = [asked["ids"][k] for k in want], asked["back"] or restores(text)
+        self.picked, self.back = [ids[k] for k in want], asked["back"] or restores(text)
         self.asked_in = {(self.conv, n)}
         self.kept_in |= self.asked_in
         if not want:
             self.lines = ["- 上一轮问他要撤销记下的哪一条，他说都留着，没动。"]
         return True
+
+    def _wrong_one(self, text: str) -> str | None:
+        """上一轮他说记着的一条不对、说了对的是什么，像的有好几条，问了他是哪一条（remember.py 的 open，HOW）：他整句只是在指其中一条（「花生那条」「第二条」），是哪一条。
+        说了不要的（「花生那条删了」）不是在答这个。"""
+        if drops(text):
+            return None
+        with self.app.pool.connection() as conn:
+            now = {e["id"]: e for e in memory.active(conn)}
+            asked = [[i for i in x["of"] if i in now] for x in unanswered(conn, self.conv, self.turn, self._before(conn)) if x["lack"] == HOW and len(x["of"]) > 1]
+        want = picks(text, [now[i]["line"] for i in asked[0]]) if len(asked) == 1 else None
+        return asked[0][want[0]] if want and len(want) == 1 else None
 
     def _before(self, conn) -> list[int]:
         """他把原话又发了一遍，前面没答完的那几轮。"""
@@ -823,47 +845,67 @@ class Fix:
         e, (how, more) = t["e"], unwanted(text, ch, shown, found, now)
         if self._told(e):
             return
-        if how != "drop":
-            self._leave(rec, ch, [e], more, how == "fix")
-            return
         with self.app.pool.connection() as conn:
-            like = meant(text, e, found, memory.active(conn), lately(conn, self.conv, self.turn, self.before)[0], self.conv)
+            entries, just = memory.active(conn), lately(conn, self.conv, self.turn, self.before)[0]
+        if how != "drop":
+            self._leave(rec, ch, [e] if how == "fix" else alike(text, e, entries) or [e], more, how == "fix", text)
+            return
+        like = meant(text, e, found, entries, just, self.conv)
         if like is None:
             self._memory(t, ch, shown, rec, restores(text))
             self.besides = plain.his(more, self.text)
         else:
             self.undone += [o["id"] for o in like]
-            self._ask(rec, ch, "没说清是哪一条", f"他要撤销记下的某一条，但没说清是哪一条（像是{'；'.join('「' + o['line'] + '」' for o in like)}），没动。请问他是哪一条。")
-            rec["open"] = {"ids": [o["id"] for o in like], "back": restores(text)}          # 下一轮听他答（_picked）
+            self._ask(rec, ch, "没说清是哪一条", self._drop_which(like, "没说清是哪一条"))
+            self._open(rec, like, text)
+
+    @staticmethod
+    def _drop_which(es: list[dict], why: str) -> str:
+        """问他要撤的是哪一条（es：像的几条），把问的话写死：回答的模型照着问。只有一条的，问要不要撤。"""
+        lines = "；".join(f"「{e['line']}」" for e in es)
+        return (f"他要撤销记下的某一条，但没说清是哪一条（像是{lines}），没动。请问他是哪一条。" if len(es) > 1 else
+                f"记下的{lines}没动：不能确定他是不是要撤销（{why}）。请问他：要不要撤销{lines}？不要说已经撤销了。")
+
+    @staticmethod
+    def _open(rec: dict, es: list[dict], text: str, left: bool = False) -> None:
+        """问了他要撤的是哪一条（es）：记进留底，下一轮听他答（_picked）。left：那句问话由 remember.Hear 写（_leave），它换掉了其中一条的，就没问。"""
+        asked, ids = rec.setdefault("open", {"ids": [], "back": False, "left": []}), [e["id"] for e in es]
+        asked["ids"] += [i for i in ids if i not in asked["ids"]]
+        asked["back"] = asked["back"] or restores(text)
+        asked["left"] += [ids] if left else []
 
     def _told(self, e: dict) -> bool:
         """这一条就是前面没答完的那一轮照同一句话记下的：他又发了一遍，不是说它不对。"""
         at = e["said_in"] or {}
         return at.get("conversation_id") == self.conv and at.get("turn") in self.before
 
-    def _leave(self, rec: dict, ch: dict, es: list[dict], why: str, more: bool) -> None:
+    def _leave(self, rec: dict, ch: dict, es: list[dict], why: str, more: bool, text: str) -> None:
         """这一条（没认准是哪一条的，像的几条）没撤。先不写备注：他后面说的对的那一句，remember.Hear 会摘出来、换掉它；没换掉的，它把 line 写进备注。
-        more：他还说了对的是什么（why 是那几个字）；不是：认不出他是不是要撤销，why 是为什么。"""
+        more：他还说了对的是什么（why 是那几个字）：问他该怎么写，是 remember.Hear 的一问。不是：他是不要了，或者认不出他是不是要撤销（why 是为什么）：
+        问他要撤的是哪一条，记进留底（_open）。text：他说的。"""
         why, lines = plain.his(why, self.text), "；".join(f"「{e['line']}」" for e in es)
-        line = (f"- 他说记下的某一条不对、不要了，没说清是哪一条（像是{lines}），没动。请问他是哪一条、该怎么写。" if len(es) > 1 else
-                f"- 记着的{lines}没动：他说不对，改成什么没读准。请问他该怎么写。" if more else
-                f"- 记下的{lines}没动：不能确定他是不是要撤销（{why}）。请问他一句（要撤销，请他说「撤销那条」），不要说已经撤销了。")
+        line = "- " + (self._drop_which(es, why) if not more else
+                       f"他说记下的某一条不对，没说清是哪一条（像是{lines}），没动。请问他是哪一条、该怎么写。" if len(es) > 1 else
+                       f"记着的{lines}没动：他说不对，改成什么没读准。请问他该怎么写。")
+        if not more:
+            self._open(rec, es, text, left=True)
         self.undone += [e["id"] for e in es]
-        self.left.append({"ids": [e["id"] for e in es], "line": line, "more": more})
+        if not any(x["line"] == line for x in self.left):          # 模型把像的几条都指了：问的是同一句
+            self.left.append({"ids": [e["id"] for e in es], "line": line, "more": more})
         rec["unclear"].append({**ch, "why": f"又说了「{why}」" if more else why, "left": self.left[-1]})
 
     def _missed(self, text: str, rec: dict, now: datetime, vague: bool) -> None:
-        """模型什么都没指出来（vague：说他要撤销记下的，没认出是哪一条），程序看他是不是在说记着的一条不要了、不对：上一轮刚记下、说到要改的那一条，
-        或者只有一条的内容他说到了。不撤，留着（_leave）。"""
+        """模型什么都没指出来（vague：说他要撤销记下的，没认出是哪一条），程序看他是不是在说记着的一条不要了、不对。不撤，留着问他（_leave）。
+        不要了的：他说到了内容的每一条都像；没说到内容的，是上一轮刚记下、说到要改的那几条。不对、又说了对的是什么的：只看刚说着的那一条，或者只有一条的内容他说到了。"""
         with self.app.pool.connection() as conn:
             entries, just = [e for e in memory.active(conn) if not self._told(e)], lately(conn, self.conv, self.turn, self.before)[0]
-        ids, like = {e["id"] for e in just}, [e for e in entries if mentions(text, e["line"])]
-        like = [e for e in like if e["id"] in ids] or (just if len(just) == 1 or not like else like)
-        if len(like) != 1 and not (like and vague):
-            return
-        how, more = plain.disown(text, like[0]["line"], [e["line"] for e in entries if e not in like], now.date())
-        if how != "ask":
-            self._leave(rec, {"target": None, "action": "undo"}, like, more or "没认准是哪一条", how == "fix")
+        ids, said = {e["id"] for e in just}, [e for e in entries if mentions(text, e["line"])]
+        near_ = [e for e in said if e["id"] in ids] or (just if len(just) == 1 or not said else said)
+        for like, want in ((said or just, "drop"), (near_ if len(near_) == 1 or vague else [], "fix")):
+            how, more = plain.disown(text, like[0]["line"], [e["line"] for e in entries if e not in like], now.date()) if like else ("", "")
+            if how == want:
+                self._leave(rec, {"target": None, "action": "undo"}, like, more or "没认准是哪一条", how == "fix", text)
+                return
 
     def _memory(self, t: dict, ch: dict, shown: dict[str, dict], rec: dict, back: bool) -> None:
         """撤掉记下的一条。它换掉过的旧的一条：他说的是撤销、改回去的（back），回到在用；说不要了、不对的，不回来。备注里说明白。"""

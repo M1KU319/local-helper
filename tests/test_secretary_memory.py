@@ -794,13 +794,33 @@ def test_he_can_see_what_a_line_he_wrote_came_to_manage(lh, env):
     assert managing(c, "h2") + managing(c, "h3") == []
 
 
+def test_every_example_of_a_rule_can_be_read():
+    """告诉他怎么说的那几个例子，照着说都读得出来，读成那一样。"""
+    assert {k: rules.read(x)["kind"] for k, x in rules.EXAMPLES.items()} == {k: k for k in rules.KINDS}
+    for k, x in rules.EXAMPLES.items():
+        got = {**rules.NONE, **rules.read(x)}
+        assert rules.check(got, x, x) and rules.unread(got, x).endswith("；单独说这一句就行") and f"例如「{x}」" in rules.unread({**got, "n": 5, "at": "05:00", "start": 1}, "九点以后别找我"), k
+
+
+@pytest.mark.parametrize("text", ["九点以后别找我", "晚上九点以后别找我"])
+def test_a_rule_that_cannot_be_read_is_shown_how_to_say_it(lh, env, text):
+    """他说的就这一句，还是读不出来：备注里不叫他单独说一遍，告诉他怎么说；照着说就管用。"""
+    c = lh.client()
+    hours = {**rules.NONE, "kind": "hours", "start": 0, "end": 21}
+    conv, _ = say(lh, c, text, [{**habit(text), "rule": hours}])
+    note = env.scalar("SELECT payload->>'local_note' FROM records WHERE kind = 'chat.turn' AND payload->>'conversation_id' = %s ORDER BY seq DESC LIMIT 1", (conv,))
+    assert "单独说" not in note and f"记下了（你的习惯）：{text}（像是要改我自己定的几点、几条，可这句话我没读准，先照旧；要说全从几点到几点，例如「只在早上 9 点到晚上 9 点找我」）" in note, note
+    say(lh, c, rules.EXAMPLES["hours"], [{**habit(rules.EXAMPLES["hours"]), "rule": {**hours, "start": 9}}], conv)
+    assert [e["rule"] for e in heads(env).values()] == [None, {"kind": "hours", "start": 9, "end": 21}]
+
+
 def test_a_said_rule_counts_only_when_his_own_words_say_it(lh, env, unfilled):
     """在对话里说的：模型把「不要定在 8 点」摘成了「定在 8 点」，照样记下，不当规矩，备注里说没读准；名字晚填好也不会又认成规矩。
     他单独说清楚一遍：以前那条开始管用，备注、决定都写管到了什么。"""
     c = lh.client()
     wrong = {**habit(EIGHT, ("小满", "人物")), "rule": clock("08:00")}         # 列的名字这一句里没有：等后台填
     say(lh, c, "没说几点的提醒不要定在早上 8 点", [wrong])
-    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], "记下了（你的习惯）：", rf"<其他\d+>{re.escape(normalize(f'（{remember.UNREAD}）'))}")
+    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], "记下了（你的习惯）：", rf"<其他\d+>{re.escape(normalize('（像是要改我自己定的几点、几条，可这句话我没读准，先照旧；单独说这一句就行）'))}")
     lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00")})
     unfilled()
     assert (heads(env)["h1"]["rule"], heads(env)["h1"]["values"]) == (None, [])

@@ -1158,7 +1158,7 @@ _POINTING = re.compile("(?:就|是|我?说的|应该|指的)++")            # �
 
 
 def picks(text: str, lines: list[str]) -> list[int] | None:
-    """问了他要撤的是哪一条（lines，照问他的次序）：他整句只是在指其中的几条（「花生那条」「第一条」「都不要了」；只问了一条的，「对」也是），是第几条（从 0 数）。
+    """问了他要撤的是哪一条（lines，照问他的次序）：他整句只是在指其中的几条（「花生那条」「第一条」「都不要了」；只问了一条的，「对」「撤销那条」也是），是第几条（从 0 数）。
     说留着、不用了的：空的。说的是别的、认不准是哪一条的（两条都有「过敏」）：None。整句每个字都要有着落，剩一个字就不算。"""
     if _asking(text):
         return None
@@ -1186,6 +1186,8 @@ def picks(text: str, lines: list[str]) -> list[int] | None:
             like = [_nth(m, len(lines)) for m in nth]
         elif _ALL_OF.search(x):
             return [*range(len(lines))]
+        elif len(lines) == 1 and _DROP.search(x):                                    # 只问了一条的，「撤销那条」就是它
+            like = [0]
         else:
             return None                                                              # 「那条」「不要了」：没说是哪一条
         if len(like) != max(1, len(nth)) or not all(0 <= n < len(lines) for n in like):
@@ -1196,6 +1198,11 @@ def picks(text: str, lines: list[str]) -> list[int] | None:
 
 def _nth(m: re.Match, count: int) -> int:
     return {"最后": count - 1, "后面": count - 1}.get(m[2], 0) if m[2] else int(phrase.number(m[1]) or 0) - 1
+
+
+def drops(text: str) -> bool:
+    """这句话里有没有说不要、删掉的字。"""
+    return _DROP.search(phrase.norm(text)) is not None
 
 
 def restores(text: str) -> bool:

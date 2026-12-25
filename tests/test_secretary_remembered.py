@@ -199,11 +199,11 @@ def test_what_is_not_an_order_to_drop_is_asked_about(lh, env):  # noqa: F811
 
 
 def test_asked_whether_to_drop_it_and_he_says_so(lh, env):  # noqa: F811
-    """「过敏那条是不是可以删了」→ 问他，告诉他怎么说 →「是的，撤销那条」：撤销。"""
+    """「过敏那条是不是可以删了」→ 问他要不要撤销 →「是的，撤销那条」：撤销。"""
     conv = uid()
     mid = recorded(lh, conv, "佟芷兮对花生过敏")
     points = [{"target": mid, "action": "undo"}]
-    assert "（要撤销，请他说「撤销那条」）" in turn(lh, conv, 2, "佟芷兮过敏那条是不是可以删了", points=points) and active(heads(env))
+    assert "请问他：要不要撤销「佟芷兮对花生过敏」？" in turn(lh, conv, 2, "佟芷兮过敏那条是不是可以删了", points=points) and active(heads(env))
     assert "改了：撤销了记下的「佟芷兮对花生过敏」" in turn(lh, conv, 3, "是的，撤销那条", points=points) and not active(heads(env))
 
 
@@ -287,7 +287,7 @@ def test_which_one_he_means(lh, env):  # noqa: F811
     lh.local.answers[REMEMBER] = {"items": []}
     talk(lh, c, conv, "那条别留了", [{"target": "f1", "action": "undo"}])
     assert "f1" not in [k for k, h in heads(env).items() if h["status"] != "active"]
-    assert noted(env, conv) == "- 他要撤销记下的某一条，但没说清是哪一条（像是「车停在 B2」），没动。请问他是哪一条。"
+    assert noted(env, conv) == "- 记下的「车停在 B2」没动：不能确定他是不是要撤销（没说清是哪一条）。请问他：要不要撤销「车停在 B2」？不要说已经撤销了。"
     talk(lh, c, conv, "佟芷兮那条别留了", [{"target": "f1", "action": "undo"}])
     assert heads(env)["f1"]["status"] == "removed"
     # 别的对话里记过的也算：「过敏那条」对得上两条
@@ -1991,13 +1991,98 @@ def test_dropped_from_another_conversation(lh, env):  # noqa: F811
 
 
 def test_told_to_say_it_and_he_says_it(lh, env):  # noqa: F811
-    """备注叫他说「撤销那条」，他说了：撤，不管是在哪个对话里记下的。"""
+    """问他要不要撤销这一条，他说撤、说对：撤，不管是在哪个对话里记下的，不再问模型。说留着、不用了、说别的：不动。"""
+    for text, want in (("撤销那条", []), ("对", []), ("嗯，去掉吧", []), ("不用了", 1), ("留着吧", 1), ("那条", 1), ("明天几点开会", 1)):
+        c = lh.client()
+        say(lh, c, "佟芷兮对花生过敏", [fact("佟芷兮对花生过敏", "健康")])
+        conv, _ = ask(lh, c, "今天天气怎么样")
+        (one,) = [k for k, e in heads(env).items() if e["status"] == "active"]
+        note = drops(lh, c, conv, "佟芷兮对花生过敏那条是不是该删", one)
+        assert note.startswith("- 记下的「佟芷兮对花生过敏」没动：") and note.endswith("请问他：要不要撤销「佟芷兮对花生过敏」？不要说已经撤销了。")
+        n = len(lh.local.asked(CORRECT))
+        note = drops(lh, c, conv, text)
+        assert active(heads(env)) == (["佟芷兮对花生过敏"] if want else []) and (want or len(lh.local.asked(CORRECT)) == n), (text, note)
+        forget(lh)
+
+
+@pytest.mark.parametrize("vague", [False, True])
+@pytest.mark.parametrize("text,want", [("芒果那条", "花"), ("第二条", "花"), ("花生那条", "芒"), ("都不要了", ""), ("不用了", "花芒"), ("留着吧", "花芒"), ("对", "花芒"), ("那条", "花芒"), ("要芒果那条", "花芒")])
+def test_nobody_pointed_at_the_line_to_drop(lh, env, text, want, vague):  # noqa: F811
+    """「过敏那条去掉」，记着两条过敏，模型没说是哪一条：说到了内容的两条都列出来问他，不只列刚说着的；他答了哪一条，撤哪一条，不再问模型。"""
+    c, lines = lh.client(), {"花": "对花生过敏", "芒": "对芒果过敏"}
+    conv, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
+    say(lh, c, "我对芒果过敏", [fact("对芒果过敏", "健康")], conv)
+    lh.local.answers[REMEMBER] = {"items": []}
+    talk(lh, c, conv, "过敏那条去掉", [{"target": None, "action": "undo"}] if vague else [])
+    assert noted(env, conv) == "- 他要撤销记下的某一条，但没说清是哪一条（像是「对花生过敏」；「对芒果过敏」），没动。请问他是哪一条。"
+    n = len(lh.local.asked(CORRECT))
+    note = drops(lh, c, conv, text)
+    assert active(heads(env)) == [lines[x] for x in want], note
+    assert len(want) == 2 or len(lh.local.asked(CORRECT)) == n and note.count("改了：撤销了记下的") == 2 - len(want), note
+
+
+def test_not_sure_he_wants_it_dropped_and_two_are_alike(lh, env):  # noqa: F811
+    """「过敏那条是不是可以删了」，模型指了刚说着的一条，说到了内容的有两条：两条都列出来问他。说全了是哪一条的，只问那一条。"""
     c = lh.client()
-    say(lh, c, "佟芷兮对花生过敏", [fact("佟芷兮对花生过敏", "健康")])
-    conv, _ = ask(lh, c, "今天天气怎么样")
-    assert "请他说「撤销那条」" in drops(lh, c, conv, "佟芷兮对花生过敏那条是不是该删", "f1")
-    drops(lh, c, conv, "撤销那条", "f1")
-    assert not active(heads(env))
+    conv, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
+    say(lh, c, "我对芒果过敏", [fact("对芒果过敏", "健康")], conv)
+    for ids in (["f2"], ["f1", "f2"]):
+        assert drops(lh, c, conv, "过敏那条是不是可以删了", *ids).count("（像是「对花生过敏」；「对芒果过敏」），没动。请问他是哪一条。") == 1
+    assert "请问他：要不要撤销「对花生过敏」？" in drops(lh, c, conv, "花生过敏那条是不是可以删了", "f1")
+    drops(lh, c, conv, "对")
+    assert active(heads(env)) == ["对芒果过敏"]
+
+
+def test_no_content_said_only_the_ones_just_talked_about(lh, env):  # noqa: F811
+    """「那条去掉」：没说到内容的，只列刚记下的那几条。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "健身卡 5 月到期", [fact("健身卡 5 月到期", "其他")])
+    say(lh, c, "我对花生过敏，车停在 B2", [fact("对花生过敏", "健康"), fact("车停在 B2", "其他")], conv)
+    assert "（像是「对花生过敏」；「车停在 B2」），没动。请问他是哪一条。" in drops(lh, c, conv, "那条去掉")
+    drops(lh, c, conv, "第二条")
+    assert active(heads(env)) == ["健身卡 5 月到期", "对花生过敏"]
+
+
+def test_it_was_replaced_so_nothing_was_asked(lh, env):  # noqa: F811
+    """认不出是不是要撤的那一条，同一轮里他说了新的、换掉了它：没问，下一轮的「对」「芒果那条」不是在答它。"""
+    for text in ("对", "撤销那条", "都不要了"):
+        c = lh.client()
+        conv, _ = say(lh, c, "我的车停在 B2", [fact("车停在 B2", "其他")])
+        (old,) = [k for k, e in heads(env).items() if e["status"] == "active"]
+        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [fact("车停在 C4", "其他", replaces=old)]}
+        talk(lh, c, conv, "B2 那条是不是该删了，车停 C4 了", [{"target": old, "action": "undo"}])
+        assert active(heads(env)) == ["车停在 C4"] and "要不要撤销" not in noted(env, conv), noted(env, conv)
+        lh.local.remember = False
+        drops(lh, c, conv, text)
+        assert "车停在 B2" not in active(heads(env)) and not any(h["status"] == "removed" and h["line"] == "车停在 B2" for h in heads(env).values()), text
+        forget(lh)
+
+
+@pytest.mark.parametrize("text", ["花生那条", "第一条", "就是花生那条"])
+@pytest.mark.parametrize("heard", [[fact("对虾过敏", "健康")], [fact("对虾过敏", "健康", replaces="f2")], [fact("对花生过敏", "健康", same="f1")], []], ids=["摘出来了", "说换的是另一条", "又摘了旧的", "没摘出来"])
+def test_he_says_which_one_was_wrong(lh, env, text, heard):  # noqa: F811
+    """「不对，是对虾过敏」，刚记下两条过敏：问他是哪一条、该怎么写；他只说是哪一条：照他上一句说的换掉那一条，不再问该怎么写。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我对花生过敏，对芒果也过敏", [fact("对花生过敏", "健康"), fact("对芒果过敏", "健康")])
+    lh.local.answers[REMEMBER] = {"items": []}
+    talk(lh, c, conv, "不对，是对虾过敏", [{"target": None, "action": "undo"}])
+    assert "（像是「对花生过敏」；「对芒果过敏」），没动。请问他是哪一条、该怎么写。" in noted(env, conv), noted(env, conv)
+    n = len(lh.local.asked(CORRECT))
+    goes_on(lh, c, conv, text, heard)
+    note = noted(env, conv)
+    assert sorted(active(heads(env))) == ["对芒果过敏", "对虾过敏"] and heads(env)["f1"]["status"] == "replaced", note
+    assert "换掉了以前记的「对花生过敏」" in note and "该怎么写" not in note and len(lh.local.asked(CORRECT)) == n
+
+
+def test_the_wrong_one_is_to_be_dropped(lh, env):  # noqa: F811
+    """问他说错了的是哪一条、该怎么写，他说「花生那条不要了」：是不要了，撤它；没换成别的。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我对花生过敏，对芒果也过敏", [fact("对花生过敏", "健康"), fact("对芒果过敏", "健康")])
+    lh.local.answers[REMEMBER] = {"items": []}
+    talk(lh, c, conv, "不对，是对虾过敏", [{"target": None, "action": "undo"}])
+    assert "请问他是哪一条、该怎么写。" in noted(env, conv)
+    drops(lh, c, conv, "花生那条不要了", "f1")
+    assert active(heads(env)) == ["对芒果过敏"]
 
 
 @pytest.mark.parametrize("text,left", [
@@ -2028,7 +2113,7 @@ def test_only_one_to_choose_from(lh, env):  # noqa: F811
         first, second = [k for k, e in heads(env).items() if e["status"] == "active"]
         lh.local.answers[JOTS] = points_at("快递单号") if more else {"items": []}
         lh.local.answers[SAID] = as_kinds({"快递单号": NAMES})
-        assert "像是「车停在 B2」" in drops(lh, c, conv, "那条别留了" + ("。记一下快递单号" if more else ""), first)
+        assert "要不要撤销「车停在 B2」？" in drops(lh, c, conv, "那条别留了" + ("。记一下快递单号" if more else ""), first)
         drops(lh, c, conv, "对")
         assert active(heads(env)) == (["佟芷兮对花生过敏", "车停在 B2"] if more else ["佟芷兮对花生过敏"]), more
         forget(lh)

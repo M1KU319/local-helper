@@ -222,6 +222,17 @@ def check(raw, line: str, said: str | None = None) -> dict | None:
     return got if all(_given(raw, k) == v for k, v in got.items() if k != "kind") else None
 
 
+# 他要定的是这一样，那句话读不出来：告诉他怎么说。每个例子 read 都读得出
+EXAMPLES = {"time": "没说几点的提醒定在早上 8 点", "morning": "只说了上午的提醒定在早上 9 点", "afternoon": "只说了下午的提醒定在下午 3 点", "evening": "只说了晚上的提醒定在晚上 8 点",
+            "hours": "只在早上 9 点到晚上 9 点找我", "daily": "每天最多找我 3 次", "lead": "截止的事提前两天提醒我", "followup": "跟进的事晚上问我"}
+
+
+def unread(raw: dict, line: str) -> str:
+    """模型说这一句在定其中一样，程序没收（check）：在备注里告诉他怎么说。这一句读得出、和模型说的一样的，是他原话里还有别的：单独说就行；读不出的，给一个例子。"""
+    how = "单独说这一句就行" if check(raw, line) else f"{'要说全从几点到几点，' if raw['kind'] == 'hours' else ''}例如「{EXAMPLES[raw['kind']]}」"
+    return f"像是要改我自己定的几点、几条，可这句话我没读准，先照旧；{how}"
+
+
 def _given(raw: dict, k: str):
     """模型报的多少，写成程序的写法：「8:00」是 08:00，「晚上」是 evening，到 0 点是到 24 点。"""
     x = raw.get(k)
