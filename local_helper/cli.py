@@ -102,7 +102,7 @@ def model(args: argparse.Namespace, v: Vision) -> int:
         if args.do == "settings":
             m = v.spec
             d = models.qwen_code(m, v.url, args.key)
-            models.put(args.file, models.for_ask(d, json.loads(args.ask.read_text("utf-8"))["mcpServers"]) if args.ask else d)
+            models.put(args.file, models.for_ask(d, m, json.loads(args.ask.read_text("utf-8"))["mcpServers"]) if args.ask else d)
             print(m.name)
             return 0
         have = v.models()
