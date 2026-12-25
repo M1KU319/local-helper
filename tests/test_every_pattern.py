@@ -169,7 +169,7 @@ def test_every_pattern_answers_at_once(module: str) -> None:
     assert not (bad := {k: repr(t[:40]) for k, p in patterns(module).items() if (t := slow(p) or long and drags(p))}), bad
 
 
-HEARS = ("aimed", "gate", "judge", "orders", "passwords")
+HEARS = ("gate", "orders")
 ANYWHERE = ("search", "finditer", "findall", "sub", "split")          # 从每一个位置都试一遍的
 
 

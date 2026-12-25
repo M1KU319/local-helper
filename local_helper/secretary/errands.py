@@ -6,7 +6,7 @@
   · 难题问 Gemini 的一次有了下文（答了、没问到、没让发、他没点头）：写一条（decisions.consulted），带发出去的全文和回答。
   · 同一格以前填过别的值，这次照他后来说的话换了：再写一条更正，挂到原来那条决定上（corrections.of_errand）。
   · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的；它干活时插进来的一句，和别的一样算。
-    2026-12-24 以前的记录里插进来的标着 loose（那时认不出是不是他亲手打的），那几句不从里面记。记下了什么、他让记却没记的，一样写一行进这一次的 noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
+    2026-12-24 以前的记录里插进来的标着 loose（那时认不出是不是他亲手打的），那几句不从里面记。记下了什么，写一行进这一次的 noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
   · 他说的每一句（贴进来的、插进来的都在内），认他有没有说别往外说（consent.heard）：说到发不发云端的，开着的授权都停下来，也写一行；认的结果
     记进这一句的留底（audit.remember 的 stay），这件事和从它来的东西发不发照它算（consent.py「出处」）。标着 loose 的一句、处理过了留底里却没有
     这一项的（试满了没摘成的），只认这一样。
@@ -110,15 +110,9 @@ def noted(app, r: dict, lines: list[str]) -> None:
             f.writelines(f"{x}\n" for x in lines)
 
 
-def unwritten(ask: str) -> str:
-    """他让记、没记的一处，写给他看的一行。ask 是给云端的备注（remember._jotted）：「- 他让记一下「…」，没说清记什么，没记。请问他要记的是哪一句。」末尾叫它问他的那句去掉。"""
-    return "没记：你" + " ".join(ask.removeprefix("- 他").rsplit("请问他", 1)[0].replace("没单独记：他", "没单独记：你").replace("没看准他", "没看准你").split())
-
-
 class Told(remember.Hear):
     """办事时他说的一句：和对话里的一样摘，记在这件事名下。没摘成：什么都不写，过会儿再来（read）。"""
     later = True
-    asks: list[str] = []                                     # 他明说「记一下」、没记的几处，remember.Hear 每次填
 
     def __init__(self, app, r: dict):
         super().__init__(app, None, None, work.PASTE.sub("", r["payload"]["typed"]), zone_of(r["tz_offset_min"], r["t_event"]), ledger.ms(r["t_event"]))
@@ -138,8 +132,8 @@ class Told(remember.Hear):
     def _run(self) -> None:
         self.stay = self._stays()
         super()._run()
-        noted(self.app, self.r, [f"记下了：{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made]
-              + [f"不用守了：{e['line']}" + (f"（{period.day_text(self.until)}起）" if self.until else "") for e in self.drops] + [*map(unwritten, self.asks)])
+        noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made]
+              + [f"不用守了：{e['line']}" + (f"（{period.day_text(self.until)}起）" if self.until else "") for e in self.drops])
 
     def _stays(self) -> bool:
         """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，开着的都停下来，说一声。"""
