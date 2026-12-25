@@ -18,7 +18,7 @@ from collections.abc import Callable
 from local_helper.vision import STRING, schema
 
 HOLDS = re.compile(r"[不别勿甭先等停慢未没暂只免非留]|自己|我来|让我|由我|归我|给我看|住手|打住|算了|取消|再说|回头|晚点|以后|之后|之前|以前|拒绝|禁止|草稿|测试|试一?[下试]|到此|为止|撤|骗|小心|当心|可疑"
-                   r"|(?<![a-z])(?:\w+n['’]?t|not?|never|none|without|except|only|just|wait|hold|hang|stop|halt|pause|quit|abort|cancel|until|till|unless|before|after|first|later|yet|draft|myself|mine|me|i['’]ll|leave|keep|skip|avoid|ignore|test|dry|enough|scam\w*|fake|fraud\w*|phish\w*)(?![a-z])", re.I)
+                   r"|(?<![a-z])(?:[a-z]+n['’]?t|not?|never|none|without|except|only|just|wait|hold|hang|stop|halt|pause|quit|abort|cancel|until|till|unless|before|after|first|later|yet|draft|myself|mine|me|i['’]ll|leave|keep|skip|avoid|ignore|test|dry|enough|scam\w*|fake|fraud\w*|phish\w*)(?![a-z])", re.I)
 COSTS = re.compile(r"付|支付|缴|交费|扣|买|购|订(?!阅号)|转账|转给|汇款|充值|充钱|捐|打赏|续费|续订|开通|会员|下单|结算|收银|账单|红包|提现|出价|竞拍|押金|租|[¥￥$€£]\s?\d"
                    r"|(?<![a-z])(?:pay(?!load)[a-z]*|checkout|buy|purchase|order(?!\s+by)s?|charge[sd]?|billing|invoice|donat\w*|subscri\w+|renew\w*|top-?up|transfer|remit\w*|send-?money|wire|tip|cart|book(?:ing)?|reserv\w+|upgrade|trial|stripe|bid)(?![a-z])", re.I)
 ACTS = re.compile(r"确认|确定|提交|递交|报名|删|撤|取消|退(?!出全屏)|注销|注册|登出|清空|移除|解除|解绑|作废|同意|接受|授权|(?<!标)签(?!证)|发(?:送|布|给|帖|出)|领取|申请"

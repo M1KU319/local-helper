@@ -1,7 +1,8 @@
 """他的话里打出来的密码：先问本机模型哪几串是，记下来才写总账（那里只写〔密码〕），也拿去登录、改密码。gate.py 用。
 靠式子认不全（「密码我告诉你：……」「lu-xm / ……」），还会认错（「密码用 1Password 里的」）。scripts/errand_grounds_eval.py --only 密码 量它：改了提示词就升版本号，再跑一遍。
 
-  find(ask, text, asked, seconds)  text：他这句话；asked：他是在答什么。回 [{value, which, site}]：
+  around(text)                     他这句话要给模型看的几截：短的就是整句，太长的（贴进来的邮件）只有说到密码的那几处
+  find(ask, text, asked, seconds)  text：其中一截；asked：他是在答什么。回 [{value, which, site}]：
     value 那一串，照他打的；which 是 old 以前的、new 要换成的、空的是现在用的或者没说；site 他说的是哪个网站、哪样东西的，没说是空的。
     没什么可疑的不问，回空的；模型抄错了字的，当没答上来（BadAnswer）
 """
@@ -38,17 +39,31 @@ _ONE = schema(value=STRING, which={"type": "string", "enum": ["now", "old", "new
 SCHEMA = schema(passwords={"type": "array", "items": _ONE, "maxItems": 6})
 WORDS = re.compile(r"\S / \S|密码|口令|暗号|登录|登陆|账[号户]|帐[号户]|用户名|解锁|开机|wi-?fi|(?<![a-z])(?:pass(?:word|wd|code|phrase)?|pw|pwd|pin|log ?in|log ?on|sign ?in|credentials?|user ?name|account|ssh|root)(?![a-z])", re.I)
 # 没有那几个字、可是有一串不像词的：字母和数字混着、中间夹着符号的。网址、邮箱、光是数字的不算
-STRANGE = re.compile(r"(?<![!-~])(?!\S*://)(?![^@\s]+@[a-z0-9-]+\.[a-z])(?=[!-~]*[A-Za-z])(?=[!-~]*[0-9!#$%^&*?@~+=])[!-~]{6,64}(?![!-~])", re.I)
-MOST = 3000          # 一次最多给它看几个字
+STRANGE = re.compile(r"(?=[!-~])(?<![!-~])(?![!-~]*://)(?![!-?A-~]+@[a-z0-9-]+\.[a-z])(?=[!-~]*[A-Za-z])(?=[!-~]*[0-9!#$%^&*?@~+=])[!-~]{6,64}(?![!-~])", re.I)
+MOST, NEAR = 3000, 200          # 一次最多给它看几个字；一处前后各带几个字
+SOLID = "".join(map(chr, range(33, 127)))
 
 
-def around(text: str) -> str:
-    """很长的一段（贴进来的邮件）只留说到密码的那几行，和前后一行。"""
+def around(text: str) -> list[str]:
+    """一次给模型看的，每一截不超过 MOST 个字。太长的只留说到密码的、有一串不像词的那几处，前后各 NEAR 个字；断在一串字母数字中间的往外挪：切开了，抹掉的就是半截。"""
     if len(text) <= MOST:
-        return text
-    rows = text.split("\n")
-    near = {k for n, x in enumerate(rows) if WORDS.search(x) for k in (n - 1, n, n + 1)} or {n for n, x in enumerate(rows) if STRANGE.search(x)}
-    return "\n".join(x[:400] for n, x in enumerate(rows) if n in near)[:MOST]
+        return [text]
+    spans, out = [], [""]
+    for a, b in sorted(m.span() for p in (WORDS, STRANGE) for m in p.finditer(text)):
+        a, b = len(text[:max(0, a - NEAR)].rstrip(SOLID)), b + NEAR
+        b += len(text[b:]) - len(text[b:].lstrip(SOLID))
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(b, spans[-1][1])
+        else:
+            spans.append([a, b])
+    for a, b in spans:
+        while x := text[a:b][:MOST]:
+            x = x if len(x) < MOST else x.rstrip(SOLID) or x
+            if len(out[-1]) + len(x) >= MOST:
+                out.append("")
+            out[-1] += x + "\n"
+            a += len(x)
+    return [x for x in out if x]
 
 
 def find(ask: Callable[..., dict], text: str, asked: str, seconds: float) -> list[dict]:
@@ -56,7 +71,7 @@ def find(ask: Callable[..., dict], text: str, asked: str, seconds: float) -> lis
         return []
     said = f"助手刚问他：\n{asked[-600:]}\n\n" if asked else ""
     out = []
-    for x in ask("passwords", VERSION, PROMPT.format(asked=said, text=around(text)), 400, SCHEMA, seconds, "low")["passwords"]:
+    for x in ask("passwords", VERSION, PROMPT.format(asked=said, text=text), 400, SCHEMA, seconds, "low")["passwords"]:
         value = next((v for v in (x["value"], x["value"].strip(" 「」“”\"'`（）()，。,;；")) if v and v in text), "")
         if not value:
             raise BadAnswer("抄的密码不在他的话里")

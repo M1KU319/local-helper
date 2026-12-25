@@ -513,7 +513,7 @@ def linked(host: str) -> bool:
 
 def called(host: str, title: str) -> str:
     """他的话里提到的、像是这个网站的名字：域名的主名（GitHub → github.com），或者网页标题里隔开的一截（京东 → 「我的订单 - 京东」）。没有是空的。标题是网页自己写的，填他的密码以前另问一句（judge.same_site）。"""
-    said = re.sub(r"[!-~]*@[!-~]*", " ", SITE.sub(" ", "\n".join(apart(r["typed"]) for r in heard()))).casefold()          # 网址、邮箱里的不算：他打了 visa.example.com，不是在说 example.net
+    said = re.sub(r"(?<![!-~])[!-~]*@[!-~]*", " ", SITE.sub(" ", "\n".join(apart(r["typed"]) for r in heard()))).casefold()          # 网址、邮箱里的不算：他打了 visa.example.com，不是在说 example.net
     names = [n for n in host.split(".")[:-1] if n not in MIDDLE][-1:] + [m.strip() for m in re.split(r"[|｜·•—–:：_()（）]|\s-\s|，|,", title)]
     return next((n for n in names if 1 < len(flat(n)) < 31 and re.search(rf"(?<![a-z0-9]){re.escape(n.casefold())}(?![a-z0-9])", said)), "")
 
@@ -596,6 +596,7 @@ BACKWARDS = re.compile(rf"(?<![!-~])([!-~]{{4,64}})\s*+(?:这个?|就|才)*+(?:�
 # 没写「密码」两个字的：邮箱、手机号、用户名后面紧跟着的一串（「lu@example.com / Mango!tree88」）。keyed：写了「账号密码」的，那一串什么样都算
 _WHO = r"[^\s@/，,；;]{1,64}@[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?<!\d)(?:\+?\d[\d -]{8,14}\d)(?!\d)"
 LOGIN = re.compile(rf"(?:(?:账号|帐号|用户名|登录名|(?<![a-z])(?:user ?name|user|login|account)(?![a-z]))(?P<keyed>\s*+(?:[和、/+及]\s*+)?{_KEY})?\s*+(?:分别\s*+)?(?:(?:是|为|用)\s*+)?(?:[:：]\s*+)?(?:{_WHO}|[A-Za-z0-9_.-]+)|{_WHO})(?![\w@.-])\s*+(?:(?:[/／|，,、;；和与+]|(?<![a-z])and(?![a-z]))\s*+)?(?P<value>[!-~]{{4,64}})(?![!-~])", re.I)
+JUST_IT = re.compile(r"[\s，。：:「“]*+(?:(?:是|就是|密码是?|用)[\s:：]*+)?(?:[^\s/，,]++\s*+[/，,]?\s*+)?([!-~]{4,64})\s*[。！」”]?")          # 答「密码是多少」的，整句就是那一串，前面最多带个账号
 STRONG = re.compile(r"(?=.*\d)(?=.*[a-z].*[a-z].*[a-z])[!-~]+|(?=.*[A-Za-z])(?=.*[!#$%^&*?@~])[!-~]+")          # 有小写字母又有数字的、夹着符号的。A12345678、CA1234 是订单号、航班号
 NOT_WORD = re.compile(r"(?:yes|no|okay|sure|skip|none|cancel|later|nothing|stop|please|thanks?|password|required|optional|unknown|incorrect|wrong|forgot(?:ten)?|the same|same)", re.I)
 # 跟在「密码」后面、整个是这几样的不是密码：日期、钟点、几到几、网址、邮箱、文件、金额、百分数。当成了，以后总账里那串全被抹掉
@@ -635,27 +636,29 @@ def typed_passwords(text: str, asked_: str = "") -> list[str]:
             text = text.replace(m[0], " " * len(m[0]))                       # 账号那一截不再当密码认一遍
     out += [x for m in PASSWORD.finditer(text) if (x := m[3] or trim(m[4])) and (m[3] or bare(x) or (m["at"] or m["be"] not in (None, "is", "to", "用")) and letters(x))]
     out += [m[1] for m in BACKWARDS.finditer(text) if bare(m[1])]
-    if re.search(_KEY, asked_[-300:], re.I) and (m := re.fullmatch(r"[\s，。：:「“]*+(?:(?:是|就是|密码是?|用)[\s:：]*+)?(?:[^\s/，,]++\s*+[/，,]?\s*+)?([!-~]{4,64})\s*[。！」”]?", text.strip())) and (bare(x := trim(m[1])) or letters(x)):
+    if re.search(_KEY, asked_[-300:], re.I) and (m := JUST_IT.fullmatch(text.strip())) and (bare(x := trim(m[1])) or letters(x)):
         out.append(x)
     return list(dict.fromkeys(out))
 
 
 MIXED = re.compile(r"(?<![!-~])(?=[!-~]*[A-Za-z])(?=[!-~]*\d)[!-~]{6,64}(?![!-~])")
-NUMBERED = re.compile(r"(?:[号单班次]|账户|用户名|版本|(?<![a-z])(?:no\.?|id|user ?name|account))[是为:：\s]*$", re.I)          # 前面写着是编号、账号的，不是密码
+LABELLED = re.compile(r"(?:[号单班次]|账户|用户名|版本|(?<![a-z])(?:no\.?|id|user ?name|account))[是为:：\s]*$", re.I)          # 前面写着是编号、账号的，不是密码
 
 
 def told_passwords(text: str, typed: str, asked_: str) -> list[dict]:
     """他这句话里打的密码，secrets.json 的样子：{value, which, site, hide}（passwords.py）。typed：他亲手打的那几个字；贴进来的、插进来的也抹，不拿去填（hide）。
     本机模型没答上来的照式子认；说到密码的那一句、接着说「新的是……」「换成……」的那一句里，字母和数字混着的一串也抹掉，不拿去填：漏了的就原样进了总账，改不回来。"""
-    long = [{"value": x, "which": "", "site": "", "hide": True} for x in typed_passwords(text, asked_)] if len(text) > passwords.MOST else []          # 太长的只给模型看说到密码的那几行：没看到的照式子也抹
-    try:
-        got = passwords.find(lambda what, version, x, most, sch, seconds, think: model()[0](x, most, sch, think, seconds), text, asked_, TOLD)          # 不走 answered：那里把答案存成一行，密码就多了一份
-    except (ModelUnavailable, BadAnswer):
-        got = [{"value": x, "which": "", "site": ""} for x in typed_passwords(text, asked_)]
-        about = rf"{_KEY}|[新旧]的|原来的|以前的|[改换]成|\b(?:new|old|current) one\b" if re.search(_KEY, text, re.I) else "(?!)"
-        got += [{"value": x, "which": "", "site": "", "hide": True} for part in re.split(r"[。；！？\n]|[.;!?](?=\s|[一-鿿])", text) if re.search(about, part, re.I) for m in MIXED.finditer(part) if not NUMBERED.search(part[:m.start()]) and not NOT_ONE.fullmatch(x := m[0]) and x.lower() != "1password" and x not in [y["value"] for y in got]]
-    got += [x for x in long if x["value"] not in [y["value"] for y in got]]
-    return [x | ({} if x["value"] in typed else {"hide": True}) for x in got]
+    got, end = [], time.monotonic() + TOLD
+    about = rf"{_KEY}|[新旧]的|原来的|以前的|[改换]成|\b(?:new|old|current) one\b" if re.search(_KEY, text, re.I) else "(?!)"
+    for x in passwords.around(text):
+        try:
+            got += passwords.find(lambda what, version, x, most, sch, seconds, think: model()[0](x, most, sch, think, seconds), x, asked_, end - time.monotonic())          # 不走 answered：那里把答案存成一行，密码就多了一份
+        except (ModelUnavailable, BadAnswer):
+            got += [{"value": v, "which": "", "site": ""} for v in typed_passwords(x, asked_)]
+            got += [{"value": m[0], "which": "", "site": "", "hide": True} for part in re.split(r"[。；！？\n]|[.;!?](?=\s|[一-鿿])", x) if re.search(about, part, re.I) for m in MIXED.finditer(part) if not LABELLED.search(part[:m.start()]) and not NOT_ONE.fullmatch(m[0]) and m[0].lower() != "1password"]
+    if len(text) > passwords.MOST:                             # 太长的只给模型看了那几处：没看到的照式子也抹
+        got += [{"value": v, "which": "", "site": "", "hide": True} for v in typed_passwords(text, asked_)]
+    return [x | ({} if x["value"] in typed else {"hide": True}) for n, x in enumerate(got) if x["value"] not in [y["value"] for y in got[:n]]]
 
 
 @functools.cache
@@ -895,7 +898,7 @@ def quotes(source: str) -> list[str]:
     return list(dict.fromkeys([source, *re.findall(r"[「『“\"‘]([^「」『』“”\"‘’]+)[」』”\"’]", source), *re.findall(r"^[^:：「『“\"‘]{1,12}[:：]\s*(.+)", source, re.S)]))
 
 
-ROUND = 160      # 一处太长时，引的那几个字前后各留多少字
+AROUND = 160      # 一处太长时，引的那几个字前后各留多少字
 
 
 def cut(text: str, words: str) -> str:
@@ -903,8 +906,8 @@ def cut(text: str, words: str) -> str:
     even = orders.evened(text)
     if not (at := orders.spots(words, even)):
         return ""
-    start, end = max(0, at[-1][0] - ROUND), min(len(even), at[-1][1] + ROUND)
-    return text.strip() if len(text) <= 2 * ROUND else "…" * (start > 0) + orders.slice_(text, start, end) + "…" * (end < len(even))      # 「…」统一过写法是三个点：位置要换回原文的再切
+    start, end = max(0, at[-1][0] - AROUND), min(len(even), at[-1][1] + AROUND)
+    return text.strip() if len(text) <= 2 * AROUND else "…" * (start > 0) + orders.slice_(text, start, end) + "…" * (end < len(even))      # 「…」统一过写法是三个点：位置要换回原文的再切
 
 
 def said_bit(r: dict, wants: list[str]) -> Bit:
@@ -1157,7 +1160,8 @@ def item(a: dict, st: dict) -> dict:
 
 
 WAIT = 30      # 一次钩子里，这边最多等本机模型几秒（刹车那边另有 15 秒，一共不过 45）
-TOLD = 20      # 他说完一句话，认密码、认贴进来的字里写给 AI 的，各最多等几秒（那个钩子一共 60 秒）
+# 他说完一句话，先认贴进来的是谁写的，再认密码，最后认贴的字里写给 AI 的（TOLD 的一半）：最多各等几秒。那个钩子一共 60 秒
+BROUGHT, TOLD = 10, 20
 RISKY = {"pay": ("要花钱、以后自动扣钱", "要花钱"), "promo": ("是收推广的", "收推广"), "public": ("会把用户的资料公开出去、交给别人", "把资料给别人"), "waive": ("是放弃权利", "放弃权利")}      # 给模型的，给他看的
 NUMBERS = re.compile("|".join(KIND.values()), re.I)
 PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
@@ -2270,7 +2274,7 @@ def before(d: dict) -> None:
         if name in READS and any(command.books(f"cat {v}", RUN.name) for v in a.values() if isinstance(v, str)):
             raise Stop("这是程序给这件事记账的文件夹，不读；看命令自己的输出，写明那个 .log 文件的全路径。")
         ask_him = name not in FREE and short in NEEDS and not mine(short, a)
-        brake = [] if not ask_him or short in PRICED else left_blank(item(a, st), st, min(15, left())) if short == "fill" else held(doing(short, a, st), looks(short, a), left())      # 填的那一格还要问依据，只等它 15 秒
+        brake = [] if not ask_him or short in PRICED else left_blank(item(a, st), st, min(15, left())) if short == "fill" else held(doing(short, a, st), only_looks(short, a), left())      # 填的那一格还要问依据，只等它 15 秒
         if any(goes(x) and goes(x) == goes(row | {"to": i.get("to")}) for x in waiting()):      # 点那个链接他没点头，换成 open 同一个地址
             raise Stop(WAITS)
         if name in FREE:
@@ -2297,7 +2301,7 @@ def before(d: dict) -> None:
         else:
             raise Stop("没有这个工具。网页用 open、look、find、scroll、fill、click、press、upload、password、answer，命令用 run（写文件也用它）、output（看还在跑的又打了什么），读文件用 read_file、grep_search、glob" + "，难题用 ask_expert" * bool(settings().get("LOCAL_HELPER_AGY")) + "。")
         if ask_him and short in PRICED and "he" not in g:       # 不会动手的，没有那样问：单问他让不让
-            brake = held(doing(short, a, st), looks(short, a), left())
+            brake = held(doing(short, a, st), only_looks(short, a), left())
         g["odd"] = [o for o in (*brake, *g.get("odd", [])) if o[0] != "held" or g["decision"] == "allow" and name != EXPERT]      # 要弹框问他的，不用先提醒；问 Gemini 的，expert 里另认过一遍他说没说别往外说
         g = reminded(row | g)
         if g["decision"] == "ask" and any(same_thing(x) == same_thing(g) for x in waiting()):
@@ -2366,7 +2370,7 @@ def doing(short: str, a: dict, st: dict) -> str:
 PRICED = ("open", "click", "press", "password", "answer", "run")      # 会动手的那几下，花不花钱和他让不让并成一句问（priced）
 
 
-def looks(short: str, a: dict) -> bool:
+def only_looks(short: str, a: dict) -> bool:
     """没有问花不花钱的里面，只是去看的：打开一页、登录、不会动手的链接、别的键、网页的框点取消、只看的命令。注册、传文件不是。"""
     return {"open": lambda: True, "password": lambda: not a.get("make"), "run": lambda: command.looks_only(a["command"]),
             "click": lambda: True, "press": lambda: True, "answer": lambda: True}.get(short, lambda: False)()
@@ -2640,10 +2644,27 @@ def refused(answer: str | None = None) -> None:
 BLOCK = re.compile(r"<clipboard-paste>\n.*?\n</clipboard-paste>", re.S)
 
 
-def pasted(typed: str, prompt: str) -> str:
-    """他发的整段话：贴进来的一大段，submitted_prompt 里只是一个占位「[Pasted Content 1301 chars]」，全文在 prompt 里，用标记包着、反斜杠写成两个。"""
+def pasted(typed: str, prompt: str, take: Callable[[re.Match, str], int] = lambda m, x: len(x)) -> str:
+    """他发的整段话：贴进来的一大段，submitted_prompt 里只是一个占位「[Pasted Content 1301 chars]」，全文在 prompt 里，用标记包着、反斜杠写成两个。
+    take：这一段的前多少个字换成原文，后面的还是占位。"""
     blocks = [b.replace("\\\\", "\\") for b in re.findall(r"<clipboard-paste>\n(.*?)\n</clipboard-paste>", prompt, re.S)]
-    return PASTE.sub(lambda m: blocks.pop(0) if blocks else m[0], typed)
+
+    def put(m: re.Match) -> str:
+        n = take(m, x := blocks.pop(0)) if blocks else 0
+        return m[0] if not n else x[:n] + f"[Pasted Content {len(x) - n} chars]" * (n < len(x))
+    return PASTE.sub(put, typed)
+
+
+def by_hand(typed: str, prompt: str) -> str:
+    """他打的那几个字。贴进来的一大段是他自己写好的吩咐、资料的，占位换成原文，往后都照他亲手打的算；别人写的（邮件、网页、聊天）、附在他的吩咐后面的、没答上来的，还是占位。"""
+    end = time.monotonic() + BROUGHT
+
+    def his(m: re.Match, x: str) -> int:
+        try:
+            return aimed.his(answered, PASTE.sub(lambda o: "〔这一段〕" if o.start() == m.start() else "〔他贴的另外一段〕", typed), x, end - time.monotonic())
+        except (ModelUnavailable, BadAnswer):
+            return 0
+    return pasted(typed, prompt, his)
 
 
 class NotOurs(Exception):
@@ -2726,7 +2747,8 @@ def main(d: dict) -> None:
             refused(text)
             t, n = now(), len(heard()) + 1
             to = {"asked": (RUN / "asked.txt").read_text()} if (RUN / "asked.txt").exists() else {}          # 紧接着它停下来说的：在答它那一问
-            secret_ = told_passwords(text, d.get("submitted_prompt") or "", to.get("asked", ""))          # 最先做：问到一半他按了停，这一句什么都没记，再说一遍就是了
+            typed = by_hand(typed, d["prompt"])                # 这两问最先做：问到一半他按了停，这一句什么都没记，再说一遍就是了
+            secret_ = told_passwords(text, typed if d.get("submitted_prompt") else "", to.get("asked", ""))
             for name in ("unheard", "asked.txt"):
                 (RUN / name).unlink(missing_ok=True)
             add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed, **to})
@@ -2737,7 +2759,9 @@ def main(d: dict) -> None:
             try:
                 try:
                     post()
-                except Late:                                   # 多半只是一时忙：自己先再送一次
+                except Late:                                   # 多半只是一时忙：自己先再送一次，时间不够就算了：钩子超了 60 秒整个被停掉
+                    if left() < 14:
+                        raise
                     time.sleep(3)
                     post()
             except Erased as e:
