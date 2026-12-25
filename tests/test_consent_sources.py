@@ -28,7 +28,7 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, steps
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, server, steps
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.client import ApiError
 
@@ -1470,6 +1470,23 @@ def test_the_mac_asks_about_something_the_secretary_never_said(lh, env):  # noqa
         gate.set()
     follow(stream)
     assert mac_shows(c, f"{conv}/1") == ("秘书", "前半句后半句")
+
+
+@pytest.mark.parametrize("why", ["云端断了", "他点了停止"])
+def test_the_mac_is_told_that_a_turn_was_not_answered(lh, env, why):     # noqa: F811
+    """没答完的一轮：写的和推送一样，那一句是写死的。他自己点了停止的：没什么要告诉他。"""
+    c, conv, gate = lh.client("macos"), uid(), threading.Event()
+    lh.cloud.answers.append(["前半句", gate, "后半句"] if why == "他点了停止" else httpx.Response(503, text="busy"))
+    stream = c.send(conv, uid(), "讲个长故事")
+    if why == "他点了停止":
+        assert next(ev for ev in stream if ev["type"] == "delta")
+        c.cancel(conv, 1)
+        gate.set()
+    assert follow(stream)["end"]["type"] == "error"
+    if why == "他点了停止":
+        assert refused(c, f"{conv}/1") == (404, "not_found")
+    else:
+        assert mac_shows(c, f"{conv}/1") == ("秘书", server.UNANSWERED)
 
 
 # ───────────── 秘书自己的窗口 ─────────────

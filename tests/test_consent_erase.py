@@ -13,7 +13,7 @@ import pytest
 from conftest import note
 from late import everywhere
 from test_secretary import CORRECT, CUT, FILL, HUSH, fill_none, uid
-from test_secretary_consent import QUIET, answered_by_cloud, blind, card, chat, click, decided, got_by_cloud, grants, head, item, lh, says, spoken_memo, tell, told_errand  # noqa: F401
+from test_secretary_consent import QUIET, WRITTEN, answered_by_cloud, blind, card, chat, click, decided, got_by_cloud, grants, head, item, lh, says, spoken_memo, tell, told_errand  # noqa: F401
 from test_secretary_erase import heard, holding, run, the_memo
 from test_secretary_erase_late import first_erase
 from test_secretary_learn import learns, retimed
@@ -71,11 +71,11 @@ def refused(lh, c, conv: str, turn: int, lid: str, why: str, calls: int) -> None
     text = proactive(env, "cloud")[-1]["text"]
     assert f"没有重答：{why}" in text and "再点一次" not in text
     assert any(why in x for s in c.turn(conv, turn)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
-    how, n = next(x for x in learns(env) if x["learn_id"] == lid)["status"], env.scalar("SELECT count(*) FROM records")
+    how, n = next(x for x in learns(env) if x["learn_id"] == lid)["status"], env.scalar(WRITTEN)
     click(lh, c, lid, how)
     lh.wait(lambda: not lh.app.resending)
     lh.app.recover()
-    assert lh.cloud.calls == calls and env.scalar("SELECT count(*) FROM records") == n
+    assert lh.cloud.calls == calls and env.scalar(WRITTEN) == n
 
 
 # ───────────── 删了一条提醒 ─────────────

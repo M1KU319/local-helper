@@ -11,6 +11,7 @@ import httpx
 import pytest
 from test_secretary import Lh, uid
 from test_secretary_consent import card, chat, click, head, held_back, lh  # noqa: F401
+from test_secretary_erase import erase_conversation
 from test_secretary_learn import learns
 from test_secretary_proactive import proactive
 
@@ -61,7 +62,7 @@ def ends(lh, c, monkeypatch, conv: str, lid: str, how: str) -> str:  # noqa: F81
         assert head(lh.env, conv, 1)["answered_by"] == "cloud"
         return "吃到下周三。"
     assert head(lh.env, conv, 1)["answered_by"] == "local" and "没做成" in proactive(lh.env, "cloud")[-1]["text"]
-    return server.NOT_RESENT
+    return consent.NOT_RESENT
 
 
 HOWS = ["答好了", "云端断了", "点了又收回", "本机模型断了"]
@@ -106,15 +107,14 @@ def test_a_reanswer_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, bac
     lh.cloud.answers.append([hold, "吃到"])
     with monkeypatch.context() as m:
         m.setattr(consent, "reopen", lambda *a: None)               # 进程没了：后面的事都没做
-        m.setattr(lh.app, "announce", lambda *a: None)
+        m.setattr(server, "HEARD", 60.0)
         click(lh, c, lid, "once")
         lh.wait(lambda: lh.cloud.calls == 1)
         m.setattr(gateway.Gateway, "_write", lambda *a: 0)
         hold.set()
         lh.wait(lambda: not lh.app.resending)
-        time.sleep(1.5)
+        lh.stop()
     assert head(env, conv, 1)["resent"]["state"] == "sending" and lh.apns.got == []
-    lh.stop()
     for told in (not back, False):
         again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
         c.url = again.url
@@ -122,7 +122,60 @@ def test_a_reanswer_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, bac
             if back:
                 caught_up(c)
             time.sleep(1.5)
-            assert [c.open_push(x["body"])["body"] for x in again.apns.got] == [server.NOT_RESENT] * told
+            assert [c.open_push(x["body"])["body"] for x in again.apns.got] == [consent.NOT_RESENT] * told
         finally:
             again.stop()
     assert head(env, conv, 1)["resent"]["state"] == "interrupted" and learns(env)[0]["status"] == "asked"
+
+
+@pytest.mark.parametrize("seen", [False, True])
+@pytest.mark.parametrize("how", HOWS)
+def test_a_restart_right_after_the_result_does_not_lose_it(lh, env, tmp_path, monkeypatch, how, seen):  # noqa: F811
+    """有了结果，还在等点的那台设备来取，入口就停了：起来以后接着说，只说一次。停以前那台设备取到了的，它没再连回来也不说。"""
+    lh.now = datetime.now().astimezone().replace(hour=12, minute=0)
+    c, conv = lh.client(), uid()
+    c.push_token("ab" * 32)
+    lid = asked(lh, c, conv)
+    with monkeypatch.context() as m:
+        if not seen:
+            m.setattr(server, "HEARD", 60.0)
+        body = ends(lh, c, m, conv, lid, how)
+        if seen:
+            caught_up(c)
+            lh.wait(lambda: env.scalar("SELECT payload->'heard' FROM records WHERE kind = 'audit.told'"))
+        lh.stop()
+    assert lh.apns.got == []
+    for n in (0 if seen else 1, 0):
+        again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
+        try:
+            time.sleep(1.8)
+            assert [c.open_push(x["body"])["body"] for x in again.apns.got] == [body] * n
+        finally:
+            again.stop()
+
+
+def test_nothing_is_told_after_a_restart_about_a_turn_erased_since(lh, env, tmp_path, monkeypatch):  # noqa: F811
+    """有了结果、还没告诉他，这个对话就彻底删了：起来以后不说。"""
+    c, conv = lh.client(), uid()
+    c.push_token("ab" * 32)
+    lid = asked(lh, c, conv)
+    with monkeypatch.context() as m:
+        m.setattr(server, "HEARD", 60.0)
+        ends(lh, c, m, conv, lid, "答好了")
+        lh.stop()
+    erase_conversation(env, conv)
+    again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
+    try:
+        time.sleep(1.8)
+        assert again.apns.got == []
+    finally:
+        again.stop()
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_what_the_mac_writes_about_a_reanswer(lh, env, monkeypatch, how):  # noqa: F811
+    """在 Mac 上点的、已经走开了：那台 Mac 自己弹（手机不响），写的和推送一样。没重答成的弹在卡片那一条上。"""
+    mac, conv = lh.client("macos", "Mac mini"), uid()
+    lid = asked(lh, mac, conv)
+    body = ends(lh, mac, monkeypatch, conv, lid, how)
+    assert mac.banner(f"{conv}/1" if how == "答好了" else proactive(env, "cloud")[-1]["message_id"])["body"] == body
