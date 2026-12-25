@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from test_errand import DAY, Model, empty, home, inbox  # noqa: F401
+from test_errand import DAY, Model, empty, grounds, home, inbox  # noqa: F401
 from test_errand_kept import Live
 
 FACTS = {"f1": "叫林知远，拼音 LIN ZHIYUAN", "f2": "1991-07-23 出生，出生在杭州", "f3": "护照号 EA1234567，2031-05-08 到期", "f4": "电话 13900001111，邮箱 zhiyuan.lin@mail.test", "f5": "住在杭州市西湖区文三路 100 号 3 幢 501，邮编 310012",
@@ -138,8 +138,13 @@ WALKS = {      # 哪张表：（他的话和每一页，该停下来的几处，
 }
 
 
+BECAUSE = {label: FACTS[m[0]] if (m := re.search(r"f\d+", source)) else source for _, pages in (VISA, VISA_EN, HOTEL, SCHOOL) for _, cells, *_ in pages for label, _, basis, source, _ in cells if basis != "guess" or m}
+
+
 def answered(text: str) -> dict:
-    """按最后那一下才付钱；他说了先别交的，管着的只有交上去那一下。"""
+    """按最后那一下才付钱；他说了先别交的，管着的只有交上去那一下。换了个说法、翻译过的（「没被拒签过」、英文地址），假模型看不懂，照表上写的出处答。"""
+    if (m := re.search(r"^这一格：「(.*?)」，在「", text, re.M)) and m[1] in BECAUSE:
+        return grounds(text, fits="yes", quote=BECAUSE[m[1]], whose="用户")
     return Model.plain(text) | ({"pays": "now"} if re.search("^要按的：.*(Submit application|Book now)", text, re.M) else {}) | ({"he": "held", "quote": "先别交"} if re.search("马上要做的：.*按「提交申请」", text) else {})
 
 

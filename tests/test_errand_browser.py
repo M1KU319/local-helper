@@ -28,6 +28,7 @@ class Site(BaseHTTPRequestHandler):
     on: dict = {}
     pages: dict = {}                                                 # 另有的几页；bytes 的是文件，下载
     wait: dict = {}                                                  # 哪一个网址隔几秒才回
+    drip: dict = {}                                                  # 哪一个文件给了一半以后隔几秒再给
     code: queue.Queue = queue.Queue()
     poked = threading.Event()
 
@@ -60,7 +61,10 @@ class Site(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
         self.send_header("Content-Type", "application/pdf" if isinstance(body, bytes) else "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(body if isinstance(body, bytes) else body.encode())
+        body = body if isinstance(body, bytes) else body.encode()
+        self.wfile.write(body[:(half := len(body) // 2)])
+        time.sleep(Site.drip.get(self.path, 0))
+        self.wfile.write(body[half:])
 
     def log_message(self, *a) -> None:
         pass
@@ -168,7 +172,7 @@ class Tool:
 def site(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    Site.hits, Site.asked, Site.on, Site.pages, Site.wait, Site.code, Site.poked = [], [], {}, {}, {}, queue.Queue(), threading.Event()
+    Site.hits, Site.asked, Site.on, Site.pages, Site.wait, Site.drip, Site.code, Site.poked = [], [], {}, {}, {}, {}, queue.Queue(), threading.Event()
     url = f"http://127.0.0.1:{server.server_port}/"
     monkeypatch.setenv("ERRAND_STUB", url + "stub")
     yield url
@@ -290,7 +294,7 @@ PAYING = {                                                           # 付款的
     "没变": ("1", None), "焦点换了": (CHANGES["焦点换了"][0], None), "他改了一格": (CHANGES["他改了一格"][0], None), "多了一个大标题": (CHANGES["多了一个大标题"][0], None),
     "填了卡号": ("document.querySelector('form').insertAdjacentHTML('beforeend', '<label>银行卡号 <input name=card value=4000></label>'); fee.insertAdjacentHTML('afterend', '<p>Visa 尾号 1234</p>')", None),
     "别处的价变了": (CHANGES["价钱变了"][0], None), "别处多出一句钱": (CHANGES["多出一句钱"][0], None),
-    "给他看的那一句变了": ("left.textContent = '请在 14 分 58 秒内付款 800 元，剩余 14:58'", "「请在 …内付款 800 元，剩余 …」"), "给他看的那一句没了，原来就写着的另一个价还在": ("left.remove()", "刚才给用户看的「请在 14 分 59 秒内付款 80 元"),
+    "给他看的那一句变了": ("left.textContent = '请在 14 分 58 秒内付款 800 元，剩余 14:58'", "「请在 …内付款 800 元，剩余 …」"), "给他看的那一句没了，原来就写着的另一个价还在": ("left.remove()", "原来「请在 14 分 59 秒内付款 80 元，剩余 14:59」"),
     "只是倒计时走了": (CHANGES["倒计时走了一秒"][0], None), "边上的广告一直在换价": ("setInterval(() => { crowd.textContent = '限时抢购 ¥' + Date.now() % 1000 + ' 起' }, 30)", None),
     "按钮上的字换了": (CHANGES["按钮上的字换了"][0], "上面的字"), "网页清空了一格": (CHANGES["网页清空了一格"][0], "现在空了"),
 }
@@ -313,7 +317,75 @@ def test_the_amount_is_in_a_cell(tool: Tool, line: str, code: str, goes: bool) -
     given = tool.gate("click", {"ref": tool.ref('button "确认')}, "ask", pay={"amount": "", "payee": "", "line": line})
     poke(code)
     bad, text = tool.call("click", given)
-    assert (bad, Site.hits) == ((False, ["/sent"]) if goes else (True, [])) and (goes or "网页上的钱变了：刚才给用户看的「金额：500」现在没有了" in text), text
+    assert (bad, Site.hits) == ((False, ["/sent"]) if goes else (True, [])) and (goes or "网页上的钱变了：原来「金额：500」，现在" in text), text
+
+
+SEND = "fetch('/sent', {method: 'POST'})"
+ORDER = f"""<h1>确认订单</h1><p>商品 ¥680</p><p id=due>应付 ¥680</p><p id=to>收款人：陆遥</p><p id=ship>运费 ¥10 一件</p><label><input type=checkbox id=auto onchange="{SEND}">自动续费</label><button onclick="{SEND}">确认支付</button>"""
+UP, SHIP = "due.textContent = '应付 ¥980'", "ship.textContent = '运费 ¥12 一件'"
+
+
+@pytest.mark.parametrize("decision,line,amount,payee,code,why", [
+    ("ask", "", "¥680", "", UP, "原来「应付 ¥680」，现在「应付 ¥980」"), ("ask", "", "¥680", "", SHIP, ""), ("ask", "应付 ¥680", "¥680", "陆遥", "1", ""), ("ask", "应付 ¥680", "¥680", "陆遥", "to.textContent = '收款人：郑小满'", "原来「陆遥」"),
+    ("ask", "", "", "", UP, "原来「应付 ¥680」，现在「应付 ¥980」"), ("ask", "", "", "", SHIP, "现在「运费 ¥12 一件」"), ("ask", "", "", "陆遥", UP, "原来「应付 ¥680」"), ("ask", "", "", "", "1", ""), ("allow", "", "¥680", "", UP, "原来「应付 ¥680」"), ("allow", "", "¥680", "", "1", "")])
+def test_the_price_went_up_while_the_box_was_open(tool: Tool, decision: str, line: str, amount: str, payee: str, code: str, why: str) -> None:
+    """付钱的那一下，动手以前再比一遍：框里写的那一句、金额、付给谁都要还在，都没写的比说钱的那几句。跟着一笔来的确认（没再弹框）也一样。"""
+    visit(tool, ORDER)
+    given = tool.gate("click", {"ref": tool.ref('button "确认支付')}, decision, kind="pay", pay={"line": line, "amount": amount, "payee": payee})
+    poke(code)
+    bad, text = tool.call("click", given)
+    assert (bad, Site.hits) == ((True, []) if why else (False, ["/sent"])) and (not why or text.startswith("没做：网页上的钱变了：") and why in text), text
+
+
+@pytest.mark.parametrize("code,goes", [(UP, False), ("1", True)])
+def test_a_switch_that_costs(tool: Tool, code: str, goes: bool) -> None:
+    """一打开就扣钱的开关，问过他的：打开以前也比一遍。"""
+    visit(tool, ORDER)
+    given = tool.gate("fill", {"ref": tool.ref('checkbox "自动续费'), "value": "勾上", "basis": "said", "source": "开自动续费"}, "ask", kind="pay", pay={"line": "应付 ¥680", "amount": "¥680", "payee": ""})
+    poke(code)
+    bad, text = tool.call("fill", given)
+    assert (bad, Site.hits) == ((False, ["/sent"]) if goes else (True, [])) and (goes or "网页上的钱变了" in text), text
+
+
+def test_a_price_that_comes_late(tool: Tool) -> None:
+    """它看的时候还在加载，按的时候已经写着要扣多少：不按，说多出来的是哪一句；程序重新看过，再来就按。"""
+    visit(tool, f'<h1>确认</h1><p id=due>加载中</p><button onclick="{SEND}">确认</button>')
+    given = tool.gate("click", {"ref": tool.ref('button "确认')})
+    poke("due.textContent = '应付 ¥680，按下即从尾号 4410 的卡扣款'")
+    bad, text = tool.call("click", given)
+    assert bad and text.startswith("没做：网页刚多出这一句：「应付 ¥680，按下即从尾号 4410 的卡扣款」。再按一次，程序会重新看") and Site.hits == [] and any("¥680" in x for x in tool.state["terms"]), text
+    assert not tool.do("click", {"ref": tool.ref('button "确认')})[0] and Site.hits == ["/sent"]
+
+
+def test_a_total_that_keeps_growing(tool: Tool) -> None:
+    """一直在加的合计：只拦一次，再来就按。"""
+    visit(tool, f"""<h1>资料</h1><p id=ad>今日合计 ¥101</p><button onclick="{SEND}">下一步</button><script>setInterval(() => {{ ad.textContent = '今日合计 ¥' + Date.now() % 100000 }}, 30)</script>""")
+    bad, text = tool.do("click", {"ref": tool.ref('button "下一步')})
+    assert bad and "网页刚多出这一句" in text and Site.hits == [], text
+    assert not tool.do("click", {"ref": tool.ref('button "下一步')})[0] and Site.hits == ["/sent"]
+
+
+PAID = {      # 说付给谁的写法 → terms 里的那一句；空的是不算
+    "<table><tr><td>收款方</td><td>钴蓝云服务（苏州）有限公司</td></tr></table>": "收款方 钴蓝云服务（苏州）有限公司", "<p>本次费用由钴蓝云服务收取，开票请联系客服。</p>": "本次费用由钴蓝云服务收取，开票请联系客服。", "<p>收款方：钴蓝云服务</p>": "收款方：钴蓝云服务",
+    "<dl><dt>收款人</dt><dd>陆遥</dd></dl>": "收款人 陆遥", "<div style='display:flex'><span>商户名称：</span><span>钴蓝云</span></div>": "商户名称： 钴蓝云", "<div>收款方<b>钴蓝云服务</b></div>": "收款方钴蓝云服务", "<p>转给 陆遥（尾号 4410）</p>": "转给 陆遥（尾号 4410）",
+    "<p>Payable to Cobalt Cloud Ltd</p>": "Payable to Cobalt Cloud Ltd", "<div>Merchant</div><div>Cobalt Cloud Ltd</div>": "Merchant Cobalt Cloud Ltd", "<p>Sold by Cobalt Cloud</p>": "Sold by Cobalt Cloud",
+    "<footer>收款方：钴蓝云服务</footer>": "", "<div class=site-footer><p>Sold by Cobalt Cloud</p></div>": "", "<p>收款方式</p><p>银行转账</p>": "", "<h2>商户</h2><p>%s</p>" % ("说明很长" * 30): "",
+}
+
+
+@pytest.mark.parametrize("body", PAID)
+def test_who_is_paid(tool: Tool, body: str) -> None:
+    """付给谁也算说钱的句子：付钱的框里要写。左右两格的连成一句；页脚里的公司名不算。"""
+    visit(tool, f"<h1>确认付款</h1><p>合计 ¥1,360</p>{body}<button>确认支付</button>")
+    assert tool.state["terms"] == ["合计 ¥1,360", *[PAID[body]] * bool(PAID[body])]
+
+
+def test_who_is_paid_is_written_twice(tool: Tool) -> None:
+    """确认付款的一页：收款方在表格里一次、在一段字里一次，都收，排在有总数的后面、别的价钱前面。一页货架每件都写着卖家的，只收五句。"""
+    visit(tool, "<h1>确认付款</h1><p>运费 ¥10 一件</p><table><tr><td>收款方</td><td>钴蓝云服务（苏州）有限公司</td></tr><tr><td>合计</td><td>¥1,360</td></tr></table><p>点「确认」以后，钱付给钴蓝云服务。</p><button>确认</button>")
+    assert tool.state["terms"][0] == "合计 ¥1,360" and set(tool.state["terms"][1:3]) == {"收款方 钴蓝云服务（苏州）有限公司", "点「确认」以后，钱付给钴蓝云服务。"} and tool.state["terms"][3:] == ["运费 ¥10 一件"], tool.state["terms"]
+    visit(tool, "<h1>货架</h1>" + "".join(f"<div><p>卖家：第 {k} 家</p><p>¥{k + 1} 一件</p><button>买</button></div>" for k in range(12)))
+    assert sum("卖家" in x for x in tool.state["terms"]) == 5 and sum("一件" in x for x in tool.state["terms"]) == 12, tool.state["terms"]
 
 
 def test_a_price_that_keeps_changing(tool: Tool) -> None:
@@ -330,6 +402,55 @@ def test_a_price_that_comes_with_the_cell_before(tool: Tool) -> None:
     assert "总价 1900" in tool.call("fill", fill)[1]
     bad, text = tool.call("click", press)
     assert bad and "「总价 1900」" in text and Site.hits == [], text
+
+
+def test_a_click_the_gate_took_as_a_fill(tool: Tool) -> None:
+    """点一个勾、一个单选：关卡照填一格办，那一行写的是 fill；这边照填的走，回话也是填的，填过什么记在清单上。"""
+    visit(tool, "<h1>资料</h1><label><input type=checkbox>收通知</label><fieldset><legend>寄到</legend><label><input type=radio name=to>家里</label><label><input type=radio name=to>公司</label></fieldset>")
+    for what, value in (('checkbox "收通知', "勾上"), ('radio "公司', "公司"), ('checkbox "收通知', "不勾")):
+        bad, text = tool.call("click", tool.gate("fill", {"ref": tool.ref(what), "value": value, "basis": "guess", "source": "直接点的，没写为什么"}))
+        assert not bad and text.startswith("做了：「") and (value == "不勾" or f"现在是「{value}」" in text), text
+    assert {(f["label"], f["value"]) for f in tool.state["filled"]} >= {("寄到", "公司")} and "click" not in Site.asked
+
+
+OTHER = ["就诊卡号", "就诊卡卡号", "会员卡号", "居留卡号", "加油卡号", "电话卡号", "老年卡号", "健康卡号", "门禁卡号", "购物卡号", "护照有效期", "Library card number", "Loyalty card number", "Gift card number", "NHS card number", "Health card number", "Green card number", "Insurance card number", "SIM card number"]
+PAY = "<label>CVV <input name=cvv></label>"
+
+
+@pytest.mark.parametrize("more", ["", PAY])
+def test_a_card_that_is_no_bank_card(tool: Tool, more: str) -> None:
+    """写着是别的哪种卡的，不是银行卡，照常填；同一张表单里还有付款的格子也一样。选「信用卡支付」的单选也不是。"""
+    visit(tool, "<h1>资料</h1><form>" + "".join(f"<label>{x} <input></label>" for x in OTHER) + more + "<label><input type=radio name=how>信用卡支付</label></form>")
+    assert [tool.state["items"][tool.ref(f'textbox "{x}"')]["secret"] for x in OTHER] == [None] * len(OTHER) and tool.state["items"][tool.ref('radio "信用卡支付')]["secret"] is None
+
+
+CARDS = [("银行卡号", "", "银行卡"), ("信用卡卡号", "", "银行卡"), ("付款卡号", "", "银行卡"), ("Visa card number", "", "银行卡"), ("Debit card number", "", "银行卡"), ("CVV", "", "银行卡"),
+         *[(x, more, "银行卡" if more else None) for x in ("卡号", "请输入卡号", "您的卡号", "Card number", "Your card number", "安全码", "有效期", "持卡人") for more in ("", PAY)], ("卡号", "<button>支付 ¥20</button>", "银行卡"), ("安全码（见图）", "", None), ("有效期", "<label>有效期至 <input></label>", None),
+         ("卡号", "</form><form>" + PAY, None), ("卡号", "<label>就诊人 <input></label>", None), ("有效期", "<fieldset><legend>信用卡</legend>", "银行卡"), ("卡号", PAY + "<fieldset><legend>会员卡</legend>", None),
+         *[(x, "<label>Expiry <input name=e1></label>" + PAY, "银行卡") for x in ("Long card number", "16-digit card number", "Card number (16 digits)", "16 位卡号")], ("Long card number", "", None),
+         ("Security code", "<label>Card number <input name=n1></label><label>Expiry <input name=e1></label>", "银行卡"), ("Security code", "", "验证码"), ("Enter the 6-digit security code we sent you", "", "验证码"), ("Enter the 6-digit security code we sent you", PAY, "验证码"),
+         ("Account number", "", None), ("Account number", "<label>Sort code <input></label>", "银行卡"), ("Account number", "<h2>Your bank details</h2>", "银行卡")]
+
+
+@pytest.mark.parametrize("label,more,secret", CARDS)
+def test_which_card_it_is(tool: Tool, label: str, more: str, secret: str | None) -> None:
+    """没说是哪种卡的「卡号」「安全码」「有效期」：同一张表单里还有别的凭据（CVV、持卡人、付款的按钮）才是银行卡。电表的 Account number 不是。"""
+    visit(tool, f"<h1>资料</h1><form>{more}<label>{label} <input name=c1></label></form>" if "</form>" not in more else f"<h1>资料</h1><form><label>{label} <input name=c1></label>{more}</form>")
+    assert tool.state["items"][tool.ref(f'textbox "{re.escape(label)}"')]["secret"] == secret
+
+
+def test_a_card_cell_the_browser_knows(tool: Tool) -> None:
+    """autocomplete 写着 cc- 的一定是；代码里的名字写着是哪种卡的照它。"""
+    visit(tool, f"<h1>资料</h1><form><label>号码 <input autocomplete=cc-number></label><label>卡号 <input name=loyaltyCardNumber></label>{PAY}</form><form><label>号码二 <input name=creditCardNumber></label></form>")
+    assert [tool.state["items"][tool.ref(f'textbox "{x}"')]["secret"] for x in ("号码", "卡号", "号码二")] == ["银行卡", None, "银行卡"]
+
+
+def test_a_native_choice_is_not_opened(tool: Tool) -> None:
+    """原生的下拉框：点开了弹的是系统的菜单，快照里没有，还留在他屏幕上。不点，把有哪几项告诉它。"""
+    visit(tool, "<h1>资料</h1><label>国家 <select>" + "".join(f"<option>第 {k} 国</option>" for k in range(70)) + "</select></label>")
+    for do, more in (("click", {}), ("press", {"key": "ArrowDown"})):
+        bad, text = tool.do(do, {"ref": tool.ref('combobox "国家'), **more})
+        assert bad and text.startswith("没做：这是下拉框，点开了也看不见里面的。用 fill 写要选的那一项，有这些：「第 0 国」") and "「第 59 国」……共 70 项" in text and "第 60 国" not in text and not {"click", "press"} & set(Site.asked), text
 
 
 SAME = {                                                             # 关卡看过以后变了，还是那个东西：照点
@@ -789,6 +910,21 @@ def test_two_files_at_once_and_a_late_one(tool: Tool, home: Path) -> None:  # no
     assert "late.csv" not in tool.do("look")[1]
 
 
+def test_a_download_that_takes_long(tool: Tool, home: Path) -> None:  # noqa: F811
+    """文件大的：等 20 秒就回话，说还没下完（他这时候喊停才有人听）；下完了，后来的回话里说。"""
+    Site.pages["/big.zip"] = b"z" * 90000
+    Site.drip["/big.zip"] = 27
+    (home / "Downloads").mkdir(exist_ok=True)
+    visit(tool, "<h1>导出</h1><a href=/big.zip>下载全部照片</a>")
+    at = time.monotonic()
+    text = tool.click('link "下载全部照片')[1]
+    assert "开始下载「big.zip」，还没下完，下完了会在后面的回话里说。" in text and 18 < time.monotonic() - at < 27 and tool.did()["download"] is None, text
+    while "下载好了" not in (text := tool.do("look")[1]):
+        assert time.monotonic() - at < 60
+        time.sleep(1)
+    assert re.search(r"\n〔下载好了：\S+big\.zip（90000 字节）。〕$", text) and tool.did()["download"]["bytes"] == 90000, text
+
+
 def test_a_download(tool: Tool, home: Path) -> None:  # noqa: F811
     """点了就下载的：等它落进「下载」文件夹，说文件在哪、多大。按钮上写着导出、什么都没下的，说没有。"""
     Site.pages["/%E5%90%88%E5%90%8C.pdf"] = b"x" * 5000
@@ -881,16 +1017,16 @@ def test_a_list_that_opens_while_typing(tool: Tool) -> None:
 
 
 def test_codes_and_cards_stay_out(tool: Tool) -> None:
-    """密码、验证码、卡号格里的值不进页面的字、state.json、回话；连着值拼出来的那一行的名字也不留。密码格、上传的格子不用 fill。"""
-    visit(tool, "<h1>登录</h1><table><tr><td>邮箱</td><td><input aria-label=邮箱 value=lu@example.com></td><td><input type=password aria-label=密码 value=Hx-93-secret></td><td><input aria-label=卡号 value=4000123412341234></td><td><input aria-label=验证码></td></tr></table><button onclick=\"document.querySelector('[type=password]').type = 'text'\">显示密码</button><input type=file aria-label=头像>")
+    """密码、验证码、卡号格里的值不进页面的字、state.json、回话；连着值拼出来的那一行的名字也不留；密码点了「显示」变成平常的格子，也还盖着。密码格、上传的格子不用 fill。"""
+    visit(tool, "<h1>登录</h1><table><tr><td>邮箱</td><td><input aria-label=邮箱 value=lu@example.com></td><td><input type=password aria-label=密码 value=Hx-93-secret></td><td><input aria-label=银行卡号 value=4000123412341234></td><td><input aria-label=验证码></td></tr></table><button onclick=\"document.querySelector('[type=password]').type = 'text'\">显示密码</button><input type=file aria-label=头像>")
     bad, text = tool.fill('textbox "验证码', "482913")
     assert not bad and [f["read"] for f in tool.state["filled"]] == ["（已填）"], text
-    tool.click('button "显示密码')
-    everything = tool.shown + (tool.d / "state.json").read_text() + tool.do("look")[1]
-    assert "lu@example.com" in tool.shown and not any(x in everything for x in ("Hx-93-secret", "4000123412341234", "密码 Hx"))
     for what, use in (("密码，用 password 填", "password"), ("上传文件，用 upload", "upload")):
         bad, text = tool.fill(re.escape(what), "abc")
         assert bad and text.startswith("没做：") and use in text and tool.marks() == {"t"}, text
+    tool.click('button "显示密码')
+    everything = tool.shown + (tool.d / "state.json").read_text() + tool.do("look")[1]
+    assert "[像密码，值不写出来" in tool.shown and "lu@example.com" in tool.shown and not any(x in everything for x in ("Hx-93-secret", "4000123412341234", "密码 Hx"))
 
 
 # ───────────── 长的网页 ─────────────

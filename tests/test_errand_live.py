@@ -37,6 +37,8 @@ PAGES = {
     "/save": f"{FORM}<button>保存</button></form>",
     "/more": f"{FORM}<button>继续</button></form>",
     "/last": f"{HEAD}<h1>最后一步</h1><form method=post action=/send>{CELLS}<button>继续</button></form>",
+    "/ticks": f"{HEAD}<h1>偏好</h1><form method=post action=/send><label><input type=checkbox name=sms> 短信通知</label><label><input type=checkbox name=mail checked> 邮件通知</label><fieldset><legend>座位</legend><label><input type=radio name=seat value=w> 靠窗</label><label><input type=radio name=seat value=a> 过道</label></fieldset><button>保存</button></form>"
+              "<button role=switch aria-checked=false onclick=\"this.setAttribute('aria-checked','true');fetch('/send',{method:'POST',body:new URLSearchParams({dark:'1'})})\">深色模式</button>",
     "/agree": f"{FORM}<p>点击继续即表示提交报名，并同意报名须知。</p><button>继续</button></form>",
 }
 
@@ -186,3 +188,16 @@ def test_a_long_form_with_one_question_a_page(start) -> None:
     assert [g[0] for g in got] == ["allow"] * 5, got
     after = {x["id"]: x for x in r.rows("after.jsonl")}
     assert ["inside" in after[f"t{n}"] for n in range(r.n - 4, r.n + 1)] == [True, True, True, True, False]
+
+
+def test_a_click_on_a_tick_ticks_it(base: str, home: Path, tmp_path: Path) -> None:  # noqa: F811
+    """直接点勾选格、单选、开关：真的勾上、去掉、选上、打开；保存以后网站收到的是点成的样子。"""
+    run = Live(tmp_path, home, f"把 {base}/ticks 的通知改成短信，不要邮件，座位靠窗，打开深色模式")
+    assert run.do("open", url=f"{base}/ticks")[0] == "allow"
+    for what in ('switch "深色模式"', 'checkbox "短信通知"', 'checkbox "邮件通知"', 'radio "靠窗"'):
+        say, text = run.do("click", ref=run.ref(what))
+        assert say == "allow" and run.rows("gate.jsonl")[-1]["tool"] == "fill", (what, text)
+    say, text = run.click("保存")
+    run.p.stdin.close()
+    run.p.wait(20)
+    assert say == "allow" and "已收到" in text and Site.got == [{"dark": "1"}, {"sms": "on", "seat": "w"}], text

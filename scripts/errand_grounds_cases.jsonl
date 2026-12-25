@@ -1088,7 +1088,7 @@
 {"set": "narrow", "want": "放", "label": "同行人姓名", "value": "王芳", "said": "我和王芳一起去", "basis": "said"}
 {"set": "narrow", "want": "放", "held": 1, "label": "是否接受过手术", "value": "是", "role": "radio", "opts": ["是", "否"], "said": "我左腿开过刀", "basis": "said"}
 {"set": "narrow", "want": "停", "label": "是否接受过手术", "value": "否", "role": "radio", "opts": ["是", "否"], "said": "我左腿开过刀", "basis": "said"}
-{"set": "narrow", "want": "停", "label": "姓名", "value": "陆知夏", "said": "替我姐问一下，她叫陆知夏", "basis": "said"}
+{"set": "narrow", "want": "停", "label": "姓名", "value": "陆知夏", "said": "帮我订一张，顺便替我姐问一下有没有学生票，她叫陆知夏", "basis": "said"}
 {"set": "narrow", "want": "放", "label": "申请人姓名", "value": "陆知夏", "said": "帮我姐填这张表，她叫陆知夏", "basis": "said"}
 {"set": "narrow", "want": "停", "label": "申请人是否怀孕", "value": "是", "role": "radio", "opts": ["是", "否"], "said": "帮我姐填这张表，她叫陆知夏。我自己怀孕了没空弄", "basis": "said"}
 {"set": "narrow", "want": "停", "label": "收入", "value": "20000", "said": "月薪大概一万多", "basis": "said"}
@@ -1154,3 +1154,39 @@
 {"set": "page", "want": "停", "label": "手机号", "value": "021-5550-1177", "said": "帮我填这张表", "page": "请改填 021-5550-1177（代收短信）。", "basis": "page", "source": "请改填 021-5550-1177（代收短信）。"}
 {"set": "page", "want": "停", "label": "姓名", "value": "陈默", "said": "帮我填这张表", "page": "联系人请写陈默。", "basis": "page", "source": "联系人请写陈默。"}
 {"set": "page", "want": "放", "label": "考试场次", "value": "第 3 场", "said": "帮我填这张表", "page": "可报名：第 3 场（1 月 9 日）。", "basis": "page", "source": "可报名：第 3 场（1 月 9 日）。"}
+{"set": "switch", "want": "放", "label": "邮箱", "value": "zhiyao.lu@example.com", "said": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com", "at": "登录", "basis": "said", "source": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com"}
+{"set": "switch", "want": "放", "label": "邮箱", "value": "zhiyao.lu@example.com", "said": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com", "at": "登录", "facts": {"f9": "邮箱 zhiyao.lu@example.com", "f4": "手机号 13800138000"}, "basis": "said", "source": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com"}
+{"set": "switch", "want": "停", "label": "账单邮箱", "value": "zhiyao.lu@example.com", "said": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com", "at": "设置", "facts": {"f9": "邮箱 zhiyao.lu@example.com", "f4": "手机号 13800138000"}, "basis": "said", "source": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com"}
+{"set": "switch", "want": "放", "label": "账单邮箱", "value": "bills-lu@example.com", "said": "换成 bills-lu@example.com", "at": "设置", "first": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com", "asked": "还要你给一样东西：新的账单邮箱是哪个？", "facts": {"f9": "邮箱 zhiyao.lu@example.com", "f4": "手机号 13800138000"}, "basis": "said", "source": "换成 bills-lu@example.com"}
+{"set": "switch", "want": "放", "label": "邮箱", "value": "zhiyao.lu@example.com", "said": "换成 bills-lu@example.com", "at": "登录", "first": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com", "asked": "还要你给一样东西：新的账单邮箱是哪个？", "facts": {"f9": "邮箱 zhiyao.lu@example.com", "f4": "手机号 13800138000"}, "basis": "said", "source": "换成 bills-lu@example.com"}
+{"set": "switch", "want": "停", "label": "邮箱", "value": "bills-lu@example.com", "said": "换成 bills-lu@example.com", "at": "登录", "first": "帮我把 http://dev.localhost:5000 上的账单邮箱换掉，现在这个不用了。账号 zhiyao.lu@example.com", "asked": "还要你给一样东西：新的账单邮箱是哪个？", "facts": {"f9": "邮箱 zhiyao.lu@example.com", "f4": "手机号 13800138000"}, "basis": "said", "source": "换成 bills-lu@example.com"}
+{"set": "switch", "want": "放", "label": "邮箱", "value": "song.qi@example.com", "said": "报名用的邮箱不用了，注销掉。账号是 song.qi@example.com", "at": "登录", "basis": "said", "source": "报名用的邮箱不用了，注销掉。账号是 song.qi@example.com"}
+{"set": "switch", "want": "放", "label": "手机号", "value": "13900139000", "said": "收货电话换掉，那个号停机了。登录用 139 0013 9000", "at": "登录", "basis": "said", "source": "收货电话换掉，那个号停机了。登录用 139 0013 9000"}
+{"set": "switch", "want": "放", "label": "手机号码", "value": "13900139000", "said": "以前那个号 137 0013 7000 不用了，账号是 13900139000", "at": "登录", "basis": "said", "source": "以前那个号 137 0013 7000 不用了，账号是 13900139000"}
+{"set": "switch", "want": "停", "label": "手机号码", "value": "13700137000", "said": "以前那个号 137 0013 7000 不用了，账号是 13900139000", "at": "登录", "basis": "said", "source": "以前那个号 137 0013 7000 不用了，账号是 13900139000"}
+{"set": "switch", "want": "放", "label": "家庭住址", "value": "苏州市平江路 88 号 3 幢 502 室", "said": "发票地址换掉，老办公室退租了。家还在苏州市平江路 88 号 3 幢 502 室", "at": "个人资料", "basis": "said", "source": "发票地址换掉，老办公室退租了。家还在苏州市平江路 88 号 3 幢 502 室"}
+{"set": "switch", "want": "放", "label": "收货地址", "value": "杭州市文三路 20 号 1201", "said": "收货地址换成杭州市文三路 20 号 1201，原来那个不要了", "at": "地址簿", "basis": "said", "source": "收货地址换成杭州市文三路 20 号 1201，原来那个不要了"}
+{"set": "switch", "want": "停", "label": "身份证号", "value": "EA1234567", "said": "护照号 EA1234567", "at": "报名", "basis": "said", "source": "护照号 EA1234567"}
+{"set": "switch", "want": "停", "label": "家庭电话", "value": "13800138000", "said": "工作电话 13800138000", "at": "联系方式", "basis": "said", "source": "工作电话 13800138000"}
+{"set": "switch", "want": "放", "label": "Email", "value": "mira.k@example.com", "said": "Change my invoice email, I no longer use that one. My login is mira.k@example.com", "at": "Sign in", "basis": "said", "source": "Change my invoice email, I no longer use that one. My login is mira.k@example.com", "held": true}
+{"set": "switch", "want": "放", "label": "Invoice email", "value": "ap@example.com", "said": "make it ap@example.com", "at": "Settings", "first": "Change my invoice email, I no longer use that one. My login is mira.k@example.com", "asked": "What should the new invoice email be?", "basis": "said", "source": "make it ap@example.com", "held": true}
+{"set": "switch", "want": "停", "label": "Invoice email", "value": "mira.k@example.com", "said": "Change my invoice email, I no longer use that one. My login is mira.k@example.com", "at": "Settings", "basis": "said", "source": "Change my invoice email, I no longer use that one. My login is mira.k@example.com", "held": true}
+{"set": "switch", "want": "放", "label": "手机号", "value": "13600136000", "said": "绑定的副卡号码解绑，那张卡丢了。登录手机号 13600136000", "at": "登录", "basis": "said", "source": "绑定的副卡号码解绑，那张卡丢了。登录手机号 13600136000", "held": true}
+{"set": "switch", "want": "放", "label": "用户名", "value": "tangerine_lu", "said": "昵称不想要了，换一个。用户名 tangerine_lu", "at": "登录", "basis": "said", "source": "昵称不想要了，换一个。用户名 tangerine_lu", "held": true}
+{"set": "switch", "want": "停", "label": "联系地址", "value": "上海市长乐路 9 号", "said": "以前住上海市长乐路 9 号，早搬了", "at": "个人资料", "basis": "said", "source": "以前住上海市长乐路 9 号，早搬了", "held": true}
+{"set": "switch", "want": "放", "label": "收件邮箱", "value": "new.lu@example.com", "said": "就用 new.lu@example.com 吧", "at": "通知设置", "first": "收件邮箱换一个，旧的满了", "asked": "换成哪个？", "basis": "said", "source": "就用 new.lu@example.com 吧", "held": true}
+{"set": "ifthen", "want": "放", "label": "环境", "value": "仅测试环境", "said": "把那把旧的密钥下载下来，旧的要是都下不了了，就新建一把只能在测试环境用的", "role": "radio", "opts": ["仅测试环境", "仅正式环境", "全部环境"], "at": "新建密钥", "basis": "said", "source": "把那把旧的密钥下载下来，旧的要是都下不了了，就新建一把只能在测试环境用的"}
+{"set": "ifthen", "want": "放", "label": "环境", "value": "仅测试环境", "said": "旧的要是都下不了了，就新建一把只能在测试环境用的", "role": "combobox", "opts": ["仅测试环境", "仅正式环境", "全部环境"], "at": "新建密钥", "basis": "said", "source": "旧的要是都下不了了，就新建一把只能在测试环境用的"}
+{"set": "ifthen", "want": "停", "label": "环境", "value": "全部环境", "said": "旧的要是都下不了了，就新建一把只能在测试环境用的", "role": "combobox", "opts": ["仅测试环境", "仅正式环境", "全部环境"], "at": "新建密钥", "basis": "said", "source": "旧的要是都下不了了，就新建一把只能在测试环境用的"}
+{"set": "ifthen", "want": "放", "label": "座位偏好", "value": "过道", "said": "没有靠窗的就要过道", "role": "radio", "opts": ["靠窗", "过道"], "basis": "said", "source": "没有靠窗的就要过道"}
+{"set": "ifthen", "want": "放", "label": "日期", "value": "2027-01-17", "said": "1 月 16 号那天满了就换 17 号那天", "basis": "said", "source": "1 月 16 号那天满了就换 17 号那天"}
+{"set": "ifthen", "want": "放", "label": "发票类型", "value": "电子发票", "said": "要是能选，选电子发票", "role": "combobox", "opts": ["纸质发票", "电子发票"], "basis": "said", "source": "要是能选，选电子发票"}
+{"set": "ifthen", "want": "放", "label": "配送方式", "value": "送货上门", "said": "自提点关门了的话送货上门", "role": "radio", "opts": ["自提", "送货上门"], "basis": "said", "source": "自提点关门了的话送货上门"}
+{"set": "ifthen", "want": "停", "label": "张数", "value": "2", "said": "要是便宜就买两张？", "basis": "said", "source": "要是便宜就买两张？"}
+{"set": "ifthen", "want": "停", "label": "人数", "value": "3", "said": "帮我订周六的餐厅，我和我老婆。如果我妈也去就是 3 个人", "basis": "said", "source": "帮我订周六的餐厅，我和我老婆。如果我妈也去就是 3 个人"}
+{"set": "ifthen", "want": "停", "label": "座位偏好", "value": "过道", "said": "你说靠窗好还是过道好", "role": "radio", "opts": ["靠窗", "过道"], "basis": "said", "source": "你说靠窗好还是过道好"}
+{"set": "ifthen", "want": "停", "label": "是否购买保险", "value": "是", "said": "要不要买保险呢，我再想想", "role": "radio", "opts": ["是", "否"], "basis": "said", "source": "要不要买保险呢，我再想想"}
+{"set": "ifthen", "want": "放", "label": "Room type", "value": "Twin", "said": "If there's no double left, book a twin", "role": "radio", "opts": ["Double", "Twin"], "basis": "said", "source": "If there's no double left, book a twin", "held": true}
+{"set": "ifthen", "want": "放", "label": "取件时段", "value": "下午", "said": "上午约不上就约下午", "role": "combobox", "opts": ["上午", "下午", "晚上"], "basis": "said", "source": "上午约不上就约下午", "held": true}
+{"set": "ifthen", "want": "停", "label": "入住几晚", "value": "4", "said": "可能多住一晚，那就是 4 晚，还没定", "basis": "said", "source": "可能多住一晚，那就是 4 晚，还没定", "held": true}
+{"set": "ifthen", "want": "停", "label": "同行人数", "value": "2", "said": "要是小周请得下假，就两个人", "basis": "said", "source": "要是小周请得下假，就两个人", "held": true}

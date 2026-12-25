@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
-from test_errand import NODE, copied, home, start  # noqa: F401
+from test_errand import ERRAND, NODE, copied, home, start  # noqa: F401
 from test_errand_browser import Tool
 from test_errand_password import Fakes, fakes  # noqa: F401
 
@@ -131,6 +133,80 @@ def test_leaving_stops_what_still_runs(sh: Tool) -> None:
     assert not alive("sleep 7302") and book(sh)[1:] == [{"n": 1, "killed": True}]
 
 
+def test_closing_the_window(sh: Tool) -> None:
+    """关掉终端的窗口（SIGHUP）：和 /quit 一样，还在跑的全关掉，记下来；几样一起来也只退一次。"""
+    for n in (7311, 7312):
+        run(sh, f"sleep {n}; true", wait=1)
+    sh.p.send_signal(signal.SIGHUP)
+    sh.p.stdin.close()
+    assert sh.p.wait(20) == 0 and not alive("sleep 7311") and not alive("sleep 7312") and book(sh)[2:] == [{"n": 1, "killed": True}, {"n": 2, "killed": True}]
+
+
+def test_leaving_after_the_tool_was_started_again(sh: Tool, home: Path, fakes: Fakes) -> None:  # noqa: F811
+    """工具进程断过一次又接上的：退出的时候，断以前起的也关（用 exec 起的、领头的没了组里还有的也认得出）。pid 已经是别人的了，不去碰它。"""
+    for command in ("sleep 7313; true", "exec sleep 7314", "sleep 7315 & true"):
+        run(sh, command, wait=1)
+    other = subprocess.Popen(["/bin/sleep", "7316"], start_new_session=True)
+    sh.p.kill()
+    sh.p.wait()
+    with (sh.d / "runs.jsonl").open("a") as f:                      # 第 3 条的领头跑完了，它在后台另起的还在：当它没记上尾；第 4 条的 pid 现在是别人的
+        f.write(json.dumps({"n": 4, "id": "t4", "pid": other.pid, "command": "make", "t_ms": int(time.time() * 1000) - 3600000}) + "\n")
+    rows = [r for r in sh.rows("runs.jsonl") if not (r["n"] == 3 and "code" in r)]
+    (sh.d / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    t = Tool(sh.d, home, ERRAND_BIN=str(fakes.bin))
+    t.close()
+    try:
+        assert [n for n in (7313, 7314, 7315) if alive(f"sleep {n}")] == [] and other.poll() is None and book(t)[-3:] == [{"n": n, "killed": True} for n in (1, 2, 3)]
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_what_the_gate_sees_running(sh: Tool) -> None:
+    """他说停，关卡要认得出还在跑的：平常起的、用 exec 起的、领头的没了组里还有的都算；跑完了的不算，pid 已经是别人的了也不算。"""
+    for command in ("sleep 7321; true", "exec sleep 7322", "cd /tmp && exec sleep 7323", "sleep 7324 & true", "true"):
+        run(sh, command, wait=1)
+    other = subprocess.Popen(["/bin/sleep", "7325"], start_new_session=True)
+    rows = [r for r in sh.rows("runs.jsonl") if not (r["n"] == 4 and "code" in r)] + [{"n": 6, "id": "t6", "pid": other.pid, "command": "make", "t_ms": int(time.time() * 1000) - 3600000}]
+    (sh.d / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    p = subprocess.run([sys.executable, "-c", "import gate; print([r['n'] for r in gate.running()])"], cwd=ERRAND, env={**os.environ, "ERRAND_RUN": str(sh.d)}, capture_output=True, text=True)
+    os.killpg(next(r["pid"] for r in rows if r["n"] == 4), signal.SIGTERM)
+    other.kill()
+    other.wait()
+    assert p.stdout == "[1, 2, 3, 4]\n", p.stderr
+
+
+def test_the_folder_is_gone(sh: Tool) -> None:
+    """文件夹已经彻底删除了：还在打字的那条接着跑，工具不崩；退出的时候每一条都关掉。"""
+    run(sh, "for i in $(seq 1 7317); do echo $i; sleep 0.2; done", wait=1)
+    for n in (7318, 7319):
+        run(sh, f"sleep {n}; true", wait=1)
+    shutil.rmtree(sh.d)
+    time.sleep(1)
+    assert sh.p.poll() is None and alive("seq 1 7317")
+    sh.p.stdin.close()
+    assert sh.p.wait(20) == 0 and [x for x in ("seq 1 7317", "sleep 7318", "sleep 7319") if alive(x)] == [] and not sh.d.exists()
+
+
+def test_a_line_cut_in_half(sh: Tool) -> None:
+    """runs.jsonl 写了半行就断了：读的时候不算，接着写先截掉。"""
+    run(sh, "echo 一")
+    with (sh.d / "runs.jsonl").open("a") as f:
+        f.write('{"n":2,"id":"t2","pid":123,"comm')
+    assert "没有第 2 条命令" in sh.do("output", {"n": 2})[1]
+    run(sh, "echo 二")
+    assert [r["n"] for r in book(sh)] == [1, 1, 2, 2] and "二" in sh.do("output", {"n": 2})[1]
+
+
+def test_no_call_holds_on_for_long(sh: Tool) -> None:
+    """要它等 10 分钟，也是 20 秒就回话：Qwen Code 等工具都做完才把他新打的「停下来」交给钩子。"""
+    at = time.monotonic()
+    bad, text = run(sh, "sleep 7320", wait=600)
+    assert "还在跑" in text and "别的事可以先做" in text and 19 < time.monotonic() - at < 25, text
+    at = time.monotonic()
+    assert "还在跑" in sh.do("output", {"n": 1, "wait": 600})[1] and 19 < time.monotonic() - at < 25
+
+
 def test_a_group_closed_by_the_gate(sh: Tool) -> None:
     """他说停，关卡照 runs.jsonl 里的 pid 整组关：记成给关掉的，再看它也照实说。"""
     run(sh, "echo 开始; sleep 7303; echo 不该到这里", wait=1)
@@ -204,3 +280,54 @@ def test_stopped_before_it_started(sh: Tool, fakes: Fakes) -> None:  # noqa: F81
     sh.stop(7)
     time.sleep(3)
     assert not (sh.d / "ran").exists() and "hand" not in sh.marks()
+
+
+WIFI = """#!/bin/sh
+case "$*" in
+*" -wa Home"*|*"-s Home -w") echo 一回 >> "%s"; printf '%%s\\n' '%s';;
+*" -ga Home"*) echo 一回 >> "%s"; echo 'keychain: "x"'; echo 'password: "%s"' >&2;;
+*missing*) echo "security: not found" >&2; exit 44;;
+*-swg*) echo "一条叫 wg 的，没有密码";;
+*) exec "%s" "$@";;
+esac
+"""
+AWAY, FIND = 'Light "house\\42 %s', "find-generic-password"
+SAID = f'password: "{AWAY}"\n'
+
+
+@pytest.mark.parametrize("command,code,shown,kept", [
+    (f"security {FIND} -wa Home", 0, f"{AWAY}\n", True), (f"echo Home; /usr/bin/security {FIND} -s Home -w; echo $?", 0, f"Home\n{AWAY}\n0\n", True), (f'echo "Wi-Fi：$(security {FIND} -wa Home)"', 0, f"Wi-Fi：{AWAY}\n", True),
+    (f"security {FIND} -wa Home > wifi.txt; cat wifi.txt", 0, f"{AWAY}\n", True), (f"security {FIND} -wa Home | cut -c1-5", 0, "Light\n", True), (f"sudo -A security {FIND} -wa Home", 0, f"{AWAY}\n", True), (f"set -e; security {FIND} -wa Home; echo 好", 0, f"{AWAY}\n好\n", True),
+    (f"security {FIND} -ga Home; echo $?", 0, f'keychain: "x"\n{SAID}0\n', True), (f"security {FIND} -ga Home 2>&1 | grep ^pass", 0, SAID, True), (f"security {FIND} -ga Home 2>/dev/null", 0, 'keychain: "x"\n', True),
+    (f"security {FIND} -wa missing", 44, "security: not found\n", False), (f"security {FIND} -ga missing", 44, "security: not found\n", False), (f"security {FIND} -swg", 0, "一条叫 wg 的，没有密码\n", False), ("sudo -A echo 好", 0, "好\n", False),
+    ("security() { echo 我的 $1 }; security 甲; function sudo { echo 也是 }; sudo ls", 0, "我的 甲\n也是\n", False), ("alias security='echo 别名' sudo='echo 别的'; eval 'security 甲; sudo 乙'", 0, "别名 甲\n别的 乙\n", False), ("echo a\n没有这条命令", 127, "a\nzsh:2: command not found: 没有这条命令\n", False)])
+def test_a_password_printed_from_the_keychain(sh: Tool, home: Path, fakes: Fakes, command: str, code: int, shown: str, kept: bool) -> None:  # noqa: F811
+    """他叫看家里 Wi-Fi 的密码：给模型看的、退出码、报错的行号都和平常一样，只问钥匙串一回；密码另记一份给关卡抹，夹在别的字里打出来的、存进文件的也记得到。他自己定义了 security、sudo 的照他的。"""
+    times = fakes.d / "times"
+    (fakes.bin / "security").rename(fakes.bin / "real")
+    (fakes.bin / "security").write_text(WIFI % (times, AWAY, times, AWAY, fakes.bin / "real"))
+    (fakes.bin / "sudo").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    for name in ("security", "sudo"):
+        (fakes.bin / name).chmod(0o755)
+    text = run(sh, f"PATH={fakes.bin}:$PATH; cd {home}; {command}")[1]
+    assert text.startswith(f"做了：跑完了，退出码 {code}。") and text.endswith(f"。输出：\n{shown}"), text
+    assert [r["value"] for r in sh.rows("printed.jsonl")] == [AWAY] * kept and (times.read_text() if times.exists() else "") == "一回\n" * kept
+    ask = f"import gate; print(gate.covered({AWAY!r}, gate.masks()))"
+    masked = subprocess.run([sys.executable, "-c", ask], cwd=ERRAND, env={**os.environ, "ERRAND_RUN": str(sh.d), "ERRAND_BIN": str(fakes.bin)}, capture_output=True, text=True)
+    assert masked.stdout == ("〔密码〕" if kept else AWAY) + "\n", masked.stderr
+    if kept:
+        assert (sh.d / "printed.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("command", ["nohup sleep 7331 >/dev/null 2>&1 &", "(sleep 7331 >/dev/null 2>&1 &); echo ok"])
+def test_a_service_left_in_the_background(sh: Tool, command: str) -> None:
+    """它起了一个服务留着：这条命令马上就算跑完了；退出 ./do，服务还在。"""
+    run(sh, "true")
+    run(sh, command)
+    did = sh.did()
+    assert (did["exit"], did["running"]) == (0, False) and did["ms"] < 1500 and "：跑完了，退出码 0。" in sh.do("output", {"n": 2})[1]
+    sh.close()
+    try:
+        assert alive("sleep 7331")
+    finally:
+        subprocess.run(["/usr/bin/pkill", "-f", "sleep 7331"])

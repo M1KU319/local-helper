@@ -1,17 +1,17 @@
-"""一条命令看得出什么。gate.py 用。只认字，不跑、不叫模型。引号、反斜杠去掉再认（bare）：`dump-key""chain` 也是 dump-keychain。
+"""一条命令看得出什么。gate.py 用。只认字，不跑、不叫模型。照 shell 的规矩拆成一段一段（parts），或者把引号、反斜杠去掉再认字（bare）。
 
   looks_only(command)   只是看：一段一段都是看的命令（git status、curl 只取不送、sqlite3 只有 select 的也是），没有写进文件的、套着跑别的命令的。认不出的不是
   fetched(command, before, read)   下载了就跑、解开了就跑的，是从哪几个网站来的；先存成文件、后来才跑的也算，中间看过那个文件的不算
   scripted(command)     osascript -e：骗人的网页爱叫人贴进终端的那一种
-  vault(command)        会拿到程序存的登录密码的。别的密码（家里的 Wi-Fi）不算：系统自己弹框问他
+  vault(command)        明写着要拿程序存的登录密码的。别的都不算：系统自己弹框问他，打出来的 shell.mjs 会抹掉
   prints(command)       把钥匙串里的一个密码打出来的
-  books(command, run)   动这件事的账（一次性的号、他说的话、他打的密码都在里面）：往那个文件夹里写、删、改，看里面的 .json、.jsonl。命令自己的输出（.log、.out）怎么看都不算
+  books(command, run)   动这件事的账（一次性的号、他说的话、他打的密码都在里面）：往那个文件夹里写、删、改，看里面的 .json、.jsonl。命令自己的输出（.log、.out）怎么看都不算，先 cd 进去再看也不算
   removed(command)      rm、find -delete 直接删掉的是哪几个；his(path) 是不是在他的桌面、文稿、下载、图片、影片、音乐里
-  wipes(command)        彻底删除：erase … --execute（argparse 认缩写，--exec 也是）
+  wipes(command)        彻底删除：local-helper erase … --execute（argparse 认缩写，--exec 也是），后面写的是变量、从 xargs 接的也算
   keys(text)            写着的钥匙一类的文件：~/.ssh、.env、*.pem、钥匙串、浏览器的资料夹
   sends(command)        往别的机器送东西
   hosts(command)        命令里写着的网站、别的机器；without_hosts(command) 是去掉这些剩下的
-  files_sent(command)   送出去的是哪几个文件
+  sent(command)         送出去的是哪几个文件：写明了送的，和管道前面读的
   kills(command)        整条只是关掉几个进程：关的是哪几个
   online(command)       从网上取东西
 """
@@ -22,6 +22,7 @@ import itertools
 import os
 import re
 import shlex
+from typing import NamedTuple
 
 from judge import DEEDS
 
@@ -48,17 +49,17 @@ SAVED = re.compile(rf"\b{FETCH}(?P<how>[^;&|]*)", re.I)
 RAN = re.compile(rf"(?:^|[;&|(\n]|&&)\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:(?:{SHELL}|source|\.|open|installer|chmod\s+\S*x\S*)\s+(?P<what>[^;&|\n]+)|(?P<self>(?:\./|/|~/)[^\s;&|]+))", re.I)
 URL = re.compile(r"https?://(?:[^\s/@]*@)?([\w.-]+)", re.I)
 MACHINE = re.compile(r"\b(?:scp|rsync|sftp|ssh|nc|ncat|telnet|ftp)\b[^;&|]*?(?:\s|@)((?:[\w-]+\.)+[a-z]{2,}|\d+(?:\.\d+){3})(?=[:\s]|$)|\b(?:curl|wget)\b[^;&|]*?\s(?!-)((?:[\w-]+\.)+[a-z]{2,})(?=[/:?]|\s*$)|[\w.+-]+@((?:[\w-]+\.)+[a-z]{2,})", re.I)
-SENT = re.compile(r"(?:(?<=\s)(?:-F|--form|-d|--data(?:-\w+)?|--upload-file|-T)[\s=]*)[^\s@]*?@?((?:~|\.{0,2}/|/)?[^\s;=@]+\.\w+|(?:~|\.{1,2})?/[^\s;]+)|(?<=[=\s])@([^\s;]+)|\b(?:scp|rsync)\s+(?:-\S+\s+)*([^\s:]+)\s+\S+:", re.I)
 VAULT = re.compile(r"local-helper-login", re.I)             # 程序存登录密码的服务名
-SPOKEN = re.compile(r"(?<![\w-])secrets\.json", re.I)      # 他在对话里打的密码，存在这件事的文件夹里；别的地方也有叫这个名字的
-SEEKS, OPENS = re.compile(r"\b(?:find|fd|locate|mdfind)\b", re.I), re.compile(r"-exec|-ok|\s-x\b|\bxargs\b|\bread\b|\$\(|`", re.I)      # 满硬盘找；找到了就打开
-KEYCHAIN = re.compile(r"find-generic-password|dump-keychain", re.I)
-WIPES = re.compile(r"\berase\b.*?(?:\s--e[a-z]*\b|\bexecute\s*=\s*True)", re.I | re.S)
+WIPES = re.compile(r"--e(?:x(?:e(?:c(?:u(?:te?)?)?)?)?)?(?![\w-])|\bexecute\s*=\s*True")      # argparse 认缩写；后一种是 python 里直接叫的
 KEYS = re.compile(r"\.ssh\b(?!/known_hosts|/config|/[\w.-]+\.pub\b)|\.aws\b|\.gnupg\b|(?<![\w-])\.env\b(?:\.\w+)?|[^\s/=@]+\.(?:pem|key|p8|p12|pfx|keychain(?:-db)?)\b|Library/Keychains|(?:Google/Chrome|Firefox|BraveSoftware|Microsoft Edge|com\.apple\.Safari)\b[^\s;|&]*|\bid_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub)", re.I)
 FOLDERS = ("Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music")
 JUNK = re.compile(r"(?:^|/)(?:node_modules|__pycache__|\.[\w-]*cache|caches?|\.venv|DerivedData|\.DS_Store)(?:/|$)|\.pyc$", re.I)
 BEFORE = {"sudo", "command", "env", "nohup", "time", "exec", "do", "then", "else", "{", "!"}          # 写在一条命令前头的
-SENDS = re.compile(rf"\b(?:{FETCH}|scp|sftp|ftp|rsync|nc|ncat|telnet|ssh|rclone|gsutil|aws|gh|mail|sendmail|croc|wormhole)|\bgit\s+push\b|https?://|\b(?:requests|urllib|httpx|socket|smtplib)\b", re.I)
+CODE_SENDS = r"https?://|\b(?:requests|urllib|httpx|socket|smtplib)\b"
+SENDS = re.compile(rf"(?:(?<![\w./~-])|/bin/)(?:curl|wget|fetch|https?|aria2c|nscurl|scp|sftp|ftp|rsync|nc|ncat|telnet|ssh|rclone|gsutil|aws|gh|mail|sendmail|croc|wormhole)(?![\w./-])|\bgit\s+push\b|{CODE_SENDS}", re.I)      # 路径里的 .ssh 不是
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+WITH = {"-i", "-P", "-o", "-F", "-e", "-J", "-l", "-c", "-S", "-f", "--exclude", "--include", "--filter", "--exclude-from", "--include-from", "--files-from", "--rsh", "--port", "--chmod", "--log-file", "--password-file"}      # scp、rsync 后面跟着一样东西的选项
+UPLOAD = re.compile(r"-[sSfLkivgNGO#\d]*(?P<flag>[TFd])(?P<rest>.*)|--(?P<long>upload-file|form|data(?:-\w+)?|json|post-file|body-file)(?:=(?P<value>.*))?", re.S)      # curl、wget 往外送的几样
 
 
 def bare(command: str) -> str:
@@ -135,66 +136,13 @@ def scripted(command: str) -> bool:
     return bool(re.search(r"\bosascript\b.*\s-e\b", bare(command), re.S))
 
 
-def files_sent(command: str) -> str:
-    """不是命令自己的输出、也不是 - 这样的占位。"""
-    names = dict.fromkeys(next(x for x in m.groups() if x).rstrip("/").rsplit("/", 1)[-1] for m in SENT.finditer(bare(command)))
-    return "文件 " + "、".join(names) if names else ""
-
-
 def kills(command: str) -> list[int]:
     m = re.fullmatch(r"\s*kill((?:\s+-(?:s\s+)?[A-Z]+|\s+-\d(?!\d))?(?:\s+--)?)((?:\s+-?\d{2,})+)\s*", command)
     return [abs(int(x)) for x in m[2].split()] if m else []
 
 
 def vault(command: str) -> bool:
-    """find-generic-password 只列属性的（没有 -w、-g）不拦；要打出密码的，写明了找谁、又不会是我们那条的，不拦。没写找谁的、写的是变量的，拦：翻到的可能就是我们那条。
-    dump-keychain 带 -d 才吐密码。套在别的话里、认不出怎么用它的，拦。
-    secrets.json 只管这件事文件夹里的那一份（写明了那个文件夹的，books 拦）：路径里有通配、变量，或者满硬盘找到就打开的，说不定就是它，也拦。"""
-    if VAULT.search(bare(command)):
-        return True
-    for w in re.split(r"[\s;|&<>()=,]+", bare(command)):
-        if (m := SPOKEN.search(w)) and (re.search(r"[*?$\[{`]|errand", w[:m.start()]) or not m.start() and SEEKS.search(command) and OPENS.search(command)):
-            return True
-    if not KEYCHAIN.search(bare(command)):
-        return False
-    if (words := split(command)) is None:
-        return True
-    for n, w in enumerate(words):
-        if not KEYCHAIN.search(w):
-            continue
-        if re.search(r"\s", w):                                # sh -c "security …"
-            if vault(w):
-                return True
-        elif not KEYCHAIN.fullmatch(w):
-            return True
-        elif w.lower() == "dump-keychain":
-            if any("d" in x for x in itertools.takewhile(lambda x: re.match(r"-.", x), words[n + 1:])):
-                return True
-        else:
-            got = options(words[n + 1:])
-            shows = got.keys() & {"w", "g"} or re.search(r"\$\(|`", command) and re.search(r"\s-[a-z]*[wg]", bare(command))      # 名字是另一条命令算出来的，后面的选项看不全
-            if shows and not any(elsewhere(k, v) for k, v in got.items()):
-                return True
-    return False
-
-
-def options(words: list[str]) -> dict[str, str]:
-    """security 的选项：字母 → 后面跟的。可以连着写（-wa 名字、-s名字），碰到头一个不是选项的就完了，和它自己的认法一样。"""
-    got, rest = {}, iter(words)
-    for w in rest:
-        if not re.match(r"-.", w):
-            break
-        for n, c in enumerate(w[1:], 2):
-            got[c] = ""
-            if c in "acCDGjls":
-                got[c] = w[n:] or next(rest, "")
-                break
-    return got
-
-
-def elsewhere(key: str, value: str) -> bool:
-    """照这一条找，找不到我们存的：我们的服务名、名称上面认过了，账号都写成「网站|账号」，种类没写。写的是变量的说不准。"""
-    return key in "aslD" and bool(value) and not re.search(r"[$`|]", value) and not re.match(r"application", value, re.I)
+    return bool(VAULT.search(bare(command))) and not looks_only(command)
 
 
 def prints(command: str) -> bool:
@@ -207,88 +155,204 @@ CHANGES = re.compile(r"^\s*(?:sudo\s+)?(?:rm|mv|unlink|truncate|shred|tee|touch|
 
 def books(command: str, run: str) -> bool:
     """在这件事的文件夹（data/errand/<编号>）里：命令自己的输出怎么读都行，别的不许碰，那几个输出也不许写、删、改。"""
-    ours = lambda s: [w for w in re.split(r"[\s;|&<>(),]+", s) if run in w or re.search(r"data/errand\b", w)]          # noqa: E731
+    mine = lambda w: bool(re.search(rf"data/errand\b|(?<![\w-]){re.escape(run)}(?![\w-])", w))          # noqa: E731
+    ours = lambda s: [w for w in re.split(r"[\s;|&<>(),]+", s) if mine(w)]          # noqa: E731
     c = bare(command)
+    if inside := [x for x in parts(command) if x.name != "cd" and x.at and mine(x.at)]:          # 先 cd 进去的：只看输出的放行
+        files = lambda x: [w for w in x.words[1:] if not w.startswith("-") and re.search(r"\.\w+$|[*?/~$`\[]|^\.", w)]          # noqa: E731
+        return ">" in c or any(x.name not in LOOK or any(RUNS.fullmatch(w) for w in x.words) or not (files(x) or x.before) or not all(re.fullmatch(r"[\w*?.-]+\.(?:log|out)", w) for w in files(x)) for x in inside)
     if not (at := ours(c)):
         return False
     return not all(LOG.search(w) for w in at) or any(ours(m[1]) for m in re.finditer(r">{1,2}\|?\s*([^\s;|&]+)", c)) \
         or any(CHANGES.search(s) or re.match(r"\s*cp\b", s) and ours(s.split()[-1]) for s in re.split(r"[;|&\n]+", c) if ours(s))
 
 
-def wipes(command: str) -> bool:
-    return bool(WIPES.search(bare(command)))
+# ───────────── 照 shell 的规矩拆 ─────────────
+
+class Part(NamedTuple):
+    """命令里的一段：words 是那几个词（sudo、VAR=… 去掉了），at 在哪个文件夹里跑（看不出是 None），before 管道前面的几段，reads 是 < 后面的文件，sets 是写在前头的 VAR=…，inner 是 $(…)、`…` 里面的几段。"""
+    words: list[str]
+    at: str | None
+    before: list[Part]
+    reads: list[str]
+    sets: list[str]
+    inner: list[Part]
+
+    @property
+    def name(self) -> str:
+        return self.words[0].rsplit("/", 1)[-1] if self.words else ""
 
 
-def outside(command: str) -> str:
-    """去掉 <<E … E 里面的：那是写进文件的字，不是在跑的。"""
-    out, tag = [], None
+def outside(command: str) -> tuple[str, str]:
+    """（在跑的，<<E … E 里面的）：里面的是写进文件、喂给程序的字。整行的注释去掉：里面的撇号会让引号配不上。"""
+    out, inside, tag = [], [], None
     for line in command.split("\n"):
+        if tag is None and line.lstrip().startswith("#"):
+            continue
         if tag is None:
             out.append(line)
             m = re.search(r"<<-?\s*[\"']?([A-Za-z_]\w*)", line)
             tag = m and m[1]
         elif line.strip() == tag:
             tag = None
-    return "\n".join(out)
+        else:
+            inside.append(line)
+    return "\n".join(out), "\n".join(inside)
 
 
-def removed(command: str, at: str | None = None) -> list[str]:
-    """rm、find … -delete、find … -exec rm、find … | xargs rm 直接删掉的：全路径，通配照原样留着；find 的是从哪个文件夹找起。cd 进去再删的照那里算。看不出删哪里的（写的是变量）不在里面。
-    at：在哪个文件夹里跑，shell.mjs 是从他的主目录跑的。"""
-    lex = shlex.shlex(outside(command), posix=True, punctuation_chars="();<>|&\n")
+def parts(command: str, at: str | None = None) -> list[Part]:
+    """at：在哪个文件夹里跑，shell.mjs 是从他的主目录跑的；cd 过的照那里算。"""
+    lex = shlex.shlex(outside(command)[0], posix=True, punctuation_chars="();<>|&\n")
     lex.commenters, lex.whitespace, lex.whitespace_split = "", " \t\r", True
     try:
-        words = list(lex)
+        return _walk(list(lex), at or os.path.expanduser("~"))
     except ValueError:                                         # 引号没收尾，跑不起来
         return []
-    out, stack, at, p, found = [], [], at or os.path.expanduser("~"), [], []
 
-    def path(w: str) -> str | None:
-        w = os.path.expanduser(re.sub(r"\$(?:HOME\b|\{HOME\})", "~", w, count=1))
-        return None if re.search(r"[$`]", w) or not (at or w.startswith("/")) else os.path.normpath(os.path.join(at or "/", w)).split("/**")[0]
 
-    def one() -> None:
-        nonlocal at, found
-        while p and (p[0] in BEFORE or re.match(r"-|\w+=", p[0])):
-            p.pop(0)
-        if not p:
-            return
-        name, rest, was, found = p[0].rsplit("/", 1)[-1], p[1:], found, []
-        end = rest.index("--") if "--" in rest else len(rest)
-        paths = [w for w in rest[:end] if not w.startswith("-")] + rest[end + 1:]
-        if name in ("cd", "pushd"):
-            at = path(paths[0] if paths else "~") if "-" not in rest else None
-        elif name == "rm":
-            out.extend(map(path, paths))
-        elif name == "find":
-            found = [path(w) for w in itertools.takewhile(lambda w: not re.match(r"[-!]", w), rest)] or [at]
-            found = [] if any(JUNK.search(b) for a, b in itertools.pairwise(rest) if a in ("-name", "-iname", "-path")) else found
-            if "-delete" in rest or any(a.startswith(("-exec", "-ok")) and b.rsplit("/", 1)[-1] == "rm" for a, b in itertools.pairwise(rest)):
-                out.extend(found)
-        elif name == "xargs" and any(w.rsplit("/", 1)[-1] == "rm" for w in rest):
-            out.extend(was)
-        elif re.fullmatch(r"(?:ba|z|da|k)?sh", name) and (code := next((b for a, b in itertools.pairwise(rest) if re.fullmatch(r"-\w*c", a)), "")):
-            out.extend(removed(code, at))
+def _walk(words: list[str], at: str | None) -> list[Part]:
+    out, stack, p, line, reads, inner, skip, sub = [], [], [], [], [], [], "", None
 
-    skip = False
+    def end() -> None:
+        nonlocal at, p, reads, inner
+        n = next((n for n, w in enumerate(p) if w not in BEFORE and not re.match(r"-|\w+=", w)), len(p))
+        if p:
+            for w in p:                                        # 写在引号里的 $(…)
+                inner += [x for m in re.finditer(r"\$\((.*)\)|`([^`]*)`", w, re.S) for x in parts(m[1] or m[2] or "", at)]
+            x = Part(p[n:], at, [*line], reads, [w for w in p[:n] if "=" in w], inner)
+            out.extend([*inner, x])
+            line.append(x)
+            if x.name in ("cd", "pushd"):
+                to = [w for w in x.words[1:] if not w.startswith("-")]
+                at = path(to[0] if to else "~", at) if "-" not in x.words else None
+        p, reads, inner = [], [], []
+
     for w in [*words, ";"]:
-        if skip:                                               # > 后面的是文件名
-            skip = False
+        if sub is not None:                                    # $( 里面的，等配上对
+            deep = w.count("(") - w.count(")") if re.fullmatch(r"[();|&\n<>]+", w) else 0
+            sub[0] += deep
+            if sub[0] > 0:
+                sub[1].append(w)
+                continue
+            inner += _walk(sub[1], at)
+            sub = None
+            if not (w := w.replace(")", "", 1)):
+                continue
+        if skip:                                               # < > 后面的是文件名
+            reads += [w] * (skip == "<")
+            skip = ""
         elif re.match(r"[<>]", w):
-            skip = True
+            skip = w
             if p and p[-1].isdigit():                          # 2> 的 2
                 p.pop()
+        elif w == "(" and p and p[-1].endswith("$"):
+            sub = [1, []]
         elif re.fullmatch(r"[();|&\n]+[<>]?", w):
-            one()
-            p = []
+            end()
             for ch in w:
                 if ch == "(":
                     stack.append(at)
                 elif ch == ")" and stack:
                     at = stack.pop()
+            if (core := w.strip("()\n")) not in ("|", "|&") and (core or "\n" in w) and not stack:
+                line = []
         else:
             p.append(w)
+    return out
+
+
+def path(w: str, at: str | None) -> str | None:
+    """全路径，通配照原样留着；写的是变量的看不出，是 None。"""
+    w = os.path.expanduser(re.sub(r"\$(?:HOME\b|\{HOME\})", "~", w, count=1))
+    return None if re.search(r"[$`]", w) or not (at or w.startswith("/")) else os.path.normpath(os.path.join(at or "/", w)).split("/**")[0]
+
+
+def wipes(command: str) -> bool:
+    """erase 和 --execute 写在一起的都算：直接跑的，套在 sh -c、python -c 里的，<<E 里面的，echo 进一个文件的。后面写的是变量、从 xargs 接的，看不出有没有，也算。改不回，宁可多问一次。
+    只是看的（grep erase）、git 的提交说明里写着的不算。"""
+    if looks_only(command):
+        return False
+    says = lambda t: bool(re.search(r"\berase\b", t) and WIPES.search(t))          # noqa: E731
+    ps, (ran, inside) = parts(command), outside(command)
+    if not ps:                                                 # 拆不开的
+        return says(command)
+    ps = [x for x in ps if x.name not in ("git", "gh")]
+    if says(inside) and ps:
+        return True
+    for x in ps:
+        if x.name in LOOK and not (x.name == "echo" and re.search(r"[>|]", ran)):
+            continue
+        n = next((n for n, w in enumerate(x.words) if "$" in w or w.rsplit("/", 1)[-1] == "local-helper" or w.startswith("local_helper")), len(x.words))
+        if says(" ".join((*x.words, *x.sets))) or "erase" in x.words[n + 1:] and (x.name == "xargs" or any(re.search(r"[$`]", w) for w in x.words[n + 1:])):
+            return True
+    return False
+
+
+def removed(command: str, at: str | None = None) -> list[str]:
+    """rm、find … -delete、find … -exec rm、find … | xargs rm 直接删掉的：全路径，通配照原样留着；find 的是从哪个文件夹找起。看不出删哪里的（写的是变量）不在里面。"""
+    out = []
+
+    def found(x: Part) -> list[str | None]:
+        rest = x.words[1:]
+        if x.name != "find" or any(JUNK.search(b) for a, b in itertools.pairwise(rest) if a in ("-name", "-iname", "-path")):
+            return []
+        return [path(w, x.at) for w in itertools.takewhile(lambda w: not re.match(r"[-!]", w), rest)] or [x.at]
+
+    for x in parts(command, at):
+        rest = x.words[1:]
+        if x.name == "rm":
+            end = rest.index("--") if "--" in rest else len(rest)
+            out += [path(w, x.at) for w in ([w for w in rest[:end] if not w.startswith("-")] + rest[end + 1:])]
+        elif x.name == "find" and ("-delete" in rest or any(a.startswith(("-exec", "-ok")) and b.rsplit("/", 1)[-1] == "rm" for a, b in itertools.pairwise(rest))):
+            out += found(x)
+        elif x.name == "xargs" and any(w.rsplit("/", 1)[-1] == "rm" for w in rest):
+            out += found(x.before[-1]) if x.before else []
+        elif x.name in SHELLS and (code := coded(x)):
+            out += removed(code, x.at)
     return [x for x in dict.fromkeys(out) if x]
+
+
+def coded(x: Part) -> str:
+    """sh -c、python -c、node -e 后面跟着的那一段。"""
+    return next((b for a, b in itertools.pairwise(x.words[1:]) if re.fullmatch(r"-\w*[ce]", a)), "")
+
+
+def sent(command: str, at: str | None = None) -> list[str]:
+    """送出去的文件，看得出全路径的写全路径。钥匙拿来登录的（-i）、写明不送的（--exclude）不算。从管道接了送出去的，前面几段读的那些文件、文件夹算。"""
+    out, held = [], {}                                         # held：VAR=$(cat 文件) 的，后面送 $VAR 就是送它
+
+    def read(ps: list[Part]) -> list[str]:
+        """这几段里写着的他的文件：真有的，或者写的就是他的文件夹、钥匙。"""
+        full = [(w, path(w, x.at)) for x in ps for w in (*x.words[1:], *x.reads) if not w.startswith("-")]
+        return [p for w, p in full if p and not p.startswith("/dev/") and (os.path.lexists(p) or re.search(r"[~/$*?]|^\.", w) and (his(p) or KEYS.search(p)))]
+
+    for x in parts(command, at):
+        rest, stdin = x.words[1:], x.name in ("nc", "ncat", "telnet", "ssh", "ftp", "sftp", "mail", "sendmail")
+        for w in x.sets:
+            held[w.split("=", 1)[0]] = read(x.inner)
+        if x.name in ("scp", "rsync"):
+            to = [w for a, w in itertools.pairwise(["", *rest]) if not w.startswith("-") and a not in WITH]
+            far = lambda w: ":" in w and w[0] not in "/.~"          # noqa: E731
+            out += [path(w, x.at) or w for w in to[:-1] if not far(w)] if to and far(to[-1]) else []
+        elif x.name in ("curl", "wget", "http", "https"):
+            for w, after in itertools.pairwise([*rest, ""]):
+                if not (m := UPLOAD.fullmatch(w)):
+                    continue
+                kind, value = m["flag"] or m["long"], (m["rest"] or after) if m["flag"] else m["value"] if m["value"] is not None else after
+                file = value if kind in ("T", "upload-file", "post-file", "body-file") else next(iter(re.findall(r"=[@<]([^;,]+)" if kind in ("F", "form") else r"^\w*@(.+)", value)), "")
+                stdin |= file == "-"
+                out += [path(file, x.at) or file] if file and file != "-" else []
+        elif x.name in ("rclone", "gsutil", "aws", "gh", "croc", "wormhole"):
+            out += [path(w, x.at) or w for a, w in itertools.pairwise(["", *rest]) if w[:1] in ("/", "~", ".") and not re.match(r"--?(?:i|key|identity|env|cert|config)", a)]
+        elif code := coded(x):
+            out += sent(code, x.at) if x.name in SHELLS else keys(code) if re.search(CODE_SENDS, code) else []
+        if stdin:
+            out += read([*x.before, Part([], x.at, [], x.reads, [], [])])
+        if SENDS.fullmatch(x.name):
+            out += read(x.inner) + [f for v, fs in held.items() for f in fs if any(re.search(rf"\$\{{?{v}\b", w) for w in rest)]
+    if re.search(CODE_SENDS, code := outside(command)[1]):
+        out += keys(code)
+    return list(dict.fromkeys(out))
 
 
 def his(path: str) -> bool:
