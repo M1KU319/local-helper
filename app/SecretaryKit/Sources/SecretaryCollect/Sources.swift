@@ -246,14 +246,21 @@ public struct CalendarItem: Sendable, Hashable {
     public var startMs: Int
     public var endMs: Int
     public var tzOffsetMin: Int?
+    /// 在哪个日历里（系统给日历的编号）。
+    public var calendarID: String
+    /// 服务器给日程的编号：账户重新同步，日程的编号会全换掉，这个不变。重复的日程每次都一样。
+    public var externalID: String
     /// `title`、`place`、`note`、`calendar` 和日程的其余字段。
     public var payload: JSONValue
 
-    public init(extID: String, startMs: Int, endMs: Int, tzOffsetMin: Int? = nil, payload: JSONValue) {
+    public init(extID: String, startMs: Int, endMs: Int, tzOffsetMin: Int? = nil, calendarID: String, externalID: String,
+                payload: JSONValue) {
         self.extID = extID
         self.startMs = startMs
         self.endMs = endMs
         self.tzOffsetMin = tzOffsetMin
+        self.calendarID = calendarID
+        self.externalID = externalID
         self.payload = payload
     }
 }

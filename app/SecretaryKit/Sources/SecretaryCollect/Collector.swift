@@ -37,6 +37,8 @@ public actor Collector {
     static let motionKeepMs = 7 * 24 * 3_600_000
     /// 日历从 1970 年扫到 4 年以后。
     static let calendarAheadMs = 4 * 366 * 24 * 3_600_000
+    /// 过完不到这么久的日程，手机一定还留着：设置里日历的“同步”最短是往前 2 周，少算一天。
+    static let calendarKeepMs = 13 * 24 * 3_600_000
 
     public nonisolated let outbox: Outbox
     public nonisolated let voice: VoiceStore
@@ -48,7 +50,7 @@ public actor Collector {
     let stateURL, calendarURL, trackURL: URL
 
     var state: CollectState
-    /// 日历上次扫到的：`ext_id` → 指纹和开始时间。
+    /// 日历扫到过的（删了的不在里面，`collectCalendar`）：`ext_id` → 指纹、时间、在哪个日历里。
     var seen: [String: CalendarSeen]
     /// 还没装成一块的定位点：第一个的时间、有几个。
     var trackFirstMs: Int?
@@ -220,25 +222,40 @@ public actor Collector {
         state.motionStarts = all.map(\.startMs)
     }
 
-    /// 日历：全扫一遍，和上次的比。新的、改了的送一版；不见了的送一条 `gone`。
+    /// 日历：全扫一遍，和上次的比。新的、改了的送一版；不见了的：
+    /// - 还没过完：送一条 `gone`，以后的事跟着手机走（删了，或者那个账户从手机上退出了）；
+    /// - 同一个日程这次以别的编号在（账户重新同步、重复的日程改了时间）：原来那一条送 `gone`；
+    /// - 过完了：是真的有过的事，知道是删掉的才送 `gone`：手机一定还留着这么近的，它那个日历里别的日程也还在。
+    ///   说不准的（手机只同步往前一段，账户退出了）不送，接着记着，下次再比。
     ///
     /// 要送的编号先记进 `calendar.json`（指纹留空，下次一定再送），再写发件箱，最后补上指纹：断在哪一步，下次都认得出
     /// 它送出去过。不然断在发件箱写好、编号没记下的时候，这个日程又恰好删了，Mac 上那条就再也没人去掉。
     func collectCalendar() async throws {
         guard let calendar = sources.calendar, await calendar.authorization() == .allowed else { return }
-        let items = try await calendar.events(fromMs: 0, toMs: now() + Self.calendarAheadMs), t = try stamp()
+        let today = now(), items = try await calendar.events(fromMs: 0, toMs: today + Self.calendarAheadMs), t = try stamp()
+        let calendars = Set(items.map(\.calendarID)), events = Set(items.map(\.externalID))
         var records: [CollectRecord] = [], next: [String: CalendarSeen] = [:]
         for item in items {
             let record = Mapping.event(item, capturedMs: t)
             let fp = try Mapping.fingerprint(record)
-            next[item.extID] = CalendarSeen(fingerprint: fp, startMs: item.startMs)
+            next[item.extID] = CalendarSeen(item, fingerprint: fp)
             if seen[item.extID]?.fingerprint != fp { records.append(record) }
         }
         for (id, old) in seen.sorted(by: { $0.key < $1.key }) where next[id] == nil {
-            records.append(Mapping.eventGone(extID: id, startMs: old.startMs, capturedMs: t))
+            if old.endMs > today || events.contains(old.externalID)
+                || (old.endMs > today - Self.calendarKeepMs && calendars.contains(old.calendarID)) {
+                records.append(Mapping.eventGone(extID: id, startMs: old.startMs, capturedMs: t))
+            } else {
+                next[id] = old
+            }
         }
         guard !records.isEmpty else { return }
-        try remember(records.reduce(into: seen) { $0[$1.extID] = CalendarSeen(fingerprint: "", startMs: $1.tEventMs) })
+        var sending = seen
+        for r in records {
+            sending[r.extID] = next[r.extID] ?? seen[r.extID]
+            sending[r.extID]!.fingerprint = ""
+        }
+        try remember(sending)
         try add(records, .calendar)
         try remember(next)
     }
@@ -1014,9 +1031,16 @@ struct CollectState: Codable {
     var broken: [String]?
 }
 
+/// 日历上次扫到的一个日程：送过的那一版的指纹（空的是正要送），和认“不见了是不是删了”要用的几样。
 struct CalendarSeen: Codable, Hashable {
     var fingerprint: String
-    var startMs: Int
+    var startMs, endMs: Int
+    var calendarID, externalID: String
+
+    init(_ e: CalendarItem, fingerprint: String) {
+        self.fingerprint = fingerprint
+        (startMs, endMs, calendarID, externalID) = (e.startMs, e.endMs, e.calendarID, e.externalID)
+    }
 }
 
 /// 给界面看的。

@@ -173,9 +173,12 @@ public actor FakeCalendar: CalendarSource {
         return found
     }
 
-    public static func event(_ id: String, _ title: String, atMs: Int, minutes: Int = 60, place: String = "") -> CalendarItem {
-        CalendarItem(extID: id, startMs: atMs, endMs: atMs + minutes * 60_000, tzOffsetMin: 0,
-                     payload: ["title": .string(title), "place": .string(place), "note": "", "calendar": "工作"])
+    /// `external` 是服务器给的编号，不写就是编号自己。
+    public static func event(_ id: String, _ title: String, atMs: Int, minutes: Int = 60, place: String = "", calendar: String = "工作",
+                             external: String? = nil) -> CalendarItem {
+        CalendarItem(extID: id, startMs: atMs, endMs: atMs + minutes * 60_000, tzOffsetMin: 0, calendarID: calendar,
+                     externalID: external ?? id,
+                     payload: ["title": .string(title), "place": .string(place), "note": "", "calendar": .string(calendar)])
     }
 }
 
