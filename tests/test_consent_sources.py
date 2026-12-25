@@ -474,9 +474,9 @@ def test_what_the_check_list_made_it_say(lh, env, tmp_path):             # noqa:
     c = lh.client()
     chat(lh, c, uid(), SAID)
     env.project()
-    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每小时：有什么事该跟进了\n"))
+    (tmp_path / "检查清单.md").write_text(TEMPLATE.replace("## 清单\n", "## 清单\n\n- 每天：有什么事该跟进了\n"))
     lh.local.keywords = [WORD]
-    lh.local.answers[CHECK] = lambda prompt: {"tell": True, "message": "你和青栎公司谈跳槽的事还没有下文，要不要问问？", "alert": "有件事该跟进"}
+    lh.local.answers[CHECK] = lambda prompt: {"tell": WORD in prompt, "message": "你和青栎公司谈跳槽的事还没有下文，要不要问问？" if WORD in prompt else "", "alert": "有件事该跟进" if WORD in prompt else ""}
     lh.local.answers["改写"] = lambda prompt: {"materials": [x for x in prompt.splitlines() if WORD in x][:3], "question": "有什么事该跟进了", "entities": []}
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0))
     lh.now = None
