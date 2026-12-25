@@ -1905,7 +1905,7 @@ def test_long_messages_still_fit_the_model(lh, env):
     assert "我妹下个月搬家" in p and p.count("字没列") == 3 and p.count("- 头编") == 3 and p.count("编尾") == 3 and len(p) < 13_000 + len(followups.INFER)
     inferred(env, "搬家怎么样了", datetime.now().astimezone() - timedelta(minutes=5), conv)
     lh.local.answers[FOLLOWUP] = {"done": False, "message": "搬家怎么样了？", "alert": "搬家"}
-    lh.beat()
+    lh.beat((datetime.now().astimezone() + timedelta(days=1)).replace(hour=10))                # 允许的时段里：晚上跑也一样
     (p,) = lh.local.asked(FOLLOWUP)
     assert "我妹下个月搬家" in p and p.count("字没列") == 2 and len(p) < len(long) + 13_000 + len(followups.FOLLOWUP)
 
