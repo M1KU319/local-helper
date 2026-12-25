@@ -866,7 +866,8 @@ class Fix:
         if p["origin"] != "inferred" or "due_ms" not in change:
             return ""
         due = datetime.fromtimestamp(change["due_ms"] / 1000, now.tzinfo)
-        windows = [heartbeat.limits(self.app, due.date() + timedelta(days=n)).window for n in range(8)]          # 哪几天的时段可以不一样
+        days = [heartbeat.limits(self.app, due.date() + timedelta(days=n)) for n in range(8)]          # 哪几天的时段可以不一样；一条都不主动说的那天，哪个钟点都不行
+        windows = [x.window if x.daily else (0, 0) for x in days]
         if rules.within(windows[0], due.hour):
             return ""
         at = next((t for n, (a, b) in enumerate(windows) if a != b and (t := (due + timedelta(days=n)).replace(hour=a, minute=0, second=0, microsecond=0)) > due), None)

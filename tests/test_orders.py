@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from local_helper.secretary import REMINDER, asked, correct, ledger, retime, when
+from local_helper.secretary import REMINDER, asked, correct, ledger, retime, rules, when
 
 LONDON = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 24, 10, 0, tzinfo=LONDON)       # 星期四
@@ -73,7 +73,7 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
         return f"问：{no}"
     p = t["p"]
     try:
-        new, scope, on = correct.change_of(p, ch, text, NOW, {}, p, NOW, found, correct.beside(t, sees))
+        new, scope, on = correct.change_of(p, ch, text, NOW, rules.clocks([]), p, NOW, found, correct.beside(t, sees))
     except retime.Unclear as e:
         return f"问：{e}"
     if "text" in new:

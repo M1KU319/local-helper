@@ -186,13 +186,13 @@ def test_not_on_its_own_any_more(lh, env):  # noqa: F811
     conv = uid()
     note = turn(lh, conv, 1, "以后别主动找我", remember=True, heard=[])
     assert active(heads(env)) == ["以后别主动找我"] and "以后不主动找你，也不响；你自己定的提醒照常" in note
-    assert heartbeat.limits(lh.app).daily == 0 and heartbeat.left(lh.app, lh.app.now(), 0) == 0
+    assert heartbeat.limits(lh.app, lh.app.now().date()).daily == 0 and heartbeat.left(lh.app, lh.app.now(), 0) == 0
     c = lh.client()
     c.push_token("ab" * 32)
     lh.app.failed("x", "向量模型停了。", since=None, seen=set())
     assert len(proactive(env)) == 1 and lh.apns.got == []
     turn(lh, conv, 2, "可以主动找我了", heard=[])
-    assert heartbeat.limits(lh.app).daily == heartbeat.DAILY and active(heads(env)) == ["可以主动找我了"]
+    assert heartbeat.limits(lh.app, lh.app.now().date()).daily == heartbeat.DAILY and active(heads(env)) == ["可以主动找我了"]
 
 
 @pytest.mark.parametrize("found", [[fact("车停在 C4", "其他")], [habit("把车挪到 C4")]])

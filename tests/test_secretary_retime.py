@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from local_helper.secretary import correct, ledger, retime, when
+from local_helper.secretary import correct, ledger, retime, rules, when
 
 ZONE = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZONE)
@@ -353,5 +353,5 @@ def test_the_way_in_a_name_or_in_the_other_change_does_not_count():
         {"target": "r1", "action": "retime", "what": None, "when": w, "which": "这次", "once": True, "reason": None} for w in ("周五", "提前半小时")]
     q = MEET
     for ch in found:
-        q = {**q, **correct.change_of(q, ch, text, NOW, {}, found=found)[0]}
+        q = {**q, **correct.change_of(q, ch, text, NOW, rules.clocks([]), found=found)[0]}
     assert times(q, 2) == "12-11 13:30、12-17 14:00"
