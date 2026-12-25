@@ -34,7 +34,7 @@ from local_helper import auth
 from local_helper.cloud import Cloud
 from local_helper.config import Settings
 from local_helper.projections import Ctx
-from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, pairing, server, wire
+from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, pairing, server, told, wire
 from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
@@ -656,7 +656,7 @@ def test_message_stream(lh):
     assert "".join(e["text"] for e in evs if e["type"] == "delta") == "你好，我很好。"
     # 总账：chat.conversation、chat.message（记在发的设备名下），gateway.turn（秘书网关写的）
     lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'"))        # 答完以后那几样都跑过了
-    assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary'") == [
+    assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary' AND kind <> 'audit.told'") == [
         "chat.conversation", "chat.message", "audit.inferred"]          # 平常的问答：不摘提醒，答完找一次跟进（没找到）
     assert lh.local.asked(ASKED) == [] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     assert lh.scalar("SELECT device_id FROM records WHERE kind = 'chat.message'") == c.device_id
@@ -770,7 +770,7 @@ def test_a_turn_that_fails_after_he_left_is_told(lh, env):
     lh.local.down = True                                            # 连本机模型也用不了
     gate.set()
     push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])
-    assert (push["type"], push["conversation_id"], push["message_id"], push["body"]) == ("answer", conv, f"{conv}/1", server.UNANSWERED)
+    assert (push["type"], push["conversation_id"], push["message_id"], push["body"]) == ("answer", conv, f"{conv}/1", told.UNANSWERED)
     lh.local.down = False
     conv, gate = uid(), threading.Event()
     lh.cloud.answers.append(["半句", gate, "后半句"])
@@ -799,7 +799,7 @@ def test_a_turn_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, back):
             time.sleep(1.5)
             assert again.apns.got == []
         else:
-            assert c.open_push(again.wait(lambda: again.apns.got)[0]["body"])["body"] == server.UNANSWERED
+            assert c.open_push(again.wait(lambda: again.apns.got)[0]["body"])["body"] == told.UNANSWERED
     finally:
         again.stop()
 
@@ -897,7 +897,7 @@ def test_no_model_at_all_is_reported_and_nothing_is_written(lh):
         list(c.send(uid(), uid(), "你好"))
     assert (e.value.status, e.value.body["error"]) == (503, "unavailable")
     assert "LOCAL_HELPER_VISION_URL" in e.value.body["detail"]
-    assert lh.scalar("SELECT count(*) FROM records WHERE source_id IN ('secretary', 'mac:gateway')") == 0
+    assert lh.scalar("SELECT count(*) FROM records WHERE source_id IN ('secretary', 'mac:gateway') AND kind <> 'audit.told'") == 0
 
 
 def test_interrupted_turns_are_closed_on_restart(lh, env, tmp_path):

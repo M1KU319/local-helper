@@ -36,6 +36,7 @@
   reopen()  没发成（云端出错、点了以后又收回了、答到一半入口重启）：卡片回到可以点的样子，写明上次没做成。这一轮用到的东西彻底删了：
             再点也不会发，卡片不回去，只写明为什么
   restarted()  入口启动时（recover 的事务里）：上次点了、还没答完的，记成 interrupted、reopen()。不替他补发
+  untold()     入口启动时，restarted 以后：点过的、结果还没告诉他的那几轮
 授权不写在记住的事那两个文件里。打开授权以前先读回那两个文件（_opening），读回了就照总账重写它们（memory.publish）：写不成另外告诉他，
 授权已经记成了；总账没写成，什么都不算。
 """
@@ -74,6 +75,7 @@ ONCE, ALWAYS, NEVER = "once", "always", "never"
 ANSWERS = tuple(decisions.CLOUD_ANSWERS)
 TRIES = 3                   # 备忘里、办事时说的一段，问本机模型没问成：当场再问，一共几次
 QUESTION = "这个问题要把你的{topics}信息发给云端的大模型（名字换成代号），它答得更好。发吗？"
+NOT_RESENT = "你点了发的那一轮没重答成，现在还是本机的回答。打开看看。"          # 点了发、没重答成：推送的那一句，Mac 上弹出来的也是
 SPOKEN = {"line": "你写了一句说到发不发出去的话", "talk": "你在对话里说到发不发云端", "memo": "你在口述备忘里说到发不发云端",
           "errand": "你办事的时候说到发不发云端", "check": "你在检查清单里写到发不发云端", "typed": "你打的一句话里说到发不发云端"}
 
@@ -995,12 +997,12 @@ def after(app, conversation: str, turn: int) -> str | None:
 
 
 def _card(conn: Connection, q: dict, note: str, t: int) -> list[dict]:
-    """卡片上的那句话改成：问的话，加上 note（上次怎么没发成）。和现在一样的不写。"""
+    """卡片上的那句话改成：问的话，加上 note（上次怎么没发成）；摘要（通知上写的）跟着说没重答成。和现在一样的不写。"""
     r = ledger.head(conn, PROACTIVE, q["message_id"])
     text = QUESTION.format(topics=sensitive.names(q["topics"])) + note
     if r["payload"]["text"] == text:
         return []
-    return [ledger.record(PROACTIVE, q["message_id"], {**r["payload"], "text": text, "summary": text[:60],
+    return [ledger.record(PROACTIVE, q["message_id"], {**r["payload"], "text": text, "summary": NOT_RESENT if note else text[:60],
                                                        "created_ms": r["payload"].get("created_ms") or ledger.ms(r["t_event"])}, t)]
 
 
@@ -1054,27 +1056,28 @@ def answer(app, lid: str, how: str, seen: str, device_id: str) -> dict:
 
 # ───────────── 没发成 ─────────────
 
-def reopen(app, conn: Connection, lid: str) -> None:
+def reopen(app, conn: Connection, lid: str) -> bool:
     """点了发、没发成（调用方在事务里、拿着收件的锁）：卡片回到可以点的样子，写明上次没做成。因为里面还有没开着的
     别的类才没发的：卡片把那几类也写上一起问，他再点就是连它们一起点的。用到的东西彻底删了、再点也不会发的（gone）：只写明为什么。
-    这一轮已经有云端的回答、卡片已经删了：不动。"""
+    这一轮已经有云端的回答、卡片已经删了：不动。返回能不能再点。"""
     rows = questions(conn, lid)
     if not rows or rows[0]["payload"]["status"] not in (ONCE, ALWAYS):
-        return
+        return False
     q = rows[0]["payload"]
     p, t = ledger.turn_head(conn, q["conversation_id"], q["turn"])["payload"], ledger.now_ms()
     if p["answered_by"] == "cloud":
-        return
+        return False
     resent = p.get("resent") or {}
     if resent.get("state") == "gone":
         if card := _card(conn, q, f"\n没有重答：{resent['why']}。", t):
             ledger.append(conn, app.ctx.blobs, SERVER, card, app.s.max_batch_bytes)
-        return
+        return False
     back = resent.get("back", [])
     q = {**q, "topics": [k for k in TOPICS if k in q["topics"] or k in back]}
     note = f"\n上次点了“{decisions.CLOUD_ANSWERS[q['status']]}”，没做成：{lost(p.get('resent'))}。这一轮现在是本机的回答，要发再点一次。"
     ledger.append(conn, app.ctx.blobs, SERVER, [*_card(conn, q, note, t), ledger.record(LEARN, lid, {
         **q, "status": "asked", "answered": None, "line": "、".join(TOPICS[k] for k in q["topics"])}, t)], app.s.max_batch_bytes)
+    return True
 
 
 def lost(resent: dict | None) -> str:
@@ -1096,7 +1099,7 @@ def lost(resent: dict | None) -> str:
 def restarted(app, conn: Connection) -> int:
     """入口启动时（recover，调用方在事务里、拿着收件的锁）：上次点了发、没答完的，那一轮记成 interrupted，卡片回到可以点的样子。什么都不发。
     两样都看：写着 sending 的每一轮（卡片可能单独删了）；点过了、连 sending 都没写成的卡片（那一轮的最后一版比点的那一下早）。
-    返回断在半路的有几轮。"""
+    返回几张卡片回到了可以点的样子。"""
     def cut(h: dict, resent: dict) -> None:
         p = {**h["payload"], "resent": {**resent, "state": "interrupted"}}
         ledger.append(conn, app.ctx.blobs, GATEWAY, [ledger.record(TURN, h["ext_id"], p, ledger.ms(h["t_event"]), source=GW_SOURCE)],
@@ -1107,7 +1110,7 @@ def restarted(app, conn: Connection) -> int:
         (GW_SOURCE, TURN, GATEWAY)).fetchall()
     for h in halfway:
         cut(h, h["payload"]["resent"])
-    n = len(halfway)
+    again = 0
     for r in questions(conn):
         q = r["payload"]
         if q["status"] not in (ONCE, ALWAYS):
@@ -1117,6 +1120,5 @@ def restarted(app, conn: Connection) -> int:
             continue
         if h["seq"] < r["seq"]:
             cut(h, {"by": q["status"], "learn_id": r["ext_id"]})
-            n += 1
-        reopen(app, conn, r["ext_id"])
-    return n
+        again += reopen(app, conn, r["ext_id"])
+    return again

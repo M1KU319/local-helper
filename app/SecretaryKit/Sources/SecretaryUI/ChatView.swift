@@ -215,7 +215,7 @@ struct ProactiveCard: View {
         case "cloud": ("发不发给云端，问你一句", "lock.shield", .blue)
         case "name": ("是不是你的隐私，问你一句", "lock.shield", .blue)
         case "memo": ("从你的口述备忘里", "mic", .indigo)
-        case "made": ("没答完，要办的已经办了", "checkmark.circle", .teal)
+        case "made": ("没答完，已经办了的", "checkmark.circle", .teal)
         case "weekly": ("上周我替你定的", "chart.bar", .indigo)
         case "job_failed": ("后台出了问题", "exclamationmark.triangle.fill", .red)
         default: ("秘书主动发来", "bell.badge.fill", .orange)

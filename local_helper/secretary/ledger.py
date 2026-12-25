@@ -125,7 +125,8 @@ def message_obj(r: dict) -> dict:
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "place": r["place"], "role": "assistant",
             "proactive": True, "text": p["text"], "created_ms": p.get("created_ms") or ms(r["t_event"]), "device_id": None,
             "turn": None, "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p),
-            "learn_id": p.get("learn_id"), "fixed_ms": p.get("fixed_ms")}      # 改过的（outages.py）带着头一次说的时刻
+            "learn_id": p.get("learn_id"), "fixed_ms": p.get("fixed_ms"),      # 改过的（outages.py）带着头一次说的时刻
+            "quiet": p.get("quiet", False)}
 
 
 def memo_obj(p: dict) -> dict | None:

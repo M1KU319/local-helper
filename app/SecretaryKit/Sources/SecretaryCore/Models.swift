@@ -57,6 +57,8 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var learnID: String?
     /// 后台的毛病（`reason: "job_failed"`）什么时候好的：Mac 把同一条改成好了的。还没好、没有“好了”这一说的为 nil。
     public var fixedMs: Int?
+    /// 同一件事另有一条会告诉你（没答完的那一轮、没重答成的那张卡片）：这一条自己不弹，还是算未读。
+    public var quiet: Bool?
     /// 它第一次写下的位置：同一条改写了（重新答了、擦掉了几个字、毛病好了），`seq` 变大，这个不变。排在哪照它。
     /// 和 `seq` 一样，Mac 还没收下的没有。
     public var place: Int?
@@ -66,7 +68,7 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     var textSeq: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, role, proactive, text, turn, reason, memo, place, tz
+        case id, seq, role, proactive, text, turn, reason, memo, quiet, place, tz
         case textSeq = "text_seq"
         case conversationID = "conversation_id"
         case createdMs = "created_ms"

@@ -126,6 +126,7 @@ BY_KIND = {
     "audit.asked": "跟着那一轮", "audit.inferred": "跟着那一轮",
     "audit.remember": "跟着那一轮；记下、换掉、又说了一遍的只有编号，靠它找到备注里写着它们的那几轮（erase._noted）",
     "audit.correct": "跟着那一轮；留着的只留编号（erase._scrub）",
+    "audit.told": "跟着那一轮；只有编号",
     "audit.typed": "他打的一句说没说别往外说：不擦，只有编号和答案；那一条删了，出自它的当没认过（consent._judged）。检查清单上的一行里抄着那几个字："
                    "不限来源的时间窗碰到它的一版，每一版、看它的每一次一起删（erase._line_checks）",
     "audit.followup": "跟着那条提醒", "audit.memo": "跟着备忘",
