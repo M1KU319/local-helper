@@ -113,6 +113,7 @@ from pathlib import Path
 DSN = "postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_e2e"
 os.environ["LOCAL_HELPER_TEST_DSN"] = DSN       # 联调只用这一个库，不看终端里设的
 
+import basalt  # noqa: E402
 import testdb  # noqa: E402
 from private import private  # noqa: E402
 
@@ -283,12 +284,16 @@ def stream(h: BaseHTTPRequestHandler, pieces: list[str], pace: float, usage: dic
 class Local(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/v1/status":
-            self.reply({"loaded": True, "model": "fake-local", "loading": False, "swap": None, "activity": {"in_flight": 0}})
+            self.reply(basalt.status("fake-local"))
+        elif self.path == "/v1/models":
+            self.reply({"data": [{"id": "fake-local"}]})
         else:
             self.send_error(404)
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/tokenize":
+            return self.reply({"tokens": list(range(len(body["content"])))})
         prompt = body["messages"][0]["content"][-1]["text"]
         if "你在帮一个人记下他要你到点提醒的事" in prompt:          # 摘提醒（secretary/asked.py）
             text = prompt.split("他这条消息：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
@@ -413,11 +418,11 @@ class Local(BaseHTTPRequestHandler):
             if k in ans:
                 ans[k] = [{**x, "after": "没有"} for x in ans[k]]
         text, usage = json.dumps(ans, ensure_ascii=False), {"prompt_tokens": len(prompt), "completion_tokens": 40}
-        if body.get("stream"):                                       # 只在本机答：回答以前的几项一块给，回答和云端一样慢慢写
+        if '"answer": "' in text:                                    # 只在本机答：回答以前的几项一块给，回答和云端一样慢慢写
             head, tail = text.split('"answer": "', 1)
             stream(self, [head + '"answer": "', *cut(tail)], 0.8 if "慢" in question else 0.15, usage)
         else:
-            self.reply({"choices": [{"message": {"content": text}}], "usage": usage})
+            stream(self, [text], 0, usage)
 
     def reply(self, obj: dict) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode()

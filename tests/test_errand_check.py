@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_errand import ERRAND, POST, SITE, T, Inbox, Model, Run, empty, grounds, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
+from test_errand import ERRAND, POST, SITE, T, Inbox, Model, Run, empty, grounds, inbox, inside  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
 
 URL = f"https://{SITE}/apply"
 DAY = 1766448000000                                                 # 2025-12-23
@@ -392,9 +392,9 @@ def test_judgements_that_stay_bad_mean_you_look(run: Run) -> None:
     form(run)
     submit(run)
     say = run.finish()["systemMessage"]
-    assert say.startswith("要你看：递表城市选上海（没查成）；家里那台电脑上的模型答得不对，这次没查成，你自己看一眼\n") and say.count("没查成，你自己看") == 1
+    assert say.startswith("要你看：递表城市选上海（没查成）；家里那台电脑上的模型答了，答得不能用，这次没查成：你自己看一眼，要再查就说一句\n") and say.count("你自己看") == 1
     v = kept(run)
-    assert v["verdict"] == "要你看" and v["judge"]["failed"] and v["judge"]["errors"] == [["回答不是一个 JSON 对象"]] + [["r6 引的「广州」在 o4 里没有，照抄那里面的字"]] * 2
+    assert v["verdict"] == "要你看" and v["judge"]["failed"] == "家里那台电脑上的模型答了，答得不能用" and v["judge"]["errors"] == [["回答不是一个 JSON 对象"]] + [["r6 引的「广州」在 o4 里没有，照抄那里面的字"]] * 2
 
 
 def test_model_down_means_you_look_and_it_tries_again(run: Run) -> None:
@@ -403,8 +403,8 @@ def test_model_down_means_you_look_and_it_tries_again(run: Run) -> None:
     form(run)
     submit(run)
     say = run.finish()["systemMessage"]
-    assert say.startswith("要你看：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句\n") and sum(SPLIT in p for p in Model.prompts) == 1 and not any(REPORT in p or ASK in p for p in Model.prompts)                      # 要求没拆成，不是没有要求；头一次没回话，后面的都不叫
-    assert got("errand.needs")[-1]["payload"]["error"].startswith("本机模型连不上：")
+    assert say.startswith("要你看：") and "家里那台电脑上的模型出错了（模型返回 503），这次没查成：你自己看一眼，要再查就说一句" in say.splitlines()[0] and sum(SPLIT in p for p in Model.prompts) == 1 and not any(REPORT in p or ASK in p for p in Model.prompts)                      # 要求没拆成，不是没有要求；头一次就出错了，后面的都不叫
+    assert got("errand.needs")[-1]["payload"]["error"].startswith("家里那台电脑上的模型出错了（模型返回 503）〔")
     Model.down = False
     assert run.finish(prompt_id="s########1")["systemMessage"].startswith("办完了。")            # 下一轮再拆
     assert [r["payload"]["verdict"] for r in got("errand.verdict")] == ["要你看", "办完了"]
@@ -423,11 +423,12 @@ def test_judge_down_is_tried_again_next_round(run: Run) -> None:
     form(run)
     submit(run)
     say = run.finish()["systemMessage"].splitlines()[0]
-    assert say == "要你看：出发日期是 2027 年 3 月 1 日（没查成）；递表城市选上海（没查成）；家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"
+    assert say == "要你看：出发日期是 2027 年 3 月 1 日（没查成）；递表城市选上海（没查成）；家里那台电脑上的模型出错了（模型返回 503），这次没查成：你自己看一眼，要再查就说一句"
+    assert "没查成，不是没办到，也不是办到了。隔一会儿再来 check 一次" in run.rows("checked.jsonl")[-1]["back"]
     Model.down = False
+    assert run.finish()["systemMessage"].startswith("办完了。") and len(tried) == 2                       # 上一次没查成的，什么都没变也再查
     run.finish()
-    assert len(tried) == 1                                                                            # 同一轮、什么都没变的再叫 check，回上一次的
-    assert run.finish(prompt_id="s########1")["systemMessage"].startswith("办完了。") and len(tried) == 2                 # 什么都没变，下一轮也再判
+    assert len(tried) == 2                                                                            # 查成了、什么都没变的再叫 check，回上一次的
     assert [r["payload"]["verdict"] for r in got("errand.verdict")] == ["要你看", "办完了"]
 
 
@@ -597,7 +598,7 @@ def test_an_empty_schema_answer_from_the_model(run: Run) -> None:
     run.hook("UserPromptSubmit", prompt="顺便看一下面签时间", submitted_prompt="顺便看一下面签时间", prompt_id="s########1")
     Model.answer = answers({"requirements": []}, needs=["看一下面签时间"])
     say = run.finish(prompt_id="s########1")["systemMessage"]
-    assert say.startswith("要你看：看一下面签时间（没查成）；家里那台电脑上的模型答得不对，这次没查成，你自己看一眼") and kept(run)["judge"]["errors"][-1] == ["少了 r5"]
+    assert say.startswith("要你看：看一下面签时间（没查成）；家里那台电脑上的模型答了，答得不能用，这次没查成：你自己看一眼") and kept(run)["judge"]["errors"][-1] == ["少了 r5"]
 
 
 def test_a_step_that_never_came_back_means_you_look(run: Run) -> None:
@@ -1416,7 +1417,7 @@ def folder(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
     monkeypatch.syspath_prepend(str(ERRAND))
     import gate
-    monkeypatch.setattr(gate, "RUN", tmp_path)
+    inside(monkeypatch, tmp_path)
     return run, gate
 
 
@@ -1697,7 +1698,7 @@ def test_the_order_of_what_he_is_told(check) -> None:
     reqs = asked_for("选加急")
     check.set_(reqs[0], "unmet", "没选")
     said = {"loose": [{"claim": "都好了", "why": "没有一步是做这件事的", "must": True}, {"claim": "页面是英文的", "why": "引不出哪一处这么写着", "must": False}], "eyes": [{"claim": "BK2026", "file": "~/a.png"}], "error": None}
-    v = check.conclude(reqs, []) | {"requirements": reqs, "got": {"number": None, "lines": [], "later": [], "names": {}}, "judge": None}
+    v = check.conclude(reqs, []) | {"requirements": reqs, "got": {"number": None, "lines": [], "later": [], "names": {}}, "judge": None, "failed": []}
     assert [*check.told(v, {}).splitlines(), *check.doubts(said, "", {})] == [
         "没办完。差：选加急（没选）", "这几句我没找到依据：", "  · 「都好了」：没有一步是做这件事的", "「BK2026」是从 ~/a.png 上看的，程序没法对，你核对一下"]
     more = "没做的去做完，再来 check。做了的，说清是哪一步、在哪看得到。已经交过、发过、付过的不要再来一次。只有用户能办的，写清楚要他做什么。都改好了，把那段话说给用户。"

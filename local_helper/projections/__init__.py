@@ -41,7 +41,7 @@ from ..client import storable
 from ..embedder import Embedder
 from ..errors import where
 from ..ingest import ERASE
-from ..vision import Vision
+from ..vision import ModelUnavailable, Vision
 
 log = logging.getLogger("local_helper.projections")
 
@@ -64,7 +64,9 @@ def not_the_records(e: Exception) -> None:
 
 
 def why(e: BaseException) -> str:
-    """为什么停下，写进 last_error、state.error 和日志：RetryLater 是我们自己写的话，照写；别的只写 where。"""
+    """为什么停下，写进 last_error、state.error 和日志：模型用不了（ModelUnavailable，话里不抄模型答的）、RetryLater 是我们自己写的话，照写；别的只写 where。"""
+    if isinstance(e, ModelUnavailable):
+        return error_text(f"{type(e).__name__}：{e}")
     return error_text(str(e)) if isinstance(e, RetryLater) and str(e) else where(e)
 
 

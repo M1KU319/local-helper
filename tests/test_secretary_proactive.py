@@ -20,17 +20,22 @@ from zoneinfo import ZoneInfo
 import httpx
 import psycopg
 import pytest
+from basalt import listing
+from conftest import VISION_MODEL
+from psycopg.types.json import Jsonb
 from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
 
 from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
+from local_helper.errors import where
+from local_helper.models import Choice
 from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, heartbeat, ledger, rules, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.heartbeat import Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
-from local_helper.vision import ModelUnavailable
+from local_helper.vision import ModelChoiceUnreadable, ModelUnavailable, Silent
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -765,6 +770,50 @@ def test_a_collector_that_stands_still_or_lost_something_is_told(lh, env):
     assert len(outages(env)) == 3
 
 
+def test_a_loss_is_told_once(lh, env):
+    """丢了一次说一次：之后每半小时照样看，过一个星期也不再说一遍。"""
+    lh.client().push_token("ab" * 32)
+    t = local(2027, 3, 1, 10)
+    env.w.upload([], {}, cursors={"mac:screen": {"frame_id": 8, "lost": {"frame_id": {"n": 2, "last": 9, "why": "编的：500", "day": "2027-03-01"}}}})
+    lh.beat(t)
+    assert len(outages(env)) == 1
+    for d in (6, 7, 8):
+        for m in range(-60, 660, 30):                                # 9 点到 20 点半
+            lh.beat(t + timedelta(days=d, minutes=m))
+    assert [x["problem"] for x in outages(env)] == ["lost:mac:screen"]
+    lh.wait(lambda: lh.apns.got)
+    assert len(lh.apns.got) == 1
+
+
+def test_a_stopped_screenpipe_is_one_message(lh, env):
+    """Screenpipe 停了：搬运器跟着停住，是同一件事，只说它没在干活。起来了搬运器还停着，才说搬运器。先前单说过的搬运器那一条不当好了。"""
+    lh.client().push_token("ab" * 32)
+    t = local(2027, 3, 1, 10)
+
+    def mark(**late) -> None:
+        env.w.upload([], {}, cursors={"mac:screen": {"frame_id": 8, **late}, "mail:me@example.com": {"INBOX": {"uid": 5}}})
+    mark(late={"Screenpipe": {"down": {"why": "ConnectError：连不上", "day": "2027-03-01"}}})
+    lh.down = {"com.screenpipe.agent"}
+    for m in (0, 30, 60):
+        lh.beat(t + timedelta(minutes=m))
+    assert [x["problem"] for x in outages(env)] == ["service:com.screenpipe.agent"]
+    lh.down = set()
+    lh.beat(t + timedelta(minutes=90))                               # 刚起来，搬运器还没轮到下一轮：不急着说
+    assert [(x["problem"], bool(x["fixed_ms"])) for x in outages(env)] == [("service:com.screenpipe.agent", True)]
+    lh.beat(t + timedelta(minutes=120))
+    assert [(x["problem"], bool(x["fixed_ms"])) for x in outages(env)] == [("service:com.screenpipe.agent", True), ("collector:mac:screen", False)]
+    assert "从 3 月 1 日 11:30 起有收不进来的" in outages(env)[1]["text"]
+    lh.down = {"com.screenpipe.agent"}
+    for m in (150, 180):
+        lh.beat(t + timedelta(minutes=m))
+    assert [(x["problem"], bool(x["fixed_ms"])) for x in outages(env)] == [("service:com.screenpipe.agent", False), ("collector:mac:screen", False)]
+    lh.down = set()
+    mark()
+    lh.beat(t + timedelta(minutes=210))
+    assert all(x["fixed_ms"] for x in outages(env)) and len(outages(env)) == 2
+    lh.wait(lambda: len(lh.apns.got) == 2)
+
+
 def test_the_disk_is_told_before_it_is_full(lh, env, monkeypatch):
     t, free = local(2027, 3, 1, 10), [21e9]
     monkeypatch.setattr(heartbeat.shutil, "disk_usage", lambda path: type("U", (), {"free": free[0]}))
@@ -836,14 +885,14 @@ def test_a_failing_worker_says_what_stopped(lh, env):
 
 
 def test_the_model_message_says_why(lh, env):
-    """电脑开着、上面没有这个型号：说的是它回了什么，不只叫他去看电脑开着没有。"""
+    """电脑开着、一问就不收：说的是它回了什么，不只叫他去看电脑开着没有。"""
     t = local(2027, 3, 1, 10)
     lh.app.started = t - timedelta(hours=1)
-    lh.app.model_failed(ModelUnavailable("极小的请求返回 404：model not found"))
+    lh.app.model_failed(ModelUnavailable("编的：头一次是断了"))
     lh.local.refusing = True                                         # 状态页是好的，一问就不收
     lh.beat(t + timedelta(minutes=30))
     (m,) = outages(env)
-    assert "起用不了，" in m["text"] and "极小的请求返回 404：model not found" in m["text"]
+    assert "起用不了，" in m["text"] and "极小的请求也没问成：" in m["text"] and "400" in m["text"]
 
 
 def test_a_service_that_runs_and_does_not_answer(monkeypatch):
@@ -1099,7 +1148,21 @@ def test_checklist(lh, env, tmp_path):
 
 # ───────────── 停止马上生效 ─────────────
 
-class Slow(BaseHTTPRequestHandler):
+class Listing(BaseHTTPRequestHandler):
+    """假的本地模型服务：有哪些型号马上回；问它的（do_POST）各写各的。"""
+
+    def do_GET(self) -> None:
+        data = json.dumps(listing(VISION_MODEL)).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class Slow(Listing):
     """很慢的本地模型和云端：收到请求后等很久才回。记下连接是不是被对面断开了。"""
     cut: list[str] = []
 
@@ -1111,9 +1174,6 @@ class Slow(BaseHTTPRequestHandler):
             Slow.cut.append(self.path if got == b"" else "没断")
         except OSError:
             Slow.cut.append("超时")
-
-    def log_message(self, *args) -> None:
-        pass
 
 
 def test_stop_returns_at_once_and_cuts_the_request(env, tmp_path):
@@ -1145,20 +1205,17 @@ def test_stop_and_a_cut_line_halfway_through_an_answer_written_here(env, tmp_pat
     """本机的回答出了半句：点停止马上断开；线断了（Basalt 的流不写总长，断了看着像正常结束）记成失败。两样都不把半句记下来。"""
     cuts, hold = [], [True, False]
 
-    class Half(BaseHTTPRequestHandler):
+    class Half(Listing):
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             got = lh.local.handle(httpx.Request("POST", "http://x" + self.path, content=raw)).content
-            stream = json.loads(raw).get("stream")
+            answers = LOCAL_ANSWER in json.loads(raw)["messages"][0]["content"][0]["text"]
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(got[:-400] if stream else got)            # 少了最后几块和 [DONE]
-            if stream and hold.pop(0):
+            self.wfile.write(got[:-400] if answers else got)           # 少了最后几块和 [DONE]
+            if answers and hold.pop(0):
                 self.connection.settimeout(20)
                 cuts.append(self.connection.recv(1))                   # 对面断开时马上读到空
-
-        def log_message(self, *args) -> None:
-            pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Half)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1693,3 +1750,105 @@ def test_two_times_in_one_message_make_two_reminders(lh, env):
     assert rem == [("每天 08:00", "量血压"), ("每天 20:00", "量血压")]
     note = outgoing_user(lh)
     assert nk("已建重复提醒：每天 08:00，量血压。") in note and nk("已建重复提醒：每天 20:00，量血压。") in note
+
+
+def test_a_choice_that_cannot_be_read_is_told_like_an_outage(lh, env, tmp_path):
+    """在用哪个型号读不出来：什么都不发，状态也不看；过了半小时说一次、说得出怎么修，重新定了把那一条改成好了的。"""
+    t, f = local(2027, 3, 1, 10), tmp_path / "choice.json"
+    lh.app.started, lh.ctx.vision.choice = t, Choice(f, VISION_MODEL)
+    f.write_text(json.dumps({"default": VISION_MODEL, "jobs": {}}))
+    came, real = [], lh.ctx.vision._http._transport
+    lh.ctx.vision._http._transport = httpx.MockTransport(lambda r: came.append(r) or real.handle_request(r))
+    lh.beat(t)
+    lh.judge()
+    lh.beat(t + timedelta(minutes=60))
+    (m,) = outages(env)
+    assert came == [] and m["problem"] == "choice" and m["summary"] == "在用哪个本地模型从 3 月 1 日 10:00 起读不出来" and "local-helper model use" in m["text"]
+    lh.ctx.vision.choice.use(VISION_MODEL)
+    lh.beat(t + timedelta(minutes=90))
+    (m,) = outages(env)
+    assert came and m["fixed_ms"] and m["text"] == "在用哪个本地模型 3 月 1 日 10:00 到 11:30 读不出来，现在好了。"
+
+
+def broken_choice(lh, f):
+    """在用哪个型号的文件写成旧的样子（读不出来）。返回再定一次的那一下。"""
+    f.write_text(json.dumps({"default": VISION_MODEL, "jobs": {}}))
+    return lambda: lh.ctx.vision.choice.use(VISION_MODEL)
+
+
+def test_the_choice_breaks_while_the_model_is_down(lh, env, tmp_path):
+    """说过模型用不了，它还没好，在用哪个型号又读不出来了：不说模型好了；读不出来的那一条从它坏的时候算起。重新定了，模型还是不答：
+    读不出来的那一条好了，模型的那一条还是从头一次算起，写着这时候为什么。"""
+    t = local(2027, 3, 1, 10)
+    lh.app.started, lh.ctx.vision.choice = t - timedelta(hours=1), Choice(tmp_path / "choice.json", VISION_MODEL)
+    lh.ctx.vision.choice.use(VISION_MODEL)
+    lh.local.down = True
+    lh.beat(t)
+    lh.beat(t + timedelta(minutes=30))
+    (m,) = outages(env)
+    assert m["problem"] == "model" and "从 3 月 1 日 10:00 起用不了" in m["text"]
+    mend = broken_choice(lh, tmp_path / "choice.json")
+    lh.beat(t + timedelta(minutes=60))
+    lh.beat(t + timedelta(minutes=90))
+    by = {x["problem"]: x for x in outages(env)}
+    assert by["model"]["text"] == m["text"] and by["model"]["fixed_ms"] is None
+    assert by["choice"]["summary"] == "在用哪个本地模型从 3 月 1 日 11:00 起读不出来"
+    mend()
+    lh.beat(t + timedelta(minutes=120))
+    by = {x["problem"]: x for x in outages(env)}
+    assert by["choice"]["text"] == "在用哪个本地模型 3 月 1 日 11:00 到 12:00 读不出来，现在好了。"
+    assert by["model"]["fixed_ms"] is None and "从 3 月 1 日 10:00 起用不了" in by["model"]["text"] and "问它时：。" not in by["model"]["text"]
+    lh.local.down = False
+    lh.beat(t + timedelta(minutes=150))
+    assert all(x["fixed_ms"] for x in outages(env))
+
+
+def test_the_choice_is_mended_and_the_model_does_not_answer(lh, env, tmp_path):
+    """在用哪个型号读不出来，说过了；重新定了，模型不答：那一条好了，过半小时另说模型用不了，从问不成的时候算起、写着为什么。"""
+    t = local(2027, 3, 1, 10)
+    lh.app.started, lh.ctx.vision.choice = t - timedelta(hours=1), Choice(tmp_path / "choice.json", VISION_MODEL)
+    mend = broken_choice(lh, tmp_path / "choice.json")
+    lh.beat(t)
+    lh.beat(t + timedelta(minutes=30))
+    assert [x["problem"] for x in outages(env)] == ["choice"]
+    mend()
+    lh.local.down = True
+    lh.beat(t + timedelta(minutes=60))
+    (m,) = outages(env)
+    assert m["problem"] == "choice" and m["fixed_ms"]
+    lh.beat(t + timedelta(minutes=90))
+    by = {x["problem"]: x for x in outages(env)}
+    assert by["choice"]["fixed_ms"] and "从 3 月 1 日 11:00 起用不了" in by["model"]["text"] and "问它时：。" not in by["model"]["text"]
+
+
+def test_the_model_message_says_why_it_is_down_now(lh, env):
+    """先是报错，后来那台上没有这个型号了：那一条换成这时候的原因，起头的时刻不变，不另说、不再推送。"""
+    lh.client().push_token("ab" * 32)
+    t, why = local(2027, 3, 1, 10), ["极小的请求返回 503：busy"]
+    lh.app.started = t - timedelta(hours=1)
+
+    def ping():
+        raise ModelUnavailable(why[0])
+    lh.ctx.vision.ping = ping
+    lh.app.model_failed(ModelUnavailable("问的时候断了"))
+    lh.app.model_down = (t, lh.app.model_down[1])
+    lh.beat(t + timedelta(minutes=30))
+    (m,) = outages(env)
+    assert why[0] in m["text"]
+    why[0] = "服务上没有编的型号"
+    lh.beat(t + timedelta(minutes=60))
+    (now,) = outages(env)
+    assert now["message_id"] == m["message_id"] and why[0] in now["text"] and "503" not in now["text"] and now["since_ms"] == ledger.ms(t)
+    lh.wait(lambda: lh.apns.got)
+    assert len(lh.apns.got) == 1
+
+
+def test_a_model_that_went_away_is_one_outage(lh, env):
+    """看图描述那个线程停着是因为模型用不了：只算模型断了，不另说它的后台活出错。连不上、没有动静了都是；它自己出的错照说。"""
+    now = datetime.now().astimezone()
+    env.project()
+    for e, own in ((ModelUnavailable("x"), False), (Silent("x"), False), (ModelChoiceUnreadable("x"), False), (RuntimeError("x"), True)):
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE projections SET state = %s WHERE name = 'screen_descriptions'", (Jsonb({"error": where(e), "error_at": now.isoformat()}),))
+        _, watching, _, _ = lh.app.health.run(lh.app, now)
+        assert ("worker:screen_descriptions" in watching) is own, type(e)

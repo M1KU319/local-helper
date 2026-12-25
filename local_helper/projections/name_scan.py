@@ -8,7 +8,7 @@
       办事：一件一篇（errand.py）；别的种类：textview.text_of（邮件、笔记、你发的消息、提醒……）。
       屏幕来源的其余种类（界面元素、界面事件、解析、对话标题、文档、MP4 段）不扫：检索不收，查不到它们，不会发出去。
     一条记录换了版本、被删（erase.py 当场删，见 forget）：它那一行删掉，别的记录里都没有的行连同列出的名字一起删。
-    改了切法升版本号；换模型、改提示词（gateway.SCAN）、改一次给多少字，指纹就变：清空重放，全部重扫。
+    改了切法升版本号；改提示词（gateway.SCAN）、改一次给多少字，指纹就变：清空重放，全部重扫。换型号不重扫：扫过的留着，没扫的用新的。
   · 后台活（worker.py，看图描述、总结都没活时才做；模型空着才发，一次一个请求）：没扫过的行按最新见到的在前，凑够 CHARS 个字
     一次给本地模型，用发出前再看一遍的提示词（gateway.SCAN）列名字；程序再按尾巴认单位名（pseudonym 的 guessed）。
     列出的名字要真在这几行里，记在它所在的那几行上（names，[{"text", "type"}]；没有名字是空列表）。
@@ -95,8 +95,7 @@ class NameScanProjector(Projector):
 
     def fingerprint(self, ctx: Ctx) -> str:
         from ..gateway import SCAN_NAMES_VERSION
-        assert ctx.vision is not None
-        return f"{ctx.vision.model}|prompt={SCAN_NAMES_VERSION}|chars={CHARS}"
+        return f"prompt={SCAN_NAMES_VERSION}|chars={CHARS}"
 
     def wants(self, rec: dict) -> bool:
         return wants(rec)

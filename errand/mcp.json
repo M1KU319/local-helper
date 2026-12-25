@@ -3,7 +3,7 @@
     "errand": {
       "command": "node",
       "args": ["browser.mjs"],
-      "timeout": 900000
+      "timeout": 86400000
     },
     "local-helper": {
       "command": ".venv/bin/python",

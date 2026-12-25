@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from local_helper.config import PATHS, Settings  # noqa: E402
-from local_helper.db import SQL_DIR  # noqa: E402
+from local_helper.db import SQL_DIR, migrate  # noqa: E402
 
 MARK = "local-helper test database"
 ROLE = "local_helper_test"         # 测试用的角色，密码同名：只在本机，只进得去测试库
@@ -179,6 +179,77 @@ def reset(dsn: str) -> None:
     check(conn)
     conn.execute("DROP SCHEMA public CASCADE")
     conn.execute("CREATE SCHEMA public")
+
+
+SHAPE = """SELECT md5(string_agg(x, ' ' ORDER BY x)) FROM (
+  SELECT concat_ws('/', 'schema', oid, xmin) FROM pg_namespace WHERE nspname = 'public'
+  UNION ALL SELECT concat_ws('/', 'class', oid, relname, relkind, relowner, relacl, reloptions) FROM pg_class WHERE relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'column', a.attrelid, a.attnum, a.xmin) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'default', d.oid, d.xmin) FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'index', i.indexrelid, i.xmin) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'trigger', t.oid, t.xmin) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'view', r.oid, r.xmin) FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'constraint', oid, xmin) FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'function', oid, xmin) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+  UNION ALL SELECT concat_ws('/', 'type', oid, xmin) FROM pg_type WHERE typnamespace = 'public'::regnamespace) s(x)"""
+
+
+class _Built:
+    """建表脚本刚跑完的样子：有哪几张表，脚本自己放进去的几行，各个编号走到哪。"""
+
+    def __init__(self, conn: psycopg.Connection):
+        self.tables = [r[0] for r in conn.execute(
+            "SELECT oid::regclass::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') ORDER BY oid")]
+        self.used = "SELECT array_remove(ARRAY[" + ", ".join(f"CASE WHEN EXISTS (SELECT FROM {t}) THEN '{t}' END" for t in self.tables) + "], NULL)"
+        self.rows = []
+        for t in conn.execute(self.used).fetchone()[0]:
+            # 默认是「现在」的那几列不留：放回去的时候又是现在，和重新跑一遍脚本一样
+            cols = conn.execute("SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) FROM pg_attribute LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum"
+                                " WHERE attrelid = %s::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''"
+                                " AND coalesce(pg_get_expr(adbin, adrelid), '') NOT LIKE '%%now()%%'", (t,)).fetchone()[0]
+            with conn.cursor().copy(f"COPY {t} ({cols}) TO STDOUT") as c:
+                self.rows.append((f"COPY {t} ({cols}) FROM STDIN", b"".join(c)))
+        self.numbers = self._numbers(conn)
+        self.shape = conn.execute(SHAPE).fetchone()[0]
+
+    @staticmethod
+    def _numbers(conn: psycopg.Connection) -> dict[str, tuple[int, bool]]:
+        return {r[0]: (r[1], r[2]) for r in conn.execute(
+            "SELECT format('%I.%I', schemaname, sequencename), coalesce(last_value, start_value), last_value IS NOT NULL FROM pg_sequences WHERE schemaname = 'public'")}
+
+    def empty(self, conn: psycopg.Connection) -> None:
+        """有行的表清空，脚本放进去的几行放回去，编号退回去。总账不许清空的那个触发器（028）先关上，清完就开。"""
+        guards = conn.execute("SELECT tgrelid::regclass::text, quote_ident(tgname) FROM pg_trigger WHERE NOT tgisinternal AND tgtype & 32 <> 0 AND tgrelid = ANY(%s::regclass[])",
+                              (self.tables,)).fetchall()
+        with conn.transaction():
+            for t, name in guards:
+                conn.execute(f"ALTER TABLE {t} DISABLE TRIGGER {name}")
+            if used := conn.execute(self.used).fetchone()[0]:
+                conn.execute(f"TRUNCATE {', '.join(used)} CASCADE")
+            for t, name in guards:
+                conn.execute(f"ALTER TABLE {t} ENABLE TRIGGER {name}")
+            for copy, data in self.rows:
+                with conn.cursor().copy(copy) as c:
+                    c.write(data)
+            for name, now in self._numbers(conn).items():
+                if now != self.numbers[name]:
+                    conn.execute("SELECT setval(%s::regclass, %s, %s)", (name, *self.numbers[name]))
+        self.shape = conn.execute(SHAPE).fetchone()[0]
+
+
+_built: dict[str, _Built] = {}
+
+
+def fresh(dsn: str) -> None:
+    """一个刚建好表的空测试库，每个测试前都要一次。头一次，和上一个测试动过表、索引、触发器、函数的时候：清空，建表脚本从头跑一遍（要一秒左右）。
+    别的时候表和刚建好时一模一样（SHAPE），只把有行的清空、脚本自己放的几行放回去（几十毫秒）：测试用的时间原来一半以上花在一遍遍建一样的表上。"""
+    conn = hold(dsn)
+    check(conn)
+    if (b := _built.get(dsn)) and conn.execute(SHAPE).fetchone()[0] == b.shape:
+        return b.empty(conn)
+    reset(dsn)
+    migrate(dsn)
+    _built[dsn] = _Built(conn)
 
 
 @contextmanager

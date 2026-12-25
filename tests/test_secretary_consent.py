@@ -24,11 +24,13 @@ from test_secretary_proactive import proactive
 
 from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
-from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, steps
+from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, server, steps
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.plain import undated
 
 mine = private({"降压药": "健康", "工资": "钱", "签证": "身份和居留"})              # 假模型认私事：哪一段里有这几个词，就是他本人的那一类
+# 总账里一共几条。重答的结果告诉过他了那一笔（audit.told）不数：有了结果过十秒才写，点没点第二下、重启没重启都写
+WRITTEN = "SELECT count(*) FROM records WHERE kind <> 'audit.told'"
 # 他可能说的、写的：没有一句能打开。原来打开着的，每一句都让它停下来
 SENTENCES = ["健康信息不可以发给云端", "发给云端前先问我", "可以发给云端吗？", "健康的事可以发给云端", "医生说可以发给云端", "以后都能发",
              "我允许你把健康信息发到云端", "健康的事可以发给云端（换代号）", "你可以把我的健康情况告诉 Gemini", "my health info can be sent to the cloud"]
@@ -900,7 +902,7 @@ def answered_by_cloud(lh, c, conv: str, turn: int, lid: str, how: str, cloud: li
     lh.wait(lambda: head(lh.env, conv, turn)["answered_by"] == "cloud")
 
 
-def test_answered_here_first_then_once(lh, env):
+def test_answered_here_first_then_once(lh, env, monkeypatch):
     """没定过：这一轮只在本机答，云端没碰；答完来一张卡片（不推送），“为什么”和“答的过程”里写着认出了什么。
     点“这次发”：发给云端重答，这一轮的回答换成云端的，授权不动；再点一样的不再发，点别的不行。又说到同一类：还问。"""
     c = lh.client()
@@ -918,7 +920,9 @@ def test_answered_here_first_then_once(lh, env):
     assert m["conversation_id"] == conv and lh.apns.got == []
     ln = card(lh)
     assert (ln["point"], ln["topics"], ln["status"], ln["turn"], ln["message_id"]) == ("cloud", ["health"], "asked", 1, m["message_id"])
-    (learn,) = [i["learn"] for i in c.sync("0")["items"] if i["type"] == "learn"]
+    page = c.sync("0")
+    c.sync(page["cursor"])                                                            # App 连着，本机的回答他看到了：不推
+    (learn,) = [i["learn"] for i in page["items"] if i["type"] == "learn"]
     assert (learn["about"], learn["status"], learn["line"], learn["habit_id"]) == ("cloud", "asked", "健康", None)
     (why,) = c.decisions(message_id=m["message_id"])["decisions"]
     assert (why["chose"], why["basis"]) == ("这一轮只在本机答，先问你〈健康〉发不发", "self")
@@ -931,6 +935,7 @@ def test_answered_here_first_then_once(lh, env):
             c.learn(ln["learn_id"], **wrong)
         assert (err.value.status, err.value.body["error"]) == (400, "bad_request"), wrong
     assert learns(env)[0]["status"] == "asked"
+    monkeypatch.setattr(server, "HEARD", 1.0)
     answered_by_cloud(lh, c, conv, 1, ln["learn_id"], "once", ["吃到", "下周三。"])
     push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])                     # 他点完可能就走了：答好了推一次
     assert (push["type"], push["conversation_id"], push["message_id"], push["body"]) == ("answer", conv, f"{conv}/1", "吃到下周三。")
@@ -1541,10 +1546,10 @@ def test_a_click_on_a_card_that_has_changed_counts_for_nothing(lh, env, how):
     lid = about_money(lh, c, conv)
     c.learn(lid, answer="always", seen="钱")
     lh.wait(lambda: learns(env)[0]["line"] == "健康、钱" and not lh.app.resending)
-    n, was = env.scalar("SELECT count(*) FROM records"), grants(lh)
+    n, was = env.scalar(WRITTEN), grants(lh)
     assert (was["health"], was["money"], lh.cloud.calls) == (False, True, 1)
     now = refused(c, lid, how, "钱")
-    assert (env.scalar("SELECT count(*) FROM records"), grants(lh), lh.cloud.calls, lh.app.resending) == (n, was, 1, set())
+    assert (env.scalar(WRITTEN), grants(lh), lh.cloud.calls, lh.app.resending) == (n, was, 1, set())
     synced = [i[i["type"]] for i in c.sync("0")["items"] if i["type"] in ("learn", "message")]
     assert now["learn"] == [x for x in synced if x["id"] == lid][-1] and (now["learn"]["line"], now["learn"]["status"]) == ("健康、钱", "asked")
     assert now["message"] == [x for x in synced if x.get("learn_id") == lid][-1] and "〈健康〉〈钱〉" in now["message"]["text"]
@@ -1704,9 +1709,9 @@ def test_restarted_while_a_turn_is_being_answered_again(lh, env, tmp_path, monke
     p = head(env, conv, 1)
     assert (p["resent"]["state"], p["answered_by"], p["answer"], "held" in p) == ("interrupted", "local", "本机答的", True)
     assert learns(env)[0]["status"] == "asked" and "没做成：还没答完后台就重启了" in proactive(env, "cloud")[-1]["text"]
-    n = env.scalar("SELECT count(*) FROM records")
+    n = env.scalar(WRITTEN)
     lh.app.recover()
-    assert env.scalar("SELECT count(*) FROM records") == n             # 再启动一次：没有要改的
+    assert env.scalar(WRITTEN) == n             # 再启动一次：没有要改的
     assert lh.cloud.calls == calls
     answered_by_cloud(lh, c, conv, 1, lid, "once", ["吃到下周三。"])
     assert lh.cloud.calls == calls + 1 and head(env, conv, 1)["answer"] == "吃到下周三。"
@@ -1725,9 +1730,9 @@ def test_starting_does_not_touch_what_is_done(lh, env):
     answered_by_cloud(lh, c, conv, 1, a["learn_id"], "once", ["吃到下周三。"])
     click(lh, c, b["learn_id"], "never")
     lh.wait(lambda: not lh.app.resending)
-    n = env.scalar("SELECT count(*) FROM records")
+    n = env.scalar(WRITTEN)
     lh.app.recover()
-    assert env.scalar("SELECT count(*) FROM records") == n
+    assert env.scalar(WRITTEN) == n
 
 
 @pytest.mark.parametrize("card_left", [True, False], ids=["卡片还在", "卡片没了"])

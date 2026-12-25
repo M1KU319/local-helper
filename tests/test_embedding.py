@@ -364,24 +364,62 @@ def test_what_was_worked_out_is_kept_when_the_service_drops(env):
     assert len(asked) == 20 and len(set(asked)) == 20                   # 头两批没有再算
 
 
-@pytest.mark.parametrize("slow", ["一批", "一段"])
-def test_a_request_that_never_ends_in_time_is_split(env, slow):
-    """每次都超时：一批太多，对半分开就算得完；有一段它怎么也算不完，只有那一段没有向量。别的都进得去，后面的照样往下走。"""
-    calls: list[int] = []
+class Waits:
+    """假的向量服务：stuck(这一批) 是真的那一批等到头也没答完。waits：每一次等到头的那一批有几段；calls：每次送了几段。"""
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def __init__(self, env, stuck, batch: int = 64):
+        self.stuck, self.waits, self.calls = stuck, [], []
+        env.ctx.embedder = OpenAICompatEmbedder("http://127.0.0.1:11434/v1", "m", batch=batch, transport=httpx.MockTransport(self.handle))
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
         texts = json.loads(request.content)["input"]
-        calls.append(len(texts))
-        if len(texts) > 4 if slow == "一批" else any("笔记 7" in t for t in texts):
+        self.calls.append(len(texts))
+        if self.stuck(texts):
+            self.waits.append(len(texts))
             raise httpx.ReadTimeout("慢", request=request)
         return httpx.Response(200, json={"data": [{"index": i, "embedding": fake_vector(t, 64)} for i, t in enumerate(texts)]})
-    env.ctx.embedder = OpenAICompatEmbedder("http://127.0.0.1:11434/v1", "m", batch=8, transport=httpx.MockTransport(handle))
-    env.w.upload([note(f"n{i:02d}", f"笔记 {i:02d}".replace("07", "7")) for i in range(16)])
-    env.project()
+
+    def rounds(self, env, n: int) -> list[int]:
+        """投影器跑 n 轮（每一轮之间别的投影器接着跑）。返回每一轮等到头几次。"""
+        out = []
+        for _ in range(n):
+            before = len(self.waits)
+            env.project()
+            out.append(len(self.waits) - before)
+        return out
+
+
+def test_one_text_that_never_ends_costs_one_wait_at_a_time(env):
+    """有一段怎么也算不完：一轮最多等一次到头，别的投影器不陪着等；三轮以后只有那一段没有向量，别的都有，后面的照样往下走。"""
+    w = Waits(env, lambda texts: any("笔记 7 " in t for t in texts))
+    env.w.upload([note(f"n{i:02d}", f"笔记 {i} 的字") for i in range(64)])
+    assert w.rounds(env, 4) == [1, 1, 1, 0] and w.waits == [64, 1, 1]
     st = vectors_status(env)
-    assert (st["lag"], st["last_error"]) == (0, None)
-    assert env.scalar("SELECT count(embedding) FROM chunks") == (16 if slow == "一批" else 15)
-    assert [e[0] for e in errors(env)] == ([] if slow == "一批" else [8])
+    assert (st["lag"], st["last_error"], st["errors"]) == (0, None, 1) and env.scalar("SELECT count(embedding) FROM chunks") == 63
+    assert [seq for seq, _ in errors(env)] == [8] and "超时" in errors(env)[0][1]
+    env.w.upload([note("later", "后来的一条")])
+    assert w.rounds(env, 1) == [0] and env.scalar("SELECT count(embedding) FROM chunks") == 64
+
+
+def test_too_many_at_once_are_asked_one_by_one(env):
+    """一次送太多才算不完：下一轮一段一段地问，都有向量，一条错都没有。"""
+    w = Waits(env, lambda texts: len(texts) > 4, batch=8)
+    env.w.upload([note(f"n{i:02d}", f"笔记 {i}") for i in range(8)])
+    assert w.rounds(env, 2) == [1, 0] and w.waits == [8]
+    assert env.scalar("SELECT count(embedding) FROM chunks") == 8 and errors(env) == [] and vectors_status(env)["last_error"] is None
+
+
+def test_a_slow_service_is_not_the_texts(env):
+    """服务慢得只有短话答得完（内存不够、在换页）：不算在哪一段字上，一轮等一次，原地等着；好了自己补齐，一条错都没有。"""
+    slow = [True]
+    w = Waits(env, lambda texts: slow[0] and any(len(t) > 100 for t in texts))
+    env.w.upload([note(f"n{i:02d}", f"笔记 {i} " + "长" * 300) for i in range(64)])
+    assert w.rounds(env, 8) == [1] * 8
+    st = vectors_status(env)
+    assert st["lag"] == 64 and errors(env) == [] and "超时" in st["last_error"] and "一样长" in st["last_error"]
+    slow[0] = False
+    assert w.rounds(env, 1) == [0]
+    assert env.scalar("SELECT count(embedding) FROM chunks") == 64 and errors(env) == [] and vectors_status(env)["last_error"] is None
 
 
 @pytest.mark.parametrize("how", [{"unsure": True}, {"per_input": True}])

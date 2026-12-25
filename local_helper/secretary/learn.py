@@ -502,7 +502,7 @@ def _settle(app, rec: dict, cases: list[Case], against: list[Case], left: list[C
         rec.update(model=vision.model, prompt=PROMPT_VERSION, shown=[x.id for x in shown.values()])
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(c, shown, known)}], 512, schema=SCHEMA, think=THINK)
         app.model_ok()
-        rec["drafted"] = ans = check(ans, [*shown])
+        rec["model"], rec["drafted"] = rec["usage"]["model"], (ans := check(ans, [*shown]))
         rec["kind"] = ans["kind"] if c.reason else None
     about, cases, against, left, said = pieces(cases, against, [x for x in left if not own or x.habit == habit["id"]], said, ans, own)
     with app.pool.connection() as conn:              # 问模型的这一会儿他可能又动过：都重新读

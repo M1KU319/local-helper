@@ -728,7 +728,7 @@ class Fix:
                 ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, text, shown)}], 1024,
                                                   schema=SCHEMA, think=THINK, abort=self.abort)
                 app.model_ok()
-                rec["found"] = check(ans)
+                rec["model"], rec["found"] = rec["usage"]["model"], check(ans)
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e

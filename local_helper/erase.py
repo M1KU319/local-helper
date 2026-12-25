@@ -92,7 +92,7 @@ from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN, GatewayCodesPr
 from .projections.screen import FRAME, MESSAGE, message_key
 from .query import parse_time
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_LEARN, AUDIT_MEMO,
-                        AUDIT_REMEMBER, AUDIT_TYPED, CHECKLIST, CONVERSATION as CHAT_CONVERSATION, CORRECTION, DECISION, FACT, HABIT, INBOX, LEARN,
+                        AUDIT_REMEMBER, AUDIT_TOLD, AUDIT_TYPED, CHECKLIST, CONVERSATION as CHAT_CONVERSATION, CORRECTION, DECISION, FACT, HABIT, INBOX, LEARN,
                         MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO, memory)
 from .projections import name_scan, summary
 from .secretary import uploads
@@ -471,7 +471,7 @@ def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
         f"     AND {_TURN_NO} >= %s))",
         (GW_SOURCE, TURN, conversation, first, CHAT_SOURCE, [CHAT_MESSAGE, REMINDER, DECISION, CORRECTION, LEARN], conversation,
          first, CHAT_SOURCE, CORRECTION, conversation, first,
-         CHAT_SOURCE, [AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT], conversation, first)))
+         CHAT_SOURCE, [AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT, AUDIT_TOLD], conversation, first)))
     reminders = [i[2] for i in ids if i[1] == REMINDER]
     ids |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = ANY(%s) AND payload->>'reminder_id' = ANY(%s)",

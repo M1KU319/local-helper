@@ -3,7 +3,7 @@
   · 上一轮没答完（没答出来、被停下、入口重启断了），他把原话又发了一遍（before）：那一轮里建了的提醒、做了的改动不再做一遍，备注里写
     「刚才已经改了」「已经有了」。这样的轮次可以连着好几个。
   · 同样的事、同样的时刻、同样的重复，已经有一条在等着响（same_reminder）：不再建。
-  · 没答完的那一轮已经做了什么（told）：在那个对话里说一句，不然他看到的只有「没答出来」。
+  · 没答完的那一轮已经做了什么（told）：在那个对话里说一句（told.made），不然他看到的只有「没答出来」。
 """
 
 from __future__ import annotations
@@ -87,15 +87,21 @@ def line(p: dict, now: datetime) -> str:
     return f"{p['repeat']['text']}，{p['text']}。下一次：{due}" if p.get("repeat") else f"{due}，{p['text']}"
 
 
-def told(conn: Connection, conversation: str, turn: int, since: int) -> tuple[str | None, set[consent.Source]]:
-    """没答完的这一轮已经做了什么：说给他听的一句，和它出自哪里（建的提醒、改的那几条自己的出处）；什么都没做、已经说过了：None。
+def said(conn: Connection, conversation: str, turn: int) -> str | None:
+    """没答完的这一轮做了什么，已经说过了（server.unanswered）：那一条的摘要（told.made）。没说过：None。"""
+    r = conn.execute(
+        "SELECT payload->>'summary' AS line FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+        " AND payload->>'conversation_id' = %s AND payload->>'reason' = 'made' AND (payload->>'turn')::int = %s LIMIT 1",
+        (SOURCE, PROACTIVE, SERVER, conversation, turn)).fetchone()
+    return r and r["line"]
+
+
+def told(conn: Connection, conversation: str, turn: int, since: int) -> tuple[list[str], set[consent.Source]]:
+    """没答完的这一轮已经做了什么：一样一句，和它们出自哪里（建的提醒、改的那几条自己的出处）；什么都没做、已经说过了：空的。
     建了的提醒已经响过、他已经取消了的不说。since：读它们以前总账写到哪一行。"""
     new, changed = [p for p in built(conn, conversation, [turn]) if coming(p)], changes(conn, conversation, [turn])
     done = [f"建了提醒「{p['text']}」（{line(p, datetime.now().astimezone()).removesuffix('，' + p['text'])}）" for p in new] + [corrections.said(p) for p in changed]
-    if not done or conn.execute(
-            "SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
-            " AND payload->>'conversation_id' = %s AND payload->>'reason' = 'made' AND (payload->>'turn')::int = %s LIMIT 1",
-            (SOURCE, PROACTIVE, SERVER, conversation, turn)).fetchone():
-        return None, set()
+    if not done or said(conn, conversation, turn):
+        return [], set()
     seen = {(conversation, turn)}.union(*consent.reminded_in(conn, [p["reminder_id"] for p in new]).values(), *(consent.corrected(conn, p, since) for p in changed))
-    return "这一轮没答完，不过你要的这" + ("件" if len(done) == 1 else f"{len(done)} 件") + "已经办了，不用再说一遍：" + "；".join(done) + "。", seen
+    return done, seen

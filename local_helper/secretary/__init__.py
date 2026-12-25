@@ -52,6 +52,7 @@ AUDIT_ASKED, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_CHECK, AUDIT_BEAT, AUDIT_MEMO
     "audit.asked", "audit.inferred", "audit.followup", "audit.check", "audit.beat", "audit.memo", "audit.remember")
 AUDIT_CORRECT, AUDIT_LEARN, AUDIT_WEEKLY = "audit.correct", "audit.learn", "audit.weekly"
 AUDIT_TYPED = "audit.typed"          # 他在 App、命令行里打的一句，检查清单上的一行，说没说别往外说（consent.Typed）：只有编号和答案，清单上的一行另抄着那几个字
+AUDIT_TOLD = "audit.told"            # 一轮有了结果，告诉过他了（told.py）：只有编号和时刻，入口停过以后照它认还有哪几轮没说
 CHECKLIST = "checklist"             # 检查清单上的一行在 consent.Typed、audit.typed 里的 kind，编号照那几个字算（checklist.Item）
 VOICE_MEMO = "voice.memo"            # 口述备忘（手机传来的）：转成文字以后筛提醒（memos.py）
 SERVER = "dev_secretary"             # 入口自己写的记录记在它名下（sql/009 建）

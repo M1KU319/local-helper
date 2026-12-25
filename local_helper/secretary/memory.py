@@ -900,7 +900,8 @@ def heed(files: Files, vision) -> None:
         todo = {(e["kind"], e["id"], e["line"]): e["seq"] for e in active(conn) if e.get("hush") is None}
         old = {(*k, line): seq for k, vs in consent.written(conn).items() for seq, line, said in vs if said is None}
     for (kind, mid, line), seq in {**todo, **old}.items():
-        says = hushed(line, lambda: asking(vision, lambda: sensitive.hush(vision, line), TRIES))
+        used = {"model": vision.model}
+        says = hushed(line, lambda: asking(vision, lambda: sensitive.hush(vision, line, used=used), TRIES))
         with locked(files.pool) as conn, writing(conn):
             now = head(conn, kind, mid)
             if now is None or now["line"] == line and now.get("hush") is not None:
@@ -908,7 +909,7 @@ def heed(files: Files, vision) -> None:
             if says and (now["line"], now["status"]) == (line, "active"):
                 consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, wrote(conn, now))
             found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
-            append(files, conn, [version(now, found, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
+            append(files, conn, [version(now, found, {"by": "fill", "model": used["model"], "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
 
 
 def weigh(files: Files, vision) -> list[tuple[dict, str]]:
@@ -1024,17 +1025,19 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
     """问一次（mine：编号 → 条目），填上的、没填上的都写一版。返回不再填的。"""
     template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
                                else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
+    model = vision.model
     try:
-        ans, _, _ = asking(vision, lambda: vision.ask([{"type": "text", "text": template.format(
+        ans, usage, _ = asking(vision, lambda: vision.ask([{"type": "text", "text": template.format(
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{undated(e['line'])}" for i, e in mine.items()),
             types="、".join(VALUE_TYPES), who=WHO_ASK)}], 2048, schema=sch, think=FILL_THINK))
+        model = usage["model"]
         if not isinstance(got := ans.get("lines"), list):
             raise BadAnswer("填 values 的回答不对", json.dumps(ans, ensure_ascii=False))
     except BadAnswer as e:
         log.warning("填 values 没成：%s", where(e))
         got = []
     said = {x["id"]: x for x in got if isinstance(x, dict) and x.get("id") in mine}
-    recs, gave_up, cause = [], [], {"by": "fill", "model": vision.model, "prompt": version_}
+    recs, gave_up, cause = [], [], {"by": "fill", "model": model, "prompt": version_}
     with locked(files.pool) as conn:
         pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
         t = ledger.now_ms()
@@ -1058,7 +1061,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
                 if rule and not e["rule"]:
                     ruled[mid] = rule
             append(files, conn, recs)
-            append(files, conn, [decisions.ruled(mine[e["id"]], ruled[e["id"]], model=vision.model, prompt=version_, t_ms=t)
+            append(files, conn, [decisions.ruled(mine[e["id"]], ruled[e["id"]], model=model, prompt=version_, t_ms=t)
                                  for e in habits(conn) if e["id"] in ruled])
         publish(files, conn)
     return gave_up

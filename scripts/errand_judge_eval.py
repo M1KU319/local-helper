@@ -1,5 +1,4 @@
-"""在真的本地模型上量 ./do 关卡里的几问（errand/judge.py）。话和网页全是编的，不碰总账，不碰浏览器。
-模型地址从环境变量或 .env 里的 LOCAL_HELPER_VISION_URL、_MODEL、_KEY 来（环境变量先算）。一次只问一句。
+"""在真的本地模型（环境变量 LOCAL_HELPER_VISION_URL、LOCAL_HELPER_VISION_MODEL）上量 ./do 关卡里的几问（errand/judge.py）。话和网页全是编的，不碰总账，不碰浏览器。一次只问一句。
 
   python scripts/errand_judge_eval.py                    几问，照着改的那三分之二
   python scripts/errand_judge_eval.py --held             几问，没照着改的那三分之一（照题目的摘要分的，提示词改完才跑，只报数）
@@ -32,7 +31,6 @@ sys.path[:0] = [str(ROOT), str(ROOT / "errand")]
 
 import command  # noqa: E402
 import judge  # noqa: E402
-from dotenv import dotenv_values  # noqa: E402
 
 from errand_judge_said import BRAKES, PLAIN_ERRANDS  # noqa: E402  他说过的话，一千多句，单放一个文件
 from local_helper.vision import Vision  # noqa: E402
@@ -457,8 +455,7 @@ def main() -> None:
     p.add_argument("--first", type=int, default=10**6)
     p.add_argument("--every", type=int, default=1)
     o = p.parse_args()
-    env = dotenv_values(ROOT / ".env") | os.environ
-    v, took = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None), []
+    v, took = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]), []
 
     def ask(what: str, version: str, text: str, most: int, sch: dict, seconds: float, think: str = "none") -> dict:      # 这里不断开：别的人也在用，慢是在排队
         t = time.monotonic()

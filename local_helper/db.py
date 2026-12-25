@@ -23,6 +23,17 @@ def make_pool(dsn: str, max_size: int = 10) -> ConnectionPool:
     return pool
 
 
+def _scripts() -> dict[int, Path]:
+    return {int(p.name[:3]): p for p in sorted(SQL_DIR.glob("[0-9][0-9][0-9]_*.sql"))}
+
+
+def unapplied(dsn: str) -> list[int]:
+    """还没执行的建表脚本。"""
+    with psycopg.connect(dsn) as conn:
+        done = {v for v, in conn.execute("SELECT version FROM schema_migrations")}
+    return [v for v in _scripts() if v not in done]
+
+
 def migrate(dsn: str) -> list[int]:
     """按文件名顺序执行 sql/NNN_*.sql，已执行的跳过。没执行过的一起提交：有一个出错，这一次的全都不算。"""
     applied: list[int] = []
@@ -33,8 +44,7 @@ def migrate(dsn: str) -> list[int]:
         )
         conn.commit()
         done = {r["version"] for r in conn.execute("SELECT version FROM schema_migrations")}
-        for path in sorted(SQL_DIR.glob("[0-9][0-9][0-9]_*.sql")):
-            version = int(path.name[:3])
+        for version, path in _scripts().items():
             if version in done:
                 continue
             with conn.transaction():

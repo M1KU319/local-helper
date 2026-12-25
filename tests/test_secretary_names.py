@@ -14,8 +14,9 @@ from test_secretary_memory import fact, say as tell
 from test_secretary_proactive import proactive
 
 from local_helper import dictionary, erase, handfile
+from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from local_helper.pseudonym import Dictionary
-from local_helper.secretary import LEARN, decisions, names
+from local_helper.secretary import GATEWAY, LEARN, MESSAGE, SERVER, decisions, ledger, names
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer, ModelUnavailable
 
@@ -87,7 +88,7 @@ class FakeVision:
 
     def ask(self, parts, max_tokens=1024, schema=None, think="none"):
         self.prompts.append(parts[0]["text"])
-        return self.got.pop(0), {"prompt_tokens": 1}, 0.0
+        return self.got.pop(0), {"model": self.model, "prompt_tokens": 1}, 0.0
 
 
 def test_public_needs_two_looks():
@@ -580,3 +581,50 @@ def test_model_unavailable_passes_through():
             raise ModelUnavailable("连不上")
     with pytest.raises(ModelUnavailable):
         names.judge(Down(), "x", 1, [], [])
+
+
+def test_a_server_being_replaced_does_not_stop_the_loop(lh, env):
+    """正在换程序的那一刻，/v1/status 回 200，里面没有 loaded：当成这会儿用不了，等着，程序照跑；好了接着判。
+    （2026-12-25 夜里：KeyError 让判断名字的循环死了，整个入口跟着退出，两次。）"""
+    seen(env, "蓝湖诊所", "周五去蓝湖诊所")
+    lh.local.answers[JUDGE] = {"what": "他去的诊所", "kind": "机构", "verdict": "隐私"}
+    for broken in ({}, {"service": "basalt", "loading": False, "swap": None}):
+        lh.app.model_ok()
+        lh.local.status = broken
+        assert names.step(lh.app)[1] == names.IDLE and judged(env) == []
+        assert "没有" in lh.app.model_down[1] and "这会儿用不了" in lh.app.model_down[1]
+    lh.local.status = None
+    names.step(lh.app)
+    assert [d["detail"]["verdict"] for d in judged(env)] == ["隐私"] and lh.app.model_down is None
+
+
+def test_judging_gives_way_for_the_whole_turn(lh, env):
+    """他问的那一轮还没有结果：模型这一刻空着（一轮的两次请求中间）也不判；判到一半他问了，下一个不接着判。答完了接着。"""
+    for i, n in enumerate(["甲木科技", "乙火科技"]):
+        seen(env, n, f"{n}的合同", n=5 - i)
+
+    def write(device: str, turn: int, kind: str, ext_id: str, source: str, **more) -> None:
+        with env.pool.connection() as conn:
+            ledger.append(conn, env.ctx.blobs, device, [ledger.record(kind, ext_id, {"turn": turn, **more}, ledger.now_ms(), source=source)], 1 << 20)
+        env.project()
+
+    def asks(turn: int) -> None:
+        write(SERVER, turn, MESSAGE, f"m{turn}", ledger.SOURCE, conversation_id="c1", message_id=f"m{turn}", text="编的问话", tz="UTC")
+
+    def answered(turn: int) -> None:
+        write(GATEWAY, turn, TURN, f"c1/{turn}", GW_SOURCE, conversation="c1", question="编的问话", status="done")
+
+    def judge(prompt: str) -> dict:
+        asks(2)
+        return {"what": "客户", "kind": "公司", "verdict": "隐私"}
+    lh.local.answers[JUDGE] = judge
+    asks(1)
+    out, wait = names.step(lh.app)
+    assert (out["busy"], wait, lh.local.asked(JUDGE)) == (True, names.BUSY, [])
+    answered(1)
+    out, wait = names.step(lh.app)
+    assert (out["judged"], out["left"], out["busy"], wait) == (1, 1, True, names.BUSY) and len(lh.local.asked(JUDGE)) == 1
+    lh.local.answers[JUDGE] = {"what": "客户", "kind": "公司", "verdict": "隐私"}
+    assert names.step(lh.app)[0]["judged"] == 0
+    answered(2)
+    assert names.step(lh.app)[0]["judged"] == 1 and [v for _, v in words(lh).entries] == [["张三"], ["甲木科技"], ["乙火科技"]]

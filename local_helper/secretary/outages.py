@@ -21,6 +21,8 @@ from . import INBOX, PROACTIVE, SERVER, SOURCE, consent, ledger
 KINDS = {
     "model": ("Windows 那台的本地模型", "用不了",
               "筛提醒、跟进、检查清单都停着。问它时：{1}。看看那台电脑开着没有、模型加载了没有（地址见 docs/模型接口.md）。"),
+    "choice": ("在用哪个本地模型", "读不出来",
+               "什么都没问它，筛提醒、跟进、检查清单都停着。在终端里用 local-helper model use 型号 重新定一次（有哪几个：local-helper model）。"),
     "projector": ("投影器 {0} ", "停着", "后面的记录没处理。原因用 local-helper status 看（last_error），日志在 projector.log。"),
     "worker": ("投影器 {0} 的后台活", "一直出错", "{1}。原因用 local-helper status 看，日志在 projector.log。"),
     "service": ("常驻任务 {0} ", "没在干活", "用 launchctl print gui/$(id -u)/{0} 看它的状态，日志在 data/logs/ 下。"),
@@ -77,7 +79,7 @@ def settle(app, now: datetime, kinds: tuple[str, ...], broken: dict[str, datetim
                 if p.get("fixed_ms") is None:
                     end = None if key in broken or key in watching else now
                     new = words(key, _time(p["since_ms"]), end, detail.get(key, ""))
-                    if new["text"] != p["text"]:
+                    if new["text"] != p["text"] and (end or key in broken):
                         p = rewrite(p, {**new, "created_ms": ledger.ms(said)})
                     if end is None:
                         known.add(key)

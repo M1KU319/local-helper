@@ -33,6 +33,9 @@ public struct Cache: Sendable, Hashable {
     public private(set) var unsent: [String: Undelivered] = [:]
     /// 对话编号 → 本机读到哪个 `seq`。已读不在设备之间同步。
     public private(set) var readUpTo: [String: Int] = [:]
+    /// 没答完的轮次（出错、入口重启断了；你自己停的不算）：`TurnKey.id` → 你看过没有。它没有回答那条消息，另记在这里：
+    /// 流里先出错、同步再带来，是同一次，只算一次。
+    private var unanswered: [String: Bool] = [:]
     public private(set) var freshness: Freshness = [:]
     public private(set) var syncedMs: Int?
     /// 彻底删过的：`conversation:…`、`turn:对话/轮次`、`message:…`、`reminder:…`、`memory:…`、`correction:…`、`learn:…`。
@@ -76,16 +79,18 @@ public struct Cache: Sendable, Hashable {
         (a.place ?? .max, a.createdMs) < (b.place ?? .max, b.createdMs)
     }
 
-    /// 合并一条同步条目。返回第一次见的秘书消息（弹通知用）。
+    /// 合并一条同步条目。返回新来的、该告诉你的一条（弹通知用）：第一次见的秘书消息；没答完的一轮；你点了发、云端重答了的那条回答
+    /// （编号和原来的一样）；你点了发、没重答成的那张卡片。说同一件事的另一条（`Message.quiet`）不算。
     @discardableResult
     public mutating func apply(_ item: SyncItem) -> Message? {
         switch item {
         case .conversation(let seq, let c):
             if !isErased(conversation: c.id), newer("conversation:\(c.id)", seq) { conversations[c.id] = c }
         case .message(_, let m):
-            if merge(m), m.role == .assistant { return m }
+            let old = message(m.id, in: m.conversationID), isNew = merge(m)
+            if m.role == .assistant, m.quiet != true, isNew || isNotResent(m, was: old) { return m }
         case .turn(let seq, let t):
-            set(t, seq: seq)
+            if set(t, seq: seq) { return news(t.key.id, in: t.conversationID) }
         case .reminder(let seq, let r):
             if !isErased(r), newer("reminder:\(r.id)", seq) { reminders[r.id] = r }
         case .memory(let seq, let e):
@@ -102,7 +107,13 @@ public struct Cache: Sendable, Hashable {
         return nil
     }
 
-    /// 合并一页同步，挪游标。返回第一次见的秘书消息。
+    /// 你点过发的那张卡片（问发不发云端）上又添了话：没重答成，写着为什么。你点的那一下只会去掉上次添的。
+    private func isNotResent(_ m: Message, was old: Message?) -> Bool {
+        guard let old, old.seq ?? 0 < m.seq ?? 0, m.text.count > old.text.count, let l = learn(of: m), l.about == .cloud else { return false }
+        return l.status == .once || l.status == .always
+    }
+
+    /// 合并一页同步，挪游标。返回该告诉你的那几条。
     public mutating func apply(_ page: SyncPage) -> [Message] {
         let fresh = page.items.compactMap { apply($0) }
         cursor = page.cursor
@@ -154,21 +165,37 @@ public struct Cache: Sendable, Hashable {
     }
 
     /// 记一版轮次。`seq` 不知道时（流里出错，本机先记一版失败）传 nil：同步带来的任何一版都会覆盖它。
-    public mutating func set(_ turn: Turn, seq: Int?) {
+    /// 返回这一版是不是该告诉你的（`news`）：没答完，或者 Mac 上答的换成了云端答的。
+    @discardableResult
+    public mutating func set(_ turn: Turn, seq: Int?) -> Bool {
         guard !isErased(turn) else {
             // 提问删的时候这一轮还没有记录，通知里没有它：现在知道是哪一轮了，回答也拦住。
             eraseTurn(turn.key)
-            return
+            return false
         }
-        let key = "turn:\(turn.key.id)"
+        let key = "turn:\(turn.key.id)", old = turns[turn.key.id]
         if let seq {
-            guard newer(key, seq) else { return }
+            guard newer(key, seq) else { return false }
             // 这一轮有了新的一版（先只在本机答、后来发了云端的）：看过的留底作废，下次重新取
             if let d = details[turn.key.id], d.seq < seq { details[turn.key.id] = nil }
         } else {
             versions[key] = nil
         }
         turns[turn.key.id] = turn
+        switch turn.status {
+        case .sent:
+            return false
+        case .failed:
+            guard turn.errorCode != "cancelled", old?.status != .failed, unanswered[turn.key.id] == nil else { return false }
+            unanswered[turn.key.id] = false
+            return true
+        case .done:
+            unanswered[turn.key.id] = nil
+            guard old?.answeredBy == "local", turn.answeredBy == "cloud",
+                  let i = messages[turn.conversationID]?.firstIndex(where: { $0.id == turn.key.id }) else { return false }
+            messages[turn.conversationID]![i].textSeq = seq        // 一字不差也是新的一版
+            return true
+        }
     }
 
     // MARK: - 还没送达的话
@@ -303,6 +330,7 @@ public struct Cache: Sendable, Hashable {
 
     private mutating func drop(_ key: TurnKey) {
         turns[key.id] = nil
+        unanswered[key.id] = nil
         details[key.id] = nil
         versions["turn:\(key.id)"] = nil
     }
@@ -407,9 +435,26 @@ public struct Cache: Sendable, Hashable {
         }
     }
 
-    /// `unread`：这台设备上次打开这个对话之后来的、或者字改了的秘书消息条数。好了的后台毛病不算。
+    /// `unread`：这台设备上次打开这个对话之后来的、或者字改了的秘书消息条数，加上没答完的轮次。好了的后台毛病不算。
     public func unread(in conversationID: String) -> Int {
-        messages[conversationID]?.count(where: isUnread) ?? 0
+        (messages[conversationID]?.count(where: isUnread) ?? 0) + unanswered.count { !$0.value && $0.key.hasPrefix("\(conversationID)/") }
+    }
+
+    /// 一条消息、一轮的回答（`TurnKey.id`）现在还算不算新的：算就给出它现在的样子。没答完的一轮没有回答，给一条顶替的，字是为什么没答完。
+    public func news(_ id: String, in conversationID: String) -> Message? {
+        if let m = message(id, in: conversationID) { return isUnread(m) ? m : nil }
+        guard unanswered[id] == false, let t = turns[id] else { return nil }
+        return Message(id: id, conversationID: conversationID, seq: nil, role: .assistant, proactive: false, text: t.error ?? "",
+                       createdMs: t.endedMs ?? t.startedMs, deviceID: nil, turn: t.turn)
+    }
+
+    /// 本机已经有这一条了：消息，或者没答完的那一轮。
+    public func knows(_ id: String, in conversationID: String) -> Bool {
+        unanswered[id] != nil || message(id, in: conversationID) != nil
+    }
+
+    private func message(_ id: String, in conversationID: String) -> Message? {
+        messages[conversationID]?.first { $0.id == id }
     }
 
     public func isUnread(_ m: Message) -> Bool {
@@ -420,10 +465,12 @@ public struct Cache: Sendable, Hashable {
         if let seq = messages[conversationID]?.compactMap(\.seq).max() {
             readUpTo[conversationID] = seq
         }
+        for id in unanswered.keys where id.hasPrefix("\(conversationID)/") { unanswered[id] = true }
     }
 
     public mutating func markAllRead() {
         for id in messages.keys { markRead(id) }
+        for id in unanswered.keys { unanswered[id] = true }
     }
 
     /// 对话列表：最近有动静的在上。
@@ -480,7 +527,7 @@ public struct Cache: Sendable, Hashable {
 
 extension Cache: Codable {
     enum CodingKeys: String, CodingKey {
-        case owner, cursor, conversations, messages, turns, reminders, memory, corrections, learns, versions, details, readUpTo, freshness, syncedMs
+        case owner, cursor, conversations, messages, turns, reminders, memory, corrections, learns, versions, details, readUpTo, unanswered, freshness, syncedMs
         case erased, erasedMs, erasedMemos
     }
 
@@ -501,6 +548,7 @@ extension Cache: Codable {
         freshness = try c.decode(Freshness.self, forKey: .freshness)
         syncedMs = try c.decodeIfPresent(Int.self, forKey: .syncedMs)
         // 已经装着的 Mac 版存的那份没有这几项。
+        unanswered = try c.decodeIfPresent([String: Bool].self, forKey: .unanswered) ?? [:]
         erased = try c.decodeIfPresent(Set<String>.self, forKey: .erased) ?? []
         erasedMs = try c.decodeIfPresent([String: Int].self, forKey: .erasedMs) ?? [:]
         erasedMemos = try c.decodeIfPresent([String].self, forKey: .erasedMemos) ?? []
@@ -522,6 +570,7 @@ extension Cache: Codable {
         try c.encode(versions, forKey: .versions)
         try c.encode(details, forKey: .details)
         try c.encode(readUpTo, forKey: .readUpTo)
+        try c.encode(unanswered, forKey: .unanswered)
         try c.encode(freshness, forKey: .freshness)
         try c.encodeIfPresent(syncedMs, forKey: .syncedMs)
         try c.encode(erased.sorted(), forKey: .erased)
