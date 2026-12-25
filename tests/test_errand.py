@@ -98,11 +98,10 @@ class Model(BaseHTTPRequestHandler):
 
 
 def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
-    """关卡叫的本机模型换成 Model：地址写在环境变量里（先于 .env），型号写成选过的那一个（.env 里写着真的，环境变量盖不过它）。"""
+    """关卡叫的本机模型换成 Model：地址写在环境变量里（先于 .env），型号写成选过的那一个（没选过就照 .env，那是真的）。"""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
-    m.setenv("LOCAL_HELPER_VISION_MODEL", LOCAL)
     choice = Path(tempfile.mkdtemp()) / "model-choice.json"
     choice.write_text(json.dumps({"model": LOCAL}))
     m.setenv("LOCAL_HELPER_MODEL_CHOICE", str(choice))

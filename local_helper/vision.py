@@ -84,12 +84,10 @@ class Interrupted(Rejected):
 
 
 class Vision:
-    def __init__(self, url: str, model: str, *, key: str | None = None, choice: Path | None = None,
+    def __init__(self, url: str, model: str = "", *, key: str | None = None, choice: Path | None = None, env: Path | None = None,
                  transport: httpx.BaseTransport | None = None):
-        if not model:
-            raise ValueError("配了 LOCAL_HELPER_VISION_URL 就要配 LOCAL_HELPER_VISION_MODEL")
         self.url = url.rstrip("/")                 # OpenAI 格式的根，…/v1
-        self.choice = Choice(choice, model)
+        self.choice = Choice(choice, model, env)
         headers = {"Connection": "close", **({"Authorization": f"Bearer {key}"} if key else {})}   # 每个请求新连接：abort.py
         self._http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False)
 
@@ -280,4 +278,4 @@ def schema(**props) -> dict:
 def make_vision(s: Settings) -> Vision | None:
     if not s.vision_url:
         return None
-    return Vision(s.vision_url, s.vision_model, key=s.vision_key, choice=s.model_choice and Path(s.model_choice))
+    return Vision(s.vision_url, key=s.vision_key, choice=s.model_choice and Path(s.model_choice), env=s.model_env and Path(s.model_env))

@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from dotenv import dotenv_values
+
 from .blobstore import sync
 
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")      # 思考档位，从少到多
@@ -129,33 +131,50 @@ def put(path: Path, d: dict) -> None:
 
 
 @contextmanager
-def windows(choice: Path) -> Iterator[bool]:
-    """开着的 ./ask、./do 都占着 data/model-choice.open 这把锁（共享），从头到尾，关了、死了系统自己放开。给的是现在一个都没开着没有；是的话，这里面的事做完以前也开不起来。"""
+def windows(choice: Path) -> Iterator[str | None]:
+    """开着的 ./ask、./do 都占着 data/model-choice.open 这把锁（共享），从头到尾，关了、死了系统自己放开；里面写着它们用的是哪个（hold）。
+    给的是那个型号；一个都没开着是 None，这时里面的事做完以前也开不起来。"""
     choice.parent.mkdir(parents=True, exist_ok=True)
-    with open(choice.with_suffix(".open"), "a") as f:
+    with open(choice.with_suffix(".open"), "a+") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            yield False
+            f.seek(0)
+            yield f.read()
         else:
-            yield True
+            yield None
+
+
+def hold(fd: int, name: str) -> None:
+    """占着锁的窗口（fd：它开着的描述符）写下自己用的是哪个。同时开着的几个写的都是同一个：开着的时候换不了。"""
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, name.encode(), 0)
 
 
 class Choice:
-    """在用哪个型号，记在 data/model-choice.json：{"model": 型号}，只由 `local-helper model use 型号` 改。没有这个文件：用 .env 里的那个（start）。"""
+    """在用哪个型号，记在 data/model-choice.json：{"model": 型号}，只由 `local-helper model use 型号` 改。没有这个文件：照 .env（env）里现在写的，
+    每次现读，跑着的服务和后起的命令用的才是同一个；没给 env 的（测试）用 start。"""
 
-    def __init__(self, path: Path | None, start: str):
-        self.path, self.start = path, start
+    def __init__(self, path: Path | None, start: str = "", env: Path | None = None):
+        self.path, self.start, self.env = path, start, env
 
     def read(self) -> str:
         """文件在，可不是正好这个样子（别的格式、只写了一半、空的）、读不了：ValueError、OSError。不猜，也不退回 .env 的那个：他换成了哪个，这里不知道。"""
+        if not self.path:
+            return self.default()
         try:
-            now = json.loads(self.path.read_text("utf-8"), object_pairs_hook=tuple) if self.path else (("model", self.start),)
+            now = json.loads(self.path.read_text("utf-8"), object_pairs_hook=tuple)
         except FileNotFoundError:
-            return self.start
+            return self.default()
         if isinstance(now, tuple) and [k for k, _ in now] == ["model"] and isinstance(now[0][1], str) and now[0][1]:      # 对象读成一对一对的：同一个键写了两遍也看得见
             return now[0][1]
         raise ValueError("里面不是正好 {\"model\": 型号}")
+
+    def default(self) -> str:
+        """没有选过的时候用的那个。哪儿都没写：ValueError。"""
+        if name := dotenv_values(self.env).get("LOCAL_HELPER_VISION_MODEL") if self.env else self.start:
+            return name
+        raise ValueError("没有这个文件，.env 里也没写 LOCAL_HELPER_VISION_MODEL")
 
     def use(self, name: str) -> None:
         put(self.path, {"model": name})

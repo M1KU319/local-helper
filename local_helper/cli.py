@@ -37,7 +37,7 @@ from dotenv import dotenv_values
 from . import auth, embedcheck, erase, gateway, models, query
 from .blobstore import BlobStore
 from .client import lines
-from .config import ROOT, Settings
+from .config import ROOT, Settings, home
 from .db import make_pool, migrate, unapplied
 from .embedder import make_embedder
 from .projections import Ctx, request_replay, run_all, watch
@@ -104,6 +104,8 @@ def model(args: argparse.Namespace, v: Vision) -> int:
             if args.hold is not None:                                  # 先占着再看在用哪个：看完了、还没开起来的时候也换不了
                 fcntl.flock(args.hold, fcntl.LOCK_SH)
             m = v.spec
+            if args.hold is not None:
+                models.hold(args.hold, m.name)
             d = models.qwen_code(m, v.url, args.key)
             models.put(args.file, models.for_ask(d, json.loads(args.ask.read_text("utf-8"))["mcpServers"]) if args.ask else d)
             print(m.name)
@@ -121,9 +123,9 @@ def model(args: argparse.Namespace, v: Vision) -> int:
         if have[args.name].images is False:
             print(f"{args.name} 不能看图，看图描述用不了它，没换", file=sys.stderr)
             return 1
-        with models.windows(v.choice.path) as shut:
-            if not shut and args.name != v.model:
-                print("还有开着的 ./ask 或 ./do，没换：它们从头到尾用一个型号，换了就是两个型号来回挤。先在那几个窗口里 /quit，再换", file=sys.stderr)
+        with models.windows(v.choice.path) as opened:
+            if opened is not None and args.name != (now := v.model or opened):        # 选的那个文件读不懂了，照窗口自己写的认
+                print(f"还有开着的 ./ask 或 ./do，用的是 {now or '哪个不知道'}，没换：它们从头到尾用一个型号，换了就是两个型号来回挤。先在那几个窗口里 /quit，再换", file=sys.stderr)
                 return 1
             v.choice.use(args.name)
         print("换好了，下一个请求就用它。")
@@ -239,10 +241,14 @@ def main(argv: list[str] | None = None) -> int:
         print("已执行：" + (", ".join(f"{v:03d}" for v in applied) if applied else "无（已是最新）"))
         return 0
 
-    if args.cmd == "model":                       # 不用先读进 .env。两处都有的照 .env，和常驻服务一样（dotenv run）：终端里留着的旧型号不算
-        s = Settings.from_env({**os.environ, **dotenv_values(ROOT / ".env")})
+    if args.cmd == "model":                       # 不用先读进 .env。两处都有的照 .env，和常驻服务一样（dotenv run）
+        env = {**os.environ, **dotenv_values(ROOT / ".env")}
+        s = Settings.from_env(env)
         if (v := make_vision(s)) is None:
             print("没配本地模型：在 .env 里设 LOCAL_HELPER_VISION_URL 和 LOCAL_HELPER_VISION_MODEL", file=sys.stderr)
+            return 1
+        if args.do == "use" and home() != ROOT and not env.get("LOCAL_HELPER_MODEL_CHOICE"):
+            print(f"这里是 worktree，用的是主目录在用的那一个，没换。要换到 {home()} 里换", file=sys.stderr)
             return 1
         args.key = s.vision_key
         return model(args, v)

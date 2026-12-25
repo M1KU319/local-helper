@@ -151,7 +151,7 @@ def stage(tmp: Path) -> dict:
            "QWEN_CODE_SYSTEM_SETTINGS_PATH": str(tmp / "qwen-code.json"),
            "LOCAL_HELPER_AGY": str(agy), "LOCAL_HELPER_ERRAND_DIR": str(tmp / "data/errand"), "LOCAL_HELPER_URL": url, "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
            "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_DICTIONARY": str(tmp / "词典.md"), "LOCAL_HELPER_ABOUT_ME": str(tmp / "关于我.md"), "LOCAL_HELPER_HABITS": str(tmp / "我的习惯.md"), "LOCAL_HELPER_BLOB_DIR": str(tmp / "archive"),
-           "LOCAL_HELPER_VISION_URL": vision.url, "LOCAL_HELPER_VISION_MODEL": vision.model}
+           "LOCAL_HELPER_VISION_URL": vision.url, "LOCAL_HELPER_MODEL_CHOICE": str(vision.choice.path)}
 
 
 def main() -> None:

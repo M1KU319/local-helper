@@ -33,7 +33,7 @@ from psycopg.rows import dict_row, tuple_row
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from local_helper.config import PATHS, Settings  # noqa: E402
+from local_helper.config import PATHS, Settings, home  # noqa: E402
 from local_helper.db import SQL_DIR  # noqa: E402
 
 MARK = "local-helper test database"
@@ -53,12 +53,6 @@ DSN = os.environ.get("LOCAL_HELPER_TEST_DSN", "")
 if not DSN:
     raise NotATestDatabase("没有设 LOCAL_HELPER_TEST_DSN，不知道用哪个测试库（用的时候会清空它，所以没有默认的）。先设成一个没人在用的："
                            "export LOCAL_HELPER_TEST_DSN=postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper_test")
-
-
-def home() -> Path:
-    """主目录：.env 只在那儿有，git worktree 里没有。"""
-    git = ROOT / ".git"
-    return Path(git.read_text().split(":", 1)[1].strip()).parents[2] if git.is_file() else ROOT
 
 
 def production() -> str:
