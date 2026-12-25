@@ -6,10 +6,11 @@
   0. 先看 /v1/status。正在加载、换型号：等下一轮再看。
   1. 对话的型号（_keep）：没加载就发一个极小的请求（ping）让它加载；加载着的一开始和以后每隔 50 分钟发一个，它就不会因为空闲被卸载：
      秘书要随时能答（冷加载约 112 秒）。加载着别的型号：没人用了就换回来，办事（./do）也用它的等 QUIET 秒，别的等 BACK 秒。
-  2. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）；再没有，扫名字
+  2. 他在等回答（waited）：对话里有一轮还没有结果、./do 正在办事。一件都不开始，一轮的两次请求中间也不插进去，GIVE 秒后再看。
+  3. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）；再没有，扫名字
      （name_scan.todo，一次一段）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
      几件活用的型号不一样：加载着哪个，先把它的活都做完，不来回换；要换型号的，等别人都不用了（Asker.may）。
-  3. 发请求，别人有请求在跑也照发：一次只跑一个，排队、加载都归服务管，一直等到答完。
+  4. 发请求，后台别的请求在跑也照发：一次只跑一个，排队、加载都归服务管，一直等到答完。
      扫名字例外：/v1/status 说有请求在跑、在排队就不发，5 秒后再看，不挤掉问答和判断名字。
   一件没问成（_ask），错只算在这一件上，记下错、往下走，别的接着做：
      · 回答不能用（断在半截）：当场再问，一共最多问 3 次；3 次都不行才记。
@@ -29,17 +30,21 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, TypeVar
 
+from psycopg import Connection
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from .. import video
 from ..models import HOME, Status
 from ..vision import QUIET, Asker, BadAnswer, Later, ModelUnavailable, Rejected
-from . import Ctx, Projector, describe, error_text, load_state, save_state, name_scan, screen, summary, touch
+from . import Ctx, Projector, describe, errand, error_text, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
 
 POLL = 30.0   # 没活可干时，隔多久再看一次
+GIVE = 2.0    # 他在等回答：隔多久再看
+WAITING = timedelta(minutes=10)      # 一轮这么久还没有结果：不再让着它
+DOING = timedelta(minutes=2)         # ./do 这么久没往总账里记一步：多半停下来问他了，不再让着它
 BUSY = 5.0    # 只剩扫名字、模型正忙着：隔多久再看
 KEEP_ALIVE = timedelta(minutes=50)   # 隔多久发一个保持加载的极小请求（Basalt 空闲多久卸载还不知道）
 BACK = 120.0  # 加载着只有后台用的型号，服务闲了多久换回对话的
@@ -92,6 +97,15 @@ class Worker:
             self.pinged = now
         return due
 
+    @staticmethod
+    def waited(conn: Connection) -> bool:
+        """他正在等：对话里有一轮还没有结果，或者 ./do 正在办事（一步一步都先记总账，最后一条不是办完）。照数据库的钟。"""
+        return bool(conn.execute(
+            "SELECT 1 FROM chat_turns t JOIN records r ON r.seq = t.record_seq WHERE (t.status IS NULL OR t.status = 'sent') AND r.t_received > now() - %s"
+            " UNION ALL SELECT 1 FROM (SELECT kind, t_received FROM records WHERE source_id = %s AND t_event > now() - interval '1 day'"
+            " ORDER BY t_received DESC, seq DESC LIMIT 1) e WHERE e.kind <> %s AND e.t_received > now() - %s LIMIT 1",
+            (WAITING, errand.SOURCE, errand.RUN, DOING)).fetchone())
+
     def _work(self, st: Status, now: datetime) -> tuple[Asker, list] | None:
         """下一件活：（做它的，东西）。按描述、总结、扫名字的先后，加载着哪个型号先做它的。都还没轮到：（None，[]）；没有活：None。"""
         found = []
@@ -116,6 +130,11 @@ class Worker:
             return POLL
         if self._keep(st, now):
             return 0
+        with self.pool.connection() as conn:
+            waited = self.waited(conn)
+        if waited:
+            self._note("他在等回答：先不做")
+            return GIVE
         if (work := self._work(st, now)) is None:
             self._note("没有要做的")
             return POLL

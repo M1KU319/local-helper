@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from datetime import timezone
+from datetime import timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,9 +20,12 @@ from local_helper import cli, db, models, vision
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import Gateway
 from local_helper.models import HOME, JOBS, THINK_TOKENS, Choice, Model, qwen_code
-from local_helper.projections import describe, summary
+from local_helper.projections import describe, summary, worker
+from local_helper.projections.errand import SOURCE as ERRAND
+from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from local_helper.projections.registry import REGISTRY
-from local_helper.projections.worker import BACK, POLL, Worker
+from local_helper.projections.worker import BACK, GIVE, POLL, Worker
+from local_helper.secretary import GATEWAY, MESSAGE, SERVER, ledger
 from local_helper.vision import QUIET, STRING, CutOff, Later, ModelUnavailable, Rejected, Silent, TooLong, Vision, asking, schema
 
 ASK = [{"type": "text", "text": "编的问话"}]
@@ -276,6 +279,37 @@ def test_the_backlog_is_done_in_one_go(env, tmp_path, basalt):
     assert basalt.loads == [QWEN, MISTRAL] and basalt.asked[-1]["max_tokens"] == 1    # 没有别的活：换回对话的，等着他问
     rows = env.r.get("/v1/segments", order="asc")["segments"]
     assert len(rows) == 4 and all(s["description"] for s in rows)
+
+
+def test_the_background_gives_way_while_he_waits(env, tmp_path, basalt, monkeypatch):
+    """他问的那一轮还没有结果、./do 正在办事：描述、总结、扫名字一件都不开始，不在一轮的两次请求中间插进来；完了接着做。"""
+    w = working(env, choosing(tmp_path, basalt))
+    pages(env, range(0, 9, 3))
+    env.project()
+    assert w.step() == 0 and asked(basalt) == []                                     # 保持加载
+    said = ledger.record(MESSAGE, "m1", {"conversation_id": "c1", "message_id": "m1", "text": "编的问话", "turn": 1, "tz": "UTC"}, ledger.now_ms())
+    turn = {"conversation": "c1", "turn": 1, "question": "编的问话"}
+
+    def write(device: str, *recs: dict) -> None:
+        with env.pool.connection() as conn:
+            ledger.append(conn, env.ctx.blobs, device, list(recs), 1 << 20)
+        env.project()
+    write(SERVER, said)
+    for status in (None, "sent"):                                                    # 还没答、发给云端了还没答完
+        if status:
+            write(GATEWAY, ledger.record(TURN, "c1/1", {**turn, "status": status}, ledger.now_ms(), source=GW_SOURCE))
+        assert (w.step(), w.note) == (GIVE, "他在等回答：先不做") and asked(basalt) == []
+    write(GATEWAY, ledger.record(TURN, "c1/1", {**turn, "status": "done"}, ledger.now_ms(), source=GW_SOURCE))
+    assert w.step() == 0 and len(asked(basalt)) == 1
+
+    env.w.upload([{"source": ERRAND, "kind": "errand.said", "ext_id": "r1/s1", "t_event_ms": ledger.now_ms(), "t_captured_ms": ledger.now_ms(), "payload": {"text": "编的事"}}])
+    assert w.step() == GIVE and len(asked(basalt)) == 1
+    with monkeypatch.context() as m:                                                 # 好一会儿没有动静：停下来问他了，不是在等模型
+        m.setattr(worker, "DOING", timedelta(0))
+        assert w.step() == 0 and len(asked(basalt)) == 2
+    assert w.step() == GIVE
+    env.w.upload([{"source": ERRAND, "kind": "errand.run", "ext_id": "r1", "t_event_ms": ledger.now_ms(), "t_captured_ms": ledger.now_ms(), "payload": {"state": "over"}}])
+    assert w.step() == 0 and len(asked(basalt)) == 3                                 # 办完了：接着做
 
 
 def test_nothing_loaded_is_loaded_for_the_conversation(env, tmp_path):
