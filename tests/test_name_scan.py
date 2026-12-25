@@ -5,14 +5,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from conftest import frame, ms, note
+from conftest import DSN, frame, ms, note
 from test_screen_descriptions import QWEN, Clock, FakeModel, run, worker
 from test_voice import FakeAsr, memo, sha
 from test_voice import worker as voice_worker
 
-from local_helper import erase
+from local_helper import cli, erase
 from local_helper.gateway import candidates
-from local_helper.projections import name_scan, request_replay
+from local_helper.projections import name_scan, request_replay, run_all
+from local_helper.projections.registry import REGISTRY
 from local_helper.pseudonym import Dictionary
 
 ZONE = "Europe/London"
@@ -153,6 +154,50 @@ def test_voice_errand_and_replay(env):
         request_replay(conn, "name_scan")
     env.project()
     assert set(texts(env)) == {("errand.doc", "e1"), ("voice.transcript", "v1")} and set(lines(env).values()) == {None}
+
+
+def test_lines_that_failed_are_scanned_again_on_retry(env, monkeypatch, capsys):
+    """三次都没答成的那几行记着错，不再扫；local-helper retry name_scan 放回去，后台接着扫。扫成了的不重扫。"""
+    env.w.upload([note("n1", "周日和阿岚爬山"), note("n2", "晚上去青梧科技面试")])
+    env.project()
+    clock = Clock("2026-12-09T12:00:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.names = ['{"names": [{"text": "断在'] * 3
+    w = worker(env, model, clock)
+    run(env, w)
+    assert lines(env) == {"周日和阿岚爬山": None, "晚上去青梧科技面试": None} and len(model.scans) == 3
+    env.w.upload([note("n3", "给小满买书")])
+    env.project()
+    model.names = [lister(("阿岚", "人物"), ("小满", "人物"))] * 5
+    run(env, w)
+    assert lines(env) == {"周日和阿岚爬山": None, "晚上去青梧科技面试": None, "给小满买书": ["小满"]} and len(model.scans) == 4
+    monkeypatch.setenv("LOCAL_HELPER_DSN", DSN)
+    cli.main(["retry", "name_scan"])
+    assert "2 行" in capsys.readouterr().out
+    run(env, w)
+    assert lines(env) == {"周日和阿岚爬山": ["阿岚"], "晚上去青梧科技面试": ["青梧科技"], "给小满买书": ["小满"]} and len(model.scans) == 5
+
+
+def test_a_memo_sent_again_leaves_none_of_its_old_words(env):
+    """备忘重发了一版（声音、开始的时间都变了），扫名字的落后着、先轮到新的一版：以前转出的字不留在 name_lines 里，彻底删除够得着。"""
+    asr = FakeAsr()
+    old = memo(env, "M-1", "2026-12-08T09:05:00")
+    asr.said[sha(old)] = ["我欠阿岚三千块没还"]
+    env.w.upload([old])
+    env.project()
+    v = voice_worker(env, asr)
+    v.step()
+    env.project()
+    assert "我欠阿岚三千块没还" in lines(env)
+    new = memo(env, "M-1", "2026-12-08T11:05:00", captured="2026-12-08T11:05:00")
+    asr.said[sha(new)] = ["改成说别的事情"]
+    env.w.upload([note("a", "一条笔记甲"), note("b", "一条笔记乙")])
+    env.w.upload([new])
+    run_all(env.pool, env.ctx, [p for p in REGISTRY if p.name != "name_scan"])
+    v.step()
+    run_all(env.pool, env.ctx, [p for p in REGISTRY if p.name == "name_scan"], limit=1)
+    env.project()
+    assert set(lines(env)) == {"一条笔记甲", "一条笔记乙", "改成说别的事情"}
 
 
 def test_candidates_merge_member_counts_and_keep_nicknames_listed_as_persons(env):
