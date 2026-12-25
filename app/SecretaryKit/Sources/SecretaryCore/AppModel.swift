@@ -78,7 +78,8 @@ public final class AppModel {
     /// 正在改的那几类：等到 Mac 的回答再能点下一次，先点的不会后到。
     public private(set) var choosing: Set<String> = []
 
-    /// 新来的秘书消息（不是正看着的；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知，写什么问 `banner(for:)`。
+    /// 新来的、该告诉你的一条（`Cache.apply`：秘书消息、没答完的一轮、云端重答了的、没重答成的；不是正看着的；第一次同步带来的旧消息、
+    /// 来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知，写什么问 `banner(for:)`。
     @ObservationIgnored public var onArrival: (@MainActor (Message) -> Void)?
     /// 问通知上写什么，最多等多久。
     @ObservationIgnored public var bannerWait: Duration = .seconds(20)
@@ -391,8 +392,9 @@ public final class AppModel {
             cache.markAllRead()
         } else {
             // 都取完了再弹，照每一条最后的样子：看过了的、后面几页里又改成好了的、删掉了的不弹。
-            for m in arrived {
-                if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), cache.isUnread(now) { onArrival?(now) }
+            var told: Set<String> = []          // 同一条这一趟里来了两版的，弹一次
+            for m in arrived where told.insert(m.id).inserted {
+                if let now = cache.news(m.id, in: m.conversationID) { onArrival?(now) }
             }
         }
         cache.synced(atMs: Clock.nowMs)
@@ -416,7 +418,7 @@ public final class AppModel {
         save()
     }
 
-    /// 合并一页。第一次见的秘书消息记进 `fresh`。
+    /// 合并一页。该告诉你的记进 `fresh`。
     private func absorb(_ page: SyncPage) {
         fresh += cache.apply(page)
         var erased = false
@@ -616,11 +618,17 @@ public final class AppModel {
             if let turn = l.turn {
                 // 先记一版失败；同步带来的那一版会覆盖它。
                 let started = cache.messages[conversationID]?.first { $0.id == question }?.createdMs ?? Clock.nowMs
-                cache.set(Turn(conversationID: conversationID, turn: turn, questionMessageID: question,
-                               answerMessageID: nil, status: .failed,
-                               error: ["cancelled", "interrupted"].contains(code) ? code : detail,
-                               errorCode: code, cloudCalled: nil,
-                               startedMs: started, endedMs: Clock.nowMs, model: nil), seq: nil)
+                let failed = Turn(conversationID: conversationID, turn: turn, questionMessageID: question,
+                                  answerMessageID: nil, status: .failed,
+                                  error: ["cancelled", "interrupted"].contains(code) ? code : detail,
+                                  errorCode: code, cloudCalled: nil,
+                                  startedMs: started, endedMs: Clock.nowMs, model: nil)
+                let isNew = cache.set(failed, seq: nil)
+                if sees(conversationID) {
+                    cache.markRead(conversationID)
+                } else if isNew, let now = cache.news(failed.key.id, in: conversationID) {
+                    onArrival?(now)
+                }
             }
             live[conversationID] = nil
             save()
@@ -648,7 +656,7 @@ public final class AppModel {
     public func shows(notificationFor messageID: String?, in conversationID: String?) -> Bool {
         if cache.isErased(message: messageID, in: conversationID) { return false }
         guard let conversationID, sees(conversationID) else { return true }
-        return cache.messages[conversationID]?.contains { $0.id == messageID } != true
+        return messageID.map { cache.knows($0, in: conversationID) } != true
     }
 
     /// 这一条的通知上写什么：照 Mac 给的写。没问到（断网、出错、过了 `bannerWait`）写 `Banner.quiet`：不知道他是不是说过别往外说，
@@ -673,8 +681,7 @@ public final class AppModel {
             group.cancelAll()
             return first
         }
-        let now = cache.messages[message.conversationID]?.first { $0.id == message.id }
-        return now.map(cache.isUnread) == true ? banner : nil
+        return cache.news(message.id, in: message.conversationID) == nil ? nil : banner
     }
 
     // MARK: - 彻底删了（410 erased、流里的 erased）
