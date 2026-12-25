@@ -515,6 +515,7 @@ class Fix:
         self.because: str | None = None              # 为什么看：plan、words、mention、answer（上一轮问了他要撤的是哪一条）
         self.answered = False                        # 他这一句整句是在答上一轮问的（_answered、_picked）：记他说的话的那一步（remember.Hear）不用再看
         self.picked: list[str] = []                  # 答了：要撤的是记下的哪几条
+        self.unsaid: list[dict] = []                 # 上一轮问了他要不要撤的几条，还问了别的，他只说了一声「对」：不知道答的是不是这个（remember.Hear._which_yes）
         self.asked_in: set[consent.Source] = set()   # 问他的那一轮
         self.back = False                            # 撤掉的那一条换掉过的旧的一条，回不回来（plain.restores）
         self.whom: str | None = None                 # 上一轮问了他说错了的是哪一条，他指的是这一条（_wrong_one）：换掉它是 remember.Hear 的事
@@ -565,6 +566,7 @@ class Fix:
             if not (ids := [i for i in asked["ids"] if i in now and i not in unasked]):
                 return False
             if agrees(text) and unanswered(conn, self.conv, self.turn, skip):
+                self.unsaid = [now[i] for i in ids]
                 return False
         want = picks(text, [now[i]["line"] for i in ids])
         if want is None:
@@ -837,10 +839,10 @@ class Fix:
         window, due = heartbeat.limits(self.app).window, datetime.fromtimestamp(change["due_ms"] / 1000, now.tzinfo)
         if rules.within(window, due.hour):
             return ""
-        at = due.replace(hour=window[0], minute=0, second=0, microsecond=0)
-        return f"这个点不主动说话（只在 {rules.window_text(window)}说），{day_time(at if at > due else at + timedelta(days=1), now)} 来问他，请告诉他。"
         if window[0] == window[1]:
             return "他说过哪个钟点都别主动找他，到时候不会来问，请告诉他。"
+        at = due.replace(hour=window[0], minute=0, second=0, microsecond=0)
+        return f"这个点不主动说话（只在 {rules.window_text(window)}说），{day_time(at if at > due else at + timedelta(days=1), now)} 来问他，请告诉他。"
 
     def _entry(self, t: dict, ch: dict, text: str, shown: dict[str, dict], found: list[dict], rec: dict, now: datetime) -> None:
         """模型指的是记下的一条：他说不要了、不对，别的没说（unwanted），又认得准是它（meant）：撤销。又说了对的是什么的、认不出的：不撤，留着（_leave）。"""

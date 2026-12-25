@@ -538,14 +538,6 @@ def plan_flag(v: Vision, text: str, times: list) -> bool:
     return gateway.check_plan(ans)["remember"] or bool(remember.WORDS.search(remember.own_words(text)))
 
 
-def run_remember(v: Vision) -> None:
-    plan_t, ext_t, bad, wrong_kinds = [], [], [], []
-    flagged = right = missed = 0
-    kinds = dict((t, k) for k, t in SHOULD_NOT_KINDS)
-    for text, want in SHOULD:
-        flag = plan_flag(v, text, plan_t)
-        flagged += flag
-        got = extract(v, text, ext_t)        # 摘的那一步单独量：漏判的也摘一次
 # 随口说的一句里，有没有一件以后还用得上的事
 WORTH = [
     "我老婆对青霉素过敏",
@@ -645,6 +637,14 @@ def run_worth(v: Vision) -> None:
         print("   ", b)
 
 
+def run_remember(v: Vision) -> None:
+    plan_t, ext_t, bad, wrong_kinds = [], [], [], []
+    flagged = right = missed = 0
+    kinds = dict((t, k) for k, t in SHOULD_NOT_KINDS)
+    for text, want in SHOULD:
+        flag = plan_flag(v, text, plan_t)
+        flagged += flag
+        got = extract(v, text, ext_t)        # 摘的那一步单独量：漏判的也摘一次
         ok = len(got) == len(want) and all(
             g["kind"] == memory.KIND[t] and key in g["line"] and g["same"] == same and g["replaces"] == rep
             for g, (t, key, same, rep) in zip(got, want))
@@ -856,6 +856,14 @@ REPLIES = [
     ([(remember.CONTENT, "快递单号"), (remember.CONTENT, "小王的生日")], "五月三号", ["还没说", "说了"]), ([(remember.CONTENT, "快递单号"), (remember.CONTENT, "老徐的邮箱")], "xu@example.com，单号还没发我", ["还没说", "说了"]),
     ([(remember.CONTENT, "房东的电话"), (remember.CONTENT, "车位")], "都得回去看", ["还没说", "还没说"]), ([(remember.CONTENT, "门禁密码"), (remember.CONTENT, "车位")], "4417，C4", ["说了", "说了"]),
     ([(remember.CONTENT, "快递单号"), (remember.WHICH, "记一下")], "今天真冷", ["别的事", "别的事"]),
+    # 问了两样，只回了一样：看得出是哪一样的，只有那一样算说了；光是一个号、一个名字，哪一样都像的，都算说了（入口再问他是哪一样的）
+    ([(remember.CONTENT, "老徐的电话"), (remember.CONTENT, "健身房的地址")], "07700 900123", ["说了", "还没说"]), ([(remember.CONTENT, "牙医的名字"), (remember.CONTENT, "租约到哪天")], "十月底", ["还没说", "说了"]),
+    ([(remember.CONTENT, "猫的疫苗打到哪针了"), (remember.CONTENT, "wifi 的名字")], "叫 maple-5G", ["还没说", "说了"]), ([(remember.CONTENT, "the locker number"), (remember.CONTENT, "Kwame's email")], "kwame@example.com", ["还没说", "说了"]),
+    ([(remember.CONTENT, "车位"), (remember.CONTENT, "妈妈的血型")], "妈妈是 O 型", ["还没说", "说了"]), ([(remember.CONTENT, "鞋码"), (remember.CONTENT, "护照放哪了")], "书房第二个抽屉", ["还没说", "说了"]),
+    ([(remember.CONTENT, "门禁密码"), (remember.CONTENT, "保险箱的密码")], "4417", ["说了", "说了"]), ([(remember.CONTENT, "老徐的电话"), (remember.CONTENT, "房东的电话")], "07700 900456", ["说了", "说了"]),
+    ([(remember.CONTENT, "储物柜的号"), (remember.CONTENT, "车位")], "B12", ["说了", "说了"]), ([(remember.CONTENT, "牙医的名字"), (remember.CONTENT, "网课老师的名字")], "Dr Patel", ["说了", "说了"]),
+    ([(remember.CONTENT, "小王的生日"), (remember.CONTENT, "小林的生日")], "六月九号", ["说了", "说了"]), ([(remember.CONTENT, "the gate code"), (remember.CONTENT, "the alarm code")], "8052", ["说了", "说了"]),
+    ([(remember.CONTENT, "门禁密码"), (remember.CONTENT, "保险箱的密码")], "保险箱的是 4417", ["还没说", "说了"]), ([(remember.CONTENT, "老徐的电话"), (remember.CONTENT, "房东的电话")], "房东的回头给你", ["还没说", "还没说"]),
 ]
 
 
