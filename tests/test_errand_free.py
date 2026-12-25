@@ -609,12 +609,31 @@ def test_nothing_slips_when_the_model_does_not_answer(run: Run, told) -> None:  
 
 
 def test_a_password_deep_in_a_long_paste(run: Run) -> None:  # noqa: F811
-    """贴进来的很长：只给模型看说到密码的那几行，没给它看到的照式子抹。"""
+    """贴进来的很长：只给模型看说到密码的那几处，没给它看到的照式子抹。"""
     Model.told = [{"value": "Mango!tree88", "which": "now", "site": ""}]
     mail = "这一行是说明。\n" * 300 + "初始密码：Mango!tree88\n" + "这一行是说明。\n" * 100 + "说明" * 300 + "，备用的 password: Kestrel77x\n"
     typed = "照贴的办：[Pasted Content 4000 chars]"
     run.hook("UserPromptSubmit", prompt=f"{typed}\n<clipboard-paste>\n{mail}\n</clipboard-paste>", submitted_prompt=typed, prompt_id="s########2")
     assert {r["value"] for r in kept_secrets(run)} == {"Mango!tree88", "Kestrel77x"} and all(r["hide"] for r in kept_secrets(run)) and "Kestrel" not in ask_said()
+
+
+@pytest.mark.parametrize("at", [100, 390, 450, 1500, 3500, 9000])
+def test_a_password_anywhere_in_a_very_long_line(at: int) -> None:
+    """一整行没换行的一大段，密码写在哪儿都要给模型看到，一次放不下的分几次；不在一串字中间断开。"""
+    import passwords
+    line = "这一段是背景，说的是灯具目录的事，和登录没有关系。" * 600
+    text = f"{line[:at]}登录的密码是 Mango!tree88，{line[at:]}"
+    parts = passwords.around(text)
+    assert sum("Mango!tree88" in x for x in parts) == 1 and all(len(x) <= passwords.MOST + 1 for x in parts)
+    far = "说明。" * 400 + "密码" + "。" * (passwords.NEAR - 5) + "Kestrel!77x" + "。" * 3000
+    assert "Kestrel!77x" in "".join(passwords.around(far)) and passwords.around("短的一句") == ["短的一句"]
+
+
+def test_a_password_split_over_two_questions(run: Run) -> None:  # noqa: F811
+    """一次放不下的分两次问：每一次各抹各的；没答上来的那一次照式子认，不带累另一次。"""
+    Model.told = [{"value": "Mango!tree88", "which": "now", "site": ""}]          # 第二次给它看的那一截里没有这一串：算没答上来
+    says(run, "登录的密码是 Mango!tree88。" + "登录的事。" * 700 + "密码：Kestrel77x", 1)
+    assert [r["value"] for r in kept_secrets(run)] == ["Mango!tree88", "Kestrel77x"] and "Kestrel" not in ask_said() and "Mango" not in ask_said()
 
 
 def test_stopped_while_asking_about_the_password(run: Run) -> None:  # noqa: F811

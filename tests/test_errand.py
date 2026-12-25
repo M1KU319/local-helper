@@ -99,6 +99,7 @@ class Model(BaseHTTPRequestHandler):
     press: dict = {}
     brake: dict = {}
     told: list[dict] | None = None          # 他的话里打了哪几个密码（passwords.py 那一问；不记进 prompts）；None 是没答上来，照式子认
+    his, rest = "", ""                      # 贴进来的一大段（aimed.his 那一问；不记进 prompts）：里面有 his 这几个字的是他自己写好的，别的是别人写的；rest 是后面附着的那封信的开头
     DOES = {"next": "下一步|继续|Next|[Cc]ontinue", "submit": "提交|交表|报名|预约|Submit", "send": "发送|Send", "delete": "删|撤销|退订|Revoke|Delete", "sign": "签", "register": "注册", "login": "登录", "save": "保存|Save"}
 
     @staticmethod
@@ -125,6 +126,8 @@ class Model(BaseHTTPRequestHandler):
         text = body["messages"][0]["content"][-1]["text"]
         if "密码那一串字本身打在话里" in text:
             ans = "没看懂" if Model.told is None else {"passwords": Model.told}
+        elif "哪些是他自己写给助手的" in text:
+            ans = {"whose": "自己" if Model.his and Model.his in text.split("〔这一段〕：\n")[-1] else "别人", "theirs": Model.rest}
         else:
             Model.prompts.append(text)
             Model.formats.append(body["response_format"])
@@ -146,7 +149,7 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told = [], [], False, 0, None, {}, {}, None
+    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, 0, None, {}, {}, None, "", ""
     return server
 
 
@@ -169,7 +172,7 @@ def inbox():
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
     Inbox.got, Inbox.facts, Inbox.down, Inbox.bad, Inbox.erased, Inbox.go = [], [], False, False, False, None
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told = [], [], False, 0, None, {}, {}, None
+    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, 0, None, {}, {}, None, "", ""
 
 
 class Run:
