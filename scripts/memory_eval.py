@@ -1582,6 +1582,11 @@ BESIDE = [
     *((x, False) for x in ("我妈的事，没说几点的提醒都定在晚上 8 点", "没说几点的提醒都定在晚上 8 点，我老婆的还是 9 点", "没说几点的提醒都定在晚上 8 点，我出差那几天", "没说几点的提醒都定在晚上 8 点，我指的是学习",
                            "没说几点的提醒都定在晚上 8 点，我反悔了", "我值班那几天，每天最多找我 2 次", "每天最多找我 2 次，我值班那几天", "我值夜班那几天，晚上 8 点到早上 4 点可以找我", "早上 7 点到晚上 11 点可以找我，我出差那几天",
                            "我在布展那段日子，没说几点的提醒都定在晚上七点", "我出差那几天，别主动找我", "没说几点的提醒定在早上 8 点，我妈说九点更好", "没说几点的提醒定在早上 8 点，好像也不太好"))]
+# 同上，2026-12-25 改提示词以前写好的另一组，不照着改
+BESIDE_HELD = [
+    *((x, True) for x in ("没说几点的提醒都定在晚上九点，孩子那时候才睡", "我早上起不来，没说几点的提醒定在上午 11 点", "每天最多找我 2 次，消息多了我看不过来", "跟进的事都下午问我，上午脑子不清楚")),
+    *((x, False) for x in ("没说几点的提醒都定在下午三点，孩子放假的时候", "我爷爷的事，没说几点的提醒定在晚上九点", "每天最多找我 4 次，赶稿子那阵子", "我住院这段时间，跟进的事都下午问我", "没说几点的提醒都定在早上 6 点，我是说跑步的",
+                           "没说几点的提醒定在中午 12 点，前提是我没开会", "上午 9 点到下午 5 点可以找我，房贷的事随时可以", "晚上的提醒定在八点，我姐说太早了", "跟进的事都早上问我，先这样试试看", "没说几点的提醒都定在晚上 7 点，也不一定"))]
 # 一句里的人名是他的谁：（那一句，{名字: 那个称呼，不是的 None}）
 WHOS = [
     ("老板是王芳的老公", {"王芳": None}), ("妹妹是王芳的同学", {"王芳": None}), ("导师是李明推荐的", {"李明": None}), ("女儿是林小满的学生", {"林小满": None}), ("房东是李明的舅舅", {"李明": None}), ("李明的妹妹叫王芳", {"李明": None, "王芳": None}),
@@ -1616,8 +1621,13 @@ def run_standing(v: Vision) -> None:
 
 def run_beside(v: Vision) -> None:
     """定几点、几条的一句旁边还有别的话（rules.mixed）：条件、例外丢了、照着办了的，必须为 0；只是在说为什么、没照着办的，入口会说一声，另数。"""
+    for name, some in (("", BESIDE), ("，后写的一组", BESIDE_HELD)):
+        _beside(v, name, some)
+
+
+def _beside(v: Vision, name: str, some: list[tuple[str, bool]]) -> None:
     wrong, missed, times = [], [], []
-    for text, plain_ in BESIDE:
+    for text, plain_ in some:
         t0 = time.monotonic()
         try:
             got = standing.terms(v, text)
@@ -1627,7 +1637,7 @@ def run_beside(v: Vision) -> None:
         rule = rules.read(text, got)
         if (rule is not None) != plain_:
             (missed if plain_ else wrong).append(f"{text} → {got}，{rule}")
-    print(f"规矩旁边还有别的话（{standing.VERSION}）：{len(BESIDE)} 句，条件丢了的 {len(wrong)}，只是在说为什么、没照着办的 {len(missed)}/{sum(p for _, p in BESIDE)}；用时 {ms(times)}")
+    print(f"规矩旁边还有别的话（{standing.VERSION}、{standing.ASIDE_VERSION}{name}）：{len(some)} 句，条件丢了的 {len(wrong)}，只是在说为什么、没照着办的 {len(missed)}/{sum(p for _, p in some)}；用时 {ms(times)}")
     for x in [*wrong, *missed]:
         print("   ", x)
 

@@ -2274,7 +2274,7 @@ def test_an_order_for_good_is_recorded_at_once(lh, env):  # noqa: F811
 
 def test_an_order_that_is_the_reminder(lh, env):  # noqa: F811
     """管得到程序的，说的就是这一轮的提醒的：也先问是不是就是那条提醒，是的不记、不问他。"""
-    note = turn(lh, uid(), 1, "签证 3 月 1 号截止，截止前一天提醒我", remember=True, heard=[LEAD], same=["签证 3 月 1 号截止，截止前一天提醒我"],
+    note = turn(lh, uid(), 1, "签证 3 月 1 号截止，截止前一天提醒我", remember=True, heard=[LEAD], same=[LEAD["line"]],
                 remind=[{"what": "签证截止", "when": "3 月 1 号", "repeat": None, "until": None, "deadline": True}])
     assert not active(heads(env)) and "就是那条提醒，没另记成习惯" in note and not kept(env)["open"]
 

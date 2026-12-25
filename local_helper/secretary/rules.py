@@ -390,6 +390,13 @@ def mixed(line: str) -> bool:
     return _read(line) is None and bool(runs([line[slice(*k)] for k in clauses_at(line)]))
 
 
+def around(line: str) -> list[str]:
+    """照着办的一句，读得准的那一截旁边的几个字（当成在说为什么的）。没有别的话的：空的。"""
+    line = period.unmarked(line)
+    x = _among(line)
+    return [y for part in line.split(x, 1) if (y := part.strip(_EDGES))] if x else []
+
+
 def _written(about: str, line: str) -> str:
     """norm 过的几个字 → 他在那一句里写的样子。"""
     m = re.search(r"\s*".join(map(re.escape, about)), unicodedata.normalize("NFKC", line), re.I)

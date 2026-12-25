@@ -357,6 +357,8 @@ class Local(BaseHTTPRequestHandler):
             ans = {"items": [{"what": what, "on": on, "but": but, "kind": "告诉他" if "告诉我" in said and "别" not in said else "别做" if re.search("别|不", said) else "可以做了" if "可以" in said else "要做",
                               "who": "他叫助手的", "now": "算数", "long": "以后都算"}] if marked else [], "rest": [int(n) for star, n, _ in cs if not star]}
             ans["bans"] = [{"no": int(n), **({"how": "不用守了", "by": what} if ans["items"] and ans["items"][0]["kind"] == "可以做了" else {"how": "还照旧", "by": []})} for n in re.findall(r"^第 (\d+) 条：", prompt, re.M)]
+        elif "逐段看它和那句做法是什么关系" in prompt:                 # 定几点的一句旁边还有别的话（secretary/standing.py）：说到哪几天、什么时候的是条件，别的是在说为什么
+            ans = {"parts": [{"no": int(n), "is": "只管这些" if re.search("那几|时候|的事", c) else "在说为什么"} for n, c in re.findall(r"^([0-9]+) (.*)$", prompt.split("<<<\n")[3].split("\n>>>", 1)[0], re.M)]}
         elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
             lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
             ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}

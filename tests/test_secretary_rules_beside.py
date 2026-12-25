@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
-from test_secretary import STANDING, uid
+from test_secretary import ASIDE, STANDING, all_reasons, uid
 from test_secretary_learn import heads, on
 from test_secretary_memory import habit, lh, say  # noqa: F401
 from test_secretary_orders_kept import item, reads
@@ -63,6 +63,45 @@ def test_a_mere_reason_does_not_cost_the_rule(lh, env):  # noqa: F811
         reads(lh, item(what, kind=DO), rest=[rest])
         turn(lh, uid(), 1, text, remember=True, heard=sets(EIGHT))
         assert governs(env) == {text: {"kind": "time", "at": "20:00"}}          # 后一句换掉前一句
+
+
+def asides(lh, **by) -> None:
+    """旁边、模型说不相干的几段，单独再问的回答：by 里那一段（n1、n2……）是什么，没写的是在说为什么。"""
+    lh.local.answers[ASIDE] = lambda p: {"parts": [{"no": x["no"], "is": by.get(f"n{x['no']}", standing.WHY)} for x in all_reasons(p)["parts"]]}
+
+
+@pytest.mark.parametrize("sep", ["，", "。"])
+@pytest.mark.parametrize("beside, how, where", [("我妈的事", standing.ONLY, "on"), ("我出差那几天", standing.ONLY, "on"), ("我老婆的还是照旧", standing.EXCEPT, "but"), ("我妈说太晚了", standing.OPEN, None), ("我那边的", standing.UNCLEAR, None), ("我那边的", None, None)])
+def test_a_condition_the_model_called_unrelated_is_asked_again(lh, env, beside, how, where, sep):  # noqa: F811
+    """模型说旁边那一段不相干：不就当没有，单独再问一次。是条件、例外的，归到那一件里；没定下来、看不出、没答到的，也不照着办。都不会变成什么时候都那样，都告诉他怎么说。"""
+    reads(lh, item(1, kind=DO), rest=[2])
+    asides(lh, n2=how) if how else lh.local.answers.update({ASIDE: {"parts": []}})
+    note = turn(lh, uid(), 1, f"{EIGHT}{sep}{beside}", remember=True, heard=sets(EIGHT))
+    assert not any(governs(env).values()) and ("先照旧" in note or "对吗？" in note), note
+    if where:
+        (h,) = heads(env).values()
+        assert h["line"] == f"{EIGHT}{sep}{beside}" and h["terms"][where] == beside
+    (p,) = lh.local.asked(ASIDE)
+    assert f"2 {beside}\n>>>" in p and f"<<<\n{EIGHT}\n>>>" in p
+
+
+def test_a_reason_is_said_to_be_taken_as_one(lh, env):  # noqa: F811
+    """照着办的，说出旁边哪几个字当成了在说为什么，他好纠正。另一整句说的是别的事：不碍着，也不提。"""
+    asides(lh, n3=standing.APART)
+    reads(lh, item(1, kind=DO), rest=[2, 3])
+    note = turn(lh, uid(), 1, f"{EIGHT}，我白天在布展。今天好累", remember=True, heard=sets(EIGHT))
+    assert governs(env) == {f"{EIGHT}，我白天在布展": {"kind": "time", "at": "20:00"}}
+    assert "什么时候都这样；「我白天在布展」我当是在说为什么" in note and "今天好累" not in note.split("什么时候都这样")[1], note
+
+
+def test_a_condition_written_by_hand_is_asked_again_too(lh, env):  # noqa: F811
+    """他亲手写的一句也一样。"""
+    asides(lh, n1=standing.ONLY)
+    reads(lh, item(2, kind=DO), rest=[1])
+    line = f"我妈的事，{EIGHT}"
+    keep(lh, lh.client(), line)
+    assert governs(env) == {line: None} and [h["terms"]["on"] for h in heads(env).values()] == ["我妈的事"]
+    lh.wait(lambda: any("我自己认不准" in p["text"] for p in proactive(env)))          # 入口自己也在后台认，说这一句的可能是它
 
 
 @pytest.mark.parametrize("order, says", [(item(1, 2, kind=DO, now=TAKEN_BACK), "又收回了"), (item(1, kind=DO), "没看准"), (item(1, 2, kind=DO, long=ONCE), "只是这一次")])

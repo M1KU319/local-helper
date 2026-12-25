@@ -834,6 +834,8 @@ def about(it: dict, e: dict, text: str, folk: people.Who = people.NOBODY) -> boo
 def managed(line: str, it: dict, hush: bool | None) -> str:
     """备注里写的，这一句管到了程序的哪一样。"""
     what = rules.managed(line, it["rule"], hush) or it["unread"]
+    if it["rule"] and (more := rules.around(line)):
+        what += f"，什么时候都这样；{'、'.join(f'「{x}」' for x in more)}我当是在说为什么。要是只管那些，请他说清楚是哪几天、哪一类事"
     return f"（{what}）" if what else ""
 
 
@@ -1480,6 +1482,7 @@ class Hear:
                 self.abort.check()
             rec["standing"] = {"prompt": standing.VERSION, "usage": usage, "took_ms": round((time.monotonic() - t0) * 1000), "marked": sorted(marked),
                                "orders": [asdict(o) for o in self.reading.orders], "rest": sorted(self.reading.rest),
+                               **({"aside": {"prompt": standing.ASIDE_VERSION, "is": self.reading.aside}} if self.reading.aside else {}),
                                "bans": [{"id": e["id"], "how": b.how, "by": sorted(b.by)} for e, b in zip(self.about, self.reading.bans)]}
             self.app.model_ok()
             self._released(day)
