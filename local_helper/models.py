@@ -96,7 +96,7 @@ def qwen_code(m: Model, url: str, key: str | None) -> dict:
         "generationConfig": {"modalities": {"image": bool(m.images), "pdf": bool(m.images)}, **({"contextWindowSize": m.context} if m.context else {})}}]}}
 
 
-def for_ask(d: dict, m: Model, servers: Iterable[str]) -> dict:
+def for_ask(d: dict, servers: Iterable[str]) -> dict:
     """./ask 的设置：qwen_code 写的，加上哪些工具能跑。对话里都是他的记录，记录里的网页、邮件可能写着给 AI 的话，所以这里没有一样工具能不问他就把东西带出这台 Mac。
     · 不用问就跑的只有 local-helper 的只读工具，写在 allow 里：不写，平常的 auto 模式每查一次都先去问模型“这一步能不能做”，照模型说的办。
     · 他自己加的工具服务（servers 里别的）：每用一次问他一次。他在别处点过“以后都行”、自己的设置里是什么都放行的模式，这里也问（ask、default）；./ask 问题 这样问一次的没处问，那一步不做，照常回答。
@@ -104,13 +104,12 @@ def for_ask(d: dict, m: Model, servers: Iterable[str]) -> dict:
       它自己更新以后多出来的：上网、跑命令、读写文件这些基本的由 core 拦（只留一个用不着的名字，空的等于没写），别的由钩子拦；单子缺了哪几样，tests/test_ask.py 说得出来。
       他自己的设置里关了全部钩子，这里不打开：开关只有一个，一打开，他关掉的那些也跟着跑，把他问的、查到的交出去。这时靠 disabled、core，不靠钩子。
       他自己写的 @文件、!命令 不归这里管。structured_output 只管回答的格式，他写了 --json-schema 才有。
-    · 没有读文件的工具，切掉的就补不回来：工具的结果、他点名的文件，放得下的都不切（most 个字，按一个字一个 token 算；行数不限）。
+    · 工具的结果、点名的文件多长才切，照 Qwen Code 平常的，这里不写。写了 truncateToolOutputThreshold，它就不再照剩下的地方把一步里的几个结果截短，整份发出去；
+      写了 truncateToolOutputLines，点名的文件给得更多，占掉查记录的地方。两样都是一步查几次就放不下、一个字也答不出来。
     · 自动记忆：每一轮后面另起一个代理，看着对话写文件，不归上面几条管，关掉。
     工具服务连上了才开始答（LEGACY_MCP_BLOCKING）：不等的话，刚起来就问的那一句手里没有工具。mode：工具直接调，不经过写成代码的那一个（exec）。"""
-    most = m.room((m.context or 0) // 4, "high")
     return d | {"env": d["env"] | {"QWEN_CODE_LEGACY_MCP_BLOCKING": "1"},
-                "tools": d["tools"] | {"approvalMode": "default", "mode": "direct", "disabled": OWN, "core": ["structured_output"], "toolSearch": {"enabled": False},
-                                       "truncateToolOutputThreshold": most, "truncateToolOutputLines": -1},
+                "tools": d["tools"] | {"approvalMode": "default", "mode": "direct", "disabled": OWN, "core": ["structured_output"], "toolSearch": {"enabled": False}},
                 "permissions": {"allow": ["mcp__local-helper"], "ask": [f"mcp__{x}" for x in servers if x != "local-helper"]},
                 "hooks": {"PreToolUse": [{"matcher": "^(?!mcp__|structured_output$)", "hooks": [
                     {"type": "command", "command": "echo ./ask 里只有查资料的工具 >&2; exit 2", "onFailure": "block"}]}]},

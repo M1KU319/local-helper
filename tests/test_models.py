@@ -22,7 +22,7 @@ from test_screen_descriptions import Clock, shot
 from local_helper import cli, db, models, projections, vision
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import Gateway, error_code
-from local_helper.models import THINK_TOKENS, Choice, Model, for_ask, qwen_code
+from local_helper.models import THINK_TOKENS, Choice, Model, qwen_code
 from local_helper.projections import describe, summary, worker
 from local_helper.projections.errand import SOURCE as ERRAND
 from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE, TURN
@@ -195,14 +195,6 @@ def test_settings_for_qwen_code():
     assert q["capabilities"]["reasoning"]["efforts"] == ["low", "high", "xhigh"] and "canDisable" not in q["capabilities"]["reasoning"]
     (bare,) = qwen_code(Model.read({"id": "没见过的"}), "http://x/v1", None)["modelProviders"]["openai"]
     assert bare["capabilities"] == {"vision": False} and "contextWindowSize" not in bare["generationConfig"]
-
-
-def test_ask_keeps_a_long_result_whole_as_far_as_the_context_goes():
-    """./ask 里没有工具能去读切掉的：工具的结果多长才切，照型号的上下文定。连同回答、系统提示（约 7 千 token）放得下；没说多长的按 4 万上下。"""
-    def most(context: int | None) -> int:
-        m = Model("编的", context, False, ("low", "high"), "high", "loaded")
-        return for_ask(qwen_code(m, "http://x/v1", None), m, ["local-helper"])["tools"]["truncateToolOutputThreshold"]
-    assert 38_000 < most(65_536) < 65_536 * 3 // 4 - 7_000 and 10_000 < most(32_768) < 32_768 * 3 // 4 - 7_000 and most(None) == most(524_288) == most(65_536)
 
 
 @pytest.mark.skipif(not shutil.which("qwen"), reason="没装 Qwen Code")
