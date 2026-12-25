@@ -47,7 +47,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when
+from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, learn, ledger, memory, phrase, plain, retime, rules, when
 from .plain import added, agrees, declines, drops, lent, mentions, picks, restores
 from .remember import HOW, before, lately, own_words, short, unanswered
 from .when import day_time
@@ -526,7 +526,7 @@ class Fix:
         text = own_words(self.text)
         if not text:
             return
-        if self._answered(text) or self._picked(text):
+        if self._card(text) or self._answered(text) or self._picked(text):
             self.answered = True
             self.because = "answer" if self.picked else None
         elif not (whom := self._wrong_one(text)):
@@ -536,6 +536,26 @@ class Fix:
         if self.because:
             self.thread = threading.Thread(target=self.run, name=f"correct {self.conv}/{self.turn}", daemon=True)
             self.thread.start()
+
+    def _card(self, text: str) -> bool:
+        """「秘书」对话里，他这一句紧接着一次「以后都这样吗」，整句是在答它（learn.typed）：照他答的办，说一声以后有什么不一样。一连问了几次的：都不动，请他说是哪一次。"""
+        with self.app.pool.connection() as conn:
+            got = learn.typed(conn, self.conv, self.message_id, self.t_ms, text)
+        if got is None:
+            return False
+        cards, how = got
+        self.kept_in |= set().union(*(consent.unpack(x.get("seen")) for x in cards))
+        if len(cards) > 1:
+            self.lines = [f"- 他只说了「{short(text)}」，没认准答的是哪一问，都没动：{'、'.join('「' + x['line'] + '」' for x in cards)}。请他点那几条消息下面的按钮。"]
+            return True
+        card = cards[0]
+        try:
+            out = learn.answer(self.app, card["learn_id"], how, None, None, {k: v for k, v in self.where().items() if k != "by"})
+        except (memory.Gone, memory.NotFound, learn.Answered):      # 这一会儿删了，或者他在 App 里点了另一样
+            return False
+        self.app.loop.call_soon_threadsafe(self.app.unfilled.set)
+        self.lines = [f"- 他在答我问的「{card['line']}」：{out['effect']}。"]
+        return True
 
     def _answered(self, text: str) -> bool:
         """上一轮问了他一样要记的（remember.py 的 open），他整句只是说不（「不用了」「算了」）：答的就是那一问，不看他是不是在改别的，早先记的、建的一条都不动，说一声。

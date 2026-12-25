@@ -455,7 +455,7 @@ def test_a_learned_habit_he_moved_is_named_in_the_preview(lh, env):             
     c, line = lh.client(), "面试的事不用跟进"
     conv = uid()
     cancelled(lh, c, conv, "面试怎么样了", "我自己有数")
-    lh.local.answers[LEARN] = {"habit": line}
+    lh.local.answers[LEARN] = {"habit": line, "same": []}
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(days=1))
     c.learn(learns(env)[0]["learn_id"], answer="yes")
     settle(lh, c)
@@ -617,7 +617,7 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
     """「以后都这样吗」答了是记下的习惯：问的那条消息、归纳那一句的留底也跟着删。归纳出来、因为已经记着没问的，也没有那一句。"""
     c, line = lh.client(), "面试的事不用跟进"
     day = datetime.now().astimezone().replace(hour=10, minute=0)
-    lh.local.answers[LEARN] = {"habit": line}
+    lh.local.answers[LEARN] = {"habit": line, "same": []}
     for i in (1, 2):
         lh.local.answers[INFERRED] = {"followups": [{"what": f"第 {i} 次面试怎么样了", "when": "明天上午"}]}
         conv, _ = ask(lh, c, f"明天第 {i} 次面试")
@@ -641,7 +641,7 @@ def test_a_question_with_the_same_words_goes_with_it(lh, env, tmp_path, answer):
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     for i, x, said in ((1, other, "no"), (2, line, answer)):
         cancelled(lh, c, uid(), f"第 {i} 件怎么样了", "我自己有数")
-        lh.local.answers[LEARN] = {"habit": x}
+        lh.local.answers[LEARN] = {"habit": x, "same": []}
         lh.beat(day + timedelta(days=i))
         if said:
             c.learn(next(q["learn_id"] for q in learns(env) if q["line"] == x), answer=said)

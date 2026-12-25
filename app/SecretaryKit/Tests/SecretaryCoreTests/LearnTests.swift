@@ -137,6 +137,18 @@ struct LearnTests {
         }
     }
 
+    /// 答完说一句以后有什么不一样（`effect`）；以前答的没有这一句，照旧。
+    @Test func whatIsDifferentFromNowOn() throws {
+        func card(_ status: String, _ effect: String) throws -> Learn {
+            try JSONDecoder().decode(Learn.self, from: Data("""
+            {"id":"l1","about":"habit","line":"没说几点的提醒都定在上午 10 点","status":"\(status)","habit_id":null,"effect":\(effect),"message_id":"p1","created_ms":1,"changed_ms":2}
+            """.utf8))
+        }
+        #expect(try card("yes", "\"记下了，以后没说几点的提醒定在 10:00\"").answerText == "没说几点的提醒都定在上午 10 点：记下了，以后没说几点的提醒定在 10:00")
+        #expect(try card("no", "\"去掉了，以后不照它办\"").answerText == "去掉了，以后不照它办")
+        #expect(try card("no", "null").answerText == "好，不记" && card("asked", "null").answerText == nil)
+    }
+
     /// 问一个名字是不是隐私的也用这一套：答过写“记下了：…”，不说是习惯，也不记成习惯。
     @Test func answerAName() async throws {
         let (m, _) = try model()

@@ -12,7 +12,7 @@
   办事（./do）时填过的一格，后来照你的话换了一个值（errands.py）。这一种不问“以后都这样吗”
 一条更正记录里有：你做了什么（action）、原来是什么（before）、改成什么（after）、原因（reason，你说了才有）、在哪改的
 （where：app / 对话的哪一轮 / file / errand）、挂的决定（decision_id，没有决定的提醒是 null）、算不算“它错了”（counts）。
-counts：只有改的是它自己定的（决定的依据是 found、self），或者撤销、改写了它记下的条目，或者办事时它猜的、推的，才算；你取消自己明说的提醒也记，但不算。
+counts：只有改的是它自己定的（决定的依据是 found、self）、照你的习惯定的（habit），或者撤销、改写了它记下的条目，或者办事时它猜的、推的，才算；你取消自己明说的提醒也记，但不算。
 在对话里改的能撤销（“改了”旁边那个按钮，correct.undo）：照 restore 改回去，这条记一版 status undone，不再算数。
 跟着它挂的决定、改的那条提醒（那条记忆）删（erase.py）；在对话里说的，也跟着说它的那一轮删；办事的，也跟着照你的话重填的那一步删。
 最外层的字段名避开检索收的那些（text、summary、name……，textview.text_of）；applied、restore 里面的检索不收，照提醒的字段名存。
@@ -35,6 +35,7 @@ ONCE, ALWAYS = "once", "every"         # 重复的提醒改时间：只这一次
 POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), SKIP: ("time",), REWORD: ("remind", "heard", "followup"),
           UNDO: ("remember",), EDIT: ("remember",), REMOVE: ("remember",)}
 MINE = ("found", "self")
+HIS = "habit"                          # 照你的习惯定的：你又改了，是那条习惯不对了
 WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里", "errand": "办事的时候说的"}
 DROPPED = {"file": "在文件里删掉了", "app": "在 App 里去掉了"}      # 记住的一条没了（action remove）的 after
 
@@ -128,7 +129,7 @@ def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: st
     else:
         return None
     d = decision_of(conn, points=POINTS[action], reminder_id=p["reminder_id"])
-    counts = bool(d) and d["payload"]["basis"] in MINE and early
+    counts = bool(d) and d["payload"]["basis"] in (*MINE, HIS) and early
     return record(d, action, {"kind": REMINDER, "id": p["reminder_id"], "line": p["text"]}, before, after, where, reason,
                   {k: p.get(k) for k in keys}, {k: {**p, **change}.get(k) for k in keys}, now, counts,
                   {"conversation_id": p["conversation_id"], "turn": p.get("turn"), "memo": p.get("memo")}, scope=scope)
@@ -233,6 +234,6 @@ def attach(conn: Connection, decisions: list[dict]) -> None:
 
 
 def counted(conn: Connection, start: datetime, end: datetime) -> list[dict]:
-    """这段时间里算数的更正（没撤销的）。"""
-    return [r for r in heads(conn, " AND (r.payload->>'counts')::boolean") if r["payload"]["status"] == "done"
+    """这段时间里改了它自己定的、它记下的（没撤销的）。照你的习惯定的不是它自己定的，不在里面。"""
+    return [r for r in heads(conn, " AND (r.payload->>'counts')::boolean") if r["payload"]["status"] == "done" and r["payload"]["basis"] != HIS
             and ledger.ms(start) <= r["payload"]["created_ms"] < ledger.ms(end)]

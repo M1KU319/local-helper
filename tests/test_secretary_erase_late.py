@@ -261,7 +261,7 @@ def test_a_habit_is_not_drafted_from_an_erased_change(lh, env):
     """归纳“以后都这样吗”时给模型看了上一次的改动，这一会儿那个对话删了：什么都不写；下次心跳重新看（只剩一次，不问）。"""
     c = lh.client()
     first = cancelled_twice(lh, c)
-    late(lh, LEARN, lambda: erase_conversation(env, first), {"habit": f"{WORD}的事不用跟进"}, {"habit": "别的"})
+    late(lh, LEARN, lambda: erase_conversation(env, first), {"habit": f"{WORD}的事不用跟进", "same": []}, {"habit": "别的", "same": []})
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     lh.beat(day + timedelta(minutes=30))
     assert learns(env) == [] and proactive(env, "learn") == []
@@ -275,7 +275,7 @@ def test_the_question_about_a_habit_is_not_asked_once_it_is_gone(lh, env, monkey
     """归纳好了、还没发的“以后都这样吗”，读出来以后、发以前，它的由来删了：不发。"""
     c = lh.client()
     first = cancelled_twice(lh, c)
-    lh.local.answers[LEARN] = {"habit": f"{WORD}这类事不用跟进"}
+    lh.local.answers[LEARN] = {"habit": f"{WORD}这类事不用跟进", "same": []}
     second = env.scalar("SELECT conversation_id FROM chat_reminders WHERE text = '搬家搬完了吗'")
     first_erase(monkeypatch, lh.app, "say", lambda: [erase_conversation(env, x) for x in (first, second)])
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(minutes=30))

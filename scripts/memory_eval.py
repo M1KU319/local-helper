@@ -463,29 +463,42 @@ GATES = [
     ("给房东打电话要说英语，好紧张", [], False),
     ("取快递的地方在哪", [], False),
 ]
-# 归纳习惯：（秘书定的，当时的理由，他的改动（更正记录），上一次同样的改动或 None，期望能不能归纳）
+# 归纳习惯（问模型的只有取消、说了原因的改时间）：（秘书定的和当时的理由，他的改动，以前改的几处，别再写的几句，
+# 期望：None 归纳不出、没有一类的；不然是和这一次一类的几处、归纳的一句里要有的字、不该有的字）
 _TIME = {"chose": "12 月 10 日（星期四）09:00", "why": "你说“周四交房租”；没说几点，我定了上午 9:00"}
-_FOLLOW = {"chose": "我自己要回头问你的跟进：项目周报写完了吗", "why": "你 12 月 9 日 14:20 说的那句话里提到"}
+
+
+def _asks(what: str) -> dict:
+    return {"chose": f"记下了，到时候回头问你：{what}", "why": "你 12 月 9 日 14:20 说的那句话里提到"}
+
+
+def _gone(what: str, reason: str | None = None) -> dict:
+    return {"action": "cancel", "before": f"提醒「{what}」", "after": "取消了", "reason": reason}
+
+
+def _moved(day: str, a: str, b: str, reason: str | None = None) -> dict:
+    return {"action": "retime", "before": f"{day} {a}", "after": f"{day} {b}", "reason": reason}
+
+
+_WORK, _HOME = ["项目周报写完了吗", "给客户的报价发出去了吗", "季度总结交了吗"], ["水管修好了吗", "猫粮到了没有", "快递寄出去了吗"]
+_OLD = [(_asks(x), _gone(x)) for x in [_WORK[0], _HOME[0], _HOME[1]]]
 LEARNS = [
-    (_TIME, {"action": "retime", "before": "12 月 10 日（星期四）09:00", "after": "12 月 10 日（星期四）08:00",
-             "reason": "我早上八点就出门了"}, None, True),                         # 有原因，能归纳
-    (_TIME, {"action": "retime", "before": "12 月 12 日（星期六）09:00", "after": "12 月 12 日（星期六）08:00", "reason": None},
-     ({"chose": "12 月 10 日（星期四）09:00"}, {"action": "retime", "before": "12 月 10 日（星期四）09:00",
-                                               "after": "12 月 10 日（星期四）08:00", "reason": None}), True),   # 第二次
-    (_FOLLOW, {"action": "cancel", "before": "提醒「项目周报写完了吗」", "after": "取消了", "reason": "工作上的事不用你跟进"},
-     None, True),
-    (_FOLLOW, {"action": "cancel", "before": "提醒「项目周报写完了吗」", "after": "取消了", "reason": "那天我不在家"},
-     None, False),                                                                 # 只是这一次
-    (_TIME, {"action": "retime", "before": "12 月 10 日（星期四）09:00", "after": "12 月 10 日（星期四）14:00",
-             "reason": "那天上午要开会"}, None, False),
-    (_TIME, {"action": "retime", "before": "12 月 10 日（星期四）09:00", "after": "12 月 10 日（星期四）07:30",
-             "reason": "我每天七点半就开始上班"}, None, True),
-    (_FOLLOW, {"action": "cancel", "before": "提醒「项目周报写完了吗」", "after": "取消了", "reason": "已经交了"}, None, False),
-    ({"chose": "记下的习惯：邮件都用英文回", "why": "你 12 月 9 日 14:20 说的那句话里告诉我的"},
-     {"action": "undo", "before": "邮件都用英文回", "after": "撤销了", "reason": "只有工作邮件用英文"}, None, True),
+    (_TIME, _moved("12 月 10 日（星期四）", "09:00", "08:00", "我早上八点就出门了"), [], [], (set(), "8 ?点", "出门")),
+    (_TIME, _moved("12 月 10 日（星期四）", "09:00", "07:30", "我每天七点半就开始上班"), [], [], (set(), "7 ?点半|7:30", "上班")),
     ({"chose": "12 月 10 日（星期四）20:00", "why": "你说“周四晚上给妈妈打电话”；只说了晚上，我定了 20:00"},
-     {"action": "retime", "before": "12 月 10 日（星期四）20:00", "after": "12 月 10 日（星期四）21:30",
-      "reason": "我九点半才到家"}, None, True),
+     _moved("12 月 10 日（星期四）", "20:00", "21:30", "我九点半才到家"), [], [], (set(), "晚上.*(9 ?点半|21:30|九点半)", "到家|没说几点")),
+    (_TIME, _moved("12 月 10 日（星期四）", "09:00", "14:00", "那天上午要开会"), [], [], None),
+    (_asks(_WORK[0]), _gone(_WORK[0], "工作上的事不用你跟进"), [], [], (set(), "工作", "周报")),
+    (_asks(_WORK[0]), _gone(_WORK[0], "那天我不在家"), [], [], None),
+    (_asks(_WORK[0]), _gone(_WORK[0], "已经交了"), [], [], None),
+    # 没说原因：以前的几处里有没有一类的
+    (_asks(_WORK[1]), _gone(_WORK[1]), _OLD, [], ({"c1"}, "工作", "报价")),
+    (_asks(_WORK[2]), _gone(_WORK[2]), [*_OLD, (_asks(_WORK[1]), _gone(_WORK[1]))], [], ({"c1", "c4"}, "工作", "季度总结")),
+    (_asks("体检结果出来了吗"), _gone("体检结果出来了吗"), _OLD, [], None),
+    (_asks("牙还疼吗"), _gone("牙还疼吗"), [(_asks(_HOME[2]), _gone(_HOME[2])), _OLD[0]], [], None),
+    (_asks("面试怎么样了"), _gone("面试怎么样了", "这种事我会自己跟你说"), _OLD, [], (set(), ".", "")),
+    # 说过不是的，别再写
+    (_asks(_WORK[1]), _gone(_WORK[1]), _OLD, ["工作上的事不用跟进"], None),
 ]
 # 取消了的跟进：（他说的，取消了的，期望找不找得出跟进）
 CANCELLED = [("明天下午面试，有点紧张", ["面试怎么样了"], False),
@@ -1366,21 +1379,23 @@ def run_again(v: Vision) -> None:
 
 
 def run_learn(v: Vision) -> None:
-    times, right = [], 0
-    where = {"where": {"by": "chat"}}
-    for d, c, prev, want in LEARNS:
-        ans, t = ask(v, learn.prompt(d, c | where, prev and (prev[0], prev[1] | where), []), 512, learn.SCHEMA, learn.THINK)
+    times, right, where = [], {"归纳得出": [0, 0], "归纳不出": [0, 0]}, {"where": {"by": "chat"}}
+    for d, c, old, known, want in LEARNS:
+        given = [(f"c{n}", x, y | where) for n, (x, y) in enumerate(old, 1)]
+        ans, t = ask(v, learn.prompt(d, c | where, given, known), 512, learn.SCHEMA, learn.THINK)
         times.append(t)
-        got = learn.check(ans)
-        right += bool(got) == want
-        print(f"    {'对' if bool(got) == want else '错'} {c['action']} {c['after']}（原因：{c['reason']}）→ {got!r}"
-              f"（期望{'能' if want else '不能'}归纳）")
-    print(f"归纳习惯：{len(LEARNS)} 条，对 {right}；用时 {ms(times)}")
+        line, same = learn.check(ans, [i for i, *_ in given])
+        asked_ = line if line and (same or c["reason"]) else None            # 和 learn._draft 一样：没说原因、没有一类的不问
+        good = asked_ is None if want is None else bool(asked_ and {*same} == want[0] and re.search(want[1], line) and not (want[2] and re.search(want[2], line)))
+        right["归纳得出" if want else "归纳不出"][0] += good
+        right["归纳得出" if want else "归纳不出"][1] += 1
+        print(f"    {'对' if good else '错'} {c['before']} → {c['after']}（原因：{c['reason']}；以前 {len(old)} 处）→ {line!r}，一类的 {same}（期望 {want}）")
+    print("归纳习惯：" + "，".join(f"{k} {a}/{n}" for k, (a, n) in right.items()) + f"；用时 {ms(times)}")
     ok = 0
     for d, c, hours in LEARN_LEAD:
-        ans, t = ask(v, learn.prompt(d, c | where, None, []), 512, learn.SCHEMA, learn.THINK)
+        ans, t = ask(v, learn.prompt(d, c | where), 512, learn.SCHEMA, learn.THINK)
         times.append(t)
-        line = learn.check(ans)
+        line, _ = learn.check(ans, [])
         rule = None
         if line:
             ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines=f"h1：{line}", types="、".join(memory.VALUE_TYPES)),

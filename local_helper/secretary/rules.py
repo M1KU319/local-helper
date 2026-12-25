@@ -317,6 +317,21 @@ def describe(rule: dict) -> str:
     raise ValueError(kind)
 
 
+def spoken(at: str) -> str:
+    """"22:30" → 晚上 10 点半。"""
+    h, m = int(at[:2]), int(at[3:])
+    part = "凌晨" if h < 5 else "早上" if h < 9 else "上午" if h < 12 else "中午" if h == 12 else "下午" if h < 18 else "晚上"
+    return f"{part} {h - 12 if h > 12 else h} 点" + ("" if not m else "半" if m == 30 else f" {m} 分")
+
+
+def say(rule: dict) -> str:
+    """定几点、提前多久的一样写成一句习惯（read 读回来是同一样）：没说几点的提醒都定在上午 10 点。"""
+    kind = rule["kind"]
+    if kind == "lead":
+        return f"有截止的事提前 {span(rule['n'])}提醒"
+    return f"跟进的事都定在{spoken(rule['at'])}问我" if kind == "followup" else f"{WHAT[kind]}都定在{spoken(rule['at'])}"
+
+
 def managed(line: str, rule: dict | None, hush: bool | None) -> str | None:
     """记住的一句管到了程序的哪一样，给人看：rule 那一样；说到“发不发出去”的（按词，或者本机模型看过：hush），写清楚那只认他点的。都没有是 None。"""
     return "；".join([*([describe(rule)] if rule else []), *([ONLY_CLICKS] if hush or sensitive.says_out(line) else [])]) or None

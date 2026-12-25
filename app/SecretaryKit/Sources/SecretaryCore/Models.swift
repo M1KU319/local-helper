@@ -1032,39 +1032,42 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
     public var status: Status
     /// 答“是”“改一下再记”以后记下的那条习惯。
     public var habitID: String?
+    /// 答完以后有什么不一样，一句（只有问“以后都这样吗”的有）。
+    public var effect: String?
     public var messageID: String?
     public var createdMs: Int
     public var changedMs: Int
 
-    public init(id: String, about: About = .habit, line: String, status: Status = .asked, habitID: String? = nil, messageID: String?,
+    public init(id: String, about: About = .habit, line: String, status: Status = .asked, habitID: String? = nil, effect: String? = nil, messageID: String?,
                 createdMs: Int, changedMs: Int? = nil) {
         self.id = id
         self.about = about
         self.line = line
         self.status = status
         self.habitID = habitID
+        self.effect = effect
         self.messageID = messageID
         self.createdMs = createdMs
         self.changedMs = changedMs ?? createdMs
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, about, line, status
+        case id, about, line, status, effect
         case habitID = "habit_id"
         case messageID = "message_id"
         case createdMs = "created_ms"
         case changedMs = "changed_ms"
     }
 
-    /// 答过以后那一句：“记下了（你的习惯）：…”“好，不记”；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
+    /// 答过以后那一句：“没说几点的提醒都定在上午 10 点：记下了，以后没说几点的提醒定在 10:00”“好，不记，以后不再问这个”（以前答的没有后半句）；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
     /// 问发不发云端的：“这次发了，云端重答”，或这一类以后怎么办（那不是习惯，在“发不发云端”那一页改）。
     public var answerText: String? {
         switch status {
         case .asked: nil
         case _ where about == .name: "记下了：\(line)"
-        case .yes, .edited: "记下了（你的习惯）：\(line)"
+        case .yes, .edited: effect.map { "\(line)：\($0)" } ?? "记下了（你的习惯）：\(line)"
         case .always, .never: "定下了：\(line)。在“发不发云端”里能改"
-        case .no: "好，不记"
+        case .no: effect ?? "好，不记"
         case .once: "你点了“这次发”"
         }
     }

@@ -785,9 +785,9 @@ def _followers(cur: Cursor, ids: set) -> set:
                            " AND kind = %s AND payload->>'decision_id' = ANY(%s)", (CHAT_SOURCE, CORRECTION, picked(DECISION))))
     fixes = picked(CORRECTION) + [i[2] for i in out]
     learns = cur.execute("SELECT DISTINCT ext_id, payload->>'message_id' AS m FROM records WHERE erased_by IS NULL"
-                         " AND source_id = %s AND kind = %s AND (payload->>'correction_id' = ANY(%s) OR payload->>'habit_id' = ANY(%s)"
+                         " AND source_id = %s AND kind = %s AND (payload->>'correction_id' = ANY(%s) OR payload->'of' ?| %s OR payload->>'habit_id' = ANY(%s)"
                          " OR ext_id = ANY(%s) OR payload->>'decision_id' = ANY(%s))",
-                         (CHAT_SOURCE, LEARN, fixes, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
+                         (CHAT_SOURCE, LEARN, fixes, fixes, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
     said = [r["m"] for r in learns if r["m"]]
     out |= _ids(cur.execute(
         "SELECT DISTINCT m.source_id, m.kind, m.ext_id FROM records m JOIN records x ON x.source_id = m.source_id AND x.erased_by IS NULL"
@@ -801,8 +801,8 @@ def _followers(cur: Cursor, ids: set) -> set:
                             " AND kind = %s AND payload->'detail'->>'learn_id' = ANY(%s)",
                             (CHAT_SOURCE, DECISION, [r["ext_id"] for r in learns])))
     return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"
-                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->>'learn_id' = ANY(%s))",
-                                   (CHAT_SOURCE, AUDIT_LEARN, fixes, [r["ext_id"] for r in learns])))
+                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->'of' ?| %s OR payload->>'learn_id' = ANY(%s))",
+                                   (CHAT_SOURCE, AUDIT_LEARN, fixes, fixes, [r["ext_id"] for r in learns])))
             | {(CHAT_SOURCE, LEARN, r["ext_id"]) for r in learns} | {(CHAT_SOURCE, PROACTIVE, m) for m in said}
             | _pushes(cur, said))
 

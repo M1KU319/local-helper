@@ -249,7 +249,7 @@ def _heirs(conn: Connection, recs: list[dict]) -> list[dict]:
             if r["kind"] in KINDS and r["ext_id"] in old else r for r in recs]
 
 
-def _wrote(conn: Connection, e: dict) -> int:
+def wrote(conn: Connection, e: dict) -> int:
     """这一条现在这一句是什么时候写下的：新记的、改了字的、又说了一遍的、写回来的那一版。填值、挪到别的节、撤销了别的一条它跟着回来，都不算。"""
     at, line, status = 0, None, None
     for r in conn.execute("SELECT t_event, payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s"
@@ -263,10 +263,10 @@ def _wrote(conn: Connection, e: dict) -> int:
 
 
 def _one_each(conn: Connection, cause: dict, t: int) -> list[dict]:
-    """在用的习惯里有几条管着同一样（填值时才认出来的、写回来的、撤销别的一条时跟着回来的）：留后写的那条（_wrote，同一刻的比编号），
+    """在用的习惯里有几条管着同一样（填值时才认出来的、写回来的、撤销别的一条时跟着回来的）：留后写的那条（wrote，同一刻的比编号），
     它换得掉的（rules.over）标成被它换掉，各写一条决定（只写编号，不引那两句）。哪条先填完不算数。"""
     out, ways, kinds = [], [e for e in habits(conn) if e["rule"]], Counter(e["rule"]["kind"] for e in habits(conn) if e["rule"])
-    ways = sorted((e for e in ways if kinds[e["rule"]["kind"]] > 1), key=lambda e: (_wrote(conn, e), _num(e["id"])), reverse=True)
+    ways = sorted((e for e in ways if kinds[e["rule"]["kind"]] > 1), key=lambda e: (wrote(conn, e), _num(e["id"])), reverse=True)
     for n, old in enumerate(ways):
         if top := next((e for e in ways[:n] if rules.over(e["rule"], old["rule"])), None):
             out += [version(old, {"status": "replaced", "replaced_by": top["id"]}, {**cause, "entry": top["id"]}, t), decisions.record(
@@ -789,7 +789,7 @@ def heed(files: Files, vision) -> None:
             if now is None or now["line"] == line and now.get("hush") is not None:
                 continue
             if says and (now["line"], now["status"]) == (line, "active"):
-                consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, _wrote(conn, now))
+                consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, wrote(conn, now))
             found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
             append(files, conn, [version(now, found, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
 

@@ -421,8 +421,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     def learning() -> None:
         lr = out["learn"]
         lr["weekly"] = learn.weekly(app, now)
-        if app.ctx.vision is not None:
-            lr["asked"] = learn.consider(app, now)
+        lr["asked"] = learn.consider(app, now)
         lr["sent"] = learn.send(app, now, lambda: left(app, now, lim.daily))
 
     for name, label, part, needs_model in (("followup", "处理到点的跟进", followup, True),

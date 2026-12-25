@@ -203,10 +203,10 @@ def correction_obj(r: dict) -> dict:
 
 def learn_obj(r: dict) -> dict:
     """App 看到的一次“以后都这样吗”（同步里的 learn 条目、PATCH /v1/learn/{id} 的回答，接口 3.12）。about：habit（以后都这样吗）、
-    name（一个名字是不是隐私）、cloud（发不发云端，status 是 asked、once、always、never）。"""
+    name（一个名字是不是隐私）、cloud（发不发云端，status 是 asked、once、always、never）。effect：答完以后有什么不一样，一句（只有 habit 的有）。"""
     p = r["payload"]
     return {"id": r["ext_id"], "about": {"name": "name", "cloud": "cloud"}.get(p.get("point"), "habit"), "line": p["line"],
-            "status": p["status"], "habit_id": p["habit_id"],
+            "status": p["status"], "habit_id": p["habit_id"], "effect": p.get("effect"),
             "message_id": p["message_id"], "created_ms": p["created_ms"], "changed_ms": ms(r["t_event"])}
 
 
