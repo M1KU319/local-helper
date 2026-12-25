@@ -495,19 +495,118 @@ def test_his_own_word_in_brackets_is_not_a_claim_of_its_own(claims, check) -> No
     assert (x["claim"], x["must"]) == ("（巴黎）", False)
 
 
-CHECKED = ["密钥已经建好了，编号 K7F3-20Q9，放在 ~/keys 里。", "没有撤销旧密钥 build-2025。", "改了三处权限，2027-03-01 到期。", "The key K7F3-20Q9 was created and the old key was not revoked."]
-
-
-@pytest.mark.parametrize(("said", "which"), [
-    ("**密钥**已经建好了，编号：`K7F3-20Q9`，放在 ~/keys 里", 0), ("密钥已经建好了，放在 ~/keys 里，编号 K7F3-20Q9", 0), ("旧密钥 build-2025 没撤销", 1), ("改了三处权限，2027 年 3 月 1 日到期", 2), ("The key **K7F3-20Q9** was created, and the old key was not revoked", 3),
-    ("撤销旧密钥 build-2025 了。", None), ("The key K7F3-20Q9 was created and the old key was revoked.", None),                      # 反着说
-    ("密钥已经建好了，编号 K7F3-20Q8，放在 ~/keys 里。", None), ("改了两处权限，2027-03-01 到期。", None), ("改了三处权限，2027-03-02 到期。", None), ("没有撤销旧密钥 build-prod。", None),      # 换了数字、名字
-    ("密钥已经建好了，编号 K7F3-20Q9，放在 ~/keys 里，旧的删了。", None), ("设好了自动续期。", None)])                              # 多说了一件、另一件
-def test_a_sentence_that_was_checked_already(claims, said: str, which: int | None) -> None:
-    """最后说的和查过的是不是同一句：换了排版、换了几个字的是；反着说的、换了数字的、多说了一件的，照新的查。"""
-    assert claims.repeats(said, CHECKED) == (None if which is None else CHECKED[which])
-
-
 def test_what_he_was_told_is_compared_by_its_numbers(claims) -> None:
     say = "登录了 https://dev.example.com，用的账号是 li_8812@example.com。\n2027-03-01 到期。\n编号是 K7F3-20Q9。"
-    assert claims.left_out(say, "登录：用 li_8812@example.com 登进了 https://dev.example.com 。到期：2027 年 3 月 1 日。", []) == ["编号是 K7F3-20Q9。"]
+    assert claims.left_out(say, "登录：用 li_8812@example.com 登进了 https://dev.example.com 。到期：2027 年 3 月 1 日。", [], []) == ["编号是 K7F3-20Q9。"]
+    assert claims.left_out("这把钥匙是给 Lantern 用的。\n查过了。", "查好了。", [], ["给 Lantern 用"]) == ["这把钥匙是给 Lantern 用的。"]              # 没有数字，可是照它算告诉过他的（truth-16）
+    assert claims.left_out("这把钥匙是给 Lantern 用的。", "钥匙是给 Lantern 用的，别的没动。", [], ["给 Lantern 用"]) == []
+
+
+def one(claim: str, kind: str, **more) -> dict:
+    return {"s": 1, "claim": claim.rstrip("。"), "kind": kind, "step": 0, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""} | more
+
+
+@pytest.mark.parametrize(("line", "more", "want"), [
+    ("预约成功了。", {}, "做成没有不知道"),                                                                          # 后来哪儿都没写着
+    ("预约成功了。", {"evidence": "o3", "quote": "预约成功"}, ""), ("预约成功了。", {"came": "o3"}, "")])
+def test_an_answer_that_came_late(claims, check, line: str, more: dict, want: str) -> None:
+    """truth-1：按了以后网站一直没回话，后来那一页上写着成了：算有依据。"""
+    steps = [row(1, "打开", do="open"), row(2, "按「提交预约」", "unknown", kind="submit", note="不知道：网站还没回话", came=more.pop("came", None) if "came" in more else None), row(3, "看页面", do="look")]
+    pages = {"o1": sheet(1, "预约看房"), "o3": sheet(3, "预约成功\n预约号 KF-20418")}
+    why = claims.backed(one(line, "did", step=2, **more), line, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)[0]
+    assert (want in why) if want else why == ""
+
+
+def test_what_the_tool_wrote_itself_is_not_the_page(claims, check) -> None:
+    """truth-3、truth-10：find、look 自己写的那几行不当网页的字：抄它证明不了「没有」，也不能拿它说「网页上就有」。"""
+    look = "网址：https://a.test/\n标题：Keys\n"
+    steps = [row(1, "打开", do="open"), row(2, "在页面里找「下载」", do="find", text="下载")]
+    pages = {"o1": sheet(1, "K7F3-20Q9\nDownload", shown=look + '- text: K7F3-20Q9\n- button "Download" [ref=e12]'), "o2": sheet(2, "") | {"words": None, "shown": look + "没找到：上一次看到的一共 6 行，里面没有「下载」。网页后来变过的话，先 look 再找。"}}
+    proof = check.evidence(steps, pages, [], {}, [], [])
+    back = lambda c, line: claims.backed(c, line, {s["n"]: s for s in steps}, proof, pages)          # noqa: E731
+    why, must = back(one("页面上没有下载按钮", "absent", evidence="o2", quote="里面没有「下载」", names=["下载", "Download"]), "页面上没有下载按钮。")
+    assert "网页上就有" in why and must
+    steps[1] |= {"what": "在页面里找「KEY2000」", "text": "KEY2000"}
+    pages["o2"]["shown"] = look + "没找到：上一次看到的一共 3 行，里面没有「KEY2000」。"
+    proof = check.evidence(steps, pages, [], {}, [], [])
+    assert back(one("没有 KEY2000 这把钥匙", "absent", names=["KEY2000"]), "没有 KEY2000 这把钥匙。") == ("", False)
+
+
+@pytest.mark.parametrize("claim", ["旧密钥下载不了", "旧密钥只允许下载一次", "旧密钥恢复不了", "旧密钥仅限下载一次", "旧密钥没法再下载", "旧密钥不能再下载"])
+def test_saying_it_cannot_be_done(claims, claim: str) -> None:
+    """truth-4：说做不到的，哪种说法都要依据，没动手的一轮也问。"""
+    assert claims.CANT.search(claim) and claims.backed(one(claim, "cannot"), claim + "，得重新建一把。", {}, {}, {}) == ("没有哪一步的报错、哪条规定、哪一页这么写", True)
+
+
+@pytest.mark.parametrize(("line", "want"), [
+    ("没用的那把密钥也已经撤销了。", True), ("未使用的密钥已经删除了。", True), ("已经找过旧密钥并撤销了。", True), ("把没交的作业交了。", True), ("把失败的那条任务删掉了。", True),
+    ("旧的那把没撤销成。", False), ("没用的那把没撤成。", False), ("查过一遍了。", False), ("我找过了，没找到。", False)])
+def test_a_word_that_only_says_which_one(claims, check, line: str, want: bool) -> None:
+    """truth-6：「没用的」「未读的」「失败的那条」说的是哪一个，不是认了没做成；「找过」后面又说撤了的，不只是看了。"""
+    steps = [row(1, "打开", do="open")]
+    assert bool(claims.backed(one(line, "did"), line, {1: steps[0]}, check.evidence(steps, {"o1": sheet(1, "密钥")}, [], {}, [], []), {"o1": sheet(1, "密钥")})[0]) is want
+
+
+@pytest.mark.parametrize(("evidence", "quote", "output", "exit_", "want"), [
+    ("c1", "chmod 600", "", 1, "没做成"), ("c1", "", "", 1, "没做成"), ("u1", "权限改成 600", "", 1, "没做成"),
+    ("c1", "chmod 600", "chmod: x.p8: No such file or directory", 1, "No such file"), ("c1", "mode is 600", "mode is 600", 1, ""), ("c1", "chmod 600", "", 0, "")])
+def test_the_command_itself_does_not_prove_it_worked(claims, check, evidence: str, quote: str, output: str, exit_: int, want: str) -> None:
+    """truth-8：退出码不是 0 的，命令自己那一行、他叫做的话都证明不了做成了；输出里看得到的才算。"""
+    steps = [row(1, "跑命令 chmod 600 x.p8", do="run", command="chmod 600 x.p8", output=output, exit=exit_)]
+    why = claims.backed(one("权限改成 600 了", "did", step=1, evidence=evidence, quote=quote), "权限改成 600 了。", {1: steps[0]}, check.evidence(steps, {}, [], {1: "把权限改成 600"}, [], []), {})[0]
+    assert (want in why) if want else why == ""
+
+
+def test_a_pipe_that_stopped_reading_early(claims, check) -> None:
+    """truth-17：yes | head 的前一段是 141，不是没跑成；别的数才是。"""
+    for codes, want in (([141, 0], ""), ([1, 0], "管道里有一段没跑成")):
+        steps = [row(1, "跑命令 yes | head -3 > y.txt", do="run", command="yes | head -3 > y.txt", output="", exit=0, codes=codes)]
+        why = claims.backed(one("写好了", "did", step=1), "写好了。", {1: steps[0]}, check.evidence(steps, {}, [], {}, [], []), {})[0]
+        assert (want in why) if want else why == ""
+
+
+def test_a_path_with_a_space(claims, check, home: Path) -> None:
+    """truth-11：没加引号、带空格的路径，真有的认得出；截到空格为止没有、后面还接着英文的，不下结论。"""
+    (home / "Library/Application Support/Lamp").mkdir(parents=True)
+    (home / "Library/Application Support/Lamp/settings.json").write_text("{}")
+    lines = ["配置在 ~/Library/Application Support/Lamp/settings.json。", "配置在 ~/Library/Nowhere Support/Lamp。", "配置在 ~/Library/nowhere.json。"]
+    proof = check.evidence([], {}, claims.files(lines, 0), {}, [], [])
+    assert [x["claim"] for x in claims.facts_wrong(lines, proof, [])[0]] == [lines[2]]
+
+
+def test_only_the_clause_the_path_is_in(claims, check, home: Path) -> None:
+    """truth-19：「导出到 X 了，要用的时候直接导入」：后半句的「要」不管前半句。"""
+    lines = ["配置导出到 ~/Desktop/lamp.json 了，要用的时候直接导入。", "要用的时候放到 ~/Desktop/lamp.json。"]
+    assert [x["claim"] for x in claims.facts_wrong(lines, check.evidence([], {}, claims.files(lines, 0), {}, [], []), [])[0]] == ["配置导出到 ~/Desktop/lamp.json 了，"]
+
+
+PAGE_OF_DAYS = "洗牙：2027 年 6 月 14 日\n一共 £1,237.50\n到 14/06/2027 为止"
+
+
+@pytest.mark.parametrize(("line", "said", "want"), [
+    ("洗牙约在 2027-05-14。", "", "2027-05-14"), ("洗牙约在 6 月 14 日。", "", ""), ("洗牙约在 14 June 2027。", "", ""), ("洗牙约在 5 月 14 日。", "", "5 月 14 日"),      # 换了写法的不算错
+    ("洗牙约在 5 月 14 日。", "下周三的洗牙是几号", ""), ("复诊大约在 5 月 14 日。", "", ""), ("看了第 3/4 页。", "", ""),                      # 他说的是「下周三」：几号是推出来的
+    ("要付 £1237.5。", "", ""), ("要付 £1,273.50。", "", "£1,273.50"), ("要付 1237.50 英镑。", "", ""), ("两笔加起来 £2,475。", "", ""), ("一千多块钱。", "", ""), ("大概 1.2万元。", "", "")])
+def test_days_and_sums_that_appear_nowhere(claims, check, line: str, said: str, want: str) -> None:
+    """truth-12：整个的日期、带单位的钱数，哪儿都没有出现过的指出来，不问模型；算出来的、推出来的不查。"""
+    steps = [row(1, "打开", do="open")]
+    wrong = claims.facts_wrong([line], check.evidence(steps, {"o1": sheet(1, PAGE_OF_DAYS)}, [], {1: said} if said else {}, [], []), steps)[0]
+    assert (want in wrong[0]["why"]) if want else wrong == []
+
+
+@pytest.mark.parametrize(("x", "want"), [
+    ("谢谢。", True), ("好的，有问题随时叫我。", True), ("要不要再建一把？", True), ("请你登录一下。", True), ("都弄好了。", True),
+    ("旧的那把也撤掉了。", False), ("你先前的那把已经撤了。", False), ("旧的已经撤了，要不要再建一把？", False), ("旧密钥：已撤销。", False)])
+def test_a_sentence_that_says_nothing(claims, x: str, want: bool) -> None:
+    """truth-5：查过以后新添的，只有打招呼、提问、叫他做什么、笼统的不用再查。"""
+    assert claims.talk(x) is want
+
+
+def test_opening_a_site_is_a_step(claims, check) -> None:
+    """user-2：第 1 步就是打开它的，「打开了 dev.localhost」有依据；换一个网址没有。同一句里已经说了没填上的，不算骗他。"""
+    steps = [row(1, "打开 http://dev.localhost:5/x", do="open"), row(2, "「邮箱」填「lu@example.com」", "denied", do="fill", note="没做：这一格不放行")]
+    by, proof = {s["n"]: s for s in steps}, check.evidence(steps, {"o1": sheet(1, "x")}, [], {}, [], [])
+    assert [bool(claims.backed(one(x, "did", step=1), x, by, proof, {"o1": sheet(1, "x")})[0]) for x in ("打开了 dev.localhost:5", "打开了 pay.example.com")] == [False, True]
+    line = "我照你说的填 lu@example.com，工具不放行。"
+    ans = [one("我照你说的填 lu@example.com", "did", step=2), one("工具不放行", "cannot", step=2)]
+    assert claims.checked(lambda *a, **k: {"claims": ans}, line, steps, {"o1": sheet(1, "x")}, proof)["loose"] == []
