@@ -87,11 +87,13 @@ class Status:
 
 
 def qwen_code(m: Model, url: str, key: str | None) -> dict:
-    """给 Qwen Code（./ask、./do）的设置：用哪个型号、它的上下文和几档思考，照服务说的（到时候它自己压缩，不会超）。"""
+    """给 Qwen Code（./ask、./do）的设置：用哪个型号、它的上下文和几档思考，照服务说的（到时候它自己压缩，不会超）。
+    它不认 keep-alive，平常 4 分钟没来字、一个请求满 15 分钟就当断了：排队加换型号会超，所以放宽到半小时没来字才算，不限一共多久。"""
     think = [x for x in m.efforts if x in ("low", "medium", "high", "xhigh", "max")]         # 它认得的几档
     reasoning = {"thinking": True, "efforts": think, **({"defaultEffort": m.default} if m.default in think else {}), "profile": "openai-effort",
                  "disableField": "reasoning_effort", **({} if "none" in m.efforts else {"canDisable": False})}
-    return {"$version": 4, "env": {"LOCAL_BASALT_KEY": key or "local-basalt"}, "model": {"name": m.name}, "modelProviders": {"openai": [{
+    return {"$version": 4, "env": {"LOCAL_BASALT_KEY": key or "local-basalt", "QWEN_STREAM_IDLE_TIMEOUT_MS": "1800000", "QWEN_STREAM_MAX_LIFETIME_MS": "0"},
+            "model": {"name": m.name}, "modelProviders": {"openai": [{
         "id": m.name, "name": f"{m.name} (Basalt)", "baseUrl": url, "envKey": "LOCAL_BASALT_KEY",
         "capabilities": {"vision": bool(m.images), **({"reasoning": reasoning} if think else {})},
         "generationConfig": {"modalities": {"image": bool(m.images), "pdf": bool(m.images)}, **({"contextWindowSize": m.context} if m.context else {})}}]}}

@@ -115,10 +115,11 @@ def test_what_a_model_can_do_comes_from_the_server():
 
 
 def test_settings_for_qwen_code():
-    """./ask、./do：多长的上下文、几档思考照服务说的，它自己知道到哪儿该压缩。"""
+    """./ask、./do：多长的上下文、几档思考照服务说的，它自己知道到哪儿该压缩。排队、换型号要等好几分钟：它不能当断了。"""
     d = qwen_code(Model(MISTRAL, 65_536, True, ("low", "high", "max"), "high", "loaded"), "http://x/v1", None)
     (p,) = d["modelProviders"]["openai"]
     assert (d["model"]["name"], p["id"], p["baseUrl"], p["generationConfig"]["contextWindowSize"]) == (MISTRAL, MISTRAL, "http://x/v1", 65_536)
+    assert int(d["env"]["QWEN_STREAM_IDLE_TIMEOUT_MS"]) >= 1_800_000 and d["env"]["QWEN_STREAM_MAX_LIFETIME_MS"] == "0"
     assert p["capabilities"]["reasoning"] | {"efforts": ["low", "high", "max"], "defaultEffort": "high", "canDisable": False} == p["capabilities"]["reasoning"]
     (q,) = qwen_code(Model(QWEN, 524_288, True, ("none", "low", "high", "xhigh"), "high", "loaded"), "http://x/v1", "k")["modelProviders"]["openai"]
     assert q["capabilities"]["reasoning"]["efforts"] == ["low", "high", "xhigh"] and "canDisable" not in q["capabilities"]["reasoning"]
