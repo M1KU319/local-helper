@@ -2375,6 +2375,34 @@ def test_not_after_nine_holds_at_once(lh, env, text, rule, told, model):  # noqa
 
 
 def test_a_strict_side_does_not_undo_the_whole_window(lh, env):  # noqa: F811
+def test_not_after_nine_said_twice_is_one_line(lh, env):  # noqa: F811
+    for _ in range(2):
+        turn(lh, uid(), 1, "九点以后别找我")
+    assert active(heads(env)) == ["九点以后别找我"]
+
+
+@pytest.mark.parametrize("text,rule", [("邮件都用英文回", None), ("没说几点的提醒都定在早上 9 点", {"kind": "time", "at": "09:00"}), ("晚上九点以后可以找我了", None), ("随时可以找我", None)])
+def test_not_after_nine_is_not_lifted_on_the_models_word(lh, env, text, rule):  # noqa: F811
+    """「九点以后别找我」记着，说了别的一句，模型说换掉它：不换。说的不是找他的事的，另记；说的是、程序读不出的，问他是不是要改成这一句，他答应了才换，换了也说清时段没读准。"""
+    conv = uid()
+    turn(lh, conv, 1, "九点以后别找我")
+    note = turn(lh, conv, 2, f"以后{text}", remember=True, heard=[{**habit(text), "replaces": "h1", "rule": {**remember.rules.NONE, **(rule or {})}}])
+    assert active(heads(env)) == ["九点以后别找我", *([] if "找我" in text else [text])], note
+    if "找我" in text:
+        assert f"请问他要把记着的「九点以后别找我」改成「{text}」吗" in note
+        note = turn(lh, conv, 3, "对")
+        assert active(heads(env)) == [text] and "没读准" in note, note
+
+
+def test_which_not_after_nine_is_lifted_is_asked(lh, env):  # noqa: F811
+    """两条都不许找他，他说「随时可以找我」：两条都没动，问他是哪一条不要了。"""
+    conv = uid()
+    turn(lh, conv, 1, "九点以后别找我")
+    turn(lh, conv, 2, "早上八点以前别找我")
+    note = turn(lh, conv, 3, "以后随时可以找我", remember=True, heard=[habit("随时可以找我")])
+    assert active(heads(env)) == ["九点以后别找我", "早上八点以前别找我"] and "请问他是哪一条不要了" in note, note
+
+
     """说全了两头的一条在用，又说「九点以后别找我」：两条一起管着，取严的；再说全一遍，换掉那两条。"""
     def said(text: str, **rule) -> tuple[list[str], tuple[int, int]]:
         turn(lh, uid(), 1, text, remember=True, heard=[{**habit(text), "rule": {**remember.rules.NONE, "kind": "hours", **rule}}])

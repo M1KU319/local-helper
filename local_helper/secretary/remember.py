@@ -1142,8 +1142,10 @@ class Hear:
         for x in self.open:
             if x["lack"] not in (WHO_IS, INSTEAD) or len(x["of"]) != 1 or not consents(own) and x not in self.chosen:
                 continue
-            to, line = x["of"][0]["id"], {"kind": FACT, "line": x["piece"], "values": None, "section": x["of"][0]["section"], "rule": None, "unread": None, "same": None, "replaces": None}
-            mine = [it for it in items if it["kind"] == FACT and near(it["line"], x["piece"])] or [line]
+            to, kind = x["of"][0]["id"], x["of"][0]["kind"]
+            line = {"kind": kind, "line": x["piece"], "values": None, "section": x["of"][0]["section"], "rule": None, "unread": rules.unread({**rules.NONE, "kind": "hours"}, x["piece"]) if kind == HABIT else None,
+                    "same": None, "replaces": None}                                    # 习惯只有不许找他的钟点才这样问（_aimed）
+            mine = [it for it in items if it["kind"] == kind and near(it["line"], x["piece"])] or [line]
             keep = [{**it, "same": None, "replaces": to, "sure": True} if x["lack"] == INSTEAD else whose(it, x["of"][0], "") or it for it in mine[:1]]
             items = [it for it in items if it not in mine] + keep
         return items
@@ -1571,7 +1573,9 @@ class Hear:
         · 要换掉记着的一条的，换以前单独问一次（_swap）：是他说的意思、是同一样、旧的不对了，才换（swaps；他明说旧的那条不对的，只看是不是他说的意思）。说该换的，再问一次是不是
           从此就变了（_lasting；他明说不对的不问）：只这一次的、看不出的，都不动，问他要不要改成这一句。是他说的意思、
           别的差一样：另记一条，旧的不动。他没说得这么定的（写过头了）：旧的不动，新的不记，说一声（说的是另外一件的，不提旧的）。不是他说的意思：都不动，问他要不要改成这一句。
-          没说换掉哪一条、说的就是记着的一条的（near），也问：不换，只看记不记。"""
+          没说换掉哪一条、说的就是记着的一条的（near），也问：不换，只看记不记。
+        · 不许在哪几个钟点找他的一条习惯（rules.forbids），模型说换掉它不算数：他这一句程序读得出、说全了那几头的才换；别的另记一条。他说可以找他、程序读不出是几点的（「晚上九点以后可以找我了」「随时可以找我」），
+          模型看没看出来都一样：不记，问他要不要改成这一句；记着的有好几条的，问是哪一条不要了。"""
         out, gone, text = [], self.fix.gone if self.fix is not None else [], self.words
         with self.app.pool.connection() as conn:
             now = {e["id"]: e for e in memory.heads(conn)}
@@ -1648,6 +1652,18 @@ class Hear:
                 continue
             if old is not None and memory.alike(undated(old["line"]), it["line"]):         # 又说了一遍：写的时候认（_records）
                 swap(it, to)
+                continue
+            bars = [e for e in now.values() if e["status"] == "active" and rules.forbids(e["line"])] if it["kind"] == HABIT else []
+            if bars and it["rule"] is None and rules.allows(it["line"]):
+                if len(bars) == 1:
+                    instead(it, bars[0])
+                else:
+                    self.lines.append(f"- 他说的「{it['line']}」没记，记着的{'、'.join('「' + e['line'] + '」' for e in bars)}都没动，还照旧。请问他是哪一条不要了。")
+                    said(it)
+                    quote(bars)
+                continue
+            if old in bars and not (it["rule"] and rules.over(it["rule"], rules.read(old["line"]))):          # 管的是别的一样，只说了另一头，说的不是找他的事：另记一条
+                swap(it, None)
                 continue
             if it["kind"] != FACT or it.get("raw") or it.get("twin"):
                 swap(it, to if old is not None else None)

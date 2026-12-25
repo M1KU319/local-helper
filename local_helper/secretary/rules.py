@@ -140,10 +140,10 @@ def _band(t: str) -> tuple[int, int] | None:
     return (a, b) if a != b % 24 else None
 
 
-def _side(t: str, no: bool, only: bool) -> dict | None:
+def _side(t: str, no: bool, only: bool, wait: bool) -> dict | None:
     """只说了一头的（「晚上九点以后」「8 点前」）→ 那一头：{"end": 21}、{"start": 8}。没说上午下午的，照平常的意思认：别在 6–11 点以后找他，是晚上；别在 5–11 点以前找他、
     9–11 点以后才找他，是早上；别的（12 点、1 点）说不清：None。别找他的不是整点的，往严里算（「九点半以后别找我」：21 点以后就不找）。
-    可以找他的，只有「以前」这一头的，要有「只」。"""
+    可以找他的，只有「以前」这一头的，要有「只」；没说上午下午的，要有「再、才」（wait）：「九点以后可以找我了」多半是说晚上九点以后不用等了。"""
     ws = _words(t)
     if not (m := re.fullmatch("P?C([AB])", phrase.kinds(ws))) or (got := _hour([w.said for w in ws[:-2]], ws[-2].v)) is None:
         return None
@@ -151,7 +151,7 @@ def _side(t: str, no: bool, only: bool) -> dict | None:
     if not (no or m[1] == "A" or only and clear) or rest and not no:
         return None
     if not clear:
-        if h not in (range(6, 12) if late else range(5, 12) if no else range(9, 12)):
+        if not (no or wait) or h not in (range(6, 12) if late else range(5, 12) if no else range(9, 12)):
             return None
         h += 12 * late
     h += bool(rest) and not late
@@ -164,7 +164,7 @@ def _hours(m: re.Match) -> dict | None:
     no = (m["no"] or "") + (m["not"] or "")
     if not (m["what"] or m["talk"]) or no and (m["only"] or m["no"] and m["not"]):
         return None
-    if one := _side(m["t"], bool(no), bool(m["only"])):
+    if one := _side(m["t"], bool(no), bool(m["only"]), re.search("[再才]", m.string[m.end("t"):]) is not None):
         return {"kind": "hours", **one}
     if (got := _band(m["t"])) is None:
         return None
@@ -209,6 +209,12 @@ def forbids(line: str) -> bool:
     """不许在哪几个钟点找他的、只许在哪几个钟点找他的一句。"""
     m = _HOURS.fullmatch(phrase.norm(line)) if (read(line) or NONE)["kind"] == "hours" else None
     return m is not None and bool(m["no"] or m["not"] or m["only"])
+
+
+def allows(line: str) -> bool:
+    """说可以找他（「随时可以找我」）。反着说的、问着说的（「能不能晚点找我」）不算。"""
+    s = phrase.norm(line)
+    return all(re.search(x, s) for x in (_TALK, "可以|能|随时|都行|没关系|没事")) and not re.search("别|不|吗", s)
 
 
 def once(line: str) -> bool:
