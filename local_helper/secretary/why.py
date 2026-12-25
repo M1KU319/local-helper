@@ -101,11 +101,12 @@ def _fit(said: set[str], line: str) -> float:
 def lines(conn: Connection, question: str, words: list[str], conversation: str, turn: int, now: datetime, his: bool) -> list[Line]:
     """这一轮问的几件各为什么。words：这一轮搜的词和别的说法，照他的字一件都找不到才用它们再找。his：问的是秘书自己做的事（heard）：
     什么都没留下的，也有一行：没有留下。问别的「为什么」、没说到哪一件的：空的。"""
-    out = [*islice((x for m in dict.fromkeys(matters(conn, question, words, conversation, turn, his)) if (x := _line(conn, m, now))), MOST)]
+    got = dict.fromkeys(matters(conn, question, words, conversation, turn, his))
+    out = [*islice((x for m in got if (x := _line(conn, m, now))), MOST)]
     if out or not his:
         return out
     about = short("".join(plain.core(_REST.sub(" ", question)))) if topic(question) else ""
-    return [Line(f"关于「{about}」没有留下为什么的记录" if about else "这件事没有留下为什么的记录", [])]
+    return [Line((f"关于「{about}」没有留下为什么的记录" if about else "这件事没有留下为什么的记录") + ("" if got or not about else "：提醒、记住的事、你跟我说过的话里都没找到它"), [])]
 
 
 # ───────────── 他问的是哪几件 ─────────────

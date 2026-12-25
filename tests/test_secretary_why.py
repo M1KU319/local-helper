@@ -197,7 +197,7 @@ def test_why_it_was_not_done(lh, env):
     """「怎么没提醒我取快递」：那一轮没查成的，说没查成；他取消了的，说哪天、照他哪一句取消的；什么都没留下的，只有「没有留下」那一行。"""
     c = lh.client()
     lines, rec = ask(lh, c, "怎么没提醒我取快递")
-    assert lines == ["关于「取快递」没有留下为什么的记录"] and rec["stay"] == "why"
+    assert lines == ["关于「取快递」没有留下为什么的记录：提醒、记住的事、你跟我说过的话里都没找到它"] and rec["stay"] == "why"
     assert [x["n"] for x in rec["found"] if x["n"] in rec["why"]] == []
     lh.local.remind, lh.local.answers[ASKED] = True, "写坏了"
     lh.cloud.answers.append(["好的。"])
