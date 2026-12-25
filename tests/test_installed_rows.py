@@ -94,9 +94,11 @@ def test_nothing_he_had_changes_when_it_starts(env, was, start):
     lh.app.fill_memory()
     env.project()
 
-    # 写进总账的只有两样：以前的每一轮都算告诉过了；清单上以前认过的几行，答案照旧，去掉了的那一行也在
+    # 写进总账的只有三样：以前的每一轮都算告诉过了；清单上以前认过的几行，答案照旧，去掉了的那一行也在；每周的数添上空的一样，别的一个字不差
     new = rows(env, top)
-    assert [r["kind"] for r in new].count("audit.told") == index["chat_turns"] + 1 and {r["kind"] for r in new} == {"audit.told", "audit.typed"}
+    assert [r["kind"] for r in new].count("audit.told") == index["chat_turns"] + 1 and {r["kind"] for r in new} == {"audit.told", "audit.typed", "audit.weekly"}
+    weeks = [r["payload"] for r in rows(env) if r["kind"] == "audit.weekly"]
+    assert len(weeks) == 2 and "pushed" not in weeks[0] and weeks[1] == {**weeks[0], "pushed": []}
     lines = {r["payload"]["line"]: (r["payload"]["stay"], r["payload"]["gone"]) for r in new if r["kind"] == "audit.typed"}
     assert lines == {"大提琴修好了没有": (False, False), "合同签了没有，这件事别告诉别人": (True, False), "体检报告出了没有，这件事别告诉别人": (True, True)}
     # 不推，不说，不拿旧的问模型，云端一次都没叫
@@ -109,7 +111,7 @@ def test_nothing_he_had_changes_when_it_starts(env, was, start):
         assert {x.line for x in consent.secrets(conn) if x.kind == "checklist"} == {"合同签了没有，这件事别告诉别人", "体检报告出了没有，这件事别告诉别人"}
         old = next(r["payload"] for r in rows(env) if r["kind"] == "chat.proactive" and r["payload"].get("check_id"))
         assert old["seen"]["checks"] and consent.UNCLEAR not in consent.unpack(old["seen"])          # 看清单说的一句，认得出是照哪一行说的
-        assert consent.pack(consent.unpack(old["seen"])) == old["seen"]                               # 写出去也是那个样子：退回那一版，它读得懂
+        assert consent.pack(consent.unpack(old["seen"])) == old["seen"]
     c = lh.client()
     assert {m["id"]: m["line"] for m in c.memory()} == was["memory"]
     # App 里看到的：对话、每一轮、提醒，以前有的几项一个字不差

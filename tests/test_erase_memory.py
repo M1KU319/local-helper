@@ -115,6 +115,11 @@ def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path, monkeypatc
     assert kept.get("memory_ids") == (None if older else ["f1"]) and [set(x) for x in kept["made"]] == [{"id"}] and kept["erased"]
 
 
+def told(p: dict) -> str:
+    """这一轮的备注，和程序在回答末尾自己跟他说的。"""
+    return f"{p['local_note']}\n{(p.get('ask') or {}).get('said')}"
+
+
 @pytest.mark.parametrize("text, heard", [("地址那条先别撤销，我想想", []), ("不对，是河边街", []), ("不对，是河边街", [fact("住在河边街", "住处", replaces="f1")])])
 def test_the_turn_where_he_was_asked_about_it_forgets_it_too(lh, env, tmp_path, text, heard):   # noqa: F811
     """他像是要撤销它、又说得不干脆，或者说它不对：没动、备注里写着它请他说清楚，或者换掉了。再彻底删它，留底、备注、发出去的全文里都没有。"""
@@ -122,7 +127,7 @@ def test_the_turn_where_he_was_asked_about_it_forgets_it_too(lh, env, tmp_path, 
     conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
     lh.local.answers[REMEMBER] = {"items": heard}
     talk(lh, c, conv, text, UNDO)
-    assert (f"换掉了以前记的「{LINE}」" if heard else f"「{LINE}」没动") in turn(env, conv, 2)["local_note"] and "f1" in heads(env)
+    assert (f"换掉了以前记的「{LINE}」" if heard else f"「{LINE}」没动") in told(turn(env, conv, 2)) and "f1" in heads(env)
     wipe(lh, memory="f1")
     nowhere(lh, tmp_path)
     kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND erased_by IS NULL ORDER BY seq DESC LIMIT 1")
@@ -150,7 +155,7 @@ def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_p
           bans=[(standing.UNSURE, 1) if how == "没看准" else (standing.STAYS,)])
     say(lh, c, ("邻居说，" if how == "别人说的" else "") + "现在可以把信寄过去了", [habit("把信寄过去")] if how == "没另记" else [], conv)
     ask(lh, c, "今天天气怎么样", conv)
-    assert WORD in turn(env, conv, 2)["local_note"] and heads(env)["h1"]["status"] == "active"
+    assert WORD in told(turn(env, conv, 2)) and heads(env)["h1"]["status"] == "active"
     wipe(lh, memory="h1")
     nowhere(lh, tmp_path)
 

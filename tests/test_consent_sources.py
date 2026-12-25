@@ -1588,7 +1588,7 @@ def test_a_held_line_he_may_want_taken_back(lh, env):                    # noqa:
     chat(lh, c, conv, "青栎公司那条先别撤销，我想想")
     lh.local.correct = False
     p = head(env, conv, 2)
-    assert line in p["local_note"] and "没动" in p["local_note"] and p["stay"] == "past" and fact(env)["id"] == mid
+    assert line in p["ask"]["said"] and "没动" in p["ask"]["said"] and p["stay"] == "past" and fact(env)["id"] == mid
 
 
 @pytest.mark.parametrize("said, line, held", [("跳槽那件事下周三有消息", "青栎公司下周三给信", True), ("报名号下周三要用", "报名号 20413 下周三要用", True),

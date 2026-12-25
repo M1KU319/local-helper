@@ -596,6 +596,8 @@ class Fix:
             self.because = "answer" if self.picked else None
         elif not (whom := self._wrong_one(text)):
             self.because = gate(plan["correct"], text, self._lines)
+            if self.because == "mention" and plan["remind"] and self._all_anew(text):
+                self.because = None
         else:
             self.whom = whom
         if self.because:
@@ -862,6 +864,30 @@ class Fix:
         new = added(wrote, said)
         return set().union(*(self.ways[k] for k, x in shown.items() if x is not t and (new and k in self.held or lent(wrote, said, line(x)))))
 
+    def _anew(self, p: dict, text: str, now: datetime, others: list[str], due: Callable[[dict], int] | None = None) -> bool:
+        """他是另要一次提醒，不是改这一条（plain.anew）：这一条不动，新的由 asked.py 建，两条都在。已经响过的一次性的，推到以后还是它。原来没说几点、现在说了的（「周日」→「周日三点」），
+        是同一天的，也还是它；due：改到什么时候，还没问模型的没有，这样的不算另要。"""
+        if not p.get("repeat"):
+            if p["due_ms"] <= now.timestamp() * 1000:
+                return False
+            old, new = (any(w.kind in "CP" for w in phrase.words(phrase.norm(x or ""), now.date())) for x in (p.get("when"), text))
+            if new and not old:
+                try:
+                    if due is None or len({datetime.fromtimestamp(x / 1000, now.tzinfo).date() for x in (p["due_ms"], due(p))}) == 1:
+                        return False
+                except (retime.Unclear, retime.Past):
+                    return False
+        return plain.anew(text, p["text"], now.date(), others, bool(p.get("repeat")))
+
+    def _all_anew(self, text: str) -> bool:
+        """话里提到的几条，他都是另要一次提醒：没有要改的，不用问模型。"""
+        now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
+        with self.app.pool.connection() as conn:
+            ids = [r["reminder_id"] for r in conn.execute("SELECT reminder_id FROM chat_reminders WHERE " + WAITING, (self.conv,))]
+            ps = [ledger.head(conn, REMINDER, i)["payload"] for i in ids] + self._near(conn).just
+        said = [p for p in ps if mentions(text, p["text"])]
+        return not POINT.search(text) and all(self._anew(p, text, now, [x["text"] for x in said if x["text"] != p["text"]]) for p in said)
+
     def _elsewhere(self, rec: dict, ch: dict, p: dict) -> None:
         """模型指的是别的对话里建的，他没说到它。"""
         self.touched.append(p["reminder_id"])
@@ -874,6 +900,9 @@ class Fix:
         self.kept_in |= drew
         if not (t["here"] or mentions(text, p["text"]) or p["reminder_id"] in [x["reminder_id"] for x in by.just]):
             self._elsewhere(rec, ch, p)
+            return
+        if ch["action"] == "retime" and self._anew(t["then"] or p, text, now, beside(t, shown), lambda x: retime.one(ch["when"] or "", text, x, now, clocks)["due_ms"]):
+            rec["anew"] = [*rec.get("anew", []), p["reminder_id"]]
             return
         self.touched.append(p["reminder_id"])
         if t["then"] is None:
@@ -964,15 +993,15 @@ class Fix:
             self.besides = plain.his(more, self.text)
         else:
             self.undone += [o["id"] for o in like]
-            self._ask(rec, ch, "没说清是哪一条", self._drop_which(like, "没说清是哪一条"))
+            self._ask(rec, ch, "没说清是哪一条", self._drop_which(like, "没说清是哪一条") + ("不要说已经撤销了。" if len(like) == 1 else ""))
             self._open(rec, like, text)
 
     @staticmethod
     def _drop_which(es: list[dict], why: str) -> str:
-        """问他要撤的是哪一条（es：像的几条），把问的话写死：回答的模型照着问。只有一条的，问要不要撤。"""
+        """问他要撤的是哪一条（es：像的几条），把问的话写死：回答的模型照着问，记他说的话的那一步接过去的由程序自己问（remember.Hear._tell）。只有一条的，问要不要撤。"""
         lines = "；".join(f"「{e['line']}」" for e in es)
         return (f"他要撤销记下的某一条，但没说清是哪一条（像是{lines}），没动。请问他是哪一条。" if len(es) > 1 else
-                f"记下的{lines}没动：不能确定他是不是要撤销（{why}）。请问他：要不要撤销{lines}？不要说已经撤销了。")
+                f"记下的{lines}没动：不能确定他是不是要撤销（{why}）。请问他：要不要撤销{lines}？")
 
     @staticmethod
     def _open(rec: dict, es: list[dict], text: str, left: bool = False) -> None:

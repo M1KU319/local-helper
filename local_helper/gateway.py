@@ -1455,19 +1455,24 @@ def user_message(question: str, materials: list[str], note: str | None = None, f
 
 
 class Noted(NamedTuple):
-    """入口这一轮写的本机备注：text 全文，sources 它的出处，ask 回答的末尾程序要问他的那一句（{"said": 那一句}）。"""
+    """入口这一轮写的本机备注：text 全文，sources 它的出处，ask 回答的末尾程序自己跟他说的那几句（{"said": 那几句}；whole：没有别的要答，alone）。"""
     text: str | None = None
     sources: set = frozenset()
     ask: dict | None = None
 
 
-def asking(rec: dict) -> str | None:
-    """程序接在回答最后的那一段（rec 的 ask），记下写出来的时刻；没有要接的：None。"""
+def alone(rec: dict) -> bool:
+    """这一轮除了程序自己跟他说的那几句（ask），没有别的要答：不问模型，什么都不发。"""
+    return bool((rec.get("ask") or {}).get("whole")) and not rec["local_note"]
+
+
+def asking(rec: dict, answer: str) -> str | None:
+    """程序接在回答最后的那一段（rec 的 ask），记下写出来的时刻；没有要接的、回答（answer）里已经一字不差有了的：None。"""
     ask = rec.get("ask")
     if not ask or not ask["said"]:
         return None
     rec["ask"] = {**ask, "t_ms": ask.get("t_ms") or _ms()}
-    return "\n\n" + ask["said"]
+    return None if ask["said"] in answer else "\n\n" * bool(answer) + ask["said"]
 
 
 def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None) -> list[dict]:
@@ -1535,7 +1540,7 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
         if p.get("points") and (drop or gone_here):
             q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in said)]
         if p["turn"] in touched and (ask := p.get("ask")) and any(t in ask["said"] for t in (*texts, *said)):
-            q |= {"ask": None, **{k: p[k].removesuffix(f"\n\n{ask['said']}") for k in ("answer", "local_answer") if p.get(k)}}
+            q |= {"ask": None, **{k: p[k].replace(f"\n\n{ask['said']}", "").replace(ask["said"], "") for k in ("answer", "local_answer") if p.get(k)}}
         for k in ("outgoing", "held"):
             if p.get(k):
                 history = p[k]["history"]
@@ -2135,7 +2140,7 @@ class Gateway:
         rec["reminders"], read = [ref for _, _, ref in due], {e["id"]: e["seq"] for e in [*mine, *his]}
         local = partial(local_prompt, t_event, _history(done, True), question, given(rec), [e["line"] for e in mine],
                         [memory.told(e) for e in his], rec["local_note"], _span(rec["plan"], t_event), [line for _, line, _ in due])
-        if not sends or "refused" in rec or "stay" in rec:
+        if not sends or "refused" in rec or "stay" in rec or alone(rec):
             rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his], "read": read}
             if not self.sends:
                 rec["no_cloud"] = True
@@ -2297,7 +2302,7 @@ class Gateway:
             answer.append(out)
             yield {"type": "delta", "text": out}
         clock.mark("cloud")
-        if asked := asking(rec):
+        if asked := asking(rec, "".join(answer)):
             answer.append(asked)
             yield {"type": "delta", "text": asked}
         rec["usage"]["cloud"] = usage or None
@@ -2339,8 +2344,8 @@ class Gateway:
                 if "outgoing" in rec:
                     rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
-                text = yield from self.here(local, question, t_event, rec, conversation, clock, abort)
-                if asked := asking(rec):
+                text = "" if alone(rec) else (yield from self.here(local, question, t_event, rec, conversation, clock, abort))
+                if asked := asking(rec, text):
                     text += asked
                     yield {"type": "delta", "text": asked}
                 seqs = {x["seq"] for x in rec["found"]}

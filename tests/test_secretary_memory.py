@@ -46,18 +46,25 @@ def habit(line: str, *values: tuple[str, str]) -> dict:
 def say(lh, c, text: str, items: list[dict], conv: str | None = None, answer: str = "好的。") -> tuple[str, dict]:
     """说一句要记的话（定查什么判断要记，摘出 items），答完。返回（对话，follow 的结果）。"""
     lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": items}
-    lh.cloud.answers.append([answer])
+    lh.cloud.answers.append(reply := [answer])
     conv = conv or uid()
     got = follow(c.send(conv, uid(), text))
+    unasked(lh, reply)
     lh.local.remember = False
     assert got["end"]["type"] == "done", got["end"]
     return conv, got
 
 
+def unasked(lh, reply: list[str]) -> None:
+    """备好的回答云端没被问到（程序的话就是整个回答）：不留给下一轮。"""
+    lh.cloud.answers[:] = [x for x in lh.cloud.answers if x is not reply]
+
+
 def ask(lh, c, text: str, conv: str | None = None, answer: str = "好的。") -> tuple[str, dict]:
-    lh.cloud.answers.append([answer])
+    lh.cloud.answers.append(reply := [answer])
     conv = conv or uid()
     got = follow(c.send(conv, uid(), text))
+    unasked(lh, reply)
     assert got["end"]["type"] == "done", got["end"]
     return conv, got
 
@@ -815,8 +822,8 @@ def test_a_rule_that_cannot_be_read_is_shown_how_to_say_it(lh, env, text):
     c = lh.client()
     hours = {**rules.NONE, "kind": "hours", "end": 21}
     conv, _ = say(lh, c, text, [{**habit(text), "rule": hours}])
-    note = env.scalar("SELECT payload->>'local_note' FROM records WHERE kind = 'gateway.turn' AND payload->>'conversation' = %s ORDER BY seq DESC LIMIT 1", conv)
-    assert "单独说" not in note and f"记下了（你的习惯）：{text}（像是要改我自己定的几点、几条，可这句话我没读准，先照旧；要说全从几点到几点，例如「只在早上 9 点到晚上 9 点找我」）" in note, note
+    note = env.scalar("SELECT payload->'ask'->>'said' FROM records WHERE kind = 'gateway.turn' AND payload->>'conversation' = %s ORDER BY seq DESC LIMIT 1", conv)
+    assert "单独说" not in note and f"记下了（你的习惯）：{text}（还没照着办，这句话我没读准，先照旧；要说全从几点到几点，例如「只在早上 9 点到晚上 9 点找我」）" in note, note
     say(lh, c, rules.EXAMPLES["hours"], [{**habit(rules.EXAMPLES["hours"]), "rule": {**hours, "start": 9}}], conv)
     assert [e["rule"] for e in heads(env).values()] == [None, {"kind": "hours", "start": 9, "end": 21}]
 
@@ -827,7 +834,8 @@ def test_a_said_rule_counts_only_when_his_own_words_say_it(lh, env, unfilled):
     c = lh.client()
     wrong = {**habit(EIGHT, ("小满", "人物")), "rule": clock("08:00")}         # 列的名字这一句里没有：等后台填
     say(lh, c, "没说几点的提醒不要定在早上 8 点", [wrong])
-    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], "记下了（你的习惯）：", rf"<其他\d+>{re.escape(normalize('（像是要改我自己定的几点、几条，可这句话我没读准，先照旧；单独说这一句就行）'))}")
+    said = env.scalar("SELECT payload->'ask'->>'said' FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")
+    assert f"记下了（你的习惯）：{EIGHT}（还没照着办，这句话我没读准，先照旧；单独说这一句就行）" in said and "记下了" not in lh.cloud.bodies[-1]["messages"][-1]["content"]
     lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00")})
     unfilled()
     assert (heads(env)["h1"]["rule"], heads(env)["h1"]["values"]) == (None, [])

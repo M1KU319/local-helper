@@ -442,7 +442,7 @@ def test_changed_to_different_hours_the_habit_itself_is_asked_about(lh, env):  #
 
 
 @pytest.mark.parametrize("line, left, effect", [
-    ("没说几点的提醒定在上午 10 点", ["h2"], "记下了，以后没说几点的提醒定在 10:00"), ("没说几点的提醒都晚一点", ["h1", "h2"], "记下了，不过像是要改我自己定的几点、几条，可这句话我没读准，先照旧")])
+    ("没说几点的提醒定在上午 10 点", ["h2"], "记下了，以后没说几点的提醒定在 10:00"), ("没说几点的提醒都晚一点", ["h1", "h2"], "记下了，不过还没照着办，这句话我没读准，先照旧")])
 def test_rewording_the_habit_replaces_it_only_when_it_is_read(lh, env, line, left, effect):  # noqa: F811
     c = lh.client()
     keep(lh, c, GEN)

@@ -637,6 +637,27 @@ def order(text: str, what: str, base: date, times: list[str], others: list[str] 
     return Doubt("他说的像是不用提醒" if _TURNED.search(lost) or _FREED.search(lost) else f"「{lost}」这几个字没弄明白，不能确定他是不是要提醒")
 
 
+def anew(text: str, line: str, base: date, others: list[str] = (), repeated: bool = False) -> bool:
+    """他是另要一次提醒（「下周二提醒我练吉他」），不是在改记着的这一条（line）：说着这件事的那一整句里自己在叫人提醒，说着哪天、几点，口气干脆（order），哪一小句都没有
+    说改、说不要的字（STRONG、还是、不是、换）。说别的几条（others）的小句不看；「提前半小时提醒我」说的是早多久叫，不算改。记着的是重复的（repeated），又说每天的、说再提醒一次的，还是在说它。"""
+    line, others, (_, cs) = phrase.norm(line), [phrase.norm(o) for o in others], clauses(text)
+    lines = {c.n for c in cs if mentions(c.text, line)}
+    here = [c for c in cs if mentions(c.text, line) or not any(mentions(c.text, o) for o in others)]
+    times, asks = [], False
+    for c in here:
+        names, ws = phrase.commons(c.text, line), phrase.words(c.text, base)
+        early = {w.a for w in ws if w.kind == "L" and re.search("提[前早]$", c.text[:w.a])}
+        if any(not any(a <= m.start() and m.end() <= b for a, b in names) and m.end() not in early
+               for m in re.finditer(f"{STRONG['retime'].pattern}|{STRONG['cancel'].pattern}|还是|不是|换", c.text)):
+            return False
+        if c.n in lines:
+            if repeated and (any(w.kind in "VH" for w in ws) or re.search("再(?:提醒|叫|喊)", c.text)):
+                return False
+            times += [w.said for w in ws if w.kind in "DSNHVPCL" and w.a not in early]
+            asks = asks or any(not re.search("[的条个]$", c.text[:m.start()]) for m in REMIND.finditer(c.text))
+    return asks and bool(times) and order(text, line, base, times, others) is None
+
+
 def _wanted(text: str, what: str, base: date, times: list[str], others: list[str], elsewhen: list[str]) -> str | None:
     """要是干脆的：None；不是、说不准：哪几个字没弄明白。times：摘出的说时间的几个字；others：同一段话里
     别的几件，elsewhen：它们说时间的那几个字：说着它们的那几小句由它们自己去看。话里没有「提醒我」这类字的（口述备忘里听出来的、答上一轮问的）：只看有没有假设、说不用了的。"""

@@ -929,12 +929,19 @@ def _week(now: datetime) -> datetime:
     return decisions.week_start(now) - timedelta(days=7)
 
 
+def counted_before(conn) -> list[dict]:
+    """入口启动时：2026-12-25 以前写的每周的数，没有推后的那一样（pushed）。补成空的一版：那一周不回头问。补过的不再补。"""
+    return [ledger.record(AUDIT_WEEKLY, r["ext_id"], {**r["payload"], "pushed": []}, ledger.ms(r["t_event"])) for r in conn.execute(
+        "SELECT DISTINCT ON (ext_id) ext_id, payload, t_event FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+        " ORDER BY ext_id, seq DESC", (SOURCE, AUDIT_WEEKLY, SERVER)) if "pushed" not in r["payload"]]
+
+
 def pushes(app, now: datetime) -> int:
     """这一周数出来的推后（weekly 写的 audit.weekly 的 pushed）里，有 PUSHES 条以上的几样，各看一次要不要问。返回起了几次。"""
     week = f"{_week(now):%G-W%V}"
     with app.pool.connection() as conn:
         since, w = erase.ledger_top(conn), ledger.head(conn, AUDIT_WEEKLY, week)
-        todo = {g["about"] for g in w["payload"].get("pushed", ()) if len(g["to"]) >= PUSHES} if w else set()          # 2026-12-25 以前写的没有这一样
+        todo = {g["about"] for g in w["payload"]["pushed"] if len(g["to"]) >= PUSHES} if w else set()
         if todo:
             looked = _looked(conn)
             todo = {x for x in todo if f"{week}/{x}" not in looked}

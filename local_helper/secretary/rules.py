@@ -762,22 +762,19 @@ EXAMPLES = {"time": "没说几点的提醒定在早上 8 点", "morning": "只�
             "hours": "只在早上 9 点到晚上 9 点找我", "daily": "每天最多找我 3 次", "lead": "截止的事提前两天提醒我", "followup": "跟进的事晚上问我"}
 
 
-AIMS = "像是要改我自己定的几点、几条，"
-
-
 def unread(raw: dict, line: str) -> str:
     """模型说这一句在定其中一样，程序没收（check）：在备注里告诉他怎么说。这一句读得出、和模型说的一样的，是他原话里还有别的：单独说就行；读不出的，给一个例子。"""
     if mixed(line):
         if (x := _among(line)) is None:
-            return AIMS + "先照旧：一句里说了几样，我没读准，要一样说一句"
+            return "还没照着办，先照旧：一句里说了几样，我没读准，要一样说一句"
         like = EXAMPLES[_read(x)[1]["kind"]]
-        return (f"{AIMS}先照旧：「{x}」以外的那几个字说的是哪几天、哪一类事，我自己认不准。说成星期几、到几月几号我就照办，例如「周末{like}」「到一月十号为止，{like}」；"
+        return (f"还没照着办，先照旧：「{x}」以外的那几个字说的是哪几天、哪一类事，我自己认不准。说成星期几、到几月几号我就照办，例如「周末{like}」「到一月十号为止，{like}」；"
                 f"什么时候都这样的，单独说「{x}」")
     how = "单独说这一句就行" if check(raw, line) else f"{'要说全从几点到几点，' if raw['kind'] == 'hours' else ''}例如「{EXAMPLES[raw['kind']]}」"
     part = "" if check(raw, line) or not re.search("周|星期|礼拜|工作日|平日|除|例外|只有|时候|期间|那几天", line) else (
         "；只管哪几天的，把哪几天写在最前面，例如「周末只在早上 10 点到晚上 9 点找我」" if raw["kind"] in ("hours", "daily") else
         "；只管哪几天、哪一类事的写在最前面，例如「周末学习的提醒，没说几点的定在上午 11 点」")
-    return f"{AIMS}可这句话我没读准，先照旧；{how}{part}"
+    return f"还没照着办，这句话我没读准，先照旧；{how}{part}"
 
 
 def _given(raw: dict, k: str):

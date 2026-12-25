@@ -113,6 +113,70 @@ def test_just_this_once_of_a_repeated_one(lh, env, rest):
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 15
 
 
+def both(lh, c, conv: str, text: str, what: str, when: str | None, repeat: str | None = None, plan: bool = False) -> None:
+    """说一句：定查什么说是要提醒（plan：也说是在改）；认改动的把它当成改 r1 的时间，摘提醒的照样摘出一件。"""
+    lh.local.remind, lh.local.correct = True, plan
+    lh.local.answers |= {CORRECT: {"changes": [{"target": "r1", "action": "retime", "when": repeat or when, "what": None, "once": False, "reason": None}]},
+                         ASKED: lambda p: {"reminders": [] if "已经改" in p else [{"what": what, "when": when, "deadline": False, "repeat": repeat, "until": None}]}}
+    lh.cloud.answers.append(["好的。"])
+    follow(c.send(conv, uid(), text))
+    lh.local.remind, lh.local.correct, lh.local.answers[CORRECT], lh.local.answers[ASKED] = False, False, {"changes": []}, {"reminders": []}
+
+
+def dues(lh, what: str) -> list[str]:
+    """在用的、说这件事的每一条定在星期几几点。"""
+    return [f"{datetime.fromtimestamp(x / 1000):%a %H:%M}" for x in lh.scalar("SELECT coalesce(json_agg(due_ms ORDER BY due_ms), '[]') FROM chat_reminders WHERE text = %s AND status = 'active'", what)]
+
+
+@pytest.mark.parametrize("plan", [False, True])
+@pytest.mark.parametrize("same", [True, False])
+@pytest.mark.parametrize("text", ["下周二提醒我练吉他", "练吉他下周二提醒我", "下周二下午三点练吉他，提前半小时提醒我"])
+def test_a_new_request_never_moves_the_old_reminder(lh, env, text, same, plan):
+    """「下周二提醒我练吉他」：周日的那条不动，另建一条；在哪个对话里说都一样。只是提到了它的，认改动的那一步不问。"""
+    c, conv = lh.client(), uid()
+    old = remind(lh, c, conv, "下周日提醒我练吉他", "练吉他", "下周日")
+    was, asked = head(env, old), len(lh.local.asked(CORRECT))
+    both(lh, c, conv if same else uid(), text, "练吉他", "下周二下午三点" if "三点" in text else "下周二", plan=plan)
+    assert head(env, old)["due_ms"] == was["due_ms"] and not corrs(env) and len(dues(lh, "练吉他")) == 2, cloud_user(lh)
+    assert "没动" not in cloud_user(lh) and (plan or "三点" in text or len(lh.local.asked(CORRECT)) == asked)
+
+
+@pytest.mark.parametrize("text", ["下周日的练吉他改到下周二", "练吉他还是下周二吧", "练吉他挪到下周二，提醒我一声", "不是，下周二提醒我练吉他"])
+def test_a_change_still_moves_it(lh, env, text):
+    """说了改的：还是一条，换了日子。"""
+    c, conv = lh.client(), uid()
+    old = remind(lh, c, conv, "下周日提醒我练吉他", "练吉他", "下周日")
+    both(lh, c, conv, text, "练吉他", "下周二", plan=True)
+    assert [x[:3] for x in dues(lh, "练吉他")] == ["Tue"] and corrs(env)[-1]["target"]["id"] == old, cloud_user(lh)
+
+
+def test_the_hour_he_adds_belongs_to_the_same_reminder(lh, env):
+    """「下周日提醒我练吉他」以后说「下周日下午三点提醒我练吉他」：同一天，原来没说几点：还是那一条。"""
+    c, conv = lh.client(), uid()
+    remind(lh, c, conv, "下周日提醒我练吉他", "练吉他", "下周日")
+    both(lh, c, conv, "下周日下午三点提醒我练吉他", "练吉他", "下周日下午三点")
+    assert dues(lh, "练吉他") == ["Sun 15:00"], cloud_user(lh)
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_the_same_request_twice_is_one_reminder(lh, env, same):
+    c, conv = lh.client(), uid()
+    remind(lh, c, conv, "下周二提醒我练吉他", "练吉他", "下周二")
+    both(lh, c, conv if same else uid(), "下周二提醒我练吉他", "练吉他", "下周二")
+    assert len(dues(lh, "练吉他")) == 1, cloud_user(lh)
+
+
+def test_another_daily_time_is_not_a_second_daily_reminder(lh, env):
+    """每天九点的那条在，又说「每天早上八点提醒我量血压」：改它，不多一条每天的。说的是哪一天的一次：另建，每天的照旧。"""
+    c, conv = lh.client(), uid()
+    old = remind(lh, c, conv, "每天早上九点提醒我量血压", "量血压", None, repeat="每天早上九点")
+    both(lh, c, conv, "每天早上八点提醒我量血压", "量血压", None, repeat="每天早上八点")
+    assert len(dues(lh, "量血压")) == 1, cloud_user(lh)
+    was = head(env, old)
+    both(lh, c, conv, "后天下午三点提醒我量血压", "量血压", "后天下午三点")
+    assert head(env, old)["due_ms"] == was["due_ms"] and len(dues(lh, "量血压")) == 2, cloud_user(lh)
+
+
 ONE, ALL = ("浇花", "下午三点", "once"), ("量血压", "晚上八点半", "every")          # 说的哪一条、改到几点、记成什么
 
 

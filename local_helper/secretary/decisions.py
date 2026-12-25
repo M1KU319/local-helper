@@ -159,15 +159,16 @@ def follow(d: dict, e: dict | None) -> dict:
 
 
 def remembered(e: dict, replaced: dict | None, *, message_id: str | None, said_ms: int, tz: str, model: str,
-               prompt: str) -> dict:
+               prompt: str, unread: bool) -> dict:
     """记住了一条（e：新建的那一版的 payload，带 kind、id）：依据是你说的，指到你那句话和这一条。换掉了哪条只记编号（detail.over）：
-    这条决定跟着新的那条删，那一句留在这里就删不掉了；给人看的时候现查（over）。"""
+    这条决定跟着新的那条删，那一句留在这里就删不掉了；给人看的时候现查（over）。
+    unread：像是在定程序自己定的一样，可没读准（remember.check）：记着，程序还没照它定。"""
     said = e["origin"]
     return record(REMEMBER, f"记下了（{label(e['kind'])}）：{e['line']}", SAID, f"你 {_at(said_ms, when.zone(tz), e['created_ms'])} {'办事的时候' if said.get('errand') else ''}说的那句话里告诉我的",
                   by=MODEL, conversation_id=said["conversation_id"], turn=said["turn"], memory_id=e["id"], errand=said.get("errand"),
                   refs=[{"kind": work.SAID, "id": said["errand"]["step"]} if said.get("errand") else {"kind": MESSAGE, "id": message_id},
                         {"kind": e["kind"], "id": e["id"]}],
-                  detail={"over": replaced and replaced["id"]}, model=model, prompt=prompt, t_ms=e["created_ms"])
+                  detail={"over": replaced and replaced["id"], "unread": unread}, model=model, prompt=prompt, t_ms=e["created_ms"])
 
 
 def ruled(e: dict, rule: dict, *, model: str, prompt: str, t_ms: int) -> dict:

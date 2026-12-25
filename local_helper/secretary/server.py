@@ -880,10 +880,13 @@ class Entrance:
 
         def note() -> gateway.Noted:
             text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
+            whole = text is None and hear.whole      # 程序自己说的就是全部要答的：不再问模型
+            if hear.put and not whole:
+                text = "\n".join(x for x in (text, remember.QUIET) if x)
             with self.pool.connection() as conn:     # 原话和这一轮一样、没答完的那几轮：说的就是这一句，这一轮自己会认，不算以前的
                 same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text,
                                                                     _at(run.t_ms).astimezone(when.zone(run.tz)), self.now())}
-            return gateway.Noted(text, (fix.told_in() | screen.told_in() | hear.kept_in) - same, {"said": hear.put} if hear.put else None)
+            return gateway.Noted(text, (fix.told_in() | screen.told_in() | hear.kept_in) - same, {"said": hear.put, **({"whole": True} if whole else {})} if hear.put else None)
         jobs: list = []                              # 认改动、筛提醒、记住的：这一轮没答完，也要等它们停下，把做了的、没做的告诉他
         try:
             self.sync_memory()
@@ -1899,7 +1902,7 @@ class Entrance:
         self.catch_up()
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
-            if first := told.begin(conn) + consent.judged_before(conn):
+            if first := told.begin(conn) + consent.judged_before(conn) + learn.counted_before(conn):
                 ledger.append(conn, self.ctx.blobs, SERVER, first, self.s.max_batch_bytes)
             for t in conn.execute("SELECT conversation_id, turn, message_id FROM chat_turns WHERE status IS NULL OR status = 'sent'").fetchall():
                 self._cut_short(conn, t["conversation_id"], t["turn"], t["message_id"])

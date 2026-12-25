@@ -320,7 +320,7 @@ def test_the_real_entrance_asks_at_the_end_and_a_yes_frees_it(lh, env):  # noqa:
     say(lh, c, "可以给房东打电话了。今天好累", [], conv)
     assert f"他：以后{CALL}\n助手：" in lh.local.asked(STANDING)[-1]
     p = env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND payload->>'turn' = '2' AND payload->>'status' = 'done'")
-    assert p["answer"].endswith(f"\n\n{ASKED}") and p["ask"]["said"] == ASKED and ASKED not in p["answer_raw"]
+    assert p["answer"].endswith(f"\n\n{p['ask']['said']}") and p["ask"]["said"].endswith(ASKED) and ASKED not in p["answer_raw"]
     say(lh, c, "对", [], conv)
     assert active(heads(env)) == [] and f"撤销了记下的「以后{CALL}」" in noted(env, conv)
     assert f"你不许我做的，不用守了（你的习惯）：以后{CALL}" in explain(c, conv, 3)["记住"]
@@ -543,7 +543,7 @@ def test_one_question_a_turn(lh, env):  # noqa: F811
     conv = uid()
     reads(lh, item(1, who=standing.UNCLEAR), item(2, who=standing.UNCLEAR))
     note = turn(lh, conv, 1, "以后别接他电话。以后别回他邮件")
-    assert note.count("对吗？") == 1 and "没看准是不是要你以后都照办。请他单独说一遍。" in note and len(kept(env)["open"]) == 1, note
+    assert note.count("对吗？") == 1 and "没看准是不是以后都要照办。请他单独说一遍。" in note and len(kept(env)["open"]) == 1, note
     turn(lh, conv, 2, "对")
     assert active(heads(env)) == ["以后别接他电话"]
 

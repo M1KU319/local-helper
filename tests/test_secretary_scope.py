@@ -357,11 +357,12 @@ def test_a_line_changed_since_was_not_looked_at(lh, env):
 
 
 def test_a_condition_the_model_dropped_is_not_taken(lh, env):
-    """他说的是周末学习的，本机模型摘成了「没说几点的……」：不照那句宽的办，告诉他没读准。"""
+    """他说的是周末学习的，本机模型摘成了「没说几点的……」：不照那句宽的办，照他说的记、照他说的办。"""
     c = lh.client()
     wide = "没说几点的提醒定在中午 12 点"
     say(lh, c, f"以后{STUDY}", [{**habit(wide), "rule": answered(wide)}])
-    assert all(e["rule"] is None for e in heads(env).values()) and found(cloud_user(lh), f"请问他：以后「以后{STUDY}」都照着办，对吗？")
+    (e,) = heads(env).values()
+    assert STUDY in e["line"] and e["rule"] == {"kind": "time", "at": "12:00", "on": {"days": [5, 6], "about": "学习"}}
     (rid,) = remind(lh, c, "交电费", on(2))
     assert at(env, rid) == "09:00"
 

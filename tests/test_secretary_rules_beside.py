@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
-from test_secretary import ASIDE, STANDING, all_reasons, uid
+from test_secretary import ASIDE, REMEMBER, STANDING, all_reasons, follow, uid
 from test_secretary_learn import heads, on
 from test_secretary_memory import habit, lh, say  # noqa: F401
 from test_secretary_orders_kept import item, reads
@@ -13,7 +13,8 @@ from test_secretary_proactive import local, proactive  # noqa: F401
 from test_secretary_remembered import active, turn
 from test_secretary_scope import answered, at, keep, remind
 
-from local_helper.secretary import memory, rules, standing
+from local_helper import gateway
+from local_helper.secretary import memory, remember, rules, standing
 from local_helper.secretary.standing import ALWAYS, DO, MAY, ONCE, TAKEN_BACK
 
 EIGHT = "没说几点的提醒都定在晚上 8 点"
@@ -54,6 +55,7 @@ def test_a_condition_beside_a_time_is_kept_and_asked_about(lh, env, text, order)
     note = turn(lh, uid(), 1, text, remember=True, heard=sets(EIGHT))
     assert governs(env) == {text: None} and "先照旧" in note and f"单独说「{EIGHT}」" in note
     (h,) = heads(env).values()
+    assert env.scalar("SELECT payload->'detail'->'unread' FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'remember' ORDER BY seq DESC LIMIT 1") is True          # 留底里也写着：记了，还没照着办
     assert (h["terms"]["on"] or h["terms"]["but"]) and [phrase in text for phrase in (h["terms"]["on"] or "", h["terms"]["but"] or "")] == [True, True]
 
 
@@ -125,7 +127,7 @@ def test_an_order_with_a_clock_is_never_dropped(lh, env, order, plan):  # noqa: 
     assert not any(governs(env).values()) and ends(env), note
     kept = order and order["on"]
     assert governs(env) == ({text: None} if kept else {})
-    assert ends(env).startswith(f"「{text}」记下了，还没照着办：") and f"单独说「{EIGHT}」" in ends(env) and "你不要再说" in note if kept else ends(env).endswith("对吗？")
+    assert f"{text}（还没照着办，先照旧：" in ends(env) and f"单独说「{EIGHT}」" in ends(env) if kept else ends(env).endswith("对吗？") and "没记" in ends(env)
 
 
 @pytest.mark.parametrize("plan", [True, False])
@@ -133,6 +135,77 @@ def test_a_plain_order_with_a_clock_does_not_wait_for_the_plan(lh, env, plan):  
     """整句程序自己读得出的：定查什么的说不用记，也看。照着办了的，末尾不另说。"""
     turn(lh, uid(), 1, EIGHT, remember=plan, heard=sets(EIGHT))
     assert governs(env) == {EIGHT: {"kind": "time", "at": "20:00"}} and ends(env) is None
+
+
+GUITAR = "以后周末练吉他的提醒，没说几点就定在上午十一点"
+ELEVEN = {"kind": "time", "at": "11:00", "on": {"days": [5, 6], "about": "练吉他"}}
+
+
+@pytest.mark.parametrize("heard", [[habit(GUITAR)], [{**habit("练吉他的提醒，没说几点就定在上午十一点"), "rule": answered("没说几点的提醒定在上午十一点")}],
+                                   [{**habit(GUITAR), "rule": {**answered(GUITAR), "at": "10:00"}}]])
+def test_one_plain_rule_is_kept_as_he_said_it_whatever_the_model_wrote(lh, env, heard):  # noqa: F811
+    """整句程序自己读得出、就是一样，模型也只摘出一件，可没报、写漏、报错了：照他的话记，照着办，不问他一共定了几样。"""
+    turn(lh, uid(), 1, GUITAR, remember=True, heard=heard)
+    assert governs(env) == {GUITAR: ELEVEN} and ends(env) is None
+    assert env.scalar("SELECT payload->'detail'->'unread' FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'remember' AND payload->'memory_id' <> 'null' ORDER BY seq LIMIT 1") is False
+
+
+def test_an_exception_behind_the_rule_is_never_lost(lh, env):  # noqa: F811
+    text = f"{GUITAR}，除了下周"
+    reads(lh, item(1, 2, kind=DO), rest=[3])
+    asides(lh, n3=standing.UNCLEAR)
+    turn(lh, uid(), 1, text, remember=True, heard=[habit(GUITAR)])
+    assert all("除了下周" in x and rule is None for x, rule in governs(env).items()) and "除了下周" in ends(env)
+
+
+def test_two_rules_and_one_found_are_asked_about_in_the_programs_own_words(lh, env):  # noqa: F811
+    """说了两样、只摘出一样：问他，问话由程序写在回答的末尾，不让回答的模型改说法；他说「对」，两样都记。"""
+    conv, two = uid(), ("没说几点的提醒都定在晚上八点", "每天最多找我三次")
+    turn(lh, conv, 1, "，".join(two), remember=True, heard=sets(two[0]))
+    said = ends(env)
+    assert governs(env) == {} and all(f"「{x}」" in said for x in two) and said.endswith("都照着办，对吗？") and "你说的" in said and "他" not in said
+    turn(lh, conv, 2, "对", heard=sets(*two))
+    assert {k: v["kind"] for k, v in governs(env).items()} == dict(zip(two, ("time", "daily")))
+
+
+STAY = f"{EIGHT}，我妈来住的那阵子"
+
+
+def told(lh, env, text: str, conv: str, heard: list[dict]) -> tuple[dict, int]:  # noqa: F811
+    """真的入口走一遍，云端没有备好的回答：（那一轮的留底，问了云端几次）。"""
+    lh.local.remember, lh.local.answers[REMEMBER], n = True, {"items": heard}, len(lh.cloud.bodies)
+    got = follow(lh.client().send(conv, uid(), text))
+    lh.local.remember = False
+    assert got["end"]["type"] == "done", got["end"]
+    return env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND payload->>'conversation' = %s AND payload->>'status' = 'done' ORDER BY seq DESC LIMIT 1", conv), len(lh.cloud.bodies) - n
+
+
+def test_the_programs_words_are_the_whole_answer_when_nothing_else_is_asked(lh, env):  # noqa: F811
+    """他说的就这一样，要问他的由程序问：不问回答的模型，什么都不发；他答「对」，照样认得出答的是它。"""
+    conv = uid()
+    asides(lh, n1=standing.UNCLEAR, n2=standing.ONLY)
+    reads(lh, rest=[1, 2])
+    p, sent = told(lh, env, STAY, conv, sets(EIGHT))
+    assert sent == 0 and p["answered_by"] == "local" and p["answer"] == p["ask"]["said"] and p["answer"].endswith("对吗？") and p["local_note"] is None and not any(governs(env).values())
+    lh.cloud.answers.append(["好的。"])
+    told(lh, env, "对", conv, [habit(STAY)])
+    assert "我妈来住的那阵子" in "".join(governs(env))
+
+
+@pytest.mark.parametrize("more", ["。明天几点开会", "，明天几点开会？", "。把昨天的会议总结一下", "\n把昨天的会议总结一下"])
+def test_another_request_beside_it_is_still_answered(lh, env, more):  # noqa: F811
+    """同一句里还有别的要答的：照常去答，备注里只有一行叫它别提；程序的话还在末尾。程序把他整句话都引了，也不当成全答了。"""
+    asides(lh, n1=standing.UNCLEAR, n2=standing.ONLY, n3=standing.UNCLEAR)
+    reads(lh, rest=[1, 2, 3])
+    lh.local.keywords = ["会议"]
+    lh.cloud.answers.append(["会议是十点。"])
+    p, sent = told(lh, env, STAY + more, uid(), sets(EIGHT))
+    assert sent == 1 and p["answer"] == f"会议是十点。\n\n{p['ask']['said']}" and p["local_note"] == remember.QUIET
+
+
+def test_the_closing_words_are_not_said_twice():
+    rec = {"ask": {"said": "是以后都这样，还是只这一次？"}}
+    assert gateway.asking(rec, "好的。") == "\n\n是以后都这样，还是只这一次？" and gateway.asking(rec, "好的。是以后都这样，还是只这一次？") is None and rec["ask"]["t_ms"]
 
 
 def test_a_prohibition_in_its_own_sentence_is_kept_whatever_it_is_called(lh, env):  # noqa: F811
