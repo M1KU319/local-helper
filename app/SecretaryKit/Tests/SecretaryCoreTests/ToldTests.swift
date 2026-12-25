@@ -80,6 +80,24 @@ struct ToldTests {
         #expect(try store.load().cache.unread(in: c) == 0)
     }
 
+    /// 同一件事两条：没答完的一轮和它办了什么；没重答成的卡片和“秘书”对话里出了什么错。只弹前面那一条，另一条照样算未读。
+    @Test(arguments: [false, true]) func oneThingRingsOnce(resent: Bool) async throws {
+        let (m, client, told) = try await model(resent ? answeredHere : asked)
+        func also(_ seq: Int, _ quiet: String) throws -> SyncItem {
+            let line = #"{"type":"message","seq":\#(seq),"message":{"id":"0a000000-0000-4000-8000-0000000000\#(seq)","conversation_id":"\#(resent ? Conversation.inboxID : c)","seq":\#(seq),"#
+                + #""place":\#(seq),"role":"assistant","proactive":true,"text":"编的：已经办了","created_ms":9,"device_id":null,"turn":null,"#
+                + #""reason":"\#(resent ? "job_failed" : "made")","reminder_id":null,"memo":null,"learn_id":null,"fixed_ms":null,"quiet":\#(quiet)}}"#
+            return try JSONDecoder().decode(SyncItem.self, from: Data(line.utf8))
+        }
+        client.add(resent ? page(12, learn(9, .once), try also(10, "true"), card(11, Self.lost), learn(12, .asked))
+                   : page(11, turn(9, .failed, code: "cloud"), try also(10, "true")))
+        try await m.syncOnce(wait: 0)
+        #expect(told() == [resent ? k : id] && m.cache.unread(in: c) + m.cache.unread(in: Conversation.inboxID) == 2)
+        client.add(page(13, try also(13, "false")))
+        try await m.syncOnce(wait: 0)
+        #expect(told().count == 2)
+    }
+
     /// 他自己点了停止的：没什么要告诉他。第一次同步带来的、正看着的：不弹、不算未读。
     @Test func whatIsNoNews() async throws {
         let (m, client, told) = try await model(asked)

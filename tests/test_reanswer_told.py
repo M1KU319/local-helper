@@ -16,7 +16,7 @@ from test_secretary_learn import learns
 from test_secretary_proactive import proactive
 
 from local_helper import gateway
-from local_helper.secretary import consent, server
+from local_helper.secretary import consent, ledger, server
 from local_helper.vision import ModelUnavailable
 
 
@@ -98,9 +98,9 @@ def test_he_is_watching_and_the_phone_stays_quiet(lh, env, monkeypatch, how):  #
     assert lh.apns.got == []
 
 
-@pytest.mark.parametrize("back", [True, False])
-def test_a_reanswer_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, back):  # noqa: F811
-    """发出去了还没答完，入口重启：不替他补发。App 回来同步到了的不推，没回来的推；再重启一次不再说。"""
+@pytest.mark.parametrize("back, hours", [(True, 0), (False, 0), (False, 30)])
+def test_a_reanswer_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, back, hours):  # noqa: F811
+    """发出去了还没答完，入口重启（停了一会儿、停了一天多）：不替他补发。App 回来同步到了的不推，没回来的推；再重启一次不再说。"""
     c, conv, hold = lh.client(), uid(), threading.Event()
     c.push_token("ab" * 32)
     lid = asked(lh, c, conv)
@@ -115,6 +115,8 @@ def test_a_reanswer_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, bac
         lh.wait(lambda: not lh.app.resending)
         lh.stop()
     assert head(env, conv, 1)["resent"]["state"] == "sending" and lh.apns.got == []
+    if hours:
+        monkeypatch.setattr(ledger, "now_ms", lambda: int(time.time() * 1000) + hours * 3_600_000)
     for told in (not back, False):
         again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
         c.url = again.url
@@ -142,10 +144,28 @@ def test_a_restart_right_after_the_result_does_not_lose_it(lh, env, tmp_path, mo
         body = ends(lh, c, m, conv, lid, how)
         if seen:
             caught_up(c)
-            lh.wait(lambda: env.scalar("SELECT payload->'heard' FROM records WHERE kind = 'audit.told'"))
+            lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.told' AND payload->>'heard' = 'true'") == 2)      # 本机答的那一次、重答的这一次
         lh.stop()
     assert lh.apns.got == []
     for n in (0 if seen else 1, 0):
+        again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
+        try:
+            time.sleep(1.8)
+            assert [c.open_push(x["body"])["body"] for x in again.apns.got] == [body] * n
+        finally:
+            again.stop()
+
+
+def test_a_push_apple_refused_is_told_after_a_restart(lh, env, tmp_path, monkeypatch):  # noqa: F811
+    """推送了，Apple 说这会儿不行，等着再送的时候入口停了：起来以后再推，只推一次。"""
+    c, conv = lh.client(), uid()
+    c.push_token("ab" * 32)
+    lid = asked(lh, c, conv)
+    lh.app.pusher.wait_5xx, lh.apns.replies = 60.0, [(503, "ServiceUnavailable")]
+    body = ends(lh, c, monkeypatch, conv, lid, "答好了")
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = 'push.sent'"))
+    lh.stop()
+    for n in (1, 0):
         again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
         try:
             time.sleep(1.8)
@@ -179,3 +199,5 @@ def test_what_the_mac_writes_about_a_reanswer(lh, env, monkeypatch, how):  # noq
     lid = asked(lh, mac, conv)
     body = ends(lh, mac, monkeypatch, conv, lid, how)
     assert mac.banner(f"{conv}/1" if how == "答好了" else proactive(env, "cloud")[-1]["message_id"])["body"] == body
+    quiet = [i["message"]["quiet"] for i in mac.sync("0")["items"] if i["type"] == "message" and i["message"]["reason"] == "job_failed"]
+    assert quiet == [True] * (how == "云端断了")                       # “秘书”对话里另说的一句：弹的是卡片，它不再弹

@@ -80,7 +80,7 @@ public struct Cache: Sendable, Hashable {
     }
 
     /// 合并一条同步条目。返回新来的、该告诉你的一条（弹通知用）：第一次见的秘书消息；没答完的一轮；你点了发、云端重答了的那条回答
-    /// （编号和原来的一样）；你点了发、没重答成的那张卡片。
+    /// （编号和原来的一样）；你点了发、没重答成的那张卡片。说同一件事的另一条（`Message.quiet`）不算。
     @discardableResult
     public mutating func apply(_ item: SyncItem) -> Message? {
         switch item {
@@ -88,7 +88,7 @@ public struct Cache: Sendable, Hashable {
             if !isErased(conversation: c.id), newer("conversation:\(c.id)", seq) { conversations[c.id] = c }
         case .message(_, let m):
             let old = message(m.id, in: m.conversationID), isNew = merge(m)
-            if m.role == .assistant, isNew || isNotResent(m, was: old) { return m }
+            if m.role == .assistant, m.quiet != true, isNew || isNotResent(m, was: old) { return m }
         case .turn(let seq, let t):
             if set(t, seq: seq) { return news(t.key.id, in: t.conversationID) }
         case .reminder(let seq, let r):

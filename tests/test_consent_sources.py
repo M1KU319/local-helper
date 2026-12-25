@@ -29,6 +29,7 @@ from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
 from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, server, steps
+from local_helper.secretary.told import UNANSWERED
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.client import ApiError
 
@@ -1486,7 +1487,7 @@ def test_the_mac_is_told_that_a_turn_was_not_answered(lh, env, why):     # noqa:
     if why == "他点了停止":
         assert refused(c, f"{conv}/1") == (404, "not_found")
     else:
-        assert mac_shows(c, f"{conv}/1") == ("秘书", server.UNANSWERED)
+        assert mac_shows(c, f"{conv}/1") == ("秘书", UNANSWERED)
 
 
 # ───────────── 秘书自己的窗口 ─────────────

@@ -66,7 +66,7 @@ from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.screen import FRAME
 from ..sensitive import TOPICS
 from ..vision import BadAnswer
-from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TOLD, AUDIT_TYPED, CHECKLIST, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SERVER, SOURCE, VOICE_MEMO,
+from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TYPED, CHECKLIST, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
                decisions, ledger, own_window, phrase, title_parts)
 from .plain import mentions
 
@@ -1050,7 +1050,7 @@ def answer(app, lid: str, how: str, seen: str, device_id: str) -> dict:
         r = questions(conn, lid)[0]
     app.catch_up()
     if how != NEVER:
-        app.resend(conv, turn, {"by": how, "learn_id": lid, "topics": q["topics"], "seq": r["seq"]}, r["payload"]["answered"])
+        app.resend(conv, turn, {"by": how, "learn_id": lid, "topics": q["topics"], "seq": r["seq"]})
     return ledger.learn_obj(r)
 
 
@@ -1122,23 +1122,3 @@ def restarted(app, conn: Connection) -> int:
             cut(h, {"by": q["status"], "learn_id": r["ext_id"]})
         again += reopen(app, conn, r["ext_id"])
     return again
-
-
-def untold(conn: Connection) -> list[tuple[dict, str, int, str | None, str]]:
-    """入口启动时，restarted 以后（点过的都有了结果）：一天以内他点了发、结果还没告诉他的每一轮。只看总账：最后点的那一下以后没有推送过这一轮
-    （push.sent），也没有记过说完了（audit.told）。返回（他点的那一下，对话，第几轮，云端的回答，卡片）；没重答成的，回答是 None。"""
-    out = []
-    for r in conn.execute(
-            "SELECT ext_id, payload->'answered' AS clicked, payload->>'conversation_id' AS c, (payload->>'turn')::int AS n FROM ("
-            " SELECT DISTINCT ON (ext_id) seq, ext_id, payload FROM records WHERE source_id = %(app)s AND kind = %(learn)s AND device_id = %(server)s"
-            "  AND erased_by IS NULL AND payload->>'point' = %(point)s AND payload->>'status' = ANY(%(clicks)s) ORDER BY ext_id, seq DESC) q"
-            " WHERE payload->>'status' <> %(never)s AND (payload->'answered'->>'t_ms')::bigint > %(day)s AND NOT EXISTS (SELECT 1 FROM records t WHERE t.source_id = %(app)s"
-            "  AND (t.kind = %(told)s AND t.ext_id = concat(q.payload->>'conversation_id', '/', q.payload->>'turn')"
-            "       AND t.payload->'clicked' = q.payload->'answered'"
-            "   OR t.kind = %(push)s AND t.payload->>'message_id' = concat(q.payload->>'conversation_id', '/', q.payload->>'turn') AND t.seq > q.seq))"
-            " ORDER BY seq",
-            {"app": SOURCE, "learn": LEARN, "server": SERVER, "point": decisions.CLOUD, "clicks": [ONCE, ALWAYS, NEVER], "never": NEVER, "day": ledger.now_ms() - 86_400_000,
-             "told": AUDIT_TOLD, "push": PUSH_SENT}).fetchall():
-        if h := ledger.turn_head(conn, r["c"], r["n"]):
-            out.append((r["clicked"], r["c"], r["n"], h["payload"]["answer"] if h["payload"]["answered_by"] == "cloud" else None, r["ext_id"]))
-    return out

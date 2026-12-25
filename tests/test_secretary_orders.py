@@ -3,12 +3,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 import time
 from datetime import datetime, timedelta
 from datetime import time as dtime
-from types import SimpleNamespace
 
 import pytest
 from test_secretary import ASKED, CORRECT, MEMO, Lh, uid
@@ -508,15 +506,3 @@ def test_the_day_before_and_one_more_thing_to_bring(lh, env):
     assert head(env, rid)["text"] == "看牙，带单子"
     say(lh, c, conv, "看牙那条提醒不用留了", change=changes({"action": "cancel"}))
     assert head(env, rid)["status"] == "cancelled"
-
-
-def test_after_a_restart_the_turns_that_need_no_model_come_first():
-    done: list = []
-
-    def after(conv, *_):
-        done.append(conv)
-        return True
-    app = SimpleNamespace(after=after, unanswered=lambda conv, turn: done.append(conv))
-    row = {"turn": 1, "text": "x", "tz": "Europe/London", "t_ms": 0, "message_id": "m", "did": []}
-    asyncio.run(server.Entrance.leftovers(app, [{**row, "conv": "要问模型的", "status": "done"}, {**row, "conv": "没答完的", "status": "failed"}]))
-    assert done == ["没答完的", "要问模型的"]
