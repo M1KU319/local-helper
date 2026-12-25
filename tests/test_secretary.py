@@ -52,6 +52,13 @@ ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提�
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
+JOTS = "他这次有没有叫助手把什么记下来"
+SAID = "一个人叫他的助手记下了几句话"
+TOLD = "助手问了一个人几件事，他回了一句"
+SWAP = "助手从里面写出了一句，要替他长期记着"
+CHANGED = {"same": "是", "one": "是", "old": "不对了"}          # 换掉记着的一条以前问的：换
+LASTING = "是只有这一次不一样，还是从此就变了"
+ORDERS = "从他的话里还摘出了几条"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
@@ -62,6 +69,21 @@ KEPT = "他说过不想让外人知道的几句话"               # 别往外说
 JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
     "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
     "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
+
+
+def all_told(prompt: str) -> dict:
+    """他叫助手记的几句，问是不是说了一件事：都答是。"""
+    return {n: "说事" for n in re.findall(r"^(\d+) ", prompt.split("<<<\n")[1].split("\n>>>")[0], re.M)}
+
+
+def all_answered(prompt: str) -> dict:
+    """问了他内容的几处，他说出来了没有：都答说了。"""
+    return {n: "说了" for n in re.findall(r"^(\d+) ", prompt.split("每件前面是编号：\n")[1].split("\n他回的：")[0], re.M)}
+
+
+def other_rules(prompt: str) -> dict:
+    """这一轮说到了提醒、又摘出了习惯的，问它是不是就是那条提醒：都答另外的做法。"""
+    return {n: "另外的做法" for n in re.findall(r"^(\d+)：", prompt.split("<<<\n")[3], re.M)}
 
 
 def fill_none(prompt: str) -> dict:
@@ -76,7 +98,7 @@ def plain_words(prompt: str) -> dict:
 
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
-    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
+    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、他叫助手记的、填 values、认改动、
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
@@ -87,7 +109,7 @@ class FakeLocal:
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: {"how": "变了"}, ORDERS: other_rules, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
@@ -116,7 +138,7 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:

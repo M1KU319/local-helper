@@ -13,12 +13,12 @@ from pathlib import Path
 import pytest
 from conftest import note
 from test_gateway import ask as gw_ask, chat, fakes
-from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, SAME, Lh, uid
+from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, SAME, Lh, uid
 from test_secretary_memory import explain, fact, found, habit, heads, say
 from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
-from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, decisions, followups, heartbeat, ledger,
+from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, decisions, followups, heartbeat, learn, ledger,
                                     memory, memos, remember, rules, when)
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer
@@ -196,8 +196,8 @@ def test_memory_undo_and_file_edits_become_corrections(lh, env):
 def test_dropping_on_the_page_and_in_the_file_is_the_same_change(lh, env):
     """App「记住的事」那一页的“不用了”和在文件里删一行是同一种改动：各一次就是第二次，问“以后都这样吗”；点了又撤回的不算。"""
     c = lh.client()
-    say(lh, c, "我对花生过敏，车位在 B2，最近在读《三体》",
-        [fact("对花生过敏", "健康"), fact("车位在 B2", "其他"), fact("最近在读《三体》", "其他")])
+    say(lh, c, "我对花生过敏，车位在 B2，在读《三体》",
+        [fact("对花生过敏", "健康"), fact("车位在 B2", "其他"), fact("在读《三体》", "其他")])
     day = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
     lh.local.answers[LEARN] = {"habit": "在读什么书不用记"}
     c.rewrite("f1", None)
@@ -206,12 +206,12 @@ def test_dropping_on_the_page_and_in_the_file_is_the_same_change(lh, env):
     lh.beat(day)
     assert lh.local.asked(LEARN) == [] and [(k["memory_id"], k["status"]) for k in corrs(env)] == [("f1", "undone"), ("f2", "done")]
     about = Path(lh.settings.about_me)
-    about.write_text(about.read_text().replace("- 最近在读《三体》 ^f3\n", ""))
+    about.write_text(about.read_text().replace("- 在读《三体》 ^f3\n", ""))
     lh.beat(day + timedelta(minutes=30))
     (p,) = lh.local.asked(LEARN)
     assert "他的改动：在文件里删掉了这一行\n" in p and "他的改动：在 App 里去掉了这一条\n" in p
     (m,) = proactive(env, "learn")
-    assert m["text"] == ("这是你 30 天里第二次去掉我记下的事，这次在文件里删掉了记下的“最近在读《三体》”。"
+    assert m["text"] == ("这是你 30 天里第二次去掉我记下的事，这次在文件里删掉了记下的“在读《三体》”。"
                          "以后都这样吗：在读什么书不用记")
 
 
@@ -631,18 +631,22 @@ def test_erasing_the_turn_the_memo_or_the_conversation_takes_the_rewording(lh, e
 
 
 def test_chat_undo_of_a_recorded_entry(lh, env):
-    """“不是这个意思”：撤销在这个对话里记下的那条（它换掉过的回来），“撤销”再让它回来。不在这里记下的不给模型看。"""
+    """“撤销那条”：撤销在这个对话里记下的那条（它换掉过的回来），App 里点“撤销”再让它回来。不在这里记下的不给模型看。说完不对又说了别的（“我只是出差”）：
+    不撤，问他。"""
     c = lh.client()
     conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
     say(lh, c, "我搬到迪兹伯里了", [fact("住在迪兹伯里", "住处和联系方式", ("迪兹伯里", "地点"), replaces="f1")], conv)
     say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])            # 别的对话
+    lh.local.answers[REMEMBER] = {"items": []}
     talk(lh, c, conv, "不是这个意思，我只是出差", [{"target": "f2", "action": "undo", "when": None, "reason": "只是出差"}])
+    assert heads(env)["f2"]["status"] == "active" and corrs(env) == []
+    talk(lh, c, conv, "撤销那条，我随口说的", [{"target": "f2", "action": "undo", "when": None, "reason": "随口说的"}])
     p = lh.local.asked(CORRECT)[-1]
     assert "f2：记下的关于你：住在迪兹伯里" in p and "f3" not in p
     h = heads(env)
     assert (h["f1"]["status"], h["f2"]["status"]) == ("active", "removed")
     (k,) = corrs(env)
-    assert (k["action"], k["counts"], k["reason"], k["restore"]) == ("undo", True, "只是出差", {"reactivated": ["f1"]})
+    assert (k["action"], k["counts"], k["reason"], k["restore"]) == ("undo", True, "随口说的", {"reactivated": ["f1"]})
     assert found(cloud_user(lh), "改了：撤销了记下的「住在", r"<地点\d+>」") and "迪兹伯里" not in cloud_user(lh)
     c.correction(k["correction_id"], status="undone")
     h = heads(env)
@@ -814,7 +818,7 @@ def test_habits_govern_the_default_clock(lh, env):
     say(lh, c, "以后没说几点的提醒都定在 7 点", [{**habit("没说几点的提醒都定在 7 点"), "rule": seven}], conv)
     assert found(cloud_user(lh), "记下了（你的习惯）：没说几点的提醒都定在 7 点（以后没说几点的提醒定在 7:00）")
     six = {**seven, "at": "06:30"}
-    say(lh, c, "算了，没说几点的定在六点半", [{**habit("没说几点的提醒定在六点半"), "rule": six}], conv)
+    say(lh, c, "算了，以后没说几点的都定在六点半", [{**habit("没说几点的提醒定在六点半"), "rule": six}], conv)
     h = heads(env)
     assert (h["h2"]["status"], h["h2"]["replaced_by"], h["h3"]["status"]) == ("replaced", "h3", "active")
     rid3 = remind(lh, c, conv, "大后天提醒我交电费", "交电费", "大后天")
@@ -1111,6 +1115,13 @@ def test_rule_clock_must_be_in_the_habit():
     assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") is None
 
 
+def test_the_deadline_habit_the_draft_is_told_to_write_is_read_as_a_rule():
+    """起草的提示词教它写的那一句（「有截止的事提前 3 小时提醒」），程序认得出是提前多久；几天、几小时都一样。不然他答了「是」，截止的事照旧按默认的提醒。"""
+    (example,) = re.findall("写「(有截止的事[^」]+)」", learn.PROMPT)
+    for line, n in ((example, 3), ("有截止的事提前 1 小时提醒", 1), ("有截止的事提前两天提醒", 48), ("有截止的事提前 5 天提醒", 120)):
+        assert rules.check({"kind": "lead", "n": n}, line) == {"kind": "lead", "n": n}, line
+
+
 @pytest.mark.parametrize("line, start, end, want", [
     ("只在晚上十点到凌晨两点找我", 22, 2, "晚上"), ("晚上十点到早上六点可以找我", 22, 6, "晚上"), ("主动找我只在九点到二十一点", 9, 21, "白天"),
     ("晚上 10 点到早上 8 点别找我", 8, 22, "白天"), ("早上八点以前、晚上十点以后别给我发消息", 8, 22, "白天"),
@@ -1264,5 +1275,5 @@ def test_correct_prompt_and_checks():
             correct.check({"changes": [bad]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
     assert correct.WORDS.search("房东那条再加一句") and correct.WORDS.search("报告的跟进改问老板看过了没有")
-    assert remember.PROMPT_VERSION == "remember-7"
+    assert remember.PROMPT_VERSION == "remember-9"
     assert memory.FILL_HABITS != memory.FILL and DECISION

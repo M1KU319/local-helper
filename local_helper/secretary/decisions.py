@@ -98,7 +98,8 @@ CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), 
 BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话里有“提醒我”这类字",
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
-                    "words": "话里有“记住”“以后都”这类字"}
+                    "words": "话里有“记住”“以后都”这类字", "correct": "你说记着的一条不对，又说了别的",
+                    "mention": "话里说到了记着的一件事，或者接着上一轮说着的那件说", "answer": "上一轮有没记清的问了你，这句话接着答"}
 BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
                    "mention": "话里提到了还在等的提醒"}
 
@@ -518,7 +519,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
             turn: int | None = None, errand_id: str | None = None, memory_id: str | None = None, point: str | None = None) -> dict:
     """最近的决定，新的在上（按 seq）。筛法最多一种：这条提醒的；这条主动消息的（它自己的，它连着的提醒的，
     它出自的口述备忘的，它问的那个名字是怎么判断的）；这个对话（这一轮）的；办的这件事的（of_errand，一次全给）；
-    记住的这一条的（什么时候记下的、你后来怎么改的）；point 是 name：每个名字现在判成什么。mine：只要它自己定的（found、self）。
+    记住的这一条的（什么时候记下的、你后来怎么改的；从另一个文件挪来的，连它挪来以前的）；point 是 name：每个名字现在判成什么。mine：只要它自己定的（found、self）。
     不筛的时候几样合成一行，seq 是那一组最后一条的：看清单“没什么要说”的按天、按项一条；办的事一件一条（照 mine 筛时，
     有过猜的才有）；名字一共一条。"""
     if errand_id:
@@ -538,7 +539,8 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
             sql += " AND (r.payload->>'turn')::int = %s"
             args.append(turn)
     elif memory_id:
-        sql, args = " AND r.payload->>'memory_id' = %s", [memory_id]
+        e = ledger.head(conn, FACT_KIND if memory_id.startswith("f") else HABIT_KIND, memory_id)
+        sql, args = " AND r.payload->>'memory_id' = ANY(%s)", [ledger.came_from(conn, ledger.memory_entry(e)) if e else [memory_id]]
     elif point == NAME:
         table = _NAMES
     else:
@@ -699,22 +701,24 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     elif "sensitive" in r:
         out.append({"title": "发不发云端", "lines": _sent(r)})
     if fixed is not None:
-        out.append({"title": "改", "lines": _fixed(fixed)})
+        out.append({"title": "改", "lines": _fixed(fixed, kept)})
     return out
 
 
-def _fixed(f: dict) -> list[str]:
+def _fixed(f: dict, kept: dict | None) -> list[str]:
     lines = [f"看了你是不是在改我之前定的：{BECAUSE_CORRECT[f['because']]}"]
     if f["error"]:
         return lines + ["没能检查（出错了），什么都没改"]
     if f.get("again") and not f["made"]:
         return lines + ["刚才没答完的那一轮已经照这句话改过了，没再改一遍"]
-    if not f["targets"] and not f["made"]:
+    if not f["targets"] and not f["made"] and not f["unclear"]:
         return lines + ["没有还能改的提醒，这个对话里也没有记下的事，什么都没改"]
     if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
     lines += [f"改了：{m['line']}" for m in f["made"]]
-    lines += [f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
+    swapped = {m["replaced"] for m in kept["made"]} if kept else set()
+    lines += ["你说记着的一条不对：照你说的换掉了（见“记住”）" if swapped & set((u.get("left") or {}).get("ids", [])) else
+              f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
     return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]
 
 
@@ -741,7 +745,11 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         lines += [f"记下了{line(m['id'])}" + (f"，换掉了以前记的{old(m['replaced'])}" if m["replaced"] else "")
                   for m in kept["made"]]
         lines += [f"以前就记着{line(x)}" for x in kept["same"]]
-        if not kept["made"] and not kept["same"]:
+        if kept.get("orders"):
+            lines.append("有一条说的是这一轮的提醒，没另记成习惯")
+        if kept.get("asked"):
+            lines.append("有没记的（没说内容、没认出是哪一句、没说清是谁、太长……），告诉你了")
+        elif not kept["made"] and not kept["same"] and not kept.get("orders"):
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
         used, here = r["memory"], r.get("no_cloud") or r.get("refused") or r.get("stay")

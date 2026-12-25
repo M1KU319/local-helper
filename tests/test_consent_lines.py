@@ -73,7 +73,7 @@ def derived(env, path: str) -> set[consent.Source]:
     if path == "清单":
         p = proactive(env, "heartbeat")[-1]
     elif path == "新记的一条":
-        p = next(e for e in memory_heads(env) if e["line"] in ("梯子该要回来了", "大提琴修好了没有"))
+        p = next(e for e in memory_heads(env) if e["line"] in ("梯子该要回来了", "大提琴修好了没有", "告诉我大提琴的事"))          # 最后一句：他这一轮说的，照原话记
     else:
         [p] = reminders(env)
     return consent.unpack(p["seen"])
@@ -115,7 +115,7 @@ def test_not_shown_when_he_speaks_of_something_else(lh, env, tmp_path, path):   
     with env.pool.connection() as conn:
         assert consent.carried(conn, {0: derived(env, path)})[0] == []
     got = sent(lh, env, c, "大提琴修好")
-    assert "大提琴修好了没有" in got and "邻居" not in got and "云端" not in got
+    assert ("大提琴修好了没有" if path != "新记的一条" else "告诉我大提琴的事") in got and "邻居" not in got and "云端" not in got
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -484,6 +484,7 @@ def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa:
     lh.local.remember = lh.local.correct = False
     p = head(env, conv, 2)
     assert text in p["local_note"] and noted in p["local_note"] and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    lh.local.answers[REMEMBER] = {"items": []}
     chat(lh, c, conv, "大提琴的弦断了", cloud=["好。"])
     assert ("折叠梯" in str(lh.cloud.bodies[n:])) == (text == PLAIN)
 

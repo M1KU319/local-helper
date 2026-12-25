@@ -14,7 +14,11 @@
   origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你
             亲手改的：在文件里，或在 App「记住的事」那一页）、written（你亲手写的，同样两处）、learned（你答了“以后都
             这样吗”，learn.py，带那次的编号）
+            亲手写的一句，两个文件里以前有过一字不差的（从一个文件剪到另一个的、去掉以后又写回来的，只添了个句号的，改走又改回来的，Before）：
+            是同一条，origin、said_in 接着那一条的
   said_in   这一条是在哪一轮说的（App 在那一轮下面显示“记下了”；又说了一遍是最新那一轮）；亲手写的、学来的没有
+  moved_from 这一句是从哪几条挪来的：[{id, seq}]，编号和那时候的那一版；路上改了字、行尾带着旧编号的也算，没挪过的是空的。你把这一条改成了
+            别的哪一条的那句，从那一版起是那一条的（接着改字，还是）。按编号彻底删一条时，挪来的、挪去的一起删（erase._same_memory）
   seen      这一条的内容出自哪里（consent.pack）：说过它的每一轮、每一件办的事，它换掉的旧的那条（自己和它的出处）也算。只加不换，你改了字也还在；
             亲手新写的是空的。有一处不能发，这一条就不发（consent.carried）
   status    active（在用）、replaced（被 replaced_by 那一条换掉了）、removed（不用了：removed_by 是 undo（你撤销了“记下了”）、
@@ -55,6 +59,7 @@ import threading
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -69,6 +74,7 @@ from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
 from ..vision import BadAnswer, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, decisions, ledger, rules
+from .plain import undated
 
 log = logging.getLogger("local_helper.secretary")
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
@@ -152,11 +158,14 @@ def _num(mid: str) -> int:
 _MARKS = re.compile(r"[\s，。、；：！？…“”‘’「」『』《》〈〉【】()\[\]\"',.;:!?—·]+")
 
 
+def bare(s: str) -> str:
+    """一句话去掉空白、标点，全角半角算一样。夹在两个数字中间的不去：1.5 和 15、8:30 和 830 不是一样的。"""
+    s = normalize(s)
+    return _MARKS.sub(lambda m: m[0] if s[:m.start()][-1:].isdigit() and s[m.end():][:1].isdigit() else "", s)
+
+
 def alike(a: str, b: str) -> bool:
-    """两句是不是同一句：去掉空白、标点以后一个字不差（全角半角算一样）。夹在两个数字中间的不去：1.5 和 15、8:30 和 830 不是一样的。"""
-    def bare(s: str) -> str:
-        s = normalize(s)
-        return _MARKS.sub(lambda m: m[0] if s[:m.start()][-1:].isdigit() and s[m.end():][:1].isdigit() else "", s)
+    """两句是不是同一句：去掉空白、标点以后一个字不差（bare）。"""
     return bare(a) == bare(b)
 
 
@@ -213,19 +222,20 @@ def locked(pool: ConnectionPool) -> Iterator[Connection]:
 
 def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | None, origin: dict,
         said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None,
-        rule: dict | None = None, hush: bool | None = None, seen: set[consent.Source] | None = None) -> dict:
+        rule: dict | None = None, hush: bool | None = None, seen: set[consent.Source] | None = None, moved_from: list[dict] | None = None) -> dict:
     """新的一条。seen：它出自哪里；不给的照 origin 算（consent.born）。"""
     return ledger.record(kind, mid, {
         "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "hush": hush, "origin": origin,
-        "said_in": said_in, "seen": consent.pack(consent.born(origin) if seen is None else seen), "status": "active", "replaced_by": None,
+        "said_in": said_in, "moved_from": moved_from or [], "seen": consent.pack(consent.born(origin) if seen is None else seen), "status": "active", "replaced_by": None,
         "removed_by": None, "cause": cause, "created_ms": t, "model": model, "prompt": prompt}, t)
 
 
 def version(e: dict, changes: dict, cause: dict, t: int, more: set[consent.Source] = frozenset()) -> dict:
-    """这一条的下一版。又说了一遍的（changes 里换了 origin 的，或者给了 more：又说的那一处），出处加上这一处，以前的都留着；你改了字的，出处照旧。"""
+    """这一条的下一版。又说了一遍的（changes 里换了 origin 的，或者给了 more：又说的那一处），出处加上这一处，以前的都留着；你改了字的，出处照旧，改成的那句以前有过的（Before）
+    加上那一条的。"""
     p = {k: v for k, v in e.items() if k not in ("id", "kind", "seq", "changed_ms")}
     if changes.get("origin", {}).get("by") == "said":
-        more = consent.born(changes["origin"])
+        more = more | consent.born(changes["origin"])
     return ledger.record(e["kind"], e["id"], {**p, **changes, "seen": consent.pack(consent.told_in(e) | more), "cause": cause}, t)
 
 
@@ -271,9 +281,10 @@ def _one_each(conn: Connection, cause: dict, t: int) -> list[dict]:
 
 
 def _by_him(conn: Connection, e: dict) -> bool:
-    """这一句他亲手写过、改过，或者答过“以后都这样吗”：照这一句读就行。只在对话里说过的，这一句是模型摘的，不是。"""
+    """这一句他亲手在文件里、App 里写下过（添个标点、换个地方也算），或者答过“以后都这样吗”：照这一句读就行。只在对话里说过的，这一句是模型摘的，不是。"""
     return conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s AND erased_by IS NULL"
-                        " AND payload->>'line' = %s AND payload->'origin'->>'by' <> 'said' LIMIT 1",
+                        " AND payload->>'line' = %s AND (payload->'origin'->>'by' = 'learned' OR payload->>'status' = 'active'"
+                        " AND payload->'cause'->>'by' IN ('file', 'app') AND payload->'cause'->>'entry' IS NULL) LIMIT 1",
                         (SOURCE, e["kind"], e["id"], SERVER, e["line"])).fetchone() is not None
 
 
@@ -399,16 +410,69 @@ def render(kind: str, entries: list[dict], more: list[str] = (), top: str = "") 
     return (top and top.rstrip("\n") + "\n") + "\n".join(out).rstrip("\n") + "\n"
 
 
-# 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
-# by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
+@dataclass(frozen=True)
+class Was:
+    """他亲手写下的一句以前是哪几条（Before）。seen：出自哪里；moved_from：是哪几条的哪一版（有一字不差的，只算一字不差的）；
+    origin、said_in：一字不差的那一条的，没有一字不差的（他改了字、新写的）是 None。"""
+    seen: set[consent.Source]
+    moved_from: list[dict]
+    origin: dict | None = None
+    said_in: dict | None = None
 
-def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int) -> list[dict]:
-    """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填），节变了、以前不在用的（被换掉、去掉过）
-    也写一版。它记下的改了字：一条更正；去掉过、撤销过又写回来：那一下的更正不再算数（撤销时跟着回来的那条不动，它自己也是文件里的
+
+class Before:
+    """他亲手写下的一句，是不是两个文件里以前有过的哪一条（在用的、去掉的，每一版的字都算）：从一个文件剪到另一个的、去掉以后又写回来的。
+    那句话不是他新想的，出处要跟着走，不然原来那一条不能发，挪一下就能发了；彻底删掉说它的那个对话，也不会漏了挪走的这一行。
+    照字认（bare），或者照行尾带着的编号认。改了几个字、又没带编号的认不出，是他新写的。"""
+
+    def __init__(self, conn: Connection):
+        self.conn = conn
+
+    @cached_property
+    def now(self) -> dict[str, dict]:
+        return {e["id"]: e for e in heads(self.conn)}
+
+    @cached_property
+    def lines(self) -> dict[str, dict[str, tuple[dict, dict | None, int, int]]]:
+        """收齐了的一句 → 是哪几条：编号 → 最后写着这一句的那一版的 origin、said_in，那个 origin 总账里头一回出现是第几行（越大，说得越晚），
+        那一版是第几行。"""
+        out, first = {}, {}
+        for r in self.conn.execute("SELECT seq, ext_id, payload->>'line' AS line, payload->'origin' AS origin, payload->'said_in' AS said_in FROM records"
+                                   " WHERE source_id = %s AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL ORDER BY t_captured, seq",
+                                   (SOURCE, list(KINDS), SERVER)):
+            at = first.setdefault(json.dumps(r["origin"], sort_keys=True), r["seq"])
+            out.setdefault(bare(shown(r["line"])), {})[r["ext_id"]] = (r["origin"], r["said_in"], at, r["seq"])
+        return out
+
+    def __call__(self, line: str, mid: str | None = None, but: str | None = None) -> Was:
+        """line 以前是哪几条：出自对得上的每一条自己和它的出处；谁写的、在哪说的，接一字不差的那一条的，有几条就接最后说的（学来的也算；都是
+        他亲手写的、改的，接最后写的）。都对不上，是他新写的，没有出处。mid：行尾带着的编号，那一条也算；它有彻底删了的字、
+        这一句又不是还留着的哪一版：说不清。but：正在改的那一条，出处、从哪挪来的不算它自己；谁写的、在哪说的算。"""
+        alike = self.lines.get(bare(shown(line)), {})
+        same = {i: x for i, x in alike.items() if i != but}
+        there = {i: x[3] for i, x in same.items()}
+        lost = mid is not None and mid not in there and self.conn.execute(
+            "SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND erased_by IS NOT NULL UNION ALL"
+            " SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s LIMIT 1", (SOURCE, kind_of(mid), mid) * 2).fetchone() is not None
+        there = {i: self.now[i]["seq"] for i in {mid} & self.now.keys()} | there
+        origin, said_in, *_ = max(alike.values(), key=lambda x: (x[0]["by"] in ("said", "learned"), x[2]), default=(None, None))
+        return Was(consent.recalled([self.now[i] for i in there], erase.ledger_top(self.conn)) | ({consent.UNCLEAR} if lost else set()),
+                   [{"id": i, "seq": there[i]} for i in sorted(same or there)], origin, said_in)
+
+
+# 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
+# before：这几个字以前是不是别的哪一条（Before），是的，出处、谁写的、在哪说的接过来。by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
+
+def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int, before: Before) -> list[dict]:
+    """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填；改成的一字不差是它以前的、别的哪一条的那句，接那一句的
+    origin），节变了、以前不在用的（被换掉、去掉过）也写一版。它记下的改了字：一条更正；去掉过、撤销过又写回来：那一下的更正不再算数（撤销时跟着回来的那条不动，它自己也是文件里的
     一行）。什么都没变：不写。"""
-    recs, changes = [], {}
+    recs, changes, more = [], {}, set()
     if line != e["line"]:
-        changes.update(line=line, values=None, rule=None, hush=None, tries=0, origin={"by": "edited"})
+        was = before(line, but=e["id"])
+        more = was.seen
+        changes.update(line=line, values=None, rule=None, hush=None, tries=0, origin=was.origin or {"by": "edited"},
+                       said_in=was.said_in if was.origin else e["said_in"], moved_from=was.moved_from or e.get("moved_from", []))
         if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, line, by, t)):
             recs.append(c)
     if section != e["section"]:
@@ -417,7 +481,7 @@ def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dic
         changes.update(status="active", replaced_by=None, removed_by=None)
         recs += [ledger.record(CORRECTION, r["ext_id"], {**r["payload"], "status": "undone", "undone": {**by, "t_ms": t}}, t)
                  for r in corrections.dropping(conn, e["id"])]
-    return recs + ([version(e, changes, by, t)] if changes else [])
+    return recs + ([version(e, changes, by, t, more)] if changes else [])
 
 
 def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
@@ -426,9 +490,9 @@ def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
     return [version(e, {"status": "removed", "removed_by": by["by"]}, by, t), *([c] if c else [])]
 
 
-def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int) -> dict:
-    """你亲手写的新的一条。"""
-    return new(kind, mid, line, section, None, {"by": "written"}, None, by, t)
+def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int, was: Was) -> dict:
+    """你亲手写的新的一条。was：这几个字以前是哪几条（Before）；一字不差的，谁写的、在哪说的接着它。"""
+    return new(kind, mid, line, section, None, was.origin or {"by": "written"}, was.said_in, by, t, seen=was.seen, moved_from=was.moved_from)
 
 
 # 读回：和他改的那一版比。文件末尾的版次说他是在哪一版上改的（handfile.py），memory_exports 里有那一版写了哪几条
@@ -492,7 +556,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
       里加的，这一份里本来就没有，不算他删的，push 写回去。
     · 总账里在用、那一版里没有：程序后来加的，他还没见过，不动，下面 push 写出去。
     · 没编号、编号没见过、抄出来的：先照字找，是文件里没有的哪一条（编号删了、改错了；上次读回了没来得及写上编号）就是那一条；和别的行
-      一字不差的不重复记；剩下的是他新写的。
+      一字不差的不重复记；剩下的是他新写的。新写的这几个字，两个文件里以前有过的，是同一条，照接它的出处、谁写的、在哪说的（Before）。
     不知道是哪一版（可能没存完整，可能是开着的旧的一份）：只收他的字，少了的一律不算他删的，push 补回去。哪一行是他写的，照字认：这一条在
     总账里有过这句话的，是旧的，不算他改（不在用的也不回来）；从没有过的才是他改的。没编号的行，是哪一条在用的以前那句的，就是那一条。
     编号有彻底删掉的字的（整条删了，或者删了几版、那一版里也没有它了）：分不清这一行是不是删掉的那句，不收。这句话总账里没有、也不是
@@ -524,7 +588,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
     for n, (_, body, mid) in enumerate(items):                  # 编号对得上，字是新的
         if n not in at.values() and mid in have and mid not in at:
             at[mid] = n
-    recs, state = [], {}
+    recs, state, before = [], {}, Before(conn)
     for mid, n in sorted(at.items(), key=lambda x: x[1]):
         section, body, _ = items[n]
         e, k = have[mid], known(mid)
@@ -534,10 +598,10 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
         mine, moved = _d(body) not in k[0], _d(section) not in k[1]
         if e["status"] == "active":
             line = body if mine and body != now[mid] else e["line"]
-            recs += rewritten(conn, e, line, section if moved else e["section"], by, t)
+            recs += rewritten(conn, e, line, section if moved else e["section"], by, t, before)
             now[mid] = shown(line)
         elif mine:
-            recs += rewritten(conn, e, body if body != shown(e["line"]) else e["line"], section, by, t)
+            recs += rewritten(conn, e, body if body != shown(e["line"]) else e["line"], section, by, t, before)
             now[mid] = body
     for mid in sorted(had.keys() - at.keys(), key=_num):        # 只有知道是哪一版的才走得到这里
         if mid in row["lines"] and mid in now and _d(now[mid]) == had[mid][0]:
@@ -554,7 +618,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
         if mid in have and _d(body) in known(mid)[0]:
             continue                                            # 同一条的旧的一行（新的一份后面贴了旧的一份）
         new_id = ids(kind)
-        recs.append(written(kind, new_id, body, section, by, t))
+        recs.append(written(kind, new_id, body, section, by, t, before(body, mid)))
         state[new_id] = [_d(body), _d(section)]
         same.add(body)
     if row and (state, True) != (_last(row), row["placed"]):    # 这一版的文件读到了什么
@@ -817,7 +881,7 @@ def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
                                else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
     try:
         ans, _, _ = asking(vision, lambda: vision.ask([{"type": "text", "text": template.format(
-            title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
+            title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{undated(e['line'])}" for i, e in mine.items()),
             types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK))
         if not isinstance(got := ans.get("lines"), list):
             raise BadAnswer("填 values 的回答不对", json.dumps(ans, ensure_ascii=False))
@@ -907,7 +971,7 @@ def edit(files: Files, mid: str, line: str | None, by: dict, seen: str) -> dict:
             return mid, dropped(conn, e, by, t)
         if any(o["line"] == line and o["id"] != mid for o in active(conn, (e["kind"],))):
             raise Duplicate(mid)
-        return mid, rewritten(conn, e, line, e["section"], by, t)
+        return mid, rewritten(conn, e, line, e["section"], by, t, Before(conn))
     return _by_hand(files, recs)
 
 
@@ -918,7 +982,7 @@ def add(files: Files, kind: str, line: str, by: dict) -> dict:
         if twin:
             return twin, []
         mid = Ids(conn)(kind)
-        return mid, [written(kind, mid, line, REST if kind == FACT else None, by, t)]
+        return mid, [written(kind, mid, line, REST if kind == FACT else None, by, t, Before(conn)(line))]
     return _by_hand(files, recs)
 
 
@@ -937,8 +1001,8 @@ def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dic
 # ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
 
 def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
-         check=None, seen: str | None = None, more: set[consent.Source] = frozenset()) -> tuple[dict, dict | None]:
-    """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（这一句等于没说过）。已经不在用的原样返回。
+         check=None, seen: str | None = None, more: set[consent.Source] = frozenset(), back: bool = True) -> tuple[dict, dict | None]:
+    """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（back，这一句等于没说过）；对话里说不要了的，不回来。已经不在用的原样返回。
     cause：App 里点的 {by: undo, device_id}，对话里说的 {by: said, 对话、轮次、那句话}；where：更正记录里写在哪改的。
     check(conn)：写以前（拿着收件的锁）再认一遍，它自己抛错（对话里说的：那个对话这时被删了，抛 gateway.Erased）。
     seen：App 里点的，他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。对话里说的没有这一样（本机模型刚从现在的几条里认的）。more：原因是本机模型摘的，里面有哪几样的字（correct.Fix._beside），这一条的出处加上它们。
@@ -953,10 +1017,10 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
             if seen not in (None, e["line"]):
                 raise Changed(e)
             t = ledger.now_ms()
-            back = [o for o in heads(conn, (kind,)) if o["status"] == "replaced" and o["replaced_by"] == mid]
+            old = [o for o in heads(conn, (kind,)) if back and o["status"] == "replaced" and o["replaced_by"] == mid]
             recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more)]
-            recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t) for o in back]
-            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in back]},
+            recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t) for o in old]
+            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in old]},
                                       reason)
             if check is not None:
                 check(conn)

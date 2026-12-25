@@ -174,6 +174,16 @@ def memory_entry(r: dict) -> dict:
     return {**r["payload"], "rule": rules.known(r["payload"].get("rule"), r["payload"]["line"]), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
+def came_from(conn: Connection, e: dict) -> list[str]:
+    """记住的这一条，和它一路挪来以前的那几条（moved_from）的编号，它自己在最前。"""
+    ids, todo = [e["id"]], e.get("moved_from", [])
+    while todo:
+        ids += [x["id"] for x in todo if x["id"] not in ids]
+        rows = conn.execute("SELECT payload->'moved_from' AS old FROM records WHERE seq = ANY(%s)", ([x["seq"] for x in todo],)).fetchall()
+        todo = [x for r in rows for x in r["old"] or [] if x["id"] not in ids]
+    return ids
+
+
 def memory_obj(e: dict) -> dict:
     """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
     名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。rule：这一句管到了程序的哪一样；说到“发不发出去”的，

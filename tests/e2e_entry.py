@@ -329,6 +329,22 @@ class Local(BaseHTTPRequestHandler):
                    "alert": "快递到了" if tell else ""}
         elif "你在帮一个人记住他亲口告诉你的" in prompt:              # 摘要记住的事（secretary/remember.py）
             ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
+        elif "他这次有没有叫助手把什么记下来" in prompt:             # 明说「记一下……」的，还有哪几件没记（secretary/remember.py）
+            _, text, *done = (x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:])
+            m = re.search(r"^[0-9]+ [^\n]*记一下[^\n]*\n([0-9]+) ", text, re.M)          # 记它后面的那一段
+            ans = {"items": [{"parts": [int(m[1])], "already": []}] if m and not done else []}
+        elif "一个人叫他的助手记下了几句话" in prompt:                # 那几句是不是说了一件事（secretary/remember.py）：都算
+            ans = {n: "说事" for n in re.findall(r"^([0-9]+) ", prompt.split("<<<\n")[1].split("\n>>>", 1)[0], re.M)}
+        elif "助手问了一个人几件事，他回了一句" in prompt:              # 问了他内容的，他说出来了没有（secretary/remember.py）
+            asked, own = prompt.split("每件前面是编号：\n")[1].split("\n>>>", 1)[0].split("\n他回的：\n")
+            ans = {n: "还没说" if re.search("等一下|忘了|不知道|回头", own) else "说了" for n in re.findall(r"^([0-9]+) ", asked, re.M)}
+        elif "助手从里面写出了一句，要替他长期记着" in prompt:        # 换不换掉记着的一条（secretary/remember.py）：换
+            ans = {"same": "是", "one": "是", "old": "不对了"}
+        elif "是只有这一次不一样，还是从此就变了" in prompt:          # 该换的，再问是不是从此就变了：是
+            ans = {"how": "变了"}
+        elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
+            lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
+            ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}
         elif "你在帮一个人改你之前替他定的" in prompt:                # 认改动（secretary/correct.py）
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
