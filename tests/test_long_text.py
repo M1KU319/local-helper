@@ -66,7 +66,7 @@ def go_round() -> None:
     orders.run("改时间 例会；句：以后周二的例会改到四点；四点；哪次：周二")
     orders.run("取消 看牙；句：算了，看牙太贵了")
     orders.run("取消 看牙；句：算了，I still have to go to 看牙")
-    plain.others("Al 明天来", {"Al"}), plain.persons("Al 和我妈明天来", {"Al", "苏念安"}), plain.owner("手机号是 077", "手机号", "她的手机号是 077", set())
+    plain.others("Al 明天来", {"Al"}), plain.refs("Al 和我妈明天来", {"Al"}), plain.persons("Al 和我妈明天来", {"Al", "苏念安"}), plain.owner("手机号是 077", "手机号", "她的手机号是 077", set())
 
 
 def test_every_pattern_put_together_on_the_spot_answers_at_once(monkeypatch):
@@ -103,8 +103,20 @@ def answering(text: str) -> None:
         plain.inside(one, more), plain.clauses_of(one, more)
     plain.others(text + " al", {"al"}), plain.owner("x", text, "她" + text, set()), plain.owner("x", "车", "她" + text, set())
     remember._rest(text, [text]), remember._rest(text, ["看牙"]), remember.unowned({"line": text, "values": []}, text, [text], {"Al"})
-    remember.swap_prompt(text, text, "车停在 B2"), remember.lasting_prompt(text, text), remember.led(text), remember.his(text), remember._name(text, None), remember._name("密码 " + "".join(text.split()), []), remember.apart(*({"line": x, "values": [{"value": "Al", "type": "人物"}]} for x in (text, "车停在 B2")))
+    remember.swap_prompt(text, text, "车停在 B2"), remember.lasting_prompt(text, text), remember.led(text), remember._name(text, None), remember._name("密码 " + "".join(text.split()), []), remember.apart(*({"line": x, "values": [{"value": "Al", "type": "人物"}]} for x in (text, "车停在 B2")))
     plain.opened(text), plain.denied(text), plain.kin(text), plain.persons(text, {"al", "看牙"}), plain.sentence(text, len(text) - 1), plain.missed(text, plain.parts(text)), plain.undated(plain.dated(text, NOW.date())), plain.near(text, "看牙"), plain.near("看牙", text)
+
+
+def handed(text: str) -> None:
+    """哪一截是叫助手写、改的，说没说事，是不是整句答应，和摘出来的一句是不是同一件，从第几个字起说的是它。"""
+    plain.before_handed(text), plain.tells(text), remember.consents(text), remember._same_as(text, text), remember._holds([text], text), remember._begins(text, text)
+
+
+def whom(text: str) -> None:
+    """摘出来的一句说的是谁：认得的人名有三百个。"""
+    names = {"Al", "看牙", "车", *(f"张{n}" for n in range(300))}
+    who = remember.heads(text, names)
+    plain.nearest(plain.refs(text, names), text), remember.mistaken("佟芷兮住 5B", None, text, (plain.clauses_at(text) or [(0, len(text))])[-1], names | {*who}, text)
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -121,6 +133,9 @@ def test_a_long_run_of_the_same_is_answered_in_seconds(run):
         "记一下，记的是一长串": lambda: noting(f"记一下{long}"),
         "记一下，后面还有一件": lambda: noting(f"记一下{long}车停 B2"),
         "问了他，他答的": lambda: [answering(x) for x in (long, f"{long}对", f"对{long}", f"记一下{long}", f"{long}，记一下")],
+        "叫助手写的": lambda: handed(f"{long}，我爸有高血压"),
+        "说的是谁，一长串在前面": lambda: whom(f"{long}，我住 5B"),
+        "说的是谁，一长串在后面": lambda: whom(f"我住 5B，{long}"),
         "摘的就是一长串": lambda: asked.settle([{"what": long, "when": long, "repeat": long, "until": long, "deadline": True, "after": "没有"}], long, NOW),
         **{do + name: lambda do=do, at=at, name=name: orders.change(do, name, text, at, what="洗牙" if do == "改内容" else None)
            for do, at, name in (("取消", None, "看牙"), ("改时间", "四点", "看牙"), ("改时间", "四点", "吃药"), ("改内容", None, "看牙"), ("撤销", None, "住在曼城"))}}

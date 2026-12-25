@@ -1107,8 +1107,8 @@ def bare_value(line: str) -> bool:
 
 
 _MILDLY = " \t\r\u3000~…、啊哦呀呗嘛呢哈啦"
-_YES = re.compile(r"(?:对|是|嗯|好|行)+(?:的|了|吧)?|(?:成|要|可以|没错|确定|当然|可|换)(?:的|了|吧)?|"
-                  r"(?:就)?(?:这么|这样|照这个|照着|照原样|按这个|照这样|原样)?(?:换|记)(?:掉|上|下来?|录)?(?:这个|这句|这条|那句|那条|它)?(?:吧|就行|就好|了)?|"
+_YES = re.compile(r"(?:都|全都?)?(?:对|是|嗯|好|行)+(?:的|了|吧)?|(?:都|全都?)?(?:成|要|可以|没错|确定|当然|可|换)(?:的|了|吧)?|"
+                  r"(?:就|都|全都?)?(?:这么|这样|照这个|照着|照原样|按这个|照这样|原样)?(?:换|记)(?:掉|上|下来?|录)?(?:这个|这句|这条|那句|那条|它)?(?:吧|就行|就好|了)?|"
                   r"就(?:是)?(?:这个|这样|这么着|这句|它)(?:吧|了)?|是这样(?:的)?|yes|yeah|yep|ok(?:ay)?|sure|right|correct|please", re.I)
 _NAY = re.compile(r"(?:不|不是|不对|没有?|还没有?|不用|不要|不必|不需要|算|别|不记|不换|别记|别换|不用记|不要记|不用换|没事|没什么|随便|取消)(?:了|的|吧){0,2}|"
                   r"no|nope|not yet|never ?mind|no need|no,? thanks?", re.I)
@@ -1322,6 +1322,18 @@ def tells(text: str) -> bool:
                for m in re.finditer("([^，。；！？,;!?\n]+)([，。；！？,;!?\n]?)", text))
 
 
+# 他叫助手写、改、译、念、回别人、转告别人的一段字
+_TASK = ("翻译|翻成|译成|译为|润色|改写|改通顺|改成|缩短|精简|扩写|续写|[朗阅]读|念(?=[一出给]|$)|写|起草|草拟|拟|编|回(?!来|去|家|老|到)|发(?!烧|现|生|炎)|转发|转告|告诉|跟.{1,8}说|检查|校对|介绍")
+_HANDED = re.compile(rf"(?:^|[，。；！？,;!?\n：:])\s{{0,3}}(?:(?:请|麻烦|劳驾)?你?(?:帮我?|替我?)?|下面这?段|用(?:一句话|英文|中文|英语)|再|先|给[^，。；,;]{{1,8}}?|把[^，。；,;]{{1,40}}?){{1,4}}(?:{_TASK})"
+                     r"|怎么说|(?:^|[.!?\n])\s{0,3}(?:please\s+|can you\s+|could you\s+)?(?:translate|rewrite|rephrase|proofread|draft|write|reply|summari[sz]e|shorten|read out|check)\b", re.I)
+
+
+def before_handed(text: str) -> str:
+    """他这句话里，叫助手写、改、译一段字（「翻译一下：我爸有高血压」）以前的那一截：从那里起，说的不是他在告诉助手的事。没有这样的：整句。"""
+    m = _HANDED.search(text)
+    return text[:m.start()] if m else text
+
+
 # ───────────── 说的是谁（remember.py）─────────────
 
 SOMEONE = re.compile(r"(?<![其吉])(?:他|她|它)们?(?![人乡])|那个?人|对方|(?<![a-z])(?:he|she|they|him|her|them|his|hers|their)(?![a-z])", re.I)       # 单独拿出来，不知道是谁
@@ -1401,6 +1413,35 @@ def kin(who: str) -> str:
 def himself(text: str) -> bool:
     """他这一句里说没说到自己（「我」）。「我姐姐」说的不是他自己。"""
     return _I.search(_KIN.sub("", text)) is not None
+
+
+# 「我记得是住在河边街」：「我」是在说、在想的人，说的不是他自己
+_RECALLS = re.compile("(?:我|咱)们?(?:只|就|还|也|才)?(?:记得|觉得|听说|知道|以为|猜|说)|(?<![a-z])(?:i|we) (?:think|remember|heard|know|guess|believe|said)(?![a-z])", re.I)
+
+
+def refs(text: str, names: set[str]) -> list[tuple[int, int, str]]:
+    """一截话里说到的人，按先后：从哪到哪，是谁——「我」、「她」（「他、那个人」都是），别的人（kin 写成一种，或者那个名字）。「我妈」「我记得」里的「我」不算。"""
+    bare = _RECALLS.sub(lambda m: " " * len(m[0]), _KIN.sub(lambda m: " " * len(m[0]), text))
+    low, out, named = text.lower(), [], bytearray(len(text))
+    for n in sorted((n for n in names if n.lower() in low), key=len, reverse=True):          # 长的盖住短的，名字盖住里面的称呼
+        for m in re.finditer(rf"(?<![a-z]){re.escape(n)}(?![a-z])" if n.isascii() else re.escape(n), text, re.I):
+            if not all(named[m.start():m.end()]):
+                out.append((*m.span(), n.lower()))
+                named[m.start():m.end()] = b"1" * len(m[0])
+    out += [x for x in [*((*m.span(), "我") for m in _I.finditer(bare)), *((*m.span(), "她") for m in SOMEONE.finditer(bare)), *((*m.span(), kin(m[0])) for m in PEOPLE.finditer(text))]
+            if not all(named[x[0]:x[1]])]
+    return sorted(out)
+
+
+_TIED = re.compile(r"(?:[和跟与及、的家都也我咱们\s]|and|my|our|['’]s)*", re.I)
+
+
+def nearest(who: list[tuple[int, int, str]], text: str) -> list[tuple[int, int, str]]:
+    """说到的几个人（refs）里挨着末尾的那一个；连着说的几个一起（「我和他」「她妈妈」）。"""
+    n = len(who) - 1
+    while n > 0 and _TIED.fullmatch(text, who[n - 1][1], who[n][0]):
+        n -= 1
+    return who[max(n, 0):]
 
 
 def others(text: str, names: set[str]) -> bool:

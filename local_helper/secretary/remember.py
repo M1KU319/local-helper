@@ -11,7 +11,8 @@
     同一条不会又撤又换：撤了的，这一步不再记；换掉了的，不再说它没动。
   · 前面说的只用来补上是谁、是什么（「我儿子明年上小学」→「对鸡蛋过敏」：「儿子对鸡蛋过敏」），那一轮也算出处（_drawn）；把前面那句又列一遍的不要（plain.copied）。
     看不出是谁的（_lost：只有「她」；谁都没写、他没说「我」、前面或者这一句里又说到过别人）不当成他自己的，不记，问他。
-  · 摘出来的丢了他说的东西（是谁的、那个「不」），记他自己的那一小句（_in_his_words），后面几步比的、问的都是换好的这一句。
+  · 摘出来的丢了他说的东西（是谁的、那个「不」）、写错了人（mistaken：说的是谁先在他自己这一句里找，他这一句谁也没说的才看刚才说着的 _talked），记他自己的那一小句
+    （_in_his_words），后面几步比的、问的都是换好的这一句。
   · 要换掉记着的一条关于他的事，换以前单独问一次本机模型（SWAP_PROMPT，_aimed、_swap）：是他说的意思、是同一样、旧的不对了，才换（swaps）；说该换的，再问一次只是这一次、还是从此就变了（LASTING_PROMPT，_lasting）。程序先比两句说的是谁、是什么（apart），
     对不上的是另外一件，不问。都在拿锁以前问；拿着锁写的时候，旧的那条已经不是问的时候的样子：Stale，从头来。
   · 管得到程序的习惯（rule），他没说「以后都、每次」（plain.always）：不知道是不是只这一次的，不记，问他（_ordered）。
@@ -55,8 +56,8 @@ from ..gateway import Erased, Stale, error_text, plain
 from ..pseudonym import PERSONS
 from ..vision import BadAnswer, schema
 from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, REMINDER, SOURCE, again, consent, corrections, decisions, ledger, memory, phrase, rules, when
-from .plain import (JOT, PEOPLE, SOMEONE, WHO, Part, agrees, alone, always, as_written, bare_value, between, borrowed, clauses_at, clauses_of, codes, copied, core, dated, declines, denied, disown, himself,
-                    inside, is_reminder, joined, kin, lent, mentions, missed, myself, near, opened, others, owner, parts, persons, sentence, tells, that_day, there, to_note, to_remind, undated)
+from .plain import (JOT, PEOPLE, SOMEONE, WHO, Part, agrees, alone, always, as_written, bare_value, before_handed, between, borrowed, clauses_at, clauses_of, codes, copied, core, dated, declines, denied, disown, himself,
+                    inside, is_reminder, joined, kin, lent, mentions, missed, myself, near, nearest, opened, others, owner, parts, persons, picks, refs, sentence, tells, that_day, there, to_note, to_remind, undated)
 from .plain import his as in_his
 from .when import day_time
 
@@ -553,12 +554,6 @@ def led(line: str, values: list[dict] | None = None) -> str:
     return m[0] if (m := SOMEONE.search(s)) else "".join(core(s))
 
 
-def his(line: str) -> bool:
-    """他的一小句说的是不是他自己：「我住在利兹」「my phone number is…」；「我记得是对虾过敏」「我姐换号了」不是。"""
-    s = subject(_headed(line), None)
-    return himself(line) and (not s or _HIMSELF.search(s) is not None or re.match(r"(?:my|our)\s", line.strip(), re.I) is not None)
-
-
 _KIN_HEAD = re.compile(rf"(?:我|咱)?们?的?(?:([妈爸爷奶舅姑叔婶嫂姨])\1|{PEOPLE.pattern})", re.I)
 
 
@@ -661,6 +656,64 @@ def whose(it: dict, old: dict, text: str) -> dict | None:
         return None
     raw = re.search(r"\s*".join(map(re.escape, said)), f"{text}\n{old['line']}", re.I)          # 照他写的（空格、大小写）
     line, who = it["line"][len(now):].lstrip(), raw[0] if raw else said
+# 打头的几个字后面接着这些，说的是一个人（「小武对虾过敏」「Kwame 换号了」「小武的电话」），不是一样东西（「血型是 O」「车停在 C4」）
+_A_PERSON = re.compile("的|['’]s|(?:现在|已经|最近|下个?月|以后|[也都还又就刚]){0,4}(?:对.{1,12}过敏|叫|姓|住|搬|换(?:号|了?(?:手机|工作|公司|房))|不?(?:吃|喝|爱|喜欢|讨厌|会|怕|能吃|能喝)|得了|患|属|生日|电话|手机|今年|是[^0-9a-z]{1,8}(?:者|人|师|员|生)$|"
+                       "live|moved|work|like|love|hate|eat|drink|speak|stud|(?:is|was|isn['’]?t)(?:not)?(?:allergic|vege|vegan))")
+_OF_HIS = re.compile("(?:(?:我|咱)们?|自己|用户|本人)(?:家里?|[说讲指写])?的?|家里的?")
+
+
+def called(line: str, values: list[dict] | None, names: set[str]) -> set[str]:
+    """一句打头说的是哪几个人：称呼（kin 写成一种），认得的、这一句里列了的人名，后面接着的字说明是一个人的（_A_PERSON）。说的是他自己、「她」、一样东西：空的。"""
+    t = phrase.norm(line)
+    head = subject(line, values) or _name(line, values)
+    known = {phrase.norm(n) for n in names if n[:1].lower() in line.lower() or n[:1].lower() in t} | {*_people(values)}
+    out = {w for *_, w in (refs(head, known) if head else refs(t, known)[:1])} - {"我", "她"}
+    for x in re.split("的|['’]s", re.sub("[0-9]{1,4}[年月日号]", "", _TIMES.sub("", _headed(_OF_HIS.sub("", head, count=1))))):
+        if "".join(core(x)) and not refs(x, known) and _A_PERSON.match(t[t.find(x) + len(x):]):
+            out.add(_bare(x))
+    return out
+
+
+def _begins(clause: str, what: str) -> int:
+    """他的一小句里，从第几个字起说的是 what（有两个字以上连着一样）；没有一样的：末尾。"""
+    at = [n for n, c in enumerate(clause) if not c.isspace()]
+    same = phrase.commons("".join(c if len(c := clause[n].lower()) == 1 else clause[n] for n in at), what)
+    return at[same[0][0]] if same else len(clause)
+
+
+def heads(text: str, names: set[str]) -> dict[str, int]:
+    """一段话的每一小句打头说的是哪几个人（called）：{是谁: 头一次说到他的那一小句从第几个字起}。"""
+    return {w: a for a, b in reversed(clauses_at(text)) for w in called(text[a:b], [], names)}
+
+
+def mistaken(line: str, values: list[dict] | None, own: str, k: tuple[int, int], names: set[str], talked: str) -> int | None:
+    """模型写的一句（line）打头写的是谁，和他说它的那一小句（own 里的 k）对不对得上。对得上：None；写错了人：从他自己的第几个字起照抄。
+      · 他说它的时候，挨着它的是「我」（plain.nearest），写成了别人：不对。
+      · 写的人这一整句里、说到它以前（连这一小句）就有的：对。
+      · 他这一句说的是自己、是另一个人的，写成了刚才说着的谁：不对。
+      · 他这一句谁也没说、只说了「他」，写的是刚才说着的（talked）里的：对；哪里都没有的：不对。
+    names：认得的人名，和他的话里打头说到的（heads）。"""
+    def there(w: str, text: str) -> bool:
+        flat = phrase.norm(text)
+        return any(w == x for *_, x in refs(text, names)) or w in flat or len(w) > 2 and not w.isascii() and w[1:] in flat or w.isascii() and any(
+            len(x) > 2 and x in w for x in re.findall("[a-z]+", text.lower()))
+    names = names | {v["value"] for v in values or () if v["type"] in PERSONS}
+    if not (whom := called(line, values, names)):
+        return None
+    (x, _), clause = sentence(own, k[0]), own[slice(*k)]
+    at = k[0] + _begins(clause, phrase.norm(line)[len(subject(line, values)):])
+    before_ = [(a + x, b + x, w) for a, b, w in refs(own[x:k[1]], names) if b + x <= at]
+    who = before_ or [(a + k[0], b + k[0], w) for a, b, w in refs(clause, names)]
+    last = nearest(before_, own) or who[:1]
+    tied, else_ = {w for *_, w in last}, {} if who else {w: x + a for w, a in heads(own[x:k[1]], names).items()}
+    lost = {w for w in whom if not there(w, own[x:k[1]])}
+    if before_ and tied == {"我"} and last[0][0] >= k[0] or lost and (
+            "我" in tied or else_ or {w for *_, w in who} - whom - {"我", "她"} or who and "她" not in tied or not all(there(w, talked) for w in lost)):
+        at = min([k[0], *else_.values(), *([next((a for a, _, w in who if w not in ("我", "她")), last[0][0])] if who else [])])
+        return next((a for a, b in clauses_at(own) if at < b), k[0])
+    return None
+
+
     return {**it, "line": who + " " * bool(re.match("[A-Za-z]{2}", who[-1:] + line)) + line, "values": None if vals is None or it["values"] is None else it["values"] + vals}
 
 
@@ -832,18 +885,20 @@ class Hear:
         return [*({**it, "same": None, "replaces": e["id"]} for it in mine), *(it for it in items if it not in mine and it["replaces"] != e["id"])]
 
     def _in_his_words(self, items: list[dict]) -> list[dict]:
-        """摘出的几件事实，和他这一句里说它的那一小句（plain.clauses_of）对一遍，丢了他说的东西的，换成他自己的那一小句，values 等后台填：他说了是谁、是什么（led），它没写；
-        他说了「不、没」，它没写，或者反过来；是谁写在同一整句的另一小句里（「我姐换号了，07700 900456」），它谁都没写：连那一小句一起；
-        他说的是自己（his），它写成了他前面才说到的别人。找不到说它的那一小句的，不查。换掉以前的那一句留着（meant）：刚撤销了的又摘出来，照它认（_aimed）。"""
+        """摘出的几件事实，和他说它的那一小句（plain.clauses_of；没有的，看他这一整段）对一遍，写丢了、写错了人的，换成他自己的那一小句，values 等后台填：
+        他说了是谁、是什么（led），它没写；他说了「不、没」，它没写，或者反过来；它打头写的那个人他这一句里没有（mistaken）；是谁写在同一整句的另一小句里（「我姐换号了，07700 900456」），
+        它谁都没写：连那一小句一起。换掉以前的那一句留着（meant）：刚撤销了的又摘出来，照它认（_aimed）。"""
         if self.fix is not None and self.fix.whom:                       # 他这一句只是在指是哪一条，没说内容
             return self._as_said(items)
-        own, names, out = own_words(self.text), None, []
+        names, out = self._names() if any(it["kind"] == FACT for it in items) else set(), []
+        names, talked = names | {*heads(self._talked, names)}, self._talked
+        own = said_only = own_words(self.text)
         some = parts(own)
-
-        def his_own(a: int, b: int) -> str:                                  # 从 a 到 b 他写的，去掉叫它记的那几个字（「记住我对花生过敏」）和只是引出它的字
-            return _meant(opened(joined(own, some, [n for n, q in enumerate(some, 1) if not q.told and a <= q.a < b])))
+        for p in some:                                                       # 叫它记的那几个字空着：「记一下电话 0770」说的不是「记一下」的电话
+            said_only = said_only[:p.a] + " " * (p.b - p.a) + said_only[p.b:] if p.told else said_only
         for it in items:
-            spans, line = clauses_of(it["line"], own) if it["kind"] == FACT else [], it["line"]
+            line = it["line"]
+            spans = clauses_of(line, own) if it["kind"] == FACT else []
             whom, nots = led(line, it["values"]), denied(line)
             as_is = all(phrase.flat(line[slice(*k)]).strip("，,。.；;！!？?、") in phrase.flat(own) for k in clauses_at(line))          # 照抄他的几小句：里面的「不」是他说的
 
@@ -851,17 +906,16 @@ class Hear:
                 head, no = led(his_own(*some_[0])), [denied(own[slice(*k)]) for k in some_]
                 return bool(head) and not whom and not {*head} & {*phrase.norm(line)} or (not any(no) and not as_is if nots else all(no))
             if spans:
-                a, b = min(k[0] for k in spans[0]), max(k[1] for k in spans[0])
                 line = "" if all(map(lost, spans)) else line
-            if line and spans and all(his(his_own(*x[0])) for x in spans):  # 说的是他自己：看它写没写成这一轮没说到的别人
-                names = self._names() if names is None else names
-                line = "" if others(line, names) and not others(own, names) else line
-            if spans and (not line or not whom):                              # 谁都没写：看同一整句里说没说到一个人
-                names = self._names() if names is None else names
+            if line and it["kind"] == FACT and None not in (wrong := [mistaken(line, it["values"], said_only, k, names, talked) for k in [x[0] for x in spans] or [(a, b)]]):
+                a, line = min(a, wrong[0]), ""
+            if spans and (not line or not whom):                              # 谁都没写：看同一整句里到它为止最近说到的是谁，是一个别人的连着那一小句记；前面谁都没说到，后面只说到一个人的，也是
                 x, y = sentence(own, a)
-                said = persons(own[x:y], names)
-                if len({who for _, who in said}) == 1 and not himself(own[x:y]) and owner(line or own[a:b], led(line or own[a:b]), own[x:y], names) == "没写":
-                    at = next(m for m in clauses_at(own) if m[0] <= x + said[0][0] < m[1])
+                last, after = nearest([w for w in refs(own[x:y], names) if w[0] < spans[0][0][1] - x], own[x:y]), persons(own[x:y], names)
+                who = {w for *_, w in last} - {"她"} or {"她"}
+                at = last[0][0] if last and len(who) == 1 and who != {"我"} else after[0][0] if not last and not himself(own[x:y]) and len({w for _, w in after}) == 1 else None
+                if at is not None and owner(line or own[a:b], led(line or own[a:b]), own[x:y], names) == "没写":
+                    at = next(m for m in clauses_at(own) if m[0] <= x + at < m[1])
                     a, b, line = min(at[0], a), max(at[1], b), ""
             if not line and (said_ := his_own(a, b)):
                 it = {**it, "line": said_, "values": None, "meant": it["line"]}
@@ -878,7 +932,8 @@ class Hear:
                 names = self._names() if names is None else names
                 how = unowned(it, own, [] if it.get("raw") else [own, *(x.text for x in self.last)], names, any(x["lack"] == WHO_IS and near(it["line"], x["piece"]) for x in self.open))
             out.append({**it, "lost": how})
-        return out
+        # 几件都连着同一小句记的（「我妈换号了，07700 900456，微信也是」）：短的那句长的里都有，只留长的
+        return [it for it in out if not ("meant" in it and not it["replaces"] and not it["same"] and any(z is not it and "meant" in z and memory.bare(it["line"]) in memory.bare(z["line"]) for z in out))]
 
     def _heard(self, open_: list[dict]) -> Talk:
         """他这一轮说的，前面接着上一轮问他的那几处（open_）：他写的那几个字，下一行是问了他什么。叫助手记的，前面写着「记一下」。"""
@@ -894,9 +949,13 @@ class Hear:
     @staticmethod
     def _maybe(of: list[dict]) -> str:
         """问说的是谁的时候带上的：说的可能是记着的哪几条里的谁、什么。"""
+            def his_own(a: int, b: int) -> str:                              # 从 a 到 b 他写的，去掉叫它记的那几个字（「记住我对花生过敏」）和只是引出它的字
+                return _meant(opened(joined(own, some, [n for n, q in enumerate(some, 1) if not q.told and a <= q.a < b])))
+
         who = dict.fromkeys(x for e in of if (x := subject(e["line"], e["values"])))
         return f"（是不是{'、'.join(who)}）" if who else ""
 
+            a, b = (min(k[0] for k in spans[0]), max(k[1] for k in spans[0])) if spans else (0, len(own))
     @property
     def words(self) -> str:
         """他说的话，拿去和摘出来的比：这一轮的在前，后面是上一轮问他的那几处他写的字（没说清是谁、他答「是我」的，前面添上「我」）。问他的那几句不在里面。"""
@@ -911,6 +970,10 @@ class Hear:
         """这一句是哪天说的：说日子的字在上一轮写的那几个字里、这一轮里没有的，是上一轮那天。"""
         return next((date.fromisoformat(x["day"]) for x in open_ if that_day(x["piece"]) and not that_day(own_words(self.text))), now.date())
 
+                if len(said_) > memory.MAX_LINE:
+                    self.asks.append(f"- 他说的「{it['line']}」没认准说的是谁，没记。请他单独说一遍。")
+                    self._lent(it["line"])
+                    continue
     def _ask(self, note: str, question: str, lack: str, piece: str, of: list[str] = (), jot: bool = False, seen: set[consent.Source] = frozenset(), rule: dict | None = None) -> str:
         """没记、要问他的一处写进备注的话。piece：他写的（摘出的）那几个字；of：说的是记着的哪几条；seen：piece 还出自哪里。记进留底，下一轮接着他的回答再看（open）。
         上一轮问的就是这件事的，不再问。"""
@@ -944,6 +1007,13 @@ class Hear:
         app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
         files, said = app.memory_files(), self.said()
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "copied": 0, "made": [],
+    @property
+    def _talked(self) -> str:
+        """刚才说着的：他这一轮的话，前面几次说的，上一轮问他的那几处，上一轮说着的那几条。他这一小句谁也没说，才从这里认是谁。"""
+        lines = {e["id"]: e["line"] for e in [*self.shown[0], *(e for x in self.open for e in x["of"])]}
+        return "\n".join([own_words(self.text), *(x.text for x in self.last), *(x["piece"] for x in self.open),
+                          *(lines[i] for i in {*self.talk, *(i for x in self.left for i in x["ids"]), *(e["id"] for x in self.open for e in x["of"])} if i in lines)])
+
                "same": [], "quoted": [], "after": self.open[0]["turn"] if self.open else None, "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None,
                **({} if self.stay is None else {"stay": self.stay})}
         with app.pool.connection() as conn:

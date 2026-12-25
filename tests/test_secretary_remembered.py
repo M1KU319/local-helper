@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import note
-from test_secretary import ASKED, CORRECT, FILL, HUSH, JOTS, LASTING, ORDERS, REMEMBER, SAID, SWAP, TOLD, all_answered, all_told, uid
+from test_secretary import ASKED, CORRECT, FILL, HUSH, JOTS, LASTING, ORDERS, REMEMBER, SAID, SWAP, TOLD, WORTH, all_answered, all_told, uid
 from test_secretary_again import cloud_down  # noqa: F401
 from test_secretary_consent import says as quiet
 from test_secretary_learn import cloud_user, corrs, heads, remind, talk
@@ -21,7 +21,7 @@ from local_helper import erase
 from local_helper.abort import Abort
 from local_helper.secretary import asked, consent, correct, ledger, memory, remember
 from local_helper.secretary.client import follow
-from local_helper.secretary.plain import agrees, always, borrowed, copied, dated, declines, denied, joined, missed, opened, owner, parts, that_day, to_note, undated
+from local_helper.secretary.plain import agrees, always, before_handed, borrowed, copied, dated, declines, denied, joined, missed, opened, owner, parts, that_day, to_note, undated
 from local_helper.secretary.remember import (ANSWERED, ASKS, ELSEWHERE, HIS_OWN, NAMES, NOT_CHECKED, NOT_YET, REMINDS, RULES, TELLS, Had, Hear, Talk, linked)
 from local_helper.vision import BadAnswer
 
