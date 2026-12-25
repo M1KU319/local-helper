@@ -110,18 +110,23 @@ def test_what_a_model_can_do_comes_from_the_server():
     assert [mistral.effort(x) for x in ("none", "low", "medium", "xhigh")] == ["low", "low", "low", "high"]
     assert (qwen.thinking("none"), qwen.thinking("low"), mistral.thinking("none")) == (0, THINK_TOKENS, THINK_TOKENS)
     assert mistral.room(8000, "none") == 40_000 - 512 and Model("小的", 16_384, None, (), None, "").room(1024, "low") == 16_384 - 1024 - THINK_TOKENS - 512
+    assert Model.read({"id": "x", "architecture": {"input_modalities": []}}).images is None and Model.read({"id": "x", "architecture": {"input_modalities": ["text"]}}).images is False
     bare = Model.read({"id": "没见过的"})
     assert (bare.context, bare.images, bare.efforts, bare.effort("low")) == (None, None, (), None) and bare.room(1024, "none") > 30_000
 
 
 def test_settings_for_qwen_code():
-    """./ask、./do：多长的上下文、几档思考照服务说的，它自己知道到哪儿该压缩。排队、换型号要等好几分钟：它不能当断了。"""
+    """./ask、./do：多长的上下文、几档思考照服务说的，它自己知道到哪儿该压缩。排队、换型号要等好几分钟：它不能当断了。
+    它数汉字数少了，照平常留 3.2 万给回答，4 万多 token 的提示就超过 6.5 万的上下文、被拒：回答最多占四分之一。"""
     d = qwen_code(Model(MISTRAL, 65_536, True, ("low", "high", "max"), "high", "loaded"), "http://x/v1", None)
     (p,) = d["modelProviders"]["openai"]
     assert (d["model"]["name"], p["id"], p["baseUrl"], p["generationConfig"]["contextWindowSize"]) == (MISTRAL, MISTRAL, "http://x/v1", 65_536)
     assert int(d["env"]["QWEN_STREAM_IDLE_TIMEOUT_MS"]) >= 1_800_000 and d["env"]["QWEN_STREAM_MAX_LIFETIME_MS"] == "0"
+    assert d["env"]["QWEN_CODE_MAX_OUTPUT_TOKENS"] == str(65_536 // 4)
     assert p["capabilities"]["reasoning"] | {"efforts": ["low", "high", "max"], "defaultEffort": "high", "canDisable": False} == p["capabilities"]["reasoning"]
-    (q,) = qwen_code(Model(QWEN, 524_288, True, ("none", "low", "high", "xhigh"), "high", "loaded"), "http://x/v1", "k")["modelProviders"]["openai"]
+    big = qwen_code(Model(QWEN, 524_288, True, ("none", "low", "high", "xhigh"), "high", "loaded"), "http://x/v1", "k")
+    (q,) = big["modelProviders"]["openai"]
+    assert "QWEN_CODE_MAX_OUTPUT_TOKENS" not in big["env"]
     assert q["capabilities"]["reasoning"]["efforts"] == ["low", "high", "xhigh"] and "canDisable" not in q["capabilities"]["reasoning"]
     (bare,) = qwen_code(Model.read({"id": "没见过的"}), "http://x/v1", None)["modelProviders"]["openai"]
     assert bare["capabilities"] == {"vision": False} and "contextWindowSize" not in bare["generationConfig"]

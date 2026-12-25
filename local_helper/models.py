@@ -35,6 +35,7 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")      # �
 THINK_TOKENS = 8192          # 会思考的请求多给的 token：max_tokens 把思考也算在内，不多给，回答就断在半截
 PROMPT_TOKENS = 40_000       # 一个提示最多多长，上下文再大也不超过
 FORMAT_TOKENS = 512          # 聊天的格式、Schema 占的
+ANSWER_TOKENS = 32_000       # Qwen Code 平常一次给回答留多少
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ class Model:
     @classmethod
     def read(cls, d: dict) -> "Model":
         think, takes = d.get("reasoning") or {}, (d.get("architecture") or {}).get("input_modalities")
-        return cls(d["id"], d.get("context_length") and int(d["context_length"]), takes and "image" in takes,
+        return cls(d["id"], d.get("context_length") and int(d["context_length"]), ("image" in takes) if takes else None,
                    tuple(x for x in EFFORTS if x in (think.get("supported_efforts") or ())), think.get("default_effort"),
                    (d.get("status") or {}).get("value", ""))
 
@@ -88,11 +89,13 @@ class Status:
 
 def qwen_code(m: Model, url: str, key: str | None) -> dict:
     """给 Qwen Code（./ask、./do）的设置：用哪个型号、它的上下文和几档思考，照服务说的（到时候它自己压缩，不会超）。
-    它不认 keep-alive，平常 4 分钟没来字、一个请求满 15 分钟就当断了：排队加换型号会超，所以放宽到半小时没来字才算，不限一共多久。"""
+    它不认 keep-alive，平常 4 分钟没来字、一个请求满 15 分钟就当断了：排队加换型号会超，所以放宽到半小时没来字才算，不限一共多久。
+    它给回答（连思考）留 ANSWER_TOKENS，又把汉字数少了：上下文不大的型号，长提示加上这些就超了、被拒。所以回答最多占上下文的四分之一。"""
     think = [x for x in m.efforts if x in ("low", "medium", "high", "xhigh", "max")]         # 它认得的几档
     reasoning = {"thinking": True, "efforts": think, **({"defaultEffort": m.default} if m.default in think else {}), "profile": "openai-effort",
                  "disableField": "reasoning_effort", **({} if "none" in m.efforts else {"canDisable": False})}
-    return {"$version": 4, "env": {"LOCAL_BASALT_KEY": key or "local-basalt", "QWEN_STREAM_IDLE_TIMEOUT_MS": "1800000", "QWEN_STREAM_MAX_LIFETIME_MS": "0"},
+    most = {"QWEN_CODE_MAX_OUTPUT_TOKENS": str(m.context // 4)} if m.context and m.context // 4 < ANSWER_TOKENS else {}
+    return {"$version": 4, "env": {"LOCAL_BASALT_KEY": key or "local-basalt", "QWEN_STREAM_IDLE_TIMEOUT_MS": "1800000", "QWEN_STREAM_MAX_LIFETIME_MS": "0", **most},
             "model": {"name": m.name}, "modelProviders": {"openai": [{
         "id": m.name, "name": f"{m.name} (Basalt)", "baseUrl": url, "envKey": "LOCAL_BASALT_KEY",
         "capabilities": {"vision": bool(m.images), **({"reasoning": reasoning} if think else {})},
