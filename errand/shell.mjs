@@ -1,6 +1,7 @@
 // run：在这台 Mac 上跑一条命令；output：看一条命令从上次以后又打了什么。browser.mjs 用。
 //   · /bin/zsh -c，在他的主目录里跑，报错和输出混在一起；没有终端、标准输入是空的，问不了话。要管理员权限的写 sudo -A：弹框请他输开机密码，那个密码不存。
 //   · 输出一边来一边抹掉存着的密码，写进这一次文件夹里的 run-N.log。等了 wait 秒还没完的不杀，接着写，模型后来用 output 看；跑完了在最后添一行。
+//     一次最多等 20 秒（WAIT）：Qwen Code 要等这一条消息里的工具都做完，才把他新打的「停下来」交给钩子；占着几分钟，他喊停就几分钟没人听。
 //   · runs.jsonl：起来的时候一行 { n, id 这一次调用的编号, pid, command, t_ms }；跑完再一行 { n, code, codes, t_ms }，codes 是最后那条管道每一段的退出码，都是 0 的不写；
 //     给关掉的是 { n, killed: true, t_ms }。有头没尾的，就是还在跑的。
 //   · 他按了停：正等着的那一条整组关掉。前面转到后台的不归这里管：他说「停」，关卡照 runs.jsonl 里的 pid 整组关。退出 ./do、关掉终端的窗口，还在跑的全关掉，工具进程断过一次的，断以前起的也关。自己把输出改去别处、另外起的（nohup … >/dev/null 2>&1 &）不管。
@@ -9,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { BIN, held, hide, known } from './secret.mjs';
 
-const RUN = process.env.ERRAND_RUN, HALF = 10000, runs = new Map();      // HALF：回给模型的输出，头尾各多少字。runs 编号 → { p, command, given 给它看到日志的第几个字, end 退出码, codes, killed, ended }，这个进程起的
+const RUN = process.env.ERRAND_RUN, HALF = 10000, WAIT = 20, runs = new Map();      // HALF：回给模型的输出，头尾各多少字。runs 编号 → { p, command, given 给它看到日志的第几个字, end 退出码, codes, killed, ended }，这个进程起的
 let n = Math.max(0, ...fs.readdirSync(RUN).map((f) => Number(/^run-(\d+)\.log$/.exec(f)?.[1] ?? 0)));      // 进程断了重起的，接着往后数
 /** 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add） */
 export function jot(name, x) {
@@ -57,7 +58,7 @@ export function stop() {
 
 const quoted = (x) => `'${x.replaceAll("'", "'\\''")}'`;
 /** id 这一次调用的编号；began：进程起来的那一刻叫一声。返回 { said 给模型看的, did 记账的 } */
-export async function run({ command, wait = 60 }, { id, signal, began }) {
+export async function run({ command, wait = WAIT }, { id, signal, began }) {
   await known();                                                    // 先认得密码，再让它出声
   if (signal.aborted) throw new Error('没做：停下了。');             // 等钥匙串的时候他按了停：不起了
   const k = ++n, log = `${RUN}/run-${k}.log`, pipes = `${RUN}/run-${k}.codes`, t = Date.now(), r = { command, given: 0 };
@@ -83,20 +84,20 @@ export async function run({ command, wait = 60 }, { id, signal, began }) {
     if (!over) row(r.killed ? { n: k, killed: true } : { n: k, code: r.end, codes: r.codes });
     ok();
   }));
-  await within(r.ended, wait);
+  await within(r.ended, Math.min(wait, WAIT));
   told = r.end === undefined; r.given = size;
   const all = middle(head, tail, size, HALF, `，全文在 ${log}`), out = size ? `输出：\n${all}` : '没有输出。', ms = Date.now() - t;
   const did = { exit: r.end ?? null, ms, running: told, output: middle(head, tail, size, 1900, ''), log };
-  return { did, said: told ? `不知道：还在跑（第 ${k} 条，进程 ${p.pid}），等了 ${Math.round(ms / 1000)} 秒。它接着跑，过一会儿用 output(n: ${k}) 看后来打了什么、跑完了没有。到现在的${out}` : `${r.killed ? '不知道' : '做了'}：${how(r)}。${out}` };
+  return { did, said: told ? `不知道：还在跑（第 ${k} 条，进程 ${p.pid}），等了 ${Math.round(ms / 1000)} 秒。它接着跑，别的事可以先做，过一会儿用 output(n: ${k}) 看后来打了什么、跑完了没有。到现在的${out}` : `${r.killed ? '不知道' : '做了'}：${how(r)}。${out}` };
 }
 const within = (p, seconds) => { let bell; return Promise.race([p, new Promise((ok) => { bell = setTimeout(ok, seconds * 1000); })]).finally(() => clearTimeout(bell)); };
 const how = (r) => (r.killed ? '给关掉了，没跑完' : `跑完了，退出码 ${r.end}${r.codes ? `（最后那条管道一段一段是 ${r.codes.join('、')}${r.codes.includes(141) ? '；141 是后面的不要了，不算错' : ''}）` : ''}`);
 
-/** 第 k 条命令从上次以后又打了什么，最多等 wait 秒 */
+/** 第 k 条命令从上次以后又打了什么，最多等 wait 秒（一次 20 秒以内）。连着看几次、参数一样也不要紧：Qwen Code 0.31.1 认死循环只看读文件、搜文件、睡觉和叫 get_status 这样名字的工具 */
 export async function output({ n: k, wait = 10 }, { signal }) {
   const log = `${RUN}/run-${k}.log`, r = runs.get(k), t = Date.now();
   if (!fs.existsSync(log)) throw new Error(`没做：没有第 ${k} 条命令。${n ? `跑过的是第 1 到第 ${n} 条。` : '还没跑过命令。'}`);
-  if (r && r.end === undefined) await within(Promise.race([r.ended, new Promise((ok) => signal.addEventListener('abort', ok, { once: true }))]), wait);
+  if (r && r.end === undefined) await within(Promise.race([r.ended, new Promise((ok) => signal.addEventListener('abort', ok, { once: true }))]), Math.min(wait, WAIT));
   const all = fs.readFileSync(log, 'utf8'), more = all.slice(r?.given ?? 0).replace(/\n〔(?:跑完了|给关掉了)[^〕]*〕\n$/, ''), [first, last] = r ? [] : rows('runs.jsonl').filter((x) => x.n === k);
   const now = r ? (r.end === undefined ? `还在跑（进程 ${r.p.pid}），又等了 ${Math.round((Date.now() - t) / 1000)} 秒` : how(r)) : last ? how({ ...last, end: last.code })
     : `不知道跑完了没有：工具中间断过一次，它后来打的收不到（进程 ${first.pid}，用 run 跑 ps -p ${first.pid} 看还在不在）`;

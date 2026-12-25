@@ -993,14 +993,14 @@ function ended(e) {
   if (mine && (e.end === null || !all.some(({ n }) => n.endsWith('.crdownload')))) { e.file = { path: path.join(dir, mine.n), bytes: mine.s.size }; return `下载好了：${e.file.path}（${e.file.bytes} 字节）。`; }
   return e.end === null && ++e.late > 6 ? `开始下载「${e.name}」，也下完了，「下载」文件夹里没找到它：可能存在别处，或者改了名字。` : null;
 }
-// 从 since 起开始的，一个个等它落下来，最多 5 分钟。返回 { said, file 第一个 }
+// 从 since 起开始的，一个个等它落下来，最多 20 秒（占着久了，他喊停没人听）。返回 { said, file 第一个 }
 async function fallen(since, now, busy = () => {}) {
   busy();
-  const out = [], mine = () => fell.filter((e) => e.t >= since), until = Date.now() + 5 * 60000;
+  const out = [], mine = () => fell.filter((e) => e.t >= since), until = Date.now() + 20000;
   for (;; await now.step(sleep(500))) {
     for (const e of mine()) if (!e.told && (e.told = Boolean(e.is = ended(e)))) out.push(e.is);
     const left = mine().filter((e) => !e.told);
-    if (Date.now() > until) for (const e of left) { e.said = true; out.push(`开始下载「${e.name}」，5 分钟还没下完，下完了会在后面的回话里说。`); } else if (left.length || Date.now() - mine().at(-1).t < 1500) continue;      // 一下子下来几个的，前后差一点
+    if (Date.now() > until) for (const e of left) { e.said = true; out.push(`开始下载「${e.name}」，还没下完，下完了会在后面的回话里说。`); } else if (left.length || Date.now() - mine().at(-1).t < 1500) continue;      // 一下子下来几个的，前后差一点
     return { said: out.join(''), file: mine().find((e) => e.file)?.file ?? null };
   }
 }
@@ -1220,8 +1220,8 @@ tool('password', '填密码格。密码你看不到，也不用问用户：Chrom
 tool('press', '按一下键：没有按钮的搜索框、聊天框，填好以后在那一格里按 Enter；Escape 关掉弹出来的一层，方向键在列表里挪。', { ref: ref.describe('在哪一样东西上按：刚填的那一格、弹出来的那一层'), key: z.enum(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) }, inTurn(press));
 tool('answer', '点网页弹出来的框（alert、confirm、prompt、要离开这一页）：确定或取消。框开着的时候网页看不了也动不了。', { ok: z.boolean().describe('true 点确定，false 点取消'), text: z.string().optional().describe('prompt 要填的字') }, inTurn(answer));
 tool('run', '在这台 Mac 上跑一条命令（zsh，在用户的主目录里）：看文件、找东西、改文件、装软件都行。没有终端，问不了话：要确认的加 -y，要管理员权限的写 sudo -A。删文件用 /usr/bin/trash。', {
-  command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).max(600).optional().describe('最多等几秒，不填是 60。到点没跑完的接着跑，后来用 output 看') }, inTurn(run));
-tool('output', '看一条命令从上次以后又打了什么、跑完了没有、退出码是多少。命令没跑完的，过一会儿用它看，不用 run 去 tail。', { n: z.union([z.number(), z.string()]).describe('第几条命令，run 的回话里写着'), wait: z.number().int().min(0).max(600).optional().describe('最多等几秒，跑完了就不等；不填是 10') }, output);
+  command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).optional().describe('最多等几秒，不填是 20，最多也是 20。到点没跑完的转到后台接着跑：别的事先做，后来用 output 看') }, inTurn(run));
+tool('output', '看一条命令从上次以后又打了什么、跑完了没有、退出码是多少。命令没跑完的，过一会儿用它看，不用 run 去 tail。', { n: z.union([z.number(), z.string()]).describe('第几条命令，run 的回话里写着'), wait: z.number().int().min(0).optional().describe('最多等几秒，跑完了就不等；不填是 10，最多 20') }, output);
 tool('check', '查办完了没有。动过手的，要对用户说最后那段话以前先叫它：程序照记录逐条查他要的办到了没有、你要说的话有没有依据，告诉你差什么。要等一两分钟。', { say: z.string().min(1).describe('你打算对用户说的整段话，一个字不少') }, check);
 if (process.env.LOCAL_HELPER_AGY) tool('ask_expert', '遇到难题问 Gemini：官方规定怎么理解、该选哪一类、网页报的错是什么意思、要写一段长的正式的话。名字号码由程序换成代号再发，回答里换回来。要等几分钟。', {
   question: z.string().min(1).describe('问话。Gemini 看不见网页，也不知道前面说过什么：把网页上的原话、有哪几个选项、你拿不准什么都写进去。背景只写用户说过的、资料里查到的，照原来的说法写，不推断、不补细节；答这个问题要用到、用户却没说过的，写「没说过，不知道」。程序叫你只写编号时，写 g1 这样的编号'),

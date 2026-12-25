@@ -184,6 +184,15 @@ def test_a_line_cut_in_half(sh: Tool) -> None:
     assert [r["n"] for r in book(sh)] == [1, 1, 2, 2] and "二" in sh.do("output", {"n": 2})[1]
 
 
+def test_no_call_holds_on_for_long(sh: Tool) -> None:
+    """要它等 10 分钟，也是 20 秒就回话：Qwen Code 等工具都做完才把他新打的「停下来」交给钩子。"""
+    at = time.monotonic()
+    bad, text = run(sh, "sleep 7320", wait=600)
+    assert "还在跑" in text and "别的事可以先做" in text and 19 < time.monotonic() - at < 25, text
+    at = time.monotonic()
+    assert "还在跑" in sh.do("output", {"n": 1, "wait": 600})[1] and 19 < time.monotonic() - at < 25
+
+
 def test_a_group_closed_by_the_gate(sh: Tool) -> None:
     """他说停，关卡照 runs.jsonl 里的 pid 整组关：记成给关掉的，再看它也照实说。"""
     run(sh, "echo 开始; sleep 7303; echo 不该到这里", wait=1)

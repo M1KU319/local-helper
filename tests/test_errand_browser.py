@@ -28,6 +28,7 @@ class Site(BaseHTTPRequestHandler):
     on: dict = {}
     pages: dict = {}                                                 # 另有的几页；bytes 的是文件，下载
     wait: dict = {}                                                  # 哪一个网址隔几秒才回
+    drip: dict = {}                                                  # 哪一个文件给了一半以后隔几秒再给
     code: queue.Queue = queue.Queue()
     poked = threading.Event()
 
@@ -60,7 +61,10 @@ class Site(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
         self.send_header("Content-Type", "application/pdf" if isinstance(body, bytes) else "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(body if isinstance(body, bytes) else body.encode())
+        body = body if isinstance(body, bytes) else body.encode()
+        self.wfile.write(body[:(half := len(body) // 2)])
+        time.sleep(Site.drip.get(self.path, 0))
+        self.wfile.write(body[half:])
 
     def log_message(self, *a) -> None:
         pass
@@ -168,7 +172,7 @@ class Tool:
 def site(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    Site.hits, Site.asked, Site.on, Site.pages, Site.wait, Site.code, Site.poked = [], [], {}, {}, {}, queue.Queue(), threading.Event()
+    Site.hits, Site.asked, Site.on, Site.pages, Site.wait, Site.drip, Site.code, Site.poked = [], [], {}, {}, {}, {}, queue.Queue(), threading.Event()
     url = f"http://127.0.0.1:{server.server_port}/"
     monkeypatch.setenv("ERRAND_STUB", url + "stub")
     yield url
@@ -902,6 +906,21 @@ def test_two_files_at_once_and_a_late_one(tool: Tool, home: Path) -> None:  # no
         text = tool.do("look")[1]
     assert re.search(r"\n〔下载好了：\S+late\.csv（70 字节）。〕$", text) and tool.did() == {"pass": f"p{tool.n}", "changed": False, "download": {"path": re.search(r"/\S+late\.csv", text)[0], "bytes": 70}}, text
     assert "late.csv" not in tool.do("look")[1]
+
+
+def test_a_download_that_takes_long(tool: Tool, home: Path) -> None:  # noqa: F811
+    """文件大的：等 20 秒就回话，说还没下完（他这时候喊停才有人听）；下完了，后来的回话里说。"""
+    Site.pages["/big.zip"] = b"z" * 90000
+    Site.drip["/big.zip"] = 27
+    (home / "Downloads").mkdir(exist_ok=True)
+    visit(tool, "<h1>导出</h1><a href=/big.zip>下载全部照片</a>")
+    at = time.monotonic()
+    text = tool.click('link "下载全部照片')[1]
+    assert "开始下载「big.zip」，还没下完，下完了会在后面的回话里说。" in text and 18 < time.monotonic() - at < 27 and tool.did()["download"] is None, text
+    while "下载好了" not in (text := tool.do("look")[1]):
+        assert time.monotonic() - at < 60
+        time.sleep(1)
+    assert re.search(r"\n〔下载好了：\S+big\.zip（90000 字节）。〕$", text) and tool.did()["download"]["bytes"] == 90000, text
 
 
 def test_a_download(tool: Tool, home: Path) -> None:  # noqa: F811
