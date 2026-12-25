@@ -2693,6 +2693,9 @@ def over(reason: str | None) -> None:
     if not RUN.exists():                                       # 打开以后、锁上以前收掉的
         return
     ours()
+    for r in running():                                        # 关窗口的时候，工具还没走到关命令那一步就给强杀了，它起的还在跑
+        with contextlib.suppress(ProcessLookupError, PermissionError):          # sudo 起来的我们关不动
+            os.killpg(r["pid"], signal.SIGTERM)
     if rows("ledger.jsonl") and not (RUN / "over.json").exists():
         refused()
         if rows("checked.jsonl") or any(map(hand, steps()[0])):          # 最后一轮没查完的（中途退出）补一版，不叫模型；没动过手、没查过的，没有结论可写
