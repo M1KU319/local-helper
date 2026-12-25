@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import date
 
@@ -86,9 +87,15 @@ def borrowed(new: str, said: str, other: str) -> bool:
     return bool((_marks(new) - _marks(said)) & _marks(other))
 
 
+def inside(new: str, other: str) -> bool:
+    """一句（new）的实词、数、英文词，是不是全在另一句（other）里。"""
+    return bool(mine := _marks(new)) and mine <= _marks(other)
+
+
 def copied(new: str, said: str, others: list[str]) -> bool:
-    """本机模型写出来的一句（new）是不是从他前面说的（others）抄来的：和他这一句（said）一个一样的字、词、数都没有，和前面哪一句有。「我也是」说的就是前面那件，不算抄。"""
-    return not _TOO.search(said) and not _marks(new) & _marks(said) and any(_marks(new) & _marks(x) for x in others)
+    """本机模型写出来的一句（new）是不是从他前面说的（others）抄来的：字、词、数全在前面哪一句里，他这一句（said）里一个都没有。「我也是」说的就是前面那件，不算抄；
+    换了说法的（他说「I'm vegetarian」，它写「吃素」）也不算。"""
+    return not _TOO.search(said) and not _marks(new) & _marks(said) and any(inside(new, x) for x in others)
 
 
 # ───────────── 共用的字 ─────────────
@@ -939,15 +946,34 @@ def _denies(x: str, line: str, dropped: bool) -> bool:
 
 # ───────────── 明说「记一下……」（remember.py）─────────────
 
-# 话里（引着的不算，to_note）有这几个字，才另问一次本机模型他叫没叫助手记什么（remember.JOT_PROMPT）。叫没叫、叫了几件，都由它看，这里只管问不问
-JOT = (r"(?<![登标笔书速日牌惦])记(?:[一下上个件着住到在]|录(?:一下|下来|[:：]))|[帮给替]我记|写下来|存一下|存着|备注|备忘|"
+# 话里（引着的不算，to_note）有这几个字，才另问一次本机模型他叫没叫助手记什么（remember.JOT_PROMPT）。叫没叫、叫了几件，都由它看，这里只管问不问。「日记」不是叫它记，「生日记一下」「9 日记一下」是
+JOT = (r"(?:(?<![登标笔书速日牌惦])|(?<=[生节周假期末念每今同当首0-9一二三四五六七八九十]日)|(?<=[0-9] 日))记(?:[一下上个件着住到在]|录(?:一下|下来|[:：]))|[帮给替]我记|写下来|存一下|存着|备注|备忘|"
        r"(?i:\bremember\b|make a note|\bnote(?: that| down|\s{0,3}[:：])|\bjot\b|\bwrite\b.{0,40}?\bdown\b|keep in mind|don['’]?t forget)")
 _QUOTED = re.compile("“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^『』]*』|(?<![0-9A-Za-z])\"[^\"\n]*\"")
 
 
+def _orders(text: str) -> list[int]:
+    """话里哪几处「记一下」像是在叫助手记（在第几个字）。引号里的不看（「她说“记一下，明天别迟到”」）；问它记没记过的（「你有没有帮我记一下车位」「记下了吗」）、
+    说以前叫它记的那一条的（「上次叫你记一下的那个是什么」）、别的人在记、别的人叫他记的（「医生给我记一下就走了」「他让我记一下他的电话」）不是；
+    叫助手替谁记的（「帮我妈记一下」）是。"""
+    t, out = _QUOTED.sub(lambda m: " " * len(m[0]), text), []
+    for m in re.finditer(JOT, t):
+        before, after = _ENDS.split(t[max(0, m.start() - 60):m.start()])[-1], t[m.end():m.end() + 60]
+        if not (_BEEN.match(after) or _WHETHER.search(before) or _LAST_TIME.search(before) and _ENDS.split(after)[0].endswith(("吗", "么", "没", "没有", "什么", "哪")) or (
+                who := _BY_OTHERS.search(before)) and not _FOR_THEM.search(before[:who.start()])):
+            out.append(m.start())
+    return out
+
+
+# 「记一下」后面：说的是记下的那一条、问记下没有；前面：问它有没有记过，说以前叫它记过
+_BEEN = re.compile(r"(?:来|过)?(?:的(?!话)|(?:了|过)?(?:[吗么没]|没有)(?=\s*(?:[？?，,。！!]|$)))")
+_WHETHER = re.compile("(?:有没有|是不是|是否)(?!空|时间|办法|可能|人)(?:(?!能|可以|该)[\u4e00-\u9fff ]){0,6}$")
+_LAST_TIME = re.compile("(?:上次|上回|之前|以前|前面|刚才|刚刚|昨天|前天|那天)[^，。；！？,;!?\n]{0,6}[叫让要请]你[^，。；！？,;!?\n]{0,4}$")
+
+
 def to_note(text: str) -> bool:
-    """要不要另问一次他叫没叫助手记什么。引号里的不看（「她说“记一下，明天别迟到”」）。"""
-    return re.search(JOT, _QUOTED.sub(" ", text)) is not None
+    """要不要另问一次他叫没叫助手记什么（_orders）。"""
+    return bool(_orders(text))
 
 
 # 叫它记的那几个字：前面的「麻烦你帮我」、后面的「一下」「吧」一起。weak：光看这几个字分不出是不是叫它记的（「钱在建行存着」「小王备注名叫阿强」），
@@ -970,6 +996,16 @@ _KINDLY = re.compile(rf"\A[\W_]*+(?:(?:{_MANNERS})[\W_]*+)+", re.I)             
 _THANKS = re.compile(rf"(?<![\s说道声句写喊问你是为叫成码号=：:])(?<!\bis)\s{{0,3}}(?:{_MANNERS})$", re.I)     # 一件的末尾带着的；「暗号是谢谢」不算
 _HOLD = re.compile(r"(?:麻烦|请|你|您|[帮给替]我|再|也|\s){0,6}把(?=.)")                    # 「把车停 B2 记一下」
 _EDGE = " \t\r\u3000:：,，、"
+# 照他原话记的一句，开头只是引出它的、只是指着它的字：「对了，」「两件事：」「东西吗？」「这个：」。「这个月」「还有三天」不是
+_OPENING = re.compile(r"(?:(?:另外(?![一两几的])|对了|顺带|顺便)[\s，,：:、。]*+|"
+                      r"(?:还有|点|(?:[这那]|[一两二三四五几0-9]{1,2})?(?:个|条|点|件)?(?:东西|事情|事儿?)|[这那][个条件些]|个|如下|以下|内容)[吗呢吧啊是]?(?:\s*[，,：:、。；;？?！!]+\s*|\s+|$))++")
+_THAT_ONE = re.compile(r"^([\u4e00-\u9fff]{1,8}?)的?[这那][条个件]事?(?=[\s，,：:])")             # 「停车那条：」
+
+
+def opened(line: str) -> str:
+    """照他原话记的一句（一截），去掉开头只是引出它的字（_OPENING）；「停车那条：换到 C4」里只去掉「那条」：说的是什么要留着。"""
+    m = _OPENING.match(line)
+    return _THAT_ONE.sub(r"\1", line[m.end():] if m else line, count=1).strip(_EDGE)
 
 
 @dataclass(frozen=True)
@@ -1043,8 +1079,14 @@ def missed(text: str, some: list[Part]) -> bool:
     body = [n for n, p in enumerate(some) if not p.told and (core(said(n)) or re.search("[0-9]", said(n)))]
     if any(_TAKEN_BACK.match(said(n)) for n, p in enumerate(some) if not p.told):
         return False
+    all_, orders = [m.start() for m in re.finditer(JOT, text)], _orders(text)
+
+    def within(at: list[int], p: Part) -> bool:                             # at 从小到大，有没有一个在这一段里
+        return bisect_left(at, p.a) < bisect_left(at, p.b)
     for n, p in enumerate(some):
         if not p.told or _KINDLY.fullmatch(said(n)) or re.match("要(?!记)|要.*吗", said(n)):
+            continue
+        if within(all_, p) and not within(orders, p):                       # 「你记一下了吗」：不是在叫它记
             continue
         if n and not some[n - 1].told and some[n - 1].b == p.a and not _ENDS.match(text, p.a - 1) and _NOT_HIM.search(said(n - 1)):
             continue
@@ -1105,6 +1147,71 @@ def as_written(text: str) -> bool:
 def declines(text: str) -> bool:
     """问了他，他整句只是说不（「不用了」「算了」「还没」）。"""
     return not _asking(text) and _all(_NAY, text)
+
+
+# ───────────── 问了他要撤的是哪一条，他答的（correct.py 里记住的事那一半）─────────────
+
+_STAY = re.compile("(?:都|全部?|还是|先|就){0,3}(?:留着|留下|保留|别[删撤动]|不[删撤动]|不用[删撤动])[着了吧啊呀]{0,3}")
+_ALL_OF = re.compile("都|全部?|[两二三四五六七八九十]条|(?<![a-z])(?:both|all)(?![a-z])", re.I)
+_NTH = re.compile("第?([一二三四五六七八九十]|[0-9]{1,2})[条个句件]|(最后|头|前面|后面)[那一]?[一]?[条个句件]")
+_POINTING = re.compile("(?:就|是|我?说的|应该|指的)++")            # 「要花生那条」：可能是要留着，不算
+
+
+def picks(text: str, lines: list[str]) -> list[int] | None:
+    """问了他要撤的是哪一条（lines，照问他的次序）：他整句只是在指其中的几条（「花生那条」「第一条」「都不要了」；只问了一条的，「对」也是），是第几条（从 0 数）。
+    说留着、不用了的：空的。说的是别的、认不准是哪一条的（两条都有「过敏」）：None。整句每个字都要有着落，剩一个字就不算。"""
+    if _asking(text):
+        return None
+    if declines(text) or _all(_STAY, text):
+        return []
+    if agrees(text):
+        return [0] if len(lines) == 1 else None
+    out, norms = [], [phrase.norm(x) for x in lines]
+    for c in re.split(r"[，。；！、,;!\n]|\.(?=\s|$)|[和跟](?=[^，。；！,;!\n]{1,20}[这那][条句个件])", text):
+        x = phrase.norm(c).strip(_MILDLY)
+        if not x or _KINDLY.fullmatch(x) or _YES.fullmatch(x):
+            continue
+        said = [m.span() for line in norms for m in [*re.finditer("[\u4e00-\u9fff](?=的?[这那][条句个件])", x)] if m[0] in line and core(m[0])]
+        said += [(a, b) for line in norms for a, b in phrase.commons(x, line) if core(x[a:b])]
+        nth = [m for m in _NTH.finditer(x) if not any(a <= m.start() < b for a, b in said)]
+        left = _without(x, [*said, *(m.span() for m in nth)])
+        for p in (_DROP, _WRONG, _ALL_OF, _ENTRY, _POINTING):
+            left = p.sub(lambda m: " " * len(m[0]), left)
+        if re.sub(r"[\W_]+", "", left):
+            return None
+        if said:
+            words = {x[a:b] for a, b in said}
+            like = [n for n, line in enumerate(norms) if all(w in line for w in words)]
+        elif nth:
+            like = [_nth(m, len(lines)) for m in nth]
+        elif _ALL_OF.search(x):
+            return [*range(len(lines))]
+        else:
+            return None                                                              # 「那条」「不要了」：没说是哪一条
+        if len(like) != max(1, len(nth)) or not all(0 <= n < len(lines) for n in like):
+            return None
+        out += like
+    return sorted(set(out)) or None
+
+
+def _nth(m: re.Match, count: int) -> int:
+    return {"最后": count - 1, "后面": count - 1}.get(m[2], 0) if m[2] else int(phrase.number(m[1]) or 0) - 1
+
+
+def restores(text: str) -> bool:
+    """说的是撤回、改回去（换掉的旧的一条要回来），不是不要了。"""
+    return re.search("撤[销回]|改回|换回|还原|恢复|(?<![a-z])(?:undo|revert)(?![a-z])", text, re.I) is not None
+
+
+# ───────────── 一句吩咐是不是以后都这样（remember.py）─────────────
+
+_ALWAYS = re.compile("(?<![点分半钟刻天周月号日午晚晨夜])以后(?!再)|从今(?:以后|往后|天?起|后|天开始)|(?<![首成国])都(?![柏会市城江匀灵])|每[次天周月年晚早个回逢]|一律|平时|平常|凡是|所有|全部|统统|一直|永远|"
+                     "总是|只要|(?<![a-z])(?:always|every|everyday|from now on|whenever|any ?time|never)(?![a-z])", re.I)
+
+
+def always(text: str) -> bool:
+    """他这句话里有没有「以后、都、每次、每天」这样的字。「晚上十点以后」的「以后」不算。"""
+    return _ALWAYS.search(text) is not None
 
 
 _REPEATED = re.compile(r"每[^，,。；;！!?？\n]{0,12}|(?i:\bevery\b[^,.;!?\n]{0,20})")
@@ -1208,24 +1315,6 @@ def tells(text: str) -> bool:
                for m in re.finditer("([^，。；！？,;!?\n]+)([，。；！？,;!?\n]?)", text))
 
 
-_NOT_YET = re.compile(f"{_UNSETTLED}|{_SHOULD.pattern}|没|别(?![人的处])|不|想|要|会(?!议)|明[天早晚]|后天|下周|待会|等会|以前|从前|原来|本来|之前|曾经")
-
-
-def happened(text: str, new: str, old: str) -> bool:
-    """他（text）说的新的样子（new，和记着的 old 不一样的那几个字）现在已经这样了：说它的那一小句里没有「打算、没、别、明天、以前」这样的字（new 里自己带着的不算：
-    「对花生不过敏」），整句话里没有「要是」。"""
-    t, now = phrase.norm(text), phrase.norm(new)
-    more = {c for c in now if c.isalnum()} - set(phrase.norm(old))
-    return not re.search(_MIGHT, t) and not any(m[0] not in now for c in re.split(r"[,.;!?\n]", t) if not more or more & set(c) for m in _NOT_YET.finditer(c))
-
-
-def settled(text: str, new: str, old: str) -> bool:
-    """问了他新的样子（new）是不是现在就这样了，他答的（text）是不是说已经这样了：「挪过去了」是，「还没，明天挪」不是；他说了新的地方的
-    （「没有，停 D1 了」），看说它的那一小句（happened）。"""
-    more = {c for c in phrase.norm(new) if c.isalnum()} - set(phrase.norm(old))
-    return happened(text, new, old) and (bool(more & set(phrase.norm(text))) or not _NOT_YET.search(phrase.norm(text)))
-
-
 # ───────────── 说的是谁（remember.py）─────────────
 
 SOMEONE = re.compile(r"(?<![其吉])(?:他|她|它)们?(?![人乡])|那个?人|对方|(?<![a-z])(?:he|she|they|him|her|them|his|hers|their)(?![a-z])", re.I)       # 单独拿出来，不知道是谁
@@ -1242,6 +1331,64 @@ _HEARSAY = re.compile("有人|听说|据说|大家|别人|人家|记得|告诉|[
 _PLACE = re.compile("公司|单位|学校|办公室|家里|医院|店里|酒店")
 _I = re.compile("我|咱|(?<![a-z])(?:i|my|me|mine|we|our|ours)(?![a-z])", re.I)
 _KIN = re.compile(f"(?:(?:我|咱)们?的?|(?<![a-z])(?:my|our) )(?=[哥姐弟妹]|{PEOPLE.pattern})", re.I)               # 「我姐」：说的不是他自己
+
+
+# 「帮我妈记一下」「替我老公的妈妈记一下」：最后一个称呼前面，是替谁记
+_FOR_THEM = re.compile(f"[把给帮替为](?:[我咱]们?家?的?)?(?:{PEOPLE.pattern}|{SOMEONE.pattern}|[大小老二三四表堂女男爸妈姑爷奶的])*+$", re.I)
+_BY_OTHERS = re.compile(f"(?:{PEOPLE.pattern}|{SOMEONE.pattern})(?:刚才|刚|已经|正|在|就|也|又|还|会|来|昨天|今天|当时|说)*+"
+                        "(?:[帮给替](?:我|他|她)们?|[让叫要催请求](?:我|他|她)们?)?(?:先|快|赶紧|也)?$", re.I)          # 「记一下」前面：是别的人在记、别的人叫他记
+_NOT_REALLY = re.compile(r"([\u4e00-\u9fff])不\1|不是(?!说)(?=[^，。,；;！!？?\n]{1,30}是)|有没有|不过(?=[\s，,]|[^敏期])|不对(?=\s*(?:[，。！!？?,.；;、]|[了的吧啊呀哦]|$))|不(?:错|但|仅|光|只|管|论|少(?!吃)|好意思|久|远|得不|小心)|没(?:事|问题|错|多久|想到)|对不起|差不多|说不定|(?<![a-z])not (?:only|bad)(?![a-z])", re.I)
+
+
+def denied(text: str) -> bool:
+    """这一小句里有没有说「不、没」（「对花生不过敏」「车没停 C4」「isn't」）。「不过」「不错」「是不是」「没多久」、说哪一条「不对」的不算，「不是花生是虾」说的是虾，也不算。"""
+    return _NOT.search(_NOT_REALLY.sub(" ", text)) is not None
+
+
+def clauses_at(text: str) -> list[tuple[int, int]]:
+    """他的话里的一小句一小句，各从哪到哪。"""
+    at = [0, *(m.end() for m in _ENDS.finditer(text)), len(text)]
+    return [(a, b) for a, b in zip(at, at[1:]) if text[a:b].strip()]
+
+
+def clauses_of(line: str, text: str) -> list[list[tuple[int, int]]]:
+    """他的话（text）里说这一句（line）的那一小句（从哪到哪）：有它的字、词、数最多的（一个英文词、一个三位以上的数，顶两个字），至少两个字，或者整句都在里面的；一样多的都算。这一句里还有别的字在同一整句的另几小句里的（「佟芷兮不是对花生过敏，
+    是对虾」→「佟芷兮对虾过敏」），那几小句跟在后面。没有的：空的。"""
+    mine, all_ = _marks(line), [(k, _marks(text[slice(*k)])) for k in clauses_at(text)]
+    same = [2 * (phrase.flat(line) in phrase.flat(text[slice(*k)])) + sum(2 if x.isascii() and (len(x) > 2 or x.isalpha()) else 1 for x in m & mine) for k, m in all_]
+    most, ends, near_, more = max(same, default=0), [m.end() for m in _FULL.finditer(text)], {}, {}
+    for k, m in all_:
+        near_.setdefault(bisect_right(ends, k[0]), []).append((k, m))
+
+    def rest(at: int, left: frozenset[str]) -> list[tuple[int, int]]:           # 同一整句（第 at 句）里有剩下这几个字的
+        if (at, left) not in more:
+            more[at, left] = [k for k, m in near_[at] if left & m]
+        return more[at, left]
+    return [[k, *rest(bisect_right(ends, k[0]), frozenset(mine - m))] for (k, m), n in zip(all_, same) if n == most > 1]
+
+
+def sentence(text: str, a: int) -> tuple[int, int]:
+    """第 a 个字在哪一整句里（从哪到哪）。"""
+    at = [0, *(m.end() for m in _FULL.finditer(text)), len(text)]
+    return next((x, y) for x, y in zip(at, at[1:]) if x <= a < y)
+
+
+def persons(text: str, names: set[str]) -> list[tuple[int, str]]:
+    """一句里说到的别的人：在第几个字，是谁（kin 写成一种）；称呼和认得的人名（names）。"""
+    low, out = text.lower(), {m.start(): m[0] for m in PEOPLE.finditer(text)}
+    for n in sorted(map(str.lower, names), key=len):                       # 长的盖住短的
+        out |= {m.start(): m[0] for m in re.finditer(rf"(?<![a-z]){re.escape(n)}(?![a-z])" if n.isascii() else re.escape(n), low)}
+    return [(at, kin(w)) for at, w in sorted(out.items())]
+
+
+_KINS = {"妈": "母亲|老妈|妈|mum|mom|mother", "爸": "父亲|老爸|老爹|爸|爹|dad|father", "老婆": "老婆|妻子|太太|媳妇|wife", "老公": "老公|丈夫|husband", "哥": "哥|大哥", "姐": "姐|大姐"}
+
+
+def kin(who: str) -> str:
+    """同一个人的几种叫法写成一种：「我妈」「妈妈」「母亲」都是「妈」。认不得的照原样。"""
+    x = re.sub(r"^(?:(?:我|咱)们?的?|(?:my|our)\s*)|的$", "", who.lower())
+    x = re.sub(r"^([\u4e00-\u9fff])\1$", r"\1", x)
+    return next((k for k, v in _KINS.items() if re.fullmatch(v, x)), x)
 
 
 def himself(text: str) -> bool:

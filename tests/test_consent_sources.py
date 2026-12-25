@@ -30,6 +30,7 @@ from local_helper.projections.gateway_codes import TURN
 from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, cli, consent, errands, heartbeat, ledger, memory, memos, steps
 from local_helper.secretary.client import ApiError
 from local_helper.secretary.heartbeat import TEMPLATE
+from local_helper.secretary.plain import undated
 
 SAID, WORD = "我在和青栎公司谈跳槽，别告诉别人", "跳槽"
 QUIETLY = "我在和青栎公司谈跳槽，这事只有天知地知"          # 三道词都认不出，要问本机模型
@@ -1430,7 +1431,7 @@ def test_a_new_line_that_borrows_from_a_held_one(lh, env, said, line, held):    
     p = head(env, conv, 1)
     assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
     seen_all(lh, env)
-    [e] = [e for e in memory_heads(env) if e["line"] == line]
+    [e] = [e for e in memory_heads(env) if undated(e["line"]) == line]
     assert [conv, 1] in e["seen"]["turns"] and len(e["seen"]["turns"]) == (2 if held else 1)
     p = asked(lh, env, c, "下周三", facts=[e["id"]])
     assert (e["id"] in p["memory"]["left"], p["memory"]["facts"]) == (held, [] if held else [e["id"]])

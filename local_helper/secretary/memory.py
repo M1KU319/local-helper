@@ -1001,8 +1001,8 @@ def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dic
 # ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
 
 def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
-         check=None, seen: str | None = None, more: set[consent.Source] = frozenset()) -> tuple[dict, dict | None]:
-    """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（这一句等于没说过）。已经不在用的原样返回。
+         check=None, seen: str | None = None, more: set[consent.Source] = frozenset(), back: bool = True) -> tuple[dict, dict | None]:
+    """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（back，这一句等于没说过）；对话里说不要了的，不回来。已经不在用的原样返回。
     cause：App 里点的 {by: undo, device_id}，对话里说的 {by: said, 对话、轮次、那句话}；where：更正记录里写在哪改的。
     check(conn)：写以前（拿着收件的锁）再认一遍，它自己抛错（对话里说的：那个对话这时被删了，抛 gateway.Erased）。
     seen：App 里点的，他看到的那一句，和现在的不一样：不写，抛 Changed（同 edit）。对话里说的没有这一样（本机模型刚从现在的几条里认的）。more：原因是本机模型摘的，里面有哪几样的字（correct.Fix._beside），这一条的出处加上它们。
@@ -1017,10 +1017,10 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
             if seen not in (None, e["line"]):
                 raise Changed(e)
             t = ledger.now_ms()
-            back = [o for o in heads(conn, (kind,)) if o["status"] == "replaced" and o["replaced_by"] == mid]
+            old = [o for o in heads(conn, (kind,)) if back and o["status"] == "replaced" and o["replaced_by"] == mid]
             recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more)]
-            recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t) for o in back]
-            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in back]},
+            recs += [version(o, {"status": "active", "replaced_by": None}, {**cause, "entry": mid}, t) for o in old]
+            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in old]},
                                       reason)
             if check is not None:
                 check(conn)

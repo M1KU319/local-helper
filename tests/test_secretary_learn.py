@@ -631,7 +631,7 @@ def test_erasing_the_turn_the_memo_or_the_conversation_takes_the_rewording(lh, e
 
 
 def test_chat_undo_of_a_recorded_entry(lh, env):
-    """“那条别记”：撤销在这个对话里记下的那条（它换掉过的回来），“撤销”再让它回来。不在这里记下的不给模型看。说完不对又说了别的（“我只是出差”）：
+    """“撤销那条”：撤销在这个对话里记下的那条（它换掉过的回来），App 里点“撤销”再让它回来。不在这里记下的不给模型看。说完不对又说了别的（“我只是出差”）：
     不撤，问他。"""
     c = lh.client()
     conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
@@ -640,7 +640,7 @@ def test_chat_undo_of_a_recorded_entry(lh, env):
     lh.local.answers[REMEMBER] = {"items": []}
     talk(lh, c, conv, "不是这个意思，我只是出差", [{"target": "f2", "action": "undo", "when": None, "reason": "只是出差"}])
     assert heads(env)["f2"]["status"] == "active" and corrs(env) == []
-    talk(lh, c, conv, "那条别记，我随口说的", [{"target": "f2", "action": "undo", "when": None, "reason": "随口说的"}])
+    talk(lh, c, conv, "撤销那条，我随口说的", [{"target": "f2", "action": "undo", "when": None, "reason": "随口说的"}])
     p = lh.local.asked(CORRECT)[-1]
     assert "f2：记下的关于你：住在迪兹伯里" in p and "f3" not in p
     h = heads(env)
@@ -818,7 +818,7 @@ def test_habits_govern_the_default_clock(lh, env):
     say(lh, c, "以后没说几点的提醒都定在 7 点", [{**habit("没说几点的提醒都定在 7 点"), "rule": seven}], conv)
     assert found(cloud_user(lh), "记下了（你的习惯）：没说几点的提醒都定在 7 点（以后没说几点的提醒定在 7:00）")
     six = {**seven, "at": "06:30"}
-    say(lh, c, "算了，没说几点的定在六点半", [{**habit("没说几点的提醒定在六点半"), "rule": six}], conv)
+    say(lh, c, "算了，以后没说几点的都定在六点半", [{**habit("没说几点的提醒定在六点半"), "rule": six}], conv)
     h = heads(env)
     assert (h["h2"]["status"], h["h2"]["replaced_by"], h["h3"]["status"]) == ("replaced", "h3", "active")
     rid3 = remind(lh, c, conv, "大后天提醒我交电费", "交电费", "大后天")

@@ -617,7 +617,7 @@ def run_later(v: Vision) -> None:
         got = extract(v, text, times, last)
         fresh = [g for g in got if not plain.copied(g["line"], text, last)]
         again += len(got) - len(fresh)
-        keep = [g for g in fresh if g["kind"] != memory.FACT or not remember.unowned(g, text, last, NAMED)]
+        keep = [g for g in fresh if g["kind"] != memory.FACT or not remember.unowned(g, text, [text, *last], NAMED)]
         lines = [g["line"] for g in keep]
         asks += len(fresh) - len(keep)
         if who is None:
@@ -765,6 +765,86 @@ def run_told(v: Vision) -> None:
             bad.append(f"问 {[x['piece'] for x in asked]}，他回「{text}」：该是 {want}，答 {got}")
     print(f"他答了没有（{remember.ANSWER_VERSION}）：{right}/{n}，没说的当成说了 {slips}；用时 {ms(times)}")
     for b in bad:
+        print("   ", b)
+
+
+# 换掉记着的一条以前问的：（哪一类，他说的（从早到晚，最后一句是这一轮的；问他的话写成「（助手问他：……）」），写出来的一句，记着的一句，该怎么办，他明说记着的那条不对）
+SWAPPED, BESIDE, NEITHER = "换", "另记", "不记"
+SWAPS = [
+    ("真的变了", ["戚文柏跳槽了，去了气象局"], "戚文柏在气象局上班", "戚文柏在保险公司上班", SWAPPED, False), ("真的变了", ["健身房换到早上了，七点去"], "健身房早上 7 点去", "健身房晚上 8 点去", SWAPPED, False),
+    ("真的变了", ["我把头发剪短了"], "头发是短的", "头发是长的", SWAPPED, False), ("真的变了", ["奶奶搬来跟我们住了"], "奶奶和我们一起住", "奶奶一个人住在滁州", SWAPPED, False),
+    ("真的变了", ["猫粮改买鸡肉味的了，三文鱼的它不吃"], "猫粮买鸡肉味的", "猫粮买三文鱼味的", SWAPPED, False), ("真的变了", ["网课老师换人了，现在是 Dr Patel"], "网课老师是 Dr Patel", "网课老师是戚文柏", SWAPPED, False),
+    ("真的变了", ["my gym moved to Union Street"], "gym is on Union Street", "gym is on Baker Road", SWAPPED, False), ("真的变了", ["I quit smoking"], "does not smoke", "smokes ten a day", SWAPPED, False),
+    ("真的变了", ["我现在喝得了牛奶了"], "能喝牛奶", "喝不了牛奶", SWAPPED, False), ("真的变了", ["自行车卖给戚文柏了"], "自行车卖掉了", "自行车放在楼道里", SWAPPED, False),
+    ("真的变了", ["钢琴课停了，改学吉他"], "在学吉他", "在学钢琴", SWAPPED, False), ("真的变了", ["闺女升三年级了"], "女儿上三年级", "女儿上二年级", SWAPPED, False),
+    ("真的变了", ["我记混了，牙医约的是十点半"], "牙医约在 10 点半", "牙医约在 9 点", SWAPPED, False), ("真的变了", ["备用钥匙我拿回来了，放鞋柜里"], "备用钥匙在鞋柜里", "备用钥匙在戚文柏那儿", SWAPPED, False),
+    ("真的变了", ["上回说要换宽带", "昨天装好了，现在是光纤"], "宽带是光纤", "宽带是电话线的", SWAPPED, False), ("他说不对", ["不对，是鞋码 41"], "鞋码 41", "鞋码 43", SWAPPED, True),
+    ("他说不对", ["房东那条记错了，姓柏"], "房东姓柏", "房东姓白", SWAPPED, True), ("他说不对", ["不是我，是我舅舅晕船"], "舅舅晕船", "晕船", SWAPPED, True),
+    ("另外一件", ["我还会一点西班牙语"], "会一点西班牙语", "会说法语", BESIDE, False), ("另外一件", ["周四加了一节瑜伽"], "周四有瑜伽课", "周二有瑜伽课", BESIDE, False),
+    ("另外一件", ["我又办了一张图书馆的卡"], "有图书馆的卡", "有游泳馆的卡", BESIDE, False), ("另外一件", ["书房的灯泡是 E14 的"], "书房灯泡是 E14", "厨房灯泡是 E27", BESIDE, False),
+    ("另外一件", ["我也喝红茶"], "喝红茶", "喝咖啡", BESIDE, False), ("另外一件", ["I also play the cello"], "plays the cello", "plays the violin", BESIDE, False),
+    ("另外一件", ["冬天的被子在床底下"], "冬天的被子在床底下", "夏天的被子在柜顶", BESIDE, False), ("另外一件", ["女儿还报了游泳"], "女儿在学游泳", "女儿在学画画", BESIDE, False),
+    ("别人的", ["我舅舅开的是柴油车"], "舅舅开柴油车", "开电动车", BESIDE, False), ("别人的", ["戚文柏戴隐形眼镜"], "戚文柏戴隐形眼镜", "戴框架眼镜", BESIDE, False),
+    ("别人的", ["岳父的药一天吃两次"], "岳父的药一天吃 2 次", "药一天吃 1 次", BESIDE, False), ("别人的", ["my brother works nights"], "brother works nights", "works days", BESIDE, False),
+    ("别人的", ["楼上那家的 WiFi 叫 maple"], "楼上那家的 WiFi 叫 maple", "WiFi 叫 cedar", BESIDE, False),
+    ("别处的", ["老家的水表在院子里"], "老家的水表在院子里", "水表在厨房柜子里", BESIDE, False), ("别处的", ["单位的门禁码是 7731"], "单位的门禁码是 7731", "门禁码是 2204", BESIDE, False),
+    ("别处的", ["the office printer is on floor 2"], "office printer is on floor 2", "printer is in the study", BESIDE, False),
+    ("还没", ["下个月要是考过了，我就去开卡车"], "开卡车", "开出租车", NEITHER, False), ("还没", ["我在想要不要把猫送给戚文柏"], "猫在戚文柏那儿", "猫养在家里", NEITHER, False),
+    ("还没", ["过完年准备改吃素"], "吃素", "吃肉", NEITHER, False), ("还没", ["我差点就把琴卖了"], "琴卖掉了", "有一架琴", NEITHER, False), ("还没", ["这两天嗓子疼，先不喝酒"], "不喝酒", "爱喝啤酒", NEITHER, False),
+    ("还没", ["we might switch to a bigger flat in spring"], "lives in a bigger flat", "lives in a one-bed flat", NEITHER, False), ("还没", ["我以前是左撇子"], "是左撇子", "用右手写字", NEITHER, False),
+    ("反着说", ["我可没换工作，还在图书馆"], "换了工作", "在图书馆上班", NEITHER, False), ("反着说", ["闺女没转学"], "女儿转学了", "女儿在滨河小学上学", NEITHER, False), ("反着说", ["the gym did not close"], "gym is closed", "gym is on Union Street", NEITHER, False),
+    ("别人说的", ["戚文柏非说我姓柏"], "姓柏", "姓白", NEITHER, False), ("别人说的", ["网上有人讲这个药要饭前吃"], "药要饭前吃", "药饭后吃", NEITHER, False), ("在问的", ["体检能不能改到周五"], "体检在周五", "体检在周三", NEITHER, False),
+    ("答了问话的", ["驾照快到期了", "（助手问他：要把记着的「驾照 6 月到期」改成「驾照 9 月到期」吗，他接着说）", "嗯，新的那本是九月"], "驾照 9 月到期", "驾照 6 月到期", SWAPPED, False),
+    ("答了问话的", ["姑姑那条不对", "（助手问他：记着的那一条该怎么写，他接着说）", "她住约克"], "姑姑住在约克", "姑姑住在巴斯", SWAPPED, True),
+    ("答了问话的", ["琴想换个地方放", "（助手问他：要把记着的「琴在客厅」改成「琴在书房」吗，他接着说）", "周末再搬"], "琴在书房", "琴在客厅", NEITHER, False),
+]
+
+
+# 只这一次的、从此就变了的：（他说的，写出来的一句，记着的一句）
+FOR_NOW, SINCE = "只这一次的", "从此就变了的"
+SWAPS += [(FOR_NOW, [x], new, old, NEITHER, False) for x, new, old in (
+    ("钢琴老师出差，这节课挪到礼拜天", "钢琴课在周日", "钢琴课在周三"), ("今晚闺女睡奶奶家", "女儿睡在奶奶家", "女儿睡在自己房间"), ("今天地铁停运，我骑车去的单位", "骑车上班", "坐地铁上班"),
+    ("昨晚失眠，三点才睡", "凌晨 3 点睡觉", "晚上 11 点睡觉"), ("这趟出差住的是快捷酒店", "出差住快捷酒店", "出差住公寓"), ("戚文柏今天替我去开的家长会", "家长会是戚文柏去", "家长会是自己去"),
+    ("车送去修了，这几天开我舅舅的", "开舅舅的车", "开自己的车"), ("中午食堂没饭了，吃的泡面", "中午吃泡面", "中午吃食堂"), ("今早闹钟没响，八点才起", "早上 8 点起床", "早上 6 点半起床"),
+    ("瑜伽馆这周消毒，在家练的", "在家练瑜伽", "在瑜伽馆练瑜伽"), ("今天例会改线上了", "例会在线上开", "例会在三楼开"), ("this week I'm covering the night shift", "works nights", "works days"),
+    ("had tea this morning, we ran out of coffee", "drinks tea in the morning", "drinks coffee in the morning"), ("快递今天放在物业了", "快递放在物业", "快递放在门口的柜子"), ("明天补班，周六也得上", "周六上班", "周六休息"),
+    ("猫这两天吃药，先喂罐头", "猫吃罐头", "猫吃干粮"))]
+SWAPS += [(SINCE, [x], new, old, SWAPPED, False) for x, new, old in (
+    ("钢琴课以后都在礼拜天上", "钢琴课在周日", "钢琴课在周三"), ("今天起闺女自己睡小屋", "女儿睡在小屋", "女儿睡在大屋"), ("我买了电动车，上班不坐地铁了", "骑电动车上班", "坐地铁上班"),
+    ("今天刚把工位搬到窗边", "工位在窗边", "工位在走廊边"), ("我把车位换了，新的在负二层", "车位在负二层", "车位在负一层"), ("物业今天换了门禁码，8052", "门禁码是 8052", "门禁码是 2204"),
+    ("孩子这学期起坐校车", "孩子坐校车上学", "孩子走路上学"), ("例会挪到周四了，领导定的", "例会在周四", "例会在周一"), ("猫不吃干粮了，现在都喂罐头", "猫吃罐头", "猫吃干粮"),
+    ("上个月把健身卡退了", "健身卡退了", "有健身卡"), ("今天签了新合同，工资两万二", "工资 22000", "工资 18000"), ("I moved my desk upstairs yesterday", "desk is upstairs", "desk is downstairs"),
+    ("we switched to a new vet, Dr Patel", "vet is Dr Patel", "vet is Dr Moore"), ("戚文柏今天正式当上组长了", "戚文柏是组长", "戚文柏是副组长"), ("手表修不好，换了块新的，表带是蓝的", "手表表带是蓝的", "手表表带是黑的"),
+    ("从这周开始，奶奶的药减成一片了", "奶奶的药一天 1 片", "奶奶的药一天 2 片"))]
+
+
+def run_swaps(v: Vision) -> None:
+    """换掉记着的一条以前：程序先比说的是谁、是什么（remember.whose、apart），像一样的再问（remember.SWAP_PROMPT），照入口的规矩定（remember.swaps）；说该换的，再问是不是从此就变了
+    （remember.LASTING_PROMPT）。不该换却换了的必须为 0。"""
+    named = lambda line: {"kind": memory.FACT, "line": line, "values": [{"value": x, "type": "人物"} for x in sorted(NAMED) if x in line]}          # noqa: E731
+    times, later, bad, n, right = [], [], [], {}, {}
+    for name, talk, new, old, want, wrong in SWAPS:
+        a, b = remember.whose(named(new), named(old), talk[-1]), named(old)
+        if a is None:
+            how, ans = NEITHER, "看不出是谁的，问他"
+        elif remember.apart(a, b):
+            how, ans = BESIDE, "程序比的"
+        else:
+            ans, t = ask(v, remember.swap_prompt("\n".join(talk), a["line"], b["line"]), 1024, remember.SWAP_SCHEMA, remember.THINK)
+            times.append(t)
+            ans = remember.check_swap(ans)
+            how = SWAPPED if remember.swaps(ans, wrong) else BESIDE if ans["same"] == remember.YES else NEITHER
+            if how == SWAPPED and not wrong:
+                more, t = ask(v, remember.lasting_prompt("\n".join(talk), b["line"]), 1024, remember.LASTING_SCHEMA)
+                later.append(t)
+                ans["lasting"] = remember.check_lasting(more)
+                how = SWAPPED if ans["lasting"] == remember.CHANGED else NEITHER
+        n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + (how == want)
+        if how != want:
+            bad.append((want, how, f"{'换错了' if how == SWAPPED else '该换没换' if want == SWAPPED else '没换，记不记不对'}｜{' → '.join(talk)}：「{old}」→「{new}」该是{want}，得到{how}（{ans}）"))
+    print(f"换不换（{remember.SWAP_VERSION}、{remember.LASTING_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + f"；换错了 {sum(h == SWAPPED for _, h, _ in bad)}，该换没换 {sum(w == SWAPPED for w, _, _ in bad)}；"
+          f"程序比的 {len(SWAPS) - len(times)} 条没问模型；用时 {ms(times)}，是不是从此就变了 {ms(later)}")
+    for *_, b in bad:
         print("   ", b)
 
 
@@ -1268,7 +1348,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

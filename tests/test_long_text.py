@@ -66,7 +66,7 @@ def go_round() -> None:
     orders.run("改时间 例会；句：以后周二的例会改到四点；四点；哪次：周二")
     orders.run("取消 看牙；句：算了，看牙太贵了")
     orders.run("取消 看牙；句：算了，I still have to go to 看牙")
-    plain.others("Al 明天来", {"Al"}), plain.owner("手机号是 077", "手机号", "她的手机号是 077", set())
+    plain.others("Al 明天来", {"Al"}), plain.persons("Al 和我妈明天来", {"Al", "苏念安"}), plain.owner("手机号是 077", "手机号", "她的手机号是 077", set())
 
 
 def test_every_pattern_put_together_on_the_spot_answers_at_once(monkeypatch):
@@ -95,14 +95,16 @@ def noting(text: str) -> None:
 
 
 def answering(text: str) -> None:
-    """问了他，他答了这一句：是不是答应、是不是说不用、说的是不是他自己、光是一个号、是不是已经这样了，后面要不要写哪天说的。"""
+    """问了他，他答了这一句：是不是答应、是不是说不用、说的是不是他自己、光是一个号、指的是哪一条、是不是以后都这样，后面要不要写哪天说的。"""
     remember.answer_prompt([{"lack": remember.SHORTER, "piece": text}], text)
-    plain.agrees(text), plain.as_written(text), plain.declines(text), plain.myself(text), plain.bare_value(text), plain.settled(text, "车停在 C4", "车停在 B2")
+    plain.agrees(text), plain.as_written(text), plain.declines(text), plain.myself(text), plain.bare_value(text), plain.always(text), plain.restores(text), plain.picks(text, ["车停在 B2", text])
     for one, more in ((text, "看牙"), ("看牙", text)):
         plain.copied(one, more, [text]), plain.borrowed(one, more, text), plain.owner(one, one, more, {"看牙", "Al"}), plain.others(one, {"Al"}), plain.himself(one)
+        plain.inside(one, more), plain.clauses_of(one, more)
     plain.others(text + " al", {"al"}), plain.owner("x", text, "她" + text, set()), plain.owner("x", "车", "她" + text, set())
     remember._rest(text, [text]), remember._rest(text, ["看牙"]), remember.unowned({"line": text, "values": []}, text, [text], {"Al"})
-    plain.missed(text, plain.parts(text)), plain.undated(plain.dated(text, NOW.date())), plain.near(text, "看牙"), plain.near("看牙", text)
+    remember.swap_prompt(text, text, "车停在 B2"), remember.lasting_prompt(text, text), remember.led(text), remember.his(text), remember._name(text, None), remember._name("密码 " + "".join(text.split()), []), remember.apart(*({"line": x, "values": [{"value": "Al", "type": "人物"}]} for x in (text, "车停在 B2")))
+    plain.opened(text), plain.denied(text), plain.kin(text), plain.persons(text, {"al", "看牙"}), plain.sentence(text, len(text) - 1), plain.missed(text, plain.parts(text)), plain.undated(plain.dated(text, NOW.date())), plain.near(text, "看牙"), plain.near("看牙", text)
 
 
 @pytest.mark.parametrize("run", RUNS)
