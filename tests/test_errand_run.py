@@ -162,6 +162,20 @@ def test_leaving_after_the_tool_was_started_again(sh: Tool, home: Path, fakes: F
         other.wait()
 
 
+def test_what_the_gate_sees_running(sh: Tool) -> None:
+    """他说停，关卡要认得出还在跑的：平常起的、用 exec 起的、领头的没了组里还有的都算；跑完了的不算，pid 已经是别人的了也不算。"""
+    for command in ("sleep 7321; true", "exec sleep 7322", "cd /tmp && exec sleep 7323", "sleep 7324 & true", "true"):
+        run(sh, command, wait=1)
+    other = subprocess.Popen(["/bin/sleep", "7325"], start_new_session=True)
+    rows = [r for r in sh.rows("runs.jsonl") if not (r["n"] == 4 and "code" in r)] + [{"n": 6, "id": "t6", "pid": other.pid, "command": "make", "t_ms": int(time.time() * 1000) - 3600000}]
+    (sh.d / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    p = subprocess.run([sys.executable, "-c", "import gate; print([r['n'] for r in gate.running()])"], cwd=ERRAND, env={**os.environ, "ERRAND_RUN": str(sh.d)}, capture_output=True, text=True)
+    os.killpg(next(r["pid"] for r in rows if r["n"] == 4), signal.SIGTERM)
+    other.kill()
+    other.wait()
+    assert p.stdout == "[1, 2, 3, 4]\n", p.stderr
+
+
 def test_the_folder_is_gone(sh: Tool) -> None:
     """文件夹已经彻底删除了：还在打字的那条接着跑，工具不崩；退出的时候每一条都关掉。"""
     run(sh, "for i in $(seq 1 7317); do echo $i; sleep 0.2; done", wait=1)

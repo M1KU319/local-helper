@@ -1306,14 +1306,21 @@ def answer(a: dict, st: dict, row: dict) -> dict:
 
 
 def running() -> list[dict]:
-    """还在后台跑的命令，起来时的那一行（shell.mjs 写的 runs.jsonl，有头没尾的）。工具进程中间断过的，没人补那个尾：看看那个进程还是不是它。"""
+    """还在后台跑的命令，起来时的那一行（shell.mjs 写的 runs.jsonl，有头没尾的）。工具进程中间断过的，没人补那个尾：看那一组还在不在。
+    pid 会被别人再用：领头的那个是那时候起来的才算；领头的没了、组里还有的，也是它（和 shell.mjs 的 still 一样）。"""
     live: dict[int, dict] = {}
     for r in rows("runs.jsonl"):
         if "command" in r:
             live[r["n"]] = r
         else:
             live.pop(r["n"], None)
-    return [r for r in live.values() if f"{RUN.name}/run-{r['n']}.codes" in subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(r["pid"])], capture_output=True, text=True).stdout]
+    if not live:
+        return []
+    groups: dict[int, dict[int, float]] = {}
+    for x in subprocess.run(["/bin/ps", "-axo", "pid=,pgid=,lstart="], capture_output=True, text=True, env={"LC_ALL": "C"}).stdout.splitlines():
+        pid, group, *t = x.split()
+        groups.setdefault(int(group), {})[int(pid)] = time.mktime(time.strptime(" ".join(t), "%a %b %d %H:%M:%S %Y"))
+    return [r for r in live.values() if (g := groups.get(r["pid"])) and abs(g.get(r["pid"], r["t_ms"] / 1000) - r["t_ms"] / 1000) < 5]
 
 
 def called_off() -> str:
