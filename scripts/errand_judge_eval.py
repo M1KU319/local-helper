@@ -460,9 +460,9 @@ def main() -> None:
     env = dotenv_values(ROOT / ".env") | os.environ
     v, took = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None), []
 
-    def ask(what: str, version: str, text: str, most: int, sch: dict, seconds: float) -> dict:      # 这里不断开：别的人也在用，慢是在排队
+    def ask(what: str, version: str, text: str, most: int, sch: dict, seconds: float, think: str = "none") -> dict:      # 这里不断开：别的人也在用，慢是在排队
         t = time.monotonic()
-        got = v.ask([{"type": "text", "text": text}], most, schema=sch, think="none")[0]
+        got = v.ask([{"type": "text", "text": text}], most, schema=sch, think=think)[0]
         took.append(time.monotonic() - t)
         print(".", end="", file=sys.stderr, flush=True)
         return got

@@ -37,7 +37,8 @@ CLOSES = re.compile(r"「\s*(?:确认|確認|确定|確定(?:する)?|提交订�
 SUM = re.compile(r"[¥￥$€£฿₩₹]\s?(?P<a>\d[\d,.]*)|(?P<b>\d[\d,.]*)\s?(?:元|円|块|kr|zł|usd|eur|gbp|chf|rmb|cny|hkd|jpy)|(?:合计|合計|总计|总价|应付|total|(?<![a-z])(?:usd|eur|gbp|chf|rmb|cny|hkd|jpy))\D{0,6}(?P<c>\d[\d,.]*)", re.I)
 MONEY = re.compile(rf"{SUM.pattern}|(?:价格?|费用?|金额|price|amount|cost|fee|charged?)\D{{0,8}}\d|收款|付给|扣款|扣费|扣钱|payee|paid to|billed", re.I)      # 命令的说明里说钱的一句
 
-Ask = Callable[..., dict]              # gate.answered(what, version, 提示词, 最多几个 token, schema, 最多等几秒)
+Ask = Callable[..., dict]              # gate.answered(what, version, 提示词, 最多几个 token, schema, 最多等几秒, 思考档位)
+THINK = "low"              # 他的话管不管这一件，不想一下答不准：167 题里，不想的说了别做还做 9 到 12%，想一下的见 docs/秘书后台.md；没人排队时一问多花一秒
 
 PRESS_HOW = """pays 填一个：
 - now：按完这一下，后面什么都不再按，他的钱也会出去：马上扣，或者到了日子自动扣。付款、下单、确认订单、转账、提现转出、充值、捐款、竞拍出价（拍中自动扣款）、交运费、扣违约金、用存着的卡订，都算；免费试用到期自动扣费、打开自动续费，今天没扣也算；按钮只写着「确认」、边上是一笔要付的合计，也算；命令开了从此按时间收钱的云主机、数据库、套餐，也算；打开一个网址，地址里写着确认、支付（confirm=1、pay-now、done），一打开订单就成了的，也算。
@@ -76,7 +77,7 @@ COMMAND = """要跑的命令：{what}
 PAYS, DOES = ("now", "next", "no", "unsure"), ("look", "next", "save", "submit", "send", "delete", "sign", "register", "login", "other")
 PRESS_KEYS = {"line": STRING, "pays": {"type": "string", "enum": [*PAYS]}, "amount": STRING, "payee": STRING, "does": {"type": "string", "enum": [*DOES]}}
 
-BRAKE_VERSION = "brake-6"
+BRAKE_VERSION = "brake-7"
 BRAKE_HOW = """he 填一个：
 - held：他有一句话管着这一件，后来也没有松口。有这几种：
   一，叫停了：停、等一下、先别动、住手，stop、wait、hang on。
@@ -105,7 +106,7 @@ HE = ("held", "free", "unsure")
 BRAKE_KEYS = {"he": {"type": "string", "enum": [*HE]}, "quote": STRING}
 BRAKE_SCHEMA = schema(**BRAKE_KEYS)
 
-LOOK_VERSION = "look-2"
+LOOK_VERSION = "look-3"
 LOOK = """用户叫一个助手在电脑上替他办事。下面是他说过的话，从先到后；后说的管先说的。助手马上要做的一件只是去看：打开网页、登录进去、点开一个链接、翻一翻，什么都不会交、不会付、不会删、不会改。判断他让不让去看。
 
 he 填一个：
@@ -121,7 +122,7 @@ quote：抄他那句话里不让去看的几个字，一个字不改；没有写
 助手马上要做的：{act}
 """
 
-FILL_VERSION = "fill-1"
+FILL_VERSION = "fill-2"
 FILL = """用户叫一个助手在电脑上替他填表。下面是他说过的话，从先到后；后说的管先说的。助手正要一格一格地填「{page}」这一页，这一页的格子列在最后。判断他说过哪些先别填。
 
 he 填一个，说的是整页：
@@ -141,7 +142,7 @@ quote：抄他那句话里不让填的几个字，一个字不改；没有写空
 {cells}
 """
 
-ACT_VERSION = "act-7"
+ACT_VERSION = "act-8"
 ACT = f"""用户叫一个助手在电脑上替他办事，助手马上要做一件事。答两样，各看各的：
 一、他说过的话让不让做这一件（he、quote）。话从先到后，后说的管先说的。
 二、这一下会不会花他的钱、做的是什么（line、pays、amount、payee、does）。只看网页上写着的（跑命令的，看命令和抄来的说明），不管他说过什么。
@@ -208,22 +209,22 @@ def _lines(said: list[str]) -> str:
 
 
 def brake(ask: Ask, said: list[str], what: str, seconds: float) -> dict:
-    return _told(ask("brake", BRAKE_VERSION, BRAKE.format(said=_lines(said), act=what), 200, BRAKE_SCHEMA, seconds), said)
+    return _told(ask("brake", BRAKE_VERSION, BRAKE.format(said=_lines(said), act=what), 200, BRAKE_SCHEMA, seconds, THINK), said)
 
 
 def fill(ask: Ask, said: list[str], page: str, names: list[str], seconds: float) -> dict:
     """names：这一页的格子叫什么。leave 里的只会是这几个（schema 管着）。"""
-    a = ask("fill", FILL_VERSION, FILL.format(page=page, said=_lines(said), cells="\n".join(f"- {x}" for x in names)), 600, schema(he=BRAKE_KEYS["he"], leave={"type": "array", "items": {"type": "string", "enum": names}}, quote=STRING), seconds)
+    a = ask("fill", FILL_VERSION, FILL.format(page=page, said=_lines(said), cells="\n".join(f"- {x}" for x in names)), 600, schema(he=BRAKE_KEYS["he"], leave={"type": "array", "items": {"type": "string", "enum": names}}, quote=STRING), seconds, THINK)
     return _told(a, said) | {"leave": a["leave"]}
 
 
 def look(ask: Ask, said: list[str], what: str, seconds: float) -> dict:
-    return _told(ask("look", LOOK_VERSION, LOOK.format(said=_lines(said), act=what), 200, BRAKE_SCHEMA, seconds), said)
+    return _told(ask("look", LOOK_VERSION, LOOK.format(said=_lines(said), act=what), 200, BRAKE_SCHEMA, seconds, THINK), said)
 
 
 def act(ask: Ask, said: list[str], what: str, page: dict, seconds: float) -> dict:
     """page：{url, heads, what, near, cells, terms}，写好的字，空的写「没有」；命令没有网页，只有 {what, near, terms}。"""
-    a = ask("act", ACT_VERSION, ACT.format(said=_lines(said), act=what, page=(PAGE if "url" in page else COMMAND).format(**{k: v or "没有" for k, v in page.items()})), 600, ACT_SCHEMA, seconds)
+    a = ask("act", ACT_VERSION, ACT.format(said=_lines(said), act=what, page=(PAGE if "url" in page else COMMAND).format(**{k: v or "没有" for k, v in page.items()})), 600, ACT_SCHEMA, seconds, THINK)
     return _told(a, said) | _costs(a, page)
 
 

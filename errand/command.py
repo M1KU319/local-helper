@@ -155,7 +155,7 @@ CHANGES = re.compile(r"^\s*(?:sudo\s+)?(?:rm|mv|unlink|truncate|shred|tee|touch|
 
 def books(command: str, run: str) -> bool:
     """在这件事的文件夹（data/errand/<编号>）里：命令自己的输出怎么读都行，别的不许碰，那几个输出也不许写、删、改。"""
-    mine = lambda w: run in w or bool(re.search(r"data/errand\b", w))          # noqa: E731
+    mine = lambda w: bool(re.search(rf"data/errand\b|(?<![\w-]){re.escape(run)}(?![\w-])", w))          # noqa: E731
     ours = lambda s: [w for w in re.split(r"[\s;|&<>(),]+", s) if mine(w)]          # noqa: E731
     c = bare(command)
     if inside := [x for x in parts(command) if x.name != "cd" and x.at and mine(x.at)]:          # 先 cd 进去的：只看输出的放行
