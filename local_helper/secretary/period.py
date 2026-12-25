@@ -48,10 +48,15 @@ def mark(line: str, start: date | None, over: date | None = None) -> str:
     return unmarked(line) + (f"（{day_text(start)}起）" if start else "") + (f"（{day_text(over)}起不是了）" if over else "")
 
 
+def later(line: str) -> date | None:
+    """以后的哪天起才是这样；现在就是这样了的：None。"""
+    start, _ = spans(line)
+    return start if start is not None and start > today() else None
+
+
 def coming(line: str) -> bool:
     """还没到时候：以后的哪天起才是这样。"""
-    start, _ = spans(line)
-    return start is not None and start > today()
+    return later(line) is not None
 
 
 def was(line: str, told: date, ended: date) -> str:

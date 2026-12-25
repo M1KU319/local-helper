@@ -239,11 +239,11 @@ def locked(pool: ConnectionPool) -> Iterator[Connection]:
 
 def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | None, origin: dict,
         said_in: dict | None, cause: dict, t: int, model: str | None = None, prompt: str | None = None,
-        rule: dict | None = None, hush: bool | None = None, seen: set[consent.Source] | None = None, moved_from: list[dict] | None = None) -> dict:
-    """新的一条。seen：它出自哪里；不给的照 origin 算（consent.born）。"""
+        rule: dict | None = None, hush: bool | None = None, seen: set[consent.Source] | None = None, moved_from: list[dict] | None = None, by: str | None = None) -> dict:
+    """新的一条。seen：它出自哪里；不给的照 origin 算（consent.born）。by：说好了哪天让哪一条换掉的。"""
     return ledger.record(kind, mid, {
         "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "hush": hush, "origin": origin,
-        "said_in": said_in, "moved_from": moved_from or [], "seen": consent.pack(consent.born(origin) if seen is None else seen), "status": "active", "replaced_by": None,
+        "said_in": said_in, "moved_from": moved_from or [], "seen": consent.pack(consent.born(origin) if seen is None else seen), "status": "active", "replaced_by": by,
         "removed_by": None, "cause": cause, "created_ms": t, "model": model, "prompt": prompt}, t)
 
 
@@ -256,43 +256,66 @@ def version(e: dict, changes: dict, cause: dict, t: int, more: set[consent.Sourc
     return ledger.record(e["kind"], e["id"], {**p, **changes, "seen": consent.pack(consent.told_in(e) | more), "cause": cause}, t)
 
 
-def swapped(conn: Connection, e: dict, by: str, cause: dict, t: int, ended: date | None, starts: date | None = None) -> list[dict]:
-    """这一条被 by 那一条换掉了：要写的几版。ended：哪天改掉的；None：他说记错了，从来不是这样。starts：换它的那一条那天才开始，到那天以前它照旧在用，后面写上到哪天。
-    它自己还没开始就换了：从来没有过这样；说好了到时候让它换掉的那条，改由 by 来换。"""
+def swapped(now: dict[str, dict], e: dict, by: str, cause: dict, t: int, ended: date | None, starts: date | None = None) -> list[dict]:
+    """这一条被 by 那一条换掉了：要写的几版。now：每一条现在的样子（as_now，一批里前面写的 put 进去）。ended：哪天改掉的；None：他说记错了，从来不是这样。
+    starts：换它的那一条那天才开始，到那天以前它照旧在用，后面写上到哪天。它自己还没开始就换了：从来没有过这样；说好了到时候让它换掉的那条，改由 by 来换。"""
     cause, own = {**cause, "entry": by}, period.spans(e["line"])[0]
     if own and own > period.today() and (starts is None or starts <= own):
         return [version(e, {"status": "replaced", "replaced_by": by, "ended": None}, cause, t),
-                *(r for o in swapped_by(conn, e) if o["status"] == "active" for r in swapped(conn, o, by, cause, t, period.today(), starts))]
+                *(r for o in swapped_by(now, e) if o["status"] == "active" for r in swapped(now, o, by, cause, t, period.today(), starts))]
     if starts:
         return [version(e, {"line": period.mark(e["line"], own, starts), "replaced_by": by}, cause, t)]
     return [version(e, {"status": "replaced", "replaced_by": by, "ended": ended and ended.isoformat()}, cause, t)]
 
 
-def back(e: dict, cause: dict, t: int) -> dict:
-    """换掉过的（或者说好了哪天换掉的）一条回到在用的一版。"""
-    start, over = period.spans(e["line"])
-    return version(e, {"status": "active", "replaced_by": None, "ended": None, **({"line": period.mark(e["line"], start)} if over else {})}, cause, t)
+def back(e: dict, cause: dict, t: int, over: date | None = None, by: str | None = None) -> dict:
+    """换掉过的（或者说好了哪天换掉的）一条回到在用的一版。over、by：还是说好了哪天让哪一条换掉的。"""
+    return version(e, {"status": "active", "replaced_by": by, "ended": None, "line": period.mark(e["line"], period.spans(e["line"])[0], over)}, cause, t)
 
 
-def swapped_by(conn: Connection, e: dict) -> list[dict]:
+def freed(conn: Connection, now: dict[str, dict], e: dict, cause: dict, t: int, again: bool) -> list[dict]:
+    """e 不算数了（撤销、去掉）：它说好了哪天换掉、那天还没到的几条，换掉了的（again）几条，回到没有它的样子。它自己说好了哪天让另一条换掉的，那几条到那天由另一条换；
+    它是接着换的（周三改到周四，还没到日子又改到周五），原来换它们的那一条也跟着回来了：照旧到那天由那一条换。别的不再有到哪天。"""
+    olds, out, over = [o for o in swapped_by(now, e) if again or o["status"] == "active"], [], period.spans(e["line"])[1]
+    for o in olds:
+        was = over and e["replaced_by"] and e or conn.execute(
+            "SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s AND erased_by IS NULL"
+            " AND payload->>'replaced_by' IS DISTINCT FROM %s ORDER BY t_captured DESC, seq DESC LIMIT 1", (SOURCE, o["kind"], o["id"], SERVER, e["id"])).fetchone()["payload"]
+        heir = was["replaced_by"] if was is e or was["replaced_by"] in {x["id"] for x in olds} else None
+        out.append(back(o, {**cause, "entry": e["id"]}, t, period.spans(was["line"])[1] if heir else None, heir))
+    return out
+
+
+def as_now(conn: Connection, kinds=KINDS) -> dict[str, dict]:
+    """编号 → 每一条现在的样子。"""
+    return {e["id"]: e for e in heads(conn, kinds)}
+
+
+def put(now: dict[str, dict], recs: list[dict]) -> list[dict]:
+    """一批里先写的几版放进 now：同一批里后面的看着它们写，不看总账里旧的。"""
+    now.update({r["ext_id"]: {**now[r["ext_id"]], **r["payload"]} for r in recs if r["ext_id"] in now})
+    return recs
+
+
+def swapped_by(now: dict[str, dict], e: dict) -> list[dict]:
     """e 换掉了的、说好了哪天换掉的（还在用）几条。"""
-    return [o for o in heads(conn, (e["kind"],)) if o["replaced_by"] == e["id"] and o["status"] in ("replaced", "active")]
+    return [o for o in now.values() if o["replaced_by"] == e["id"] and o["status"] in ("replaced", "active")]
 
 
-def _heir(conn: Connection, e: dict) -> dict | None:
-    """换掉 e 的那一条现在在用的样子；它也被换掉了的，一直找到最后那一条。去掉了的：None。"""
-    now, there = {x["id"]: x for x in heads(conn, (e["kind"],))}, {e["id"]}
-    while (e := now.get(e["replaced_by"])) is not None and e["id"] not in there and e["status"] == "replaced":
-        there.add(e["id"])
-    return e if e is not None and e["id"] not in there and e["status"] == "active" else None
+def _chain(now: dict[str, dict], e: dict) -> list[dict]:
+    """换掉 e 的那一条（说好了哪天换的也是），换掉那一条的……一直到最后。"""
+    out = []
+    while (e := now.get(e["replaced_by"])) is not None and e not in out:
+        out.append(e)
+    return out
 
 
 def _heirs(conn: Connection, recs: list[dict]) -> list[dict]:
     """一批里新记的一条换掉了旧的一条：它是看着旧的那条写的，出自旧的那条自己和它的出处。以前的一条回到在用、换掉后来那条的，不是照后来那条写的，不算。"""
     old, top = {}, erase.ledger_top(conn)
     for r in recs:
-        if r["kind"] in KINDS and r["payload"]["replaced_by"]:
-            old.setdefault(r["payload"]["replaced_by"], set()).update(consent.recalled([head(conn, r["kind"], r["ext_id"])], top))
+        if r["kind"] in KINDS and r["payload"]["replaced_by"] and (e := head(conn, r["kind"], r["ext_id"])) is not None:
+            old.setdefault(r["payload"]["replaced_by"], set()).update(consent.recalled([e], top))
     return [{**r, "payload": {**r["payload"], "seen": consent.pack(consent.told_in(r["payload"]) | old[r["ext_id"]])}}
             if r["kind"] in KINDS and r["ext_id"] in old and ((e := head(conn, r["kind"], r["ext_id"])) is None or e["status"] == "active") else r for r in recs]
 
@@ -313,13 +336,14 @@ def wrote(conn: Connection, e: dict) -> int:
 def _one_each(conn: Connection, cause: dict, t: int) -> list[dict]:
     """在用的习惯里有几条管着同一样（填值时才认出来的、写回来的、撤销别的一条时跟着回来的）：留后写的那条（wrote，同一刻的比编号），
     它换得掉的（rules.over）标成被它换掉，各写一条决定（只写编号，不引那两句）。哪条先填完不算数。留的那条还没到日子（period.py）：那天才换。"""
-    out, ways = [], [e for e in active(conn, (HABIT,)) if e["rule"]]
+    out, now = [], as_now(conn, (HABIT,))
+    ways = [e for e in now.values() if e["status"] == "active" and e["rule"]]
     kinds = Counter(e["rule"]["kind"] for e in ways)
     ways = sorted((e for e in ways if kinds[e["rule"]["kind"]] > 1), key=lambda e: (wrote(conn, e), _num(e["id"])), reverse=True)
     for n, old in enumerate(ways):
         if (top := next((e for e in ways[:n] if rules.over(e["rule"], old["rule"])), None)) and old["replaced_by"] != top["id"]:
             starts = period.spans(top["line"])[0] if period.coming(top["line"]) else None
-            out += [*swapped(conn, old, top["id"], cause, t, period.today(), starts), decisions.record(
+            out += [*put(now, swapped(now, old, top["id"], cause, t, period.today(), starts)), decisions.record(
                 decisions.REMEMBER, f"习惯 {old['id']} 换成了 {top['id']}", decisions.HABIT, "这两条管着同一样：照后写的那条办",
                 by=decisions.CODE, conversation_id=None, memory_id=old["id"], detail={"replaced": old["id"]}, t_ms=t,
                 refs=[{"kind": HABIT, "id": top["id"]}, {"kind": HABIT, "id": old["id"]}])]
@@ -509,7 +533,7 @@ class Before:
 # 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
 # before：这几个字以前是不是别的哪一条（Before），是的，出处、谁写的、在哪说的接过来。by：{by: file}，或 {by: app, device_id}——写成这一版的 cause，也写成更正记录的 where
 
-def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dict, t: int, before: Before) -> list[dict]:
+def rewritten(conn: Connection, now: dict[str, dict], e: dict, line: str, section: str | None, by: dict, t: int, before: Before) -> list[dict]:
     """这一条现在写成 line、在 section 这一节：字改了写一版 edited（values 清空，等填；改成的一字不差是它以前的、别的哪一条的那句，接那一句的
     origin），节变了、以前不在用的（被换掉、去掉过）也写一版。它记下的改了字：一条更正；去掉过、撤销过又写回来：那一下的更正不再算数（撤销时跟着回来的那条不动，它自己也是文件里的
     一行）。什么都没变：不写。"""
@@ -517,8 +541,8 @@ def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dic
     if line != e["line"]:
         (start, over), (new_start, new_over) = period.spans(e["line"]), period.spans(line)
         if new_start != start:                       # 他改了从哪天起：说好了那天换掉的那条跟着改
-            recs += [r for o in swapped_by(conn, e) if o["status"] == "active"
-                     for r in swapped(conn, o, e["id"], by, t, period.today(), new_start if new_start and new_start > period.today() else None)]
+            recs += [r for o in swapped_by(now, e) if o["status"] == "active"
+                     for r in swapped(now, o, e["id"], by, t, period.today(), new_start if new_start and new_start > period.today() else None)]
         if over and not new_over:                    # 他把「不是了」那一截去掉了：不换了
             changes.update(replaced_by=None)
         was = before(line, but=e["id"])
@@ -536,11 +560,10 @@ def rewritten(conn: Connection, e: dict, line: str, section: str | None, by: dic
     return recs + ([version(e, changes, by, t, more)] if changes else [])
 
 
-def dropped(conn: Connection, e: dict, by: dict, t: int) -> list[dict]:
+def dropped(conn: Connection, now: dict[str, dict], e: dict, by: dict, t: int) -> list[dict]:
     """在用的这一条没了（文件里删了这一行、App 里点了“不用了”）：标成 removed。它记下的：一条更正。还没到日子的一条（period.py）：说好了那天换掉的那条，不换了。"""
     c = corrections.of_memory(conn, e, corrections.REMOVE, corrections.DROPPED[by["by"]], by, t)
-    kept = [back(o, {**by, "entry": e["id"]}, t) for o in swapped_by(conn, e) if o["status"] == "active"] if period.coming(e["line"]) else []
-    return [version(e, {"status": "removed", "removed_by": by["by"]}, by, t), *kept, *([c] if c else [])]
+    return [version(e, {"status": "removed", "removed_by": by["by"]}, by, t), *freed(conn, now, e, by, t, False), *([c] if c else [])]
 
 
 def written(kind: str, mid: str, line: str, section: str | None, by: dict, t: int, was: Was) -> dict:
@@ -614,7 +637,7 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
     总账里有过这句话的，是旧的，不算他改（不在用的也不回来）；从没有过的才是他改的。没编号的行，是哪一条在用的以前那句的，就是那一条。
     编号有彻底删掉的字的（整条删了，或者删了几版、那一版里也没有它了）：分不清这一行是不是删掉的那句，不收。这句话总账里没有、也不是
     程序删以前写的（ours，见 push），编号交给 push 去告诉他。"""
-    have, used, by = {e["id"]: e for e in heads(conn, (kind,))}, ever(conn, kind), {"by": "file"}
+    have, used, by = as_now(conn, (kind,)), ever(conn, kind), {"by": "file"}
     items = parse(_uncut(conn, kind, text, [e for e in have.values() if e["status"] == "active"]))
     part = {r["ext_id"] for r in conn.execute("SELECT DISTINCT ext_id FROM records WHERE source_id = %s AND kind = %s"
                                               " AND erased_by IS NOT NULL", (SOURCE, kind))}
@@ -642,8 +665,8 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
         if n not in at.values() and mid in have and mid not in at:
             at[mid] = n
     recs, state, before = [], {}, Before(conn)
-    for mid, n in sorted(at.items(), key=lambda x: x[1]):
-        section, body, _ = items[n]
+    for mid in sorted(at, key=lambda i: (-len(_chain(have, have[i])), at[i])):          # 说好了哪天换掉的排在换它的那条前面：换它的那条改了哪天起，跟着改的是他刚改过的字
+        section, body, _ = items[n := at[mid]]
         e, k = have[mid], known(mid)
         if k is None:
             continue
@@ -651,14 +674,14 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
         mine, moved = _d(body) not in k[0], _d(section) not in k[1]
         if e["status"] == "active":
             line = body if mine and body != now[mid] else e["line"]
-            recs += rewritten(conn, e, line, section if moved else e["section"], by, t, before)
+            recs += put(have, rewritten(conn, have, e, line, section if moved else e["section"], by, t, before))
             now[mid] = shown(line)
         elif mine:
-            recs += rewritten(conn, e, body if body != shown(e["line"]) else e["line"], section, by, t, before)
+            recs += put(have, rewritten(conn, have, e, body if body != shown(e["line"]) else e["line"], section, by, t, before))
             now[mid] = body
     for mid in sorted(had.keys() - at.keys(), key=_num):        # 只有知道是哪一版的才走得到这里
         if mid in row["lines"] and mid in now and _d(now[mid]) == had[mid][0]:
-            recs += dropped(conn, have[mid], by, t)
+            recs += put(have, dropped(conn, have, have[mid], by, t))
             del now[mid]
     rows, untaken = {n for mid, n in at.items() if known(mid) is not None}, []
     same = {items[n][1] for n in rows} | set(now.values())
@@ -1024,13 +1047,16 @@ def edit(files: Files, mid: str, line: str | None, by: dict, seen: str) -> dict:
         if seen != e["line"] and line != e["line"]:
             raise Changed(e)
         if line is None:
-            return mid, dropped(conn, e, by, t)
+            return mid, dropped(conn, as_now(conn), e, by, t)
         if any(o["line"] == line and o["id"] != mid for o in active(conn, (e["kind"],))):
             raise Duplicate(mid)
         if gone and e["status"] == "replaced" and line == e["line"] == seen:         # 又是这样了：换掉它的那一条（又换过的，最后那一条）从今天起不是了
-            now = _heir(conn, e)
-            return mid, [back(e, by, t), *(swapped(conn, now, mid, by, t, period.today()) if now else [])]
-        return mid, rewritten(conn, e, line, e["section"], by, t, Before(conn))
+            now = as_now(conn)
+            if (last := next((x for x in _chain(now, e) if x["status"] == "active"), None)) is None:
+                return mid, [back(e, by, t)]
+            over = period.spans(last["line"])[1]                                     # 那一条说好了哪天让另一条换掉的：到那天照换
+            return mid, [back(e, by, t, over, over and last["replaced_by"]), *swapped(now, last, mid, by, t, period.today())]
+        return mid, rewritten(conn, as_now(conn), e, line, e["section"], by, t, Before(conn))
     return _by_hand(files, recs)
 
 
@@ -1076,10 +1102,9 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
             if seen not in (None, e["line"]):
                 raise Changed(e)
             t = ledger.now_ms()
-            old = [o for o in swapped_by(conn, e) if again or o["status"] == "active"]       # 说好了哪天换掉、还没到日子的，不换了
-            recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more)]
-            recs += [back(o, {**cause, "entry": mid}, t) for o in old]
-            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [o["id"] for o in old]},
+            old = freed(conn, as_now(conn), e, cause, t, again)
+            recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more), *old]
+            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [r["ext_id"] for r in old]},
                                       reason)
             if check is not None:
                 check(conn)
