@@ -2727,6 +2727,16 @@ def heed(ask: check.Ask | None = None) -> list[str]:
     return tell
 
 
+def heeded() -> list[str]:
+    """check 以前：他说的还有没看完的（认没认出里面的密码），先看完。拆他的话、写结论都引他的原话，进了总账就改不回来。工具不限时，一直等的是同一问。返回要告诉模型的。"""
+    if not any("raw" in r for r in heard()):
+        return []
+    with waited("在看你刚说的话"):
+        while True:
+            with contextlib.suppress(Waiting):
+                return heed()
+
+
 def no_model(*_, **__) -> dict:
     raise ModelUnavailable("这件事在收尾，不等模型")
 
@@ -2883,7 +2893,8 @@ if __name__ == "__main__":
             sys.exit(str(e))
     elif sys.argv[1:] == ["check"]:                            # browser.mjs 的 check 工具
         ours()
-        print(checking(storable(sys.stdin.buffer.read().decode())))
+        say = storable(sys.stdin.buffer.read().decode())
+        print("\n".join([*heeded(), checking(say)]))
     elif sys.argv[1:] == ["needs"]:                            # 他说完话以后在后台拆要求（split_early）：拆完他又说了的，接着拆
         ours()
         while (n := len(heard())) and load("needs.json").get("said") != n:          # wanted 每次都把拆到第几句存下（没拆成的也存），一定往前走；一句有出处的都没有的，没有可拆的

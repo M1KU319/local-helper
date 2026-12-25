@@ -210,6 +210,25 @@ def test_a_long_look_at_his_words_does_not_hold_them_back(run: Quick) -> None:
     assert "raw" not in run.heard()[-1] and not (run.d / "unseen.jsonl").exists()
 
 
+def test_a_check_waits_until_his_words_are_looked_through(run: Quick) -> None:
+    """他刚说的一句里有密码，还没认出来，它就叫 check：先等认完，再拆他的话。拆出来的引着他的原话，进总账以前密码已经抹掉。"""
+    go = threading.Event()
+    Model.told = [{"value": "Mango!tree88", "which": "now", "site": ""}]
+    Model.answer = lambda text: Model.plain(text) | ({"form_said": SECRET, "submit_said": SECRET} if "拆成几条要求" in text else {})
+    real, Model.do_POST = Model.do_POST, lambda self: (go.wait(60), real(self))
+    try:
+        run.hook("UserPromptSubmit", prompt=SECRET, submitted_prompt=SECRET, prompt_id="s########1")
+        assert "raw" in run.heard()[-1]
+        threading.Timer(3, go.set).start()
+        run.check("登录好了。", prompt_id="s########1")
+    finally:
+        go.set()
+        Model.do_POST = real
+    assert "raw" not in run.heard()[-1] and Model.prompts
+    needs = [r["payload"] for r in Inbox.got if r["kind"] == "errand.needs"]
+    assert needs and "Mango" not in str(Inbox.got) + (run.d / "ledger.jsonl").read_text()
+
+
 # ───────────── 没有号，什么都不做 ─────────────
 
 LOOKS = {"look", "scroll", "find", "output", "check"}                # 只是看的
