@@ -37,7 +37,7 @@ public actor Collector {
     static let motionKeepMs = 7 * 24 * 3_600_000
     /// 日历从 1970 年扫到 4 年以后。
     static let calendarAheadMs = 4 * 366 * 24 * 3_600_000
-    /// 过完不到这么久的日程，手机一定还留着：设置里日历的“同步”最短是往前 2 周，少算一天。
+    /// 过完不到这么久的日程，他自己能改的日历一定还留着：设置里日历的“同步”最短是往前 2 周，少算一天。
     static let calendarKeepMs = 13 * 24 * 3_600_000
 
     public nonisolated let outbox: Outbox
@@ -222,34 +222,32 @@ public actor Collector {
         state.motionStarts = all.map(\.startMs)
     }
 
-    /// 日历：全扫一遍，和上次的比。新的、改了的送一版；不见了的：
-    /// - 还没过完：送一条 `gone`，以后的事跟着手机走（删了，或者那个账户从手机上退出了）；
-    /// - 同一个日程这次以别的编号在（账户重新同步、重复的日程改了时间）：原来那一条送 `gone`；
-    /// - 过完了：是真的有过的事，知道是删掉的才送 `gone`：手机一定还留着这么近的，它那个日历里别的日程也还在。
-    ///   说不准的（手机只同步往前一段，账户退出了）不送，接着记着，下次再比。
+    /// 日历：全扫一遍，和上次的比。新的、改了的送一版；不见了的，知道它不算数了才送 `gone`（`isGone`），说不准的接着记着，下次再比。
     ///
     /// 要送的编号先记进 `calendar.json`（指纹留空，下次一定再送），再写发件箱，最后补上指纹：断在哪一步，下次都认得出
     /// 它送出去过。不然断在发件箱写好、编号没记下的时候，这个日程又恰好删了，Mac 上那条就再也没人去掉。
     func collectCalendar() async throws {
         guard let calendar = sources.calendar, await calendar.authorization() == .allowed else { return }
         let today = now(), items = try await calendar.events(fromMs: 0, toMs: today + Self.calendarAheadMs), t = try stamp()
-        let calendars = Set(items.map(\.calendarID)), events = Set(items.map(\.externalID))
         var records: [CollectRecord] = [], next: [String: CalendarSeen] = [:]
         for item in items {
             let record = Mapping.event(item, capturedMs: t)
             let fp = try Mapping.fingerprint(record)
-            next[item.extID] = CalendarSeen(item, fingerprint: fp)
+            next[item.extID] = try CalendarSeen(item, fingerprint: fp)
             if seen[item.extID]?.fingerprint != fp { records.append(record) }
         }
+        let listed = CalendarListing(next.values)
         for (id, old) in seen.sorted(by: { $0.key < $1.key }) where next[id] == nil {
-            if old.endMs > today || events.contains(old.externalID)
-                || (old.endMs > today - Self.calendarKeepMs && calendars.contains(old.calendarID)) {
+            if Self.isGone(old, listed, today) {
                 records.append(Mapping.eventGone(extID: id, startMs: old.startMs, capturedMs: t))
             } else {
                 next[id] = old
             }
         }
-        guard !records.isEmpty else { return }
+        guard !records.isEmpty else {
+            if next != seen { try remember(next) }      // 日程没变，日历能不能改变了
+            return
+        }
         var sending = seen
         for r in records {
             sending[r.extID] = next[r.extID] ?? seen[r.extID]
@@ -258,6 +256,22 @@ public actor Collector {
         try remember(sending)
         try add(records, .calendar)
         try remember(next)
+    }
+
+    /// 不见了的日程，是不是不算数了。过完了的是真的有过的事，要有依据才算：
+    /// - 还没过完：算，以后的事跟着手机走（删了，或者那个账户从手机上退出了）；
+    /// - 同一个日程这次以别的编号在（账户重新同步、重复的日程改了时间）：原来那一条算；
+    /// - 刚过完，它那个日历里别的日程还在：是他删的，算。再早的、整个日历都不见了的说不准（手机只同步往前一段，账户退出了）。
+    ///
+    /// 他自己改不了的日历（订阅的、别人共享给他只让看的）不一样：不见了不是他删的，很多订阅只列还没过完的、还没开始的。所以已经
+    /// 开始了的，只有以别的编号在才算：名字和时间都一样的（有的订阅每刷新一次，服务器给的编号也全换），或者那个重复的日程还列到这么早。
+    private static func isGone(_ old: CalendarSeen, _ listed: CalendarListing, _ today: Int) -> Bool {
+        let first = listed.first[old.externalID]
+        guard old.editable else {
+            return old.startMs > today || listed.sameness.contains(old.sameness) || (first ?? .max) <= old.startMs
+        }
+        return old.endMs > today || first != nil
+            || (old.endMs > today - calendarKeepMs && listed.calendars.contains(old.calendarID))
     }
 
     private func remember(_ now: [String: CalendarSeen]) throws {
@@ -1036,10 +1050,28 @@ struct CalendarSeen: Codable, Hashable {
     var fingerprint: String
     var startMs, endMs: Int
     var calendarID, externalID: String
+    var editable: Bool
+    /// `Mapping.sameness`。
+    var sameness: String
 
-    init(_ e: CalendarItem, fingerprint: String) {
+    init(_ e: CalendarItem, fingerprint: String) throws {
         self.fingerprint = fingerprint
-        (startMs, endMs, calendarID, externalID) = (e.startMs, e.endMs, e.calendarID, e.externalID)
+        (startMs, endMs, calendarID, externalID, editable) = (e.startMs, e.endMs, e.calendarID, e.externalID, e.editable)
+        sameness = try Mapping.sameness(e)
+    }
+}
+
+/// 这一次扫到的全部日程里，认“不见了是不是不算数了”要用的几样。
+struct CalendarListing {
+    var calendars: Set<String>
+    /// 服务器给的编号 → 最早的一次什么时候开始。
+    var first: [String: Int]
+    var sameness: Set<String>
+
+    init(_ all: some Collection<CalendarSeen>) {
+        calendars = Set(all.map(\.calendarID))
+        first = Dictionary(all.map { ($0.externalID, $0.startMs) }, uniquingKeysWith: min)
+        sameness = Set(all.map(\.sameness))
     }
 }
 
