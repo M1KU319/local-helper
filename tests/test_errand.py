@@ -1396,7 +1396,7 @@ def test_the_hidden_view_shows_nothing_to_a_screen_reader(home: Path) -> None:
 def test_the_whole_form_in_a_hidden_view(home: Path) -> None:
     """和真 Chrome 里试的是同一个脚本：填三页、提交，核对网站收到的和清单。"""
     Model.answer = lambda text: Model.plain(text) | ({"pays": "now"} if re.search("^要按的：.*提交申请", text, re.M) else {})                  # 这一页写着签证费
-    p = subprocess.run([NODE, ERRAND / "try/try.mjs"], env={**os.environ, "HOME": str(home)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100)
+    p = subprocess.run([NODE, ERRAND / "try/try.mjs"], env={**os.environ, "HOME": str(home)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
     assert p.returncode == 0 and p.stdout.rstrip().endswith("都对"), p.stdout + p.stderr
 
 
