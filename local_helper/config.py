@@ -112,7 +112,7 @@ class Settings:
     @property
     def sends_out(self) -> bool:
         """有没有一条路能把他的东西发出这台 Mac：云端的 key、agy，配了一样就算。都没配：后台不找名字、不判断名字（worker.py、secretary/names.py），
-        判了也没有谁用，却要占着唯一的本机模型。"""
+        判出来的主要是给换代号用的，却要占着唯一的本机模型。"""
         return bool(self.cloud_key or self.agy)
 
     @classmethod
