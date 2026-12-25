@@ -742,7 +742,8 @@ def test_the_password_he_said_is_gone_everywhere(run: Run, typed: str, said: str
         says(run, "接着办", 2)
     run.pre("run", {"command": "echo 'Kx7#pQ9zLm' P4XT7Q2LMA", "why": "用 Kx7#pQ9zLm 登录"})
     Model.down = True
-    run.hook("Stop", last_assistant_message="用 Kx7#pQ9zLm 登录好了，密钥编号 P4XT7Q2LMA。")
+    for _ in range(2):                                                                         # 没 check 就停的退回去一次，再停才记下它说的
+        run.hook("Stop", last_assistant_message="用 Kx7#pQ9zLm 登录好了，密钥编号 P4XT7Q2LMA。")
     kept = [r for r in run.rows("ledger.jsonl") if r["kind"] in ("errand.said", "errand.step", "errand.reply")]
     assert {r["kind"] for r in kept} == {"errand.said", "errand.step", "errand.reply"} and "Kx7#pQ9zLm" not in str(run.rows("ledger.jsonl")) + str(Inbox.got)
     assert all(any("P4XT7Q2LMA" in str(r["payload"]) and "〔密码〕" in str(r["payload"]) for r in kept if r["kind"] == k) for k in ("errand.said", "errand.step", "errand.reply")), kept
