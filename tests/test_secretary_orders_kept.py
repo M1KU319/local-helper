@@ -228,3 +228,30 @@ def test_when_it_happens_he_is_told(lh, env):  # noqa: F811
     from local_helper import erase
     rep = erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory=mid), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     assert rep and proactive(env, "heartbeat") == [] and env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.check' AND erased_by IS NULL") == 0
+
+
+def test_told_when_it_happens_but_never_on_its_own(lh, env):  # noqa: F811
+    """他说过别主动找他，又叫它到时候告诉他：不许的照旧，当场说清楚到时候不会说；说了可以主动找他，就照说。"""
+    turn(lh, uid(), 1, "以后别主动找我", remember=True, heard=[habit("以后别主动找我")])
+    assert "这一件到时候也不会主动告诉他" in turn(lh, uid(), 1, "房东要是回邮件了就告诉我")
+    lh.local.prepare = {"materials": ["房东的邮件：周二来修"], "question": "房东", "entities": []}
+    lh.local.answers[CHECK] = {"tell": True, "message": "房东回邮件了，周二来修。", "alert": "房东回邮件了"}
+    lh.beat(local(2027, 3, 3, 9))
+    assert proactive(env, "heartbeat") == []
+    turn(lh, uid(), 1, "可以主动找我了", remember=True, heard=[habit("可以主动找我")])
+    lh.beat(local(2027, 3, 3, 12))
+    assert [m["text"] for m in proactive(env, "heartbeat")] == ["房东回邮件了，周二来修。"]
+
+
+@pytest.mark.parametrize("said,ban", [("可以给我打电话了", "以后别打电话"), ("可以发给我了", "以后别发"), ("可以给我妈打电话了", "以后别打电话")])
+def test_letting_him_be_called_is_not_letting_anybody_be_called(said, ban):
+    """不许的那条比他放开的宽：不放开。"""
+    assert not rules.frees(said, ban)
+
+
+@pytest.mark.parametrize("a,b,one", [
+    ("以后别给房东打电话", "不要再给房东打电话了", True), ("别给房东打电话", "千万别给房东打电话", True),
+    ("以后别主动给房东打电话", "以后别给房东打电话", False), ("别都删了", "别删", False), ("以后别给我打电话", "以后别打电话", False), ("别给房东打电话", "可以给房东打电话", False)])
+def test_when_two_prohibitions_are_one(a, b, one):
+    """宽窄不一样的两条是两条：后说的更宽，当成记着了就丢了。"""
+    assert rules.same_ban(a, b) is one and rules.same_ban(b, a) is one

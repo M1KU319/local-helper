@@ -262,10 +262,13 @@ _AGREED = re.compile("现在|又|可以|能|准|允许|继续|照常|直接|来|
 _NOT = ("不要", "不许", "不准", "不能", "不可", "不可以", "不得", "不再")
 
 
+_EVER = re.compile("以后|今后|往后|从今天起|从现在起|从今往后|永远|千万|一律|绝对|再|了|请|你")
+
+
 def _core(line: str) -> str:
-    """去掉「以后别」「可以……了」这些字，剩下的是哪一件事。「不写」「不给」只去掉「不」，那件事留着。"""
+    """去掉「以后别」「可以……了」这些字，剩下的是哪一件事。「不写」「不给」只去掉「不」，那件事留着；「主动」「都」「给我」说的是宽窄，留着。"""
     x = _BAN.sub(lambda m: re.sub("^不(?:主动|擅自|随便|私自)?", "", m[0]) if m[0][0] == "不" and m[0] not in _NOT else "", period.unmarked(line))
-    return re.sub(r"\W", "", _AGREED.sub("", _SOFT.sub("", x))).lower()
+    return re.sub(r"\W", "", _AGREED.sub("", _EVER.sub("", x))).lower()
 
 
 def same_ban(a: str, b: str) -> bool:
@@ -276,7 +279,8 @@ def same_ban(a: str, b: str) -> bool:
 def frees(clause: str, line: str) -> bool:
     """他的一小句放开了不许的那一条（line）：清清楚楚说可以了（lifts），去掉「可以……了」「以后别」这些字，剩下的和那一条一字不差、先后一样。多了、少了、换了先后的都不算：
     「可以给房东的律师打电话了」「房东可以给我打电话了」「我妹可以给房东打电话了」说的是别的事。"""
-    return lifts(clause) and bool(_core(clause)) and _core(clause) == _core(line)
+    said, ban = (re.sub("主动|都|也", "", _core(x)) for x in (clause, line))
+    return lifts(clause) and bool(said) and said == ban
 
 
 def once(line: str) -> bool:

@@ -1690,6 +1690,10 @@ class Hear:
             self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it, it['hush'])}"
                               + ("" if old is None else f"。以前记的「{period.unmarked(old['line'])}」到那天以前照旧" if now[old["id"]]["status"] == "active" else f"。换掉了以前记的「{old['line']}」") + "。"
                               + (f"以前记着的{'、'.join('「' + e['line'] + '」' for e in it['stays'])}也还留着，他要去掉说一声就行。" if it.get("stays") else ""))
+            if kind == HABIT and tell_me(it["line"]) and (no := next((x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and rules.quiet(x["rule"]) and not period.coming(x["line"])), None)):
+                self.kept_in |= consent.recalled([no], since)              # 他说过别主动找他：照旧，到时候不说；现在就告诉他
+                rec["quoted"].append(no["id"])
+                self.lines.append(f"- 他说过「{no['line']}」，这一件到时候也不会主动告诉他。请告诉他：要说的话，说一声可以主动找他了。")
         # 他说不对的几条，没换掉的（没摘出来、没认准）：问他。说好了哪天换掉的，算换掉了
         made = {x["id"] for x in rec["made"]}
         for x in self.left:
