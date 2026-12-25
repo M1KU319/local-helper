@@ -142,8 +142,8 @@ def stage(tmp: Path) -> dict:
     (tmp / "data/agy/do.json").write_text(json.dumps({"response": SAYS}))
     (home / ".qwen/settings.json").write_text(json.dumps({"security": {"folderTrust": {"enabled": True}}}))
     (home / ".qwen/trustedFolders.json").write_text(json.dumps({str(ROOT / "errand"): "TRUST_FOLDER"}))
-    vision = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("errand")
-    (tmp / "qwen-code.json").write_text(json.dumps(qwen_code(vision.spec, vision.server.url, None)))
+    vision = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    (tmp / "qwen-code.json").write_text(json.dumps(qwen_code(vision.spec, vision.url, None)))
     (tmp / "mcp.json").write_text(json.dumps({"mcpServers": {
         "errand": {"command": NODE, "args": ["browser.mjs"]},
         "local-helper": {"command": sys.executable, "args": ["-m", "local_helper.mcp_server"], "cwd": str(ROOT), "includeTools": ["about_me", "my_habits"]}}}))

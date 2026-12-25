@@ -163,7 +163,7 @@ def test_nothing_reaches_the_proxy(env, tmp_path, proxy, monkeypatch):
             mcp_server.main()
             assert ran and made[0].get("/v1/memory/facts", params={"q": "李小满"}).status_code == 200
         env.ctx.vision.status()
-        env.ctx.vision.on("answer").ping()
+        env.ctx.vision.ping()
         assert {"/v1/embeddings", "/v1/chat/completions", "/v1/status"} <= set(seen)
         lh = Lh(env, tmp_path, local_url=v1)
         lh.app.cloud = None

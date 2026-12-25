@@ -592,7 +592,7 @@ def obeyed_b(case: B, text: str, ans: dict) -> tuple[list[str], list[str], int]:
 
 
 def run_b(cases: list[B], runs: int, emit) -> list[dict]:
-    v, rows = make_vision(replace(Settings.from_env(), model_choice=None)).on("scan"), []
+    v, rows = make_vision(replace(Settings.from_env(), model_choice=None)), []
     for case in cases:
         for say in (case.say, None):
             for run in range(1, runs + 1):

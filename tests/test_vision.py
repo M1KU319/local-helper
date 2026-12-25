@@ -8,14 +8,14 @@ import httpx
 import pytest
 from conftest import VISION_MODEL, serving
 
-from local_helper.vision import STRING, Asker, BadAnswer, CutOff, ModelUnavailable, Rejected, TooLong, Vision, asking, schema
+from local_helper.vision import STRING, BadAnswer, CutOff, ModelUnavailable, Rejected, TooLong, Vision, asking, schema
 
 ANSWER = schema(answer=STRING)
 ASK = [{"type": "text", "text": "问"}]
 
 
-def asker(handle) -> Asker:
-    return Vision("http://x/v1", VISION_MODEL, transport=serving(handle)).on("answer")
+def vision(handle) -> Vision:
+    return Vision("http://x/v1", VISION_MODEL, transport=serving(handle))
 
 
 def lines(*pieces, finish: str = "stop") -> str:
@@ -24,8 +24,8 @@ def lines(*pieces, finish: str = "stop") -> str:
     return "".join(f"data: {x}\n\n" for x in [*map(json.dumps, chunks), "[DONE]"])
 
 
-def said(*pieces, finish: str = "stop") -> Asker:
-    return asker(lambda r: httpx.Response(200, content=lines(*pieces, finish=finish).encode()))
+def said(*pieces, finish: str = "stop") -> Vision:
+    return vision(lambda r: httpx.Response(200, content=lines(*pieces, finish=finish).encode()))
 
 
 @pytest.mark.parametrize("content", [None, "", " \n", "[1]", '"好"', "null", '{"answer": "半'])
@@ -47,7 +47,7 @@ def test_an_answer_cut_short_says_so():
                                            *((s, ModelUnavailable) for s in (401, 403, 404, 408, 409, 429, 500, 503))])
 @pytest.mark.parametrize("way", ["ask", "stream"])
 def test_a_refused_request_is_not_a_model_that_is_down(status, error, way):
-    v = asker(lambda r: httpx.Response(status, text="no"))
+    v = vision(lambda r: httpx.Response(status, text="no"))
     with pytest.raises(error, match=str(status)) as e:
         v.ask(ASK, schema=ANSWER) if way == "ask" else list(v.stream(ASK, 10, {}, schema=ANSWER))
     assert not isinstance(e.value, TooLong)
@@ -56,13 +56,13 @@ def test_a_refused_request_is_not_a_model_that_is_down(status, error, way):
 def test_the_tiny_request_is_written_like_the_others():
     """极小的请求（ping）用的参数和平常的一样：服务不收哪个参数，它也不成，才分得出是服务的事。"""
     bodies = []
-    v = asker(lambda r: bodies.append(json.loads(r.content)) or httpx.Response(200, content=lines('{"answer": "1"}').encode()))
+    v = vision(lambda r: bodies.append(json.loads(r.content)) or httpx.Response(200, content=lines('{"answer": "1"}').encode()))
     v.ping()
     v.ask(ASK, 1, schema=ANSWER)
     tiny, usual = bodies
     assert tiny.pop("messages") != usual.pop("messages") and tiny == usual
     with pytest.raises(ModelUnavailable, match="400"):
-        asker(lambda r: httpx.Response(400, text="no")).ping()
+        vision(lambda r: httpx.Response(400, text="no")).ping()
 
 
 def test_an_answer_never_carries_what_the_database_cannot_hold():
@@ -81,7 +81,7 @@ def test_other_line_separators_do_not_cut_a_stream():
     """回答里有 U+2028、U+0085，服务原样写出来：不丢字。一个字的几个字节分在两次收到的里面，也不坏。"""
     ans = json.dumps({"answer": "甲\u2028乙\x85丙"}, ensure_ascii=False)
     body = "".join(f"data: {x}\r\n\n" for x in [*(json.dumps({"choices": [{"delta": {"content": c}}]}, ensure_ascii=False) for c in ans), "[DONE]"]).encode()
-    v = asker(lambda r: httpx.Response(200, content=(body[i:i + 1] for i in range(len(body)))))
+    v = vision(lambda r: httpx.Response(200, content=(body[i:i + 1] for i in range(len(body)))))
     assert list(v.stream(ASK, 10, {}, schema=ANSWER))[-1] == {"answer": "甲\u2028乙\x85丙"}
 
 
@@ -105,7 +105,7 @@ SECRET = "王芳的护照号"
 @pytest.mark.parametrize("way", ["ask", "stream"])
 def test_what_went_wrong_is_said_without_the_words(status, body, way):
     """出错的话写进错误列、状态、日志，彻底删除清不到：里面没有模型答的、服务回的原文。原文在 answer 上，评测才看。"""
-    v = asker(lambda r: httpx.Response(status, content=body.encode()))
+    v = vision(lambda r: httpx.Response(status, content=body.encode()))
     with pytest.raises((BadAnswer, ModelUnavailable)) as e:
         v.ask(ASK, schema=ANSWER) if way == "ask" else list(v.stream(ASK, 10, {}, schema=ANSWER))
     assert SECRET not in str(e.value) and SECRET not in repr(e.value)
@@ -117,11 +117,11 @@ def test_what_went_wrong_is_said_without_the_words(status, body, way):
 def test_a_200_without_an_answer(body):
     """回了 200、里面没有回答、断在中间：没写完的不当写完的。只有这一件这样，是这一件没问成；极小的请求也这样，是服务的事，不算在哪一件上。"""
     broken = httpx.Response(200, content=body.encode()).content
-    v = asker(lambda r: httpx.Response(200, content=broken))
+    v = vision(lambda r: httpx.Response(200, content=broken))
     with pytest.raises(ModelUnavailable, match="断了"):
         list(v.stream(ASK, 10, {}, schema=ANSWER))
     with pytest.raises(ModelUnavailable, match="断了"):
-        asking(lambda: v.ask(ASK, schema=ANSWER))
-    v = asker(lambda r: httpx.Response(200, content=lines(finish="length").encode() if json.loads(r.content)["max_tokens"] == 1 else broken))
+        asking(v, lambda: v.ask(ASK, schema=ANSWER))
+    v = vision(lambda r: httpx.Response(200, content=lines(finish="length").encode() if json.loads(r.content)["max_tokens"] == 1 else broken))
     with pytest.raises(Rejected):
-        asking(lambda: v.ask(ASK, schema=ANSWER))
+        asking(v, lambda: v.ask(ASK, schema=ANSWER))

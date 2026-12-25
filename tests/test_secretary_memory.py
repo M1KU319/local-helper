@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import VISION_MODEL, note
+from conftest import note
 from test_mcp_server import call_tools
 from test_secretary import ASKED, FILL, INFERRED, REMEMBER, Lh, uid
 
@@ -295,7 +295,7 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     assert len(rec["memory"]["facts"]) == 5 and len(rec["memory"]["habits"]) == 1
     assert rec["prompts"] == {"plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_FACTS_VERSION,    # 带了记着的事
                               "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION, "hush": sensitive.HUSH_VERSION}
-    assert rec["models"]["local"] == VISION_MODEL
+    assert rec["models"]["local"] == lh.ctx.vision.model
     assert explain(c, conv, 2)["记住"][-1] == "发给云端的：关于你 5 条（只挑和这句话有关的）、你的习惯 1 条"
     unfilled = next(e for e in heads(env).values() if e["line"] == "表妹叫孙悦琪")
     assert unfilled["values"] is None and unfilled["id"] not in rec["memory"]["facts"]
@@ -345,7 +345,7 @@ def test_what_was_not_filled_yet_stays_off_the_cloud(lh, env, unfilled):
     """看过没有别往外说的意思、名字还没填好就被换掉的一条：不知道里面哪些是名字，备注里引着它的那一整句换掉；以后补上了，按里面的名字换。"""
     c = lh.client()
     c.remember("fact", "住在晨曦花园")
-    memory.heed(lh.app.memory_files(), lh.app.ctx.vision.on("privacy"))
+    memory.heed(lh.app.memory_files(), lh.app.ctx.vision)
     lh.local.prepare = {"materials": [], "question": "我搬家了", "entities": [], "facts": []}
     say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
     assert found(sent(lh), "换掉了以前记的「", r"<其他\d+>」") and "晨曦" not in sent(lh)

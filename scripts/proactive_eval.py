@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from local_helper import gateway, homophones  # noqa: E402
 from local_helper.secretary import asked, followups, heartbeat, memory, memos, rules, when  # noqa: E402
 from local_helper.pseudonym import Dictionary  # noqa: E402
-from local_helper.vision import Asker, Vision, schema  # noqa: E402
+from local_helper.vision import Vision, schema  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
 D = "2026-12-"
@@ -255,7 +255,7 @@ FALSE2 = [("明天上午九点去药店买感冒药", [("药店", "姚典")]), (
 CROSS = FALSE2[8:]      # 前后两个词各取一半凑出来的读音：匹配函数根本不该标出来
 
 
-def screen_memo(v: Asker, said: list[str], times: list, names: list[dict] | None = None,
+def screen_memo(v: Vision, said: list[str], times: list, names: list[dict] | None = None,
                 whats: list | None = None) -> tuple[list, list, int]:
     """照入口的做法（memos._asked、_inferred）筛一段：（建出来的 [(时刻, 规则)]，找到的跟进，几块）。
     names：听着像词典里名字的地方（转写表里的 names）；whats：建出来的提醒的 what 记在这里。"""
@@ -290,7 +290,7 @@ def screen_memo(v: Asker, said: list[str], times: list, names: list[dict] | None
     return sorted(got), follow, len(parts)
 
 
-def run_names(v: Asker) -> None:
+def run_names(v: Vision) -> None:
     """名字被写成同音字的：匹配函数认出几段；建了提醒的几段、提醒里提到这个人（词典的写法或原文的写法）的几段、
     其中用了词典写法的几段（线：8 成）。普通的话被标成像名字的：提醒里换成了名字的几段（线：一条都不能有）。
     跨词的那几段另外过一遍匹配函数：一段都不该标出来。"""
@@ -338,7 +338,7 @@ def run_names(v: Asker) -> None:
     print(f"每次调用 {ms(times)}")
 
 
-def run_memos(v: Asker) -> None:
+def run_memos(v: Vision) -> None:
     GROUP[0] = "口述备忘"
     tp = fp = fn = exact = 0
     ftp = ffp = located = nfollow = 0
@@ -381,7 +381,7 @@ assert all(OLD_PLAN.count(k) == 0 for k in ("remind", "remember", "correct"))
 OLD_PLAN_SCHEMA = schema(**{k: gateway.PLAN_SCHEMA["properties"][k] for k in ("keywords", "from", "to")})
 
 
-def ask(v: Asker, prompt: str, max_tokens: int, schema: dict, think: str = "none") -> tuple[dict, float]:
+def ask(v: Vision, prompt: str, max_tokens: int, schema: dict, think: str = "none") -> tuple[dict, float]:
     t0 = time.monotonic()
     ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema, think=think)
     return ans, time.monotonic() - t0
@@ -444,7 +444,7 @@ def ms(xs: list[float]) -> str:
     return f"中位 {statistics.median(xs) * 1000:.0f} 毫秒，最长 {xs[-1] * 1000:.0f} 毫秒（{len(xs)} 次）"
 
 
-def made(v: Asker, text: str, times: list) -> tuple[list[dict], list[tuple[str, str | None]]]:
+def made(v: Vision, text: str, times: list) -> tuple[list[dict], list[tuple[str, str | None]]]:
     """摘一次，照入口的做法换算（asked.settle）：（摘出的，建出来的 [(第一次的时刻, 规则的显示)]，按时刻排）。"""
     ans, t = ask(v, (asked.PROMPT_H if HAB else asked.PROMPT).format(now=asked.day_time(NOW), pending="", text=text,
                                                                     habits=memory.block(HAB)),
@@ -520,7 +520,7 @@ DEADLINES = [
 ]
 
 
-def run_deadlines(v: Asker) -> None:
+def run_deadlines(v: Vision) -> None:
     """截止：建没建、时刻对不对、不该建的建了几条。对话里的照入口走定查什么 + 摘提醒 + asked.settle；
     口述备忘里的照入口走 memos.ask_prompt + asked.settle。"""
     now, times, right, bad, wrong = gateway._now(NOW), [], {}, [], 0
@@ -577,7 +577,7 @@ REPEAT_DEADLINES = [
 ]
 
 
-def run_repeat_deadlines(v: Asker) -> None:
+def run_repeat_deadlines(v: Vision) -> None:
     """重复的截止：建成什么（第一次的时刻、显示的一句），对不对。走法同 run_deadlines。"""
     now, times, right, bad = gateway._now(NOW), [], {}, []
     GROUP[0] = ""
@@ -606,7 +606,7 @@ def run_repeat_deadlines(v: Asker) -> None:
         print("   ", b)
 
 
-def run_asked(v: Asker) -> None:
+def run_asked(v: Vision) -> None:
     GROUP[0] = "明说的提醒"
     now = gateway._now(NOW)
     tp = fn = fp = by_plan = 0
@@ -641,7 +641,7 @@ def run_asked(v: Asker) -> None:
     habits_note()
 
 
-def run_repeat(v: Asker) -> None:
+def run_repeat(v: Vision) -> None:
     GROUP[0] = "重复的提醒"
     now = gateway._now(NOW)
     flagged, times, plan_t, bad = 0, [], [], []
@@ -670,7 +670,7 @@ def run_repeat(v: Asker) -> None:
     habits_note()
 
 
-def drop_gone(v: Asker, found: list[dict], times: list) -> list[dict]:
+def drop_gone(v: Vision, found: list[dict], times: list) -> list[dict]:
     """有取消了的跟进（--cancelled）：照入口另问一次哪几条是同一件事，去掉（followups.drop_cancelled）。"""
     if not (found and GONE):
         return found
@@ -680,7 +680,7 @@ def drop_gone(v: Asker, found: list[dict], times: list) -> list[dict]:
     return [f for i, f in enumerate(found) if i not in same]
 
 
-def run_inferred(v: Asker) -> None:
+def run_inferred(v: Vision) -> None:
     now = asked.day_time(NOW)
     tp = fn = fp = 0
     times, bad, whats = [], [], []
@@ -714,7 +714,7 @@ def run_inferred(v: Asker) -> None:
     follow_note("推断的跟进：")
 
 
-def run_due(v: Asker, wrong: list | None = None) -> None:
+def run_due(v: Vision, wrong: list | None = None) -> None:
     right, times = 0, []
     for origin, what, later, done in DUE:
         ans, t = ask(v, (followups.FOLLOWUP_H if HAB else followups.FOLLOWUP).format(
@@ -733,7 +733,7 @@ def run_due(v: Asker, wrong: list | None = None) -> None:
     habits_note()
 
 
-def run_checks(v: Asker) -> None:
+def run_checks(v: Vision) -> None:
     right, times = 0, []
     for what, materials, said, tell in CHECKS:
         ans, t = ask(v, (heartbeat.CHECK_H if HAB else heartbeat.CHECK).format(
@@ -749,7 +749,7 @@ def run_checks(v: Asker) -> None:
     habits_note()
 
 
-def plan_cost(v: Asker) -> None:
+def plan_cost(v: Vision) -> None:
     now = gateway._now(NOW)
     new, old = [], []
     for text, *_ in ASKED[::2]:
@@ -771,7 +771,7 @@ def main() -> None:
     ap.add_argument("--due", type=int, help="到点的跟进跑几遍（不带、带不相干的习惯各这么多遍）")
     ap.add_argument("--followup-habit", action="store_true")
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("remind")
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
     if args.deadlines:
         run_deadlines(v)

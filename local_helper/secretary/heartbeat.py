@@ -36,7 +36,7 @@ from pathlib import Path
 
 from .. import erase, sensitive
 from ..gateway import Erased, Gateway, error_text
-from ..vision import BadAnswer, Later, ModelUnavailable, schema
+from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, consent, decisions, followups, learn, ledger,
                looked, memory, outages, rules, when)
 from .push import RING_FOR
@@ -51,7 +51,8 @@ MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
 UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
-HEALTH = ("model", "projector", "worker", "service")          # 系统检查看的几种毛病（outages.KINDS）
+OUT = tuple(c.__name__ for c in (ModelUnavailable, *ModelUnavailable.__subclasses__()))      # 后台活停着是因为模型：算模型的毛病，不另说后台活出错
+HEALTH = ("model", "choice", "projector", "worker", "service")      # 系统检查看的几种毛病（outages.KINDS）
 SAID = 5               # 判断清单的一条时，带上清单最近说过的几条
 LIKE = 0.8             # 清单里新出现的一行，短的那一句里和一行刚不在了的一样的字超过这么多，就是改了几个字的那一行
 
@@ -229,8 +230,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
     """看一条（ids：line_ids，last：last_checked，wrote：清单文件最后改的时刻）：找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
     返回 False，下一次心跳再看。"""
-    vision, t0 = app.ctx.vision.on("remind", background=True), time.monotonic()
-    vision.turn()
+    vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
         fresh = looked.fresh(conn, ids, now, last, item.every, app.ctx.embedder is not None)
@@ -241,7 +241,6 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
     try:
         rec["stay"] = stays(app, item, wrote)
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER)            # 什么都不发
-        gw.vision = vision                                              # 查资料也用看清单的型号：一条里不来回换
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
         rec.update(plan=look["plan"], found=look["found"], picked=prep["materials"], **fresh.record(look["found"]))
@@ -265,6 +264,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
             said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['text']}" for r in reversed(said)) or "（没有）",
             habits=memory.block(hs))}], 1024, schema=CHECK_SCHEMA_H if hs else CHECK_SCHEMA)
         app.model_ok()
+        rec["model"] = rec["usage"]["check"]["model"]
         tell, msg, alert = ans.get("tell"), ans.get("message"), ans.get("alert")
         if not (isinstance(tell, bool) and isinstance(msg, str) and isinstance(alert, str) and (not tell or msg.strip())):
             raise BadAnswer("看清单的回答不对", json.dumps(ans, ensure_ascii=False))
@@ -272,7 +272,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
         if tell:
             rec["message_id"] = str(uuid.uuid4())
             audit = _audit(item, now, rec, t0)
-            told = decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"], vision.model,
+            told = decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"], rec["model"],
                                   rec["prompt"], audit["t_event_ms"])
             app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), since=top, seen=seen, extra={"check_id": item.id},
                     also=[audit, decisions.follow(told, memory.pick(ans.get("habit"), memory.offered(hs)))],
@@ -362,7 +362,7 @@ class Health:
                 elif cur < head and cur == before[0]:                    # 后面有记录，从上次看到现在没往前走
                     seen[f"projector:{name}"] = self.cursors[name][1]
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
-                if st.get("error") and not st["error"].startswith(("ModelUnavailable", "Silent")) and err_at \
+                if st.get("error") and not st["error"].startswith(OUT) and err_at \
                         and now - err_at < timedelta(minutes=15):
                     seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
             told = conn.execute("SELECT t->>'problem' AS key, t->>'until' AS until, t->'pushes' AS pushes FROM records r,"
@@ -406,15 +406,16 @@ class Health:
                 if app.model_down is None:
                     app.ctx.vision.status()
                 else:
-                    app.ctx.vision.on("answer").ping()
+                    app.ctx.vision.ping()
                     app.model_ok()
             except ModelUnavailable as e:
                 app.model_failed(e)
         broken = {k: t for k, t in seen.items() if now - t >= PERSIST}
         if app.model_down is not None:
-            seen["model"] = app.model_down[0]
-            if now - max(seen["model"], app.started + MODEL_GRACE) >= MODEL_DOWN:
-                broken["model"] = seen["model"]
+            key = "choice" if app.ctx.vision.model is None else "model"
+            seen[key] = app.model_down[0]
+            if now - max(seen[key], app.started + MODEL_GRACE) >= MODEL_DOWN:
+                broken[key] = seen[key]
         self.first = seen
         return broken, [k for k in seen if k not in broken], unsure, events
 
@@ -452,8 +453,8 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
                 f[app.asking(lambda: followups.handle(app, rid, now, window=lim.window, window_habit=lim.window_habit))] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
-                f["errors"] += not isinstance(e, Later)
-                return                               # 连不上、还没轮到：这次的都不处理了，留到下次
+                f["errors"] += 1
+                return                               # 连不上：这次的都不处理了，留到下次
             except Exception as e:  # noqa: BLE001 —— 这一条出错告诉用户，别的接着处理
                 f["errors"] += 1
                 app.job_error("followup", "处理到点的跟进", e)

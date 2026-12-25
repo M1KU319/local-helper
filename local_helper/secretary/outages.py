@@ -21,6 +21,8 @@ from . import INBOX, PROACTIVE, SERVER, SOURCE, consent, ledger
 KINDS = {
     "model": ("Windows 那台的本地模型", "连不上",
               "筛提醒、跟进、检查清单都停着。看看那台电脑开着没有（地址见 docs/模型接口.md）。"),
+    "choice": ("在用哪个本地模型", "读不出来",
+               "什么都没问它，筛提醒、跟进、检查清单都停着。在终端里用 local-helper model use 型号 重新定一次（有哪几个：local-helper model）。"),
     "projector": ("投影器 {0} ", "停着", "后面的记录没处理。原因用 local-helper status 看（last_error），日志在 projector.log。"),
     "worker": ("投影器 {0} 的后台活", "一直出错",
                "看图描述、总结跟着停了。原因用 local-helper status 看，日志在 projector.log。"),

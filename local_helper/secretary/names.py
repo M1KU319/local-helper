@@ -1,8 +1,8 @@
 """哪些名字是你的隐私（docs/秘书后台.md「哪些名字是隐私」）：秘书自己判断，记进 docs/词典.md，拿不准的在对话里顺口问一句。
 
 判断（入口里一个循环一直调 step：本地模型空着就判，一次一个请求，一个名字单独问一次模型，不和别的名字放在一起）：
-  · 模型空着：/v1/status 说加载着我们的型号、没在换型号、没有请求在跑（activity.in_flight）。别人的请求（问答、看图描述）先跑；判一个名字
-    以前都再看一眼。一次最多 PER_PASS 个，判完重新取候选（新扫出来的、你刚改的词典跟着用上）；没有要判的，过 IDLE 秒再看。
+  · 模型空着：/v1/status 说加载着在用的型号、没在换型号、没有请求在跑、在排队，他也没在等回答（Worker.waited：对话里有一轮还没有结果、./do 正在办事，
+    一轮的两次请求中间也不插进去）。别人的请求（问答、看图描述）先跑；判一个名字以前都再看一眼。一次最多 PER_PASS 个，判完重新取候选（新扫出来的、你刚改的词典跟着用上）；没有要判的，过 IDLE 秒再看。
   · 候选是 gateway.candidates：屏幕描述里认出过两次以上的，后台扫过的每条记录里列出的（projections/name_scan.py）、问答里本地模型列过的。
     认出过一次就记住，以后到处都换，不靠模型每次都认出来。判断过的（有决定记录的）不再判断：你删掉的、挪过的，程序不会再写回去。
   · 给本地模型看这个名字、见过几次、哪几天、最多三句原文（evidence），回答隐私 / 公开 / 拿不准，带类别和一句理由。
@@ -50,6 +50,7 @@ from ..open_names import below, office
 from ..projections import summary
 from ..projections.describe import DESCRIPTION
 from ..projections.screen import SEGMENT
+from ..projections.worker import Worker
 from ..pseudonym import OTHER, Dictionary, DictionaryError, cities, codes_in, key, normalize, plain_name, public
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import DECISION, LEARN, PROACTIVE, SERVER, SOURCE, consent, decisions, ledger, memory, outages, when
@@ -60,7 +61,7 @@ log = logging.getLogger("local_helper.secretary")
 RULES = 2                          # 判法的版本：提示词、哪几类能公开、程序自己定的规矩改了就加一，以前拿不准的照新的重判
 PER_PASS = 20                      # 一次最多判断几个，判完重新取候选
 IDLE = 60.0                        # 没有要判断的、我们的模型没加载：过几秒再看
-BUSY = 5.0                         # 模型正忙（别人的请求在跑、在换型号）：过几秒再看
+BUSY = 5.0                         # 模型正忙（别人的请求在跑）、他在等回答：过几秒再看
 SENTENCES = 3                      # 给模型看几句原文
 FAILS = 3                          # 一个名字模型答不合格式几次就不再问它
 PUBLIC_KINDS = ("软件", "品牌", "名人", "作品", "机构", "公司", "地点", "项目", WORD, OTHER)     # 别的类别没有公开的：说了公开也算拿不准
@@ -209,24 +210,24 @@ def _county(name: str) -> bool:
 # ───────────── 问模型 ─────────────
 
 def _ask(vision, template: str, sch: dict, what: str, ok, think: str = "none", **kw) -> dict:
-    ans, _, _ = vision.ask([{"type": "text", "text": template.format(kinds="、".join(SECTION), **kw)}], 512, schema=sch, think=think)
+    ans, usage, _ = vision.ask([{"type": "text", "text": template.format(kinds="、".join(SECTION), **kw)}], 512, schema=sch, think=think)
     if not ok(ans):
         raise BadAnswer(f"{what}的回答不对", json.dumps(ans, ensure_ascii=False))
-    return ans
+    return {**ans, "model": usage["model"]}
 
 
 def judge(vision, name: str, count: int, days: list[str], lines: list[str]) -> dict:
     """判断一个名字：{verdict, kind, what, first（第一遍怎么说的）, look（另问的 LOOK 或 USE）、know、level（没问是 None）,
-    prompt（问了哪几份）}。
+    prompt（问了哪几份）, model（问的哪个型号）}。
     lines：出现它的几句原文。程序自己认得的（below_city）不问模型，prompt 是 None。"""
     if kind := below_city(name):
         return {"verdict": PRIVATE, "kind": kind, "what": "市以下的地方" + ("的单位" if kind == "机构" else ""), "first": PRIVATE,
-                "look": None, "know": None, "level": None, "prompt": None}
+                "look": None, "know": None, "level": None, "prompt": None, "model": None}
     shown = "\n".join(f"- {x}" for x in lines) or "（没找到原文）"
     a = _ask(vision, JUDGE, JUDGE_SCHEMA, "判断名字", lambda a: isinstance(a.get("what"), str) and isinstance(a.get("kind"), str)
              and a.get("verdict") in (PRIVATE, PUBLIC, UNSURE), name=name, count=count, days=span(days), lines=shown)
     out = {"verdict": a["verdict"], "kind": a["kind"] if a["kind"] in SECTION else OTHER, "what": a["what"].strip().rstrip("。"),
-           "first": a["verdict"], "look": None, "know": None, "level": None, "prompt": JUDGE_VERSION}
+           "first": a["verdict"], "look": None, "know": None, "level": None, "prompt": JUDGE_VERSION, "model": a["model"]}
 
     def below() -> bool:
         """单独问一次是哪一级：市以下的吗。表里是县级、模型说是城市的也算；和景点、普通词同名的听模型的。"""
@@ -263,10 +264,10 @@ def judge(vision, name: str, count: int, days: list[str], lines: list[str]) -> d
 
 
 def classify(vision, name: str, line: str) -> dict:
-    """照你写的那句话归类：{kind, verdict}（隐私 / 公开）。"""
+    """照你写的那句话归类：{kind, verdict（隐私 / 公开）, model}。"""
     a = _ask(vision, SAID, SAID_SCHEMA, "照你的话归类", lambda a: a.get("kind") in SECTION and a.get("verdict") in (PRIVATE, PUBLIC), SAID_THINK,
              name=name, line=line)
-    return {"kind": a["kind"], "verdict": a["verdict"]}
+    return {k: a[k] for k in ("kind", "verdict", "model")}
 
 
 def span(days: list[str]) -> str:
@@ -396,22 +397,22 @@ def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict
                  and (d["kind"] in PLACES or below_city(d["name"]) or _county(d["name"])))]
 
 
-def _judge(app, vision, c: dict, since: int) -> str:
+def _judge(app, c: dict, since: int) -> str:
     """判断一个候选（gateway.candidates、stale 的一项），写下来。返回隐私 / 公开 / 拿不准。since 见 _write。"""
     with app.pool.connection() as conn:
         lines, found = evidence(conn, c["name"])
         apps = [] if below_city(c["name"]) or _county(c["name"]) else media(conn, c["name"])
     if apps:
         got = {"verdict": PUBLIC, "kind": OTHER, "what": f"只在「{'」「'.join(apps)}」里见过", "first": PUBLIC, "look": None, "know": None,
-               "level": None, "prompt": None}
+               "level": None, "prompt": None, "model": None}
     else:
         try:
-            got = app.asking(lambda: judge(vision, c["name"], c["count"], c["days"], lines))
+            got = app.asking(lambda: judge(app.ctx.vision, c["name"], c["count"], c["days"], lines))
         except BadAnswer as e:                          # 答得不合格式、只有问它才出错：先当你的隐私，排到队尾（unsettled）
             app.job_error("names", "判断哪些名字是隐私", e)
             failed = c.get("failed", 0) + 1
             got = {"verdict": UNSURE, "kind": OTHER, "what": f"{app.gist(e)}，第 {failed} 次", "first": None, "look": None, "know": None,
-                   "level": None, "prompt": JUDGE_VERSION, "failed": failed}
+                   "level": None, "prompt": JUDGE_VERSION, "model": app.ctx.vision.model, "failed": failed}
     asked = got["prompt"] is not None
     if asked:
         app.model_ok()
@@ -423,7 +424,7 @@ def _judge(app, vision, c: dict, since: int) -> str:
     _write(app, decisions.record(
         decisions.NAME, chose, decisions.FOUND if found else decisions.SELF, why, by=decisions.MODEL if asked else decisions.CODE,
         conversation_id=None, refs=[{k: f[k] for k in ("kind", "id", "seq")} for f in found],
-        model=vision.model if asked else None, prompt=got["prompt"],
+        model=got["model"], prompt=got["prompt"],
         detail={"name": c["name"], "verdict": verdict, "kind": kind, "count": c["count"], "days": c["days"],
                 "found": [{k: f[k] for k in ("kind", "seq", "t")} for f in found], **{k: got[k] for k in ("first", "look", "know", "level")},
                 "rules": RULES, **({"media": apps} if apps else {}), **({"failed": got["failed"]} if "failed" in got else {})}), since=since)
@@ -451,13 +452,13 @@ def _settle(app, q: dict, verdict: str, kind: str, why: str, *, since: int, by: 
 
 # ───────────── 一直判 ─────────────
 
-def idle(vision) -> bool | None:
-    """本地模型空着没有：加载着我们的型号、没在换型号、没有请求在跑。没加载、加载着别的型号是 None：不去加载，等看图描述的后台活去加载；
-    用的不是对话的型号，没有别的在加载它，就等别人都不用了自己去换（may）。"""
-    st = vision.status()
-    if not vision.ready(st) and not (vision.aside and vision.may(st)):
+def idle(app) -> bool | None:
+    """本地模型空着没有：加载着在用的型号、没有请求在跑，他也没在等回答（Worker.waited）。没加载、正在换、加载着别的型号是 None：不去加载，等看图描述的后台活去加载。"""
+    st = app.ctx.vision.status()
+    if not app.ctx.vision.ready(st):
         return None
-    return not (st.moving or st.busy)
+    with app.pool.connection() as conn:
+        return not (st.busy or Worker.waited(conn))
 
 
 def step(app) -> tuple[dict, float]:
@@ -465,9 +466,8 @@ def step(app) -> tuple[dict, float]:
     out = {"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "again": 0, "busy": False}
     if not tend(app):
         return out, IDLE
-    vision = app.ctx.vision.on("privacy", background=True)
     try:
-        free = idle(vision)
+        free = idle(app)
     except ModelUnavailable as e:
         app.model_failed(e)
         return out, IDLE
@@ -475,7 +475,7 @@ def step(app) -> tuple[dict, float]:
         out["busy"] = free is False
         return out, BUSY if free is False else IDLE
     try:
-        consider(app, vision, out, lambda: idle(vision))
+        consider(app, out, lambda: idle(app))
     except (DictionaryError, FileNotFoundError):            # 刚看好又被改坏、挪走了：下一次 tend 会说
         return out, IDLE
     if out["judged"] or out["said"]:
@@ -484,10 +484,11 @@ def step(app) -> tuple[dict, float]:
     return out, BUSY if out["busy"] else 0.0 if out["left"] and out["judged"] else IDLE
 
 
-def consider(app, vision, out: dict, free=lambda: True) -> None:
+def consider(app, out: dict, free=lambda: True) -> None:
     """判断一批名字（先归类你改过一句的，再看记着的事里有的，剩下的问模型，最多 PER_PASS 个：新的先判，再是以前拿不准的）。out 里记：
     判断了几个（judged）、各判成什么、照你的话归类了几个（said）、还剩几个没判断（left）、几个以前拿不准的还没重判（again）、
-    是不是因为模型忙停下的（busy）。free()：问模型以前看一眼它空着没有。"""
+    是不是因为模型忙、他在等回答停下的（busy）。free()：问模型以前看一眼它空着没有。"""
+    vision = app.ctx.vision
     d = Dictionary.load(Path(app.s.dictionary))
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
@@ -517,11 +518,11 @@ def consider(app, vision, out: dict, free=lambda: True) -> None:
     def said(q: dict) -> None:
         got = app.asking(lambda: classify(vision, q["word"], q["line"]))
         app.model_ok()
-        _settle(app, q, got["verdict"], got["kind"], f"你说「{q['line']}」", since=since, by=decisions.MODEL, model=vision.model, prompt=SAID_VERSION)
+        _settle(app, q, got["verdict"], got["kind"], f"你说「{q['line']}」", since=since, by=decisions.MODEL, model=got["model"], prompt=SAID_VERSION)
         out["said"] += 1
 
     def new(c: dict) -> None:
-        out[{PRIVATE: "private", PUBLIC: "public", UNSURE: "unsure"}[_judge(app, vision, c, since)]] += 1
+        out[{PRIVATE: "private", PUBLIC: "public", UNSURE: "unsure"}[_judge(app, c, since)]] += 1
         out["judged"] += 1
         out["again" if c.get("before") == UNSURE else "left"] -= 1
     edited = [q["payload"] for q in asked if q["payload"]["status"] == STATUS["edit"] and q["ext_id"] not in settled]

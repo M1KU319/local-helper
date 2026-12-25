@@ -167,8 +167,8 @@ class Hear:
             raise Erased(self.conv)
 
     def _run(self) -> None:
-        app, vision, t0 = self.app, self.app.ctx.vision.on("memory", background=self.later), time.monotonic()
-        files, said, private = app.memory_files(), self.said(), app.ctx.vision.on("privacy", background=self.later)
+        app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
+        files, said = app.memory_files(), self.said()
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "found": None, "made": [],
                "same": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None, "error": None,
                **({} if self.stay is None else {"stay": self.stay})}
@@ -184,7 +184,8 @@ class Hear:
             if self.abort is not None:
                 self.abort.check()                       # 答完了才点的停止：也不记
             app.model_ok()
-            items = [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(private, x["line"], self.abort))} for x in check(ans, by_id, own_words(self.text))]
+            rec["model"] = rec["usage"]["model"]
+            items = [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in check(ans, by_id, own_words(self.text))]
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             if self.later:

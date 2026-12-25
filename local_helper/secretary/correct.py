@@ -511,7 +511,7 @@ class Fix:
             self.app.job_error("correct", "认你改了什么", e)
 
     def _run(self) -> None:
-        app, vision, t0 = self.app, self.app.ctx.vision.on("memory"), time.monotonic()
+        app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
         now, text = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)), own_words(self.text)
         app.catch_up()
         with app.pool.connection() as conn:
@@ -535,7 +535,7 @@ class Fix:
                 ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, text, shown)}], 1024,
                                                   schema=SCHEMA, think=THINK, abort=self.abort)
                 app.model_ok()
-                rec["found"] = check(ans)
+                rec["model"], rec["found"] = rec["usage"]["model"], check(ans)
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e

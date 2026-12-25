@@ -1200,7 +1200,7 @@ def build(tmp: Path, bare: bool = False):
     run_all(pool, ctx)
 
     # 看图描述、总结：直接写进投影表（后台活平常调模型写的），再让全文、向量重算那几个 10 分钟
-    model = ctx.vision.on("describe").model
+    model = ctx.vision.model
     with pool.connection() as conn, conn.transaction():
         segs = conn.execute("SELECT ext_id, frame_seqs, t_start, t_end FROM screen_segments ORDER BY t_start").fetchall()
         assert len(segs) == len(scenes), (len(segs), len(scenes))
@@ -1492,7 +1492,7 @@ def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="leak_eval_"))
     t0 = time.monotonic()
     _app, http, pool, ctx, settings = build(tmp, args.bare)
-    print(f"建库 {time.monotonic() - t0:.0f} 秒；本地模型 {ctx.vision.on('answer').model}")
+    print(f"建库 {time.monotonic() - t0:.0f} 秒；本地模型 {ctx.vision.model}")
     cloud = FakeCloud()
     gw = gateway.Gateway(pool, ctx, cloud, settings, "leak-eval", clock=lambda: NOW.astimezone(timezone.utc))
     out = Path(args.out) if args.out else None

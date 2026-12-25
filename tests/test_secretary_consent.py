@@ -534,7 +534,7 @@ def test_the_answer_counts_when_the_line_was_filled_meanwhile(lh, env, later):
         lh.local.answers[HUSH] = slow(change)
         with memory.locked(env.pool) as conn, conn.transaction():
             memory.append(files_, conn, [memory.new(memory.HABIT, "h900", QUIET[1], None, None, {"by": "written"}, None, {"by": "file"}, ledger.now_ms())])
-        memory.heed(files_, lh.app.ctx.vision.on("privacy"))
+        memory.heed(files_, lh.app.ctx.vision)
         assert asked == [QUIET[1]] and line_of(env, "h900")["hush"] is want
     assert grants(lh)["health"] is None
 

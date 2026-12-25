@@ -9,6 +9,7 @@ umask 077
 # 这里连的都是本机：开着代理时也不走代理，不然你的原话就交给代理程序了。NO_PROXY 是 * 时，系统设置里的代理也不看。问 Gemini 的 agy 用 expert.py 自己给的环境，不受影响
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export NO_PROXY='*' no_proxy='*'
+unset LOCAL_HELPER_VISION_MODEL      # 用哪个型号照选过的和 .env，和常驻服务一样；终端里留着的旧型号不算
 export ERRAND_RUN="$PWD/../data/errand/$(date +%Y-%m-%d-%H%M%S)" QWEN_CODE_LEGACY_MCP_BLOCKING=1
 export QWEN_RUNTIME_DIR="$ERRAND_RUN/qwen"      # Qwen Code 自己另存的（按 ↑ 翻历史用的、贴进来的图）也落在这一次的文件夹里，跟着一起删
 for d in ../data/errand/*/; do      # 以前办事留下的：没送进总账的再送，没正常退出的（一天没动过）收尾；都进了总账就删掉

@@ -50,7 +50,7 @@ class Settings:
     chunk_overlap: int = 100                 # 相邻两段重叠多少个字
 
     # 本地模型：OpenAI 格式的聊天接口（/v1），Windows 上的 Basalt；看状态也在 /v1 下。没配时描述和总结整个不启动、不连网，别的投影器照常。
-    # vision_model 只是开头用的那个；哪件活用哪个型号记在 model_choice 里，由 `local-helper model` 改（models.py）。见 docs/模型接口.md。
+    # 在用哪个型号记在 model_choice 这个文件里，由 `local-helper model use` 改（models.py）；没有这个文件时用 vision_model。见 docs/模型接口.md。
     vision_url: str | None = None
     vision_model: str = ""
     model_choice: str | None = None

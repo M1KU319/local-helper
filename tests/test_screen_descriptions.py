@@ -675,7 +675,7 @@ def test_model_is_used_whenever_there_is_work(env):
     clock.set("2026-12-08T13:45:00")
     assert did() == [f"load {QWEN}", "ping", "describe"]
 
-    # 3. 加载着别的型号，没有人用了：换过来
+    # 3. 加载着别的型号（别的程序换的）：换过来
     model.loaded = OTHER
     add(("2026-12-08T13:40:00", "Obsidian"))
     clock.set("2026-12-08T13:50:00")
@@ -699,7 +699,7 @@ def test_model_is_used_whenever_there_is_work(env):
         p.loaded = OTHER
         p.after_chat = None
     model.after_chat = user_switches
-    assert did() == ["describe", f"load {QWEN}", "describe"]
+    assert did() == ["describe", f"load {QWEN}", "ping", "describe"]
 
     # 6. 小时过完：描述都做完了，接着总结这一小时；还是不卸载
     clock.set("2026-12-08T14:02:01")
@@ -708,8 +708,8 @@ def test_model_is_used_whenever_there_is_work(env):
                                          "waiting_model": 0}
     assert progress(env)["state"]["note"] == "没有要做的"
 
-    # 7. 离上一次保持加载满 50 分钟（13:50 → 14:40）：再发一个
-    clock.set("2026-12-08T14:39:00")
+    # 7. 离上一次保持加载满 50 分钟（14:00 → 14:50）：再发一个
+    clock.set("2026-12-08T14:49:00")
     assert did() == []
-    clock.set("2026-12-08T14:40:00")
+    clock.set("2026-12-08T14:50:00")
     assert did() == ["ping"]

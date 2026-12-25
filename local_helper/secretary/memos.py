@@ -296,7 +296,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
     got = [done[n]["result"] for _, *two in names for n in two if done[n]["done"]]
     rec = {"memo": link(job), "audio": job["audio_sha256"], "stay": stay, "chunks": len(names),
            **{k: [x for r in got for x in r.get(k, [])] for k in ("found", "inferred", "made", "unclear")},
-           "known": sum(r.get("known", 0) for r in got), "model": "、".join(dict.fromkeys(r["model"] for r in got if "model" in r)),
+           "known": sum(r.get("known", 0) for r in got), "model": "、".join(dict.fromkeys(r["model"] for r in got)),
            "prompts": list(dict.fromkeys(r["prompt"] for r in got)), "usage": [r["usage"] for r in got],
            "took_ms": sum(r["took_ms"] for r in got), "error": None}
     if same := [r["same"] for r in got if r.get("same")]:
@@ -337,7 +337,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     """一块的第一步：摘提醒（照说这件事的那一刻算时间）。返回（build：查过有没有一样的、给出要写的记录，写之前拿着 reminder_lock 调；
     这一步的留底：摘出的、建的、没说清的、消息里的几行，build 时填全；读总账以前它的最大编号）。
     在用的习惯：程序照办的几样（rule）照它定时间；别的带进提示词（memory.for_model），模型说照着哪条办的，认过了交给决定记录。"""
-    vision, now, tz, text = app.ctx.vision.on("remind", background=True), app.now(), start.tzinfo.key, "\n".join(s["text"] for s in part)
+    vision, now, tz, text = app.ctx.vision, app.now(), start.tzinfo.key, "\n".join(s["text"] for s in part)
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         hs = memory.habits(conn)
@@ -350,7 +350,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     items = check(ans)
     if mh:
         items = [{**it, "habit": x.get("habit")} for it, x in zip(items, ans["reminders"])]
-    out = {"found": items, "made": [], "unclear": [], "lines": [], "model": vision.model, "prompt": prompt, "usage": usage,
+    out = {"found": items, "made": [], "unclear": [], "lines": [], "model": usage["model"], "prompt": prompt, "usage": usage,
            "seen": consent.pack({_memo(job)} | consent.recalled(mh, since)), "noted": consent.pack(set())}
     spoken = [{**it, "spoken": as_heard(it["what"], job["names"])} for it in items]
     by_time: dict[float, list[dict]] = {}
@@ -366,7 +366,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
                 out["unclear"].append({**it, "at_s": said})
                 out["lines"].append((f"- 「{it['what']}」没建：{it['why'].to_you if it['doubt'] else it['why']}。还" if it["gone"] or it["doubt"] else
                                      f"- 「{it['what']}」没说清什么时候（{it['why']}），没建：") + "要提醒的话在对话里告诉我哪天几点。")
-                recs.append(decisions.unclear(it, conversation_id=INBOX, tz=tz, model=vision.model, prompt=prompt,
+                recs.append(decisions.unclear(it, conversation_id=INBOX, tz=tz, model=out["model"], prompt=prompt,
                                               memo={**link(job), "at_s": said}))
             for it, w in made:
                 _reminder(app, job, it["what"], w, origin_of(part, it), it["when"], prompt, said, tz, now, recs, out,
@@ -377,7 +377,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
 
 def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[[], list[dict]], dict, int]:
     """一块的第二步：找跟进。已经记着的提醒、你最近取消了的跟进不再建。返回的和 _asked 一样。"""
-    vision, now, tz, text = app.ctx.vision.on("remind", background=True), app.now(), start.tzinfo.key, "\n".join(s["text"] for s in part)
+    vision, now, tz, text = app.ctx.vision, app.now(), start.tzinfo.key, "\n".join(s["text"] for s in part)
     app.catch_up()
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
@@ -394,7 +394,7 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
     found = check_inferred(ans, ("habit",) if mh else ())
     known, recs = {when.flat(r["text"]) for r in [*have, *gone]}, []
     fresh = [it for it in found if when.flat(it["what"]) not in known]      # 照抄已经记着的那几条：是别的记录的字，不留底，只记几条
-    out = {"inferred": fresh, "made": [], "lines": [], "model": vision.model, "prompt": prompt, "usage": usage, "known": len(found) - len(fresh),
+    out = {"inferred": fresh, "made": [], "lines": [], "model": usage["model"], "prompt": prompt, "usage": usage, "known": len(found) - len(fresh),
            "noted": consent.pack(set())}
     keep, out["same"], shown = drop_cancelled(app, fresh, gone, text, since)
     with app.pool.connection() as conn:

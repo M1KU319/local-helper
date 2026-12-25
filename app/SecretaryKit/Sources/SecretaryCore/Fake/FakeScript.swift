@@ -15,7 +15,7 @@ struct FakeScript: Sendable {
     }
 
     static let model = "gemini-4-carbon"
-    static let localModel = "qwen4-35b-a3b"
+    static let localModel = "fake-local"
 
     var question: String
     /// 云端的原始回答，带代号。

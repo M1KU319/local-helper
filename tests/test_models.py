@@ -1,9 +1,12 @@
-"""哪件活用哪个本地模型（models.py、vision.py）：换型号不用重启、不重做、不来回换，等着不算断了，没问成说得出是哪一种。
+"""在用哪个本地模型（models.py、vision.py）：只有一个，只有命令换得了，读不出来就一个请求都不发；换了不用重启、不重做；等着不算断了，没问成说得出是哪一种。
 模型那头是 basalt.py 那个真的 HTTP 服务，上面两个型号。话全是编的。"""
 
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 import threading
 import time
 from datetime import timedelta, timezone
@@ -12,21 +15,21 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from basalt import MISTRAL, QWEN, Basalt, status, text_of
+from basalt import MISTRAL, QWEN, Basalt, status
 from conftest import DSN, note, serving
 from test_screen_descriptions import Clock, shot
 
 from local_helper import cli, db, models, vision
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import Gateway
-from local_helper.models import HOME, JOBS, THINK_TOKENS, Choice, Model, qwen_code
+from local_helper.models import THINK_TOKENS, Choice, Model, qwen_code
 from local_helper.projections import describe, summary, worker
 from local_helper.projections.errand import SOURCE as ERRAND
 from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from local_helper.projections.registry import REGISTRY
-from local_helper.projections.worker import BACK, GIVE, POLL, Worker
+from local_helper.projections.worker import GIVE, POLL, Worker
 from local_helper.secretary import GATEWAY, MESSAGE, SERVER, ledger
-from local_helper.vision import QUIET, STRING, CutOff, Later, ModelUnavailable, Rejected, Silent, TooLong, Vision, asking, schema
+from local_helper.vision import STRING, CutOff, ModelChoiceUnreadable, ModelUnavailable, Silent, TooLong, Vision, asking, schema
 
 ASK = [{"type": "text", "text": "编的问话"}]
 ONE = schema(answer=STRING)
@@ -53,55 +56,108 @@ def basalt():
     s.server_close()
 
 
-def choosing(tmp_path: Path, basalt: Basalt, default: str = MISTRAL, **jobs: str) -> Vision:
-    v = Vision(basalt.url, default, choice=tmp_path / "choice.json")
-    for job, name in jobs.items():
-        v.choice.use(name, job)
-    return v
+def choosing(tmp_path: Path, basalt: Basalt, default: str = MISTRAL) -> Vision:
+    return Vision(basalt.url, default, choice=tmp_path / "choice.json")
 
 
-# ───────────── 只有一处说了算 ─────────────
+# ───────────── 只有一个，只有命令换得了 ─────────────
 
 def test_the_choice_is_one_file_read_every_time(tmp_path, basalt):
-    """换型号不用重启：别的进程写了文件，下一件活就用新的；正做着的一件用它开始时的那个。重新起来还在。"""
+    """没有文件：.env 里的那个。换型号不用重启：别的进程写了文件，下一个请求就用新的，跟着结果存的也是它；重新起来还在。"""
     v = choosing(tmp_path, basalt)
-    assert {v.on(j).model for j in JOBS} == {MISTRAL}
-    doing = v.on("summary")
-    Choice(tmp_path / "choice.json", "别的").use(QWEN, "summary")                    # 另一个进程里的 local-helper model
-    assert (v.on("summary").model, v.on(HOME).model, doing.model) == (QWEN, MISTRAL, MISTRAL)
-    c = Choice(tmp_path / "choice.json", MISTRAL)
-    c.use(QWEN)
-    assert {c.of(j) for j in JOBS} == {QWEN}                                         # 全换：单独定过的也跟着
-    c.use(MISTRAL, "scan")
-    c.reset("scan")
-    assert c.of("scan") == QWEN
-    c.reset()
-    assert {c.of(j) for j in JOBS} == {MISTRAL}                                      # 回到 .env 里的那个
-    with pytest.raises(ValueError, match="没有「聊天」这件活"):
-        v.on("聊天")
+    assert v.model == MISTRAL and v.ask(ASK, schema=ONE)[1]["model"] == MISTRAL
+    Choice(tmp_path / "choice.json", "别的").use(QWEN)                                # 另一个进程里的 local-helper model use
+    assert v.model == QWEN and v.ask(ASK, schema=ONE)[1]["model"] == QWEN
+    assert (tmp_path / "choice.json").read_text() == json.dumps({"model": QWEN}) and [p.name for p in tmp_path.iterdir()] == ["choice.json"]
+    assert choosing(tmp_path, basalt).model == QWEN
+    (tmp_path / "choice.json").unlink()
+    v.ping()
+    assert [b["model"] for b in basalt.asked] == [MISTRAL, QWEN, MISTRAL]
+
+
+def test_dying_while_switching_keeps_the_old_one(tmp_path, monkeypatch):
+    c = Choice(tmp_path / "choice.json", "x")
+    c.use(MISTRAL)
+    monkeypatch.setattr(models.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("断在这里")))
+    with pytest.raises(OSError):
+        c.use(QWEN)
+    assert c.read() == MISTRAL
+
+
+BROKEN = {"以前的格式": json.dumps({"default": QWEN, "jobs": {}}), "以前的格式，单独定过": json.dumps({"default": MISTRAL, "jobs": {"summary": QWEN}}),
+          "两样都有": json.dumps({"model": MISTRAL, "jobs": {"summary": QWEN}}), "写了两遍": f'{{"model": "{MISTRAL}", "model": "{QWEN}"}}',
+          "只写了一半": '{"model": "mist', "空的": "", "只有空白": " \n", "不是 JSON": MISTRAL, "只有名字": json.dumps(MISTRAL), "一对一对的": json.dumps([["model", MISTRAL]]),
+          "没有名字": '{"model": ""}', "不是字": '{"model": 5}', "null": "null", "空的对象": "{}", "大写": json.dumps({"Model": MISTRAL}), "不是 UTF-8": b'{"model": "\xff"}'}
+
+
+def broken(path: Path, text: str | bytes) -> None:
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+
+@pytest.mark.parametrize("text", BROKEN.values(), ids=BROKEN)
+def test_a_choice_that_cannot_be_read_asks_nothing(tmp_path, text):
+    """文件在，可不是正好 {"model": 型号}：一个请求都不发，状态也不看；不退回 .env 的，不用加载着的。说得出怎么修。"""
+    came = []
+    v = Vision("http://x/v1", MISTRAL, choice=tmp_path / "choice.json", transport=httpx.MockTransport(lambda r: came.append(r) or httpx.Response(200, json={})))
+    broken(tmp_path / "choice.json", text)
+    for ask in (lambda: v.ask(ASK, schema=ONE), lambda: list(v.stream(ASK, 10, {}, schema=ONE)), v.ping, v.status, lambda: v.tokens("字"), lambda: v.room(10), lambda: v.spec,
+                lambda: asking(v, lambda: v.ask(ASK, schema=ONE), 3)):
+        with pytest.raises(ModelChoiceUnreadable, match="什么都没问.*local-helper model use"):
+            ask()
+    assert came == [] and v.model is None
+    v.choice.use(MISTRAL)
+    assert v.model == MISTRAL
+
+
+def test_a_choice_that_may_not_be_opened_asks_nothing(tmp_path, basalt):
+    v = choosing(tmp_path, basalt)
+    v.choice.use(MISTRAL)
+    (tmp_path / "choice.json").chmod(0)
+    with pytest.raises(ModelChoiceUnreadable):
+        v.ping()
+    (tmp_path / "choice.json").unlink()
+    (tmp_path / "choice.json").mkdir()
+    with pytest.raises(ModelChoiceUnreadable):
+        v.ping()
+    assert basalt.asked == []
 
 
 def test_the_command(tmp_path, basalt, monkeypatch, capsys):
-    for k, x in {"VISION_URL": basalt.url, "VISION_MODEL": MISTRAL, "MODEL_CHOICE": str(tmp_path / "choice.json")}.items():
-        monkeypatch.setenv(f"LOCAL_HELPER_{k}", x)
+    f = tmp_path / "choice.json"
+    monkeypatch.setattr(cli, "dotenv_values", lambda path: {f"LOCAL_HELPER_{k}": x for k, x in {"VISION_URL": basalt.url, "VISION_MODEL": MISTRAL, "MODEL_CHOICE": str(f)}.items()})
+    monkeypatch.setenv("LOCAL_HELPER_VISION_MODEL", QWEN)                                # 终端里留着的旧型号不算：照 .env，和常驻服务一样
     run = lambda *a: (cli.main(["model", *a]), capsys.readouterr())           # noqa: E731
     code, out = run()
-    assert code == 0 and all(j in out.out for j in JOBS)
+    assert code == 0 and f"在用的：{MISTRAL}\n" in out.out and "加载着的不是它" not in out.out
     (mine,) = [x for x in out.out.splitlines() if x.strip().startswith(MISTRAL)]
     assert all(x in mine for x in ("加载着", "65,536", "能看图", "low、high、max（关不掉）")) and "524,288" in out.out
     code, out = run("use", "没有这个型号")
-    assert code == 1 and "服务上没有" in out.err and MISTRAL in out.err and not (tmp_path / "choice.json").exists()
-    code, out = run("use", QWEN, "--for", "privacy")
-    assert code == 0 and "privacy 和对话用的不是一个型号：对话里用到它们就要换一次型号" in out.out
-    code, out = run("use", QWEN, "--for", "summary")
-    assert "summary 和对话用的不是一个型号" in out.out and Choice(tmp_path / "choice.json", MISTRAL).of("summary") == QWEN
-    assert run("reset", "--for", "summary")[0] == run("use", QWEN)[0] == run("reset")[0] == 0
+    assert code == 1 and "服务上没有" in out.err and MISTRAL in out.err and not f.exists()
+    for args in (["use", QWEN, "--for", "summary"], ["reset"], ["use"]):                 # 只有这一种换法
+        with pytest.raises(SystemExit):
+            run(*args)
+    code, out = run("use", QWEN)
+    assert code == 0 and Choice(f, MISTRAL).read() == QWEN and f"加载着的不是它，是 {MISTRAL}" in out.out
+    assert run("use", MISTRAL)[0] == 0 and Choice(f, "x").read() == MISTRAL
     assert run("settings", str(tmp_path / "run/qwen-code.json"))[1].out == f"{MISTRAL}\n"
+    broken(f, BROKEN["以前的格式，单独定过"])
+    code, out = run()
+    assert code == 1 and "什么都没问" in out.err and "524,288" in out.out and "在用的" not in out.out      # 有哪几个照样看得到，好重新定
+    code, out = run("settings", str(tmp_path / "again.json"))
+    assert code == 1 and out.out == "" and not (tmp_path / "again.json").exists()                    # ./ask、./do 不起
+    assert run("use", MISTRAL)[0] == 0 and Choice(f, "x").read() == MISTRAL
     assert basalt.asked == [] and basalt.loads == []                                 # 看、换都不碰模型
     basalt.shutdown()
     basalt.server_close()
     code, out = run()
-    assert code == 1 and "连不上模型" in out.err and "answer" in out.out              # 服务没开也看得到哪件活用哪个
+    assert code == 1 and "连不上模型" in out.err and out.out == f"在用的：{MISTRAL}\n"
+    assert run("use", QWEN)[0] == 1 and Choice(f, "x").read() == MISTRAL                 # 看不到有没有它：不换
+
+
+def test_a_model_that_cannot_see_is_not_used(tmp_path, monkeypatch, capsys):
+    v = Vision("http://x/v1", "看得见的", choice=tmp_path / "choice.json", transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"data": [
+        {"id": "看得见的"}, {"id": "看不见的", "architecture": {"input_modalities": ["text"]}}]})))
+    assert cli.model(SimpleNamespace(do="use", name="看不见的"), v) == 1 and "不能看图" in capsys.readouterr().err and v.model == "看得见的"
 
 
 def test_what_a_model_can_do_comes_from_the_server():
@@ -115,15 +171,24 @@ def test_what_a_model_can_do_comes_from_the_server():
     assert (bare.context, bare.images, bare.efforts, bare.effort("low")) == (None, None, (), None) and bare.room(1024, "none") > 30_000
 
 
+def texts(x) -> list[str]:
+    """里面每一个字符串。"""
+    return [x] if isinstance(x, str) else [t for y in (x.values() if isinstance(x, dict) else x if isinstance(x, list) else ()) for t in texts(y)]
+
+
 def test_settings_for_qwen_code():
     """./ask、./do：多长的上下文、几档思考照服务说的，它自己知道到哪儿该压缩。排队、换型号要等好几分钟：它不能当断了。
-    它数汉字数少了，照平常留 3.2 万给回答，4 万多 token 的提示就超过 6.5 万的上下文、被拒：回答最多占四分之一。"""
+    它数汉字数少了，照平常留 3.2 万给回答，4 万多 token 的提示就超过 6.5 万的上下文、被拒：回答最多占四分之一。
+    能另选型号的每一样都写着（空的是没有），不然照用户自己那份 ~/.qwen/settings.json 里的。"""
     d = qwen_code(Model(MISTRAL, 65_536, True, ("low", "high", "max"), "high", "loaded"), "http://x/v1", None)
     (p,) = d["modelProviders"]["openai"]
     assert (d["model"]["name"], p["id"], p["baseUrl"], p["generationConfig"]["contextWindowSize"]) == (MISTRAL, MISTRAL, "http://x/v1", 65_536)
     assert int(d["env"]["QWEN_STREAM_IDLE_TIMEOUT_MS"]) >= 1_800_000 and d["env"]["QWEN_STREAM_MAX_LIFETIME_MS"] == "0"
     assert d["env"]["QWEN_CODE_MAX_OUTPUT_TOKENS"] == str(65_536 // 4)
     assert p["capabilities"]["reasoning"] | {"efforts": ["low", "high", "max"], "defaultEffort": "high", "canDisable": False} == p["capabilities"]["reasoning"]
+    assert {d[k] for k in ("fastModel", "compactionModel", "imageModel", "videoModel", "voiceModel", "advisorModel", "modelFallbacks")} == {""}
+    assert d["visionModel"] == d["batch"]["model"] == MISTRAL and d["agents"] == {"builtin": {"exploreModel": "inherit"}, "allowedGrades": []}
+    assert d["tools"]["webSearch"]["enabled"] is False and not any("qwen4" in x for x in texts(d))
     big = qwen_code(Model(QWEN, 524_288, True, ("none", "low", "high", "xhigh"), "high", "loaded"), "http://x/v1", "k")
     (q,) = big["modelProviders"]["openai"]
     assert "QWEN_CODE_MAX_OUTPUT_TOKENS" not in big["env"]
@@ -132,46 +197,65 @@ def test_settings_for_qwen_code():
     assert bare["capabilities"] == {"vision": False} and "contextWindowSize" not in bare["generationConfig"]
 
 
+@pytest.mark.skipif(not shutil.which("qwen"), reason="没装 Qwen Code")
+@pytest.mark.parametrize("folder", ["", "errand"])
+def test_a_plain_qwen_in_this_folder_asks_no_model(tmp_path, basalt, folder):
+    """这两个目录里直接敲 qwen（不经 ./ask、./do）：用户自己的设置里写着别的型号，也一个请求都不发。"""
+    (tmp_path / ".qwen").mkdir()
+    (tmp_path / ".qwen/settings.json").write_text(json.dumps({
+        "$version": 4, "security": {"auth": {"selectedType": "openai"}}, "general": {"enableAutoUpdate": False}, "env": {"HIS_KEY": "x"},
+        "model": {"name": QWEN, "baseUrl": basalt.url}, "fastModel": QWEN, "modelFallbacks": QWEN,
+        "modelProviders": {"openai": [{"id": QWEN, "baseUrl": basalt.url, "envKey": "HIS_KEY"}]}}))
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "QWEN_CODE_SKIP_UPDATE_CHECK_ONCE": "1", "NO_PROXY": "*", "no_proxy": "*",
+           "ERRAND_RUN": str(tmp_path / "run")}
+    run = lambda cwd: subprocess.run([shutil.which("qwen"), "-p", "编的问话"], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)      # noqa: E731
+    r = run(ROOT / folder)
+    assert basalt.asked == [] and "Connection error" in r.stdout + r.stderr, r
+    run(tmp_path)
+    assert {b["model"] for b in basalt.asked} == {QWEN}                              # 别的目录照他自己的：上面不是因为没连上
+
+
 # ───────────── 问一次 ─────────────
 
 def test_thinking_does_not_eat_the_answer(tmp_path, basalt):
     """关不掉思考的型号：思考的另加，回答不断在半截；想要的档位写成它有的。记下的型号是真写了它的那个。"""
-    v = choosing(tmp_path, basalt, summary=QWEN)
-    for job, name, effort, most in ((HOME, MISTRAL, "low", 40 + THINK_TOKENS), ("summary", QWEN, "none", 40)):
-        a = v.on(job)
-        ans, usage, _ = a.ask(ASK, 40, schema=ONE)
+    v = choosing(tmp_path, basalt)
+    for name, effort, most in ((MISTRAL, "low", 40 + THINK_TOKENS), (QWEN, "none", 40)):
+        v.choice.use(name)
+        ans, usage, _ = v.ask(ASK, 40, schema=ONE)
         body = basalt.asked[-1]
-        assert ans == {"answer": "编的"} and usage["prompt_tokens"] == 4 and a.model == body["model"] == name
+        assert ans == {"answer": "编的"} and usage["prompt_tokens"] == 4 and usage["model"] == body["model"] == name
         assert (body["reasoning_effort"], body["max_tokens"]) == (effort, most)
-    a = v.on(HOME)
+    v.choice.use(MISTRAL)
     with pytest.raises(CutOff):
-        list(a._pieces(ASK, 40, {}, None, ONE, "none"))                              # 不另加就是这样
+        list(v._pieces(v.spec, ASK, 40, {}, None, ONE, "none"))                      # 不另加就是这样
 
 
 def test_waiting_is_not_failing(tmp_path, basalt, monkeypatch):
     """排队、换型号比 SILENCE 长得多：keep-alive 来着就一直等，答得出来。什么都不来才是断了。"""
     monkeypatch.setattr(vision, "SILENCE", 0.3)
-    basalt.load_s = 1.0
-    v, got = choosing(tmp_path, basalt, summary=QWEN), []
-    both = [threading.Thread(target=lambda j=j: got.append(v.on(j).ask(ASK, schema=ONE)[0])) for j in ("summary", HOME)]
+    basalt.load_s, basalt.loaded = 1.0, QWEN
+    v, got = choosing(tmp_path, basalt), []
+    both = [threading.Thread(target=lambda: got.append(v.ask(ASK, schema=ONE)[0])) for _ in range(2)]
     for t in both:
         t.start()
         time.sleep(0.1)
     for t in both:
         t.join(10)
-    assert got == [{"answer": "编的"}] * 2 and basalt.loads == [QWEN, MISTRAL]
+    assert got == [{"answer": "编的"}] * 2 and basalt.loads == [MISTRAL]
     basalt.mute = True
     with pytest.raises(Silent, match="没有动静"):
-        v.on(HOME).ask(ASK, schema=ONE)
+        v.ask(ASK, schema=ONE)
 
 
 def test_a_refusal_says_why(tmp_path, basalt):
-    a = choosing(tmp_path, basalt).on(HOME)
-    with pytest.raises(TooLong, match="太长") as e:
-        a.ask([{"type": "text", "text": "长" * 60_000}], 1024, schema=ONE)
-    assert e.value.asker is a and basalt.asked == []
+    v = choosing(tmp_path, basalt)
+    long = [{"type": "text", "text": "长" * 60_000}]
+    with pytest.raises(TooLong, match="太长"):
+        v.ask(long, 1024, schema=ONE)
+    assert basalt.asked == []
     with pytest.raises(TooLong):                                                     # 是这一件的错：模型好着
-        asking(lambda: a.ask([{"type": "text", "text": "长" * 60_000}], 1024, schema=ONE))
+        asking(v, lambda: v.ask(long, 1024, schema=ONE))
     assert basalt.asked[-1]["max_tokens"] == 1
 
 
@@ -187,9 +271,8 @@ def test_an_answer_that_lacks_what_we_need(tmp_path, path, body, why):
     def handle(r: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=body if r.url.path == path else real[r.url.path])
     v = Vision("http://x/v1", MISTRAL, transport=httpx.MockTransport(handle))
-    a = v.on(HOME)
     with pytest.raises(ModelUnavailable, match=why):
-        a.status(), a.tokens("字"), a.ask(ASK, schema=ONE)
+        v.status(), v.tokens("字"), v.ask(ASK, schema=ONE)
 
 
 def test_another_server_with_only_the_openai_endpoints():
@@ -203,46 +286,12 @@ def test_another_server_with_only_the_openai_endpoints():
         assert "reasoning_effort" not in body and body["max_tokens"] == 64 + THINK_TOKENS
         return httpx.Response(200, content='data: {"choices": [{"delta": {"content": "{\\"answer\\": \\"编的\\"}"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n'.encode())
     v = Vision("http://x/v1", "没见过的", transport=httpx.MockTransport(handle))
-    assert v.on(HOME).ask(ASK, 64, schema=ONE)[0] == {"answer": "编的"}
+    assert v.ask(ASK, 64, schema=ONE)[0] == {"answer": "编的"}
     with pytest.raises(ModelUnavailable, match="/v1/status 返回 404"):
         v.status()
 
 
-# ───────────── 不来回换 ─────────────
-
-def test_the_background_waits_until_nobody_uses_it(tmp_path, basalt):
-    """后台要用别的型号：有人用着、刚用过都等着（Later，不去换）；没人用满 QUIET 秒才换，换过去以后接着做不再等。
-    后台自己的请求不算有人用。他一问，马上换回来，后台又等着。"""
-    v = choosing(tmp_path, basalt, summary=QWEN)
-    back, live = v.on("summary", background=True), v.on(HOME)
-    with pytest.raises(Later):
-        back.ask(ASK, schema=ONE)
-    live.ask(ASK, schema=ONE)
-    basalt.past = QUIET - 5
-    v.his -= QUIET - 5                                                               # 一起往前拨
-    with pytest.raises(Later):
-        back.ask(ASK, schema=ONE)
-    basalt.past, v.his = QUIET + 5, v.his - 10
-    v.on("describe", background=True).ask(ASK, schema=ONE)                            # 后台用对话的型号：加载着，直接做，也不把等的时间清零
-    basalt.past = QUIET + 5
-    for _ in range(3):
-        back.ask(ASK, schema=ONE)
-    assert basalt.loads == [QWEN]
-    with pytest.raises(Later):                                                       # 别的后台活不去打断它
-        v.on("describe", background=True).ask(ASK, schema=ONE)
-    live.ask(ASK, schema=ONE)
-    with pytest.raises(Later):
-        back.ask(ASK, schema=ONE)
-    assert basalt.loads == [QWEN, MISTRAL]
-
-
-def test_one_model_for_everything_never_waits(tmp_path, basalt):
-    """全用一个型号：后台、对话谁都不等，也不看状态。"""
-    v = choosing(tmp_path, basalt)
-    v.on(HOME).ask(ASK, schema=ONE)
-    v.on("summary", background=True).ask(ASK, schema=ONE)
-    assert basalt.loads == [] and v.seen is None
-
+# ───────────── 后台活 ─────────────
 
 def working(env, v: Vision) -> Worker:
     env.ctx.vision = v
@@ -267,24 +316,25 @@ def asked(basalt: Basalt) -> list[str]:
     return [b["model"] for b in basalt.asked if b["max_tokens"] != 1]
 
 
-def test_the_backlog_is_done_in_one_go(env, tmp_path, basalt):
-    """描述用另一个型号：他用着的时候攒着，没人用了一次换过去、全做完，再换回对话的。"""
-    v = choosing(tmp_path, basalt, describe=QWEN)
+def test_the_background_follows_a_switch(env, tmp_path, basalt):
+    """换型号不用重启：正跑着的后台活，下一件就用新的，存下来的是真写了它的那个。读不出来是哪个：停着，一个请求都不发，说得出为什么；重新定了接着做。"""
+    v = choosing(tmp_path, basalt)
     w = working(env, v)
     pages(env, range(0, 12, 3))
+    env.project()
+    assert [w.step() for _ in range(2)] == [0, 0]                                    # 保持加载、第一段
+    v.choice.use(QWEN)
+    env.project()
+    assert w.step() == 0 and basalt.loads == [QWEN]
+    n = len(basalt.asked)
+    broken(tmp_path / "choice.json", BROKEN["以前的格式，单独定过"])
+    for _ in range(3):
+        with pytest.raises(ModelChoiceUnreadable):
+            w.step()
+    assert len(basalt.asked) == n and "local-helper model use" in env.scalar("SELECT state->>'note' FROM projections WHERE name = 'screen_descriptions'")
+    v.choice.use(MISTRAL)
     drain(env, w)
-    assert basalt.loads == [] and "等对话空下来" in w.note and QWEN not in asked(basalt)
-    basalt.past, v.his = QUIET + 60, 0
-    for _ in range(4):
-        env.project()
-        assert w.step() == 0
-    assert basalt.loads == [QWEN] and asked(basalt)[-4:] == [QWEN] * 4
-    drain(env, w)
-    basalt.past = BACK + 1
-    w.step()
-    assert basalt.loads == [QWEN, MISTRAL] and basalt.asked[-1]["max_tokens"] == 1    # 没有别的活：换回对话的，等着他问
-    rows = env.r.get("/v1/segments", order="asc")["segments"]
-    assert len(rows) == 4 and all(s["description"] for s in rows)
+    assert env.scalar("SELECT json_agg(model ORDER BY t_start) FROM screen_descriptions") == [MISTRAL, QWEN, MISTRAL, MISTRAL]
 
 
 def test_the_background_gives_way_while_he_waits(env, tmp_path, basalt, monkeypatch):
@@ -318,12 +368,15 @@ def test_the_background_gives_way_while_he_waits(env, tmp_path, basalt, monkeypa
     assert w.step() == 0 and len(asked(basalt)) == 3                                 # 办完了：接着做
 
 
-def test_nothing_loaded_is_loaded_for_the_conversation(env, tmp_path):
+def test_another_or_no_model_loaded_is_put_right(env, tmp_path):
     s = Basalt(said, loaded=None)
-    w = working(env, choosing(tmp_path, s, describe=QWEN))
+    w = working(env, choosing(tmp_path, s))
     assert w.step() == 0 and s.loads == [MISTRAL]
-    s.loaded = None                                                                  # 空闲太久被卸载了
-    assert w.step() == 0 and s.loads == [MISTRAL, MISTRAL]
+    s.loaded = None                                                                  # 空闲太久被卸载了、别的程序换上了别的
+    assert w.step() == POLL and s.loads == [MISTRAL]                                 # 刚发过：不连着发
+    for other in (None, QWEN):
+        s.loaded, w.clock.t = other, w.clock.t + timedelta(seconds=POLL)
+        assert w.step() == 0 and s.loaded == MISTRAL
     s.shutdown()
     s.server_close()
 
@@ -391,6 +444,10 @@ def test_what_is_kept_with_an_answer_is_who_wrote_it(env, tmp_path, basalt):
         *_, done = Gateway(env.pool, env.ctx, None, s, "x").ask("c", turn, "编的问题")
         assert done["answer"] == "编的" and {b["model"] for b in basalt.asked[n:]} == {name}
         assert env.scalar("SELECT payload->'models'->>'local' FROM records WHERE ext_id = %s ORDER BY seq DESC LIMIT 1", f"c/{turn}") == name
+    broken(tmp_path / "choice.json", BROKEN["以前的格式"])
+    n = len(basalt.asked)
+    *_, end = Gateway(env.pool, env.ctx, None, s, "x").ask("c", 3, "编的问题")
+    assert (end["type"], end["error"]) == ("error", "local_model") and "local-helper model use" in end["detail"] and len(basalt.asked) == n
 
 
 # ───────────── 放得下 ─────────────
@@ -422,11 +479,14 @@ def test_a_long_screen_keeps_the_top_of_every_frame():
 
 
 def test_nothing_names_a_model():
-    """型号、它的上下文、档位不写在程序里：只有说明里能提。"""
-    import ast
-    for p in [*(ROOT / "local_helper").rglob("*.py"), *(ROOT / "errand").rglob("*.py")]:
-        tree = ast.parse(p.read_text())
-        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body and isinstance(n.body[0], ast.Expr)}
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
-                assert QWEN not in n.value and MISTRAL not in n.value.replace("如 " + MISTRAL, ""), (p, n.lineno)
+    """程序、脚本、设置、常驻任务里不写型号：只有说明、以前的升级脚本、假服务里能提；.env.example 里是没有选过时用的那个。"""
+    files = subprocess.run(["git", "grep", "-lE", f"{QWEN}|{MISTRAL}", "--", ":!docs", ":!tests", ":!CLAUDE.md", ":!local_helper/sql/022_model_name.sql", ":!.env.example"],
+                           cwd=ROOT, capture_output=True, text=True)
+    assert files.stdout == files.stderr == ""
+    assert QWEN not in (ROOT / ".env.example").read_text()
+
+
+def test_everything_that_asks_goes_through_the_choice():
+    """程序里只有 make_vision 建 Vision：别处自己建的，不看在用哪个。"""
+    made = [(p.name, x.strip()) for d in ("local_helper", "errand", "collectors") for p in (ROOT / d).rglob("*.py") for x in p.read_text().splitlines() if "Vision(" in x]
+    assert made == [("vision.py", "return Vision(s.vision_url, s.vision_model, key=s.vision_key, choice=s.model_choice and Path(s.model_choice))")]

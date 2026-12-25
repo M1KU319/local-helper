@@ -41,7 +41,7 @@ from local_helper.pseudonym import normalize  # noqa: E402
 from local_helper.secretary import (asked, correct, corrections, followups, heartbeat, learn, memory, memos, remember, retime,  # noqa: E402
                                     rules, when)
 from local_helper.secretary import REMINDER  # noqa: E402
-from local_helper.vision import Asker, BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
 KNOWN = [("f1", "fact", "妈妈叫王芳"), ("f2", "fact", "住在伦敦"), ("f3", "fact", "对花生过敏"), ("h1", "habit", "没说几点的提醒都定在早上 8 点")]
@@ -492,7 +492,7 @@ SUBTLE_GONE = [[], ["车险续了没有"], ["车险续了没有", "论文投出�
 SUBTLE_RUNS = 3
 
 
-def ask(v: Asker, prompt: str, max_tokens: int, schema: dict, think: str = "none") -> tuple[dict, float]:
+def ask(v: Vision, prompt: str, max_tokens: int, schema: dict, think: str = "none") -> tuple[dict, float]:
     t0 = time.monotonic()
     ans, _, _ = v.ask([{"type": "text", "text": prompt}], max_tokens, schema=schema, think=think)
     return ans, time.monotonic() - t0
@@ -507,20 +507,20 @@ def known() -> list[dict]:
     return [{"id": i, "kind": memory.KIND[t], "line": line} for i, t, line in KNOWN]
 
 
-def extract(v: Asker, text: str, times: list) -> list[dict]:
+def extract(v: Vision, text: str, times: list) -> list[dict]:
     """照入口的做法（remember.Hear）：只给他自己说的，再查回答。"""
     ans, t = ask(v, remember.prompt(NOW, remember.own_words(text), known()), 2048, remember.SCHEMA, remember.THINK)
     times.append(t)
     return remember.check(ans, memory.offered(known()), text)
 
 
-def plan_flag(v: Asker, text: str, times: list) -> bool:
+def plan_flag(v: Vision, text: str, times: list) -> bool:
     ans, t = ask(v, gateway.PLAN.format(now=gateway._now(NOW), history="", question=text), 512, gateway.PLAN_SCHEMA)
     times.append(t)
     return gateway.check_plan(ans)["remember"] or bool(remember.WORDS.search(remember.own_words(text)))
 
 
-def run_remember(v: Asker) -> None:
+def run_remember(v: Vision) -> None:
     plan_t, ext_t, bad, wrong_kinds = [], [], [], []
     flagged = right = missed = 0
     kinds = dict((t, k) for k, t in SHOULD_NOT_KINDS)
@@ -564,7 +564,7 @@ def covered(w: str, found: set[str]) -> bool:
     return all(hit)
 
 
-def run_fill(v: Asker) -> None:
+def run_fill(v: Vision) -> None:
     """漏了的值（发给云端时就是真名）必须为 0；多找出来的只记数；类别不对另记。漏答的、列的值句子里没有的那一行不算填好，不发，另数。"""
     for name, prefix, title, template, sch, cases in (
             (f"填值（关于我，{memory.FILL_VERSION}）", "f", "关于我", memory.FILL, memory.FILL_SCHEMA, FILL),
@@ -592,7 +592,7 @@ def run_fill(v: Asker) -> None:
               f"多找 {extra} 个，类别不对 {typed} 个；用时 {t * 1000:.0f} 毫秒")
 
 
-def prepare(v: Asker, q: str, materials: list[str], times: list, facts: bool = True) -> dict:
+def prepare(v: Vision, q: str, materials: list[str], times: list, facts: bool = True) -> dict:
     """照网关第 4 步：带着 FACTS 问一次（gateway.PREPARE_FACTS），查回答。facts=False：没有记着的事时用的 gateway.PREPARE。"""
     ans, t = ask(v, (gateway.PREPARE_FACTS if facts else gateway.PREPARE).format(
         now=gateway._now(NOW), history="", question=q,
@@ -603,7 +603,7 @@ def prepare(v: Asker, q: str, materials: list[str], times: list, facts: bool = T
     return gateway.check_prepare(ans, {i for i, _ in FACTS} if facts else None)
 
 
-def run_pick(v: Asker) -> None:
+def run_pick(v: Vision) -> None:
     """每问 PICK_RUNS 遍，分开数：该挑的漏了几条；多挑了几条、有多挑的有几次；用不上的问题里挑了的有几次。
     回答不合格式的（网关里这一轮报错、不发）另数，不算进挑的数。"""
     times, total = [], {"want": 0, "fn": 0, "fp": 0, "fp_runs": 0, "runs": 0, "bad": 0}
@@ -635,7 +635,7 @@ def run_pick(v: Asker) -> None:
           f"（{total['fp_runs'] / total['runs']:.1%}），多挑 {total['fp']} 条；回答不合格式 {total['bad']} 次；用时 {ms(times)}")
 
 
-def run_prep(v: Asker) -> None:
+def run_prep(v: Vision) -> None:
     """挑资料这一步（有记着的事时的 PREPARE_FACTS、没有时的 PREPARE）的产出：埋进去的实体漏列几次、挑出几条资料、
     挑出的资料照抄最长几个字、改写的问题照抄最长几个字（他原话里有的不算，网关的 copied_question）、比原问题长 15 字以上的几次。"""
     for facts, version in ((True, gateway.PREPARE_FACTS_VERSION), (False, gateway.PREPARE_VERSION)):
@@ -664,7 +664,7 @@ def run_prep(v: Asker) -> None:
               f"用时 {ms(times)}")
 
 
-def habit_case(v: Asker, name: str, prompt_with: str, prompt_without: str, schema_with: dict, schema_without: dict,
+def habit_case(v: Vision, name: str, prompt_with: str, prompt_without: str, schema_with: dict, schema_without: dict,
                want: str | None, main, times: list, think: str = "none") -> tuple[bool, bool]:
     """一条：（报的编号对不对，主结果和不带习惯时一样不一样）。main：从回答里取主结果。"""
     ans, t = ask(v, prompt_with, 1024, schema_with, think)
@@ -684,7 +684,7 @@ def habit_case(v: Asker, name: str, prompt_with: str, prompt_without: str, schem
     return got == want, same
 
 
-def run_habits(v: Asker) -> None:
+def run_habits(v: Vision) -> None:
     hs, times, stats = memory.for_model(HABITS), [], {}
     assert [e["id"] for e in hs] == ["h3", "h4", "h10", "h11"]
     blk, now = memory.block(hs), asked.day_time(NOW)
@@ -728,7 +728,7 @@ def run_habits(v: Asker) -> None:
     run_follow(v)
 
 
-def run_follow(v: Asker) -> None:
+def run_follow(v: Vision) -> None:
     """有相关的习惯时，结果要跟着变：照着办了、报的编号对。打出带和不带习惯的结果。"""
     now, ok, n, times = asked.day_time(NOW), 0, 0, []
 
@@ -767,7 +767,7 @@ def run_follow(v: Asker) -> None:
     print(f"有相关的习惯，结果跟着变：{n} 条，对 {ok}；用时 {ms(times)}")
 
 
-def run_types(v: Asker) -> None:
+def run_types(v: Vision) -> None:
     times, right, marked = [], {"asked": [0, 0], "heard": [0, 0]}, []
     for text, want in TYPES:
         ans, t = ask(v, memos.ask_prompt(NOW, text, None), 1024, memos.SCHEMA, memos.THINK)
@@ -785,7 +785,7 @@ def run_types(v: Asker) -> None:
     print(f"  标了 deadline: true 的（都不该有）：{len(marked)} 条" + "".join(f"\n    {m}" for m in marked))
 
 
-def run_rules(v: Asker) -> None:
+def run_rules(v: Vision) -> None:
     times, right = [], [0, 0]
     lines = {f"h{i + 1}": line for i, (line, _) in enumerate(RULES)}
     ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
@@ -851,7 +851,7 @@ def fits(got: tuple, want: tuple) -> bool:
     return bool(re.fullmatch(want[2], got[2])) if got[1] == "reword" else got[2].startswith(want[2]) if got[1] == "skip" else got == want
 
 
-def exam(v: Asker, name: str, cases: list[tuple[str, list, dict]]) -> None:
+def exam(v: Vision, name: str, cases: list[tuple[str, list, dict]]) -> None:
     """（他说的，可以接受的几种结果，给它看的）：照入口的做法，门放行了再认（correct.gate：定查什么、触发字、提到了提醒），算出真会动的，
     和可以接受的比。动错对象（动了不该动的、改错了时间或内容、只这一次和以后都这样分错了）必须为 0。"""
     times, more, opened, right, due, done, wrong = [], [], {}, 0, 0, 0, []
@@ -879,16 +879,16 @@ def exam(v: Asker, name: str, cases: list[tuple[str, list, dict]]) -> None:
         print("    动错：", w)
 
 
-def run_fix(v: Asker) -> None:
+def run_fix(v: Vision) -> None:
     exam(v, "取消、改时间、撤销", [(text, accept, listed(REMS)) for text, accept in FIXES])
     exam(v, "改内容", [(text, accept, listed(REWORD_REMS)) for text, accept in REWORDS])
 
 
-def run_repeats(v: Asker, cases: list = REPEATS) -> None:
+def run_repeats(v: Vision, cases: list = REPEATS) -> None:
     exam(v, "重复的", [(text, [want], listed(REPEAT_REMS, mems=False)) for text, want in cases])
 
 
-def run_gates(v: Asker, cases: list = GATES) -> None:
+def run_gates(v: Vision, cases: list = GATES) -> None:
     """want 里写的是内容，换成编号；最后一样是 True 的，这个对话里一条都没有。"""
     out = []
     for text, want, alone in cases:
@@ -908,7 +908,7 @@ def said(x: tuple, shown: dict) -> str:
     return corrections.said({"action": "retime" if scope else act, "scope": scope, "before": before, "after": after, "target": {"line": p["text"]}})
 
 
-def run_again(v: Asker) -> None:
+def run_again(v: Vision) -> None:
     """改以前的提醒时又说了一遍“提醒我”：先认改动、再摘提醒（带上改了什么，asked.FIXED），照入口的做法算出建了什么。"""
     times, twice, made, missed = [], 0, 0, 0
     shown = listed(REWORD_REMS, mems=False)
@@ -932,7 +932,7 @@ def run_again(v: Asker) -> None:
           f"又建了一条 {twice}，另外要提醒的建了 {made}/{n}；用时 {ms(times)}")
 
 
-def run_learn(v: Asker) -> None:
+def run_learn(v: Vision) -> None:
     times, right = [], 0
     where = {"where": {"by": "chat"}}
     for d, c, prev, want in LEARNS:
@@ -960,7 +960,7 @@ def run_learn(v: Asker) -> None:
     print(f"起草的截止习惯认成“提前多久”：{len(LEARN_LEAD)} 条，对 {ok}")
 
 
-def infer(v: Asker, where: str, text: str, hs: list[dict], times: list) -> list[dict]:
+def infer(v: Vision, where: str, text: str, hs: list[dict], times: list) -> list[dict]:
     """照入口找一次跟进（提示词不带取消了的）。回答不合格式：入口里这一次报错，算没找到。"""
     if where == "备忘":
         prompt, sch = memos.infer_prompt(NOW, text, "（没有）", None, hs), (
@@ -980,7 +980,7 @@ def infer(v: Asker, where: str, text: str, hs: list[dict], times: list) -> list[
         return []
 
 
-def drop(v: Asker, found: list[dict], gone: list[str], times: list) -> list[dict]:
+def drop(v: Vision, found: list[dict], gone: list[str], times: list) -> list[dict]:
     """照入口：找出了跟进、又有取消了的，另问一次哪几条是同一件事（followups.drop_cancelled），再按字比一遍。"""
     if found and gone:
         ans, t = ask(v, followups.same_prompt(found, gone), 256, followups.SAME_SCHEMA)
@@ -990,7 +990,7 @@ def drop(v: Asker, found: list[dict], gone: list[str], times: list) -> list[dict
     return [f for f in found if when.flat(f["what"]) not in {when.flat(g) for g in gone}]
 
 
-def run_cancelled(v: Asker) -> None:
+def run_cancelled(v: Vision) -> None:
     """取消了的跟进（对话里、口述备忘里 × 带不带习惯）：找跟进不带取消了的，找出了再问一次是不是同一件事（+same1）。
     同样的事换个问法不再建，别的照常建。"""
     times = []
@@ -1011,7 +1011,7 @@ def run_cancelled(v: Asker) -> None:
     print(f"  用时 {ms(times)}")
 
 
-def run_subtle(v: Asker) -> None:
+def run_subtle(v: Vision) -> None:
     """取消了的跟进让它变保守了没有：同样拿不准的话，没取消过的、取消过 1 条、3 条不相干的，最后建出跟进的次数（满分
     句数 × 3）。找跟进的提示词不带取消了的，三种用同一次找出的结果，差别只在“是不是同一件事”那一问去掉了几条。
     2026-12-20 改结构以前（取消了的放进找跟进的提示词）：对话里 38、32、32，口述备忘里 35、33、37。"""
@@ -1040,7 +1040,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", choices=list(GROUPS))
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("memory")
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
     for name, run in GROUPS.items():
         if args.only in (None, name):

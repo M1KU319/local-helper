@@ -1,15 +1,14 @@
-"""后台活：写看图描述、每小时总结、每天总结，扫名字；让对话用的那个型号一直加载着。
+"""后台活：写看图描述、每小时总结、每天总结，扫名字；让在用的型号一直加载着。
 常驻时单开一个线程（projections.watch），不挡别的投影器；挂在投影器 screen_descriptions 上。
-只在配了 LOCAL_HELPER_VISION_URL 时才有这个线程。哪件活用哪个型号现读（models.Choice），换了下一件就用新的。
+只在配了 LOCAL_HELPER_VISION_URL 时才有这个线程。换了型号（models.Choice），下一个请求就用新的。
 
 每次 step() 最多做一件事（一个请求），返回过几秒再来：
   0. 先看 /v1/status。正在加载、换型号：等下一轮再看。
-  1. 对话的型号（_keep）：没加载就发一个极小的请求（ping）让它加载；加载着的一开始和以后每隔 50 分钟发一个，它就不会因为空闲被卸载：
-     秘书要随时能答（冷加载约 112 秒）。加载着别的型号：没人用了就换回来，办事（./do）也用它的等 QUIET 秒，别的等 BACK 秒。
+  1. 在用的型号一直加载着（_keep）：一开始和以后每隔 50 分钟发一个极小的请求（ping），它就不会因为空闲被卸载：秘书要随时能答（冷加载约 112 秒）。
+     没加载、别的程序换成了别的型号：发一个，服务就换上它；发过了还说不是它，隔 30 秒再发，中间照样做活。
   2. 他在等回答（waited）：对话里有一轮还没有结果、./do 正在办事。一件都不开始，一轮的两次请求中间也不插进去，GIVE 秒后再看。
   3. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）；再没有，扫名字
      （name_scan.todo，一次一段）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
-     几件活用的型号不一样：加载着哪个，先把它的活都做完，不来回换；要换型号的，等别人都不用了（Asker.may）。
   4. 发请求，后台别的请求在跑也照发：一次只跑一个，排队、加载都归服务管，一直等到答完。
      扫名字例外：/v1/status 说有请求在跑、在排队就不发，5 秒后再看，不挤掉问答和判断名字。
   一件没问成（_ask），错只算在这一件上，记下错、往下走，别的接着做：
@@ -35,19 +34,18 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from .. import video
-from ..models import HOME, Status
-from ..vision import QUIET, Asker, BadAnswer, Later, ModelUnavailable, Rejected
+from ..models import Status
+from ..vision import BadAnswer, ModelUnavailable, Rejected
 from . import Ctx, Projector, describe, errand, error_text, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
 
-POLL = 30.0   # 没活可干时，隔多久再看一次
+POLL = 30.0   # 没活可干时，隔多久再看一次；在用的型号没加载着，隔多久再发一个极小的请求
 GIVE = 2.0    # 他在等回答：隔多久再看
 WAITING = timedelta(minutes=10)      # 一轮这么久还没有结果：不再让着它
 DOING = timedelta(minutes=2)         # ./do 这么久没往总账里记一步：多半停下来问他了，不再让着它
 BUSY = 5.0    # 只剩扫名字、模型正忙着：隔多久再看
 KEEP_ALIVE = timedelta(minutes=50)   # 隔多久发一个保持加载的极小请求（Basalt 空闲多久卸载还不知道）
-BACK = 120.0  # 加载着只有后台用的型号，服务闲了多久换回对话的
 TRIES = 3     # 一件没问成，一共最多问几次
 
 T = TypeVar("T")
@@ -83,17 +81,13 @@ class Worker:
                                           "note_at": self.clock().isoformat()})
 
     def _keep(self, st: Status, now: datetime) -> bool:
-        """对话的型号一直加载着：到时候发一个极小的请求；加载着别的，没人用了换回来。返回发了没有。"""
-        chat = self.vision.on(HOME)
-        if st.loaded and not chat.ready(st):
-            due = self.vision.quiet(st) >= QUIET if self.vision.theirs(st) else not st.busy and st.now - st.last >= BACK
-        else:
-            due = not st.loaded or self.pinged is None or now - self.pinged >= KEEP_ALIVE
+        """在用的型号一直加载着：到时候发一个极小的请求。返回发了没有。"""
+        due = self.pinged is None or now - self.pinged >= (KEEP_ALIVE if self.vision.ready(st) else timedelta(seconds=POLL))
         if due:
             self._note("保持加载：发一个极小的请求")
             t0 = time.monotonic()
-            chat.ping()
-            log.info("保持加载 %s：极小的请求用了 %.1f 秒", chat.model, time.monotonic() - t0)
+            self.vision.ping()
+            log.info("保持加载 %s：极小的请求用了 %.1f 秒", self.vision.model, time.monotonic() - t0)
             self.pinged = now
         return due
 
@@ -106,24 +100,9 @@ class Worker:
             " ORDER BY t_received DESC, seq DESC LIMIT 1) e WHERE e.kind <> %s AND e.t_received > now() - %s LIMIT 1",
             (WAITING, errand.SOURCE, errand.RUN, DOING)).fetchone())
 
-    def _work(self, st: Status, now: datetime) -> tuple[Asker, list] | None:
-        """下一件活：（做它的，东西）。按描述、总结、扫名字的先后，加载着哪个型号先做它的。都还没轮到：（None，[]）；没有活：None。"""
-        found = []
-        with self.pool.connection() as conn:
-            waiting = describe.todo(conn, now)
-            for job, todo in (("describe", lambda: [s for s in waiting if (s["source_id"], s["ext_id"]) not in self.later]),
-                              ("summary", lambda: next(filter(None, summary.due(conn, now)), [])),
-                              ("scan", lambda: name_scan.todo(conn) if self.scan else [])):
-                if what := todo():
-                    found.append((self.vision.on(job, background=True), what))
-                    if found[-1][0].ready(st):
-                        return found[-1]
-        if not found and waiting:
-            self.later.clear()
-            found = [(self.vision.on("describe", background=True), waiting)]
-        return next((x for x in found if x[0].may(st)), (None, []) if found else None)
-
     def step(self) -> float:
+        if self.vision.model is None:
+            self._note("什么都没问：在用哪个型号读不出来，用 local-helper model use 型号 重新定")
         now, st = self.clock(), self.vision.status()
         if st.moving:
             self._note("等模型：正在加载")
@@ -135,28 +114,29 @@ class Worker:
         if waited:
             self._note("他在等回答：先不做")
             return GIVE
-        if (work := self._work(st, now)) is None:
+        with self.pool.connection() as conn:
+            waiting = describe.todo(conn, now)
+            segs = [s for s in waiting if (s["source_id"], s["ext_id"]) not in self.later]
+            periods = [] if segs else next(filter(None, summary.due(conn, now)), [])
+            lines = name_scan.todo(conn) if self.scan and not (segs or periods) else []
+        if waiting and not (segs or periods or lines):
+            self.later.clear()
+            segs = waiting
+        if segs:
+            self._note(f"描述 {_local(segs[0]['t_start']):%H:%M:%S} {segs[0]['app']}")
+            self._describe(segs[0])
+        elif periods:
+            self._note(f"总结 {periods[0].label}")
+            self._summarize(periods[0])
+        elif not lines:
             self._note("没有要做的")
             return POLL
-        vision, what = work
-        try:
-            if vision is None:
-                raise Later("没有轮到的")
-            if vision.job == "describe":
-                self._note(f"描述 {_local(what[0]['t_start']):%H:%M:%S} {what[0]['app']}")
-                self._describe(what[0], vision)
-            elif vision.job == "summary":
-                self._note(f"总结 {what[0].label}")
-                self._summarize(what[0], vision)
-            elif st.busy:                       # 扫名字只在模型空着时做：别人的请求（问答、判断名字）先跑
-                self._note("扫名字：等模型空下来")
-                return BUSY
-            else:
-                self._note(f"扫名字：{len(what)} 行")
-                self._scan(what, vision)
-        except Later:                           # 看的时候轮到了，这一会儿又有人用了，也是
-            self._note("要换型号的活：等对话空下来")
-            return POLL
+        elif st.busy:                       # 扫名字只在模型空着时做：别人的请求（问答、判断名字）先跑
+            self._note("扫名字：等模型空下来")
+            return BUSY
+        else:
+            self._note(f"扫名字：{len(lines)} 行")
+            self._scan(lines)
         return 0
 
     def _ask(self, call: Callable[[], T], what: str) -> T:
@@ -165,13 +145,11 @@ class Worker:
         for i in range(1, TRIES + 1):
             try:
                 return call()
-            except Later:
-                raise
-            except Rejected as e:
-                e.asker.ping()
+            except Rejected:
+                self.vision.ping()
                 raise
             except ModelUnavailable as e:
-                e.asker.ping()
+                self.vision.ping()
                 failed: BadAnswer = Rejected(str(e), e.answer)
             except BadAnswer as e:
                 failed = e
@@ -180,16 +158,16 @@ class Worker:
 
     # ───────────── 描述一段 ─────────────
 
-    def _describe(self, seg: dict, vision: Asker) -> bool:
+    def _describe(self, seg: dict) -> bool:
         """描述一段，存下来（没做成也存，带着原因）。返回做成了没有。"""
-        row = {**seg, "model": vision.model, "prompt": describe.PROMPT_VERSION, "width": describe.WIDTH,
+        row = {**seg, "model": self.vision.model, "prompt": describe.PROMPT_VERSION, "width": describe.WIDTH,
                "image_seqs": [], "what": None, "details": None, "entities": None, "category": None, "error": None,
                "usage": None, "took_ms": 0}
         key = (seg["source_id"], seg["ext_id"])
         self.later.add(key)
         try:
             with self.pool.connection() as conn:
-                job = describe.build(conn, self.ctx, seg, vision)
+                job = describe.build(conn, self.ctx, seg)
         except video.Unreadable as e:     # 截图坏了：记下来跳过。别的错（没有 ffmpeg、数据库断了）不怪这一段，往上抛
             log.warning("描述 %s：截图坏了", seg["ext_id"])
             self.later.discard(key)
@@ -198,12 +176,12 @@ class Worker:
         self.later.discard(key)
         row["image_seqs"] = job.image_seqs
         try:
-            ans, usage, took = self._ask(lambda: vision.ask(job.content, describe.MAX_TOKENS, schema=describe.SCHEMA), f"描述 {seg['ext_id']}")
+            ans, usage, took = self._ask(lambda: self.vision.ask(job.content, describe.MAX_TOKENS, schema=describe.SCHEMA), f"描述 {seg['ext_id']}")
         except BadAnswer as e:     # 原因在 screen_descriptions.error 里，不带模型答的字（vision.ModelError）
             log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = error_text(str(e))
         else:
-            row.update(ans, usage=Jsonb(usage), took_ms=round(took * 1000))
+            row.update(ans, model=usage["model"], usage=Jsonb(usage), took_ms=round(took * 1000))
             log.info("描述 %s %s–%s（%d 帧，%d 张图，%d 字）：%.1f 秒", seg["ext_id"],
                      f"{_local(seg['t_start']):%H:%M:%S}", f"{_local(seg['t_end']):%H:%M:%S}",
                      len(seg["frame_seqs"]), len(job.image_seqs), job.text_chars, took)
@@ -220,20 +198,20 @@ class Worker:
 
     # ───────────── 总结一小时、一天 ─────────────
 
-    def _summarize(self, period: summary.Hour | summary.Day, vision: Asker) -> bool:
+    def _summarize(self, period: summary.Hour | summary.Day) -> bool:
         """总结一小时或一天，存下来（没做成也存，带着原因），日记跟着重写。返回做成了没有。"""
         with self.pool.connection() as conn:
-            text, row = summary.request(conn, period, vision.model)
-        prompt = summary.fitted(period, text, row["apps"], vision)
+            text, row = summary.request(conn, period, self.vision.model)
+        prompt = summary.fitted(period, text, row["apps"], self.vision)
         try:
-            ans, usage, took = self._ask(lambda: vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS,
-                                                            schema=summary.SCHEMA[period.level]), f"总结 {period.label}")
+            ans, usage, took = self._ask(lambda: self.vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS,
+                                                                 schema=summary.SCHEMA[period.level]), f"总结 {period.label}")
         except BadAnswer as e:
             log.warning("总结 %s 失败：%s", period.label, type(e).__name__)
             row["error"] = error_text(str(e))
         else:
-            row.update(ans, usage=usage, took_ms=round(took * 1000))
-            log.info("总结 %s（提示 %s token）：%.1f 秒", period.label, (usage or {}).get("prompt_tokens"), took)
+            row.update(ans, model=usage["model"], usage=usage, took_ms=round(took * 1000))
+            log.info("总结 %s（提示 %s token）：%.1f 秒", period.label, usage.get("prompt_tokens"), took)
         with self.pool.connection() as conn:
             with conn.transaction():
                 if not summary.store(conn, row):
@@ -246,12 +224,12 @@ class Worker:
 
     # ───────────── 扫一段字里的名字 ─────────────
 
-    def _scan(self, lines: list[dict], vision: Asker) -> None:
+    def _scan(self, lines: list[dict]) -> None:
         """一次请求：这几行里的名字（name_scan.py），记下来；没问成（_ask），记下原因。日志里不写字和名字。"""
         from ..gateway import SCAN_SCHEMA
 
-        def once() -> tuple[list[list[dict]], dict | None, float]:
-            ans, usage, took = vision.ask([{"type": "text", "text": name_scan.prompt(lines)}], name_scan.MAX_TOKENS, schema=SCAN_SCHEMA)
+        def once() -> tuple[list[list[dict]], dict, float]:
+            ans, usage, took = self.vision.ask([{"type": "text", "text": name_scan.prompt(lines)}], name_scan.MAX_TOKENS, schema=SCAN_SCHEMA)
             return name_scan.found(lines, ans), usage, took
 
         try:
@@ -259,12 +237,12 @@ class Worker:
         except BadAnswer as e:     # 只记类型：原话里有这一批每一行的字，记在哪一行上，别的行删了都还留着
             log.warning("扫名字 %d 行失败：%s", len(lines), type(e).__name__)
             with self.pool.connection() as conn:
-                name_scan.store(conn, lines, None, vision.model, type(e).__name__)
+                name_scan.store(conn, lines, None, self.vision.model, type(e).__name__)
             return
         with self.pool.connection() as conn:
-            name_scan.store(conn, lines, names, vision.model)
+            name_scan.store(conn, lines, names, usage["model"])
         log.info("扫名字 %d 行（%d 字，提示 %s token）：%.1f 秒", len(lines), sum(len(x["line"]) for x in lines),
-                 (usage or {}).get("prompt_tokens"), took)
+                 usage.get("prompt_tokens"), took)
 
     # ───────────── 重做记下错的（local-helper retry） ─────────────
 
@@ -279,11 +257,11 @@ class Worker:
             with self.pool.connection() as conn:
                 segs, out["stale"] = describe.to_retry(conn, name)
             out["retried"] = len(segs)
-            out["done"] = sum(self._describe(s, self.vision.on("describe")) for s in segs)
+            out["done"] = sum(self._describe(s) for s in segs)
         else:
             for level in ("hour", "day"):    # 天的资料里有小时的总结：小时重做完再取要重做的天
                 with self.pool.connection() as conn:
                     periods = summary.to_retry(conn, level)
                 out["retried"] += len(periods)
-                out["done"] += sum(self._summarize(period, self.vision.on("summary")) for period in periods)
+                out["done"] += sum(self._summarize(period) for period in periods)
         return {**out, "failed": out["retried"] - out["done"]}
