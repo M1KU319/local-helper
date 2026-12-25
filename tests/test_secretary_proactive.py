@@ -1701,9 +1701,10 @@ def test_long_messages_still_fit_the_model(lh, env):
 
 
 def test_a_model_that_went_away_is_one_outage(lh, env):
-    """看图描述那个线程停着是因为模型用不了：只算模型断了，不另说它的后台活出错。连不上、没有动静了都是；它自己出的错照说。"""
+    """模型断着，看图描述那个线程也说用不了：只算模型断了，不另说它的后台活出错。连不上、没有动静了都是；它自己出的错照说。"""
     now = datetime.now().astimezone()
     env.project()
+    lh.local.down = True
     for e, own in ((ModelUnavailable("x"), False), (Silent("x"), False), (ModelChoiceUnreadable("x"), False), (RuntimeError("x"), True)):
         with env.pool.connection() as conn:
             conn.execute("UPDATE projections SET state = %s WHERE name = 'screen_descriptions'", (Jsonb({"error": where(e), "error_at": now.isoformat()}),))

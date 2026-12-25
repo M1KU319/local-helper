@@ -530,8 +530,8 @@ def test_a_choice_that_cannot_be_read_at_start(w, how):
     w.nothing(since, programs=True)
     r = w.helper("model")                                                 # 用来看、用来换的命令自己：说得出怎么了。看有哪几个型号可以，不提哪一个
     assert "local-helper model use" in r.stdout + r.stderr and not [x for x in w.basalt.named[since:] if x.raw or x.path != "/v1/models"]
+    since = len(w.basalt.named)                                           # 在换以前数：投影器 5 秒一试，命令还没回来它就可能接着做了
     w.use(MISTRAL)
-    since = len(w.basalt.named)
     assert w.say()["type"] == "done"
     until("投影器接着做", lambda: "看图描述" in w.seen(since), SLOW)
     assert w.wrong(MISTRAL, 0) == []
