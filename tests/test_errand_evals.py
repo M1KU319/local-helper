@@ -56,7 +56,7 @@ def test_a_judge_that_never_answered_is_not_a_right_answer(capsys: pytest.Captur
     checks.run_judge(broken, 1)
     checks.run_report(broken, 1, "认", [("帮我订 4 月 17 号的羽毛球场", "Book court", "Booking received\nBooking number: CT-88210\nPay £18 by 18:00 to confirm your court", False)])
     checks.run_says(broken, 1)
-    judge, _, report, says = [x for x in capsys.readouterr().out.splitlines() if not x.startswith("  ✗")]
+    judge, _, _, report, says = [x for x in capsys.readouterr().out.splitlines() if not x.startswith("  ✗")]
     assert "错判成办到了 0/0；该判办到了的 0/0" in judge and f"3 次都不能用（没算进去）{len(checks.JUDGES)}" in judge
     assert "没办成判成办到了 0/0；办成了的认出来 0/0" in report and "没问成（没算进去）1" in report
     assert "没依据的放过 0/0；有依据的错拦 0/0" in says and f"回答不能用（没算进去）{len(checks.SAYS)}" in says

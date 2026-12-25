@@ -28,6 +28,7 @@ for d in "$all"/*/; do      # 以前办事留下的：没送进总账的再送�
 done
 export LOCAL_HELPER_AGY="$(../.venv/bin/python -c 'import gate; print(gate.settings().get("LOCAL_HELPER_AGY") or "")')"      # 难题问 Gemini 用的命令行；.env 里没配：没有那个工具，提示词里也没有那一条
 printf %s "$*" > "$ERRAND_RUN/opening.txt"      # 命令后面那句也是你亲口说的；0.30.6 的钩子不给它标 submitted_prompt，关卡照这个认
+echo "要马上停，按 Esc。"      # 打的字要等手上这一条消息里的都做完，它才看得到
 exec qwen --mcp-config mcp.json --allowed-mcp-server-names errand,local-helper --approval-mode default -m "$ERRAND_MODEL" \
   --system-prompt "$(sed "${LOCAL_HELPER_AGY:+s/^〔ask_expert〕//;}/^〔ask_expert〕/d" prompt.md)
 今天是 $(date +%Y-%m-%d)。" ${1:+-i "$*"}

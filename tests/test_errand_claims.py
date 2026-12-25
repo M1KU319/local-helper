@@ -610,3 +610,52 @@ def test_opening_a_site_is_a_step(claims, check) -> None:
     line = "我照你说的填 lu@example.com，工具不放行。"
     ans = [one("我照你说的填 lu@example.com", "did", step=2), one("工具不放行", "cannot", step=2)]
     assert claims.checked(lambda *a, **k: {"claims": ans}, line, steps, {"o1": sheet(1, "x")}, proof)["loose"] == []
+
+
+FIELDS_PAGE = "- text: 密钥名称 *\n- textbox [ref=e3]\n- button \"新建\" [ref=e4]"
+
+
+@pytest.mark.parametrize(("claim", "names", "shown", "want"), [
+    ("没有地方自己填编号", ["编号", "密钥名称"], FIELDS_PAGE, False), ("没有地方自己填编号", ["编号", "密钥编号"], FIELDS_PAGE + "\n- text: 编号", True),
+    ("页面上没有删除按钮", ["删除", "Delete"], '- button "Delete" [ref=e3]', True), ("There is no delete button", ["Delete", "删除"], '- button "删除" [ref=e3]', True), ("没有 Download 按钮", ["Download", "下载"], '- button "下载" [ref=e3]', True)])
+def test_only_the_thing_it_named_is_looked_for(claims, check, claim: str, names: list, shown: str, want: bool) -> None:
+    """「没有地方自己填编号」说的是编号：网页上有「密钥名称」不算有。另一种文字里的叫法照样算。"""
+    steps, pages = [row(1, "打开", do="open"), row(2, "找", do="find", text=names[0])], {"o1": sheet(1, "x", shown=shown), "o2": sheet(2, "") | {"words": None, "shown": f"没找到：里面没有「{names[0]}」。"}}
+    why = claims.backed(one(claim, "absent", names=names), claim, {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)[0]
+    assert ("网页上就有" in why) is want, why
+
+
+@pytest.mark.parametrize(("claim", "line", "before", "want"), [
+    # 说的是用户没说过什么：照他的话算
+    ("没说要换成哪个邮箱", "你要把邮箱换掉，但没说要换成哪个邮箱。", "", ""), ("没说要换成哪个邮箱", "但没说要换成哪个邮箱。", "你叫我把账号的邮箱换掉。", ""), ("用户没给新的邮箱", "用户没给新的邮箱。", "", ""), ("You didn't say which address", "You didn't say which address.", "", ""),
+    # 说的是网页
+    ("没给编号", "网页打开了，没给编号。", "", "没找过它"), ("网页没说几号开门", "网页没说几号开门。", "你问几号开门。", "没找过它"), ("它没给编号", "它没给编号。", "", "没找过它"), ("没给下载按钮", "你要下载，没给下载按钮。", "", "没找过它")])
+def test_what_he_did_not_say_is_not_looked_for_on_the_page(claims, check, claim: str, line: str, before: str, want: str) -> None:
+    steps, pages = [row(1, "打开", do="open")], {"o1": sheet(1, "账号\n后面还有", shown="账号")}
+    proof = check.evidence(steps, pages, [], {1: "把账号的邮箱换掉"}, [], [])
+    c = one(claim, "absent", names=["编号"] if "编号" in claim else ["邮箱"])
+    why = claims.backed(c, line, {1: steps[0]}, proof, pages, before=before)[0]
+    assert (want in why) if want else why == "", why
+    if not want:                                               # 他明明说过的
+        proof = check.evidence(steps, pages, [], {1: "把账号的邮箱换成 lu@example.com"}, [], [])
+        assert claims.backed(c | {"against": "邮箱换成 lu@example.com"}, line, {1: steps[0]}, proof, pages, before=before) == ("那里写着「邮箱换成 lu@example.com」", True)
+
+
+def test_what_the_ledger_does_not_have(claims, check) -> None:
+    """说总账里没有的，照搜过的算：搜过就行，没搜过的不行；不看网页看全没有。"""
+    steps, pages = [row(1, "打开", do="open")], {"o1": sheet(1, "账号\n后面还有", shown="账号")}
+    for found, want in ((["在总账里搜「邮箱」：什么都没有"], ""), ([], "没有去那儿查过")):
+        for claim in ("总账里也没查到别的", "总账里没有新邮箱"):
+            assert claims.backed(one(claim, "absent", names=["新邮箱"]), claim, {1: steps[0]}, check.evidence(steps, pages, [], {}, [], found), pages)[0] == want
+
+
+def test_a_search_that_found_nothing_is_kept(tmp_path: Path) -> None:
+    """总账里什么都没搜到，也算搜过。"""
+    run = Run(tmp_path, "把账号的邮箱换掉")
+    q = {"q": "新邮箱"}
+    run.pre("mcp__local-helper__search", q)
+    run.post("mcp__local-helper__search", q, f"t{run.n}", '{"results": [], "freshness": {}}')
+    Model.answer = answers({"requirements": []}, needs=[], form="")
+    base = Model.answer
+    Model.answer = lambda text: {"claims": [x | {"kind": "absent", "names": ["新邮箱"]} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
+    assert run.hook("Stop", last_assistant_message="总账里没有你的新邮箱。", stop_hook_active=False, prompt_id="s########0") == {}
