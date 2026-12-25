@@ -225,9 +225,8 @@ def build(http: httpx.Client) -> MCPServer:
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     def about_me(q: Annotated[str | None, Field(description="只要含这些词的（空格分开，有一个就算）；不填给全部")] = None, skip: Skip = 0) -> str:
-        """秘书记住的关于用户自己的事（docs/关于我.md 里在用的那些，后面是以前的）：家人朋友叫什么、住在哪、生日、证件号、过敏……
+        """秘书记住的关于用户自己的事（docs/关于我.md 里在用的那些）：家人朋友叫什么、住在哪、生日、证件号、过敏……
         每条有 id（文件里行尾的编号）、line（一句）、section（分在哪一节）、origin（你说的 / 你亲手改的 / 你亲手写的 / 学来的）、
-        past（true：以前是这样，后来变了，line 后面写着从什么时候到什么时候；问以前的才用，填现在的情况不要用）、
         values_filled（要换代号的值填好了没有）、may_tell_outside（能不能说给外面的模型、外面的人）。用户问自己的情况、要填表、要用到家人的名字时先查这个。
         may_tell_outside 是 false 的，不要写进问外面的模型的话里。"""
         return listed("/v1/memory/facts", "facts", skip, q=q)

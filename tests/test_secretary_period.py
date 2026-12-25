@@ -320,13 +320,13 @@ def test_he_does_not_say_which_day(lh, env):  # noqa: F811
 
 
 def test_what_was_so_before_and_what_never_was(lh, env):  # noqa: F811
-    """搬走了：以前住哪答得出，写明是以前的；说记错了的，不是以前的样子。两个读接口、发云端的也这样。"""
+    """搬走了：以前住哪答得出，写明是以前的；说记错了的，不是以前的样子。给办事的工具读的只有现在的。"""
     conv, old = keep(lh, "住在利兹")
     turn(lh, conv, 2, "我搬到曼城了", remember=True, heard=[fact("住在曼城", "住处和联系方式", replaces=old)])
     before = f"住在利兹（以前的：{later(0)}记下，{later(0)}改掉）"
     assert active(heads(env)) == ["住在曼城"] and lines(lh) == ["住在曼城", before]
-    assert [(f["line"], f["past"]) for f in env.r.get("/v1/memory/facts")["facts"]] == [("住在曼城", False), (before, True)]
-    assert [f["line"] for f in env.r.get("/v1/memory/facts", q="利兹")["facts"]] == [before]
+    assert [f["line"] for f in env.r.get("/v1/memory/facts")["facts"]] == ["住在曼城"]                  # 办事的关卡照它认依据：以前的不给
+    assert env.r.get("/v1/memory/facts", q="利兹")["facts"] == []
     new = next(k for k, h in heads(env).items() if h["status"] == "active")
     turn(lh, conv, 3, "不对，是搬到约克了", points=[{"target": new, "action": "undo"}], heard=[fact("住在约克", "住处和联系方式", replaces=new)])
     assert lines(lh) == ["住在约克", before]

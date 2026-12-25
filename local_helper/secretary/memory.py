@@ -1206,16 +1206,16 @@ def local_objs(conn: Connection, entries: list[dict]) -> list[dict]:
 
 
 def _local_obj(e: dict) -> dict:
-    return {"id": e["id"], "line": e["line"], **({"section": e["section"], "past": e["status"] != "active"} if e["kind"] == FACT else {}),
+    return {"id": e["id"], "line": e["line"], **({"section": e["section"]} if e["kind"] == FACT else {}),
             **({"rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "ban": banned(e)} if e["kind"] == HABIT else {}),
             "origin": ORIGINS[e["origin"]["by"]], "values_filled": e["values"] is not None,
             "created_ms": e["created_ms"], "changed_ms": e["changed_ms"]}
 
 
 def find_facts(conn: Connection, q: str | None) -> list[dict]:
-    """关于你，以前的也在里面、写明了是以前的（facts）；给了 q 就只要含其中一个词的（空格分开，不分大小写、全角半角）；说的是人的，他的别的叫法也算（people.py）。"""
-    mine, asked = facts(conn), (q or "").split()
-    words = [normalize(w).casefold() for w in [*asked, *(people.Who(active(conn, (FACT,))).also(asked) if asked else ())]]
+    """在用的关于你（以前的不给：办事的关卡照编号认依据，认不出哪条是以前的）；给了 q 就只要含其中一个词的（空格分开，不分大小写、全角半角）；说的是人的，他的别的叫法也算（people.py）。"""
+    mine, asked = active(conn, (FACT,)), (q or "").split()
+    words = [normalize(w).casefold() for w in [*asked, *(people.Who(mine).also(asked) if asked else ())]]
     return [e for e in mine if not words or any(w in normalize(e["line"]).casefold() for w in words)]
 
 
