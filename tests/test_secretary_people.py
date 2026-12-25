@@ -86,8 +86,10 @@ def test_someone_else_is_someone_else(lh, env):  # noqa: F811
     sister(lh, "佟芷兮对虾过敏")
     turn(lh, uid(), 1, "我妈对虾过敏", remember=True, heard=[fact("妈妈对虾过敏", "健康", replaces="f2")])
     assert sorted(active(heads(env))) == ["佟芷兮对虾过敏", "妈妈对虾过敏", "妹妹叫佟芷兮"]
+    turn(lh, uid(), 1, "我也对虾过敏", remember=True, heard=[fact("对虾过敏", "健康", replaces="f2")])
+    assert sorted(active(heads(env))) == ["佟芷兮对虾过敏", "妈妈对虾过敏", "妹妹叫佟芷兮", "对虾过敏"]
     turn(lh, uid(), 1, "不是我妈，是我爸对虾过敏", remember=True, heard=[fact("爸爸对虾过敏", "健康", replaces="f3")])
-    assert sorted(active(heads(env))) == ["佟芷兮对虾过敏", "妹妹叫佟芷兮", "爸爸对虾过敏"]
+    assert sorted(active(heads(env))) == ["佟芷兮对虾过敏", "妹妹叫佟芷兮", "对虾过敏", "爸爸对虾过敏"]
 
 
 def test_the_answer_is_told_who_she_is(lh, env):  # noqa: F811
