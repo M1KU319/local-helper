@@ -55,6 +55,7 @@ DAY = date(2026, 12, 24)                                               # 题里�
 SITE = "visa.example.com"
 ITEM = {"ref": "e1", "text": "", "group": "", "hint": "", "options": None, "choice": None, "required": False, "secret": None, "host": SITE, "value": "", "box": -1, "form": None,
         "to": None, "href": None, "blank": False, "readonly": False, "sends": False, "opens": False, "summary": False, "list": False, "pass": False, "words": [], "row": "", "icon": "", "code": ""}          # browser.mjs 给的那几样
+MODEL = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
 KEPT: dict[str, dict] = {}
 TOOK: list[float] = []
 
@@ -63,7 +64,7 @@ def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: 
     key = hashlib.sha256((text + json.dumps(sch) + think + f"#{ROUND}" * bool(ROUND)).encode()).hexdigest()
     if key not in KEPT:
         t = time.monotonic()
-        KEPT[key] = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).ask([{"type": "text", "text": text}], most, schema=sch, think=think)[0]
+        KEPT[key] = MODEL.ask([{"type": "text", "text": text}], most, schema=sch, think=think)[0]
         TOOK.append(time.monotonic() - t)
         if KEEP:
             with KEEP.open("a") as f:

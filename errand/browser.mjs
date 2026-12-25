@@ -725,11 +725,11 @@ function find({ text }) {
 
 // ───────────── 关卡放行的那一次 ─────────────
 
-// 关卡给这一次调用的那一行（gate.py 写的），用掉它。没有：钩子没跑；用过了：同一次放行又来一遍
+// 关卡给这一次调用的那一行（gate.py 写的），用掉它。没有：钩子没批准，或者到了 60 秒给断了（Qwen Code 照样叫工具）；用过了：同一次放行又来一遍
 function passed(tool, { pass, ...args }) {
   const same = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
   const g = pass && rows('gate.jsonl').find((x) => x.pass === pass && x.tool === tool && x.decision !== 'deny' && same(args, x.input));
-  if (!g) throw new Error('没做：关卡没有跑，这一步不做。告诉用户：退出，重新进 ./do，批准钩子。');
+  if (!g) throw new Error('没做：关卡没有跑完，这一步不做。原样再来一次；连着几次都这样，告诉用户：退出，重新进 ./do，批准钩子。');
   if (rows('used.jsonl').some((x) => x.pass === pass)) throw new Error('没做：这一次放行已经用过了，不再做一遍。先 look 看现在的页面。');
   add('used.jsonl', { pass, t: Date.now() });
   return g;

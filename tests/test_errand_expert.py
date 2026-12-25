@@ -54,11 +54,11 @@ def expert(box, tmp_path, monkeypatch):
     run.mkdir(parents=True)
     monkeypatch.setenv("ERRAND_RUN", str(run))
     monkeypatch.syspath_prepend(str(ERRAND))
-    for name in ("gate", "expert"):
+    for name in ("gate", "expert", "asking"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     import expert
     yield expert
-    for name in ("gate", "expert"):
+    for name in ("gate", "expert", "asking"):
         sys.modules.pop(name, None)
 
 
