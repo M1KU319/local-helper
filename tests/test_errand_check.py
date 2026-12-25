@@ -606,7 +606,9 @@ def test_a_step_that_never_came_back_means_you_look(run: Run) -> None:
     assert "另外：有 1 步做没做成不知道：传文件 ~/照片.jpg 到「照片」" in run.finish()["systemMessage"].splitlines()
 
 
-def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
+@pytest.mark.parametrize("more", [False, True])
+def test_left_halfway_is_judged_without_the_model(run: Run, more: bool) -> None:
+    """中途退出，不叫模型。上次判过以后只看了一眼的，照上次的（truth-18）；又动过手的，写没判。"""
     Model.answer = answers(GOOD)
     opened(run)
     form(run)
@@ -615,12 +617,15 @@ def test_left_halfway_is_judged_without_the_model(run: Run) -> None:
     run.hook("UserPromptSubmit", prompt="再看一眼", submitted_prompt="再看一眼", prompt_id="s########1")
     run.pre("look", {})
     run.post("mcp__errand__look", {}, f"t{run.n}", page(run, "提交成功", DONE_PAGE, f"https://{SITE}/done"))
+    if more:
+        wrote(run, "click", {"ref": "e9"}, name="展开", done={"changed": True}, turn=1, shown="网址：x\n别的", words="别的")
     n = len(Model.prompts)
     run.hook("SessionEnd", reason="prompt_input_exit")                                              # 这一轮没到末尾就退了
-    assert len(Model.prompts) == n and [r["payload"]["verdict"] for r in got("errand.verdict")] == ["办完了", "要你看"]
+    assert len(Model.prompts) == n and [r["payload"]["verdict"] for r in got("errand.verdict")] == ["办完了"] + ["要你看"] * more and not run.d.exists()
+    if not more:
+        return
     v = got("errand.verdict")[-1]["payload"]
     assert v["why"] == ["你后来说的话还没拆成要求（中途退出）"] and v["requirements"][4]["reason"] == "没判（中途退出）" and v["session"] is None
-    assert got("errand.page")[-1]["payload"]["do"] == "look" and not run.d.exists()
 
 
 def test_nothing_to_check_is_not_done(tmp_path: Path) -> None:

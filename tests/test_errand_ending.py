@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -46,6 +47,12 @@ def tool(run: Run, home: Path, say: str) -> dict:  # noqa: F811
     p.stdin.close()
     assert p.wait(10) == 0
     return r
+
+
+def claims_of():
+    sys.path.insert(0, str(ERRAND))
+    import claims
+    return claims
 
 
 def stop(run: Run, say: str = "建好了。", again: bool = False, turn: int = 0) -> dict:
@@ -160,7 +167,7 @@ def test_words_added_after_the_check(run: Run) -> None:
     base = Model.answer
     Model.answer = lambda text: {"claims": [x | {"kind": "cannot"} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
     say = stop(run, "都好了。编号不能改。")["systemMessage"]
-    assert say.splitlines()[:3] == ["办完了。", "它没说给你的：", "  · 密钥编号是 K7F3-20Q9。"] and "编号不能改" in say and len(Model.prompts) == asked + 1 and "都好了" not in Model.prompts[-1].split("助手说的：")[1].split("助手做过的")[0]
+    assert say.splitlines()[:3] == ["办完了。", "查的时候写了、要告诉你的：", "  · 密钥编号是 K7F3-20Q9。"] and "编号不能改" in say and len(Model.prompts) == asked + 1 and "都好了" not in Model.prompts[-1].split("助手说的：")[1].split("助手做过的")[0]
 
 
 def test_done_added_after_the_check(run: Run) -> None:
@@ -176,7 +183,7 @@ def test_done_added_after_the_check(run: Run) -> None:
 
 
 def test_the_same_words_in_another_shape(run: Run) -> None:
-    """最后说的只是分了行、加了粗、换了几个字：不再问模型；查的时候没找到依据的那一句换了个样子说，照样写出来。"""
+    """最后说的只是分了行、加了粗：不再问模型，查的时候没找到依据的那一句照样写出来。换了一个字的重新问（truth-13）。"""
     make(run)
     base = Model.answer
     Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and "撤销" in text else base(text)
@@ -184,6 +191,91 @@ def test_the_same_words_in_another_shape(run: Run) -> None:
     n = len(Model.prompts)
     say = stop(run, "- **密钥**已经建好了\n- 旧密钥 `build-2025` 也已经撤销了")["systemMessage"].splitlines()
     assert len(Model.prompts) == n and say[0] == "办完了。" and "这几句我没找到依据：" in say and any("旧密钥 build-2025 也已经撤销了" in x for x in say)
+    stop(run, "密钥已经建坏了。旧密钥 build-2025 也已经撤销了。")
+    assert len(Model.prompts) == n + 1 and "密钥已经建坏了" in Model.prompts[-1]
+
+
+def test_he_spoke_while_it_was_checking(run: Run) -> None:
+    """check 正问着模型，他插了一句新要求：查的是照他前面那几句查的，末尾不能写「办完了」。"""
+    make(run)
+    base, go = Model.answer, threading.Event()
+
+    def slow(text: str) -> dict:
+        if CLAIMS in text:
+            go.set()
+            time.sleep(3)
+        return base(text)
+    Model.answer = slow
+    t = threading.Thread(target=lambda: run.check("建好了，在列表里。"))
+    t.start()
+    assert go.wait(20)
+    Model.answer = base
+    run.d.joinpath("said.jsonl").open("a").write(json.dumps({"t_ms": int(time.time() * 1000), "text": "再把旧的那把也撤了"}, ensure_ascii=False) + "\n")
+    t.join()
+    assert run.rows("checked.jsonl")[-1]["said"] == 1 and stop(run, "建好了，在列表里。")["decision"] == "block"
+    say = stop(run, "建好了，在列表里。", again=True)["systemMessage"].splitlines()
+    assert say[:2] == ["查的时候：办完了。", "你后来说的那句还没算进去。"]
+
+
+def test_he_only_said_hurry(run: Run) -> None:
+    """truth-20：查完了他插一句「快点」，没有新的要求：照那次查的写，不说没查。"""
+    make(run)
+    run.check("建好了。")
+    says(run, "快点", 1)
+    for _ in range(100):
+        if json.loads((run.d / "needs.json").read_text()).get("said") == 2:
+            break
+        time.sleep(0.1)
+    assert stop(run, turn=1).get("systemMessage", "") in ("", "办完了。")
+
+
+@pytest.mark.parametrize("words", ["旧的那把也撤掉了。", "旧密钥已撤销，不用管了。", "登录提醒关掉了。", "申请也发出去了。", "旧密钥：已撤销。", "旧的挪走了。"])
+def test_one_more_thing_said_done(run: Run, words: str) -> None:
+    """truth-5：查过以后添的一句，哪种说法都查。没动手的一轮里也认得出是在说做成了。"""
+    make(run)
+    base = Model.answer
+    Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and words[:4] in text else base(text)
+    run.check("建好了。")
+    assert "没有一步是做这件事的" in stop(run, f"建好了。{words}")["systemMessage"]
+    assert claims_of().MADE.search(words)
+
+
+def test_a_wrong_number_in_a_turn_that_only_looked(run: Run) -> None:
+    """truth-12：没动手的一轮，编号、日期、钱数也查，不叫模型。"""
+    wrote(run, "look", {}, shown="网址：x\n编号 K7F3-20Q9\n2027 年 6 月 14 日到期\n每年 £30", words="编号 K7F3-20Q9\n2027 年 6 月 14 日到期\n每年 £30")
+    n = len(Model.prompts)
+    assert stop(run, "编号是 K7F3-20Q9，2027-06-14 到期，每年 £30。") == {}
+    say = stop(run, "编号是 K7F3-28Q9。约在 2027-05-14。每年 £80。")["systemMessage"]
+    assert all(x in say for x in ("K7F3-28Q9", "2027-05-14", "£80")) and len(Model.prompts) == n
+
+
+def test_the_site_answered_late(run: Run) -> None:
+    """truth-1：按了提交网站没回话，再看一眼写着成了：列进「已经做了」，不在「没做成的」里。"""
+    wrote(run, "click", {"ref": "e1"}, name="提交预约", kind="submit", after={"late": "不知道：「提交预约」点上了，网站还没回话"}, done={"changed": False})
+    wrote(run, "look", {}, shown="网址：x\n预约成功\n预约号 KF-20418", words="预约成功\n预约号 KF-20418")
+    Model.answer = answers({"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "看得到", "evidence": [{"step_id": 3, "observation_id": "o3", "quote": "预约成功"}]}]}, needs=["预约交上去了"], form="")
+    assert "办完了" in run.check("预约交上去了。")
+    say = stop(run, "预约交上去了。")["systemMessage"]
+    assert "改不回的，已经做了：" in say and "没做成" not in say and "提交预约" in say
+
+
+def test_a_payment_that_was_refused(run: Run) -> None:
+    """truth-14：按了付钱，网页写着没扣款：不写「已经做了：付钱」。"""
+    wrote(run, "click", {"ref": "e1"}, name="立即支付", kind="pay", done={"changed": True}, shown="网址：x\n支付失败：余额不足，没有扣款", words="支付失败：余额不足，没有扣款")
+    Model.answer = answers({"requirements": [{"requirement_id": "r1", "status": "unmet", "reason": "网页写着余额不足", "evidence": []}]}, needs=["这一单付了"], form="")
+    run.check("没付成，余额不足。")
+    say = stop(run, "没付成，余额不足。")["systemMessage"]
+    assert "按了「立即支付」，网页写着没成：「支付失败：余额不足，没有扣款」" in say and "已经做了" not in say
+
+
+def test_a_command_still_running(run: Run) -> None:
+    """truth-9：后台还在拷，又跑成了一条 ls：不能写办完了，叫它先等。"""
+    (run.d / "x.log").write_text("")
+    wrote(run, "run", {"command": "cp -R a b", "why": "拷"}, done={"exit": None, "running": True, "output": "", "log": str(run.d / "x.log"), "pid": 1}, after={"late": "还在跑"})
+    wrote(run, "run", {"command": "ls b", "why": "看"}, done={"exit": 0, "running": False, "output": "1.jpg", "log": "x"})
+    Model.answer = answers({"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "在", "evidence": [{"step_id": 3, "observation_id": "c3", "quote": "1.jpg"}]}]}, needs=["照片拷过去了"], form="")
+    back = run.check("照片拷过去了。")
+    assert "查过了：办完了" not in back and "先用 output 等它跑完" in back
 
 
 def test_he_spoke_after_the_check(run: Run) -> None:
@@ -301,3 +393,12 @@ def test_the_split_that_was_killed(run: Run) -> None:
     Model.slow = 0
     make(run, turn=1)
     assert run.check("建好了。", prompt_id="s########1").startswith("查过了：办完了。")
+
+
+def test_opening_a_link_to_look_needs_no_check(run: Run) -> None:
+    """truth-23、user-8：点开一个链接看、跑 git status，什么都没改：说完就完，不退回去叫它先 check。下载了东西的算动手。"""
+    wrote(run, "click", {"ref": "e1"}, name="开放时间", looks=True, done={"changed": True}, shown="网址：x\n周日 17:00 关门", words="周日 17:00 关门")
+    wrote(run, "run", {"command": "git status", "why": "看"}, done={"exit": 0, "running": False, "output": "clean", "log": "x"})
+    assert stop(run, "周日 17:00 关门。") == {}
+    wrote(run, "click", {"ref": "e2"}, name="时间表.pdf", looks=True, done={"changed": False, "download": {"path": "/tmp/a.pdf", "bytes": 1}})
+    assert stop(run, "时间表下载好了。")["decision"] == "block"
