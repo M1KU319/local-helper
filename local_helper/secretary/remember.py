@@ -252,7 +252,7 @@ class Hear:
                 recs.append(memory.version(old, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t))
                 now[old["id"]] = {**old, "status": "replaced"}
             recs.append(decisions.remembered(e, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz,
-                                             model=rec["model"], prompt=PROMPT_VERSION))
+                                             model=rec["model"], prompt=PROMPT_VERSION, unread=it["unread"]))
             rec["made"].append({"id": mid, "replaced": old and old["id"]})
             self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it, it['hush'])}"
                               + (f"。换掉了以前记的「{old['line']}」" if old else "") + "。")

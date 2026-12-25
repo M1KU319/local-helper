@@ -985,7 +985,7 @@ def after(app, conversation: str, turn: int) -> str | None:
             return None
         app.write([decisions.record(decisions.CLOUD, "这一轮只在本机答，没发给云端", decisions.SELF if p["stay"] in ("past", "kept", "why") else decisions.SAID,
                                     sensitive.STAY[p["stay"]], by=decisions.CODE,
-                                    conversation_id=conversation, turn=turn, refs=[{"kind": "gateway.turn", "id": f"{conversation}/{turn}"}], t_ms=t)],
+                                    conversation_id=conversation, turn=turn, refs=[{"kind": "gateway.turn", "id": f"{conversation}/{turn}"}], detail={"stay": p["stay"]}, t_ms=t)],
                   since=since, conv=conversation)
         return None
     if not sens or not sens["found"]:

@@ -165,15 +165,16 @@ def follow(d: dict, e: dict | None) -> dict:
 
 
 def remembered(e: dict, replaced: dict | None, *, message_id: str | None, said_ms: int, tz: str, model: str,
-               prompt: str) -> dict:
+               prompt: str, unread: bool) -> dict:
     """记住了一条（e：新建的那一版的 payload，带 kind、id）：依据是你说的，指到你那句话和这一条。换掉了哪条只记编号（detail.over）：
-    这条决定跟着新的那条删，那一句留在这里就删不掉了；给人看的时候现查（over）。"""
+    这条决定跟着新的那条删，那一句留在这里就删不掉了；给人看的时候现查（over）。
+    unread：像是在定程序自己定的一样，可没读准（remember.check）：程序定的时候不照它。"""
     said = e["origin"]
     return record(REMEMBER, f"记下了（{label(e['kind'])}）：{e['line']}", SAID, f"你 {_at(said_ms, when.zone(tz), e['created_ms'])} {'办事的时候' if said.get('errand') else ''}说的那句话里告诉我的",
                   by=MODEL, conversation_id=said["conversation_id"], turn=said["turn"], memory_id=e["id"], errand=said.get("errand"),
                   refs=[{"kind": work.SAID, "id": said["errand"]["step"]} if said.get("errand") else {"kind": MESSAGE, "id": message_id},
                         {"kind": e["kind"], "id": e["id"]}],
-                  detail={"over": replaced and replaced["id"]}, model=model, prompt=prompt, t_ms=e["created_ms"])
+                  detail={"over": replaced and replaced["id"], "unread": unread}, model=model, prompt=prompt, t_ms=e["created_ms"])
 
 
 def ruled(e: dict, rule: dict, *, model: str, prompt: str, t_ms: int) -> dict:
@@ -232,6 +233,8 @@ def _time(p: dict, cause: dict, lines: dict[str, str]) -> dict:
         quoted += f"，截止是{every}" + note
     filled = [text.format(hm=f"{due:%H:%M}") for key, text in DEFAULTED if key in rule]
     own = bool(filled or note)
+    if any(k == "part" and key in rule for key, (_, k) in MISSING.items()):                 # 只说了时段：管得着它的是哪一种习惯（怎样会变，MISSING）
+        detail["part"] = next((key for hour, _, _, key in phrase.PARTS.values() if key and hour == due.hour), None)
     habit, lead = how.get("habit"), how.get("lead_habit")   # 钟点、截止提前多久照的是你的习惯（rules.py）
     if habit or lead:
         followed = ([f"按你的习惯「{lines[lead['id']]}」{rule.split('按你的习惯', 1)[1].split('；', 1)[0]}"] if lead else []) + (
@@ -391,33 +394,86 @@ def has_held(conn: Connection, reminder_id: str) -> bool:
 
 # ───────────── 读（GET /v1/decisions）─────────────
 
-# 怎样以后就不这样：读的时候加上的一句，不存。写的每一条都是真改得动的。照记着的一条定的，改那一条；别的看定的是哪一处（CHANGE_AT），再看依据（CHANGE）
-CHANGE = {HABIT: "跟我说新的做法，或者在「记住的事」里改掉那一条，以后就不这样", ABOUT_ME: "记着的那一条不对，说一声就改",
-          SELF: "说一声要怎样，我就改；以后都这样也可以说", SAID: "说错了就说一声"}
-CHANGE_AT = {HELD: "要早点说、多说几条，告诉我几点、几条", CLOSED: "还没办完的，跟我说哪天再提醒", TOLD: "这样的不用告诉你，说一声",
-             UNCLEAR: "告诉我哪天几点，就建", REMEMBER: "不对的，说一声，或者在「记住的事」里改", FILL: "填得不对，办的时候告诉我该填什么"}
-CHANGE_ONLY = {CLOUD: "要改，在 App「发不发云端」那一页改：说的话只会让我停，不会让我发", NAME: "不对的，在词典里改",
-               ASK: None, GEMINI: None, QUIET: None, ACT: None}               # 不看依据
+# 怎样会变：读的时候加上的一句，不存。定的时候看了哪几样、缺了哪一样，决定记录里都有（detail、依据），照它写：有了那一样就照它，当时没有，才这么定。
+# 写的每一条都是真改得动的；举的例子程序都读得成规矩（rules.read）
+EXAMPLE = {"time": "没说几点的提醒都定在早上 8 点", "morning": "只说了上午的提醒都定在 10 点", "afternoon": "只说了下午的提醒都定在 4 点",
+           "evening": "只说了晚上的提醒都定在 9 点", "lead": "截止的事都提前 2 小时提醒", "lead_day": "截止的事都提前 2 天提醒",
+           "followup": "跟进的事都放在下午问", "hours": "只在早上 8 点到晚上 10 点找我", "daily": "每天最多找我 5 次"}
+_HALF = "说了上午、下午还是晚上"
+# 补出来的时间（DEFAULTED、CUT）各是因为他没说哪一样，哪一种习惯管得着；不在这里的：没说准哪天几点，没有习惯管得着
+MISSING = {"说的是截止时间：提前 1 小时": ("说了提前多久", "lead"), "说的是截止的那天：定在前一天": ("说了提前多久", "lead_day"), "只说了哪天：取上午 9 点": ("说了几点", "time"),
+           "只说了时段：取这个时段的常用钟点": ("说了几点", "part"), "挪到晚上": (_HALF, None), phrase.AFTERNOON: (_HALF, None), phrase.EARLY: (_HALF, None)}
+CHANGE = {HABIT: "跟我说新的做法，或者在「记住的事」里改掉那一条，以后就不这样", ABOUT_ME: "记着的那一条不对，说一声就改"}
+CHANGE_AT = {REMIND: "说错了说一声就改，不要了说一声就取消", HEARD: "不要的，说一声就取消；录的时候没说什么时候的，不会建",
+             FOLLOWUP: "不用问的，说一声就取消；你自己说了什么时候提醒的，照你说的；你说过已经办了的，到时候不再问", LATE: "告诉我另外哪天几点，就改",
+             CLOSED: "还没办完的，跟我说哪天再提醒", TOLD: "这样的不用告诉你，说一声",
+             UNCLEAR: "告诉我哪天几点，就建", REMEMBER: "不对的，说一声，或者在「记住的事」里改", FILL: "填得不对，办的时候告诉我该填什么",
+             CLOUD: "要改，在 App「发不发云端」那一页改：说的话只会让我停，不会让我发", NAME: "不对的，在词典里改"}
+CHANGE_ONLY = (CLOUD, NAME, ASK, GEMINI, QUIET, ACT)                           # 不看依据
+# 只在本机答的一轮（网关的 stay）：怎样才会发云端。只是说给他听，发不发照旧只认那几样
+CHANGE_STAY = {**dict.fromkeys(("now", "here"), "说了别往外发，这个对话就一直留在本机；另开一个对话，没说过的才会发"),
+               **dict.fromkeys(("past", "kept"), "不用到那几处的才会发；你说过别往外发的，一直只在本机"), "why": "问的不是我自己怎么定的，才会发"}
+NO_CLOUD = "配上云端的 key 以后才会发"
 
 
 def change(p: dict) -> str | None:
-    """这一处怎样能改。p：决定记录。"""
-    if p["point"] == CLOUD and not p["detail"]:             # 没认私事就定了只在本机答的一轮：没有哪一条可改
-        return None
-    if p["point"] in CHANGE_ONLY:
-        return CHANGE_ONLY[p["point"]]
-    return CHANGE[p["basis"]] if p["basis"] in (HABIT, ABOUT_ME) else CHANGE_AT.get(p["point"]) or CHANGE.get(p["basis"])      # 找到的、网页上写的，没有一句到处管用的
+    """这一处怎样会变。p：决定记录。"""
+    at, d = p["point"], p["detail"]
+    if at == CLOUD:
+        return _change_cloud(d)
+    if at not in CHANGE_ONLY and p["basis"] in (HABIT, ABOUT_ME):
+        return ("这一条告诉我哪天几点就改；往后的，" if at == TIME else "") + CHANGE[p["basis"]]
+    if at == REMEMBER and d.get("unread"):
+        return f"这一句像是要改我自己定的几点、几条，可我没读准，定的时候没照它：单独说一句「{EXAMPLE['time']}」这样的，就照"
+    return _change_time(p) if at == TIME else _change_held(d) if at == HELD else CHANGE_AT.get(at)
+
+
+def _missing(said: str, kinds: list[str]) -> str:
+    """当时看过、照不上的：他没说的那一样（said），和管得着的习惯。"""
+    if not kinds:
+        return f"{said}的，照你说的：当时没说，才用了我自己的"
+    return f"{said}的，照你说的；记着{'、'.join(f'「{EXAMPLE[k]}」' for k in kinds)}这样的，照它：当时没有一样照得上，才用了我自己的"
+
+
+def _change_time(p: dict) -> str:
+    if p["basis"] == SAID:
+        return "说错了，告诉我哪天几点就改"
+    if p["by"] == MODEL:                                    # 跟进：哪天问是模型挑的档
+        return f"告诉我哪天几点问，就改这一条。{_missing('说了什么时候问', ['followup'])}"
+    d = p["detail"]
+    lost = [MISSING.get(key, ("说准了哪天几点", None)) for key, _ in (*DEFAULTED, *CUT) if key in (d.get("rule") or "")]
+    if not lost:
+        return "告诉我哪天几点，就改这一条"
+    kinds = [d.get("part") if k == "part" else k for _, k in lost]
+    return f"告诉我哪天几点，就改这一条。{_missing('、'.join(dict.fromkeys(x for x, _ in lost)), [k for k in kinds if k])}"
+
+
+def _change_held(d: dict) -> str:
+    """跟进到点没马上说，照的是默认的规矩（held）。"""
+    if d.get("kind") == "window":
+        return f"记着「{EXAMPLE['hours']}」这样一条的，照那个时段：当时没有，才用了默认的 {window_text(d['hours'])}。你说了几点的提醒，到点就说"
+    return f"记着「{EXAMPLE['daily']}」这样一条的，照那个数：当时没有，才用了默认的 {d['daily']} 条。你说了几点的提醒，到点就说，不占这几条"
+
+
+def _change_cloud(d: dict) -> str | None:
+    if d.get("stay"):
+        return CHANGE_STAY[d["stay"]]
+    if d.get("ask"):
+        return f"在 App「发不发云端」那一页给{sensitive.names(d['ask'])}点了发，才会发：当时你还没定过。说的话只会让我停，不会让我发"
+    if d.get("action") == "cloud":
+        return "不想发的，说一声就停，或者在 App「发不发云端」那一页关掉"
+    return CHANGE_AT[CLOUD] if d else None                  # 以前的记录没写是为什么留在本机的：不说
 
 
 def his_words(conn: Connection, ds: list[dict]) -> None:
     """依据是你说的几条（decision_obj），怎样能改那一句前面写上你的原话；那句话删了的、在口述备忘里和办事时说的，不写。"""
-    mine = {d["id"]: r["id"] for d in ds if d["change"] == CHANGE[SAID] for r in d["refs"] if r["kind"] == MESSAGE}
+    mine = {d["id"]: r["id"] for d in ds if d["basis"] == SAID and d["point"] in (REMIND, TIME) for r in d["refs"] if r["kind"] == MESSAGE}
     text = {r["ext_id"]: r["text"] for r in conn.execute(
         "SELECT ext_id, payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY seq",
         (SOURCE, MESSAGE, [*mine.values()]))} if mine else {}
     for d in ds:
         if said := text.get(mine.get(d["id"])):
-            d["change"] = f"你的原话是「{short(said)}」，{CHANGE[SAID]}"
+            d["change"] = f"你的原话是「{short(said)}」，{d['change']}"
 
 
 def decision_obj(r: dict) -> dict:
