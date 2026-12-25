@@ -109,7 +109,7 @@ NOT_CHECKED = "- 本机没能检查这句话里有没有要记住的事（出错
 # 定查什么漏判时兜一下：话里有这些字也摘一次（摘的提示词很严，不该记的什么都摘不出来，只多花一次调用）
 WORDS = re.compile(rf"{JOT}|别忘了我|以后都|以后一律|每次都|我的习惯|(?:以后|今后|往后|永远|再也|从今天起|从现在起)(?:都|再|也)?(?:别|不要|不许|不准|不能)|(?<![a-z])never(?![a-z])", re.I)
 # 他说的一小句，打头就是「以后别……」：不许秘书做的事。写着「这样、那么」的，离了前面的话看不出是什么，不照抄
-_FROM_NOW = re.compile("(?:另外|对了|还有|你|请|麻烦你?|记住|记着|那|嗯|好的?|都|再|也|千万|一律|[，,\\s])*(?:以后|今后|往后|从今往后|从今天起|从现在起|永远|再也)(?:你|请|都|再|也|千万|一律|[，,\\s])*(?=[别不勿甭绝禁严])")
+_FROM_NOW = re.compile("^(?:另外|对了|还有|你|请|麻烦|记住|记着|那|嗯|好的?|都|再(?!也)|也|千万|一律|[，,\\s])*+(?:以后|今后|往后|从今往后|从今天起|从现在起|永远|再也)(?:你|请|都|再|也|千万|一律|[，,\\s])*+(?=[别不勿甭绝禁严])")
 _NEVER_SO = re.compile("不对|错|不是|(?<![a-z])(?:wrong|not right|incorrect)(?![a-z])", re.I)
 _THIS_WAY = re.compile("这样|这么|那样|那么|这个|那个|这种|那种|这件|那件|它")
 # 定查什么一次问好几样，说起家里人、朋友的事它常说不用记（「我爸有高血压」）：别的也没看出要摘的，他又不是光在问，单独问这一次
@@ -1869,7 +1869,8 @@ class Hear:
                 continue
             pairs = [old] if old is not None else [e for e in map(now.get, self.near) if e is not None and e["status"] == "active" and e not in again
                                                    and about(it, e, text, self.folk) and not memory.alike(undated(e["line"]), it["line"])]
-            asked = [(e, v) for e in pairs if (v := self._swap(it["line"], e, rec)) is not None]
+            says = period.mark(it["line"], it["begin"].day) if it.get("begin") else it["line"]          # 以后才这样的写上从哪天起：不写，看着像现在就是这样了
+            asked = [(e, v) for e in pairs if (v := self._swap(says, e, rec)) is not None]
             if old is None and len(over := [e for e, v in asked if _shifted(it, e, text, self.folk) and swaps(v, later=it.get("begin") is not None) and whose(it, e, text) == it]) == 1:          # 没指出来，搬了家、换了工作的正好是这一条
                 old, to = over[0], over[0]["id"]
                 asked = [x for x in asked if x[0] is old]

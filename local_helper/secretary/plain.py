@@ -1241,7 +1241,7 @@ def that_day(line: str) -> bool:
     return any(_THAT_DAY.search(y) or _CLOCK.search(y) and not _ANY_DAY.search(y) for x in (t, re.sub(r"\s+", "", t)) for y in [_REPEATED.sub("，", x)])
 
 
-_SAID_ON = re.compile(r"(?:\s*（\s*[0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*日(?:说的|起|起不是了)\s*）)+\s*$")
+_SAID_ON = re.compile(r"(?<!\s)(?:\s*+（\s*[0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*日(?:说的|起|起不是了)\s*）)+\s*$")
 
 
 def dated(line: str, day: date) -> str:

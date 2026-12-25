@@ -99,6 +99,7 @@ def moved(lh) -> tuple[str, str, str, str]:
     lh.local.answers[SWAP] = STILL
     note = turn(lh, conv, 2, "钢琴课从明天起改成周四", remember=True, heard=[fact("钢琴课每周四", "其他", replaces=old)])
     assert len(heads(lh.env)) == 2, note
+    assert f"<<<\n钢琴课每周四（{later()}起）\n>>>" in lh.local.asked(SWAP)[-1]          # 问的那一句写着从哪天起：不写，看着像现在就是这样了
     [new] = set(heads(lh.env)) - {old}
     return conv, old, new, note
 
