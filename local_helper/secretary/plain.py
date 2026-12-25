@@ -1097,6 +1097,11 @@ def agrees(text: str) -> bool:
     return not _asking(text) and _all(_YES, "".join("记，" if p.told and not _KINDLY.fullmatch(text[p.a:p.b]) else text[p.a:p.b] for p in parts(text)))
 
 
+def as_written(text: str) -> bool:
+    """他整句答应里，说了照那几个字记的（「就这么记」「就记这个」「照原样记」）；只是应一声的（「好的」「嗯」「对」）不算。"""
+    return agrees(text) and re.search("记|这|照|原样", text) is not None
+
+
 def declines(text: str) -> bool:
     """问了他，他整句只是说不（「不用了」「算了」「还没」）。"""
     return not _asking(text) and _all(_NAY, text)

@@ -53,6 +53,7 @@ CUT = object()                        # 假云端：流断在这里（没有结�
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 JOTS = "他这次有没有叫助手把什么记下来"
 SAID = "一个人叫他的助手记下了几句话"
+TOLD = "助手问了一个人几件事，他回了一句"
 ORDERS = "从他的话里还摘出了几条"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
@@ -68,6 +69,11 @@ JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
 def all_told(prompt: str) -> dict:
     """他叫助手记的几句，问是不是说了一件事：都答是。"""
     return {n: "说事" for n in re.findall(r"^(\d+) ", prompt.split("<<<\n")[1].split("\n>>>")[0], re.M)}
+
+
+def all_answered(prompt: str) -> dict:
+    """问了他内容的几处，他说出来了没有：都答说了。"""
+    return {n: "说了" for n in re.findall(r"^(\d+) ", prompt.split("每件前面是编号：\n")[1].split("\n他回的：")[0], re.M)}
 
 
 def other_rules(prompt: str) -> dict:
@@ -98,7 +104,7 @@ class FakeLocal:
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, JOTS: {"items": []}, SAID: all_told, ORDERS: other_rules, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, ORDERS: other_rules, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},

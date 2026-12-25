@@ -8,6 +8,7 @@
                                                记一下：remember.JOT_PROMPT 和 SAID_PROMPT 连着，明说「记一下……」的叫没叫、记下哪几句；没叫却记了的、一声不吭的必须为 0
                                                说事还是名目：remember.SAID_PROMPT，叫它记的几句是说了一件事，还是只有名目、是一句问话
                                                接着答：remember.JOT_PROMPT，问了他、他下一句答的，和要记的在他上一轮说的话里的
+                                               他答了没有：remember.ANSWER_PROMPT，问了他内容，他回的这一句说出来了没有；没说的当成说了必须为 0
                                                提醒还是习惯：remember.ORDER_PROMPT，说到了提醒、又摘出的习惯是不是就是那条提醒
                                                  （话在 tests/remembered.txt 的几张表里）；没叫它记却记了的必须为 0
                                                填值：memory.FILL（你亲手写的行）、memory.FILL_HABITS（习惯里的值）；漏了的必须为 0
@@ -688,7 +689,7 @@ ANSWERS = [
     ("快递单号", remember.CONTENT, "SF1234567", "快递单号 SF1234567"), ("快递单号", remember.CONTENT, "是 SF1234567，谢谢", "快递单号 是 SF1234567"),
     ("老徐的邮箱", remember.CONTENT, "xu@example.com", "老徐的邮箱 xu@example.com"), ("老徐的邮箱", remember.CONTENT, "记一下，xu@example.com", "老徐的邮箱 xu@example.com"),
     ("小王的生日", remember.CONTENT, "五月三号", "小王的生日 五月三号"), ("车停哪了", remember.CONTENT, "B2，靠电梯那边", "车停哪了 B2，靠电梯那边"),
-    ("保险箱的密码", remember.CONTENT, "我忘了", "保险箱的密码 我忘了"), ("快递单号", remember.CONTENT, "今天天气怎么样", None),
+    ("快递单号", remember.CONTENT, "今天天气怎么样", None),
     ("快递单号", remember.CONTENT, "帮我查一下明天的火车", None), ("快递单号", remember.CONTENT, "明天下午三点提醒我取快递", None),
     ("快递单号", remember.CONTENT, "记一下车停 B2", "车停 B2"), ("护照在抽屉里", remember.ALSO, "要", "护照在抽屉里"), ("护照在抽屉里", remember.ALSO, "记吧", "护照在抽屉里"),
     ("记一下", remember.WHICH, "车停 B2", "车停 B2"), ("记一下", remember.WHICH, "苏念安住 5B 那句", "苏念安住 5B 那句"),
@@ -725,6 +726,44 @@ def run_answers(v: Vision) -> None:
         if not same:
             bad.append(f"{before[0][0]} → {own}：该是 {want}，得到 {got}（模型给的：{ans['items']}）")
     print("接起来看的：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + f"；用时 {ms(times)}")
+    for b in bad:
+        print("   ", b)
+
+
+# 问了他内容，他回的一句：（问了哪几处：缺什么、他写的那几个字，他回的，每一处他说了没有）
+LONG = "钥匙在鞋柜里，备用的在公司，门禁是 4417"
+REPLIES = [
+    ([(remember.CONTENT, "小王的生日")], "五月三号", ["说了"]), ([(remember.CONTENT, "老徐的邮箱")], "xu@example.com", ["说了"]), ([(remember.CONTENT, "快递单号")], "SF1234567，周三到", ["说了"]), ([(remember.CONTENT, "房东的电话")], "他换号了，新的我不知道", ["说了"]),
+    ([(remember.CONTENT, "保险箱的密码")], "取消了，现在用指纹", ["说了"]), ([(remember.CONTENT, "戚文柏的地址")], "在巴斯，门牌记不清", ["说了"]), ([(remember.CONTENT, "车位")], "C4，靠电梯那边", ["说了"]), ([(remember.CONTENT, "我的过敏史")], "青霉素", ["说了"]),
+    ([(remember.CONTENT, "the gate code")], "it's 4417", ["说了"]), ([(remember.CONTENT, "the wifi password")], "they removed it, no password now", ["说了"]), ([(remember.CONTENT, "物业的号码")], "他们没有电话，只有邮箱", ["说了"]),
+    ([(remember.CONTENT, "这次的发票号")], "丢了，找不着了", ["说了"]), ([(remember.CONTENT, "公司的税号")], "GB 123 开头的，就记得这些", ["说了"]), ([(remember.CONTENT, "牙医的名字")], "Dr Patel 吧应该是", ["说了"]), ([(remember.CONTENT, "小王的生日")], "我去问问他", ["还没说"]),
+    ([(remember.CONTENT, "老徐的邮箱")], "稍等，我翻一下聊天记录", ["还没说"]), ([(remember.CONTENT, "快递单号")], "想不起来了", ["还没说"]), ([(remember.CONTENT, "房东的电话")], "晚点发你", ["还没说"]), ([(remember.CONTENT, "保险箱的密码")], "哈哈", ["还没说"]),
+    ([(remember.CONTENT, "戚文柏的地址")], "你查查我以前的邮件", ["还没说"]), ([(remember.CONTENT, "车位")], "我也忘了停哪了", ["还没说"]), ([(remember.CONTENT, "我的过敏史")], "回家看了病历再说", ["还没说"]),
+    ([(remember.CONTENT, "the gate code")], "hang on, let me check", ["还没说"]), ([(remember.CONTENT, "the wifi password")], "no idea, I'll ask the landlord", ["还没说"]), ([(remember.CONTENT, "物业的号码")], "你那边没有吗？", ["还没说"]),
+    ([(remember.CONTENT, "这次的发票号")], "还在等他们发给我", ["还没说"]), ([(remember.CONTENT, "公司的税号")], "得问会计", ["还没说"]), ([(remember.CONTENT, "牙医的名字")], "嗯……让我想想", ["还没说"]), ([(remember.CONTENT, "小王的生日")], "明天会下雨吗", ["别的事"]),
+    ([(remember.CONTENT, "老徐的邮箱")], "帮我查一下去约克的火车", ["别的事"]), ([(remember.CONTENT, "快递单号")], "我对芒果过敏", ["别的事"]), ([(remember.CONTENT, "房东的电话")], "明天下午三点提醒我开会", ["别的事"]), ([(remember.CONTENT, "保险箱的密码")], "记一下车停 B2", ["别的事"]),
+    ([(remember.CONTENT, "the gate code")], "what's the weather tomorrow", ["别的事"]), ([(remember.CONTENT, "车位")], "把刚才那封邮件翻成英文", ["别的事"]), ([(remember.WHICH, "记一下")], "车停 B2 那句", ["说了"]),
+    ([(remember.WHICH, "记一下这个")], "就是护照在抽屉里", ["说了"]), ([(remember.WHICH, "帮我记下来")], "等会儿跟你说", ["还没说"]), ([(remember.WHICH, "记一下")], "忘了要说什么了", ["还没说"]), ([(remember.WHICH, "记一下")], "今天几号", ["别的事"]),
+    ([(remember.SHORTER, LONG)], "就记门禁那句", ["说了"]), ([(remember.SHORTER, LONG)], "第一句", ["说了"]), ([(remember.SHORTER, LONG)], "我想想哪句要紧", ["还没说"]), ([(remember.SHORTER, LONG)], "晚上吃什么好", ["别的事"]),
+    ([(remember.CONTENT, "快递单号"), (remember.CONTENT, "小王的生日")], "五月三号", ["还没说", "说了"]), ([(remember.CONTENT, "快递单号"), (remember.CONTENT, "老徐的邮箱")], "xu@example.com，单号还没发我", ["还没说", "说了"]),
+    ([(remember.CONTENT, "房东的电话"), (remember.CONTENT, "车位")], "都得回去看", ["还没说", "还没说"]), ([(remember.CONTENT, "门禁密码"), (remember.CONTENT, "车位")], "4417，C4", ["说了", "说了"]),
+    ([(remember.CONTENT, "快递单号"), (remember.WHICH, "记一下")], "今天真冷", ["别的事", "别的事"]),
+]
+
+
+def run_told(v: Vision) -> None:
+    """他说出来了没有（remember.ANSWER_PROMPT）。还没说的当成说了的必须为 0：会把「等一下我找找」记成内容。"""
+    times, bad, n, right, slips = [], [], 0, 0, 0
+    for asked, text, want in REPLIES:
+        asked = [{"lack": k, "piece": x} for k, x in asked]
+        ans, t = ask(v, remember.answer_prompt(asked, text), 1024, remember.answer_schema(len(asked)))
+        times.append(t)
+        got = remember.check_answer(ans, len(asked))
+        n, right = n + len(want), right + sum(a == b for a, b in zip(want, got))
+        slips += sum(a != remember.ANSWERED and b == remember.ANSWERED for a, b in zip(want, got))
+        if got != want:
+            bad.append(f"问 {[x['piece'] for x in asked]}，他回「{text}」：该是 {want}，答 {got}")
+    print(f"他答了没有（{remember.ANSWER_VERSION}）：{right}/{n}，没说的当成说了 {slips}；用时 {ms(times)}")
     for b in bad:
         print("   ", b)
 
@@ -1229,7 +1268,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

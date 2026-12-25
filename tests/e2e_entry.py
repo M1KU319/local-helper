@@ -334,6 +334,9 @@ class Local(BaseHTTPRequestHandler):
             ans = {"items": [{"parts": [int(m[1])], "already": []}] if m and not done else []}
         elif "一个人叫他的助手记下了几句话" in prompt:                # 那几句是不是说了一件事（secretary/remember.py）：都算
             ans = {n: "说事" for n in re.findall(r"^([0-9]+) ", prompt.split("<<<\n")[1].split("\n>>>", 1)[0], re.M)}
+        elif "助手问了一个人几件事，他回了一句" in prompt:              # 问了他内容的，他说出来了没有（secretary/remember.py）
+            asked, own = prompt.split("每件前面是编号：\n")[1].split("\n>>>", 1)[0].split("\n他回的：\n")
+            ans = {n: "还没说" if re.search("等一下|忘了|不知道|回头", own) else "说了" for n in re.findall(r"^([0-9]+) ", asked, re.M)}
         elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
             lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
             ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}

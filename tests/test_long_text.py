@@ -96,7 +96,8 @@ def noting(text: str) -> None:
 
 def answering(text: str) -> None:
     """问了他，他答了这一句：是不是答应、是不是说不用、说的是不是他自己、光是一个号、是不是已经这样了，后面要不要写哪天说的。"""
-    plain.agrees(text), plain.declines(text), plain.myself(text), plain.bare_value(text), plain.settled(text, "车停在 C4", "车停在 B2")
+    remember.answer_prompt([{"lack": remember.SHORTER, "piece": text}], text)
+    plain.agrees(text), plain.as_written(text), plain.declines(text), plain.myself(text), plain.bare_value(text), plain.settled(text, "车停在 C4", "车停在 B2")
     for one, more in ((text, "看牙"), ("看牙", text)):
         plain.copied(one, more, [text]), plain.borrowed(one, more, text), plain.owner(one, one, more, {"看牙", "Al"}), plain.others(one, {"Al"}), plain.himself(one)
     plain.others(text + " al", {"al"}), plain.owner("x", text, "她" + text, set()), plain.owner("x", "车", "她" + text, set())

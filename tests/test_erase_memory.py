@@ -99,7 +99,7 @@ def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path, monkeypatc
     if older:
         monkeypatch.setattr(lh.app, "write", lambda recs, **kw: write(
             [{**r, "payload": {k: v for k, v in r["payload"].items() if k != "memory_ids"}} for r in recs], **kw))
-    conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
+    conv, _ = say(lh, c, "我搬家了", [fact(LINE, "住处")])
     talk(lh, c, conv, "刚才那条记错了，撤掉", UNDO)
     ask(lh, c, "今天天气怎么样", conv)
     assert WORD in turn(env, conv, 2)["local_note"] and holding(env, WORD)["audit.correct"] == 1

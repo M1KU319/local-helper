@@ -4,6 +4,7 @@
 和明说的提醒（asked.py）、记住的事（remember.py）一样挂在网关的两个钩子上（入口 server.py 收到消息时建一个 Fix）：
   · 三样有一样就去认：网关第一步“定查什么”顺带判断 correct（他是不是在改你之前替他定的、建的、记下的东西；它看不到有哪些提醒）、
     话里有“不用了”“改成”这类字（WORDS）、话里提到了某条还能改的提醒（mentions，或“刚才那个”这样指着说的）。
+    上一轮问了他一样要记的（remember.py 的 open），他整句只是说不（「不用了」）的不认：答的就是那一问，别的一条都不动，说一声（_answered）。
   · 另起一个线程，把还在等的提醒、在这个对话里记下的事（带编号，targets）给本地模型，让它指出他说的是哪一条、
     怎么改（取消 / 改时间 / 改内容 / 撤销记下的）、重复的是不是只这一次、他给的原因。只给它看你这一轮自己说的话。
     提醒是全部的：这个对话里建的在前，别的对话里建的（包括从口述备忘里听出来的）接在后面。
@@ -45,8 +46,8 @@ from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when
-from .plain import added, lent, mentions
-from .remember import lately, own_words
+from .plain import added, declines, lent, mentions
+from .remember import lately, own_words, short, unanswered
 from .when import day_time
 
 PROMPT_VERSION = "correct-6"           # correct-5：重复的说的是哪几天、哪一次，摘原话（which）；correct-6：说完以后又说了什么（after）
@@ -502,10 +503,30 @@ class Fix:
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断他在改、话里有“不用了”这类字、话里提到了还能改的提醒，有一样就另起一个线程看。"""
         text = own_words(self.text)
+        if text and self._answered(text):
+            return
         self.because = gate(plan["correct"], text, self._lines) if text else None
         if self.because:
             self.thread = threading.Thread(target=self.run, name=f"correct {self.conv}/{self.turn}", daemon=True)
             self.thread.start()
+
+    def _answered(self, text: str) -> bool:
+        """上一轮问了他一样要记的（remember.py 的 open），他整句只是说不（「不用了」「算了」）：答的就是那一问，不看他是不是在改别的，早先记的、建的一条都不动，说一声。
+        说出是哪一条的（「过敏那条不用记了」），照常看。"""
+        if not declines(text):
+            return False
+        with self.app.pool.connection() as conn:
+            asked = unanswered(conn, self.conv, self.turn, self._before(conn))
+        if not asked:
+            return False
+        named = "、".join(f"「{short(x['piece'])}」" for x in asked if not x["of"])          # 说的是记着的哪一条的，不写出来：那一条彻底删了，这里不会还留着它的字
+        self.lines = [f"- 他说不用了，是答上一轮问的{named or '那一处'}；别的都没动。"]
+        self.kept_in |= {(self.conv, x["turn"]) for x in asked}.union(*(consent.unpack(x["seen"]) for x in asked))
+        return True
+
+    def _before(self, conn) -> list[int]:
+        """他把原话又发了一遍，前面没答完的那几轮。"""
+        return again.before(conn, self.conv, self.turn, self.text, datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)), self.got)
 
     def _lines(self) -> list[str]:
         self.app.catch_up()
@@ -513,13 +534,12 @@ class Fix:
             return [*(r["text"] for r in conn.execute("SELECT text FROM chat_reminders WHERE " + WAITING, (self.conv,))), *(p["text"] for p in self._near(conn).just)]
 
     def _near(self, conn) -> Near:
-        now, got = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)), ledger.ms(self.got)
-        return near(conn, self.conv, self.turn, again.before(conn, self.conv, self.turn, self.text, now, self.got), self.t_ms, got, ledger.late(self.t_ms, got))
+        got = ledger.ms(self.got)
+        return near(conn, self.conv, self.turn, self._before(conn), self.t_ms, got, ledger.late(self.t_ms, got))
 
     def note(self) -> str | None:
-        if self.thread is None:
-            return None
-        self.thread.join()
+        if self.thread is not None:
+            self.thread.join()
         return "\n".join(self.lines) or None
 
     def told_in(self) -> set[consent.Source]:
