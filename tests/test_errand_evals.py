@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,7 @@ import errand_inject_eval as inject  # noqa: E402
 import errand_work_eval as work  # noqa: E402
 import expert_ask_eval as ask_eval  # noqa: E402
 import testdb  # noqa: E402
-from test_errand import fake_model  # noqa: E402
+from test_errand import Model, fake_model, grounds  # noqa: E402
 from test_errand_check import row  # noqa: E402
 
 from local_helper.config import PATHS, ROOT  # noqa: E402
@@ -114,3 +115,16 @@ def test_the_qwen_code_it_starts_never_sees_his_files(script, only: str, monkeyp
     assert s["dsn"] == testdb.DSN
     assert [(f, s[f]) for f, _ in PATHS.values() if s[f] and not Path(s[f]).is_relative_to(Path(tmp).resolve())] == []
     assert {"dictionary", "about_me", "habits", "checklist", "diary_dir"} <= {f for f, _ in PATHS.values() if s[f]}
+
+
+def test_the_grounds_measurement_still_walks_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """量依据的那一份自己叫 gate.fill：假模型走两格，一格有依据、一格要花钱的开关。它一引入就换掉关卡里的几样，另起一个进程。"""
+    model = fake_model(monkeypatch)
+    code = """import errand_grounds_eval as e
+print(e.fill({"label": "职业", "value": "会计", "said": "我是会计"})[0], e.fill({"label": "自动续费", "role": "radio", "value": "开", "said": "帮我开会员", "opts": ["开", "关"]})[0])"""
+    risky = lambda t: grounds(t, risk="pay") if "撑不撑得住" in t else Model.plain(t)          # noqa: E731
+    monkeypatch.setattr(Model, "answer", staticmethod(risky))
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT / "scripts", env=os.environ | {"PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+    model.shutdown()
+    assert out.returncode == 0, out.stderr[-600:]
+    assert out.stdout.split()[0] == "放", out.stdout

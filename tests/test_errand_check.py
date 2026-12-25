@@ -1728,6 +1728,17 @@ def test_a_page_that_says_it_was_done(check, name: str, kind: str, line: str) ->
     assert check.came(line, name, kind)
 
 
+def test_which_row_it_was_is_in_the_name_the_gate_writes(folder, check) -> None:
+    """一样的「删除」有好几个，关卡记的名字带着是哪一行（gate.button）：成了的那一句说的要是那一行；日期写在行里的不用对，那一行不见了的也算。"""
+    run, gate = folder
+    run.put("e1", "button", "删除", row="旧测试 2024-01-02").put("e2", "button", "删除", row="新测试 2024-03-04").put("e3", "button", "撤销", row="旧测试 2024-01-02")
+    name, only = (gate.button(run.state["items"][k], run.state) for k in ("e1", "e3"))
+    assert (name, only) == ("删除（旧测试 2024-01-02 那一行）", "撤销")
+    list_ = "旧测试 2024-01-02 删除\n新测试 2024-03-04 删除"
+    assert check.came("旧测试 已删除", name, "delete", list_, list_) and not check.came("新测试 已删除", name, "delete", list_, list_) and not check.came("已删除", name, "delete", list_, list_)
+    assert check.came("已删除", name, "delete", list_, "新测试 2024-03-04 删除\n已删除") and check.came("密钥已撤销", only, "delete", list_, list_)
+
+
 @pytest.mark.parametrize(("name", "kind", "line"), [
     ("撤销", "delete", "已撤销的密钥不能再使用。"), ("撤销", "delete", "撤销成功后，使用这把密钥的程序会马上失效。"), ("删除", "delete", "删除已完成的任务"), ("取消", "delete", "取消已付款的订单要联系客服"), ("取消", "delete", "已取消订单"), ("撤销", "delete", "查看已撤销"),
     ("确认支付", "pay", "支付完成后请勿关闭页面"), ("确认支付", "pay", "已支付的订单可以在这里查看"), ("立即支付", "pay", "为什么已支付还显示待付款"), ("提交", "submit", "提交成功后会收到邮件"), ("提交", "submit", "已提交的申请不能修改"), ("提交", "submit", "上次已提交"),

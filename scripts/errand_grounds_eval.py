@@ -53,7 +53,8 @@ from local_helper.vision import BadAnswer  # noqa: E402
 
 DAY = date(2026, 12, 24)                                               # 题里的「这周六」照这一天算
 SITE = "visa.example.com"
-ITEM = {"ref": "e1", "text": "", "group": "", "hint": "", "options": None, "choice": None, "required": False, "secret": None, "host": SITE, "value": "", "box": -1, "form": None}
+ITEM = {"ref": "e1", "text": "", "group": "", "hint": "", "options": None, "choice": None, "required": False, "secret": None, "host": SITE, "value": "", "box": -1, "form": None,
+        "to": None, "href": None, "blank": False, "readonly": False, "sends": False, "opens": False, "summary": False, "list": False, "pass": False, "words": [], "row": "", "icon": "", "code": ""}          # browser.mjs 给的那几样
 KEPT: dict[str, dict] = {}
 TOOK: list[float] = []
 
@@ -102,7 +103,7 @@ def fill(c: dict) -> tuple[str, str, dict | None]:
     others = {f"e{n}": it | {"ref": f"e{n}", "choice": o, "text": o} for n, o in enumerate(opts or [], 2) if pick and o != c["value"]}
     st = {"url": f"https://{SITE}/", "host": SITE, "page": c.get("at", "表"), "text": c.get("page", ""), "heads": [], "terms": [], "dialog": None, "seen": {}, "filled": [], "items": {"e1": it} | others}
     try:
-        g = gate.fill({"ref": "e1", "value": c["value"], "basis": c.get("basis", "guess"), "source": c.get("source", said)}, st)
+        g = gate.fill({"ref": "e1", "value": c["value"], "basis": c.get("basis", "guess"), "source": c.get("source", said)}, st, {"tool": "fill", "input": {"ref": "e1", "value": c["value"]}, "at": {"page": st["page"], "group": it["group"]}})
     except gate.Stop as e:
         return "拦", str(e), None
     return "提" if g["odd"] else "放", "；".join(o[0] for o in g["odd"]), g

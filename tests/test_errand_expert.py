@@ -954,15 +954,16 @@ def test_not_configured(his, monkeypatch) -> None:
 
 
 def test_filling_by_what_gemini_said(his) -> None:
-    """照它说的填：算猜的，清单里写明；只有他知道的不能拿它当依据；没有的编号拦下。"""
+    """照它说的填：算猜的，清单里写明；只有他知道的不能拿它当依据。"""
     his.facts().ask(BARE)
     his.put("e1", "combobox", "Visit type", options=["Standard Visitor", "Permitted Paid Engagement"]).put("e2", T, "母亲姓名").put("e3", T, "备注").put("e4", T, "称谓").put("e9", "button", "立即支付", form={"method": "post", "host": SITE})
     assert his.filled("e1", "Standard Visitor", "guess", "g1：探亲、别人付机票都选 Standard Visitor")[0] == "allow"
     assert his.filled("e4", "Mr", "guess", "f2 写着男，g1 说称谓写 Mr")[0] == "allow"
     fill = lambda ref, value, source: his.pre("fill", {"ref": ref, "value": value, "basis": "guess", "source": source})      # noqa: E731
     say, why = fill("e2", "李秀英", "g1 这么说的")
-    assert say == "deny" and "只有用户知道" in why and "Gemini 说的也不算" in why
-    assert fill("e3", "谢谢", "g1 说写上")[0] == "deny" and fill("e1", "Standard Visitor", "g2 说的")[1].startswith("没做：没有 g2 这次回答。")
+    assert say == "deny" and "只有用户知道" in why and "Gemini 说的不算" in why
+    assert fill("e3", "谢谢", "g1 说写上")[0] == "deny" and fill("e1", "Standard Visitor", "g2 说的")[0] == "allow"
+    assert his.rows("gate.jsonl")[-1]["gemini"] is None                                                # 没有的编号：照填，不算它说的
     Model.press = {"pays": "now"}
     say, asked = his.pre("click", {"ref": "e9"})
     assert say == "ask" and "我猜的 2 处：\n  · Visit type：Standard Visitor（照 Gemini 的说法：g1：探亲、别人付机票都选 Standard Visitor）\n  · 称谓：Mr（照 Gemini 的说法：f2 写着男，g1 说称谓写 Mr）" in asked
@@ -972,8 +973,8 @@ def test_filling_by_what_gemini_said(his) -> None:
 
 def test_told_to_ask_when_stuck(his) -> None:
     """同一格拦了 3 次、同一页交了 2 次还在这一页：回话里叫它去问。只有他知道的不叫；没配的不叫。"""
-    his.facts().put("e1", T, "签证类别").put("e2", T, "母亲姓名").put("e9", "button", "提交", form={"method": "post", "host": SITE})
-    bad = {"ref": "e1", "value": "D", "basis": "page", "source": "网页上没有的话"}
+    his.facts().put("e1", "radio", "签证类别", choice="D").put("e2", T, "母亲姓名").put("e9", "button", "提交", form={"method": "post", "host": SITE})
+    bad = {"ref": "e1", "value": "X", "basis": "guess", "source": "没说"}                                # 写的不是这一项：拦
     whys = [his.pre("fill", bad | {"value": x})[1] for x in "ABC"]
     assert ["ask_expert" in w for w in whys] == [False, False, True] and "这一格已经拦了 3 次" in whys[2], whys
     assert not any("ask_expert" in his.pre("fill", {"ref": "e2", "value": "李秀英", "basis": "guess", "source": "挑的"})[1] for _ in range(4))

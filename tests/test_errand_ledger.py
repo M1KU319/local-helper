@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -17,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from late import everywhere
-from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
+from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model, grounds
 from test_errand_check import REPORT, THE_ONE, told_done
 from test_secretary import REMEMBER, Lh
 
@@ -169,8 +170,14 @@ def test_what_the_page_made_of_a_value_is_in_the_decision(lh):
     assert (d["chose"], d["detail"]["value"], d["detail"]["typed"]) == ("「护照号码」填「EA123456」", "EA123456", "EA1234567") and d["why"].endswith("；填的是「EA1234567」，网页改成了这样")
 
 
+def worked_out(text: str) -> dict:
+    """假的本机模型：Mr、Dr 是从他的话里推得出来的，停留 30 天是网页上写的，别的照平常答。"""
+    m = re.search(r"^要填的：(Mr|Dr|30)$", text, re.M)
+    return grounds(text, fits="yes", whose="用户", quote={"Mr": "生日 1991 年 7 月 23 日，男，中国国籍", "Dr": "称谓用博士", "30": "本次最多停留 30 天"}[m[1]]) if m else Model.plain(text)
+
+
 def test_one_errand_from_the_gate_to_the_app(lh):
-    Model.answer = lambda t: told_done(t) if REPORT in t or THE_ONE in t else Model.plain(t)                       # 确认页那一句：本机模型也说成了
+    Model.answer = lambda t: told_done(t) if REPORT in t or THE_ONE in t else worked_out(t)                       # 确认页那一句：本机模型也说成了
     run = do_it(lh, close=False, pay=True)
     read_all(lh)
 
@@ -193,7 +200,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
         ("fill", "said", "「紧急联系人」填「陈桂芳」"), ("ask", "said", "按「支付 ¥680」：停下来问你，你点了头"), ("act", "self", "按「提交申请」（提交）"),
         ("remember", "said", "记下了（关于你）：妈妈叫陈桂芳")])
     why = {d["chose"]: d["why"] for d in ds}
-    assert why["「职业」填「学生」"] == "没找到依据，我猜的：没写，按年纪猜的" and why["「停留天数」填「30」"] == "网页上写的「本次最多停留 30 天」"
+    assert why["「职业」填「学生」"] == "没找到依据，我猜的：没写，按年纪猜的" and why["「停留天数」填「30」"] == "网页上写的「本次最多停留 30 天。」"
     assert why["「称谓」填「Mr」"] == "“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男"
     assert why["「姓」填「ZHANG」"].startswith("“关于我”里的 f1「") and not any("你点了头" in why[x] for x in ("勾上「我声明以上内容属实」（同意条款）", "按「提交申请」（提交）"))
     ask = next(d for d in ds if d["point"] == "ask")
@@ -231,7 +238,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     assert whole["id"] == RUN and "「职业」填「会计」（你 " in whole["text"] and "；先填过「学生」）" in whole["text"]
     assert "「称谓」填「Mr」（“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男）" in whole["text"]
     assert "它自己做的：\n勾上「我声明以上内容属实」（同意条款）：它自己做的，没停下来问你；它的理由：必填\n按「提交申请」（提交）：它自己做的，没停下来问你\n还按过，" in whole["text"]
-    assert "办完了没有：\n办完了（做了 14 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "申请号 VN20270301A" in whole["text"]
+    assert "办完了没有：\n办完了（做了 14 步以后判的）\nr1 每页必填的都填了：办到了，" in whole["text"] and "编号 VN20270301A" in whole["text"]
 
 
 def test_the_hour_is_the_one_where_he_was(lh):
@@ -254,6 +261,7 @@ def test_the_hour_is_the_one_where_he_was(lh):
 
 
 def test_a_wrong_derivation_counts_as_its_mistake(lh):
+    Model.answer = worked_out
     folder = Path(lh.settings.errand_dir) / RUN
     folder.mkdir(parents=True)
     run = Run(folder, SAID).facts().put("e1", T, "称谓")
