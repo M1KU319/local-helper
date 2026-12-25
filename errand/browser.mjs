@@ -737,7 +737,7 @@ async function refuse(why, now, shot) { await look(now, shot); throw new Error(`
 // 只是数在变的不算变，一次都不拦——除非是改不回的那几样，和往里填的：「订单 7」可能成了「订单 8」，「第 1 位」可能成了「第 2 位」。warned：正要按的是哪一样、为哪几处拦过了，按下去就清掉
 let warned = { key: '', of: new Set() };
 function drifted(g, x, what, was, is) {
-  if (calm(was) === calm(is) || (dig(was) === dig(is) && ['click', 'press'].includes(g.tool) && !['delete', 'submit', 'send', 'pay'].includes(g.kind))) return false;
+  if (calm(was) === calm(is) || (dig(was) === dig(is) && ['click', 'press'].includes(g.tool) && !g.pay && !['delete', 'submit', 'send'].includes(g.kind))) return false;
   const of = stops(g, x);
   return !of.has(what) && Boolean(of.add(what));
 }
