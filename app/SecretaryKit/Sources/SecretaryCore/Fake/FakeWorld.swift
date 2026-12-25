@@ -200,7 +200,9 @@ struct FakeWorld: Sendable {
                         basis: r.isHeard || r.isInferred ? .own : .said, by: by, conversationID: r.conversationID,
                         turn: r.turn, reminderID: r.id, memo: r.memo))
         decide(Decision(id: "", seq: 0, createdMs: r.createdMs, point: "time", chose: "定成 \(Self.dayTime(r.dueMs))",
-                        why: time, basis: timeBasis, by: r.isInferred ? "model" : "code", conversationID: r.conversationID,
+                        why: time,
+                        change: timeBasis == .own && !r.isInferred ? "告诉我哪天几点，就改这一条。说了几点的，照你说的；记着「没说几点的提醒都定在早上 8 点」这样的，照它：当时没有一样照得上，才用了我自己的" : nil,
+                        basis: timeBasis, by: r.isInferred ? "model" : "code", conversationID: r.conversationID,
                         turn: r.turn, reminderID: r.id, memo: r.memo))
     }
 
@@ -628,7 +630,8 @@ struct FakeWorld: Sendable {
                       reason: "reminder", reminderID: train.id))
         // 看清单时不在 9–21 点：等到时段开始才说。
         w.decide(Decision(id: "", seq: 0, createdMs: now - 40 * min, point: "held", chose: "等到了 09:00 才说",
-                          why: "夜里 22:10 看清单就有要说的，按“只在 9–21 点说”的默认规矩", basis: .own,
+                          why: "夜里 22:10 看清单就有要说的，按“只在 9–21 点说”的默认规矩",
+                          change: "记着「只在早上 8 点到晚上 10 点找我」这样一条的，照那个时段：当时没有，才用了默认的 9–21 点。你说了几点的提醒，到点就说", basis: .own,
                           conversationID: FakeDemo.inbox, checkID: "c0ffee"))
         train.firedMs = now - 50 * min
         w.put(train)
