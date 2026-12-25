@@ -245,7 +245,7 @@ def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
         assert r["payload"]["local_note"].startswith("- 「交报告」没动：") and "请问他一句" in r["payload"]["local_note"]
         assert r["payload"]["because"] == "mention"          # 装着的那一版也认得的字：退回去，这一轮照样看得到
         first, then = explain(c, conv, r["payload"]["turn"])["改"]
-        assert first == "看了你是不是在改我之前定的：你上一句在问我为什么这样定" and then.startswith("你说的这件事像是让它不合适了" if when_said is None else "你要改之前定的，但")
+        assert first == "看了你是不是在改我之前定的：刚在说我为什么这样定" and then.startswith("你说的这件事像是让它不合适了" if when_said is None else "你要改之前定的，但")
         ask(lh, c, "交报告那条为什么定在九点", conv)
     talk(lh, c, conv, "改到十点半吧", [{"target": "r1", "action": "retime", "when": "十点半"}])
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).strftime("%H:%M") == "10:30"
@@ -272,8 +272,16 @@ def test_an_order_right_after_the_reason_is_carried_out(lh, env):
         talk(lh, c, conv, text, [{**null, "when": when_said, "reason": "有事"}])
         assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000) == to, text
         assert "有一样例外" not in lh.local.asked(CORRECT)[-1]
+    # 问完为什么，他说了一件事，问了他要不要改：他答的几点，说的还是那一条；没在问、没在答的，照旧不多看
+    ask(lh, c, "交车险那条为什么是这个时间", conv)
+    talk(lh, c, conv, "那天我一早就出门", [{**null, "when": None, "after": "没定"}], plan=False)
+    talk(lh, c, conv, "晚上八点吧", [{**null, "when": "晚上八点"}], plan=False)
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000) == (last := first.replace(hour=20) - timedelta(days=1))
+    n = len(lh.local.asked(CORRECT))
+    talk(lh, c, conv, "晚上七点", [{**null, "when": "晚上七点"}], plan=False)
+    assert len(lh.local.asked(CORRECT)) == n and datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000) == last
     (line,), _ = ask(lh, c, "交车险那条为什么改了，原来为什么是九点", conv)
-    assert "没说几点，我定了上午 9:00" in line and line.count("你改了：") == 3 and "你说的是「不对，那天我上午要上课，改到下午两点」" in line
+    assert "没说几点，我定了上午 9:00" in line and line.count("你改了：") == 4 and "你说的是「不对，那天我上午要上课，改到下午两点」" in line
 
 
 def test_two_with_the_same_word_are_both_said(lh, env):

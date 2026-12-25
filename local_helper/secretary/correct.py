@@ -106,7 +106,7 @@ class Near:
     just: list[dict]     # 刚说到的：上一轮里建的、改的、问过他的，回答里说到的，从他上一句话到这一句之间响了的（最多一天）、从备忘里建在这个对话里的
     over: bool           # 上一轮说到过的都取消了、标完成了：just 是空的，说的也不是别的那几条
     here: list[dict]     # 这个对话里的全部
-    asked: list[dict] = field(default_factory=list)      # just 里的哪几条，上一轮他在问为什么这样定
+    asked: list[dict] = field(default_factory=list)      # just 里的哪几条，上一轮他在问为什么这样定，或者问完以后正问着他要不要改
 
 
 # 「改成前一天」：它原来那天的前一天、后一天
@@ -128,11 +128,14 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
         if (h := ledger.turn_head(conn, conversation, n)) and h["payload"]["status"] == "done":
             answer = when.flat(h["payload"]["answer"])
             asked = {ledger.by_seq(conn, x["seq"])["ext_id"] for x in h["payload"]["found"] or [] if x["kind"] == REMINDER and x.get("n") in h["payload"].get("why", [])}
-        ids = asked | {c["payload"]["target"]["id"] for c in corrections.heads(
+        ids = {c["payload"]["target"]["id"] for c in corrections.heads(
             conn, " AND r.payload->'where'->>'conversation_id' = %s AND (r.payload->'where'->>'turn')::int = %s", (conversation, n))
             if c["payload"]["target"]["kind"] == REMINDER}
         if h := ledger.head(conn, AUDIT_CORRECT, f"{conversation}/{n}"):
             ids |= set(h["payload"]["reminder_ids"])
+            if h["payload"].get("asked_why") and h["payload"]["unclear"]:          # 问完为什么，他说了一件事，问了他要不要改：这一句是在答，说的还是那一条
+                asked |= set(h["payload"]["reminder_ids"])
+        ids |= asked
     rows = [r["payload"] for r in conn.execute(
         "SELECT r.payload FROM chat_reminders c JOIN records r ON r.seq = c.record_seq WHERE c.status = 'active'"
         " ORDER BY c.record_seq DESC")]

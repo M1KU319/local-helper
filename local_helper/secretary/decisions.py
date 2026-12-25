@@ -841,8 +841,8 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
 
 
 def _fixed(f: dict) -> list[str]:
-    told = f.get("asked_why")                 # 上一句在问为什么这样定（correct.ASKED_WHY）；以前的记录没有这一项
-    lines = [f"看了你是不是在改我之前定的：{'你上一句在问我为什么这样定' if told and f['because'] == 'mention' else BECAUSE_CORRECT[f['because']]}"]
+    told = f.get("asked_why")                 # 刚在说为什么这样定（correct.Near.asked）；以前的记录没有这一项
+    lines = [f"看了你是不是在改我之前定的：{'刚在说我为什么这样定' if told and f['because'] == 'mention' else BECAUSE_CORRECT[f['because']]}"]
     if f["error"]:
         return lines + ["没能检查（出错了），什么都没改"]
     if f.get("again") and not f["made"]:
