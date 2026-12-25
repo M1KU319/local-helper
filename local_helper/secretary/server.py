@@ -1761,8 +1761,8 @@ class Entrance:
         return steps.missed(self, seq, step, e)
 
     def asking(self, part: Callable[[], Any], tries: int = 1) -> Any:
-        """跑一段要问本地模型的后台活（vision.asking）。模型真的断了，抛 ModelUnavailable：整个活停下等它好；是这一个请求的错，抛 Rejected：
-        这一件记成没做成，别的接着做。"""
+        """跑一段要问本地模型的后台活（vision.asking）。模型真的断了，抛 ModelUnavailable：整个活停下等它好；是这一件的事，抛 BadAnswer（不收的、
+        没答完的是它的子类 Rejected，说明模型好着）：这一件记成没做成，别的接着做。"""
         try:
             return asking(self.ctx.vision, part, tries)
         except Rejected:

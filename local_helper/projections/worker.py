@@ -12,7 +12,7 @@
      （name_scan.todo，一次一段；没有东西会发出这台 Mac 时不扫，Ctx.sends_out）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
   4. 发请求，后台别的请求在跑也照发：一次只跑一个，排队、加载都归服务管，一直等到答完。
      扫名字例外：/v1/status 说有请求在跑、在排队就不发，5 秒后再看，不挤掉问答和判断名字。
-  一件没问成（_ask），错只算在这一件上，记下错、往下走，别的接着做：
+  一件没问成（vision.asking），错只算在这一件上，记下错、往下走，别的接着做：
      · 回答不能用（断在半截）：当场再问，一共最多问 3 次；3 次都不行才记。
      · 模型不收这一个请求（太长、格式不对，vision.Rejected）、连不上、服务报错（5xx）：先发那个极小的请求（ping）。
        它也不成，是模型断了，或者换了参数什么都不收：不算在哪一件上，照框架的做法，记进 state.error，隔 5 秒、10 秒……最多 5 分钟再试。
@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Callable, TypeVar
+from typing import Callable
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -37,7 +37,7 @@ from psycopg_pool import ConnectionPool
 
 from .. import video
 from ..models import Status
-from ..vision import BadAnswer, ModelUnavailable, Rejected
+from ..vision import BadAnswer, asking
 from . import Ctx, Projector, describe, errand, error_text, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
@@ -49,8 +49,6 @@ DOING = timedelta(minutes=2)         # ./do 这么久没往总账里记一步：
 BUSY = 5.0    # 只剩扫名字、模型正忙着：隔多久再看
 KEEP_ALIVE = timedelta(minutes=50)   # 隔多久发一个保持加载的极小请求（Basalt 空闲多久卸载还不知道）
 TRIES = 3     # 一件没问成，一共最多问几次
-
-T = TypeVar("T")
 
 
 def _local(t: datetime) -> datetime:
@@ -139,23 +137,6 @@ class Worker:
             self._scan(lines)
         return 0
 
-    def _ask(self, call: Callable[[], T], what: str) -> T:
-        """为一件事调一次模型（call），没问成的当场再问，一共最多 TRIES 次（见文件开头）。还不成：抛 BadAnswer，是这一件的错。
-        抛 ModelUnavailable：极小的请求也不成，是模型的事，不算在这一件上。日志里不写模型答的字。"""
-        for i in range(1, TRIES + 1):
-            try:
-                return call()
-            except Rejected:
-                self.vision.ping()
-                raise
-            except ModelUnavailable as e:
-                self.vision.ping()
-                failed: BadAnswer = Rejected(str(e), e.answer)
-            except BadAnswer as e:
-                failed = e
-            log.warning("%s：第 %d 次没问成（%s）", what, i, type(failed).__name__)
-        raise failed
-
     # ───────────── 描述一段 ─────────────
 
     def _describe(self, seg: dict) -> bool:
@@ -184,7 +165,7 @@ class Worker:
             return self.vision.ask(job.content, describe.MAX_TOKENS, schema=describe.SCHEMA)
 
         try:
-            ans, usage, took = self._ask(once, f"描述 {seg['ext_id']}")
+            ans, usage, took = asking(self.vision, once, TRIES)
         except BadAnswer as e:     # 原因在 screen_descriptions.error 里，不带模型答的字（vision.ModelError）
             log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = error_text(str(e))
@@ -219,7 +200,7 @@ class Worker:
             return self.vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS, schema=summary.SCHEMA[period.level])
 
         try:
-            ans, usage, took = self._ask(once, f"总结 {period.label}")
+            ans, usage, took = asking(self.vision, once, TRIES)
         except BadAnswer as e:
             log.warning("总结 %s 失败：%s", period.label, type(e).__name__)
             row["error"] = error_text(str(e))
@@ -239,7 +220,7 @@ class Worker:
     # ───────────── 扫一段字里的名字 ─────────────
 
     def _scan(self, lines: list[dict]) -> None:
-        """一次请求：这几行里的名字（name_scan.py），记下来；没问成（_ask），记下原因。日志里不写字和名字。"""
+        """一次请求：这几行里的名字（name_scan.py），记下来；没问成（vision.asking），记下原因。日志里不写字和名字。"""
         from ..gateway import SCAN_SCHEMA
 
         def once() -> tuple[list[list[dict]], dict, float]:
@@ -247,7 +228,7 @@ class Worker:
             return name_scan.found(lines, ans), usage, took
 
         try:
-            names, usage, took = self._ask(once, f"扫名字 {len(lines)} 行")
+            names, usage, took = asking(self.vision, once, TRIES)
         except BadAnswer as e:     # 只记类型：原话里有这一批每一行的字，记在哪一行上，别的行删了都还留着
             log.warning("扫名字 %d 行失败：%s", len(lines), type(e).__name__)
             with self.pool.connection() as conn:

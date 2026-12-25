@@ -70,7 +70,7 @@ from .plain import mentions
 log = logging.getLogger("local_helper.secretary")
 ONCE, ALWAYS, NEVER = "once", "always", "never"
 ANSWERS = tuple(decisions.CLOUD_ANSWERS)
-TRIES = 3                   # 备忘里、办事时说的一段，问本机模型出错：当场再问，一共几次
+TRIES = 3                   # 备忘里、办事时说的一段，问本机模型没问成：当场再问，一共几次
 QUESTION = "这个问题要把你的{topics}信息发给云端的大模型（名字换成代号），它答得更好。发吗？"
 SPOKEN = {"line": "你写了一句说到发不发出去的话", "talk": "你在对话里说到发不发云端", "memo": "你在口述备忘里说到发不发云端",
           "errand": "你办事的时候说到发不发云端", "check": "你在检查清单里写到发不发云端", "typed": "你打的一句话里说到发不发云端"}
@@ -162,7 +162,7 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, by: dict, said_ms:
 def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None]) -> bool:
     """备忘里、办事时他随口说的几段，检查清单上的一行（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，开着的都停下来（pause），停一次叫一次 paused（停了哪几类）。
     返回他有没有说别往外说：由调用方记进那条备忘、那一句、看那一行的留底（stay），出自它们的东西发不发照它算（_quiet）。
-    词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush；词已经认出说了别往外说的不用问），词没认出来、它认出来的这时候停。回答不成样子、只有问它才出错的（Entrance.asking）：当他说了。
+    词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush；词已经认出说了别往外说的不用问），词没认出来、它认出来的这时候停。回答不成样子、只有问它才出错的，当场再问（Entrance.asking），问了 TRIES 次还不行：当他说了。
     连不上：抛 ModelUnavailable，过会儿整个再来一遍，已经停了的不变。"""
     def stop(t: int) -> None:
         with app.pool.connection() as conn, conn.transaction():

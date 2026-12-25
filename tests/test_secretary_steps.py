@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from datetime import datetime, timedelta
@@ -300,12 +301,19 @@ def test_follow_ups_wait_for_the_model(lh, env, monkeypatch):
     assert len(reminders(lh)) == 1 and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 1
 
 
-@pytest.mark.parametrize("status, times, why", [(400, 1, "本地模型不收这个请求"), (500, 3, "本地模型没答完这个请求")])
-def test_only_this_turns_follow_up_cannot_be_asked(lh, env, monkeypatch, status, times, why):
-    """模型好好的，就这一轮的找跟进问不成：不收的不再问，没答完的当场再问；说一次是哪一种，不当成断线，也不一直重来。"""
+def chunk(text: str, finish: str = "stop") -> str:
+    """一个好好收了尾的流：写的就是 text。"""
+    return "".join(f"data: {json.dumps(d)}\n\n" for d in ({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
+                                                           {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})) + "data: [DONE]\n\n"
+
+
+@pytest.mark.parametrize("answer, times, why", [((400, "too long"), 1, "本地模型不收这个请求"), ((500, "x"), 3, "本地模型没答完这个请求"),
+                                                ((200, chunk('{"followups": [{"what": "面', "length")), 3, "本地模型的回答断在半截"), ((200, chunk("")), 3, "本地模型的回答格式不对")])
+def test_only_this_turns_follow_up_cannot_be_asked(lh, env, monkeypatch, answer, times, why):
+    """模型好好的，就这一轮的找跟进问不成：不收的不再问，没答完的、回答不能用的当场再问；说一次是哪一种，不当成断线，也不一直重来。"""
     monkeypatch.setattr(server, "LEFT_WAIT", 0.1)
     c = lh.client()
-    lh.local.answers[INFERRED] = lambda p: httpx.Response(status, text="too long")
+    lh.local.answers[INFERRED] = lambda p: httpx.Response(answer[0], text=answer[1])
     lh.cloud.answers.append(["好"])
     follow(c.send(uid(), uid(), "后天下午面试"))
     (m,) = lh.wait(lambda: proactive(env, "job_failed"))
@@ -314,15 +322,18 @@ def test_only_this_turns_follow_up_cannot_be_asked(lh, env, monkeypatch, status,
     assert len(lh.local.asked(INFERRED)) == times and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 1
 
 
-@pytest.mark.parametrize("how", ["没有动静", "断在半截", "回 503"])
+BROKEN = {"断线": 'data: {"choices": [{"index": 0, "delta": {"content": "{"}}]}\n\n', "写到上限断了": chunk('{"followups": [{"what": "面', "length"), "空的": chunk(""), "半截 JSON": chunk('{"followups": [')}
+
+
+@pytest.mark.parametrize("how", ["没有动静", "回 503", *BROKEN])
 def test_one_broken_answer_does_not_lose_a_follow_up(lh, env, how):
-    """找跟进答到一半断了一次，再问又好了：跟进照样记下，没有什么要告诉他的。"""
+    """找跟进答坏了一次（断了、回答不能用），再问又好了：跟进照样记下，没有什么要告诉他的。"""
     def once(p):
         if len(lh.local.asked(INFERRED)) > 1:
             return {"followups": [{"what": "面试怎么样了", "when": "两周后"}]}
         if how == "没有动静":
             raise httpx.ReadTimeout("x")
-        return httpx.Response(503, text="restarting") if how == "回 503" else httpx.Response(200, content=b'data: {"choices": [{"index": 0, "delta": {"content": "{"}}]}\n\n')
+        return httpx.Response(503, text="restarting") if how == "回 503" else httpx.Response(200, text=BROKEN[how])
     lh.local.answers[INFERRED] = once
     lh.cloud.answers.append(["好"])
     follow(lh.client().send(uid(), uid(), "后天下午面试"))

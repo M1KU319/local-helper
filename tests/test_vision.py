@@ -125,3 +125,19 @@ def test_a_200_without_an_answer(body):
     v = vision(lambda r: httpx.Response(200, content=lines(finish="length").encode() if json.loads(r.content)["max_tokens"] == 1 else broken))
     with pytest.raises(Rejected):
         asking(v, lambda: v.ask(ASK, schema=ANSWER))
+
+
+@pytest.mark.parametrize("broken", [lines('{"answer": "半', finish="length"), lines(""), lines('{"answer": "半'), lines("[1]")],
+                         ids=["写到上限断了", "空的", "半截 JSON", "不是对象"])
+def test_an_answer_that_cannot_be_used_is_asked_again(broken):
+    """回答不能用：当场再问，一共 tries 次。次次都不行，抛的是它自己那一种。没说几次的只问一次。"""
+    for tries, bad, times in ((3, 1, 2), (3, 2, 3), (3, 9, 3), (1, 1, 1)):
+        came = []
+        v = vision(lambda r: came.append(r) or httpx.Response(200, content=(broken if len(came) <= bad else lines('{"answer": "好"}')).encode()))
+        if bad < tries:
+            assert asking(v, lambda: v.ask(ASK, schema=ANSWER), tries)[0] == {"answer": "好"}
+        else:
+            with pytest.raises(BadAnswer) as e:
+                asking(v, lambda: v.ask(ASK, schema=ANSWER), tries)
+            assert not isinstance(e.value, Rejected)
+        assert len(came) == times                                    # 模型好好的：不另发极小的请求
