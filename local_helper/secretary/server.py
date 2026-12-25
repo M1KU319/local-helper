@@ -15,7 +15,7 @@
 吊销、换钥匙、测试推送、马上跑一次心跳经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
 到点的提醒：入口盯着 chat_reminders（投影器 chat），明说的（origin asked）、听出来的（heard）到点写一条主动消息、推送。
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）；
-判断哪些名字是隐私另有一个循环，本地模型空着就判，词典文件也由它看着（names.step）；记住的事里的名字由另一个后台任务补（fills）。
+判断哪些名字是隐私另有一个循环，有东西会发出这台 Mac、本地模型空着就判，词典文件也由它看着（names.step）；记住的事里的名字由另一个后台任务补（fills）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
 上次没答完的轮次补写一版 failed（interrupted）；他点了“发”、还没答完的写上断了，不补发，卡片回到可以再点的样子（consent.restarted）。
 启动里哪一步出错都退出（数据库还没起来也是），launchd 过 10 秒再拉起来。
@@ -1547,7 +1547,7 @@ class Entrance:
                 return
 
     async def judging(self) -> None:
-        """判断哪些名字是隐私（names.py）：本地模型空着就一批一批判；模型忙着、没有要判的，过一会儿再看。"""
+        """判断哪些名字是隐私（names.py）：本地模型空着就一批一批判；模型忙着、没有要判的、没有东西会发出去的，过一会儿再看。"""
         while True:
             _, wait = await asyncio.to_thread(names.step, self)
             await asyncio.sleep(wait)

@@ -64,6 +64,8 @@ class Settings:
     cloud_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     cloud_model: str = "gemini-4-carbon"
     cloud_key: str | None = None
+    # ./do 遇到难题问 Gemini 用的命令行（Antigravity 的 agy，docs/秘书.md）。没配就没有这个工具
+    agy: str | None = None
 
     # 秘书网关的词典（换代号时先用它），用户用 Obsidian 改；不进 git
     dictionary: str | None = None
@@ -107,6 +109,12 @@ class Settings:
     max_batch_bytes: int = 64 * 1024 * 1024
     max_blob_bytes: int = 4 * 1024 * 1024 * 1024
 
+    @property
+    def sends_out(self) -> bool:
+        """有没有一条路能把他的东西发出这台 Mac：云端的 key、agy，配了一样就算。都没配：后台不找名字、不判断名字（worker.py、secretary/names.py），
+        判了也没有谁用，却要占着唯一的本机模型。"""
+        return bool(self.cloud_key or self.agy)
+
     @classmethod
     def from_env(cls, env: Mapping[str, str | None] = os.environ) -> "Settings":
         env = env.get
@@ -130,6 +138,7 @@ class Settings:
             cloud_url=env("LOCAL_HELPER_CLOUD_URL") or d.cloud_url,
             cloud_model=env("LOCAL_HELPER_CLOUD_MODEL") or d.cloud_model,
             cloud_key=env("LOCAL_HELPER_CLOUD_KEY") or None,
+            agy=env("LOCAL_HELPER_AGY") or None,
             stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
             secretary_url=env("LOCAL_HELPER_SECRETARY_URL") or None,
             secretary_local_url=env("LOCAL_HELPER_SECRETARY_LOCAL_URL", d.secretary_local_url),

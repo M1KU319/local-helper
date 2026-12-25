@@ -116,6 +116,7 @@ def env(tmp_path, request):
     # 看图描述、总结的投影器开着；模型只在后台活里调（test_screen_descriptions.py 换成假的模型服务），投影器本身不调
     app.state.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(no_model_calls))
     app.state.ctx.dictionary = Path(settings.dictionary)   # 转写的后台活认备忘里的名字用（homophones.py）
+    app.state.ctx.sends_out = True                         # 当作配了云端：后台找名字
     with TestClient(app) as http:
         pool = app.state.pool
         with pool.connection() as conn, conn.transaction():

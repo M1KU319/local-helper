@@ -81,6 +81,7 @@ DONE = "办完了没有"                                                  # erra
 SAYS = {"./ask": "编的问题：最近忙什么", "./do": "编的一件事：看看那张表"}      # Qwen Code 自己发的，照这句话认
 WATCH = "快递取件码 没回的邮件 体检报告 房东的消息 火车票改签 课表调整 水电账单 图书到期 会议改时间 签到提醒 猫粮发货 牙医预约 保险续费 护照进度 停车罚单 健身房停业 合租分摊 校友聚会".split()
 EVERY = {*JOBS, DONE, *SAYS, "保持加载"}
+NAMES = {"扫名字", "判断名字"}                                          # 有东西会发出这台 Mac 才做
 
 
 def mark(template: str) -> str:
@@ -410,11 +411,11 @@ class World:
         return {k: (x["type"], json.dumps(x, ensure_ascii=False)) if isinstance(x, dict) else x if isinstance(x, tuple) else (x.returncode, x.stdout + x.stderr)
                 for k, x in got.items()}
 
-    def everything(self, active: str, since: int) -> dict[str, set[str]]:
-        """把每件活都做一遍，等到每件都问过；每一个请求写的都是 active。返回问过哪几个提示词。"""
+    def everything(self, active: str, since: int, *, but: set[str] = frozenset()) -> dict[str, set[str]]:
+        """把每件活（but 里的不算）都做一遍，等到每件都问过；每一个请求写的都是 active。返回问过哪几个提示词。"""
         got = self.together(("只在本机答的一轮", lambda: self.say("这个别往外发：我最近在忙什么")), ("心跳", lambda: self.helper("secretary", "beat")))
         bad = {k: said[-900:] for k, (end, said) in got.items() if end not in (0, "done")}
-        every, end = EVERY if QWEN_CODE else EVERY - {DONE, *SAYS}, time.monotonic() + (0 if bad else SLOW)
+        every, end = EVERY - but - (set() if QWEN_CODE else {DONE, *SAYS}), time.monotonic() + (0 if bad else SLOW)
         while (idle := every - set(self.seen(since))) and time.monotonic() < end:
             time.sleep(0.05)
         wrong, seen = self.wrong(active, since), self.seen(since)
@@ -489,6 +490,24 @@ def test_first_start_and_a_restart(w, capsys):
     until("正在问的时候", lambda: w.basalt.running)
     w.again()                                                             # 问到一半断的
     w.everything(MISTRAL, since)
+
+
+def test_no_names_are_looked_for_while_nothing_is_sent_out(w):
+    """云端的 key、agy 都没配：找名字、判断名字一个请求都不发，别的活照做，问的都是在用的那个。填上 key、重启：攒着的接着找、接着判。"""
+    env = w.repo / ".env"
+    keyed = env.read_text()
+    env.write_text("".join(x for x in keyed.splitlines(True) if not x.startswith("LOCAL_HELPER_CLOUD_KEY=")))
+    try:
+        w.login()
+        w.everything(MISTRAL, 0, but=NAMES)
+        until("后台没有别的活了", lambda: w.scalar("SELECT state->>'note' FROM projections WHERE name = 'screen_descriptions'") == "没有要做的", SLOW)
+    finally:
+        env.write_text(keyed)
+    assert not NAMES & set(w.seen(0)) and w.scalar("SELECT count(*) FROM name_lines WHERE scanned_at IS NULL")
+    w.kill()
+    w.login()
+    until("攒着的接着找、接着判", lambda: NAMES <= set(w.seen(0)), SLOW)
+    assert w.wrong(MISTRAL, 0) == []
 
 
 def test_the_choice_is_deleted(w):

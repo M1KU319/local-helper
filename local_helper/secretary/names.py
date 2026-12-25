@@ -1,6 +1,7 @@
 """哪些名字是你的隐私（docs/秘书后台.md「哪些名字是隐私」）：秘书自己判断，记进 docs/词典.md，拿不准的在对话里顺口问一句。
 
 判断（入口里一个循环一直调 step：本地模型空着就判，一次一个请求，一个名字单独问一次模型，不和别的名字放在一起）：
+  · 没有东西会发出这台 Mac（Settings.sends_out：云端、agy 都没配）：不判断，模型也不看；词典文件照样看着。配了一样，攒着的接着判。
   · 模型空着：/v1/status 说加载着在用的型号、没在换型号、没有请求在跑、在排队，他也没在等回答（Worker.waited：对话里有一轮还没有结果、./do 正在办事，
     一轮的两次请求中间也不插进去）。别人的请求（问答、看图描述）先跑；判一个名字以前都再看一眼。一次最多 PER_PASS 个，判完重新取候选（新扫出来的、你刚改的词典跟着用上）；没有要判的，过 IDLE 秒再看。
   · 候选是 gateway.candidates：屏幕描述里认出过两次以上的，后台扫过的每条记录里列出的（projections/name_scan.py）、问答里本地模型列过的。
@@ -462,9 +463,9 @@ def idle(app) -> bool | None:
 
 
 def step(app) -> tuple[dict, float]:
-    """判断的循环（server.judging）调一次：先看好词典文件（tend），模型空着就判一批（consider）。返回（判了什么，过几秒再来）。"""
+    """判断的循环（server.judging）调一次：先看好词典文件（tend）；有东西会发出去（Settings.sends_out）、模型空着，就判一批（consider）。返回（判了什么，过几秒再来）。"""
     out = {"judged": 0, "private": 0, "public": 0, "unsure": 0, "said": 0, "left": 0, "again": 0, "busy": False}
-    if not tend(app):
+    if not tend(app) or not app.s.sends_out:
         return out, IDLE
     try:
         free = idle(app)

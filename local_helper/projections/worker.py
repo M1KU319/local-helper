@@ -8,7 +8,7 @@
      没加载、别的程序换成了别的型号：发一个，服务就换上它；发过了还说不是它，隔 30 秒再发，中间照样做活。
   2. 他在等回答（waited）：对话里有一轮还没有结果、./do 正在办事。一件都不开始，一轮的两次请求中间也不插进去，GIVE 秒后再看。
   3. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）；再没有，扫名字
-     （name_scan.todo，一次一段）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
+     （name_scan.todo，一次一段；没有东西会发出这台 Mac 时不扫，Ctx.sends_out）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
   4. 发请求，后台别的请求在跑也照发：一次只跑一个，排队、加载都归服务管，一直等到答完。
      扫名字例外：/v1/status 说有请求在跑、在排队就不发，5 秒后再看，不挤掉问答和判断名字。
   一件没问成（_ask），错只算在这一件上，记下错、往下走，别的接着做：
@@ -68,7 +68,7 @@ class Worker:
         enabled = {p.name for p in REGISTRY if p.enabled(ctx)}
         self.after_describe = [n for n in describe.INDEXERS if n in enabled]
         self.after_summary = [n for n in summary.INDEXERS if n in enabled]
-        self.scan = name_scan.NameScanProjector.name in enabled
+        self.scan = name_scan.NameScanProjector.name in enabled and ctx.sends_out
         self.note: str | None = None
         self.pinged: datetime | None = None   # 上一次发保持加载的请求
         self.later: set[tuple[str, str]] = set()   # 准备材料时出了错、不怪它的那几段（来源，ext_id）：先做别的

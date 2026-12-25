@@ -221,7 +221,7 @@ def send(a: dict) -> str:
     a, work, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", time.monotonic()
     work.mkdir(mode=0o700)
     try:
-        r, a["net"] = run(gate.settings()["LOCAL_HELPER_AGY"], a["outgoing"]["text"], work)
+        r, a["net"] = run(gate.conf().agy, a["outgoing"]["text"], work)
     finally:
         shutil.rmtree(work)                                                # 里面有登录的拷贝、它记下的问话
     took = round((time.monotonic() - t0) * 1000)
@@ -244,7 +244,7 @@ def send(a: dict) -> str:
 def main(what: str, *rest: str) -> None:
     load_dotenv(ROOT / ".env")
     if what == "login":
-        agy = os.environ.get("LOCAL_HELPER_AGY") or Path.home() / ".local/bin/agy"      # 那一行最后才加：登录了、还没关收集的时候，./do 不该有这个工具
+        agy = gate.conf().agy or Path.home() / ".local/bin/agy"      # 那一行最后才加：登录了、还没关收集的时候，./do 不该有这个工具
         with tempfile.TemporaryDirectory() as empty:
             sys.exit(subprocess.call([agy, "--no-server"], cwd=empty, env=env(home()) | {"TERM": os.environ["TERM"]}))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("中途停了"))          # 他按了停：subprocess.run 会先把 agy 停掉

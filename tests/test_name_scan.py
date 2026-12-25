@@ -111,6 +111,23 @@ def test_each_line_is_scanned_once_and_feeds_the_candidates(env):
     assert len(model.scans) == 5
 
 
+def test_nothing_is_scanned_while_nothing_is_sent_out(env):
+    """云端、agy 都没配：一次都不扫，切好的行留着，状态里说得出为什么没扫（不是做完了）。配了一样，从最新的扫起。"""
+    env.w.upload([note("a", "旧的：林晓棠还书", "2026-12-08T09:00:00"), note("b", "新的：老潘出差", "2026-12-08T11:00:00")])
+    env.project()
+    clock = Clock("2026-12-08T12:00:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.names = [lister(("林晓棠", "人物"), ("老潘", "人物"))]
+    row = lambda: next(p for p in env.r.status()["projections"] if p["name"] == "name_scan")      # noqa: E731
+    env.ctx.sends_out = False
+    run(env, worker(env, model, clock))
+    assert model.scans == [] and set(lines(env).values()) == {None} and row()["progress"]["scanned"] == 0 and row()["progress"]["lines"] == 2
+    assert "先不扫" in row()["waits"] and {p["waits"] for p in env.r.status()["projections"] if p["name"] != "name_scan"} == {None}
+    env.ctx.sends_out = True
+    run(env, worker(env, model, clock))
+    assert row()["waits"] is None and set(found(env)) == {"林晓棠", "老潘"} and model.scans[0].index("老潘") < model.scans[0].index("林晓棠")
+
+
 def test_erase_takes_the_lines_and_names_with_it(env):
     """彻底删除：被删记录的那一行当场删；别的记录里没有的行连同列出的名字一起删，别处还有的行留着。投影器之后再算一遍，结果一样。"""
     env.w.upload([note("a", "群聊\n联系人 林晓棠\n周五陪蓝湖诊所的韩医生吃饭", "2026-12-08T09:00:00"),

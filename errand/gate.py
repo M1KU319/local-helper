@@ -277,6 +277,11 @@ def settings() -> dict:
     return {**dotenv_values(Path(__file__).resolve().parent.parent / ".env"), **os.environ}
 
 
+def conf() -> Settings:
+    """同一份，读成常驻服务用的那样。"""
+    return Settings.from_env(settings())
+
+
 def post() -> None:
     """还没送的按先后送进总账。"""
     recs, n = rows("ledger.jsonl"), load("sent.json").get("n", 0)
@@ -317,7 +322,7 @@ def asked(a: dict, state: str, **more) -> dict:
 def expert(a: dict, row: dict) -> dict:
     """新问的：记下问话，给个编号，放行。只写编号的：要发的已经换好代号，停下来给他看全文。"""
     from local_helper import sensitive                                    # 用得上才装
-    if not settings().get("LOCAL_HELPER_AGY"):
+    if not conf().agy:
         raise Stop("没配 Gemini，问不了。拿不准的停下来问用户。")
     q = a["question"].strip()
     if not ASKED.fullmatch(q):
@@ -351,7 +356,7 @@ def unanswered(answer: str | None) -> None:
 
 def stuck(row: dict) -> str:
     """卡在同一处：同一格拦了 3 次、同一页交了 2 次还在这一页。叫模型去问 Gemini 的一句话；没卡住、没配的是空的。"""
-    if not settings().get("LOCAL_HELPER_AGY"):
+    if not conf().agy:
         return ""
     past, only_he = rows("gate.jsonl"), "；难在只有用户知道的，停下来问他。"
     if row["tool"] == "click":
@@ -713,7 +718,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
 
 def model() -> tuple[check.Ask, str]:
     """本机模型：拆要求、逐条判，不带工具。"""
-    v = make_vision(Settings.from_env(settings()))
+    v = make_vision(conf())
     return lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0], v.model
 
 
@@ -824,7 +829,7 @@ def before(d: dict) -> None:
         elif name == EXPERT:
             g = expert(a, row)
         else:
-            raise Stop("这里只能用 open、look、fill、click、about_me、my_habits" + "、ask_expert" * bool(settings().get("LOCAL_HELPER_AGY")) + "。")
+            raise Stop("这里只能用 open、look、fill、click、about_me、my_habits" + "、ask_expert" * bool(conf().agy) + "。")
         if g["decision"] == "ask" and any(same_thing(x) == same_thing({**row, **g}) for x in waiting()):
             raise Stop("这一件刚才问过用户，他没点头。不要再做，停下来问他想怎么改，等他说话。")
     except Stop as e:

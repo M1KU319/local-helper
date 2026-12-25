@@ -263,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "project":
             ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       erase_rules=Path(s.erase_rules), errands=Path(s.errand_dir), models=Path(s.models_dir),
-                      dictionary=Path(s.dictionary), screenpipe=erase.screenpipe_client(s))
+                      dictionary=Path(s.dictionary), sends_out=s.sends_out, screenpipe=erase.screenpipe_client(s))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.name}：重做 {out['retried']} 条，做成 {out['done']} 条，还是不行 {out['failed']} 条"
                   + (f"；过时的错删掉 {out['stale']} 行" if "stale" in out else ""))
         elif args.cmd == "status":
-            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir), sends_out=s.sends_out)
             with pool.connection() as conn:
                 out = query.status(conn, s.stale_hours, REGISTRY, ctx)
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
