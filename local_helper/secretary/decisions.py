@@ -448,9 +448,11 @@ def _change_time(p: dict) -> str:
     return f"告诉我哪天几点，就改这一条。{_missing('、'.join(dict.fromkeys(x for x, _ in lost)), [k for k in kinds if k])}"
 
 
-def _change_held(d: dict) -> str:
-    """跟进到点没马上说，照的是默认的规矩（held）。"""
-    if d.get("kind") == "window":
+def _change_held(d: dict) -> str | None:
+    """跟进到点没马上说，照的是默认的规矩（held）。没记下是哪一样规矩的，不说。"""
+    if not d:
+        return None
+    if d["kind"] == "window":
         return f"记着「{EXAMPLE['hours']}」这样一条的，照那个时段：当时没有，才用了默认的 {window_text(d['hours'])}。你说了几点的提醒，到点就说"
     return f"记着「{EXAMPLE['daily']}」这样一条的，照那个数：当时没有，才用了默认的 {d['daily']} 条。你说了几点的提醒，到点就说，不占这几条"
 
