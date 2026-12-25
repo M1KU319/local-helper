@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import os
@@ -100,6 +101,8 @@ def model(args: argparse.Namespace, v: Vision) -> int:
     """local-helper model …：看、换在用的型号；给 Qwen Code 写设置。服务上没有的、不能看图的（看图描述用不了）不换。"""
     try:
         if args.do == "settings":
+            if args.hold is not None:                                  # 先占着再看在用哪个：看完了、还没开起来的时候也换不了
+                fcntl.flock(args.hold, fcntl.LOCK_SH)
             m = v.spec
             d = models.qwen_code(m, v.url, args.key)
             models.put(args.file, models.for_ask(d, json.loads(args.ask.read_text("utf-8"))["mcpServers"]) if args.ask else d)
@@ -118,8 +121,12 @@ def model(args: argparse.Namespace, v: Vision) -> int:
         if have[args.name].images is False:
             print(f"{args.name} 不能看图，看图描述用不了它，没换", file=sys.stderr)
             return 1
-        v.choice.use(args.name)
-        print("换好了，下一个请求就用它。已经开着的 ./ask、./do 要退出来重开。")
+        with models.windows(v.choice.path) as shut:
+            if not shut and args.name != v.model:
+                print("还有开着的 ./ask 或 ./do，没换：它们从头到尾用一个型号，换了就是两个型号来回挤。先在那几个窗口里 /quit，再换", file=sys.stderr)
+                return 1
+            v.choice.use(args.name)
+        print("换好了，下一个请求就用它。")
     state = {"loaded": "加载着", "loading": "正在加载", "unloaded": "没加载"}
     print(f"{v.url} 上的型号：")
     for m in have.values():
@@ -180,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     q = ms.add_parser("settings", help="写一份给 Qwen Code 的设置，打出型号（./ask、./do 用）")
     q.add_argument("file", type=Path)
     q.add_argument("--ask", type=Path, metavar="qwen-mcp.json", help="./ask 的：带着哪些工具服务，另写上只有查资料的不用问")
+    q.add_argument("--hold", type=int, metavar="9", help="脚本开着 data/model-choice.open 的那个描述符：占着它，窗口关掉以前换不了型号（models.windows）")
     p = sub.add_parser("embed-check")
     p.add_argument("--samples", type=int, default=64, help="测速度用多少段文字")
     p = sub.add_parser("revoke")

@@ -16,7 +16,8 @@ for d in ../data/errand/*/; do      # 以前办事留下的：没送进总账的
   if [ -f "$d/over.json" ] || [ -z "$(find "$d" -mmin -1440 | head -1)" ]; then ERRAND_RUN=${d%/} ../.venv/bin/python gate.py over; fi
 done
 export QWEN_CODE_SYSTEM_SETTINGS_PATH="$ERRAND_RUN/qwen-code.json"      # 用哪个型号、它多长的上下文：local-helper model 说了算
-ERRAND_MODEL=$(cd .. && .venv/bin/python -m local_helper.cli model settings "$QWEN_CODE_SYSTEM_SETTINGS_PATH") || exit
+exec 9>>../data/model-choice.open      # 开着的时候换不了型号：这一个从头到尾用一个
+ERRAND_MODEL=$(cd .. && .venv/bin/python -m local_helper.cli model settings --hold 9 "$QWEN_CODE_SYSTEM_SETTINGS_PATH") || exit
 export ERRAND_MODEL
 export LOCAL_HELPER_AGY="$(../.venv/bin/python -c 'import gate; print(gate.conf().agy or "")')"      # 难题问 Gemini 用的命令行；.env 里没配：没有那个工具，提示词里也没有那一条
 printf %s "$*" > "$ERRAND_RUN/opening.txt"      # 命令后面那句也是你亲口说的；0.30.6 的钩子不给它标 submitted_prompt，关卡照这个认

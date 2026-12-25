@@ -158,6 +158,11 @@ def free_port() -> int:
     raise OSError("找不到空着的口")
 
 
+def words(raw: bytes) -> str:
+    """终端里来的字，去掉颜色、挪光标这些控制符。"""
+    return re.sub(r"\x1b\[[0-9;?<>=]*[a-zA-Z]|\x1b\][^\x07]*\x07", "", raw.decode(errors="replace"))
+
+
 def until(what: str, cond, timeout: float = QUICK):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -306,15 +311,15 @@ class World:
                     if not (got := os.read(fd, 65536)):                  # 退出了
                         return p.wait(QUICK), screen
                     raw += got
-                    screen = re.sub(r"\x1b\[[0-9;?<>=]*[a-zA-Z]|\x1b\][^\x07]*\x07", "", raw.decode(errors="replace"))
+                    screen = words(raw)
                 for x in [x for x in keys if x in screen]:
                     os.write(fd, keys.pop(x))
             pytest.fail(f"./do {SLOW:.0f} 秒没走完：{screen[-1500:]}")
         finally:
             if p.poll() is None:                                         # 关了终端窗口
                 os.killpg(p.pid, signal.SIGKILL)
-                p.wait()
-            os.close(fd)
+            os.close(fd)                                                 # 先关：没人读的输出还在里面，进程退不完
+            p.wait()
 
     # ───────────── 活 ─────────────
 
@@ -617,6 +622,39 @@ def test_an_old_env_in_the_terminal(w):
         at, r = len(w.basalt.named), w.run(".venv/bin/python", "-m", "local_helper.cli", *args, **old)
         assert r.returncode == 0 and job in w.seen(at), r.stdout[-500:] + r.stderr[-1500:]
     assert w.wrong(MISTRAL, since) == []
+
+
+@QWEN_ONLY
+@pytest.mark.parametrize("what", ["./ask", "./do"])
+def test_no_switch_while_a_window_is_open(w, what):
+    """开着的 ./ask、./do 从头到尾用一个型号：开着的时候换不了，说为什么；定成同一个可以。关了（自己退出、关掉终端窗口）就能换。"""
+    w.use(MISTRAL)
+    w.start("api")
+    use = lambda name: w.run(".venv/bin/python", "-m", "local_helper.cli", "model", "use", name)      # noqa: E731
+    fd, tty = pty.openpty()
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 200, 0, 0))
+    w.basalt.answering.clear()                                            # 一轮停在模型那儿：窗口开着
+    p = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", JAIL, what, *([SAYS[what]] if what == "./do" else ["-i", SAYS[what]])], cwd=w.repo, env=w.terminal(), stdin=tty, stdout=tty,
+                         stderr=tty, start_new_session=True)
+    os.close(tty)
+    try:
+        nods, end = [b"1\r"], time.monotonic() + SLOW
+        raw = b""
+        while what not in w.seen(0) and time.monotonic() < end:
+            if select.select([fd], [], [], 0.1)[0]:
+                raw += os.read(fd, 65536)
+            if nods and "1. " in words(raw):                            # ./do 头一次问要不要批准钩子
+                os.write(fd, nods.pop())
+        assert what in w.seen(0), words(raw)[-1500:]
+        r = use(QWEN)
+        assert r.returncode == 1 and "/quit" in r.stderr and json.loads(w.choice.read_text()) == {"model": MISTRAL}
+        assert use(MISTRAL).returncode == 0
+    finally:                                                              # 关了终端窗口
+        os.killpg(p.pid, signal.SIGKILL)
+        os.close(fd)                                                      # 先关：没人读的输出还在里面，进程退不完
+        p.wait()
+    until("关了就能换", lambda: use(QWEN).returncode == 0)
+    assert w.wrong(MISTRAL, 0) == []
 
 
 @QWEN_ONLY

@@ -5,5 +5,6 @@ for a; do case $a in -m*|--model*|--fallback-model*|--advisor*|--openai-*|--auth
 # 这里连的都是本机：终端里开着代理也不走代理，不然你问的、查到的记录就交给代理程序了（./do 也是这样）
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; export NO_PROXY='*' no_proxy='*'
 d=$(cd "$(dirname "$0")" && pwd); export QWEN_CODE_SYSTEM_SETTINGS_PATH="$d/data/qwen-code.json"      # 用哪个型号、它多长的上下文：local-helper model 说了算
-m=$(cd "$d" && .venv/bin/python -m local_helper.cli model settings --ask qwen-mcp.json "$QWEN_CODE_SYSTEM_SETTINGS_PATH") || exit
+exec 9>>"$d/data/model-choice.open"      # 开着的时候换不了型号：这一个从头到尾用一个
+m=$(cd "$d" && .venv/bin/python -m local_helper.cli model settings --hold 9 --ask qwen-mcp.json "$QWEN_CODE_SYSTEM_SETTINGS_PATH") || exit
 cd "$(dirname "$0")" && exec qwen --mcp-config qwen-mcp.json --allowed-mcp-server-names local-helper -m "$m" "$@"

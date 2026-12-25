@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -116,6 +118,19 @@ def put(path: Path, d: dict) -> None:
     sync(f.name)
     os.replace(f.name, path)
     sync(path.parent)
+
+
+@contextmanager
+def windows(choice: Path) -> Iterator[bool]:
+    """开着的 ./ask、./do 都占着 data/model-choice.open 这把锁（共享），从头到尾，关了、死了系统自己放开。给的是现在一个都没开着没有；是的话，这里面的事做完以前也开不起来。"""
+    choice.parent.mkdir(parents=True, exist_ok=True)
+    with open(choice.with_suffix(".open"), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 class Choice:
