@@ -348,7 +348,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     vision, now, tz, text = app.ctx.vision, app.now(), start.tzinfo.key, "\n".join(s["text"] for s in part)
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-        hs = memory.habits(conn)
+        hs = memory.governing(conn)
         mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
         kinds, _ = consent.offer(conn, rules.topical(hs, rules.ASKED), text, since)             # 只管哪一类事的几条
     given, prompt = memory.offered(mh), version(PROMPT_VERSION, mh, topics=kinds)
@@ -394,7 +394,7 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         have = active(conn)
-        hs = memory.habits(conn)
+        hs = memory.governing(conn)
         gone = cancelled(conn, now)
         listing, _ = consent.offer(conn, have, text, since)
         mh, _ = consent.offer(conn, memory.for_model(hs), text, since)

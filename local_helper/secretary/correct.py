@@ -47,7 +47,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, learn, ledger, memory, phrase, plain, retime, rules, when
+from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, learn, ledger, memory, period, phrase, plain, retime, rules, when
 from .plain import added, agrees, declines, drops, lent, mentions, picks, restores
 from .remember import HOW, before, lately, own_words, short, unanswered
 from .when import day_time
@@ -392,6 +392,11 @@ def meant(text: str, e: dict, found: list[dict], entries: list[dict], just: list
     return None if e["id"] in ids and ids <= gone else like or [e]
 
 
+def newest(es: list[dict]) -> list[dict]:
+    """他说不对、又说了对的是什么，像的几条里，一条是说好了哪天换掉另一条的（period.py）：说的是新的那条，旧的到那天本来就不是了。"""
+    return [e for e in es if e["replaced_by"] not in {x["id"] for x in es}]
+
+
 _THAT_ONE = re.compile("[这那][两二三四五六七八九十]?[条句]|刚才|刚刚|记")
 DOING = {"cancel": "取消", "retime": "改时间", "reword": "改内容", "undo": "撤销"}
 _ADDS = re.compile("[写补添加]上|[写加]进|也[写加]|备注|注明")
@@ -451,7 +456,7 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
               found: list[dict] = (), others: list[str] = ()) -> tuple[dict, str | None, str | None]:
     """他要的一处改动 → 这条提醒要改的几项；重复的改时间：只这一次还是以后每一次（scope），这一次改到什么时候、跳过了哪几次
     （corrections.of_reminder）。没说清：retime.Unclear。text：他的整句话；found：这一轮的几处改动；others：别的几条提醒的内容。"""
-    clocks = clocks.about((p.get("how") or {}).get("fits"))          # 建它的时候看过它是不是哪几条习惯说的那一类
+    clocks = clocks.about((p.get("how") or {}).get("fits"), p.get("created_ms"))          # 建它的时候看过它是不是哪几条习惯说的那一类
     if ch["action"] == "retime" and ch["when"]:
         ch = _that_day(text, p, ch, now, clocks, found, real)
     text = part(text, p, ch, found)
@@ -682,7 +687,7 @@ class Fix:
             picked = [e for e in memory.active(conn) if e["id"] in self.picked]            # 已经撤了的不在里面：没答完又发了一遍、从头来的，只撤剩下的
             shown = {} if turns or self.picked else targets(conn, self.conv, text, self.t_ms, late, [p["reminder_id"] for p in by.just],
                                                             {e["id"] for es in lately(conn, self.conv, self.turn, self.before) for e in es})
-            clocks = rules.clocks(memory.habits(conn))
+            clocks = rules.clocks(memory.governing(conn))
             self.ways = {k: consent.recalled([x["e"]], self.since) if "e" in x else consent.given(conn, [h], self.since)
                          if (h := ledger.head(conn, REMINDER, x["p"]["reminder_id"])) else {consent.LOST} for k, x in shown.items()}
             self.held = consent.held(conn, self.ways, (self.conv, self.turn))
@@ -879,7 +884,7 @@ class Fix:
             entries, just = memory.active(conn), lately(conn, self.conv, self.turn, self.before)[0]
         like = meant(text, e, found, entries, just, self.conv)
         if how != "drop":
-            self._leave(rec, ch, (like if how == "fix" else alike(text, e, entries)) or [e], more, how == "fix", text)
+            self._leave(rec, ch, (newest(like or []) if how == "fix" else alike(text, e, entries)) or [e], more, how == "fix", text)
             return
         if like is None:
             self._memory(t, ch, shown, rec, restores(text))
@@ -930,7 +935,7 @@ class Fix:
         with self.app.pool.connection() as conn:
             entries, just = [e for e in memory.active(conn) if not self._told(e)], lately(conn, self.conv, self.turn, self.before)[0]
         ids, said = {e["id"] for e in just}, [e for e in entries if mentions(text, e["line"])]
-        near_ = [e for e in said if e["id"] in ids] or (just if len(just) == 1 or not said else said)
+        near_ = newest([e for e in said if e["id"] in ids] or (just if len(just) == 1 or not said else said))
         for like, want in ((said or just, "drop"), (near_ if len(near_) == 1 or vague else [], "fix")):
             how, more = plain.disown(text, like[0]["line"], [e["line"] for e in entries if e not in like], now.date()) if like else ("", "")
             if how == want:
@@ -950,8 +955,8 @@ class Fix:
                 raise Stale(self.conv)
         try:
             with app.pool.connection() as conn:
-                olds = [o for o in memory.heads(conn, (e["kind"],)) if o["status"] == "replaced" and o["replaced_by"] == e["id"]]
-            _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard, more=drew, back=back)
+                olds = memory.swapped_by(conn, e)
+            _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard, more=drew, again=back)
         except memory.Gone:                          # 这一条这一会儿被彻底删了
             return
         if c is None:
@@ -1015,7 +1020,8 @@ def undo(app, cid: str, device_id: str) -> dict:
                 for oid in p["restore"].get("reactivated", []):
                     o = memory.head(conn, kind, oid)
                     if o is not None and o["status"] == "active":
-                        recs.append(memory.version(o, {"status": "replaced", "replaced_by": e["id"]}, {**cause, "entry": e["id"]}, t))
+                        starts = period.spans(e["line"])[0] if period.coming(e["line"]) else None
+                        recs += memory.swapped(conn, o, e["id"], cause, t, period.today(), starts)
                 memory.append(files, conn, [*recs, ledger.record(CORRECTION, cid, undone, t)])
             memory.publish(files, conn)
     with app.pool.connection() as conn:

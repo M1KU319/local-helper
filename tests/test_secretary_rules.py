@@ -239,21 +239,27 @@ def test_a_repeating_reminder_follows_only_what_fits_every_time():
 
 
 def test_a_line_replaces_another_only_with_the_same_scope():
-    r = {x: rules.read(x) for x in (EIGHT, WEEKENDS, STUDY, MINE, "只在 8 到 22 点找我", "周末九点以后别找我", "九点以后别找我")}
+    r = {x: lines(x)[0] for x in (EIGHT, WEEKENDS, STUDY, MINE, "只在 8 到 22 点找我", "周末九点以后别找我", "九点以后别找我")}
     for new in (EIGHT, WEEKENDS, STUDY, MINE):
-        assert [old for old in (EIGHT, WEEKENDS, STUDY, MINE) if rules.over(rules.read(new.replace("定在", "都定在").replace("都都", "都")), r[old])] == [new]
+        assert [old for old in (EIGHT, WEEKENDS, STUDY, MINE) if rules.over(lines(new.replace("定在", "都定在").replace("都都", "都"))[0], r[old])] == [new]
     assert not rules.over(r["周末九点以后别找我"], r["九点以后别找我"]) and not rules.over(r["九点以后别找我"], r["只在 8 到 22 点找我"])
-    assert rules.over(rules.read("piano class 的提醒，没说几点的定在上午 11 点"), rules.read("Piano  Class 的提醒，没说几点的定在上午 10 点"))      # 空格、大小写不算两样
+    assert rules.over(*lines("piano class 的提醒，没说几点的定在上午 11 点", "Piano  Class 的提醒，没说几点的定在上午 10 点"))      # 空格、大小写不算两样
+
+
+NEW_YEAR = "2099 年 1 月 1 日"
 
 
 @pytest.mark.parametrize("line, others, want", [
     ("没说几点的提醒都定在早上 7 点", [MINE], "周末学习的还照中午 12 点"), (MINE, [EIGHT], "别的还照早上 8 点"),
     (STUDY, [WEEKENDS], f"「{WEEKENDS}」还照旧，两条都管得到的照刚说的这条"), (EIGHT, [f"我上夜班的时候，{EIGHT.replace('8', '10')}"], "我上夜班的时候还照上午 10 点"),
     ("工作日没说几点的提醒定在早上 7 点", [WEEKENDS], ""), (EIGHT, ["跟进的事晚上问我"], ""), (EIGHT, [EIGHT.replace("8", "7")], ""),
+    (f"{EIGHT}（{NEW_YEAR}起不是了）", [EIGHT.replace("8", "7")], "过了那天还照早上 7 点"), (EIGHT, [f"{EIGHT.replace('8', '7')}（{NEW_YEAR}起不是了）"], f"「{EIGHT.replace('8', '7')}（{NEW_YEAR}起不是了）」还照旧"),
+    (f"{EIGHT}（2098 年 1 月 1 日起不是了）", [f"{WEEKENDS}（{NEW_YEAR}起）"], ""), ("周末别主动找我", ["每天最多找我 3 次"], "别的还照每天 3 次"),
+    ("每天最多找我 3 次", ["周末别主动找我"], "「周末别主动找我」还在，它说的那些日子还是一条都不主动说"), ("以后别主动找我", ["周末每天最多找我 3 次"], "「周末每天最多找我 3 次」还在，现在说的这条先算"),
     ("周末只在 10 点到 22 点找我", ["只在 8 到 22 点找我"], "别的还照8–22 点"), ("只在 8 到 22 点找我", ["周末九点以后别找我"], "「周末九点以后别找我」还在，两条都管得到的时候照严的"),
 ])
 def test_a_new_line_says_what_stays_as_it_is(line, others, want):
-    said, of = rules.beside(line, rules.read(line), lines(*others))
+    said, of = rules.beside(lines(line)[0], lines(*others))
     assert said == want and [e["line"] for e in of] == (others if want else [])
 
 
@@ -268,6 +274,34 @@ def test_a_day_of_its_own_in_the_hours_never_loosens_what_he_forbade():
     assert hours_on(5, "只在 8 到 22 点找我", "周末九点以后别找我") == (8, 21) and hours_on(2, "只在 8 到 22 点找我", "周末九点以后别找我") == (8, 22)
     n = [rules.daily(lines("每天最多找我 3 次", "周末每天最多找我 1 次"), 5, date(2026, 12, d)) for d in (12, 9)]
     assert [(x, w.habit["id"]) for x, w in n] == [(1, "h2"), (3, "h1")]
+
+
+def test_a_line_with_dates_counts_on_the_days_it_names():
+    """末尾写着从哪天起、到哪天的（period.py）：看这件事在哪天，不看今天。同一个范围的，有期限的那几天先照它，过了照平常的；谁也不换谁。重复的一直都有，不照会到期的、还没开始的；
+    说好了哪天由别的一条接着的（replaced_by），那天以前的照旧，重复的也照它。"""
+    def way(hs: list[dict], day: date | frozenset[int]) -> tuple:
+        w = rules.clocks(hs)("time", day)
+        return w.habit and w.habit["id"], {e["id"]: why for e, why in w.lost}
+    until, since = f"{EIGHT.replace('8', '10')}（{NEW_YEAR}起不是了）", f"{EIGHT.replace('8', '7')}（{NEW_YEAR}起）"
+    hs, eve, day, each = lines(EIGHT, until), date(2098, 12, 31), date(2099, 1, 1), frozenset({2})
+    assert way(hs, eve) == way(hs[::-1], eve) == ("h2", {"h1": "dated"}) and way(hs, day) == ("h1", {"h2": "day"}) and way(hs, each) == ("h1", {"h2": "until"})
+    assert not rules.over(*hs) and not rules.over(*hs[::-1])
+    a, b = lines(until, f"{EIGHT}（2098 年 6 月 1 日起不是了）")
+    assert rules.over(a, b) and not rules.over(b, a)                                # 后写的把那几天都盖住了才换
+    hs = lines(f"{EIGHT}（{NEW_YEAR}起不是了）", since)
+    hs[0]["replaced_by"] = "h2"
+    assert way(hs, eve) == ("h1", {"h2": "day"}) and way(hs, day) == ("h2", {"h1": "day"}) and way(hs, each) == ("h1", {"h2": "soon"})
+    assert way(lines(WEEKENDS, until), date(2026, 12, 12)) == ("h1", {"h2": "narrower"})             # 说得更具体的还是在前
+
+
+def test_not_to_be_contacted_comes_before_any_number():
+    """「周末别主动找我」：那几天一条都不说，别的条数、后来说的例外都松不开它。「周末别找我」多半是说这个周末，不当一直这样。"""
+    n = lambda day, *said: rules.daily(lines(*said), 3, date(2026, 12, day))              # noqa: E731    12 日是周六
+    assert n(12, "周末别主动找我")[0] == n(12, "周末别主动找我", "每天最多找我 5 次")[0] == n(12, "以后别主动找我", "周末每天最多找我 2 次")[0] == 0 and n(9, "周末别主动找我")[0] == 3
+    x, way = n(12, "以后别主动找我", "周末每天最多找我 2 次")
+    assert (x, way.habit["id"], [(e["id"], why) for e, why in way.lost]) == (0, "h1", [("h2", "quiet")])
+    assert rules.read("以后周末别找我") == rules.read("每个周末都别找我") == rules.read("周末别主动找我") and rules.read("周末别找我") is None
+    assert rules.describe(rules.read("周末别主动找我")) == "以后周末不主动找你，也不响；你自己定的提醒照常"
 
 
 def test_what_the_program_writes_reads_back_with_its_condition():

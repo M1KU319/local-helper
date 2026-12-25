@@ -276,7 +276,7 @@ def test_the_question_about_a_habit_is_not_asked_once_it_is_gone(lh, env, monkey
     """归纳好了、还没发的“以后都这样吗”，读出来以后、发以前，它的由来删了：不发。"""
     c = lh.client()
     first = cancelled_twice(lh, c)
-    lh.local.answers[LEARN] = {"habit": f"{WORD}这类事不用跟进", "same": []}
+    lh.local.answers[LEARN] = {"habit": f"{WORD}这类事不用跟进", "same": ["c1"]}
     second = env.scalar("SELECT conversation_id FROM chat_reminders WHERE text = '搬家搬完了吗'")
     first_erase(monkeypatch, lh.app, "say", lambda: [erase_conversation(env, x) for x in (first, second)])
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(minutes=30))

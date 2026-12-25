@@ -1706,7 +1706,7 @@ def test_a_note_copied_from_an_unfinished_turn(lh, env, which, held):    # noqa:
 
 
 def test_the_line_that_took_its_place(lh, env):                          # noqa: F811
-    """扣下的那一轮里记下的一条，后来在别的一轮里换成了新的一条：新的是看着旧的写的，旧的出处也是它的。"""
+    """扣下的那一轮里记下的一条，后来在别的一轮里换成了新的一条：新的是看着旧的写的，旧的出处也是它的；旧的成了以前的，一样不发。"""
     c = lh.client()
     mid = remembered(lh, env, c, "他在和青栎公司谈跳槽", "fact", SAID)
     lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{**item("fact", "青栎公司的跳槽谈成了"), "replaces": mid}]}
@@ -1716,7 +1716,7 @@ def test_the_line_that_took_its_place(lh, env):                          # noqa:
     e = fact(env)
     assert e["id"] != mid and [conv, 1] in e["seen"]["turns"] and len(e["seen"]["turns"]) == 2
     p = asked(lh, env, c, facts=[e["id"]])
-    assert WORD not in p["sent"] and p["memory"]["left"] == [e["id"]]
+    assert WORD not in p["sent"] and p["memory"]["left"] == [e["id"], mid]
 
 
 def test_a_line_he_wrote_himself_has_no_source(lh, env):                 # noqa: F811

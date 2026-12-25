@@ -860,7 +860,7 @@ class Screen:
         fixed = self.fix.changed()
         app.catch_up()
         with app.pool.connection() as conn:
-            hs = memory.habits(conn)
+            hs = memory.governing(conn)
             turns = again.before(conn, self.conv, self.turn, self.text, now, self.got)
             old = [p for p in again.built(conn, self.conv, turns) if again.coming(p)]
             before = "\n".join(q["payload"]["text"] for n in sorted({n for p in self.pending for n in p["turns"]})

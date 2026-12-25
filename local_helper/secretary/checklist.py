@@ -102,11 +102,11 @@ def _likeness(a: str, b: str) -> float:
 def line_ids(conn: Connection, item: Item, items: list[Item]) -> list[str]:
     """这一行的编号，和它改字以前的编号（看到哪儿了、给过什么、没放下什么都接着用）。items：清单现在的几行。
     编号是照字算的，改一个字就换一个。它最近一次看过以后（没看过的不论），有一行看过、现在不在清单里了、又像它（LIKE）的，就是它改以前的；
-    只往回认到清单最近一次有人看以前 looked.BACK（隔得更久才看一次的，那么久）。一行只接一次：后来已经有别的行接着看的不算。"""
+    h 开头的是记着的习惯（heartbeat.watched），不是清单上的。只往回认到清单最近一次有人看以前 looked.BACK（隔得更久才看一次的，那么久）。一行只接一次：后来已经有别的行接着看的不算。"""
     rows = conn.execute("SELECT DISTINCT ON (payload->>'item_id') payload->>'item_id' AS id, payload->>'item' AS what, payload->'was' AS was, t_event AS t, seq,"
                         " max(t_event) OVER () AS latest FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
                         " AND payload->>'error' IS NULL ORDER BY payload->>'item_id', t_event DESC, seq DESC", (SOURCE, AUDIT_CHECK, SERVER)).fetchall()
-    here, at = {i.id for i in items}, {r["id"]: (r["t"], r["seq"]) for r in rows}
+    here, at = {i.id for i in items} | {r["id"] for r in rows if r["id"][0] == "h"}, {r["id"]: (r["t"], r["seq"]) for r in rows}
     mine = next((r for r in rows if r["id"] == item.id), None)
     taken = {i for r in rows for i in r["was"] or [] if at.get(i, at[r["id"]]) < at[r["id"]]}
     gone = [(_likeness(r["what"], item.what), *at[r["id"]], r) for r in rows

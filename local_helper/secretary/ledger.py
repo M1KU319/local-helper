@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from psycopg import Connection
 
@@ -20,7 +20,7 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from . import (CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
                TRUSTED_SQL, VOICE_MEMO)
-from . import rules
+from . import period, rules
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
@@ -170,8 +170,11 @@ def reminder_obj(r: dict) -> dict:
 
 
 def memory_entry(r: dict) -> dict:
-    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。"""
-    return {**r["payload"], "rule": rules.known(r["payload"].get("rule"), r["payload"]["line"]), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。写着从哪天起不是了的（period.py），到了那天
+    就算被换掉了。"""
+    p, over = r["payload"], period.spans(r["payload"]["line"])[1]
+    ended = {"status": "replaced", "ended": over.isoformat()} if over and p["status"] == "active" and over <= period.today() else {}
+    return {**p, **ended, "rule": rules.known(p.get("rule"), p["line"]), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
 def came_from(conn: Connection, e: dict) -> list[str]:
@@ -187,12 +190,20 @@ def came_from(conn: Connection, e: dict) -> list[str]:
 def memory_obj(e: dict) -> dict:
     """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
     名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。rule：这一句管到了程序的哪一样；说到“发不发出去”的，
-    写清楚那只认他点的。"""
+    写清楚那只认他点的。was：以前是这样、后来变了的，从什么时候到什么时候（period.was）；别的是 null。"""
     said = e["said_in"] or {}
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
+            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None,
+            "was": was(e)}
+
+
+def was(e: dict) -> str | None:
+    """记住的一条以前是这样、后来变了的（换掉了、记着哪天变的；后来从以前的里去掉了的也是）：从什么时候到什么时候。他说记错了的、撤销了的不算：那不是以前的样子。"""
+    if e["status"] == "active" or not e.get("ended"):
+        return None
+    return period.was(e["line"], datetime.fromtimestamp(e["created_ms"] / 1000).astimezone().date(), date.fromisoformat(e["ended"]))
 
 
 def correction_obj(r: dict) -> dict:

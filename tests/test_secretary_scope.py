@@ -11,10 +11,11 @@ from test_secretary import ASKED, FILL, FOLLOWUP, INFERRED, LEARN, MEMO, uid
 from test_secretary_learn import cloud_user, head, learns, looked, moved, rang, talk, ten
 from test_secretary_learn import lh  # noqa: F401
 from test_secretary_memory import found, habit, heads, say
+from test_secretary_period import days  # noqa: F401
 from test_secretary_proactive import inferred, proactive
 
 from local_helper import erase
-from local_helper.secretary import asked, followups, memory, memos, rules, when
+from local_helper.secretary import asked, followups, memory, memos, period, rules, when
 from local_helper.secretary.client import follow
 
 GEN = "没说几点的提醒定在早上 8 点"
@@ -204,6 +205,55 @@ def test_the_same_scope_replaces_and_another_scope_stays(lh, env):
     assert (at(env, rid), at(env, car)) == ("14:00", "07:00")
 
 
+def day(n: int) -> tuple[str, str, str]:
+    """n 天后：几月几号，前一天是几月几号，习惯末尾的写法。"""
+    d = period.today() + timedelta(days=n)
+    return f"{d.month}月{d.day}号", f"{(d - timedelta(days=1)).month}月{(d - timedelta(days=1)).day}号", period.day_text(d)
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_an_exception_until_a_date_ends_by_itself(lh, env, days, dropped):  # noqa: F811
+    """「到……为止，没说几点的提醒定在 10 点」：那天以前的照它，那天以后的、重复的还照平常的 8 点；到了那天它自己成了以前的，平常的一直在。模型说换掉了、把日子摘丢了，都一样。"""
+    c, conv = lh.client(), uid()
+    keep(lh, c, GEN)
+    end, last, text = day(20)
+    line = f"没说几点的提醒定在上午 10 点（{text}起不是了）"
+    say(lh, c, f"到{last}为止，没说几点的提醒定在上午 10 点", [{**habit(f"{'' if dropped else f'到{last}为止，'}没说几点的提醒定在上午 10 点"), "rule": answered(line), "replaces": "h1"}], conv)
+    assert found(cloud_user(lh), f"记下了（你的习惯）：{line}（以后没说几点的提醒定在 10:00）。过了那天还照早上 8 点。")
+    assert {k: (e["status"], e["line"]) for k, e in heads(env).items()} == {"h1": ("active", GEN), "h2": ("active", line)}
+    (a,), (b,), (each,) = remind(lh, c, "洗车", last), remind(lh, c, "交电费", end), remind(lh, c, "倒垃圾", None, repeat="每周二")
+    assert (at(env, a), at(env, b), at(env, each)) == ("10:00", "08:00", "08:00")
+    assert timed(c, a)["why"].endswith(f"按你的习惯「{line}」定了 10:00；照的这条是这段日子的，「{GEN}」是平常的") and cited(timed(c, a)) == ["h2", "h1"]
+    assert f"重复的没照「{line}」，它到那天就不是了" in timed(c, each)["why"]
+    days(20)
+    (later,) = remind(lh, c, "理发", day(3)[0])
+    assert at(env, later) == "08:00" and cited(timed(c, later)) == ["h1"] and [m["id"] for m in c.memory() if m["status"] == "active"] == ["h1"]
+
+
+def test_a_default_that_starts_later_counts_for_what_is_due_after_it(lh, env):
+    """「从……起没说几点的提醒定在 7 点」：今天说的事，在那天以前的照旧，那天以后的已经照新的。"""
+    c, conv = lh.client(), uid()
+    keep(lh, c, GEN)
+    start, before, text = day(20)
+    seven = "没说几点的提醒定在早上 7 点"
+    say(lh, c, f"从{start}起{seven}", [{**habit(seven), "rule": answered(seven), "replaces": "h1"}], conv)
+    assert [e["line"] for e in heads(env).values()] == [f"{GEN}（{text}起不是了）", f"{seven}（{text}起）"]
+    (a,), (b,) = remind(lh, c, "洗车", before), remind(lh, c, "交电费", start)
+    assert (at(env, a), at(env, b)) == ("08:00", "07:00") and (cited(timed(c, a)), cited(timed(c, b))) == (["h1"], ["h2"])
+
+
+def test_a_line_changed_since_was_not_looked_at(lh, env):
+    """建的时候看过它算「学习」；那条习惯后来改成了只管「工作」：再改日子，不拿原来的回答当是「工作」。"""
+    c, conv = lh.client(), uid()
+    keep(lh, c, GEN, STUDY)
+    (rid,) = remind(lh, c, "复习日语", on(2), {"学习": "是"}, conv)
+    lh.local.answers[FILL] = lambda p: {"lines": [{"id": "h2", "values": [], "rule": answered(STUDY)}]}
+    c.rewrite("h2", STUDY.replace("学习", "工作"), STUDY)
+    lh.app.fill_memory()
+    talk(lh, c, conv, f"复习日语改到{on(5)}", [{"target": "r1", "action": "retime", "when": on(5)}])
+    assert at(env, rid) == "08:00"
+
+
 def test_a_condition_the_model_dropped_is_not_taken(lh, env):
     """他说的是周末学习的，本机模型摘成了「没说几点的……」：不照那句宽的办，告诉他没读准。"""
     c = lh.client()
@@ -347,6 +397,24 @@ def test_the_hours_of_one_day_of_the_week(lh, env):
     assert len(proactive(env, "followup")) == 1
     lh.beat(mon.replace(hour=9, minute=10))
     assert [m["reminder_id"] for m in proactive(env, "followup")] == [a, b]
+
+
+def test_the_days_he_wants_to_hear_nothing(lh, env):
+    """「周末别主动找我」：周六到点的跟进压着，说得出是照哪一条；周一才问。"""
+    c = lh.client()
+    line = "周末别主动找我"
+    keep(lh, c, "每天最多找我 5 次", line)
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "那件事怎么样了？", "alert": "那件事"}
+    d = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=2)
+    while d.weekday() != 5:
+        d += timedelta(days=1)
+    a = inferred(env, "面试怎么样了", d.replace(hour=10, minute=5))
+    lh.beat(d.replace(hour=10, minute=10))
+    (held,) = [x for x in env.scalar("SELECT coalesce(json_agg(payload), '[]') FROM records WHERE kind = 'chat.decision'") if x["point"] == "held"]
+    assert proactive(env, "followup") == [] and held["reminder_id"] == a
+    assert held["chose"] == "留到能主动找你的那天再说" and held["why"] == f"这条 10:05 就该说，按你的习惯「{line}」一条都不主动说；你说了那天别主动找你，没照「每天最多找我 5 次」"
+    lh.beat((d + timedelta(days=2)).replace(hour=9, minute=30))
+    assert [m["reminder_id"] for m in proactive(env, "followup")] == [a]
 
 
 # ───────────── 删除 ─────────────

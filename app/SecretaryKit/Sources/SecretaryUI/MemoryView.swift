@@ -214,10 +214,11 @@ struct MemoryView: View {
         let adds: Bool
     }
 
-    /// 关于你按节分（照文件里的先后），“其他”放在最后：加的一条就记在那一节。再是你的习惯。
+    /// 关于你按节分（照文件里的先后），“其他”放在最后：加的一条就记在那一节。再是你的习惯，最后是以前的。
     static func groups(_ entries: [MemoryEntry]) -> [Block] {
-        [MemoryEntry.Kind.fact, .habit].flatMap { kind -> [Block] in
-            let its = entries.filter { $0.kind == kind }, home = kind == .fact && !its.isEmpty ? "其他" : nil
+        let past = entries.filter { $0.was != nil }
+        return [MemoryEntry.Kind.fact, .habit].flatMap { kind -> [Block] in
+            let its = entries.filter { $0.kind == kind && $0.was == nil }, home = kind == .fact && !its.isEmpty ? "其他" : nil
             var names: [String?] = []
             for e in its where !names.contains(e.section) { names.append(e.section) }
             names = names.filter { $0 != home } + [home]
@@ -225,7 +226,7 @@ struct MemoryView: View {
             return names.map { n in
                 Block(title: n.map { "\(label) · \($0)" } ?? label, kind: kind, entries: its.filter { $0.section == n }, adds: n == home)
             }
-        }
+        } + (past.isEmpty ? [] : [Block(title: "以前的", kind: .fact, entries: past, adds: false)])
     }
 
     static func empty(_ kind: MemoryEntry.Kind) -> String {
@@ -233,7 +234,8 @@ struct MemoryView: View {
     }
 }
 
-/// 一条：那一句；下面小字写哪天、哪儿来的，管着程序默认值的写管着什么。去掉的划掉、留在原处，能撤回。
+/// 一条：那一句；下面小字写哪天、哪儿来的（“为什么”里有你说的那句话），管着程序默认值的写管着什么。去掉的划掉、留在原处，能撤回。以前的写从什么时候到什么时候，
+/// 能去掉；又是这样了，点一下就回到在用。
 struct MemoryRow: View {
     let entry: MemoryEntry
     let edit: () -> Void
@@ -242,11 +244,11 @@ struct MemoryRow: View {
     let why: () -> Void
 
     var body: some View {
-        let active = entry.status == .active
+        let active = entry.status == .active, past = entry.was != nil && entry.status == .replaced
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.line)
-                    .strikethrough(!active)
+                    .strikethrough(!active && !past)
                     .foregroundStyle(active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                     .textSelection(.enabled)
                 if active, let rule = entry.rule {
@@ -258,17 +260,17 @@ struct MemoryRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if active {
+            if active || past {
                 Menu {
-                    Button("改一句", action: edit)
-                    Button("不用了", role: .destructive, action: drop)
+                    if active { Button("改一句", action: edit) } else { Button("又是这样了", action: putBack) }
+                    Button(active ? "不用了" : "去掉", role: .destructive, action: drop)
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.title3)
                 }
                 .menuIndicator(.hidden)
                 .buttonStyle(.borderless)
                 .fixedSize()
-                .accessibilityLabel("改一句或去掉")
+                .accessibilityLabel(active ? "改一句或去掉" : "又是这样了，或去掉")
             } else {
                 Button("撤回", action: putBack).buttonStyle(.bordered).controlSize(.small)
             }
@@ -285,8 +287,9 @@ struct MemoryRow: View {
         #endif
     }
 
-    /// “12月9日 · 你说的”；你改过的写改的那天；去掉了的写已去掉。
+    /// “12月9日 · 你说的”；你改过的写改的那天；去掉了的写已去掉；以前的写从什么时候到什么时候。
     static func caption(_ e: MemoryEntry, now: Date = .now) -> String {
+        if let was = e.was, e.status == .replaced { return "\(was) · \(e.originText)" }
         guard e.status == .active else { return e.statusText! }
         return "\(Fmt.short(e.origin == "edited" ? e.changedMs : e.createdMs, now: now)) · \(e.originText)"
     }

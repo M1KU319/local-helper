@@ -214,7 +214,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             f" AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int < %s AND {TRUSTED_SQL}"
             " ORDER BY (r.payload->>'turn')::int DESC LIMIT %s", (SOURCE, MESSAGE, conversation, turn, HISTORY)).fetchall()
         have = active(conn)
-        hs = memory.habits(conn)
+        hs = memory.governing(conn)
         gone = cancelled(conn, now)
         listing, _ = consent.offer(conn, have, text, since)
         mh, _ = consent.offer(conn, memory.for_model(hs), text, since)
