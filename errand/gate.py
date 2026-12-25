@@ -667,7 +667,7 @@ def kept_password(origin: str, account: str) -> str:
 def masks() -> list[re.Pattern]:
     """这件事里用过的（改过的，连同改以前的）、他打出来的、命令从钥匙串里打出来的每个密码，连同它的十六进制、base64、网址编码、JSON、HTML 的写法（和 secret.mjs 的 learn 一样）。
     短的、只有字母数字的（admin1、2026）只认单独站着的：夹在日期、文件名、邮箱、别的词里的不是它，抹了记录就读不通了。"""
-    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], who) for r in rows("did.jsonl") if "from" in r for who in (r["account"], f"{r['account']}|新", f"{r['account']}|旧")] + printed()
+    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], who) for r in rows("did.jsonl") if "from" in r for who in (r["account"], f"{r['account']}|新", f"{r['account']}|旧", f"{r['account']}|登上过")] + printed()
     b64, every = lambda v: base64.b64encode(v.encode()).decode(), set()          # noqa: E731
     for v in filter(None, known):
         every |= {v, v.encode().hex(), v.encode().hex().upper(), b64(v), b64(v).rstrip("="), base64.urlsafe_b64encode(v.encode()).decode().rstrip("="), quote(v, safe=""), quote(v, safe="!'()*"), quote_plus(v),
@@ -676,10 +676,11 @@ def masks() -> list[re.Pattern]:
 
 
 def printed() -> list[str]:
-    """命令从钥匙串里打出来的密码（家里的 Wi-Fi）：-w 的整个输出就一行，-g 的写在 password: "…" 里。"""
-    asked_ = {g["pass"] for g in rows("gate.jsonl") if g["tool"] == "run" and "pass" in g and command.prints(g["input"]["command"])}
+    """命令从钥匙串里打出来的密码（家里的 Wi-Fi）：shell.mjs 当场记在 printed.jsonl 里。它接不到的（sh -c "security …"）看输出：-w 的整个输出就一行，-g 的写在 password: "…" 里。"""
+    caught = rows("printed.jsonl")
+    asked_ = {g["pass"] for g in rows("gate.jsonl") if g["tool"] == "run" and "pass" in g and g["id"] not in {r["id"] for r in caught} and command.prints(g["input"]["command"])}
     outs = [r["output"].strip() for r in rows("did.jsonl") if r["pass"] in asked_ and r["exit"] == 0]
-    return [x for out in outs for x in re.findall(r'^password: (?:0x\w+\s+)?"(.+)"$', out, re.M) or [out] if "\n" not in x and len(x) > 5]
+    return [r["value"] for r in caught] + [x for out in outs for x in re.findall(r'^password: (?:0x\w+\s+)?"(.+)"$', out, re.M) or [out] if "\n" not in x and len(x) > 5]
 
 
 def covered(x: str, hide: list[re.Pattern]) -> str:
@@ -1536,14 +1537,21 @@ def answer(a: dict, st: dict, row: dict) -> dict:
 
 
 def running() -> list[dict]:
-    """还在后台跑的命令，起来时的那一行（shell.mjs 写的 runs.jsonl，有头没尾的）。工具进程中间断过的，没人补那个尾：看看那个进程还是不是它。"""
+    """还在后台跑的命令，起来时的那一行（shell.mjs 写的 runs.jsonl，有头没尾的）。工具进程中间断过的，没人补那个尾：看那一组还在不在。
+    pid 会被别人再用：领头的那个是那时候起来的才算；领头的没了、组里还有的，也是它（和 shell.mjs 的 still 一样）。"""
     live: dict[int, dict] = {}
     for r in rows("runs.jsonl"):
         if "command" in r:
             live[r["n"]] = r
         else:
             live.pop(r["n"], None)
-    return [r for r in live.values() if f"{RUN.name}/run-{r['n']}.codes" in subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(r["pid"])], capture_output=True, text=True).stdout]
+    if not live:
+        return []
+    groups: dict[int, dict[int, float]] = {}
+    for x in subprocess.run(["/bin/ps", "-axo", "pid=,pgid=,lstart="], capture_output=True, text=True, env={"LC_ALL": "C"}).stdout.splitlines():
+        pid, group, *t = x.split()
+        groups.setdefault(int(group), {})[int(pid)] = time.mktime(time.strptime(" ".join(t), "%a %b %d %H:%M:%S %Y"))
+    return [r for r in live.values() if (g := groups.get(r["pid"])) and abs(g.get(r["pid"], r["t_ms"] / 1000) - r["t_ms"] / 1000) < 5]
 
 
 def called_off() -> str:

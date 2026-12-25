@@ -18,15 +18,16 @@ from test_errand import ERRAND, NODE, home  # noqa: F401
 from test_errand_browser import Tool
 
 SECURITY = '''#!{python}
-import json, sys, shlex, pathlib
+import json, sys, shlex, pathlib, time
 d = pathlib.Path({d!r}); f = d / "keys.json"
 if (d / "broken").exists(): sys.exit(36)
 keys = json.loads(f.read_text()) if f.exists() else {{}}
 with (d / "calls").open("a") as c: c.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+times = json.loads((d / "times.json").read_text()) if (d / "times.json").exists() else {{}}
 if sys.argv[1] == "-i":
     a = shlex.split(sys.stdin.read())
     assert a[0] == "add-generic-password" and a[1:4] == ["-U", "-s", "local-helper-login"] and a[4] == "-a" and a[6] == "-w"
-    keys[a[5]] = a[7]; f.write_text(json.dumps(keys))
+    keys[a[5]] = a[7]; f.write_text(json.dumps(keys)); (d / "times.json").write_text(json.dumps(times | {{a[5]: time.time()}}))
 elif sys.argv[1] == "dump-keychain":
     assert sys.argv[2:] == []
     print('keychain: "/x"\\nclass: "genp"\\nattributes:\\n    "acct"<blob>="别人的"\\n    "svce"<blob>="Chrome Safe Storage"')
@@ -35,7 +36,8 @@ else:
     key = sys.argv[sys.argv.index("-a") + 1]
     if key not in keys: sys.exit(44)
     if sys.argv[1] == "delete-generic-password": del keys[key]; f.write_text(json.dumps(keys))
-    else: print(keys[key])
+    elif sys.argv[-1] == "-w": print(keys[key])
+    else: print('    "mdat"<timedate>=0x00  "' + time.strftime("%Y%m%d%H%M%SZ", time.gmtime(times.get(key, 0))) + '\\\\000"')
 '''
 OSASCRIPT = '''#!{python}
 import json, sys, pathlib
@@ -157,16 +159,16 @@ def test_a_password_kept_in_the_keychain(login: Tool, fakes: Fakes) -> None:
 
 
 def test_asking_him_once(login: Tool, fakes: Fakes) -> None:
-    """哪儿都没有：弹框问，框里写着哪个网站、哪个账号；存进钥匙串，下一次不再问。第二次来就是不对，再问一次换掉；第三次不试了。"""
+    """哪儿都没有：弹框问，框里写着哪个网站、哪个账号；先存成「新」，没登上的扔掉。第二次来就是不对，再问一次；第三次不试了。"""
     fakes.answers("第一个-1", "第二个-2", "第三个-3")
     bad, text = put(login)
-    assert not bad and "弹出的框里输的密码" in text and fakes.keys() == {f"{login.origin}|lu@example.com": "第一个-1"} and login.origin in fakes.boxes()[0] and "lu@example.com" in fakes.boxes()[0]
+    assert not bad and "弹出的框里输的密码" in text and fakes.keys() == {f"{login.origin}|lu@example.com|新": "第一个-1"} and login.origin in fakes.boxes()[0] and "lu@example.com" in fakes.boxes()[0]
     assert "密码不对" in login.click('button "登录')[1]
     bad, text = put(login)
-    assert not bad and "刚才填的密码没登上" in fakes.boxes()[1] and fakes.keys() == {f"{login.origin}|lu@example.com": "第二个-2"}
+    assert not bad and "刚才填的密码没登上" in fakes.boxes()[1] and fakes.keys() == {f"{login.origin}|lu@example.com|新": "第二个-2"}
     login.click('button "登录')
     bad, text = put(login)
-    assert bad and text.startswith("没做：") and "不再试" in text and len(fakes.boxes()) == 2 and login.marks() == {"t"}
+    assert bad and text.startswith("没做：") and "不再试" in text and len(fakes.boxes()) == 2 and login.marks() == {"t"} and fakes.keys() == {}
     assert [x["pw"] for x in Site.got] == ["第一个-1", "第二个-2"]
     clean(login, fakes, "第一个-1", "第二个-2")
 
@@ -184,23 +186,28 @@ def test_a_password_he_typed_in_the_chat(login: Tool, fakes: Fakes) -> None:
     fakes.answers("框里的-2", "框里的-3")
     assert "弹出的框里输的密码" in put(login)[1]                      # 这个网站他没点过名
     bad, text = put(login, account="other", named=True)
-    assert not bad and "用户在对话里说的密码" in text and fakes.keys()[f"{login.origin}|other"] == "对话里的-1" and login.did()["from"] == "typed"
+    assert not bad and "用户在对话里说的密码" in text and fakes.keys()[f"{login.origin}|other|新"] == "对话里的-1" and login.did()["from"] == "typed"
     (login.d / "secrets.json").write_text(json.dumps([{"value": "甲-1", "t_ms": 9}, {"value": "乙-2", "t_ms": 9}]))
     assert "弹出的框里输的密码" in put(login, account="third", named=True)[1] and len(fakes.boxes()) == 2
 
 
 def test_a_new_password(login: Tool, fakes: Fakes) -> None:
-    """改密码：旧的照存着的填，新的程序生成、先存好再填，再输一遍的那格是同一个；旧的另留一份。"""
+    """改密码：旧的照存着的填，新的程序生成、先存成「新」再填，再输一遍的那格是同一个。网页说改成了才换成正式的，旧的另留一份；真登上过的那个，等拿新的登上了才放手。"""
     fakes.keep(key := f"{login.origin}|lu@example.com", "旧密码-000")
     login.do("open", {"url": login.origin + "/change"})
     assert "钥匙串里存着的" in put(login, "现在的密码")[1]
     bad, text = put(login, "新密码", make=True)
     assert not bad and "生成了一个新的强密码" in text and login.did()["from"] == "new", text
     assert not put(login, "再输一遍", make=True)[0]
-    new = fakes.keys()[key]
-    assert len(new) == 20 and re.search("[a-z]", new) and re.search("[A-Z]", new) and re.search(r"\d", new) and fakes.keys()[f"{key}|旧"] == "旧密码-000"
+    new = fakes.keys()[f"{key}|新"]
+    assert len(new) == 20 and re.search("[a-z]", new) and re.search("[A-Z]", new) and re.search(r"\d", new) and fakes.keys()[key] == "旧密码-000"
+    Site.on = {"/in": LOGIN.replace("%s", "").replace("</h1>", "</h1><p>密码修改成功，请重新登录</p>")}
     login.click('button "保存')
-    assert Site.got == [{"old": "旧密码-000", "new": new, "again": new}] and fakes.boxes() == []
+    assert Site.got == [{"old": "旧密码-000", "new": new, "again": new}] and fakes.boxes() == [] and fakes.keys() == {key: new, f"{key}|旧": "旧密码-000", f"{key}|登上过": "旧密码-000"}
+    Site.on = {"/in": HOME}
+    assert "钥匙串里存着的" in again(login)[1] and Site.got[-1]["pw"] == new
+    stay(login)
+    assert fakes.keys() == {key: new, f"{key}|旧": "旧密码-000"}
     clean(login, fakes, new, "旧密码-000")
 
 
@@ -221,7 +228,7 @@ def test_the_old_one_after_the_new_one(login: Tool, fakes: Fakes) -> None:
     login.do("open", {"url": login.origin + "/sixteen"})
     assert not put(login, "新密码", make=True)[0] and not put(login, "现在的密码")[0] and not put(login, "再输一遍", make=True)[0]
     login.click('button "保存')
-    assert Site.got[0]["old"] == "旧密码-000" and Site.got[0]["new"] == Site.got[0]["again"] == fakes.keys()[key] and len(Site.got[0]["new"]) == 16
+    assert Site.got[0]["old"] == "旧密码-000" and Site.got[0]["new"] == Site.got[0]["again"] == fakes.keys()[f"{key}|新"] and len(Site.got[0]["new"]) == 16
 
 
 def test_a_password_that_does_not_go_in(login: Tool, fakes: Fakes) -> None:
@@ -330,6 +337,9 @@ sys.exit(r.returncode)
         bad, text = t.do("run", {"command": "echo Plain-9x", "why": "试"})      # 换一个进程：列名字、一个一个取出来，认得出
         t.close()
         assert not bad and text.endswith("输出：\n〔密码〕\n"), text
+        code = f"process.env.ERRAND_BIN = {json.dumps(str(fakes.bin))}; const {{ when }} = await import({json.dumps(str(ERRAND / 'secret.mjs'))}); console.log(Date.now() - await when({json.dumps(login.origin + '|陆小满|新')}), await when('没有的'))"
+        ago, none = subprocess.run([NODE, "--input-type=module", "-e", code], capture_output=True, text=True, check=True).stdout.split()
+        assert 0 <= int(ago) < 60000 and none == "0"                  # 什么时候存的，也读得出
     finally:
         subprocess.run(["/usr/bin/security", "delete-keychain", chain], check=True)
 
@@ -356,6 +366,12 @@ def again(t: Tool, **more) -> tuple[bool, str]:
     return got
 
 
+def stay(t: Tool) -> None:
+    """过两秒再看一眼，还是不要密码：是真登上了。"""
+    time.sleep(2.1)
+    t.do("look")
+
+
 def test_asked_again_after_it_worked(login: Tool, fakes: Fakes) -> None:
     """登上以后又要一次（改设置前再验一遍、登录过期）：还用原来的，不弹框，不说没登上。同一个账号填满四回就不再填，照实说填过几回。"""
     fakes.answers("他输的-1")
@@ -374,7 +390,7 @@ def test_asked_again_after_it_worked(login: Tool, fakes: Fakes) -> None:
 
 
 def test_chrome_fills_it_again(login: Tool, fakes: Fakes) -> None:
-    """Chrome 填好的登上了，再要还用 Chrome 的。没登上的，Chrome 的那个不再用：换钥匙串里的，再不行就停。"""
+    """Chrome 填好的登上了，再要还用 Chrome 的。没登上的，Chrome 的那个不再用：换钥匙串里的，再不行问他，他输的也不对就停。"""
     auto = "<script>const old = Element.prototype.matches; Element.prototype.matches = function (s) { return s === ':autofill' ? this.type === 'password' : old.call(this, s) }</script>"
     Site.pages["/auto"] = LOGIN.replace("%s", "onclick=\"this.value = '浏览器存的-7'\"") + auto
     Site.on = {"/in": HOME}
@@ -386,8 +402,10 @@ def test_chrome_fills_it_again(login: Tool, fakes: Fakes) -> None:
     Site.on = {"/in": Site.pages["/auto"]}
     login.do("open", {"url": login.origin + "/auto"})
     assert "Chrome 存着的" in again(login, account="other")[1] and "钥匙串里存着的" in again(login, account="other")[1]
+    fakes.answers("他输的-1", "他输的-2")
+    assert "弹出的框里输的" in again(login, account="other")[1]
     bad, text = put(login, account="other")
-    assert bad and "连着填了两回，都没登上（网页还在要密码）" in text and fakes.boxes() == [], text
+    assert bad and "连着填了三回，都没登上（网页还在要密码）" in text and len(fakes.boxes()) == 1, text
 
 
 def test_chrome_filled_in_someone_else(login: Tool, fakes: Fakes) -> None:
@@ -411,12 +429,14 @@ def test_the_page_still_asks(login: Tool, fakes: Fakes) -> None:
     fakes.answers("他输的-2")
     Site.on = {"/in": PLAIN}
     assert not again(login)[0] and not again(login)[0]
-    assert len(fakes.boxes()) == 1 and "刚才填过一次密码，网页还在要密码，多半不对" in fakes.boxes()[0] and fakes.keys()[key] == "他输的-2"
+    assert len(fakes.boxes()) == 1 and "刚才填过一次密码，网页还在要密码，多半不对" in fakes.boxes()[0] and fakes.keys() == {key: "存着的-1", f"{key}|新": "他输的-2"}
     bad, text = put(login, named=True)
     assert bad and "连着填了两回，都没登上（网页还在要密码）" in text and len(fakes.boxes()) == 1 and login.marks() == {"t"}, text
     (login.d / "secrets.json").write_text(json.dumps([{"value": "他说的-3", "t_ms": 5}]))
     Site.on = {"/in": HOME}
     assert "用户在对话里说的密码" in again(login, named=True)[1] and [x["pw"] for x in Site.got] == ["存着的-1", "他输的-2", "他说的-3"]
+    stay(login)
+    assert fakes.keys() == {key: "他说的-3", f"{key}|旧": "存着的-1"}
 
 
 @pytest.mark.parametrize("said,told", [("账号或密码错误，还可以再试 4 次。", True), ("Incorrect username or password.", True), ("The email and password you entered did not match our records.", True), ("您输入的密码有误", True), ("登录失败，请重试", True),
@@ -484,25 +504,29 @@ def test_one_page_that_never_changes_its_address(login: Tool, fakes: Fakes) -> N
 
 
 def test_a_form_to_change_it_that_comes_back(login: Tool, fakes: Fakes) -> None:
-    """登上以后直接到改密码那一页：不说没登上。新密码不合要求、整张表又出来一遍：旧的还是旧的，新的还是那一个，不弹框；说原来的密码不对的才弹。"""
+    """登上以后直接到改密码那一页：不说没登上。新密码不合要求、整张表又出来一遍：旧的还是旧的，新的照网页写的另生成一个，照实说；说原来的密码不对的，新的不换，旧的才弹框问。正式的那条一直没动。"""
     fakes.keep(key := f"{login.origin}|{KEY}", "旧密码-000")
     fakes.answers("真的旧密码-9")
     form = Site.pages["/change"].replace("action=/in", "action=/save")
-    Site.on = {"/in": form, "/save": form.replace("</h1>", "</h1><p>新密码要有符号</p>")}
+    Site.on = {"/in": form, "/save": form.replace("改密码</title>", "出错了</title>").replace("<h1>改密码</h1>", "<h1>出错了</h1><p>新密码要有 !、#、$ 里的一个，8-12 位</p>")}
 
-    def three() -> None:
-        assert not put(login, "现在的密码")[0] and not put(login, "新密码", make=True)[0] and not put(login, "再输一遍", make=True)[0]
+    def three() -> str:
+        assert not put(login, "现在的密码")[0]
+        got = put(login, "新密码", make=True)
+        assert not got[0] and not put(login, "再输一遍", make=True)[0]
         login.click('button "保存')
+        return got[1]
     again(login)
-    three()
+    assert "生成了一个新的" in three()
     Site.on["/save"] = form.replace("</h1>", "</h1><p>原密码错误</p>")
-    three()
-    new = fakes.keys()[key]
-    assert Site.got[1:] == [{"old": "旧密码-000", "new": new, "again": new}] * 2 and fakes.keys()[f"{key}|旧"] == "旧密码-000" and fakes.boxes() == []
-    Site.on["/save"] = HOME
+    assert "网站没收上一个，换了一个新的" in three()
+    first, second = Site.got[1]["new"], Site.got[2]["new"]
+    assert Site.got[1:] == [{"old": "旧密码-000", "new": x, "again": x} for x in (first, second)] and first != second and re.fullmatch(r"[A-Za-z0-9]{5}![A-Za-z0-9]{6}", second)
+    assert fakes.boxes() == [] and fakes.keys() == {key: "旧密码-000", f"{key}|新": second, f"{key}|旧": first}
+    Site.on["/save"] = lambda got: page("安全", "<p>已保存</p>") if got["old"] == "真的旧密码-9" else form
     three()
     assert len(fakes.boxes()) == 1 and "网页上写着「原密码错误" in fakes.boxes()[0]
-    assert Site.got[-1] == {"old": "真的旧密码-9", "new": new, "again": new} and fakes.keys()[key] == new and fakes.keys()[f"{key}|旧"] == "真的旧密码-9"
+    assert Site.got[-1] == {"old": "真的旧密码-9", "new": second, "again": second} and fakes.keys() == {key: second, f"{key}|旧": "真的旧密码-9", f"{key}|登上过": "旧密码-000"}
 
 
 def test_the_new_one_first_and_no_old_one(login: Tool, fakes: Fakes) -> None:
@@ -511,7 +535,7 @@ def test_the_new_one_first_and_no_old_one(login: Tool, fakes: Fakes) -> None:
     login.do("open", {"url": login.origin + "/change"})
     assert not put(login, "新密码", make=True)[0] and "弹出的框里输的" in put(login, "现在的密码")[1] and not put(login, "再输一遍", make=True)[0]
     login.click('button "保存')
-    assert Site.got[0]["old"] == "旧的-1" and Site.got[0]["new"] == Site.got[0]["again"] == fakes.keys()[f"{login.origin}|{KEY}"] and "没登上" not in fakes.boxes()[0]
+    assert Site.got[0]["old"] == "旧的-1" and Site.got[0]["new"] == Site.got[0]["again"] == fakes.keys()[f"{login.origin}|{KEY}|新"] and "没登上" not in fakes.boxes()[0]
 
 
 def test_he_says_it_after_a_sign_up_that_failed(login: Tool, fakes: Fakes) -> None:
@@ -519,22 +543,24 @@ def test_he_says_it_after_a_sign_up_that_failed(login: Tool, fakes: Fakes) -> No
     key = f"{login.origin}|lu@example.com"
     put(login, make=True)
     login.click('button "登录')
-    made = fakes.keys()[key]
+    made = fakes.keys()[f"{key}|新"]
+    Site.on = {"/in": HOME}
     (login.d / "secrets.json").write_text(json.dumps([{"value": "Pasted-one-99", "t_ms": 6, "hide": True}, {"value": "He-said-88", "t_ms": 5}]))
     assert put(login, named=True)[1].startswith("做了：用户在对话里说的密码")
     login.click('button "登录')
+    stay(login)
     assert Site.got[-1]["pw"] == "He-said-88" and fakes.keys() == {key: "He-said-88", f"{key}|旧": made}
 
 
 def test_the_new_password_he_wants(login: Tool, fakes: Fakes) -> None:
     """他说了改成哪个：设新密码的那一格用他说的，不生成；旧的那一格不拿他说的去填。改成以后同一页上别处再要，是新的。"""
     fakes.keep(key := f"{login.origin}|{KEY}", "旧密码-000")
-    (login.d / "secrets.json").write_text(json.dumps([{"value": "他要的-1", "t_ms": 5}]))
-    Site.pages["/change"] = page("安全", """<form onsubmit="event.preventDefault(); done.textContent = '改好了 ' + [...this.querySelectorAll('input')].map((x) => x.value.length); this.reset()"><label>现在的密码 <input type=password></label><label>新密码 <input type=password></label><button>保存</button></form>
+    told(login, {"value": "他要的-1", "which": "new"})
+    Site.pages["/change"] = page("安全", """<form onsubmit="event.preventDefault(); done.textContent = '密码改好了 ' + [...this.querySelectorAll('input')].map((x) => x.value.length); this.reset()"><label>现在的密码 <input type=password></label><label>新密码 <input type=password></label><button>保存</button></form>
       <p id=done></p><form method=post action=/ok><label>删账号要密码 <input type=password name=pw></label><button>删掉</button></form>""")
     login.do("open", {"url": login.origin + "/change"})
     assert "钥匙串里存着的" in put(login, "现在的密码", named=True)[1] and "用户在对话里说的" in put(login, "新密码", make=True, named=True)[1]
-    assert "改好了 7,5" in login.click('button "保存')[1] and fakes.keys() == {key: "他要的-1", f"{key}|旧": "旧密码-000"}
+    assert "改好了 7,5" in login.click('button "保存')[1] and fakes.keys() == {key: "他要的-1", f"{key}|旧": "旧密码-000", f"{key}|登上过": "旧密码-000"}
     assert "钥匙串里存着的" in put(login, "删账号要密码")[1] and login.click('button "删掉') and Site.got == [{"pw": "他要的-1"}] and fakes.boxes() == []
 
 
@@ -545,6 +571,7 @@ def test_again_on_the_next_page(login: Tool, fakes: Fakes) -> None:
     login.do("open", {"url": login.origin + "/set"})
     again(login, make=True)
     again(login, what="再输一遍", make=True)
+    stay(login)
     assert len(Site.got) == 2 and Site.got[0] == Site.got[1] == {"pw": fakes.keys()[f"{login.origin}|{KEY}"]}
     fakes.keep(key := f"{login.origin}|b", "原来的-1")
     login.do("open", {"url": login.origin + "/"})
@@ -606,3 +633,291 @@ def test_a_cell_that_opens_when_clicked(login: Tool, fakes: Fakes) -> None:
     fakes.keep(f"{login.origin}|{KEY}", "存着的-1")
     login.do("open", {"url": login.origin + "/shy"})
     assert not again(login)[0] and Site.got[0]["pw"] == "存着的-1"
+
+
+def second(t: Tool, home: Path, fakes: Fakes, d: Path) -> Tool:  # noqa: F811
+    """另一次 ./do：钥匙串是同一个，别的都从头。"""
+    d.mkdir()
+    n = Tool(d, home, ERRAND_BIN=str(fakes.bin))
+    n.origin = t.origin
+    return n
+
+
+def change(t: Tool, **more) -> list[str]:
+    """改密码的表：三格都填，按保存。"""
+    got = [put(t, "现在的密码", **more), put(t, "新密码", make=True, **more), put(t, "再输一遍", make=True, **more)]
+    assert not any(bad for bad, _ in got), got
+    t.click('button "保存')
+    return [x.split("\n")[0] for _, x in got]
+
+
+REAL = "真的旧密码-0"
+
+
+def test_the_real_one_is_never_lost(login: Tool, fakes: Fakes, home: Path, tmp_path: Path) -> None:  # noqa: F811
+    """改密码没改成就退出，一回又一回：真登上过的那个一直在，正式的那条没动。下一次登录先用它，不弹框。"""
+    key = f"{login.origin}|{KEY}"
+    fakes.keep(key, REAL)
+    form = Site.pages["/change"] = Site.pages["/change"].replace("action=/in", "action=/save")
+    Site.on = {"/save": form.replace("</h1>", "</h1><p>出了点问题</p>"), "/in": lambda got: HOME if got["pw"] == REAL else PLAIN.replace("</h1>", "</h1><p>密码错误</p>")}
+    for n in range(3):
+        t = second(login, home, fakes, tmp_path / f"n{n}")
+        try:
+            t.do("open", {"url": t.origin + "/change"})
+            change(t)
+            change(t)
+            assert fakes.keys()[key] == REAL and Site.got[-1]["old"] == REAL and Site.got[-1]["new"] == fakes.keys()[f"{key}|新"]
+        finally:
+            t.close()
+    login.do("open", {"url": login.origin + "/"})
+    assert "钥匙串里存着的" in again(login)[1] and Site.got[-1]["pw"] == REAL and fakes.boxes() == []
+    stay(login)
+    assert fakes.keys()[key] == REAL and f"{key}|新" not in fakes.keys()
+
+
+@pytest.mark.parametrize("real", ["新", "旧", "登上过"])
+def test_the_kept_ones_are_tried_in_turn(login: Tool, fakes: Fakes, real: str) -> None:
+    """改成了、可网页没说清楚的（正式的还是原来那个），或者说改成了其实没有：登录一个不对换下一个，不弹框，同一个不交两遍；登上的那个换成正式的。"""
+    key = f"{login.origin}|{KEY}"
+    for name in ("", "|新", "|旧", "|登上过"):
+        fakes.keep(key + name, REAL if name == f"|{real}" else f"不对{name}")
+    Site.on = {"/in": lambda got: HOME if got["pw"] == REAL else PLAIN.replace("</h1>", "</h1><p>密码错误</p>")}
+    while "你好" not in login.shown:
+        assert "钥匙串里存着的" in again(login)[1]
+    assert [x["pw"] for x in Site.got] == ["不对", *[f"不对|{x}" for x in ("新", "旧", "登上过")][:["新", "旧", "登上过"].index(real)], REAL] and fakes.boxes() == []
+    stay(login)
+    assert fakes.keys() == {key: REAL, f"{key}|旧": "不对"}
+
+
+def test_none_of_the_kept_ones(login: Tool, fakes: Fakes) -> None:
+    """存着的几个都不对，才弹框，说清楚都试过了；存着的不丢。"""
+    key = f"{login.origin}|{KEY}"
+    fakes.keep(key, "甲-1")
+    fakes.keep(f"{key}|旧", "乙-1")
+    fakes.answers("他输的-1")
+    for _ in range(3):
+        again(login)
+    assert [x["pw"] for x in Site.got] == ["甲-1", "乙-1", "他输的-1"] and len(fakes.boxes()) == 1 and "钥匙串里存着的几个都试过了，都不对。" in fakes.boxes()[0]
+    assert "连着填了三回，都没登上" in put(login)[1] and fakes.keys() == {key: "甲-1", f"{key}|旧": "乙-1"}
+
+
+@pytest.mark.parametrize("said", ["验证码发送成功", "如果密码修改成功，会收到一封邮件", "密码修改失败", "修改密码需要短信验证，请输入", "上次密码已修改于 2024 年", "Your password must be changed every 90 days.", "已保存的地址", ""])
+def test_a_change_that_is_not_done_yet(login: Tool, fakes: Fakes, said: str) -> None:
+    """改密码的表不见了，网页没说改成了（还要一步短信验证）：正式的不动，新的留着。同一次里再登录，先用新的。"""
+    fakes.keep(key := f"{login.origin}|{KEY}", REAL)
+    Site.on = {"/in": page("验证", f"<p>{said}</p><label>短信里的数 <input name=sms></label><button>好</button>")}
+    login.do("open", {"url": login.origin + "/change"})
+    change(login)
+    stay(login)
+    new = Site.got[0]["new"]
+    assert fakes.keys() == {key: REAL, f"{key}|新": new}
+    Site.on = {"/in": HOME}
+    login.do("open", {"url": login.origin + "/"})
+    assert "钥匙串里存着的" in again(login)[1] and Site.got[-1]["pw"] == new
+    stay(login)
+    assert fakes.keys() == {key: new, f"{key}|旧": REAL}
+
+
+@pytest.mark.parametrize("said", ["密码修改成功，3 秒后退出", "您的登录密码已更新。", "修改成功", "成功修改密码！", "Your password has been changed. You can sign in now.", "操作成功", "Settings saved"])
+def test_a_change_that_is_done(login: Tool, fakes: Fakes, said: str) -> None:
+    """网页说改成了的几种写法。"""
+    fakes.keep(key := f"{login.origin}|{KEY}", REAL)
+    Site.on = {"/in": page("安全", f"<p>{said}</p>")}
+    login.do("open", {"url": login.origin + "/change"})
+    change(login)
+    assert fakes.keys() == {key: Site.got[0]["new"], f"{key}|旧": REAL, f"{key}|登上过": REAL}
+
+
+def told(t: Tool, *rows: dict) -> None:
+    (t.d / "secrets.json").write_text(json.dumps([{"t_ms": 5} | x for x in rows]))
+
+
+def test_a_site_that_takes_only_letters_and_numbers(login: Tool, fakes: Fakes) -> None:
+    """注册的表：没说要求的，第一次带「-」，没收的第二次不带、带一个 !，再没收的什么符号都不带。他定了一个，就用他的；交上去没说密码不合要求的，不换掉他的。"""
+    sign = page("注册", "<form method=post action=/save><label>邮箱 <input name=mail value=lu@example.com></label><label>新密码 <input type=password name=new></label><label>再输一遍 <input type=password name=again></label><button>保存</button></form>")
+    Site.pages["/sign"], Site.on = sign, {"/save": sign.replace("</h1>", "</h1><p>出了点问题</p>")}
+    login.do("open", {"url": login.origin + "/sign"})
+
+    def two(**more) -> str:
+        got = put(login, "新密码", make=True, **more)[1]
+        assert not put(login, "再输一遍", make=True, **more)[0]
+        login.click('button "保存')
+        assert Site.got[-1]["new"] == Site.got[-1]["again"]
+        return got
+    said = [two() for _ in range(3)]
+    made = [x["new"] for x in Site.got]
+    assert "生成了" in said[0] and all("网站没收上一个，换了一个新的" in x for x in said[1:]) and len(set(made)) == 3 and all(len(x) == 20 for x in made)
+    assert [re.sub("[A-Za-z0-9]", "", x) for x in made] == ["--", "!", ""], made
+    told(login, {"value": "HeChose2026ok", "which": "new"})
+    assert "用户在对话里说的" in two(named=True) and "用户在对话里说的" in two(named=True) and [x["new"] for x in Site.got[3:]] == ["HeChose2026ok"] * 2
+    Site.on["/save"] = HOME
+    two(named=True)
+    stay(login)
+    assert fakes.keys()[f"{login.origin}|{KEY}"] == "HeChose2026ok" and fakes.boxes() == []
+
+
+@pytest.mark.parametrize("rule,shape", [("密码只能用字母和数字，不能有「-」", r"[A-Za-z0-9]{20}"), ("密码为 8-16 位字母、数字组合，不支持特殊字符", r"[A-Za-z0-9]{16}"), ("密码长度 6 到 12 位，需包含 @、#、$ 中的一个", r"[A-Za-z0-9]{5}@[A-Za-z0-9]{6}"), ("密码不能包含 @、#、$", r"[A-Za-z0-9]{20}"),
+                                        ("Password must be at least 24 characters", r"[A-Za-z0-9]{6}-[A-Za-z0-9]{6}-[A-Za-z0-9]{10}"), ("Use only letters and numbers for your password", r"[A-Za-z0-9]{20}"), ("密码最多 3 个相同的字符，至少 1 位数字", r"[A-Za-z0-9]{6}-[A-Za-z0-9]{6}-[A-Za-z0-9]{6}"),
+                                        ("请设置 6 位数字密码", r"\d{6}"), ("密码至少 8 位数字和字母", r"[A-Za-z0-9]{6}-[A-Za-z0-9]{6}-[A-Za-z0-9]{6}"), ("请输入短信里的 6 位数字验证码和新密码", r"[A-Za-z0-9]{6}-[A-Za-z0-9]{6}-[A-Za-z0-9]{6}"), ("密码不能少于 8 位，要有 !@#$ 里的", r"[A-Za-z0-9]{5}![A-Za-z0-9]{14}")])
+def test_what_the_page_asks_of_a_password(login: Tool, fakes: Fakes, rule: str, shape: str) -> None:
+    """网页写着要求的，第一次就照着生成。"""
+    Site.pages["/change"] = Site.pages["/change"].replace("</h1>", f"</h1><p>{rule}</p>")
+    login.do("open", {"url": login.origin + "/change"})
+    assert not put(login, "新密码", make=True)[0]
+    assert re.fullmatch(shape, fakes.keys()[f"{login.origin}|{KEY}|新"])
+
+
+def test_the_old_one_and_the_new_one_he_said(login: Tool, fakes: Fakes) -> None:
+    """他说了从哪个改成哪个：各进各的格，不生成、不弹框。先登录的，用改以前的那个；改成了再登录，用新的。"""
+    key = f"{login.origin}|{KEY}"
+    told(login, {"value": "Mango!tree88", "which": "old"}, {"value": "New!pass22", "which": "new"})
+    Site.on = {"/in": lambda got: page("安全", "<p>密码修改成功</p>") if "new" in got else HOME}
+    login.do("open", {"url": login.origin + "/"})
+    assert "用户在对话里说的" in again(login, named=True)[1]
+    login.do("open", {"url": login.origin + "/change"})
+    change(login, named=True)
+    login.do("open", {"url": login.origin + "/"})
+    assert "钥匙串里存着的" in again(login, named=True)[1]
+    assert Site.got[0]["pw"] == "Mango!tree88" and Site.got[1] == {"old": "Mango!tree88", "new": "New!pass22", "again": "New!pass22"} and Site.got[2]["pw"] == "New!pass22" and fakes.boxes() == []
+    stay(login)
+    assert fakes.keys() == {key: "New!pass22", f"{key}|旧": "Mango!tree88"}
+
+
+def test_which_one_is_it(login: Tool, fakes: Fakes) -> None:
+    """改密码，他说了旧的、没说新的：新的程序生成。说了两个、分不清哪个是新的：弹框问，框里说清楚为什么。刚在旧的那一格填过的，不当新的。"""
+    told(login, {"value": "Mango!tree88", "which": "old"})
+    login.do("open", {"url": login.origin + "/change"})
+    assert "用户在对话里说的" in put(login, "现在的密码", named=True)[1] and "生成了" in put(login, "新密码", make=True, named=True)[1]
+    told(login, {"value": "甲-12345", "which": "new"}, {"value": "乙-12345", "which": "new"})
+    fakes.answers("他挑的-1")
+    login.do("open", {"url": login.origin + "/change"})
+    assert "弹出的框里输的" in put(login, "新密码", account="b", make=True, named=True)[1] and "不止一个密码，分不清要用哪个" in fakes.boxes()[0]
+    assert not put(login, "再输一遍", account="b", make=True, named=True)[0] and len(fakes.boxes()) == 1
+
+
+def test_he_only_said_the_one_he_has(login: Tool, fakes: Fakes) -> None:
+    """「我的密码是 A，帮我改掉」：A 是现在用的，填旧的那一格，新的程序生成；先填新的那一格也一样。注册时说「密码用 A」：就用 A，再登录也是它。"""
+    for n, first in enumerate(("现在的密码", "新密码")):
+        told(login, {"value": f"Mine-now-{n}"})
+        login.do("open", {"url": login.origin + "/change"})
+        got = {what: put(login, what, account=f"c{n}", make=what == "新密码", named=True)[1] for what in dict.fromkeys((first, "现在的密码", "新密码"))}
+        assert "用户在对话里说的" in got["现在的密码"] and "生成了" in got["新密码"]
+        put(login, "再输一遍", account=f"c{n}", make=True, named=True)
+        login.click('button "保存')
+        assert Site.got[-1]["old"] == f"Mine-now-{n}" != Site.got[-1]["new"] == Site.got[-1]["again"] and fakes.boxes() == []
+    told(login, {"value": "For-sign-up-1"})
+    Site.pages["/join"], Site.on = page("注册", JOIN % ""), {"/made": BACK % "", "/in": HOME}
+    login.do("open", {"url": login.origin + "/join"})
+    assert "用户在对话里说的" in put(login, make=True, named=True)[1]
+    login.click('button "注册')
+    again(login, named=True)
+    assert [x["pw"] for x in Site.got[-2:]] == ["For-sign-up-1"] * 2 and fakes.boxes() == []
+
+
+JOIN = """<form method=post action=/made><label>邮箱 <input name=mail value=lu@example.com></label><label>密码 <input type=password name=pw></label>%s<button>注册</button></form>"""
+BACK = page("登录", """%s<form method=post action=/in><label>邮箱 <input name=mail value=lu@example.com></label><label>密码 <input type=password name=pw></label><button>登录</button></form>""")
+
+
+@pytest.mark.parametrize("more", ["", "<label>再输一遍 <input type=password name=again></label>"])
+@pytest.mark.parametrize("said,sure", [("注册成功，请登录", True), ("Your account has been created. Please sign in.", True), ("", False), ("请登录", False), ("验证邮件已经发出，请查收", False), ("密码至少 8 位", False)])
+def test_back_to_the_login_after_a_sign_up(login: Tool, fakes: Fakes, said: str, sure: bool, more: str) -> None:
+    """注册完退回登录页，那一格也叫「密码」：不当成没收下。说注册好了的当场算数；看不出的先留着，登录先拿它试，不弹框问他一个他没见过的；登上了就是它。"""
+    key = f"{login.origin}|{KEY}"
+    Site.pages["/join"], Site.on = page("注册", JOIN % more), {"/made": BACK % f"<p>{said}</p>", "/in": HOME}
+    login.do("open", {"url": login.origin + "/join"})
+    put(login, make=True)
+    if more:
+        put(login, "再输一遍", make=True)
+    login.click('button "注册')
+    made = Site.got[0]["pw"]
+    assert fakes.keys() == {key if sure else f"{key}|新": made}
+    again(login)
+    stay(login)
+    assert Site.got[1]["pw"] == made and fakes.boxes() == [] and fakes.keys() == {key: made}
+
+
+@pytest.mark.parametrize("title", ["注册", "出错了"])
+def test_a_sign_up_that_was_not_taken(login: Tool, fakes: Fakes, title: str) -> None:
+    """注册那张表自己又出来一遍，写着密码要怎样：换一个。接着去登录，弹框以前也把它试一次；网页说它不对了才问他。"""
+    Site.pages["/join"], Site.on = page("注册", JOIN % ""), {"/made": page(title, "<p>密码至少 8 位</p>" + JOIN % ""), "/in": BACK % "<p>密码不对</p>"}
+    login.do("open", {"url": login.origin + "/join"})
+    put(login, make=True)
+    login.click('button "注册')
+    assert "网站没收上一个，换了一个新的" in put(login, make=True)[1]
+    login.click('button "注册')
+    fakes.answers("他输的-1")
+    login.do("open", {"url": login.origin + "/"})
+    assert "钥匙串里存着的" in again(login)[1] and fakes.boxes() == [] and Site.got[2]["pw"] == Site.got[1]["pw"] != Site.got[0]["pw"]
+    while "钥匙串里存着的" in (text := again(login)[1]):
+        pass
+    assert "弹出的框里输的" in text and len(fakes.boxes()) == 1 and len({x["pw"] for x in Site.got[2:]}) == len(Site.got[2:])
+
+
+@pytest.mark.parametrize("said", ["密码已修改，请重新登录", "", "请重新登录"])
+def test_back_to_the_login_after_a_change(login: Tool, fakes: Fakes, said: str) -> None:
+    """改完密码退回登录页：登录用新的，不弹框。"""
+    fakes.keep(key := f"{login.origin}|{KEY}", "旧密码-000")
+    Site.pages["/change"], Site.on = Site.pages["/change"].replace("action=/in", "action=/save"), {"/save": BACK % f"<p>{said}</p>", "/in": HOME}
+    login.do("open", {"url": login.origin + "/change"})
+    change(login)
+    again(login)
+    stay(login)
+    assert Site.got[1]["pw"] == Site.got[0]["new"] == fakes.keys()[key] and Site.got[0]["old"] == fakes.keys()[f"{key}|旧"] == "旧密码-000" and fakes.boxes() == []
+
+
+def test_a_password_for_another_site(login: Tool, fakes: Fakes) -> None:
+    """他说的是别的网站的，不拿到这儿来；一句里两个网站的，用写着这里的。"""
+    told(login, {"value": "Git-Pass-1", "site": "GitHub"}, {"value": "Here-Pass-1", "site": "127.0.0.1"})
+    assert "用户在对话里说的" in put(login, named=True)[1] and fakes.keys()[f"{login.origin}|{KEY}|新"] == "Here-Pass-1"
+    told(login, {"value": "Trip-Pass-1", "site": "携程"}, {"value": "Pig-Pass-1", "site": "飞猪"})
+    for n, name in enumerate(("飞猪", "携程")):
+        Site.pages["/trip"] = LOGIN.replace("%s", "").replace("<h1>登录", f"<h1>登录{name}")
+        login.do("open", {"url": login.origin + "/trip"})
+        assert "用户在对话里说的" in again(login, account=f"t{n}", named=True)[1]
+    assert [x["pw"] for x in Site.got] == ["Pig-Pass-1", "Trip-Pass-1"]
+    told(login, {"value": "Git-Pass-1", "site": "GitHub"})
+    fakes.answers("他输的-1")
+    login.do("open", {"url": login.origin + "/"})
+    assert "弹出的框里输的" in put(login, account="b", named=True)[1]
+
+
+def test_he_says_it_now(login: Tool, fakes: Fakes) -> None:
+    """他这次说了：先用他说的，不先拿钥匙串里存着的去试。没填成的，下一次还是他说的那个；登不上的，再试存着的。"""
+    fakes.keep(key := f"{login.origin}|{KEY}", "存着的-1")
+    told(login, {"value": "He-said-88"})
+    login.do("open", {"url": login.origin + "/short"})
+    assert "密码没填进去" in put(login, named=True)[1]
+    login.do("open", {"url": login.origin + "/"})
+    assert "用户在对话里说的" in again(login, named=True)[1] and "钥匙串里存着的" in again(login, named=True)[1]
+    assert [x["pw"] for x in Site.got] == ["He-said-88", "存着的-1"] and fakes.boxes() == [] and fakes.keys() == {key: "存着的-1"}
+
+
+def test_which_came_later(login: Tool, fakes: Fakes) -> None:
+    """他说的和存着的，哪个晚用哪个：他说完以后程序又替他改过的（工具进程断过、忘了用过没有），用改成的那个；不对，再用他说的。"""
+    fakes.keep(key := f"{login.origin}|{KEY}", "改成的-1")
+    (fakes.d / "times.json").write_text(json.dumps({key: 2000}))
+    told(login, {"value": "He-said-88", "t_ms": 1999000})
+    Site.on = {"/in": lambda got: HOME if got["pw"] == "He-said-88" else PLAIN}
+    assert "钥匙串里存着的" in again(login, named=True)[1] and "用户在对话里说的" in again(login, named=True)[1]
+    told(login, {"value": "He-said-99", "t_ms": 2001000})
+    login.do("open", {"url": login.origin + "/"})
+    assert "用户在对话里说的" in put(login, account="b", named=True)[1]
+    assert [x["pw"] for x in Site.got] == ["改成的-1", "He-said-88"] and fakes.boxes() == []
+
+
+def test_a_page_with_a_password_hint(login: Tool, fakes: Fakes) -> None:
+    """登上以后那一页上有一格只是名字里带「密码」的：还是登上了。填的就是名字像密码的那一格，它又出来了，是没登上。"""
+    fakes.keep(key := f"{login.origin}|{KEY}", "存着的-1")
+    fakes.answers("他输的-1")
+    Site.on = {"/in": page("设置", "<p>你好</p><label>密码提示 <input name=hint></label><label>Wi-Fi 密码 <input name=wifi></label>")}
+    told(login, {"value": "He-said-88"})
+    assert "用户在对话里说的" in again(login, named=True)[1]
+    stay(login)
+    assert fakes.keys() == {key: "He-said-88", f"{key}|旧": "存着的-1"}
+    Site.pages["/pin"] = page("登录", "<form method=post action=/pin><label>PIN 码 <input name=pw></label><button>登录</button></form>")
+    Site.on = {"/pin": Site.pages["/pin"]}
+    login.do("open", {"url": login.origin + "/pin"})
+    fakes.answers("4321-a")
+    assert "弹出的框里输的" in again(login, what="PIN 码", account="b")[1]
+    stay(login)
+    assert fakes.keys()[f"{login.origin}|b|新"] == "4321-a" and f"{login.origin}|b" not in fakes.keys()

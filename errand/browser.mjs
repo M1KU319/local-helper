@@ -34,8 +34,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BIN, hide, password as fillPassword, pressed, saw } from './secret.mjs';
-import { output as outputOf, run as shell, stop as stopCommands } from './shell.mjs';
+import { BIN, hide, password as fillPassword, pressed, saw, settle } from './secret.mjs';
+import { jot, output as outputOf, rows, run as shell, stop as stopCommands } from './shell.mjs';
 
 const M = os.homedir() + '/.qwen/browser-use/node_modules/';
 const { setupBrowserRuntime, closeBrowserRuntime } = await import(M + '@qwen-code/browser-use/dist/index.js');
@@ -49,11 +49,13 @@ const CHOICE = ['option', 'gridcell', 'treeitem', 'menuitemradio', 'menuitemchec
 const CLICK = ['button', 'link', 'tab', 'menuitem'];
 // PASS 名字里写着密码的；NOT_PASS 说的是密码提示、邮政编码（PIN code）的不是
 const PASS = /密码|口令|password|passwd|passcode|\bPIN\b/i, NOT_PASS = /提示|问题|邮编|邮政|hint|question|reminder|postal|\bzip\b/i;
-const ONCE = /验证码|校验码|动态码|captcha|verification code|one.?time.?(code|password)|\bOTP\b/i;
-const BANK = /银行卡|信用卡|储蓄卡|借记卡|安全码|持卡人|银行账[号户]|\bIBAN\b|sort code|credit card|debit card|name on card|cardholder|\bCV[VC]2?\b/i;
-// 光写着「卡号」的当银行卡，前面写着 NOT_BANK 的不是（就诊卡号；和 gate.py 的那一份一个字不差，测试里比）；Account number 要这一页的格子、大标题里还说着银行（NEAR_BANK）才是，电表、会员也有
-const CARD = /卡号|card ?(?:number|no)\b/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
-const NOT_BANK = /(?:居留|会员|贵宾|医保|社保|学生|校园|就诊|诊疗|图书|借书|借阅|读者|交通|公交|地铁|员工|工作|\b(?:BRP|residence|identity|ID|member(?:ship)?|library|student|staff|travel))\s?$/i;
+const ONCE = /验证码|校验码|动态码|captcha|verification code|security code\b.{0,20}\b(?:sent|texted|emailed)|\b(?:sent|texted|emailed)\b.{0,40}security code|one.?time.?(code|password)|\bOTP\b/i;
+// 银行卡的格子要有凭据才算：认漏了，按付款的时候照样弹框问；认错了，那一格永远填不上。自己写着的（BANK）算；写着「卡号」这些的（CARD）看前面紧挨着的是哪种卡：银行、信用、Visa（ISSUER）是，
+// 没说哪种的（UNSAID：「请输入卡号」「Long card number」「安全码」「持卡人」）要同一张表单里还有别的凭据（PROOF），别的哪种都不是（就诊卡号、Gift card number、护照有效期）。Account number 要这一页还说着银行（NEAR_BANK），电表、会员也有
+const BANK = /银行卡|信用卡|储蓄卡|借记卡|银行账[号户]|\bIBAN\b|sort code|credit card|debit card|\bCV[VC]2?\b/i;
+const CARD = /卡号|card ?(?:number|no)\b|安全码|security code|有效期|持卡人|card ?holder|name on card/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
+const ISSUER = /(?:银行|信用|借记|储蓄|付款|支付|credit|debit|bank|payment|visa|master ?card|amex|american express)\s*卡?$/i, UNSAID = /(?:^|[^\p{L}\p{N}]|[入写的您你我新整]|(?<![a-z])(?:your|the|my|enter|full|long|new|this)|\d{1,2}[\s–-]*(?:digits?|位(?:数字)?(?:的)?))$/iu;
+const PROOF = /\bCV[VC]2?\b|有效期|\bexpir(?:y|es|ation)\b|持卡人|card ?holder|银行|\bIBAN\b|sort code|付款|支付|payment/i;
 const DATES = { date: '日期，写成 2027-03-01', month: '月份，写成 2027-03', time: '时间，写成 14:30', week: '周，写成 2027-W09', 'datetime-local': '写成 2027-03-01T14:30' };
 
 const CONTROL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
@@ -319,13 +321,7 @@ let agent, browser, tab, view = null, views = [];                   // view：�
 const state = { url: null, host: null, tab: null, title: '', page: '', text: '', heads: [], front: '', terms: [], items: {}, seen: {}, filled: [], opened: null, dialog: null };
 if (fs.existsSync(RUN + '/state.json')) Object.assign(state, JSON.parse(fs.readFileSync(RUN + '/state.json', 'utf8')), { tab: null, items: {}, opened: null, dialog: null });      // 进程断了重起的：前面填过的、猜过的、见过的格子接着算；编号、标签页是上一个进程的，不要
 const save = () => { fs.writeFileSync(RUN + '/state.json.new', JSON.stringify(hidden(state))); fs.renameSync(RUN + '/state.json.new', RUN + '/state.json'); };      // 断在哪儿，留下的都是整份的
-// 添一行，一次写完；上次写到一半断了、剩下的半行先截掉（gate.py 的 add）。used.jsonl、did.jsonl 只有这里写
-function add(name, row) {
-  const f = `${RUN}/${name}`, had = fs.existsSync(f) ? fs.readFileSync(f) : Buffer.alloc(0), end = had.lastIndexOf(10) + 1;
-  if (end < had.length) fs.truncateSync(f, end);
-  fs.appendFileSync(f, JSON.stringify({ ...hidden(clean(row)), pass: row.pass }) + '\n');
-}
-const rows = (name) => (fs.existsSync(`${RUN}/${name}`) ? fs.readFileSync(`${RUN}/${name}`, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []);      // 最后没有换行的一截是写到一半断了的
+const add = (name, row) => jot(name, { ...hidden(clean(row)), pass: row.pass });      // used.jsonl、did.jsonl 只有这里写
 const links = new Set(rows('links.jsonl').flatMap((r) => r.links));       // 这件事里看过的网页上看得见的链接，关卡照它认哪些网址不是模型自己拼的
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
@@ -365,17 +361,20 @@ const each = async (ref, fn) => { const [h] = await at(ref).elementHandles(); if
 const real = (d) => d.type === 'password' || d.dots || /password/.test(d.autocomplete);
 // 这一格是什么：值要盖着的。密码 真的密码格；像密码 平常的格子，名字里写着密码（路由器的 Wi-Fi 密码），或者原来是密码格、点了「显示密码」（hid）：fill、password 都能填。
 // 标题、name 里才写着密码的不算（「找回密码」那一页的邮箱）。says 名字、标题、name；near 这一页的格子、大标题写着什么
-function guarding(d, label, name, says, hid, near) {
+function guarding(d, label, name, says, hid, near, mates) {
   if (hid || real(d)) return hid && !real(d) ? '像密码' : '密码';
   if (d.autocomplete === 'one-time-code') return '验证码';
   if (d.autocomplete.startsWith('cc-')) return '银行卡';
   if (PASS.test(`${label} ${name}`) && !NOT_PASS.test(says)) return '像密码';
   if (ONCE.test(says)) return '验证码';
-  const cards = [`${label} ${name}`, says].map((s) => [...s.matchAll(CARD)].map((m) => NOT_BANK.test(s.slice(0, m.index).replace(/卡[\s:：]*$/, '')))).find((x) => x.length) ?? [];      // 名字里写了哪种卡的照名字，没写的看标题、name
-  return BANK.test(says) || cards.includes(false) || (ACCOUNT.test(says) && NEAR_BANK.test(near)) ? '银行卡' : null;
+  if (BANK.test(says) || (ACCOUNT.test(says) && NEAR_BANK.test(near))) return '银行卡';
+  const terms = [label, name, d.name].flatMap((x) => [...x.matchAll(CARD)].map((m) => [m[0], x.slice(0, m.index).trimEnd()])), of = /^(.*?)\s*(?:卡|\bcards?\b)/i.exec(d.group)?.[1];      // of：这一组写着是哪种卡的
+  if (terms.some(([, x]) => ISSUER.test(x))) return '银行卡';
+  if (!terms.length || [...terms.map(([, x]) => x), of ?? ''].some((x) => !UNSAID.test(x) && !ISSUER.test(x))) return null;
+  return PROOF.test(mates().replaceAll(terms[0][0], '')) ? '银行卡' : /security code/i.test(says) ? '验证码' : null;      // 有效期自、有效期至，不互相作证。登录第二步的 Security code 是验证码
 }
 // 一行快照里的东西 → 关卡要看的样子。words 是 nearby 的几句
-function item(role, name, d, words = [], hid = false, about = '') {
+function item(role, name, d, words = [], hid = false, about = '', mates = () => '') {
   const pick = role === 'radio' || CHOICE.includes(role), fills = INPUT.includes(role), plain = !fills && !pick && !CLICK.includes(role);
   const label = bare(role === 'radio' ? d.group || d.cell || d.name : CHOICE.includes(role) ? state.opened?.label ?? '' : plain ? whole(name || d.own, 200) : name || d.label || d.name);
   const near = d.to && d.to.length <= ADDRESS;                      // 地址太长的，不当真链接
@@ -383,7 +382,7 @@ function item(role, name, d, words = [], hid = false, about = '') {
     value: role === 'radio' && d.value ? bare(name || d.own || d.text) : d.value || (fills && d.autofilled ? '（Chrome 填好的）' : ''), required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.cell : ''),
     sig: JSON.stringify(hidden(mark(d, fills, words))), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([plain ? whole(name, 200) : name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), row: d.row, icon: d.icon, code: d.code, form: d.form, href: near ? d.href : null, to: near ? d.to : null, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words, box: d.box, autofilled: d.autofilled, ...(plain && { plain }) };
   const says = [label, d.group, d.name, name].join(' '), cell = !/^(checkbox|radio|switch)$/.test(role) && !/^(checkbox|radio|file|button|submit|image|reset)$/.test(d.type) && (fills || /^(input|textarea)$/.test(d.tag));      // 选「信用卡」的单选不是卡号；格子外面的 label 也带着它的值，一样盖
-  i.secret = cell || real(d) ? guarding(d, label, name, says, hid, about) : null;
+  i.secret = cell || real(d) ? guarding(d, label, name, says, hid, about, mates) : null;
   i.pass = /密码/.test(i.secret) || (cell && !i.secret && d.type !== 'email' && PASS.test(says) && !NOT_PASS.test(says));      // password 能填的
   if (i.secret) i.value = i.value && '（已填）';
   return i;
@@ -412,7 +411,8 @@ function number(cells) {
   }
 }
 
-const locks = () => Object.values(state.items).filter((i) => /密码/.test(i.secret) && INPUT.includes(i.role) && !i.unseen).map(keyOf);      // 这一页上的密码格（它外面的 label 也认成它，不算）
+const locks = () => Object.values(state.items).filter((i) => /密码/.test(i.secret) && INPUT.includes(i.role) && !i.unseen).map((i) => [cellOf(i), i.secret === '密码', `${i.label} ${i.name}`]);      // 这一页上的密码格（它外面的 label 也认成它，不算），是真的还是只是名字像，叫什么
+const cellOf = (i) => keyOf(i).slice(state.page.length);            // 密码格不照页名认：没收、又来一遍的那张表，标题常改成「出错了」
 const mine = (k) => state.filled.findLast((f) => f.key === k && !f.gone);       // 这一格我们最后一次填的
 
 function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
@@ -572,7 +572,7 @@ async function look(now, shot) {
   // 一段字、一格，鼠标移上去又不变成手的，边上的话只留说钱的：一页几千样，每样都抄两百句，关卡读不动
   const near = (f) => { const { d } = f.in ?? f, all = d.pressed ? forms.get(of(f.in ?? f)) : []; return f.quiet || f.in || f.hand || f.up.some((u) => u.hand) ? all : all.filter(costs); };
   const about = [...shot.big, ...own.filter((f) => f.d && INPUT.includes(f.role)).flatMap((f) => [f.name, f.d.label, f.d.group, f.d.name])].join('\n');
-  const made = (f, name) => { const { d } = f.in ?? f; return d && item(f.role, name, d, near(f), guarded.has(`${d.doc}|${f.ref}`), about); };
+  const made = (f, name) => { const { d } = f.in ?? f; return d && item(f.role, name, d, near(f), guarded.has(`${d.doc}|${f.ref}`), about, () => own.filter((o) => o !== f && o.d && of(o) === of(f) && (INPUT.includes(o.role) || CHOICE.includes(o.role) || CLICK.includes(o.role))).map((o) => [o.name, o.d.label, o.d.group, o.d.name, o.d.autocomplete].join(' ')).join('\n')); };      // 同一张表单里别的格子、按钮写着什么
   for (const f of found) if (f.ref) f.i = made(f, f.name);
   for (const f of found) if (f.i?.secret && f.quiet) for (const u of f.up) if (!u.bare) { u.bare = true; if (u.ref) u.i = made(u, ''); }      // 一行、一块地方的名字是拿里面的字拼出来的，密码格里的值也拼进去了：不要这个名字
   state.items = Object.fromEntries(found.filter((f) => f.i).map((f) => [f.ref, f.i]));
@@ -606,7 +606,8 @@ async function look(now, shot) {
   });
   state.text = whole(plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, ''), TEXT);
   cells.forEach(remember);
-  saw(t.id, state.text.split('\n'), locks().length, cells.map((i) => mine(keyOf(i))?.value).filter(Boolean));
+  saw(t.id, state.text.split('\n'), locks(), cells.map((i) => mine(keyOf(i))?.value).filter(Boolean), [state.page, ...state.heads, ...Object.values(state.items).filter((i) => i.role === 'button' && !i.unseen).map((i) => i.name || i.label)].map(dig));
+  await step(settle(t.id)).catch(soft());      // 钥匙串这时候出错，不说成这一步没做；哪一个都还存着，没丢
   const fresh = [...new Set(Object.values(state.items).filter((i) => i.to && !i.unseen).map((i) => i.to))].filter((u) => !links.has(u));
   if (fresh.length) { add('links.jsonl', { page: state.url, links: fresh }); fresh.forEach((u) => links.add(u)); }
   view = { ...shot, money, items: state.items, shown, ...arrange(found, shown) };
@@ -730,7 +731,7 @@ async function refuse(why, now, shot) { await look(now, shot); throw new Error(`
 // 只是数在变的不算变，一次都不拦——除非是改不回的那几样，和往里填的：「订单 7」可能成了「订单 8」，「第 1 位」可能成了「第 2 位」。warned：正要按的是哪一样、为哪几处拦过了，按下去就清掉
 let warned = { key: '', of: new Set() };
 function drifted(g, x, what, was, is) {
-  if (calm(was) === calm(is) || (dig(was) === dig(is) && ['click', 'press'].includes(g.tool) && !['delete', 'submit', 'send', 'pay'].includes(g.kind))) return false;
+  if (calm(was) === calm(is) || (dig(was) === dig(is) && ['click', 'press'].includes(g.tool) && !g.pay && !['delete', 'submit', 'send'].includes(g.kind))) return false;
   const of = stops(g, x);
   return !of.has(what) && Boolean(of.add(what));
 }
@@ -992,14 +993,14 @@ function ended(e) {
   if (mine && (e.end === null || !all.some(({ n }) => n.endsWith('.crdownload')))) { e.file = { path: path.join(dir, mine.n), bytes: mine.s.size }; return `下载好了：${e.file.path}（${e.file.bytes} 字节）。`; }
   return e.end === null && ++e.late > 6 ? `开始下载「${e.name}」，也下完了，「下载」文件夹里没找到它：可能存在别处，或者改了名字。` : null;
 }
-// 从 since 起开始的，一个个等它落下来，最多 5 分钟。返回 { said, file 第一个 }
+// 从 since 起开始的，一个个等它落下来，最多 20 秒（占着久了，他喊停没人听）。返回 { said, file 第一个 }
 async function fallen(since, now, busy = () => {}) {
   busy();
-  const out = [], mine = () => fell.filter((e) => e.t >= since), until = Date.now() + 5 * 60000;
+  const out = [], mine = () => fell.filter((e) => e.t >= since), until = Date.now() + 20000;
   for (;; await now.step(sleep(500))) {
     for (const e of mine()) if (!e.told && (e.told = Boolean(e.is = ended(e)))) out.push(e.is);
     const left = mine().filter((e) => !e.told);
-    if (Date.now() > until) for (const e of left) { e.said = true; out.push(`开始下载「${e.name}」，5 分钟还没下完，下完了会在后面的回话里说。`); } else if (left.length || Date.now() - mine().at(-1).t < 1500) continue;      // 一下子下来几个的，前后差一点
+    if (Date.now() > until) for (const e of left) { e.said = true; out.push(`开始下载「${e.name}」，还没下完，下完了会在后面的回话里说。`); } else if (left.length || Date.now() - mine().at(-1).t < 1500) continue;      // 一下子下来几个的，前后差一点
     return { said: out.join(''), file: mine().find((e) => e.file)?.file ?? null };
   }
 }
@@ -1119,7 +1120,7 @@ async function password(args, now) {
   const g = passed('password', args), x = await hold(g, now), { i, h } = x, before = view;
   if (!i.pass) throw new Error('没做：这一格不是密码格。用 fill。');
   const ready = async () => { if (g.pay) await unchanged(g, x, now); await priced(g, x, g.pay ? view : await take(now), now); };      // 支付密码填够位数就付了：值拿到手、正要填的时候再比一遍价钱
-  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: keyOf(i), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
+  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: cellOf(i), label: `${i.label} ${i.name}`, title: [state.title, state.page, ...state.heads].join(' '), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
   add('did.jsonl', { pass: g.pass, ...did });
   await look(now);
   return `做了：${said}。${news(before, g.input.ref)}`;
@@ -1219,19 +1220,21 @@ tool('password', '填密码格。密码你看不到，也不用问用户：Chrom
 tool('press', '按一下键：没有按钮的搜索框、聊天框，填好以后在那一格里按 Enter；Escape 关掉弹出来的一层，方向键在列表里挪。', { ref: ref.describe('在哪一样东西上按：刚填的那一格、弹出来的那一层'), key: z.enum(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) }, inTurn(press));
 tool('answer', '点网页弹出来的框（alert、confirm、prompt、要离开这一页）：确定或取消。框开着的时候网页看不了也动不了。', { ok: z.boolean().describe('true 点确定，false 点取消'), text: z.string().optional().describe('prompt 要填的字') }, inTurn(answer));
 tool('run', '在这台 Mac 上跑一条命令（zsh，在用户的主目录里）：看文件、找东西、改文件、装软件都行。没有终端，问不了话：要确认的加 -y，要管理员权限的写 sudo -A。删文件用 /usr/bin/trash。', {
-  command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).max(600).optional().describe('最多等几秒，不填是 60。到点没跑完的接着跑，后来用 output 看') }, inTurn(run));
-tool('output', '看一条命令从上次以后又打了什么、跑完了没有、退出码是多少。命令没跑完的，过一会儿用它看，不用 run 去 tail。', { n: z.union([z.number(), z.string()]).describe('第几条命令，run 的回话里写着'), wait: z.number().int().min(0).max(600).optional().describe('最多等几秒，跑完了就不等；不填是 10') }, output);
+  command: z.string().min(1), why: z.string().min(1).describe('为什么跑，一句话'), wait: z.number().int().min(1).optional().describe('最多等几秒，不填是 20，最多也是 20。到点没跑完的转到后台接着跑：别的事先做，后来用 output 看') }, inTurn(run));
+tool('output', '看一条命令从上次以后又打了什么、跑完了没有、退出码是多少。命令没跑完的，过一会儿用它看，不用 run 去 tail。', { n: z.union([z.number(), z.string()]).describe('第几条命令，run 的回话里写着'), wait: z.number().int().min(0).optional().describe('最多等几秒，跑完了就不等；不填是 10，最多 20') }, output);
 tool('check', '查办完了没有。动过手的，要对用户说最后那段话以前先叫它：程序照记录逐条查他要的办到了没有、你要说的话有没有依据，告诉你差什么。要等一两分钟。', { say: z.string().min(1).describe('你打算对用户说的整段话，一个字不少') }, check);
 if (process.env.LOCAL_HELPER_AGY) tool('ask_expert', '遇到难题问 Gemini：官方规定怎么理解、该选哪一类、网页报的错是什么意思、要写一段长的正式的话。名字号码由程序换成代号再发，回答里换回来。要等几分钟。', {
   question: z.string().min(1).describe('问话。Gemini 看不见网页，也不知道前面说过什么：把网页上的原话、有哪几个选项、你拿不准什么都写进去。背景只写用户说过的、资料里查到的，照原来的说法写，不推断、不补细节；答这个问题要用到、用户却没说过的，写「没说过，不知道」。程序叫你只写编号时，写 g1 这样的编号'),
 }, ask);
 
-async function leave() {               // 退出：正做着的作废，还在跑的命令关掉，填到一半的页面留在用户的 Chrome 里
-  turn++;
+let left = false;
+async function leave() {               // 退出（/quit、关掉终端的窗口）：正做着的作废，还在跑的命令关掉，填到一半的页面留在用户的 Chrome 里
+  if (left) return;                                                 // 关窗口的时候几样一起来
+  left = true; turn++;
   stopCommands();
   await unveil((p) => p).catch(() => {});                           // 标签页已经关了的，没有要放回去的
   if (tab) await browser.tabs.finalize({ keep: [{ tab, status: 'deliverable' }] });
   await closeBrowserRuntime(); process.exit(0);
 }
-process.stdin.once('end', leave); process.once('SIGTERM', leave);
+process.stdin.once('end', leave); process.on('SIGTERM', leave); process.on('SIGHUP', leave);
 await server.connect(new StdioServerTransport());
