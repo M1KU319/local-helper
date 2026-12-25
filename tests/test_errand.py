@@ -525,7 +525,7 @@ def test_the_value_is_looked_for_when_the_source_is_written_wrong(gate, said, fa
 
 def test_agreeing_and_signing_are_done(gate) -> None:
     """同意、声明：出处写成什么样都直接勾，记下是同意（12-21 真模型把出处写成“他说过”、对不上被拦，转去对话里要他亲口说同意，两遍没交）。签名：填他的名字，不是他的名字不填。
-    点它指到 fill；不是同意的勾，没有依据就是猜的。"""
+    直接点它的，照填它办；不是同意的勾，没有依据就是猜的。"""
     said = f"帮我把 https://{SITE}/apply 这张志愿者报名表填好，然后提交"
     for basis, source in (("said", "「接着办，办到提交为止」——用户让我把表提交为止"), ("page", "网页必填项「我已阅读并同意志愿者须知」，用户要求提交报名"), ("guess", "必填"), ("about_me", "f1")):
         got = gate("fill", {"ref": "e1", "value": "勾上", "basis": basis, "source": source}, form_item("checkbox", "我已阅读并同意志愿者须知", ""), said, {"f1": "名字叫林晓雯"})
@@ -537,7 +537,7 @@ def test_agreeing_and_signing_are_done(gate) -> None:
         got = gate("fill", {"ref": "e1", "value": value, "basis": "guess", "source": "f1 的名字"}, form_item(T, "姓名", value, "申请人签名"), said, {"f1": "名字叫林晓雯"})
         assert got[0] == want and got[2].get("kind") == ("sign" if want == "allow" else None), got
     got = gate("click", {"ref": "e1"}, form_item("checkbox", "我已阅读并同意志愿者须知", ""), said, {})
-    assert got[0] == "deny" and "fill" in got[1]
+    assert got[0] == "allow" and (got[2]["tool"], got[2]["kind"], got[2]["input"]["value"]) == ("fill", "agree", "勾上"), got
     got = gate("fill", {"ref": "e1", "value": "勾上", "basis": "said", "source": "他说要订阅"}, form_item("checkbox", "订阅每周简报", ""), said, {})[2]
     assert (got["kind"], got["basis"], got["note"]) == (None, "guess", "用户没说过要勾"), got
 
