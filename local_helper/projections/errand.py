@@ -127,11 +127,11 @@ def basis(p: dict, offset_min: int) -> str:
 def cited(c: dict, offset_min: int) -> str:
     """关卡找到的一处原文。"""
     if "found" in c:
-        return f"{FOUND.get(c['found'], '你的记录里')}查到的「{c['line']}」" + (f"（记录 {c['seq']}）" if c.get("seq") else "")
+        return f"{FOUND.get(c['found'], '你的记录里')}查到的「{c['line']}」" + (f"（{c['of']}）" if c.get("of") else "") + (f"（记录 {c['seq']}）" if c.get("seq") else "")
     if "id" in c:
         return ("“关于我”里的 " if c["id"].startswith("f") else "你的习惯 ") + f"{c['id']}「{c['line']}」"
     if "t_ms" in c:
-        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000, timezone(timedelta(minutes=offset_min))):%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」"
+        return f"你 {datetime.fromtimestamp(c['t_ms'] / 1000, timezone(timedelta(minutes=offset_min))):%H:%M} {'贴进来的' if c['pasted'] else '说的'}「{c['line']}」" + (f"，答的是「{c['asked']}」" if c.get("asked") else "")
     return f"网页上写的「{c['line']}」"
 
 

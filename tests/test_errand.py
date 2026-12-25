@@ -98,6 +98,7 @@ class Model(BaseHTTPRequestHandler):
     answer = None
     press: dict = {}
     brake: dict = {}
+    told: list[dict] | None = None          # 他的话里打了哪几个密码（passwords.py 那一问；不记进 prompts）；None 是没答上来，照式子认
     DOES = {"next": "下一步|继续|Next|[Cc]ontinue", "submit": "提交|交表|报名|预约|Submit", "send": "发送|Send", "delete": "删|撤销|退订|Revoke|Delete", "sign": "签", "register": "注册", "login": "登录", "save": "保存|Save"}
 
     @staticmethod
@@ -122,9 +123,12 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         text = body["messages"][0]["content"][-1]["text"]
-        Model.prompts.append(text)
-        Model.formats.append(body["response_format"])
-        ans = (Model.answer or Model.plain)(text)
+        if "密码那一串字本身打在话里" in text:
+            ans = "没看懂" if Model.told is None else {"passwords": Model.told}
+        else:
+            Model.prompts.append(text)
+            Model.formats.append(body["response_format"])
+            ans = (Model.answer or Model.plain)(text)
         time.sleep(Model.slow)
         out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
         self.send_response(503 if Model.down is True or Model.down and Model.down in text else 200)
@@ -142,7 +146,7 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake = [], [], False, 0, None, {}, {}
+    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told = [], [], False, 0, None, {}, {}, None
     return server
 
 
@@ -165,7 +169,7 @@ def inbox():
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
     Inbox.got, Inbox.facts, Inbox.down, Inbox.bad, Inbox.erased, Inbox.go = [], [], False, False, False, None
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake = [], [], False, 0, None, {}, {}
+    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told = [], [], False, 0, None, {}, {}, None
 
 
 class Run:
