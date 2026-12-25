@@ -242,6 +242,15 @@ def _counted(conn: Connection) -> dict[str, dict]:
     return {i: p for i, p in _lines(conn).items() if p["stay"] is not None or not p["gone"]}
 
 
+def judged_before(conn: Connection) -> list[dict]:
+    """入口启动时：2026-12-25 以前的版本认清单上的一行，答案写在看它的留底里（audit.check 的 stay，那几个字是 item）。补记成一行一条，答案照旧：
+    不重新问，不算他又说了一遍（授权不动），后来去掉了的一行也还算。补过的、补了以后彻底删了的不再补。"""
+    return [_noted(Typed(CHECKLIST, p["item_id"]), p["stay"], line=p["item"], was=p["was"], said_ms=ledger.ms(r["t_event"]), gone=False) for r in conn.execute(
+        "SELECT DISTINCT ON (payload->>'item_id') payload, t_event FROM records c WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+        " AND payload->>'stay' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM records t WHERE t.source_id = %s AND t.kind = %s AND t.ext_id = %s || '/' || (c.payload->>'item_id'))"
+        " ORDER BY payload->>'item_id', seq DESC", (SOURCE, AUDIT_CHECK, SERVER, SOURCE, AUDIT_TYPED, CHECKLIST)) for p in [r["payload"]]]
+
+
 def unheard_lines(conn: Connection, after: int = 0) -> set[str]:
     """清单上读到了、还没认完的几行。after：只看总账这一行以后读到的。"""
     return {k for k, p in _lines(conn).items() if p["stay"] is None and not p["gone"] and p["seq"] > after}
@@ -363,14 +372,14 @@ Source = Round | Told | Used | Mark
 
 
 def pack(sources: set[Source]) -> dict:
-    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：五种各一串，说不清的、删了的另写在 marks 里，认得出的照样留着。
+    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：几种各一串（检查清单上的一行另是一串 checks），说不清的、删了的另写在 marks 里，认得出的照样留着。
     没有这一项的（以前写的），说不清。同一样资料用过几次的，只写最早的一次：那以后删了的都算。
     两个 PATCH 接口带的 seen（answer、memory.edit：他在屏幕上看到的那一句）是另一样东西。"""
     def of(kind: type) -> list:
         return sorted((x for x in sources if isinstance(x, kind)), key=repr)
     first = {(x.kind, x.seq, x.t): x for x in sorted(of(Used), key=lambda x: -x.since)}
     return {"turns": [list(x) for x in of(tuple)], "errands": [x.id for x in of(Errand)], "memos": [[x.source, x.ext_id] for x in of(Memo)],
-            "typed": [[x.kind, x.id] for x in of(Typed)], "used": [asdict(x) for x in sorted(first.values(), key=repr)],
+            "checks": [x.id for x in of(Typed) if x.kind == CHECKLIST], "typed": [[x.kind, x.id] for x in of(Typed) if x.kind != CHECKLIST], "used": [asdict(x) for x in sorted(first.values(), key=repr)],
             "marks": [x.value for x in of(Mark)]}
 
 
@@ -379,7 +388,7 @@ def unpack(seen: dict | None) -> set[Source]:
     if seen is None or any(v for k, v in seen.items() if k not in pack(set())):
         return {UNCLEAR}
     return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]),
-            *(Typed(*x) for x in seen["typed"]), *(Used(**x) for x in seen["used"]), *map(Mark, seen["marks"])}
+            *(Typed(*x) for x in seen["typed"]), *(Typed(CHECKLIST, i) for i in seen["checks"]), *(Used(**x) for x in seen["used"]), *map(Mark, seen["marks"])}
 
 
 def born(origin: dict) -> set[Source]:

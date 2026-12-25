@@ -55,7 +55,7 @@ def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
 
 class VectorProjector(Projector):
     name = "vectors"
-    version = 10             # 6：办的事一件一篇（errand.py）；7：那一篇里加上办完了没有；8：加上问 Gemini 的；9：重建时总结不再丢（summary.starts）；10：办的事那一篇加上它没问就做了的、它说的话
+    version = 9              # 6：办的事一件一篇（errand.py）；7：那一篇里加上办完了没有；8：加上问 Gemini 的；9：重建时总结不再丢（summary.starts）
     tables = ("chunks",)
     batch_size = 100  # 调模型慢：一批少一点，模型中途断了，白算的也少
 

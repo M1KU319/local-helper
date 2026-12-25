@@ -1899,7 +1899,7 @@ class Entrance:
         self.catch_up()
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
-            if first := told.begin(conn):
+            if first := told.begin(conn) + consent.judged_before(conn):
                 ledger.append(conn, self.ctx.blobs, SERVER, first, self.s.max_batch_bytes)
             for t in conn.execute("SELECT conversation_id, turn, message_id FROM chat_turns WHERE status IS NULL OR status = 'sent'").fetchall():
                 self._cut_short(conn, t["conversation_id"], t["turn"], t["message_id"])
