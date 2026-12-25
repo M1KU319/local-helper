@@ -46,8 +46,9 @@ from datetime import date, timedelta
 from urllib.parse import urlsplit
 
 import aimed
+import httpx
 from local_helper import errors as err
-from local_helper.vision import BadAnswer, ModelUnavailable, schema
+from local_helper.vision import BadAnswer, ModelError, ModelUnavailable, Rejected, schema
 from orders import flat
 from same import dates, found, real, same
 
@@ -56,12 +57,11 @@ SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"
 FIELDS, SAME, SUBMIT, CONFIRM, TELL = "fields", "same", "submit", "confirm", "tell"
 OWN = {FIELDS: "每页必填的都填了", SAME: "核对页上的和填的一样", SUBMIT: "交上去", CONFIRM: "交完看到确认页", TELL: "把要付的钱、约的时间、下一步告诉你"}
 TRIES = 3
-OFF = "本机模型连不上"               # needs.json、总账里 error 的开头：没回话；别的开头是回答不能用
 UNCHECKED = "办完了没有没查：它最后动过手以后没有查，说办完了也不算，你自己看一眼。"
 ASKED = 400                          # 他在答的那段话，给拆要求的看末尾多少字
 ROOM = 40_000                        # 给模型看的依据一共多少字：每一条要求、每一句话轮着挑和它最像的几块（pick）
 BLOCK = 1_500                        # 一块多少字
-MOST = 3                             # 一轮里最多查几次
+MOST = 3                             # 一轮里连着几次查了都没多办到一条，就不再查（gate.no_further）
 SHOWN = 3                            # 没找到依据的话，给他看几句
 STEPS = ("open", "look", "find", "scroll", "fill", "click", "press", "upload", "password", "answer", "run")      # 编号的几样，按先后：第几个就是第几步
 SEES = ("open", "look", "find", "scroll")      # 只是看，什么都没动
@@ -225,7 +225,7 @@ THING = {"part": "做成的只是前面的一步", "other": "做成的是别的�
 REPORT_SCHEMA = schema(quote={"type": "string"}, about={"type": "string"}, todo={"type": "string"}, left={"type": "string", "enum": ["nothing", *SHORT]})
 THE_ONE_SCHEMA = schema(asked={"type": "string"}, did={"type": "string"}, thing={"type": "string", "enum": ["his", *THING]})
 
-Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考），seconds 最多等几秒（不写是 300））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不是 JSON 是 BadAnswer
+Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不收这一问是 Rejected，答得不能用是 BadAnswer
 
 
 def note(cell: str, fills: list[tuple[str, str]]) -> str:
@@ -258,8 +258,8 @@ def split(ask: Ask, said: list[str], changed: Sequence[tuple[str, list[tuple[str
     for n in range(1, TRIES + 1):
         try:
             ans = ask(now, 1024, NEEDS_SCHEMA)
-        except BadAnswer:
-            if n == TRIES:
+        except BadAnswer as e:
+            if n == TRIES or isinstance(e, Rejected):          # 不收的（太长），再问还是不收
                 raise
             now = f"{prompt}\n\n（上次的回答不是一个 JSON，第 {n + 1} 次问。）"
             continue
@@ -689,7 +689,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
         try:
             report["answer"], report["quote"] = reported(ask, said, mine(p)["what"], p, new[p["n"]])
         except (ModelUnavailable, BadAnswer) as e:
-            report["error"] = err.where(e)
+            report["error"] = f"{cause(e)}〔{err.where(e)}〕"
             break
         if report["quote"]:
             sure = p
@@ -889,16 +889,18 @@ def already(reason: str) -> bool:
 
 def judge(ask: Ask, reqs: list[dict], steps: list[dict], proof: dict[str, dict], when: Sequence[int] = ()) -> dict:
     """本机模型不带工具逐条判 reqs（就地写上），程序一条一条查，能用的就定了，不能用的那几条告诉它哪里不对、只重答那几条。when：他说每一句以前做到了第几步。
-    返回 {prompt, tries, errors}，errors 是每次不能用的原因；最后还不能用的那几条记成看不出，返回里多一个 failed。连不上是 ModelUnavailable。"""
+    返回 {prompt, tries, errors}，errors 是每次不能用的原因；最后还不能用的那几条记成看不出，返回里多一个 failed：是哪一种没查成（cause）。连不上是 ModelUnavailable，不收这一问是 Rejected。"""
     now_ = max((o for o in proof if o[0] == "a"), key=lambda o: int(o[1:]), default="")          # 它打算说的那段
     prompt = JUDGE.format(needs="\n".join(f"{r['id']}：{r['text']}" + f"（用户第 {r['said']} 句要的）" * (r["said"] > 1) for r in reqs), steps=steps_text(steps, when), proof=pick([r["text"] for r in reqs], proof))
     by_n, errors, left, ask_now = {s["n"]: s for s in steps}, [], [*reqs], prompt
     for n in range(1, TRIES + 1):
-        bad = {}
+        bad, last = {}, BadAnswer("判的不能用")
         try:
             ans = ask(ask_now, 4096, JUDGE_SCHEMA)["requirements"]
-        except BadAnswer:
-            bad = {r["id"]: ["回答不是一个 JSON 对象"] for r in left}
+        except Rejected:
+            raise
+        except BadAnswer as e:
+            bad, last = {r["id"]: ["回答不是一个 JSON 对象"] for r in left}, e
         for r in left if not bad else []:
             mine = [x for x in ans if x["requirement_id"] == r["id"]]
             if why := wrong(mine[0], r, by_n, proof, when) if len(mine) == 1 else [f"{r['id']} 判了不止一次" if mine else f"少了 {r['id']}"]:
@@ -915,12 +917,27 @@ def judge(ask: Ask, reqs: list[dict], steps: list[dict], proof: dict[str, dict],
         errors.append([*dict.fromkeys(w for why in bad.values() for w in why)])
         ask_now = f"{prompt}\n\n你第 {n} 次的回答里，这几条不能用：\n" + "\n".join(f"- {x}" for x in errors[-1]) + f"\n只重答 {'、'.join(r['id'] for r in left)}，别的不用再写。还是只输出一个 JSON。"
     skip(left, "没查成")
-    return {"prompt": JUDGE_VERSION, "tries": TRIES, "errors": errors, "failed": True}
+    return {"prompt": JUDGE_VERSION, "tries": TRIES, "errors": errors, "failed": cause(last)}
+
+
+TOO_LONG = re.compile(r"exceeds the context", re.I)          # 本机模型服务不收太长的一问时写的话
+
+
+def cause(e: ModelError) -> str:
+    """本机模型没问成是哪一种，写给他看的半句。"""
+    under = e.__cause__
+    if isinstance(e, Rejected):
+        return "要看的东西太长，家里那台电脑上的模型不收" if TOO_LONG.search(e.answer or "") else f"家里那台电脑上的模型不收这一问（{e}）"
+    if isinstance(e, BadAnswer):
+        return "家里那台电脑上的模型答到一半就断了" if isinstance(under, ValueError) else "家里那台电脑上的模型答了，答得不能用"
+    if isinstance(under, httpx.ReadTimeout):
+        return "家里那台电脑一直没回话"
+    return "家里那台电脑连不上" if isinstance(under, httpx.HTTPError) else f"家里那台电脑上的模型出错了（{e}）"
 
 
 def plain(error: str) -> str:
-    """本机模型没问成，写给他看的一句。"""
-    return "家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句" if error.startswith(OFF) else "家里那台电脑上的模型答得不对，这次没查成，你自己看一眼"
+    """没查成，写给他看的一句。error：是哪一种（cause），后面跟着的断在程序哪一行不写。"""
+    return f"{error.split('〔')[0]}，这次没查成：你自己看一眼，要再查就说一句"
 
 
 def conclude(reqs: list[dict], why: list[str], hold: Sequence[str] = ()) -> dict:
@@ -1012,16 +1029,16 @@ def back(v: dict, said: dict, last: bool, say: str) -> str:
     out = [{DONE: "查过了：办完了。", UNDONE: "查过了：没办完。", LOOK: "查过了：说不准办完没有。", WAIT: "查过了：填好了，只差交。用户叫你先别交，现在不要交，等他说。"}.get(v["verdict"], "查过了：用户没有要办的事。")]
     out += [f"- {head}：{r['text']}（{plainly(r['reason'])}）" for head, rs in (("没办到", unmet), ("看不出", unknown)) for r in rs] * (v["verdict"] != WAIT) + [f"- {plainly(x)}" for x in v["why"]]
     out += (["你打算说的话里，这几句没找到依据："] + [f"- 「{x['claim']}」：{x['why']}" + "。先 find 找一遍，或者改说「没看到」" * (x["why"] == UNREAD) for x in loose]) if loose else []
-    out += [f"这段话有没有依据没查成（本机模型{'没回话' if said['error'].startswith(OFF) else '答得不对'}）：没把握的不要说死。"] if said["error"] else []
+    out += [f"这段话有没有依据没查成（{said['error'].split('〔')[0]}）：没把握的不要说死。"] if said["error"] else []
     out += ["还在跑的命令，先用 output 等它跑完，再来 check。"] * any(RUNNING in x for x in v["why"])
-    if any(e.startswith(OFF) for es in (v["judge"] or {}).get("errors", []) for e in es) or any(x == plain(OFF) for x in v["why"]):
-        out.append("本机模型没回话，没查完。不用再来 check：照实告诉用户做了什么、这次没查成，停下来。")
+    if v["failed"]:
+        out.append("没查成，不是没办到，也不是办到了。" + "这一轮不再查：" * last + "隔一会儿再来 check 一次；还是这样，就" * (not last) + "照实告诉用户做了什么、为什么没查成，停下来。")
     elif not loose and v["verdict"] in (DONE, WAIT, None):
         out.append("把这段话照原样说给用户，不要加没查过的。")
     elif his_turn(v, say):
         out.append("上面那几句改好，不要加别的，" * bool(loose) + "把这段话照原样说给用户，等他答。"[4 * bool(loose):] + "他答了再接着做；现在不用再做，也不用再来 check。")
     elif last:
-        out.append(f"这一轮查了 {MOST} 次了，不再查。照上面的把那段话改好说给用户：没办到的照实说没办到，看不出的说不知道。然后停下来。")
+        out.append(f"连着查了 {MOST} 次都没多办到一条，这一轮不再查。照上面的把那段话改好说给用户：没办到的照实说没办到，看不出的说不知道。然后停下来。")
     else:
         out.append("没做的去做完，再来 check。做了的，说清是哪一步、在哪看得到。已经交过、发过、付过的不要再来一次。只有用户能办的，写清楚要他做什么。都改好了，把那段话说给用户。")
     return "\n".join(out)

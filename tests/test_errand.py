@@ -90,10 +90,11 @@ def grounds(text: str, **more) -> dict:
 
 class Model(BaseHTTPRequestHandler):
     """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503（写的是几个字，只有带着这几个字的那一问回 503）；slow 是几秒以后才回。
-    prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
+    prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。refused：回 400，写的是这几个字；cut：收下了，一个字没回就断开；busy：/v1/status 里在排队的有几个。"""
     prompts: list[str] = []
     formats: list[dict] = []
     down = False
+    refused, cut, busy = "", False, 0
     slow = 0
     answer = None
     press: dict = {}
@@ -121,6 +122,15 @@ class Model(BaseHTTPRequestHandler):
             return {"claims": [{"s": int(n), "claim": x, "kind": "plan", "step": 0, "evidence": "", "quote": "", "against": "", "names": [], "rule": ""} for n, x in re.findall(r"^(\d+)\. (.+)$", text.split("助手说的：\n")[1].split("\n\n助手做过的")[0], re.M)]}
         return {"form": "yes", "form_said": re.search(r"^1\. (.+)", text, re.M)[1], "submit": "now", "submit_said": "", "needs": []} if "拆成几条要求" in text else {"quote": "", "about": "", "todo": "", "left": "nothing"} if "- quote：" in text else {"requirements": []}
 
+    def do_GET(self) -> None:
+        if self.path != "/v1/status":
+            return self.send_error(404)
+        out = json.dumps({"loaded": True, "model": "编的本机模型", "loading": False, "swap": None, "activity": {"in_flight": 1}, "concurrency": {"queued": Model.busy}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         text = body["messages"][0]["content"][-1]["text"]
@@ -133,8 +143,10 @@ class Model(BaseHTTPRequestHandler):
             Model.formats.append(body["response_format"])
             ans = (Model.answer or Model.plain)(text)
         time.sleep(Model.slow)
-        out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
-        self.send_response(503 if Model.down is True or Model.down and Model.down in text else 200)
+        if Model.cut:
+            return
+        out = json.dumps({"error": {"message": Model.refused}} if Model.refused else {"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
+        self.send_response(400 if Model.refused else 503 if Model.down is True or Model.down and Model.down in text else 200)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -149,7 +161,7 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, 0, None, {}, {}, None, "", ""
+    Model.prompts, Model.formats, Model.down, Model.refused, Model.cut, Model.busy, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, "", False, 0, 0, None, {}, {}, None, "", ""
     return server
 
 
@@ -172,7 +184,7 @@ def inbox():
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
     Inbox.got, Inbox.facts, Inbox.down, Inbox.bad, Inbox.erased, Inbox.go = [], [], False, False, False, None
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, 0, None, {}, {}, None, "", ""
+    Model.prompts, Model.formats, Model.down, Model.refused, Model.cut, Model.busy, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, "", False, 0, 0, None, {}, {}, None, "", ""
 
 
 class Run:

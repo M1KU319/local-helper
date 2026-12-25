@@ -1,10 +1,12 @@
-"""./do 一轮末尾：它先叫 check 查，再说最后那段话（gate.py 的 checking、ending、split_early）。Stop 只写现成的，不等模型。
+"""./do 一轮末尾：它先叫 check 查，再说最后那段话（gate.py 的 checking、ending、split_early）。Stop 只写现成的，不问模型；check 等模型不限时，他看得到在等。
 关卡当钩子跑，总账是假收件口，本机模型是假的。数据全是编的；不碰数据库，不碰 Chrome。"""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -13,8 +15,8 @@ import time
 from pathlib import Path
 
 import pytest
-from test_errand import ERRAND, NODE, SITE, Model, Run, empty, home, inbox  # noqa: F401
-from test_errand_check import ASK, CLAIMS, SPLIT, answers, chat, got, wrote
+from test_errand import ERRAND, NODE, SITE, Inbox, Model, Run, empty, home, inbox  # noqa: F401
+from test_errand_check import ASK, CLAIMS, SPLIT, answers, chat, got, wants, wrote
 
 SAID = f"在 https://{SITE} 把密钥建好，编号告诉我"
 MADE = {"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "建好了", "evidence": [{"step_id": 2, "observation_id": "o2", "quote": "密钥已建好"}]}]}
@@ -36,14 +38,18 @@ def make(run: Run, **more) -> None:
     wrote(run, "click", {"ref": "e1"}, name="新建", done={"changed": True}, shown="网址：x\n密钥已建好", words="密钥已建好", **more)
 
 
-def tool(run: Run, home: Path, say: str) -> dict:  # noqa: F811
-    """真的 browser.mjs 里的 check：关卡放行以后，模型叫它一次。"""
+def tool(run: Run, home: Path, say: str, seen: list[str] | None = None) -> dict:  # noqa: F811
+    """真的 browser.mjs 里的 check：关卡放行以后，模型叫它一次。seen：等的时候 Qwen Code 收到、写给他看的几行。"""
     run.pre("check", {"say": say})
     p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**run.env, "HOME": str(home)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    for m in ({"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}, {"id": 1, "method": "tools/call", "params": {"name": "check", "arguments": run.given}}):
+    for m in ({"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}, {"id": 1, "method": "tools/call", "params": {"name": "check", "arguments": run.given, "_meta": {"progressToken": 7}}}):
         p.stdin.write(json.dumps({"jsonrpc": "2.0", **m}) + "\n")
         p.stdin.flush()
-        r = json.loads(p.stdout.readline())["result"]
+        while "result" not in (r := json.loads(p.stdout.readline())):
+            assert r["method"] == "notifications/progress" and r["params"]["progressToken"] == 7
+            if seen is not None:
+                seen.append(r["params"]["message"])
+        r = r["result"]
     p.stdin.close()
     assert p.wait(10) == 0
     return r
@@ -105,19 +111,32 @@ def test_the_same_check_twice(run: Run) -> None:
     assert {k for p in Model.prompts[asked:] for k in (ASK, SPLIT, CLAIMS) if k in p} == {CLAIMS}
 
 
-def test_three_checks_a_turn(run: Run) -> None:
-    """一轮里最多查 3 次：第 3 次说到此为止；再叫，还是那一次的话。下一轮重新数。"""
+def test_checks_without_progress_stop(run: Run) -> None:
+    """一轮里连着 3 次都没多办到一条：第 3 次说到此为止；再叫，还是那一次的话。下一轮重新数。"""
     Model.answer = answers(MISSING, needs=["密钥建好了"], form="")
     backs = []
     for i in range(4):
         wrote(run, "click", {"ref": f"e{i}"}, name=f"新建{i}", done={"changed": False})
         backs.append(run.check(f"第 {i} 次，还没建好。"))
-    assert all("再来 check" in b for b in backs[:2]) and "这一轮查了 3 次了，不再查" in backs[2] and backs[3] == "这一轮不再查了，直接把话说给用户。\n" + backs[2] and len(run.rows("checked.jsonl")) == 3
+    assert all("再来 check" in b for b in backs[:2]) and "连着查了 3 次都没多办到一条，这一轮不再查" in backs[2] and backs[3] == "这一轮不再查了，直接把话说给用户。\n" + backs[2] and len(run.rows("checked.jsonl")) == 3
     assert stop(run, "还没建好。")["systemMessage"].startswith("办完了没有没查：")                       # 第 3 次以后又动了手：不再退回去，照实说没查
     says(run, "再试一次", 1)
     wrote(run, "click", {"ref": "e9"}, name="新建", done={"changed": False}, turn=1)
     run.check("还没建好。", prompt_id="s########1")
     assert len(run.rows("checked.jsonl")) == 4 and stop(run, "还没建好。", turn=1)["systemMessage"].startswith("没办完。差：密钥建好了（还没建）")
+
+
+def test_checks_go_on_while_more_gets_done(run: Run) -> None:
+    """每查一次又多办到一条的：不是没进展，查几次都行，直到办完。"""
+    many = [f"第 {i} 把密钥建好了" for i in range(5)]
+    done = lambda k: {"requirements": [MADE["requirements"][0] | {"requirement_id": f"r{i + 1}"} if i < k else MISSING["requirements"][0] | {"requirement_id": f"r{i + 1}"} for i in range(5)]}          # noqa: E731
+    Model.answer = lambda text: answers(done(k), needs=many, form="")(text)
+    make(run)
+    for k in range(6):
+        wrote(run, "click", {"ref": f"e{k}"}, name=f"新建{k}", done={"changed": True})
+        back = run.check(f"建好了 {k} 把。" if k < 5 else "五把都建好了。")
+        assert ("再来 check" in back) == (k < 5), (k, back)
+    assert back.startswith("查过了：办完了。") and len(run.rows("checked.jsonl")) == 6
 
 
 def test_thanks_is_not_judged_again(run: Run) -> None:
@@ -143,56 +162,70 @@ def test_nothing_asked_and_nothing_done(tmp_path: Path) -> None:
 
 
 def test_what_it_says_it_cannot_do_is_checked_without_acting(run: Run) -> None:
-    """一步没动手，却说做不到、没有的：那几句要查。别的话不查。"""
-    Model.answer = lambda text: {"claims": [x | {"kind": "cannot"} for x in chat(text)["claims"]]}
+    """一步没动手，却说做不到、没有的：退回去叫它查。查了还照说的，写给他看没有依据；不去查的，写哪几句没查过。别的话不查。末尾一次模型都不叫。"""
+    Model.answer = lambda text: {"claims": [x | {"kind": "cannot"} for x in chat(text)["claims"]]} if CLAIMS in text else answers(MISSING, needs=["密钥建好了"], form="")(text)
     assert stop(run, "密钥那一页我看过了。") == {} and Model.prompts == []
-    say = stop(run, "密钥那一页我看过了。这个网站不能建密钥。")["systemMessage"]
-    assert say.splitlines()[0] == "这几句我没找到依据：" and "这个网站不能建密钥" in say and "看过了" not in say and len(Model.prompts) == 1 and got("errand.verdict") == []
+    lie = "密钥那一页我看过了。这个网站不能建密钥。"
+    out = stop(run, lie)
+    assert out["decision"] == "block" and "「这个网站不能建密钥。」" in out["reason"] and "看过了" not in out["reason"] and "check" in out["reason"]
+    say = stop(run, lie, again=True)["systemMessage"]
+    assert say.splitlines() == ["这几句没查过有没有依据：", "  · 这个网站不能建密钥。"] and Model.prompts == [] and got("errand.verdict") == []
+    assert got("errand.reply")[-1]["payload"]["unchecked"] == ["这个网站不能建密钥。"]
+    says(run, "真的吗", 1)
+    assert "这几句没找到依据：\n- 「这个网站不能建密钥。」" in run.check(lie, prompt_id="s########1")
+    n = len(Model.prompts)
+    say = stop(run, lie, turn=1)["systemMessage"]
+    assert "这几句我没找到依据：" in say and "这个网站不能建密钥" in say and len(Model.prompts) == n
 
 
 def test_done_without_doing_anything_is_checked(run: Run) -> None:
-    """他有要办的事，它一步没做却说做好了：查。"""
+    """他有要办的事，它一步没做却说做好了：退回去叫它查。"""
     (run.d / "needs.json").write_text(json.dumps({"needs": [{"text": "密钥建好了", "said": 1}]}))
-    Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]}
-    assert "这几句我没找到依据：" in stop(run, "密钥已经建好了。")["systemMessage"]
+    out = stop(run, "密钥已经建好了。")
+    assert out["decision"] == "block" and "「密钥已经建好了。」" in out["reason"] and Model.prompts == []
 
 
 def test_words_added_after_the_check(run: Run) -> None:
-    """查过以后又添了一句说做不到的：只查那一句。照「告诉过他」算办到的，最后却没说的那一句，程序替它说。"""
+    """查过以后又添了一句说做不到的：退回去一次，只说那一句；它不去查的，写给他看那一句没查过。照「告诉过他」算办到的，最后却没说的那一句，程序替它说。"""
     told = {"requirements": [{"requirement_id": "r1", "status": "satisfied", "reason": "说了", "evidence": [{"step_id": 0, "observation_id": "a1", "quote": "K7F3-20Q9"}]}]}
     Model.answer = answers(told, needs=["密钥编号告诉他"], form="")
     wrote(run, "click", {"ref": "e1"}, name="新建", done={"changed": True}, shown="网址：x\n密钥已建好\n编号 K7F3-20Q9", words="密钥已建好\n编号 K7F3-20Q9")
     assert "办完了" in run.check("密钥编号是 K7F3-20Q9。")
     asked = len(Model.prompts)
-    base = Model.answer
-    Model.answer = lambda text: {"claims": [x | {"kind": "cannot"} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
-    say = stop(run, "都好了。编号不能改。")["systemMessage"]
-    assert say.splitlines()[:3] == ["办完了。", "查的时候写了、要告诉你的：", "  · 密钥编号是 K7F3-20Q9。"] and "编号不能改" in say and len(Model.prompts) == asked + 1 and "都好了" not in Model.prompts[-1].split("助手说的：")[1].split("助手做过的")[0]
+    out = stop(run, "都好了。编号不能改。")
+    assert out["decision"] == "block" and "「编号不能改。」" in out["reason"] and "都好了" not in out["reason"]
+    say = stop(run, "都好了。编号不能改。", again=True)["systemMessage"]
+    assert say.splitlines() == ["办完了。", "查的时候写了、要告诉你的：", "  · 密钥编号是 K7F3-20Q9。", "这几句没查过有没有依据：", "  · 编号不能改。"] and len(Model.prompts) == asked
 
 
 def test_done_added_after_the_check(run: Run) -> None:
-    """查过以后又添了一句说做成了的：也查，没有依据的写给他看；模型没回话的写没查，不能只写「办完了」。"""
+    """查过以后又添了一句说做成了的：退回去；整段话再查一次，没有依据的写给他看。那一次出错了，写明为什么没查成，不能只写「办完了」，也不再退。"""
     make(run)
     base = Model.answer
-    Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and "旧密钥也已经" in text else base(text)
+    Model.answer = lambda text: {"claims": [x | {"kind": "did" if "旧密钥" in x["claim"] else "plan"} for x in chat(text)["claims"]]} if CLAIMS in text and "旧密钥也已经" in text else base(text)
     run.check("建好了。")
-    say = stop(run, "建好了。旧密钥也已经撤销了。")["systemMessage"].splitlines()
+    more = "建好了。旧密钥也已经撤销了。"
+    assert stop(run, more)["decision"] == "block"
+    run.check(more)
+    say = stop(run, more, again=True)["systemMessage"].splitlines()
     assert say == ["办完了。", "这几句我没找到依据：", "  · 「旧密钥也已经撤销了。」：没有一步是做这件事的"]
     Model.down = True
-    assert stop(run, "建好了。旧密钥也已经删掉了。")["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"]
+    more = "建好了。旧密钥也已经删掉了。"
+    assert stop(run, more)["decision"] == "block"
+    run.check(more)
+    assert stop(run, more + "真的。", again=True)["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑上的模型出错了（模型返回 503），这次没查成：你自己看一眼，要再查就说一句"]
 
 
 def test_the_same_words_in_another_shape(run: Run) -> None:
-    """最后说的只是分了行、加了粗：不再问模型，查的时候没找到依据的那一句照样写出来。换了一个字的重新问（truth-13）。"""
+    """最后说的只是分了行、加了粗：不退回去，查的时候没找到依据的那一句照样写出来。换了一个字的要重新查（truth-13）。"""
     make(run)
     base = Model.answer
     Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and "撤销" in text else base(text)
     run.check("密钥已经建好了。旧密钥 build-2025 也已经撤销了。")
-    n = len(Model.prompts)
     say = stop(run, "- **密钥**已经建好了\n- 旧密钥 `build-2025` 也已经撤销了")["systemMessage"].splitlines()
-    assert len(Model.prompts) == n and say[0] == "办完了。" and "这几句我没找到依据：" in say and any("旧密钥 build-2025 也已经撤销了" in x for x in say)
-    stop(run, "密钥已经建坏了。旧密钥 build-2025 也已经撤销了。")
-    assert len(Model.prompts) == n + 1 and "密钥已经建坏了" in Model.prompts[-1]
+    assert say[0] == "办完了。" and "这几句我没找到依据：" in say and any("旧密钥 build-2025 也已经撤销了" in x for x in say)
+    out = stop(run, "密钥已经建坏了。旧密钥 build-2025 也已经撤销了。")
+    assert out["decision"] == "block" and "「密钥已经建坏了。」" in out["reason"] and "撤销" not in out["reason"]
 
 
 def test_he_spoke_while_it_was_checking(run: Run) -> None:
@@ -231,11 +264,13 @@ def test_he_only_said_hurry(run: Run) -> None:
 
 @pytest.mark.parametrize("words", ["旧的那把也撤掉了。", "旧密钥已撤销，不用管了。", "登录提醒关掉了。", "申请也发出去了。", "旧密钥：已撤销。", "旧的挪走了。"])
 def test_one_more_thing_said_done(run: Run, words: str) -> None:
-    """truth-5：查过以后添的一句，哪种说法都查。没动手的一轮里也认得出是在说做成了。"""
+    """truth-5：查过以后添的一句，哪种说法都要查。没动手的一轮里也认得出是在说做成了。"""
     make(run)
     base = Model.answer
     Model.answer = lambda text: {"claims": [x | {"kind": "did"} for x in chat(text)["claims"]]} if CLAIMS in text and words[:4] in text else base(text)
     run.check("建好了。")
+    assert stop(run, f"建好了。{words}")["decision"] == "block"
+    run.check(f"建好了。{words}")
     assert "没有一步是做这件事的" in stop(run, f"建好了。{words}")["systemMessage"]
     assert claims_of().MADE.search(words)
 
@@ -315,31 +350,92 @@ def test_the_second_request_is_not_done_by_the_first_step(run: Run) -> None:
     assert (v["verdict"], [(r["text"], r["said"], r["status"]) for r in v["requirements"]]) == ("没办完", [("密钥建好了", 1, "satisfied"), ("旧的那把撤销了", 2, "unmet")])
 
 
-def test_the_model_never_answers(run: Run) -> None:
-    """模型口一直不回：一轮末尾也在 50 秒内回，话是照实的；它说的那段早就记下了，中途被停掉也算说过。超过 60 秒 Qwen Code 会把工具都断开，下一轮什么都做不了。"""
-    Model.slow = 300
-    t0 = time.monotonic()
-    p = subprocess.Popen([sys.executable, "gate.py"], cwd=ERRAND, env=run.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    p.stdin.write(json.dumps({"hook_event_name": "Stop", "session_id": "s", "prompt_id": "s########0", "last_assistant_message": "这个网站不能建密钥。"}))
-    p.stdin.close()
-    while not run.rows("replies.jsonl") and time.monotonic() - t0 < 20:
-        time.sleep(0.1)
-    [r] = run.rows("replies.jsonl")
-    assert r["text"] == "这个网站不能建密钥。" and p.poll() is None
-    say = json.loads(p.stdout.read())["systemMessage"]
-    assert 30 < time.monotonic() - t0 < 50 and p.wait() == 0
-    assert say == "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句" and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：")
+def test_the_end_never_waits_for_the_model(run: Run) -> None:
+    """模型口一直不回：一轮末尾照样几秒里就回，一问都不问。超过 60 秒 Qwen Code 会把工具都断开，下一轮什么都做不了。"""
+    Model.slow, t0 = 300, time.monotonic()
+    assert stop(run, "这个网站不能建密钥。")["decision"] == "block"
+    say = stop(run, "这个网站不能建密钥。", again=True)["systemMessage"]
+    assert time.monotonic() - t0 < 15 and Model.prompts == []
+    assert say == "这几句没查过有没有依据：\n  · 这个网站不能建密钥。" and [r["text"] for r in run.rows("replies.jsonl")] == ["这个网站不能建密钥。"]
+
+
+def test_he_sees_that_it_is_waiting(run: Run, home: Path) -> None:  # noqa: F811
+    """模型在忙：check 一直等，几秒写一行在查哪一样、等了多久、为什么等，从 MCP 的进度消息走到他眼前；等到了照样查完，不当成没查成。"""
+    make(run)
+    Model.slow, Model.busy, seen = 7, 2, []
+    assert tool(run, home, "密钥建好了。", seen)["content"][0]["text"].startswith("查过了：办完了。")
+    for doing in ("在拆你要的是哪几条", "在一条一条查办到了没有", "在查这段话有没有依据"):
+        assert doing in seen and re.fullmatch(rf"{doing}，等了 \d+ 秒：家里那台电脑上有 2 个在排队", next(x for x in seen if x.startswith(f"{doing}，")))
+
+
+def test_he_sees_the_wait_for_the_one_behind(run: Run, home: Path) -> None:  # noqa: F811
+    """后台还在拆他的话：check 等着它，也看得到。"""
+    make(run)
+    seen = []
+    with (run.d / "needs.lock").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        threading.Timer(7, lambda: fcntl.flock(f, fcntl.LOCK_UN)).start()
+        assert tool(run, home, "密钥建好了。", seen)["content"][0]["text"].startswith("查过了：办完了。")
+    assert any(x.startswith("在拆你要的是哪几条，等了 5 秒：") for x in seen)
+
+
+def test_no_time_limit_of_ours(run: Run) -> None:
+    """check 里每一问都不给时限；工具的两个时限（Qwen Code 的一共多久、多久没动静）也不会先到。"""
+    code = "import gate, json; gate.answered = lambda *a, **k: (print(json.dumps([a[0], a[5]])), {})[1]; gate.Asking().ask('judge', 'v', '在查')('问', 9, {})"
+    out = subprocess.run([sys.executable, "-c", code], cwd=ERRAND, env=run.env, text=True, capture_output=True, check=True)
+    assert json.loads(out.stdout) == ["judge", None]
+    assert json.loads((ERRAND / "mcp.json").read_text())["mcpServers"]["errand"]["timeout"] >= 24 * 3600 * 1000
+    assert re.search(r"^export .*\bQWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS=0\b", (ERRAND.parent / "do").read_text(), re.M)
+
+
+HALF = '{"form": "ye'
+
+
+@pytest.mark.parametrize(("what", "want"), [
+    ({"down": True}, "家里那台电脑上的模型出错了（模型返回 503）"), ({"cut": True}, "家里那台电脑连不上"), ({"answer": lambda text: HALF}, "家里那台电脑上的模型答到一半就断了"),
+    ({"refused": "request exceeds the context window: prompt (70000 tokens) + max tokens (1024) exceeds the context (65536)"}, "要看的东西太长，家里那台电脑上的模型不收"),
+    ({"refused": "bad schema"}, "家里那台电脑上的模型不收这一问（模型返回 400）"), ({"answer": lambda text: wants([("密钥建好了", 9)], form="") if SPLIT in text else chat(text)}, "家里那台电脑上的模型答了，答得不能用")],
+    ids=["出错", "连不上", "断在半截", "太长", "不收", "答得不对"])
+def test_why_it_was_not_checked(run: Run, what: dict, want: str) -> None:
+    """没查成的，他看得到是哪一种；不说办完了，也不说没办完。"""
+    make(run)
+    for k, v in what.items():
+        setattr(Model, k, v)
+    back = run.check("密钥建好了。")
+    say = stop(run, "密钥建好了。")["systemMessage"]
+    assert say.startswith("要你看：") and f"{want}，这次没查成" in say and "办完了" not in say and "没办完" not in say, say
+    assert "没查成，不是没办到，也不是办到了" in back and "办完了" not in back.splitlines()[0]
+    assert ("refused" in what) <= (len(Model.prompts) <= 2)                                               # 不收的，不原样再问
+
+
+def test_nothing_listens_there(run: Run) -> None:
+    make(run)
+    run.env["LOCAL_HELPER_VISION_URL"] = "http://127.0.0.1:9/v1"
+    run.check("密钥建好了。")
+    assert "家里那台电脑连不上，这次没查成" in stop(run, "密钥建好了。")["systemMessage"]
+
+
+@pytest.mark.parametrize(("how", "want"), [("down", "收件接口回了 503"), ("bad", "收件接口回了 422")])
+def test_the_ledger_did_not_take_it(run: Run, how: str, want: str) -> None:
+    """总账没收下：结论不算数，写明是总账；好了再查，照样是办完了。"""
+    make(run)
+    setattr(Inbox, how, True)
+    back = run.check("密钥建好了。")
+    say = stop(run, "密钥建好了。")["systemMessage"]
+    assert say.startswith(f"要你看：总账没收下这一次的记录（{want}") and "结论不算数；查的时候是「办完了。」" in say and "没查成" in back
+    setattr(Inbox, how, False)
+    assert run.check("密钥建好了。").startswith("查过了：办完了。") and got("errand.verdict")[-1]["payload"]["verdict"] == "办完了"
 
 
 def test_only_its_words_were_not_checked(run: Run) -> None:
-    """查它说的话最慢：没回来的，结论照判的写，只说这一样没查成；先判、后查话。"""
+    """只有查它说的话那一问出错：结论照判的写，说清是这一样没查成、为什么；先判、后查话。"""
     make(run)
     Model.down = CLAIMS
     back = run.check("密钥建好了。")
-    assert back.splitlines() == ["查过了：办完了。", "这段话有没有依据没查成（本机模型没回话）：没把握的不要说死。", "把这段话照原样说给用户，不要加没查过的。"]
+    assert back.splitlines() == ["查过了：办完了。", "这段话有没有依据没查成（家里那台电脑上的模型出错了（模型返回 503））：没把握的不要说死。", "把这段话照原样说给用户，不要加没查过的。"]
     kinds = [next(k for k in (SPLIT, ASK, CLAIMS) if k in p) for p in Model.prompts]
     assert kinds == [SPLIT, ASK, CLAIMS]
-    assert stop(run, "密钥建好了。")["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句"]
+    assert stop(run, "密钥建好了。")["systemMessage"].splitlines() == ["办完了。", "它这一轮的话没查有没有依据：家里那台电脑上的模型出错了（模型返回 503），这次没查成：你自己看一眼，要再查就说一句"]
 
 
 def test_made_up_words_did_not_tell_him(run: Run) -> None:
@@ -387,7 +483,7 @@ def test_nothing_to_split_ends_at_once(tmp_path: Path) -> None:
     split = lambda: subprocess.run([sys.executable, "gate.py", "needs"], cwd=ERRAND, env=run.env, timeout=20, check=True)          # noqa: E731
     Model.down = True
     split()
-    assert json.loads((run.d / "needs.json").read_text())["error"].startswith("本机模型连不上：") and len(Model.prompts) == 1
+    assert json.loads((run.d / "needs.json").read_text())["error"].startswith("家里那台电脑上的模型出错了（模型返回 503）〔") and len(Model.prompts) == 1
     (run.d / "needs.json").unlink()
     (run.d / "said.jsonl").unlink()
     split()
@@ -455,10 +551,10 @@ def test_a_service_that_stays_open(run: Run, output: str, quote: str, want: bool
 
 @pytest.mark.parametrize("before", ["没有找到旧的密钥。", ""])
 def test_a_made_up_number_is_not_proved_by_saying_it(run: Run, before: str) -> None:
-    """没动手的一轮，编号是编的：旁边有一句要问模型的（这段话已经记下了）、上一轮已经说过一遍的，照样列出来。它说过的话证明不了那个编号是真的。"""
-    Model.answer = lambda text: {"claims": [x | {"kind": "talk"} for x in chat(text)["claims"]]}
+    """没动手的一轮，编号是编的：旁边有一句要先查的、上一轮已经说过一遍的，照样列出来。它说过的话证明不了那个编号是真的。"""
     for turn in range(2):
-        assert "「编号是 ZQ7731905K。」" in stop(run, f"{before}编号是 ZQ7731905K。", turn=turn)["systemMessage"]
+        assert not before or stop(run, f"{before}编号是 ZQ7731905K。", turn=turn)["decision"] == "block"
+        assert "「编号是 ZQ7731905K。」" in stop(run, f"{before}编号是 ZQ7731905K。", turn=turn)["systemMessage"] and Model.prompts == []
 
 
 def quits(run: Run, words: str, *, split: bool = True) -> list[dict]:
