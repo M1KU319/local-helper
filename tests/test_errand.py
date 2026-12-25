@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from local_helper import ingest
+from local_helper.vision import Vision
 
 ROOT = Path(__file__).resolve().parent.parent
 ERRAND, QWEN = ROOT / "errand", Path.home() / ".qwen/browser-use/node_modules"
@@ -255,6 +256,16 @@ class Run:
         self.post("mcp__errand__fill", args, f"t{self.n}", f"「{i['label']}」现在是「{value}」")
         return say
 
+    def heard(self) -> list[dict]:
+        """他说过的每一句，照现在的样子（gate.heard）。"""
+        out = []
+        for r in self.rows("said.jsonl"):
+            if "of" in r:
+                out[r["of"] - 1] = {k: v for k, v in (out[r["of"] - 1] | r).items() if k not in ("of", "raw")}
+            else:
+                out.append(r)
+        return out
+
     def rows(self, name: str) -> list[dict]:
         return [json.loads(x) for x in (self.d / name).read_text().split("\n") if x] if (self.d / name).exists() else []
 
@@ -392,6 +403,19 @@ SITES = [      # 他说的话、要去的网站、要
 ]
 
 
+def inside(monkeypatch, d: Path) -> None:
+    """在这个进程里装的关卡，这一次的文件夹是 d。"""
+    import asking
+    import gate
+    for m in (gate, asking):
+        monkeypatch.setattr(m, "RUN", d)
+
+
+def straight(what: str, version: str, text: str, most: int, sch: dict, seconds: float, think: str = "none") -> dict:
+    """例子多的地方，问模型不另起进程（另起的见 test_errand_waits.py）。"""
+    return Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).ask([{"type": "text", "text": text}], most, schema=sch, think=think)[0]
+
+
 @pytest.fixture
 def gate(tmp_path: Path, monkeypatch):
     """不起进程，直接叫关卡：例子多。"""
@@ -399,7 +423,8 @@ def gate(tmp_path: Path, monkeypatch):
     monkeypatch.syspath_prepend(str(ERRAND))
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
     import gate
-    monkeypatch.setattr(gate, "RUN", tmp_path)
+    inside(monkeypatch, tmp_path)
+    monkeypatch.setattr(gate, "answered", straight)
 
     def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", then: str = "", asked: str = "", heads: list[str] = [], typed: str | None = None, links: list[str] = [], ai: list[str] = [], **state) -> tuple[str, str, dict]:
         """then：停下来以后他接着说的一句；asked：那次停下来，它最后说的话。typed：said 里他亲手打的那些，别的是贴进来的。links：看过的网页上的链接。state：state.json 里另外要写的。"""
@@ -601,7 +626,7 @@ def test_the_words_after_do_are_his(tmp_path: Path) -> None:
     run = Run(tmp_path)
     (tmp_path / "said.jsonl").unlink()
     run.hook("UserPromptSubmit", prompt=SAID)                                                       # ./do 后面跟的那句：没有 submitted_prompt，和 opening.txt 里的一样
-    assert [(r["text"], r["typed"]) for r in run.rows("said.jsonl")] == [(SAID, SAID)]
+    assert [(r["text"], r["typed"]) for r in run.heard()] == [(SAID, SAID)]
 
 
 def says(run: Run, words: str, turn: int) -> None:
@@ -875,11 +900,11 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
     alive = subprocess.Popen(["/bin/sh", tmp_path / "long/qwen"], stdin=subprocess.PIPE)
     idle, now = f"2026-12-20-101500-{alive.pid}", time.time()
     row = {"source": "mac:errand", "kind": "errand.said", "ext_id": "x/s1", "t_event_ms": DAY, "t_captured_ms": DAY, "payload": {"said": "编的"}}
-    for name, touched, files in (("没正常退出的", 2, ["ledger.jsonl"]), ("什么都没办的", 2, []), ("没送进去的", 0.1, ["ledger.jsonl", "over.json"]), ("开着没关的", 0.5, ["ledger.jsonl"]), (idle, 2, ["ledger.jsonl"]), ("没有记号的", 2, [])):
+    for name, touched, files in (("没正常退出的", 2, ["said.jsonl", "ledger.jsonl"]), ("什么都没办的", 2, []), ("没送进去的", 0.1, ["ledger.jsonl", "over.json"]), ("开着没关的", 0.5, ["ledger.jsonl"]), (idle, 2, ["ledger.jsonl"]), ("没有记号的", 2, [])):
         d = tmp_path / "data/errand" / name
         d.mkdir(parents=True)
         for f in ["opening.txt", *["id.txt"] * (name != "没有记号的"), *files]:
-            (d / f).write_text(json.dumps(row | {"ext_id": f"{name}/s1"}) + "\n" if f == "ledger.jsonl" else name if f == "id.txt" else "{}")
+            (d / f).write_text(json.dumps(row | {"ext_id": f"{name}/s1"} if f == "ledger.jsonl" else {"t_ms": DAY, "turn": 0, "text": "编的", "typed": "编的"}) + "\n" if f.endswith("l") else name if f == "id.txt" else "{}")
             os.utime(d / f, (now - touched * 86400,) * 2)
         os.utime(d, (now - 3 * 86400,) * 2)
     p = start(tmp_path, "填表")
@@ -1048,67 +1073,23 @@ def test_a_file_is_replaced_whole(gate, tmp_path: Path, monkeypatch) -> None:
     assert re.findall(r'RUN / [^)]*?json"\)\.write_text', text) == ['RUN / "over.json").write_text']      # over.json 只看有没有
 
 
-@pytest.mark.parametrize("half", [False, True], ids=["一个字没回", "回了半截"])
-def test_the_model_is_given_only_so_long(gate, monkeypatch, half: bool) -> None:
-    """钩子有自己的时限：到点就断开，算连不上，不是答得不对。"""
-    import gate as g
-    held = threading.Event()
-
-    class Slow(Model):
-        def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
-            if half:                                                 # 没写多长：断了线看着和写完了一样
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b'{"choices": [{"mess')
-                self.wfile.flush()
-            held.wait(20)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
-    t = time.monotonic()
-    with pytest.raises(g.ModelUnavailable, match="等了 0.5 秒"):
-        g.model()[0]("问", 9, {}, seconds=0.5)
-    assert time.monotonic() - t < 3
-    held.set()
-    server.shutdown()
-
-
-def test_the_same_question_is_asked_once(gate) -> None:
-    """同样的问题不问第二遍；提示词差一个字、版本变了，再问；没答上来的不记，下次还问。"""
-    import gate as g
-    ask = lambda text="问", version="v-1", what="press": g.answered(what, version, text, 9, {}, 5)          # noqa: E731
-    Model.down = True
-    with pytest.raises(g.ModelUnavailable):
-        ask()
-    Model.down, Model.answer = False, lambda text: "不是 JSON"
-    with pytest.raises(g.BadAnswer):
-        ask()
-    assert g.rows("judged.jsonl") == []
-    Model.answer = lambda text: {"n": len(Model.prompts)}
-    assert ask() == ask() == {"n": 3} and len(Model.prompts) == 3
-    assert [ask("问？"), ask(version="v-2"), ask(what="brake"), ask()] == [{"n": 4}, {"n": 5}, {"n": 6}, {"n": 3}]
-    assert [sorted(r) for r in g.rows("judged.jsonl")] == [["answer", "secs", "sha256", "version", "what"]] * 4
-
-
 def test_a_crash_is_said_out_loud(run: Run) -> None:
-    """钩子自己崩了：他说的那句告诉他没收到，他再说一遍以前什么都不做；一轮末尾告诉他没查成，不拿模型的话当结论。"""
+    """钩子自己崩了：他说的那句告诉他它没收到；记下了的照样算数，它再动手以前先看到。一轮末尾告诉他没查成，不拿模型的话当结论。"""
     whole = (run.d / "ledger.jsonl").read_text()
     (run.d / "ledger.jsonl").write_text(whole + "{\n")                     # 写坏了一行
     got = run.hook("UserPromptSubmit", prompt="先别交", submitted_prompt="先别交", prompt_id="s########1")
-    assert got["decision"] == "block" and "没记下来" in got["reason"] and "再说一遍" in got["reason"] and "先别交" not in got["reason"]
+    assert got["decision"] == "block" and "记下了" in got["reason"] and "还没收到" in got["reason"] and "先别交" not in got["reason"]
     say = run.hook("Stop")
     assert "decision" not in say and say["systemMessage"].startswith("要你看：") and "没查成" in say["systemMessage"]
     assert run.gate("PreToolUse", tool_name="mcp__errand__open", tool_input={"url": f"https://{SITE}/apply"}, tool_use_id="x").returncode == 1      # 别的钩子崩了：Qwen Code 拦下（onFailure）
     (run.d / "ledger.jsonl").write_text(whole)
     say, why = run.put("e1", "button", "下一步", form=POST).pre("click", {"ref": "e1"})
-    assert say == "deny" and "没记下来" in why and run.pre("look", {})[0] == "deny"
-    run.hook("UserPromptSubmit", prompt="先别交", submitted_prompt="先别交", prompt_id="s########1")
-    assert run.pre("click", {"ref": "e1"})[0] == "allow"
+    assert say == "deny" and "你还没看到" in why and "「先别交」" in why and run.pre("look", {})[0] == "allow"
+    assert run.pre("click", {"ref": "e1"})[0] == "allow" and "先别交" in Model.prompts[-1]
 
 
-def test_words_cut_off_while_being_recorded_are_not_heard(run: Run) -> None:
-    """记他的话的钩子到点了，被 Qwen Code 停掉：这一句模型没收到，和没记下来一样，他再说一遍以前什么都不做。"""
+def test_words_cut_off_while_being_recorded_still_count(run: Run) -> None:
+    """记他的话的钩子到点了，被 Qwen Code 停掉：这一句模型没收到，可是记下了。它再动手以前先看到这一句，判的时候这一句也在。"""
     Inbox.arrived, Inbox.go = threading.Semaphore(0), threading.Event()
     (run.d / "state.json").write_text(json.dumps(run.state))
     p = subprocess.Popen([sys.executable, "gate.py"], cwd=ERRAND, env=run.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -1122,16 +1103,17 @@ def test_words_cut_off_while_being_recorded_are_not_heard(run: Run) -> None:
         Inbox.go.set()
         Inbox.go = None
     say, why = run.pre("open", {"url": f"https://{SITE}/apply"})
-    assert say == "deny" and "没记下来" in why
-    run.hook("UserPromptSubmit", prompt="接着办", submitted_prompt="接着办", prompt_id="s########1")
-    assert run.pre("open", {"url": f"https://{SITE}/apply"})[0] == "allow"
+    assert say == "deny" and "「等等」" in why and "没记下来" not in why
+    Model.brake = {"he": "held", "quote": "等等"}
+    say, why = run.pre("open", {"url": f"https://{SITE}/apply"})
+    assert say == "deny" and "用户说了「等等」" in why
 
 
 def test_words_too_long_for_the_ledger_are_sent_back(run: Run) -> None:
     """他贴了一大段，总账一条放不下：这一段不收，说清楚；后面说的照样记，照样办。"""
     n = len(Inbox.got)
     out = run.hook("UserPromptSubmit", prompt=HUGE, submitted_prompt=HUGE, prompt_id="s########1")
-    assert out["decision"] == "block" and "太长" in out["reason"] and len(Inbox.got) == n and len(run.rows("said.jsonl")) == 1
+    assert out["decision"] == "block" and "太长" in out["reason"] and len(Inbox.got) == n and len(run.heard()) == 1
     assert run.pre("open", {"url": f"https://{SITE}/apply"}) == ("deny", "没做：用户刚说的一句没记下来，不知道他说了什么。什么都先别做，停下来请他再说一遍。")      # 那一大段里也许有「先别交」
     run.hook("UserPromptSubmit", prompt="职业是会计", submitted_prompt="职业是会计", prompt_id="s########1")
     assert last("s2")["said"] == "职业是会计" and run.put("e1", T, "职业").pre("fill", {"ref": "e1", "value": "会计", "basis": "said", "source": "职业是会计"})[0] == "allow"
@@ -1399,7 +1381,8 @@ def test_a_click_never_hangs(home: Path, tmp_path: Path, monkeypatch) -> None:
     threading.Thread(target=site.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{site.server_port}/"
     p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**os.environ, "HOME": str(home), "ERRAND_RUN": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    sys.modules.pop("gate", None)
+    for name in ("gate", "asking"):
+        sys.modules.pop(name, None)
     monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
     monkeypatch.syspath_prepend(str(ERRAND))
     import gate

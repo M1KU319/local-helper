@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_errand import ERRAND, POST, SITE, T, Inbox, Model, Run, empty, grounds, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
+from test_errand import ERRAND, POST, SITE, T, Inbox, Model, Run, empty, grounds, inbox, inside  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
 
 URL = f"https://{SITE}/apply"
 DAY = 1766448000000                                                 # 2025-12-23
@@ -1416,7 +1416,7 @@ def folder(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
     monkeypatch.syspath_prepend(str(ERRAND))
     import gate
-    monkeypatch.setattr(gate, "RUN", tmp_path)
+    inside(monkeypatch, tmp_path)
     return run, gate
 
 

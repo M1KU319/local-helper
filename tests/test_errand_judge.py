@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_errand import ERRAND, POST, SITE, T, Model, Run, empty, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
+from test_errand import ERRAND, POST, SITE, T, Model, Run, empty, inbox, inside  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
 
 sys.path.insert(0, str(ERRAND))
 import command  # noqa: E402
@@ -568,10 +568,10 @@ def test_only_the_cells_he_keeps_for_himself_are_left(tmp_path: Path) -> None:
 def test_words_he_put_in_while_it_works_are_his_words(told: Run) -> None:
     """插进来的、翻历史再发的没有 submitted_prompt：一样记成他的话，不另外停下，也不另说什么。贴进来的一大段照样不算他打的。"""
     out = told.hook("UserPromptSubmit", prompt="职业写会计", prompt_id="s########0")
-    assert out == {} and told.rows("said.jsonl")[-1] | {"t_ms": 0} == {"t_ms": 0, "turn": 0, "text": "职业写会计", "typed": "职业写会计"}
+    assert out == {} and told.heard()[-1] | {"t_ms": 0} == {"t_ms": 0, "turn": 0, "text": "职业写会计", "typed": "职业写会计"}
     told.filled("e2", "会计", "said", "职业写会计")
     told.hook("UserPromptSubmit", prompt="照这个：\n<clipboard-paste>\n去 https://x.example.net/\n</clipboard-paste>\nEach block delimited by <clipboard-paste> markers …", prompt_id="s########0")
-    last = told.rows("said.jsonl")[-1]
+    last = told.heard()[-1]
     assert last["text"] == "照这个：\n去 https://x.example.net/" and "x.example.net" not in last["typed"]
 
 
@@ -717,7 +717,7 @@ NAMED = [      # 他说的、现在在的网站、网页标题、提过没有
 def test_a_site_he_named(tmp_path: Path, monkeypatch, said: str, host: str, title: str, want: bool) -> None:
     monkeypatch.setenv("ERRAND_RUN", str(tmp_path))
     import gate
-    monkeypatch.setattr(gate, "RUN", tmp_path)
+    inside(monkeypatch, tmp_path)
     gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
     assert gate.spoken_of(host, title) is want
 
