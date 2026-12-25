@@ -1729,8 +1729,8 @@ class Entrance:
                 "reminder_id": reminder_id, "seen": consent.pack(seen), **({"rang_ms": rang} if rang else {}), **(extra or {})}, t), *also], since=since,
                 conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id)
         if push and not anytime:
-            lim = heartbeat.limits(self)
-            push = heartbeat.in_window(lim.window, self.now()) or not (lim.window_habit or reason == "job_failed")
+            lim = heartbeat.limits(self, self.now().date())
+            push = heartbeat.in_window(lim.window, self.now()) or not (lim.window_way.habit or reason == "job_failed")
         if push:
             self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send(
                 "proactive", conv, mid, banner_title(reason), summary, (reminder_id, rang) if rang else None)))

@@ -30,7 +30,7 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -92,17 +92,17 @@ def hours(s) -> tuple[int, int]:
 
 @dataclass
 class Limits:
-    """这一次心跳的时段和条数：（几点到几点，管着它的习惯），（每天几条，管着它的习惯）；没有习惯管着是默认的，习惯是 None。"""
+    """一天的时段和条数，各是照哪条习惯的（rules.Way；照默认的，habit 是 None）。"""
     window: tuple[int, int]
-    window_habit: dict | None
+    window_way: rules.Way
     daily: int
-    daily_habit: dict | None
+    daily_way: rules.Way
 
 
-def limits(app) -> Limits:
+def limits(app, day: date) -> Limits:
     with app.pool.connection() as conn:
         hs = memory.habits(conn)
-    return Limits(*rules.window(hs, hours(app.s)), *rules.daily(hs, DAILY))
+    return Limits(*rules.window(hs, hours(app.s), day), *rules.daily(hs, DAILY, day))
 
 
 def in_window(window: tuple[int, int], now: datetime) -> bool:
@@ -369,13 +369,13 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     app.sync_memory()
     if app.ctx.vision is not None:
         app.fill_memory()                              # 时段、每天几条照习惯定：刚写的习惯要先认出来
-    lim = limits(app)
+    lim = limits(app, now.date())
     if not force and not in_window(lim.window, now):
         return None
     t0 = time.monotonic()
     out = {"trigger": "command" if force else "timer", "at": now.isoformat(),
-           "limits": {"hours": list(lim.window), "hours_habit": lim.window_habit and lim.window_habit["id"],
-                      "daily": lim.daily, "daily_habit": lim.daily_habit and lim.daily_habit["id"]},
+           "limits": {"hours": list(lim.window), "hours_habit": lim.window_way.habit and lim.window_way.habit["id"],
+                      "daily": lim.daily, "daily_habit": lim.daily_way.habit and lim.daily_way.habit["id"]},
            "followups": {"due": 0, "sent": 0, "done": 0, "skipped": 0, "errors": 0},
            "health": {"told": [], "known": [], "fixed": [], "watching": []},
            "checklist": {"items": 0, "checked": 0, "told": 0, "error": None},
@@ -386,10 +386,10 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
         for rid in followups.due(app, now):
             f["due"] += 1
             if left(app, now, lim.daily) <= 0:     # 名额用完：留到下一个允许的时段（第一次压住时写一条决定记录）
-                followups.hold(app, rid, now, lim.daily, habit=lim.daily_habit)
+                followups.hold(app, rid, now, lim.daily, lim.daily_way)
                 continue
             try:
-                f[app.asking(lambda: followups.handle(app, rid, now, window=lim.window, window_habit=lim.window_habit))] += 1
+                f[app.asking(lambda: followups.handle(app, rid, now, lambda day: limits(app, day)))] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
                 f["errors"] += 1

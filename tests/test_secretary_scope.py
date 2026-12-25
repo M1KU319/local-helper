@@ -1,0 +1,407 @@
+"""只管一部分的习惯（secretary/rules.py 的 on、choose，docs/秘书后台.md「只管哪几天、哪一类事」）：平常的一条和例外一起在用，照说得最具体的一条；
+是不是那一类，摘这件事的那一次调用顺带说；没照的一条和为什么写在依据里。都走真的入口。话是编的。"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+
+import pytest
+from test_secretary import ASKED, FILL, FOLLOWUP, INFERRED, LEARN, MEMO, uid
+from test_secretary_learn import cloud_user, head, learns, looked, moved, rang, talk, ten
+from test_secretary_learn import lh  # noqa: F401
+from test_secretary_memory import found, habit, heads, say
+from test_secretary_proactive import inferred, proactive
+
+from local_helper import erase
+from local_helper.secretary import asked, followups, memory, memos, rules, when
+from local_helper.secretary.client import follow
+
+GEN = "没说几点的提醒定在早上 8 点"
+WEEKEND = "周末没说几点的提醒定在上午 11 点"
+STUDY = "周末学习的提醒，没说几点的定在中午 12 点"
+ASKS = "他有几条规矩只管某一类事、某种时候"            # 提示词里只有这种习惯才有的那一段
+
+
+def on(day: int) -> str:
+    """下一个星期几（0 是周一，不是今天）是几月几号：说「周三」分不清是哪一周的。"""
+    d = datetime.now().astimezone() + timedelta(days=1)
+    while d.weekday() != day:
+        d += timedelta(days=1)
+    return f"{d.month}月{d.day}号"
+
+
+def answered(line: str) -> dict:
+    """本机模型看一条习惯管着哪一样，答对了：不报条件（那是程序读的）。"""
+    rule = rules.read(line)
+    return {**rules.NONE, **{k: rules.PART_NAME[v] if k == "part" else v for k, v in rule.items() if k != "on"}}
+
+
+def keep(lh, c, *lines: str) -> None:
+    """在 App 里加几条习惯，本机模型也认过它们管什么。"""
+    def fill(prompt: str) -> dict:
+        body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        return {"lines": [{"id": i, "values": [], "rule": answered(x)} for i, x in (r.split("：", 1) for r in body.splitlines())]}
+    lh.local.answers[FILL] = fill
+    for x in lines:
+        c.remember("habit", x)
+    lh.app.fill_memory()
+
+
+def fits(prompt: str, by_topic: dict[str, str]) -> list[dict]:
+    """提示词里问到的每一类，照 by_topic 答；没写的答看不出。"""
+    return [{"id": i, "fits": by_topic.get(t, "看不出")} for i, t in re.findall(r"^(h\d+)：(.+)$", prompt.split(ASKS, 1)[1].split(">>>", 1)[0], re.M)] if ASKS in prompt else []
+
+
+def remind(lh, c, what: str, day: str | None, by_topic: dict[str, str] | None = None, conv: str | None = None, text: str | None = None, **more) -> list[str]:
+    """说一件要提醒的，返回建的几条的编号。by_topic：本机模型说它是不是哪一类。"""
+    lh.local.remind = True
+    lh.local.answers[ASKED] = lambda p: {"reminders": [{"what": what, "when": day, "deadline": False, "repeat": None, "until": None, **more, "topics": fits(p, by_topic or {})}]}
+    lh.cloud.answers.append(["好的。"])
+    follow(c.send(conv or uid(), uid(), text or f"{more.get('repeat') or ''}{day or ''}提醒我{what}"))
+    lh.local.remind, lh.local.answers[ASKED] = False, {"reminders": []}
+    return lh.scalar("SELECT json_agg(reminder_id ORDER BY due_ms) FROM chat_reminders WHERE text = %s", what)
+
+
+def at(env, rid: str) -> str:
+    return f"{datetime.fromtimestamp(head(env, rid)['due_ms'] / 1000).astimezone():%H:%M}"
+
+
+def timed(c, rid: str) -> dict:
+    """时间怎么定的那条依据。"""
+    (d,) = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+    return d
+
+
+def cited(d: dict) -> list[str]:
+    return [r["id"] for r in d["refs"] if r["kind"] == "chat.habit"]
+
+
+# ───────────── 平常的一条和例外 ─────────────
+
+def test_a_default_and_its_exception_are_both_in_force(lh, env):
+    """「没说几点的定在 8 点」和「周末……11 点」：周六的照周末的，周三的照平常的。依据说得出照了哪一条、哪一条没照、为什么，两条都指得到。"""
+    c = lh.client()
+    keep(lh, c, GEN, WEEKEND)
+    assert {k: (e["rule"], e["status"]) for k, e in heads(env).items()} == {
+        "h1": ({"kind": "time", "at": "08:00"}, "active"), "h2": ({"kind": "time", "at": "11:00", "on": {"days": [5, 6]}}, "active")}
+    assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == ["以后没说几点的提醒定在 8:00", "以后周末没说几点的提醒定在 11:00"]
+    (sat,), (wed,) = remind(lh, c, "洗车", on(5)), remind(lh, c, "交电费", on(2))
+    assert (at(env, sat), at(env, wed)) == ("11:00", "08:00")
+    t = timed(c, sat)
+    assert t["basis"] == "habit" and cited(t) == ["h2", "h1"] and t["why"] == f"你说“{on(5)}”，没说几点，按你的习惯「{WEEKEND}」定了 11:00；照的这条比「{GEN}」说得更具体"
+    assert t["detail"]["lost"] == [{"id": "h1", "why": "narrower"}]
+    t = timed(c, wed)
+    assert cited(t) == ["h1"] and t["why"] == f"你说“{on(2)}”，没说几点，按你的习惯「{GEN}」定了 08:00"             # 周末的那条写着周末，不用解释
+
+
+def test_prompts_are_the_same_byte_for_byte_without_topic_lines(lh, env):
+    """没有只管哪一类事的习惯（没有习惯、只有平常的、只有管哪几天的）：摘提醒、找跟进、口述备忘的提示词、schema、版本一字不差，一次也不多问。"""
+    for forms, plain in ((asked.FORMS, (asked.PROMPT, asked.SCHEMA, asked.PROMPT_H, asked.SCHEMA_H)), (followups.FORMS, (followups.INFER, followups.INFER_SCHEMA, followups.INFER_H, followups.INFER_SCHEMA_H)),
+                         (memos.FORMS, (memos.PROMPT, memos.SCHEMA, memos.PROMPT_H, memos.SCHEMA_H)), (memos.INFER_FORMS, (memos.MEMO_INFER, memos.MEMO_INFER_SCHEMA, memos.MEMO_INFER_H, memos.MEMO_INFER_SCHEMA_H))):
+        assert (*forms[False, False], *forms[True, False]) == plain and all("topics" not in str(x) for x in plain)
+        for h in (False, True):
+            assert forms[h, True][0].count("{topics}") == 1 and "topics" in str(forms[h, True][1])
+    c = lh.client()
+
+    def sent() -> list[str]:
+        """同一句话在一个新对话里说一遍，什么都没摘出来：摘提醒、找跟进各收到什么（几点几分不比）。"""
+        n, lh.local.remind = len(lh.local.prompts), True
+        before = lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'")
+        lh.cloud.answers.append(["好的。"])
+        follow(c.send(uid(), uid(), f"{on(5)}提醒我洗车，下周面试"))
+        lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") > before)
+        return [re.sub(r"\d\d:\d\d", "几点", next(p for p in lh.local.prompts[n:] if k in p)) for k in (ASKED, INFERRED)]
+    none = sent()
+    keep(lh, c, GEN, WEEKEND, "周三跟进的事晚上问我")
+    assert sent() == none
+    for kind, version in (("asked", asked.PROMPT_VERSION), ("inferred", followups.INFER_VERSION)):
+        assert lh.scalar(f"SELECT json_agg(DISTINCT payload->>'prompt') FROM records WHERE kind = 'audit.{kind}'") == [version]
+
+
+def test_a_line_about_one_kind_of_thing(lh, env):
+    """「周末学习的……12 点」：是不是学习，摘提醒的那一次调用顺带答，不另问。周六的日语 12 点，周六的洗车 11 点，周三的日语 8 点；依据说得出没照的那条为什么没照。"""
+    c = lh.client()
+    keep(lh, c, GEN, WEEKEND, STUDY)
+    (jp,) = remind(lh, c, "复习日语", on(5), {"学习": "是"})
+    (p,) = lh.local.asked(ASKED)
+    assert p.count("h3：学习\n") == 1 and STUDY not in p and WEEKEND not in p             # 只给编号和那几个字，几点不给它看
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked'") == f"{asked.PROMPT_VERSION}+{memory.TOPICS_VERSION}"
+    (car,), (wed,) = remind(lh, c, "洗车", on(5), {"学习": "不是"}), remind(lh, c, "复习统计", on(2), {"学习": "是"})
+    assert [at(env, x) for x in (jp, car, wed)] == ["12:00", "11:00", "08:00"] and len(lh.local.asked(ASKED)) == 3
+    assert [head(env, x)["how"]["fits"] for x in (jp, car, wed)] == [{"h3": "yes"}, {"h3": "no"}, {"h3": "yes"}]
+    t = timed(c, jp)
+    assert f"按你的习惯「{STUDY}」定了 12:00" in t["why"] and cited(t) == ["h3", "h1", "h2"]
+    t = timed(c, car)
+    assert t["why"].endswith(f"按你的习惯「{WEEKEND}」定了 11:00；不是「学习」，没照「{STUDY}」；照的这条比「{GEN}」说得更具体") and t["detail"]["fits"] == {"h3": "no"}
+    assert cited(timed(c, wed)) == ["h1"]
+
+
+def test_cannot_tell_means_the_default_and_he_is_told(lh, env):
+    """看不出是不是那一类：当它不是，照平常的，回答里说半句；没答到的、答了两样的、编的编号，也是看不出。"""
+    c = lh.client()
+    keep(lh, c, GEN, STUDY)
+    (rid,) = remind(lh, c, "看那本书", on(5))
+    assert at(env, rid) == "08:00" and head(env, rid)["how"]["fits"] == {"h2": "unsure"}
+    assert found(cloud_user(lh), f"看不出这件算不算「学习」，没照「{STUDY}」")
+    t = timed(c, rid)
+    assert t["why"].endswith(f"按你的习惯「{GEN}」定了 08:00；看不出算不算「学习」，没照「{STUDY}」") and cited(t) == ["h1", "h2"]
+    lines = rules.topical([{"id": f"h{n}", "line": x, "rule": rules.read(x)} for n, x in enumerate((GEN, STUDY, "学习的提醒，没说几点的定在早上 9 点"), 1)], rules.ASKED)
+    assert memory.topics_block(lines).count("学习") == 1                   # 两条说的是同一类：只问一次
+    for raw, want in ((None, "unsure"), ([], "unsure"), ([{"id": "h9", "fits": "是"}], "unsure"), ([{"id": "h2", "fits": "是"}, {"id": "h2", "fits": "不是"}], "unsure"),
+                      ([{"id": "h2", "fits": "也许"}], "unsure"), ([{"id": "h2", "fits": "是"}], "yes")):
+        assert memory.fitted(raw, lines) == {"h2": want, "h3": want}
+    (other,) = remind(lh, c, "交作业", on(5), {"学习": "是"})                # 看准了的不说
+    assert at(env, other) == "12:00" and "看不出" not in cloud_user(lh)
+
+
+def test_of_two_equally_narrow_lines_the_one_said_later_counts(lh, env):
+    """「周末的 11 点」和「学习的 10 点」，周六复习：两条都管得到，谁也不比谁具体，照后写的，依据里说。"""
+    c = lh.client()
+    study = "学习的提醒，没说几点的定在上午 10 点"
+    keep(lh, c, WEEKEND, study)
+    (rid,) = remind(lh, c, "复习日语", on(5), {"学习": "是"})
+    assert at(env, rid) == "10:00" and timed(c, rid)["why"].endswith(f"按你的习惯「{study}」定了 10:00；「{WEEKEND}」一样具体，照后说的")
+    c.rewrite("h1", WEEKEND.replace("11", "9"))                              # 改了字：算新写的
+    (rid,) = remind(lh, c, "复习统计", on(5), {"学习": "是"})
+    assert at(env, rid) == "09:00"
+
+
+def test_a_line_with_an_exclusion(lh, env):
+    c = lh.client()
+    out = f"{GEN}，出差的时候除外"
+    keep(lh, c, out)
+    got = {}
+    for what, said in (("订酒店", "是"), ("交房租", "不是"), ("寄包裹", "看不出")):
+        (rid,) = remind(lh, c, what, on(2), {"出差的时候": said})
+        got[what] = (at(env, rid), timed(c, rid)["why"].split("，没说几点，", 1)[1])
+    assert got == {"订酒店": ("09:00", f"我定了上午 9:00；是「出差的时候」，「{out}」说了除外"), "交房租": ("08:00", f"按你的习惯「{out}」定了 08:00"),
+                   "寄包裹": ("08:00", f"按你的习惯「{out}」定了 08:00；看不出算不算「出差的时候」，当它不算")}
+    assert found(cloud_user(lh), f"看不出这件算不算「出差的时候」，按不算办「{out}」")
+
+
+# ───────────── 新写的一条：换掉哪一条，留着哪一条 ─────────────
+
+def test_the_same_scope_replaces_and_another_scope_stays(lh, env):
+    """对话里说的：同一样、同一个范围的，新的换掉旧的；换平常的，例外留着，当场说一声。本机模型说换掉范围不一样的那条，不算数。"""
+    c, conv = lh.client(), uid()
+
+    def said(line: str, replaces: str | None = None) -> str:
+        say(lh, c, f"以后{line}", [{**habit(line), "rule": answered(line), "replaces": replaces}], conv)
+        return cloud_user(lh)
+    said(GEN)
+    body = said(STUDY, "h1")
+    assert found(body, f"记下了（你的习惯）：{STUDY}（以后周末学习的事，没说几点的提醒定在 12:00）。别的还照早上 8 点。")
+    assert {k: e["status"] for k, e in heads(env).items()} == {"h1": "active", "h2": "active"}
+    seven, two = GEN.replace("8", "7"), STUDY.replace("中午 12", "下午 2")
+    body = said(seven)
+    h = heads(env)
+    assert found(body, f"记下了（你的习惯）：{seven}（以后没说几点的提醒定在 7:00）。周末学习的还照中午 12 点。") and (h["h1"]["status"], h["h1"]["replaced_by"], h["h2"]["status"]) == ("replaced", "h3", "active")
+    said(two)
+    h = heads(env)
+    assert (h["h2"]["status"], h["h2"]["replaced_by"], h["h3"]["status"], h["h4"]["status"]) == ("replaced", "h4", "active", "active")
+    (rid,), (car,) = remind(lh, c, "复习日语", on(6), {"学习": "是"}), remind(lh, c, "洗车", on(6), {"学习": "不是"})
+    assert (at(env, rid), at(env, car)) == ("14:00", "07:00")
+
+
+def test_a_condition_the_model_dropped_is_not_taken(lh, env):
+    """他说的是周末学习的，本机模型摘成了「没说几点的……」：不照那句宽的办，告诉他没读准。"""
+    c = lh.client()
+    wide = "没说几点的提醒定在中午 12 点"
+    say(lh, c, f"以后{STUDY}", [{**habit(wide), "rule": answered(wide)}])
+    assert all(e["rule"] is None for e in heads(env).values()) and found(cloud_user(lh), "这句话我没读准，先照旧")
+    (rid,) = remind(lh, c, "交电费", on(2))
+    assert at(env, rid) == "09:00"
+
+
+def test_narrowing_the_line_on_the_card(lh, env):
+    """问“以后都这样吗”的卡片上，他把那一句改窄成「周末……」再记：记下的就是窄的，周三的照旧。"""
+    c = lh.client()
+    moved(lh, env, c, "擦窗", 2, on(5))
+    moved(lh, env, c, "洗车", 2, on(6))
+    lh.beat(ten())
+    got = c.learn(learns(env)[0]["learn_id"], answer="edit", line=WEEKEND)
+    assert got["effect"] == "记下了，以后周末没说几点的提醒定在 11:00"
+    (sat,), (wed,) = remind(lh, c, "理发", on(5)), remind(lh, c, "交电费", on(2))
+    assert (at(env, sat), at(env, wed)) == ("11:00", "09:00")
+
+
+# ───────────── 重复的、以后再改的、截止、跟进 ─────────────
+
+def test_a_repeating_reminder_with_different_hours_becomes_one_for_each(lh, env):
+    """「每周三和周六提醒我浇花」没说几点：周三 8 点、周六 11 点，一样的几天一条，各有各的依据；都一样的不拆。说了几点的照他说的。"""
+    c = lh.client()
+    keep(lh, c, GEN, WEEKEND)
+    rids = remind(lh, c, "浇花", None, repeat="每周三和周六")
+    got = sorted((head(env, r)["repeat"]["text"], at(env, r), cited(timed(c, r))[0]) for r in rids)
+    assert got == sorted([("每周三 08:00", "08:00", "h1"), ("每周六 11:00", "11:00", "h2")]), got
+    (one,) = remind(lh, c, "倒垃圾", None, repeat="每周二、周四")
+    assert at(env, one) == "08:00" and cited(timed(c, one)) == ["h1"]
+    (one,) = remind(lh, c, "吃药", "晚上九点", repeat="每天")
+    assert at(env, one) == "21:00" and head(env, one)["repeat"]["text"] == "每天 21:00"
+
+
+def test_moving_it_to_another_day_uses_what_was_answered_before(lh, env):
+    """周三的「复习日语」定在 8 点（学习，周末才 12 点）；他说改到周六，没说几点：12 点，不再问它是不是学习，回答里说一声。他说过几点的，钟点不动。"""
+    c, conv = lh.client(), uid()
+    keep(lh, c, GEN, STUDY)
+    (rid,) = remind(lh, c, "复习日语", on(2), {"学习": "是"}, conv)
+    n = len(lh.local.asked(ASKED))
+    talk(lh, c, conv, f"复习日语改到{on(5)}", [{"target": "r1", "action": "retime", "when": on(5)}])
+    assert at(env, rid) == "12:00" and head(env, rid)["how"]["fits"] == {"h2": "yes"} and len(lh.local.asked(ASKED)) == n
+    assert found(cloud_user(lh), "他没说几点，照他那天的习惯定的，请告诉他")
+    (car,) = remind(lh, c, "洗车", f"{on(2)}上午十点", {"学习": "不是"}, conv)
+    talk(lh, c, conv, f"洗车改到{on(5)}", [{"target": "r1" if head(env, car)["due_ms"] < head(env, rid)["due_ms"] else "r2", "action": "retime", "when": on(5)}])
+    assert at(env, car) == "10:00" and "照他那天的习惯定" not in lh.cloud.bodies[-1]["messages"][-1]["content"]
+
+
+def test_the_lead_before_a_deadline_by_kind_of_thing(lh, env):
+    """「交费的截止提前三天」：交费的截止照它，别的照一小时。"""
+    c = lh.client()
+    line = "交费的截止提前三天提醒我"
+    keep(lh, c, line)
+    assert heads(env)["h1"]["rule"] == {"kind": "lead", "n": 72, "on": {"about": "交费"}}
+    day = datetime.now().astimezone() + timedelta(days=9)
+    cut = f"{day.month}月{day.day}号下午五点前"
+    (rent,), (paper,) = remind(lh, c, "交房租", cut, {"交费": "是"}, deadline=True), remind(lh, c, "交报告", cut, {"交费": "不是"}, deadline=True)
+    due = [datetime.fromtimestamp(head(env, x)["due_ms"] / 1000).astimezone() for x in (rent, paper)]
+    assert [(day.date() - d.date()).days for d in due] == [3, 0] and [d.hour for d in due] == [17, 16]
+    assert timed(c, rent)["basis"] == "habit" and timed(c, paper)["why"].endswith(f"我定在提前 1 小时；不是「交费」，没照「{line}」")
+
+
+def test_a_followup_by_kind_of_thing_and_by_day(lh, env):
+    """跟进：「装修的跟进晚上问」只管装修的；找跟进的那一次调用顺带答是不是，不另问。"""
+    c = lh.client()
+    keep(lh, c, "装修的跟进都放在晚上问")
+    assert heads(env)["h1"]["rule"] == {"kind": "followup", "part": "evening", "on": {"about": "装修"}}
+
+    def asks(what: str, said: str) -> str:
+        lh.local.answers[INFERRED] = lambda p: {"followups": [{"what": what, "when": "明天上午", "topics": fits(p, {"装修": said})}]}
+        lh.cloud.answers.append(["好。"])
+        follow(c.send(uid(), uid(), f"说起{what}"))
+        return lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", what))
+    a, b, x = asks("地板铺好了没有", "是"), asks("面试怎么样了", "不是"), asks("钥匙拿到没有", "看不出")
+    assert [at(env, r) for r in (a, b, x)] == ["20:00", "09:00", "09:00"] and len(lh.local.asked(INFERRED)) == 3
+    assert timed(c, a)["basis"] == "habit" and [timed(c, r)["why"].split("；", 1)[1] for r in (b, x)] == [
+        "不是「装修」，没照「装修的跟进都放在晚上问」", "看不出算不算「装修」，没照「装修的跟进都放在晚上问」"]
+    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.inferred' ORDER BY seq DESC LIMIT 1") == f"{followups.INFER_VERSION}+{memory.TOPICS_VERSION}"
+
+
+def test_the_day_of_a_followup_is_decided_before_the_hour():
+    """先定哪一天，再定几点：只管周末的一条，平日的跟进照模型挑的时候；那天的钟点已经过了的，挪到第二天，照第二天的。"""
+    now = datetime(2026, 12, 10, 14, 20, tzinfo=when.zone("Europe/London"))                  # 周四
+    def ways(*lines: str) -> rules.Ways:
+        return rules.clocks([{"id": f"h{n}", "line": x, "rule": rules.read(x)} for n, x in enumerate(lines, 1)])
+    def due(name: str, *lines: str) -> str:
+        return f"{when.bucket(name, now, ways(*lines)).due:%m-%d %H:%M}"
+    evening, noon = "周末跟进的事晚上问我", "跟进的事中午十二点问我"
+    assert due("明天上午", evening) == "12-11 09:00" and due("后天上午", evening) == "12-12 20:00"
+    assert due("明天晚上", noon) == "12-12 12:00" and due("明天晚上", noon, evening) == "12-12 20:00"       # 周五晚上过了中午：到周六，照周末的
+    w = when.bucket("明天晚上", now, ways(noon, evening))
+    assert w.how["followup_habit"]["id"] == "h2" and {"id": "h1", "why": "narrower"} in w.how["lost"]
+
+
+def test_a_voice_memo_uses_the_same_field(lh, env):
+    from test_secretary_memos import screened, transcribe_all, upload
+    from test_voice import FakeAsr
+    lh.asr = FakeAsr()
+    c = lh.client()
+    keep(lh, c, STUDY, "装修的跟进都放在晚上问")
+    t = datetime.now().astimezone() - timedelta(hours=1)
+    lh.local.answers[MEMO] = lambda p: {"reminders": [{"type": 2, "what": w, "when": on(5), "deadline": False, "repeat": None, "until": None, "topics": fits(p, {"学习": k})} for w, k in (("复习日语", "是"), ("看那本书", "看不出"))]}
+    lh.local.answers[INFERRED] = lambda p: {"followups": [{"what": "地板铺好了没有", "when": "一周后", "said": "下周铺地板", "topics": fits(p, {"装修": "是"})}]}
+    ext, _ = upload(lh, c, [f"{on(5)}提醒我复习日语，再提醒我看那本书", "下周铺地板"], t)
+    transcribe_all(lh)
+    screened(lh, ext)
+    got = {r["text"]: (r["reminder_id"], at(env, r["reminder_id"])) for r in lh.scalar("SELECT json_agg(r) FROM chat_reminders r")}
+    assert {k: v for k, (_, v) in got.items()} == {"复习日语": "12:00", "看那本书": "09:00", "地板铺好了没有": "20:00"}
+    assert lh.scalar("SELECT payload->'prompts' FROM records WHERE kind = 'audit.memo'") == [
+        f"{memos.PROMPT_VERSION}+{memory.TOPICS_VERSION}", f"{memos.MEMO_INFER_VERSION}+{memory.TOPICS_VERSION}"]
+    (msg,) = proactive(env, "memo")
+    assert f"看不出这件算不算「学习」，没照「{STUDY}」" in msg["text"], msg["text"]
+
+
+# ───────────── 主动消息 ─────────────
+
+def test_the_hours_of_one_day_of_the_week(lh, env):
+    """「周末只在 10 点到 22 点找我」：周六 9 点半不说，21 点半说；周一照默认的 9–21 点。压住的那条依据说得出照的哪一条。"""
+    c = lh.client()
+    line = "周末只在早上 10 点到晚上 10 点找我"
+    keep(lh, c, line, "周末每天最多找我 1 次")
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "那件事怎么样了？", "alert": "那件事"}
+    d = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=2)
+    while d.weekday() != 5:
+        d += timedelta(days=1)
+    a = inferred(env, "面试怎么样了", d.replace(hour=9, minute=5))
+    lh.beat(d.replace(hour=9, minute=30))
+    assert proactive(env, "followup") == []
+    lh.beat(d.replace(hour=10, minute=10))
+    held = {x["reminder_id"]: x for x in env.scalar("SELECT coalesce(json_agg(payload), '[]') FROM records WHERE kind = 'chat.decision'") if x["point"] == "held"}
+    assert [m["reminder_id"] for m in proactive(env, "followup")] == [a] and held[a]["why"].endswith(f"09:05 就该说，按你的习惯「{line}」") and held[a]["detail"]["hours"] == [10, 22]
+    b = inferred(env, "体检怎么样了", d.replace(hour=21, minute=20))
+    lh.beat(d.replace(hour=21, minute=30))                                   # 在时段里，可周末一天只说一条
+    held = {x["reminder_id"]: x for x in env.scalar("SELECT json_agg(payload) FROM records WHERE kind = 'chat.decision'") if x["point"] == "held"}
+    assert held[b]["why"].endswith("今天已经说满 1 条，按你的习惯「周末每天最多找我 1 次」")
+    mon = d + timedelta(days=2)
+    lh.beat(mon.replace(hour=8, minute=30))
+    assert len(proactive(env, "followup")) == 1
+    lh.beat(mon.replace(hour=9, minute=10))
+    assert [m["reminder_id"] for m in proactive(env, "followup")] == [a, b]
+
+
+# ───────────── 删除 ─────────────
+
+def test_erasing_a_line_takes_the_reasons_that_quoted_it(lh, env):
+    """彻底删没照的那一条：引着它的依据里也没有它了。"""
+    c = lh.client()
+    keep(lh, c, GEN, WEEKEND)
+    (rid,) = remind(lh, c, "洗车", on(5))
+    assert GEN in timed(c, rid)["why"]
+    erase.execute(env.pool, env.ctx.blobs, erase.Scope(memory="h1"), by="测试", screenpipe=None, memory_files=lh.app.memory_files())
+    assert env.scalar("SELECT count(*) FROM records WHERE payload::text LIKE %s", f"%{GEN}%") == 0
+    assert at(env, rid) == "11:00" and c.memory()[0]["id"] == "h2"
+
+
+# ───────────── 归纳“以后都这样吗”：还没带条件（learn.py，下一步做） ─────────────
+
+NEXT = "归纳出来的一句还不带条件：learn.py 是下一步的活"
+
+
+@pytest.mark.xfail(strict=True, reason=NEXT)
+def test_two_weekend_study_changes_make_a_narrow_card(lh, env):
+    c = lh.client()
+    moved(lh, env, c, "复习日语", 2, on(5))
+    moved(lh, env, c, "复习统计", 2, on(6))
+    lh.beat(ten())
+    assert all("周" in x["line"] for x in learns(env)), learns(env)
+
+
+@pytest.mark.xfail(strict=True, reason=NEXT)
+def test_a_draft_the_program_cannot_read_is_never_widened(lh, env):
+    c = lh.client()
+    remind(lh, c, "复习日语", on(5))
+    draft = "周末下午学习的提醒都定在 3 点"
+    lh.local.answers[LEARN] = {"habit": draft, "same": []}
+    talk(lh, c, uid(), "复习日语改成上午十一点，周末学习我想晚点开始", [{"target": "r1", "action": "retime", "when": "上午十一点", "reason": "周末学习我想晚点开始"}])
+    lh.beat(ten())
+    assert learns(env) == [] and draft in str(looked(env)[-1])
+
+
+@pytest.mark.weekly
+@pytest.mark.xfail(strict=True, reason=NEXT)
+def test_what_he_puts_off_every_weekend_makes_a_narrow_card(lh, env):
+    c, now = lh.client(), datetime.now().astimezone()
+    for i, n in enumerate([n for n in range(1, 30) if (now - timedelta(days=n)).weekday() > 4][:3]):
+        rang(lh, env, c, f"复习第 {i} 课", "11:00", day=n)
+    lh.beat(ten())
+    assert all("周末" in x["line"] for x in learns(env)), learns(env)
+
+
+@pytest.mark.xfail(strict=True, reason=NEXT)
+def test_correcting_a_habit_on_weekends_offers_an_exception(lh, env):
+    c = lh.client()
+    keep(lh, c, GEN)
+    moved(lh, env, c, "复习日语", 3, on(5))
+    moved(lh, env, c, "复习统计", 3, on(6))
+    lh.beat(ten())
+    assert [x["line"] for x in learns(env)] and all("周末" in x["line"] for x in learns(env)), learns(env)

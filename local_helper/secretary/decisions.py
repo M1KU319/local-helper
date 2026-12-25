@@ -56,8 +56,7 @@ from .. import sensitive
 from ..projections import errand as work
 from ..projections.gateway_codes import TURN
 from . import AUDIT_CHECK, CHECKLIST, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
-    VOICE_MEMO, corrections, ledger, phrase, when
-from .rules import describe, window_text
+    VOICE_MEMO, corrections, ledger, phrase, rules, when
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
@@ -172,7 +171,7 @@ def remembered(e: dict, replaced: dict | None, *, message_id: str | None, said_m
 
 def ruled(e: dict, rule: dict, *, model: str, prompt: str, t_ms: int) -> dict:
     """他写的一条习惯（e）认出来管着程序定的一样：以后照它定。写清管到了什么，那一句只记编号。"""
-    return record(REMEMBER, describe(rule), HABIT, f"你的习惯 {e['id']} 说的是这一样，以后照它定", by=MODEL, conversation_id=None,
+    return record(REMEMBER, rules.describe(rule), HABIT, f"你的习惯 {e['id']} 说的是这一样，以后照它定", by=MODEL, conversation_id=None,
                   memory_id=e["id"], refs=[{"kind": HABIT_KIND, "id": e["id"]}], detail={"rule": rule}, model=model, prompt=prompt, t_ms=t_ms)
 
 
@@ -193,24 +192,26 @@ def _on(p: dict) -> dict:
             "memo": p.get("memo")}
 
 
-def _time(p: dict, cause: dict, lines: dict[str, str]) -> dict:
+def _time(p: dict, cause: dict, habits: dict[str, dict]) -> dict:
     """时间怎么定的。明说的、听出来的：程序换算（when.py），规则里有补出来的那几样就是“我自己定的”；跟进：模型挑的档。
-    lines：照它定的那几条习惯的原话，{编号: 那一句}（提醒里只记着编号）。"""
+    habits：在用的习惯，编号 → 那一条（提醒里只记着编号）：引照着的那一句，也说也管这一样、没照的几条各是为什么（how.lost，rules.aside）。"""
     zone = when.zone(p["tz"])
     due, made, how = _local(p["due_ms"], zone), _local(p["created_ms"], zone), p.get("how") or {}
-    rule = how.get("rule") or ""
-    detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": rule}
+    rule, lines = how.get("rule") or "", {i: e["line"] for i, e in habits.items()}
+    less, quoted_too = rules.aside((habits[x["id"]], x["why"]) for x in how.get("lost", []))
+    used = [how[k] for k in ("lead_habit", "habit", "followup_habit", "part_habit") if how.get(k)]
+    less += [rules.DOUBT[h["doubt"]].format(topic=rules.topic(habits[h["id"]]["rule"]["on"])) for h in used if h.get("doubt")]
+    refs = [cause, *({"kind": HABIT_KIND, "id": i} for i in dict.fromkeys([*(h["id"] for h in used), *(e["id"] for e in quoted_too)]))]
+    detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": rule, **{k: how[k] for k in ("lost", "fits") if k in how}}
     if p["origin"] == "inferred":
         why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "换成明天上午" in rule else "")
         if fh := how.get("followup_habit"):          # 跟进在一天里什么时候问照你的习惯（rules.followup、when.bucket）
             part = how.get("part_habit")
             why += (f"（{day_time(datetime.fromisoformat(how['bucket_due']).astimezone(zone), made)}）；按你的习惯「{lines[fh['id']]}」"
-                    f"定在 {day_time(due, made)}" + (f"（这个时段按你的习惯「{lines[part['id']]}」是 {due:%H:%M}）" if part else ""))
-            return record(TIME, f"定在 {day_time(due, made)}", HABIT, why, by=MODEL, model=p["model"], prompt=p["prompt"],
-                          refs=[cause, *({"kind": HABIT_KIND, "id": h["id"]} for h in (fh, part) if h)], detail=detail,
-                          **_on(p))
-        return record(TIME, f"定在 {day_time(due, made)}", SELF, why, by=MODEL, model=p["model"], prompt=p["prompt"],
-                      refs=[cause], detail=detail, **_on(p))
+                    + ("那天不在这时候问，挪到 " if fh.get("past") else "定在 ") + day_time(due, made)
+                    + (f"（这个时段按你的习惯「{lines[part['id']]}」是 {due:%H:%M}）" if part else ""))
+        return record(TIME, f"定在 {day_time(due, made)}", HABIT if fh else SELF, "；".join([why, *less]), by=MODEL, model=p["model"], prompt=p["prompt"],
+                      refs=refs, detail=detail, **_on(p))
     if p["repeat"]:
         rep, at, until = (how.get("said") or [None, None, None])[:3]
         said = at if how.get("day") else how.get("whole") or (rep or "") + (at or "")       # whole：照原话接全了的（模型少摘了几个字，asked.judge）
@@ -230,11 +231,10 @@ def _time(p: dict, cause: dict, lines: dict[str, str]) -> dict:
     if habit or lead:
         followed = ([f"按你的习惯「{lines[lead['id']]}」{rule.split('按你的习惯', 1)[1].split('；', 1)[0]}"] if lead else []) + (
             [f"没说几点，按你的习惯「{lines[habit['id']]}」定了 {due:%H:%M}"] if habit else [])
-        return record(TIME, chose, SELF if own else HABIT, "，".join([quoted, "；".join([*followed, *filled])]), by=CODE,
-                      model=how.get("parser"), refs=[cause, *({"kind": HABIT_KIND, "id": h["id"]} for h in (lead, habit) if h)],
-                      detail=detail, **_on(p))
-    return record(TIME, chose, SELF if own else SAID, "，".join([quoted, "；".join(filled)]) if filled else quoted,
-                  by=CODE, model=how.get("parser"), refs=[cause], detail=detail, **_on(p))
+        return record(TIME, chose, SELF if own else HABIT, "，".join([quoted, "；".join([*followed, *filled, *less])]), by=CODE,
+                      model=how.get("parser"), refs=refs, detail=detail, **_on(p))
+    return record(TIME, chose, SELF if own else SAID, "，".join([quoted, *(["；".join([*filled, *less])] if filled or less else [])]),
+                  by=CODE, model=how.get("parser"), refs=refs, detail=detail, **_on(p))
 
 
 def of_reminder(p: dict, *, message_id: str | None = None, said_ms: int | None = None,
@@ -254,7 +254,7 @@ def of_reminder(p: dict, *, message_id: str | None = None, said_ms: int | None =
     else:
         first = record(REMIND, f"建了提醒：{what}", SAID, f"{said}里要我提醒你", by=MODEL, model=p["model"],
                        prompt=p["prompt"], refs=[cause], **_on(p))
-    second = _time(p, cause, {h["id"]: h["line"] for h in habits})
+    second = _time(p, cause, {h["id"]: h for h in habits})
     return [follow(first, habit), follow(second, habit) if second["payload"]["by"] == MODEL else second]
 
 
@@ -285,21 +285,22 @@ def late(p: dict, first_due: datetime, now: datetime, *, message_id: str | None 
                   by=CODE, refs=[cause], detail={"due_ms": ledger.ms(first_due)}, **_on(p))
 
 
-def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None, habit: dict | None = None) -> dict:
+def held(p: dict, kind: str, now: datetime, limit, way: rules.Way = rules.Way(None), message_id: str | None = None) -> dict:
     """跟进到点了没马上说。kind：window（不在允许的时段里，limit 是 (几点, 几点)）、quota（今天说满了，limit 是每天几条）。
-    habit：这个时段、条数是你的习惯定的（rules.py）；None 是默认的规矩。"""
+    way：这个时段、条数照的哪条习惯（rules.py）；habit 是 None 的是默认的规矩。"""
     due = _local(p["due_ms"], now.tzinfo)
     at = f"{due:%H:%M}" if due.date() == now.date() else day_time(due, now)
+    habit, (less, quoted) = way.habit, rules.aside(way.lost)
     rule = f"你的习惯「{habit['line']}」" if habit else None
     if kind == "window":
-        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {window_text(limit)}说”的默认规矩")
+        chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {rules.window_text(limit)}说”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "hours": list(limit)}
     else:
         chose = "留到下一个允许的时段再说"
         why = f"这条 {at} 就该说，今天已经说满 {limit} 条，按" + (rule or f"“每天最多说 {limit} 条”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "daily": limit}
-    return record(HELD, chose, HABIT if habit else SELF, why, by=CODE, message_id=message_id, t_ms=ledger.ms(now),
-                  detail=detail, refs=[{"kind": HABIT_KIND, "id": habit["id"]}] if habit else [], **_on(p))
+    return record(HELD, chose, HABIT if habit else SELF, "；".join([why, *less]), by=CODE, message_id=message_id, t_ms=ledger.ms(now),
+                  detail=detail, refs=[{"kind": HABIT_KIND, "id": e["id"]} for e in ([habit] if habit else []) + quoted], **_on(p))
 
 
 def closed(p: dict, read: list[tuple[str, str]], model: str, prompt: str, t_ms: int) -> dict:

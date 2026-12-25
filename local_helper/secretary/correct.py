@@ -414,7 +414,7 @@ def _dated(w: phrase.Word) -> bool:
     return w.kind in "DN" or w.kind == "L" and w.v.dated
 
 
-def _that_day(text: str, p: dict, ch: dict, now: datetime, clocks: dict, found: list[dict], real: datetime | None) -> dict:
+def _that_day(text: str, p: dict, ch: dict, now: datetime, clocks: rules.Ways, found: list[dict], real: datetime | None) -> dict:
     """「看牙改到明天九点，开会改到十一点」：开会只说了几点。同一句里前面另一条改到的那天（或者「明天九点提醒我交表」说的那天），就是它本来的
     那天，或者他说了是哪天的开会：改这一天的；不是同一天的，不知道他说的是哪天：Unclear，两种都说出来。返回 when 只剩原话里那几个字的 ch
     （模型会自己把「明天」补上）。"""
@@ -447,10 +447,11 @@ def _that_day(text: str, p: dict, ch: dict, now: datetime, clocks: dict, found: 
     return ch
 
 
-def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: dict, then: dict | None = None, real: datetime | None = None,
+def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, then: dict | None = None, real: datetime | None = None,
               found: list[dict] = (), others: list[str] = ()) -> tuple[dict, str | None, str | None]:
     """他要的一处改动 → 这条提醒要改的几项；重复的改时间：只这一次还是以后每一次（scope），这一次改到什么时候、跳过了哪几次
     （corrections.of_reminder）。没说清：retime.Unclear。text：他的整句话；found：这一轮的几处改动；others：别的几条提醒的内容。"""
+    clocks = clocks.about((p.get("how") or {}).get("fits"))          # 建它的时候看过它是不是哪几条习惯说的那一类
     if ch["action"] == "retime" and ch["when"]:
         ch = _that_day(text, p, ch, now, clocks, found, real)
     text = part(text, p, ch, found)
@@ -797,7 +798,7 @@ class Fix:
         self._ask(rec, ch, "没说清是不是别的对话里建的那一条",
                   f"他要改的像是在别的对话里建的提醒「{p['text']}」，但他没说到它，没动。请问他是不是这一条。")
 
-    def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: dict, rec: dict, by: Near,
+    def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: rules.Ways, rec: dict, by: Near,
                   found: list[dict]) -> None:
         app, p, drew = self.app, t["p"], self._drew(t, ch, shown)
         self.kept_in |= drew
@@ -841,28 +842,33 @@ class Fix:
                                      if stale else (AS_IS, f"「{p['text']}」本来就是这样，没动。")))
                 return
             self.abort.check()
-            new = {**cur, **change, "seen": consent.pack(consent.unpack(cur.get("seen")) | {(self.conv, self.turn)} | drew)}      # 改成的样子也出自这一轮
+            fixed = {**cur, **change}
+            if "text" in change and "fits" in (cur.get("how") or {}):      # 换了一件事：是不是哪一类，看的是原来那件
+                fixed["how"] = {k: v for k, v in cur["how"].items() if k != "fits"}
+            new = {**fixed, "seen": consent.pack(consent.unpack(cur.get("seen")) | {(self.conv, self.turn)} | drew)}      # 改成的样子也出自这一轮
             app.write([ledger.record(REMINDER, p["reminder_id"], new, c["t_event_ms"]), c], since=self.since,
                       conv=self.conv, message_id=self.message_id, reminder_id=p["reminder_id"])
-            t["p"] = t["then"] = {**cur, **change}   # 同一条还有一处要改的，接着改完的样子算
+            t["p"] = t["then"] = fixed               # 同一条还有一处要改的，接着改完的样子算
             t["was"] = cur["text"]                   # 他说的是原来的名字（「房东那条改成下午三点给中介打」）
         line = corrections.said(c["payload"])
         rec["made"].append({"id": c["ext_id"], "line": line})
         self.lines.append(f"- 改了：{line}。" + (f"下一次：{day_time(datetime.fromtimestamp(change['due_ms'] / 1000, now.tzinfo), now)}。"
-                                              if "repeat" in change else "") + self._quiet(cur, change, now))
+                                              if "repeat" in change else "") + ("他没说几点，照他那天的习惯定的，请告诉他。" if retime.rehoured(text, cur, change, now) else "") + self._quiet(cur, change, now))
         self.made.append(line)
 
     def _quiet(self, p: dict, change: dict, now: datetime) -> str:
         """跟进改到了不主动说话的钟点（心跳只在时段里处理，heartbeat.beat）：说清楚实际什么时候问。"""
         if p["origin"] != "inferred" or "due_ms" not in change:
             return ""
-        window, due = heartbeat.limits(self.app).window, datetime.fromtimestamp(change["due_ms"] / 1000, now.tzinfo)
-        if rules.within(window, due.hour):
+        due = datetime.fromtimestamp(change["due_ms"] / 1000, now.tzinfo)
+        windows = [heartbeat.limits(self.app, due.date() + timedelta(days=n)).window for n in range(8)]          # 哪几天的时段可以不一样
+        if rules.within(windows[0], due.hour):
             return ""
-        if window[0] == window[1]:
+        at = next((t for n, (a, b) in enumerate(windows) if a != b and (t := (due + timedelta(days=n)).replace(hour=a, minute=0, second=0, microsecond=0)) > due), None)
+        if at is None:
             return "他说过哪个钟点都别主动找他，到时候不会来问，请告诉他。"
-        at = due.replace(hour=window[0], minute=0, second=0, microsecond=0)
-        return f"这个点不主动说话（只在 {rules.window_text(window)}说），{day_time(at if at > due else at + timedelta(days=1), now)} 来问他，请告诉他。"
+        only = f"（只在 {rules.window_text(windows[0])}说）" if windows[0][0] != windows[0][1] else ""
+        return f"这个点不主动说话{only}，{day_time(at, now)} 来问他，请告诉他。"
 
     def _entry(self, t: dict, ch: dict, text: str, shown: dict[str, dict], found: list[dict], rec: dict, now: datetime) -> None:
         """模型指的是记下的一条：他说不要了、不对，别的没说（unwanted），又认得准是它（meant）：撤销。又说了对的是什么的、认不出的：不撤，留着（_leave）。"""

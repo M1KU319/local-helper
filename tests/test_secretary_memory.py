@@ -891,7 +891,7 @@ def test_a_replaced_habit_filled_later_counts_again_when_it_comes_back(lh, env, 
     assert (h["h1"]["status"], h["h1"]["rule"], h["h2"]["status"]) == ("replaced", clock_rule("08:00"), "active") and replaced(c, "h1") == []
     c.undo("h2")
     with env.pool.connection() as conn:
-        assert {k: (e["id"], e["rule"]) for k, e in rules.of(memory.habits(conn)).items()} == {"time": ("h1", clock_rule("08:00"))}
+        assert {k: [(e["id"], e["rule"]) for e in es] for k, es in rules.of(memory.habits(conn)).items()} == {"time": [("h1", clock_rule("08:00"))]}
 
 
 @pytest.mark.parametrize("last", ["一起写的", "改了字的", "又说了一遍的", "挪了节的", "写回来的"])
@@ -919,7 +919,7 @@ def test_which_of_two_habits_is_the_newer_one(lh, env, unfilled, last):
     assert (h[old]["status"], h[old]["replaced_by"], h[new]["status"]) == ("replaced", new, "active")
     assert len(replaced(c, old)) == 1 and replaced(c, new) == []
     with env.pool.connection() as conn:
-        assert rules.of(memory.habits(conn))["time"]["id"] == new
+        assert [e["id"] for e in rules.of(memory.habits(conn))["time"]] == [new]
 
 
 def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
@@ -937,8 +937,7 @@ def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
     assert {m["id"]: (m["line"], m["rule"]) for m in env.r.get("/v1/memory/habits")["habits"]} == want
     with env.pool.connection() as conn:
         ways = memory.habits(conn)
-    assert {k: e["id"] for k, e in rules.of(ways).items()} == {"time": "h3", "daily": "h4"}
-    assert set(rules.clocks(ways)) == {"time"} and rules.followup(ways) is None
+    assert {k: [e["id"] for e in es] for k, es in rules.of(ways).items()} == {"time": ["h3"], "daily": ["h4"]}
     assert [e["id"] for e in memory.for_model(ways)] == ["h1", "h2"]          # 当普通的一句，进本机模型的提示词
     assert c.rewrite("h1", None)["status"] == "removed"
 

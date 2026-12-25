@@ -2371,8 +2371,8 @@ def test_not_after_nine_holds_at_once(lh, env, text, rule, told, model):  # noqa
     (h,) = heads(env).values()
     assert h["rule"] == {"kind": "hours", **rule} and note == f"- 记下了（你的习惯）：{text}（{told}）。"
     with env.pool.connection() as conn:
-        window, by = remember.rules.window(memory.habits(conn), (9, 21))
-    assert window == (rule.get("start", 9), rule.get("end", 21)) and by["line"] == text
+        window, by = remember.rules.window(memory.habits(conn), (9, 21), date.today())
+    assert window == (rule.get("start", 9), rule.get("end", 21)) and by.habit["line"] == text
 
 
 def test_not_after_nine_said_twice_is_one_line(lh, env):  # noqa: F811
@@ -2408,7 +2408,7 @@ def test_a_strict_side_does_not_undo_the_whole_window(lh, env):  # noqa: F811
     def said(text: str, **rule) -> tuple[list[str], tuple[int, int]]:
         turn(lh, uid(), 1, text, remember=True, heard=[{**habit(text), "rule": {**remember.rules.NONE, "kind": "hours", **rule}}])
         with env.pool.connection() as conn:
-            return active(heads(env)), remember.rules.window(memory.habits(conn), (9, 21))[0]
+            return active(heads(env)), remember.rules.window(memory.habits(conn), (9, 21), date.today())[0]
     whole, late = "以后只在早上 8 点到晚上 10 点找我", "九点以后别找我"
     assert said(whole, start=8, end=22) == ([whole], (8, 22))
     assert said(late, end=21) == ([whole, late], (8, 21))

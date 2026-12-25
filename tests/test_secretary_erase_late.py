@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from test_secretary_learn import corrs, learns, remind, retimed
 from test_secretary_proactive import proactive
 
 from local_helper import erase
-from local_helper.secretary import HABIT, INBOX, cli, correct, followups, ledger, memory, push
+from local_helper.secretary import HABIT, INBOX, cli, correct, followups, heartbeat, ledger, memory, push
 from local_helper.secretary.client import ApiError, follow
 
 WORD = "阿波罗"
@@ -221,9 +222,9 @@ def test_a_due_followup_waits_for_the_next_beat(lh, env):
     fine = {"done": False, "message": "面试怎么样了？", "alert": "面试", "habit": None}
     late(lh, FOLLOWUP, lambda: forget(lh, h), {**fine, "message": f"面试怎么样了？{LINE}", "habit": h}, fine)
     rid, now = env.scalar("SELECT reminder_id FROM chat_reminders"), datetime.now().astimezone() + timedelta(days=3)
-    assert followups.handle(lh.app, rid, now, window=(9, 21)) == "skipped"
+    assert followups.handle(lh.app, rid, now, partial(heartbeat.limits, lh.app)) == "skipped"
     assert env.scalar("SELECT count(*) FROM records WHERE kind IN ('audit.followup', 'chat.proactive') AND erased_by IS NULL") == 0
-    assert followups.handle(lh.app, rid, now, window=(9, 21)) == "sent"
+    assert followups.handle(lh.app, rid, now, partial(heartbeat.limits, lh.app)) == "sent"
     assert [m["text"] for m in proactive(env, "followup")] == ["面试怎么样了？"]
     nowhere(lh)
 

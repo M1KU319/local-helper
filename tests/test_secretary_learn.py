@@ -1406,8 +1406,9 @@ def test_hours_may_cross_midnight_but_never_flip(line, start, end, want):
     ("九点以后别找我", {"end": 21}), ("晚上九点以后别找我", {"end": 21}), ("21点以后不要找我", {"end": 21}), ("九点半以后别吵我", {"end": 21}), ("晚上十二点以后别找我", {"end": 24}), ("别在晚上十点以后找我", {"end": 22}),
     ("下午三点以后别找我", {"end": 15}), ("早上八点以前别找我", {"start": 8}), ("八点前别打扰我", {"start": 8}), ("早上八点半以前别找我", {"start": 9}), ("以后都十点以后再找我", {"start": 10}), ("早上八点以后可以找我", {"start": 8}), ("十点以后才能找我", {"start": 10}),
     ("只在晚上九点以前找我", {"end": 21}), ("主动消息晚上十点以后别发", {"end": 22}),
-    # 说不清是哪个钟点、加了条件、只说那一天、在问：不认
-    *((x, None) for x in ("十二点以后别找我", "三点以后别找我", "凌晨一点以后别找我", "早上九点以后别找我", "晚上九点以前别找我", "七点以后找我", "九点以后可以找我了", "十点以后找我", "晚上九点以后可以找我了", "晚上九点以前找我", "今晚九点以后别找我", "周末九点以后别找我",
+    ("周末九点以后别找我", {"end": 21, "on": {"days": [5, 6]}}),
+    # 说不清是哪个钟点、加了别的条件、只说那一天、在问：不认
+    *((x, None) for x in ("十二点以后别找我", "三点以后别找我", "凌晨一点以后别找我", "早上九点以后别找我", "晚上九点以前别找我", "七点以后找我", "九点以后可以找我了", "十点以后找我", "晚上九点以后可以找我了", "晚上九点以前找我", "今晚九点以后别找我",
                           "要是下雨九点以后别找我", "九点以后别找我了吗", "他说九点以后别找他", "九点以后别找我也行"))])
 def test_only_one_side_of_the_hours_is_said(line, want):
     """只说了一头的：只记那一头。没说上午下午的照平常的意思（九点以后别找，是晚上）；说不清的不认。"""
@@ -1417,7 +1418,7 @@ def test_only_one_side_of_the_hours_is_said(line, want):
 def test_one_side_is_filled_from_the_window_in_force():
     """只说了一头的，另一头照默认的；说全了两头的一条还在用的，取严的。对不上的，没说的那一头用默认的；两头都不许了，哪个钟点都不行。"""
     def hours(*said: dict) -> tuple[int, int]:
-        return rules.window([{"id": f"h{n}", "changed_ms": n, "rule": {"kind": "hours", **x}} for n, x in enumerate(said, 1)], (9, 21))[0]
+        return rules.window([{"id": f"h{n}", "line": "", "rule": {"kind": "hours", **x}} for n, x in enumerate(said, 1)], (9, 21), datetime(2026, 12, 9).date())[0]
     whole = {"start": 8, "end": 22}
     for said, want in (([{"end": 21}], (9, 21)), ([{"end": 23}], (9, 23)), ([{"start": 8}], (8, 21)), ([{"start": 8}, {"end": 22}], (8, 22)), ([whole, {"end": 21}], (8, 21)), ([{"end": 21}, whole], (8, 21)),
                        ([whole, {"end": 23}], (8, 22)), ([{"start": 22, "end": 2}, {"end": 21}], (9, 21)), ([{"start": 14, "end": 22}, {"end": 12}], (9, 12)), ([{"start": 12}, {"end": 12}], (12, 12))):
@@ -1449,26 +1450,28 @@ def test_hours_across_midnight_let_the_heartbeat_through():
 
 
 def test_followup_time_from_the_habit():
-    """跟进什么时候问（rules.followup、when.bucket）：先照模型挑的档算，再取不早于它的第一个习惯钟点；时段照“只说了上午 /
+    """跟进什么时候问（rules.Ways.followup、when.bucket）：先照模型挑的档算，再取不早于它的第一个习惯钟点；时段照“只说了上午 /
     下午 / 晚上的提醒定在几点”的习惯，没有就 9、15、20 点。没有这条习惯：和原来一样。"""
     zone = when.zone("Europe/London")
     now = datetime(2026, 12, 9, 14, 20, tzinfo=zone)
-    def h(i, rule, ms=1):
-        return {"id": i, "kind": "chat.habit", "line": f"习惯{i}", "changed_ms": ms, "rule": rule}
+    def h(i, rule):
+        return {"id": i, "kind": "chat.habit", "line": f"习惯{i}", "rule": rule}
+    def asks(*hs):
+        a, b, way, part = rules.clocks(list(hs)).followup(now.date())
+        return (a, b, way.habit and way.habit["id"], part and part.habit and part.habit["id"])
     morning, evening = h("h1", {"kind": "followup", "part": "morning"}), h("h1", {"kind": "followup", "part": "evening"})
-    assert rules.followup([]) is None and rules.followup([h("h2", {"kind": "time", "at": "08:00"})]) is None
-    assert rules.followup([morning])[:2] == (9, 0) and rules.followup([evening])[:2] == (20, 0)
+    assert asks() == asks(h("h2", {"kind": "time", "at": "08:00"})) == (None, None, None, None)
+    assert asks(morning) == (9, 0, "h1", None) and asks(evening) == (20, 0, "h1", None)
     late = h("h2", {"kind": "evening", "at": "21:30"})
-    assert rules.followup([evening, late])[:2] == (21, 30) and rules.followup([evening, late])[3]["id"] == "h2"
-    assert rules.followup([h("h1", {"kind": "followup", "at": "10:15"})])[:2] == (10, 15)
+    assert asks(evening, late) == (21, 30, "h1", "h2") and asks(h("h1", {"kind": "followup", "at": "10:15"})) == (10, 15, "h1", None)
     def due(name, *hs):
-        return f"{when.bucket(name, now, rules.followup(list(hs))).due:%m-%d %H:%M}"
+        return f"{when.bucket(name, now, rules.clocks(list(hs))).due:%m-%d %H:%M}"
     assert due("明天晚上", morning) == "12-11 09:00"          # 不往前挪：明天晚上之后的第一个上午 9 点
     assert due("明天上午", morning) == "12-10 09:00"          # 已经在钟点上：不动
     assert due("今晚", morning) == "12-10 09:00"
     assert due("明天上午", evening) == "12-10 20:00" and due("一周后", evening) == "12-16 20:00"
     assert due("明天上午", evening, late) == "12-10 21:30"
-    w = when.bucket("明天晚上", now, rules.followup([morning]))
+    w = when.bucket("明天晚上", now, rules.clocks([morning]))
     assert w.how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点；按你的习惯取不早于它的第一个 09:00",
                      "bucket_due": "2026-12-10T20:00:00+00:00", "followup_habit": {"id": "h1"}}
     assert when.bucket("明天晚上", now, None).how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点"}
@@ -1480,7 +1483,7 @@ def test_followup_time_from_the_habit():
     assert (t["chose"], t["basis"]) == ("定在 12 月 11 日（星期五）09:00", "habit")
     assert t["why"] == "你没说什么时候问，我挑了“明天晚上”（12 月 10 日（星期四）20:00）；按你的习惯「习惯h1」定在 12 月 11 日（星期五）09:00"
     assert [r["id"] for r in t["refs"]][1:] == ["h1"]                    # 模型也说照它办的：不再指一遍
-    w2 = when.bucket("明天上午", now, rules.followup([evening, late]))
+    w2 = when.bucket("明天上午", now, rules.clocks([evening, late]))
     _, t2 = decisions.of_reminder({**p, "due_ms": ledger.ms(w2.due), "when": "明天上午", "how": w2.how},
                                   message_id="m1", said_ms=ledger.ms(now), habits=[evening, late])
     assert t2["payload"]["why"].endswith("按你的习惯「习惯h1」定在 12 月 10 日（星期四）21:30（这个时段按你的习惯「习惯h2」是 21:30）")

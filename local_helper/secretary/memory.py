@@ -51,6 +51,7 @@ App 那一页改一句、去掉、加一条（edit、add）：等于在文件里
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -199,8 +200,14 @@ def values(conn: Connection) -> list[tuple[str, str]]:
 
 
 def habits(conn: Connection) -> list[dict]:
-    """在用的习惯（本地模型看真名，没填 values 的也带）。进本地模型提示词的是 for_model 挑过的。"""
-    return active(conn, (HABIT,))
+    """在用的习惯（本地模型看真名，没填 values 的也带）。进本地模型提示词的是 for_model 挑过的。管着程序同一样的几条（平常的一条、几条例外），
+    照写下的先后排（wrote）：一样具体的照后说的（rules.choose）。"""
+    out = active(conn, (HABIT,))
+    kinds = Counter(e["rule"]["kind"] for e in out if e["rule"])
+    many = [i for i, e in enumerate(out) if e["rule"] and kinds[e["rule"]["kind"]] > 1]
+    for i, e in zip(many, sorted((out[i] for i in many), key=lambda e: (wrote(conn, e), _num(e["id"])))):
+        out[i] = e
+    return out
 
 
 # ───────────── 写 ─────────────
@@ -1072,12 +1079,12 @@ def block(entries: list[dict]) -> str:
     return HABITS.format(lines="\n".join(f"{e['id']}：{e['line']}" for e in entries)) if entries else ""
 
 
-def carry(template: str, *, block_before: str, field_before: str, field: str, example: tuple[str, str]) -> str:
-    """带习惯的提示词模板（还没 format）：习惯那一段（{habits}）放在 block_before 前面，habit 那一项放在 field_before 前面，
-    输出的例子换成带 habit 的。锚点在模板里都只出现一次。没有习惯时用原来的模板，一字不差。"""
+def carry(template: str, *, block_before: str, field_before: str, field: str, example: tuple[str, str], block: str = "{habits}") -> str:
+    """带习惯的提示词模板（还没 format）：习惯那一段（block）放在 block_before 前面，habit 那一项放在 field_before 前面，
+    输出的例子换成带 habit 的。锚点在模板里都只出现一次。没有习惯时用原来的模板，一字不差。只管哪一类事的几条（TOPICS）也这么带。"""
     for a in (block_before, field_before, example[0]):
         assert template.count(a) == 1, a
-    return (template.replace(block_before, "{habits}" + block_before).replace(field_before, field + field_before)
+    return (template.replace(block_before, block + block_before).replace(field_before, field + field_before)
             .replace(*example))
 
 
@@ -1088,3 +1095,53 @@ def offered(entries: list[dict]) -> dict[str, dict]:
 def pick(raw, given: dict[str, dict]) -> dict | None:
     """模型说照着哪条办的：是这一次给它看的、在用的那几条里的才算，不然当没有（依据就是“我自己定的”）。"""
     return given.get(raw) if isinstance(raw, str) else None
+
+
+# ───────────── 一件事是不是一条习惯说的那一类 ─────────────
+# 程序照办的习惯里，只管哪一类事、什么情形的（rules.topical）：摘这件事的那一次调用顺带说是不是。只给编号和那几个字，不给那一整句：几点由程序照着算，
+# 给模型看了只会带偏它摘的时间。没有这样的习惯，提示词、schema 一字不差。
+
+TOPICS_VERSION = "topics1"
+TOPICS = "他有几条规矩只管某一类事、某种时候（编号：哪一类）：\n<<<\n{lines}\n>>>\n"
+TOPIC_ITEM = ("- topics：对上面每一类各写一条，id 写编号；fits：这一件属于那一类、就在那种时候写「是」，明显不属于写「不是」，从他的话里看不出来写「看不出」。\n")
+TOPIC_EXAMPLE = '"topics": [{{"id": "h0", "fits": "不是"}}]'
+FITS = {"是": rules.YES, "不是": rules.NO, "看不出": rules.UNSURE}
+TOPIC_PROP = {"type": "array", "items": schema(id={"type": "string"}, fits={"type": "string", "enum": list(FITS)})}
+
+
+def with_topics(template: str, *, block_before: str, field_before: str, last: str) -> str:
+    """要问是不是那一类的提示词模板（carry）。last：输出的例子里一件的最后一项。"""
+    return carry(template, block="{topics}", block_before=block_before, field_before=field_before, field=TOPIC_ITEM,
+                 example=(last + "}}]}}", f"{last}, {TOPIC_EXAMPLE}}}}}]}}}}"))
+
+
+def _topics(lines: list[dict]) -> dict[str, list[str]]:
+    """同样的一类只问一次：头一条的编号 → 说的是这一类的几条。"""
+    out: dict[str, list[str]] = {}
+    for e in lines:
+        out.setdefault(_flat(rules.topic(e["rule"]["on"]))[0], []).append(e["id"])
+    return {ids[0]: ids for ids in out.values()}
+
+
+def topics_block(lines: list[dict]) -> str:
+    """提示词里的那一段。lines：rules.topical 挑出来的；没有是空字符串。"""
+    by_id = {e["id"]: e for e in lines}
+    return TOPICS.format(lines="\n".join(f"{i}：{rules.topic(by_id[i]['rule']['on'])}" for i in _topics(lines))) if lines else ""
+
+
+def asks_topics(s: dict, of: str) -> dict:
+    """schema s 里 of 那一列，每一件多写一样 topics。"""
+    s = copy.deepcopy(s)
+    one = s["properties"][of]["items"]
+    one["properties"]["topics"] = TOPIC_PROP
+    one["required"].append("topics")
+    return s
+
+
+def fitted(raw, lines: list[dict]) -> dict[str, str]:
+    """模型答的 topics → 这件事是不是每一条说的那一类。没答到的、答了两样的：看不出。"""
+    said: dict[str, set[str]] = {}
+    for x in raw if isinstance(raw, list) else []:
+        if isinstance(x, dict) and x.get("fits") in FITS:
+            said.setdefault(str(x.get("id")), set()).add(FITS[x["fits"]])
+    return {i: next(iter(got)) if len(got := said.get(first, set())) == 1 else rules.UNSURE for first, ids in _topics(lines).items() for i in ids}

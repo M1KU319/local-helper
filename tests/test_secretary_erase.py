@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ from test_erase import fake_screenpipe
 from test_secretary import ASKED, FOLLOWUP, INFERRED, Lh, uid
 
 from local_helper import erase
-from local_helper.secretary import INBOX, cli, server
+from local_helper.secretary import INBOX, cli, heartbeat, server
 from local_helper.secretary.client import ApiError, follow
 
 
@@ -112,7 +113,7 @@ def test_reminder_head_gone_between_two_steps(lh, env, monkeypatch):
     conv, _ = a_conversation(lh, c)
     rid = env.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred' AND conversation_id = %s", conv)
     erase_conversation(env, conv)                                       # 投影器还没跟上：chat_reminders 里还在
-    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21)) == "skipped"
+    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), partial(heartbeat.limits, lh.app)) == "skipped"
     r = cli.remind(env.pool, lh.settings, "交房租", within="1h")
     lh.app.catch_up()
     with env.pool.connection() as conn:                                 # 投影表里让它到点
@@ -670,7 +671,7 @@ def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
     conv, rid = followup_with_a_later_turn(lh, env)
     lh.local.answers[FOLLOWUP] = {"done": False, "message": "面试官说的暗号甲乙丙记住了吗？", "alert": "面试"}
     t = erase_while_asked(lh, env, FOLLOWUP)
-    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21)) == "skipped"
+    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), partial(heartbeat.limits, lh.app)) == "skipped"
     t.join(10)
     assert "暗号甲乙丙" in lh.local.asked(FOLLOWUP)[-1]
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL") == 0
@@ -688,7 +689,7 @@ def test_followup_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env)
     lh.local.answers[FOLLOWUP] = {"done": "不知道", "message": "他说面试官说暗号甲乙丙"}
     t = erase_while_asked(lh, env, FOLLOWUP)
     with pytest.raises(BadAnswer, match="^跟进的回答不对$") as e:
-        followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21))
+        followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), partial(heartbeat.limits, lh.app))
     t.join(10)
     assert "暗号甲乙丙" in e.value.answer and "暗号甲乙丙" not in str(e.value)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.followup'") == 0

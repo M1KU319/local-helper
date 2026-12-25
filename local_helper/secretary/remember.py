@@ -1543,8 +1543,11 @@ class Hear:
             recs.append(decisions.remembered(e, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz,
                                              model=vision.model, prompt=asked))
             rec["made"].append({"id": mid, "replaced": old and old["id"]})
+            beside, near_by = rules.beside(it["line"], it["rule"], [x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and x["id"] != mid])
+            self.kept_in |= consent.recalled(near_by, since)
+            rec["quoted"] += [x["id"] for x in near_by]
             self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it, it['hush'])}"
-                              + (f"。换掉了以前记的「{old['line']}」" if old else "") + "。"
+                              + (f"。换掉了以前记的「{old['line']}」" if old else "") + (f"。{beside}" if beside else "") + "。"
                               + (f"以前记着的{'、'.join('「' + e['line'] + '」' for e in it['stays'])}也还留着，他要去掉说一声就行。" if it.get("stays") else ""))
         # 他说不对的几条，没换掉的（没摘出来、没认准）：问他
         for x in self.left:
@@ -1574,7 +1577,8 @@ class Hear:
           别的差一样：另记一条，旧的不动。他没说得这么定的（写过头了）：旧的不动，新的不记，说一声（说的是另外一件的，不提旧的）。不是他说的意思：都不动，问他要不要改成这一句。
           没说换掉哪一条、说的就是记着的一条的（near），也问：不换，只看记不记。
         · 不许在哪几个钟点找他的一条习惯（rules.forbids），模型说换掉它不算数：他这一句程序读得出、说全了那几头的才换；别的另记一条。他说可以找他、程序读不出是几点的（「晚上九点以后可以找我了」「随时可以找我」），
-          模型看没看出来都一样：不记，问他要不要改成这一句；记着的有好几条的，问是哪一条不要了。"""
+          模型看没看出来都一样：不记，问他要不要改成这一句；记着的有好几条的，问是哪一条不要了。
+        · 管着程序同一样、范围不一样的两条（「没说几点的提醒定在 8 点」和「周末没说几点的提醒定在 11 点」，rules.over），模型说换掉也不算数：两条都在。他说旧的那条不对的才换。"""
         out, gone, text = [], self.fix.gone if self.fix is not None else [], self.words
         with self.app.pool.connection() as conn:
             now = {e["id"]: e for e in memory.heads(conn)}
@@ -1662,6 +1666,9 @@ class Hear:
                     quote(bars)
                 continue
             if old in bars and not (it["rule"] and rules.over(it["rule"], rules.read(old["line"]))):          # 管的是别的一样，只说了另一头，说的不是找他的事：另记一条
+                swap(it, None)
+                continue
+            if old is not None and it["rule"] and old["rule"] and not rules.over(it["rule"], old["rule"]) and old not in wrong:          # 管的不是同一样，或者范围不一样（周末的、学习的）：旧的还在，另记一条
                 swap(it, None)
                 continue
             if it["kind"] != FACT or it.get("raw") or it.get("twin"):

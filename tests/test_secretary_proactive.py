@@ -24,7 +24,7 @@ from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, u
 
 from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
-from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, heartbeat, ledger, when
+from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, heartbeat, ledger, rules, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.heartbeat import Health
@@ -246,19 +246,19 @@ def test_deadline_rules_and_the_lead_habit():
     """截止的 how.rule 写清怎么定的；有 lead 习惯（截止的事提前多久）照它：带钟点的减它（减完过了取正中间），
     只说了哪天的提前的天数向上取整、至少 1 天，钟点照 time 习惯。"""
     now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
-    lead = {"id": "h7", "line": "截止的事提前两小时提醒我"}
+    def ways(**line: str) -> rules.Ways:
+        return rules.clocks([{"id": i, "line": x, "rule": rules.read(x)} for i, x in line.items()])
+    lead = ways(h7="截止的事提前两小时提醒我")
     assert when.parse("周五下午三点前", now).how["rule"] == "说的是截止时间：提前 1 小时"
     assert when.parse("周五前", now).how["rule"] == "说的是截止的那天：定在前一天；只说了哪天：取上午 9 点"
-    w = when.parse("周五下午三点前", now, {"lead": (2, 0, lead)})
+    w = when.parse("周五下午三点前", now, lead)
     assert w.due == datetime(2026, 12, 11, 13, 0, tzinfo=SHANGHAI) and w.how["lead_habit"]["id"] == "h7"
-    w = when.parse("今天下午四点前", now, {"lead": (2, 0, lead)})
+    w = when.parse("今天下午四点前", now, lead)
     assert w.due == datetime(2026, 12, 9, 15, 10, tzinfo=SHANGHAI) and "lead_habit" not in w.how
-    days = {"id": "h8", "line": "截止的事提前两天提醒"}
-    eight = {"id": "h1", "line": "没说几点的提醒都定在早上 8 点"}
-    w = when.parse("下周三之前", now, {"lead": (48, 0, days), "time": (8, 0, eight)})
+    w = when.parse("下周三之前", now, ways(h8="截止的事提前两天提醒我", h1="没说几点的提醒都定在早上 8 点"))
     assert w.due == datetime(2026, 12, 14, 8, 0, tzinfo=SHANGHAI) and (w.how["lead_habit"]["id"], w.how["habit"]["id"]) == (
         "h8", "h1")
-    assert when.parse("下周三之前", now, {"lead": (3, 0, lead)}).due == datetime(2026, 12, 15, 9, 0, tzinfo=SHANGHAI)
+    assert when.parse("下周三之前", now, ways(h7="截止的事提前三小时提醒我")).due == datetime(2026, 12, 15, 9, 0, tzinfo=SHANGHAI)
 
 
 def test_deadline_said_by_the_model():

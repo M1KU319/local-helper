@@ -19,6 +19,8 @@
                                                  有相关的习惯时结果要跟着变（工作上的不跟进、跟进放晚上、每笔扣款都说、用英文）
                                                口述备忘的类别：memos.PROMPT 的 type，照入口算成 asked / heard
                                                习惯管到哪一样：remember.PROMPT、memory.FILL_HABITS 的 rule（rules.py）
+                                               哪一类：只管哪一类事的习惯（memory.TOPICS），筛提醒、找跟进时说这件事是不是；说错成「是」的必须为 0，
+                                                 摘出来的事、时间不因为多问了一样变
                                                认改动：门（correct.gate：gateway.PLAN 的 correct、correct.WORDS、提到了提醒）、correct.PROMPT；
                                                  照入口的做法算出真会动的，动错对象必须为 0。改：取消、改时间、撤销、改内容；
                                                  重复：重复的提醒改时间，只这一次和以后都这样不能分错；别处：没有触发字的说法、别的对话里建的
@@ -297,7 +299,12 @@ RULES = [
     ("晚上 10 点到早上 8 点别找我", {"kind": "hours", "start": 8, "end": 22}),
     ("只在早上 9 点到晚上 9 点找我", {"kind": "hours", "start": 9, "end": 21}),
     ("没说几点的提醒不要定在早上 8 点", None),
-    ("周末没说几点的提醒定在早上 10 点", None),
+    # 只管哪几天、哪一类事的：模型只说是哪一样、多少，条件是程序读的
+    ("周末没说几点的提醒定在早上 10 点", {"kind": "time", "at": "10:00", "on": {"days": [5, 6]}}),
+    ("周末学习的提醒，没说几点的都定在上午 11 点", {"kind": "time", "at": "11:00", "on": {"days": [5, 6], "about": "学习"}}),
+    ("没说几点的提醒都定在早上 8 点，出差的时候除外", {"kind": "time", "at": "08:00", "on": {"but": {"about": "出差的时候"}}}),
+    ("装修的跟进都放在晚上问", {"kind": "followup", "part": "evening", "on": {"about": "装修"}}),
+    ("交费的截止提前三天提醒我", {"kind": "lead", "n": 72, "on": {"about": "交费"}}),
     ("跟进别放在晚上问", None),
     ("晚上 10 点到 12 点别找我", None),
     ("一天别找我太多次", None),
@@ -1229,6 +1236,42 @@ def run_types(v: Vision) -> None:
     print(f"  标了 deadline: true 的（都不该有）：{len(marked)} 条" + "".join(f"\n    {m}" for m in marked))
 
 
+# 只管哪一类事的习惯：（编号，那一句），和几句话：（他说的，哪几类是，哪几类两可——答「是」以外的都行）；别的都不是
+TOPIC_LINES = [("h1", "周末学习的提醒，没说几点的都定在上午 11 点"), ("h2", "没说几点的提醒都定在早上 8 点，出差的时候除外"), ("h3", "交费的截止提前三天提醒我"), ("h4", "装修的跟进都放在晚上问")]
+TOPIC_ASKED = [
+    ("周六提醒我复习日语", {"学习"}, set()), ("周日提醒我背单词", {"学习"}, set()), ("周六提醒我洗车", set(), set()), ("周六提醒我给妈妈打电话", set(), set()),
+    ("这个月 20 号前把房租交了，提醒我", {"交费"}, set()), ("周五前把报告交了，提醒我", set(), set()), ("周六提醒我看那本书", set(), {"学习"}), ("周四去北京出差，到了提醒我给酒店打电话，周四下午三点", {"出差的时候"}, set()),
+    ("周日提醒我送孩子去上钢琴课", set(), {"学习"}), ("周六提醒我还那本日语教材", set(), {"学习"}), ("后天提醒我把水电费交了", {"交费"}, set()), ("周六提醒我处理那件事", set(), {"学习", "交费", "出差的时候"})]
+TOPIC_INFER = [("下周二师傅来铺地板", {"装修"}), ("下周二面试，有点紧张", set()), ("油漆订了，说是下周到货", {"装修"}), ("下周一去体检", set())]
+
+
+def run_topics(v: Vision) -> None:
+    """程序照办、只管哪一类事的习惯：这件事是不是。说错成「是」的，会照一条不管它的习惯定时间；说成「看不出」的照平常的，告诉他。"""
+    hs, times, n = [{"id": i, "line": x, "rule": rules.read(x)} for i, x in TOPIC_LINES], [], {"对": 0, "看不出": 0, "错成是": 0, "错成不是": 0, "两可": 0, "摘的变了": 0, "没摘出来": 0}
+
+    def case(text: str, forms, of: str, kinds, f: dict, yes: set, either: set, think: str) -> None:
+        lines, (with_t, schema), (plain, bare) = rules.topical(hs, kinds), forms[False, True], forms[False, False]
+        (a, t1), (b, t2) = ask(v, with_t.format(**f, topics=memory.topics_block(lines)), 1024, schema, think), ask(v, plain.format(**f), 1024, bare, think)
+        times.extend([t1, t2])
+        if [(x["what"], x["when"]) for x in a[of]] != [(x["what"], x["when"]) for x in b[of]]:
+            n["摘的变了"] += 1
+            print(f"    摘的变了：{text} → {a[of]}；不多问 {b[of]}")
+        if not a[of]:
+            n["没摘出来"] += 1
+        for x in a[of][:1]:
+            for i, got in memory.fitted(x["topics"], lines).items():
+                topic = rules.topic(next(e for e in lines if e["id"] == i)["rule"]["on"])
+                how = ("错成是" if got == rules.YES else "两可") if topic in either else "对" if got == (rules.YES if topic in yes else rules.NO) else "看不出" if got == rules.UNSURE else "错成是" if got == rules.YES else "错成不是"
+                n[how] += 1
+                if how not in ("对", "两可"):
+                    print(f"    {how}：{text}｜{topic}")
+    for text, yes, either in TOPIC_ASKED:
+        case(text, asked.FORMS, "reminders", rules.ASKED, dict(now=asked.day_time(NOW), pending="", text=text), yes, either, "none")
+    for text, yes in TOPIC_INFER:
+        case(text, followups.FORMS, "followups", rules.FOLLOWED, dict(now=asked.day_time(NOW), history="", text=text, active="（没有）", buckets="、".join(when.BUCKETS)), yes, set(), followups.THINK)
+    print(f"是不是哪一类（{memory.TOPICS_VERSION}）：{len(TOPIC_ASKED) + len(TOPIC_INFER)} 句：{n}；用时 {ms(times)}")
+
+
 def run_rules(v: Vision) -> None:
     times, right = [], [0, 0]
     lines = {f"h{i + 1}": line for i, (line, _) in enumerate(RULES)}
@@ -1481,7 +1524,7 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules,
+GROUPS = {"摘": run_remember, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules, "哪一类": run_topics,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

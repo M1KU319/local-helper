@@ -13,17 +13,27 @@
              跟进的时刻取不早于原来时刻的第一个这个钟点（when.bucket）
 他的私事发不发云端不在这里：那只认他点的（consent.py），写成习惯也打不开，说到了只会停下来（memory.append）。
 
+一句可以只管一部分（on）：只在哪几天（「周末」「周一到周五」）、只管哪一类事、什么情形（「学习的」「出差的时候」），或者除了哪些（「周末除外」）。
+没有 on 的是平常都照的，有 on 的是例外，几条都在用（of）。一件事照哪一条，只在一处定（choose）：管得到它的里面，说得最具体的；一样具体的照后说的。没用上的
+几条和为什么没用上一起交出去，写进提醒的 how、决定的依据。日子由程序算；算不算「学习」由摘这件事的那一次调用顺带说（memory.TOPIC_ITEM），看不出的不照它。
+主动消息的时段、每天几条到了要说的时候才照，那时没有哪一步看得出是哪一类事：这两样只认哪几天。
+
 一条习惯记下时（你说的、亲手写的、学来的都一样），本地模型填 values 的那一步顺带看它是不是在定其中一样（remember.py、
 memory.fill）。模型说的不算数，程序自己再把那句话读一遍（read）：整句每个字都用得上、是同一样、多少也一样，才记在这条习惯上（rule）；
-不许在哪几个钟点找他的（forbids），程序读得出就收，不等模型也这么说；读不准的（反着说、加了条件、没说清上午下午）一律不收，照旧只进提示词。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
-指到那一条；没有才用默认，依据照旧是 self。两条习惯定同一样：新的换掉旧的（over，memory.append）；只说了一头的换不掉说全了的，两条一起管着。
+不许在哪几个钟点找他的（forbids），程序读得出就收，不等模型也这么说；读不准的（反着说、条件认不出、没说清上午下午）一律不收，照旧只进提示词，不会收成比那句话宽的一条。程序定这几样时先看在用的习惯：有就照它，决定记录的依据是 habit、
+指到那一条；没有才用默认，依据照旧是 self。两条习惯定同一样、管的范围也一样：新的换掉旧的（over，memory.append）；只说了一头的换不掉说全了的，两条一起管着；范围不一样的都留着。
 """
 
 from __future__ import annotations
 
+import copy
 import re
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
+from functools import lru_cache
+from typing import NamedTuple
 
 from .. import sensitive
 from ..vision import schema
@@ -54,7 +64,8 @@ NONE = {"kind": "none", "at": None, "part": None, "start": None, "end": None, "n
 
 # ───────────── 读他那句话 ─────────────
 # 一句话管着哪一样、定成多少，程序自己从头读到尾：整句合得上下面一种句式、每个字都用上了才算。时间的词交给 phrase.py 认。
-# 多出一个字（「不要」「周末」「除非」）就合不上：不收，这条习惯只进提示词。模型只说它管的是哪一样，多少照这里读出来的。
+# 多出一个字（「不要」「除非」）就合不上：不收，这条习惯只进提示词。模型只说它管的是哪一样，多少照这里读出来的。只管哪几天、哪一类事的，
+# 先把那一截拆下来（_scoped），剩下的还要合得上。
 
 LONGEST = 80                                     # 一句规矩不会比这长；长的不读
 _LINE = rf"\A(?=.{{1,{LONGEST}}}\Z)"              # 先看长短：下面的式子几处重复连着，贴进来的一大段会算很久
@@ -184,9 +195,8 @@ def _lead(t: str) -> int | None:
     return n if not (x.about or x.years or x.months or rest) and 1 <= n <= 24 * 31 else None
 
 
-def read(line: str) -> dict | None:
-    """一句话 → 它管着程序的哪一样、定成多少。整句每个字都有着落才算；读不准的、不是这几样的：None。"""
-    s = phrase.norm(line)
+def _whole(s: str) -> dict | None:
+    """不带条件的一句（norm 过的）→ 它管着程序的哪一样、定成多少。"""
     if m := _CLOCKS.fullmatch(s):
         part = m["only"] or m["of"]
         kind = PART[part] if part else "time"
@@ -205,9 +215,177 @@ def read(line: str) -> dict | None:
     return _hours(m) if (m := _HOURS.fullmatch(s)) else None
 
 
+# ───────────── 只管一部分的 ─────────────
+# on：days 是星期几（0–6）；about 是哪一类事、什么情形，他的原话；but 是除了哪一类事、什么情形（{"about": …}，可以再带 days）。
+# 「周末除外」直接算成剩下的那几天。一句里只认一处哪一类事（topic）。
+
+ALL = frozenset(range(7))
+_ON = "(?:,|只有|每逢|每到|每次|逢|到了?|在|是)*"                                      # 「只有周末」「每逢周三」
+_IF = "(?:,|只有|只要是?|凡是|每次|如果是?|要是|碰到|碰上|遇到|关于)*"                    # 「凡是学习的」
+_THEN = "(?:的话|的时候|的日子|那几天|那两天|那天)?(?:的|,)*(?:(?:提醒|事情?|事儿)里?,)?"      # 哪几天后面，说那条规矩以前
+_ABOUT = re.compile(rf"{_LINE}{_IF}(?P<t>.+?)(?:之类|这一?类|方面)?(?:的话|的?提醒里?|的(?:事情?|事儿)里?)?(?:的|,)*")
+_SOMETIME = re.compile("(?:时候?|期间|那几天|那两天|那天|日子)\\Z")                       # 说的是一种情形
+# 有这些字的一截不是在说哪一类事：反着说、问着说、别人说的、叫它做什么、说的是一阵子、说的是「别的」「所有」
+_NOT_ABOUT = re.compile("别(?!墅)|不|没|勿|莫|[吗呢么嘛把让您你咱]|说(?!明)|告诉|觉得|要求|希望|建议|假如|假使|万一|除|只|也|都|全部|所有|任何|一切|其他|其它|其余|剩下|另外|还有|然后|顺便|记得|记住|最好|干脆|应该|可能|大概|"
+                        r"尽量|反正|其实|现在|暂时|目前|最近|有时|偶尔|平时|平常|一般|通常|这|那(?!几天|两天|天)|上次|下次|刚才|刚刚|以后|今后|往后|提醒|跟进|截止|几点|时间|钟点|默认|定在|改成|每|麻烦|可以|(?:[给叫请想要问讲写帮替跟和]|算了|好的?)\Z|\A[和跟与及或、]")
+_HEAD = re.compile(f"(?=(?:提醒里?)?(?:{_TIMELESS}|(?:只|光|仅)(?:说|讲|写|提)(?:了|到|是)*(?:上午|下午|晚上))|(?:上午|下午|晚上)的提醒|{_FOLLOW}|{_DUE})")      # 一条规矩从这儿说起
+_SET = "(?:,|都|全部?|统一|一律|默认|就|才|给我|帮我|要|请|时间)*(?:定|放|设|排|安排|设定|设置|按|算)"
+# 「周末学习的提醒都定在上午 11 点」：没提「没说几点的」。说了几点的本来就照说的，管的是同一样；说了是哪几天、哪一类才这么认
+_LOOSE = re.compile(rf"{_LINE}(?P<x>.+?)(?:的?提醒|的(?:事情?|事儿))里?(?P<put>{_SET}.+)")
+# 「没说几点的提醒，周末的定在 11 点」「没说几点的工作提醒定在 8 点」「有截止的事，交费的提前三天」：先说是哪一样，再说哪些
+_AFTER = re.compile(rf"{_LINE}{_AH}(?P<head>(?:提醒里?)?(?:{_TIMELESS}|(?:只|光|仅)(?:说|讲|写|提)(?:了|到|是)*(?:上午|下午|晚上)))的?(?:{_THING}里?)?,?(?P<x>.+?)(?:{_THING})?(?P<put>{_SET}.+)")
+_THEIR = re.compile(rf"{_LINE}{_AH}(?P<head>{_FOLLOW}|{_DUE}的?(?:事情?|事儿|东西|任务))里?,(?P<x>.+?的),?(?P<put>.+)")
+_BUT = [re.compile(_LINE + x) for x in (
+    rf"(?P<rest>.+?),(?:但是?|不过|就|只有)?(?P<x>[^,]+?)(?:除外|例外|不算){_END}",
+    rf"(?P<rest>.+?),?(?:但是?|不过)?除了?(?P<x>[^,]+?)(?:以外|之外|外)?{_END}",
+    rf"{_AH}除了?(?P<x>[^,]+?)(?:(?:以外|之外|外)(?:的|,)*|,)(?P<rest>.+)",
+    rf"{_AH}(?P<x>[^,]+?)(?:(?:以外|之外)(?:的|,)*|(?:除外|例外|不算),)(?P<rest>.+)")]
+
+
+def _days(s: str) -> tuple[frozenset[int], str] | None:
+    """一截开头说的是星期几（「周六和周日」「每个工作日」）→（哪几天，后面剩下的）。开头不是的、说的是哪一天的（「今天」「下周三」「月底」）：None。"""
+    got, end = set(), 0
+    for w in phrase.words(s, _ANY.date()):
+        if w.kind == "D" and all(d.bare == "周" and d.at for d in w.v):
+            got |= {x for d in w.v for x in d.at}
+        elif w.kind == "S" and w.said == "周末":
+            got |= {5, 6}
+        elif w.kind == "H":
+            got |= {0, 1, 2, 3, 4}
+        elif w.kind == "J" and got or w.kind == "V" and w.said == "每" and not got:
+            continue
+        else:
+            break
+        end = w.b
+    return (frozenset(got), s[end:]) if got else None
+
+
+def _about(x: str) -> str | None:
+    """一截说的是哪一类事、什么情形 → 他的原话（「学习的提醒」是「学习」，「出差的时候」照原样）。里面有说时间的字、不像在说哪一类事的，
+    和前面接着说的（「周末和学习的」：两样有一样就算，记不下来）：None。"""
+    t = _ABOUT.fullmatch(x)["t"] if _ABOUT.fullmatch(x) else ""
+    if not 2 <= len(t) <= 20 or not re.fullmatch(r"[\w、·&+/]+", t) or _NOT_ABOUT.search(t) or re.search("[我他她它]", t) and not _SOMETIME.search(t):
+        return None
+    return t if {w.kind for w in phrase.words(t, _ANY.date())} <= {"?", "-", "J"} else None
+
+
+def _cond(x: str) -> dict | None:
+    """一截条件 → on 的 days、about：「周末」「周末学习的」「学习的事，周末」「出差的时候」。每个字都要有着落。"""
+    if got := _days(re.sub(rf"\A{_ON}", "", x)):
+        days, rest = got
+        about = _about(rest) if (rest := re.sub(rf"\A{_THEN}", "", rest + ",").rstrip(",")) else ""
+    elif at := next((w.a for w in phrase.words(x, _ANY.date()) if w.kind in "DSH"), 0):
+        (days, rest), about = _days(x[at:]) or (None, "x"), _about(x[:at])
+        if days is None or re.sub(rf"\A{_THEN}", "", rest + ","):
+            return None
+    else:
+        days, about = ALL, _about(x)
+    return None if about is None else {**({"days": sorted(days)} if days != ALL else {}), **({"about": about} if about else {})}
+
+
+def _minus(on: dict, x: dict) -> dict | None:
+    """on 里除掉 x 说的。说了两处哪一类事的、一天都不剩的：None。"""
+    if "about" in x:
+        return None if "about" in on else {**on, "but": x}
+    left = {*on.get("days", ALL)} - {*x["days"]}
+    return {**on, "days": sorted(left)} if left else None
+
+
+def _scoped(s: str) -> tuple[dict, dict, str] | None:
+    """带着条件的一句（norm 过的）→（on，那条规矩，去掉条件剩下的那句）。"""
+    for p in _BUT:
+        if (m := p.fullmatch(s)) and (x := _cond(m["x"])):
+            on, rule, rest = ({}, _whole(m["rest"]), m["rest"]) if _whole(m["rest"]) else _scoped(m["rest"]) or ({}, None, "")
+            if rule and "but" not in on and (on := _minus(on, x)) is not None:
+                return on, rule, rest
+    t = re.sub(rf"\A{_AH}", "", s)
+    if got := _days(re.sub(rf"\A{_ON}", "", t)):
+        days, rest = got
+        rest = re.sub(rf"\A{_THEN}", "", rest)
+        if rule := _whole(rest):
+            return {"days": sorted(days)} if days != ALL else {}, rule, rest
+    ways = [(t[:m.start()], t[m.start():]) for m in _HEAD.finditer(t) if m.start()]
+    ways += [(m["x"], "没说几点的提醒" + m["put"]) for m in [_LOOSE.fullmatch(t)] if m]
+    ways += [(m["x"], f"{m['head']}的提醒{m['put']}") for m in [_AFTER.fullmatch(t)] if m] + [(m["x"], m["head"] + m["put"]) for m in [_THEIR.fullmatch(t)] if m]
+    for x, rest in ways:
+        rest = re.sub("才(?=[定放设排安按算])", "", rest) if t.startswith("只有") else rest
+        if (on := _cond(x)) is not None and (rule := _whole(rest)):
+            return on, rule, rest
+    return None
+
+
+@lru_cache(4096)
+def _read(line: str) -> tuple[dict, dict, str] | None:
+    """一句话 →（on，那条规矩，去掉条件剩下的那句）。"""
+    s = phrase.norm(line)
+    if len(s) > LONGEST:
+        return None
+    if rule := _whole(s):
+        return {}, rule, s
+    got = _scoped(re.sub("[()]", ",", s).replace("双休日", "周末"))
+    return got if got and not (topic(got[0]) and got[1]["kind"] in ("hours", "daily")) else None
+
+
+def read(line: str) -> dict | None:
+    """一句话 → 它管着程序的哪一样、定成多少，只管一部分的带着 on（哪一类事照他写的字，空格、大小写不改）。整句每个字都有着落才算；读不准的、不是这几样的：None。"""
+    if (got := _read(line)) is None:
+        return None
+    on, rule, _ = copy.deepcopy(got)
+    if about := topic(on):
+        m = re.search(r"\s*".join(map(re.escape, about)), unicodedata.normalize("NFKC", line), re.I)
+        on.get("but", on)["about"] = m[0] if m else about
+    return {**rule, **({"on": on} if on else {})}
+
+
+def topic(on: dict | None) -> str | None:
+    """on 里说的哪一类事、什么情形（只管它的，或者除了它的）。"""
+    return on and (on.get("about") or on.get("but", {}).get("about"))
+
+
+def _span(on: dict | None) -> frozenset[int]:
+    return frozenset((on or {}).get("days", ALL))
+
+
+def _flat(on: dict | None) -> dict:
+    """比是不是同一个范围用的：哪一类事不管空格、大小写。"""
+    return {k: _flat(v) if k == "but" else phrase.norm(v) if k == "about" else v for k, v in (on or {}).items()}
+
+
+def same(a: dict, b: dict) -> bool:
+    """两样规矩是同一样、定成一样、管的范围也一样。"""
+    return {**a, "on": _flat(a.get("on"))} == {**b, "on": _flat(b.get("on"))}
+
+
+def _inside(a: dict, b: dict) -> bool:
+    """a 管到的，b 都管得到（_flat 过的）。"""
+    return _span(a) <= _span(b) and ("about" not in b or a.get("about") == b["about"]) and (
+        "but" not in b or a.get("but") == b["but"] or not _span(a) & _span(b["but"]))
+
+
+def narrower(a: dict | None, b: dict | None) -> bool:
+    """a 比 b 说得更具体。两条谁也不在谁里面的（「周末」和「学习」），不算。"""
+    a, b = _flat(a), _flat(b)
+    return _inside(a, b) and not _inside(b, a)
+
+
+def where(on: dict) -> str:
+    """只管哪些，给人看：周末学习、周三和周五、出差的时候。"""
+    days = sorted(on.get("days", []))
+    run = len(days) > 2 and days[-1] - days[0] == len(days) - 1
+    return ({(5, 6): "周末", (0, 1, 2, 3, 4): "工作日"}.get(tuple(days)) or (f"周{phrase.DAYS[days[0]]}到周{phrase.DAYS[days[-1]]}" if run else "、".join(f"周{phrase.DAYS[d]}" for d in days))
+            ) + on.get("about", "")
+
+
+def _front(on: dict | None, of: str) -> tuple[str, str]:
+    """一句规矩前面、后面写的条件。of：哪一类事后面接的字。"""
+    on = on or {}
+    head = where(on)
+    return head + ("，" if _SOMETIME.search(on.get("about", "")) else of if "about" in on else ""), f"，{where(on['but'])}除外" if "but" in on else ""
+
+
 def forbids(line: str) -> bool:
     """不许在哪几个钟点找他的、只许在哪几个钟点找他的一句。"""
-    m = _HOURS.fullmatch(phrase.norm(line)) if (read(line) or NONE)["kind"] == "hours" else None
+    m = _HOURS.fullmatch(_read(line)[2]) if (read(line) or NONE)["kind"] == "hours" else None
     return m is not None and bool(m["no"] or m["not"] or m["only"])
 
 
@@ -218,34 +396,42 @@ def allows(line: str) -> bool:
 
 
 def once(line: str) -> bool:
-    """管得到程序的一句，说的可能只是这一次：「截止前一天提醒我」「跟进改到 9 点」「九点以后再找我」。不许的（forbids）、说清楚是哪一类事的（「没说几点的提醒」「截止的事」「跟进的事」「每天最多」），不会只是这一次。"""
-    s, kind = phrase.norm(line), (read(line) or NONE)["kind"]
-    if kind == "hours":
+    """管得到程序的一句，说的可能只是这一次：「截止前一天提醒我」「跟进改到 9 点」「九点以后再找我」「周末学习的提醒定在 11 点」。不许的（forbids）、说清楚是哪一类事的（「没说几点的提醒」「截止的事」「跟进的事」「每天最多」），不会只是这一次。"""
+    if (got := _read(line)) is None:
+        return False
+    s, (_, rule, rest) = phrase.norm(line), got
+    if rule["kind"] == "hours":
         return not forbids(line)
-    return kind == "lead" and not _LEADS.fullmatch(s)["what"] or kind == "followup" and "的" not in s
+    return rule["kind"] == "lead" and not _LEADS.fullmatch(rest)["what"] or rule["kind"] == "followup" and "的" not in rest or (
+        rule["kind"] in CLOCKS and not re.search(f"{_TIMELESS}|(?:只|光|仅)(?:说|讲|写|提)|(?:上午|下午|晚上)的提醒|都|全部|一律|统一|每", s))
 
 
 def over(new: dict, old: dict) -> bool:
-    """后写的一样（new）换不换得掉以前的（old）：管的是同一样；主动消息的时段，以前那条说到的几头，后写的都说到了。"""
-    return new["kind"] == old["kind"] and (new["kind"] != "hours" or {*old} <= {*new})
+    """后写的一样（new）换不换得掉以前的（old）：管的是同一样、管的范围（on）也一样；主动消息的时段，以前那条说到的几头，后写的都说到了。
+    范围不一样的都留着：新说了平常的，例外照旧；新说了例外，平常的照旧（beside 告诉他）。"""
+    return new["kind"] == old["kind"] and _flat(new.get("on")) == _flat(old.get("on")) and (new["kind"] != "hours" or {*old} <= {*new})
 
 
 def told(text: str) -> list[tuple[str, dict]]:
     """他在对话里说的整段话里定的几样：[(哪一句，哪一样)]。整段都是这样的话才算（一句里用逗号连着说几样的也行，客气话不算）；还有一截读不出来的：说不准那一截是不是在
-    加条件、反悔、转述别人的，一样都不算。同一样说了两个数的（「……8 点。算了，……9 点」）也不算。"""
+    加条件、反悔、转述别人的，一样都不算。同一样、同一个范围说了两个数的（「……8 点。算了，……9 点」）也不算。"""
     out: dict[str, tuple[str, dict]] = {}
     for s in re.split(r"(?<=[。!！；;?？])|\n", text):
         got = _several(s)
-        if not got and not ("?" not in s and "？" not in s and _POLITE.fullmatch(s)) or any(out.setdefault(r["kind"], (x, r))[1] != r for x, r in got):
+        if not got and not ("?" not in s and "？" not in s and _POLITE.fullmatch(s)) or any(out.setdefault(f"{r['kind']}{_flat(r.get('on'))}", (x, r))[1] != r for x, r in got):
             return []
     return [*out.values()]
 
 
-def _several(s: str) -> list[tuple[str, dict]]:
-    if one := read(s):
+def _several(s: str, kind: str | None = None) -> list[tuple[str, dict]]:
+    """kind：前一小句定的是哪一样。「没说几点的提醒定在早上 8 点，周末的定在 11 点」：后一小句接着说同一样。"""
+    def of(x: str) -> dict | None:
+        m = kind in CLOCKS and re.fullmatch(rf"{_LINE}(?P<x>.+?的),?(?P<put>{_SET}.+)", phrase.norm(x))
+        return read(x) or (read(f"{m['x']},{WHAT[kind]}{m['put']}") if m else None)
+    if one := of(s):
         return [(s, one)]
     for m in re.finditer("[,，]", s[:2 * LONGEST]):
-        if (one := read(s[:m.start()])) and (rest := _several(s[m.end():])):
+        if (one := of(s[:m.start()])) and (rest := _several(s[m.end():], one["kind"])):
             return [(s[:m.start()], one), *rest]
     return []
 
@@ -263,16 +449,16 @@ def window_text(window: tuple[int, int]) -> str:
 
 def check(raw, line: str, said: str | None = None) -> dict | None:
     """这条习惯管着程序的哪一样。模型说是哪一样（raw，也报了多少），程序照这句话自己读（read），两边一样才收；不是这几样、读不准、和模型的
-    对不上：None（这条习惯只进提示词）。不许在哪几个钟点找他的（forbids），程序读得出就收，不等模型也这么说。
+    对不上：None（这条习惯只进提示词）。不许在哪几个钟点找他的（forbids），程序读得出就收，不等模型也这么说。只管哪几天、哪一类事（on）是程序读的，模型不报。
     said：在对话里说的，他的原话——line 是模型摘的，他原话里也要是这个意思（told）。"""
     got = read(line)
-    if got is None or said is not None and got not in [r for _, r in told(said)]:
+    if got is None or said is not None and not any(same(got, r) for _, r in told(said)):
         return None
     if forbids(line):
         return got
     if not isinstance(raw, dict) or raw.get("kind") != got["kind"]:
         return None
-    return got if all(_given(raw, k) == v for k, v in got.items() if k != "kind") else None
+    return got if all(_given(raw, k) == v for k, v in got.items() if k not in ("kind", "on")) else None
 
 
 # 他要定的是这一样，那句话读不出来：告诉他怎么说。每个例子 read 都读得出
@@ -283,7 +469,10 @@ EXAMPLES = {"time": "没说几点的提醒定在早上 8 点", "morning": "只�
 def unread(raw: dict, line: str) -> str:
     """模型说这一句在定其中一样，程序没收（check）：在备注里告诉他怎么说。这一句读得出、和模型说的一样的，是他原话里还有别的：单独说就行；读不出的，给一个例子。"""
     how = "单独说这一句就行" if check(raw, line) else f"{'要说全从几点到几点，' if raw['kind'] == 'hours' else ''}例如「{EXAMPLES[raw['kind']]}」"
-    return f"像是要改我自己定的几点、几条，可这句话我没读准，先照旧；{how}"
+    part = "" if check(raw, line) or not re.search("周|星期|礼拜|工作日|平日|除|例外|只有|时候|期间|那几天", line) else (
+        "；只管哪几天的，把哪几天写在最前面，例如「周末只在早上 10 点到晚上 9 点找我」" if raw["kind"] in ("hours", "daily") else
+        "；只管哪几天、哪一类事的写在最前面，例如「周末学习的提醒，没说几点的定在上午 11 点」")
+    return f"像是要改我自己定的几点、几条，可这句话我没读准，先照旧；{how}{part}"
 
 
 def _given(raw: dict, k: str):
@@ -301,20 +490,52 @@ def known(rule: dict | None, line: str) -> dict | None:
 
 
 def describe(rule: dict) -> str:
-    """“记下了”那一行写它管到了什么：以后没说几点的提醒定在 8:00。"""
+    """“记下了”那一行写它管到了什么：以后没说几点的提醒定在 8:00；只管一部分的写在前面：以后周末学习的事，没说几点的提醒定在 11:00。"""
     kind = rule["kind"]
+    head, tail = _front(rule.get("on"), "的事，")
     if kind in CLOCKS:
-        return f"以后{WHAT[kind]}定在 {int(rule['at'][:2])}:{rule['at'][3:]}"
-    if kind == "hours":
-        return f"以后只在 {window_text((rule['start'], rule['end']))}主动找你" if len(rule) == 3 else f"以后 {rule['end']} 点以后不主动找你" if "end" in rule else f"以后 {rule['start']} 点以前不主动找你"
-    if kind == "lead":
-        return f"以后有截止的事提前 {span(rule['n'])}提醒你"
-    if kind == "followup":
-        return (f"以后跟进的事定在 {int(rule['at'][:2])}:{rule['at'][3:]} 问你" if rule.get("at")
-                else f"以后跟进的事放在{PART_NAME[rule['part']]}问你")
-    if kind == "daily":
-        return f"以后每天最多主动找你 {rule['n']} 次"
-    raise ValueError(kind)
+        what = f"{WHAT[kind]}定在 {int(rule['at'][:2])}:{rule['at'][3:]}"
+    elif kind == "hours":
+        what = f"只在 {window_text((rule['start'], rule['end']))}主动找你" if {"start", "end"} <= {*rule} else f" {rule['end']} 点以后不主动找你" if "end" in rule else f" {rule['start']} 点以前不主动找你"
+    elif kind == "lead":
+        what = f"有截止的事提前 {span(rule['n'])}提醒你"
+    elif kind == "followup":
+        what = f"跟进的事定在 {int(rule['at'][:2])}:{rule['at'][3:]} 问你" if rule.get("at") else f"跟进的事放在{PART_NAME[rule['part']]}问你"
+    elif kind == "daily":
+        what = f"每天最多主动找你 {rule['n']} 次"
+    else:
+        raise ValueError(kind)
+    return f"以后{head}{what}{tail}"
+
+
+def amount(rule: dict) -> str:
+    """定成多少，短的：早上 8 点、提前 2 天、10–21 点、每天 1 次。"""
+    if rule.get("at"):
+        return spoken(rule["at"])
+    return {"lead": lambda: f"提前 {span(rule['n'])}", "daily": lambda: f"每天 {rule['n']} 次", "followup": lambda: PART_NAME[rule["part"]],
+            "hours": lambda: window_text((rule["start"], rule["end"])) if {"start", "end"} <= {*rule} else f"{rule['end']} 点以后不找你" if "end" in rule else f"{rule['start']} 点以前不找你"}[rule["kind"]]()
+
+
+def beside(line: str, rule: dict | None, others: Iterable[dict]) -> tuple[str, list[dict]]:
+    """新记下的一句（line，管着 rule 那一样）旁边，管着同一样、范围不同、还在用的几条，一句告诉他：「周末学习的还照上午 11 点」「别的还照早上 8 点」。连同说到的是哪几条；没有：空的。
+    others：在用的别的习惯。主动消息的时段照 window：两条都管着的，照严的。"""
+    out, told = [], []
+    for e in others:
+        r = e.get("rule")
+        if not rule or not r or r["kind"] != rule["kind"] or over(rule, r) or not _span(r.get("on")) & _span(rule.get("on")):
+            continue
+        told.append(e)
+        on, new = r.get("on"), rule.get("on")
+        inner, outer = narrower(on, new), narrower(new, on)
+        if rule["kind"] == "hours" and not (outer and {*r} <= {*rule, "on"} or inner and {*rule} <= {*r, "on"} and not forbids(line)):
+            out.append(f"「{e['line']}」还在，两条都管得到的时候照严的")
+        elif on is None:
+            out.append(f"别的还照{amount(r)}")
+        elif inner and "but" not in on:
+            out.append(f"{where(on)}{'' if _SOMETIME.search(on.get('about', '')) else '的'}还照{amount(r)}")
+        else:
+            out.append(f"「{e['line']}」还照旧" + ("" if inner or outer else "，两条都管得到的照刚说的这条"))
+    return "，".join(out), told
 
 
 def spoken(at: str) -> str:
@@ -325,11 +546,14 @@ def spoken(at: str) -> str:
 
 
 def say(rule: dict) -> str:
-    """定几点、提前多久的一样写成一句习惯（read 读回来是同一样）：没说几点的提醒都定在上午 10 点。"""
-    kind = rule["kind"]
+    """定几点、提前多久的一样写成一句习惯（read 读回来是同一样，连同只管哪些）：没说几点的提醒都定在上午 10 点；周末学习的提醒，没说几点的都定在上午 11 点。"""
+    kind, on = rule["kind"], rule.get("on")
+    head, tail = _front(on, "的提醒，" if kind in CLOCKS else "的，")
     if kind == "lead":
-        return f"有截止的事提前 {span(rule['n'])}提醒"
-    return f"跟进的事都定在{spoken(rule['at'])}问我" if kind == "followup" else f"{WHAT[kind]}都定在{spoken(rule['at'])}"
+        return f"{head}有截止的事提前 {span(rule['n'])}提醒{tail}"
+    if kind == "followup":
+        return f"{head}跟进的事都定在{spoken(rule['at'])}问我{tail}"
+    return f"{head}{WHAT[kind].removesuffix('提醒') if head.endswith('的提醒，') else WHAT[kind]}都定在{spoken(rule['at'])}{tail}"
 
 
 def managed(line: str, rule: dict | None, hush: bool | None) -> str | None:
@@ -337,54 +561,154 @@ def managed(line: str, rule: dict | None, hush: bool | None) -> str | None:
     return "；".join([*([describe(rule)] if rule else []), *([ONLY_CLICKS] if hush or sensitive.says_out(line) else [])]) or None
 
 
-def of(habits: list[dict]) -> dict[str, dict]:
-    """在用的习惯里管着这几样的：种类 → 那一条。同一种只有一条在用（memory.append 让后写的换掉先写的）；以前留下两条的，取后记的那条。"""
-    out: dict[str, dict] = {}
-    for e in sorted(habits, key=lambda e: (e["changed_ms"], int(e["id"][1:]))):
+# ───────────── 照哪一条 ─────────────
+
+def of(habits: list[dict]) -> dict[str, list[dict]]:
+    """在用的习惯里管着这几样的：种类 → 那几条，先写的在前（memory.habits 排好的）。平常的一条、几条例外都在里面，照哪一条由 choose 定。"""
+    out: dict[str, list[dict]] = {}
+    for e in habits:
         if e.get("rule"):
-            out[e["rule"]["kind"]] = e
+            out.setdefault(e["rule"]["kind"], []).append(e)
     return out
 
 
-def clocks(habits: list[dict]) -> dict[str, tuple[int, int, dict]]:
-    """when.parse 用的：种类 → （几点，几分，那条习惯）；lead 是（提前几小时，0，那条习惯）。"""
-    got = of(habits)
-    return {**{k: (int(e["rule"]["at"][:2]), int(e["rule"]["at"][3:]), e) for k, e in got.items() if k in CLOCKS},
-            **({"lead": (got["lead"]["rule"]["n"], 0, got["lead"])} if "lead" in got else {})}
+class Way(NamedTuple):
+    """这件事照哪条习惯（没有是 None，照程序的默认）。lost：也管这一样、没用上的几条，各是为什么。doubt：照着的这一条说了除外的，这件在不在除外里没看出来。
+      narrower  有一条说得更具体            later   一样具体，照后说的
+      other     这件不是它管的那一类         but     这件是它说了除外的
+      unsure    看不出是不是那一类          unasked  没看过是不是那一类
+      day       不在它说的那几天            some    重复的，不是每次都在它说的那几天
+      also      一起管着的（主动消息的时段，window）"""
+    habit: dict | None
+    lost: tuple[tuple[dict, str], ...] = ()
+    doubt: str | None = None
 
 
-def followup(habits: list[dict]) -> tuple[int, int, dict, dict | None] | None:
-    """推断的跟进在一天里什么时候问：（几点，几分，那条习惯，时段的钟点照的习惯）；没有这条习惯是 None。
-    只说了时段的：照“只说了上午 / 下午 / 晚上的提醒定在几点”的习惯，没有就 9、15、20 点（PART_HOURS）。"""
-    got = of(habits)
-    e = got.get("followup")
-    if e is None:
-        return None
-    r = e["rule"]
-    if r.get("at"):
-        return int(r["at"][:2]), int(r["at"][3:]), e, None
-    if p := got.get(r["part"]):
-        return int(p["rule"]["at"][:2]), int(p["rule"]["at"][3:]), e, p
-    return PART_HOURS[r["part"]], 0, e, None
+YES, NO, UNSURE = "yes", "no", "unsure"          # 这件事是不是哪一条说的那一类（memory.fitted）
 
 
-def window(habits: list[dict], default: tuple[int, int]) -> tuple[tuple[int, int], dict | None]:
-    """主动消息的时段：（几点到几点，管着它的习惯，几条一起管着的是后记的那条；默认的是 None）。
-    说全了两头的一条打底，没有就是默认的。只说了一头的：打底的是默认的，照他说的；是说全了的一条的，取严的那个（「只在 8 点到 22 点找我」「九点以后别找我」：8–21 点）。
+def _fits(on: dict, days: frozenset[int], said: str | None) -> tuple[str | None, str | None]:
+    """（管不到这件事的原因，管得到是 None；说了除外、看不出在不在里面的）。days：这件事在星期几；said：它是不是 on 说的那一类。"""
+    if not days & _span(on):
+        return "day", None
+    if not days <= _span(on):
+        return "some", None
+    if "about" in on:
+        return {YES: None, NO: "other", UNSURE: "unsure"}.get(said, "unasked"), None
+    if "but" in on and (out := days & _span(on["but"])):
+        return ("but" if out == days else "some", None) if said == YES else (None, {NO: None, UNSURE: "unsure"}.get(said, "unasked"))
+    return None, None
+
+
+def choose(ways: list[dict], days: frozenset[int], fits: dict[str, str]) -> Way:
+    """管着同一样的几条（of）里，这件事照哪一条：管得到它的里面，没有比它更具体的；剩下几条的照后写的。"""
+    ok, lost = [], []
+    for e in ways:
+        why, doubt = _fits(e["rule"].get("on") or {}, days, fits.get(e["id"]))
+        if why:
+            lost.append((e, why))
+        else:
+            ok.append((e, doubt))
+    best = [(e, d) for e, d in ok if not any(narrower(x["rule"].get("on"), e["rule"].get("on")) for x, _ in ok)]
+    if not best:
+        return Way(None, tuple(lost))
+    top, doubt = best[-1]
+    lost += [(e, "later" if any(e is x for x, _ in best) else "narrower") for e, _ in ok if e is not top]
+    return Way(top, tuple(lost), doubt)
+
+
+class Ways:
+    """在用的习惯定的几点、提前多久（when.py、retime.py 问它）。fits：这件事是不是哪一条说的那一类（那条的编号 → yes、no、unsure），摘它的时候看的。"""
+
+    def __init__(self, habits: list[dict], fits: dict[str, str] | None = None):
+        self.habits, self.fits, self.ways = habits, fits or {}, of(habits)
+        self.scoped = any(e["rule"].get("on") for es in self.ways.values() for e in es)      # 有没有只管一部分的
+
+    def about(self, fits: dict[str, str] | None) -> Ways:
+        """换成说这件事的。"""
+        return Ways(self.habits, fits)
+
+    def __call__(self, kind: str, day: date | frozenset[int]) -> Way:
+        """kind 那一样，这一天照哪一条。重复的提醒给它落在星期几：每次都管得到的才照。"""
+        return choose(self.ways.get(kind, []), frozenset({day.weekday()}) if isinstance(day, date) else day, self.fits)
+
+    def followup(self, day: date) -> tuple[int, int, Way, Way | None] | tuple[None, None, Way, None]:
+        """推断的跟进这一天什么时候问：（几点，几分，照的那条，时段的钟点照的那条）；没有管着这一天的：几点是 None。
+        只说了时段的：照“只说了上午 / 下午 / 晚上的提醒定在几点”的习惯，没有就 9、15、20 点（PART_HOURS）。"""
+        way = self("followup", day)
+        if way.habit is None:
+            return None, None, way, None
+        r = way.habit["rule"]
+        if r.get("at"):
+            return int(r["at"][:2]), int(r["at"][3:]), way, None
+        part = self(r["part"], day)
+        at = part.habit["rule"]["at"] if part.habit else f"{PART_HOURS[r['part']]:02d}:00"
+        return int(at[:2]), int(at[3:]), way, part
+
+
+def clocks(habits: list[dict]) -> Ways:
+    """when.parse 用的。"""
+    return Ways(habits)
+
+
+def topical(habits: list[dict], kinds: Iterable[str]) -> list[dict]:
+    """在用的习惯里，管着 kinds 这几样、只管哪一类事的几条：要看一件事是不是那一类（memory.TOPIC_ITEM）。"""
+    return [e for e in habits if e.get("rule") and e["rule"]["kind"] in kinds and topic(e["rule"].get("on"))]
+
+
+ASKED = (*CLOCKS, "lead")                                          # 要到点提醒的事用得着的几样
+FOLLOWED = ("followup", "morning", "afternoon", "evening")         # 跟进用得着的
+
+
+# 没照的一条，在「为什么」里怎么说。day 不说：那一句自己写着哪几天
+ASIDE = {"narrower": "照的这条比「{line}」说得更具体", "later": "「{line}」一样具体，照后说的", "other": "不是「{topic}」，没照「{line}」",
+         "but": "是「{topic}」，「{line}」说了除外", "unsure": "看不出算不算「{topic}」，没照「{line}」", "unasked": "没看过算不算「{topic}」，没照「{line}」",
+         "some": "不是每次都管得到，没照「{line}」"}
+DOUBT = {"unsure": "看不出算不算「{topic}」，当它不算", "unasked": "没看过算不算「{topic}」，当它不算"}
+
+
+def aside(lost: Iterable[tuple[dict, str]]) -> tuple[list[str], list[dict]]:
+    """没照的几条，一条一句给他看的话，和话里引着的那几条。"""
+    told = [(ASIDE[why].format(line=e["line"], topic=topic(e["rule"].get("on"))), e) for e, why in lost if why in ASIDE]
+    return [x for x, _ in told], [e for _, e in told]
+
+
+def doubts(how: dict, habits: list[dict]) -> list[dict]:
+    """这条提醒的时间没照的、看了也看不出它算不算那一类的几条习惯。"""
+    lost = {x["id"] for x in how.get("lost", []) if x["why"] == "unsure"} | ({how["habit"]["id"]} if how.get("habit", {}).get("doubt") == "unsure" else set())
+    return [e for e in habits if e["id"] in lost]
+
+
+def doubted(es: list[dict]) -> str:
+    """doubts 写给他听：看不出这件算不算「学习」，没照「周末学习的提醒，没说几点的都定在上午 11 点」。"""
+    return "；".join(f"看不出这件算不算「{topic(e['rule']['on'])}」，{'按不算办' if 'but' in e['rule']['on'] else '没照'}「{e['line']}」" for e in es)
+
+
+def window(habits: list[dict], default: tuple[int, int], day: date) -> tuple[tuple[int, int], Way]:
+    """这一天主动消息的时段：（几点到几点，照的哪条习惯，几条一起管着的是后记的那条，别的在 lost 里；照默认的，habit 是 None）。
+    只管哪几天的、说到的几头比平常那条先算；后说的不许找他的（forbids）说到了这一天，前面的例外松不开它，照严的。
+    说全了两头的打底（几条都算的取严的），没有就是默认的。只说了一头的：打底的是默认的，照他说的；是说全了的一条的，取严的那个（「只在 8 点到 22 点找我」「九点以后别找我」：8–21 点）。
     对不上的（22 点到 2 点，「九点以后别找我」），没说的那一头用默认的；还对不上（12 点以前、12 点以后都别找）：哪个钟点都不行。"""
-    ways = sorted((e for e in habits if (e.get("rule") or {}).get("kind") == "hours"), key=lambda e: (e["changed_ms"], int(e["id"][1:])))
-    full = next((e["rule"] for e in reversed(ways) if len(e["rule"]) == 3), None)
-    starts, ends = ([e["rule"][k] for e in ways if len(e["rule"]) == 2 and k in e["rule"]] for k in ("start", "end"))
-    a, b = (full["start"], full["end"]) if full else default
+    every = of(habits).get("hours", [])
+    fit = [e for e in every if day.weekday() in _span(e["rule"].get("on"))]
+    ways = [e for n, e in enumerate(fit) if not any(
+        narrower(x["rule"].get("on"), e["rule"].get("on")) and {*e["rule"]} <= {*x["rule"], "on"} and (m > n or not forbids(e["line"])) for m, x in enumerate(fit))]
+    full = [e["rule"] for e in ways if {"start", "end"} <= {*e["rule"]}]
+    starts, ends = ([e["rule"][k] for e in ways if k in e["rule"] and not {"start", "end"} <= {*e["rule"]}] for k in ("start", "end"))
+    a, b = (full[-1]["start"], full[-1]["end"]) if full else default
+    if len(full) > 1 and all(r["start"] < r["end"] for r in full):
+        a, b = max(r["start"] for r in full), min(r["end"] for r in full)
+        b = max(a, b)
     if starts or ends:
         a, b = max([*starts, *([a] if full or not starts else [])]), min([*ends, *([b] if full or not ends else [])])
         if a >= b:
             a, b = max(starts, default=default[0]), min(ends, default=default[1])
         b = max(a, b)
-    return (a, b), ways[-1] if ways else None
+    return (a, b), Way(ways[-1] if ways else None, tuple(
+        (e, "also" if any(e is x for x in ways) else "narrower" if any(e is x for x in fit) else "day") for e in every if not ways or e is not ways[-1]))
 
 
-def daily(habits: list[dict], default: int) -> tuple[int, dict | None]:
-    """每天最多主动说几条：（条数，管着它的习惯；默认的是 None）。"""
-    e = of(habits).get("daily")
-    return (e["rule"]["n"], e) if e else (default, None)
+def daily(habits: list[dict], default: int, day: date) -> tuple[int, Way]:
+    """这一天最多主动说几条：（条数，照的哪条习惯；照默认的，habit 是 None）。"""
+    way = Ways(habits)("daily", day)
+    return way.habit["rule"]["n"] if way.habit else default, way
