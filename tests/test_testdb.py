@@ -347,3 +347,87 @@ def test_every_script_that_can_reach_a_database_goes_through_testdb_or_only_read
     assert only_reads == {f"scripts/{x}_stats.py" for x in ("name_scan", "names", "pseudonym")}
     through = {name for name, text in reach.items() if re.search(r"^import (testdb|leak_eval|errand_stage)\b", text, re.M)}
     assert set(reach) == only_reads | through
+
+
+# ───────────── 测试之间只清空，不重新建（testdb.fresh） ─────────────
+
+def everything(c: psycopg.Connection) -> dict[str, list]:
+    """库里现在的样子：每一行（默认是「现在」的那几列只看有没有）、编号走到哪、表和列、索引、约束、触发器（开着没有）、函数、视图、类型。"""
+    at = "relnamespace = 'public'::regnamespace"
+    out = {k: sorted(map(repr, c.execute(q).fetchall())) for k, q in {
+        "表": f"SELECT relname, relkind, relacl, reloptions FROM pg_class WHERE {at}",
+        "列": f"SELECT relname, attname, format_type(atttypid, atttypmod), attnotnull, attidentity, attgenerated, pg_get_expr(adbin, adrelid) FROM pg_class"
+              f" JOIN pg_attribute ON attrelid = pg_class.oid AND NOT attisdropped LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum WHERE {at} AND attnum > 0",
+        "索引": f"SELECT pg_get_indexdef(oid) FROM pg_class WHERE {at} AND relkind = 'i'",
+        "视图": f"SELECT relname, pg_get_viewdef(oid) FROM pg_class WHERE {at} AND relkind = 'v'",
+        "约束": "SELECT conrelid::regclass, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace",
+        "触发器": f"SELECT pg_get_triggerdef(t.oid), tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid = tgrelid WHERE {at} AND NOT tgisinternal",
+        "函数": "SELECT pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace = 'public'::regnamespace",
+        "类型": "SELECT typname FROM pg_type WHERE typnamespace = 'public'::regnamespace",
+        "编号": "SELECT sequencename, start_value, last_value FROM pg_sequences WHERE schemaname = 'public'"}.items()}
+    for t, cols in c.execute(
+            f"SELECT quote_ident(relname), string_agg(CASE WHEN pg_get_expr(adbin, adrelid) LIKE '%now()%' THEN quote_ident(attname) || ' IS NULL' ELSE quote_ident(attname) END, ', ' ORDER BY attnum)"
+            f" FROM pg_class JOIN pg_attribute ON attrelid = pg_class.oid AND NOT attisdropped LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum"
+            f" WHERE {at} AND relkind = 'r' AND attnum > 0 GROUP BY relname").fetchall():
+        out[f"行 {t}"] = sorted(map(repr, c.execute(f"SELECT {cols} FROM {t}").fetchall()))
+    return out
+
+
+def built(c: psycopg.Connection) -> list:
+    """这几张表是哪一次建的。"""
+    return c.execute("SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY oid").fetchall()
+
+
+def test_an_emptied_database_is_the_same_as_a_new_one(env):
+    """每个测试拿到的库：一行、一个编号都不差，总账照样不许删、不许清。"""
+    testdb.reset(DSN)
+    migrate(DSN)
+    with raw() as c:
+        new = everything(c)
+    testdb.fresh(DSN)                                    # 上面自己重新建过，和记着的不是同一批表：从头建
+    with raw() as c:
+        assert everything(c) == new
+        at = built(c)
+        c.execute("INSERT INTO devices (device_id, name, platform) VALUES ('dev_x', 'x', 'server')")
+        c.execute("INSERT INTO records (source_id, kind, ext_id, device_id, t_event, t_captured, payload, content_sha256, batch_sha256)"
+                  " SELECT 's', 'k', g::text, 'dev_x', now(), now(), '{}', g::text, 'b' FROM generate_series(1, 50) g")
+        c.execute("UPDATE devices SET name = 'y' WHERE device_id = 'dev_secretary'")
+        c.execute("DELETE FROM synonyms")
+        c.execute("DELETE FROM schema_migrations WHERE version = 1")
+        with c.transaction(force_rollback=True):         # 没写成的也占掉编号
+            c.execute("INSERT INTO events (type, data, source_id, kind, ext_id, record_seq, extractor, extractor_version) VALUES ('t', '{}', 's', 'k', '1', 1, 'x', 1)")
+        assert everything(c)["编号"] != new["编号"]
+    testdb.fresh(DSN)
+    with raw() as c:
+        assert everything(c) == new and built(c) == at
+        for q in ("DELETE FROM records", "TRUNCATE records CASCADE"):
+            with pytest.raises(psycopg.errors.RaiseException, match="不许删"):
+                c.execute(q)
+    with raw() as c:
+        for (t,) in c.execute("SELECT oid::regclass::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'").fetchall():
+            if t != "records":
+                c.execute(f"DELETE FROM {t}")            # 一行都不剩
+    testdb.fresh(DSN)
+    with raw() as c:
+        assert everything(c) == new and built(c) == at
+
+
+@pytest.mark.parametrize("change", [
+    "ALTER TABLE records DISABLE TRIGGER records_append_only", "DROP TRIGGER records_append_only ON records",
+    "CREATE OR REPLACE FUNCTION records_append_only() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
+    "CREATE FUNCTION more() RETURNS int LANGUAGE sql AS 'SELECT 1'", "ALTER TABLE records ALTER t_received SET DEFAULT now() - interval '1 day'",
+    "ALTER TABLE devices ADD COLUMN more int", "ALTER TABLE devices RENAME COLUMN name TO named", "ALTER TABLE devices ALTER name DROP NOT NULL",
+    "ALTER TABLE devices ADD CONSTRAINT more CHECK (true)", "ALTER TABLE devices SET (fillfactor = 50)", "GRANT SELECT ON devices TO PUBLIC",
+    "CREATE TABLE more (x int)", "DROP TABLE synonyms", "CREATE INDEX more ON records (kind)", "DROP INDEX {index}", "CREATE VIEW more AS SELECT 1 AS x",
+    "CREATE SEQUENCE more", "CREATE TYPE more AS ENUM ('a')"])
+def test_what_a_test_did_to_the_tables_themselves_is_gone_for_the_next(change):
+    testdb.fresh(DSN)
+    with raw() as c:
+        new, at = everything(c), built(c)
+        index, = c.execute("SELECT indexrelid::regclass::text FROM pg_index JOIN pg_class ON pg_class.oid = indexrelid WHERE relnamespace = 'public'::regnamespace"
+                           " AND NOT indisunique ORDER BY 1 LIMIT 1").fetchone()
+        c.execute(change.format(index=index))
+        assert everything(c) != new
+    testdb.fresh(DSN)
+    with raw() as c:
+        assert everything(c) == new and built(c) != at

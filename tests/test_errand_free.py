@@ -619,7 +619,7 @@ def ask_said() -> str:
     ("把 GitHub 的密码从 Mango!tree88 改成 New!pass22", [("Mango!tree88", "old", "GitHub"), ("New!pass22", "new", "GitHub")], [("Mango!tree88", "old", "GitHub"), ("New!pass22", "new", "GitHub")]),
     ("lu-xm / 芝麻开门", [("芝麻开门", "now", "lu-xm@a.test")], [("芝麻开门", "", "")]), ("密码用 1Password 里的，别的照填", [], [])])
 def test_the_local_model_says_which_is_the_password(run: Run, said, told, kept) -> None:  # noqa: F811
-    """先问本机模型：几串、旧的新的、哪个网站的，记进 secrets.json；总账里抹掉。问的话、答的话都不存在别处。"""
+    """先问本机模型：几串、旧的新的、哪个网站的，记进 secrets.json；总账里抹掉。写着它的只有这次文件夹里的三个文件，办完了一起删。"""
     Model.told = [dict(zip(("value", "which", "site"), x, strict=True)) for x in told]
     says(run, said, 1)
     assert [(r["value"], r["which"], r["site"]) for r in kept_secrets(run)] == kept and not any("hide" in r for r in kept_secrets(run))
@@ -628,7 +628,7 @@ def test_the_local_model_says_which_is_the_password(run: Run, said, told, kept) 
         want = want.replace(v, "〔密码〕")
     assert ask_said() == want
     files = {f.name for f in run.d.iterdir() if f.is_file() for v, *_ in kept if v in f.read_text(errors="replace")}
-    assert files <= {"secrets.json", "said.jsonl"}
+    assert files <= {"secrets.json", "said.jsonl", "judged.jsonl"}
 
 
 def test_a_password_in_what_he_pasted_is_only_hidden(run: Run) -> None:  # noqa: F811
@@ -676,8 +676,8 @@ def test_a_password_split_over_two_questions(run: Run) -> None:  # noqa: F811
 
 
 def test_stopped_while_asking_about_the_password(run: Run) -> None:  # noqa: F811
-    """问本机模型问到一半他按了停：这一句一样都没记，助手问他的那句还在；他再说一遍，照旧当在答那一问。"""
-    said, asked_, before = "Mango!tree88", "登录要密码，密码是多少？", len(run.rows("said.jsonl"))
+    """问本机模型问到一半他按了停：这一句记下了，还没进总账（密码还没认出来）；助手问他的那句还在，他再说一遍，照旧当在答那一问。"""
+    said, asked_, before = "Mango!tree88", "登录要密码，密码是多少？", len(run.heard())
     (run.d / "asked.txt").write_text(asked_)
     Model.slow = 3
     d = {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt_id": "s########3", "cwd": str(run.d), "prompt": said, "submitted_prompt": said}
@@ -687,10 +687,10 @@ def test_stopped_while_asking_about_the_password(run: Run) -> None:  # noqa: F81
     time.sleep(1.5)
     p.terminate()
     out = p.stdout.read()
-    assert p.wait() == 0 and "再说一遍" in out and len(run.rows("said.jsonl")) == before and (run.d / "asked.txt").exists() and not kept_secrets(run) and "Mango" not in str(Inbox.got)
+    assert p.wait() == 0 and "再说一遍" in out and len(run.heard()) == before + 1 and "raw" in run.heard()[-1] and (run.d / "asked.txt").exists() and not kept_secrets(run) and "Mango" not in str(Inbox.got)
     Model.slow, Model.told = 0, [{"value": said, "which": "now", "site": ""}]
     says(run, said, 3)
-    assert run.rows("said.jsonl")[-1]["asked"] == asked_ and [r["value"] for r in kept_secrets(run)] == [said] and not (run.d / "unheard").exists()
+    assert run.heard()[-1]["asked"] == asked_ and {r["value"] for r in kept_secrets(run)} == {said} and "Mango" not in str(Inbox.got) and not any((run.d / x).exists() for x in ("unheard", "asked.txt"))
 
 
 def test_the_wifi_password_is_not_written_down(run: Run) -> None:  # noqa: F811

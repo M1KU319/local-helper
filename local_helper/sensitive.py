@@ -345,12 +345,14 @@ KIND = """一个人在自己的电脑上用一个助手。助手平时会把他�
 KIND_SCHEMA = schema(says={"type": "string", "enum": ["别往外说", "别办了", "别的"]})
 
 
-def hush(vision, text: str, abort=None) -> bool:
-    """问本机模型：他这一句里有没有别往外说的意思。只用来收紧。答的不在可选的几样里：BadAnswer。"""
+def hush(vision, text: str, abort=None, used: dict | None = None) -> bool:
+    """问本机模型：他这一句里有没有别往外说的意思。只用来收紧。答的不在可选的几样里：BadAnswer。used：要记问的是哪个型号的给一个，写在里面。"""
     from .gateway import plain           # 秘书网关也用这个文件
 
     def ask(prompt: str, shape: dict) -> str:
-        ans, _, _ = vision.ask([{"type": "text", "text": prompt.format(text=plain(text))}], 32, abort, schema=shape, think="none")
+        ans, usage, _ = vision.ask([{"type": "text", "text": prompt.format(text=plain(text))}], 32, abort, schema=shape, think="none")
+        if used is not None:
+            used["model"] = usage["model"]
         if (says := ans.get("says")) not in shape["properties"]["says"]["enum"]:
             raise BadAnswer("认他说没说别往外说的回答不对", json.dumps(ans, ensure_ascii=False))
         return says

@@ -1,0 +1,117 @@
+"""在用哪个本地模型（Choice），型号能做什么（Model）。
+
+· 在用的只有一个，什么活都用它：服务一次只加载得下一个，问另一个就把它换下来。
+· 型号能做什么（多长的上下文、能不能看图、有哪几档思考）：现问服务（GET /v1/models，vision.py），程序里不写。换一个没见过的型号，照服务说的用。
+代码里只说想要多少思考，不写型号、上下文、档位的名字怎么对。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from .blobstore import sync
+
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")      # 思考档位，从少到多
+THINK_TOKENS = 8192          # 会思考的请求多给的 token：max_tokens 把思考也算在内，不多给，回答就断在半截
+PROMPT_TOKENS = 40_000       # 一个提示最多多长，上下文再大也不超过
+FORMAT_TOKENS = 512          # 聊天的格式、Schema 占的
+ANSWER_TOKENS = 32_000       # Qwen Code 平常一次给回答留多少
+
+
+@dataclass(frozen=True)
+class Model:
+    """服务上的一个型号，照 /v1/models 说的。"""
+    name: str
+    context: int | None      # 提示、思考、回答加在一起最多多少 token
+    images: bool | None      # 能不能看图，没说是 None
+    efforts: tuple[str, ...]      # 服务说的几档。空的：没说能调
+    default: str | None
+    state: str               # loaded、loading、unloaded
+
+    @classmethod
+    def read(cls, d: dict) -> "Model":
+        think, takes = d.get("reasoning") or {}, (d.get("architecture") or {}).get("input_modalities")
+        return cls(d["id"], d.get("context_length") and int(d["context_length"]), ("image" in takes) if takes else None,
+                   tuple(x for x in EFFORTS if x in (think.get("supported_efforts") or ())), think.get("default_effort"),
+                   (d.get("status") or {}).get("value", ""))
+
+    def effort(self, want: str) -> str | None:
+        """想要这一档，写哪一档：有就用它，没有用最近的，一样近用少的。服务没说有哪几档：不写。"""
+        at = EFFORTS.index(want)
+        return min(self.efforts, key=lambda x: (abs(EFFORTS.index(x) - at), EFFORTS.index(x)), default=None)
+
+    def thinking(self, want: str) -> int:
+        """要给思考留多少 token：关得掉、也要关的是 0；关不掉的，想关也留。"""
+        return 0 if self.effort(want) == "none" else THINK_TOKENS
+
+    def room(self, answer: int, want: str) -> int:
+        """提示最多多少 token：上下文减去回答、思考，不超过 PROMPT_TOKENS。"""
+        left = PROMPT_TOKENS if self.context is None else min(PROMPT_TOKENS, self.context - answer - self.thinking(want))
+        return left - FORMAT_TOKENS
+
+
+@dataclass(frozen=True)
+class Status:
+    """服务现在的样子，照 /v1/status 说的。"""
+    model: str               # 加载着的、正在加载的；没加载时写的是服务默认的那个
+    loaded: bool             # 加载好了，没在换走
+    moving: bool             # 正在加载、换型号
+    busy: int                # 有几个请求在跑、在排队
+
+    @classmethod
+    def read(cls, d: dict) -> "Status":
+        moving = bool(d["loading"] or d["swap"])
+        return cls(d["model"], bool(d["loaded"]) and not moving, moving, int(d["activity"]["in_flight"]) + int(d["concurrency"]["queued"]))
+
+
+def qwen_code(m: Model, url: str, key: str | None) -> dict:
+    """给 Qwen Code（./ask、./do）的设置：用哪个型号、它的上下文和几档思考，照服务说的（到时候它自己压缩，不会超）。
+    这一份压过用户自己的 ~/.qwen/settings.json：那里面写着别的型号，漏了哪一样，那一样就问到别的型号上去。所以能另选型号的每一样都写上：空的是没有、就用这一个。
+    它不认 keep-alive，平常 4 分钟没来字、一个请求满 15 分钟就当断了：排队加换型号会超，所以放宽到半小时没来字才算，不限一共多久。
+    它给回答（连思考）留 ANSWER_TOKENS，又把汉字数少了：上下文不大的型号，长提示加上这些就超了、被拒。所以回答最多占上下文的四分之一。"""
+    think = [x for x in m.efforts if x in ("low", "medium", "high", "xhigh", "max")]         # 它认得的几档
+    reasoning = {"thinking": True, "efforts": think, **({"defaultEffort": m.default} if m.default in think else {}), "profile": "openai-effort",
+                 "disableField": "reasoning_effort", **({} if "none" in m.efforts else {"canDisable": False})}
+    most = {"QWEN_CODE_MAX_OUTPUT_TOKENS": str(m.context // 4)} if m.context and m.context // 4 < ANSWER_TOKENS else {}
+    return {"$version": 4, "env": {"LOCAL_BASALT_KEY": key or "local-basalt", "QWEN_STREAM_IDLE_TIMEOUT_MS": "1800000", "QWEN_STREAM_MAX_LIFETIME_MS": "0", **most},
+            "security": {"auth": {"selectedType": "openai"}}, "model": {"name": m.name, "baseUrl": url},
+            "visionModel": m.name, **dict.fromkeys(("fastModel", "compactionModel", "imageModel", "videoModel", "voiceModel", "advisorModel", "modelFallbacks"), ""),
+            "batch": {"model": m.name, "baseUrl": url}, "agents": {"builtin": {"exploreModel": "inherit"}, "allowedGrades": []},
+            "tools": {"webSearch": {"enabled": False}}, "modelProviders": {"openai": [{
+        "id": m.name, "name": f"{m.name} (Basalt)", "baseUrl": url, "envKey": "LOCAL_BASALT_KEY",
+        "capabilities": {"vision": bool(m.images), **({"reasoning": reasoning} if think else {})},
+        "generationConfig": {"modalities": {"image": bool(m.images), "pdf": bool(m.images)}, **({"contextWindowSize": m.context} if m.context else {})}}]}}
+
+
+def put(path: Path, d: dict) -> None:
+    """写成 JSON 文件。先写好一份，落了盘再换上去：断在哪一步、别人正在读，看到的都是完整的旧的或者新的。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False) as f:
+        json.dump(d, f, ensure_ascii=False)
+    sync(f.name)
+    os.replace(f.name, path)
+    sync(path.parent)
+
+
+class Choice:
+    """在用哪个型号，记在 data/model-choice.json：{"model": 型号}，只由 `local-helper model use 型号` 改。没有这个文件：用 .env 里的那个（start）。"""
+
+    def __init__(self, path: Path | None, start: str):
+        self.path, self.start = path, start
+
+    def read(self) -> str:
+        """文件在，可不是正好这个样子（别的格式、只写了一半、空的）、读不了：ValueError、OSError。不猜，也不退回 .env 的那个：他换成了哪个，这里不知道。"""
+        try:
+            now = json.loads(self.path.read_text("utf-8"), object_pairs_hook=tuple) if self.path else (("model", self.start),)
+        except FileNotFoundError:
+            return self.start
+        if isinstance(now, tuple) and [k for k, _ in now] == ["model"] and isinstance(now[0][1], str) and now[0][1]:      # 对象读成一对一对的：同一个键写了两遍也看得见
+            return now[0][1]
+        raise ValueError("里面不是正好 {\"model\": 型号}")
+
+    def use(self, name: str) -> None:
+        put(self.path, {"model": name})

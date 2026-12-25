@@ -47,6 +47,7 @@ public final class EventKitSource: CalendarSource, @unchecked Sendable {
             occurrenceMs: e.occurrenceDate.ms, startMs: e.startDate.ms, endMs: e.endDate.ms,
             title: e.title ?? "", place: e.location ?? "", note: e.notes ?? "",
             calendar: e.calendar.title, calendarID: e.calendar.calendarIdentifier, account: e.calendar.source.title,
+            editable: e.calendar.allowsContentModifications,
             allDay: e.isAllDay, status: e.status.rawValue, availability: e.availability.rawValue,
             eventID: e.eventIdentifier ?? "", externalID: e.calendarItemExternalIdentifier, url: e.url?.absoluteString,
             timeZone: e.timeZone?.identifier, createdMs: e.creationDate?.ms, modifiedMs: e.lastModifiedDate?.ms,

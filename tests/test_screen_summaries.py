@@ -95,9 +95,9 @@ def test_hours_and_days_are_summarized_in_local_time(env):
     w = worker(env, model, clock)
     run(env, w)
 
-    # 先发保持加载的极小请求（服务因此把模型加载上，不用再加载）；再描述能描述的段，再总结过完的两个小时，
+    # 先发保持加载的极小请求（服务因此把模型加载上）；再描述能描述的段，再总结过完的两个小时，
     # 再总结过完的一天（本地 12-08）；不卸载。01:00 这一小时没过完、里面的段也还在等图：不做。12-09 没过完：不做
-    assert model.calls == ["ping"] + ["describe"] * 4 + ["hour", "hour", "day"]
+    assert model.calls.pop(0) == f"load {QWEN}" and model.calls == ["ping"] + ["describe"] * 4 + ["hour", "hour", "day"]
     hour_23, hour_00, day_8 = model.prompts
     assert "这一小时：2026-12-08 23:00–24:00\n" in hour_23
     # 每段一行；没有记录满 5 分钟的空档照实写，不让模型编
@@ -271,11 +271,11 @@ def test_bad_answer_is_asked_again_recorded_and_retried(env):
     assert model.calls == ["ping", "describe", "hour", "hour", "hour", "day"]
     assert "23:00–24:00\n（这一小时的小结没写成）" in model.prompts[-1]
     hour = summaries(env, level="hour")[0]
-    assert hour["summary"] is None and hour["error"] == "回答不是 JSON（17 字）"        # 不抄它答的字
+    assert hour["summary"] is None and hour["error"] == "写到 2048 个 token，回答断在半截"        # 不抄它答的字
     assert progress(env)["progress"]["failed"] == 1
     assert "## 23:00–24:00\n\n（这一小时的小结没写成）\n" in diary(env)["2026-12-08.md"]
 
-    # local-helper retry screen_summaries：重做没写成的小时（模型没加载就先加载）
+    # local-helper retry screen_summaries：重做没写成的小时（模型没加载，服务自己加载）
     model.answers["2026-12-08 23:00–24:00"] = HOUR_23
     model.loaded = None
     assert w.retry("screen_summaries") == {"retried": 1, "done": 1, "failed": 0}
@@ -297,7 +297,7 @@ def test_bad_answer_is_asked_again_recorded_and_retried(env):
     assert summaries(env) == []
     run(env, w)
     assert model.calls[9:] == ["describe", "hour", "day", "day", "day"]
-    assert summaries(env, level="day")[0]["error"] == "回答不是 JSON（16 字）"
+    assert summaries(env, level="day")[0]["error"] == "写到 2048 个 token，回答断在半截"
     assert w.retry("screen_summaries") == {"retried": 1, "done": 1, "failed": 0}
     assert model.calls[14:] == ["day"] and summaries(env, level="day")[0]["summary"] == DAY_8["summary"]
     assert diary(env)["2026-12-08.md"].startswith("# 2026-12-08\n\n改签了 CA938，订了酒店。\n")
@@ -305,9 +305,8 @@ def test_bad_answer_is_asked_again_recorded_and_retried(env):
     assert len(summaries(env)) == 2 and progress(env)["progress"]["failed"] == 0
     # 没有要重做的：不碰模型
     model.loaded = None
-    statuses = model.statuses
     assert w.retry("screen_summaries") == {"retried": 0, "done": 0, "failed": 0}
-    assert model.calls[15:] == [] and model.statuses == statuses
+    assert model.calls[15:] == []
 
 
 def test_nothing_runs_without_the_model(env):

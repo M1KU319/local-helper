@@ -1913,7 +1913,7 @@ class Gateway:
                     clock.mark("first_token")
                 yield {"type": "delta", "text": now[len(said):]}
                 said = now
-        rec["usage"][step] = usage or None
+        rec["usage"][step], rec["models"]["local"] = usage, usage["model"]
         clock.mark(step)
         return ans
 
@@ -2163,6 +2163,7 @@ class Gateway:
         # 8. 认他本人的私事（sensitive.py）：本地模型看这一轮新加的那条，再照这一刻的授权定这一轮发不发，历史也照它再筛一遍
         items, rec["usage"]["sensitive"] = sensitive.classify(self.vision, messages, abort, originals=[
             *originals(rec), *(e["line"] for e in [*picked, *habits])])
+        rec["models"]["local"] = rec["usage"]["sensitive"][-1]["model"]
         noted = {q["turn"]: q["outgoing"]["note_lines"][-1] for q in past}
         rec["outgoing"] = {"model": self.cloud.model if self.cloud else None, "messages": messages, "history": history,
                            "note_lines": [0, *(x for n in history for x in (noted[n], 0)), len(wrote.split("\n")) if wrote else 0]}
@@ -2234,7 +2235,7 @@ class Gateway:
         with self.pool.connection() as conn:
             turn = next_turn(conn, conversation)
             since = erase.ledger_top(conn)
-        rec, clock = {"conversation": conversation, "turn": turn, "question": question, "usage": {}, "unread": []}, _Clock()      # 不写总账，所以也不读回那两个文件
+        rec, clock = {"conversation": conversation, "turn": turn, "question": question, "models": {}, "usage": {}, "unread": []}, _Clock()      # 不写总账，所以也不读回那两个文件
         self._heed(question, rec, clock, lambda: None)
         for r in self._unheeded(conversation, turn):
             p = {**r["payload"]}

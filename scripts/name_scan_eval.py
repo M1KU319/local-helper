@@ -160,7 +160,7 @@ iPhone 18|雷军|小米|小米汽车|杭州|杭州亚运会|刘慈欣|三体|飞
 def wait_free(v: Vision) -> None:
     while True:
         st = v.status()
-        if v.ready(st) and not st["swap"] and not st["activity"]["in_flight"]:
+        if v.ready(st) and not st.busy:
             return
         time.sleep(2)
 
@@ -211,6 +211,7 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=1)
     a = ap.parse_args()
     v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v.ping()
     total = sum(len(t) for _, t in RECORDS)
     print(f"编的记录 {len(RECORDS)} 条，{total} 字；隐私的名字 {len(set(map(key, PRIVATE)))} 个，公开的 {len(set(map(key, PUBLIC)))} 个")
     for chars in a.chars:

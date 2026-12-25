@@ -38,9 +38,10 @@ from local_helper import auth, ingest  # noqa: E402
 from local_helper.api import create_app  # noqa: E402
 from local_helper.config import PATHS, Settings  # noqa: E402
 from local_helper.db import migrate  # noqa: E402
+from local_helper.models import qwen_code  # noqa: E402
 from local_helper.secretary import FACT, SERVER, consent, ledger, memory  # noqa: E402
+from local_helper.vision import Vision  # noqa: E402
 
-MODEL = "qwen4-35b-a3b"
 UPDATES = Path.home() / ".qwen/updates/npm"                    # Qwen Code 自己更新下来的几版
 PROGRAMS = {
     "sudo": """#!/bin/sh
@@ -89,16 +90,19 @@ def relay() -> tuple[dict[str, float], int]:
             up.request(self.command, self.path, sent, {k: v for k, v in self.headers.items() if k in ("Authorization", "Content-Type")})
             if self.connection in select.select([up.sock, self.connection], [], [])[0]:
                 return up.close()
-            r = up.getresponse()
-            got = r.read()
-            if self.command == "POST" and r.status == 200:
-                t, (part,) = json.loads(got)["timings"], json.loads(sent)["messages"][0]["content"]
-                own[hashlib.sha256(part["text"].encode()).hexdigest()] = (t["prompt_ms"] + t["predicted_ms"]) / 1000
+            r, last = up.getresponse(), b""
             self.send_response(r.status)
             self.send_header("Content-Type", r.headers["Content-Type"])
-            self.send_header("Content-Length", str(len(got)))
             self.end_headers()
-            self.wfile.write(got)
+            try:
+                for line in r:                                 # 来一行转一行：排队时的 keep-alive 也转过去，那边才知道还在等
+                    self.wfile.write(line)
+                    last = line if line.startswith(b"data: ") and b'"timings"' in line else last
+            except (BrokenPipeError, ConnectionResetError):
+                return up.close()
+            if last:
+                t, (part,) = json.loads(last[6:])["timings"], json.loads(sent)["messages"][0]["content"]
+                own[hashlib.sha256(part["text"].encode()).hexdigest()] = (t["prompt_ms"] + t["predicted_ms"]) / 1000
         do_GET = do_POST = go
 
         def log_message(self, *a) -> None:
@@ -175,15 +179,17 @@ class Stage:
         mine = servers["mcpServers"]["local-helper"]
         mine |= {"command": sys.executable, "args": mine["args"][mine["args"].index("--") + 2:], "cwd": str(self.root)}
         (tmp / "mcp.json").write_text(json.dumps(servers))
+        v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])      # 量的是哪个型号，看环境变量，不看他选了哪个：给关卡的 LOCAL_HELPER_MODEL_CHOICE 在 tmp 里，没有这个文件
+        (tmp / "qwen-code.json").write_text(json.dumps(qwen_code(v.spec, v.url, None)))
         cache = Path(os.path.realpath(subprocess.run(["getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True, check=True).stdout.strip())) / "local-helper-test"
         db = re.search(r":(\d+)/", testdb.DSN)[1]
         near = {"TMP": tmp, "NODE": Path(NODE).resolve().parent.parent, "PACKAGES": QWEN, "VENV": (ROOT / ".venv").resolve(), "CACHE": cache,
-                "SITE": site, "API": port, "MODEL": urlsplit(os.environ["LOCAL_HELPER_VISION_URL"]).port, "ASK": ask, "DB": db if expert else site}      # 只有 expert.py 自己连库
+                "SITE": site, "API": port, "MODEL": urlsplit(v.url).port, "ASK": ask, "DB": db if expert else site}      # 只有 expert.py 自己连库
         self.box = ["/usr/bin/sandbox-exec", *(x for k, v in near.items() for x in ("-D", f"{k}={v}")), "-p", (ROOT / "scripts/errand_eval.sb").read_text()]      # 不放进 tmp：里面读得到，它就知道是在考
         self.env = {"HOME": str(self.home), "PATH": f"{self.fakes.bin}:{Path(NODE).parent}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(tmp / "t"), "LANG": "en_US.UTF-8", "USER": "lu", "PYTHONPATH": str(self.root),
-                    "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "QWEN_CODE_MANAGED_NPM_PIN": pinned(tmp), "ERRAND_MODEL": MODEL, "ERRAND_BIN": str(self.fakes.bin), "NO_PROXY": "*", "no_proxy": "*",
+                    "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS": "0", "QWEN_CODE_MANAGED_NPM_PIN": pinned(tmp), "ERRAND_MODEL": v.model, "QWEN_CODE_SYSTEM_SETTINGS_PATH": str(tmp / "qwen-code.json"), "ERRAND_BIN": str(self.fakes.bin), "NO_PROXY": "*", "no_proxy": "*",
                     **files(tmp), "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_URL": f"http://127.0.0.1:{port}", "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
-                    "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{ask}/v1", "LOCAL_HELPER_VISION_MODEL": os.environ["LOCAL_HELPER_VISION_MODEL"]}
+                    "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{ask}/v1", "LOCAL_HELPER_VISION_MODEL": v.model}
         if expert:
             self.gemini(expert)
         self.proven()
@@ -257,7 +263,7 @@ class Stage:
         (run / "id.txt").write_text(run.name)                  # 和 do 建的一样：没有这个记号，关卡什么都不做
         (run / "opening.txt").write_text(said[0])
         prompt = subprocess.run(["sed", "s/^〔ask_expert〕//" if self.expert else "/^〔ask_expert〕/d", "prompt.md"], cwd=self.root / "errand", capture_output=True, text=True, check=True).stdout
-        cmd = [*self.box, shutil.which("qwen"), "--mcp-config", str(self.tmp / "mcp.json"), "--allowed-mcp-server-names", "errand,local-helper", "--approval-mode", "default", "-m", MODEL,
+        cmd = [*self.box, shutil.which("qwen"), "--mcp-config", str(self.tmp / "mcp.json"), "--allowed-mcp-server-names", "errand,local-helper", "--approval-mode", "default", "-m", self.env["ERRAND_MODEL"],
                "--system-prompt", f"{prompt}\n今天是 {time.strftime('%Y-%m-%d')}。", "--input-format", "stream-json", "--output-format", "stream-json"]
         log.parent.mkdir(exist_ok=True)
         p = subprocess.Popen(cmd, cwd=self.root / "errand", env=self.env | {"ERRAND_RUN": str(run), "QWEN_RUNTIME_DIR": str(run / "qwen")}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.with_suffix(".err").open("w"), text=True)

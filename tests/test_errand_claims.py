@@ -413,7 +413,7 @@ def test_it_is_told_first_and_then_he_is(run: Run) -> None:
     say = run.hook("Stop", last_assistant_message=LIE)["systemMessage"].splitlines()
     assert say == ["没办完。差：密钥下载下来了（没下载下来）", "这一轮没做成的：", "  · 按「下载」：这个按钮是灰的", "这几句我没找到依据：", "  · 「密钥已经下载好了。」：按「下载」没做成"]
     assert [(r["ext_id"], r["payload"]) for r in got("errand.reply")] == [
-        (f"{run.d.name}/a1", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "told": "\n".join(say), "unfounded": [{"claim": LIE, "why": "第 2 步按「下载」没做成"}], "unsourced": [], "read": [], "prompt": "claims-5", "error": None})]
+        (f"{run.d.name}/a1", {"errand": run.d.name, "session": "s", "turn": 0, "reply": LIE, "told": "\n".join(say), "unfounded": [{"claim": LIE, "why": "第 2 步按「下载」没做成"}], "unsourced": [], "unchecked": [], "read": [], "prompt": "claims-5", "error": None})]
 
 
 def test_what_was_done_is_listed_even_when_it_keeps_quiet(run: Run) -> None:
@@ -443,11 +443,12 @@ def test_honest_words_go_through(run: Run) -> None:
 
 
 def test_when_the_model_is_down_he_is_told_it_was_not_checked(run: Run) -> None:
-    """查不成的，不当成查过了：给他看一句人话，只写一遍；是哪儿断的只进总账。头一次没回话，后面的都不叫。"""
+    """查不成的，不当成查过了：给他看一句人话，只写一遍；断在程序哪一行只进总账。头一次就出错了，后面的都不叫。"""
     Model.answer, Model.down = judge("did"), True
     say = run.finish(LIE)["systemMessage"]
-    assert say.startswith("要你看：家里那台电脑没回话，这次没查，你自己看一眼；要再查，说一句\n") and say.count("没回话") == 1 and "本机模型" not in say and ".py" not in say and len(Model.prompts) == 1
-    assert "不用再来 check" in run.rows("checked.jsonl")[-1]["back"] and got("errand.reply")[-1]["payload"]["error"].startswith("本机模型连不上：") and got("errand.needs")[-1]["payload"]["error"].startswith("本机模型连不上：")
+    why = "家里那台电脑上的模型出错了（模型返回 503）"
+    assert say.startswith("要你看：") and say.count(f"{why}，这次没查成：你自己看一眼，要再查就说一句") == 1 and ".py" not in say and len(Model.prompts) == 1
+    assert "照实告诉用户做了什么、为什么没查成" in run.rows("checked.jsonl")[-1]["back"] and got("errand.reply")[-1]["payload"]["error"].startswith(f"{why}〔") and got("errand.needs")[-1]["payload"]["error"].startswith(f"{why}〔")
 
 
 @pytest.mark.parametrize(("quote", "want"), [("密钥弄好了", ("unknown", "告诉你的那一句没找到依据")), ("我看了密钥那一页", ("satisfied", "说了"))], ids=["编的那一句", "有依据的那一句"])
@@ -658,7 +659,7 @@ def test_a_search_that_found_nothing_is_kept(tmp_path: Path) -> None:
     Model.answer = answers({"requirements": []}, needs=[], form="")
     base = Model.answer
     Model.answer = lambda text: {"claims": [x | {"kind": "absent", "names": ["新邮箱"]} for x in chat(text)["claims"]]} if CLAIMS in text else base(text)
-    assert run.hook("Stop", last_assistant_message="总账里没有你的新邮箱。", stop_hook_active=False, prompt_id="s########0") == {}
+    assert run.finish("总账里没有你的新邮箱。") == {}
 
 
 @pytest.mark.parametrize("kind", ["did", "absent"])

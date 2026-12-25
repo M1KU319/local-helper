@@ -8,6 +8,8 @@
   local-helper retry 名字                   看图描述、总结、口述备忘的文字、扫名字里没做成的重做一遍
                                             （screen_descriptions | screen_summaries | voice_transcripts | name_scan）
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
+  local-helper model                        本地模型：服务上有哪几个、能做什么、加载着哪个，在用哪个（docs/模型接口.md）
+  local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
@@ -29,17 +31,19 @@ from pathlib import Path
 
 import httpx
 
-from . import auth, embedcheck, erase, gateway, query
+from dotenv import dotenv_values
+
+from . import auth, embedcheck, erase, gateway, models, query
 from .blobstore import BlobStore
 from .client import lines
-from .config import Settings
-from .db import make_pool, migrate
+from .config import ROOT, Settings
+from .db import make_pool, migrate, unapplied
 from .embedder import make_embedder
 from .projections import Ctx, name_scan, request_replay, run_all, watch
 from .projections.registry import REGISTRY
 from .projections.voice import VoiceWorker
 from .projections.worker import Worker
-from .vision import make_vision
+from .vision import ModelUnavailable, Vision, make_vision
 
 STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端回答", "local": "只在本机答"}
 
@@ -92,6 +96,48 @@ def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
     return 1
 
 
+def model(args: argparse.Namespace, v: Vision) -> int:
+    """local-helper model …：看、换在用的型号；给 Qwen Code 写设置。服务上没有的、不能看图的（看图描述用不了）不换。"""
+    try:
+        if args.do == "settings":
+            m = v.spec
+            models.put(args.file, models.qwen_code(m, v.url, args.key))
+            print(m.name)
+            return 0
+        have = v.models()
+    except ModelUnavailable as e:
+        print(e, file=sys.stderr)
+        if args.do is None and v.model:
+            print(f"在用的：{v.model}")
+        return 1
+    if args.do == "use":
+        if args.name not in have:
+            print(f"服务上没有 {args.name}，没换。有的是：{'、'.join(have)}", file=sys.stderr)
+            return 1
+        if have[args.name].images is False:
+            print(f"{args.name} 不能看图，看图描述用不了它，没换", file=sys.stderr)
+            return 1
+        v.choice.use(args.name)
+        print("换好了，下一个请求就用它。已经开着的 ./ask、./do 要退出来重开。")
+    state = {"loaded": "加载着", "loading": "正在加载", "unloaded": "没加载"}
+    print(f"{v.url} 上的型号：")
+    for m in have.values():
+        think = f"思考 {'、'.join(m.efforts)}{'' if 'none' in m.efforts else '（关不掉）'}" if m.efforts else "没说能调思考"
+        print(f"  {m.name:<20} {state.get(m.state, '没说加载着没有')}  上下文 {f'{m.context:,}' if m.context else '没说'}  { {True: '能看图', False: '不能看图'}.get(m.images, '没说能不能看图')}  {think}")
+    try:
+        name = v.active()
+    except ModelUnavailable as e:
+        print(e, file=sys.stderr)
+        return 1
+    if name not in have:
+        print(f"在用的：{name}。服务上没有它，什么都答不了：用 local-helper model use 型号 换一个")
+        return 1
+    print(f"在用的：{name}")
+    if other := [m.name for m in have.values() if m.name != name and m.state in ("loaded", "loading")]:
+        print(f"加载着的不是它，是 {'、'.join(other)}（刚换过，或者别的程序换上的）：下一个请求会换过来，要等一两分钟。")
+    return 0
+
+
 def _brief(t: dict) -> dict:
     """留底的一轮，只留要看的：发出去的这一条（历史在前几轮里）、拦下的、回答、用时。2026-12-23 以前补写的中断轮次没有
     took_ms、models；没有要发的消息时 outgoing 没有、是空的。"""
@@ -126,6 +172,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("retry", help="看图描述、总结、口述备忘的文字、扫名字里没做成的重做一遍（要调模型）")
     p.add_argument("name", choices=["screen_descriptions", "screen_summaries", "voice_transcripts", "name_scan"])
     sub.add_parser("status")
+    p = sub.add_parser("model", help="本地模型：有哪几个、能做什么，在用哪个（docs/模型接口.md）")
+    ms = p.add_subparsers(dest="do")
+    q = ms.add_parser("use", help="换型号")
+    q.add_argument("name", help="服务上的型号")
+    q = ms.add_parser("settings", help="写一份给 Qwen Code 的设置，打出型号（./ask、./do 用）")
+    q.add_argument("file", type=Path)
     p = sub.add_parser("embed-check")
     p.add_argument("--samples", type=int, default=64, help="测速度用多少段文字")
     p = sub.add_parser("revoke")
@@ -177,8 +229,17 @@ def main(argv: list[str] | None = None) -> int:
         print("已执行：" + (", ".join(f"{v:03d}" for v in applied) if applied else "无（已是最新）"))
         return 0
 
+    if args.cmd == "model":                       # 不用先读进 .env。两处都有的照 .env，和常驻服务一样（dotenv run）：终端里留着的旧型号不算
+        s = Settings.from_env({**os.environ, **dotenv_values(ROOT / ".env")})
+        if (v := make_vision(s)) is None:
+            print("没配本地模型：在 .env 里设 LOCAL_HELPER_VISION_URL 和 LOCAL_HELPER_VISION_MODEL", file=sys.stderr)
+            return 1
+        args.key = s.vision_key
+        return model(args, v)
+
     if args.cmd == "ask":
-        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0), trust_env=False,
+        # 不限时：排队、换型号等多久都等；接口没了，连接自己会断
+        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(None, connect=5.0), trust_env=False,
                             headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_CHAT_TOKEN']}"})
         return ask(http, " ".join(args.text), args.conversation, args.outgoing)
 
@@ -196,6 +257,9 @@ def main(argv: list[str] | None = None) -> int:
                 device_id = auth.create_device(conn, args.name, args.platform)
                 token = auth.create_token(conn, device_id, args.scopes.split(","))
             print(f"设备编号：{device_id}\n令牌（只显示这一次）：{token}")
+        elif args.cmd == "project" and (left := unapplied(s.dsn)):       # 投影器照升过级的表算：没升级就开始，会把写好的描述、总结清掉重做
+            print(f"建表脚本没升级（{', '.join(f'{x:03d}' for x in left)}）：先 local-helper migrate", file=sys.stderr)
+            return 1
         elif args.cmd == "project":
             ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       erase_rules=Path(s.erase_rules), errands=Path(s.errand_dir), models=Path(s.models_dir),

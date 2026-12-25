@@ -57,7 +57,7 @@ from local_helper.ingest import LEDGER_LOCK
 from local_helper.projections import errand
 from local_helper.pseudonym import CODE_RE, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer, codes_in, normalize
 from local_helper.secretary import checklist, consent, decisions, kept, memory
-from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
+from local_helper.vision import BadAnswer, ModelChoiceUnreadable, ModelUnavailable, make_vision
 
 MODEL = "gemini-4-neon-xhigh"
 LIMIT = 600                                                                 # 秒，它答一次最多这么久；mcp.json 的 timeout（毫秒）要比它加上换代号的时间长
@@ -240,6 +240,9 @@ def unmasked(a: dict, e: Exception) -> Unasked:
     if isinstance(e, DictionaryError):
         gate.asked(a, "failed", error=str(e))
         return Unasked(f"没有发给 Gemini：{e}。不知道哪些名字要换成代号，过一分钟再问一次，还是这样就停下来，把这句话告诉用户。")
+    if isinstance(e, ModelChoiceUnreadable):                               # 里面写着怎么办
+        gate.asked(a, "failed", error=str(e))
+        return Unasked(f"没有发给 Gemini：{e}。不要再问，停下来，把这句话告诉用户。")
     gate.asked(a, "failed", error=f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}，换不了代号，或者查不了能不能发：{str(e)[:300]}")
     return Unasked("本机模型这会儿用不了，换不了代号，也查不了能不能发，没有发给 Gemini。拿不准的停下来问用户。")
 

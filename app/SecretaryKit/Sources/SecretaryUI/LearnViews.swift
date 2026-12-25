@@ -142,7 +142,7 @@ struct CancelReason: ViewModifier {
             }
             Button("先不取消", role: .cancel) { reasons[r.id] = nil }
         } message: { r in
-            Text(r.isRepeating ? "这是重复的提醒（\(r.repeats?.text ?? "")），取消后以后都不再来。只想跳过一次，用“跳过下一次”。"
+            Text(r.isRepeating ? "这是重复的提醒（\(Fmt.rule(r))），取消后以后都不再来。只想跳过一次，用“跳过下一次”。"
                  : "写了原因，秘书会记着，下次少这样定。")
         }
         .onChange(of: model.erasures) {

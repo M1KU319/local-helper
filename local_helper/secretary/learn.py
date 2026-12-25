@@ -186,7 +186,7 @@ def _one(app, vision, r: dict, since: int) -> int:
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(
             d, c, (prev_d, prev["payload"]) if prev and prev_d else None, [x["line"] for x in no])}], 512, schema=SCHEMA, think=THINK)
         app.model_ok()
-        rec["drafted"] = check(ans)
+        rec["model"], rec["drafted"] = rec["usage"]["model"], check(ans)
         known = {when.flat(x) for x in [*(x["line"] for x in learns), *active]}
         if rec["drafted"] is None:
             rec["skipped"] = "归纳不出以后都适用的做法"
@@ -201,7 +201,7 @@ def _one(app, vision, r: dict, since: int) -> int:
                 "learn_id": lid, "conversation_id": INBOX, "line": rec["drafted"], "correction_id": cid,
                 "decision_id": c["decision_id"], "because": because(c, rec["trigger"]),
                 "point": c["point"], "action": c["action"], "status": "pending", "message_id": None, "habit_id": None,
-                "answered": None, "created_ms": t, "model": vision.model, "prompt": PROMPT_VERSION, "seen": consent.pack(seen)}, t)
+                "answered": None, "created_ms": t, "model": rec["model"], "prompt": PROMPT_VERSION, "seen": consent.pack(seen)}, t)
             rec["took_ms"] = round((time.monotonic() - t0) * 1000)
             app.write([learn, ledger.record(AUDIT_LEARN, cid, rec, t)], since=since)
             return out

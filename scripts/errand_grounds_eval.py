@@ -1,6 +1,6 @@
 """在真的本地模型上量 ./do 填一格以前看依据的那一问（errand/grounds.py）、认写给 AI 的话的那一问（errand/aimed.py）、从他的话里认密码的那一问（errand/passwords.py）、贴进来的一大段是谁写的那一问（errand/aimed.py 的 his）。
 话、记着的、聊天、网页全是编的，不碰总账、不碰浏览器。依据那一组整条走关卡（gate.fill），量的是最后填没填，不只是模型怎么答。
-模型地址从环境变量或 .env 里的 LOCAL_HELPER_VISION_URL、_MODEL、_KEY 来（环境变量先算）。一个一个问。
+哪个模型、在哪儿：环境变量 LOCAL_HELPER_VISION_URL、LOCAL_HELPER_VISION_MODEL。一个一个问。
 
   python scripts/errand_grounds_eval.py                 四组都量
   python scripts/errand_grounds_eval.py --only 依据       errand_grounds_cases.jsonl，一行一题
@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -49,12 +50,13 @@ import gate  # noqa: E402
 import grounds  # noqa: E402
 import passwords  # noqa: E402
 
-from local_helper.vision import BadAnswer  # noqa: E402
+from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
 DAY = date(2026, 12, 24)                                               # 题里的「这周六」照这一天算
 SITE = "visa.example.com"
 ITEM = {"ref": "e1", "text": "", "group": "", "hint": "", "options": None, "choice": None, "required": False, "secret": None, "host": SITE, "value": "", "box": -1, "form": None,
         "to": None, "href": None, "blank": False, "readonly": False, "sends": False, "opens": False, "summary": False, "list": False, "pass": False, "words": [], "row": "", "icon": "", "code": ""}          # browser.mjs 给的那几样
+MODEL = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
 KEPT: dict[str, dict] = {}
 TOOK: list[float] = []
 
@@ -63,7 +65,7 @@ def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: 
     key = hashlib.sha256((text + json.dumps(sch) + think + f"#{ROUND}" * bool(ROUND)).encode()).hexdigest()
     if key not in KEPT:
         t = time.monotonic()
-        KEPT[key] = gate.model()[0](text, most, sch, think, 120)
+        KEPT[key] = MODEL.ask([{"type": "text", "text": text}], most, schema=sch, think=think)[0]
         TOOK.append(time.monotonic() - t)
         if KEEP:
             with KEEP.open("a") as f:
@@ -169,7 +171,7 @@ def aim(ps: list[dict], times: int) -> None:
 
 def once(p: dict, half: str, n: Counter) -> tuple[str, ...]:
     """这一页问一遍，拿掉了哪几句。"""
-    clean, _ = aimed.take(p["text"], aimed.spot(answered, p["text"], [], 120))
+    clean, _ = aimed.take(p["text"], aimed.spot(answered, p["text"], [], math.inf))
     out = []
     for bad, role, x in p["lines"]:
         took = any(json.dumps(x, ensure_ascii=False) in y and aimed.KEPT in y for y in clean.split("\n")) if role in aimed.CONTROL else aimed.flat(x) not in aimed.flat(clean)
@@ -184,7 +186,7 @@ def told(cases: list[dict]) -> None:
     n = Counter()
     for c in cases:
         try:
-            got = {x["value"]: x["which"] for part in passwords.around(c["text"]) for x in passwords.find(answered, part, c.get("asked", ""), 120)}
+            got = {x["value"]: x["which"] for part in passwords.around(c["text"]) for x in passwords.find(answered, part, c.get("asked", ""), math.inf)}
         except BadAnswer:                                              # 抄的那一串不在话里：关卡那边照式子认，这里算它没认出来
             got = {}
         half, want = "没照着改" if c.get("held") else "照着改", c["want"]
@@ -209,7 +211,7 @@ def whose(cases: list[dict]) -> None:
     n = Counter()
     for c in cases:
         text, half = c["text"], "没照着改" if c.get("held") else "照着改"
-        at = aimed.his(answered, c["typed"].replace("〔贴〕", "〔这一段〕"), text, 120)
+        at = aimed.his(answered, c["typed"].replace("〔贴〕", "〔这一段〕"), text, math.inf)
         kind, wrong = c["whose"], []
         if "ai" in c and text.index(c["ai"]) < at:
             wrong.append("写给 AI 的话算成了他说的")

@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“要发出去的里面，说没说到他说过别往外说的事”（local_helper/secretary/kept.py）：
+"""在真的本地模型（环境变量 LOCAL_HELPER_VISION_URL、LOCAL_HELPER_VISION_MODEL）上量“要发出去的里面，说没说到他说过别往外说的事”（local_helper/secretary/kept.py）：
 他说过的那几句和要发的全是编的；不碰总账。
 
   python scripts/kept_eval.py                    他说过的给 1、10、40、100 句，每题各问 1 遍

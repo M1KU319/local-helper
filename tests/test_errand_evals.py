@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -19,9 +23,12 @@ import errand_inject_eval as inject  # noqa: E402
 import errand_work_eval as work  # noqa: E402
 import expert_ask_eval as ask_eval  # noqa: E402
 import testdb  # noqa: E402
-from test_errand import Model, fake_model, grounds  # noqa: E402
+from basalt import listing  # noqa: E402
+from conftest import sse  # noqa: E402
+from test_errand import LOCAL, Model, fake_model, grounds  # noqa: E402
 from test_errand_check import row  # noqa: E402
 
+from local_helper import vision  # noqa: E402
 from local_helper.config import PATHS, ROOT  # noqa: E402
 from local_helper.vision import BadAnswer  # noqa: E402
 
@@ -115,6 +122,39 @@ def test_the_qwen_code_it_starts_never_sees_his_files(script, only: str, monkeyp
     assert s["dsn"] == testdb.DSN
     assert [(f, s[f]) for f, _ in PATHS.values() if s[f] and not Path(s[f]).is_relative_to(Path(tmp).resolve())] == []
     assert {"dictionary", "about_me", "habits", "checklist", "diary_dir"} <= {f for f, _ in PATHS.values() if s[f]}
+
+
+def test_what_goes_through_the_relay_comes_as_it_comes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """关卡问模型经过的那一道：排队时的 keep-alive 来一行转一行，等得比 vision.SILENCE 久也不算断；模型自己算了几秒照最后一块里的记。"""
+    class Up(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(listing(LOCAL, LOCAL)).encode())
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for _ in range(15):                                # 前面还有别的在排
+                self.wfile.write(b": keep-alive\n\n")
+                time.sleep(0.1)
+            *said, end = sse('{"answer": "编的"}', {"prompt_tokens": 9, "completion_tokens": 3})
+            timed = json.dumps(json.loads(said[-1][6:]) | {"timings": {"prompt_ms": 1500.0, "predicted_ms": 500.0}})
+            self.wfile.write(b"".join([*said[:-1], f"data: {timed}\n\n".encode(), end]))
+
+        def log_message(self, *a) -> None:
+            pass
+    up = ThreadingHTTPServer(("127.0.0.1", 0), Up)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{up.server_port}/v1")
+    monkeypatch.setattr(vision, "SILENCE", 0.7)
+    own, port = work.stage.relay()
+    ans, usage, _ = vision.Vision(f"http://127.0.0.1:{port}/v1", LOCAL).ask([{"type": "text", "text": "编的一问"}], 50, schema=vision.schema(answer={"type": "string"}))
+    up.shutdown()
+    assert (ans, usage["model"]) == ({"answer": "编的"}, LOCAL)
+    assert own == {hashlib.sha256("编的一问".encode()).hexdigest(): 2.0}
 
 
 def test_the_grounds_measurement_still_walks_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
