@@ -709,8 +709,8 @@ struct CollectTests {
         #expect(await standing(mac).isSuperset(of: (-2...2).map { "class|\($0)" } + ["other"]))
     }
 
-    /// 过完一件就去掉一件的订阅，改到后面去的认得出来：讲座推到下周（编号换了，服务器给的没换）、每周的课整个改晚一小时、合唱这一次单独
-    /// 改到晚上（编号换了），原来那一次都去掉。课没改，只是过完的去掉了：留着，一周两次的也是。写到一半断了，重新打开也一样。
+    /// 过完一件就去掉一件的订阅，还没过完就看到改到后面去了的，认得出来：讲座推到下周（编号换了，服务器给的没换）、每周的课整个改晚
+    /// 一小时、合唱这一次单独改到晚上（编号换了），原来那一次都去掉。课没改，只是过完的去掉了：留着，一周两次的也是。写到一半断了，重新打开也一样。
     @Test(arguments: [false, true]) func whatWasPutOffIsNotThereTwice(crashed: Bool) async throws {
         let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000
         func put(_ id: String, _ at: Int, external: String) async {
@@ -730,7 +730,7 @@ struct CollectTests {
         await put("choir2|0", 9 * hour, external: "choir")
         await put("talk2", hour + 7 * Self.day, external: "talk")
         for week in 0...3 { await put("yoga|\(week)-11", 2 * hour + week * 7 * Self.day, external: "yoga") }
-        clock.advance(2 * hour)
+        clock.advance(3 * hour / 2)
         if crashed {
             try freeze(c.outbox.directory, true)
             await c.collect(.calendar)                      // 编号记下了，发件箱写不进：断在中间
@@ -825,6 +825,34 @@ struct CollectTests {
         }
         await c.upload()
         #expect(await standing(mac) == ["row0", "row1", "row2", "row3"])
+    }
+
+    /// 每月聚会两小时，散了当晚就把同一个日程改成下个月的日子；App 下午扫过一次，第二天早上才又扫：说不准是推迟了还是有过了，留着。每周的
+    /// 课上完了，当晚整个往后挪了两天，也是。那个日历过完的留着不留着都一样。
+    @Test(arguments: [false, true]) func whatWasOverBeforeTheNextScanStays(keeps: Bool) async throws {
+        let mac = FakeMac(), calendar = FakeCalendar(), hour = 3_600_000, c = try collector(.init(calendar: calendar), mac)
+        func put(_ id: String, _ at: Int, external: String) async {
+            await calendar.put(FakeCalendar.event(id, "编的：\(external)", atMs: at, minutes: 120, calendar: "读书会", external: external, editable: false))
+        }
+        if keeps { await put("old", t0 - Self.day, external: "old") }
+        for week in 0..<4 { await put("yoga|\(week)", t0 + week * 7 * Self.day + 5 * hour, external: "yoga") }
+        await put("row0", t0 + 5 * hour, external: "book")
+        for month in 1...3 {
+            await c.collect(.calendar)
+            clock.advance(18 * hour)
+            await calendar.remove("row\(month - 1)")
+            await put("row\(month)", clock.now + 29 * Self.day, external: "book")
+            if month == 1, !keeps {
+                for week in 0..<4 {
+                    await calendar.remove("yoga|\(week)")
+                    await put("yoga|\(week)-late", t0 + (week * 7 + 2) * Self.day + 5 * hour, external: "yoga")
+                }
+            }
+            await c.collect(.calendar)
+            await c.upload()
+            #expect(await standing(mac).isSuperset(of: ["yoga|0"] + (0...month).map { "row\($0)" }))
+            clock.advance(29 * Self.day - 5 * hour)
+        }
     }
 
     /// 开始了就去掉的日历，说明不了它留着过完的：还列着今天一整天的（到半夜才算过完），或者早就上完了、还列着的一门课。

@@ -267,12 +267,12 @@ public actor Collector {
     ///
     /// 他自己改不了的日历（订阅的、别人共享给他只让看的）不一样：不见了不是他删的，很多订阅只列还没过完的、还没开始的。所以已经
     /// 开始了的，有依据才算：这一次以别的编号在（名字和时间都一样：有的订阅每刷新一次，服务器给的编号也全换；或者 `relisted`），
-    /// 改到后面去了（`putOff`），或者这个日历过完的也留着（`keepsPast`），那就是主办方去掉的。后两样看的是它不见了的那一刻，别的日程
-    /// 是什么样：只在那一次定。定了留着的，以后别的几次怎么改、这个日历又列了什么，都不说明它没有过。
+    /// 没有过就改到后面去了（`putOff`），或者日程整个没了、这个日历过完的却留着（`keepsPast`），那就是主办方去掉的。后两样看的是它
+    /// 不见了的那一刻，别的日程是什么样：只在那一次定。定了留着的，以后别的几次怎么改、这个日历又列了什么，都不说明它没有过。
     private static func isGone(_ id: String, _ old: CalendarSeen, _ listed: CalendarListing, _ today: Int) -> Bool {
         guard old.editable else {
             return old.startMs > today || listed.sameness.contains(old.sameness) || listed.relisted(id, old)
-                || (old.gone == nil && (listed.putOff(id, old, today) || listed.keepsPast(like: old)))
+                || (old.gone == nil && (listed.putOff(id, old, today) || listed.keepsPast(id, old)))
         }
         return old.endMs > today || listed.first[old.externalID] != nil
             || (old.endMs > today - calendarKeepMs && listed.calendars.contains(old.calendarID))
@@ -1109,21 +1109,25 @@ struct CalendarListing {
         return first <= old.startMs || Self.occurrence(id).map(occurrences[old.externalID]!.contains) == true
     }
 
-    /// 刚不见了的这一个，改到后面去了。不重复的：没见它开始过，同一个日程这一次列在后面（见过它开始的是有过了，编号给下一次接着用）。
-    /// 重复的，后面那几次本来就在，要看这一次多出来的：它和它的下一次，往后挪了一样多（不到一个来回的一半，再多就分不清是往后挪、还是
-    /// 后面的往前挪了）；见过它开始的，挪去的那一次也得已经开始了。最后一次没有下一次可看，留着。
+    /// 刚不见了的这一个，改到后面去了。没见它开始过、这时也还没过完，才知道是没有过就改了；过完了才看到的说不准，多半是有过了，编号给
+    /// 下一次接着用（读书会散了，当晚把同一个日程改成下个月的日子）。
+    /// 不重复的：同一个日程这一次列在后面。重复的，后面那几次本来就在，要看这一次多出来的：它和它的下一次，往后挪了一样多（不到一个来回
+    /// 的一半，再多就分不清是往后挪、还是后面的往前挪了）；说不准有没有过的，挪去的那一次也得已经开始了。最后一次没有下一次可看，留着。
     func putOff(_ id: String, _ old: CalendarSeen, _ today: Int) -> Bool {
-        guard id.contains("|") else { return !old.began && first[old.externalID] != nil }
+        let unheld = !old.began && old.endMs > today
+        guard id.contains("|") else { return unheld && first[old.externalID] != nil }
         guard let next = known[old.externalID]?.filter({ $0 > old.startMs }).min(), let fresh = fresh[old.externalID] else { return false }
         return fresh.contains { at in
             let by = at - old.startMs
-            return by > 0 && by * 2 < next - old.startMs && fresh.contains(next + by) && (!old.began || at <= today)
+            return by > 0 && by * 2 < next - old.startMs && fresh.contains(next + by) && (unheld || at <= today)
         }
     }
 
     /// 刚不见了的这一个，它那个日历过完的也留着：还列着一个过完了的，开始、结束都不比它晚。过完就去掉的日历，那一个会先去掉。
-    func keepsPast(like old: CalendarSeen) -> Bool {
-        over[old.calendarID, default: []].contains { $0.startMs <= old.startMs && $0.endMs <= old.endMs }
+    /// 不重复的，编号还在的不算：是改了日子，不是去掉了，照 `putOff`。
+    func keepsPast(_ id: String, _ old: CalendarSeen) -> Bool {
+        (id.contains("|") || first[old.externalID] == nil)
+            && over[old.calendarID, default: []].contains { $0.startMs <= old.startMs && $0.endMs <= old.endMs }
     }
 }
 
