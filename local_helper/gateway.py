@@ -52,7 +52,7 @@ dev_gateway 名下），只增不改：发给云端之前写一版（status=sent
 （断在半截、截短、被拦下，cloud.py）也是出错。outgoing 是发出去的全文 {model, messages, history：带着哪几轮, topics：里面有哪几类私事}。
 只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
 记 refused：原因，没发、也不问的记 stay：now 他这句话里说了别往外发，here 这个对话里他以前说过，past 用到的有一处不能发，kept 要发的里面说到了他说过
-别往外说的事，why 他问的是秘书自己为什么；都没有 held）。why：给本机模型看的当时的依据是资料里的第几条（他问为什么的才有，secretary/why.py）。kept：别往外说的一查比了几句，说到的是哪几处（总账里的哪一条，不抄那几句），没认出来的为什么。
+别往外说的事，why 他问的是秘书自己为什么；都没有 held）。why：给本机模型看的当时的依据是资料里的第几条（他问为什么的才有，secretary/why.py），asked：他在问的是哪几条提醒。kept：别往外说的一查比了几句，说到的是哪几处（总账里的哪一条，不抄那几句），没认出来的为什么。
 heeded：认过他这句话里说没说别往外发。history：本机的几步看过前面第几轮；shown：写要发的那一份的时候给它看过第几轮；from：给它看过的资料、
 记着的事、本机备注，和它们的出处（consent.pack）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
 unread：这一轮开头没读成的那两个文件。
@@ -1453,13 +1453,23 @@ def user_message(question: str, materials: list[str], note: str | None = None, f
     return out + (NOTE + note if note else "")
 
 
-def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None) -> list[dict]:
+def quoting(p: dict, said: set[str], gone: set[int]) -> list[str]:
+    """问过为什么的一轮（gateway.turn 的内容），资料里当时的依据有哪几条出自删了的那几行（gone）、写着删了的记住的事（said）。别的资料不看。"""
+    whys = p.get("why") or []
+    bad = {x["n"] for x in p.get("found") or [] if x.get("n") in whys and x["seq"] in gone}
+    return [x for x in (p.get("local_materials") or "").split("\n") if (m := re.match(r"\[(\d+)\] ", x)) and int(m[1]) in whys
+            and (int(m[1]) in bad or any(plain(t) in x for t in said))]
+
+
+def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None, gone: set[int] = frozenset()) -> list[dict]:
     """彻底删除（erase.py）留下的几轮，把来自被删提醒、被删的记住的事的字擦掉。turns：一个对话里从改过、带过它们的第一轮起的每一轮，先后排好；
-    touched：在第几轮改过、问过那些提醒，记下、换掉、撤销过那些记住的事；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}。
+    touched：在第几轮改过、问过那些提醒，记下、换掉、撤销过那些记住的事；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}；
+    gone：删了的是总账的哪几行。
     返回每一轮擦掉以后的样子（没有要擦的原样）：
       · 那几轮的本机备注里写着它们的行去掉，发出去的全文（outgoing、held）里对应的行也去掉（换过代号，按第几行对）；
       · 后面几轮发出去的历史里抄着前几轮的备注：整段去掉，前几轮自己的记录里有；
       · 发出去的全文（outgoing、held）里「关于他的事」「他的习惯」两段，删了的那几行去掉，历史里抄着的也是（按第几行对，memory 里的编号就是先后）；
+      · 他问为什么的那几轮，当时的依据（why：资料里的第几条）里引着它们的那几条去掉（quoting）；
       · 本机答的时候照抄的那几句（points）里有它们的去掉；
       · 只在去掉的行里用过的代号，从代号表里去掉；最后一查、再看一遍列出的，字在这几行里的去掉；认出的私事不留是什么事；
       · 挑资料时列的名字（entities，后台判断名字也读它）：在这几行里、这一轮他的话、资料、回答里都没有的去掉；
@@ -1515,8 +1525,11 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
             hidden += [rows[i] for i in drop]
             q["local_note"] = "\n".join(x for i, x in enumerate(rows) if i not in drop) or None
         gone_here = lines.keys() & {x for k in ("facts", "habits") for x in carried.get(p["turn"], {}).get(k, [])}
-        if p.get("points") and (drop or gone_here):
-            q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in said)]
+        if quoted := quoting(p, said, gone):
+            hidden += quoted
+            q["local_materials"] = "\n".join(x for x in p["local_materials"].split("\n") if x not in quoted)
+        if p.get("points") and (drop or gone_here or quoted):
+            q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in (*said, *quoted))]
         for k in ("outgoing", "held"):
             if p.get(k):
                 history = p[k]["history"]
@@ -1533,10 +1546,10 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
         began = began or ((drop or gone_here) and p["turn"]) or None
         out.append(q)
     sent = [m["content"] for q in out for k in ("outgoing", "held") if q.get(k) for m in q[k]["messages"][1:]]      # 系统提示里举例的代号不算
-    unused, gone = codes_in(cut) - codes_in([*sent, *(q.get("answer_raw") or "" for q in out)]), "\n".join(hidden)
+    unused, lost = codes_in(cut) - codes_in([*sent, *(q.get("answer_raw") or "" for q in out)]), "\n".join(hidden)
 
     def keep(x: dict) -> bool:
-        return x.get("code") not in unused and not any(x.get(k) and x[k] in gone for k in ("text", "value", "found"))
+        return x.get("code") not in unused and not any(x.get(k) and x[k] in lost for k in ("text", "value", "found"))
     for q in out:
         if q.get("error"):
             q["error"] = q["error"].split(":", 1)[0]
@@ -1847,19 +1860,26 @@ class Gateway:
         _check(abort)
 
     def _whys(self, conn: Connection, question: str, rec: dict, t_event: datetime, conversation: str, here: consent.Round | None) -> list[why.Line]:
-        """他问为什么的：当时的依据（why.py）。here：要发云端的一轮。那样的一轮只有问秘书自己做的事才给，给了就只在本机答：这几行不经过写要发的那一步。"""
+        """他问为什么的：当时的依据（why.py）。here：要发云端的一轮。那样的一轮只有问秘书自己做的事、总账里真有的才给，给了就只在本机答：这几行不经过
+        写要发的那一步。"""
         asks, own = why.heard(conn, question, conversation, rec["turn"])
         if not asks or here and not own:
             return []
-        return why.lines(conn, question, [*rec["plan"]["keywords"], *rec["plan"]["also"]], conversation, rec["turn"], t_event, own)
+        got = why.lines(conn, question, [*rec["plan"]["keywords"], *rec["plan"]["also"]], conversation, rec["turn"], t_event, own)
+        return [] if here and not any(x.refs for x in got) else got
 
     @staticmethod
     def _reasons(rec: dict, whys: list[why.Line]) -> None:
-        """当时的依据排在资料最前面，编号接着查到的往下排，出自哪几行记录记进 rec["found"]。"""
+        """当时的依据排在资料最前面，编号接着查到的往下排，出自哪几行记录记进 rec["found"]，他在问的是哪几条提醒记进 rec["asked"]。
+        只有「没有留下」那一行、又查到了别的的：排在最后。他问的可能是别人的事（「小王怎么没提醒我」），为什么写在查到的那几条里。"""
         n = max((x["n"] for x in rec["found"]), default=0) + 1
         rec["why"] = [n + i for i in range(len(whys))]
         rows = [f"[{i}] {decisions.label(DECISION)}｜{plain(x.text)}" for i, x in zip(rec["why"], whys)]
-        rec["local_materials"] = "\n".join([*rows, *([rec["local_materials"]] if rec["found"] or not rows else [])])
+        rec["asked"] = [x.asked for x in whys if x.asked]
+        if rec["found"] and whys and not any(x.refs for x in whys):
+            rec["local_materials"] += f"\n{rows[0]}。这只是说我自己定的、做的；他问的要是别人、别处的事，看上面的资料"
+        else:
+            rec["local_materials"] = "\n".join([*rows, *([rec["local_materials"]] if rec["found"] or not rows else [])])
         rec["found"] = rec["found"] + [{**r, "n": i} for i, x in zip(rec["why"], whys) for r in x.refs]
         rec["found_total"] += sum(len(x.refs) for x in whys)
 

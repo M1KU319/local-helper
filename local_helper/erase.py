@@ -521,13 +521,13 @@ def _heads(cur: Cursor, where: str, args: list) -> list[dict]:
 
 
 def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
-    """改过、问过被删的提醒、记住的事的（_touched），备注里写着被删的记住的事的（_noted），带着它的，自己留着的那几轮：本机写进去的那几行
+    """改过、问过被删的提醒、记住的事的（_touched），备注里写着被删的记住的事的（_noted），带着它的，问为什么时依据里引着它的（gateway.quoting），自己留着的那几轮：本机写进去的那几行
     擦掉，每条记录写一个擦掉以后的新版本，旧版本清空。返回 [(写它的设备, 新版本)]。
       · 秘书网关的那一轮，和同一个对话后面的几轮（发出去的历史里抄着它）：gateway.scrub；
       · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；
       · 这一轮发不发云端的那条决定：认出的是什么事不留。"""
     from . import sensitive
-    from .gateway import scrub           # 秘书网关也用这个文件
+    from .gateway import quoting, scrub           # 秘书网关也用这个文件
     out: list[tuple[str, dict]] = []
 
     def again(h: dict, payload: dict) -> None:
@@ -543,12 +543,16 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
         f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s"
         " AND (r.payload->'memory'->'facts' ?| %s OR r.payload->'memory'->'habits' ?| %s)", (GW_SOURCE, TURN, [*lines], [*lines]))
         if (GW_SOURCE, TURN, f"{r['c']}/{r['n']}") not in ids} if lines else set()
+    said, gone = {x for xs in lines.values() for x in xs}, {r["seq"] for r in rows}
+    carried |= {(h["ext_id"].rsplit("/", 1)[0], h["payload"]["turn"]) for h in _heads(
+        cur, "r.source_id = %s AND r.kind = %s AND jsonb_array_length(coalesce(r.payload->'why', '[]')) > 0", [GW_SOURCE, TURN])
+        if (GW_SOURCE, TURN, h["ext_id"]) not in ids and quoting(h["payload"], said, gone)}
     for conv in sorted({c for c, _ in noted | carried}):
         ns = {n for c, n in noted if c == conv}
         turns = sorted((h for h in _heads(cur, f"r.source_id = %s AND r.kind = %s AND split_part(r.ext_id, '/', 1) = %s AND {_TURN_NO} >= %s",
                                           [GW_SOURCE, TURN, conv, min(n for c, n in noted | carried if c == conv)]) if (GW_SOURCE, TURN, h["ext_id"]) not in ids),
                        key=lambda h: h["payload"]["turn"])
-        clean = scrub([h["payload"] for h in turns], ns, texts, lines)
+        clean = scrub([h["payload"] for h in turns], ns, texts, lines, gone)
         for h, q in zip(turns, clean):
             again(h, q)
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
@@ -2322,8 +2326,8 @@ def text(rep: dict) -> str:
             out.append(f"从这里建的提醒有 {len(at)} 条留着，照常响：你在别处又要过一遍（{'、'.join(at)}），改成是那一次要的")
         t, kept = rep["turns"], rep["scrubbed"]
         if kept:
-            which = "记下、换掉、撤销、带着这一条的问答" if "memory" in sc else "改过、问过从这里建的提醒，或者换掉、带着从这里记下的事的问答"
-            out.append(f"{which}：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写进备注、发出去的全文里的那几行擦掉，以后不再当历史发给云端；"
+            which = "记下、换掉、撤销、带着这一条，或者问为什么时依据里引着它的问答" if "memory" in sc else "改过、问过从这里建的提醒，换掉、带着从这里记下的事，或者问为什么时依据里引着这里的问答"
+            out.append(f"{which}：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写进备注、依据、发出去的全文里的那几行擦掉，以后不再当历史发给云端；"
                        "你说的话、改写过的问题（发出去的那条里也有）、回答不动，里面要是提到了它也不擦，要连它们一起删：" + ("加 --turns" if "turns" in sc else "删那个对话"))
         if "memory" not in sc:
             out.append(f"引用过这段内容的问答：{t['referencing']} 轮，因此一并删的后面几轮 {t['later']} 轮；"

@@ -107,6 +107,7 @@ class Near:
     over: bool           # 上一轮说到过的都取消了、标完成了：just 是空的，说的也不是别的那几条
     here: list[dict]     # 这个对话里的全部
     asked: list[dict] = field(default_factory=list)      # just 里的哪几条，上一轮他在问为什么这样定，或者问完以后正问着他要不要改
+    drop: bool = False   # 正问着他的是「不想问了，还是这一条不要了」（plain.ASIDE）
 
 
 # 「改成前一天」：它原来那天的前一天、后一天
@@ -123,11 +124,12 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
                  and (not late or ledger.ms(q["t_event"]) <= said_ms)), None)
     since, n = (ledger.ms(last["t_event"]), last["payload"]["turn"]) if last else (0, None)
     ids: set[str] = set()
-    answer, asked = "", set()
+    answer, asked, whys, drop = "", set(), set(), False
     if last:
         if (h := ledger.turn_head(conn, conversation, n)) and h["payload"]["status"] == "done":
             answer = when.flat(h["payload"]["answer"])
-            asked = {ledger.by_seq(conn, x["seq"])["ext_id"] for x in h["payload"]["found"] or [] if x["kind"] == REMINDER and x.get("n") in h["payload"].get("why", [])}
+            asked = set(h["payload"].get("asked", ()))                              # 他问的就是它（why.py 定的）；依据里还有的别的几条，回答里说到了才算
+            whys = {ledger.by_seq(conn, x["seq"])["ext_id"] for x in h["payload"]["found"] or [] if x["kind"] == REMINDER and x.get("n") in h["payload"].get("why", ())}
         ids = {c["payload"]["target"]["id"] for c in corrections.heads(
             conn, " AND r.payload->'where'->>'conversation_id' = %s AND (r.payload->'where'->>'turn')::int = %s", (conversation, n))
             if c["payload"]["target"]["kind"] == REMINDER}
@@ -135,6 +137,7 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
             ids |= set(h["payload"]["reminder_ids"])
             if h["payload"].get("asked_why") and h["payload"]["unclear"]:          # 问完为什么，他说了一件事，问了他要不要改：这一句是在答，说的还是那一条
                 asked |= set(h["payload"]["reminder_ids"])
+                drop = any(u["why"] == plain.ASIDE for u in h["payload"]["unclear"])
         ids |= asked
     rows = [r["payload"] for r in conn.execute(
         "SELECT r.payload FROM chat_reminders c JOIN records r ON r.seq = c.record_seq WHERE c.status = 'active'"
@@ -147,7 +150,8 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
         return (p["reminder_id"] in ids or max(since, until - RANG) < rang(p) <= until or when.flat(p["text"]) in answer
                 or p["conversation_id"] == conversation and (p["turn"] == n if p.get("turn") else since < p["created_ms"] <= until))
     just = [p for p in rows if talked(p)]
-    return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation], [p for p in just if p["reminder_id"] in asked])
+    return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation],
+                [p for p in just if p["reminder_id"] in asked or p["reminder_id"] in whys and when.flat(p["text"]) in answer], drop)
 
 
 def ordered(text: str, asked: list[dict], now: datetime) -> bool:
@@ -158,13 +162,20 @@ def ordered(text: str, asked: list[dict], now: datetime) -> bool:
     return any(plain.change(text, p["text"], "retime", now.date(), repeated=bool(p.get("repeat"))) is None for p in asked)
 
 
-def meant(text: str, found: list[dict], shown: dict[str, dict], asked: list[dict]) -> list[dict]:
-    """他刚问过为什么的只有一条，接着叫改、没说是哪一条，模型也没写（target 空着）：就是那一条。话里说到了给它看过的别的一条、空着的不止一处，不算，
-    照旧问他。是不是真的在吩咐、说的是不是别的事，下面照样一处一处查（plain.change：有一个字没着落就不动）。"""
+def meant(text: str, found: list[dict], shown: dict[str, dict], asked: list[dict], drop: bool) -> list[dict]:
+    """他刚问过为什么的只有一条，接着叫改时间、改内容，没说是哪一条，模型也没写（target 空着）：就是那一条。话里说到了给它看过的别的一条、空着的不止一处，
+    不算，照旧问他。取消不算：没说是哪一条的，问他；正问着他是不是不要这一条（drop）、他说不要的，才是它。
+    是不是真的在吩咐、说的是不是别的事，下面照样一处一处查（plain.change：有一个字没着落就不动）。"""
     one = [k for k, x in shown.items() if x["kind"] == REMINDER and [x["p"]["reminder_id"]] == [p["reminder_id"] for p in asked]]
     if not one or sum(c["target"] is None for c in found) != 1 or any(mentions(text, x["p"]["text"]) for k, x in shown.items() if x["kind"] == REMINDER and k != one[0]):
         return found
-    return [{**c, "target": one[0]} if c["target"] is None and c["action"] != "undo" else c for c in found]
+    fills = ("retime", "reword", *(("cancel",) if drop and re.search(clear(drop), text) else ()))
+    return [{**c, "target": one[0]} if c["target"] is None and c["action"] in fills else c for c in found]
+
+
+def clear(drop: bool) -> str:
+    """问过为什么以后，有哪几个字的，说的是不要这一条，不是不想问了（plain.aside）。正问着他是哪一样的，「不要」是在答。"""
+    return "取消|删|不要" if drop else "取消|删"
 
 
 def left_over(conn, conversation: str, turn: int, skip: list[int], text: str) -> list[dict]:
@@ -573,10 +584,14 @@ class Fix:
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
                 self.abort.check()                   # 点了停止，连接断了：不是出错
                 rec["error"], failed = error_text(e), e
-        text, found, self.put = beside_day(text, meant(text, rec["found"] or [], shown, asked), shown, now)
+        text, found, self.put = beside_day(text, meant(text, rec["found"] or [], shown, asked, by.drop), shown, now)
         for ch in found:
             t = shown.get(ch["target"]) if ch["target"] else None
-            if ch["target"] is None:
+            if ch["action"] == "cancel" and (p := next((p for p in asked if t and t["kind"] == REMINDER and p["reminder_id"] == t["p"]["reminder_id"] or ch["target"] is None and len(asked) == 1), None)) \
+                    and plain.aside(text, p["text"], now.date(), clear(by.drop)):
+                self.touched.append(p["reminder_id"])
+                self._ask(rec, ch, plain.ASIDE, f"「{p['text']}」没动：他刚问过这一条为什么，{plain.ASIDE}。请问他一句，不要说已经取消了。")
+            elif ch["target"] is None:
                 self._which(rec, ch, [x["p"] for x in shown.values() if x["kind"] == REMINDER and mentions(text, x["p"]["text"])] or by.just or by.here, now)
             elif t is None or (t["kind"] == REMINDER) != (ch["action"] != "undo"):
                 continue                             # 没给它看过的编号、改法对不上：不动

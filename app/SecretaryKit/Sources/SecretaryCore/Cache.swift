@@ -396,12 +396,12 @@ public struct Cache: Sendable, Hashable {
             || q.messageID.map { isErased(message: $0) } == true || q.memoryID.map { isErased(memory: $0) } == true
     }
 
-    /// “为什么”那一页一条都没有：（标题，下面一句）。提醒是从你的话、备忘、跟进来的，定它的那几条是跟着你删的一起没了的，不是没定过。
+    /// “为什么”那一页一条都没有：（标题，下面一句）。提醒是从你的话、备忘、跟进来的：是没记下来，还是跟着你删的一起没了，这里看不出，两样都说。
     public func unexplained(_ q: DecisionQuery) -> (title: String, text: String) {
         if q.memoryID != nil { return ("没有记下替你定的事", "这条是你自己写的，不是秘书定的。") }
         let id = q.reminderID ?? q.messageID.flatMap { m in messages.values.joined().first { $0.id == m }?.reminderID }
         if let r = id.flatMap({ reminders[$0] }), r.turn != nil || r.memo != nil || r.isInferred {
-            return ("依据已经彻底删了", "当时为什么有这条，跟着你删掉的那些一起删了。")
+            return ("没有留下为什么的记录", "当时没记下来，或者跟着你彻底删掉的那些一起没了。")
         }
         return ("没有记下替你定的事", "这条不是秘书定的，比如在 Mac 上用命令建的提醒。")
     }

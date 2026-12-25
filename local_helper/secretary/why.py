@@ -7,12 +7,13 @@
   lines  说的是哪几件（一次最多 MOST 件）、各为什么：
            他说出名字的（named）：提醒（不管现在怎样）、记住的事（换掉的也算）、清单上的、办的事、名字、秘书发的话，和他自己说到它的那一轮；新的在前
            没说出名字的、说「刚才」「上面」「这次」的（before）：这个对话里的上一轮，和那一轮定下的；上一轮在问为什么的，是它问的那几件；
-           秘书后来又说过话的，是它那一句"""
+           秘书后来又说过话的，是它那一句
+         哪几条提醒算是他在问的（Line.asked），也在这里定：他说全了名字的、上一轮刚定下的。接着说的「改到两点」照它认是哪一条（correct.near）"""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import islice
 
@@ -46,17 +47,21 @@ _QUOTED = re.compile("“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^�
 
 @dataclass(frozen=True)
 class Line:
-    """给本机模型看的一条：一件事各为什么。refs：出自总账的哪几行（{kind, seq, t}），写着理由的在前。"""
+    """给本机模型看的一条：一件事各为什么。refs：出自总账的哪几行（{kind, seq, t}），写着理由的在前；没有留下的那一行是空的。asked：他在问的那条提醒。"""
     text: str
     refs: list[dict]
+    asked: str | None = None
 
 
 @dataclass(frozen=True)
 class Matter:
-    """他问的一件。kind、id：总账里的哪一样；对话里的一轮，id 是（对话，第几轮）。at：哪时候的（毫秒），新的先说。"""
+    """他问的一件。kind、id：总账里的哪一样；对话里的一轮，id 是（对话，第几轮）。at：哪时候的（毫秒），新的先说。sure：他问的就是它，不是像它的、顺带给的。
+    text：他问的那一句，办的事照它认是哪一格。"""
     kind: str
     id: str | tuple[str, int]
     at: int = field(compare=False)
+    sure: bool = field(default=False, compare=False)
+    text: str = field(default="", compare=False)
 
 
 def _his(text: str) -> str:
@@ -101,8 +106,9 @@ def _fit(said: set[str], line: str) -> float:
 def lines(conn: Connection, question: str, words: list[str], conversation: str, turn: int, now: datetime, his: bool) -> list[Line]:
     """这一轮问的几件各为什么。words：这一轮搜的词和别的说法，照他的字一件都找不到才用它们再找。his：问的是秘书自己做的事（heard）：
     什么都没留下的，也有一行：没有留下。问别的「为什么」、没说到哪一件的：空的。"""
-    got = dict.fromkeys(matters(conn, question, words, conversation, turn, his))
-    out = [*islice((x for m in got if (x := _line(conn, m, now))), MOST)]
+    got = matters(conn, question, words, conversation, turn, his)
+    sure = {m.id for m in got if m.sure and m.kind == REMINDER}
+    out = [*islice((replace(x, asked=m.id if m.id in sure else None) for m in dict.fromkeys(got) if (x := _line(conn, m, now))), MOST)]
     if out or not his:
         return out
     about = short("".join(plain.core(_REST.sub(" ", question)))) if topic(question) else ""
@@ -114,19 +120,21 @@ def lines(conn: Connection, question: str, words: list[str], conversation: str, 
 def matters(conn: Connection, question: str, words: list[str], conversation: str, turn: int, his: bool) -> list[Matter]:
     said = topic(question)
     got = named(conn, question, said, his, conversation, turn) or (named(conn, question, topic(" ".join(words)), his, conversation, turn) if his and said else [])
-    return [*got[:MOST - 1], *before(conn, conversation, turn)] if his and (_BEFORE.search(question) or not said) else got
+    return [*got[:MOST - 1], *before(conn, conversation, turn, not said)] if his and (_BEFORE.search(question) or not said) else got
 
 
 def named(conn: Connection, question: str, said: set[str], his: bool, conversation: str, turn: int) -> list[Matter]:
     """他说出名字的（said：topic），字对得上一半的才算。his：问的是秘书自己做的事：一件都没有的，只对上一点的也算；他自己说到它的那几轮也算。"""
     if not said:
         return []
-    fits = [(m, 1.0 if m.kind == decisions.NAME else _fit(said, text)) for m, text in _things(conn, question)]
+    things = _things(conn, question)
+    fits = [(m, 1.0 if m.kind == decisions.NAME else _fit(said, text)) for m, text in things]
     well = any(f >= 0.5 for _, f in fits)
-    got = [m for m, f in fits if f >= 0.5 or f and his and not well]
+    got = [replace(m, sure=f == 1) for m, f in fits if f >= 0.5 or f and his and not well]
+    whole = {m for m, text in things if text and phrase.norm(text) in phrase.norm(question)}      # 他一字不差说出来的在前：里面的几个名字别把它挤掉
     here = {x for m in got for x in _within(conn, m)}
     turns = [x for x in _turns(conn, said, conversation, turn) if x[0].id not in here] if his else []
-    asked = sorted([*got, *(m for m, ran in turns if ran)], key=lambda m: -m.at)
+    asked = sorted([*got, *(m for m, ran in turns if ran)], key=lambda m: (m not in whole, -m.at))
     return [*asked, *(m for m, ran in turns if not ran)]
 
 
@@ -140,7 +148,7 @@ def _things(conn: Connection, question: str) -> list[tuple[Matter, str]]:
     out += [(Matter(AUDIT_CHECK, r["id"], ledger.ms(r["t"])), r["text"]) for r in conn.execute(
         "SELECT payload->>'item_id' AS id, payload->>'item' AS text, max(t_event) AS t FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
         " AND erased_by IS NULL GROUP BY 1, 2", (SOURCE, AUDIT_CHECK, SERVER))]
-    out += [(Matter(errand.DOC, errand.id_of(r["ext_id"]), ledger.ms(r["t_event"])), r["text"]) for r in conn.execute(
+    out += [(Matter(errand.DOC, errand.id_of(r["ext_id"]), ledger.ms(r["t_event"]), text=question), r["text"]) for r in conn.execute(
         "SELECT ext_id, t_event, payload->>'said' AS text FROM records WHERE source_id = %s AND kind = %s AND erased_by IS NULL", (errand.SOURCE, errand.SAID))]
     out += [(Matter(PROACTIVE, r["ext_id"], ledger.ms(r["t_event"])), r["text"]) for r in conn.execute(
         "SELECT DISTINCT ON (ext_id) ext_id, t_event, payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
@@ -181,22 +189,22 @@ def _last(conn: Connection, conversation: str, turn: int) -> dict | None:
         (SOURCE, [MESSAGE, PROACTIVE], conversation, PROACTIVE, turn)).fetchone()
 
 
-def before(conn: Connection, conversation: str, turn: int) -> list[Matter]:
-    """这个对话里的上一轮，和那一轮定下的几样；那一轮什么都没定的，再加这个对话里最近定了什么的那一轮。上一轮在问为什么的：它问的那几件。
-    秘书在上一轮以后又说过话的：它那一句。"""
+def before(conn: Connection, conversation: str, turn: int, bare: bool) -> list[Matter]:
+    """这个对话里的上一轮，和那一轮定下的几样。bare：他没说是什么事的（「你怎么这么定」），那一轮什么都没定，再加这个对话里最近定了什么的那一轮
+    （只是给他看，不算他在问的）。上一轮在问为什么的：它问的那几件。秘书在上一轮以后又说过话的：它那一句。"""
     last = _last(conn, conversation, turn)
     if last is None:
         return []
     p, at = last["payload"], ledger.ms(last["t_event"])
     if last["kind"] == PROACTIVE:
-        return [Matter(REMINDER, p["reminder_id"], at) if p.get("reminder_id") else Matter(PROACTIVE, last["ext_id"], at)]
+        return [Matter(REMINDER, p["reminder_id"], at, True) if p.get("reminder_id") else Matter(PROACTIVE, last["ext_id"], at)]
     if (h := ledger.turn_head(conn, conversation, p["turn"])) and h["payload"].get("why"):
         plan = h["payload"]["plan"]
         return matters(conn, p["text"], [*plan["keywords"], *plan["also"]], conversation, p["turn"], True)
     made = [d for d in decisions.listing(conn, conversation_id=conversation, limit=200)["decisions"] if d["turn"] and d["turn"] < turn]
-    turns = [p["turn"], *([made[0]["turn"]] if made and made[0]["turn"] != p["turn"] else [])]
+    turns = [p["turn"], *([made[0]["turn"]] if bare and made and made[0]["turn"] != p["turn"] else [])]
     return [m for n in turns for m in (Matter(TURN, (conversation, n), at), *(
-        Matter(REMINDER, d["reminder_id"], at) if d["reminder_id"] else Matter(FACT if d["memory_id"].startswith("f") else HABIT, d["memory_id"], at)
+        Matter(REMINDER, d["reminder_id"], at, n == p["turn"]) if d["reminder_id"] else Matter(FACT if d["memory_id"].startswith("f") else HABIT, d["memory_id"], at)
         for d in made if d["turn"] == n and (d["reminder_id"] or d["memory_id"])))]
 
 
@@ -262,7 +270,7 @@ def _reminder(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], li
     said += [*changed, *since]
     if not said:
         return [], []
-    end = [*dict.fromkeys(d["change"] for d in ds if d["change"])] if h["payload"]["status"] == "active" else []
+    end = [*dict.fromkeys(d["change"] for d in ds if d["change"])]
     return [f"提醒「{h['payload']['text']}」", *said, f"现在：{state}（{how}）", *end], [*refs, *more, *wrote, corrections.ref(h)]
 
 
@@ -287,12 +295,20 @@ def _memory(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], list
 
 
 def _checked(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], list[dict]]:
-    """检查清单上的一条：最近说了的那一次，最近没说的那一天。"""
+    """检查清单上的一条：最近说了的那一次，最近没说的那一天。最近几次没看成的，先说这个：没看成不是看了没事。"""
     ds = [decisions.decision_obj(r) for r in conn.execute(
         "SELECT seq, ext_id, t_event, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL AND payload->>'check_id' = %s ORDER BY seq DESC LIMIT 1",
         (SOURCE, DECISION, SERVER, m.id))]
     quiet = decisions.quiets(conn, item=m.id, limit=1)
+    failed = conn.execute(
+        "SELECT seq, t_event, payload->>'item' AS item FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL AND payload->>'item_id' = %s AND payload->>'error' IS NOT NULL"
+        " AND seq > (SELECT coalesce(max(seq), 0) FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND payload->>'item_id' = %s AND payload->>'error' IS NULL) ORDER BY seq",
+        (SOURCE, AUDIT_CHECK, SERVER, m.id) * 2).fetchall()
     said, refs = _decided(ds, now)
+    if failed:
+        since = _day(ledger.ms(failed[0]["t_event"]), now)
+        said.insert(0, f"{since}{' 起' if len(failed) > 1 else ''}看「{failed[-1]['item']}」{f'的 {len(failed)} 次' if len(failed) > 1 else ''}出错了，没看成，所以没告诉你：不是看了没事")
+        refs.insert(0, corrections.ref({**failed[-1], "kind": AUDIT_CHECK}))
     for d in quiet:
         said.append(f"{d['chose']}（{d['why']}）")
         refs += [_ref(AUDIT_CHECK, d["seq"], d["created_ms"])]
@@ -301,9 +317,9 @@ def _checked(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], lis
 
 
 def _errand(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], list[dict]]:
-    """办的一件事：每一处为什么（最多 8 处，没问他就做的在前，再是猜的），他后来改的跟在那一处后面。按过、没有决定记录的几下（loose）指着那一步。"""
+    """办的一件事：每一处为什么（最多 8 处，他说到的那几格在前，再是没问他就做的、猜的），他后来改的跟在那一处后面。按过、没有决定记录的几下（loose）指着那一步。"""
     text, refs = [], []
-    for d in decisions.of_errand(conn, m.id)["decisions"][:8]:
+    for d in sorted(decisions.of_errand(conn, m.id)["decisions"], key=lambda d: (d["detail"].get("on") or "\n") not in m.text)[:8]:
         said, wrote = _decided([d], now)
         text += [*said, *(f"{_day(k['created_ms'], now)} {k['line']}" for k in d["corrections"])]
         refs += [_ref(errand.STEP, d["seq"], d["created_ms"])] if d["id"].startswith("errand/") else wrote
@@ -330,5 +346,5 @@ def _turn(conn: Connection, conversation: str, n: int, now: datetime) -> Line | 
     if not (q and h and parts):
         return None
     p = h["payload"]
-    parts += [decisions.NO_CLOUD] if p.get("no_cloud") else [decisions.CHANGE_STAY[p["stay"]]] if p.get("stay") else []
+    parts += [decisions.NO_CLOUD] if p.get("no_cloud") else [x] if (x := decisions.CHANGE_STAY.get(p.get("stay"))) else []
     return Line(f"{_day(ledger.ms(q['t_event']), now)} 你说「{short(q['payload']['text'])}」，那一轮：" + "。".join(parts), [corrections.ref(h), corrections.ref(q)])

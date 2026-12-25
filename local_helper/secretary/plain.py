@@ -394,6 +394,14 @@ def _names(x: str, line: str, act: re.Pattern) -> bool:
     return bool(phrase.commons(x, line) or re.search(f"提醒|跟进|闹钟|[这那]一?条|不是(?:这个|那个)?意思|[说记搞弄][错反]|没(?:这么)?说过|不是这样|{_NOT_REMIND}", x) or any(m.groupdict().get("thing") is not None or _GONE.match(m[0]) for m in act.finditer(x)))
 
 
+def aside(text: str, line: str, base: date, clear: str) -> bool:
+    """他刚问过这一条（line）为什么，接着说「算了」「那不用了」：没说不要的是什么（_names），别的也没说（「已经交了」是说了）。不想问了，还是这一条不要了，
+    分不出（ASIDE）。clear：有这几个字的，说的就是这一条。「不想问了」是他自己不问了，不是叫秘书别问。"""
+    act = ACT["cancel"]
+    cs = [re.sub("不再?想?问了?", "", c.text) for c in clauses(text)[1]]
+    return not any(_names(x, line, act) or re.search(clear, x) or rest(act.sub(" ", x), _WORDS, base).strip() for x in cs)
+
+
 def _topic(x: str, line: str) -> str:
     """去掉打头的是哪一条（「看牙那条，」）：「看牙不用提前了」说的是「不用提前了」。"""
     a = next((b for a, b in phrase.commons(x, line) if a == 0), 0)
@@ -559,6 +567,9 @@ class Doubt(str):
     def to_you(self) -> str:
         """说给他听的写法（引他的话不动）。"""
         return re.sub("他(?=说的像是|是不是要提醒$)", "你", self)
+
+
+ASIDE = Doubt("不知道是不想问了，还是这一条不要了")              # 问过为什么以后光说「算了」（aside）
 
 
 def heard(after: str) -> Doubt | None:

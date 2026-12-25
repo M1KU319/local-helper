@@ -459,12 +459,21 @@ def _change_held(d: dict) -> str | None:
 
 def _change_cloud(d: dict) -> str | None:
     if d.get("stay"):
-        return CHANGE_STAY[d["stay"]]
+        return CHANGE_STAY.get(d["stay"])
     if d.get("ask"):
         return f"在 App「发不发云端」那一页给{sensitive.names(d['ask'])}点了发，才会发：当时你还没定过。说的话只会让我停，不会让我发"
     if d.get("action") == "cloud":
         return "不想发的，说一声就停，或者在 App「发不发云端」那一页关掉"
     return CHANGE_AT[CLOUD] if d else None                  # 以前的记录没写是为什么留在本机的：不说
+
+
+def past(conn: Connection, ds: list[dict]) -> None:
+    """提醒已经取消、办完了的，怎样能改那一句不写了：没有可改的。它自己收起来的那一条（CLOSED）照写：没办完可以再提醒。"""
+    ids = [d["reminder_id"] for d in ds if d["reminder_id"]]
+    on = {r["id"] for r in conn.execute("SELECT reminder_id AS id FROM chat_reminders WHERE status = 'active' AND reminder_id = ANY(%s)", (ids,))} if ids else set()
+    for d in ds:
+        if d["reminder_id"] and d["reminder_id"] not in on and d["point"] != CLOSED:
+            d["change"] = None
 
 
 def his_words(conn: Connection, ds: list[dict]) -> None:
@@ -474,7 +483,7 @@ def his_words(conn: Connection, ds: list[dict]) -> None:
         "SELECT ext_id, payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY seq",
         (SOURCE, MESSAGE, [*mine.values()]))} if mine else {}
     for d in ds:
-        if said := text.get(mine.get(d["id"])):
+        if d["change"] and (said := text.get(mine.get(d["id"]))):
             d["change"] = f"你的原话是「{short(said)}」，{d['change']}"
 
 
@@ -687,6 +696,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         " ORDER BY r.seq DESC LIMIT %s", [*args, limit + 1]).fetchall()
     out = over(conn, [decision_obj(r) for r in rows])
     corrections.attach(conn, out)
+    past(conn, out)
     his_words(conn, out)
     if not (reminder_id or message_id or conversation_id or memory_id or point):
         top = before or (1 << 62)
@@ -832,7 +842,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
     if r.get("no_cloud"):
         out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
     elif r.get("stay"):
-        out.append({"title": "发不发云端", "lines": [sensitive.STAY[r["stay"]], *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
+        out.append({"title": "发不发云端", "lines": [sensitive.STAY.get(r["stay"], "没发云端"), *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
         out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:

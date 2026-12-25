@@ -152,7 +152,8 @@ def test_what_it_decided_before_can_be_explained(env, was, start):
     lh = start()
     lh.judge()                                          # 词典补好了才答得了
     c, old = lh.client(), {r["seq"]: r["payload"] for r in was["tables"]["records"] if r["kind"] == "chat.decision"}
-    texts = {r["payload"]["reminder_id"]: r["payload"]["text"] for r in was["tables"]["records"] if r["kind"] == "chat.reminder"}
+    last = {r["payload"]["reminder_id"]: r["payload"] for r in was["tables"]["records"] if r["kind"] == "chat.reminder"}
+    texts = {i: p["text"] for i, p in last.items()}
     for rid, text in texts.items():
         whys = [old[k]["why"] for k in sorted(old) if old[k]["reminder_id"] == rid]
         lines, rec = ask(lh, c, f"{text}那条你为什么这样定")
@@ -160,13 +161,17 @@ def test_what_it_decided_before_can_be_explained(env, was, start):
             (line,) = [x for x in lines if x.startswith(f"提醒「{text}」。")]
             at = [line.index(f"（当时的依据：{w}）") for w in whys]
             assert at == sorted(at) and rec["stay"] == "why"
-            assert ("你改了：取消了" in line and "现在：取消了" in line) == (text == "洗车")
+            assert ("现在：取消了" in line) == (last[rid]["status"] == "cancelled")
         else:
-            assert text == "关火" and lines == ["关于「关火」没有留下为什么的记录"]
+            assert text == "关火" and (lines, rec["why"], rec.get("stay")) == ([], [], None)      # 配了云端的，没有依据可给，照常问
+    cloud, lh.app.cloud = lh.app.cloud, None
+    assert ask(lh, c, "关火那条你为什么这样定")[0] == ["关于「关火」没有留下为什么的记录"]
+    lh.app.cloud = cloud
     for question, words in (("你为什么记着我妈妈叫陈桂芳", ["那句话里告诉我的"]), ("你为什么告诉我大提琴修好了没有", ["从你的资料里找到的："]),
-                            ("帮我填签证那次，你职业那一格为什么这样填", ["你 20:16 说的「我是会计」", "你改了："])):
+                            ("帮我填签证那次，你职业那一格为什么这样填", ["说的「我是会计」", "你改了："])):
         lines, _ = ask(lh, c, question)
         assert all(any(w in x for x in lines) for w in words), (question, lines)
+    assert lines[0].startswith("你让我办的那件事。") and lines[0].index("「职业」填「会计」") < lines[0].index("「住处」填")          # 他问的那一格在前
     got = c.decisions(limit=200)["decisions"]
     assert got and all(d["change"] is None or d["change"] for d in got) and any(d["change"] for d in got)
 
