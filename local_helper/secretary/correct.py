@@ -155,7 +155,7 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
             ids |= set(h["payload"]["reminder_ids"])
             if h["payload"].get("asked_why") and h["payload"]["unclear"]:          # 问完为什么，他说了一件事，问了他要不要改：这一句是在答，说的还是那一条
                 asked |= set(h["payload"]["reminder_ids"])
-                drop = any(u["why"] == plain.ASIDE for u in h["payload"]["unclear"])
+                drop = any(u.get("aside") for u in h["payload"]["unclear"])
         ids |= asked
     rows = [r["payload"] for r in conn.execute(
         "SELECT r.payload FROM chat_reminders c JOIN records r ON r.seq = c.record_seq WHERE c.status = 'active'"
@@ -648,7 +648,7 @@ class Fix:
             t = shown.get(ch["target"]) if ch["target"] else None
             if p := aside(text, ch, t, by, now.date()):
                 self.touched.append(p["reminder_id"])
-                self._ask(rec, ch, plain.ASIDE, f"「{p['text']}」没动：他刚在问为什么，{plain.ASIDE}。请问他一句，不要说已经取消了。")
+                self._ask(rec, {**ch, "aside": True}, plain.ASIDE, f"「{p['text']}」没动：他刚在问为什么，{plain.ASIDE}。请问他一句，不要说已经取消了。")
             elif ch["target"] is None:
                 self._which(rec, ch, [x["p"] for x in shown.values() if x["kind"] == REMINDER and mentions(text, x["p"]["text"])] or by.just or by.here, now)
             elif t is None or (t["kind"] == REMINDER) != (ch["action"] != "undo"):
@@ -671,6 +671,9 @@ class Fix:
             self.touched.append(fit["reminder_id"])
             self._ask(rec, {"target": key, "action": "retime", "what": None, "when": None, "once": False, "which": None, "reason": words, "after": plain.NOTHING},
                       f"照你说的「{words}」，它的时间像是不合适了", f"「{fit['text']}」没动：他说「{words}」，它现在定在 {clock(fit)}。请照这两样问他一句，要改到几点；不要说已经改了。")
+        if rec["found"] == [] and len(asked) == 1 and not by.fresh:          # 上一句正问着他这一条要不要改，他这句没叫改（「不对，那天我七点就起」）：照旧，说一声现在定在什么时候
+            self.touched.append(asked[0]["reminder_id"])
+            self.lines.append(f"- 上一句问了他「{asked[0]['text']}」要不要改，他这句没叫改：没动，还定在 {clock(asked[0])}。他要是在说这一条，照这个回他一句，不用再问；说的是别的，不用提。")
         if failed is not None:
             self.lines = [NOT_CHECKED]
         rec["took_ms"], rec["reminder_ids"] = round((time.monotonic() - t0) * 1000), list(dict.fromkeys(self.touched))

@@ -424,15 +424,15 @@ def change(p: dict) -> str | None:
     if at not in CHANGE_ONLY and p["basis"] in (HABIT, ABOUT_ME):
         return ("这一条告诉我哪天几点就改；往后的，" if at == TIME else "") + CHANGE[p["basis"]]
     if at == REMEMBER and d.get("unread"):
-        return f"这一句像是要改我自己定的几点、几条，可我没读准，定的时候没照它：单独说一句「{EXAMPLE['time']}」这样的，就照"
+        return f"这一句像是要改我自己定的几点、几条，可我没读准，定的时候没照它：单独说一句「{EXAMPLE['time']}」这样的，往后就照它"
     return _change_time(p) if at == TIME else _change_held(d) if at == HELD else CHANGE_AT.get(at)
 
 
 def _missing(said: str, kinds: list[str]) -> str:
     """当时看过、照不上的：他没说的那一样（said），和管得着的习惯。"""
     if not kinds:
-        return f"{said}的，照你说的：当时没说，才用了我自己的"
-    return f"{said}的，照你说的；记着{'、'.join(f'「{EXAMPLE[k]}」' for k in kinds)}这样的，照它：当时没有一样照得上，才用了我自己的"
+        return f"以后你{said}，就照你说的。定这条的时候你没说，才由我自己定"
+    return f"以后你{said}，就照你说的；跟我说一句{'、'.join(f'「{EXAMPLE[k]}」' for k in kinds)}这样的，我记着，往后就照它。定这条的时候这两样都没有用得上的，才由我自己定"
 
 
 def _change_time(p: dict) -> str:
@@ -453,8 +453,8 @@ def _change_held(d: dict) -> str | None:
     if not d:
         return None
     if d["kind"] == "window":
-        return f"记着「{EXAMPLE['hours']}」这样一条的，照那个时段：当时没有，才用了默认的 {window_text(d['hours'])}。你说了几点的提醒，到点就说"
-    return f"记着「{EXAMPLE['daily']}」这样一条的，照那个数：当时没有，才用了默认的 {d['daily']} 条。你说了几点的提醒，到点就说，不占这几条"
+        return f"以后你跟我说一句「{EXAMPLE['hours']}」这样的，我记着，往后就照那个时段。那时没有，才照默认的 {window_text(d['hours'])}。你说了几点的提醒，到点就说"
+    return f"以后你跟我说一句「{EXAMPLE['daily']}」这样的，我记着，往后就照那个数。那时没有，才照默认的 {d['daily']} 条。你说了几点的提醒，到点就说，不占这几条"
 
 
 def _change_cloud(d: dict) -> str | None:

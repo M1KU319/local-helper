@@ -109,8 +109,8 @@ def lines(conn: Connection, question: str, words: list[str], conversation: str, 
     out = [*islice((replace(x, asked=m.id if m.id in sure else None) for m in dict.fromkeys(got) if (x := _line(conn, m, now))), MOST)]
     if out or not his:
         return out
-    about = short("".join(plain.core(_REST.sub(" ", question)))) if topic(question) else ""
-    return [Line((f"关于「{about}」没有留下为什么的记录" if about else "这件事没有留下为什么的记录") + ("" if got or not about else "：提醒、记住的事、你跟我说过的话里都没找到它"), [])]
+    about = short("…".join(plain.core(_REST.sub(" ", question)))) if topic(question) else ""
+    return [Line((f"关于「{about}」没有留下为什么的记录" if about else "这件事没有留下为什么的记录") + ("" if got or not about else "：提醒、记住的事、你跟我说过的话里都没找到它，所以说不出为什么"), [])]
 
 
 # ───────────── 他问的是哪几件 ─────────────
