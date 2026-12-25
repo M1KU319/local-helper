@@ -60,7 +60,7 @@ from .config import Settings
 from .db import make_pool
 from .embedder import Embedder, make_embedder
 from .errors import where
-from .projections import Ctx, errand
+from .projections import Ctx, errand, summary
 from .projections.registry import REGISTRY
 from .projections.screen import MESSAGE, SEGMENT
 from .projections.search import BUCKET_DOCS
@@ -411,9 +411,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             known(conn, source=source)
             late = query.unread(conn, "screen_segments", "screen_summaries")         # 总结是照片段写的
+            waiting = summary.unwritten(conn, level, source, f, t)                     # 先数：数完才写出来的，多算一个不要紧，不会漏说
             sums = query.list_summaries(conn, level=level, source=source, t_from=f, t_to=t, limit=limit,
                                         newest_first=order == "desc")
-            return {"summaries": sums, **late,
+            return {"summaries": sums, **late, "unwritten": waiting,
                     "freshness": query.freshness_for(conn, found={s["source"] for s in sums},
                                                      source=source, kinds=[HOUR])}
 
@@ -463,7 +464,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     @app.get("/v1/series")
     def get_series_list(_c: Caller = Depends(need("read"))):
         with pool.connection() as conn:
-            return {"series": query.list_series(conn), "freshness": query.freshness_for(conn)}
+            late = query.unread(conn, "timeseries")
+            return {"series": query.list_series(conn), **late, "freshness": query.freshness_for(conn)}
 
     @app.get("/v1/series/{series}")
     def get_series(series: str, key: str | None = None,
@@ -475,9 +477,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         f, t = times(t_from, t_to)
         try:
             with pool.connection() as conn:
+                late = query.unread(conn, "timeseries")
                 out = query.query_series(conn, series, key=key, t_from=f, t_to=t, bucket=bucket,
                                          agg=agg, tz_offset_min=tz_offset_min, limit=limit)
-                out["freshness"] = query.freshness_for(conn, kinds=query.series_kinds(series))
+                out.update(late, freshness=query.freshness_for(conn, kinds=query.series_kinds(series)))
                 return out
         except ValueError as e:
             raise HTTPException(422, str(e)) from None

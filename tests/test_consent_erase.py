@@ -198,6 +198,7 @@ def test_the_message_that_gave_up_on_a_line_goes_with_it(lh, env, tmp_path):    
     (e,) = memories(env)
     lh.local.answers[FILL] = {"lines": []}
     c.rewrite(e["id"], "港口的事都提前一天说")
+    lh.now = datetime.now().astimezone().replace(hour=12)                             # 后台的毛病只在平常找他的时段里推送
     for _ in range(memory.TRIES):
         lh.app.fill_memory()
     lh.wait(lambda: holding(env, WORD).get("push.sent"))

@@ -372,7 +372,7 @@ def test_half_done_errand_folder_goes_too(lh, env):
     run = do_it(lh, close=False)
     read_all(lh)
     out = erase.text(erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool))
-    assert "这一次的文件夹" in out and not run.d.exists()
+    assert "办事的文件夹" in out and not run.d.exists()
 
 
 def test_an_errand_still_running_when_erased_stays_erased(lh, env, ledger):
@@ -458,7 +458,7 @@ def test_erase_an_errand_that_never_reached_the_ledger(lh, env, ledger):
     folder.mkdir(parents=True)
     (folder / "ledger.jsonl").write_text("kd7")
     out = erase.text(erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool))
-    assert "这一次的文件夹" in out and not folder.exists()
+    assert "办事的文件夹" in out and not folder.exists()
     said = {"source": "mac:errand", "kind": "errand.said", "ext_id": f"{RUN}/s1", "t_event_ms": 1_797_900_000_000, "payload": {"errand": RUN, "said": "kd7"}}
     assert env.w.upload([said])["refused"] == 1
 

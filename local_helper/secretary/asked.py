@@ -28,7 +28,7 @@
     了：备注写「已经有了」。
   · 他没说清、程序替他定了的（没说上午下午的钟点、约数、每月 31 号）：备注里写出来，请云端说给他听（when.assumed）。
   · 点了停止：正在问模型的马上断开，还没写的不写（abort）。
-留底：要摘的那一轮写一条 audit.asked（ext_id 对话/轮次）；建的提醒 payload 里带原话、怎么换算的、模型、提示词版本。
+留底：要摘的那一轮写一条 audit.asked（ext_id 对话/轮次；已经有了没再建的，asked_again 里是照这一次说的它该是什么样）；建的提醒 payload 里带原话、怎么换算的、模型、提示词版本。
 每建一条写两条决定记录（decisions.py：为什么有这条、时间怎么定的），没说清没建的写一条（unclear）。
 出错：备注写“没能检查”，在“秘书”对话里说一句（job_failed）；本地模型连不上的交给心跳的系统检查（连不上超过 30 分钟才说）。
 """
@@ -863,7 +863,7 @@ class Screen:
         given, version = memory.offered(mh), "+".join(
             [PROMPT_VERSION, *([memory.HABITS_VERSION] if mh else []), *([FIXED_VERSION] if fixed else [])])
         rec = {"conversation": self.conv, "turn": self.turn, "again": turns if old else [], "pending_in": self.pending, "found": None,
-               "made": [], "unclear": [], "pending_out": [], "local_note": None, "model": vision.model, "prompt": version,
+               "made": [], "asked_again": [], "unclear": [], "pending_out": [], "local_note": None, "model": vision.model, "prompt": version,
                "usage": None, "took_ms": None, "error": None}
         failed = None
         if not old:
@@ -921,16 +921,17 @@ class Screen:
             for it, w in made:
                 due = ledger.ms(w.due)
                 with app.pool.connection() as conn:
-                    if p := again.same_reminder(conn, it["what"], due, w.repeat):
-                        self.past |= consent.reminded_in(conn, [p["reminder_id"]])[p["reminder_id"]]
-                if p:
-                    self.lines.append(f"- 已经有了，没再建：{again.line(p, now)}。")
-                    continue
-                rid, t = str(uuid.uuid4()), ledger.now_ms()
+                    if have := again.same_reminder(conn, it["what"], due, w.repeat):
+                        self.past |= consent.reminded_in(conn, [have["reminder_id"]])[have["reminder_id"]]
+                rid, t = have["reminder_id"] if have else str(uuid.uuid4()), ledger.now_ms()
                 p = {"reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": due,
                      "tz": self.tz, "status": "active", "fired_ms": None, "turn": self.turn, "created_ms": t,
                      "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
                      "prompt": version, "seen": consent.pack(seen)}
+                if have:                             # 建它的那一处以后要是彻底删了，它照这一份留着（erase._asked_again）
+                    rec["asked_again"].append(p)
+                    self.lines.append(f"- 已经有了，没再建：{again.line(have, now)}。")
+                    continue
                 recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
                     p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
                 if first := w.how.get("first"):

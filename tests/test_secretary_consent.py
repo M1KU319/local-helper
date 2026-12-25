@@ -931,6 +931,8 @@ def test_answered_here_first_then_once(lh, env):
         assert (err.value.status, err.value.body["error"]) == (400, "bad_request"), wrong
     assert learns(env)[0]["status"] == "asked"
     answered_by_cloud(lh, c, conv, 1, ln["learn_id"], "once", ["吃到", "下周三。"])
+    push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])                     # 他点完可能就走了：答好了推一次
+    assert (push["type"], push["conversation_id"], push["message_id"], push["body"]) == ("answer", conv, f"{conv}/1", "吃到下周三。")
     p = head(env, conv, 1)
     assert (p["answer"], p["local_answer"], p["resent"]["by"], p["resent"]["state"], p["cloud_called"], "held" in p) == ("吃到下周三。", "本机答的", "once", "done", True, False)
     assert lh.cloud.bodies[-1]["messages"] == p["outgoing"]["messages"]

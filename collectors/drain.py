@@ -7,6 +7,7 @@
     每一轮再试它们，搬成了就划掉。那头先把它删了：划掉，说一声，记进 lost——它丢了，和搬成了不是一回事。
   · 一页里一个都没成，说不准是谁的毛病：先往后看，后面有成的，就是它们自己坏了。连着 PAGES 页都没有，看这张表现在最后的一页：
     有成的，前面那些记进 stuck，接着往后搬；还是没有，就是那头整个不行：书签不动，从第几个起、为什么、哪天开始的记进 down，下一轮再来。
+停了很久（那头不行、采集器自己没跑），那头从旧的删起，还没看过的也删了：看那头现在最早的是第几个（first），书签和它中间的都丢了，记进 lost。
 stuck 和 down 都没有 = 书签以前的每一个都有着落，也没有停住。`local-helper status` 里那个来源的 stuck、lost 看得见。
 """
 
@@ -42,7 +43,8 @@ class Mark:
       ahead  看到第几行。
       stuck  看过、没搬成、还在那头的，{编号: 为什么（哪天起）}。
       down   停住了：{from: 从第几个起, why: 为什么, day: 哪天开始的, ids: 试过的那几个}。一行都列不出来的没有 ids。
-      lost   没搬成、那头又删掉了的：{n: 一共几个, last: 最后一个的编号, why: 它为什么没搬成, day: 哪天发现的}。"""
+      lost   没搬成、那头又删掉了的：{n: 一共几个（没看过就删了的按编号数，中间本来就空着的号也在里面）, last: 最后一个的编号,
+             why: 它为什么没搬成, day: 哪天发现的}。"""
 
     ahead: int = 0
     stuck: dict[int, str] = field(default_factory=dict)
@@ -71,8 +73,14 @@ class Mark:
         if not gone:
             return self
         last = max(gone)
-        return replace(self, stuck={i: why for i, why in self.stuck.items() if i not in gone},
-                       lost={"n": self.lost.get("n", 0) + len(gone), "last": last, "why": gone[last], "day": str(date.today())})
+        return replace(self, stuck={i: why for i, why in self.stuck.items() if i not in gone})._lost(len(gone), last, gone[last])
+
+    def lose_until(self, first: int) -> "Mark":
+        """那头现在最早的是第 first 个：看到的那一个和它中间的，没看过就删了。接着从 first 看。"""
+        return replace(self, ahead=first - 1)._lost(first - 1 - self.ahead, first - 1, self.down.get("why", "采集器停着的时候那头删了"))
+
+    def _lost(self, n: int, last: int, why: str) -> "Mark":
+        return replace(self, lost={"n": self.lost.get("n", 0) + n, "last": last, "why": why, "day": str(date.today())})
 
 
 def each(rows: dict[int, Any], do: Callable[[dict[int, Any]], dict], alive: Callable[[], object]) -> dict[int, Any]:
@@ -124,12 +132,14 @@ def last_page(after: Callable[[int], dict[int, Any]], at: int) -> dict[int, Any]
 
 def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], again: Callable[[int], dict[int, Any]],
           take: Callable[[dict[int, Any]], dict[int, Moved | Exception]],
-          upload: Callable[[list[dict], dict, Mark | None], int], alive: Callable[[], object], ledger: Callable[[], object]) -> int:
+          upload: Callable[[list[dict], dict, Mark | None], int], alive: Callable[[], object], ledger: Callable[[], object],
+          first: Callable[[], int | None] | None = None) -> int:
     """把 mark 之后的行一页一页搬完，返回新增几条。停住了：记进书签，抛 NotNow。
 
     after(编号)：编号大于它的一页，按编号从小到大，{编号: 行}，没有了是空的。again(编号)：这一行，那头没有了是空的。
     take(行)：→ {编号: Moved，或者为什么没成}。alive()：那头不在了就抛错；ledger()：总账不在了就抛错。
-    upload(记录, 文件, 书签)：书签和这批记录同时生效，返回新增几条；书签是 None 就只传记录。"""
+    upload(记录, 文件, 书签)：书签和这批记录同时生效，返回新增几条；书签是 None 就只传记录。
+    first()：那头现在最早的编号，一个都没有是 None。只有从旧的删起、编号不会平白跳过去的来源才给。"""
     new = 0
 
     def save(to: Mark) -> None:
@@ -188,14 +198,18 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
             log.info("%s：以前没搬成的，搬成了 %d 个，还剩 %d 个", what, back, len(mark.stuck))
 
     def outlived() -> None:
-        """停住的时候试过的那几个里，那头已经删掉的：丢了。"""
+        """停住的时候试过的那几个里，那头已经删掉的：丢了，书签走过它们。再看没试过的：那头现在最早的比书签后面的一个还晚，中间的也丢了。
+        还没有书签、也没停住过（第一次搬）：以前就删了的不算。"""
         if ids := mark.down.get("ids"):
             at, here = mark.ahead, set()
             while at < ids[-1] and (rows := after(at)):
                 at, here = max(rows), here | set(rows)
-            gone = {i: mark.down["why"] for i in ids if i not in here and not again(i)}
-            save(replace(mark, down={**mark.down, "ids": [i for i in ids if i in here]}).lose(gone))
+            gone, left = {i: mark.down["why"] for i in ids if i not in here and not again(i)}, [i for i in ids if i in here]
+            save(replace(mark, ahead=left[0] - 1 if left else ids[-1], down={**mark.down, "ids": left}).lose(gone))
             tell(what, {}, gone)
+        if first and (mark.ahead or mark.down) and (begin := first()) and begin > mark.ahead + 1:
+            log.warning("%s：第 %d 到第 %d 个丢了，还没看过，那头已经删了", what, mark.ahead + 1, begin - 1)
+            save(mark.lose_until(begin))
 
     def onward() -> Mark | None:
         """往后搬。停住了：返回停住的样子。"""

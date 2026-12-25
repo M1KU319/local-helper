@@ -152,6 +152,11 @@ def record(kind: str, ext_id: str, ts: str, payload: dict) -> dict:
             "tz_offset_min": tz_offset_min(ms(ts)), "payload": payload}
 
 
+def oldest(sp: httpx.Client, table: str) -> int | None:
+    """这张表现在最早的一行的编号；空的是 None。"""
+    return raw_sql(sp, f"SELECT min(id) AS id FROM {table} LIMIT 1")[0]["id"]
+
+
 def ids(rows: list[dict]) -> str:
     return ",".join(str(int(r["id"])) for r in rows)
 
@@ -514,26 +519,29 @@ def build_layouts(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
 
 @dataclass(frozen=True)
 class Table:
-    """一张要搬的表。key：它在书签里的名字；page、build 见“帧”那一节开头；wait：截下多久以后再搬，None 是马上搬；
-    one：再试一行时用哪个列法（page 只列还没压进 MP4 的：不在里面不等于那头删了）。"""
+    """一张要搬的表。key：它在书签里的名字；page、build 见“帧”那一节开头；table：看哪张表最早到第几行（没看过就删了几行，drain.py 的 first），
+    None 是不看；gaps：平常也跳号（重复的不存、照样用掉一个编号；压失败的段不搬），没停住过就看不出是不是丢了；
+    wait：截下多久以后再搬，None 是马上搬；one：再试一行时用哪个列法（page 只列还没压进 MP4 的：不在里面不等于那头删了）。"""
 
     key: str
     what: str
     page: Callable[[httpx.Client, str], list[dict]]
     build: Callable[[httpx.Client, list[dict]], dict[int, Moved]]
+    table: str | None
+    gaps: bool = False
     wait: Callable[[], timedelta] | None = None
     one: Callable[[httpx.Client, str], list[dict]] | None = None
 
 
 TABLES = (
-    Table("frame_id", "帧", frames, build_frames),
-    Table("video_chunk_id", "MP4 段", videos, build_videos),
-    Table("elements_frame_id", "帧的界面元素", element_frames, build_elements, lambda: SETTLE),
-    Table("ui_event_id", "界面事件", ui_events, build_ui_events, lambda: SETTLE),
-    Table("semantic_run_id", "解析", semantic_runs, build_runs),
-    Table("semantic_item_id", "解析出的条目", semantic_items, build_items),
-    Table("display_layout_id", "显示器排布", display_layouts, build_layouts),
-    Table("jpeg_frame_id", "没压进 MP4 的帧的 JPEG", jpegs, build_jpegs, lambda: JPEG_AFTER, frames),
+    Table("frame_id", "帧", frames, build_frames, "frames"),
+    Table("video_chunk_id", "MP4 段", videos, build_videos, "video_chunks", gaps=True),
+    Table("elements_frame_id", "帧的界面元素", element_frames, build_elements, "frames", wait=lambda: SETTLE),
+    Table("ui_event_id", "界面事件", ui_events, build_ui_events, "ui_events", wait=lambda: SETTLE),
+    Table("semantic_run_id", "解析", semantic_runs, build_runs, "semantic_runs", gaps=True),
+    Table("semantic_item_id", "解析出的条目", semantic_items, build_items, "semantic_items", gaps=True),
+    Table("display_layout_id", "显示器排布", display_layouts, build_layouts, "display_layout"),
+    Table("jpeg_frame_id", "没压进 MP4 的帧的 JPEG", jpegs, build_jpegs, None, wait=lambda: JPEG_AFTER, one=frames),
 )
 
 
@@ -614,10 +622,10 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
     marks = {t.key: mark_of(cursor, t.key) for t in TABLES}
     try:
         born = library(sp)
-    except NotNow as e:
+    except (NotNow, httpx.HTTPError) as e:          # 整个 Screenpipe 不答也记下来：秘书照书签看搬没搬（heartbeat.Health），不然停几天都没人知道
         halted = cursor
         for key, m in marks.items():
-            halted = with_mark(halted, key, m.halt(m.ahead + 1, said(e)))
+            halted = with_mark(halted, key, m if m.down else m.halt(m.ahead + 1, said(e)))
         if halted != cursor:
             save(halted)
         raise
@@ -646,7 +654,8 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
                 log.info("搬了 %d 条%s，到第 %d 行", len(recs), t.what, mark.ahead)
             return new
 
-        drain(mark_of(cursor, t.key), what=t.key, after=after,
+        mark = mark_of(cursor, t.key)
+        drain(mark, what=t.key, after=after, first=(lambda: oldest(sp, t.table)) if t.table and (mark.down or not t.gaps) else None,
               again=lambda i: {r["id"]: r for r in (t.one or t.page)(sp, f"id = {int(i)}")},
               take=lambda rows: {i: fit(m) for i, m in t.build(sp, list(rows.values())).items()}, upload=upload,
               alive=lambda: alive(sp), ledger=lambda: client.exchange([SOURCE]))
