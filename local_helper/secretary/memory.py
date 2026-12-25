@@ -237,8 +237,8 @@ def watches(e: dict) -> bool:
 
 
 def banned(e: dict) -> bool:
-    """这一条是他不许做的事：是一条习惯，说的又不是到时候要告诉他。「奶奶不能吃花生」是关于他的事，不算。"""
-    return e["kind"] == HABIT and rules.bans(e["line"]) and not watches(e)
+    """这一条是他不许做的事：是一条习惯，记它的时候看出来是不许的（terms），或者没看出来、字面上像不许的又不是到时候要告诉他。「奶奶不能吃花生」是关于他的事，不算。"""
+    return e["kind"] == HABIT and ((e.get("terms") or {}).get("kind") == standing.BAN or rules.bans(e["line"]) and not watches(e))
 
 
 def told(e: dict) -> str:
@@ -311,13 +311,14 @@ def back(e: dict, cause: dict, t: int, over: date | None = None, by: str | None 
 
 def freed(conn: Connection, now: dict[str, dict], e: dict, cause: dict, t: int, again: bool) -> list[dict]:
     """e 不算数了（撤销、去掉）：它说好了哪天换掉、那天还没到的几条，换掉了的（again）几条，回到没有它的样子。它自己说好了哪天让另一条换掉的，那几条到那天由另一条换；
-    它是接着换的（周三改到周四，还没到日子又改到周五），原来换它们的那一条也跟着回来了：照旧到那天由那一条换。别的不再有到哪天。"""
+    它是接着换的（周三改到周四，还没到日子又改到周五），原来换它们的那一条也跟着回来了：照旧到那天由那一条换。一写下来就说好了让 e 换掉的，没有更早的样子：照它自己。别的不再有到哪天。"""
     olds, out, over = [o for o in swapped_by(now, e) if again or o["status"] == "active"], [], period.spans(e["line"])[1]
     for o in olds:
-        was = over and e["replaced_by"] and e or conn.execute(
+        row = None if over and e["replaced_by"] else conn.execute(
             "SELECT payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s AND device_id = %s AND erased_by IS NULL"
-            " AND payload->>'replaced_by' IS DISTINCT FROM %s ORDER BY t_captured DESC, seq DESC LIMIT 1", (SOURCE, o["kind"], o["id"], SERVER, e["id"])).fetchone()["payload"]
-        heir = was["replaced_by"] if was is e or was["replaced_by"] in {x["id"] for x in olds} else None
+            " AND payload->>'replaced_by' IS DISTINCT FROM %s ORDER BY t_captured DESC, seq DESC LIMIT 1", (SOURCE, o["kind"], o["id"], SERVER, e["id"])).fetchone()
+        was = e if over and e["replaced_by"] else row and row["payload"]
+        heir = was["replaced_by"] if was is e or was and was["replaced_by"] in {x["id"] for x in olds} else None
         out.append(back(o, {**cause, "entry": e["id"]}, t, period.spans(was["line"])[1] if heir else None, heir))
     return out
 
@@ -1156,6 +1157,14 @@ def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dic
 
 # ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
 
+def withdrawn(conn: Connection, now: dict[str, dict], e: dict, cause: dict, where: dict, t: int, reason: str | None = None,
+              more: set[consent.Source] = frozenset(), again: bool = True) -> tuple[list[dict], dict | None]:
+    """撤销在用的一条要写的几版和更正记录（没有的 None），参数同 undo。now：每一条现在的样子（as_now）。"""
+    old = freed(conn, now, e, cause, t, again)
+    c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [r["ext_id"] for r in old]}, reason)
+    return [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more), *old, *([c] if c else [])], c
+
+
 def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
          check=None, seen: str | None = None, more: set[consent.Source] = frozenset(), again: bool = True) -> tuple[dict, dict | None]:
     """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（again，这一句等于没说过）；对话里说不要了的，不回来。已经不在用的原样返回。
@@ -1173,13 +1182,10 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
             if seen not in (None, e["line"]):
                 raise Changed(e)
             t = ledger.now_ms()
-            old = freed(conn, as_now(conn), e, cause, t, again)
-            recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more), *old]
-            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [r["ext_id"] for r in old]},
-                                      reason)
+            recs, c = withdrawn(conn, as_now(conn), e, cause, where, t, reason, more, again)
             if check is not None:
                 check(conn)
-            append(files, conn, recs + ([c] if c else []))
+            append(files, conn, recs)
             e = head(conn, kind, mid)
         publish(files, conn)
     return e, c and c["payload"]

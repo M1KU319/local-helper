@@ -16,7 +16,10 @@
   · 要换掉记着的一条关于他的事，换以前单独问一次本机模型（SWAP_PROMPT，_aimed、_swap）：是他说的意思、是同一样、旧的不对了，才换（swaps）；说该换的，再问一次只是这一次、还是从此就变了（LASTING_PROMPT，_lasting）。程序先比两句说的是谁、是什么（apart），
     对不上的是另外一件，不问。都在拿锁以前问；拿着锁写的时候，旧的那条已经不是问的时候的样子：Stale，从头来。
   · 叫它以后照办的——不许做什么、又可以做什么了、到了什么情况要怎么样：词只找得到地方，是不是他自己的意思、现在算不算、管多久、有什么条件和例外，整段话拿去单独问一次（standing.py，_standing）。
-    是的照他写的整句记（模型没摘的不许做的也记）；没看准的不记，问他；一条不许的，他清清楚楚说可以了才放开（_lifted），别的都照旧，问他一句，他一声「对」答的正是那一问才算（asked_only）。
+    是的照他写的整句记（模型没摘的不许做的也记）；没看准的不记，问他。
+  · 记着的、他不许的几条，他这句话可能说到了的（_concerned，只用来找），同一次一起问：每一条还照旧、不用守了、还是说不准。整段话只说了不用守了的，当场撤销那几条，告诉他；
+    还说了别的、说不准的，都照旧，回答的末尾由程序问他一句（_released、_put）。
+  · 程序在回答末尾问的那一句（put，网关写进那一轮的 ask），记进留底的 open，写着问的是哪几条、哪几个字：紧接着的下一句整句说了是，才算答了，只办问的那一处；他说的是别的，就是新的一句，那几个字不跟着它（_unanswered、_heard_it）。
   · 管得到程序的习惯（rule），说的可能只是这一次的（rules.once），他又没说「以后都、每次」（plain.always）：不记，问他（_ordered）。「九点以后别找我」这样不许的，当场记。
   · 摘出来的：和已经记着的意思一样（same）：不新建，给那一条写一版，来源换成这一句（删了这个对话还剩以前那一版，
     删了以前那个对话还剩这一版）；和记着的冲突（replaces，「住在伦敦」→「搬到曼城了」）：旧的标成被换掉（replaced，
@@ -38,7 +41,7 @@
   · 记下的一句离了说它的那天就说不通的（「昨天换了机油」），后面写上是哪天说的（plain.dated）。同一天又说一遍的是同一条，隔了一天的是另一件。
   · 这一轮说到了提醒、又摘出了习惯的（管得到程序的也算）：再问一次那几条习惯是不是就是那几条提醒（ORDER_PROMPT，不思考）。是的不记，不然提醒以后改了、取消了，它还留在习惯里。
 留底：要摘的那一轮写一条 audit.remember（ext_id 对话/轮次；跟着那个对话一起彻底删）：为什么摘、建了哪几条（只记编号，不抄原文）、意思一样的、
-换掉的、「记一下」另问的几次（jot，跳过了哪几段、是因为哪一条已经有了）、没记的有几处（asked）、备注里引着、没动的几条（quoted）、接着哪一轮的问话（after）、他答的那几处说出来了没有（jot 的 answers）、问了他等他答的（open，带着他写的那几个字；按编号彻底删了哪一条，和它沾边的清掉）、从前面抄来、不要的有几条（copied）、说的是提醒没记的有几条（orders）、问它是不是提醒的那一次（order）、换掉以前问的几次（swaps：旧的那条的编号、答了什么，是不是从此就变了 lasting）、模型、提示词版本、用时、出错。
+换掉的、「记一下」另问的几次（jot，跳过了哪几段、是因为哪一条已经有了）、没记的有几处（asked）、备注里引着、没动的几条（quoted）、接着哪一轮的问话（after）、他答的那几处说出来了没有（jot 的 answers）、问了他等他答的（open，带着他写的那几个字；按编号彻底删了哪一条，和它沾边的清掉）、放开了哪几条不许的（dropped）、问那几处的一次（standing）、从前面抄来、不要的有几条（copied）、说的是提醒没记的有几条（orders）、问它是不是提醒的那一次（order）、换掉以前问的几次（swaps：旧的那条的编号、答了什么，是不是从此就变了 lasting）、模型、提示词版本、用时、出错。
 出错：备注写“没能检查”，在“秘书”对话里说一句（job_failed）。点了停止：问模型的马上断，什么都不记，留底的 error 写 cancelled。记进总账以后文件没写成
 （memory.publish）不算没记：备注照写“记下了”，文件的事另说。
 """
@@ -60,9 +63,9 @@ from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text, plain
 from ..pseudonym import PERSONS
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, REMINDER, again, consent, corrections, decisions, ledger, memory, people, period, phrase, rules, standing, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, PROACTIVE, REMINDER, SOURCE, again, consent, corrections, decisions, ledger, memory, people, period, phrase, rules, standing, when
 from .plain import (JOT, PEOPLE, SOMEONE, WHO, Part, agrees, alone, always, as_written, bare_value, before_handed, between, borrowed, clauses_at, clauses_of, codes, copied, core, dated, declines, denied, disown, himself,
-                    inside, is_reminder, joined, kin, lent, mentions, missed, myself, near, nearest, opened, others, owner, parts, persons, picks, refs, sentence, tells, that_day, there, to_note, to_remind, undated)
+                    inside, is_reminder, joined, kin, lent, mentions, missed, myself, near, nearest, only_always, opened, others, owner, parts, persons, picks, refs, sentence, tells, that_day, there, to_note, to_remind, undated)
 from .plain import his as in_his
 from .when import day_time
 
@@ -102,6 +105,7 @@ LAST = """他前面几次说的，从早到晚（只用来弄清这次说的是�
 WHOSE = """这次的话没说是谁、是什么的，是接着前面说的：前面说到的是别人、别的东西，line 里写上是谁、是什么（前面说「我妹妹在利兹上学」，这次说「5 月 3 号生日」：「妹妹 5 月 3 日生日」）。前面说到过别人，这次又没说「我」，就别记成他自己的；看不出是谁的，不记。
 """
 LAST_TIMES, LAST_CHARS = 3, 300                  # 最近几次，每次最多几个字
+ANSWER_CHARS = 300                               # 看不许的几条还守不守（standing.py），带上前一轮回答的最后几个字
 RULE = rules.ASK.replace("- rule：这条做法", "- rule：habit 的这条做法").replace("不是就写", "fact 和不是的就写")
 SCHEMA = schema(items={"type": "array", "items": schema(
     type={"type": "string", "enum": ["fact", "habit"]}, line={"type": "string"},
@@ -158,7 +162,7 @@ SAID_PROMPT = """一个人叫他的助手记下了几句话，每句前面是编
 只输出一个 JSON，每个编号都要写：{{"1": "说事"}}"""
 TELLS, NAMES, ASKS = "说事", "名目", "问话"
 # 问了他、下一轮等他答的（留底里的 open），缺的是什么。写在接起来的话中间，给本机模型看
-CONTENT, WHICH, SHORTER, ALSO, WHO_IS, INSTEAD, HOW, FOR_GOOD, OF_WHICH, SINCE = "内容", "哪一句", "短一点的", "要不要另记", "是谁", "要不要换成这一句", "该怎么写", "是不是以后都这样", "是哪一样的", "从哪天起"
+CONTENT, WHICH, SHORTER, ALSO, WHO_IS, INSTEAD, HOW, FOR_GOOD, OF_WHICH, SINCE, LIFT = "内容", "哪一句", "短一点的", "要不要另记", "是谁", "要不要换成这一句", "该怎么写", "是不是以后都这样", "是哪一样的", "从哪天起", "不许的那一条是不是不用守了"
 QUESTION = {CONTENT: "内容是什么", WHICH: "要记的是哪一句", SHORTER: "只记哪一句", ALSO: "要不要另记一条", WHO_IS: "说的是谁", HOW: "该怎么写", FOR_GOOD: "是以后都这样，还是只这一次", OF_WHICH: "说的是哪一样的", SINCE: "是从哪天起"}
 # 问了他内容的（CONTENT、WHICH、SHORTER），他回的这一句说出来了没有
 ANSWER_VERSION = "answer-2"
@@ -833,18 +837,10 @@ def managed(line: str, it: dict, hush: bool | None) -> str:
     return f"（{what}）" if what else ""
 
 
-def asked_only(conn: Connection, conversation: str, turn: int, line: str) -> bool:
-    """这一轮答完了，回答里只问了他一件事，问的就是这一句（line，一字不差）：他下一句光一声「对」，答的才是它。"""
-    h = ledger.turn_head(conn, conversation, turn)
-    if h is None or h["payload"]["status"] != "done":
-        return False
-    asked = [x for x in _SENTENCE.findall(h["payload"]["answer"]) if _ASKING.search(x) and not _TAG.fullmatch(x.strip("，,。！!？?~ \n"))]
-    return len(asked) == 1 and phrase.flat(line) in phrase.flat(asked[0])
-
-
-_SENTENCE = re.compile(r"[^。！？!?\n]+[。！？!?\n]*")
-_ASKING = re.compile(r"[?？]|[吗呢][。！!~\s]*$")
-_TAG = re.compile("(?:对|是|好|行|可以|没错)(?:吗|吧|不[对是好行])?")
+def _over(it: dict, e: dict) -> bool:
+    """摘出的一条习惯（it）和记着的一条（e），程序读得出管的是同一样，it 换得掉它（rules.over）。"""
+    was = rules.read(e["line"], e.get("terms"))
+    return bool(it.get("rule") and was) and rules.over(it, {**e, "rule": was})
 
 
 class Hear:
@@ -857,7 +853,7 @@ class Hear:
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.because: str | None = None              # 为什么摘：plan、words、correct（他说记着的一条不对，又说了对的）、mention（说到了记着的一件事，或者
-                                                     # 接着上一轮说着的那件说）、answer（上一轮问了他，open）、errand（办事时说的，每一句都摘）
+                                                     # 接着上一轮说着的那件说）、ban（像是在说不许的哪一条不要了：不摘，只看那几条）、worth（单独问了一次）、answer（上一轮问了他，open）、errand（办事时说的，每一句都摘）
         self.near: list[str] = []                    # 他这句话说到的、上一轮正说着的是哪几条（_touched，编号）
         self.talk: list[str] = []                    # 其中上一轮正说着的
         self.left: list[dict] = []                   # 他说不对、没撤的几条（correct.Fix.left）：摘出来的换掉它，没换掉的写进备注
@@ -872,7 +868,11 @@ class Hear:
         self.kept_in: set[consent.Source] = set()    # 备注里引着的那几条（记下的、换掉的、以前就记着的）和它们的出处
         self.shown: tuple[list[dict], list[dict], int] = ([], [], 0)     # 摘的时候给模型看过哪几条、里面不能发的是哪几条、照总账的哪一处（_run）
         self.bans: list[dict] = []                   # 记着的、他不许的几条（_run）
-        self.reading = standing.Reading("")          # 他叫助手以后照办的几处，问过本机模型是谁的意思、现在算不算、有什么条件（_read）
+        self.about: list[dict] = []                  # 其中他这段话可能说到了的（_concerned），给模型看的先后
+        self.reading = standing.Reading("")          # 他叫助手以后照办的几处是谁的意思、现在算不算、有什么条件，about 的几条还守不守（_read）
+        self.drops: list[dict] = []                  # 放开的几条（_released、_said_yes）；until：到那天才不用守了的
+        self.until: date | None = None
+        self.put: str | None = None                  # 回答的末尾由程序问他的那一句（_put）
 
     def planned(self, plan: dict) -> None:
         """网关的钩子：另起一个线程，该摘的就摘。定查什么判断要记，或话里有“记住”这类字的，摘；都没有的，等同一轮认改动的认完再看：他说记着的一条
@@ -893,28 +893,33 @@ class Hear:
 
     def run(self) -> None:
         self.left = self.fix.settled() if self.fix is not None else []
-        if self.fix is not None and self.fix.answered:           # 整句是在答要撤的是哪一条：没说别的
+        if self.fix is not None and self.fix.answered and not self.fix.bans:           # 整句是在答要撤的是哪一条：没说别的
             return
         try:
             self.skip, first = self._resent(), self.because
+            if self._freed_before():
+                return
             while True:
                 self.open = self._unanswered()
                 self.because = "answer" if self.open else first or self._corrects()
                 self.near, self.talk = self._touched()
                 if self.because is None and self.near:
                     self.because = "mention"
+                if self.because is None and self.fix is not None and self.fix.bans:
+                    self.because = "ban"
                 if self.because is None and self._worth():
                     self.because = "worth"
                 if self.because is None:             # 没有要摘的，只有要问他的
-                    self.lines = [x["line"] for x in self.left]
+                    self.lines = [*(x["line"] for x in self.left), *self.told]
                     return
                 try:
                     return self._run()
                 except Stale:                        # 他说的不能跟着别的东西丢了：重新读、重新摘
-                    self.lines, self.asks, self.told, self.opens, self.kept_in = [], [], [], [], set()
+                    self.lines, self.asks, self.told, self.opens, self.kept_in, self.drops, self.until, self.put = [], [], [], [], set(), [], None, None
         except (Erased, Cancelled):                  # 对话（或这一句）刚好被彻底删了，或者点了停止：什么都没记
-            self.lines = []
+            self.lines, self.put = [], None
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
+            self.put = None
             self.lines = [NOT_CHECKED, *(x["line"] for x in self.left)]
             self.app.job_error("remember", "记住你说的事", e)
 
@@ -923,7 +928,7 @@ class Hear:
         照那一轮的。都不是：None。"""
         if self.fix is None:
             return None
-        if self.fix.besides or any(x["more"] for x in self.left):
+        if self.fix.besides or any(x["more"] for x in self.left) or any(self.fix.bans.values()):
             return "correct"
         with self.app.pool.connection() as conn:
             return next(iter(self._again(conn, "correct", "answer").values()), None)
@@ -968,47 +973,61 @@ class Hear:
         return [(_meant(opened(joined(x, some, [n for n, q in enumerate(some, 1) if not q.told]))), r) for x, r in self._stated
                 if (rules.forbids(x) or rules.quiet(r)) and (some := parts(x))]
 
+    def _spoken(self) -> set[int]:
+        """他这段话里模型说不相干的几段，哪几段另有着落：说的是这一轮的提醒（建了的、改了的、正在问他的）。它们不是同一句里那条吩咐的条件、例外，不跟着它记（「明天下午三点提醒我看牙，以后周末都别给我排事」）。"""
+        r = self.reading
+        if not r.rest & r.solid:
+            return set()
+        had, touched = self._reminders()[0], self.fix is not None and self.fix.touched
+        return {n for n in r.rest if touched and rules.lifts(r.cs[n - 1]) or any(mentions(r.cs[n - 1], h.line) or any(t in r.cs[n - 1] for t in h.times) for h in had)}
+
     def _standing(self, items: list[dict]) -> list[dict]:
         """摘出的几件，照问过的（reading）定记不记、记哪几个字：
           · 习惯：是他自己叫助手以后照办的，记；带着条件、例外的，和同一整句里还有别的字没归到别处的，照他写的整件记，不换掉别的。别人说的、说给别人的、在问、收回了、只这一次的，不记，备注里说为什么。
-            没看准的问他，他说是才记。说的是一条不许的可以了的，不在这里看（_aimed）。
+            没看准的问他，他说是才记。说的就是记着的哪一条不许的（_about_it），不另记：那一条放不放开在 _released 定。
           · 事实：只在说条件的那一件里才说到的，不是现在就这样：叫助手办的，整件记成习惯；他自己的、一直这样的（「要是吃了花生就起疹子」），整件记；别的不记。
           · 他不许做的、到了什么情况要告诉他的，模型没摘也照记。"""
         r, out, used, quoted = self.reading, [], [], set()
-        where = [r.where(it["line"]) for it in items]
+        where, spoken = [r.where(it["line"]) for it in items], self._spoken()
+        asked = r.asked and bool(r.marked or not self._stated)          # 整段程序自己读得出的，只问了不许的那几条：摘出来的几件照原样
         reminding = {n for n, c in enumerate(r.cs, 1) if to_remind(c, self.day)}          # 叫它到点提醒的几段：在定几点、几条的规矩旁边，是另一件事，不是在说为什么
 
         def line_of(o: standing.Order, taken: set[int]) -> str:
-            whole = r.run(o) is not None
-            return line if len(line := r.line(o, taken | reminding if whole else taken, whole)) <= memory.MAX_LINE else r.words(o.all)
+            return line if len(line := r.line(o, taken | reminding if r.run(o) else taken)) <= memory.MAX_LINE else r.words(o.all)
 
-        def add(it: dict, o: standing.Order, line: str) -> None:
+        def add(it: dict, o: standing.Order, line: str, taken: set[int]) -> None:
             if it and r.run(o) is not None and (got := rules.read(line)) and (mine := rules.read(it["line"])) and rules.same(mine, got):          # 旁边没有别的话了：摘出来的那一句就够了
                 line = it["line"]
-            out.append({**it, "kind": HABIT, "section": None, "line": line, "values": None, "rule": None, "unread": None, "same": None, "replaces": None, "terms": r.terms(o)})
+            out.append({**it, "kind": HABIT, "section": None, "line": line, "values": None, "rule": rules.known(it.get("rule"), line), "unread": None, "same": None, "replaces": None, "terms": (terms := r.terms(o, taken))})
             if (run := r.run(o)) is not None:        # 照不照着办，看条件、例外是不是都认得，整段话里别的几段有没有着落
                 loose = {x for z, ns in zip(items, where) if z["unread"] and not ns & o.all for x in ns}
-                rule = rules.check(it.get("sets"), line, terms=r.terms(o)) if r.counted(o, loose, reminding) else None
+                rule = rules.check(it.get("sets"), line, terms=terms) if r.counted(o, loose, reminding) else None
                 out[-1] |= {"rule": rule, "unread": None if rule else rules.unread({**rules.NONE, **run[2][0][1]}, line), "replaces": it.get("replaces") if rule else None}
 
         def unsure(line: str, rule: dict | None = None) -> None:
             if line in quoted:
                 return
             quoted.add(line)
-            self.asks.append(self._ask(f"他说的「{line}」没记：没看准是不是要你以后都照办", f"请问他：以后都照「{line}」办，对吗？", FOR_GOOD, line, seen=self._earlier(self.open), rule=rule)
+            self.asks.append(self._put(f"他说的「{line}」没记：没看准是不是要你以后都照办", f"以后都照「{line}」办，对吗？", FOR_GOOD, line, rule=rule)
                              if len(line) <= memory.MAX_LINE else f"- 他说的「{short(line)}」没记：太长，没看准是不是要你以后都照办。请他单独说一遍。")
 
         def no(line: str, why: str) -> None:
             if line not in quoted:
                 quoted.add(line)
                 self.told.append(f"- 「{short(line)}」没记成以后照办的：{why}（不用特意跟他说）。")
-        for n, (it, ns) in enumerate(zip(items, where) if r.marked else ()):
-            taken = {x for m, xs in enumerate(where) if m != n for x in xs} - ns
+        for n, (it, ns) in enumerate(zip(items, where) if asked else ()):
+            taken = spoken | {x for m, xs in enumerate(where) if m != n for x in xs} - ns
             o = r.of(ns)
             if not ns and rules.bans(it["line"]) and len(nos := [x for x in r.orders if x.kind == standing.BAN]) == 1:      # 摘成了别的说法，认不出是他哪一段的：他只说了一件不许的，就是它
                 o = nos[0]
             how, line = o and r.how(o), o and line_of(o, taken)
-            if it["kind"] == FACT:
+            if (it["kind"] == HABIT or o is not None and o.kind in (standing.MAY, standing.GONE)) and self._about_it(ns or {*(o.what if o else ())}, it["line"]):
+                used += [o] if o else []
+                if e := next((e for e in self.drops if _over(it, e)), None):          # 放开了，又定了新的钟点：换成它
+                    self.drops.remove(e)
+                    out.append({**it, "same": None, "replaces": e["id"]})
+                self._untouched(it["line"])
+            elif it["kind"] == FACT:
                 if any(standing.conditional(r.cs[x - 1]) for x in r.missed(ns) - r.rest):
                     self.asks.append(f"- 他说的「{short(r.words(r.beside(ns)))}」没记：没看准有没有条件。请他单独说一遍。")
                 elif o is not None and (o.on or o.but):
@@ -1016,7 +1035,7 @@ class Hear:
                         continue
                     used.append(o)
                     if how == "":
-                        add(it, o, line)
+                        add(it, o, line, taken)
                     elif (o.who, o.now, o.long) == (standing.OWN_LIFE, standing.HOLDS, standing.ALWAYS) and not r.missed(ns):
                         out.append({**it, "line": line, "values": None, "same": None, "replaces": None})
                     elif how is None and o.who != standing.OWN_LIFE:
@@ -1026,8 +1045,8 @@ class Hear:
                 else:
                     used += [o] if how else []           # 说的不是要助手照办的：记成事实就行，不用再说没记成习惯
                     out.append(it)
-            elif r.run(o) is None and (e := self._freeing(it)) is not None:
-                out.append({**it, "same": None, "replaces": e["id"]})
+            elif o is not None and o.kind == standing.GONE:          # 说的是记着的一条不要了：不是另一条
+                used.append(o)
             elif o is None and not r.missed(ns) and (ns or not rules.bans(it["line"])):
                 out.append(it)
             elif o is None:
@@ -1035,38 +1054,94 @@ class Hear:
                 unsure(r.words(r.beside(ns) - taken) or it["line"])
             elif how == "" and r.plain(o, taken) and r.run(o) is None:
                 used.append(o)
-                out.append({**it, "terms": r.terms(o)})
+                out.append({**it, "terms": r.terms(o, taken)})
             elif o not in used:
                 used.append(o)
                 if how == "":
-                    add(it, o, line)
+                    add(it, o, line, taken)
                 elif how is None or how == standing.NOT_ORDER:          # 摘成了要助手照办的，又看成不是在说助手：两回说的不一样
                     unsure(it["line"] if it["rule"] else line, it["rule"])
                 else:
                     no(line, how)
-        mine = {x for xs in where for x in xs}
+        mine = spoken | {x for xs in where for x in xs}
         for o in r.orders:
-            no_ = o.kind != standing.MAY and rules.bans(r.words({*o.what}))
-            if o in used or not o.all & r.marked or not (o.kind == standing.TELL and o.on or no_ or r.run(o)):
+            no_ = o.kind not in (standing.MAY, standing.GONE) and rules.bans(r.words({*o.what}))
+            if o in used or o.kind == standing.GONE or not o.all & r.marked or not (o.kind == standing.TELL and o.on or no_ or r.run(o)):
                 continue
-            how, line = r.how(o), line_of(o, mine - o.all)
-            add({}, o, line) if how == "" and (no_ or not r.run(o)) else unsure(line) if not how else no(line, how)
-        for n in sorted(standing.find(r.text, [], []) & r.marked - r.claimed):          # 他说以后别做的一段，模型没说它是哪一件
-            if rules.bans(r.cs[n - 1]) and not any(r.cs[n - 1].strip("，,。.；;！! \n") in x for x in quoted):
+            how, line = r.how(o), line_of(o, taken := mine - o.all)
+            if self._about_it({*o.what}, line):
+                continue
+            add({}, o, line, taken) if how == "" and (no_ or not r.run(o)) else unsure(line) if not how else no(line, how)
+        for n in sorted(standing.find(r.text, []) & r.marked - r.claimed):          # 他说以后别做的一段，模型没说它是哪一件
+            if rules.bans(r.cs[n - 1]) and not self._about_it({n}, r.cs[n - 1]) and not any(r.cs[n - 1].strip("，,。.；;！! \n") in x for x in [*quoted, *(y["line"] for y in out)]):
                 unsure(r.words(r.beside({n}) - mine | {n}))
-        for it in (some := out if r.marked else items):
+        for it in (some := out if asked else items):
             if len(it["line"]) > memory.MAX_LINE:
                 self.asks.append(f"- 他说的「{short(it['line'])}」太长，没记。请他单独说一遍。")
         return [it for n, it in enumerate(some) if len(it["line"]) <= memory.MAX_LINE and not any(it["kind"] == x["kind"] and memory.alike(it["line"], x["line"]) for x in some[:n])]
 
-    def _freeing(self, it: dict) -> dict | None:
-        """摘出的一条习惯说的是记着的哪一条不许的可以了：模型说换掉的就是它，或者说全了那一条的（rules.covers）。"""
-        bans = [] if rules.bans(it["line"]) else self.bans
-        return next((e for e in bans if e["id"] == it["replaces"]), None) or next((e for e in bans if rules.covers(it["line"], e["line"])), None)
+    def _concerned(self, items: list[dict]) -> list[dict]:
+        """他这段话可能说到了记着的哪几条不许的，只用来找，还守不守由 standing.py 拿整段话问：同一轮认改动的（fix）、摘的那一步指着它的，摘出的一件说全了它的（「给房东打电话先说明来意」）；
+        他有一段像在说可以了，和它有一样的字，或者上一轮正说着它的。摘出的又是一条不许的、整段话程序读得出是换掉那一条的（_over：九点改到十点），不算。整句只是说不用了的，没有。"""
+        own = own_words(self.text)
+        if not self.bans or declines(own):
+            return []
+        with self.app.pool.connection() as conn:
+            talk = {e["id"] for es in lately(conn, self.conv, self.turn, self.skip) for e in es} if self.fix is not None else set()
+        may, pointed, read = standing.allowing(own), self.fix.bans if self.fix is not None else {}, [r for _, r in self._stated]
 
-    def _lifted(self, e: dict) -> bool:
-        """他这句话清清楚楚地说，不许的那一条（e）可以了（standing.Reading.lifts）。"""
-        return self.reading.lifts(e["line"], [x["line"] for x in self.bans])
+        def at(it: dict, e: dict) -> bool:
+            return it["kind"] == HABIT and not rules.bans(it["line"]) and not (_over(it, e) and it["rule"] in read) and (it["replaces"] == e["id"] or rules.covers(it["line"], e["line"]))
+        return [e for e in self.bans if e["id"] in pointed or any(at(it, e) for it in items) or may and (rules.touches(own, e["line"]) or e["id"] in talk)]
+
+    def _about_it(self, ns: set[int], line: str) -> bool:
+        """他这几段（ns，记下来是 line）说的就是记着的哪一条不许的：不另记。又说了一条不许的，照记（「但别给中介打电话」）；同一段话里又说可以、又说不许，这一句没说出新的东西的
+        （「可以给房东打电话了。算了，还是别打了」），不另记：那一条照旧，它管着。"""
+        r = self.reading
+        may = [o for o in r.orders if o.kind in (standing.MAY, standing.GONE)]
+        for e, b in zip(self.about, r.bans):
+            if b.by & ns and (not rules.bans(line) or any(b.by & o.all for o in may) and (rules.covers(e["line"], line) or SOMEONE.search(line))):
+                return True
+        return not rules.bans(line) and any(b.how != standing.STAYS for b in r.bans) and any(ns & {*o.what} for o in may)
+
+    def _untouched(self, line: str) -> None:
+        """摘出的一句（line）说的是记着的哪一条不许的，没另记；那几条都照旧、_released 又没提的，说一声。"""
+        if all(b.how == standing.STAYS for b in self.reading.bans) and not rules.bans(line) and not standing.allowing(self.reading.text):
+            self._lent(line)
+            self.told.append(f"- 他说的「{line}」没记：他不许的{self._named(self.about)}还照旧。请告诉他：要放开的话，说一声那一条不要了。")
+
+    @staticmethod
+    def _named(es: list[dict]) -> str:
+        return "、".join(f"「{e['line']}」" for e in es)
+
+    def _released(self, day: date) -> None:
+        """记着的、他不许的几条（about），照看过的（reading）定。他整段话只说了不用守了的，当场放开（drops；他说了从以后的哪天起的，到那天）；说不准的、还说了别的，都照旧，问他一句，说出是哪几条；
+        一段话里又说可以、又说不许的，照旧，请他把还不许的说全；说的不是它们的，照旧。"""
+        r = self.reading
+        some = [(e, b) for e, b in zip(self.about, r.bans) if b.how != standing.STAYS]
+        if not some:
+            if standing.allowing(r.text):
+                self.kept_in |= consent.recalled(self.about, self.shown[2])
+                self.told.append(f"- 他不许的{self._named(self.about)}还照旧：他这句不是在说它不用守了。别说已经可以了；他要放开的话，说一声那一条不要了。")
+            return
+        es, by = [e for e, _ in some], {n for _, b in some for n in b.by}
+        begin = next((x for n in sorted(by) if (x := period.begins(r.cs[n - 1], day))), None)
+        self.kept_in |= consent.recalled(es, self.shown[2])
+        if r.clear() and not (begin and begin.why):
+            self.drops, self.until = [e for e, b in some if b.how == standing.FREED], begin and begin.day
+        elif any(o.kind == standing.BAN and by & o.all for o in r.orders):
+            self.asks.append(f"- 他不许的{self._named(es)}还照旧：他这句里又说可以、又说不许。请他把现在还不许什么说全一遍。")
+        else:
+            when_ = f"到 {period.day_text(begin.day)}" if begin and begin.day and begin.day > period.today() else "从现在起"
+            self.asks.append(self._put(f"他不许的{self._named(es)}还照旧：没看准他是不是说从此都不用守了", f"{self._named(es)}{'这几条' if len(es) > 1 else '这一条'}{when_}{'都' if len(es) > 1 else ''}不算数了，对吗？",
+                                       LIFT, own_words(self.text), [e["id"] for e in es], begin=begin if begin and not begin.why else None))
+
+    def _said_yes(self, x: dict, day: date) -> list[dict]:
+        """上一轮回答的末尾程序问的那一句（x），他整句说了是：放开不许的那几条（drops），或者照问他的那几个字记成以后都照办的。"""
+        if x["lack"] == LIFT:
+            self.drops, self.until = x["of"], _begin(x).day if x.get("begin") else None
+            return []
+        return [self._begun({"kind": HABIT, "line": x["piece"], "values": None, "section": None, "rule": x.get("rule"), "unread": None, "same": None, "replaces": None}, day)]
 
     def _worth(self) -> bool:
         """单独问一次本机模型：他这句话里有没有说一件以后还用得上的事（WORTH_PROMPT）。光在问的不用问；叫助手写、改、译的那段字不算他说的。"""
@@ -1083,13 +1158,41 @@ class Hear:
         return {n: h["payload"]["because"] for n, h in heads if h is not None and h["payload"]["because"] in because}
 
     def _unanswered(self) -> list[dict]:
-        """上一轮问了他、等他答的几处（那一轮留底的 open），of 换成记着的那几条现在的样子；问了是哪几条里的哪一条、他指出来了的（fix.whom），只留那一条。他整句说不用了的，放下。"""
-        if self.fix is None or declines(own_words(self.text)):
+        """上一轮问了他、等他答的几处（那一轮留底的 open），of 换成记着的那几条现在的样子；问了是哪几条里的哪一条、他指出来了的（fix.whom），只留那一条。他整句说不用了的，放下。
+        问他是不是的（LIFT、FOR_GOOD）只等这一句：他说的是别的，就是新的一句，问过的那几个字不跟着它。程序在回答末尾问的（put），整句只说了是（问以后都这样吗的，「以后都这样」也是）、答的又只可能是它的（_heard_it），才算答了。"""
+        own = own_words(self.text)
+        if self.fix is None or declines(own):
             return []
         with self.app.pool.connection() as conn:
             asked, now = unanswered(conn, self.conv, self.turn, self.skip), {e["id"]: e for e in memory.active(conn)}
-        out = [{**x, "of": [now[i] for i in ([self.fix.whom] if x["lack"] == HOW and self.fix.whom in x["of"] else x["of"]) if i in now]} for x in asked]
-        return [x for x in out if x["of"] or x["lack"] != HOW]
+            out = [{**x, "of": [now[i] for i in ([self.fix.whom] if x["lack"] == HOW and self.fix.whom in x["of"] else x["of"]) if i in now]} for x in asked]
+            if put := next((x for x in out if x.get("put")), None):
+                out.remove(put)
+                if self._for_good(own) if put["lack"] == FOR_GOOD else agrees(own):
+                    if not out and not self.fix.unsaid and self._heard_it(conn, put):
+                        return [put]
+                    self.told.append(f"- 他只说了「{short(own)}」，没认准是不是在答「{short(put['piece'])}」那一问，没动，都照旧。要的话请他把整句说一遍。")
+                elif any(agrees(own[slice(*k)]) for k in clauses_at(own)[:1]):
+                    self.told.append(f"- 上一轮问他的「{short(put['piece'])}」没动，还照旧：他还说了别的。请他把整句说一遍。")
+        return [x for x in out if (x["of"] or x["lack"] != HOW) and (x["lack"] != FOR_GOOD or self._for_good(own) or x.get("twice"))]
+
+    def _heard_it(self, conn, x: dict) -> bool:
+        """上一轮的回答答完了，末尾程序真的问了这一句（网关记在那一轮的 ask），问的那几条还是问他时的样子；他是问出来以后说的，中间助手没在这个对话里主动说过别的；要放开不许的，他说的不是「都行」。"""
+        h = ledger.turn_head(conn, self.conv, x["turn"])
+        ask = h["payload"].get("ask") if h and h["payload"]["status"] == "done" else None
+        if not ask or ask["t_ms"] > self.t_ms or x["lack"] == LIFT and (not x["of"] or "都" in own_words(self.text) or any(e["line"] not in ask["said"] for e in x["of"])):
+            return False
+        return conn.execute("SELECT 1 FROM records WHERE source_id = %s AND kind = %s AND payload->>'conversation_id' = %s AND erased_by IS NULL AND t_event > to_timestamp(%s / 1000.0) LIMIT 1",
+                            (SOURCE, PROACTIVE, self.conv, ask["t_ms"])).fetchone() is None
+
+    def _freed_before(self) -> bool:
+        """他把原话又发了一遍，前面没答完的那一轮已经放开了哪几条：告诉他，不再看。"""
+        with self.app.pool.connection() as conn:
+            ids = [i for n in self.skip if (h := ledger.head(conn, AUDIT_REMEMBER, f"{self.conv}/{n}")) for i in h["payload"].get("dropped", [])]
+            es = [e for i in ids if (e := memory.head(conn, HABIT, i))]
+            self.kept_in |= consent.recalled(es, erase.ledger_top(conn))
+        self.lines = [f"- 刚才已经改了：不许的{self._named(es)}不用守了。"] if es else []
+        return bool(ids)
 
     def said_before(self, conn) -> list[Said]:
         """这一句以前他自己说的最近几次，从早到晚：摘的时候给模型看，弄清这一句说的是谁。这里照对话取：没答完又发了一遍的那几轮（skip）不算；问了他的那几个字（open）
@@ -1234,7 +1337,7 @@ class Hear:
         return next((date.fromisoformat(x["day"]) for x in open_ if that_day(x["piece"]) and not that_day(own_words(self.text))), now.date())
 
     def _ask(self, note: str, question: str, lack: str, piece: str, of: list[str] = (), jot: bool = False, seen: set[consent.Source] = frozenset(), rule: dict | None = None,
-             among: list[str] = (), begin: period.Begin | None = None, so: bool = False) -> str:
+             among: list[str] = (), begin: period.Begin | None = None, so: bool = False, put: bool = False) -> str:
         """没记、要问他的一处写进备注的话。piece：他写的（摘出的）那几个字；of：说的是记着的哪几条；seen：piece 还出自哪里；among：piece 是个号，说的是哪一样的，像的那几样；begin：piece 从哪天起；so：of 那一条以前是对的，后来变了。记进留底，下一轮接着他的回答再看（open）。
         上一轮问的就是这件事的，不再问。"""
         def same(x: dict) -> bool:                   # 叫它记的，「老徐的电话」不是问过的「老徐的邮箱」
@@ -1244,8 +1347,19 @@ class Hear:
         now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
         self.opens.append({"piece": piece, "lack": lack, "of": [*of], "jot": jot, "day": self._day(self.open, now).isoformat(), "seen": consent.pack({*seen}),
                            **({"rule": rule} if rule else {}), **({"among": [*among]} if among else {}), **({"begin": [begin.day and begin.day.isoformat(), begin.why]} if begin else {}),
-                           **({"so": True} if so else {})})
+                           **({"so": True} if so else {}), **({"put": True} if put else {})})
         return f"- {note}。{question}"
+
+    def _put(self, note: str, said: str, lack: str, piece: str, of: list[str] = (), **more) -> str:
+        """要问他是不是的一处，问话（said）由程序写在回答的末尾（网关的 ask），不靠回答的模型转述：他下一句光说一声「对」，答的就是它（_unanswered）。一轮只问一件：
+        已经有一件了的，办事时说的（没有下一句可等），不问，请他单独说一遍。返回写进备注的话。"""
+        if self.fix is None:
+            return f"- {note}。"
+        if self.put:
+            return f"- {note}。请他单独说一遍。"
+        line = self._ask(note, f"回答的末尾程序会问他：{said}你不要再问，也不要说已经改了、记下了。", lack, piece, of, put=True, **more)
+        self.put = said if self.opens and self.opens[-1].get("put") else None
+        return line
 
     stay: bool | None = None                         # 办事时说的（errands.py）：他有没有说别往外说，记进留底。对话里的由网关认，记在那一轮上
     later = False                                    # 没摘成：照记出错（对话里），还是什么都不写、过会儿再来（办事，errands.py）
@@ -1282,13 +1396,13 @@ class Hear:
         self.kept_in |= self._earlier(self.open)
         failed, items = None, []
         try:
-            items = [] if self._which_yes() else self._read(known, by_id, rec, since)
+            items = [] if not self._put_to() and self._which_yes() else self._read(known, by_id, rec, since)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
             if self.later:
                 raise
             stopped = self.abort is not None and self.abort.fired      # 断开连接引起的错也算停止
             rec["error"], failed = ("cancelled", Cancelled("cancelled")) if stopped else (error_text(e), e)
-            self.asks, self.opens = [], []                             # 没跟他说的，不等他答
+            self.asks, self.opens, self.drops, self.put = [], [], [], None          # 没跟他说的，不等他答
         with memory.locked(files.pool) as conn:
             memory.pull(files, conn)
             with conn.transaction():
@@ -1311,8 +1425,21 @@ class Hear:
     def _read(self, known: list[dict], by_id: dict[str, dict], rec: dict, since: int) -> list[dict]:
         """问本机模型，看他这一轮说了哪几件要记的，各换掉哪一条（known：给它看的）。拿锁以前叫。"""
         vision, now = self.app.ctx.vision, datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
-        ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(now, self._heard(self.open).text, known, [x.text for x in self.last])}], 2048,
-                                          self.abort, schema=SCHEMA, think=THINK)
+        day, more = self._day(self.open, now), self._earlier(self.open)
+        if x := self._put_to():
+            found = [{"day": day, "from": more, **it} for it in self._said_yes(x, day)]
+        else:
+            found = self._heeded([] if self.because == "ban" else self._extracted(known, by_id, rec, now), rec, now, day, more)
+        return [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in self._aimed(found, rec, since)]
+
+    def _put_to(self) -> dict | None:
+        """他整句说了是的，上一轮回答末尾程序问的那一处；不是在答它：None。"""
+        return next((x for x in self.open if x.get("put")), None)
+
+    def _extracted(self, known: list[dict], by_id: dict[str, dict], rec: dict, now: datetime) -> list[dict]:
+        """问本机模型，从他这一轮的话里摘出要记的几件（known：给它看的）。"""
+        ans, rec["usage"], _ = self.app.ctx.vision.ask([{"type": "text", "text": prompt(now, self._heard(self.open).text, known, [x.text for x in self.last])}], 2048,
+                                                       self.abort, schema=SCHEMA, think=THINK)
         if self.abort is not None:
             self.abort.check()                           # 答完了才点的停止：也不记
         self.app.model_ok()
@@ -1323,31 +1450,41 @@ class Hear:
             if not any(x["rule"] == rule for x in kept):
                 kept = [x for x in kept if x["kind"] != HABIT or x["rule"] or not near(x["line"], line)]
                 kept.append({"kind": HABIT, "line": line, "values": [], "section": None, "rule": rule, "unread": None, "same": None, "replaces": None})
+        return self._in_his_words(kept)
+
+    def _heeded(self, kept: list[dict], rec: dict, now: datetime, day: date, more: set[consent.Source]) -> list[dict]:
+        """摘出的几件（kept），拿他整段话问一次：叫助手以后照办的几处各是谁的意思、现在算不算，记着的、他不许的哪几条还守不守（standing.py）；再照着定记哪几件。"""
         own = own_words(self.text)
-        for e in self.bans:                              # 他说一条不许的可以了，模型没摘的
-            if (line := next((c for c in (own[slice(*k)].strip("，,。.；;！! \n") for k in clauses_at(own)) if rules.frees(c, e["line"])), None)) and not any(x["kind"] == HABIT and self._freeing(x) is e for x in kept):
-                kept.append({"kind": HABIT, "line": line, "values": None, "section": None, "rule": None, "unread": None, "same": None, "replaces": e["id"]})
-        kept = self._in_his_words(kept)
         # 上一轮问了他是不是以后都照那几个字办，他答的时候说了条件（「对，除了周末」）：两轮的话接起来看
         text = "，".join([*(x["piece"] for x in self.open if x["lack"] == FOR_GOOD and not x.get("rule") and standing.conditional(own) and not denied(own)), own])
-        if marked := standing.find(text, kept, [e["line"] for e in self.bans], now.date()):
+        self.about = self._concerned(kept)
+        marked = standing.find(text, kept, now.date()) | (standing.allowing(text) if self.about else set())
+        if marked or self.about:
             t0 = time.monotonic()
-            self.reading, usage = standing.read(vision, text, marked, self.last[-1].text if self.last else "", self.abort)
+            self.reading, usage = standing.read(self.app.ctx.vision, text, marked, [e["line"] for e in self.about], self.last[-1].text if self.last else "", self._answer(), self.abort)
             if self.abort is not None:
                 self.abort.check()
             rec["standing"] = {"prompt": standing.VERSION, "usage": usage, "took_ms": round((time.monotonic() - t0) * 1000), "marked": sorted(marked),
-                               "orders": [asdict(o) for o in self.reading.orders], "rest": sorted(self.reading.rest)}
+                               "orders": [asdict(o) for o in self.reading.orders], "rest": sorted(self.reading.rest),
+                               "bans": [{"id": e["id"], "how": b.how, "by": sorted(b.by)} for e, b in zip(self.about, self.reading.bans)]}
+            self.app.model_ok()
+            self._released(day)
         else:
             self.reading = standing.Reading(text)
         found = self._standing(kept)
         orders = self._ordered([x for x in found if x["kind"] == HABIT], now, rec)
         rec["orders"] = len(orders)
-        day, more = self._day(self.open, now), self._earlier(self.open)
         noted, twice = self._jotted(now, found, rec)
         found = self._agreed(self._counted([self._begun(x, day) for x in found if x not in orders and x not in twice], orders))
         found = [{"day": day, "from": more, **x} for x in [*found, *(self._begun(x, x.get("day", day)) for x in noted)]]
-        found = self._lost([x if x.get("raw") else {**x, "from": x["from"] | self._drawn(x["line"])} for x in found])
-        return [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in self._aimed(found, rec, since)]
+        return self._lost([x if x.get("raw") else {**x, "from": x["from"] | self._drawn(x["line"])} for x in found])
+
+    def _answer(self) -> str:
+        """上一轮的回答，最后那一截（ANSWER_CHARS 个字）：问他的话在末尾。"""
+        n = before(self.turn, self.skip) if self.fix is not None else None
+        with self.app.pool.connection() as conn:
+            h = ledger.turn_head(conn, self.conv, n) if n else None
+        return plain(h["payload"]["answer"])[-ANSWER_CHARS:] if h and h["payload"]["status"] == "done" else ""
 
     def _counted(self, items: list[dict], asked: list[dict]) -> list[dict]:
         """他整段话都是在定几点、几条（_stated）：说了几样，摘出来的（items，还有正在问他的 asked）就要有几样。少了一样、有一样对不上的，哪一样都不记，放在一问里问他：不会只记平常的那条、丢了他说的例外。
@@ -1427,18 +1564,11 @@ class Hear:
                 items = self._since_when(x, items)
             if x["lack"] not in (WHO_IS, INSTEAD) or len(x["of"]) != 1 or not consents(own) and x not in self.chosen:
                 continue
-            ban = x["lack"] == INSTEAD and memory.banned(x["of"][0])
-            with self.app.pool.connection() as conn:
-                heard = not ban or not re.search("都行|都可以|随|无所谓|看你|你定|whatever", own, re.I) and asked_only(conn, self.conv, x["turn"], x["piece"])
-            if not heard:          # 放开他不许的一条，要他真的说是，答的又就是那一问
-                self.asks.append(f"- 他不许的「{x['of'][0]['line']}」还照旧：他只说了「{short(own)}」，看不出是不是在说它。要放开，请他说一声「{x['piece']}」。")
-                items = [it for it in items if self._freeing(it) is None]
-                continue
             to, kind = x["of"][0]["id"], x["of"][0]["kind"]
-            line = {"kind": kind, "line": x["piece"], "values": None, "section": x["of"][0]["section"], "rule": None, "unread": rules.unread({**rules.NONE, "kind": "hours"}, x["piece"]) if kind == HABIT else None,
-                    "same": None, "replaces": None}                                    # 习惯只有不许找他的钟点才这样问（_aimed）
+            line = {"kind": kind, "line": x["piece"], "values": None, "section": x["of"][0]["section"], "rule": None, "unread": None,
+                    "same": None, "replaces": None}
             mine = [it for it in items if it["kind"] == kind and near(it["line"], x["piece"])]
-            mine = [line, *mine] if ban or not mine else mine                            # 放开不许的一条，照问他的那几个字
+            mine = mine or [line]
             sure = {"same": None, "replaces": to, "sure": True, "so": x.get("so", False), "begin": _begin(x)}
             keep = [{**it, **sure} if x["lack"] == INSTEAD else whose(it, x["of"][0], "") or it for it in mine[:1]]
             items = [it for it in items if it not in mine] + keep
@@ -1769,8 +1899,8 @@ class Hear:
 
     @staticmethod
     def _for_good(own: str) -> bool:
-        """问了他是不是以后都这样，他答的是不是「是」：整句答应，或者说了以后都这样（「不是每次」不算，又说了条件的也不算）。"""
-        return agrees(own) or always(own) and not denied(own) and not standing.conditional(own)
+        """问了他是不是以后都这样，他答的是不是「是」：整句答应，或者整句只说了以后都这样（「不是每次」不算；又说了别的，是新的一句）。"""
+        return agrees(own) or only_always(own) and not denied(own)
 
     def _reminders(self) -> tuple[list[Had], bool]:
         """这一轮说到的几条提醒，和现在怎么样了：筛提醒的建了的、早就有了没再建的、没说清问他的、上一轮已经建了的（asked.Screen），认改动的改了的、
@@ -1866,6 +1996,7 @@ class Hear:
                 self.kept_in |= consent.recalled([no], since)              # 他说过别主动找他：照旧，到时候不说；现在就告诉他
                 rec["quoted"].append(no["id"])
                 self.lines.append(f"- 他说过「{no['line']}」，这一件{'那些日子' if no['rule'].get('on') else '到时候'}也不会主动告诉他。请告诉他：要说的话，说一声可以主动找他了。")
+        recs += self._dropped(conn, now, said, rec, since, t)
         # 他说不对、不要了的几条，没换掉的（没摘出来、没认准）：问他。说好了哪天换掉的不问；说不对的，他又照原样说了一遍也不问。要不要撤的照问
         made = {x["id"] for x in rec["made"]}
         for x in self.left:
@@ -1878,6 +2009,26 @@ class Hear:
         if self.fix is not None and self.fix.besides and not self.made and not rec["same"] and not self.asks:
             self.lines.append(f"- 他撤销那一条时还说了「{self.fix.besides}」，没单独记。")
         rec["asked"], rec["open"] = len(self.asks) + rec.pop("unsure", 0), self.opens
+        return recs
+
+    def _dropped(self, conn, now: dict[str, dict], said: dict, rec: dict, since: int, t: int) -> list[dict]:
+        """放开的几条不许的（drops）要写的版本：撤销，App 里撤得回来；说好了哪天起才不用守的，写上到哪天。问的时候不是这个样子的，重来。"""
+        recs, cause = [], {"by": "said", **said}
+        where = {"by": "errand" if said.get("errand") else "chat", **said}
+        for x in self.drops:
+            e = now.get(x["id"])
+            if e is None or (e["status"], e["line"]) != ("active", x["line"]):
+                raise Stale(self.audit)
+            self.kept_in |= consent.recalled([e], since)
+            if self.until and self.until > period.today():
+                recs += memory.put(now, [memory.version(e, {"line": period.mark(e["line"], period.spans(e["line"])[0], self.until)}, cause, t)])
+                self.lines.append(f"- 改了：不许的「{e['line']}」到 {period.day_text(self.until)}就不算数了，那天以前照旧。")
+            else:
+                more, _ = memory.withdrawn(conn, now, e, cause, where, t, again=False)
+                recs += memory.put(now, more)
+                self.lines.append(f"- 改了：撤销了记下的「{e['line']}」，从现在起不用守它了。")
+        rec["dropped"] = [x["id"] for x in self.drops]
+        rec["quoted"] += rec["dropped"]
         return recs
 
     def _again_said(self, now: dict[str, dict], e: dict, old: dict | None, it: dict, starts: date | None, so: date | None, cause: dict, t: int,
@@ -1921,10 +2072,7 @@ class Hear:
           从此就变了（_lasting）：只这一次的、看不出的，都不动，问他要不要改成这一句。他明说不对的照换，只看是后来变了（旧的留着，是以前的样子），还是一开始就记错了。是他说的意思、
           别的差一样：另记一条，旧的不动。他没说得这么定的（写过头了）：旧的不动，新的不记，说一声（说的是另外一件的，不提旧的）。不是他说的意思：都不动，问他要不要改成这一句。
           没说换掉哪一条、说的就是记着的一条的（near），也问，只看这一件记不记，旧的不动；他搬了家、换了工作，记着的是住在哪、在哪上班（_shifted），三样都说该换、正好只有一条这样的，照换。
-        · 他不许做的一条习惯（rules.bans），模型说换掉它不算数：他自己清清楚楚说那一样可以了的（_lifted）才换；说了可以了、没说全的，都不动，问他是不是整条不要了；他自己没说可以了的，
-          不动，也不问是不是，告诉他要放开就说那一条不要了（随口一声「好」放不开它）。又说了一条不许的，另记一条，以前那条也还在。
-        · 不许在哪几个钟点找他的一条习惯（rules.forbids），模型说换掉它不算数：他这一句程序读得出、说全了那几头的才换；别的另记一条。他说可以找他、程序读不出是几点的（「晚上九点以后可以找我了」「随时可以找我」），
-          模型看没看出来都一样：不记，问他要不要改成这一句；记着的有好几条的，问是哪一条不要了。
+        · 他不许做的一条习惯（memory.banned），模型说换掉它不算数：放不放开只在 _released 定；又说了一条的，另记，以前那条也还在。程序读得出管着哪几个钟点、几条的（rules.over：九点改到十点），是换掉。
         · 管着程序同一样、范围不一样的两条（「没说几点的提醒定在 8 点」和「周末没说几点的提醒定在 11 点」，rules.over），模型说换掉也不算数：两条都在。他说旧的那条不对的才换。"""
         out, gone, text = [], self.fix.gone if self.fix is not None else [], self.words
         with self.app.pool.connection() as conn:
@@ -2014,48 +2162,15 @@ class Hear:
             if old is not None and memory.alike(undated(old["line"]), it["line"]):         # 又说了一遍：写的时候认（_records）
                 swap(it, to)
                 continue
-            bars = [e for e in now.values() if e["status"] == "active" and rules.forbids(e["line"])] if it["kind"] == HABIT else []
-            if bars and it["rule"] is None and rules.allows(it["line"]) and ((terms := it.get("terms") or standing.NO_TERMS)["on"] or terms["but"]):          # 说了什么时候才可以的：不许的那几条照旧
-                quote(bars)
-                swap({**it, "stays": bars}, None)
-                continue
-            if bars and it["rule"] is None and rules.allows(it["line"]):
-                if len(bars) == 1:
-                    instead(it, bars[0])
-                else:
-                    self.lines.append(f"- 他说的「{it['line']}」没记，记着的{'、'.join('「' + e['line'] + '」' for e in bars)}都没动，还照旧。请问他是哪一条不要了。")
-                    said(it)
-                    quote(bars)
-                continue
-            if old in bars and not (it["rule"] and (was_ := rules.read(old["line"], old.get("terms"))) and rules.over(it, {**old, "rule": was_})):          # 管的是别的一样，只说了另一头，说的不是找他的事：另记一条
-                swap(it, None)
-                continue
+            banned = [e for e in now.values() if e["status"] == "active" and memory.banned(e)] if it["kind"] == HABIT else []
             if it["kind"] == HABIT and (there := next((e for e in now.values() if e["kind"] == HABIT and e["status"] == "active" and not period.coming(e["line"])
                                                        and rules.same_ban(e["line"], it["line"])), None)):          # 不许的同一件，换了个说法
                 out.append({**it, "same": None, "replaces": None, "twin": there["id"]})
                 continue
-            if it["kind"] == HABIT and (wide := self._still(it, now)):
-                swap(it, wide["id"])
-                continue
-            if it["kind"] == HABIT and rules.bans(it["line"]) and (stays := [e for e in now.values() if e["status"] == "active" and e not in bars and memory.banned(e)
-                                                                             and rules.covers(it["line"], e["line"])]):          # 说全了记着的那一条不许的，又说了条件、例外：那一条也还在，说一声
+            if old is not None and old in banned and not _over(it, old) or rules.bans(it["line"]) and any(rules.covers(it["line"], e["line"]) for e in banned if e is not old):
+                stays = [e for e in banned if e is old or rules.covers(it["line"], e["line"])]          # 说全了记着的那一条不许的，又说了条件、例外；要换掉的是一条不许的：那一条也还在，说一声
                 quote(stays)
                 swap({**it, "stays": stays}, None)
-                continue
-            if it["kind"] == HABIT and (ban := self._ban(it, old, [e for e in now.values() if e not in bars])):
-                if rules.bans(it["line"]):               # 又一条不许的：以前那条也还在
-                    swap(it, None)
-                elif self._lifted(ban):
-                    swap(it, ban["id"])
-                elif line := self.reading.allowed(ban["line"]):
-                    ask(f"他说的「{line}」没记，他不许的「{ban['line']}」还照旧：没看准他是不是说从此都可以了", f"请只问他这一句：「{line}」，以后都这样，对吗？", INSTEAD, {**it, "line": line}, [ban])
-                elif any(rules.lifts(own_words(self.text)[slice(*k)]) for k in clauses_at(own_words(self.text))):
-                    ask(f"他说的「{it['line']}」没记，他不许的「{ban['line']}」还照旧：没看准他是不是整条不要了",
-                        f"请只问他这一句：「{ban['line']}」整条不要了，改成「{it['line']}」，对吗？只放开一部分的，请他把还不许的再说一遍。", INSTEAD, it, [ban])
-                else:                                    # 他自己没说可以了：不问是不是，免得他随口一声「好」就把它放开了
-                    self.lines.append(f"- 他说的「{it['line']}」没记，他不许的「{ban['line']}」还照旧。请告诉他：要放开的话，说一声那一条不要了。")
-                    said(it)
-                    quote([ban])
                 continue
             if old is not None and it["rule"] and old["rule"] and not rules.over(it, old) and old not in wrong:          # 管的不是同一样，或者范围不一样（周末的、学习的）：旧的还在，另记一条
                 swap(it, None)
@@ -2100,21 +2215,6 @@ class Hear:
             quote(stays)
             swap({**it, "stays": stays}, None)
         return out
-
-    def _still(self, it: dict, now: dict[str, dict]) -> dict | None:
-        """上一轮他说不许的一条可以了一部分（「可以给房东打电话了」对着「别给房东和中介打电话」），问了他还不许的是哪些，他说的就是这一句（「别给中介打电话」）：换掉那一条。
-        那一条里除了他说可以的、这一句说的，还有别的，不算：别的他没说可以。"""
-        return next((now[e["id"]] for x in self.open if x["lack"] == INSTEAD for e in x["of"] if rules.bans(it["line"]) and memory.banned(e) and now.get(e["id"], e)["status"] == "active"
-                     and rules.covers(e["line"], it["line"]) and rules.covers(f"{it['line']} {x['piece']} 和跟与及或还有", e["line"])), None)
-
-    @staticmethod
-    def _ban(it: dict, old: dict | None, entries: list[dict]) -> dict | None:
-        """摘出的一条习惯（it）碰到了哪一条他不许的（rules.bans）：模型说换掉的那条（old），或者说全了那一条的（「给房东打电话先说明来意」对着「别给房东打电话」）。
-        给不许主动找他的定了新的条数，是他自己换的，不算。"""
-        if it["rule"] and old is not None and old["rule"] and rules.over(it, old):
-            return None
-        bans = [e for e in entries if e["kind"] == HABIT and e["status"] == "active" and memory.banned(e) and not (it["rule"] and e["rule"] and rules.over(it, e))]
-        return old if old in bans else next((e for e in bans if not rules.bans(it["line"]) and rules.covers(it["line"], e["line"])), None)
 
     def _elsewhere(self, it: dict, old: dict, text: str, denied: bool) -> bool:
         """模型说这一句（it）换掉 old，其实是另外一件：说的是别的人、别的东西（apart，丢了人的先照旧句补上；说的事一样、是谁不一样的，他没说记着的不对（denied），也是另外一件：

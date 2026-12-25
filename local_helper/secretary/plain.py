@@ -1221,6 +1221,11 @@ def always(text: str) -> bool:
     return _ALWAYS.search(text) is not None
 
 
+def only_always(text: str) -> bool:
+    """他整句只说了「以后都这样」「每次都是」，没说别的。"""
+    return always(text) and not any(len(x) > 1 for x in core(_ALWAYS.sub(" ", text)))
+
+
 _REPEATED = re.compile(r"每[^，,。；;！!?？\n]{0,12}|(?i:\bevery\b[^,.;!?\n]{0,20})")
 _WEEK = "(?:周|星期|礼拜)"
 _THAT_DAY = re.compile(

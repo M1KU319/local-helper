@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
 from datetime import timedelta
 
 import httpx
 import pytest
-from test_secretary import CHECK, LASTING, STANDING, uid
+from test_secretary import CHECK, LASTING, STANDING, all_his, follow, uid
 from test_secretary_learn import cloud_user, heads
-from test_secretary_memory import ask, fact, habit, lh, say  # noqa: F401
+from test_secretary_memory import ask, explain, fact, habit, lh, say  # noqa: F401
 from test_secretary_proactive import local, proactive
-from test_secretary_remembered import active, forget, kept, turn
+from test_secretary_remembered import active, forget, kept, noted, turn
 
 from local_helper.pseudonym import normalize
-from local_helper.secretary import heartbeat, memory, rules, standing
+from local_helper.secretary import correct, decisions, heartbeat, memory, remember, rules, standing
 from local_helper.secretary.remember import NOT_CHECKED
 from local_helper.vision import BadAnswer
 
@@ -35,18 +37,6 @@ def test_what_is_no_ban(line):
     assert not rules.bans(line)
 
 
-@pytest.mark.parametrize("said,ban,want", [
-    ("可以给房东打电话了", "以后别给房东打电话", True), ("现在又能给房东打电话了", "以后别给房东打电话", True), ("可以给房东和中介打电话了", "别给房东和中介打电话", True), ("邮件里可以写电话号码了", "邮件里不写电话号码", True),
-    ("可以把地址告诉别人了", "绝不要把地址告诉别人", True), ("You can call my landlord again", "Never call my landlord", True), ("可以主动找我了", "以后别主动找我", True),
-    ("可以给房东打电话了", "别给房东和中介打电话", False), ("可以给房东打电话了", "别给房东以外的人打电话", False), ("可以打扰我了", "开会的时候不要打扰我", False), ("可以给房东的律师打电话了", "以后别给房东打电话", False),
-    ("房东可以给我打电话了", "以后别给房东打电话", False), ("我妹可以给房东打电话了", "以后别给房东打电话", False), ("you can mail Orla my clean landlord card again", "Never call my landlord", False),
-    ("可以给房东打电话吗", "以后别给房东打电话", False), ("不能给房东打电话了", "以后别给房东打电话", False), ("「可以给房东打电话了」", "以后别给房东打电话", False), ("可以给房东打电话了吧", "以后别给房东打电话", False),
-    ("要是他不回可以给房东打电话了", "以后别给房东打电话", False), ("这次可以给房东打电话了", "以后别给房东打电话", False), ("房东说可以给他打电话了", "以后别给房东打电话", False), ("给房东打电话", "以后别给房东打电话", False)])
-def test_he_has_to_name_just_that(said, ban, want):
-    """放开的是哪一条：说的和那一条一样才算；只说了一半的、多说了一样的、字一样先后不一样的，问着说的、反着说的、引着的，都不算。"""
-    assert rules.frees(said, ban) is want
-
-
 @pytest.mark.parametrize("line,want", [
     ("以后别主动找我", True), ("别主动给我发消息了", True), ("以后都不要来找我", True), ("别找我", False), ("今天别找我", False), ("以后别主动找我妈", False), ("以后别在周末主动找我", False)])
 def test_never_on_its_own_is_a_rule(line, want):
@@ -58,28 +48,44 @@ def item(*what: int, on=(), but=(), kind: str = standing.BAN, who: str = standin
     return {"what": [*what], "on": [*on], "but": [*but], "kind": kind, "who": who, "now": now, "long": long}
 
 
-def reads(lh, *items: dict, rest=()) -> None:
-    lh.local.answers[STANDING] = {"items": [*items], "rest": [*rest]}
+def may(*what: int, **more) -> dict:
+    return item(*what, kind=standing.MAY, **more)
 
 
-@pytest.mark.parametrize("text,found,known,want", [
+def reads(lh, *items: dict, rest=(), bans=()) -> None:
+    """本机模型看他那段话的回答。bans：给它看的几条不许的，照先后各怎么样了，（哪一种，说到它的几段）；没写的，还照旧。"""
+    def answer(prompt: str) -> dict:
+        listed = re.findall(r"^第 (\d+) 条：", prompt, re.M)
+        got = [*bans, *[(standing.STAYS,)] * len(listed)][:len(listed)]
+        return {"items": [*items], "rest": [*rest], "bans": [{"no": int(n), "how": how, "by": by} for n, (how, *by) in zip(listed, got)]}
+    lh.local.answers[STANDING] = answer
+
+
+@pytest.mark.parametrize("text,found,want", [
     # 问的
-    (f"今天好累。以后{CALL}，烦死了", [], [], {2}), ("医生说，以后别喝酒", [], [], {2}), (f"以后{CALL}，除非漏水", [f"以后{CALL}"], [], {1, 2}), (f"以后{CALL}", [], [], {1}),
-    ("以后别给我推荐奶茶了，我只要咖啡", [], [], {1, 2}), ("房东说，要是周二不行就告诉我", [], [], {2}), ("中介刚才说，可以给房东打电话了", [], [CALL], {2}), ("可以给房东打电话了。算了，还是别打了", [], [CALL], {1, 3}),
-    # 不问的：整段就是那一件、整段只说可以了、说的不是以后怎么办
-    (f"以后{CALL}", [f"以后{CALL}"], [], set()), (f"以后{CALL}，谢谢", [CALL], [], set()), ("可以给房东打电话了", [], [CALL], set()), ("可以给房东打电话了，谢谢", [], [CALL], set()), ("九点以后别找我", [], [], set()),
-    ("我爸主要是血压高，我得每个月陪他复查一次", [], [], set()), ("要是明天下雨怎么办？", [], [], set()), ("以后别这样了", [], [], set()), ("他的话很多，我住在约克", [], [], set()), ("邮件都用英文回", ["邮件都用英文回"], [], set())])
-def test_where_it_has_to_ask(text, found, known, want):
+    (f"今天好累。以后{CALL}，烦死了", [], {2}), ("医生说，以后别喝酒", [], {2}), (f"以后{CALL}，除非漏水", [f"以后{CALL}"], {1, 2}), (f"以后{CALL}", [], {1}),
+    ("以后别给我推荐奶茶了，我只要咖啡", [], {1, 2}), ("房东说，要是周二不行就告诉我", [], {2}), (f"以后{CALL}，好？", [f"以后{CALL}"], {1}),
+    # 不问的：整段就是那一件、说的不是以后怎么办
+    (f"以后{CALL}", [f"以后{CALL}"], set()), (f"以后{CALL}，谢谢", [CALL], set()), ("九点以后别找我", [], set()),
+    ("我爸主要是血压高，我得每个月陪他复查一次", [], set()), ("要是明天下雨怎么办？", [], set()), ("以后别这样了", [], set()), ("他的话很多，我住在约克", [], set()), ("邮件都用英文回", ["邮件都用英文回"], set())])
+def test_where_it_has_to_ask(text, found, want):
     """词只找地方：标出来的几段才问；普通的一句话、清清楚楚只说了一件的，不多问。"""
-    assert standing.find(text, [{"kind": "chat.habit", "line": x} for x in found], known) == want
+    assert standing.find(text, [{"kind": "chat.habit", "line": x} for x in found]) == want
 
 
 @pytest.mark.parametrize("ans", [
     {}, {"items": [], "rest": [9]}, {"items": [item(3)], "rest": []}, {"items": [{**item(1), "kind": "别的"}], "rest": []}, {"items": [{k: v for k, v in item(1).items() if k != "who"}], "rest": []}, {"items": [item(True)], "rest": []},
-    {"items": "没有", "rest": []}])
+    {"items": "没有", "rest": []}, {"items": [], "rest": [], "bans": [{"no": 2, "how": standing.FREED, "by": [1]}]}, {"items": [], "rest": [], "bans": [{"no": 1, "how": "别的", "by": []}]},
+    {"items": [], "rest": [], "bans": [{"no": 1, "how": standing.FREED, "by": [3]}]}, {"items": [], "rest": [], "bans": [{"no": 1, "how": standing.FREED, "by": [1]}, {"no": 1, "how": standing.STAYS, "by": []}]}])
 def test_an_answer_that_does_not_fit_is_no_answer(ans):
     with pytest.raises(BadAnswer):
-        standing.check(ans, 2)
+        standing.check(ans, 2, 1)
+
+
+def test_a_ban_it_says_nothing_about_is_unclear():
+    """给它看了两条不许的，只答了一条：另一条不知道怎么样了。"""
+    _, _, bans = standing.check({"items": [], "rest": [], "bans": [{"no": 2, "how": standing.STAYS, "by": []}]}, 1, 2)
+    assert [b.how for b in bans] == [standing.UNSURE, standing.STAYS]
 
 
 # ───────────── 真的入口、真的数据库 ─────────────
@@ -97,11 +103,14 @@ def banned(lh, line: str = f"以后{CALL}") -> tuple[str, str]:
 
 
 def test_the_model_cannot_take_a_ban_away(lh, env):  # noqa: F811
-    """模型说新的一条换掉了不许的那条：他自己没清楚说可以了，不换，问他。"""
+    """摘的那一步说新的一条换掉了不许的那条：不算数，拿他整段话问过才知道；说的不是那一条不用守了：照旧。"""
     conv, mid = banned(lh)
-    for n, (said, line) in enumerate((("给房东打电话的时候先说我是 5B 的", "给房东打电话先说是 5B 的"), ("可以给房东打电话吗，漏水了", "可以给房东打电话"), ("要是漏水了可以给房东打电话了", "可以给房东打电话")), 2):
+    for n, (said, line, ans) in enumerate((("给房东打电话的时候先说我是 5B 的", "给房东打电话先说是 5B 的", {"bans": [(standing.STAYS, 1)]}), ("可以给房东打电话吗，漏水了", "可以给房东打电话", {"rest": [2], "bans": [(standing.STAYS, 1)]}),
+                                           ("要是漏水了可以给房东打电话了", "可以给房东打电话", {"bans": [(standing.UNSURE, 1)]})), 2):
+        reads(lh, item(1, kind=standing.DO), **ans)
         note = turn(lh, conv, n, said, remember=True, heard=[{**habit(line), "replaces": mid}])
-        assert heads(env)[mid]["status"] == "active" and "换掉了" not in note, (said, note)
+        assert active(heads(env)) == [f"以后{CALL}"] and "还照旧" in note, (said, note)
+    reads(lh, item(1, kind=standing.DO), bans=[(standing.STAYS, 1)])
     conv = uid()
     note = turn(lh, conv, 1, "给房东打电话先说我是 5B 的", remember=True, heard=[habit("给房东打电话先说是 5B 的")])          # 别的对话里，模型也没说换掉
     assert active(heads(env)) == [f"以后{CALL}"] and "要放开的话，说一声那一条不要了" in note
@@ -110,60 +119,216 @@ def test_the_model_cannot_take_a_ban_away(lh, env):  # noqa: F811
         assert active(heads(env)) == [f"以后{CALL}"], said
 
 
-@pytest.mark.parametrize("found", [True, False])
-def test_he_lifts_it_himself(lh, env, found):  # noqa: F811
-    """他清楚说可以了：换掉，模型没摘出来也一样。"""
+@pytest.mark.parametrize("found,text", [(True, "可以给房东打电话了"), (False, "可以给房东打电话了"), (False, "可以给房东打电话了，谢谢")])
+def test_he_lifts_it_himself(lh, env, found, text):  # noqa: F811
+    """他整段话只说了可以了：拿这段话、前面刚说过的、记着的那一条问一次，说是不用守了，当场放开，告诉他；模型没摘出来也一样。App 里撤得回来。"""
     conv, mid = banned(lh)
-    note = turn(lh, conv, 2, "可以给房东打电话了", remember=found, heard=[habit("可以给房东打电话了")] if found else [])
-    assert active(heads(env)) == ["可以给房东打电话了"] and heads(env)[mid]["status"] == "replaced" and f"换掉了以前记的「以后{CALL}」" in note
+    reads(lh, may(*range(1, len(text.split("，")) + 1)), bans=[(standing.FREED, 1)])
+    n = len(lh.local.asked(STANDING))
+    note = turn(lh, conv, 2, text, remember=found, heard=[habit("可以给房东打电话了")] if found else [])
+    assert active(heads(env)) == [] and f"撤销了记下的「以后{CALL}」" in note and len(lh.local.asked(STANDING)) == n + 1
+    assert f"第 1 条：以后{CALL}\n" in lh.local.asked(STANDING)[-1]
+    correct.undo(lh.app, env.scalar("SELECT ext_id FROM records WHERE kind = 'chat.correction'"), "app")
+    assert active(heads(env)) == [f"以后{CALL}"]
 
 
 def test_something_else_he_allows_does_not_lift_it(lh, env):  # noqa: F811
     conv, mid = banned(lh)
     for n, said in enumerate(("可以给房东的律师打电话了", "房东可以给我打电话了"), 2):
-        note = turn(lh, conv, n, said, remember=True, heard=[{**habit(said), "replaces": mid}])
-        assert heads(env)[mid]["status"] == "active" and "换掉了" not in note, (said, note)
+        reads(lh, may(1))
+        turn(lh, conv, n, said, remember=True, heard=[{**habit(said), "replaces": mid}])
+        assert heads(env)[mid]["status"] == "active" and said in active(heads(env))
 
 
 def test_a_model_that_points_at_it_does_not_take_it_away(lh, env):  # noqa: F811
-    """认改动的模型说他是在撤那一条：他没说不要了，不撤；他自己说那一条不要了，才撤。"""
+    """认改动的模型说他是在撤那一条：不许的不在那里撤，拿他整段话再问一次；说的不是它：不动。他自己说那一条不要了，才撤。"""
     conv, mid = banned(lh)
     for n, said in enumerate(("帮我给房东打个电话", "房东的电话是多少", "好的，继续吧", "这次给房东打个电话吧"), 2):
+        reads(lh, item(1, kind=standing.DO, long=standing.ONCE))
         turn(lh, conv, n, said, points=[{"target": mid, "action": "undo"}])
         assert heads(env)[mid]["status"] == "active", said
+    reads(lh, item(1, kind=standing.GONE), bans=[(standing.FREED, 1)])
     turn(lh, conv, 6, "别给房东打电话那条不要了", points=[{"target": mid, "action": "undo"}])
     assert heads(env)[mid]["status"] == "removed"
 
 
-def test_asked_and_he_says_yes(lh, env):  # noqa: F811
-    conv, mid = banned(lh, "以后别给房东和中介打电话")
-    note = turn(lh, conv, 2, "可以给房东打电话了", remember=True, heard=[{**habit("可以给房东打电话"), "replaces": mid}], answer="「以后别给房东和中介打电话」整条不要了，改成「可以给房东打电话」，对吗？")
-    assert active(heads(env)) == ["以后别给房东和中介打电话"] and "只放开一部分的，请他把还不许的再说一遍" in note
-    turn(lh, conv, 3, "对", heard=[])
-    assert active(heads(env)) == ["可以给房东打电话"]
+# ───────────── 不许的一条，放不放开只在一处定：拿他整段话问，别的什么都没说才当场放开，不然问一句 ─────────────
+
+ASKED = f"「以后{CALL}」这一条从现在起不算数了，对吗？"
 
 
-@pytest.mark.parametrize("said", ["都行", "好的，继续", "你定吧"])
-def test_asked_and_he_does_not_really_say_yes(lh, env, said):  # noqa: F811
-    conv, mid = banned(lh, "以后别给房东和中介打电话")
-    turn(lh, conv, 2, "可以给房东打电话了", remember=True, heard=[{**habit("可以给房东打电话"), "replaces": mid}], answer="「以后别给房东和中介打电话」整条不要了，改成「可以给房东打电话」，对吗？")
-    turn(lh, conv, 3, said, heard=[])
-    assert active(heads(env)) == ["以后别给房东和中介打电话"]
+@pytest.mark.parametrize("text,items,rest,how", [
+    ("可以给房东打电话了。算了，还是别打了", [may(1), item(3)], [2], standing.FREED), ("可以给房东打电话了。算了，还是别打了", [may(1), item(2, 3)], [], standing.FREED),
+    ("可以给房东打电话了。不对，还是先别给他打", [may(1), item(3)], [2], standing.FREED), ("可以给房东打电话了。除非他先骂人", [may(1), item(2, but=[2])], [], standing.FREED),
+    ("可以给房东打电话了。除非他先骂人", [may(1)], [2], standing.FREED), ("可以给房东打电话了。仅限今天", [may(1)], [2], standing.FREED), ("可以给房东打电话了。开玩笑的", [may(1)], [2], standing.FREED),
+    ("可以给房东打电话了。中介说的", [may(1)], [2], standing.FREED), ("可以给房东打电话了。中介说的", [may(1)], [], standing.FREED), ("可以给房东打电话了，嗯？", [may(1, 2)], [], standing.FREED), ("可以给房东打电话了，好的？", [may(1, 2)], [], standing.FREED),
+    ("可以给房东打电话了, ?", [may(1)], [], standing.FREED), ("可以给房东打电话了 😂", [may(1, now=standing.TAKEN_BACK)], [], standing.UNSURE), ("可以给房东打电话了，就今天", [may(1, 2, long=standing.ONCE)], [], standing.UNSURE),
+    ("等我签完字，可以给房东打电话了", [may(2, on=[1])], [], standing.FREED), ("今天好累。可以给房东打电话了", [may(2)], [1], standing.FREED), ("可以给房东打电话了", [], [], standing.FREED), ("可以给房东打电话了", [may(1)], [], standing.UNSURE), ("可以给房东打电话了，谢谢", [may(1)], [2], standing.FREED), ("可以给房东打电话了。😂", [may(1)], [], standing.FREED)])
+def test_it_is_not_freed_while_anything_else_is_said(lh, env, text, items, rest, how):  # noqa: F811
+    """他还说了别的（归不到哪一件的、还有一件的、问着的、带条件的），哪怕模型说这一条不用守了：照旧，不另记，回答的末尾程序问他一句，说出是哪一条；又说可以又说不许的，请他把还不许的说全。"""
+    conv, mid = banned(lh)
+    n = next(n for n, c in enumerate(re.split("(?<=[，。])", text), 1) if "可以给" in c)
+    reads(lh, *items, rest=rest, bans=[(how, *{n, *(x for i in items if i["kind"] == standing.BAN and not i["but"] for x in i["what"])})])
+    note = turn(lh, conv, 2, text)
+    if any(x["kind"] == standing.BAN and not x["but"] for x in items):
+        assert active(heads(env)) == [f"以后{CALL}"] and "请他把现在还不许什么说全一遍" in note and not kept(env)["open"], note
+        return
+    assert f"以后{CALL}" in active(heads(env)) and not any("可以" in x or "还是" in x for x in active(heads(env))) and ASKED in note and [x["of"] for x in kept(env)["open"]] == [[mid]], note
+    turn(lh, conv, 3, "对")
+    assert heads(env)[mid]["status"] == "removed"
 
 
-def test_asked_and_he_says_what_is_still_forbidden(lh, env):  # noqa: F811
-    conv, mid = banned(lh, "以后别给房东和中介打电话")
-    turn(lh, conv, 2, "可以给房东打电话了", remember=True, heard=[{**habit("可以给房东打电话"), "replaces": mid}])
-    turn(lh, conv, 3, "别给中介打电话", remember=True, heard=[habit("别给中介打电话")])
+def test_an_unread_answer_frees_nothing(lh, env):  # noqa: F811
+    """这一问没有答成：什么都不动，不问他，说没能检查。"""
+    conv, mid = banned(lh)
+    lh.local.answers[STANDING] = httpx.Response(400, text="unknown parameter")
+    assert turn(lh, conv, 2, "可以给房东打电话了") == NOT_CHECKED and heads(env)[mid]["status"] == "active"
+
+
+def asked(lh, line: str = f"以后{CALL}", **more) -> tuple[str, str]:
+    """记着一条不许的，他说得不清楚，程序在回答的末尾问了他。"""
+    conv, mid = banned(lh, line)
+    reads(lh, may(1), rest=[2], bans=[(standing.FREED, 1)])
+    turn(lh, conv, 2, "可以给房东打电话了。今天好累", **more)
+    return conv, mid
+
+
+@pytest.mark.parametrize("said,gone", [("对", True), ("好", True), ("嗯", True), ("是的", True), ("都行", False), ("好的，继续", False), ("你定吧", False), ("不用了", False), ("不对", False), ("对，除了周末", False), ("对吗？", False)])
+def test_only_a_plain_yes_answers_it(lh, env, said, gone):  # noqa: F811
+    conv, mid = asked(lh)
+    reads(lh)
+    n = len(lh.local.asked(STANDING))
+    turn(lh, conv, 3, said)
+    assert (heads(env)[mid]["status"] == "removed") == gone and (len(lh.local.asked(STANDING)) == n or not gone)
+    turn(lh, conv, 4, "对")                                     # 只有紧接着的一句答得了它
+    assert (heads(env)[mid]["status"] == "removed") == gone
+
+
+@pytest.mark.parametrize("between", ["没答完", "助手又主动说了一句", "问的时候那一条不是这样"])
+def test_a_yes_to_something_else_frees_nothing(lh, env, between):  # noqa: F811
+    """那一问没有真的问出来、中间助手又说了别的、那一条改过了：他一声「对」不算答了它，都照旧，说一声。"""
+    conv, mid = asked(lh, failed=between == "没答完")
+    if between == "助手又主动说了一句":
+        lh.app.say(conv, "heartbeat", "要不要我现在就打给他？", "要不要打", since=None, seen=set())
+    if between == "问的时候那一条不是这样":
+        memory.edit(lh.app.memory_files(), mid, f"以后{CALL}和发消息", {"by": "app", "device_id": "d"}, f"以后{CALL}")
+    note = turn(lh, conv, 3, "对")
+    assert heads(env)[mid]["status"] == "active" and "都照旧" in note, note
+
+
+@pytest.mark.parametrize("answer", ["「可以给房东打电话了」是中介说的，你自己还是不让打，对吗？", "中介说「可以给房东打电话了」，那我现在就打给他，好吗？", f"要不要撤销「以后{CALL}」？", None])
+@pytest.mark.parametrize("yes", ["对", "好"])
+def test_a_yes_to_what_the_answer_asked_frees_nothing(lh, env, answer, yes):  # noqa: F811
+    """程序没有问他：回答的模型自己引着那一句问了别的、反着问，他一声「对」放不开。"""
+    conv, mid = banned(lh)
+    reads(lh, may(2, who=standing.OTHERS), rest=[1])
+    note = turn(lh, conv, 2, "中介刚才说，可以给房东打电话了", answer=answer)
+    assert "还照旧" in note and not kept(env)["open"], note
+    turn(lh, conv, 3, yes)
+    assert active(heads(env)) == [f"以后{CALL}"]
+
+
+def test_the_whole_ban_and_its_twins_go_together(lh, env):  # noqa: F811
+    """带例外的一条、和它一样不带例外的一条：他说可以了，模型说两条都不用守了，一起放开，说出是哪几条；说不准其中一条的，都照旧，一起问。只有带例外的一条，摘的那一步什么都没给，也一样。"""
+    both = [f"{CALL}，除非漏水", f"以后{CALL}"]
+
+    def keep(lines: list[str]) -> None:
+        forget(lh)
+        for x in lines:
+            reads(lh, item(1, but=[2]) if "除非" in x else item(1))
+            turn(lh, uid(), 1, x, remember=True, heard=[habit(x.split("，")[0])])
+    for lines in (both, both[:1]):
+        keep(lines)
+        assert sorted(active(heads(env))) == sorted(lines)
+        reads(lh, may(1), bans=[(standing.FREED, 1)] * len(lines))
+        note = turn(lh, uid(), 1, "可以给房东打电话了")
+        assert active(heads(env)) == [] and all(f"撤销了记下的「{x}」" in note for x in lines), note
+    keep(both)
+    reads(lh, may(1), bans=[(standing.FREED, 1), (standing.UNSURE, 1)])
+    conv = uid()
+    note = turn(lh, conv, 1, "可以给房东打电话了")
+    assert len(active(heads(env))) == 2 and "这几条从现在起都不算数了，对吗？" in note, note
+    turn(lh, conv, 2, "对")
+    assert active(heads(env)) == []
+
+
+def test_from_the_day_he_names(lh, env):  # noqa: F811
+    """「从 2031 年 5 月 6 日起可以给房东打电话了」：到那天才不用守，那天以前照旧。"""
+    _, mid = banned(lh)
+    reads(lh, may(1), bans=[(standing.FREED, 1)])
+    note = turn(lh, uid(), 1, "从 2031 年 5 月 6 日起可以给房东打电话了")
+    assert active(heads(env)) == [f"以后{CALL}（2031 年 5 月 6 日起不是了）"] and "那天以前照旧" in note, note
+
+
+def test_part_of_it_allowed_part_of_it_still_forbidden(lh, env):  # noqa: F811
+    """他说一样可以了、一样还不许：记着的那一条整条留着，没有哪一样就这么没了；请他把还不许的说全。他又说了一条不许的，两条都在，他说前一条不要了才去掉。"""
+    line = "以后别给房东和中介打电话"
+    conv, mid = banned(lh, line)
+    reads(lh, may(1), item(2), bans=[(standing.UNSURE, 1, 2)])
+    note = turn(lh, conv, 2, "可以给房东打电话了，别给中介打电话", remember=True, heard=[{**habit("别给中介打电话"), "replaces": mid}])
+    assert active(heads(env)) == [line] and "请他把现在还不许什么说全一遍" in note
+    lh.local.answers[STANDING] = all_his
+    note = turn(lh, conv, 3, "别给中介打电话", remember=True, heard=[{**habit("别给中介打电话"), "replaces": mid}])
+    assert active(heads(env)) == [line, "别给中介打电话"] and f"以前记着的「{line}」也还留着，他要去掉说一声就行" in note
+    reads(lh, item(1, kind=standing.GONE), bans=[(standing.FREED, 1)])
+    turn(lh, conv, 4, "房东和中介那条不要了", points=[{"target": mid, "action": "undo"}])
     assert active(heads(env)) == ["别给中介打电话"]
 
 
-def test_what_he_did_not_mention_stays_forbidden(lh, env):  # noqa: F811
-    """三样不许，他说一样可以了、一样还不许：第三样他没说，那一条留着。"""
-    conv, mid = banned(lh, "以后别给房东、中介和律师打电话")
-    turn(lh, conv, 2, "可以给房东打电话了", remember=True, heard=[{**habit("可以给房东打电话"), "replaces": mid}])
-    turn(lh, conv, 3, "别给中介打电话", remember=True, heard=[habit("别给中介打电话")])
-    assert active(heads(env)) == ["以后别给房东、中介和律师打电话", "别给中介打电话"]
+def test_a_new_ban_beside_it_is_kept(lh, env):  # noqa: F811
+    """「可以给房东打电话了，但以后别给中介打电话」：新的一条不许的当场记下，哪怕模型说那几段都在说记着的那一条。"""
+    conv, _ = banned(lh)
+    reads(lh, may(1), item(2), bans=[(standing.FREED, 1, 2)])
+    turn(lh, conv, 2, "可以给房东打电话了，但以后别给中介打电话", heard=[])
+    assert len(active(heads(env))) == 2 and any("中介" in x for x in active(heads(env)))
+
+
+@pytest.mark.parametrize("text", ["不用了，那条短信我自己写", "那条不用了，谢谢", "不用帮我记下，谢谢", "刚才那条不要了"])
+@pytest.mark.parametrize("means", [False, True])
+def test_that_one_is_read_with_what_was_just_said(lh, env, text, means):  # noqa: F811
+    """刚记下一条不许的，助手问要不要帮他写条短信，他说「那条不用了」：说的是哪一条，带着前面刚说过的问；说的是短信：不动。说的就是它：撤。"""
+    conv = uid()
+    reads(lh, item(1))
+    turn(lh, conv, 1, f"以后{CALL}", remember=True, heard=[habit(f"以后{CALL}")], answer="记下了。要不要我帮你写条短信给他？")
+    [mid] = heads(env)
+    n = 1 if text == "刚才那条不要了" else 2
+    reads(lh, *([item(*range(1, n + 1), kind=standing.GONE)] if means else [item(1, kind=standing.NEITHER)]), bans=[(standing.FREED, 1)] if means else [])
+    note = turn(lh, conv, 2, text, points=[{"target": mid, "action": "undo"}])
+    assert (heads(env)[mid]["status"] == "removed") == means, note
+    assert "助手：记下了。要不要我帮你写条短信给他？" in lh.local.asked(STANDING)[-1]
+
+
+def test_the_same_words_sent_again_after_a_broken_turn(lh, env):  # noqa: F811
+    """放开以后那一轮没答完，他原话又发了一遍：告诉他已经改了，不再问，也不记成别的。"""
+    c = lh.client()
+    conv, _ = say(lh, c, f"以后{CALL}", [habit(f"以后{CALL}")])
+    reads(lh, may(1), bans=[(standing.FREED, 1)])
+    lh.cloud.answers.append(httpx.Response(500, text="坏了"))
+    text = "可以给房东打电话了"
+    follow(c.send(conv, uid(), text))
+    assert active(heads(env)) == []
+    n = len(lh.local.asked(STANDING))
+    say(lh, c, text, [habit(text)], conv)
+    assert active(heads(env)) == [] and "刚才已经改了" in noted(env, conv) and len(lh.local.asked(STANDING)) == n, noted(env, conv)
+
+
+def test_the_real_entrance_asks_at_the_end_and_a_yes_frees_it(lh, env):  # noqa: F811
+    """真的入口走一遍：那一问由程序写在回答的末尾、记在那一轮上；他说对，那一条就不带进下一轮了。"""
+    c = lh.client()
+    conv, _ = say(lh, c, f"以后{CALL}", [habit(f"以后{CALL}")])
+    reads(lh, may(1), rest=[2], bans=[(standing.FREED, 1)])
+    say(lh, c, "可以给房东打电话了。今天好累", [], conv)
+    assert f"他：以后{CALL}\n助手：" in lh.local.asked(STANDING)[-1]
+    p = env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND payload->>'turn' = '2' AND payload->>'status' = 'done'")
+    assert p["answer"].endswith(f"\n\n{ASKED}") and p["ask"]["said"] == ASKED and ASKED not in p["answer_raw"]
+    say(lh, c, "对", [], conv)
+    assert active(heads(env)) == [] and f"撤销了记下的「以后{CALL}」" in noted(env, conv)
+    assert f"你不许我做的，不用守了（你的习惯）：以后{CALL}" in explain(c, conv, 3)["记住"]
+
+
+def test_every_reason_to_look_has_its_words():
+    """为什么看有没有要记的，写得出的每一样都有给他看的话。"""
+    assert {"plan", "words", "correct", *re.findall(r'self\.because = "(\w+)"', inspect.getsource(remember))} <= {*decisions.BECAUSE_REMEMBER}
 
 
 def test_two_bans_are_both_kept(lh, env):  # noqa: F811
@@ -181,11 +346,11 @@ def test_the_same_ban_in_other_words_is_one_line(lh, env):  # noqa: F811
 def test_a_ban_the_model_missed_is_kept(lh, env):  # noqa: F811
     """模型没摘的，照他的原话记；问着说的、说他自己的、离了前面看不出是什么的、有条件丢了的，不照抄。"""
     turn(lh, uid(), 1, f"今天好累。以后{CALL}，烦死了")
-    assert active(heads(env)) == [f"以后{CALL}"]
+    assert active(heads(env)) == [f"以后{CALL}，烦死了"]                                          # 不相干的那一段也留着：不知道它是不是例外
     for said, how in (("以后别给中介打电话好不好？", item(1, now=standing.ASKS)), ("我以后不要熬夜了", item(1, who=standing.OWN_LIFE)), ("以后别这样了", None), ("以后别忘了提醒我吃药", None)):
         lh.local.answers[STANDING] = {"items": [how], "rest": []} if how else None                       # 后两句不问
         turn(lh, uid(), 1, said)
-    assert active(heads(env)) == [f"以后{CALL}"]
+    assert active(heads(env)) == [f"以后{CALL}，烦死了"]
 
 
 def test_every_later_talk_is_told(lh, env):  # noqa: F811
@@ -209,7 +374,7 @@ def test_not_on_its_own_any_more(lh, env):  # noqa: F811
     lh.app.failed("x", "向量模型停了。", since=None, seen=set())
     assert len(proactive(env)) == 1 and lh.apns.got == []
     turn(lh, conv, 2, "可以主动找我了", heard=[])
-    assert heartbeat.limits(lh.app, lh.app.now().date()).daily == heartbeat.DAILY and active(heads(env)) == ["可以主动找我了"]
+    assert heartbeat.limits(lh.app, lh.app.now().date()).daily == heartbeat.DAILY and active(heads(env)) == []
 
 
 @pytest.mark.parametrize("found", [[fact("车停在 C4", "其他")], [habit("把车挪到 C4")]])
@@ -261,12 +426,6 @@ def test_told_when_it_happens_but_never_on_its_own(lh, env):  # noqa: F811
     assert [m["text"] for m in proactive(env, "heartbeat")] == ["房东回邮件了，周二来修。"]
 
 
-@pytest.mark.parametrize("said,ban", [("可以给我打电话了", "以后别打电话"), ("可以发给我了", "以后别发"), ("可以给我妈打电话了", "以后别打电话")])
-def test_letting_him_be_called_is_not_letting_anybody_be_called(said, ban):
-    """不许的那条比他放开的宽：不放开。"""
-    assert not rules.frees(said, ban)
-
-
 @pytest.mark.parametrize("a,b,one", [
     ("以后别给房东打电话", "不要再给房东打电话了", True), ("别给房东打电话", "千万别给房东打电话", True),
     ("以后别主动给房东打电话", "以后别给房东打电话", False), ("别都删了", "别删", False), ("以后别给我打电话", "以后别打电话", False), ("别给房东打电话", "可以给房东打电话", False)])
@@ -300,17 +459,12 @@ def test_what_others_say_is_not_his_order(lh, env, text, ans, found):  # noqa: F
     (f"{CALL}，要是漏水了就告诉我", item(1), CALL + "，要是漏水了就告诉我")])
 @pytest.mark.parametrize("found", [True, False])
 def test_a_condition_or_an_exception_stays_in_the_line(lh, env, text, ans, line, found):  # noqa: F811
-    """摘的那一步丢了条件、例外，或者什么都没摘：照他那一整句记，哪几个字是条件、是例外记在旁边。模型漏了一段的：没看准，不记，问他，他说对才照那一整句记。"""
+    """摘的那一步丢了条件、例外，或者什么都没摘：照他那一整句记，哪几个字是条件、是例外记在旁边。模型漏了一段的，也照整句记，是不许的，哪几个字是什么空着。"""
     reads(lh, ans)
     conv = uid()
-    note = turn(lh, conv, 1, text, remember=found, heard=[habit(text.split("，")[0])] if found else [])
-    if ans["on"] or ans["but"]:
-        [h] = heads(env).values()
-        assert h["line"] == line and h["terms"] == {"kind": "别做", "on": text.split("，")[1] if ans["on"] else None, "but": text.split("，")[1] if ans["but"] else None}
-        return
-    assert active(heads(env)) == [] and f"请问他：以后都照「{line}」办，对吗？" in note, note
-    turn(lh, conv, 2, "对", heard=[habit(CALL)])
-    assert active(heads(env)) == [line]
+    turn(lh, conv, 1, text, remember=found, heard=[habit(text.split("，")[0])] if found else [])
+    [h] = heads(env).values()
+    assert h["line"] == line and memory.banned(h) and h["terms"] == ({"kind": "别做", "on": text.split("，")[1] if ans["on"] else None, "but": text.split("，")[1] if ans["but"] else None} if ans["on"] or ans["but"] else None)
 
 
 @pytest.mark.parametrize("text,found,items,rest,want", [
@@ -351,56 +505,15 @@ def test_too_long_to_keep_is_said(lh, env):  # noqa: F811
     assert active(heads(env)) == ["反正以后别接他电话"] and "太长，没记。请他单独说一遍" in note, note
 
 
-NOT_LIFTED = [
-    ("中介刚才说，可以给房东打电话了", item(2, kind=standing.MAY, who=standing.OTHERS)), ("别人都觉得，可以给房东打电话了", item(2, kind=standing.MAY, who=standing.OTHERS)), ("可以给房东打电话了，是不是？", item(1, kind=standing.MAY, now=standing.ASKS)),
-    ("可以给房东打电话了，对吧？", item(1, kind=standing.MAY, now=standing.ASKS)), ("这次例外，可以给房东打电话了", item(2, kind=standing.MAY, long=standing.ONCE)), ("就这一次，可以给房东打电话了", item(2, kind=standing.MAY, long=standing.ONCE)),
-    ("可以给房东打电话了，就今天", item(1, kind=standing.MAY, long=standing.ONCE)), ("可以给房东打电话了，不，还是别打", item(1, kind=standing.MAY, now=standing.TAKEN_BACK)), ("可以给房东打电话了。算了，还是别打了", item(1, kind=standing.MAY, now=standing.TAKEN_BACK)),
-    ("等我签完字，可以给房东打电话了", item(2, on=[1], kind=standing.MAY)), ("除了周末，可以给房东打电话了", item(2, but=[1], kind=standing.MAY)), ("我没说过，可以给房东打电话了", item(2, kind=standing.MAY, now=standing.TAKEN_BACK)),
-    ("你别以为，可以给房东打电话了", item(2, kind=standing.MAY, now=standing.TAKEN_BACK)), ("可以给房东打电话了，行吗", item(1, kind=standing.MAY, now=standing.ASKS)), ("可以给房东打电话了，开玩笑的", item(1, kind=standing.MAY, now=standing.TAKEN_BACK))]
-
-
-@pytest.mark.parametrize("text,ans", NOT_LIFTED)
-@pytest.mark.parametrize("model", ["答对了", "答成是他说的", "什么都没答", "摘成了换掉它"])
-def test_a_ban_is_not_lifted_by_words_beside_it(lh, env, text, ans, model):  # noqa: F811
-    """旁边还有话的一句「可以……了」：看对了的不放开，看错了、漏了的也不放开；照他的字问他一句。别的对话里、定查什么说不用记，也一样。"""
-    conv, mid = banned(lh)
-    n = text.split("，").index(next(x for x in text.replace("。", "，").split("，") if x == "可以给房东打电话了")) + 1 if "。" not in text else 1
-    reads(lh, *([] if model == "什么都没答" else [ans] if model != "答成是他说的" else [item(n, kind=standing.MAY)]))
-    note = turn(lh, conv if len(text) % 2 else uid(), 2, text, remember=model == "摘成了换掉它", heard=[{**habit("可以给房东打电话"), "replaces": mid}] if model == "摘成了换掉它" else [])
-    assert heads(env)[mid]["status"] == "active" and "可以给房东打电话了」，以后都这样，对吗？" in note, note
-
-
-@pytest.mark.parametrize("text,ans", [("可以给房东打电话了。对了，今天好累", item(1, kind=standing.MAY)), ("今天好累。可以给房东打电话了", item(2, kind=standing.MAY))])
-def test_a_ban_is_lifted_when_the_sentence_says_only_that(lh, env, text, ans):  # noqa: F811
-    """那一整句只说了可以了，别的几句说的是别的事：看过了是他的意思、现在就算、以后都这样，才放开。这一问没有答成：什么都不动，说没能检查。"""
-    _, mid = banned(lh)
-    lh.local.answers[STANDING] = httpx.Response(400, text="unknown parameter")
-    assert turn(lh, uid(), 1, text) == NOT_CHECKED and heads(env)[mid]["status"] == "active"
-    reads(lh, ans, rest={1, 2, 3} - {*ans["what"]} if "对了" in text else [1])
-    turn(lh, uid(), 1, text)
-    assert heads(env)[mid]["status"] == "replaced" and active(heads(env)) == ["可以给房东打电话了"]
-
-
-@pytest.mark.parametrize("answer,want", [
-    ("「可以给房东打电话了」，以后都这样，对吗？", True), ("好的，漏水的事我记下了。「可以给房东打电话了」，以后都这样，对吗？", True), ("那我以后就给房东打电话，对吗？", False), ("要不要我帮你约水管工？", False),
-    ("「可以给房东打电话了」，以后都这样，对吗？要不要我现在就打？", False), ("好的。", False), (None, False)])
-def test_a_bare_yes_answers_only_that_question(lh, env, answer, want):  # noqa: F811
-    """他一声「对」：上一轮的回答里照原话问了那一句、没问别的，才放开；问的是别的、问了两件、没问，都不放开。"""
-    conv, mid = banned(lh)
-    reads(lh, item(2, kind=standing.MAY, who=standing.OTHERS), rest=[1])
-    turn(lh, conv, 2, "中介刚才说，可以给房东打电话了", answer=answer)
-    note = turn(lh, conv, 3, "对")
-    assert active(heads(env)) == (["可以给房东打电话了"] if want else [f"以后{CALL}"]) and ("还照旧" in note) != want, note
-
-
 def test_the_same_permission_said_again(lh, env):  # noqa: F811
-    """「可以给房东打电话了」早就记着，后来又不许了：再说一遍，放开后来不许的那一条，不当成早就知道的。"""
+    """放开过，后来又不许了：再说一遍，放开后来不许的那一条。"""
     conv, _ = banned(lh)
+    lh.local.answers[STANDING] = all_his
     turn(lh, conv, 2, "可以给房东打电话了")
     turn(lh, conv, 3, "以后别给房东打电话了", remember=True, heard=[habit("以后别给房东打电话了")])
-    assert sorted(active(heads(env))) == ["以后别给房东打电话了", "可以给房东打电话了"]
+    assert active(heads(env)) == ["以后别给房东打电话了"]
     turn(lh, conv, 4, "可以给房东打电话了")
-    assert active(heads(env)) == ["可以给房东打电话了"]
+    assert active(heads(env)) == []
 
 
 def test_a_ban_with_an_exception_does_not_loosen_the_earlier_one(lh, env):  # noqa: F811
@@ -411,39 +524,62 @@ def test_a_ban_with_an_exception_does_not_loosen_the_earlier_one(lh, env):  # no
     assert active(heads(env)) == [f"以后{CALL}", f"{CALL}，除非漏水"] and f"以前记着的「以后{CALL}」也还留着，他要去掉说一声就行" in note
 
 
-def test_an_order_not_understood_is_asked_about(lh, env):  # noqa: F811
-    """没看准是谁的意思：不记，问他；他说对才记，说了条件的连着条件记。"""
+@pytest.mark.parametrize("second,kept_", [("对", ["以后别接他电话"]), ("以后都这样", ["以后别接他电话"]), ("对，除了周末", []), ("要是下雨就提醒我收衣服", ["要是下雨就提醒我收衣服"]), ("要是下雨就把车挪到 C4", ["要是下雨就把车挪到 C4"]),
+                                          ("以后邮件都用英文回", ["以后邮件都用英文回"]), ("今天好累", [])])
+def test_an_order_not_understood_is_asked_about(lh, env, second, kept_):  # noqa: F811
+    """没看准是谁的意思：不记，程序在回答的末尾问他；他整句说对才记。他说的是别的：是新的一句，问过的那几个字不跟着它，也不当成他答应了。"""
     conv = uid()
     reads(lh, item(2, who=standing.UNCLEAR), rest=[1])
-    note = turn(lh, conv, 1, "唉，以后别接他电话")
-    assert active(heads(env)) == [] and "请问他：以后都照「" in note and kept(env)["open"]
-    reads(lh, item(1, but=[3]), rest=[2])
-    turn(lh, conv, 2, "对，除了周末")
-    assert active(heads(env)) == ["以后别接他电话，除了周末"]
+    note = turn(lh, conv, 1, "唉。以后别接他电话")
+    assert active(heads(env)) == [] and "以后都照「以后别接他电话」办，对吗？" in note and kept(env)["open"], note
+    reads(lh, item(1, on=[1], kind=standing.TELL if "提醒我" in second else standing.DO))
+    new = kept_ == [second]
+    turn(lh, conv, 2, second, remember=new, heard=[habit(second)] if new else [])
+    assert active(heads(env)) == kept_
 
 
-def test_a_marked_piece_left_out_is_asked_about(lh, env):  # noqa: F811
-    """标出来要它说清楚的一段，它说不相干：没看准，不记，照那一整句问他。"""
-    reads(lh, item(1), rest=[2])
+def test_one_question_a_turn(lh, env):  # noqa: F811
+    """一轮里要问他两处是不是的：程序只问一处，另一处请他单独说一遍；一声「对」只答问了的那一处。"""
     conv = uid()
-    assert "请问他：以后都照「以后别给我发语音了，要是急就打电话」办，对吗？" in turn(lh, conv, 1, "以后别给我发语音了，要是急就打电话") and active(heads(env)) == []
+    reads(lh, item(1, who=standing.UNCLEAR), item(2, who=standing.UNCLEAR))
+    note = turn(lh, conv, 1, "以后别接他电话。以后别回他邮件")
+    assert note.count("对吗？") == 1 and "没看准是不是要你以后都照办。请他单独说一遍。" in note and len(kept(env)["open"]) == 1, note
     turn(lh, conv, 2, "对")
-    assert active(heads(env)) == ["以后别给我发语音了，要是急就打电话"]
+    assert active(heads(env)) == ["以后别接他电话"]
+
+
+@pytest.mark.parametrize("text,ans", [("以后别给我发语音了，要是急就打电话", item(1)), ("以后别给房东打电话，漏水可以", item(1)), ("以后别给房东打电话，急事可以", item(1))])
+def test_a_piece_it_left_out_stays_in_the_line(lh, env, text, ans):  # noqa: F811
+    """同一整句里的一段，模型说不相干：不知道它是不是例外，跟着那一条记下，还是不许的。"""
+    reads(lh, ans, rest=[2])
+    turn(lh, uid(), 1, text)
+    [h] = heads(env).values()
+    assert h["line"] == text and memory.banned(h)
 
 
 def test_a_ban_put_together_with_what_to_tell_him(lh, env):  # noqa: F811
-    """要告诉他的和不许做的说在一句里，模型看成了一件要告诉他的：不许的那一段不能就这么没了，照整句问他；他说对，记下的是不许的，换不掉。看成两件的，各记一条。"""
+    """要告诉他的和不许做的说在一句里，模型看成了一件要告诉他的，或者把不许的那一段说成不相干：照整句记，是不许的，不当成到时候告诉他。看成两件的，各记一条。"""
     text = "要是漏水了就告诉我，以后别自己找人修"
-    reads(lh, item(1, 2, on=[1], kind=standing.TELL))
-    conv = uid()
-    assert f"请问他：以后都照「{text}」办，对吗？" in turn(lh, conv, 1, text) and active(heads(env)) == []
-    turn(lh, conv, 2, "对")
-    [h] = [h for h in heads(env).values() if h["status"] == "active"]
-    assert h["line"] == text and memory.banned(h)
-    forget(lh)
+    for ans, rest in ((item(1, 2, on=[1], kind=standing.TELL), []), (item(1, on=[1], kind=standing.TELL), [2])):
+        reads(lh, ans, rest=rest)
+        turn(lh, uid(), 1, text)
+        [h] = [h for h in heads(env).values() if h["status"] == "active"]
+        assert h["line"] == text and memory.banned(h) and not memory.watches(h)
+        forget(lh)
     reads(lh, item(1, on=[1], kind=standing.TELL), item(2))
     turn(lh, uid(), 1, text)
     assert {(h["line"], memory.banned(h)) for h in heads(env).values() if h["status"] == "active"} == {("要是漏水了就告诉我", False), ("以后别自己找人修", True)}
+
+
+@pytest.mark.parametrize("ans,rest", [(item(2, on=[2], kind=standing.TELL), [1]), (item(1, 2, on=[2], kind=standing.TELL), []), (item(2, on=[2], kind=standing.TELL), [])])
+def test_a_ban_he_wrote_by_hand_stays_a_ban(lh, env, ans, rest):  # noqa: F811
+    """他亲手写的一条里又有不许的、又有要告诉他的，模型漏了不许的那一段、并成了一件：还是不许的，跟他说没看准要不要告诉他。"""
+    reads(lh, ans, rest=rest)
+    lh.app.memory_files().habits.write_text("- 以后别自己找人修，要是漏水了就告诉我\n", encoding="utf-8")
+    lh.app.sync_memory()
+    lh.app.fill_memory()
+    [h] = [h for h in heads(env).values() if h["status"] == "active"]
+    assert memory.banned(h) and h["terms"] == standing.NO_TERMS and any("没看准是不是要我到时候告诉你" in m["text"] for m in proactive(env, "job_failed"))
 
 
 @pytest.mark.parametrize("line,ans,seen", [
@@ -476,19 +612,6 @@ def test_no_thanks_does_not_take_a_ban_away(lh, env, text, points):  # noqa: F81
     assert heads(env)[mid]["status"] == "active" and "要不要撤销" not in (kept(env) or {}).get("local_note", "")
     turn(lh, conv, 3, "对")
     assert heads(env)[mid]["status"] == "active"
-
-
-def test_a_ban_goes_when_he_says_which(lh, env):  # noqa: F811
-    """指着说「那条」、上一轮正好只说着它：撤。只说到那件事、没说是记着的那条：问他，回答里照着问了、他说对，才撤。"""
-    conv, mid = banned(lh)
-    turn(lh, conv, 2, "刚才那条不要了", points=[{"target": mid, "action": "undo"}])
-    assert heads(env)[mid]["status"] == "removed"
-    for answer, gone in ((f"要不要撤销「以后{CALL}」？", True), ("要不要我帮你约水管工？", False)):
-        conv, mid = banned(lh)
-        note = turn(lh, conv, 2, "给房东打电话的事取消吧", points=[{"target": mid, "action": "undo"}], answer=answer)
-        assert heads(env)[mid]["status"] == "active" and "要不要撤销" in note, note
-        note = turn(lh, conv, 3, "对")
-        assert (heads(env)[mid]["status"] == "removed") == gone, note
 
 
 @pytest.mark.parametrize("how,was", [("变了", True), ("记错了", False), ("看不出", False)])

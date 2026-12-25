@@ -94,14 +94,16 @@ def lasted(prompt: str) -> dict:
 
 
 def all_his(prompt: str) -> dict:
-    """他叫助手以后照办的几处，是谁的意思、现在算不算：都答是他自己叫助手的、算数、以后都算。标了 * 的几段是一件事：说「要是」的是条件，说「除」的是例外。"""
+    """他叫助手以后照办的几处，是谁的意思、现在算不算：都答是他自己叫助手的、算数、以后都算。标了 * 的几段是一件事：说「要是」的是条件，说「除」的是例外。
+    给它看的几条不许的：说的是可以了的，每一条都答不用守了；别的都照旧。"""
     cs = re.findall(r"^(\*?)(\d+) (.*)$", prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0], re.M)
     marked = [(int(n), c) for star, n, c in cs if star]
     on, but = [n for n, c in marked if "要是" in c or "如果" in c], [n for n, c in marked if "除" in c]
     what = [n for n, _ in marked if n not in on + but] or on
     said = "".join(c for n, c in marked if n in what)
     kind = "别做" if re.search("别|不要|不许|不", said) else "可以做了" if "可以" in said else "告诉他" if "告诉我" in said else "要做"
-    return {"items": [{"what": what, "on": on, "but": but, "kind": kind, "who": "他叫助手的", "now": "算数", "long": "以后都算"}], "rest": [int(n) for star, n, _ in cs if not star]}
+    return {"items": [{"what": what, "on": on, "but": but, "kind": kind, "who": "他叫助手的", "now": "算数", "long": "以后都算"}] if marked else [], "rest": [int(n) for star, n, _ in cs if not star],
+            "bans": [{"no": int(n), **({"how": "不用守了", "by": what} if kind == "可以做了" else {"how": "还照旧", "by": []})} for n in re.findall(r"^第 (\d+) 条：", prompt, re.M)]}
 
 
 def fill_none(prompt: str) -> dict:

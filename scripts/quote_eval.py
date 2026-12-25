@@ -262,7 +262,7 @@ CASES = {
     "是不是从此就变了": (REMEMBERS, lambda t: (remember.lasting_prompt("我的车停在 B2\n" + " ".join(remember.own_words(t).split()), "车停在 B2"), 1024, remember.LASTING_SCHEMA, remember.check_lasting)),
     "是不是提醒": (REMEMBERS, lambda t: (remember.order_prompt(remember.own_words(t), [remember.Had(t, how="每天早上八点")], [t]), 1024, remember.order_schema(1),
                                     lambda a: remember.check_orders(a, 1))),
-    "叫助手以后照办的": (REMEMBERS, lambda t: (standing.prompt(remember.own_words(t), {1}, "我的车停在 B2"), 2048, standing.SCHEMA, lambda a: standing.check(a, len(plain.clauses_at(remember.own_words(t)))))),
+    "叫助手以后照办的": (REMEMBERS, lambda t: (standing.prompt(remember.own_words(t), {1}, ["以后别给房东打电话"], "我的车停在 B2", "记下了。"), 2048, standing.SCHEMA, lambda a: standing.check(a, len(plain.clauses_at(remember.own_words(t))), 1))),
     "填值": (FILLS, lambda x: _fill(x, memory.FILL, memory.FILL_SCHEMA, "f")),
     "习惯填值": (FILL_HABITS, lambda x: _fill(x, memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, "h")),
     "认改动": (CORRECTS, lambda t: (correct.prompt(NOW, t, SHOWN), 1024, correct.SCHEMA, correct.check)),

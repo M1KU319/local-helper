@@ -25,7 +25,7 @@ from local_helper.secretary import FACT, HABIT, INBOX, MESSAGE, REMINDER, SERVER
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
-from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, candidates, check_scan
+from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, Noted, candidates, check_scan
 from local_helper.projections import request_replay
 from local_helper.pseudonym import SECRET, Codebook, Dictionary, Pseudonymizer, key
 from local_helper.vision import BadAnswer, ModelUnavailable, Vision, schema
@@ -509,6 +509,22 @@ def test_the_sentences_copied_from_an_erased_reminder_go_too():
     assert [x["ask"] for x in kept["points"]] == ["买什么", "几点"] and kept["local_note"] == "建了提醒「买鸡蛋」" and kept["answer"] == "周四"
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_the_question_of_the_program_is_the_end_of_the_answer(env, tmp_path, on):
+    """入口要问他的一句，程序接在回答末尾，云端答、本机答都一样，记在那一轮的 ask；它问的那件事彻底删了：从回答里去掉，别的不动。"""
+    local, cloud = fakes(env, tmp_path)
+    local.prepare = {"materials": [], "question": "你好", "entities": []}
+    gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud if on else None, env.http.app.state.settings, "x")
+    cloud.answers.append(["好的。"])
+    asked = "以后都照「以后别接他电话」办，对吗？"
+    out = list(gw.ask("c1", 1, "你好", note=lambda: Noted("没记", set(), {"said": asked})))
+    p = versions(env, "c1/1")[-1]
+    assert p["answer"] == p["answer"].removesuffix(asked) + asked and "".join(x["text"] for x in out if x["type"] == "delta").endswith("\n\n" + asked)
+    assert p["ask"]["said"] == asked and p["ask"]["t_ms"] and p["answered_by"] == ("cloud" if on else "local")
+    (kept,) = gateway.scrub([p], {1}, set(), {"h1": {"以后别接他电话"}})
+    assert "别接他电话" not in kept["answer"] + (kept.get("local_answer") or "") and kept["ask"] is None and kept["answer"] == p["answer"].removesuffix("\n\n" + asked)
+
+
 def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path, monkeypatch):
     """他自己的话里贴着「本机备注（……）：」那一行和像备注的几行：擦的是程序写的那一段（在最后，几行记在 note_lines 里），他的话不动；
     后面一轮抄着的历史里也是。（那一行里的字像是说「只在这台电脑上」，会留在本机；这里要它发出去，不认。）"""
@@ -519,7 +535,7 @@ def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path, monkey
     gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x")
     for turn, wrote in ((1, "改了提醒「看牙」\n建了提醒「买鸡蛋」"), (2, None), (3, "建了提醒「看牙」")):
         cloud.answers.append(["好的。"])
-        list(gw.ask("c1", turn, said, note=lambda wrote=wrote: (wrote, set())))
+        list(gw.ask("c1", turn, said, note=lambda wrote=wrote: Noted(wrote)))
     rows = [versions(env, f"c1/{n}")[-1] for n in (1, 2, 3)]
     assert "看牙" in json.dumps(rows[1]["outgoing"], ensure_ascii=False)                          # 历史里抄着
     out = gateway.scrub(rows, {1, 3}, {"看牙"})
@@ -541,7 +557,7 @@ def test_deleting_a_listed_password_keeps_the_lines_of_the_note(env, tmp_path):
     for turn, scan in ((1, {"names": []}), (2, listed)):
         local.scan = scan
         cloud.answers.append(["好的。"])
-        list(gw.ask("c1", turn, "大门那句是什么", note=lambda: (note, set())))
+        list(gw.ask("c1", turn, "大门那句是什么", note=lambda: Noted(note)))
     rows = [versions(env, f"c1/{n}")[-1] for n in (1, 2)]
     asked = [m["content"] for m in rows[1]["outgoing"]["messages"] if m["role"] == "user"]
     left = f"建了提醒「看牙」\n大门那句 {SECRET}\n后门那句 {SECRET}\n{SECRET} 别忘了\n建了提醒「买鸡蛋」"
