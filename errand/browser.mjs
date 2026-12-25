@@ -50,10 +50,12 @@ const CLICK = ['button', 'link', 'tab', 'menuitem'];
 // PASS 名字里写着密码的；NOT_PASS 说的是密码提示、邮政编码（PIN code）的不是
 const PASS = /密码|口令|password|passwd|passcode|\bPIN\b/i, NOT_PASS = /提示|问题|邮编|邮政|hint|question|reminder|postal|\bzip\b/i;
 const ONCE = /验证码|校验码|动态码|captcha|verification code|one.?time.?(code|password)|\bOTP\b/i;
-const BANK = /银行卡|信用卡|储蓄卡|借记卡|安全码|持卡人|银行账[号户]|\bIBAN\b|sort code|credit card|debit card|name on card|cardholder|\bCV[VC]2?\b/i;
-// 光写着「卡号」的当银行卡，前面写着 NOT_BANK 的不是（就诊卡号；和 gate.py 的那一份一个字不差，测试里比）；Account number 要这一页的格子、大标题里还说着银行（NEAR_BANK）才是，电表、会员也有
-const CARD = /卡号|card ?(?:number|no)\b/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
-const NOT_BANK = /(?:居留|会员|贵宾|医保|社保|学生|校园|就诊|诊疗|图书|借书|借阅|读者|交通|公交|地铁|员工|工作|\b(?:BRP|residence|identity|ID|member(?:ship)?|library|student|staff|travel))\s?$/i;
+// 银行卡的格子要有凭据才算：认漏了，按付款的时候照样弹框问；认错了，那一格永远填不上。自己写着的（BANK）算；写着「卡号」这些的（CARD）看前面紧挨着的是哪种卡：银行、信用、Visa（ISSUER）是，
+// 没说哪种的（UNSAID：「请输入卡号」「安全码」「持卡人」）要同一张表单里还有别的凭据（PROOF），别的哪种都不是（就诊卡号、Gift card number、护照有效期）。Account number 要这一页还说着银行（NEAR_BANK），电表、会员也有
+const BANK = /银行卡|信用卡|储蓄卡|借记卡|银行账[号户]|\bIBAN\b|sort code|credit card|debit card|\bCV[VC]2?\b/i;
+const CARD = /卡号|card ?(?:number|no)\b|安全码|有效期|持卡人|card ?holder|name on card/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
+const ISSUER = /(?:银行|信用|借记|储蓄|付款|支付|credit|debit|bank|payment|visa|master ?card|amex|american express)\s*卡?$/i, UNSAID = /(?:^|[^\p{L}\p{N}]|[入写的您你我新整]|(?<![a-z])(?:your|the|my|enter|full|new|this))$/iu;
+const PROOF = /\bCV[VC]2?\b|有效期|持卡人|card ?holder|银行|\bIBAN\b|sort code|付款|支付|payment/i;
 const DATES = { date: '日期，写成 2027-03-01', month: '月份，写成 2027-03', time: '时间，写成 14:30', week: '周，写成 2027-W09', 'datetime-local': '写成 2027-03-01T14:30' };
 
 const CONTROL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
@@ -365,17 +367,20 @@ const each = async (ref, fn) => { const [h] = await at(ref).elementHandles(); if
 const real = (d) => d.type === 'password' || d.dots || /password/.test(d.autocomplete);
 // 这一格是什么：值要盖着的。密码 真的密码格；像密码 平常的格子，名字里写着密码（路由器的 Wi-Fi 密码），或者原来是密码格、点了「显示密码」（hid）：fill、password 都能填。
 // 标题、name 里才写着密码的不算（「找回密码」那一页的邮箱）。says 名字、标题、name；near 这一页的格子、大标题写着什么
-function guarding(d, label, name, says, hid, near) {
+function guarding(d, label, name, says, hid, near, mates) {
   if (hid || real(d)) return hid && !real(d) ? '像密码' : '密码';
   if (d.autocomplete === 'one-time-code') return '验证码';
   if (d.autocomplete.startsWith('cc-')) return '银行卡';
   if (PASS.test(`${label} ${name}`) && !NOT_PASS.test(says)) return '像密码';
   if (ONCE.test(says)) return '验证码';
-  const cards = [`${label} ${name}`, says].map((s) => [...s.matchAll(CARD)].map((m) => NOT_BANK.test(s.slice(0, m.index).replace(/卡[\s:：]*$/, '')))).find((x) => x.length) ?? [];      // 名字里写了哪种卡的照名字，没写的看标题、name
-  return BANK.test(says) || cards.includes(false) || (ACCOUNT.test(says) && NEAR_BANK.test(near)) ? '银行卡' : null;
+  if (BANK.test(says) || (ACCOUNT.test(says) && NEAR_BANK.test(near))) return '银行卡';
+  const terms = [label, name, d.name].flatMap((x) => [...x.matchAll(CARD)].map((m) => [m[0], x.slice(0, m.index).trimEnd()])), of = /^(.*?)\s*(?:卡|\bcards?\b)/i.exec(d.group)?.[1];      // of：这一组写着是哪种卡的
+  if (terms.some(([, x]) => ISSUER.test(x))) return '银行卡';
+  if (!terms.length || [...terms.map(([, x]) => x), of ?? ''].some((x) => !UNSAID.test(x) && !ISSUER.test(x))) return null;
+  return PROOF.test(mates().replaceAll(terms[0][0], '')) ? '银行卡' : null;      // 有效期自、有效期至，不互相作证
 }
 // 一行快照里的东西 → 关卡要看的样子。words 是 nearby 的几句
-function item(role, name, d, words = [], hid = false, about = '') {
+function item(role, name, d, words = [], hid = false, about = '', mates = () => '') {
   const pick = role === 'radio' || CHOICE.includes(role), fills = INPUT.includes(role), plain = !fills && !pick && !CLICK.includes(role);
   const label = bare(role === 'radio' ? d.group || d.cell || d.name : CHOICE.includes(role) ? state.opened?.label ?? '' : plain ? whole(name || d.own, 200) : name || d.label || d.name);
   const near = d.to && d.to.length <= ADDRESS;                      // 地址太长的，不当真链接
@@ -383,7 +388,7 @@ function item(role, name, d, words = [], hid = false, about = '') {
     value: role === 'radio' && d.value ? bare(name || d.own || d.text) : d.value || (fills && d.autofilled ? '（Chrome 填好的）' : ''), required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.cell : ''),
     sig: JSON.stringify(hidden(mark(d, fills, words))), readonly: d.readonly, veiled: d.veiled, unseen: d.unseen, some: star.test(d.group), options: d.options, text: [...new Set([plain ? whole(name, 200) : name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), row: d.row, icon: d.icon, code: d.code, form: d.form, href: near ? d.href : null, to: near ? d.to : null, summary: d.summary, sends: d.sends, list: d.list, opens: d.opens, words, box: d.box, autofilled: d.autofilled, ...(plain && { plain }) };
   const says = [label, d.group, d.name, name].join(' '), cell = !/^(checkbox|radio|switch)$/.test(role) && !/^(checkbox|radio|file|button|submit|image|reset)$/.test(d.type) && (fills || /^(input|textarea)$/.test(d.tag));      // 选「信用卡」的单选不是卡号；格子外面的 label 也带着它的值，一样盖
-  i.secret = cell || real(d) ? guarding(d, label, name, says, hid, about) : null;
+  i.secret = cell || real(d) ? guarding(d, label, name, says, hid, about, mates) : null;
   i.pass = /密码/.test(i.secret) || (cell && !i.secret && d.type !== 'email' && PASS.test(says) && !NOT_PASS.test(says));      // password 能填的
   if (i.secret) i.value = i.value && '（已填）';
   return i;

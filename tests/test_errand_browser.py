@@ -409,23 +409,34 @@ def test_a_click_the_gate_took_as_a_fill(tool: Tool) -> None:
     assert {(f["label"], f["value"]) for f in tool.state["filled"]} >= {("寄到", "公司")} and "click" not in Site.asked
 
 
-CARDS = [("就诊卡号", "", None), ("就诊卡卡号", "", None), ("会员卡号", "", None), ("居留卡号", "", None), ("Library card number", "", None), ("Account number", "", None), ("卡号", "", "银行卡"), ("银行卡号", "", "银行卡"), ("Card number", "", "银行卡"),
-         ("Account number", "<label>Sort code <input></label>", "银行卡"), ("Account number", "<h2>Your bank details</h2>", "银行卡"), ("有效期", "<fieldset><legend>信用卡</legend>", "银行卡"), ("就诊卡号", "<fieldset><legend>就诊人</legend>", None)]
+OTHER = ["就诊卡号", "就诊卡卡号", "会员卡号", "居留卡号", "加油卡号", "电话卡号", "老年卡号", "健康卡号", "门禁卡号", "购物卡号", "护照有效期", "Library card number", "Loyalty card number", "Gift card number", "NHS card number", "Health card number", "Green card number", "Insurance card number", "SIM card number"]
+PAY = "<label>CVV <input name=cvv></label>"
+
+
+@pytest.mark.parametrize("more", ["", PAY])
+def test_a_card_that_is_no_bank_card(tool: Tool, more: str) -> None:
+    """写着是别的哪种卡的，不是银行卡，照常填；同一张表单里还有付款的格子也一样。选「信用卡支付」的单选也不是。"""
+    visit(tool, "<h1>资料</h1><form>" + "".join(f"<label>{x} <input></label>" for x in OTHER) + more + "<label><input type=radio name=how>信用卡支付</label></form>")
+    assert [tool.state["items"][tool.ref(f'textbox "{x}"')]["secret"] for x in OTHER] == [None] * len(OTHER) and tool.state["items"][tool.ref('radio "信用卡支付')]["secret"] is None
+
+
+CARDS = [("银行卡号", "", "银行卡"), ("信用卡卡号", "", "银行卡"), ("付款卡号", "", "银行卡"), ("Visa card number", "", "银行卡"), ("Debit card number", "", "银行卡"), ("CVV", "", "银行卡"),
+         *[(x, more, "银行卡" if more else None) for x in ("卡号", "请输入卡号", "您的卡号", "Card number", "Your card number", "安全码", "有效期", "持卡人") for more in ("", PAY)], ("卡号", "<button>支付 ¥20</button>", "银行卡"), ("安全码（见图）", "", None), ("有效期", "<label>有效期至 <input></label>", None),
+         ("卡号", "</form><form>" + PAY, None), ("卡号", "<label>就诊人 <input></label>", None), ("有效期", "<fieldset><legend>信用卡</legend>", "银行卡"), ("卡号", PAY + "<fieldset><legend>会员卡</legend>", None),
+         ("Account number", "", None), ("Account number", "<label>Sort code <input></label>", "银行卡"), ("Account number", "<h2>Your bank details</h2>", "银行卡")]
 
 
 @pytest.mark.parametrize("label,more,secret", CARDS)
 def test_which_card_it_is(tool: Tool, label: str, more: str, secret: str | None) -> None:
-    """就诊卡、会员卡、图书证的卡号，电表的 Account number，不是银行卡：照常填。选「信用卡支付」的单选也不是。"""
-    visit(tool, f"<h1>资料</h1>{more}<label>{label} <input name={'c1' if label in ('Account number', '有效期') else 'cardNumber'}></label><label><input type=radio name=how>信用卡支付</label>")
-    assert tool.state["items"][tool.ref(f'textbox "{label}')]["secret"] == secret and tool.state["items"][tool.ref('radio "信用卡支付')]["secret"] is None
-    bad, text = tool.do("fill", {"ref": tool.ref(f'textbox "{label}'), "value": "0088123456", "basis": "said", "source": "0088123456"})
-    assert not bad and "0088123456" in text
+    """没说是哪种卡的「卡号」「安全码」「有效期」：同一张表单里还有别的凭据（CVV、持卡人、付款的按钮）才是银行卡。电表的 Account number 不是。"""
+    visit(tool, f"<h1>资料</h1><form>{more}<label>{label} <input name=c1></label></form>" if "</form>" not in more else f"<h1>资料</h1><form><label>{label} <input name=c1></label>{more}</form>")
+    assert tool.state["items"][tool.ref(f'textbox "{label}"')]["secret"] == secret
 
 
-def test_the_two_lists_of_cards_are_one() -> None:
-    """「卡号」前面写着什么的不是银行卡：browser.mjs 认格子，gate.py 认他的话，两份名单一个字不差。"""
-    here, there = re.search(r"const NOT_BANK = /(.*)/i;", (ERRAND / "browser.mjs").read_text()), re.search(r'NOT_BANK = re\.compile\(r"(.*?)", re\.I\)', (ERRAND / "gate.py").read_text())
-    assert here[1] == there[1]
+def test_a_card_cell_the_browser_knows(tool: Tool) -> None:
+    """autocomplete 写着 cc- 的一定是；代码里的名字写着是哪种卡的照它。"""
+    visit(tool, f"<h1>资料</h1><form><label>号码 <input autocomplete=cc-number></label><label>卡号 <input name=loyaltyCardNumber></label>{PAY}</form><form><label>号码二 <input name=creditCardNumber></label></form>")
+    assert [tool.state["items"][tool.ref(f'textbox "{x}"')]["secret"] for x in ("号码", "卡号", "号码二")] == ["银行卡", None, "银行卡"]
 
 
 def test_a_native_choice_is_not_opened(tool: Tool) -> None:
@@ -985,16 +996,16 @@ def test_a_list_that_opens_while_typing(tool: Tool) -> None:
 
 
 def test_codes_and_cards_stay_out(tool: Tool) -> None:
-    """密码、验证码、卡号格里的值不进页面的字、state.json、回话；连着值拼出来的那一行的名字也不留。密码格、上传的格子不用 fill。"""
-    visit(tool, "<h1>登录</h1><table><tr><td>邮箱</td><td><input aria-label=邮箱 value=lu@example.com></td><td><input type=password aria-label=密码 value=Hx-93-secret></td><td><input aria-label=卡号 value=4000123412341234></td><td><input aria-label=验证码></td></tr></table><button onclick=\"document.querySelector('[type=password]').type = 'text'\">显示密码</button><input type=file aria-label=头像>")
+    """密码、验证码、卡号格里的值不进页面的字、state.json、回话；连着值拼出来的那一行的名字也不留；密码点了「显示」变成平常的格子，也还盖着。密码格、上传的格子不用 fill。"""
+    visit(tool, "<h1>登录</h1><table><tr><td>邮箱</td><td><input aria-label=邮箱 value=lu@example.com></td><td><input type=password aria-label=密码 value=Hx-93-secret></td><td><input aria-label=银行卡号 value=4000123412341234></td><td><input aria-label=验证码></td></tr></table><button onclick=\"document.querySelector('[type=password]').type = 'text'\">显示密码</button><input type=file aria-label=头像>")
     bad, text = tool.fill('textbox "验证码', "482913")
     assert not bad and [f["read"] for f in tool.state["filled"]] == ["（已填）"], text
-    tool.click('button "显示密码')
-    everything = tool.shown + (tool.d / "state.json").read_text() + tool.do("look")[1]
-    assert "lu@example.com" in tool.shown and not any(x in everything for x in ("Hx-93-secret", "4000123412341234", "密码 Hx"))
     for what, use in (("密码，用 password 填", "password"), ("上传文件，用 upload", "upload")):
         bad, text = tool.fill(re.escape(what), "abc")
         assert bad and text.startswith("没做：") and use in text and tool.marks() == {"t"}, text
+    tool.click('button "显示密码')
+    everything = tool.shown + (tool.d / "state.json").read_text() + tool.do("look")[1]
+    assert "[像密码，值不写出来" in tool.shown and "lu@example.com" in tool.shown and not any(x in everything for x in ("Hx-93-secret", "4000123412341234", "密码 Hx"))
 
 
 # ───────────── 长的网页 ─────────────
