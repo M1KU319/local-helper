@@ -1721,7 +1721,7 @@ class Hear:
         · 要换掉记着的一条的，换以前单独问一次（_swap）：是他说的意思、是同一样、旧的不对了，才换（swaps；他明说旧的那条不对的，只看是不是他说的意思）。说该换的，再问一次是不是
           从此就变了（_lasting；他明说不对的不问）：只这一次的、看不出的，都不动，问他要不要改成这一句。是他说的意思、
           别的差一样：另记一条，旧的不动。他没说得这么定的（写过头了）：旧的不动，新的不记，说一声（说的是另外一件的，不提旧的）。不是他说的意思：都不动，问他要不要改成这一句。
-          没说换掉哪一条、说的就是记着的一条的（near），也问：三样都说该换、正好只有一条这样的，照换；不是的，只看这一件记不记。
+          没说换掉哪一条、说的就是记着的一条的（near），也问，只看这一件记不记，旧的不动；他搬了家、换了工作，记着的是住在哪、在哪上班（_shifted），三样都说该换、正好只有一条这样的，照换。
         · 他不许做的一条习惯（rules.bans），模型说换掉它不算数：他自己清清楚楚说那一样可以了的（_lifted）才换；说了可以了、没说全的，都不动，问他是不是整条不要了；他自己没说可以了的，
           不动，也不问是不是，告诉他要放开就说那一条不要了（随口一声「好」放不开它）。又说了一条不许的，另记一条，以前那条也还在。
         · 不许在哪几个钟点找他的一条习惯（rules.forbids），模型说换掉它不算数：他这一句程序读得出、说全了那几头的才换；别的另记一条。他说可以找他、程序读不出是几点的（「晚上九点以后可以找我了」「随时可以找我」），
@@ -1850,7 +1850,7 @@ class Hear:
             pairs = [old] if old is not None else [e for e in map(now.get, self.near) if e is not None and e["status"] == "active" and e not in again
                                                    and about(it, e, text, self.folk) and not memory.alike(undated(e["line"]), it["line"])]
             asked = [(e, v) for e in pairs if (v := self._swap(it["line"], e, rec)) is not None]
-            if old is None and len(over := [e for e, v in asked if swaps(v, later=it.get("begin") is not None) and whose(it, e, text) == it]) == 1:          # 没指出来，问下来正好是换掉这一条
+            if old is None and len(over := [e for e, v in asked if _shifted(it, e, text, self.folk) and swaps(v, later=it.get("begin") is not None) and whose(it, e, text) == it]) == 1:          # 没指出来，搬了家、换了工作的正好是这一条
                 old, to = over[0], over[0]["id"]
                 asked = [x for x in asked if x[0] is old]
             if old is not None and not asked:        # 一轮里要换的太多，没问到
