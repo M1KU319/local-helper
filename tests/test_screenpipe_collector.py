@@ -970,6 +970,57 @@ def test_rows_dropped_while_the_table_stands_still(env, no_jpeg_copies, caplog):
     assert "第 6 个丢了" in caplog.text and "丢了 6 个" in lost(env)[0]
 
 
+@pytest.mark.parametrize("how", ["reading", "listing"])
+@pytest.mark.parametrize("step", [250, 10])
+def test_everything_dropped_while_a_table_stands_still_is_counted(env, no_jpeg_copies, how, step):
+    """停了比 Screenpipe 留的 7 天还久：没看过就删了的，不管一帧一帧取不出来，还是整张表列不出来，好了以后一个不少地说丢了。"""
+    sp = FakeScreenpipe()
+    many(sp, 1, 300)
+    sp.broken = contexts(*range(1, 301))
+    listing = how == "listing"
+
+    def table(name: str, to: str) -> None:
+        sp.db.execute(f"ALTER TABLE {name} RENAME TO {to}")
+    if listing:
+        table("frames", "frames_moved")
+    sync(sp.client(), env.w, {})
+    for last in range(step, 251, step):
+        sp.db.execute(f"DELETE FROM {'frames_moved' if listing else 'frames'} WHERE id <= ?", (last,))
+        sync(sp.client(), env.w, saved_cursor(env))
+    if listing:
+        table("frames_moved", "frames")
+    sp.broken = set()
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert set(frame_seqs(env)) == set(range(251, 301)) and stuck(env) == []
+    assert (cursor["lost"]["frame_id"]["n"], cursor["lost"]["frame_id"]["last"]) == (250, 250)
+    assert any("frame_id 丢了 250 个" in x for x in lost(env))
+    assert sync(sp.client(), env.w, saved_cursor(env)) == cursor               # 不重复数
+
+
+def test_everything_dropped_while_the_collector_was_off_is_counted(env, no_jpeg_copies):
+    """搬运器自己停了比 7 天还久：书签后面的已经删了的，好了以后说丢了几个。第一次搬以前就删了的不算；
+    解析出的条目平常也跳号（重复的不存、照样用掉一个编号），看不出是不是丢了，不说。"""
+    sp = FakeScreenpipe()
+    many(sp, 1, 30)
+    sp.db.execute("DELETE FROM frames WHERE id <= 10")
+    cursor = sync(sp.client(), env.w, {})
+    assert "lost" not in cursor and cursor["frame_id"] == 30
+    many(sp, 31, 90)
+    for i in (1, 2, 5):
+        sp.add_event(f"2026-12-08T21:0{i}:00+00:00", "click", frame_id=None)
+    sp.db.execute("DELETE FROM frames WHERE id <= 70")
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert set(frame_seqs(env)) == {*range(11, 31), *range(71, 91)}
+    assert {k: (v["n"], v["last"]) for k, v in cursor["lost"].items()} == {"frame_id": (40, 70), "elements_frame_id": (40, 70)}
+
+    run = big_run(sp, 60)
+    sync(sp.client(), env.w, saved_cursor(env))
+    sp.db.execute("DELETE FROM semantic_items")
+    sp.db.execute("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'semantic_items'")       # 重复的一条用掉一个编号
+    sp.parse(90, "2026-12-08T21:30:00+00:00", "另一个对话", [])
+    assert run and sync(sp.client(), env.w, saved_cursor(env))["lost"] == cursor["lost"]
+
+
 def test_bad_frames_are_tried_again_within_a_time_limit(env, no_jpeg_copies, monkeypatch):
     """没搬成的有很多、每一帧都要等很久：一轮只花那么久再试，新来的照搬；几轮下来每一帧都轮得到。"""
     sp = FakeScreenpipe()
