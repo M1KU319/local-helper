@@ -7,10 +7,11 @@ from dataclasses import dataclass
 
 from psycopg import Connection
 
-from . import AUDIT_TOLD, LEARN, PUSH_SENT, SERVER, SOURCE, again, consent, decisions, ledger
+from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, AUDIT_TOLD, LEARN, PUSH_SENT, SERVER, SOURCE, again, consent, correct, decisions,
+               ledger, retime)
 
 UNANSWERED = "你刚说的那句没答完，要办的可能也没办。打开看看，再说一遍。"      # 没答完：推送的、Mac 上弹出来的那一句
-MADE = "这一轮没答完，要办的已经办了"                                      # 没答完，提醒建了、改动做了（again.told）：不叫他再说一遍
+STEPS = {AUDIT_ASKED: "提醒", AUDIT_CORRECT: "改", AUDIT_REMEMBER: "记住"}      # 一轮里他要办的分这三步认，每一步看完了写一条留底
 START = "start"             # 头一笔 audit.told：从这时起记
 
 
@@ -28,8 +29,41 @@ class Result:
 
 
 def failed(conn: Connection, conv: str, turn: int) -> str:
-    """没答完的一轮，说哪一句。"""
-    return MADE if again.said(conn, conv, turn) else UNANSWERED
+    """没答完的一轮，说哪一句：办了一些的（made），办了几件、是不是都办了；什么都没办，叫他再说一遍。"""
+    return again.said(conn, conv, turn) or UNANSWERED
+
+
+def made(conn: Connection, conv: str, turn: int, since: int) -> tuple[str, str, set[consent.Source]] | None:
+    """没答完的这一轮办了什么、还有什么没办：对话里的一段，推送的、Mac 上弹的一句（写死的，没有他的字），这一段出自哪里。
+    什么都没办、已经说过了：None。since 见 again.told。"""
+    done, seen = again.told(conn, conv, turn, since)
+    if not done:
+        return None
+    rest, n = left(conn, conv, turn), f"{len(done)} 件"
+    return (f"这一轮没答完。{n}已经办了，不用再说一遍：{'；'.join(done)}。" + (f"还没办的：{'；'.join(rest)}。" if rest else ""),
+            f"这一轮没答完，办了 {n}，别的可能没办。打开看看" if rest else f"这一轮没答完，要办的 {n}已经办了", seen)
+
+
+def left(conn: Connection, conv: str, turn: int) -> list[str]:
+    """没答完的这一轮里还没办的，一样一句，不抄他的话（那句就在上面）。照三步的留底认：没建的提醒、没动的改动；哪一步出了错、断在半路没写留底，
+    里面有没有要办的不知道，也算。空的：该看的都看完了，都办了。"""
+    h = ledger.turn_head(conn, conv, turn)
+    ran = h and h["payload"].get("remind_check")            # 哪几步要看（server.work）。没有：断在那以前，不知道
+    ran = ran and {AUDIT_ASKED: ran["ran"], AUDIT_CORRECT: ran.get("correct"), AUDIT_REMEMBER: ran.get("remember")}
+
+    def note(kind: str, n: int = turn) -> dict | None:
+        x = ledger.head(conn, kind, f"{conv}/{n}")
+        return x and x["payload"]
+    notes = {k: note(k) for k in STEPS}
+    unseen = {k for k, p in notes.items() if (p["error"] if p else ran is None or ran[k])}
+    asked, fixed = notes[AUDIT_ASKED], notes[AUDIT_CORRECT]
+    if fixed and fixed["found"] is None and (fixed["made"] or fixed["again"]):     # 以前改过几处，这一次没再认（correct._already）：照认完的那一轮的
+        fixed = next((p for n in fixed["again"] if (p := note(AUDIT_CORRECT, n)) and p["made"] and p["local_note"]), None)
+        unseen |= set() if fixed else {AUDIT_CORRECT}
+    new = len(asked["pending_out"]) if asked else 0
+    still = sum(x["why"] not in (correct.AS_IS, retime.SAME) for x in fixed["unclear"]) if fixed else 0
+    return [*([f"有 {new} 条提醒没建，要的话再说一下哪天几点"] if new else []), *([f"有 {still} 处要改的没动，要你再说一遍怎么改"] if still else []),
+            *([f"没看完这句话里有没有要{'、要'.join(x for k, x in STEPS.items() if k in unseen)}的，有就再说一遍"] if unseen else [])]
 
 
 def result(conn: Connection, conv: str, turn: int) -> Result | None:

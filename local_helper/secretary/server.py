@@ -69,7 +69,6 @@ from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVE
                followups, heartbeat, kept, learn, ledger, memory, memos, names, pairing, remember, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
-from .told import MADE
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -824,7 +823,9 @@ class Entrance:
             if later is None and ledger.turn_head(conn, conv, turn) is None and all(
                     ledger.head(conn, k, f"{conv}/{turn}") is None for k in (AUDIT_ASKED, AUDIT_REMEMBER, AUDIT_CORRECT)):
                 return False
-        self._interrupt(conv, turn, mid)
+        if self._interrupt(conv, turn, mid):         # 现在才有的结果：和别的结果一样告诉他（再发这一句的那台设备正连着，多半自己取到）
+            self.unanswered(conv, turn)
+            self.loop.call_soon_threadsafe(lambda: self.spawn(self._tell(conv, turn, wait=True)))
         return True
 
     def _again(self, old: dict) -> Run:
@@ -874,7 +875,7 @@ class Entrance:
         def on_plan(plan: dict) -> dict:
             fix.planned(plan)
             hear.planned(plan)
-            return screen.planned(plan)
+            return {**screen.planned(plan), "correct": fix.because, "remember": hear.because}
 
         def note() -> tuple[str | None, set[consent.Source]]:
             text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
@@ -882,7 +883,7 @@ class Entrance:
                 same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text,
                                                                     _at(run.t_ms).astimezone(when.zone(run.tz)), self.now())}
             return text, (fix.told_in() | screen.told_in() | hear.kept_in) - same
-        jobs: list = []                              # 认改动、筛提醒：这一轮没答完，也要等它们停下，把做了的告诉他
+        jobs: list = []                              # 认改动、筛提醒、记住的：这一轮没答完，也要等它们停下，把做了的、没做的告诉他
         try:
             self.sync_memory()
             self.loop.call_soon_threadsafe(self.unfilled.set)
@@ -890,6 +891,7 @@ class Entrance:
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix, run.abort)
             jobs += [fix, screen]
             hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
+            jobs.append(hear)
             for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
                 if ev["type"] == "done":
@@ -984,19 +986,20 @@ class Entrance:
                 await asyncio.sleep(LEFT_WAIT)
 
     def unanswered(self, conv: str, turn: int, jobs: list = ()) -> None:
-        """这一轮没答完（出错、点了停止、入口重启断了）：等认改动、筛提醒的（jobs）停下，建了的提醒、做了的改动在这个对话里说一句，
-        不然他只看到“没答出来”，会再说一遍（again.py）。等完才算这一轮结束：他马上重发，看得到上一轮做了什么。
-        这一轮没答完会另外告诉他（_tell，写的是 MADE）的，这一句自己不弹；他点了停止的那一轮没有别的会弹，照常。"""
+        """这一轮没答完（出错、点了停止、入口重启断了）：等认改动、筛提醒、记住的（jobs）停下，建了的提醒、做了的改动，和还没办的，在这个对话里
+        说一句（told.made），不然他只看到“没答出来”，会再说一遍（again.py）。等完才算这一轮结束：他马上重发，看得到上一轮做了什么。
+        这一轮没答完会另外告诉他（_tell，写的是这一条的摘要）的，这一句自己不弹；他点了停止的那一轮没有别的会弹，照常。"""
         for j in jobs:
             j.note()
 
         def tell() -> None:
             with self.pool.connection() as conn:
                 since = erase.ledger_top(conn)
-                text, seen = again.told(conn, conv, turn, since)
+                said = told.made(conn, conv, turn, since)
                 itself = told.result(conn, conv, turn) is not None
-            if text:
-                self.say(conv, "made", text, MADE, since=since, seen=seen, extra={"turn": turn}, push=False, quiet=itself)
+            if said:
+                text, line, seen = said
+                self.say(conv, "made", text, line, since=since, seen=seen, extra={"turn": turn}, push=False, quiet=itself)
         try:
             gateway.afresh(tell)
         except gateway.Erased:
@@ -1042,25 +1045,38 @@ class Entrance:
         self.spawn(self._tell(run.conversation, run.turn, wait=any(lis.device_id == run.device_id and not lis.gone for lis in run.listeners)))
 
     async def _tell(self, conv: str, turn: int, wait: bool) -> None:
-        """这一轮有了结果，告诉他一次：问的（点了发的）那台设备取到了就是知道了，不然推给 iPhone；说完了记一笔（told.py），在那以前入口停了，
-        下次启动接着说，已经推到了的那几台不再推。
+        """这一轮有了结果，告诉他一次：问的（点了发的）那台设备取到了就是知道了，不然推给 iPhone；推到了一台（没有手机可推的不推）、它取到了，
+        记一笔（told.py）。在那以前入口停了，下次启动接着说，已经推到了的那几台不再推。一台都没推到（Apple 拒了，一天都连不上）：不算告诉过，
+        不记，等那台设备自己来取。
         wait：那台设备像是还连着，或者入口刚起来、它正要接着来。不一定：手机没信号、换了网，连接断了这边看不出来。App 连着就一直在同步，
         取到这一轮的结果会带着更大的游标再来（do_sync）：等它一会儿，还没来就是没收到，推。
         这一会儿里他又点了发、又有了结果：说那一个，这一个不说了。"""
         if (r := await asyncio.to_thread(self._result, conv, turn)) is None:
             return
-        until = self.loop.time() + (HEARD if wait else 0)
-        while not (heard := self.synced.get(r.device_id, 0) >= r.seq) and self.loop.time() < until:
-            await asyncio.sleep(0.2)
-        if not heard:
+
+        def heard() -> bool:
+            return self.synced.get(r.device_id, 0) >= r.seq
+
+        def still() -> bool:               # 等着再推的这一阵里，他自己取到了，或者又点了发、说的已经是另一个结果：不推了
+            now = self._result(conv, turn)
+            return not heard() and now is not None and now.at_ms == r.at_ms
+
+        async def until(over: Callable[[], bool]) -> None:
+            while not heard() and not over():
+                await asyncio.sleep(0.2)
+        end = self.loop.time() + (HEARD if wait else 0)
+        await until(lambda: self.loop.time() >= end)
+        if not heard():
             now = await asyncio.to_thread(self._result, conv, turn)
             if now is None or now.at_ms != r.at_ms:
                 return
-            sent = await self.pusher.send("answer", conv, f"{conv}/{turn}", "秘书", r.line if r.answer is None else r.answer, got=r.got, fixed=r.answer is None)
-            if sent:
-                await asyncio.wait(sent)
+            sent = await self.pusher.send("answer", conv, f"{conv}/{turn}", "秘书", now.line if now.answer is None else now.answer,
+                                          got=now.got, fixed=now.answer is None, still=still)
+            await until(lambda: all(t.done() for t in sent))
+            if sent and not now.got and not any(t.done() and not t.cancelled() and not t.exception() and t.result() for t in sent):
+                await until(lambda: False)
         with suppress(gateway.Erased):
-            await asyncio.to_thread(self.write, [told.mark(conv, turn, r.at_ms, heard)], since=None, conv=conv)
+            await asyncio.to_thread(self.write, [told.mark(conv, turn, r.at_ms, heard())], since=None, conv=conv)
 
     def _result(self, conv: str, turn: int) -> told.Result | None:
         with self.pool.connection() as conn:
@@ -1893,22 +1909,24 @@ class Entrance:
         with self.pool.connection() as conn:
             return told.untold(conn)
 
-    def _interrupt(self, conv: str, turn: int, mid: str, error: str = "interrupted", code: str = "interrupted") -> None:
+    def _interrupt(self, conv: str, turn: int, mid: str, error: str = "interrupted", code: str = "interrupted") -> bool:
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
-            self._cut_short(conn, conv, turn, mid, error, code)
+            wrote = self._cut_short(conn, conv, turn, mid, error, code)
         self.catch_up()
+        return wrote
 
-    def _cut_short(self, conn, conv: str, turn: int, mid: str, error: str = "interrupted", code: str = "interrupted") -> None:
+    def _cut_short(self, conn, conv: str, turn: int, mid: str, error: str = "interrupted", code: str = "interrupted") -> bool:
         """没有结果的一轮补写一版 failed，和网关自己写的一个结构（gateway.blank_turn）；已经写过发出去的那一版的照那一版，只改状态。
-        已经有结果的、彻底删了的不写（调用方在事务里、拿着收件的锁）。"""
+        已经有结果的、彻底删了的不写（调用方在事务里、拿着收件的锁）。返回写了没有。"""
         h = ledger.turn_head(conn, conv, turn)
         if h and h["payload"]["status"] != "sent" or self._gone(conn, conv, mid, turn):
-            return
+            return False
         q = ledger.head(conn, MESSAGE, mid)
         p = ({**h["payload"], "cloud_called": ledger.cloud_called(h["payload"])} if h else
              gateway.blank_turn(conv, turn, q["payload"]["text"], q["device_id"], self.ctx.vision, self.cloud))
         self._turn_version(conn, {**p, "status": "failed", "error": error, "error_code": code}, (h or q)["t_event"])
+        return True
 
     def _turn_version(self, conn, p: dict, t_event: datetime) -> None:
         """替网关写一轮的一版（记在它名下：读历史时认它）。"""

@@ -86,7 +86,7 @@ def test_asked_reminder_decisions_and_the_turn_explained(lh, env):
     assert {d["point"] for d in c.decisions(reminder_id=call["id"])["decisions"]} == {"remind", "time"}
     # 一轮的过程
     detail = c.turn(conv, 1)
-    assert detail["record"]["remind_check"] == {"ran": True, "because": "plan"}
+    assert detail["record"]["remind_check"] == {"ran": True, "because": "plan", "correct": None, "remember": None}
     explain = {s["title"]: s["lines"] for s in detail["explain"]}
     assert list(explain) == ["查资料", "整理", "换代号", "提醒", "记住", "发不发云端"]
     assert explain["发不发云端"] == ["这一轮的问题和资料里没认出你本人、家里人的健康、钱、身份和居留、官司和案底、宗教政治和性取向的事"]
@@ -103,7 +103,7 @@ def test_asked_reminder_decisions_and_the_turn_explained(lh, env):
 
     def reminds(turn: int) -> tuple[dict, list[str]]:
         d = c.turn(conv, turn)
-        return d["record"]["remind_check"], {s["title"]: s["lines"] for s in d["explain"]}["提醒"]
+        return {k: d["record"]["remind_check"][k] for k in ("ran", "because")}, {s["title"]: s["lines"] for s in d["explain"]}["提醒"]
     follow(c.send(conv, uid(), "谢谢"))
     assert reminds(2) == ({"ran": True, "because": "pending"},
                           ["看了有没有要建的提醒：上一句要提醒的事没说清时间，这一句可能补上了", "看了一遍，没有要建的提醒"])
