@@ -1676,7 +1676,7 @@ def wanted(waits: Waits) -> dict:
     if not said or needs.get("said") == len(said) and needs["changed"] == was and not needs["error"]:
         return needs
     try:
-        got, error = check.split(waits.ask("needs", check.NEEDS_VERSION), ["".join("〔他贴进来的：" + x.replace("〕", "）") + "〕" if his else x for his, x in parted(r)) for r in said], was, [r.get("asked") or "" for r in said], ["".join(x for his, x in parted(r) if not his) for r in said]), None
+        got, error = check.split(waits.ask("needs", check.NEEDS_VERSION), ["".join("〔他贴进来的：" + re.sub(r"\s+", " ", x).replace("〕", "）") + "〕" if his else x for his, x in parted(r)) for r in said], was, [r.get("asked") or "" for r in said], ["".join(x for his, x in parted(r) if not his) for r in said]), None
     except (ModelUnavailable, BadAnswer) as e:
         got, error = {"form": None, "form_said": "", "submit": None, "hold": [], "no_submit": [], "needs": []}, trouble(e)
     needs = {**got, "said": len(said), "model": settings()["LOCAL_HELPER_VISION_MODEL"], "prompt": check.NEEDS_VERSION, "error": error}

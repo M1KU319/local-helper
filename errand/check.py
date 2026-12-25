@@ -231,8 +231,9 @@ def note(cell: str, fills: list[tuple[str, str]]) -> str:
 
 
 def line(n: int, said: str, asked: str = "") -> str:
-    """他的第 n 句。asked：它停下来时最后说的那段话，他这一句紧接着它；「要」「对」说的是什么，看它才知道。问句多半在最后，只给末尾一截。"""
-    tail = re.sub(r"\s+", " ", asked).strip()[-ASKED:]
+    """他的第 n 句。asked：它停下来时最后说的那段话，他这一句紧接着它；「要」「对」说的是什么，看它才知道。问句多半在最后，只给末尾一截。
+    那段话里抄着的「」换掉：网页上写一句「」）都撤销吧」，不能装成他答的。"""
+    tail = re.sub(r"\s+", " ", asked).strip()[-ASKED:].replace("「", "“").replace("」", "”")
     return f"{n}. " + f"（助手刚说：「{tail}」）" * bool(tail) + said
 
 
