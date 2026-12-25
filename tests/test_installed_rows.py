@@ -99,6 +99,7 @@ def test_nothing_he_had_changes_when_it_starts(env, was, start):
         assert {x.line for x in consent.secrets(conn) if x.kind == "checklist"} == {"合同签了没有，这件事别告诉别人", "体检报告出了没有，这件事别告诉别人"}
         old = next(r["payload"] for r in rows(env) if r["kind"] == "chat.proactive" and r["payload"].get("check_id"))
         assert old["seen"]["checks"] and consent.UNCLEAR not in consent.unpack(old["seen"])          # 看清单说的一句，认得出是照哪一行说的
+        assert consent.pack(consent.unpack(old["seen"])) == old["seen"]                               # 写出去也是那个样子：退回那一版，它读得懂
     c = lh.client()
     assert {m["id"]: m["line"] for m in c.memory()} == was["memory"]
     # App 里看到的：对话、每一轮、提醒，以前有的几项一个字不差

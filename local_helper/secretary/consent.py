@@ -372,23 +372,23 @@ Source = Round | Told | Used | Mark
 
 
 def pack(sources: set[Source]) -> dict:
-    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：五种各一串，说不清的、删了的另写在 marks 里，认得出的照样留着。
+    """出处写进记录里的样子（一轮的 from，记住的事、提醒、主动消息、“以后都这样吗”的 seen）：几种各一串（检查清单上的一行另是一串 checks），说不清的、删了的另写在 marks 里，认得出的照样留着。
     没有这一项的（以前写的），说不清。同一样资料用过几次的，只写最早的一次：那以后删了的都算。
     两个 PATCH 接口带的 seen（answer、memory.edit：他在屏幕上看到的那一句）是另一样东西。"""
     def of(kind: type) -> list:
         return sorted((x for x in sources if isinstance(x, kind)), key=repr)
     first = {(x.kind, x.seq, x.t): x for x in sorted(of(Used), key=lambda x: -x.since)}
     return {"turns": [list(x) for x in of(tuple)], "errands": [x.id for x in of(Errand)], "memos": [[x.source, x.ext_id] for x in of(Memo)],
-            "typed": [[x.kind, x.id] for x in of(Typed)], "used": [asdict(x) for x in sorted(first.values(), key=repr)],
+            "checks": [x.id for x in of(Typed) if x.kind == CHECKLIST], "typed": [[x.kind, x.id] for x in of(Typed) if x.kind != CHECKLIST], "used": [asdict(x) for x in sorted(first.values(), key=repr)],
             "marks": [x.value for x in of(Mark)]}
 
 
 def unpack(seen: dict | None) -> set[Source]:
-    """pack 写的读回来。2026-12-25 以前的版本把检查清单上的几行另写一串（checks）。有一串不认识、里面又写着东西的（别的版本写的），也是说不清。"""
-    if seen is None or any(v for k, v in seen.items() if k not in {*pack(set()), "checks"}):
+    """pack 写的读回来。有一串不认识、里面又写着东西的（别的版本写的），也是说不清。"""
+    if seen is None or any(v for k, v in seen.items() if k not in pack(set())):
         return {UNCLEAR}
     return {*((c, n) for c, n in seen["turns"]), *map(Errand, seen["errands"]), *(Memo(*x) for x in seen["memos"]),
-            *(Typed(*x) for x in seen["typed"]), *(Typed(CHECKLIST, i) for i in seen.get("checks", [])), *(Used(**x) for x in seen["used"]), *map(Mark, seen["marks"])}
+            *(Typed(*x) for x in seen["typed"]), *(Typed(CHECKLIST, i) for i in seen["checks"]), *(Used(**x) for x in seen["used"]), *map(Mark, seen["marks"])}
 
 
 def born(origin: dict) -> set[Source]:
