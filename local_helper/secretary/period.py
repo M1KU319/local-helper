@@ -93,6 +93,8 @@ def begins(clause: str, base: date) -> Begin | None:
     ws = [w for w in phrase.words(s, base) if w.kind != "-"]
     for i, w in enumerate(ws):
         prev, nxt = ws[i - 1] if i else None, ws[i + 1] if i + 1 < len(ws) else None
+        if nxt and re.search("[^的就都也]", s[w.b:nxt.a]):              # 「周末的提醒以后都推迟」：以后说的不是周末以后
+            nxt = None
         if w.kind == "G" and prev and prev.kind == "?" and _SOMETIME.search(prev.said):      # 「下学期起」「开学以后开始」
             return Begin(None, w.said, VAGUE)
         if w.kind == "L" and nxt and nxt.kind == "A" and w.v.dated:                          # 「三天后」「两个月以后」
