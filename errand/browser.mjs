@@ -1030,7 +1030,7 @@ async function hit(tool, args, now) {
   const g = passed(tool, args), { step, over } = now, x = await hold(g, now), { i } = x, { key } = g.input;
   if (i.type === 'file') throw new Error('没做：这是上传文件的，用 upload。');      // 点了会在他屏幕上弹出选文件的框
   if (i.options && !/^(Enter|Escape|Tab)$/.test(key)) throw new Error(`没做：这是下拉框，点开了也看不见里面的。用 fill 写要选的那一项，有这些：${listed(i.options)}`);      // 点、按方向键，弹出来的是系统的菜单：快照里没有，还留在他屏幕上
-  const name = brief((key && i.label) || i.text || i.label || i.role), did = key ? `在「${name}」里按了 ${key}` : `点了「${name}」`, last = view, asked = g.decision === 'ask' || g.leaves || g.pay;
+  const name = brief((key && i.label) || i.text || i.label || i.role), last = view, asked = g.decision === 'ask' || g.leaves || g.pay;
   if (asked) await unchanged(g, x, now);
   const before = asked ? view : await take(now), { dug: moving } = diff(last, before), page = nameOf(before);
   if (drifted(g, x, '这一页的名字', g.saw.page, hide(page))) await refuse(turned('这一页的名字', g.saw.page, page), now, before);
@@ -1039,14 +1039,20 @@ async function hit(tool, args, now) {
   await same(g, x, now, before);
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
   const wants = /下载|导出|download|export/i.test(name);
-  let landed = null, bell;                                          // null 还没点；true 点下去了；false 不知道
+  let landed = null, bell, did, text;                               // null 还没点；true 点下去了；false 不知道
+  // 按下去那一刻它上面写着什么：列表变了、只有数字不一样的照样按，说的要是真按到的那一个
+  const tell = () => {
+    const moved = !(key && i.label) && String(hidden(mark(x.d, INPUT.includes(i.role), [])).exact) !== String(JSON.parse(g.saw.sig).exact); text = moved ? brief([...new Set([x.d.own, ...x.d.text.split(' / ')])].filter(Boolean).join(' / ')) : name;
+    did = (key ? `在「${text}」里按了 ${key}` : `点了「${text}」`) + (moved ? `（看的时候是「${name}」，按的时候是「${text}」）` : '');
+  };
+  tell();
   const LATER = '过一会儿用 look 看现在的页面，不要直接再点一次。', since = Date.now(), busy = () => clearTimeout(bell);
-  const hit = { t: since }, done = (changed, download, said) => { add('did.jsonl', hit.row = { pass: g.pass, changed, download }); return said; };
+  const hit = { t: since }, done = (changed, download, said) => { add('did.jsonl', hit.row = { pass: g.pass, text, changed, download }); return said; };
   const flow = async () => {                                        // 点下去、跟到新标签页、等网页变、看一眼
     let to = null; const here = tab;
     pressing = since; hits.push(hit);
     for (let n = 0; landed === null; n++) try { landed = await (key ? type(x.h, key, now) : strike(x.h, x.d.spot, now)); pressed(here.id); warned.key = ''; } catch (e) {
-      if (e instanceof Off && n < 3) { await same(g, x, now); continue; }      // 每秒重画一遍的列表：认出新的那个，再按
+      if (e instanceof Off && n < 3) { await same(g, x, now); tell(); continue; }      // 每秒重画一遍的列表：认出新的那个，再按
       if (!(e instanceof Boxed)) throw e;
       pressed(here.id);
       return done(true, null, `做了：${did}，网页弹出一个框：「${state.dialog.message}」。这是网页的 ${state.dialog.type}，用 answer 点确定或取消。`);
