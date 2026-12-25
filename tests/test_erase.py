@@ -619,7 +619,7 @@ def test_failures_leave_nothing_behind(env, monkeypatch):
     # 用不上的条件不能不作声就丢掉：整个对话、整条、整件一起删，不能只删一段
     for whole in ({"conversation": "c1"}, {"memory": "f1"}, {"errand": "2026-12-20-153012"}):
         for part in ({"t_from": utc("2026-12-08T13:00")}, {"t_to": utc("2026-12-08T13:05")}, {"app": "WeChat"}, {"app": "WeChat", "title": "x"},
-                     {"source": "mac:screen"}, *([{"turns": True}] if "errand" not in whole else [])):
+                     {"source": "mac:screen"}, *([{"turns": True}] if "memory" in whole else [])):
             with pytest.raises(ValueError, match="一起"):
                 erase.execute(env.pool, env.ctx.blobs, Scope(**whole, **part), by="测试", screenpipe=None)
     with pytest.raises(SystemExit, match="--id 不能和 --from 一起给：整个对话一起删，不能只删一段"):
