@@ -167,7 +167,7 @@ def upgrading(number: str) -> Iterator[tuple[psycopg.Connection, Callable[[], No
             conn.execute(p.read_text())
     with psycopg.connect(DSN, row_factory=dict_row) as conn, conn.transaction(force_rollback=True):
         conn.execute("CREATE SCHEMA upgrade")
-        conn.execute("SET LOCAL search_path = upgrade, public")
+        conn.execute("SET LOCAL search_path = upgrade, public, extensions")
         run([p for p in scripts if p.name < number])
         conn.execute("INSERT INTO blobs (sha256, byte_size) SELECT sha256, byte_size FROM public.blobs")
         conn.execute("INSERT INTO devices SELECT * FROM public.devices WHERE device_id NOT IN (SELECT device_id FROM devices)")
