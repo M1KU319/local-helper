@@ -1386,12 +1386,12 @@ def test_when_what_he_says_touches_something_recorded(lh, env):  # noqa: F811
 
 
 def test_not_so_yet(lh, env):  # noqa: F811
-    """还没挪、打算挪、有条件的，模型都摘成了「车停在 C4」：说没说换掉哪一条，记着的都不动，也不另记，说一声，不问他。又说了一遍原来那句的，不问模型。"""
+    """还没挪、打算挪的，模型都摘成了「车停在 C4」：说没说换掉哪一条，记着的都不动，也不另记，说一声，不问他（有条件的照他那一整句记，tests/test_secretary_orders_kept.py）。又说了一遍原来那句的，不问模型。"""
     c, wrong = lh.client(), []
     say(lh, c, "我的车停在 B2", [fact("车停在 B2", "其他")])
     lh.local.answers[SWAP] = verdict("写过头了")
     for replaces in ("f1", None):
-        for text in ("要是下雨，就把车挪到 C4", "车打算挪到 C4", "车还没挪到 C4", "车可能要挪到 C4"):
+        for text in ("车打算挪到 C4", "车还没挪到 C4", "车可能要挪到 C4"):
             goes_on(lh, c, conv := uid(), text, [fact("车停在 C4", "其他", replaces=replaces)])
             if active(heads(env)) != ["车停在 B2"] or not noted(env, conv).endswith("- 记着的还是「车停在 B2」，没改：他没说得这么定。真变了他说一声就改。") or kept(env)["open"]:
                 wrong.append((text, replaces, active(heads(env)), noted(env, conv)))
