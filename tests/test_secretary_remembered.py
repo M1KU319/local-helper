@@ -19,7 +19,8 @@ from test_secretary_memory import ask, explain, fact, fill_from, habit, lh, pick
 
 from local_helper import erase
 from local_helper.abort import Abort
-from local_helper.secretary import asked, consent, correct, ledger, memory, remember
+from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE
+from local_helper.secretary import GATEWAY, asked, consent, correct, ledger, memory, remember
 from local_helper.secretary.client import follow
 from local_helper.secretary.plain import agrees, always, before_handed, borrowed, copied, dated, declines, denied, joined, missed, opened, owner, parts, that_day, to_note, undated
 from local_helper.secretary.remember import (ANSWERED, ASKS, ELSEWHERE, HIS_OWN, NAMES, NOT_CHECKED, NOT_YET, REMINDS, RULES, TELLS, Had, Hear, Talk, linked)
@@ -89,10 +90,10 @@ def how_he_answered(told: str | dict[str, str]):
 
 
 def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: list[dict] = (), heard: list[dict] = (), remind: list[dict] | None = (),
-         jots=(), says: dict[str, str] | None = None, same=(), told: str | dict[str, str] = ANSWERED, abort: Abort | None = None) -> str:
+         jots=(), says: dict[str, str] | None = None, same=(), told: str | dict[str, str] = ANSWERED, abort: Abort | None = None, answer: str | None = None) -> str:
     """一轮里认改动、筛提醒、记他说的话的三步，照入口的次序（server.work）走一遍，不问云端。remember：定查什么判断有要记的；points：认改动的模型给什么；
     remind：筛提醒的给什么；heard：摘的那一步给什么；jots：问他叫没叫记什么的给什么（points_at），或者一个函数；says：那几句里不是说事的是哪一种；
-    same：摘出的习惯里哪几句，本机模型说就是这一轮的那条提醒，或者一个函数；told：上一轮问了他内容的，他说出来了没有（how_he_answered）。返回本机备注。"""
+    same：摘出的习惯里哪几句，本机模型说就是这一轮的那条提醒，或者一个函数；told：上一轮问了他内容的，他说出来了没有（how_he_answered）；answer：这一轮答他的话（空的：不写这一轮的回答）。返回本机备注。"""
     lh.local.answers[CORRECT] = {"changes": [{"what": None, "when": None, "once": False, "reason": None, **x} for x in points]}
     lh.local.answers[REMEMBER] = {"items": list(heard)}
     if remind is not None:                               # None：上一次给的还在（出错的回答）
@@ -107,7 +108,12 @@ def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: li
     hear = Hear(*at, fix, screen)
     for step in (fix, screen, hear):
         step.planned({"remember": remember, "correct": bool(points), "remind": bool(remind)})
-    return "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x)
+    note = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x)
+    if answer is not None:
+        with lh.env.pool.connection() as conn, conn.transaction():
+            ledger.append(conn, lh.env.ctx.blobs, GATEWAY, [ledger.record("gateway.turn", f"{conv}/{n}", {"conversation": conv, "turn": n, "question": text, "answer": answer, "status": "done", "answered_by": "local"},
+                                                                          ledger.now_ms(), source=GW_SOURCE)], 1 << 20)
+    return note
 
 
 def ordered(prompt: str) -> tuple[list[str], list[tuple[str, str]]]:
@@ -216,7 +222,7 @@ def test_told_corrected_and_asked(lh, env):  # noqa: F811
     assert "f1：佟芷兮对花生过敏" in lh.local.asked(REMEMBER)[-1]
     h = heads(env)
     assert (h["f1"]["status"], h["f1"]["replaced_by"], h["f2"]["status"], h["f2"]["line"]) == ("replaced", "f2", "active", "佟芷兮对虾过敏")
-    assert h["f2"]["values"] == [{"value": "佟芷兮", "type": "人物"}] and corrs(env) == []
+    assert h["f2"]["values"] == [{"value": "佟芷兮", "type": "人物", "who": None}] and corrs(env) == []
     assert noted(env, conv) == "- 记下了（关于你）：佟芷兮对虾过敏。换掉了以前记的「佟芷兮对花生过敏」。"
     a = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember' ORDER BY seq DESC LIMIT 1")
     assert (a["because"], a["made"]) == ("correct", [{"id": "f2", "replaced": "f1"}])
@@ -1665,7 +1671,7 @@ def verdict(same: str = "是", one: str = "是", old: str = "不对了") -> dict
 
 
 def person(line: str, *names: str) -> dict:
-    return {"kind": "chat.fact", "line": line, "values": [{"value": n, "type": "人物"} for n in names]}
+    return {"kind": "chat.fact", "line": line, "values": [{"value": n, "type": "人物", "who": None} for n in names]}
 
 
 @pytest.mark.parametrize("a,b,want", [
@@ -1823,14 +1829,15 @@ def test_someone_else_said_while_one_is_wrong(lh, env):  # noqa: F811
 
 
 def test_the_line_he_says_is_wrong_is_replaced(lh, env):  # noqa: F811
-    """他明说那一条不对的：新的一句是他说的就换，不看模型说是不是同一样、旧的还对不对；不是他说的，不换，照旧问他该怎么写。"""
+    """他明说那一条不对的：新的一句是他说的就换，不看模型说是不是同一样、旧的还对不对；不是他说的，不换，照旧问他该怎么写。
+    换的那一次问一声是后来变了还是一开始就记错了。"""
     for answer, want in ((verdict(one="不是", old="还对"), "佟芷兮对虾过敏"), (verdict("写过头了"), "佟芷兮对花生过敏"), (verdict("不是"), "佟芷兮对花生过敏")):
         c = lh.client()
         conv, _ = say(lh, c, "佟芷兮对花生过敏", [fact("佟芷兮对花生过敏", "健康", ("佟芷兮", "人物"))])
         mid = next(k for k, e in heads(env).items() if e["status"] == "active")
         lh.local.answers[REMEMBER], lh.local.answers[SWAP] = {"items": [fact("对虾过敏", "健康")]}, answer
         talk(lh, c, conv, "不对，是对虾过敏", [{"target": mid, "action": "undo"}])
-        assert active(heads(env)) == [want] and "<<<\n佟芷兮对虾过敏\n>>>" in lh.local.asked(SWAP)[-1] and not lh.local.asked(LASTING), noted(env, conv)
+        assert active(heads(env)) == [want] and "<<<\n佟芷兮对虾过敏\n>>>" in lh.local.asked(SWAP)[-1] and len(lh.local.asked(LASTING)) == 1, noted(env, conv)
         assert ("请问他该怎么写" in noted(env, conv)) == (want == "佟芷兮对花生过敏") and "要把" not in noted(env, conv)
         forget(lh)
 
@@ -2306,7 +2313,7 @@ BEFORE = ["佟芷兮对猫毛过敏", "Kwame is allergic to cats. 老徐 5B", "�
 @pytest.mark.parametrize("own,line,want", rows("说的是谁，照他这一句"))
 def test_who_it_is_about_comes_from_his_own_sentence(own, line, want):
     """前面说着别人，这一句说的是自己、是另一个人的：不写成前面那个人。只有这一句谁都没说、只说了「他」的，才照前面说着的。模型列没列出人名都一样。"""
-    for values in (None, [], [{"value": n, "type": "人物"} for n in ("佟芷兮", "Kwame", "老徐", "Rufus", "苏念安", "王芳") if n in line]):
+    for values in (None, [], [{"value": n, "type": "人物", "who": None} for n in ("佟芷兮", "Kwame", "老徐", "Rufus", "苏念安", "王芳") if n in line]):
         h = object.__new__(Hear)
         h.__dict__.update(text=own, asks=[], open=[], fix=None, left=[], talk=[], shown=([], [], 0), last=[remember.Said(x, {("c", n)}) for n, x in enumerate(BEFORE, 1)],
                           _names=lambda: {"游绍原"}, _lent=lambda x: None)
@@ -2323,7 +2330,7 @@ def test_he_talked_about_her_and_then_about_himself(lh, env, before, text, wrong
     turn(lh, conv, 1, before, remember=True, heard=[item(before, "")])
     turn(lh, conv, 2, text, remember=True, heard=[item(wrong, "")])
     assert active(heads(env)) == sorted([before, want], key=active(heads(env)).index) and next(h for h in heads(env).values() if h["line"] == want)["values"] == (
-        None if want != wrong else [{"value": "佟芷兮", "type": "人物"}])
+        None if want != wrong else [{"value": "佟芷兮", "type": "人物", "who": None}])
 
 
 # ───────────── 问了他好几处要不要，他只说了一声「对」─────────────
@@ -2386,10 +2393,12 @@ def test_not_after_nine_is_not_lifted_on_the_models_word(lh, env, text, rule):  
     """「九点以后别找我」记着，说了别的一句，模型说换掉它：不换。说的不是找他的事的，另记；说的是、程序读不出的，问他是不是要改成这一句，他答应了才换，换了也说清时段没读准。"""
     conv = uid()
     turn(lh, conv, 1, "九点以后别找我")
-    note = turn(lh, conv, 2, f"以后{text}", remember=True, heard=[{**habit(text), "replaces": "h1", "rule": {**remember.rules.NONE, **(rule or {})}}])
+    note = turn(lh, conv, 2, f"以后{text}", remember=True, heard=[{**habit(text), "replaces": "h1", "rule": {**remember.rules.NONE, **(rule or {})}}],
+                answer=f"要把「九点以后别找我」改成「{text}」吗？")
     assert active(heads(env)) == ["九点以后别找我", *([] if "找我" in text else [text])], note
     if "找我" in text:
         assert f"请问他要把记着的「九点以后别找我」改成「{text}」吗" in note
+        assert active(heads(env)) == ["九点以后别找我"]
         note = turn(lh, conv, 3, "对")
         assert active(heads(env)) == [text] and "没读准" in note, note
 

@@ -1197,8 +1197,8 @@ def test_a_broken_piece_from_the_local_model_is_not_skipped():
 
 def test_a_person_is_searched_under_every_name():
     """问「我妈」：记着的事里写着「妈妈叫王秀兰」的，也搜王秀兰；反过来、词典里的别名也一样。只是同一句里提到的人不算。"""
-    facts = [{"line": "妈妈叫王秀兰，住在杭州", "values": [{"value": "王秀兰", "type": "人物"}]},
-             {"line": "太太张薇在曼城的图书馆上班", "values": [{"value": "张薇", "type": "人物"}]},
+    facts = [{"line": "妈妈叫王秀兰，住在杭州", "values": [{"value": "王秀兰", "type": "人物", "who": "妈妈"}]},
+             {"line": "太太张薇在曼城的图书馆上班", "values": [{"value": "张薇", "type": "人物", "who": "太太"}]},
              {"line": "公司里归李明管，太太不认识他", "values": [{"value": "李明", "type": "人物"}]}, {"line": "刚写的", "values": None}]
     book = [("人物", ["张薇", "薇薇", "Wei Zhang"]), ("人物", ["刘建国", "刘叔"])]
     assert gateway.known_as(["妈", "妈妈"], book, facts) == ["王秀兰", "wang xiulan"]          # 英国的单子上只有拼音

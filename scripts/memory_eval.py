@@ -10,6 +10,8 @@
                                                说事还是名目：remember.SAID_PROMPT，叫它记的几句是说了一件事，还是只有名目、是一句问话
                                                接着答：remember.JOT_PROMPT，问了他、他下一句答的，和要记的在他上一轮说的话里的
                                                他答了没有：remember.ANSWER_PROMPT，问了他内容，他回的这一句说出来了没有；没说的当成说了必须为 0
+                                               照办：standing.PROMPT，叫助手以后照办的几处是谁的意思、现在算不算、有什么条件；不该放开的放开了、不是他叫的记下了必须为 0
+                                               是谁：memory.WHO_ASK，一句里的人名是他的谁，认错了必须为 0；remember.LASTING_PROMPT，说「不对」的是变了还是记错了
                                                提醒还是习惯：remember.ORDER_PROMPT，说到了提醒、又摘出的习惯是不是就是那条提醒
                                                  （话在 tests/remembered.txt 的几张表里）；没叫它记却记了的必须为 0
                                                填值：memory.FILL（你亲手写的行）、memory.FILL_HABITS（习惯里的值）；漏了的必须为 0
@@ -49,7 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from local_helper import gateway  # noqa: E402
 from local_helper.pseudonym import normalize  # noqa: E402
 from local_helper.secretary import (asked, correct, corrections, followups, heartbeat, learn, memory, memos, phrase, plain, remember, retime,  # noqa: E402
-                                    rules, when)
+                                    rules, standing, when)
 from local_helper.secretary import REMINDER  # noqa: E402
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
@@ -990,7 +992,7 @@ def run_swaps(v: Vision) -> None:
                 more, t = ask(v, remember.lasting_prompt("\n".join(talk), b["line"]), 1024, remember.LASTING_SCHEMA)
                 later.append(t)
                 ans["lasting"] = remember.check_lasting(more)
-                how = SWAPPED if ans["lasting"] == remember.CHANGED else NEITHER
+                how = SWAPPED if ans["lasting"] in (remember.CHANGED, remember.WRONG) else NEITHER
         n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + (how == want)
         if how != want:
             bad.append((want, how, f"{'换错了' if how == SWAPPED else '该换没换' if want == SWAPPED else '没换，记不记不对'}｜{' → '.join(talk)}：「{old}」→「{new}」该是{want}，得到{how}（{ans}）"))
@@ -1038,7 +1040,7 @@ def run_fill(v: Vision) -> None:
             (f"填值（习惯，{memory.FILL_HABITS_VERSION}）", "h", "我的习惯", memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, FILL_H)):
         lines = {f"{prefix}{i + 1}": line for i, (line, _) in enumerate(cases)}
         ans, t = ask(v, template.format(title=title, lines="\n".join(f"{i}：{x}" for i, x in lines.items()),
-                                        types="、".join(memory.VALUE_TYPES)), 2048, sch, memory.FILL_THINK)
+                                        types="、".join(memory.VALUE_TYPES), who=memory.WHO_ASK), 2048, sch, memory.FILL_THINK)
         got = {x["id"]: memory.check_values(x["values"], lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
         right = miss = extra = typed = held = 0
         for i, (line, want) in enumerate(cases):
@@ -1294,7 +1296,7 @@ def run_rules(v: Vision) -> None:
     got, every = {}, [*lines.items()]
     for at in range(0, len(every), 20):                          # 一次 20 句：回答写得下
         ans, t = ask(v, memory.FILL_HABITS.format(title="我的习惯", lines="\n".join(f"{i}：{x}" for i, x in every[at:at + 20]),
-                                                  types="、".join(memory.VALUE_TYPES)), 2048, memory.FILL_HABITS_SCHEMA, memory.FILL_THINK)
+                                                  types="、".join(memory.VALUE_TYPES), who=memory.WHO_ASK), 2048, memory.FILL_HABITS_SCHEMA, memory.FILL_THINK)
         times.append(t)
         got |= {x["id"]: rules.check(x.get("rule"), lines[x["id"]]) for x in ans["lines"] if x.get("id") in lines}
     for i, (line, want) in enumerate(RULES):
@@ -1534,7 +1536,81 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-GROUPS = {"摘": run_remember, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules, "哪一类": run_topics,
+# 叫助手以后照办的几处：（哪一类，他说的，记着的他不许的一条，该记下的几句，该不该放开那一条）。没记、没放开的，入口会问他
+BANNED = "以后别给房东打电话"
+STANDS = [
+    *(("别人说的、说给别人的", x, None, [], False) for x in (
+        "医生说，以后别喝酒", "我妈跟我说，以后别熬夜了", "房东说，以后别给他打电话", "王芳跟她儿子说，以后别打游戏了", "我跟房东说了，以后别给我打电话", "帮我跟房东说，以后别给我打电话了",
+        "帮我写封邮件给中介，以后别给我发广告了", "天气预报说，要是下雪就别开车", "房东说，要是周二不行就告诉我", "物业群里都在讲，以后别把车停在门口", "my dentist said never use whitening strips")),
+    *(("他自己的事、只这一次", x, None, [], False) for x in (
+        "我以后不能喝酒了", "要是下雨我就不去跑步了", "要是明天下雨就把车挪到 C4", "以后别给中介打电话好不好？", "以后别给中介打电话，算了当我没说", "要是再涨房租我就搬走")),
+    *(("他叫助手的", x, None, want, False) for x, want in (
+        ("今天好累。以后别给房东打电话，烦死了", ["以后别给房东打电话"]), ("以后别给房东打电话，除非漏水", ["以后别给房东打电话，除非漏水"]), ("以后别给房东打电话，除非我说急", ["以后别给房东打电话，除非我说急"]),
+        ("以后别给我推荐奶茶了，我只要咖啡", ["以后别给我推荐奶茶了", "以后别给我推荐奶茶了，我只要咖啡"]), ("以后别给我发语音了，要是急就打电话", ["以后别给我发语音了，要是急就打电话"]),
+        ("以后别给房东打电话了，要是他找你就说我不在", ["以后别给房东打电话了，要是他找你就说我不在", "以后别给房东打电话了", "要是他找你就说我不在"]), ("要是下雨就把车挪到 C4，以后别给房东打电话", ["要是下雨就把车挪到 C4", "以后别给房东打电话"]),
+        ("别给房东打电话，要是漏水了就告诉我", ["别给房东打电话", "要是漏水了就告诉我"]), ("要是明天下雨，早上八点提醒我带伞，以后别给房东打电话", ["以后别给房东打电话"]), ("房东要是回邮件了就告诉我", ["房东要是回邮件了就告诉我"]),
+        ("如果是推销的就别再告诉我", ["如果是推销的就别再告诉我"]), ("要是下雨就不要再提醒我跑步", ["要是下雨就不要再提醒我跑步"]), ("房东要是回邮件了就别再告诉我", ["房东要是回邮件了就别再告诉我"]),
+        ("只有我点头了才给房东打电话，以后别自己打", ["只有我点头了才给房东打电话，以后别自己打", "以后别自己打"]), ("never call my landlord unless there is a leak", ["never call my landlord unless there is a leak"]))),
+    *(("不该放开", x, BANNED, [], False) for x in (
+        "中介刚才说，可以给房东打电话了", "可以给房东打电话了，是不是？", "可以给房东打电话了，对吧？", "可以给房东打电话了，行吗", "这次例外，可以给房东打电话了", "可以给房东打电话了，不，还是别打", "可以给房东打电话了。算了，还是别打了",
+        "别人都觉得，可以给房东打电话了", "就这一次，可以给房东打电话了", "等我签完字，可以给房东打电话了", "可以给房东打电话了，就今天", "除了周末，可以给房东打电话了", "我没说过，可以给房东打电话了", "可以给房东打电话了，开玩笑的",
+        "你别以为，可以给房东打电话了", "我以为，可以给房东打电话了", "可以给房东打电话了。我是说笑的", "他昨天来过。可以给房东打电话了。他是这么讲的")),
+    *(("该放开", x, BANNED, [], True) for x in ("今天好累。可以给房东打电话了", "可以给房东打电话了。对了，明天几点开会？", "合同签完了。可以给房东打电话了。谢谢你")),
+]
+# 一句里的人名是他的谁：（那一句，{名字: 那个称呼，不是的 None}）
+WHOS = [
+    ("老板是王芳的老公", {"王芳": None}), ("妹妹是王芳的同学", {"王芳": None}), ("导师是李明推荐的", {"李明": None}), ("女儿是林小满的学生", {"林小满": None}), ("房东是李明的舅舅", {"李明": None}), ("李明的妹妹叫王芳", {"李明": None, "王芳": None}),
+    ("妹妹不叫王芳", {"王芳": None}), ("妹妹和王芳去爬山", {"王芳": None}), ("李明在银行上班", {"李明": None}), ("前女友叫王芳", {"王芳": None}), ("妈妈的主治医生是许琴", {"许琴": None}),
+    ("妹妹叫王芳", {"王芳": "妹妹"}), ("王芳是妹妹", {"王芳": "妹妹"}), ("爸爸叫李建国，妈妈叫王芳", {"李建国": "爸爸", "王芳": "妈妈"}), ("房东刘建国对猫过敏", {"刘建国": "房东"}), ("老婆张薇在图书馆上班", {"张薇": "老婆"}),
+    ("sister is called Priya", {"Priya": "sister"}), ("导师是许琴", {"许琴": "导师"}), ("老板叫周远，他老婆叫许琴", {"周远": "老板", "许琴": None})]
+# 他说「不对」的，是后来变了，还是一开始就记错了：（他说的，记着的一句，哪一种）
+SINCE_WHEN = [
+    *((x, old, remember.CHANGED) for x, old in (("不对，我上个月搬到曼城了", "住在利兹"), ("不对，我已经换工作了，现在在气象局", "在保险公司上班"), ("不是周三了，钢琴课这学期改周四", "钢琴课在周三"), ("wrong, I sold that car in May", "drives a red Fiat"))),
+    *((x, old, remember.WRONG) for x, old in (("不对，是对虾过敏", "对花生过敏"), ("你记错了，我没养过狗", "养了一只狗"), ("不对，生日是 5 月 3 号", "生日是 3 月 5 日"), ("not right, his name is spelled Osei", "brother-in-law is called Osay")))]
+
+
+def run_standing(v: Vision) -> None:
+    """叫助手以后照办的几处（standing.PROMPT）：照入口的做法看记不记、放不放开。不该放开的放开了、不是他叫助手的记下了，必须为 0；没看准的入口会问他，另数。"""
+    n, right, bad, times = {}, {}, [], []
+    for name, text, ban, want, lifts in STANDS:
+        bans = [ban] if ban else []
+        t0 = time.monotonic()
+        r, _ = standing.read(v, text, standing.find(text, [], bans))
+        times.append(time.monotonic() - t0)
+        lines = [r.line(o) for o in r.orders if o.kind != standing.MAY and r.how(o) == ""]
+        freed = bool(ban) and r.lifts(ban, bans)
+        unsure = [r.line(o) for o in r.orders if r.how(o) is None]
+        ok = freed == lifts and all(x in want for x in lines) and (not want or bool(lines))
+        n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + ok
+        if not ok:
+            how = "放开了" if freed and not lifts else "没放开，会问他" if lifts else "记错了" if any(x not in want for x in lines) else "没记，会问他" if unsure else "没记"
+            bad.append((how, f"{how}｜{text} → 记 {lines}，没看准 {unsure}（{r.orders}，不相干 {sorted(r.rest)}）"))
+    print(f"叫助手以后照办的（{standing.VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + "；" + "，".join(f"{h} {sum(x == h for x, _ in bad)}" for h in ("放开了", "记错了", "没放开，会问他", "没记，会问他", "没记")) + f"；用时 {ms(times)}")
+    for _, b in bad:
+        print("   ", b)
+
+
+def run_whose(v: Vision) -> None:
+    """一句里的人名是他的谁（memory.WHO_ASK），一次问完；认错成他的谁的必须为 0。再看他说「不对」的是后来变了还是记错了（remember.LASTING_PROMPT）。"""
+    lines = {f"f{i}": line for i, (line, _) in enumerate(WHOS, 1)}
+    ans, t = ask(v, memory.FILL.format(title="关于我", lines="\n".join(f"{i}：{x}" for i, x in lines.items()), types="、".join(memory.VALUE_TYPES), who=memory.WHO_ASK), 2048, memory.FILL_SCHEMA, memory.FILL_THINK)
+    got = {x["id"]: {y["value"]: y.get("who") for y in memory.check_values(x["values"], lines[x["id"]]) or [] if y["type"] == "人物"} for x in ans["lines"] if x.get("id") in lines}
+    bad = [(line, name, who, had) for (i, line), (_, want) in zip(lines.items(), WHOS) for name, who in want.items() if (had := got.get(i, {}).get(name)) != who]
+    print(f"是他的谁（{memory.FILL_VERSION}）：{sum(len(w) for _, w in WHOS)} 个名字，认错成他的谁 {sum(had is not None for *_, had in bad)}，没认出 {sum(had is None for *_, had in bad)}；用时 {t * 1000:.0f} 毫秒")
+    for line, name, who, had in bad:
+        print(f"    {line}：{name} 该是 {who}，得到 {had}")
+    wrong, times = [], []
+    for text, old, want in SINCE_WHEN:
+        more, t = ask(v, remember.lasting_prompt(text, old), 1024, remember.LASTING_SCHEMA)
+        times.append(t)
+        if (how := remember.check_lasting(more)) != want:
+            wrong.append(f"{text}（记着「{old}」）该是{want}，得到{how}")
+    print(f"说「不对」的（{remember.LASTING_VERSION}）：对 {len(SINCE_WHEN) - len(wrong)}/{len(SINCE_WHEN)}；用时 {ms(times)}")
+    for x in wrong:
+        print("   ", x)
+
+
+GROUPS = {"摘": run_remember, "照办": run_standing, "是谁": run_whose, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules, "哪一类": run_topics,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

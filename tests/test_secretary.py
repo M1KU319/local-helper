@@ -60,6 +60,7 @@ SWAP = "助手从里面写出了一句，要替他长期记着"
 CHANGED = {"same": "是", "one": "是", "old": "不对了"}          # 换掉记着的一条以前问的：换
 LASTING = "是只有这一次不一样，还是从此就变了"
 ORDERS = "从他的话里还摘出了几条"
+STANDING = "从里面找出说「以后怎么办」的"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
@@ -87,6 +88,22 @@ def other_rules(prompt: str) -> dict:
     return {n: "另外的做法" for n in re.findall(r"^(\d+)：", prompt.split("<<<\n")[3], re.M)}
 
 
+def lasted(prompt: str) -> dict:
+    """说该换掉记着的一句的，问它是后来变了还是一开始就记错了：他说不对的是记错了，别的是变了。"""
+    return {"how": "记错了" if "不对" in prompt.split("他后来说：\n<<<\n")[1].split("\n>>>")[0].splitlines()[-1] else "变了"}
+
+
+def all_his(prompt: str) -> dict:
+    """他叫助手以后照办的几处，是谁的意思、现在算不算：都答是他自己叫助手的、算数、以后都算。标了 * 的几段是一件事：说「要是」的是条件，说「除」的是例外。"""
+    cs = re.findall(r"^(\*?)(\d+) (.*)$", prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0], re.M)
+    marked = [(int(n), c) for star, n, c in cs if star]
+    on, but = [n for n, c in marked if "要是" in c or "如果" in c], [n for n, c in marked if "除" in c]
+    what = [n for n, _ in marked if n not in on + but] or on
+    said = "".join(c for n, c in marked if n in what)
+    kind = "别做" if re.search("别|不要|不许|不", said) else "可以做了" if "可以" in said else "告诉他" if "告诉我" in said else "要做"
+    return {"items": [{"what": what, "on": on, "but": but, "kind": kind, "who": "他叫助手的", "now": "算数", "long": "以后都算"}], "rest": [int(n) for star, n, _ in cs if not star]}
+
+
 def fill_none(prompt: str) -> dict:
     """填 values：每一条都说没有要换的（编号从提示词里“编号：一句”那几行取）。"""
     body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
@@ -110,7 +127,7 @@ class FakeLocal:
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: {"how": "变了"}, ORDERS: other_rules, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None},
+                        REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: lasted, ORDERS: other_rules, STANDING: all_his, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
@@ -139,7 +156,7 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:

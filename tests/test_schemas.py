@@ -10,7 +10,7 @@ import pytest
 
 from local_helper import gateway, sensitive
 from local_helper.projections import describe, summary
-from local_helper.secretary import asked, correct, followups, memos
+from local_helper.secretary import asked, correct, followups, memory, memos, remember, standing
 
 
 def demo(prompt: str) -> dict:
@@ -20,7 +20,7 @@ def demo(prompt: str) -> dict:
 
 
 def shape(x: object) -> object:
-    return [(k, shape(v)) for k, v in x.items()] if isinstance(x, dict) else [shape(x[0])] if isinstance(x, list) else None
+    return [(k, shape(v)) for k, v in x.items()] if isinstance(x, dict) else [shape(x[0]) if x else None] if isinstance(x, list) else None
 
 
 def written(s: dict) -> object:
@@ -38,7 +38,8 @@ def written(s: dict) -> object:
     (summary.DAY_PROMPT, summary.SCHEMA["day"]),
     (asked.PROMPT, asked.SCHEMA), (asked.PROMPT_H, asked.SCHEMA_H), (correct.PROMPT, correct.SCHEMA),
     (memos.PROMPT, memos.SCHEMA), (memos.PROMPT_H, memos.SCHEMA_H),
-], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "本机打开看以后", "看图描述", "小时", "小时带备忘", "天", "摘提醒", "摘提醒带习惯", "认改动", "口述备忘", "口述备忘带习惯"])
+    (remember.PROMPT, remember.SCHEMA), (memory.FILL, memory.FILL_SCHEMA), (standing.PROMPT, standing.SCHEMA),
+], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "本机打开看以后", "看图描述", "小时", "小时带备忘", "天", "摘提醒", "摘提醒带习惯", "认改动", "口述备忘", "口述备忘带习惯", "记住的事", "填名字", "叫助手以后照办的"])
 def test_schema_matches_the_example_in_the_prompt(prompt, schema):
     assert shape(demo(prompt)) == written(schema)
 

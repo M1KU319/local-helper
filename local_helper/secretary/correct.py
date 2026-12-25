@@ -49,7 +49,7 @@ from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
 from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, learn, ledger, memory, period, phrase, plain, retime, rules, when
 from .plain import added, agrees, declines, drops, lent, mentions, picks, restores
-from .remember import HOW, before, lately, own_words, short, unanswered
+from .remember import HOW, asked_only, before, lately, own_words, short, unanswered
 from .when import day_time
 
 PROMPT_VERSION = "correct-6"           # correct-5：重复的说的是哪几天、哪一次，摘原话（which）；correct-6：说完以后又说了什么（after）
@@ -597,9 +597,14 @@ class Fix:
         want = picks(text, [now[i]["line"] for i in ids])
         if want is None:
             return False
-        self.picked, self.back = [ids[k] for k in want], asked["back"] or restores(text)
         self.asked_in = {(self.conv, n)}
         self.kept_in |= self.asked_in
+        with self.app.pool.connection() as conn:     # 他不许的，光一声「对」要答的正是那一问
+            if agrees(text) and (bans := [now[ids[k]] for k in want if memory.banned(now[ids[k]]) and not asked_only(conn, self.conv, n, now[ids[k]]["line"])]):
+                self.undone += [e["id"] for e in bans]
+                self.lines = [f"- 他不许的「{e['line']}」还照旧：他只说了「{short(text)}」，看不出是不是在说它。要放开的话，请他说一声那一条不要了。" for e in bans]
+                return True
+        self.picked, self.back = [ids[k] for k in want], asked["back"] or restores(text)
         if not want:
             self.lines = ["- 上一轮问他要撤销记下的哪一条，他说都留着，没动。"]
         return True
@@ -883,6 +888,16 @@ class Fix:
             return
         with self.app.pool.connection() as conn:
             entries, just = memory.active(conn), lately(conn, self.conv, self.turn, self.before)[0]
+        if memory.banned(e) and how == "drop" and not self._names(text, e, just):
+            if any(rules.frees(c.text, e["line"]) for c in plain.clauses(text)[1]):          # 说的是可以了：放不放开归 remember.py
+                return
+            self.undone.append(e["id"])
+            if rules.covers(text, e["line"]) or rules.points(text):
+                self._ask(rec, ch, "没说清是不是要放开", self._drop_which([e], "他没说清是那一条不要了"))
+                self._open(rec, [e], text)
+            else:
+                self.lines.append(f"- 他不许的「{e['line']}」没动，还照旧：他这句没说到它。要放开的话，请他说一声那一条不要了。")
+            return
         like = meant(text, e, found, entries, just, self.conv)
         if how != "drop":
             self._leave(rec, ch, (newest(like or []) if how == "fix" else alike(text, e, entries)) or [e], more, how == "fix", text)
@@ -894,6 +909,11 @@ class Fix:
             self.undone += [o["id"] for o in like]
             self._ask(rec, ch, "没说清是哪一条", self._drop_which(like, "没说清是哪一条"))
             self._open(rec, like, text)
+
+    @staticmethod
+    def _names(text: str, e: dict, just: list[dict]) -> bool:
+        """他说不要了的，是不是他不许的那一条（e）：说「那条、记的、规矩」，又说全了那件事，或者上一轮正好只说着这一条。光说「不用了」「取消吧」的，多半是在答别的，不算。"""
+        return rules.points(text) and (rules.covers(text, e["line"]) or [x["id"] for x in just] == [e["id"]])
 
     @staticmethod
     def _drop_which(es: list[dict], why: str) -> str:
@@ -936,6 +956,8 @@ class Fix:
         with self.app.pool.connection() as conn:
             entries, just = [e for e in memory.active(conn) if not self._told(e)], lately(conn, self.conv, self.turn, self.before)[0]
         ids, said = {e["id"] for e in just}, [e for e in entries if mentions(text, e["line"])]
+        if not rules.points(text):                   # 「不用了」：不是在说他不许的那一条
+            just = [e for e in just if not memory.banned(e)]
         near_ = newest([e for e in said if e["id"] in ids] or (just if len(just) == 1 or not said else said))
         for like, want in ((said or just, "drop"), (near_ if len(near_) == 1 or vague else [], "fix")):
             how, more = plain.disown(text, like[0]["line"], [e["line"] for e in entries if e not in like], now.date()) if like else ("", "")

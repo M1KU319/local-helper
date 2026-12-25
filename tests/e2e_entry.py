@@ -216,7 +216,7 @@ def remember(text: str) -> list[dict]:
     out = []
     for m in re.finditer(r"我(妈|爸)叫([\u4e00-\u9fff]{2,3})", text):
         out.append({"type": "fact", "line": f"{'妈妈' if m.group(1) == '妈' else '爸爸'}叫{m.group(2)}", "section": "家人和朋友",
-                    "values": [{"value": m.group(2), "type": "人物"}], "same": None, "replaces": None})
+                    "values": [{"value": m.group(2), "type": "人物", "who": "妈妈" if m.group(1) == "妈" else "爸爸"}], "same": None, "replaces": None})
     for m in re.finditer(r"我对([\u4e00-\u9fff]{1,6})过敏", text):
         out.append({"type": "fact", "line": f"对{m.group(1)}过敏", "section": "健康", "values": [], "same": None,
                     "replaces": None})
@@ -342,6 +342,14 @@ class Local(BaseHTTPRequestHandler):
             ans = {"same": "是", "one": "是", "old": "不对了"}
         elif "是只有这一次不一样，还是从此就变了" in prompt:          # 该换的，再问是不是从此就变了：是
             ans = {"how": "变了"}
+        elif "从里面找出说「以后怎么办」的" in prompt:                # 叫助手以后照办的几处（secretary/standing.py）：都算他自己叫助手的
+            cs = re.findall(r"^(\*?)([0-9]+) (.*)$", prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0], re.M)
+            marked = [(int(n), c) for star, n, c in cs if star]
+            on, but = [n for n, c in marked if re.search("要是|如果", c)], [n for n, c in marked if "除" in c]
+            what = [n for n, _ in marked if n not in on + but] or on
+            said = "".join(c for n, c in marked if n in what)
+            ans = {"items": [{"what": what, "on": on, "but": but, "kind": "告诉他" if "告诉我" in said and "别" not in said else "别做" if re.search("别|不", said) else "可以做了" if "可以" in said else "要做",
+                              "who": "他叫助手的", "now": "算数", "long": "以后都算"}], "rest": [int(n) for star, n, _ in cs if not star]}
         elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
             lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
             ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}

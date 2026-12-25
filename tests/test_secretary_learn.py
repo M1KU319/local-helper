@@ -1601,5 +1601,5 @@ def test_correct_prompt_and_checks():
             correct.check({"changes": [bad]})
     assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
     assert correct.WORDS.search("房东那条再加一句") and correct.WORDS.search("报告的跟进改问老板看过了没有")
-    assert remember.PROMPT_VERSION == "remember-11"
+    assert remember.PROMPT_VERSION == "remember-12"
     assert memory.FILL_HABITS != memory.FILL and DECISION

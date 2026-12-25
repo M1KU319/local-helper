@@ -5,32 +5,34 @@ from __future__ import annotations
 import re
 
 import pytest
-from test_secretary import SWAP, uid
+from test_secretary import FILL, SWAP, uid
 from test_secretary_learn import cloud_user, heads
-from test_secretary_memory import ask, fact, lh, picks_all_facts, say  # noqa: F401
+from test_secretary_memory import ask, fact, fill_from, lh, picks_all_facts, say, vals  # noqa: F401
 from test_secretary_remembered import active, person, turn
 
-from local_helper.secretary import remember
+from local_helper.secretary import ledger, memory, remember
 from local_helper.secretary.people import Who, said
 
 SIS = "佟芷兮"
 
 
 def known(*lines: tuple[str, ...], rows: list[list[str]] = ()) -> Who:
-    return Who([{"id": f"f{n}", **person(line, *names)} for n, (line, *names) in enumerate(lines, 1)], rows)
+    """记着的几句：（那一句，里面的名字，本机模型说他是谁）。"""
+    return Who([{"id": f"f{n}", "line": line, "values": vals((name, "人物", *who))} for n, (line, name, *who) in enumerate(lines, 1)], rows)
 
 
-@pytest.mark.parametrize("line,names,want", [
-    ("妹妹叫佟芷兮", [SIS], [("妹妹", SIS)]), ("我妹是佟芷兮，在利兹读书", [SIS], [("妹", SIS)]), ("佟芷兮是我妹妹", [SIS], [("妹妹", SIS)]), ("我的妹妹佟芷兮对虾过敏", [SIS], [("妹妹", SIS)]),
-    ("爸爸叫佟建国，妈妈叫王秀兰", ["佟建国", "王秀兰"], [("爸爸", "佟建国"), ("妈妈", "王秀兰")]), ("My sister is called Priya", ["Priya"], [("sister", "Priya")]), ("Priya is my sister", ["Priya"], [("sister", "Priya")]),
-    ("佟芷兮是我妹妹的同学", [SIS], []), ("佟芷兮不是我妹妹", [SIS], []), ("妹妹不叫佟芷兮", [SIS], []), ("李明的妹妹叫王芳", ["李明", "王芳"], []), ("妹妹的老公叫赵岩", ["赵岩"], []),
-    ("前女友叫王芳", ["王芳"], []), ("妹妹和佟芷兮去爬山", [SIS], []), ("朋友李明在银行上班", ["李明"], [])])
-def test_who_a_line_says_someone_is(line, names, want):
-    assert said(person(line, *names)) == want
+@pytest.mark.parametrize("line,who,want", [
+    ("妹妹叫佟芷兮", "妹妹", [("妹妹", SIS)]), ("我妹是佟芷兮，在利兹读书", "妹", [("妹", SIS)]), ("佟芷兮是我妹妹", "妹妹", [("妹妹", SIS)]),
+    # 没说是他的谁的、句子里没有那个称呼的：不算。从字里不猜（「老板是佟芷兮的老公」里她不是老板）
+    ("老板是佟芷兮的老公", None, []), ("妹妹是佟芷兮的同学", None, []), ("导师是佟芷兮推荐的", None, []), ("女儿是佟芷兮的学生", None, []), ("房东是佟芷兮的舅舅", None, []), ("佟芷兮对虾过敏", "妹妹", []), ("妹妹叫佟芷兮", None, [])])
+def test_who_a_line_says_someone_is(line, who, want):
+    """谁是他的谁，照本机模型说的（values 里的 who）。"""
+    got = memory.check_values(vals((SIS, "人物", who)), line)
+    assert said({"line": line, "values": got}) == want
 
 
 def test_one_person_under_every_name():
-    w = known(("妹妹叫佟芷兮", SIS), ("老婆叫张薇", "张薇"), rows=[["张薇", "薇薇", "Wei Zhang"], ["刘建国", "刘叔"]])
+    w = known(("妹妹叫佟芷兮", SIS, "妹妹"), ("老婆叫张薇", "张薇", "老婆"), rows=[["张薇", "薇薇", "Wei Zhang"], ["刘建国", "刘叔"]])
     assert {w.of(x) for x in ("我妹", "妹妹", "我妹妹", SIS)} == {SIS} and {w.of(x) for x in ("太太", "老婆", "薇薇", "Wei Zhang")} == {"张薇"}
     assert w.also(["妹妹"]) == [SIS] and w.also(["薇薇"]) == ["老婆", "张薇", "Wei Zhang"] and w.also(["朋友"]) == []
     assert not w.same("我妈", "我妹") and not w.same("", "")
@@ -38,16 +40,16 @@ def test_one_person_under_every_name():
 
 def test_two_of_them_and_it_is_not_said_which():
     """两个妹妹、大姐二姐：只说「我妹」「姐姐」，不知道是哪一个，不当成谁；还没到日子的、像的同一个人写了两样的，照实。"""
-    two = known(("妹妹叫佟芷兮", SIS), ("妹妹叫佟芷若", "佟芷若"))
+    two = known(("妹妹叫佟芷兮", SIS, "妹妹"), ("妹妹叫佟芷若", "佟芷若", "妹妹"))
     assert two.of("我妹") == "妹" and two.also(["妹妹"]) == []
-    sisters = known(("大姐叫佟芷兮", SIS), ("二姐叫佟芷若", "佟芷若"))
+    sisters = known(("大姐叫佟芷兮", SIS, "大姐"), ("二姐叫佟芷若", "佟芷若", "二姐"))
     assert (sisters.of("姐姐"), sisters.of("大姐"), sisters.of("二姐")) == ("姐", SIS, "佟芷若")
-    assert known(("妹妹叫芷兮", "芷兮"), ("佟芷兮是我妹妹", SIS)).of("我妹") == SIS
-    assert known(("老板是李明（2099 年 9 月 1 日起）", "李明")).of("老板") == "老板"
+    assert known(("妹妹叫芷兮", "芷兮", "妹妹"), ("佟芷兮是我妹妹", SIS, "妹妹")).of("我妹") == SIS
+    assert known(("老板是李明（2099 年 9 月 1 日起）", "李明", "老板")).of("老板") == "老板"
 
 
 def test_the_same_thing_said_of_the_same_person():
-    w = known(("妹妹叫佟芷兮", SIS))
+    w = known(("妹妹叫佟芷兮", SIS, "妹妹"))
     for a, b, want in (("我妹对虾过敏", "佟芷兮对虾过敏", True), ("我妹也对虾过敏", "佟芷兮对虾过敏", True), ("我妹对虾过敏", "佟芷兮对花生过敏", False), ("对虾过敏", "佟芷兮对虾过敏", False), ("我妈对虾过敏", "佟芷兮对虾过敏", False)):
         assert remember.same_said(person(a), person(b, SIS), w) is want, (a, b)
     assert not remember.apart(person("我妹住在利兹"), person("佟芷兮住在布里斯托", SIS), w) and remember.apart(person("我妹住在利兹"), person("王芳住在布里斯托", "王芳"), w)
@@ -59,7 +61,7 @@ def test_the_same_thing_said_of_the_same_person():
 
 def sister(lh, more: str = "佟芷兮住在布里斯托") -> str:
     conv = uid()
-    turn(lh, conv, 1, "我妹妹叫佟芷兮", remember=True, heard=[fact("妹妹叫佟芷兮", "家人和朋友", (SIS, "人物"))])
+    turn(lh, conv, 1, "我妹妹叫佟芷兮", remember=True, heard=[fact("妹妹叫佟芷兮", "家人和朋友", (SIS, "人物", "妹妹"))])
     turn(lh, conv, 2, more, remember=True, heard=[fact(more, "家人和朋友", (SIS, "人物"))])
     return conv
 
@@ -96,10 +98,35 @@ def test_the_answer_is_told_who_she_is(lh, env):  # noqa: F811
     """挑中的只有「佟芷兮爱喝乌龙茶」：「妹妹叫佟芷兮」一起给，云端才知道说的是他妹妹。问起妹妹，查得到写着她名字的。"""
     c = lh.client()
     for line in ("妹妹叫佟芷兮", "佟芷兮爱喝乌龙茶"):
-        say(lh, c, line, [fact(line, "家人和朋友", (SIS, "人物"))])
+        say(lh, c, line, [fact(line, "家人和朋友", (SIS, "人物", "妹妹"))])
     lh.local.prepare = lambda text: {**picks_all_facts(text), "facts": ["f2"]}
     ask(lh, c, "我妹爱喝什么")
     got = cloud_user(lh)
     [code] = set(re.findall(r"妹妹叫(<人物\d+>)", got))
     assert f"{code}爱喝乌龙茶" in got
     assert [f["line"] for f in env.r.get("/v1/memory/facts", q="我妹")["facts"]] == ["妹妹叫佟芷兮", "佟芷兮爱喝乌龙茶"]
+
+
+@pytest.mark.parametrize("line", ["老板是佟芷兮的老公", "妹妹是佟芷兮的同学", "房东是佟芷兮的舅舅"])
+def test_somebody_else_of_hers_is_not_her(lh, env, line):  # noqa: F811
+    """「老板是佟芷兮的老公」：老板和佟芷兮是两个人，说老板的事不当成说她的，她的那一条不动。"""
+    role = line.split("是")[0]
+    turn(lh, uid(), 1, line, remember=True, heard=[fact(line, "家人和朋友", (SIS, "人物"))])
+    turn(lh, uid(), 1, "佟芷兮对虾过敏", remember=True, heard=[fact("佟芷兮对虾过敏", "健康", (SIS, "人物"))])
+    turn(lh, uid(), 1, f"{role}对虾过敏", remember=True, heard=[fact(f"{role}对虾过敏", "健康", replaces="f2")])
+    assert sorted(active(heads(env))) == sorted([line, "佟芷兮对虾过敏", f"{role}对虾过敏"])
+
+
+def test_an_earlier_line_is_looked_at_once_more(lh, env):  # noqa: F811
+    """以前记下的一句，没问过那个人是他的谁：后台再问一次，只补这一样；没答成的，填好的名字还在，也不去打扰他。"""
+    line, old = "妹妹叫佟芷兮", [{"value": SIS, "type": "人物"}]
+    with memory.locked(env.pool) as conn, conn.transaction():
+        memory.append(lh.app.memory_files(), conn, [memory.new("chat.fact", "f1", line, "家人和朋友", old, {"by": "written"}, None, {"by": "written"}, ledger.now_ms(), hush=False)])
+    lh.local.answers[FILL] = {"lines": []}
+    assert memory.fill(lh.app.memory_files(), lh.ctx.vision) == [] and heads(env)["f1"]["values"] == old
+    lh.local.answers[FILL] = {"lines": [{"id": "f1", "values": vals((SIS, "人物", "妹妹"))}]}
+    memory.fill(lh.app.memory_files(), lh.ctx.vision)
+    assert heads(env)["f1"]["values"] == vals((SIS, "人物", "妹妹"))
+    n = len(lh.local.asked(FILL))
+    memory.fill(lh.app.memory_files(), lh.ctx.vision)
+    assert len(lh.local.asked(FILL)) == n
