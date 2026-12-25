@@ -95,7 +95,7 @@ const chat = () => (fs.existsSync(`${RUN}/secrets.json`) ? JSON.parse(fs.readFil
 // ───────────── 从哪儿来 ─────────────
 
 const spent = new Set();                                            // 他在对话里打的、已经用过的：不再拿去填别的网站
-// 他在对话里打的，最后说的那一次。which：new 要改成的，old 改以前的，空的没说是哪个（gate.py 认的）；site 他说了是哪个网站、哪样东西的：写着别的的不用，一句里有两个的，用写着这里的（here：网址和这一格的名字）。
+// 他在对话里打的，最后说的那一次。which：new 要改成的，old 改以前的，空的是现在用的、或者没说是哪个（gate.py 认的）；site 他说了是哪个网站、哪样东西的：写着别的的不用，一句里有两个的，用写着这里的（here：网址、这一页的标题、这一格的名字）。
 // 还是分不清的：many，弹框问
 function typed(which, here) {
   const plain = (x) => x.toLowerCase().replace(/[^\p{L}\d]/gu, ''), ours = (x) => x.site && plain(here).includes(plain(x.site));
@@ -151,10 +151,10 @@ function strong(room, { least, most, digits, bare, signs }, refused) {
 // ───────────── 登上了没有 ─────────────
 
 // 一轮：一个账号的密码填进一张网页，到又来要密码为止。rounds 网站|账号 → 填过的几轮；last 标签页 → 那儿最后填的几轮（改密码的表上，旧的一轮、新的一轮）；seen 标签页 → 上一眼的每一行
-//   { key, tab, doc 哪一张网页, make, account, value（Chrome 填的没有）, from, at 什么时候填的, cells 填了哪几格, many 那时候网页上有几个密码格, sent 填完按过东西了,
-//     end 后来看到的：in 不要密码了；again 还在要；wrong 网页说不对；没有就是看不出, line 网页怎么说的, since 从什么时候起不要密码了,
+//   { key, tab, doc 哪一张网页, make, account, value（Chrome 填的没有）, from, at 什么时候填的, cells 填了哪几格, many 那时候网页上有几个密码格, sign 那时候的标题和按钮, sent 填完按过东西了,
+//     end 后来看到的：in 不要密码了；again 还在要（设新密码的：那张表原样又来了一遍，没收下）；wrong 网页说不对；没有就是看不出, line 网页怎么说的, since 从什么时候起不要密码了,
 //     sure 真的不要了，不是走到一半（「请稍等」也看不见密码格）, done 网页说密码改成了, kept 照这个改过钥匙串了 }
-const rounds = new Map(), last = new Map(), seen = new Map(), MOST = 4;      // MOST：一件事里同一个账号最多往网站上填几回。很多网站错五次就锁
+const rounds = new Map(), last = new Map(), seen = new Map(), signs = new Map(), MOST = 4;      // MOST：一件事里同一个账号最多往网站上填几回。很多网站错五次就锁
 // 网页说密码不对的一句；说「如果」的、说上次的、说新密码的不是
 const WRONG = /密码(?:输入|填写)?(?:错误|有误|不正确|不对|不符)|登录失败|(?:incorrect|wrong|invalid) (?:[\w-]+,? (?:or |and |\/ ?)?){0,3}(?:password|passcode|credentials|log-?in)|\b(?:password|passcode|credentials|log-?in)\b[^.。]{0,40}(?:incorrect|\b(?:is|was|are) (?:wrong|invalid|not (?:correct|right|valid))|(?:n[’']t|not) match)|(?:log ?-?in|sign ?-?in) failed/i;
 const ASIDE = /如果|若|上次|记录|新密码|两次|\bif\b|\bnew password|last time/i;
@@ -162,29 +162,32 @@ const ASIDE = /如果|若|上次|记录|新密码|两次|\bif\b|\bnew password|l
 const DONE = /密码.{0,6}(?:成功|改好了|换好了|改成了|已经?(?:被)?(?:修改|更改|更新|更换|重置|重设|变更|生效))|(?:修改|更改|更新|重置|重设|设置|变更|保存)(?:新?密码)?成功|成功(?:地)?(?:修改|更改|更新|重置|重设|设置|变更)了?(?:新|登录)?密码|password.{0,20}\b(?:changed|updated|reset|saved)\b|\b(?:changed|updated|reset|saved)\b.{0,20}\bpassword/i;
 const UNDONE = /如果|若|上次|最近|以前|之前|后|前|未|没|不|失败|需|要|请|\b(?:if|last|ago|on|not|to|be|can|must|will|when|once|after|before|fail\w*|error|unable)\b|n[’']t/i;
 const AGAIN = /再|确认|重复|again|confirm|repeat|re-?(?:type|enter)|verify/i, OLDER = /原|旧|当前|现在|现有|current|\bold\b|existing/i;      // 格子叫什么：再输一遍的，要现在的密码的
-const FINE = /(?:注册|操作)成功|已(?:保存|更新|修改|更改|生效)\s*$|改好了|\b(?:changed|updated|saved|registered) successfully|successfully (?:changed|updated|saved|registered)|\b(?:changes|settings) (?:were |have been |are )?(?:saved|updated)\b/i;      // 没说密码两个字的：改密码的表也不见了才算
+const SIGNED = /注册成功|(?:账[号户]|帐[号户])(?:已经?|成功)(?:创建|建好|注册|开通)|\baccount (?:has been |was |is |successfully )*created\b|\bregistration (?:is |was )?(?:complete|successful)|\bregistered successfully|successfully registered/i;      // 说注册好了的：退回登录页，那一格也叫「密码」，页上还有密码格也算
+const FINE = /操作成功|已(?:保存|更新|修改|更改|生效)\s*$|改好了|\b(?:changed|updated|saved) successfully|successfully (?:changed|updated|saved)|\b(?:changes|settings) (?:were |have been |are )?(?:saved|updated)\b/i;      // 没说密码两个字的：改密码的表也不见了才算
 // 说新密码不合要求的一句
 const RULE = /(?:密码|口令|password|passcode|字符|characters?|符号|symbols?).*(?:必须|至少|最少|不能|只能|需|要|应|太|过于|不符|不够|长度|强度|相同|用过|must|should|at least|at most|only|cannot|can[’']t|contain|include|too|weak|short|long|common|same|used)/i;
 
 /** 填完以后按了一下、网页自己走了：可能交上去了 */
 export const pressed = (tab) => last.get(tab)?.forEach((r) => { r.sent = true; });
-/** 又看了一眼这个标签页，或者它弹了框（cells 是 undefined）：最后填的几轮怎么样了。lines 网页上的字；cells 现在有哪几个密码格：[键, 是不是真的]，只是名字像密码的（设置页的「密码提示」）不算，除非填的就是它；given 我们填过、现在还在页上的几个值：账号那一格又出来了，是退回到了登录的第一页 */
-export function saw(tab, lines, cells, given = []) {
+/** 又看了一眼这个标签页，或者它弹了框（cells 是 undefined）：最后填的几轮怎么样了。lines 网页上的字；cells 现在有哪几个密码格：[键, 是不是真的, 叫什么]，只是名字像密码的（设置页的「密码提示」）不算，除非填的就是它；given 我们填过、现在还在页上的几个值：账号那一格又出来了，是退回到了登录的第一页；sign 标题和按钮，数字不看 */
+export function saw(tab, lines, cells, given = [], sign = []) {
   const before = seen.get(tab) ?? new Set(), fresh = lines.filter((l) => !before.has(l)), all = last.get(tab) ?? [], form = all.some((x) => x.make), said = (re, not) => fresh.flatMap((l) => l.split(/[，,。；;！!？?]|\.\s/)).some((s) => re.test(s) && !not.test(s));
   const line = fresh.flatMap((l) => l.split(/(?<=[。！!；;?？])|(?<=\.)\s+/)).find((s) => WRONG.test(s) && !ASIDE.test(s))?.trim(), rule = fresh.find((l) => RULE.test(l) && !DONE.test(l))?.trim();
-  if (cells !== undefined) seen.set(tab, new Set(lines));
+  if (cells !== undefined) { seen.set(tab, new Set(lines)); signs.set(tab, sign); }
   for (const r of all) {
-    const here = cells?.filter(([c, real]) => real || r.cells.has(c)).length;
-    // 设新密码的，看填过的那几格还在不在（改好了退到登录页的，密码格不是那几个）。登录的，密码格比填的时候多的，是另一张表（登上以后直接到了改密码那一页）
-    const asks = r.make ? cells?.some(([c]) => r.cells.has(c)) : (here > 0 && here <= r.many) || given.includes(r.account);
+    const here = cells?.filter(([c, real]) => real || r.cells.has(c)).length, left = cells?.filter(([c]) => r.cells.has(c)).length;
+    // 设新密码的，填过的几格、标题、按钮都还在，才是那张表又来了一遍：注册完退回登录页，那一格也叫「密码」。登录的，密码格比填的时候多的，是另一张表（登上以后直接到了改密码那一页）
+    const asks = r.make ? left === r.cells.size && r.sign.every((x) => sign.includes(x)) : (here > 0 && here <= r.many) || given.includes(r.account);
     if (line && (asks || r.end !== 'in')) Object.assign(r, { end: 'wrong', line });
-    else if (form && r.sent && r.end !== 'wrong' && (said(DONE, UNDONE) || (cells !== undefined && !asks && said(FINE, UNDONE)))) Object.assign(r, { end: 'in', done: true });
+    else if (form && r.sent && r.end !== 'wrong' && (said(DONE, UNDONE) || said(SIGNED, UNDONE) || (cells !== undefined && !asks && said(FINE, UNDONE)))) Object.assign(r, { end: 'in', done: true });
     else if (cells === undefined || r.end === 'wrong') continue;
+    else if (r.make && left && !asks) { r.since = undefined; if (r.sent) r.line ??= rule; }      // 还剩几格，或者标题、按钮换了：看不出收了没有。那一页写着密码要怎样的，记下
     else if (!asks) { r.end = 'in'; r.since ??= Date.now(); r.sure ||= here > r.many || Date.now() - r.since >= 2000; }
     else if (r.end === 'in' && !(r.make && !r.done && rule)) r.since = undefined;
     else if (r.sent && (r.make || !form)) Object.assign(r, { end: 'again', line: r.make ? rule : r.line });      // 改密码的表又出来一遍，没说密码不对的，是新密码不合要求，或者别的格子没填对
   }
 }
+const down = (r) => r?.end === 'again' || (r?.end === undefined && Boolean(r?.line));      // 设的新密码像是没收下
 /** 登上了的、改成了的，换成正式的。改密码的表不见了、没说改成了的不算（也许还要一步短信验证）：本来就没有正式的（注册）才算 */
 export async function settle(tab) {
   const all = last.get(tab) ?? [], form = all.some((x) => x.make);
@@ -206,8 +209,8 @@ const size = (el) => (el.isConnected ? (el.control ?? el).value.length : null);
 const whose = (el) => [...((el.control ?? el).form ?? document).querySelectorAll('input')].find((x) => x.type !== 'password' && x.matches(':autofill'))?.value ?? '';      // Chrome 在账号那一格填的是谁
 const owner = new Map(), alike = (a, b) => !a || !b || a.toLowerCase().includes(b.toLowerCase()) || b.toLowerCase().includes(a.toLowerCase());      // owner：哪一张网页上，Chrome 填的是谁的密码
 
-/** g 关卡放行的那一行，h 那一格；tab 哪个标签页，cell 这一格的键，label 它叫什么，cells 这一页上每个密码格 [键, 是不是真的]；step 等一样东西，touch 在网页上动一下，signal 他按了停，ready 正要填的时候再看一眼（价钱变了就停）。返回 { origin, account, from, said } */
-export async function password(g, h, { tab, cell, label, cells: found }, { step, touch, signal, ready }) {
+/** g 关卡放行的那一行，h 那一格；tab 哪个标签页，cell 这一格的键，label 它叫什么，title 这一页的标题，cells 这一页上每个密码格 [键, 是不是真的, 叫什么]；step 等一样东西，touch 在网页上动一下，signal 他按了停，ready 正要填的时候再看一眼（价钱变了就停）。返回 { origin, account, from, said } */
+export async function password(g, h, { tab, cell, label, title, cells: found }, { step, touch, signal, ready }) {
   const cells = found.filter(([c, real]) => real || c === cell).map(([c]) => c);
   const { account, make = false } = g.input, at = await step(h.evaluate(looking)), { origin } = at;
   if (origin === 'null') throw new Error('没做：这一格所在的那一块没有自己的网址，认不出是哪个网站的，密码不填在这里。告诉用户。');
@@ -217,7 +220,7 @@ export async function password(g, h, { tab, cell, label, cells: found }, { step,
   const key = `${origin}|${account}`, all = rounds.get(key) ?? [], open = (last.get(tab) ?? []).filter((x) => !x.sent && x.doc === at.doc), who = account || '（没写账号）';
   // 这张网页还没交，再填一格（再输一遍的）、填好的还在又来一次的，是同一轮；填好的自己没了的算新的一轮：填够位数就自己交上去的也是这样
   const same = open.find((x) => x.key === key && x.make === make && !(x.cells.has(cell) && at.empty));
-  const round = same ?? { key, tab, doc: at.doc, make, account, cells: new Set(), many: Math.max(cells.length, 1), sent: false };
+  const round = same ?? { key, tab, doc: at.doc, make, account, cells: new Set(), many: Math.max(cells.length, 1), sign: signs.get(tab) ?? [], sent: false };
   const start = (more) => { Object.assign(round, more).cells.add(cell); if (!same) { rounds.set(key, [...(rounds.get(key) ?? []), round]); last.set(tab, [...open, round]); } };
   const undo = () => { if (!same) { rounds.set(key, rounds.get(key).filter((x) => x !== round)); last.set(tab, open); } };
   const done = (from, how = from) => ({ origin, account, from, ...(plain && { plain }), said: FROM[how] + (plain ? '。这个网站不是加密的，做完告诉用户' : '') });
@@ -237,13 +240,15 @@ export async function password(g, h, { tab, cell, label, cells: found }, { step,
   };
 
   // 他在对话里说的，只给他点过名的网站：网页骗它去别处登录，不能把他说的密码交出去
-  const says = (which) => (g.named ? typed(which, `${origin} ${label}`) : { value: null, t: 0, many: false });
+  const says = (which) => (g.named ? typed(which, `${origin} ${title} ${label}`) : { value: null, t: 0, many: false });
   // 弹框问他。网页这时候弹了框、断了：输密码的框一起收掉，不让他输给没人接的
   const box = async (say) => { const shut = new AbortController(); try { return await step(ask(say, AbortSignal.any([signal, shut.signal]))); } finally { shut.abort(); } };
   if (make) {      // 一件事里一个账号只设一个：分两页要再输一遍的，用的还是它。改成了又要改的、网站没收的才换。他说了用哪个的用他说的，没说的程序生成
     // refused：网站没收上一个。网页说了要求的算；没说的，是程序生成的、那张表真的重来了一遍才算（他定的，多半是别的格子没填对；还在格子里的，是还没交）
-    const kept = await step(stored(key)), before = all.findLast((x) => x.make), twice = before && AGAIN.test(label) && !before.cells.has(cell), refused = !twice && before?.end === 'again' && (before.line || (before.from === 'new' && (before.doc !== at.doc || (before.cells.has(cell) && at.empty))));
-    const own = says('new'), said = own.value === null && !own.many ? says('') : own, his = said.value === kept || all.some((x) => !x.make && x.value === said.value) ? null : said.value;      // 刚当旧的填过的，不是新的
+    const kept = await step(stored(key)), before = all.findLast((x) => x.make), twice = before && AGAIN.test(label) && !before.cells.has(cell), refused = !twice && down(before) && (before.line || (before.from === 'new' && (before.doc !== at.doc || (before.cells.has(cell) && at.empty))));
+    // 这一页还问现在的密码的，是在改密码：他没说是哪个的，是现在用的那个，不当新的。注册的，他说的就是要用的
+    const asks = found.some(([c, , name]) => c !== cell && (OLDER.test(name) || all.some((x) => !x.make && x.doc === at.doc && x.cells.has(c))));
+    const own = says('new'), said = own.value === null && !own.many && !asks ? says('') : own, his = said.value === kept || all.some((x) => !x.make && x.value === said.value) ? null : said.value;      // 刚当旧的填过的，不是新的
     if (before && !refused && before.value.length <= at.most && (before.end !== 'in' || twice) && (his === null || his === before.value)) return put(before.from, before.value);
     let value = his, from = 'typed', how;
     if (value === null && said.many) { value = await box(`设新密码 ${origin}\n账号：${who.slice(0, 100)}\n\n你在对话里说了不止一个密码，分不清要用哪个。新密码用哪个？`); from = 'asked'; }
@@ -262,13 +267,13 @@ export async function password(g, h, { tab, cell, label, cells: found }, { step,
 
   // form：正在改密码的那张表，它问旧密码的那一格要的是旧的（交过了表还在的，是没改成；同一页上别处要的是新的）。设过新密码的那一格又拿来登录：那次不该设，还没交的扔掉
   let form = all.findLast((x) => x.make && cells.some((c) => x.cells.has(c)));
-  if (form?.cells.has(cell)) { if (!form.sent && await stored(key + NEW) === form.value) await remove(key + NEW); rounds.set(key, all.filter((x) => x !== form)); form = null; }
+  if (form?.cells.has(cell)) { if (!form.sent && form.doc === at.doc && await stored(key + NEW) === form.value) await remove(key + NEW); rounds.set(key, all.filter((x) => x !== form)); form = null; }
   if (form?.sent && !all.some((x) => !x.make && x.cells.has(cell)) && !OLDER.test(label)) form = null;
   const older = Boolean(form) || (cells.length > 1 && OLDER.test(label));      // 改密码的表上，要现在的密码的那一格
-  const his = older ? says('old') : cells.length > 1 ? { value: null } : [says(''), says('old')].find((x) => x.value !== null) ?? { value: null };      // 有几个密码格、又没写要哪个的，分不清，不拿他说的去试
+  const his = (older ? [says('old'), says('')] : cells.length > 1 ? [] : [says(''), says('old')]).find((x) => x.value !== null) ?? { value: null };      // 有几个密码格、又没写要哪个的，分不清，不拿他说的去试
   const tried = all.filter((x) => !x.make && x !== same), lost = [];      // lost：连着没登上的几轮，近的在前；看不出的不算
   for (const x of tried.toReversed()) { if (x.end === 'in') break; if (x.end === 'wrong' || (x.end && x.tab === tab)) lost.push(x); }
-  const why = lost[0]?.line ? `网页上写着「${hide(lost[0].line).slice(0, 100)}」` : '网页还在要密码', bad = (v) => lost.some((x) => x.value === v), refused = (v) => all.findLast((x) => x.make && x.value === v)?.end === 'again';
+  const why = lost[0]?.line ? `网页上写着「${hide(lost[0].line).slice(0, 100)}」` : '网页还在要密码', bad = (v) => lost.some((x) => x.value === v), refused = (v) => down(all.findLast((x) => x.make && x.value === v));
   for (const x of lost) if (/asked|typed/.test(x.from) && await stored(key + NEW) === x.value) await remove(key + NEW);      // 他输错的不留
   if (tried.length >= MOST) throw new Error(`没做：这件事里已经往 ${origin} 填过 ${tried.length} 回 ${who} 的密码，现在又来要：${lost.length ? `上一回没登上（${why}）` : '分不清是登录过期了还是密码不对'}。不再填，免得账号被锁。告诉用户，请他自己在浏览器里登录，登好了接着办。`);
   const now = all.findLast((x) => x.end === 'in' && (x.make || !all.some((y) => y.make && y.doc === x.doc)));      // 最后登上过的，或者网站刚收下的。改密码的表上，旧的那一格填的不算
@@ -286,12 +291,12 @@ export async function password(g, h, { tab, cell, label, cells: found }, { step,
       return done('chrome');
     }
   }
-  const kept = await step(stored(key));
-  if (value === null) {      // 存着的，一个不对换下一个：这一轮填的、now、正式的、还没证实的、换下来的。正在设的、网站刚刚没收的不是
-    const pool = [same?.value ?? null, now?.value ?? null, kept, ...(await step(Promise.all([NEW, OLD, SURE].map((k) => stored(key + k)))))];
-    value = pool.find((v) => v !== null && !bad(v) && !refused(v) && !(older && v === form?.value)) ?? null; from = 'keychain';
-  }
+  const kept = await step(stored(key)), moved = all.findLast((x) => x.make && x.sent && x.end === undefined && !x.line);      // moved：交上去了，看不出收了没有的
+  // 存着的，一个不对换下一个：这一轮填的、now、moved、正式的、还没证实的、换下来的。正在设的不是
+  const pool = value !== null ? [] : [same, now, moved].map((x) => x?.value ?? null).concat(kept, await step(Promise.all([NEW, OLD, SURE].map((k) => stored(key + k))))).filter((v) => v !== null && !bad(v) && !(older && v === form?.value));
+  if (value === null) { value = pool.find((v) => !refused(v)) ?? null; from = 'keychain'; }
   if (value === null) { value = [his, ...(older ? [] : [says('new')])].map((x) => x.value).find((v) => v !== null && !bad(v)) ?? null; from = 'typed'; }      // 他早先说的，要改成的
+  if (value === null && !older) { value = pool[0] ?? null; from = 'keychain'; }      // 看着像网站没收的，弹框以前也试一次：程序生成的，问他他答不出
   if (value === null) {
     if (lost.length > 1 && lost.some((x) => x.from === 'asked')) throw new Error(`没做：${who} 在 ${origin} 的密码连着填了${['', '', '两', '三', '四'][lost.length]}回，都没登上（${why}），不再试，免得账号被锁。告诉用户；他在对话里说了对的，再来。`);
     const all_ = lost.filter((x) => x.from === 'keychain').length > 1 ? '钥匙串里存着的几个都试过了，都不对。' : '';

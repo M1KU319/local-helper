@@ -51,7 +51,7 @@ const CLICK = ['button', 'link', 'tab', 'menuitem'];
 const PASS = /密码|口令|password|passwd|passcode|\bPIN\b/i, NOT_PASS = /提示|问题|邮编|邮政|hint|question|reminder|postal|\bzip\b/i;
 const ONCE = /验证码|校验码|动态码|captcha|verification code|one.?time.?(code|password)|\bOTP\b/i;
 // 银行卡的格子要有凭据才算：认漏了，按付款的时候照样弹框问；认错了，那一格永远填不上。自己写着的（BANK）算；写着「卡号」这些的（CARD）看前面紧挨着的是哪种卡：银行、信用、Visa（ISSUER）是，
-// 没说哪种的（UNSAID：「请输入卡号」「安全码」「持卡人」）要同一张表单里还有别的凭据（PROOF），别的哪种都不是（就诊卡号、Gift card number、护照有效期）。Account number 要这一页还说着银行（NEAR_BANK），电表、会员也有
+// 没说哪种的（UNSAID：「请输入卡号」「Long card number」「安全码」「持卡人」）要同一张表单里还有别的凭据（PROOF），别的哪种都不是（就诊卡号、Gift card number、护照有效期）。Account number 要这一页还说着银行（NEAR_BANK），电表、会员也有
 const BANK = /银行卡|信用卡|储蓄卡|借记卡|银行账[号户]|\bIBAN\b|sort code|credit card|debit card|\bCV[VC]2?\b/i;
 const CARD = /卡号|card ?(?:number|no)\b|安全码|有效期|持卡人|card ?holder|name on card/gi, ACCOUNT = /account ?(?:number|no)\b/i, NEAR_BANK = /bank|银行|sort code|\bIBAN\b|routing|swift/i;
 const ISSUER = /(?:银行|信用|借记|储蓄|付款|支付|credit|debit|bank|payment|visa|master ?card|amex|american express)\s*卡?$/i, UNSAID = /(?:^|[^\p{L}\p{N}]|[入写的您你我新整]|(?<![a-z])(?:your|the|my|enter|full|new|this))$/iu;
@@ -411,7 +411,7 @@ function number(cells) {
   }
 }
 
-const locks = () => Object.values(state.items).filter((i) => /密码/.test(i.secret) && INPUT.includes(i.role) && !i.unseen).map((i) => [cellOf(i), i.secret === '密码']);      // 这一页上的密码格（它外面的 label 也认成它，不算），是真的还是只是名字像
+const locks = () => Object.values(state.items).filter((i) => /密码/.test(i.secret) && INPUT.includes(i.role) && !i.unseen).map((i) => [cellOf(i), i.secret === '密码', `${i.label} ${i.name}`]);      // 这一页上的密码格（它外面的 label 也认成它，不算），是真的还是只是名字像，叫什么
 const cellOf = (i) => keyOf(i).slice(state.page.length);            // 密码格不照页名认：没收、又来一遍的那张表，标题常改成「出错了」
 const mine = (k) => state.filled.findLast((f) => f.key === k && !f.gone);       // 这一格我们最后一次填的
 
@@ -606,7 +606,7 @@ async function look(now, shot) {
   });
   state.text = whole(plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, ''), TEXT);
   cells.forEach(remember);
-  saw(t.id, state.text.split('\n'), locks(), cells.map((i) => mine(keyOf(i))?.value).filter(Boolean));
+  saw(t.id, state.text.split('\n'), locks(), cells.map((i) => mine(keyOf(i))?.value).filter(Boolean), [state.page, ...state.heads, ...Object.values(state.items).filter((i) => i.role === 'button' && !i.unseen).map((i) => i.name || i.label)].map(dig));
   await step(settle(t.id)).catch(soft());      // 钥匙串这时候出错，不说成这一步没做；哪一个都还存着，没丢
   const fresh = [...new Set(Object.values(state.items).filter((i) => i.to && !i.unseen).map((i) => i.to))].filter((u) => !links.has(u));
   if (fresh.length) { add('links.jsonl', { page: state.url, links: fresh }); fresh.forEach((u) => links.add(u)); }
@@ -1120,7 +1120,7 @@ async function password(args, now) {
   const g = passed('password', args), x = await hold(g, now), { i, h } = x, before = view;
   if (!i.pass) throw new Error('没做：这一格不是密码格。用 fill。');
   const ready = async () => { if (g.pay) await unchanged(g, x, now); await priced(g, x, g.pay ? view : await take(now), now); };      // 支付密码填够位数就付了：值拿到手、正要填的时候再比一遍价钱
-  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: cellOf(i), label: `${i.label} ${i.name}`, cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
+  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: cellOf(i), label: `${i.label} ${i.name}`, title: [state.title, state.page, ...state.heads].join(' '), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
   add('did.jsonl', { pass: g.pass, ...did });
   await look(now);
   return `做了：${said}。${news(before, g.input.ref)}`;
