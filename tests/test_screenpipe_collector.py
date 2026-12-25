@@ -973,7 +973,8 @@ def test_rows_dropped_while_the_table_stands_still(env, no_jpeg_copies, caplog):
 @pytest.mark.parametrize("how", ["reading", "listing"])
 @pytest.mark.parametrize("step", [250, 10])
 def test_everything_dropped_while_a_table_stands_still_is_counted(env, no_jpeg_copies, how, step):
-    """停了比 Screenpipe 留的 7 天还久：没看过就删了的，不管一帧一帧取不出来，还是整张表列不出来，好了以后一个不少地说丢了。"""
+    """停了比 Screenpipe 留的 7 天还久：没看过就删了的，不管一帧一帧取不出来，还是整张表列不出来，好了以后一个不少地说丢了。
+    （头一轮就连最早的是第几个都问不出来的，不知道从哪个起归它管：test_what_was_deleted_before_the_first_round_is_not_lost。）"""
     sp = FakeScreenpipe()
     many(sp, 1, 300)
     sp.broken = contexts(*range(1, 301))
@@ -981,9 +982,9 @@ def test_everything_dropped_while_a_table_stands_still_is_counted(env, no_jpeg_c
 
     def table(name: str, to: str) -> None:
         sp.db.execute(f"ALTER TABLE {name} RENAME TO {to}")
+    sync(sp.client(), env.w, {})
     if listing:
         table("frames", "frames_moved")
-    sync(sp.client(), env.w, {})
     for last in range(step, 251, step):
         sp.db.execute(f"DELETE FROM {'frames_moved' if listing else 'frames'} WHERE id <= ?", (last,))
         sync(sp.client(), env.w, saved_cursor(env))
@@ -1037,9 +1038,9 @@ def unanswered(sp: FakeScreenpipe, env, cursor: dict) -> dict:
     return saved_cursor(env)
 
 
-@pytest.mark.parametrize("first", ["连得上", "连不上", "列不出帧"])
+@pytest.mark.parametrize("first", ["连得上", "连不上", "列不出帧", "问不出最早的", "问最早的超时一次"])
 def test_what_was_deleted_before_the_first_round_is_not_lost(env, no_jpeg_copies, first):
-    """Screenpipe 早就在用，搬运器刚装上：头一轮连不上、有一张表列不出来，都不改这件事：以前就删了的不归它管，不说丢了。"""
+    """Screenpipe 早就在用，搬运器刚装上：头一轮连不上、有一张表列不出来、问不出现在最早的是第几行，都不改这件事：以前就删了的不归它管，不说丢了。"""
     sp = FakeScreenpipe()
     many(sp, 501, 503)
     cursor, real = {}, sp.handle
@@ -1051,6 +1052,21 @@ def test_what_was_deleted_before_the_first_round_is_not_lost(env, no_jpeg_copies
         cursor = sync(sp.client(), env.w, {})
         assert "frame_id 从第 501 个起停住了" in " ".join(stuck(env))
         sp.handle = real
+    elif first == "问不出最早的":
+        refusing(sp, "min(id)")
+        for _ in range(2):                                              # 一直问不出来，也还是第一次
+            cursor = sync(sp.client(), env.w, cursor)
+        assert "frame_id 从第" in " ".join(stuck(env)) and lost(env) == []
+        sp.handle = real
+    elif first == "问最早的超时一次":
+        def slow(request):
+            if request.url.path == "/raw_sql" and "min(id)" in json.loads(request.content)["query"]:
+                sp.handle = real
+                raise httpx.ReadTimeout("编的：慢", request=request)
+            return real(request)
+        sp.handle = slow
+        cursor = sync(sp.client(), env.w, {})
+        assert "ReadTimeout" in " ".join(stuck(env))
     cursor = sync(sp.client(), env.w, cursor)
     assert at(cursor, frame_id=503, elements_frame_id=503) and set(frame_seqs(env)) == {501, 502, 503}
     assert "lost" not in cursor and lost(env) == [] and stuck(env) == []
@@ -1083,19 +1099,43 @@ def test_numbers_that_were_never_used_are_not_lost(env, no_jpeg_copies, back):
     assert cursor["semantic_item_id"] > used and "lost" not in cursor and stuck(env) == lost(env) == []
 
 
-def test_a_table_with_gaps_that_stood_still_for_a_week_says_what_it_may_have_lost(env, no_jpeg_copies, monkeypatch):
-    """平常也跳号的表，别的都成、就它停了比 7 天还久：没看过的可能已经删了，按编号说最多丢了几个。"""
+@pytest.mark.parametrize("before", [0, 5000])
+def test_a_table_with_gaps_that_stood_still_for_a_week_says_what_it_may_have_lost(env, no_jpeg_copies, monkeypatch, before):
+    """平常也跳号的表，别的都成、就它从头一轮起停了比 7 天还久：没看过的可能已经删了，按编号说最多丢了几个。
+    before：装上搬运器以前那头就删了这么多，不算。"""
     sp = FakeScreenpipe()
+    sp.db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('semantic_items', ?)", (before,))
     big_run(sp, 60)
     refusing(sp, "FROM semantic_items WHERE")
     with monkeypatch.context() as m:
         m.setattr(drain, "date", type("D", (), {"today": staticmethod(lambda: date.today() - timedelta(days=8))}))
         cursor = sync(sp.client(), env.w, {})
-    assert cursor["late"]["semantic_item_id"]["down"]["from"] == 1
+    assert cursor["late"]["semantic_item_id"]["down"]["from"] == before + 1
     del sp.handle
-    sp.db.execute("DELETE FROM semantic_items WHERE id <= 40")
+    sp.db.execute("DELETE FROM semantic_items WHERE id <= ?", (before + 40,))
     cursor = sync(sp.client(), env.w, saved_cursor(env))
-    assert (cursor["lost"]["semantic_item_id"]["n"], cursor["lost"]["semantic_item_id"]["last"]) == (40, 40) and stuck(env) == []
+    assert (cursor["lost"]["semantic_item_id"]["n"], cursor["lost"]["semantic_item_id"]["last"]) == (40, before + 40) and stuck(env) == []
+
+
+def test_the_reason_it_stands_still_is_the_one_of_today(env, no_jpeg_copies, monkeypatch):
+    """开机时 Screenpipe 还没起来，后来起来了、可是不认令牌：状态里写的是现在的原因，日子还是停下来的那天。原因没变的不重写。"""
+    sp = FakeScreenpipe()
+    many(sp, 1, 3)
+    with monkeypatch.context() as m:
+        m.setattr(screenpipe, "date", type("D", (), {"today": staticmethod(lambda: date(2026, 12, 9))}))
+        cursor = unanswered(sp, env, {})
+    assert stuck(env) == ["Screenpipe 整个停住了（2026-12-09 起）：ConnectError：没起来"]
+    sp.refuse = True
+    for _ in range(2):
+        with pytest.raises(httpx.HTTPStatusError):
+            sync(sp.client(), env.w, cursor)
+        cursor = saved_cursor(env)
+        assert len(stuck(env)) == 1 and stuck(env)[0].startswith("Screenpipe 整个停住了（2026-12-09 起）：HTTPStatusError") and "没起来" not in stuck(env)[0]
+    seen = []
+    monkeypatch.setattr(env.w, "upload", lambda *a, **k: seen.append(k))
+    with pytest.raises(httpx.HTTPStatusError):
+        sync(sp.client(), env.w, cursor)
+    assert seen == []
 
 
 def test_bad_frames_are_tried_again_within_a_time_limit(env, no_jpeg_copies, monkeypatch):

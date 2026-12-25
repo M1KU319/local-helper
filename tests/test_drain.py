@@ -137,18 +137,22 @@ def test_rows_deleted_before_anyone_saw_them_are_counted(seed):
     ever: dict[int, str] = {}
     before: set[int] = set()
 
+    busy = False                            # 别的都答，就问最早的那一句不成
+
     def oldest() -> int | None:
         w.ask()
+        if busy:
+            raise ValueError("正忙")
         return min(w.rows, default=None)
     w.first = oldest
     for _ in range(12):
         w.add(rnd.choice((0, 5, 40)), rnd.choice((["ok"], ["bad"], ["ok", "bad", "skip"])))
         ever |= w.rows
-        w.dead = rnd.choice((0, 0, rnd.randint(1, 3)))
+        w.dead, busy = rnd.choice((0, 0, rnd.randint(1, 3))), rnd.random() < 0.3
         w.round()
-        w.dead = 0
+        w.dead, busy = 0, False
         old = sorted(w.rows)[:rnd.choice((0, 0, 3, 30, len(w.rows)))]
-        before |= set(old) if not (w.saved.ahead or w.saved.down) else set()
+        before |= set(old) if w.saved.fresh else set()          # 从第几个起归它管还没问出来
         w.rows = {i: "ok" if kind == "bad" and rnd.random() < 0.3 else kind for i, kind in w.rows.items() if i not in old}
     w.add(1, ["ok"])
     w.rows = {i: "ok" if kind == "bad" else kind for i, kind in w.rows.items()}
