@@ -612,7 +612,7 @@ def kept_password(origin: str, account: str) -> str:
 def masks() -> list[re.Pattern]:
     """这件事里用过的（改过的，连同改以前的）、他打出来的、命令从钥匙串里打出来的每个密码，连同它的十六进制、base64、网址编码、JSON、HTML 的写法（和 secret.mjs 的 learn 一样）。
     短的、只有字母数字的（admin1、2026）只认单独站着的：夹在日期、文件名、邮箱、别的词里的不是它，抹了记录就读不通了。"""
-    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], who) for r in rows("did.jsonl") if "from" in r for who in (r["account"], f"{r['account']}|新", f"{r['account']}|旧")] + printed()
+    known = [r["value"] for r in load("secrets.json") or []] + [kept_password(r["origin"], who) for r in rows("did.jsonl") if "from" in r for who in (r["account"], f"{r['account']}|新", f"{r['account']}|旧", f"{r['account']}|登上过")] + printed()
     b64, every = lambda v: base64.b64encode(v.encode()).decode(), set()          # noqa: E731
     for v in filter(None, known):
         every |= {v, v.encode().hex(), v.encode().hex().upper(), b64(v), b64(v).rstrip("="), base64.urlsafe_b64encode(v.encode()).decode().rstrip("="), quote(v, safe=""), quote(v, safe="!'()*"), quote_plus(v),

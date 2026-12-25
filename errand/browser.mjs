@@ -34,7 +34,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BIN, hide, password as fillPassword, pressed, saw } from './secret.mjs';
+import { BIN, hide, password as fillPassword, pressed, saw, settle } from './secret.mjs';
 import { output as outputOf, run as shell, stop as stopCommands } from './shell.mjs';
 
 const M = os.homedir() + '/.qwen/browser-use/node_modules/';
@@ -412,7 +412,8 @@ function number(cells) {
   }
 }
 
-const locks = () => Object.values(state.items).filter((i) => /密码/.test(i.secret) && INPUT.includes(i.role) && !i.unseen).map(keyOf);      // 这一页上的密码格（它外面的 label 也认成它，不算）
+const locks = () => Object.values(state.items).filter((i) => /密码/.test(i.secret) && INPUT.includes(i.role) && !i.unseen).map((i) => [cellOf(i), i.secret === '密码']);      // 这一页上的密码格（它外面的 label 也认成它，不算），是真的还是只是名字像
+const cellOf = (i) => keyOf(i).slice(state.page.length);            // 密码格不照页名认：没收、又来一遍的那张表，标题常改成「出错了」
 const mine = (k) => state.filled.findLast((f) => f.key === k && !f.gone);       // 这一格我们最后一次填的
 
 function remember(i) {        // 把这一格现在的样子记进 seen；单选的一组只占一条。since：从第几眼起一直在这一页上，翻走再回来就从头算
@@ -572,7 +573,7 @@ async function look(now, shot) {
   // 一段字、一格，鼠标移上去又不变成手的，边上的话只留说钱的：一页几千样，每样都抄两百句，关卡读不动
   const near = (f) => { const { d } = f.in ?? f, all = d.pressed ? forms.get(of(f.in ?? f)) : []; return f.quiet || f.in || f.hand || f.up.some((u) => u.hand) ? all : all.filter(costs); };
   const about = [...shot.big, ...own.filter((f) => f.d && INPUT.includes(f.role)).flatMap((f) => [f.name, f.d.label, f.d.group, f.d.name])].join('\n');
-  const made = (f, name) => { const { d } = f.in ?? f; return d && item(f.role, name, d, near(f), guarded.has(`${d.doc}|${f.ref}`), about); };
+  const made = (f, name) => { const { d } = f.in ?? f; return d && item(f.role, name, d, near(f), guarded.has(`${d.doc}|${f.ref}`), about, () => own.filter((o) => o !== f && o.d && of(o) === of(f) && (INPUT.includes(o.role) || CHOICE.includes(o.role) || CLICK.includes(o.role))).map((o) => [o.name, o.d.label, o.d.group, o.d.name, o.d.autocomplete].join(' ')).join('\n')); };      // 同一张表单里别的格子、按钮写着什么
   for (const f of found) if (f.ref) f.i = made(f, f.name);
   for (const f of found) if (f.i?.secret && f.quiet) for (const u of f.up) if (!u.bare) { u.bare = true; if (u.ref) u.i = made(u, ''); }      // 一行、一块地方的名字是拿里面的字拼出来的，密码格里的值也拼进去了：不要这个名字
   state.items = Object.fromEntries(found.filter((f) => f.i).map((f) => [f.ref, f.i]));
@@ -606,7 +607,8 @@ async function look(now, shot) {
   });
   state.text = whole(plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, ''), TEXT);
   cells.forEach(remember);
-  saw(t.id, state.text.split('\n'), locks().length, cells.map((i) => mine(keyOf(i))?.value).filter(Boolean));
+  saw(t.id, state.text.split('\n'), locks(), cells.map((i) => mine(keyOf(i))?.value).filter(Boolean));
+  await step(settle(t.id)).catch(soft());      // 钥匙串这时候出错，不说成这一步没做；哪一个都还存着，没丢
   const fresh = [...new Set(Object.values(state.items).filter((i) => i.to && !i.unseen).map((i) => i.to))].filter((u) => !links.has(u));
   if (fresh.length) { add('links.jsonl', { page: state.url, links: fresh }); fresh.forEach((u) => links.add(u)); }
   view = { ...shot, money, items: state.items, shown, ...arrange(found, shown) };
@@ -1119,7 +1121,7 @@ async function password(args, now) {
   const g = passed('password', args), x = await hold(g, now), { i, h } = x, before = view;
   if (!i.pass) throw new Error('没做：这一格不是密码格。用 fill。');
   const ready = async () => { if (g.pay) await unchanged(g, x, now); await priced(g, x, g.pay ? view : await take(now), now); };      // 支付密码填够位数就付了：值拿到手、正要填的时候再比一遍价钱
-  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: keyOf(i), cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
+  const { said, ...did } = await fillPassword(g, h, { tab: tab.id, cell: cellOf(i), label: `${i.label} ${i.name}`, cells: locks() }, { step: now.step, touch: (act) => touch(now, act), signal: now.signal, ready });
   add('did.jsonl', { pass: g.pass, ...did });
   await look(now);
   return `做了：${said}。${news(before, g.input.ref)}`;
