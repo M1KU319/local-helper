@@ -512,7 +512,7 @@ def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path, monkey
     后面一轮抄着的历史里也是。（那一行里的字像是说「只在这台电脑上」，会留在本机；这里要它发出去，不认。）"""
     monkeypatch.setattr(sensitive, "forbids", lambda text: False)
     local, cloud = fakes(env, tmp_path)
-    said = "上次你回我的是这样：" + gateway.NOTE + "已建提醒：「交房租」\n这条怎么没响？"
+    said = "上次你回我的是这样：" + gateway.NOTE + "已建提醒：「交房租」\n这条响了吗？"
     local.prepare = {"materials": [], "question": said, "entities": []}
     gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x")
     for turn, wrote in ((1, "改了提醒「看牙」\n建了提醒「买鸡蛋」"), (2, None), (3, "建了提醒「看牙」")):
