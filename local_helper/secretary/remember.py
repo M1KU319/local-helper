@@ -1563,7 +1563,7 @@ class Hear:
         · 刚撤销了的一条，又摘出来的，不记。
         · 没答完又发了一遍，前面那一轮已经换上的一条（again）：就是它，不再记一条。
         · 说的是别的人、别的东西的（apart：「我妈对花粉过敏」对着佟芷兮过敏那一条），不是换掉它，是另外一件。
-        · 他说不对的那一条（left）、上一轮问了他该怎么写的那一条：模型没说换掉哪一条、说的就是它的，算换掉它；说换掉的是别的一条的，不知道哪个对，不记，留着问他；
+        · 他说不对的那一条（left）、上一轮问了他该怎么写的那一条：模型没说换掉哪一条、说的就是它的，算换掉它；说换掉的是别的一条的，像的有好几条、说的哪一条都像的，不知道哪个对，不记，留着问他；
           照原样又摘出来的也不记。说的是另一件事、又没说是谁的（「不对。住在利兹」，记着的是佟芷兮过敏）：不当成他自己的，不记，问他。
         · 换掉一条、丢了旧句里那个人的，补上；看不出是谁的不记，问他（whose）。
         · 接着上一轮说着的那条说、没说是谁是什么的（「挪到 C4 了」「对虾也过敏」），模型又没说换不换掉那一条：不当成他自己的，不记，问他。
@@ -1577,6 +1577,7 @@ class Hear:
             now = {e["id"]: e for e in memory.heads(conn)}
             turns = self._again(conn, "correct", "answer", "mention")
         left = {i for x in self.left if x["more"] for i in x["ids"]}
+        vague = {i for x in self.left if x["more"] and len(x["ids"]) > 1 for i in x["ids"]}          # 像的有好几条，没说清是哪一条的
         wrong = [now[i] for i in dict.fromkeys([*(i for x in self.left if x["more"] for i in x["ids"]), *(e["id"] for x in self.open if x["lack"] == HOW for e in x["of"])]) if i in now and now[i]["status"] == "active"]
 
         def said(it: dict) -> set[consent.Source]:             # 备注里引着摘出的这一句：它出自哪里，备注也出自哪里
@@ -1620,7 +1621,7 @@ class Hear:
                 to = old = None
             who = any(x["lack"] == WHO_IS and not x["of"] and near(it["line"], x["piece"]) for x in self.open)          # 上一轮问他的是这一句说的是谁，不是那一条该怎么写
             close = [e for e in [*wrong, *again] if not who and about(it, e, text)]
-            if close and to not in {e["id"] for e in [*wrong, *again]}:
+            if close and (to not in {e["id"] for e in [*wrong, *again]} or to in vague and len(close) > 1):          # 像的有好几条，模型说的是哪一条不算数
                 if to or len(close) > 1:
                     if not left & {e["id"] for e in close}:              # 上一轮问他该怎么写的那条；这一轮说不对的，另有一句问他
                         self.lines.append(f"- 他说的「{it['line']}」没认准是改哪一条，没记。请告诉他。")

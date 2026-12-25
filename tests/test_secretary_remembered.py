@@ -313,7 +313,7 @@ def test_not_right_said_about_the_answer_drops_nothing(lh, env):  # noqa: F811
     lh.local.answers[REMEMBER] = {"items": []}
     ask(lh, c, "一公里是多少英里", conv, "0.62 英里。")
     talk(lh, c, conv, "不对", [{"target": "f1", "action": "undo"}])
-    assert heads(env)["f1"]["status"] == "active" and "没说清是哪一条（像是「佟芷兮对花生过敏」）" in noted(env, conv)
+    assert heads(env)["f1"]["status"] == "active" and "记下的「佟芷兮对花生过敏」没动：不能确定他是不是要撤销（没说清是哪一条）。请问他：要不要撤销「佟芷兮对花生过敏」？" in noted(env, conv)
 
 
 def test_what_else_he_said_while_dropping_is_not_lost(lh, env):  # noqa: F811
@@ -2148,6 +2148,27 @@ def test_he_says_which_one_was_wrong(lh, env, text, heard):  # noqa: F811
     note = noted(env, conv)
     assert sorted(active(heads(env))) == ["对芒果过敏", "对虾过敏"] and heads(env)["f1"]["status"] == "replaced", note
     assert "换掉了以前记的「对花生过敏」" in note and "该怎么写" not in note and len(lh.local.asked(CORRECT)) == n
+
+
+@pytest.mark.parametrize("target", [None, "f1", "f2"])
+@pytest.mark.parametrize("replaces", [None, "f1", "f2"])
+def test_which_of_two_was_wrong_is_not_picked_for_him(lh, env, target, replaces):  # noqa: F811
+    """刚记下两条过敏，「不对，是对虾过敏」：两条都像，模型指了哪一条、说换掉哪一条都不算数，都不动，问他是哪一条。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我对花生过敏，对芒果也过敏", [fact("对花生过敏", "健康"), fact("对芒果过敏", "健康")])
+    lh.local.remember, lh.local.answers[REMEMBER] = False, {"items": [fact("对虾过敏", "健康", replaces=replaces)]}
+    talk(lh, c, conv, "不对，是对虾过敏", [{"target": target, "action": "undo"}])
+    assert active(heads(env)) == ["对花生过敏", "对芒果过敏"], noted(env, conv)
+    assert noted(env, conv).count("（像是「对花生过敏」；「对芒果过敏」），没动。请问他是哪一条、该怎么写。") == 1, noted(env, conv)
+
+
+def test_he_says_at_once_which_of_two_was_wrong(lh, env):  # noqa: F811
+    """「花生那条不对，是对虾过敏」：两条过敏里说到了是哪一条，换掉那一条，不问。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我对花生过敏，对芒果也过敏", [fact("对花生过敏", "健康"), fact("对芒果过敏", "健康")])
+    lh.local.remember, lh.local.answers[REMEMBER] = False, {"items": [fact("对虾过敏", "健康")]}
+    talk(lh, c, conv, "花生那条不对，是对虾过敏", [{"target": "f1", "action": "undo"}])
+    assert sorted(active(heads(env))) == ["对芒果过敏", "对虾过敏"] and "请问" not in noted(env, conv), noted(env, conv)
 
 
 def test_the_wrong_one_is_to_be_dropped(lh, env):  # noqa: F811

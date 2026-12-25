@@ -851,10 +851,10 @@ class Fix:
             return
         with self.app.pool.connection() as conn:
             entries, just = memory.active(conn), lately(conn, self.conv, self.turn, self.before)[0]
-        if how != "drop":
-            self._leave(rec, ch, [e] if how == "fix" else alike(text, e, entries) or [e], more, how == "fix", text)
-            return
         like = meant(text, e, found, entries, just, self.conv)
+        if how != "drop":
+            self._leave(rec, ch, (like if how == "fix" else alike(text, e, entries)) or [e], more, how == "fix", text)
+            return
         if like is None:
             self._memory(t, ch, shown, rec, restores(text))
             self.besides = plain.his(more, self.text)
