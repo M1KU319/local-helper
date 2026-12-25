@@ -307,7 +307,7 @@ Screenpipe 库里用户的数据全部搬进来，每张表一种或几种 `kind
 `errand.ask` 的 `payload`（`errand/expert.py`）：
 
 - `question`：模型写的问话（真名）。`state`：`doing`（在换代号、在问）、`asking`（停下来问他了）→ `done`、`failed`（没问到，`error`）、`denied`（程序没让发，`why`）、`refused`（他没点头，`answered` 是他接着说的那句）。`sent`：真发出去了是 `true`。
-- 发出去的：`outgoing`（`model`、`text`：换过代号的全文，前面一段固定的话在内）、`codes`（代号对照）、`removed`、`caught`、`scan`（本机模型两次各列了哪些名字、最后一次换了什么）、`sensitive`（认出的私事、照哪条授权、发不发，和 `gateway.turn` 的一样）、`stay`（他在这件事里说过别往外发）、`prompts`（几份提示词的版本）。
+- 发出去的：`outgoing`（`model`、`text`：换过代号的全文，前面一段固定的话在内）、`codes`（代号对照）、`removed`、`caught`、`scan`（本机模型两次各列了哪些名字、最后一次换了什么）、`sensitive`（认出的私事、照哪条授权、发不发，和 `gateway.turn` 的一样）、`stay`（为什么先停下来给他看，一句，几条用「；」连着；不用停是 `null`）、`kept`（别往外说的一查：`prompt`、`of` 比了几句、`told` 说到的是总账里哪几条、`odd` 没认出来的原因）、`unread`（没读成的文件）、`prompts`（几份提示词的版本）。
 - 回来的：`answer_raw`（带代号的）、`answer`（换回真名的）、`took_ms`。`net`：`agy` 这一次要连的几台，`connected`（连了）、`refused`（没让它连）、`failed`（名单上的，没连上）。
 - `errand`、`session`、`turn`、`model`、`prompt`：同 `errand.step`。
 
