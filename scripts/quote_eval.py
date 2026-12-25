@@ -143,21 +143,12 @@ CORRECTS = [
     '把“交水费”那条改成 "交电费"',
     'timeout 那条改成把 {"timeout": 30} 改成 {"timeout": 90}',
 ]
-_TIME = {"chose": "12 月 10 日（星期四）09:00", "why": "你说“周四交房租”；没说几点，我定了上午 9:00"}
-_FOLLOW = {"chose": "我自己要回头问你的跟进：“季度报告”老板回了没有", "why": "你 12 月 9 日 14:20 说的那句话里提到"}
-_HABIT = {"chose": r"记下了（你的习惯）：文件都存到 D:\Work", "why": "你 12 月 9 日 14:20 说的那句话里告诉我的"}
-_RETIME = {"action": "retime", "before": "12 月 10 日（星期四）09:00", "after": "12 月 10 日（星期四）10:30"}
-_CANCEL = {"action": "cancel", "before": "提醒「“季度报告”老板回了没有」", "after": "取消了"}
-LEARNS = [
-    (_FOLLOW, {**_CANCEL, "reason": "“季度报告”我自己会盯"}),
-    (_TIME, {**_RETIME, "reason": '我说的 "morning" 是十点以后'}),
-    (_FOLLOW, {**_CANCEL, "reason": "别跟我说‘加油’这种话"}),
-    (_FOLLOW, {**_CANCEL, "reason": "《三体》这种事不用跟进"}),
-    (_HABIT, {"action": "edit", "before": r"文件都存到 D:\Work", "after": r"文件都存到 E:\Work\2026", "reason": "换盘了"}),
-    (_TIME, {**_RETIME, "reason": '日程表里写的是 {"start": "10:30"}'}),
-    (_FOLLOW, {**_CANCEL, "reason": "那天不在家\n下次也一样"}),
-    (_HABIT, {"action": "edit", "before": '邮件结尾写 "Best"', "after": '邮件结尾写 "Best regards"', "reason": "要写全"}),
-]
+_AT = lambda why, reason: learn.Case("a", "看文件", "12 月 10 日（星期四）09:00", why, "时间从 12 月 10 日（星期四）09:00 改到 10:30", reason, 0)          # noqa: E731
+_FOLLOW = lambda reason: learn.Case("b", "“季度报告”老板回了没有", "记下了，到时候回头问你：“季度报告”老板回了没有", "你 12 月 9 日 14:20 说的那句话里提到", "取消了这条提醒", reason, 0)          # noqa: E731
+_NO_HOUR = "你说“周四看文件”；没说几点，我定了上午 9:00"
+LEARNS = [_FOLLOW("“季度报告”我自己会盯"), _AT('你说 "Thursday morning"；没说几点，我定了上午 9:00', '我说的 "morning" 是十点以后'), _FOLLOW("别跟我说‘加油’这种话"), _FOLLOW("《三体》这种事不用跟进"),
+          _AT(r"你说“把 D:\Work\2026 看完”；没说几点，我定了上午 9:00", r"D:\Work 里的都要晚点"), _AT(_NO_HOUR, '日程表里写的是 {"start": "10:30"}'), _FOLLOW("那天不在家\n下次也一样"),
+          _AT(_NO_HOUR, '邮件结尾都写 "Best regards"')]
 # 认取消过的：（新找出的跟进，取消过的）
 SAMES = [
     (["老板对“季度报告”回复了没有"], ["“季度报告”老板回了吗"]),
@@ -274,7 +265,7 @@ CASES = {
     "填值": (FILLS, lambda x: _fill(x, memory.FILL, memory.FILL_SCHEMA, "f")),
     "习惯填值": (FILL_HABITS, lambda x: _fill(x, memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, "h")),
     "认改动": (CORRECTS, lambda t: (correct.prompt(NOW, t, SHOWN), 1024, correct.SCHEMA, correct.check)),
-    "起草习惯": (LEARNS, lambda c: (learn.prompt(c[0], {**c[1], "where": {"by": "file"}}, None, []), 512, learn.SCHEMA, learn.check)),
+    "起草习惯": (LEARNS, lambda c: (learn.prompt(c), 512, learn.SCHEMA, lambda a: learn.check(a, []))),
     "认取消过的": (SAMES, lambda c: (followups.same_prompt([{"what": w} for w in c[0]], c[1]), 256, followups.SAME_SCHEMA,
                                    lambda a: followups.check_same(a, len(c[0])))),
 }

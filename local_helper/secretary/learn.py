@@ -82,7 +82,7 @@ PROMPT = """你在帮一个人的私人秘书学他的习惯。秘书之前替�
   unsure：他说了原因，可是看不出以后是不是还这样。
 - about：他这样改，是因为这是哪一类事、什么情形。写一个两到八个字的词，后面接「的事」读得通（「学习」「交费」「工作」）；说的是情形，写成「……的时候」（「出差的时候」）。
   他说了原因的，照原因里说的写；原因里没说到哪一类事、什么情形（「我九点才起床」）写 null。
-  他没说原因的，看「哪一件」：这一次和别的几处里改成一样的（c 开头的），都是同一类事，才写那一类；找不出写 null。
+  他没说原因的，看「哪一件」：别的几处里改成一样的（c 开头的），有和这一次是同一类事的，写那一类；一处都没有写 null。
   「提醒」「事情」「日常」「个人」这样什么都装得下的，不算一类，写 null。星期几、周末、几点，不写在这里。
 - same：别的几处里，哪几处也是 about 说的那一类，写编号；改成别的、没动的，是那一类的也要写。about 是 null 就写 []。
 - until：他在原因里说了只到什么时候的，照抄那几个字（「这周我在布展」写「这周」，「考完以前先这样」写「考完以前」）；没说写 null。
@@ -333,7 +333,7 @@ def _left(conn, what: str, since_ms: int, now: datetime, but: set[str]) -> list[
 # ───────────── 管多宽 ─────────────
 
 FIRST, NOTHING, MIXED, QUIET, NOTED = "照这条习惯定的，第一次改", "几处没有一样的地方", "一样的事，他也改成过别的", "一样的事，他没动的不比改了的少", "已经记着"
-GONE = "照着定的那条习惯已经不在用、改过了"
+GONE, UNSURE, UNSAID = "照着定的那条习惯已经不在用、改过了", "原因里说的日子、条件没认准", "写不成一句程序读得准的话"
 
 
 def narrow(want: dict, cases: list[Case], against: list[Case], left: list[Case], about: str | None = None, days: frozenset[int] | None = None, said: bool = False,
@@ -375,22 +375,111 @@ WHY = {"once": "只是那一次", "wrong": "是我那一次弄错了，不是他
 CANCELLED = {"followup": ("{}不用跟进", "不用跟进"), "heard": ("口述备忘里说到{}，不用提醒", "口述备忘里听出来的，不用提醒")}
 
 
-def _settle(app, rec: dict, cases: list[Case], against: list[Case], left: list[Case], since: int, point: str | None = None, habit: dict | None = None) -> dict | None:
-    """眼下看的一处（cases 的最后一处）和以前改成一样的几处 → 要问的一句：{line, of, stays, over, cites, seen}。不问的是 None，为什么写进 rec["skipped"]。
-    point：取消的是哪一种（CANCELLED）。habit：这几处照着定的那条习惯：问的是它的例外。"""
-    vision, c, own = app.ctx.vision, cases[-1], habit and habit["rule"].get("on", {}).get("about")
+class _No(Exception):
+    """这一处不问：为什么（why，写进留底）；程序自己认出是只有那一次的，kind 是 once。"""
+
+    def __init__(self, why: str, kind: str | None = None):
+        super().__init__(why)
+        self.why, self.kind = why, kind
+
+
+def reason(c: Case) -> rules.Said:
+    """他说的原因里，程序读得出的：哪几天、从哪天起到哪天。只是那一次的、日子和条件没认准的：_No。"""
     base = datetime.fromtimestamp(c.at / 1000).astimezone().date()
-    said, about, seen = rules.heard(c.reason, base) if c.reason else rules.Said(), own, set()
-
-    def no(why: str, kind: str | None = None) -> None:
-        rec.update(skipped=why, kind=kind or rec["kind"])
-
+    said = rules.heard(c.reason, base) if c.reason else rules.Said()
     if c.reason and (_THIS.search(c.reason) and not _EVER.search(c.reason) or said.over and (said.over - max(said.start or base, base)).days <= 1):
-        return no(WHY["once"], "once")
+        raise _No(WHY["once"], "once")
     if said.unclear or c.reason and _BUT.search(c.reason):
-        return no("原因里说的日子、条件没认准")
+        raise _No(UNSURE)
+    return said
+
+
+def listed(cases: list[Case], against: list[Case], left: list[Case]) -> dict[str, Case]:
+    """给模型看的别的几处，编号 → 一处：改成一样的（cases 除了眼下这一处）c1、c2，改成别的 d1，没动的 k1。"""
+    return {f"{k}{n}": x for k, xs in (("c", cases[:-1]), ("d", against), ("k", left)) for n, x in enumerate(xs[-SHOWN:], 1)}
+
+
+def pieces(cases: list[Case], against: list[Case], left: list[Case], said: rules.Said, ans: dict | None = None,
+           own: str | None = None) -> tuple[str | None, list[Case], list[Case], list[Case], rules.Said]:
+    """模型答的几样（check）和程序自己读的（said）合起来 → （哪一类事，这一类里改成一样的，改成别的，没动的，哪几天、到哪天）。合不成的：_No。
+    own：照着定的那条习惯本来只管哪一类事；那样又没说原因的不问模型（ans 是 None）。"""
+    c, about, topic = cases[-1], own, None
+    if ans is None:
+        return about, cases, against, left, said
+    if c.reason:
+        if ans["kind"] in WHY:
+            raise _No(WHY[ans["kind"]])
+        if ans["until"] and not said.over:           # 说了只到什么时候：算不出是哪天的，不丢下它
+            base = datetime.fromtimestamp(c.at / 1000).astimezone().date()
+            ends = rules.heard(ans["until"], base) if when.flat(ans["until"]) in when.flat(c.reason) else rules.Said()
+            if not ends.over:
+                raise _No("说了只到什么时候，算不出是哪一天")
+            said = said._replace(start=said.start or ends.start, over=ends.over)
+        if _IF.search(c.reason) and not ans["about"]:
+            raise _No(UNSURE)
+    if ans["about"] and not (topic := rules.named(ans["about"])):
+        raise _No("说的是哪一类，写不成程序读得准的一句")
+    if own:
+        if topic and c.reason and phrase.norm(topic) != phrase.norm(own):
+            raise _No("那条习惯已经只管一类事，再窄写不成一句")
+    elif topic:
+        shown = listed(cases, against, left)
+        same = {c.id, *(shown[i].id for i in ans["same"])}
+        alike = [x for x in cases if x.id in same]
+        if c.reason or len(alike) > 1:               # 只有这一处是那一类的，不是几处一样的地方
+            return topic, alike, [x for x in against if x.id in same], [x for x in left if x.id in same], said
+    return about, cases, against, left, said
+
+
+def sentence(cases: list[Case], against: list[Case], left: list[Case], about: str | None, said: rules.Said, habit: dict | None = None, hs: list[dict] = (),
+             point: str | None = None) -> tuple[str, dict | None, dict, list[Case], list[dict]]:
+    """pieces 说的几样写成一句 →（那一句，它管着程序的哪一样，只管哪些，说得中的几处，换掉的几条习惯）。写不成、不该问的：_No。hs：在用的习惯。"""
+    c, over = cases[-1], []
+    if said.over and said.over <= period.today():
+        raise _No("他说的那段日子已经过了")
+    if habit and len(cases) < 2 and not (about and about != (habit["rule"].get("on") or {}).get("about") or said.days):
+        raise _No(FIRST)
+    if c.rule is None:                               # 取消的：没有程序的哪一样管着它，那一句进提示词
+        rule, on = None, rules.scope(said.days or rules.ALL, about)
+        if not on and not (c.reason and _WIDE.search(c.reason)):
+            raise _No("看不出是哪一类事" if c.reason else "以前改的几处和这一次不是一类，也没说原因")
+        if not c.reason and len(left) >= len(cases):
+            raise _No(QUIET)
+        line = CANCELLED[point][not on].format(rules.front(on, "的事")[0])
+    else:
+        if c.reason and not about and said.days is None and len(cases) < MANY:         # 他说的原因没说是哪几天：只和落在同一种日子的几处一起看
+            cases = [x for x in cases if x is c or rules.groups(x.days | c.days) != [rules.ALL]]
+        rule, over, why = narrow(c.rule, cases, against, left, about, said.days, bool(c.reason), habit,
+                                 [e for e in hs if e["id"] != (habit or {}).get("id") and not rules.temporary(e) and not period.coming(e["line"])], not (said.start or said.over))
+        if rule is None:
+            raise _No(why)
+        line, on = rules.say(rule), rule.get("on") or {}
+        if not ((got := rules.read(line)) and rules.same(got, rule)):
+            raise _No(UNSAID)
+    if len(line) > MAX_LINE:
+        raise _No(UNSAID)
+    return period.mark(line, said.start, said.over), rule, on, cases, over
+
+
+def _rest(line: str, rule: dict | None, on: dict, over: list[dict], hs: list[dict]) -> tuple[str | None, list[dict]]:
+    """那一句后面的括号：换掉哪几条、别的照旧怎么办；连同说到的是哪几条习惯。hs：在用的习惯。"""
+    beside, told = rules.beside({"line": line, "rule": rule}, [e for e in hs if e not in over])
+    usual = rule and any(e["rule"] and e["rule"]["kind"] == rule["kind"] and not e["rule"].get("on") and not period.coming(e["line"]) for e in hs)      # 平常的那一条，beside 说过了
+    out = [f"换掉「{e['line']}」" for e in over] + ([beside] if beside else [])
+    if on and not usual:
+        out.append(("别的" if told else rules.rest(on)) + (f"还照{rules.spoken(rules.DEFAULT[rule['kind']])}" if rule and rule["kind"] in rules.DEFAULT else "照旧"))
+    elif period.spans(line)[1] and not usual:
+        out.append("过了那天照旧")
+    return "；".join(out) or None, [*told, *over]
+
+
+def _settle(app, rec: dict, cases: list[Case], against: list[Case], left: list[Case], since: int, point: str | None = None, habit: dict | None = None) -> dict:
+    """眼下看的一处（cases 的最后一处）和以前改成一样的几处 → 要问的一句：{line, of, stays, over, cites, seen}。不问的：_No。
+    point：取消的是哪一种（CANCELLED）。habit：这几处照着定的那条习惯：问的是它的例外。"""
+    c, vision, own = cases[-1], app.ctx.vision, habit and (habit["rule"].get("on") or {}).get("about")
+    said, ans, seen = reason(c), None, set()
     if c.reason or not own:                          # 那条习惯本来就只管一类事，没说原因的不用再问是哪一类
-        shown = {f"{k}{n}": x for k, xs in (("c", cases[:-1]), ("d", against), ("k", left)) for n, x in enumerate(xs[-SHOWN:], 1)}
+        shown = listed(cases, against, left)
         with app.pool.connection() as conn:
             known, drawn = _known(conn, "\n".join(x for y in (c, *shown.values()) for x in (y.line, y.change, y.reason) if x), since)
             seen = drawn.union(*(_from(conn, x, since) for x in shown.values()))
@@ -398,73 +487,25 @@ def _settle(app, rec: dict, cases: list[Case], against: list[Case], left: list[C
         ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt(c, shown, known)}], 512, schema=SCHEMA, think=THINK)
         app.model_ok()
         rec["drafted"] = ans = check(ans, [*shown])
-        if c.reason:
-            rec["kind"] = ans["kind"]
-            if ans["kind"] in WHY:
-                return no(WHY[ans["kind"]])
-            if ans["until"] and not said.over:       # 说了只到什么时候：算不出是哪天的，不丢下它
-                ends = rules.heard(ans["until"], base) if when.flat(ans["until"]) in when.flat(c.reason) else rules.Said()
-                if not ends.over:
-                    return no("说了只到什么时候，算不出是哪一天")
-                said = said._replace(start=said.start or ends.start, over=ends.over)
-            if _IF.search(c.reason) and not ans["about"]:
-                return no("原因里说的日子、条件没认准")
-        if ans["about"] and not (topic := rules.named(ans["about"])):
-            return no("说的是哪一类，写不成程序读得准的一句")
-        if ans["about"] and own and phrase.norm(topic) != phrase.norm(own):
-            if c.reason:
-                return no("那条习惯已经只管一类事，再窄写不成一句")
-        elif ans["about"] and not own:
-            same = {c.id, *(shown[i].id for i in ans["same"])}
-            alike = [x for x in cases if x.id in same]
-            if c.reason or len(alike) > 1:           # 只有这一处是那一类的，不是几处一样的地方
-                about, cases = topic, alike
-                against, left = ([x for x in xs if x.id in same] for xs in (against, left))
-    if own:
-        left = [x for x in left if x.habit == habit["id"]]
-    if said.over and said.over <= period.today():
-        return no("他说的那段日子已经过了")
-    if habit and len(cases) < 2 and not (about and not own or said.days):
-        return no(FIRST)
-    if c.rule and c.reason and not about and said.days is None and len(cases) < MANY:      # 他说的原因没说是哪几天：只和落在同一种日子的几处一起看
-        cases = [x for x in cases if x is c or rules.groups(x.days | c.days) != [rules.ALL]]
+        rec["kind"] = ans["kind"] if c.reason else None
+    about, cases, against, left, said = pieces(cases, against, [x for x in left if not own or x.habit == habit["id"]], said, ans, own)
     with app.pool.connection() as conn:              # 问模型的这一会儿他可能又动过：都重新读
         hs, cards = memory.active(conn, (HABIT,)), heads(conn)
         if _undone(conn, [x.id for x in cases]):
-            return no("这一会儿他撤销了")
-        if habit and not any((e["id"], e["line"]) == (habit["id"], habit["line"]) for e in hs):
-            return no(GONE)
+            raise _No("这一会儿他撤销了")
         seen |= set().union(*(_from(conn, x, since) for x in cases))
-    rule, over, on = None, [], rules.scope(said.days or rules.ALL, about)
-    if c.rule:
-        rule, over, why = narrow(c.rule, cases, against, left, about, said.days, bool(c.reason), habit,
-                                 [e for e in hs if e["id"] != (habit or {}).get("id") and not rules.temporary(e) and not period.coming(e["line"])], not (said.start or said.over))
-        if rule is None:
-            return no(why)
-        line, on = rules.say(rule), rule.get("on") or {}
-        if not ((got := rules.read(line)) and rules.same(got, rule)):
-            return no("写不成一句程序读得准的话")
-    elif not c.reason and len(left) >= len(cases):
-        return no(QUIET)
-    elif on or c.reason and _WIDE.search(c.reason):
-        line = CANCELLED[point][not on].format(rules.front(on, "的事")[0])
-    else:
-        return no("看不出是哪一类事" if c.reason else "以前改的几处和这一次不是一类，也没说原因")
-    if len(line) > MAX_LINE:
-        return no("写不成一句程序读得准的话")
-    rec["line"] = line = period.mark(line, said.start, said.over)
+    if habit and not any((e["id"], e["line"]) == (habit["id"], habit["line"]) for e in hs):
+        raise _No(GONE)
+    line, rule, on, cases, over = sentence(cases, against, left, about, said, habit, hs, point)
+    rec["line"] = line
     if _refused(cards, line):
-        return no("他说过不是他的习惯")
+        raise _No("他说过不是他的习惯")
     if any(when.flat(e["line"]) == when.flat(line) for e in hs):
-        return no(NOTED)
+        raise _No(NOTED)
     if rule and any(e["rule"] and rules.over({"line": line, "rule": rule}, e) for e in hs if e not in over):        # 他自己定过、管着同一样、管得一样宽：不拿归纳的去换
-        return no("一样的事，他定过别的")
-    beside, told = rules.beside({"line": line, "rule": rule}, [e for e in hs if e not in over])
-    plain = rule and any(e["rule"] and e["rule"]["kind"] == rule["kind"] and not e["rule"].get("on") and not period.coming(e["line"]) for e in hs)      # 平常的那一条说过了
-    stays = [*(f"换掉「{e['line']}」" for e in over), *([beside] if beside else []),
-             *([] if plain or not on else [("别的" if told else rules.rest(on)) + (f"还照{rules.spoken(rules.DEFAULT[rule['kind']])}" if rule and rule["kind"] in rules.DEFAULT else "照旧")]),
-             *(["过了那天照旧"] if said.over and not on and not plain else [])]
-    return {"line": line, "of": cases, "stays": "；".join(stays) or None, "over": over, "cites": [*told, *over, *([habit] if habit else [])], "seen": seen}
+        raise _No("一样的事，他定过别的")
+    stays, told = _rest(line, rule, on, over, hs)
+    return {"line": line, "of": cases, "stays": stays, "over": over, "cites": [*told, *([habit] if habit else [])], "seen": seen}
 
 
 def _known(conn, about: str, since: int) -> tuple[list[str], set[consent.Source]]:
@@ -545,7 +586,7 @@ class _Look:
     def done(self, skipped: str | None = None, **card) -> int:
         """写留底，有的话连同那一次问。返回起了几次问。"""
         new = _card(c=self.c, model=self.rec["model"], **card) if card else None
-        self.rec.update(skipped=None if new else skipped or self.rec["skipped"], learn_id=new and new["ext_id"], took_ms=round((time.monotonic() - self.t0) * 1000))
+        self.rec.update(skipped=skipped, learn_id=new and new["ext_id"], took_ms=round((time.monotonic() - self.t0) * 1000))
         if new:
             self.rec.update(line=card["line"], of=card["of"], about=card["about"])
         self.app.write([*([new] if new else []), ledger.record(AUDIT_LEARN, self.key, self.rec, ledger.now_ms())], since=self.since)
@@ -560,11 +601,13 @@ class _Look:
         if (alike or me.reason) and (habit is None or habit["rule"] and me.rule and habit["rule"]["kind"] == me.rule["kind"]):
             if self.app.ctx.vision is None:
                 return 0
-            got = _settle(self.app, self.rec, [*alike, me], against, left, self.since, point, habit)
-            if got:
+            try:
+                got = _settle(self.app, self.rec, [*alike, me], against, left, self.since, point, habit)
                 return self.done(about=about, why=why(got["of"], habit, me.reason), **{**got, "of": [x.id for x in got["of"]]})
-            if habit is None or self.rec["skipped"] not in (FIRST, NOTHING, MIXED):
-                return self.done()
+            except _No as e:
+                self.rec["kind"] = e.kind or self.rec["kind"]
+                if habit is None or e.why not in (FIRST, NOTHING, MIXED):
+                    return self.done(e.why)
         if not alike and not against:
             return self.done(FIRST)
         if _kept(cards, habit):
