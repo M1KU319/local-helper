@@ -962,6 +962,37 @@ def test_putting_off_what_a_habit_set_asks_about_the_habit(lh, env):
     assert (ln["about"], ln["habit_id"], ln["line"]) == ("habit:h1", "h1", EIGHT) and "都推到了上午 10 点前后" in ln["because"]
 
 
+@pytest.mark.weekly
+def test_a_habit_he_said_to_keep_is_not_asked_about_again(lh, env):
+    """照他的习惯定的几条他总往后推，问过、他说留着：下一周又推了几条，不再问。那条习惯改过字以后，是另一句，照问。"""
+    c = lh.client()
+    eight(lh, c)
+
+    def pushed(day: int) -> None:
+        for i in range(3):
+            rang(lh, env, c, f"第 {day} 周第 {i} 件", "10:00", day=i + 1, how="只说了哪天：按你的习惯取 08:00", habit="h1", hour=8)
+    pushed(1)
+    lh.beat(ten())
+    assert "留着" in c.learn(learns(env)[0]["learn_id"], answer="yes")["effect"]
+    pushed(2)
+    lh.beat(next_week())
+    assert [x["status"] for x in learns(env)] == ["yes"]
+
+
+@pytest.mark.parametrize("hours,asked", [(1.25, 1), (1.5, 1), (11, 2)])
+def test_no_to_ten_covers_a_quarter_past_ten(lh, env, hours, asked):
+    """他说过没说几点的不定在 10 点：又两次挪到 10:15、10:30，不再问；挪到 20:00 是另一回事，照问。"""
+    c = lh.client()
+    moved(lh, env, c, "交房租", 1)
+    moved(lh, env, c, "交水费", 1)
+    lh.beat(ten())
+    c.learn(learns(env)[0]["learn_id"], answer="no")
+    moved(lh, env, c, "交电费", hours)
+    moved(lh, env, c, "交燃气费", hours)
+    lh.beat(ten(minutes=30))
+    assert len(learns(env)) == asked, [x["line"] for x in learns(env)]
+
+
 def test_the_same_box_filled_the_same_way_twice(lh, env):
     """办事时同一格他第二次换成同一个值：问以后都这样吗，不用模型。换成别的值、别的格：不问。"""
     c = lh.client()

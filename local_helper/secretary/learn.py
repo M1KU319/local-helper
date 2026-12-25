@@ -104,10 +104,15 @@ def _asking(cards: list[dict], about: str, now: datetime) -> bool:
 
 
 def _refused(cards: list[dict], line: str) -> bool:
-    """他答过“不是”的：同一句，或者程序读出来管的是同一样、定成一样的。"""
+    """他答过“不是”的：同一句，或者程序读出来管的是同一样、定得差不多的（_alike）。"""
     rule = rules.read(line)
     return any(x["payload"]["status"] == "no" and not (x["payload"].get("about") or "").startswith(KEEP)
-               and (when.flat(x["payload"]["line"]) == when.flat(line) or rule is not None and rules.read(x["payload"]["line"]) == rule) for x in cards)
+               and (when.flat(x["payload"]["line"]) == when.flat(line) or rule is not None and _alike(rules.read(x["payload"]["line"]), rule)) for x in cards)
+
+
+def _kept(cards: list[dict], habit: dict) -> bool:
+    """问过这条习惯还要不要，他说留着的（那以后没改过字）：不再问。"""
+    return any((x["payload"].get("about"), x["payload"]["status"], x["payload"]["line"]) == (f"{KEEP}{habit['id']}", "yes", habit["line"]) for x in cards)
 
 
 def _used(cards: list[dict]) -> set[str]:
@@ -206,7 +211,8 @@ def _minutes(rule: dict) -> int:
 
 
 def _alike(a: dict | None, b: dict) -> bool:
-    return a is not None and a["kind"] == b["kind"] and (abs(_minutes(a) - _minutes(b)) <= NEAR if "at" in a else a == b)
+    """定的是同一样、差不多：说了几点的，差 NEAR 分钟以内；别的要一样。"""
+    return a is not None and (a == b or "at" in a and "at" in b and {**a, "at": ""} == {**b, "at": ""} and abs(_minutes(a) - _minutes(b)) <= NEAR)
 
 
 def _want(conn, c: dict) -> dict | None:
@@ -313,7 +319,7 @@ def _one(app, r: dict, now: datetime, since: int) -> int:
         return 0                                     # 同一样正在问：不写留底，等它答了、过期了再看这一处
     drawn: set[consent.Source] = set()               # 那一句还可能抄了什么
     if d["basis"] == decisions.HABIT:
-        if any(x["payload"].get("about") == rec["about"] and (x["payload"]["status"], x["payload"]["line"]) == ("yes", habit["line"]) for x in cards):
+        if _kept(cards, habit):
             return done(skipped="他说过这条习惯留着")
         if not same:
             return done(skipped="照这条习惯定的，第一次改")
@@ -550,7 +556,7 @@ def _push_card(conn, g: dict, cards: list[dict], now: datetime) -> dict | None:
     of = [x[1] for x in near]
     if g["habit"]:
         e = next((e for e in memory.active(conn, (HABIT,)) if e["id"] == g["habit"]), None)
-        return e and _card(g["about"], e["line"], f"照你的习惯「{e['line']}」定的提醒，响了以后你有 {len(near)} 次往后推，都推到了{rules.spoken(rule['at'])}前后。",
+        return None if e is None or _kept(cards, e) else _card(g["about"], e["line"], f"照你的习惯「{e['line']}」定的提醒，响了以后你有 {len(near)} 次往后推，都推到了{rules.spoken(rule['at'])}前后。",
                            of, consent.recalled([e], erase.ledger_top(conn)), habit_id=e["id"])
     there = any(e["rule"] == rule for e in memory.active(conn, (HABIT,)))
     return None if there or _refused(cards, line) else _card(
