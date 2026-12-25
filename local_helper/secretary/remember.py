@@ -184,6 +184,7 @@ class Hear:
             if self.abort is not None:
                 self.abort.check()                       # 答完了才点的停止：也不记
             app.model_ok()
+            rec["model"] = rec["usage"]["model"]
             items = [{**x, "hush": memory.hushed(x["line"], lambda: sensitive.hush(vision, x["line"], self.abort))} for x in check(ans, by_id, own_words(self.text))]
             rec["found"] = len(items)
         except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
@@ -217,7 +218,7 @@ class Hear:
         def managed(line: str, it: dict, hush: bool | None) -> str:
             what = rules.managed(line, it["rule"], hush) or (UNREAD if it["unread"] else None)
             return f"（{what}）" if what else ""
-        vision, recs, ids, t = self.app.ctx.vision, [], memory.Ids(conn), ledger.now_ms()
+        recs, ids, t = [], memory.Ids(conn), ledger.now_ms()
         said_in = None if said.get("errand") else said         # 说它的那一轮；办事时说的不在哪一轮里
         now = {e["id"]: e for e in memory.heads(conn)}
         for it in items:
@@ -231,7 +232,7 @@ class Hear:
                 rule = twin["rule"] or it["rule"]            # 上次没读准的，这次单独说清楚了
                 recs.append(memory.version(twin, {"origin": {"by": "said", **said}, "said_in": said_in, "rule": rule}, cause, t))
                 if rule and not twin["rule"]:
-                    recs.append(decisions.ruled(twin, rule, model=vision.model, prompt=PROMPT_VERSION, t_ms=t))
+                    recs.append(decisions.ruled(twin, rule, model=rec["model"], prompt=PROMPT_VERSION, t_ms=t))
                 self.lines.append(f"- 这件事以前就记着（{label}）：{twin['line']}{managed(twin['line'], {**it, 'rule': rule}, twin.get('hush'))}。没有再记一条。")
                 continue
             # 模型说和哪一条一样、可两句不是一样的字的：可能差一个「不」，照换掉办，备注里说清换掉了什么
@@ -241,7 +242,7 @@ class Hear:
             more = consent.recalled([e for e in known if e in held or lent(it["line"], self.text, e["line"])], since)
             self.kept_in |= more
             r = memory.new(kind, mid, it["line"], it["section"], it["values"], origin, said_in, cause, t,
-                           vision.model, PROMPT_VERSION, it["rule"], it["hush"], seen=consent.born(origin) | more)
+                           rec["model"], PROMPT_VERSION, it["rule"], it["hush"], seen=consent.born(origin) | more)
             recs.append(r)
             e = {**r["payload"], "id": mid, "kind": kind}
             self.made.append(e)
@@ -251,7 +252,7 @@ class Hear:
                 recs.append(memory.version(old, {"status": "replaced", "replaced_by": mid}, {**cause, "entry": mid}, t))
                 now[old["id"]] = {**old, "status": "replaced"}
             recs.append(decisions.remembered(e, old, message_id=self.message_id, said_ms=self.t_ms, tz=self.tz,
-                                             model=vision.model, prompt=PROMPT_VERSION))
+                                             model=rec["model"], prompt=PROMPT_VERSION))
             rec["made"].append({"id": mid, "replaced": old and old["id"]})
             self.lines.append(f"- 记下了（{label}）：{it['line']}{managed(it['line'], it, it['hush'])}"
                               + (f"。换掉了以前记的「{old['line']}」" if old else "") + "。")

@@ -221,7 +221,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
-        rec["found"] = check_found(ans, ("habit",) if mh else ())
+        rec["model"], rec["found"] = rec["usage"]["model"], check_found(ans, ("habit",) if mh else ())
         left, rec["same"], shown = drop_cancelled(app, rec["found"], gone, text, since)
         return left
     try:
@@ -243,7 +243,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         p = {"reminder_id": rid, "conversation_id": conversation, "text": it["what"],
              "due_ms": int(w.due.timestamp() * 1000), "tz": tz, "status": "active", "fired_ms": None, "turn": turn,
              "created_ms": t, "origin": "inferred", "when": it["when"], "how": w.how, "repeat": None,
-             "model": vision.model, "prompt": rec["prompt"], "seen": seen}
+             "model": rec["model"], "prompt": rec["prompt"], "seen": seen}
         recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
             p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
         if w.due <= (real := app.now()):             # 手机断网攒着的话，几个小时后才看到：下次心跳就来问
@@ -327,7 +327,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
             what=p["text"], now=day_time(now.astimezone(zone)), later="\n".join(lines) or "（没有）",
             habits=memory.block(hs))}], 1024, schema=FOLLOWUP_SCHEMA_H if hs else FOLLOWUP_SCHEMA, think=THINK)
         app.model_ok()
-        out = check_due(ans)
+        rec["model"], out = rec["usage"]["model"], check_due(ans)
         habit = memory.pick(ans.get("habit"), memory.offered(hs))
     except Exception as e:
         rec.update(error=error_text(e), took_ms=round((time.monotonic() - t0) * 1000))
@@ -347,7 +347,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
             elif out["done"]:
                 rec["decision"] = "done"
                 app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t),
-                           decisions.follow(decisions.closed(p, read, vision.model, rec["prompt"], t), habit)],
+                           decisions.follow(decisions.closed(p, read, rec["model"], rec["prompt"], t), habit)],
                           since=since, conv=conv, reminder_id=rid)
             else:
                 rec["decision"] = "sent"

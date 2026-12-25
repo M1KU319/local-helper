@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from basalt import listing
 from conftest import VISION_MODEL, note
 from test_secretary import FakeLocal, Lh, follow, uid
 
@@ -120,8 +121,8 @@ def test_nothing_reaches_the_proxy(env, tmp_path, proxy, monkeypatch):
             if self.path == "/v1/embeddings":
                 n = len(json.loads(body)["input"])
                 r = httpx.Response(200, json={"data": [{"index": i, "embedding": [1.0] * 8} for i in range(n)]})
-            elif self.path == "/v1/chat/completions" and "response_format" not in json.loads(body):      # 保持加载（ping）
-                r = httpx.Response(200, json={})
+            elif self.path == "/v1/models":
+                r = httpx.Response(200, json=listing(VISION_MODEL))
             else:
                 r = local.handle(httpx.Request(self.command, "http://x" + self.path, content=body))
             self.send_response(r.status_code)

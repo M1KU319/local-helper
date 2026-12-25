@@ -296,7 +296,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
     got = [done[n]["result"] for _, *two in names for n in two if done[n]["done"]]
     rec = {"memo": link(job), "audio": job["audio_sha256"], "stay": stay, "chunks": len(names),
            **{k: [x for r in got for x in r.get(k, [])] for k in ("found", "inferred", "made", "asked_again", "unclear")},
-           "known": sum(r.get("known", 0) for r in got), "model": app.ctx.vision.model,
+           "known": sum(r.get("known", 0) for r in got), "model": "、".join(dict.fromkeys(r["model"] for r in got)),
            "prompts": list(dict.fromkeys(r["prompt"] for r in got)), "usage": [r["usage"] for r in got],
            "took_ms": sum(r["took_ms"] for r in got), "error": None}
     if same := [r["same"] for r in got if r.get("same")]:
@@ -350,7 +350,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
     items = check(ans)
     if mh:
         items = [{**it, "habit": x.get("habit")} for it, x in zip(items, ans["reminders"])]
-    out = {"found": items, "made": [], "asked_again": [], "unclear": [], "lines": [], "prompt": prompt, "usage": usage,
+    out = {"found": items, "made": [], "asked_again": [], "unclear": [], "lines": [], "model": usage["model"], "prompt": prompt, "usage": usage,
            "seen": consent.pack({_memo(job)} | consent.recalled(mh, since)), "noted": consent.pack(set())}
     spoken = [{**it, "spoken": as_heard(it["what"], job["names"])} for it in items]
     by_time: dict[float, list[dict]] = {}
@@ -366,7 +366,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[
                 out["unclear"].append({**it, "at_s": said})
                 out["lines"].append((f"- 「{it['what']}」没建：{it['why'].to_you if it['doubt'] else it['why']}。还" if it["gone"] or it["doubt"] else
                                      f"- 「{it['what']}」没说清什么时候（{it['why']}），没建：") + "要提醒的话在对话里告诉我哪天几点。")
-                recs.append(decisions.unclear(it, conversation_id=INBOX, tz=tz, model=vision.model, prompt=prompt,
+                recs.append(decisions.unclear(it, conversation_id=INBOX, tz=tz, model=out["model"], prompt=prompt,
                                               memo={**link(job), "at_s": said}))
             for it, w in made:
                 _reminder(app, job, it["what"], w, origin_of(part, it), it["when"], prompt, said, tz, now, recs, out,
@@ -394,7 +394,7 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
     found = check_inferred(ans, ("habit",) if mh else ())
     known, recs = {when.flat(r["text"]) for r in [*have, *gone]}, []
     fresh = [it for it in found if when.flat(it["what"]) not in known]      # 照抄已经记着的那几条：是别的记录的字，不留底，只记几条
-    out = {"inferred": fresh, "made": [], "lines": [], "prompt": prompt, "usage": usage, "known": len(found) - len(fresh),
+    out = {"inferred": fresh, "made": [], "lines": [], "model": usage["model"], "prompt": prompt, "usage": usage, "known": len(found) - len(fresh),
            "noted": consent.pack(set())}
     keep, out["same"], shown = drop_cancelled(app, fresh, gone, text, since)
     with app.pool.connection() as conn:
@@ -442,7 +442,7 @@ def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, 
     rid, t = have["reminder_id"] if have else str(uuid.uuid4()), ledger.now_ms()
     p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": "active",
          "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said, "how": w.how,
-         "repeat": repeat, "model": app.ctx.vision.model, "prompt": prompt, "memo": {**link(job), "at_s": at_s}, "seen": out["seen"]}
+         "repeat": repeat, "model": out["model"], "prompt": prompt, "memo": {**link(job), "at_s": at_s}, "seen": out["seen"]}
     if have:                                 # 建它的那一处以后要是彻底删了，它照这一份留着（erase._asked_again）
         out["asked_again"].append(p)
         out["lines"].append(f"- 已经有了，没再建：{again.line(have, real_now)}。")

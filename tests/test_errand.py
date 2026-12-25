@@ -17,6 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from basalt import MISTRAL, listing
+from conftest import sse
 
 from local_helper import ingest
 
@@ -88,8 +90,11 @@ def grounds(text: str, **more) -> dict:
     return {"who": "用户", "about": "", "quote": at, "whose": "用户" if at else "", "fits": "yes" if at else "unrelated", "asks": "yes" if only else "no", "risk": "none", "suits": "yes", "stands": "now" if at else "none"} | more
 
 
+LOCAL = "编的本机模型"
+
+
 class Model(BaseHTTPRequestHandler):
-    """假的本机模型（办完了没有：拆要求、逐条判；check.py）：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时回 503（写的是几个字，只有带着这几个字的那一问回 503）；slow 是几秒以后才回。
+    """假的本机模型（关卡问的每一样），服务上有 LOCAL 这个型号，边写边出：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时问它回 503（写的是几个字，只有带着这几个字的那一问回 503；有哪些型号照答）；slow 是几秒以后才回。
     prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
     prompts: list[str] = []
     formats: list[dict] = []
@@ -133,8 +138,13 @@ class Model(BaseHTTPRequestHandler):
             Model.formats.append(body["response_format"])
             ans = (Model.answer or Model.plain)(text)
         time.sleep(Model.slow)
-        out = json.dumps({"choices": [{"message": {"content": ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)}}], "usage": {}}).encode()
-        self.send_response(503 if Model.down is True or Model.down and Model.down in text else 200)
+        self.reply(b"".join(sse(ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False), {})), 503 if Model.down is True or Model.down and Model.down in text else 200)
+
+    def do_GET(self) -> None:
+        self.reply(json.dumps(listing(LOCAL, LOCAL)).encode(), 200)
+
+    def reply(self, out: bytes, code: int) -> None:
+        self.send_response(code)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -148,7 +158,8 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
-    m.setenv("LOCAL_HELPER_VISION_MODEL", "编的本机模型")
+    m.setenv("LOCAL_HELPER_VISION_MODEL", LOCAL)
+    m.setenv("LOCAL_HELPER_MODEL_CHOICE", str(ROOT / "tests/没有这个文件.json"))      # 他真的选了哪个，不看
     Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, 0, None, {}, {}, None, "", ""
     return server
 
@@ -848,9 +859,17 @@ def test_do_refuses(args) -> None:
     assert p.returncode == 2 and "./do" in p.stderr and set((ROOT / "data").glob("errand/*")) == before
 
 
+@pytest.mark.parametrize("args", [["-m", "x"], ["-mx", "问"], ["问", "--model=x"], ["--fallback-model", "x", "问"]])
+def test_ask_takes_no_model(args) -> None:
+    p = subprocess.run([ROOT / "ask", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env={**os.environ, "PATH": "/usr/bin:/bin"})
+    assert p.returncode == 2 and "local-helper model use" in p.stderr
+
+
 def copied(d: Path, qwen: str = "") -> Path:
-    """抄出来的一份 do 和 errand/，不碰这里的 data/：qwen 换成只跑这几行的，date 报的时刻是死的。"""
-    shutil.copytree(ERRAND, d / "errand", ignore=shutil.ignore_patterns("__pycache__"))
+    """抄出来的一份 do 和它用的程序，不碰这里的 data/：qwen 换成只跑这几行的，date 报的时刻是死的。用哪个型号写在它自己的 .env 里。"""
+    for x in ("errand", "local_helper"):
+        shutil.copytree(ROOT / x, d / x, ignore=shutil.ignore_patterns("__pycache__"))
+    (d / ".env").write_text(f"LOCAL_HELPER_VISION_MODEL={LOCAL}\n")
     shutil.copy(ROOT / "do", d / "do")
     (d / ".venv").symlink_to(ROOT / ".venv")
     for name, body in (("qwen", qwen), ("date", 'case $1 in *H*) echo 2026-12-24-093011;; *) echo 2026-12-24;; esac')):
@@ -890,6 +909,27 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
     assert len(left) == 1 and (tmp_path / "data/errand" / left.pop() / "opening.txt").read_text() == "填表"
     assert all((tmp_path / "data/errand" / x / "opening.txt").exists() for x in ("开着没关的", idle, "没有记号的"))
     assert sorted(r["ext_id"] for r in Inbox.got) == sorted(["没正常退出的", "没正常退出的/s1", "没送进去的/s1"])
+
+
+def test_do_names_only_the_model_in_use(tmp_path: Path) -> None:
+    """用哪个型号、它多长的上下文，照选过的和服务说的，终端里留着的旧型号不算；另选型号的每一样都是它或者空着。读不出来选了哪个：说怎么办，不起 Qwen Code，这一次的文件夹也不留。"""
+    copied(tmp_path, 'echo "$ERRAND_MODEL $*" > "$ERRAND_RUN/asked.txt"')
+    old, choice = {"LOCAL_HELPER_VISION_MODEL": "终端里留着的旧型号"}, tmp_path / "choice.json"
+    for chosen, want in ((None, LOCAL), (MISTRAL, MISTRAL)):
+        if chosen:
+            choice.write_text(json.dumps({"model": chosen}))
+        p = start(tmp_path, "填表", **old, LOCAL_HELPER_MODEL_CHOICE=str(choice))
+        assert (p.communicate(timeout=60)[1], p.returncode) == ("", 0)
+        [d] = (tmp_path / "data/errand").iterdir()
+        asked, told = (d / "asked.txt").read_text(), json.loads((d / "qwen-code.json").read_text())
+        assert asked.startswith(f"{want} --mcp-config") and f"-m {want} " in asked and told["model"]["name"] == want
+        assert told["modelProviders"]["openai"][0]["generationConfig"]["contextWindowSize"] == (65_536 if chosen else 524_288)
+        assert {told[k] for k in ("visionModel", "fastModel", "compactionModel", "imageModel", "videoModel", "voiceModel", "advisorModel", "modelFallbacks")} == {want, ""}
+        shutil.rmtree(d)
+    choice.write_text("{")
+    p = start(tmp_path, "填表", **old, LOCAL_HELPER_MODEL_CHOICE=str(choice))
+    err = p.communicate(timeout=60)[1]
+    assert p.returncode == 1 and "local-helper model use" in err and list((tmp_path / "data/errand").iterdir()) == []
 
 
 def test_two_at_once_do_not_share_a_folder(tmp_path: Path) -> None:
@@ -1068,7 +1108,7 @@ def test_the_model_is_given_only_so_long(gate, monkeypatch, half: bool) -> None:
     monkeypatch.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     t = time.monotonic()
     with pytest.raises(g.ModelUnavailable, match="等了 0.5 秒"):
-        g.model()[0]("问", 9, {}, seconds=0.5)
+        g.ask_model("问", 9, {}, seconds=0.5)
     assert time.monotonic() - t < 3
     held.set()
     server.shutdown()
@@ -1088,7 +1128,7 @@ def test_the_same_question_is_asked_once(gate) -> None:
     Model.answer = lambda text: {"n": len(Model.prompts)}
     assert ask() == ask() == {"n": 3} and len(Model.prompts) == 3
     assert [ask("问？"), ask(version="v-2"), ask(what="brake"), ask()] == [{"n": 4}, {"n": 5}, {"n": 6}, {"n": 3}]
-    assert [sorted(r) for r in g.rows("judged.jsonl")] == [["answer", "secs", "sha256", "version", "what"]] * 4
+    assert [sorted(r) for r in g.rows("judged.jsonl")] == [["answer", "model", "secs", "sha256", "version", "what"]] * 4 and g.by("press") == LOCAL
 
 
 def test_a_crash_is_said_out_loud(run: Run) -> None:

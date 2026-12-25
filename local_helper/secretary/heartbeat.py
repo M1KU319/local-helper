@@ -56,7 +56,8 @@ MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
 UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
-HEALTH = ("model", "projector", "worker", "service", "collector", "disk", "rules", "unerased", "missing")     # 系统检查看的几种毛病（outages.KINDS）
+OUT = tuple(c.__name__ for c in (ModelUnavailable, *ModelUnavailable.__subclasses__()))      # 后台活停着是因为模型：算模型的毛病，不另说后台活出错
+HEALTH = ("model", "choice", "projector", "worker", "service", "collector", "disk", "rules", "unerased", "missing")     # 系统检查看的几种毛病（outages.KINDS）
 SAID = 5               # 判断清单的一条时，带上清单最近说过的几条
 
 # check-4：资料里带引号、代码时回答常不成 JSON，输出前另起一行写引原话用「」、不照抄 ``` 和换行。写进“只输出一个 JSON”那句里的两版
@@ -172,6 +173,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None)
             said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['text']}" for r in reversed(said)) or "（没有）",
             habits=memory.block(hs))}], 1024, schema=CHECK_SCHEMA_H if hs else CHECK_SCHEMA)
         app.model_ok()
+        rec["model"] = rec["usage"]["check"]["model"]
         tell, msg, alert = ans.get("tell"), ans.get("message"), ans.get("alert")
         if not (isinstance(tell, bool) and isinstance(msg, str) and isinstance(alert, str) and (not tell or msg.strip())):
             raise BadAnswer("看清单的回答不对", json.dumps(ans, ensure_ascii=False))
@@ -179,7 +181,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None)
         if tell:
             rec["message_id"] = str(uuid.uuid4())
             audit = _audit(item, now, rec, t0)
-            told = decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"], vision.model,
+            told = decisions.told(item.id, item.what, rec["found"], audit["ext_id"], rec["message_id"], rec["model"],
                                   rec["prompt"], audit["t_event_ms"])
             app.say(INBOX, "heartbeat", msg.strip(), alert.strip()[:60] or msg.strip(), since=top, seen=seen, extra={"check_id": item.id},
                     also=[audit, decisions.follow(told, memory.pick(ans.get("habit"), memory.offered(hs)))],
@@ -277,7 +279,7 @@ class Health:
                 elif cur < head and cur == before[0]:                    # 后面有记录，从上次看到现在没往前走
                     still[f"projector:{name}"] = self.cursors[name][1]
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
-                if st.get("error") and not st["error"].startswith("ModelUnavailable") and err_at \
+                if st.get("error") and not st["error"].startswith(OUT) and err_at \
                         and now - err_at < timedelta(minutes=15):
                     seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
                 if name == erase.EraseRulesProjector.name:
@@ -352,9 +354,10 @@ class Health:
         if shutil.disk_usage(app.ctx.blobs.root).free < DISK_LOW * 1e9:       # 看得准：当场就说。真满了就什么都写不进去了
             broken["disk"] = seen["disk"] = self.first.get("disk", now)
         if app.model_down is not None:
-            seen["model"] = app.model_down[0]
-            if now - max(seen["model"], app.started + MODEL_GRACE) >= MODEL_DOWN:
-                broken["model"] = seen["model"]
+            key = "choice" if app.ctx.vision.model is None else "model"
+            seen[key] = app.model_down[0]
+            if now - max(seen[key], app.started + MODEL_GRACE) >= MODEL_DOWN:
+                broken[key] = seen[key]
         self.first = seen
         return broken, [k for k in seen if k not in broken], unsure, events
 

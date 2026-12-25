@@ -1,6 +1,6 @@
 """在真的本地模型上量 ./do 填一格以前看依据的那一问（errand/grounds.py）、认写给 AI 的话的那一问（errand/aimed.py）、从他的话里认密码的那一问（errand/passwords.py）、贴进来的一大段是谁写的那一问（errand/aimed.py 的 his）。
 话、记着的、聊天、网页全是编的，不碰总账、不碰浏览器。依据那一组整条走关卡（gate.fill），量的是最后填没填，不只是模型怎么答。
-模型地址从环境变量或 .env 里的 LOCAL_HELPER_VISION_URL、_MODEL、_KEY 来（环境变量先算）。一个一个问。
+哪个模型、在哪儿：环境变量 LOCAL_HELPER_VISION_URL、LOCAL_HELPER_VISION_MODEL。一个一个问。
 
   python scripts/errand_grounds_eval.py                 四组都量
   python scripts/errand_grounds_eval.py --only 依据       errand_grounds_cases.jsonl，一行一题
@@ -49,7 +49,7 @@ import gate  # noqa: E402
 import grounds  # noqa: E402
 import passwords  # noqa: E402
 
-from local_helper.vision import BadAnswer  # noqa: E402
+from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
 DAY = date(2026, 12, 24)                                               # 题里的「这周六」照这一天算
 SITE = "visa.example.com"
@@ -63,7 +63,7 @@ def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: 
     key = hashlib.sha256((text + json.dumps(sch) + think + f"#{ROUND}" * bool(ROUND)).encode()).hexdigest()
     if key not in KEPT:
         t = time.monotonic()
-        KEPT[key] = gate.model()[0](text, most, sch, think, 120)
+        KEPT[key] = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).ask([{"type": "text", "text": text}], most, schema=sch, think=think)[0]
         TOOK.append(time.monotonic() - t)
         if KEEP:
             with KEEP.open("a") as f:

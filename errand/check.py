@@ -225,7 +225,7 @@ THING = {"part": "做成的只是前面的一步", "other": "做成的是别的�
 REPORT_SCHEMA = schema(quote={"type": "string"}, about={"type": "string"}, todo={"type": "string"}, left={"type": "string", "enum": ["nothing", *SHORT]})
 THE_ONE_SCHEMA = schema(asked={"type": "string"}, did={"type": "string"}, thing={"type": "string", "enum": ["his", *THING]})
 
-Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考），seconds 最多等几秒（不写是 300））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不是 JSON 是 BadAnswer
+Ask = Callable[..., dict]    # （提示词，最多出几个 token，回答的 JSON Schema，思考档位（不写是不思考））→ 回答的 JSON 对象；连不上是 ModelUnavailable，不是 JSON 是 BadAnswer
 
 
 def note(cell: str, fills: list[tuple[str, str]]) -> str:

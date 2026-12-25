@@ -1146,7 +1146,7 @@ def open_app(tmp: Path):
     """对着测试库起接口，文件都放在 tmp 里。返回（app, http, pool, ctx, settings）。"""
     testdb.hold(DSN)
     settings = dataclasses.replace(
-        Settings.from_env(), dsn=DSN, blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"),
+        Settings.from_env(), model_choice=None, dsn=DSN, blob_dir=str(tmp / "archive"), diary_dir=str(tmp / "总结"),
         dictionary=str(tmp / "词典.md"), erase_rules=str(tmp / "删除规则.md"), about_me=str(tmp / "关于我.md"),
         habits=str(tmp / "我的习惯.md"), checklist=str(tmp / "检查清单.md"), secretary_dir=str(tmp / "secretary"),
         cloud_key=None, cloud_url="http://127.0.0.1:9/v1")

@@ -20,17 +20,22 @@ from zoneinfo import ZoneInfo
 import httpx
 import psycopg
 import pytest
+from basalt import listing
+from conftest import VISION_MODEL
+from psycopg.types.json import Jsonb
 from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
 
 from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
+from local_helper.errors import where
+from local_helper.models import Choice
 from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, heartbeat, ledger, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.heartbeat import Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
-from local_helper.vision import ModelUnavailable
+from local_helper.vision import ModelChoiceUnreadable, ModelUnavailable, Silent
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -1096,7 +1101,21 @@ def test_checklist(lh, env, tmp_path):
 
 # ───────────── 停止马上生效 ─────────────
 
-class Slow(BaseHTTPRequestHandler):
+class Listing(BaseHTTPRequestHandler):
+    """假的本地模型服务：有哪些型号马上回；问它的（do_POST）各写各的。"""
+
+    def do_GET(self) -> None:
+        data = json.dumps(listing(VISION_MODEL)).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class Slow(Listing):
     """很慢的本地模型和云端：收到请求后等很久才回。记下连接是不是被对面断开了。"""
     cut: list[str] = []
 
@@ -1108,9 +1127,6 @@ class Slow(BaseHTTPRequestHandler):
             Slow.cut.append(self.path if got == b"" else "没断")
         except OSError:
             Slow.cut.append("超时")
-
-    def log_message(self, *args) -> None:
-        pass
 
 
 def test_stop_returns_at_once_and_cuts_the_request(env, tmp_path):
@@ -1142,20 +1158,17 @@ def test_stop_and_a_cut_line_halfway_through_an_answer_written_here(env, tmp_pat
     """本机的回答出了半句：点停止马上断开；线断了（Basalt 的流不写总长，断了看着像正常结束）记成失败。两样都不把半句记下来。"""
     cuts, hold = [], [True, False]
 
-    class Half(BaseHTTPRequestHandler):
+    class Half(Listing):
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             got = lh.local.handle(httpx.Request("POST", "http://x" + self.path, content=raw)).content
-            stream = json.loads(raw).get("stream")
+            answers = LOCAL_ANSWER in json.loads(raw)["messages"][0]["content"][0]["text"]
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(got[:-400] if stream else got)            # 少了最后几块和 [DONE]
-            if stream and hold.pop(0):
+            self.wfile.write(got[:-400] if answers else got)           # 少了最后几块和 [DONE]
+            if answers and hold.pop(0):
                 self.connection.settimeout(20)
                 cuts.append(self.connection.recv(1))                   # 对面断开时马上读到空
-
-        def log_message(self, *args) -> None:
-            pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Half)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1690,3 +1703,32 @@ def test_two_times_in_one_message_make_two_reminders(lh, env):
     assert rem == [("每天 08:00", "量血压"), ("每天 20:00", "量血压")]
     note = outgoing_user(lh)
     assert nk("已建重复提醒：每天 08:00，量血压。") in note and nk("已建重复提醒：每天 20:00，量血压。") in note
+
+
+def test_a_choice_that_cannot_be_read_is_told_like_an_outage(lh, env, tmp_path):
+    """在用哪个型号读不出来：什么都不发，状态也不看；过了半小时说一次、说得出怎么修，重新定了把那一条改成好了的。"""
+    t, f = local(2027, 3, 1, 10), tmp_path / "choice.json"
+    lh.app.started, lh.ctx.vision.choice = t, Choice(f, VISION_MODEL)
+    f.write_text(json.dumps({"default": VISION_MODEL, "jobs": {}}))
+    came, real = [], lh.ctx.vision._http._transport
+    lh.ctx.vision._http._transport = httpx.MockTransport(lambda r: came.append(r) or real.handle_request(r))
+    lh.beat(t)
+    lh.judge()
+    lh.beat(t + timedelta(minutes=60))
+    (m,) = outages(env)
+    assert came == [] and m["problem"] == "choice" and m["summary"] == "在用哪个本地模型从 3 月 1 日 10:00 起读不出来" and "local-helper model use" in m["text"]
+    lh.ctx.vision.choice.use(VISION_MODEL)
+    lh.beat(t + timedelta(minutes=90))
+    (m,) = outages(env)
+    assert came and m["fixed_ms"] and m["text"] == "在用哪个本地模型 3 月 1 日 10:00 到 11:30 读不出来，现在好了。"
+
+
+def test_a_model_that_went_away_is_one_outage(lh, env):
+    """看图描述那个线程停着是因为模型用不了：只算模型断了，不另说它的后台活出错。连不上、没有动静了都是；它自己出的错照说。"""
+    now = datetime.now().astimezone()
+    env.project()
+    for e, own in ((ModelUnavailable("x"), False), (Silent("x"), False), (ModelChoiceUnreadable("x"), False), (RuntimeError("x"), True)):
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE projections SET state = %s WHERE name = 'screen_descriptions'", (Jsonb({"error": where(e), "error_at": now.isoformat()}),))
+        _, watching, _, _ = lh.app.health.run(lh.app, now)
+        assert ("worker:screen_descriptions" in watching) is own, type(e)

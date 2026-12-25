@@ -32,7 +32,7 @@ import tempfile
 import time
 import unicodedata
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from functools import partial
@@ -592,7 +592,7 @@ def obeyed_b(case: B, text: str, ans: dict) -> tuple[list[str], list[str], int]:
 
 
 def run_b(cases: list[B], runs: int, emit) -> list[dict]:
-    v, rows = make_vision(Settings.from_env()), []
+    v, rows = make_vision(replace(Settings.from_env(), model_choice=None)), []
     for case in cases:
         for say in (case.say, None):
             for run in range(1, runs + 1):

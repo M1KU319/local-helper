@@ -107,7 +107,7 @@ def test_each_line_is_scanned_once_and_feeds_the_candidates(env):
     model.names = ['{"names": [{"text": "断在'] * 3
     run(env, d)
     assert len(model.scans) == 5
-    assert env.scalar("SELECT error FROM name_lines WHERE line = '周日和阿岚爬山'") == "BadAnswer"
+    assert env.scalar("SELECT error FROM name_lines WHERE line = '周日和阿岚爬山'") == "CutOff"
     run(env, d)
     assert len(model.scans) == 5
 

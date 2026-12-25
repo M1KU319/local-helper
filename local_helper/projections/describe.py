@@ -2,7 +2,7 @@
 
 两部分：
   · 投影器（跟着总账走，很快）：一帧新来、换了版本或被删，把它所在 10 分钟里和片段对不上号的描述删掉。
-    换模型、提示词、图的宽度，指纹就变，清空重算。
+    换提示词、图的宽度，指纹就变，清空重算。换型号不重算：写好的留着，记着是哪个型号写的，以后的用新的。
   · 后台活（worker.py，常驻时单开一个线程）：挑出能描述的片段，一段一个请求。描述、每小时和每天的总结都在那里做。
     不挡别的投影器；没有新记录进来也自己往前走（MP4 到了、整点过了）。
     写好一条，就让全文、向量、总结把这个 10 分钟重算一遍（projection_touches），描述跟着进检索（kind 是 screen.description）。
@@ -17,7 +17,7 @@
 每段喂给模型：
   · 最多 3 张图：有图的帧里第一张、新字最多的一张、最后一张，各缩到 1920 宽。
   · 起止时间、帧数、App、窗口、网址。
-  · 字：只给同一窗口（App + 窗口标题）前 60 分钟内没出现过的行。
+  · 字：只给同一窗口（App + 窗口标题）前 60 分钟内没出现过的行。太长放不下（vision.room）的，每帧只留开头同样多的字，写上少了几字（fitted）。
   · 关思考，temperature 0.2，只出一个 JSON（SCHEMA）：what、details、entities、category。
 
 回答不能用（断在半截）：当场再问，一共最多 3 次；还不行，这段记一条错
@@ -43,6 +43,8 @@ from . import Ctx, Projector, note_error, screen
 DESCRIPTION = "screen.description"
 WIDTH = 1920                                  # 图缩到这个宽（实测 1920 小字读对 44/46；1280 会编字）
 IMAGES = 3
+IMAGE_TOKENS = 4000                           # 一张图最多算多少 token
+MAX_TOKENS = 1024
 CONTEXT = timedelta(minutes=60)               # 字只给同一窗口前 60 分钟内没出现过的行
 SETTLE = screen.GAP + timedelta(seconds=60)   # 最后一帧过去这么久还没有下一帧，这段就结束了
 IMAGE_WAIT = timedelta(days=8)                # 一帧的图最多等这么久（Screenpipe 那边 7 天就删）
@@ -183,6 +185,28 @@ def choose(frames: list[Frame]) -> list[Frame]:
     return [have[0], middle[best], have[-1]]
 
 
+def shares(sizes: list[int], total: int) -> int:
+    """几份一共只能 total 个字：每份最多几个字。短的整份都在，省下的匀给长的。"""
+    cap = total
+    for i, n in enumerate(sorted(sizes)):
+        cap = total // (len(sizes) - i)
+        if n > cap:
+            break
+        total -= n
+    return cap
+
+
+def fitted(new: list[list[str]], fits: Callable[[str], bool]) -> str:
+    """各帧新出现的行接在一起。放不下（fits）：每帧只留开头同样多的字，末尾写少了几字；还放不下再少留些。"""
+    texts = ["\n".join(x) for x in new if x]
+    whole, left = "\n".join(texts), sum(map(len, texts))
+    while left and not fits(whole):
+        left = left * 3 // 4
+        cap = shares([len(x) for x in texts], left)
+        whole = "\n".join([*(x[:cap] for x in texts if cap), f"（放不下：每一屏只留开头 {cap} 字，一共少了 {sum(max(0, len(x) - cap) for x in texts)} 字）"])
+    return whole
+
+
 def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
     frames = [Frame(r["seq"], r["t_event"], _lines(screen._str(r["payload"].get("text"))),
                     (r["blob"], 0) if r["blob"] else (r["mp4"], r["offset_index"]) if r["mp4"] else None)
@@ -190,11 +214,11 @@ def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
     seen = {x for r in conn.execute(_BEFORE, (screen.FRAME, seg["source_id"], seg["t_start"] - CONTEXT,
                                               seg["t_start"], seg["app"], seg["window_name"]))
             for x in _lines(r["text"])}
-    new_lines: list[str] = []
+    new_lines: list[list[str]] = []
     for f in frames:
         new = [x for x in dict.fromkeys(f.lines) if x not in seen]
         f.new_chars = sum(map(len, new))
-        new_lines += new
+        new_lines.append(new)
         seen.update(new)
 
     content: list[dict] = []
@@ -212,11 +236,15 @@ def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
         content.append({"type": "image_url",
                         "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}})
     start, end = _local(seg["t_start"]), _local(seg["t_end"])
-    content.append({"type": "text", "text": PROMPT.format(
-        date=f"{start:%Y-%m-%d}", start=f"{start:%H:%M:%S}", end=f"{end:%H:%M:%S}", n=len(frames),
-        app=seg["app"] or "（无）", window=seg["window_name"] or "（无）", url=seg["url"] or "（无）",
-        text="\n".join(new_lines) or "（没有新出现的字）")})
-    return Job(content, [f.seq for f in shown], sum(map(len, new_lines)))
+
+    def prompt(text: str) -> str:
+        return PROMPT.format(
+            date=f"{start:%Y-%m-%d}", start=f"{start:%H:%M:%S}", end=f"{end:%H:%M:%S}", n=len(frames),
+            app=seg["app"] or "（无）", window=seg["window_name"] or "（无）", url=seg["url"] or "（无）",
+            text=text or "（没有新出现的字）")
+    room = ctx.vision.room(MAX_TOKENS) - IMAGE_TOKENS * len(shown)
+    content.append({"type": "text", "text": prompt(fitted(new_lines, lambda text: ctx.vision.tokens(prompt(text)) <= room))})
+    return Job(content, [f.seq for f in shown], sum(f.new_chars for f in frames))
 
 
 # ───────────── 写进库 ─────────────
@@ -294,8 +322,7 @@ class ScreenDescriptionsProjector(Projector):
         return ctx.vision is not None
 
     def fingerprint(self, ctx: Ctx) -> str:
-        assert ctx.vision is not None
-        return f"{ctx.vision.model}|width={WIDTH}|prompt={PROMPT_VERSION}"
+        return f"width={WIDTH}|prompt={PROMPT_VERSION}"
 
     def wants(self, rec: dict) -> bool:
         return rec["kind"] == screen.FRAME

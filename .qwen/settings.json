@@ -1,14 +1,11 @@
 {
   "$version": 4,
-  "env": {"LOCAL_BASALT_KEY": "local-basalt"},
+  "env": {"NO_MODEL_HERE": "x"},
   "security": {"auth": {"selectedType": "openai"}},
-  "model": {"name": "qwen4-35b-a3b"},
+  "model": {"name": "在这个目录里用 ./ask，不直接用 qwen", "baseUrl": "http://127.0.0.1:9/v1"},
+  "fastModel": "", "visionModel": "", "compactionModel": "", "modelFallbacks": "",
   "modelProviders": {
-    "openai": [
-      {"id": "qwen4-35b-a3b", "name": "Qwen4-35B-A3B (Basalt)", "baseUrl": "http://127.0.0.1:18080/v1", "envKey": "LOCAL_BASALT_KEY",
-       "capabilities": {"vision": true, "reasoning": {"thinking": true, "efforts": ["low", "high", "xhigh"], "defaultEffort": "high",
-                                                      "profile": "openai-effort", "disableField": "reasoning_effort"}},
-       "generationConfig": {"modalities": {"image": true, "pdf": true}, "contextWindowSize": 524288}}
-    ]
+    "openai": [{"id": "在这个目录里用 ./ask，不直接用 qwen", "baseUrl": "http://127.0.0.1:9/v1", "envKey": "NO_MODEL_HERE",
+                "capabilities": {"vision": true}, "generationConfig": {"modalities": {"image": true}}}]
   }
 }

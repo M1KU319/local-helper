@@ -109,7 +109,8 @@ from cells import YES_NO, notes, piece
 from local_helper import errors, secret_rules
 from local_helper.abort import Abort
 from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
-from local_helper.vision import BadAnswer, ModelError, ModelUnavailable, Vision
+from local_helper.config import Settings
+from local_helper.vision import BadAnswer, ModelError, ModelUnavailable, Vision, make_vision
 
 RUN = Path(os.environ["ERRAND_RUN"])
 MEMORY = ("mcp__local-helper__about_me", "mcp__local-helper__my_habits")
@@ -652,7 +653,7 @@ def told_passwords(text: str, typed: str, asked_: str) -> list[dict]:
     about = rf"{_KEY}|[新旧]的|原来的|以前的|[改换]成|\b(?:new|old|current) one\b" if re.search(_KEY, text, re.I) else "(?!)"
     for x in passwords.around(text):
         try:
-            got += passwords.find(lambda what, version, x, most, sch, seconds, think: model()[0](x, most, sch, think, seconds), x, asked_, end - time.monotonic())          # 不走 answered：那里把答案存成一行，密码就多了一份
+            got += passwords.find(lambda what, version, x, most, sch, seconds, think: ask_model(x, most, sch, think, seconds=seconds)[0], x, asked_, end - time.monotonic())          # 不走 answered：那里把答案存成一行，密码就多了一份
         except (ModelUnavailable, BadAnswer):
             got += [{"value": v, "which": "", "site": ""} for v in typed_passwords(x, asked_)]
             got += [{"value": m[0], "which": "", "site": "", "hide": True} for part in re.split(r"[。；！？\n]|[.;!?](?=\s|[一-鿿])", x) if re.search(about, part, re.I) for m in MIXED.finditer(part) if not LABELLED.search(part[:m.start()]) and not NOT_ONE.fullmatch(m[0]) and m[0].lower() != "1password"]
@@ -1844,25 +1845,26 @@ WORDS, ONCE, ROUND, QUICK = 120, 60, 240, 35
 LIST = 8                                  # 做了什么最多列几样
 
 
-def model() -> tuple[check.Ask, str]:
-    """本机模型（.env 里看图的那个）：拆要求、逐条判、查它说的话，不带工具。seconds：最多等几秒，到点就断开，算连不上：钩子自己有时限，等过了头，Qwen Code 当钩子坏了。
-    不写的是 300 秒，和 vision.py 自己的一样。"""
-    env = settings()
-    v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
+def vision() -> Vision:
+    """本机模型：在用的那一个，和常驻服务一样（.env、local-helper model use）。"""
+    return make_vision(Settings.from_env(settings()))
 
-    def ask(text: str, most: int, sch: dict, think: str = "none", seconds: float = 300) -> dict:
-        stop = Abort()
-        bell = threading.Timer(seconds, stop.fire)
-        bell.start()
-        try:
-            return storable(v.ask([{"type": "text", "text": text}], most, stop, schema=sch, think=think)[0])
-        except ModelError as e:
-            if stop.fired:                                     # 断在半截的看着像答得不对，其实是到点了
-                raise ModelUnavailable(f"等了 {seconds:g} 秒没答完") from e
-            raise
-        finally:
-            bell.cancel()
-    return ask, v.model
+
+def ask_model(text: str, most: int, sch: dict, think: str = "none", *, seconds: float) -> tuple[dict, str]:
+    """问本机模型一句：拆要求、逐条判、查它说的话，不带工具。返回（回答，问的是哪个型号）。
+    seconds：最多等几秒，到点就断开，算连不上：钩子自己有时限，等过了头，Qwen Code 当钩子坏了。"""
+    stop = Abort()
+    bell = threading.Timer(seconds, stop.fire)
+    bell.start()
+    try:
+        ans, usage, _ = vision().ask([{"type": "text", "text": text}], most, stop, schema=sch, think=think)
+    except ModelError as e:
+        if stop.fired:                                     # 断在半截的看着像答得不对，其实是到点了
+            raise ModelUnavailable(f"等了 {seconds:g} 秒没答完") from e
+        raise
+    finally:
+        bell.cancel()
+    return storable(ans), usage["model"]
 
 
 def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: float, think: str = "none") -> dict:
@@ -1872,9 +1874,14 @@ def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: 
     if had := next((r for r in rows("judged.jsonl") if key.items() <= r.items()), None):
         return had["answer"]
     t = time.monotonic()
-    ans = model()[0](text, most, sch, think, seconds)
-    add("judged.jsonl", key | {"secs": round(time.monotonic() - t, 2), "answer": ans})
+    ans, name = ask_model(text, most, sch, think, seconds=seconds)
+    add("judged.jsonl", key | {"model": name, "secs": round(time.monotonic() - t, 2), "answer": ans})
     return ans
+
+
+def by(what: str) -> str | None:
+    """这一样最后是哪个型号答的；一次都没答上来的，写在用的那个（读不出来是 None）。"""
+    return next((r["model"] for r in reversed(rows("judged.jsonl")) if r["what"] == what), None) or vision().model
 
 
 def changed(st: dict) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -1937,7 +1944,7 @@ def wanted(waits: Waits) -> dict:
         got, error = check.split(waits.ask("needs", check.NEEDS_VERSION), ["".join("〔他贴进来的：" + re.sub(r"\s+", " ", x).replace("〕", "）") + "〕" if his else x for his, x in parted(r)) for r in said], was, [r.get("asked") or "" for r in said], ["".join(x for his, x in parted(r) if not his) for r in said]), None
     except (ModelUnavailable, BadAnswer) as e:
         got, error = {"form": None, "form_said": "", "submit": None, "hold": [], "no_submit": [], "needs": []}, trouble(e)
-    needs = {**got, "said": len(said), "model": settings()["LOCAL_HELPER_VISION_MODEL"], "prompt": check.NEEDS_VERSION, "error": error}
+    needs = {**got, "said": len(said), "model": by("needs"), "prompt": check.NEEDS_VERSION, "error": error}
     store("needs.json", json.dumps(needs | {"changed": was}, ensure_ascii=False))
     ledger("errand.needs", f"{RUN.name}/needs", now(), needs)
     return needs | {"changed": was}
@@ -2142,12 +2149,12 @@ def _judge(needs: dict, n: int, ss: list[dict], pages: dict[str, dict], have: di
     if theirs and not waits:
         check.skip(theirs, f"没判（{unasked}）")
     elif theirs:
-        name, at = settings()["LOCAL_HELPER_VISION_MODEL"], {g["id"]: g["t_ms"] for g in rows("gate.jsonl")}
+        at = {g["id"]: g["t_ms"] for g in rows("gate.jsonl")}
         try:
-            judge = check.judge(waits.ask("judge", check.JUDGE_VERSION), theirs, ss, have, [sum(at[s["id"]] < r["t_ms"] for s in ss) for r in heard()]) | {"model": name}
+            judge = check.judge(waits.ask("judge", check.JUDGE_VERSION), theirs, ss, have, [sum(at[s["id"]] < r["t_ms"] for s in ss) for r in heard()]) | {"model": by("judge")}
         except ModelUnavailable as e:
             check.skip(theirs, "没查成")
-            judge = {"model": name, "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [[trouble(e)]], "failed": True}
+            judge = {"model": by("judge"), "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [[trouble(e)]], "failed": True}
             why.append(check.plain(trouble(e)))
         if judge.get("failed") and judge["tries"] == check.TRIES:
             why.append(check.plain(""))

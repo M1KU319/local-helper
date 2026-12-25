@@ -875,7 +875,7 @@ class Screen:
                     now=day_time(now), pending=pending, text=self.text, habits=memory.block(mh))}], 1024, abort=self.abort,
                     schema=SCHEMA_H if mh else SCHEMA)
                 app.model_ok()
-                rec["found"] = check(ans)
+                rec["model"], rec["found"] = rec["usage"]["model"], check(ans)
                 if mh:
                     rec["found"] = [{**it, "habit": x.get("habit")} for it, x in zip(rec["found"], ans["reminders"])]
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
@@ -906,7 +906,7 @@ class Screen:
         for it in unclear:
             why = it["why"]
             rec["unclear"].append(it)
-            recs.append(decisions.unclear(it, conversation_id=self.conv, tz=self.tz, model=vision.model,
+            recs.append(decisions.unclear(it, conversation_id=self.conv, tz=self.tz, model=rec["model"],
                                           prompt=version, turn=self.turn, message_id=self.message_id,
                                           said_ms=self.t_ms))
             self.lines.append(
@@ -926,7 +926,7 @@ class Screen:
                 rid, t = have["reminder_id"] if have else str(uuid.uuid4()), ledger.now_ms()
                 p = {"reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": due,
                      "tz": self.tz, "status": "active", "fired_ms": None, "turn": self.turn, "created_ms": t,
-                     "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
+                     "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": rec["model"],
                      "prompt": version, "seen": consent.pack(seen)}
                 if have:                             # 建它的那一处以后要是彻底删了，它照这一份留着（erase._asked_again）
                     rec["asked_again"].append(p)
