@@ -136,9 +136,9 @@ class Pusher:
             p["status"] == "active" or p.get("done_by") == "repeat_end")
 
     async def send(self, type_: str, conversation_id: str, message_id: str, title: str, body: str,
-                   ring: tuple[str, int] | None = None, got: list[str] = ()) -> list[asyncio.Task]:
+                   ring: tuple[str, int] | None = None, got: list[str] = (), fixed: bool = False) -> list[asyncio.Task]:
         """推给所有 iPhone；每台一个后台任务（重试在任务里等）。返回这些任务（测试等它们）。
-        ring：到点的提醒（哪一条，响的那一刻）。got：已经送到了的几台，不再送。"""
+        ring：到点的提醒（哪一条，响的那一刻）。got：已经送到了的几台，不再送。fixed：body 是写死的一句，里面没有他的字，照写。"""
         if self.apns is None:
             log.info("没配 APNs，不发推送（%s %s）", type_, message_id)
             return []
@@ -147,7 +147,7 @@ class Pusher:
             if t["device_id"] in got:
                 continue
             task = asyncio.get_running_loop().create_task(
-                self._deliver(t, type_, conversation_id, message_id, title, body, ring))
+                self._deliver(t, type_, conversation_id, message_id, title, body, ring, fixed))
             self.tasks[task] = message_id, t["device_id"]
             task.add_done_callback(self._done)
             out.append(task)
@@ -171,9 +171,9 @@ class Pusher:
             "SELECT 1 FROM tombstones WHERE ext_id = %s AND ((source_id = %s AND kind = %s) OR (source_id = %s AND kind = %s))",
             (message_id, SOURCE, PROACTIVE, GW_SOURCE, TURN)).fetchone())
 
-    def _shown(self, message_id: str, body: str) -> str | None:
+    def _shown(self, message_id: str, body: str, fixed: bool) -> str | None:
         """这一次送，横幅上写哪一句；这条消息彻底删了：None，不送。定写哪一句可能要问本机模型，几秒：删没删在它后面看，这几秒里删了的也不送。"""
-        shown = kept.banner(self.pool, self.vision, message_id, body)
+        shown = body if fixed else kept.banner(self.pool, self.vision, message_id, body)
         with self.pool.connection() as conn:
             return None if self.erased(conn, message_id) else shown
 
@@ -196,7 +196,7 @@ class Pusher:
                          (reason, t["token_id"]))
 
     async def _deliver(self, t: dict, type_: str, conversation_id: str, message_id: str, title: str, body: str,
-                       ring: tuple[str, int] | None = None) -> None:
+                       ring: tuple[str, int] | None = None, fixed: bool = False) -> None:
         env = t["env"]
         if env not in self.apns.keys:
             log.info("没配 %s 的 APNs 钥匙，不推给 %s", env, t["device_id"])
@@ -206,7 +206,7 @@ class Pusher:
         renew, renewed, backoff = False, False, self.wait_5xx      # renew：这一次发之前换 JWT（403 之后重试的那一次）
         waits, until = iter(RING_WAITS), ring[1] / 1000 + RING_FOR if ring else expiration
         while True:
-            shown = await asyncio.to_thread(self._shown, message_id, body)      # 可能要问本机模型，几秒：还送不送（下面三样）在它后面看
+            shown = await asyncio.to_thread(self._shown, message_id, body, fixed)      # 可能要问本机模型，几秒：还送不送（下面三样）在它后面看
             if shown is None:                                       # 排着队、等着重试的这一阵里，这条消息被彻底删了（erase.py）
                 log.info("推送 %s：这条消息已经彻底删了，不再发", apns_id)
                 return

@@ -1,11 +1,12 @@
 """心跳（docs/秘书后台.md「主动」）：入口里一个定时器，每 30 分钟（整点、半点）一次，只在允许的时段里干活
 （默认 9–21 点，这台 Mac 的时区，.env 的 LOCAL_HELPER_PROACTIVE_HOURS；你有管这个的习惯就照习惯，rules.py）。每次做这几件事：
   a. 到点的推断跟进（followups.handle）。
-  b. 检查系统是不是好的（health）：投影器停着、后台活一直出错、常驻任务没在跑、本地模型连不上超过 30 分钟，在“秘书”对话里
+  b. 检查系统是不是好的（health）：投影器停着、后台活一直出错、常驻任务没在干活、采集器有收不进来的、磁盘快满了、删除规则照着
+     做不成、删除有没做完的、文件库少了文件、本地模型用不了超过 30 分钟，在“秘书”对话里
      发一条 job_failed，写清什么坏了、从什么时候起、去哪看；断一次说一条，好了把那一条改成好了的（outages.py）。
-     有记录没处理成、推送没送到：没有“好了”这一说，同一个问题一天说一次（server.failed），说过以后又出的第二天一起说。分清“坏了”和“本来就没有
-     数据”：不看来源有多久没新数据（电脑没人用、屏幕关着时本来就没有）；拿不准的信号（投影器没往前走、后台活报错、常驻任务
-     不在跑）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
+     有记录没处理成、推送没送到、采集器丢了：没有“好了”这一说，同一个问题一天说一次（server.failed），说过以后又出的第二天一起说。分清“坏了”和“本来就没有
+     数据”：不看来源有多久没新数据（电脑没人用、屏幕关着时本来就没有），看采集器的书签；拿不准的信号（投影器没往前走、后台活报错、
+     常驻任务不在干活……）连着 25 分钟以上都在才说。后台任务自己抛错不等心跳，当场就说（server.job_error）。
   c. 检查清单 docs/检查清单.md（用户用 Obsidian 改，不进 git）：到了该看的条目，用秘书网关本机的三步（定查什么 → 查资料
      → 挑资料；什么都不发）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      清单最近说过的几条（不分是哪一行说的），说过的不重复。改了几个字的那一行接着看（line_ids）。每条单独调模型，不带无关的上下文。这一行自己写着别往外说的，
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import time
 import uuid
@@ -31,7 +33,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .. import erase
+import httpx
+
+from .. import erase, query
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, checklist, consent, decisions, followups, learn, ledger,
@@ -44,12 +48,15 @@ log = logging.getLogger("local_helper.secretary")
 
 BEAT = 1800.0          # 每 30 分钟一次
 DAILY = 3              # 跟进、清单、“以后都这样吗”的消息，每个本地日最多几条（默认；习惯能改，rules.py）
-SERVICES = ("local-helper.api", "local-helper.projector", "local-helper.screenpipe", "com.screenpipe.agent")
+API, PROJECTOR = "local-helper.api", "local-helper.projector"
+SERVICES = (API, PROJECTOR, "local-helper.screenpipe", "com.screenpipe.agent")
+API_URL = "http://127.0.0.1:8090/healthz"              # launchd/local-helper.api.plist
+DISK_LOW = 20                                          # 磁盘剩下不到这么多 GB 就说（一年大约长 61 GB）
 MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
 UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
-HEALTH = ("model", "projector", "worker", "service")          # 系统检查看的几种毛病（outages.KINDS）
+HEALTH = ("model", "projector", "worker", "service", "collector", "disk", "rules", "unerased", "missing")     # 系统检查看的几种毛病（outages.KINDS）
 SAID = 5               # 判断清单的一条时，带上清单最近说过的几条
 
 # check-4：资料里带引号、代码时回答常不成 JSON，输出前另起一行写引原话用「」、不照抄 ``` 和换行。写进“只输出一个 JSON”那句里的两版
@@ -226,10 +233,17 @@ def go_over(app, now: datetime, out: dict, daily: int) -> None:
 
 # ───────────── 系统检查 ─────────────
 
-def launchd_running(label: str) -> bool:
-    """launchctl list <名字>：在跑的有 "PID" 这一行。"""
+def working(label: str) -> bool:
+    """常驻任务在不在干活：launchctl list <名字> 里有 "PID" 这一行；收件接口还要答得出话，进程在、不回话的，采集器一样送不进来。"""
     r = subprocess.run(["launchctl", "list", label], capture_output=True, text=True)
-    return r.returncode == 0 and '"PID" =' in r.stdout
+    if r.returncode or '"PID" =' not in r.stdout:
+        return False
+    if label != API:
+        return True
+    try:
+        return httpx.get(API_URL, timeout=10, trust_env=False).status_code == 200
+    except httpx.TransportError:
+        return False
 
 
 class Health:
@@ -246,6 +260,7 @@ class Health:
         出过的事、还没说过的 [(编号, 一句话, 说了的话在留底里记说到哪儿了)]）。"""
         seen: dict[str, datetime] = {}                   # 现在有的毛病 → 从什么时候起
         unsure: list[str] = []                           # 入口起来后第一眼就落后的投影器：正在处理还是停着，下一次才知道
+        still: dict[str, datetime] = {}                  # 后面有记录、没往前走、也没说为什么的投影器 → 从什么时候起
         events: list[tuple[str, str, dict]] = []
         app.catch_up()                                   # 投影器 chat 入口自己也跑：先追上，不算它停着
         with app.pool.connection() as conn:
@@ -260,12 +275,17 @@ class Health:
                 elif cur < head and before is None:
                     unsure.append(f"projector:{name}")
                 elif cur < head and cur == before[0]:                    # 后面有记录，从上次看到现在没往前走
-                    seen[f"projector:{name}"] = self.cursors[name][1]
+                    still[f"projector:{name}"] = self.cursors[name][1]
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
                 if st.get("error") and not st["error"].startswith("ModelUnavailable") and err_at \
                         and now - err_at < timedelta(minutes=15):
                     seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
-            told = conn.execute("SELECT t->>'problem' AS key, t->>'until' AS until, t->'pushes' AS pushes FROM records r,"
+                if name == erase.EraseRulesProjector.name:
+                    for key, wrong in (("rules", st.get("rules_error")), ("unerased", st.get("files_errors")),
+                                       ("missing", any((st.get("files_check") or {}).get(k) for k in ("files", "batches")))):
+                        if wrong:
+                            seen[key] = self.first.get(key, now)
+            told = conn.execute("SELECT t->>'problem' AS key, t->>'until' AS until, t->'pushes' AS pushes, t->'lost' AS lost FROM records r,"
                                 " jsonb_array_elements(r.payload->'health'->'told') t WHERE r.source_id = %s AND r.kind = %s AND r.t_event >= %s ORDER BY r.seq",
                                 (SOURCE, AUDIT_BEAT, now - UNSAID)).fetchall()
             until = {t["key"].removeprefix("records:"): t["until"] for t in told if t["until"]}
@@ -276,6 +296,16 @@ class Health:
                     (list(until), list(until.values()), now - UNSAID)):
                 events.append((f"records:{r['name']}", f"投影器 {r['name']} 有 {r['n']} 条记录没处理成。用 local-helper status "
                                "看 errors，日志在 projector.log。", {"until": upto.isoformat()}))
+            for r in conn.execute("SELECT source_id, cursor FROM sources ORDER BY source_id"):
+                stuck, lost = query.bookmark(r["cursor"])
+                key = f"lost:{r['source_id']}"
+                if stuck:
+                    seen[f"collector:{r['source_id']}"] = self.first.get(f"collector:{r['source_id']}", now)
+                before = next((t["lost"] for t in reversed(told) if t["key"] == key), {})
+                new = {where: x for where, x in lost.items() if x["n"] > before.get(where, 0) and x["day"] >= str((now - UNSAID).date())}
+                if new:
+                    events.append((key, f"采集器 {r['source_id']} 有丢了、找不回来的。" + "；".join(query.gone(*x) for x in new.items()) + "。",
+                                   {"lost": {where: x["n"] for where, x in lost.items()}}))
             busy, said, lost = set(app.pusher.tasks.values()), {x for t in told for x in t["pushes"] or []}, []
             rows = conn.execute(
                     "SELECT DISTINCT ON (coalesce(s.payload->>'message_id', s.ext_id), s.payload->>'device_id') s.ext_id, s.payload, s.t_event,"
@@ -299,8 +329,16 @@ class Health:
                 events.append(("push", f"有{'一' if len(lost) == 1 else f' {len(lost)} '}条推送没发到手机（{'' if len(lost) == 1 else '最近一条：'}{why}，设备 {p['device_id']}）。"
                                "用 local-helper secretary devices 看看这台设备，日志在 secretary.log。", {"pushes": [r["ext_id"] for r in lost]}))
         for label in SERVICES:
-            if not app.launchd(label):
+            if not app.working(label):
                 seen[f"service:{label}"] = self.first.get(f"service:{label}", now)
+        whole = f"service:{PROJECTOR}"
+        if whole in seen or len(still) > 1:              # 一起停着的：是那个进程的事，说它一条就够。各说过的那几条先不动，不当好了
+            seen[whole] = min([*still.values(), *([seen[whole]] if whole in seen else [])])
+            unsure += still
+        else:
+            seen |= still
+        if len(unsure) > 1:                              # 第一眼看不出的，也看不出整个进程停没停
+            unsure.append(whole)
         if app.ctx.vision is not None:
             try:                                         # 状态页是好的、一问就出错也算断了：记着断了的，真的问成一次才算好了
                 if app.model_down is None:
@@ -311,6 +349,8 @@ class Health:
             except ModelUnavailable as e:
                 app.model_failed(e)
         broken = {k: t for k, t in seen.items() if now - t >= PERSIST}
+        if shutil.disk_usage(app.ctx.blobs.root).free < DISK_LOW * 1e9:       # 看得准：当场就说。真满了就什么都写不进去了
+            broken["disk"] = seen["disk"] = self.first.get("disk", now)
         if app.model_down is not None:
             seen["model"] = app.model_down[0]
             if now - max(seen["model"], app.started + MODEL_GRACE) >= MODEL_DOWN:
@@ -361,7 +401,8 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
     def health() -> None:
         broken, watching, unsure, events = app.health.run(app, now)
         h = out["health"]
-        h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure), watching=watching)
+        why = {"disk": f"{DISK_LOW} GB", **({"model": app.model_down[1]} if app.model_down else {})}
+        h.update(outages.settle(app, now, HEALTH, broken, watching=watching + unsure, detail=why), watching=watching)
         for key, text, upto in events:                    # 今天说过的（known）先不说，也不算说到了：明天连着后来的一起说
             if app.failed(key, text, since=None, seen=set()):
                 h["told"].append({"problem": key, "text": text, **upto})
@@ -369,13 +410,13 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
                 h["known"].append({"problem": key, "text": text})
 
     def check_list() -> None:
-        wrong: dict[str, datetime] = {}
+        wrong, why = {}, {}
         try:
             go_over(app, now, out["checklist"], lim.daily)
         except ChecklistError as e:
             log.warning("检查清单写错了，这次没看")
-            wrong, out["checklist"]["error"] = {"checklist": now}, str(e)
-        outages.settle(app, now, ("checklist",), wrong, detail=out["checklist"]["error"] or "")
+            wrong, why, out["checklist"]["error"] = {"checklist": now}, {"checklist": str(e)}, f"第 {e.line} 行写错了"      # 他写的字不进留底：audit.beat 删不到
+        outages.settle(app, now, ("checklist",), wrong, detail=why)
 
     def learning() -> None:
         lr = out["learn"]
