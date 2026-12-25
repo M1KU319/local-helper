@@ -882,7 +882,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
         return local()(t)
     Model.answer = then_down
     _, text = his.ask(BARE)
-    assert "总账记不进去，没有发" in text and not (his.d / "g4.sent").exists()
+    assert "总账记不进去，没有发" in text and "原样再问一次" in text and not (his.d / "g4.sent").exists()
     Inbox.down = False
     his.finish()
     assert his.asks()[-1]["state"] == "failed" and "没有发" in his.asks()[-1]["error"] and len(his.asks()) > n

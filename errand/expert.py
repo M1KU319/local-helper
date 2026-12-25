@@ -227,7 +227,7 @@ def leave(a: dict, last: kept.Look, here: int, nodded: dict[str, int]) -> dict:
             raise unmasked(a, e) from e
         except gate.Unsent as e:
             gate.asked(a, "failed", error=f"总账记不进去，没有发（{e}）")
-            raise Unasked(f"总账记不进去，没有发给 Gemini（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。") from e
+            raise Unasked(f"总账记不进去，没有发给 Gemini（{e}）。" + ("等十几秒，原样再问一次；连着三次都这样，再停下来告诉用户。" if isinstance(e, gate.Late) else "停下来，把这句话告诉用户，等他说好了再接着办。")) from e
         gate.asked(a, "denied", why=why)
         raise Unasked(f"没有发给 Gemini，原因是「{why}」。再问一次（要他点头的，程序会弹框给他看全文），或者换个不带这件事的问法，或者停下来问用户。")
 
