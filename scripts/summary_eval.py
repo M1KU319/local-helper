@@ -72,20 +72,12 @@ CASES = [
 ]
 
 
-def ready(v: Vision) -> None:
-    """没加载、加载着别的型号：加载我们的。"""
-    if not v.ready(v.status()):
-        t0 = time.monotonic()
-        v.load()
-        print(f"（加载 {v.model}：{time.monotonic() - t0:.0f} 秒）")
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=3, help="每种问几次")
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
-    ready(v)
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("summary")
+    v.ping()
     totals = []
     for name, hour, points, memos, *absent in CASES:
         absent = absent[0] if absent else []

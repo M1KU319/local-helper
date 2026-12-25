@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections import Counter
@@ -264,8 +265,8 @@ def main() -> None:
     p.add_argument("--only", choices=["拆", "改", "判", "认"])
     p.add_argument("--rounds", type=int, default=3)
     a = p.parse_args()
-    env = dotenv_values(ROOT / ".env")
-    v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None)
+    env = {**dotenv_values(ROOT / ".env"), **os.environ}
+    v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None).on("check")
     ask = lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0]      # noqa: E731
     if a.only in (None, "拆"):
         run_split(ask, a.rounds, "拆", SPLITS)

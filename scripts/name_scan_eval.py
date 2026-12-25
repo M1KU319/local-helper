@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from local_helper.gateway import SCAN_SCHEMA  # noqa: E402
 from local_helper.projections import name_scan  # noqa: E402
 from local_helper.pseudonym import NUMBERS, key  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.vision import Asker, BadAnswer, Vision  # noqa: E402
 
 # 编的记录：（种类，字）。名字都是编的；公开的是谁都知道的软件、牌子、城市、名人
 RECORDS = [
@@ -157,10 +157,10 @@ iPhone 18|雷军|小米|小米汽车|杭州|杭州亚运会|刘慈欣|三体|飞
 抖音|罗翔|王者荣耀|西湖|杭州西湖|北高峰|圣诞节|China|UK|Mac-mini|@小杨哥|小杨哥""".replace("\n", "").split("|")
 
 
-def wait_free(v: Vision) -> None:
+def wait_free(v: Asker) -> None:
     while True:
         st = v.status()
-        if v.ready(st) and not st["swap"] and not st["activity"]["in_flight"]:
+        if v.ready(st) and not st.busy:
             return
         time.sleep(2)
 
@@ -177,7 +177,7 @@ def chunks(chars: int) -> list[list[dict]]:
     return [*out, cur] if cur else out
 
 
-def once(v: Vision, chars: int) -> dict:
+def once(v: Asker, chars: int) -> dict:
     got, took, tokens = set(), [], []
     texts: dict[str, str] = {}
     for c in chunks(chars):
@@ -210,7 +210,8 @@ def main() -> None:
     ap.add_argument("--chars", type=int, nargs="*", default=[1000, 2000, 4000])
     ap.add_argument("--rounds", type=int, default=1)
     a = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("scan")
+    v.ping()
     total = sum(len(t) for _, t in RECORDS)
     print(f"编的记录 {len(RECORDS)} 条，{total} 字；隐私的名字 {len(set(map(key, PRIVATE)))} 个，公开的 {len(set(map(key, PUBLIC)))} 个")
     for chars in a.chars:

@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from local_helper.pseudonym import plain_name  # noqa: E402
 from local_helper.secretary import names  # noqa: E402
 from local_helper.secretary.names import PRIVATE, PUBLIC, UNSURE  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.vision import Asker, BadAnswer, Vision  # noqa: E402
 
 # 名字：出现它的几句原文（「｜」隔开；给模型看的时候前面加上出处和日期，和真的一样）
 PRIVATES = {
@@ -577,7 +577,7 @@ def ok(got: str, want: str) -> bool:
     return got == want or want == NOT_PUBLIC and got != PUBLIC or want == NOT_PRIVATE and got != PRIVATE
 
 
-def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: int, each: list | None = None, where=WHERE) -> list[tuple[str, str, str]]:
+def run_judge(v: Asker, title: str, cases: dict[str, tuple[str, str]], rounds: int, each: list | None = None, where=WHERE) -> list[tuple[str, str, str]]:
     """一组名字问一遍（rounds 遍）：打出判成了什么、错的是哪几个。返回 [(应当，判成，只问第一遍会判成)]。each：往里记（名字，判的全部）。"""
     if bad := [n for n in cases if not plain_name(n)]:
         sys.exit(f"这几个名字走不到判断那一步（内置名单里有，或者像号码）：{'、'.join(bad)}")
@@ -606,7 +606,7 @@ def run_judge(v: Vision, title: str, cases: dict[str, tuple[str, str]], rounds: 
     return out
 
 
-def run_said(v: Vision, rounds: int) -> list[tuple[str, str]]:
+def run_said(v: Asker, rounds: int) -> list[tuple[str, str]]:
     out = []
     for _ in range(rounds):
         for name, line, want in SAID:
@@ -622,7 +622,7 @@ def run_said(v: Vision, rounds: int) -> list[tuple[str, str]]:
 GROUPS = {"隐私": {n: (t, PRIVATE) for n, t in PRIVATES.items()}, "公开": {n: (t, PUBLIC) for n, t in PUBLICS.items()}, "难的": HARD}
 
 
-def run_places(v: Vision, title: str, cases: dict[str, tuple[str, str, str]], rounds: int) -> list[tuple[str, str, str]]:
+def run_places(v: Asker, title: str, cases: dict[str, tuple[str, str, str]], rounds: int) -> list[tuple[str, str, str]]:
     """地方那组：每一种另数。"""
     out = run_judge(v, title, {n: (t, want) for n, (t, _, want) in cases.items()}, rounds, kinds := [])
     for kind in (BELOW, ABOVE, SIGHTS, SAME):
@@ -641,7 +641,7 @@ def split(cases: dict, hold: bool) -> dict:
 NAMESAKE = ("「{}」开源了，GitHub 上 6 万星", "新闻：{} 今天在 App Store 上架，登上榜首", "{} 官网的下载页，个人版免费", "B 站视频：{} 是什么，播放 80 万")
 
 
-def run_unknown(v: Vision, only: str | None, hold: bool, rounds: int) -> None:
+def run_unknown(v: Asker, only: str | None, hold: bool, rounds: int) -> None:
     """长得像公开的（DISGUISED）、它们在外面有同名的（NAMESAKE）、公开但没听说过的（OBSCURE）：各类判成了什么、卡在哪一步。"""
     both = {n: (f"{t}｜{NAMESAKE[i % len(NAMESAKE)].format(n)}", kind) for i, (n, (t, kind)) in enumerate(DISGUISED.items())}
     for title, cases, want in (("像公开的", DISGUISED, NOT_PUBLIC), ("有同名的", both, NOT_PUBLIC), ("没听说过的", OBSCURE, PUBLIC)):
@@ -662,7 +662,7 @@ def main() -> None:
     ap.add_argument("--hold", action="store_true")
     ap.add_argument("--rounds", type=int, default=1)
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("privacy")
     v.ping()
     print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.KNOW_VERSION}、{names.USE_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
     if args.hold:
