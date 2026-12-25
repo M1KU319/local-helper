@@ -1114,19 +1114,21 @@ async function upload(args, now) {
     if (!chooser) throw new Error(`不知道：点了「${brief(i.text || i.label)}」${hit ? '' : '（不知道点上没有）'}，没有弹出选文件的框，文件没有传。先 look 看现在的页面。`);
     await touch(now, () => chooser.setFiles(what, { timeout: LOAD }));
   }
+  // 文件名里的字不算网页说的：「杨若涵护照.jpg 上传失败」里的「若」不是如果，「错误报告.pdf」不是说错误
+  const { name: stem } = path.parse(name), only = new RegExp(`(?<![a-z0-9])${stem.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![a-z0-9])`, 'giu'), rest = (l) => l.replaceAll(name, ' ').replace(only, ' ');
   // 等到多出来的那几行不再变（文件那一行连数字也不变）、网站也回完了，最多半分钟：一秒的时候写着的多半是「正在上传 6%」。写着传成了的，不管网站还在说别的什么
-  const stem = path.parse(name).name, no = (l) => REFUSED.test(l.replace(FINE, '')), there = (all) => all.some((l) => l.includes(stem) && THERE.test(l) && !no(/(?:但|不过|\bbut\b|however)(.*)/i.exec(l)?.[1] ?? ''));
+  const no = (l) => REFUSED.test(rest(l).replace(FINE, '')), there = (all) => all.some((l) => l.includes(stem) && THERE.test(rest(l)) && !no(/(?:但|不过|\bbut\b|however)(.*)/i.exec(rest(l))?.[1] ?? ''));
   let last, is, shot;
   for (const until = pressing + 2 * LOAD; ; last = is) {
     await step(sleep(1000));
     shot = await take(now); const more = diff(before, shot).more.map((k) => shot.flat[k]);
     is = more.map((l) => (l.includes(stem) ? l : dig(l))).join('\n');
-    if (Date.now() > until || (last === is && (there(more) || (!waiting() && !more.some((l) => COMING.test(l)))))) break;
+    if (Date.now() > until || (last === is && (there(more) || (!waiting() && !more.some((l) => COMING.test(rest(l))))))) break;
   }
   await look(now, shot);
   const held = i.type === 'file' ? await step(h.evaluate((e) => (e.control ?? e).files?.[0]?.name ?? null)).catch(soft(null)) : null;
   const lines = diff(before, view).more.map((k) => view.shown[k]).filter(Boolean).map(worded).filter(Boolean), shown = lines.find((l) => l.includes(stem)) ?? held;
-  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = there(lines), bad = !fine && lines.find(no), coming = lines.find((l) => COMING.test(l));
+  const to = `把「${name}」（${stat.size} 字节）交给了「${brief(i.label || i.text)}」`, fine = there(lines), bad = !fine && lines.find(no), coming = lines.find((l) => COMING.test(rest(l)));
   if (bad) return `不知道：${to}，网页上写着「${whole(bad, 200)}」，看着没传上，别当成传好了${news(before, g.input.ref)}`;
   if (!fine && (coming || waiting())) return `不知道：${to}，${coming ? `还在传：网页上写着「${whole(coming, 200)}」` : '网站还没收完'}。过一会儿再 look，看传完没有，不要再传一次${news(before, g.input.ref)}`;
   add('did.jsonl', { pass: g.pass, path: file, bytes: stat.size, sha256: createHash('sha256').update(buffer).digest('hex'), shown: shown && whole(shown, 200) });
