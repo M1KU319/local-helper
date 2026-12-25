@@ -873,12 +873,12 @@ class Entrance:
             hear.planned(plan)                       # 它要等前面两步：最后起
             return ran
 
-        def note() -> tuple[str | None, set[consent.Source]]:
+        def note() -> gateway.Noted:
             text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
             with self.pool.connection() as conn:     # 原话和这一轮一样、没答完的那几轮：说的就是这一句，这一轮自己会认，不算以前的
                 same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text,
                                                                     _at(run.t_ms).astimezone(when.zone(run.tz)), self.now())}
-            return text, (fix.told_in() | screen.told_in() | hear.kept_in) - same
+            return gateway.Noted(text, (fix.told_in() | screen.told_in() | hear.kept_in) - same, {"said": hear.put} if hear.put else None)
         jobs: list = []                              # 认改动、筛提醒：这一轮没答完，也要等它们停下，把做了的告诉他
         try:
             self.sync_memory()

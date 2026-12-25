@@ -24,7 +24,7 @@ from .. import erase, sensitive
 from ..gateway import Erased
 from ..projections import errand as work
 from ..vision import ModelUnavailable
-from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, remember, steps, when
+from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, period, remember, steps, when
 from .memos import zone_of
 
 # 还没处理的，先后照总账；先写填的和问的（不用模型），再摘他说的话
@@ -112,7 +112,7 @@ def noted(app, r: dict, lines: list[str]) -> None:
 
 def unwritten(ask: str) -> str:
     """他让记、没记的一处，写给他看的一行。ask 是给云端的备注（remember._jotted）：「- 他让记一下「…」，没说清记什么，没记。请问他要记的是哪一句。」末尾叫它问他的那句去掉。"""
-    return "没记：你" + " ".join(ask.removeprefix("- 他").rsplit("请问他", 1)[0].replace("没单独记：他", "没单独记：你").split())
+    return "没记：你" + " ".join(ask.removeprefix("- 他").rsplit("请问他", 1)[0].replace("没单独记：他", "没单独记：你").replace("没看准他", "没看准你").split())
 
 
 class Told(remember.Hear):
@@ -138,7 +138,8 @@ class Told(remember.Hear):
     def _run(self) -> None:
         self.stay = self._stays()
         super()._run()
-        noted(self.app, self.r, [f"记下了：{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made] + [*map(unwritten, self.asks)])
+        noted(self.app, self.r, [f"记下了：{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made]
+              + [f"不用守了：{e['line']}" + (f"（{period.day_text(self.until)}起）" if self.until else "") for e in self.drops] + [*map(unwritten, self.asks)])
 
     def _stays(self) -> bool:
         """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，开着的都停下来，说一声。"""

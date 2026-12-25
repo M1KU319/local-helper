@@ -25,8 +25,8 @@ Gateway.ask(对话编号, 第几轮, 这句话)：对话编号和轮次都由调
   on_plan     定查什么的回答（带 remind：他是不是要你到点提醒；remember：是不是说了一件以后一直用得上的事；correct：是不是
               在改你之前替他定的）交给它：入口据此决定要不要另外摘提醒、摘要记住的事、认他改了什么；它返回的
               （筛没筛提醒、为什么）记进这一轮的 remind_check
-  note        发给云端之前调它，拿到（“本机备注”：这一轮本机建了哪些提醒、记下了什么、改了什么；里面的话出自以前哪几轮），备注接在这一轮的
-              用户消息后面，和别的一样换代号、最后一查
+  note        发给云端之前调它，拿到 Noted：“本机备注”（这一轮本机建了哪些提醒、记下了什么、改了什么）和里面的话出自以前哪几轮，备注接在这一轮的
+              用户消息后面，和别的一样换代号、最后一查；要问他一句是不是的，那一句由程序接在回答的末尾，记在留底的 ask（said 那一句，t_ms 写出来的时刻）
 记住的事（secretary/memory.py）：每一轮挑和这句话有关的几条关于你（挑资料时本地模型一起挑），和习惯，接在用户消息后面；
 values 没填的、说到“发不发出去”的不发。发之前和别的一样换代号：它们的 values 先交给 Pseudonymizer（换的时候最先认，最后一查也认）。
 一步步吐出事件：
@@ -76,7 +76,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from itertools import islice, zip_longest
 from pathlib import Path
-from typing import Callable, Generator, Iterable, Iterator
+from typing import Callable, Generator, Iterable, Iterator, NamedTuple
 
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
@@ -1454,6 +1454,22 @@ def user_message(question: str, materials: list[str], note: str | None = None, f
     return out + (NOTE + note if note else "")
 
 
+class Noted(NamedTuple):
+    """入口这一轮写的本机备注：text 全文，sources 它的出处，ask 回答的末尾程序要问他的那一句（{"said": 那一句}）。"""
+    text: str | None = None
+    sources: set = frozenset()
+    ask: dict | None = None
+
+
+def asking(rec: dict) -> str | None:
+    """程序接在回答最后的那一段（rec 的 ask），记下写出来的时刻；没有要接的：None。"""
+    ask = rec.get("ask")
+    if not ask or not ask["said"]:
+        return None
+    rec["ask"] = {**ask, "t_ms": ask.get("t_ms") or _ms()}
+    return "\n\n" + ask["said"]
+
+
 def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None) -> list[dict]:
     """彻底删除（erase.py）留下的几轮，把来自被删提醒、被删的记住的事的字擦掉。turns：一个对话里从改过、带过它们的第一轮起的每一轮，先后排好；
     touched：在第几轮改过、问过那些提醒，记下、换掉、撤销过那些记住的事；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}。
@@ -1461,11 +1477,11 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
       · 那几轮的本机备注里写着它们的行去掉，发出去的全文（outgoing、held）里对应的行也去掉（换过代号，按第几行对）；
       · 后面几轮发出去的历史里抄着前几轮的备注：整段去掉，前几轮自己的记录里有；
       · 发出去的全文（outgoing、held）里「关于他的事」「他的习惯」两段，删了的那几行去掉，历史里抄着的也是（按第几行对，memory 里的编号就是先后）；
-      · 本机答的时候照抄的那几句（points）里有它们的去掉；
+      · 本机答的时候照抄的那几句（points）里有它们的去掉；程序接在回答末尾问的那一句（ask）说到它们的，从回答里去掉；
       · 只在去掉的行里用过的代号，从代号表里去掉；最后一查、再看一遍列出的，字在这几行里的去掉；认出的私事不留是什么事；
       · 挑资料时列的名字（entities，后台判断名字也读它）：在这几行里、这一轮他的话、资料、回答里都没有的去掉；
       · 出错的那一句（error、resent 的 error）后面可能抄着模型回答的前几百字，里面有没有它们看不出来：从第一轮起都只留出错的类型。
-    云端、本机的回答不动。"""
+    云端、本机写的回答不动。"""
     lines = lines or {}
     said = {x for xs in lines.values() for x in xs}
     carried = {p["turn"]: p["memory"] for p in turns if p.get("memory")}
@@ -1518,6 +1534,8 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
         gone_here = lines.keys() & {x for k in ("facts", "habits") for x in carried.get(p["turn"], {}).get(k, [])}
         if p.get("points") and (drop or gone_here):
             q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in said)]
+        if p["turn"] in touched and (ask := p.get("ask")) and any(t in ask["said"] for t in (*texts, *said)):
+            q |= {"ask": None, **{k: p[k].removesuffix(f"\n\n{ask['said']}") for k in ("answer", "local_answer") if p.get(k)}}
         for k in ("outgoing", "held"):
             if p.get(k):
                 history = p[k]["history"]
@@ -2066,7 +2084,7 @@ class Gateway:
 
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime, since: int,
                  last: kept.Look, abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
-                 note: Callable[[], tuple[str | None, set]] | None = None) -> Generator[dict, None, tuple[Callable[..., str], Dictionary | None]]:
+                 note: Callable[[], Noted] | None = None) -> Generator[dict, None, tuple[Callable[..., str], Dictionary | None]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec，要发的那一份是 rec["outgoing"]；吐出阶段事件，
         最后返回（只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的；换代号用的词典）。没配云端、
         没认就不发的（rec["stay"]）、挑资料时照抄了原文的（rec["refused"]）：没有要发的，也没有词典。since：这一轮开始时总账写到哪一行。last：别往外说的一查（kept.py）。"""
@@ -2093,8 +2111,10 @@ class Gateway:
                 rec["refused"] = str(e)
         else:                                       # 什么都不发：不用挑资料、改写、列实体
             self.search(question, t_event, rec, clock, done=done, **look)
-        # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完）；他这句话停了哪几类授权（ask）
-        noted, noted_in = note() if note else (None, set())
+        # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完），和回答的末尾程序要问他什么（ask）；他这句话停了哪几类授权
+        noted, noted_in, asks = note() if note else Noted()
+        if asks:
+            rec["ask"] = asks
         rec["local_note"] = "\n".join(x for x in (noted, rec.get("paused") and f"- 因为这句话，{sensitive.paused(rec['paused'], '他')}。") if x) or None
         rec["note_from"] = consent.pack(noted_in)
         clock.mark("note")
@@ -2276,12 +2296,15 @@ class Gateway:
             answer.append(out)
             yield {"type": "delta", "text": out}
         clock.mark("cloud")
+        if asked := asking(rec):
+            answer.append(asked)
+            yield {"type": "delta", "text": asked}
         rec["usage"]["cloud"] = usage or None
         rec.update(status="done", answered_by="cloud", answer_raw="".join(raw), answer="".join(answer),
                    unknown_codes=back.unknown, codes_in_links=back.in_links)
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
-            on_plan: Callable[[dict], dict] | None = None, note: Callable[[], tuple[str | None, set]] | None = None,
+            on_plan: Callable[[dict], dict] | None = None, note: Callable[[], Noted] | None = None,
             gone: Callable | None = None, tz: str | None = None, at: datetime | None = None) -> Iterator[dict]:
         """tz、at：这条消息带来的时区、他说这句话的时刻（见 now）。gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
@@ -2316,6 +2339,9 @@ class Gateway:
                     rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
                 text = yield from self.here(local, question, t_event, rec, conversation, clock, abort)
+                if asked := asking(rec):
+                    text += asked
+                    yield {"type": "delta", "text": asked}
                 seqs = {x["seq"] for x in rec["found"]}
                 more = [x for x in due if x["seq"] not in seqs]                # 提醒清单也算用到了：删除靠 found 找这一轮
                 rec.update(found=rec["found"] + more, found_total=rec["found_total"] + len(more))

@@ -220,8 +220,8 @@ def watches(e: dict) -> bool:
 
 
 def banned(e: dict) -> bool:
-    """这一条是他不许做的事：是一条习惯，说的又不是到时候要告诉他。「奶奶不能吃花生」是关于他的事，不算。"""
-    return e["kind"] == HABIT and rules.bans(e["line"]) and not watches(e)
+    """这一条是他不许做的事：是一条习惯，记它的时候看出来是不许的（terms），或者没看出来、字面上像不许的又不是到时候要告诉他。「奶奶不能吃花生」是关于他的事，不算。"""
+    return e["kind"] == HABIT and ((e.get("terms") or {}).get("kind") == standing.BAN or rules.bans(e["line"]) and not watches(e))
 
 
 def told(e: dict) -> str:
@@ -1137,6 +1137,14 @@ def _by_hand(files: Files, recs: Callable[[Connection, int], tuple[str, list[dic
 
 # ───────────── 撤销（App 里“记下了”旁边那个按钮）─────────────
 
+def withdrawn(conn: Connection, now: dict[str, dict], e: dict, cause: dict, where: dict, t: int, reason: str | None = None,
+              more: set[consent.Source] = frozenset(), again: bool = True) -> tuple[list[dict], dict | None]:
+    """撤销在用的一条要写的几版和更正记录（没有的 None），参数同 undo。now：每一条现在的样子（as_now）。"""
+    old = freed(conn, now, e, cause, t, again)
+    c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [r["ext_id"] for r in old]}, reason)
+    return [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more), *old, *([c] if c else [])], c
+
+
 def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = None,
          check=None, seen: str | None = None, more: set[consent.Source] = frozenset(), again: bool = True) -> tuple[dict, dict | None]:
     """撤销一条：标成 removed（undo），不是彻底删除。它换掉过的那几条回到在用（again，这一句等于没说过）；对话里说不要了的，不回来。已经不在用的原样返回。
@@ -1154,13 +1162,10 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
             if seen not in (None, e["line"]):
                 raise Changed(e)
             t = ledger.now_ms()
-            old = freed(conn, as_now(conn), e, cause, t, again)
-            recs = [version(e, {"status": "removed", "removed_by": "undo"}, cause, t, more), *old]
-            c = corrections.of_memory(conn, e, corrections.UNDO, "撤销了", where, t, {"reactivated": [r["ext_id"] for r in old]},
-                                      reason)
+            recs, c = withdrawn(conn, as_now(conn), e, cause, where, t, reason, more, again)
             if check is not None:
                 check(conn)
-            append(files, conn, recs + ([c] if c else []))
+            append(files, conn, recs)
             e = head(conn, kind, mid)
         publish(files, conn)
     return e, c and c["payload"]

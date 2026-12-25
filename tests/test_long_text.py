@@ -115,11 +115,11 @@ def handed(text: str) -> None:
 def ordering(text: str) -> None:
     """叫助手以后照办的几处在哪几段，问的话怎么写，放开的是哪一条。"""
     ban = {"kind": "chat.habit", "line": "以后别给房东打电话"}
-    standing.find(text, [ban, {**ban, "line": text[:200]}], ["以后别给房东打电话", "九点以后别找我"]), standing.hints(text), standing.prompt(text, {1}, text)
+    standing.find(text, [ban, {**ban, "line": text[:200]}]), standing.hints(text), standing.prompt(text, {1}, [ban["line"], text], text, text)
     if not plain.clauses_at(text):
         return
-    r = standing.Reading(text, {1}, [standing.Order((1,), (), (), standing.MAY, standing.HIS, standing.HOLDS, standing.ALWAYS)])
-    r.lifts(ban["line"], [ban["line"]]), r.allowed(ban["line"]), r.line(r.orders[0]), r.plain(r.orders[0]), rules.points(text), rules.covers(text, ban["line"])
+    r = standing.Reading(text, {1}, [standing.Order((1,), (), (), standing.MAY, standing.HIS, standing.HOLDS, standing.ALWAYS)], bans=[standing.Ban(standing.FREED, frozenset({1}))])
+    r.clear(), r.line(r.orders[0]), r.plain(r.orders[0]), rules.covers(text, ban["line"]), rules.touches(text, ban["line"]), plain.only_always(text)
 
 
 def whom(text: str) -> None:

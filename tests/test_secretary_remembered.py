@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import note
-from test_secretary import ASKED, CORRECT, FILL, HUSH, JOTS, LASTING, ORDERS, REMEMBER, SAID, SWAP, TOLD, WORTH, all_answered, all_told, uid
+from test_secretary import ASKED, CORRECT, FILL, HUSH, JOTS, LASTING, ORDERS, REMEMBER, SAID, STANDING, SWAP, TOLD, WORTH, all_answered, all_his, all_told, uid
 from test_secretary_again import cloud_down  # noqa: F401
 from test_secretary_consent import says as quiet
 from test_secretary_learn import cloud_user, corrs, heads, remind, talk
@@ -90,10 +90,11 @@ def how_he_answered(told: str | dict[str, str]):
 
 
 def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: list[dict] = (), heard: list[dict] = (), remind: list[dict] | None = (),
-         jots=(), says: dict[str, str] | None = None, same=(), told: str | dict[str, str] = ANSWERED, abort: Abort | None = None, answer: str | None = None) -> str:
+         jots=(), says: dict[str, str] | None = None, same=(), told: str | dict[str, str] = ANSWERED, abort: Abort | None = None, answer: str | None = None, failed: bool = False) -> str:
     """一轮里认改动、筛提醒、记他说的话的三步，照入口的次序（server.work）走一遍，不问云端。remember：定查什么判断有要记的；points：认改动的模型给什么；
     remind：筛提醒的给什么；heard：摘的那一步给什么；jots：问他叫没叫记什么的给什么（points_at），或者一个函数；says：那几句里不是说事的是哪一种；
-    same：摘出的习惯里哪几句，本机模型说就是这一轮的那条提醒，或者一个函数；told：上一轮问了他内容的，他说出来了没有（how_he_answered）；answer：这一轮答他的话（空的：不写这一轮的回答）。返回本机备注。"""
+    same：摘出的习惯里哪几句，本机模型说就是这一轮的那条提醒，或者一个函数；told：上一轮问了他内容的，他说出来了没有（how_he_answered）；answer：这一轮答他的话（空的：不写这一轮的回答；
+    回答末尾程序要问他一句的，照写，failed：没答完）。返回本机备注。"""
     lh.local.answers[CORRECT] = {"changes": [{"what": None, "when": None, "once": False, "reason": None, **x} for x in points]}
     lh.local.answers[REMEMBER] = {"items": list(heard)}
     if remind is not None:                               # None：上一次给的还在（出错的回答）
@@ -109,10 +110,11 @@ def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: li
     for step in (fix, screen, hear):
         step.planned({"remember": remember, "correct": bool(points), "remind": bool(remind)})
     note = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x)
-    if answer is not None:
+    if answer is not None or hear.put:
+        rec = {"conversation": conv, "turn": n, "question": text, "answer": (answer or "好的。") + (f"\n\n{hear.put}" if hear.put else ""), "status": "failed" if failed else "done", "answered_by": "local",
+               **({"ask": {"said": hear.put, "t_ms": ledger.now_ms()}} if hear.put else {})}
         with lh.env.pool.connection() as conn, conn.transaction():
-            ledger.append(conn, lh.env.ctx.blobs, GATEWAY, [ledger.record("gateway.turn", f"{conv}/{n}", {"conversation": conv, "turn": n, "question": text, "answer": answer, "status": "done", "answered_by": "local"},
-                                                                          ledger.now_ms(), source=GW_SOURCE)], 1 << 20)
+            ledger.append(conn, lh.env.ctx.blobs, GATEWAY, [ledger.record("gateway.turn", f"{conv}/{n}", rec, ledger.now_ms(), source=GW_SOURCE)], 1 << 20)
     return note
 
 
@@ -2388,28 +2390,29 @@ def test_not_after_nine_said_twice_is_one_line(lh, env):  # noqa: F811
     assert active(heads(env)) == ["九点以后别找我"]
 
 
-@pytest.mark.parametrize("text,rule", [("邮件都用英文回", None), ("没说几点的提醒都定在早上 9 点", {"kind": "time", "at": "09:00"}), ("晚上九点以后可以找我了", None), ("随时可以找我", None)])
+@pytest.mark.parametrize("text,rule", [("邮件都用英文回", None), ("没说几点的提醒都定在早上 9 点", {"kind": "time", "at": "09:00"})])
 def test_not_after_nine_is_not_lifted_on_the_models_word(lh, env, text, rule):  # noqa: F811
-    """「九点以后别找我」记着，说了别的一句，模型说换掉它：不换。说的不是找他的事的，另记；说的是、程序读不出的，问他是不是要改成这一句，他答应了才换，换了也说清时段没读准。"""
+    """「九点以后别找我」记着，说了别的一句，摘的那一步说换掉它：不换，另记。"""
     conv = uid()
     turn(lh, conv, 1, "九点以后别找我")
-    note = turn(lh, conv, 2, f"以后{text}", remember=True, heard=[{**habit(text), "replaces": "h1", "rule": {**remember.rules.NONE, **(rule or {})}}],
-                answer=f"要把「九点以后别找我」改成「{text}」吗？")
-    assert active(heads(env)) == ["九点以后别找我", *([] if "找我" in text else [text])], note
-    if "找我" in text:
-        assert f"请问他要把记着的「九点以后别找我」改成「{text}」吗" in note
-        assert active(heads(env)) == ["九点以后别找我"]
-        note = turn(lh, conv, 3, "对")
-        assert active(heads(env)) == [text] and "没读准" in note, note
+    note = turn(lh, conv, 2, f"以后{text}", remember=True, heard=[{**habit(text), "replaces": "h1", "rule": {**remember.rules.NONE, **(rule or {})}}])
+    assert active(heads(env)) == ["九点以后别找我", text], note
 
 
-def test_which_not_after_nine_is_lifted_is_asked(lh, env):  # noqa: F811
-    """两条都不许找他，他说「随时可以找我」：两条都没动，问他是哪一条不要了。"""
+@pytest.mark.parametrize("text", ["晚上九点以后可以找我了", "随时可以找我"])
+@pytest.mark.parametrize("how", ["不用守了", "说不准", "还照旧"])
+def test_not_after_nine_is_lifted_by_the_reading(lh, env, text, how):  # noqa: F811
+    """记着两条不许找他的，他说可以找他了：拿他整段话问，说不用守了的几条一起撤；说不准的照旧，问他，他说对才撤；说的不是它们的照旧。都不记「可以找我」。"""
     conv = uid()
     turn(lh, conv, 1, "九点以后别找我")
     turn(lh, conv, 2, "早上八点以前别找我")
-    note = turn(lh, conv, 3, "以后随时可以找我", remember=True, heard=[habit("随时可以找我")])
-    assert active(heads(env)) == ["九点以后别找我", "早上八点以前别找我"] and "请问他是哪一条不要了" in note, note
+    lh.local.answers[STANDING] = lambda p: {**all_his(p), "bans": [{"no": n, "how": how, "by": [1]} for n in (1, 2)]}
+    note = turn(lh, conv, 3, f"以后{text}", remember=True, heard=[{**habit(text), "replaces": "h1"}])
+    assert active(heads(env)) == ([] if how == "不用守了" else ["九点以后别找我", "早上八点以前别找我"]), note
+    if how == "说不准":
+        assert "「九点以后别找我」、「早上八点以前别找我」这几条从现在起都不算数了，对吗？" in note, note
+        turn(lh, conv, 4, "对")
+        assert active(heads(env)) == []
 
 
 def test_a_strict_side_does_not_undo_the_whole_window(lh, env):  # noqa: F811

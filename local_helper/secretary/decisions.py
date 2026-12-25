@@ -99,7 +99,8 @@ BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话�
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
                     "words": "话里有“记住”“以后都”这类字", "correct": "你说记着的一条不对，又说了别的",
-                    "mention": "话里说到了记着的一件事，或者接着上一轮说着的那件说", "answer": "上一轮有没记清的问了你，这句话接着答"}
+                    "mention": "话里说到了记着的一件事，或者接着上一轮说着的那件说", "answer": "上一轮有没记清的问了你，这句话接着答",
+                    "ban": "话里像是在说，不许我做的哪一条不用守了", "worth": "本地模型单独看了一次，说这句话里有以后还用得上的事"}
 BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
                    "mention": "话里提到了还在等的提醒"}
 
@@ -748,11 +749,12 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         lines += [f"记下了{line(m['id'])}" + (f"，换掉了以前记的{old(m['replaced'])}" if m["replaced"] else "")
                   for m in kept["made"]]
         lines += [f"以前就记着{line(x)}" for x in kept["same"]]
+        lines += [f"你不许我做的，不用守了{line(x)}" for x in kept.get("dropped", [])]
         if kept.get("orders"):
             lines.append("有一条说的是这一轮的提醒，没另记成习惯")
         if kept.get("asked"):
             lines.append("有没记的（没说内容、没认出是哪一句、没说清是谁、太长……），告诉你了")
-        elif not kept["made"] and not kept["same"] and not kept.get("orders"):
+        elif not kept["made"] and not kept["same"] and not kept.get("orders") and not kept.get("dropped"):
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
         used, here = r["memory"], r.get("no_cloud") or r.get("refused") or r.get("stay")

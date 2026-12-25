@@ -349,7 +349,8 @@ class Local(BaseHTTPRequestHandler):
             what = [n for n, _ in marked if n not in on + but] or on
             said = "".join(c for n, c in marked if n in what)
             ans = {"items": [{"what": what, "on": on, "but": but, "kind": "告诉他" if "告诉我" in said and "别" not in said else "别做" if re.search("别|不", said) else "可以做了" if "可以" in said else "要做",
-                              "who": "他叫助手的", "now": "算数", "long": "以后都算"}], "rest": [int(n) for star, n, _ in cs if not star]}
+                              "who": "他叫助手的", "now": "算数", "long": "以后都算"}] if marked else [], "rest": [int(n) for star, n, _ in cs if not star]}
+            ans["bans"] = [{"no": int(n), **({"how": "不用守了", "by": what} if ans["items"] and ans["items"][0]["kind"] == "可以做了" else {"how": "还照旧", "by": []})} for n in re.findall(r"^第 (\d+) 条：", prompt, re.M)]
         elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
             lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
             ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}

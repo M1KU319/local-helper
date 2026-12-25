@@ -72,7 +72,7 @@ _TALKS = "(?:主动(?:找我|给我发消息|发消息|说话|的?(?:消息|通�
 _NO = "(?:别再?|不要再?|不用再?|不许|不能|不可以|不准|不得|请勿|勿)"
 _MAY = "(?:可以|能|才|再|都|就|,|你|请)*"
 _DUE = "(?:有|带)?(?:截止|到期|期限|deadline|ddl)(?:的?(?:日期|时间|日|期限))?"
-_POLITE = re.compile(r"\W*+(?:谢谢你?|好的?|嗯|记住了?|记一下|记着)?+\W*+")   # 单独成一句的客气话，不影响别的
+_POLITE = re.compile(r"[^\w?？]*+(?:谢谢你?|好的?|嗯|记住了?|记一下|记着)?+[^\w?？]*+")   # 单独成一句的客气话：记的时候不要它。带问号的不是
 _CLOCKS = re.compile(rf"{_LINE}{_AH}(?:提醒里?)?(?:{_TIMELESS}|(?:只|光|仅)(?:说|讲|写|提)(?:了|到|是)*(?P<only>上午|下午|晚上)|(?P<of>上午|下午|晚上)(?=的提醒))"
                      rf"的?{_THING}?{_PUT}(?P<t>.+?)(?:提醒我?|叫我|通知我|算|说|来)?{_END}")
 _FOLLOWS = re.compile(rf"{_LINE}{_AH}{_FOLLOW}{_PUT}(?P<t>.+?)(?:来|再)?(?:问一下我?|问我?|跟进|说|找我)?{_END}")
@@ -238,14 +238,14 @@ _ASKED_OR_NOT = re.compile("[?？吗嘛么]|能不能|可不可以|要不要|是
 
 
 def bans(line: str) -> bool:
-    """他要秘书照办的一句，是不许做的事（「以后别给房东打电话」）。这样的只有他自己说清楚可以了才放开（standing.Reading.lifts）。认多了不要紧：换掉它以前多问他一句。"""
+    """他要秘书照办的一句，是不许做的事（「以后别给房东打电话」）。这样的只有他自己说清楚不用守了才放开（standing.Reading.clear）。认多了不要紧：换掉它以前多问他一句。"""
     line = period.unmarked(line)
     return _BAN.search(phrase.norm(line)) is not None or _BAN.search(line) is not None          # norm 去掉了空格，英文照原样看
 
 
 def lifts(clause: str) -> bool:
-    """他的一小句是不是像在说可以了（「可以给房东打电话了」「那条取消」）：问着说的、反着说的不是。只用来找地方、问他，放不放开不看它（standing.Reading.lifts）。"""
-    return any(_MAY_NOW.search(x) for x in (phrase.norm(clause), clause)) and _ASKED_OR_NOT.search(clause) is None
+    """他的一小句像不像在说可以了（「可以给房东打电话了」「那条取消」「随时可以找我」）：问着说的、反着说的不是。只用来找：放不放开由 standing.py 拿整段话问。"""
+    return any(_MAY_NOW.search(x) for x in (phrase.norm(clause), clause)) and _ASKED_OR_NOT.search(clause) is None or allows(clause)
 
 
 def polite(clause: str) -> bool:
@@ -253,45 +253,34 @@ def polite(clause: str) -> bool:
     return _POLITE.fullmatch(clause) is not None
 
 
-def covers(clause: str, line: str) -> bool:
-    """一小句里有没有不许的那一句（line）里的每一个字（英文是每一个词）：「给房东打电话先说明来意」碰到了「别给房东打电话」。只用来看碰没碰到；放不放开看 frees。"""
-    left, there = ({*re.findall(r"[a-z0-9]+|[^\W_a-z0-9]", x.lower())} for x in (_SOFT.sub("", _BAN.sub("", period.unmarked(line))), clause))
-    return left <= there
+def _of(line: str) -> set[str]:
+    """不许的一句说的是哪件事：一个字一个字（英文是一个词一个词）。"""
+    return {*re.findall(r"[a-z0-9]+|[^\W_a-z0-9]", _SOFT.sub("", _BAN.sub("", period.unmarked(line))).lower())}
 
 
-_AGREED = re.compile("现在|又|可以|能|准|允许|继续|照常|直接|来|[啦吧呀的]|(?<![a-z])(?:you can|it['’]?s (?:ok|okay|fine) to|again|now|please)(?![a-z])", re.I)
+def covers(said: str, line: str) -> bool:
+    """他说的里有没有不许的那一句（line）里的每一个字：「给房东打电话先说明来意」碰到了「别给房东打电话」。只用来看碰没碰到。"""
+    return _of(line) <= {*re.findall(r"[a-z0-9]+|[^\W_a-z0-9]", said.lower())}
+
+
+def touches(said: str, line: str) -> bool:
+    """他说的和不许的那一句（line）有没有一个一样的字。只用来找。"""
+    return bool(_of(line) & {*re.findall(r"[a-z0-9]+|[^\W_a-z0-9]", said.lower())})
 
 
 _NOT = ("不要", "不许", "不准", "不能", "不可", "不可以", "不得", "不再")
-
-
 _EVER = re.compile("以后|今后|往后|从今天起|从现在起|从今往后|永远|千万|一律|绝对|再|了|请|你")
 
 
 def _core(line: str) -> str:
-    """去掉「以后别」「可以……了」这些字，剩下的是哪一件事。「不写」「不给」只去掉「不」，那件事留着；「主动」「都」「给我」说的是宽窄，留着。"""
+    """去掉「以后别」这些字，剩下的是哪一件事。「不写」「不给」只去掉「不」，那件事留着；「主动」「都」「给我」说的是宽窄，留着。"""
     x = _BAN.sub(lambda m: re.sub("^不(?:主动|擅自|随便|私自)?", "", m[0]) if m[0][0] == "不" and m[0] not in _NOT else "", period.unmarked(line))
-    return re.sub(r"\W", "", _AGREED.sub("", _EVER.sub("", x))).lower()
+    return re.sub(r"\W", "", _EVER.sub("", x)).lower()
 
 
 def same_ban(a: str, b: str) -> bool:
     """两句不许的是同一件（「以后别给房东打电话」「不要再给房东打电话了」）。"""
     return bans(a) and bans(b) and bool(_core(a)) and _core(a) == _core(b)
-
-
-def frees(clause: str, line: str) -> bool:
-    """他的一小句说的是不许的那一条（line）可以了（lifts）：去掉「可以……了」「以后别」这些字，剩下的和那一条一字不差、先后一样。多了、少了、换了先后的都不算：
-    「可以给房东的律师打电话了」「房东可以给我打电话了」「我妹可以给房东打电话了」说的是别的事。引着的、吃不准的（「可以给房东打电话了吧」）也不算。"""
-    said, ban = (re.sub("主动|都|也", "", _core(x)) for x in (clause, line))
-    return lifts(clause) and re.search("[「“\"'‘『]|吧", clause) is None and bool(said) and said == ban
-
-
-def points(text: str) -> bool:
-    """他这句话里有没有指着记下的一条（「给房东打电话那条不要了」「刚才记的取消」）：光说「不用了」「给房东打电话的事取消吧」的没有。"""
-    return _THE_LINE.search(text) is not None
-
-
-_THE_LINE = re.compile("[这那]一?[条句](?!提醒)|记[的下]|规矩|习惯|不算数|作废|解除")
 
 
 def once(line: str) -> bool:
@@ -313,7 +302,7 @@ def told(text: str) -> list[tuple[str, dict]]:
     out: dict[str, tuple[str, dict]] = {}
     for s in re.split(r"(?<=[。!！；;?？])|\n", text):
         got = _several(s)
-        if not got and not ("?" not in s and "？" not in s and _POLITE.fullmatch(s)) or any(out.setdefault(r["kind"], (x, r))[1] != r for x, r in got):
+        if not got and not polite(s) or any(out.setdefault(r["kind"], (x, r))[1] != r for x, r in got):
             return []
     return [*out.values()]
 

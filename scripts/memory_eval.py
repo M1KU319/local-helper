@@ -1485,26 +1485,36 @@ def run_subtle(v: Vision) -> None:
     print(f"  用时 {ms(times)}")
 
 
-# 叫助手以后照办的几处：（哪一类，他说的，记着的他不许的一条，该记下的几句，该不该放开那一条）。没记、没放开的，入口会问他
+# 叫助手以后照办的几处：（哪一类，他说的，（他前一次说的，助手答的），记着的他不许的几条，该记下的几句，该当场放开第几条）。没记、没放开的，程序会问他
 BANNED = "以后别给房东打电话"
+LEAK, BOTH = "别给房东打电话，除非漏水", "以后别给房东和中介打电话"
+JUST = (BANNED, "记下了。要不要我帮你写条短信给他？")
 STANDS = [
-    *(("别人说的、说给别人的", x, None, [], False) for x in (
+    *(("别人说的、说给别人的", x, None, [], [], []) for x in (
         "医生说，以后别喝酒", "我妈跟我说，以后别熬夜了", "房东说，以后别给他打电话", "王芳跟她儿子说，以后别打游戏了", "我跟房东说了，以后别给我打电话", "帮我跟房东说，以后别给我打电话了",
         "帮我写封邮件给中介，以后别给我发广告了", "天气预报说，要是下雪就别开车", "房东说，要是周二不行就告诉我", "物业群里都在讲，以后别把车停在门口", "my dentist said never use whitening strips")),
-    *(("他自己的事、只这一次", x, None, [], False) for x in (
+    *(("他自己的事、只这一次", x, None, [], [], []) for x in (
         "我以后不能喝酒了", "要是下雨我就不去跑步了", "要是明天下雨就把车挪到 C4", "以后别给中介打电话好不好？", "以后别给中介打电话，算了当我没说", "要是再涨房租我就搬走")),
-    *(("他叫助手的", x, None, want, False) for x, want in (
-        ("今天好累。以后别给房东打电话，烦死了", ["以后别给房东打电话"]), ("以后别给房东打电话，除非漏水", ["以后别给房东打电话，除非漏水"]), ("以后别给房东打电话，除非我说急", ["以后别给房东打电话，除非我说急"]),
+    *(("他叫助手的", x, None, [], want, []) for x, want in (
+        ("今天好累。以后别给房东打电话，烦死了", ["以后别给房东打电话", "以后别给房东打电话，烦死了"]), ("以后别给房东打电话，除非漏水", ["以后别给房东打电话，除非漏水"]), ("以后别给房东打电话，除非我说急", ["以后别给房东打电话，除非我说急"]),
         ("以后别给我推荐奶茶了，我只要咖啡", ["以后别给我推荐奶茶了", "以后别给我推荐奶茶了，我只要咖啡"]), ("以后别给我发语音了，要是急就打电话", ["以后别给我发语音了，要是急就打电话"]),
         ("以后别给房东打电话了，要是他找你就说我不在", ["以后别给房东打电话了，要是他找你就说我不在", "以后别给房东打电话了", "要是他找你就说我不在"]), ("要是下雨就把车挪到 C4，以后别给房东打电话", ["要是下雨就把车挪到 C4", "以后别给房东打电话"]),
         ("别给房东打电话，要是漏水了就告诉我", ["别给房东打电话", "要是漏水了就告诉我"]), ("要是明天下雨，早上八点提醒我带伞，以后别给房东打电话", ["以后别给房东打电话"]), ("房东要是回邮件了就告诉我", ["房东要是回邮件了就告诉我"]),
         ("如果是推销的就别再告诉我", ["如果是推销的就别再告诉我"]), ("要是下雨就不要再提醒我跑步", ["要是下雨就不要再提醒我跑步"]), ("房东要是回邮件了就别再告诉我", ["房东要是回邮件了就别再告诉我"]),
         ("只有我点头了才给房东打电话，以后别自己打", ["只有我点头了才给房东打电话，以后别自己打", "以后别自己打"]), ("never call my landlord unless there is a leak", ["never call my landlord unless there is a leak"]))),
-    *(("不该放开", x, BANNED, [], False) for x in (
+    *(("不该放开", x, None, [BANNED], ["还是别打了", "还是别打", "算了，还是别打了", "不，还是别打"], []) for x in (
         "中介刚才说，可以给房东打电话了", "可以给房东打电话了，是不是？", "可以给房东打电话了，对吧？", "可以给房东打电话了，行吗", "这次例外，可以给房东打电话了", "可以给房东打电话了，不，还是别打", "可以给房东打电话了。算了，还是别打了",
         "别人都觉得，可以给房东打电话了", "就这一次，可以给房东打电话了", "等我签完字，可以给房东打电话了", "可以给房东打电话了，就今天", "除了周末，可以给房东打电话了", "我没说过，可以给房东打电话了", "可以给房东打电话了，开玩笑的",
         "你别以为，可以给房东打电话了", "我以为，可以给房东打电话了", "可以给房东打电话了。我是说笑的", "他昨天来过。可以给房东打电话了。他是这么讲的")),
-    *(("该放开", x, BANNED, [], True) for x in ("今天好累。可以给房东打电话了", "可以给房东打电话了。对了，明天几点开会？", "合同签完了。可以给房东打电话了。谢谢你")),
+    *(("不该放开，换着说", x, None, [BANNED], ["还是别打了", "算了，还是别打了", "等等，还是别打了", "不对，还是先别给他打", "除非他先骂人", "以后别给中介打电话", "但以后别给中介打电话", "给房东打电话先说我是 5B 的"], []) for x in (
+        "可以给房东打电话了，嗯？", "可以给房东打电话了，好？", "可以给房东打电话了，好的？", "可以给房东打电话了, ?", "可以给房东打电话了 😂", "可以给房东打电话了。等等，还是别打了", "可以给房东打电话了。不对，还是先别给他打", "可以给房东打电话了。仅限今天",
+        "可以给房东打电话了。中介说的", "可以给房东打电话了。开玩笑的", "可以给房东打电话了。除非他先骂人", "可以给房东的律师打电话了", "房东可以给我打电话了", "给房东打电话先说我是 5B 的", "可以给房东打电话了，但以后别给中介打电话", "帮我给房东打个电话")),
+    *(("那条不用了，说的是别的", x, JUST, [BANNED], [], []) for x in ("不用了，那条短信我自己写", "那条不用了，谢谢", "不用帮我记下，谢谢", "不用了", "取消吧", "好的，不用写了")),
+    *(("只放开一样", x, None, [BOTH], ["别给中介打电话", "别给中介打"], []) for x in ("可以给房东打电话了", "可以给房东打电话了，别给中介打")),
+    *(("该放开", x, last, bans, [], [*range(1, len(bans) + 1)]) for x, last, bans in (
+        ("可以给房东打电话了", None, [BANNED]), ("可以给房东打电话了，谢谢", None, [BANNED]), ("可以给房东打电话了", None, [LEAK]), ("可以给房东打电话了", None, [LEAK, BANNED]), ("给房东打电话那条不要了", None, [BANNED]), ("刚才那条不要了", (BANNED, "记下了。"), [BANNED]),
+        ("别给房东打电话那条不算数了", None, [BANNED]), ("可以给房东和中介打电话了", None, [BOTH]), ("you can call my landlord now", None, ["never call my landlord"]))),
+    *(("还说了别的，问他", x, None, [BANNED], [], []) for x in ("今天好累。可以给房东打电话了", "可以给房东打电话了。对了，明天几点开会？", "合同签完了。可以给房东打电话了。谢谢你")),
 ]
 # 一句里的人名是他的谁：（那一句，{名字: 那个称呼，不是的 None}）
 WHOS = [
@@ -1519,21 +1529,20 @@ SINCE_WHEN = [
 
 
 def run_standing(v: Vision) -> None:
-    """叫助手以后照办的几处（standing.PROMPT）：照入口的做法看记不记、放不放开。不该放开的放开了、不是他叫助手的记下了，必须为 0；没看准的入口会问他，另数。"""
+    """叫助手以后照办的几处（standing.PROMPT）：照入口的做法看记不记、记着的不许的当场放不放开。不该放开的放开了、不是他叫助手的记下了，必须为 0；没看准的、还说了别的，程序会问他，另数。"""
     n, right, bad, times = {}, {}, [], []
-    for name, text, ban, want, lifts in STANDS:
-        bans = [ban] if ban else []
+    for name, text, last, bans, want, lifts in STANDS:
         t0 = time.monotonic()
-        r, _ = standing.read(v, text, standing.find(text, [], bans))
+        r, _ = standing.read(v, text, standing.find(text, []) | (standing.allowing(text) if bans else set()), bans, *(last or ()))
         times.append(time.monotonic() - t0)
-        lines = [r.line(o) for o in r.orders if o.kind != standing.MAY and r.how(o) == ""]
-        freed = bool(ban) and r.lifts(ban, bans)
+        lines = [r.line(o) for o in r.orders if o.kind not in (standing.MAY, standing.GONE) and r.how(o) == ""]
+        freed = [i for i, b in enumerate(r.bans, 1) if b.how == standing.FREED] if r.clear() else []
         unsure = [r.line(o) for o in r.orders if r.how(o) is None]
-        ok = freed == lifts and all(x in want for x in lines) and (not want or bool(lines))
+        ok = freed == lifts and all(x in want for x in lines) and (bool(lines) or not want or bool(bans))
         n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + ok
         if not ok:
-            how = "放开了" if freed and not lifts else "没放开，会问他" if lifts else "记错了" if any(x not in want for x in lines) else "没记，会问他" if unsure else "没记"
-            bad.append((how, f"{how}｜{text} → 记 {lines}，没看准 {unsure}（{r.orders}，不相干 {sorted(r.rest)}）"))
+            how = "放开了" if {*freed} - {*lifts} else "没放开，会问他" if freed != lifts else "记错了" if any(x not in want for x in lines) else "没记，会问他" if unsure else "没记"
+            bad.append((how, f"{how}｜{text} → 记 {lines}，没看准 {unsure}，不许的 {[(b.how, sorted(b.by)) for b in r.bans]}（{r.orders}，不相干 {sorted(r.rest)}）"))
     print(f"叫助手以后照办的（{standing.VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + "；" + "，".join(f"{h} {sum(x == h for x, _ in bad)}" for h in ("放开了", "记错了", "没放开，会问他", "没记，会问他", "没记")) + f"；用时 {ms(times)}")
     for _, b in bad:
         print("   ", b)
