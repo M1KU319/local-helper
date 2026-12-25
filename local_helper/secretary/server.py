@@ -1740,7 +1740,7 @@ class Entrance:
     def job_error(self, name: str, label: str, e: BaseException) -> None:
         """后台活出错。本地模型连不上的不马上说（常驻任务重启后头 10 分钟本来就连不上），交给心跳：连不上超过 30 分钟才说。"""
         if isinstance(e, ModelUnavailable):
-            log.warning("%s：%s", label, where(e))
+            log.warning("%s：本地模型用不了：%s", label, str(e)[:300])
             self.model_failed(e)
             return
         log.error("%s 出错：%s", label, where(e))
