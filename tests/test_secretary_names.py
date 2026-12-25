@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import httpx
 import pytest
 from conftest import frame, ms, note
 from test_secretary import JUDGE, LEVEL, LOOK, NAME_SAID, SCAN, USE, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_memory import fact, say as tell
-from test_secretary_proactive import proactive
+from test_secretary_proactive import outages, proactive
 
 from local_helper import dictionary, erase, handfile
 from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE, TURN
@@ -596,6 +598,29 @@ def test_a_server_being_replaced_does_not_stop_the_loop(lh, env):
     lh.local.status = None
     names.step(lh.app)
     assert [d["detail"]["verdict"] for d in judged(env)] == ["隐私"] and lh.app.model_down is None
+
+
+@pytest.mark.parametrize("on", [{"cloud_key": "编的"}, {"agy": "/编的/agy"}])
+def test_nothing_is_judged_while_nothing_is_sent_out(lh, env, on):
+    """云端、agy 都没配：不问模型，连它空不空都不看；他写进词典的照样算，词典坏了照样说。配了哪一样都接着判。"""
+    seen(env, "蓝湖诊所", "周五去蓝湖诊所")
+    lh.local.answers[JUDGE] = {"what": "他去的诊所", "kind": "机构", "verdict": "隐私"}
+    lh.app.s, real = replace(lh.app.s, cloud_key=None, agy=None), lh.ctx.vision._http._transport
+    came = []
+    lh.ctx.vision._http._transport = httpx.MockTransport(lambda r: came.append(r) or real.handle_request(r))
+    book = Path(lh.app.s.dictionary)
+    book.write_text(book.read_text() + "\n## 机构\n\n- 他自己写的诊所\n")
+    assert names.step(lh.app)[1] == names.IDLE and (came, judged(env)) == ([], [])
+    with env.pool.connection() as conn:
+        assert ["他自己写的诊所"] in [v for _, v in dictionary.load(conn, book).entries]
+    good = book.read_text()
+    book.write_text(good.replace("- 张三\n", "- 张三\n少了横线的一行\n"))
+    names.step(lh.app)
+    assert [m["problem"] for m in outages(env)] == ["dictionary"] and came == []
+    book.write_text(good)
+    lh.app.s = replace(lh.app.s, **on)
+    names.step(lh.app)
+    assert [d["detail"]["verdict"] for d in judged(env)] == ["隐私"] and came
 
 
 def test_judging_gives_way_for_the_whole_turn(lh, env):

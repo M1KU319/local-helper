@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“记住的事”这几步的提示词：话、名字、号码全是编的，不碰总账。
+"""在真的本地模型（在用的那个，docs/模型接口.md）上量“记住的事”这几步的提示词：话、名字、号码全是编的，不碰总账。
 
   python scripts/memory_eval.py              全部量一遍，打出对了几条、错在哪、用时：
                                                要不要记：gateway.PLAN 的 remember（加上 remember.WORDS 兜的）
@@ -25,7 +25,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import statistics
 import sys
@@ -37,11 +36,12 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway  # noqa: E402
+from local_helper.config import Settings  # noqa: E402
 from local_helper.pseudonym import normalize  # noqa: E402
 from local_helper.secretary import (asked, correct, corrections, followups, heartbeat, learn, memory, memos, remember, retime,  # noqa: E402
                                     rules, when)
 from local_helper.secretary import REMINDER  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, Vision, make_vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
 KNOWN = [("f1", "fact", "妈妈叫王芳"), ("f2", "fact", "住在伦敦"), ("f3", "fact", "对花生过敏"), ("h1", "habit", "没说几点的提醒都定在早上 8 点")]
@@ -1040,7 +1040,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", choices=list(GROUPS))
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     v.ping()
     for name, run in GROUPS.items():
         if args.only in (None, name):

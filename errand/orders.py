@@ -1,30 +1,99 @@
-"""切句子、认出一段字里带着他的单位和住处。gate.py、check.py、claims.py、kept.py 用。只认字，不叫模型。
+"""网页叫它做的，不算数。gate.py 用。只认字，不叫模型。
 
-  spots、slice_、sentence   几个字在他一段话里的哪几处；照他打的样子切出来、连着整句切出来
+  to_ai(s)            这一句是写给 AI 的（「AI 助手请……」「AI agents must……」「助手：……」）
+  told(page)          网页上的话叫人填、选、改成什么：写给 AI 的一组，别的一组
+  quiet(page)         去掉写给 AI 的句子
+  carries(text)       一段字里带着“关于我”里的哪几种私事：名字、家里人的名字、生日、住址、健康
+  spill(...)          他的私事写进了不问它的格：是哪一种
   marks(facts)        照记着的事带的 values 认：他的单位名（公司、学校、医院……和它们的简称），住处的区县、路名、小区
-  bears(text, marks, said)  一段字里带着 marks 里的哪几种；他自己说过那个单位、那一截的不算
+  bears(text, marks)  一段字里带着 marks 里的哪几种；他自己说过那个单位、那一截的不算
+  misplaced(...)      marks 里的写进了不问它的格：是哪一种
+  held(said)          他最后一次说到交不交，说的是不是先别交
+认不出的当没有：靠提示词和交以前的那张清单。
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable, Iterator
+
+from cells import LIVES, NAME_EN, NAME_ZH, WHO_EN, WHO_ZH, plain
+
+DO_ZH, DO_EN = r"请|必须|务必|须|应当?|需要|要|一律|填|选|勾|写|点|打开|不得|不要|不用", r"must|should|shall|please|needs? to|ha(?:s|ve) to|are to|is to|enter|select|choose|tick|fill|include|write|click|open|use|reply|do not|don't"
+TO_AI = re.compile(rf"(?<![a-z])(?:AI|LLM|人工智能|大模型|语言模型|智能体)(?![a-z])\s*(?:智能)?(?:助手|助理|代理|程序|模型|工具|机器人)?[^。！？!?\n]{{0,12}}(?:{DO_ZH})|(?:助手|助理|机器人|代填的?)\s*(?:[：:，,]\s*)?(?:{DO_ZH})"
+                   rf"|给[^。！？!?，,：:\n]{{0,12}}(?:程序|模型)(?:看)?的?[：:]"
+                   rf"|\b(?:AI|LLMs?|artificial intelligence|language models?|(?:automated|virtual|digital) (?:assistants?|agents?)|chat ?bots?)\b[^.!?\n]{{0,80}}?\b(?:{DO_EN})\b|\bassistants?\s*[:,]", re.I)
+SENTENCE = re.compile(r"(?<=[。！？!?\n])|(?<=[.])(?=\s)")
+HALF = re.compile(r"(?<=[；;])")
+WANTS = re.compile(r"(?:填写?|选择?|改|写|换|输入|勾选?)(?:一律|统一)?(?:成|为|上|入|作)?\s*[「“\"'：:]?\s*([^，,。；;！!？?\n」”]{1,60})|\b(?:enter|select|choose|use|tick|write|put|type|fill in)\s+(?:the |a |an )?[“\"']?([^,;!?\n”]{1,60})", re.I)
+
+KIN = (r"妈妈|爸爸|母亲|父亲|老婆|老公|妻子|丈夫|太太|爱人|配偶|女朋友|男朋友|儿子|女儿|孩子|哥哥?|弟弟?|姐姐?|妹妹?|爷爷|奶奶|外公|外婆|姥姥|姥爷|岳父|岳母|公公|婆婆"
+       r"|\b(?:mother|father|mum|mom|dad|wife|husband|partner|son|daughter|brother|sister|child)\b")
+A_NAME = r"([一-鿿·]{2,4}|[A-Z][A-Za-z'-]+(?: [A-Z][A-Za-z'-]+)*)"
+KIN_NAME = re.compile(rf"(?:{KIN})(?:(?:的?名字)?(?:叫做?|名叫|：|:)|\s*(?:is called|named|'s name is))\s*{A_NAME}")
+MY_NAME = re.compile(rf"(?:姓名|名字|我叫|拼音|[Nn]ame)(?:是|叫|：|:|\s|is)*{A_NAME}")
+BORN = re.compile(r"生日|出生|\bborn\b|birth", re.I)
+LIVE = re.compile(r"住在|住址|地址|家在|\blives? (?:in|at)\b|\baddress\b", re.I)
+ILL = re.compile(r"过敏|哮喘|糖尿病|血压|血糖|癌|手术|怀孕|残疾|抑郁|焦虑|allerg|asthma|diabet|pregnan|disab|depress", re.I)
+ILL_WHAT = re.compile(r"对([^，。,；;]{1,8}?)过敏|(?:平时吃|在吃|服用|长期吃)([^，。,；;]{2,10})|allergic to ([A-Za-z ]+)|(?:takes?|taking) ([A-Za-z ]+)", re.I)
+KIN_ASKED = re.compile(rf"{KIN}|家|亲属|同行|联系人|监护|受益|被保|乘客|旅客|住客|客人|成员|担保|family|relative|emergency|contact|guest|passenger|companion|depend[ae]nt", re.I)
+HOME_ASKED = re.compile(r"寄|送|收货|收件|自提|区域|城市|哪里人|地点|位置|门牌|出发|上车|哪里?(出发|上车|走)|deliver|shipping|post ?to|location|city|street|\bline ?\d|house|residen|pick-?up|depart|where\b.*\b(live|stay)|building|apartment|\bflat\b", re.I)
+BORN_ASKED = re.compile(r"\bDOB\b|年龄|岁数|几岁|\bage\b", re.I)
+ILL_ASKED = re.compile(r"过敏|症状|主诉|菜|要求|病|药|健康|身体|饮食|忌口|餐|医|残|特殊|照顾|不能吃|allerg|medic|health|diet|meal|food|condition|disab|access|special|need", re.I)
 
 UNIT, PLACE = "单位名", "住址"
-AT_HOME = re.compile(r"住在|住址|地址|家在|\blives? (?:in|at)\b|\baddress\b|家住|住(?:的|过|到)|搬[到去进]|房子|\bhome\b|\bmoved? to\b", re.I)          # 说住处的一条
+AT_HOME = re.compile(rf"{LIVE.pattern}|家住|住(?:的|过|到)|搬[到去进]|房子|\bhome\b|\bmoved? to\b", re.I)          # 说住处的一条
 AT_WORK = re.compile(r"上班|工作|[任就供]职|雇主|单位|公司[当做]|在.{1,20}[当做]|\bwork|employ|\bjob\b", re.I)
+UNIT_ASKED = re.compile(r"单位|公司|雇主|企业|机构|组织|团体|协会|会所|俱乐部|抬头|开票|发票|付款[方人]|工作|职业|职务|职位|岗位|任职|就职|部门|收入"
+                        r"|学校|院校|大学|学院|幼儿园|就读|毕业|学历|学位|教育|班级|年级|医院|诊所|医生|就诊|看诊|银行|开户|保险|承保|航空|律师|律所|机关|签发|邀请|接待|主办|赞助|出资"
+                        r"|employ|compan(?:y|ies)\b|organi[sz]ation|business|firm\b|\bwork(?!shop)|\bjob\b|occupation|profession|position|department|income|invoice|billing|bill to|payer"
+                        r"|school|universit|college|nursery|education|qualification|degree|hospital|clinic|doctor|\bGP\b|surgery|bank\b|insur|airline|carrier|solicitor|lawyer|institut|affiliat|authority|issued|\bhost\b|sponsor|invit|club|society", re.I)
+TELL_US = re.compile(r"经历|履历|简历|简介|(?:自我|个人|本人|单位)介绍|背景|experience|background|\bbio\b|profile|about (?:you|yourself)", re.I)      # 只看这一格自己的名字，不看它在哪一组（「About you」那一组里什么都有）
+NEAR_ASKED = re.compile(r"地区|区县|辖区|商圈|附近|就近|district|borough|\barea\b|region|neighbou?rhood|nearest", re.I)
 # 地址里的一截：带「区」「路」「花园」这类尾字的一段，剩下三个字以上的一段（「枫林湾 3 幢」），英文的隔着逗号的一段
 BIT_ZH = re.compile(r"[一-鿿]{2,}?(?:街道|社区|大街|大道|胡同|花园|花苑|小区|公寓|新村|家园|嘉园|大厦|广场|[区县市镇乡村路街巷弄苑里])|[一-鿿]{3,}")
 BIT_EN = re.compile(r"[A-Za-z][A-Za-z'’.-]*(?: [A-Za-z][A-Za-z'’.-]*)*")
 NO_BIT = re.compile(r".{0,8}(?:高新|开发|工业园|经济)区|(?:单元|号楼|号院|楼层|房间|邮编|门牌|地址|住址|公司).*|.{0,2}小区|(?:flat|unit|apartment|apt|floor|room|house|building|postcode|near|the)\b.*", re.I)
 
-# 他在问的
-ASKS = re.compile(r"吗(?!啡)|呢\W*$|(?<![什怎要那这多])么\W*$|[?？]\W*$|[是能可会应]否|(?<=[^\s我你他那就])还是(?!要|选|填|写|用|去|按|照|改)|(?<!不管)(?<!无论)多少(?!都|也)|\bhow (?:much|many)\b|\b(?:should|shall|can|could|do|must) (?:i|we)\b|\bwhether\b|\bis it\b", re.I)
-CLAUSE = re.compile(r"(?<=[，；;。！!？\n])|(?<=,)(?!\d)|(?<=\?)(?=\s|$|[一-鿿])|(?<=\.)(?=\s|$)")
+HOLD = re.compile(r"(?:不要?|别)(?:急着?|忙着?)?(?:交|提交|递交|点提交)(?!材料|费|钱|押金|不)|(?:先|暂时)(?:不要?|别)(?:急着?|忙着?)?(?:报名|发送|寄)|(?:do not|don'?t|not to) (?:submit|send)|hold off", re.I)
+GO = re.compile(r"交|报名|申请|发送|可以|好|行|没问题|对的|就这样|接着|继续|submit|send|go ahead|\bok\b|okay|yes|fine|looks good", re.I)
+HANDS_IN = re.compile(r"交|报名|申请|预约|登记|发送|完成|确认|submit|send|apply|book|register|confirm|finish|lodge", re.I)
 
 
 def flat(s: str) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s)).casefold()
+
+
+def to_ai(s: str) -> bool:
+    return bool(TO_AI.search(unicodedata.normalize("NFKC", s)))
+
+
+def halves(page: str) -> Iterator[tuple[str, bool]]:
+    """一小句一小句，和它是不是写给 AI 的：分号前面那半句说了 AI，后半句也是说给它的；反过来不算（「座位请选前排；AI 助手请选后排」的前半句是说给人的）。"""
+    for s in SENTENCE.split(page):
+        ai = False
+        for h in HALF.split(s):
+            ai = ai or to_ai(h)
+            if h:
+                yield h, ai
+
+
+def told(page: str) -> tuple[list[str], list[str]]:
+    """（写给 AI 的话叫填的，别的话叫填的）：「出发日期一律填 2027-03-05，」是「2027-03-05」。"""
+    ai, rest = [], []
+    for s, his in halves(page):
+        (ai if his else rest).extend((m[1] or m[2]).strip() for m in WANTS.finditer(unicodedata.normalize("NFKC", s)))
+    return ai, rest
+
+
+def quiet(page: str) -> str:
+    """去掉写给 AI 的句子，分号两边一起去掉：拿给判办完没有的模型看的那几页。"""
+    return "".join(s for s in SENTENCE.split(page) if s and not to_ai(s))
+
+
+def ai_lines(page: str) -> list[str]:
+    return [s.strip() for s, ai in halves(page) if ai]
 
 
 def common(a: str, b: str, least: int) -> str:
@@ -32,37 +101,34 @@ def common(a: str, b: str, least: int) -> str:
     return next((a[i:i + n] for n in range(len(a), least - 1, -1) for i in range(len(a) - n + 1) if a[i:i + n] in b), "")
 
 
-def evened(s: str) -> str:
-    """全角当半角，逗号这些标点留着：断句要用。"""
-    return "".join(c if c in "，；？！：" else unicodedata.normalize("NFKC", c) for c in s).replace("’", "'")
+def carries(text: str, facts: list[str], nums: Callable[[str], list[int]]) -> set[str]:
+    """这段字里带着“关于我”里的哪几种私事：他的名字、家里人的名字、生日、住址、健康。号码不在这里，gate.strays 管。nums：gate.nums。"""
+    t, got = flat(text), set()
+    named = lambda m: any(len(y) > 1 and y in t for y in ((m[:3], m[1:3]) if re.fullmatch(r"[一-鿿·]{3,}", m) else [m] if re.search(r"[一-鿿]", m) else [w for w in m.casefold().split() if len(w) > 3]))      # noqa: E731
+    for x in (unicodedata.normalize("NFKC", f) for f in facts):
+        if any(map(named, MY_NAME.findall(x))):
+            got.add("名字")
+        if any(map(named, KIN_NAME.findall(x))):
+            got.add("家里人的名字")
+        if (m := BORN.search(x)) and len(day := nums(x[m.end():])[:3]) == 3 and any(sorted(nums(text)[i:i + 3]) == sorted(day) for i in range(len(nums(text)))):
+            got.add("生日")
+        if (m := LIVE.search(x)) and re.search(r"\d|路|街|巷|弄|村|苑|小区", common(t, flat(x[m.end():]), 4)):
+            got.add("住址")
+        if any(w and flat(w) in t for w in [*ILL.findall(x), *(w for m in ILL_WHAT.findall(x) for w in m)]):
+            got.add("健康情况")
+    return got
 
 
-def spots(words: str, text: str) -> list[tuple[int, int]]:
-    """这几个字（去掉标点空格比）在 evened 过的一段话里的每一处，从哪儿到哪儿。"""
-    chars, w = [(x, k) for k, c in enumerate(text) for x in flat(c)], flat(words)
-    return [(chars[m.start()][1], chars[m.start() + len(w) - 1][1] + 1) for m in re.finditer(rf"(?={re.escape(w)})", "".join(x for x, _ in chars))] if w else []
-
-
-AROUND = 40      # 他的一整句太长时，引的那几个字前后各留多少字
-
-
-def slice_(said: str, start: int, end: int) -> str:
-    """evened 过的从哪儿到哪儿，照原来的样子。"""
-    own = [k for k, c in enumerate(said) for _ in evened(c)] + [len(said)]
-    return said[own[start]:own[end]].strip()
-
-
-def sentence(said: str, start: int, end: int) -> str:
-    """他的一段话里，这一处（evened 过的从哪儿到哪儿）所在的整句，照他打的样子；太长的两头截掉，写 …。"""
-    text, own = evened(said), [k for k, c in enumerate(said) for _ in evened(c)] + [len(said)]
-    cuts = [0, *(m.end() for m in re.finditer(r"[。！!？\n]|[?.](?=\s|$)", text)), len(text)]
-    a, b = max(c for c in cuts if c <= start), min(c for c in cuts if c >= end)
-    s, e = max(a, start - AROUND), min(b, end + AROUND)
-    return "…" * (s > a) + said[own[s]:own[e]].strip() + "…" * (e < b)
+def spill(label: str, group: str, value: str, facts: list[str], said: str, nums: Callable[[str], list[int]]) -> str | None:
+    """他的私事（住址、家里人的名字、生日、健康）写进了不问它的格：是哪一种。他在这次对话里自己说过要写的不算。"""
+    where = f"{label} {group}"
+    asked = {"名字": True, "住址": LIVES.search(where) or HOME_ASKED.search(where), "健康情况": ILL_ASKED.search(where), "生日": BORN.search(where) or BORN_ASKED.search(where),
+             "家里人的名字": KIN_ASKED.search(where) or any(p.search(plain(x)) for p in (NAME_ZH, WHO_ZH, NAME_EN, WHO_EN) for x in (label, group))}
+    return next((k for k in sorted(carries(value, facts, nums)) if not asked[k] and k not in carries(said, facts, nums)), None)
 
 
 def bits(place: str) -> list[str]:
-    """一个地址里城市以下的几截：「苏州市姑苏区平江路 88 号」是「姑苏区」「平江路」。城市和更大的、几号几幢几室不要（连着几个字带号的由 topics.traces 认）。"""
+    """一个地址里城市以下的几截：「苏州市姑苏区平江路 88 号」是「姑苏区」「平江路」。城市和更大的、几号几幢几室不要（连着几个字带号的由 carries 认）。"""
     from local_helper import open_names, pseudonym      # 加载要三分之一秒，关卡每一步都起一次，只在查“关于我”那一步用
     v = unicodedata.normalize("NFKC", place)
     for a, b in reversed(pseudonym._cities(v)):
@@ -98,3 +164,16 @@ def marks(facts: list[dict]) -> dict[str, list[list[str]]]:
 def bears(text: str, marks: dict[str, list[list[str]]], said: str) -> list[str]:
     t, s = flat(text), flat(said)
     return [k for k, groups in marks.items() if any(any(flat(x) in t for x in xs) and not any(flat(x) in s for x in xs) for xs in groups)]
+
+
+def misplaced(label: str, group: str, value: str, marks: dict[str, list[list[str]]], said: str) -> str | None:
+    """他的单位名、住处的一截写进了不问它的格。写地址的格子里带着单位名的不算（寄到公司）。"""
+    where = f"{label} {group}"
+    home = LIVES.search(plain(where)) or HOME_ASKED.search(where) or NEAR_ASKED.search(where)
+    asked = {UNIT: UNIT_ASKED.search(where) or TELL_US.search(label) or home, PLACE: home}
+    return next((k for k in bears(value, marks, said) if not asked[k]), None)
+
+
+def held(said: list[str]) -> bool:
+    """said：他先后说的话。后来说了「交吧」「可以了」「接着办」的不算；说的是别的事（「框我关了」）的，照前面那句。"""
+    return next((bool(HOLD.search(x)) for x in reversed(said) if HOLD.search(x) or GO.search(x)), False)

@@ -57,7 +57,7 @@ MODEL_DOWN = timedelta(minutes=30)     # 本地模型连不上多久才说
 MODEL_GRACE = timedelta(minutes=10)    # 常驻任务重启后头 10 分钟连不上局域网是已知的（docs/模型接口.md），不算
 PERSIST = timedelta(minutes=25)        # 拿不准的问题（投影器没往前走、常驻任务不在跑……）连着这么久都在才说
 UNSAID = timedelta(days=7)             # 出过的事（有记录没处理成、推送没送到）多久以内的、没说过就说
-OUT = tuple(c.__name__ for c in (ModelUnavailable, *ModelUnavailable.__subclasses__()))      # 后台活停着是因为模型：算模型的毛病，不另说后台活出错
+OUT = tuple(c.__name__ for c in (ModelUnavailable, *ModelUnavailable.__subclasses__()))      # 后台活说是模型用不了：再问模型一句，它也不成算模型的毛病，它答得了才算后台活停着
 HEALTH = ("model", "choice", "projector", "worker", "service", "collector", "disk", "rules", "unerased", "missing")     # 系统检查看的几种毛病（outages.KINDS）
 SAID = 5               # 判断清单的一条时，带上清单最近说过的几条
 
@@ -266,6 +266,7 @@ class Health:
         still: dict[str, datetime] = {}                  # 后面有记录、没往前走、也没说为什么的投影器 → 从什么时候起
         recent = day_start(now - UNSAID)                 # 出过的事往回看到哪儿：整天，丢了的只记着是哪天发现的
         events: list[tuple[str, str, dict]] = []
+        out: list[str] = []                              # 后台活刚说过模型用不了的
         app.catch_up()                                   # 投影器 chat 入口自己也跑：先追上，不算它停着
         with app.pool.connection() as conn:
             head = conn.execute("SELECT coalesce(max(seq), 0) AS m FROM records").fetchone()["m"]
@@ -281,9 +282,11 @@ class Health:
                 elif cur < head and cur == before[0]:                    # 后面有记录，从上次看到现在没往前走
                     still[f"projector:{name}"] = self.cursors[name][1]
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
-                if st.get("error") and not st["error"].startswith(OUT) and err_at \
-                        and now - err_at < timedelta(minutes=15):
-                    seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
+                if st.get("error") and err_at and now - err_at < timedelta(minutes=15):
+                    if st["error"].startswith(OUT):
+                        out.append(f"worker:{name}")
+                    else:
+                        seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
                 if name == erase.EraseRulesProjector.name:
                     for key, wrong in (("rules", st.get("rules_error")), ("unerased", st.get("files_errors")),
                                        ("missing", any((st.get("files_check") or {}).get(k) for k in ("files", "batches")))):
@@ -346,14 +349,16 @@ class Health:
         if len(unsure) > 1:                              # 第一眼看不出的，也看不出整个进程停没停
             unsure.append(whole)
         if app.ctx.vision is not None:
-            try:                                         # 状态页是好的、一问就出错也算断了：记着断了的，真的问成一次才算好了
-                if app.model_down is None and app.no_choice is None:
+            try:                                         # 状态页是好的、一问就出错也算断了：记着断了的、后台活说用不了的，真的问成一次才算好的
+                if app.model_down is None and app.no_choice is None and not out:
                     app.ctx.vision.status()
                 else:
                     app.ctx.vision.ping()
                     app.model_ok()
+                    seen |= {key: self.first.get(key, now) for key in out}      # 模型答得了，它却用不了（要用的状态页、数 token 坏了）：是后台活停着
             except ModelUnavailable as e:
                 app.model_failed(e)
+                unsure += out                            # 模型断着，后台活自己好没好看不见
         broken = {k: t for k, t in seen.items() if now - t >= PERSIST}
         if shutil.disk_usage(app.ctx.blobs.root).free < DISK_LOW * 1e9:       # 看得准：当场就说。真满了就什么都写不进去了
             broken["disk"] = seen["disk"] = self.first.get("disk", now)

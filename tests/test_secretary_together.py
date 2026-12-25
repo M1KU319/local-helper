@@ -251,7 +251,7 @@ def test_one_name_the_model_cannot_answer_does_not_hold_up_the_rest(lh, env, mon
         lh.judge()
     assert [d["detail"]["verdict"] for d in judged(env, "蓝鲸书店")] == ["隐私"]
     assert [(d["detail"]["verdict"], d["detail"]["failed"]) for d in judged(env, "松果科技")] == [("拿不准", n) for n in (1, 2, 3)]
-    assert "本地模型不收这个请求" in judged(env, "松果科技")[0]["why"] and len([p for p in lh.local.asked(JUDGE) if bad(p)]) == names.FAILS
+    assert "本地模型没答完这个请求" in judged(env, "松果科技")[0]["why"] and len([p for p in lh.local.asked(JUDGE) if bad(p)]) == names.FAILS
     assert lh.app.model_down is None and [m["problem"] for m in proactive(env, "job_failed")] == ["job:names"]
 
 

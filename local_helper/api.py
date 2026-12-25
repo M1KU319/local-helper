@@ -184,7 +184,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     pool = make_pool(settings.dsn)
     store = blobs or BlobStore(settings.blob_dir)
     emb: Embedder | None = make_embedder(settings) if embedder is _UNSET else embedder  # type: ignore[assignment]
-    ctx = Ctx(blobs=store, embedder=emb, vision=make_vision(settings), diary=Path(settings.diary_dir))
+    ctx = Ctx(blobs=store, embedder=emb, vision=make_vision(settings), diary=Path(settings.diary_dir), sends_out=settings.sends_out)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

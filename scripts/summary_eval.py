@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量每小时总结的提示词：资料全是编的，不碰数据库。
+"""在真的本地模型（在用的那个，docs/模型接口.md）上量每小时总结的提示词：资料全是编的，不碰数据库。
 
   .venv/bin/python -m dotenv -f .env run -- .venv/bin/python scripts/summary_eval.py [--runs 3]
 
@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import statistics
 import sys
 import time
@@ -24,8 +23,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from local_helper.config import Settings  # noqa: E402
 from local_helper.projections import summary  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, make_vision  # noqa: E402
 
 UTC = timezone.utc
 
@@ -76,7 +76,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=3, help="每种问几次")
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     v.ping()
     totals = []
     for name, hour, points, memos, *absent in CASES:

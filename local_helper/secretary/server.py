@@ -15,7 +15,7 @@
 吊销、换钥匙、测试推送、马上跑一次心跳经数据库通知（local_helper_secretary）从命令行传过来；新记录的通知（local_helper_records）叫醒长轮询和提醒。
 到点的提醒：入口盯着 chat_reminders（投影器 chat），明说的（origin asked）、听出来的（heard）到点写一条主动消息、推送。
 主动（docs/秘书后台.md）：一轮里筛明说的提醒（asked.py），答完找推断的跟进（followups.py），心跳每 30 分钟（heartbeat.py）；
-判断哪些名字是隐私另有一个循环，本地模型空着就判，词典文件也由它看着（names.step）；记住的事里的名字由另一个后台任务补（fills）。
+判断哪些名字是隐私另有一个循环，有东西会发出这台 Mac、本地模型空着就判，词典文件也由它看着（names.step）；记住的事里的名字由另一个后台任务补（fills）。
 启动时：先拿一把数据库的咨询锁（同一个库只能有一个入口，拿不到就退出）；没有钥匙就生成，每天查一次换钥匙；
 上次没答完的轮次补写一版 failed（interrupted）；他点了“发”、还没答完的写上断了，不补发，卡片回到可以再点的样子（consent.restarted）；重答有了结果、还没告诉他入口就停了的，接着告诉（consent.untold）。
 启动里哪一步出错都退出（数据库还没起来也是），launchd 过 10 秒再拉起来。
@@ -63,7 +63,7 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
-from ..vision import BadAnswer, CutOff, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking, make_vision
+from ..vision import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, checklist, consent, correct, corrections, decisions, errands,
                followups, heartbeat, kept, learn, ledger, memory, memos, names, pairing, remember, retime, steps, told, uploads, when, wire)
@@ -1611,7 +1611,7 @@ class Entrance:
                 return
 
     async def judging(self) -> None:
-        """判断哪些名字是隐私（names.py）：本地模型空着就一批一批判；模型忙着、没有要判的，过一会儿再看。"""
+        """判断哪些名字是隐私（names.py）：本地模型空着就一批一批判；模型忙着、没有要判的、没有东西会发出去的，过一会儿再看。"""
         while True:
             _, wait = await asyncio.to_thread(names.step, self)
             await asyncio.sleep(wait)
@@ -1823,7 +1823,7 @@ class Entrance:
         """给他看的出错原因：哪一种错。不带异常的原文（里面可能有模型的回答、网址、堆栈）。"""
         return ("不知道在用哪个本地模型" if isinstance(e, ModelChoiceUnreadable) else "本地模型没有动静了" if isinstance(e, Silent)
                 else "本地模型连不上" if isinstance(e, ModelUnavailable) else "太长，本地模型不收" if isinstance(e, TooLong)
-                else "本地模型不收这个请求" if isinstance(e, Rejected) else "本地模型的回答断在半截" if isinstance(e, CutOff)
+                else "本地模型没答完这个请求" if isinstance(e, Interrupted) else "本地模型不收这个请求" if isinstance(e, Rejected) else "本地模型的回答断在半截" if isinstance(e, CutOff)
                 else "本地模型的回答格式不对" if isinstance(e, BadAnswer) else "数据库出错" if isinstance(e, psycopg.Error)
                 else f"程序出错（{type(e).__name__}）")
 
@@ -1833,8 +1833,8 @@ class Entrance:
         return steps.missed(self, seq, step, e)
 
     def asking(self, part: Callable[[], Any], tries: int = 1) -> Any:
-        """跑一段要问本地模型的后台活（vision.asking）。模型真的断了，抛 ModelUnavailable：整个活停下等它好；是这一个请求的错，抛 Rejected：
-        这一件记成没做成，别的接着做。"""
+        """跑一段要问本地模型的后台活（vision.asking）。模型真的断了，抛 ModelUnavailable：整个活停下等它好；是这一件的事，抛 BadAnswer（不收的、
+        没答完的是它的子类 Rejected，说明模型好着）：这一件记成没做成，别的接着做。"""
         try:
             return asking(self.ctx.vision, part, tries)
         except Rejected:

@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量：他的话里带引号、反斜杠、花括号、换行、贴进来的 JSON 或代码时，
+"""在真的本地模型（在用的那个，docs/模型接口.md）上量：他的话里带引号、反斜杠、花括号、换行、贴进来的 JSON 或代码时，
 各个提示词的回答还是不是合格的 JSON。话全是编的，不碰总账。
 
   python scripts/quote_eval.py              每个提示词 8 句（中文双引号、英文双引号、单引号、书名号、反斜杠、花括号、换行、
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -23,8 +22,9 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, sensitive  # noqa: E402
+from local_helper.config import Settings  # noqa: E402
 from local_helper.secretary import asked, correct, followups, heartbeat, learn, memory, memos, remember, when  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, Vision, make_vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
 DAY = asked.day_time(NOW)
@@ -313,7 +313,7 @@ def main() -> None:
     ap.add_argument("--only", choices=list(CASES))
     ap.add_argument("--runs", type=int, default=3)
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     v.ping()
     total = {name: run(v, name, args.runs) for name in CASES if args.only in (None, name)}
     print("合计：" + "，".join(f"{k} {n}" for k, n in total.items()))

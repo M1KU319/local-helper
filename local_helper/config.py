@@ -1,4 +1,4 @@
-"""全部配置都从环境变量读。写的是相对路径的（文件库、日记、词典、钥匙……），按项目目录算，不看是在哪个目录里跑的命令：
+"""全部配置都从环境变量读，只有用哪个本地模型不看环境变量（Settings.model_choice、model_env）。写的是相对路径的（文件库、日记、词典、钥匙……），按项目目录算，不看是在哪个目录里跑的命令：
 在别的目录里跑彻底删除、建提醒，动的是同一个文件库。"""
 
 from __future__ import annotations
@@ -30,6 +30,12 @@ PATHS: dict[str, tuple[str, str | None]] = {
 }
 
 
+def home() -> Path:
+    """主目录：.env、在用哪个型号只记在那儿。git worktree（子代理、评测在里面跑）的主目录是它从哪儿来的那一个；别的就是项目目录自己。"""
+    git = ROOT / ".git"
+    return (ROOT / git.read_text().split(":", 1)[1].strip()).resolve().parents[2] if git.is_file() else ROOT
+
+
 @dataclass(frozen=True)
 class Settings:
     dsn: str = "postgresql://local_helper:local_helper@127.0.0.1:5432/local_helper"
@@ -50,10 +56,11 @@ class Settings:
     chunk_overlap: int = 100                 # 相邻两段重叠多少个字
 
     # 本地模型：OpenAI 格式的聊天接口（/v1），Windows 上的 Basalt；看状态也在 /v1 下。没配时描述和总结整个不启动、不连网，别的投影器照常。
-    # 在用哪个型号记在 model_choice 这个文件里，由 `local-helper model use` 改（models.py）；没有这个文件时用 vision_model。见 docs/模型接口.md。
+    # 在用哪个型号记在 model_choice 这个文件里，由 `local-helper model use` 改（models.py）；没有这个文件时照 model_env 这个文件（.env）里写的 LOCAL_HELPER_VISION_MODEL。
+    # 环境变量里的 LOCAL_HELPER_VISION_MODEL 不看：终端里以前读进来的旧型号，一问就把在用的挤下去。见 docs/模型接口.md。
     vision_url: str | None = None
-    vision_model: str = ""
     model_choice: str | None = None
+    model_env: str | None = None
     vision_key: str | None = None
 
     # 语音转文字（docs/语音转文字.md）：Qwen3-ASR 的模型目录和 silero_vad.onnx 放在这里
@@ -64,6 +71,8 @@ class Settings:
     cloud_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     cloud_model: str = "gemini-4-carbon"
     cloud_key: str | None = None
+    # ./do 遇到难题问 Gemini 用的命令行（Antigravity 的 agy，docs/秘书.md）。没配就没有这个工具
+    agy: str | None = None
 
     # 秘书网关的词典（换代号时先用它），用户用 Obsidian 改；不进 git
     dictionary: str | None = None
@@ -107,12 +116,19 @@ class Settings:
     max_batch_bytes: int = 64 * 1024 * 1024
     max_blob_bytes: int = 4 * 1024 * 1024 * 1024
 
+    @property
+    def sends_out(self) -> bool:
+        """有没有一条路能把他的东西发出这台 Mac：云端的 key、agy，配了一样就算。都没配：后台不找名字、不判断名字（worker.py、secretary/names.py），
+        判出来的主要是给换代号用的，却要占着唯一的本机模型。"""
+        return bool(self.cloud_key or self.agy)
+
     @classmethod
     def from_env(cls, env: Mapping[str, str | None] = os.environ) -> "Settings":
         env = env.get
-        d = cls()
+        d, main = cls(), home()
         return cls(
-            **{f: v and str(ROOT / v) for name, (f, default) in PATHS.items() for v in [env(name) or default]},      # v 是绝对路径时就是它自己
+            **{f: v and str((main if f == "model_choice" else ROOT) / v) for name, (f, default) in PATHS.items() for v in [env(name) or default]},      # v 是绝对路径时就是它自己
+            model_env=str(main / ".env"),
             dsn=env("LOCAL_HELPER_DSN", d.dsn),
             embed_url=env("LOCAL_HELPER_EMBED_URL") or None,
             embed_key=env("LOCAL_HELPER_EMBED_KEY") or None,
@@ -125,11 +141,11 @@ class Settings:
             chunk_chars=int(env("LOCAL_HELPER_CHUNK_CHARS", str(d.chunk_chars))),
             chunk_overlap=int(env("LOCAL_HELPER_CHUNK_OVERLAP", str(d.chunk_overlap))),
             vision_url=env("LOCAL_HELPER_VISION_URL") or None,
-            vision_model=env("LOCAL_HELPER_VISION_MODEL") or d.vision_model,
             vision_key=env("LOCAL_HELPER_VISION_KEY") or None,
             cloud_url=env("LOCAL_HELPER_CLOUD_URL") or d.cloud_url,
             cloud_model=env("LOCAL_HELPER_CLOUD_MODEL") or d.cloud_model,
             cloud_key=env("LOCAL_HELPER_CLOUD_KEY") or None,
+            agy=env("LOCAL_HELPER_AGY") or None,
             stale_hours=int(env("LOCAL_HELPER_STALE_HOURS", str(d.stale_hours))),
             secretary_url=env("LOCAL_HELPER_SECRETARY_URL") or None,
             secretary_local_url=env("LOCAL_HELPER_SECRETARY_LOCAL_URL", d.secretary_local_url),

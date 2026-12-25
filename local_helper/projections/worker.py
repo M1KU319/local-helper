@@ -7,15 +7,17 @@
   1. 在用的型号一直加载着（_keep）：一开始和以后每隔 50 分钟发一个极小的请求（ping），它就不会因为空闲被卸载：秘书要随时能答（冷加载约 112 秒）。
      没加载、别的程序换成了别的型号：发一个，服务就换上它；发过了还说不是它，隔 30 秒再发，中间照样做活。
   2. 他在等回答（waited）：对话里有一轮还没有结果、./do 正在办事。一件都不开始，一轮的两次请求中间也不插进去，GIVE 秒后再看。
+     只认总账里看得到的这两样：在终端里问的看不到（`./ask` 不记总账，`local-helper ask` 在本机答的，答完才记），后台活照做，它们排在正在做的那一件后面。
   3. 挑活：能描述的段先做（describe.todo）；都做完了，做到期的小时总结，再做到期的天总结（summary.due）；再没有，扫名字
-     （name_scan.todo，一次一段）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
+     （name_scan.todo，一次一段；没有东西会发出这台 Mac 时不扫，Ctx.sends_out）。没活：30 秒后再看（MP4 到了、整点过了，活就来了）。
   4. 发请求，后台别的请求在跑也照发：一次只跑一个，排队、加载都归服务管，一直等到答完。
      扫名字例外：/v1/status 说有请求在跑、在排队就不发，5 秒后再看，不挤掉问答和判断名字。
-  一件没问成（_ask），错只算在这一件上，记下错、往下走，别的接着做：
+  一件没问成（vision.asking），错只算在这一件上，记下错、往下走，别的接着做：
      · 回答不能用（断在半截）：当场再问，一共最多问 3 次；3 次都不行才记。
      · 模型不收这一个请求（太长、格式不对，vision.Rejected）、连不上、服务报错（5xx）：先发那个极小的请求（ping）。
        它也不成，是模型断了，或者换了参数什么都不收：不算在哪一件上，照框架的做法，记进 state.error，隔 5 秒、10 秒……最多 5 分钟再试。
        它成了，模型好着：不收这一个请求的，再问也一样，马上记；别的算这一件没问成一次，当场再问，一共 3 次。
+     · 再问以前换了型号：照新的那个的上下文重新放，不把给原来那个写的发给它。
      · 截图坏了（video.Unreadable：单独解一遍，说文件不对；或者里面没有这一帧；或者文件库里就少这一个文件）：再取也一样，马上记。
   准备材料时出的别的错（没有 ffmpeg、它被杀掉、出了错而文件是好的、过了时限、文件读不到、数据库断了）不算在这一段上，照框架的做法往上抛；这一段照样等着，
   先做别的，别的都做完了再做它（later）：不知道是这台 Mac 的毛病，还是这一段总是这样，两样都不挡着别的。
@@ -27,7 +29,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Callable, TypeVar
+from typing import Callable
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -35,7 +37,7 @@ from psycopg_pool import ConnectionPool
 
 from .. import video
 from ..models import Status
-from ..vision import BadAnswer, ModelUnavailable, Rejected
+from ..vision import BadAnswer, asking
 from . import Ctx, Projector, describe, errand, error_text, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
@@ -47,8 +49,6 @@ DOING = timedelta(minutes=2)         # ./do 这么久没往总账里记一步：
 BUSY = 5.0    # 只剩扫名字、模型正忙着：隔多久再看
 KEEP_ALIVE = timedelta(minutes=50)   # 隔多久发一个保持加载的极小请求（Basalt 空闲多久卸载还不知道）
 TRIES = 3     # 一件没问成，一共最多问几次
-
-T = TypeVar("T")
 
 
 def _local(t: datetime) -> datetime:
@@ -68,7 +68,7 @@ class Worker:
         enabled = {p.name for p in REGISTRY if p.enabled(ctx)}
         self.after_describe = [n for n in describe.INDEXERS if n in enabled]
         self.after_summary = [n for n in summary.INDEXERS if n in enabled]
-        self.scan = name_scan.NameScanProjector.name in enabled
+        self.scan = name_scan.NameScanProjector.name in enabled and ctx.sends_out
         self.note: str | None = None
         self.pinged: datetime | None = None   # 上一次发保持加载的请求
         self.later: set[tuple[str, str]] = set()   # 准备材料时出了错、不怪它的那几段（来源，ext_id）：先做别的
@@ -137,23 +137,6 @@ class Worker:
             self._scan(lines)
         return 0
 
-    def _ask(self, call: Callable[[], T], what: str) -> T:
-        """为一件事调一次模型（call），没问成的当场再问，一共最多 TRIES 次（见文件开头）。还不成：抛 BadAnswer，是这一件的错。
-        抛 ModelUnavailable：极小的请求也不成，是模型的事，不算在这一件上。日志里不写模型答的字。"""
-        for i in range(1, TRIES + 1):
-            try:
-                return call()
-            except Rejected:
-                self.vision.ping()
-                raise
-            except ModelUnavailable as e:
-                self.vision.ping()
-                failed: BadAnswer = Rejected(str(e), e.answer)
-            except BadAnswer as e:
-                failed = e
-            log.warning("%s：第 %d 次没问成（%s）", what, i, type(failed).__name__)
-        raise failed
-
     # ───────────── 描述一段 ─────────────
 
     def _describe(self, seg: dict) -> bool:
@@ -173,8 +156,16 @@ class Worker:
             return False
         self.later.discard(key)
         row["image_seqs"] = job.image_seqs
+
+        def once() -> tuple[dict, dict, float]:
+            nonlocal job
+            if (now := self.vision.model) != row["model"]:               # 断了再问的时候换了型号：照它的上下文重新放
+                with self.pool.connection() as conn:
+                    row["model"], job = now, describe.build(conn, self.ctx, seg)
+            return self.vision.ask(job.content, describe.MAX_TOKENS, schema=describe.SCHEMA)
+
         try:
-            ans, usage, took = self._ask(lambda: self.vision.ask(job.content, describe.MAX_TOKENS, schema=describe.SCHEMA), f"描述 {seg['ext_id']}")
+            ans, usage, took = asking(self.vision, once, TRIES)
         except BadAnswer as e:     # 原因在 screen_descriptions.error 里，不带模型答的字（vision.ModelError）
             log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = error_text(str(e))
@@ -201,9 +192,15 @@ class Worker:
         with self.pool.connection() as conn:
             text, row = summary.request(conn, period, self.vision.model)
         prompt = summary.fitted(period, text, row["apps"], self.vision)
+
+        def once() -> tuple[dict, dict, float]:
+            nonlocal prompt
+            if (now := self.vision.model) != row["model"]:               # 断了再问的时候换了型号：照它的上下文重新放
+                row["model"], prompt = now, summary.fitted(period, text, row["apps"], self.vision)
+            return self.vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS, schema=summary.SCHEMA[period.level])
+
         try:
-            ans, usage, took = self._ask(lambda: self.vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS,
-                                                                 schema=summary.SCHEMA[period.level]), f"总结 {period.label}")
+            ans, usage, took = asking(self.vision, once, TRIES)
         except BadAnswer as e:
             log.warning("总结 %s 失败：%s", period.label, type(e).__name__)
             row["error"] = error_text(str(e))
@@ -223,7 +220,7 @@ class Worker:
     # ───────────── 扫一段字里的名字 ─────────────
 
     def _scan(self, lines: list[dict]) -> None:
-        """一次请求：这几行里的名字（name_scan.py），记下来；没问成（_ask），记下原因。日志里不写字和名字。"""
+        """一次请求：这几行里的名字（name_scan.py），记下来；没问成（vision.asking），记下原因。日志里不写字和名字。"""
         from ..gateway import SCAN_SCHEMA
 
         def once() -> tuple[list[list[dict]], dict, float]:
@@ -231,7 +228,7 @@ class Worker:
             return name_scan.found(lines, ans), usage, took
 
         try:
-            names, usage, took = self._ask(once, f"扫名字 {len(lines)} 行")
+            names, usage, took = asking(self.vision, once, TRIES)
         except BadAnswer as e:     # 只记类型：原话里有这一批每一行的字，记在哪一行上，别的行删了都还留着
             log.warning("扫名字 %d 行失败：%s", len(lines), type(e).__name__)
             with self.pool.connection() as conn:

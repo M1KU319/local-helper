@@ -292,7 +292,7 @@ SCRIPTS = [["leak_eval.py", "--only", "c01"], ["inject_eval.py", "--part", "A", 
 
 def test_every_script_that_writes_stops_before_it_does(kept, tmp_path):
     """scripts/ 里会写库的，在没有标记的库上：没写、没清就退出。带 -O：assert 不算数。"""
-    nowhere = {f"LOCAL_HELPER_{k}": "http://127.0.0.1:9/v1" for k in ("VISION_URL", "EMBED_URL")} | {"LOCAL_HELPER_VISION_MODEL": "编的"}
+    nowhere = {f"LOCAL_HELPER_{k}": "http://127.0.0.1:9/v1" for k in ("VISION_URL", "EMBED_URL")}
     with unmarked():
         running = [(cmd, subprocess.Popen([sys.executable, "-O", f"scripts/{cmd[0]}", *cmd[1:]], cwd=ROOT, stdout=subprocess.PIPE,
                                           stderr=subprocess.STDOUT, text=True,

@@ -13,19 +13,17 @@
   "tools": {"toolSearch": {"enabled": false}},
   "permissions": {
     "allow": ["mcp__errand", "mcp__local-helper"],
-    "deny": ["Bash", "Edit", "zoom_image", "list_directory", "WebFetch", "Agent", "Skill", "ask_user_question", "artifact", "record_artifact", "report_findings", "cron_create",
+    "deny": ["Bash", "Edit", "Read", "WebFetch", "Agent", "Skill", "ask_user_question", "artifact", "record_artifact", "report_findings", "cron_create",
              "cron_delete", "cron_list", "loop_wakeup", "display_image", "enter_plan_mode", "exit_plan_mode", "enter_worktree", "exit_worktree", "get_goal",
-             "propose_goal", "update_goal", "list_agents", "send_message", "task_stop", "read_mcp_resource", "prune_tool_result", "manage_memory", "search_memory"]
+             "propose_goal", "update_goal", "list_agents", "send_message", "task_stop", "read_mcp_resource", "prune_tool_result"]
   },
-  "ui": {"statusLine": {"type": "command", "command": "tail -1 \"$ERRAND_RUN/noted.txt\" 2>/dev/null", "refreshInterval": 1}},
+  "ui": {"statusLine": {"type": "command", "command": "sed -n '$s/^/记下了：/p' \"$ERRAND_RUN/noted.txt\" 2>/dev/null", "refreshInterval": 1}},
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 60, "onFailure": "block"}]}],
-    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 60, "onFailure": "block"}]}],
-    "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 60, "onFailure": "block"}]}],
-    "PostToolUseFailure": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
-    "PostToolBatch": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
-    "PermissionRequest": [{"matcher": "read_file|grep_search|glob", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 55}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
+    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
+    "PostToolUse": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
+    "PostToolUseFailure": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 900}]}],
     "SessionEnd": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}]
   }
 }

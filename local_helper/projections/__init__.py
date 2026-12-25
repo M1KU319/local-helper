@@ -85,6 +85,7 @@ class Ctx:
     errands: Path | None = None     # 办的事每一次的文件夹放在这里（data/errand），删掉的由 erase.py 的后台活接着删
     models: Path | None = None      # 语音转文字的模型目录（data/models），只有 voice_transcripts 的后台活用，见 projections/voice.py
     dictionary: Path | None = None  # 词典（docs/词典.md）：voice_transcripts 的后台活认备忘里听着像名字的地方，见 homophones.py
+    sends_out: bool = False         # 有没有东西会发出这台 Mac（Settings.sends_out）。没有：后台不找名字（name_scan.py）
     screenpipe: httpx.Client | None = None    # Screenpipe 的本机接口：删除的后台活叫它把那边还没删的删掉（erase.drop_ranges）
 
     def get_blob(self, sha256: str) -> bytes:
@@ -163,6 +164,10 @@ class Projector:
 
     def progress(self, conn: Connection) -> dict | None:
         """/v1/status 里另外显示的进度（有后台活的投影器用）。"""
+        return None
+
+    def waits(self, ctx: Ctx) -> str | None:
+        """后台活照现在的配置先不做：为什么，写进 /v1/status。照常做的是 None。"""
         return None
 
     def erased(self) -> None:
