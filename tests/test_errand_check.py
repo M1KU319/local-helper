@@ -285,7 +285,7 @@ def test_done_needs_evidence_for_every_requirement(run: Run) -> None:
                                                           [{"step": 3, "obs": "o3", "quote": "2027-03-01"}], [{"step": 4, "obs": "o4", "quote": "上海"}]]
     assert v["judge"] == {"model": "编的本机模型", "prompt": "judge-4", "tries": 1, "errors": []} and v["requirements"][2]["reason"] == "o5 上有确认的字，本机模型也说成了，编号 VN20270301A"
     [n] = [r["payload"] for r in got("errand.needs")]
-    assert (n["form"], n["form_said"], n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, "帮我", True, [], [{"text": x, "said": 1} for x in NEEDS], 1, "needs-8", None)
+    assert (n["form"], n["form_said"], n["submit"], n["no_submit"], n["needs"], n["said"], n["prompt"], n["error"]) == (True, "帮我", True, [], [{"text": x, "said": 1} for x in NEEDS], 1, "needs-9", None)
     asked = [(p, sorted(f["json_schema"]["schema"]["properties"])) for p, f in zip(Model.prompts, Model.formats) if any(x in p for x in (SPLIT, REPORT, THE_ONE, ASK, CLAIMS))]          # 别的是关卡问的
     assert [f for _, f in asked] == [["form", "form_said", "needs", "submit", "submit_said"], ["about", "left", "quote", "todo"], ["asked", "did", "thing"], ["requirements"], ["claims"]]     # 带 Schema 问
 

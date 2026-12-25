@@ -824,4 +824,5 @@ def test_what_he_asked_to_have_noted_and_was_not_is_told(lh, monkeypatch):
     folder.mkdir(parents=True)
     run = Run(folder, SAID)
     read_all(lh)
+    lh.wait(lambda: (run.d / "noted.txt").exists())                                                # 先记进总账，再写这一行
     assert (run.d / "noted.txt").read_text() == "没记：你让记一下「钥匙」，没说清记什么，没记。\n没记：你还让记一下「周三 交水费」，没单独记：你同时在说记着的一条不对。\n"

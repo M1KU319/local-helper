@@ -994,12 +994,12 @@ PART = re.compile(r"不[含带包]|除|去掉|前\s?\S{0,2}位|校验|\b(?:witho
 
 
 def cut_off(value: str, text: str, asks_: str) -> bool:
-    """值是这一处里哪个号码开头、结尾连着的一截：后六位，不带开头的 0、国家区号、前面的字母。只少了一两位数字的是抄漏了，除非这一格写着不要哪一截。"""
+    """值是这一处里哪个号码开头、结尾连着的一截：后六位，不带开头的 0、国家区号、前面的字母。只少了一两位数字的、少了后面几位的是抄漏了，除非这一格写着只要哪一截。"""
     v, line = tight(value), evenly(text)
     for x in codes(text) if len(v) > 3 else []:
         if len(x) > len(v) and x.endswith(v) and (len(left_ := x[:-len(v)]) > 2 or not re.search("[1-9]", left_) or f"+{left_}" in line or PART.search(asks_)):
             return True
-        if len(x) > len(v) and x.startswith(v) and (len(x) - len(v) > 2 or PART.search(asks_)):
+        if len(x) > len(v) and x.startswith(v) and PART.search(asks_):
             return True
     return False
 
