@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import segno
 
-from .. import auth
+from .. import auth, erase
 from ..blobstore import BlobStore
 from ..config import Settings
 from ..db import make_pool
@@ -121,8 +121,7 @@ def parse_in(text: str) -> timedelta:
 
 def parse_at(text: str, z: ZoneInfo) -> datetime:
     """2026-12-10T09:00：z 的当地时刻。自己写了偏移的（…T09:00+08:00、…Z）是那一刻，换成 z 的钟。"""
-    at = datetime.fromisoformat(text)
-    return at.astimezone(z) if at.tzinfo else at.replace(tzinfo=z)
+    return erase.local_time(text, z).astimezone(z)
 
 
 def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str | None = None, tz: str | None = None,

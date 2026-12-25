@@ -47,7 +47,11 @@ _UNIT = {"分钟": timedelta(minutes=1), "小时": timedelta(hours=1), "天": ti
 
 
 class ChecklistError(ValueError):
-    """检查清单里有认不出的行，或者写错了地方的行。"""
+    """检查清单里有认不出的行，或者写错了地方的行：第 line 行。这句话里可能抄着他写的字，记到删不掉的地方只写第几行。"""
+
+    def __init__(self, line: int, why: str):
+        super().__init__(f"第 {line} 行{why}")
+        self.line = line
 
 
 @dataclass
@@ -74,14 +78,14 @@ def load(path: Path) -> list[Item]:
             continue
         if not inside:
             if s not in _ABOVE:
-                raise ChecklistError(f"第 {n} 行写在「## 清单」上面，我不看，要看的写到下面去")
+                raise ChecklistError(n, "写在「## 清单」上面，我不看，要看的写到下面去")
             continue
         m = _ITEM.fullmatch(s)
         if not m:
-            raise ChecklistError(f"第 {n} 行「{s[:20]}」看不懂，要写成「- 每 2 小时：要看什么」")
+            raise ChecklistError(n, f"「{s[:20]}」看不懂，要写成「- 每 2 小时：要看什么」")
         every = _UNIT[m[2]] * int(m[1] or 1)
         if every < timedelta(minutes=30):
-            raise ChecklistError(f"第 {n} 行「{s[:20]}」太勤了，最短每 30 分钟看一次")
+            raise ChecklistError(n, f"「{s[:20]}」太勤了，最短每 30 分钟看一次")
         what = m[3].strip()
         items.append(Item(hashlib.sha256(when.flat(what).encode()).hexdigest()[:16], what, every,
                           f"每 {m[1]} {m[2]}" if m[1] else f"每{m[2]}"))

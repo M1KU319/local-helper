@@ -929,7 +929,7 @@ def test_erasing_the_conversation_that_changed_or_built_a_reminder(lh, env):
         c.correction(k2["correction_id"], status="undone")
     assert e.value.status == 410
     rep = run(env, lh, erase.Scope(conversation=a))
-    assert rep["scrubbed"] == [f"{b1}/1"] and "要连它们一起删：删那个对话" in erase.text(rep)
+    assert rep["scrubbed"] == [f"{b1}/1"] and "要连它们一起删：加 --turns" in erase.text(rep)
     assert corrs(env) == [] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     assert holding(env, "买鸡蛋") == {} and turn(env, b1, 1)["local_note"] is None
     assert turn(env, b1, 1)["question"] == "鸡蛋那条改成买牛奶"                       # 他自己说的话跟着那一轮走

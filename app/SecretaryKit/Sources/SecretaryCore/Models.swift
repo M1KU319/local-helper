@@ -60,11 +60,13 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     /// 它第一次写下的位置：同一条改写了（重新答了、擦掉了几个字、毛病好了），`seq` 变大，这个不变。排在哪照它。
     /// 和 `seq` 一样，Mac 还没收下的没有。
     public var place: Int?
+    /// 只在本机：你写这一句时这台设备的时区（IANA 名字），重发也带它。Mac 收下以后的没有。
+    var tz: String?
     /// 只在本机：`text` 是从哪一个 `seq` 起是这几个字的（`Cache.merge` 记）。没有就是从这一版（`seq`）起。
     var textSeq: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, role, proactive, text, turn, reason, memo, place
+        case id, seq, role, proactive, text, turn, reason, memo, place, tz
         case textSeq = "text_seq"
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
@@ -1314,7 +1316,7 @@ public struct SendRequest: Codable, Sendable, Hashable {
     public var conversationID: String
     public var messageID: String
     public var text: String
-    /// 这台设备现在的时区（IANA 名字）：后台靠它换算“明天 9 点”这类说法。
+    /// 他写这一句时这台设备的时区（IANA 名字），重发的也是那时的：后台靠它换算“明天 9 点”这类说法。
     public var tz: String?
     /// 他第一次按下发送的时刻（毫秒），重发的也是那个时刻：昨晚没送到、今天重发的“明天”，说的是今天。
     /// 这里是这台设备的钟；送出去之前客户端按存着的时差折成 Mac 的时间。

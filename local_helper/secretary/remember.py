@@ -1472,13 +1472,12 @@ class Hear:
             self.screen.thread.join()
         with self.app.pool.connection() as conn:
             h, f = (h and h["payload"] for h in (ledger.head(conn, k, self.audit) for k in (AUDIT_ASKED, AUDIT_CORRECT)))
-            p = h or {"found": [], "made": [], "same": [], "unclear": [], "again": []}
+            p = h or {"found": [], "made": [], "asked_again": [], "unclear": [], "again": []}
             said = {when.flat(x["what"]): _once([x[k] for k in ("repeat", "when", "until")]) for x in p["found"] or []}          # 他这次说的
             moved = [c["when"] for c in f and f["found"] or [] if c["action"] == "retime" and c["when"]]
             fixed = {c["payload"]["target"]["id"]: c["payload"] for x in f and f["made"] or [] if (c := ledger.head(conn, CORRECTION, x["id"])) is not None}
             out = []
-            for rid in dict.fromkeys([*(x["reminder_id"] for x in p["made"]), *p["same"], *(x["reminder_id"] for x in again.built(conn, self.conv, p["again"])),
-                                      *self.fix.touched]):
+            for rid in dict.fromkeys([*(x["reminder_id"] for x in [*p["made"], *p["asked_again"], *again.built(conn, self.conv, p["again"])]), *self.fix.touched]):
                 if (r := ledger.head(conn, REMINDER, rid)) is None:              # 这一会儿刚彻底删了
                     continue
                 r, change = r["payload"], fixed.get(rid)

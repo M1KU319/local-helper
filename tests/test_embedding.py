@@ -343,6 +343,47 @@ def test_a_service_that_fails_on_everything_is_down_not_the_texts(env, status):
     assert with_vectors(env) == "a:0,b:0" and vectors_status(env)["last_error"] is None and errors(env) == []
 
 
+def test_what_was_worked_out_is_kept_when_the_service_drops(env):
+    """问到一半断了（一次）：前面几批算好的留着，下一次只问还差的。"""
+    env.ctx.embedder, calls = served()
+    env.ctx.embedder._native_dim, env.ctx.embedder.batch = 64, 4
+    real, seen = env.ctx.embedder._raw_embed, []
+
+    def third_fails(texts):
+        seen.append(texts)
+        if len(seen) == 3:
+            raise EmbedderError("断了")
+        return real(texts)
+    env.ctx.embedder._raw_embed = third_fails
+    env.w.upload([note(f"n{i:02d}", f"笔记 {i}") for i in range(20)])
+    env.project()
+    assert vectors_status(env)["last_error"] == "断了" and env.scalar("SELECT count(*) FROM chunks") == 0
+    env.project()
+    assert env.scalar("SELECT count(embedding) FROM chunks") == 20 and errors(env) == []
+    asked = [t for c in calls for t in c]
+    assert len(asked) == 20 and len(set(asked)) == 20                   # 头两批没有再算
+
+
+@pytest.mark.parametrize("slow", ["一批", "一段"])
+def test_a_request_that_never_ends_in_time_is_split(env, slow):
+    """每次都超时：一批太多，对半分开就算得完；有一段它怎么也算不完，只有那一段没有向量。别的都进得去，后面的照样往下走。"""
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        texts = json.loads(request.content)["input"]
+        calls.append(len(texts))
+        if len(texts) > 4 if slow == "一批" else any("笔记 7" in t for t in texts):
+            raise httpx.ReadTimeout("慢", request=request)
+        return httpx.Response(200, json={"data": [{"index": i, "embedding": fake_vector(t, 64)} for i, t in enumerate(texts)]})
+    env.ctx.embedder = OpenAICompatEmbedder("http://127.0.0.1:11434/v1", "m", batch=8, transport=httpx.MockTransport(handle))
+    env.w.upload([note(f"n{i:02d}", f"笔记 {i:02d}".replace("07", "7")) for i in range(16)])
+    env.project()
+    st = vectors_status(env)
+    assert (st["lag"], st["last_error"]) == (0, None)
+    assert env.scalar("SELECT count(embedding) FROM chunks") == (16 if slow == "一批" else 15)
+    assert [e[0] for e in errors(env)] == ([] if slow == "一批" else [8])
+
+
 @pytest.mark.parametrize("how", [{"unsure": True}, {"per_input": True}])
 def test_one_failure_of_the_service_is_not_the_texts(env, how):
     """服务刚好没了一下（一次），马上又好了：再送一次，不算在这段字上。"""

@@ -171,7 +171,7 @@ class VectorProjector(Projector):
 
     def fetch(self, ctx: Ctx, lacking: dict) -> None:
         assert ctx.embedder is not None
-        try:
+        try:                         # 半路断了，问来的留在 _got 里，下一次只问还差的
             for s, v in zip(lacking, ctx.embedder.embed_each(list(lacking.values()))):
                 self._got[ctx.embedder.space, s] = v if isinstance(v, EmbedderError) else vector_literal(v)
         except EmbedderError as err:

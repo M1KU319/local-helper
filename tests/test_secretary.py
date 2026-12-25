@@ -33,7 +33,7 @@ from local_helper import auth
 from local_helper.cloud import Cloud
 from local_helper.config import Settings
 from local_helper.projections import Ctx
-from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, pairing, wire
+from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, pairing, server, wire
 from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
@@ -277,7 +277,7 @@ class Lh:
                             apns=Apns(TEAM, TOPIC, {"sandbox": (KEY_ID, str(tmp_path / "AuthKey_TEST.p8"))},
                                       transport=httpx.MockTransport(self.apns.handle)),
                             clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
-                            beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
+                            beat=1e9, working=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
         for name in ("screen_memos", "read_errands", "hear_typed"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
             setattr(self.app, name, one_at_a_time(getattr(self.app, name)))
         self.now: datetime | None = None
@@ -773,6 +773,99 @@ def test_disconnect_events_and_resend(lh):
     replay = follow(c.events(conv, 1, after=3))
     assert [(e["n"], e["type"]) for e in replay["events"]] == [(0, "accepted"), (1, "done")]
     assert replay["text"] == "前半段，后半段。"
+
+
+def cut_off(c, *said) -> None:
+    """发一句，收到第一段就断线（关得好好的）。"""
+    stream = c.send(*said)
+    for ev in stream:
+        if ev["type"] == "delta":
+            break
+    stream.close()
+
+
+def test_a_turn_that_fails_after_he_left_is_told(lh, env):
+    """他问完就锁了手机，这一轮没答完：推一句写死的，不抄他的字、不经过本机模型；他自己点了停止的不推。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["半句", gate, httpx.ReadError("编的：云端断了")])
+    cut_off(c, conv, uid(), "明早九点叫我给酒店打电话")
+    lh.local.down = True                                            # 连本机模型也用不了
+    gate.set()
+    push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])
+    assert (push["type"], push["conversation_id"], push["message_id"], push["body"]) == ("answer", conv, f"{conv}/1", server.UNANSWERED)
+    lh.local.down = False
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["半句", gate, "后半句"])
+    cut_off(c, conv, uid(), "讲个故事")
+    c.cancel(conv, 1)
+    gate.set()
+    lh.wait(lambda: not lh.app.running)
+    time.sleep(0.5)
+    assert len(lh.apns.got) == 1
+
+
+@pytest.mark.parametrize("back", [True, False])
+def test_a_turn_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, back):
+    """答到一半入口重启：App 回来同步到了的不推，没回来的推。"""
+    monkeypatch.setattr(server, "HEARD", 1.0)
+    c = lh.client()
+    c.push_token("ab" * 32)
+    conv = uid()
+    lh.app._accept(c.device_id, conv, uid(), "明早九点叫我给酒店打电话", "Europe/London", None)      # 写下了，还没答
+    lh.stop()
+    again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
+    c.url = again.url
+    try:
+        if back:
+            c.sync(c.sync("0")["cursor"])
+            time.sleep(1.5)
+            assert again.apns.got == []
+        else:
+            assert c.open_push(again.wait(lambda: again.apns.got)[0]["body"])["body"] == server.UNANSWERED
+    finally:
+        again.stop()
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_an_open_connection_does_not_prove_he_got_it(lh, monkeypatch, alive):
+    """手机没信号，连接断了入口看不出来：过一会儿没再来同步，就推。连着的 App 会带着更大的游标再来：不推。"""
+    monkeypatch.setattr(server, "HEARD", 1.0)
+    c = lh.client()
+    c.push_token("ab" * 32)
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["慢", gate, "的回答"])
+    hanging = c.send(conv, uid(), "讲个故事")                          # 一直没关，也没人收
+    next(hanging)
+    again = c.events(conv, 1)                                        # 换了网又接着收，锁屏时关得好好的
+    next(again)
+    again.close()
+    c.sync("0")
+    gate.set()
+    if alive:
+        got = lh.wait(lambda: [i for i in c.sync("0")["items"] if i.get("message", {}).get("id") == f"{conv}/1"])
+        assert got
+        c.sync(c.sync("0")["cursor"])
+        time.sleep(1.5)
+        assert lh.apns.got == []
+    else:
+        assert c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])["body"] == "慢的回答"
+    hanging.close()
+
+
+def test_a_body_that_never_ends_is_cut_when_the_window_ends(env, tmp_path):
+    """有配对码的那几分钟，谁都能用 keyid="pair" 占着一条连接慢慢发正文：到时间窗的头就断。"""
+    lh = Lh(env, tmp_path, clock=lambda: time.time() + server.WINDOW - 1)      # 头来的时候只差 1 秒就过了
+    try:
+        c = lh.client(pair=False)
+        body, headers, _, _ = c.seal("POST", "/v1/pair", {}, keyid="pair")
+        t0 = time.monotonic()
+        assert raw_http(lh, {**headers, "content-length": str(len(body))}, body[:100]).startswith(b"HTTP/1.1 408")
+        assert time.monotonic() - t0 < 5
+        lh.wait(lambda: not lh.app.listeners["pair"])
+    finally:
+        lh.stop()
 
 
 def test_turn_running_and_cancel(lh):
