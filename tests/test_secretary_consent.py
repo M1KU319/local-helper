@@ -24,7 +24,7 @@ from test_secretary_proactive import proactive
 
 from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
-from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, steps
+from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, server, steps
 from local_helper.secretary.client import ApiError, follow
 
 mine = private({"降压药": "健康", "工资": "钱", "签证": "身份和居留"})              # 假模型认私事：哪一段里有这几个词，就是他本人的那一类
@@ -899,7 +899,7 @@ def answered_by_cloud(lh, c, conv: str, turn: int, lid: str, how: str, cloud: li
     lh.wait(lambda: head(lh.env, conv, turn)["answered_by"] == "cloud")
 
 
-def test_answered_here_first_then_once(lh, env):
+def test_answered_here_first_then_once(lh, env, monkeypatch):
     """没定过：这一轮只在本机答，云端没碰；答完来一张卡片（不推送），“为什么”和“答的过程”里写着认出了什么。
     点“这次发”：发给云端重答，这一轮的回答换成云端的，授权不动；再点一样的不再发，点别的不行。又说到同一类：还问。"""
     c = lh.client()
@@ -917,7 +917,9 @@ def test_answered_here_first_then_once(lh, env):
     assert m["conversation_id"] == conv and lh.apns.got == []
     ln = card(lh)
     assert (ln["point"], ln["topics"], ln["status"], ln["turn"], ln["message_id"]) == ("cloud", ["health"], "asked", 1, m["message_id"])
-    (learn,) = [i["learn"] for i in c.sync("0")["items"] if i["type"] == "learn"]
+    page = c.sync("0")
+    c.sync(page["cursor"])                                                            # App 连着，本机的回答他看到了：不推
+    (learn,) = [i["learn"] for i in page["items"] if i["type"] == "learn"]
     assert (learn["about"], learn["status"], learn["line"], learn["habit_id"]) == ("cloud", "asked", "健康", None)
     (why,) = c.decisions(message_id=m["message_id"])["decisions"]
     assert (why["chose"], why["basis"]) == ("这一轮只在本机答，先问你〈健康〉发不发", "self")
@@ -930,6 +932,7 @@ def test_answered_here_first_then_once(lh, env):
             c.learn(ln["learn_id"], **wrong)
         assert (err.value.status, err.value.body["error"]) == (400, "bad_request"), wrong
     assert learns(env)[0]["status"] == "asked"
+    monkeypatch.setattr(server, "HEARD", 1.0)
     answered_by_cloud(lh, c, conv, 1, ln["learn_id"], "once", ["吃到", "下周三。"])
     push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])                     # 他点完可能就走了：答好了推一次
     assert (push["type"], push["conversation_id"], push["message_id"], push["body"]) == ("answer", conv, f"{conv}/1", "吃到下周三。")

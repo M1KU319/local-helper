@@ -1048,33 +1048,34 @@ def answer(app, lid: str, how: str, seen: str, device_id: str) -> dict:
         r = questions(conn, lid)[0]
     app.catch_up()
     if how != NEVER:
-        app.resend(conv, turn, {"by": how, "learn_id": lid, "topics": q["topics"], "seq": r["seq"]})
+        app.resend(conv, turn, {"by": how, "learn_id": lid, "topics": q["topics"], "seq": r["seq"]}, device_id)
     return ledger.learn_obj(r)
 
 
 # ───────────── 没发成 ─────────────
 
-def reopen(app, conn: Connection, lid: str) -> None:
+def reopen(app, conn: Connection, lid: str) -> bool:
     """点了发、没发成（调用方在事务里、拿着收件的锁）：卡片回到可以点的样子，写明上次没做成。因为里面还有没开着的
     别的类才没发的：卡片把那几类也写上一起问，他再点就是连它们一起点的。用到的东西彻底删了、再点也不会发的（gone）：只写明为什么。
-    这一轮已经有云端的回答、卡片已经删了：不动。"""
+    这一轮已经有云端的回答、卡片已经删了：不动。返回能不能再点。"""
     rows = questions(conn, lid)
     if not rows or rows[0]["payload"]["status"] not in (ONCE, ALWAYS):
-        return
+        return False
     q = rows[0]["payload"]
     p, t = ledger.turn_head(conn, q["conversation_id"], q["turn"])["payload"], ledger.now_ms()
     if p["answered_by"] == "cloud":
-        return
+        return False
     resent = p.get("resent") or {}
     if resent.get("state") == "gone":
         if card := _card(conn, q, f"\n没有重答：{resent['why']}。", t):
             ledger.append(conn, app.ctx.blobs, SERVER, card, app.s.max_batch_bytes)
-        return
+        return False
     back = resent.get("back", [])
     q = {**q, "topics": [k for k in TOPICS if k in q["topics"] or k in back]}
     note = f"\n上次点了“{decisions.CLOUD_ANSWERS[q['status']]}”，没做成：{lost(p.get('resent'))}。这一轮现在是本机的回答，要发再点一次。"
     ledger.append(conn, app.ctx.blobs, SERVER, [*_card(conn, q, note, t), ledger.record(LEARN, lid, {
         **q, "status": "asked", "answered": None, "line": "、".join(TOPICS[k] for k in q["topics"])}, t)], app.s.max_batch_bytes)
+    return True
 
 
 def lost(resent: dict | None) -> str:
@@ -1093,10 +1094,10 @@ def lost(resent: dict | None) -> str:
     return "还没答完后台就重启了" if state == "interrupted" else "出错了，没发出去"
 
 
-def restarted(app, conn: Connection) -> int:
+def restarted(app, conn: Connection) -> list[tuple[str, str, int, str]]:
     """入口启动时（recover，调用方在事务里、拿着收件的锁）：上次点了发、没答完的，那一轮记成 interrupted，卡片回到可以点的样子。什么都不发。
     两样都看：写着 sending 的每一轮（卡片可能单独删了）；点过了、连 sending 都没写成的卡片（那一轮的最后一版比点的那一下早）。
-    返回断在半路的有几轮。"""
+    返回哪几张卡片回到了可以点的样子（点的设备，对话，第几轮，卡片）。"""
     def cut(h: dict, resent: dict) -> None:
         p = {**h["payload"], "resent": {**resent, "state": "interrupted"}}
         ledger.append(conn, app.ctx.blobs, GATEWAY, [ledger.record(TURN, h["ext_id"], p, ledger.ms(h["t_event"]), source=GW_SOURCE)],
@@ -1107,7 +1108,7 @@ def restarted(app, conn: Connection) -> int:
         (GW_SOURCE, TURN, GATEWAY)).fetchall()
     for h in halfway:
         cut(h, h["payload"]["resent"])
-    n = len(halfway)
+    again = []
     for r in questions(conn):
         q = r["payload"]
         if q["status"] not in (ONCE, ALWAYS):
@@ -1117,6 +1118,6 @@ def restarted(app, conn: Connection) -> int:
             continue
         if h["seq"] < r["seq"]:
             cut(h, {"by": q["status"], "learn_id": r["ext_id"]})
-            n += 1
-        reopen(app, conn, r["ext_id"])
-    return n
+        if reopen(app, conn, r["ext_id"]):
+            again.append((q["answered"]["device_id"], q["conversation_id"], q["turn"], r["ext_id"]))
+    return again

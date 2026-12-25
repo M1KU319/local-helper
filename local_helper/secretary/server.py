@@ -118,6 +118,7 @@ LEFT_WAIT = 60.0       # 补的时候本地模型连不上，过几秒再来
 HEARD = 10.0           # 一轮有了结果，发起的设备还连着：等它这么久，看它收到了没有
 LATE = 5 * 60_000      # 到点的提醒晚了这么久才发出来（入口停过、数据库断过）：写上原定的时刻
 UNANSWERED = "你刚说的那句没答完，要办的可能也没办。打开看看，再说一遍。"      # 没答完时推送的那一句
+NOT_RESENT = "你点了发的那一轮没重答成，现在还是本机的回答。打开看看。"          # 他点了发、没重答成时推送的那一句
 MAX_REASON = 200
 ONE_LINE = f"line 是一行，最多 {memory.MAX_LINE} 字"
 _UNSET = object()
@@ -432,8 +433,8 @@ class Entrance:
         self.pair_socket = await pairing.listen(self.pool, s, self.keys)
         self.listen_thread = threading.Thread(target=self.listen, name="secretary-listen", daemon=True)
         self.listen_thread.start()
-        for asked in cut:
-            self.spawn(self._unheard(*asked, None))
+        for device_id, conv, turn, card in cut:
+            self.spawn(self._unheard(device_id, conv, turn, None, card))
         for r in rung:
             p = r["p"]
             self.spawn(self.pusher.send("proactive", p["conversation_id"], p["message_id"], "提醒", p["summary"],
@@ -1044,22 +1045,25 @@ class Entrance:
         else:
             self.announce(run.conversation, run.turn, answer)
 
-    async def _unheard(self, device_id: str, conv: str, turn: int, answer: str | None) -> None:
+    async def _unheard(self, device_id: str, conv: str, turn: int, answer: str | None, card: str | None = None) -> None:
         """这一轮有了结果，发起的设备像是还连着（或者入口刚起来，它正要接着来）。不一定：手机没信号、换了网，连接断了这边看不出来。
-        App 连着就一直在同步，取到这一轮的结果会带着更大的游标再来（do_sync）：过一会儿还没来，就是没收到，推。"""
+        App 连着就一直在同步，取到这一轮的结果会带着更大的游标再来（do_sync）：过一会儿还没来，就是没收到，推。
+        等以前就看好这个结果是总账里的第几条：他看到了、马上又点了“发”，这一轮有了更新的一版，不等于这个结果他没看到。
+        card：他在那台设备上点了哪张卡片的“发”，这是重答的结果。没成的写在卡片上，卡片也要取到。"""
+        result = await asyncio.to_thread(self._turn_seq, conv, turn, card)
         await asyncio.sleep(HEARD)
-        if self.synced.get(device_id, 0) < await asyncio.to_thread(self._turn_seq, conv, turn):
-            self.announce(conv, turn, answer)
+        if self.synced.get(device_id, 0) < result:
+            self.announce(conv, turn, answer, NOT_RESENT if card else UNANSWERED)
 
-    def _turn_seq(self, conv: str, turn: int) -> int:
-        """这一轮现在的那一版在总账里的编号；彻底删了的是 0。"""
+    def _turn_seq(self, conv: str, turn: int, card: str | None) -> int:
+        """这一轮（和问它的那张卡片）现在的那一版在总账里的编号；这一轮彻底删了的是 0。"""
         with self.pool.connection() as conn:
-            h = ledger.turn_head(conn, conv, turn)
-        return h["seq"] if h else 0
+            h, q = ledger.turn_head(conn, conv, turn), card and ledger.head(conn, LEARN, card)
+        return max(h["seq"], q["seq"] if q else 0) if h else 0
 
-    def announce(self, conv: str, turn: int, answer: str | None) -> None:
-        """事件循环里：这一轮有结果了，推给 iPhone。answer 是 None：没答完，只说没答完（写死的一句）。"""
-        self.spawn(self.pusher.send("answer", conv, f"{conv}/{turn}", "秘书", answer or UNANSWERED, fixed=answer is None))
+    def announce(self, conv: str, turn: int, answer: str | None, without: str = UNANSWERED) -> None:
+        """事件循环里：这一轮有结果了，推给 iPhone。answer 是 None：没答成，只说没答成（without，写死的一句）。"""
+        self.spawn(self.pusher.send("answer", conv, f"{conv}/{turn}", "秘书", answer or without, fixed=answer is None))
 
     async def stream(self, caller: Caller, reply: Reply, key: tuple[str, int], after: int, receive) -> None:
         """流式回答：先回放 after 之后的，这一轮还在跑就接着推新的。不在内存里了：只回 accepted 和结尾。"""
@@ -1736,9 +1740,9 @@ class Entrance:
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 
-    def failed(self, key: str, text: str, *, since: int | None, seen: set[consent.Source], anytime: bool = False) -> bool:
+    def failed(self, key: str, text: str, *, since: int | None, seen: set[consent.Source], anytime: bool = False, push: bool = True) -> bool:
         """出了一次事（后台任务出错、有记录没处理成、推送被拒）：在“秘书”对话里说一句（job_failed，不占名额）。同一个问题（key）
-        一个本地日只说一次。返回这次说没说。看得出好没好的毛病（本地模型用不了……）归 outages.py。since 见 write、seen 和 anytime 见 say：
+        一个本地日只说一次。返回这次说没说。看得出好没好的毛病（本地模型用不了……）归 outages.py。since 见 write，seen、anytime、push 见 say：
         text 里有从总账读来的字的给，没有的写 None、空的。"""
         now = self.now()
         with self.fail_lock:
@@ -1748,32 +1752,31 @@ class Entrance:
                                 " AND t_event >= %s"
                                 " LIMIT 1", (SOURCE, PROACTIVE, SERVER, key, heartbeat.day_start(now))).fetchone():
                     return False
-            self.say(INBOX, "job_failed", text, re.split(r"[，。]", text, maxsplit=1)[0][:60], since=since, seen=seen, extra={"problem": key}, anytime=anytime)
+            self.say(INBOX, "job_failed", text, re.split(r"[，。]", text, maxsplit=1)[0][:60], since=since, seen=seen, extra={"problem": key}, anytime=anytime, push=push)
             return True
 
-    def resend(self, conv: str, turn: int, why: dict) -> None:
-        """先只在本机答的一轮，他点了发（consent.answer）：后台线程里发给云端重答（gateway.resend）。这一轮已经在重答：不再起一个。
-        答好了推给 iPhone，和答完一轮一样。没发成：卡片回到可以再点的样子（consent.reopen），出错的另告诉他。"""
+    def resend(self, conv: str, turn: int, why: dict, device_id: str) -> None:
+        """先只在本机答的一轮，他在 device_id 上点了发（consent.answer）：后台线程里发给云端重答（gateway.resend）。这一轮已经在重答：不再起一个。
+        没发成：卡片回到可以再点的样子（consent.reopen），出错的在“秘书”对话里另说一句。成没成都推给 iPhone（几点都推，是他刚点的），那台设备看到了的不推（_unheard）。"""
         def run() -> None:
             try:
                 gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, SERVER).resend(
                     conv, turn, why, gone=lambda conn: self._gone(conn, conv))
-                with self.pool.connection() as conn:
-                    now = ledger.answered(conn, conv, turn)
-                sent = now["payload"].get("resent") or {}
-                if sent.get("state") == "done" and sent.get("learn_id") == why["learn_id"]:
-                    self.loop.call_soon_threadsafe(self.announce, conv, turn, ledger.answer_obj(now)["text"])
             except gateway.Erased:
                 log.info("对话 %s 第 %d 轮：发给云端重答时被彻底删了，停下", conv, turn)
             except Exception as e:  # noqa: BLE001 —— 后台活：出错告诉用户（这一轮的回答还是本机的，留底里有出错的原因）
-                self.job_error("resend", "发给云端重答", e)
+                self.job_error("resend", "发给云端重答", e, push=False)
             try:
                 with self.pool.connection() as conn, conn.transaction():
                     conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
                     consent.reopen(self, conn, why["learn_id"])
+                    now = ledger.turn_head(conn, conv, turn)
                     self.resending.discard((conv, turn))        # 还拿着锁：他再点的那一下（consent.answer）看到的卡片和这里是一致的
             finally:
                 self.resending.discard((conv, turn))
+            if now:                                             # 彻底删了的：不说
+                answer = ledger.answer_obj(now)["text"] if now["payload"]["answered_by"] == "cloud" else None
+                self.loop.call_soon_threadsafe(lambda: self.spawn(self._unheard(device_id, conv, turn, answer, why["learn_id"])))
             self.loop.call_soon_threadsafe(self.unfilled.set)       # 发以前读回了文件：里面刚写的还没看过的，看完他再点才发得出去
             self.catch_up()
         with self.resend_lock:
@@ -1782,14 +1785,14 @@ class Entrance:
             self.resending.add((conv, turn))
         threading.Thread(target=run, name=f"resend {conv}/{turn}", daemon=True).start()
 
-    def job_error(self, name: str, label: str, e: BaseException) -> None:
-        """后台活出错。本地模型连不上的不马上说（常驻任务重启后头 10 分钟本来就连不上），交给心跳：连不上超过 30 分钟才说。"""
+    def job_error(self, name: str, label: str, e: BaseException, push: bool = True) -> None:
+        """后台活出错。本地模型连不上的不马上说（常驻任务重启后头 10 分钟本来就连不上），交给心跳：连不上超过 30 分钟才说。push 见 say。"""
         if isinstance(e, ModelUnavailable):
             log.warning("%s：本地模型用不了：%s", label, str(e)[:300])
             self.model_failed(e)
             return
         log.error("%s 出错：%s", label, where(e))
-        self.failed(f"job:{name}", f"{label}出错了：{self.gist(e)}，这一次没做成。详细的在 secretary.log 和总账的留底里。", since=None, seen=set())
+        self.failed(f"job:{name}", f"{label}出错了：{self.gist(e)}，这一次没做成。详细的在 secretary.log 和总账的留底里。", since=None, seen=set(), push=push)
 
     @staticmethod
     def gist(e: BaseException) -> str:
@@ -1860,19 +1863,20 @@ class Entrance:
         """投影器 chat 追到日志末尾（入口读那三张表之前、写完记录之后）。"""
         run_all(self.pool, self.ctx, [self.chat])
 
-    def recover(self) -> list[tuple[str, str, int]]:
-        """上次没答完的轮次（有 chat.message，没有 done 或 failed 版）：补写一版 failed，error 写 interrupted，返回是哪几轮（问的设备，对话，第几轮；要告诉他）。
-        他点了发、发给云端重答到一半的：写上断了，不补发（consent.restarted）。补的那一版照前一版抄：从读到写都拿着收件的锁，中间删不进来。"""
+    def recover(self) -> list[tuple[str, str, int, str | None]]:
+        """上次没答完的轮次（有 chat.message，没有 done 或 failed 版）：补写一版 failed，error 写 interrupted。
+        他点了发、发给云端重答到一半的：写上断了，不补发（consent.restarted）。返回是哪几轮（问的、点的设备，对话，第几轮，点的卡片）：要告诉他。补的那一版照前一版抄：从读到写都拿着收件的锁，中间删不进来。"""
         cut = []
         self.catch_up()
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
             for t in conn.execute("SELECT conversation_id, turn, message_id FROM chat_turns WHERE status IS NULL OR status = 'sent'").fetchall():
                 if device := self._cut_short(conn, t["conversation_id"], t["turn"], t["message_id"]):
-                    cut.append((device, t["conversation_id"], t["turn"]))
+                    cut.append((device, t["conversation_id"], t["turn"], None))
                 log.warning("入口重启前没答完：%s 第 %d 轮，补写了 interrupted", t["conversation_id"], t["turn"])
-            if n := consent.restarted(self, conn):
-                log.warning("入口重启前没发完：%d 轮发给云端重答，写上了断了，没有补发", n)
+            if again := consent.restarted(self, conn):
+                log.warning("入口重启前没发完：%d 轮发给云端重答，写上了断了，没有补发", len(again))
+                cut += again
         self.catch_up()
         return cut
 
