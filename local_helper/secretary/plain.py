@@ -1241,7 +1241,7 @@ def that_day(line: str) -> bool:
     return any(_THAT_DAY.search(y) or _CLOCK.search(y) and not _ANY_DAY.search(y) for x in (t, re.sub(r"\s+", "", t)) for y in [_REPEATED.sub("，", x)])
 
 
-_SAID_ON = re.compile(r"（[0-9]{4} 年 [0-9]{1,2} 月 [0-9]{1,2} 日说的）$")
+_SAID_ON = re.compile(r"(?:\s*（\s*[0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*日(?:说的|起|起不是了)\s*）)+\s*$")
 
 
 def dated(line: str, day: date) -> str:
@@ -1250,7 +1250,7 @@ def dated(line: str, day: date) -> str:
 
 
 def undated(line: str) -> str:
-    """去掉 dated 加的那一截。"""
+    """去掉 dated 加的那一截，和从哪天起、从哪天起不是了的那一截（period.py）。"""
     return _SAID_ON.sub("", line)
 
 
@@ -1392,6 +1392,37 @@ def clauses_of(line: str, text: str) -> list[list[tuple[int, int]]]:
     return [[k, *rest(bisect_right(ends, k[0]), frozenset(mine - m))] for (k, m), n in zip(all_, same) if n == most > 1]
 
 
+_WHEN_IF = re.compile("要是|如果|假如|假使|假若|倘若|若是|万一|除非|一旦|只要(?!求)|(?<![我你他她它们谁])的话(?=[，,\\s就我你他她把别也都那]|$)|(?<![a-z])(?:if|unless|in case|as long as)(?![a-z])", re.I)
+_TELL_ME = re.compile("(?:就|再|记得|马上|[，,\\s])(?:提醒|告诉|通知|叫)我|(?:就|再|记得|马上|[，,\\s])(?:跟我说|和我说|说一声)|^(?:提醒|告诉|通知|叫)我|(?<![a-z])(?:tell|remind|let) me(?![a-z])", re.I)
+_DO_IT = re.compile("(?:就|的话|[，,\\s]|^)(?:请|你|都|先|直接|再|记得|马上|千万)*(?:别(?!的|人|处)|不要|不许|不准|帮我|替我|把|给|回|发|打(?!算)|问|说|写|用|查|改|取消|删|挪|约|订|联系|转)|" + _TELL_ME.pattern, re.I)
+_HIS_OWN_PLAN = re.compile("(?:我们?|咱们?)就(?!把)|(?:就|[，,\\s])(?:我们?|咱们?)(?:也|都|可能|应该|会|要|想|打算|得|再|才|去|不|可以|能)|就好了|多好|该多|(?<![a-z])i(?:'ll|'d| will| would| might)(?![a-z])", re.I)
+
+
+def conditional(text: str) -> bool:
+    """说了条件的：「要是下雨就把车挪到 C4」「除非我说急」。"""
+    return _WHEN_IF.search(text) is not None
+
+
+def tell_me(text: str) -> bool:
+    """有条件的一句，条件到了要告诉他的（「房东要是回邮件了就告诉我」）。"""
+    return conditional(text) and _TELL_ME.search(text) is not None
+
+
+def if_orders(text: str) -> list[tuple[int, int, bool | None]]:
+    """他的话里带条件的几处，从哪到哪：说条件的那一小句到那一整句完；前一小句就是叫助手做的事的（「提醒我收衣服，要是下雨」），连它一起。末尾那一项：是不是叫助手办的——
+    他自己的打算（「要是下雨我就不去了」）、在问的，False；看不出来的（「如果是工作日我七点起」），None。"""
+    out = []
+    for a, b in clauses_at(text):
+        x, y = sentence(text, a)
+        if not _WHEN_IF.search(text[a:b]) or out and out[-1][1] == y:
+            continue
+        before = [k for k in clauses_at(text) if x <= k[0] < a]
+        first = before[-1][0] if before and _DO_IT.search(text[slice(*before[-1])]) else a
+        said = text[first:y]
+        out.append((first, y, False if _HIS_OWN_PLAN.search(said) or _IS_ASKED.search(said) or re.search("[?？]", said) else _DO_IT.search(said) is not None or None))
+    return out
+
+
 def sentence(text: str, a: int) -> tuple[int, int]:
     """第 a 个字在哪一整句里（从哪到哪）。"""
     at = [0, *(m.end() for m in _FULL.finditer(text)), len(text)]
@@ -1406,7 +1437,8 @@ def persons(text: str, names: set[str]) -> list[tuple[int, str]]:
     return [(at, kin(w)) for at, w in sorted(out.items())]
 
 
-_KINS = {"妈": "母亲|老妈|妈|mum|mom|mother", "爸": "父亲|老爸|老爹|爸|爹|dad|father", "老婆": "老婆|妻子|太太|媳妇|wife", "老公": "老公|丈夫|husband", "哥": "哥|大哥", "姐": "姐|大姐"}
+_KINS = {"妈": "母亲|老妈|妈|mum|mom|mother", "爸": "父亲|老爸|老爹|爸|爹|dad|father", "老婆": "老婆|妻子|太|媳妇|wife", "老公": "老公|丈夫|husband", "哥": "哥|大哥", "姐": "姐|大姐",
+         "外婆": "外婆|姥", "外公": "外公|姥爷"}
 
 
 def kin(who: str) -> str:

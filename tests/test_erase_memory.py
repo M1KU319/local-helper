@@ -628,7 +628,7 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
         if i == 1:
             c.learn(learns(env)[0]["learn_id"], answer="yes")
     drafted = env.scalar("SELECT json_agg(payload->'skipped' ORDER BY seq) FROM records WHERE kind = 'audit.learn' AND payload->>'drafted' = %s", line)
-    assert drafted == [None, "一样的问过了或者已经记着"] and heads(env)["h1"]["line"] == line
+    assert drafted == [None, "已经记着"] and heads(env)["h1"]["line"] == line
     wipe(lh, memory="h1")
     nowhere(lh, tmp_path, line)
     assert len(corrs(env)) == 2

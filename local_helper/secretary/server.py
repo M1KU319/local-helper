@@ -1219,7 +1219,7 @@ class Entrance:
 
     async def do_memory(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         if body:
-            raise Api(400, "bad_request", "没有参数：在用的一次全给")
+            raise Api(400, "bad_request", "没有参数：在用的、以前的一次全给")
         out = await asyncio.to_thread(self._memory)
         self.unfilled.set()                           # 文件里刚改的、刚写的：补上里面的名字
         await reply.answer(200, out)
@@ -1717,7 +1717,7 @@ class Entrance:
         seen：这句话出自哪里（secretary/consent.py）：写它的时候给模型看过的、抄进去的每一样，和它们自己的出处，记在消息上：发不发得出去
         照它算。空的：里面没有他的话、他的资料。每个调用方都要说。
         rang：到点的提醒响的那一刻（提醒的 fired_ms），记在消息上（rang_ms）：推送没送成要接着送（push.py）。
-        anytime：他自己定了这个时候的（到点的提醒）。别的，他说过几点到几点别找他的，那时候只写进对话，不推送；后台的毛病（job_failed）
+        anytime：他自己定了这个时候的（到点的提醒）。别的，他说过几点到几点别找他的，那时候只写进对话，不推送；说过别主动找他的，什么时候都不推送；后台的毛病（job_failed）
         他没说过也只在平常找他的时段里推送。"""
         mid, t = message_id or str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
@@ -1730,7 +1730,7 @@ class Entrance:
                 conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id)
         if push and not anytime:
             lim = heartbeat.limits(self)
-            push = heartbeat.in_window(lim.window, self.now()) or not (lim.window_habit or reason == "job_failed")
+            push = lim.daily > 0 and (heartbeat.in_window(lim.window, self.now()) or not (lim.window_habit or reason == "job_failed"))
         if push:
             self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send(
                 "proactive", conv, mid, banner_title(reason), summary, (reminder_id, rang) if rang else None)))

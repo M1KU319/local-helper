@@ -1148,15 +1148,18 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public var rule: String?
     /// 你亲手写、亲手改的：本地模型认好了里面的名字、管着哪个默认值没有。
     public var valuesFilled: Bool?
+    /// 以前是这样、后来变了的，从什么时候到什么时候：“以前的：2026 年 3 月 2 日记下，2026 年 12 月 25 日改掉”；现在的是 nil。
+    public var was: String?
 
     public init(id: String, kind: Kind, line: String, section: String? = nil, status: Status = .active, replacedBy: String? = nil,
                 removedBy: String? = nil, origin: String = "said", conversationID: String?, turn: Int?, createdMs: Int,
-                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true) {
+                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true, was: String? = nil) {
         self.id = id
         self.kind = kind
         self.line = line
         self.section = section
         self.valuesFilled = valuesFilled
+        self.was = was
         self.status = status
         self.replacedBy = replacedBy
         self.removedBy = removedBy
@@ -1169,7 +1172,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, line, section, status, origin, turn, rule
+        case id, kind, line, section, status, origin, turn, rule, was
         case valuesFilled = "values_filled"
         case replacedBy = "replaced_by"
         case removedBy = "removed_by"
@@ -1204,7 +1207,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public static let maxLine = 200
 }
 
-/// `GET /v1/memory` 的回答：在用的每一条，照 Mac 上两个文件里的先后。
+/// `GET /v1/memory` 的回答：在用的每一条，照 Mac 上两个文件里的先后，后面是以前的（`was` 不是 nil）。
 public struct MemoryPage: Codable, Sendable, Hashable {
     public var memory: [MemoryEntry]
     public var freshness: Freshness

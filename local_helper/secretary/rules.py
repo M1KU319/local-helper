@@ -27,7 +27,7 @@ from datetime import datetime
 
 from .. import sensitive
 from ..vision import schema
-from . import phrase
+from . import period, phrase
 from .when import span
 
 KINDS = ("time", "morning", "afternoon", "evening", "hours", "daily", "lead", "followup")
@@ -81,6 +81,8 @@ _HOURS = re.compile(rf"{_LINE}{_AH}(?:(?P<what>{_TALKS})(?:是|为|定在|放在
 _DAILY = re.compile(rf"{_LINE}{_AH}(?P<what>{_TALKS})?(?:,|都|就|你)*(?:每天|一天)(?:之?内|里)?(?P<a>{_TALK})?"
                     rf"(?:最多|至多|顶多|(?:不|别|不要|不能)(?:超过|多于))(?:只|能|可以)*(?P<b>{_TALK})?(?P<n>{phrase.NUM})(?:次|条|回|遍)"
                     rf"(?P<msg>消息|信息|通知)?(?P<c>{_TALK})?{_END}")
+# 「以后别主动找我」：一条都不主动说（daily 是 0）。没说「主动」「以后」的（「别找我」）多半只是说现在
+_QUIET = re.compile(rf"{_LINE}{_AH}(?:都|就|,)*{_NO}(?:来|再)*{_TALK}了?{_END}")
 _LEADS = re.compile(rf"{_LINE}{_AH}{_DUE}(?:的?(?P<what>事情?|事儿|东西|任务|提醒)?{_PUT}提[前早]|(?:之前|以前|前)的?)(?P<t>.+?)(?:就|再|来|,)*"
                     rf"(?:(?P<tell>提醒我?|告诉我|跟我说|通知我?|叫我|说)|定)?{_END}")     # 「提前三天定」：learn.py 起草的就这么写
 _PARTS = {"上午": "morning", "早上": "morning", "早晨": "morning", "下午": "afternoon", "午后": "afternoon", "晚上": "evening"}
@@ -185,8 +187,8 @@ def _lead(t: str) -> int | None:
 
 
 def read(line: str) -> dict | None:
-    """一句话 → 它管着程序的哪一样、定成多少。整句每个字都有着落才算；读不准的、不是这几样的：None。"""
-    s = phrase.norm(line)
+    """一句话 → 它管着程序的哪一样、定成多少。整句每个字都有着落才算（末尾写着从哪天起的，period.py，不看）；读不准的、不是这几样的：None。"""
+    s = phrase.norm(period.unmarked(line))
     if m := _CLOCKS.fullmatch(s):
         part = m["only"] or m["of"]
         kind = PART[part] if part else "time"
@@ -197,6 +199,8 @@ def read(line: str) -> dict | None:
             return {"kind": "followup", "at": at}
         ws = _words(m["t"])
         return {"kind": "followup", "part": _PARTS[ws[0].said]} if phrase.kinds(ws) == "P" and ws[0].said in _PARTS else None
+    if _QUIET.fullmatch(s) and re.search("主动|以后|今后|往后|从今|从现在", s):
+        return {"kind": "daily", "n": 0}
     if m := _DAILY.fullmatch(s):
         n = phrase.number(m["n"])
         return {"kind": "daily", "n": n} if any(m[k] for k in ("what", "a", "b", "msg", "c")) and n is not None and 1 <= n <= 20 else None
@@ -207,14 +211,72 @@ def read(line: str) -> dict | None:
 
 def forbids(line: str) -> bool:
     """不许在哪几个钟点找他的、只许在哪几个钟点找他的一句。"""
-    m = _HOURS.fullmatch(phrase.norm(line)) if (read(line) or NONE)["kind"] == "hours" else None
+    m = _HOURS.fullmatch(phrase.norm(period.unmarked(line))) if (read(line) or NONE)["kind"] == "hours" else None
     return m is not None and bool(m["no"] or m["not"] or m["only"])
+
+
+def quiet(rule: dict | None) -> bool:
+    """一条都不主动说的那一样（「以后别主动找我」）。"""
+    return rule == {"kind": "daily", "n": 0}
 
 
 def allows(line: str) -> bool:
     """说可以找他（「随时可以找我」）。反着说的、问着说的（「能不能晚点找我」）不算。"""
     s = phrase.norm(line)
     return all(re.search(x, s) for x in (_TALK, "可以|能|随时|都行|没关系|没事")) and not re.search("别|不|吗", s)
+
+
+# 不许的：「别、不要、不许……」，或者「不」后面跟着替他做的事（「不主动给房东发消息」）；「不用、不必」是用不着，不是不许。「别忘了、别漏了」是要做的事
+_BAN = re.compile("(?<![特分级类区个识鉴派辨送离告性派])别(?![的人处名墅致扭针墨是]|忘|漏|落下|错过|弄丢|迟到)|(?<!要)不要(?!紧|忘|漏|落下|错过|弄丢|迟到|钱|求)|不许|不准|(?<!能)不能(?!忘|漏|少|没有)|不可以?(?![思能])|不得(?![不已了])|"
+                  "禁止|严禁|切勿|请勿|勿(?=[动扰打发给提])|甭|(?:绝|再也)不(?:要|能|许|准)?|不再|"
+                  "(?<![是要会能用必])不(?:主动|擅自|随便|私自)?(?:替|帮|跟|和|给|把|向|往|对|发|打|回复?|提(?!前|醒)|说|讲|写|用(?=[^再]*[字词表语文])|推荐|联系|透露|告诉|约|订|买|付|转发?|删|动|碰|打扰|催|谈|聊)|"
+                  r"(?<![a-z])(?:never|don['’]?t|do not|must not|mustn['’]?t|no more|stop)(?![a-z])", re.I)
+_MAY_NOW = re.compile("(?:可以|能|准|允许|随便)(?:再|继续|照常|直接)?.{0,40}?(?:了|啦|没关系|没事|无所谓)|(?:不用|不必)(?:再|继续)?(?:避|忌|守|管|照).{0,12}|(?:取消|作废|解除|不算数?了|放开|不管用了).{0,6}|.{1,20}(?:取消|作废|解除|不算数?了|放开)(?:了|吧)?|"
+                      r"you can .{1,60} (?:again|now)|it['’]?s (?:ok|okay|fine) to .{1,60} (?:again|now)", re.I)
+_SOFT = re.compile("以后|今后|往后|从今天起|从现在起|从今往后|永远|千万|一律|绝对|再|都|也|主动|给我|我|了|请|你")
+_NOT_CLEAR = re.compile("[?？吗嘛么]|能不能|可不可以|要不要|是不是|行不行|不可以|不能|不准|不许|别(?![人的处])|没说|没有?说|要是|如果|假如|假使|万一|除非|只要|的话|(?<!我)说(?:了|是)?(?:可以|能|行|没事)|等.{0,12}[再才就]|才(?:可以|能)|这一?次|这一?回|今天|明天|这[两几]?天|暂时|先|例外|他说|她说|"
+                        r"「|“|\"|\bif\b|\bunless\b|\bonly\b|\bthis time\b", re.I)
+
+
+def bans(line: str) -> bool:
+    """他要秘书照办的一句，是不许做的事（「以后别给房东打电话」）。这样的只有他自己说清楚可以了才放开（lifts）。认多了不要紧：换掉它以前多问他一句。"""
+    line = period.unmarked(line)
+    return _BAN.search(phrase.norm(line)) is not None or _BAN.search(line) is not None          # norm 去掉了空格，英文照原样看
+
+
+def lifts(clause: str) -> bool:
+    """他的一小句是不是清清楚楚地说可以了（「可以给房东打电话了」「那条取消」）。问着说的、带条件的、只这一次的、转述别人的，都不是。"""
+    s = phrase.norm(clause)
+    return (_MAY_NOW.search(s) or _MAY_NOW.search(clause)) is not None and (_NOT_CLEAR.search(s) or _NOT_CLEAR.search(clause)) is None
+
+
+def covers(clause: str, line: str) -> bool:
+    """一小句里有没有不许的那一句（line）里的每一个字（英文是每一个词）：「给房东打电话先说明来意」碰到了「别给房东打电话」。只用来看碰没碰到；放不放开看 frees。"""
+    left, there = ({*re.findall(r"[a-z0-9]+|[^\W_a-z0-9]", x.lower())} for x in (_SOFT.sub("", _BAN.sub("", period.unmarked(line))), clause))
+    return left <= there
+
+
+_AGREED = re.compile("现在|又|可以|能|准|允许|继续|照常|直接|来|[啦吧呀的]|(?<![a-z])(?:you can|it['’]?s (?:ok|okay|fine) to|again|now|please)(?![a-z])", re.I)
+
+
+_NOT = ("不要", "不许", "不准", "不能", "不可", "不可以", "不得", "不再")
+
+
+def _core(line: str) -> str:
+    """去掉「以后别」「可以……了」这些字，剩下的是哪一件事。「不写」「不给」只去掉「不」，那件事留着。"""
+    x = _BAN.sub(lambda m: re.sub("^不(?:主动|擅自|随便|私自)?", "", m[0]) if m[0][0] == "不" and m[0] not in _NOT else "", period.unmarked(line))
+    return re.sub(r"\W", "", _AGREED.sub("", _SOFT.sub("", x))).lower()
+
+
+def same_ban(a: str, b: str) -> bool:
+    """两句不许的是同一件（「以后别给房东打电话」「不要再给房东打电话了」）。"""
+    return bans(a) and bans(b) and bool(_core(a)) and _core(a) == _core(b)
+
+
+def frees(clause: str, line: str) -> bool:
+    """他的一小句放开了不许的那一条（line）：清清楚楚说可以了（lifts），去掉「可以……了」「以后别」这些字，剩下的和那一条一字不差、先后一样。多了、少了、换了先后的都不算：
+    「可以给房东的律师打电话了」「房东可以给我打电话了」「我妹可以给房东打电话了」说的是别的事。"""
+    return lifts(clause) and bool(_core(clause)) and _core(clause) == _core(line)
 
 
 def once(line: str) -> bool:
@@ -263,12 +325,12 @@ def window_text(window: tuple[int, int]) -> str:
 
 def check(raw, line: str, said: str | None = None) -> dict | None:
     """这条习惯管着程序的哪一样。模型说是哪一样（raw，也报了多少），程序照这句话自己读（read），两边一样才收；不是这几样、读不准、和模型的
-    对不上：None（这条习惯只进提示词）。不许在哪几个钟点找他的（forbids），程序读得出就收，不等模型也这么说。
+    对不上：None（这条习惯只进提示词）。不许在哪几个钟点找他的（forbids）、不许主动找他的（quiet），程序读得出就收，不等模型也这么说。
     said：在对话里说的，他的原话——line 是模型摘的，他原话里也要是这个意思（told）。"""
     got = read(line)
     if got is None or said is not None and got not in [r for _, r in told(said)]:
         return None
-    if forbids(line):
+    if forbids(line) or quiet(got):
         return got
     if not isinstance(raw, dict) or raw.get("kind") != got["kind"]:
         return None
@@ -312,6 +374,8 @@ def describe(rule: dict) -> str:
     if kind == "followup":
         return (f"以后跟进的事定在 {int(rule['at'][:2])}:{rule['at'][3:]} 问你" if rule.get("at")
                 else f"以后跟进的事放在{PART_NAME[rule['part']]}问你")
+    if quiet(rule):
+        return "以后不主动找你，也不响；你自己定的提醒照常"
     if kind == "daily":
         return f"以后每天最多主动找你 {rule['n']} 次"
     raise ValueError(kind)
@@ -385,6 +449,6 @@ def window(habits: list[dict], default: tuple[int, int]) -> tuple[tuple[int, int
 
 
 def daily(habits: list[dict], default: int) -> tuple[int, dict | None]:
-    """每天最多主动说几条：（条数，管着它的习惯；默认的是 None）。"""
+    """每天最多主动说几条：（条数，管着它的习惯；默认的是 None）。0 是他说了别主动找他（quiet）：一条都不说，也不推送。"""
     e = of(habits).get("daily")
     return (e["rule"]["n"], e) if e else (default, None)

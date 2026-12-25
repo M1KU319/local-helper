@@ -47,7 +47,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, learn, ledger, memory, phrase, plain, retime, rules, when
+from . import AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, learn, ledger, memory, period, phrase, plain, retime, rules, when
 from .plain import added, agrees, declines, drops, lent, mentions, picks, restores
 from .remember import HOW, before, lately, own_words, short, unanswered
 from .when import day_time
@@ -390,6 +390,11 @@ def meant(text: str, e: dict, found: list[dict], entries: list[dict], just: list
             like = [o for o in here if o["said_in"]["turn"] == max(x["said_in"]["turn"] for x in here)]
     ids, gone = {o["id"] for o in like}, {c["target"] for c in found if c["action"] == "undo"} | {e["id"]}
     return None if e["id"] in ids and ids <= gone else like or [e]
+
+
+def newest(es: list[dict]) -> list[dict]:
+    """他说不对、又说了对的是什么，像的几条里，一条是说好了哪天换掉另一条的（period.py）：说的是新的那条，旧的到那天本来就不是了。"""
+    return [e for e in es if e["replaced_by"] not in {x["id"] for x in es}]
 
 
 _THAT_ONE = re.compile("[这那][两二三四五六七八九十]?[条句]|刚才|刚刚|记")
@@ -873,7 +878,7 @@ class Fix:
             entries, just = memory.active(conn), lately(conn, self.conv, self.turn, self.before)[0]
         like = meant(text, e, found, entries, just, self.conv)
         if how != "drop":
-            self._leave(rec, ch, (like if how == "fix" else alike(text, e, entries)) or [e], more, how == "fix", text)
+            self._leave(rec, ch, (newest(like or []) if how == "fix" else alike(text, e, entries)) or [e], more, how == "fix", text)
             return
         if like is None:
             self._memory(t, ch, shown, rec, restores(text))
@@ -924,7 +929,7 @@ class Fix:
         with self.app.pool.connection() as conn:
             entries, just = [e for e in memory.active(conn) if not self._told(e)], lately(conn, self.conv, self.turn, self.before)[0]
         ids, said = {e["id"] for e in just}, [e for e in entries if mentions(text, e["line"])]
-        near_ = [e for e in said if e["id"] in ids] or (just if len(just) == 1 or not said else said)
+        near_ = newest([e for e in said if e["id"] in ids] or (just if len(just) == 1 or not said else said))
         for like, want in ((said or just, "drop"), (near_ if len(near_) == 1 or vague else [], "fix")):
             how, more = plain.disown(text, like[0]["line"], [e["line"] for e in entries if e not in like], now.date()) if like else ("", "")
             if how == want:
@@ -944,8 +949,8 @@ class Fix:
                 raise Stale(self.conv)
         try:
             with app.pool.connection() as conn:
-                olds = [o for o in memory.heads(conn, (e["kind"],)) if o["status"] == "replaced" and o["replaced_by"] == e["id"]]
-            _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard, more=drew, back=back)
+                olds = memory.swapped_by(conn, e)
+            _, c = memory.undo(app.memory_files(), e["id"], {"by": "said", **said}, self.where(), ch["reason"], guard, more=drew, again=back)
         except memory.Gone:                          # 这一条这一会儿被彻底删了
             return
         if c is None:
@@ -1009,7 +1014,8 @@ def undo(app, cid: str, device_id: str) -> dict:
                 for oid in p["restore"].get("reactivated", []):
                     o = memory.head(conn, kind, oid)
                     if o is not None and o["status"] == "active":
-                        recs.append(memory.version(o, {"status": "replaced", "replaced_by": e["id"]}, {**cause, "entry": e["id"]}, t))
+                        starts = period.spans(e["line"])[0] if period.coming(e["line"]) else None
+                        recs += memory.swapped(conn, o, e["id"], cause, t, period.today(), starts)
                 memory.append(files, conn, [*recs, ledger.record(CORRECTION, cid, undone, t)])
             memory.publish(files, conn)
     with app.pool.connection() as conn:

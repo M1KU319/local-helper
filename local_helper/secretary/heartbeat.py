@@ -11,6 +11,7 @@
      → 挑资料；什么都不发）找还没给它看过的资料（晚到的、晚写出来的也在内，looked.py），再让本地模型判断“现在有没有值得告诉他的”，有就发（reason heartbeat），没有不出声。判断时带上
      清单最近说过的几条（不分是哪一行说的），说过的不重复。改了几个字的那一行接着看（line_ids）。每条单独调模型，不带无关的上下文。这一行自己写着别往外说的，
      照着它说出来的话不发云端（consent.py「出处」）：写下就认，不等到该看它（checklist.py）。清单写错：整份不看，发一条 job_failed，改对了那一条就写成好了的。
+     看清单以前，先看他说过条件到了就告诉他的（「房东要是回邮件了就告诉我」，记在习惯里，watched）：每 2 小时一次，看法一样，名额一起算。
   d. 学（learn.py）：看你改过的，该问的问“以后都这样吗”；上周的数没说过就说。
 判断新见到的名字是不是你的隐私不在心跳里：入口另有一个循环，本地模型空着就判（names.py）。
 跟进、清单、“以后都这样吗”的消息合起来，每个本地日最多 3 条（你有管这个的习惯就照习惯）；超出的留在那里，
@@ -35,11 +36,11 @@ from pathlib import Path
 
 import httpx
 
-from .. import erase, query
+from .. import erase, query, sensitive
 from ..gateway import Erased, Gateway, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, checklist, consent, decisions, followups, learn, ledger,
-               looked, memory, outages, rules, when)
+               looked, memory, outages, plain, rules, when)
 from .checklist import TEMPLATE, ChecklistError, Item, line_ids
 from .push import RING_FOR
 from .when import day_time
@@ -134,8 +135,13 @@ def last_checked(conn, ids: list[str]) -> datetime | None:
                         (SOURCE, AUDIT_CHECK, SERVER, ids)).fetchone()["t"]
 
 
-def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None) -> bool:
-    """看一条（ids：line_ids，last：last_checked）：这一行说没说别往外发，还没认过的先认（consent.line；连不上本机模型就不看）；找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
+def watched(conn) -> list[tuple[Item, dict]]:
+    """他说过条件到了就告诉他的（「房东要是回邮件了就告诉我」，记着的习惯里的，plain.tell_me）：和清单上的一样看，每 2 小时一次。编号就是那条习惯的。"""
+    return [(Item(e["id"], e["line"], timedelta(hours=2), "每 2 小时"), e) for e in memory.habits(conn) if plain.tell_me(e["line"])]
+
+
+def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None, habit: dict | None = None) -> bool:
+    """看一条（ids：line_ids，last：last_checked；habit：不是清单上的，是记着的这条习惯，watched）：这一行说没说别往外发，还没认过的先认（consent.line；连不上本机模型就不看）；找资料，判断要不要说，要说就发。返回发没发。每看一条写一条 audit.check；要说的，消息和留底同一批写，
     写成了才推送。这期间有记录被彻底删了（写的时候拿着收件的锁查，Entrance.write 的 since）：这一次作废，消息、留底、推送都没有，
     返回 False，下一次心跳再看。"""
     vision, t0 = app.ctx.vision, time.monotonic()
@@ -147,7 +153,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None)
            "found": None, "upto": None, "left": None, "picked": None, "tell": None, "message_id": None, "model": vision.model,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
-        stay = consent.line(app, item.id, item.what)
+        stay = consent.line(app, item.id, item.what) if habit is None else habit.get("hush") is not False or sensitive.says_out(item.what)
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER)            # 什么都不发
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
@@ -164,7 +170,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None)
             # 别往外说、查到的是不发的那一类）：全给，不然同一件事每次都说一遍
             if not (stay or consent.held(conn, {"now": seen})):
                 said, _ = consent.offer(conn, said, None, top)
-            seen |= {consent.Typed(consent.CHECKLIST, item.id)} | consent.given(conn, said, top)
+            seen |= ({consent.Typed(consent.CHECKLIST, item.id)} if habit is None else consent.recalled([habit], top)) | consent.given(conn, said, top)
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
         ans, rec["usage"]["check"], _ = vision.ask([{"type": "text", "text": (CHECK_H if hs else CHECK).format(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(start.astimezone()),
@@ -206,29 +212,39 @@ def _audit(item: Item, now: datetime, rec: dict, t0: float) -> dict:
 
 
 def go_over(app, now: datetime, out: dict, daily: int) -> None:
-    """看到了该看的条目；out 里记：清单有几条（items）、看了几条（checked）、说了几条（told）。没有这个文件：建一个只有写法说明和两条关掉的例子的。"""
+    """看到了该看的条目，先看他说过条件到了告诉他的（watched）；out 里记：一共有几条（items）、看了几条（checked）、说了几条（told）。没有清单这个文件：建一个只有写法说明和两条关掉的例子的。"""
+    with app.pool.connection() as conn:
+        told_to = watched(conn)
+    if not _go_over(app, now, out, daily, [(item, [item.id], e) for item, e in told_to]):
+        return
     path = Path(app.s.checklist)
     if not path.exists():
         path.write_text(TEMPLATE)
         log.info("建了检查清单：%s", path)
     items = checklist.read(app.memory_files(), path)
-    out["items"] = len(items)
-    for item in items:
+    _go_over(app, now, out, daily, [(item, None, None) for item in items])
+
+
+def _go_over(app, now: datetime, out: dict, daily: int, items: list[tuple[Item, list[str] | None, dict | None]]) -> bool:
+    """一条一条看：（条目，它的编号，是哪条习惯）；编号没给的是清单上的（line_ids）。返回还能不能接着看（今天说满了、连不上模型：不能）。"""
+    out["items"] += len(items)
+    for item, ids, habit in items:
         if left(app, now, daily) <= 0:
-            return
+            return False
         with app.pool.connection() as conn:
-            ids = line_ids(conn, item, items)
+            ids = ids or line_ids(conn, item, [x for x, _, _ in items])
             last = last_checked(conn, ids)
         if last is not None and now - last < item.every - timedelta(seconds=BEAT / 2):
             continue
         out["checked"] += 1
         try:
-            out["told"] += app.asking(lambda: check(app, item, ids, now, last))
+            out["told"] += app.asking(lambda: check(app, item, ids, now, last, habit))
         except ModelUnavailable as e:
             app.model_failed(e)
-            return                                   # 连不上：这次的都不看了，留到下次
+            return False                             # 连不上：这次的都不看了，留到下次
         except Exception as e:  # noqa: BLE001 —— 这一条出错告诉用户，别的接着看
             app.job_error("check", "看检查清单", e)
+    return True
 
 
 # ───────────── 系统检查 ─────────────
@@ -420,7 +436,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
 
     def learning() -> None:
         lr = out["learn"]
-        lr["weekly"] = learn.weekly(app, now)
+        lr["weekly"] = lim.daily > 0 and learn.weekly(app, now)
         lr["asked"] = learn.consider(app, now)
         lr["sent"] = learn.send(app, now, lambda: left(app, now, lim.daily))
 

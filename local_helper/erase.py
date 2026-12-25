@@ -779,6 +779,7 @@ def _followers(cur: Cursor, ids: set) -> set:
     """跟着删的（按身份）：挂在要删的决定上的更正记录；要删的更正记录、记忆引出的“以后都这样吗”（chat.learn、看它的
     留底 audit.learn、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
     问一个名字是不是隐私的（names.py，也是 chat.learn）：自己要删的、判断它的那条决定要删的，连同问的消息、你答了以后写的决定。
+    要删的习惯是条件到了告诉他的（heartbeat.watched）：看它的每一次、照着它说的那几句。
     要删的提醒、更正是在没答完的一轮里建的、改的：那一轮说办了什么的那条主动消息（made，secretary/again.py）。"""
     picked = lambda kind: [i[2] for i in ids if i[0] == CHAT_SOURCE and i[1] == kind]   # noqa: E731
     out = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
@@ -800,6 +801,8 @@ def _followers(cur: Cursor, ids: set) -> set:
     out |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = %s AND payload->'detail'->>'learn_id' = ANY(%s)",
                             (CHAT_SOURCE, DECISION, [r["ext_id"] for r in learns])))
+    out |= _check_ids(cur, [r["ext_id"] for r in cur.execute("SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s"
+                                                             " AND payload->>'item_id' = ANY(%s)", (CHAT_SOURCE, AUDIT_CHECK, picked(HABIT)))])
     return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"
                                    " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->'of' ?| %s OR payload->>'learn_id' = ANY(%s))",
                                    (CHAT_SOURCE, AUDIT_LEARN, fixes, fixes, [r["ext_id"] for r in learns])))

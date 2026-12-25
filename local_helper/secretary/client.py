@@ -195,7 +195,7 @@ class Client:
         return self.call("POST", "/v1/memos", {"ext_ids": ext_ids})["memos"]
 
     def memory(self) -> list[dict]:
-        """在用的每一条记住的事（第 3.10 节），照两个文件里的先后。"""
+        """在用的每一条记住的事（第 3.10 节），照两个文件里的先后，后面是以前的（was 不是空的）。"""
         return self.call("GET", "/v1/memory")["memory"]
 
     def remember(self, kind: str, line: str) -> dict:

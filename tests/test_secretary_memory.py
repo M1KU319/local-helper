@@ -587,7 +587,8 @@ def test_erase_one_entry_by_id(lh, env):
 # ───────────── App 里的「记住的事」那一页 ─────────────
 
 def rows(c) -> list[tuple[str, str, str | None]]:
-    return [(m["id"], m["line"], m["section"]) for m in c.memory()]
+    """那一页上在用的几条（以前的不算）。"""
+    return [(m["id"], m["line"], m["section"]) for m in c.memory() if m["status"] == "active"]
 
 
 def test_page_lists_everything_in_use_in_file_order(lh, env):
@@ -664,7 +665,8 @@ def test_page_drop_and_put_back(lh, env):
     cursor = c.sync("0")["cursor"]
     out = c.rewrite("f2", None)
     assert (out["status"], out["removed_by"], out["line"]) == ("removed", "app", "住在曼城")
-    assert rows(c) == [] and heads(env)["f1"]["status"] == "replaced" and "住在" not in about.read_text().split("\n", 1)[1]
+    assert rows(c) == [] and [(m["id"], bool(m["was"])) for m in c.memory()] == [("f1", True)] and heads(env)["f1"]["status"] == "replaced"          # 以前的，还在那一页
+    assert "住在" not in about.read_text().split("\n", 1)[1]
     assert c.rewrite("f2", None)["status"] == "removed" and versions(env, "f2") == 2        # 再点一次：原样
     assert [(m["id"], m["status"], m["removed_by"]) for m in mem_items(c, cursor)] == [("f2", "removed", "app")]
     (d,) = c.decisions(memory_id="f2")["decisions"]
@@ -939,7 +941,7 @@ def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
         ways = memory.habits(conn)
     assert {k: e["id"] for k, e in rules.of(ways).items()} == {"time": "h3", "daily": "h4"}
     assert set(rules.clocks(ways)) == {"time"} and rules.followup(ways) is None
-    assert [e["id"] for e in memory.for_model(ways)] == ["h1", "h2"]          # 当普通的一句，进本机模型的提示词
+    assert [e["id"] for e in memory.for_model(ways)] == ["h2", "h1"]          # 当普通的一句，进本机模型的提示词；不许的在前面
     assert c.rewrite("h1", None)["status"] == "removed"
 
 

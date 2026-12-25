@@ -294,6 +294,9 @@ def held(p: dict, kind: str, now: datetime, limit, message_id: str | None = None
     if kind == "window":
         chose, why = f"等到了 {now:%H:%M} 才说", f"这条 {at} 就该说，按" + (rule or f"“只在 {window_text(limit)}说”的默认规矩")
         detail = {"kind": kind, "due_ms": p["due_ms"], "hours": list(limit)}
+    elif not limit:
+        chose, why = "先不说，等你说可以主动找你了再说", f"这条 {at} 就该说，按{rule}一条都不主动说"
+        detail = {"kind": kind, "due_ms": p["due_ms"], "daily": limit}
     else:
         chose = "留到下一个允许的时段再说"
         why = f"这条 {at} 就该说，今天已经说满 {limit} 条，按" + (rule or f"“每天最多说 {limit} 条”的默认规矩")
@@ -401,7 +404,7 @@ def over(conn: Connection, decisions: list[dict]) -> list[dict]:
     olds = {d["detail"]["over"] for d in decisions if d["detail"].get("over")}
     lines = {(r["old"], r["new"]): f"「{r['line']}」" for r in conn.execute(
         "SELECT ext_id AS old, payload->>'replaced_by' AS new, payload->>'line' AS line FROM records WHERE source_id = %s AND kind = ANY(%s)"
-        " AND ext_id = ANY(%s) AND payload->>'status' = 'replaced' AND erased_by IS NULL ORDER BY seq",
+        " AND ext_id = ANY(%s) AND payload->>'replaced_by' IS NOT NULL AND erased_by IS NULL ORDER BY seq",
         (SOURCE, [FACT_KIND, HABIT_KIND], [*olds]))} if olds else {}
     return [{**d, "chose": f"{d['chose']}，换掉了以前记的{lines.get((d['detail']['over'], d['memory_id']), '一条（已经彻底删了）')}"}
             if d["detail"].get("over") else d for d in decisions]

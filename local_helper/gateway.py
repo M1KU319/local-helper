@@ -97,6 +97,8 @@ from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, WHOLE, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
 from .secretary import checklist, consent, corrections, kept, looked, memory, when
+from .secretary import people as folk
+from .secretary.plain import kin
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
@@ -617,11 +619,12 @@ def known_as(keywords: list[str], entries: list[tuple[str, list[str]]], facts: l
     for e in facts:
         for v in e["values"] or []:
             m = v["type"] in PERSONS and re.search(rf"({_ROLES})(?:叫|是|：)?\s*{re.escape(v['value'])}", e["line"])
-            same = m and next((x for x in SAME_ROLE if m[1] in x), [m[1]])
-            if m and names.keys() & {key(x) for x in same}:
+            role = m[1] if m else next((r for r, n in folk.said(e) if n == v["value"]), None)
+            same = next((x for x in SAME_ROLE if role in x), [role])
+            if role and (names.keys() & {key(x) for x in same} or kin(role) in map(kin, names.values())):
                 names.setdefault(key(v["value"]), v["value"])
-            elif m and m[1] in FAMILY and key(v["value"]) in names:
-                names.setdefault(key(m[1]), m[1])
+            elif role and (role in FAMILY or not m) and key(v["value"]) in names:
+                names.setdefault(key(role), role)
     aliases()
     people = {key(v["value"]) for e in facts for v in e["values"] or [] if v["type"] in PERSONS} | {key(vs[0]) for cat, vs in entries if cat in PERSONS}
     for v in [v for k, v in names.items() if k in people and re.fullmatch("[一-鿿]{2,4}", v)]:
@@ -1972,6 +1975,8 @@ class Gateway:
         if idle := [e for e in shown if consent.shut(said[e["id"]], grants) and e["id"] not in prep["facts"]]:
             shown = [e for e in shown if e not in idle]
             prep = self._pick(question, t_event, rec, clock, materials, names, past, shown, abort)
+        # 挑中的几条里说到的人，说了他是谁的那几条一起给（「妹妹叫佟芷兮」）：不能发的不给
+        prep["facts"] = [*prep["facts"], *(i for i in folk.Who(shown).saying([e for e in shown if e["id"] in prep["facts"]]) if not consent.shut(said[i], grants))]
         lacking = rec["missing"] if rec["shown"] == rec["history"] else [LACKING] if rec["missing"] else []
         return ({**prep, "materials": prep["materials"] + lacking, "left": [e["id"] for e in facts if said[e["id"]] is None]},
                 {*(consent.Used(*consent.at(x), since) for x in seen), *(s for x in seen for s in of[consent.at(x)]), *consent.recalled(shown, since)})
@@ -2098,7 +2103,7 @@ class Gateway:
         # 只在本机答的：在用的全给（values 没填的也给），提醒清单也给
         with self.pool.connection() as conn:
             facts, habits = memory.for_turn(conn)
-            known = memory.active(conn)
+            known = [*memory.facts(conn), *memory.habits(conn)]
             mine, his = ([e for e in known if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
             due = corrections.reminders(conn, t_event)
             if sends and "refused" not in rec:
@@ -2109,7 +2114,7 @@ class Gateway:
         his = memory.for_model(his)
         rec["reminders"], read = [ref for _, _, ref in due], {e["id"]: e["seq"] for e in [*mine, *his]}
         local = partial(local_prompt, t_event, _history(done, True), question, given(rec), [e["line"] for e in mine],
-                        [e["line"] for e in his], rec["local_note"], _span(rec["plan"], t_event), [line for _, line, _ in due])
+                        [memory.told(e) for e in his], rec["local_note"], _span(rec["plan"], t_event), [line for _, line, _ in due])
         if not sends or "refused" in rec or "stay" in rec:
             rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his], "read": read}
             if not self.sends:
@@ -2145,7 +2150,7 @@ class Gateway:
         wrote = p.apply(to_say) if to_say else None
         messages.append({"role": "user", "content": user_message(
             p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]], wrote,
-            [p.apply(e["line"]) for e in picked], [p.apply(e["line"]) for e in habits])})
+            [p.apply(e["line"]) for e in picked], [p.apply(memory.told(e)) for e in habits])})
         clock.mark("pseudonymize")
         # 6. 发出前最后一查：每一条都查，系统提示词和历史也查
         with self.pool.connection() as conn:
