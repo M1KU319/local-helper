@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, sensitive  # noqa: E402
-from local_helper.secretary import asked, correct, followups, heartbeat, learn, memory, memos, remember, when  # noqa: E402
+from local_helper.secretary import asked, correct, followups, heartbeat, learn, memory, memos, plain, remember, standing, when  # noqa: E402
 from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
@@ -229,7 +229,7 @@ def _fill(lines, template, sch, prefix):
             raise BadAnswer(f"填 values 的回答不对：{json.dumps(ans, ensure_ascii=False)[:500]}")
         return [memory.check_values(x.get("values"), lines) for x in got if isinstance(x, dict) and x.get("id") in ids]
     return (template.format(title="我的习惯" if prefix == "h" else "关于我", lines=f"{prefix}1：{lines}",
-                            types="、".join(memory.VALUE_TYPES)), 2048, sch, check)
+                            types="、".join(memory.VALUE_TYPES), who=memory.WHO_ASK), 2048, sch, check)
 
 
 CASES = {
@@ -271,6 +271,7 @@ CASES = {
     "是不是从此就变了": (REMEMBERS, lambda t: (remember.lasting_prompt("我的车停在 B2\n" + " ".join(remember.own_words(t).split()), "车停在 B2"), 1024, remember.LASTING_SCHEMA, remember.check_lasting)),
     "是不是提醒": (REMEMBERS, lambda t: (remember.order_prompt(remember.own_words(t), [remember.Had(t, how="每天早上八点")], [t]), 1024, remember.order_schema(1),
                                     lambda a: remember.check_orders(a, 1))),
+    "叫助手以后照办的": (REMEMBERS, lambda t: (standing.prompt(remember.own_words(t), {1}, "我的车停在 B2"), 2048, standing.SCHEMA, lambda a: standing.check(a, len(plain.clauses_at(remember.own_words(t)))))),
     "填值": (FILLS, lambda x: _fill(x, memory.FILL, memory.FILL_SCHEMA, "f")),
     "习惯填值": (FILL_HABITS, lambda x: _fill(x, memory.FILL_HABITS, memory.FILL_HABITS_SCHEMA, "h")),
     "认改动": (CORRECTS, lambda t: (correct.prompt(NOW, t, SHOWN), 1024, correct.SCHEMA, correct.check)),
@@ -285,9 +286,9 @@ VERSIONS = {"定查什么": "plan", "挑资料": gateway.PREPARE_VERSION, "挑�
             "摘提醒": asked.PROMPT_VERSION, "口述备忘摘提醒": memos.PROMPT_VERSION, "找跟进": followups.INFER_VERSION,
             "口述备忘找跟进": memos.MEMO_INFER_VERSION, "到点的跟进": followups.FOLLOWUP_VERSION, "看清单": heartbeat.CHECK_VERSION,
             "摘要记的事": remember.PROMPT_VERSION, "摘要记的事，前面说过话": remember.PROMPT_VERSION, "说没说用得上的": remember.WORTH_VERSION, "叫它记的": remember.JOT_VERSION, "叫它记的，接着答": remember.JOT_VERSION, "是不是说了一件事": remember.SAID_VERSION, "他答了没有": remember.ANSWER_VERSION, "换不换": remember.SWAP_VERSION, "是不是从此就变了": remember.LASTING_VERSION, "是不是提醒": remember.ORDER_VERSION, "填值": memory.FILL_VERSION, "习惯填值": memory.FILL_HABITS_VERSION,
-            "认改动": correct.PROMPT_VERSION, "起草习惯": learn.PROMPT_VERSION, "认取消过的": followups.CANCELLED_VERSION}
+            "叫助手以后照办的": standing.VERSION, "认改动": correct.PROMPT_VERSION, "起草习惯": learn.PROMPT_VERSION, "认取消过的": followups.CANCELLED_VERSION}
 THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "本机打开看以后": gateway.LOCAL_THINK, "口述备忘摘提醒": memos.THINK, "找跟进": followups.THINK, "口述备忘找跟进": followups.THINK, "到点的跟进": followups.THINK,
-          "摘要记的事": remember.THINK, "摘要记的事，前面说过话": remember.THINK, "换不换": remember.THINK, "填值": memory.FILL_THINK, "习惯填值": memory.FILL_THINK, "认改动": correct.THINK,
+          "摘要记的事": remember.THINK, "摘要记的事，前面说过话": remember.THINK, "换不换": remember.THINK, "叫助手以后照办的": standing.THINK, "填值": memory.FILL_THINK, "习惯填值": memory.FILL_THINK, "认改动": correct.THINK,
           "起草习惯": learn.THINK}         # 没写的不思考
 
 
