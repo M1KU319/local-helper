@@ -9,7 +9,7 @@ import re
 import sqlite3
 import subprocess
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1021,6 +1021,83 @@ def test_everything_dropped_while_the_collector_was_off_is_counted(env, no_jpeg_
     assert run and sync(sp.client(), env.w, saved_cursor(env))["lost"] == cursor["lost"]
 
 
+def refusing(sp: FakeScreenpipe, sql: str) -> None:
+    """里面有这一段的查询都回 500，别的照答。"""
+    real = sp.handle
+    sp.handle = lambda request: (httpx.Response(500, json={"error": "编的：正忙"}) if request.url.path == "/raw_sql"
+                                 and sql in json.loads(request.content)["query"] else real(request))
+
+
+def unanswered(sp: FakeScreenpipe, env, cursor: dict) -> dict:
+    """Screenpipe 没起来的一轮。返回书签。"""
+    sp.fail = [httpx.ConnectError("没起来")] * 3
+    with pytest.raises(httpx.ConnectError):
+        sync(sp.client(), env.w, cursor)
+    sp.fail = []
+    return saved_cursor(env)
+
+
+@pytest.mark.parametrize("first", ["连得上", "连不上", "列不出帧"])
+def test_what_was_deleted_before_the_first_round_is_not_lost(env, no_jpeg_copies, first):
+    """Screenpipe 早就在用，搬运器刚装上：头一轮连不上、有一张表列不出来，都不改这件事：以前就删了的不归它管，不说丢了。"""
+    sp = FakeScreenpipe()
+    many(sp, 501, 503)
+    cursor, real = {}, sp.handle
+    if first == "连不上":
+        cursor = unanswered(sp, env, {})
+        assert stuck(env) and lost(env) == []
+    elif first == "列不出帧":
+        refusing(sp, "SELECT id, timestamp, app_name")
+        cursor = sync(sp.client(), env.w, {})
+        assert "frame_id 从第 501 个起停住了" in " ".join(stuck(env))
+        sp.handle = real
+    cursor = sync(sp.client(), env.w, cursor)
+    assert at(cursor, frame_id=503, elements_frame_id=503) and set(frame_seqs(env)) == {501, 502, 503}
+    assert "lost" not in cursor and lost(env) == [] and stuck(env) == []
+
+
+@pytest.mark.parametrize("back", ["连得上", "连不上", "列不出条目"])
+def test_numbers_that_were_never_used_are_not_lost(env, no_jpeg_copies, back):
+    """都搬完了，Mac 关了八天，旧的到期都删了；开机时 Screenpipe 比搬运器起得晚、正忙。最后几个编号本来就没用上（重复的条目）：什么都没丢。"""
+    sp = FakeScreenpipe()
+    for i in range(1, 4):
+        sp.add(i, f"2026-12-08T20:27:{i:02d}+00:00", "Claude", "x", f"第 {i} 帧")
+        sp.parse(i, f"2026-12-08T20:27:{i:02d}+00:00", "对话甲", [("Claude", f"第 {i} 句")], document="同一段草稿")
+    cursor = sync(sp.client(), env.w, {})
+    used = sp.db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'semantic_items'").fetchone()[0]
+    assert used > cursor["semantic_item_id"]
+    for t in ("frames", "semantic_runs", "semantic_items", "semantic_run_items"):
+        sp.db.execute(f"DELETE FROM {t}")
+    sp.add(4, "2026-12-18T20:27:01+00:00", "Claude", "x", "第 4 帧")
+    sp.parse(4, "2026-12-18T20:27:01+00:00", "对话乙", [("Claude", "回来了")])
+    real = sp.handle
+    if back == "连不上":
+        cursor = unanswered(sp, env, cursor)
+        assert len(stuck(env)) == 1 and stuck(env)[0].startswith("Screenpipe 整个停住了（")      # 哪张表都没停住，是它自己
+    elif back == "列不出条目":
+        refusing(sp, "FROM semantic_items WHERE")
+        cursor = sync(sp.client(), env.w, cursor)
+        assert "semantic_item_id 从第" in " ".join(stuck(env))
+        sp.handle = real
+    cursor = sync(sp.client(), env.w, cursor)
+    assert cursor["semantic_item_id"] > used and "lost" not in cursor and stuck(env) == lost(env) == []
+
+
+def test_a_table_with_gaps_that_stood_still_for_a_week_says_what_it_may_have_lost(env, no_jpeg_copies, monkeypatch):
+    """平常也跳号的表，别的都成、就它停了比 7 天还久：没看过的可能已经删了，按编号说最多丢了几个。"""
+    sp = FakeScreenpipe()
+    big_run(sp, 60)
+    refusing(sp, "FROM semantic_items WHERE")
+    with monkeypatch.context() as m:
+        m.setattr(drain, "date", type("D", (), {"today": staticmethod(lambda: date.today() - timedelta(days=8))}))
+        cursor = sync(sp.client(), env.w, {})
+    assert cursor["late"]["semantic_item_id"]["down"]["from"] == 1
+    del sp.handle
+    sp.db.execute("DELETE FROM semantic_items WHERE id <= 40")
+    cursor = sync(sp.client(), env.w, saved_cursor(env))
+    assert (cursor["lost"]["semantic_item_id"]["n"], cursor["lost"]["semantic_item_id"]["last"]) == (40, 40) and stuck(env) == []
+
+
 def test_bad_frames_are_tried_again_within_a_time_limit(env, no_jpeg_copies, monkeypatch):
     """没搬成的有很多、每一帧都要等很久：一轮只花那么久再试，新来的照搬；几轮下来每一帧都轮得到。"""
     sp = FakeScreenpipe()
@@ -1351,7 +1428,7 @@ def test_library_that_cannot_be_told_moves_nothing(env, no_jpeg_copies, monkeypa
 
     def back():
         assert set(frame_seqs(env)) == {1} and "哪天建的" in caplog.text
-        assert len(stuck(env)) == len(CURSOR) and "frame_id 从第 2 个起停住了" in " ".join(stuck(env))     # 每张表都停住了
+        assert len(stuck(env)) == 1 and "Screenpipe 整个停住了（" in stuck(env)[0] and "哪天建的" in stuck(env)[0]
         sp.db.execute("CREATE TABLE IF NOT EXISTS _sqlx_migrations (version INTEGER PRIMARY KEY, installed_on TIMESTAMP)")
         sp.db.execute("INSERT INTO _sqlx_migrations VALUES (1, ?)", (sp.born,))
     loop(monkeypatch, sp.client(), env.w, lambda: None, back)

@@ -36,7 +36,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from itertools import takewhile
 from typing import Any, Callable
 
@@ -71,6 +71,8 @@ PAGE = 10_000       # Screenpipe 的 /raw_sql 一次最多给 10000 行
 POLL_SECONDS = 30
 SETTLE = timedelta(minutes=2)      # 界面元素、界面事件晚于帧写进 Screenpipe：截下这么久以后再搬
 JPEG_AFTER = timedelta(minutes=70)  # Screenpipe 没锁屏时 65 分钟内必压（10 分钟起压，零头最多等 1 小时，5 分钟查一次）
+KEPT = timedelta(days=7)            # Screenpipe 留几天（docs/mac.md 的 --retention-days）
+WHOLE = "Screenpipe"               # 书签的 late 里，整个 Screenpipe 问不通的那一项
 SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}   # JPEG 里写着宽高的段
 CURSOR = ("frame_id", "video_chunk_id", "jpeg_frame_id", "elements_frame_id", "ui_event_id",
           "semantic_run_id", "semantic_item_id", "display_layout_id")
@@ -520,7 +522,7 @@ def build_layouts(sp: httpx.Client, rows: list[dict]) -> dict[int, Moved]:
 @dataclass(frozen=True)
 class Table:
     """一张要搬的表。key：它在书签里的名字；page、build 见“帧”那一节开头；table：看哪张表最早到第几行（没看过就删了几行，drain.py 的 first），
-    None 是不看；gaps：平常也跳号（重复的不存、照样用掉一个编号；压失败的段不搬），没停住过就看不出是不是丢了；
+    None 是不看；gaps：平常也跳号（重复的不存、照样用掉一个编号；压失败的段不搬），空着的编号多半是没用上，只有它自己停得比 KEPT 还久才算丢了；
     wait：截下多久以后再搬，None 是马上搬；one：再试一行时用哪个列法（page 只列还没压进 MP4 的：不在里面不等于那头删了）。"""
 
     key: str
@@ -598,20 +600,24 @@ def mark_of(cursor: dict, key: str) -> Mark:
     return Mark.load(cursor.get(key, 0), cursor.get("late", {}).get(key, {}), cursor.get("lost", {}).get(key, {}))
 
 
+def with_part(cursor: dict, part: str, key: str, value: dict) -> dict:
+    """书签的 late、lost 里 key 这一项换成 value，空的就没有这一项。"""
+    out = {**cursor, part: {k: v for k, v in {**cursor.get(part, {}), key: value}.items() if v}}
+    if not out[part]:
+        del out[part]
+    return out
+
+
 def with_mark(cursor: dict, key: str, mark: Mark) -> dict:
     """书签里这一张表换成 mark，别的不动。"""
-    out = {**cursor, key: mark.done}
-    for name, value in (("late", mark.more()), ("lost", mark.lost)):
-        out[name] = {k: v for k, v in {**cursor.get(name, {}), key: value}.items() if v}
-        if not out[name]:
-            del out[name]
-    return out
+    return with_part(with_part({**cursor, key: mark.done}, "late", key, mark.more()), "lost", key, mark.lost)
 
 
 def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
     """把每张表书签之后的行全部搬完，返回新书签。一张表搬不动，别的照搬。书签里是：
       每张表搬到 Screenpipe 的第几行（CURSOR）；library：是哪个库的第几行；
       late：{表的 key: {ahead, stuck, down}}（drain.py 的 Mark），里面没有这张表，就是书签以前的每一行都有着落、也没有停住；
+        整个 Screenpipe 问不通：哪张表都不算停住，另写一项 {WHOLE: {down: {why, day}}}，问通了就没有这一项；
       lost：{表的 key: {n, last, why, day}}，一直没搬成、Screenpipe 又删掉了的。"""
     def save(to: dict, recs: list[dict] = [], blobs: dict = {}) -> int:
         nonlocal cursor
@@ -623,15 +629,12 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
     try:
         born = library(sp)
     except (NotNow, httpx.HTTPError) as e:          # 整个 Screenpipe 不答也记下来：秘书照书签看搬没搬（heartbeat.Health），不然停几天都没人知道
-        halted = cursor
-        for key, m in marks.items():
-            halted = with_mark(halted, key, m if m.down else m.halt(m.ahead + 1, said(e)))
-        if halted != cursor:
-            save(halted)
+        if WHOLE not in cursor.get("late", {}):
+            save(with_part(cursor, "late", WHOLE, {"down": {"why": said(e), "day": str(date.today())}}))
         raise
-    if cursor.get("library") != born:
-        to = {**cursor, "library": born}
-        if "library" in cursor:
+    to = with_part({**cursor, "library": born}, "late", WHOLE, {})
+    if to != cursor:
+        if cursor.get("library", born) != born:
             log.warning("Screenpipe 换了一个库（%s 建的，以前那个是 %s）：每张表从头搬", born, cursor["library"])
             mp4_size.cache_clear()              # 段的编号也从头数
             for t in TABLES:                    # 书签回到 0；旧库里还没搬成的，再也搬不成了
@@ -655,7 +658,8 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
             return new
 
         mark = mark_of(cursor, t.key)
-        drain(mark, what=t.key, after=after, first=(lambda: oldest(sp, t.table)) if t.table and (mark.down or not t.gaps) else None,
+        long = mark.down and mark.down["day"] <= str(date.today() - KEPT)
+        drain(mark, what=t.key, after=after, first=(lambda: oldest(sp, t.table)) if t.table and (long or not t.gaps) else None,
               again=lambda i: {r["id"]: r for r in (t.one or t.page)(sp, f"id = {int(i)}")},
               take=lambda rows: {i: fit(m) for i, m in t.build(sp, list(rows.values())).items()}, upload=upload,
               alive=lambda: alive(sp), ledger=lambda: client.exchange([SOURCE]))

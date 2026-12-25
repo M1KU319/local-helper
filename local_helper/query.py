@@ -704,7 +704,8 @@ def bookmark(cursor, name: str = "") -> tuple[list[str], dict[str, dict]]:
         if k == "stuck" and isinstance(v, dict):
             stuck += [f"{name} {i}：{why}" for i, why in v.items()]
         elif k == "down" and isinstance(v, dict):
-            stuck.append(f"{name} 从第 {v.get('from')} 个起停住了（{v.get('day')} 起）：{v.get('why')}")
+            since = f"从第 {v['from']} 个起" if "from" in v else "整个"
+            stuck.append(f"{name} {since}停住了（{v.get('day')} 起）：{v.get('why')}")
         elif k == "lost" and isinstance(v, dict):       # 邮件写在文件夹自己那一项里；搬运器放在一起，按哪张表
             lost |= {table: x for table, x in ({name: v} if "n" in v else v).items() if isinstance(x, dict)}
         else:

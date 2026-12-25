@@ -8,6 +8,7 @@
   · 一页里一个都没成，说不准是谁的毛病：先往后看，后面有成的，就是它们自己坏了。连着 PAGES 页都没有，看这张表现在最后的一页：
     有成的，前面那些记进 stuck，接着往后搬；还是没有，就是那头整个不行：书签不动，从第几个起、为什么、哪天开始的记进 down，下一轮再来。
 停了很久（那头不行、采集器自己没跑），那头从旧的删起，还没看过的也删了：看那头现在最早的是第几个（first），书签和它中间的都丢了，记进 lost。
+第一次搬以前就删了的不归它管：书签从那头现在最早的那个起。
 stuck 和 down 都没有 = 书签以前的每一个都有着落，也没有停住。`local-helper status` 里那个来源的 stuck、lost 看得见。
 """
 
@@ -139,7 +140,7 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
     after(编号)：编号大于它的一页，按编号从小到大，{编号: 行}，没有了是空的。again(编号)：这一行，那头没有了是空的。
     take(行)：→ {编号: Moved，或者为什么没成}。alive()：那头不在了就抛错；ledger()：总账不在了就抛错。
     upload(记录, 文件, 书签)：书签和这批记录同时生效，返回新增几条；书签是 None 就只传记录。
-    first()：那头现在最早的编号，一个都没有是 None。只有从旧的删起、编号不会平白跳过去的来源才给。"""
+    first()：那头现在最早的编号，一个都没有是 None。只有从旧的删起、中间空着的编号就是删掉了的，才给。"""
     new = 0
 
     def save(to: Mark) -> None:
@@ -199,7 +200,7 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
 
     def outlived() -> None:
         """停住的时候试过的那几个里，那头已经删掉的：丢了，书签走过它们。再看没试过的：那头现在最早的比书签后面的一个还晚，中间的也丢了。
-        还没有书签、也没停住过（第一次搬）：以前就删了的不算。"""
+        还没有书签、也没停住过（第一次搬）：以前就删了的不算，从最早的那个搬起。"""
         if ids := mark.down.get("ids"):
             at, here = mark.ahead, set()
             while at < ids[-1] and (rows := after(at)):
@@ -207,7 +208,10 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
             gone, left = {i: mark.down["why"] for i in ids if i not in here and not again(i)}, [i for i in ids if i in here]
             save(replace(mark, ahead=left[0] - 1 if left else ids[-1], down={**mark.down, "ids": left}).lose(gone))
             tell(what, {}, gone)
-        if first and (mark.ahead or mark.down) and (begin := first()) and begin > mark.ahead + 1:
+        if first and (begin := first()) and begin > mark.ahead + 1:
+            if not (mark.ahead or mark.down):
+                save(replace(mark, ahead=begin - 1))
+                return
             log.warning("%s：第 %d 到第 %d 个丢了，还没看过，那头已经删了", what, mark.ahead + 1, begin - 1)
             save(mark.lose_until(begin))
 
