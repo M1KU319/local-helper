@@ -691,13 +691,14 @@ def test_what_cannot_be_recorded_is_not_done(run: Run) -> None:
     args = {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"}
     Inbox.down, n = True, len(Inbox.got)
     say, why = run.pre("fill", args)
-    assert say == "deny" and "总账记不进去" in why and "503" in why
+    assert say == "deny" and "总账还没回话" in why and "原样再来一次" in why and "503" in why
+    assert "原样再来一次" in run.pre("fill", args)[1] and "停下来，把这句话告诉用户" in (third := run.pre("fill", args)[1]) and "总账记不进去" in third          # 连着三次才停
     assert run.hook("UserPromptSubmit", prompt="我住在青岛", submitted_prompt="我住在青岛", prompt_id="s########1")["decision"] == "block"
     run.hook("SessionEnd", reason="other")
     assert run.d.exists() and len(Inbox.got) == n                                                    # 没记进去的留着
     Inbox.down = False
     subprocess.run([sys.executable, "gate.py", "over"], cwd=ERRAND, env=run.env, check=True)                     # 下次 ./do 起来时再送
-    assert [(r["ext_id"].split("/")[-1], r["payload"].get("state")) for r in Inbox.got[n:]] == [("t1", "doing"), ("t1", "denied"), ("s2", None), ("verdict", None), (run.d.name, "over")]
+    assert [(r["ext_id"].split("/")[-1], r["payload"].get("state")) for r in Inbox.got[n:]] == [*((f"t{k}", x) for k in (1, 2, 3) for x in ("doing", "denied")), ("s2", None), ("verdict", None), (run.d.name, "over")]
     assert not run.d.exists()
 
 
@@ -707,17 +708,34 @@ def test_words_the_ledger_could_not_take_reach_it_later(run: Run) -> None:
     Inbox.down = True
     for n, text in ((1, "我住在青岛"), (2, "接着办")):
         got = says(text, n, submitted_prompt=text)
-        assert got["decision"] == "block" and "记下了，还没送进总账" in got["reason"] and "「接着办」" in got["reason"] and "再说一遍" not in got["reason"] and "503" in got["reason"], got
+        assert got == {"decision": "block", "reason": "记下了。总账没回话，等一会儿再说一遍「接着办」。"}, got
     says("先别交", 2)                                                                                 # 插进来的
     Inbox.down = False
     seen = says("接着办", 3, submitted_prompt="接着办")["hookSpecificOutput"]["additionalContext"]
-    assert [x in seen for x in ("「我住在青岛」", "「接着办」", "「先别交」（", "不当依据")] == [True] * 4
+    assert [x in seen for x in ("「我住在青岛」", "「接着办」", "「先别交」")] == [True] * 3
     assert says("好", 4, submitted_prompt="好") == {}
     assert [r["payload"]["said"] for r in Inbox.got if r["kind"] == "errand.said"][1:] == ["我住在青岛", "接着办", "先别交", "接着办", "好"]
     run.put("e1", T, "城市")
     assert run.pre("fill", {"ref": "e1", "value": "青岛", "basis": "said", "source": "我住在青岛"})[0] == "allow"
     Inbox.erased = True
     assert "彻底删除" in (why := says("接着办", 5, submitted_prompt="接着办")["reason"]) and "记下了" not in why
+
+
+def test_a_slow_ledger_is_tried_again(run: Run, monkeypatch) -> None:
+    """总账没回话的：等一会儿原样再来就做了，几条都补进去；中间做成过一步，三次重新数。连不上的一样；它说不收的照旧马上停。"""
+    run.put("e1", T, "姓")
+    args = {"ref": "e1", "value": "ZHANG", "basis": "about_me", "source": "f1"}
+    again = lambda: "原样再来一次" in run.pre("fill", args)[1]          # noqa: E731
+    Inbox.down, n = True, len(Inbox.got)
+    assert again() and again()
+    Inbox.down = False
+    assert run.pre("fill", args)[0] == "allow" and [r["payload"]["state"] for r in Inbox.got[n:]] == ["doing", "denied"] * 2 + ["doing"]
+    url, run.env["LOCAL_HELPER_URL"] = run.env["LOCAL_HELPER_URL"], "http://127.0.0.1:9"
+    assert again() and again() and not again()
+    run.env["LOCAL_HELPER_URL"], Inbox.bad = url, True
+    assert "停下来，把这句话告诉用户" in run.pre("fill", args)[1]
+    Inbox.bad, Inbox.erased = False, True
+    assert "彻底删除" in run.pre("fill", args)[1]
 
 
 def test_what_is_known_waits_for_its_marks(run: Run) -> None:

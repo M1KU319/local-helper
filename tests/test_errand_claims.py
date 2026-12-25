@@ -669,3 +669,12 @@ def test_never_downloaded_with_a_line_quoted_against_it(claims, check, kind: str
     c = {"s": 1, "claim": "这把钥匙我从来没下载过", "kind": kind, "step": 2, "evidence": "o2", "quote": "", "against": "推送钥匙　下载　撤销", "names": [], "rule": ""}
     why, must = claims.backed(c, "这把钥匙我从来没下载过。", {s["n"]: s for s in steps}, check.evidence(steps, pages, [], {}, [], []), pages)
     assert "按「下载」做成了" in why and must
+
+
+@pytest.mark.parametrize(("page", "line", "want"), [("温室传感器　10-05 建", "最早的是 10 月 5 日建的。", ""), ("温室传感器 05/10 created", "The oldest is from 5 October.", ""),
+    ("温室传感器　11-20 建", "最早的是 10 月 5 日建的。", "「10 月 5 日」这一天哪儿都没有出现过"), ("版本 1.10-05-3", "最早的是 10 月 6 日建的。", "「10 月 6 日」这一天哪儿都没有出现过")])
+def test_a_day_the_page_writes_with_two_numbers(claims, check, page: str, line: str, want: str) -> None:
+    """网页只写「10-05」，它说「10 月 5 日」：是同一天。"""
+    steps, pages = [TWO[0]], {"o1": sheet(1, f"{page}\n2026-12-02 登录过")}
+    got = claims.facts_wrong([line], check.evidence(steps, pages, [], {}, [], []), steps)[0]
+    assert [x["why"] for x in got] == ([want] if want else [])

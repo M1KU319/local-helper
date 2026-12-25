@@ -303,9 +303,10 @@ def facts_wrong(lines: list[str], proof: dict[str, dict], steps: list[dict]) -> 
     wrong, eyes = [], []
     days = dates(f"{text}\n{datetime.now():%Y-%m-%d}") if any(map(dates, lines)) and not (LATER.search(text) or any(SOON.search(e["text"]) for k, e in proof.items() if k[0] == "u")) else None
     sums = set().union(*map(read_sum, set(re.findall(r"\d[\d,.]*(?<![,.])", text)))) if any(map(MONEY.search, lines)) else set()
+    bare = lambda d: any(re.search(rf"(?<![\d.])(?:0?{m}\s?[-/.]\s?0?{k}|0?{k}\s?[-/.]\s?0?{m})(?![\d.])", text) for _, m, k in d if k)          # noqa: E731  网页只写着「10-05」的
     for line in lines:
         for x in re.split(r"(?<=[，；;。！!？?\n])", line):
-            if days and not (RECKONED.search(x) or SUMS.search(x)) and (odd := next((m[0] for m, d in found(x) if re.search(r"\d{4}|月|[a-z]{3}", m[0], re.I) and not any(one_day(d, y) is not False for y in days)), "")):
+            if days and not (RECKONED.search(x) or SUMS.search(x)) and (odd := next((m[0] for m, d in found(x) if re.search(r"\d{4}|月|[a-z]{3}", m[0], re.I) and not any(one_day(d, y) is not False for y in days) and not bare(d)), "")):
                 wrong.append({"claim": x.strip(), "why": f"「{odd.strip()}」这一天哪儿都没有出现过"})
             if not SUMS.search(x) and (m := next((m for m in MONEY.finditer(x) if not read_sum(m[1] or m[2]) & sums), None)):
                 wrong.append({"claim": x.strip(), "why": f"「{m[0]}」哪儿都没有出现过"})

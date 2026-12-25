@@ -551,6 +551,10 @@ class Unsent(Exception):
     """记不进总账。"""
 
 
+class Late(Unsent):
+    """总账没回话、连不上：等一会儿就好。"""
+
+
 class Erased(Unsent):
     """他彻底删除了这件事：总账一条都不再留。"""
 
@@ -705,9 +709,9 @@ def post() -> None:
         try:
             got = Client(token=env["LOCAL_HELPER_TOKEN"], http=httpx.Client(base_url=env["LOCAL_HELPER_URL"], timeout=10, trust_env=False)).upload(recs[n:])
         except httpx.TransportError as e:
-            raise Unsent(f"{env['LOCAL_HELPER_URL']} 连不上：{type(e).__name__}") from e
+            raise Late(f"{env['LOCAL_HELPER_URL']} 没回话：{type(e).__name__}") from e
         except UploadError as e:
-            raise Unsent(f"收件接口回了 {e.status}" + (f"：{e.body['detail']}" if e.status == 422 else "")) from e      # 422：第几条的哪一项不对，不带内容
+            raise (Late if e.status >= 500 else Unsent)(f"收件接口回了 {e.status}" + (f"：{e.body['detail']}" if e.status == 422 else "")) from e      # 422：第几条的哪一项不对，不带内容
         if got["refused"]:
             raise Erased("这件事被彻底删除了，总账不再收它的记录：退出，要办就重新 ./do")
         store("sent.json", json.dumps({"n": len(recs)}))
@@ -2048,7 +2052,7 @@ def before(d: dict) -> None:
     except Stop as e:
         g = {"decision": "deny", "why": str(e), "name": i.get("label") or i.get("text")}
     except (ModelUnavailable, BadAnswer) as e:                 # 认不出要不要问他，就不做
-        mute = len([*itertools.takewhile(lambda x: x.get("mute"), (x for x in reversed(rows("gate.jsonl")) if x["tool"] in NEEDS and f"mcp__errand__{x['tool']}" not in FREE and x["t_ms"] >= heard()[-1]["t_ms"]))])
+        mute = tried("mute")
         g = {"decision": "deny", "mute": True, "why": f"这一步要先让本机模型看一眼，它没答上来（{errors.where(e)}）。" + ("等十几秒，原样再来一次。" if mute < 2 else f"连着 {mute + 1} 次了：本机模型正忙。别再试，停下来告诉用户这一步还没做，等他叫你接着办。"),
              "name": i.get("label") or i.get("text")}
     row |= g
@@ -2062,7 +2066,8 @@ def before(d: dict) -> None:
                 step(row, {"allow": "doing", "ask": "asking", "deny": "denied"}[row["decision"]])
             post()
         except Unsent as e:                                    # 记不下来的事不做；写下的都留在文件夹里，下一步以前再送
-            row |= {"decision": "deny", "why": f"总账记不进去，这一步不做（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。"}
+            wait = isinstance(e, Late) and tried("slow") < 2
+            row |= {"decision": "deny", "slow": isinstance(e, Late), "why": f"总账还没回话，这一步先不做（{e}）。等十几秒，原样再来一次。" if wait else f"总账记不进去，这一步不做（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。"}
             if name != EXPERT:
                 step(row, "denied")
     out = {"permissionDecision": row["decision"], "permissionDecisionReason": "没做：" * (row["decision"] == "deny") + row["why"]} if row["decision"] != "allow" else {}
@@ -2251,6 +2256,11 @@ def missed(d: dict, error: str) -> None:
         sent()
 
 
+def tried(what: str) -> int:
+    """他说了最近一句以后，动手的几步里连着几次没做成是为了这个：mute 本机模型没答上来，slow 总账没回话。"""
+    return len([*itertools.takewhile(lambda x: x.get(what), (x for x in reversed(rows("gate.jsonl")) if x["tool"] in NEEDS and f"mcp__errand__{x['tool']}" not in FREE and x["t_ms"] >= heard()[-1]["t_ms"]))])
+
+
 def sent() -> None:
     """做完了的：送不进去就先留着，下一步以前再送（那时还不行就拦下）。"""
     try:
@@ -2407,13 +2417,17 @@ def main(d: dict) -> None:
                 locked("secrets.json", json.dumps([*(load("secrets.json") or []), *({"value": x, "t_ms": t, **({} if x in mine_ else {"hide": True})} for x in found)], ensure_ascii=False))
             ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed, **to})
             try:
-                post()
+                try:
+                    post()
+                except Late:                                   # 多半只是一时忙：自己先再送一次
+                    time.sleep(3)
+                    post()
             except Erased as e:
                 print(json.dumps({"decision": "block", "reason": f"{e}。"}, ensure_ascii=False))
                 return
             except Unsent as e:                                # 这句模型没收到：下一次他说话时一起给它
                 add("unseen.jsonl", {"text": text})
-                print(json.dumps({"decision": "block", "reason": f"记下了，还没送进总账（{e}）。先把它弄好，再说「接着办」。"}, ensure_ascii=False))
+                print(json.dumps({"decision": "block", "reason": "记下了。总账没回话，等一会儿再说一遍「接着办」。" if isinstance(e, Late) else f"记下了，总账不收（{e}）。等也没用：退出，重新进 ./do。"}, ensure_ascii=False))
                 return
             unseen = ["用户在这以前还说了，当时没送到你这里：" + "；".join(f"「{r['text']}」" for r in rows("unseen.jsonl"))] * (RUN / "unseen.jsonl").exists()
             (RUN / "unseen.jsonl").unlink(missing_ok=True)

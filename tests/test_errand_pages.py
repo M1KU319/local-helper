@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from test_errand import home  # noqa: F401
+from test_errand import ERRAND, home  # noqa: F401
 from test_errand_browser import Tool
 
 HEAD = "<!doctype html><meta charset=utf-8>"
@@ -21,6 +21,7 @@ PAGES = {
 <script>f.onsubmit = async (e) => { e.preventDefault(); await fetch('/send', {method: 'POST', body: new URLSearchParams(new FormData(f))}); document.body.innerHTML = '<h1>收到了</h1>' }</script>""",
     "/cut": HEAD + """<title>报名</title><h1>报名表</h1><form method=post action=/send><label>护照号码 * <input name=no required oninput="value = value.slice(0, 8)"></label><label>手机号码 <input name=tel oninput="value = value.replace(/(...)(....)(....)/, '$1 $2 $3')"></label>
 <label>姓名 <input name=who></label><button>提交</button></form>""",
+    "/check": HEAD + "<title>核对</title><h1>核对</h1><table><tr><th>项目</th><th>内容</th></tr><tr><td>姓名</td><td>郑小满</td></tr><tr><td>护照号码</td><td>ZX90817</td></tr></table><dl><dt>出发日期</dt><dd>2027-03-01</dd></dl>",
     "/two": HEAD + """<title>订票</title><h1>两位旅客</h1><form method=post action=/send><div id=rows><p><label>姓名 * <input name="name[]" required></label></p><p><label>姓名 * <input name="name[]" required></label></p></div>
 <button type=button onclick="rows.append(rows.lastElementChild.cloneNode(true)); rows.lastElementChild.querySelector('input').value = ''">加一位</button><button type=button onclick="rows.firstElementChild.remove()">删第一位</button><button>提交订单</button></form>""",
     "/sexes": HEAD + "<title>两位旅客</title><h1>两位旅客</h1><form method=post action=/send>" + "".join(
@@ -95,6 +96,15 @@ def test_a_form_that_does_not_say_how_it_is_sent(visit) -> None:
     assert not t.fill('textbox "姓名', "郑小满")[0] and not t.fill('textbox "证件号码', "ZX90817")[0]
     bad, text = t.click('button "申请"')
     assert not bad and "收到了" in text and Site.got == [{"who": ["郑小满"], "no": ["ZX90817"]}], text
+
+
+def test_a_table_is_quoted_by_the_row(visit, monkeypatch) -> None:
+    """核对页的表格：判的模型把挨着的两格引成「标签 | 值」，浏览器存下的字里认得出；值写错了的不认。"""
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import check
+    t = visit("/check")
+    words = t.state["text"]
+    assert all(check.cited(q, words) for q in ("姓名 | 郑小满", "| 护照号码 | ZX90817 |", "姓名：郑小满", "出发日期\t2027-03-01")) and not check.cited("姓名 | 郑大满", words) and not check.cited("姓名 | ZX90817", words), words
 
 
 def test_two_cells_with_one_name(visit) -> None:

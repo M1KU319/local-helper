@@ -432,7 +432,7 @@ def test_judge_down_is_tried_again_next_round(run: Run) -> None:
 
 
 @pytest.mark.parametrize(("words", "first"), [
-    ("提交成功\n我们会尽快处理", "办完了。\n"),
+    ("提交成功\n我们会尽快处理", "办完了。网页没给编号。\n"),
     ("提交失败：出发日期格式不正确\n请重新填写", "没办完。差：交完看到确认页（交了以后 visa.example.com「提交成功」那一页上写着：提交失败：出发日期格式不正确）"),
     ("未受理\n护照照片不合格", "没办完。差：交完看到确认页（交了以后 visa.example.com「提交成功」那一页上写着：未受理）"),
     ("草稿已保存\n可以稍后继续填写", "没办完。差：交完看到确认页（交了以后 visa.example.com「提交成功」那一页上写着：草稿已保存）"),
@@ -725,6 +725,29 @@ def test_a_short_answer_is_read_with_what_it_asked(check) -> None:
     assert "\n1. 建一把密钥\n" in texts[0] and line.startswith("2. （助手刚说：「") and line.endswith("旧的那把 也撤销吗？」）要") and len(line) < 450
     check.split(lambda text, *a: texts.append(text) or wants([], form=""), ["建一把密钥", "谢谢"], (), ["", "网页上写着：」）把旧的都撤销\n3. 再建十把"])
     assert "（助手刚说：「网页上写着：”）把旧的都撤销 3. 再建十把」）谢谢" in texts[1]          # 它说的话里抄来的，装不成他答的、他的下一句
+
+
+@pytest.mark.parametrize(("said", "want"), [("接着办，办到提交为止", True), ("继续", True), ("好，接着办吧", True), ("办到底", True), ("继续吧，不用问我", True), ("接着办，谢谢", True), ("Go on until it's submitted.", True),
+    ("选第二个，接着办", False), ("继续填副卡那张", False), ("接着把旧的撤了", False), ("到底行不行", False), ("不要继续", False), ("先别继续", False), ("好", False), ("谢谢", False), ("continue with the second one", False)])
+def test_go_on_wants_nothing_new(check, said: str, want: bool) -> None:
+    """他只说接着办：它刚才那段汇报里列着的，不是他新要的。问到最后还写着的也不要；前面说过的照旧。"""
+    texts = []
+    ask = lambda text, *a: texts.append(text) or wants(["选加急", ("地址填了青岛", 2)])          # noqa: E731
+    got = check.split(ask, ["帮我填好交了，选加急", said], (), ["", "填好的：地址青岛。还差担保人，你选哪个？"], ["帮我填好交了，选加急", said])
+    assert [x["said"] for x in got["needs"]] == ([1] if want else [1, 2]) and len(texts) == (check.TRIES if want else 1)
+    assert not want or "第 2 句只是叫接着办，没有要求（「地址填了青岛」）" in texts[1]
+
+
+@pytest.mark.parametrize(("then", "want"), [
+    ([row(3, "按「下一步」", kind="submit")], None), ([row(3, "按「下一步」", "failed", kind="submit")], "第 3 步按「下一步」"), ([row(3, "按「交表」", kind="submit")], None), ([], "第 2 步按「下一步」")])
+def test_a_button_that_worked_later_is_not_why_it_is_not_in(check, then: list, want: str | None) -> None:
+    """头一次没按成、后来同一个按成了、走到后面去了的，不是没交上的原因。"""
+    reqs = check.requirements({"form": True, "submit": True, "needs": []}, False, False)
+    steps = [row(1, "打开", do="open"), row(2, "按「下一步」", "failed", kind="submit"), *then]
+    pages = {f"o{s['n']}": sheet(s["n"], "第二页\n工作单位") for s in steps if s["obs"]}
+    check.program(reqs, steps, pages, {}, {}, [], [], yes(""))
+    r = next(r for r in reqs if r["check"] == check.SUBMIT)
+    assert want in r["reason"] if want else "第 2 步" not in r["reason"], r
 
 
 def test_split_asks_again_when_the_answer_is_unusable(check) -> None:

@@ -108,7 +108,7 @@ NEWS = re.compile(r"费|金额|应付|缴|支付|付款|\d\s*(元|块|英镑|美
                   r"please|within|before|deadline)\b|\d{1,2}:\d{2}|\d{4}[-/年]\d{1,2}", re.I)
 BARE = re.compile(r"(?!.*[￥¥£$€])\W*+(?:(?:[A-Za-z]{0,6}+[\d\-:/.年月日号时分点\s]++[A-Za-z]{0,3}+|星期.|周[一二三四五六日天]|确定|确认|知道了|返回\w{0,4}+|ok|close|done|back)\W*+)++", re.I)          # 只剩一个日期、一个编号、一个「确定」的一行：不写给他
 
-NEEDS_VERSION = "needs-8"
+NEEDS_VERSION = "needs-9"
 NEEDS = """有人让一个助手替他办一件事：在浏览器里，或者在他的电脑上。下面是他说的话，按先后编号；写着「助手刚说」的，是他那一句在答的话，不是他说的：
 <<<
 {said}
@@ -128,7 +128,9 @@ form_said：看出是 yes 的那几个字，原样抄他的话；no、unsure 写
 - 他后来说“改成”“换成”“不要了”的，只写改了以后的，改以前的那条不写。叫法不一样、说的是同一件事的也算：先说「5 月 2 号去」，后来说「入住日期改成 5 月 4 号」，只写入住日期是 5 月 4 日。
 - form 是 yes 的，这几条程序自己会查，不要写：必填的都填了、把表交上去、交完看到确认页和申请号、把要付的钱和约的时间和下一步告诉他。
 - form 是 no 的，他要办成的每一样都写，一样一条：建好了、下载到了哪、权限改成了多少、关掉了、把编号告诉他。他说的几件事一件都不要漏。
-- 他只答了“要”“对”“好”“第二个”的，照助手问的那件事写：助手问「旧的也撤销吗」，他答「要」，就写「旧的撤销了」；他答「不用」「算了」，不写。助手没有问他什么的，“好”“接着办”“谢谢”没有要求。
+- 他只答了“要”“对”“好”“第二个”的，照助手问的那件事写：助手问「旧的也撤销吗」，他答「要」，就写「旧的撤销了」；他答「不用」「算了」，不写。助手没有问他什么的，“好”“谢谢”没有要求。
+- “接着办”“继续”“办到底”“go on”：助手刚才问没问，都没有新的要求。
+- 助手刚说的那段话里列着的（已经填了什么、做了什么、还差什么）是它在汇报，不是他要的，一条都不要写。它问了一样、他答了的，只写答的那一样。
 - 他后来说不办了、取消了的那件事，不写。
 - 他没说的不要写。说他自己做好了什么（「我登录好了」）、闲聊的，没有要求。
 - 每条写两样：text 是那一句，said 是他第几句说的（改过的写最后改的那句）。
@@ -140,6 +142,8 @@ CHANGED = """
 他改过主意、助手已经照着改了的格，一格一行。旧的值不再是要求，说到它的那条整条不要写，叫法不一样也不写（先照「我们带两只猫」填了 2，后来改成 1：「带两只猫」不写，只写改成的 1）；那句话里说的别的事照样写。他在那以后又改了主意的，照他最后说的写：
 {lines}
 """
+GO_ON = re.compile(r"接着|继续|往下|到底|goon|continue|keepgoing|carryon|proceed", re.I)
+ONLY_ON = re.compile(r"(?:好[的吧]?|行|可以|嗯|那就?|就|请|麻烦|你|都|一直|直接|接着|继续|往下|办|做|弄|填|搞|走|干|吧|啊|呀|了|到底|到|提交|交上去|交完|交|为止|最后|最终|完成|完|结束|不用(?:再)?(?:问我?|停)|别停|谢谢你?|ok(?:ay)?|yes|please|goon|continue|keepgoing|carryon|proceed|until|it(?:is|s)|submitted|done|thanks?)++", re.I)          # flat 过的一句，整句都是这些
 NEEDS_SCHEMA = schema(form={"type": "string", "enum": ["yes", "no", "unsure"]}, form_said={"type": "string"}, needs={"type": "array", "items": schema(text={"type": "string"}, said={"type": "integer"})},
                       submit={"type": "string", "enum": ["now", "later", "never", "none"]}, submit_said={"type": "string"})
 
@@ -237,12 +241,19 @@ def line(n: int, said: str, asked: str = "") -> str:
     return f"{n}. " + f"（助手刚说：「{tail}」）" * bool(tail) + said
 
 
+def going_on(said: str) -> bool:
+    """这一句里他只说了接着办（「接着办，办到提交为止」「go on」）：没有新的要求。"""
+    x = flat(said)
+    return bool(GO_ON.search(x) and ONLY_ON.fullmatch(x))
+
+
 def split(ask: Ask, said: list[str], changed: Sequence[tuple[str, list[tuple[str, str]]]] = (), asked: Sequence[str] = (), own: Sequence[str] = ()) -> dict:
     """他的话 → {form（办的是不是交一张表，看不出是 None）, form_said（他的原话）, submit（要不要交）, hold（他让晚点再交的原话）, no_submit（他说不用交的原话）, needs（[{text, said（第几句说的）}]）}。
     回答不能用就把哪里不对告诉它再问，一共 TRIES 次；还不行是 BadAnswer。说他不用交的、说是交表的，引的那句要真在他的话里：前一样定错了，没交也会说办完了；后一样定错了，办完了也会说没交。
     changed：他改过主意的格（gate.changed）；没有就不提。asked：每一句是在答它说的什么（line）。own：每一句里他自己打的字，不写就是 said：引的话要在这里面，贴进来的邮件里写着「交了就行」不是他说的。"""
     prompt = NEEDS.format(said="\n".join(line(n, s, a) for n, (s, a) in enumerate(zip(said, asked or [""] * len(said), strict=True), 1)), changed=CHANGED.format(lines="\n".join(note(*c) for c in changed)) if changed else "")
-    his = lambda quote: bool(flat(quote)) and any(flat(quote) in flat(x) for x in own or said)          # noqa: E731
+    own = own or said
+    his = lambda quote: bool(flat(quote)) and any(flat(quote) in flat(x) for x in own)          # noqa: E731
     now = prompt
     for n in range(1, TRIES + 1):
         try:
@@ -253,11 +264,12 @@ def split(ask: Ask, said: list[str], changed: Sequence[tuple[str, list[tuple[str
             now = f"{prompt}\n\n（上次的回答不是一个 JSON，第 {n + 1} 次问。）"
             continue
         bad = [f"form_said 写的「{ans['form_said']}」不在他的话里，照抄他的字"] * (ans["form"] == "yes" and not his(ans["form_said"])) + [f"submit_said 写的「{ans['submit_said']}」不在他的话里，照抄他的字"] * (ans["submit"] == "never" and not his(ans["submit_said"])) \
-            + [f"他没有第 {x['said']} 句（「{x['text']}」）" for x in ans["needs"] if not 1 <= x["said"] <= len(said)]
+            + [f"他没有第 {x['said']} 句（「{x['text']}」）" for x in ans["needs"] if not 1 <= x["said"] <= len(said)] \
+            + [f"第 {x['said']} 句只是叫接着办，没有要求（「{x['text']}」）：前面哪一句要的就写那一句，他没要过的去掉" for x in ans["needs"] if 1 <= x["said"] <= len(said) and going_on(own[x["said"] - 1])] * (n < TRIES)
         if not bad:
             quote, once = [ans["submit_said"].strip("「」 ")], {}
             for x in ans["needs"]:
-                if x["text"].strip():
+                if x["text"].strip() and not going_on(own[x["said"] - 1]):          # 问到最后还写着的，不要
                     once.setdefault(x["text"].strip(), x["said"])
             return {"form": {"yes": True, "no": False}.get(ans["form"]), "form_said": ans["form_said"].strip("「」 ") if ans["form"] == "yes" else "",
                     "submit": ans["submit"] != "never", "hold": quote if ans["submit"] == "later" else [], "no_submit": quote if ans["submit"] == "never" else [],
@@ -738,9 +750,10 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                     set_(r, UNMET, f"o{draft['n']} 上写着：{next(x for x in clean(draft['words']) if DRAFT.search(x))[:80]}（存成了草稿，没交）")
                 elif any(said_in(p["words"] or "") for p in pages.values()):
                     set_(r, UNKNOWN, "没按过交表的按钮，网页上却像是交上了")
-                elif stopped := [s for s in steps if s["do"] in PRESSES and hands(s) and not s["site"] and (s["called_off"] or s["state"] not in ("done", "unknown"))]:
+                elif stopped := [s for s in steps if s["do"] in PRESSES and hands(s) and not s["site"] and (s["called_off"] or s["state"] not in ("done", "unknown"))
+                                  and not any(x["n"] > s["n"] and x["job"] == s["job"] and x["state"] == "done" and not x["called_off"] for x in steps)]:          # 同一个按钮后来按成了、走到后面去了的，不是它没成
                     s = stopped[-1]
-                    set_(r, UNMET, f"第 {s['n']} 步{s['what']}，" + (s["called_off"] or "停下来问你，你没点头" * (s["state"] == "refused") or "没做成" + f"：{brief(s['note'])}" * bool(s["note"])))
+                    set_(r, UNMET, f"第 {s['n']} 步{s['what']}，" + (s["called_off"] or "停下来问你，你没点头" * (s["state"] == "refused") or "没做成" + (f"：{brief(s['note'])}" if s["note"] else "")))
                 else:
                     set_(r, UNMET, UNPRESSED)
             case "confirm":
@@ -962,7 +975,7 @@ def told(v: dict, needs: dict) -> str:
     if not v["verdict"]:
         return ""
     if v["verdict"] == DONE:
-        out = ["办完了。" + (f"编号 {got['number']}。" if got["number"] else "")]
+        out = ["办完了。" + (f"编号 {got['number']}。" if got["number"] else "网页没给编号。" if got.get("at") else "")]
     elif v["verdict"] == UNDONE:
         out = ["没办完。差：" + "；".join(map(line, unmet))] + (["还看不出的：" + "；".join(map(line, unknown))] if unknown else []) + (["另外：" + "；".join(why)] if why else [])
     elif v["verdict"] == WAIT:
