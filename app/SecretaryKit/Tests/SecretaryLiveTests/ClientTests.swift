@@ -131,7 +131,7 @@ struct ClientTests {
         let skipped = try await c.update(reminder: "r1", .skipNext(dueMs: 100))
         let sent = gateway.with { $0.envelopes.last!["body"] as? [String: Any] }
         #expect(sent?["skip"] as? String == "next" && sent?["due_ms"] as? Int == 100 && sent?.count == 2)
-        #expect(skipped.repeats?.text == "每天 08:00" && skipped.doneMs != nil && skipped.dueMs == 86_400_100)
+        #expect(skipped.repeats?.text == "每天 08:00" && skipped.skippedMs == 100 && skipped.doneMs == nil && skipped.dueMs == 86_400_100)
         // 说的那一次已经不是下一次了：什么都不改。
         #expect(try await c.update(reminder: "r1", .skipNext(dueMs: 99)).dueMs == 100)
 

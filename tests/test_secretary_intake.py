@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time as clock, timedelta
 
 import pytest
+from private import private
 from test_secretary import ASKED, FILL, LOCAL_ANSWER, REMEMBER, SENSITIVE, Lh, lh, uid  # noqa: F401 —— lh 是夹具
 from test_secretary_memory import fact
 
@@ -400,7 +401,8 @@ def test_a_killed_resend_does_not_stay_sending(lh, env, tmp_path):
     """先在本机答了、他点了发，发到一半入口被杀：重启以后不再写着“正在发”，写着没发成，回答还是本机的。"""
     from test_secretary_consent import click
     c, conv = lh.client(), uid()
-    lh.local.answers[SENSITIVE] = {"items": [{"topic": "健康", "what": "血压", "whose": "他本人"}]}
+    lh.local.answers[SENSITIVE] = private({"血压": "健康"})
+    lh.local.prepare = {"materials": [], "question": "我的血压怎么样", "entities": []}
     lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": "本机答的"}
     assert post(c, conv, uid(), "我的血压怎么样")[1]["turn"]["answered_by"] == "local"
     (q,) = lh.wait(lambda: [i["learn"] for i in c.sync("0")["items"] if i["type"] == "learn"])

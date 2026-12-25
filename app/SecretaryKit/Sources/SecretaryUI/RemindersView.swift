@@ -73,11 +73,11 @@ struct RemindersView: View {
         }
     }
 
-    /// 跳过下一次。Mac 只跳这一行上写着的那一次；它已经不是下一次了（响过了、挪过了），就什么都不变（`done_ms` 没动），
+    /// 跳过下一次。Mac 只跳这一行上写着的那一次；它已经不是下一次了（响过了、挪过了），就什么都不变（`skipped_ms` 不是它），
     /// 返回要说的一句。跳过了返回 nil。
     static func skipNext(_ reminder: Reminder, _ model: AppModel) async throws -> String? {
         try await model.skipNext(reminder)
-        guard let now = model.cache.reminders[reminder.id], now.status == .active, now.doneMs == reminder.doneMs else { return nil }
+        guard let now = model.cache.reminders[reminder.id], now.status == .active, now.skippedMs != reminder.dueMs else { return nil }
         return (now.firedMs ?? 0) >= reminder.dueMs ? "这一次已经过了，没跳。" : "这一次改过时间了，没跳。"
     }
 }
