@@ -210,7 +210,7 @@ def test_a_kind_the_program_cannot_write_is_not_widened(lh, env):  # noqa: F811
     ("周末学习我想晚点开始", "学习", STUDY), ("我每天十点才到家", None, "没说几点的提醒都定在上午 11 点"), ("我十点才起床", None, "周六没说几点的提醒都定在上午 11 点"),
     ("出差的时候我想晚点", "出差的时候", "周六出差的时候，没说几点的提醒都定在上午 11 点"),
     # 条件、日子没认准的，模型没说出来的：不问
-    ("出差的时候我想晚点", None, None), ("除了周末我都想早点", None, None), ("周六要上课，周日才有空", None, None), ("学习除了英语都晚点", "学习", None), ("平日学习我想晚点", "学习", None)])
+    ("出差的时候我想晚点", None, None), ("出差的时候学习我想晚点", "学习", None), ("除了周末我都想早点", None, None), ("周六要上课，周日才有空", None, None), ("学习除了英语都晚点", "学习", None), ("平日学习我想晚点", "学习", None)])
 def test_a_reason_keeps_its_conditions(lh, env, reason, about, line):  # noqa: F811
     """说了原因的，一次就问：他说的日子、情形都在那一句里；有一样没认准的，不问。"""
     c = lh.client()
@@ -355,6 +355,29 @@ def test_rewording_the_habit_replaces_it_only_when_it_is_read(lh, env, line, lef
     assert c.learn(card(env)["learn_id"], answer="edit", line=line) == got
 
 
+def test_a_line_whose_days_are_over_is_not_noted(lh, env):  # noqa: F811
+    """答的时候那段日子已经过了：不记，照实说；没发的不发了。问的那条习惯已经不在用了，他改了一句的：照他写的记。"""
+    c = lh.client()
+    lh.local.answers[LEARN] = sees()
+    move(lh, env, c, "复习日语", on(5), 11)
+    move(lh, env, c, "洗车", on(6), 11)
+    lh.beat(ten())
+    say = "周末没说几点的提醒定在中午 12 点（2026 年 12 月 1 日起不是了）"
+    got = c.learn(card(env)["learn_id"], answer="edit", line=say)
+    assert (got["effect"], got["line"], got["habit_id"]) == ("那段日子已经过了，没记", say, None) and heads(env) == {}
+    assert c.learn(card(env)["learn_id"], answer="edit", line=say) == got
+    with env.pool.connection() as conn:
+        assert learn._stale(conn, {**card(env), "line": say}) and not learn._stale(conn, {**card(env), "line": STUDY})
+    keep(lh, c, GEN)
+    move(lh, env, c, "看牙", on(5), 11)
+    move(lh, env, c, "买花", on(6), 14)
+    lh.beat(ten(minutes=30))
+    x = learns(env)[-1]
+    c.rewrite(x["habit_id"], None, GEN)
+    got = c.learn(x["learn_id"], answer="edit", line="周末没说几点的提醒定在中午 12 点")
+    assert got["effect"] == "记下了，以后周末没说几点的提醒定在 12:00" and [e["line"] for e in heads(env).values() if e["status"] == "active"] == ["周末没说几点的提醒定在中午 12 点"]
+
+
 def test_a_dated_line_typed_on_the_card(lh, env):  # noqa: F811
     """「改一下再记」打头写了只到哪天的：和在对话里说的一样，写成到那天为止；再答一样的原样返回。"""
     c, last = lh.client(), datetime.now().astimezone() + timedelta(days=20)
@@ -449,6 +472,25 @@ def test_what_he_puts_off_every_weekend_makes_a_narrow_card(lh, env):  # noqa: F
 
 
 @pytest.mark.weekly
+def test_put_off_ones_he_already_answered_about_do_not_speak_against_new_ones(lh, env):  # noqa: F811
+    """答过「不是」的那几条推后，既不凑数，也不当反例：后来周六又推了三条，照样问窄的一句。"""
+    c = lh.client()
+    lh.local.answers[LEARN] = sees()
+    for i, n in enumerate(past({5, 6}, 3)):
+        rang(lh, env, c, f"杂事 {i}", "11:00", day=n)
+    lh.beat(ten())
+    c.learn(card(env)["learn_id"], answer="no")
+    with env.pool.connection() as conn:
+        g, = [x for x in learn.pushed(conn, ten()) if x["about"] == "rule:time"]
+        since = erase.ledger_top(conn)
+    t = ledger.now_ms()
+    new = [x._replace(id=uid(), at=t, days=frozenset({5}), line=f"学习 {i}") for i, x in enumerate(g["to"])]
+    lh.local.answers[LEARN] = sees("学习", "学习")
+    assert learn._put_off(lh.app, "next/rule:time", {**g, "to": [*g["to"], *new]}, ten(), since) == 1
+    assert learns(env)[-1]["line"] == "周六学习的提醒，没说几点的都定在上午 11 点"
+
+
+@pytest.mark.weekly
 def test_put_off_while_the_model_is_down_is_looked_at_later(lh, env):  # noqa: F811
     c = lh.client()
     lh.local.answers[LEARN] = sees("学习", "复习")
@@ -536,6 +578,10 @@ def test_a_cancelled_follow_up_is_about_one_kind_of_thing(lh, env):  # noqa: F81
     cancelled(lh, c, uid(), "灯修好了吗", "以后别回头问我了")
     lh.beat(ten(minutes=60))
     assert learns(env)[-1]["line"] == "不用跟进"
+    c.learn(learns(env)[-1]["learn_id"], answer="no")
+    cancelled(lh, c, uid(), "体检约了吗", "这种事以后别问我了")          # 说的是哪一种，它没写出来：不写成什么都不跟进
+    lh.beat(ten(minutes=90))
+    assert len(learns(env)) == 2 and looked(env)[-1]["skipped"] == "看不出是哪一类事"
 
 
 def test_follow_ups_he_let_stand_hold_it_back(lh, env):  # noqa: F811

@@ -11,7 +11,7 @@
 管多宽（narrow，几种都走这一处）：说得中这几处的里面最窄的一句。
   · 哪几天：程序照几处落在星期几算（rules.groups），他在原因里说了哪几天的照他说的（rules.heard）。都在那几天的，一定写进那一句。
   · 哪一类事、什么情形：要问了才问一次本机模型（PROMPT）：这几处有什么是一类、别的几处不是；他说了原因的，照原因里说的。它只答是哪一类、哪几处算，那一句由程序写
-    （rules.say），写完再读一遍（rules.read），读回来不是一模一样的不问。他说的日子、条件里有没认准的，不问：不会丢下一个条件换成宽的一句。
+    （rules.say），写完再读一遍（rules.read），读回来不是一模一样的不问。他说的日子、条件里有没认准的、一句写不下的，不问：不会丢下一个条件换成宽的一句。
   · 不带条件的一句，只在他自己说了每天都这样，或者三处以上、找不出是一类、平日周末都有的时候。
   · 那个范围里他也改成过别的：不问（后来一连三处都改成这样的，以前那几处不算了）。他没动的只是弱的依据：不比改了的少，先不问；从来不因为没动的去问、去放宽。
   · 几天以外还有一条定得差不多的（「周末学习的……」，平日的学习也改成了这样）：问宽的一句，写明换掉哪一条。
@@ -79,7 +79,7 @@ PROMPT = """你在帮一个人的私人秘书学他的习惯。秘书之前替�
   pattern：碰到这样的事，他以后多半还要这样。他没说原因的也写这个。
   once：只是这一次（「那天我不在家」「这件事已经办了」）。
   wrong：秘书这一次弄错了，不是他的习惯：认错了事、听错了、说的是别人的事（「我说的不是这个」「那是我妈的」）。
-  unsure：他说了原因，可是看不出以后是不是还这样。
+  unsure：他说了原因，可是看不出以后是不是还这样；或者他说了两样条件（「出差的时候学习我想晚点」），about 一个词写不下。
 - about：他这样改，是因为这是哪一类事、什么情形。写一个两到八个字的词，后面接「的事」读得通（「学习」「交费」「工作」）；说的是情形，写成「……的时候」（「出差的时候」）。
   他说了原因的，照原因里说的写；原因里没说到哪一类事、什么情形（「我九点才起床」）写 null。
   他没说原因的，看「哪一件」：别的几处里改成一样的（c 开头的），有和这一次是同一类事的，写那一类；一处都没有写 null。
@@ -371,7 +371,9 @@ _EVER = re.compile("以后|往后|再也?|每|都|总|一直|从来|平[时常]|
 _WIDE = re.compile("以后|往后|别再|不[要用]再|再也|从来|一直|一律|每一?次")          # 他自己说了什么都这样：不带条件的一句才写得
 _IF = re.compile("时候|(?<![平小按准及到有临同暂当随])时|期间|要是|如果|假如|只要|的话|(?<![a-z])(?:if|when|whenever|while)(?![a-z])", re.I)
 _BUT = re.compile("除|例外|不算|(?<![a-z])(?:unless|except)(?![a-z])", re.I)
-WHY = {"once": "只是那一次", "wrong": "是我那一次弄错了，不是他的习惯", "unsure": "说了原因，看不出以后是不是都这样"}
+# 他说什么跟进都不要：去掉这些字就什么都不剩的才算（「这种事以后别跟进」说的是哪一种，要写出来）
+_ANY = re.compile("以后|往后|从现在起|再也|从来|一直|一律|全部?|都|每一?次|别|不[要用必]|再|口述备忘|备忘|里|回头|跟进|提醒|问|管|我|你|自己|会|了|吧|啊|什么|任何|所有|的|事情?|[，,。.!！]")
+WHY = {"once": "只是那一次", "wrong": "是我那一次弄错了，不是他的习惯", "unsure": "说了原因，看不出以后是不是都这样，或者条件不止一样"}
 CANCELLED = {"followup": ("{}不用跟进", "不用跟进"), "heard": ("口述备忘里说到{}，不用提醒", "口述备忘里听出来的，不用提醒")}
 
 
@@ -415,7 +417,7 @@ def pieces(cases: list[Case], against: list[Case], left: list[Case], said: rules
             if not ends.over:
                 raise _No("说了只到什么时候，算不出是哪一天")
             said = said._replace(start=said.start or ends.start, over=ends.over)
-        if _IF.search(c.reason) and not ans["about"]:
+        if _IF.search(c.reason) and not _IF.search(ans["about"] or ""):          # 说了什么时候才这样，它没写进去的（「出差的时候学习……」只写了「学习」）
             raise _No(UNSURE)
     if ans["about"] and not (topic := rules.named(ans["about"])):
         raise _No("说的是哪一类，写不成程序读得准的一句")
@@ -441,7 +443,7 @@ def sentence(cases: list[Case], against: list[Case], left: list[Case], about: st
         raise _No(FIRST)
     if c.rule is None:                               # 取消的：没有程序的哪一样管着它，那一句进提示词
         rule, on = None, rules.scope(said.days or rules.ALL, about)
-        if not on and not (c.reason and _WIDE.search(c.reason)):
+        if not on and not (c.reason and _WIDE.search(c.reason) and not _ANY.sub("", phrase.norm(c.reason))):
             raise _No("看不出是哪一类事" if c.reason else "以前改的几处和这一次不是一类，也没说原因")
         if not c.reason and len(left) >= len(cases):
             raise _No(QUIET)
@@ -705,11 +707,11 @@ def _box(look: _Look, me: Case, before: list[Case], cards: list[dict], now: date
 # ───────────── 发 ─────────────
 
 def _stale(conn, p: dict) -> bool:
-    """还没发的一次用不着问了：那几处改动里有撤销了的；那一句这时已经记着；话里说到的几条习惯里有不在用了的，问的那一条改了字。"""
+    """还没发的一次用不着问了：那几处改动里有撤销了的；那一句这时已经记着，说的那段日子已经过了；话里说到的几条习惯里有不在用了的，问的那一条改了字。"""
     now = {e["id"]: e for e in memory.active(conn, (HABIT,))}
     if (p.get("about") or "").startswith(KEEP):
         return p["habit_id"] not in now or now[p["habit_id"]]["line"] != p["line"] or _undone(conn, p["of"])
-    return _undone(conn, p["of"]) or any(when.flat(e["line"]) == when.flat(p["line"]) for e in now.values()) or not {*p.get("cites", [])} <= {*now}
+    return _undone(conn, p["of"]) or period.past(p["line"]) or any(when.flat(e["line"]) == when.flat(p["line"]) for e in now.values()) or not {*p.get("cites", [])} <= {*now}
 
 
 def send(app, now: datetime, room) -> int:
@@ -819,10 +821,13 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str | None, sai
             rule, by = rules.read(text), {"by": "learned", "learn_id": lid, **(said or {"device_id": device_id})}
             now, recs = memory.as_now(conn, (HABIT,)), []
             using = [e for e in now.values() if e["status"] == "active"]
-            old = next((e for e in using if (p.get("about") or "").startswith(KEEP) and e["id"] == p["habit_id"]), None)
+            keep = (p.get("about") or "").startswith(KEEP)
+            old = next((e for e in using if keep and e["id"] == p["habit_id"]), None)
             done = {**p, "status": STATUS[how], "answered": {**(said or {"device_id": device_id}), "t_ms": t}, "effect": _effect(p, how, text, rule, old)}
-            if (p.get("about") or "").startswith(KEEP) and old is None:
+            if keep and old is None and how != "edit":
                 done["effect"] = "那条习惯已经不在用了"
+            elif how != "no" and period.past(text):
+                done.update(effect="那段日子已经过了，没记", line=text)
             elif old is not None and how == "no":
                 recs.append(memory.version(old, {"status": "removed", "removed_by": "app"}, by, t))
             elif how == "edit" or how == "yes" and old is None:
@@ -838,7 +843,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str | None, sai
                     h = memory.new(HABIT, hid, text, None, None, origin, None, by, t, rule=rule, seen=seen)
                     recs += [h, decisions.record(
                         decisions.REMEMBER, f"记下了（你的习惯）：{text}", decisions.SAID,
-                        ("我问你“这条习惯还照着办吗”" if old else "我问你“以后都这样吗”") + "，你答了" + ("“是”" if how == "yes" else "，还改了一下字"),
+                        ("我问你“这条习惯还照着办吗”" if keep else "我问你“以后都这样吗”") + "，你答了" + ("“是”" if how == "yes" else "，还改了一下字"),
                         by=decisions.CODE, conversation_id=INBOX, message_id=p["message_id"], memory_id=hid,
                         refs=[{"kind": LEARN, "id": lid}, {"kind": HABIT, "id": hid}], detail={"over": gone[0]["id"] if gone else None}, t_ms=t)]
                 recs += [r for x in gone if x["id"] != hid for r in memory.put(now, memory.swapped(now, x, hid, by, t, period.today()))]
@@ -918,7 +923,8 @@ def _put_off(app, key: str, g: dict, now: datetime, since: int) -> int:
         used, last = _used(cards), max((x["payload"]["created_ms"] for x in cards if x["payload"].get("about") in about), default=0)
         habit = g["habit"] and next((e for e in memory.active(conn, (HABIT,)) if e["id"] == g["habit"]), None)
         wrote = memory.wrote(conn, habit) if habit else 0
-        near = _together([x for x in g["to"] if x.id not in used and x.at >= wrote])
+        to = [x for x in g["to"] if x.id not in used and x.at >= wrote]
+        near = _together(to)
         cases = sorted(near, key=lambda x: x.at)
         left = _left(conn, g["kind"], cases[0].at, now, {x.id for x in g["to"]}) if cases else []
     look = _Look(app, key, f"rule:{g['kind']}", [x.id for x in cases], since)
@@ -937,7 +943,7 @@ def _put_off(app, key: str, g: dict, now: datetime, since: int) -> int:
         names = "、".join(f"“{x.line}”" for x in of[-3:]) + ("这些" if len(of) > 3 else "")
         return (f"照你的习惯「{h['line']}」定的提醒" if h else f"{rules.WHAT.get(g['kind'], '跟进的事')}我定在 {g['was']}") + f"，响了以后你有 {len(of)} 次往后推，都推到了{rules.spoken(rule['at'])}前后：{names}。"
     *before, me = (x._replace(rule=rule) for x in cases)
-    return look.ask(me, before, [x for x in g["to"] if x not in cases], left, cards, habit, why)
+    return look.ask(me, before, [x for x in to if x not in cases and not _alike(x.rule, rule)], left, cards, habit, why)
 
 
 def weekly(app, now: datetime) -> bool:

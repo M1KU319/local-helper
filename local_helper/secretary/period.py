@@ -54,6 +54,12 @@ def within(a: str, b: str) -> bool:
     return (first or date.min) <= (start or date.min) and (end or date.max) <= (last or date.max) and (end is None or end > today())
 
 
+def past(line: str) -> bool:
+    """说了只到哪天的，那天已经过了。"""
+    over = spans(line)[1]
+    return over is not None and over <= today()
+
+
 def later(line: str) -> date | None:
     """以后的哪天起才是这样；现在就是这样了的：None。"""
     start, _ = spans(line)
