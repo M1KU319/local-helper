@@ -8,12 +8,13 @@
 
   python tests/basalt.py 18080      顶在真的服务的位置上，让装好的常驻服务先起一次：看状态、型号的照答；要模型答的都收下，记下几点、哪个型号（不记内容），一直回
                                     keep-alive，不答。没人写得出东西，也没人算它断了。起它以前先停 local-helper.model-relay（那个口归它）；
-                                    Ctrl-C 停，停以前先停常驻服务：断在半截的请求算模型断了
+                                    Ctrl-C 或者 kill 停，停以前先停常驻服务：断在半截的请求算模型断了
 """
 
 from __future__ import annotations
 
 import json
+import signal
 import sys
 import threading
 import time
@@ -205,6 +206,8 @@ def hold(port: int) -> None:
     """见文件开头。"""
     s = Basalt(None, loaded=MISTRAL, beat=5.0, port=port)
     s.answering.clear()
+    for x in (signal.SIGINT, signal.SIGTERM):                              # 放在后台起的，系统叫它不理 Ctrl-C：写明了要理
+        signal.signal(x, signal.default_int_handler)
     s.heard = lambda n: n.raw and print(f"{time.strftime('%H:%M:%S')}  {n.path}  {n.model or '没写型号'}", flush=True)
     print(f"在 {s.url} 上收着，不答。Ctrl-C 停", flush=True)
     try:
