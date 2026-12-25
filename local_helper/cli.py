@@ -244,7 +244,8 @@ def main(argv: list[str] | None = None) -> int:
         return model(args, v)
 
     if args.cmd == "ask":
-        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(600.0, connect=5.0), trust_env=False,
+        # 不限时：排队、换型号等多久都等；接口没了，连接自己会断
+        http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=httpx.Timeout(None, connect=5.0), trust_env=False,
                             headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_CHAT_TOKEN']}"})
         return ask(http, " ".join(args.text), args.conversation, args.outgoing)
 
