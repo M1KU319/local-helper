@@ -327,7 +327,7 @@ class World:
         self.n += 1
         n, t = self.n, (datetime.now(timezone.utc) - timedelta(days=2 + self.n)).replace(hour=10, minute=0, second=0, microsecond=0)
         ms = lambda minutes: int((t + timedelta(minutes=minutes)).timestamp() * 1000)                              # noqa: E731
-        name = f"青栎{'一二三四五六七八九十甲乙丙丁戊己庚辛壬癸'[n]}社"
+        name = f"青栎{'一二三四五六七八九十甲乙丙丁金木水火土风云雨'[n]}社"        # 读音都不一样：一样的，判出后一个，前一个那天的总结要重做（homophones.py）
         frames = [{"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{ms(m)}", "t_event_ms": ms(m), "tz_offset_min": 0, "payload": {
             "app": app, "window": f"编的窗口{n}", "url": None, "text": f"{name}编的周报第 {n} 份，第 {m} 分钟", "text_source": "accessibility", "display": "monitor_3",
             "trigger": "idle", "screenpipe_frame_id": n * 100 + m, "width": None, "height": None}} for m, app in ((0, "Notes"), (1, "Notes"), (20, "Safari"), (21, "Safari"))]
