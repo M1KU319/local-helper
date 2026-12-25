@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“这个名字是不是隐私”（local_helper/secretary/names.py）：
+"""在真的本地模型（在用的那个，docs/模型接口.md）上量“这个名字是不是隐私”（local_helper/secretary/names.py）：
 名字和原文全是编的，不碰总账、不碰词典。
 
   python scripts/private_eval.py               全部量一遍
@@ -23,7 +23,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import statistics
 import sys
 import time
@@ -32,10 +31,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from local_helper.config import Settings  # noqa: E402
 from local_helper.pseudonym import plain_name  # noqa: E402
 from local_helper.secretary import names  # noqa: E402
 from local_helper.secretary.names import PRIVATE, PUBLIC, UNSURE  # noqa: E402
-from local_helper.vision import BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, Vision, make_vision  # noqa: E402
 
 # 名字：出现它的几句原文（「｜」隔开；给模型看的时候前面加上出处和日期，和真的一样）
 PRIVATES = {
@@ -662,7 +662,7 @@ def main() -> None:
     ap.add_argument("--hold", action="store_true")
     ap.add_argument("--rounds", type=int, default=1)
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     v.ping()
     print(f"提示词 {names.JUDGE_VERSION}、{names.LOOK_VERSION}、{names.KNOW_VERSION}、{names.USE_VERSION}、{names.LEVEL_VERSION}、{names.SAID_VERSION}")
     if args.hold:

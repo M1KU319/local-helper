@@ -751,6 +751,7 @@ def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
             "last_error": r["last_error"] if r else None,          # 卡住的原因，比如连不上向量模型
             "last_error_at": r["last_error_at"] if r else None,
             "progress": p.progress(conn) if p.enabled(ctx) else None,   # 后台活的进度，比如描述了多少段
+            "waits": p.waits(ctx) if p.enabled(ctx) else None,    # 照现在的配置先不做的，为什么：剩着的不是做完了，也不是卡住了
             "state": r["state"] if r else None,                   # 后台活自己的状态：现在在干什么、等什么
         })
     blobs = conn.execute("SELECT count(*) AS n, COALESCE(sum(byte_size), 0) AS bytes FROM blobs").fetchone()

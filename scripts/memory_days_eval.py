@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
 import tempfile
@@ -37,7 +36,7 @@ from local_helper.config import Settings  # noqa: E402
 from local_helper.db import migrate  # noqa: E402
 from local_helper.embedder import FakeEmbedder  # noqa: E402
 from local_helper.secretary import MESSAGE, SERVER, asked, correct, ledger, memory, period, remember  # noqa: E402
-from local_helper.vision import Vision  # noqa: E402
+from local_helper.vision import Vision, make_vision  # noqa: E402
 
 TZ = "Europe/London"
 WRONG, OLD, BARE = "张冠李戴", "过时的当现在的", "丢了条件"
@@ -177,7 +176,7 @@ def main() -> None:
     ap.add_argument("--no-ask", action="store_true", help="只看记着的，不问")
     args = ap.parse_args()
     testdb.hold(testdb.DSN)
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     count, t0 = Counter(), time.monotonic()
     for s in SCENES:
         if not args.only or s.name in args.only.split(","):

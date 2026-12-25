@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from .. import erase
-from ..gateway import Erased, error_text
+from ..gateway import HISTORY_CHARS, Erased, error_text
 from ..vision import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, consent, decisions, ledger, memory,
                rules, when)
@@ -39,6 +39,7 @@ HISTORY = 5          # 给它看这个对话里你前面说过的几句
 CANCELLED = 20       # 最多列多少条你取消了的跟进
 CANCELLED_DAYS = 30  # 多少天里取消的
 LATER = 20           # 到点时最多看后来的多少条消息
+TRIES = 3            # 找跟进没答完的、回答不能用的当场再问，一共几次：这一步没有别的机会再做
 THINK = "low"        # 找跟进、到点的跟进开 low：不思考会把「下周去复查」当成办了，记着「工作上的事不用跟进」也照样建
 
 INFER_VERSION = "inferred-6"
@@ -120,6 +121,18 @@ SAME = """你在帮一个人看新找出的跟进是不是他取消过的事。
 只是同一类、不是同一件事的不算（取消了「装修进度怎么样了」，「搬家的车订了没有」不算）。
 只输出一个 JSON：{{"same": ["n1"]}}，列出和取消了的是同一件事的编号；都不是就 {{"same": []}}。"""
 SAME_SCHEMA = schema(same={"type": "array", "items": {"type": "string"}})
+
+
+def fitted(texts: list[str]) -> list[str]:
+    """几条消息放进提示词，一共最多 HISTORY_CHARS 字（一条最长 2 万字，几条长的就超过模型的上下文）：短的整条留；长的各留一样多，留头留尾，写着中间少了多少。"""
+    left, cap = HISTORY_CHARS, 0
+    for i, n in enumerate(sorted(map(len, texts))):
+        cap = left // (len(texts) - i)
+        if n > cap:
+            break
+        left -= n
+    half = cap // 2
+    return [t if len(t) <= cap else f"{t[:half]}（中间 {len(t) - 2 * half} 字没列）{t[-half:]}" for t in texts]
 
 
 def version(base: str, hs: list[dict], cancelled: list[dict] = (), topics: list[dict] = ()) -> str:
@@ -222,7 +235,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         close = consent.closed(conn, kinds, since)
     given, (prompt, form) = memory.offered(mh), FORMS[bool(mh), bool(kinds)]
     rec["prompt"] = version(INFER_VERSION, mh, gone, kinds)
-    history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {r['t']}" for r in reversed(before)) + "\n>>>\n"
+    history = ("这个对话里他前面说过的：\n<<<\n" + "\n".join(f"- {t}" for t in fitted([r["t"] for r in reversed(before)])) + "\n>>>\n"
                if before else "")
 
     def found() -> list[dict]:
@@ -237,7 +250,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         left, rec["same"], shown = drop_cancelled(app, rec["found"], gone, text, since)
         return left
     try:
-        keep = app.asking(found)
+        keep = app.asking(found, TRIES)
     except ModelUnavailable:                         # 断了：不记，等它好了补做（Entrance.leftovers）
         raise
     except Exception as e:  # noqa: BLE001 —— 记进留底再报
@@ -328,8 +341,8 @@ def handle(app, rid: str, now: datetime, limits: Callable[[date], Limits]) -> st
         ).fetchall()
         # 写出来的那一句出自哪里：这条跟进（说它的那一轮、那条备忘在它的出处里）、后来的消息、习惯
         seen = consent.drawn(conn, [consent.ref(r) for r in [h, *later]], since) | consent.recalled(hs, since)
-    lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{r['t']}"
-             for r in reversed(later)]
+    lines = [f"[{r['t_event'].astimezone(zone):%m-%d %H:%M}] {'他' if r['kind'] == MESSAGE else '你（主动发的）'}：{t}"
+             for r, t in zip(later[::-1], fitted([r["t"] for r in later[::-1]]))]
     read = [(r["kind"], r["ext_id"]) for r in later]       # 记在决定里：看了哪几条
     rec = {"reminder_id": rid, "conversation": conv, "later": len(lines), "decision": None, "message_id": None,
            "model": vision.model, "prompt": version(FOLLOWUP_VERSION, hs), "usage": None, "took_ms": None, "error": None}

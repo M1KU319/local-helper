@@ -1,14 +1,14 @@
 {
   "mcpServers": {
     "errand": {
-      "command": "node",
-      "args": ["browser.mjs"],
-      "timeout": 86400000
+      "command": "/Users/li/.local/node/bin/node",
+      "args": ["browser.mjs"]
     },
     "local-helper": {
       "command": ".venv/bin/python",
       "args": ["-m", "dotenv", "-f", ".env", "run", "--", ".venv/bin/python", "-m", "local_helper.mcp_server"],
-      "cwd": ".."
+      "cwd": "..",
+      "includeTools": ["about_me", "my_habits"]
     }
   }
 }

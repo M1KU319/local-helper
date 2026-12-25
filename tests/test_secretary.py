@@ -283,7 +283,7 @@ class Lh:
                                  apns_key_file_sandbox=str(tmp_path / "AuthKey_TEST.p8"),
                                  checklist=str(tmp_path / "检查清单.md"), about_me=str(tmp_path / "关于我.md"),
                                  habits=str(tmp_path / "我的习惯.md"), pair_socket=str(self.short / "app" / "pair.sock"),
-                                 **settings)
+                                 **{"cloud_key": CLOUD_KEY, **settings})
         (tmp_path / "词典.md").write_text("# 词典\n\n## 人物\n\n- 张三\n")
         Path(self.settings.secretary_dir).mkdir(mode=0o700, exist_ok=True)   # 目录已有：不跑 tmutil（一次 11 秒，单测一项）
         self.ctx = Ctx(blobs=env.ctx.blobs, embedder=env.embedder,

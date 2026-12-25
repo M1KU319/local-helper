@@ -8,16 +8,17 @@
   · room(…)、tokens(…)：提示最多放得下多少、一段字占多少，写长提示的先看。
   · ping()：极小的请求（1 个 token），让模型别因为空闲被卸载；没加载、加载着别的型号时，服务会先换上它。
   · 给 abort（abort.py）：点停止时马上断开。
-  · asking(vision, call)：后台为一件事问，没问成的分清是模型断了，还是这一件的事。
+  · asking(vision, call, tries)：后台为一件事问，没问成的分清是模型断了，还是这一件的事；是这一件的事，当场再问，一共 tries 次。
 排队、加载、换型号都是在等，不是没问成：请求一律边写边收，服务每隔一会儿来一行 keep-alive，来着就一直等，没有总时限；SILENCE 秒什么都没来才算断了。
 没问成的分几种，类的名字就是哪一种：ModelUnavailable 连不上、服务出错、服务的回答里缺了要用的（正在换程序、别的服务）；Silent 没有动静了；ModelChoiceUnreadable 不知道在用哪个；
-Rejected 不收这个请求，TooLong 太长；CutOff 断在半截；BadAnswer 别的不能用的回答。
+Rejected 不收这个请求，TooLong 太长，Interrupted 只有这一个没答完；CutOff 断在半截；BadAnswer 别的不能用的回答。
 发出去的是原文、截图：直连，不看系统和环境变量里的代理（trust_env=False；httpx 默认连 127.0.0.1 也走代理）。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -32,6 +33,7 @@ from .config import Settings
 from .models import THINK_TOKENS, Choice, Model, Status  # noqa: F401 —— THINK_TOKENS 从这里也引得到
 
 T = TypeVar("T")
+log = logging.getLogger("local_helper.vision")
 
 SILENCE = 60.0              # 这么多秒一行都没来：断了（keep-alive 最多隔 10 秒一行）
 
@@ -77,13 +79,15 @@ class TooLong(Rejected):
     """提示加上回答的上限，超过这个型号的上下文。"""
 
 
+class Interrupted(Rejected):
+    """这一个请求没答完（没有动静、断在半截、5xx）；极小的请求却答得成，不是模型断了。"""
+
+
 class Vision:
-    def __init__(self, url: str, model: str, *, key: str | None = None, choice: Path | None = None,
+    def __init__(self, url: str, model: str = "", *, key: str | None = None, choice: Path | None = None, env: Path | None = None,
                  transport: httpx.BaseTransport | None = None):
-        if not model:
-            raise ValueError("配了 LOCAL_HELPER_VISION_URL 就要配 LOCAL_HELPER_VISION_MODEL")
         self.url = url.rstrip("/")                 # OpenAI 格式的根，…/v1
-        self.choice = Choice(choice, model)
+        self.choice = Choice(choice, model, env)
         headers = {"Connection": "close", **({"Authorization": f"Bearer {key}"} if key else {})}   # 每个请求新连接：abort.py
         self._http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False)
 
@@ -245,9 +249,10 @@ def _parsed(text: str, read: Callable[[str], Any] = json.loads) -> dict:
 
 
 def asking(vision: Vision, call: Callable[[], T], tries: int = 1) -> T:
-    """后台为一件事问模型（call）。连不上、报错、不收：先发那个极小的请求（ping）。它也不成，是模型断了，或者换了参数什么都不收：抛
-    ModelUnavailable，不算在这一件上。它成了，是这一件的事：抛 Rejected（报错的先当场再问，一共 tries 次）。"""
-    for left in range(tries - 1, -1, -1):
+    """后台为一件事问模型（call），没问成的当场再问，一共最多 tries 次。连不上、报错、不收：先发那个极小的请求（ping）。它也不成，是模型断了，
+    或者换了参数什么都不收：抛 ModelUnavailable，不算在这一件上。它成了，是这一件的事：不收的再问也一样，马上抛 Rejected；没答完的、回答不能用的再问，
+    最后一次还不成，抛 Interrupted、那一次的 BadAnswer。日志里不写模型答的字。"""
+    for i in range(1, tries + 1):
         try:
             return call()
         except Rejected:
@@ -255,8 +260,11 @@ def asking(vision: Vision, call: Callable[[], T], tries: int = 1) -> T:
             raise
         except ModelUnavailable as e:
             vision.ping()
-            if not left:
-                raise Rejected(str(e), e.answer) from e
+            failed: BadAnswer = Interrupted(str(e), e.answer)
+        except BadAnswer as e:
+            failed = e
+        log.warning("问模型第 %d 次没问成（%s），一共问 %d 次", i, type(failed).__name__, tries)
+    raise failed
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
@@ -270,4 +278,4 @@ def schema(**props) -> dict:
 def make_vision(s: Settings) -> Vision | None:
     if not s.vision_url:
         return None
-    return Vision(s.vision_url, s.vision_model, key=s.vision_key, choice=s.model_choice and Path(s.model_choice))
+    return Vision(s.vision_url, key=s.vision_key, choice=s.model_choice and Path(s.model_choice), env=s.model_env and Path(s.model_env))

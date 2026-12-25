@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -15,11 +16,11 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from basalt import MISTRAL, QWEN, Basalt, status
+from basalt import MISTRAL, MODELS, QWEN, Basalt, status
 from conftest import DSN, note, serving
 from test_screen_descriptions import Clock, shot
 
-from local_helper import cli, db, models, projections, vision
+from local_helper import cli, config, db, models, projections, vision
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import Gateway, error_code
 from local_helper.models import THINK_TOKENS, Choice, Model, qwen_code
@@ -29,7 +30,7 @@ from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.worker import GIVE, POLL, Worker
 from local_helper.secretary import GATEWAY, MESSAGE, SERVER, ledger
-from local_helper.vision import STRING, CutOff, ModelChoiceUnreadable, ModelUnavailable, Silent, TooLong, Vision, asking, schema
+from local_helper.vision import STRING, CutOff, ModelChoiceUnreadable, ModelUnavailable, Silent, TooLong, Vision, asking, make_vision, schema
 
 ASK = [{"type": "text", "text": "编的问话"}]
 ONE = schema(answer=STRING)
@@ -122,11 +123,18 @@ def test_a_choice_that_may_not_be_opened_asks_nothing(tmp_path, basalt):
     assert basalt.asked == []
 
 
-def test_the_command(tmp_path, basalt, monkeypatch, capsys):
-    f = tmp_path / "choice.json"
-    monkeypatch.setattr(cli, "dotenv_values", lambda path: {f"LOCAL_HELPER_{k}": x for k, x in {"VISION_URL": basalt.url, "VISION_MODEL": MISTRAL, "MODEL_CHOICE": str(f)}.items()})
+@pytest.fixture()
+def run(tmp_path, basalt, monkeypatch, capsys):
+    """local-helper model …，项目目录是 tmp_path：.env 里写着地址和 MISTRAL，选过的记在 choice.json。返回（退出码，打出来的）。"""
+    (tmp_path / ".env").write_text(f"LOCAL_HELPER_VISION_URL={basalt.url}\nLOCAL_HELPER_VISION_MODEL={MISTRAL}\nLOCAL_HELPER_MODEL_CHOICE={tmp_path / 'choice.json'}\n")
+    for m in (cli, config):
+        monkeypatch.setattr(m, "ROOT", tmp_path)
     monkeypatch.setenv("LOCAL_HELPER_VISION_MODEL", QWEN)                                # 终端里留着的旧型号不算：照 .env，和常驻服务一样
-    run = lambda *a: (cli.main(["model", *a]), capsys.readouterr())           # noqa: E731
+    return lambda *a: (cli.main(["model", *a]), capsys.readouterr())
+
+
+def test_the_command(tmp_path, basalt, run):
+    f = tmp_path / "choice.json"
     code, out = run()
     assert code == 0 and f"在用的：{MISTRAL}\n" in out.out and "加载着的不是它" not in out.out
     (mine,) = [x for x in out.out.splitlines() if x.strip().startswith(MISTRAL)]
@@ -154,6 +162,102 @@ def test_the_command(tmp_path, basalt, monkeypatch, capsys):
     assert run("use", QWEN)[0] == 1 and Choice(f, "x").read() == MISTRAL                 # 看不到有没有它：不换
 
 
+def test_a_broken_choice_is_put_right_while_a_window_is_open(tmp_path, run):
+    """开着的 ./ask、./do 用的是哪个，记在它们占着的那把锁里：选的那个文件读不懂了，照样定得回同一个；换成别的还是不行。"""
+    f = tmp_path / "choice.json"
+    run("use", QWEN)
+    for name in (QWEN, MISTRAL):                                                     # 以前开过、关了的不算
+        assert run("use", name)[0] == 0
+        with open(f.with_suffix(".open"), "a+") as window:                           # 脚本开着的描述符 9
+            assert run("settings", str(tmp_path / "qwen-code.json"), "--hold", str(window.fileno()))[0] == 0
+            other = MISTRAL if name == QWEN else QWEN
+            for text in (json.dumps({"model": name}), "{}", ""):
+                broken(f, text)
+                code, out = run("use", other)
+                assert code == 1 and "/quit" in out.err and name in out.err and f.read_text() == text
+                assert run("use", name)[0] == 0 and Choice(f).read() == name
+
+
+def test_only_the_file_names_the_model(tmp_path, monkeypatch):
+    """型号只照 .env 那个文件里的：终端里以前读进来的旧型号不算，不管哪个命令、哪个脚本、./do 的关卡。文件里没写、没有这个文件：就是没有，什么都不问。"""
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    now = lambda: make_vision(Settings.from_env({"LOCAL_HELPER_VISION_URL": "http://x/v1", "LOCAL_HELPER_VISION_MODEL": QWEN})).model           # noqa: E731
+    assert now() is None
+    (tmp_path / ".env").write_text(f"LOCAL_HELPER_VISION_MODEL={MISTRAL}\n")
+    assert now() == MISTRAL
+    (tmp_path / ".env").write_text("LOCAL_HELPER_VISION_URL=http://x/v1\n")
+    assert now() is None
+
+
+def test_an_edited_env_counts_for_everyone_at_once(tmp_path, monkeypatch, basalt):
+    """没有选过：照 .env 现在写的。改了它，跑着的服务和后起的命令用的还是同一个，不会各问各的、来回挤。那一行没了：什么都不问，说得出怎么办。"""
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    started = lambda: make_vision(Settings.from_env({"LOCAL_HELPER_VISION_URL": basalt.url}))           # noqa: E731
+    (tmp_path / ".env").write_text(f"LOCAL_HELPER_VISION_MODEL={MISTRAL}\n")
+    service = started()
+    service.ping()
+    (tmp_path / ".env").write_text(f"LOCAL_HELPER_VISION_MODEL={QWEN}\n")
+    command = started()
+    for v in (service, command) * 2:
+        v.ping()
+    assert [b["model"] for b in basalt.asked] == [MISTRAL, *[QWEN] * 4] and basalt.loads == [QWEN]
+    (tmp_path / ".env").write_text("# 没了\n")
+    n = len(basalt.named)
+    with pytest.raises(ModelChoiceUnreadable, match="什么都没问.*local-helper model use"):
+        service.ping()
+    assert len(basalt.named) == n
+
+
+@pytest.fixture()
+def worktree(tmp_path, basalt, monkeypatch):
+    """（主目录，它的一个 worktree），真的 git 建的。主目录有 .env；worktree 里没有，和子代理用的一样。终端里留着 Qwen。"""
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    for args in (["init", "-q", main], ["-C", main, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x"], ["-C", main, "worktree", "add", "-q", tree]):
+        subprocess.run(["git", *args], check=True, capture_output=True)
+    for d in (main, tree):
+        for name in ("local_helper", "scripts"):
+            shutil.copytree(ROOT / name, d / name, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(ROOT / "ask", d), shutil.copy(ROOT / "qwen-mcp.json", d)
+        (d / ".venv").symlink_to(ROOT / ".venv")
+    (main / "data").mkdir()
+    (main / ".env").write_text(f"LOCAL_HELPER_VISION_URL={basalt.url}\nLOCAL_HELPER_VISION_MODEL={MISTRAL}\n")
+    monkeypatch.delenv("LOCAL_HELPER_MODEL_CHOICE")
+    for k, v in {"VISION_URL": basalt.url, "VISION_MODEL": QWEN}.items():
+        monkeypatch.setenv(f"LOCAL_HELPER_{k}", v)
+    return main, tree
+
+
+def python(d: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([".venv/bin/python", *args], cwd=d, env={**os.environ, "PYTHONPATH": str(d)}, capture_output=True, text=True, timeout=60)
+
+
+def test_a_worktree_asks_the_one_in_use(worktree, basalt):
+    """子代理的 worktree 里起的评测：问的是主目录在用的那一个，没选过、选过都是。终端里留着的旧型号不算；worktree 自己记不下另一个，在那儿也换不了。"""
+    main, tree = worktree
+    python(tree, "scripts/summary_eval.py")
+    assert basalt.loads == [] and {n.model for n in basalt.named if n.raw} == {MISTRAL}
+    r = python(tree, "-m", "local_helper.cli", "model", "use", QWEN)
+    assert r.returncode == 1 and str(main) in r.stderr and not list(tmp for d in (main, tree) for tmp in d.glob("data/model-choice.json"))
+    n = len(basalt.named)
+    assert python(main, "-m", "local_helper.cli", "model", "use", QWEN).returncode == 0
+    python(tree, "scripts/summary_eval.py")
+    assert {n.model for n in basalt.named[n:] if n.raw} == {QWEN}
+    (main / "data/model-choice.json").write_text("{}")
+    n = len(basalt.named)
+    assert "local-helper model use" in python(tree, "scripts/summary_eval.py").stderr and len(basalt.named) == n
+
+
+def test_a_window_in_a_worktree_holds_the_same_lock(worktree, tmp_path):
+    """worktree 里开着的 ./ask 用的也是主目录的那一个：开着的时候，主目录里换不了。"""
+    main, tree = worktree
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/qwen").write_text(f"#!/bin/sh\ncd '{main}' && PYTHONPATH= .venv/bin/python -m local_helper.cli model use {QWEN} >&2\necho $? \"$@\"\n")
+    (tmp_path / "bin/qwen").chmod(0o755)
+    r = subprocess.run([tree / "ask", "编的"], env={**os.environ, "PYTHONPATH": "", "PATH": f"{tmp_path}/bin:/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+    assert r.stdout.startswith("1 ") and f"-m {MISTRAL} " in r.stdout and "/quit" in r.stderr, r.stdout + r.stderr
+    assert python(main, "-m", "local_helper.cli", "model", "use", QWEN).returncode == 0
+
+
 def test_a_model_that_cannot_see_is_not_used(tmp_path, monkeypatch, capsys):
     v = Vision("http://x/v1", "看得见的", choice=tmp_path / "choice.json", transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"data": [
         {"id": "看得见的"}, {"id": "看不见的", "architecture": {"input_modalities": ["text"]}}]})))
@@ -179,7 +283,7 @@ def texts(x) -> list[str]:
 def test_settings_for_qwen_code():
     """./ask、./do：多长的上下文、几档思考照服务说的，它自己知道到哪儿该压缩。排队、换型号要等好几分钟：它不能当断了。
     它数汉字数少了，照平常留 3.2 万给回答，4 万多 token 的提示就超过 6.5 万的上下文、被拒：回答最多占四分之一。
-    能另选型号的每一样都写着（空的是没有），不然照用户自己那份 ~/.qwen/settings.json 里的。"""
+    能另选型号的每一样都写着（空的是没有），不然照用户自己那份 ~/.qwen/settings.json 里的。使用统计也在这里关：两个都不发。"""
     d = qwen_code(Model(MISTRAL, 65_536, True, ("low", "high", "max"), "high", "loaded"), "http://x/v1", None)
     (p,) = d["modelProviders"]["openai"]
     assert (d["model"]["name"], p["id"], p["baseUrl"], p["generationConfig"]["contextWindowSize"]) == (MISTRAL, MISTRAL, "http://x/v1", 65_536)
@@ -188,7 +292,7 @@ def test_settings_for_qwen_code():
     assert p["capabilities"]["reasoning"] | {"efforts": ["low", "high", "max"], "defaultEffort": "high", "canDisable": False} == p["capabilities"]["reasoning"]
     assert {d[k] for k in ("fastModel", "compactionModel", "imageModel", "videoModel", "voiceModel", "advisorModel", "modelFallbacks")} == {""}
     assert d["visionModel"] == d["batch"]["model"] == MISTRAL and d["agents"] == {"builtin": {"exploreModel": "inherit"}, "allowedGrades": []}
-    assert d["tools"]["webSearch"]["enabled"] is False and not any("qwen4" in x for x in texts(d))
+    assert d["privacy"] == {"usageStatisticsEnabled": False} and d["tools"]["webSearch"]["enabled"] is False and not any("qwen4" in x for x in texts(d))
     big = qwen_code(Model(QWEN, 524_288, True, ("none", "low", "high", "xhigh"), "high", "loaded"), "http://x/v1", "k")
     (q,) = big["modelProviders"]["openai"]
     assert "QWEN_CODE_MAX_OUTPUT_TOKENS" not in big["env"]
@@ -381,6 +485,40 @@ def test_the_background_gives_way_while_he_waits(env, tmp_path, basalt, monkeypa
     assert w.step() == 0 and len(asked(basalt)) == 3                                 # 办完了：接着做
 
 
+@pytest.fixture
+def switched_midway(env, tmp_path, monkeypatch, basalt) -> Worker:
+    """后台活问到一半断了，再问以前他换成了上下文短的型号。"""
+    monkeypatch.setitem(MODELS, MISTRAL, (20_000, MODELS[MISTRAL][1]))
+    basalt.loaded = QWEN
+    v = choosing(tmp_path, basalt, QWEN)
+    real = v.ping
+    monkeypatch.setattr(v, "ping", lambda: (setattr(basalt, "refuse", None), v.choice.use(MISTRAL), real()))      # 断了以后先发极小的请求：这一会儿换的
+    basalt.heard = lambda n: n.path.endswith("completions") and v.model == QWEN and setattr(basalt, "refuse", 503)
+    return working(env, v)
+
+
+def test_a_description_asked_again_after_a_switch_fits_the_new_model(env, switched_midway, basalt):
+    """看图描述再问的那一次照新的型号重新放，不把给原来那个写的长提示原样发给它；记的是真写了它的那个。"""
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "编的 App", "窗口", "\n".join(f"第 {i} 行编的字" for i in range(3000)), withheld=True)])
+    env.project()
+    with env.pool.connection() as conn:
+        (seg,) = describe.todo(conn, switched_midway.clock())
+    assert switched_midway._describe(seg)
+    assert env.scalar("SELECT model FROM screen_descriptions") == MISTRAL and "放不下" in str(basalt.asked[-1])
+
+
+def test_a_summary_asked_again_after_a_switch_fits_the_new_model(monkeypatch, switched_midway, basalt):
+    """总结也是。"""
+    seg = lambda m: {"t_start": Clock(f"2026-12-08T13:{m:02d}:00").t, "t_end": Clock(f"2026-12-08T13:{m:02d}:30").t, "app": "编的 App", "window_name": "窗口",      # noqa: E731
+                     "what": f"第 {m} 件" + "长" * 900, "details": [], "frame_seqs": [1]}
+    hour = summary.Hour("mac:screen", Clock("2026-12-08T13:00:00").t, timezone.utc, [seg(m) for m in range(20)])
+    monkeypatch.setattr(summary, "store", lambda conn, row: kept.append(row) or False)
+    kept = []
+    switched_midway._summarize(hour)
+    (row,) = kept
+    assert (row["error"], row["model"]) == (None, MISTRAL) and "段更短的没列" in str(basalt.asked[-1])
+
+
 def test_another_or_no_model_loaded_is_put_right(env, tmp_path):
     s = Basalt(said, loaded=None)
     w = working(env, choosing(tmp_path, s))
@@ -493,14 +631,18 @@ def test_a_long_screen_keeps_the_top_of_every_frame():
 
 
 def test_nothing_names_a_model():
-    """程序、脚本、设置、常驻任务里不写型号：只有说明、以前的升级脚本、假服务里能提；.env.example 里是没有选过时用的那个。"""
+    """程序、脚本、设置、常驻任务里不写型号：只有说明、以前的升级脚本、假服务里能提；.env.example 里是没有选过时用的那个。指挥的考卷（data/exams，不进 git，
+    只有主目录有）里自己发请求的脚本也不写：写死了一个，跑一次就把在用的挤下去。经过 scripts/ 问的写了也不算数（config.py），题里提到的不管。"""
     files = subprocess.run(["git", "grep", "-lE", f"{QWEN}|{MISTRAL}", "--", ":!docs", ":!tests", ":!CLAUDE.md", ":!local_helper/sql/022_model_name.sql", ":!.env.example"],
                            cwd=ROOT, capture_output=True, text=True)
     assert files.stdout == files.stderr == ""
     assert QWEN not in (ROOT / ".env.example").read_text()
+    exams = {str(f.relative_to(ROOT)): f.read_text(errors="replace") for f in (ROOT / "data/exams").rglob("*") if f.suffix in (".py", ".sh")}
+    assert [f for f, t in exams.items() if re.search(f"{QWEN}|{MISTRAL}", t) and re.search("chat/completions|httpx|urllib|requests", t)] == []
 
 
 def test_everything_that_asks_goes_through_the_choice():
-    """程序里只有 make_vision 建 Vision：别处自己建的，不看在用哪个。"""
-    made = [(p.name, x.strip()) for d in ("local_helper", "errand", "collectors") for p in (ROOT / d).rglob("*.py") for x in p.read_text().splitlines() if "Vision(" in x]
-    assert made == [("vision.py", "return Vision(s.vision_url, s.vision_model, key=s.vision_key, choice=s.model_choice and Path(s.model_choice))")]
+    """只有 make_vision 建 Vision，评测的脚本也是：别处自己建的，不看在用哪个。"""
+    made = [(p.name, x.strip()) for d in ("local_helper", "errand", "collectors", "scripts") for p in (ROOT / d).rglob("*.py") for x in p.read_text().splitlines()
+            if "Vision(" in x or "model_choice=" in x]
+    assert made == [("vision.py", "return Vision(s.vision_url, key=s.vision_key, choice=s.model_choice and Path(s.model_choice), env=s.model_env and Path(s.model_env))")]

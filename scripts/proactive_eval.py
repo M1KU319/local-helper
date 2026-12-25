@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量“主动”这几步的提示词：话全是编的，不碰总账。
+"""在真的本地模型（在用的那个，docs/模型接口.md）上量“主动”这几步的提示词：话全是编的，不碰总账。
 
   python scripts/proactive_eval.py            全部量一遍，打出查全、查准、用时：
                                                 明说的提醒：gateway.PLAN 的 remind + asked.PROMPT 摘提醒 + 换算时间（一次性的、重复的）
@@ -25,7 +25,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import statistics
 import sys
 import time
@@ -36,9 +35,10 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, homophones  # noqa: E402
+from local_helper.config import Settings  # noqa: E402
 from local_helper.secretary import asked, followups, heartbeat, memory, memos, rules, when  # noqa: E402
 from local_helper.pseudonym import Dictionary  # noqa: E402
-from local_helper.vision import Vision, schema  # noqa: E402
+from local_helper.vision import Vision, make_vision, schema  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
 D = "2026-12-"
@@ -771,7 +771,7 @@ def main() -> None:
     ap.add_argument("--due", type=int, help="到点的跟进跑几遍（不带、带不相干的习惯各这么多遍）")
     ap.add_argument("--followup-habit", action="store_true")
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
+    v = make_vision(Settings.from_env())
     v.ping()
     if args.deadlines:
         run_deadlines(v)

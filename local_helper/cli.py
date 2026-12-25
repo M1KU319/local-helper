@@ -9,7 +9,7 @@
                                             （screen_descriptions | screen_summaries | voice_transcripts | name_scan）
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
   local-helper model                        本地模型：服务上有哪几个、能做什么、加载着哪个，在用哪个（docs/模型接口.md）
-  local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启
+  local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启；开着 ./ask、./do 的时候不换
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import os
@@ -36,7 +37,7 @@ from dotenv import dotenv_values
 from . import auth, embedcheck, erase, gateway, models, query
 from .blobstore import BlobStore
 from .client import lines
-from .config import ROOT, Settings
+from .config import ROOT, Settings, home
 from .db import make_pool, migrate, unapplied
 from .embedder import make_embedder
 from .projections import Ctx, name_scan, request_replay, run_all, watch
@@ -100,8 +101,13 @@ def model(args: argparse.Namespace, v: Vision) -> int:
     """local-helper model …：看、换在用的型号；给 Qwen Code 写设置。服务上没有的、不能看图的（看图描述用不了）不换。"""
     try:
         if args.do == "settings":
+            if args.hold is not None:                                  # 先占着再看在用哪个：看完了、还没开起来的时候也换不了
+                fcntl.flock(args.hold, fcntl.LOCK_SH)
             m = v.spec
-            models.put(args.file, models.qwen_code(m, v.url, args.key))
+            if args.hold is not None:
+                models.hold(args.hold, m.name)
+            d = models.qwen_code(m, v.url, args.key)
+            models.put(args.file, models.for_ask(d, json.loads(args.ask.read_text("utf-8"))["mcpServers"]) if args.ask else d)
             print(m.name)
             return 0
         have = v.models()
@@ -117,8 +123,12 @@ def model(args: argparse.Namespace, v: Vision) -> int:
         if have[args.name].images is False:
             print(f"{args.name} 不能看图，看图描述用不了它，没换", file=sys.stderr)
             return 1
-        v.choice.use(args.name)
-        print("换好了，下一个请求就用它。已经开着的 ./ask、./do 要退出来重开。")
+        with models.windows(v.choice.path) as opened:
+            if opened is not None and args.name != (now := v.model or opened):        # 选的那个文件读不懂了，照窗口自己写的认
+                print(f"还有开着的 ./ask 或 ./do，用的是 {now or '哪个不知道'}，没换：它们从头到尾用一个型号，换了就是两个型号来回挤。先在那几个窗口里 /quit，再换", file=sys.stderr)
+                return 1
+            v.choice.use(args.name)
+        print("换好了，下一个请求就用它。")
     state = {"loaded": "加载着", "loading": "正在加载", "unloaded": "没加载"}
     print(f"{v.url} 上的型号：")
     for m in have.values():
@@ -178,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("name", help="服务上的型号")
     q = ms.add_parser("settings", help="写一份给 Qwen Code 的设置，打出型号（./ask、./do 用）")
     q.add_argument("file", type=Path)
+    q.add_argument("--ask", type=Path, metavar="qwen-mcp.json", help="./ask 的：带着哪些工具服务，另写上只有查资料的不用问")
+    q.add_argument("--hold", type=int, metavar="9", help="脚本开着 data/model-choice.open 的那个描述符：占着它，窗口关掉以前换不了型号（models.windows）")
     p = sub.add_parser("embed-check")
     p.add_argument("--samples", type=int, default=64, help="测速度用多少段文字")
     p = sub.add_parser("revoke")
@@ -229,10 +241,14 @@ def main(argv: list[str] | None = None) -> int:
         print("已执行：" + (", ".join(f"{v:03d}" for v in applied) if applied else "无（已是最新）"))
         return 0
 
-    if args.cmd == "model":                       # 不用先读进 .env。两处都有的照 .env，和常驻服务一样（dotenv run）：终端里留着的旧型号不算
-        s = Settings.from_env({**os.environ, **dotenv_values(ROOT / ".env")})
+    if args.cmd == "model":                       # 不用先读进 .env。两处都有的照 .env，和常驻服务一样（dotenv run）
+        env = {**os.environ, **dotenv_values(ROOT / ".env")}
+        s = Settings.from_env(env)
         if (v := make_vision(s)) is None:
             print("没配本地模型：在 .env 里设 LOCAL_HELPER_VISION_URL 和 LOCAL_HELPER_VISION_MODEL", file=sys.stderr)
+            return 1
+        if args.do == "use" and home() != ROOT and not env.get("LOCAL_HELPER_MODEL_CHOICE"):
+            print(f"这里是 worktree，用的是主目录在用的那一个，没换。要换到 {home()} 里换", file=sys.stderr)
             return 1
         args.key = s.vision_key
         return model(args, v)
@@ -263,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "project":
             ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir),
                       erase_rules=Path(s.erase_rules), errands=Path(s.errand_dir), models=Path(s.models_dir),
-                      dictionary=Path(s.dictionary), screenpipe=erase.screenpipe_client(s))
+                      dictionary=Path(s.dictionary), sends_out=s.sends_out, screenpipe=erase.screenpipe_client(s))
             if args.watch:
                 watch(pool, ctx, s.dsn)
             else:
@@ -285,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.name}：重做 {out['retried']} 条，做成 {out['done']} 条，还是不行 {out['failed']} 条"
                   + (f"；过时的错删掉 {out['stale']} 行" if "stale" in out else ""))
         elif args.cmd == "status":
-            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir))
+            ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir), sends_out=s.sends_out)
             with pool.connection() as conn:
                 out = query.status(conn, s.stale_hours, REGISTRY, ctx)
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
