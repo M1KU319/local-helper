@@ -150,7 +150,7 @@ struct DecodingTests {
                "message_id":null,"memo":null,"check_id":"c0ffee","refs":[],"detail":{"day":"2026-12-19","looks":3},"count":3,
                "corrections":[]},
               {"id":"d2","seq":20,"created_ms":5,"point":"time","chose":"定成 12 月 23 日（星期三）15:00","basis":"said",
-               "why":"你说“下周三下午”","by":"code","model":null,"prompt":null,"conversation_id":"c","turn":2,"reminder_id":"r",
+               "why":"你说“下周三下午”","change":"说错了就说一声","by":"code","model":null,"prompt":null,"conversation_id":"c","turn":2,"reminder_id":"r",
                "message_id":null,"memo":{"ext_id":"m","t_ms":1,"at_s":3.5},"check_id":null,"refs":[{"kind":"voice.memo","id":"m"}],
                "detail":{"due":"2026-12-23T15:00:00+00:00"},"count":1,"corrections":[]},
               {"id":"d1","seq":19,"created_ms":4,"point":"followup","chose":"记下了，到时候回头问你：面试怎么样了","basis":"self",
@@ -165,6 +165,7 @@ struct DecodingTests {
         #expect(page.decisions.map(\.isMine) == [true, false, true])
         #expect(page.decisions[0].count == 3 && page.decisions[0].checkID == "c0ffee" && page.decisions[0].turn == nil)
         #expect(page.decisions[1].memo == MemoOrigin(extID: "m", tMs: 1, atS: 3.5) && page.decisions[1].reminderID == "r")
+        #expect(page.decisions.map(\.change) == [nil, "说错了就说一声", nil])
         #expect(page.decisions[2].corrections.map(\.line) == ["你改了：取消了这条提醒（原因：已经问过了），在 App 里"])
         #expect(page.decisions[2].corrections[0].counts && page.decisions[2].corrections[0].where == "app")
         #expect(page.week == WeekCount(fromMs: 1, mine: ["heard": 0, "followup": 1, "time": 0, "held": 0, "closed": 0, "told": 0],
