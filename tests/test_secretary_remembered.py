@@ -2284,7 +2284,8 @@ def test_what_he_says_about_somebody_is_asked_about_once(lh, env):  # noqa: F811
 
 
 @pytest.mark.parametrize("text, left", [
-    ("翻译一下：我爸有高血压", ""), ("帮我写封邮件给房东，说我对花生过敏", ""), ("把这句改通顺：我家的猫叫豆包很可爱", ""), ("用英文怎么说「我妈不吃香菜」", "用英文"), ("Translate: my sister lives in Leeds", ""),
+    ("翻译一下：我爸有高血压", ""), ("我爸有高血压，翻译成英文", ""), ("我爸有高血压。帮我翻译一下", ""), ("这句话语法对吗，my wife is allergic to penicillin", ""),
+    ("my wife is allergic to penicillin，这句话语法对吗？", ""), ("我对花生过敏，帮我检查一下菜单", "我对花生过敏"), ("我住 5B，帮我念一遍合同", "我住 5B"), ("帮我写封邮件给房东，说我对花生过敏", ""), ("把这句改通顺：我家的猫叫豆包很可爱", ""), ("用英文怎么说「我妈不吃香菜」", "用英文"), ("Translate: my sister lives in Leeds", ""),
     ("小王的邮箱是 wang@example.com，帮我给他写封信", "小王的邮箱是 wang@example.com"), ("我住 5B。给老徐回一句：我到了", "我住 5B"), ("替我跟房东说我对猫过敏", ""),
     *((x, x) for x in ("我姐给我发了新号码，07700 900456", "我是写代码的", "我老婆是翻译", "他回老家了，在湖南", "我给你发一下，房东的电话是 0117 496 0002", "my sister is a translator", "我女儿发烧了", "我妈让我告诉你她对虾过敏"))])
 def test_what_he_hands_over_is_not_what_he_tells(text, left):
@@ -2374,7 +2375,6 @@ def test_not_after_nine_holds_at_once(lh, env, text, rule, told, model):  # noqa
     assert window == (rule.get("start", 9), rule.get("end", 21)) and by["line"] == text
 
 
-def test_a_strict_side_does_not_undo_the_whole_window(lh, env):  # noqa: F811
 def test_not_after_nine_said_twice_is_one_line(lh, env):  # noqa: F811
     for _ in range(2):
         turn(lh, uid(), 1, "九点以后别找我")
@@ -2403,6 +2403,7 @@ def test_which_not_after_nine_is_lifted_is_asked(lh, env):  # noqa: F811
     assert active(heads(env)) == ["九点以后别找我", "早上八点以前别找我"] and "请问他是哪一条不要了" in note, note
 
 
+def test_a_strict_side_does_not_undo_the_whole_window(lh, env):  # noqa: F811
     """说全了两头的一条在用，又说「九点以后别找我」：两条一起管着，取严的；再说全一遍，换掉那两条。"""
     def said(text: str, **rule) -> tuple[list[str], tuple[int, int]]:
         turn(lh, uid(), 1, text, remember=True, heard=[{**habit(text), "rule": {**remember.rules.NONE, "kind": "hours", **rule}}])
