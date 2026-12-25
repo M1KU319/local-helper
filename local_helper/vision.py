@@ -11,7 +11,7 @@
   · asking(vision, call)：后台为一件事问，没问成的分清是模型断了，还是这一件的事。
 排队、加载、换型号都是在等，不是没问成：请求一律边写边收，服务每隔一会儿来一行 keep-alive，来着就一直等，没有总时限；SILENCE 秒什么都没来才算断了。
 没问成的分几种，类的名字就是哪一种：ModelUnavailable 连不上、服务出错、服务的回答里缺了要用的（正在换程序、别的服务）；Silent 没有动静了；ModelChoiceUnreadable 不知道在用哪个；
-Rejected 不收这个请求，TooLong 太长；CutOff 断在半截；BadAnswer 别的不能用的回答。
+Rejected 不收这个请求，TooLong 太长，Interrupted 只有这一个没答完；CutOff 断在半截；BadAnswer 别的不能用的回答。
 发出去的是原文、截图：直连，不看系统和环境变量里的代理（trust_env=False；httpx 默认连 127.0.0.1 也走代理）。
 """
 
@@ -75,6 +75,10 @@ class Rejected(BadAnswer):
 
 class TooLong(Rejected):
     """提示加上回答的上限，超过这个型号的上下文。"""
+
+
+class Interrupted(Rejected):
+    """这一个请求没答完（没有动静、断在半截、5xx）；极小的请求却答得成，不是模型断了。"""
 
 
 class Vision:
@@ -246,7 +250,7 @@ def _parsed(text: str, read: Callable[[str], Any] = json.loads) -> dict:
 
 def asking(vision: Vision, call: Callable[[], T], tries: int = 1) -> T:
     """后台为一件事问模型（call）。连不上、报错、不收：先发那个极小的请求（ping）。它也不成，是模型断了，或者换了参数什么都不收：抛
-    ModelUnavailable，不算在这一件上。它成了，是这一件的事：抛 Rejected（报错的先当场再问，一共 tries 次）。"""
+    ModelUnavailable，不算在这一件上。它成了，是这一件的事：不收的抛 Rejected；没答完的当场再问，一共 tries 次都没答完，抛 Interrupted。"""
     for left in range(tries - 1, -1, -1):
         try:
             return call()
@@ -256,7 +260,7 @@ def asking(vision: Vision, call: Callable[[], T], tries: int = 1) -> T:
         except ModelUnavailable as e:
             vision.ping()
             if not left:
-                raise Rejected(str(e), e.answer) from e
+                raise Interrupted(str(e), e.answer) from e
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

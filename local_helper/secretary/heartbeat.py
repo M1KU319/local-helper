@@ -347,6 +347,7 @@ class Health:
         seen: dict[str, datetime] = {}                   # 现在有的毛病 → 从什么时候起
         unsure: list[str] = []                           # 入口起来后第一眼就落后的投影器：正在处理还是停着，下一次才知道
         events: list[tuple[str, str, dict]] = []
+        out = False                                      # 后台活刚说过模型用不了
         app.catch_up()                                   # 投影器 chat 入口自己也跑：先追上，不算它停着
         with app.pool.connection() as conn:
             head = conn.execute("SELECT coalesce(max(seq), 0) AS m FROM records").fetchone()["m"]
@@ -362,9 +363,11 @@ class Health:
                 elif cur < head and cur == before[0]:                    # 后面有记录，从上次看到现在没往前走
                     seen[f"projector:{name}"] = self.cursors[name][1]
                 err_at = st.get("error_at") and datetime.fromisoformat(st["error_at"])
-                if st.get("error") and not st["error"].startswith(OUT) and err_at \
-                        and now - err_at < timedelta(minutes=15):
-                    seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
+                if st.get("error") and err_at and now - err_at < timedelta(minutes=15):
+                    if st["error"].startswith(OUT):
+                        out = True
+                    else:
+                        seen[f"worker:{name}"] = self.first.get(f"worker:{name}", now)
             told = conn.execute("SELECT t->>'problem' AS key, t->>'until' AS until, t->'pushes' AS pushes FROM records r,"
                                 " jsonb_array_elements(r.payload->'health'->'told') t WHERE r.source_id = %s AND r.kind = %s AND r.t_event >= %s ORDER BY r.seq",
                                 (SOURCE, AUDIT_BEAT, now - UNSAID)).fetchall()
@@ -402,8 +405,8 @@ class Health:
             if not app.launchd(label):
                 seen[f"service:{label}"] = self.first.get(f"service:{label}", now)
         if app.ctx.vision is not None:
-            try:                                         # 状态页是好的、一问就出错也算断了：记着断了的，真的问成一次才算好了
-                if app.model_down is None:
+            try:                                         # 状态页是好的、一问就出错也算断了：记着断了的、后台活说用不了的，真的问成一次才算好的
+                if app.model_down is None and not out:
                     app.ctx.vision.status()
                 else:
                     app.ctx.vision.ping()
@@ -412,8 +415,10 @@ class Health:
                 app.model_failed(e)
         broken = {k: t for k, t in seen.items() if now - t >= PERSIST}
         if app.model_down is not None:
-            key = "choice" if app.ctx.vision.model is None else "model"
+            key = app.model_down[2]
             seen[key] = app.model_down[0]
+            if key == "choice":                          # 什么都没问它：以前说过的断没断，看不见
+                unsure.append("model")
             if now - max(seen[key], app.started + MODEL_GRACE) >= MODEL_DOWN:
                 broken[key] = seen[key]
         self.first = seen

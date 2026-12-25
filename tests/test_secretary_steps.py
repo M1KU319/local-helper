@@ -105,7 +105,7 @@ def test_one_memo_the_model_refuses_does_not_hold_up_the_rest(lh, env, status):
     assert len([p for p in lh.local.asked(MEMO) if "太长的那一条" in p]) == steps.TRIES
     m = memo_messages(lh)[-1]
     assert "没筛成" in m["text"] and "再跟我说一遍" in m["text"] and "context" not in m["text"] and m["memo"]["ext_id"] == a
-    assert "本地模型不收这个请求" in m["text"]
+    assert ("本地模型没答完这个请求" if status == 500 else "本地模型不收这个请求") in m["text"]
 
 
 def test_the_model_going_down_halfway(lh, env, now_again):
@@ -300,9 +300,9 @@ def test_follow_ups_wait_for_the_model(lh, env, monkeypatch):
     assert len(reminders(lh)) == 1 and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 1
 
 
-@pytest.mark.parametrize("status", [400, 500])
-def test_only_this_turns_follow_up_cannot_be_asked(lh, env, monkeypatch, status):
-    """模型好好的，就这一轮的找跟进问不成：说一次，不当成断线，也不一直重来。"""
+@pytest.mark.parametrize("status, times, why", [(400, 1, "本地模型不收这个请求"), (500, 3, "本地模型没答完这个请求")])
+def test_only_this_turns_follow_up_cannot_be_asked(lh, env, monkeypatch, status, times, why):
+    """模型好好的，就这一轮的找跟进问不成：不收的不再问，没答完的当场再问；说一次是哪一种，不当成断线，也不一直重来。"""
     monkeypatch.setattr(server, "LEFT_WAIT", 0.1)
     c = lh.client()
     lh.local.answers[INFERRED] = lambda p: httpx.Response(status, text="too long")
@@ -310,8 +310,24 @@ def test_only_this_turns_follow_up_cannot_be_asked(lh, env, monkeypatch, status)
     follow(c.send(uid(), uid(), "后天下午面试"))
     (m,) = lh.wait(lambda: proactive(env, "job_failed"))
     time.sleep(0.6)
-    assert "本地模型不收这个请求" in m["text"] and lh.app.model_down is None
-    assert len(lh.local.asked(INFERRED)) == 1 and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 1
+    assert why in m["text"] and lh.app.model_down is None
+    assert len(lh.local.asked(INFERRED)) == times and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED) == 1
+
+
+@pytest.mark.parametrize("how", ["没有动静", "断在半截", "回 503"])
+def test_one_broken_answer_does_not_lose_a_follow_up(lh, env, how):
+    """找跟进答到一半断了一次，再问又好了：跟进照样记下，没有什么要告诉他的。"""
+    def once(p):
+        if len(lh.local.asked(INFERRED)) > 1:
+            return {"followups": [{"what": "面试怎么样了", "when": "两周后"}]}
+        if how == "没有动静":
+            raise httpx.ReadTimeout("x")
+        return httpx.Response(503, text="restarting") if how == "回 503" else httpx.Response(200, content=b'data: {"choices": [{"index": 0, "delta": {"content": "{"}}]}\n\n')
+    lh.local.answers[INFERRED] = once
+    lh.cloud.answers.append(["好"])
+    follow(lh.client().send(uid(), uid(), "后天下午面试"))
+    lh.wait(lambda: env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_INFERRED))
+    assert [r["text"] for r in reminders(lh)] == ["面试怎么样了"] and proactive(env, "job_failed") == []
 
 
 @pytest.mark.parametrize("status, code", [("sent", None), ("failed", "cancelled"), ("failed", "bad_gateway")])

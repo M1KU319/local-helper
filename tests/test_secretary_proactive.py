@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import psycopg
 import pytest
-from basalt import listing
+from basalt import MISTRAL, QWEN, Basalt, listing
 from conftest import VISION_MODEL
 from psycopg.types.json import Jsonb
 from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
@@ -28,7 +28,7 @@ from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.errors import where
 from local_helper.models import Choice
-from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, ledger, when
+from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, followups, ledger, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.heartbeat import TEMPLATE, Health
 from local_helper.secretary.keys import Keys
@@ -1555,6 +1555,79 @@ def test_a_choice_that_cannot_be_read_is_told_like_an_outage(lh, env, tmp_path):
     lh.beat(t + timedelta(minutes=90))
     (m,) = outages(env)
     assert came and m["fixed_ms"] and m["text"] == "在用哪个本地模型 3 月 1 日 10:00 到 11:30 读不出来，现在好了。"
+
+
+def test_a_choice_that_breaks_while_the_model_is_down(lh, env, tmp_path):
+    """说过模型连不上，选的型号又读不出来了：看不见模型好没好，不说它好了；读不出来从那时起另算。重新定了、模型也回来了，两条都改成好了的。"""
+    t, f = local(2027, 3, 1, 10), tmp_path / "choice.json"
+    at = lambda minutes: lh.beat(t + timedelta(minutes=minutes))           # noqa: E731
+    told = lambda: {m["problem"]: (m["since_ms"], m["fixed_ms"]) for m in outages(env)}                                 # noqa: E731
+    ms = lambda minutes: ledger.ms(t + timedelta(minutes=minutes))         # noqa: E731
+    lh.app.started, lh.ctx.vision.choice = t - timedelta(hours=5), Choice(f, VISION_MODEL)
+    lh.local.down = True
+    at(0), at(45)
+    assert told() == {"model": (ms(0), None)}
+    f.write_text("{}")
+    at(75)
+    assert told() == {"model": (ms(0), None)}
+    at(105)
+    assert told() == {"model": (ms(0), None), "choice": (ms(75), None)}
+    lh.ctx.vision.choice.use(VISION_MODEL)
+    at(135)                                                                # 读得出来了，模型还断着
+    assert told() == {"model": (ms(0), None), "choice": (ms(75), ms(135))}
+    lh.local.down = False
+    at(165)
+    assert told() == {"model": (ms(0), ms(165)), "choice": (ms(75), ms(135))}
+
+
+@pytest.mark.parametrize("how", ["服务上没有这个型号", "一问就出错"])
+def test_a_model_that_answers_nothing_is_an_outage(env, tmp_path, how):
+    """状态页好好的，在用的型号却答不了，看图描述一直停着：没有人问过它话，过了半小时也说一次；好了改成好了的。"""
+    s = Basalt(lambda model, body: {}, loaded=QWEN)
+    if how == "一问就出错":
+        s.heard = lambda n: setattr(s, "refuse", 500 if n.path.endswith("completions") else None)
+    else:
+        s.missing = (MISTRAL,)
+    h = Lh(env, tmp_path, local_url=s.url)
+    try:
+        t = local(2027, 3, 1, 10)
+        h.app.started, h.ctx.vision.choice = t - timedelta(hours=5), Choice(tmp_path / "choice.json", MISTRAL)
+
+        def beat(minutes: int) -> list[dict]:
+            now = t + timedelta(minutes=minutes)
+            env.project()                                                  # 投影器都没停着
+            with env.pool.connection() as conn:                            # 后台活每次再试都写一次
+                conn.execute("UPDATE projections SET state = %s WHERE name = 'screen_descriptions'",
+                             (Jsonb({"error": "ModelUnavailable：服务上没有它", "error_at": now.isoformat()} if minutes < 60 else {}),))
+            h.beat(now)
+            return outages(env)
+        assert beat(0) == []
+        (m,) = beat(30)
+        assert m["problem"] == "model" and m["fixed_ms"] is None
+        s.heard, s.refuse, s.missing = lambda n: None, None, ()
+        (m,) = beat(60)
+        assert m["fixed_ms"] and {b["model"] for b in s.asked} == {MISTRAL}
+    finally:
+        h.stop()
+        s.shutdown()
+        s.server_close()
+
+
+def test_long_messages_still_fit_the_model(lh, env):
+    """他前面贴过几大段、后来又贴了几大段：给模型看的一共只有那么多字，短的整句留着，长的留头留尾、写着少了多少。"""
+    c, conv, long = lh.client(), uid(), "头" + "编" * 19_000 + "尾"
+    lh.local.answers[INFERRED] = {"followups": []}
+    for text in (long, "我妹下个月搬家", long, long, "好的"):
+        lh.cloud.answers.append(["好"])
+        follow(c.send(conv, uid(), text))
+    lh.wait(lambda: len(lh.local.asked(INFERRED)) == 5)
+    p = lh.local.asked(INFERRED)[-1]
+    assert "我妹下个月搬家" in p and p.count("字没列") == 3 and p.count("- 头编") == 3 and p.count("编尾") == 3 and len(p) < 13_000 + len(followups.INFER)
+    inferred(env, "搬家怎么样了", datetime.now().astimezone() - timedelta(minutes=5), conv)
+    lh.local.answers[FOLLOWUP] = {"done": False, "message": "搬家怎么样了？", "alert": "搬家"}
+    lh.beat()
+    (p,) = lh.local.asked(FOLLOWUP)
+    assert "我妹下个月搬家" in p and p.count("字没列") == 2 and len(p) < len(long) + 13_000 + len(followups.FOLLOWUP)
 
 
 def test_a_model_that_went_away_is_one_outage(lh, env):

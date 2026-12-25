@@ -63,7 +63,7 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
-from ..vision import BadAnswer, CutOff, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking, make_vision
+from ..vision import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, consent, correct, corrections, decisions, errands,
                followups, heartbeat, learn, ledger, memory, memos, names, pairing, remember, retime, steps, uploads, when, wire)
@@ -374,7 +374,7 @@ class Entrance:
         self.resending: set[tuple[str, int]] = set()          # 正在发给云端重答的那几轮
         self.resend_lock = threading.Lock()
         self.health = heartbeat.Health()
-        self.model_down: tuple[datetime, str] | None = None   # 本地模型从什么时候起连不上、为什么
+        self.model_down: tuple[datetime, str, str] | None = None   # 本地模型从什么时候起用不了、为什么、是哪一种毛病（outages.KINDS 的 model、choice）
         self.warming = False                                  # 向量模型正在热身
         self.unfilled = asyncio.Event()                       # 记住的事里可能有没填 values 的（fills）
 
@@ -1751,7 +1751,7 @@ class Entrance:
         """给他看的出错原因：哪一种错。不带异常的原文（里面可能有模型的回答、网址、堆栈）。"""
         return ("不知道在用哪个本地模型" if isinstance(e, ModelChoiceUnreadable) else "本地模型没有动静了" if isinstance(e, Silent)
                 else "本地模型连不上" if isinstance(e, ModelUnavailable) else "太长，本地模型不收" if isinstance(e, TooLong)
-                else "本地模型不收这个请求" if isinstance(e, Rejected) else "本地模型的回答断在半截" if isinstance(e, CutOff)
+                else "本地模型没答完这个请求" if isinstance(e, Interrupted) else "本地模型不收这个请求" if isinstance(e, Rejected) else "本地模型的回答断在半截" if isinstance(e, CutOff)
                 else "本地模型的回答格式不对" if isinstance(e, BadAnswer) else "数据库出错" if isinstance(e, psycopg.Error)
                 else f"程序出错（{type(e).__name__}）")
 
@@ -1773,8 +1773,9 @@ class Entrance:
         self.model_down = None
 
     def model_failed(self, e: BaseException) -> None:
-        if self.model_down is None:
-            self.model_down = (self.now(), gateway.error_text(e))
+        kind = "choice" if isinstance(e, ModelChoiceUnreadable) else "model"
+        if self.model_down is None or self.model_down[2] != kind:
+            self.model_down = (self.now(), gateway.error_text(e), kind)
 
     async def heartbeats(self) -> None:
         """每 30 分钟一次（整点、半点）。"""
