@@ -79,7 +79,6 @@ JOBS = {
 }
 DONE = "办完了没有"                                                  # errand/check.py 的，./do 每一轮末尾问
 SAYS = {"./ask": "编的问题：最近忙什么", "./do": "编的一件事：看看那张表"}      # Qwen Code 自己发的，照这句话认
-OWN = {"Qwen Code 整理它自己的记忆": "what you consolidated, updated, or pruned"}      # ./ask 攒够 5 次对话，它在后台自己问，一天一次：不一定有，有也得是在用的那个
 WATCH = "快递取件码 没回的邮件 体检报告 房东的消息 火车票改签 课表调整 水电账单 图书到期 会议改时间 签到提醒 猫粮发货 牙医预约 保险续费 护照进度 停车罚单 健身房停业 合租分摊 校友聚会".split()
 EVERY = {*JOBS, DONE, *SAYS, "保持加载"}
 NAMES = {"扫名字", "判断名字"}                                          # 有东西会发出这台 Mac 才做
@@ -103,7 +102,7 @@ def asked(body: dict) -> tuple[str, str]:
     text = text_of(body)
     if "response_format" in body:
         return next(((job, name) for name, (job, m) in MARKS.items() if m in text), ("没认出来", text[-80:]))
-    return next(((k, k) for k, x in {**SAYS, **OWN}.items() if x in text), ("没认出来", text[-80:]))
+    return next(((k, k) for k, x in SAYS.items() if x in text), ("没认出来", text[-80:]))
 
 
 def filled(s: dict):
