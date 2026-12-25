@@ -27,9 +27,9 @@ from .decisions import short
 MOST = 3                                             # 一次说几件
 SECTIONS = ("提醒", "记住", "改", "发不发云端")          # 一轮的过程（decisions.explain）里说得出为什么的几节
 
+_CHANGE = "[什啥]么(?:情况|条件)|[怎咋]么?样?[^，,。.？?！!]{0,8}才|[什啥]么?[能会]让你|(?i:\\bwhat (?:would|could)\\b)"          # 怎样才会改
 _WHY = re.compile("为什么|为啥|为何|干嘛|干吗|凭[什啥]么?|[怎咋]么?[没不会又还]|根据[什啥]么?|依据|理由|[什啥]么?原因|谁让你|谁说的|"
-                  "[什啥]么(?:情况|条件)|[怎咋]么?样?[^，,。.？?！!]{0,8}才|[什啥]么?[能会]让你|"          # 怎样才会改
-                  r"(?i:\bwhy\b|\bhow come\b|\bwhat (?:would|could)\b)")
+                  rf"{_CHANGE}|(?i:\bwhy\b|\bhow come\b)")
 _HOW = re.compile(r"[怎咋]么?|(?i:\bhow\b|\bwhat\b)")
 _CLOCK = "[0-9〇零一二两三四五六七八九十]{1,3}(?:点|:|：)[0-9〇零一二三四五六七八九十半钟整刻分]{0,5}"
 # 问的是秘书自己做的事：说到它、说到它做的几样、没说是谁（「怎么没叫我」）。「你知道为什么……吗」是客气话，说的不是它
@@ -81,9 +81,7 @@ def heard(conn: Connection, text: str, conversation: str, turn: int) -> tuple[bo
     """（在不在问为什么，问的是不是秘书自己做的事）。"""
     a, o = asks(text), own(text)
     if not (a and o) and (a or _HOW.search(_his(text))) and not topic(text):
-        q = _last(conn, conversation, turn)
-        h = q and q["kind"] == MESSAGE and ledger.turn_head(conn, conversation, q["payload"]["turn"])
-        if h and h["payload"].get("why"):
+        if _asked(conn, conversation, turn):
             return True, True
     return a, o
 
@@ -119,8 +117,21 @@ def lines(conn: Connection, question: str, words: list[str], conversation: str, 
 
 def matters(conn: Connection, question: str, words: list[str], conversation: str, turn: int, his: bool) -> list[Matter]:
     said = topic(question)
-    got = named(conn, question, said, his, conversation, turn) or (named(conn, question, topic(" ".join(words)), his, conversation, turn) if his and said else [])
-    return [*got[:MOST - 1], *before(conn, conversation, turn, not said)] if his and (_BEFORE.search(question) or not said) else got
+    got = named(conn, question, said, his, conversation, turn)
+    last = _asked(conn, conversation, turn) if his and said and not got else None
+    same = not said or bool(last) and _fit(said, last) >= 0.5         # 没说是哪一件：剩下的字上一句里也有（「你怎么没早点问我」以后「那怎样你才会早点问」），是还在问那几件
+    on = same or bool(last) and bool(re.search(_CHANGE, _his(question)))          # 问怎样才会改、说的又哪一件都对不上：也给上一句问的那几件，不算他在问的
+    if not got and not on and his:
+        got = named(conn, question, topic(" ".join(words)), his, conversation, turn)
+    more = before(conn, conversation, turn, not said) if his and (_BEFORE.search(question) or on) else []
+    return [*got[:MOST - 1], *(more if same or not on else [replace(m, sure=False) for m in more])] if more else got
+
+
+def _asked(conn: Connection, conversation: str, turn: int) -> str | None:
+    """这个对话里的上一句，它也是在问秘书为什么的（那一轮给过依据）。"""
+    q = _last(conn, conversation, turn)
+    h = q and q["kind"] == MESSAGE and ledger.turn_head(conn, conversation, q["payload"]["turn"])
+    return q["payload"]["text"] if h and h["payload"].get("why") else None
 
 
 def named(conn: Connection, question: str, said: set[str], his: bool, conversation: str, turn: int) -> list[Matter]:

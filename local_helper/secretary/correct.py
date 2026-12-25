@@ -535,7 +535,7 @@ class Fix:
         self.ways: dict[str, set[consent.Source]] = {}      # 给它看过的几样（targets），各自连同出处；held：里面此刻不能发的
         self.held: set[str] = set()
         self.since = 0                               # 从哪一刻起读的总账（_run）
-        self.because: str | None = None              # 为什么看：plan、words、mention（问过它为什么的，也算提到了）
+        self.because: str | None = None              # 为什么看：plan、words、mention、why（刚问过它为什么）
         self.gated = False                           # 是他这句话自己像在改，不只是问过为什么
 
     def planned(self, plan: dict) -> None:
@@ -544,7 +544,7 @@ class Fix:
         self.because = gate(plan["correct"], text, self._lines) if text else None
         self.gated = bool(self.because)
         if text and not self.because and self._asked_why(text):
-            self.because = "mention"
+            self.because = "why"
         if self.because:
             self.thread = threading.Thread(target=self.run, name=f"correct {self.conv}/{self.turn}", daemon=True)
             self.thread.start()

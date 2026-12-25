@@ -101,7 +101,7 @@ BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话�
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
                     "words": "话里有“记住”“以后都”这类字"}
 BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
-                   "mention": "话里提到了还在等的提醒"}
+                   "mention": "话里提到了还在等的提醒", "why": "刚在说我为什么这样定"}
 
 
 def _local(ms: int, zone) -> datetime:
@@ -853,8 +853,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
 
 
 def _fixed(f: dict) -> list[str]:
-    told = f.get("asked_why")                 # 刚在说为什么这样定（correct.Near.asked）；以前的记录没有这一项
-    lines = [f"看了你是不是在改我之前定的：{'刚在说我为什么这样定' if told and f['because'] == 'mention' else BECAUSE_CORRECT[f['because']]}"]
+    lines = [f"看了你是不是在改我之前定的：{BECAUSE_CORRECT[f['because']]}"]
     if f["error"]:
         return lines + ["没能检查（出错了），什么都没改"]
     if f.get("again") and not f["made"]:
@@ -864,8 +863,7 @@ def _fixed(f: dict) -> list[str]:
     if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
     lines += [f"改了：{m['line']}" for m in f["made"]]
-    lines += ["你说的这件事像是让它不合适了，没动，先问你" if told and u["action"] == "retime" and not u["when"] else f"你要改之前定的，但{u['why']}，没动，先问你"
-              for u in f["unclear"]]
+    lines += [f"{u['why']}，没动，先问你" if f.get("fit") else f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]          # fit：他只说了一件事，没说要改
     return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]
 
 

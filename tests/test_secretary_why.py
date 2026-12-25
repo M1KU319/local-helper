@@ -231,6 +231,27 @@ def test_he_keeps_asking_about_the_same_one(lh, env):
     assert ask(lh, c, "今天天气怎么样", conv)[0] == [] and ask(lh, c, "那怎么改", conv)[0] == []
 
 
+def test_what_would_change_it_goes_on_about_the_same_one(lh, env):
+    """「你怎么没早点提醒我交车险」以后问「那怎样你才会早点提醒」「怎样才会提前」：说的还是那一条，不是「没有留下」。说到了别的一件的，那一条只给他看，不算他在问的；
+    问别的一件为什么没做的，照旧说没有留下。"""
+    c, conv = lh.client(), uid()
+    lh.app.cloud = None
+    rid = remind(lh, c, conv, "后天提醒我交车险", "交车险", "后天")
+    food = remind(lh, c, uid(), "明天上午 9 点提醒我买菜", "买菜", "明天上午 9 点")
+    talk(lh, c, conv, "谢谢")
+    for text, what, asked in (("那怎样你才会早点说", "交车险", [rid]), ("那要怎样才行", "交车险", [rid]), ("那我怎么说你才会提前", "交车险", []), ("什么情况下你会提醒我给金鱼换水", "交车险", []),
+                              ("那怎样你才会早点提醒我买菜", "买菜", [food])):
+        assert ask(lh, c, "交车险那条你怎么没早点说", conv)[1]["asked"] == [rid]
+        lines, rec = ask(lh, c, text, conv)
+        assert [x.split("。")[0] for x in lines] == [f"提醒「{what}」"] and rec["asked"] == asked, text
+        assert "照它：当时没有一样照得上" in lines[0] or what == "买菜"                        # 怎样才会改，写在那一行里
+        talk(lh, c, conv, "今天天气不错")
+        assert "提醒「交车险」" not in "".join(ask(lh, c, text, conv)[0]), text          # 换了话头：不是在问它
+    ask(lh, c, "交车险那条你怎么没早点说", conv)
+    lines, rec = ask(lh, c, "你怎么没提醒我给金鱼换水", conv)
+    assert "没有留下为什么的记录" in lines[0] and len(lines) == 1 and rec["asked"] == []
+
+
 def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
     """问过为什么，接着说了一件事（「那天我十点才起」）：再看一次那一条，没叫改就不动、问他；他说了改到几点才改。再问，当时的、后来的各是各的。
     没问过为什么的，照原来的规矩，不多看。"""
@@ -249,12 +270,12 @@ def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
         r = last_fix(env)
         assert (len(lh.local.asked(FIT)), len(lh.local.asked(CORRECT)), head(env, rid)) == (n + 1, long, was)          # 只单问这一次；怎么答都不动：他没叫改
         assert "「交报告」" in (q := lh.local.asked(FIT)[-1]) and "没说几点，我定了上午 9:00" in q
-        assert (r["asked_why"], r["fit"], r["prompt"], r["made"], r["because"]) == (True, how, correct.FIT_VERSION, [], "mention")          # mention：装着的那一版也认得的字，退回去照样看得到
+        assert (r["asked_why"], r["fit"], r["prompt"], r["made"], r["because"]) == (True, how, correct.FIT_VERSION, [], "why")
         assert (r["reminder_ids"], [u["reason"] for u in r["unclear"]]) == (([rid], [words]) if asks else ([], [])), (how, words)
         if asks:
             assert r["local_note"].startswith("- 「交报告」没动：他说「十点才起」，它现在定在 ") and "09:00" in r["local_note"] and "要改到几点" in r["local_note"]
             first, then = explain(c, conv, r["turn"])["改"]
-            assert first == "看了你是不是在改我之前定的：刚在说我为什么这样定" and then.startswith("你说的这件事像是让它不合适了")
+            assert first == "看了你是不是在改我之前定的：刚在说我为什么这样定" and then == "照你说的「十点才起」，它的时间像是不合适了，没动，先问你"
             talk(lh, c, conv, "我周末都起得晚", plan=False)          # 问过他一次了，不追着问
             assert len(lh.local.asked(FIT)) == n + 1 and last_fix(env)["unclear"] == []
     ask(lh, c, "交报告那条为什么定在九点", conv)
