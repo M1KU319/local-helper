@@ -17,7 +17,7 @@ all="${LOCAL_HELPER_ERRAND_DIR:-$PWD/../data/errand}"
 mkdir -p "$all"
 # 一次一个文件夹：时刻加这个进程的号，同一秒开两个也不会是同一个；mkdir 不带 -p，已经有了就不用它。名字只用数字和连字符：erase errand 只认这样的编号
 export CLI_TITLE=local-helper-do      # Qwen Code 照它写终端窗口的标题：屏幕记录不搬有这几个字的窗口（collectors/screenpipe.py）
-export ERRAND_RUN="$all/$(date +%Y-%m-%d-%H%M%S)-$$" QWEN_CODE_LEGACY_MCP_BLOCKING=1
+export ERRAND_RUN="$all/$(date +%Y-%m-%d-%H%M%S)-$$" QWEN_CODE_LEGACY_MCP_BLOCKING=1 QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS=0
 mkdir "$ERRAND_RUN" || exit
 printf %s "${ERRAND_RUN##*/}" > "$ERRAND_RUN/id.txt"      # 记号：办完了整个文件夹会删掉，gate.py 只删里面写着自己名字的
 export QWEN_RUNTIME_DIR="$ERRAND_RUN/qwen"      # Qwen Code 自己另存的（按 ↑ 翻历史用的、贴进来的图）也落在这一次的文件夹里，跟着一起删

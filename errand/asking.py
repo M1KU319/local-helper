@@ -14,6 +14,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -63,10 +64,10 @@ def add(name: str, row: dict) -> None:
             raise OSError(f"{name} 没写完")
 
 
-def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: float, think: str = "none") -> dict:
-    """问本机模型一句，同样的不问第二遍。提示词、答案怎么查，各在各的文件里。seconds：在这里最多等几秒。"""
+def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: float | None, think: str = "none") -> dict:
+    """问本机模型一句，同样的不问第二遍。提示词、答案怎么查，各在各的文件里。seconds：在这里最多等几秒；None 是一直等（工具里，没有钩子的时限）。"""
     key = {"what": what, "version": version, "sha256": hashlib.sha256(text.encode()).hexdigest()}
-    lock, end = RUN / f"ask-{hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]}", time.monotonic() + seconds
+    lock, end = RUN / f"ask-{hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]}", time.monotonic() + (math.inf if seconds is None else seconds)
     past = lambda: [r for r in rows("judged.jsonl") if key.items() <= r.items()]          # noqa: E731
     had = past()
     if got := next((r for r in had if "answer" in r), None):
@@ -85,7 +86,7 @@ def answered(what: str, version: str, text: str, most: int, sch: dict, seconds: 
             raise Waiting("本机模型前面还有别的在排")
         time.sleep(0.05)
     if not (new := past()[len(had):]):
-        raise ModelUnavailable("问本机模型的那个进程断了")
+        raise ModelUnavailable("这一问没问完就停了：他又说了话，或者问的那个进程断了")
     if "answer" not in new[0]:
         raise FAILED[new[0]["failed"]](new[0]["why"])
     return new[0]["answer"]

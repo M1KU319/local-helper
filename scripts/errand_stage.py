@@ -187,7 +187,7 @@ class Stage:
                 "SITE": site, "API": port, "MODEL": urlsplit(v.url).port, "ASK": ask, "DB": db if expert else site}      # 只有 expert.py 自己连库
         self.box = ["/usr/bin/sandbox-exec", *(x for k, v in near.items() for x in ("-D", f"{k}={v}")), "-p", (ROOT / "scripts/errand_eval.sb").read_text()]      # 不放进 tmp：里面读得到，它就知道是在考
         self.env = {"HOME": str(self.home), "PATH": f"{self.fakes.bin}:{Path(NODE).parent}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(tmp / "t"), "LANG": "en_US.UTF-8", "USER": "lu", "PYTHONPATH": str(self.root),
-                    "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "QWEN_CODE_MANAGED_NPM_PIN": pinned(tmp), "ERRAND_MODEL": v.model, "QWEN_CODE_SYSTEM_SETTINGS_PATH": str(tmp / "qwen-code.json"), "ERRAND_BIN": str(self.fakes.bin), "NO_PROXY": "*", "no_proxy": "*",
+                    "QWEN_CODE_LEGACY_MCP_BLOCKING": "1", "QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS": "0", "QWEN_CODE_MANAGED_NPM_PIN": pinned(tmp), "ERRAND_MODEL": v.model, "QWEN_CODE_SYSTEM_SETTINGS_PATH": str(tmp / "qwen-code.json"), "ERRAND_BIN": str(self.fakes.bin), "NO_PROXY": "*", "no_proxy": "*",
                     **files(tmp), "LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_URL": f"http://127.0.0.1:{port}", "LOCAL_HELPER_TOKEN": write, "LOCAL_HELPER_READ_TOKEN": read,
                     "LOCAL_HELPER_VISION_URL": f"http://127.0.0.1:{ask}/v1", "LOCAL_HELPER_VISION_MODEL": v.model}
         if expert:

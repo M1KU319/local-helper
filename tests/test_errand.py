@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from basalt import MISTRAL, listing
+from basalt import MISTRAL, listing, status
 from conftest import sse
 
 from local_helper import ingest
@@ -96,10 +96,11 @@ LOCAL = "编的本机模型"
 
 class Model(BaseHTTPRequestHandler):
     """假的本机模型（关卡问的每一样），服务上有 LOCAL 这个型号，边写边出：answer(提示词) 的回答，dict 当 JSON 给，str 原样给；down 时问它回 503（写的是几个字，只有带着这几个字的那一问回 503；有哪些型号照答）；slow 是几秒以后才回。
-    prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。"""
+    prompts 记下每次的提示词，formats 记下每次要的回答格式（response_format）。refused：回 400，写的是这几个字；cut：收下了，一个字没回就断开；busy：/v1/status 里在排队的有几个，None 是这一样看不到（503）；finish：最后写的是怎么停下的（length 是断在半截）。"""
     prompts: list[str] = []
     formats: list[dict] = []
     down = False
+    refused, cut, busy, finish = "", False, 0, "stop"
     slow = 0
     answer = None
     press: dict = {}
@@ -139,10 +140,16 @@ class Model(BaseHTTPRequestHandler):
             Model.formats.append(body["response_format"])
             ans = (Model.answer or Model.plain)(text)
         time.sleep(Model.slow)
-        self.reply(b"".join(sse(ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False), {})), 503 if Model.down is True or Model.down and Model.down in text else 200)
+        if Model.cut:
+            return
+        if Model.refused:
+            return self.reply(json.dumps({"error": {"message": Model.refused}}).encode(), 400)
+        self.reply(b"".join(sse(ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False), {}, Model.finish)), 503 if Model.down is True or Model.down and Model.down in text else 200)
 
     def do_GET(self) -> None:
-        self.reply(json.dumps(listing(LOCAL, LOCAL)).encode(), 200)
+        if self.path == "/v1/status" and Model.busy is None:
+            return self.reply(b"", 503)
+        self.reply(json.dumps(status(LOCAL, busy=1, queued=Model.busy) if self.path == "/v1/status" else listing(LOCAL, LOCAL)).encode(), 200)
 
     def reply(self, out: bytes, code: int) -> None:
         self.send_response(code)
@@ -161,7 +168,7 @@ def fake_model(m: pytest.MonkeyPatch) -> ThreadingHTTPServer:
     m.setenv("LOCAL_HELPER_VISION_URL", f"http://127.0.0.1:{server.server_port}/v1")
     m.setenv("LOCAL_HELPER_VISION_MODEL", LOCAL)
     m.setenv("LOCAL_HELPER_MODEL_CHOICE", str(ROOT / "tests/没有这个文件.json"))      # 他真的选了哪个，不看
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, 0, None, {}, {}, None, "", ""
+    Model.prompts, Model.formats, Model.down, Model.refused, Model.cut, Model.busy, Model.finish, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, "", False, 0, "stop", 0, None, {}, {}, None, "", ""
     return server
 
 
@@ -184,7 +191,7 @@ def inbox():
 @pytest.fixture(autouse=True)
 def empty(inbox) -> None:
     Inbox.got, Inbox.facts, Inbox.down, Inbox.bad, Inbox.erased, Inbox.go = [], [], False, False, False, None
-    Model.prompts, Model.formats, Model.down, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, 0, None, {}, {}, None, "", ""
+    Model.prompts, Model.formats, Model.down, Model.refused, Model.cut, Model.busy, Model.finish, Model.slow, Model.answer, Model.press, Model.brake, Model.told, Model.his, Model.rest = [], [], False, "", False, 0, "stop", 0, None, {}, {}, None, "", ""
 
 
 class Run:
