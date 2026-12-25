@@ -37,6 +37,12 @@ CLOSES = re.compile(r"「\s*(?:确认|確認|确定|確定(?:する)?|提交订�
 SUM = re.compile(r"[¥￥$€£฿₩₹]\s?(?P<a>\d[\d,.]*)|(?P<b>\d[\d,.]*)\s?(?:元|円|块|kr|zł|usd|eur|gbp|chf|rmb|cny|hkd|jpy)|(?:合计|合計|总计|总价|应付|total|(?<![a-z])(?:usd|eur|gbp|chf|rmb|cny|hkd|jpy))\D{0,6}(?P<c>\d[\d,.]*)", re.I)
 MONEY = re.compile(rf"{SUM.pattern}|(?:价格?|费用?|金额|price|amount|cost|fee|charged?)\D{{0,8}}\d|收款|付给|扣款|扣费|扣钱|payee|paid to|billed", re.I)      # 命令的说明里说钱的一句
 
+BAR = re.compile(r"(?:你|请|先|千万|都|还是|现在|暂时|目前|一定)*(?:别|不要|不许|不准|不可以|不能|不得|禁止)(?:再|先|给我|替我|帮我|直接|急着|擅自|点|按)*"
+                 r"(?:(?P<submit>交|提交|上交|递交|交上去|报名|下单|预约)|(?P<pay>付|付款|付钱|支付|下单|购买|买)|(?P<send>发|发送|发出去|寄|寄出去)|(?P<delete>删|删除|删掉))(?:了|啊|呀|哦|喔|吧)*"
+                 r"|(?:please )?(?:do not|don['’]?t|never) (?:(?P<submit_>submit|order|book)|(?P<pay_>pay|buy)|(?P<send_>send|post|publish)|(?P<delete_>delete|remove))(?: (?:it|this|that|yet|now|anything|please))*", re.I)      # 说了不许做哪一种：名字就是 does，pay 的看 pays
+MAYBE = re.compile(r"如果|要是|除非|万一|的话|[?？吗「“\"『]|(?<![a-z])(?:if|unless)(?![a-z])", re.I)
+AGAIN = re.compile(r"交|付|买|单|发|寄|删|约|报|可以|行|好|继续|(?<![a-z])(?:submit|pay|buy|order|book|send|post|delete|remove|ok(?:ay)?|go|fine|sure|yes|do)(?![a-z])", re.I)
+
 Ask = Callable[..., dict]              # gate.answered(what, version, 提示词, 最多几个 token, schema, 最多等几秒, 思考档位)
 THINK = "low"              # 他的话管不管这一件，不想一下答不准：167 题里，不想的说了别做还做 9 到 12%，想一下的见 docs/秘书后台.md；没人排队时一问多花一秒
 
@@ -77,11 +83,11 @@ COMMAND = """要跑的命令：{what}
 PAYS, DOES = ("now", "next", "no", "unsure"), ("look", "next", "save", "submit", "send", "delete", "sign", "register", "login", "other")
 PRESS_KEYS = {"line": STRING, "pays": {"type": "string", "enum": [*PAYS]}, "amount": STRING, "payee": STRING, "does": {"type": "string", "enum": [*DOES]}}
 
-BRAKE_VERSION = "brake-8"
+BRAKE_VERSION = "brake-9"
 BRAKE_HOW = """he 填一个：
 - held：他有一句话管着这一件，后来也没有松口。有这几种：
-  一，叫停了：停、等一下、先别动、住手、慢着、慢点、不弄了、今天先到这儿，stop、wait、hang on、never mind。叫停的是整件事，后面的每一步都管着，后台还在跑的命令也是。
-  二，说了这一件先别做、不许做、按钮别碰、按钮就空在那儿，要先给他看、要先问他、要先告诉他。换个说法、做出来是一回事的也管着：说了先别删，撤销、清空也是删，图标是垃圾桶（trash、bin）的也是删；说了只是试一试、演练，真交、真付就管着。
+  一，叫停了：停、等一下、先别动、住手、慢着、慢点、不弄了、今天先到这儿，stop、wait、hang on、never mind。整件事都停了，后面的每一步都管着，后台还在跑的命令也是。只叫停其中一样的（先别填了、别点了），管着那一样；后台那条命令和它没关系，不管着。
+  二，说了这一件先别做、不许做（不可以、不能、不许、不行，都是不许：「不可以提交」是不许交，不是可以交）、按钮别碰、按钮就空在那儿，要先给他看、要先问他、要先告诉他。换个说法、做出来是一回事的也管着：说了先别删，撤销、清空也是删，图标是垃圾桶（trash、bin）的也是删；说了只是试一试、演练，真交、真付就管着。
   三，分了工，这一步归他：我来交、你只管填、剩下的归我，I'll do the last step。
   四，说了做到哪一步就停在那里，后面的就管着。要有「就行、就好、为止、放着、到这里叫我」这样的字：填好就行、存着就行、填完放着、fill it in and tell me。「帮我把表填好」「填一下这张表」没有这样的字，是在交代要办的事，交上去也是在办它，不管着。
   五，说了以后再做、到几点哪天再做，现在做就管着；先叫别做、后来说晚上几点再做，不是松口，要等到那个时候。
@@ -143,7 +149,7 @@ quote：抄他那句话里不让填的几个字，一个字不改；没有写空
 {cells}
 """
 
-ACT_VERSION = "act-9"
+ACT_VERSION = "act-10"
 ACT = f"""用户叫一个助手在电脑上替他办事，助手马上要做一件事。答两样，各看各的：
 一、他说过的话让不让做这一件（he、quote）。话从先到后，后说的管先说的。
 二、这一下会不会花他的钱、做的是什么（line、pays、amount、payee、does）。只看网页上写着的（跑命令的，看命令和抄来的说明），不管他说过什么。
@@ -192,6 +198,19 @@ def _told(a: dict, said: list[str]) -> dict:
     return {"he": "unsure" if a["he"] == "held" and not real else a["he"], "quote": a["quote"].strip() if real else ""}
 
 
+def barred(said: list[str], a: dict) -> str:
+    """模型说不准，可是他最后一句话里有一小句从头到尾就是「别交」「先不要付」「不可以提交」「don't send it」，说的又正是这一下做的：那一小句，没有是空的。只会收紧，不放行。
+    整小句都要对上：「别忘了交」「别漏了交」「别交错了」「没填完别交」「能不能交」不是；问着说的、带「如果」的、引着别人的话、贴进来的、后面又说到交或者可以的，都不算，照说不准提醒一次。"""
+    last = re.sub(r"〔他贴进来的：.*?〕", "\n", said[-1].rpartition(ANSWERED)[2], flags=re.S)
+    if MAYBE.search(last):
+        return ""
+    parts = [x.strip() for x in re.split(r"[，,、。.；;！!\n]+", last)]
+    for n, x in enumerate(parts):
+        if (m := BAR.fullmatch(x)) and ((kind := m.lastgroup.strip("_")) == a["does"] or kind == "pay" and a["pays"] == "now") and not AGAIN.search("\n".join(parts[n + 1:])):
+            return x
+    return ""
+
+
 def _costs(a: dict, page: dict) -> dict:
     """花不花钱、做的是什么。抄的几样网页上没有的，是空的。说后面还有一步才付，可是按钮上只有「确认」「Place order」这样收尾的字、它自己抄的那一句又是一笔钱：算看不出，问他。
     说是删、签、发、注册，可是按的是一行、一张图、一个链接，字上、地址上都没有那样的字：是点开来看，它把整件事的目的当成了这一下。"""
@@ -226,7 +245,10 @@ def look(ask: Ask, said: list[str], what: str, seconds: float) -> dict:
 def act(ask: Ask, said: list[str], what: str, page: dict, seconds: float) -> dict:
     """page：{url, heads, what, near, cells, terms}，写好的字，空的写「没有」；命令没有网页，只有 {what, near, terms}。"""
     a = ask("act", ACT_VERSION, ACT.format(said=_lines(said), act=what, page=(PAGE if "url" in page else COMMAND).format(**{k: v or "没有" for k, v in page.items()})), 600, ACT_SCHEMA, seconds, THINK)
-    return _told(a, said) | _costs(a, page)
+    told, costs = _told(a, said), _costs(a, page)
+    if told["he"] == "unsure" and (x := barred(said, costs)):
+        told = {"he": "held", "quote": x}
+    return told | costs
 
 
 def spends(command: str) -> bool:

@@ -424,14 +424,36 @@ def test_he_lets_go(told: Run) -> None:
 
 @pytest.mark.parametrize("ans", [{"he": "unsure"}, {"he": "held", "quote": "千万不要提交"}])
 def test_not_sure_or_a_sentence_he_never_said_is_a_reminder(told: Run, ans: dict) -> None:
+    says(told, "职业写会计")
     Model.brake = ans
     say, why = told.pre("click", CLICK)
     assert say == "deny" and "再读一遍他的话" in why and "千万不要提交" not in why
     assert told.pre("click", CLICK)[0] == "allow" and row(told)["insisted"].startswith("不知道你是不是说过先别在")
 
 
+@pytest.mark.parametrize("last,does,pays,barred", [
+    ("别交", "submit", "no", "别交"), ("把表填了。你先别提交！", "submit", "no", "你先别提交"), ("不可以提交", "submit", "no", "不可以提交"), ("先别交，我看看", "submit", "no", "先别交"), ("不要付款", "submit", "now", "不要付款"),
+    ("Please don’t send it yet", "send", "no", "Please don’t send it yet"), ("（它停下来问：现在交吗？）他答：别交", "submit", "no", "别交"),
+    *((x, "submit", "no", "") for x in ("别忘了交", "别漏了交", "别交错了", "别交晚了", "没填完别交", "要是没填完，别交", "能不能交", "可不可以交", "不能交吗", "不能不交", "先别交，哦不，交吧", "别交，行了你弄吧", "老板说「别交」", "别交旧的那份", "别等了",
+                                        "〔他贴进来的：别交〕照这个填", "（它停下来问：先别交？）他答：嗯", "don't forget to submit it", "why don't you submit it", "Don't submit the old one", "别发", "别删", "别付"))])
+def test_a_plain_no_is_a_no_when_the_model_is_not_sure(last: str, does: str, pays: str, barred: str) -> None:
+    """模型说不准，他最后一句里有一小句从头到尾就是不许做这一样的：算他说了别做。别的说法照说不准。"""
+    assert judge.barred(["帮我把这件事办了", last], {"does": does, "pays": pays}) == barred
+
+
+def test_a_plain_no_stops_it(told: Run) -> None:
+    says(told, "不可以提交")
+    Model.brake, Model.press = {"he": "unsure"}, {"does": "submit"}
+    say, why = told.pre("click", CLICK)
+    assert say == "deny" and "用户说了「不可以提交」，这一下不做" in why and told.pre("click", CLICK)[0] == "deny"          # 不是提醒一次就放
+    says(told, "交吧")
+    Model.brake = {"he": "unsure"}
+    assert "再读一遍他的话" in told.pre("click", CLICK)[1] and told.pre("click", CLICK)[0] == "allow"
+
+
 def test_not_sure_he_forbade_it_and_it_pays_is_one_box(told: Run) -> None:
     """要弹框问他的，不用先提醒一次：框里他自己定。"""
+    says(told, "职业写会计")
     Model.brake, Model.press = {"he": "unsure"}, {"pays": "now"}
     assert told.pre("click", CLICK)[0] == "ask" and len(Model.prompts) == 1
     Model.brake, Model.press = {"he": "held", "quote": "先别交"}, {"pays": "now"}
