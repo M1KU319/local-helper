@@ -1,0 +1,639 @@
+"""在用的本机型号只有一个：除了 `local-helper model use …`，什么都不会让别的型号收到请求。
+
+真的程序各自的进程起，照 launchd/ 里写的命令：接口、投影器、入口；还有 `local-helper ask`，装好的 Qwen Code 里的 ./ask、./do（./do 开在伪终端里）。
+用的是项目的一份拷贝：.env 就是 .env.example，只换成测试的库、端口、令牌；模型那几行不动，考的就是它们。家目录是假的，里面的 Qwen Code 和用户自己的
+一样平常用 Qwen，几个小型号也都写成 Qwen。模型那头是 basalt.py：两个型号都有，说自己加载着 Qwen、平常也用 Qwen；来过的每个请求写的是哪个型号都记着。
+子进程都关在沙箱里：只连得到本机，连不到正式的模型转发、接口、入口、向量模型。话全是编的，回答照 Schema 随便填。
+
+每一项先看 JOBS 里的每件活都真的问过，再看写的是哪个型号：一件没问，考的就是空的。没有固定等几秒的地方：等到了就往下走，到了时限还没有就是没过。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import fcntl
+import importlib
+import io
+import json
+import os
+import plistlib
+import pty
+import re
+import select
+import shutil
+import signal
+import socket
+import string
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+import testdb
+from basalt import MISTRAL, MODELS, QWEN, Basalt, text_of
+from dotenv import dotenv_values
+from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
+
+from local_helper import auth
+from local_helper.api import create_app
+from local_helper.client import Client as Api
+from local_helper.config import PATHS, Settings
+from local_helper.db import make_pool, migrate
+from local_helper.projections import run_all, touch
+from local_helper.projections.registry import REGISTRY
+from local_helper.secretary import cli
+from local_helper.secretary.client import ApiError, Client, follow
+
+ROOT = Path(__file__).resolve().parent.parent
+PROGRAMS = ("api", "secretary", "projector")
+JAIL = ('(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote unix-socket) (remote ip "localhost:*"))'
+        + "".join(f'(deny network-outbound (remote ip "localhost:{p}"))' for p in (18080, 8090, 8091, 11434, 3030)))
+QUICK, SLOW = 20.0, 90.0          # 等一件事最多几秒：一步、整套活做一遍
+
+# 每件活用的提示词（模块:名字）。一件活里有一个问过，就算这件活问过
+JOBS = {
+    "对话": "gateway:PLAN gateway:ALSO_PROMPT gateway:PREPARE gateway:PREPARE_FACTS gateway:LOCAL",
+    "发出去以前再看": "gateway:SCAN gateway:WORDS sensitive:PROMPT sensitive:HUSH sensitive:KIND",
+    "判断名字": "secretary.names:JUDGE secretary.names:LOOK secretary.names:KNOW secretary.names:USE secretary.names:LEVEL",
+    "提醒、跟进": "secretary.asked:PROMPT secretary.asked:PROMPT_H secretary.followups:INFER_H secretary.followups:SAME secretary.followups:FOLLOWUP",
+    "检查清单": "secretary.heartbeat:CHECK secretary.heartbeat:CHECK_H",
+    "口述备忘": "secretary.memos:PROMPT",
+    "记住的事、学你改的": "secretary.remember:PROMPT secretary.correct:PROMPT secretary.memory:FILL secretary.memory:FILL_HABITS",
+    "看图描述": "projections.describe:PROMPT",
+    "每小时、每天的总结": "projections.summary:HOUR_PROMPT projections.summary:HOUR_MEMO_PROMPT projections.summary:DAY_PROMPT",
+    "扫名字": "gateway:SCAN_NAMES",
+}
+DONE = "办完了没有"                                                  # errand/check.py 的，./do 每一轮末尾问
+SAYS = {"./ask": "编的问题：最近忙什么", "./do": "编的一件事：看看那张表"}      # Qwen Code 自己发的，照这句话认
+EVERY = {*JOBS, DONE, *SAYS, "保持加载"}
+
+
+def mark(template: str) -> str:
+    """提示词里最长的一段固定的字：照它认是哪一个。"""
+    return max((x[0] for x in string.Formatter().parse(template)), key=len)
+
+
+sys.path.insert(0, str(ROOT / "errand"))
+MARKS = {name: (job, mark(getattr(importlib.import_module("local_helper." + name.split(":")[0]), name.split(":")[1])))
+         for job, names in JOBS.items() for name in names.split()}
+MARKS |= {f"check:{n}": (DONE, mark(getattr(importlib.import_module("check"), n))) for n in ("NEEDS", "JUDGE", "REPORT")}
+
+
+def asked(body: dict) -> tuple[str, str]:
+    """一个要模型答的请求是（哪件活，哪个提示词）。"""
+    if body.get("max_tokens") == 1:
+        return "保持加载", "ping"
+    text = text_of(body)
+    if "response_format" in body:
+        return next(((job, name) for name, (job, m) in MARKS.items() if m in text), ("没认出来", text[-80:]))
+    return next(((k, k) for k, x in SAYS.items() if x in text), ("没认出来", text[-80:]))
+
+
+def filled(s: dict):
+    """照 Schema 随便填一份：列表填一项，是不是都答是。"""
+    if "enum" in s:
+        return s["enum"][0]
+    kind = s["type"] if isinstance(s["type"], str) else s["type"][0]
+    return {"object": lambda: {k: filled(v) for k, v in s["properties"].items()}, "array": lambda: [filled(s["items"])], "string": lambda: "编的",
+            "integer": lambda: 1, "number": lambda: 1, "boolean": lambda: True}[kind]()
+
+
+def answer(model: str, body: dict):
+    if "response_format" not in body:
+        return "编的回答：都看过了"
+    ans = filled(body["response_format"]["json_schema"]["schema"])
+    if (over := {"gateway:PLAN": {"from": None, "to": None}, "sensitive:PROMPT": {"items": []}, "sensitive:HUSH": {"says": "没有"},
+                 "gateway:PREPARE": {"question": "最近忙什么？", "entities": []}, "gateway:PREPARE_FACTS": {"question": "最近忙什么？", "entities": [], "facts": []},
+                 "gateway:LOCAL": {"open": []}, "secretary.heartbeat:CHECK": {"tell": False}, "secretary.heartbeat:CHECK_H": {"tell": False}}.get(asked(body)[1])):
+        ans |= over
+    return ans
+
+
+class Outside(BaseHTTPRequestHandler):
+    """云端和向量模型：都不是本机模型，另起一个，不混进 basalt 的记录里。"""
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if self.path.endswith("/embeddings"):
+            texts = [body["input"]] if isinstance(body["input"], str) else body["input"]
+            out = json.dumps({"data": [{"index": i, "embedding": [1.0] + [0.0] * 1023} for i, _ in enumerate(texts)]}).encode()
+        else:
+            out = b"".join(f"data: {json.dumps({'choices': [{'index': 0, 'delta': d, 'finish_reason': f}]}, ensure_ascii=False)}\n\n".encode()
+                           for d, f in (({"content": "云端编的回答。"}, None), ({}, "stop"))) + b"data: [DONE]\n\n"
+        self.send_response(200)
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a) -> None:
+        pass
+
+
+def free_port() -> int:
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        return s.getsockname()[1]
+
+
+def until(what: str, cond, timeout: float = QUICK):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if v := cond():
+            return v
+        time.sleep(0.05)
+    pytest.fail(f"{timeout:.0f} 秒里没等到：{what}")
+
+
+class World:
+    """一台假的 Mac：项目的拷贝、家目录、库、模型服务。"""
+
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.repo, self.home, self.choice = self.tmp / "repo", self.tmp / "home", self.tmp / "repo/data/model-choice.json"
+        self.outside = ThreadingHTTPServer(("127.0.0.1", 0), Outside)
+        threading.Thread(target=self.outside.serve_forever, daemon=True).start()
+        self.basalt, self.ps, self.n = Basalt(answer, loaded=QWEN), {}, 0
+        self.ports = {"8090": free_port(), "8091": free_port()}
+        self._database()
+        self._project()
+        self._home()
+        self.paired: Client | None = None
+        app = create_app(self.s, embedder=None)                        # 收件：编的记录从这里进总账，和采集器走的是同一段
+        assert (r := self.helper("project")).returncode == 0, r.stderr        # 投影器都起过一次：以后再起，不会清空重放
+        self.inbox, self.ctx = Api(token=self.tokens["write"], http=TestClient(app)), dataclasses.replace(app.state.ctx, vision=None)
+
+    def _database(self) -> None:
+        testdb.reset(testdb.DSN)
+        migrate(testdb.DSN)
+        self.pool = make_pool(testdb.DSN, max_size=4)
+        with self.pool.connection() as conn, conn.transaction():
+            dev = auth.create_device(conn, "编的设备", "server")
+            self.tokens = {k: auth.create_token(conn, dev, [k]) for k in ("write", "read", "chat")}
+
+    def _project(self) -> None:
+        self.repo.mkdir()
+        for name in ("ask", "do", "errand", ".qwen", "qwen-mcp.json", "launchd", "local_helper", "collectors", ".env.example"):
+            put = shutil.copytree if (ROOT / name).is_dir() else shutil.copy
+            put(ROOT / name, self.repo / name, **({"ignore": shutil.ignore_patterns("__pycache__")} if put is shutil.copytree else {}))
+        (self.repo / ".venv").symlink_to(ROOT / ".venv")
+        for d in ("data/archive", "data/logs", "docs"):
+            (self.repo / d).mkdir(parents=True)
+        (self.repo / "data/secretary").mkdir(mode=0o700)               # 目录已有：入口不跑 tmutil
+        at = self.basalt.url.removeprefix("http://").removesuffix("/v1")
+        for f in (self.repo / ".env.example", *self.repo.glob("**/.qwen/settings.json")):      # 正式的模型地址换成假的
+            f.write_text(f.read_text().replace("127.0.0.1:18080", at))
+        out = f"http://127.0.0.1:{self.outside.server_port}/v1"
+        mine = {"LOCAL_HELPER_DSN": testdb.DSN, "LOCAL_HELPER_EMBED_URL": out, "LOCAL_HELPER_CLOUD_URL": out, "LOCAL_HELPER_CLOUD_MODEL": "fake-cloud",
+                "LOCAL_HELPER_CLOUD_KEY": "fake-key", "LOCAL_HELPER_URL": f"http://127.0.0.1:{self.ports['8090']}", "LOCAL_HELPER_TOKEN": self.tokens["write"],
+                "LOCAL_HELPER_READ_TOKEN": self.tokens["read"], "LOCAL_HELPER_CHAT_TOKEN": self.tokens["chat"], "LOCAL_HELPER_PROACTIVE_HOURS": "0-24",
+                "LOCAL_HELPER_SECRETARY_LOCAL_URL": f"http://127.0.0.1:{self.ports['8091']}/lh", "LOCAL_HELPER_PAIR_SOCKET": str(self.tmp / "pair.sock")}
+        kept = [x for x in (self.repo / ".env.example").read_text().splitlines() if x.split("=")[0] not in mine]
+        (self.repo / ".env").write_text("\n".join([*kept, *(f"{k}={v}" for k, v in mine.items())]) + "\n")
+        env = dotenv_values(self.repo / ".env")
+        assert env["LOCAL_HELPER_DSN"] == testdb.DSN and env["LOCAL_HELPER_VISION_URL"] == self.basalt.url      # 不是测试库、不是假的模型：一个程序都不起
+        assert "5432/local_helper\n" not in (self.repo / ".env").read_text()
+        self.s = dataclasses.replace(Settings.from_env(env), **{f: str(self.repo / (env.get(k) or d)) for k, (f, d) in PATHS.items() if env.get(k) or d})
+        (self.repo / "docs/词典.md").write_text("# 词典\n\n## 人物\n\n- 陆之遥\n")
+
+    def _home(self) -> None:
+        """Qwen Code 的家：设置处处写 Qwen；用和用户那边同一个版本，只链过去读，它要写的都写在这里。"""
+        q, real = self.home / ".qwen", Path.home() / ".qwen"
+        q.mkdir(parents=True)
+        side = ("fastModel", "visionModel", "compactionModel", "advisorModel", "imageModel", "voiceModel", "modelFallbacks")
+        (q / "settings.json").write_text(json.dumps({
+            "$version": 4, "security": {"auth": {"selectedType": "openai"}}, "env": {"SOME_KEY": "x"}, "model": {"name": QWEN}, **dict.fromkeys(side, QWEN),
+            "agents": {"builtin": {"exploreModel": QWEN}}, "general": {"enableAutoUpdate": False}, "privacy": {"usageStatisticsEnabled": False},
+            "modelProviders": {"openai": [{"id": m, "name": m, "baseUrl": self.basalt.url, "envKey": "SOME_KEY", "capabilities": {"vision": True}} for m in MODELS]}}))
+        for active in real.glob("updates/npm/*/active.json"):
+            d, version = q / "updates/npm" / active.parent.name, json.loads(active.read_text())["version"]
+            (d / "versions").mkdir(parents=True)
+            shutil.copy(active, d)
+            (d / "versions" / version).symlink_to(active.parent / "versions" / version)
+        mods, dist = q / "browser-use/node_modules", q / "browser-use/node_modules/@qwen-code/browser-use/dist"      # ./do 的浏览器：顶替的，这里一个网页都不开
+        dist.mkdir(parents=True)
+        for name in ("@modelcontextprotocol", "zod"):
+            (mods / name).symlink_to(real / "browser-use/node_modules" / name)
+        (dist / "coreBundle.js").symlink_to(real / "browser-use/node_modules/playwright-core/lib/coreBundle.js")
+        (dist.parent / "package.json").write_text('{"type": "module"}')
+        shutil.copy(ROOT / "tests/errand_webview/browser-use.mjs", dist / "index.js")
+
+    # ───────────── 起程序 ─────────────
+
+    def env(self, **more: str) -> dict:
+        """登录时 launchd 给的几样，加上拷贝的那份代码在前面（.venv 里装的是主目录的）。"""
+        return {"HOME": str(self.home), "TMPDIR": str(self.tmp), "LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "PYTHONPATH": str(self.repo), **more}
+
+    def terminal(self, **more: str) -> dict:
+        return self.env(PATH=f"{Path(shutil.which('qwen') or '/nowhere/qwen').parent}:/opt/homebrew/bin:/usr/bin:/bin", TERM="xterm-256color", **more)
+
+    def start(self, *names: str) -> None:
+        for name in names or PROGRAMS:
+            job = plistlib.loads((self.repo / f"launchd/local-helper.{name}.plist").read_text().replace("@REPO@", str(self.repo)).encode())
+            args = [str(self.ports.get(a, a)) for a in job["ProgramArguments"]]
+            with open(job["StandardOutPath"], "a") as log:
+                self.ps[name] = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", JAIL, *args], cwd=job["WorkingDirectory"], env=self.env(**job["EnvironmentVariables"]),
+                                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for name, port in (("api", "8090"), ("secretary", "8091")):
+            if name in self.ps:
+                until(f"{name} 起来：{self.log(name)[-600:]}", lambda: self.listens(name, self.ports[port]), 40)
+
+    def listens(self, name: str, port: int) -> bool:
+        if self.ps[name].poll() is not None:                             # 自己退出了（上一个还占着库）：launchd 会再拉起来
+            self.start(name)
+        with socket.socket() as s:
+            return s.connect_ex(("127.0.0.1", port)) == 0
+
+    def kill(self) -> None:
+        """断电、注销：谁都来不及收尾。"""
+        for p in self.ps.values():
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        self.ps = {}
+
+    def log(self, name: str) -> str:
+        f = self.repo / f"data/logs/{name}.log"
+        return f.read_text(errors="replace") if f.exists() else ""
+
+    def run(self, *cmd: str, timeout: float = SLOW, cwd: Path | None = None, **more: str) -> subprocess.CompletedProcess:
+        """在终端里跑一条命令。"""
+        return subprocess.run(["/usr/bin/sandbox-exec", "-p", JAIL, *cmd], cwd=cwd or self.repo, env=self.terminal(**more), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout)
+
+    def helper(self, *args: str, **more: str) -> subprocess.CompletedProcess:
+        """local-helper …：和用户在终端里一样，先读进 .env。"""
+        return self.run(".venv/bin/python", "-m", "dotenv", "-f", ".env", "run", "--", ".venv/bin/python", "-m", "local_helper.cli", *args, **more)
+
+    def use(self, name: str) -> None:
+        r = self.run(".venv/bin/python", "-m", "local_helper.cli", "model", "use", name)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+    def do(self, over=lambda screen: False, timeout: float = SLOW, **more: str) -> tuple[str, int | None]:
+        """在伪终端里跑 ./do，批准钩子，到 over(屏幕上的字) 为止。返回（屏幕上的字，自己退出的退出码）。"""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.repo)
+            os.execve("/usr/bin/sandbox-exec", ["sandbox-exec", "-p", JAIL, str(self.repo / "do"), SAYS["./do"]], self.terminal(**more))
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 200, 0, 0))
+        raw, screen, nodded, end = b"", "", False, time.monotonic() + timeout
+        try:
+            while time.monotonic() < end:
+                if select.select([fd], [], [], 0.1)[0]:
+                    if not (got := os.read(fd, 65536)):                  # 退出了
+                        left, pid = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0
+                        return screen, left
+                    raw += got
+                    screen = re.sub(r"\x1b\[[0-9;?<>=]*[a-zA-Z]|\x1b\][^\x07]*\x07", "", raw.decode(errors="replace"))
+                    if not nodded and re.search(r"1\. ", screen):
+                        os.write(fd, b"1\r")
+                        nodded = True
+                if over(screen):
+                    return screen, None
+            pytest.fail(f"./do {timeout:.0f} 秒没走完：{screen[-1500:]}")
+        finally:
+            os.close(fd)
+            if pid:                                                      # 关了终端窗口
+                os.killpg(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+    # ───────────── 活 ─────────────
+
+    def scalar(self, sql: str, *args):
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, args).fetchone()
+            return row and next(iter(row.values()))
+
+    def seed(self) -> None:
+        """给后台一批没做过的活：过去某一天的几段屏幕、一条转好了的口述备忘、一条笔记、一个没判过的名字、一句还没看过的记住的事。程序都停着的时候叫。"""
+        self.n += 1
+        n, t = self.n, (datetime.now(timezone.utc) - timedelta(days=2 + self.n)).replace(hour=10, minute=0, second=0, microsecond=0)
+        ms = lambda minutes: int((t + timedelta(minutes=minutes)).timestamp() * 1000)                              # noqa: E731
+        name = f"青栎{'一二三四五六七八九十甲乙丙丁戊己庚辛壬癸'[n]}社"
+        frames = [{"source": "mac:screen", "kind": "screen.frame", "ext_id": f"monitor_3-{ms(m)}", "t_event_ms": ms(m), "tz_offset_min": 0, "payload": {
+            "app": app, "window": f"编的窗口{n}", "url": None, "text": f"{name}编的周报第 {n} 份，第 {m} 分钟", "text_source": "accessibility", "display": "monitor_3",
+            "trigger": "idle", "screenpipe_frame_id": n * 100 + m, "width": None, "height": None}} for m, app in ((0, "Notes"), (1, "Notes"), (20, "Safari"), (21, "Safari"))]
+        memo = {"source": "iphone:voice", "kind": "voice.memo", "ext_id": str(uuid.uuid4()), "t_event_ms": ms(5), "t_event_end_ms": ms(6), "tz_offset_min": 0,
+                "payload": {"duration_s": 60, "stop": "user"}}
+        self.inbox.upload([*frames, memo, {"source": "iphone:notes", "kind": "note", "ext_id": f"n{n}", "t_event_ms": ms(8), "payload": {"text": f"编的笔记{n}：{name}的表交了"}}])
+        run_all(self.pool, self.ctx, [p for p in REGISTRY if p.name == "voice_transcripts"])          # 录音不真转：看过这条备忘以后，直接写上转好的字
+        with self.pool.connection() as conn:
+            seq, src = conn.execute("SELECT seq, source_id FROM records WHERE kind = 'voice.memo' AND ext_id = %s", (memo["ext_id"],)).fetchone().values()
+            conn.execute("INSERT INTO voice_transcripts (record_seq, source_id, ext_id, t_event, audio_sha256, segments, text, model, audio_s, took_ms, transcribed_at)"
+                         " VALUES (%s, %s, %s, %s, 'x', %s, %s, 'm', 60, 1, now())",
+                         (seq, src, memo["ext_id"], t + timedelta(minutes=5), Jsonb([{"start": 1, "end": 5, "text": f"明天去{name}拿材料"}]), f"明天去{name}拿材料"))
+            touch(conn, ("search", "screen_summaries", "name_scan"), src, t)
+            for i in range(2):                                           # 屏幕描述里认出过两次：入口一起来就要判它
+                conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, entities, model, prompt, image_width, image_seqs, took_ms)"
+                             " VALUES ('mac:screen', %s, '{1}', %s, now(), %s, 'm', 'p', 1920, '{}', 0)", (f"编的-{n}-{i}", t - timedelta(days=100 + i), [name]))
+        with (self.repo / "docs/关于我.md").open("a") as f:
+            f.write(f"- 在{name}上班\n" if f.tell() else f"# 关于我\n\n## 工作\n\n- 在{name}上班\n")
+        (self.repo / "docs/检查清单.md").write_text(f"# 检查清单\n\n- {name}有没有新的消息\n")
+
+    def written(self) -> dict:
+        """常驻服务问了模型以后会写的东西：总账里几条（心跳自己的留底不算），描述、总结、扫过的行、判过的名字、出过的错。"""
+        return {t: self.scalar(f"SELECT count(*) FROM {q}") for t, q in {
+            "总账": "records WHERE kind NOT LIKE 'audit.%'", "描述": "screen_descriptions", "总结": "screen_summaries", "扫过的行": "name_lines WHERE names IS NOT NULL",
+            "出错": "projection_errors", "后台活的错": "projections WHERE state->>'error' IS NOT NULL", "备忘": "memo_screens"}.items()}
+
+    def login(self) -> None:
+        """登录：三个常驻服务都起来。入口最后起：判断名字的循环看到加载着的不是在用的那个，要过一分钟才再看，等投影器先把它叫起来。"""
+        n = len(self.basalt.asked)
+        self.start("api", "projector")
+        until("投影器问过一次", lambda: len(self.basalt.asked) > n)
+        self.start("secretary")
+
+    def phone(self) -> Client:
+        """配对好的一台手机（第一次叫的时候配）。"""
+        if not self.paired:
+            inv = cli.pair(self.pool, self.s, out=io.StringIO())
+            self.paired = Client.from_invite(json.dumps(inv, ensure_ascii=False), platform="ios")
+            self.paired.pair("编的 iPhone")
+            self.paired.hello()
+        return self.paired
+
+    def say(self, text: str = "今天下午去交表，明天早上九点提醒我带伞") -> dict:
+        """在 App 里说一句，等到这一轮的结尾。入口报错、断了的也算一种结尾（broke）。"""
+        try:
+            return follow(self.phone().send(str(uuid.uuid4()), str(uuid.uuid4()), text))["end"]
+        except (ApiError, httpx.HTTPError) as e:
+            return {"type": "broke", "detail": f"{type(e).__name__}：{e}"}
+
+    def seen(self, since: int) -> dict[str, set[str]]:
+        """从第 since 个请求起，哪几件活问过，各用了哪几个提示词。"""
+        out: dict[str, set[str]] = {}
+        for x in self.basalt.named[since:]:
+            if x.path == "/v1/chat/completions":
+                job, name = asked(json.loads(x.raw))
+                out.setdefault(job, set()).add(name)
+        return out
+
+    def wrong(self, active: str, since: int) -> list[tuple[str, str | None]]:
+        """从第 since 个请求起，写的不是 active 的（没写型号的也算：服务会拿它平常的那个答）。"""
+        other = [m for m in MODELS if m != active]
+        return [(x.path, x.model) for x in self.basalt.named[since:] if (x.raw and x.model != active) or any(m in x.path for m in other)]
+
+    def everything(self, active: str, since: int) -> dict[str, set[str]]:
+        """把每件活都做一遍，等到每件都问过；每一个请求写的都是 active。返回问过哪几个提示词。"""
+        self.phone()
+        with ThreadPoolExecutor() as pool:
+            jobs = {"发云端的一轮": pool.submit(self.say), "只在本机答的一轮": pool.submit(self.say, "这个别往外发：我最近在忙什么"), "心跳": pool.submit(self.helper, "secretary", "beat"),
+                    "local-helper ask": pool.submit(self.helper, "ask", "编的问题")}
+            if QWEN_CODE:
+                jobs |= {"./ask": pool.submit(self.run, "./ask", SAYS["./ask"]), "./do": pool.submit(self.do, lambda screen: DONE in self.seen(since))}
+            got = {k: f.result() for k, f in jobs.items()}
+        bad = {}
+        for k, x in got.items():
+            if isinstance(x, subprocess.CompletedProcess) and x.returncode or isinstance(x, tuple) and x[1] is not None or isinstance(x, dict) and x["type"] != "done":
+                bad[k] = f"{x.stdout[-300:]}{x.stderr[-600:]}" if isinstance(x, subprocess.CompletedProcess) else x
+        every, end = EVERY if QWEN_CODE else EVERY - {DONE, *SAYS}, time.monotonic() + (0 if bad else SLOW)
+        while (idle := every - set(self.seen(since))) and time.monotonic() < end:
+            time.sleep(0.05)
+        wrong, seen = self.wrong(active, since), self.seen(since)
+        assert (len(wrong), sorted(idle), seen.get("没认出来"), bad) == (0, [], None, {}), f"写着别的型号的请求 {len(wrong)} 个：{sorted(set(wrong), key=str)}"
+        return seen
+
+    def nothing(self, since: int, *, programs: bool) -> None:
+        """选的型号读不懂：每一处都试过、都没办成、都说了怎么办；模型服务一个请求都没收到，连看状态的都没有。programs：./ask、./do 和后台的也看。"""
+        end, r = self.say(), self.helper("ask", "编的问题")
+        did, said = {"App 里的一轮": end["type"], "local-helper ask": r.returncode}, {"App 里的一轮": json.dumps(end, ensure_ascii=False), "local-helper ask": r.stdout + r.stderr}
+        if QWEN_CODE and programs:
+            r = self.run("./ask", SAYS["./ask"])
+            said["./ask"], did["./ask"] = r.stdout + r.stderr, r.returncode
+            said["./do"], did["./do"] = self.do()
+        if programs:
+            said["投影器"] = until("投影器说做不了", lambda: self.scalar("SELECT state->>'error' FROM projections WHERE name = 'screen_descriptions'"))
+        asked_ = [(x.path, x.model) for x in self.basalt.named[since:]]
+        assert asked_ == [], f"发了 {len(asked_)} 个请求；{did}"
+        assert not [k for k, x in did.items() if x in ("done", "broke", 0)] and not [k for k, x in said.items() if "local-helper model use" not in x], (did, said)
+        assert self.ps["secretary"].poll() is None                      # 说一声就好，不许整个退出
+        r = self.helper("model")                                        # 用来看、用来换的命令自己：说得出怎么了；看有哪几个型号可以，不提哪一个
+        assert "local-helper model use" in r.stdout + r.stderr and not [x for x in self.basalt.named[since:] if x.raw or x.path != "/v1/models"]
+
+
+QWEN_CODE = shutil.which("qwen") is not None
+QWEN_ONLY = pytest.mark.skipif(not QWEN_CODE, reason="没装 Qwen Code")
+
+
+def test_no_model_is_named_in_the_program():
+    """型号只写在 .env 里（.env.example 给的是开头用的那一个）和选的那个文件里：代码、脚本、设置、常驻任务里一个都不写。升级脚本 022 改的是以前存下的字，不发请求。"""
+    names = re.compile("|".join(map(re.escape, MODELS)))
+    files = [f for d in ("ask", "do", "qwen-mcp.json", ".qwen", "errand", "launchd", "local_helper", "collectors", "scripts")
+             for f in ([ROOT / d] if (ROOT / d).is_file() else (ROOT / d).rglob("*")) if f.is_file() and "__pycache__" not in f.parts and f.name != "022_model_name.sql"]
+    assert len(files) > 100 and [f"{f.relative_to(ROOT)}：{m[0]}" for f in files for m in [names.search(f.read_text(errors="replace"))] if m] == []
+    assert names.findall((ROOT / ".env.example").read_text()) == [MISTRAL]
+
+
+@pytest.fixture(scope="module")
+def world():
+    with tempfile.TemporaryDirectory(prefix="lh") as tmp:                  # 名字要短：套接字的路径最长 104 个字节
+        w = World(Path(tmp).resolve())
+        yield w
+        w.kill()
+        w.pool.close()
+
+
+@pytest.fixture()
+def w(world):
+    """一项一项接着用同一台：程序停着、没有选过型号、模型服务好好的（加载着 Qwen，平常也用它），后台有一批没做的活。"""
+    world.kill()
+    world.choice.unlink(missing_ok=True)
+    world.basalt.refuse, world.basalt.missing, world.basalt.loaded, world.basalt.named = None, (), QWEN, []
+    world.basalt.answering.set()
+    world.seed()
+    yield world
+    world.basalt.answering.set()
+
+
+OLD = {"单独定过几件活": {"default": MISTRAL, "jobs": {j: QWEN for j in ("answer", "errand", "judge", "check", "memory", "remind", "privacy", "describe", "summary", "scan")}},
+       "平常用的是另一个": {"default": QWEN, "jobs": {}}, "一件都没定过": {"default": None, "jobs": {}}}
+BROKEN = {"空的": "", "写到一半": '{"model": "mist', "不是 JSON": "mistral-5-nano\n", "空对象": "{}", "是列表": f'["{MISTRAL}"]', "型号不是字": '{"model": 5}', "型号是空的": '{"model": ""}',
+          "是 null": '{"model": null}', "多了一样": json.dumps({"model": MISTRAL, "jobs": {"describe": QWEN}}), **{k: json.dumps(x) for k, x in OLD.items()}}
+
+
+def test_first_start_and_a_restart(w, capsys):
+    """第一次装上：没有选过，用 .env 里的那个。做到一半断电、再登录：还是它。服务加载着别的、平常用别的，都不跟着。"""
+    w.login()
+    seen = w.everything(MISTRAL, 0)
+    with capsys.disabled():
+        print("\n每件活问过的提示词：\n" + "\n".join(f"  {job}：{'、'.join(sorted(names))}" for job, names in sorted(seen.items())))
+    w.kill()
+    w.seed()
+    w.basalt.loaded, since = QWEN, len(w.basalt.named)
+    w.basalt.answering.clear()
+    w.start()
+    until("正在问的时候", lambda: w.basalt.running)
+    w.kill()                                                              # 问到一半断的
+    w.basalt.answering.set()
+    w.login()
+    w.everything(MISTRAL, since)
+
+
+def test_the_choice_is_deleted(w):
+    """选过以后文件没了（清掉设置，回到开头）：正在跑的、重启以后，都用 .env 里的那个。"""
+    w.use(MISTRAL)
+    assert json.loads(w.choice.read_text()) == {"model": MISTRAL}
+    w.start()
+    assert w.say()["type"] == "done"
+    w.choice.unlink()
+    since = len(w.basalt.named)
+    assert w.say()["type"] == "done"
+    w.kill()
+    w.login()
+    w.everything(MISTRAL, since)
+
+
+@pytest.mark.parametrize("how", ["单独定过几件活", "写到一半"])
+def test_a_choice_that_cannot_be_read_at_start(w, how):
+    """留着以前的文件、断电时写了一半，再登录：一个请求都不发，每一处都说怎么弄好。照它说的重新选，不用重启就接着做。"""
+    w.choice.write_text(BROKEN[how])
+    since = len(w.basalt.named)
+    w.start()
+    w.nothing(since, programs=True)
+    w.use(MISTRAL)
+    since = len(w.basalt.named)
+    assert w.say()["type"] == "done"
+    until("投影器接着做", lambda: "看图描述" in w.seen(since), SLOW)
+    assert w.wrong(MISTRAL, 0) == []
+
+
+def test_a_choice_that_breaks_while_running(w):
+    """跑着的时候文件变得读不懂，不管怎么个不懂法：从那一刻起一个请求都不发，不拿以前读到的接着用。"""
+    w.use(MISTRAL)
+    w.start("api", "secretary")
+    assert w.say()["type"] == "done"
+    until("手上的都做完", lambda: not w.basalt.running and not w.basalt.queued)
+    for how, text in BROKEN.items():
+        w.choice.write_text(text)
+        since = len(w.basalt.named)
+        try:
+            w.nothing(since, programs=False)
+        except AssertionError as e:
+            raise AssertionError(f"{how}：{e}") from None
+    assert w.wrong(MISTRAL, 0) == []
+
+
+def test_switching_by_command_and_back(w):
+    """只有这条命令会换。跑着的不用重启：命令一回来，新发的请求全是新的那个，正在答的那一轮剩下的几步也是；换回来也一样。没有的型号不收，什么都不变。"""
+    w.use(MISTRAL)
+    since = len(w.basalt.named)
+    w.basalt.answering.clear()
+    w.start()
+    w.phone()
+    for new in (QWEN, MISTRAL):
+        with ThreadPoolExecutor() as pool:
+            turn = pool.submit(w.say)                                     # 一轮的头一步在服务那边等着的时候换
+            try:
+                until("一轮问出去了", lambda: "对话" in w.seen(since))
+                r = w.run(".venv/bin/python", "-m", "local_helper.cli", "model", "use", "编的没有的型号")
+                assert r.returncode != 0 and w.wrong(MISTRAL if new == QWEN else QWEN, since) == []
+                w.use(new)
+                since = len(w.basalt.named)
+            finally:
+                w.basalt.answering.set()
+            assert turn.result()["type"] == "done"
+        w.everything(new, since)
+        w.kill()
+        w.seed()
+        w.basalt.answering.clear()
+        since = len(w.basalt.named)
+        w.start()
+    w.basalt.answering.set()
+    until("重启以后还是它", lambda: "看图描述" in w.seen(since))
+    assert w.wrong(MISTRAL, since) == []
+
+
+def test_the_server_refuses_or_goes_away(w):
+    """服务不收、没有我们的型号、关了，再回来：都不换成别的型号，好了自己接着做。以前给 Qwen Code 写过的设置（写着 Qwen）留在那儿，也不拿来用。"""
+    stale = w.repo / "data/qwen-code.json"
+    w.start("api", "secretary")
+    w.phone()
+    for how in ("回 503", "回 429", "回 404", "没有我们的型号", "关了"):
+        stale.write_text(json.dumps({"model": {"name": QWEN}, "modelProviders": {"openai": [{"id": QWEN, "name": QWEN, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
+        old = w.basalt
+        if how == "关了":
+            old.shutdown()
+            old.server_close()
+        elif how == "没有我们的型号":
+            old.missing = (MISTRAL,)
+        else:
+            old.refuse = int(how.split()[1])
+        assert w.say()["type"] == "error", how
+        if QWEN_CODE:
+            r = w.run("./ask", SAYS["./ask"])
+            assert r.returncode != 0 and w.do()[1] not in (0, None), (how, r.stdout, r.stderr)
+        if how == "关了":
+            w.start("projector")                                          # 服务关着的时候起来的，等它回来也自己接着做
+            until("投影器说连不上", lambda: w.scalar("SELECT state->>'error' FROM projections WHERE name = 'screen_descriptions'"))
+            w.basalt = Basalt(answer, loaded=QWEN, port=old.server_address[1])
+            w.basalt.named = old.named
+        old.refuse, old.missing = None, ()
+        assert w.say()["type"] == "done", how
+        assert w.wrong(MISTRAL, 0) == [], how
+    w.everything(MISTRAL, 0)
+
+
+@QWEN_ONLY
+def test_leftovers_in_the_terminal(w):
+    """终端里留着以前设的变量，接着上一次用 Qwen 说的对话，命令后面写上 Qwen，在这两个文件夹里直接起 qwen：都只会用在用的那个，或者不起。"""
+    w.start("api", "secretary")
+    since, old = len(w.basalt.named), {k: QWEN for k in ("LOCAL_HELPER_VISION_MODEL", "ERRAND_MODEL", "OPENAI_MODEL", "QWEN_MODEL", "QWEN_CODE_MODEL")}
+    wrong = {}
+
+    def then(what: str, r) -> None:
+        nonlocal since
+        if (n := len(w.wrong(MISTRAL, since))) or not w.basalt.named[since:]:
+            wrong[what] = f"{n} 个请求写的是别的型号" if n else f"什么都没问，考不出来：{r}"
+        since = len(w.basalt.named)
+    then("./ask，环境里写着 Qwen", w.run("./ask", SAYS["./ask"], **old))
+    then("./do，环境里写着 Qwen", w.do(lambda screen: DONE in w.seen(since), **old))
+    then("qwen，在项目里", w.run("qwen", "-p", SAYS["./ask"]))
+    then("qwen，在 errand 里", w.run("qwen", "-p", SAYS["./ask"], cwd=w.repo / "errand"))
+    then("qwen，在项目里，环境里写着 Qwen", w.run("qwen", "-p", SAYS["./ask"], **old))
+    before = w.tmp / "before.json"
+    before.write_text(json.dumps({"$version": 4, "env": {"SOME_KEY": "x"}, "model": {"name": QWEN}, "modelProviders": {"openai": [
+        {"id": QWEN, "name": QWEN, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
+    w.run("qwen", "-m", QWEN, "-p", SAYS["./ask"], QWEN_CODE_SYSTEM_SETTINGS_PATH=str(before))            # 以前的一次对话，那时用的是 Qwen
+    assert w.wrong(MISTRAL, since)
+    since = len(w.basalt.named)
+    then("./ask --continue，接着用 Qwen 说的那次", w.run("./ask", "--continue", SAYS["./ask"]))
+    w.run("./ask", "-m", QWEN, SAYS["./ask"])
+    if w.wrong(MISTRAL, since):
+        wrong["./ask -m Qwen"] = "问了"
+    assert wrong == {}
+
+
+def test_a_server_that_only_holds(w):
+    """顶在服务位置上、只收不答的那一个（python tests/basalt.py 端口）：三个常驻服务照常起、照常问，一样都没写出来，也没有人听说模型断了。
+    先停服务、再停它，换上真的，活都还在。"""
+    port, said = w.basalt.server_address[1], w.tmp / "held.txt"
+    w.basalt.shutdown()
+    w.basalt.server_close()
+    before = w.written()
+    with said.open("w") as out:
+        p = subprocess.Popen([sys.executable, str(ROOT / "tests/basalt.py"), str(port)], stdout=out, stderr=out)
+        try:
+            until("它起来", lambda: "收着" in said.read_text())
+            w.start()
+            until("投影器、入口都问过", lambda: said.read_text().count(MISTRAL) >= 3, SLOW)
+            assert w.written() == before
+            w.kill()
+            assert w.written() == before
+        finally:
+            p.send_signal(signal.SIGINT)
+            p.wait(10)
+    heard = said.read_text().splitlines()                                 # 头一行说在哪儿，末一行数数；中间只有几点、什么路径、哪个型号
+    assert all(re.fullmatch(rf"\d\d:\d\d:\d\d  (/v1/chat/completions|/tokenize)  {MISTRAL}", x) for x in heard[1:-1]) and heard[-1].startswith("一共收了"), heard
+    w.basalt = Basalt(answer, loaded=QWEN, port=port)
+    w.login()
+    w.everything(MISTRAL, 0)
