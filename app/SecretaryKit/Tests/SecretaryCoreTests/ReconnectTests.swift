@@ -99,6 +99,21 @@ struct ReconnectTests {
         #expect(m.send("那周六呢", in: c))
     }
 
+    // MARK: 一直连着
+
+    /// 同步一直没断过（Mac 版开着就不关）：隔一阵也再说一次 hello，新换的网关钥匙从那里来，不然旧的删了就只能重新配对。
+    @Test func aLoopThatNeverBreaksStillSaysHello() async throws {
+        let client = HeldClient(), m = paired(client)
+        client.hello.withLock { $0 = .success(.ok) }
+        await client.helloGate.open()
+        await client.longPoll.open()
+        m.helloEvery = .milliseconds(1)
+        m.setActive(true)
+        await eventually { client.hellos.withLock { $0 } >= 3 }
+        #expect(client.hellos.withLock { $0 } >= 3)
+        m.setActive(false)
+    }
+
     // MARK: 停下以后才到的
 
     /// 停下同步以后，在路上的 hello 才出错：不把状态写成断线。

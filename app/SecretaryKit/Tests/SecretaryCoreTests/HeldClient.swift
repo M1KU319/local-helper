@@ -60,6 +60,8 @@ final class HeldClient: SecretaryClient {
     /// hello 停在这里，放行以后回 `hello` 里的（没给就是连不上）。
     let helloGate = Gate()
     let hello = Mutex<Result<Hello, any Error>>(.failure(SecretaryError.macUnreachable))
+    /// 说过几次 hello。
+    let hellos = Mutex(0)
     /// 登记推送令牌停在这里；`pushErrors` 里有的先一个个报错，之后都收下。收到的都记着。
     let pushGate = Gate()
     let pushErrors = Mutex<[any Error]>([])
@@ -151,6 +153,7 @@ final class HeldClient: SecretaryClient {
     func pair(_ invite: PairInvite, as device: DeviceInfo) async throws -> Pairing { .made }
     func localInvite() async throws -> String { fatalError() }
     func hello(_ device: DeviceInfo) async throws -> Hello {
+        hellos.withLock { $0 += 1 }
         await helloGate.pass()
         return try hello.withLock { $0 }.get()
     }
