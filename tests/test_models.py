@@ -179,7 +179,7 @@ def texts(x) -> list[str]:
 def test_settings_for_qwen_code():
     """./ask、./do：多长的上下文、几档思考照服务说的，它自己知道到哪儿该压缩。排队、换型号要等好几分钟：它不能当断了。
     它数汉字数少了，照平常留 3.2 万给回答，4 万多 token 的提示就超过 6.5 万的上下文、被拒：回答最多占四分之一。
-    能另选型号的每一样都写着（空的是没有），不然照用户自己那份 ~/.qwen/settings.json 里的。"""
+    能另选型号的每一样都写着（空的是没有），不然照用户自己那份 ~/.qwen/settings.json 里的。使用统计也在这里关：两个都不发。"""
     d = qwen_code(Model(MISTRAL, 65_536, True, ("low", "high", "max"), "high", "loaded"), "http://x/v1", None)
     (p,) = d["modelProviders"]["openai"]
     assert (d["model"]["name"], p["id"], p["baseUrl"], p["generationConfig"]["contextWindowSize"]) == (MISTRAL, MISTRAL, "http://x/v1", 65_536)
@@ -188,7 +188,7 @@ def test_settings_for_qwen_code():
     assert p["capabilities"]["reasoning"] | {"efforts": ["low", "high", "max"], "defaultEffort": "high", "canDisable": False} == p["capabilities"]["reasoning"]
     assert {d[k] for k in ("fastModel", "compactionModel", "imageModel", "videoModel", "voiceModel", "advisorModel", "modelFallbacks")} == {""}
     assert d["visionModel"] == d["batch"]["model"] == MISTRAL and d["agents"] == {"builtin": {"exploreModel": "inherit"}, "allowedGrades": []}
-    assert d["tools"]["webSearch"]["enabled"] is False and not any("qwen4" in x for x in texts(d))
+    assert d["privacy"] == {"usageStatisticsEnabled": False} and d["tools"]["webSearch"]["enabled"] is False and not any("qwen4" in x for x in texts(d))
     big = qwen_code(Model(QWEN, 524_288, True, ("none", "low", "high", "xhigh"), "high", "loaded"), "http://x/v1", "k")
     (q,) = big["modelProviders"]["openai"]
     assert "QWEN_CODE_MAX_OUTPUT_TOKENS" not in big["env"]

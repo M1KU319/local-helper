@@ -101,7 +101,8 @@ def model(args: argparse.Namespace, v: Vision) -> int:
     try:
         if args.do == "settings":
             m = v.spec
-            models.put(args.file, models.qwen_code(m, v.url, args.key))
+            d = models.qwen_code(m, v.url, args.key)
+            models.put(args.file, models.for_ask(d, json.loads(args.ask.read_text("utf-8"))["mcpServers"]) if args.ask else d)
             print(m.name)
             return 0
         have = v.models()
@@ -178,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("name", help="服务上的型号")
     q = ms.add_parser("settings", help="写一份给 Qwen Code 的设置，打出型号（./ask、./do 用）")
     q.add_argument("file", type=Path)
+    q.add_argument("--ask", type=Path, metavar="qwen-mcp.json", help="./ask 的：带着哪些工具服务，另写上只有查资料的不用问")
     p = sub.add_parser("embed-check")
     p.add_argument("--samples", type=int, default=64, help="测速度用多少段文字")
     p = sub.add_parser("revoke")

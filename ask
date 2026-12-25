@@ -2,6 +2,8 @@
 # 问秘书：在项目目录里启动 Qwen Code，只带 local-helper 的工具（从 qwen-mcp.json 直接给，不用先在 Qwen Code 里批准；这份配置不叫 .mcp.json，Claude Code 就不会自动带上这些读个人数据的工具）。
 # ./ask 问题   问一次就退出；./ask   进交互。见 docs/秘书.md
 for a; do case $a in -m*|--model*|--fallback-model*|--advisor*|--openai-*|--auth-type*) echo "./ask 不收 ${a}：换型号用 local-helper model use 型号" >&2; exit 2;; esac; done
+# 这里连的都是本机：终端里开着代理也不走代理，不然你问的、查到的记录就交给代理程序了（./do 也是这样）
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; export NO_PROXY='*' no_proxy='*'
 d=$(cd "$(dirname "$0")" && pwd); export QWEN_CODE_SYSTEM_SETTINGS_PATH="$d/data/qwen-code.json"      # 用哪个型号、它多长的上下文：local-helper model 说了算
-m=$(cd "$d" && .venv/bin/python -m local_helper.cli model settings "$QWEN_CODE_SYSTEM_SETTINGS_PATH") || exit
+m=$(cd "$d" && .venv/bin/python -m local_helper.cli model settings --ask qwen-mcp.json "$QWEN_CODE_SYSTEM_SETTINGS_PATH") || exit
 cd "$(dirname "$0")" && exec qwen --mcp-config qwen-mcp.json --allowed-mcp-server-names local-helper -m "$m" "$@"
