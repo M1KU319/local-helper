@@ -133,7 +133,7 @@ def check_same(ans: dict, n: int) -> set[int]:
 def drop_cancelled(app, found: list[dict], gone: list[dict], text: str, since: int) -> tuple[list[dict], dict | None, list[dict]]:
     """新找出的跟进里，和你取消了的同一件事的去掉。gone 里此刻不能发的，他的话（text）、新找出的提到了才给看（consent.offer）。
     返回（留下的，留底，给看过的那几条取消了的）；没找出、没有可看的：不问，留底是 None。"""
-    vision = app.ctx.vision.on("remind", background=True)
+    vision = app.ctx.vision
     if found and gone:
         with app.pool.connection() as conn:
             gone, _ = consent.offer(conn, gone, "\n".join([text, *(it["what"] for it in found)]), since)
@@ -192,7 +192,7 @@ def listed(have: list[dict], zone) -> str:
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
     """一轮答完后（入口那一轮的后台线程里）：找以后该跟进的事，建成 inferred 的提醒。不发消息、不推送。
     这个对话（或这一轮你发的那句）这时已经被彻底删了：不写，抛 gateway.Erased；别的记录删了：Stale，调用方重来。"""
-    vision, t0, zone = app.ctx.vision.on("remind", background=True), time.monotonic(), when.zone(tz)
+    vision, t0, zone = app.ctx.vision, time.monotonic(), when.zone(tz)
     now = _local(t_ms, zone)
     rec = {"conversation": conversation, "turn": turn, "found": None, "same": None, "made": [],
            "model": vision.model, "prompt": INFER_VERSION, "usage": None, "took_ms": None, "error": None}
@@ -221,7 +221,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             buckets="、".join(when.BUCKETS), habits=memory.block(mh))}],
             1024, schema=INFER_SCHEMA_H if mh else INFER_SCHEMA, think=THINK)
         app.model_ok()
-        rec["found"] = check_found(ans, ("habit",) if mh else ())
+        rec["model"], rec["found"] = rec["usage"]["model"], check_found(ans, ("habit",) if mh else ())
         left, rec["same"], shown = drop_cancelled(app, rec["found"], gone, text, since)
         return left
     try:
@@ -243,7 +243,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         p = {"reminder_id": rid, "conversation_id": conversation, "text": it["what"],
              "due_ms": int(w.due.timestamp() * 1000), "tz": tz, "status": "active", "fired_ms": None, "turn": turn,
              "created_ms": t, "origin": "inferred", "when": it["when"], "how": w.how, "repeat": None,
-             "model": vision.model, "prompt": rec["prompt"], "seen": seen}
+             "model": rec["model"], "prompt": rec["prompt"], "seen": seen}
         recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
             p, message_id=message_id, said_ms=t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]
         if w.due <= (real := app.now()):             # 手机断网攒着的话，几个小时后才看到：下次心跳就来问
@@ -284,8 +284,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
     问模型的那一会儿里你改了它（换了内容、改了时间、取消了）、有记录被彻底删了：什么都不写，下一次心跳照新的来。
     window：允许说的时段（几点到几点；window_habit：是这条习惯定的）。到点以后第一次心跳不在这个时段里、这时在：消息是等到时段
     开始才发的，另写一条决定记录。"""
-    vision, t0 = app.ctx.vision.on("remind", background=True), time.monotonic()
-    vision.turn()
+    vision, t0 = app.ctx.vision, time.monotonic()
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         h = ledger.head(conn, REMINDER, rid)
@@ -328,7 +327,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
             what=p["text"], now=day_time(now.astimezone(zone)), later="\n".join(lines) or "（没有）",
             habits=memory.block(hs))}], 1024, schema=FOLLOWUP_SCHEMA_H if hs else FOLLOWUP_SCHEMA, think=THINK)
         app.model_ok()
-        out = check_due(ans)
+        rec["model"], out = rec["usage"]["model"], check_due(ans)
         habit = memory.pick(ans.get("habit"), memory.offered(hs))
     except Exception as e:
         rec.update(error=error_text(e), took_ms=round((time.monotonic() - t0) * 1000))
@@ -348,7 +347,7 @@ def handle(app, rid: str, now: datetime, *, window: tuple[int, int], window_habi
             elif out["done"]:
                 rec["decision"] = "done"
                 app.write([ledger.record(REMINDER, rid, {**p, "status": "done", "done_by": "followup"}, t),
-                           decisions.follow(decisions.closed(p, read, vision.model, rec["prompt"], t), habit)],
+                           decisions.follow(decisions.closed(p, read, rec["model"], rec["prompt"], t), habit)],
                           since=since, conv=conv, reminder_id=rid)
             else:
                 rec["decision"] = "sent"

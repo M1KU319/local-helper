@@ -1,18 +1,17 @@
 """本地模型服务：局域网 Windows 上的 Basalt（OpenAI 格式），加载、换型号、排队都归它管。接口见 docs/模型接口.md。
 
-问它以前先说是哪件活：`vision.on("remind")` 给一个 Asker，型号这时定下（models.Choice），这件活做完以前不变，记进总账的就是真写了它的那个（.model）。
-不说哪件活就问不了。Asker：
+问的都是在用的那一个型号（models.Choice）：每个请求发以前现读，换了，下一个请求就用新的，常驻服务不用重启。读不出来是哪个（ModelChoiceUnreadable）：
+什么都不发，连状态也不看。跟着结果存的，是真问了的那个：usage 里的 "model"。
   · ask(content, schema=…)：出一个 JSON 对象。每次都带 JSON Schema：输出按它的语法约束，字段、次序、类型、可选值都只能照它写，
     所以拿到的回答不再查形状，只查意思。think 是想要多少思考（none、low、high……），写成这个型号最近的一档；关不掉思考的，给思考的另加（models.Model）。
   · stream(content, schema=…)：同一个请求，边写边出（只有秘书在本机答用，gateway.py）。读半截的 JSON 用 pydantic 自带的 from_json。
   · room(…)、tokens(…)：提示最多放得下多少、一段字占多少，写长提示的先看。
-  · ping()：极小的请求（1 个 token），让模型别因为空闲被卸载；没加载时它会先加载。
+  · ping()：极小的请求（1 个 token），让模型别因为空闲被卸载；没加载、加载着别的型号时，服务会先换上它。
   · 给 abort（abort.py）：点停止时马上断开。
+  · asking(vision, call)：后台为一件事问，没问成的分清是模型断了，还是这一件的事。
 排队、加载、换型号都是在等，不是没问成：请求一律边写边收，服务每隔一会儿来一行 keep-alive，来着就一直等，没有总时限；SILENCE 秒什么都没来才算断了。
-没问成的分几种，类的名字就是哪一种：ModelUnavailable 连不上、服务出错、服务的回答里缺了要用的（正在换程序、别的服务）；Silent 没有动静了；Rejected 不收这个请求，
-TooLong 太长；CutOff 断在半截；BadAnswer 别的不能用的回答。
-几件活用的型号不一样时，后台的活（background=True）不和他抢：它的型号加载着才发，不然等到别人 QUIET 秒没用了、上次换型号也过了这么久；还没轮到是 Later，不是断了。
-对话的型号由 projections/worker.py 换回来。全用一个型号时什么都不等。
+没问成的分几种，类的名字就是哪一种：ModelUnavailable 连不上、服务出错、服务的回答里缺了要用的（正在换程序、别的服务）；Silent 没有动静了；ModelChoiceUnreadable 不知道在用哪个；
+Rejected 不收这个请求，TooLong 太长；CutOff 断在半截；BadAnswer 别的不能用的回答。
 发出去的是原文、截图：直连，不看系统和环境变量里的代理（trust_env=False；httpx 默认连 127.0.0.1 也走代理）。
 """
 
@@ -21,7 +20,6 @@ from __future__ import annotations
 import json
 import time
 from contextlib import contextmanager
-from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 
@@ -31,21 +29,20 @@ from pydantic_core import from_json
 from .abort import Abort
 from .client import lines, storable
 from .config import Settings
-from .models import JOBS, LIVE, Choice, Model, Status
+from .models import THINK_TOKENS, Choice, Model, Status  # noqa: F401 —— THINK_TOKENS 从这里也引得到
 
 T = TypeVar("T")
 
 SILENCE = 60.0              # 这么多秒一行都没来：断了（keep-alive 最多隔 10 秒一行）
-QUIET = 1200.0              # 别人这么久没用了，后台才换成另一个型号；换来换去，两次也至少隔这么久
 
 
 class ModelError(Exception):
     """问模型没问成。话里不抄模型答的、服务回的原文：里面可能有屏幕上的字、真名，写进错误列、状态、日志，彻底删除（erase.py）清不到。
-    原文在 answer 上，只给 scripts/ 里的评测看（shown）。看状态、ping 的请求里没有他的内容，服务回的照写。asker：是谁问的（asking 拿它 ping）。"""
+    原文在 answer 上，只给 scripts/ 里的评测看（shown）。看状态、ping 的请求里没有他的内容，服务回的照写。"""
 
-    def __init__(self, what: str, answer: str | None = None, asker: Asker | None = None):
+    def __init__(self, what: str, answer: str | None = None):
         super().__init__(what)
-        self.answer, self.asker = answer, asker
+        self.answer = answer
 
     def shown(self) -> str:
         """连着原文头上的一段：只给评测打印，话都是编的。"""
@@ -60,8 +57,8 @@ class Silent(ModelUnavailable):
     """连上了，SILENCE 秒没有动静。"""
 
 
-class Later(ModelUnavailable):
-    """后台的活还没轮到：要换型号，刚才还有人在用。模型好着，过一会儿再来，不告诉他。"""
+class ModelChoiceUnreadable(ModelUnavailable):
+    """在用哪个型号读不出来：一个请求都没发。"""
 
 
 class BadAnswer(ModelError):
@@ -81,27 +78,32 @@ class TooLong(Rejected):
 
 
 class Vision:
-    """服务：看状态、有哪些型号。问它要先说是哪件活（on）。"""
-
     def __init__(self, url: str, model: str, *, key: str | None = None, choice: Path | None = None,
                  transport: httpx.BaseTransport | None = None):
         if not model:
             raise ValueError("配了 LOCAL_HELPER_VISION_URL 就要配 LOCAL_HELPER_VISION_MODEL")
         self.url = url.rstrip("/")                 # OpenAI 格式的根，…/v1
         self.choice = Choice(choice, model)
-        self.ours = (0.0, 0.0)                     # 这个进程里后台的活上一次用它，从几点到几点（本机的钟）
-        self.his = 0.0                             # 这个进程里他等着的活上一次用它（本机的钟）
-        self.seen: str | None = None               # 上一次看到加载着哪个
-        self.used = 0.0                            # 别的程序上一次用它、上一次换型号的时刻（服务的钟）
         headers = {"Connection": "close", **({"Authorization": f"Bearer {key}"} if key else {})}   # 每个请求新连接：abort.py
-        self.http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False)
+        self._http = httpx.Client(headers=headers, transport=transport, timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False)
 
-    def on(self, job: str, *, background: bool = False) -> Asker:
-        """做这件活（models.JOBS）的模型。background：他没在等，不和他抢（见文件开头）。"""
-        return Asker(self, job, background)
+    def active(self) -> str:
+        """在用的型号。要问它的都先过这里。"""
+        try:
+            return self.choice.read()
+        except (OSError, ValueError) as e:
+            raise ModelChoiceUnreadable(f"不知道在用哪个本地模型，什么都没问：{self.choice.path} 读不出来（{e}）。用 local-helper model use 型号 重新定") from e
+
+    @property
+    def model(self) -> str | None:
+        """在用的型号，写进留底用；读不出来是 None。"""
+        try:
+            return self.active()
+        except ModelChoiceUnreadable:
+            return None
 
     @contextmanager
-    def reached(self) -> Iterator[None]:
+    def _reached(self) -> Iterator[None]:
         """这里面发请求：没连上的、断了的写成 ModelUnavailable，等不到动静的写成 Silent。"""
         try:
             yield
@@ -110,22 +112,10 @@ class Vision:
         except httpx.HTTPError as e:
             raise ModelUnavailable(f"连不上模型 {self.url}：{type(e).__name__} {e}") from e
 
-    @contextmanager
-    def sending(self, own: bool) -> Iterator[None]:
-        """这里面发一个请求。own：是这里后台的活发的，不算别人在用（quiet）。"""
-        t0 = time.time()
-        try:
-            yield
-        finally:
-            if own:
-                self.ours = t0, time.time()
-            else:
-                self.his = time.time()
-
     def _json(self, method: str, url: str, read: Callable[[Any], T], **kw) -> T:
         """不碰模型的几个请求：看状态、型号，数 token。read 读回答；里面缺了要用的、不是该有的样子，是服务这会儿用不了，和连不上一样。"""
-        with self.reached():
-            r = self.http.request(method, url, **kw)
+        with self._reached():
+            r = self._http.request(method, url, **kw)
         if r.status_code != 200:
             raise ModelUnavailable(f"{url} 返回 {r.status_code}", r.text)
         try:
@@ -135,130 +125,77 @@ class Vision:
         except (ValueError, TypeError, AttributeError) as e:
             raise ModelUnavailable(f"模型服务这会儿用不了：{url} 的回答不是该有的样子", r.text) from e
 
-    def status(self) -> Status:
-        st = self._json("GET", f"{self.url}/status", Status.read)
-        since, until = (t + st.now - time.time() for t in self.ours)
-        if st.loaded and st.model != self.seen:
-            self.seen, self.used = st.model, st.now
-        elif st.busy:
-            self.used = st.now
-        elif not since - 2 <= st.last <= until + 2:                 # 上一个请求不是这里后台的活发的
-            self.used = max(self.used, st.last)
-        return st
-
     def models(self) -> dict[str, Model]:
-        """服务上有的型号，照它说的。"""
+        """服务上有的型号，照它说的。只有这一个不用先知道在用哪个：读不出来的时候，要靠它换。"""
         return self._json("GET", f"{self.url}/models", lambda d: {m.name: m for m in map(Model.read, d["data"])})
 
-    def tokens(self, model: str, text: str) -> int:
-        return self._json("POST", f"{self.url.removesuffix('/v1')}/tokenize", lambda d: len(d["tokens"]), json={"model": model, "content": text})
-
-    def theirs(self, st: Status) -> bool:
-        """加载着的是他正等着的那几样（LIVE）在用的型号。"""
-        return st.model in {self.choice.of(j) for j in LIVE}
-
-    def quiet(self, st: Status) -> float:
-        """别人几秒没用了、多久没换型号了。这个进程里后台的活自己用的不算。"""
-        return 0.0 if st.busy or st.moving else min(st.now - self.used, time.time() - self.his)
-
-
-class Asker:
-    """做一件活的模型。型号在建的时候定下。"""
-
-    def __init__(self, server: Vision, job: str, background: bool = False):
-        self.server, self.job, self.background = server, job, background
-        self.model = server.choice.of(job)
-        self.aside = background and any(server.choice.of(j) != self.model for j in JOBS)      # 要让着：别的活有用别的型号的
-
-    @contextmanager
-    def _mine(self) -> Iterator[None]:
-        """这里面出的错都记上是它问的（asking 拿它 ping）。"""
-        try:
-            with self.server.reached():
-                yield
-        except ModelError as e:
-            e.asker = self
-            raise
-
-    @cached_property
+    @property
     def spec(self) -> Model:
-        """这个型号能做什么。"""
-        with self._mine():
-            if self.model not in (have := self.server.models()):
-                raise ModelUnavailable(f"服务上没有 {self.model}（有的是 {'、'.join(have)}）：用 local-helper model use 换一个")
-            return have[self.model]
+        """在用的型号能做什么。"""
+        name = self.active()
+        if name not in (have := self.models()):
+            raise ModelUnavailable(f"服务上没有 {name}（有的是 {'、'.join(have)}）：用 local-helper model use 换一个")
+        return have[name]
 
     def status(self) -> Status:
-        with self._mine():
-            return self.server.status()
+        self.active()
+        return self._json("GET", f"{self.url}/status", Status.read)
 
     def ready(self, st: Status) -> bool:
-        """加载着的是不是它的型号。"""
+        """加载着的是不是在用的型号。"""
         return st.loaded and st.model == self.model
-
-    def may(self, st: Status) -> bool:
-        """现在能不能发。要让着的（aside）：它的型号加载着，或者别人 QUIET 秒没用了。"""
-        return not self.aside or self.ready(st) or self.server.quiet(st) >= QUIET
-
-    def turn(self) -> None:
-        """还没轮到（may）：Later。要问好几步的活，动手以前先看一眼，免得做了一半停下。"""
-        if self.aside and not self.may(self.status()):
-            raise Later(f"还没轮到：加载着的不是 {self.model}，刚才还有人在用")
 
     def room(self, max_tokens: int, think: str = "none") -> int:
         """提示最多放多少 token：上下文减去回答、思考。"""
         return self.spec.room(max_tokens, think)
 
     def tokens(self, text: str) -> int:
-        """这个型号把这段字切成多少 token。"""
-        with self._mine():
-            return self.server.tokens(self.model, text)
+        """在用的型号把这段字切成多少 token。"""
+        return self._json("POST", f"{self.url.removesuffix('/v1')}/tokenize", lambda d: len(d["tokens"]), json={"model": self.active(), "content": text})
 
     def ping(self) -> None:
         """极小的请求，写法和 ask 的一样（只要一个 token）。两处用它：隔一阵发一个，模型就不会因为空闲被卸载（秘书网关要它随时能答）；
         一个请求被拒、报错了，拿它分是那个请求的事，还是服务的事（换了参数，什么都不收）。没答成：ModelUnavailable。"""
         try:
-            for _ in self._pieces([{"type": "text", "text": "1"}], 1, {}, None, schema(answer=STRING), "none", own=True):
+            for _ in self._pieces(self.spec, [{"type": "text", "text": "1"}], 1, {}, None, schema(answer=STRING), "none"):
                 pass
         except CutOff:
             pass
         except Rejected as e:
-            raise ModelUnavailable(f"极小的请求也没问成：{e}", e.answer, self) from e
+            raise ModelUnavailable(f"极小的请求也没问成：{e}", e.answer) from e
 
     def ask(self, content: list[dict], max_tokens: int = 1024, abort: Abort | None = None, *, schema: dict,
-            think: str = "none") -> tuple[dict, dict | None, float]:
-        """返回（回答的 JSON 对象，模型报的 token 数，用了几秒）。max_tokens 是给回答的，思考的另加。"""
-        t0, usage = time.monotonic(), {}
-        text = "".join(self._pieces(content, max_tokens + self.spec.thinking(think), usage, abort, schema, think))
-        return _parsed(text), usage or None, time.monotonic() - t0
+            think: str = "none") -> tuple[dict, dict, float]:
+        """返回（回答的 JSON 对象，用了多少 token、问的是哪个型号，用了几秒）。max_tokens 是给回答的，思考的另加。"""
+        t0, usage, m = time.monotonic(), {}, self.spec
+        text = "".join(self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think))
+        return _parsed(text), usage, time.monotonic() - t0
 
     def stream(self, content: list[dict], max_tokens: int, usage: dict, abort: Abort | None = None, *, schema: dict,
                think: str = "none") -> Iterator[dict]:
         """和 ask 一样问，边写边出：每来一块，吐一次写到这里的对象（最后那个字符串可以是半截；转义切在中间的，那一个字先不算）；
-        最后吐的是写完的，和 ask 返回的一样。模型报的 token 数写进 usage。中途断线、断在半截：照 ask 那样报错。"""
-        text = ""
-        for piece in self._pieces(content, max_tokens + self.spec.thinking(think), usage, abort, schema, think):
+        最后吐的是写完的，和 ask 返回的一样。用了多少 token、问的是哪个型号写进 usage。中途断线、断在半截：照 ask 那样报错。"""
+        text, m = "", self.spec
+        for piece in self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think):
             text += piece
             if text.strip():                         # 开头可以先来几个空白
                 yield _parsed(text, lambda x: from_json(x, allow_partial="trailing-strings"))
         yield _parsed(text)
 
-    def _pieces(self, content: list[dict], most: int, usage: dict, abort: Abort | None, schema: dict, think: str,
-                own: bool = False) -> Iterator[str]:
-        """发一个请求，写的字来一块吐一块。most：思考和回答一共最多多少 token。没写完的（断线、断在半截）最后报错。own 见 Vision.sending。"""
-        with self._mine():
-            self.turn()
-            effort = self.spec.effort(think)
-            with self.server.sending(own or self.background):
-                yield from self._sent({
-                    "model": self.model, "messages": [{"role": "user", "content": content}], "temperature": 0.2, "max_tokens": most,
-                    **({"reasoning_effort": effort} if effort else {}),
-                    "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}},
-                    "stream": True, "stream_options": {"include_usage": True}}, usage, abort)
+    def _pieces(self, m: Model, content: list[dict], most: int, usage: dict, abort: Abort | None, schema: dict, think: str) -> Iterator[str]:
+        """问 m 一次，写的字来一块吐一块。most：思考和回答一共最多多少 token。没写完的（断线、断在半截）最后报错。"""
+        effort = m.effort(think)
+        usage["model"] = m.name
+        with self._reached():
+            yield from self._sent({
+                "model": m.name, "messages": [{"role": "user", "content": content}], "temperature": 0.2, "max_tokens": most,
+                **({"reasoning_effort": effort} if effort else {}),
+                "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}},
+                "stream": True, "stream_options": {"include_usage": True}}, usage, abort)
 
     def _sent(self, body: dict, usage: dict, abort: Abort | None) -> Iterator[str]:
-        with self.server.http.stream("POST", f"{self.server.url}/chat/completions", json=body, timeout=httpx.Timeout(SILENCE, connect=5.0),
-                                     extensions={"trace": abort.trace()} if abort else None) as r:
+        with self._http.stream("POST", f"{self.url}/chat/completions", json=body, timeout=httpx.Timeout(SILENCE, connect=5.0),
+                               extensions={"trace": abort.trace()} if abort else None) as r:
             if r.status_code != 200:
                 raise _refused(r.status_code, r.read().decode(errors="replace"))
             end = None
@@ -274,14 +211,14 @@ class Asker:
                         end = next((c["finish_reason"] for c in chunk["choices"] if c.get("finish_reason")), end)
                         usage.update(chunk.get("usage") or {})
                 except (ValueError, KeyError, TypeError, AttributeError) as e:       # 断在一行中间，或者中间坏了一块：少了字，不能当写完的
-                    raise ModelUnavailable(f"模型 {self.server.url} 答到一半断了", line) from e
+                    raise ModelUnavailable(f"模型 {self.url} 答到一半断了", line) from e
                 if "error" in chunk:
                     said = json.dumps(chunk["error"], ensure_ascii=False)
                     raise _refused(400, said) if "invalid_request" in said else ModelUnavailable("模型答到一半报错", said)
                 if piece:
                     yield piece
             else:                                            # 流里不写总长：断了线看着和正常结束一样，只差最后这一行
-                raise ModelUnavailable(f"模型 {self.server.url} 答到一半断了")
+                raise ModelUnavailable(f"模型 {self.url} 答到一半断了")
         if end == "length":
             raise CutOff(f"写到 {body['max_tokens']} 个 token，回答断在半截")
 
@@ -307,21 +244,19 @@ def _parsed(text: str, read: Callable[[str], Any] = json.loads) -> dict:
     return storable(ans)
 
 
-def asking(call: Callable[[], T], tries: int = 1) -> T:
-    """后台为一件事问模型（call）。连不上、报错、不收：先发那个极小的请求（问它的那个 Asker 的 ping）。它也不成，是模型断了，或者换了参数什么都不收：
-    抛 ModelUnavailable，不算在这一件上。它成了，是这一件的事：抛 Rejected（报错的先当场再问，一共 tries 次）。还没轮到的（Later）照抛。"""
+def asking(vision: Vision, call: Callable[[], T], tries: int = 1) -> T:
+    """后台为一件事问模型（call）。连不上、报错、不收：先发那个极小的请求（ping）。它也不成，是模型断了，或者换了参数什么都不收：抛
+    ModelUnavailable，不算在这一件上。它成了，是这一件的事：抛 Rejected（报错的先当场再问，一共 tries 次）。"""
     for left in range(tries - 1, -1, -1):
         try:
             return call()
-        except Later:
-            raise
-        except Rejected as e:
-            e.asker.ping()
+        except Rejected:
+            vision.ping()
             raise
         except ModelUnavailable as e:
-            e.asker.ping()
+            vision.ping()
             if not left:
-                raise Rejected(str(e), e.answer, e.asker) from e
+                raise Rejected(str(e), e.answer) from e
 
 
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}

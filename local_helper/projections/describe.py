@@ -37,7 +37,7 @@ from psycopg_pool import ConnectionPool
 
 from .. import video
 from ..ingest import LEDGER_LOCK
-from ..vision import STRING, STRINGS, Asker, schema
+from ..vision import STRING, STRINGS, schema
 from . import Ctx, Projector, note_error, screen
 
 DESCRIPTION = "screen.description"
@@ -207,7 +207,7 @@ def fitted(new: list[list[str]], fits: Callable[[str], bool]) -> str:
     return whole
 
 
-def build(conn: Connection, ctx: Ctx, seg: dict, vision: Asker) -> Job:
+def build(conn: Connection, ctx: Ctx, seg: dict) -> Job:
     frames = [Frame(r["seq"], r["t_event"], _lines(screen._str(r["payload"].get("text"))),
                     (r["blob"], 0) if r["blob"] else (r["mp4"], r["offset_index"]) if r["mp4"] else None)
               for r in conn.execute(_FRAMES, (seg["frame_seqs"],)).fetchall()]
@@ -239,8 +239,8 @@ def build(conn: Connection, ctx: Ctx, seg: dict, vision: Asker) -> Job:
             date=f"{start:%Y-%m-%d}", start=f"{start:%H:%M:%S}", end=f"{end:%H:%M:%S}", n=len(frames),
             app=seg["app"] or "（无）", window=seg["window_name"] or "（无）", url=seg["url"] or "（无）",
             text=text or "（没有新出现的字）")
-    room = vision.room(MAX_TOKENS) - IMAGE_TOKENS * len(shown)
-    content.append({"type": "text", "text": prompt(fitted(new_lines, lambda text: vision.tokens(prompt(text)) <= room))})
+    room = ctx.vision.room(MAX_TOKENS) - IMAGE_TOKENS * len(shown)
+    content.append({"type": "text", "text": prompt(fitted(new_lines, lambda text: ctx.vision.tokens(prompt(text)) <= room))})
     return Job(content, [f.seq for f in shown], sum(f.new_chars for f in frames))
 
 

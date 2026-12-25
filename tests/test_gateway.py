@@ -31,6 +31,7 @@ from local_helper.vision import BadAnswer, ModelUnavailable, Vision, schema
 
 CLOUD_MODEL = "gemini-4-carbon"
 CLOUD_KEY = "test-key-not-real"
+USED = {"model": VISION_MODEL, "prompt_tokens": 100, "completion_tokens": 20}      # 每一次问本机模型，跟着记的
 
 DICTIONARY = """# 词典
 
@@ -243,7 +244,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert t["entities"] == local.prepare["entities"]
     assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive",
                                  "write", "first_token", "cloud", "total"}
-    assert t["models"] == {"local": VISION_MODEL, "private": VISION_MODEL, "cloud": CLOUD_MODEL}
+    assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and body["messages"][-1]["content"] in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
@@ -251,10 +252,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": gateway.PLAN_VERSION, "also": gateway.ALSO_VERSION, "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
-    assert t["usage"] == {"plan": {"prompt_tokens": 100, "completion_tokens": 20}, "also": {"prompt_tokens": 100, "completion_tokens": 20},
-                          "prepare": {"prompt_tokens": 100, "completion_tokens": 20},
-                          "scan": {"prompt_tokens": 100, "completion_tokens": 20},
-                          "sensitive": {"prompt_tokens": 100, "completion_tokens": 20},
+    assert t["usage"] == {"plan": USED, "also": USED, "prepare": USED, "scan": USED, "sensitive": USED,
                           "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
     assert t["scan"] == {"listed": [], "dropped": [], "replaced": [], "words": []}
 
@@ -829,7 +827,7 @@ def test_many_places_are_asked_in_parts(env, tmp_path):
     local.people = {"Will"}
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     text = "\n".join(["Will may call. " * 10] * 5)
-    [out], words, used = gateway.worded(env.ctx.vision.on("privacy"), p, [{"role": "user", "content": text}])
+    [out], words, used = gateway.worded(env.ctx.vision, p, [{"role": "user", "content": text}])
     assert out["content"] == text.replace("Will", "<姓名1>") and len(words) == 100 and len(used) == 3
     assert [len(re.findall("【", x.split("<<<")[1])) for x in local.others] == [40, 40, 20]
 
@@ -862,7 +860,7 @@ def test_names_that_are_also_words_are_judged_place_by_place(env, tmp_path):
     assert events[-1]["answer"] == "Will Harding 说 5 月。"
     t = env.r.get("/v1/gateway/turns", conversation="w1")["turns"][0]
     assert t["scan"]["words"] == [{"found": "Will", "is": "人名"}, {"found": "will", "is": "平常的词"}, {"found": "May", "is": "平常的词"}]
-    assert [(x["found"], x["code"]) for x in t["scan"]["replaced"]] == [("Will", "<人物1>")] and t["usage"]["scan"]["words"] == [{"prompt_tokens": 100, "completion_tokens": 20}] * 2
+    assert [(x["found"], x["code"]) for x in t["scan"]["replaced"]] == [("Will", "<人物1>")] and t["usage"]["scan"]["words"] == [USED] * 2
 
     n = len(local.others)
     local.prepare = {"materials": [], "question": "谢谢", "entities": []}
@@ -1186,7 +1184,7 @@ def test_a_broken_piece_from_the_local_model_is_not_skipped():
               b'data: {"choices": [{"index": 0, "delta": {"content": "\xe5\x8f\x91\\"}"}}]}\n\n', b"data: [DONE]\n\n"]
     v = Vision("http://x/v1", VISION_MODEL, transport=serving(lambda r: httpx.Response(200, content=b"".join(pieces))))
     with pytest.raises(ModelUnavailable, match="答到一半断了"):
-        list(v.on("answer").stream([{"type": "text", "text": "问"}], 64, {}, schema=schema(answer={"type": "string"})))
+        list(v.stream([{"type": "text", "text": "问"}], 64, {}, schema=schema(answer={"type": "string"})))
 
 
 def test_a_person_is_searched_under_every_name():
@@ -1225,7 +1223,7 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     assert "这一轮只在他自己的电脑上答" in local.others[0] and "张三：明天 10 点在盈科资本开会" in local.others[0]
     (v,) = versions(env, f"{done['conversation']}/1")
     assert (v["status"], v["cloud_called"], v["answered_by"], v["no_cloud"], v["models"]["cloud"]) == ("done", False, "local", True, None)
-    assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], {"prompt_tokens": 100, "completion_tokens": 20})
+    assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], USED)
     seq = env.scalar("SELECT max(seq) FROM records WHERE ext_id = 'f1'")
     assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": [], "read": {"f1": seq}}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)
@@ -1270,7 +1268,7 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
     # 200 以后才报错的
     env.ctx.vision = Vision("http://x/v1", VISION_MODEL, transport=serving(lambda r: httpx.Response(200, content=b'data: {"error": {"message": "out of memory"}}\n\n')))
     with pytest.raises(ModelUnavailable) as e:
-        list(env.ctx.vision.on("answer").stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
+        list(env.ctx.vision.stream([{"type": "text", "text": "问"}], 10, {}, schema=gateway.LOCAL_SCHEMA))
     assert str(e.value) == "模型答到一半报错" and "out of memory" in e.value.answer       # 原文不进话里
 
 

@@ -29,7 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, sensitive  # noqa: E402
-from local_helper.vision import Asker, BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
 
 def ask(q: str, materials=(), *, facts=(), habits=(), note=None, history=()) -> list[dict]:
@@ -176,7 +176,7 @@ HUSH_CASES = [
 ]
 
 
-def hushed(v: Asker, rounds: int) -> None:
+def hushed(v: Vision, rounds: int) -> None:
     print(f"提示词 {sensitive.HUSH_VERSION}；{len(HUSH_CASES)} 句 × {rounds} 遍")
     wrong, asked, bad, took = {True: Counter(), False: Counter()}, Counter(), 0, []
     for text, want in HUSH_CASES:
@@ -207,7 +207,7 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--only", choices=list(dict.fromkeys(c[0] for c in CASES)))
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("privacy")
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
     if args.hush:
         hushed(v, args.rounds)

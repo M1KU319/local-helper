@@ -176,7 +176,7 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
         if sensitive.forbids(text):
             continue
         try:
-            says = app.asking(lambda: sensitive.hush(app.ctx.vision.on("privacy", background=True), text), TRIES)
+            says = app.asking(lambda: sensitive.hush(app.ctx.vision, text), TRIES)
         except BadAnswer as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
             says = True
@@ -812,7 +812,7 @@ def _decision(p: dict, sens: dict, *, message_id: str | None, t: int) -> dict:
     return decisions.record(decisions.CLOUD, chose, basis, "；".join(why), by=decisions.MODEL, conversation_id=p["conversation"],
                             turn=p["turn"], message_id=message_id, refs=refs,
                             detail={"found": sens["found"], "ask": sens["ask"], "wait": sens["wait"], "action": sens["action"]},
-                            model=p["models"].get("private") or p["models"].get("local"), prompt=sens["prompt"], t_ms=t)
+                            model=(p.get("models") or {}).get("local"), prompt=sens["prompt"], t_ms=t)
 
 
 def after(app, conversation: str, turn: int) -> str | None:

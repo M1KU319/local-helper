@@ -92,7 +92,7 @@ from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, WHOLE, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
 from .secretary import consent, corrections, looked, memory, when
-from .vision import STRING, STRINGS, Asker, BadAnswer, ModelUnavailable, schema
+from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 SAMPLE = 2000           # 问的那段时间里日历上的、总结、屏幕片段，每样最多均匀地取多少条来装
@@ -437,7 +437,7 @@ def recoded(x, moved: dict[str, str]):
     return [recoded(v, moved) for v in x] if isinstance(x, list) else {k: recoded(v, moved) for k, v in x.items()} if isinstance(x, dict) else x
 
 
-def blank_turn(conversation: str, turn: int, question: str, asked_by: str, vision: Asker | None, cloud: Cloud | None) -> dict:
+def blank_turn(conversation: str, turn: int, question: str, asked_by: str, vision: Vision | None, cloud: Cloud | None) -> dict:
     """留底的一轮刚开始时的样子。每一版都有这几项；没答完、入口重启后补写的中断（secretary/server.py）也从它写起。"""
     return {"conversation": conversation, "turn": turn, "status": "failed", "error": None, "error_code": None, "question": question,
             "asked_by": asked_by, "cloud_called": False, "codes": [], "missing": [], "freshness": None,
@@ -1249,7 +1249,7 @@ def check_scan(ans: dict, text: str) -> tuple[list[dict], list[dict]]:
     return [y for ys in found for y in ys], [x for x, ys in zip(items, found) if not ys]
 
 
-def list_names(vision: Asker, text: str, abort: Abort | None = None) -> tuple[list[dict], list[dict], dict | None]:
+def list_names(vision: Vision, text: str, abort: Abort | None = None) -> tuple[list[dict], list[dict], dict | None]:
     """本地模型看一段文字，列出能让人认出他的名字、号码：（真在里面的，不在的，用了多少 token）。"""
     ans, usage, _ = vision.ask([{"type": "text", "text": SCAN.format(text=text, types="、".join(SCAN_TYPES))}], 1024, abort, schema=SCAN_SCHEMA)
     return *check_scan(ans, text), usage
@@ -1300,7 +1300,7 @@ def fitted(messages: list[dict], history: list[int]) -> tuple[list[dict], list[i
     return [*head, *past[len(past) - 2 * n:], last], history[len(history) - n:]
 
 
-def rescanned(vision: Asker, p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]], abort: Abort | None = None) -> tuple[list[dict], dict, dict | None]:
+def rescanned(vision: Vision, p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]], abort: Abort | None = None) -> tuple[list[dict], dict, dict | None]:
     """发出前再看一遍：本地模型看最后一条，列出还剩的名字、号码，列的换成代号；再认和平常的词同形的英文名（worded）；最后再查一遍（checked）：
     新认出来的名字，别处还有没有。返回（消息，列了什么、换了什么，用了多少 token）。"""
     last = messages[-1]["content"]
@@ -1310,7 +1310,7 @@ def rescanned(vision: Asker, p: Pseudonymizer, messages: list[dict], others: lis
     return checked(p, messages, others), {"listed": listed, "dropped": dropped, "replaced": p.scanned, "words": words}, {**(usage or {}), "words": used} if used else usage
 
 
-def worded(vision: Asker, p: Pseudonymizer, messages: list[dict], abort: Abort | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+def worded(vision: Vision, p: Pseudonymizer, messages: list[dict], abort: Abort | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """和平常的词同形的英文名：每一条（系统提示词除外）里的每一处，问本机模型是不是人，不是「平常的词」的换成代号。写法像名字、答了「平常的词」的
     再问一次，两次都这么说才算。一处都没有就不问，多的分几次问。返回（消息，问了哪几处、答的什么，每一次用了多少 token）。"""
     at = [i for i, m in enumerate(messages) if m["role"] != "system"]
@@ -1709,8 +1709,7 @@ class Gateway:
         if ctx.vision is None:
             raise NotConfigured("没配本地模型：在 .env 里设 LOCAL_HELPER_VISION_URL 和 LOCAL_HELPER_VISION_MODEL"
                                 "（见 docs/模型接口.md）")
-        self.pool, self.ctx, self.cloud = pool, ctx, cloud
-        self.vision, self.private = ctx.vision.on("answer"), ctx.vision.on("privacy")      # 答的；看名字、私事的
+        self.pool, self.ctx, self.vision, self.cloud = pool, ctx, ctx.vision, cloud
         self.sends = preview or cloud is not None
         self.dictionary, self.max_batch_bytes = Path(settings.dictionary), settings.max_batch_bytes
         self.device_id, self.stale = device_id, timedelta(hours=settings.stale_hours)
@@ -1907,7 +1906,7 @@ class Gateway:
                     clock.mark("first_token")
                 yield {"type": "delta", "text": now[len(said):]}
                 said = now
-        rec["usage"][step] = usage or None
+        rec["usage"][step], rec["models"]["local"] = usage, usage["model"]
         clock.mark(step)
         return ans
 
@@ -2001,7 +2000,7 @@ class Gateway:
             rec["stay"] = "now"
         if spoke := sensitive.speaks(question):
             stop()
-        if sensitive.hush(self.private, question, abort):
+        if sensitive.hush(self.vision, question, abort):
             rec["stay"] = "now"
             if not spoke:
                 stop()
@@ -2142,15 +2141,16 @@ class Gateway:
         clock.mark("check")
         _check(abort)
         # 7. 发出前再看一遍：本地模型只看这一轮要发的那一段，列出还剩的名字、号码，列的换成代号
-        messages, rec["scan"], rec["usage"]["scan"] = rescanned(self.private, p, messages, others, abort)
+        messages, rec["scan"], rec["usage"]["scan"] = rescanned(self.vision, p, messages, others, abort)
         messages, history = fitted(messages, history)            # 换上去的代号可能比原文长
         rec["guessed"] = [{"type": cat, "text": v} for cat, v in p.guessed]
         rec.update(removed=p.removed, caught=p.caught)
         clock.mark("scan")
         _check(abort)
         # 8. 认他本人的私事（sensitive.py）：本地模型看这一轮新加的那条，再照这一刻的授权定这一轮发不发，历史也照它再筛一遍
-        items, rec["usage"]["sensitive"] = sensitive.classify(self.private, messages, abort, originals=[
+        items, rec["usage"]["sensitive"] = sensitive.classify(self.vision, messages, abort, originals=[
             *originals(rec), *(e["line"] for e in [*picked, *habits])])
+        rec["models"]["local"] = rec["usage"]["sensitive"]["model"]
         noted = {q["turn"]: q["outgoing"]["note_lines"][-1] for q in past}
         rec["outgoing"] = {"model": self.cloud.model if self.cloud else None, "messages": messages, "history": history,
                            "note_lines": [0, *(x for n in history for x in (noted[n], 0)), len(wrote.split("\n")) if wrote else 0]}
@@ -2202,7 +2202,7 @@ class Gateway:
         with self.pool.connection() as conn:
             turn = next_turn(conn, conversation)
             since = erase.ledger_top(conn)
-        rec, clock = {"conversation": conversation, "turn": turn, "question": question, "usage": {}, "unread": []}, _Clock()      # 不写总账，所以也不读回那两个文件
+        rec, clock = {"conversation": conversation, "turn": turn, "question": question, "models": {}, "usage": {}, "unread": []}, _Clock()      # 不写总账，所以也不读回那两个文件
         self._heed(question, rec, clock, lambda: None)
         for r in self._unheeded(conversation, turn):
             p = {**r["payload"]}
@@ -2256,7 +2256,6 @@ class Gateway:
             since = erase.ledger_top(conn)           # 这以后删掉了这一轮要用的资料：不写（_write）
         ext_id = f"{conversation}/{turn}"
         rec = {**blank_turn(conversation, turn, question, self.device_id, self.vision, self.cloud), "took_ms": clock.took, "unread": unread}
-        rec["models"]["private"] = self.private.model
         raw: list[str] = []            # 云端的原始回答，一块一块
         answer: list[str] = []         # 换回真名后的
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）

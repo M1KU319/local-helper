@@ -1,4 +1,4 @@
-"""在真的本地模型（.env 里的 LOCAL_HELPER_VISION_URL）上量 ./do “办完了没有”的三个提示词（errand/check.py）：
+"""在真的本地模型（环境变量 LOCAL_HELPER_VISION_URL、LOCAL_HELPER_VISION_MODEL）上量 ./do “办完了没有”的三个提示词（errand/check.py）：
 话、网页、每一步全是编的，不碰总账，不碰浏览器。
 
   python scripts/errand_check_eval.py              四组都量，每题 3 遍
@@ -31,7 +31,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "errand"))
 
 import check  # noqa: E402
-from dotenv import dotenv_values  # noqa: E402
 
 from local_helper.vision import Vision  # noqa: E402
 
@@ -265,8 +264,7 @@ def main() -> None:
     p.add_argument("--only", choices=["拆", "改", "判", "认"])
     p.add_argument("--rounds", type=int, default=3)
     a = p.parse_args()
-    env = {**dotenv_values(ROOT / ".env"), **os.environ}
-    v = Vision(env["LOCAL_HELPER_VISION_URL"], env["LOCAL_HELPER_VISION_MODEL"], key=env.get("LOCAL_HELPER_VISION_KEY") or None).on("check")
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     ask = lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0]      # noqa: E731
     if a.only in (None, "拆"):
         run_split(ask, a.rounds, "拆", SPLITS)

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_helper import gateway, sensitive  # noqa: E402
 from local_helper.secretary import asked, correct, followups, heartbeat, learn, memory, memos, remember, when  # noqa: E402
-from local_helper.vision import Asker, BadAnswer, Vision  # noqa: E402
+from local_helper.vision import BadAnswer, Vision  # noqa: E402
 
 NOW = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo("Europe/London"))    # 星期三下午
 DAY = asked.day_time(NOW)
@@ -276,7 +276,7 @@ THINKS = {"认私事": sensitive.THINK, "本机回答": gateway.LOCAL_THINK, "�
           "起草习惯": learn.THINK}         # 没写的不思考
 
 
-def answered(v: Asker, name: str, prompt: str, max_tokens: int, sch: dict) -> dict:
+def answered(v: Vision, name: str, prompt: str, max_tokens: int, sch: dict) -> dict:
     """照程序那样问。只在本机答的两步边写边出：中间吐的每一份，answer 都得是写完的那份的开头。"""
     content, think = [{"type": "text", "text": prompt}], THINKS.get(name, "none")
     if not name.startswith("本机"):
@@ -287,7 +287,7 @@ def answered(v: Asker, name: str, prompt: str, max_tokens: int, sch: dict) -> di
     return ans
 
 
-def run(v: Asker, name: str, runs: int) -> int:
+def run(v: Vision, name: str, runs: int) -> int:
     cases, build = CASES[name]
     bad, copy = 0, []
     for case in cases:
@@ -312,7 +312,7 @@ def main() -> None:
     ap.add_argument("--only", choices=list(CASES))
     ap.add_argument("--runs", type=int, default=3)
     args = ap.parse_args()
-    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"]).on("answer")
+    v = Vision(os.environ["LOCAL_HELPER_VISION_URL"], os.environ["LOCAL_HELPER_VISION_MODEL"])
     v.ping()
     total = {name: run(v, name, args.runs) for name in CASES if args.only in (None, name)}
     print("合计：" + "，".join(f"{k} {n}" for k, n in total.items()))

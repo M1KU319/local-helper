@@ -713,7 +713,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
 
 def model() -> tuple[check.Ask, str]:
     """本机模型：拆要求、逐条判，不带工具。"""
-    v = make_vision(Settings.from_env(settings())).on("check")
+    v = make_vision(Settings.from_env(settings()))
     return lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0], v.model
 
 

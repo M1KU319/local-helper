@@ -450,4 +450,4 @@ def test_which_answers_mean_the_model_is_down(status, down):
     """服务那边的错是断了（换哪个请求都一样）；别的 4xx 是这一个请求的错。"""
     v = Vision("http://x/v1", VISION_MODEL, transport=serving(lambda r: httpx.Response(status, text="x")))
     with pytest.raises(ModelUnavailable if down else Rejected):
-        v.on("remind").ask([{"type": "text", "text": "编的"}], 16, schema={"type": "object"})
+        v.ask([{"type": "text", "text": "编的"}], 16, schema={"type": "object"})

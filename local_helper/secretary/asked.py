@@ -847,7 +847,7 @@ class Screen:
             self.app.job_error("asked", "筛提醒", e)
 
     def _run(self) -> None:
-        app, vision, t0 = self.app, self.app.ctx.vision.on("remind"), time.monotonic()
+        app, vision, t0 = self.app, self.app.ctx.vision, time.monotonic()
         now = datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz))
         fixed = self.fix.changed()
         app.catch_up()
@@ -875,7 +875,7 @@ class Screen:
                     now=day_time(now), pending=pending, text=self.text, habits=memory.block(mh))}], 1024, abort=self.abort,
                     schema=SCHEMA_H if mh else SCHEMA)
                 app.model_ok()
-                rec["found"] = check(ans)
+                rec["model"], rec["found"] = rec["usage"]["model"], check(ans)
                 if mh:
                     rec["found"] = [{**it, "habit": x.get("habit")} for it, x in zip(rec["found"], ans["reminders"])]
             except Exception as e:  # noqa: BLE001 —— 记进留底，再交给 run() 报
@@ -906,7 +906,7 @@ class Screen:
         for it in unclear:
             why = it["why"]
             rec["unclear"].append(it)
-            recs.append(decisions.unclear(it, conversation_id=self.conv, tz=self.tz, model=vision.model,
+            recs.append(decisions.unclear(it, conversation_id=self.conv, tz=self.tz, model=rec["model"],
                                           prompt=version, turn=self.turn, message_id=self.message_id,
                                           said_ms=self.t_ms))
             self.lines.append(
@@ -929,7 +929,7 @@ class Screen:
                 rid, t = str(uuid.uuid4()), ledger.now_ms()
                 p = {"reminder_id": rid, "conversation_id": self.conv, "text": it["what"], "due_ms": due,
                      "tz": self.tz, "status": "active", "fired_ms": None, "turn": self.turn, "created_ms": t,
-                     "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": vision.model,
+                     "origin": "asked", "when": it["when"], "how": w.how, "repeat": w.repeat, "model": rec["model"],
                      "prompt": version, "seen": consent.pack(seen)}
                 recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
                     p, message_id=self.message_id, said_ms=self.t_ms, habit=memory.pick(it.get("habit"), given), habits=hs)]

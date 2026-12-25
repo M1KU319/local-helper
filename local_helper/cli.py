@@ -8,9 +8,8 @@
   local-helper retry 名字                   看图描述、总结、口述备忘的文字里没做成的重做一遍
                                             （screen_descriptions | screen_summaries | voice_transcripts）
   local-helper status                       每个来源新到什么时候、各存储追到哪儿了
-  local-helper model                        本地模型：服务上有哪几个、能做什么、加载着哪个，哪件活用哪个（docs/模型接口.md）
-  local-helper model use 型号 [--for 活]    换型号：全用它，或者只有这件活用它。常驻服务不用重启
-  local-helper model reset [--for 活]       不再单独定：回到 .env 里的那个（说了哪件，就回到全体用的那个）
+  local-helper model                        本地模型：服务上有哪几个、能做什么、加载着哪个，在用哪个（docs/模型接口.md）
+  local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
@@ -44,7 +43,7 @@ from .projections import Ctx, request_replay, run_all, watch
 from .projections.registry import REGISTRY
 from .projections.voice import VoiceWorker
 from .projections.worker import Worker
-from .vision import QUIET, ModelUnavailable, Vision, make_vision
+from .vision import ModelUnavailable, Vision, make_vision
 
 STAGES = {"search": "查资料", "pseudonymize": "换代号", "cloud": "云端回答", "local": "只在本机答"}
 
@@ -98,47 +97,46 @@ def _ask(http: httpx.Client, body: dict, outgoing: bool, out, err) -> int:
 
 
 def model(args: argparse.Namespace, v: Vision) -> int:
-    """local-helper model …：看、换哪件活用哪个型号。换成服务上没有的不收，看图的活换成不能看图的也不收。"""
-    job = getattr(args, "job", None)
+    """local-helper model …：看、换在用的型号；给 Qwen Code 写设置。服务上没有的、不能看图的（看图描述用不了）不换。"""
     try:
-        if args.do == "reset":
-            v.choice.reset(job)
-        have = v.models()
         if args.do == "settings":
-            m = v.on("errand").spec
+            m = v.spec
             args.file.parent.mkdir(parents=True, exist_ok=True)
             args.file.write_text(json.dumps(models.qwen_code(m, v.url, args.key), ensure_ascii=False, indent=2))
             print(m.name)
             return 0
-        if args.do == "use":
-            if args.name not in have:
-                print(f"服务上没有 {args.name}，有的是：{'、'.join(have)}", file=sys.stderr)
-                return 1
-            if job in (None, "describe") and have[args.name].images is False:
-                print(f"{args.name} 不能看图，看图描述用不了它：用 --for 说清楚哪件活用它", file=sys.stderr)
-                return 1
-            v.choice.use(args.name, job)
+        have = v.models()
     except ModelUnavailable as e:
         print(e, file=sys.stderr)
-        have = {}
-        if args.do in ("use", "settings"):
+        if args.do is None and v.model:
+            print(f"在用的：{v.model}")
+        return 1
+    if args.do == "use":
+        if args.name not in have:
+            print(f"服务上没有 {args.name}，没换。有的是：{'、'.join(have)}", file=sys.stderr)
             return 1
+        if have[args.name].images is False:
+            print(f"{args.name} 不能看图，看图描述用不了它，没换", file=sys.stderr)
+            return 1
+        v.choice.use(args.name)
+        print("换好了，下一个请求就用它。已经开着的 ./ask、./do 要退出来重开。")
     state = {"loaded": "加载着", "loading": "正在加载", "unloaded": "没加载"}
-    if have:
-        print(f"{v.url} 上的型号：")
+    print(f"{v.url} 上的型号：")
     for m in have.values():
         think = f"思考 {'、'.join(m.efforts)}{'' if 'none' in m.efforts else '（关不掉）'}" if m.efforts else "没说能调思考"
         print(f"  {m.name:<20} {state.get(m.state, '没说加载着没有')}  上下文 {f'{m.context:,}' if m.context else '没说'}  { {True: '能看图', False: '不能看图'}.get(m.images, '没说能不能看图')}  {think}")
-    print("哪件活用哪个：")
-    used = {j: v.choice.of(j) for j in models.JOBS}
-    for j, what in models.JOBS.items():
-        print(f"  {j:<9} {used[j]:<20} {what}{'' if not have or used[j] in have else '（服务上没有这个型号）'}")
-    chat = used[models.HOME]
-    if turn := [j for j in models.TURN if used[j] != chat]:
-        print(f"{'、'.join(turn)} 和对话用的不是一个型号：对话里用到它们就要换一次型号，每次等一两分钟。")
-    if later := [j for j in models.JOBS if j not in (*models.TURN, *models.LIVE) and used[j] != chat]:
-        print(f"{'、'.join(later)} 和对话用的不是一个型号：没有人用模型满 {QUIET / 60:.0f} 分钟，后台才换过去，攒着的一次做完。")
-    return 0 if have else 1
+    try:
+        name = v.active()
+    except ModelUnavailable as e:
+        print(e, file=sys.stderr)
+        return 1
+    if name not in have:
+        print(f"在用的：{name}。服务上没有它，什么都答不了：用 local-helper model use 型号 换一个")
+        return 1
+    print(f"在用的：{name}")
+    if other := [m.name for m in have.values() if m.name != name and m.state in ("loaded", "loading")]:
+        print(f"加载着的不是它，是 {'、'.join(other)}（刚换过，或者别的程序换上的）：下一个请求会换过来，要等一两分钟。")
+    return 0
 
 
 def _brief(t: dict) -> dict:
@@ -175,13 +173,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("retry", help="看图描述、总结、口述备忘的文字里没做成的重做一遍（要调模型）")
     p.add_argument("name", choices=["screen_descriptions", "screen_summaries", "voice_transcripts"])
     sub.add_parser("status")
-    p = sub.add_parser("model", help="本地模型：有哪几个、能做什么，哪件活用哪个（docs/模型接口.md）")
+    p = sub.add_parser("model", help="本地模型：有哪几个、能做什么，在用哪个（docs/模型接口.md）")
     ms = p.add_subparsers(dest="do")
     q = ms.add_parser("use", help="换型号")
-    q.add_argument("name", help="型号，如 mistral-5-nano")
-    q.add_argument("--for", dest="job", choices=models.JOBS, help="只有这件活用它；不说就全用它")
-    q = ms.add_parser("reset", help="不再单独定")
-    q.add_argument("--for", dest="job", choices=models.JOBS)
+    q.add_argument("name", help="服务上的型号")
     q = ms.add_parser("settings", help="写一份给 Qwen Code 的设置，打出型号（./ask、./do 用）")
     q.add_argument("file", type=Path)
     p = sub.add_parser("embed-check")

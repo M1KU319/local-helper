@@ -67,7 +67,7 @@ from ..blobstore import BlobStore
 from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
-from ..vision import Asker, BadAnswer, Vision, asking, schema
+from ..vision import BadAnswer, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, consent, corrections, decisions, ledger, rules
 
 log = logging.getLogger("local_helper.secretary")
@@ -714,7 +714,7 @@ def hushed(line: str, ask: Callable[[], bool]) -> bool:
         return True
 
 
-def heed(files: Files, vision: Asker) -> None:
+def heed(files: Files, vision) -> None:
     """还没看过的句子，一句一句看（hushed）。现在的一句记在这一条的 hush 上；在用、有的：开着的授权都停下来，写它以后他又亲手改过的不动。
     改掉了的、去掉了的也看：照着它写的提醒、答的几轮还在，没看过就一直发不出去（consent.written）。改掉了的记在 heard 上。
     连不上就抛出去（没看过的照旧不发）；别的都问得成、只有问这一句才出错的（asking）当有，不挡着别的。
@@ -723,7 +723,8 @@ def heed(files: Files, vision: Asker) -> None:
         todo = {(e["kind"], e["id"], e["line"]): e["seq"] for e in active(conn) if e.get("hush") is None}
         old = {(*k, line): seq for k, vs in consent.written(conn).items() for seq, line, said in vs if said is None}
     for (kind, mid, line), seq in {**todo, **old}.items():
-        says = hushed(line, lambda: asking(lambda: sensitive.hush(vision, line), TRIES))
+        used = {"model": vision.model}
+        says = hushed(line, lambda: asking(vision, lambda: sensitive.hush(vision, line, used=used), TRIES))
         with locked(files.pool) as conn, writing(conn):
             now = head(conn, kind, mid)
             if now is None or now["line"] == line and now.get("hush") is not None:
@@ -731,7 +732,7 @@ def heed(files: Files, vision: Asker) -> None:
             if says and (now["line"], now["status"]) == (line, "active"):
                 consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, _wrote(conn, now))
             found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
-            append(files, conn, [version(now, found, {"by": "fill", "model": vision.model, "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
+            append(files, conn, [version(now, found, {"by": "fill", "model": used["model"], "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
 
 
 # ───────────── 填 values（你亲手写、亲手改的）─────────────
@@ -791,7 +792,7 @@ def check_values(raw, line: str) -> list[dict] | None:
     return None if any(s is None for s, _ in got) else [{"value": s, "type": k} for s, k in dict.fromkeys(got)]
 
 
-def fill(files: Files, vision: Vision) -> list[dict]:
+def fill(files: Files, vision) -> list[dict]:
     """在用的条目先看有没有别往外说的意思（heed）；values 还没填的（不在用的也填：里面的名字照样要换代号，values()），每一种问本地模型一次，
     填上的写一版（cause fill）。习惯顺带认 rule（rules.py；记下时认过的不变），认出来、还在用的（没被后写的换掉，append）：写一条决定，说管到了什么。
     连不上就抛出去（没填的照旧不进发云端的东西，下次读回再填）。
@@ -799,7 +800,7 @@ def fill(files: Files, vision: Vision) -> list[dict]:
     问的时候不拿着 MEMORY_LOCK（一次能问几分钟，App 那一页要拿它）；问完拿着锁再认一遍这一条没变过才写。
     同一个进程里一次只有一个在填：后来的等前面的填完，剩下没填的才问。"""
     with _FILLING:
-        heed(files, vision.on("privacy", background=True))
+        heed(files, vision)
         with files.pool.connection() as conn:
             todo = [e for e in heads(conn) if filling(e)]
         gave_up = []
@@ -807,25 +808,27 @@ def fill(files: Files, vision: Vision) -> list[dict]:
             mine = [e for e in todo if e["kind"] == kind]
             for batch in ([e for e in mine if not e.get("tries")], *([e] for e in mine if e.get("tries"))):
                 if batch:
-                    gave_up += _fill(files, vision.on("memory", background=True), kind, {e["id"]: e for e in batch})
+                    gave_up += _fill(files, vision, kind, {e["id"]: e for e in batch})
         return gave_up
 
 
-def _fill(files: Files, vision: Asker, kind: str, mine: dict[str, dict]) -> list[dict]:
+def _fill(files: Files, vision, kind: str, mine: dict[str, dict]) -> list[dict]:
     """问一次（mine：编号 → 条目），填上的、没填上的都写一版。返回不再填的。"""
     template, version_, sch = ((FILL, FILL_VERSION, FILL_SCHEMA) if kind == FACT
                                else (FILL_HABITS, FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
+    model = vision.model
     try:
-        ans, _, _ = asking(lambda: vision.ask([{"type": "text", "text": template.format(
+        ans, usage, _ = asking(vision, lambda: vision.ask([{"type": "text", "text": template.format(
             title="关于我" if kind == FACT else "我的习惯", lines="\n".join(f"{i}：{e['line']}" for i, e in mine.items()),
             types="、".join(VALUE_TYPES))}], 2048, schema=sch, think=FILL_THINK))
+        model = usage["model"]
         if not isinstance(got := ans.get("lines"), list):
             raise BadAnswer("填 values 的回答不对", json.dumps(ans, ensure_ascii=False))
     except BadAnswer as e:
         log.warning("填 values 没成：%s", where(e))
         got = []
     said = {x["id"]: x for x in got if isinstance(x, dict) and x.get("id") in mine}
-    recs, gave_up, cause = [], [], {"by": "fill", "model": vision.model, "prompt": version_}
+    recs, gave_up, cause = [], [], {"by": "fill", "model": model, "prompt": version_}
     with locked(files.pool) as conn:
         pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
         t = ledger.now_ms()
@@ -846,7 +849,7 @@ def _fill(files: Files, vision: Asker, kind: str, mine: dict[str, dict]) -> list
                 if rule and not e["rule"]:
                     ruled[mid] = rule
             append(files, conn, recs)
-            append(files, conn, [decisions.ruled(mine[e["id"]], ruled[e["id"]], model=vision.model, prompt=version_, t_ms=t)
+            append(files, conn, [decisions.ruled(mine[e["id"]], ruled[e["id"]], model=model, prompt=version_, t_ms=t)
                                  for e in habits(conn) if e["id"] in ruled])
         publish(files, conn)
     return gave_up
