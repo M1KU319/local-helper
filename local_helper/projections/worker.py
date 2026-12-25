@@ -101,8 +101,6 @@ class Worker:
             (WAITING, errand.SOURCE, errand.RUN, DOING)).fetchone())
 
     def step(self) -> float:
-        if self.vision.model is None:
-            self._note("什么都没问：在用哪个型号读不出来，用 local-helper model use 型号 重新定")
         now, st = self.clock(), self.vision.status()
         if st.moving:
             self._note("等模型：正在加载")

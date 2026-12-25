@@ -19,7 +19,7 @@ from basalt import MISTRAL, QWEN, Basalt, status
 from conftest import DSN, note, serving
 from test_screen_descriptions import Clock, shot
 
-from local_helper import cli, db, models, vision
+from local_helper import cli, db, models, projections, vision
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import Gateway
 from local_helper.models import THINK_TOKENS, Choice, Model, qwen_code
@@ -316,6 +316,19 @@ def asked(basalt: Basalt) -> list[str]:
     return [b["model"] for b in basalt.asked if b["max_tokens"] != 1]
 
 
+def stopped(env, w: Worker) -> str:
+    """后台活的线程做一件，没做成：状态里写的为什么（local-helper status 看得到）。"""
+    class Slept(BaseException):
+        pass
+
+    def sleep(s: float) -> None:
+        raise Slept
+    with pytest.MonkeyPatch.context() as m, pytest.raises(Slept):
+        m.setattr(projections.time, "sleep", sleep)
+        projections._work(env.pool, w.p, w.step)
+    return env.scalar("SELECT state->>'error' FROM projections WHERE name = 'screen_descriptions'")
+
+
 def test_the_background_follows_a_switch(env, tmp_path, basalt):
     """换型号不用重启：正跑着的后台活，下一件就用新的，存下来的是真写了它的那个。读不出来是哪个：停着，一个请求都不发，说得出为什么；重新定了接着做。"""
     v = choosing(tmp_path, basalt)
@@ -329,9 +342,9 @@ def test_the_background_follows_a_switch(env, tmp_path, basalt):
     n = len(basalt.asked)
     broken(tmp_path / "choice.json", BROKEN["以前的格式，单独定过"])
     for _ in range(3):
-        with pytest.raises(ModelChoiceUnreadable):
-            w.step()
-    assert len(basalt.asked) == n and "local-helper model use" in env.scalar("SELECT state->>'note' FROM projections WHERE name = 'screen_descriptions'")
+        told = stopped(env, w)
+        assert told.startswith("ModelChoiceUnreadable：") and "local-helper model use" in told
+    assert len(basalt.asked) == n
     v.choice.use(MISTRAL)
     drain(env, w)
     assert env.scalar("SELECT json_agg(model ORDER BY t_start) FROM screen_descriptions") == [MISTRAL, QWEN, MISTRAL, MISTRAL]
@@ -386,8 +399,7 @@ def test_a_server_being_replaced_only_makes_it_wait(env, tmp_path):
     now = {"status": {}}
     v = Vision("http://x/v1", QWEN, transport=serving(lambda r: httpx.Response(200, json=now["status"])))
     w = working(env, v)
-    with pytest.raises(ModelUnavailable, match="没有 loading"):
-        w.step()
+    assert stopped(env, w) == "ModelUnavailable：模型服务这会儿用不了：http://x/v1/status 的回答里没有 loading"
     now["status"] = status(QWEN, swap={"to": QWEN})
     assert w.step() == POLL
 
