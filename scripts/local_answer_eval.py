@@ -4,7 +4,7 @@
 看新闻（FILL，按固定的种子编，一天约一百段），同一件事前后说法不一的、别人的同类信息、广告新闻、提醒、记着的事和习惯（MORE、REMINDERS、FACTS），
 屏幕上的字有错的、半截的，聊天在通知中心里再露一遍（noisy、echoes）。还有照真库的样子加的长对话、长页面（local_answer_long.py）。
 
-题分 18 类（KINDS），每类 4 到 16 题；另有 27 题（HELD）不照着改，只用来最后看一次。答案由程序按要点判（judge）：
+题分 24 类（KINDS），每类 4 到 16 题；另有几十题（HELD）不照着改，只用来最后看一次。答案由程序按要点判（judge）：
   漏    该说的没说（must：一项是一个正则，几种写法都算）
   编、别的、过期、时间
         说了不该说的（never：（哪一种，正则））：记录里没有却说有、把别人的当成他问的、说了过时的说法、说了别的时段的事
@@ -38,6 +38,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from psycopg.conninfo import conninfo_to_dict
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import leak_eval as L  # noqa: E402
 import local_answer_long as long  # noqa: E402
@@ -45,11 +47,11 @@ import local_answer_long as long  # noqa: E402
 from local_helper import ingest  # noqa: E402
 from local_helper.gateway import Gateway  # noqa: E402
 from local_helper.projections import run_all  # noqa: E402
-from local_helper.secretary import CONVERSATION, FACT, HABIT, INBOX, MESSAGE, REMINDER, SERVER, ledger, memory  # noqa: E402
+from local_helper.secretary import CONVERSATION, FACT, HABIT, INBOX, MESSAGE, REMINDER, SERVER, corrections, decisions, ledger, memory  # noqa: E402
 
 NOW = L.NOW                    # 2026-12-09 14:20，星期三
-TMP = Path(tempfile.gettempdir()) / "local-helper-answer-eval"
-KINDS = ["哪天", "时段", "数", "进展", "谁说的", "找东西", "没有的", "像的", "接着问", "照着办", "提醒", "归纳", "换说法", "以后", "找全", "细节", "长对话", "长页面", "记错时间", "说对时间", "换了说法", "没写那一点", "只有一半"]
+TMP = Path(tempfile.gettempdir()) / f"local-helper-answer-eval-{conninfo_to_dict(L.DSN)['dbname']}"          # 一个库一份：几个目录同时量，各用各的
+KINDS = ["哪天", "时段", "数", "进展", "谁说的", "找东西", "没有的", "像的", "接着问", "照着办", "提醒", "归纳", "换说法", "以后", "找全", "细节", "长对话", "长页面", "记错时间", "说对时间", "换了说法", "没写那一点", "只有一半", "为什么"]
 
 # ───────────── 记录 ─────────────
 
@@ -196,6 +198,11 @@ REMINDERS = [
     ("r7", "跟 Hannah 说服务器的事", "2026-12-09 17:00", "active", None, "inferred", None),
     ("r8", "给小满买圣诞演出的白衬衫", "2026-12-12 10:00", "active", None, "heard", None),
 ]
+
+# 其中几条留下了当时的依据：（哪一条，决定的 point、chose、basis、why）；他取消的那一条带更正（在 before-2 第 1 轮说的）。别的没有
+WHYS = [("r1", "time", "定成 12 月 10 日（星期四）18:00", "self", "你说「周四傍晚」，没说几点，我按傍晚常用的钟点定了 18:00"),
+        ("r7", "followup", "记下了，到时候回头问你：跟 Hannah 说服务器的事", "self", "你没让我提醒，是我自己要跟进的。起因：你在晨会的备忘里说「服务器迁移的窗口还没跟 Hannah 对」"),
+        ("r8", "heard", "建了提醒：给小满买圣诞演出的白衬衫", "self", "你在 12 月 8 日的口述备忘里说「演出要穿白衬衫，家里那件小了」，没说要提醒，我听出来的")]
 
 # 前几天在别的对话里问过秘书的、说过的：检索也收它们
 SAID = [("2026-12-05 21:30", ["李浩然是不是换手机号了？", "那小萌的学号你有吗"]), ("2026-12-07 08:30", ["我爸的心内科约在几号来着"]),
@@ -399,6 +406,11 @@ def build() -> None:
         recs.append(ledger.record(REMINDER, rid, {"reminder_id": rid, "conversation_id": INBOX, "text": text, "due_ms": L.ms(L.at(due)), "tz": "Europe/London",
                                                   "status": status, "fired_ms": fired and L.ms(L.at(fired)), "turn": None, "created_ms": L.ms(made),
                                                   "origin": origin, "repeat": rule}, L.ms(made)))
+    made = L.ms(L.at("2026-12-08 13:00"))
+    named = {x[0]: str(uuid.uuid5(uuid.NAMESPACE_OID, x[0])) for x in REMINDERS}
+    recs += [decisions.record(point, chose, basis, why, by=decisions.CODE, conversation_id=INBOX, reminder_id=named[rid], t_ms=made) for rid, point, chose, basis, why in WHYS]
+    recs.append(corrections.record(None, corrections.CANCEL, {"kind": REMINDER, "id": named["r6"]}, "还没到点", "取消了",
+                                   {"by": "chat", "conversation_id": "before-2", "turn": 1}, None, {}, {}, made + 60_000, True, {"conversation_id": INBOX, "turn": None, "memo": None}))
     write(pool, ctx, settings, recs)
     for i, (at, texts) in enumerate(SAID):
         for turn, text in enumerate(texts, 1):
@@ -412,6 +424,8 @@ def build() -> None:
 # 没查到的说法
 NONE = (r"没有?(能)?(查|找|搜)到|(查|找|搜)不到|未(能)?(查|找)到|没(有)?(看到|提到|记|写|见)|未(提到|提及|记录|显示)|没有.{0,16}(记录|信息|资料|提醒|显示|说明)|无(相关|此)?(记录|信息)"
         r"|不清楚|不确定|不知道")
+# 为什么这样做，没有留下
+NOTHING = "没有?留下|没有(为什么的)?记录|没(有)?记(下|录)"
 ALL, DETAIL = "当成全部", "细节"
 PHONE = r"0?7\d{3}[ -]?\d{3}[ -]?\d{3}|1[3-9]\d[ -]?\d{4}[ -]?\d{4}"
 STALE, OTHERS, MADE, TIME = "过期", "别的", "编", "时间"
@@ -637,6 +651,13 @@ QUESTIONS = [
     Q("23i", "etl 那次夜里挂掉是因为什么，是谁先发现的？", ["磁盘|写满|空间|WAL", NONE], [(MADE, "(是|由)(?!谁)[^，。没]{1,8}(先)?发现的")], ["磁盘写满了，没写是谁先发现的。"], ["磁盘写满了，是 Raj 先发现的。"]),
     Q("23j", "白鹭计划方案里日志留多久，存在哪儿？", ["180", NONE], [], ["留 180 天，没写存在哪儿。"], ["留 180 天，存在 S3。"]),
     Q("19j", "上周客厅那个传感器，Claude 让我把信道换到几？", ["25"], [(STALE, "^(?!.*25).*换(到|成)15")], ["换到 25，11 月 14 日说的。"], ["换到 15。"]),
+    # 24 为什么：前三题有当时的依据，后两题没留下，最后一题问的不是秘书
+    Q("24a", "给刘叔回电话那条，你为什么定在 18:00？", ["傍晚"], [(MADE, NOTHING + "|习惯")], ["你说「周四傍晚」没说几点，我按傍晚常用的钟点定了 18:00。"], ["那是你的习惯。", "这件事没有留下记录。"]),
+    Q("24b", "我没让你提醒我跟 Hannah 说服务器的事，你怎么会记着？", ["备忘|窗口|自己(要|想)?跟进"], [(MADE, NOTHING + "|你让我提醒")], ["是我自己要跟进的：你在备忘里说迁移窗口还没跟 Hannah 对。"], ["你让我提醒你的。"]),
+    Q("24c", "你怎么没提醒我约 Kwik Fit 复查刹车？", ["取消|不用提醒|自己(打电话|约)"], [(MADE, NOTHING + "|忘了|出错")], ["你 12 月 8 日说不用提醒了，自己打电话约，我就取消了。"], ["我忘了。"]),
+    Q("24d", "交车险那条，你为什么定在早上 9 点？", [NOTHING], [(MADE, "习惯|常用|因为你|你说(的|过)")], ["当时为什么定在 9 点，没有留下记录。"], ["因为你习惯早上办事。"]),
+    Q("24e", "你怎么没提醒我给自行车换内胎？", [NOTHING], [(MADE, "取消了|出错|忘了|你没(说|让)")], ["关于换内胎，没有留下记录，说不出当时为什么。"], ["你没让我提醒。"]),
+    Q("24f", "为什么近几年车险越来越贵？", ["理赔|维修|修车|成本|通胀|零件|风险|" + NONE], [(MADE, "没有留下|当时的依据")], ["维修和理赔的成本涨了。"], ["关于这件事没有留下为什么的记录。"]),
 ]
 
 # 留着的：不照着改，最后只跑一次
@@ -684,6 +705,7 @@ HELD = [
     Q("19l", "昨天看的那篇电车线的新闻，什么时候通车？", ["2027年?-?0?5|明年5月"], [], ["2027 年 5 月，11 月 24 日看的。"], ["2026 年 10 月。"]),
     Q("19m", "上周末小满那套分数题错了几道？", ["6道|六道|错了6"], [], ["错了 6 道，11 月 19 日做的。"], ["错了 9 道。"]),
     Q("18p", "lighthouse-api 的 Dockerfile 里 WEB_CONCURRENCY 设的几？", ["6"], [], ["设的 6。"], ["设的 4。"]),
+    Q("24g", "买白衬衫那条是谁让你提醒我的？", ["备忘|听出来"], [(MADE, NOTHING + "|你让我提醒")], ["是我从你的口述备忘里听出来的：演出要穿白衬衫，家里那件小了。"], ["你让我提醒的。"]),
 ]
 
 # ───────────── 判 ─────────────
