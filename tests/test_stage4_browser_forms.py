@@ -175,7 +175,7 @@ def test_same_value_for_two_seats_has_two_distinct_controls(seats):
 
 
 @pytest.mark.parametrize("condition", ["expired", "different-session", "display-forgery", "current"])
-def test_host_signed_submission_uses_same_checklist_and_session(seats, monkeypatch, capsys, condition):
+def test_host_signed_submission_uses_same_checklist_and_session(seats, monkeypatch, condition):
     from test_errand import ERRAND
     h = seats
     monkeypatch.setenv("ERRAND_RUN", str(h.d))
@@ -190,9 +190,10 @@ def test_host_signed_submission_uses_same_checklist_and_session(seats, monkeypat
         snapshot = json.loads(path.read_text())
         next(v for v in snapshot["seen"].values() if v["ref"] == "e1")["value"] = "another-value"
         path.write_text(json.dumps(snapshot))
-    gate.before(dict(tool_name="mcp__errand__click", tool_input=POST, tool_use_id="submit",
+    import qwen_hooks
+    response = qwen_hooks.hook(dict(hook_event_name="PreToolUse", tool_name="mcp__errand__click", tool_input=POST, tool_use_id="submit",
                      prompt_id="s#0", session_id="other-session" if condition == "different-session" else "s"))
-    hook = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    hook = response["hookSpecificOutput"]
     assert hook["permissionDecision"] == "ask"
     result = h.dispatch("click", hook["updatedInput"])
     if condition == "current":

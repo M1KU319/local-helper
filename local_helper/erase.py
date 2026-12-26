@@ -2005,13 +2005,30 @@ def finish_files(conn: Connection, store: BlobStore, keys: list[str] | None = No
 
 
 def _still_open(errand_id: str) -> bool:
-    """办这件事的窗口还开着：编号最后一段是它的进程号（./do 这样起名），那个进程还是 Qwen Code。"""
-    return "qwen" in subprocess.run(["ps", "-o", "command=", "-p", errand_id.rsplit("-", 1)[-1]], capture_output=True, text=True).stdout
+    """Only the PID suffix of the host protocol can keep a cleanup job open.
+
+    No command line or process name is read. Reuse of a PID can delay retirement
+    of the tombstone, but never prevents the immediate removal of the folder.
+    """
+    parts = errand_id.split("-")
+    if (len(parts) != 5 or [len(p) for p in parts[:4]] != [4, 2, 2, 6]
+            or not all(p.isascii() and p.isdecimal() for p in parts) or len(parts[-1]) > 10):
+        return False
+    pid = int(parts[-1])
+    if not 0 < pid < 2**31:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def drop_errands(conn: Connection, folder: Path) -> tuple[list[str], list[tuple[str, str]]]:
     """删掉的办的事（errand_folders）：它在 folder（data/errand）里的文件夹整个删掉，删完才去掉那一行；断在中间的下次接着删。
-    窗口还开着的，马上删，那一行留着，关了以后再删一遍才去掉：Qwen Code 会把自己的那一层建回来（贴进来的图、打过的话）。
+    窗口还开着的，马上删，那一行留着，关了以后再删一遍才去掉：宿主可能重建临时文件（如粘贴的图）。
     conn 是调用方空着的连接。返回（删了的文件夹，出错的 [(哪一个, 原因)]）。"""
     with conn.transaction():
         ids = [r["errand_id"] for r in conn.execute("SELECT errand_id FROM errand_folders ORDER BY 1")]

@@ -21,7 +21,7 @@ await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [H
 let n = 0, bad = 0, page = '', filled = 0;
 const ok = (what, yes, more = '') => { bad += !yes; console.log(`${yes ? '✓' : '✗'} ${what}${yes ? '' : '：' + more}`); };
 const hook = async (event, more) => {
-  const p = spawn(HERE + '/../.venv/bin/python', ['gate.py'], { cwd: HERE, env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const p = spawn(HERE + '/../.venv/bin/python', ['qwen_hooks.py'], { cwd: HERE, env, stdio: ['pipe', 'pipe', 'inherit'] });
   p.stdin.end(JSON.stringify({ hook_event_name: event, session_id: 'try', prompt_id: 'try########0', ...more }));
   const out = (await p.stdout.toArray()).join('');
   if (p.exitCode ?? await new Promise((end) => p.on('exit', end))) throw new Error('关卡出错');

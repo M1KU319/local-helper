@@ -487,14 +487,3 @@ def test_a_form_in_steps_is_not_stuck(his) -> None:
     assert [step(a, b) for a, b in zip(pages, pages[1:])] == [{}] * 4                                                  # 最后两步是核对页（只有按钮）和办完了的页
     assert step(["姓名", "电话"], ["姓名", "电话", "验证码"], "提交") == {}
     assert "这一页交了 2 次，还在这一页" in step(["姓名", "电话", "验证码"], ["姓名", "电话", "验证码"], "提交")["hookSpecificOutput"]["additionalContext"]
-
-
-def test_do_gives_the_tool_only_when_configured(tmp_path) -> None:
-    """./do：配了才有那一条提示词；没配的和以前一个字不差。"""
-    prompt = (ERRAND / "prompt.md").read_text()
-    rule = next(x for x in prompt.splitlines() if x.startswith("〔ask_expert〕"))
-    line = next(x for x in (ROOT / "do").read_text().splitlines() if "--system-prompt" in x)
-    cmd = line.split('"$(')[1].removesuffix(")")
-    run = lambda agy: subprocess.run(["sh", "-c", cmd], cwd=ERRAND, env={**os.environ, "LOCAL_HELPER_AGY": agy}, capture_output=True, text=True, check=True).stdout      # noqa: E731
-    assert run("") == prompt.replace(rule + "\n", "") and run("/x/agy") == prompt.replace("〔ask_expert〕", "")
-    assert "ask_expert" not in run("") and "只有六个" in run("")

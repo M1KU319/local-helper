@@ -146,7 +146,7 @@ class Run:
 
     def hook(self, event: str, **more) -> dict:
         (self.d / "state.json").write_text(json.dumps(self.state))
-        p = subprocess.run([sys.executable, "gate.py"], cwd=ERRAND, env=self.env, text=True, capture_output=True,
+        p = subprocess.run([sys.executable, "qwen_hooks.py"], cwd=ERRAND, env=self.env, text=True, capture_output=True,
                            input=json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "s########0", **more}))
         assert p.returncode == 0, p.stderr
         return json.loads(p.stdout) if p.stdout else {}
@@ -600,7 +600,7 @@ def gate(tmp_path: Path, monkeypatch):
         gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
         base = Run.item("e1", "button", "")
         (tmp_path / "state.json").write_text(json.dumps({"url": f"https://{SITE}/", "host": SITE, "page": "p", "text": page, "items": {"e1": base | item}, "seen": {}, "filled": [], "look": 1, "at": 1}))
-        gate.before({"tool_name": f"mcp__errand__{tool}", "tool_input": args, "tool_use_id": "t", "prompt_id": "s#0", "session_id": "s"})
+        gate.handle(dict(version=1, event="propose", tool=tool, input=args, id="t", turn=0, session="s"))
         g = gate.rows("gate.jsonl")[-1]
         return g["decision"], g.get("why", ""), g
     return say
@@ -701,7 +701,7 @@ def test_two_lookups_finish_at_once(tmp_path: Path) -> None:
     for n in range(5):
         (tmp_path / str(n)).mkdir()
         run = Run(tmp_path / str(n)).put("e1", T, "姓（拼音）").put("e2", T, "手机号码")
-        both = [(subprocess.Popen([sys.executable, "gate.py"], cwd=ERRAND, env=run.env, text=True, stdin=subprocess.PIPE), tool, key, facts)
+        both = [(subprocess.Popen([sys.executable, "qwen_hooks.py"], cwd=ERRAND, env=run.env, text=True, stdin=subprocess.PIPE), tool, key, facts)
                 for tool, key, facts in (("about_me", "facts", ABOUT), ("my_habits", "habits", HABITS))]
         time.sleep(0.5)                                              # 两个都起好了、等着读，再一起给
         for p, tool, key, facts in both:

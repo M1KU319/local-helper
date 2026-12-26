@@ -1,11 +1,8 @@
-"""./do 的关卡：Qwen Code 的钩子，每件事发生时跑一次（从标准输入收一个 JSON）。设置在 .qwen/settings.json。
-
-  UserPromptSubmit  他亲手打的那句记进 said.jsonl，并记总账。只认两种：submitted_prompt（在对话里打的；贴进来的一大段在里面只剩一个占位，
-                    换回全文，见 pasted），和 ./do 后面跟的那句（do 写在 opening.txt 里）。翻历史调出来再发的没有出处，不记，当没说过
-  PreToolUse        放行、拦下，或停下来问他。先记总账，记进去了才放行；每次都写一行 gate.jsonl，工具（browser.mjs）动手以前查它，没有就不做
-  PostToolUse       （没做成是 PostToolUseFailure）同一条记录再记一版：做成了没有、那一格里现在是什么；查到的“关于我”“我的习惯”记进 facts.jsonl
-  Stop              办完了没有（check.py），和这一轮记下了什么，告诉他：第一行是「办完了」「没办完」「要你看」
-  SessionEnd        把没点头的、办完记总账，都记进去了就把这次的文件夹删掉
+"""./do 的授权、执行证据和总账。受信宿主每次提交一条 v1 JSON 事件。
+  prompt  记录本轮用户原话和可信控制命令，撤回未获批准的旧操作。
+  propose  先记总账，再给出 allow、ask 或 deny，浏览器领取一次派发凭证。
+  complete、failed、decline  回传实际结果、失败或拒绝。私密资料读回后作为来源证据。
+  stop  汇总本轮的完成证据。end  结清未批准操作，全部送达后清理本任务。
 
 总账（docs/protocol.md「办事」）：来源 mac:errand，一件事的编号是这次文件夹的名字。走收件接口，用搬运器的那个令牌。
   errand.said       他说的一句（编号/s几）
@@ -39,12 +36,12 @@
     也不拦，免得它转去对话里要他亲口说“同意”（12-21 真模型两遍卡在这里）。
   · 填过的格子被网页清空、改掉了（kept.py，退回前一页时常有）：再给它看那一页时当场说；离开这一页时（下一步、保存、提交……）必填的还空着、填过的没了，
     拦一次，同一个样子再按就放行，免得网站标错了必填就卡死。
-  · 问过、他没点头的那一件，他开口以前不再问：一批里有的做成了、有的他拒绝了，Qwen Code 会让模型接着做，再弹出来的框会接住他正在打的字和回车。
+  · 问过、他没点头的那一件，他开口以前不再问：一批里有的做成了、有的他拒绝了，宿主可能让模型接着做，再弹出来的框会接住他正在打的字和回车。
   · 站点授权和提交方式由浏览器快照提供。页面文案和路径只触发额外风险检查，不能授权提交。未知站点和可能不可逆的操作交给用户。
 程序看不出来的靠清单，每一处都写着取自哪一条、什么时候记的：猜得、推得合不合理；用了过期的那一条；值对但填错了格子；
 把号码编成 base64、拆到好几格、用英文单词拼出来这类更绕的；words.py 里没列进来的动作链接（同一个网站的链接默认放行）。
 
-这次对话的东西放在 $ERRAND_RUN（do 建的 data/errand/<日期-时刻>/）。
+这次对话的东西放在 $ERRAND_RUN（do 建的 data/errand/<日期-时刻-进程号>/）。
 """
 
 from __future__ import annotations
@@ -80,14 +77,14 @@ from local_helper.vision import make_vision
 from words import CHANGE, action_path, plain as normalized_label, risk
 
 RUN = Path(os.environ["ERRAND_RUN"])
-FREE = ("mcp__errand__look", "mcp__local-helper__about_me", "mcp__local-helper__my_habits")
+FREE = ("look", "about_me", "my_habits")
 ACTS = ("open", "fill", "click", "look")                                # 每一步做完以后存下网页的几样，按先后编号
 GUESS, SAID, ABOUT, HABIT, PAGE = "guess", "said", "about_me", "habit", "page"
 ID = re.compile(r"(?<![A-Za-z0-9])[fh]\d+(?![A-Za-z0-9])")              # “关于我”“我的习惯”里一条的编号
 ASKED = re.compile(r"(?<![A-Za-z0-9])g\d+(?![A-Za-z0-9])")             # 问 Gemini 的一次的编号
-EXPERT = "mcp__errand__ask_expert"
-PAUSE = "mcp__errand__pause_submission"
-KEEP_EMPTY = "mcp__errand__keep_empty"
+EXPERT = "ask_expert"
+PAUSE = "pause_submission"
+KEEP_EMPTY = "keep_empty"
 
 # ───────────── 认字 ─────────────
 
@@ -112,7 +109,6 @@ DATE = re.compile(rf"(?<!\d)(?:(?:19|20)\d{{2}}[-/.]{MONTH}(?:[-/.]{DAY})?|{DAY}
 CLOCK = re.compile(r"(?<!\d)[0-2]?\d:[0-5]\d(:[0-5]\d)?(?!\d)")
 DATE_FIELD = re.compile(r"日期|日子|出生|生日|时间|有效期|到期|\bdate\b|birth|expiry|expires|\btime\b", re.I)
 LONG = re.compile(r"[A-Za-z]{0,3}\d(?:[ .-]?\d){6,}[Xx]?")             # 证件号、电话、卡号这类长号码：七位以上（邮编六位，不算）
-PASTE = re.compile(r"\[Pasted Content \d+ chars\](?: #\d+)?")      # 贴进来的一大段折成的占位
 RUN5 = re.compile(r"\d(?:[\W_]{0,2}\d){4,}")                         # 五位以上的号码，中间隔着标点空格也算
 PHONE = re.compile(r"(?<!\d)(?:\+|00)?\(?\d(?:[ .()-]{0,2}\d){6,14}(?!\d)")
 CC = re.compile(r"1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|\d{3}")      # 国家码（ITU E.164）：一位、两位的就这些，别的都是三位
@@ -913,7 +909,7 @@ def judged(d: dict | None, ask: bool) -> dict | None:
     guessed = [f["label"] for f in done(st) if f["basis"] == GUESS and call(f["call"]) not in nodded] if st.get("filled") else []
     yours = list(dict.fromkeys(g["name"] for g in rows("gate.jsonl") if g["decision"] == "deny" and g.get("name") and YOURS.search(g["why"])))
     out = {**v, "requirements": reqs, "told": check.told(v, reqs, got, guessed, yours, needs.get("no_submit", [])), "upto": {"steps": len(ss), "said": len(said)}, "judge": judge, "report": got["report"],
-           "session": d and d.get("session_id"), "turn": d and turn(d)}
+           "session": d and d.get("session"), "turn": d and d["turn"]}
     if [out[k] for k in ("verdict", "missing", "why", "requirements", "told")] != [last.get("v", {}).get(k) for k in ("verdict", "missing", "why", "requirements", "told")]:
         ledger("errand.verdict", f"{RUN.name}/verdict", now(), out)
     again = bool(needs.get("error") or (judge or {}).get("failed") or (got["report"] or {}).get("error"))            # 模型没拆成、没判成、没问成的：下一轮末尾什么都没变也再试
@@ -923,22 +919,24 @@ def judged(d: dict | None, ask: bool) -> dict | None:
 
 # ───────────── 每件事 ─────────────
 
-def before(d: dict) -> None:
-    name, a = d["tool_name"], d["tool_input"]
-    short, st = name.removeprefix("mcp__errand__"), load("state.json")
+def before(d: dict) -> dict:
+    name, a = d["tool"], d["input"]
+    st = load("state.json")
     source = dispatch.context(RUN)
-    item = st.get("items", {}).get(a.get("ref"), {})
-    row = {"t_ms": now(), "id": d["tool_use_id"], "session": d["session_id"], "turn": turn(d), "tool": short,
+    item = st.get("items", {}).get(a.get("ref"), {}) if isinstance(a.get("ref"), str) else {}
+    url = a.get("url") if isinstance(a.get("url"), str) else ""
+    origin = sites.origin(url) if name == "open" else None
+    row = {"t_ms": now(), "id": d["id"], "session": d["session"], "turn": d["turn"], "tool": name,
            "input": {k: v for k, v in a.items() if k != "_dispatch"},
-           "model": os.environ["ERRAND_MODEL"], "prompt": "errand-" + hashlib.sha256(Path(__file__).with_name("prompt.md").read_bytes()).hexdigest()[:8],
-           "at": {"url": a["url"], "site": urlsplit(a["url"]).hostname} if short == "open" else {k: st.get(k) for k in ("url", "title", "page")} | {"site": item.get("host"), "group": item.get("group")}}
+           "model": os.environ["ERRAND_MODEL"], "prompt": d.get("profile", "host-v1"),
+           "at": {"url": url, "site": urlsplit(origin).hostname if origin else None} if name == "open" else {k: st.get(k) for k in ("url", "title", "page")} | {"site": item.get("host"), "group": item.get("group")}}
     try:
-        if short in dispatch.INPUTS and (a.keys() != dispatch.INPUTS[short] or not all(isinstance(x, str) and x for x in a.values())):
+        if name in dispatch.INPUTS and (a.keys() != dispatch.INPUTS[name] or not all(isinstance(x, str) and x for x in a.values())):
             raise Stop("只接受工具声明的操作参数，不能由模型提供授权。")
         if name in FREE:
             g = {"decision": "allow"}
-        elif name == "mcp__errand__open":
-            if not (origin := sites.origin(a["url"])):
+        elif name == "open":
+            if not origin:
                 raise Stop("网址要写全，http 或 https 开头。")
             u = urlsplit(a["url"])
             protect_address(a["url"], u.path + " " + u.query + " " + u.fragment)
@@ -951,9 +949,9 @@ def before(d: dict) -> None:
                 g = {"decision": "ask", "why": f"打开 {a['url']} 可能改变网站数据，按了可能改不回。"}
             else:
                 g = {"decision": "allow"}
-        elif name == "mcp__errand__fill":
+        elif name == "fill":
             g = fill(a, st)
-        elif name == "mcp__errand__click":
+        elif name == "click":
             g = click(a, st)
         elif name == EXPERT:
             g = expert(a, row)
@@ -970,7 +968,7 @@ def before(d: dict) -> None:
     except Stop as e:
         g = {"decision": "deny", "why": str(e), "name": item.get("label") or item.get("text")}
     row |= g
-    if row["decision"] == "deny" and short == "fill":
+    if row["decision"] == "deny" and name == "fill":
         row["why"] += stuck(row)
     if name not in FREE:
         if name not in (EXPERT, PAUSE, KEEP_EMPTY):                                     # 问 Gemini 的记在 errand.ask 里
@@ -981,49 +979,44 @@ def before(d: dict) -> None:
             row |= {"decision": "deny", "why": f"总账记不进去，这一步不做（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。"}
             if name not in (EXPERT, PAUSE, KEEP_EMPTY):
                 step(row, "denied")
-    hook = {"hookEventName": "PreToolUse"}
-    if row["decision"] != "deny" and short in dispatch.INPUTS:
-        hook["updatedInput"] = dispatch.issue(row, source, st)
+    result = {"decision": row["decision"]}
+    if row["decision"] != "deny" and name in dispatch.INPUTS:
+        result["dispatch"] = dispatch.issue(row, source, st)
     add("gate.jsonl", row)
     if row["decision"] != "allow":
-        hook.update(permissionDecision=row["decision"], permissionDecisionReason=row["why"])
-    if len(hook) > 1:
-        print(json.dumps({"hookSpecificOutput": hook}, ensure_ascii=False))
+        result["reason"] = row["why"]
+    return result
 
 
-def turn(d: dict) -> int | None:
-    return int(d["prompt_id"].rsplit("#", 1)[1]) if "#" in d.get("prompt_id", "") else None
-
-
-def after(d: dict) -> None:
-    name, a = d["tool_name"], d["tool_input"]
+def after(d: dict) -> dict:
+    name, a = d["tool"], d["input"]
     if name in FREE[1:]:
-        add("after.jsonl", {"id": d["tool_use_id"]})
-        got = json.loads("".join(p["text"] for p in d["tool_response"]["llmContent"]))
+        add("after.jsonl", {"id": d["id"]})
+        got = json.loads(d["text"])
         add("facts.jsonl", {e["id"]: {k: e[k] for k in ("line", "created_ms", "changed_ms")} for e in got.get("facts", got.get("habits"))})
         if "facts" in got:
             mark()
-        return
-    g = next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"]), None)
-    shown, st = "".join(p["text"] for p in d["tool_response"]["llmContent"]), load("state.json")
+        return {}
+    g = next((x for x in rows("gate.jsonl") if x["id"] == d["id"]), None)
+    shown, st = d["text"], load("state.json")
     back = bool(g and g.get("submits") and not LATE.match(shown) and all(st.get(k) == g["at"].get(k) for k in ("url", "page")) and same_cells(g["cells"], cells(st)))      # 交了，还在这一页
     gone, marks = shaken(st) if g and g["tool"] in ACTS and WHOLE.search(shown) else ("", [])
-    grant = (g and g.get("origin") and g["decision"] == "ask" and g["session"] == d["session_id"]
-             and name == "mcp__errand__" + g["tool"] and {k: v for k, v in a.items() if k != "_dispatch"} == g["input"]
+    grant = (g and g.get("origin") and g["decision"] == "ask" and g["session"] == d["session"]
+             and name == g["tool"] and {k: v for k, v in a.items() if k != "_dispatch"} == g["input"]
              and dispatch.dispatched(RUN, g))
-    add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"shaken": marks} if marks else {}))
-    if more := "\n".join(x for x in (stuck(g) if back else "", gone) if x):
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": more}}, ensure_ascii=False))
+    add("after.jsonl", {"id": d["id"]} | ({"back": True} if back else {}) | ({"shaken": marks} if marks else {}))
+    more = "\n".join(x for x in (stuck(g) if back else "", gone) if x)
     if g and g["tool"] in ACTS and not LATE.match(shown):
         saw(g, shown)
     if not g or name in (*FREE, EXPERT, PAUSE, KEEP_EMPTY):
         sent()
-        return
+        return {"message": more}
     if grant:
         sites.grant(RUN, g["origin"], g["id"])
     f = next(x for x in reversed(done(load("state.json"))) if call(x["call"]) == call(a)) if g["tool"] == "fill" else None
     step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"late": True} if LATE.match(shown) else {}))      # late：网页一直没回话，点上没有不知道
     sent()
+    return {"message": more}
 
 
 def sent() -> None:
@@ -1040,7 +1033,7 @@ def same_thing(g: dict) -> tuple:
 
 
 def waiting() -> list[dict]:
-    """停下来问了、还没做的：他没点头，或者框还开着。他拒绝时 Qwen Code 不叫钩子，所以分不出是哪一种。"""
+    """停下来问了、还没做的：他没点头，或者框还开着。有的宿主拒绝时不通知关卡，分不出是哪一种。"""
     did = {r["id"] for r in rows("after.jsonl")}
     return [g for g in rows("gate.jsonl") if g["decision"] == "ask" and g["id"] not in did]
 
@@ -1052,12 +1045,6 @@ def refused(answer: str | None = None) -> None:
         if g["tool"] != "ask_expert":
             step(g, "refused", answer=answer)
     unanswered(answer)
-
-
-def pasted(typed: str, prompt: str) -> str:
-    """他发的整段话：贴进来的一大段，submitted_prompt 里只是一个占位「[Pasted Content 1301 chars]」，全文在 prompt 里，用标记包着、反斜杠写成两个。"""
-    blocks = [b.replace("\\\\", "\\") for b in re.findall(r"<clipboard-paste>\n(.*?)\n</clipboard-paste>", prompt, re.S)]
-    return PASTE.sub(lambda m: blocks.pop(0) if blocks else m[0], typed)
 
 
 def over(reason: str | None) -> None:
@@ -1078,49 +1065,64 @@ def noted(since: str) -> list[str]:
     return lines[told:]
 
 
-def main() -> None:
-    d = json.load(sys.stdin)
-    match d["hook_event_name"]:
-        case "UserPromptSubmit":
-            dispatch.begin(RUN, d["session_id"])
-            typed = d.get("submitted_prompt") or (d["prompt"] if turn(d) == 0 and d["prompt"].strip() == (RUN / "opening.txt").read_text().strip() else None)
-            control = restrict_submission("host", d.get("submitted_prompt"))
-            text = pasted(typed, d["prompt"]) if typed and not control else None
+def handle(d: dict, *, review: bool = False) -> dict:
+    """Trusted-host input only. Neither the model nor a webpage may call this bridge."""
+    if d["version"] != 1 or not isinstance(d["session"], str) or not d["session"]:
+        raise ValueError("无效宿主协议或会话")
+    if d["event"] in ("propose", "complete", "failed", "decline") and not (
+        isinstance(d["input"], dict) and all(isinstance(d[k], str) and d[k] for k in ("id", "tool"))
+    ):
+        raise ValueError("无效操作事件")
+    match d["event"]:
+        case "prompt":
+            dispatch.begin(RUN, d["session"])
+            typed = d.get("typed", d["text"])
+            control = restrict_submission("host", d.get("submitted", typed))
+            text = d["text"] if typed and not control else None
             refused(text)
             if text:
                 t, n = now(), len(rows("said.jsonl")) + 1
-                add("said.jsonl", {"t_ms": t, "turn": turn(d), "text": text, "typed": typed})
-                ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session_id"], "turn": turn(d), "said": text, "typed": typed})
+                add("said.jsonl", {"t_ms": t, "turn": d["turn"], "text": text, "typed": typed})
+                ledger("errand.said", f"{RUN.name}/s{n}", t, {"session": d["session"], "turn": d["turn"], "said": text, "typed": typed})
             try:
                 post()
             except Unsent as e:
-                print(json.dumps({"decision": "block", "reason": f"总账记不进去（{e}）。记不下来的事不做：先把它弄好，再说一遍。"}, ensure_ascii=False))
-            else:
-                if control:
-                    # A terminal control is consumed here, never sent as task text to the Agent.
-                    print(json.dumps({"decision": "block", "reason": control}, ensure_ascii=False))
-        case "PreToolUse":
-            before(d)
-        case "PostToolUse":
-            after(d)
-        case "PostToolUseFailure":                             # 放行了、没做成；不算他没点头
-            add("after.jsonl", {"id": d["tool_use_id"], "failed": d["error"]})
-            if g := next((x for x in rows("gate.jsonl") if x["id"] == d["tool_use_id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None):
+                return {"decision": "block", "reason": f"总账记不进去（{e}）。记不下来的事不做：先把它弄好，再说一遍。"}
+            if control:
+                return {"decision": "block", "reason": control}
+        case "propose":
+            return before(d)
+        case "complete":
+            return after(d)
+        case "decline":
+            g = next((x for x in waiting() if x["id"] == d["id"] and x["session"] == d["session"]
+                      and x["tool"] == d["tool"] and x["input"] == d["input"]), None)
+            if not g or dispatch.dispatched(RUN, g):
+                raise ValueError("没有待拒绝的操作")
+            add("after.jsonl", {"id": g["id"], "refused": True})
+            if g["tool"] != "ask_expert":
+                step(g, "refused")
+            sent()
+        case "failed":
+            add("after.jsonl", {"id": d["id"], "failed": d["error"]})
+            if g := next((x for x in rows("gate.jsonl") if x["id"] == d["id"] and x["decision"] != "deny" and x["tool"] in ("open", "fill", "click")), None):
                 step(g, "failed", error=d["error"])
                 sent()
-        case "Stop":                                           # 他看到的最后一段话由程序写：模型自己说办完了不算
-            v, new = judged(d, ask=True), noted("told.json")
+        case "stop":
+            v, new = judged(d, ask=review), noted("told.json")
             sent()
             say = ([v["told"]] if v else []) + [f"这一轮记下了 {len(new)} 条：" + "；".join(new)] * bool(new)
             if (order() or submission.current(RUN).get("source") != "review") and (notice := submission.notice(RUN)):
                 say.append(notice)
-            if say:
-                print(json.dumps({"systemMessage": "\n".join(say)}, ensure_ascii=False))
-        case "SessionEnd" if d.get("reason") != "clear":       # /clear 只清对话，事还在办
+            return {"message": "\n".join(say)}
+        case "end":
             try:
                 over(d.get("reason"))
             except Unsent:
                 pass
+        case _:
+            raise ValueError("未知宿主事件")
+    return {}
 
 
 if __name__ == "__main__":
@@ -1130,4 +1132,4 @@ if __name__ == "__main__":
         except Unsent as e:
             sys.exit(f"上次办的事（{RUN.name}）还没记进总账：{e}")
     else:
-        main()
+        print(json.dumps(handle(json.load(sys.stdin)), ensure_ascii=False))

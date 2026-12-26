@@ -19,11 +19,11 @@
   },
   "ui": {"statusLine": {"type": "command", "command": "sed -n '$s/^/记下了：/p' \"$ERRAND_RUN/noted.txt\" 2>/dev/null", "refreshInterval": 1}},
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
-    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
-    "PostToolUse": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30, "onFailure": "block"}]}],
-    "PostToolUseFailure": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 900}]}],
-    "SessionEnd": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["gate.py"], "timeout": 30}]}]
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["qwen_hooks.py"], "timeout": 30, "onFailure": "block"}]}],
+    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["qwen_hooks.py"], "timeout": 30, "onFailure": "block"}]}],
+    "PostToolUse": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["qwen_hooks.py"], "timeout": 30, "onFailure": "block"}]}],
+    "PostToolUseFailure": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["qwen_hooks.py"], "timeout": 30}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["qwen_hooks.py"], "timeout": 900}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "../.venv/bin/python", "args": ["qwen_hooks.py"], "timeout": 30}]}]
   }
 }

@@ -324,7 +324,7 @@ def test_optional_textarea_needs_a_real_source_and_explicit_field_consent(gate):
 
 
 @pytest.mark.parametrize("change", ["expired", "other_session", "valid"])
-def test_real_hook_with_stale_time_or_unrelated_session(host, monkeypatch, capsys, change):
+def test_real_hook_with_stale_time_or_unrelated_session(host, monkeypatch, change):
     """Use a genuine host-issued ticket with a historical issue time. Do not alter the log."""
     from test_errand import ERRAND
     h = host("青岛")
@@ -335,9 +335,10 @@ def test_real_hook_with_stale_time_or_unrelated_session(host, monkeypatch, capsy
     if change == "expired":
         then = guard.now() - 86_400_000
         monkeypatch.setattr(guard, "now", lambda: then)
-    guard.before(dict(tool_name="mcp__errand__fill", tool_input=CITY, tool_use_id="new",
+    import qwen_hooks
+    response = qwen_hooks.hook(dict(hook_event_name="PreToolUse", tool_name="mcp__errand__fill", tool_input=CITY, tool_use_id="new",
                       prompt_id="s#0", session_id="not-s" if change == "other_session" else "s"))
-    hook = json.loads(capsys.readouterr().out or "{}").get("hookSpecificOutput", {})
+    hook = response.get("hookSpecificOutput", {})
     result = h.dispatch("fill", hook.get("updatedInput", CITY))
     if change == "valid":
         assert h.calls[1:] == [["fill", "e2", "青岛"]] and not h.questions
