@@ -192,6 +192,24 @@ def beside_day(text: str, found: list[dict], shown: dict[str, dict], now: dateti
     return text.replace(day, said), [{**c, "when": c["when"].replace(day, said)} if c is ch else c for c in found], (said, day)
 
 
+def unnamed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], now: datetime) -> bool:
+    """他没说是哪一条：没说到内容，没说它的日子钟点（「那条取消吧」「推迟一个小时」「都取消」）。"""
+    t = shown[ch["target"]]
+    return not plain.named(text, t["p"]["text"], ch["action"], now.date()) and not retime.told(text, t["p"], ch, now, found, beside(t, shown))[0]
+
+
+def on_record(text: str, found: list[dict], shown: dict[str, dict], by: Near, now: datetime) -> list[dict]:
+    """模型认出他要改、没指出是哪一条的（target 空着）：他一条都没说到，有记录为凭的（by.just）照他的话又只能是那几条（pointed），就是那几条，照样往下查；
+    问过他「是不是这一条」，他说「对，取消吧」的就是这样。不然原样，后面问他。"""
+    just, out = {p["reminder_id"] for p in by.just}, []
+    said = any(x["kind"] == REMINDER and mentions(text, x["p"]["text"]) for x in shown.values())
+    for c in found:
+        own = [] if c["target"] or c["action"] == "undo" or said else [{**c, "target": k} for k, x in shown.items() if x["kind"] == REMINDER and x["p"]["reminder_id"] in just]
+        whole = [*(x for x in found if x is not c), *own]
+        out += own if own and all(unnamed(text, x, shown, whole, now) and pointed(text, x, shown, whole, by, now) is None for x in own) else [c]
+    return out
+
+
 def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: Near, now: datetime) -> list[dict] | None:
     """他没说是哪一条（「那条取消吧」「推迟一个小时」「都取消」：没说到内容，没说它的日子钟点）：模型指的是猜的，程序自己算他指的只能是
     哪几条，和模型指的一样才算。一样、他说了是哪一条：None；不一样：像的那几条，问他（可能一条都没有）。
@@ -204,7 +222,7 @@ def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: 
     others = beside(t, shown)
     same = {c["target"] for c in found if c["action"] == ch["action"] and c["target"] in shown and shown[c["target"]]["kind"] == REMINDER}
     loose = {k for k in same if not plain.named(text, shown[k]["p"]["text"], ch["action"], base)}
-    if ch["target"] not in loose or retime.told(text, t["p"], ch, now, found, others)[0]:
+    if not unnamed(text, ch, shown, found, now):
         return None
     here = [] if by.over or JUST.search(phrase.norm(text)) else by.here
     pool = by.just or here
@@ -881,6 +899,7 @@ class Fix:
             self._memory({"kind": e["kind"], "e": e}, {"target": e["id"], "action": "undo", "what": None, "when": None, "which": None, "reason": None}, shown, rec, self.back)
         text, found, self.put = beside_day(text, together(text, shown, rec["found"] or [], now), shown, now)
         found = [{**c, "action": "undo"} if c["target"] in shown and shown[c["target"]]["kind"] != REMINDER else c for c in found]      # 记下的一条只有撤不撤
+        found = on_record(text, found, shown, by, now)
         ruled, rest = self._ruled(text)
         for ch in found:
             t = shown.get(ch["target"]) if ch["target"] else None

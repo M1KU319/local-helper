@@ -495,6 +495,10 @@ def test_words_in_an_answer_do_not_make_it_the_one_he_means(lh, env, said, chang
         heard(lh, c, y, "绿萝怎么养", WATER)                             # 问过以后又说了别的：回到原来那样
     note = say(lh, c, y, said, change=changes({"target": "r2" if mine else "r1", **change}))
     assert every(env) == was
+    if not mine and "推迟" not in said:                               # 只问了这一条，他说是：模型没指出是哪一条，也就是它
+        say(lh, c, y, "对，取消吧" if "都" not in then else then, change=changes({"target": None, **change}))
+        assert head(env, rid)["status"] == "cancelled"
+        return
     both = [{"target": f"r{i + 1}", **change} for i in range(len(was))] if "都" in then or "全部" in then else [{"target": "r2" if mine else "r1", **change}]
     say(lh, c, y, then if len(both) > 1 or not mine else f"绿萝那条，{then}", change=changes(*both))
     p = head(env, rid)
@@ -528,6 +532,26 @@ def test_what_is_on_record_settles_it_whatever_the_answer_says(lh, env):
     was = head(env, again)["fired_ms"]
     say(lh, c, y, "推迟一个小时", change=changes({"when": "推迟一个小时"}))                              # 刚响过：就是它
     assert head(env, again)["due_ms"] > was + 3_000_000
+
+
+def test_what_the_record_leaves_when_the_model_names_none(lh, env):
+    """模型认出他要改、没指出是哪一条：有记录为凭的只有一条，就是它；有两条的，说了「都」才两条都动；他说了是什么事、哪天的，问他。"""
+    c, conv = lh.client(), uid()
+    tooth, meet = two(lh, env, c, conv)
+    none, was = changes({"target": None, "action": "cancel"}), every(env)
+    for said in ("买鸡蛋那条取消", "三点那条取消吧", "不想去了，要不取消？"):                    # 刚建的是开会，后天四点：不拿它顶替，问
+        note = say(lh, c, conv, said, change=none)
+        assert every(env) == was and "改了：" not in note and "开会" in note, said
+    note = say(lh, c, conv, "推迟一个小时", change=changes({"target": None, "when": "推迟一个小时"}))          # 上一句说的是开会
+    assert head(env, meet)["due_ms"] == was["开会"][1] + 3_600_000 and head(env, tooth)["due_ms"] == was["看牙"][1] and "改了：" in note
+    note = say(lh, c, conv, "看牙那条取消", change=none)
+    assert head(env, tooth)["status"] == "active" and "看牙" in note
+    say(lh, c, conv, "你好")
+    say(lh, c, conv, "那条取消吧", change=none)                                                          # 刚才没说到哪条：两条都列出来
+    say(lh, c, conv, "取消吧", change=none)
+    assert {x[0] for x in every(env).values()} == {"active"}
+    say(lh, c, conv, "都取消", change=none)
+    assert {x[0] for x in every(env).values()} == {"cancelled"}
 
 
 @pytest.mark.parametrize("said", ["给绿萝浇水那条取消", "绿萝浇水不用提醒了", "明天那条取消吧"])
