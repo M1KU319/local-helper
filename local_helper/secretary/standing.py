@@ -300,18 +300,18 @@ class Reading:
         return not o.on and not o.but and self.line(o, taken) == self.words({*o.what} & self.solid)
 
     def run(self, o: Order | None) -> tuple[int, int, list] | None:
-        """这一件说的是定几点、几条的哪一截（rules.runs）。没有：None。"""
-        return next((x for x in self.runs if o and o.all & {*range(x[0] + 1, x[1] + 1)}), None)
+        """这一件说的是定几点、几条的哪一截（rules.runs）。没有：None。例外那几段定的是另一样，不是它（「没说时间就上午十一点，周末别主动找我」）。"""
+        return next((x for x in self.runs if o and {*o.what, *o.on} & {*range(x[0] + 1, x[1] + 1)}), None)
 
     def counted(self, o: Order, loose: set[int], reminding: set[int]) -> bool:
-        """定几点、几条的一件（run），他整段话里别的几段都有着落，才能照着办：是它的条件、例外，是不相干的（同一整句里说到了哪几天的不算，rules.dated），叫它到点提醒的（reminding），或者是另一整句里看准了的另一件（loose：摘出来了、程序读不出的几件说到的几段，不算）。
+        """定几点、几条的一件（run），他整段话里别的几段都有着落，才能照着办：是它的条件、例外，是不相干的（同一整句里说到了哪几天的不算，rules.dated），叫它到点提醒的（reminding），它是不许的、是谁的例外的那一件，或者是另一整句里看准了的另一件（loose：摘出来了、程序读不出的几件说到的几段，不算）。
         那一截里说了几样的，别处又给同一样定了别的数的，不算。"""
         (a, b, some), here = self.run(o), self.beside(o.all)
         def apart(n: int) -> bool:
             p = self.of({n})
             if n in self.aside and self.aside[n] != APART and (self.aside[n] != WHY or p is None or self.how(p) == ""):          # 单独问过：不是另一件事；一处当它是吩咐、一处当它是原因，也不算
                 return False
-            return p is not None and p is not o and p.kind != NEITHER and self.how(p) is not None and not p.all & (self.beside(o.all) | loose)
+            return p is not None and p is not o and p.kind != NEITHER and self.how(p) is not None and (o.kind == BAN and {*o.what} <= {*p.but} or not p.all & (self.beside(o.all) | loose))
         return len(some) == 1 and not any(rules.clash(r, some[0][1]) for x in self.runs for _, r in x[2]) and all(
             n in self.rest and not (n in here and rules.dated(self.cs[n - 1])) or n in reminding or apart(n) for n in self.solid - o.all - {*range(a + 1, b + 1)})
 

@@ -17,7 +17,7 @@ from test_secretary_remembered import forget, kept, turn
 from test_secretary_rules_beside import EIGHT, governs, sets
 from test_secretary_scope import at, remind
 
-from local_helper.secretary import asked, plain, rules, setting, standing
+from local_helper.secretary import asked, memory, plain, rules, setting, standing
 from local_helper.secretary.standing import DO
 
 NAMES = {v: k for k, v in setting.KINDS.items()}
@@ -395,3 +395,57 @@ def test_whose_day_it_is():
     for answer, when, due in (("今天", "今天", ["12-26 08:15"]), ("明天", "明天", ["12-27 08:15"]), ("对", None, [])):
         got, left = settle(answer, one("交房租", when), pending=[old], before=text)
         assert got == due and len(left) == (not due), (answer, got, left)
+
+
+ELEVEN = {"kind": "time", "at": "11:00"}
+UNSAID, SUNDAY = "往后我不说时间你就按上午十一点来", "礼拜天可别"
+
+
+def excepted(lh, env, limit: str, *items: dict, first: bool = False, order: dict | None = None, but=(2,), sep: str = "，", **quoted) -> tuple[str, dict, str, list]:  # noqa: F811
+    """「往后我不说时间你就按上午十一点来，<limit>」走一轮。order：limit 那一段模型又看成了哪一件；but：它是不是第一件的例外；items：摘的那一步另摘的，first：先摘的它们；quoted：单独问的那一次抄出来的。返回他的话、记着的、备注、问着的。"""
+    text = f"{UNSAID}{sep}{limit}"
+    lh.local.answers[SETTING] = {"what": NAMES["time"], "value": "上午十一点", "by": "不说时间", "about": None, "days": None, "rest": [], "why": [], "talk": ["往后", "你就", "按", "来"], **quoted}
+    reads(lh, item(1, but=but, kind=DO), *([order] if order else []))
+    note = turn(lh, uid(), 1, text, remember=True, heard=[*items, *picks(UNSAID, ELEVEN)] if first else [*picks(UNSAID, ELEVEN), *items])
+    got = text, governs(env), note, kept(env)["open"]
+    with env.pool.connection() as conn:
+        assert all(memory.banned(e) for e in memory.active(conn, ("chat.habit",)) if e["line"] == text and "别" in limit)
+    forget(lh)
+    return got
+
+
+@pytest.mark.parametrize("sep", ["，", "。"])
+@pytest.mark.parametrize("first", [True, False])
+def test_an_exception_is_neither_a_condition_nor_an_order_of_its_own(lh, env, sep, first):  # noqa: F811
+    """「礼拜天可别」模型说是那一件的例外，又当成另一件不许的（摘成了「礼拜天不要提醒」），单独问的那一次还把礼拜天抄成了哪几天：只记他整句的话，不照着办，说出是哪几个字，不拿反过来的一句问他，也不多记一条更宽的。"""
+    text, got, note, asks = excepted(lh, env, SUNDAY, habit("礼拜天不要提醒"), first=first, order=item(2), sep=sep, days="礼拜天")
+    assert got == {text: None} and asks == [] and f"「{SUNDAY}」" in note and "还没照着办" in note and "吗？" not in note and "不要提醒" not in note, (got, note)
+
+
+def test_an_exception_nothing_was_copied_from_is_named(lh, env):  # noqa: F811
+    for limit in ("我妈的事可别", "过年那几天不算", "修车的另说"):
+        text, got, note, asks = excepted(lh, env, limit)
+        assert got == {text: None} and asks == [] and f"「{limit}」" in note and "还没照着办" in note, (limit, got, note)
+
+
+@pytest.mark.parametrize("sep", ["，", "。"])
+@pytest.mark.parametrize("first", [True, False])
+def test_a_ban_the_program_keeps_itself_stays_its_own(lh, env, sep, first):  # noqa: F811
+    """例外那几个字自己就是程序管得了的一条不许的：那一条照记、照管；没说几点的那一条带着例外，不照着办，说出来。"""
+    limit = "周末别主动找我"
+    text, got, note, asks = excepted(lh, env, limit, *sets(limit), first=first, order=item(2), sep=sep, days="周末")
+    assert got == {limit: rules.read(limit), text: None} and rules.quiet(got[limit]) and asks == [] and f"「{limit}」" in note and "还没照着办" in note, (got, note)
+
+
+def test_a_ban_that_is_nobodys_exception_stays_as_it_was(lh, env):  # noqa: F811
+    limit = "周报别发给我哥"
+    for first in (True, False):
+        text, got, note, asks = excepted(lh, env, limit, habit(limit), first=first, order=item(2), but=())
+        assert limit in got and got[limit] is None, (got, note)
+
+
+def test_a_condition_with_its_day_copied_is_followed(lh, env):  # noqa: F811
+    text = answers(lh, "time", "往后[周二周四|days][练瑜伽|about]，[没说时间的|by]就[晚上七点|value]")
+    reads(lh, item(2, on=[1], kind=DO))
+    note = turn(lh, uid(), 1, text, remember=True, heard=picks(text, YOGA[1]))
+    assert list(governs(env).values()) == [{"kind": "time", "at": "19:00", "on": {"days": [1, 3], "about": "练瑜伽"}}] and kept(env)["open"] == [], note
