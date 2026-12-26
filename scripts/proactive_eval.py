@@ -374,10 +374,10 @@ def run_memos(v: Vision) -> None:
 
 
 OLD_PLAN = gateway.PLAN
-for _k in ("remind", "remember", "correct", "why"):
+for _k in ("remind", "remember", "correct"):
     OLD_PLAN = OLD_PLAN.replace(f"\n- {_k}：" + OLD_PLAN.split(f"\n- {_k}：", 1)[1].split("\n", 1)[0], "")
-OLD_PLAN = OLD_PLAN.replace(', "remind": false, "remember": false, "correct": false, "why": "不是"}}', "}}")
-assert all(OLD_PLAN.count(k) == 0 for k in ("remind", "remember", "correct", "why"))
+OLD_PLAN = OLD_PLAN.replace(', "remind": false, "remember": false, "correct": false}}', "}}")
+assert all(OLD_PLAN.count(k) == 0 for k in ("remind", "remember", "correct"))
 OLD_PLAN_SCHEMA = schema(**{k: gateway.PLAN_SCHEMA["properties"][k] for k in ("keywords", "from", "to")})
 
 

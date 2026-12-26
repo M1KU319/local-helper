@@ -163,7 +163,7 @@ def test_what_it_decided_before_can_be_explained(env, was, start):
             assert at == sorted(at) and rec["stay"] == "why"
             assert ("现在：取消了" in line) == (last[rid]["status"] == "cancelled")
         else:
-            assert text == "关火" and (lines, rec["stay"]) == (["这件事没有留下为什么的记录"], "why")
+            assert text == "关火" and (lines, rec["stay"]) == (["提醒「关火」：这件事没有留下为什么的记录"], "why")
     for question, of_, words in (("你为什么记着我妈妈叫陈桂芳", "陈桂芳」", ["那句话里告诉我的"]), ("你为什么告诉我大提琴修好了没有", "主动跟他说的「", ["从你的资料里找到的："]),
                                  ("帮我填签证那次，你职业那一格为什么这样填", "替他办的「", ["说的「我是会计」", "你改了："])):
         lines, _ = ask(lh, c, question, of=of_)

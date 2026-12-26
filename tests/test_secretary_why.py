@@ -4,26 +4,31 @@
 
 from __future__ import annotations
 
+import json
 import re
+import threading
+import time
 from datetime import datetime, timedelta
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 from conftest import note
 from test_consent_sources import step
-from test_secretary import ASKED, CORRECT, FILL, INFERRED, JUDGE, LOCAL_ANSWER, MEMO, REMEMBER, WHICH, Lh, uid
+from test_secretary import ASKED, CORRECT, FILL, HUSH, INFERRED, JUDGE, LOCAL_ANSWER, MEMO, REMEMBER, WHICH, Lh, uid
 from test_secretary_decisions import rows
 from test_secretary_learn import explain, fill_rules, head, read, remind, talk
 from test_secretary_memory import fact, habit, say
 from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_names import answers, seen
-from test_secretary_proactive import inferred, reminders
+from test_secretary_proactive import Listing, inferred, reminders
 from test_voice import FakeAsr
 
-from local_helper import erase, sensitive
-from local_helper.secretary import AUDIT_CHECK, FACT, INBOX, PROACTIVE, correct, corrections, decisions, ledger, memory, rules, when, why
+from local_helper import erase, gateway, sensitive
+from local_helper.secretary import AUDIT_CHECK, FACT, INBOX, MESSAGE, PROACTIVE, correct, corrections, decisions, ledger, memory, rules, when, why
 from local_helper.secretary.client import follow
-from local_helper.secretary.why import NO, NONE, ONE, SEVERAL, UNSURE, YES
+from local_helper.secretary.why import NONE, ONE, SEVERAL
 
 
 @pytest.fixture()
@@ -48,8 +53,8 @@ def put_away(lh, env, rid: str, read: list[tuple[str, str]]) -> None:
 # ───────────── 提醒清单照实写 ─────────────
 
 def test_closed_by_the_secretary_is_not_done(lh, env):
-    """它自己收起来的跟进：清单上写「我自己收起来的，你没说办完」，带着当时的依据；他自己点了完成的才写「办完了」；重复的响完最后一次的，办没办他没说。
-    可能发给云端的资料里只有状态，没有原因。"""
+    """它自己收起来的跟进：清单上写「秘书自己收起来的，他没说办完」；他自己点了完成的才写「办完了」；重复的响完最后一次的，办没办他没说。
+    谁要提醒的写「他」「秘书」，不写「我」；为什么这样不在清单里写。"""
     c, now = lh.client(), datetime.now().astimezone()
     mute, his, last = (inferred(env, x, now) for x in ("体检约了没有", "房租交了没有", "药吃完了没有"))
     put_away(lh, env, mute, [("chat.message", "m1")])
@@ -57,24 +62,25 @@ def test_closed_by_the_secretary_is_not_done(lh, env):
     (p,) = [x for x in reminders(env) if x["reminder_id"] == last]
     lh.app.write([ledger.record("chat.reminder", last, {**p, "status": "done", "done_by": "repeat_end", "fired_ms": ledger.now_ms()}, ledger.now_ms())], since=None)
     got = listed(env, now + timedelta(minutes=1))
-    assert any(x.startswith("我自己收起来的，你没说办完：体检约了没有（") and "记下的原因：我看了这以后的 1 条消息（你说的 1 条" in x for x in got)
+    assert any(x.startswith("秘书自己收起来的，他没说办完：体检约了没有（本来定在 ") and x.endswith("；他没叫提醒，是秘书自己要回头问他的跟进）") for x in got)
     assert [x.split("（")[0] for x in got if x.startswith("办完了")] == ["办完了：房租交了没有"]
     assert any(x.startswith("到点提醒过：药吃完了没有（最后一次是 ") for x in got)
-    with env.pool.connection() as conn:
-        assert "原因" not in str([line for _, line, _ in corrections.reminders(conn, now, why=False)])
+    assert "我" not in str(got) and not any("我" in x for x in (*corrections.STATES, *corrections.WHOSE.values()))
 
 
 def test_held_is_not_still_to_come(lh, env):
-    """到点了还压着没说的：不写「还没到点」，写该在什么时候说、哪天记下的原因；改过时间的，以前压过的那一次不算。"""
+    """到点了还压着没说的：不写「还没到点」，写该在什么时候说。为什么压着，他问了才说。"""
+    c = lh.client()
     morning = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
     rid = inferred(env, "体检约了没有", morning - timedelta(hours=1))
     (p,) = reminders(env)
     lh.app.write([decisions.held(p, "quota", morning, 3)], since=None)
     (line,) = listed(env, morning + timedelta(days=1))
-    assert line.startswith("到点了还没说：体检约了没有（该在 ") and "记下的原因：这条 09:00 就该说，今天已经说满 3 条，按“每天最多说 3 条”的默认规矩" in line
-    lh.app.write([ledger.record("chat.reminder", rid, {**p, "due_ms": p["due_ms"] + 3_600_000}, ledger.now_ms())], since=None)
-    (line,) = listed(env, morning + timedelta(days=1))
-    assert line.startswith("到点了还没说：") and "原因" not in line
+    assert re.fullmatch(r"到点了还没说：体检约了没有（该在 .+）09:00 说；他没叫提醒，是秘书自己要回头问他的跟进）", line), line
+    lh.app.cloud = None
+    (told,), rec = ask(lh, c, "体检约了没有那条，怎么没跟我说", of="提醒「体检约了没有」")
+    assert rec["answer"].startswith("提醒「体检约了没有」：我自己要回头问你的跟进；")         # 建它的那一条决定没留下的：谁要提醒的，照提醒自己记着的说
+    assert "这条 09:00 就该说，今天已经说满 3 条，按“每天最多说 3 条”的默认规矩" in told
     assert listed(env, morning - timedelta(hours=3))[0].startswith("还没到点：体检约了没有（定在 ")
 
 
@@ -89,15 +95,15 @@ def test_what_was_remembered_reads_as_it_did(lh, env):
 
 # ───────────── 他问为什么 ─────────────
 
-def ask(lh, c, text: str, conv: str | None = None, of: tuple | str = (), *, why: str = YES, how: str | None = None) -> tuple[list[str], dict]:
-    """问一句。why：模型说他是不是在问秘书自己为什么。of：模型从给它看的几件里挑中的，写它那一行里有的字（一件都没有：都不是），没给它看过就报错；how：分不出的写 SEVERAL。
+def ask(lh, c, text: str, conv: str | None = None, of: tuple | str = (), *, how: str | None = None) -> tuple[list[str], dict]:
+    """问一句。of：模型从给它看的几件里挑中的，写它那一行里有的字，没给它看过就报错；一件都没写的：他没问这些。how：挑了几件、说的是分不出。
     返回（给本机模型看的「我当时的依据」那几行，那一轮的留底）；没在本机答的，那几行是空的。"""
     conv, n = conv or uid(), len(lh.local.asked(LOCAL_ANSWER))
     if lh.app.cloud:
         lh.cloud.answers.append(["云端答的。"])
-    lh.local.why, lh.local.answers[WHICH] = why, pick((of,) if isinstance(of, str) else of, how)
+    lh.local.answers[WHICH] = pick((of,) if isinstance(of, str) else of, how)
     got = follow(c.send(conv, uid(), text))
-    lh.local.why = NO
+    lh.local.answers[WHICH] = {"is": NONE, "n": []}
     assert got["end"]["type"] == "done", got["end"]
     seen = lh.local.asked(LOCAL_ANSWER)[n:]
     rec = c.turn(conv, got["end"]["turn"]["turn"])["record"]
@@ -187,14 +193,14 @@ def test_the_way_to_change_it_is_the_default_that_was_used_not_the_hour_it_rings
         r = decisions.of_reminder({**p, "how": how}, message_id="m", said_ms=ledger.ms(now))[1]["payload"]
         assert (r["basis"], r["why"], decisions.change(r)) == ("self", ds["开组会"]["why"], ds["开组会"]["change"])
     with env.pool.connection() as conn:
-        old, real, named = why._turn(conn, conv, 1, now), decisions.explain, {}
+        old, real, named = why._line(conn, why.Matter("gateway.turn", f"{conv}/1"), "", now), decisions.explain, {}
 
         def renamed(*a, **k) -> list[dict]:
             out = real(*a, **k)
             named.update({f"第 {i} 节：": f"{x['title']}：" for i, x in enumerate(out)})
             return [{**x, "title": f"第 {i} 节"} for i, x in enumerate(out)]
         monkeypatch.setattr(decisions, "explain", renamed)
-        new = why._turn(conn, conv, 1, now)
+        new = why._line(conn, why.Matter("gateway.turn", f"{conv}/1"), "", now)
     assert "节：" in new.text and re.sub("第 \\d+ 节：", lambda m: named[m[0]], new.text) == old.text and new.refs == old.refs
     # 没记下补了什么：说没记下，不猜是哪一样
     d = {**ds["开组会"], "detail": {k: v for k, v in ds["开组会"]["detail"].items() if k != "filled"}, "by": decisions.CODE}
@@ -234,30 +240,30 @@ def test_why_at_that_hour(lh, env):
     remind(lh, c, conv, "明天提醒我交报告", "交报告", "明天")
     t = [d for d in rows(env, conversation_id=conv) if d["point"] == "time"][0]
     calls = lh.cloud.calls
-    (line, made), rec = ask(lh, c, "为什么定在八点", conv, ("他说「明天提醒我交报告」", "提醒「交报告」"))
+    (made, line), rec = ask(lh, c, "为什么定在八点", conv, ("他说「明天提醒我交报告」", "提醒「交报告」"))
     assert line.startswith(f"{decisions.day_time(datetime.now(), datetime.now())[:10]}") and "你说「明天提醒我交报告」，那一轮：提醒：看了有没有要建的提醒" in line
-    assert made.startswith("提醒「交报告」。") and f"（当时的依据：{t['why']}）" in made and "没说几点的提醒都定在" in t["why"] and made.endswith("说错了说一声就改，不要了说一声就取消。这一条告诉我哪天几点就改；往后的，" + decisions.CHANGE[decisions.HABIT])
+    assert made.startswith("提醒「交报告」。") and f"（当时的依据：{t['why']}）" in made and "没说几点的提醒都定在" in t["why"] and made.endswith("说错了说一声就改，不要了说一声就取消。这一条告诉我哪天几点就改；往后的，" + decisions.CHANGE[decisions.HABIT] + f"。{why.APART}")
     assert rec["stay"] == "why" and lh.cloud.calls == calls and rec.get("outgoing") is None
     assert {x["kind"] for x in rec["found"] if x["n"] in rec["why"]} >= {"chat.decision", "chat.reminder", "gateway.turn"}
     (stayed,) = lh.wait(lambda: [d for d in c.decisions()["decisions"] if d["point"] == "cloud"])
     assert (stayed["why"], stayed["basis"], stayed["change"]) == ("问的是我自己怎么定的，依据里有你的原话，就在本机答", "self", "问的不是我自己怎么定的，才会发")
     # 他改了时间：当时的和后来的是两句
     talk(lh, c, conv, "交报告改成明天上午 10 点", [{"target": "r1", "action": "retime", "when": "明天上午 10 点"}])
-    got, _ = ask(lh, c, "交报告那个你为什么定在八点", of="提醒「交报告」")
+    got, rec = ask(lh, c, "交报告那个你为什么定在八点", of="提醒「交报告」")
+    assert re.match(r"提醒「交报告」：建了提醒：交报告（你说的，我照做）；定成 .+（我，照你的习惯）；.+ 你改了：时间从 .+08:00 改到 .+10:00，在对话里说的，你说的是「交报告改成明天上午 10 点」。\n", rec["answer"])         # 后来是他改的，也写在前面
     (made,) = [x for x in got if x.startswith("提醒「交报告」")]
     assert made.index("当时的依据：") < made.index("你改了：") < made.index("现在：还没到点（定在 ") and "你说的是「交报告改成明天上午 10 点」" in made
     # 只管那一轮：别的照常问云端
     calls = lh.cloud.calls
-    lines, rec = ask(lh, c, "今天天气怎么样", conv, why=NO)
-    assert lines == [] and rec["why_of"] is None and rec.get("stay") is None and lh.cloud.calls == calls + 1
+    lines, rec = ask(lh, c, "今天天气怎么样", conv)
+    assert lines == [] and rec["why_of"] == {"is": NONE, "of": []} and rec.get("stay") is None and lh.cloud.calls == calls + 1
 
 
 def test_why_it_was_not_done(lh, env):
-    """「怎么没提醒我取快递」：那一轮没查成的，说没查成；他取消了的，说哪天、照他哪一句取消的；什么都没留下的，只有「没有留下」那一行。"""
+    """「怎么没提醒我取快递」：那一轮没查成的，说没查成；他取消了的，说哪天、照他哪一句取消的；总账里一件都没有的，不去问模型。"""
     c = lh.client()
     lines, rec = ask(lh, c, "怎么没提醒我取快递")
-    assert lines == ["这件事没有留下为什么的记录：提醒、记住的事、你跟我说过的话里都没找到它，所以说不出为什么"] and lh.local.asked(WHICH) == []      # 一件都没有的，不用问它是哪一件
-    assert (rec["why_of"], rec["stay"], [x["n"] for x in rec["found"] if x["n"] in rec["why"]]) == ({"is": NONE, "of": []}, "why", [])
+    assert (lines, lh.local.asked(WHICH), rec["why_of"], rec["why"], rec.get("stay")) == ([], [], None, [], None)
     lh.local.remind, lh.local.answers[ASKED] = True, "写坏了"
     lh.cloud.answers.append(["好的。"])
     follow(c.send(uid(), uid(), "明天下午三点提醒我取快递"))
@@ -274,7 +280,7 @@ def test_why_it_was_not_done(lh, env):
 
 def test_what_he_may_be_asking_about(lh, env):
     """给它挑的几件都是总账里真有的，这个对话最近几轮说到的在前（写着是刚说到的、前面说到的），再是和他的话像的，再是最近定的；一共不超过 SHOWN 件。问为什么的那几轮不在里面。
-    挑中的记着编号；没给它看过的编号、说认准了又一件没写的，这一轮算没答成。"""
+    挑中的记着编号；说认准了又一件没写的，是没认出来，什么都不加、不动。"""
     c, conv = lh.client(), uid()
     lh.app.cloud = None
     rid = remind(lh, c, conv, "后天提醒我交报告", "交报告", "后天")
@@ -283,44 +289,44 @@ def test_what_he_may_be_asking_about(lh, env):
     for text in ("交报告为什么定在九点", "为什么不是晚上", "那要怎样你才会改到晚上"):
         lines, rec = ask(lh, c, text, conv, "提醒「交报告」")
         assert [x.split("。")[0] for x in lines] == ["提醒「交报告」"] and ids(rec) == [rid]
-        assert "没说几点，我定了上午 9:00" in lines[0] and lines[0].endswith("定这条的时候这两样都没有用得上的，才由我自己定")
+        assert "没说几点，我定了上午 9:00" in lines[0] and lines[0].endswith("定这条的时候这两样都没有用得上的，才由我自己定。" + why.APART)
     rows = given(lh.local.asked(WHICH)[-1])
     assert rows[1].startswith("提醒「交报告」（还没到点，定在 ") and rows[1].endswith("，刚说到的") and "那要怎样" not in str(rows) and "为什么不是晚上" not in str(rows)
     assert {"提醒「买菜」", "记着的关于他的事「对花生过敏」"} <= {re.match(r"[^」]*」", x)[0] for x in rows.values()}
     ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
     rows = given(lh.local.asked(WHICH)[-1])
     assert rows[1].startswith("提醒「交报告」") and next(n for n, x in rows.items() if x.startswith("提醒「买菜」")) < next(n for n, x in rows.items() if "花生" in x)      # 像他说的那一件的，在不像的前面
-    with env.pool.connection() as conn:                                # 查到的几句话里有他以前问为什么的：那几轮也不拿来当一件
-        found = conn.execute("SELECT seq, kind FROM records WHERE kind = 'chat.message' AND payload ? 'turn'").fetchall()
-        lines = [m.line for m, _ in why.candidates(conn, ["花生"], found, uid(), 1)]
-    assert any("我对花生过敏" in x for x in lines) and not any("为什么" in x or "那要怎样" in x for x in lines)
+    with env.pool.connection() as conn:                                # 他以前问为什么的那几轮，再像也不拿来当一件
+        near = [m.line for m, _ in why.candidates(conn, "花生的事，还有那要怎样你才会改到晚上", uid(), 1)]
+    assert any("我对花生过敏" in x for x in near) and not any("为什么" in x or "那要怎样" in x for x in near)
     for i in range(why.SHOWN):
         remind(lh, c, uid(), f"后天提醒我办第{i}件事", f"办第{i}件事", "后天")
     ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
     assert len(given(lh.local.asked(WHICH)[-1])) == why.SHOWN
-    lh.local.why = YES
-    for bad in ({"is": ONE, "n": []}, {"is": ONE, "n": [99]}, {"is": NONE, "n": [1]}, {"is": "是", "n": [1]}):
+    for bad in ({"is": ONE, "n": []}, {"is": SEVERAL, "n": []}, {"is": NONE, "n": [1]}):
         lh.local.answers[WHICH] = bad
-        assert follow(c.send(uid(), uid(), "你为什么提醒我买菜"))["end"]["type"] == "error", bad
+        n = follow(c.send(conv := uid(), uid(), "你为什么提醒我买菜"))["end"]["turn"]["turn"]
+        rec = c.turn(conv, n)["record"]
+        assert (rec["why"], rec["why_of"]) == ([], {"is": NONE, "of": []}) and gateway.WHY_NOT in lh.local.asked(LOCAL_ANSWER)[-1], bad
     assert head(env, food)["status"] == head(env, rid)["status"] == "active"
 
 
 def test_two_that_fit_are_asked_and_none_is_told_plainly(lh, env):
-    """分不出是哪一件的：把那几件写出来问他，不说为什么；都不是的：只说没有留下，不提像的那一件。看不准他是不是在问秘书自己的：挑中了才给，没有就照平常答。"""
+    """分不出是哪一件的：把那几件写出来问他，不说为什么；那件事不在里面的：什么都不加，不提像的那一件，照平常答。"""
     c = lh.client()
     remind(lh, c, uid(), "明天上午 9 点提醒我给房东打电话", "给房东打电话", "明天上午 9 点")
     remind(lh, c, uid(), "后天上午 9 点提醒我给房东转钱", "给房东转钱", "后天上午 9 点")
     two = ("提醒「给房东打电话」", "提醒「给房东转钱」")
     (line,), rec = ask(lh, c, "房东那条你为什么定在九点", of=two, how=SEVERAL)
-    assert line.startswith("问的是哪一件，分不出：像是提醒「给房东打电话」（") and "，或者提醒「给房东转钱」（" in line and "依据：" not in line
+    assert line.startswith("问的是哪一件，分不出：像是提醒「给房东打电话」（") and "，或者提醒「给房东转钱」（" in line and "依据：" not in line and "各为什么还没去拿（不是没有留下）" in line
     assert (rec["why_of"]["is"], len(rec["why_of"]["of"]), rec["stay"]) == (SEVERAL, 2, "why") and {x["kind"] for x in rec["found"] if x["n"] in rec["why"]} == {"chat.reminder"}
+    # 那几件由程序写给他看，写着哪天几点（同名的也分得开）；写着的就是 displayed
+    assert re.match(r"分不出你问的是哪一件，像的有：提醒「给房东打电话」（定在 .+09:00 提醒）；提醒「给房东转钱」（定在 .+09:00 提醒）。你说的是哪一件？\n", rec["answer"]) and rec["displayed"] == ids(rec)
     lines, rec = ask(lh, c, "房东的事为什么提醒我两次", of=two)
+    assert rec["displayed"] == ids(rec) and rec["answer"].count("不是你叫我") == 0 and rec["answer"].count("你说的，我照做") == 4
     assert [x.split("。")[0] for x in lines] == ["提醒「给房东打电话」", "提醒「给房东转钱」"]
-    for why_, stay in ((YES, "why"), (UNSURE, None)):
-        lines, rec = ask(lh, c, "怎么没提醒我给房东的猫剪指甲", why=why_)
-        assert (rec.get("stay"), bool(rec["why"]), "房东" in "".join(lines)) == (stay, stay == "why", False)
-    lines, rec = ask(lh, c, "房东那个电话怎么在九点", of=two[:1], why=UNSURE)
-    assert lines[0].startswith("提醒「给房东打电话」。") and rec["stay"] == "why"
+    lines, rec = ask(lh, c, "怎么没提醒我给房东的猫剪指甲")
+    assert (lines, rec["why"], rec["why_of"], rec.get("stay")) == ([], [], {"is": NONE, "of": []}, None)
 
 
 def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
@@ -463,10 +469,10 @@ def test_after_a_why_about_something_else_nothing_moves(lh, env, target, text, c
     was = [head(env, r) for r in mine]
     lh.app.cloud = None
     lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": "可以去老灶火锅。"}
-    ask(lh, c, "晚上想吃辣的，去哪家好", conv, why=NO)
-    for question, of, says in (("你刚才为什么推荐这家", "他说「晚上想吃辣的，去哪家好」", "那一轮："), ("你怎么没提醒我给鹦鹉剪指甲", (), "没有留下为什么的记录")):
+    ask(lh, c, "晚上想吃辣的，去哪家好", conv)
+    for question, of, says in (("你刚才为什么推荐这家", "他说「晚上想吃辣的，去哪家好」", "那一轮："), ("你怎么没提醒我给鹦鹉剪指甲", (), None)):
         lines, rec = ask(lh, c, question, conv, of)
-        assert says in lines[0] and not any("剪指甲" in x or "交报告" in x for x in lines) and not {x["kind"] for x in rec["why_of"]["of"]} & {"chat.reminder"}
+        assert (says in lines[0] if says else not lines) and not any("剪指甲" in x or "交报告" in x for x in lines) and not {x["kind"] for x in rec["why_of"]["of"]} & {"chat.reminder"}
         talk(lh, c, conv, text, [{"target": target, **change}], plan=text == "改到下午两点")
         assert [head(env, r) for r in mine] == was and not (last_fix(env) or {}).get("asked_why")
 
@@ -475,9 +481,9 @@ def test_why_it_stayed_here(lh, env):
     """「刚才为什么没去问云端」：上一轮发不发云端那几句。"""
     c, conv = lh.client(), uid()
     lh.app.cloud = None
-    ask(lh, c, "我这周有什么安排", conv, why=NO)
+    ask(lh, c, "我这周有什么安排", conv)
     (line,), rec = ask(lh, c, "刚才为什么没去问云端", conv, "他说「我这周有什么安排」")
-    assert "你说「我这周有什么安排」，那一轮：" in line and "发不发云端：没配云端的 key：这一轮只在本机答" in line and line.endswith("。配上云端的 key 以后才会发") and rec["no_cloud"]
+    assert "你说「我这周有什么安排」，那一轮：" in line and "发不发云端：没配云端的 key：这一轮只在本机答" in line and line.endswith("。配上云端的 key 以后才会发。" + why.APART) and rec["no_cloud"]
 
 
 def test_without_a_cloud(lh, env):
@@ -488,8 +494,144 @@ def test_without_a_cloud(lh, env):
     (line,), rec = ask(lh, c, "你为什么提醒我去银行问那笔钱", of="提醒「去银行问那笔钱」")
     assert line.startswith("提醒「去银行问那笔钱」。") and rec["local_materials"].startswith("[1] 我当时的依据｜")
     lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "answer": "各家不一样。"}
-    lines, rec = ask(lh, c, "为什么银行要收年费", why=NO)
-    assert (lines, rec["why"], rec["why_of"]) == ([], [], None)
+    assert "是哪一件、是谁定的，程序已经写在你的回答最前面" in lh.local.asked(LOCAL_ANSWER)[-1] and gateway.WHY_NOT not in lh.local.asked(LOCAL_ANSWER)[-1]
+    # 没认出他问的是哪一件的：提示词里写明这一轮没有拿到，不许说成没有留下
+    lines, rec = ask(lh, c, "银行怎么老这样")
+    assert (lines, rec["why"], rec["why_of"]) == ([], [], {"is": NONE, "of": []})
+    assert gateway.WHY_NOT in lh.local.asked(LOCAL_ANSWER)[-1] and "程序已经写在你的回答最前面" not in lh.local.asked(LOCAL_ANSWER)[-1]
+
+
+def test_the_answer_to_which_one_is_looked_up(lh, env):
+    """正问着他是哪一件的，他答的那一句（「转钱那条」）也看一次，那几件排在最前面；他说的是别的，不加。"""
+    c, conv = lh.client(), uid()
+    remind(lh, c, uid(), "明天上午 9 点提醒我给房东打电话", "给房东打电话", "明天上午 9 点")
+    remind(lh, c, uid(), "后天上午 9 点提醒我给房东转钱", "给房东转钱", "后天上午 9 点")
+    two = ("提醒「给房东打电话」", "提醒「给房东转钱」")
+    ask(lh, c, "房东那条你为什么定在九点", conv, of=two, how=SEVERAL)
+    (line,), rec = ask(lh, c, "转钱那条", conv, of=two[1:])
+    assert line.startswith("提醒「给房东转钱」。谁定的：") and rec["stay"] == "why" and rec["why_of"]["is"] == ONE
+    rows = given(lh.local.asked(WHICH)[-1])
+    assert {rows[1].split("（")[0], rows[2].split("（")[0]} == set(two) and rows[1].endswith("，刚说到的")
+    lines, rec = ask(lh, c, "今天天气怎么样", conv)
+    assert (lines, rec["why"], rec["why_of"]) == ([], [], {"is": NONE, "of": []})
+
+
+def test_it_is_asked_beside_the_planning_step(lh, env):
+    """是不是在问为什么，和定查什么同时问：定查什么还没答，它已经问到了。"""
+    c, conv, there = lh.client(), uid(), threading.Event()
+    lh.app.cloud = None
+    remind(lh, c, uid(), "明天上午 9 点提醒我给房东打电话", "给房东打电话", "明天上午 9 点")
+    which = pick(("提醒「给房东打电话」",))
+    lh.local.hold = ("定下怎么查", there)
+    lh.local.answers[WHICH] = lambda prompt: (there.set(), which(prompt))[1]
+    t0 = time.monotonic()
+    got = follow(c.send(conv, uid(), "给房东打电话那条你为什么定在九点"))
+    assert time.monotonic() - t0 < 4 and got["end"]["type"] == "done" and "定在九点" in lh.local.asked("定下怎么查")[-1]
+    assert c.turn(conv, 1)["record"]["why_of"]["is"] == ONE
+
+
+def test_a_stop_cuts_both(env, tmp_path):
+    """定查什么和这一问都还没答，点停止：两个请求马上都断开。"""
+    came, cuts = [], []
+
+    class Both(Listing):
+        def do_POST(self) -> None:
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            text = json.loads(raw)["messages"][0]["content"][0]["text"]
+            if HUSH in text:                                                # 最先问的一句（说没说别往外发）：照答
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(lh.local.handle(httpx.Request("POST", "http://x" + self.path, content=raw)).content)
+                return
+            came.append("定查什么" if "定下怎么查" in text else "为什么" if WHICH in text else text)
+            self.connection.settimeout(20)
+            cuts.append(self.connection.recv(1))                            # 对面断开时马上读到空
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Both)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    lh = Lh(env, tmp_path, local_url=f"http://127.0.0.1:{srv.server_address[1]}/v1")
+    try:
+        c, conv = lh.client(), uid()
+        inferred(env, "体检约了没有", datetime.now().astimezone() + timedelta(hours=1))
+        env.project()
+        stream = c.send(conv, uid(), "随便问一句")
+        assert next(stream)["type"] == "accepted"
+        lh.wait(lambda: len(came) == 2)
+        assert c.cancel(conv, 1)["turn"]["error_code"] == "cancelled"
+        lh.wait(lambda: len(cuts) == 2)
+        assert (sorted(came), cuts) == (["为什么", "定查什么"], [b"", b""]) and follow(stream)["end"]["error"] == "cancelled"
+    finally:
+        lh.stop()
+        srv.shutdown()
+
+def test_every_line_says_who_decided_from_the_record(lh, env):
+    """谁定的照记录里的 point、basis、by、detail 写，每一种都有；他说的、照他的习惯的、秘书自己的，一条里各写各的。"""
+    points = ("remind", "heard", "followup", "time", "unclear", "late", "held", "closed", "told", "quiet", "remember", "name", "fill", "act", "ask", "gemini", "cloud")
+    for point in points:
+        for basis in decisions.BASES:
+            for by in (decisions.CODE, decisions.MODEL):
+                said = decisions.who({"point": point, "basis": basis, "by": by})
+                own = "不是你叫我" in said
+                assert point in decisions.WHO_AT or own == (basis in (decisions.FOUND, decisions.PAGE, decisions.SELF)), (point, basis, by)
+    c = lh.client()
+    lh.app.cloud = None
+    remind(lh, c, uid(), "后天提醒我交报告", "交报告", "后天")
+    (line,), _ = ask(lh, c, "交报告那条你为什么定在九点", of="提醒「交报告」")
+    made, at = line.split("谁定的：")[1:]
+    assert made.startswith("你说的，我（秘书）照做。") and "建了提醒：交报告" in made and at.startswith(f"{decisions.WHO_FILLED.format(me=why.ME)}。") and "没说几点，我定了上午 9:00" in at
+    rid = inferred(env, "体检约了没有", datetime.now().astimezone() + timedelta(hours=1))
+    lh.app.write(decisions.of_reminder(head(env, rid), message_id=None, said_ms=ledger.now_ms()), since=None)
+    (line,), _ = ask(lh, c, "体检约了没有这条你为什么记着", of="提醒「体检约了没有」")
+    assert [x.split("。")[0] for x in line.split("谁定的：")[1:]] == ["我（秘书）自己判断的，不是你叫我这样的"] * 2 and "你说的，我" not in line
+
+
+def test_the_program_writes_which_one_and_who_decided(lh, env):
+    """是哪一件、是谁定的、有没有比过别的，程序照记录写在回答最前面，模型只接着说：它把「你」「我」写反了，这一句也不会错。写着的提醒记进 displayed，不从回答的字里找。"""
+    c = lh.client()
+    lh.app.cloud = None
+    remind(lh, c, uid(), "后天提醒我交报告", "交报告", "后天")
+    remind(lh, c, uid(), "明天上午十点提醒我浇花", "浇花", "明天上午十点")
+    rid = {p["text"]: p["reminder_id"] for p in reminders(env)}
+    report = {d["point"]: d["chose"] for d in c.call("GET", "/v1/decisions", {})["decisions"] if d["reminder_id"] == rid["交报告"]}
+    first = (f"提醒「交报告」：{report['remind']}（你说的，我照做）；{report['time']}（你说了一部分，没说的那一样是我自己照程序里的默认规矩补的，不是你叫我补成这样的）。")
+
+    def told(text: str, **ans) -> tuple[str, dict]:
+        conv = uid()
+        lh.local.answers[LOCAL_ANSWER] = {"points": [], "open": [], "other": False, **ans}
+        lh.local.answers[WHICH] = pick(("提醒「交报告」",))
+        got = follow(c.send(conv, uid(), text))
+        lh.local.answers[WHICH] = {"is": NONE, "n": []}
+        rec = c.turn(conv, 1)["record"]
+        assert "".join(e["text"] for e in got["events"] if e["type"] == "delta") == got["text"] == rec["answer"]         # 边写边吐的和最后存下的一样
+        return rec["answer"], rec
+    answer, rec = told("交报告那条你为什么定在九点", answer="你只说了后天。浇花那条另说。")
+    assert answer == f"{first}\n你只说了后天。浇花那条另说。" and rec["displayed"] == [rid["交报告"]]
+    assert told("交报告那条为什么不定在下午", other=True, answer="你只说了后天。")[0] == f"{first}\n{why.COMPARED}\n你只说了后天。"
+    assert told("交报告那条是谁定的", answer="")[0] == first          # 这一段已经答完了
+    assert first in lh.local.asked(LOCAL_ANSWER)[-1]
+    # 那条提醒和说起它的那一轮是同一件（决定记录里写着）：只说一遍，说成分不出的也是认准了；他的原话照样给模型看
+    for how in (ONE, SEVERAL):
+        lines, rec = ask(lh, c, "交报告那条怎么来的", of=("提醒「交报告」", "他说「后天提醒我交报告」"), how=how)
+        assert rec["why_of"]["is"] == ONE and rec["displayed"] == [rid["交报告"]] and rec["answer"] == first
+        assert len(lines) == 2 and "你说「后天提醒我交报告」，那一轮：" in lines[1] and "谁定的：" not in lines[1]
+    # 挑中的只有那一轮：那一轮定下的几处，当时的依据也在
+    (line,), rec = ask(lh, c, "后天那句你怎么定成九点了", of="他说「后天提醒我交报告」")
+    assert all(f"定的：{d['chose']}（当时的依据：{d['why']}）" in line for d in c.decisions(reminder_id=rid["交报告"])["decisions"]) and line.count("谁定的：") == 2
+    # 改了它的那一轮程序断了、什么留底都没有：不说成这一件没有留下；单问那一句，照实说没有留下
+    cut, t = uid(), ledger.now_ms()
+    with env.pool.connection() as conn, conn.transaction():
+        ledger.append(conn, env.ctx.blobs, c.device_id, [ledger.record("chat.conversation", cut, {"conversation_id": cut, "title": "改"}, t), ledger.record(MESSAGE, uid(), {
+            "conversation_id": cut, "message_id": uid(), "text": "交报告改成晚上八点", "turn": 1, "tz": "Europe/London"}, t)], lh.settings.max_batch_bytes)
+    lh.app.write([corrections.record(None, corrections.RETIME, {"kind": "chat.reminder", "id": rid["交报告"], "line": "交报告"}, "九点", "八点", {"by": "chat", "conversation_id": cut, "turn": 1}, None, {}, {}, t, True,
+                                     {"conversation_id": None, "turn": None, "memo": None})], since=None)
+    lines, rec = ask(lh, c, "交报告那条怎么来的", of=("提醒「交报告」", "他说「交报告改成晚上八点」"))
+    assert len(lines) == 1 and rec["displayed"] == [rid["交报告"]] and "没有留下记录" not in rec["answer"]
+    (line,), rec = ask(lh, c, "交报告改成晚上八点那句你怎么没理", of="他说「交报告改成晚上八点」")
+    assert line.endswith("你说「交报告改成晚上八点」：这件事没有留下为什么的记录") and rec["answer"].endswith("当时为什么这样，没有留下记录。")
+    # 什么理由都没留下的：谁要提醒的照说，为什么这样说没有留下
+    inferred(env, "体检约了没有", datetime.now().astimezone() + timedelta(hours=1))
+    (line,), rec = ask(lh, c, "体检约了没有这条哪来的", of="提醒「体检约了没有」")
+    assert rec["answer"] == "提醒「体检约了没有」：我自己要回头问你的跟进；当时为什么这样，没有留下记录。" and line == "提醒「体检约了没有」：这件事没有留下为什么的记录"
 
 
 def test_asking_why_what_he_said_in_a_memo_was_not_built(lh, env):
@@ -503,23 +645,20 @@ def test_asking_why_what_he_said_in_a_memo_was_not_built(lh, env):
     (d,) = c.call("GET", "/v1/decisions", {})["decisions"]
     assert (d["point"], d["memo"]["ext_id"]) == (decisions.UNCLEAR, ext)
     (line,), _ = ask(lh, c, "交物业费你怎么没提醒我？", of="主动跟他说的「")
-    assert f"{d['chose']}（当时的依据：{d['why']}）" in line and line.endswith(d["change"])
+    assert f"{d['chose']}（当时的依据：{d['why']}）" in line and line.endswith(f"{d['change']}。{why.APART}") and "谁定的：你没说清，我（秘书）没替你定。" in line
 
 
 def test_a_why_about_somebody_else_is_answered_from_what_was_found(lh, env):
-    """问的是别人（「小王怎么没提醒我交表」）：模型当成是问秘书自己的，秘书这边没有的那一行排在查到的后面，写明只说它自己；看不准的、不是的，不加这一行，配了云端的照常发。"""
+    """问的是别人（「小王怎么没提醒我交表」）：不是问秘书自己的，照查到的资料答，配了云端的照常发。"""
     c, cloud = lh.client(), lh.app.cloud
     env.w.upload([note("n1", "小王说他没提醒我交表，是因为以为我已经交了。", "2026-12-24T11:00:00")])
     env.project()
     lh.local.keywords, lh.app.cloud = ["小王", "交表"], None
     lines, rec = ask(lh, c, "小王怎么没提醒我交表")
-    assert lines == ["这件事没有留下为什么的记录：提醒、记住的事、你跟我说过的话里都没找到它，所以说不出为什么。这只是说我自己定的、做的；他问的要是别人、别处的事，看上面的资料"]
-    *_, found, last = rec["local_materials"].split("\n")
-    assert "以为我已经交了" in rec["local_materials"] and "我当时的依据" not in found and last.startswith(f"[{rec['why'][0]}] 我当时的依据｜")
+    assert lines == [] and "以为我已经交了" in rec["local_materials"]
     lh.app.cloud = cloud
-    for why_ in (UNSURE, NO):
-        _, rec = ask(lh, c, "小王怎么没提醒我交表", why=why_)
-        assert (rec["why"], rec.get("stay"), rec["answered_by"]) == ([], None, "cloud")
+    _, rec = ask(lh, c, "小王怎么没提醒我交表")
+    assert (rec["why"], rec.get("stay"), rec["answered_by"]) == ([], None, "cloud")
 
 
 def test_a_failed_look_is_not_told_as_a_quiet_one(lh, env):
@@ -586,15 +725,15 @@ def test_what_is_over_has_nothing_to_change(lh, env):
     (closed,) = [d for d in c.decisions(reminder_id=mute)["decisions"] if d["point"] == decisions.CLOSED]
     assert closed["change"] == "还没办完的，跟我说哪天再提醒"
     (line,), _ = ask(lh, c, "体检约了没有那条，你为什么收起来了", of="提醒「体检约了没有」")
-    assert line.endswith("还没办完的，跟我说哪天再提醒")
+    assert line.endswith("还没办完的，跟我说哪天再提醒。" + why.APART)
 
 
 def test_a_why_about_the_world_is_an_ordinary_question(lh, env):
     c = lh.client()
-    lines, rec = ask(lh, c, "为什么银行要收这笔钱", why=NO)
+    lines, rec = ask(lh, c, "为什么银行要收这笔钱")
     assert (lines, rec.get("stay"), rec["answered_by"], rec["why"]) == ([], None, "cloud", [])
     remind(lh, c, uid(), "明天上午 9 点提醒我去银行问那笔钱", "去银行问那笔钱", "明天上午 9 点")
-    lines, rec = ask(lh, c, "为什么银行要收这笔钱", why=NO)
+    lines, rec = ask(lh, c, "为什么银行要收这笔钱")
     assert (lines, rec.get("stay"), rec["answered_by"]) == ([], None, "cloud")
     assert "当时的依据" not in str(lh.cloud.bodies[-1])
 
@@ -611,7 +750,7 @@ def test_a_reason_erased_while_he_waits(lh, env):
         erased.append(True)
         return {"points": [], "open": [], "answer": "你让我提醒的。"}
     lh.local.answers[LOCAL_ANSWER] = erase_then_answer
-    lh.local.why, lh.local.answers[WHICH] = YES, pick(("提醒「交报告」",))
+    lh.local.answers[WHICH] = pick(("提醒「交报告」",))
     got = follow(c.send(asked_in, uid(), "你为什么提醒我交报告"))
     assert erased and got["end"]["type"] == "error" and got["end"]["error"] != "internal", got["end"]
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'gateway.turn' AND ext_id = %s AND payload->>'status' = 'done'", f"{asked_in}/1") == 0
@@ -644,13 +783,13 @@ def test_each_kind_of_thing_says_its_own(lh, env):
     lh.app.write([ledger.record(AUDIT_CHECK, f"i1/{t}", {"item_id": "i1", "item": "快递到了没有", "tell": False, "found": [], "found_total": 0, "model": "m", "prompt": "check-1",
                                                          "error": None, "message_id": None}, t)], since=None)
     (line,), _ = ask(lh, c, "快递到了没有，你怎么没告诉我", of="定时替他看的「快递到了没有」")
-    assert "看了「快递到了没有」，没什么要说（" in line and line.endswith("没有你还不知道的新情况）")
+    assert "看了「快递到了没有」，没什么要说（" in line and line.endswith(f"没有你还不知道的新情况）。{why.APART}") and line.startswith("谁定的：要看这一条是你写在检查清单上的，看了说不说是我（秘书）自己判断的。")
 
     seen(env, "青栎", "青栎是我们自己的群")
     lh.local.answers[JUDGE] = answers({"青栎": {"what": "你们自己的群", "kind": "机构", "verdict": "隐私"}})
     lh.judge()
     (line,), _ = ask(lh, c, "你为什么把青栎当成我的隐私", of="「青栎」算不算他的隐私")
-    assert "（当时的依据：你们自己的群。见过 " in line and line.endswith("不对的，在词典里改")
+    assert "（当时的依据：你们自己的群。见过 " in line and line.endswith(f"不对的，在词典里改。{why.APART}")
 
     eid = step(env, "帮我填签证表")
     cell = {"cell": "c1", "exact": False, "site": "forms.test", "title": "签证表", "asked": None, "agreed": None, "do": "fill", "kind": None}
@@ -663,12 +802,12 @@ def test_each_kind_of_thing_says_its_own(lh, env):
     (p,) = [x for x in reminders(env) if x["reminder_id"] == rid]
     lh.app.write([decisions.held(p, "quota", datetime.now().astimezone(), 3)], since=None)
     (line,), _ = ask(lh, c, "体检约了没有，你怎么没问我", of="提醒「体检约了没有」")
-    assert "今天已经说满 3 条，按“每天最多说 3 条”的默认规矩" in line and "现在：到点了还没说（该在 " in line and line.endswith("以后你跟我说一句「每天最多找我 5 次」这样的，我记着，往后就照那个数。那时没有，才照默认的 3 条。你说了几点的提醒，到点就说，不占这几条")
+    assert "今天已经说满 3 条，按“每天最多说 3 条”的默认规矩" in line and "现在：到点了还没说（该在 " in line and line.endswith("以后你跟我说一句「每天最多找我 5 次」这样的，我记着，往后就照那个数。那时没有，才照默认的 3 条。你说了几点的提醒，到点就说，不占这几条。" + why.APART)
 
     lh.app.write([ledger.record(PROACTIVE, "p9", {"conversation_id": INBOX, "message_id": "p9", "text": "你的包裹到前台了。", "alert": "包裹", "reason": "check", "seen": []}, ledger.now_ms()),
                   decisions.told("i2", "包裹到了没有", [{"kind": "email", "seq": 1, "t": "2026-12-01T08:00:00+00:00"}], "i2/1", "p9", "m", "check-1", t)], since=None)
     (line,), rec = ask(lh, c, "为什么跟我说这个", INBOX, "主动跟他说的「你的包裹到前台了。」")
-    assert "我说的「你的包裹到前台了。」" in line and "从你的资料里找到的：邮件 1 条" in line and line.endswith("这样的不用告诉你，说一声") and rec["stay"] == "why"
+    assert "我说的「你的包裹到前台了。」" in line and "从你的资料里找到的：邮件 1 条" in line and line.endswith("这样的不用告诉你，说一声。" + why.APART) and rec["stay"] == "why"
 
 
 def test_the_reason_shows_as_evidence(lh, env):

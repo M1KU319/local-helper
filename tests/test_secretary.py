@@ -78,7 +78,7 @@ def plain_words(prompt: str) -> dict:
 
 
 class FakeLocal:
-    """本地模型：定查什么 → 什么都不查（remind、remember、correct、why 照 self 上的同名几项）；挑资料改写 → 原样的问题，
+    """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
     没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
@@ -88,11 +88,10 @@ class FakeLocal:
 
     def __init__(self):
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
-        self.why = "不是"                   # 他是不是在问秘书自己为什么
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, WHICH: {"is": "都不是", "n": []}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, WHICH: {"is": "没问这些", "n": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
@@ -127,7 +126,7 @@ class FakeLocal:
             self.hold[1].wait(5)
         if "定下怎么查" in text:
             ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
-                   "remember": self.remember, "correct": self.correct, "why": self.why}
+                   "remember": self.remember, "correct": self.correct}
         elif "多半会印着的词写出来" in text:
             ans = {"words": self.also}
         else:
@@ -137,6 +136,8 @@ class FakeLocal:
                 return ans
             if ans is self.prepare and "他让你记着的关于他的事" in text:     # 给了记着的事：一条都不挑
                 ans = {"facts": [], **ans}
+            if LOCAL_ANSWER in text and isinstance(ans, dict) and "other" in body["response_format"]["json_schema"]["schema"]["properties"]:       # 问秘书自己为什么的：没问为什么不是别的
+                ans = {"other": False, **ans}
             for k in ("reminders", "changes"):           # 摘提醒、认改动都要说他接着又说了什么（after）：没写的是没再说什么
                 if isinstance(ans, dict) and k in ans:
                     ans = {**ans, k: [{"after": "没有", **x} for x in ans[k]]}

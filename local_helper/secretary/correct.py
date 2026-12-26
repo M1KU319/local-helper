@@ -133,8 +133,9 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
     if last:
         if (h := ledger.turn_head(conn, conversation, n)) and h["payload"]["status"] == "done":
             answer = when.flat(h["payload"]["answer"])
+            ids = set(h["payload"].get("displayed") or ())
             asked = {x["id"] for x in (h["payload"].get("why_of") or {"of": []})["of"] if x["kind"] == REMINDER}
-        ids = {c["payload"]["target"]["id"] for c in corrections.heads(
+        ids |= {c["payload"]["target"]["id"] for c in corrections.heads(
             conn, " AND r.payload->'where'->>'conversation_id' = %s AND (r.payload->'where'->>'turn')::int = %s", (conversation, n))
             if c["payload"]["target"]["kind"] == REMINDER}
         if h := ledger.head(conn, AUDIT_CORRECT, f"{conversation}/{n}"):

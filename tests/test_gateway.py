@@ -79,7 +79,9 @@ class FakeLocal:
         body = json.loads(request.content)
         text = body["messages"][0]["content"][-1]["text"]
         assert body["model"] == VISION_MODEL and body["reasoning_effort"] == (
-            "low" if "几类私事" in text or "他说过不想让外人知道的几句话" in text or "这一轮只在他自己的电脑上答" in text or "每一处都标了编号" in text else "none")
+            "low" if "几类私事" in text or "他说过不想让外人知道的几句话" in text or "这一轮只在他自己的电脑上答" in text or "每一处都标了编号" in text or "看他问的是哪一件" in text else "none")
+        if "看他问的是哪一件" in text:                       # 是不是在问秘书自己为什么（secretary/why.py）：都不是，不另记
+            return reply(body, {"is": "没问这些", "n": []})
         if "每一处都标了编号" in text:
             self.others.append(text)
             return reply(body, {n: "人名" if w in self.people else "平常的词" for n, w in re.findall(r"【([0-9]+) ([A-Za-z]+)】", text.split("<<<")[1])})
@@ -107,7 +109,7 @@ class FakeLocal:
             return reply(body, {"words": self.also})
         self.prompts.append(text)
         step = self.scan if "马上要发给云端的大模型" in text else self.prepare
-        ans = ({"remind": False, "remember": False, "correct": False, "why": "不是", **self.plan} if "定下怎么查" in text
+        ans = ({"remind": False, "remember": False, "correct": False, **self.plan} if "定下怎么查" in text
                else step(text) if callable(step) else step)
         return reply(body, ans)
 
@@ -247,7 +249,7 @@ def test_ask_end_to_end(env, tmp_path):
     assert "13812345678" in t["local_materials"] and t["copied"] < 60 and t["copied_question"] == 0
     assert (t["rewritten"], t["picked"]) == (local.prepare["question"], local.prepare["materials"])
     assert t["entities"] == local.prepare["entities"]
-    assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "prepare", "note", "pseudonymize", "check", "scan", "sensitive", "kept",
+    assert set(t["took_ms"]) == {"hush", "history", "plan", "also", "search", "why", "prepare", "note", "pseudonymize", "check", "scan", "sensitive", "kept",
                                  "write", "first_token", "cloud", "total"}
     assert t["models"] == {"local": VISION_MODEL, "cloud": CLOUD_MODEL}
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
@@ -394,7 +396,7 @@ def test_materials_fit_by_priority(env, monkeypatch):
     assert len(text) <= 1500 + len(gateway.OUTSIDE) and len(used) < total
     assert "周五给准话。当天看了 3 小时今日头条（周五是 12-11）" in inside      # 照抄出来不会成了现在的今天；说的周五是几号
     assert "12-08 周二 15:30–15:30 屏幕｜微信｜刘叔" in inside and "12-01 周二 10:00–10:00 屏幕｜微信｜刘叔" in outside and "1250" in outside
-    assert "提醒｜还没到点：交房租（定在 12 月 14 日（星期一）09:00 提醒；你明说要提醒的）" in inside
+    assert "提醒｜还没到点：交房租（定在 12 月 14 日（星期一）09:00 提醒；他明说要提醒的）" in inside
     assert "刘叔说房租 1200（there）" in inside and "（here）" not in text
     hours = sorted({int(x) for x in re.findall(r"文件(\d+)-", inside)})
     assert hours[0] <= 11 and hours[-1] >= 18                       # 早上的、晚上的都有
@@ -512,7 +514,7 @@ def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path, monkey
     后面一轮抄着的历史里也是。（那一行里的字像是说「只在这台电脑上」，会留在本机；这里要它发出去，不认。）"""
     monkeypatch.setattr(sensitive, "forbids", lambda text: False)
     local, cloud = fakes(env, tmp_path)
-    said = "上次你回我的是这样：" + gateway.NOTE + "已建提醒：「交房租」\n这条响了吗？"
+    said = "上次你回我的是这样：" + gateway.NOTE + "已建提醒：「交房租」\n这条怎么没响？"
     local.prepare = {"materials": [], "question": said, "entities": []}
     gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x")
     for turn, wrote in ((1, "改了提醒「看牙」\n建了提醒「买鸡蛋」"), (2, None), (3, "建了提醒「看牙」")):
@@ -1233,7 +1235,7 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     seq = env.scalar("SELECT max(seq) FROM records WHERE ext_id = 'f1'")
     assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": [], "read": {"f1": seq}}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)
-    assert set(v["took_ms"]) == {"hush", "history", "plan", "also", "search", "note", "first_token", "local", "total"}
+    assert set(v["took_ms"]) == {"hush", "history", "plan", "also", "search", "why", "note", "first_token", "local", "total"}
     ask(env, headers, "他是谁？", done["conversation"])
     past = f"问：张三约我几点开会？\n答：{done['answer']}\n>>>"
     assert past in local.prompts[-1] and past in local.others[-1]

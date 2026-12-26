@@ -142,6 +142,26 @@ def record(point: str, chose: str, basis: str, why: str, *, by: str, conversatio
         "detail": detail or {}, "basis": basis, "refs": list(refs), "why": why, "by": by, "model": model, "prompt": prompt}, t)
 
 
+# 谁定的，照记录里写着的几样：point（有几处不是谁一个人定的）、时间是不是程序补的（detail.filled）、basis，“我自己定的”再照 by。{me}：秘书怎么称自己（who）
+WHO_AT = {UNCLEAR: "你没说清，{me}没替你定", ASK: "{me}先停下来问的，做不做是你定的",
+          **dict.fromkeys((TOLD, QUIET), "要看这一条是你写在检查清单上的，看了说不说是{me}自己判断的")}
+WHO = {SAID: "你说的，{me}照做", ABOUT_ME: "{me}，照记着的关于你的事", HABIT: "{me}，照你的习惯",
+       FOUND: "{me}自己，照查到的资料，不是你叫我这样的", PAGE: "{me}自己，照网页上写的，不是你叫我这样的",
+       (SELF, MODEL): "{me}自己判断的，不是你叫我这样的", (SELF, CODE): "{me}自己，照程序里的默认规矩，不是你叫我这样的"}
+WHO_FILLED = "你说了一部分，没说的那一样是{me}自己照程序里的默认规矩补的，不是你叫我补成这样的"
+
+
+def who(d: dict, me: str = "我") -> str:
+    """一处是谁定的，秘书对他说的话。d：决定记录的 payload，或 decision_obj。me：给模型看的写「我（秘书）」，不会当成是他。"""
+    if d["point"] in WHO_AT:
+        said = WHO_AT[d["point"]]
+    elif d["basis"] == SELF:
+        said = WHO_FILLED if d["point"] == TIME and d["by"] == CODE else WHO[SELF, d["by"]]
+    else:
+        said = WHO[d["basis"]]
+    return said.format(me=me)
+
+
 def follow(d: dict, e: dict | None) -> dict:
     """模型说这一处是照着哪条习惯（关于你的哪件事）定的，程序认过它确实在用（e，memory.pick）：依据改成 habit / about_me，
     指到那一条。原来是“你说的”不改（你明说的更直接），只多指一下。e 是 None：原样。"""
