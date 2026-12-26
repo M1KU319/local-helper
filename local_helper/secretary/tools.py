@@ -5,7 +5,12 @@ import re
 from dateutil.rrule import WEEKLY, rrule
 
 from ..contracts import Conflict, Schedule, Search
-from . import retime, when
+from . import memory, retime, when
+
+
+def line(value: str):
+    if not value.strip() or len(value) > memory.MAX_LINE or value.splitlines() != [value] or "\x00" in value:
+        raise Conflict("invalid_line", limit=memory.MAX_LINE)
 
 
 def instant(value: str, zone) -> datetime:

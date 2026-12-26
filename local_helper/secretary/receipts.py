@@ -11,7 +11,7 @@ STATUS = {"executed": "已执行", "unchanged": "无变化", "not_executed": "�
 
 REASONS = {
     "conflicting_edits": "对同一提醒的修改有冲突，无法同时满足，也没有指定优先顺序。",
-    "duplicate_action": "同一批中有重复操作。",
+    "duplicate_action": "本轮中有重复操作。",
     "duplicate_target": "同一对象不能在本批重复修改。",
     "stale": "目标已在别处修改，请核对当前版本。",
     "invalid_version": "计划使用的版本与当前版本不一致。",
@@ -44,8 +44,8 @@ REASONS = {
 }
 
 
-def registered(entry, label):
-    spec = entry["terms"]["watch"]
+def registered(mid, spec, state):
+    label = "已通知" if state["notified"] else "可按计划检查" if state["runnable"] else "暂不可运行"
     if "task_ids" in spec:
         match = "全部" if spec["match"] == "all" else "任一"
         events = "、".join(spec["task_ids"])
@@ -53,7 +53,7 @@ def registered(entry, label):
     else:
         after = "指定邮件会话有对应回复后"
     mode = "通知一次" if spec["once"] else "有新回复时持续通知"
-    return (f"条件通知 {entry['id']} 已登记，{label}。{after}{mode}。"
+    return (f"条件通知 {mid} 已登记，{label}。{after}{mode}。"
             f"每 {spec['every_minutes']} 分钟检查，通知受时窗和额度限制。")
 
 
@@ -85,6 +85,40 @@ def status(code):
 def committed(effects):
     return [dict(tool=e["tool"], id=e["id"], status="unchanged" if e.get("unchanged") else "executed")
             for e in effects]
+
+
+def confirmed(plan, effects, added, changes, conditions):
+    """Render in proposal order, only after the write set and watch state have been read back."""
+    created = {r["reminder_id"]: r for r in added}
+    changed = {r["id"]: r["line"] for r in changes}
+    lines = []
+    for action, effect in zip(plan.actions, effects, strict=True):
+        key = effect["id"]
+        if phase := effect.get("watch"):
+            if phase == "registered":
+                text = registered(key, conditions[key], effect["condition"])
+            else:
+                text = f"条件通知 {key} " + ("已暂停" if phase == "paused" else "已撤销")
+        elif effect["tool"] == "forget":
+            text = "已移除记忆 " + key
+        elif effect["tool"] == "remember":
+            if effect.get("enforcement") == "recorded":
+                text = f"{key} 仅保存原文，尚未启用强制约束"
+            elif effect["created"]:
+                text = f"已记下 {key}" + (f"，替换了 {action.replaces}" if action.replaces else "")
+            else:
+                text = f"已有相同记忆 {key}"
+        elif effect["tool"] == "remind":
+            row = created[key]
+            due = datetime.fromisoformat(row["due"])
+            rule = f"{row['repeat']}，首次 " if row["repeat"] else ""
+            text = f"已建提醒「{row['what']}」{rule}{due.year} 年 {due.month} 月 {due.day} 日 {due:%H:%M} {action.schedule.zone}"
+        elif effect.get("unchanged"):
+            text = f"{operation(action)}，已经是指定状态"
+        else:
+            text = changed[effect["correction"]]
+        lines.append(text + ("，无变化" if effect.get("unchanged") else ""))
+    return committed(effects), lines
 
 
 def rejected(proposal, failure, versions):
@@ -123,10 +157,38 @@ def clarification(ask):
     return "待补充\n" + quote(ask["said"]) if ask.get("agent") else ask["said"]
 
 
+def pairs(outcome):
+    """Rejections consume no effect. A successful label must match the next verified effect."""
+    effects = iter(outcome.get("effects") or [])
+    items = outcome.get("items") or []
+    if not items:  # Old atomic receipts contained effects only.
+        for effect in effects:
+            unchanged = effect.get("unchanged") or effect.get("created") is False and not effect.get("watch")
+            yield {**effect, "status": "unchanged" if unchanged else "executed"}, effect
+        return
+    for item in items:
+        if item["status"] not in ("executed", "unchanged"):
+            yield item, {}
+            continue
+        effect = next(effects, {})
+        actual = "unchanged" if effect.get("unchanged") else "executed"
+        if (not effect.get("id") or item["status"] != actual or item.get("tool") != effect["tool"]
+                or item.get("id") != effect["id"]):
+            yield {"tool": item.get("tool"), "status": "unknown"}, {}
+        else:
+            yield item, effect
+    for extra in effects:
+        yield {"tool": extra.get("tool"), "status": "unknown"}, {}
+
+
 def external(outcome):
     """One line per local result for erasure. Never copy memory or condition IDs."""
     lines = list(outcome.get("lines", ()))
-    for index, effect in enumerate(outcome.get("effects", ())):
+    for index, (item, effect) in enumerate(pairs(outcome)):
+        if not effect:
+            if item["status"] == "unknown":
+                return "操作结果未知"
+            continue
         if effect.get("watch"):
             lines[index] = "条件通知已处理"
         elif effect["tool"] == "forget":

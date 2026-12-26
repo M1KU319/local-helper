@@ -334,24 +334,6 @@ def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, 
     return {(x["payload"]["conversation_id"], x["payload"]["turn"]): x["ext_id"] for x in rows}
 
 
-def receipt_items(outcome: dict):
-    """A claimed success must match the corresponding committed effect, including its ID."""
-    effects = outcome.get("effects") or []
-    items = outcome.get("items") or []  # Earlier atomic receipts contained effects only.
-    for i in range(max(len(items), len(effects))):
-        effect = effects[i] if i < len(effects) else {}
-        unchanged = effect.get("unchanged") or (
-            not items and effect.get("created") is False and not effect.get("watch"))
-        actual = "unchanged" if unchanged else "executed"
-        item = items[i] if i < len(items) else {**effect, "status": actual}
-        if item["status"] in ("executed", "unchanged") and (
-                not effect.get("id") or item["status"] != actual or item.get("tool") != effect["tool"]
-                or item.get("id", effect["id"]) != effect["id"]):
-            yield {"tool": item.get("tool"), "status": "unknown"}, {}
-        else:
-            yield item, effect
-
-
 def safe_failures(conn: Connection, rows: list[dict]) -> list[dict]:
     """One lookup per page with failures. Never expose exception text as an action receipt."""
     keys = [r["ext_id"] for r in rows if r["kind"] == TURN and r["payload"]["status"] == "failed"
@@ -360,14 +342,16 @@ def safe_failures(conn: Connection, rows: list[dict]) -> list[dict]:
         return rows
     errors = {}
     for row in conn.execute(
-        "SELECT a.ext_id, a.payload->'outcome'->'items' AS items, a.payload->'outcome'->'effects' AS effects,"
+        "SELECT DISTINCT ON (a.ext_id) a.ext_id, a.payload->'outcome'->'items' AS items, a.payload->'outcome'->'effects' AS effects,"
         " a.payload->'outcome'->>'error' AS error, a.payload->'outcome'->>'question' IS NOT NULL AS pending,"
-        " a.payload->'outcome' IS NULL OR s.seq IS NULL AS lost"
-        " FROM records a LEFT JOIN records s ON s.source_id=a.source_id AND s.device_id=a.device_id AND s.kind=%s"
-        " AND s.ext_id=a.ext_id AND s.erased_by IS NULL WHERE a.source_id=%s AND a.kind=%s AND a.device_id=%s"
-        " AND a.erased_by IS NULL AND a.ext_id=ANY(%s) AND a.payload->>'because'='agent'",
+        " a.payload->'outcome' IS NULL OR s.seq IS NULL OR (s.payload->'batch') IS DISTINCT FROM (a.payload->'batch') AS lost"
+        " FROM records a LEFT JOIN LATERAL (SELECT seq,payload FROM records WHERE source_id=a.source_id"
+        " AND device_id=a.device_id AND kind=%s AND ext_id=a.ext_id AND erased_by IS NULL"
+        " ORDER BY t_captured DESC, seq DESC LIMIT 1) s ON TRUE WHERE a.source_id=%s AND a.kind=%s AND a.device_id=%s"
+        " AND a.erased_by IS NULL AND a.ext_id=ANY(%s) AND a.payload->>'because'='agent'"
+        " ORDER BY a.ext_id, a.t_captured DESC, a.seq DESC",
         (AUDIT_ASKED, SOURCE, AUDIT_CORRECT, SERVER, keys)):
-        states = [item["status"] for item, _ in receipt_items(row)]
+        states = [item["status"] for item, _ in receipts.pairs(row)]
         if row["lost"]:
             states = ["unknown"]
         elif row["pending"]:

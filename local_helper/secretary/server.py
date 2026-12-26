@@ -68,7 +68,7 @@ from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..inference import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking
 from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, checklist, consent, correct, corrections, decisions, errands,
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, batches, checklist, consent, correct, corrections, decisions, errands,
                followups, heartbeat, inputs, kept, kernel, learn, ledger, memory, memos, names, pairing, receipts, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
@@ -891,29 +891,51 @@ class Entrance:
     def private_memory(self, line, abort):
         return memory.hushed(line, lambda: sensitive.hush(self.assistant, line, abort))
 
-    def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None):
+    def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None,
+                chain=None, completed=()):
         """Only this host binds a signed message and snapshot to the execution capability."""
         policy = assistant.policy
         history = min(policy.history, HISTORY)
         options = dict(mode=policy.context_mode, initial_chars=policy.initial_chars)
-        snap = kernel.snapshot(self, turn, history, policy.memory, **options)
-        if materials is not None:
-            with self.pool.connection() as conn:
-                if erase.wiped(conn, since):
-                    raise gateway.Erased(turn.message_id)
-                snap.sources |= consent.drawn(conn, found, since)
-            snap.since = since
-            snap.context["materials"] = materials
+        chain = chain or batches.Chain()
+        delivered = chain.snapshot
         stamp = dict(model=assistant.name, prompt=f"actions-{policy.version}")
         trace = []
 
+        def prepare(previous):
+            view = kernel.snapshot(self, turn, history, policy.memory, previous=previous, **options)
+            if previous:
+                # Already dispatched in this signed turn. Current rows still
+                # require a matching version in the write transaction.
+                view.versions = previous.versions | view.versions
+                view.pages = dict(previous.pages)
+            if completed:
+                view.context["completed"] = completed
+            if materials is not None:
+                with self.pool.connection() as conn:
+                    if erase.wiped(conn, since):
+                        raise gateway.Erased(turn.message_id)
+                    view.sources |= consent.drawn(conn, found, since)
+                view.since = since
+                view.context["materials"] = materials
+            return view
+
+        snap = prepare(delivered)
+
+        def admit():
+            nonlocal delivered
+            with self.pool.connection() as conn:
+                kernel.authenticate(conn, turn)
+                if erase.wiped(conn, snap.since):
+                    raise gateway.Erased(turn.message_id)
+            delivered = snap
+
         def refresh(failure):
             nonlocal snap
-            snap = kernel.snapshot(self, turn, history, policy.memory, previous=snap, **options)
-            if materials is not None:
-                snap.context["materials"] = materials
+            snap = prepare(delivered)
             key = failure.evidence["target"]
-            return snap.context, {"target": key, "version": snap.versions.get(key)}
+            current = next((r["version"] for k in ("reminders", "memory") for r in snap.context[k] if r["id"] == key), None)
+            return snap.context, {"target": key, "version": current}
 
         proposed, selection = None, set()
 
@@ -923,12 +945,14 @@ class Entrance:
             if disabled := sorted({a.tool for a in plan.actions} - set(policy.tools)):
                 raise Conflict("tool_unavailable", tools=disabled)
             selection = snap.selection(plan.answer_ids if isinstance(plan, Choice) else None, policy.context_mode)
-            return kernel.execute(self, turn, snap, plan, trace, stamp)
+            return kernel.execute(self, turn, snap, plan, trace, stamp, chain=chain)
 
-        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh,
+        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh, initial=admit,
                                query=lambda req: kernel.query(self, turn, snap, req))
         if result.code not in ("ok", "replayed"):
-            result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, failure=result,
+            # Failed preflight records neither observations nor versions from the rejected input.
+            snap = delivered or kernel.Snapshot(snap.since, {}, set(), {"source": turn.message_id}, set())
+            result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, chain=chain, failure=result,
                                     rejected=proposed if result.code != "invalid_schema" else None)
             if result.code != "replayed":
                 return result.evidence, snap.sources, set()
@@ -945,8 +969,11 @@ class Entrance:
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
+        chain = batches.Chain()
+
         def note(**references) -> gateway.Noted:
-            outcome, sources, selection = self.actions(run, gw.assistant, **references)
+            step, sources, selection = self.actions(run, gw.assistant, chain=chain, **references)
+            outcome = chain.outcome or step
             question = outcome.get("question")
             receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", [])) or receipts.heading(outcome)
             lines = outcome.get("lines", ())
@@ -955,7 +982,8 @@ class Entrance:
                                  external=receipts.external(outcome),
                                  itemized=len(lines) if outcome.get("itemized") else 0,
                                  targets=[x.get("id") for x in outcome.get("items", ())],
-                                 selection=selection, code=outcome.get("error") or "ok")
+                                 selection=selection, code=step.get("error") or "ok",
+                                 effects=step.get("effects", []), batch=chain.count, batch_size=len(step.get("items", ())))
 
         deadline = threading.Timer(min(gw.assistant.policy.turn_timeout, 1800), run.abort.fire)
         deadline.daemon = True

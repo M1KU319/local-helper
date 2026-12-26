@@ -14,7 +14,7 @@ def task(entry):
         return watch
 
 
-def validate_graph(conn, entries, changes):
+def validate_graph(conn, entries, changes, versions, cancelled):
     """Overlay the whole batch, including cancellations. Never interpret an ID as text."""
     tasks = {mid: task(e) for mid, e in entries.items() if e["status"] == "active" and task(e)}
     tasks.update(changes)
@@ -22,18 +22,21 @@ def validate_graph(conn, entries, changes):
         if not spec or "task_ids" not in spec or spec["paused"] and mid in entries:
             continue
         for target in spec["task_ids"]:
+            if target not in versions:
+                raise Conflict("invalid_dependency", target=target)
+            row = entries.get(target) if target in tasks else ledger.head(conn, REMINDER, target)
+            if not row:
+                raise Conflict("invalid_dependency", target=target)
+            if row["seq"] != versions[target]:
+                raise Conflict("stale", target=target, observed=versions[target], current=row["seq"])
             if target in tasks:
                 dependency = tasks[target]
                 if not dependency:
                     raise Conflict("dependency_cancelled", target=target)
                 if dependency["owner"] != spec["owner"]:
                     raise Conflict("unauthorized_watch", retryable=False)
-            else:
-                row = ledger.head(conn, REMINDER, target)
-                if not row:
-                    raise Conflict("invalid_dependency", target=target)
-                if row["payload"]["status"] == "cancelled":
-                    raise Conflict("dependency_cancelled", target=target)
+            elif target in cancelled or row["payload"]["status"] == "cancelled":
+                raise Conflict("dependency_cancelled", target=target)
     try:
         TopologicalSorter({mid: w.get("task_ids", []) for mid, w in tasks.items() if w}).prepare()
     except CycleError:

@@ -197,7 +197,7 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
         for item in plan.followups:
             if not 0 <= item.segment < len(segments):
                 raise Conflict("invalid_segment", segment=item.segment)
-            kernel.line(item.what)
+            tools.line(item.what)
             spec = Schedule(at=item.when, zone=zone.key, repeat=None, until=None)
             w = tools.schedule(spec, now)
             key = item.segment, item.what, ledger.ms(w.due)

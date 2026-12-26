@@ -68,6 +68,29 @@ class Assistant:
         except Conflict as e:
             raise BadAnswer(e.result.code) from None
 
+    def _admit(self, task, abort):
+        # Only a trusted renderer may reject an input before dispatch. A
+        # replacement Agent sees its input even when decide() later fails.
+        dispatch = self.renderer.prepare(task) if self.agent is self.renderer else partial(self.agent.decide, task)
+        if abort:
+            abort.check()
+        return dispatch
+
+    def _page(self, request, query, event):
+        data, observe = query(request)
+        size = len(json.dumps(data, ensure_ascii=False))
+        if size > self.policy.page_chars:
+            raise Conflict("page_too_large", size=size, limit=self.policy.page_chars,
+                           requested=request.limit, narrow=True)
+
+        def deliver():
+            observe()
+            proof = event["result"]["evidence"]
+            proof.update(delivered=True, items=[[x["id"], x["version"]] for x in data["items"] if "version" in x])
+
+        result = Result("read", dict(resource=request.resource, size=size, more=bool(data["next"]), delivered=False))
+        return data, deliver, result
+
     def run(self, name: str, context: dict, contract: type[Contract], execute: Callable[[Contract], Result],
             trace: list, abort=None, *, refresh: Callable[[Result], tuple[dict, dict]] | None = None,
             initial: Callable[[], None] | None = None,
@@ -79,13 +102,16 @@ class Assistant:
             decision_type = {Plan: Choice, Followups: FollowupChoice, Memo: MemoChoice}.get(contract, contract)
         form = tool_form(decision_type, tools)
         attempt = reads = 0
+        admit = initial
         refreshed = False
         page = pending = None
         while True:
             if abort:
                 abort.check()
             if name == "actions" and self.policy.workflow == "outline" and (not reads and not attempt or refreshed):
-                outline = self.run("outline", context, Outline, lambda p: Result("outlined", p.model_dump()), trace, abort)
+                outline = self.run("outline", context, Outline, lambda p: Result("outlined", p.model_dump()),
+                                   trace, abort, initial=admit)
+                admit = None
                 if outline.code != "outlined":
                     return outline
                 context = {**context, "outline": outline.evidence}
@@ -97,17 +123,12 @@ class Assistant:
                 view = {**context, "page": page} if page is not None else context
                 task = Task(name, deepcopy(view), deepcopy(form), deepcopy(feedback))
                 try:
-                    dispatch = self.renderer.prepare(task) if self.agent is self.renderer else partial(self.agent.decide, task)
-                    if abort:
-                        abort.check()
-                    if initial is not None:
-                        initial()
-                        initial = None
+                    dispatch = self._admit(task, abort)
+                    if admit:
+                        admit()
+                        admit = None
                     if pending:
-                        observe, read_event = pending
-                        observe()
-                        proof = read_event["result"]["evidence"]
-                        proof.update(delivered=True, items=[[x["id"], x["version"]] for x in page["items"] if "version" in x])
+                        pending()
                         pending = None
                     reply = dispatch(abort)
                 except BadAnswer as e:
@@ -137,14 +158,7 @@ class Assistant:
                     if reads >= self.policy.read_steps:
                         raise Conflict("read_limit", limit=reads, retryable=False)
                     reads += 1
-                    data, observe = query(decision.read)
-                    size = len(json.dumps(data, ensure_ascii=False))
-                    if size > self.policy.page_chars:
-                        raise Conflict("page_too_large", size=size, limit=self.policy.page_chars,
-                                       requested=decision.read.limit, narrow=True)
-                    page, pending = data, (observe, event)
-                    result = Result("read", dict(resource=decision.read.resource, size=size,
-                                                 more=bool(data["next"]), delivered=False))
+                    page, pending, result = self._page(decision.read, query, event)
                 else:
                     result = execute(decision)
             except Conflict as e:
@@ -171,6 +185,7 @@ class Assistant:
                 if not refresh:
                     break
                 context, event["refresh"] = refresh(result)
+                admit = initial
         return result
 
 

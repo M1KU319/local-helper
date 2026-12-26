@@ -22,6 +22,7 @@ aliases = false
 why_candidates = 24
 workflow = "direct"
 stages = ["actions", "search", "why", "answer"]
+turn_steps = 8
 turn_timeout = 600
 auto_followup = true
 planning = ""

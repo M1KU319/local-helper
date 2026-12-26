@@ -68,7 +68,7 @@ def outcome(conn: Connection, conv: str, turn: int):
     ):
         return {}, {consent.UNCLEAR}
     result = fixed["payload"].get("outcome")
-    if not result:
+    if not result or fixed["payload"].get("batch") != asked["payload"].get("batch"):
         return {}, {consent.UNCLEAR}
     # Use the original commit, never copy a newer private title or a memory into a reminder.
     descriptions = {a["reminder_id"]: f"建了提醒「{a['what']}」（{a['due']}）" for a in asked["payload"]["made"]}

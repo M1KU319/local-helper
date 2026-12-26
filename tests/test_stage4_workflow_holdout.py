@@ -124,10 +124,10 @@ def test_terminal_cannot_skip_privacy_or_force_an_action(lh, terminal, private):
 
 
 @pytest.mark.parametrize("steps", [
-    ("search", "search"), ("actions", "actions"), ({"step": "actions", "use_search": True},),
+    ({"step": "actions", "use_search": True},),
     ({"step": "actions", "scope": {"tools": ["remind"]}},), ("unregistered",),
 ])
-def test_invalid_stage_or_duplicate_never_dispatches_twice(lh, steps):
+def test_invalid_stage_never_dispatches(lh, steps):
     c, conv, mid = lh.client(), uid(), uid()
     flow = install(lh, *steps)
     planned = []
@@ -140,15 +140,41 @@ def test_invalid_stage_or_duplicate_never_dispatches_twice(lh, steps):
     question = "记下这件事，并给出附加说明。"
     response = follow(c.send(conv, mid, question))
     replay = follow(c.send(conv, mid, question))
-    count = int(steps[0] == "actions")
-    assert len(planned) == count and lh.scalar("SELECT count(*) FROM chat_reminders") == count
-    assert len(lh.local.asked("定下怎么查")) == int(steps[0] == "search")
-    assert not lh.cloud.bodies and len(flow.calls) == len(steps)
+    assert not planned and not lh.scalar("SELECT count(*) FROM chat_reminders")
+    assert not lh.local.asked("定下怎么查") and not lh.cloud.bodies and len(flow.calls) == len(steps)
+    assert response["end"]["type"] == replay["end"]["type"] == "error"
     with lh.env.pool.connection() as conn:
         stage = ledger.turn_head(conn, conv, 1)["payload"]["workflow"][-1]
     assert stage["result"]["code"] == ("invalid_schema" if steps == ("unregistered",) or
                                       isinstance(steps[0], dict) and "scope" in steps[0] else "invalid_stage")
-    if count:
+
+
+@pytest.mark.parametrize("step", ["search", "actions"])
+def test_repeat_requires_a_new_decision_and_never_repeats_the_write(lh, step):
+    c, conv, mid = lh.client(), uid(), uid()
+    flow = install(lh, step, step, "local", retries=0, turn_steps=2)
+    planned = []
+
+    def choose(prompt):
+        planned.append(prompt)
+        return dict(plan(create("核对航线")).model_dump(), supplement=True)
+
+    lh.local.plan = choose
+    text = "记下这件事，并给出附加说明。"
+    response = follow(c.send(conv, mid, text))
+    replay = follow(c.send(conv, mid, text))
+    assert len(flow.calls) == 2 and not lh.cloud.bodies
+    with lh.env.pool.connection() as conn:
+        turn = ledger.turn_head(conn, conv, 1)["payload"]
+    assert turn["workflow"][-1]["result"] == {"code": "step_limit", "limit": 2}
+    assert response["end"]["type"] == replay["end"]["type"] == "error"
+    if step == "search":
+        assert not planned and not lh.scalar("SELECT count(*) FROM chat_reminders")
+        assert len(lh.local.asked("定下怎么查")) == len(turn["retrieval"]) == 2
+    else:
+        assert len(planned) == 2 and not lh.local.asked("定下怎么查")
+        assert lh.scalar("SELECT count(*) FROM chat_reminders") == 1
+        assert turn["workflow"][1]["result"]["code"] == "duplicate_action"
         effect, = audit(lh, conv)["outcome"]["effects"]
         assert counts(lh, effect["id"]) == (1, 0)
         for event in (response, replay):
@@ -262,7 +288,9 @@ def test_stale_retry_is_a_fresh_decision_inside_one_stage(lh, env):
     lh.local.plan = decide
     result = send(c, conv, uid(), "给当前标题加上核查。", dict(tools=["rename"], targets=[key]))
     assert [r["text"] for r in seen] == ["门票", "北票口"]
-    assert len(flow.calls) == 1
+    first, finish = flow.calls
+    assert first.context["completed"] == [] and finish.context["completed"] == ["actions"]
+    assert finish.feedback[0]["code"] == "ok" and finish.feedback[0]["batch"] == 1
     assert [r["result"]["code"] for r in audit(lh, conv)["found"]] == ["stale", "ok"]
     assert head(lh, key)["payload"]["text"] == "北票口核查"
     assert "北票口核查" in result["text"] and counts(lh, key) == (3, 2)

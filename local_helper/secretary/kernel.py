@@ -1,4 +1,4 @@
-"""One ledger transaction for the effects of an authenticated turn.
+"""One ledger transaction for each atomic batch of an authenticated turn.
 
 Only local, reversible tools are exposed. A message id, a device and a target
 snapshot come from the entrance. Nothing in a Plan can issue or extend a grant.
@@ -6,7 +6,6 @@ snapshot come from the entrance. Nothing in a Plan can issue or extend a grant.
 from __future__ import annotations
 
 import json
-import uuid
 from dataclasses import asdict
 from datetime import date, datetime
 
@@ -14,10 +13,12 @@ from .. import erase
 from . import authority
 from .authority import blocked
 from ..projections import errand as work
-from ..contracts import Conflict, Create, MailQuery, Move, Plan, Query, Quota, Remember, Rename, Result, Target, Window
-from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
-               again, catalog, consent, corrections, decisions, inputs, ledger, memory, period, receipts, retime, standing, tools, when)
+from ..contracts import Conflict, Create, MailQuery, Plan, Query, Quota, Remember, Result, Target, Window
+from . import (AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
+               again, batches, catalog, consent, corrections, decisions, inputs, ledger, memory, period, receipts, reminders, standing, when)
 from .catalog import Snapshot
+from .reminders import change
+from .tools import line
 
 
 def authenticate(conn, run):
@@ -119,53 +120,6 @@ def current(row: dict | None, key: str, version: int, versions: dict):
         raise Conflict("invalid_version", target=key, submitted=version, observed=versions[key])
     if row.get("payload", row)["status"] != "active":
         raise Conflict("inactive", target=key)
-
-
-def line(value: str):
-    if not value.strip() or len(value) > memory.MAX_LINE or value.splitlines() != [value] or "\x00" in value:
-        raise Conflict("invalid_line", limit=memory.MAX_LINE)
-
-
-def change(a: Target, p: dict, now: datetime) -> tuple[dict, dict]:
-    """Keep the exact occurrence/scope. A nonexistent occurrence cannot become a series edit."""
-    now = now.astimezone(when.zone(p["tz"]))
-    if isinstance(a, Rename):
-        line(a.text)
-        return {"text": a.text}, {}
-    if a.tool == "cancel":
-        return {"status": "cancelled"}, {}
-    if a.tool == "skip":
-        if not p.get("repeat"):
-            raise Conflict("not_recurring", target=a.target)
-        delta = retime.skip_next(p, now)
-        if delta.get("status") == "done":
-            raise Conflict("last_occurrence", target=a.target)
-        return delta, {"after": when.day_time(datetime.fromtimestamp(p["due_ms"]/1000, now.tzinfo), now)}
-    if not isinstance(a, Move):
-        raise Conflict("wrong_tool", target=a.target)
-    timing = tools.schedule(a.schedule, now)
-    due = ledger.ms(timing.due)
-    if a.schedule.zone != p["tz"]:
-        raise Conflict("zone_mismatch", target=a.target, current=p["tz"], requested=a.schedule.zone)
-    if a.scope == "every":
-        if not p.get("repeat") or not timing.repeat:
-            raise Conflict("invalid_series", target=a.target)
-        first = timing.due.astimezone(now.tzinfo)
-        return {"due_ms": due, "repeat": timing.repeat}, {
-            "scope": "every", "after": f"{timing.repeat['text']}，首次 {first:%Y-%m-%d %H:%M}"}
-    if timing.repeat:
-        raise Conflict("invalid_once", target=a.target)
-    if not p.get("repeat"):
-        return {"due_ms": due, "fired_ms": None}, {"scope": "once"}
-    s = retime.Series(p, now)
-    if timing.due.microsecond or timing.due.fold:
-        raise Conflict("invalid_recurrence_start", at=a.schedule.at)
-    moved = timing.due.replace(tzinfo=None)
-    if moved != s.cur and s.between(moved, moved):
-        raise Conflict("occurrence_exists", target=a.target, at=a.schedule.at)
-    s.drop(s.cur)
-    s.add(moved)
-    return s.saved(), {"scope": "once", "after": when.day_time(timing.due.astimezone(now.tzinfo), now)}
 
 
 def protected(e):
@@ -365,9 +319,10 @@ def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, s
 
 
 def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, failure: Result | None = None,
-            rejected: Plan | None = None) -> Result:
+            rejected: Plan | None = None, chain: batches.Chain | None = None) -> Result:
     """The outcome and all effects commit together. Never call a model under a lock."""
     snap.check(run)
+    chain = chain or batches.Chain()
     key = f"{run.conversation}/{run.turn}"
     for action in plan.actions:
         run.message.require(action.tool, action.target if isinstance(action, Target) else getattr(action, "replaces", None),
@@ -388,15 +343,14 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             authenticate(conn, run)
             if erase.wiped(conn, snap.since) or app._gone(conn, run.conversation, run.message_id, run.turn):
                 raise Conflict("erased", retryable=False)
-            if old := ledger.head(conn, AUDIT_CORRECT, key):
-                asked = ledger.head(conn, AUDIT_ASKED, key)
-                return Result("replayed", {**(old["payload"].get("outcome") or {}),
-                                           "seen": asked["payload"].get("seen") if asked else None})
+            prior = chain.previous(conn, key)
+            if isinstance(prior, Result):
+                return prior
             now, t = app.now(), ledger.now_ms()
             seen = snap.sources | {(run.conversation, run.turn)}
             where = dict(by="chat", conversation_id=run.conversation, turn=run.turn, message_id=run.message_id)
             origin = {**where, "by": "said", "tz": run.tz, "t_ms": run.t_ms}
-            records, effects, lines, touched = [], [], [], set()
+            records, effects, touched = [], [], set()
             entries = memory.as_now(conn) if writes_memory else {}
             ids = memory.Ids(conn) if writes_memory else None
             before = memory.Before(conn)
@@ -404,7 +358,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             if plan.question is not None and not plan.question.strip():
                 raise Conflict("empty_question")
             check_bans(conn, plan.actions)
-            destinations = set()
+            destinations = set(chain.destinations)
             edits, conditions = {}, {}
             for a in plan.actions:
                 target = a.target if isinstance(a, Target) else getattr(a, "replaces", None)
@@ -445,42 +399,28 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         if not rows:
                             effect["unchanged"] = True
                         effects.append(effect)
-                        lines.append((f"已记下 {mid}" + (f"，替换了 {target}" if target else "")) if created else f"已有相同记忆 {mid}")
                         if spec:
                             conditions[mid] = spec
                             effect.update(watch="paused" if spec["paused"] else "registered", unchanged=not rows)
-                            lines[-1] = f"条件通知 {mid} " + ("已暂停" if spec["paused"] else "已登记")
-                        if effect.get("enforcement") == "recorded":
-                            lines[-1] = f"{mid} 仅保存原文，尚未启用强制约束"
                     else:
                         rows, c = memory.withdrawn(conn, entries, e, origin, where, t, more=seen, again=False)
                         if not c:
                             raise Conflict("protected_memory", target=target, retryable=False)
                         changes.append({"id": c["ext_id"], "line": corrections.said(c["payload"])})
-                        lines.append("已移除记忆 " + target)
                         effects.append(dict(tool=a.tool, id=target, **({"watch": "removed"} if watch else {})))
                         if watch:
                             conditions[target] = None
                     records.extend(rows)
                 elif isinstance(a, Create):
-                    line(a.text)
-                    w = tools.schedule(a.schedule, now)
-                    due = ledger.ms(w.due)
-                    dest = (a.text, due, a.schedule.zone, (w.repeat or {}).get("rule"), (w.repeat or {}).get("until_ms"))
+                    dest, p, detail = reminders.create(a, now, where, seen, stamp, t)
                     if dest in destinations:
                         raise Conflict("duplicate_action")
                     destinations.add(dest)
-                    rid = str(uuid.uuid4())
-                    p = dict(reminder_id=rid, conversation_id=run.conversation, turn=run.turn, text=a.text,
-                             due_ms=due, tz=a.schedule.zone, status="active", fired_ms=None, created_ms=t, origin="asked",
-                             when=a.schedule.first_at or a.schedule.at, how=w.how, repeat=w.repeat, seen=consent.pack(seen), **stamp)
+                    rid = p["reminder_id"]
                     records += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
                         p, message_id=run.message_id, said_ms=run.t_ms)]
-                    added.append(dict(reminder_id=rid, what=a.text, due=w.due.isoformat(),
-                                      repeat=w.repeat and w.repeat["text"]))
-                    effects.append(dict(tool=a.tool, id=rid, due_ms=due, created=True))
-                    rule = f"{w.repeat['text']}，首次 " if w.repeat else ""
-                    lines.append(f"已建提醒「{a.text}」{rule}{w.due.year} 年 {w.due.month} 月 {w.due.day} 日 {w.due:%H:%M} {a.schedule.zone}")
+                    added.append(detail)
+                    effects.append(dict(tool=a.tool, id=rid, due_ms=p["due_ms"], created=True))
                 else:
                     # Compare every edit with the same committed base. Keep one
                     # field set and one future ledger version per target, but a
@@ -489,21 +429,15 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         edits[target] = (ledger.head(conn, REMINDER, target), {}, [])
                     row, patch, requests = edits[target]
                     current(row, target, a.version, snap.versions)
+                    destination = a.model_dump_json()
+                    if destination in destinations:
+                        raise Conflict("duplicate_action", target=target, retryable=False)
+                    destinations.add(destination)
                     p = row["payload"]
                     delta, opts = change(a, p, now)
-                    if a in requests:
-                        raise Conflict("duplicate_action", target=target, retryable=False)
-                    overlap = patch.keys() & delta.keys()
-                    # A lifecycle change invalidates the active precondition of
-                    # every other edit. Once/series both own the next occurrence.
-                    if requests and (overlap or "status" in patch or "status" in delta):
-                        raise Conflict("conflicting_edits", target=target, fields=sorted(overlap or {"status"}),
-                                       scopes=[getattr(x, "scope", None) for x in [*requests, a]])
-                    requests.append(a)
-                    patch.update(delta)
+                    reminders.merge(a, delta, patch, requests)
                     if all(p.get(k) == v for k, v in delta.items()):
                         effects.append(dict(tool=a.tool, id=target, unchanged=True))
-                        lines.append(f"{receipts.operation(a)}，已经是指定状态，无变化")
                         continue
                     c = corrections.of_reminder(conn, p, delta, where, None, t, **opts)
                     if not c:
@@ -511,7 +445,6 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     records.append(c)
                     changes.append(dict(id=c["ext_id"], line=corrections.said(c["payload"])))
                     effects.append(dict(tool=a.tool, id=target, correction=c["ext_id"]))
-                    lines.append(changes[-1]["line"])
             memories = [x["id"] for x in effects if x["tool"] in ("remember", "forget")]
             if len(set(memories)) != len(memories):
                 raise Conflict("duplicate_action")
@@ -524,23 +457,14 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                 from .dependencies import validate_graph
 
                 for mid, spec in conditions.items():
-                    if not spec or (spec["paused"] and mid in entries):
-                        continue
-                    for dependency_id in spec.get("task_ids", ()):
-                        run.message.require("remember", dependency_id, kind="habit")
-                        if dependency_id not in snap.versions:
-                            raise Conflict("invalid_dependency", target=dependency_id)
-                        row = entries.get(dependency_id) or ledger.head(conn, REMINDER, dependency_id)
-                        if not row:
-                            raise Conflict("invalid_dependency", target=dependency_id)
-                        if row["seq"] != snap.versions[dependency_id]:
-                            raise Conflict("stale", target=dependency_id, observed=snap.versions[dependency_id], current=row["seq"])
-                        if dependency_id in edits and edits[dependency_id][1].get("status") == "cancelled":
-                            raise Conflict("dependency_cancelled", target=dependency_id)
-                validate_graph(conn, entries, conditions)
+                    if spec and not (spec["paused"] and mid in entries):
+                        for target in spec.get("task_ids", ()):
+                            run.message.require("remember", target, kind="habit")
+                cancelled = {key for key, (_, patch, _) in edits.items() if patch.get("status") == "cancelled"}
+                validate_graph(conn, entries, conditions, snap.versions, cancelled)
             if records:
                 verify(conn, records, memory.append(files, conn, records))
-            for i, effect in enumerate(effects):
+            for effect in effects:
                 if effect.get("watch"):
                     from . import watches
                     entry = memory.head(conn, HABIT, effect["id"])
@@ -548,18 +472,10 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     if not state:
                         raise Conflict("verification_failed", retryable=False)
                     effect["condition"] = state
-                    if effect["watch"] == "registered":
-                        label = "已通知" if state["notified"] else "可按计划检查" if state["runnable"] else "暂不可运行"
-                        lines[i] = receipts.registered(entry, label)
-                    elif effect["watch"] == "removed":
-                        lines[i] = f"条件通知 {entry['id']} 已撤销"
             if failure:
                 items, lines = receipts.rejected(rejected, failure, snap.versions)
             else:
-                items = receipts.committed(effects)
-                for i, item in enumerate(items):
-                    if item["status"] == "unchanged" and item["tool"] == "remember":
-                        lines[i] += "，无变化"
+                items, lines = receipts.confirmed(plan, effects, added, changes, conditions)
             outcome = {"effects": effects, "lines": lines, "question": plan.question}
             if items:
                 outcome.update(items=items, itemized=True)
@@ -570,7 +486,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             result = failure or Result("ok", outcome)
             if trace:
                 trace[-1]["result"] = asdict(result)
-            audits = dict(conversation=run.conversation, turn=run.turn, because="agent",
+            audits = dict(conversation=run.conversation, turn=run.turn, because="agent", batch=chain.count + 1,
                           error=failure and failure.code, **stamp)
             fixed = dict(**audits, made=changes, found=trace, outcome=outcome, result=asdict(result),
                          observed=sorted(snap.observed),
@@ -580,10 +496,15 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             asked = dict(**audits, made=added, asked_again=[], pending_out=[], unclear=[], quoted=[],
                          seen=consent.pack(seen), local_note=None)
             kept = dict(**audits, made=saved, same=repeated, open=[])
+            batches.extend(prior, fixed, asked, kept)
             run.abort.check()
-            if len(ledger.append(conn, files.blobs, SERVER, [ledger.record(k, key, v, t) for k, v in (
-                (AUDIT_CORRECT, fixed), (AUDIT_ASKED, asked), (AUDIT_REMEMBER, kept))], files.max_bytes)) != 3:
+            audits = [ledger.record(k, key, v, t) for k, v in zip(batches.KINDS, (fixed, asked, kept))]
+            seqs = ledger.append(conn, files.blobs, SERVER, audits, files.max_bytes)
+            if len(seqs) != len(audits):
                 raise Conflict("audit_rejected", retryable=False)
+        chain.heads, chain.destinations = tuple(seqs), destinations
+        chain.outcome, chain.snapshot = fixed["outcome"], snap
+        chain.count += 1
         if writes_memory:
             memory.publish(files, conn)
     app.catch_up()

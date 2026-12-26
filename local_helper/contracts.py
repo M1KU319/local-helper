@@ -241,7 +241,8 @@ class Policy(Contract):
     version: PositiveInt = 1
     tools: list[str] = ["remind", "move", "rename", "skip", "cancel", "remember", "forget"]
     workflow: Literal["direct", "outline"] = "direct"
-    stages: list[Step] = Field(default=["actions", "search", "why", "answer"], min_length=1, max_length=4)
+    stages: list[Step] = Field(default=["actions", "search", "why", "answer"], min_length=1, max_length=32)
+    turn_steps: int = Field(default=8, ge=1, le=32)
     turn_timeout: int = Field(default=600, ge=1, le=1800)
     auto_followup: bool = True
     retries: int = Field(default=1, ge=0, le=5)

@@ -37,7 +37,7 @@ def test_signed_order_and_observations(lh, mode):
     c, conv, mid = lh.client(), uid(), uid()
     a, b = [x["id"] for x in commit(lh, small(lh, c.device_id), plan(create("春"), create("秋"))).evidence["effects"]]
     start = head(lh, b)
-    steps = {"single": ["actions"], "read": ["actions"], "after": ["actions", "search", "local"],
+    steps = {"single": ["actions", "local"], "read": ["actions", "local"], "after": ["actions", "search", "local"],
              "before": ["search", "actions", "local"], "local": ["local"]}[mode]
 
     def decide(task):

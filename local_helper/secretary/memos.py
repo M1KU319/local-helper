@@ -257,7 +257,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime):
         for item in plan.reminders:
             if not 0 <= item.segment < len(part):
                 raise Conflict("invalid_segment", segment=item.segment, count=len(part))
-            kernel.line(item.text)
+            tools.line(item.text)
             w = tools.schedule(item.schedule, now) if item.schedule else None
             if w:
                 action = (item.segment, item.text, ledger.ms(w.due), item.schedule.zone, item.schedule.repeat, item.schedule.until)

@@ -13,15 +13,23 @@ class InvalidStage(Exception):
     """The route was invalid. The trace retains the exact protocol failure."""
 
 
+def strategy(assistant):
+    if assistant.workflow is not None:
+        return assistant.workflow
+    return assistant.agent if isinstance(assistant.agent, Workflow) else None
+
+
 def advance(assistant, message, trace, abort, *, actions):
-    """Each capability may run once. Reads and transaction retries have separate host limits."""
+    """Limit the number of stages. Individual tools enforce their own preconditions."""
     if abort:
         abort.check()
     policy = assistant.policy
     completed = [e["decision"]["step"] for e in trace]
-    workflow = assistant.workflow
-    if workflow is None and isinstance(assistant.agent, Workflow):
-        workflow = assistant.agent
+    limit = min(policy.turn_steps, 32)
+    if len(completed) >= limit:
+        trace.append(dict(raw=None, usage={}, result=dict(code="step_limit", limit=limit)))
+        raise InvalidStage("本轮流程已达步骤上限。")
+    workflow = strategy(assistant)
     if workflow is None:
         order = [s for s in policy.stages if actions or s != "actions"]
         reply = Reply({"step": order[len(completed)] if len(completed) < len(order) else "local"})
@@ -30,7 +38,7 @@ def advance(assistant, message, trace, abort, *, actions):
         if actions:
             capabilities["actions"] = tool_form(Choice if policy.read_steps else Plan, policy.tools)
         context = dict(input=message, capabilities=capabilities, completed=completed,
-                       limits=dict(reads=policy.read_steps, page_chars=policy.page_chars, retries=policy.retries))
+                       limits=dict(steps=limit, reads=policy.read_steps, page_chars=policy.page_chars, retries=policy.retries))
         reply = workflow.route(Task("workflow", deepcopy(context), Stage.model_json_schema(),
                                     tuple(deepcopy(e["result"]) for e in trace)), abort)
     event = {"raw": deepcopy(reply.value if reply.raw is None else reply.raw), "usage": dict(reply.usage)}
@@ -42,10 +50,10 @@ def advance(assistant, message, trace, abort, *, actions):
         raise InvalidStage("工作流返回了无效的步骤。") from None
     event["decision"] = decision.model_dump()
     step = decision.step
-    if (step in completed or step == "actions" and not actions or
+    if (step == "why" and step in completed or step == "actions" and not actions or
             decision.use_search and (step != "actions" or "search" not in completed)):
         event["result"] = {"code": "invalid_stage"}
-        raise InvalidStage("该步骤已执行或缺少前置资料，已停止。")
+        raise InvalidStage("该步骤缺少前置条件或不能重复，已停止。")
     event["result"] = {"step": step, "code": "interrupted"}
     if abort:
         abort.check()

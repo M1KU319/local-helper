@@ -41,7 +41,7 @@ def _report(outcome):
     if not outcome:
         return None, "这一轮没答完，操作结果暂时无法核实。请先核对记录。"
     lines, done = [], 0
-    for item, effect in ledger.receipt_items(outcome):
+    for item, effect in receipts.pairs(outcome):
         op, status = item.get("tool"), item.get("status")
         label = receipts.TOOLS.get(op, "操作")
         if status in ("executed", "unchanged"):

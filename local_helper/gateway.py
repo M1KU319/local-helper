@@ -85,7 +85,7 @@ from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
 from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Result, Search, Supplement
-from .secretary import inputs, receipts, session, tools
+from .secretary import authority, inputs, receipts, session, tools
 from .embedder import Embedder
 from .projections import Ctx, errand
 from .projections.describe import DESCRIPTION
@@ -1233,6 +1233,9 @@ class Noted:
     selection: set[str] | None = None  # Host-verified current IDs for the answer.
     code: str = "ok"
     external: str | None = None  # Display IDs stay in the local note.
+    effects: list[dict] | None = None  # Verified evidence from the latest batch only.
+    batch: int = 0
+    batch_size: int = 0
 
 
 def alone(rec: dict) -> bool:
@@ -1549,20 +1552,25 @@ class Gateway:
 
     def search(self, question: str, t_event: datetime, rec: dict, clock: _Clock, *, done: list[dict] = (), abort: Abort | None = None,
                conversation: str | None = None, facts: list[dict] | None = None,
-               fresh: looked.Fresh | None = None) -> None:
+               fresh: looked.Fresh | None = None, completed=()) -> None:
         """Plan on local context. Never substitute a different range for an invalid one."""
         rec["prompts"] = {**rec.get("prompts", {}), "plan": f"search-{self.profile.version}"}
         context = dict(now=t_event.isoformat(), history=_history(done, True, self.history_limit), question=question)
+        if completed:
+            context["completed"] = completed
         if fresh:
             context["checkpoint"] = {"since": fresh.since.isoformat(), "at": fresh.at.isoformat()}
-        trace = rec["retrieval"] = []
+        trace = []
         plan = {}
 
         def validate(raw: Search):
             plan.update(tools.bounds(raw, t_event.tzinfo))
             return Result("ok", {"bounds": [x and x.isoformat() for x in (plan["from"], plan["to"])]})
 
-        result = self.assistant.run("search", context, Search, validate, trace, abort)
+        try:
+            result = self.assistant.run("search", context, Search, validate, trace, abort)
+        finally:
+            rec.setdefault("retrieval", []).extend(trace)
         rec["usage"]["plan"] = trace[-1]["usage"]
         if result.code != "ok":
             raise BadAnswer(f"检索计划无效 ({result.code})")
@@ -1573,7 +1581,11 @@ class Gateway:
             def expand(x):
                 extra.extend(x.words)
                 return Result("ok", {})
-            expanded = self.assistant.run("expand", context, Alternatives, expand, trace, abort)
+            trace = []
+            try:
+                expanded = self.assistant.run("expand", context, Alternatives, expand, trace, abort)
+            finally:
+                rec["retrieval"].extend(trace)
             if expanded.code != "ok":
                 raise BadAnswer(f"扩展检索词无效 ({expanded.code})")
             rec["prompts"]["also"] = f"expand-{self.profile.version}"
@@ -1906,6 +1918,58 @@ class Gateway:
         held = consent.carried(conn, {p["turn"]: consent.answered(conn, rows, p) for p in last if p.get("answered_by") == "local"}, here)
         return [{**p, "answered_by": None} if held.get(p["turn"], []) is None else p for p in last if not p.get("stay")]
 
+    def _route(self, question, t_event, rec, clock, since, message, note, done, look, abort):
+        """Expose completed steps as data. Only the host has access to the signed action port."""
+        conversation, turn = rec["conversation"], rec["turn"]
+        view = dict(user=question) if message is None else dict(user=message.user, references=message.references,
+                                                               permissions=message.permissions)
+        rec.update(workflow=[], plan={}, found=[], found_total=0, local_materials="", seen=[], why=[], why_of=None)
+        if note and not self.profile.auto_followup:
+            rec["auto_followup"] = False
+        result, explanation = Noted(selection=set() if note else None), None
+        dynamic = session.strategy(self.assistant) is not None
+        staged = dynamic or self.profile.stages.count("actions") > 1 or self.profile.stages.count("search") > 1
+
+        def authorized():
+            _check(abort)
+            if message is not None:
+                with self.pool.connection() as conn:
+                    authority.device(conn, self.device_id)
+                    if erase.wiped(conn, since):
+                        raise Erased(f"{conversation}/{turn}")
+
+        while True:
+            authorized()
+            trace = rec["workflow"]
+            completed = [e["result"] for e in trace] if staged else []
+            choice = session.advance(self.assistant, view, trace, abort, actions=note is not None)
+            if dynamic:
+                authorized()
+            progress = trace[-1]["result"]
+            if choice.step == "search":
+                yield {"type": "stage", "stage": "search", "t_ms": _ms()}
+                self.search(question, t_event, rec, clock, abort=abort, conversation=conversation, completed=completed, **look)
+                progress["found"] = len(rec["found"])
+                if staged:
+                    progress["bounds"] = [rec["plan"][k] for k in ("from", "to")]
+            elif choice.step == "why":
+                explanation = self._asking(question, t_event, _history(done, True, self.history_limit), conversation, turn, abort)
+                clock.mark("why")
+            elif choice.step == "actions":
+                args = dict(completed=completed) if completed else {}
+                if choice.use_search:
+                    args.update(materials=given(rec), found=rec["found"], since=since)
+                result = note(**args)
+                progress["items"] = result.itemized
+                if staged:
+                    progress.update(batch=result.batch, items=result.batch_size, effects=result.effects or [])
+                rec["remind_check"] = dict(ran=True, correct=True, remember=True, because="agent")
+            elif choice.step == "local":
+                rec.setdefault("stay", "strategy")
+            progress["code"] = result.code if choice.step == "actions" else "ok"
+            if choice.step in ("answer", "local") or result.receipt and not staged:
+                return result, explanation
+
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime, since: int,
                  last: kept.Look, abort: Abort | None = None,
                  note: Callable[..., Noted] | None = None, message: inputs.Message | None = None) -> Generator[dict, None, tuple[Callable[..., str], why.Opening | None, Dictionary | None]]:
@@ -1925,37 +1989,9 @@ class Gateway:
         done = [p for p in before if p["status"] == "done"]
         rec["codes"], rec["history"] = book.codes, [p["turn"] for p in done[-self.history_limit:]] if self.history_limit else []
         clock.mark("history")
-        view = dict(user=question) if message is None else dict(user=message.user, references=message.references,
-                                                               permissions=message.permissions)
-        rec.update(workflow=[], plan={}, found=[], found_total=0, local_materials="", seen=[], why=[], why_of=None)
-        if note and not self.profile.auto_followup:
-            rec["auto_followup"] = False
-        result = Noted(selection=set() if note else None)
-        explanation = None
-        while True:
-            choice = session.advance(self.assistant, view, rec["workflow"], abort, actions=note is not None)
-            progress = rec["workflow"][-1]["result"]
-            if choice.step == "search":
-                yield {"type": "stage", "stage": "search", "t_ms": _ms()}
-                look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
-                self.search(question, t_event, rec, clock, abort=abort, conversation=conversation, **look)
-                progress["found"] = len(rec["found"])
-            elif choice.step == "why":
-                explanation = self._asking(question, t_event, _history(done, True, self.history_limit), conversation, turn, abort)
-                clock.mark("why")
-            elif choice.step == "actions":
-                if choice.use_search:
-                    result = note(materials=given(rec), found=rec["found"], since=since)
-                else:
-                    result = note()
-                progress["items"] = result.itemized
-                rec["remind_check"] = dict(ran=True, correct=True, remember=True, because="agent")
-            elif choice.step == "local":
-                sends = False
-                rec.setdefault("stay", "strategy")
-            progress["code"] = result.code if choice.step == "actions" else "ok"
-            if result.receipt or choice.step in ("answer", "local"):
-                break
+        look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
+        result, explanation = yield from self._route(question, t_event, rec, clock, since, message, note, done, look, abort)
+        sends = sends and "stay" not in rec
         opening = self._reasons(question, t_event, rec, explanation)
         receipt, selection, noted_in = result.receipt, result.selection, result.sources
 
@@ -2037,6 +2073,14 @@ class Gateway:
         rec["from"] = consent.pack({*seen, *noted_in, *consent.recalled([*picked, *habits], since)})
 
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
+        note_text = result.external if result.external is not None else result.text
+        to_say = "\n".join(filter(None, (note_text, paused, rec["withheld"] and LEFT.format(n=len(rec["withheld"])))))
+        words = self._outbound(rec, clock, t_event, since, last, abort, book, before, question, prep, known, picked, habits, to_say)
+        return local, opening, words
+
+    def _outbound(self, rec, clock, t_event, since, last, abort, book, before, question, prep, known, picked, habits, to_say):
+        """Use only the selected evidence and authorized history for the candidate request."""
+        turn, here = rec["turn"], (rec["conversation"], rec["turn"])
         rec["prompts"].update(scan=SCAN_VERSION, words=WORDS_VERSION)
         # 5. 换成代号（历史也再换一遍：规则可能刚补上）。备忘里的同音写法换成词典里那个名字的代号。记过的事里的值都交给它，不在用的也算
         with self.pool.connection() as conn:
@@ -2048,10 +2092,8 @@ class Gateway:
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": runtime.profile_for(self.cloud.model if self.cloud else None).cloud_system.format(now=hour)}]
         with self.pool.connection() as conn:
-            past = recent(conn, done, consent.sendable(conn, rec["unread"]), CLOUD_HISTORY, here)
+            past = recent(conn, [p for p in before if p["status"] == "done"], consent.sendable(conn, rec["unread"]), CLOUD_HISTORY, here)
         rec["shown"] = sorted({*rec["shown"], *(q["turn"] for q in past)})
-        to_say = "\n".join(filter(None, (result.external or result.text, paused,
-                                      rec["withheld"] and LEFT.format(n=len(rec["withheld"])))))
         p.notice([*(x for q in past for x in (q["outgoing"]["messages"][-1]["content"], q["answer_raw"])), prep["question"], *prep["materials"], to_say,
                   *(e["line"] for e in [*picked, *habits])])
         for q in past:
@@ -2093,7 +2135,7 @@ class Gateway:
             _check(abort)
             self._looked(rec, last, last.at(rec["outgoing"]["messages"], rec["codes"]))
             clock.mark("kept")
-        return local, opening, words
+        return words
 
     def _looked(self, rec: dict, last: kept.Look, clear: bool) -> bool:
         """别往外说的一查的结果（clear：没说到）记进 rec。说到了：这一轮只在本机答（stay kept），要发的那一份丢掉。返回能不能发。"""
