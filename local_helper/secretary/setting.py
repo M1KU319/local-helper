@@ -1,5 +1,6 @@
 """他的一句话在定程序的哪一样（几点、几条、提前多久：rules.KINDS），摘的那一步看出来了，可他的写法程序读不出（rules.read），模型替他写的那一句也读不出：拿他的原话单独问一次本机模型
 （remember.Hear._followed）。模型说管的是哪一样，再把他话里的字分开抄出来；意思归它，事实归程序：
+  · 是哪一样，他说这一样的那几个字（by）自己就说准了的，照那几个字（rules.which）；程序不认得、对得上几样的，照模型说的（label）。哪一头定的写进留底（form）。
   · 每一截都要一字不差在他的话里、不叠着；多少、哪几天由认时间的那几段读，哪一类事照抄（rules.quoted）。
   · 模型说另有条件的几个字（rest），和没抄进哪一处、里面有数、日子、钟点、说谁的几个字（rules.unclaimed）：都是没读准的（lost），这一句不照着办，告诉他是哪几个字。
   · 别的，只是程序认不准的几个字（odd），和程序单独读不准的哪一类事（unsure）：先不照着办，拿写好的那一句问他一次，说出是哪几个字。
@@ -51,7 +52,7 @@ SCHEMA = schema(what={"type": "string", "enum": [*KINDS, NEITHER]}, about=_TEXT,
 @dataclass(frozen=True)
 class Set:
     """看过以后的一句。kind：定的是哪一样（KINDS 的值；都不是：None）。line、rule：程序照他那几个字写的一句，和它管着的；写不成的：None。lost：没读准的是哪几个字：条件、例外，没着落的数、日子、说谁的。
-    odd：没写进去、程序认不准的几个字。unsure：管哪一类事，写的是他的字，程序单独读不准。facts：抄出来的多少、哪几天、哪一类事、说这一样的几个字。taken：当成了在说这一样的几个字，程序不认得这个写法的，和当成了什么（「忘了报钟点」当成没说几点的提醒），照着办的时候告诉他。why：当成在说为什么的几小句。"""
+    odd：没写进去、程序认不准的几个字。unsure：管哪一类事，写的是他的字，程序单独读不准。facts：抄出来的多少、哪几天、哪一类事、说这一样的几个字。taken：当成了在说这一样的几个字，程序不认得这个写法的，和当成了什么（「忘了报钟点」当成没说几点的提醒），照着办的时候告诉他。why：当成在说为什么的几小句。label：模型说的是哪一样。form：kind 是照他说的那几个字定的，不是照 label。"""
     kind: str | None = None
     line: str | None = None
     rule: dict | None = None
@@ -61,6 +62,8 @@ class Set:
     facts: tuple[str, ...] = ()
     taken: str = ""
     why: tuple[str, ...] = ()
+    label: str | None = None
+    form: bool = False
 
     def holds(self, clause: str) -> bool:
         """他的这一小句，有没有写进那一句里。"""
@@ -74,12 +77,15 @@ def prompt(text: str) -> str:
 
 def check(ans: dict, text: str, picked: str | None = None) -> Set:
     """模型的回答，照他的话（text）一处一处对过。picked：摘的那一步说的是哪一样（KINDS 的值）；这一次说的是另一样、写不成一句的，照那一样写，拿那一句问他（unsure）。"""
-    kind = KINDS.get(ans["what"])
-    if kind is None:
+    label = KINDS.get(ans["what"])
+    if label is None:
         return Set()
-    got = _check(ans, text, kind)
-    other = _check(ans, text, picked) if got.line is None and picked in KINDS.values() and picked != kind else got
-    return got if other.line is None else replace(other, unsure=other.unsure or other is not got)
+    form = rules.which(ans["by"], [ans[k] for k in ("days", "about") if ans[k]]) if ans["by"] and phrase.norm(ans["by"]) in phrase.norm(text) else None
+    got = _check(ans, text, form) if form else Set()
+    form = got.line is not None
+    got = got if form else _check(ans, text, label)
+    other = _check(ans, text, picked) if got.line is None and picked in KINDS.values() and picked != label else got
+    return replace(got if other.line is None else other, unsure=other.unsure or other is not got, label=label, form=form)
 
 
 def _check(ans: dict, text: str, kind: str) -> Set:

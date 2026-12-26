@@ -149,11 +149,39 @@ def test_a_day_inside_the_matter_is_kept():
 
 
 def test_the_two_steps_disagree_on_what_he_sets():
-    """单独问的那一次认成了另一样、写不成一句，照摘的那一步说的写得成：两回说的不一样，拿那一句问他。都写得成的，照单独问的。"""
-    text, ans = said("[练瑜伽|about][没说时间|by]就[晚上七点|value]")
+    """他说这一样的几个字程序不认得，单独问的那一次认成了另一样、写不成一句，照摘的那一步说的写得成：两回说的不一样，拿那一句问他。都写得成的，照单独问的。"""
+    text, ans = said("[练瑜伽|about][忘了报钟点|by]就[晚上七点|value]")
     got = setting.check({"what": NAMES["morning"], **ans}, text, "time")
     assert got.unsure and got.rule == YOGA[1] and setting.check({"what": NAMES["morning"], **ans}, text).line is None
     assert not setting.check({"what": NAMES["time"], **ans}, text, "evening").unsure
+
+
+@pytest.mark.parametrize("by, kind", [("没说时间", "time"), ("没说几点", "time"), ("要是我没讲钟点", "time"), ("只说了晚上", "evening"), ("没说几点只说了晚上", "evening"), ("说了晚上没说几点", "evening")])
+@pytest.mark.parametrize("label", rules.CLOCKS)
+def test_his_own_words_say_which_one_it_is(by, kind, label):
+    """「没说时间」「只说了晚上」程序认得，说的是哪一样照他这几个字，模型说成别的一样也不听；是哪一头定的写着。"""
+    got = read(label, f"[周二周四|days][练瑜伽|about]，[{by}|by]的就[晚上八点一刻|value]")
+    assert clear(got) and got.rule == {"kind": kind, "at": "20:15", "on": {"days": [1, 3], "about": "练瑜伽"}} and got.form and got.label == label, got
+
+
+def test_words_that_do_not_say_which_one_leave_it_to_the_model():
+    """程序不认得的（「忘了报钟点」）、对得上几样的（「上午下午都没说几点」「找我」）、上午下午晚上抄在别处的：照模型说的。模型说都不是，程序认得也不当规矩。"""
+    assert [rules.which(x, []) for x in ("忘了报钟点", "上午下午都没说几点", "找我", "别来找我", "回头问我", "我出差没说几点", "")] == [None] * 7
+    for by, label in (("忘了报钟点", "time"), ("忘了报钟点", "evening")):
+        got = read(label, f"[练瑜伽|about][{by}|by]就[晚上七点|value]")
+        assert got.rule["kind"] == label and not got.form and got.taken, got
+    got = read("evening", "[练瑜伽|about][晚上那种|by]就[七点|value]", by="没说时间")          # 他没说过的几个字，定不了
+    assert not got.form and not clear(got), got
+    text, ans = said("[练瑜伽|about][没说时间|by]就[晚上七点|value]")
+    assert setting.check({"what": rules.NEITHER, **ans}, text, "time") == setting.Set()
+
+
+@pytest.mark.parametrize("label", rules.CLOCKS)
+def test_the_part_of_the_day_he_named_beside_it_is_not_lost(label):
+    """「晚上」没跟「没说几点」抄在一起，抄进了别处、一处都没抄：不许成了哪个时候都管的一句。"""
+    for x in ("[晚上|days]要[练瑜伽|about]", "[晚上的|about]", "[晚上|talk][练瑜伽|about]", "晚上[练瑜伽|about]", "[晚上|rest][练瑜伽|about]"):
+        got = read(label, f"{x}[没说几点|by]就[八点一刻|value]")
+        assert not clear(got) or got.unsure or got.rule["kind"] == label == "evening", (x, got)
 
 
 @pytest.mark.parametrize("day", ["周末", "每个周末", "双休日", "周六", "工作日", "周一到周三"])
@@ -208,6 +236,7 @@ def test_a_clear_order_neither_can_read_is_followed_at_once(lh, env):  # noqa: F
     assert rule == BINS[1] and f"你说的是「{text}」，我照上面这一句办" in note and "还没照着办" not in note and "吗？" not in note, note
     (s,) = kept(env)["settings"]
     assert (s["prompt"], s["kind"], s["read"], s["lost"], s["odd"]) == (setting.VERSION, "time", True, 0, 0) and "厨余" not in str(s)
+    assert (s["label"], s["form"], s["picked"]) == ("time", True, "time")          # 哪一头定的：他说的那几个字，不是模型说的
     c, d = lh.client(), datetime.now().astimezone() + timedelta(days=1)
     sunday, wednesday = (f"{x.month}月{x.day}号" for x in (d + timedelta(days=(n - d.weekday()) % 7) for n in (6, 2)))
     same = {rules.topic(rule["on"]): "是"}

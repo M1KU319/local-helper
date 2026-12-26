@@ -811,6 +811,14 @@ def says(by: str, kind: str) -> bool:
     return re.search(_own(kind), phrase.norm(by)) is not None
 
 
+def which(by: str, beside: Iterable[str]) -> str | None:
+    """说这一样的几个字（by）自己就说准了是哪一样的：整截都是程序认得的写法（_only_says），只对得上一样。「没说几点」里没有上午、下午、晚上的，是没说几点的；有一个的，是只说了那一段的。
+    认不得、对得上几样的，旁边抄出来的（beside：哪几天、哪一类事）里还有上午、下午、晚上的：None，照模型说的。"""
+    parts, near_ = ({v for k, v in _PARTS.items() if k in phrase.norm(x)} for x in (by, "，".join(beside)))
+    fits = [k for k in (*CLOCKS, "lead", "followup", "hours", "never", "daily") if says(by, k) and _only_says(by, k) and (k not in CLOCKS or parts == {k} - {"time"})]
+    return fits[0] if len(fits) == 1 and not near_ else None
+
+
 def _only_says(by: str, kind: str) -> bool:
     """模型说只是在说 kind 这一样的几个字（by）里，没有夹着别的：数、日子、钟点、谁的，哪种情形；程序认得的写法旁边，也没有还说得成一件事的字（「我出差没说几点」）。
     「没说几点」那几样，从「没、不」起说的就是它。"""

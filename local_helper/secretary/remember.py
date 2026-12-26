@@ -1274,7 +1274,8 @@ class Hear:
         if self.abort is not None:
             self.abort.check()
         self.app.model_ok()
-        rec.setdefault("settings", []).append({"prompt": setting.VERSION, "usage": usage, "took_ms": round((time.monotonic() - t0) * 1000), "kind": got.kind, "read": got.line is not None,
+        rec.setdefault("settings", []).append({"prompt": setting.VERSION, "usage": usage, "took_ms": round((time.monotonic() - t0) * 1000), "kind": got.kind, "label": got.label, "form": got.form, "picked": kind,
+                                               "read": got.line is not None,
                                                "lost": len(got.lost), "odd": len(got.odd), "unsure": got.unsure, "why": len(got.why)})
         return got
 
