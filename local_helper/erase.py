@@ -577,6 +577,11 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
         "SELECT DISTINCT payload->>'text' AS t FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND ext_id = ANY(%s)",
         (CHAT_SOURCE, REMINDER, [i[2] for i in ids if i[:2] == (CHAT_SOURCE, REMINDER)]))} if observed else set()
     noted = touched | (_noted(cur, ids, lines) if lines else set())
+    if observed:
+        noted |= {(r["c"], r["n"]) for r in cur.execute(
+            f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r "
+            "WHERE erased_by IS NULL AND source_id=%s AND kind=%s AND payload->'receipt_targets' ?| %s",
+            (GW_SOURCE, TURN, observed))}
     carried = {(r["c"], r["n"]) for r in cur.execute(
         f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s"
         " AND (r.payload->'memory'->'facts' ?| %s OR r.payload->'memory'->'habits' ?| %s)", (GW_SOURCE, TURN, [*lines], [*lines]))
@@ -600,7 +605,7 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
         turns = sorted((h for h in _heads(cur, f"r.source_id = %s AND r.kind = %s AND split_part(r.ext_id, '/', 1) = %s AND {_TURN_NO} >= %s",
                                           [GW_SOURCE, TURN, conv, min(n for c, n in noted | carried if c == conv)]) if (GW_SOURCE, TURN, h["ext_id"]) not in ids),
                        key=lambda h: h["payload"]["turn"])
-        clean = scrub([h["payload"] for h in turns], ns, texts, lines, gone)
+        clean = scrub([h["payload"] for h in turns], ns, texts, lines, gone, set(observed))
         for h, q in zip(turns, clean):
             again(h, {k: v for k, v in q.items() if k not in ("retrieval", "local_raw")})
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
@@ -838,7 +843,7 @@ def _followers(cur: Cursor, ids: set) -> set:
     留底 audit.learn——给模型看过它的也算、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
     问一个名字是不是隐私的（names.py，也是 chat.learn）：自己要删的、判断它的那条决定要删的，连同问的消息、你答了以后写的决定。
     要删的习惯是条件到了告诉他的（heartbeat.watched）：看它的每一次、照着它说的那几句。
-    要删的提醒、更正是在没答完的一轮里建的、改的：那一轮说办了什么的那条主动消息（made，secretary/again.py）。"""
+    要删的提醒、记忆、更正是在没答完的一轮里建的、改的：那一轮说办了什么的那条主动消息（made，secretary/again.py）。"""
     picked = lambda kind: [i[2] for i in ids if i[0] == CHAT_SOURCE and i[1] == kind]   # noqa: E731
     out = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                            " AND kind = %s AND payload->>'decision_id' = ANY(%s)", (CHAT_SOURCE, CORRECTION, picked(DECISION))))
@@ -854,9 +859,14 @@ def _followers(cur: Cursor, ids: set) -> set:
         " AND (x.kind = %s AND x.ext_id = ANY(%s) AND x.payload->>'conversation_id' = m.payload->>'conversation_id'"
         "      AND x.payload->'turn' = m.payload->'turn'"
         "   OR x.kind = %s AND x.ext_id = ANY(%s) AND x.payload->'where'->>'conversation_id' = m.payload->>'conversation_id'"
-        "      AND x.payload->'where'->'turn' = m.payload->'turn')"
+        "      AND x.payload->'where'->'turn' = m.payload->'turn'"
+        "   OR x.kind = %s AND x.ext_id = concat(m.payload->>'conversation_id', '/', m.payload->>'turn')"
+        "      AND (x.payload->'memory_ids' ?| %s OR x.payload->'reminder_ids' ?| %s"
+        "           OR EXISTS (SELECT 1 FROM jsonb_array_elements(x.payload->'outcome'->'items') i"
+        "                      WHERE i->>'id' = ANY(%s))))"
         " WHERE m.erased_by IS NULL AND m.source_id = %s AND m.kind = %s AND m.payload->>'reason' = 'made'",
-        (REMINDER, picked(REMINDER), CORRECTION, fixes, CHAT_SOURCE, PROACTIVE)))
+        (REMINDER, picked(REMINDER), CORRECTION, fixes, AUDIT_CORRECT, picked(FACT) + picked(HABIT), picked(REMINDER),
+         picked(FACT) + picked(HABIT) + picked(REMINDER), CHAT_SOURCE, PROACTIVE)))
     out |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = %s AND payload->'detail'->>'learn_id' = ANY(%s)",
                             (CHAT_SOURCE, DECISION, [r["ext_id"] for r in learns])))

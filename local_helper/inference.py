@@ -133,7 +133,7 @@ def profile(name: str | None, root: Path = PROFILES) -> Profile:
             for key, value in read(path).items():
                 config[key] = config[key] | value if isinstance(config.get(key), dict) else value
     p = Profile.model_validate(config)
-    required = {"outline", "actions", "errand", "memo", "infer", "search", "expand"}
+    required = {"outline", "actions", "errand", "memo", "infer", "search", "expand", "supplement"}
     tasks = {name.partition(":")[0] for name in p.templates}
     if (not required <= p.prompt.keys() or "schedule" not in p.prompt or
             not (required | tasks) <= p.tokens.keys() & p.effort.keys()):

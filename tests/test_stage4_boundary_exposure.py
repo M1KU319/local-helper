@@ -34,7 +34,7 @@ def test_private_overlap_through_actual_page_and_sender(lh, monkeypatch, mode):
         assert not context["memory"]
         if delivered and "page" not in context:
             return dict(read=dict(resource="memory", contains="864215", limit=1), actions=[], question=None)
-        return plan(create(proposed)).model_dump()
+        return dict(plan(create(proposed)).model_dump(), supplement=True)
 
     lh.local.plan = choose
     lh.local.prepare = picks_all_facts

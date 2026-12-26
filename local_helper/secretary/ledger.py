@@ -18,9 +18,9 @@ from ..blobstore import BlobStore
 from ..ingest import ERASE
 from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
-from . import (CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
+from . import (AUDIT_ASKED, AUDIT_CORRECT, CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
                TRUSTED_SQL, VOICE_MEMO)
-from . import period, rules
+from . import period, receipts, rules
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
@@ -334,6 +334,53 @@ def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, 
     return {(x["payload"]["conversation_id"], x["payload"]["turn"]): x["ext_id"] for x in rows}
 
 
+def receipt_items(outcome: dict):
+    """A claimed success must match the corresponding committed effect, including its ID."""
+    effects = outcome.get("effects") or []
+    items = outcome.get("items") or []  # Earlier atomic receipts contained effects only.
+    for i in range(max(len(items), len(effects))):
+        effect = effects[i] if i < len(effects) else {}
+        unchanged = effect.get("unchanged") or (
+            not items and effect.get("created") is False and not effect.get("watch"))
+        actual = "unchanged" if unchanged else "executed"
+        item = items[i] if i < len(items) else {**effect, "status": actual}
+        if item["status"] in ("executed", "unchanged") and (
+                not effect.get("id") or item["status"] != actual or item.get("tool") != effect["tool"]
+                or item.get("id", effect["id"]) != effect["id"]):
+            yield {"tool": item.get("tool"), "status": "unknown"}, {}
+        else:
+            yield item, effect
+
+
+def safe_failures(conn: Connection, rows: list[dict]) -> list[dict]:
+    """One lookup per page with failures. Never expose exception text as an action receipt."""
+    keys = [r["ext_id"] for r in rows if r["kind"] == TURN and r["payload"]["status"] == "failed"
+            and r["payload"].get("error_code") not in ("cancelled", "material_erased")]
+    if not keys:
+        return rows
+    errors = {}
+    for row in conn.execute(
+        "SELECT a.ext_id, a.payload->'outcome'->'items' AS items, a.payload->'outcome'->'effects' AS effects,"
+        " a.payload->'outcome'->>'error' AS error, a.payload->'outcome'->>'question' IS NOT NULL AS pending,"
+        " a.payload->'outcome' IS NULL OR s.seq IS NULL AS lost"
+        " FROM records a LEFT JOIN records s ON s.source_id=a.source_id AND s.device_id=a.device_id AND s.kind=%s"
+        " AND s.ext_id=a.ext_id AND s.erased_by IS NULL WHERE a.source_id=%s AND a.kind=%s AND a.device_id=%s"
+        " AND a.erased_by IS NULL AND a.ext_id=ANY(%s) AND a.payload->>'because'='agent'",
+        (AUDIT_ASKED, SOURCE, AUDIT_CORRECT, SERVER, keys)):
+        states = [item["status"] for item, _ in receipt_items(row)]
+        if row["lost"]:
+            states = ["unknown"]
+        elif row["pending"]:
+            states.append("needs_input")
+        elif row["error"] and not states:
+            states.append("not_executed")
+        if states:
+            labels = dict.fromkeys(receipts.STATUS.get(s, "结果未知") for s in states)
+            errors[row["ext_id"]] = "回答中断。操作结果为" + "、".join(labels) + "，请核对记录。"
+    return [{**r, "payload": {**r["payload"], "error": errors[r["ext_id"]]}}
+            if r["kind"] == TURN and r["payload"]["status"] == "failed" and r["ext_id"] in errors else r for r in rows]
+
+
 def sync_page(conn: Connection, after: int, limit: int, states=None) -> dict:
     """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
     rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), SOURCE,
@@ -342,7 +389,7 @@ def sync_page(conn: Connection, after: int, limit: int, states=None) -> dict:
     questions = questions_for(conn, {r["payload"]["conversation"] for r in rows if r["kind"] == TURN})
     items: list[dict] = []
     size, cursor, used = 0, after, 0
-    for r in rows:
+    for r in safe_failures(conn, rows):
         its = _items(conn, r, questions, states)
         n = sum(len(json.dumps(i, ensure_ascii=False).encode()) for i in its)
         if items and (len(items) + len(its) > limit or size + n > SYNC_BYTES):

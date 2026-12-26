@@ -363,7 +363,7 @@ def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, s
 
 
 def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, failure: Result | None = None,
-            unapplied: list[str] | None = None) -> Result:
+            rejected: Plan | None = None) -> Result:
     """The outcome and all effects commit together. Never call a model under a lock."""
     snap.check(run)
     key = f"{run.conversation}/{run.turn}"
@@ -440,6 +440,8 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                                 run.message.require("remember", mid, kind=a.kind)
                             repeated.append(mid)
                         effect = memory_effect(a, mid, created)
+                        if not rows:
+                            effect["unchanged"] = True
                         effects.append(effect)
                         lines.append((f"已记下 {mid}" + (f"，替换了 {target}" if target else "")) if created else f"已有相同记忆 {mid}")
                         if spec:
@@ -453,7 +455,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         if not c:
                             raise Conflict("protected_memory", target=target, retryable=False)
                         changes.append({"id": c["ext_id"], "line": corrections.said(c["payload"])})
-                        lines.append(changes[-1]["line"])
+                        lines.append("已移除记忆 " + target)
                         effects.append(dict(tool=a.tool, id=target, **({"watch": "removed"} if watch else {})))
                         if watch:
                             conditions[target] = None
@@ -475,7 +477,8 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     added.append(dict(reminder_id=rid, what=a.text, due=w.due.isoformat(),
                                       repeat=w.repeat and w.repeat["text"]))
                     effects.append(dict(tool=a.tool, id=rid, due_ms=due, created=True))
-                    lines.append("已建提醒 " + again.line(p, now))
+                    rule = f"{w.repeat['text']}，首次 " if w.repeat else ""
+                    lines.append(f"已建提醒「{a.text}」{rule}{w.due.year} 年 {w.due.month} 月 {w.due.day} 日 {w.due:%H:%M} {a.schedule.zone}")
                 else:
                     # Compare every edit with the same committed base. Keep one
                     # field set and one future ledger version per target, but a
@@ -498,7 +501,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     patch.update(delta)
                     if all(p.get(k) == v for k, v in delta.items()):
                         effects.append(dict(tool=a.tool, id=target, unchanged=True))
-                        lines.append(f"{corrections.operation(a)}，已经是指定状态")
+                        lines.append(f"{receipts.operation(a)}，已经是指定状态，无变化")
                         continue
                     c = corrections.of_reminder(conn, p, delta, where, None, t, **opts)
                     if not c:
@@ -549,10 +552,17 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     elif effect["watch"] == "removed":
                         lines[i] = f"条件通知 {entry['id']} 已撤销"
             if failure:
-                lines.extend(unapplied or [f"操作未执行（{failure.code}）"])
+                items, lines = receipts.rejected(rejected, failure, snap.versions)
+            else:
+                items = receipts.committed(effects)
+                for i, item in enumerate(items):
+                    if item["status"] == "unchanged" and item["tool"] == "remember":
+                        lines[i] += "，无变化"
             outcome = {"effects": effects, "lines": lines, "question": plan.question}
-            if unapplied or any(e.get("watch") for e in effects) or sum(len(requests) for _, _, requests in edits.values()) > 1:
-                outcome["itemized"] = True
+            if items:
+                outcome.update(items=items, itemized=True)
+                if plan.supplement:
+                    outcome["supplement"] = True
             if failure:
                 outcome["error"] = failure.code
             result = failure or Result("ok", outcome)
@@ -618,14 +628,18 @@ def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=N
                 destinations.add(dest)
                 mid, rows, created = memorize(before, a, entries, ids, origin, consent.born(origin), t, stamp, private[a.line])
                 observed.append(mid)
-                effects.append(memory_effect(a, mid, created))
+                effect = memory_effect(a, mid, created)
+                effects.append(effect)
                 if created:
                     made.append(dict(id=mid, replaced=None))
                     lines.append(f"已在本机记下 {mid}")
+                else:
+                    effect["unchanged"] = not rows
+                    lines.append(f"已有相同记忆 {mid}" + ("，无变化" if not rows else "，已更新保护"))
                 recs += rows
             if plan.question:
                 lines.append(plan.question)
-            outcome = Result("ok", {"lines": lines, "effects": effects})
+            outcome = Result("ok", {"lines": lines, "effects": effects, "items": receipts.committed(effects)})
             if trace:
                 trace[-1].setdefault("result", asdict(outcome))
             audit = dict(because="errand", stay=stay, made=made, observed=observed, found=trace, **stamp)

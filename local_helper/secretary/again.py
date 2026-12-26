@@ -6,7 +6,7 @@ from datetime import datetime
 
 from psycopg import Connection
 
-from . import PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, consent, corrections, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, consent, corrections, ledger, when
 from .when import day_time
 
 
@@ -21,7 +21,7 @@ def built(conn: Connection, conversation: str, turns: list[int]) -> list[dict]:
     """那几轮里照他的话建的提醒，现在的样子，先建的在前。"""
     rows = conn.execute(
         "SELECT DISTINCT ON (r.ext_id) r.seq, r.payload FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
-        " AND r.payload->>'conversation_id' = %s AND r.payload->>'origin' = 'asked' AND (r.payload->>'turn')::int = ANY(%s)"
+        f" AND {TRUSTED_SQL} AND r.payload->>'conversation_id' = %s AND r.payload->>'origin' = 'asked' AND (r.payload->>'turn')::int = ANY(%s)"
         " ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC", (SOURCE, REMINDER, conversation, turns)).fetchall() if turns else []
     return sorted((r["payload"] for r in rows), key=lambda p: p["created_ms"])
 
@@ -55,11 +55,35 @@ def said(conn: Connection, conversation: str, turn: int) -> str | None:
     return r and r["line"]
 
 
+def outcome(conn: Connection, conv: str, turn: int):
+    """Return only the committed pair. None selects the pre-Agent recovery path."""
+    key = f"{conv}/{turn}"
+    fixed = ledger.head(conn, AUDIT_CORRECT, key)
+    if not fixed or fixed["payload"].get("because") != "agent":
+        return None
+    asked = ledger.head(conn, AUDIT_ASKED, key)
+    if not asked or not ledger.question(conn, conv, turn) or any(
+        r["device_id"] != SERVER or r["payload"].get("conversation") != conv or r["payload"].get("turn") != turn
+        for r in (fixed, asked)
+    ):
+        return {}, {consent.UNCLEAR}
+    result = fixed["payload"].get("outcome")
+    if not result:
+        return {}, {consent.UNCLEAR}
+    # Use the original commit, never copy a newer private title or a memory into a reminder.
+    descriptions = {a["reminder_id"]: f"建了提醒「{a['what']}」（{a['due']}）" for a in asked["payload"]["made"]}
+    corrections = {e["correction"] for e in result["effects"] if e.get("correction") and e["tool"] != "forget"}
+    descriptions.update({c["id"]: c["line"] for c in fixed["payload"]["made"] if c["id"] in corrections and "line" in c})
+    return ({**result, "descriptions": descriptions, "observed": set(fixed["payload"].get("observed", ()))},
+            consent.unpack(asked["payload"].get("seen")) | {(conv, turn)})
+
+
 def told(conn: Connection, conversation: str, turn: int, since: int) -> tuple[list[str], set[consent.Source]]:
     """没答完的这一轮已经做了什么：一样一句，和它们出自哪里（建的提醒、改的那几条自己的出处）；什么都没做、已经说过了：空的。
     建了的提醒已经响过、他已经取消了的不说。since：读它们以前总账写到哪一行。"""
     new, changed = [p for p in built(conn, conversation, [turn]) if coming(p)], changes(conn, conversation, [turn])
-    done = [f"建了提醒「{p['text']}」（{line(p, datetime.now().astimezone()).removesuffix('，' + p['text'])}）" for p in new] + [corrections.said(p) for p in changed]
+    done = [f"建了提醒「{p['text']}」（{line(p, datetime.now().astimezone()).removesuffix('，' + p['text'])}）" for p in new]
+    done.extend(f"撤销了记忆 {p['memory_id']}" if p.get("memory_id") else corrections.said(p) for p in changed)
     if not done or said(conn, conversation, turn):
         return [], set()
     seen = {(conversation, turn)}.union(*consent.reminded_in(conn, [p["reminder_id"] for p in new]).values(), *(consent.corrected(conn, p, since) for p in changed))

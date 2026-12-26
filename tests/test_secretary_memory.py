@@ -63,7 +63,7 @@ def say(lh, c, text: str, items: list[dict], conv: str | None = None, answer: st
                                  rule={k:v for k,v in x.get("rule", {}).items() if v is not None} or None,
                                  version=versions.get(x.get("replaces")), starts=x.get("starts"), ends=x.get("ends"),
                                  enforcement=x.get("enforcement"), deny=x.get("deny"),
-                                 section=x.get("section"), values=x.get("values")) for x in items], "question": None}
+                                 section=x.get("section"), values=x.get("values")) for x in items], "question": None, "supplement": True}
     lh.local.plan = decide
     lh.cloud.answers.append(reply := [answer])
     conv = conv or uid()
@@ -141,7 +141,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     c = lh.client()
     about, habits = Path(lh.settings.about_me), Path(lh.settings.habits)
     conv, got = say(lh, c, "记住，我妈叫王芳", [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物"))])
-    assert got["text"] == "好的。"
+    assert got["text"].split("\n\n")[-1] == "好的。" and "已记下 f1" in got["end"]["message"]["text"]
     (e,) = heads(env).values()
     assert (e["id"], e["line"], e["section"], e["status"], e["origin"]["by"], e["values"]) == (
         "f1", "妈妈叫王芳", "家人和朋友", "active", "said", [{"value": "王芳", "type": "人物", "who": None}])

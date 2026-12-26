@@ -68,7 +68,7 @@ from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..inference import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking
 from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, authority, checklist, consent, correct, corrections, decisions, errands,
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, checklist, consent, correct, corrections, decisions, errands,
                followups, heartbeat, inputs, kept, kernel, learn, ledger, memory, memos, names, pairing, receipts, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
@@ -919,7 +919,7 @@ class Entrance:
                                query=lambda req: kernel.query(self, turn, snap, req))
         if result.code not in ("ok", "replayed"):
             result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, failure=result,
-                                    unapplied=corrections.unapplied(proposed, result))
+                                    rejected=proposed if result.code != "invalid_schema" else None)
             if result.code != "replayed":
                 return result.evidence, snap.sources if result.evidence.get("itemized") else set()
         sources = snap.sources
@@ -936,10 +936,11 @@ class Entrance:
         def note() -> gateway.Noted:
             outcome, sources = self.actions(run, gw.assistant)
             question = outcome.get("question")
-            receipt = receipts.condition(outcome) or memory.ban_notice(outcome.get("error"), outcome.get("effects", []))
+            receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", [])) or receipts.heading(outcome)
             lines = outcome.get("lines", ())
             return gateway.Noted("\n".join(lines) or None, sources, {"said": question} if question else None,
-                                 receipt, len(lines) if outcome.get("itemized") else 0)
+                                 receipt, len(lines) if outcome.get("itemized") else 0,
+                                 [x.get("id") for x in outcome.get("items", ())])
 
         try:
             self.sync_memory()
@@ -954,7 +955,7 @@ class Entrance:
                     post({"type": "delta", "text": ev["text"]})
         except Cancelled:
             self.unanswered(run.conversation, run.turn)
-            post({"type": "error", "error": "cancelled", "detail": "cancelled"})
+            post({"type": "error", "error": "cancelled", "detail": self._failure_detail(run.conversation, run.turn, "cancelled")})
             return
         except gateway.Erased:   # 回答到一半，有东西被彻底删了，停下：是这个对话、这一句、这一轮，还是这一轮用到的资料，拿着锁看
             code = MATERIAL
@@ -973,7 +974,8 @@ class Entrance:
                 self._interrupt(run.conversation, run.turn, run.message_id, gateway.error_text(e), gateway.error_code(e))
                 self.unanswered(run.conversation, run.turn)
             finally:                                  # 记不进去（数据库断了，入口会重启、补写中断）：这一轮也要有结尾
-                post({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e)})
+                post({"type": "error", "error": gateway.error_code(e),
+                      "detail": self._failure_detail(run.conversation, run.turn, gateway.error_text(e))})
             if isinstance(e, Rejected):               # 是这一句的事，还是换了参数什么都不收：问一句最短的
                 try:
                     self.assistant.ping()
@@ -1016,7 +1018,9 @@ class Entrance:
                 " CROSS JOIN LATERAL (SELECT payload->>'status' AS status FROM records"
                 "  WHERE source_id = %(gw)s AND kind = %(turn)s AND ext_id = t.conversation_id || '/' || t.turn AND erased_by IS NULL"
                 "  ORDER BY t_captured DESC, seq DESC LIMIT 1) h"
-                " WHERE q.t_event > now() - make_interval(days => %(days)s) AND (h.status = 'done' AND NOT EXISTS (SELECT 1 FROM records a"
+                " WHERE q.t_event > now() - make_interval(days => %(days)s) AND (h.status = 'done'"
+                "  AND EXISTS (SELECT 1 FROM devices d WHERE d.device_id=q.device_id AND d.sign_pub IS NOT NULL AND d.revoked_at IS NULL)"
+                "  AND NOT EXISTS (SELECT 1 FROM records a"
                 "   WHERE a.source_id = %(app)s AND a.kind = %(inferred)s AND a.ext_id = t.conversation_id || '/' || t.turn)"
                 "  OR h.status = 'failed') ORDER BY q.t_event",
                 {"app": SOURCE, "gw": GW_SOURCE, "said": MESSAGE, "turn": TURN, "inferred": AUDIT_INFERRED, "days": LEFT_DAYS}).fetchall()
@@ -1136,11 +1140,15 @@ class Entrance:
         """流式回答：先回放 after 之后的，这一轮还在跑就接着推新的。不在内存里了：只回 accepted 和结尾。"""
         async with self.locks[key[0]]:                 # 刚写下、正要跑起来的那一句：等它登记好
             run = self.runs.get(key)
-        if run is None:
+        if run is None or run.closed:
             evs = await asyncio.to_thread(self._replay, *key)
-            reply.status = 200
-            await reply.write([wire.line({"status": 200}), *map(wire.line, evs)], final=True)
-            return
+            # A source may have been erased without deleting this turn. Never
+            # replay old deltas or failure details over the scrubbed ledger.
+            if run is None or any(run.end.get(k) != evs[-1].get(k) for k in ("type", "detail", "message", "outgoing")):
+                self.runs.pop(key, None)
+                reply.status = 200
+                await reply.write([wire.line({"status": 200}), *map(wire.line, evs)], final=True)
+                return
         async with self.listening(caller, receive) as lis:
             run.listeners.add(lis)
             try:
@@ -1182,6 +1190,13 @@ class Entrance:
             new.append(run.events[-1])
         return new
 
+    def _failure_detail(self, conv, turn, fallback):
+        try:
+            with self.pool.connection() as conn:
+                return told.detail(conn, conv, turn) or fallback
+        except Exception:  # The ledger may still be unreachable. Never submit another action here.
+            return "这轮回答中断，操作结果未知。请先核对记录。"
+
     def _replay(self, conv: str, turn: int) -> list[dict]:
         """这一轮不在内存里了：从总账拼出 accepted（n=0）和结尾的 done 或 error（n=1）。"""
         with self.pool.connection() as conn:
@@ -1197,7 +1212,8 @@ class Entrance:
                         "outgoing": p.get("outgoing"), "took_ms": p["took_ms"]})
         else:
             code = p.get("error_code") or (p["error"] if p["error"] in ("cancelled", "interrupted") else "internal")
-            out.append({"n": 1, "type": "error", "error": code, "detail": p["error"]})
+            out.append({"n": 1, "type": "error", "error": code,
+                        "detail": self._failure_detail(conv, turn, p["error"])})
         return out
 
     async def do_events(self, caller: Caller, reply: Reply, body: dict, receive, conv: str, turn: str) -> None:
@@ -1227,6 +1243,7 @@ class Entrance:
                 raise Api(404, "not_found", "没有这一轮")
             if h is None:
                 raise Api(404, "not_found", "这一轮还没写进留底（还在查资料、换代号）")
+            h, = ledger.safe_failures(conn, [h])
             record = dict(h["payload"])
             if not ledger.cloud_called(record):
                 record["outgoing"] = None
@@ -1766,6 +1783,9 @@ class Entrance:
             from . import watches
             watches.claim(conn, watch, recs, since, self.now(), self.s, self.ctx.blobs)
             for r in recs:
+                if r["kind"] == PROACTIVE and r["payload"]["reason"] == "made" and again.said(
+                        conn, r["payload"]["conversation_id"], r["payload"]["turn"]):
+                    return []
                 if r["kind"] == PROACTIVE and r["payload"]["reason"] in ("heartbeat", "followup", "learn"):
                     heartbeat.authorize(conn, self.now(), r["payload"]["reason"],
                                         default_hours=heartbeat.hours(self.s) if watch is not None else None)

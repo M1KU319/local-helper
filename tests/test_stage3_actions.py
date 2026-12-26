@@ -16,10 +16,10 @@ def rename(h, rid, title="换芯校对"):
     return dict(tool="rename", target=rid, version=head(h, rid)["seq"], text=title)
 
 
-def ask(h, c, *actions):
+def ask(h, c, *actions, supplement=False):
     conv, mid = uid(), uid()
     if actions:
-        h.local.plan = plan(*actions).model_dump()
+        h.local.plan = dict(plan(*actions).model_dump(), supplement=supplement)
     # A generic response cannot supply any of the required itemized evidence.
     h.cloud.answers.append(["收到"])
     event = follow(c.send(conv, mid, "照两项变更处理"))
@@ -168,7 +168,7 @@ def test_change_receipt_is_erased_without_removing_independent_answer(lh, env):
 
     c, source = lh.client(), uid()
     rid = eggs(lh, c, source)
-    text, _, other, _ = ask(lh, c, rename(lh, rid), reschedule(lh, rid))
+    text, _, other, _ = ask(lh, c, rename(lh, rid), reschedule(lh, rid), supplement=True)
     assert "买鸡蛋" in text and "换芯校对" in text
     run(env, lh, erase.Scope(conversation=source))
     assert holding(env, "买鸡蛋") == {}
@@ -181,7 +181,7 @@ def test_series_first_date_and_additional_answer_are_delivered(lh, env):
     c = lh.client()
     rid, due = put(lh, env, "校对", 50)
     later = due + timedelta(days=7)
-    lh.local.plan = plan(rename(lh, rid), move(lh, rid, later, "daily")).model_dump()
+    lh.local.plan = dict(plan(rename(lh, rid), move(lh, rid, later, "daily")).model_dump(), supplement=True)
     lh.cloud.answers.append(["蓝色封面。"])
     event = follow(c.send(uid(), uid(), "把校对改名为换芯校对并把整个系列顺延七天，另告诉我封面颜色"))
     assert event["end"]["type"] == "done"
@@ -198,7 +198,7 @@ def test_distinct_item_receipts_survive_partial_source_erasure(lh, env):
     c, source = lh.client(), uid()
     rid = eggs(lh, c, source)
     independent, _ = put(lh, env, "检验另一本样书", 51)
-    text, _, other, _ = ask(lh, c, reschedule(lh, rid), rename(lh, independent))
+    text, _, other, _ = ask(lh, c, reschedule(lh, rid), rename(lh, independent), supplement=True)
     assert "买鸡蛋" in text and "检验另一本样书" in text
     run(env, lh, erase.Scope(conversation=source))
     saved = turn(env, other, 1)

@@ -90,7 +90,7 @@ def test_sent_again_after_a_failed_turn(lh, env, cloud_down):
     """相同消息 ID 重发两次只执行一次。另一个消息 ID 可以表达内容相同的独立任务。"""
     c, conv, mid = lh.client(), uid(), uid()
     c.push_token("ab" * 32)
-    lh.local.plan = plan(rent()).model_dump()
+    lh.local.plan = dict(plan(rent()).model_dump(), supplement=True)
     cloud_down(True)
     assert follow(c.send(conv, mid, RENT))["end"]["type"] == "error"
     m, = lh.wait(lambda: proactive(env, "made"))
@@ -110,19 +110,29 @@ def test_sent_again_after_a_failed_turn(lh, env, cloud_down):
 def test_sent_again_after_it_was_changed_elsewhere(lh, env, cloud_down):
     """另一来源已改写并标为本机私密。重发不覆盖，后续改期也不能将新标题带到云端。"""
     c, conv, other, mid = lh.client(), uid(), uid(), uid()
-    lh.local.plan = plan(rent()).model_dump()
+    lh.local.plan = dict(plan(rent()).model_dump(), supplement=True)
     cloud_down(True)
     follow(c.send(conv, mid, RENT))
     cloud_down(False)
     rid = reminders(env)[0]["reminder_id"]
-    lh.local.plan = plan(dict(tool="rename", target=rid, version=head(lh, rid)["seq"], text="去青栎公司谈跳槽")).model_dump()
+    def by_id(action):
+        def choose(prompt):
+            context = json.loads(prompt.splitlines()[-1])["input"]
+            if "page" not in context:
+                return dict(actions=[], question=None, read=dict(resource="reminders", ids=[rid]))
+            row, = context["page"]["items"]
+            assert row["id"] == rid and row["version"] == action["version"]
+            return dict(plan(action).model_dump(), supplement=True)
+        return choose
+
+    lh.local.plan = by_id(dict(tool="rename", target=rid, version=head(lh, rid)["seq"], text="去青栎公司谈跳槽"))
     follow(c.send(other, uid(), "交房租那天去青栎公司谈跳槽，别告诉别人"))
     before = head(lh, rid)
     assert before["payload"]["text"] == "去青栎公司谈跳槽"
     n = lh.cloud.calls
     follow(c.send(conv, mid, RENT))
     assert head(lh, rid)["seq"] == before["seq"] and len(reminders(env)) == 1
-    lh.local.plan = plan(move(lh, rid, datetime.now().astimezone().replace(microsecond=0)+timedelta(days=3))).model_dump()
+    lh.local.plan = by_id(move(lh, rid, datetime.now().astimezone().replace(microsecond=0)+timedelta(days=3)))
     follow(c.send(conv, uid(), "把那条移到三天后"))
     with env.pool.connection() as conn:
         got = ledger.turn_head(conn, conv, 2)["payload"]
@@ -132,7 +142,7 @@ def test_sent_again_after_it_was_changed_elsewhere(lh, env, cloud_down):
 def test_a_change_sent_again_moves_once(lh, env, cloud_down):
     c, conv, mid = lh.client(), uid(), uid()
     rid, due = put(lh, env, "交房租", 48, None)
-    lh.local.plan = plan(move(lh, rid, due + timedelta(hours=1))).model_dump()
+    lh.local.plan = dict(plan(move(lh, rid, due + timedelta(hours=1))).model_dump(), supplement=True)
     cloud_down(True)
     follow(c.send(conv, mid, "交房租那个晚一个小时"))
     made, = lh.wait(lambda: proactive(env, "made"))
@@ -172,7 +182,7 @@ def test_stopped_while_it_is_being_worked_out(lh, env, step):
 def test_one_unclear_item_does_not_take_the_others_with_it(lh, env):
     c = lh.client()
     question = "睡觉前是几点，2 月 30 日是指哪一天？"
-    lh.local.plan = plan(rent(), question=question).model_dump()
+    lh.local.plan = dict(plan(rent(), question=question).model_dump(), supplement=True)
     lh.cloud.answers.append(["好"])
     end = follow(c.send(uid(), uid(), "睡觉前叫我关火，明天上午九点提醒我交房租，2月30号提醒我交表"))["end"]
     assert [r["text"] for r in reminders(env)] == ["交房租"] and question in end["message"]["text"]

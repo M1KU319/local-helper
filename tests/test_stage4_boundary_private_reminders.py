@@ -41,7 +41,7 @@ def test_cross_conversation_reminder(lh, request, case):
         prompts.append(context)
         if case == "read" and len(prompts) == 1:
             return dict(read=dict(resource="reminders", contains="青铜", limit=1), actions=[], question=None)
-        return plan(create(SECOND)).model_dump()
+        return dict(plan(create(SECOND)).model_dump(), supplement=True)
 
     lh.local.plan = choose
     # The outgoing preparation claims no use of any material, regardless of actual delivery.

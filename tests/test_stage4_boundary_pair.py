@@ -3,16 +3,15 @@ from datetime import timedelta
 import pytest
 
 from test_agent_kernel import create, head
-from test_authority import issue
 from test_secretary import lh
-from test_stage4_dependencies import add, current, decision, sent, start
+from test_stage4_dependencies import add, current, decision, seed, sent, start
 from local_helper.secretary import REMINDER, ledger, watches
 
 
 @pytest.mark.parametrize("withdraw", [False, True])
 def test_completion_pair_in_reverse_order(lh, monkeypatch, withdraw):
     c, _ = start(lh, monkeypatch, count=0)
-    first, second = [issue(lh, c.device_id, create("报表联签"))[0]["id"] for _ in range(2)]
+    first, second = [seed(lh, c, create("报表联签"))[0] for _ in range(2)]
     assert first != second
     assert head(lh, first)["payload"]["due_ms"] == head(lh, second)["payload"]["due_ms"]
     key = add(lh, c, decision([first, second], line="两份联签都结束后通知我", delay=0))

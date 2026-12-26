@@ -118,7 +118,7 @@ class Assistant:
                 if abort:
                     abort.check()
                 if isinstance(decision, Choice) and decision.read:
-                    if decision.actions or decision.question is not None:
+                    if decision.actions or decision.question is not None or decision.supplement:
                         raise Conflict("separate_read_and_write")
                     if reads >= self.policy.read_steps:
                         raise Conflict("read_limit", limit=reads, retryable=False)
@@ -133,7 +133,7 @@ class Assistant:
                                                  more=bool(data["next"]), delivered=False))
                 else:
                     if isinstance(decision, Choice):
-                        decision = Plan(actions=decision.actions, question=decision.question)
+                        decision = Plan(actions=decision.actions, question=decision.question, supplement=decision.supplement)
                     result = execute(decision)
             except Conflict as e:
                 result = e.result

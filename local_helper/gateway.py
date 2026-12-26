@@ -85,7 +85,7 @@ from . import runtime, cjk, dictionary, erase, homophones, ingest, query, sensit
 from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
-from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Result, Search
+from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Result, Search, Supplement
 from .secretary import inputs, tools
 from .embedder import Embedder
 from .projections import Ctx, errand
@@ -1158,6 +1158,8 @@ def usable(conn: Connection, rows: list[dict], p: dict, grants: dict[str, dict],
     （连同它带着的历史）有的每一类此刻都开着；它出自的每一处（consent.origin：它自己、写它的时候给它看过的前几轮、用过的资料）此刻都能发。
     哪一样没记着都不行。rows：这个对话的每一轮；here：正在办的那一轮。"""
     out = p.get("outgoing") or {}
+    if p.get("receipt_first") and not p.get("supplement_review", {}).get("published"):
+        return False
     if not (p["status"] == "done" and p.get("answered_by") == "cloud" and p.get("answer_raw") and p.get("sensitive") and "topics" in out):
         return False
     if consent.shut([*p["sensitive"]["found"], *out["topics"], *(x["topic"] for x in sensitive.cited(originals(p)))], grants):
@@ -1222,6 +1224,7 @@ class Noted(NamedTuple):
     ask: dict | None = None
     receipt: str | None = None
     itemized: int = 0  # First N lines of the verified note, appended to either answer.
+    targets: list[str | None] | None = None  # Display locally, never include in the model note.
 
 
 def alone(rec: dict) -> bool:
@@ -1231,15 +1234,21 @@ def alone(rec: dict) -> bool:
 
 def _items(rec: dict) -> str:
     rows = (rec.get("local_note") or "").splitlines()[:rec.get("itemized", 0)]
-    return "\n".join(f"{n}. {line}" for n, line in enumerate(rows, 1))
+    ids = rec.get("receipt_targets") or []
+    text = "\n".join(f"{n}. {line}" + (f" 〔{ids[n - 1]}〕" if n <= len(ids) and ids[n - 1] else "")
+                     for n, line in enumerate(rows, 1))
+    if text and rec.get("receipt_first"):
+        return "本机操作结果\n" + text + "\n\n附加答复（仅供参考）"
+    return text
 
 
 def asking(rec: dict, answer: str) -> str | None:
     """Keep a verified batch receipt separate from the answer and any Agent question."""
-    tail = _items(rec)
+    tail = "" if rec.get("receipt_first") else _items(rec)
     if (ask := rec.get("ask")) and ask["said"]:
         rec["ask"] = {**ask, "t_ms": ask.get("t_ms") or _ms()}
-        tail = "\n\n".join(filter(None, (tail, ask["said"])))
+        question = "待补充　" + ask["said"] if tail else ask["said"]
+        tail = "\n\n".join(filter(None, (tail, question)))
     return "\n\n" * bool(answer) + tail if tail else None
 
 
@@ -1256,7 +1265,8 @@ def listing(rec: dict, due: list[tuple[str, str, dict, str]], answer: str) -> st
     return "\n\n" * bool(answer) + "\n".join(f"{n}. {x[3]}" for n, x in enumerate(rows, 1)) if rows else None
 
 
-def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None, gone: set[int] = frozenset()) -> list[dict]:
+def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None,
+          gone: set[int] = frozenset(), removed: set[str] = frozenset()) -> list[dict]:
     """彻底删除（erase.py）留下的几轮，把来自被删提醒、被删的记住的事的字擦掉。turns：一个对话里从改过、带过它们的第一轮起的每一轮，先后排好；
     touched：在第几轮改过、问过那些提醒，记下、换掉、撤销过那些记住的事；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}；
     gone：删了的是总账的哪几行。
@@ -1316,11 +1326,14 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
     for p in turns:
         q, rows = dict(p), (p.get("local_note") or "").split("\n")
         drop = {i for i, x in enumerate(rows) if p["turn"] in touched and (any(f"「{t}」" in x for t in texts) or any(t in x for t in said))}
+        drop.update(i for i, key in enumerate(p.get("receipt_targets", ())) if key in removed and i < len(rows))
         if drop:
             hidden += [rows[i] for i in drop]
             q["local_note"] = "\n".join(x for i, x in enumerate(rows) if i not in drop) or None
             if receipt := _items(p):
                 q["itemized"] -= sum(i < p["itemized"] for i in drop)
+                if "receipt_targets" in p:
+                    q["receipt_targets"] = [key for i, key in enumerate(p["receipt_targets"]) if i not in drop]
                 for field in ("answer", "local_answer"):
                     if q.get(field):
                         q[field] = q[field].replace(receipt, _items(q)).strip("\n")
@@ -1685,7 +1698,8 @@ class Gateway:
             if now != said and not to_open(ans):
                 if not said:
                     clock.mark("first_token")
-                yield {"type": "delta", "text": now[len(said):]}
+                if not rec.get("receipt_first"):
+                    yield {"type": "delta", "text": now[len(said):]}
                 said = now
         rec["usage"][step], rec["models"]["local"] = usage, usage["model"]
         clock.mark(step)
@@ -1915,7 +1929,11 @@ class Gateway:
                 except Refused as e:
                     rec["refused"] = str(e)
         # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完），和回答的末尾程序要问他什么（ask）；他这句话停了哪几类授权
-        noted, noted_in, asks, receipt, itemized = note() if note else Noted()
+        noted, noted_in, asks, receipt, itemized, targets = note() if note else Noted()
+        if targets:
+            rec["receipt_targets"] = targets
+            if not receipt:
+                rec["receipt_first"] = True
         if itemized:
             rec["itemized"] = itemized
         if receipt:
@@ -1945,6 +1963,21 @@ class Gateway:
                 ways = consent.carried(conn, {e["id"]: consent.told_in(e) for e in habits}, here)
                 if consent.carried(conn, {"note": noted_in}, here)["note"] is None:      # 备注里引着的话根本不能发：这一轮也只在本机答
                     rec["stay"] = "past"
+        if receipt:
+            # No answer model can override this result. Still classify a public
+            # origin locally so later turns can distinguish it from a private one.
+            rec["reminders"] = []
+            rec["memory"] = {"facts": [], "habits": [], "read": {}}
+            if not self.sends:
+                rec["no_cloud"] = True
+            elif sends and "stay" not in rec:
+                data = user_message(question, [], rec["local_note"])
+                items, rec["usage"]["sensitive"] = sensitive.classify(
+                    self.assistant, [{"content": data}], abort, originals=[question, rec["local_note"] or ""])
+                rec["sensitive"] = {"prompt": sensitive.VERSION, "items": items,
+                                    "found": sorted({x["topic"] for x in items if x["his"]}),
+                                    "action": "local", "ask": [], "wait": [], "rules": {}, "wait_why": None}
+            return None, None, None
         his = memory.for_model(his)
         rec["reminders"], read = due, {e["id"]: e["seq"] for e in [*mine, *his]}
         local = partial(answer_context, t_event, _history(done, True, self.history_limit), question, given(rec), [e["line"] for e in mine],
@@ -2092,30 +2125,53 @@ class Gateway:
                     raise Refused(f"{sensitive.STAY[rec['stay']]}：这一轮只在本机答，什么都不发")
                 return rec["outgoing"]["messages"], rec["sensitive"]
 
+    def _supplement(self, rec, candidate, abort):
+        """An Agent may select a completed independent answer. It cannot edit the receipt."""
+        trace = []
+        data = dict(instruction=inputs.prior(rec).user, receipt=rec["local_note"], candidate=candidate)
+        try:
+            result = self.assistant.run("supplement", data, Supplement,
+                                        lambda choice: Result("selected" if choice.publish else "rejected", {}),
+                                        trace, abort)
+            published, reason = result.code == "selected", result.code
+        except (BadAnswer, ModelUnavailable):
+            published, reason = False, "unavailable"
+        rec["supplement_review"] = dict(published=published, reason=reason)
+        rec["usage"]["supplement"] = [e["usage"] for e in trace]
+        return candidate if published else "未能核对附加答复。"
+
     def _stream(self, rec: dict, raw: list[str], answer: list[str], state: dict, clock: _Clock, abort: Abort | None, last: kept.Look) -> Iterator[dict]:
         """10. 把写进总账的那一版（rec 的 outgoing）发给云端，回答边生成边传回；11. 边收边换回真名（只换发出去过的代号，链接里的不换）。答完记进 rec。
         全部的云端请求都从这里走：发的每一条都要查过说没说到别往外说的事（last）。"""
         messages = rec["outgoing"]["messages"]
         assert last.covers(messages, rec["codes"]), "要发的里面有一条没查过说没说到他说过别往外说的事"
         back, usage = Restorer(Codebook(rec["codes"]), codes_in(m["content"] for m in messages if m["role"] != "system")), {}          # 系统提示词里举例的代号不算发出去过
+        prefix = _items(rec) + "\n\n" if rec.get("receipt_first") else ""
         for piece in self.cloud.stream(messages, usage, state, abort):
             _check(abort)
             if not raw:
                 clock.mark("first_token")
+                if prefix:
+                    yield {"type": "delta", "text": prefix}
             raw.append(piece)
             if out := back.feed(piece):
                 answer.append(out)
-                yield {"type": "delta", "text": out}
+                if not prefix:
+                    yield {"type": "delta", "text": out}
         _check(abort)                            # 点了停止，连接被断开时流就是这样结束的
         if out := back.flush():
             answer.append(out)
-            yield {"type": "delta", "text": out}
+            if not prefix:
+                yield {"type": "delta", "text": out}
         clock.mark("cloud")
+        if prefix:
+            answer[:] = [self._supplement(rec, "".join(answer), abort)]
         if asked := asking(rec, "".join(answer)):
             answer.append(asked)
-            yield {"type": "delta", "text": asked}
+            if not prefix:
+                yield {"type": "delta", "text": asked}
         rec["usage"]["cloud"] = usage or None
-        rec.update(status="done", answered_by="cloud", answer_raw="".join(raw), answer="".join(answer),
+        rec.update(status="done", answered_by="cloud", answer_raw="".join(raw), answer=prefix + "".join(answer),
                    unknown_codes=back.unknown, codes_in_links=back.in_links)
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
@@ -2149,6 +2205,7 @@ class Gateway:
                 local, opening, words = yield from self._prepare(conversation, turn, prompt, rec, clock, t_event, since, last, abort, note)
                 due = rec.pop("reminders")
                 off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since, last)
+            prefix = _items(rec) + "\n\n" if rec.get("receipt_first") else ""
             if off:
                 clock.mark("write")
                 _check(abort)
@@ -2158,21 +2215,27 @@ class Gateway:
                 if "outgoing" in rec:
                     rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
+                if prefix:
+                    yield {"type": "delta", "text": prefix}
                 if rec.get("receipt"):
                     text = rec["receipt"]
                     yield {"type": "delta", "text": text}
                 else:
                     text = "" if alone(rec) else (yield from self.here(local, question, t_event, rec, conversation, clock, abort, opening))
+                if prefix:
+                    text = self._supplement(rec, text, abort)
                 if lines := self._listing(rec, due, text, abort):
                     text += lines
-                    yield {"type": "delta", "text": lines}
+                    if not prefix:
+                        yield {"type": "delta", "text": lines}
                 if asked := asking(rec, text):
                     text += asked
-                    yield {"type": "delta", "text": asked}
+                    if not prefix:
+                        yield {"type": "delta", "text": asked}
                 seqs = {x["seq"] for x in rec["found"]}
                 more = [ref for _, _, ref, _ in due if ref["seq"] not in seqs]                # 提醒清单也算用到了：删除靠 found 找这一轮
                 rec.update(found=rec["found"] + more, found_total=rec["found_total"] + len(more))
-                rec.update(status="done", answered_by="local", answer=text)
+                rec.update(status="done", answered_by="local", answer=prefix + text)
             clock.total()
             seq = self._write(ext_id, t_event, rec, gone, since)
             if seq is None:
@@ -2185,12 +2248,15 @@ class Gateway:
             rec.update(status="failed", error="cancelled" if stopped else error_text(e),
                        error_code="cancelled" if stopped else error_code(e), cloud_called=state["called"])
             if raw:                                  # 云端已经答了一半：答到哪儿也留着
-                rec.update(answer_raw="".join(raw), answer="".join(answer))
+                rec.update(answer_raw="".join(raw), answer=None if rec.get("receipt_first") else "".join(answer))
             if self._write(ext_id, t_event, rec, gone, since) is None and not isinstance(e, GeneratorExit):
                 raise Erased(ext_id) from e
             if stopped and not isinstance(e, (GeneratorExit, Cancelled)):
                 raise Cancelled("cancelled") from e
             raise
+        if prefix:
+            # Only completed, persisted supplementary text reaches a client.
+            yield {"type": "delta", "text": rec["answer"][len(prefix):]}
         yield {"type": "done", "conversation": conversation, "turn": turn, "seq": seq, "answer": rec["answer"],
                "answered_by": rec["answered_by"], "outgoing": rec.get("outgoing"), "sensitive": rec.get("sensitive"), "stay": rec.get("stay"),
                "refused": rec.get("refused"), "caught": rec.get("caught", []), "unknown_codes": rec.get("unknown_codes", []), "took_ms": clock.took}

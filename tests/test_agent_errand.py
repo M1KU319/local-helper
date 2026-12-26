@@ -60,6 +60,8 @@ def test_memory_stays_local_and_source_erasure_removes_trace(job, env):
         assert audit["stay"] is True and audit["found"][0]["raw"] == RAW
         assert audit["found"][0]["result"]["code"] == "ok"
         mid = audit["made"][0]["id"]
+        assert audit["found"][0]["result"]["evidence"]["items"] == [
+            dict(tool="remember", id=mid, status="executed")]
         p = ledger.head(conn, FACT, mid)["payload"]
         assert p["said_in"] is None
         assert p["hush"] is True and p["origin"]["errand"] == {"id": EID, "step": KEY}

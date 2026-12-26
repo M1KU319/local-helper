@@ -25,7 +25,6 @@ from datetime import datetime, timedelta
 
 from psycopg import Connection
 
-from ..contracts import Move, Plan, Result, Target
 from ..projections import errand as work
 from . import CORRECTION, DECISION, REMINDER, SERVER, SOURCE, ledger, when
 from .when import day_time
@@ -234,37 +233,6 @@ def phrase(p: dict) -> str:
     if a not in (EDIT, REMOVE):
         out += "，" + WHERE[p["where"]["by"]] + (f"「{p['where']['said']}」" if a == REFILL else "")
     return out + ("（后来又撤销了）" if p["status"] == "undone" else "")
-
-
-def operation(a) -> str:
-    """Describe a validated action without echoing free text as a trusted receipt."""
-    if isinstance(a, Move):
-        label = "单次改期" if a.scope == "once" else "系列改期"
-        try:
-            return f"{label}到 {datetime.fromisoformat(a.schedule.at):%Y-%m-%d %H:%M}"
-        except ValueError:
-            return label
-    return {"rename": "改名", "skip": "跳过本次", "cancel": "取消提醒", "remind": "创建提醒",
-            "remember": "记录记忆", "forget": "移除记忆"}[a.tool]
-
-
-def unapplied(plan: Plan | None, failure: Result) -> list[str]:
-    """Whole-batch rollback. Report each proposed edit in its original order."""
-    if not plan or sum(isinstance(a, Target) and a.tool != "forget" for a in plan.actions) < 2:
-        return []
-    reason = {
-        "conflicting_edits": "对同一提醒的修改有冲突，无法同时满足，也没有指定优先顺序",
-        "duplicate_action": "同一批中有重复操作，无法确定是否需要重复执行",
-        "stale": "提醒已在别处修改，当前版本与计划不一致",
-        "invalid_version": "计划使用的版本与当前提醒不一致",
-        "inactive": "目标提醒已不在使用",
-        "not_found": "找不到指定的提醒",
-        "forbidden": "其中一项受禁令限制，整批保持原样",
-        "tool_unavailable": "这次需要的操作没有全部启用",
-        "invalid_series": "系列改期需要重复提醒和新的重复规则",
-        "occurrence_exists": "目标时间已有这条提醒的另一次安排",
-    }.get(failure.code, "这批操作未能通过校验，所有修改均未提交")
-    return [f"{operation(a)}未执行。{reason}。" for a in plan.actions]
 
 
 def said(p: dict) -> str:

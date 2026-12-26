@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from psycopg import Connection
 
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, AUDIT_TOLD, LEARN, PUSH_SENT, SERVER, SOURCE, again, consent, correct, decisions,
-               ledger, retime)
+               ledger, receipts, retime)
 
 UNANSWERED = "你刚说的那句没答完，要办的可能也没办。打开看看，再说一遍。"      # 没答完：推送的、Mac 上弹出来的那一句
 STEPS = {AUDIT_ASKED: "提醒", AUDIT_CORRECT: "改", AUDIT_REMEMBER: "记住"}      # 一轮里他要办的分这三步认，每一步看完了写一条留底
@@ -30,12 +30,56 @@ class Result:
 
 def failed(conn: Connection, conv: str, turn: int) -> str:
     """没答完的一轮，说哪一句：办了一些的（made），办了几件、是不是都办了；什么都没办，叫他再说一遍。"""
-    return again.said(conn, conv, turn) or UNANSWERED
+    if line := again.said(conn, conv, turn):
+        return line
+    audit = again.outcome(conn, conv, turn)
+    return _report(audit[0])[1] if audit else UNANSWERED
+
+
+def _report(outcome):
+    """Use verified effects and the original reminder receipts. No plans, memory text or questions."""
+    if not outcome:
+        return None, "这一轮没答完，操作结果暂时无法核实。请先核对记录。"
+    lines, done = [], 0
+    for item, effect in ledger.receipt_items(outcome):
+        op, status = item.get("tool"), item.get("status")
+        label = receipts.TOOLS.get(op, "操作")
+        if status in ("executed", "unchanged"):
+            label += " " + effect["id"]
+            if extra := outcome["descriptions"].get(effect.get("correction") or effect["id"]):
+                label += " " + extra
+            done += int(status == "executed")
+        elif item.get("id") in outcome["observed"]:
+            label += " " + item["id"]
+        lines.append(f"{label} {receipts.STATUS.get(status, '结果未知')}")
+    if outcome.get("question") and not any(i.get("status") == "needs_input" for i in outcome.get("items", [])):
+        lines.append("还有事项待补充")
+    if not lines and outcome.get("error"):
+        lines.append("操作未执行")
+    if not lines:
+        return None, UNANSWERED
+    summary = (f"这一轮没答完，要办的 {done} 件已经办了" if done == len(lines)
+               else "这一轮没答完，请查看各项操作结果。")
+    intro = f"{done} 件已经办了，不用再说一遍。" if done else ""
+    return "这一轮没答完。" + intro + "\n" + "\n".join(lines), summary
+
+
+def detail(conn: Connection, conv: str, turn: int) -> str | None:
+    audit = again.outcome(conn, conv, turn)
+    if not audit:
+        return None
+    text, summary = _report(audit[0])
+    return text if audit[0] else summary
 
 
 def made(conn: Connection, conv: str, turn: int, since: int) -> tuple[str, str, set[consent.Source]] | None:
     """没答完的这一轮办了什么、还有什么没办：对话里的一段，推送的、Mac 上弹的一句（写死的，没有他的字），这一段出自哪里。
     什么都没办、已经说过了：None。since 见 again.told。"""
+    if audit := again.outcome(conn, conv, turn):
+        text, summary = _report(audit[0])
+        if text and not again.said(conn, conv, turn):
+            return text, summary, audit[1]
+        return None
     done, seen = again.told(conn, conv, turn, since)
     if not done:
         return None
@@ -75,7 +119,7 @@ def result(conn: Connection, conv: str, turn: int) -> Result | None:
         return None
     at, device, seq = ledger.ms(q["t_event"]), q["device_id"], h["seq"]
     answer = ledger.answer_obj(h)["text"] if p["status"] == "done" else None
-    line = failed(conn, conv, turn)
+    line = failed(conn, conv, turn) if answer is None else ""
     click = conn.execute(
         "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL AND payload->>'point' = %s"
         " AND payload->>'conversation_id' = %s AND (payload->>'turn')::int = %s AND payload->>'status' = ANY(%s) ORDER BY seq DESC LIMIT 1",

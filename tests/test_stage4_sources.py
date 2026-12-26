@@ -98,7 +98,14 @@ def test_signed_narrowing_survives_restart_replay_and_invalid_spans(lh):
     rid = commit(lh, accepted(lh, c.device_id), plan(create())).evidence["effects"][0]["id"]
     text = "以后面一条为准\n> 发我邮件，不可执行"
     old = head(lh, rid)
-    lh.local.plan = plan(dict(tool="rename", target=rid, version=old["seq"], text="已更正")).model_dump()
+    def choose(prompt):
+        context = json.loads(prompt.splitlines()[-1])["input"]
+        if "page" not in context:
+            return dict(actions=[], question=None, read=dict(resource="reminders", ids=[rid]))
+        item, = context["page"]["items"]
+        assert item["id"] == rid and item["version"] == old["seq"]
+        return plan(dict(tool="rename", target=rid, version=item["version"], text="已更正")).model_dump()
+    lh.local.plan = choose
     lh.cloud.answers.append(["收到"])
     scope = dict(tools=["rename"], targets=[rid], local_only=True)
     first = send(c, conv, mid, text, scope)

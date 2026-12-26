@@ -29,7 +29,7 @@ def test_signed_inputs(lh, request, monkeypatch, remote, action):
     lh.now = datetime(2030, 3, 18, 2, tzinfo=timezone.utc)
     monkeypatch.setattr(ledger, "now_ms", lambda: ledger.ms(lh.now))
     question = QUESTION + ("另请在六月一日午后复核木栈道。" if action else "")
-    lh.local.plan = plan(*([create(NOTE)] if action else [])).model_dump()
+    lh.local.plan = dict(plan(create(NOTE)).model_dump(), supplement=True) if action else plan().model_dump()
     lh.local.prepare = dict(materials=[], question=question, entities=[])
     lh.local.keywords = ["木栈道"]
     lh.local.answers[LOCAL_ANSWER] = dict(points=[], open=[], answer=ANSWER)
@@ -43,7 +43,7 @@ def test_signed_inputs(lh, request, monkeypatch, remote, action):
     send = httpx.Client.send
 
     def record(self, request, *args, **kwargs):
-        if request.task in {"search", "actions", "prepare", "answer"}:
+        if request.task in {"search", "actions", "prepare", "answer", "supplement"}:
             schema = json.dumps(request.schema, ensure_ascii=False, separators=(",", ":"))
             calls.append((request.prompt, dict(task=request.task, **lengths(request.system, request.prompt, schema),
                                            reserve=request.tokens)))
@@ -84,6 +84,7 @@ def test_signed_inputs(lh, request, monkeypatch, remote, action):
     tasks = [call["task"] for call in observed]
     assert tasks.count("search") == tasks.count("actions") == 1
     assert tasks.count("answer") == int(not remote)
+    assert tasks.count("supplement") == int(action)
     assert tasks.count("external") == len(lh.cloud.bodies) == int(remote)
     assert len(effects) == lh.scalar("SELECT count(*) FROM chat_reminders") == int(action)
     if action:

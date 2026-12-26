@@ -44,7 +44,7 @@ def tomorrow():
 
 
 def schedule(text):
-    return dict(actions=[dict(tool="remind", text=text, schedule=dict(at=tomorrow(), zone="Europe/London", repeat=None, until=None))], question=None)
+    return dict(actions=[dict(tool="remind", text=text, schedule=dict(at=tomorrow(), zone="Europe/London", repeat=None, until=None))], question=None, supplement=True)
 
 
 def a_conversation(lh, c) -> tuple[str, dict]:
@@ -860,7 +860,13 @@ def move(lh, rid, days=2, hour=16):
 
 
 def talk(lh, c, conv, text, *actions, question=None):
-    lh.local.plan = dict(actions=list(actions), question=question)
+    def decide(prompt):
+        view = json.loads(prompt.splitlines()[-1])["input"]
+        ids = [a["target"] for a in actions if a.get("target")]
+        if ids and "page" not in view and set(ids) - {r["id"] for r in view["reminders"]}:
+            return dict(actions=[], question=None, read=dict(resource="reminders", ids=ids))
+        return dict(actions=list(actions), question=question, supplement=True)
+    lh.local.plan = decide
     lh.cloud.answers.append(["好的。"])
     try:
         end = follow(c.send(conv, uid(), text))["end"]
@@ -894,7 +900,7 @@ def dentist(lh, env, c) -> tuple[str, datetime]:
 
 
 def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder(lh, env):
-    """删口述备忘，不带 --turns：改过、问过它那条提醒的两轮留着，他说的话、回答不动；本机备注、发出去的全文（连同后面一轮抄着的
+    """删口述备忘，不带 --turns：改过、问过它那条提醒的两轮留着，他说的话、独立答复不动，移除已删对象的回执；本机备注、发出去的全文（连同后面一轮抄着的
     历史）、代号表、认改动的留底、更正里都没有那条提醒的字。预演数得出是哪几轮。App 收到这几轮的新样子，不当成删了。
     备忘里别的提醒、同一轮里改的别的提醒照旧写着。"""
     c = lh.client()
@@ -918,7 +924,10 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     run(env, lh, the_memo(t))
     assert holding(env, "看牙") == {} and holding(env, "杭一舟") == {}
     one = turn(env, INBOX, 1)
-    assert (one["question"], one["answer"], one["status"], one["local_note"]) == (was["question"], was["answer"], "done", None)
+    assert rid in was["answer"] and "看牙" in was["answer"] and was["answer"].endswith("好的。")
+    assert (one["question"], one["answer"], one["status"], one["local_note"]) == (was["question"], "好的。", "done", None)
+    assert rid not in one["answer"] and rid not in one.get("receipt_targets", [])
+    assert follow(c.events(INBOX, 1))["text"] == one["answer"]
     assert [turn(env, INBOX, n)["codes"] for n in range(1, 7)] == [[]] * 6
     five = turn(env, INBOX, 5)                                                   # 程序自己写的问他的那几行也擦掉了
     assert (five["question"], five["answer"], five["ask"]) == ("那两条都改到大后天上午十点，家里谁有空？", "好的。", None)
@@ -988,7 +997,7 @@ def test_erasing_the_conversation_that_changed_or_built_a_reminder(lh, env):
 def unanswered(lh, c, conv: str, text: str, changes: list[dict]) -> None:
     """说一句改提醒的话，云端出错，这一轮没答完；改动做了，在那个对话里说一句办了什么（made）。"""
     import httpx
-    lh.local.plan = dict(actions=changes, question=None)
+    lh.local.plan = dict(actions=changes, question=None, supplement=True)
     tr = lh.app.cloud._http._transport
     real, tr.handler = tr.handler, lambda r: httpx.Response(500, text="boom")
     try:
@@ -1043,7 +1052,7 @@ def test_turn_in_flight_that_changed_a_reminder_erased_meanwhile(lh, env):
     记成没答完的那一版照擦过的写。"""
     c = lh.client()
     rid, t = heard(lh, c, "去看牙")
-    lh.local.plan = dict(actions=[move(lh, rid)], question=None)
+    lh.local.plan = dict(actions=[move(lh, rid)], question=None, supplement=True)
     gate = threading.Event()
     lh.cloud.answers.append(["前半句", gate, "后半句"])
     stream = c.send(INBOX, uid(), "那条提醒改到后天下午四点")

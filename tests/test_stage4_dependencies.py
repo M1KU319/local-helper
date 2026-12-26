@@ -16,11 +16,21 @@ NOTICE = "核对项目归档"
 LINE = "项目完成后三天提醒我检查归档"
 
 
+def seed(h, c, *actions):
+    """Finish a signed source turn before expecting its reminders in adaptive planning."""
+    h.local.plan = plan(*actions).model_dump()
+    conv, _ = ask(h, c, "请分别提醒我" + "、".join(action["text"] for action in actions))
+    result = audit(h, conv)
+    assert result["result"]["code"] == "ok" and len(result["outcome"]["effects"]) == len(actions)
+    h.local.plan = plan().model_dump()
+    return [e["id"] for e in result["outcome"]["effects"]]
+
+
 def start(h, monkeypatch, count=1):
     c, h.now = h.client(), NOW
     monkeypatch.setattr(ledger, "now_ms", lambda: ledger.ms(h.now))
     monkeypatch.setattr(period, "today", lambda: h.now.date())
-    ids = [e["id"] for e in issue(h, c.device_id, *(create(f"项目 {n}") for n in range(count)))]
+    ids = seed(h, c, *(create(f"项目 {n}") for n in range(count))) if count else []
     return c, ids
 
 
@@ -344,7 +354,7 @@ def test_watch_parent_is_revocable_during_delay(lh, monkeypatch):
 def test_daily_completions_do_not_restart_a_delay(lh, monkeypatch):
     from local_helper.secretary import watches
     c, _ = start(lh, monkeypatch)
-    rid = issue(lh, c.device_id, create("每日交接", at="2030-03-08T23:30", repeat="daily"))[0]["id"]
+    rid, = seed(lh, c, create("每日交接", at="2030-03-08T23:30", repeat="daily"))
 
     def complete_day():
         lh.app.fire_due()

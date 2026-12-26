@@ -101,7 +101,7 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
     want = (datetime.now(SHANGHAI) + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
-    lh.local.plan = plan(remind_at("给张三打电话", want)).model_dump()
+    lh.local.plan = dict(plan(remind_at("给张三打电话", want)).model_dump(), supplement=True)
     lh.cloud.answers.append(["好的，明天上午 9 点提醒你。"])
     conv = uid()
     st = follow(c.send(conv, uid(), "明天上午 9 点提醒我给张三打电话", tz="Asia/Shanghai"))
@@ -149,7 +149,7 @@ def test_unclear_time_waits_for_the_next_message(lh, env):
 
     def decide(prompt):
         history.extend(json.loads("{" + prompt.split("\n{")[-1])["input"]["history"])
-        return plan(remind_at("交报告", want)).model_dump()
+        return dict(plan(remind_at("交报告", want)).model_dump(), supplement=True)
 
     lh.local.plan = decide
     follow(c.send(conv, uid(), "明天下午3点吧"))
@@ -171,6 +171,7 @@ def test_made_up_time_and_repeats(lh, env):
     lh.local.plan = plan(remind_at("吃药", tomorrow, "daily"),
                          remind_at("背单词", tomorrow.replace(hour=22), "daily", until),
                          remind_at("开会", tomorrow.replace(hour=15)), question=ask).model_dump()
+    lh.local.plan["supplement"] = True
     lh.cloud.answers.append(["好"])
     end = follow(c.send(uid(), uid(), "明起每天早上八点吃药、晚上十点背单词一周，经常喝水，还有明天下午三点开会"))["end"]
     made = {r["text"]: r for r in reminders(env)}
@@ -191,8 +192,9 @@ def test_invalid_plan_is_told_and_never_claims_a_write(lh, env):
     lh.local.plan = {"actions": [], "forged": True}
     lh.cloud.answers.append(["提醒未创建。"])
     end = follow(c.send(uid(), uid(), "提醒我一下"))["end"]
-    assert reminders(env) == [] and end["message"]["text"] == "提醒未创建。"
-    assert "invalid_schema" in outgoing_user(lh)
+    assert reminders(env) == [] and "未执行" in end["message"]["text"]
+    assert "待补充" in end["message"]["text"] and "invalid_schema" not in end["message"]["text"]
+    assert not lh.cloud.bodies
     audit = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_CORRECT)
     assert audit["result"]["code"] == "invalid_schema" and audit["outcome"]["effects"] == []
     assert audit["found"][0]["raw"] == lh.local.plan
@@ -245,6 +247,11 @@ def test_inferred_followup_is_silent_then_checked(lh, env):
     assert lh.apns.got == [] and proactive(env) == []               # 建的时候不发消息、不推送
     rem = [i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"][-1]
     assert rem["origin"] == "inferred" and rem["turn"] == 1
+    with env.pool.connection() as conn:
+        from local_helper.secretary import AUDIT_INFERRED
+        receipt = ledger.head(conn, AUDIT_INFERRED, conv + "/1")["payload"]
+        assert receipt["items"] == [dict(tool="followup", id=rem["id"], status="executed")]
+        assert receipt["effects"] == [dict(tool="followup", id=rem["id"], created=True)]
     lh.local.answers[INFERRED] = {"followups": []}
     # 用户在后来的消息里说已经交了：到点前心跳看一眼，悄悄标完成
     lh.cloud.answers.append(["好的"])
@@ -1332,6 +1339,7 @@ def test_two_times_in_one_message_make_two_reminders(lh, env):
     c = lh.client()
     tomorrow = (datetime.now(SHANGHAI)+timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
     lh.local.plan = plan(*(remind_at("量血压", tomorrow.replace(hour=h), "daily") for h in [8, 20])).model_dump()
+    lh.local.plan["supplement"] = True
     lh.cloud.answers.append(["好"])
     follow(c.send(uid(), uid(), "每天早晚8点提醒我量血压"))
     rem = sorted((r["repeat"]["text"], r["text"]) for r in reminders(env))

@@ -126,6 +126,12 @@ Action = Create | Move | Change | Rename | Remember
 class Plan(Contract):
     actions: list[Action]
     question: str | None
+    supplement: bool = False  # Independent answer requested alongside the verified receipt.
+
+
+class Supplement(Contract):
+    """Publish the separate answer candidate or omit it. No tools or generated receipt fields."""
+    publish: bool
 
 
 class Query(Contract):

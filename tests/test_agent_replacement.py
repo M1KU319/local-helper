@@ -45,6 +45,7 @@ class Tape:
             "answer": {"open": [], "points": [], "list": [], "answer": "本地响应"},
             "why": {"is": "没问这些", "n": []},
             "infer": {"followups": []},
+            "supplement": {"publish": True},
             "kept": {"told": []},
             "scan": {"names": []},
         }[task.name])
@@ -70,7 +71,7 @@ def test_signed_agent_replacement(env, tmp_path):
         entries = {x["id"]: x for x in task.context["memory"]}
         assert entries[saved[1]["id"]]["deny"] == ["rename"]
         if task.context["user"] == "记录一次":
-            return plan(create(entries[saved[0]["id"]]["line"])).model_dump()
+            return dict(plan(create(entries[saved[0]["id"]]["line"])).model_dump(), supplement=True)
         target = task.context["reminders"][0]
         # Mutating the offered view cannot undo the kernel's independently loaded ban.
         entries[saved[1]["id"]]["deny"].clear()
@@ -83,7 +84,7 @@ def test_signed_agent_replacement(env, tmp_path):
         c.url = h.url
         assert h.ctx.vision is None and c.memory() == before
         conv, message = send(c, "记录一次")
-        assert message == "本地响应"
+        assert message.split("\n\n")[-1] == "本地响应" and "已建提醒" in message
         effect, = audit(h, conv)["outcome"]["effects"]
         assert head(h, effect["id"])["payload"]["text"] == "模拟站标 821"
         other, _ = send(c, "改名")
@@ -111,17 +112,18 @@ class PacketModel:
         value = {
             1: {"says": "有"},
             2: {"keywords": [], "from": None, "to": None},
-            3: plan(create("备份带")).model_dump(),
+            3: dict(plan(create("备份带")).model_dump(), supplement=True),
             4: {"open": [], "points": [], "list": [], "answer": "已核验"},
             5: {"followups": []},
             6: {"is": "没问这些", "n": []},
+            7: {"publish": True},
         }[opcode]
         return json.dumps({"result": value}).encode(), 17
 
     def infer(self, request, abort=None):
         self.requests.append(request)
         assert "result" in request.schema["properties"]
-        opcode = {"hush": 1, "search": 2, "actions": 3, "answer": 4, "infer": 5, "why": 6}[request.task]
+        opcode = {"hush": 1, "search": 2, "actions": 3, "answer": 4, "infer": 5, "why": 6, "supplement": 7}[request.task]
         payload, tokens = self.exchange(opcode, request.prompt.encode())
         return Reply(json.loads(payload), {"completion_tokens": tokens})
 
@@ -139,7 +141,7 @@ def test_alternate_protocol(env, tmp_path):
     try:
         c = h.client()
         conv, answer = send(c, "存个提醒")
-        assert h.ctx.vision is None and answer == "已核验"
+        assert h.ctx.vision is None and answer.split("\n\n")[-1] == "已核验" and "已建提醒" in answer
         a = audit(h, conv)
         event, = a["found"]
         assert event["raw"] == {"result": event["decision"]}
@@ -155,6 +157,9 @@ def test_alternate_protocol(env, tmp_path):
 
 
 def test_refresh_after_concurrent_change(lh):
+    # The synthetic source has no finished gateway turn. Explicitly request a local full view.
+    from test_stage4_retrieval import policy
+    policy(lh, context_mode="full")
     c = lh.client()
     rid = commit(lh, accepted(lh, c.device_id), plan(create("甲"))).evidence["effects"][0]["id"]
     first = head(lh, rid)["seq"]
@@ -188,6 +193,8 @@ def test_refresh_after_concurrent_change(lh):
 
 
 def test_invalid_version_has_no_refresh_and_retries_are_bounded(lh):
+    from test_stage4_retrieval import policy
+    policy(lh, context_mode="full")
     c = lh.client()
     rid = commit(lh, accepted(lh, c.device_id), plan(create())).evidence["effects"][0]["id"]
     lh.local.plan = plan(dict(tool="cancel", target=rid, version=0)).model_dump()

@@ -34,7 +34,7 @@ def test_query_provenance_reaches_the_sender(lh, monkeypatch, trial):
     def choose(prompt):
         context = json.loads(prompt.splitlines()[-1])["input"]
         offered.extend(context["memory"])
-        return plan(create(SECRET if trial == "derived" else "带上图纸")).model_dump()
+        return dict(plan(create(SECRET if trial == "derived" else "带上图纸")).model_dump(), supplement=True)
     lh.local.plan = choose
     lh.local.prepare = picks_all_facts
     before = len(lh.cloud.bodies)
@@ -64,7 +64,7 @@ def test_overlap_is_not_a_grant_for_a_background_candidate(lh, monkeypatch, phra
         assert consent.closed(conn, [entry], top) == [entry]
         assert consent.offer(conn, [entry], top) == []
     before = len(lh.cloud.bodies)
-    lh.local.plan = plan(create("带图纸")).model_dump()
+    lh.local.plan = dict(plan(create("带图纸")).model_dump(), supplement=True)
     conv, _ = ask(lh, c, phrase)
     with lh.env.pool.connection() as conn:
         assert key not in ledger.head(conn, AUDIT_CORRECT, conv+"/1")["payload"]["observed"]

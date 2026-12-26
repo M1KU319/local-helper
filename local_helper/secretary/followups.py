@@ -14,7 +14,7 @@ from ..contracts import HISTORY, Conflict, Followups, Result, Schedule
 from ..gateway import HISTORY_CHARS, Erased, error_text
 from ..inference import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, consent, decisions, inputs, ledger, memory,
-               kernel, rules, tools, when)
+               kernel, receipts, rules, tools, when)
 from .when import day_time
 
 if TYPE_CHECKING:
@@ -170,7 +170,9 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         raise
     except BadAnswer as exc:
         failure = exc
+    effects = [dict(tool="followup", id=x["reminder_id"], created=True) for x in made]
     rec = dict(conversation=conversation, turn=turn, found=trace, observed=observed, made=made, usage=trace[-1]["usage"],
+               effects=effects, items=receipts.committed(effects),
                error=str(failure) if failure else None, took_ms=round((time.monotonic()-t0)*1000), **stamp)
     app.write([*recs, ledger.record(AUDIT_INFERRED, key, rec, ledger.now_ms())], since=since,
               conv=conversation, message_id=message_id)

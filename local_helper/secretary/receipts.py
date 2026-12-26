@@ -1,6 +1,36 @@
 """User-facing consequences of structured denial and commit evidence."""
 
+from datetime import datetime
+
+from ..contracts import Move, Target
+
+TOOLS = {"followup": "跟进", "rename": "改名", "skip": "跳过本次", "cancel": "取消提醒", "remind": "创建提醒",
+         "move": "改期", "remember": "记录记忆", "forget": "移除记忆"}
+STATUS = {"executed": "已执行", "unchanged": "无变化", "not_executed": "未执行", "needs_authorization": "待授权",
+          "needs_input": "待补充", "conflict": "冲突", "unknown": "结果未知"}
+
 REASONS = {
+    "conflicting_edits": "对同一提醒的修改有冲突，无法同时满足，也没有指定优先顺序。",
+    "duplicate_action": "同一批中有重复操作。",
+    "duplicate_target": "同一对象不能在本批重复修改。",
+    "stale": "目标已在别处修改，请核对当前版本。",
+    "invalid_version": "计划使用的版本与当前版本不一致。",
+    "inactive": "目标已不在使用。",
+    "not_found": "没有读到指定的当前记录。",
+    "forbidden": "受已生效的禁令限制。",
+    "protected_memory": "受保护的记忆需要通过记忆管理操作。",
+    "scope_denied": "本次授权不包括这项操作或目标。",
+    "no_instruction": "只有参考资料，缺少用户指令。",
+    "tool_unavailable": "这次需要的工具没有全部启用。",
+    "invalid_series": "系列改期需要重复提醒和新的重复规则。",
+    "occurrence_exists": "目标时间已有这条提醒的另一次安排。",
+    "invalid_until": "截止时间与计划的响铃时间不一致。",
+    "nonexistent_time": "指定时区不存在这个当地时间。",
+    "ambiguous_time": "当地时间有两种可能，请补充时区偏移。",
+    "invalid_schema": "操作参数不完整或格式不正确。",
+    "context_limit": "本轮资料超出可处理的范围。",
+    "read_limit": "本轮读取次数已达上限。",
+    "verification_failed": "未能核对写入记录，已回滚。",
     "mail_unauthorized": "尚未获得持续读取该邮箱的授权。",
     "mail_unavailable": "邮件来源或指定会话不可用。",
     "missing_mail_source": "请先核对允许读取的邮箱和对应会话。",
@@ -10,16 +40,6 @@ REASONS = {
     "dependency_cancelled": "依赖任务已取消。",
     "unauthorized_watch": "该设备没有修改这项通知的授权。",
 }
-
-
-def condition(outcome):
-    """Keep condition requests and the associated mail headers on the device."""
-    error = outcome.get("error")
-    if error in REASONS:
-        return "本批操作未执行。" + REASONS[error]
-    if any(e.get("watch") for e in outcome.get("effects", ())):
-        return "条件通知处理结果"
-    return None
 
 
 def registered(entry, label):
@@ -33,3 +53,56 @@ def registered(entry, label):
     mode = "通知一次" if spec["once"] else "有新回复时持续通知"
     return (f"条件通知 {entry['id']} 已登记，{label}。{after}{mode}。"
             f"每 {spec['every_minutes']} 分钟检查，通知受时窗和额度限制。")
+
+
+def operation(action):
+    if not isinstance(action, Move):
+        return TOOLS[action.tool]
+    label = "单次改期" if action.scope == "once" else "系列改期"
+    spec = action.schedule
+    try:
+        nominal = datetime.fromisoformat(spec.at)
+        return f"{label}到 {nominal:%Y-%m-%d %H:%M}"
+    except ValueError:
+        return label
+
+
+def status(code):
+    if code in {"scope_denied", "mail_unauthorized", "unauthorized_watch", "protected_memory", "unauthorized"}:
+        return "needs_authorization"
+    if code in {"stale", "invalid_version", "conflicting_edits", "duplicate_target", "occurrence_exists",
+                "conflicting_ban", "dependency_cycle"}:
+        return "conflict"
+    if code in {"invalid_schema", "no_instruction", "missing_mail_source", "invalid_watch", "invalid_dependency",
+                "invalid_ban", "ban_scope_required", "ambiguous_time", "nonexistent_time", "invalid_time"}:
+        return "needs_input"
+    return "not_executed"
+
+
+def committed(effects):
+    return [dict(tool=e["tool"], id=e["id"], status="unchanged" if e.get("unchanged") else "executed")
+            for e in effects]
+
+
+def rejected(proposal, failure, versions):
+    """The transaction rejected every item. Only the host's observed IDs may appear."""
+    items, lines = [], []
+    state = status(failure.code)
+    label = "未执行" + (f"（{STATUS[state]}）" if state != "not_executed" else "")
+    reason = REASONS.get(failure.code, "本批操作未通过校验，未提交修改。")
+    for a in (proposal.actions if proposal else ()) or (None,):
+        item = dict(tool=a.tool if a else None, status=state)
+        target = a.target if isinstance(a, Target) else getattr(a, "replaces", None)
+        if target in versions:
+            item["id"] = target
+        items.append(item)
+        lines.append(f"{operation(a) if a else '操作'}{label}。{reason}")
+    return items, lines
+
+
+def heading(outcome):
+    if any(e.get("watch") for e in outcome.get("effects", ())):
+        return "条件通知处理结果"
+    if outcome.get("error") or outcome.get("lines") and not outcome.get("supplement"):
+        return "本机操作结果"
+    return None

@@ -169,7 +169,7 @@ def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_p
     assert question in result["end"]["message"]["text"] and WORD in told(turn(env, conv, 2))
     audit = env.scalar("SELECT payload FROM records WHERE kind='audit.correct' AND ext_id=%s", f"{conv}/2")
     assert audit["found"][0]["raw"] == lh.local.plan and key in audit["observed"]
-    assert audit["outcome"]["effects"] == ([dict(tool="remember", id=key, created=False, enforcement="enforced")]
+    assert audit["outcome"]["effects"] == ([dict(tool="remember", id=key, created=False, unchanged=True, enforcement="enforced")]
                                            if how == "没另记" else [])
     lh.local.plan = dict(actions=[], question=None)
     ask(lh, c, "今天天气怎么样", conv)

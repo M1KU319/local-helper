@@ -70,6 +70,7 @@ WHICH = "看他问的是哪一件"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
+SUPPLEMENT = "核对独立附加答复"
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
 HUSH, KIND = "有没有表示某件事不想让外面的公司、外面的模型或者别人知道", "他这句话说的是哪一种"      # sensitive.hush：先问有没有，说有的再问是不是只叫它别办
 KEPT = "他说过不想让外人知道的几句话"               # 别往外说的一查（secretary/kept.py）
@@ -147,7 +148,7 @@ class FakeLocal:
         self.plan = {"actions": [], "question": None}
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
-        self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
+        self.answers = {SUPPLEMENT: {"publish": True}, ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: lasted, ORDERS: other_rules, SETTING: no_setting, STANDING: all_his, ASIDE: all_reasons, FILL: fill_none, CORRECT: {"changes": []}, WHICH: {"is": "没问这些", "n": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None, "on": None, "but": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
