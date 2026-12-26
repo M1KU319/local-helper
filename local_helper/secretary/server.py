@@ -760,7 +760,7 @@ class Entrance:
         with self.pool.connection() as conn:
             if after > ledger.max_seq(conn):
                 raise Api(409, "cursor_reset", '游标比服务器最新的还大（库换过）：清掉本地缓存，从 "0" 重来')
-            return {**ledger.sync_page(conn, after, limit), "freshness": self._freshness(conn)}
+            return {**ledger.sync_page(conn, after, limit, self._ban_states(conn)), "freshness": self._freshness(conn)}
 
     @staticmethod
     def _freshness(conn, *more: str) -> dict:
@@ -1295,10 +1295,18 @@ class Entrance:
         self.unfilled.set()                           # 文件里刚改的、刚写的：补上里面的名字
         await reply.answer(200, out)
 
+    def _ban_states(self, conn):
+        return memory.BanStates(conn, self.now(), heartbeat.hours(self.s), heartbeat.DAILY)
+
+    def _entry_obj(self, entry: dict) -> dict:
+        with self.pool.connection() as conn:
+            return memory.entry_obj(entry, self._ban_states(conn))
+
     def _memory(self) -> dict:
         entries = memory.listing(self.memory_files())
         with self.pool.connection() as conn:
-            return {"memory": [memory.entry_obj(e) for e in entries], "freshness": self._freshness(conn)}
+            states = self._ban_states(conn)
+            return {"memory": [memory.entry_obj(e, states) for e in entries], "freshness": self._freshness(conn)}
 
     async def do_memory_add(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         kind, line = body.get("kind"), _line(body.get("line"))
@@ -1311,7 +1319,7 @@ class Entrance:
         by, seen = {"by": "app", "device_id": caller.keyid}, body.pop("seen", None)
         if _str(seen) and body == {"status": "removed"}:
             e = await self._memory_call(memory.undo, mid, {"by": "undo", "device_id": caller.keyid}, by, seen=seen)
-            return await reply.answer(200, {"memory": memory.entry_obj(e[0])})
+            return await reply.answer(200, {"memory": await asyncio.to_thread(self._entry_obj, e[0])})
         line = _line(body.get("line"))
         if not _str(seen) or set(body) != {"line"} or (line is None and body["line"] is not None):
             raise Api(400, "bad_request", '三选一：{"line":"改过的一句"}（不在用的回到在用）、{"line":null}（不用了，等于在文件里删这一行）、'
@@ -1320,7 +1328,8 @@ class Entrance:
 
     async def _by_hand(self, reply: Reply, fn: Callable, *args) -> None:
         """在 App 里写了一条：回它现在的样子。"""
-        await reply.answer(200, {"memory": memory.entry_obj(await self._memory_call(fn, *args))})
+        entry = await self._memory_call(fn, *args)
+        await reply.answer(200, {"memory": await asyncio.to_thread(self._entry_obj, entry)})
 
     async def _memory_call(self, fn: Callable, *args, **kw):
         try:
@@ -1334,7 +1343,8 @@ class Entrance:
         except memory.PolicyChange:
             raise Api(409, "policy_change", "原禁令仍保留。请核对有效期，要更换正文请先明确撤销原禁令，再另行添加。") from None
         except memory.Changed as e:
-            raise Api(409, "changed", "这一条在别处改过了，不是你看到的那一句：没有改", memory=memory.entry_obj(e.entry)) from None
+            current = await asyncio.to_thread(self._entry_obj, e.entry)
+            raise Api(409, "changed", "这一条在别处改过了，不是你看到的那一句：没有改", memory=current) from None
         finally:
             self.unfilled.set()                       # 都先读回了文件（没改成的也是）：补上里面的名字，习惯管着程序哪一样也是这时认的
 

@@ -1157,7 +1157,30 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
         public let weekdays: [Int]?
     }
 
+    /// Mac 本次核验的结果。只用于展示，不参与写入和授权；过期后保留静态范围。
+    public struct BanState: Codable, Sendable, Hashable {
+        public let checkedMs: Int?
+        public let validUntilMs: Int?
+        public let zone: String?
+        public let localDate: String?
+        public let today: Bool?
+        public let limitToday: Bool?
+        public let daily: Int?
+        public let window: Ban.Hours?
+        public let inWindow: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case zone, today, daily, window
+            case checkedMs = "checked_ms"
+            case validUntilMs = "valid_until_ms"
+            case localDate = "local_date"
+            case limitToday = "limit_today"
+            case inWindow = "in_window"
+        }
+    }
+
     public let ban: Ban?
+    public internal(set) var banState: BanState?
     public var id: String
     public var kind: Kind
     public var line: String
@@ -1181,8 +1204,10 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
 
     public init(id: String, kind: Kind, line: String, section: String? = nil, status: Status = .active, replacedBy: String? = nil,
                 removedBy: String? = nil, origin: String = "said", conversationID: String?, turn: Int?, createdMs: Int,
-                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true, was: String? = nil, ban: Ban? = nil) {
+                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true, was: String? = nil,
+                ban: Ban? = nil, banState: BanState? = nil) {
         self.ban = ban
+        self.banState = banState
         self.id = id
         self.kind = kind
         self.line = line
@@ -1202,6 +1227,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, line, section, status, origin, turn, rule, was, ban
+        case banState = "ban_state"
         case valuesFilled = "values_filled"
         case replacedBy = "replaced_by"
         case removedBy = "removed_by"

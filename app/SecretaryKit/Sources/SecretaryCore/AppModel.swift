@@ -429,7 +429,7 @@ public final class AppModel {
             }
         }
         if erased { swept() }
-        if page.items.contains(where: \.touchesMemory) { memoryNews += 1 }
+        if page.items.contains(where: \.touchesMemory) { refreshMemory() }
         if page.items.contains(where: { if case .consent = $0 { true } else { false } }) { consentsChanged() }
         if let open = openConversationID, sees(open) { cache.markRead(open) }
         // 同步先带来了这一轮的结局（比如流断了）：不用再边收边显示了。
@@ -449,8 +449,7 @@ public final class AppModel {
         for i in (consents ?? []).indices { consents![i].why = nil }       // 里面可能引着删掉的那一句
         consentsChanged()
         memory?.removeAll { cache.isErased($0) }
-        memoryEdits += 1
-        memoryNews += 1
+        refreshMemory()
         onErased?()
     }
 
@@ -809,6 +808,15 @@ public final class AppModel {
 
     // MARK: - 记住的事
 
+    /// 一条改动也可能改变其他条款显示的实际限额。重取之前，旧合计不能再算作当前状态。
+    private func refreshMemory() {
+        for i in (memory ?? []).indices where memory?[i].banState != nil {
+            memory?[i].banState = nil
+        }
+        memoryEdits += 1
+        memoryNews += 1
+    }
+
     /// 取“记住的事”那一页（接口 3.10）。`keepDropped`：刚在这一页去掉的还留在原处（能撤回）；
     /// 进这一页、点刷新时不留。
     public func loadMemory(keepDropped: Bool = false) async throws {
@@ -877,6 +885,7 @@ public final class AppModel {
             memoryEdits += 1
             // 等的时候删过东西：回答可能是删以前的样子，不用它，重新取。
             guard erasures == self.erasures else { memoryNews += 1; return }
+            if entry?.ban != nil || e.ban != nil { refreshMemory() }
             if let i = memory?.firstIndex(where: { $0.id == e.id }) {
                 memory?[i] = e
             } else if e.status == .active {

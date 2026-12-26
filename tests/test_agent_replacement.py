@@ -60,6 +60,8 @@ def test_signed_agent_replacement(env, tmp_path):
             dict(common, kind="fact", line="模拟站标 821"),
             dict(common, kind="ban", line="禁止改名", deny=["rename"]),
         )).evidence["effects"]
+        # 两个 Agent 在同一宿主时刻比较完整响应，含每次读取时核验的 ban_state 时间戳。
+        original.now = original.app.now()
         before = c.memory()
     finally:
         original.stop()
@@ -77,6 +79,7 @@ def test_signed_agent_replacement(env, tmp_path):
     tape = Tape(choose)
     h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "tape"))
     try:
+        h.now = original.now
         c.url = h.url
         assert h.ctx.vision is None and c.memory() == before
         conv, message = send(c, "记录一次")

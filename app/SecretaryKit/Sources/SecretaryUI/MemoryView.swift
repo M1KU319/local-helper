@@ -19,6 +19,8 @@ struct MemoryView: View {
     /// 改一句、去掉这些没做成。
     @State private var failure: String?
     @State private var opened = false
+    @State private var checkedAt = Date.now
+    @Environment(\.scenePhase) private var scenePhase
     /// 正在送写好的那一句：再点一下“记下”不再送一遍（加的一条会变成两条）。
     @State private var saving = false
 
@@ -57,6 +59,18 @@ struct MemoryView: View {
             await load(keepDropped: opened)
             opened = true
         }
+        // 星期和时窗的变化不产生同步事件。到期先撤掉旧结论，再取当前状态。
+        .task(id: deadlines) {
+            for deadline in deadlines where deadline > checkedAt {
+                do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+                catch { return }
+                checkedAt = .now
+                await load(keepDropped: true)
+            }
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { checkedAt = .now }
+        }
         .task(id: model.memory == nil) {
             guard let id = router.editingMemory, let e = model.memory?.first(where: { $0.id == id }) else { return }
             router.editingMemory = nil
@@ -90,6 +104,10 @@ struct MemoryView: View {
 
     private var waiting: [String] {
         (model.memory ?? []).filter { $0.status == .active && $0.valuesFilled == false }.map(\.line)
+    }
+
+    private var deadlines: [Date] {
+        Set((model.memory ?? []).compactMap { $0.banState?.deadline }).sorted()
     }
 
     private func list(_ entries: [MemoryEntry]) -> some View {
@@ -129,7 +147,8 @@ struct MemoryView: View {
                          cancel: { writing = nil })
         } else {
             MemoryRow(entry: e, edit: { edit(e) }, drop: { run { try await model.drop(e) } },
-                      putBack: { run { try await model.putBack(e) } }, why: { why = DecisionQuery(memoryID: e.id) })
+                      putBack: { run { try await model.putBack(e) } }, why: { why = DecisionQuery(memoryID: e.id) },
+                      now: max(checkedAt, .now))
         }
     }
 
@@ -243,6 +262,7 @@ struct MemoryRow: View {
     let drop: () -> Void
     let putBack: () -> Void
     let why: () -> Void
+    var now: Date = .now
 
     var body: some View {
         let active = entry.status == .active, past = entry.was != nil && entry.status == .replaced
@@ -256,7 +276,7 @@ struct MemoryRow: View {
                     Label(rule, systemImage: "gearshape").font(.caption).foregroundStyle(.green)
                 }
                 HStack(spacing: 10) {
-                    Text(Self.caption(entry)).font(.caption).foregroundStyle(.secondary)
+                    Text(Self.caption(entry, now: now)).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if Self.hasWhy(entry) { WhyButton(action: why) }
                 }
@@ -296,7 +316,7 @@ struct MemoryRow: View {
         else if let status = e.statusText { origin = status }
         else { origin = "\(Fmt.short(e.origin == "edited" ? e.changedMs : e.createdMs, now: now)) · \(e.originText)" }
         guard let ban = e.ban else { return origin }
-        return "\(ban.caption(active: e.status == .active))\n\(origin)"
+        return "\(ban.caption(active: e.status == .active, current: e.banState, now: now))\n\(origin)"
     }
 
     /// 你亲手写的不是它定的，没有“为什么”。
@@ -310,14 +330,29 @@ private extension MemoryEntry {
     }
 }
 
+private extension MemoryEntry.BanState {
+    var deadline: Date? {
+        guard let checkedMs, let validUntilMs, checkedMs < validUntilMs,
+              Double(validUntilMs) - Double(checkedMs) <= 300_000 else { return nil }
+        return Date(timeIntervalSince1970: Double(validUntilMs) / 1000)
+    }
+
+    func fresh(at now: Date) -> Bool {
+        guard let deadline, let checkedMs, now < deadline, Double(checkedMs) <= now.timeIntervalSince1970 * 1000,
+              zone?.isEmpty == false, localDate?.isEmpty == false else { return false }
+        return true
+    }
+}
+
 private extension MemoryEntry.Ban {
     static let tools = ["remind": "创建提醒", "move": "调整提醒时间", "rename": "修改提醒内容", "skip": "跳过一次提醒",
                         "cancel": "取消提醒", "remember": "写入记忆", "forget": "移除记忆", "followup": "主动跟进"]
 
     /// 有效期与执行状态是两个独立字段。未知状态、无可识别范围均不声称正在执行。
-    func caption(active: Bool) -> String {
+    func caption(active: Bool, current: MemoryEntry.BanState?, now: Date) -> String {
         let lifecycle = ["pending": "尚未开始", "active": "有效期内", "expired": "已到期", "revoked": "已撤销"]
-        var dates = [lifecycle[applicability ?? ""] ?? "有效期未知"]
+        let fresh = current?.fresh(at: now) == true
+        var dates = [!fresh && active ? "有效期状态未确认" : lifecycle[applicability ?? ""] ?? "有效期未知"]
         if let starts { dates.append("\(starts) 起") }
         if let ends { dates.append("至 \(ends)（不含）") }
         var scope: [String] = []
@@ -325,22 +360,45 @@ private extension MemoryEntry.Ban {
         if !names.isEmpty { scope.append("禁止" + names.joined(separator: "、")) }
         if let daily, (0...20).contains(daily) { scope.append("主动消息每天最多 \(daily) 条") }
         if let window = hours?.label { scope.append("主动消息时段 \(window)") }
+        let scoped = !scope.isEmpty
         var daysKnown = true
         if let weekdays {
             let week = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
             if !weekdays.isEmpty, weekdays.allSatisfy(week.indices.contains) {
-                dates.append("仅" + weekdays.map { week[$0] }.joined(separator: "、"))
+                scope.append("主动消息仅" + weekdays.map { week[$0] }.joined(separator: "、"))
             } else {
                 dates.append("适用星期未知")
                 daysKnown = false
             }
         }
-        let state: String
+        var state: String
         switch enforcement {
         case "recorded": state = "仅保存原文，未强制执行"
         case "clarify": state = "待澄清，未强制执行"
-        case "enforced" where daysKnown && !scope.isEmpty:
-            state = active && applicability == "active" ? "执行中" : "已设执行范围"
+        case "enforced" where daysKnown && scoped:
+            state = "已设执行范围"
+            guard active && applicability == "active" else { break }
+            guard fresh, let current, let date = current.localDate, let zone = current.zone,
+                  let today = current.today else {
+                state += "，当前状态未确认"
+                break
+            }
+            var executing = today && !names.isEmpty
+            if hours != nil || daily != nil {
+                guard let applies = current.limitToday, let inside = current.inWindow,
+                      let quota = current.daily, let window = current.window,
+                      let start = window.start, let end = window.end,
+                      (0...20).contains(quota), window.label != nil || (start == 0 && end == 0) else {
+                    state += "，当前状态未确认"
+                    break
+                }
+                executing = executing || (applies && (daily != nil || inside))
+                let actual = window.label.map { "\(inside ? "当前在时窗内" : "当前在时窗外")（\($0)）" } ?? "全天没有可用时窗"
+                scope.append("今天上限 \(quota) 条 · \(actual)")
+                if !names.isEmpty && !applies { scope.append("主动消息条款今天不适用") }
+            }
+            if today && executing { state = "执行中" }
+            dates.append((today ? "今天适用" : "今天不适用") + "（\(date) · \(zone)）")
         default: state = "执行状态未确认"
         }
         if enforcement != "enforced" { scope.removeAll() }

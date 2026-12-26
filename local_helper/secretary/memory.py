@@ -60,7 +60,7 @@ import threading
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from functools import cached_property
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
@@ -221,7 +221,10 @@ def habits(conn: Connection) -> list[dict]:
 def governing(conn: Connection) -> list[dict]:
     """在用的习惯，和说好了以后哪天才开始的：那天以后的事照那一条定（rules.choose 看的是那件事在哪天）。管着程序同一样的几条（平常的一条、几条例外），照写下的
     先后排：一样具体的照后说的。只管哪一类事的，带上这一句是什么时候写下的（wrote，rules.Ways.about）。"""
-    out = active(conn, (HABIT,))
+    return _ordered(conn, active(conn, (HABIT,)))
+
+
+def _ordered(conn: Connection, out: list[dict]) -> list[dict]:
     kinds = Counter(e["rule"]["kind"] for e in out if e["rule"])
     many = [i for i, e in enumerate(out) if e["rule"] and (kinds[e["rule"]["kind"]] > 1 or rules.topic(e["rule"].get("on")))]
     for i, e in zip(many, sorted(({**out[i], "wrote": wrote(conn, out[i])} for i in many), key=lambda e: (e["wrote"], _num(e["id"])))):
@@ -275,6 +278,40 @@ def ban_info(e: dict) -> dict | None:
                 deny=sorted(authority.scope(e)), starts=start and start.isoformat(), ends=end and end.isoformat(),
                 daily=rule.get("n"), weekdays=(rule.get("on") or {}).get("days"),
                 hours={k: rule.get(k) for k in ("start", "end")} if rule.get("kind") == "hours" else None)
+
+
+@dataclass
+class BanStates:
+    """仅供签名读回。按本次请求的宿主时间投影一次，不写入总账，不给历史版本加当前状态。"""
+    conn: Connection
+    now: datetime
+    hours: tuple[int, int]
+    daily: int
+
+    @cached_property
+    def snapshot(self) -> tuple[set[int], dict]:
+        entries = heads(self.conn, (HABIT,))
+        live = _ordered(self.conn, [e for e in entries if e["status"] == "active"])
+        now = self.now
+        window, _ = rules.window(live, self.hours, now.date())
+        daily, _ = rules.daily(live, self.daily, now.date())
+        checked = ledger.ms(now)
+        # 整点（含跨日）前失效。按实际经过时间算，避免夏令时回拨后跳到下一轮整点。
+        remaining = 3_600_000 - (now.minute * 60 + now.second) * 1000 - now.microsecond // 1000
+        return {e["seq"] for e in entries}, dict(
+            checked_ms=checked, valid_until_ms=checked + min(300_000, remaining),
+            zone=getattr(now.tzinfo, "key", None) or now.strftime("UTC%z"), local_date=now.date().isoformat(),
+            daily=daily, window=dict(start=window[0], end=window[1]), in_window=rules.within(window, now.hour))
+
+    def __call__(self, e: dict, ban: dict) -> dict | None:
+        current, summary = self.snapshot
+        if e["seq"] not in current:
+            return None
+        active = ban["applicability"] == "active"
+        rule = _limit(e)
+        limit = active and rule is not None and rules.applies(e, rule, self.now.date())
+        # 旧条款的星期只限制时窗或额度，不能把它套到另外的工具禁令上。
+        return {**summary, "limit_today": limit, "today": limit or (active and bool(ban["deny"]))}
 
 
 def ban_notice(error: str | None, effects: list[dict]) -> str | None:

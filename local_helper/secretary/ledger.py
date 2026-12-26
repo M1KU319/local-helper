@@ -188,18 +188,19 @@ def came_from(conn: Connection, e: dict) -> list[str]:
     return ids
 
 
-def memory_obj(e: dict) -> dict:
+def memory_obj(e: dict, states=None) -> dict:
     """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
     名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。rule：这一句管到了程序的哪一样；说到“发不发出去”的，
     写清楚那只认他点的。was：以前是这样、后来变了的，从什么时候到什么时候（period.was）；别的是 null。"""
     from .memory import ban_info
 
     said, ban = e["said_in"] or {}, ban_info(e)
+    state = states(e, ban) if ban and states else None
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
             "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None,
-            "was": was(e), **({"ban": ban} if ban else {})}
+            "was": was(e), **({"ban": ban} if ban else {}), **({"ban_state": state} if state else {})}
 
 
 def was(e: dict) -> str | None:
@@ -246,7 +247,7 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
          " ORDER BY r.seq LIMIT %s")
 
 
-def erased_items(conn: Connection, r: dict) -> list[dict]:
+def erased_items(conn: Connection, r: dict, states=None) -> list[dict]:
     """一条删除记录 → 一条 erased 同步条目（seq 是删除记录的）：它清空的 App 这层的东西，App 删掉本机那一份。
     秘书的记录按身份删（整个对话，或 --turns 从某一轮起，erase.py）：所有版本一起删、以后再送来也拒收，列出来的就是没了。
     只擦掉几个字的那几轮（erase._scrub）旧版本清空了、新版本还在：不列，新版本在它自己的位置上照常给。
@@ -294,14 +295,14 @@ def erased_items(conn: Connection, r: dict) -> list[dict]:
         if h is None:
             gone["memory"].append(x["ext_id"])
         elif said and not dropped & {said["conversation_id"], (said["conversation_id"], said["turn"])}:
-            kept.append({"seq": r["seq"], "type": "memory", "memory": memory_obj(memory_entry(h))})   # 那一轮还在：显示新样子
+            kept.append({"seq": r["seq"], "type": "memory", "memory": memory_obj(memory_entry(h), states)})   # 那一轮还在：显示新样子
     return ([{"seq": r["seq"], "type": "erased", "erased": gone}] if any(gone.values()) else []) + kept
 
 
-def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
+def _items(conn: Connection, r: dict, questions: dict, states=None) -> list[dict]:
     seq, kind = r["seq"], r["kind"]
     if kind == ERASE:
-        return erased_items(conn, r)
+        return erased_items(conn, r, states)
     if kind == CONVERSATION:
         return [{"seq": seq, "type": "conversation", "conversation": conversation_obj(r)}]
     if kind in (MESSAGE, PROACTIVE):
@@ -309,7 +310,7 @@ def _items(conn: Connection, r: dict, questions: dict) -> list[dict]:
     if kind == REMINDER:
         return [{"seq": seq, "type": "reminder", "reminder": reminder_obj(r)}]
     if kind in MEMORY_KINDS:
-        return [{"seq": seq, "type": "memory", "memory": memory_obj(memory_entry(r))}]
+        return [{"seq": seq, "type": "memory", "memory": memory_obj(memory_entry(r), states)}]
     if kind == CORRECTION:
         return [{"seq": seq, "type": "correction", "correction": correction_obj(r)}]
     if kind == LEARN:
@@ -333,7 +334,7 @@ def questions_for(conn: Connection, conversations: set[str]) -> dict[tuple[str, 
     return {(x["payload"]["conversation_id"], x["payload"]["turn"]): x["ext_id"] for x in rows}
 
 
-def sync_page(conn: Connection, after: int, limit: int) -> dict:
+def sync_page(conn: Connection, after: int, limit: int, states=None) -> dict:
     """after 之后的条目，最多 limit 条、约 1 MiB；同一个 seq 的条目一起给，不拆开。"""
     rows = conn.execute(_SYNC, (after, SOURCE, GW_SOURCE, ERASE_SOURCE, SOURCE, list(SYNC_KINDS), SOURCE,
                                 list(MEMORY_KINDS), SERVER, SOURCE, CORRECTION, SERVER, SOURCE, LEARN, SERVER, SOURCE, CONSENT, SERVER,
@@ -342,7 +343,7 @@ def sync_page(conn: Connection, after: int, limit: int) -> dict:
     items: list[dict] = []
     size, cursor, used = 0, after, 0
     for r in rows:
-        its = _items(conn, r, questions)
+        its = _items(conn, r, questions, states)
         n = sum(len(json.dumps(i, ensure_ascii=False).encode()) for i in its)
         if items and (len(items) + len(its) > limit or size + n > SYNC_BYTES):
             break

@@ -436,10 +436,15 @@ def undoubted(text: str, lines: Iterable[str]) -> str:
     return text
 
 
+def applies(entry: dict, rule: dict, day: date) -> bool:
+    """主动消息条款的日期和星期，执行和展示用同一判断。"""
+    return not _then(entry, day) and day.weekday() in weekdays(rule.get("on"))
+
+
 def _window(habits: list[dict], default: tuple[int, int], day: date) -> tuple[tuple[int, int], Way]:
     """各条适用的时窗取交集。仅一侧有明确上限时，另一侧照默认。"""
     every = of(habits).get("hours", [])
-    fit = [e for e in every if not _then(e, day) and day.weekday() in weekdays(e["rule"].get("on"))]
+    fit = [e for e in every if applies(e, e["rule"], day)]
     if not fit:
         return default, Way(None, tuple((e, "day") for e in every))
     way = Way(fit[-1], tuple((e, "also" if e in fit else "day") for e in every if e is not fit[-1]))
@@ -475,7 +480,7 @@ def constraint(entry: dict) -> dict | None:
 def constraints(habits, kind, day):
     for entry in habits:
         rule = constraint(entry)
-        if rule and rule["kind"] == kind and not _then(entry, day):
+        if rule and rule["kind"] == kind and applies(entry, rule, day):
             yield {**entry, "rule": rule}
 
 
@@ -503,7 +508,7 @@ def daily(habits: list[dict], default: int, day: date) -> tuple[int, Way]:
     way = Ways(habits)("daily", day)
     n = way.habit["rule"]["n"] if way.habit else default
     for entry in of(habits).get("daily", []):
-        if not _then(entry, day) and day.weekday() in weekdays(entry["rule"].get("on")) and entry["rule"]["n"] < n:
+        if applies(entry, entry["rule"], day) and entry["rule"]["n"] < n:
             n, way = entry["rule"]["n"], Way(entry)
     for entry in constraints(habits, "daily", day):
         if entry["rule"]["n"] < n:
