@@ -653,11 +653,7 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     lh.local.answers[LEARN] = sees("面试")
     for i in (1, 2):
-        lh.local.answers[INFERRED] = {"followups": [{"what": f"第 {i} 次面试怎么样了", "when": "明天上午"}]}
-        conv, _ = ask(lh, c, f"明天第 {i} 次面试")
-        lh.wait(lambda: lh.scalar("SELECT count(*) FROM chat_reminders WHERE origin = 'inferred'") == i)
-        lh.local.answers[INFERRED] = {"followups": []}
-        talk(lh, c, conv, "这个别跟进了，我自己有数", [{"target": "r1", "action": "cancel", "when": None, "reason": "我自己有数"}])
+        cancelled(lh, c, uid(), f"第 {i} 次面试怎么样了", "我自己有数")
         lh.beat(day + timedelta(days=i))
         if i == 1:                                   # 答了是，又把记下的那一句改成了第 2 次的：第 2 次归纳出来的，已经记着
             c.learn(learns(env)[0]["learn_id"], answer="yes")

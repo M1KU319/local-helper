@@ -1,8 +1,8 @@
 """在用的本机型号只有一个：除了 `local-helper model use …`，什么都不会让别的型号收到请求。
 
 真的程序各自的进程起，照 launchd/ 里写的命令：接口、投影器、入口；还有 `local-helper ask`，装好的 Qwen Code 里的 ./ask、./do（./do 开在伪终端里）。
-用的是项目的一份拷贝：.env 就是 .env.example，只换成测试的库、端口、令牌；模型那几行不动，考的就是它们。家目录是假的，里面的 Qwen Code 和用户自己的
-一样平常用 Qwen，几个小型号也都写成 Qwen。模型那头是 basalt.py：两个型号都有，说自己加载着 Qwen、平常也用 Qwen；来过的每个请求写的是哪个型号都记着。
+用的是项目的一份拷贝：.env 就是 .env.example，只换成测试的库、端口、令牌；模型那几行不动，考的就是它们。家目录是假的，里面的 Qwen Code
+平常用的是另一个型号，几个小型号也都写成另一个。模型那头是 basalt.py：两个型号都有，说自己加载着另一个、平常也用另一个；来过的每个请求写的是哪个型号都记着。
 子进程都关在沙箱里：只连得到本机，连不到正式的模型转发、接口、入口、向量模型；用户的家目录（他的 ~/.qwen、装着的这个项目）一个字都写不进去。话全是编的，回答照 Schema 随便填。
 
 每一项先看 JOBS 里的每件活都真的问过，再看写的是哪个型号：一件没问，考的就是空的。
@@ -44,7 +44,7 @@ from pathlib import Path
 import httpx
 import pytest
 import testdb
-from basalt import MISTRAL, MODELS, QWEN, Basalt, text_of
+from basalt import MODELS, Basalt, text_of
 from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
@@ -60,6 +60,8 @@ from local_helper.secretary import cli
 from local_helper.secretary.client import ApiError, Client, follow
 
 ROOT = Path(__file__).resolve().parent.parent
+IN_USE = dotenv_values(ROOT / ".env.example")["LOCAL_HELPER_VISION_MODEL"]            # 没选过的时候用的那一个；考的是别的都收不到请求，换了默认的型号也照样考
+OTHER = next(m for m in MODELS if m != IN_USE)
 PROGRAMS = ("api", "secretary", "projector")
 JAIL = (f'(version 1)(allow default)(deny file-write* (subpath "{Path.home()}"))'
         '(deny network-outbound)(allow network-outbound (remote unix-socket) (remote ip "localhost:*"))'
@@ -68,7 +70,7 @@ QUICK, SLOW = 20.0, 90.0          # 等一件事最多几秒：一步、整套�
 
 # 每件活用的提示词（模块:名字）。一件活里有一个问过，就算这件活问过
 JOBS = {
-    "对话": "gateway:PLAN gateway:ALSO_PROMPT gateway:PREPARE gateway:PREPARE_FACTS gateway:LOCAL",
+    "对话": "gateway:PLAN gateway:ALSO_PROMPT gateway:PREPARE gateway:PREPARE_FACTS gateway:LOCAL secretary.why:WHICH",
     "发出去以前再看": "gateway:SCAN gateway:WORDS sensitive:PROMPT sensitive:HUSH sensitive:KIND secretary.kept:PROMPT",
     "判断名字": "secretary.names:JUDGE secretary.names:LOOK secretary.names:KNOW secretary.names:USE secretary.names:LEVEL",
     "提醒、跟进": "secretary.asked:PROMPT secretary.asked:PROMPT_H secretary.followups:INFER_H secretary.followups:SAME secretary.followups:FOLLOWUP",
@@ -122,7 +124,7 @@ def answer(model: str, body: dict):
     ans = filled(body["response_format"]["json_schema"]["schema"])
     if (over := {"gateway:PLAN": {"from": None, "to": None}, "sensitive:PROMPT": dict.fromkeys(ans, []), "sensitive:HUSH": {"says": "没有"}, "secretary.kept:PROMPT": {"told": []},
                  "gateway:PREPARE": {"question": "最近忙什么？", "entities": []}, "gateway:PREPARE_FACTS": {"question": "最近忙什么？", "entities": [], "facts": []},
-                 "gateway:LOCAL": {"open": []}, "secretary.heartbeat:CHECK": {"tell": False}, "secretary.heartbeat:CHECK_H": {"tell": False}}.get(asked(body)[1])):
+                 "gateway:LOCAL": {"open": []}, "secretary.why:WHICH": {"is": "没问这些", "n": []}, "secretary.heartbeat:CHECK": {"tell": False}, "secretary.heartbeat:CHECK_H": {"tell": False}}.get(asked(body)[1])):
         ans |= over
     return ans
 
@@ -180,7 +182,7 @@ class World:
         self.repo, self.home, self.choice = self.tmp / "repo", self.tmp / "home", self.tmp / "repo/data/model-choice.json"
         self.outside = ThreadingHTTPServer(("127.0.0.1", 0), Outside)
         threading.Thread(target=self.outside.serve_forever, daemon=True).start()
-        self.basalt, self.ps, self.n = Basalt(answer, loaded=QWEN, port=free_port()), {}, 0
+        self.basalt, self.ps, self.n = Basalt(answer, loaded=OTHER, port=free_port()), {}, 0
         self.ports = {"8090": free_port(), "8091": free_port()}
         self._database()
         self._project()
@@ -229,8 +231,8 @@ class World:
         q.mkdir(parents=True)
         side = ("fastModel", "visionModel", "compactionModel", "advisorModel", "imageModel", "voiceModel", "modelFallbacks")
         (q / "settings.json").write_text(json.dumps({
-            "$version": 4, "security": {"auth": {"selectedType": "openai"}}, "env": {"SOME_KEY": "x"}, "model": {"name": QWEN}, **dict.fromkeys(side, QWEN),
-            "agents": {"builtin": {"exploreModel": QWEN}}, "general": {"enableAutoUpdate": False}, "privacy": {"usageStatisticsEnabled": False},
+            "$version": 4, "security": {"auth": {"selectedType": "openai"}}, "env": {"SOME_KEY": "x"}, "model": {"name": OTHER}, **dict.fromkeys(side, OTHER),
+            "agents": {"builtin": {"exploreModel": OTHER}}, "general": {"enableAutoUpdate": False}, "privacy": {"usageStatisticsEnabled": False},
             "modelProviders": {"openai": [{"id": m, "name": m, "baseUrl": self.basalt.url, "envKey": "SOME_KEY", "capabilities": {"vision": True}} for m in MODELS]}}))
         for active in real.glob("updates/npm/*/active.json"):
             d, version = q / "updates/npm" / active.parent.name, json.loads(active.read_text())["version"]
@@ -368,10 +370,10 @@ class World:
         self.start("secretary")
 
     def again(self) -> int:
-        """断电，再登录：服务加载着的又是 Qwen，后台又有一批没做的活。返回登录以前来过几个请求。"""
+        """断电，再登录：服务加载着的又是另一个型号，后台又有一批没做的活。返回登录以前来过几个请求。"""
         self.kill()
         self.seed()
-        self.basalt.loaded, since = QWEN, len(self.basalt.named)
+        self.basalt.loaded, since = OTHER, len(self.basalt.named)
         self.basalt.answering.set()
         self.login()
         return since
@@ -457,10 +459,10 @@ def world():
 
 @pytest.fixture()
 def w(world):
-    """一项一项接着用同一台：程序停着、没有选过型号、模型服务好好的（加载着 Qwen，平常也用它），后台有一批没做的活。"""
+    """一项一项接着用同一台：程序停着、没有选过型号、模型服务好好的（加载着另一个型号，平常也用它），后台有一批没做的活。"""
     world.kill()
     world.choice.unlink(missing_ok=True)
-    world.basalt.refuse, world.basalt.missing, world.basalt.loaded, world.basalt.named = None, (), QWEN, []
+    world.basalt.refuse, world.basalt.missing, world.basalt.loaded, world.basalt.named = None, (), OTHER, []
     world.basalt.answering.set()
     world.seed()
     yield world
@@ -469,25 +471,25 @@ def w(world):
         print(f"── {name}.log\n{world.log(name)[-2000:]}")
 
 
-OLD = {"单独定过几件活": {"default": MISTRAL, "jobs": {j: QWEN for j in ("answer", "errand", "judge", "check", "memory", "remind", "privacy", "describe", "summary", "scan")}},
-       "平常用的是另一个": {"default": QWEN, "jobs": {}}, "一件都没定过": {"default": None, "jobs": {}}}
-BROKEN = {"空的": "", "写到一半": '{"model": "mist', "不是 JSON": "mistral-5-nano\n", "空对象": "{}", "是列表": f'["{MISTRAL}"]', "型号不是字": '{"model": 5}', "型号是空的": '{"model": ""}',
-          "是 null": '{"model": null}', "多了一样": json.dumps({"model": MISTRAL, "jobs": {"describe": QWEN}}), **{k: json.dumps(x) for k, x in OLD.items()}}
+OLD = {"单独定过几件活": {"default": IN_USE, "jobs": {j: OTHER for j in ("answer", "errand", "judge", "check", "memory", "remind", "privacy", "describe", "summary", "scan")}},
+       "平常用的是另一个": {"default": OTHER, "jobs": {}}, "一件都没定过": {"default": None, "jobs": {}}}
+BROKEN = {"空的": "", "写到一半": '{"model": "mist', "不是 JSON": "mistral-5-nano\n", "空对象": "{}", "是列表": f'["{IN_USE}"]', "型号不是字": '{"model": 5}', "型号是空的": '{"model": ""}',
+          "是 null": '{"model": null}', "多了一样": json.dumps({"model": IN_USE, "jobs": {"describe": OTHER}}), **{k: json.dumps(x) for k, x in OLD.items()}}
 
 
 def test_first_start_and_a_restart(w, capsys):
     """第一次装上：没有选过，用 .env 里的那个。做到一半断电、再登录：还是它。服务加载着别的、平常用别的，都不跟着。"""
     w.login()
-    seen = w.everything(MISTRAL, 0)
+    seen = w.everything(IN_USE, 0)
     with capsys.disabled():
         print("\n每件活问过的提示词：\n" + "\n".join(f"  {job}：{'、'.join(sorted(names))}" for job, names in sorted(seen.items())))
     w.kill()
-    w.basalt.loaded, since = QWEN, len(w.basalt.named)
+    w.basalt.loaded, since = OTHER, len(w.basalt.named)
     w.basalt.answering.clear()
     w.start()
     until("正在问的时候", lambda: w.basalt.running)
     w.again()                                                             # 问到一半断的
-    w.everything(MISTRAL, since)
+    w.everything(IN_USE, since)
 
 
 def test_no_names_are_looked_for_while_nothing_is_sent_out(w):
@@ -497,7 +499,7 @@ def test_no_names_are_looked_for_while_nothing_is_sent_out(w):
     env.write_text("".join(x for x in keyed.splitlines(True) if not x.startswith("LOCAL_HELPER_CLOUD_KEY=")))
     try:
         w.login()
-        w.everything(MISTRAL, 0, but=NAMES)
+        w.everything(IN_USE, 0, but=NAMES)
         until("后台没有别的活了", lambda: w.scalar("SELECT state->>'note' FROM projections WHERE name = 'screen_descriptions'") == "没有要做的", SLOW)
     finally:
         env.write_text(keyed)
@@ -505,20 +507,20 @@ def test_no_names_are_looked_for_while_nothing_is_sent_out(w):
     w.kill()
     w.login()
     until("攒着的接着找、接着判", lambda: NAMES <= set(w.seen(0)), SLOW)
-    assert w.wrong(MISTRAL, 0) == []
+    assert w.wrong(IN_USE, 0) == []
 
 
 def test_the_choice_is_deleted(w):
     """选过以后文件没了（清掉设置，回到开头）：正在跑的、重启以后，都用 .env 里的那个。"""
-    w.use(MISTRAL)
-    assert json.loads(w.choice.read_text()) == {"model": MISTRAL}
+    w.use(IN_USE)
+    assert json.loads(w.choice.read_text()) == {"model": IN_USE}
     w.start()
     assert w.say()["type"] == "done"
     w.choice.unlink()
     since = len(w.basalt.named)
     assert w.say()["type"] == "done"
-    w.everything(MISTRAL, w.again())
-    assert w.wrong(MISTRAL, since) == []
+    w.everything(IN_USE, w.again())
+    assert w.wrong(IN_USE, since) == []
 
 
 @pytest.mark.parametrize("how", ["单独定过几件活", "写到一半"])
@@ -531,15 +533,15 @@ def test_a_choice_that_cannot_be_read_at_start(w, how):
     r = w.helper("model")                                                 # 用来看、用来换的命令自己：说得出怎么了。看有哪几个型号可以，不提哪一个
     assert "local-helper model use" in r.stdout + r.stderr and not [x for x in w.basalt.named[since:] if x.raw or x.path != "/v1/models"]
     since = len(w.basalt.named)                                           # 在换以前数：投影器 5 秒一试，命令还没回来它就可能接着做了
-    w.use(MISTRAL)
+    w.use(IN_USE)
     assert w.say()["type"] == "done"
     until("投影器接着做", lambda: "看图描述" in w.seen(since), SLOW)
-    assert w.wrong(MISTRAL, 0) == []
+    assert w.wrong(IN_USE, 0) == []
 
 
 def test_a_choice_that_breaks_while_running(w):
     """跑着的时候文件变得读不懂，不管怎么个不懂法：从那一刻起一个请求都不发，不拿以前读到的接着用。"""
-    w.use(MISTRAL)
+    w.use(IN_USE)
     w.start("api", "secretary")
     assert w.say()["type"] == "done"
     until("手上的都做完", lambda: not w.basalt.running and not w.basalt.queued)
@@ -550,12 +552,12 @@ def test_a_choice_that_breaks_while_running(w):
             w.nothing(since, programs=False)
         except AssertionError as e:
             raise AssertionError(f"{how}：{e}") from None
-    assert w.wrong(MISTRAL, 0) == []
+    assert w.wrong(IN_USE, 0) == []
 
 
 def test_switching_by_command_and_back(w):
     """只有这条命令会换。跑着的不用重启：命令一回来，新发的请求全是新的那个，正在答的那一轮剩下的几步也是；重启以后还是它。换回来也一样。没有的型号不收，什么都不变。"""
-    for old, new in ((MISTRAL, QWEN), (QWEN, MISTRAL)):
+    for old, new in ((IN_USE, OTHER), (OTHER, IN_USE)):
         w.use(old)
         w.again()
         w.phone()
@@ -584,13 +586,13 @@ def test_the_server_refuses_or_goes_away(w):
     w.start("api", "secretary")
     w.phone()                                                             # 后台那批活留着：投影器在服务关着的时候才起
     for how in ("回 503", "回 429", "回 404", "没有我们的型号", "关了"):
-        stale.write_text(json.dumps({"model": {"name": QWEN}, "modelProviders": {"openai": [{"id": QWEN, "name": QWEN, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
+        stale.write_text(json.dumps({"model": {"name": OTHER}, "modelProviders": {"openai": [{"id": OTHER, "name": OTHER, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
         old = w.basalt
         if how == "关了":
             old.shutdown()
             old.server_close()
         elif how == "没有我们的型号":
-            old.missing = (MISTRAL,)
+            old.missing = (IN_USE,)
         else:
             old.refuse = int(how.split()[1])
         got = w.together()
@@ -598,19 +600,19 @@ def test_the_server_refuses_or_goes_away(w):
         if how == "关了":
             w.start("projector")                                          # 服务关着的时候起来的，等它回来也自己接着做
             until("投影器说连不上", lambda: w.scalar("SELECT state->>'error' FROM projections WHERE name = 'screen_descriptions'"))
-            w.basalt = Basalt(answer, loaded=QWEN, port=old.server_address[1])
+            w.basalt = Basalt(answer, loaded=OTHER, port=old.server_address[1])
             w.basalt.named = old.named
         old.refuse, old.missing = None, ()
         assert w.say()["type"] == "done", how
-        assert w.wrong(MISTRAL, 0) == [], how
+        assert w.wrong(IN_USE, 0) == [], how
     until("投影器自己接着做", lambda: "看图描述" in w.seen(0), SLOW)
-    w.everything(MISTRAL, w.again())
-    assert w.wrong(MISTRAL, 0) == []
+    w.everything(IN_USE, w.again())
+    assert w.wrong(IN_USE, 0) == []
 
 
 def test_an_old_env_in_the_terminal(w):
-    """终端里以前读进过整个 .env，那时写的是 Qwen，也没有选过型号：命令行里自己问模型的两个（preview、retry），用的还是 .env 现在写的那个。"""
-    old = {k: v for k, v in dotenv_values(w.repo / ".env").items() if v} | {"LOCAL_HELPER_VISION_MODEL": QWEN}
+    """终端里以前读进过整个 .env，那时写的是另一个型号，也没有选过型号：命令行里自己问模型的两个（preview、retry），用的还是 .env 现在写的那个。"""
+    old = {k: v for k, v in dotenv_values(w.repo / ".env").items() if v} | {"LOCAL_HELPER_VISION_MODEL": OTHER}
     w.start("api", "projector")
     until("描述过一段", lambda: w.scalar("SELECT 1 FROM screen_descriptions WHERE prompt <> 'p' AND error IS NULL"), SLOW)
     w.kill()
@@ -621,14 +623,14 @@ def test_an_old_env_in_the_terminal(w):
     for args, job in ((("preview", "编的问题"), "对话"), (("retry", "screen_descriptions"), "看图描述")):
         at, r = len(w.basalt.named), w.run(".venv/bin/python", "-m", "local_helper.cli", *args, **old)
         assert r.returncode == 0 and job in w.seen(at), r.stdout[-500:] + r.stderr[-1500:]
-    assert w.wrong(MISTRAL, since) == []
+    assert w.wrong(IN_USE, since) == []
 
 
 @QWEN_ONLY
 @pytest.mark.parametrize("what", ["./ask", "./do"])
 def test_no_switch_while_a_window_is_open(w, what):
     """开着的 ./ask、./do 从头到尾用一个型号：开着的时候换不了，说为什么；定成同一个可以。关了（自己退出、关掉终端窗口）就能换。"""
-    w.use(MISTRAL)
+    w.use(IN_USE)
     w.start("api")
     use = lambda name: w.run(".venv/bin/python", "-m", "local_helper.cli", "model", "use", name)      # noqa: E731
     fd, tty = pty.openpty()
@@ -646,38 +648,38 @@ def test_no_switch_while_a_window_is_open(w, what):
             if nods and "1. " in words(raw):                            # ./do 头一次问要不要批准钩子
                 os.write(fd, nods.pop())
         assert what in w.seen(0), words(raw)[-1500:]
-        r = use(QWEN)
-        assert r.returncode == 1 and "/quit" in r.stderr and json.loads(w.choice.read_text()) == {"model": MISTRAL}
-        assert use(MISTRAL).returncode == 0
+        r = use(OTHER)
+        assert r.returncode == 1 and "/quit" in r.stderr and json.loads(w.choice.read_text()) == {"model": IN_USE}
+        assert use(IN_USE).returncode == 0
     finally:                                                              # 关了终端窗口
         os.killpg(p.pid, signal.SIGKILL)
         os.close(fd)                                                      # 先关：没人读的输出还在里面，进程退不完
         p.wait()
-    until("关了就能换", lambda: use(QWEN).returncode == 0)
-    assert w.wrong(MISTRAL, 0) == []
+    until("关了就能换", lambda: use(OTHER).returncode == 0)
+    assert w.wrong(IN_USE, 0) == []
 
 
 @QWEN_ONLY
 def test_leftovers_in_the_terminal(w):
-    """终端里留着以前设的变量，接着上一次用 Qwen 说的对话，命令后面写上 Qwen，在这两个文件夹里直接起 qwen：用在用的那个，要么就不起。"""
+    """终端里留着以前设的变量，接着上一次用另一个型号说的对话，命令后面写上另一个型号，在这两个文件夹里直接起 qwen：用在用的那个，要么就不起。"""
     w.start("api", "secretary")
-    old = {k: QWEN for k in ("LOCAL_HELPER_VISION_MODEL", "ERRAND_MODEL", "OPENAI_MODEL", "QWEN_MODEL", "QWEN_CODE_MODEL")}
+    old = {k: OTHER for k in ("LOCAL_HELPER_VISION_MODEL", "ERRAND_MODEL", "OPENAI_MODEL", "QWEN_MODEL", "QWEN_CODE_MODEL")}
     before = w.tmp / "before.json"
-    before.write_text(json.dumps({"$version": 4, "env": {"SOME_KEY": "x"}, "model": {"name": QWEN}, "modelProviders": {"openai": [
-        {"id": QWEN, "name": QWEN, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
-    w.run("qwen", "-m", QWEN, "-p", SAYS["./ask"], QWEN_CODE_SYSTEM_SETTINGS_PATH=str(before))            # 以前的一次对话，那时用的是 Qwen
-    assert w.wrong(MISTRAL, 0)
+    before.write_text(json.dumps({"$version": 4, "env": {"SOME_KEY": "x"}, "model": {"name": OTHER}, "modelProviders": {"openai": [
+        {"id": OTHER, "name": OTHER, "baseUrl": w.basalt.url, "envKey": "SOME_KEY"}]}}))
+    w.run("qwen", "-m", OTHER, "-p", SAYS["./ask"], QWEN_CODE_SYSTEM_SETTINGS_PATH=str(before))            # 以前的一次对话，那时用的是另一个型号
+    assert w.wrong(IN_USE, 0)
     got = {}
-    for what, run in {"./ask，环境里写着 Qwen": lambda: w.run("./ask", SAYS["./ask"], **old).returncode,
-                      "./ask --continue，接着用 Qwen 说的那次": lambda: w.run("./ask", "--continue", SAYS["./ask"]).returncode,
-                      "./do，环境里写着 Qwen": lambda: w.do(**old)[0],
-                      "./ask -m Qwen": lambda: w.run("./ask", "-m", QWEN, SAYS["./ask"]).returncode,
+    for what, run in {"./ask，环境里写着另一个型号": lambda: w.run("./ask", SAYS["./ask"], **old).returncode,
+                      "./ask --continue，接着用另一个型号说的那次": lambda: w.run("./ask", "--continue", SAYS["./ask"]).returncode,
+                      "./do，环境里写着另一个型号": lambda: w.do(**old)[0],
+                      "./ask -m 另一个型号": lambda: w.run("./ask", "-m", OTHER, SAYS["./ask"]).returncode,
                       "qwen，在项目里": lambda: w.run("qwen", "-p", SAYS["./ask"]).returncode,
                       "qwen，在 errand 里": lambda: w.run("qwen", "-p", SAYS["./ask"], cwd=w.repo / "errand").returncode,
-                      "qwen，在项目里，环境里写着 Qwen": lambda: w.run("qwen", "-p", SAYS["./ask"], **old).returncode}.items():
+                      "qwen，在项目里，环境里写着另一个型号": lambda: w.run("qwen", "-p", SAYS["./ask"], **old).returncode}.items():
         since = len(w.basalt.named)
         code = run()
-        got[what] = "写着别的型号" if w.wrong(MISTRAL, since) else "用的是在用的那个" if set(w.seen(since)) & set(SAYS) else "没起" if code else "起了，什么都没问"
+        got[what] = "写着别的型号" if w.wrong(IN_USE, since) else "用的是在用的那个" if set(w.seen(since)) & set(SAYS) else "没起" if code else "起了，什么都没问"
     first = list(got)[:3]
     assert [got[k] for k in first] == ["用的是在用的那个"] * 3 and set(got.values()) <= {"用的是在用的那个", "没起"}, got
 
@@ -694,7 +696,7 @@ def test_a_server_that_only_holds(w):
         try:
             until("它起来", lambda: "收着" in said.read_text())
             w.start()
-            until("投影器、入口都问过", lambda: said.read_text().count(MISTRAL) >= 2, SLOW)      # 投影器停在它头一个请求上，第二个是入口的
+            until("投影器、入口都问过", lambda: said.read_text().count(IN_USE) >= 2, SLOW)      # 投影器停在它头一个请求上，第二个是入口的
             assert w.written() == before
             assert not re.findall(".*(?:用不了|连不上|出错).*", "".join(w.log(name)[n:] for name, n in logs.items()))
             w.kill()
@@ -703,8 +705,8 @@ def test_a_server_that_only_holds(w):
             p.send_signal(signal.SIGINT)
             p.wait(10)
     heard = said.read_text().splitlines()                                 # 头一行说在哪儿，末一行数数；中间只有几点、什么路径、哪个型号
-    assert all(re.fullmatch(rf"\d\d:\d\d:\d\d  (/v1/chat/completions|/tokenize)  {MISTRAL}", x) for x in heard[1:-1]) and heard[-1].startswith("一共收了"), heard
-    w.basalt = Basalt(answer, loaded=QWEN, port=port)
+    assert all(re.fullmatch(rf"\d\d:\d\d:\d\d  (/v1/chat/completions|/tokenize)  {IN_USE}", x) for x in heard[1:-1]) and heard[-1].startswith("一共收了"), heard
+    w.basalt = Basalt(answer, loaded=OTHER, port=port)
     w.login()
     until("留着的活接着做", lambda: {"看图描述", "口述备忘", "扫名字"} <= set(w.seen(0)), SLOW)
-    assert w.wrong(MISTRAL, 0) == []
+    assert w.wrong(IN_USE, 0) == []

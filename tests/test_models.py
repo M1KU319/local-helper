@@ -636,7 +636,8 @@ def test_nothing_names_a_model():
     files = subprocess.run(["git", "grep", "-lE", f"{QWEN}|{MISTRAL}", "--", ":!docs", ":!tests", ":!CLAUDE.md", ":!local_helper/sql/022_model_name.sql", ":!.env.example"],
                            cwd=ROOT, capture_output=True, text=True)
     assert files.stdout == files.stderr == ""
-    assert QWEN not in (ROOT / ".env.example").read_text()
+    (line,) = [x for x in (ROOT / ".env.example").read_text().splitlines() if re.search(f"{QWEN}|{MISTRAL}", x)]          # 只有这一行、一个型号
+    assert re.fullmatch(f"LOCAL_HELPER_VISION_MODEL=({QWEN}|{MISTRAL})", line)
     exams = {str(f.relative_to(ROOT)): f.read_text(errors="replace") for f in (ROOT / "data/exams").rglob("*") if f.suffix in (".py", ".sh")}
     assert [f for f, t in exams.items() if re.search(f"{QWEN}|{MISTRAL}", t) and re.search("chat/completions|httpx|urllib|requests", t)] == []
 
