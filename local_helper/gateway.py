@@ -1606,28 +1606,46 @@ class Gateway:
         clock.mark("search")
         _check(abort)
 
-    def _asking(self, question: str, t_event: datetime, history: str, conversation: str, turn: int, abort: Abort | None) -> tuple[str, list[why.Matter], dict] | None:
-        """他这一句是不是在问秘书自己为什么、问的是哪几件：从总账里列出可能是哪几件（why.candidates），请本机模型看。返回（why.py 的那三样里的哪一样，哪几件，用量）；一件都没有的，不问：None。"""
+    def _asking(self, question: str, t_event: datetime, history: str, rec: dict, abort: Abort | None, authorized: Callable[[], None]) -> tuple[str, list[why.Matter]] | None:
+        """Freeze the directory once. Only an explicit read delivers another page to the local Agent."""
         with self.pool.connection() as conn:
-            may = why.candidates(conn, question, conversation, turn, self.profile.why_candidates)
-            shown = [why.show(conn, m, note, t_event) for m, note in may]
-        if not may:
-            return None
-        ans, usage = self.assistant.read("why", dict(question=question, history=history,
-            things="\n".join(f"{i}：{x}" for i, x in enumerate(shown, 1))), why.which_schema(len(may)), abort)
-        return *why.picked(ans, [m for m, _ in may]), usage
+            directory = why.candidates(conn, rec["conversation"], rec["turn"])
+        given, costs = [], []
+        while len(given) < len(directory):
+            start = len(given)
+            if start:
+                authorized()  # An earlier page may have been erased during inference.
+            page = directory[start:start + self.profile.why_candidates]
+            with self.pool.connection() as conn:
+                rows = [f"{i}：{why.show(conn, m, note, t_event)}" for i, (m, note) in enumerate(page, start + 1)]
+            end = start + len(page)
+            remaining = len(directory) - end
+            more = bool(remaining) and len(costs) < self.profile.read_steps
+            context = dict(question=question, history=history, things="\n".join(rows), remaining=remaining, more=more)
+            # Normal read() runs the configured input budget and signed turn guard on every dispatch.
+            answer, usage = self.assistant.read("why", context, why.which_schema(end, more), abort)
+            given.extend(m for m, _ in page)
+            costs.append(usage)
+            rec["usage"]["why"] = costs if start else usage
+            how, picked = why.picked(answer, given, more)
+            # No duplicate raw text, identifiers or retained copy of unselected records.
+            rec.setdefault("why_pages", []).append(dict(first=start + 1, count=len(page), remaining=remaining,
+                                                          chars=len(context["things"]), raw=answer))
+            if how != why.NEXT:
+                return how, picked
+        return None
 
-    def _reasons(self, question: str, t_event: datetime, rec: dict, asked: tuple[str, list[why.Matter], dict] | None) -> why.Opening | None:
+    def _reasons(self, t_event: datetime, rec: dict, asked: tuple[str, list[why.Matter]] | None) -> why.Opening | None:
         """asked：_asking 认出来的，记成 rec 的 why_of。问到了的，那几件各为什么排在资料最前面，编号接着查到的往下排（rec 的 why），出自哪几行记录记进 found；返回程序写在回答最前面的那一段。没问的、没认出来的：不加，None。"""
         rec["why"], rec["why_of"] = [], None
         if asked is None:
             return None
-        how, ms, rec["usage"]["why"] = asked
+        how, ms = asked
         rec["prompts"]["why"], rec["why_of"] = why.WHICH_VERSION, {"is": how, "of": [{"kind": m.kind, "id": m.id} for m in ms]}
         if not ms:
             return None
         with self.pool.connection() as conn:
-            whys, opening = why.lines(conn, question, how, ms, t_event)
+            whys, opening = why.lines(conn, how, ms, t_event)
         n = max((x["n"] for x in rec["found"]), default=0) + 1
         rec["why"] = [n + i for i in range(len(whys))]
         rows = [f"[{i}] {decisions.label(DECISION)}｜{plain(x.text)}" for i, x in zip(rec["why"], whys)]
@@ -1977,7 +1995,7 @@ class Gateway:
                 if staged:
                     progress["bounds"] = [rec["plan"][k] for k in ("from", "to")]
             elif choice.step == "why":
-                explanation = self._asking(question, t_event, _history(look["done"], True, self.history_limit), conversation, turn, abort)
+                explanation = self._asking(question, t_event, _history(look["done"], True, self.history_limit), rec, abort, authorized)
                 clock.mark("why")
             elif choice.step == "actions":
                 args = dict(completed=completed) if completed else {}
@@ -2016,7 +2034,7 @@ class Gateway:
         look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
         result, explanation = yield from self._route(question, t_event, rec, clock, since, message, note, look, abort)
         sends = sends and "stay" not in rec
-        opening = self._reasons(question, t_event, rec, explanation)
+        opening = self._reasons(t_event, rec, explanation)
         receipt, selection, noted_in = result.receipt, result.selection, result.sources
 
         def selected(entries):

@@ -194,14 +194,14 @@ def test_the_way_to_change_it_is_the_default_that_was_used_not_the_hour_it_rings
         r = decisions.of_reminder({**p, "how": how}, message_id="m", said_ms=ledger.ms(now))[1]["payload"]
         assert (r["basis"], r["why"], decisions.change(r)) == ("self", ds["开组会"]["why"], ds["开组会"]["change"])
     with env.pool.connection() as conn:
-        old, real, named = why._line(conn, why.Matter("gateway.turn", f"{conv}/1"), "", now), decisions.explain, {}
+        old, real, named = why._line(conn, why.Matter("gateway.turn", f"{conv}/1"), now), decisions.explain, {}
 
         def renamed(*a, **k) -> list[dict]:
             out = real(*a, **k)
             named.update({f"第 {i} 节：": f"{x['title']}：" for i, x in enumerate(out)})
             return [{**x, "title": f"第 {i} 节"} for i, x in enumerate(out)]
         monkeypatch.setattr(decisions, "explain", renamed)
-        new = why._line(conn, why.Matter("gateway.turn", f"{conv}/1"), "", now)
+        new = why._line(conn, why.Matter("gateway.turn", f"{conv}/1"), now)
     assert "节：" in new.text and re.sub("第 \\d+ 节：", lambda m: named[m[0]], new.text) == old.text and new.refs == old.refs
     # 没记下补了什么：说没记下，不猜是哪一样
     d = {**ds["开组会"], "detail": {k: v for k, v in ds["开组会"]["detail"].items() if k != "filled"}, "by": decisions.CODE}
@@ -284,35 +284,46 @@ def test_why_it_was_not_done(lh, env):
 
 
 def test_what_he_may_be_asking_about(lh, env):
-    """给它挑的几件都是总账里真有的，这个对话最近几轮说到的在前（写着是刚说到的、前面说到的），再是和他的话像的，再是最近定的；一共不超过 SHOWN 件。问为什么的那几轮不在里面。
-    挑中的记着编号；说认准了又一件没写的，是没认出来，什么都不加、不动。"""
+    """沿用同会话引用，跨会话按实际展示的目录挑选。换一种提问不改变目录顺序。"""
     c, conv = lh.client(), uid()
     lh.app.cloud = None
-    rid = remind(lh, c, conv, "后天提醒我交报告", "交报告", "后天")
-    food = remind(lh, c, uid(), "明天上午 9 点提醒我买菜", "买菜", "明天上午 9 点")
+
+    def add(where, text, *titles):
+        when = (datetime.now() + timedelta(days=2)).replace(hour=9, minute=0, second=0, microsecond=0)
+        lh.local.plan = plan(*(create(title, at=when.isoformat()) for title in titles)).model_dump()
+        result = follow(c.send(where, uid(), text))
+        lh.local.plan = plan().model_dump()
+        assert result["end"]["type"] == "done"
+        return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", titles[0])
+
+    rid = add(conv, "后天提醒我交报告", "交报告")
+    food = add(uid(), "后天上午 9 点提醒我买菜", "买菜")
     say(lh, c, "记住，我对花生过敏", [fact("对花生过敏", "健康")])
     for text in ("交报告为什么定在九点", "为什么不是晚上", "那要怎样你才会改到晚上"):
         lines, rec = ask(lh, c, text, conv, "提醒「交报告」")
         assert [x.split("。")[0] for x in lines] == ["提醒「交报告」"] and ids(rec) == [rid]
-        assert "没说几点，我定了上午 9:00" in lines[0] and lines[0].endswith("定这条的时候这两样都没有用得上的，才由我自己定。" + why.APART)
+        assert "本机模型根据你的话选定时刻" in lines[0] and lines[0].endswith(why.APART)
     rows = given(lh.local.asked(WHICH)[-1])
-    assert rows[1].startswith("提醒「交报告」（还没到点，定在 ") and rows[1].endswith("，刚说到的") and "那要怎样" not in str(rows) and "为什么不是晚上" not in str(rows)
+    assert rows[1].startswith("提醒「交报告」（还没到点，定在 ") and rows[1].endswith("，刚说到的")
+    assert "那要怎样" not in str(rows) and "为什么不是晚上" not in str(rows)
     assert {"提醒「买菜」", "记着的关于他的事「对花生过敏」"} <= {re.match(r"[^」]*」", x)[0] for x in rows.values()}
-    ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
-    rows = given(lh.local.asked(WHICH)[-1])
-    assert rows[1].startswith("提醒「交报告」") and next(n for n, x in rows.items() if x.startswith("提醒「买菜」")) < next(n for n, x in rows.items() if "花生" in x)      # 像他说的那一件的，在不像的前面
-    with env.pool.connection() as conn:                                # 他以前问为什么的那几轮，再像也不拿来当一件
-        near = [m.line for m, _ in why.candidates(conn, "花生的事，还有那要怎样你才会改到晚上", uid(), 1)]
+    _, rec = ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
+    assert ids(rec) == [food]
+    assert given(lh.local.asked(WHICH)[-1])[1].startswith("提醒「交报告」")
+    with env.pool.connection() as conn:
+        near = [m.line for m, _ in why.candidates(conn, uid(), 1)]
     assert any("我对花生过敏" in x for x in near) and not any("为什么" in x or "那要怎样" in x for x in near)
-    for i in range(why.SHOWN):
-        remind(lh, c, uid(), f"后天提醒我办第{i}件事", f"办第{i}件事", "后天")
-    ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
-    assert len(given(lh.local.asked(WHICH)[-1])) == why.SHOWN
+
+    limit = lh.app.assistant.policy.why_candidates
+    titles = [f"办第{i}件事" for i in range(limit)]
+    add(uid(), "后天提醒我" + "、".join(titles), *titles)
+    _, rec = ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
+    assert ids(rec) == [food] and len(given(lh.local.asked(WHICH)[-1])) == limit
     for bad in ({"is": ONE, "n": []}, {"is": SEVERAL, "n": []}, {"is": NONE, "n": [1]}):
         lh.local.answers[WHICH] = bad
-        n = follow(c.send(conv := uid(), uid(), "你为什么提醒我买菜"))["end"]["turn"]["turn"]
-        rec = c.turn(conv, n)["record"]
-        assert (rec["why"], rec["why_of"]) == ([], {"is": NONE, "of": []}) and gateway.WHY_NOT in lh.local.asked(LOCAL_ANSWER)[-1], bad
+        result = follow(c.send(uid(), uid(), "你为什么提醒我买菜"))
+        assert result["end"]["type"] == "error" and "invalid_reference" in result["end"]["detail"]
+        assert not result["text"] and not lh.cloud.calls
     assert head(env, food)["status"] == head(env, rid)["status"] == "active"
 
 
