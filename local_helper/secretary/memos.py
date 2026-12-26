@@ -299,7 +299,8 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
     trace, observed = [], []
     segments = [{"id": i, "at": (start + timedelta(seconds=s["start"])).isoformat(), "text": s["text"]}
                 for i, s in enumerate(part)]
-    ready, sources = propose(app, assistant, segments, start.tzinfo, [], since, trace, observed, names=job["names"])
+    ready, sources = propose(app, assistant, segments, start.tzinfo, [], since, trace, observed, names=job["names"],
+                             source_check=lambda conn: source(conn, job))
     out = dict(inferred=trace, observed=observed, made=[], lines=[], model=assistant.name, prompt=f"infer-{assistant.policy.version}",
                usage=trace[-1]["usage"], seen=consent.pack(sources | {_memo(job)}), noted=consent.pack(set()))
 

@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING
 
 from .. import erase
 from ..contracts import HISTORY, Conflict, Followups, Result, Schedule
-from ..gateway import HISTORY_CHARS, Erased, error_text
+from ..gateway import HISTORY_CHARS, Erased, Stale, error_text
 from ..inference import BadAnswer, ModelUnavailable, schema
-from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, consent, decisions, inputs, ledger, memory,
+from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, authority, catalog, consent, decisions, inputs, ledger, memory,
                kernel, receipts, rules, tools, when)
 from .when import day_time
 
@@ -76,24 +76,72 @@ def active(conn) -> list[dict]:
     return sorted(rows, key=lambda r: r["due_ms"])
 
 
-def propose(app, assistant, segments, zone, history, since, trace, observed, *, names=None, message: inputs.Message | None = None):
+def propose(app, assistant, segments, zone, history, since, trace, observed, *, source_check, names=None, message: inputs.Message | None = None):
     """One local judgement across the signed turn or memo segments, including cancellations."""
     now = app.now()
+
+    def check(conn):
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        source_check(conn)
+        if erase.wiped(conn, since):
+            raise Stale("跟进依据有删除")
+
     with app.pool.connection() as conn:
+        check(conn)
         have, gone, habits = active(conn), cancelled(conn, now), memory.governing(conn)
         text = "\n".join(s["text"] for s in segments)
         listing = consent.offer(conn, have, since)
+        candidates = {r["ext_id"]: r["seq"] for r in listing}
+        policy = assistant.policy
+        if policy.context_mode == "catalog":
+            listing = []
+        initial = [dict(id=r["ext_id"], text=r["text"], due_ms=r["due_ms"]) for r in listing]
+        if policy.context_mode == "adaptive" and len(json.dumps(initial, ensure_ascii=False)) > policy.initial_chars:
+            listing, initial = [], []
         stopped = consent.offer(conn, gone, since)
         permitted = consent.offer(conn, habits, since)
         shown = consent.given(conn, [*listing, *stopped, *permitted], since)
     observed.extend([r["ext_id"] for r in listing + stopped] + [h["id"] for h in permitted])
     context = dict(segments=segments, history=history, zone=zone.key, now=now.astimezone(zone).isoformat(),
-                   active=[dict(id=r["ext_id"], text=r["text"], due_ms=r["due_ms"]) for r in listing],
+                   active=initial,
                    cancelled=[dict(id=r["ext_id"], text=r["text"], at=r["t_event"].isoformat()) for r in stopped], habits=[{"id": e["id"], "line": memory.told(e)} for e in permitted])
+    if policy.context_mode != "full":
+        context["catalog"] = dict(reminders=len(candidates))
     if names is not None:
         context["names"] = names
     ready = []
     offered = memory.offered(permitted)
+    snapshot = catalog.Snapshot(since, {}, shown, context, set(observed))
+
+    def eligible(conn):
+        check(conn)
+        rows = [r for r in active(conn) if candidates.get(r["ext_id"]) == r["seq"]]
+        return {r["ext_id"] for r in consent.offer(conn, rows, since)}
+
+    def query(request):
+        # This background task may read only the shareable pending versions it started with.
+        with app.pool.connection() as conn:
+            ids = eligible(conn)
+            if request.ids is not None:
+                ids.intersection_update(request.ids)
+            scope = request.model_copy(update={"ids": sorted(ids)})
+            page, deliver = catalog.page(conn, None, snapshot, scope)
+        page["items"] = [{k: x[k] for k in ("id", "version", "text", "due_ms", "created_ms", "modified_ms")}
+                         for x in page["items"]]
+        if "missing" in page:
+            if request.ids is None:
+                del page["missing"]
+            else:
+                page["missing"] = sorted(set(request.ids) - {x["id"] for x in page["items"]})
+
+        def observe():
+            with app.pool.connection() as conn:
+                allowed = eligible(conn)
+                if any(x["id"] not in allowed for x in page["items"]):
+                    raise Conflict("stale", retryable=False)
+                observed.extend(x["id"] for x in page["items"] if x["id"] not in snapshot.observed)
+                deliver()
+        return page, observe
 
     def validate(plan):
         forbidden = kernel.blocked(habits)
@@ -122,7 +170,9 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
         ready.extend(batch)
         return Result("validated", {"count": len(batch)})
 
-    outcome = assistant.run("infer", context, Followups, validate, trace)
+    outcome = assistant.run("infer", context, Followups, validate, trace, query=query)
+    if outcome.code == "revoked":
+        raise Conflict("revoked", retryable=False)
     if outcome.code != "validated":
         raise BadAnswer(outcome.code)
     return ready, shown
@@ -157,7 +207,15 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         for r in reversed(before):
             prior = inputs.stored(r["payload"])
             history.append(prior.view(r["ext_id"]) if prior.references else prior.user)
-        items, sources = propose(app, assistant, [current], zone, history, since, trace, observed, message=message)
+
+        def source_check(conn):
+            live = ledger.question(conn, conversation, turn)
+            if not live or live["seq"] != source["seq"]:
+                raise Erased(key)
+            authority.device(conn, live["device_id"])
+
+        items, sources = propose(app, assistant, [current], zone, history, since, trace, observed,
+                                 source_check=source_check, message=message)
         sources.update((conversation, r["turn"]) for r in before)
         for item, w, habit in items:
             rid, t = str(uuid.uuid4()), ledger.now_ms()

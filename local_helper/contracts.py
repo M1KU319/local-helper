@@ -176,6 +176,16 @@ class Followups(Contract):
     followups: list[Followup]
 
 
+class FollowupQuery(Query):
+    resource: Literal["reminders"]
+    status: Literal["active"] = "active"
+    versions: Literal[False] = False
+
+
+class FollowupChoice(Followups):
+    read: FollowupQuery | None = None
+
+
 class MemoItem(Contract):
     origin: Literal["asked", "heard"]
     segment: int

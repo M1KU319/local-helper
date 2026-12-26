@@ -10,7 +10,8 @@ from typing import Callable, Protocol
 
 from pydantic import ValidationError
 
-from .contracts import Agent, Choice, Conflict, Contract, MailQuery, Model, Outline, Plan, Policy, Query, Result, Task
+from .contracts import (Agent, Choice, Conflict, Contract, FollowupChoice, Followups, MailQuery, Model,
+                        Outline, Plan, Policy, Query, Result, Task)
 from .inference import BadAnswer, Profile, VisionModel, profile
 
 
@@ -71,7 +72,9 @@ class Assistant:
             query: Callable[[Query | MailQuery], tuple[dict, Callable[[], None]]] | None = None) -> Result:
         """Only a known, uncommitted conflict can trigger a new decision. Never resubmit a plan."""
         tools = self.policy.tools if name != "errand" else ["remember"]
-        decision_type = Choice if query and contract is Plan and self.policy.read_steps else contract
+        decision_type = contract
+        if query and self.policy.read_steps:
+            decision_type = {Plan: Choice, Followups: FollowupChoice}.get(contract, contract)
         form = tool_form(decision_type, tools)
         attempt = reads = 0
         refreshed = False
@@ -117,8 +120,12 @@ class Assistant:
                 event["model_ms"] = round((time.monotonic() - started) * 1000, 3)
                 if abort:
                     abort.check()
-                if isinstance(decision, Choice) and decision.read:
-                    if decision.actions or decision.question is not None or decision.supplement or decision.answer_ids is not None:
+                if isinstance(decision, (Choice, FollowupChoice)) and decision.read:
+                    if isinstance(decision, FollowupChoice):
+                        mixed = bool(decision.followups)
+                    else:
+                        mixed = bool(decision.actions) or decision.question is not None or decision.supplement or decision.answer_ids is not None
+                    if mixed:
                         raise Conflict("separate_read_and_write")
                     if reads >= self.policy.read_steps:
                         raise Conflict("read_limit", limit=reads, retryable=False)
