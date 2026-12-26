@@ -290,6 +290,10 @@ def test_what_he_may_be_asking_about(lh, env):
     ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
     rows = given(lh.local.asked(WHICH)[-1])
     assert rows[1].startswith("提醒「交报告」") and next(n for n, x in rows.items() if x.startswith("提醒「买菜」")) < next(n for n, x in rows.items() if "花生" in x)      # 像他说的那一件的，在不像的前面
+    with env.pool.connection() as conn:                                # 查到的几句话里有他以前问为什么的：那几轮也不拿来当一件
+        found = conn.execute("SELECT seq, kind FROM records WHERE kind = 'chat.message' AND payload ? 'turn'").fetchall()
+        lines = [m.line for m, _ in why.candidates(conn, ["花生"], found, uid(), 1)]
+    assert any("我对花生过敏" in x for x in lines) and not any("为什么" in x or "那要怎样" in x for x in lines)
     for i in range(why.SHOWN):
         remind(lh, c, uid(), f"后天提醒我办第{i}件事", f"办第{i}件事", "后天")
     ask(lh, c, "你为什么提醒我买菜", conv, "提醒「买菜」")
@@ -333,9 +337,8 @@ def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
     def why_nine() -> None:
         assert ids(ask(lh, c, "交报告那条为什么定在九点", conv, "提醒「交报告」")[1]) == [rid]
     why_nine()
-    n = len(lh.local.asked(CORRECT))
-    ask(lh, c, "为什么不是晚上", conv, "提醒「交报告」")                 # 接着问的：不看
-    assert len(lh.local.asked(CORRECT)) == n
+    ask(lh, c, "为什么不是晚上", conv, "提醒「交报告」")                 # 接着问的也看一次：问为什么不挡他叫改的话。没叫改，什么也不动
+    assert (last_fix(env)["because"], last_fix(env)["found"], last_fix(env)["local_note"]) == ("why", [], None) and head(env, rid) == was
     for plan, changes in ((False, [unsure]), (True, [unsure]), (False, [{"target": "r1", "action": "retime", "when": "十点"}, unsure])):
         why_nine()
         talk(lh, c, conv, "那天我十点才起", changes, plan=plan)

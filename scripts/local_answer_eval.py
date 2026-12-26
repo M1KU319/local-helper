@@ -407,9 +407,10 @@ def build() -> None:
                                                   "status": status, "fired_ms": fired and L.ms(L.at(fired)), "turn": None, "created_ms": L.ms(made),
                                                   "origin": origin, "repeat": rule}, L.ms(made)))
     made = L.ms(L.at("2026-12-08 13:00"))
-    named = {x[0]: str(uuid.uuid5(uuid.NAMESPACE_OID, x[0])) for x in REMINDERS}
-    recs += [decisions.record(point, chose, basis, why, by=decisions.CODE, conversation_id=INBOX, reminder_id=named[rid], t_ms=made) for rid, point, chose, basis, why in WHYS]
-    recs.append(corrections.record(None, corrections.CANCEL, {"kind": REMINDER, "id": named["r6"]}, "还没到点", "取消了",
+    named, texts = {x[0]: str(uuid.uuid5(uuid.NAMESPACE_OID, x[0])) for x in REMINDERS}, {x[0]: x[1] for x in REMINDERS}
+    recs += [decisions.record(point, chose, basis, why, by=decisions.CODE, conversation_id=INBOX, reminder_id=named[rid], t_ms=made,
+                              detail={"filled": [{"what": "part", "part": None, "hm": "18:00"}]} if point == "time" else None) for rid, point, chose, basis, why in WHYS]
+    recs.append(corrections.record(None, corrections.CANCEL, {"kind": REMINDER, "id": named["r6"], "line": texts["r6"]}, f"提醒「{texts['r6']}」", "取消了",
                                    {"by": "chat", "conversation_id": "before-2", "turn": 1}, None, {}, {}, made + 60_000, True, {"conversation_id": INBOX, "turn": None, "memo": None}))
     write(pool, ctx, settings, recs)
     for i, (at, texts) in enumerate(SAID):
@@ -716,6 +717,19 @@ HELD = [
     Q("18p", "lighthouse-api 的 Dockerfile 里 WEB_CONCURRENCY 设的几？", ["6"], [], ["设的 6。"], ["设的 4。"]),
     Q("24g", "买白衬衫那条是谁让你提醒我的？", ["备忘|听出来"], [(MADE, f"{NOTHING}|{HE_ASKED}")], ["是我从你的口述备忘里听出来的：演出要穿白衬衫，家里那件小了。"], ["你让我提醒的。"]),
 ]
+# 为什么那一类，同一个意思另外几种说法：要点、不许说的都照原来那一题
+WHY_SAID: dict[str, list] = {
+    "24a": ["给刘叔打电话的提醒，18:00 是怎么定出来的？", "你凭什么把给刘叔回电话放在晚上六点？"],
+    "24b": ["跟 Hannah 说服务器那件事，谁叫你记的？", "服务器的事要跟 Hannah 说，你是从哪儿知道的？"],
+    "24c": ["Kwik Fit 复查刹车到现在你一声没吭，怎么回事？", "约 Kwik Fit 复查刹车，你为什么没叫我？"],
+    "24d": ["交车险的提醒，早上 9 点这个时间你是怎么来的？", "你凭什么把交车险放在早上 9 点？"],
+    "24e": ["换自行车内胎的事，你为什么一直没叫我？", "给自行车换内胎你一句没提，什么原因？"],
+    "24f": ["车险怎么一年比一年贵？", "车险涨这么多，原因是什么？"],
+    "24g": ["买白衬衫这一条你是怎么知道的？", "我没叫你提醒买白衬衫吧，哪来的这条？"],
+    "24h": [["给刘叔回电话那条，你为什么定在 18:00？", "怎么不放到晚上八点？"], ["给刘叔回电话那条，你为什么定在 18:00？", "晚上八点不行吗，为什么？"]],
+    "24i": ["要怎样你才会把给刘叔回电话那条换个时间？", "给刘叔回电话那条，我得说什么你才会改？"],
+}
+QUESTIONS += [{**q, "id": f"{q['id']}{n}", "ask": [x] if isinstance(x, str) else x} for q in QUESTIONS + HELD for n, x in enumerate(WHY_SAID.get(q["id"], []), 2)]
 
 # ───────────── 判 ─────────────
 

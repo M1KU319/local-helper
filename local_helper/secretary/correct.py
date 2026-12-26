@@ -43,7 +43,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when, why
+from . import AUDIT_CORRECT, CORRECTION, REMINDER, SOURCE, again, consent, corrections, heartbeat, ledger, memory, phrase, plain, retime, rules, when
 from .plain import added, lent, mentions
 from .remember import own_words
 from .when import day_time
@@ -67,7 +67,7 @@ PROMPT = """你在帮一个人改你之前替他定的、建的、记下的东�
 - reword：这条提醒、跟进还要，但要办的事、要问的事换了、加了、减了，或者换个办法（「取快递那条改成寄快递」「里面再加上带身份证」「不用发邮件了，当面说吧」「搬家那个跟进改成问车订好了没有」）。只能用在提醒上。
 - undo：这条记下的事不对、不要记（「不是这个意思」「这个别记」）。只能用在记下的事上。
 每一件写：
-- target：改的是哪一条，写上面的编号；他明显要改，但看不出是哪一条，写 null。他没说是什么事的，只能是这个对话里的：「刚才那个」「刚才那条」是这个对话里的第一条；「这个」「那个」「它」，这个对话里只有一条的就是那条，有好几条的写 null；这个对话里一条都没有的写 null，不要去猜别的对话里建的。说了是什么事、可有两条都对得上的，也写 null。
+- target：改的是哪一条，写上面的编号；他明显要改，但看不出是哪一条，写 null。他没说是什么事的，只能是这个对话里的：「刚才那个」「刚才那条」是这个对话里的第一条；「这个」「那个」「它」，这个对话里只有一条的就是那条，有好几条的写 null；这个对话里一条都没有的写 null，不要去猜别的对话里建的。{last}说了是什么事、可有两条都对得上的，也写 null。
 - action：cancel、retime、reword、undo 之一。
 - what：reword 时写改完以后这条提醒的内容，写全，一句短话，照上面原来的写法，不写「他」「我」（「寄快递」「取快递，带身份证」；跟进还是一句问话，前面不带「问」：「车订好了没有」）；别的写 null。
 - when：retime 时说新时间的那几个字，从他的话里原样摘（「下午三点」「明天上午」「晚一刻钟」「每周六上午」）；别的写 null。
@@ -88,11 +88,11 @@ SCHEMA, SCHEMA_WHY = (schema(changes={"type": "array", "items": schema(
     what={"type": ["string", "null"]}, when={"type": ["string", "null"]}, once={"type": "boolean"}, which={"type": ["string", "null"]}, reason={"type": ["string", "null"]},
     after={"type": "string", "enum": [plain.NOTHING, *plain.AGAIN_CHANGE]})}) for more in ((), ("unclear",)))
 # 上一轮他问的是给它看的某几条为什么这样定、或者正为这个问着他的，提示词里多这一段，action 多一种；别的时候一个字也不多
-WHY_VERSION, UNCLEAR = "why-1", "unclear"
-AFTER_WHY = """上一轮{before}。他这次没说是哪一条的，说的就是 {it}。所以这次 action 多一种 unclear：不动，先问他一句。下面两种写它，不写成不算；target 写那一条的编号，reason 照原话摘是哪几个字：
-- 看不出他是不想问了，还是不要这一条了。
+WHY_VERSION, UNCLEAR = "why-3", "unclear"
+AFTER_WHY = """上一轮{before}。所以这次 action 多一种 unclear：不动，先问他一句。下面两种写它，不写成不算；target 写那一条的编号，reason 照原话摘是哪几个字：
+- {doubt}
 - 他没叫你改，可他说了自己的一件事，照那件事，这一条响的那个时候他看不到、腾不出手、还太早或者已经晚了，或者要办的事挪了日子、不办了。
-他叫你改、叫你不要这一条了的，照前面四种写。他说知道了、接着问，说的是别的日子、别的事、别人的事，或者那个时候他正好方便的，还是不算。
+他说得出不要的是提醒，或者说得出要改到什么时候、改早改晚多少的，就是叫你改，照前面四种写。他说知道了、接着问为什么，说的是别的日子、别的事、别人的事，或者那个时候他正好方便的，还是不算。
 """
 AS_IS = "本来就是这样"
 NOT_CHECKED = "- 本机没能检查他是不是在改之前定的东西（出错了），不要说已经改好了。"
@@ -325,8 +325,9 @@ def prompt(now: datetime, text: str, shown: dict[str, dict], asked: list[str] = 
     """asked：上一轮问为什么问的是哪几条（编号），waits：正为这个问着他（Near）。"""
     ks = "、".join(asked)
     after = AFTER_WHY.format(before=f"你问了他 {ks} 要不要动，他这次可能是在答" if waits else f"他问的是 {ks} 为什么这样定、怎么没做，或者怎样你才会换个做法，你答了",
-                             it=ks if len(asked) == 1 else "这几条里的，看不出是哪一条的 target 写 null") if asked else ""
-    return PROMPT.format(now=day_time(now), text=text, why=after, targets="\n".join(f"{k}：{t['show']}" for k, t in shown.items()))
+                             doubt="看不出他答的是哪一样：要改、不要它了，还是不用动。" if waits else "看不出他不要的是什么：是不想问了，还是不要这一条提醒了。") if asked else ""
+    last = f"上一轮说的是 {ks}：他这次没说是什么事的，" + (f"不管这个对话里有几条，都写 {ks}。" if len(asked) == 1 else "只能是这几条里的，看不出是哪一条写 null。") if asked else ""
+    return PROMPT.format(now=day_time(now), text=text, last=last, why=after, targets="\n".join(f"{k}：{t['show']}" for k, t in shown.items()))
 
 
 def check(ans: dict, asked: bool = False) -> list[dict]:
@@ -484,7 +485,7 @@ class Fix:
     def planned(self, plan: dict) -> None:
         """网关的钩子：定查什么判断他在改、话里有“不用了”这类字、话里提到了还能改的提醒，有一样就另起一个线程看。"""
         text = own_words(self.text)
-        self.because = (gate(plan["correct"], text, self._lines) or ("why" if plan["why"] != why.YES and self._asked() else None)) if text else None
+        self.because = (gate(plan["correct"], text, self._lines) or ("why" if self._asked() else None)) if text else None
         if self.because:
             self.thread = threading.Thread(target=self.run, name=f"correct {self.conv}/{self.turn}", daemon=True)
             self.thread.start()

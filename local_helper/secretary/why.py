@@ -80,12 +80,12 @@ def candidates(conn: Connection, words: list[str], found: list[dict], conversati
     for k in sorted(like, key=lambda k: (-like[k], -things[k].at)):
         out.setdefault(k, (things[k], ""))
     seqs = [x["seq"] for x in found if x["kind"] == MESSAGE]
-    for r in conn.execute("SELECT t_event, payload FROM records WHERE seq = ANY(%s) AND erased_by IS NULL AND payload ? 'turn'", (seqs,)):
-        out.setdefault((TURN, i := f"{r['payload']['conversation_id']}/{r['payload']['turn']}"), (Matter(TURN, i, r["payload"]["text"], ledger.ms(r["t_event"])), ""))
-    for d in decisions.listing(conn, limit=4 * SHOWN)["decisions"]:           # 一件常有几条决定
-        for k in _of(d):
-            if k in things:
-                out.setdefault(k, (things[k], ""))
+    more = [(TURN, f"{r['c']}/{r['n']}") for r in conn.execute(
+        "SELECT payload->>'conversation_id' AS c, payload->>'turn' AS n FROM records WHERE seq = ANY(%s) AND erased_by IS NULL AND payload ? 'turn' ORDER BY seq DESC", (seqs,))]
+    more += [k for d in decisions.listing(conn, limit=4 * SHOWN)["decisions"] for k in _of(d)]           # 一件常有几条决定
+    for k in more:
+        if k in things:
+            out.setdefault(k, (things[k], ""))
     out.pop((TURN, f"{conversation}/{turn}"), None)              # 他这会儿问的这一句
     return [(m, note) for m, note in out.values() if m.line][:SHOWN]
 
