@@ -594,10 +594,8 @@ def origin(conn: Connection, rows: list[dict], p: dict, since: int | None = None
 
 
 def answered(conn: Connection, rows: list[dict], p: dict) -> set[Source]:
-    """本机答的一轮（p）的回答出自哪里。本机答的时候什么都看得到：它和给它看过的前几轮（behind）说的话；本机答过的那几轮查到的资料
-    （提醒清单在里面）、本机备注，全算。在用的记住的事每一轮都全给，所以照字判：他问的、答的里提到了哪一条（mentioned），才算出自它，不然他写着
-    一句「健康的事别发云端」，每一轮的横幅都写不出内容了。没写备注的出处（note_from）、看过哪几轮（history）的，说不清；
-    看过的有一轮、有一条彻底删了：LOST。rows：这个对话的每一轮。"""
+    """来源包括每一条实际提供给回答模型的记忆。历史旧版的全量 read 也按暴露处理。
+    没有来源、记录被删除或前轮不齐，仍按不确定或丢失保护。"""
     chain = [*behind(rows, p), p]
     here = [q for q in chain if q.get("answered_by") == "local" or "local_answer" in q]          # 云端答的，后面只给看他问的
     read = {i: list((q.get("memory") or {}).get("read", {}).values()) for i, q in enumerate(here)}
@@ -608,9 +606,9 @@ def answered(conn: Connection, rows: list[dict], p: dict) -> set[Source]:
         out.add(UNCLEAR)
     if {n for q in here for k in ("shown", "history") for n in q.get(k) or []} - {q["turn"] for q in chain}:
         out.add(LOST)
-    for i, q in enumerate(here):
-        text = "\n".join(q.get(k) or "" for k in ("question", "answer", "local_answer"))
-        out |= {s for n in read[i] for s in ({LOST} if n not in lines else recalled([lines[n]], n) if mentioned(text, lines[n]["line"]) else ())}
+    for seqs in read.values():
+        for seq in seqs:
+            out.update(recalled([lines[seq]], seq) if seq in lines else {LOST})
     return out.union(*found_in(conn, [x for q in here for x in q.get("found") or []]).values(), *(unpack(q.get("note_from")) for q in here))
 
 

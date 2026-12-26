@@ -162,6 +162,7 @@ class MailQuery(Contract):
 class Choice(Plan):
     """A read or a final decision, never both in a single step."""
     read: Query | MailQuery | None = None
+    answer_ids: list[str] | None = Field(default=None, max_length=100)
 
 
 class Followup(Contract):

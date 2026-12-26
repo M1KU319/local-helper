@@ -58,7 +58,7 @@ from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
 from .. import runtime, sensitive
-from ..contracts import HISTORY, Conflict, Plan
+from ..contracts import HISTORY, Choice, Conflict, Plan
 from ..embedder import make_embedder
 from ..errors import where
 from ..projections import Ctx, run_all
@@ -906,13 +906,14 @@ class Entrance:
             key = failure.evidence["target"]
             return snap.context, {"target": key, "version": snap.versions.get(key)}
 
-        proposed = None
+        proposed, selection = None, set()
 
         def commit(plan: Plan):
-            nonlocal proposed
+            nonlocal proposed, selection
             proposed = plan
             if disabled := sorted({a.tool for a in plan.actions} - set(policy.tools)):
                 raise Conflict("tool_unavailable", tools=disabled)
+            selection = snap.selection(plan.answer_ids if isinstance(plan, Choice) else None, policy.context_mode)
             return kernel.execute(self, turn, snap, plan, trace, stamp)
 
         result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh,
@@ -921,11 +922,13 @@ class Entrance:
             result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, failure=result,
                                     rejected=proposed if result.code != "invalid_schema" else None)
             if result.code != "replayed":
-                return result.evidence, snap.sources if result.evidence.get("itemized") else set()
+                return result.evidence, snap.sources, set()
         sources = snap.sources
         if result.code == "replayed":
             sources = sources | consent.unpack(result.evidence.pop("seen", None))
-        return result.evidence, sources if result.evidence.get("lines") or result.evidence.get("question") else set()
+        if selection is not None:
+            selection.update(e["id"] for e in result.evidence.get("effects", ()))
+        return result.evidence, sources, selection
 
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
@@ -934,13 +937,13 @@ class Entrance:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
         def note() -> gateway.Noted:
-            outcome, sources = self.actions(run, gw.assistant)
+            outcome, sources, selection = self.actions(run, gw.assistant)
             question = outcome.get("question")
             receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", [])) or receipts.heading(outcome)
             lines = outcome.get("lines", ())
             return gateway.Noted("\n".join(lines) or None, sources, {"said": question} if question else None,
                                  receipt, len(lines) if outcome.get("itemized") else 0,
-                                 [x.get("id") for x in outcome.get("items", ())])
+                                 [x.get("id") for x in outcome.get("items", ())], selection)
 
         try:
             self.sync_memory()

@@ -872,11 +872,14 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
         if h["kind"] == errand.DOC:
             near[h["ext_id"]] += h["score"]
     full_text = {h["seq"]: f"{title}：{' '.join(body.split())}" for h, title, body in errand.docs(conn, [i for i, _ in near.most_common(ERRANDS)])}
-    full_text.update({ref["seq"]: line for _, line, ref, _ in corrections.reminders(conn, now)})
-    talks = _talks(conn, [h for g in [*best, *words, *alike, *more, *others, *kept] for h in g], weights, now, f, t)
+    hits = [h for g in [*best, *words, *alike, *more, *others, *kept] for h in g]
+    reminders = {h["seq"] for h in hits if h["kind"] == "chat.reminder"}
+    if reminders:
+        full_text.update({ref["seq"]: line for _, line, ref, _ in corrections.reminders(conn, now, seqs=reminders)})
+    talks = _talks(conn, hits, weights, now, f, t)
     planned = list(dated.items())
     dated |= {e["record_seq"]: e for e in conn.execute("SELECT record_seq, title, t_start, t_end, data FROM events WHERE type = 'calendar' AND record_seq = ANY(%s)",
-                                                       ([h["seq"] for g in [*best, *words, *alike, *more, *others, *kept] for h in g if h["kind"] == "calendar.event"],))}
+                                                       ([h["seq"] for h in hits if h["kind"] == "calendar.event"],))}
     add_hits(kept)
     waits = set(items)
     for seq, e in planned[:CALENDAR_MOST]:
@@ -1225,6 +1228,7 @@ class Noted(NamedTuple):
     receipt: str | None = None
     itemized: int = 0  # First N lines of the verified note, appended to either answer.
     targets: list[str | None] | None = None  # Display locally, never include in the model note.
+    selection: set[str] | None = None  # Host-verified current IDs for the answer.
 
 
 def alone(rec: dict) -> bool:
@@ -1920,16 +1924,20 @@ class Gateway:
             self.search(question, t_event, rec, clock, abort=abort, conversation=conversation, **look)
             opening = self._reasons(question, t_event, rec, asking.result())
         clock.mark("why")
-        if sends:           # 什么都不发的：不用挑资料、改写、列实体
+        noted, noted_in, asks, receipt, itemized, targets, selection = note() if note else Noted()
+
+        def selected(entries):
+            return entries if selection is None else [e for e in entries if e["id"] in selection]
+
+        if sends and not receipt:           # 什么都不发的：不用挑资料、改写、列实体
             if rec["why"]:
                 rec["stay"] = "why"
             else:
                 try:
-                    prep, seen = self._rewrite(question, t_event, rec, clock, done, facts, here, since, abort)
+                    prep, seen = self._rewrite(question, t_event, rec, clock, done, selected(facts), here, since, abort)
                 except Refused as e:
                     rec["refused"] = str(e)
-        # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完），和回答的末尾程序要问他什么（ask）；他这句话停了哪几类授权
-        noted, noted_in, asks, receipt, itemized, targets = note() if note else Noted()
+        # 显示本轮的已核验结果、追问和已暂停的授权。
         if targets:
             rec["receipt_targets"] = targets
             if not receipt:
@@ -1947,12 +1955,14 @@ class Gateway:
         clock.mark("note")
         _check(abort)
         # 记住的事按这一刻的（这一轮刚记下的也在）：挑出的关于你、全部习惯，values 没填的不发
-        # 只在本机答的：在用的全给（values 没填的也给），提醒清单也给
+        # 本地回答只展开已交付的工作页、指定编号和已核验的操作结果。脱敏仍检查完整词典。
         with self.pool.connection() as conn:
             facts, habits = memory.for_turn(conn)
             known = [*memory.facts(conn), *memory.habits(conn)]
-            mine, his = ([e for e in known if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
-            due = corrections.reminders(conn, t_event)
+            facts, habits = selected(facts), selected(habits)
+            local_entries = selected(known)
+            mine, his = ([e for e in local_entries if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
+            due = [] if receipt or selection == set() else corrections.reminders(conn, t_event, ids=selection)
             # Until a newly learned line has a valid value map, even the
             # current user message can contain its unredacted private values.
             if any(e.get("values") is None and e["origin"].get("conversation_id") == conversation

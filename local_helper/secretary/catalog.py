@@ -16,6 +16,20 @@ class Snapshot:
     context: dict
     observed: set[str]
     cursors: dict[str, tuple[dict, int, int]] = field(default_factory=dict)
+    # The latest delivered working page for each resource. Earlier reads still
+    # protect provenance and can be selected explicitly by their observed IDs.
+    pages: dict[str, set[str]] = field(default_factory=dict)
+
+    def selection(self, requested, mode):
+        if requested is not None:
+            unknown = set(requested) - self.versions.keys()
+            if unknown:
+                raise Conflict("not_found", missing=sorted(unknown))
+            return set(requested)
+        if mode == "full" and not self.pages:
+            return None
+        return set().union(*(self.pages[k] if k in self.pages else {x["id"] for x in self.context[k]}
+                             for k in ("memory", "reminders")))
 
     def check(self, run):
         if self.context["source"] != run.message_id:
@@ -172,6 +186,7 @@ def page(conn, run, snapshot: Snapshot, req: Query):
         snapshot.sources.update(seen)
         snapshot.observed.update(x["id"] for x in items)
         if req.resource != "history" and not req.versions:
+            snapshot.pages[req.resource] = {x["id"] for x in items if x["current"]}
             snapshot.versions.update((x["id"], x["version"]) for x in items if x["current"])
 
     return body, observe

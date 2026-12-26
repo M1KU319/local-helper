@@ -119,16 +119,24 @@ def shown(p: dict, now: datetime) -> str:
     return f"{p['text']}：" + (rang if p["status"] == "active" else f"{ended}，{rang or f'本来定在 {due}'}")
 
 
-def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict, str]]:
+def reminders(conn: Connection, now: datetime, *, ids=None, seqs=None) -> list[tuple[str, str, dict, str]]:
     """他的提醒清单，给本地模型看：[(编号, 一行, 是哪条记录 {kind, seq, t}, 写给他看的一行（shown）)]。还没说的全部，再加最近响过、办完、取消的，每样按到点的先后。
     状态写在最前面，时间带星期。为什么这样不在这里写：他问了才拿（why.py）。"""
-    rows = conn.execute("SELECT c.reminder_id AS id, r.seq, r.kind, r.t_event, r.payload, r.t_captured FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
-                        " WHERE r.erased_by IS NULL ORDER BY c.due_ms").fetchall()
+    sql = ("SELECT c.reminder_id AS id, r.seq, r.kind, r.t_event, r.payload, r.t_captured "
+           "FROM chat_reminders c JOIN records r ON r.seq = c.record_seq WHERE r.erased_by IS NULL")
+    params = []
+    for field, values in (("c.reminder_id", ids), ("r.seq", seqs)):
+        if values is not None:
+            if not values:
+                return []
+            sql += f" AND {field} = ANY(%s)"
+            params.append(list(values))
+    rows = conn.execute(sql + " ORDER BY c.due_ms, c.reminder_id", params).fetchall()
     groups: dict[str, list[tuple[str, str, dict, str]]] = {x: [] for x in STATES}
     for r in rows:
         p = r["payload"]
         now_, said = state(p, now)
-        if now_ not in (WAITING, UNSAID) and r["t_captured"] < now - ENDED:
+        if ids is None and now_ not in (WAITING, UNSAID) and r["t_captured"] < now - ENDED:
             continue
         groups[now_].append((r["id"], f"{now_}：{p['text']}（{said}；{WHOSE[p['origin']]}）", ref(r), shown(p, now)))
     return [x for g in groups.values() for x in g]
