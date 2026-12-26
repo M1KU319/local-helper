@@ -245,27 +245,44 @@ def several(text: str, ch: dict, listed: list[dict], shown: dict[str, dict], fou
         or ids == {shown[c["target"]]["p"]["reminder_id"] for c in found if c["action"] == ch["action"] and c["target"] in shown and shown[c["target"]]["kind"] == REMINDER}
 
 
-def reckon(text: str, ch: dict, names: list[str], by: Near, base: date) -> tuple[list[dict], bool]:
-    """他没说是哪一条的，照记录（by）他指的只能是哪几条；准不准：准的照着动，不准的列出来问他。names：给它看过的几条的内容。
+def spoken_of(text: str, ch: dict, shown: dict[str, dict], found: list[dict]) -> list[dict]:
+    """给它看过的提醒里，他说到了内容、不是模型指的、这一句又没另外改的那几条。原因那几小句（里面没有动手的字）、改成的新内容里说到的不算：「那条取消吧，我要去看牙」「改成看牙」。"""
+    said = " ".join(c for c in (text[slice(*k)] for k in plain.clauses_at(text)) if not (ch["reason"] and phrase.norm(c) in phrase.norm(ch["reason"]) and not plain.ACT[ch["action"]].search(phrase.norm(c))))
+    if ch["action"] == "reword" and ch["what"]:
+        said = said.replace(ch["what"], " ")
+    also = {c["target"] for c in found} if ch["target"] else set()
+    return [x["p"] for k, x in shown.items() if x["kind"] == REMINDER and k not in also and mentions(said, x["p"]["text"])]
+
+
+def reckon(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: Near, base: date) -> tuple[list[dict], bool]:
+    """模型指的这一条他没说到（或者模型没指），照记录（by）他指的只能是哪几条；准不准：准的照着动，不准的列出来问他。
+    他说到了另外几条（spoken_of）：说的是一条的，就是说到的那一条，刚说到的里正好有它才准（「看牙取消」，模型指的是刚说到的交水费：问他是不是看牙）；
+    说的是几条的，模型没指它，它就是要留着的（「看牙留着，剩下的都取消」「那两条取消，看牙不动」）：不在里面，也不问；模型一条都没指的，问说到的那几条。
     说的是一条：上一轮的凭据里只有一条，才准。
     说了是几条的：从上一轮往回，凑到正好这么多（「那两条」：先后两句话建的）。
     说「都」的：上一轮有两条以上（问过他的，一条也算），前面几轮又没有别的。
     说「剩下的」：往回最近有两条以上的那一轮，去掉那一轮和那以后改过的、这一句里说到的；一条都没去掉的，没有什么是剩下的，不准；那以后又说到别的，也不准。
     不准的：说一条的，上一轮有凭据就列那几条；别的，有凭据的都列。一条凭据都没有的、说的是几条凭据只有一条的，是空的：还在等的都列出来问他（_which）。"""
-    counts, every, left = spoke(text, ch, names, base)
-    many = counts - {1}
-    live = lambda ps, no=(): [p for p in {p["reminder_id"]: p for p in ps}.values() if p["status"] == "active" and p["reminder_id"] not in no]          # noqa: E731
+    counts, every, left = spoke(text, ch, [*(x["p"]["text"] for x in shown.values() if x["kind"] == REMINDER), ch["what"] or ""], base)
+    many, named = counts - {1}, spoken_of(text, ch, shown, found)
+    if named and not (many or every or left):
+        just = [p for p in by.just if p["reminder_id"] in {x["reminder_id"] for x in named}]
+        return (just, True) if len(just) == 1 else (named, False)
+    if named and not left and not ch["target"]:
+        return named, False
+    stay = {p["reminder_id"] for p in named}
+    live = lambda ps, no=(): [p for p in {p["reminder_id"]: p for p in ps}.values() if p["status"] == "active" and p["reminder_id"] not in stay and p["reminder_id"] not in no]          # noqa: E731
     seen = live(p for ps in by.run for p in ps)
     if left:
         k = next((i for i, ps in enumerate(by.run) if size(ps) > 1 or i == 0 and by.asked), len(by.run))
-        gone = {i for x in by.done[:k + 1] for i in x} | {p["reminder_id"] for p in seen if mentions(text, p["text"])}
+        gone = {i for x in by.done[:k + 1] for i in x} | {p["reminder_id"] for p in seen if mentions(text, p["text"])} | stay
         pool = live(by.run[k], gone) if by.run[k:] else []
         sure = bool(pool) and any(p["reminder_id"] in gone or p["status"] != "active" for p in by.run[k]) and (not many or bool({len(pool), size(pool)} & many)) and not [p for ps in by.run[:k] for p in live(ps, gone) if p not in pool]
     elif many:
         pool = next((x for i in range(len(by.run)) if {len(x := live(p for ps in by.run[:i + 1] for p in ps)), size(x)} & many), [])
         sure = bool(pool)
     else:
-        pool = by.just
+        pool = live(by.just)
         sure = (size(pool) > 1 or by.asked and bool(pool)) and len(seen) == len(pool) if every else size(pool) == 1
     if sure or pool and not (many or every or left):
         return pool, sure
@@ -274,16 +291,12 @@ def reckon(text: str, ch: dict, names: list[str], by: Near, base: date) -> tuple
 
 
 def on_record(text: str, found: list[dict], shown: dict[str, dict], by: Near, now: datetime) -> list[dict]:
-    """模型认出他要改、没指出是哪一条的（target 空着）：他一条都没说到，照记录又准是哪几条的（reckon），就是那几条，照样往下查；问过他「是不是这一条」，
-    他说「对，取消吧」的就是这样。他说到了、像的有几条的：刚说到的（by.just）里只有一条，就是它。不然原样，后面问他。"""
+    """模型认出他要改、没指出是哪一条的（target 空着）：照记录准是哪几条的（reckon），就是那几条，照样往下查；问过他「是不是这一条」，
+    他说「对，取消吧」的就是这样。不然原样，后面问他。"""
     rems, out = {k: x for k, x in shown.items() if x["kind"] == REMINDER}, []
-    said = [p["reminder_id"] for p in by.just if mentions(text, p["text"])]
     for c in found:
-        pool, sure = reckon(text, c, [*(x["p"]["text"] for x in rems.values()), c["what"] or ""], by, now.date())
-        if any(mentions(text, x["p"]["text"]) for x in rems.values()):
-            ids = said if len(said) == 1 else []
-        else:
-            ids = [p["reminder_id"] for p in pool] if sure else []
+        pool, sure = reckon(text, c, shown, found, by, now.date())
+        ids, said = [p["reminder_id"] for p in pool] if sure else [], sure and all(mentions(text, p["text"]) for p in pool)
         own = [{**c, "target": k} for k, x in rems.items() if x["p"]["reminder_id"] in ids] if not c["target"] and c["action"] != "undo" else []
         whole = [*(x for x in found if x is not c), *own]
         out += own if own and len(own) == len(ids) and (said or all(unnamed(text, x, shown, whole, now) for x in own)) else [c]
@@ -306,10 +319,9 @@ def pointed(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: 
     一样、他说了是哪一条：None；不一样、不准：像的那几条，问他（可能一条都没有）。"""
     if not unnamed(text, ch, shown, found, now):
         return None
-    t = shown[ch["target"]]
     same = {c["target"] for c in found if c["action"] == ch["action"] and c["target"] in shown and shown[c["target"]]["kind"] == REMINDER}
     loose = {k for k in same if not plain.named(text, shown[k]["p"]["text"], ch["action"], now.date())}
-    pool, sure = reckon(text, ch, [t["p"]["text"], *beside(t, shown), ch["what"] or ""], by, now.date())
+    pool, sure = reckon(text, ch, shown, found, by, now.date())
     return None if sure and {p["reminder_id"] for p in pool} in [{shown[k]["p"]["reminder_id"] for k in ks} for ks in (same, loose)] else pool
 
 
@@ -1172,8 +1184,7 @@ class Fix:
             elif ruled and (not rest or t is not None and mentions(text, t["p"]["text"]) and not mentions(rest, t["p"]["text"])):
                 continue                             # 只在定以后怎么办的那几句里说到它：归记忆，这条提醒不动
             elif ch["target"] is None:
-                rems = [x["p"] for x in shown.values() if x["kind"] == REMINDER]
-                self._which(rec, ch, [p for p in rems if mentions(text, p["text"])] or reckon(text, ch, [*(p["text"] for p in rems), ch["what"] or ""], by, now.date())[0], shown, now, found)
+                self._which(rec, ch, reckon(text, ch, shown, found, by, now.date())[0], shown, now, found)
             elif t is None or ch["action"] == "undo":
                 continue                             # 没给它看过的编号、改法对不上：不动
             elif (like := pointed(text, ch, shown, found, by, now)) is not None:
