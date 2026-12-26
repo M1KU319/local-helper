@@ -5,7 +5,7 @@ import re
 from dateutil.rrule import WEEKLY, rrule
 
 from ..contracts import Conflict, Schedule, Search
-from . import when
+from . import retime, when
 
 
 def instant(value: str, zone) -> datetime:
@@ -43,6 +43,8 @@ def schedule(spec: Schedule, now: datetime) -> when.When:
         raise Conflict("invalid_precision", at=spec.at)
     repeat = None
     if spec.repeat is None:
+        if spec.first_at is not None:
+            raise Conflict("first_without_recurrence", first_at=spec.first_at)
         if spec.until is not None:
             raise Conflict("until_without_recurrence")
     else:
@@ -64,4 +66,19 @@ def schedule(spec: Schedule, now: datetime) -> when.When:
             repeat = when.cli_repeat(spec.repeat, due, until)
         else:
             raise Conflict("invalid_repeat", repeat=spec.repeat)
+        if spec.first_at is not None:
+            first = instant(spec.first_at, zone).astimezone(zone)
+            if first.timestamp() <= now.timestamp():
+                raise Conflict("past", at=spec.first_at, now=now.isoformat())
+            if "T" not in spec.first_at or first.microsecond or first.fold:
+                raise Conflict("invalid_first", first_at=spec.first_at)
+            if until and first.timestamp() > until.timestamp():
+                raise Conflict("invalid_until", first_at=spec.first_at, until=spec.until)
+            if first != due:
+                following = when.next_time(repeat, spec.zone, due)
+                if following and first.timestamp() >= following.timestamp():
+                    raise Conflict("occurrence_exists" if first.timestamp() == following.timestamp() else "invalid_first",
+                                   first_at=spec.first_at, next_at=following.isoformat())
+                repeat = retime.replace_first(repeat, due, first)
+                due = first
     return when.When(due, {"planner": True}, repeat)

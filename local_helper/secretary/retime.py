@@ -4,17 +4,13 @@ from __future__ import annotations
 from datetime import datetime
 from dateutil.rrule import rrule, rruleset, rrulestr
 
+from ..contracts import Conflict
 from . import ledger, when
 
 SAME = "本来就是这个时候"
 
 def _local(ms: int, now: datetime) -> datetime:
     return datetime.fromtimestamp(ms / 1000, now.tzinfo).replace(tzinfo=None, microsecond=0)
-
-
-def _ms(t: datetime, now: datetime) -> int:
-    """当地的钟 → 毫秒，要比现在晚（拨回一小时的那天有两个的，取还没到的）。"""
-    return ledger.ms(when.put(t, now) or t.replace(tzinfo=now.tzinfo))
 
 
 def _read(rule: str) -> tuple[rrule, set[datetime], set[datetime]]:
@@ -29,6 +25,17 @@ def _read(rule: str) -> tuple[rrule, set[datetime], set[datetime]]:
 def _write(r: rrule, ex: set[datetime], rd: set[datetime], base: datetime) -> str:
     return "\n".join([str(r), *(f"{k}:" + ",".join(f"{t:%Y%m%dT%H%M%S}" for t in sorted(v) if t > base)
                                 for k, v in (("EXDATE", ex), ("RDATE", rd)) if any(t > base for t in v))])
+
+
+def replace_first(repeat: dict, due: datetime, first: datetime) -> dict:
+    """Keep DTSTART anchored to the series. Use the persisted local-clock exception format."""
+    rule, ex, rd = _read(repeat["rule"])
+    if when.repeats_fold(rule) and any(t.utcoffset() != t.replace(fold=1).utcoffset() for t in (due, first)):
+        # EXDATE and RDATE have no fold bit. Replacing either of two identical wall times would affect both.
+        raise Conflict("invalid_first", first_at=first.isoformat(), at=due.isoformat(), reason="repeated_clock")
+    ex.add(due.replace(tzinfo=None))
+    rd.add(first.replace(tzinfo=None))
+    return {**repeat, "rule": _write(rule, ex, rd, datetime.min)}
 
 
 def _all(r: rrule, ex: set[datetime], rd: set[datetime]) -> rruleset:
@@ -66,11 +73,13 @@ class Series:
     def saved(self, text: str | None = None) -> dict:
         """改完以后存进提醒的几项。下一次：到点了还没发的那次还在就还是它，不然是现在以后的第一次；一次都没有了：整条取消。"""
         s = _all(self.r, self.ex, self.rd)
-        due = self.cur if self.open and self.cur <= self.base and s.between(self.cur, self.cur, inc=True) else s.after(self.base)
+        if self.open and self.cur <= self.base and s.between(self.cur, self.cur, inc=True):
+            return {"due_ms": self.p["due_ms"], "repeat": self.repeat(text)}
+        due = when.occurrence(s, self.now)
         if due is None:
             return {"status": "cancelled"}
-        same = due == _local(self.p["due_ms"], self.now)
-        return {"due_ms": self.p["due_ms"] if same else _ms(due, self.now), "repeat": self.repeat(text)}
+        same = due.replace(tzinfo=None) == self.cur
+        return {"due_ms": self.p["due_ms"] if same else ledger.ms(due), "repeat": self.repeat(text)}
 
     def repeat(self, text: str | None = None) -> dict:
         return {**self.p["repeat"], "text": text or self.p["repeat"]["text"], "rule": _write(self.r, self.ex, self.rd, self.base)}
@@ -135,4 +144,7 @@ def back(p: dict, applied: dict, restore: dict, now: datetime) -> dict | None:
     if p["due_ms"] == applied["due_ms"] and restore["due_ms"] > ledger.ms(now):
         return restore
     nxt = when.next_time(restore["repeat"], p["tz"], now)
-    return {"repeat": restore["repeat"], **({"due_ms": ledger.ms(nxt)} if nxt else {})}
+    if not nxt:
+        # The original series has expired. An abandoned rule's next due must never survive undo.
+        return {**restore, "status": "done", "done_by": "repeat_end"}
+    return {"repeat": restore["repeat"], "due_ms": ledger.ms(nxt)}

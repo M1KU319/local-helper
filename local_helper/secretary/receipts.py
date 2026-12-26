@@ -24,6 +24,8 @@ REASONS = {
     "tool_unavailable": "这次需要的工具没有全部启用。",
     "invalid_series": "系列改期需要重复提醒和新的重复规则。",
     "occurrence_exists": "目标时间已有这条提醒的另一次安排。",
+    "invalid_first": "首次例外需为可明确表示的整秒时间，且在下一次常规响铃之前。",
+    "first_without_recurrence": "首次例外需要重复规则。",
     "invalid_until": "截止时间与计划的响铃时间不一致。",
     "nonexistent_time": "指定时区不存在这个当地时间。",
     "ambiguous_time": "当地时间有两种可能，请补充时区偏移。",
@@ -62,7 +64,8 @@ def operation(action):
     spec = action.schedule
     try:
         nominal = datetime.fromisoformat(spec.at)
-        return f"{label}到 {nominal:%Y-%m-%d %H:%M}"
+        first = datetime.fromisoformat(spec.first_at) if spec.first_at else None
+        return f"{label}到 {nominal:%Y-%m-%d %H:%M}" + (f"，首次 {first:%Y-%m-%d %H:%M}" if first else "")
     except ValueError:
         return label
 

@@ -28,6 +28,7 @@ class Schedule(Contract):
     zone: str
     repeat: str | None
     until: str | None
+    first_at: str | None = None
 
 
 class Create(Contract):

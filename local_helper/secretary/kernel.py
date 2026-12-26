@@ -471,7 +471,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     rid = str(uuid.uuid4())
                     p = dict(reminder_id=rid, conversation_id=run.conversation, turn=run.turn, text=a.text,
                              due_ms=due, tz=a.schedule.zone, status="active", fired_ms=None, created_ms=t, origin="asked",
-                             when=a.schedule.at, how=w.how, repeat=w.repeat, seen=consent.pack(seen), **stamp)
+                             when=a.schedule.first_at or a.schedule.at, how=w.how, repeat=w.repeat, seen=consent.pack(seen), **stamp)
                     records += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
                         p, message_id=run.message_id, said_ms=run.t_ms)]
                     added.append(dict(reminder_id=rid, what=a.text, due=w.due.isoformat(),

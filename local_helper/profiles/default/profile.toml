@@ -28,8 +28,8 @@ recovery = "依据错误证据修正整批计划，保持用户原本的目标�
 output = "schema"
 tools = ["remind", "move", "rename", "skip", "cancel", "remember", "forget"]
 [descriptions]
-remind = "新建，at 是首个实际响铃时刻。"
-move = "移动指定版本。once 只挪下一次，every 指定整套新规则。"
+remind = "新建。at 是首个计划时刻，重复规则的首次例外可用 first_at。"
+move = "移动指定版本。once 只挪下一次，every 指定整套新规则。at 指定规则的首个时间，只有首次例外时用 first_at 替换该次。"
 rename = "只改内容。"
 skip = "跳过下一次。"
 cancel = "取消该提醒。"

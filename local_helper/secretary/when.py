@@ -44,16 +44,6 @@ class When:
     repeat: dict | None = None               # 重复的：{"text": 显示用的一句, "rule": RRULE, "until_ms": 截止或 null}
 
 
-def put(t: datetime, now: datetime) -> datetime | None:
-    """当地的钟（不带时区）→ 真正的时刻，要晚于 now（比的是实际的先后）；没有比 now 晚的：None。拨回一小时的那天，1 点半有两个：
-    取还没到的那个；拨快一小时的那天没有 1 点半：是 2 点半。"""
-    for fold in (0, 1):
-        at = t.replace(tzinfo=now.tzinfo, fold=fold).timestamp()
-        if at > int(now.timestamp()):
-            return datetime.fromtimestamp(at, now.tzinfo)
-    return None
-
-
 def span(hours: int) -> str:
     """24 → 1 天，2 → 2 小时。"""
     return f"{hours // 24} 天" if hours % 24 == 0 else f"{hours} 小时"
@@ -101,30 +91,32 @@ def month_rule(n: int, start: datetime, dom: int, until: datetime | None = None)
     return rrule(MONTHLY, interval=n, dtstart=start, until=until, **kw)
 
 
-def _next(r: rrule | rruleset, after: datetime, now: datetime) -> tuple[datetime, datetime] | None:
-    """规则上晚于 after 的第一次：（真正的时刻，当地的钟）。一律比实际的先后：拨回一小时的那天，当地的钟会倒着走。按小时、分钟重复的
-    （一小时以内一次），那天多出来的一小时里也照常响；每天、每周的，一天只响一次。"""
+def repeats_fold(one: rrule) -> bool:
+    """按小时或更密的系列，回拨的一小时内相同钟点会出现两次。"""
+    return one._freq in (HOURLY, MINUTELY, SECONDLY) and {HOURLY: 3600, MINUTELY: 60, SECONDLY: 1}[one._freq] * one._interval <= 3600
+
+
+def occurrence(r: rrule | rruleset, after: datetime) -> datetime | None:
+    """在提醒所在时区计算下一次。按真实时刻排序，兼顾拨快或拨回的钟。"""
     one = r if isinstance(r, rrule) else r._rrule[0]
-    often = one._freq in (HOURLY, MINUTELY, SECONDLY) and {HOURLY: 3600, MINUTELY: 60, SECONDLY: 1}[one._freq] * one._interval <= 3600
+    extra = r._rdate if isinstance(r, rruleset) else ()
+    until = one._until and one._until.replace(tzinfo=after.tzinfo).timestamp()
+    often = repeats_fold(one)
     late = []
-    for t in r.xafter(after.astimezone(now.tzinfo).replace(tzinfo=None) - timedelta(hours=2), inc=True):
+    for t in r.xafter(after.replace(tzinfo=None) - timedelta(hours=2), inc=True):
         for fold in ((0, 1) if often else (0,)):
-            at = t.replace(tzinfo=now.tzinfo, fold=fold).timestamp()
-            if at > after.timestamp():
+            at = t.replace(tzinfo=after.tzinfo, fold=fold).timestamp()
+            # 春季缺失钟点顺延后仍须遵守截止。手动延后的 RDATE 有自己的明确时刻。
+            if at > after.timestamp() and (until is None or at <= until or t in extra):
                 late.append((at, t))
-        # 多出来的一小时里，后写的那一次可能先到：把两小时以内的看完，取最早的
         if late and t > late[0][1] + timedelta(hours=1):
             break
-    if not late:
-        return None
-    at, t = min(late)
-    return datetime.fromtimestamp(at, now.tzinfo), t
+    return datetime.fromtimestamp(min(late)[0], after.tzinfo) if late else None
 
 
 def next_time(repeat: dict, tz: str, after: datetime) -> datetime | None:
     """重复的提醒在 after（带时区）之后的下一次，一定比 after 晚；规则用完了（过了截止）None。"""
-    got = _next(rrulestr(repeat["rule"]), after, after.astimezone(zone(tz)))
-    return got and got[0]
+    return occurrence(rrulestr(repeat["rule"]), after.astimezone(zone(tz)))
 
 
 def cli_repeat(spec: str, first: datetime, until: datetime | None) -> dict:
