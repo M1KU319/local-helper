@@ -1,4 +1,4 @@
-"""谁是谁（docs/秘书后台.md「它记住什么」，secretary/people.py）：记着「妹妹叫佟芷兮」，「我妹」和佟芷兮就是一个人。人和事全是编的。"""
+"""人名和称呼按明确索引补充检索，只用合成材料。"""
 
 from __future__ import annotations
 
@@ -8,17 +8,12 @@ import pytest
 from test_secretary import FILL, SWAP, uid
 from test_secretary_learn import cloud_user, heads
 from test_secretary_memory import ask, fact, fill_from, lh, picks_all_facts, say, vals  # noqa: F401
-from test_secretary_remembered import active, person, turn
+from test_secretary_remembered import active, turn
 
-from local_helper.secretary import ledger, memory, remember
-from local_helper.secretary.people import Who, said
+from local_helper.secretary import ledger, memory
+from local_helper.secretary.people import aliases, said
 
 SIS = "佟芷兮"
-
-
-def known(*lines: tuple[str, ...], rows: list[list[str]] = ()) -> Who:
-    """记着的几句：（那一句，里面的名字，本机模型说他是谁）。"""
-    return Who([{"id": f"f{n}", "line": line, "values": vals((name, "人物", *who))} for n, (line, name, *who) in enumerate(lines, 1)], rows)
 
 
 @pytest.mark.parametrize("line,who,want", [
@@ -32,29 +27,35 @@ def test_who_a_line_says_someone_is(line, who, want):
 
 
 def test_one_person_under_every_name():
-    w = known(("妹妹叫佟芷兮", SIS, "妹妹"), ("老婆叫张薇", "张薇", "老婆"), rows=[["张薇", "薇薇", "Wei Zhang"], ["刘建国", "刘叔"]])
-    assert {w.of(x) for x in ("我妹", "妹妹", "我妹妹", SIS)} == {SIS} and {w.of(x) for x in ("太太", "老婆", "薇薇", "Wei Zhang")} == {"张薇"}
-    assert w.also(["妹妹"]) == [SIS] and w.also(["薇薇"]) == ["老婆", "张薇", "Wei Zhang"] and w.also(["朋友"]) == []
-    assert not w.same("我妈", "我妹") and not w.same("", "")
+    facts = [{"values": vals((SIS, "人物", "妹妹"), ("张薇", "人物", "老婆"))}]
+    rows = [["张薇", "薇薇", "Wei Zhang"], ["刘建国", "刘叔"]]
+    assert aliases(["妹妹"], facts, rows) == [SIS]
+    assert aliases([SIS], facts, rows) == ["妹妹"]
+    for word in ["老婆", "薇薇", "Wei Zhang"]:
+        assert set(aliases([word], facts, rows)) == {"老婆", "张薇", "薇薇", "Wei Zhang"} - {word}
+    assert aliases(["我妈", "我妹", "我妹妹", "朋友", "太太"], facts, rows) == []
+    assert aliases(["我妹"], facts, [*rows, [SIS, "我妹", "我妹妹"]]) == [SIS, "我妹妹", "妹妹"]
 
 
 def test_two_of_them_and_it_is_not_said_which():
-    """两个妹妹、大姐二姐：只说「我妹」「姐姐」，不知道是哪一个，不当成谁；还没到日子的、像的同一个人写了两样的，照实。"""
-    two = known(("妹妹叫佟芷兮", SIS, "妹妹"), ("妹妹叫佟芷若", "佟芷若", "妹妹"))
-    assert two.of("我妹") == "妹" and two.also(["妹妹"]) == []
-    sisters = known(("大姐叫佟芷兮", SIS, "大姐"), ("二姐叫佟芷若", "佟芷若", "二姐"))
-    assert (sisters.of("姐姐"), sisters.of("大姐"), sisters.of("二姐")) == ("姐", SIS, "佟芷若")
-    assert known(("妹妹叫芷兮", "芷兮", "妹妹"), ("佟芷兮是我妹妹", SIS, "妹妹")).of("我妹") == SIS
-    assert known(("老板是李明（2099 年 9 月 1 日起）", "李明", "老板")).of("老板") == "老板"
+    two = [{"values": vals((SIS, "人物", "妹妹"), ("佟芷若", "人物", "妹妹"))}]
+    assert aliases(["我妹"], two, []) == []
+    assert aliases(["妹妹"], two, []) == [SIS, "佟芷若"]
+    assert aliases([SIS], two, []) == ["妹妹"]  # 不能沿同一称谓再扩到另一个人
+    sisters = [{"values": vals((SIS, "人物", "大姐"), ("佟芷若", "人物", "二姐"))}]
+    assert aliases(["姐姐"], sisters, []) == []
+    assert aliases(["大姐"], sisters, []) == [SIS]
+    assert aliases(["二姐"], sisters, []) == ["佟芷若"]
+    assert aliases(["妹妹"], [*two, {"values": vals(("芷兮", "人物", "妹妹"))}], []) == [SIS, "佟芷若", "芷兮"]
 
 
-def test_the_same_thing_said_of_the_same_person():
-    w = known(("妹妹叫佟芷兮", SIS, "妹妹"))
-    for a, b, want in (("我妹对虾过敏", "佟芷兮对虾过敏", True), ("我妹也对虾过敏", "佟芷兮对虾过敏", True), ("我妹对虾过敏", "佟芷兮对花生过敏", False), ("对虾过敏", "佟芷兮对虾过敏", False), ("我妈对虾过敏", "佟芷兮对虾过敏", False)):
-        assert remember.same_said(person(a), person(b, SIS), w) is want, (a, b)
-    assert not remember.apart(person("我妹住在利兹"), person("佟芷兮住在布里斯托", SIS), w) and remember.apart(person("我妹住在利兹"), person("王芳住在布里斯托", "王芳"), w)
-    assert remember.renamed("佟芷兮住在布里斯托", "我妹住在利兹", w) == "我妹住在布里斯托" and remember.renamed("我的妹妹住在布里斯托", "佟芷兮住在利兹", w) == "佟芷兮住在布里斯托"
-    assert remember.renamed("王芳住在布里斯托", "我妹住在利兹", w) == "王芳住在布里斯托"
+def test_full_sentences_are_not_identity_claims():
+    facts = [{"values": vals((SIS, "人物", "妹妹"))}]
+    rows = [[SIS, "我妹"]]
+    for word in ["我妹对虾过敏", "我妹也对虾过敏", "佟芷兮对虾过敏", "佟芷兮对花生过敏", "对虾过敏", "我妈对虾过敏",
+                 "我妹住在利兹", "佟芷兮住在利兹", "佟芷兮住在布里斯托", "王芳住在布里斯托", "我的妹妹住在布里斯托"]:
+        assert aliases([word], facts, rows) == []
+    assert aliases(["我妹", "对虾过敏"], facts, rows) == [SIS, "妹妹"]
 
 
 # ───────────── 真的入口、真的数据库 ─────────────

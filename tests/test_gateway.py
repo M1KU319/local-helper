@@ -1177,15 +1177,36 @@ def test_a_broken_piece_from_the_local_model_is_not_skipped():
 
 
 def test_a_person_is_searched_under_every_name():
-    """问「我妈」：记着的事里写着「妈妈叫王秀兰」的，也搜王秀兰；反过来、词典里的别名也一样。只是同一句里提到的人不算。"""
+    """只按已存的关系和词典里的别名扩展。称谓换说法须有明确来源。"""
     facts = [{"line": "妈妈叫王秀兰，住在杭州", "values": [{"value": "王秀兰", "type": "人物", "who": "妈妈"}]},
              {"line": "太太张薇在曼城的图书馆上班", "values": [{"value": "张薇", "type": "人物", "who": "太太"}]},
              {"line": "公司里归李明管，太太不认识他", "values": [{"value": "李明", "type": "人物"}]}, {"line": "刚写的", "values": None}]
     book = [("人物", ["张薇", "薇薇", "Wei Zhang"]), ("人物", ["刘建国", "刘叔"])]
     assert gateway.known_as(["妈", "妈妈"], book, facts) == ["王秀兰", "wang xiulan"]          # 英国的单子上只有拼音
     assert gateway.known_as(["王秀兰", "药"], book, facts) == ["妈妈", "wang xiulan"]
-    assert gateway.known_as(["太太", "图书馆"], book, facts) == gateway.known_as(["老婆"], book, facts) == ["张薇", "薇薇", "Wei Zhang"]
+    assert gateway.known_as(["太太", "图书馆"], book, facts) == ["张薇", "薇薇", "Wei Zhang"]
+    assert gateway.known_as(["老婆"], book, facts) == []
+    facts.append({"line": "老婆叫张薇", "values": [{"value": "张薇", "type": "人物", "who": "老婆"}]})
+    assert gateway.known_as(["老婆"], book, facts) == ["张薇", "薇薇", "Wei Zhang"]
     assert gateway.known_as(["刘叔", "房租"], book, facts) == ["刘建国", "liu jianguo"] and gateway.known_as(["李明"], book, facts) == ["li ming"]
+
+
+@pytest.mark.parametrize("who", [None, "同事"])
+def test_only_explicit_person_links_expand_a_query(who):
+    # 旧的原话正则会覆盖模型给出的关系，也会替没有关系的记录造一个。
+    facts = [{"line": "老板是佟芷兮的老公，她是同事", "values": [{"value": "佟芷兮", "type": "人物", "who": who}]}]
+    assert gateway.known_as(["老板"], [], facts) == []
+    assert gateway.known_as(["同事"], [], facts) == (["佟芷兮", "tong zhixi"] if who else [])
+    assert gateway.known_as(["佟芷兮"], [], facts) == ([who] if who else []) + ["tong zhixi"]
+
+
+def test_dictionary_links_do_not_merge_by_a_shared_spelling():
+    rows = [("机构", ["码头甲", "共同名"]), ("机构", ["共同名", "码头乙"]), ("项目", ["A 2", "图纸"])]
+    for book in (rows, rows[::-1]):
+        assert gateway.known_as(["码头甲"], book, []) == ["共同名"]
+        assert set(gateway.known_as(["共同名"], book, [])) == {"码头甲", "码头乙"}
+        assert gateway.known_as(["Ａ ２"], book, []) == ["图纸"]
+        assert gateway.known_as(["A2", "A-2"], book, []) == []
 
 
 def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):

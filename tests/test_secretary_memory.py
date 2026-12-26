@@ -1,4 +1,4 @@
-"""秘书记住的事（secretary/memory.py、remember.py，docs/秘书后台.md「它记住什么」）：从你说的话里记、撤销、冲突和重复、
+"""秘书记住的事（secretary/memory.py，docs/秘书后台.md「它记住什么」）：从你说的话里记、撤销、冲突和重复、
 两个文件读回、App 里那一页、发云端换代号、习惯带进本地的提示词、删除、本机的只读工具。真的 uvicorn + 真的数据库 + 参考客户端；
 本地模型、云端是假服务。话、名字、号码全是编的。"""
 
@@ -18,7 +18,7 @@ from test_secretary import ASKED, FILL, INFERRED, REMEMBER, Lh, uid
 from local_helper import erase, gateway, sensitive
 from local_helper.pseudonym import normalize
 from local_helper.inference import profile
-from local_helper.secretary import HABIT, decisions, followups, heartbeat, memory, memos, remember, rules, standing, why
+from local_helper.secretary import HABIT, decisions, followups, heartbeat, memory, memos, rules, standing, why
 from local_helper.secretary.client import ApiError, follow
 
 
@@ -486,7 +486,7 @@ def test_only_his_own_words_go_into_the_extraction_prompt(lh, env):
 
 # ───────────── 习惯带进本地的提示词 ─────────────
 
-def test_without_habits_the_local_prompts_are_unchanged(lh, env):
+def test_without_habits_the_local_prompts_are_unchanged(lh, env, unfilled):
     """带习惯的提示词 = 原来的 + 习惯那一段 + habit 那一项 + 例子里的 habit，别的一字不差；没有习惯时发的是原来的。"""
     templates = profile("default").templates
     for name in ("followup", "check"):
@@ -501,6 +501,9 @@ def test_without_habits_the_local_prompts_are_unchanged(lh, env):
     for marker in ("一次给出本轮全部可执行操作", INFERRED):
         assert "邮件都用英文回" not in lh.local.asked(marker)[-1]
     Path(lh.settings.habits).write_text("- 邮件都用英文回\n")
+    lh.app.sync_memory()
+    unfilled()
+    assert heads(env)["h1"]["hush"] is False
     ask(lh, c, "后天上午 9 点提醒我交报告")
     lh.wait(lambda: len(lh.local.asked(INFERRED)) == 2)
     for marker in ("一次给出本轮全部可执行操作", INFERRED):
@@ -1141,3 +1144,63 @@ def test_pseudonymizer_takes_memory_values():
     assert p.apply("换掉了以前记的「住在晨曦花园 3 号，电话 07700 900123」。") == "换掉了以前记的「<其他1>」。"
     templates = profile("default").templates
     assert templates["prepare:facts"] != templates["prepare"]
+
+def test_lookup_keeps_all_declared_people_and_original_terms(lh, env):
+    c = lh.client()
+    for line, person, who in [
+        ("妹妹叫佟芷兮", "佟芷兮", "妹妹"), ("妹妹叫佟芷若", "佟芷若", "妹妹"),
+        ("佟芷兮爱喝乌龙茶", "佟芷兮", None), ("佟芷若爱喝红茶", "佟芷若", None),
+        ("我妹爱好速写", "", None), ("展览在周四", "", None),
+    ]:
+        values = [(person, "人物", who)] if person else []
+        say(lh, c, line, [fact(line, "家人和朋友", *values)])
+    future = fact("老板是李明", "家人和朋友", ("李明", "人物", "老板"))
+    say(lh, c, "未来的两条", [dict(future, starts="2099-09-01"), fact("李明爱喝咖啡", "家人和朋友", ("李明", "人物"))])
+
+    def matches(q):
+        return {e["line"] for e in env.r.get("/v1/memory/facts", q=q)["facts"]}
+    assert matches("老板") == {"老板是李明（2099 年 9 月 1 日起）"}
+    assert matches("我妹") == {"我妹爱好速写"}
+    assert matches("妹妹 展览") == {"妹妹叫佟芷兮", "妹妹叫佟芷若", "佟芷兮爱喝乌龙茶", "佟芷若爱喝红茶", "展览在周四"}
+
+
+@pytest.mark.parametrize("source,enabled", [("private", True), ("local", True), ("open", True), ("open", False)])
+def test_query_aliases_obey_the_original_source_and_profile(lh, env, monkeypatch, source, enabled):
+    from test_agent_kernel import plan
+    from test_authority import remember
+    from test_stage4_retrieval import policy
+    from test_stage4_sources import send
+    from local_helper import query
+    c = lh.client()
+    policy(lh, aliases=enabled)
+    monkeypatch.setattr(lh.app, "private_memory", lambda *args: source == "private")
+    line, person = "房东叫刘建国", "刘建国"
+    values = vals((person, "人物", "房东"))
+    origin = uid()
+    lh.local.plan = plan(remember(line, values=values)).model_dump()
+    send(c, origin, uid(), line, scope=dict(tools=["remember"], local_only=source == "local"))
+    lh.local.plan = plan().model_dump()
+    entry, = heads(env).values()
+    assert entry["hush"] is (source == "private") and entry["values"] == values
+    assert entry["origin"]["conversation_id"] == origin
+    searched = []
+    search = query.search
+
+    def lookup(conn, embedder, keyword, **kwargs):
+        searched.append(keyword)
+        return search(conn, embedder, keyword, **kwargs)
+
+    monkeypatch.setattr(query, "search", lookup)
+    lh.local.keywords = ["房东", "展览"]
+    n = lh.cloud.calls
+    conv, _ = ask(lh, c, "查一下展览")
+    with env.pool.connection() as conn:
+        turn = gateway.turns(conn, conv)[-1]
+    allowed = enabled and source == "open"
+    assert turn["plan"]["keywords"] == ["房东", "展览"]
+    assert turn["plan"]["also"] == (["刘建国", "liu jianguo"] if allowed else [])
+    assert {"房东", "展览"} <= set(searched)
+    assert (person in searched) == (query.forms("liu jianguo") in searched) == allowed
+    assert lh.cloud.calls == n + 1
+    sent = json.dumps(lh.cloud.bodies[-1], ensure_ascii=False)
+    assert person not in sent and "liu jianguo" not in sent.lower()

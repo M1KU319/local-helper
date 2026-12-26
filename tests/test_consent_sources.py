@@ -30,7 +30,7 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, remember, server, steps
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, server, steps
 from local_helper.secretary.told import UNANSWERED
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.client import ApiError
@@ -1653,7 +1653,9 @@ def test_the_ones_he_may_have_meant(lh, env, target, held):              # noqa:
     lh.local.correct = False
     p = head(env, conv, 2)
     ask = p["answer"][p["answer"].index("你要取消的是哪一条"):]
-    assert "给青栎公司回信" in ask and "取大提琴" in ask and p["local_note"] == remember.QUIET
+    assert "给青栎公司回信" in ask and "取大提琴" in ask and p["local_note"] == (
+        "- 他这句话里还有一样，由程序自己在回答的末尾跟他说，可能还没办成、正要问他：你不要提，也不要先答应他。"
+        "这份备注里没写着办成了的，别说已经记下、改了、取消了、放开了，也别说现在可以了。")
     assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
     assert {r["status"] for r in reminders(env)} == {"active"}
     lh.local.correct, lh.local.answers[CORRECT]["changes"][0]["target"] = True, "r1"

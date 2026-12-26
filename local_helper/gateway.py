@@ -93,20 +93,15 @@ from .projections.gateway_codes import DEVICE, SOURCE, TURN
 from .projections.screen import MESSAGE, SEGMENT
 from .projections.summary import DAY, HOUR
 from .projections.voice import MEMO, TRANSCRIPT
-from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
 from .secretary import DECISION, checklist, consent, corrections, decisions, kept, looked, memory, when, why
 from .secretary import people as folk
-from .secretary.plain import kin
 from .inference import STRING, STRINGS, BadAnswer, ModelUnavailable, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 SAMPLE = 2000           # 问的那段时间里日历上的、总结、屏幕片段，每样最多均匀地取多少条来装
 RECENT = timedelta(days=7)      # 没说时间的问题：每个关键词在最近这几天里另搜一次
-FAMILY = KIN[:KIN.index("家人")]     # 家里人的称呼：一个称呼就是一个人
-SAME_ROLE = [x.split() for x in ("妈妈 妈 我妈 老妈 母亲 mum mom", "爸爸 爸 我爸 老爸 父亲 dad", "太太 老婆 妻子", "先生 老公 丈夫", "爷爷 祖父", "姥姥 外婆", "姥爷 外公")]
-_ROLES = "|".join(sorted(KIN, key=len, reverse=True))
 TALK, TALK_SPAN = 4, timedelta(hours=3)        # 搜到一条短的消息：带上同一个对话里前后各几句、前后多久以内的
 LONG, TALK_CHARS, SAID_CHARS = 300, 1200, 300  # 多长的消息不带前后几句（和 AI 助手的对话，一条就几百上千字）；带了的一共多少字、每句最多多少字
 CALENDAR_MOST = 200     # 那段时间日历上的，先装这么多条，再多的等别的都装了
@@ -462,33 +457,22 @@ def _spread(rows: list) -> list:
 
 
 def known_as(keywords: list[str], entries: list[tuple[str, list[str]]], facts: list[dict]) -> list[str]:
-    """同一个人还有哪些叫法，一起搜：词典里同一行的别名；记着的事里写着「妈妈叫王秀兰」「房东刘建国」的，问妈妈、问房东也搜那个名字，
-    问的是家里人的名字也搜「妈妈」这样的称呼。记着的人的汉字名字也搜拼音（「Wang Xiulan」）：英国的单子上只有拼音。"""
-    names = {key(k): k for k in keywords}
-
-    def aliases() -> None:
-        for _, vs in entries:
-            if names.keys() & {key(v) for v in vs}:
-                names.update({key(v): v for v in vs if key(v) not in names})
-
-    aliases()
-    for e in facts:
-        for v in e["values"] or []:
-            m = v["type"] in PERSONS and re.search(rf"({_ROLES})(?:叫|是|：)?\s*{re.escape(v['value'])}", e["line"])
-            role = m[1] if m else next((r for r, n in folk.said(e) if n == v["value"]), None)
-            same = next((x for x in SAME_ROLE if role in x), [role])
-            if role and (names.keys() & {key(x) for x in same} or kin(role) in map(kin, names.values())):
-                names.setdefault(key(v["value"]), v["value"])
-            elif role and (role in FAMILY or not m) and key(v["value"]) in names:
-                names.setdefault(key(role), role)
-    aliases()
-    people = {key(v["value"]) for e in facts for v in e["values"] or [] if v["type"] in PERSONS} | {key(vs[0]) for cat, vs in entries if cat in PERSONS}
-    for v in [v for k, v in names.items() if k in people and re.fullmatch("[一-鿿]{2,4}", v)]:
-        family, *given = lazy_pinyin(v)
-        latin = f"{family} {''.join(given)}"
-        if set(latin.split()) not in [set(x.lower().split()) for x in names.values()]:          # 词典里写着「Wei Zhang」的就不用了
-            names[key(latin)] = latin
-    return [v for v in names.values() if v not in keywords]
+    """Optional local search expansion. Alternate spellings never replace the requested keywords."""
+    extra = folk.aliases(keywords, facts, [vs for _, vs in entries])
+    # Technical transliteration of an explicitly indexed person for local retrieval only.
+    people = {folk.term(v["value"]) for e in facts for v in e["values"] or () if v["type"] in PERSONS}
+    people.update(folk.term(vs[0]) for cat, vs in entries if cat in PERSONS and vs)
+    names = [*keywords, *extra]
+    spellings = {tuple(sorted(v.casefold().split())) for v in names}
+    for v in names:
+        if folk.term(v) in people and re.fullmatch("[一-鿿]{2,4}", v):
+            family, *given = lazy_pinyin(v)
+            latin = f"{family} {''.join(given)}"
+            spelling = tuple(sorted(latin.split()))
+            if spelling not in spellings:
+                extra.append(latin)
+                spellings.add(spelling)
+    return extra
 
 
 # 问的话里到处都有、分不出哪一段的两字词

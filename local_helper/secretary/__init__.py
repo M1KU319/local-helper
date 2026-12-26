@@ -20,7 +20,6 @@
   decisions.py  替你定的事：每定一处写一条决定记录（chat.decision）；一轮回答的过程写成给人看的几行
   why.py      他问“为什么”“怎么没”：当时的理由从总账里拿，给本机模型照着说，不事后编
   memory.py   记住的事：关于你（chat.fact）、你的习惯（chat.habit）；两个文件的读回和重写、撤销、提示词里的习惯
-  remember.py 供学习流程核对已知姓名
   rules.py    程序认得的习惯：没说几点的提醒定在几点、主动消息的时段、每天几条
   corrections.py  你改了它定的东西：更正记录（chat.correction），挂到那条决定上；“改了”的撤销
   correct.py  撤销已记录的更正

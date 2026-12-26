@@ -77,7 +77,7 @@ from ..pseudonym import OTHER, fold, normalize
 from ..contracts import Privacy
 from ..inference import BadAnswer, ModelUnavailable, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, authority, consent, corrections, decisions, inputs, ledger, people, period, rules, standing
-from .plain import lent, undated
+from .plain import undated
 
 log = logging.getLogger("local_helper.secretary")
 MEMORY_LOCK = 727276            # 读回、写这两个文件、改记忆时拿的锁（ONE_ENTRANCE 是 727275）
@@ -1391,10 +1391,14 @@ def _local_obj(e: dict) -> dict:
 
 
 def find_facts(conn: Connection, q: str | None) -> list[dict]:
-    """在用的关于你（以前的不给：办事的关卡照编号认依据，认不出哪条是以前的）；给了 q 就只要含其中一个词的（空格分开，不分大小写、全角半角）；说的是人的，他的别的叫法也算（people.py）。"""
+    """Active records matching any requested term or an explicit, effective person link."""
     mine, asked = active(conn, (FACT,)), (q or "").split()
-    words = [normalize(w).casefold() for w in [*asked, *(people.Who(mine).also(asked) if asked else ())]]
-    return [e for e in mine if not words or any(w in normalize(e["line"]).casefold() for w in words)]
+    if not asked:
+        return mine
+    links = people.aliases(asked, [e for e in mine if not period.coming(e["line"])], [])
+    words = {people.term(w) for w in [*asked, *links]}
+    words.discard("")
+    return [e for e in mine if (line := people.term(e["line"])) and any(w in line for w in words)]
 
 
 # ───────────── 提示词里的习惯 ─────────────
