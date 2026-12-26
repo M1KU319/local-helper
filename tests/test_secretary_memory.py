@@ -829,19 +829,19 @@ def test_a_rule_that_cannot_be_read_is_shown_how_to_say_it(lh, env, text):
 
 
 def test_a_said_rule_counts_only_when_his_own_words_say_it(lh, env, unfilled):
-    """在对话里说的：模型把「不要定在 8 点」摘成了「定在 8 点」，照样记下，不当规矩，备注里说没读准；名字晚填好也不会又认成规矩。
-    他单独说清楚一遍：以前那条开始管用，备注、决定都写管到了什么。"""
+    """在对话里说的：模型把「不要定在 8 点」摘成了「定在 8 点」：记的是他的原话，不当规矩，跟他说没读准；名字晚填好也不会又认成规矩。
+    他改了主意、说清楚一遍：记下、当场管用。以前那条是他不许的，模型说换掉了不算，留着，要他自己点头才撤。"""
     c = lh.client()
     wrong = {**habit(EIGHT, ("小满", "人物")), "rule": clock("08:00")}         # 列的名字这一句里没有：等后台填
-    say(lh, c, "没说几点的提醒不要定在早上 8 点", [wrong])
+    say(lh, c, his := "没说几点的提醒不要定在早上 8 点", [wrong])
     said = env.scalar("SELECT payload->'ask'->>'said' FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")
-    assert f"记下了（你的习惯）：{EIGHT}（还没照着办，这句话我没读准，先照旧；单独说这一句就行）" in said and "记下了" not in lh.cloud.bodies[-1]["messages"][-1]["content"]
-    lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00")})
+    assert f"记下了（你的习惯）：{his}（还没照着办，「{his}」我没读准，先照旧" in said and lh.cloud.bodies == []
+    lh.local.answers[FILL] = rule_filled({his: clock("08:00")})
     unfilled()
-    assert (heads(env)["h1"]["rule"], heads(env)["h1"]["values"]) == (None, [])
-    say(lh, c, f"以后{EIGHT}", [{**habit(EIGHT), "same": "h1", "rule": clock("08:00")}])
-    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], f"以前就记着（你的习惯）：{EIGHT}（以后没说几点的提醒定在 8:00）")
-    assert (len(heads(env)), heads(env)["h1"]["rule"], managing(c, "h1")) == (1, clock_rule("08:00"), ["以后没说几点的提醒定在 8:00"])
+    assert (heads(env)["h1"]["line"], heads(env)["h1"]["rule"], heads(env)["h1"]["values"]) == (his, None, [])
+    say(lh, c, f"以后{EIGHT}", [{**habit(EIGHT), "replaces": "h1", "rule": clock("08:00")}])
+    assert [(e["line"], e["status"], e["rule"]) for e in heads(env).values()] == [(his, "active", None), (EIGHT, "active", clock_rule("08:00"))]
+    assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == [None, "以后没说几点的提醒定在 8:00"]
 
 
 @pytest.mark.parametrize("how", ["写回来", "撤销"])

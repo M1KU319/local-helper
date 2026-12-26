@@ -322,6 +322,14 @@ class Reading:
             return None
         return {"kind": o.kind, "on": self.words({*o.on}) or None, "but": self.words({*o.but}) or None}
 
+    def without(self, gone: set[int]) -> Reading:
+        """去掉已经办了的几段（gone：remember.Owners 的 made、changed、when）：它们不是哪一件吩咐的一部分，算有着落；要做的只剩那几段的一件，连它的条件一起去掉（「遛狗那条改到七点半，天热的时候」）。"""
+        orders = [replace(o, **{k: tuple(n for n in getattr(o, k) if n not in gone) for k in ("what", "on", "but")}) for o in self.orders if not o.what or {*o.what} - gone]
+        gone = gone | {n for o in self.orders if o.what and not {*o.what} - gone for n in o.all}
+        out = Reading(self.text, self.marked - gone, orders, self.rest | gone, self.bans)
+        out.asked, out.runs, out.aside = self.asked, self.runs, self.aside
+        return out
+
     def reasons(self) -> list[str]:
         """单独问过、当成在说为什么的几段，他写的字。"""
         return [self.words({n}) for n, x in sorted(self.aside.items()) if x == WHY]

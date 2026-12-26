@@ -879,7 +879,8 @@ class Entrance:
             return {**ran, "remember": hear.because}
 
         def note() -> gateway.Noted:
-            text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
+            mine = hear.note()                       # 先等它：筛提醒的要问他的一件，它看出来是在定以后怎么办的，就不问了（asked.Screen.ruled）
+            text = "\n".join(x for x in (fix.note(), screen.note(), mine) if x) or None
             whole = text is None and hear.whole      # 程序自己说的就是全部要答的：不再问模型
             if hear.put and not whole:
                 text = "\n".join(x for x in (text, remember.QUIET) if x)

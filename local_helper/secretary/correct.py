@@ -567,6 +567,7 @@ class Fix:
         self.lines: list[str] = []
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
+        self.did: dict[str, dict] = {}               # 改了的几条提醒，改成什么了（更正记录）：哪几句是在说改它，remember.Hear 照这个分
         self.waits: dict[str, list[str]] = {}        # 上一轮问了他怎么改、他这一整句只在定以后怎么办（不是在答）：接着等的几处，要跟他说的一句 → 说的是哪几条提醒（_keep）
         self.undone: list[str] = []                  # 他说的是哪几条记住的事（撤销了的、没动问他的）
         self.gone: list[str] = []                    # 这一轮撤销了的几条
@@ -769,7 +770,7 @@ class Fix:
                 try:
                     return self._run()
                 except Stale:                        # 他要改的不能跟着别的东西丢了：重新读、重新认。已经改了几处的不会再改（_already）
-                    self.lines, self.made, self.touched, self.undone, self.kept_in, self.bans = [], [], [], [], {*self.asked_in}, {}
+                    self.lines, self.made, self.touched, self.did, self.undone, self.kept_in, self.bans = [], [], [], {}, [], {*self.asked_in}, {}
                     self.gone, self.left, self.besides, self.waits = [], [], "", {}
         except (Erased, Cancelled):                  # 对话（或这一句、他要改的那条）刚好被彻底删了、点了停止：不再写
             self.lines, self.made, self.left, self.waits = [], [], [], {}
@@ -860,7 +861,8 @@ class Fix:
         if not done:
             return [], []
         self.made = [corrections.said(p) for p in done]
-        self.touched = [p["target"]["id"] for p in done if p["target"]["kind"] == REMINDER]
+        self.did = {p["target"]["id"]: p for p in done if p["target"]["kind"] == REMINDER}
+        self.touched = [*self.did]
         self.undone = [p["memory_id"] for p in done if p["memory_id"]]
         self.gone = list(self.undone)
         self.besides = next((plain.his(more, self.text) for p in done if p["memory_id"] for how, more in [plain.disown(self.text, p["target"]["line"], [], now.date())]
@@ -1002,6 +1004,7 @@ class Fix:
                       conv=self.conv, message_id=self.message_id, reminder_id=p["reminder_id"])
             t["p"] = t["then"] = fixed               # 同一条还有一处要改的，接着改完的样子算
             t["was"] = cur["text"]                   # 他说的是原来的名字（「房东那条改成下午三点给中介打」）
+        self.did[p["reminder_id"]] = c["payload"]
         line = corrections.said(c["payload"])
         rec["made"].append({"id": c["ext_id"], "line": line})
         self.lines.append(f"- 改了：{line}。" + (f"下一次：{day_time(datetime.fromtimestamp(change['due_ms'] / 1000, now.tzinfo), now)}。"

@@ -149,22 +149,22 @@ def heads(conn, where: str = "", args: tuple = ()) -> list[dict]:
 
 def _asking(cards: list[dict], about: set[str], now: datetime) -> bool:
     """这几样里有一样正在问：还没发的，发了没答、没到一周的（LAPSE）。"""
-    return any(x["payload"].get("about") in about and (x["payload"]["status"] == "pending" or x["payload"]["status"] == "asked" and now - x["t_event"] < LAPSE)
+    return any(x["payload"]["about"] in about and (x["payload"]["status"] == "pending" or x["payload"]["status"] == "asked" and now - x["t_event"] < LAPSE)
                for x in cards)
 
 
 def _refused(cards: list[dict], about: str, things: set[str], kind: str | None = None) -> bool:
     """他答过“不是”的：这件事（things），哪一天、改成多少都算；问的是一类（kind）的，那一类、说到过这几件里哪一件的那一类。不要一类的，不算不要里面单独的一件。about：问的是哪一样（留底的 about）。"""
     for p in (x["payload"] for x in cards):
-        if p["status"] == "no" and p["about"].partition(":")[0] == about.partition(":")[0] and bool(kind) == bool(p.get("covers")):
-            if things & {phrase.norm(x) for x in p.get("matters", [])} or kind and phrase.norm(kind) == phrase.norm(p["covers"]):
+        if p["status"] == "no" and p["about"].partition(":")[0] == about.partition(":")[0] and bool(kind) == bool(p["covers"]):
+            if things & {phrase.norm(x) for x in p["matters"]} or kind and phrase.norm(kind) == phrase.norm(p["covers"]):
                 return True
     return False
 
 
 def _kept(cards: list[dict], habit: dict) -> bool:
     """问过这条习惯还要不要，他说留着的（那以后没改过字）：不再问。"""
-    return any((x["payload"].get("about"), x["payload"]["status"], x["payload"]["line"]) == (f"{KEEP}{habit['id']}", "yes", habit["line"]) for x in cards)
+    return any((x["payload"]["about"], x["payload"]["status"], x["payload"]["line"]) == (f"{KEEP}{habit['id']}", "yes", habit["line"]) for x in cards)
 
 
 def _settled(cards: list[dict]) -> set[str]:
@@ -217,16 +217,16 @@ def because(cs: list[Case], others: list[Case] = (), apart: list[Case] = ()) -> 
 
 def _ask(p: dict) -> str:
     """问的那一句，不带后面的括号。"""
-    if (p.get("about") or "").startswith(KEEP):
+    if p["about"].startswith(KEEP):
         return f"这条习惯还照着办吗：{p['line']}"
     return f"以后都这样吗：{p['line']}"
 
 
 def _more(p: dict) -> str:
     """那一句后面的括号：三个答法各是什么。「是」后面写着：一类的，是哪几件、那一类的都算（covers、matters）；换掉哪几条、别的照旧怎么办。不提更宽的。"""
-    if (p.get("about") or "").startswith(KEEP):
+    if p["about"].startswith(KEEP):
         return "（是：留着；不是：去掉；改一下再记：改成你要的）"
-    covers = f"不只是{'、'.join(f'「{x}」' for x in p['matters'])}，凡是「{p['covers']}」的事都算；" if p.get("covers") else ""
+    covers = f"不只是{'、'.join(f'「{x}」' for x in p['matters'])}，凡是「{p['covers']}」的事都算；" if p["covers"] else ""
     return f"（是：以后照这一句，{covers}{p.get('stays') or '每一条都是'}。只这一次：不记，以后照旧。想换个范围或说法：改一下再记，自己写。）"
 
 
@@ -416,7 +416,7 @@ def _rest(line: str, rule: dict | None, on: dict, over: list[dict], hs: list[dic
 
 def _known(conn, about: str, since: int) -> tuple[list[str], set[consent.Source]]:
     """在用的习惯、他答过“不是”的几句（给模型看，说的是同一类事的用一样的字），和它们的出处。不能发的，这几处改动（about）提到了才给（同 consent.offer）。"""
-    no = [x["payload"] for x in heads(conn) if x["payload"]["status"] == "no" and not (x["payload"].get("about") or "").startswith(KEEP)]
+    no = [x["payload"] for x in heads(conn) if x["payload"]["status"] == "no" and not x["payload"]["about"].startswith(KEEP)]
     held = consent.held(conn, {i: consent.unpack(x.get("seen")) for i, x in enumerate(no)})
     no = [x for i, x in enumerate(no) if i not in held or consent.mentioned(about, x["line"])]
     hs, _ = consent.offer(conn, memory.active(conn, (HABIT,)), about, since)
@@ -659,10 +659,10 @@ def _box(look: _Look, me: Case, before: list[Case], cards: list[dict], now: date
 def _stale(conn, p: dict) -> bool:
     """还没发的一次用不着问了：那几处改动里有撤销了的；那一句这时已经记着；话里说到的几条习惯里有不在用了的，问的那一条、要换掉的几条改了字。"""
     now = {e["id"]: e for e in memory.active(conn, (HABIT,))}
-    if (p.get("about") or "").startswith(KEEP):
+    if p["about"].startswith(KEEP):
         return p["habit_id"] not in now or now[p["habit_id"]]["line"] != p["line"] or _undone(conn, p["of"])
-    return _undone(conn, p["of"]) or any(when.flat(e["line"]) == when.flat(p["line"]) for e in now.values()) or not {*p.get("cites", [])} <= {*now} or any(
-        now.get(x["id"], x)["line"] != x["line"] for x in p.get("over", []))
+    return _undone(conn, p["of"]) or any(when.flat(e["line"]) == when.flat(p["line"]) for e in now.values()) or not {*p["cites"]} <= {*now} or any(
+        now.get(x["id"], x)["line"] != x["line"] for x in p["over"])
 
 
 def send(app, now: datetime, room) -> int:
@@ -712,7 +712,7 @@ def typed(conn, conversation: str, message_id: str, t_ms: int, text: str) -> tup
     cards = [x["payload"] for x in heads(conn, " AND r.ext_id = ANY(%s)", (ids,)) if x["payload"]["status"] == "asked"] if ids else []
     if not cards:
         return None
-    keep, text = all((x.get("about") or "").startswith(KEEP) for x in cards), text.strip()
+    keep, text = all(x["about"].startswith(KEEP) for x in cards), text.strip()
     if agrees(text) or _SO.fullmatch(text) or keep and _KEEP.fullmatch(text):
         return cards, "yes"
     # 「算了」：要去掉那条习惯，还是不想答这一问，说不准：问要不要留着的时候不算
@@ -731,14 +731,14 @@ def _usual(line: str, hs: list[dict]) -> str:
 
 def _effect(p: dict, how: str, line: str, rule: dict | None, old: dict | None, hs: list[dict]) -> str:
     """答完以后有什么不一样，一句。old：问的是在用的哪一条还照不照着办。hs：在用的习惯。"""
-    keep = (p.get("about") or "").startswith(KEEP)
+    keep = p["about"].startswith(KEEP)
     if keep and how != "edit":
         return "留着，还照它办" if how == "yes" else "去掉了，以后不照它办"
     if how == "no":
         return f"只这一次，没记。{_usual(line, hs)}，不再问这个"
     if rule:
         return f"记下了，{rules.describe(rule)}" + ("；原来那条还在" if old and _stays(old, line, rule) else "")
-    kind = old and old["rule"] and old["rule"]["kind"] or (p.get("about") or "").partition("rule:")[2]
+    kind = old and old["rule"] and old["rule"]["kind"] or p["about"].partition("rule:")[2]
     if kind:
         return "记下了，不过" + rules.unread({**rules.NONE, "kind": kind}, line)
     return "记下了，" + {"followup": "以后我自己要跟进什么，先看这一条", "heard": "以后从口述备忘里听提醒，先看这一条", "fill": "以后办事填到这一格，照这一条"}.get(
@@ -782,7 +782,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str | None, sai
             rule, by = rules.read(text), {"by": "learned", "learn_id": lid, **(said or {"device_id": device_id})}
             now, recs = memory.as_now(conn, (HABIT,)), []
             using = [e for e in now.values() if e["status"] == "active"]
-            keep = (p.get("about") or "").startswith(KEEP)
+            keep = p["about"].startswith(KEEP)
             old = next((e for e in using if keep and (e["id"], e["line"]) == (p["habit_id"], p["line"])), None)          # 问完他自己改过的：答的不是现在这一句
             done = {**p, "status": STATUS[how], "answered": {**(said or {"device_id": device_id}), "t_ms": t}, "effect": _effect(p, how, text, rule, old, using)}
             if keep and old is None and how != "edit":
@@ -796,7 +796,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str | None, sai
                 hid = e["id"] if e else memory.Ids(conn)(HABIT)
                 seen, origin = consent.unpack(p.get("seen")), {"by": "learned", "learn_id": lid, "correction_id": p["correction_id"]}
                 # 它换掉的：问的那一条（除非它只管那一条的一部分，_stays）；问的时候写明要换掉的几条里，还是那时那一句的、它管得到的。他改成只到哪天的，一条都不换
-                shown = [(x["id"], x["line"]) for x in p.get("over", [])] if period.spans(text) == (None, None) else []
+                shown = [(x["id"], x["line"]) for x in p["over"]] if period.spans(text) == (None, None) else []
                 gone = [x for x in using if x is old and not _stays(old, text, rule) or (x["id"], x["line"]) in shown and rule and x["rule"]
                         and x["rule"]["kind"] == rule["kind"] and rules.inside(x["rule"].get("on"), rule.get("on"))]
                 if e and seen - consent.told_in(e):

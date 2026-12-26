@@ -7,8 +7,8 @@ import re
 from datetime import datetime, timedelta
 
 import pytest
-from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, MEMO, uid
-from test_secretary_learn import cloud_user, head, learns, moved, on, talk, ten
+from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, MEMO, uid
+from test_secretary_learn import cloud_user, head, learns, moved, on, sees, talk, ten
 from test_secretary_learn import lh  # noqa: F401
 from test_secretary_memory import found, habit, heads, say
 from test_secretary_period import days  # noqa: F401
@@ -372,10 +372,13 @@ def test_narrowing_the_line_on_the_card(lh, env):
     c = lh.client()
     moved(lh, env, c, "擦窗", 2, on(5))
     moved(lh, env, c, "洗车", 2, on(6))
+    lh.local.answers[LEARN] = sees("打扫", "擦窗|洗车")
     lh.beat(ten())
-    got = c.learn(learns(env)[0]["learn_id"], answer="edit", line=WEEKEND.replace("周末", "周六"))
-    assert got["effect"] == "记下了，以后周六没说几点的提醒定在 11:00"
-    ids = [remind(lh, c, what, on(d))[0] for what, d in (("理发", 5), ("买花", 6), ("交电费", 2))]
+    (x,) = learns(env)
+    assert x["line"] == "周末打扫的提醒，没说几点的都定在上午 11 点"
+    got = c.learn(x["learn_id"], answer="edit", line=x["line"].replace("周末", "周六"))
+    assert got["effect"] == "记下了，以后周六打扫的事，没说几点的提醒定在 11:00"
+    ids = [remind(lh, c, what, on(d), {"打扫": "是"} if what != "交电费" else {})[0] for what, d in (("拖地", 5), ("擦灶台", 6), ("交电费", 2))]
     assert [at(env, i) for i in ids] == ["11:00", "09:00", "09:00"]
 
 

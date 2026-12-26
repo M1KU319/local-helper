@@ -601,6 +601,7 @@ def test_a_reminder_reworded_before_the_index_caught_up(lh, env, monkeypatch):  
     assert WORD in p["local_materials"] and WORD not in p["sent"] and [x["n"] for x in p["found"] if x["seq"] == old][0] in p["withheld"]
 
 
+NOT_CELLO = "「大提琴修好了没有」的事不用跟进"                        # 只改过这一件：问的就是这一件（learn.worth）
 REASONS = [("我要去青栎公司上班了", False), ("我要去青栎公司上班了，这事别告诉别人", True), ("我要去青栎公司上班了，这事只有天知地知", True)]
 
 
@@ -622,7 +623,7 @@ def test_the_reason_he_typed_in_the_app(lh, env, reason, held):          # noqa:
     assert "上班了" in m["text"] and [x[0] for x in m["seen"]["typed"]] == [CORRECTION] and typed_heard(env, *m["seen"]["typed"][0]) is held
     p = asked(lh, env, c, "大提琴")
     kept_back(p, PROACTIVE, "上班了") if held else goes_out(p, PROACTIVE, "上班了")
-    assert pushed(lh, c) == [consent.QUIET if held else "以后都这样吗：乐器的事不用跟进"]
+    assert pushed(lh, c) == [consent.QUIET if held else f"以后都这样吗：{NOT_CELLO}"]
 
 
 @pytest.mark.parametrize("how", ["取消的原因", "名字那一问", "命令行"])
@@ -996,7 +997,7 @@ def test_a_habit_learned_from_what_he_changed(lh, env, where, twice):    # noqa:
     lh.now = None
     [m] = proactive(env, "learn")
     if twice:
-        c.remember("habit", "乐器的事不用跟进")
+        c.remember("habit", NOT_CELLO)
     c.learn(m["learn_id"], answer="yes")
     seen_all(lh, env)
     [h] = [e for e in memory_heads(env) if e["kind"] == HABIT]
@@ -1004,7 +1005,7 @@ def test_a_habit_learned_from_what_he_changed(lh, env, where, twice):    # noqa:
     p = asked(lh, env, c, "乐器的事")
     if where == "App 里":
         goes_out(p, PROACTIVE, "你取消了")
-        assert p["memory"]["habits"] == [h["id"]] and "\n- 乐器的事不用跟进" in lh.cloud.bodies[-1]["messages"][-1]["content"]
+        assert p["memory"]["habits"] == [h["id"]] and f"\n- {NOT_CELLO}" in lh.cloud.bodies[-1]["messages"][-1]["content"]
     else:
         kept_back(p, PROACTIVE, "乐器的事")
         assert p["memory"]["left"] == [h["id"]]
@@ -1018,6 +1019,7 @@ def test_asking_beside_a_line_he_turned_down(lh, env, reason, held):     # noqa:
     looked(lh, 1)
     lh.app.write([ledger.record(LEARN_KIND, "l-1", {
         "learn_id": "l-1", "conversation_id": INBOX, "line": "青栎公司的事都定在早上 10 点", "correction_id": None, "decision_id": None, "because": "", "point": "time", "action": "retime",
+        "of": [], "about": "time/retime", "covers": None, "matters": ["青栎公司的事"], "stays": None, "over": [], "cites": [], "effect": None,
         "status": "no", "message_id": None, "habit_id": None, "answered": None, "created_ms": t, "model": "m", "prompt": "p", "seen": consent.pack({(held_turn, 1)})}, t)], since=None)
     lh.local.answers[INFERRED] = {"followups": [{"what": "大提琴修好了没有", "when": "明天上午"}]}
     chat(lh, c, uid(), "大提琴送去修了", cloud=["好的。"])

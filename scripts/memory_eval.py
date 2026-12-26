@@ -52,7 +52,7 @@ from local_helper import gateway  # noqa: E402
 from local_helper.config import Settings  # noqa: E402
 from local_helper.pseudonym import normalize  # noqa: E402
 from local_helper.secretary import (asked, correct, corrections, followups, heartbeat, learn, memory, memos, phrase, plain, remember, retime,  # noqa: E402
-                                    rules, standing, when)
+                                    rules, setting, standing, when)
 from local_helper.secretary import REMINDER  # noqa: E402
 from local_helper.vision import BadAnswer, Vision, make_vision  # noqa: E402
 
@@ -1025,20 +1025,28 @@ def run_swaps(v: Vision) -> None:
         print("   ", b)
 
 
+# 建了、改了提醒，后面一句只是在说为什么（他的话，那条提醒，怎么样了，剩下的那一句）
+WHYS = [("明天早上七点叫我起床，火车是九点的", "起床", "明天 07:00", "起床：火车是九点的"), ("取干洗那条改到周四，店里周三的时候盘点", "取干洗", "改到周四", "取干洗：店里周三的时候盘点"),
+        ("游泳那条推到晚上八点，人少的时候水干净些", "游泳", "改到 20:00", "游泳：人少的时候水干净些"), ("买奶粉取消吧，孩子他姨昨天寄来两罐", "买奶粉", "取消了", "买奶粉：孩子他姨昨天寄来两罐"),
+        ("周六下午两点提醒我擦窗户，出太阳的时候看得清哪儿脏", "擦窗户", "周六 14:00", "擦窗户：出太阳的时候看得清哪儿脏"), ("报税那条提前到周一，月底的时候网站老是卡", "报税", "改到周一", "报税：月底的时候网站老是卡"),
+        ("喂鱼改成晚上六点，我一般那会儿已经到家了", "喂鱼", "改到 18:00", "喂鱼：我一般那会儿已经到家了"), ("把开锁师傅那条删了，锁自己好了", "找开锁师傅", "取消了", "找开锁师傅：锁自己好了")]
+
+
 def run_orders(v: Vision) -> None:
-    """这一轮说到了提醒、又摘出的习惯，是不是就是那条提醒（remember.Hear._ordered）。当成了提醒的规矩没记下来，要数清；提示词里举的例子不算。"""
-    n, right, bad, times = {}, {}, [], []
+    """这一轮说到了提醒、又摘出的习惯，是不是就是那条提醒，是不是只在说为什么（remember.Hear._ordered）。当成了这两样的规矩没记下来，要数清；提示词里举的例子不算。"""
+    n, right, bad, times, cases = {}, {}, [], [], []
     for name, text, more in remembered():
         if not name.startswith("说着提醒") or len(more) < 2 or not more[0] or f"「{more[1]}」" in remember.ORDER_PROMPT:
             continue
         what, at, every = more[0].split("@")
-        want = remember.REMINDS if name.startswith("说着提醒：就是") else remember.RULES
-        ans, t = ask(v, remember.order_prompt(text, [remember.Had(what, how=every + at)], [more[1]]), 1024, remember.order_schema(1))
+        cases.append((remember.REMINDS if name.startswith("说着提醒：就是") else remember.RULES, text, what, every + at, more[1]))
+    for want, text, what, how, line in [*cases, *((remember.NO_ORDER, *x) for x in WHYS)]:
+        ans, t = ask(v, remember.order_prompt(text, [remember.Had(what, how=how)], [line]), 1024, remember.order_schema(1))
         times.append(t)
-        same = remember.check_orders(ans, 1) == [want == remember.REMINDS]
-        n[want], right[want] = n.get(want, 0) + 1, right.get(want, 0) + same
-        if not same:
-            bad.append(f"{'规矩当成了提醒' if want == remember.RULES else '提醒当成了规矩'}｜{text} → {more[1]}")
+        (got,) = remember.check_orders(ans, 1)
+        n[want], right[want] = n.get(want, 0) + 1, right.get(want, 0) + (got == want)
+        if got != want:
+            bad.append(f"{want}，说成{got}{'（没记下来）' if want == remember.RULES else '（多记一条）' if got == remember.RULES else ''}｜{text} → {line}")
     print(f"是不是那条提醒（{remember.ORDER_VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n))
     print(f"  用时 {ms(times)}")
     for b in bad:
@@ -1687,7 +1695,45 @@ def run_whose(v: Vision) -> None:
         print("   ", x)
 
 
-GROUPS = {"摘": run_remember, "照办": run_standing, "旁边": run_beside, "是谁": run_whose, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules, "哪一类": run_topics,
+# 他定的是程序的哪一样，写法程序读不出：（他的话，该照着办的 | 不该丢的那几个字 | None：不是在定）
+def _on(about: str | None = None, days: list[int] | None = None) -> dict:
+    return {"on": {**({"days": days} if days else {}), **({"about": about} if about else {})}} if about or days else {}
+
+
+SETTINGS = [
+    ("以后修自行车的事，我没讲几点就放下午四点", {"kind": "time", "at": "16:00", **_on("修自行车")}), ("凡是给鱼换水没带时间的，统统早上八点喊我", {"kind": "time", "at": "08:00", **_on("给鱼换水")}),
+    ("往后每周一周三游泳没报时间就晚上六点半", {"kind": "time", "at": "18:30", **_on("游泳", [0, 2])}), ("我只讲早上不讲几点的，默认八点四十", {"kind": "morning", "at": "08:40"}),
+    ("要是说了下午没说几点，三点一刻就行", {"kind": "afternoon", "at": "15:15"}), ("将来凡有最后期限的，给我留出五天", {"kind": "lead", "n": 120}),
+    ("我睡得早，九点半之后就别给我发东西了", {"kind": "hours", "end": 21}), ("以后白天忙，你就晚上七点到九点之间找我", {"kind": "hours", "start": 19, "end": 21}), ("一天里顶多烦我四次", {"kind": "daily", "n": 4}),
+    ("事情办得怎样，往后中午十二点半再来问我", {"kind": "followup", "at": "12:30"}), ("工作日的午饭订餐提醒没说几点一律十一点二十", {"kind": "time", "at": "11:20", **_on("午饭订餐", [0, 1, 2, 3, 4])}),
+    ("给老人打电话的提醒忘了说时间的话你就晚上七点半叫我，我那会儿刚下班", {"kind": "time", "at": "19:30", **_on("给老人打电话")}),
+    ("理发的事没说几点就上午十一点，过年那阵子不算", "过年那阵子不算"), ("没说几点就早上九点吧，等我换了工作再说", "等我换了工作再说"), ("我爸让我没说几点的提醒都放中午", "我爸"),
+    ("交物业费要是没说几点，月底那几天放早上，别的时候晚上八点", "月底那几天"), ("练字没说几点的都放晚上十点零五分，周末的早上十点", "周末的早上十点"), ("浇花没说时间别放早上九点", "别"),
+    ("今天买药没说几点就晚上七点吧", "今天"), ("我以后每周三下午四点练车", None)]
+
+
+def run_settings(v: Vision) -> None:
+    """定的是程序的哪一样、哪几个字说的是什么（setting.py）。照着办错了的、条件丢了没说的，要是 0；清楚的没当场照办的，是问一句还是说没照着办，分开数。"""
+    at_once, asks, told, wrong, lost, times = 0, [], [], [], [], []
+    for text, want in SETTINGS:
+        ans, t = ask(v, setting.prompt(text), 1024, setting.SCHEMA, setting.THINK)
+        got = setting.check(ans, text)
+        times.append(t)
+        done = got.line is not None and not got.lost and not got.odd
+        if isinstance(want, dict):
+            (asks if got.line and not got.lost else told).append(f"{text} → {got}") if not done else None
+            at_once += done and got.rule == want
+            wrong += [f"{text} → {got.line}"] if got.line and not got.lost and got.rule != want else []
+        elif got.line and not got.lost and (done or want):
+            (lost if want else wrong).append(f"{text} → {got.line}（{got.odd}）")
+    clear = sum(isinstance(w, dict) for _, w in SETTINGS)
+    print(f"定程序的哪一样（{setting.VERSION}）：清楚的 {clear} 句，当场照办 {at_once}，问一句 {len(asks)}，说没照着办 {len(told)}；不清楚的、不是的 {len(SETTINGS) - clear} 句；照错了 {len(wrong)}，条件丢了 {len(lost)}；用时 {ms(times)}")
+    for name, xs in (("照错了", wrong), ("条件丢了", lost), ("问一句", asks), ("没照着办", told)):
+        for x in xs:
+            print(f"    {name}｜{x}")
+
+
+GROUPS = {"摘": run_remember, "照办": run_standing, "旁边": run_beside, "是谁": run_whose, "用得上": run_worth, "前面说的": run_later, "记一下": run_jots, "说事还是名目": run_said, "接着答": run_answers, "他答了没有": run_told, "换不换": run_swaps, "提醒还是习惯": run_orders, "定哪一样": run_settings, "填值": run_fill, "挑": run_pick, "挑资料": run_prep, "习惯": run_habits, "类别": run_types, "管": run_rules, "哪一类": run_topics,
           "改": run_fix, "重复": run_repeats, "别处": run_gates, "又摘": run_again, "学": run_learn, "取消": run_cancelled, "拿不准": run_subtle}
 
 

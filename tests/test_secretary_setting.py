@@ -1,0 +1,217 @@
+"""他定程序的哪一样，写法程序读不出：本机模型把他话里的字分开抄出来，程序一截一截对过、自己写成一句照办（docs/秘书后台.md「它怎么学」）。同一条规矩怎么说都是同一条；多说一个条件，绝不当没说；他没说的钟点、
+抄错了的字，绝不照办。人和事全是编的，模型抄成什么样写在话里：[钟点|value]。"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+
+import pytest
+from test_secretary import ASKED, ORDERS, SETTING, STANDING, uid
+from test_secretary_learn import heads
+from test_secretary_memory import habit, lh, say  # noqa: F401
+from test_secretary_orders_kept import item, reads
+from test_secretary_proactive import local, proactive, reminders  # noqa: F401
+from test_secretary_remembered import kept, turn
+from test_secretary_rules_beside import EIGHT, governs, sets
+from test_secretary_scope import at, remind
+
+from local_helper.secretary import rules, setting
+from local_helper.secretary.standing import DO
+
+NAMES = {v: k for k, v in setting.KINDS.items()}
+FIELDS = ("value", "days", "about", "by")
+
+
+def said(marked: str) -> tuple[str, dict]:
+    """「[练瑜伽|about]没说钟点就[晚上七点|value]」→（他的话，模型抄成的样子）。没标的字，模型一处都没抄。"""
+    got = {k: [m[1] for m in re.finditer(rf"\[([^|\]]+)\|{k}\]", marked)] for k in (*FIELDS, "rest", "why", "talk")}
+    return re.sub(r"\[([^|\]]+)\|\w+\]", r"\1", marked), {**got, **{k: (got[k] or [None])[0] for k in FIELDS}}
+
+
+def read(kind: str, marked: str, **wrong) -> setting.Set:
+    text, ans = said(marked)
+    return setting.check({"what": NAMES[kind], **ans, **wrong}, text)
+
+
+def clear(got: setting.Set) -> bool:
+    """当场照办的那一种：写成了一句，一个字都没有没着落的。"""
+    return got.line is not None and not got.lost and not got.odd
+
+
+YOGA = ("time", {"kind": "time", "at": "19:00", "on": {"about": "练瑜伽"}}, [
+    "[以后|talk][练瑜伽|about]的提醒，[要是我没说时间|by]，[都放|talk][晚上七点|value]", "[凡是|talk][练瑜伽|about]，我[没提几点|by]，[一概|talk][晚上七点|value][喊我|talk]",
+    "[练瑜伽|about][这种事|talk][忘了报钟点|by][的话|talk]，就[晚上七点整|value]吧", "[没讲时间|by]的[练瑜伽|about]，[统统|talk]给我定[晚上7点|value]", "[练瑜伽|about]我[不说几点|by]，[默认|talk][19点|value]",
+    "[将来|talk][练瑜伽|about]没说几点，[你看着就按|talk][晚上七点钟|value]"])
+BINS = ("time", {"kind": "time", "at": "09:30", "on": {"days": [5, 6], "about": "倒厨余垃圾"}}, [
+    "以后[周末|days][倒厨余垃圾|about]的提醒，[我没说几点的话|by]就定在[早上九点半|value]", "[周六周日|days][倒厨余垃圾|about]，[没带时间|by]，[一律|talk][上午九点半|value]", "[每个周末|days][倒厨余垃圾|about]我[忘了讲几点|by]就[9点半|value]",
+    "[倒厨余垃圾|about]，[逢周末|days][没报时间|by]的，[麻烦你|talk][早上九点三十分|value][响一声|talk]", "[双休日|days]的[倒厨余垃圾|about][没写钟点|by]，[早晨九点半|value][叫我|talk]", "[周末|days]要[倒厨余垃圾|about]，[没说清几点|by]，那就[早上9:30|value]"])
+ANY = ("time", {"kind": "time", "at": "08:20"}, [
+    "以后[没说几点|by]的，都给我放到[早上八点二十|value]", "[没带钟点|by]的提醒[统统|talk][八点二十分|value]", "我[没报时间|by]，你就[早上8:20|value]", "[忘了说几点|by]的一律[早晨八点二十|value]", "往后[不讲时间|by]，[默认|talk][8点20分|value]", "提醒[没写时间|by]，按[早上八点二十|value]算"])
+NIGHT = ("evening", {"kind": "evening", "at": "21:00"}, [
+    "我[说晚上又没说具体几点|by]的，都按[九点|value]来", "[只讲晚上|by]的提醒，[统统|talk][晚上九点|value]", "[说了晚上没报钟点|by]，就[九点钟|value]", "[光说晚上|by]，[默认|talk][21点|value]", "要是我[讲晚上不讲几点|by]，[晚上9点|value]就行", "[提到晚上没带时间|by]的，[你就|talk][晚上九点整|value]"])
+WEEKNIGHT = ("evening", {"kind": "evening", "at": "21:00", "on": {"days": [0, 1, 2, 3, 4], "about": "写周报"}}, [
+    "[工作日|days][写周报|about]，我[只说晚上|by]就[九点|value]", "[周一到周五|days]的[写周报|about][光讲晚上|by]，[晚上九点|value]", "[平日|days][写周报|about][说了晚上没说几点|by]的[一概|talk][21点|value]", "[写周报|about]，[工作日|days][只提晚上|by]，[默认|talk][九点钟|value]",
+    "[每个工作日|days][写周报|about]要是[只说了晚上|by]，[晚上9点|value][喊我|talk]", "[周一至周五|days][写周报|about][讲了晚上没讲钟点|by]就[九点整|value]"])
+LEAD = ("lead", {"kind": "lead", "n": 72}, [
+    "以后[有期限|by]的[东西|talk]，[早|talk][三天|value][跟我讲一声|talk]", "[快到期|by]的事[提前|talk][3天|value][告诉我|talk]", "[将来凡有截止日期|by]的，[给我留出|talk][三天|value]", "[带截止|by]的提前[三天|value][喊我|talk]", "[有deadline|by]的，[七十二小时|value]前[响|talk]", "[要赶期限|by]的[任务|talk][往前挪|talk][三天|value][提醒|talk]"])
+WINDOW = ("hours", {"kind": "hours", "start": 10, "end": 20}, [
+    "往后你要找我，[就挑|talk][早上十点到晚上八点|value]之间", "[早上10点到晚上8点|value]再来[烦我|talk]", "主动[找我|by]只在[上午十点到晚上八点|value]", "[有话|talk]就[10点到20点|value][说|talk]", "只许[早上十点至晚上八点|value]给我发消息", "给我发消息，[上午10点到晚上8点|value][才行|talk]"])
+SHUT = ("never", {"kind": "hours", "start": 7, "end": 23, "on": {"days": [5, 6]}}, [
+    "[周末|days][夜里十一点到早上七点|value]别给我发消息", "[周六周日|days]，[晚上11点到早上7点|value]不许找我", "[周末|days]别找我，[晚上十一点到早上七点|value]", "[双休日|days][23点到7点|value]请勿打扰我", "[每逢周末|days]，[晚上十一点到早上七点|value][这段|talk]别联系我", "[周末|days]的[晚上11点到早上七点|value]不要给我推送"])
+ALL = (YOGA, BINS, ANY, NIGHT, WEEKNIGHT, LEAD, WINDOW, SHUT)
+WAYS = [(kind, rule, x) for kind, rule, xs in ALL for x in xs]
+
+
+@pytest.mark.parametrize("kind,rule,marked", WAYS)
+def test_one_rule_however_he_puts_it(kind, rule, marked):
+    """同一条规矩，六种说法，带不带哪几天、哪一类事，都是同一条；程序写的那一句读回来也是它。"""
+    got = read(kind, marked)
+    assert clear(got) and got.rule == rule and rules.read(got.line) == rule, (got, marked)
+
+
+LIMITS = ["我出差那几天除外", "下雨就算了", "我老婆的不算", "先试到月底", "除非我在开会", "等我再想想", "周三不用", "急的另说", "只管大的", "别的时候下午三点", "就这一次", "我妹是这么说的", "是不是太晚了"]
+
+
+@pytest.mark.parametrize("limit", LIMITS)
+@pytest.mark.parametrize("saw", ["rest", "talk", None])
+def test_a_limit_is_never_dropped(limit, saw):
+    """每一种说法后面多说一个条件、例外、没定下来：模型写明了的、漏了的，都不当场照办；是带数、带日子、说谁的、反着说的，模型说它没有意思也不算数。"""
+    for kind, _, marked in WAYS:
+        got = read(kind, f"{marked}，" + (f"[{limit}|{saw}]" if saw else limit))
+        if saw != "talk" or limit not in ("急的另说", "只管大的", "下雨就算了", "等我再想想", "就这一次"):          # 这几个字程序不认得，信模型说的
+            assert not clear(got), (marked, limit, got)
+        if saw == "rest":
+            assert limit in "；".join(got.lost), (marked, got)
+
+
+def test_only_what_he_said_counts():
+    """抄来的钟点、哪几天、哪一类事，有一个字不是他说的、改了写法的、一个字抄进两处的、一截里还有别的意思的：不照办。模型说都不是的，什么都没定。"""
+    marked = BINS[2][0]
+    for wrong in ({"value": "早上十点"}, {"value": "九点半左右"}, {"value": None}, {"days": "周六"}, {"days": "下周末"}, {"about": "倒垃圾"}, {"about": "周末倒厨余垃圾"}, {"about": "倒厨余垃圾的提醒，我没说几点的话"}, {"value": "定在早上九点半"}):
+        got = read("time", marked, **wrong)
+        assert not clear(got), (wrong, got)
+    text, ans = said(marked)
+    assert setting.check({"what": rules.NEITHER, **ans}, text) == setting.Set()
+    assert not clear(read("evening", "[只说了晚上|by]就[早上九点|value]")) and not clear(read("never", "[早上九点到晚上九点|value]别找我"))          # 晚上的不能定在早上；剩下的里有半夜
+
+
+def test_only_a_whole_clause_is_a_reason():
+    """说是在说为什么的，要是一整小句；截下来的半句不算，里面可能有条件。"""
+    got = read("time", "[练瑜伽|about][没说时间|by]就[晚上七点|value]，[我那会儿刚下班|why]")
+    assert clear(got) and got.why == ("我那会儿刚下班",)
+    assert not clear(read("time", "[练瑜伽|about][没说时间|by]就[晚上七点|value]，周三[我那会儿刚下班|why]"))
+
+
+def test_what_the_program_writes_reads_back_as_the_same_rule():
+    """程序自己写的一句（rules.say），哪一样、多少、哪几天，读回来一点不差。"""
+    ns = [{"kind": "hours", "start": a, "end": b} for a in range(24) for b in range(1, 25) if a != b % 24] + [{"kind": "hours", "end": x} for x in range(12, 25)] + [{"kind": "hours", "start": x} for x in range(4, 13)]
+    ns += [{"kind": "daily", "n": x} for x in range(21)] + [{"kind": "lead", "n": x} for x in (1, 2, 24, 36, 72, 168)] + [{"kind": "followup", "part": x} for x in rules.PART.values()]
+    ns += [{"kind": k, "at": f"{h:02d}:{m:02d}"} for k in (*rules.CLOCKS, "followup") for h in range(rules.RANGE.get(k, (0, 23))[0], rules.RANGE.get(k, (0, 23))[1] + 1) for m in (0, 15, 30)]
+    for days in (None, [5, 6], [1, 3]):
+        for x in ns:
+            rule = {**x, **({"on": {"days": days}} if days else {})}
+            assert rules.read(rules.say(rule)) == rule, rules.say(rule)
+
+
+# ───────────── 整个一步 ─────────────
+
+BIN = BINS[2][0]
+
+
+def answers(lh, kind: str, marked: str) -> str:  # noqa: F811
+    text, ans = said(marked)
+    lh.local.answers[SETTING] = {"what": NAMES[kind], **ans}
+    return text
+
+
+def picks(line: str, rule: dict) -> list[dict]:
+    """摘的那一步：照抄了他的话，也看出来在定哪一样。"""
+    return [{**habit(line), "rule": {**rules.NONE, **{k: v for k, v in rule.items() if k != "on"}}}]
+
+
+def test_a_clear_order_neither_can_read_is_followed_at_once(lh, env):  # noqa: F811
+    """他的写法、模型照抄的都读不出：多问一次，当场照办，两句都告诉他；下一条周日的、没说几点的，九点半，周三的不是。"""
+    text = answers(lh, "time", BIN)
+    note = turn(lh, uid(), 1, text, remember=True, heard=picks(text, BINS[1]))
+    ((line, rule),) = governs(env).items()
+    assert rule == BINS[1] and f"你说的是「{text}」，我照上面这一句办" in note and "还没照着办" not in note and "吗？" not in note, note
+    (s,) = kept(env)["settings"]
+    assert (s["prompt"], s["kind"], s["read"], s["lost"], s["odd"]) == (setting.VERSION, "time", True, 0, 0) and "厨余" not in str(s)
+    c, d = lh.client(), datetime.now().astimezone() + timedelta(days=1)
+    sunday, wednesday = (f"{x.month}月{x.day}号" for x in (d + timedelta(days=(n - d.weekday()) % 7) for n in (6, 2)))
+    same = {rules.topic(rule["on"]): "是"}
+    assert [at(env, r) for what, day in (("倒厨余垃圾", sunday), ("倒厨余垃圾桶", wednesday)) for r in remind(lh, c, what, day, same)] == ["09:30", "09:00"]
+
+
+def test_a_sentence_the_program_reads_costs_no_extra_question(lh, env):  # noqa: F811
+    for text in (EIGHT, "以后周末练吉他的提醒，没说几点就定在上午十一点", "晚上九点以后别找我"):
+        turn(lh, uid(), 1, text, remember=True, heard=sets(text))
+    turn(lh, uid(), 1, "我不吃香菜", remember=True, heard=[habit("不吃香菜")])
+    assert lh.local.asked(SETTING) == [] and [r["kind"] for r in governs(env).values() if r] == ["time", "time", "hours"]
+
+
+@pytest.mark.parametrize("saw", ["[我出差那几天除外|rest]", "我出差那几天除外"])
+@pytest.mark.parametrize("order", [item(1, 2, but=[3], kind=DO), item(1, 2, kind=DO)])
+def test_a_condition_beside_it_is_said_and_not_followed(lh, env, saw, order):  # noqa: F811
+    """带着条件的，两处模型各看见了、没看见：都不照着办，告诉他是哪几个字没读准，或者拿整句问他一次；不拿丢了条件的一句问他。"""
+    text = answers(lh, "time", f"{BIN}，{saw}")
+    reads(lh, order, rest=[] if order["but"] else [3])
+    note = turn(lh, uid(), 1, text, remember=True, heard=picks(text, BINS[1]))
+    assert not any(governs(env).values()) and rules.say(BINS[1]) not in note, note
+    if order["but"]:
+        assert governs(env) == {text: None} and "还没照着办，「我出差那几天除外」我没读准" in note and "对吗？" not in note, note
+    else:
+        assert governs(env) == {} and note.count("？") == 1 and f"以后都照「{text}」办，对吗？" in note, note
+
+
+@pytest.mark.parametrize("why", ["漏了几个字", "和摘的那一步不一样"])
+def test_what_is_not_certain_is_asked_once(lh, env, why):  # noqa: F811
+    """模型漏了几个字没说、报的数和摘的那一步对不上：不照着办，拿写好的一句问他；答「对」就照办，不答照旧。"""
+    text, conv = answers(lh, "time", BIN.replace("就定在", "就挪在") if why == "漏了几个字" else BIN), uid()
+    note = turn(lh, conv, 1, text, remember=True, heard=picks(text, BINS[1] if why == "漏了几个字" else {**BINS[1], "at": "21:30"}))
+    line = rules.say(BINS[1])
+    assert governs(env) == {} and note.count("？") == 1 and f"我照这样办：{line}，对吗？" in note, note
+    turn(lh, conv, 2, "对", remember=True)
+    assert governs(env) == {line: BINS[1]}
+
+
+def test_his_own_affairs_are_not_a_setting(lh, env):  # noqa: F811
+    """单独问了说都不是：不照着办，告诉他。"""
+    text = "以后每周三晚上七点我去练车"
+    note = turn(lh, uid(), 1, text, remember=True, heard=picks(text, YOGA[1]))
+    assert not any(governs(env).values()) and "还没照着办" in note, note
+
+
+# ───────────── 筛提醒的当成了要提醒 ─────────────
+
+BILL = "[交水电费|about]的事，[没说几点以后|by]就[中午十二点|value][提醒我|talk]"
+NOON = {"kind": "time", "at": "12:00", "on": {"about": "交水电费"}}
+
+
+def pending(env) -> list[str]:
+    p = env.scalar("SELECT payload FROM records WHERE kind = 'audit.asked' ORDER BY seq DESC LIMIT 1")
+    return [x["what"] for x in p["pending_out"]]
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_a_rule_taken_for_an_unclear_reminder_is_a_rule(lh, env, same):  # noqa: F811
+    """「交水电费的事，没说几点以后就中午十二点提醒我」：筛提醒的当成一条没说清的提醒、要问他。看出来是在定以后怎么办：记下、照办，那一问不问了，下一句也不当成在答它；决定记录里写着为什么没建。
+    本机模型说它就是那条提醒（same），也不问、不算。"""
+    text, conv = answers(lh, "time", BILL), uid()
+    note = turn(lh, conv, 1, text, remember=True, remind=[{"what": "交水电费", "when": "中午十二点", "repeat": None}], heard=picks(text, NOON), same=[text] if same else ())
+    assert [*governs(env).values()] == [NOON] and lh.local.asked(ORDERS) == [], (note, kept(env))
+    assert "没建提醒" not in note and "请问他" not in note and f"你说的是「{text}」" in note and pending(env) == [] and reminders(env) == []
+    why = env.scalar("SELECT payload FROM records WHERE kind = 'chat.decision' AND payload->>'point' = 'unclear' ORDER BY seq DESC LIMIT 1")
+    assert why["chose"] == "没建提醒「交水电费」" and "以后怎么办" in why["why"]
+    n = len(lh.local.asked(ASKED))
+    turn(lh, conv, 2, "明天下午五点", remind=None)
+    assert "交水电费" not in "".join(lh.local.asked(ASKED)[n:]) and reminders(env) == []
+
+
+def test_the_question_about_another_reminder_stays(lh, env):  # noqa: F811
+    """同一句里另有一件没说清的提醒：那一问照旧。"""
+    text = answers(lh, "time", BILL)
+    note = turn(lh, uid(), 1, f"{text}。睡觉前提醒我交表", remember=True, heard=picks(text, NOON),
+                remind=[{"what": "交水电费", "when": "中午十二点", "repeat": None}, {"what": "交表", "when": "睡觉前", "repeat": None}])
+    assert [*governs(env).values()] == [NOON] and pending(env) == ["交表"] and "「交表」" in note and "没建提醒：" not in note.replace("「交表」", ""), note

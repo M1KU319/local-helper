@@ -110,7 +110,8 @@ def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: li
     hear = Hear(*at, fix, screen)
     for step in (fix, screen, hear):
         step.planned({"remember": remember, "correct": bool(points), "remind": bool(remind)})
-    note = "\n".join(x for x in (fix.note(), screen.note(), hear.note(), *(f"- {x}" for x in (hear.put or "").splitlines())) if x)          # put：不给回答的模型，程序自己跟他说的
+    mine = hear.note()                                   # 照入口：先等它
+    note = "\n".join(x for x in (fix.note(), screen.note(), mine, *(f"- {x}" for x in (hear.put or "").splitlines())) if x)          # put：不给回答的模型，程序自己跟他说的
     if answer is not None or hear.put:
         rec = {"conversation": conv, "turn": n, "question": text, "answer": (answer or "好的。") + (f"\n\n{hear.put}" if hear.put else ""), "status": "failed" if failed else "done", "answered_by": "local",
                **({"ask": {"said": hear.put, "t_ms": ledger.now_ms()}} if hear.put else {})}
@@ -1308,7 +1309,7 @@ def test_two_habits_one_of_them_the_reminder(lh, env):  # noqa: F811
     (ask,) = lh.local.asked(ORDERS)
     assert ordered(ask) == (["量血压（每天早上八点）"], [("1", "BP check at breakfast"), ("2", "no BP alarms at weekends")]) and text in ask
     rec = env.scalar("SELECT payload FROM records WHERE kind = 'audit.remember' ORDER BY seq DESC LIMIT 1")
-    assert (rec["orders"], *(rec["order"][k] for k in ("prompt", "asked", "same"))) == (1, "order-1", 2, 1) and rec["order"]["took_ms"] >= 0
+    assert (rec["orders"], *(rec["order"][k] for k in ("prompt", "asked", "same"))) == (1, "order-2", 2, 1) and rec["order"]["took_ms"] >= 0
     assert remember_note(lh, text, [fact("血压偏高", "健康")], remember=True, remind=[{"what": "量血压", "when": None, "repeat": "每天早上八点"}])[0] == ["血压偏高"]
     assert len(lh.local.asked(ORDERS)) == 1
 

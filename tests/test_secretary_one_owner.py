@@ -9,12 +9,15 @@ import pytest
 from test_secretary import ASKED, CORRECT, LASTING, ORDERS, uid
 from test_secretary_learn import heads
 from test_secretary_memory import fact, habit, lh, say  # noqa: F401
+from test_secretary_orders_kept import item, reads
 from test_secretary_proactive import local, proactive, reminders  # noqa: F401
-from test_secretary_remembered import active, forget, kept, noted, turn
+from test_secretary_remembered import active, forget, kept, noted, ordered, turn
 from test_secretary_rules_beside import ELEVEN, GUITAR, governs, sets, told
 from test_secretary_scope import at, remind, timed
 
-from local_helper.secretary import plain, remember, rules
+from local_helper.secretary import again, plain, remember, rules
+from local_helper.secretary.remember import NO_ORDER, REMINDS, RULES
+from local_helper.secretary.standing import DO
 
 
 def day(weekday: int) -> datetime:
@@ -123,6 +126,51 @@ def test_a_clause_that_only_led_to_a_question_about_a_new_reminder_is_still_read
     note = turn(lh, uid(), 1, text, remember=True, remind=[{"what": "交水电费", "when": when}], heard=sets(line), same=(line,) if same else ())
     assert live(env) == [] and len(active(heads(env))) == want and "「交水电费」" in note, (note, kept(env))
     assert kept(env)["owners"]["made"] == [] and kept(env)["owners"]["wait"], kept(env)["owners"]
+
+
+# --- 办了的一句归那条提醒，它的原因留在更正里；别的几句说了什么，才照那几句记
+
+DONE = {                                             # 他怎么说的、认改动的、筛提醒的各看出什么
+    "改了时间": ("遛狗那条改到晚上七点半", {"action": "retime", "when": "晚上七点半"}, None), "取消了": ("遛狗那条取消吧", {"action": "cancel"}, None),
+    "改了写法": ("遛狗那条改成遛狗和倒垃圾", {"action": "reword", "what": "遛狗和倒垃圾"}, None), "新建的": ("明天晚上七点半提醒我洗车", None, {"what": "洗车", "when": "明天晚上七点半", "repeat": None}),
+    "只问了他": ("遛狗那条换个时间", {"action": "retime", "when": None}, None)}
+BESIDE = {                                           # 旁边的一句，它是什么
+    "原因": ("我下午要去开会", None), "带着时候的原因": ("天热的时候地面太烫", None), "一直这样的原因": ("我一般吃完晚饭才有空", None), "别人的事": ("我妹妹对狗毛过敏", fact("妹妹对狗毛过敏", "健康", ("妹妹", "人物"))),
+    "另一条做法": ("以后出门前都提醒我带水", habit("出门前都提醒带水")), "没有别的": ("", None)}
+
+
+@pytest.mark.parametrize("model", ["看得准", "都当成做法"])
+@pytest.mark.parametrize("found", [True, False])
+@pytest.mark.parametrize("beside", BESIDE)
+@pytest.mark.parametrize("act", DONE)
+def test_a_mere_change_is_never_a_habit(lh, env, monkeypatch, act, beside, found, model):  # noqa: F811
+    """摘的那一步把整句当成一条习惯（看不准的，原因也另摘成一条）：建了、改了、取消了的那一句说的，一个字都不进记着的事，不管本机模型后来怎么看它、那条更正查不查得到（found）；改它的原因不记成习惯，留在更正里；
+    别人的事照记，另一句定的做法只照那一句记，一样只记一遍。新建的、只问了他的，没有更正可查：看得准的模型说了算，看不准的，也只会记那另一句他自己的字。"""
+    said, change, made = DONE[act]
+    words, item_ = BESIDE[beside]
+    conv, text = uid(), f"{said}，{words}" if words else said
+    turn(lh, conv, 1, "1月6号下午五点提醒我遛狗", remind=[{"what": "遛狗", "when": "1月6号下午五点", "repeat": None}])
+    if beside == "另一条做法":
+        reads(lh, item(2, kind=DO), rest=[1])
+    if not found:
+        monkeypatch.setattr(again, "changes", lambda *_: [])
+
+    def looks(prompt: str) -> dict:
+        return {n: RULES if model == "都当成做法" or "带水" in x else REMINDS if said[:2] in x or said[-4:] in x else NO_ORDER for n, x in ordered(prompt)[1]}
+    note = turn(lh, conv, 2, text, remember=True, points=[{"target": "r1", **change, "reason": words if "原因" in beside else None}] if change else [], remind=[made] if made else [], same=looks,
+                heard=[habit(text), *([item_] if item_ else [habit(words)] if words and model == "都当成做法" else [])])
+    lines = [(e["kind"], e["line"]) for e in heads(env).values() if e["status"] == "active"]
+    habits, facts = [x for k, x in lines if k == "chat.habit"], [x for k, x in lines if k == "chat.fact"]
+    assert len(facts) == (beside == "别人的事"), (lines, note)
+    if act == "只问了他" and model == "都当成做法" and not words:          # 整句都在问他的：模型说是另外的做法，照记
+        return
+    assert not [x for x in habits if any(w in x for w in ("七点半", "取消", "倒垃圾", "换个时间"))], (habits, note)
+    if beside == "另一条做法":
+        assert len(habits) == 1 and "带水" in habits[0], (habits, note)
+    elif model == "看得准" or act not in ("新建的", "只问了他"):
+        assert habits == [], (habits, note, kept(env))
+    if act not in ("新建的", "只问了他"):
+        assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.correction'") == 1
 
 
 # --- 备注是什么，在写它的地方定，不从字里认

@@ -63,6 +63,7 @@ CHANGED = {"same": "是", "one": "是", "old": "不对了"}          # 换掉记
 LASTING = "是只有这一次不一样，还是从此就变了"
 ORDERS = "从他的话里还摘出了几条"
 STANDING = "从里面找出说「以后怎么办」的"
+SETTING = "助手有几样做法可以由他定"
 ASIDE = "逐段看它和那句做法是什么关系"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
@@ -89,6 +90,11 @@ def all_answered(prompt: str) -> dict:
 def other_rules(prompt: str) -> dict:
     """这一轮说到了提醒、又摘出了习惯的，问它是不是就是那条提醒：都答另外的做法。"""
     return {n: "另外的做法" for n in re.findall(r"^(\d+)：", prompt.split("<<<\n")[3], re.M)}
+
+
+def no_setting(prompt: str) -> dict:
+    """他的话程序读不出、单独问在定哪一样的：都答不是。"""
+    return {"what": "都不是", "about": None, "days": None, "value": None, "by": None, "rest": [], "why": [], "talk": []}
 
 
 def lasted(prompt: str) -> dict:
@@ -138,7 +144,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: lasted, ORDERS: other_rules, STANDING: all_his, ASIDE: all_reasons, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None, "on": None, "but": None},
+                        REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: lasted, ORDERS: other_rules, SETTING: no_setting, STANDING: all_his, ASIDE: all_reasons, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None, "on": None, "but": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
@@ -166,7 +172,7 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING, LASTING))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING, SETTING, LASTING))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:

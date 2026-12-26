@@ -81,7 +81,7 @@ def test_he_can_edit_and_drop_what_was_remembered_before(lh, env, old):
 
 
 def test_the_card_asked_before_can_still_be_answered(lh, env, old):
-    """装以前问出去、还没答的那张：答「是」照旧记成习惯；答过不是的，同样的不再问。写好了还没发出去的那张（只写着一处改动，没有 of），装上以后的头一次心跳就问；
+    """装以前问出去、还没答的那张：答「是」照旧记成习惯；答过不是的，同样的不再问。写好了还没发出去的那张，装上以后的头一次心跳就问（这几张是现在的样子：test_installed_rows.was）；
     那一版写的上一周的数里没有推后的（pushed），也不耽误。"""
     c, was = old
     (card,) = [x for x in learns(env) if x["status"] == "asked"]
@@ -93,7 +93,7 @@ def test_the_card_asked_before_can_still_be_answered(lh, env, old):
     now = datetime.now().astimezone().replace(hour=12, minute=0)
     for _ in range(2):
         lh.beat(now)
-    assert not proactive(env, "job_failed") and [m["text"].split("以后都这样吗")[-1] for m in proactive(env, "learn")[n:]] == ["：修东西的事晚上再问我"]
+    assert not proactive(env, "job_failed") and [m["text"].split("以后都这样吗：")[-1].split("（是：")[0] for m in proactive(env, "learn")[n:]] == ["修东西的事晚上再问我"]
     assert [x["status"] for x in learns(env) if x["line"] == "修东西的事晚上再问我"] == ["asked"]
     # 装上以后他又改一处，照样看
     rid = remind(lh, c, uid(), "后天提醒我修门铃", "修门铃", "后天")

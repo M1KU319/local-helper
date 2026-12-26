@@ -48,7 +48,7 @@ from .. import erase
 from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, AUDIT_CORRECT, REMINDER, SOURCE, again, consent, decisions, ledger, memory, phrase, plain, rules, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, DECISION, REMINDER, SOURCE, again, consent, decisions, ledger, memory, phrase, plain, rules, when
 from .when import day_time
 
 PROMPT_VERSION = "asked-7"            # asked-6：输出前加了引原话用「」（话里带引号时回答常不成 JSON）；asked-7：说完以后又说了什么（after）
@@ -810,6 +810,8 @@ class Screen:
         self.lines: list[str] = []
         self.past: set[consent.Source] = set()       # 备注里的话还出自哪里（told_in）
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words；kept：上一轮等着补时间，他这一整句只在定以后怎么办，不是在答，那几件接着等
+        self.unsure: dict[int, tuple[str, dict]] = {}      # 没说清、正要问他的（留底 unclear 的第几件）：备注里的那一行，写了的决定记录
+        self.rec: dict = {}                          # 写了的留底
         self.waits: list[str] = []                   # 接着等的几件，由程序自己跟他说（remember.Hear._tell），一件一句
         self.left = rules.settled(text, datetime.fromtimestamp(t_ms / 1000, when.zone(tz)).date())[1]          # 去掉在定以后怎么办的几句，剩下的话：提醒只从这里筛
         self.read()
@@ -817,7 +819,7 @@ class Screen:
     def read(self) -> None:
         """从头来：记下从哪一刻起读的总账（since，写的时候用），读上一轮等着补时间的。同一轮改过的提醒（fix）里有被彻底删了的：
         抛 Erased，这一轮不能再写了。"""
-        self.lines, self.waits = [], []
+        self.lines, self.waits, self.unsure = [], [], {}
         with self.app.pool.connection() as conn:
             self.since = erase.ledger_top(conn)
             if self.fix.erased(conn):
@@ -848,6 +850,20 @@ class Screen:
         """备注里的话还出自哪里：接着以前没说清的，算说它的那几轮；哪天是从上回那条提醒来的（last_day），算那一条的出处；模型写的事里有他没说、他的哪条习惯里有的字，也出自那一条（plain.lent），
         给它看了的习惯里不能发的几条，看不出抄没抄，都算。已经有了、没再建的那一条（多半是别的对话里建的），它的出处。没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
         return self.past if self.lines or self.waits else set()
+
+    def ruled(self, ns: list[int], t: int) -> list[dict]:
+        """没说清、正要问他的第几件（ns），他那几句其实是在定以后怎么办（remember.Hear 看出来的）：不问他，也不等他答；上一轮就在等他答的那件，接着等。返回要写的：这一轮的留底、那几条决定记录各一版新的。"""
+        out, waited = [], {when.flat(p["what"]) for p in self.pending}
+        ns = [n for n in ns if when.flat(self.rec["unclear"][n]["what"]) not in waited]
+        for n in ns:
+            line, d = self.unsure[n]
+            self.lines = [x for x in self.lines if x != line]
+            out.append(ledger.record(DECISION, d["ext_id"], {**d["payload"], "chose": d["payload"]["chose"].removesuffix("，先问你"), "why": "你那一句是在定以后怎么办，照记住的事办，不是要一条提醒"}, t))
+        if out:
+            first = len(self.rec["pending_out"]) - len(self.rec["unclear"])          # 没说清的几件排在最后，照先后
+            out.append(ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", {
+                **self.rec, "pending_out": [p for k, p in enumerate(self.rec["pending_out"], -first) if k not in ns], "local_note": "\n".join(self.lines) or None}, t))
+        return out
 
     def start(self, because: str) -> None:
         if self.thread is None:
@@ -934,7 +950,7 @@ class Screen:
         if self.because == "kept":
             rec["pending_out"] = self.pending
             self.waits = [f"上一轮问你的还等着你答：「{p['what']}」还没建提醒，要你说{needs(p)}。" for p in self.pending]
-        for it in unclear:
+        for n, it in enumerate(unclear):
             why = it["why"]
             rec["unclear"].append(it)
             recs.append(decisions.unclear(it, conversation_id=self.conv, tz=self.tz, model=rec["model"],
@@ -945,6 +961,7 @@ class Screen:
                 f"- 他要提醒「{it['what']}」，但{why}，没建。请告诉他，问他还要不要提醒、{needs(it)}。" if it["gone"] else
                 f"- 他要每次都提醒「{it['what']}」，但没说清（{why}），没建。请问他{needs(it)}。" if it["repeat"] else
                 f"- 他要提醒「{it['what']}」，但没说清什么时候（{why}），没建。请问他{needs(it)}。")
+            self.unsure[n] = self.lines[-1], recs[-1]
             turns_said = {self.turn} | {n for p in self.pending if when.flat(p["what"]) == when.flat(it["what"]) for n in p["turns"]}
             rec["pending_out"].append({**{k: it[k] for k in ("what", *TIMES, "deadline", "rest", "said_ms", "gone", "undated", "clear", "both", "ahead")}, **({"fits": it["fits"]} if "fits" in it else {}), "turns": sorted(turns_said)})
         with app.reminder_lock:                      # 查有没有一样的到写进去之间，别的对话建不进来
@@ -979,7 +996,7 @@ class Screen:
             if failed is not None:
                 self.lines = [NOT_CHECKED]
             rec["local_note"], rec["seen"] = "\n".join(self.lines) or None, consent.pack(self.told_in())
-            rec["took_ms"] = round((time.monotonic() - t0) * 1000)
+            rec["took_ms"], self.rec = round((time.monotonic() - t0) * 1000), rec
             self.abort.check()
             app.write([*recs, ledger.record(AUDIT_ASKED, f"{self.conv}/{self.turn}", rec, ledger.now_ms())], since=self.since,
                       conv=self.conv, message_id=self.message_id)

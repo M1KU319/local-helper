@@ -44,6 +44,10 @@ def raw() -> str:
 def was(env, tmp_path, raw) -> dict:
     """库是那一版留下的样子，新版还没起来。向量没留，填一个假的。"""
     was = today(raw)
+    # 他的总账里没有问过的「以后都这样吗」（2026-12-25 数过，装以前再数一次），没有搬它们的代码：这里的几张写成现在的样子，别的旧记录照原样
+    lines = {r["ext_id"]: r["payload"]["target"]["line"] for r in was["tables"]["records"] if r["kind"] == "chat.correction"}
+    for p in (r["payload"] for r in was["tables"]["records"] if r["kind"] == "chat.learn" and r["payload"].get("point") not in (decisions.NAME, decisions.CLOUD)):
+        p |= {"of": [p["correction_id"]], "about": f"{p['point']}/{p['action']}", "covers": None, "matters": [lines[p["correction_id"]]], "stays": None, "over": [], "cites": [], "effect": None}
     for r in was["tables"]["chunks"]:
         r["embedding"] = "[1" + ",0" * (was["dim"] - 1) + "]"
     with env.pool.connection() as conn, conn.transaction():

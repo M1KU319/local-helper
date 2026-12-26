@@ -649,7 +649,7 @@ def test_a_name_judged_by_it_goes_with_it(lh, env, tmp_path, scope):            
 
 def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):       # noqa: F811
     """「以后都这样吗」答了是记下的习惯：问的那条消息、归纳那一句的留底也跟着删。归纳出来、因为已经记着没问的，也没有那一句。"""
-    c, line = lh.client(), "面试的事不用跟进"
+    c, lines = lh.client(), [f"「第 {i} 次面试怎么样了」的事不用跟进" for i in (1, 2)]
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     lh.local.answers[LEARN] = sees("面试")
     for i in (1, 2):
@@ -659,23 +659,24 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
         lh.local.answers[INFERRED] = {"followups": []}
         talk(lh, c, conv, "这个别跟进了，我自己有数", [{"target": "r1", "action": "cancel", "when": None, "reason": "我自己有数"}])
         lh.beat(day + timedelta(days=i))
-        if i == 1:
+        if i == 1:                                   # 答了是，又把记下的那一句改成了第 2 次的：第 2 次归纳出来的，已经记着
             c.learn(learns(env)[0]["learn_id"], answer="yes")
-    wrote = env.scalar("SELECT json_agg(payload->'skipped' ORDER BY seq) FROM records WHERE kind = 'audit.learn' AND payload->>'line' = %s", line)
-    assert wrote == [None, "已经记着"] and heads(env)["h1"]["line"] == line
+            c.rewrite("h1", lines[1], lines[0])
+    wrote = [env.scalar("SELECT json_agg(payload->'skipped' ORDER BY seq) FROM records WHERE kind = 'audit.learn' AND payload->>'line' = %s", x) for x in lines]
+    assert wrote == [[None], ["已经记着"]] and heads(env)["h1"]["line"] == lines[1]
     wipe(lh, memory="h1")
-    nowhere(lh, tmp_path, line)
+    nowhere(lh, tmp_path, *lines)
     assert len(corrs(env)) == 2
 
 
 @pytest.mark.parametrize("answer", [None, "no"])
 def test_a_question_with_the_same_words_goes_with_it(lh, env, tmp_path, answer):         # noqa: F811
     """问过「以后都这样吗」，没答、答了不是，他自己写下了一字不差的一句：彻底删它，问过的那一句也跟着删。问的是别的话：不动。"""
-    c, line, other = lh.client(), "面试的事不用跟进", "合同的事不用跟进"
+    c, other, line = lh.client(), *(f"「第 {i} 件怎么样了」的事不用跟进" for i in (1, 2))
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     for i, x, said in ((1, other, "no"), (2, line, answer)):
         cancelled(lh, c, uid(), f"第 {i} 件怎么样了", "我自己有数")
-        lh.local.answers[LEARN] = sees(x.removesuffix("的事不用跟进"))
+        lh.local.answers[LEARN] = sees()
         lh.beat(day + timedelta(days=i))
         if said:
             c.learn(next(q["learn_id"] for q in learns(env) if q["line"] == x), answer=said)
