@@ -118,6 +118,7 @@ ASKED = """他{when}说的是：
 - 「在答，不改了」：他说算了、不用了，或者问的几条都不是。changes 写空的。
 - 「不是在答」：这次说的是别的事、问别的，或者另外要提醒什么。changes 只照他这次说的写，那一轮的不算。
 {more}"""
+OFFERED = "不要了"                                      # 问他的那几样里（_unsure），不要这一条了的是这几个字
 # 问的是他要不要动它（_unsure）的，再多这一句：「不要了」答的是不要这一条，不是不改了
 ASKED_UNSURE = """他还没说过要改，问的是他要不要动：说不要了、不用提醒了、取消，或者说了改到什么时候、改成什么的，是「在答，要改」，action 照他这次说的写；说照旧、不用改、就这样的，是「在答，不改了」。
 """
@@ -1255,7 +1256,7 @@ class Fix:
     def _unsure(self, rec: dict, ch: dict, p: dict, o: Asked | None = None) -> None:
         """刚问过它为什么，他这一句看不出要不要动它：不动，请回答的模型问他，等他答。o：问过了，他答的还是看不出。"""
         self.spoken.append(p["reminder_id"])
-        needs = "要改、不要了，还是照旧"
+        needs = f"要改、{OFFERED}，还是照旧"
         self._ask(rec, {**ch, "action": UNCLEAR, "what": None, "when": None, "which": None, "once": False}, "看不出要不要动它",
                   f"「{p['text']}」没动：看不出他要不要动它。它现在是「{again.line(p, self.got)}」。请照他说的问他一句：{needs}。不要说已经改了、取消了。", needs, [p["reminder_id"]], o.turns if o else ())
 
@@ -1323,7 +1324,8 @@ class Fix:
 
     def _reminder(self, t: dict, ch: dict, text: str, shown: dict[str, dict], now: datetime, clocks: rules.Ways, rec: dict, found: list[dict],
                   o: Asked | None = None) -> None:
-        """o：他是在答上一轮问的这一处（_reply）：要改，他上一轮说了；这一句只看是不是干脆的（plain.wavers），不用是一句完整的吩咐。"""
+        """o：他是在答上一轮问的这一处（_reply）：要改，他上一轮说了；这一句只看是不是干脆的（plain.wavers），不用是一句完整的吩咐。
+        问的是要不要动它的（UNCLEAR），他还没叫改过：照问他的那几个字答「不要了」，就是不要这一条，不是不改了；「算了」「不用了」两样都说得通，照旧再问。"""
         said = f"{o.said}。{text}" if o else text
         app, p, drew = self.app, t["p"], self._drew(t, ch, shown, said)
         self.kept_in |= drew
@@ -1341,7 +1343,8 @@ class Fix:
         if ch["action"] == "reword" and ch["what"] == p["text"]:          # 改不改都一样：没有什么要问的
             self._ask(rec, ch, AS_IS, f"「{p['text']}」本来就是这样，没动。")
             return
-        if no := doubt(text, ch, shown, found, now) if o is None else plain.wavers(text, ch["action"], now.date()):
+        offered = o is not None and o.u["action"] == UNCLEAR and ch["action"] == "cancel" and OFFERED in phrase.norm(text)
+        if no := doubt(text, ch, shown, found, now) if o is None or offered else plain.wavers(text, ch["action"], now.date()):
             do = DOING[ch["action"]]
             self._ask(rec, ch, no, f"「{p['text']}」没动：不能确定他是不是要{do}（{no}）。请问他一句，不要说已经{do}了。", f"是不是要{do}", [p["reminder_id"]], o.turns if o else ())
             return
