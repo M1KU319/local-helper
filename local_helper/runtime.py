@@ -10,7 +10,7 @@ from typing import Callable, Protocol
 
 from pydantic import ValidationError
 
-from .contracts import (Agent, Choice, Conflict, Contract, FollowupChoice, Followups, MailQuery, Model,
+from .contracts import (Agent, Choice, Conflict, Contract, FollowupChoice, Followups, MailQuery, Memo, MemoChoice, Model,
                         Outline, Plan, Policy, Query, Result, Task, Workflow)
 from .inference import BadAnswer, Profile, VisionModel, profile
 
@@ -70,12 +70,13 @@ class Assistant:
 
     def run(self, name: str, context: dict, contract: type[Contract], execute: Callable[[Contract], Result],
             trace: list, abort=None, *, refresh: Callable[[Result], tuple[dict, dict]] | None = None,
+            initial: Callable[[], None] | None = None,
             query: Callable[[Query | MailQuery], tuple[dict, Callable[[], None]]] | None = None) -> Result:
         """Only a known, uncommitted conflict can trigger a new decision. Never resubmit a plan."""
         tools = self.policy.tools if name != "errand" else ["remember"]
         decision_type = contract
         if query and self.policy.read_steps:
-            decision_type = {Plan: Choice, Followups: FollowupChoice}.get(contract, contract)
+            decision_type = {Plan: Choice, Followups: FollowupChoice, Memo: MemoChoice}.get(contract, contract)
         form = tool_form(decision_type, tools)
         attempt = reads = 0
         refreshed = False
@@ -99,6 +100,9 @@ class Assistant:
                     dispatch = self.renderer.prepare(task) if self.agent is self.renderer else partial(self.agent.decide, task)
                     if abort:
                         abort.check()
+                    if initial is not None:
+                        initial()
+                        initial = None
                     if pending:
                         observe, read_event = pending
                         observe()
@@ -121,9 +125,11 @@ class Assistant:
                 event["model_ms"] = round((time.monotonic() - started) * 1000, 3)
                 if abort:
                     abort.check()
-                if isinstance(decision, (Choice, FollowupChoice)) and decision.read:
+                if isinstance(decision, (Choice, FollowupChoice, MemoChoice)) and decision.read:
                     if isinstance(decision, FollowupChoice):
                         mixed = bool(decision.followups)
+                    elif isinstance(decision, MemoChoice):
+                        mixed = bool(decision.reminders)
                     else:
                         mixed = bool(decision.actions) or decision.question is not None or decision.supplement or decision.answer_ids is not None
                     if mixed:

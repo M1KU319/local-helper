@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from .. import erase
-from ..contracts import HISTORY, Conflict, Followups, Result, Schedule
+from ..contracts import HISTORY, Conflict, FollowupQuery, Followups, Memo, Result, Schedule
 from ..gateway import HISTORY_CHARS, Erased, Stale, error_text
 from ..inference import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, authority, catalog, consent, decisions, inputs, ledger, memory,
@@ -76,9 +76,9 @@ def active(conn) -> list[dict]:
     return sorted(rows, key=lambda r: r["due_ms"])
 
 
-def propose(app, assistant, segments, zone, history, since, trace, observed, *, source_check, names=None, message: inputs.Message | None = None):
-    """One local judgement across the signed turn or memo segments, including cancellations."""
-    now = app.now()
+def plan_background(app, assistant, context, since, trace, observed, *, source_check, validate, followup_at=None):
+    """Share the read boundary between follow-up planning and the earlier memo extraction step."""
+    infer = followup_at is not None
 
     def check(conn):
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -88,46 +88,67 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
 
     with app.pool.connection() as conn:
         check(conn)
-        have, gone, habits = active(conn), cancelled(conn, now), memory.governing(conn)
-        text = "\n".join(s["text"] for s in segments)
-        listing = consent.offer(conn, have, since)
-        candidates = {r["ext_id"]: r["seq"] for r in listing}
-        policy = assistant.policy
-        if policy.context_mode == "catalog":
-            listing = []
-        initial = [dict(id=r["ext_id"], text=r["text"], due_ms=r["due_ms"]) for r in listing]
-        if policy.context_mode == "adaptive" and len(json.dumps(initial, ensure_ascii=False)) > policy.initial_chars:
-            listing, initial = [], []
-        stopped = consent.offer(conn, gone, since)
+        habits = memory.governing(conn)
+        forbidden = kernel.blocked(habits)
+        listing = consent.offer(conn, active(conn), since) if infer else []
+        stopped = consent.offer(conn, cancelled(conn, followup_at), since) if infer else []
         permitted = consent.offer(conn, habits, since)
-        shown = consent.given(conn, [*listing, *stopped, *permitted], since)
-    observed.extend([r["ext_id"] for r in listing + stopped] + [h["id"] for h in permitted])
-    context = dict(segments=segments, history=history, zone=zone.key, now=now.astimezone(zone).isoformat(),
-                   active=initial,
-                   cancelled=[dict(id=r["ext_id"], text=r["text"], at=r["t_event"].isoformat()) for r in stopped], habits=[{"id": e["id"], "line": memory.told(e)} for e in permitted])
+    candidates = {"memory": {e["id"]: e["seq"] for e in permitted}}
+    if infer:
+        candidates["reminders"] = {r["ext_id"]: r["seq"] for r in listing}
+    policy = assistant.policy
+    if policy.context_mode == "catalog":
+        listing, permitted = [], []
+    reminders = [dict(id=r["ext_id"], text=r["text"], due_ms=r["due_ms"]) for r in listing]
+    preferences = [dict(id=e["id"], line=memory.told(e)) if infer else e["line"] for e in permitted]
+    if policy.context_mode == "adaptive" and len(json.dumps([reminders, preferences], ensure_ascii=False)) > policy.initial_chars:
+        listing, permitted, reminders, preferences = [], [], [], []
+    context["habits"] = preferences
+    if infer:
+        context.update(active=reminders, cancelled=[dict(id=r["ext_id"], text=r["text"], at=r["t_event"].isoformat())
+                                                    for r in stopped])
     if policy.context_mode != "full":
-        context["catalog"] = dict(reminders=len(candidates))
-    if names is not None:
-        context["names"] = names
-    ready = []
-    offered = memory.offered(permitted)
-    snapshot = catalog.Snapshot(since, {}, shown, context, set(observed))
+        context["catalog"] = {resource: len(rows) for resource, rows in candidates.items()}
+    offered = {}
+    snapshot = catalog.Snapshot(since, {}, set(), context, set())
 
-    def eligible(conn):
-        check(conn)
-        rows = [r for r in active(conn) if candidates.get(r["ext_id"]) == r["seq"]]
-        return {r["ext_id"] for r in consent.offer(conn, rows, since)}
+    def eligible(conn, resource):
+        rows, key = (memory.governing(conn), "id") if resource == "memory" else (active(conn), "ext_id")
+        current = [r for r in rows if candidates[resource].get(r[key]) == r["seq"]]
+        return {r[key]: r for r in consent.offer(conn, current, since)}
 
-    def query(request):
+    def initial():
+        # Only after the rendered request fits. Failed preparation cannot establish a reference.
+        with app.pool.connection() as conn:
+            check(conn)
+            if ((listing and candidates["reminders"].keys() != eligible(conn, "reminders").keys()) or
+                    (permitted and candidates["memory"].keys() != eligible(conn, "memory").keys()) or
+                    (stopped and consent.closed(conn, stopped, since))):
+                raise Conflict("stale", retryable=False)
+            snapshot.sources.update(consent.given(conn, listing + stopped + permitted, since))
+            offered.update(memory.offered(permitted))
+            observed.extend([r["ext_id"] for r in listing + stopped] + list(offered))
+            snapshot.observed.update(observed)
+
+    def query(request: FollowupQuery):
         # This background task may read only the shareable pending versions it started with.
         with app.pool.connection() as conn:
-            ids = eligible(conn)
+            check(conn)
+            available = eligible(conn, request.resource)
+            ids = set(available)
             if request.ids is not None:
                 ids.intersection_update(request.ids)
             scope = request.model_copy(update={"ids": sorted(ids)})
             page, deliver = catalog.page(conn, None, snapshot, scope)
-        page["items"] = [{k: x[k] for k in ("id", "version", "text", "due_ms", "created_ms", "modified_ms")}
-                         for x in page["items"]]
+        selected = {x["id"]: available[x["id"]] for x in page["items"]}
+        if any(selected[x["id"]]["seq"] != x["version"] for x in page["items"]):
+            raise Conflict("stale", retryable=False)
+        selected_habits = selected if request.resource == "memory" else {}
+        fields = ("id", "version", "created_ms", "modified_ms")
+        if request.resource == "memory":
+            page["items"] = [dict({k: x[k] for k in fields}, line=memory.told(selected[x["id"]])) for x in page["items"]]
+        else:
+            page["items"] = [{k: x[k] for k in (*fields, "text", "due_ms")} for x in page["items"]]
         if "missing" in page:
             if request.ids is None:
                 del page["missing"]
@@ -136,15 +157,34 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
 
         def observe():
             with app.pool.connection() as conn:
-                allowed = eligible(conn)
-                if any(x["id"] not in allowed for x in page["items"]):
+                check(conn)
+                if not selected.keys() <= eligible(conn, request.resource).keys():
                     raise Conflict("stale", retryable=False)
-                observed.extend(x["id"] for x in page["items"] if x["id"] not in snapshot.observed)
+                offered.update(selected_habits)
+                observed.extend(key for key in selected if key not in snapshot.observed)
                 deliver()
         return page, observe
 
-    def validate(plan):
-        forbidden = kernel.blocked(habits)
+    name, contract = ("infer", Followups) if infer else ("memo", Memo)
+    outcome = assistant.run(name, context, contract, lambda plan: validate(plan, forbidden, offered),
+                            trace, initial=initial, query=query)
+    if outcome.code == "revoked":
+        raise Conflict("revoked", retryable=False)
+    if outcome.code != "validated":
+        raise BadAnswer(outcome.code)
+    return snapshot.sources
+
+
+def propose(app, assistant, segments, zone, history, since, trace, observed, *, source_check, names=None, message: inputs.Message | None = None):
+    """One local judgement across the signed turn or memo segments, including cancellations."""
+    now = app.now()
+    text = "\n".join(s["text"] for s in segments)
+    context = dict(segments=segments, history=history, zone=zone.key, now=now.astimezone(zone).isoformat())
+    if names is not None:
+        context["names"] = names
+    ready = []
+
+    def validate(plan, forbidden, offered):
         if plan.followups:
             if message:
                 message.require("followup")
@@ -170,11 +210,8 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
         ready.extend(batch)
         return Result("validated", {"count": len(batch)})
 
-    outcome = assistant.run("infer", context, Followups, validate, trace, query=query)
-    if outcome.code == "revoked":
-        raise Conflict("revoked", retryable=False)
-    if outcome.code != "validated":
-        raise BadAnswer(outcome.code)
+    shown = plan_background(app, assistant, context, since, trace, observed,
+                            source_check=source_check, validate=validate, followup_at=now)
     return ready, shown
 
 

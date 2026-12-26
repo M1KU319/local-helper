@@ -16,11 +16,11 @@ from zoneinfo import ZoneInfo
 from .. import erase, sensitive
 from ..contracts import Conflict, Memo, Result
 from ..gateway import Erased, afresh
-from ..inference import BadAnswer, ModelUnavailable
-from . import AUDIT_MEMO, INBOX, PROACTIVE, REMINDER, authority, consent, decisions, ledger, memory, steps, when
+from ..inference import ModelUnavailable
+from . import AUDIT_MEMO, INBOX, PROACTIVE, REMINDER, authority, consent, decisions, ledger, steps, when
 from . import kernel, tools
 from .when import day_time
-from .followups import propose
+from .followups import plan_background, propose
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -244,16 +244,13 @@ def _paused(app, job: dict, start: datetime, stopped: list[str]) -> None:
 def _asked(app, job: dict, part: list[dict], start: datetime):
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-        hs = memory.governing(conn)
-        forbidden = kernel.blocked(hs)
-        hs = consent.offer(conn, hs, since)
     assistant = app.assistant
     segments = [{"id": i, "at": (start + timedelta(seconds=s["start"])).isoformat(), "text": s["text"]}
                 for i, s in enumerate(part)]
-    context = dict(segments=segments, zone=start.tzinfo.key, names=job["names"], habits=[h["line"] for h in hs])
-    trace, ready, now = [], [], app.now()
+    context = dict(segments=segments, zone=start.tzinfo.key, names=job["names"])
+    trace, ready, observed, now = [], [], [], app.now()
 
-    def validate(plan: Memo):
+    def validate(plan: Memo, forbidden, _offered):
         batch, requested = [], set()
         if plan.reminders and "remind" in forbidden:
             raise Conflict("forbidden", policy=forbidden["remind"], retryable=False)
@@ -271,12 +268,11 @@ def _asked(app, job: dict, part: list[dict], start: datetime):
         ready.extend(batch)
         return Result("validated", {"count": len(batch)})
 
-    result = assistant.run("memo", context, Memo, validate, trace)
-    if result.code != "validated":
-        raise BadAnswer(result.code)
-    out = dict(found=trace, observed=[e["id"] for e in hs], made=[], asked_again=[], unclear=[], lines=[], model=assistant.name,
+    sources = plan_background(app, assistant, context, since, trace, observed,
+                              source_check=lambda conn: source(conn, job), validate=validate)
+    out = dict(found=trace, observed=observed, made=[], asked_again=[], unclear=[], lines=[], model=assistant.name,
                prompt=f"memo-{assistant.policy.version}", usage=trace[-1]["usage"],
-               seen=consent.pack({_memo(job)} | consent.recalled(hs, since)), noted=consent.pack(set()))
+               seen=consent.pack({_memo(job)} | sources), noted=consent.pack(set()))
 
     def build():
         recs = []

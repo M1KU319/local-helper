@@ -177,7 +177,8 @@ class Followups(Contract):
 
 
 class FollowupQuery(Query):
-    resource: Literal["reminders"]
+    """Only current, shareable pending reminders and habits in the follow-up inventory."""
+    resource: Literal["reminders", "memory"]
     status: Literal["active"] = "active"
     versions: Literal[False] = False
 
@@ -195,6 +196,14 @@ class MemoItem(Contract):
 
 class Memo(Contract):
     reminders: list[MemoItem]
+
+
+class MemoQuery(FollowupQuery):
+    resource: Literal["memory"]
+
+
+class MemoChoice(Memo):
+    read: MemoQuery | None = None
 
 
 @dataclass(frozen=True)
