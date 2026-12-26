@@ -86,7 +86,7 @@ from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
 from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Result, Search
-from .secretary import tools
+from .secretary import inputs, tools
 from .embedder import Embedder
 from .projections import Ctx, errand
 from .projections.describe import DESCRIPTION
@@ -1133,7 +1133,7 @@ def _history(done: list[dict], answers: bool = False, limit: int = HISTORY) -> s
     从最近的一轮往前装，一共最多 HISTORY_CHARS 字；最近那一轮自己就超了的截短。"""
     lines, room = [], HISTORY_CHARS
     for p in reversed(done[-limit:] if limit else []):
-        line = f"问：{p['question']}" + (f"\n答：{p['answer'][:ANSWER_CHARS]}" if answers and p.get("answered_by") == "local" else "")
+        line = f"问：{inputs.prior(p).prompt()}" + (f"\n答：{p['answer'][:ANSWER_CHARS]}" if answers and p.get("answered_by") == "local" else "")
         if lines and len(line) > room:
             break
         lines.append(line[:room])
@@ -1853,8 +1853,11 @@ class Gateway:
         别的先放着，还是没认过：当他说了别往外说，照拿去和要发的比（kept.py）。一句认不成，不能让别的对话都发不了。"""
         for r, must in self._unheeded(conversation, turn):
             p = {**r["payload"]}
+            message = inputs.prior(p)
+            if message.references and not p.get("stay"):
+                message.stamp(p)
             try:
-                self._heed(p["question"], p, _Clock(), partial(self._pause, p, said_ms=int(r["t_event"].timestamp() * 1000)), abort)
+                self._heed(message.user, p, _Clock(), partial(self._pause, p, said_ms=int(r["t_event"].timestamp() * 1000)), abort)
             except BadAnswer:
                 if must:
                     raise
@@ -2075,7 +2078,7 @@ class Gateway:
         self._heed(question, rec, clock, lambda: None)
         for r in self._unheeded(conversation, turn):
             p = {**r["payload"]}
-            self._heed(p["question"], p, _Clock(), lambda: None)
+            self._heed(inputs.prior(p).user, p, _Clock(), lambda: None)
             if p["conversation"] == conversation and p.get("stay") == "now":
                 rec.setdefault("stay", "here")
         steps = self._prepare(conversation, turn, question, rec, clock, self.now(), since, kept.Look(self.pool, self.assistant, here=(conversation, turn)))
@@ -2117,7 +2120,8 @@ class Gateway:
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
             note: Callable[[], Noted] | None = None,
-            gone: Callable | None = None, tz: str | None = None, at: datetime | None = None) -> Iterator[dict]:
+            gone: Callable | None = None, tz: str | None = None, at: datetime | None = None,
+            message: inputs.Message | None = None) -> Iterator[dict]:
         """tz、at：这条消息带来的时区、他说这句话的时刻（见 now）。gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
         这一轮新加的那条里有他本人的私事、他定了不发或者还没定（rec["sensitive"]，sensitive.py）：不发云端，本地模型照真名、
         原始的资料答（阶段 local）；要发的消息留在 held 里，他点了“发”再发（resend）。没配云端：每一轮都这样在本机答，
@@ -2135,10 +2139,14 @@ class Gateway:
         state = {"called": False}      # 云端的请求发没发出去（cloud.py 填）
         last = kept.Look(self.pool, self.assistant, here=(conversation, turn), abort=abort)
         try:
-            self._heed(question, rec, clock, partial(self._pause, rec), abort)
+            if message:
+                message.stamp(rec)
+            self._heed(message.user if message else question, rec, clock, partial(self._pause, rec), abort)
             self._catch_up(conversation, turn, abort)
             with unsent():
-                local, opening, words = yield from self._prepare(conversation, turn, question, rec, clock, t_event, since, last, abort, note)
+                # The turn keeps the signed text. Data is not an instruction to revoke consent.
+                prompt = message.prompt() if message else question
+                local, opening, words = yield from self._prepare(conversation, turn, prompt, rec, clock, t_event, since, last, abort, note)
                 due = rec.pop("reminders")
                 off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since, last)
             if off:

@@ -297,8 +297,8 @@ def test_independent_background_claims_of_same_instant_are_atomic(lh, monkeypatc
     gate = Barrier(2, timeout=10)
     original = followups.propose
 
-    def simultaneous(*args):
-        proposal = original(*args)
+    def simultaneous(*args, **kwargs):
+        proposal = original(*args, **kwargs)
         gate.wait()
         return proposal
 

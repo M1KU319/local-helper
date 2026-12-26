@@ -25,7 +25,7 @@ from ..contracts import Conflict, Plan
 from ..gateway import Erased
 from ..projections import errand as work
 from ..inference import ModelUnavailable
-from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, kernel, memory, steps, when
+from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, inputs, ledger, kernel, memory, steps, when
 from .memos import zone_of
 
 # 还没处理的，先后照总账；先写填的和问的（不用模型），再摘他说的话
@@ -154,7 +154,7 @@ def typed(row: dict) -> str:
             if index < 0:
                 return ""
             start = index + len(fragment)
-    return kernel.authored("\n".join(parts)).strip()
+    return inputs.read("\n".join(parts)).user.strip()
 
 
 class Told:

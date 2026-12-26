@@ -69,7 +69,7 @@ from ..inference import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, M
 from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, authority, checklist, consent, correct, corrections, decisions, errands,
-               followups, heartbeat, kept, kernel, learn, ledger, memory, memos, names, pairing, retime, steps, told, uploads, when, wire)
+               followups, heartbeat, inputs, kept, kernel, learn, ledger, memory, memos, names, pairing, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -165,7 +165,8 @@ class Run:
     """跑着的（或结束不到 10 分钟的）一轮。events 是封好的事件（带 n），pending 是还没到 250 毫秒、等着合并的。"""
 
     def __init__(self, conversation: str, turn: int, device_id: str, message_id: str, text: str, accepted: dict,
-                 tz: str, t_ms: int):
+                 tz: str, t_ms: int, scope: dict | None = None):
+        self.message = inputs.read(text, scope)
         self.conversation, self.turn, self.device_id, self.message_id, self.text = (
             conversation, turn, device_id, message_id, text)
         self.tz, self.t_ms = tz, t_ms                    # 消息的时区和他说这句话的时刻（_accept）：提醒的时间按它们算
@@ -784,17 +785,23 @@ class Entrance:
         except ValueError as e:
             raise Api(400, "bad_request", f"{e}（写 IANA 的时区名，如 Europe/London）") from None
         # 这个请求半路取消也做完：消息写进了总账，这一轮就要跑起来
-        task = asyncio.ensure_future(self._take(caller.keyid, conv, mid, text, tz or when.local_zone(), written))
+        scope = body.get("scope")
+        if scope is not None:
+            try:
+                inputs.read(text, scope)
+            except ValueError:
+                raise Api(400, "bad_request", "消息范围、操作列表或资料区间无效") from None
+        task = asyncio.ensure_future(self._take(caller.keyid, conv, mid, text, tz or when.local_zone(), written, scope))
         task.add_done_callback(lambda t: t.cancelled() or t.exception())      # 没人等它了也算看过：不让 asyncio 把出错的内容打进日志
         await self.stream(caller, reply, (conv, await asyncio.shield(task)), -1, receive)
 
-    async def _take(self, device_id: str, conv: str, mid: str, text: str, tz: str, written: int | None) -> int:
+    async def _take(self, device_id: str, conv: str, mid: str, text: str, tz: str, written: int | None, scope=None) -> int:
         """收下一句，把这一轮跑起来，返回第几轮。同一个对话一次只收一句。同一个 message_id 重发：在跑的、有结果的就是那一轮；
         写下了却没跑起来的（写完以后、起线程以前出过错），现在跑起来，不再写一遍。
         名额（MAX_RUNNING）在等数据库以前占住：几个对话一起来，也只有这么多轮在跑；没跑起来就还回去。"""
         async with self.locks[conv]:
             old = await asyncio.to_thread(self._head, MESSAGE, mid)
-            if old and ((conv, turn := self._same(old, conv, text)) in self.runs or await asyncio.to_thread(self._ended, conv, turn, mid)):
+            if old and ((conv, turn := self._same(old, conv, text, scope)) in self.runs or await asyncio.to_thread(self._ended, conv, turn, mid)):
                 return turn
             if conv in self.running:
                 raise Api(409, "turn_running", "这个对话正在回答", turn=self.running[conv].turn)
@@ -804,7 +811,7 @@ class Entrance:
             try:
                 gw = gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, device_id, assistant=self.assistant)
                 run = await asyncio.to_thread(self._again, old) if old else await asyncio.to_thread(
-                    self._accept, device_id, conv, mid, text, tz, written)
+                    self._accept, device_id, conv, mid, text, tz, written, scope)
                 if isinstance(run, int):                 # 查过以后、写以前，同一句已经写进去了
                     return run
                 threading.Thread(target=self.work, args=(run, gw), name=f"turn {conv}/{run.turn}", daemon=True).start()
@@ -820,10 +827,10 @@ class Entrance:
             return ledger.head(conn, kind, ext_id)
 
     @staticmethod
-    def _same(old: dict, conv: str, text: str) -> int:
+    def _same(old: dict, conv: str, text: str, scope=None) -> int:
         """这个 message_id 用过（old：那条 chat.message）：是同一个对话里同样的一句，返回它是第几轮；不是：409。"""
         p = old["payload"]
-        if (p["conversation_id"], p["text"]) != (conv, text):
+        if (p["conversation_id"], p["text"], p.get("scope")) != (conv, text, scope):
             raise Api(409, "id_conflict", "这个 message_id 用过，内容不同")
         return p["turn"]
 
@@ -844,9 +851,9 @@ class Entrance:
         """写下了、没跑起来的那一句：照总账里的原样再跑。"""
         p = old["payload"]
         return Run(p["conversation_id"], p["turn"], old["device_id"], old["ext_id"], p["text"],
-                   {"type": "accepted", "turn": p["turn"], "message": ledger.message_obj(old)}, p["tz"], ledger.ms(old["t_event"]))
+                   {"type": "accepted", "turn": p["turn"], "message": ledger.message_obj(old)}, p["tz"], ledger.ms(old["t_event"]), p.get("scope"))
 
-    def _accept(self, device_id: str, conv: str, mid: str, text: str, tz: str, written: int | None) -> Run | int:
+    def _accept(self, device_id: str, conv: str, mid: str, text: str, tz: str, written: int | None, scope=None) -> Run | int:
         """定轮次，写下你的消息（新对话先写 chat.conversation），交给秘书网关之前。tz：消息的时区（App 带的，没带是这台 Mac 的）。
         written：你按下发送的时刻（App 带的）。断网时攒着、过后才到的（ledger.late）：这句话算那时说的，“明天”从那天算起；
         差得不多、比现在还晚（手机的钟快了）、没带的：算收到的时刻。
@@ -861,21 +868,21 @@ class Entrance:
             if self._gone(conn, conv, mid):            # 对话删了；或者只删了后面几轮，又用被删的那句的编号重发
                 raise Api(410, "erased", "这个对话（或这一句）已经彻底删了（local-helper erase）：在 App 里删掉本机那一份")
             if old := ledger.head(conn, MESSAGE, mid):
-                return self._same(old, conv, text)
+                return self._same(old, conv, text, scope)
             new = not conn.execute("SELECT 1 FROM chat_conversations WHERE conversation_id = %s", (conv,)).fetchone()
             last = conn.execute("SELECT coalesce(max(turn), 0) AS m FROM chat_turns WHERE conversation_id = %s",
                                 (conv,)).fetchone()["m"]
             turn = max(last, gateway.next_turn(conn, conv) - 1) + 1
             recs = [ledger.record(CONVERSATION, conv, {"conversation_id": conv, "title": text.strip()[:20]}, t)] if new else []
             recs.append(ledger.record(MESSAGE, mid, {"conversation_id": conv, "message_id": mid, "text": text,
-                                                     "turn": turn, "tz": tz}, t))
+                                                     "turn": turn, "tz": tz, **({"scope": scope} if scope is not None else {})}, t))
             rows = {r["kind"]: r for r in (ledger.by_seq(conn, s) for s in ledger.append(
                 conn, self.ctx.blobs, device_id, recs, self.s.max_batch_bytes))}
         self.catch_up()
         accepted = {"type": "accepted", "turn": turn, "message": ledger.message_obj(rows[MESSAGE])}
         if new:
             accepted["conversation"] = ledger.conversation_obj(rows[CONVERSATION])
-        return Run(conv, turn, device_id, mid, text, accepted, tz, t)
+        return Run(conv, turn, device_id, mid, text, accepted, tz, t, scope)
 
     @property
     def assistant(self) -> runtime.Assistant | None:
@@ -936,7 +943,7 @@ class Entrance:
             self.sync_memory()
             self.loop.call_soon_threadsafe(self.unfilled.set)
             for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort,
-                             note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
+                             message=run.message, note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
                 if ev["type"] == "done":
                     post(self._done(run, ev))
                 elif ev["type"] == "stage":
@@ -1971,6 +1978,8 @@ class Entrance:
         q = ledger.head(conn, MESSAGE, mid)
         p = ({**h["payload"], "cloud_called": ledger.cloud_called(h["payload"])} if h else
              gateway.blank_turn(conv, turn, q["payload"]["text"], q["device_id"], self.assistant, self.cloud))
+        if not h:
+            inputs.stored(q["payload"]).stamp(p)
         self._turn_version(conn, {**p, "status": "failed", "error": error, "error_code": code}, (h or q)["t_event"])
         return True
 

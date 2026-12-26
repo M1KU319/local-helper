@@ -15,7 +15,7 @@ from .authority import blocked
 from ..projections import errand as work
 from ..contracts import Conflict, Create, Move, Plan, Quota, Remember, Rename, Result, Target, Window
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
-               again, consent, corrections, decisions, ledger, memory, period, retime, standing, tools, when)
+               again, consent, corrections, decisions, inputs, ledger, memory, period, retime, standing, tools, when)
 
 
 @dataclass(frozen=True)
@@ -34,25 +34,9 @@ def authenticate(conn, run):
             ("conversation_id", run.conversation), ("turn", run.turn), ("text", run.text), ("tz", run.tz))
     ):
         raise Conflict("unauthorized", retryable=False)
-    if ledger.ms(row["t_event"]) != run.t_ms:
+    if ledger.ms(row["t_event"]) != run.t_ms or inputs.stored(row["payload"]) != run.message:
         raise Conflict("unauthorized", retryable=False)
     authority.device(conn, run.device_id)
-
-
-def authored(text: str) -> str:
-    """Exclude explicit block quotes and fenced data from the capability-bearing channel."""
-    lines = []
-    fence = None
-    for raw in text.splitlines(keepends=True):
-        s = raw.lstrip()
-        if fence:
-            if s.rstrip() == fence:
-                fence = None
-        elif s.startswith((chr(96) * 3, "~~~")):
-            fence = s[:len(s)-len(s.lstrip(s[0]))]
-        elif not s.startswith(">"):
-            lines.append(raw)
-    return "".join(lines)
 
 
 def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = None) -> Snapshot:
@@ -69,14 +53,13 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
             if row:
                 head = ledger.turn_head(conn, run.conversation, number)
                 h = head["payload"] if head else {}
-                past.append({"user": authored(row["payload"]["text"]), "at": row["t_event"].isoformat(),
+                past.append({**inputs.stored(row["payload"]).view(row["ext_id"]), "at": row["t_event"].isoformat(),
                              "listed": h.get("listed"), "displayed": h.get("displayed"),
                              "question": (h.get("ask") or {}).get("said") if h.get("status") == "done" else None})
                 sources.add((run.conversation, number))
         rows = again.active(conn)
         entries = [e for e in memory.active(conn) if recall == "active" or
                    recall == "habits" and e["kind"] == HABIT or memory.banned(e)]
-        user = authored(run.text)
         # Entirely local. Copy every provenance dependency onto the result.
         # Gateway checks those dependencies again before sharing even one note.
         sources |= consent.given(conn, rows + entries, since)
@@ -87,7 +70,7 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
                          enforcement=memory.enforcement(e), deny=(e.get("terms") or {}).get("deny")) for e in entries]
         versions = {x["id"]: x["version"] for x in reminders + memories}
         observed = frozenset(versions) | (previous.observed if previous else frozenset())
-        return Snapshot(since, versions, sources, dict(user=user, at=at.isoformat(), zone=run.tz,
+        return Snapshot(since, versions, sources, dict(**run.message.view(run.message_id, current=True), at=at.isoformat(), zone=run.tz,
                         now=app.now().isoformat(), history=past, reminders=reminders, memory=memories), observed)
 
 
@@ -302,6 +285,8 @@ def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, s
         if not row:
             raise Conflict("unauthorized", retryable=False)
         authority.device(conn, row["device_id"])
+        if any(r["kind"] == REMINDER for r in records):
+            inputs.stored(row["payload"]).require("followup")
         if any(r["ext_id"] != f"{row['payload']['conversation_id']}/{row['payload']['turn']}" for r in audits):
             raise Conflict("unauthorized", retryable=False)
     effects = [r for r in records if r["kind"] == REMINDER]
@@ -331,8 +316,9 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             unapplied: list[str] | None = None) -> Result:
     """The outcome and all effects commit together. Never call a model under a lock."""
     key = f"{run.conversation}/{run.turn}"
-    if plan.actions and not authored(run.text).strip():
-        raise Conflict("no_instruction", retryable=False)
+    for action in plan.actions:
+        run.message.require(action.tool, action.target if isinstance(action, Target) else getattr(action, "replaces", None),
+                            kind=action.kind if isinstance(action, Remember) else None)
     private = {}
     for action in plan.actions:
         if isinstance(action, Remember) and action.line not in private:
@@ -385,6 +371,9 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         if created:
                             saved.append(dict(id=mid, replaced=target))
                         else:
+                            # An implicit duplicate must not update a target outside the signed scope.
+                            if rows:
+                                run.message.require("remember", mid, kind=a.kind)
                             repeated.append(mid)
                         effect = memory_effect(a, mid, created)
                         effects.append(effect)

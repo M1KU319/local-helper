@@ -13,7 +13,7 @@ from .. import erase
 from ..contracts import HISTORY, Conflict, Followups, Result, Schedule
 from ..gateway import HISTORY_CHARS, Erased, error_text
 from ..inference import BadAnswer, ModelUnavailable, schema
-from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, consent, decisions, ledger, memory,
+from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, consent, decisions, inputs, ledger, memory,
                kernel, rules, tools, when)
 from .when import day_time
 
@@ -76,7 +76,7 @@ def active(conn) -> list[dict]:
     return sorted(rows, key=lambda r: r["due_ms"])
 
 
-def propose(app, assistant, segments, zone, history, since, trace, observed, *, names=None):
+def propose(app, assistant, segments, zone, history, since, trace, observed, *, names=None, message: inputs.Message | None = None):
     """One local judgement across the signed turn or memo segments, including cancellations."""
     now = app.now()
     with app.pool.connection() as conn:
@@ -97,8 +97,11 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
 
     def validate(plan):
         forbidden = kernel.blocked(habits)
-        if plan.followups and not text.strip():
-            raise Conflict("no_instruction", retryable=False)
+        if plan.followups:
+            if message:
+                message.require("followup")
+            elif not text.strip():
+                raise Conflict("no_instruction", retryable=False)
         if plan.followups and "followup" in forbidden:
             raise Conflict("forbidden", policy=forbidden["followup"], retryable=False)
         batch = []
@@ -142,13 +145,19 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
                 message_id, text, tz, t_ms):
             raise Conflict("unauthorized", retryable=False)
         before = conn.execute(
-            f"SELECT r.payload->>'text' AS t, (r.payload->>'turn')::int AS turn FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
+            f"SELECT r.ext_id, r.payload, (r.payload->>'turn')::int AS turn FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
             f" AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int < %s AND {TRUSTED_SQL}"
             " ORDER BY (r.payload->>'turn')::int DESC LIMIT %s", (SOURCE, MESSAGE, conversation, turn, min(assistant.policy.history, HISTORY))).fetchall()
     failure = None
     try:
-        items, sources = propose(app, assistant, [dict(id=0, at=_local(t_ms, zone).isoformat(), text=kernel.authored(text))], zone,
-                                 [kernel.authored(r["t"]) for r in reversed(before)], since, trace, observed)
+        message = inputs.stored(source["payload"])
+        current = message.view(message_id, current=True)
+        current.update(id=0, at=_local(t_ms, zone).isoformat(), text=current.pop("user"))
+        history = []
+        for r in reversed(before):
+            prior = inputs.stored(r["payload"])
+            history.append(prior.view(r["ext_id"]) if prior.references else prior.user)
+        items, sources = propose(app, assistant, [current], zone, history, since, trace, observed, message=message)
         sources.update((conversation, r["turn"]) for r in before)
         for item, w, habit in items:
             rid, t = str(uuid.uuid4()), ledger.now_ms()
