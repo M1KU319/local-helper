@@ -19,6 +19,8 @@ class Snapshot:
     # The latest delivered working page for each resource. Earlier reads still
     # protect provenance and can be selected explicitly by their observed IDs.
     pages: dict[str, set[str]] = field(default_factory=dict)
+    # Ephemeral host evidence, never exposed to an Agent or accepted from it.
+    mail_reads: dict[tuple[str, str], set[int]] = field(default_factory=dict)
 
     def selection(self, requested, mode):
         if requested is not None:

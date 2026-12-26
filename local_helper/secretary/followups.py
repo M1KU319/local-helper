@@ -117,18 +117,26 @@ def plan_background(app, assistant, context, since, trace, observed, *, source_c
         current = [r for r in rows if candidates[resource].get(r[key]) == r["seq"]]
         return {r[key]: r for r in consent.offer(conn, current, since)}
 
-    def initial():
-        # Only after the rendered request fits. Failed preparation cannot establish a reference.
+    initial_ids = {"memory": {e["id"] for e in permitted}, "reminders": {r["ext_id"] for r in listing}}
+    first = True
+
+    def admit():
+        # Re-check previously delivered data as retry feedback may repeat any of it.
+        nonlocal first
         with app.pool.connection() as conn:
             check(conn)
-            if ((listing and candidates["reminders"].keys() != eligible(conn, "reminders").keys()) or
-                    (permitted and candidates["memory"].keys() != eligible(conn, "memory").keys()) or
-                    (stopped and consent.closed(conn, stopped, since))):
+            for resource, versions in candidates.items():
+                exposed = initial_ids[resource] | (snapshot.versions.keys() & versions.keys())
+                if exposed and not exposed <= eligible(conn, resource).keys():
+                    raise Conflict("stale", retryable=False)
+            if stopped and consent.closed(conn, stopped, since):
                 raise Conflict("stale", retryable=False)
-            snapshot.sources.update(consent.given(conn, listing + stopped + permitted, since))
-            offered.update(memory.offered(permitted))
-            observed.extend([r["ext_id"] for r in listing + stopped] + list(offered))
-            snapshot.observed.update(observed)
+            if first:
+                first = False
+                snapshot.sources.update(consent.given(conn, listing + stopped + permitted, since))
+                offered.update(memory.offered(permitted))
+                observed.extend([r["ext_id"] for r in listing + stopped] + list(offered))
+                snapshot.observed.update(observed)
 
     def query(request: FollowupQuery):
         # This background task may read only the shareable pending versions it started with.
@@ -167,7 +175,7 @@ def plan_background(app, assistant, context, since, trace, observed, *, source_c
 
     name, contract = ("infer", Followups) if infer else ("memo", Memo)
     outcome = assistant.run(name, context, contract, lambda plan: validate(plan, forbidden, offered),
-                            trace, initial=initial, query=query)
+                            trace, before_dispatch=admit, query=query)
     if outcome.code == "revoked":
         raise Conflict("revoked", retryable=False)
     if outcome.code != "validated":

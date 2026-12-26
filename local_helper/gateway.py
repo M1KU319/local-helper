@@ -188,6 +188,10 @@ class Refused(BadAnswer):
     """外发前的材料校验未通过，禁止发送。"""
 
 
+class AccessDenied(Exception):
+    """A host grant was withdrawn before local dispatch."""
+
+
 class Erased(Exception):
     """这一轮所在的对话（或这一轮本身）回答到一半被彻底删了（erase.py，docs/删除.md）：停下，什么都不再写。"""
 
@@ -234,6 +238,8 @@ def error_code(e: BaseException) -> str:
         return "cancelled"
     if isinstance(e, Erased):
         return "erased"
+    if isinstance(e, AccessDenied):
+        return "access_denied"
     if isinstance(e, session.InvalidStage):
         return "workflow"
     if isinstance(e, (ModelUnavailable, BadAnswer)):
@@ -1932,7 +1938,9 @@ class Gateway:
 
         def authorized():
             _check(abort)
-            if message is not None:
+            if self.assistant.guard:
+                self.assistant.guard()
+            elif message is not None:
                 with self.pool.connection() as conn:
                     authority.device(conn, self.device_id)
                     if erase.wiped(conn, since):
@@ -2235,6 +2243,14 @@ class Gateway:
         assert last.covers(messages, rec["codes"]), "要发的里面有一条没查过说没说到他说过别往外说的事"
         back, usage = Restorer(Codebook(rec["codes"]), codes_in(m["content"] for m in messages if m["role"] != "system")), {}          # 系统提示词里举例的代号不算发出去过
         prefix = _items(rec) + "\n\n" if rec.get("receipt_first") else ""
+        if self.assistant.guard:
+            # The signed caller may have revoked a topic while the stage event
+            # was being delivered. The outgoing topics include retained history.
+            with self.pool.connection() as conn:
+                grants = consent.sendable(conn, rec["unread"])
+                if consent.shut(rec["outgoing"]["topics"], grants) or last.later(conn):
+                    raise AccessDenied("外发授权或隐私依据已变化，本次没有发送。")
+            self.assistant.guard()
         for piece in self.cloud.stream(messages, usage, state, abort):
             _check(abort)
             if not raw:

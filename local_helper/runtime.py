@@ -34,6 +34,7 @@ class Assistant:
     # supplied data immediately, regardless of its eventual answer or error.
     renderer: Renderer | None = None
     workflow: Workflow | None = None
+    guard: Callable[[], None] | None = None
 
     def ping(self):
         if self.health:
@@ -45,7 +46,8 @@ class Assistant:
     def read(self, name: str, context: dict, schema: dict, abort=None):
         """Read-only tasks cannot submit actions. Callers check references and security invariants."""
         try:
-            reply = self.agent.decide(Task(name, deepcopy(context), deepcopy(schema)), abort)
+            task = Task(name, deepcopy(context), deepcopy(schema))
+            reply = self._admit(task, abort)(abort)
         except Conflict as e:
             raise BadAnswer(e.result.code) from None
         if not isinstance(reply.value, dict):
@@ -54,7 +56,8 @@ class Assistant:
 
     def stream(self, name, context, schema, usage, abort=None):
         try:
-            answer = self.agent.decide(Task(name, deepcopy(context), deepcopy(schema), stream=True), abort)
+            task = Task(name, deepcopy(context), deepcopy(schema), stream=True)
+            answer = self._admit(task, abort)(abort)
             parts = [answer.value] if isinstance(answer.value, dict) else answer.value
             last = None
             for part in parts:
@@ -68,12 +71,16 @@ class Assistant:
         except Conflict as e:
             raise BadAnswer(e.result.code) from None
 
-    def _admit(self, task, abort):
+    def _admit(self, task, abort, before_dispatch=None):
         # Only a trusted renderer may reject an input before dispatch. A
         # replacement Agent sees its input even when decide() later fails.
         dispatch = self.renderer.prepare(task) if self.agent is self.renderer else partial(self.agent.decide, task)
         if abort:
             abort.check()
+        # Calls with a narrower host snapshot supply its own turn + source check.
+        check = before_dispatch or self.guard
+        if check:
+            check()
         return dispatch
 
     def _page(self, request, query, event):
@@ -93,7 +100,7 @@ class Assistant:
 
     def run(self, name: str, context: dict, contract: type[Contract], execute: Callable[[Contract], Result],
             trace: list, abort=None, *, refresh: Callable[[Result], tuple[dict, dict]] | None = None,
-            initial: Callable[[], None] | None = None,
+            before_dispatch: Callable[[], None] | None = None,
             query: Callable[[Query | MailQuery], tuple[dict, Callable[[], None]]] | None = None) -> Result:
         """Only a known, uncommitted conflict can trigger a new decision. Never resubmit a plan."""
         tools = self.policy.tools if name != "errand" else ["remember"]
@@ -102,7 +109,6 @@ class Assistant:
             decision_type = {Plan: Choice, Followups: FollowupChoice, Memo: MemoChoice}.get(contract, contract)
         form = tool_form(decision_type, tools)
         attempt = reads = 0
-        admit = initial
         refreshed = False
         page = pending = None
         while True:
@@ -110,8 +116,7 @@ class Assistant:
                 abort.check()
             if name == "actions" and self.policy.workflow == "outline" and (not reads and not attempt or refreshed):
                 outline = self.run("outline", context, Outline, lambda p: Result("outlined", p.model_dump()),
-                                   trace, abort, initial=admit)
-                admit = None
+                                   trace, abort, before_dispatch=before_dispatch)
                 if outline.code != "outlined":
                     return outline
                 context = {**context, "outline": outline.evidence}
@@ -123,10 +128,7 @@ class Assistant:
                 view = {**context, "page": page} if page is not None else context
                 task = Task(name, deepcopy(view), deepcopy(form), deepcopy(feedback))
                 try:
-                    dispatch = self._admit(task, abort)
-                    if admit:
-                        admit()
-                        admit = None
+                    dispatch = self._admit(task, abort, before_dispatch)
                     if pending:
                         pending()
                         pending = None
@@ -185,7 +187,6 @@ class Assistant:
                 if not refresh:
                     break
                 context, event["refresh"] = refresh(result)
-                admit = initial
         return result
 
 

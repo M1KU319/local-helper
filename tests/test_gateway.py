@@ -798,7 +798,8 @@ def test_codes_in_the_system_prompt_were_never_sent():
     codes = [{"code": "<人物1>", "category": "人物", "value": "张三", "turn": 1}, {"code": "<公司2>", "category": "公司", "value": "盈科资本", "turn": 1}]
     assert "<公司2>" in inference.profile(None).cloud_system
     messages = [{"role": "system", "content": inference.profile(None).cloud_system}, {"role": "user", "content": "<人物1>在哪?"}]
-    here = SimpleNamespace(cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
+    here = SimpleNamespace(assistant=SimpleNamespace(guard=None),
+                           cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
     rec, answer = {"usage": {}, "codes": codes, "outgoing": {"messages": messages}}, []
     list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None, SimpleNamespace(covers=lambda *a: True)))
     assert "".join(answer) == "张三在<公司2>。" and rec["unknown_codes"] == ["<公司2>"]

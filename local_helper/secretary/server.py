@@ -41,7 +41,7 @@ import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -888,8 +888,20 @@ class Entrance:
     def assistant(self) -> runtime.Assistant | None:
         return self._assistant or runtime.local(self.ctx.vision)
 
-    def private_memory(self, line, abort):
-        return memory.hushed(line, lambda: sensitive.hush(self.assistant, line, abort))
+    def _authorize_dispatch(self, run, since, snap):
+        try:
+            with self.pool.connection() as conn:
+                kernel.authorize(self, conn, run, since, snap and snap.mail_reads)
+        except Conflict as denied:
+            if denied.result.code == "erased":
+                raise gateway.Erased(run.message_id) from None
+            raise gateway.AccessDenied(denied.result.code) from None
+
+    def private_memory(self, line, run, snap=None):
+        assistant = self.assistant
+        if run is not None:
+            assistant = replace(assistant, guard=lambda: self._authorize_dispatch(run, snap.since, snap))
+        return memory.hushed(line, lambda: sensitive.hush(assistant, line, run and run.abort))
 
     def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None,
                 chain=None, completed=()):
@@ -909,6 +921,7 @@ class Entrance:
                 # require a matching version in the write transaction.
                 view.versions = previous.versions | view.versions
                 view.pages = dict(previous.pages)
+                view.mail_reads = {k: v.copy() for k, v in previous.mail_reads.items()}
             if completed:
                 view.context["completed"] = completed
             if materials is not None:
@@ -925,9 +938,7 @@ class Entrance:
         def admit():
             nonlocal delivered
             with self.pool.connection() as conn:
-                kernel.authenticate(conn, turn)
-                if erase.wiped(conn, snap.since):
-                    raise gateway.Erased(turn.message_id)
+                kernel.authorize(self, conn, turn, snap.since, snap.mail_reads)
             delivered = snap
 
         def refresh(failure):
@@ -947,8 +958,10 @@ class Entrance:
             selection = snap.selection(plan.answer_ids if isinstance(plan, Choice) else None, policy.context_mode)
             return kernel.execute(self, turn, snap, plan, trace, stamp, chain=chain)
 
-        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh, initial=admit,
+        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh, before_dispatch=admit,
                                query=lambda req: kernel.query(self, turn, snap, req))
+        if result.code == "erased":
+            raise gateway.Erased(turn.message_id)
         if result.code not in ("ok", "replayed"):
             # Failed preflight records neither observations nor versions from the rejected input.
             snap = delivered or kernel.Snapshot(snap.since, {}, set(), {"source": turn.message_id}, set())
@@ -985,11 +998,17 @@ class Entrance:
                                  selection=selection, code=step.get("error") or "ok",
                                  effects=step.get("effects", []), batch=chain.count, batch_size=len(step.get("items", ())))
 
+        def guard():
+            self._authorize_dispatch(run, since, chain.snapshot)
+
         deadline = threading.Timer(min(gw.assistant.policy.turn_timeout, 1800), run.abort.fire)
         deadline.daemon = True
         deadline.start()
         try:
             self.sync_memory()
+            with self.pool.connection() as conn:
+                since = erase.ledger_top(conn)
+            gw.assistant = replace(gw.assistant, guard=guard)
             self.loop.call_soon_threadsafe(self.unfilled.set)
             for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort,
                              message=run.message, note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):

@@ -15,7 +15,7 @@ from .authority import blocked
 from ..projections import errand as work
 from ..contracts import Conflict, Create, MailQuery, Plan, Query, Quota, Remember, Result, Target, Window
 from . import (AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
-               again, batches, catalog, consent, corrections, decisions, inputs, ledger, memory, period, receipts, reminders, standing, when)
+               again, batches, catalog, consent, corrections, decisions, inputs, ledger, memory, period, receipts, reminders, standing, watches, when)
 from .catalog import Snapshot
 from .reminders import change
 from .tools import line
@@ -31,6 +31,15 @@ def authenticate(conn, run):
     if ledger.ms(row["t_event"]) != run.t_ms or inputs.stored(row["payload"]) != run.message:
         raise Conflict("unauthorized", retryable=False)
     authority.device(conn, run.device_id)
+
+
+def authorize(app, conn, run, since, mail_reads=None):
+    """Bind each disclosure or commit to the current signed turn and live grants."""
+    if erase.wiped(conn, since) or app._gone(conn, run.conversation, run.message_id, run.turn):
+        raise Conflict("erased", retryable=False)
+    authenticate(conn, run)
+    if mail_reads:
+        watches.recheck(conn, app.s, run.device_id, mail_reads)
 
 
 def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = None, *,
@@ -93,14 +102,23 @@ def query(app, run, snapshot: Snapshot, request: Query | MailQuery):
     snapshot.check(run)
     with app.pool.connection() as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        authenticate(conn, run)
-        if erase.wiped(conn, snapshot.since) or app._gone(conn, run.conversation, run.message_id, run.turn):
-            raise Conflict("erased", retryable=False)
+        authorize(app, conn, run, snapshot.since, snapshot.mail_reads)
         if isinstance(request, MailQuery):
-            return catalog.mail_page(conn, run, snapshot, request, app.s)
+            data, observe = catalog.mail_page(conn, run, snapshot, request, app.s)
+            if request.resource == "mail_sources":
+                access = {(x["source"], x["device"]): set() for x in data["items"]}
+            else:
+                access = {(request.source, request.device): {x["seq"] for x in data["items"]}}
+
+            def deliver_mail():
+                with app.pool.connection() as current:
+                    authorize(app, current, run, snapshot.since, access)
+                observe()
+                for pair, seqs in access.items():
+                    snapshot.mail_reads.setdefault(pair, set()).update(seqs)
+            return data, deliver_mail
         data, observe = catalog.page(conn, run, snapshot, request)
         if request.resource == "memory":
-            from . import watches
             for item in data["items"]:
                 if item["kind"] != HABIT or not item["current"]:
                     continue
@@ -333,16 +351,15 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             line(action.line)
             if action.watch:
                 snap.sources.add(consent.UNCLEAR)  # Mail grants never include permission to transmit.
-            private[action.line] = bool(action.watch) or app.private_memory(action.line, run.abort)
+            private[action.line] = bool(action.watch) or app.private_memory(action.line, run, snap)
     files = app.memory_files()
     with app.reminder_lock, memory.locked(files.pool) as conn:
         writes_memory = any(isinstance(a, Remember) or a.tool == "forget" for a in plan.actions)
         if plan.actions:
             memory.pull(files, conn)
         with memory.writing(conn):
-            authenticate(conn, run)
-            if erase.wiped(conn, snap.since) or app._gone(conn, run.conversation, run.message_id, run.turn):
-                raise Conflict("erased", retryable=False)
+            # A refusal can still be recorded after loss of a mail grant.
+            authorize(app, conn, run, snap.since, None if failure else snap.mail_reads)
             prior = chain.previous(conn, key)
             if isinstance(prior, Result):
                 return prior
@@ -382,7 +399,6 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         destinations.add(dest)
                         spec = None
                         if a.watch:
-                            from . import watches
                             previous = entries.get(target)
                             if a.kind != "habit" or a.rule or previous and not watches.registered(previous):
                                 raise Conflict("invalid_watch")
@@ -466,7 +482,6 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                 verify(conn, records, memory.append(files, conn, records))
             for effect in effects:
                 if effect.get("watch"):
-                    from . import watches
                     entry = memory.head(conn, HABIT, effect["id"])
                     state = watches.state(conn, entry, now, app.s)
                     if not state:

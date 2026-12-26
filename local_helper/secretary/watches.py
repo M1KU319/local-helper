@@ -41,6 +41,20 @@ def _access(conn, settings, owner, source, device):
         raise Conflict("mail_unavailable")
 
 
+def recheck(conn, settings, owner, reads):
+    """A previous read is evidence of exposure, never a reusable mail grant."""
+    for (source, device), seqs in reads.items():
+        try:
+            _access(conn, settings, owner, source, device)
+        except Conflict:
+            raise Conflict("mail_unauthorized", retryable=False) from None
+        if seqs:
+            count = conn.execute("SELECT count(*) AS n FROM (" + _MAIL + " AND r.seq=ANY(%s)) active",
+                                 (source, device, list(seqs))).fetchone()["n"]
+            if count != len(seqs):
+                raise Conflict("mail_unavailable", retryable=False)
+
+
 def sources(conn, run, settings) -> list[dict]:
     authority.device(conn, run.device_id)
     rows = []
