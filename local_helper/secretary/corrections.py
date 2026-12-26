@@ -9,10 +9,10 @@
   “不是这个意思”。改内容（reword）的只记，不问“以后都这样吗”：一件事写什么，归纳不出以后的做法
   重复的提醒：改了以后每一次的（scope every，before、after 是两条规则）照一次性的改时间算；只挪这一次的（scope once）、
   跳过某一次的（skip）是正常用，记（要能撤销），不算
-  办事（./do）时填过的一格，后来照你的话换了一个值（errands.py）。这一种不问“以后都这样吗”
+  办事（./do）时填过的一格，后来照你的话换了一个值（errands.py）。记着是哪个网站的、给谁办的
 一条更正记录里有：你做了什么（action）、原来是什么（before）、改成什么（after）、原因（reason，你说了才有）、在哪改的
 （where：app / 对话的哪一轮 / file / errand）、挂的决定（decision_id，没有决定的提醒是 null）、算不算“它错了”（counts）。
-counts：只有改的是它自己定的（决定的依据是 found、self），或者撤销、改写了它记下的条目，或者办事时它猜的、推的，才算；你取消自己明说的提醒也记，但不算。
+counts：只有改的是它自己定的（决定的依据是 found、self）、照你的习惯定的（habit），或者撤销、改写了它记下的条目，或者办事时它猜的、推的，才算；你取消自己明说的提醒也记，但不算。
 在对话里改的能撤销（“改了”旁边那个按钮，correct.undo）：照 restore 改回去，这条记一版 status undone，不再算数。
 跟着它挂的决定、改的那条提醒（那条记忆）删（erase.py）；在对话里说的，也跟着说它的那一轮删；办事的，也跟着照你的话重填的那一步删。
 最外层的字段名避开检索收的那些（text、summary、name……，textview.text_of）；applied、restore 里面的检索不收，照提醒的字段名存。
@@ -35,18 +35,19 @@ ONCE, ALWAYS = "once", "every"         # 重复的提醒改时间：只这一次
 POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), SKIP: ("time",), REWORD: ("remind", "heard", "followup"),
           UNDO: ("remember",), EDIT: ("remember",), REMOVE: ("remember",)}
 MINE = ("found", "self")
+HIS = "habit"                          # 照你的习惯定的：你又改了，是那条习惯不对了
 WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里", "errand": "办事的时候说的"}
 DROPPED = {"file": "在文件里删掉了", "app": "在 App 里去掉了"}      # 记住的一条没了（action remove）的 after
 
 
 def decision_of(conn: Connection, *, points: tuple[str, ...], reminder_id: str | None = None,
-                memory_id: str | None = None) -> dict | None:
-    """挂到哪条决定：这条提醒（这条记忆）最近的、这几种的那条。"""
-    key, val = ("reminder_id", reminder_id) if reminder_id else ("memory_id", memory_id)
+                memory_ids: list[str] | None = None) -> dict | None:
+    """挂到哪条决定：这条提醒（这条记忆，memory_ids：它自己和它是从哪几条挪来的）最近的、这几种的那条。"""
+    key, vals = ("reminder_id", [reminder_id]) if reminder_id else ("memory_id", memory_ids)
     return conn.execute(
         "SELECT ext_id, payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
-        f" AND payload->>'{key}' = %s AND payload->>'point' = ANY(%s) ORDER BY seq DESC LIMIT 1",
-        (SOURCE, DECISION, SERVER, val, list(points))).fetchone()
+        f" AND payload->>'{key}' = ANY(%s) AND payload->>'point' = ANY(%s) ORDER BY seq DESC LIMIT 1",
+        (SOURCE, DECISION, SERVER, vals, list(points))).fetchone()
 
 
 def record(d: dict | None, action: str, target: dict, before: str, after: str, where: dict, reason: str | None,
@@ -55,7 +56,7 @@ def record(d: dict | None, action: str, target: dict, before: str, after: str, w
     """一条更正记录（ledger.record，和改动同一批写）。target：{kind, id}；applied：这次改成的几项（撤销时先认它们还在）；
     restore：撤销时改回去的几项。on：指到哪个对话、哪一轮、哪条提醒（备忘）、哪条记忆——有挂的决定就照决定的抄，
     删除（erase.py）按这几项删决定的时候一起删到它。errand：办哪件事、哪一步照你的话重填的。
-    scope：重复的提醒改时间，只这一次（once）还是以后每一次（every）；别的是 null。"""
+    scope：改时间，只这一次（once）还是以后每一次（every，重复的才有）；没说的是 null。"""
     cid, p = str(uuid.uuid4()), (d or {}).get("payload") or {}
     link = {k: p.get(k) for k in ("conversation_id", "turn", "memo")} if d else on
     return ledger.record(CORRECTION, cid, {
@@ -75,17 +76,30 @@ ORIGIN = {"asked": "你明说要提醒的", "heard": "我从口述备忘里听�
 ENDED = timedelta(days=14)      # 响过的、办完的、取消的，这么久以内动过的还列
 
 
-def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict]]:
-    """他的提醒清单，给本地模型看：[(编号, 一行, 是哪条记录 {kind, seq, t})]。还没到点的全部，再加最近响过、办完、取消的，每样按到点的先后。
+def coming(p: dict) -> bool:
+    """还没到点的。"""
+    return p["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"])
+
+
+def shown(p: dict, now: datetime) -> str:
+    """一条提醒写给他看的一行，照记录写（回答后面列的，问他是哪一条的）：交表：12 月 28 日（星期一）15:00"""
+    due, rang = _day(p["due_ms"], p, now), p["fired_ms"] and f"{_day(p['fired_ms'], p, now)} 提醒过"
+    if coming(p):
+        return f"{p['text']}：{p['repeat']['text'] + '，下一次 ' if p.get('repeat') else ''}{due}"
+    return f"{p['text']}：" + (rang if p["status"] == "active" else f"{'办完了' if p['status'] == 'done' else '取消了'}，{rang or f'本来定在 {due}'}")
+
+
+def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict, str]]:
+    """他的提醒清单，给本地模型看：[(编号, 一行, 是哪条记录 {kind, seq, t}, 写给他看的一行（shown）)]。还没到点的全部，再加最近响过、办完、取消的，每样按到点的先后。
     状态写在最前面，时间带星期。"""
     rows = conn.execute("SELECT c.reminder_id AS id, r.seq, r.t_event, r.payload, r.t_captured FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
                         " WHERE r.erased_by IS NULL ORDER BY c.due_ms").fetchall()
-    groups: dict[str, list[tuple[str, str, dict]]] = {"还没到点": [], "到点提醒过": [], "办完了": [], "取消了": []}
+    groups: dict[str, list[tuple[str, str, dict, str]]] = {"还没到点": [], "到点提醒过": [], "办完了": [], "取消了": []}
     for r in rows:
         p = r["payload"]
         at = lambda ms: _day(ms, p, now)                      # noqa: E731
         rang = p["fired_ms"] and at(p["fired_ms"])
-        if p["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"]):
+        if coming(p):
             state, said = "还没到点", ((f"{p['repeat']['text']}提醒，下一次 " if p.get("repeat") else "定在 ") + at(p["due_ms"])
                                    + (f"，上一次提醒是 {rang}" if rang else "" if p.get("repeat") else " 提醒"))
         elif r["t_captured"] < now - ENDED:
@@ -96,16 +110,17 @@ def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict]]:
             state = "办完了" if p["status"] == "done" else "取消了"
             said = f"{rang} 提醒过" if rang else f"本来定在 {at(p['due_ms'])}"
         groups[state].append((r["id"], f"{state}：{p['text']}（{said}；{ORIGIN[p['origin']]}）",
-                              {"kind": REMINDER, "seq": r["seq"], "t": r["t_event"].isoformat()}))
+                              {"kind": REMINDER, "seq": r["seq"], "t": r["t_event"].isoformat()}, shown(p, now)))
     return [x for g in groups.values() for x in g]
 
 
 def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: str | None, now: int,
-                scope: str | None = None, after: str | None = None) -> dict | None:
+                scope: str | None = None, after: str | None = None, alone: bool = False) -> dict | None:
     """改一条提醒（p：改以前的版本）。取消、到点以前改时间、改内容：一条更正记录；别的（推后、标完成、跳过、
     改成和原来一样的）：None。改内容的 applied、restore 只有 text，和改时间的几项不重叠：先后改了两样，撤销一样，另一样还在。
     在对话里说的改时间到点以后也写（“改了”要能撤销），只是不算数。
     重复的提醒在对话里改的时间（change 带 repeat，retime.py 算的）：scope 是只这一次还是以后每一次，没有的是跳过；
+    一次性的提醒，他说了就这一次的，scope 也是只这一次。alone：他说了别的都照原来的。这两样都不算数：不是以后都这样。
     after：这一次改到什么时候、跳过了哪几次。before 是原来的规则。applied、restore 是下一次和规则两项。"""
     if p["status"] != "active":
         return None
@@ -128,7 +143,7 @@ def of_reminder(conn: Connection, p: dict, change: dict, where: dict, reason: st
     else:
         return None
     d = decision_of(conn, points=POINTS[action], reminder_id=p["reminder_id"])
-    counts = bool(d) and d["payload"]["basis"] in MINE and early
+    counts = bool(d) and d["payload"]["basis"] in (*MINE, HIS) and early and not alone and scope != ONCE
     return record(d, action, {"kind": REMINDER, "id": p["reminder_id"], "line": p["text"]}, before, after, where, reason,
                   {k: p.get(k) for k in keys}, {k: {**p, **change}.get(k) for k in keys}, now, counts,
                   {"conversation_id": p["conversation_id"], "turn": p.get("turn"), "memo": p.get("memo")}, scope=scope)
@@ -139,16 +154,17 @@ def of_memory(conn: Connection, e: dict, action: str, after: str, where: dict, t
     """撤销、改写、删一条它记下的（e：改以前的那一版，来源是你说的、学来的）；你亲手写的、改过的：None。"""
     if e["origin"]["by"] not in ("said", "learned"):
         return None
-    d, said = decision_of(conn, points=POINTS[action], memory_id=e["id"]), e["said_in"] or {}
+    d, said = decision_of(conn, points=POINTS[action], memory_ids=ledger.came_from(conn, e)), e["said_in"] or {}
     return record(d, action, {"kind": e["kind"], "id": e["id"], "line": e["line"]}, e["line"], after, where, reason,
                   restore or {}, {"status": "removed"} if action == UNDO else {}, t, True,
                   {"conversation_id": said.get("conversation_id"), "turn": said.get("turn")})
 
 
 def of_errand(d: dict, p: dict, link: dict, t: int) -> dict:
-    """办事时填过的一格，照你的话换了一个值（d：原来填它的那条决定；p：重填的那一步 errand.step；link：{id, step}）。"""
+    """办事时填过的一格，照你的话换了一个值（d：原来填它的那条决定；p：重填的那一步 errand.step；link：{id, step}）。
+    target 里写着是哪个网站的、说的是谁（whose：依据说的是别人才有，errand/gate.py）：同一个网站、同一个人的同一格才算一样的（learn._box）。"""
     old = d["payload"]
-    return record(d, REFILL, {"kind": work.STEP, "id": old["errand"]["step"], "line": work.name(p)}, old["detail"]["value"], p["value"],
+    return record(d, REFILL, {"kind": work.STEP, "id": old["errand"]["step"], "line": work.name(p), "site": p["site"], "whose": p.get("whose")}, old["detail"]["value"], p["value"],
                   {"by": "errand", "said": p["cites"][0]["line"]}, None, {}, {}, t, old["basis"] in MINE or not old["detail"]["exact"], {}, link)
 
 
@@ -177,9 +193,9 @@ def _timing(p: dict) -> str:
     """改时间改了什么：从 A 改到 B；重复的：从「每天 08:00」改成「每天 09:00」；这一次改到 B（跳过哪一次），以后还是每天 08:00。"""
     if p.get("scope") == ALWAYS:
         return f"从「{p['before']}」改成「{p['after']}」"
-    if p["action"] == SKIP or p.get("scope") == ONCE:
+    if p["action"] == SKIP or p.get("scope") == ONCE and "repeat" in p["applied"]:
         return f"{'跳过' if p['action'] == SKIP else '这一次改到 '}{p['after']}，以后还是{p['before']}"
-    return f"从 {p['before']} 改到 {p['after']}"
+    return f"从 {p['before']} 改到 {p['after']}" + ("（只这一次）" if p.get("scope") == ONCE else "")
 
 
 def what(p: dict) -> str:
@@ -233,6 +249,6 @@ def attach(conn: Connection, decisions: list[dict]) -> None:
 
 
 def counted(conn: Connection, start: datetime, end: datetime) -> list[dict]:
-    """这段时间里算数的更正（没撤销的）。"""
-    return [r for r in heads(conn, " AND (r.payload->>'counts')::boolean") if r["payload"]["status"] == "done"
+    """这段时间里改了它自己定的、它记下的（没撤销的）。照你的习惯定的不是它自己定的，不在里面。"""
+    return [r for r in heads(conn, " AND (r.payload->>'counts')::boolean") if r["payload"]["status"] == "done" and r["payload"]["basis"] != HIS
             and ledger.ms(start) <= r["payload"]["created_ms"] < ledger.ms(end)]

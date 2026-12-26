@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTSIDE = {"local_helper/cloud.py", "local_helper/secretary/push.py"}
 MAKES = {"Client", "AsyncClient", "get", "options", "head", "post", "put", "patch", "delete", "request", "stream"}
 OTHER = {"requests", "aiohttp", "urllib3", "websockets", "websocket", "http.client", "urllib.request"}   # 别的能联网的库：要用先想好代理
+THOUGHT = {("scripts/relay.py", "http.client")}          # 它从来不看代理，连上就是直连；转一道的时候要盯着两头的套接字，哪头先断，httpx 拿不到
 
 
 TREES = {str(p.relative_to(ROOT)): ast.parse(p.read_text(encoding="utf-8"))
@@ -46,7 +47,7 @@ def imports(tree: ast.AST) -> list[tuple[str, str | None]]:
 def test_nothing_goes_online_in_a_way_the_next_test_cannot_see():
     for path, tree in TREES.items():
         got = imports(tree)
-        assert not {m for m, _ in got} & OTHER, f"{path} 用了别的联网的库"
+        assert not {m for m, _ in got if (path, m) not in THOUGHT} & OTHER, f"{path} 用了别的联网的库"
         assert all(how is None for m, how in got if m == "httpx"), f"{path} 要写成 import httpx、httpx.Client(…)"
 
 

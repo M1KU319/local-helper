@@ -13,7 +13,7 @@ import pytest
 from conftest import note
 from late import everywhere
 from test_secretary import CORRECT, CUT, FILL, HUSH, fill_none, uid
-from test_secretary_consent import QUIET, answered_by_cloud, blind, card, chat, click, decided, got_by_cloud, grants, head, item, lh, says, spoken_memo, tell, told_errand  # noqa: F401
+from test_secretary_consent import QUIET, WRITTEN, answered_by_cloud, blind, card, chat, click, decided, got_by_cloud, grants, head, item, lh, says, spoken_memo, tell, told_errand  # noqa: F401
 from test_secretary_erase import heard, holding, run, the_memo
 from test_secretary_erase_late import first_erase
 from test_secretary_learn import learns, retimed
@@ -71,11 +71,11 @@ def refused(lh, c, conv: str, turn: int, lid: str, why: str, calls: int) -> None
     text = proactive(env, "cloud")[-1]["text"]
     assert f"没有重答：{why}" in text and "再点一次" not in text
     assert any(why in x for s in c.turn(conv, turn)["explain"] if s["title"] == "发不发云端" for x in s["lines"])
-    how, n = next(x for x in learns(env) if x["learn_id"] == lid)["status"], env.scalar("SELECT count(*) FROM records")
+    how, n = next(x for x in learns(env) if x["learn_id"] == lid)["status"], env.scalar(WRITTEN)
     click(lh, c, lid, how)
     lh.wait(lambda: not lh.app.resending)
     lh.app.recover()
-    assert lh.cloud.calls == calls and env.scalar("SELECT count(*) FROM records") == n
+    assert lh.cloud.calls == calls and env.scalar(WRITTEN) == n
 
 
 # ───────────── 删了一条提醒 ─────────────
@@ -198,6 +198,7 @@ def test_the_message_that_gave_up_on_a_line_goes_with_it(lh, env, tmp_path):    
     (e,) = memories(env)
     lh.local.answers[FILL] = {"lines": []}
     c.rewrite(e["id"], "港口的事都提前一天说")
+    lh.now = datetime.now().astimezone().replace(hour=12)                             # 后台的毛病只在平常找他的时段里推送
     for _ in range(memory.TRIES):
         lh.app.fill_memory()
     lh.wait(lambda: holding(env, WORD).get("push.sent"))
@@ -214,7 +215,7 @@ def test_giving_up_on_a_line_that_is_no_longer_there_is_not_told(lh, env, what):
     mid = c.remember("habit", "港口的事都提前一天说")["id"]
     (e,) = memories(env)
     forget(lh, mid) if what == "彻底删了" else c.rewrite(mid, "别的一句" if what == "改了" else None)
-    lh.app.gave_up(e)
+    lh.app.gave_up(e, f"记住的「{e['line']}」没填上")
     assert proactive(env, "job_failed") == []
 
 
@@ -223,7 +224,7 @@ def test_giving_up_is_told_when_something_else_was_erased(lh, env, monkeypatch):
     lh.client().remember("habit", "回答都写短一点")
     (e,) = memories(env)
     first_erase(monkeypatch, lh.app, "failed", lambda: something_else(env))
-    lh.app.gave_up(e)
+    lh.app.gave_up(e, f"记住的「{e['line']}」没填上")
     assert len(proactive(env, "job_failed")) == 1
 
 

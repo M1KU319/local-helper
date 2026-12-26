@@ -215,7 +215,7 @@ struct ProactiveCard: View {
         case "cloud": ("发不发给云端，问你一句", "lock.shield", .blue)
         case "name": ("是不是你的隐私，问你一句", "lock.shield", .blue)
         case "memo": ("从你的口述备忘里", "mic", .indigo)
-        case "made": ("没答完，要办的已经办了", "checkmark.circle", .teal)
+        case "made": ("没答完，已经办了的", "checkmark.circle", .teal)
         case "weekly": ("上周我替你定的", "chart.bar", .indigo)
         case "job_failed": ("后台出了问题", "exclamationmark.triangle.fill", .red)
         default: ("秘书主动发来", "bell.badge.fill", .orange)
@@ -293,7 +293,7 @@ struct ProactiveCard: View {
 
     /// 重复提醒的这一次怎么样了，以及它还会不会再来：“这次已完成 · 每天 08:00，下一次：明天 08:00”。
     static func repeatLine(_ r: Reminder, _ occurrence: Reminder.Occurrence, now: Date = .now) -> String {
-        let rule = r.repeats!.text, next = "下一次：\(Fmt.due(r, now: now))"
+        let rule = Fmt.rule(r), next = "下一次：\(Fmt.due(r, now: now))"
         return switch occurrence {
         case .waiting: "\(rule)，\(next)"
         case .done: "这次已完成 · \(rule)，\(next)"
@@ -410,7 +410,7 @@ struct ReminderNote: View {
         case .done: reminder.isRepeating ? "（已结束）" : "（已完成）"
         case .cancelled: "（已取消）"
         }
-        if let rule = reminder.repeats?.text { return "已建重复提醒，\(rule)：\(status)" }
+        if reminder.isRepeating { return "已建重复提醒，\(Fmt.rule(reminder))：\(status)" }
         let when = Fmt.due(reminder)
         return reminder.isInferred ? "秘书记下了，\(when) 来问你：\(status)" : "已建提醒，\(when) 提醒你：\(status)"
     }

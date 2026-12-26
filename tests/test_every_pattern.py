@@ -3,7 +3,7 @@
   slow      短的一串：一段话有许多种切法、每一种都去试的式子，几十个字就算不完
   drags     两万字的一串（一条消息最长这么多，网页、信更长）：从每一个位置起都要一直看到头的式子，字数翻一倍、时间翻四倍
 不管现在用的是 search、match 还是 fullmatch，都试。两样只试短的一串：换代号的式子有五百多个，多半只在认好的一个位置上用，长的拿整段换一遍来量；
-errand/ 的关卡每一步单独起一个进程，慢了只慢那一步，到点停掉、不放行。"""
+errand/ 的关卡每一步单独起一个进程，慢了只慢那一步，到点停掉、不放行。他说的话除外：他贴进来的一大段没认完，那一句就没了。读他的话的几份（HEARS）另拿两万字没空格的中文量。"""
 
 from __future__ import annotations
 
@@ -167,6 +167,20 @@ def drags(p: re.Pattern) -> str | None:
 def test_every_pattern_answers_at_once(module: str) -> None:
     long = "." in module and module != "local_helper.pseudonym"
     assert not (bad := {k: repr(t[:40]) for k, p in patterns(module).items() if (t := slow(p) or long and drags(p))}), bad
+
+
+HEARS = ("gate", "orders")
+ANYWHERE = ("search", "finditer", "findall", "sub", "split")          # 从每一个位置都试一遍的
+
+
+@pytest.mark.parametrize("module", HEARS)
+def test_a_long_chinese_paste_is_read_at_once(module: str) -> None:
+    """只拿来对整个一串的（fullmatch）不算。"""
+    source = "".join(f.read_text(encoding="utf-8") for f in (ROOT / "errand").glob("*.py"))
+    names = set(re.findall(rf"\b([A-Z_]+)\.(?:{'|'.join(ANYWHERE)})\(", source))
+    lines = {f"第 {n.lineno} 行" for n in ast.walk(ast.parse((ROOT / f"errand/{module}.py").read_text(encoding="utf-8"))) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ANYWHERE}
+    used = {k: p for k, p in patterns(module).items() if (k in names or k in lines) and isinstance(p.pattern, str)}
+    assert used and not (bad := {k: t[:6] for k, p in used.items() if (t := over(p, ("中" * 20_000, "中a1" * 6_667, "a1" * 10_000), 0.25))}), bad
 
 
 @pytest.mark.parametrize("bit", [" ", "\n", "-", "- ", "_", "=", "0", "12 ", "1.", "a", "A", "Aa", "The ", "一", "嗯", "也", "收货", "公司", "一村", "密码", "密码：", "password ", "- a: b\n", "| a | b |\n", "http://a", "<人物1>"])

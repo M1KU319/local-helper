@@ -587,7 +587,8 @@ def test_the_projector_does_not_start_before_the_upgrade(env, monkeypatch, capsy
 def test_what_is_kept_with_an_answer_is_who_wrote_it(env, tmp_path, basalt):
     """对话：每一轮记的是真答了它的那个型号；换型号从下一轮起。"""
     env.ctx.vision = v = choosing(tmp_path, basalt)
-    s = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"), about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"))
+    s = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"), about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"),
+                 checklist=str(tmp_path / "检查清单.md"))
     for turn, name in ((1, MISTRAL), (2, QWEN)):
         v.choice.use(name)
         n = len(basalt.asked)

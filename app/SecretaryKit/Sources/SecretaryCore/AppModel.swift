@@ -78,7 +78,8 @@ public final class AppModel {
     /// 正在改的那几类：等到 Mac 的回答再能点下一次，先点的不会后到。
     public private(set) var choosing: Set<String> = []
 
-    /// 新来的秘书消息（不是正看着的；第一次同步带来的旧消息、来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知，写什么问 `banner(for:)`。
+    /// 新来的、该告诉你的一条（`Cache.apply`：秘书消息、没答完的一轮、云端重答了的、没重答成的；不是正看着的；第一次同步带来的旧消息、
+    /// 来的时候已经好了的后台毛病不算）：Mac 版用它弹本机通知，写什么问 `banner(for:)`。
     @ObservationIgnored public var onArrival: (@MainActor (Message) -> Void)?
     /// 问通知上写什么，最多等多久。
     @ObservationIgnored public var bannerWait: Duration = .seconds(20)
@@ -96,6 +97,8 @@ public final class AppModel {
     @ObservationIgnored public var syncWait = 50
     /// 同步出错后隔多久再连。
     @ObservationIgnored public var retryAfter: Duration = .seconds(10)
+    /// 一直连着的话，隔多久再说一次 hello（对时间、拿新的钥匙）。
+    @ObservationIgnored var helloEvery: Duration = .seconds(24 * 3600)
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var followers: [UUID: Follower] = [:]
     /// 正开着用（iPhone 在前台；Mac 一直是）。
@@ -347,7 +350,9 @@ public final class AppModel {
                 // hello 通了就算连上：之后的长轮询一等就是 50 秒。
                 connection = .online
                 Task { await sendUnsentPush() }
-                while !Task.isCancelled {
+                // 隔一阵回到上面再说一次 hello：Mac 的钥匙每 30 天换一把，新的只从 hello 里来。
+                let again = ContinuousClock.now + helloEvery
+                while !Task.isCancelled, .now < again {
                     try await syncOnce(wait: syncWait)
                 }
             } catch is CancellationError {
@@ -387,8 +392,9 @@ public final class AppModel {
             cache.markAllRead()
         } else {
             // 都取完了再弹，照每一条最后的样子：看过了的、后面几页里又改成好了的、删掉了的不弹。
-            for m in arrived {
-                if let now = cache.messages[m.conversationID]?.first(where: { $0.id == m.id }), cache.isUnread(now) { onArrival?(now) }
+            var told: Set<String> = []          // 同一条这一趟里来了两版的，弹一次
+            for m in arrived where told.insert(m.id).inserted {
+                if let now = cache.news(m.id, in: m.conversationID) { onArrival?(now) }
             }
         }
         cache.synced(atMs: Clock.nowMs)
@@ -412,7 +418,7 @@ public final class AppModel {
         save()
     }
 
-    /// 合并一页。第一次见的秘书消息记进 `fresh`。
+    /// 合并一页。该告诉你的记进 `fresh`。
     private func absorb(_ page: SyncPage) {
         fresh += cache.apply(page)
         var erased = false
@@ -487,7 +493,7 @@ public final class AppModel {
         }
         let message = Message(id: UUID().uuidString.lowercased(), conversationID: conversationID, seq: nil,
                               role: .user, proactive: false, text: text, createdMs: Clock.nowMs,
-                              deviceID: pairing?.deviceID, turn: nil)
+                              deviceID: pairing?.deviceID, turn: nil, tz: TimeZone.current.identifier)
         // 先落盘再发：发到一半 App 没了，下次打开它还在，能再发。
         cache.add(unsent: message)
         save()
@@ -520,7 +526,7 @@ public final class AppModel {
     private func start(_ message: Message) {
         live[message.conversationID] = LiveTurn(questionID: message.id)
         let request = SendRequest(conversationID: message.conversationID, messageID: message.id, text: message.text,
-                                  tz: TimeZone.current.identifier, writtenMs: message.createdMs)
+                                  tz: message.tz, writtenMs: message.createdMs)
         follow(client.send(request), in: message.conversationID, question: message.id)
     }
 
@@ -612,11 +618,17 @@ public final class AppModel {
             if let turn = l.turn {
                 // 先记一版失败；同步带来的那一版会覆盖它。
                 let started = cache.messages[conversationID]?.first { $0.id == question }?.createdMs ?? Clock.nowMs
-                cache.set(Turn(conversationID: conversationID, turn: turn, questionMessageID: question,
-                               answerMessageID: nil, status: .failed,
-                               error: ["cancelled", "interrupted"].contains(code) ? code : detail,
-                               errorCode: code, cloudCalled: nil,
-                               startedMs: started, endedMs: Clock.nowMs, model: nil), seq: nil)
+                let failed = Turn(conversationID: conversationID, turn: turn, questionMessageID: question,
+                                  answerMessageID: nil, status: .failed,
+                                  error: ["cancelled", "interrupted"].contains(code) ? code : detail,
+                                  errorCode: code, cloudCalled: nil,
+                                  startedMs: started, endedMs: Clock.nowMs, model: nil)
+                let isNew = cache.set(failed, seq: nil)
+                if sees(conversationID) {
+                    cache.markRead(conversationID)
+                } else if isNew, let now = cache.news(failed.key.id, in: conversationID) {
+                    onArrival?(now)
+                }
             }
             live[conversationID] = nil
             save()
@@ -644,7 +656,7 @@ public final class AppModel {
     public func shows(notificationFor messageID: String?, in conversationID: String?) -> Bool {
         if cache.isErased(message: messageID, in: conversationID) { return false }
         guard let conversationID, sees(conversationID) else { return true }
-        return cache.messages[conversationID]?.contains { $0.id == messageID } != true
+        return messageID.map { cache.knows($0, in: conversationID) } != true
     }
 
     /// 这一条的通知上写什么：照 Mac 给的写。没问到（断网、出错、过了 `bannerWait`）写 `Banner.quiet`：不知道他是不是说过别往外说，
@@ -669,8 +681,7 @@ public final class AppModel {
             group.cancelAll()
             return first
         }
-        let now = cache.messages[message.conversationID]?.first { $0.id == message.id }
-        return now.map(cache.isUnread) == true ? banner : nil
+        return cache.news(message.id, in: message.conversationID) == nil ? nil : banner
     }
 
     // MARK: - 彻底删了（410 erased、流里的 erased）
@@ -757,7 +768,7 @@ public final class AppModel {
         try await patch(reminder, .cancelled(reason: reason?.isEmpty == false ? reason : nil))
     }
 
-    /// 重复的提醒跳过下一次（这次提前做了）。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
+    /// 重复的提醒跳过下一次。`reminder` 是点的那一刻界面上的样子：跳过的就是上面写的那一次。
     public func skipNext(_ reminder: Reminder) async throws {
         try await patch(reminder, .skipNext(dueMs: reminder.dueMs))
     }

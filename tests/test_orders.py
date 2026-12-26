@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from local_helper.secretary import REMINDER, asked, correct, ledger, retime, when
+from local_helper.secretary import REMINDER, asked, correct, ledger, retime, rules, when
 
 LONDON = ZoneInfo("Europe/London")
 NOW = datetime(2026, 12, 24, 10, 0, tzinfo=LONDON)       # 星期四
@@ -24,7 +24,7 @@ KEYS = {"哪次": "which", "成": "what", "因": "reason", "后": "after"}
 
 def once(text: str, at: str, origin: str = "asked") -> dict:
     return {"reminder_id": f"{text} {at}", "text": text, "due_ms": ledger.ms(datetime.fromisoformat(at).replace(tzinfo=LONDON)), "repeat": None,
-            "status": "active", "fired_ms": None, "tz": "Europe/London", "origin": origin, "how": {}}
+            "status": "active", "fired_ms": None, "tz": "Europe/London", "origin": origin, "how": {}, "conversation_id": "c1", "turn": None}
 
 
 def again(text: str, each: str, at: str) -> dict:
@@ -57,22 +57,24 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
     found, t = [ch, *({**blank, "target": at[n], "action": DO[a], "when": w} for a, n, w in also)], sees[at[name]]
     ps = [x["p"] for x in sees.values() if x["kind"] == REMINDER]
     just = [n for a, n, _ in [(do, name, None), *also] if a == do] if just is None else just
-    by = correct.Near([p for p in ps if p["text"] in just], False, ps)
-    if correct.plain.LEFT.search(text):                       # 列过：上面列出来的几条里还没动的（correct.left_over）
-        by = correct.Near([p for p in ps if p["text"] in (listed or [])], False, [])
+    by = correct.Near([[p for p in ps if p["text"] in just]])
+    if correct.plain.LEFT.search(text):                       # 列过：上面列出来的几条里还没动的（correct.reckon）
+        gone = {**once("寄信", "2026-12-24 12:00"), "status": "cancelled"}                   # 列过、后来取消了的那条
+        by = correct.Near([[gone, *(p for p in ps if p["text"] in (listed or []))]], [{gone["reminder_id"]}])
     text, found, _ = correct.beside_day(text, found, sees, NOW)
     ch = found[0]
     if t["kind"] == REMINDER and (like := correct.pointed(text, ch, sees, found, by, NOW)) is not None:
         return "问：没说是哪一条，只能是 " + "、".join(p["text"] for p in like)
-    if t["kind"] == REMINDER and (like := correct.rivals(text, ch, sees, found, NOW)):
+    if t["kind"] == REMINDER and (like := correct.rivals(text, ch, sees, found, by, NOW)):
         return "问：是哪一条，像的还有 " + "、".join(when.day_time(datetime.fromtimestamp(p["due_ms"] / 1000, LONDON)) + p["text"] for p in like)
+    if do == "撤销":
+        how, why = correct.unwanted(text, ch, sees, found, NOW)
+        return {"drop": "撤销", "fix": f"问：他还说了「{why}」", "ask": f"问：{why}"}[how]
     if no := correct.doubt(text, ch, sees, found, NOW):
         return f"问：{no}"
-    if do == "撤销":
-        return "撤销"
     p = t["p"]
     try:
-        new, scope, on = correct.change_of(p, ch, text, NOW, {}, p, NOW, found, correct.beside(t, sees))
+        new, scope, on, rest = correct.change_of(p, ch, text, NOW, rules.clocks([]), p, NOW, found, correct.beside(t, sees))
     except retime.Unclear as e:
         return f"问：{e}"
     if "text" in new:
@@ -81,8 +83,9 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
         return "取消"
     due = datetime.fromtimestamp({**p, **new}["due_ms"] / 1000, LONDON)
     at = ("" if due.year == NOW.year else f"{due.year}-") + f"{due:%m-%d %H:%M}"
-    return at if not p["repeat"] else f"{new['repeat']['text']} @ {at}" if scope == "every" else ("只这次 " if scope == "once" else "跳过 ") + DAY.sub(
+    said = at if not p["repeat"] else f"{new['repeat']['text']} @ {at}" if scope == "every" else ("只这次 " if scope == "once" else "跳过 ") + DAY.sub(
         lambda m: (f"{m[1]}-" if m[1] else "") + f"{int(m[2]):02}-{int(m[3]):02} ", on)
+    return said + ("，别的照旧；都要这样说：" + (rest or "没有") if rest is not None else "")
 
 
 def build(name: str, text: str, items: list[dict]) -> str:
@@ -171,7 +174,7 @@ def test_two_with_the_same_words_and_he_named_the_day_of_the_other_one(target, t
     """他说的那天是另一条的：不动，两条都列出来。"""
     sees = shown("开会", [once("开会", target)])
     ch = {"target": "r2", "action": "retime" if at else "cancel", "when": at, "which": None, "once": False, "what": None, "reason": None}
-    like = correct.rivals(text, ch, sees, [ch], NOW)
+    like = correct.rivals(text, ch, sees, [ch], correct.Near([]), NOW)
     assert [when.day_time(datetime.fromtimestamp(p["due_ms"] / 1000, LONDON)).split("（")[0] for p in [*like, sees["r2"]["p"]]] == asks
 
 

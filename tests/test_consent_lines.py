@@ -73,7 +73,7 @@ def derived(env, path: str) -> set[consent.Source]:
     if path == "清单":
         p = proactive(env, "heartbeat")[-1]
     elif path == "新记的一条":
-        p = next(e for e in memory_heads(env) if e["line"] in ("梯子该要回来了", "大提琴修好了没有"))
+        p = next(e for e in memory_heads(env) if e["line"] in ("梯子该要回来了", "大提琴修好了没有", "告诉我大提琴的事"))          # 最后一句：他这一轮说的，照原话记
     else:
         [p] = reminders(env)
     return consent.unpack(p["seen"])
@@ -115,27 +115,28 @@ def test_not_shown_when_he_speaks_of_something_else(lh, env, tmp_path, path):   
     with env.pool.connection() as conn:
         assert consent.carried(conn, {0: derived(env, path)})[0] == []
     got = sent(lh, env, c, "大提琴修好")
-    assert "大提琴修好了没有" in got and "邻居" not in got and "云端" not in got
+    assert ("大提琴修好了没有" if path != "新记的一条" else "告诉我大提琴的事") in got and "邻居" not in got and "云端" not in got
 
 
 @pytest.mark.parametrize("path", PATHS)
 def test_he_adds_it_to_the_line_later(lh, env, tmp_path, path):          # noqa: F811
     """写的时候那一条能发；后来他给那一条补上「别告诉别人」：以前照着它写的，从这时起不发。他又把那几个字删了，也不发。"""
     c = lh.client()
-    e = c.remember("habit" if path != "新记的一条" else "fact", PLAIN)
+    e, word = c.remember("habit" if path != "新记的一条" else "fact", PLAIN), "梯子该"
     seen_all(lh, env)
-    if path == "新记的一条":                                               # 能发的那几条照字认：写着一样的字
-        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{"type": "fact", "line": "邻居梯子该要回来了", "section": "其他", "values": [], "same": None,
+    if path == "新记的一条":                                               # 能发的那几条照字认：写着一样的字。关于你的事照他的原话记，写不进来；习惯会
+        word = "邻居借的"
+        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{"type": "habit", "line": "说到邻居借的梯子都短一点", "section": "其他", "values": [], "same": None,
                                                                           "replaces": None, "rule": None}]}
-        chat(lh, c, uid(), "下周三有件事，记住", cloud=["好。"])
+        chat(lh, c, uid(), "以后说到梯子都短一点，记住", cloud=["好。"])
         lh.local.remember = False
     else:
         PATHS[path](lh, env, c, tmp_path, "下周三有事")
-    assert "梯子该要回来了" in sent(lh, env, c, "梯子该")
+    assert word in sent(lh, env, c, "梯子该")
     c.rewrite(e["id"], LINE, PLAIN)
-    assert "梯子该" not in sent(lh, env, c, "梯子该")
+    assert word not in sent(lh, env, c, "梯子该")
     c.rewrite(e["id"], PLAIN, LINE)
-    assert "梯子该" not in sent(lh, env, c, "梯子该")
+    assert word not in sent(lh, env, c, "梯子该")
 
 
 def test_he_took_it_out_of_the_line_first(lh, env, tmp_path):            # noqa: F811
@@ -288,7 +289,7 @@ def test_a_change_made_with_the_line_in_view(lh, env, how):              # noqa:
 
 # ───────────── 办的事里用过那一条 ─────────────
 
-def errand_with(env, kind: str, at: str, **payload) -> None:
+def errand_with(env, kind: str, at: str, /, **payload) -> None:
     """./do 记下的一步（填的一格、问 Gemini 的一次），关卡写的样子。"""
     now = ledger.now_ms()
     env.w.upload([{"source": errand.SOURCE, "kind": kind, "ext_id": f"2026-12-20-153012/{at}", "t_event_ms": now, "t_captured_ms": now, "tz_offset_min": 0,
@@ -308,6 +309,7 @@ def test_an_errand_that_used_the_line(lh, env, where, which):            # noqa:
         errand_with(env, errand.STEP, "t1", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="在哪儿",
                     cell="c1", value="邻居家", why=None, new_site=None, basis="about_me", source=e["id"], cites=[{"id": e["id"], "line": e["line"]}], exact=True)
     else:
+        errand_with(env, errand.STEP, "t0", do="open", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page=None, group=None, on=None, why=None, new_site=None)
         errand_with(env, errand.CONSULT, "a1", state="done", question="折叠梯借出去了，登记表上这一格怎么填", answer="填邻居家", why=None)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     env.project()
@@ -324,7 +326,7 @@ def test_an_errand_that_used_the_line(lh, env, where, which):            # noqa:
 
 WARD = "妈妈在青桐医院住院"
 # 执行模型读过「关于我」，自己写的字里抄了它、没带编号：在哪儿写的 → 抄了它的一句，没提到它的一句
-WROTE = {"停下来问他的话": (f"关于我里写着{WARD}，紧急联系人填她行吗？", "出发日期填哪天？"), "猜的理由": ("她现在在青桐医院，多半不能同行", "一般都空着"), "怎么推的": ("住院的人不同行", "两周就是十四天"),
+WROTE = {"猜的理由": ("她现在在青桐医院，多半不能同行", "一般都空着"), "怎么推的": ("住院的人不同行", "两周就是十四天"),
          "填的一截，说是网页上的": ("青桐医院", "两周"), "网页改成别的以前填的": ("青桐医院", "两周"), "说是网页上的那一句": ("青桐医院", "一般都空着"),
          "要打开的网址": ("https://visa.example.com/?q=" + quote_plus("青桐医院 探视"), "https://visa.example.com/?q=" + quote_plus("折叠梯 多高")), "判办完没有的理由": ("第 1 步填的是青桐医院", "第 1 步填了两周")}
 
@@ -337,7 +339,7 @@ def test_an_errand_whose_model_copied_the_line(lh, env, where, which):   # noqa:
     c.remember("fact", WARD + "，别告诉别人" * (which != "没写"))
     seen_all(lh, env)
     said = WROTE[where][which == "没提到"]
-    step(env, "填借用登记那张表", **({"asked": said} if where == "停下来问他的话" else {}))
+    step(env, "填借用登记那张表")
     cell = {"do": "fill", "state": "done", "url": "https://visa.example.com", "site": "visa.example.com", "title": "借用登记", "page": "登记", "group": "", "on": "备注", "cell": "c1",
             "why": None, "new_site": None, "value": "无", "basis": "guess", "source": "没有依据", "cites": [], "exact": False}
     page = {"basis": "page", "source": "备注可以不填", "cites": [{"line": "备注可以不填"}], "exact": True}
@@ -353,6 +355,25 @@ def test_an_errand_whose_model_copied_the_line(lh, env, where, which):   # noqa:
     p = asked(lh, env, c, "借用登记")
     assert said in p["local_materials"]
     kept_back(p, errand.DOC, "借用登记") if which == "写着" else goes_out(p, errand.DOC, "借用登记")
+
+
+@pytest.mark.parametrize("where", ["做的一步", "它说的话", "它问了他、那一轮没记下来", "一步没做就问 Gemini", "只剩判定"])
+def test_an_errand_that_could_look_up_anything(lh, env, where):         # noqa: F811
+    """办事的模型查得了整本总账、文件、命令的输出以后，查了什么没记下来：它写的字说不清出自哪里，这一篇不发，本机照样看得到。"""
+    c = lh.client()
+    seen_all(lh, env)
+    step(env, "填借用登记那张表", **({"asked": "登记表上的联系人写谁？"} if where == "它问了他、那一轮没记下来" else {}))
+    if where == "做的一步":
+        errand_with(env, errand.STEP, "t1", do="click", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="下一步",
+                    why=None, new_site=None, kind=None, note=None, insisted=None, changed=True, download=None)
+    elif where == "它说的话":
+        errand_with(env, errand.REPLY, "a1", session="s", turn=0, reply="借用登记填好了。", unfounded=[])
+    elif where == "只剩判定":
+        errand_with(env, errand.VERDICT, "verdict", verdict="没办完", missing=["交上去"], why=[], upto={"steps": 1}, requirements=[])
+    elif where == "一步没做就问 Gemini":
+        errand_with(env, errand.CONSULT, "g1", state="done", question="登记表上这一格怎么填", answer="填邻居家", why=None)
+    lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    kept_back(asked(lh, env, c, "借用登记"), errand.DOC, "借用登记")
 
 
 @pytest.mark.parametrize("when, held", [("办到一半", True), ("办以前", False)])
@@ -446,10 +467,10 @@ def test_a_line_put_in_its_place(lh, env, text):                         # noqa:
     assert q["memory"]["facts"] == ([new["id"]] if text == PLAIN else [])
 
 
-@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "撤销了", PLAIN),
+@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "撤销了", PLAIN), ("折叠梯那条删了", "撤销了", PLAIN),
                                                ("折叠梯借给邻居了，记住", "以前就记着", LINE), ("折叠梯借给邻居了，记住", "以前就记着", PLAIN)])
 def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa: F811
-    """备注里引着那一句（没动请他说清楚、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注
+    """备注里、程序自己接在回答末尾的那几句里，引着那一句（没动问他、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注
     也引着它，从他补上那几个字起不再当历史带出去。"""
     c, conv = lh.client(), uid()
     e = told_it(lh, env, c, conv, text)
@@ -463,7 +484,9 @@ def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa:
     chat(lh, c, conv, said, cloud=["好。"] if text == PLAIN else None)
     lh.local.remember = lh.local.correct = False
     p = head(env, conv, 2)
-    assert text in p["local_note"] and noted in p["local_note"] and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    heard = f"{p['local_note']}\n{(p.get('ask') or {'said': ''})['said']}"
+    assert text in heard and noted in heard and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    lh.local.answers[REMEMBER] = {"items": []}
     chat(lh, c, conv, "大提琴的弦断了", cloud=["好。"])
     assert ("折叠梯" in str(lh.cloud.bodies[n:])) == (text == PLAIN)
 

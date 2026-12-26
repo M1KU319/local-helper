@@ -16,7 +16,7 @@ from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
 from test_secretary import REMEMBER, Lh
 
 from local_helper import erase, sensitive
-from local_helper.secretary import decisions, learn, memory
+from local_helper.secretary import decisions, learn, memory, names
 
 RUN = "2026-12-20-153012"
 SAID = f"帮我填 https://{SITE}/apply 这张签证表，2027-03-01 出发"
@@ -168,7 +168,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     [row] = page["decisions"]
     assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：办完了，填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 3 次，按了「提交申请」")
     assert {k: v for k, v in row["errand"].items() if k != "verdict"} == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 8, "guessed": 1, "corrected": 1, "asked": 3,
-                                                                       "pressed": ["提交申请"], "over": True, "said": SAID}
+                                                                       "pressed": ["提交申请"], "unsure": [], "over": True, "said": SAID}
     v = row["errand"]["verdict"]
     assert (v["verdict"], v["missing"], v["why"]) == ("办完了", [], []) and v["requirements"][1] == {"id": "r2", "text": "交上去", "status": "satisfied",
                                                                                                 "reason": "第 13 步按「提交申请」，你点了头"}
@@ -237,8 +237,8 @@ def test_what_gemini_was_asked(lh, env):
     """难题问 Gemini：一次一条决定，带发出去的全文和回答；检索里放真名的问话和回答，不放代号的；删这件事时一起删干净。"""
     run = do_it(lh, close=False)
     out = lambda t: {"outgoing": {"model": "gemini-4-neon-xhigh", "text": f"固定的话\n\n{t}"}, "codes": [{"code": "<人物1>", "value": "陈桂芳", "type": "人物"}]}      # noqa: E731
-    private = lambda *items: {"items": (i := sensitive.check({"items": list(items)})), **sensitive.decide(i, dict.fromkeys(sensitive.TOPICS, {"send": None, "why": None, "wait": False}))}      # noqa: E731
-    none, mine = private(), private({"what": "<人物1>办签证", "topic": "身份和居留", "whose": "他本人"})
+    private = lambda *items: {"items": [*items], **sensitive.decide([*items], dict.fromkeys(sensitive.TOPICS, {"send": None, "why": None, "wait": False}))}      # noqa: E731
+    none, mine = private(), private({"what": "<人物1>办签证", "topic": "status", "his": True})
     ask_gemini(run, 1, "陈桂芳邀请我，选哪一项？", [{"state": "doing"}, {"state": "doing", **out("<人物1>邀请我,选哪一项?"), "sensitive": none},
                                        {"state": "done", "sent": True, "answer_raw": "<人物1>邀请的选探亲。", "answer": "陈桂芳邀请的选探亲。", "took_ms": 4000}])
     ask_gemini(run, 2, "陈桂芳的签证怎么写？", [{"state": "asking", **out("<人物1>的签证怎么写?"), "sensitive": mine}, {"state": "refused", "answered": "别发"}])
@@ -293,7 +293,7 @@ def test_half_done_errand_folder_goes_too(lh, env):
     run = do_it(lh, close=False)
     read_all(lh)
     out = erase.text(erase.cli(type("A", (), {"what": "errand", "id": RUN, "turns": False, "execute": True}), lh.settings, env.pool))
-    assert "这一次的文件夹" in out and not run.d.exists()
+    assert "办事的文件夹" in out and not run.d.exists()
 
 
 def test_recorded_late_and_the_model_down(lh, env, ledger):
@@ -332,9 +332,10 @@ def test_decisions_fold_errands_and_names(lh):
         return decisions.record(point, chose, basis, "编的", by="code", conversation_id=None, **more)
     app = lh.client()
     for n in range(3):
-        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "found": []})], since=None)
+        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "kind": "人名", "found": []})], since=None)
         lh.app.write([decision("time", f"时间{n}")], since=None)
-    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "found": []})], since=None)
+    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "kind": "人名", "found": []})], since=None)
+    names.tend(lh.app)          # 词典照总账里判过的名字补上，后台平常也是先做这一步
     do_it(lh)
     read_all(lh)
     one = app.decisions()["decisions"]
@@ -347,8 +348,8 @@ def test_decisions_fold_errands_and_names(lh):
         if not p["more"]:
             break
     assert got == one
-    names = app.decisions(**{"point": "name"})["decisions"]
-    assert [d["chose"] for d in names] == ["名字0 又判了一次", "名字2", "名字1"]
+    judged = app.decisions(**{"point": "name"})["decisions"]
+    assert [d["chose"] for d in judged] == ["名字0 又判了一次", "名字2", "名字1"]
     mine = app.decisions(**{"mine": True})["decisions"]
     assert [d["point"] for d in mine] == ["errand", "time", "names", "time", "time"] and mine[2]["chose"] == "名字（2 个）"
     assert [d["chose"] for d in app.decisions(**{"point": "name", "mine": True})["decisions"]] == ["名字2", "名字1"]

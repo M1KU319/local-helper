@@ -261,6 +261,17 @@ enum Mapping {
     static func fingerprint(_ r: CollectRecord) throws -> String {
         var r = r
         r.tCapturedMs = 0
-        return SHA256.hash(data: try r.line()).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return try digest(r.line())
+    }
+
+    /// 日程的名字和时间的指纹：编号全换了，照这个认出还是那一个。全天的照日子：换了时区，时刻会变。
+    static func sameness(_ e: CalendarItem) throws -> String {
+        let p = e.payload
+        return try digest(CollectRecord.encoder().encode([p["title"], p["start_day"] ?? .number(Double(e.startMs)),
+                                                          p["end_day"] ?? .number(Double(e.endMs))]))
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 }

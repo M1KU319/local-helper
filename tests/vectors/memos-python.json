@@ -110,6 +110,7 @@
     "turn": null,
     "repeat": null,
     "done_ms": null,
+    "skipped_ms": null,
     "memo": {
      "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
      "t_ms": 1799748000000,
@@ -119,6 +120,7 @@
     "how": {
      "rule": "取开始的时刻",
      "said": "明天下午三点",
+     "filled": [],
      "parser": "phrase-2",
      "parsed_as": "明天下午三点"
     }
@@ -140,6 +142,7 @@
     "turn": null,
     "repeat": null,
     "done_ms": null,
+    "skipped_ms": null,
     "memo": {
      "ext_id": "6b2f0c1e-4d3a-4e5b-9c7d-1a2b3c4d5e6f",
      "t_ms": 1799748000000,
@@ -148,7 +151,8 @@
     "when": "一周后",
     "how": {
      "rule": "一周后：7 天后 9 点",
-     "said": "一周后"
+     "said": "一周后",
+     "filled": []
     }
    }
   },
@@ -174,7 +178,8 @@
      "at_s": null
     },
     "learn_id": null,
-    "fixed_ms": null
+    "fixed_ms": null,
+    "quiet": false
    }
   }
  ],

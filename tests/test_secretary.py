@@ -28,12 +28,13 @@ from basalt import status
 from conftest import DSN, VISION_MODEL, reply, serving, sse
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+from private import nothing
 
 from local_helper import auth
 from local_helper.cloud import Cloud
 from local_helper.config import Settings
 from local_helper.projections import Ctx
-from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, pairing, wire
+from local_helper.secretary import CONVERSATION, GATEWAY, INBOX, MESSAGE, PUSH_SENT, cli, ledger, pairing, server, told, wire
 from local_helper.secretary.client import ApiError, Client, OuterError, follow
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.push import Apns
@@ -53,15 +54,70 @@ ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提�
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
+JOTS = "他这次有没有叫助手把什么记下来"
+WORTH = "他有没有告诉助手一件以后还用得上的事"
+SAID = "一个人叫他的助手记下了几句话"
+TOLD = "助手问了一个人几件事，他回了一句"
+SWAP = "助手从里面写出了一句，要替他长期记着"
+CHANGED = {"same": "是", "one": "是", "old": "不对了"}          # 换掉记着的一条以前问的：换
+LASTING = "是只有这一次不一样，还是从此就变了"
+ORDERS = "从他的话里还摘出了几条"
+STANDING = "从里面找出说「以后怎么办」的"
+SETTING = "助手有几样做法可以由他定"
+ASIDE = "逐段看它和那句做法是什么关系"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
 SENSITIVE, LOCAL_ANSWER = "几类私事", "这一轮只在他自己的电脑上答"
 HUSH, KIND = "有没有表示某件事不想让外面的公司、外面的模型或者别人知道", "他这句话说的是哪一种"      # sensitive.hush：先问有没有，说有的再问是不是只叫它别办
+KEPT = "他说过不想让外人知道的几句话"               # 别往外说的一查（secretary/kept.py）
 JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
     "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
     "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
+
+
+def all_told(prompt: str) -> dict:
+    """他叫助手记的几句，问是不是说了一件事：都答是。"""
+    return {n: "说事" for n in re.findall(r"^(\d+) ", prompt.split("<<<\n")[1].split("\n>>>")[0], re.M)}
+
+
+def all_answered(prompt: str) -> dict:
+    """问了他内容的几处，他说出来了没有：都答说了。"""
+    return {n: "说了" for n in re.findall(r"^(\d+) ", prompt.split("每件前面是编号：\n")[1].split("\n他回的：")[0], re.M)}
+
+
+def other_rules(prompt: str) -> dict:
+    """这一轮说到了提醒、又摘出了习惯的，问它是不是就是那条提醒：都答另外的做法。"""
+    return {n: "另外的做法" for n in re.findall(r"^(\d+)：", prompt.split("<<<\n")[3], re.M)}
+
+
+def no_setting(prompt: str) -> dict:
+    """他的话程序读不出、单独问在定哪一样的：都答不是。"""
+    return {"what": "都不是", "about": None, "days": None, "value": None, "by": None, "rest": [], "why": [], "talk": []}
+
+
+def lasted(prompt: str) -> dict:
+    """说该换掉记着的一句的，问它是后来变了还是一开始就记错了：他说不对的是记错了，别的是变了。"""
+    return {"how": "记错了" if "不对" in prompt.split("他后来说：\n<<<\n")[1].split("\n>>>")[0].splitlines()[-1] else "变了"}
+
+
+def all_his(prompt: str) -> dict:
+    """他叫助手以后照办的几处，是谁的意思、现在算不算：都答是他自己叫助手的、算数、以后都算。标了 * 的几段是一件事：说「要是」的是条件，说「除」的是例外。
+    给它看的几条不许的：说的是可以了的，每一条都答不用守了；别的都照旧。"""
+    cs = re.findall(r"^(\*?)(\d+) (.*)$", prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0], re.M)
+    marked = [(int(n), c) for star, n, c in cs if star]
+    on, but = [n for n, c in marked if "要是" in c or "如果" in c], [n for n, c in marked if "除" in c]
+    what = [n for n, _ in marked if n not in on + but] or on
+    said = "".join(c for n, c in marked if n in what)
+    kind = "别做" if re.search("别|不要|不许|不", said) else "可以做了" if "可以" in said else "告诉他" if "告诉我" in said else "要做"
+    return {"items": [{"what": what, "on": on, "but": but, "kind": kind, "who": "他叫助手的", "now": "算数", "long": "以后都算"}] if marked else [], "rest": [int(n) for star, n, _ in cs if not star],
+            "bans": [{"no": int(n), **({"how": "不用守了", "by": what} if kind == "可以做了" else {"how": "还照旧", "by": []})} for n in re.findall(r"^第 (\d+) 条：", prompt, re.M)]}
+
+
+def all_reasons(prompt: str) -> dict:
+    """定几点、几条的一句旁边、说不相干的几段，单独问各是什么：都答在说为什么。"""
+    return {"parts": [{"no": int(n), "is": "在说为什么"} for n in re.findall(r"^(\d+) ", prompt.split("<<<\n")[3], re.M)]}
 
 
 def fill_none(prompt: str) -> dict:
@@ -76,7 +132,7 @@ def plain_words(prompt: str) -> dict:
 
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
-    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
+    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、他叫助手记的、填 values、认改动、
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
@@ -88,8 +144,8 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"habit": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: {"items": []}, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
+                        REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: lasted, ORDERS: other_rules, SETTING: no_setting, STANDING: all_his, ASIDE: all_reasons, FILL: fill_none, CORRECT: {"changes": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None, "on": None, "but": None},
+                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
                         USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},
@@ -116,7 +172,7 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING, SETTING, LASTING))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:
@@ -136,6 +192,10 @@ class FakeLocal:
             for k in ("reminders", "changes"):           # 摘提醒、认改动都要说他接着又说了什么（after）：没写的是没再说什么
                 if isinstance(ans, dict) and k in ans:
                     ans = {**ans, k: [{"after": "没有", **x} for x in ans[k]]}
+            if isinstance(ans, dict) and "changes" in ans and "JSON 里先写 reply" in text:      # 上一轮问了他一条提醒：没写是不是在答的，指了哪条就是在答
+                ans = {"reply": "在答，要改" if ans["changes"] else "不是在答", **ans}
+            if isinstance(ans, dict) and "points" in ans:        # 本机答：没写他问的是清单里哪几条提醒的，就是没问提醒
+                ans = {"list": [], **ans}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
         return httpx.Response(200, content=b"".join(sse(text, {"prompt_tokens": 10, "completion_tokens": 5})))
 
@@ -251,7 +311,7 @@ class Lh:
                             apns=Apns(TEAM, TOPIC, {"sandbox": (KEY_ID, str(tmp_path / "AuthKey_TEST.p8"))},
                                       transport=httpx.MockTransport(self.apns.handle)),
                             clock=clock, wait_429=0.3, wait_5xx=0.3, now=lambda: self.now or datetime.now().astimezone(),
-                            beat=1e9, launchd=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
+                            beat=1e9, working=lambda label: label not in self.down, die=lambda: self.died.append(1), judging=False)
         for name in ("screen_memos", "read_errands", "hear_typed"):       # 真的只有后台循环一个人调；测试也直接调，两边不同时跑
             setattr(self.app, name, one_at_a_time(getattr(self.app, name)))
         self.now: datetime | None = None
@@ -472,7 +532,7 @@ def run_vectors(env, tmp_path, gateway: dict, sign_pub: str, requests: list[dict
     assert keys.ohttp_keys().hex() == gateway["key_config"]
     clock = {"t": 0.0}
     app = Entrance(Settings(dsn=DSN, secretary_dir=str(keys_dir), about_me=str(keys_dir / "关于我.md"), dictionary=str(keys_dir / "词典.md"),
-                            habits=str(keys_dir / "我的习惯.md")), clock=lambda: clock["t"])
+                            habits=str(keys_dir / "我的习惯.md"), checklist=str(keys_dir / "检查清单.md")), clock=lambda: clock["t"])
     app.quick_pool = env.pool
     for req in requests:
         headers = req["headers"]
@@ -654,7 +714,7 @@ def test_message_stream(lh):
     assert "".join(e["text"] for e in evs if e["type"] == "delta") == "你好，我很好。"
     # 总账：chat.conversation、chat.message（记在发的设备名下），gateway.turn（秘书网关写的）
     lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'"))        # 答完以后那几样都跑过了
-    assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary'") == [
+    assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary' AND kind <> 'audit.told'") == [
         "chat.conversation", "chat.message", "audit.inferred"]          # 平常的问答：不摘提醒，答完找一次跟进（没找到）
     assert lh.local.asked(ASKED) == [] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     assert lh.scalar("SELECT device_id FROM records WHERE kind = 'chat.message'") == c.device_id
@@ -749,6 +809,99 @@ def test_disconnect_events_and_resend(lh):
     assert replay["text"] == "前半段，后半段。"
 
 
+def cut_off(c, *said) -> None:
+    """发一句，收到第一段就断线（关得好好的）。"""
+    stream = c.send(*said)
+    for ev in stream:
+        if ev["type"] == "delta":
+            break
+    stream.close()
+
+
+def test_a_turn_that_fails_after_he_left_is_told(lh, env):
+    """他问完就锁了手机，这一轮没答完：推一句写死的，不抄他的字、不经过本机模型；他自己点了停止的不推。"""
+    c = lh.client()
+    c.push_token("ab" * 32)
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["半句", gate, httpx.ReadError("编的：云端断了")])
+    cut_off(c, conv, uid(), "明早九点叫我给酒店打电话")
+    lh.local.down = True                                            # 连本机模型也用不了
+    gate.set()
+    push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])
+    assert (push["type"], push["conversation_id"], push["message_id"], push["body"]) == ("answer", conv, f"{conv}/1", told.UNANSWERED)
+    lh.local.down = False
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["半句", gate, "后半句"])
+    cut_off(c, conv, uid(), "讲个故事")
+    c.cancel(conv, 1)
+    gate.set()
+    lh.wait(lambda: not lh.app.running)
+    time.sleep(0.5)
+    assert len(lh.apns.got) == 1
+
+
+@pytest.mark.parametrize("back", [True, False])
+def test_a_turn_cut_by_a_restart_is_told(lh, env, tmp_path, monkeypatch, back):
+    """答到一半入口重启：App 回来同步到了的不推，没回来的推。"""
+    monkeypatch.setattr(server, "HEARD", 1.0)
+    c = lh.client()
+    c.push_token("ab" * 32)
+    conv = uid()
+    lh.app._accept(c.device_id, conv, uid(), "明早九点叫我给酒店打电话", "Europe/London", None)      # 写下了，还没答
+    lh.stop()
+    again = Lh(env, tmp_path, keys_dir=tmp_path / "secretary")
+    c.url = again.url
+    try:
+        if back:
+            c.sync(c.sync("0")["cursor"])
+            time.sleep(1.5)
+            assert again.apns.got == []
+        else:
+            assert c.open_push(again.wait(lambda: again.apns.got)[0]["body"])["body"] == told.UNANSWERED
+    finally:
+        again.stop()
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_an_open_connection_does_not_prove_he_got_it(lh, monkeypatch, alive):
+    """手机没信号，连接断了入口看不出来：过一会儿没再来同步，就推。连着的 App 会带着更大的游标再来：不推。"""
+    monkeypatch.setattr(server, "HEARD", 1.0)
+    c = lh.client()
+    c.push_token("ab" * 32)
+    conv, gate = uid(), threading.Event()
+    lh.cloud.answers.append(["慢", gate, "的回答"])
+    hanging = c.send(conv, uid(), "讲个故事")                          # 一直没关，也没人收
+    next(hanging)
+    again = c.events(conv, 1)                                        # 换了网又接着收，锁屏时关得好好的
+    next(again)
+    again.close()
+    c.sync("0")
+    gate.set()
+    if alive:
+        got = lh.wait(lambda: [i for i in c.sync("0")["items"] if i.get("message", {}).get("id") == f"{conv}/1"])
+        assert got
+        c.sync(c.sync("0")["cursor"])
+        time.sleep(1.5)
+        assert lh.apns.got == []
+    else:
+        assert c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])["body"] == "慢的回答"
+    hanging.close()
+
+
+def test_a_body_that_never_ends_is_cut_when_the_window_ends(env, tmp_path):
+    """有配对码的那几分钟，谁都能用 keyid="pair" 占着一条连接慢慢发正文：到时间窗的头就断。"""
+    lh = Lh(env, tmp_path, clock=lambda: time.time() + server.WINDOW - 1)      # 头来的时候只差 1 秒就过了
+    try:
+        c = lh.client(pair=False)
+        body, headers, _, _ = c.seal("POST", "/v1/pair", {}, keyid="pair")
+        t0 = time.monotonic()
+        assert raw_http(lh, {**headers, "content-length": str(len(body))}, body[:100]).startswith(b"HTTP/1.1 408")
+        assert time.monotonic() - t0 < 5
+        lh.wait(lambda: not lh.app.listeners["pair"])
+    finally:
+        lh.stop()
+
+
 def test_turn_running_and_cancel(lh):
     c = lh.client()
     mac = lh.client("macos", "Mac mini")
@@ -802,7 +955,7 @@ def test_no_model_at_all_is_reported_and_nothing_is_written(lh):
         list(c.send(uid(), uid(), "你好"))
     assert (e.value.status, e.value.body["error"]) == (503, "unavailable")
     assert "LOCAL_HELPER_VISION_URL" in e.value.body["detail"]
-    assert lh.scalar("SELECT count(*) FROM records WHERE source_id IN ('secretary', 'mac:gateway')") == 0
+    assert lh.scalar("SELECT count(*) FROM records WHERE source_id IN ('secretary', 'mac:gateway') AND kind <> 'audit.told'") == 0
 
 
 def test_interrupted_turns_are_closed_on_restart(lh, env, tmp_path):

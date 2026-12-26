@@ -2,7 +2,7 @@
 
   local-helper erase range --from 时间 --to 时间 [--source 来源] [--app App] [--turns] [--execute]
   local-helper erase conversation --app App --title 对话标题 [--from …] [--to …] [--turns] [--execute]
-  local-helper erase conversation --id 秘书的对话编号 [--execute]
+  local-helper erase conversation --id 秘书的对话编号 [--turns] [--execute]
   local-helper erase errand 办的那件事的编号 [--turns] [--execute]
   local-helper erase rules [--execute]      只删图的规则（docs/删除规则.md）现在跑一遍；常驻的投影器每天自己跑一次
 
@@ -16,10 +16,15 @@
   · 办的一件事（./do，errand）：按编号删，或者时间窗碰到它的任何一条，都整件删（_errand_all）：提交前的清单、每一格的依据里
     互相抄着填的值和他说的话，删一部分删不干净。由它写出来的决定、更正、留底、检索里的那一篇一起删。它可能还没办完：以后送来的
     每一条都拒收（WHOLE_ERRAND），data/errand/ 里这一次的文件夹提交以后删（errand_folders，drop_errands）。
+  · 检查清单上的一行（读到时把那几个字记进 audit.typed）：它的哪一版落在不限来源的窗里，每一版、看它的每一次、照着它说的那几句一起删（_line_checks）。
+    文件是他的，不动；还写在上面的，下一次读到又记下来，所以不进拒收名单，预演说清还有几行写在上面。
   · 从被删的东西建出来的提醒，后来在别处的对话里改过、问过的那几轮：算“用到了被删的内容”，带 --turns 跟着删；留着的，
     本机写的备注、留底里提到这些提醒的字擦掉（_scrub：写一个擦掉以后的新版本，旧版本清空），他说的话和回答不动。记下、又说了一遍、
-    换掉、撤销被删的记住的事的，带着它发出去过的、留着没发的那几轮也是：备注、留底、全文里那一行擦掉。
-  · 引着被删的记住的事那一句的：决定记录、更正记录跟着删（_quoting）；办的事不跟着删（只整件删），逐件报出来（_citing）。
+    换掉、撤销被删的记住的事的，建提醒时引着它说看不出算不算那一类的，带着它发出去过的、留着没发的那几轮也是：备注、留底、全文里那一行擦掉。
+  · 引着被删的记住的事那一句的：决定记录、更正记录跟着删（_quoting）。
+  · 办的事用过被删的内容的（记录、记住的事）：不跟着删（只整件删），逐件报出来（_citing）。
+  · 从被删的东西建出来的提醒，他在留着的地方又要过一遍的：不删，改成是那一次要的（_asked_again）。
+  · 不限来源的时间窗里说过话的秘书对话：不删，报出是哪几个（_chats）。
 删掉的行：编号、时间、来源、种类、ext_id 留着，内容清空（payload 换成 {}、内容指纹换掉、gone 是 true），erased_by 是删除记录的编号。
 这是“总账只增不改”唯一的例外。各处的“当前版本”都不算删掉的版本。
   · 文件（帧自带的图、界面元素、邮件原文……）没有别的记录在用的，从文件库删掉，指纹记进 erased_blobs：又传回来、没人引用的，
@@ -66,7 +71,7 @@ from bisect import bisect_left
 from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Container
 
@@ -85,11 +90,13 @@ from .ingest import ERASE, LEDGER_LOCK, identity, sha256_hex
 from .projections import Ctx, Projector, errand, load_state, save_state
 from .projections.gateway_codes import SOURCE as GW_SOURCE, TURN, GatewayCodesProjector
 from .projections.screen import FRAME, MESSAGE, message_key
+from .query import parse_time
 from .secretary import (AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_FOLLOWUP, AUDIT_INFERRED, AUDIT_LEARN, AUDIT_MEMO,
-                        AUDIT_REMEMBER, CONVERSATION as CHAT_CONVERSATION, CORRECTION, DECISION, FACT, HABIT, INBOX, LEARN,
+                        AUDIT_REMEMBER, AUDIT_TOLD, AUDIT_TYPED, CHECKLIST, CONVERSATION as CHAT_CONVERSATION, CORRECTION, DECISION, FACT, HABIT, INBOX, LEARN,
                         MESSAGE as CHAT_MESSAGE, PROACTIVE, PUSH_SENT, REMINDER, SOURCE as CHAT_SOURCE, VOICE_MEMO, memory)
 from .projections import name_scan, summary
 from .secretary import uploads
+from .secretary.plain import undated
 from .projections.screen import BUCKET, bucket_of
 from .projections.describe import ScreenDescriptionsProjector
 from .projections.screen import ScreenSegmentsProjector
@@ -106,7 +113,7 @@ NOT_ITEMS = [FRAME, ELEMENTS, UI_EVENT, VIDEO, RUN, LAYOUT]   # 屏幕来源里�
 ITEMS = [MESSAGE, CONV, "screen.document"]                    # 解析出的条目里常见的几种（清标题时认它们到了没有）
 BY_TITLE = (("frame_id", [FRAME], "screenpipe_frame_id"), ("semantic_run_id", [RUN], "id"),      # 晚到时要靠对话的标题认的三张表：
             ("semantic_item_id", ITEMS, "id"))        # 搬运器书签里的名字、搬成哪几种记录、payload 里它在 Screenpipe 那边的编号（clear_titles）
-KEEP_SOURCES = [CHAT_SOURCE, GW_SOURCE, SOURCE]   # 按时间窗删不碰：秘书的对话和问答（--turns、--id）、删除记录本身
+KEEP_SOURCES = [CHAT_SOURCE, GW_SOURCE, SOURCE]   # 按时间窗删不碰：秘书的对话和问答（--turns、--id）、删除记录本身。检查清单上的一行例外（_window）
 SEGMENT_KINDS = ("screen.segment", "screen.description")
 SUMMARY_SPAN = {"screen.hour": ("hour", timedelta(hours=1)), "screen.day": ("day", timedelta(days=1))}
 LINK_NEAR = timedelta(minutes=2)    # 指向被删帧的界面事件，在窗前后这么久以内的都找（事件和帧的时间差不多）
@@ -178,8 +185,8 @@ class Scope:
         for v, name, what in ((self.conversation, "--id", "整个对话"), (self.memory, "记住的事的编号", "这一条的每一版"), (self.errand, "办的事的编号", "整件")):
             if v is not None and given:
                 raise ValueError(f"{name} 不能和 {'、'.join(given)} 一起给：{what}一起删，不能只删一段")
-        if self.turns and (self.conversation is not None or self.memory is not None):
-            raise ValueError("--turns 只和按时间段、按 App、按屏幕上的对话、按办的事删一起用：删秘书的对话、记住的事不看引用")
+        if self.turns and self.memory is not None:
+            raise ValueError("--turns 不能和记住的事一起用：带着这一条的问答，里面那一行都擦掉")
         for name, v in (("--source", self.source), ("--app", self.app), ("--title", self.title), ("--id", self.conversation)):
             if v is not None and not v.strip():
                 raise ValueError(f"{name} 是空的")
@@ -199,7 +206,7 @@ class Scope:
         if self.rules is not None:
             return {"rules": [{"app": r.app, "days": r.days} for r in self.rules], "now": self.now.isoformat()}
         if self.conversation is not None:
-            return {"conversation": self.conversation}
+            return {"conversation": self.conversation, "turns": self.turns}
         if self.memory is not None:
             return {"memory": self.memory}
         if self.errand is not None:
@@ -258,9 +265,15 @@ class Plan:
     transcripts: int = 0                                  # 口述备忘的文字（voice_transcripts 的行）
     names: int = 0                                        # 扫名字的字（name_texts 的行，projections/name_scan.py）
     memory: dict = field(default_factory=lambda: {"gone": [], "kept": []})   # 记住的事：一版不剩的、还剩你亲手改的版本的
+    linked: list = field(default_factory=list)            # 删一条记住的事：和它是一条的另外几条的编号（挪来的、挪去的），一起删
+    turned: list = field(default_factory=list)            # 同上，他把别的一条改成过这一句的：只删改成它的那几版（和接着它改的），说别的事的留着
+    reworded: list = field(default_factory=list)          # 记住的事：从删掉的那几条挪去别处、他亲手改过字的，不跟着删（_reworded）
     said: list = field(default_factory=list)              # 删一条记住的事：它是在哪个对话哪一轮（办哪件事时）说的（那句话不跟着删）
     errands: list = field(default_factory=list)           # 办的事：删了哪几件（整件）
-    cited: list = field(default_factory=list)             # 办的事：引着被删的记住的事的，不跟着删（_citing）
+    lines: dict = field(default_factory=lambda: {"erased": 0, "listed": 0})     # 检查清单上的：删了几行，里面几行还写在文件里
+    cited: list = field(default_factory=list)             # 办的事：引着、看过被删的内容的，不跟着删（_citing）
+    again: list = field(default_factory=list)             # 建它的地方删了、在留着的地方又要过一遍的提醒：是哪几处（_asked_again）
+    chats: list = field(default_factory=list)             # 时间窗里说过话的秘书对话：不按时间删，报出来（_chats）
     scrub: list = field(default_factory=list)             # 留着、只擦掉几个字的记录：（写它的设备，擦掉以后的新版本）
     learned: list = field(default_factory=list)           # 删对话：从这里的改动学来的习惯的编号（不跟着删）
     links: dict = field(default_factory=dict)             # 屏幕上的对话：这次认出的解析（存进 erase_scopes）
@@ -335,7 +348,8 @@ def _window(cur: Cursor, s: Scope, store: BlobStore) -> tuple[set[int], dict, se
                 | sel(f"r.kind LIKE 'screen.%%' AND (r.kind = %s OR r.kind <> ALL(%s)) AND {payload}->>'app' = %s",
                       [RUN, NOT_ITEMS, s.app]))
     else:   # MP4 段不按时间删：里面是一帧一帧的，删到的帧换成黑帧（_videos）
-        seqs = sel("r.kind <> %s AND r.source_id <> ALL(%s)", [VIDEO, KEEP_SOURCES])
+        seqs = (sel("r.kind <> %s AND r.source_id <> ALL(%s)", [VIDEO, KEEP_SOURCES])
+                | sel("r.source_id = %s AND r.kind = %s AND r.payload ? 'line'", [CHAT_SOURCE, AUDIT_TYPED]))       # 检查清单上的一行：不在哪个对话里，只有时间认得出它
     if s.runs:   # 这个窗以前删过的记录，窗里的版本又送来了。整段删过的 MP4 段又来了，照样一帧一帧看：这一份里可能多了窗外的帧
         seqs |= sel("r.kind <> %s AND EXISTS (SELECT 1 FROM records e WHERE e.erased_by = ANY(%s) AND e.source_id = r.source_id"
                     " AND e.kind = r.kind AND e.ext_id = r.ext_id)", [VIDEO, s.runs])
@@ -457,7 +471,7 @@ def _turns_from(cur: Cursor, conversation: str, first: int) -> set:
         f"     AND {_TURN_NO} >= %s))",
         (GW_SOURCE, TURN, conversation, first, CHAT_SOURCE, [CHAT_MESSAGE, REMINDER, DECISION, CORRECTION, LEARN], conversation,
          first, CHAT_SOURCE, CORRECTION, conversation, first,
-         CHAT_SOURCE, [AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT], conversation, first)))
+         CHAT_SOURCE, [AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT, AUDIT_TOLD], conversation, first)))
     reminders = [i[2] for i in ids if i[1] == REMINDER]
     ids |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = ANY(%s) AND payload->>'reminder_id' = ANY(%s)",
@@ -483,14 +497,16 @@ def _touched(cur: Cursor, ids: set, lost: dict[str, set[str]] = {}) -> set[tuple
 
 
 def _noted(cur: Cursor, ids: set, lost: dict[str, set[str]]) -> set[tuple[str, int]]:
-    """本机备注里写着不再有的这几条记住的事（lost：编号）的那几轮：记下它的、又说了一遍的、换掉它的（摘要记住的事的留底里有编号）。
+    """本机备注里写着不再有的这几条记住的事（lost：编号）的那几轮：记下它的、又说了一遍的、换掉它的、引着它问他的（摘要记住的事的留底里有编号），
+    和记下它以前问他的那一轮（after：那一轮的备注里引着还没记的那一句）；建提醒时说看不出算不算它说的那一类的（筛提醒的留底里也有编号）。
     本来就要删的那几轮不算。"""
     mids = [*lost]
     rows = cur.execute(
-        f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s"
-        " AND r.kind = %s AND (r.payload->'same' ?| %s OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.payload->'made') m"
-        " WHERE m->>'id' = ANY(%s) OR m->>'replaced' = ANY(%s)))", (CHAT_SOURCE, AUDIT_REMEMBER, mids, mids, mids)).fetchall()
-    return {(r["c"], r["n"]) for r in rows if r["n"] is not None and (CHAT_SOURCE, AUDIT_REMEMBER, f"{r['c']}/{r['n']}") not in ids}
+        f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, n FROM records r, unnest(ARRAY[{_TURN_NO}, (r.payload->>'after')::int]) n"
+        " WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = ANY(%s) AND (r.payload->'same' ?| %s OR r.payload->'quoted' ?| %s"
+        " OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.payload->'made') m WHERE m->>'id' = ANY(%s) OR m->>'replaced' = ANY(%s)))",
+        (CHAT_SOURCE, [AUDIT_REMEMBER, AUDIT_ASKED], mids, mids, mids, mids)).fetchall()
+    return {(r["c"], r["n"]) for r in rows if r["n"] is not None and not ids & {(CHAT_SOURCE, k, f"{r['c']}/{r['n']}") for k in (AUDIT_REMEMBER, AUDIT_ASKED)}}
 
 
 def _from_turns(cur: Cursor, ids: set, used: set[tuple[str, int]]) -> tuple[dict[str, int], set]:
@@ -514,17 +530,18 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
     """改过、问过被删的提醒、记住的事的（_touched），备注里写着被删的记住的事的（_noted），带着它的，自己留着的那几轮：本机写进去的那几行
     擦掉，每条记录写一个擦掉以后的新版本，旧版本清空。返回 [(写它的设备, 新版本)]。
       · 秘书网关的那一轮，和同一个对话后面的几轮（发出去的历史里抄着它）：gateway.scrub；
-      · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；
-      · 这一轮发不发云端的那条决定：认出的是什么事不留。"""
+      · 认改动的留底：只留编号（改了哪几条、哪几条提醒）；摘要记住的事的留底：问了他、等他答的那几个字（open）不留；
+        筛提醒的留底：备注里引着被删的记住的事的那几行不留；口述备忘里记下了什么的那条消息：括号里引着它的不留（rules.undoubted）；
+      · 这一轮发不发云端的那条决定：认出的是什么事不留；
+      · 看别的一处改动的时候给模型看过被删的，他说那一处只是那一次的、弄错了的：只留是哪一种（audit.learn 的 kind），模型写的字不留。"""
     from . import sensitive
     from .gateway import scrub           # 秘书网关也用这个文件
+    from .secretary.rules import undoubted
     out: list[tuple[str, dict]] = []
 
     def again(h: dict, payload: dict) -> None:
         if payload != h["payload"]:
-            out.append((h["device_id"], {
-                "source": h["source_id"], "kind": h["kind"], "ext_id": h["ext_id"], "t_event_ms": _ms(h["t_event"]),
-                "t_captured_ms": _ms(h["t_captured"]), "tz_offset_min": h["tz_offset_min"], "payload": payload}))
+            out.append((h["device_id"], _again(h, payload)))
     lines = _forgotten(cur, rows)
     touched = _touched(cur, ids, lines)
     texts = {r["t"] for r in cur.execute(
@@ -535,6 +552,7 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
         f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s"
         " AND (r.payload->'memory'->'facts' ?| %s OR r.payload->'memory'->'habits' ?| %s)", (GW_SOURCE, TURN, [*lines], [*lines]))
         if (GW_SOURCE, TURN, f"{r['c']}/{r['n']}") not in ids} if lines else set()
+    said = {x for xs in lines.values() for x in xs}
     for conv in sorted({c for c, _ in noted | carried}):
         ns = {n for c, n in noted if c == conv}
         turns = sorted((h for h in _heads(cur, f"r.source_id = %s AND r.kind = %s AND split_part(r.ext_id, '/', 1) = %s AND {_TURN_NO} >= %s",
@@ -547,11 +565,23 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
                         [CHAT_SOURCE, AUDIT_CORRECT, [f"{c}/{n}" for c, n in touched if c == conv]]):
             again(h, {**h["payload"], "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "local_note": None,
                       "erased": True})
+        for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)", [CHAT_SOURCE, AUDIT_REMEMBER, [f"{conv}/{n}" for n in ns]]):
+            again(h, {**h["payload"], "open": []} if h["payload"].get("open") else h["payload"])
+        for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)", [CHAT_SOURCE, AUDIT_ASKED, [f"{conv}/{n}" for n in ns]]):
+            if note := h["payload"]["local_note"]:
+                again(h, {**h["payload"], "local_note": "\n".join(x for x in note.split("\n") if not any(t in x for t in said))})
         seen = {h["payload"]["turn"]: [sensitive.seen(p["sensitive"], h["payload"]["codes"]) for p in (h["payload"], q)]
                 for h, q in zip(turns, clean) if q.get("sensitive")}
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->>'point' = 'cloud' AND r.payload->>'conversation_id' = %s"
                              " AND (r.payload->>'turn')::int = ANY(%s)", [CHAT_SOURCE, DECISION, conv, list(seen)]):
             again(h, {**h["payload"], "why": h["payload"]["why"].replace(*seen[h["payload"]["turn"]])})
+    gone = [i[2] for i in ids if i[:2] in ((CHAT_SOURCE, CORRECTION), (CHAT_SOURCE, REMINDER))]
+    for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload->'shown' ?| %s", [CHAT_SOURCE, AUDIT_LEARN, gone]) if gone else []:
+        if (CHAT_SOURCE, AUDIT_LEARN, h["ext_id"]) not in ids:
+            again(h, {**h["payload"], "shown": [x for x in h["payload"]["shown"] if x not in gone], "drafted": None, "line": None})
+    for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.payload ? 'memo'", [CHAT_SOURCE, PROACTIVE]) if said else []:
+        if (CHAT_SOURCE, PROACTIVE, h["ext_id"]) not in ids:
+            again(h, {**h["payload"], "text": undoubted(h["payload"]["text"], said)})
     return out
 
 
@@ -591,25 +621,59 @@ def _errand_all(cur: Cursor, ids: list[str]) -> tuple[set, list[dict]]:
                                    " ON r.seq = m.seq", [CHAT_SOURCE, [FACT, HABIT], ids, ids])
 
 
-def _memory_entry(cur: Cursor, mid: str) -> tuple[set, list[dict]]:
-    """彻底删一条记住的事：（按身份删的：这一条的所有版本、记下它的决定记录和更正记录；按行删的：它引起的别的条目的版本——
-    换掉别的那条、撤销它时让别的那条回来的那一版：删完别的那条回到以前的样子）。"""
-    kind = FACT if mid.startswith("f") else HABIT
-    ids = {(CHAT_SOURCE, kind, mid)} | _ids(cur.execute(
+def _strands(cur: Cursor) -> tuple[dict[int, tuple], set[tuple[tuple, tuple]]]:
+    """记住的事的每一版（总账第几行）是哪一条的哪一截，和哪一截是从哪一截挪来的（memory 的 moved_from）。一条从头到尾多半是一截；他把一条改成了
+    别的哪一条的那一句，从那一版起是另一截。删掉了的几版自己算一截。"""
+    of = {r["seq"]: (r["ext_id"], r["gone"], *((x["id"], x["seq"]) for x in r["old"] or [])) for r in cur.execute(
+        "SELECT seq, ext_id, erased_by IS NOT NULL AS gone, payload->'moved_from' AS old FROM records WHERE source_id = %s AND kind = ANY(%s)",
+        (CHAT_SOURCE, [FACT, HABIT]))}
+    return of, {(k, of[seq]) for k in of.values() for _, seq in k[2:]}
+
+
+def _same_memory(cur: Cursor, mid: str) -> tuple[list[str], list[int]]:
+    """和这一条是一条的，挪来的、挪去的，一路接下去：（整条都是的编号，含它自己；只有后来改成这一句的那几版才是的，那几版是第几行）。"""
+    of, links = _strands(cur)
+    out = {k for k in of.values() if k[0] == mid}
+    while more := {x for p in links if out & {*p} for x in p} - out:
+        out |= more
+    other = {k[0] for k in of.values() if not k[1] and k not in out}
+    whole = {mid} | {k[0] for k in out if not k[1]} - other
+    return sorted(whole), [seq for seq, k in of.items() if k in out and not k[1] and k[0] not in whole]
+
+
+def _memory_entry(cur: Cursor, mids: list[str]) -> tuple[set, list[dict]]:
+    """彻底删一条记住的事（mids：和它是一条的，_same_memory）：（按身份删的：每一条的所有版本、记下它的决定记录和更正记录；按行删的：它引起的
+    别的条目的版本——换掉别的那条、撤销它时让别的那条回来的那一版：删完别的那条回到以前的样子）。"""
+    ids = {(CHAT_SOURCE, FACT if m.startswith("f") else HABIT, m) for m in mids} | _ids(cur.execute(
         "SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = ANY(%s)"
-        " AND payload->>'memory_id' = %s", (CHAT_SOURCE, [DECISION, CORRECTION], mid)))
+        " AND payload->>'memory_id' = ANY(%s)", (CHAT_SOURCE, [DECISION, CORRECTION], mids)))
     return ids, _rows_where(cur, "JOIN (SELECT seq FROM records WHERE source_id = %s AND kind = ANY(%s) AND erased_by IS NULL"
-                                 " AND payload->'cause'->>'entry' = %s AND ext_id <> %s) m ON r.seq = m.seq",
-                            [CHAT_SOURCE, [FACT, HABIT], mid, mid])
+                                 " AND payload->'cause'->>'entry' = ANY(%s) AND ext_id <> ALL(%s)) m ON r.seq = m.seq",
+                            [CHAT_SOURCE, [FACT, HABIT], mids, mids])
+
+
+def _reworded(cur: Cursor, erased: set[int]) -> list[str]:
+    """从要删的这几版（erased：总账第几行）挪去别处、他亲手改过字的那几条（没有一版要删的）：是他自己写的，留着，预演里列出编号。
+    别的一条引起的那几版（被它换掉的、跟着回来的）不算：那一句没删。"""
+    of, links = _strands(cur)
+    out = {of[r["seq"]] for r in cur.execute("SELECT seq FROM records WHERE seq = ANY(%s) AND payload->'cause'->>'entry' IS NULL", ([*erased],))}
+    ids = {k[0] for k in out}
+    while more := {new for new, old in links if old in out} - out:
+        out |= more
+    return sorted(r["ext_id"] for r in cur.execute(
+        "SELECT DISTINCT ON (ext_id) ext_id, seq, payload->'origin'->>'by' AS by FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s)"
+        " AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC", (CHAT_SOURCE, [FACT, HABIT], [*({k[0] for k in out} - ids)]))
+        if of[r["seq"]] in out and r["by"] in ("edited", "written"))
 
 
 def _forgotten(cur: Cursor, rows: list[dict]) -> dict[str, set[str]]:
-    """要清空的行（rows）里记住的事：{编号: 不再有的那几句}。别的版本里还有同样一句的不算（换掉它的那条删了，它回到以前的样子）。"""
+    """要清空的行（rows）里记住的事：{编号: 不再有的那几句}。别的版本里还有同样一句的不算（换掉它的那条删了，它回到以前的样子）。
+    后面写着是哪天说的，去掉那几个字的也算一句：问他的时候引的是没写日子的。"""
     seqs, out = [r["seq"] for r in rows if r["source_id"] == CHAT_SOURCE and r["kind"] in (FACT, HABIT)], {}
     for r in cur.execute("SELECT r.ext_id, r.payload->>'line' AS line FROM records r WHERE r.seq = ANY(%s) AND NOT EXISTS (SELECT 1 FROM records k"
                          " WHERE k.source_id = r.source_id AND k.kind = r.kind AND k.ext_id = r.ext_id AND k.erased_by IS NULL AND k.seq <> ALL(%s)"
                          " AND k.payload->>'line' = r.payload->>'line')", (seqs, seqs)).fetchall():
-        out.setdefault(r["ext_id"], set()).add(r["line"])
+        out.setdefault(r["ext_id"], set()).update((r["line"], undated(r["line"])))
     return out
 
 
@@ -625,7 +689,7 @@ def _gave_up(cur: Cursor, rows: list[dict]) -> set:
 
 def _quoting(cur: Cursor, rows: list[dict]) -> set:
     """要清空的行里有记住的事（整条的、只删几版的）：引着不再有的那一句的一起删——指着它的决定记录和更正记录（照它定的时间、压住的消息、
-    看着它判断的名字、换掉它的那一条），和归纳“以后都这样吗”时写出过一字不差的一句、没记成习惯的（记成了的见 _followers）。
+    看着它判断的名字、换掉它的那一条），问“以后都这样吗”时引着它的（照它定的、它还照旧、要换掉它），和归纳时写出过一字不差的一句、没记成习惯的（记成了的见 _followers）。
     办的事写出来的决定跟着那件事（_citing）。"""
     lines = [(mid, x) for mid, xs in _forgotten(cur, rows).items() for x in xs]
     return _ids(cur.execute(
@@ -635,23 +699,78 @@ def _quoting(cur: Cursor, rows: list[dict]) -> set:
         "      OR r.payload->'detail'->>'replaced' = m.id)"
         " OR r.kind = %s AND r.payload->>'line' = m.line AND NOT EXISTS (SELECT 1 FROM records k WHERE k.source_id = r.source_id"
         "      AND k.kind = r.kind AND k.ext_id = r.ext_id AND k.payload->>'habit_id' IS NOT NULL)"
-        " OR r.kind = %s AND r.payload->>'drafted' = m.line AND r.payload->>'learn_id' IS NULL"
+        " OR r.kind = %s AND r.payload->'cites' ? m.id AND strpos(concat(r.payload->>'because', r.payload->>'stays'), m.line) > 0"
+        " OR r.kind = %s AND m.line IN (r.payload->>'line', r.payload->>'drafted') AND r.payload->>'learn_id' IS NULL"
         " WHERE r.erased_by IS NULL AND r.source_id = %s",
-        ([mid for mid, _ in lines], [x for _, x in lines], [DECISION, CORRECTION], LEARN, AUDIT_LEARN, CHAT_SOURCE))) if lines else set()
+        ([mid for mid, _ in lines], [x for _, x in lines], [DECISION, CORRECTION], LEARN, LEARN, AUDIT_LEARN, CHAT_SOURCE))) if lines else set()
 
 
 def _citing(cur: Cursor, p: Plan) -> list[dict]:
-    """办的事里引着不再有的那几句的，不跟着删（只整件删，_errand_all）：[{"errand": 编号, "at": [哪几处]}]，先办的在前。
-    认法：依据里写着一版不剩的那一条的编号，或者有那一句原文（没带编号的、抄进清单里的、他自己说的）。"""
-    lines = _forgotten(cur, p.rows)
+    """办的事里用过被删的内容的，不跟着删（只整件删，_errand_all）：[{"errand": 编号, "at": [引着它的哪几处]}]，先办的在前。
+    引着：依据里写着被删的那条记录、一版不剩的那条记住的事的编号，或者有不再有的那一句原文（没带编号的、抄进清单里的、他自己说的）。
+    at 是空的：没引，它查到过、看过（read，写法见 errand/read.py），字可能在它说的话、问 Gemini 的话里。
+    屏幕片段、描述、总结在检索里的编号是它的第一帧：里面有删掉的，也算。"""
+    lines, summaries = _forgotten(cur, p.rows), _summaries(cur, p.rows)
+    marks = sorted(seqs := {r["seq"] for r in p.rows} | {*p.segments} | {s["seq"] for s in summaries})
+    gone = {*p.memory["gone"]}
     out: dict[str, list[str]] = {}
     for r in cur.execute(
-            "SELECT r.kind, r.ext_id, r.payload FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND split_part(r.ext_id, '/', 1) <> ALL(%s)"
-            " AND (EXISTS (SELECT 1 FROM unnest(%s::text[]) i WHERE r.payload->'cites' @> jsonb_build_array(jsonb_build_object('id', i)))"
-            "   OR EXISTS (SELECT 1 FROM unnest(%s::text[]) l WHERE strpos(r.payload::text, trim(BOTH '\"' FROM to_jsonb(l)::text)) > 0)) ORDER BY r.seq",
-            (errand.SOURCE, p.errands, p.memory["gone"], [x for xs in lines.values() for x in xs])) if lines else ():
-        out.setdefault(errand.id_of(r["ext_id"]), []).append(errand.place(r["kind"], r["payload"]))
+            "SELECT r.kind, r.ext_id, CASE WHEN r.kind = %s THEN r.payload END AS step, jsonb_path_query_array(r.payload, '$.read[*] ? (@.type() == \"string\")') AS read,"
+            " jsonb_path_query_array(r.payload, '$.cites[*].seq ? (@.type() == \"number\")') AS seqs,"
+            " jsonb_path_query_array(r.payload, '$.cites[*].id ? (@.type() == \"string\")') AS ids,"
+            " EXISTS (SELECT 1 FROM unnest(%s::text[]) l WHERE strpos(r.payload::text, trim(BOTH '\"' FROM to_jsonb(l)::text)) > 0) AS says"
+            " FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND split_part(r.ext_id, '/', 1) <> ALL(%s) ORDER BY r.seq",
+            (errand.STEP, [x for xs in lines.values() for x in xs], errand.SOURCE, p.errands)):
+        if r["says"] or not seqs.isdisjoint(r["seqs"]) or not gone.isdisjoint(r["ids"]):
+            out.setdefault(errand.id_of(r["ext_id"]), []).append(errand.place(r["kind"], r["step"] or {}))
+        elif any(_saw(x, marks, summaries) for x in r["read"]):
+            out.setdefault(errand.id_of(r["ext_id"]), [])
     return [{"errand": i, "at": list(dict.fromkeys(xs))} for i, xs in out.items()]
+
+
+def _saw(x: str, marks: list[int], summaries: list[dict]) -> bool:
+    """办事时看过的一样（errand/read.py 的 r71、r250-270、screen:<从>/<到>）里有没有被删的（marks：编号，从小到大；summaries：碰到的总结）。"""
+    if m := re.fullmatch(r"r(\d+)(?:-(\d+))?", x):
+        i = bisect_left(marks, int(m[1]))
+        return i < len(marks) and marks[i] <= int(m[2] or m[1])
+    if m := re.fullmatch("screen:(.+)/(.*)", x):
+        try:
+            a, b = parse_time(m[1]), parse_time(m[2] or None)
+        except ValueError:          # 接口也用它认，认不出就没给过总结
+            return False
+        return any(s["t_end"] > a and (b is None or s["t_start"] < b) for s in summaries)
+    return False
+
+
+def _asked_again(cur: Cursor, ids: set) -> list[tuple[str, dict]]:
+    """要删的提醒里，他在留着的一轮对话、一条备忘里又要过一遍的（那时已经有了、没再建，那次的留底 asked_again 里写着照那次说的它该是什么样）：
+    不删，改成是那一次要的——写一个新版本，以前的版本清空。什么时候响照它现在的（他后来改过时间）。响过了的、停了的不留。
+    返回 [(写它的设备, 新版本)]。"""
+    mine = [i[2] for i in ids if i[:2] == (CHAT_SOURCE, REMINDER)]
+    last = {r["p"]["reminder_id"]: r["p"] for r in cur.execute(
+        "SELECT r.source_id, r.kind, r.ext_id, p FROM records r CROSS JOIN jsonb_array_elements(r.payload->'asked_again') p WHERE r.erased_by IS NULL"
+        " AND r.source_id = %s AND r.kind = ANY(%s) AND p->>'reminder_id' = ANY(%s) ORDER BY r.seq",
+        (CHAT_SOURCE, [AUDIT_ASKED, AUDIT_MEMO], mine)) if (r["source_id"], r["kind"], r["ext_id"]) not in ids}
+    return [(h["device_id"], _again(h, {**last[h["ext_id"]], **{k: p[k] for k in ("due_ms", "tz", "repeat", "status", "fired_ms", "created_ms")}}))
+            for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)", [CHAT_SOURCE, REMINDER, [*last]])
+            if (p := h["payload"])["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"])]
+
+
+def _again(h: dict, payload: dict) -> dict:
+    """h 这条记录的一个新版本，换成 payload。"""
+    return {"source": h["source_id"], "kind": h["kind"], "ext_id": h["ext_id"], "t_event_ms": _ms(h["t_event"]),
+            "t_captured_ms": _ms(h["t_captured"]), "tz_offset_min": h["tz_offset_min"], "payload": payload}
+
+
+def _chats(cur: Cursor, p: Plan) -> list[dict]:
+    """按时间段删、不限来源（或只限秘书）的：这段时间里说过话的秘书对话（KEEP_SOURCES 不按时间删）。[{"conversation_id", "last"（窗里最后一句的时刻）}]，新的在前。"""
+    t, args = _time(p.scope)
+    return [{"conversation_id": r["c"], "last": r["last"].isoformat()} for r in cur.execute(
+        "SELECT CASE WHEN r.kind = %s THEN split_part(r.ext_id, '/', 1) ELSE r.payload->>'conversation_id' END AS c, max(r.t_event) AS last"
+        f" FROM records r WHERE r.erased_by IS NULL{t} AND (r.source_id = %s AND r.kind = %s OR r.source_id = %s AND r.kind = ANY(%s))"
+        " AND r.seq <> ALL(%s) GROUP BY 1 ORDER BY 2 DESC, 1",
+        [TURN, *args, GW_SOURCE, TURN, CHAT_SOURCE, [CHAT_MESSAGE, PROACTIVE],
+         [r["seq"] for r in p.rows if r["source_id"] in KEEP_SOURCES]])]
 
 
 def _merge(*parts: list[dict]) -> list[dict]:
@@ -673,18 +792,20 @@ def _memo_derived(cur: Cursor, seqs: list[int]) -> set:
 
 
 def _followers(cur: Cursor, ids: set) -> set:
-    """跟着删的（按身份）：挂在要删的决定上的更正记录；要删的更正记录、记忆引出的“以后都这样吗”（chat.learn、看它的
-    留底 audit.learn、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
+    """跟着删的（按身份）：挂在要删的决定上的更正记录；要删的更正记录、往后推过的提醒、记忆引出的“以后都这样吗”（chat.learn、看它的
+    留底 audit.learn——给模型看过它的也算、问的那条主动消息和推送）。从它学来的习惯不跟着删（是你答了“是”记下的，要删用 erase memory）。
     问一个名字是不是隐私的（names.py，也是 chat.learn）：自己要删的、判断它的那条决定要删的，连同问的消息、你答了以后写的决定。
+    要删的习惯是条件到了告诉他的（heartbeat.watched）：看它的每一次、照着它说的那几句。
     要删的提醒、更正是在没答完的一轮里建的、改的：那一轮说办了什么的那条主动消息（made，secretary/again.py）。"""
     picked = lambda kind: [i[2] for i in ids if i[0] == CHAT_SOURCE and i[1] == kind]   # noqa: E731
     out = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                            " AND kind = %s AND payload->>'decision_id' = ANY(%s)", (CHAT_SOURCE, CORRECTION, picked(DECISION))))
     fixes = picked(CORRECTION) + [i[2] for i in out]
+    cases = fixes + picked(REMINDER)
     learns = cur.execute("SELECT DISTINCT ext_id, payload->>'message_id' AS m FROM records WHERE erased_by IS NULL"
-                         " AND source_id = %s AND kind = %s AND (payload->>'correction_id' = ANY(%s) OR payload->>'habit_id' = ANY(%s)"
+                         " AND source_id = %s AND kind = %s AND (payload->>'correction_id' = ANY(%s) OR payload->'of' ?| %s OR payload->>'habit_id' = ANY(%s)"
                          " OR ext_id = ANY(%s) OR payload->>'decision_id' = ANY(%s))",
-                         (CHAT_SOURCE, LEARN, fixes, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
+                         (CHAT_SOURCE, LEARN, fixes, cases, picked(FACT) + picked(HABIT), picked(LEARN), picked(DECISION))).fetchall()
     said = [r["m"] for r in learns if r["m"]]
     out |= _ids(cur.execute(
         "SELECT DISTINCT m.source_id, m.kind, m.ext_id FROM records m JOIN records x ON x.source_id = m.source_id AND x.erased_by IS NULL"
@@ -697,20 +818,23 @@ def _followers(cur: Cursor, ids: set) -> set:
     out |= _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = %s AND payload->'detail'->>'learn_id' = ANY(%s)",
                             (CHAT_SOURCE, DECISION, [r["ext_id"] for r in learns])))
-    return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"
-                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->>'learn_id' = ANY(%s))",
-                                   (CHAT_SOURCE, AUDIT_LEARN, fixes, [r["ext_id"] for r in learns])))
+    out |= _check_ids(cur, [r["ext_id"] for r in cur.execute("SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s"
+                                                             " AND payload->>'item_id' = ANY(%s)", (CHAT_SOURCE, AUDIT_CHECK, picked(HABIT)))])
+    return (out | _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL"          # 他说只是那一次的、弄错了的，只是看的时候给模型看过它：那个记号留着（_scrub）
+                                   " AND source_id = %s AND kind = %s AND (ext_id = ANY(%s) OR payload->'of' ?| %s"
+                                   " OR payload->'shown' ?| %s AND coalesce(payload->>'kind', '') NOT IN ('once', 'wrong') OR payload->>'learn_id' = ANY(%s))",
+                                   (CHAT_SOURCE, AUDIT_LEARN, fixes, cases, cases, [r["ext_id"] for r in learns])))
             | {(CHAT_SOURCE, LEARN, r["ext_id"]) for r in learns} | {(CHAT_SOURCE, PROACTIVE, m) for m in said}
             | _pushes(cur, said))
 
 
-def _said(cur: Cursor, mid: str) -> list[dict]:
-    """这条记住的事是在哪几个对话、哪一轮（办哪件事时）说的（各版本的来源），先说的在前。"""
+def _said(cur: Cursor, rows: list[dict]) -> list[dict]:
+    """按编号删的记住的事（rows：要清空的行）是在哪几个对话、哪一轮（办哪件事时）说的（各版本的来源），先说的在前。"""
     return [{"errand": r["e"]} if r["e"] else {"conversation_id": r["c"], "turn": int(r["t"])} for r in cur.execute(
         "SELECT DISTINCT payload->'origin'->>'conversation_id' AS c, payload->'origin'->>'turn' AS t,"
         " payload->'origin'->'errand'->>'id' AS e FROM records"
-        " WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND ext_id = %s AND payload->'origin'->>'by' = 'said'"
-        " ORDER BY 1, 2, 3", (CHAT_SOURCE, FACT if mid.startswith("f") else HABIT, mid))]
+        " WHERE source_id = %s AND kind = ANY(%s) AND seq = ANY(%s) AND payload->'origin'->>'by' = 'said'"
+        " ORDER BY 1, 2, 3", (CHAT_SOURCE, [FACT, HABIT], [r["seq"] for r in rows]))]
 
 
 def _check_ids(cur: Cursor, checks: list[str]) -> set:
@@ -722,6 +846,13 @@ def _check_ids(cur: Cursor, checks: list[str]) -> set:
     told = _ids(cur.execute("SELECT DISTINCT source_id, kind, ext_id FROM records WHERE erased_by IS NULL AND source_id = %s"
                             " AND kind = %s AND payload->>'message_id' = ANY(%s)", (CHAT_SOURCE, DECISION, said)))
     return ids | told | {(CHAT_SOURCE, PROACTIVE, m) for m in said} | _pushes(cur, said)
+
+
+def _line_checks(cur: Cursor, lines: list[str]) -> set:
+    """检查清单上的这几行（audit.typed 的编号：checklist/那一行的编号），看它们的每一次：留底里抄着那一行，说的话是照着它说的。"""
+    return _check_ids(cur, [r["ext_id"] for r in cur.execute(
+        "SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND %s || '/' || (payload->>'item_id') = ANY(%s)",
+        (CHAT_SOURCE, AUDIT_CHECK, CHECKLIST, lines))])
 
 
 def _references(cur: Cursor, erased: list[dict]) -> tuple[list[tuple[str, int]], list[str]]:
@@ -978,9 +1109,11 @@ def plan(conn: Connection, s: Scope, store: BlobStore, broken: Container[str] = 
     if s.rules is not None:
         return _images(cur, p, store, broken)
     if s.memory is not None:
-        p.identity, caused = _memory_entry(cur, s.memory)
-        p.rows = _merge(_rows(cur, p.identity), caused)
-        p.said = _said(cur, s.memory)
+        same, part = _same_memory(cur, s.memory)
+        p.identity, caused = _memory_entry(cur, same)
+        turned = _rows_where(cur, "JOIN unnest(%s::bigint[]) w(seq) ON r.seq = w.seq", [part])
+        p.rows = _merge(_rows(cur, p.identity), caused, turned)
+        p.said, p.linked, p.turned = _said(cur, p.rows), [m for m in same if m != s.memory], sorted({r["ext_id"] for r in turned})
     elif s.conversation is not None:
         p.identity = _secretary_conversation(cur, s.conversation)
         p.rows = _merge(_rows(cur, p.identity), _memory_from(cur, s.conversation, 1))
@@ -999,11 +1132,18 @@ def plan(conn: Connection, s: Scope, store: BlobStore, broken: Container[str] = 
         ids = _memo_derived(cur, memos)
         p.identity = p.identity | ids
         p.rows = _merge(p.rows, _rows(cur, ids))
-    if s.seq is None and (s.windowed or s.errand):
+    if lines := sorted({r["ext_id"] for r in p.rows if r["kind"] == AUDIT_TYPED}):       # 每一版都抄着那几个字，删一版删不干净
+        ids = _line_checks(cur, lines)
+        p.identity = p.identity | ids
+        p.rows = _merge(p.rows, _rows(cur, ids | {(CHAT_SOURCE, AUDIT_TYPED, x) for x in lines}))
+        listed = cur.execute("SELECT count(*) AS n FROM (SELECT DISTINCT ON (ext_id) payload->>'gone' AS gone FROM records WHERE source_id = %s AND kind = %s"
+                             " AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY ext_id, seq DESC) l WHERE gone = 'false'", (CHAT_SOURCE, AUDIT_TYPED, lines)).fetchone()["n"]
+        p.lines = {"erased": len(lines), "listed": listed}
+    if s.seq is None and s.memory is None:
         turns, checks = _references(cur, p.rows)
-        used = set(turns) | _touched(cur, p.identity)
+        used = {(c, n) for c, n in turns if (GW_SOURCE, TURN, f"{c}/{n}") not in p.identity} | _touched(cur, p.identity)       # 删的那个对话自己的几轮不算
         first, ids = _from_turns(cur, p.identity, used)
-        gone = {i[2] for i in ids if i[:2] == (GW_SOURCE, TURN)}
+        gone = {i[2] for i in ids - p.identity if i[:2] == (GW_SOURCE, TURN)}
         p.turns = {"referencing": len(used), "later": len(gone - {f"{c}/{n}" for c, n in used}), "checks": len(checks)}
         if s.turns and (used or checks):
             ids = ids | _check_ids(cur, checks)
@@ -1020,18 +1160,24 @@ def plan(conn: Connection, s: Scope, store: BlobStore, broken: Container[str] = 
         p.rows = _merge(p.rows, _rows(cur, more))
     if s.conversation is not None:
         p.learned = _learned(cur, [i[2] for i in p.identity if i[0] == CHAT_SOURCE and i[1] == CORRECTION])
-    p.scrub = _scrub(cur, p.identity, p.rows)
+    again = _asked_again(cur, p.identity)
+    p.identity = p.identity - {(x["source"], x["kind"], x["ext_id"]) for _, x in again}
+    p.again = [{"conversation_id": x["payload"]["conversation_id"], "turn": x["payload"]["turn"]} for _, x in again]
+    p.scrub = again + _scrub(cur, p.identity, p.rows)
     p.rows = _merge(p.rows, _rows(cur, p.scrubbed))
     _finish_plan(cur, p, store, broken)
-    p.cited = _citing(cur, p)
+    if s.seq is None:
+        p.cited = _citing(cur, p)
+    if s.windowed and s.seq is None and s.app is None and s.source in (None, CHAT_SOURCE, GW_SOURCE):
+        p.chats = _chats(cur, p)
     return p
 
 
 def _learned(cur: Cursor, fixes: list[str]) -> list[str]:
-    """从这些改动学来的习惯（你答“以后都这样吗”记下的）：不跟着删，预演里列出编号。"""
+    """从这些改动学来的习惯（你答“以后都这样吗”记下的，挪到「关于我」的也算）：不跟着删，预演里列出编号。"""
     return sorted({r["ext_id"] for r in cur.execute(
-        "SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s"
-        " AND payload->'origin'->>'correction_id' = ANY(%s)", (CHAT_SOURCE, HABIT, fixes))}, key=lambda m: int(m[1:]))
+        "SELECT DISTINCT ext_id FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = ANY(%s)"
+        " AND payload->'origin'->>'correction_id' = ANY(%s)", (CHAT_SOURCE, [FACT, HABIT], fixes))}, key=lambda m: (int(m[1:]), m))
 
 
 def _images(cur: Cursor, p: Plan, store: BlobStore, broken: Container[str]) -> Plan:
@@ -1094,9 +1240,7 @@ def _finish_plan(cur: Cursor, p: Plan, store: BlobStore, broken: Container[str],
                                                       " WHERE frame_seqs && %s::bigint[]", (frame_seqs,))]
         p.descriptions = cur.execute("SELECT count(*) AS n FROM screen_descriptions WHERE frame_seqs && %s::bigint[]",
                                      (frame_seqs,)).fetchone()["n"]
-        p.summaries = {r["level"]: r["n"] for r in cur.execute(
-            f"SELECT level, count(*) AS n FROM screen_summaries s WHERE {_AT_BUCKETS} GROUP BY level",
-            (_buckets(_in_summaries(p.rows)), BUCKET))}
+        p.summaries = dict(Counter(x["level"] for x in _summaries(cur, p.rows)))
         p.reindex = _reindex(cur, p.rows, _ids(p.rows))
         p.transcripts = cur.execute("SELECT count(*) AS n FROM voice_transcripts WHERE record_seq = ANY(%s)",
                                     ([r["seq"] for r in p.rows],)).fetchone()["n"]
@@ -1107,6 +1251,8 @@ def _finish_plan(cur: Cursor, p: Plan, store: BlobStore, broken: Container[str],
             live = [r["seq"] for r in cur.execute("SELECT seq FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
                                                   " AND erased_by IS NULL", (CHAT_SOURCE, kind, mid))]
             p.memory["gone" if set(live) <= erased else "kept"].append(mid)
+        if ours := {r["seq"] for r in p.rows if r["kind"] in (FACT, HABIT)}:
+            p.reworded = _reworded(cur, ours)
     return p
 
 
@@ -1134,9 +1280,14 @@ def report(p: Plan) -> dict:
         "transcripts": p.transcripts,
         "names": p.names,
         "memory": {k: len(v) for k, v in p.memory.items()},
+        "memory_kept": p.memory["kept"],
         "errands": len(p.errands),
+        "lines": p.lines,
         "cited": p.cited,
-        **({"said": p.said} if p.scope.memory is not None else {}),
+        "reworded": p.reworded,
+        "again": p.again,
+        "chats": p.chats,
+        **({"said": p.said, "linked": p.linked, "turned": p.turned} if p.scope.memory is not None else {}),
         **({"learned": p.learned} if p.scope.conversation is not None else {}),
         "screenpipe": dict(p.screenpipe),
     }
@@ -1434,6 +1585,11 @@ _AT_BUCKETS = "EXISTS (SELECT 1 FROM unnest(%s::timestamptz[]) b(t) WHERE s.t_st
 def _in_summaries(rows: list[dict]) -> list[dict]:
     """被删的行里进总结的：屏幕帧、口述备忘。"""
     return [r for r in rows if r["kind"] in (FRAME, VOICE_MEMO)]
+
+
+def _summaries(cur: Cursor, rows: list[dict]) -> list[dict]:
+    """被删的行碰到的小时、天的总结。"""
+    return cur.execute(f"SELECT level, seq, t_start, t_end FROM screen_summaries s WHERE {_AT_BUCKETS}", (_buckets(_in_summaries(rows)), BUCKET)).fetchall()
 
 
 def _buckets(rows: list[dict]) -> list[datetime]:
@@ -2141,10 +2297,16 @@ class EraseRulesProjector(Projector):
 
 # ───────────── 命令行 ─────────────
 
-def local_time(v: str) -> datetime:
-    """命令行里的时间：ISO 写法，不写时区按这台 Mac 的本地时间。"""
+def local_time(v: str, z: tzinfo | None = None) -> datetime:
+    """命令行里的时间：ISO 写法，不写时区按 z（不给是这台 Mac 的）的本地时间。换夏令时的那一夜，有两个的、跳过去没有的钟点不猜，报错叫他写明。"""
     t = datetime.fromisoformat(v)
-    return t if t.tzinfo else t.astimezone()
+    if t.tzinfo:
+        return t
+    a, b = (t.replace(tzinfo=z, fold=f).astimezone(timezone.utc) for f in (0, 1))
+    if a != b:
+        which = [t.replace(tzinfo=timezone(t - x.replace(tzinfo=None))).isoformat() for x in (a, b)]
+        raise ValueError(f"{v}：那天夜里换夏令时，这个钟点有两个，或者跳过去了没有。写明是哪一个：{which[0]} 或 {which[1]}")
+    return a.astimezone(z)
 
 
 def _mb(n: int) -> str:
@@ -2166,6 +2328,11 @@ def text(rep: dict) -> str:
     elif "memory" in sc:
         out.append(f"范围：秘书记住的一条 {sc['memory']}（所有版本、你改它的记录、记下它和引着它那一句的决定记录，以后再送来拒收；"
                    "它换掉过的那条回到以前的样子）")
+        if rep["linked"]:
+            out.append(f"和它是一条的（挪到另一个文件的）一起删：{'、'.join(rep['linked'])}")
+        if rep["turned"]:
+            out.append(f"你把别的一条改成过这一句的：{'、'.join(rep['turned'])}，只删改成它的那几版（和接着它改的），说别的事的那几版留着："
+                       "现在写着这一句的，回到改以前的样子")
         for w in rep["said"]:
             out.append(f"你说它的那句话还留在办的那件事 {w['errand']} 里（不跟着删）；要连那件事一起删：local-helper erase errand {w['errand']}"
                        if "errand" in w else f"你说它的那句话还留在对话 {w['conversation_id']} 第 {w['turn']} 轮里（不跟着删）；"
@@ -2184,6 +2351,10 @@ def text(rep: dict) -> str:
         if "source" not in sc and "app" not in sc and not sc.get("chat"):
             out.append("注意：没限来源，这个窗对所有来源一直有效：以后手机补传的这段时间里的健康、位置、日历记录，收到时也会被删。"
                        "只想删屏幕记录就加 --source mac:screen")
+        if chats := rep["chats"]:
+            out.append(f"你和秘书的对话不按时间段删：这段时间里说过话的 {len(chats)} 个留着（"
+                       + "、".join(f"{x['conversation_id']} 最后一句在 {datetime.fromisoformat(x['last']).astimezone():%Y-%m-%d %H:%M}" for x in chats)
+                       + "），里面的提醒照常响。要删：local-helper erase conversation --id 编号（整个对话）")
     if rep.get("learned"):
         out.append(f"从这段对话里的改动学来的习惯 {len(rep['learned'])} 条（{'、'.join(rep['learned'])}），不跟着删；"
                    "要删：local-helper erase memory 编号")
@@ -2208,19 +2379,31 @@ def text(rep: dict) -> str:
         out.append(f"扫名字的字：{rep['names']} 条（删除时当场删掉，别的记录里没有的行连同列出的名字一起删）")
         if rep["errands"] and "errand" not in sc:
             out.append(f"办的事：碰到 {rep['errands']} 件，整件一起删（清单、依据里互相抄着填的值和你说的话）")
+        if (n := rep["lines"])["erased"]:
+            out.append(f"检查清单上的：{n['erased']} 行，连同看它们的留底、照着它们说的话一起删"
+                       + (f"。其中 {n['listed']} 行还写在 检查清单.md 里：文件不动，最多一分钟又会记下来，要删就先从文件里去掉" if n["listed"] else ""))
         m = rep["memory"]
         if m["gone"] or m["kept"]:
-            out.append(f"记住的事：{m['gone']} 条跟着删掉；{m['kept']} 条只删从这里来的版本，你亲手改过的那一版留着"
-                       "（删完重写 关于我.md、我的习惯.md）")
+            out.append(f"记住的事：{m['gone']} 条跟着删掉（删完重写 关于我.md、我的习惯.md）")
+        if m["kept"]:
+            out.append(f"记住的事 {m['kept']} 条（{'、'.join(rep['memory_kept'])}）只删从这里来的版本，别的版本（你亲手改过的、在别处说的）留着；"
+                       "要删：local-helper erase memory 编号")
+        if rep["reworded"]:
+            out.append(f"从删掉的那里挪到另一个文件、你亲手改过字的 {len(rep['reworded'])} 条（{'、'.join(rep['reworded'])}），不跟着删（它是你写的）；"
+                       "要删：local-helper erase memory 编号")
         for x in rep["cited"]:
-            out.append(f"办的那件事 {x['errand']} 里引着{'这一条' if 'memory' in sc else '从这里记下的事'}（不跟着删）：{'、'.join(x['at'])}；"
-                       f"要连那件事一起删：local-helper erase errand {x['errand']}")
+            what = "这一条" if "memory" in sc else "要删的内容"
+            out.append(f"办的那件事 {x['errand']} 里" + (f"引着{what}（不跟着删）：{'、'.join(x['at'])}；" if x["at"] else f"查到过{what}（不跟着删），它说的话里可能抄着；")
+                       + f"要连那件事一起删：local-helper erase errand {x['errand']}")
+        if rep["again"]:
+            at = [f"对话 {x['conversation_id']} 第 {x['turn']} 轮" if x["turn"] else "一条口述备忘里" for x in rep["again"]]
+            out.append(f"从这里建的提醒有 {len(at)} 条留着，照常响：你在别处又要过一遍（{'、'.join(at)}），改成是那一次要的")
         t, kept = rep["turns"], rep["scrubbed"]
         if kept:
             which = "记下、换掉、撤销、带着这一条的问答" if "memory" in sc else "改过、问过从这里建的提醒，或者换掉、带着从这里记下的事的问答"
             out.append(f"{which}：留着 {len(kept)} 轮（{'、'.join(kept)}），本机写进备注、发出去的全文里的那几行擦掉，以后不再当历史发给云端；"
                        "你说的话、改写过的问题（发出去的那条里也有）、回答不动，里面要是提到了它也不擦，要连它们一起删：" + ("加 --turns" if "turns" in sc else "删那个对话"))
-        if "conversation" not in sc:
+        if "memory" not in sc:
             out.append(f"引用过这段内容的问答：{t['referencing']} 轮，因此一并删的后面几轮 {t['later']} 轮；"
                        f"引用过的看清单 {t['checks']} 次" + ("（一并删掉）" if t["erased"] else
                                                      ("（没动，以后不再当历史发给云端；加 --turns 一并删掉）" if t["referencing"] or t["checks"] else "")))
@@ -2233,8 +2416,10 @@ def text(rep: dict) -> str:
                    + (f"：{json.dumps(sp['result'], ensure_ascii=False)}" if sp.get("result") else ""))
     else:
         out.append(f"Screenpipe：{sp['note']}")
-    if done and rep["folders"]:
-        out.append(f"这一次的文件夹 {'、'.join(rep['folders'])} 也删了")
+    if rep.get("folders"):
+        out.append(f"办事的文件夹 {'、'.join(rep['folders'])} {'也删了' if done else '一起删'}")
+    elif "errand" in sc and not rep["rows"] and not done:
+        out.append("没有这件事：总账里没有（没有过，或者删过了），文件夹也没有。看看编号对不对")
     if done and (left := _left(rep["pending"])):
         out.append(f"还没做完：{left}。常驻的投影器接着做（每分钟看一次），做完以前不算删干净；还剩几样看 local-helper status 的 erase_rules")
     if done:
@@ -2252,25 +2437,26 @@ def _left(pending: dict) -> str:
 
 def cli(args, s: Settings, pool: ConnectionPool) -> dict:
     """local-helper erase …（cli.py 解析好参数）。返回 report()，真删的另有 errors：有没做成的，命令的退出码不是 0。参数写错：SystemExit。"""
-    if args.what == "rules":
-        scope = Scope(rules=load_rules(Path(s.erase_rules)))
-    elif args.what == "memory":
-        scope = Scope(memory=args.id)
-    elif args.what == "errand":
-        scope = Scope(errand=args.id, turns=args.turns)
-    elif args.what == "range":
-        scope = Scope(local_time(args.t_from), local_time(args.t_to), args.source, args.app, turns=args.turns)
-    else:
-        scope = Scope(args.t_from and local_time(args.t_from), args.t_to and local_time(args.t_to), app=args.app,
-                      title=args.title, conversation=args.id, turns=args.turns)
     try:
+        if args.what == "rules":
+            scope = Scope(rules=load_rules(Path(s.erase_rules)))
+        elif args.what == "memory":
+            scope = Scope(memory=args.id)
+        elif args.what == "errand":
+            scope = Scope(errand=args.id, turns=args.turns)
+        elif args.what == "range":
+            scope = Scope(local_time(args.t_from), local_time(args.t_to), args.source, args.app, turns=args.turns)
+        else:
+            scope = Scope(args.t_from and local_time(args.t_from), args.t_to and local_time(args.t_to), app=args.app,
+                          title=args.title, conversation=args.id, turns=args.turns)
         scope.check()
     except ValueError as e:
         raise SystemExit(f"local-helper erase：{e}") from None
     store = BlobStore(s.blob_dir)
     if not args.execute:
         with pool.connection() as conn:
-            return report(plan(conn, scope, store))
+            p = plan(conn, scope, store)
+        return {**report(p), "folders": [str(x) for i in p.errands if (x := Path(s.errand_dir) / i).exists()]}
     by = f"{'删除规则，' if args.what == 'rules' else ''}命令行（{getpass.getuser()}）"
     try:
         return execute(pool, store, scope, by=by, screenpipe=screenpipe_client(s), max_bytes=s.max_batch_bytes, diary=Path(s.diary_dir),

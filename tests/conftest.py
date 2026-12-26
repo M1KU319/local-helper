@@ -20,7 +20,6 @@ from local_helper import auth
 from local_helper.api import create_app
 from local_helper.client import Client
 from local_helper.config import Settings
-from local_helper.db import migrate
 from local_helper.embedder import FakeEmbedder
 from local_helper.projections import Ctx, run_all
 from local_helper.vision import Vision
@@ -99,11 +98,10 @@ def no_weekly(request, monkeypatch):
 @pytest.fixture()
 def env(tmp_path, request):
     try:
-        testdb.reset(DSN)
+        testdb.fresh(DSN)
     except (testdb.NotATestDatabase, testdb.InUse) as e:
         request.session.shouldfail = str(e)                 # 后面的一项都不跑
         raise
-    migrate(DSN)
     embedder = FakeEmbedder()
     (tmp_path / "archive").mkdir()
     (tmp_path / "词典.md").write_text("# 词典\n")       # 空词典；要名字的测试自己重写这个文件

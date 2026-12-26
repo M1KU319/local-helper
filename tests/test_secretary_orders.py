@@ -3,22 +3,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 import time
 from datetime import datetime, timedelta
 from datetime import time as dtime
-from types import SimpleNamespace
 
 import pytest
-from test_secretary import ASKED, CORRECT, MEMO, Lh, uid
+from test_secretary import ASKED, CORRECT, LOCAL_ANSWER, MEMO, Lh, uid
 from test_secretary_again import changes, cloud_down, items, outgoing_user, put  # noqa: F401 —— 夹具
 from test_secretary_learn import head
 from test_secretary_memos import screened, transcribe_all, upload
-from test_secretary_proactive import proactive, reminders
+from test_secretary_proactive import inferred, proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import asked, consent, correct, ledger, memos, server, when
+from local_helper.secretary import INBOX, asked, consent, correct, ledger, memos, server, when
 from local_helper.secretary.client import follow
 from local_helper.vision import BadAnswer
 
@@ -42,12 +40,31 @@ def skew(monkeypatch):
 
 
 def say(lh, c, conv: str, text: str, asked: dict | None = None, change: dict | None = None) -> str:
-    """说一句（假模型摘出 asked、change），返回发给云端的最后一条：里面有给模型看的备注。"""
+    """说一句（假模型摘出 asked、change），返回发给云端的最后一条（里面有给模型看的备注）和回答：程序自己问他的写在回答的末尾，只有这一问的不问云端。"""
     lh.local.remind, lh.local.correct = asked is not None, change is not None
     lh.local.answers[ASKED], lh.local.answers[CORRECT] = asked or {"reminders": []}, change or {"changes": []}
     lh.cloud.answers.append(["好"])
-    assert follow(c.send(conv, uid(), text))["end"]["type"] == "done"
-    return outgoing_user(lh)
+    calls, end = lh.cloud.calls, follow(c.send(conv, uid(), text))["end"]
+    assert end["type"] == "done"
+    if lh.cloud.calls == calls:                                                  # 没发云端的：备注从记录里拿
+        lh.cloud.answers.pop()
+        note = lh.scalar("SELECT payload->>'local_note' FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1") or ""
+    return (outgoing_user(lh) if lh.cloud.calls > calls else note) + "\n" + end["message"]["text"]
+
+
+def which(env, note: str) -> list[str]:
+    """最近一次认改动，程序问他是不是、是哪一条的，照次序是哪几条（内容）；没问是空的。问的那几行和记下的编号对得上：一条一行，先到点的在前，照记录写在回答里。"""
+    p = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1")
+    asks = [u for u in p["unclear"] if "ask" in u]
+    if not asks:
+        assert "说第几条就行" not in note and "条吗？" not in note
+        return []
+    ps = [head(env, i) for i in asks[0]["ids"]]
+    assert all(u["ids"] == asks[0]["ids"] for u in asks) and asks[0]["ask"]["line"] in note and set(asks[0]["ids"]) <= set(p["reminder_ids"])
+    lines = asks[0]["ask"]["line"].split("\n")[1:]
+    assert len(lines) == len(ps) and all(p["text"] in x and when.day_time(local(p["due_ms"])).split("日")[1] in x for p, x in zip(ps, lines)), (lines, ps)
+    assert [p["due_ms"] for p in ps] == sorted(p["due_ms"] for p in ps)
+    return [p["text"] for p in ps]
 
 
 def local(ms: int) -> datetime:
@@ -180,7 +197,8 @@ def test_not_an_order_to_cancel(lh, env, text):
 def test_never_mind_may_be_about_the_change_and_not_the_reminder(lh, env, text, said):
     """「算了」没说不要的是什么，另一小句说的不是不去、不办：不动，备注里两种都写上。"""
     c, conv = lh.client(), uid()
-    rid, _ = put(lh, env, "交水费", 48, None, conv)
+    say(lh, c, conv, "后天上午9点提醒我交水费", items(("交水费", "后天上午9点")))
+    rid = reminders(env)[0]["reminder_id"]
     note = say(lh, c, conv, text, change=changes({"action": "cancel"}))
     assert head(env, rid)["status"] == "active" and f"不知道是「{said}」，还是这一条不要了" in note and "改了：" not in note
 
@@ -327,17 +345,17 @@ def test_what_he_does_not_name_is_what_was_just_talked_about(lh, env):
     tooth, meet = two(lh, env, c, conv)
     was = head(env, meet)["due_ms"]
     note = say(lh, c, conv, "那条取消吧", change=changes({"target": "r2", "action": "cancel"}))
-    assert head(env, tooth)["status"] == "active" and "没说清是哪一条（像是" in note and "，开会）" in note and "看牙" not in note
+    assert head(env, tooth)["status"] == "active" and which(env, note) == ["开会"]
     note = say(lh, c, conv, "推迟一个小时", change=changes({"when": "推迟一个小时"}))          # 上一轮问的就是这一条
     assert head(env, meet)["due_ms"] == was + 3_600_000 and "改了：" in note
     say(lh, c, conv, "你好")
     note = say(lh, c, conv, "那条取消吧", change=changes({"action": "cancel"}))                # 刚才没说到哪条：这个对话里有两条
-    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and "，看牙" in note and "，开会" in note
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and {*which(env, note)} == {"看牙", "开会"}
     note = say(lh, c, conv, "刚才那条取消", change=changes({"action": "cancel"}))              # 刚说到的是两条
-    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and "没说清是哪一条" in note
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and {*which(env, note)} == {"看牙", "开会"}
     both = changes({"action": "cancel"}, {"target": "r2", "action": "cancel"})
     note = say(lh, c, conv, "取消吧", change=both)
-    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and note.count("没说清是哪一条") == 1
+    assert [head(env, x)["status"] for x in (tooth, meet)] == ["active"] * 2 and {*which(env, note)} == {"看牙", "开会"} and note.count("你要取消的是哪一条") == 1
     say(lh, c, conv, "都取消", change=both)
     assert [head(env, x)["status"] for x in (tooth, meet)] == ["cancelled"] * 2
 
@@ -350,7 +368,7 @@ def test_the_one_that_was_just_cancelled_is_what_he_means(lh, env):
     say(lh, c, conv, "开会取消吧", change=changes({"action": "cancel"}))
     assert head(env, meet)["status"] == "cancelled"
     note = say(lh, c, conv, "推迟一个小时", change=changes({"when": "推迟一个小时"}))
-    assert head(env, tooth)["due_ms"] == was and "没说清是哪一条" in note
+    assert head(env, tooth)["due_ms"] == was and which(env, note) == ["看牙"]
 
 
 def test_the_one_that_has_just_rung_is_what_he_means(lh, env):
@@ -360,7 +378,7 @@ def test_the_one_that_has_just_rung_is_what_he_means(lh, env):
     rung(lh, env, tooth)
     t, was = head(env, tooth)["fired_ms"], head(env, meet)["due_ms"]
     note = say(lh, c, conv, "推迟一个小时", change=changes({"target": "r2", "when": "推迟一个小时"}))      # r1 是刚响的看牙
-    assert head(env, meet)["due_ms"] == was and "没说清是哪一条（像是" in note and "看牙" in note and "开会" not in note
+    assert head(env, meet)["due_ms"] == was and which(env, note) == ["看牙"]
     say(lh, c, conv, "推迟一个小时", change=changes({"when": "推迟一个小时"}))
     assert head(env, tooth)["due_ms"] > t + 3_000_000 and head(env, meet)["due_ms"] == was
 
@@ -415,7 +433,7 @@ def test_the_one_he_was_asked_about_needs_no_name(lh, env):
     say(lh, c, y, "你好")
     tooth = next(r["reminder_id"] for r in reminders(env) if r["text"] == "看牙")
     note = say(lh, c, y, "提醒取消吧", change=changes({"target": "r2", "action": "cancel"}))
-    assert head(env, tooth)["status"] == "active" and "开会" in note and "看牙" not in note      # 指的是别处的：这个对话里只有开会
+    assert head(env, tooth)["status"] == "active" and which(env, note) == ["看牙", "开会"]      # 刚才没说到哪条：还在等的都列出来，在哪个对话里建的都一样
     note = say(lh, c, y, "看牙是不是该取消", change=changes({"target": "r2", "action": "cancel"}))
     assert head(env, tooth)["status"] == "active" and "「看牙」没动" in note
     say(lh, c, y, "取消吧", change=changes({"target": "r2", "action": "cancel"}))
@@ -429,7 +447,7 @@ def test_the_one_that_has_just_rung_elsewhere_is_shown_to_the_model(lh, env):
     tooth = next(r["reminder_id"] for r in reminders(env) if r["text"] == "看牙")
     rung(lh, env, tooth)
     note = say(lh, c, y, "推迟一个小时", change=changes({"when": "推迟一个小时"}))
-    assert listed(lh) == ["开会", "看牙"] and "没说清是哪一条" in note and "看牙" in note
+    assert listed(lh) == ["开会", "看牙"] and "看牙" in which(env, note)
     was = head(env, tooth)["fired_ms"]
     say(lh, c, y, "就是刚响的看牙那条，推迟一个小时", change=changes({"target": "r2", "when": "推迟一个小时"}))
     assert head(env, tooth)["due_ms"] > was + 3_000_000
@@ -455,25 +473,474 @@ def test_all_of_them_is_more_than_the_one_just_built(lh, env):
     ids = two(lh, env, c, conv)
     say(lh, c, conv, "后天下午5点提醒我买鸡蛋", items(("买鸡蛋", "后天下午5点")))
     note = say(lh, c, conv, "全部取消", change=changes({"action": "cancel"}))                    # 模型只指了刚建的那条
-    assert all(head(env, x)["status"] == "active" for x in ids) and all(x in note for x in ("看牙", "开会", "买鸡蛋"))
+    assert all(head(env, x)["status"] == "active" for x in ids) and {*which(env, note)} == {"看牙", "开会", "买鸡蛋"}
     say(lh, c, conv, "你好")
     say(lh, c, conv, "后天下午6点提醒我交表", items(("交表", "后天下午6点")))
-    say(lh, c, conv, "所有提醒都取消", change=changes(*({"target": f"r{i}", "action": "cancel"} for i in range(1, 5))))
+    four = changes(*({"target": f"r{i}", "action": "cancel"} for i in range(1, 5)))
+    note = say(lh, c, conv, "所有提醒都取消", change=four)                                      # 刚说到的只有交表：先问，四条都列出来
+    assert {r["status"] for r in reminders(env)} == {"active"} and {*which(env, note)} == {"看牙", "开会", "买鸡蛋", "交表"}
+    say(lh, c, conv, "对，都取消", change=four)
     assert {r["status"] for r in reminders(env)} == {"cancelled"}
 
 
-def test_the_one_the_answer_just_named_is_what_he_means(lh, env):
+WATER = "给绿萝浇水一周一次就够，土干透了再浇。"             # 随口说的一般的话，里面正好有别的对话里那条提醒的字
+
+
+def heard(lh, c, conv: str, text: str, answer: str, *shows: str) -> str:
+    """说一句，在本机答（提醒清单都给它看过），模型写的是 answer；shows：他问的是哪几条（清单里写着这几个字的，还在等的先，照这个次序给编号），程序列在后面。什么都没让它改。返回列的那几行。"""
+    lh.local.remind = lh.local.correct = False
+
+    def local_answer(prompt: str) -> dict:
+        rows = re.findall(r"^(\d+)\. ((?:还没到点|到点提醒过|办完了|取消了)：.+)$", prompt, re.M)
+        return {"points": [], "open": [], "list": [n for x in shows for n in [int(n) for n, line in rows if x in line and line.startswith("还没到点")] or [int(n) for n, line in rows if x in line]], "answer": answer}
+    lh.local.answers[CORRECT], lh.local.answers[LOCAL_ANSWER] = {"changes": []}, local_answer
+    cloud, lh.app.cloud = lh.app.cloud, None
+    got = follow(c.send(conv, uid(), text))["end"]["message"]["text"]
+    lh.app.cloud = cloud
+    assert got.startswith(answer) and bool(shows) is (got != answer)
+    return got[len(answer):].strip()
+
+
+def every(env) -> dict:
+    return {r["text"]: (r["status"], r["due_ms"], r["repeat"]) for r in reminders(env)}
+
+
+@pytest.mark.parametrize("said, change, then", [
+    ("那条取消吧", {"action": "cancel"}, "对，取消吧"), ("取消", {"action": "cancel"}, "取消"), ("推迟一个小时", {"when": "推迟一个小时"}, "推迟一个小时"),
+    ("都取消", {"action": "cancel"}, "对，都取消"), ("全部删掉", {"action": "cancel"}, "全部删掉"), ("剩下的都删了", {"action": "cancel"}, "对，都删了"), ("那一条不要了", {"action": "cancel"}, "那条不要了")])
+@pytest.mark.parametrize("mine", [False, True], ids=["这里没有提醒", "这里早先建过一条"])
+def test_words_in_an_answer_do_not_make_it_the_one_he_means(lh, env, said, change, then, mine):
+    """别的对话里的提醒，只是那几个字在回答里出现过：不管他怎么说、模型指哪一条，都不动，问他一次，还在等的都照记录列出来。问过了，他接着说的才算。"""
     c, x, y = lh.client(), uid(), uid()
-    rid, _ = put(lh, env, "看牙", 24, None, x)
-    put(lh, env, "交表", 48, None, x)
-    lh.cloud.answers.append(["明天有一条：看", "牙。"])
-    follow(c.send(y, uid(), "我明天有什么提醒"))
-    say(lh, c, y, "取消吧", change=changes({"action": "cancel"}))
-    assert {r["text"]: r["status"] for r in reminders(env)} == {"看牙": "cancelled", "交表": "active"} and head(env, rid)["status"] == "cancelled"
+    rid, due = put(lh, env, "给绿萝浇水", 24, None, x)
+    if mine:
+        say(lh, c, y, "后天下午3点提醒我交表", items(("交表", "后天下午3点")))
+        say(lh, c, y, "你好")
+    heard(lh, c, y, "绿萝怎么养", WATER)
+    was = every(env)
+    for target in [f"r{i + 1}" for i in range(len(was))]:
+        note = say(lh, c, y, said, change=changes({"target": target, **change}))
+        assert every(env) == was and "还没动" in note and "改了：" not in note and which(env, note) == ["给绿萝浇水", "交表"][:1 + mine]
+        heard(lh, c, y, "绿萝怎么养", WATER)                             # 问过以后又说了别的：回到原来那样
+    note = say(lh, c, y, said, change=changes({"target": "r2" if mine else "r1", **change}))
+    assert every(env) == was
+    if not mine and "推迟" not in said:                               # 只问了这一条，他说是：模型没指出是哪一条，也就是它
+        say(lh, c, y, "对，取消吧" if "都" not in then else then, change=changes({"target": None, **change}))
+        assert head(env, rid)["status"] == "cancelled"
+        return
+    both = [{"target": f"r{i + 1}", **change} for i in range(len(was))] if "都" in then or "全部" in then else [{"target": "r2" if mine else "r1", **change}]
+    say(lh, c, y, then if len(both) > 1 or not mine else f"绿萝那条，{then}", change=changes(*both))
+    p = head(env, rid)
+    assert (p["status"], p["due_ms"]) == (("active", ledger.ms(due) + 3_600_000) if "when" in change else ("cancelled", ledger.ms(due)))
+    assert not mine or every(env)["交表"][0] == ("cancelled" if len(both) > 1 else "active")
 
 
-def test_the_rest_are_those_the_answer_listed_and_he_left_alone(lh, env):
-    """回答里列了三条，他取消了一条，接着「剩下的都删了」：就是另外两条。模型多指了没列出来的、少指了一条，都不动，问他；没列过，也问。"""
+def test_what_is_on_record_settles_it_whatever_the_answer_says(lh, env):
+    """有记录为凭的（刚建的、刚响的、问过的），回答里又顺口说到别的对话里的：说的还是有凭的那一条；说「都」、有凭的只有一条的，还在等的都列出来问。"""
+    c, x, y = lh.client(), uid(), uid()
+    rid, _ = put(lh, env, "给绿萝浇水", 24, None, x)
+
+    def made(name: str, at: str) -> None:
+        say(lh, c, y, "你好")
+        lh.local.remind, lh.local.correct, lh.local.answers[ASKED] = True, False, items((name, at))
+        lh.cloud.answers.append(["建好了。" + WATER])
+        assert follow(c.send(y, uid(), f"{at}提醒我{name}"))["end"]["type"] == "done"
+    made("交表", "后天下午3点")
+    note = say(lh, c, y, "那条取消吧", change=changes({"target": "r2", "action": "cancel"}))          # 模型指了绿萝那条
+    assert {x[0] for x in every(env).values()} == {"active"} and which(env, note) == ["交表"]
+    say(lh, c, y, "那条取消吧", change=changes({"action": "cancel"}))
+    assert {k: v[0] for k, v in every(env).items()} == {"给绿萝浇水": "active", "交表": "cancelled"}
+    made("开会", "后天下午4点")
+    note = say(lh, c, y, "都取消", change=changes({"action": "cancel"}))                             # 模型只指了刚建的那条
+    assert every(env)["开会"][0] == head(env, rid)["status"] == "active" and which(env, note) == ["给绿萝浇水", "开会"]
+    say(lh, c, y, "对，都取消", change=changes({"action": "cancel"}, {"target": "r2", "action": "cancel"}))
+    assert {x[0] for x in every(env).values()} == {"cancelled"}
+    again, _ = put(lh, env, "给绿萝浇水", 24, None, x)
+    heard(lh, c, y, "绿萝怎么养", WATER)
+    rung(lh, env, again)
+    was = head(env, again)["fired_ms"]
+    say(lh, c, y, "推迟一个小时", change=changes({"when": "推迟一个小时"}))                              # 刚响过：就是它
+    assert head(env, again)["due_ms"] > was + 3_000_000
+
+
+def test_what_the_record_leaves_when_the_model_names_none(lh, env):
+    """模型认出他要改、没指出是哪一条：有记录为凭的只有一条，就是它；有两条的，说了「都」才两条都动；他说了是什么事、哪天的，问他。"""
+    c, conv = lh.client(), uid()
+    tooth, meet = two(lh, env, c, conv)
+    none, was = changes({"target": None, "action": "cancel"}), every(env)
+    for said in ("买鸡蛋那条取消", "三点那条取消吧", "不想去了，要不取消？"):                    # 刚建的是开会，后天四点：不拿它顶替，问
+        note = say(lh, c, conv, said, change=none)
+        assert every(env) == was and "改了：" not in note and "开会" in note, said
+    note = say(lh, c, conv, "推迟一个小时", change=changes({"target": None, "when": "推迟一个小时"}))          # 上一句说的是开会
+    assert head(env, meet)["due_ms"] == was["开会"][1] + 3_600_000 and head(env, tooth)["due_ms"] == was["看牙"][1] and "改了：" in note
+    note = say(lh, c, conv, "看牙那条取消", change=none)
+    assert head(env, tooth)["status"] == "active" and which(env, note) == ["看牙"]
+    say(lh, c, conv, "你好")
+    say(lh, c, conv, "那条取消吧", change=none)                                                          # 刚才没说到哪条：两条都列出来
+    say(lh, c, conv, "取消吧", change=none)
+    assert {x[0] for x in every(env).values()} == {"active"}
+    say(lh, c, conv, "都取消", change=none)
+    assert {x[0] for x in every(env).values()} == {"cancelled"}
+
+
+@pytest.mark.parametrize("said", ["给绿萝浇水那条取消", "绿萝浇水不用提醒了", "明天那条取消吧"])
+def test_the_one_he_names_needs_no_record(lh, env, said):
+    """说了是什么事、说了它是哪天的：说清了，在哪个对话里建的都照办。"""
+    c, y, now = lh.client(), uid(), datetime.now(when.zone("Europe/London"))
+    rid, _ = put(lh, env, "给绿萝浇水", ((now + timedelta(days=1)).replace(hour=12) - now) // timedelta(hours=1), None, uid())
+    heard(lh, c, y, "绿萝怎么养", WATER)
+    say(lh, c, y, said, change=changes({"action": "cancel"}))
+    assert head(env, rid)["status"] == "cancelled"
+
+
+def points(*which: str, **change):
+    """认改动的回答：指着写了这几个字的几条提醒；一个都没给：认出他要改，没指出是哪一条。"""
+    return lambda prompt: changes(*({"target": k, **change} for k, line in re.findall("^(r[0-9]+)：(提醒.+)$", prompt, re.M) if any(x in line for x in which))) if which else changes({"target": None, **change})
+
+
+JIA, YI, BING, DING = "给绿萝浇水", "交表", "取快递", "买鸡蛋"
+ANSWERS = {      # 回答的模型写的字：说到 xs 这几件事（名字 → 哪天几点；other：另外一条的时刻）。写成什么样都不算他看见了哪几条，算不算只看程序列没列
+    "没说到": lambda xs, other: "好的。", "讲做法，字一样": lambda xs, other: "".join(f"{x}不用赶，挑个有空的时候就行。" for x in xs),
+    "一条一行，时刻也对": lambda xs, other: "你有这几条提醒：\n" + "\n".join(f"{n}. {x}：{when.day_time(t, datetime.now())}" for n, (x, t) in enumerate(xs.items(), 1)),
+    "写的是另外一条": lambda xs, other: f"只有一条：{DING}，{when.day_time(other, datetime.now())}。"}
+CUT, LATER = {"action": "cancel"}, {"when": "推迟一个小时"}
+SAYS = {         # 他说的 →（他问的是哪几件，改法，列出来过的话动哪几条，模型指错成哪几条）
+    "给绿萝浇水那条取消": ([JIA], CUT, [JIA], [YI]), "那条取消吧": ([JIA], CUT, [JIA], [YI]), "那条推迟一个小时": ([JIA], LATER, [JIA], [YI]),
+    "那两条都取消": ([JIA, YI], CUT, [JIA, YI], [JIA, BING]), "都取消": ([JIA, YI], CUT, [JIA, YI], [JIA]), "剩下的都取消": ([JIA, YI, BING], CUT, [JIA, BING], [JIA])}
+
+
+def clear(lh, env) -> None:
+    """在用的提醒都不要了（直接写）：重新来一遍。"""
+    t = ledger.now_ms()
+    with env.pool.connection() as conn:
+        ps = [ledger.head(conn, "chat.reminder", r["reminder_id"])["payload"] for r in conn.execute("SELECT reminder_id FROM chat_reminders WHERE status = 'active'").fetchall()]
+        ledger.append(conn, env.ctx.blobs, server.SERVER, [ledger.record("chat.reminder", p["reminder_id"], {**p, "status": "cancelled"}, t) for p in ps], 1 << 20)
+    lh.app.catch_up()
+
+
+@pytest.mark.parametrize("here", [True, False], ids=["这里建的", "别处建的"])
+@pytest.mark.parametrize("there", [True, False], ids=["列了", "没列"])
+@pytest.mark.parametrize("kind", ANSWERS)
+@pytest.mark.parametrize("said", SAYS)
+def test_only_the_record_says_which_ones_he_means(lh, env, said, kind, there, here):
+    """他没说是哪几条的，凭记录：程序列给他看过的才算，在哪个对话里建的都一样，照办；没列过的先问一句。回答的模型写的字换成什么样，结果都一样。
+    说了是哪一条的总是照办。模型一条没指，照记录；指得和记录不一样：不动，问他。每一格都看全部几条提醒最后的样子。"""
+    c = lh.client()
+    about, change, told, wrong = SAYS[said]
+    answer = ANSWERS[kind]
+    want = told if there or said.startswith(JIA) else []
+    for aim in (told, [], wrong):
+        clear(lh, env)
+        y, z = uid(), uid()
+        made = {name: put(lh, env, name, 24 * i, None, y if here and name != DING else z) for i, name in enumerate((JIA, YI, BING, DING), 1)}
+        heard(lh, c, y, "你好", "你好。")
+        heard(lh, c, y, "你好", "你好。")
+        heard(lh, c, y, "跟我说说", answer({x: made[x][1] for x in about}, made[DING][1]), *(about if there else ()))
+        assert env.scalar("SELECT payload->'displayed' FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1") == [made[x][0] for x in about if there]
+        if said.startswith("剩下的"):
+            say(lh, c, y, "交表那条取消", change=points(YI, **CUT))
+        was = {k: head(env, rid) for k, (rid, _) in made.items()}
+        note = say(lh, c, y, said, change=points(*aim, **change))
+        does = [] if aim == wrong or not aim and said.startswith(JIA) and not there else want              # 说了是哪一条、模型却没指出来，又不是刚说到的：问
+        assert {k: (p["status"], p["due_ms"]) for k, (rid, _) in made.items() for p in [head(env, rid)]} == {
+            k: (p["status"], p["due_ms"]) if k not in does else (("active", p["due_ms"] + 3_600_000) if change is LATER else ("cancelled", p["due_ms"])) for k, p in was.items()}, aim
+        assert ("改了：" in note) is bool(does) and bool(which(env, note)) is not bool(does), aim
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0), (2, 1, 0)])
+@pytest.mark.parametrize("said, about, does", [("那条取消吧", [JIA], [JIA]), ("剩下的都取消", [JIA, YI, BING], [JIA, BING]), ("那两条都取消", [JIA, YI], [JIA, YI])])
+def test_the_order_of_the_reminders_does_not_matter(lh, env, said, about, does, order):
+    """同样的几条提醒，先后建的次序、排在哪天、在哪个对话里建的换一换：动的还是那几条。"""
+    c, y = lh.client(), uid()
+    three = (JIA, YI, BING)
+    made = {three[i]: put(lh, env, three[i], 24 * (1 + (i + n) % 3), None, uid() if (i + n) % 2 else y) for n, i in enumerate(order)}
+    heard(lh, c, y, "你好", "你好。")
+    heard(lh, c, y, "你好", "你好。")
+    heard(lh, c, y, "跟我说说", "有这几条。", *about)
+    if said.startswith("剩下的"):
+        say(lh, c, y, "交表那条取消", change=points(YI, **CUT))
+    say(lh, c, y, said, change=points(*does, **CUT))
+    assert {k for k, (rid, _) in made.items() if head(env, rid)["status"] == "cancelled"} == {*does, *([YI] if said.startswith("剩下的") else [])}
+
+
+@pytest.mark.parametrize("change", [CUT, {"when": "傍晚六点半"}], ids=["取消", "改时间"])
+@pytest.mark.parametrize("aim", ["指对了", "没指", "指错了"])
+@pytest.mark.parametrize("just", ["刚建了一条", "刚列了一条", "刚列了两条", "回答里写着一条，没列", "都没说到"])
+def test_words_that_fit_three_reminders_mean_the_one_on_record(lh, env, just, aim, change):
+    """「浇水那条」：三天各有一条，照他的话都说得通。记录里刚说到的只有一条、模型指的也是它：就是它，不问。一条都没有、不止一条、模型指了别的：问他，三条都不动。"""
+    c, y, now = lh.client(), uid(), datetime.now(when.zone("Europe/London"))
+    old = [put(lh, env, JIA, 24 * i, None, uid())[0] for i in (1, 2)]
+    heard(lh, c, y, "你好", "你好。")
+    if just == "刚建了一条":
+        third = f"{now + timedelta(days=12):%-m月%-d号}下午3点"
+        say(lh, c, y, f"{third}提醒我{JIA}", items((JIA, third)))
+        (new,) = {r["reminder_id"] for r in reminders(env)} - {*old}
+    else:
+        new = put(lh, env, JIA, 24 * 12, None, uid())[0]
+    day = {k: when.day_time(local(head(env, k)["due_ms"])) for k in (new, *old)}          # 给模型看的那一行不写哪一年
+    if just != "刚建了一条":
+        heard(lh, c, y, "绿萝怎么养", f"{JIA}有一条提醒，{day[new]}。" if just == "回答里写着一条，没列" else WATER, *{"刚列了一条": [day[new]], "刚列了两条": [day[new], day[old[0]]]}.get(just, []))
+    was = {k: head(env, k) for k in day}
+    said = "浇水那条取消" if change is CUT else "浇水那条改到傍晚六点半"
+    note = say(lh, c, y, said, change=points(*{"指对了": [day[new]], "没指": [], "指错了": [day[old[1]]]}[aim], **change))
+    does = just in ("刚建了一条", "刚列了一条") and aim != "指错了"
+    at = datetime.combine(local(was[new]["due_ms"]).date(), dtime(18, 30), when.zone("Europe/London"))
+    assert {k: (head(env, k)["status"], head(env, k)["due_ms"]) for k in day} == {
+        k: (p["status"], p["due_ms"]) if not does or k != new else ("cancelled", p["due_ms"]) if change is CUT else ("active", ledger.ms(at)) for k, p in was.items()}
+    assert ("改了：" in note) is does and which(env, note) == ([] if does else [JIA] * 3)         # 问的时候三条都列出来
+
+
+@pytest.mark.parametrize("said, then, change", [("那条取消吧", "对，取消吧", CUT), ("都取消", "对，都取消", CUT), ("那条推迟一个小时", "对，推迟一个小时", LATER), ("剩下的都删了", "对，都删了", CUT)])
+@pytest.mark.parametrize("where", ["这里建的", "别处建的", "别处建的，早先在这里改过"])
+def test_one_old_reminder_is_asked_about_and_his_yes_counts(lh, env, where, said, then, change):
+    """只有一条提醒，上一轮没说到它：那是早先的事，不当成说的就是它，先问；问的时候写着是哪一条，他说对，才动。在哪个对话里建的都一样。"""
+    c, y = lh.client(), uid()
+    rid, _ = put(lh, env, JIA, 48, None, y if where == "这里建的" else uid())
+    heard(lh, c, y, "你好", "你好。")
+    if "改过" in where:
+        say(lh, c, y, "给绿萝浇水那条推迟一个小时", change=points(JIA, **LATER))
+    heard(lh, c, y, "绿萝怎么养", "土干透了再浇。")
+    was = head(env, rid)
+    note = say(lh, c, y, said, change=points(JIA, **change))
+    assert head(env, rid) == was and which(env, note) == [JIA] and "改了：" not in note
+    say(lh, c, y, then, change=points(**change))                           # 模型没指出是哪一条，也就是问的那一条
+    p = head(env, rid)
+    assert (p["status"], p["due_ms"]) == (("active", was["due_ms"] + 3_600_000) if change is LATER else ("cancelled", was["due_ms"]))
+
+
+def test_two_made_one_after_the_other_are_those_two(lh, env):
+    """先后两句话建的两条，「那两条都取消」：一轮挨着一轮往回，正好两条。说「都」的，还不知道连不连前面那条，问；中间隔了别的话的，也问。"""
+    c = lh.client()
+    for said, gap, does in (("那两条都取消", False, True), ("都取消", False, False), ("那两条都取消", True, False)):
+        clear(lh, env)
+        conv = uid()
+        ids = two(lh, env, c, conv)
+        if gap:
+            heard(lh, c, conv, "你好", "你好。")
+        note = say(lh, c, conv, said, change=points("看牙", "开会", **CUT))
+        assert {head(env, x)["status"] for x in ids} == {"cancelled" if does else "active"} and {*which(env, note)} == (set() if does else {"看牙", "开会"}), said
+
+
+@pytest.mark.parametrize("how", ["没指名", "指了名", "指了名又没指名"])
+@pytest.mark.parametrize("n", [1, 2, 3])
+@pytest.mark.parametrize("said, change", [("那两条都推迟一个小时", LATER), ("那两条都取消", CUT)], ids=["推迟", "取消"])
+def test_the_same_change_written_twice_is_done_once(lh, env, said, change, n, how):
+    """模型把同一处改动写了几遍，指着名字的、没指名的混着写也一样：一条只改一次，备注里也只说一次。"""
+    c, y = lh.client(), uid()
+    made = {x: put(lh, env, x, 24 * i, None, uid())[0] for i, x in enumerate((JIA, YI), 1)}
+    was = {x: head(env, i)["due_ms"] for x, i in made.items()}
+    heard(lh, c, y, "我有哪些提醒", "有这几条：", JIA, YI)
+
+    def model(prompt: str) -> dict:
+        bare, named = points(**change)(prompt)["changes"], points(JIA, YI, **change)(prompt)["changes"]
+        return {"changes": {"没指名": bare * n, "指了名": named * n, "指了名又没指名": named + bare * n}[how]}
+    note = say(lh, c, y, said, change=model)
+    now = {x: head(env, i) for x, i in made.items()}
+    assert {x: (p["status"], p["due_ms"] - was[x]) for x, p in now.items()} == dict.fromkeys(made, ("active", 3_600_000) if change is LATER else ("cancelled", 0))
+    assert note.count("改了：") == 2 and "刚响过" not in note
+
+
+@pytest.mark.parametrize("answer, reply, more, does", [
+    ("对", "YES", (), "全部"), ("是的", "YES", (0, 1), "全部"), ("对的，取消吧", "YES", (), "全部"), ("取消吧", "YES", (0, 1), "全部"), ("都取消", "YES", (0, 1), "全部"), ("都取消", "OTHER", (0, 1), "全部"),
+    ("那两条都取消", "YES", (), "全部"), ("第二条", "YES", (1,), "第二条"), ("第二条", "YES", (0, 1), "第二条"), ("第二条", "YES", (), "第二条"), ("还雨伞那条", "YES", (0,), "第一条"),
+    ("不是", "NO", (), ""), ("算了", "NO", (), ""), ("不是", "YES", (0, 1), "再问"), ("留一条吧", "YES", (), "再问"), ("留一条吧", "YES", (0, 1), "再问"), ("对，可是先别动", "YES", (), "再问"), ("那条", "YES", (), "再问"),
+    ("今天星期几", "OTHER", (), "")])
+def test_several_he_spoke_of_are_asked_about_together(lh, env, answer, reply, more, does):
+    """「都取消」，先后两句话建的两条，别的对话里还有三条：程序知道他说的是哪几条，不知道的只是对不对，问的是「是这 2 条吗」。他说对就是这两条，说第几条就是那一条，说不是就都不动；
+    别的对话里的三条，说什么都不动。照他的话定，模型多指了、没指都一样。"""
+    c, y = lh.client(), uid()
+    others = [put(lh, env, name, 24 * i, None, uid())[0] for i, name in enumerate((JIA, YI, BING), 1)]
+    mine = []
+    for name, at in (("还雨伞", "后天下午3点"), ("寄快递", "后天下午4点")):
+        say(lh, c, y, f"{at}提醒我{name}", items((name, at)))
+        mine.append(next(r["reminder_id"] for r in reminders(env) if r["text"] == name))
+    was = {i: head(env, i) for i in (*others, *mine)}
+    note = say(lh, c, y, "都取消", change=points("还雨伞", "寄快递", **CUT))
+    assert which(env, note) == ["还雨伞", "寄快递"] and "你要取消的是这 2 条吗？都还没动。\n1. 还雨伞" in note and {i: head(env, i) for i in was} == was
+    u = env.scalar("SELECT payload->'unclear' FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1")
+    assert [(x["needs"], x["ids"]) for x in u] == [(correct.THESE, mine)]          # 两处问的是同一句：记一处
+
+    def model(prompt: str) -> dict:
+        return {"reply": getattr(correct, reply), **(points(*(["还雨伞", "寄快递"][n] for n in more), **CUT)(prompt) if more else {"changes": []})}
+    note = say(lh, c, y, answer, change=model)
+    gone = {"全部": mine, "第二条": mine[1:], "第一条": mine[:1]}.get(does, [])
+    assert {i for i in was if head(env, i)["status"] == "cancelled"} == {*gone} and all(head(env, i) == was[i] for i in was if i not in gone)
+    assert which(env, note) == (["还雨伞", "寄快递"] if does == "再问" else []) and note.count("改了：") == len(gone)
+    if does == "再问":                                                            # 还是同一问，他说对就是这两条
+        say(lh, c, y, "对", change={"reply": correct.YES, "changes": []})
+        assert {i for i in was if head(env, i)["status"] == "cancelled"} == {*mine}
+
+
+def test_a_set_that_was_asked_about_and_passed_is_shown_again(lh, env):
+    """问过是不是这几条，他说了别的事：再说「对」，先照样问一遍，说对才动。说了几条、列出来的不是那么多的：不是问是不是这几条，还是问哪一条，光一声「对」不动。"""
+    c, y = lh.client(), uid()
+    ids = [*two(lh, env, c, y)]
+    assert "是这 2 条吗" in say(lh, c, y, "都取消", change=points("看牙", "开会", **CUT))
+    heard(lh, c, y, "今天星期几", "星期六。")
+    note = say(lh, c, y, "对", change={"reply": correct.YES, "changes": []})
+    assert which(env, note) == ["看牙", "开会"] and "是这 2 条吗" in note and [head(env, i)["status"] for i in ids] == ["active"] * 2
+    say(lh, c, y, "对", change={"reply": correct.YES, "changes": []})
+    assert [head(env, i)["status"] for i in ids] == ["cancelled"] * 2
+    three = [put(lh, env, name, 24 * i, None, uid())[0] for i, name in enumerate((JIA, YI, BING), 1)]
+    y = uid()
+    assert "你要取消的是哪一条" in say(lh, c, y, "那两条都取消", change=points(JIA, YI, **CUT))
+    note = say(lh, c, y, "对", change=lambda p: {"reply": correct.YES, **points(JIA, YI, BING, **CUT)(p)})
+    assert "你要取消的是哪一条" in note and [head(env, i)["status"] for i in three] == ["active"] * 3
+
+
+NOTHING = "没有改动、取消任何一条提醒"
+
+
+def test_the_answer_is_told_when_nothing_was_changed(lh, env):
+    """他要改、上一轮还问着他，这一轮一条都没动也没问他：备注里照实说，回答的模型不能说已经取消了。没在改的、只定以后怎么办的、另要一条的：没有这一句。"""
+    c, y = lh.client(), uid()
+    ids = [*two(lh, env, c, y)]
+    say(lh, c, y, "那条取消吧，明天天气怎么样？", change=points("看牙", "开会", **CUT))
+    note = say(lh, c, y, "对，明天天气怎么样？", change={"reply": correct.OTHER, "changes": []})
+    assert NOTHING in note and [head(env, i)["status"] for i in ids] == ["active"] * 2
+    note = say(lh, c, uid(), "取消那个会员", change={"changes": []})                    # 定查什么说他在改，没认出来改哪一条
+    assert NOTHING in note
+    for text, change in (("明天天气怎么样？", None), ("开会一般要带什么？", None), ("后天的两条我都看到了", None)):
+        note = say(lh, c, uid(), text, change=change)
+        assert NOTHING not in note, text
+    note = say(lh, c, uid(), "看牙那条取消", change=points("看牙", **CUT))
+    assert "改了：" in note and NOTHING not in note
+    note = say(lh, c, uid(), "以后没说几点的提醒都放在上午九点", change={"changes": []})
+    assert NOTHING not in note
+
+
+@pytest.mark.parametrize("said, change", [("那条取消吧", CUT), ("都取消", CUT), ("那条推迟一个小时", LATER)])
+@pytest.mark.parametrize("aim", [(), ("取大提琴",)], ids=["没指名", "指着它"])
+def test_a_follow_up_he_never_saw_is_not_what_he_means(lh, env, said, change, aim):
+    """后台从上一句里听出来的跟进，没告诉过他：不算刚说到的，只有这一条也先问他。列给他看过、来问过他以后，说的就是它。"""
+    c, y = lh.client(), uid()
+    ask = lambda: say(lh, c, y, said, change=points(*aim, **change))          # noqa: E731
+    say(lh, c, y, "下周事情多")
+    rid = inferred(env, "取大提琴", datetime.now().astimezone() + timedelta(days=3), y)
+    was = head(env, rid)
+    note = ask()
+    assert head(env, rid) == was and which(env, note) == ["取大提琴"] and "你要" in note and "是这一条吗" in note
+    clear(lh, env)
+    y = uid()
+    say(lh, c, y, "下周事情多")
+    mine = inferred(env, "取大提琴", datetime.now().astimezone() + timedelta(days=3), y)
+    heard(lh, c, y, "我后天以后有什么事", "有一条。", "取大提琴")
+    note = ask()
+    p = head(env, mine)
+    if said == "都取消":                                                         # 看见的只有一条，说的是「都」：还是先问
+        assert which(env, note) == ["取大提琴"] and p["status"] == "active"
+    else:
+        assert which(env, note) == [] and (p["status"] == "cancelled" if change is CUT else p["due_ms"] > ledger.now_ms() + 3 * DAY)
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["第一句以前", "第一句以后"])
+def test_what_a_memo_message_showed_him_is_what_he_means(lh, env, later):
+    """「秘书」对话里说备忘记下了什么的那条消息，列着的提醒就是给他看过的：在他说第一句以前、以后都算。接着他建了一条，「那两条」就是这两条，各推一次；别的对话里的不动。"""
+    c = lh.client()
+    far = put(lh, env, BING, 24, None, uid())[0]
+
+    def memo() -> None:
+        lh.local.answers[MEMO] = {"reminders": [{**x, "type": 2} for x in items(("去看牙", "后天下午三点"))["reminders"]]}
+        ext_id, _ = upload(lh, c, ["后天下午三点去看牙"], datetime.now(when.zone("Europe/London")) - timedelta(minutes=5))
+        transcribe_all(lh)
+        screened(lh, ext_id)
+    if not later:
+        memo()
+    say(lh, c, INBOX, "后天下午4点提醒我开会", items(("开会", "后天下午4点")))
+    if later:
+        memo()
+    was = {r["text"]: head(env, r["reminder_id"]) for r in reminders(env)}
+    (m,) = proactive(env, "memo")
+    assert m["displayed"] == [was["去看牙"]["reminder_id"]] and was["去看牙"]["origin"] == "heard"
+    note = say(lh, c, INBOX, "那两条都推迟一个小时", change=points("去看牙", "开会", **LATER))
+    now = {x: head(env, p["reminder_id"]) for x, p in was.items()}
+    assert {x: now[x]["due_ms"] - p["due_ms"] for x, p in was.items()} == {"去看牙": 3_600_000, "开会": 3_600_000, BING: 0} and note.count("改了：") == 2 and which(env, note) == []
+    assert head(env, far) == was[BING]
+
+
+@pytest.mark.parametrize("said", ["都取消", "剩下的都取消", "那条取消吧"])
+def test_a_follow_up_he_never_saw_beside_one_he_asked_for(lh, env, said):
+    """同一句话里他要了一条提醒，后台又听出来一条跟进：没列给他看过的那一条，不跟着一起动。"""
+    c, y = lh.client(), uid()
+    mine = put(lh, env, "买鸡蛋", 24, None, y)[0]
+    turn = env.scalar("SELECT max((payload->>'turn')::int) FROM records WHERE kind = 'chat.message' AND payload->>'conversation_id' = %s", (y,))
+    other = inferred(env, "取大提琴", datetime.now().astimezone() + timedelta(days=3), y, turn)
+    note = say(lh, c, y, said, change=points("买鸡蛋", "取大提琴", **CUT))
+    assert head(env, other)["status"] == "active" and (which(env, note) or head(env, mine)["status"] == "cancelled")
+
+
+def test_the_one_that_was_listed_is_what_he_means(lh, env):
+    """程序列给他看的只有一条：说的就是它，这个对话里建的、别的对话里建的一样。回答里只是写到它的不算，写着它的时刻也不算，云端答的也一样：问他。"""
+    c, x, y = lh.client(), uid(), uid()
+    tooth, meet = two(lh, env, c, y)
+    heard(lh, c, y, "看牙要注意什么", "看牙以前别吃太饱。")
+    note = say(lh, c, y, "取消吧", change=points("看牙", **CUT))
+    assert (head(env, tooth)["status"], head(env, meet)["status"]) == ("active", "active") and {*which(env, note)} == {"看牙", "开会"}
+    heard(lh, c, y, "我后天三点有什么事", "有一条。", "看牙")
+    say(lh, c, y, "取消吧", change=points("看牙", **CUT))
+    assert (head(env, tooth)["status"], head(env, meet)["status"]) == ("cancelled", "active")
+    rid, due = put(lh, env, "体检", 24, None, x)
+    env.project()
+    lh.local.keywords, lh.local.correct = ["体检"], False                       # 云端答的：给它看过的资料里有这一条，回答里也写着
+    lh.cloud.answers.append([f"体检定在{when.day_time(due, datetime.now())}。"])
+    assert follow(c.send(y, uid(), "体检是什么时候"))["end"]["type"] == "done"
+    lh.local.keywords = []
+    note = say(lh, c, y, "取消吧", change=points("体检", **CUT))
+    assert head(env, rid)["status"] == head(env, meet)["status"] == "active" and which(env, note) == ["体检", "开会"]
+    say(lh, c, y, "第一条", change={"reply": correct.YES, **points("体检", **CUT)(lh.local.asked(CORRECT)[-1])})
+    assert head(env, rid)["status"] == "cancelled" and head(env, meet)["status"] == "active"
+
+
+def test_the_program_writes_the_list_and_keeps_which_ones(lh, env):
+    """他问有哪些提醒：模型只给清单里的编号，那几行由程序照记录写，写了哪几条、什么次序记在那一轮里；没有的编号丢掉，重复的写一次。他说「第二条取消」，就是第二行那条。"""
+    c, y = lh.client(), uid()
+    made = {name: put(lh, env, name, 24 * i, each, uid())[0] for i, (name, each) in enumerate(((JIA, None), (YI, None), (BING, "每天"), (DING, None)), 1)}
+    rung(lh, env, made[DING])
+    answers = lh.local.answers
+    heard(lh, c, y, "你好", "你好。")
+    lines = heard(lh, c, y, "我有哪些提醒", "有这几条。", BING, YI, DING).split("\n")
+    p = {k: head(env, i) for k, i in made.items()}
+    at = {k: when.day_time(local(x["due_ms"]), datetime.now()) for k, x in p.items()}
+    assert lines == [f"1. {BING}：每天，下一次 {at[BING]}".replace("每天", p[BING]["repeat"]["text"]), f"2. {YI}：{at[YI]}", f"3. {DING}：{when.day_time(local(p[DING]['fired_ms']), datetime.now())} 提醒过"]
+    shown = lambda: env.scalar("SELECT payload->'displayed' FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")          # noqa: E731
+    assert shown() == [made[x] for x in (BING, YI, DING)]
+    say(lh, c, y, "第二条取消", change=points(JIA, **CUT))                          # 模型不知道第二条是哪条，指了别的
+    assert [k for k, i in made.items() if head(env, i)["status"] == "cancelled"] == [YI]
+    heard(lh, c, y, "我有哪些提醒", "有这几条。", BING, JIA, DING)
+    note = say(lh, c, y, "第五条取消", change=points(JIA, **CUT))                    # 没有第五条
+    assert head(env, made[JIA])["status"] == "active" and "改了：" not in note
+    heard(lh, c, y, "我有哪些提醒", "有这几条。", BING, JIA, DING)
+    was = head(env, made[JIA])["due_ms"]
+    say(lh, c, y, "第二条推迟一个小时", change=points(BING, **LATER))
+    assert head(env, made[JIA])["due_ms"] == was + 3_600_000 and head(env, made[BING])["due_ms"] == p[BING]["due_ms"]
+    lh.local.remind = lh.local.correct = False
+    answers[LOCAL_ANSWER] = {"points": [], "open": [], "list": [0, 99, 2, 2, -1], "answer": "一条。"}
+    cloud, lh.app.cloud = lh.app.cloud, None
+    text = follow(c.send(y, uid(), "还有呢"))["end"]["message"]["text"]
+    lh.app.cloud = cloud
+    assert len(shown()) == 1 and text.count("\n") == 2 and text.startswith("一条。\n\n1. ")
+
+
+def test_two_with_the_same_name_and_time_are_two(lh, env):
+    """同名、同一个时刻的两条：程序列的是哪一条，记着编号，「那条取消吧」就是那一条；模型指的是另一条，问他，都不动。两条都没列过，也问。"""
+    c, y = lh.client(), uid()
+    a, _ = put(lh, env, JIA, 24, None, y)
+    b, _ = put(lh, env, JIA, 24, None, uid())
+    later, _ = put(lh, env, JIA, 48, None, uid())
+    heard(lh, c, y, "你好", "你好。")
+    heard(lh, c, y, "你好", "你好。")
+    note = say(lh, c, y, "那条取消吧", change=changes({"target": "r1", **CUT}))
+    assert {head(env, x)["status"] for x in (a, b, later)} == {"active"} and which(env, note) == [JIA] * 3
+    at = when.day_time(local(head(env, later)["due_ms"]), datetime.now())
+    heard(lh, c, y, "后面那条呢", "有一条。", at)
+    note = say(lh, c, y, "那条取消吧", change=changes({"target": "r1", **CUT}))                     # 列的是后天那条，模型指了别的
+    assert {head(env, x)["status"] for x in (a, b, later)} == {"active"} and which(env, note) == [JIA]
+    say(lh, c, y, "对", change={"reply": correct.YES, "changes": []})
+    assert [head(env, x)["status"] for x in (a, b, later)] == ["active", "active", "cancelled"]
+
+
+def test_the_rest_are_those_that_were_listed_and_he_left_alone(lh, env):
+    """列了三条，他取消了一条，接着「剩下的都删了」：就是另外两条，在哪个对话里建的都一样。模型多指了没列出来的、少指了一条，都不动，问他；没列过、列过还一条都没动的，也问。"""
     c, x, y = lh.client(), uid(), uid()
     for i, name in enumerate(["看牙", "交表", "取快递", "买鸡蛋"], 2):
         say(lh, c, x, f"后天下午{i}点提醒我{name}", items((name, f"后天下午{i}点")))
@@ -481,19 +948,230 @@ def test_the_rest_are_those_the_answer_listed_and_he_left_alone(lh, env):
 
     def live() -> set[str]:
         return {k for k, v in ids.items() if head(env, v)["status"] == "active"}
-    cut = [{"target": f"r{i}", "action": "cancel"} for i in range(1, 5)]
-    say(lh, c, y, "剩下的都删了", change=changes(*cut))
+    say(lh, c, y, "剩下的都删了", change=points(*ids, **CUT))
     assert len(live()) == 4
-    lh.local.correct = False
-    lh.cloud.answers.append(["这几天有三条：看牙、交表、", "取快递。"])
-    follow(c.send(y, uid(), "我这几天有什么提醒"))
-    say(lh, c, y, "看牙取消", change=changes(cut[0]))
-    assert live() == {"交表", "取快递", "买鸡蛋"}
-    for wrong in (cut[:3], cut[:1]):
-        note = say(lh, c, y, "剩下的都删了", change=changes(*wrong))
-        assert len(live()) == 3 and "没说清是哪一条" in note and "交表" in note and "取快递" in note and "买鸡蛋" not in note
-    say(lh, c, y, "剩下的都删了", change=changes(*cut[:2]))
+    heard(lh, c, w := uid(), "我这几天有什么提醒", "有三条。", "看牙", "交表", "取快递")
+    note = say(lh, c, w, "剩下的都删了", change=points("看牙", "交表", "取快递", **CUT))                 # 列过，一条都还没动：没有什么是剩下的
+    assert len(live()) == 4 and which(env, note) == ["看牙", "交表", "取快递"]
+    for wrong in (["交表"], ["交表", "取快递", "买鸡蛋"], ["买鸡蛋"]):
+        z = uid()
+        heard(lh, c, z, "我这几天有什么提醒", "有三条。", "看牙", "交表", "取快递")
+        if "看牙" in live():
+            say(lh, c, z, "看牙取消", change=points("看牙", **CUT))
+        note = say(lh, c, z, "剩下的都删了", change=points(*wrong, **CUT))
+        assert len(live()) == 3 and {*which(env, note)} >= {"交表", "取快递"}
+    heard(lh, c, y, "我这几天有什么提醒", "看牙取消过了，还有三条。", "看牙", "交表", "取快递")
+    say(lh, c, y, "剩下的都删了", change=points("交表", "取快递", **CUT))
     assert live() == {"买鸡蛋"}
+
+
+def test_the_rest_made_here_beside_one_that_was_only_mentioned(lh, env):
+    """这个对话里建了三条，取消了一条，接着「剩下的都删了」：一句话里一起建的，就是另外两条，照删，那一轮的回答顺口说没说到别的都一样，顺口说到的那条不动；
+    一句一句建的，没有哪一轮说到过两条：问，记录里说到过的列出来，顺口说到的那条不在里面，他答了才删。"""
+    c, x = lh.client(), uid()
+    three = [("看牙", "后天下午2点"), ("交表", "后天下午3点"), ("取快递", "后天下午4点")]
+    put(lh, env, "给绿萝浇水", 24, None, x)
+    for conv, water, once in ((uid(), False, True), (uid(), True, True), (uid(), False, False), (uid(), True, False)):
+        for some in [three] if once else [[x] for x in three]:
+            say(lh, c, conv, "，".join(f"{at}提醒我{name}" for name, at in some), items(*some))
+        lh.local.remind, lh.local.correct, lh.local.answers[CORRECT] = False, True, changes({"target": "r3", "action": "cancel"})
+        lh.cloud.answers.append(["取消了。" + WATER * water])
+        assert follow(c.send(conv, uid(), "看牙取消"))["end"]["type"] == "done"
+        cut = changes({"action": "cancel"}, {"target": "r2", "action": "cancel"})
+        note = say(lh, c, conv, "剩下的都删了", change=cut)
+        left = sorted(r["text"] for r in reminders(env) if r["status"] == "active")
+        if not once:
+            assert left == sorted(["交表", "取快递", "给绿萝浇水"]) and {*which(env, note)} == {"交表", "取快递"}
+            say(lh, c, conv, "对，都删了", change=cut)
+            left = sorted(r["text"] for r in reminders(env) if r["status"] == "active")
+        assert left == ["给绿萝浇水"]
+
+
+FILM = items(("买电影票", "明天下午三点"))
+HALF = {"when": "下午五点半"}
+ASKING = "那一轮听出来他要改，没动，问了他"             # 提示词里写着上一轮问了他什么的那一段
+
+
+def due(p: dict, h: int, m: int) -> int:
+    """它原来那天的几点几分。"""
+    return ledger.ms(datetime.combine(local(p["due_ms"]).date(), dtime(h, m), when.zone("Europe/London")))
+
+
+@pytest.mark.parametrize("first, change, answer, reply, names, more, does", [
+    ("那条取消吧", CUT, "交表那条", "YES", [YI], {}, [YI]), ("那条取消吧", CUT, "交表", "YES", [YI], {}, [YI]), ("那条取消吧", CUT, "第二条", "YES", [YI], {}, [YI]),
+    ("那条取消吧", CUT, "交表和取快递", "YES", [YI, BING], {}, [YI, BING]), ("那条取消吧", CUT, "第一条和第三条", "YES", [JIA, BING], {}, [JIA, BING]), ("那条取消吧", CUT, "都取消", "YES", [JIA, YI, BING, DING], {}, [JIA, YI, BING, DING]),
+    ("那条取消吧", CUT, "不是绿萝，是交表那条", "YES", [YI], {}, [YI]), ("那条取消吧", CUT, "对", "YES", [JIA], {}, "问"), ("那条取消吧", CUT, "对", "YES", [], {}, "问"),
+    ("那条取消吧", CUT, "第二条", "YES", [JIA], {}, "第二条"), ("那条取消吧", CUT, "第二条", "YES", [], {}, "第二条"), ("那条取消吧", CUT, "交表那条", "YES", [BING], {}, "问"), ("那条取消吧", CUT, "那条", "YES", [YI], {}, "问"), ("那条取消吧", CUT, "刚才那条取消", "YES", [YI], {}, "问"), ("那条取消吧", CUT, "最早的那条", "YES", [JIA], {}, "问"),
+    ("那条取消吧", CUT, "交表是不是该取消", "YES", [YI], {}, "没动"), ("那条取消吧", CUT, "交表那条先别取消", "YES", [YI], {}, "没动"), ("那条取消吧", CUT, "要是下雨就交表那条", "YES", [YI], {}, "没动"),
+    ("那条取消吧", CUT, "都不是", "NO", [], {}, []), ("那条取消吧", CUT, "算了，不取消了", "NO", [], {}, []), ("那条取消吧", CUT, "明天下午三点提醒我买电影票", "OTHER", [], {}, "建"),
+    ("那条取消吧", CUT, "绿萝叶子发黄是怎么回事", "OTHER", [], {}, []), ("那条取消吧", CUT, "绿萝叶子发黄是怎么回事", "OTHER", [JIA], {}, "没动"),
+    ("那条改到下午五点半", HALF, "交表那条", "YES", [YI], {}, [YI]), ("那条改到下午五点半", HALF, "交表，改到下午六点吧", "YES", [YI], {"when": "下午六点"}, [YI]),
+    ("那条改到下午五点半", HALF, "交表那条", "YES", [YI], {"when": "下午六点"}, "没动"),
+    ("交表那条提醒改个时间", {}, "推迟一个小时", "YES", [YI], {"when": "推迟一个小时"}, [YI]), ("交表那条提醒改个时间", {}, "下午六点", "YES", [], {"when": "下午六点"}, [YI]),
+    ("交表那条提醒改个时间", {}, "今天超市开到几点", "OTHER", [], {}, []), ("交表那条提醒改个时间", {}, "算了", "NO", [], {}, [])])
+def test_a_short_answer_settles_the_question_he_was_asked(lh, env, first, change, answer, reply, names, more, does):
+    """程序问了他是哪一条、改到什么时候，他答一句短的：和上一轮说过的合起来就够，不用整件事再说一遍。凭得上的照办；说不准的再问一次；
+    说不改了、说的是别的事、口气不是干脆的：一条都不动。第几条照他看见的次序数，模型数错了、没数也一样；别的指错了、改的时候写了他没说的：不动。每一格都看全部几条提醒最后的样子。"""
+    c, y = lh.client(), uid()
+    made = {name: put(lh, env, name, 24 * i, None, uid() if i % 2 else y)[0] for i, name in enumerate((JIA, YI, BING, DING), 1)}
+    heard(lh, c, y, "你好", "你好。")
+    heard(lh, c, y, "你好", "你好。")
+    note = say(lh, c, y, first, change=points(YI, **{"action": "retime", **change}) if "交表" in first else points(JIA, **change))
+    assert "还没动" in note or "没动" in note
+    order = which(env, note)                                                     # 照程序问他的次序，不照这里写的次序
+    assert "交表" in first or {*order} == {*made}
+    if does == "第二条":                                                          # 模型指错了、没指
+        names, does = [x for x in order if names and x != order[1]][:1], [order[1]]
+    elif answer in ("第二条", "第一条和第三条"):
+        names = does = [order[int(x) - 1] for x in answer.translate(str.maketrans("一二三", "123")) if x.isdigit()]
+    was = {k: head(env, i) for k, i in made.items()}
+    act = {"action": change.get("action", "retime"), **more}
+
+    def model(prompt: str) -> dict:
+        assert ASKING in prompt and first in prompt                      # 问了他什么、他上一轮说的，都给它看
+        return {"reply": getattr(correct, reply), **(points(*names, **act)(prompt) if names else changes({"target": None, **act}) if reply == "YES" else {"changes": []})}
+    note = say(lh, c, y, answer, FILM if does == "建" else None, change=model)
+    now, film = {k: head(env, i) for k, i in made.items()}, [r for r in reminders(env) if r["text"] == "买电影票"]
+    moved = [k for k in made if (now[k]["status"], now[k]["due_ms"]) != (was[k]["status"], was[k]["due_ms"])]
+    assert sorted(moved) == sorted(does if isinstance(does, list) else []) and bool(film) is (does == "建") and ("改了：" in note) is bool(moved)
+    for k in moved:
+        want = ("cancelled", was[k]["due_ms"]) if act["action"] == "cancel" else ("active", {"推迟一个小时": was[k]["due_ms"] + 3_600_000}.get(more.get("when")) or due(was[k], *((18, 0) if more else (17, 30))))
+        assert (now[k]["status"], now[k]["due_ms"]) == want
+    assert bool(which(env, note)) is (does == "问")
+    if does == "问":                                                              # 再问的那一次，也是等他答的：他说清了就办
+        say(lh, c, y, "取快递那条", change=lambda p: {"reply": correct.YES, **points(BING, **act)(p)})
+        assert [k for k, i in made.items() if head(env, i)["status"] == "cancelled"] == [BING]
+
+
+@pytest.mark.parametrize("change", [CUT, LATER], ids=["取消", "改时间"])
+@pytest.mark.parametrize("said, aim", [("早的那条", 0), ("早的那条", 1), ("在医院的那个", 1)])
+def test_a_choice_only_the_model_can_tell_is_shown_first(lh, env, said, aim, change):
+    """问他是哪一条，他说的是名字、第几条、日子钟点以外的：程序核不了模型指得对不对，不动，先把那几行写给他看，模型指的在里面。只写了一条的，他说对就动它；写了两条的，说第几条。"""
+    c, y = lh.client(), uid()
+    ids = [put(lh, env, "看牙", h, None, uid())[0] for h in (72, 240)]
+    was = [head(env, i) for i in ids]
+    assert which(env, say(lh, c, y, "看牙那条提醒取消" if change is CUT else "看牙那条提醒推迟一个小时", change=changes({"target": None, **change}))) == ["看牙", "看牙"]
+    key = lambda p: next(k for k, line in re.findall("^(r[0-9]+)：(提醒.+)$", p, re.M) if local(was[aim]["due_ms"]).strftime("%-d 日") in line)          # noqa: E731
+    note = say(lh, c, y, said, change=lambda p: {"reply": correct.YES, **changes({"target": key(p), **CUT})} if change is CUT else {"reply": correct.YES, **changes({"target": key(p), **LATER})})
+    lines = which(env, note) and env.scalar("SELECT payload->'unclear'->0->'ids' FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1")
+    assert [head(env, i) for i in ids] == was and ids[aim] in lines and {*lines} <= {*ids}
+    say(lh, c, y, "对" if len(lines) == 1 else f"第{'一二'[lines.index(ids[aim])]}条", change={"reply": correct.YES, "changes": []})
+    now = [head(env, i) for i in ids]
+    assert now[1 - aim] == was[1 - aim] and (now[aim]["status"] == "cancelled" if change is CUT else now[aim]["due_ms"] == was[aim]["due_ms"] + 3_600_000)
+
+
+def test_an_answer_is_worked_out_like_any_other_change(lh, env):
+    """答的是哪一条，改法和平常一样算：「前一天」是那一条原来那天的前一天；一句话说的一个提醒，拆成了几条的，说的是它就是那几条。"""
+    c, y = lh.client(), uid()
+    (one, a), (two, b) = (put(lh, env, "看牙", h, None, uid()) for h in (72, 120))
+    assert which(env, say(lh, c, y, "看牙那条改成前一天", change=changes({"target": None, "when": "前一天"}))) == ["看牙", "看牙"]
+    say(lh, c, y, "第二条", change={"reply": correct.YES, "changes": []})
+    assert head(env, one)["due_ms"] == ledger.ms(a) and head(env, two)["due_ms"] == ledger.ms(b - timedelta(days=1))
+    for split in (False, True):
+        y, z = uid(), uid()
+        play = [put(lh, env, "练琴", 24, each, z)[0] for each in ("每周三", "每周六")]
+        if split:                                                                 # 他说的是「每周三和周六提醒我练琴」
+            with env.pool.connection() as conn:
+                ps = [ledger.head(conn, "chat.reminder", i)["payload"] for i in play]
+                ledger.append(conn, env.ctx.blobs, server.SERVER, [ledger.record("chat.reminder", p["reminder_id"], {**p, "how": {**p["how"], "said": ["每周三和周六", "x", None]}}, ledger.now_ms()) for p in ps], 1 << 20)
+            lh.app.catch_up()
+        assert sorted(which(env, say(lh, c, y, "那条取消吧", change=changes({"target": None, "action": "cancel"})))) == ["看牙", "看牙", "练琴", "练琴"]
+        note = say(lh, c, y, "练琴那条", change=lambda p: {"reply": correct.YES, **changes({"target": points("练琴", **CUT)(p)["changes"][0]["target"], "action": "cancel"})})
+        assert [head(env, i)["status"] for i in play] == ["cancelled" if split else "active"] * 2 and which(env, note) == ([] if split else ["练琴", "练琴"])
+        assert head(env, one)["status"] == head(env, two)["status"] == "active"
+        if not split:
+            say(lh, c, y, "都取消", change={"reply": correct.YES, "changes": []})
+            assert {head(env, i)["status"] for i in play} == {"cancelled"}
+
+
+def test_a_question_passed_by_another_subject_no_longer_acts_by_itself(lh, env):
+    """问过以后他说了别的：那一问还开着，不用整件事再说一遍，可是不再自己起作用：他说「交表那条」，先问一句是不是这一条，他说对才动。中间那句话不多问模型。
+    他不改了、又问了新的、问的那几条都不在等了：就没有了。这一句自己就说全了的，不用问。"""
+    c = lh.client()
+
+    def start() -> tuple[str, dict]:
+        clear(lh, env)
+        y = uid()
+        made = {name: put(lh, env, name, 24 * i, None, uid())[0] for i, name in enumerate((JIA, YI, BING), 1)}
+        assert which(env, say(lh, c, y, "那条取消吧", change=points(JIA, **CUT))) == [JIA, YI, BING]
+        seen = len(lh.local.asked(CORRECT))
+        heard(lh, c, y, "今天星期几", "星期六。")                                    # 刚问过：看一眼是不是在答
+        assert len(lh.local.asked(CORRECT)) == seen + 1
+        heard(lh, c, y, "天气怎么样", "晴。")                                        # 隔了一句：不看
+        assert len(lh.local.asked(CORRECT)) == seen + 1
+        return y, made
+    states = lambda made: [k for k, i in made.items() if head(env, i)["status"] == "cancelled"]          # noqa: E731
+    yes = lambda *names: lambda p: {"reply": correct.YES, **points(*names, **CUT)(p)}          # noqa: E731
+    for said, names in (("交表那条", [YI]), ("第二条", [YI]), ("第二条", [BING])):
+        y, made = start()
+        note = say(lh, c, y, said, change=yes(*names))
+        assert states(made) == [] and which(env, note) == [YI] and "你要取消的是这一条吗" in note
+        assert ASKING in lh.local.asked(CORRECT)[-1] and "那条取消吧" in lh.local.asked(CORRECT)[-1]
+        say(lh, c, y, "对", change={"reply": correct.YES, "changes": []})
+        assert states(made) == [YI]
+    y, made = start()                                                             # 说全了：直接办
+    note = say(lh, c, y, "交表那条取消", change=yes(YI))
+    assert states(made) == [YI] and which(env, note) == []
+    y, made = start()                                                             # 不改了：放下，再说「交表那条」不是在答
+    say(lh, c, y, "刚才说的取消算了", change={"reply": correct.NO, "changes": []})
+    say(lh, c, y, "交表那条", change=points(YI, **CUT))
+    assert states(made) == [] and ASKING not in lh.local.asked(CORRECT)[-1]
+    y, made = start()                                                             # 问的几条都不在等了
+    clear(lh, env)
+    put(lh, env, DING, 24, None, uid())
+    say(lh, c, y, "交表那条", change={"changes": []})
+    assert ASKING not in lh.local.asked(CORRECT)[-1]
+
+
+def test_a_question_he_never_saw_is_not_open(lh, env, cloud_down):  # noqa: F811
+    """问他的那一轮没答完，他没看见：不算问过，「第一条」不动任何一条。"""
+    c, y = lh.client(), uid()
+    made = [put(lh, env, name, 24 * i, None, uid())[0] for i, name in enumerate((JIA, YI, BING), 1)]
+    cloud_down(True)
+    lh.local.correct, lh.local.answers[CORRECT] = True, points(JIA, **CUT)
+    assert follow(c.send(y, uid(), "那条取消吧，还有周末天气怎么样？"))["end"]["type"] != "done"
+    cloud_down(False)
+    say(lh, c, y, "第一条", change=points(JIA, **CUT))
+    assert ASKING not in lh.local.asked(CORRECT)[-1] and {head(env, i)["status"] for i in made} == {"active"}
+
+
+def test_an_answer_sent_twice_counts_once(lh, env, cloud_down):  # noqa: F811
+    """答了一句，那一轮没答完，他又发了一遍：推迟一个小时只推一次。"""
+    c, y = lh.client(), uid()
+    rid, _ = put(lh, env, YI, 48, None, uid())
+    was = head(env, rid)["due_ms"]
+    say(lh, c, y, "交表那条提醒改个时间", change=points(YI, action="retime"))
+    cloud_down(True)
+    lh.local.correct, lh.local.answers[CORRECT] = True, lambda p: {"reply": correct.YES, **points(YI, **LATER)(p)}
+    assert follow(c.send(y, uid(), "推迟一个小时"))["end"]["type"] != "done"
+    cloud_down(False)
+    assert head(env, rid)["due_ms"] == was + 3_600_000
+    say(lh, c, y, "推迟一个小时", change=lambda p: {"reply": correct.YES, **points(YI, **LATER)(p)} if ASKING in p else points(YI, **LATER)(p))
+    assert head(env, rid)["due_ms"] == was + 3_600_000
+
+
+def test_only_the_question_and_no_model_is_asked_to_say_it(lh, env):
+    """他这句话只说了要取消、没说是哪一条：问他的话全由程序写，一个字不经回答的模型，云端也不问。还说了别的：那一样照常办，问他的写在末尾。"""
+    c, y = lh.client(), uid()
+    for i, name in enumerate((JIA, YI), 1):
+        put(lh, env, name, 24 * i, None, uid())
+    calls, written = lh.cloud.calls, len(lh.local.asked(LOCAL_ANSWER))
+    note = say(lh, c, y, "那条取消吧", change=points(JIA, **CUT))
+    assert (lh.cloud.calls, len(lh.local.asked(LOCAL_ANSWER))) == (calls, written) and note.strip().startswith("你要取消的是哪一条？都还没动，说第几条就行。\n1. ") and which(env, note) == [JIA, YI]
+    note = say(lh, c, uid(), "那条取消吧，明天下午三点提醒我买电影票", FILM, points(JIA, **CUT))
+    assert lh.cloud.calls == calls + 1 and [r["status"] for r in reminders(env)] == ["active"] * 3 and which(env, note) and "买电影票" in outgoing_user(lh)
+    assert "你要取消的是哪一条" not in outgoing_user(lh)                             # 备注里只说程序自己会问，不叫它再问一遍
+
+
+def test_without_an_open_question_the_prompt_is_as_it_was(lh, env):
+    """上一轮没问他什么的，认改动的提示词一个字不多：量过的那一版还算数。"""
+    c, y = lh.client(), uid()
+    put(lh, env, YI, 48, None, uid())
+    say(lh, c, y, "交表那条取消", change=points(YI, **CUT))
+    now, shown = datetime(2026, 12, 26, 10, tzinfo=when.zone("Europe/London")), {"r1": {"kind": "chat.reminder", "show": "提醒「交表」"}}
+    p = correct.prompt(now, "交表那条取消", shown)
+    assert p == correct.PROMPT.replace("{last}", "").format(now=correct.day_time(now), text="交表那条取消", targets="r1：提醒「交表」") and "上一轮" not in lh.local.asked(CORRECT)[-1]
+    assert env.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1") == correct.PROMPT_VERSION
 
 
 def test_the_day_before_and_one_more_thing_to_bring(lh, env):
@@ -508,15 +1186,3 @@ def test_the_day_before_and_one_more_thing_to_bring(lh, env):
     assert head(env, rid)["text"] == "看牙，带单子"
     say(lh, c, conv, "看牙那条提醒不用留了", change=changes({"action": "cancel"}))
     assert head(env, rid)["status"] == "cancelled"
-
-
-def test_after_a_restart_the_turns_that_need_no_model_come_first():
-    done: list = []
-
-    def after(conv, *_):
-        done.append(conv)
-        return True
-    app = SimpleNamespace(after=after, unanswered=lambda conv, turn: done.append(conv))
-    row = {"turn": 1, "text": "x", "tz": "Europe/London", "t_ms": 0, "message_id": "m", "did": []}
-    asyncio.run(server.Entrance.leftovers(app, [{**row, "conv": "要问模型的", "status": "done"}, {**row, "conv": "没答完的", "status": "failed"}]))
-    assert done == ["没答完的", "要问模型的"]

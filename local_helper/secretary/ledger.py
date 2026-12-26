@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from psycopg import Connection
 
@@ -20,7 +20,7 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from . import (CONSENT, CONVERSATION, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE,
                TRUSTED_SQL, VOICE_MEMO)
-from . import rules
+from . import period, rules
 
 SYNC_KINDS = (CONVERSATION, MESSAGE, PROACTIVE, REMINDER)
 MEMORY_KINDS = (FACT, HABIT)        # 记住的事（memory.py）：只同步在对话里说过的（said_in 有值），App 在那一轮下面显示
@@ -125,7 +125,8 @@ def message_obj(r: dict) -> dict:
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "seq": r["seq"], "place": r["place"], "role": "assistant",
             "proactive": True, "text": p["text"], "created_ms": p.get("created_ms") or ms(r["t_event"]), "device_id": None,
             "turn": None, "reason": p.get("reason"), "reminder_id": p.get("reminder_id"), "memo": memo_obj(p),
-            "learn_id": p.get("learn_id"), "fixed_ms": p.get("fixed_ms")}      # 改过的（outages.py）带着头一次说的时刻
+            "learn_id": p.get("learn_id"), "fixed_ms": p.get("fixed_ms"),      # 改过的（outages.py）带着头一次说的时刻
+            "quiet": p.get("quiet", False)}
 
 
 def memo_obj(p: dict) -> dict | None:
@@ -164,25 +165,46 @@ def reminder_obj(r: dict) -> dict:
     return {"id": r["ext_id"], "conversation_id": p["conversation_id"], "text": p["text"], "due_ms": p["due_ms"],
             "tz": p["tz"], "status": p["status"], "created_ms": p["created_ms"], "fired_ms": p["fired_ms"],
             "origin": p["origin"], "turn": p["turn"],
-            "repeat": p.get("repeat"), "done_ms": p.get("done_ms"),    # 重复的提醒（2026-12-09 加；以前的记录没有这两项）
+            "repeat": p.get("repeat"), "done_ms": p.get("done_ms"), "skipped_ms": p.get("skipped_ms"),    # 重复的提醒才有
             "memo": memo_obj(p),                                       # 从口述备忘筛出来的；别的是 null
             "when": p.get("when"), "how": p.get("how")}                # 说时间的原话、怎么换算的；命令行建的没有
 
 
 def memory_entry(r: dict) -> dict:
-    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。"""
-    return {**r["payload"], "rule": rules.known(r["payload"].get("rule"), r["payload"]["line"]), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    """记住的事的一版（总账的一行）→ 一条：payload 加上 id、kind、seq、这一版的时间（memory.py）；rule 只留现在认得的（rules.known）。写着从哪天起不是了的（period.py），到了那天
+    就算被换掉了。"""
+    p, over = r["payload"], period.spans(r["payload"]["line"])[1]
+    ended = {"status": "replaced", "ended": over.isoformat()} if over and p["status"] == "active" and over <= period.today() else {}
+    return {**p, **ended, "rule": rules.known(p.get("rule"), p["line"], p.get("terms")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+
+
+def came_from(conn: Connection, e: dict) -> list[str]:
+    """记住的这一条，和它一路挪来以前的那几条（moved_from）的编号，它自己在最前。"""
+    ids, todo = [e["id"]], e.get("moved_from", [])
+    while todo:
+        ids += [x["id"] for x in todo if x["id"] not in ids]
+        rows = conn.execute("SELECT payload->'moved_from' AS old FROM records WHERE seq = ANY(%s)", ([x["seq"] for x in todo],)).fetchall()
+        todo = [x for r in rows for x in r["old"] or [] if x["id"] not in ids]
+    return ids
 
 
 def memory_obj(e: dict) -> dict:
     """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
     名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。rule：这一句管到了程序的哪一样；说到“发不发出去”的，
-    写清楚那只认他点的。"""
+    写清楚那只认他点的。was：以前是这样、后来变了的，从什么时候到什么时候（period.was）；别的是 null。"""
     said = e["said_in"] or {}
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None}
+            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None,
+            "was": was(e)}
+
+
+def was(e: dict) -> str | None:
+    """记住的一条以前是这样、后来变了的（换掉了、记着哪天变的；后来从以前的里去掉了的也是）：从什么时候到什么时候。他说记错了的、撤销了的不算：那不是以前的样子。"""
+    if e["status"] == "active" or not e.get("ended"):
+        return None
+    return period.was(e["line"], datetime.fromtimestamp(e["created_ms"] / 1000).astimezone().date(), date.fromisoformat(e["ended"]))
 
 
 def correction_obj(r: dict) -> dict:
@@ -193,10 +215,10 @@ def correction_obj(r: dict) -> dict:
 
 def learn_obj(r: dict) -> dict:
     """App 看到的一次“以后都这样吗”（同步里的 learn 条目、PATCH /v1/learn/{id} 的回答，接口 3.12）。about：habit（以后都这样吗）、
-    name（一个名字是不是隐私）、cloud（发不发云端，status 是 asked、once、always、never）。"""
+    name（一个名字是不是隐私）、cloud（发不发云端，status 是 asked、once、always、never）。effect：答完以后有什么不一样，一句（只有 habit 的有）。"""
     p = r["payload"]
     return {"id": r["ext_id"], "about": {"name": "name", "cloud": "cloud"}.get(p.get("point"), "habit"), "line": p["line"],
-            "status": p["status"], "habit_id": p["habit_id"],
+            "status": p["status"], "habit_id": p["habit_id"], "effect": p.get("effect"),
             "message_id": p["message_id"], "created_ms": p["created_ms"], "changed_ms": ms(r["t_event"])}
 
 
@@ -214,7 +236,7 @@ _SYNC = (f"SELECT {_COLS} FROM records r WHERE r.seq > %s AND r.source_id IN (%s
          f" (r.source_id = %s AND r.kind = ANY(%s) AND {TRUSTED_SQL})"
          " OR (r.source_id = %s AND r.kind = ANY(%s) AND r.device_id = %s AND r.payload->>'said_in' IS NOT NULL)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->'where'->>'by' = 'chat')"
-         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'status' <> 'pending')"
+         " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'status' NOT IN ('pending', 'dropped'))"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s)"
          " OR (r.source_id = %s AND r.kind = %s AND r.device_id = %s AND r.payload->>'conversation' IN"
          "     (SELECT c.ext_id FROM records c WHERE c.source_id = %s AND c.kind = %s AND c.erased_by IS NULL))"

@@ -235,7 +235,8 @@ def test_registering_failed_then_sent_again(lh, env, monkeypatch, by):
             m.setattr(ingest, "register_blob", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("编的：数据库断了")))
             with pytest.raises(Exception):  # noqa: B017 —— 两头的客户端各抛各的
                 send()
-        assert env.ctx.blobs.has(blob_key(sha)) and registered(env) == 0 and len(list(tmp.iterdir())) == 1
+        assert env.ctx.blobs.has(blob_key(sha)) and registered(env) == 0
+        assert len([f for f in tmp.iterdir() if not f.name.startswith(ingest.PENDING)]) == 1          # 秘书起来时记过一批，那一批的标记不算
     fails()
     send()
     older(env, 7)

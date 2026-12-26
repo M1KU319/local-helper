@@ -65,7 +65,7 @@ def test_skip_only_the_one_on_screen(lh, env):
     rid = make(env, "吃药", first, repeat=when.cli_repeat("daily", first, None))
     seen = ledger.ms(first)
     out = c.reminder(rid, skip="next", due_ms=seen)["reminder"]
-    assert out["due_ms"] == ledger.ms(tomorrow(8, days=2)) and out["status"] == "active" and out["done_ms"]
+    assert (out["due_ms"], out["status"], out["skipped_ms"]) == (ledger.ms(tomorrow(8, days=2)), "active", seen)
     n = versions(env, rid)
     assert c.reminder(rid, skip="next", due_ms=seen)["reminder"] == out == d.reminder(rid, skip="next", due_ms=seen)["reminder"]
     assert versions(env, rid) == n
@@ -177,6 +177,18 @@ def test_postponing_twice_and_after_done():
     assert after(press(d, at(9, 8, 2), due_ms=ledger.ms(at(10, 10))), NOW, 2) == ["12-10 10:00", "12-11 08:00"]
 
 
+def test_skipping_the_next_one_leaves_the_one_that_rang():
+    """今天那一次响了、还没标完成，跳过明天那一次：今天的还是等着标，标得上；后天照响。"""
+    p = rung(every("daily", at(9, 8)), at(9, 8))
+    q = press(p, at(9, 8, 1), skip="next", due_ms=p["due_ms"])
+    assert (retime.waiting(q), q.get("done_ms"), q["skipped_ms"], after(q, NOW, 2)) == (True, None, ledger.ms(at(10, 8)), ["12-11 08:00", "12-12 08:00"])
+    assert press(q, at(9, 8, 2), skip="next", due_ms=p["due_ms"]) == q               # 同一下又送了一遍
+    done = press(q, at(9, 8, 3), status="done")
+    assert not retime.waiting(done) and done["due_ms"] == q["due_ms"]
+    # 标过完成的再跳：完成的时刻不变
+    assert press(done, at(9, 8, 4), skip="next", due_ms=done["due_ms"])["done_ms"] == done["done_ms"]
+
+
 def test_the_last_one_can_be_postponed_and_finished():
     p = every("daily", at(9, 8))
     p["repeat"] = when.cli_repeat("daily", at(9, 8), at(9, 9))
@@ -268,6 +280,7 @@ def test_a_ring_is_pushed_until_it_gets_through(lh, env, quick):
     lh.wait(lambda: [x["status"] for x in sent(env)][-1:] == [200])
     # 别的主动消息：连不上就算了
     tries.clear()
+    lh.now = datetime.now().astimezone().replace(hour=12)                # 后台的毛病只在平常找他的时段里推送
     lh.app.failed("编的", "编的毛病", since=None, seen=set())
     lh.wait(lambda: tries)
     time.sleep(0.6)

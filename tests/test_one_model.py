@@ -69,7 +69,7 @@ QUICK, SLOW = 20.0, 90.0          # 等一件事最多几秒：一步、整套�
 # 每件活用的提示词（模块:名字）。一件活里有一个问过，就算这件活问过
 JOBS = {
     "对话": "gateway:PLAN gateway:ALSO_PROMPT gateway:PREPARE gateway:PREPARE_FACTS gateway:LOCAL",
-    "发出去以前再看": "gateway:SCAN gateway:WORDS sensitive:PROMPT sensitive:HUSH sensitive:KIND",
+    "发出去以前再看": "gateway:SCAN gateway:WORDS sensitive:PROMPT sensitive:HUSH sensitive:KIND secretary.kept:PROMPT",
     "判断名字": "secretary.names:JUDGE secretary.names:LOOK secretary.names:KNOW secretary.names:USE secretary.names:LEVEL",
     "提醒、跟进": "secretary.asked:PROMPT secretary.asked:PROMPT_H secretary.followups:INFER_H secretary.followups:SAME secretary.followups:FOLLOWUP",
     "检查清单": "secretary.heartbeat:CHECK secretary.heartbeat:CHECK_H",
@@ -120,7 +120,7 @@ def answer(model: str, body: dict):
     if "response_format" not in body:
         return "编的回答：都看过了"
     ans = filled(body["response_format"]["json_schema"]["schema"])
-    if (over := {"gateway:PLAN": {"from": None, "to": None}, "sensitive:PROMPT": {"items": []}, "sensitive:HUSH": {"says": "没有"},
+    if (over := {"gateway:PLAN": {"from": None, "to": None}, "sensitive:PROMPT": dict.fromkeys(ans, []), "sensitive:HUSH": {"says": "没有"}, "secretary.kept:PROMPT": {"told": []},
                  "gateway:PREPARE": {"question": "最近忙什么？", "entities": []}, "gateway:PREPARE_FACTS": {"question": "最近忙什么？", "entities": [], "facts": []},
                  "gateway:LOCAL": {"open": []}, "secretary.heartbeat:CHECK": {"tell": False}, "secretary.heartbeat:CHECK_H": {"tell": False}}.get(asked(body)[1])):
         ans |= over

@@ -17,7 +17,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
-from typing import Callable
+from typing import Callable, Iterator
 
 from dateutil.easter import easter
 from dateutil.relativedelta import relativedelta
@@ -42,7 +42,7 @@ _SAME = [(re.compile(a), b) for a, b in (
     ("^remindmeof(?:these|the?following)(?:things?|tasks?)?tomorrow(?=[:,.]|$)", "明天remindmeofthese"), ("^tomorrow(?=:|$)", "明天"),
     ("今儿个?", "今天"), ("明儿个?", "明天"), ("后儿个?", "后天"),
     ("([今明])晚上?(?![饭宴餐])", r"\1天晚上"), ("([今明])早(?:上|晨)?(?![饭餐])", r"\1天早上"), ("今夜", "今天夜里"),
-    ("(?<![今明后昨前每])天天(?!气)", "每天"), ("每日", "每天"), ("每一(?=[天周])", "每"), ("每个?晚上?(?![饭宴餐])", "每天晚上"),
+    ("(?<![今明后昨前每几两冬夏春秋白阴晴雨])天天(?!气)", "每天"), ("每日", "每天"), ("每一(?=[天周])", "每"), ("每个?晚上?(?![饭宴餐])", "每天晚上"),
     ("每个?早(?:上|晨)?(?![饭餐晚])", "每天早上"), ("每个月", "每月"), ("每个?(?:星期|礼拜)|每个周", "每周"))]
 
 
@@ -500,7 +500,7 @@ RULES = [(k, re.compile(rx), fn) for k, rx, fn in (
     ("D", "(" + "|".join(sorted(REL, key=len, reverse=True)) + ")" + THAT, lambda m, b: [Day((b + timedelta(days=REL[m[1]]),))]),
     ("D", "(" + "|".join(sorted(PAIRS, key=len, reverse=True)) + ")", lambda m, b: [Day((b + timedelta(days=i),)) for i in PAIRS[m[1]]]),
     ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?!次){THAT}", lambda m, b: [_week(m[1], _wd(m[2]), b)]),
-    ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?:(?:到|至|-|~){W}?(?P<to>{WD})(?!次)|(?P<more>(?:[、,和跟及与]?[一二三四五六日](?![点时十百刻次天号个分小秒周年月程报记志常期历]|日[后内之以])){{1,14}}))", _run),
+    ("D", rf"{_WEEKS}?(?:{W}的?(?={W}))?{W}({WD})(?:(?:到|至|-|~){W}?(?P<to>{WD})(?!次)|(?P<more>(?:[、,和跟及与]?[一二三四五六日](?![点时十百刻次天号个分小秒周年月程报记志常期历语本料金官环险]|日[后内之以])){{1,14}}))", _run),
     ("D", rf"(?:([0-9]{{4}}年|今年|明年|后年)的?)?({NUM})月(?:份的?)?({NUM})[日号]{THAT}", _md),
     ("D", r"([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})", _md),
     ("D", rf"(?:(上上|下下|上|下|这|本)个?月的?)?({NUM})[号日]{_PLACE}{THAT}", _dom),
@@ -557,7 +557,12 @@ def words(s: str, base: date, but: bool = False) -> list[Word]:
 
 @lru_cache(64)                                               # 同一句话前后要拆二十来遍，两万字的拆一遍要 0.2 秒
 def _split(s: str, base: date, but: bool) -> list[Word]:
-    out: list[Word] = []
+    return [*each(s, base, but)]
+
+
+def each(s: str, base: date, but: bool = False) -> Iterator[Word]:
+    """words 的词，一个一个给：只看开头几个的（rules._days），后面的不用拆。"""
+    last: Word | None = None                                 # 不认得的一截，后面的可能还接得上
     i, rules = 0, RULES + BUT if but else RULES
     while i < len(s):
         best = None
@@ -570,12 +575,16 @@ def _split(s: str, base: date, but: bool) -> list[Word]:
                 best = Word("D", i, m.end(), m[0], tuple(v)) if isinstance(v, list) else Word(kind, i, m.end(), m[0], v)      # 「下个月第一个周一」是一天
         best = best or Word("?", i, i + 1, s[i])
         hence = best.said in ("以后", "往后") and s[best.b:best.b + 1] in ("每", "都")      # 「房租以后每月一号交」：从今往后，不是「交完房租以后」
-        if out and out[-1].kind == "?" and (best.kind in ("?", "A", "B", "W") and not hence or best.said in ("的时候", "时候")):
-            out[-1] = Word("?", out[-1].a, best.b, s[out[-1].a:best.b])
-        else:
-            out.append(best)
+        if last and (best.kind in ("?", "A", "B", "W") and not hence or best.said in ("的时候", "时候")):
+            best = Word("?", last.a, best.b, s[last.a:best.b])
+        elif last:
+            yield last
+        last = best if best.kind == "?" else None
+        if last is None:
+            yield best
         i = best.b
-    return out
+    if last:
+        yield last
 
 
 def known(ws: list[Word]) -> list[Word]:

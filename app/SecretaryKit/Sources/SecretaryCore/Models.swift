@@ -57,14 +57,18 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var learnID: String?
     /// 后台的毛病（`reason: "job_failed"`）什么时候好的：Mac 把同一条改成好了的。还没好、没有“好了”这一说的为 nil。
     public var fixedMs: Int?
+    /// 同一件事另有一条会告诉你（没答完的那一轮、没重答成的那张卡片）：这一条自己不弹，还是算未读。
+    public var quiet: Bool?
     /// 它第一次写下的位置：同一条改写了（重新答了、擦掉了几个字、毛病好了），`seq` 变大，这个不变。排在哪照它。
     /// 和 `seq` 一样，Mac 还没收下的没有。
     public var place: Int?
+    /// 只在本机：你写这一句时这台设备的时区（IANA 名字），重发也带它。Mac 收下以后的没有。
+    var tz: String?
     /// 只在本机：`text` 是从哪一个 `seq` 起是这几个字的（`Cache.merge` 记）。没有就是从这一版（`seq`）起。
     var textSeq: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, role, proactive, text, turn, reason, memo, place
+        case id, seq, role, proactive, text, turn, reason, memo, quiet, place, tz
         case textSeq = "text_seq"
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
@@ -189,8 +193,10 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
     public var turn: Int?
     /// 重复的提醒怎么重复；一次性的为 nil。重复的 `due_ms` 永远是下一次。
     public var repeats: Repeat?
-    /// 重复的提醒最近一次标完成（或跳过下一次）的时刻；一次性的一直是 nil（看 `status`）。
+    /// 重复的提醒最近一次标完成的时刻；一次性的一直是 nil（看 `status`）。
     public var doneMs: Int?
+    /// 重复的提醒最近一次跳过的是哪一次（那一次原来的 `due_ms`）。没跳过为 nil。
+    public var skippedMs: Int? = nil
     /// 从口述备忘筛出来的：哪条备忘、什么时候录的、第几秒说的。别的为 nil。
     public var memo: MemoOrigin?
     /// 说时间的原话（“下周三下午”）；推断的跟进是挑的那一档（“明天上午”）。命令行建的为 nil。
@@ -263,6 +269,7 @@ public struct Reminder: Codable, Sendable, Hashable, Identifiable {
         case firedMs = "fired_ms"
         case repeats = "repeat"
         case doneMs = "done_ms"
+        case skippedMs = "skipped_ms"
     }
 }
 
@@ -482,7 +489,7 @@ public struct Errand: Codable, Sendable, Hashable, Identifiable {
 
 /// 办的一件事办完了没有（接口 3.9）：`./do` 每一轮末尾对着存下的网页逐条判，按死规矩定结论。
 public struct ErrandVerdict: Codable, Sendable, Hashable {
-    /// 「办完了」「没办完」「要你看」。
+    /// 「办完了」「没办完」「要你看」「等你说交」（填好了，他说过先别交）。
     public var verdict: String
     /// 没办完：差的那几条；要你看：看不出的那几条。
     public var missing: [String]
@@ -998,7 +1005,7 @@ public struct Correction: Codable, Sendable, Hashable, Identifiable {
 }
 
 /// 秘书问的一次“以后都这样吗：…”（同步里的 `learn` 条目，接口 3.12），连着“秘书”对话里那条消息（`messageID`）。
-/// 三个答法：是、不是、改一下再记。
+/// 三个答法：是、只这一次（问在用的一条习惯还照不照着办的、问名字的是「不是」，`noTitle`）、改一下再记。
 public struct Learn: Codable, Sendable, Hashable, Identifiable {
     public enum Status: String, Codable, Sendable {
         /// 问了，还没答。
@@ -1025,43 +1032,51 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
     public var about: About
     public var line: String
     public var status: Status
-    /// 答“是”“改一下再记”以后记下的那条习惯。
+    /// 答“是”“改一下再记”以后记下的那条习惯。还没答就有的：问的就是这一条还照不照着办。
     public var habitID: String?
+    /// 答完以后有什么不一样，一句（只有问“以后都这样吗”的有）。
+    public var effect: String?
     public var messageID: String?
     public var createdMs: Int
     public var changedMs: Int
 
-    public init(id: String, about: About = .habit, line: String, status: Status = .asked, habitID: String? = nil, messageID: String?,
+    public init(id: String, about: About = .habit, line: String, status: Status = .asked, habitID: String? = nil, effect: String? = nil, messageID: String?,
                 createdMs: Int, changedMs: Int? = nil) {
         self.id = id
         self.about = about
         self.line = line
         self.status = status
         self.habitID = habitID
+        self.effect = effect
         self.messageID = messageID
         self.createdMs = createdMs
         self.changedMs = changedMs ?? createdMs
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, about, line, status
+        case id, about, line, status, effect
         case habitID = "habit_id"
         case messageID = "message_id"
         case createdMs = "created_ms"
         case changedMs = "changed_ms"
     }
 
-    /// 答过以后那一句：“记下了（你的习惯）：…”“好，不记”；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
+    /// 答过以后那一句：“没说几点的提醒都定在上午 10 点：记下了，以后没说几点的提醒定在 10:00”“只这一次，没记。以后还照上午 9 点，不再问这个”（以前答的没有后半句）；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
     /// 问发不发云端的：“这次发了，云端重答”，或这一类以后怎么办（那不是习惯，在“发不发云端”那一页改）。
     public var answerText: String? {
         switch status {
         case .asked: nil
         case _ where about == .name: "记下了：\(line)"
-        case .yes, .edited: "记下了（你的习惯）：\(line)"
+        case .yes, .edited: effect.map { "\(line)：\($0)" } ?? "记下了（你的习惯）：\(line)"
         case .always, .never: "定下了：\(line)。在“发不发云端”里能改"
-        case .no: "好，不记"
+        case .no: effect ?? "好，不记"
         case .once: "你点了“这次发”"
         }
+    }
+
+    /// 中间那个按钮上的字。问以后要不要都这样：只这一次。问在用的一条还照不照着办、一个名字是不是隐私：不是。
+    public var noTitle: String {
+        about == .habit && habitID == nil ? "只这一次" : "不是"
     }
 
     /// 问发不发云端的，按钮上面那一句：这次问的是哪几类。按钮送出去的 `seen` 和它是同一个 `line`，点的就是看到的这几类。
@@ -1070,7 +1085,7 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。
+/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是（只这一次）、改一下再记（一行，最多 60 字）。
 /// 问发不发云端的：这次发、这类以后都发、这类不发，都带着 `seen`：你看到的那张卡片问的是哪几类（`Learn.line`）。
 /// Mac 上现在问的不是这几类就不算，抛 `cardChanged`。
 public enum LearnAnswer: Encodable, Sendable, Hashable {
@@ -1140,15 +1155,18 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public var rule: String?
     /// 你亲手写、亲手改的：本地模型认好了里面的名字、管着哪个默认值没有。
     public var valuesFilled: Bool?
+    /// 以前是这样、后来变了的，从什么时候到什么时候：“以前的：2026 年 3 月 2 日记下，2026 年 12 月 25 日改掉”；现在的是 nil。
+    public var was: String?
 
     public init(id: String, kind: Kind, line: String, section: String? = nil, status: Status = .active, replacedBy: String? = nil,
                 removedBy: String? = nil, origin: String = "said", conversationID: String?, turn: Int?, createdMs: Int,
-                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true) {
+                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true, was: String? = nil) {
         self.id = id
         self.kind = kind
         self.line = line
         self.section = section
         self.valuesFilled = valuesFilled
+        self.was = was
         self.status = status
         self.replacedBy = replacedBy
         self.removedBy = removedBy
@@ -1161,7 +1179,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, line, section, status, origin, turn, rule
+        case id, kind, line, section, status, origin, turn, rule, was
         case valuesFilled = "values_filled"
         case replacedBy = "replaced_by"
         case removedBy = "removed_by"
@@ -1196,7 +1214,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public static let maxLine = 200
 }
 
-/// `GET /v1/memory` 的回答：在用的每一条，照 Mac 上两个文件里的先后。
+/// `GET /v1/memory` 的回答：在用的每一条，照 Mac 上两个文件里的先后，后面是以前的（`was` 不是 nil）。
 public struct MemoryPage: Codable, Sendable, Hashable {
     public var memory: [MemoryEntry]
     public var freshness: Freshness
@@ -1311,7 +1329,7 @@ public struct SendRequest: Codable, Sendable, Hashable {
     public var conversationID: String
     public var messageID: String
     public var text: String
-    /// 这台设备现在的时区（IANA 名字）：后台靠它换算“明天 9 点”这类说法。
+    /// 他写这一句时这台设备的时区（IANA 名字），重发的也是那时的：后台靠它换算“明天 9 点”这类说法。
     public var tz: String?
     /// 他第一次按下发送的时刻（毫秒），重发的也是那个时刻：昨晚没送到、今天重发的“明天”，说的是今天。
     /// 这里是这台设备的钟；送出去之前客户端按存着的时差折成 Mac 的时间。

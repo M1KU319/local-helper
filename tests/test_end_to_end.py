@@ -10,6 +10,7 @@ import pytest
 from conftest import email_record, frame, make_eml, ms, note
 
 from local_helper import auth, cjk, query
+from local_helper.blobstore import blob_key
 from local_helper.client import UploadError
 from local_helper.projections import request_replay, run_all
 from local_helper.projections.search import SearchProjector
@@ -405,7 +406,8 @@ def test_every_list_says_how_much_is_not_in_it_yet(env):
     env.w.upload([note("a", "合同放在书房")])
     env.project()
     env.w.upload([frame("2026-12-22T10:00:00", "Safari", "菜谱", "红烧肉的做法"), CALENDAR])
-    lists = (("/v1/segments", "segments"), ("/v1/summaries", "summaries"), ("/v1/events", "events"))
+    lists = (("/v1/segments", "segments"), ("/v1/summaries", "summaries"), ("/v1/events", "events"), ("/v1/series", "series"),
+             ("/v1/series/location.track", "points"))
     for path, key in lists:
         r = env.r.get(path, **{"from": "2026-12-22T00:00:00Z", "to": "2026-12-23T00:00:00Z"})
         assert (r[key], r["behind"], r["failed"]) == ([], 2, 0), path
@@ -414,7 +416,25 @@ def test_every_list_says_how_much_is_not_in_it_yet(env):
         conn.execute("INSERT INTO projection_errors (name, record_seq, error) SELECT x, min(seq), 'x' FROM records, unnest(ARRAY['screen_segments', 'events_calendar', 'events_jsonld', 'timeseries']) x GROUP BY x")
         conn.execute("UPDATE projections SET cursor_seq = cursor_seq - 1 WHERE name = 'events_jsonld'")          # 两个投影器都往事件里写：看慢的那个，同一条只数一次
     r = {path: env.r.get(path) for path, _ in lists}
-    assert [(len(r[path][key]), r[path]["behind"], r[path]["failed"]) for path, key in lists if key != "summaries"] == [(1, 0, 1), (1, 1, 1)]
+    assert [(len(r[path][key]), r[path]["behind"], r[path]["failed"]) for path, key in lists if key != "summaries"] == [(1, 0, 1), (1, 1, 1), (0, 0, 1), (0, 0, 1)]
+
+
+def test_a_lost_file_sent_again_brings_its_mail_back(env):
+    """邮件的原文丢了，那一刻投不出来；同一个文件补传以后，那封信自己又找得到，记下的错也没了。"""
+    rec, blobs = email_record(env.w, make_eml("合同到期", "蓝鲸公寓的合同一月到期"))
+    env.w.upload([rec], blobs)
+    lost = env.ctx.blobs.root / blob_key(rec["ext_id"])
+    lost.unlink()
+    env.project()
+    failed = env.scalar("SELECT json_agg(name) FROM projection_errors")
+    assert "search" in failed and env.r.get("/v1/search", q="蓝鲸公寓", mode="keyword")["keyword"] == {"behind": 0, "failed": 1}
+    env.project()                                                       # 还没补：不再试，错留着
+    assert env.scalar("SELECT json_agg(name) FROM projection_errors") == failed
+    env.w.put_blob(blobs[rec["ext_id"]][0], "message/rfc822")
+    env.project()
+    r = env.r.get("/v1/search", q="蓝鲸公寓", mode="keyword")
+    assert len(r["results"]) == 1 and r["keyword"] == {"behind": 0, "failed": 0}
+    assert env.scalar("SELECT count(*) FROM projection_errors") == 0
 
 
 def test_a_wrong_filter_is_an_error_not_nothing(env):

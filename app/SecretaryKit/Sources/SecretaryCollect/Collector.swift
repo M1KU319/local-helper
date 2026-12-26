@@ -37,6 +37,8 @@ public actor Collector {
     static let motionKeepMs = 7 * 24 * 3_600_000
     /// 日历从 1970 年扫到 4 年以后。
     static let calendarAheadMs = 4 * 366 * 24 * 3_600_000
+    /// 过完不到这么久的日程，他自己能改的日历一定还留着：设置里日历的“同步”最短是往前 2 周，少算一天。
+    static let calendarKeepMs = 13 * 24 * 3_600_000
 
     public nonisolated let outbox: Outbox
     public nonisolated let voice: VoiceStore
@@ -48,7 +50,7 @@ public actor Collector {
     let stateURL, calendarURL, trackURL: URL
 
     var state: CollectState
-    /// 日历上次扫到的：`ext_id` → 指纹和开始时间。
+    /// 日历扫到过的（删了的不在里面，`collectCalendar`）：`ext_id` → 指纹、时间、在哪个日历里。
     var seen: [String: CalendarSeen]
     /// 还没装成一块的定位点：第一个的时间、有几个。
     var trackFirstMs: Int?
@@ -220,27 +222,60 @@ public actor Collector {
         state.motionStarts = all.map(\.startMs)
     }
 
-    /// 日历：全扫一遍，和上次的比。新的、改了的送一版；不见了的送一条 `gone`。
+    /// 日历：全扫一遍，和上次的比。新的、改了的送一版；不见了的，知道它不算数了才送 `gone`（`isGone`），说不准的接着记着，下次再比。
     ///
     /// 要送的编号先记进 `calendar.json`（指纹留空，下次一定再送），再写发件箱，最后补上指纹：断在哪一步，下次都认得出
     /// 它送出去过。不然断在发件箱写好、编号没记下的时候，这个日程又恰好删了，Mac 上那条就再也没人去掉。
     func collectCalendar() async throws {
         guard let calendar = sources.calendar, await calendar.authorization() == .allowed else { return }
-        let items = try await calendar.events(fromMs: 0, toMs: now() + Self.calendarAheadMs), t = try stamp()
+        let today = now(), items = try await calendar.events(fromMs: 0, toMs: today + Self.calendarAheadMs), t = try stamp()
         var records: [CollectRecord] = [], next: [String: CalendarSeen] = [:]
         for item in items {
             let record = Mapping.event(item, capturedMs: t)
             let fp = try Mapping.fingerprint(record)
-            next[item.extID] = CalendarSeen(fingerprint: fp, startMs: item.startMs)
+            next[item.extID] = try CalendarSeen(item, fingerprint: fp, today: today)
             if seen[item.extID]?.fingerprint != fp { records.append(record) }
         }
+        let listed = CalendarListing(next, was: seen, today: today)
         for (id, old) in seen.sorted(by: { $0.key < $1.key }) where next[id] == nil {
-            records.append(Mapping.eventGone(extID: id, startMs: old.startMs, capturedMs: t))
+            if old.gone == true || Self.isGone(id, old, listed, today) {
+                records.append(Mapping.eventGone(extID: id, startMs: old.startMs, capturedMs: t))
+            } else {
+                next[id] = old
+                next[id]!.gone = false
+            }
         }
-        guard !records.isEmpty else { return }
-        try remember(records.reduce(into: seen) { $0[$1.extID] = CalendarSeen(fingerprint: "", startMs: $1.tEventMs) })
+        guard !records.isEmpty else {
+            if next != seen { try remember(next) }      // 日程没变，日历能不能改变了，或者开始了
+            return
+        }
+        var sending = seen
+        for r in records {
+            sending[r.extID] = next[r.extID] ?? seen[r.extID]
+            sending[r.extID]!.fingerprint = ""
+            sending[r.extID]!.gone = r.gone
+        }
+        try remember(sending)
         try add(records, .calendar)
         try remember(next)
+    }
+
+    /// 不见了的日程，是不是不算数了。过完了的是真的有过的事，要有依据才算：
+    /// - 还没过完：算，以后的事跟着手机走（删了，或者那个账户从手机上退出了）；
+    /// - 同一个日程这次以别的编号在（账户重新同步、重复的日程改了时间）：原来那一条算；
+    /// - 刚过完，它那个日历里别的日程还在：是他删的，算。再早的、整个日历都不见了的说不准（手机只同步往前一段，账户退出了）。
+    ///
+    /// 他自己改不了的日历（订阅的、别人共享给他只让看的）不一样：不见了不是他删的，很多订阅只列还没过完的、还没开始的。所以已经
+    /// 开始了的，有依据才算：这一次以别的编号在（名字和时间都一样：有的订阅每刷新一次，服务器给的编号也全换；或者 `relisted`），
+    /// 没有过就改到后面去了（`putOff`），或者日程整个没了、这个日历过完的却留着（`keepsPast`），那就是主办方去掉的。后两样看的是它
+    /// 不见了的那一刻，别的日程是什么样：只在那一次定。定了留着的，以后别的几次怎么改、这个日历又列了什么，都不说明它没有过。
+    private static func isGone(_ id: String, _ old: CalendarSeen, _ listed: CalendarListing, _ today: Int) -> Bool {
+        guard old.editable else {
+            return old.startMs > today || listed.sameness.contains(old.sameness) || listed.relisted(id, old)
+                || (old.gone == nil && (listed.putOff(id, old, today) || listed.keepsPast(id, old)))
+        }
+        return old.endMs > today || listed.first[old.externalID] != nil
+            || (old.endMs > today - calendarKeepMs && listed.calendars.contains(old.calendarID))
     }
 
     private func remember(_ now: [String: CalendarSeen]) throws {
@@ -1014,9 +1049,86 @@ struct CollectState: Codable {
     var broken: [String]?
 }
 
+/// 日历上次扫到的一个日程：送过的那一版的指纹（空的是正要送），和认“不见了是不是删了”要用的几样。
 struct CalendarSeen: Codable, Hashable {
     var fingerprint: String
-    var startMs: Int
+    var startMs, endMs: Int
+    var calendarID, externalID: String
+    var editable, allDay: Bool
+    /// 最近一次列着它的时候，它已经开始了。
+    var began: Bool
+    /// `Mapping.sameness`。
+    var sameness: String
+    /// 不见了，定了没有：定了不算数、还没送出去（true），定了留着（false）。还列着的是 nil。
+    var gone: Bool?
+
+    init(_ e: CalendarItem, fingerprint: String, today: Int) throws {
+        self.fingerprint = fingerprint
+        (startMs, endMs, calendarID, externalID, editable) = (e.startMs, e.endMs, e.calendarID, e.externalID, e.editable)
+        (allDay, began) = (e.payload["all_day"] == .bool(true), e.startMs <= today)
+        sameness = try Mapping.sameness(e)
+    }
+}
+
+/// 这一次扫到的全部日程里，认“不见了是不是不算数了”要用的几样。
+struct CalendarListing {
+    let calendars: Set<String>
+    /// 服务器给的编号 → 最早的一次什么时候开始。
+    let first: [String: Int]
+    let sameness: Set<String>
+    /// 服务器给的编号 → 重复的日程列着哪几次（编号里那一次原定的开始时间）。
+    private let occurrences: [String: Set<Substring>]
+    /// 服务器给的编号 → 这一次才列出来的几个什么时候开始。
+    private let fresh: [String: Set<Int>]
+    /// 服务器给的编号 → 上次记着的几个什么时候开始。
+    private let known: [String: Set<Int>]
+    /// 日历 → 过完了的。不看重复的（过去那几次是手机照规则算出来的，说明不了什么）、全天的（算到那天的最后一秒，白天的事早去掉了它还在）。
+    private let over: [String: [CalendarSeen]]
+
+    init(_ now: [String: CalendarSeen], was: [String: CalendarSeen], today: Int) {
+        func starts(_ some: [String: CalendarSeen]) -> [String: Set<Int>] {
+            Dictionary(grouping: some.values, by: \.externalID).mapValues { Set($0.map(\.startMs)) }
+        }
+        calendars = Set(now.values.map(\.calendarID))
+        first = starts(now).mapValues { $0.min()! }
+        sameness = Set(now.values.map(\.sameness))
+        occurrences = Dictionary(grouping: now, by: \.value.externalID).mapValues { Set($0.compactMap { Self.occurrence($0.key) }) }
+        fresh = starts(now.filter { was[$0.key] == nil })
+        known = starts(was)
+        over = Dictionary(grouping: now.filter { !$0.key.contains("|") && !$0.value.allDay && $0.value.endMs <= today }.map(\.value), by: \.calendarID)
+    }
+
+    /// 重复的日程，编号里那一次原定的开始时间（`EventFacts`）：单独改到别的时间也不变。
+    private static func occurrence(_ id: String) -> Substring? {
+        id.contains("|") ? id.split(separator: "|").last : nil
+    }
+
+    /// 不见了的这一个，就是列着的另一个：同一个日程从它那时候、或者更早列起，偏偏没有它；或者重复的同一次，单独改过，换了编号。
+    func relisted(_ id: String, _ old: CalendarSeen) -> Bool {
+        guard let first = first[old.externalID] else { return false }
+        return first <= old.startMs || Self.occurrence(id).map(occurrences[old.externalID]!.contains) == true
+    }
+
+    /// 刚不见了的这一个，改到后面去了。没见它开始过、这时也还没过完，才知道是没有过就改了；过完了才看到的说不准，多半是有过了，编号给
+    /// 下一次接着用（读书会散了，当晚把同一个日程改成下个月的日子）。
+    /// 不重复的：同一个日程这一次列在后面。重复的，后面那几次本来就在，要看这一次多出来的：它和它的下一次，往后挪了一样多（不到一个来回
+    /// 的一半，再多就分不清是往后挪、还是后面的往前挪了）；说不准有没有过的，挪去的那一次也得已经开始了。最后一次没有下一次可看，留着。
+    func putOff(_ id: String, _ old: CalendarSeen, _ today: Int) -> Bool {
+        let unheld = !old.began && old.endMs > today
+        guard id.contains("|") else { return unheld && first[old.externalID] != nil }
+        guard let next = known[old.externalID]?.filter({ $0 > old.startMs }).min(), let fresh = fresh[old.externalID] else { return false }
+        return fresh.contains { at in
+            let by = at - old.startMs
+            return by > 0 && by * 2 < next - old.startMs && fresh.contains(next + by) && (unheld || at <= today)
+        }
+    }
+
+    /// 刚不见了的这一个，它那个日历过完的也留着：还列着一个过完了的，开始、结束都不比它晚。过完就去掉的日历，那一个会先去掉。
+    /// 不重复的，编号还在的不算：是改了日子，不是去掉了，照 `putOff`。
+    func keepsPast(_ id: String, _ old: CalendarSeen) -> Bool {
+        (id.contains("|") || first[old.externalID] == nil)
+            && over[old.calendarID, default: []].contains { $0.startMs <= old.startMs && $0.endMs <= old.endMs }
+    }
 }
 
 /// 给界面看的。

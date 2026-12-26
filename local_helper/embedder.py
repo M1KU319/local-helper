@@ -16,6 +16,7 @@ import hashlib
 import math
 import struct
 import time
+from collections.abc import Iterator
 
 import httpx
 
@@ -54,17 +55,18 @@ def default_prefixes(model: str) -> tuple[str, str]:
 class EmbedderError(Exception):
     """向量接口出了问题。
 
-    per_input=False：整个接口用不了（连不上、超时、模型名不对、维度配置不对）。
+    per_input=False：整个接口用不了（连不上、模型名不对、维度配置不对）。
                      向量投影器原地等着，检索退回关键词。
     per_input=True： 这批文字被拒了（400、413、422，比如太长）。
-    unsure=True：    服务说自己出错了（500）。
-                     这两种都可能是这批文字的事，也可能是服务的事（坏了、换了参数，什么都不收），再送一段固定的短话才分得出（embed_each）。
+    unsure=True：    服务说自己出错了（500）：可能是这批文字的事，也可能是服务的事（坏了、换了参数，什么都不收），再送一段固定的短话才分得出（embed_each）。
+    late=True：      连上了，等到头也没答完：一批太多、有一段它算不完，或者服务慢。等一次就是 LOCAL_HELPER_EMBED_TIMEOUT 那么久，
+                     下一次再接着分是哪一种（embed_each）。
     话里不抄服务回的正文：里面可能有送去的字，写进状态、日志以后删不到。
     """
 
-    def __init__(self, message: str, *, per_input: bool = False, unsure: bool = False):
+    def __init__(self, message: str, *, per_input: bool = False, unsure: bool = False, late: bool = False):
         super().__init__(message)
-        self.per_input, self.unsure = per_input, unsure
+        self.per_input, self.unsure, self.late = per_input, unsure, late
 
 
 class BaseEmbedder:
@@ -87,6 +89,7 @@ class BaseEmbedder:
         self._native_dim: int | None = None
         self._query_pause_until = 0.0
         self._query_pause_reason = ""
+        self._hung: dict[str, bool] = {}      # 等到头也没答完的那些段（embed_each 记着，下一次接着分）→ 是不是单独问的
 
     def _raw_embed(self, texts: list[str]) -> list[list[float]]:
         raise NotImplementedError
@@ -144,27 +147,51 @@ class BaseEmbedder:
             return []
         return self._shape(self._raw_embed([self.doc_prefix + t for t in texts]))
 
-    def embed_each(self, texts: list[str]) -> list[list[float] | EmbedderError]:
-        """一段一段地算账：每段字的向量，算不出来的那一段是它的错。整个接口用不了：抛 EmbedderError，不算在哪一段上。"""
-        return [v for i in range(0, len(texts), self.batch) for v in self._each(texts[i : i + self.batch])]
+    def embed_each(self, texts: list[str]) -> Iterator[list[float] | EmbedderError]:
+        """一段一段地算账，算好一批给一批：每段字的向量，算不出来的那一段是它的错。整个接口用不了：抛 EmbedderError，不算在哪一段上，
+        已经给出去的照样有用。等到头也没答完的一批也抛出去，不在这里接着等（别的投影器在排队）：下一次这一批一段一段地问；单独问也等到头的，
+        再下一次先送一段一样长的固定的话，那个答得完、它又等到头，才是它的错；那个也答不完，是服务慢，好了自己就补上。"""
+        asked = set(texts)
+        self._hung = {t: alone for t, alone in self._hung.items() if t in asked}
+        for i in range(0, len(texts), self.batch):
+            part = texts[i : i + self.batch]
+            for some in [[t] for t in part] if any(t in self._hung for t in part) else [part]:
+                yield from self._each(some)
 
-    def _each(self, texts: list[str], again: bool = True) -> list[list[float] | EmbedderError]:
-        """一批里有一段不行，整批都没有向量：对半分开再送，直到剩它自己。每次都先送那段固定的短话：它也不行，是服务的事。"""
+    def _each(self, texts: list[str], again: bool = True) -> Iterator[list[float] | EmbedderError]:
+        """一批里有一段不收、出错，整批都没有向量：对半分开再送，直到剩它自己。每次都先送那段固定的短话：它也不行，是服务的事。"""
+        alone = len(texts) == 1
+        hung = alone and self._hung.get(texts[0], False)          # 单独问过它一次，等到头了
+        if hung:
+            self._probe("和它一样长的固定的话", (PROBE * (len(texts[0]) // len(PROBE) + 1))[:len(texts[0])])
         try:
-            return self.embed_documents(texts)
+            got: list = self.embed_documents(texts)
         except EmbedderError as e:
-            if not (e.per_input or e.unsure):
+            if e.late:
+                if not hung:
+                    self._hung |= dict.fromkeys(texts, alone)
+                    raise
+            elif not (e.per_input or e.unsure):
                 raise
-            try:
-                self.embed_documents([PROBE])
-            except EmbedderError as down:
-                raise EmbedderError(f"送一段固定的短话也不行：{down}") from down
-            if len(texts) > 1:
-                half = len(texts) // 2
-                return self._each(texts[:half]) + self._each(texts[half:])
-            if again:                               # 也可能是服务刚才没了、又起来了：再送一次
-                return self._each(texts, False)
-            return [e]
+            else:
+                self._probe("固定的短话", PROBE)
+                if not alone:
+                    half = len(texts) // 2
+                    yield from self._each(texts[:half])
+                    yield from self._each(texts[half:])
+                    return
+                if again:                               # 也可能是服务刚才没了、又起来了：再送一次
+                    yield from self._each(texts, False)
+                    return
+            got = [e]
+        yield from got
+
+    def _probe(self, what: str, text: str) -> None:
+        """送一段算得出来的话（what：是什么样的）。它也不行，是服务的事，不算在哪一段上。"""
+        try:
+            self.embed_documents([text])
+        except EmbedderError as down:
+            raise EmbedderError(f"送一段{what}也不行：{down}") from down
 
     def embed_query(self, text: str) -> list[float]:
         """算一个问题的向量。模型刚连不上的话，QUERY_PAUSE 秒内直接报错，不让每次检索都干等。"""
@@ -229,7 +256,7 @@ class OpenAICompatEmbedder(BaseEmbedder):
                                     "放模型的电脑可能关机或睡眠了") from e
             except httpx.TimeoutException as e:
                 raise EmbedderError(f"向量接口 {self.url} 超时（{type(e).__name__}）：模型太忙或太慢。"
-                                    "可以调大 LOCAL_HELPER_EMBED_TIMEOUT，或调小 LOCAL_HELPER_EMBED_BATCH") from e
+                                    "可以调大 LOCAL_HELPER_EMBED_TIMEOUT，或调小 LOCAL_HELPER_EMBED_BATCH", late=True) from e
             except httpx.HTTPError as e:  # 连接被拒、断开……
                 raise EmbedderError(f"连不上向量接口 {self.url}：{type(e).__name__} {e}") from e
             if r.status_code in (400, 413, 422):

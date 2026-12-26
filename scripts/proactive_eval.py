@@ -49,10 +49,10 @@ OTHER_GONE = ["车险续了没有", "论文投出去了没有"]
 HAB: list[dict] = []             # 进提示词的习惯（照入口：memory.for_model 挑过的）
 GONE: list[str] = []
 CITED: list[str] = []           # 带不相干的习惯时，模型报了照哪条办的（该一条都没有）
-# --followup-habit：跟进什么时候问的习惯（rules.followup 认的样子）；建出的跟进各数一下
-FOLLOW_HABITS = [{"id": "h1", "line": "跟进的事都放在晚上问", "changed_ms": 0, "rule": {"kind": "followup", "part": "evening"}},
-                 {"id": "h1", "line": "跟进的事都上午十点问", "changed_ms": 0, "rule": {"kind": "followup", "at": "10:00"}}]
-FOLLOW: list = []               # [rules.followup(HAB)]；空的是不带这条习惯
+# --followup-habit：跟进什么时候问的习惯；建出的跟进各数一下
+FOLLOW_HABITS = [{"id": "h1", "line": "跟进的事都放在晚上问", "rule": {"kind": "followup", "part": "evening"}},
+                 {"id": "h1", "line": "跟进的事都上午十点问", "rule": {"kind": "followup", "at": "10:00"}}]
+FOLLOW: list = []               # [rules.clocks(那条习惯)]；空的是不带这条习惯
 FOLLOW_N = {"n": 0, "on": 0, "not_earlier": 0, "moved": 0}
 
 # （他说的话，要不要提醒，期望的时刻：None 是没说清、不该建）
@@ -416,7 +416,7 @@ def follow_time(it: dict, now: datetime) -> None:
     """带“跟进什么时候问”的习惯时：照入口（when.bucket）算这一条的时刻，数落在习惯的钟点上、不早于原来时刻的。"""
     if not FOLLOW:
         return
-    h, m, *_ = FOLLOW[0]
+    h, m, *_ = FOLLOW[0].followup(now.date())
     first, w = when.bucket(it["when"], now), when.bucket(it["when"], now, FOLLOW[0])
     FOLLOW_N["n"] += 1
     FOLLOW_N["on"] += (w.due.hour, w.due.minute) == (h, m)
@@ -791,8 +791,8 @@ def main() -> None:
         return
     if args.followup_habit:
         for e in FOLLOW_HABITS:                      # 程序照办的习惯不进提示词（memory.for_model）：HAB 是空的，提示词不带习惯
-            HAB[:], FOLLOW[:] = memory.for_model([e]), [rules.followup([e])]
-            print(f"带“跟进什么时候问”的习惯：「{e['line']}」→ {FOLLOW[0][0]:02d}:{FOLLOW[0][1]:02d}")
+            HAB[:], FOLLOW[:] = memory.for_model([e]), [rules.clocks([e])]
+            print(f"带“跟进什么时候问”的习惯：「{e['line']}」→ {FOLLOW[0].followup(NOW.date())[:2]}")
             run_inferred(v)
             run_memos(v)
         return

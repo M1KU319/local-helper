@@ -31,6 +31,8 @@ let usage = """
       learn 编号 yes|no|edit 改过的一句   答“以后都这样吗”
       learn 编号 once|always|never --seen 看到的那几类
                                           答发不发云端；--seen 是卡片上问的（健康、钱），现在问的不是这几类就不算
+      consents                            发不发云端：五类私事现在各是什么
+      consent 类 ask|send|stay            改一类（health、money、status、legal、belief）：先问我、可以发、不发
       forget                              删掉本机的配对（吊销在 Mac 上：local-helper secretary revoke）
 
       --state   默认 ~/Library/Application Support/SecretaryCLI/state.json
@@ -105,6 +107,15 @@ func show(_ event: TurnEvent) {
 
 func line(_ e: MemoryEntry) -> String {
     "\(e.id) \(e.status.rawValue)（\(e.label)\(e.section.map { " · \($0)" } ?? "")）：\(e.line)（\(e.originText)）" + (e.rule.map { "（\($0)）" } ?? "")
+}
+
+func line(_ c: Consent) -> String {
+    let choice = switch c.choice {
+    case .ask: "先问我"
+    case .send: "可以发"
+    case .stay: "不发"
+    }
+    return "\(c.topic) \(c.name)：\(choice)" + (c.why.map { "（\($0)）" } ?? "")
 }
 
 func item(_ item: SyncItem) -> String {
@@ -245,6 +256,11 @@ do {
         }
         let l = try await client.answer(learn: args[0], answer)
         print("\(l.id) \(l.status.rawValue)：\(l.line)" + (l.habitID.map { " → \($0)" } ?? ""))
+    case "consents":
+        for c in try await client.consents() { print(line(c)) }
+    case "consent":
+        guard args.count == 2, let choice = ["ask": Consent.Choice.ask, "send": .send, "stay": .stay][args[1]] else { fail(usage) }
+        print(line(try await client.choose(choice, consent: args[0])))
     case "forget":
         try await client.forget()
         print("删掉了 \(statePath.path)")

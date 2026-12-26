@@ -28,31 +28,43 @@ def lh(env, tmp_path):
     h.stop()
 
 
-def fact(line: str, section: str, *values: tuple[str, str], same=None, replaces=None) -> dict:
-    return {"type": "fact", "line": line, "section": section, "values": [{"value": v, "type": t} for v, t in values],
+def vals(*values: tuple[str, ...]) -> list[dict]:
+    """一句里要换代号的值：（值，类别，是他的谁）。是谁只有人名的写，没写的是 None。"""
+    return [{"value": v, "type": t, **({"who": who[0] if who else None} if t == "人物" else {})} for v, t, *who in values]
+
+
+def fact(line: str, section: str, *values: tuple[str, ...], same=None, replaces=None) -> dict:
+    return {"type": "fact", "line": line, "section": section, "values": vals(*values),
             "same": same, "replaces": replaces}
 
 
 def habit(line: str, *values: tuple[str, str]) -> dict:
-    return {"type": "habit", "line": line, "section": None, "values": [{"value": v, "type": t} for v, t in values],
+    return {"type": "habit", "line": line, "section": None, "values": vals(*values),
             "same": None, "replaces": None}
 
 
 def say(lh, c, text: str, items: list[dict], conv: str | None = None, answer: str = "好的。") -> tuple[str, dict]:
     """说一句要记的话（定查什么判断要记，摘出 items），答完。返回（对话，follow 的结果）。"""
     lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": items}
-    lh.cloud.answers.append([answer])
+    lh.cloud.answers.append(reply := [answer])
     conv = conv or uid()
     got = follow(c.send(conv, uid(), text))
+    unasked(lh, reply)
     lh.local.remember = False
     assert got["end"]["type"] == "done", got["end"]
     return conv, got
 
 
+def unasked(lh, reply: list[str]) -> None:
+    """备好的回答云端没被问到（程序的话就是整个回答）：不留给下一轮。"""
+    lh.cloud.answers[:] = [x for x in lh.cloud.answers if x is not reply]
+
+
 def ask(lh, c, text: str, conv: str | None = None, answer: str = "好的。") -> tuple[str, dict]:
-    lh.cloud.answers.append([answer])
+    lh.cloud.answers.append(reply := [answer])
     conv = conv or uid()
     got = follow(c.send(conv, uid(), text))
+    unasked(lh, reply)
     assert got["end"]["type"] == "done", got["end"]
     return conv, got
 
@@ -72,7 +84,7 @@ def fill_from(known: dict[str, str]):
         out = []
         for x in body.splitlines():
             mid, line = x.split("：", 1)
-            out.append({"id": mid, "values": [{"value": v, "type": t} for v, t in known.items() if v in line]})
+            out.append({"id": mid, "values": vals(*((v, t) for v, t in known.items() if v in line))})
         return {"lines": out}
     return answer
 
@@ -112,7 +124,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert got["text"] == "好的。"
     (e,) = heads(env).values()
     assert (e["id"], e["line"], e["section"], e["status"], e["origin"]["by"], e["values"]) == (
-        "f1", "妈妈叫王芳", "家人和朋友", "active", "said", [{"value": "王芳", "type": "人物"}])
+        "f1", "妈妈叫王芳", "家人和朋友", "active", "said", [{"value": "王芳", "type": "人物", "who": None}])
     assert e["said_in"]["conversation_id"] == conv and e["said_in"]["turn"] == 1
     text = about.read_text()
     assert text.startswith("> 秘书记着的关于你的事") and "## 家人和朋友\n\n- 妈妈叫王芳 ^f1\n" in text
@@ -130,7 +142,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
-    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-7")
+    assert (audit["because"], audit["made"], audit["prompt"]) == ("plan", [{"id": "f1", "replaced": None}], "remember-12")
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]
@@ -203,7 +215,7 @@ def test_not_quite_the_same_replaces_what_was_there(lh, env):
     note = lh.cloud.bodies[-1]["messages"][-1]["content"]
     assert found(note, "记下了（关于你）：对花生不过敏。换掉了以前记的「对花生过敏」") and "以前就记着" not in note
     assert explain(c, conv, 2)["记住"][1] == "记下了（关于你）：对花生不过敏，换掉了以前记的「对花生过敏」"
-    say(lh, c, "又过敏了", [fact("对花生又过敏了", "健康", same="f2"), fact("花生一点都不能吃", "健康", same="f2")], conv)       # 两件都指着同一条
+    say(lh, c, "又过敏了，一点都不能吃", [fact("对花生又过敏了", "健康", same="f2"), fact("花生一点都不能吃", "健康", same="f2")], conv)       # 两件都指着同一条
     h = heads(env)
     assert [(h[k]["status"], h[k]["replaced_by"]) for k in ("f2", "f3", "f4")] == [("replaced", "f3"), ("active", None), ("active", None)]
 
@@ -231,7 +243,7 @@ def test_file_edits_become_versions_and_nothing_he_wrote_is_lost(lh, env):
     lh.beat()                                    # 心跳先读回
     h = heads(env)
     assert (h["f1"]["line"], h["f1"]["origin"]["by"], h["f1"]["cause"]["by"]) == ("妈妈叫王芳，生日是 3 月 5 日", "edited", "fill")
-    assert h["f1"]["values"] == [{"value": "王芳", "type": "人物"}, {"value": "3 月 5 日", "type": "日期"}]
+    assert h["f1"]["values"] == [{"value": "王芳", "type": "人物", "who": None}, {"value": "3 月 5 日", "type": "日期"}]
     assert (h["f2"]["status"], h["f2"]["removed_by"]) == ("removed", "file")
     new = {e["line"]: e for e in h.values() if e["origin"]["by"] == "written"}
     assert {k: (e["kind"], e["section"]) for k, e in new.items()} == {
@@ -239,7 +251,7 @@ def test_file_edits_become_versions_and_nothing_he_wrote_is_lost(lh, env):
         "护照号 E12345678": ("chat.fact", "身份"), "猫叫咪咪": ("chat.fact", "宠物"), "车牌 AB12 CDE": ("chat.fact", "宠物"),
         "邮件都用英文回": ("chat.habit", None), "给王芳的消息都用中文": ("chat.habit", None)}
     assert new["护照号 E12345678"]["values"] == [{"value": "E12345678", "type": "证件"}]
-    assert new["给王芳的消息都用中文"]["values"] == [{"value": "王芳", "type": "人物"}]
+    assert new["给王芳的消息都用中文"]["values"] == [{"value": "王芳", "type": "人物", "who": None}]
     assert "f99" not in heads(env)
     after = about.read_text()
     for line in ("妈妈叫王芳，生日是 3 月 5 日", "随手写的一句，没有列表记号", "护照号 E12345678", "猫叫咪咪", "车牌 AB12 CDE"):
@@ -269,8 +281,8 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     about = Path(lh.settings.about_me)
     raw = ["刘雨桐", "E12345678", "07700900123", "曼城牛津路 12 号", "1990 年 3 月 5 日", "周明瀚", "孙悦琪"]
     lh.local.prepare = picks_all_facts          # 问题原样交给云端（换代号以后）
-    conv, _ = say(lh, c, "记住：我妈叫刘雨桐，护照号 E12345678，电话 07700900123，住在曼城牛津路 12 号，"
-                         "生日是 1990 年 3 月 5 日；以后给周明瀚的邮件都抄送我", [
+    conv, _ = say(lh, c, "记住：我护照号 E12345678，电话 07700900123，住在曼城牛津路 12 号，"
+                         "生日是 1990 年 3 月 5 日；我妈叫刘雨桐；以后给周明瀚的邮件都抄送我", [
                              fact("妈妈叫刘雨桐", "家人和朋友", ("刘雨桐", "人物")),
                              fact("护照号 E12345678", "身份", ("E12345678", "证件")),
                              fact("电话 07700900123", "住处和联系方式", ("07700900123", "电话")),
@@ -414,7 +426,7 @@ def test_a_value_that_is_not_in_the_line_keeps_it_off_the_cloud(lh, env):
     assert found(sent(lh), "记下了（关于你）：", r"<其他\d+>") and "妈妈叫王芳" not in sent(lh)
     lh.local.answers[FILL] = fill_from({"王芳": "人物"})
     lh.app.fill_memory()
-    assert heads(env)["f3"]["values"] == [{"value": "王芳", "type": "人物"}]
+    assert heads(env)["f3"]["values"] == [{"value": "王芳", "type": "人物", "who": None}]
 
 
 def test_only_his_own_words_go_into_the_extraction_prompt(lh, env):
@@ -531,7 +543,8 @@ def test_erasing_a_conversation_takes_only_what_came_from_there(lh, env):
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, erase.Scope(conversation=a), env.ctx.blobs))
     assert rep["memory"] == {"gone": 1, "kept": 1}
-    assert "记住的事：1 条跟着删掉；1 条只删从这里来的版本，你亲手改过的那一版留着" in erase.text(rep)
+    assert "记住的事：1 条跟着删掉" in erase.text(rep) and len(rep["memory_kept"]) == 1
+    assert f"记住的事 1 条（{rep['memory_kept'][0]}）只删从这里来的版本，别的版本（你亲手改过的、在别处说的）留着；要删：local-helper erase memory 编号" in erase.text(rep)
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(conversation=a), by="测试", screenpipe=None,
                   memory_files=lh.app.memory_files())
     h = heads(env)
@@ -586,7 +599,8 @@ def test_erase_one_entry_by_id(lh, env):
 # ───────────── App 里的「记住的事」那一页 ─────────────
 
 def rows(c) -> list[tuple[str, str, str | None]]:
-    return [(m["id"], m["line"], m["section"]) for m in c.memory()]
+    """那一页上在用的几条（以前的不算）。"""
+    return [(m["id"], m["line"], m["section"]) for m in c.memory() if m["status"] == "active"]
 
 
 def test_page_lists_everything_in_use_in_file_order(lh, env):
@@ -608,7 +622,7 @@ def test_page_lists_everything_in_use_in_file_order(lh, env):
     assert [got[i]["origin"] for i in ("f2", "f4", "h1")] == ["said", "written", "edited"]
     assert (got["f2"]["conversation_id"], got["f2"]["turn"], got["f4"]["turn"]) == (conv, 1, None)
     lh.wait(lambda: all(m["values_filled"] for m in c.memory()))
-    assert heads(env)["f4"]["values"] == [{"value": "孙悦琪", "type": "人物"}]
+    assert heads(env)["f4"]["values"] == [{"value": "孙悦琪", "type": "人物", "who": None}]
     with pytest.raises(ApiError) as e:
         c.call("GET", "/v1/memory", {"limit": 3})
     assert e.value.status == 400
@@ -625,7 +639,7 @@ def test_page_edit_is_the_same_as_editing_the_file(lh, env):
     assert (out["line"], out["origin"], out["status"], out["section"], out["values_filled"]) == (
         "妈妈叫赵敏", "edited", "active", "家人和朋友", False)
     assert "- 妈妈叫赵敏 ^f1\n- 姐姐叫李梅 ^f2\n" in about.read_text()
-    lh.wait(lambda: heads(env)["f1"]["values"] == [{"value": "赵敏", "type": "人物"}])
+    lh.wait(lambda: heads(env)["f1"]["values"] == [{"value": "赵敏", "type": "人物", "who": None}])
     about.write_text(about.read_text().replace("姐姐叫李梅", "姐姐叫赵敏"))
     lh.app.sync_memory()
     lh.app.fill_memory()
@@ -663,7 +677,8 @@ def test_page_drop_and_put_back(lh, env):
     cursor = c.sync("0")["cursor"]
     out = c.rewrite("f2", None)
     assert (out["status"], out["removed_by"], out["line"]) == ("removed", "app", "住在曼城")
-    assert rows(c) == [] and heads(env)["f1"]["status"] == "replaced" and "住在" not in about.read_text().split("\n", 1)[1]
+    assert rows(c) == [] and [(m["id"], bool(m["was"])) for m in c.memory()] == [("f1", True)] and heads(env)["f1"]["status"] == "replaced"          # 以前的，还在那一页
+    assert "住在" not in about.read_text().split("\n", 1)[1]
     assert c.rewrite("f2", None)["status"] == "removed" and versions(env, "f2") == 2        # 再点一次：原样
     assert [(m["id"], m["status"], m["removed_by"]) for m in mem_items(c, cursor)] == [("f2", "removed", "app")]
     (d,) = c.decisions(memory_id="f2")["decisions"]
@@ -706,7 +721,7 @@ def test_page_changes_only_the_line_he_saw(lh, env):
         assert {k: e.value.body["memory"][k] for k in ("id", "line", "status")} == {"id": "f1", "line": now, "status": "active"}
     about.write_text(about.read_text().replace("王芳", "王方"))
     stale(acts[0], "妈妈叫王芳", "妈妈叫王方")
-    lh.wait(lambda: heads(env)["f1"]["values"] == [{"value": "王方", "type": "人物"}])         # 没改成，读回来的那一句也补上名字
+    lh.wait(lambda: heads(env)["f1"]["values"] == [{"value": "王方", "type": "人物", "who": None}])         # 没改成，读回来的那一句也补上名字
     n = versions(env, "f1")
     for body in acts:
         stale(body, "妈妈叫王芳", "妈妈叫王方")
@@ -793,19 +808,40 @@ def test_he_can_see_what_a_line_he_wrote_came_to_manage(lh, env):
     assert managing(c, "h2") + managing(c, "h3") == []
 
 
+def test_every_example_of_a_rule_can_be_read():
+    """告诉他怎么说的那几个例子，照着说都读得出来，读成那一样。"""
+    assert {k: rules.read(x)["kind"] for k, x in rules.EXAMPLES.items()} == {k: k for k in rules.KINDS}
+    for k, x in rules.EXAMPLES.items():
+        got = {**rules.NONE, **rules.read(x)}
+        assert rules.check(got, x, x) and rules.unread(got, x).endswith("；单独说这一句就行") and f"例如「{x}」" in rules.unread({**got, "n": 5, "at": "05:00", "start": 1}, "三点以后别找我"), k
+
+
+@pytest.mark.parametrize("text", ["三点以后别找我", "十二点以后别找我"])
+def test_a_rule_that_cannot_be_read_is_shown_how_to_say_it(lh, env, text):
+    """他说的就这一句，还是读不出来：备注里不叫他单独说一遍，告诉他怎么说；照着说就管用。"""
+    c = lh.client()
+    hours = {**rules.NONE, "kind": "hours", "end": 21}
+    conv, _ = say(lh, c, text, [{**habit(text), "rule": hours}])
+    note = env.scalar("SELECT payload->'ask'->>'said' FROM records WHERE kind = 'gateway.turn' AND payload->>'conversation' = %s ORDER BY seq DESC LIMIT 1", conv)
+    assert "单独说" not in note and f"记下了（你的习惯）：{text}（还没照着办，这句话我没读准，先照旧；要说全从几点到几点，例如「只在早上 9 点到晚上 9 点找我」）" in note, note
+    say(lh, c, rules.EXAMPLES["hours"], [{**habit(rules.EXAMPLES["hours"]), "rule": {**hours, "start": 9}}], conv)
+    assert [e["rule"] for e in heads(env).values()] == [None, {"kind": "hours", "start": 9, "end": 21}]
+
+
 def test_a_said_rule_counts_only_when_his_own_words_say_it(lh, env, unfilled):
-    """在对话里说的：模型把「不要定在 8 点」摘成了「定在 8 点」，照样记下，不当规矩，备注里说没读准；名字晚填好也不会又认成规矩。
-    他单独说清楚一遍：以前那条开始管用，备注、决定都写管到了什么。"""
+    """在对话里说的：模型把「不要定在 8 点」摘成了「定在 8 点」：记的是他的原话，不当规矩，跟他说没读准；名字晚填好也不会又认成规矩。
+    他改了主意、说清楚一遍：记下、当场管用。以前那条是他不许的，模型说换掉了不算，留着，要他自己点头才撤。"""
     c = lh.client()
     wrong = {**habit(EIGHT, ("小满", "人物")), "rule": clock("08:00")}         # 列的名字这一句里没有：等后台填
-    say(lh, c, "没说几点的提醒不要定在早上 8 点", [wrong])
-    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], "记下了（你的习惯）：", rf"<其他\d+>{re.escape(normalize(f'（{remember.UNREAD}）'))}")
-    lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00")})
+    say(lh, c, his := "没说几点的提醒不要定在早上 8 点", [wrong])
+    said = env.scalar("SELECT payload->'ask'->>'said' FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")
+    assert f"记下了（你的习惯）：{his}（还没照着办，「{his}」我没读准，先照旧" in said and lh.cloud.bodies == []
+    lh.local.answers[FILL] = rule_filled({his: clock("08:00")})
     unfilled()
-    assert (heads(env)["h1"]["rule"], heads(env)["h1"]["values"]) == (None, [])
-    say(lh, c, f"以后{EIGHT}", [{**habit(EIGHT), "same": "h1", "rule": clock("08:00")}])
-    assert found(lh.cloud.bodies[-1]["messages"][-1]["content"], f"以前就记着（你的习惯）：{EIGHT}（以后没说几点的提醒定在 8:00）")
-    assert (len(heads(env)), heads(env)["h1"]["rule"], managing(c, "h1")) == (1, clock_rule("08:00"), ["以后没说几点的提醒定在 8:00"])
+    assert (heads(env)["h1"]["line"], heads(env)["h1"]["rule"], heads(env)["h1"]["values"]) == (his, None, [])
+    say(lh, c, f"以后{EIGHT}", [{**habit(EIGHT), "replaces": "h1", "rule": clock("08:00")}])
+    assert [(e["line"], e["status"], e["rule"]) for e in heads(env).values()] == [(his, "active", None), (EIGHT, "active", clock_rule("08:00"))]
+    assert [h["rule"] for h in env.r.get("/v1/memory/habits")["habits"]] == [None, "以后没说几点的提醒定在 8:00"]
 
 
 @pytest.mark.parametrize("how", ["写回来", "撤销"])
@@ -870,7 +906,7 @@ def test_a_replaced_habit_filled_later_counts_again_when_it_comes_back(lh, env, 
     assert (h["h1"]["status"], h["h1"]["rule"], h["h2"]["status"]) == ("replaced", clock_rule("08:00"), "active") and replaced(c, "h1") == []
     c.undo("h2")
     with env.pool.connection() as conn:
-        assert {k: (e["id"], e["rule"]) for k, e in rules.of(memory.habits(conn)).items()} == {"time": ("h1", clock_rule("08:00"))}
+        assert {k: [(e["id"], e["rule"]) for e in es] for k, es in rules.of(memory.habits(conn)).items()} == {"time": [("h1", clock_rule("08:00"))]}
 
 
 @pytest.mark.parametrize("last", ["一起写的", "改了字的", "又说了一遍的", "挪了节的", "写回来的"])
@@ -898,7 +934,7 @@ def test_which_of_two_habits_is_the_newer_one(lh, env, unfilled, last):
     assert (h[old]["status"], h[old]["replaced_by"], h[new]["status"]) == ("replaced", new, "active")
     assert len(replaced(c, old)) == 1 and replaced(c, new) == []
     with env.pool.connection() as conn:
-        assert rules.of(memory.habits(conn))["time"]["id"] == new
+        assert [e["id"] for e in rules.of(memory.habits(conn))["time"]] == [new]
 
 
 def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
@@ -916,9 +952,8 @@ def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
     assert {m["id"]: (m["line"], m["rule"]) for m in env.r.get("/v1/memory/habits")["habits"]} == want
     with env.pool.connection() as conn:
         ways = memory.habits(conn)
-    assert {k: e["id"] for k, e in rules.of(ways).items()} == {"time": "h3", "daily": "h4"}
-    assert set(rules.clocks(ways)) == {"time"} and rules.followup(ways) is None
-    assert [e["id"] for e in memory.for_model(ways)] == ["h1", "h2"]          # 当普通的一句，进本机模型的提示词
+    assert {k: [e["id"] for e in es] for k, es in rules.of(ways).items()} == {"time": ["h3"], "daily": ["h4"]}
+    assert [e["id"] for e in memory.for_model(ways)] == ["h2", "h1"]          # 当普通的一句，进本机模型的提示词；不许的在前面
     assert c.rewrite("h1", None)["status"] == "removed"
 
 
@@ -971,7 +1006,7 @@ def test_page_is_not_held_up_by_the_local_model(lh, env):
     finally:
         go.set()
     lh.wait(lambda: heads(env)["f1"]["values"])
-    assert heads(env)["f1"]["values"] == [{"value": "赵敏", "type": "人物"}] and len(lh.local.asked(FILL)) == 2
+    assert heads(env)["f1"]["values"] == [{"value": "赵敏", "type": "人物", "who": None}] and len(lh.local.asked(FILL)) == 2
 
 
 # ───────────── 本机的只读工具 ─────────────
@@ -991,7 +1026,7 @@ def test_memory_tools(lh, env):
     assert "section" not in habits["habits"][0]
     # 名字和类型只给要了的（./do 的关卡），工具给模型的那份没有
     [f1] = env.r.get("/v1/memory/facts", values=True)["facts"]
-    assert f1["values"] == [{"value": "王芳", "type": "人物"}] and f1 | facts["facts"][0] == f1 and "values" not in facts["facts"][0]
+    assert f1["values"] == [{"value": "王芳", "type": "人物", "who": None}] and f1 | facts["facts"][0] == f1 and "values" not in facts["facts"][0]
 
 
 # ───────────── 换代号（不走入口）─────────────

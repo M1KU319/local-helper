@@ -12,7 +12,7 @@
   · 后台活（worker.py，看图描述、总结都没活时才做；模型空着才发，一次一个请求；没有东西会发出这台 Mac 时不做，行先留着，Settings.sends_out）：没扫过的行按最新见到的在前，凑够 CHARS 个字
     一次给本地模型，用发出前再看一遍的提示词（gateway.SCAN）列名字；程序再按尾巴认单位名（pseudonym 的 guessed）。
     列出的名字要真在这几行里，记在它所在的那几行上（names，[{"text", "type"}]；没有名字是空列表）。
-    回答不能用：当场再问，一共 3 次；还不行，这几行记下原因（error），往下走。
+    回答不能用：当场再问，一共 3 次；还不行，这几行记下原因（error），往下走；local-helper retry name_scan 放回去重扫（again）。
 gateway.candidates 读这里：列出的名字见过一次就算（屏幕描述的除外），在几条记录里见过就是几次。
 """
 
@@ -109,7 +109,7 @@ class NameScanProjector(Projector):
     def project(self, ctx: Ctx, cur: Cursor, head: dict) -> None:
         if self._errands.add(head):
             return
-        _put(cur, head["source_id"], head["kind"], head["ext_id"], [head["seq"]], head["t_event"], text(ctx, head))
+        self._put(cur, head["source_id"], head["kind"], head["ext_id"], [head["seq"]], head["t_event"], text(ctx, head))
         if head["kind"] == voice.MEMO:
             self._buckets.add(head)
 
@@ -121,14 +121,14 @@ class NameScanProjector(Projector):
             self._drop(cur, "source_id = %s AND kind = %s AND t_event >= %s AND t_event < %s",
                        (source_id, voice.TRANSCRIPT, start, start + screen.BUCKET))
             for head, _, body in voice.docs(cur, source_id, start):
-                _put(cur, source_id, voice.TRANSCRIPT, head["ext_id"], [head["seq"]], head["t_event"], body)
+                self._put(cur, source_id, voice.TRANSCRIPT, head["ext_id"], [head["seq"]], head["t_event"], body)
         if ids := self._errands.take():
             self._drop(cur, "kind = %s AND ext_id = ANY(%s)", (errand.DOC, ids))
             seqs = {r["id"]: r["seqs"] for r in cur.execute(
                 "SELECT split_part(ext_id, '/', 1) AS id, array_agg(seq ORDER BY seq) AS seqs FROM records WHERE source_id = %s"
                 " AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL GROUP BY 1", (errand.SOURCE, ids))}
             for head, title, body in errand.indexed(cur, self.name, ids):
-                _put(cur, head["source_id"], errand.DOC, head["ext_id"], seqs[head["ext_id"]], head["t_event"], f"{title}\n{body}")
+                self._put(cur, head["source_id"], errand.DOC, head["ext_id"], seqs[head["ext_id"]], head["t_event"], f"{title}\n{body}")
         if self._dropped:
             _orphans(cur, list(self._dropped))
             self._dropped = set()
@@ -151,17 +151,17 @@ class NameScanProjector(Projector):
         for r in cur.execute(f"DELETE FROM name_texts WHERE {where} RETURNING lines", args):    # where 来自代码里的常量
             self._dropped.update(r["lines"])
 
-
-def _put(cur: Cursor, source_id: str, kind: str, ext_id: str, seqs: list[int], t_event: datetime, body: str) -> None:
-    lines = lines_of(body)
-    if not lines:
-        return
-    hashes = [line_hash(x) for x in lines]
-    cur.execute("INSERT INTO name_lines (hash, line, first_seq, pos) SELECT * FROM unnest(%s::bigint[], %s::text[], %s::bigint[],"
-                " %s::int[]) ON CONFLICT DO NOTHING", (hashes, lines, [max(seqs)] * len(lines), list(range(len(lines)))))
-    cur.execute("INSERT INTO name_texts (source_id, kind, ext_id, seqs, t_event, lines) VALUES (%s, %s, %s, %s, %s, %s)"
-                " ON CONFLICT (source_id, kind, ext_id) DO UPDATE SET seqs = EXCLUDED.seqs, t_event = EXCLUDED.t_event,"
-                " lines = EXCLUDED.lines", (source_id, kind, ext_id, seqs, t_event, hashes))
+    def _put(self, cur: Cursor, source_id: str, kind: str, ext_id: str, seqs: list[int], t_event: datetime, body: str) -> None:
+        """换掉这一条以前的那几行：新的一版可能在别的 10 分钟里，以前的不先删掉，没人用的字就留在 name_lines 里，彻底删除也够不着。"""
+        self._drop(cur, "source_id = %s AND kind = %s AND ext_id = %s", (source_id, kind, ext_id))
+        lines = lines_of(body)
+        if not lines:
+            return
+        hashes = [line_hash(x) for x in lines]
+        cur.execute("INSERT INTO name_lines (hash, line, first_seq, pos) SELECT * FROM unnest(%s::bigint[], %s::text[], %s::bigint[],"
+                    " %s::int[]) ON CONFLICT DO NOTHING", (hashes, lines, [max(seqs)] * len(lines), list(range(len(lines)))))
+        cur.execute("INSERT INTO name_texts (source_id, kind, ext_id, seqs, t_event, lines) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (source_id, kind, ext_id, seqs, t_event, hashes))
 
 
 def _orphans(cur: Cursor, hashes: list[int]) -> None:
@@ -194,6 +194,11 @@ def todo(conn: Connection) -> list[dict]:
         out.append(r)
         n += len(r["line"]) + 1
     return out
+
+
+def again(conn: Connection) -> int:
+    """没扫成的行放回去，后台活接着扫（local-helper retry name_scan）。返回几行。"""
+    return conn.execute("UPDATE name_lines SET scanned_at = NULL, error = NULL WHERE error IS NOT NULL").rowcount
 
 
 def prompt(lines: list[dict]) -> str:

@@ -696,22 +696,27 @@ def undated_events(conn: Connection, *, type_: str | None = None, identifier: st
     return conn.execute(f"SELECT count(*) AS n FROM events WHERE {sql}", args).fetchone()["n"]
 
 
-def _bookmark(cursor, name: str = "") -> tuple[list[str], list[str]]:
-    """采集器的书签（collectors/drain.py 的 Mark）里说的：还没收成的（没搬成的那几个，和从第几个起停住了），丢了的。
-    是哪个文件夹、哪张表的第几个，为什么。"""
-    stuck, lost = [], []
+def bookmark(cursor, name: str = "") -> tuple[list[str], dict[str, dict]]:
+    """采集器的书签（collectors/drain.py 的 Mark）里说的：还没收成的（没搬成的那几个，和从第几个起停住了），一样一句；
+    丢了的，哪个文件夹、哪张表 → {n, last, why, day}。"""
+    stuck, lost = [], {}
     for k, v in cursor.items() if isinstance(cursor, dict) else ():
         if k == "stuck" and isinstance(v, dict):
             stuck += [f"{name} {i}：{why}" for i, why in v.items()]
         elif k == "down" and isinstance(v, dict):
-            stuck.append(f"{name} 从第 {v.get('from')} 个起停住了（{v.get('day')} 起）：{v.get('why')}")
+            since = f"从第 {v['from']} 个起" if "from" in v else "整个"
+            stuck.append(f"{name} {since}停住了（{v.get('day')} 起）：{v.get('why')}")
         elif k == "lost" and isinstance(v, dict):       # 邮件写在文件夹自己那一项里；搬运器放在一起，按哪张表
-            lost += [f"{table} 丢了 {x.get('n')} 个，最后一个是第 {x.get('last')} 个（{x.get('day')}）：{x.get('why')}"
-                     for table, x in ({name: v} if "n" in v else v).items() if isinstance(x, dict)]
+            lost |= {table: x for table, x in ({name: v} if "n" in v else v).items() if isinstance(x, dict)}
         else:
-            more = _bookmark(v, k)
-            stuck, lost = stuck + more[0], lost + more[1]
+            more = bookmark(v, k)
+            stuck, lost = stuck + more[0], lost | more[1]
     return stuck, lost
+
+
+def gone(where: str, x: dict) -> str:
+    """丢了的一样，写成一句。"""
+    return f"{where} 丢了 {x.get('n')} 个，最后一个是第 {x.get('last')} 个（{x.get('day')}）：{x.get('why')}"
 
 
 def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
@@ -725,7 +730,8 @@ def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
         s["hours_since_last_received"] = round(age, 2) if age is not None else None
         s["stale"] = age is None or age > stale_hours
         # stuck：那头还有、没收成的；空的就是都收了。lost：没收成，那头又删掉了的，找不回来
-        s["stuck"], s["lost"] = _bookmark(s.pop("cursor"))
+        s["stuck"], lost = bookmark(s.pop("cursor"))
+        s["lost"] = [gone(where, x) for where, x in lost.items()]
 
     head = conn.execute("SELECT COALESCE(max(seq), 0) AS head FROM records").fetchone()["head"]
     rows = {r["name"]: r for r in conn.execute("SELECT * FROM projections")}
