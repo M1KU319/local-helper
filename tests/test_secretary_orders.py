@@ -16,7 +16,7 @@ from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import inferred, proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import INBOX, consent, correct, ledger, memos, plain, server, when
+from local_helper.secretary import INBOX, consent, correct, ledger, memos, server, when
 from local_helper.secretary.client import follow
 from local_helper.vision import BadAnswer
 
@@ -663,12 +663,26 @@ def test_a_short_name_beside_an_order_for_two(lh, env, monkeypatch, name, text, 
     assert {x for x, i in ids.items() if head(env, i)["status"] == "cancelled"} == (gone or {name}) and set(which(env, note)) == asks
 
 
-def test_a_filler_character_alone_is_no_name():
-    """「还是取消吧」没说到还书，「把车叫来」没说到叫车：要整个写着才算。光是一个字的内容，照旧不算（「别忘了」没说到「别」）。"""
-    for text, line in (("还是取消吧", "还书"), ("还是买书吧", "还书"), ("把车叫来", "叫车"), ("叫他来", "叫车"), ("我要还，书不买了", "还书"), ("还没定", "还"), ("别忘了交表", "别")):
-        assert not plain.mentions(text, line), (text, line)
-    for text, line in (("还书留着", "还书"), ("把还书那条取消", "还书"), ("不叫车了", "叫车"), ("还钱改到十点", "还钱")):
-        assert plain.mentions(text, line), (text, line)
+@pytest.mark.parametrize("text,line,cancel", [
+    ("还是取消吧", "还书", False), ("还是买书吧", "还书", False), ("把车叫来", "叫车", False),
+    ("叫他来", "叫车", False), ("我要还，书不买了", "还书", False), ("还没定", "还", False),
+    ("别忘了交表", "别", False), ("还书留着", "还书", False), ("把还书那条取消", "还书", True),
+    ("不叫车了", "叫车", True), ("还钱改到十点", "还钱", False),
+])
+def test_a_filler_character_alone_is_no_name(lh, env, text, line, cancel):
+    """The supplied decision alone controls cancellation. Similar characters confer no identity."""
+    from test_agent_kernel import head as current, plan
+    c = lh.client()
+    rid, _ = put(lh, env, line)
+    other, _ = put(lh, env, "其他")
+    row = current(lh, rid)
+    actions = [dict(tool="cancel", target=rid, version=row["seq"])] if cancel else []
+    lh.local.plan = plan(*actions).model_dump()
+    result = follow(c.send(uid(), uid(), text, scope=dict(tools=["cancel"], local_only=True)))
+    assert result["end"]["type"] == "done"
+    assert current(lh, rid)["payload"]["status"] == ("cancelled" if cancel else "active")
+    assert current(lh, other)["payload"]["status"] == "active"
+    assert not lh.cloud.bodies
 
 
 def test_a_name_the_model_wrote_down_as_the_reason_still_counts(lh, env):

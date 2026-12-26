@@ -9,7 +9,8 @@ from urllib.parse import quote_plus
 
 import pytest
 from test_consent_sources import asked, goes_out, kept_back, listing, looked, pushed, recorded, seen_all, step
-from test_secretary import ASKED, CHECK, CORRECT, INFERRED, LOCAL_ANSWER, MEMO, REMEMBER, uid
+from privacy_decision import LOCAL, ORDINARY
+from test_secretary import HUSH, ASKED, CHECK, CORRECT, INFERRED, LOCAL_ANSWER, MEMO, REMEMBER, uid
 from test_secretary_consent import chat, follow, head, lh, memory_heads, remind  # noqa: F401
 from test_secretary_proactive import proactive, reminders
 
@@ -289,6 +290,10 @@ def test_a_change_made_with_the_line_in_view(lh, env, how):              # noqa:
 
 # ───────────── 办的事里用过那一条 ─────────────
 
+def exposure(env, *ids):
+    return [[e["id"], e["created_ms"], e["changed_ms"]] for e in memory_heads(env) if e["id"] in ids]
+
+
 def errand_with(env, kind: str, at: str, /, **payload) -> None:
     """./do 记下的一步（填的一格、问 Gemini 的一次），关卡写的样子。"""
     now = ledger.now_ms()
@@ -301,16 +306,18 @@ def errand_with(env, kind: str, at: str, /, **payload) -> None:
 def test_an_errand_that_used_the_line(lh, env, where, which):            # noqa: F811
     """办的一件事那一篇里引着记住的一条（一格的依据，问 Gemini 的话里提到的）：那一条写着别往外说，这一篇不发；别的一条写着的，不碍事。"""
     c = lh.client()
+    lh.local.answers[HUSH] = lambda prompt: LOCAL if "别告诉别人" in prompt else ORDINARY
     c.remember("fact", "健康的事别告诉别人")
     e = c.remember("fact", LINE if which == "写着" else PLAIN)
     seen_all(lh, env)
     step(env, "填借用登记那张表")
+    reads = exposure(env, e["id"])
     if where == "填的一格":
         errand_with(env, errand.STEP, "t1", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="在哪儿",
-                    cell="c1", value="邻居家", why=None, new_site=None, basis="about_me", source=e["id"], cites=[{"id": e["id"], "line": e["line"]}], exact=True)
+                    memory_reads=reads, cell="c1", value="邻居家", why=None, new_site=None, basis="about_me", source=e["id"], cites=[{"id": e["id"], "line": e["line"]}], exact=True)
     else:
-        errand_with(env, errand.STEP, "t0", do="open", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page=None, group=None, on=None, why=None, new_site=None)
-        errand_with(env, errand.CONSULT, "a1", state="done", question="折叠梯借出去了，登记表上这一格怎么填", answer="填邻居家", why=None)
+        errand_with(env, errand.STEP, "t0", memory_reads=[], do="open", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page=None, group=None, on=None, why=None, new_site=None)
+        errand_with(env, errand.CONSULT, "a1", memory_reads=reads, state="done", question="折叠梯借出去了，登记表上这一格怎么填", answer="填邻居家", why=None)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     env.project()
     if which == "写着":
@@ -334,22 +341,24 @@ WROTE = {"猜的理由": ("她现在在青桐医院，多半不能同行", "一�
 @pytest.mark.parametrize("which", ["写着", "没写", "没提到"])
 @pytest.mark.parametrize("where", WROTE)
 def test_an_errand_whose_model_copied_the_line(lh, env, where, which):   # noqa: F811
-    """办事的模型自己写的字里抄了记住的一条，没带编号：照字认。那一条写着别往外说，这一篇不发；没写的，照发；没提到它的，照发。"""
+    """办事的模型自己写的字里抄了记住的一条，没带编号：按实际交付版本核对。那一条写着别往外说，这一篇不发；没写的，照发；没提到它的，照发。"""
     c = lh.client()
-    c.remember("fact", WARD + "，别告诉别人" * (which != "没写"))
+    lh.local.answers[HUSH] = lambda prompt: LOCAL if "别告诉别人" in prompt else ORDINARY
+    entry = c.remember("fact", WARD + "，别告诉别人" * (which != "没写"))
     seen_all(lh, env)
     said = WROTE[where][which == "没提到"]
     step(env, "填借用登记那张表")
-    cell = {"do": "fill", "state": "done", "url": "https://visa.example.com", "site": "visa.example.com", "title": "借用登记", "page": "登记", "group": "", "on": "备注", "cell": "c1",
+    reads = [] if which == "没提到" else exposure(env, entry["id"])
+    cell = {"memory_reads": reads, "do": "fill", "state": "done", "url": "https://visa.example.com", "site": "visa.example.com", "title": "借用登记", "page": "登记", "group": "", "on": "备注", "cell": "c1",
             "why": None, "new_site": None, "value": "无", "basis": "guess", "source": "没有依据", "cites": [], "exact": False}
     page = {"basis": "page", "source": "备注可以不填", "cites": [{"line": "备注可以不填"}], "exact": True}
     errand_with(env, errand.STEP, "t1", **cell | {
         "猜的理由": {"source": said}, "怎么推的": {**page, "how": said}, "填的一截，说是网页上的": {**page, "value": said}, "网页改成别的以前填的": {**page, "typed": said},
         "说是网页上的那一句": {**page, "source": said, "cites": [{"line": said}]}}.get(where, {}))
     if where == "要打开的网址":
-        errand_with(env, errand.STEP, "t2", do="open", state="done", url=said, site="visa.example.com", title="", page=None, group=None, on=None, why="没点过名", new_site=None)
+        errand_with(env, errand.STEP, "t2", memory_reads=reads, do="open", state="done", url=said, site="visa.example.com", title="", page=None, group=None, on=None, why="没点过名", new_site=None)
     if where == "判办完没有的理由":
-        errand_with(env, errand.VERDICT, "v1", verdict="没办完", missing=["交上去"], why=[], upto={"steps": 1},
+        errand_with(env, errand.VERDICT, "v1", memory_reads=reads, verdict="没办完", missing=["交上去"], why=[], upto={"steps": 1},
                     requirements=[{"id": "r1", "text": "备注填好了", "status": "satisfied", "reason": said}])
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     p = asked(lh, env, c, "借用登记")
@@ -361,6 +370,7 @@ def test_an_errand_whose_model_copied_the_line(lh, env, where, which):   # noqa:
 def test_an_errand_that_could_look_up_anything(lh, env, where):         # noqa: F811
     """办事的模型查得了整本总账、文件、命令的输出以后，查了什么没记下来：它写的字说不清出自哪里，这一篇不发，本机照样看得到。"""
     c = lh.client()
+    lh.local.answers[HUSH] = lambda prompt: LOCAL if "别告诉别人" in prompt else ORDINARY
     seen_all(lh, env)
     step(env, "填借用登记那张表", **({"asked": "登记表上的联系人写谁？"} if where == "它问了他、那一轮没记下来" else {}))
     if where == "做的一步":
@@ -381,15 +391,17 @@ def test_an_errand_that_could_look_up_anything(lh, env, where):         # noqa: 
 def test_an_errand_whose_model_read_the_line_before_it_changed(lh, env, how, when, held):   # noqa: F811
     """它读的时候那一条还在，办到一半他改掉了、去掉了，它再写出来的还是那一条的字。办以前就改掉的，它没读过。"""
     c = lh.client()
+    lh.local.answers[HUSH] = lambda prompt: LOCAL if "别告诉别人" in prompt else ORDINARY
     e = c.remember("fact", WARD + "，别告诉别人")
     seen_all(lh, env)
     change = lambda: (c.rewrite(e["id"], "妈妈出院了" if how == "改掉" else None), seen_all(lh, env))           # noqa: E731
     if when == "办以前":
         change()
     step(env, "填借用登记那张表")
+    reads = exposure(env, e["id"]) if when == "办到一半" else []
     if when == "办到一半":
         change()
-    errand_with(env, errand.STEP, "t1", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="住址", cell="c1",
+    errand_with(env, errand.STEP, "t1", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on="住址", memory_reads=reads, cell="c1",
                 why=None, new_site=None, value="青桐医院", basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     p = asked(lh, env, c, "借用登记")
@@ -398,14 +410,16 @@ def test_an_errand_whose_model_read_the_line_before_it_changed(lh, env, how, whe
 
 @pytest.mark.parametrize("value, held", [("07700900123", True), ("+44 7700-900123", True), ("07700|900123", True), ("07700900456", False), ("2026", False)])
 def test_a_number_alone_is_enough(lh, env, value, held):                 # noqa: F811
-    """填的只有一个号码：和那一条里的一样，也算提到了，怎么分组写、分两格填都一样。只是同一个年份的不算。"""
+    """来源受限的号码分格填写仍不能发送；未读的记忆不影响无关号码。"""
     c = lh.client()
-    c.remember("fact", "妈妈 2026 年换的电话是 07700 900123，别告诉别人")
+    lh.local.answers[HUSH] = lambda prompt: LOCAL if "别告诉别人" in prompt else ORDINARY
+    entry = c.remember("fact", "妈妈 2026 年换的电话是 07700 900123，别告诉别人")
     seen_all(lh, env)
     step(env, "填借用登记那张表")
+    reads = exposure(env, entry["id"]) if held else []
     for i, part in enumerate(value.split("|"), 1):
         errand_with(env, errand.STEP, f"t{i}", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on=f"号码 {i}",
-                    cell=f"c{i}", why=None, new_site=None, value=part, basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
+                    cell=f"c{i}", memory_reads=reads, why=None, new_site=None, value=part, basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     p = asked(lh, env, c, "借用登记")
     kept_back(p, errand.DOC, "借用登记") if held else goes_out(p, errand.DOC, "借用登记")
@@ -417,14 +431,16 @@ BORN = "1987 年 3 月 12 日出生，别告诉别人"
 @pytest.mark.parametrize("values, held", [(v, True) for v in (["1987-03-12"], ["1987/3/12"], ["12 March 1987"], ["12/03/1987"], ["19870312"], ["3 月 12 日 1987 年"], ["3 月 12 日"], ["12", "3", "1987"], ["1987", "March", "12"])]
                          + [(v, False) for v in (["1987"], ["1987-03-13"], ["1987-12-03"], ["12", "4", "1987"])], ids=lambda x: " / ".join(x) if isinstance(x, list) else None)
 def test_a_day_alone_is_enough(lh, env, values, held):                   # noqa: F811
-    """填的只有一个日子：和那一条里的是同一天，也算提到了，怎么写、写没写年、是不是分成三格填都一样。只是同一个年份的不算。"""
+    """实际读取的生日分格填写同样受限，未读的记忆不影响无关日期。"""
     c = lh.client()
-    c.remember("fact", BORN)
+    lh.local.answers[HUSH] = lambda prompt: LOCAL if "别告诉别人" in prompt else ORDINARY
+    entry = c.remember("fact", BORN)
     seen_all(lh, env)
     step(env, "填借用登记那张表")
+    reads = exposure(env, entry["id"]) if held else []
     for i, value in enumerate(values, 1):
         errand_with(env, errand.STEP, f"t{i}", do="fill", state="done", url="https://visa.example.com", site="visa.example.com", title="借用登记", page="登记", group="", on=f"第 {i} 格",
-                    cell=f"c{i}", why=None, new_site=None, value=value, basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
+                    cell=f"c{i}", memory_reads=reads, why=None, new_site=None, value=value, basis="page", source="照样填", cites=[{"line": "照样填"}], exact=True)
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
     p = asked(lh, env, c, "借用登记")
     kept_back(p, errand.DOC, "借用登记") if held else goes_out(p, errand.DOC, "借用登记")
@@ -437,9 +453,28 @@ OTHER_DAY = ("1987", "1987 年", "1987-03-13", "1987-04-12", "1987-12-03", "1987
 
 
 @pytest.mark.parametrize("line", [BORN, "生日 1987-03-12，别告诉别人", "born 12 March 1987, keep it to yourself", "一九八七年三月十二日出生，别告诉别人", "3 月 12 日出生，别告诉别人"])
-def test_one_day_however_it_is_written(line):
-    assert [x for x in SAME_DAY if not consent.mentioned(x, line)] == []
-    assert [x for x in OTHER_DAY if consent.mentioned(x, line)] == []
+def test_one_day_however_it_is_written(lh, env, line):
+    """Every spelling is safe without a read and restricted after the same private read."""
+    lh.local.answers[HUSH] = LOCAL
+    private = lh.client().remember("fact", line)
+    seen_all(lh, env)
+    reads = exposure(env, private["id"])
+    assert reads
+    for i, page in enumerate(([], reads, None)):
+        task = f"day-{i}"
+        records = []
+        for j, value in enumerate((*SAME_DAY, *OTHER_DAY)):
+            t = ledger.now_ms()
+            payload = dict(do="fill", value=value, basis="page", cites=[])
+            if page is not None:
+                payload["memory_reads"] = page
+            records.append(ledger.record(errand.STEP, f"{task}/t{j}", payload, t, source=errand.SOURCE))
+        env.w.upload(records)
+        with env.pool.connection() as conn:
+            got = consent._quoted(conn, task)
+            assert bool(consent.held(conn, {task: got})) == (page != [])
+            assert (consent.UNCLEAR in got) == (page is None)
+            assert any(isinstance(x, consent.Used) for x in got) == bool(page)
 
 
 # ───────────── 备注里引着那一句 ─────────────

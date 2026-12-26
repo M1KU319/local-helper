@@ -219,8 +219,25 @@ def now() -> int:
     return int(time.time() * 1000)
 
 
+def memory_reads() -> list[list] | None:
+    """Record versions delivered to this run, never model claims or copies of the lines.
+    An unfinished or unverified callback makes further provenance incomplete.
+    """
+    calls = [g["id"] for g in rows("gate.jsonl") if g["tool"] in FREE[1:] and g["decision"] == "allow"]
+    done = [a["id"] for a in rows("after.jsonl") if a.get("memory_read")]
+    if sorted(calls) != sorted(done) or len(calls) != len(set(calls)):
+        return None
+    pages = rows("facts.jsonl")
+    if len(pages) != len(done):
+        return None
+    versions = {(key, e["created_ms"], e["changed_ms"]) for page in pages for key, e in page.items()}
+    return [list(row) for row in sorted(versions)]
+
+
 def ledger(kind: str, ext_id: str, t_ms: int, payload: dict) -> None:
     """一条记录，先写进这次的文件夹。同一个 ext_id 再写一次是它的新一版。"""
+    if kind in ("errand.step", "errand.ask", "errand.verdict"):
+        payload = {**payload, "memory_reads": memory_reads()}
     add("ledger.jsonl", {"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": now(),
                          "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": {"errand": RUN.name, **payload}})
 
@@ -959,19 +976,20 @@ def after(d: dict) -> dict:
         return {}
     if name in FREE[1:]:
         key, prefix = ("facts", "f") if name == ABOUT else ("habits", "h")
-        add("after.jsonl", {"id": d["id"]})
         try:
             supplied = json.loads(d["text"])[key]
             facts = {e["id"]: {k: e[k] for k in ("line", "created_ms", "changed_ms")} for e in supplied}
             if (not isinstance(supplied, list) or len(facts) != len(supplied)
                     or not all(ID.fullmatch(i) and i.startswith(prefix) and isinstance(e["line"], str)
                                and type(e["created_ms"]) is int and type(e["changed_ms"]) is int for i, e in facts.items())):
-                return {}
+                raise ValueError("invalid memory receipt")
         except (KeyError, TypeError, ValueError):
+            add("after.jsonl", {"id": d["id"], "unverified": True})
             return {}
         if name == ABOUT:
             mark()
         add("facts.jsonl", facts)
+        add("after.jsonl", {"id": d["id"], "memory_read": True})
         return {}
     if name in dispatch.INPUTS and not dispatch.dispatched(RUN, g):
         add("after.jsonl", {"id": d["id"], "unverified": True})

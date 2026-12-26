@@ -67,17 +67,6 @@ local_helper/secretary/__init__.py title_parts BOUNDARY_REGEX d56b631d5be14bc3	p
 local_helper/secretary/__init__.py title_parts BOUNDARY_REGEX 3ea9a3d9119b3d3c	privacy
 local_helper/secretary/__init__.py own_window BOUNDARY_REGEX 5cf97ffd28838351	privacy
 local_helper/secretary/checklist.py load TEXT_GATE 6746cf0168bf09b9	memory
-local_helper/secretary/consent.py mentioned BOUNDARY_REGEX f01652721ac59c73	privacy
-local_helper/secretary/consent.py _figures BOUNDARY_REGEX 82c7d5552a91d273	privacy
-local_helper/secretary/consent.py _figures BOUNDARY_REGEX 9efb4577aae3422d	privacy
-local_helper/secretary/consent.py _figures BOUNDARY_REGEX 56e1d02e8ede0453	privacy
-local_helper/secretary/consent.py _days BOUNDARY_REGEX 26af70b395970e4c	privacy
-local_helper/secretary/consent.py _days BOUNDARY_REGEX 29958debc76f67f4	privacy
-local_helper/secretary/consent.py _days.between BOUNDARY_REGEX 157a6605f56c0a90	privacy
-local_helper/secretary/consent.py _days.year BOUNDARY_REGEX eacbc5a18cf96154	privacy
-local_helper/secretary/consent.py _days BOUNDARY_REGEX fadd7b4474b0127a	privacy
-local_helper/secretary/consent.py _days BOUNDARY_REGEX 8fffab5a434f511a	privacy
-local_helper/secretary/consent.py _days BOUNDARY_REGEX f484ee57532b49e5	privacy
 local_helper/secretary/errands.py typed BOUNDARY_REGEX 4ef8dec7fd549b4c	source
 local_helper/secretary/errands.py typed BOUNDARY_REGEX 41beb055ef0eb554	source
 local_helper/secretary/learn.py _kept TEXT_GATE 56956032c5c31aa8	memory
@@ -100,9 +89,6 @@ local_helper/secretary/names.py stale TEXT_GATE 07922d9f76110fb2	envelope
 local_helper/secretary/period.py unmarked BOUNDARY_REGEX 299b9b22fd977fad	memory
 local_helper/secretary/period.py spans BOUNDARY_REGEX 9118296efb47aaa9	memory
 local_helper/secretary/phrase.py flat BOUNDARY_REGEX 08cebbae0619620c	privacy
-local_helper/secretary/phrase.py number BOUNDARY_REGEX dc50f49e7bd36e1a	privacy
-local_helper/secretary/plain.py core BOUNDARY_REGEX bec4ccc53c27b7fe	privacy
-local_helper/secretary/plain.py core BOUNDARY_REGEX 22ca82d3ad5089c9	privacy
 local_helper/secretary/plain.py undated BOUNDARY_REGEX 7fc4cbd972b7a67a	privacy
 local_helper/secretary/rules.py known BOUNDARY_REGEX af2cbf2e478f6939	policy
 local_helper/secretary/rules.py _fits TEXT_GATE 72af8f63a8b80f43	policy
