@@ -58,6 +58,7 @@ const button = {
          getAttribute: n => n === 'action' ? 'send?token=synthetic-secret' : 'post'},
   formAction: action, formMethod: 'post'
 };
+button.form.elements = [button];
 let looks = 0, clicks = 0;
 const tab = {
   url: () => url, goto() {}, title: () => 'Example',

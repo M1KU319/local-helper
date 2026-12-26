@@ -38,7 +38,11 @@ def digest(data) -> str:
 
 
 def target(st: dict, ref: str) -> str:
-    return digest([st["url"], st["look"], st["items"][ref]])
+    action = st["items"][ref]
+    if action.get("plan"):
+        # Bind the visible checklist as well as the per-control commitments on the submitter.
+        return digest([st["url"], st["look"], action, st["items"], st["seen"], st["filled"]])
+    return digest([st["url"], st["look"], action])
 
 
 def issue(row: dict, source: str, st: dict) -> dict:

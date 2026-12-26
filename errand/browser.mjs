@@ -12,6 +12,7 @@
 // open、fill、click 动手以前先查 gate.jsonl：关卡没放行过这一次的调用，就是钩子没跑（没批准），一律不做。
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
 import os from 'node:os';
 
 const M = os.homedir() + '/.qwen/browser-use/node_modules/';
@@ -39,9 +40,27 @@ function describe(el) {
   const named = (ids) => clean((ids ?? '').split(/\s+/).map((i) => (i ? root.getElementById(i)?.innerText : '')).join(' '));
   const tag = t.tagName.toLowerCase(), type = tag === 'input' || tag === 'button' ? t.type : tag;
   const tableCell = t.closest('td,th,dd'), cell = tableCell?.previousElementSibling;
-  const column = tableCell ?? t.closest('[role=cell],[role=gridcell]');
-  const row = t.closest('tr,[role=row]');
-  const header = row?.querySelector('th[scope=row],[role=rowheader]');
+  // Ref 与表单序号只是定位线索。节点替换、换行或换表单时，旧批准不能沿用。
+  // 页面内只存节点编号，不放令牌、字段原值或宿主权限。跨页历史用另一组稳定的键。
+  const nodes = globalThis[Symbol.for('errand.controls')] ??= new WeakMap();
+  const node = (e) => {
+    if (!e) return null;
+    if (!nodes.has(e)) nodes.set(e, Math.random().toString(36));
+    return nodes.get(e);
+  };
+  const position = (e) => {
+    const column = e.closest('td,th,dd') ?? e.closest('[role=cell],[role=gridcell]');
+    const row = e.closest('tr,[role=row]'), header = row?.querySelector('th[scope=row],[role=rowheader]');
+    return [row?.id, row?.getAttribute('aria-rowindex'), column?.cellIndex, clean(header?.innerText), clean(column?.previousElementSibling?.innerText)];
+  };
+  const owner = t.form, controls = owner && Array.from(owner.elements ?? []);
+  const slot = owner ? controls.indexOf(t) : -1;
+  const scope = owner ? [Array.from(t.ownerDocument.forms ?? []).indexOf(owner), owner.id, owner.name] : null;
+  // 不创建 FormData，避免触发网页的 formdata 事件。按实际归属（含 form= 引用）和 DOM 顺序逐个核对。
+  const entry = (e) => [node(e), node(e.form), e.id, e.getAttribute('name'), e.tagName, e.type, position(e),
+    e.getAttribute('aria-label'), e.getAttribute('aria-labelledby'), e.autocomplete, e.placeholder, e.title,
+    Array.from(e.labels ?? [], label => clean(label.innerText)), e.required, e.disabled, !!e.closest('fieldset[disabled]'), e.readOnly, e.checked, e.value, e.getAttribute('dirname'),
+    e.options && Array.from(e.options, o => [o.label, o.value, o.selected, o.disabled, o.parentElement?.disabled])];
   const own = clean(named(a('aria-labelledby')) || a('aria-label') || [...(t.labels ?? [])].map((l) => l.innerText).join(' '));
   const label = own || clean(cell?.innerText) || clean(a('placeholder') || a('title')) || clean(t.previousElementSibling?.innerText).slice(0, 40);
   const box = t.closest('fieldset,[role=group],[role=radiogroup]');
@@ -52,9 +71,18 @@ function describe(el) {
     : type === 'radio' || a('role') === 'radio' ? (on ? own : '')
     : tag === 'select' ? (!opt || opt.value === '' ? '' : picked(opt.label))
     : 'value' in t && tag !== 'button' ? t.value : a('role') === 'combobox' ? picked(t.innerText) : clean(t.innerText);
-  let form = null, destination = null;
+  let form = null, destination = null, submission = null;
   if (t.form && (type === 'submit' || type === 'image')) {
     // DOM 已按文档的 base 和当前提交按钮的覆盖属性解析地址，空覆盖值也有自己的语义。
+    if (slot >= 0 && controls.every(c => c.form === owner && ['INPUT', 'BUTTON', 'SELECT', 'TEXTAREA', 'FIELDSET', 'OUTPUT'].includes(c.tagName))) {
+      submission = {
+        settings: [t.formEnctype || owner.enctype, t.formTarget || owner.target, t.formNoValidate, owner.noValidate, owner.acceptCharset],
+        entries: controls.map(entry),
+        fields: controls.flatMap((c, n) => c.getAttribute('name') && !c.disabled && !c.closest('fieldset[disabled]') &&
+          (c === t || !['button', 'submit', 'reset', 'image'].includes(c.type)) ? [n] : []),
+        upload: controls.some(c => c.type === 'file' && c.files?.length)
+      };
+    }
     const action = a('formaction') === null ? t.form.action : t.formAction;
     const method = a('formmethod') === null ? t.form.method : t.formMethod;
     form = { method: typeof method === 'string' ? method.toLowerCase() : '', host: null, path: null };
@@ -74,7 +102,7 @@ function describe(el) {
   const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
   return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
-    position: [row?.id, row?.getAttribute('aria-rowindex'), column?.cellIndex, clean(header?.innerText), clean(column?.previousElementSibling?.innerText)],
+    scope, slot, entry: entry(t), submission, position: position(t),
     text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
     veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true || a('aria-readonly') === 'true',
     disabled: t.disabled === true || a('aria-disabled') === 'true' || !!t.closest('fieldset[disabled]'),
@@ -132,6 +160,8 @@ const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+
 
 // 地址、相邻单元格和行标题仅在内存中做控件比对，Symbol 属性不进入 state.json 或清单。
 const destination = Symbol('form destination'), identity = Symbol('control identity');
+const key = randomBytes(32);
+const seal = value => createHmac('sha256', key).update(JSON.stringify(value)).digest('hex');
 
 // 一行快照里的东西 → 关卡要看的样子
 function item(role, name, d) {
@@ -140,12 +170,16 @@ function item(role, name, d) {
   const words = [label, d.group, d.name, name].join(' ');
   const secret = d.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
-  return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
-    value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
+  const plan = d.submission && { ...d.submission, settings: seal([d.destination, d.submission.settings]), entries: d.submission.entries.map(seal) };
+  return { scope: d.scope && seal([d.frame, d.scope]), slot: d.slot, entry: seal(d.entry), plan,
+    role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
+    value: secret || d.veiled ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
     [identity]: [d.frame, d.position, d.own, d.label, d.autocomplete, d.required, d.readonly, d.disabled, d.veiled, d.options],
     readonly: d.readonly, disabled: d.disabled, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, [destination]: d.destination, href: d.href, path: d.path, opens: d.opens };
 }
-const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
+// 单选组共用读回值，但各选项仍分别进入提交快照。无原生表单的同名控件按 ref 区分。
+const keyOf = (i) => seal([state.page, i.host, i.scope, i.group, i.label, i.name,
+  i.role === 'radio' && i.name ? null : i.slot < 0 ? i.ref : i.slot]);
 
 const mine = (k) => state.filled.findLast((f) => f.key === k);       // 这一格我们最后一次填的
 
@@ -153,7 +187,7 @@ function remember(i) {        // 把这一格现在的样子记进 seen；单选
   const k = keyOf(i), old = state.seen[k], f = mine(k);
   const value = i.role === 'radio' ? i.value || (old?.role === 'radio' && old.look === state.look ? old.value : '') : i.value;
   if (f?.read === null && value && (value !== f.was || value === f.value)) f.read = value;
-  state.seen[k] = { page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, look: state.look,
+  state.seen[k] = { scope: i.scope, ref: i.ref, page: state.page, group: i.group, label: i.label, role: i.role, value, required: i.required || (i.role === 'radio' && old?.required) || false, secret: i.secret, veiled: i.veiled, look: state.look,
     since: old && old.look >= state.look - 1 ? old.since : state.look, ...(f?.read === null && { blind: true }) };
 }
 
@@ -171,7 +205,11 @@ async function look() {
   });
   const live = found.filter((f) => f && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role) || f.hand));
   const ds = await Promise.all(live.map((f) => at(f.ref).evaluate(describe)));
-  state.items = Object.fromEntries(live.map((f, n) => [f.ref, item(f.role, f.name, ds[n])]));
+  state.items = Object.fromEntries(live.map((f, n) => [f.ref, { ...item(f.role, f.name, ds[n]), ref: f.ref }]));
+  for (const i of Object.values(state.items)) if (i.plan) {
+    const listed = Object.values(state.items).filter(x => x.scope === i.scope && x.slot >= 0);
+    if (listed.some(x => i.plan.entries[x.slot] !== x.entry)) throw new Error('读取清单时表单已改变，请重新 look。');
+  }
   const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
   lines.forEach((l, n) => {
     const f = found[n], i = f && state.items[f.ref], depth = l.search(/\S/);
@@ -182,9 +220,9 @@ async function look() {
       shown.push(l); if (!/^\s*- '?option\b/.test(l)) plain.push(/:$/.test(l) && !/^\s*- '?heading/.test(l) ? l.replace(/"(?:[^"\\]|\\.)*"/, '') : l);
       return;
     }
-    under = INPUT.includes(f.role) ? { indent: depth, secret: i.secret } : null;
+    under = INPUT.includes(f.role) ? { indent: depth, secret: i.secret || i.veiled } : null;
     const notes = [!f.name && i.label && !CLICK.includes(f.role) && `这一格：${i.label}`, i.required && '必填', DATES[i.type], i.options?.length > LONG && `共 ${i.options.length} 项，没列出来，写那一项的全称${i.value ? `；现在是「${i.value}」` : ''}`, i.type === 'file' && '上传文件，请用户自己来', i.secret && `${i.secret}，请用户自己填${i.value ? '，已填' : ''}`].filter(Boolean);
-    const line = i.secret ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
+    const line = i.secret || i.veiled ? l.replace(/(\[ref=\w+\]).*$/, '$1') : l;
     shown.push(line.replace(/(\[ref=\w+\])/, (r) => r + notes.map((x) => `[${x}]`).join('')));
   });
   state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
@@ -204,7 +242,7 @@ function pending(tool, args) {
   const g = rows.findLast(x => x.tool === tool && Object.keys(x.input).length === Object.keys(input).length &&
     Object.entries(input).every(([k, v]) => x.input[k] === v));
   if (!g?.dispatch || g.decision === 'deny') throw new Error(missing);
-  const view = { url: state.url, look: state.look, items: input.ref ? { [input.ref]: state.items[input.ref] } : {} };
+  const view = input.ref ? { url: state.url, look: state.look, items: state.items, seen: state.seen, filled: state.filled } : {};
   const request = JSON.stringify({ tool, args, view });
   const claim = () => {
     const result = spawnSync(import.meta.dirname + '/../.venv/bin/python', [import.meta.dirname + '/dispatch.py'],
@@ -219,8 +257,8 @@ async function still(ref, was = state.items[ref]) {
   if (!was || await tab.url() !== state.url) throw new Error('页面变了，先 look 再来。');
   const loc = at(ref);
   const now = (await loc.count()) === 1 ? item(was.role, was.role === 'radio' || CHOICE.includes(was.role) ? was.choice : '', await loc.evaluate(describe)) : null;
-  if (now?.form && !now[destination]) throw new Error('无法核验表单提交地址，请用户自己操作。');
-  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i[destination], i.href, i.path, i.opens, i.group, i[identity]]);
+  if (now?.form && (!now[destination] || !now.plan || now.plan.upload)) throw new Error('无法核验表单提交地址，请用户自己操作。');
+  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i.scope, i.slot, i.entry, i.plan, i[destination], i.href, i.path, i.opens, i.group, i[identity]]);
   if (!now || gist(now) !== gist(was) || (CLICK.includes(was.role) && !was.text.endsWith(now.text))) { await look(); throw new Error('页面变了，先 look 再来。'); }
   return now;
 }
@@ -242,10 +280,18 @@ async function fill(args) {
   let got = value;
   const pick = CHOICE.includes(i.role), key = pick ? state.opened?.key ?? keyOf(i) : keyOf(i), was = mine(key)?.was ?? state.seen[key]?.value ?? '';
   if (!pick) {
-    got = item(i.role, i.role === 'radio' ? i.choice : '', await loc.evaluate(describe)).value;
+    const read = item(i.role, i.role === 'radio' ? i.choice : '', await loc.evaluate(describe));
+    got = read.value;
     if (!got && value !== '不勾') throw new Error(`没填进去：「${i.label}」还是空的。`);
-    i.value = got;
-    if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';
+    // 只更新本次写入并回读到的控件。网页同时改动的别处，必须重新核验。
+    const update = (o, read) => {
+      if (o.scope !== read.scope || o.slot !== read.slot) throw new Error('填完以后表单变了，先 look 核对。');
+      o.value = read.value; o.entry = read.entry;
+      for (const b of Object.values(state.items)) if (b.plan && b.scope === o.scope && o.slot >= 0) b.plan.entries[o.slot] = o.entry;
+    };
+    update(i, read);
+    if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i))
+      update(o, item(o.role, o.choice, await at(o.ref).evaluate(describe)));
   }
   state.filled.push({ key, page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, was, read: pick ? null : got, call: input, t: Date.now() });
   if (!pick) remember(i);
@@ -260,10 +306,11 @@ async function click(args) {
   if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
   if (g.decision === 'ask' || g.leaves) {      // 用户点头的是那张清单，页面上的值变了要重新问；要离开这一页的，关卡看过以后又空了的也要再过一遍关卡
     const was = { ...state.seen }; await look();
-    const gone = Object.entries(state.seen).filter(([k, s]) => was[k]?.value && !s.value).map(([, s]) => `「${s.label}」`);
+    const gone = Object.entries(state.seen).filter(([k, s]) => (!i.form || !s.scope || s.scope === i.scope) && was[k]?.value && !s.value).map(([, s]) => `「${s.label}」`);
     if (gone.length) throw new Error(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
-    const all = (seen) => JSON.stringify(Object.values(seen).map((s) => [s.label, s.value]));
-    if (g.decision === 'ask' && all(was) !== all(state.seen)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
+    // 原生表单由 still 核对按顺序捕获的完整控件。其他脚本按钮只能核对当前页的可见控件。
+    const all = (seen, look) => JSON.stringify(Object.entries(seen).filter(([, s]) => s.look === look).map(([k, s]) => [k, s.value]));
+    if (!i.form && g.decision === 'ask' && all(was, state.look - 1) !== all(state.seen, state.look)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   }
   const before = await browser.tabs.list(), name = i.text || i.label;
   if ((await still(ref, i)).disabled) throw new Error('这个按钮不能点。');

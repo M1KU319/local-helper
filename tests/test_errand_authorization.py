@@ -38,7 +38,8 @@ for (const [k,[label,role]] of Object.entries(items)) {
   };
 }
 Object.assign(elements.e3,{hostname:'form.example.test',protocol:'https:',pathname:'/help',search:''});
-elements.e4.form = {action:url + '/finish',method:'post'};
+elements.e4.form = {action:url + '/finish',method:'post',elements:[elements.e1,elements.e2,elements.e4]};
+elements.e1.form=elements.e2.form=elements.e4.form;
 child.execFile = (executable,args,opts,done)=>{calls.push(['external',...args.slice(1)]); done(null,'mock','')};
 syncBuiltinESMExports();
 const tab = {
