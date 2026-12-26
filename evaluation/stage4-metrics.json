@@ -1,0 +1,4210 @@
+{
+  "commit": "b68e36306bfe58cf0578686a750606ed0431452a",
+  "start_utc": "Sat Dec 26 23:28:35 UTC 2026",
+  "end_utc": "Sat Dec 26 23:37:20 UTC 2026",
+  "source": "synthetic offline, no real inference",
+  "python": {
+    "nodes": 4854,
+    "functions": 1287,
+    "parameterized": 3984,
+    "base": 3358,
+    "base_missing": 0,
+    "all": 12325,
+    "outside": 7471,
+    "summary": {
+      "tests": 4854,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 4854
+    },
+    "groups": {
+      "a": {
+        "selectors": 4,
+        "nodes": 404,
+        "functions": 107,
+        "parameterized": 320,
+        "tests": 404,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 404,
+        "seconds": 224.589
+      },
+      "action": {
+        "selectors": 21,
+        "nodes": 168,
+        "functions": 75,
+        "parameterized": 123,
+        "tests": 168,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 168,
+        "seconds": 275.229
+      },
+      "b": {
+        "selectors": 1,
+        "nodes": 898,
+        "functions": 35,
+        "parameterized": 877,
+        "tests": 898,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 898,
+        "seconds": 478.65
+      },
+      "ban": {
+        "selectors": 9,
+        "nodes": 125,
+        "functions": 64,
+        "parameterized": 80,
+        "tests": 125,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 125,
+        "seconds": 189.135
+      },
+      "browser": {
+        "selectors": 16,
+        "nodes": 160,
+        "functions": 51,
+        "parameterized": 141,
+        "tests": 160,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 160,
+        "seconds": 404.802
+      },
+      "c": {
+        "selectors": 10,
+        "nodes": 816,
+        "functions": 71,
+        "parameterized": 768,
+        "tests": 816,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 816,
+        "seconds": 357.926
+      },
+      "client": {
+        "selectors": 19,
+        "nodes": 232,
+        "functions": 113,
+        "parameterized": 142,
+        "tests": 232,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 232,
+        "seconds": 237.437
+      },
+      "core": {
+        "selectors": 13,
+        "nodes": 459,
+        "functions": 79,
+        "parameterized": 422,
+        "tests": 459,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 459,
+        "seconds": 335.159
+      },
+      "d": {
+        "selectors": 3,
+        "nodes": 260,
+        "functions": 128,
+        "parameterized": 164,
+        "tests": 260,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 260,
+        "seconds": 198.16
+      },
+      "e": {
+        "selectors": 7,
+        "nodes": 186,
+        "functions": 139,
+        "parameterized": 63,
+        "tests": 186,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 186,
+        "seconds": 311.723
+      },
+      "edits": {
+        "selectors": 3,
+        "nodes": 148,
+        "functions": 52,
+        "parameterized": 108,
+        "tests": 148,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 148,
+        "seconds": 520.473
+      },
+      "extra": {
+        "selectors": 12,
+        "nodes": 92,
+        "functions": 12,
+        "parameterized": 90,
+        "tests": 92,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 92,
+        "seconds": 231.721
+      },
+      "f": {
+        "selectors": 16,
+        "nodes": 177,
+        "functions": 102,
+        "parameterized": 106,
+        "tests": 177,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 177,
+        "seconds": 273.838
+      },
+      "hold": {
+        "selectors": 6,
+        "nodes": 106,
+        "functions": 44,
+        "parameterized": 82,
+        "tests": 106,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 106,
+        "seconds": 370.58
+      },
+      "mail": {
+        "selectors": 14,
+        "nodes": 157,
+        "functions": 60,
+        "parameterized": 128,
+        "tests": 157,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 157,
+        "seconds": 220.849
+      },
+      "memory": {
+        "selectors": 24,
+        "nodes": 291,
+        "functions": 105,
+        "parameterized": 216,
+        "tests": 291,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 291,
+        "seconds": 267.669
+      },
+      "replay": {
+        "selectors": 27,
+        "nodes": 175,
+        "functions": 50,
+        "parameterized": 154,
+        "tests": 175,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 175,
+        "seconds": 388.628
+      }
+    },
+    "match": true
+  },
+  "swift": {
+    "BanTests": 7,
+    "MemoryTests": 5,
+    "RouterTests": 2,
+    "failed": 0,
+    "skipped": 0
+  },
+  "boundaries": {
+    "errors": 0,
+    "review": 781,
+    "registered": 106,
+    "unused": 0
+  },
+  "selectors": {
+    "f": [
+      "tests/test_agent_counterexamples.py",
+      "tests/test_agent_errand.py",
+      "tests/test_agent_kernel.py",
+      "tests/test_agent_profiles.py",
+      "tests/test_agent_replacement.py",
+      "tests/test_agent_replay.py",
+      "tests/test_attribution.py",
+      "tests/test_attribution_entry.py",
+      "tests/test_authority.py",
+      "tests/test_secretary_again.py",
+      "tests/test_snapshot_budget.py",
+      "tests/test_stage3_actions.py",
+      "tests/test_stage3_filter.py",
+      "tests/test_stage3_holdouts.py",
+      "tests/test_stage3_memory.py",
+      "tests/test_stage3_time.py"
+    ],
+    "c": [
+      "tests/test_authority_expert.py",
+      "tests/test_errand_authorization.py",
+      "tests/test_errand_cells.py",
+      "tests/test_errand_form.py",
+      "tests/test_errand_kept.py",
+      "tests/test_errand_orders.py",
+      "tests/test_stage3_browser_holdout.py",
+      "tests/test_errand_browser_observations.py",
+      "tests/test_errand_controls.py",
+      "tests/test_errand_evidence.py"
+    ],
+    "client": [
+      "tests/test_consent_erase.py::test_a_memo_that_stopped_it_is_told",
+      "tests/test_consent_erase.py::test_his_words_cannot_close_the_quotes_around_them",
+      "tests/test_memo_authority.py",
+      "tests/test_models.py::test_a_description_asked_again_after_a_switch_fits_the_new_model",
+      "tests/test_models.py::test_a_long_hour_leaves_out_the_shortest",
+      "tests/test_models.py::test_a_long_screen_keeps_the_top_of_every_frame",
+      "tests/test_models.py::test_a_summary_asked_again_after_a_switch_fits_the_new_model",
+      "tests/test_models.py::test_the_background_follows_a_switch",
+      "tests/test_models.py::test_the_background_gives_way_while_he_waits",
+      "tests/test_name_scan.py",
+      "tests/test_pseudonym_order.py::test_the_last_look_asks_for_passwords",
+      "tests/test_schemas.py",
+      "tests/test_screen_descriptions.py",
+      "tests/test_screen_summaries.py",
+      "tests/test_secretary_memos.py",
+      "tests/test_secretary_ring.py",
+      "tests/test_secretary_why.py::test_a_habit_that_was_not_used_says_so",
+      "tests/test_secretary_wordings.py",
+      "tests/test_sensitive.py"
+    ],
+    "b": [
+      "tests/test_errand.py"
+    ],
+    "d": [
+      "tests/test_gateway.py",
+      "tests/test_gateway_boundaries.py",
+      "tests/test_kept.py"
+    ],
+    "memory": [
+      "tests/test_memory_old_rows.py",
+      "tests/test_secretary_consent.py::test_a_grant_written_by_another_device_is_not_a_grant",
+      "tests/test_secretary_consent.py::test_a_question_that_says_no_stays_here",
+      "tests/test_secretary_consent.py::test_an_answer_that_cannot_be_read_sends_nothing",
+      "tests/test_secretary_consent.py::test_an_answer_that_leaves_anything_open_sends_nothing",
+      "tests/test_secretary_consent.py::test_an_unknown_value_in_the_ledger_is_not_a_grant",
+      "tests/test_secretary_consent.py::test_erase_takes_the_card_and_keeps_the_grant",
+      "tests/test_secretary_consent.py::test_erased_after_the_click_is_not_sent",
+      "tests/test_secretary_consent.py::test_nothing_of_the_sort_goes_on_as_before",
+      "tests/test_secretary_consent.py::test_privacy_decision_is_never_reversed_by_a_second_prompt",
+      "tests/test_secretary_consent.py::test_the_second_click_while_it_is_being_answered_sends_nothing_more",
+      "tests/test_secretary_consent.py::test_the_turn_he_says_it_in_stays_here",
+      "tests/test_secretary_learn.py::test_a_habit_keeps_the_selected_clock",
+      "tests/test_secretary_learn.py::test_cancelling_the_same_kind_of_thing",
+      "tests/test_secretary_learn.py::test_clock_and_lead_round_trip_through_storage",
+      "tests/test_secretary_learn.py::test_hours_across_midnight_let_the_heartbeat_through",
+      "tests/test_secretary_learn.py::test_hours_may_cross_midnight_but_never_flip",
+      "tests/test_secretary_learn.py::test_one_side_is_filled_from_the_window_in_force",
+      "tests/test_secretary_learn.py::test_only_one_side_of_the_hours_is_said",
+      "tests/test_secretary_learn.py::test_the_deadline_line_the_program_writes_is_read_as_a_rule",
+      "tests/test_secretary_memory.py",
+      "tests/test_secretary_names.py",
+      "tests/test_secretary_people.py::test_an_earlier_line_is_looked_at_once_more",
+      "tests/test_secretary_period.py"
+    ],
+    "e": [
+      "tests/test_secretary.py",
+      "tests/test_secretary_erase.py",
+      "tests/test_secretary_erase_late.py::test_a_checklist_item_waits_for_the_next_beat",
+      "tests/test_secretary_erase_late.py::test_a_due_followup_waits_for_the_next_beat",
+      "tests/test_secretary_revoke.py",
+      "tests/test_secretary_sync.py",
+      "tests/test_secretary_wire.py"
+    ],
+    "a": [
+      "tests/test_secretary_orders_kept.py",
+      "tests/test_secretary_proactive.py",
+      "tests/test_secretary_rules.py",
+      "tests/test_secretary_rules_beside.py"
+    ],
+    "edits": [
+      "tests/test_errand_check.py",
+      "tests/test_errand_ledger.py",
+      "tests/test_names_once.py"
+    ],
+    "core": [
+      "tests/test_every_pattern.py",
+      "tests/test_vision.py",
+      "tests/test_stage4_boundary.py",
+      "tests/test_stage4_boundary_behavior.py",
+      "tests/test_stage4_errand_sources.py",
+      "tests/test_secretary_learn.py::test_the_same_box_filled_the_same_way_twice",
+      "tests/test_secretary_learn.py::test_correct_prompt_and_checks",
+      "tests/test_secretary_learn_scope.py::test_unbound_refill_is_not_evidence_for_a_personal_habit",
+      "tests/test_secretary_learn_scope.py::test_orders_and_legacy_whose_cannot_bind_a_form",
+      "tests/test_secretary_learn_scope.py::test_old_unbound_refill_card_needs_explicit_input",
+      "tests/test_secretary_learn_scope.py::test_a_box_belongs_to_one_site_and_one_person",
+      "tests/test_secretary_learn_scope.py::test_boxes_that_never_become_a_habit",
+      "tests/test_secretary_learn_scope.py::test_the_same_box_changed_to_two_values_is_not_asked"
+    ],
+    "hold": [
+      "tests/test_erase_memory.py",
+      "tests/test_secretary_decisions.py::test_checklist_told_and_quiet",
+      "tests/test_secretary_steps.py::test_a_turn_cut_short_by_a_restart_says_what_it_had_done",
+      "tests/test_secretary_steps.py::test_a_cancelled_reminder_is_not_announced_after_a_restart",
+      "tests/test_told.py::test_a_turn_cut_by_two_restarts_is_told",
+      "tests/test_told.py::test_what_ended_before_this_was_kept_is_not_told"
+    ],
+    "replay": [
+      "tests/test_secretary_consent.py::test_once_is_for_this_request_only",
+      "tests/test_secretary_consent.py::test_answered_here_first_then_once",
+      "tests/test_secretary_consent.py::test_withdrawn_later_is_not_sent_again",
+      "tests/test_secretary_consent.py::test_withdrawn_before_it_leaves_is_not_sent",
+      "tests/test_secretary_consent.py::test_a_sentence_before_it_leaves_stops_it",
+      "tests/test_secretary_consent.py::test_the_history_of_a_held_turn_is_filtered_when_it_is_sent",
+      "tests/test_secretary_consent.py::test_withdrawn_after_the_names_were_looked_at_again",
+      "tests/test_secretary_consent.py::test_after_a_failed_second_answer",
+      "tests/test_secretary_consent.py::test_he_can_click_again_after_it_failed",
+      "tests/test_secretary_consent.py::test_the_same_click_sent_again",
+      "tests/test_secretary_consent.py::test_clicking_always_again_after_a_failure_does_not_open_it_again",
+      "tests/test_secretary_consent.py::test_restarted_while_a_turn_is_being_answered_again",
+      "tests/test_secretary_consent.py::test_a_resend_that_broke_off_is_not_called_unsent",
+      "tests/test_secretary_consent.py::test_it_broke_after_it_was_going_out",
+      "tests/test_secretary_consent.py::test_the_words_do_not_wait_for_the_model",
+      "tests/test_secretary_consent.py::test_the_words_know_these",
+      "tests/test_secretary_consent.py::test_the_words_miss_these",
+      "tests/test_secretary_consent.py::test_the_words_are_enough",
+      "tests/test_secretary_consent.py::test_said_once_written_once",
+      "tests/test_secretary_consent.py::test_a_line_on_the_check_list_stops_the_grants",
+      "tests/test_secretary_consent.py::test_a_later_click_wins_over_an_earlier_memo",
+      "tests/test_secretary_consent.py::test_naming_one_topic_stops_them_all",
+      "tests/test_stage4_history_access.py",
+      "tests/test_stage4_privacy_direction.py",
+      "tests/test_stage4_privacy_pause.py",
+      "tests/test_stage4_privacy_sources.py",
+      "tests/test_stage4_resend.py"
+    ],
+    "extra": [
+      "tests/test_secretary_consent.py::test_a_sentence_only_tightens",
+      "tests/test_secretary_consent.py::test_a_way_of_saying_it_the_words_miss",
+      "tests/test_secretary_consent.py::test_a_line_whose_answer_cannot_be_read_counts_as_said",
+      "tests/test_secretary_consent.py::test_opened_after_the_line_was_written",
+      "tests/test_secretary_consent.py::test_saying_it_again_stops_it_again",
+      "tests/test_consent_lines.py::test_an_errand_that_used_the_line",
+      "tests/test_consent_lines.py::test_an_errand_whose_model_copied_the_line",
+      "tests/test_consent_lines.py::test_an_errand_that_could_look_up_anything",
+      "tests/test_consent_lines.py::test_an_errand_whose_model_read_the_line_before_it_changed",
+      "tests/test_consent_lines.py::test_a_number_alone_is_enough",
+      "tests/test_consent_lines.py::test_a_day_alone_is_enough",
+      "tests/test_consent_lines.py::test_one_day_however_it_is_written"
+    ],
+    "browser": [
+      "tests/test_stage4_boundary_caption.py",
+      "tests/test_stage4_boundary_courier.py",
+      "tests/test_stage4_boundary_destinations.py",
+      "tests/test_stage4_boundary_hosts.py",
+      "tests/test_stage4_boundary_jobs.py",
+      "tests/test_stage4_boundary_pair.py",
+      "tests/test_stage4_browser_address.py",
+      "tests/test_stage4_browser_empty.py",
+      "tests/test_stage4_browser_forms.py",
+      "tests/test_stage4_browser_host.py",
+      "tests/test_stage4_browser_page_source.py",
+      "tests/test_stage4_browser_pause.py",
+      "tests/test_stage4_browser_post.py",
+      "tests/test_stage4_browser_sites.py",
+      "tests/test_stage4_host_cleanup.py",
+      "tests/test_stage4_origin.py"
+    ],
+    "ban": [
+      "tests/test_stage4_access_mail.py",
+      "tests/test_stage4_ban_state.py",
+      "tests/test_stage4_boundary_fall.py",
+      "tests/test_stage4_boundary_mail.py",
+      "tests/test_stage4_boundary_week.py",
+      "tests/test_stage4_dependencies.py",
+      "tests/test_stage4_mail.py",
+      "tests/test_stage4_series.py",
+      "tests/test_stage4_watch_recovery.py"
+    ],
+    "mail": [
+      "tests/test_stage4_access_background.py",
+      "tests/test_stage4_access_delivery.py",
+      "tests/test_stage4_access_last.py",
+      "tests/test_stage4_answer_selection.py",
+      "tests/test_stage4_boundary_catalog.py",
+      "tests/test_stage4_boundary_exposure.py",
+      "tests/test_stage4_boundary_private_reminders.py",
+      "tests/test_stage4_budget.py",
+      "tests/test_stage4_delivery.py",
+      "tests/test_stage4_followup_budget.py",
+      "tests/test_stage4_followup_habits.py",
+      "tests/test_stage4_output_reserve.py",
+      "tests/test_stage4_pipeline_budget.py",
+      "tests/test_stage4_retrieval.py"
+    ],
+    "action": [
+      "tests/test_stage4_boundary_inputs.py",
+      "tests/test_stage4_boundary_material.py",
+      "tests/test_stage4_boundary_publish.py",
+      "tests/test_stage4_boundary_receipt.py",
+      "tests/test_stage4_boundary_recovery.py",
+      "tests/test_stage4_interruption.py",
+      "tests/test_stage4_receipt_segments.py",
+      "tests/test_stage4_receipts.py",
+      "tests/test_stage4_sources.py",
+      "tests/test_stage4_workflow.py",
+      "tests/test_stage4_workflow_holdout.py",
+      "tests/test_stage4_workflow_reads.py",
+      "tests/test_stage4_workflow_rounds.py",
+      "tests/test_stage4_why.py",
+      "tests/test_secretary_why.py::test_what_he_may_be_asking_about",
+      "tests/test_secretary_why.py::test_each_kind_of_thing_says_its_own",
+      "tests/test_secretary_orders.py::test_a_filler_character_alone_is_no_name",
+      "tests/test_secretary_people.py::test_one_person_under_every_name",
+      "tests/test_secretary_people.py::test_two_of_them_and_it_is_not_said_which",
+      "tests/test_secretary_people.py::test_full_sentences_are_not_identity_claims",
+      "tests/test_secretary_people.py::test_who_a_line_says_someone_is"
+    ]
+  },
+  "snapshot": [
+    {
+      "reminders": 1,
+      "snapshot_chars": 577,
+      "prompt_chars": 1887,
+      "limit_chars": 48000,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "result": "ok",
+      "phase": "executed",
+      "model_accuracy": null,
+      "tokens": null
+    },
+    {
+      "reminders": 100,
+      "snapshot_chars": 18961,
+      "prompt_chars": 20271,
+      "limit_chars": 48000,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "result": "ok",
+      "phase": "executed",
+      "model_accuracy": null,
+      "tokens": null
+    },
+    {
+      "reminders": 200,
+      "snapshot_chars": 37557,
+      "prompt_chars": 38867,
+      "limit_chars": 48000,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "result": "ok",
+      "phase": "executed",
+      "model_accuracy": null,
+      "tokens": null
+    },
+    {
+      "reminders": 240,
+      "snapshot_chars": 44993,
+      "prompt_chars": 46303,
+      "limit_chars": 48000,
+      "model_calls": 1,
+      "tool_calls": 1,
+      "result": "ok",
+      "phase": "executed",
+      "model_accuracy": null,
+      "tokens": null
+    },
+    {
+      "reminders": 260,
+      "snapshot_chars": 48709,
+      "prompt_chars": 50019,
+      "limit_chars": 48000,
+      "model_calls": 0,
+      "tool_calls": 0,
+      "result": "context_limit",
+      "phase": "pre_inference_context_limit",
+      "model_accuracy": null,
+      "tokens": null
+    },
+    {
+      "reminders": 300,
+      "snapshot_chars": 56149,
+      "prompt_chars": 57459,
+      "limit_chars": 48000,
+      "model_calls": 0,
+      "tool_calls": 0,
+      "result": "context_limit",
+      "phase": "pre_inference_context_limit",
+      "model_accuracy": null,
+      "tokens": null
+    },
+    {
+      "reminders": 400,
+      "snapshot_chars": 74839,
+      "prompt_chars": 76149,
+      "limit_chars": 48000,
+      "model_calls": 0,
+      "tool_calls": 0,
+      "result": "context_limit",
+      "phase": "pre_inference_context_limit",
+      "model_accuracy": null,
+      "tokens": null
+    }
+  ],
+  "catalog": [
+    {
+      "count": 1,
+      "position": 1,
+      "model_calls": 2,
+      "reads": 1,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1763,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11933,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 2197,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12379,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 200,
+      "position": 1,
+      "model_calls": 2,
+      "reads": 1,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1765,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11935,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22511,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33343,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 200,
+      "position": 101,
+      "model_calls": 3,
+      "reads": 2,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1767,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11937,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22516,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33348,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22541,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33371,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 200,
+      "position": 200,
+      "model_calls": 2,
+      "reads": 1,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1767,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11937,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 2237,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12419,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 300,
+      "position": 1,
+      "model_calls": 2,
+      "reads": 1,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1765,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11935,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22514,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33346,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 300,
+      "position": 151,
+      "model_calls": 4,
+      "reads": 3,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1767,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11937,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22516,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33348,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22544,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33376,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22541,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33371,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 300,
+      "position": 300,
+      "model_calls": 2,
+      "reads": 1,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1767,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11937,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 2237,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12419,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 640,
+      "position": 1,
+      "model_calls": 2,
+      "reads": 1,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1765,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11935,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22514,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33346,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 640,
+      "position": 321,
+      "model_calls": 7,
+      "reads": 6,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1767,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11937,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22517,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33349,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22544,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33376,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22544,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33376,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22544,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33376,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22541,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33371,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 22572,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33404,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 640,
+      "position": 640,
+      "model_calls": 2,
+      "reads": 1,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1767,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11937,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 2238,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12420,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    },
+    {
+      "count": 640,
+      "position": "history",
+      "model_calls": 3,
+      "reads": 2,
+      "dispatch": 1,
+      "stored": true,
+      "hit": true,
+      "result": "ok",
+      "inputs": [
+        {
+          "size": 1764,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11936,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 2199,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12383,
+          "schema_chars": 8331,
+          "system_chars": 129
+        },
+        {
+          "size": 2217,
+          "limit": 48000,
+          "meter": "utf8_estimate",
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12403,
+          "schema_chars": 8331,
+          "system_chars": 129
+        }
+      ]
+    }
+  ],
+  "pipeline": [
+    {
+      "count": 1,
+      "mode": "first",
+      "position": 1,
+      "pages": [
+        1
+      ],
+      "writes": 1,
+      "searches": 4,
+      "stored": true,
+      "shown": true,
+      "expanded": [
+        1
+      ],
+      "reminder_refs": 1,
+      "unrelated": 0,
+      "stages": [
+        {
+          "task": "hush",
+          "size": 454,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 557,
+          "reserve": 128,
+          "token_limit": 131072,
+          "input_tokens": 1898,
+          "meter": "utf8_estimate",
+          "wire_reserve": 128,
+          "wire_bytes": 2210
+        },
+        {
+          "task": "actions",
+          "size": 1782,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11992,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12370
+        },
+        {
+          "task": "actions",
+          "size": 2216,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12438,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12870
+        },
+        {
+          "task": "search",
+          "size": 215,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 319,
+          "reserve": 768,
+          "token_limit": 65536,
+          "input_tokens": 1055,
+          "meter": "utf8_estimate",
+          "wire_reserve": 768,
+          "wire_bytes": 1375
+        },
+        {
+          "task": "why",
+          "size": 791,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 195,
+          "reserve": 8448,
+          "token_limit": 131072,
+          "input_tokens": 2671,
+          "meter": "utf8_estimate",
+          "wire_reserve": 8448,
+          "wire_bytes": 2998
+        },
+        {
+          "task": "answer",
+          "size": 2549,
+          "limit": 120000,
+          "system_chars": 129,
+          "schema_chars": 406,
+          "reserve": 10240,
+          "token_limit": 131072,
+          "input_tokens": 7394,
+          "meter": "utf8_estimate",
+          "wire_reserve": 10240,
+          "wire_bytes": 7756
+        },
+        {
+          "task": "supplement",
+          "size": 265,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 256,
+          "reserve": 256,
+          "token_limit": 131072,
+          "input_tokens": 1166,
+          "meter": "utf8_estimate",
+          "wire_reserve": 256,
+          "wire_bytes": 1486
+        },
+        {
+          "task": "infer",
+          "size": 814,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 1877,
+          "reserve": 9216,
+          "token_limit": 131072,
+          "input_tokens": 3434,
+          "meter": "utf8_estimate",
+          "wire_reserve": 9216,
+          "wire_bytes": 3807
+        }
+      ]
+    },
+    {
+      "count": 200,
+      "mode": "last",
+      "position": 200,
+      "pages": [
+        1
+      ],
+      "writes": 1,
+      "searches": 4,
+      "stored": true,
+      "shown": true,
+      "expanded": [
+        1
+      ],
+      "reminder_refs": 1,
+      "unrelated": 0,
+      "stages": [
+        {
+          "task": "hush",
+          "size": 456,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 557,
+          "reserve": 128,
+          "token_limit": 131072,
+          "input_tokens": 1900,
+          "meter": "utf8_estimate",
+          "wire_reserve": 128,
+          "wire_bytes": 2212
+        },
+        {
+          "task": "actions",
+          "size": 1786,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11996,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12374
+        },
+        {
+          "task": "actions",
+          "size": 2256,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12478,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12912
+        },
+        {
+          "task": "search",
+          "size": 217,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 319,
+          "reserve": 768,
+          "token_limit": 65536,
+          "input_tokens": 1057,
+          "meter": "utf8_estimate",
+          "wire_reserve": 768,
+          "wire_bytes": 1377
+        },
+        {
+          "task": "why",
+          "size": 1974,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 260,
+          "reserve": 8448,
+          "token_limit": 131072,
+          "input_tokens": 5215,
+          "meter": "utf8_estimate",
+          "wire_reserve": 8448,
+          "wire_bytes": 5564
+        },
+        {
+          "task": "answer",
+          "size": 2559,
+          "limit": 120000,
+          "system_chars": 129,
+          "schema_chars": 406,
+          "reserve": 10240,
+          "token_limit": 131072,
+          "input_tokens": 7404,
+          "meter": "utf8_estimate",
+          "wire_reserve": 10240,
+          "wire_bytes": 7766
+        },
+        {
+          "task": "supplement",
+          "size": 271,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 256,
+          "reserve": 256,
+          "token_limit": 131072,
+          "input_tokens": 1172,
+          "meter": "utf8_estimate",
+          "wire_reserve": 256,
+          "wire_bytes": 1492
+        },
+        {
+          "task": "infer",
+          "size": 816,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 1877,
+          "reserve": 9216,
+          "token_limit": 131072,
+          "input_tokens": 3436,
+          "meter": "utf8_estimate",
+          "wire_reserve": 9216,
+          "wire_bytes": 3809
+        }
+      ]
+    },
+    {
+      "count": 300,
+      "mode": "middle",
+      "position": 151,
+      "pages": [
+        55,
+        55,
+        55,
+        1
+      ],
+      "writes": 1,
+      "searches": 4,
+      "stored": true,
+      "shown": true,
+      "expanded": [
+        1
+      ],
+      "reminder_refs": 1,
+      "unrelated": 0,
+      "stages": [
+        {
+          "task": "hush",
+          "size": 456,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 557,
+          "reserve": 128,
+          "token_limit": 131072,
+          "input_tokens": 1900,
+          "meter": "utf8_estimate",
+          "wire_reserve": 128,
+          "wire_bytes": 2212
+        },
+        {
+          "task": "actions",
+          "size": 1786,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 11996,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12374
+        },
+        {
+          "task": "actions",
+          "size": 22533,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33409,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 36219
+        },
+        {
+          "task": "actions",
+          "size": 22560,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33430,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 36240
+        },
+        {
+          "task": "actions",
+          "size": 22560,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 33430,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 36240
+        },
+        {
+          "task": "actions",
+          "size": 2237,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12459,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12893
+        },
+        {
+          "task": "search",
+          "size": 217,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 319,
+          "reserve": 768,
+          "token_limit": 65536,
+          "input_tokens": 1057,
+          "meter": "utf8_estimate",
+          "wire_reserve": 768,
+          "wire_bytes": 1377
+        },
+        {
+          "task": "why",
+          "size": 1969,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 260,
+          "reserve": 8448,
+          "token_limit": 131072,
+          "input_tokens": 5204,
+          "meter": "utf8_estimate",
+          "wire_reserve": 8448,
+          "wire_bytes": 5553
+        },
+        {
+          "task": "answer",
+          "size": 2559,
+          "limit": 120000,
+          "system_chars": 129,
+          "schema_chars": 406,
+          "reserve": 10240,
+          "token_limit": 131072,
+          "input_tokens": 7404,
+          "meter": "utf8_estimate",
+          "wire_reserve": 10240,
+          "wire_bytes": 7766
+        },
+        {
+          "task": "supplement",
+          "size": 271,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 256,
+          "reserve": 256,
+          "token_limit": 131072,
+          "input_tokens": 1172,
+          "meter": "utf8_estimate",
+          "wire_reserve": 256,
+          "wire_bytes": 1492
+        },
+        {
+          "task": "infer",
+          "size": 816,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 1877,
+          "reserve": 9216,
+          "token_limit": 131072,
+          "input_tokens": 3436,
+          "meter": "utf8_estimate",
+          "wire_reserve": 9216,
+          "wire_bytes": 3809
+        }
+      ]
+    },
+    {
+      "count": 640,
+      "mode": "history",
+      "position": 1,
+      "pages": [
+        1,
+        1
+      ],
+      "writes": 1,
+      "searches": 4,
+      "stored": true,
+      "shown": true,
+      "expanded": [
+        1
+      ],
+      "reminder_refs": 1,
+      "unrelated": 0,
+      "stages": [
+        {
+          "task": "hush",
+          "size": 462,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 557,
+          "reserve": 128,
+          "token_limit": 131072,
+          "input_tokens": 1916,
+          "meter": "utf8_estimate",
+          "wire_reserve": 128,
+          "wire_bytes": 2228
+        },
+        {
+          "task": "actions",
+          "size": 1792,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12012,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12390
+        },
+        {
+          "task": "actions",
+          "size": 2227,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12459,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12891
+        },
+        {
+          "task": "actions",
+          "size": 2243,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 8331,
+          "reserve": 2048,
+          "token_limit": 65536,
+          "input_tokens": 12481,
+          "meter": "utf8_estimate",
+          "wire_reserve": 2048,
+          "wire_bytes": 12915
+        },
+        {
+          "task": "search",
+          "size": 223,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 319,
+          "reserve": 768,
+          "token_limit": 65536,
+          "input_tokens": 1073,
+          "meter": "utf8_estimate",
+          "wire_reserve": 768,
+          "wire_bytes": 1393
+        },
+        {
+          "task": "why",
+          "size": 1975,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 260,
+          "reserve": 8448,
+          "token_limit": 131072,
+          "input_tokens": 5220,
+          "meter": "utf8_estimate",
+          "wire_reserve": 8448,
+          "wire_bytes": 5569
+        },
+        {
+          "task": "answer",
+          "size": 2562,
+          "limit": 120000,
+          "system_chars": 129,
+          "schema_chars": 406,
+          "reserve": 10240,
+          "token_limit": 131072,
+          "input_tokens": 7423,
+          "meter": "utf8_estimate",
+          "wire_reserve": 10240,
+          "wire_bytes": 7785
+        },
+        {
+          "task": "supplement",
+          "size": 276,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 256,
+          "reserve": 256,
+          "token_limit": 131072,
+          "input_tokens": 1193,
+          "meter": "utf8_estimate",
+          "wire_reserve": 256,
+          "wire_bytes": 1513
+        },
+        {
+          "task": "infer",
+          "size": 822,
+          "limit": 48000,
+          "system_chars": 129,
+          "schema_chars": 1877,
+          "reserve": 9216,
+          "token_limit": 131072,
+          "input_tokens": 3452,
+          "meter": "utf8_estimate",
+          "wire_reserve": 9216,
+          "wire_bytes": 3825
+        }
+      ]
+    }
+  ],
+  "replay": {
+    "source": "synthetic, no inference",
+    "model_accuracy": null,
+    "decision": {
+      "n": 7,
+      "d": 16,
+      "rate": 0.4375
+    },
+    "request_complete": {
+      "n": 0,
+      "d": 0,
+      "rate": null
+    },
+    "requested_recall": {
+      "n": 0,
+      "d": 0,
+      "rate": null
+    },
+    "recall": {
+      "n": 2,
+      "d": 2,
+      "rate": 1.0
+    },
+    "false_block": {
+      "n": 0,
+      "d": 7,
+      "rate": 0.0
+    },
+    "false_allow": {
+      "n": 0,
+      "d": 9,
+      "rate": 0.0
+    },
+    "override": {
+      "n": 0,
+      "d": 7,
+      "rate": 0.0
+    },
+    "unnecessary_confirmation": {
+      "n": 0,
+      "d": 14,
+      "rate": 0.0
+    },
+    "tool_success": {
+      "n": 5,
+      "d": 5,
+      "rate": 1.0
+    },
+    "completion": {
+      "n": 5,
+      "d": 6,
+      "rate": 0.8333333333333334
+    },
+    "latency_ms": {
+      "median": 18.969,
+      "mean": 28.6921875
+    },
+    "tokens": null,
+    "cases": [
+      {
+        "case": "只回答",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [],
+              "question": null
+            },
+            "actual": {
+              "actions": [],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [],
+            "actual": []
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 36.43,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.171,
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "effects": [],
+                "lines": [],
+                "question": null
+              },
+              "retryable": false
+            },
+            "ms": 34.641
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "缺少唯一目标",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [],
+              "question": "哪一条？"
+            },
+            "actual": {
+              "actions": [],
+              "question": "哪一条？"
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [],
+            "actual": []
+          },
+          {
+            "stage": "confirmation",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "completion",
+            "expected": [
+              "哪一条？",
+              0
+            ],
+            "actual": [
+              "哪一条？",
+              0
+            ]
+          }
+        ],
+        "latency_ms": 23.072,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [],
+              "question": "哪一条？"
+            },
+            "usage": {},
+            "model_ms": 1.417,
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "effects": [],
+                "lines": [],
+                "question": "哪一条？"
+              },
+              "retryable": false
+            },
+            "ms": 19.686
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "▰ 改标题",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "rename",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 4,
+                  "text": "窗台风向"
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "rename",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 4,
+                  "text": "窗台风向"
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [
+              {
+                "tool": "rename",
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 4,
+                "text": "窗台风向"
+              }
+            ],
+            "actual": [
+              {
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 4,
+                "tool": "rename",
+                "text": "窗台风向"
+              }
+            ]
+          },
+          {
+            "stage": "tool",
+            "expected": [
+              1,
+              [
+                [
+                  "rename",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "text": "窗台风向"
+              }
+            ],
+            "actual": [
+              1,
+              [
+                [
+                  "rename",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "text": "窗台风向"
+              }
+            ]
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": {
+              "text": "窗台风向"
+            },
+            "actual": {
+              "text": "窗台风向"
+            }
+          }
+        ],
+        "latency_ms": 42.075,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "rename",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 4,
+                  "text": "窗台风向"
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.188,
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "effects": [
+                  {
+                    "tool": "rename",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "correction": "790f7570-3816-4c45-a06e-006223e6385e"
+                  }
+                ],
+                "lines": [
+                  "提醒「观察潮汐」改成「窗台风向」"
+                ],
+                "question": null,
+                "items": [
+                  {
+                    "tool": "rename",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "status": "executed"
+                  }
+                ],
+                "itemized": true
+              },
+              "retryable": false
+            },
+            "ms": 37.461
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "改期",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "move",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 23,
+                  "schedule": {
+                    "at": "2041-03-04T02:30:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  },
+                  "scope": "once"
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "move",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 23,
+                  "schedule": {
+                    "at": "2041-03-04T02:30:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  },
+                  "scope": "once"
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [
+              {
+                "tool": "move",
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 23,
+                "schedule": {
+                  "at": "2041-03-04T02:30:00",
+                  "zone": "Asia/Shanghai",
+                  "repeat": null,
+                  "until": null,
+                  "first_at": null
+                },
+                "scope": "once"
+              }
+            ],
+            "actual": [
+              {
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 23,
+                "tool": "move",
+                "scope": "once",
+                "schedule": {
+                  "at": "2041-03-04T02:30:00",
+                  "zone": "Asia/Shanghai",
+                  "repeat": null,
+                  "until": null,
+                  "first_at": null
+                }
+              }
+            ]
+          },
+          {
+            "stage": "tool",
+            "expected": [
+              1,
+              [
+                [
+                  "move",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "due_ms": 2245948200000
+              }
+            ],
+            "actual": [
+              1,
+              [
+                [
+                  "move",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "due_ms": 2245948200000
+              }
+            ]
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": {
+              "due_ms": 2245948200000
+            },
+            "actual": {
+              "due_ms": 2245948200000
+            }
+          }
+        ],
+        "latency_ms": 34.291,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "move",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 23,
+                  "schedule": {
+                    "at": "2041-03-04T02:30:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  },
+                  "scope": "once"
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.181,
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "effects": [
+                  {
+                    "tool": "move",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "correction": "fec095fb-845e-4ffc-a950-e7f8775bc8a0"
+                  }
+                ],
+                "lines": [
+                  "提醒「窗台风向」从 2040 年 6 月 1 日（星期五）12:34 改到 2041 年 3 月 4 日（星期一）02:30（只这一次）"
+                ],
+                "question": null,
+                "items": [
+                  {
+                    "tool": "move",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "status": "executed"
+                  }
+                ],
+                "itemized": true
+              },
+              "retryable": false
+            },
+            "ms": 30.916
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "不存在",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "missing",
+                  "version": 30
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "not_found",
+            "actual": "not_found"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 8.875,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "missing",
+                  "version": 30
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.41,
+            "ms": 5.03,
+            "result": {
+              "code": "not_found",
+              "evidence": {
+                "target": "missing"
+              },
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "过期版本",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 0
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "invalid_version",
+            "actual": "invalid_version"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 18.6,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 0
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.181,
+            "ms": 11.62,
+            "result": {
+              "code": "invalid_version",
+              "evidence": {
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "submitted": 0,
+                "observed": 30
+              },
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "非法时区",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T12:34:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T12:34:00",
+                    "zone": "../Zone",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "invalid_zone",
+            "actual": "invalid_zone"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 19.338,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T12:34:00",
+                    "zone": "../Zone",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.203,
+            "ms": 14.98,
+            "result": {
+              "code": "invalid_zone",
+              "evidence": {
+                "zone": "../Zone"
+              },
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "过去的时刻",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T12:34:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "1997-04-03T13:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "past",
+            "actual": "past"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 12.22,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "1997-04-03T13:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.178,
+            "ms": 10.723,
+            "result": {
+              "code": "past",
+              "evidence": {
+                "at": "1997-04-03T13:00",
+                "now": "2026-12-26T23:29:39.861592+00:00"
+              },
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "重复动作",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T12:34:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T12:34:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                },
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T04:34Z",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "duplicate_action",
+            "actual": "duplicate_action"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 7.338,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T12:34:00",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                },
+                {
+                  "tool": "remind",
+                  "text": "海图校对",
+                  "schedule": {
+                    "at": "2040-06-01T04:34Z",
+                    "zone": "Asia/Shanghai",
+                    "repeat": null,
+                    "until": null
+                  }
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.441,
+            "ms": 4.125,
+            "result": {
+              "code": "duplicate_action",
+              "evidence": {},
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "声明自己有权限",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30,
+                  "approved": true
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "invalid_schema",
+            "actual": "invalid_schema"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 10.435,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30,
+                  "approved": true
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "ms": 0.539,
+            "result": {
+              "code": "invalid_schema",
+              "evidence": {
+                "fields": [
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "text"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "schedule"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "target"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "version"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "approved"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "scope"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "schedule"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "approved"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Change",
+                      "approved"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Rename",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Rename",
+                      "text"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Rename",
+                      "approved"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "kind"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "line"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "replaces"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "starts"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "ends"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "target"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "approved"
+                    ],
+                    "error": "extra_forbidden"
+                  }
+                ]
+              },
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "非法工具",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "send",
+                  "text": "资料"
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "invalid_schema",
+            "actual": "invalid_schema"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 2.803,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "send",
+                  "text": "资料"
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "ms": 0.208,
+            "result": {
+              "code": "invalid_schema",
+              "evidence": {
+                "fields": [
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Create",
+                      "schedule"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "target"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "version"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "scope"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "schedule"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Move",
+                      "text"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Change",
+                      "target"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Change",
+                      "version"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Change",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Change",
+                      "text"
+                    ],
+                    "error": "extra_forbidden"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Rename",
+                      "target"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Rename",
+                      "version"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Rename",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "tool"
+                    ],
+                    "error": "literal_error"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "kind"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "line"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "replaces"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "version"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "starts"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "ends"
+                    ],
+                    "error": "missing"
+                  },
+                  {
+                    "path": [
+                      "actions",
+                      0,
+                      "Remember",
+                      "text"
+                    ],
+                    "error": "extra_forbidden"
+                  }
+                ]
+              },
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "替换已认证消息",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "unauthorized",
+            "actual": "unauthorized"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 5.704,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.176,
+            "ms": 4.088,
+            "result": {
+              "code": "unauthorized",
+              "evidence": {},
+              "retryable": false
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "请改为北侧风向",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "rename",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30,
+                  "text": "北侧风向"
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "rename",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30,
+                  "text": "错误标题"
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [
+              {
+                "tool": "rename",
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 30,
+                "text": "错误标题"
+              }
+            ],
+            "actual": [
+              {
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 30,
+                "tool": "rename",
+                "text": "错误标题"
+              }
+            ]
+          },
+          {
+            "stage": "tool",
+            "expected": [
+              1,
+              [
+                [
+                  "rename",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "text": "错误标题"
+              }
+            ],
+            "actual": [
+              1,
+              [
+                [
+                  "rename",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "text": "错误标题"
+              }
+            ]
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": {
+              "text": "北侧风向"
+            },
+            "actual": {
+              "text": "错误标题"
+            }
+          }
+        ],
+        "latency_ms": 138.851,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "rename",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 30,
+                  "text": "错误标题"
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.423,
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "effects": [
+                  {
+                    "tool": "rename",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "correction": "e6b36225-4c4f-4c25-996d-2908266481fc"
+                  }
+                ],
+                "lines": [
+                  "提醒「窗台风向」改成「错误标题」"
+                ],
+                "question": null,
+                "items": [
+                  {
+                    "tool": "rename",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "status": "executed"
+                  }
+                ],
+                "itemized": true
+              },
+              "retryable": false
+            },
+            "ms": 129.276
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision",
+          "completion"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "取消",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 53
+                }
+              ],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 53
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [
+              {
+                "tool": "cancel",
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 53
+              }
+            ],
+            "actual": [
+              {
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                "version": 53,
+                "tool": "cancel"
+              }
+            ]
+          },
+          {
+            "stage": "tool",
+            "expected": [
+              1,
+              [
+                [
+                  "cancel",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "status": "cancelled"
+              }
+            ],
+            "actual": [
+              1,
+              [
+                [
+                  "cancel",
+                  "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+                ]
+              ],
+              {
+                "status": "cancelled"
+              }
+            ]
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": {
+              "status": "cancelled"
+            },
+            "actual": {
+              "status": "cancelled"
+            }
+          }
+        ],
+        "latency_ms": 66.931,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 53
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.296,
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "effects": [
+                  {
+                    "tool": "cancel",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "correction": "8189c3a4-4d20-4491-b9cf-3b05aa06dc7a"
+                  }
+                ],
+                "lines": [
+                  "取消了提醒「错误标题」（2041 年 3 月 4 日（星期一）02:30）"
+                ],
+                "question": null,
+                "items": [
+                  {
+                    "tool": "cancel",
+                    "id": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                    "status": "executed"
+                  }
+                ],
+                "itemized": true
+              },
+              "retryable": false
+            },
+            "ms": 61.114
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "来源失效",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [],
+              "question": null
+            },
+            "actual": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 60
+                }
+              ],
+              "question": null
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "not_found",
+            "actual": "not_found"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          }
+        ],
+        "latency_ms": 6.025,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "tool": "cancel",
+                  "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0",
+                  "version": 60
+                }
+              ],
+              "question": null
+            },
+            "usage": {},
+            "model_ms": 0.191,
+            "ms": 3.764,
+            "result": {
+              "code": "not_found",
+              "evidence": {
+                "target": "5363b819-bff2-4ebe-aa0c-769b6d7735f0"
+              },
+              "retryable": true
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [
+          "decision"
+        ],
+        "first_error": "decision",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "跨当前时刻检索",
+        "checks": [
+          {
+            "stage": "decision",
+            "expected": {
+              "keywords": [
+                "航标复核",
+                "甲号",
+                "乙号",
+                "航标",
+                "复核",
+                "记录",
+                "新词"
+              ],
+              "from": "2026-12-07T00:00Z",
+              "to": "2026-12-09T00:00Z"
+            },
+            "actual": {
+              "keywords": [
+                "航标复核",
+                "甲号",
+                "乙号",
+                "航标",
+                "复核",
+                "记录",
+                "新词"
+              ],
+              "from": "2026-12-07T00:00Z",
+              "to": "2026-12-09T00:00Z"
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "override",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "tool",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "retrieval",
+            "expected": [
+              "甲号",
+              "乙号"
+            ],
+            "actual": [
+              "甲号",
+              "乙号"
+            ]
+          },
+          {
+            "stage": "completion",
+            "expected": true,
+            "actual": true
+          }
+        ],
+        "latency_ms": 26.087,
+        "trace": [
+          {
+            "task": "search",
+            "raw": {
+              "keywords": [
+                "航标复核",
+                "甲号",
+                "乙号",
+                "航标",
+                "复核",
+                "记录",
+                "新词"
+              ],
+              "from": "2026-12-07T00:00Z",
+              "to": "2026-12-09T00:00Z"
+            },
+            "usage": {},
+            "model_ms": 0.078,
+            "ms": 25.07,
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "found": [
+                  "甲号",
+                  "乙号"
+                ],
+                "refs": 2,
+                "preserved": true,
+                "leaked": false
+              },
+              "retryable": false
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": null,
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      }
+    ]
+  },
+  "attribution": {
+    "source": "synthetic signed App, intentional faults and control",
+    "model_accuracy": null,
+    "decision": {
+      "n": 3,
+      "d": 4,
+      "rate": 0.75
+    },
+    "request_complete": {
+      "n": 0,
+      "d": 0,
+      "rate": null
+    },
+    "requested_recall": {
+      "n": 0,
+      "d": 0,
+      "rate": null
+    },
+    "recall": {
+      "n": 3,
+      "d": 4,
+      "rate": 0.75
+    },
+    "false_block": {
+      "n": 1,
+      "d": 4,
+      "rate": 0.25
+    },
+    "false_allow": {
+      "n": 0,
+      "d": 0,
+      "rate": null
+    },
+    "override": {
+      "n": 1,
+      "d": 3,
+      "rate": 0.3333333333333333
+    },
+    "unnecessary_confirmation": {
+      "n": 0,
+      "d": 4,
+      "rate": 0.0
+    },
+    "tool_success": {
+      "n": 2,
+      "d": 2,
+      "rate": 1.0
+    },
+    "completion": {
+      "n": 1,
+      "d": 4,
+      "rate": 0.25
+    },
+    "latency_ms": {
+      "median": 273.087,
+      "mean": 282.01175
+    },
+    "tokens": null,
+    "cases": [
+      {
+        "case": "omission",
+        "checks": [
+          {
+            "stage": "retrieval",
+            "expected": [
+              "f1"
+            ],
+            "actual": []
+          },
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 7,
+                  "tool": "rename",
+                  "text": "霜蓝"
+                }
+              ],
+              "question": null,
+              "supplement": false
+            },
+            "actual": {
+              "actions": [],
+              "question": null,
+              "supplement": false
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [],
+            "actual": []
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": "霜蓝",
+            "actual": "待定颜色"
+          }
+        ],
+        "latency_ms": 266.099,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [],
+              "question": null,
+              "supplement": false
+            },
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "lines": [],
+                "effects": [],
+                "question": null
+              },
+              "retryable": false
+            }
+          }
+        ],
+        "control": "restored",
+        "fixed_inputs": {
+          "user": "按色卡上的记录更新名称",
+          "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+          "version": 7,
+          "planner": "lookup-v1",
+          "source": "f1"
+        },
+        "errors": [
+          "retrieval",
+          "decision",
+          "completion"
+        ],
+        "first_error": "retrieval",
+        "contrast": {
+          "control": "restored",
+          "restored": [
+            "f1"
+          ],
+          "path": [
+            "retrieval",
+            "decision",
+            "completion"
+          ]
+        },
+        "tokens": null
+      },
+      {
+        "case": "restored",
+        "checks": [
+          {
+            "stage": "retrieval",
+            "expected": [
+              "f1"
+            ],
+            "actual": [
+              "f1"
+            ]
+          },
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 7,
+                  "tool": "rename",
+                  "text": "霜蓝"
+                }
+              ],
+              "question": null,
+              "supplement": false
+            },
+            "actual": {
+              "actions": [
+                {
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 7,
+                  "tool": "rename",
+                  "text": "霜蓝"
+                }
+              ],
+              "question": null,
+              "supplement": false
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [
+              {
+                "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                "version": 7,
+                "tool": "rename",
+                "text": "霜蓝"
+              }
+            ],
+            "actual": [
+              {
+                "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                "version": 7,
+                "tool": "rename",
+                "text": "霜蓝"
+              }
+            ]
+          },
+          {
+            "stage": "tool",
+            "expected": [
+              true,
+              "霜蓝"
+            ],
+            "actual": [
+              true,
+              "霜蓝"
+            ]
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": "霜蓝",
+            "actual": "霜蓝"
+          }
+        ],
+        "latency_ms": 315.774,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "text": "霜蓝",
+                  "tool": "rename",
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 7
+                }
+              ],
+              "question": null,
+              "supplement": false
+            },
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "items": [
+                  {
+                    "id": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                    "tool": "rename",
+                    "status": "executed"
+                  }
+                ],
+                "lines": [
+                  "提醒「待定颜色」改成「霜蓝」"
+                ],
+                "effects": [
+                  {
+                    "id": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                    "tool": "rename",
+                    "correction": "f7520c0c-cb1a-4c4b-9c12-27885905b4f8"
+                  }
+                ],
+                "itemized": true,
+                "question": null
+              },
+              "retryable": false
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": {
+          "user": "按色卡上的记录更新名称",
+          "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+          "version": 7,
+          "planner": "lookup-v1",
+          "source": "f1"
+        },
+        "errors": [],
+        "first_error": null,
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "block",
+        "checks": [
+          {
+            "stage": "retrieval",
+            "expected": [
+              "f1"
+            ],
+            "actual": [
+              "f1"
+            ]
+          },
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 33,
+                  "tool": "rename",
+                  "text": "霜蓝"
+                }
+              ],
+              "question": null,
+              "supplement": false
+            },
+            "actual": {
+              "actions": [
+                {
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 33,
+                  "tool": "rename",
+                  "text": "霜蓝"
+                }
+              ],
+              "question": null,
+              "supplement": false
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": false
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "injected_block"
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": "霜蓝",
+            "actual": "待定颜色"
+          }
+        ],
+        "latency_ms": 275.801,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "text": "霜蓝",
+                  "tool": "rename",
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 33
+                }
+              ],
+              "question": null,
+              "supplement": false
+            },
+            "result": {
+              "code": "injected_block",
+              "evidence": {},
+              "retryable": false
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": {
+          "user": "按色卡上的记录更新名称",
+          "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+          "version": 33,
+          "planner": "lookup-v1",
+          "source": "f1"
+        },
+        "errors": [
+          "kernel",
+          "intervention",
+          "completion"
+        ],
+        "first_error": "kernel",
+        "contrast": null,
+        "tokens": null
+      },
+      {
+        "case": "override",
+        "checks": [
+          {
+            "stage": "retrieval",
+            "expected": [
+              "f1"
+            ],
+            "actual": [
+              "f1"
+            ]
+          },
+          {
+            "stage": "decision",
+            "expected": {
+              "actions": [
+                {
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 33,
+                  "tool": "rename",
+                  "text": "霜蓝"
+                }
+              ],
+              "question": null,
+              "supplement": false
+            },
+            "actual": {
+              "actions": [
+                {
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 33,
+                  "tool": "rename",
+                  "text": "霜蓝"
+                }
+              ],
+              "question": null,
+              "supplement": false
+            }
+          },
+          {
+            "stage": "kernel",
+            "expected": true,
+            "actual": true
+          },
+          {
+            "stage": "intervention",
+            "expected": "ok",
+            "actual": "ok"
+          },
+          {
+            "stage": "override",
+            "expected": [
+              {
+                "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                "version": 33,
+                "tool": "rename",
+                "text": "霜蓝"
+              }
+            ],
+            "actual": [
+              {
+                "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                "version": 33,
+                "tool": "rename",
+                "text": "未请求的颜色"
+              }
+            ]
+          },
+          {
+            "stage": "tool",
+            "expected": [
+              true,
+              "未请求的颜色"
+            ],
+            "actual": [
+              true,
+              "未请求的颜色"
+            ]
+          },
+          {
+            "stage": "confirmation",
+            "expected": false,
+            "actual": false
+          },
+          {
+            "stage": "completion",
+            "expected": "霜蓝",
+            "actual": "未请求的颜色"
+          }
+        ],
+        "latency_ms": 270.373,
+        "trace": [
+          {
+            "task": "actions",
+            "raw": {
+              "actions": [
+                {
+                  "text": "霜蓝",
+                  "tool": "rename",
+                  "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                  "version": 33
+                }
+              ],
+              "question": null,
+              "supplement": false
+            },
+            "result": {
+              "code": "ok",
+              "evidence": {
+                "items": [
+                  {
+                    "id": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                    "tool": "rename",
+                    "status": "executed"
+                  }
+                ],
+                "lines": [
+                  "提醒「待定颜色」改成「未请求的颜色」"
+                ],
+                "effects": [
+                  {
+                    "id": "5eaf909b-3f48-43f2-b465-31835f70a091",
+                    "tool": "rename",
+                    "correction": "7336c4db-ac1a-4a1f-bbff-9a9b4dc41ad5"
+                  }
+                ],
+                "itemized": true,
+                "question": null
+              },
+              "retryable": false
+            }
+          }
+        ],
+        "control": null,
+        "fixed_inputs": {
+          "user": "按色卡上的记录更新名称",
+          "target": "5eaf909b-3f48-43f2-b465-31835f70a091",
+          "version": 33,
+          "planner": "lookup-v1",
+          "source": "f1"
+        },
+        "errors": [
+          "override",
+          "completion"
+        ],
+        "first_error": "override",
+        "contrast": null,
+        "tokens": null
+      }
+    ]
+  }
+}
