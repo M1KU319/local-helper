@@ -23,6 +23,9 @@ TEXT = {"said", "message", "prompt", "instruction", "utterance", "question", "ra
         "line", "user", "request", "original", "input_text", "utterance_text", "submitted_prompt"}
 STRING_OPS = {"startswith", "endswith", "find", "rfind", "split", "rsplit", "partition", "rpartition",
               "removeprefix", "removesuffix", "index", "count", "replace", "__contains__"}
+TEXT_TRANSFORMS = {"strip", "rstrip", "lstrip", "lower", "upper", "casefold", "title", "capitalize", "swapcase",
+                   "normalize", "flat", "split", "rsplit", "partition", "rpartition", "join", "replace",
+                   "removeprefix", "removesuffix"}
 DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 MESSAGES = {
     "MISSING_CORE": ("核心区入口已移除或改名", "审查新入口和依赖图，更新锚点"),
@@ -86,9 +89,16 @@ def literal(n):
     return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else ""
 
 
-def key(n):
+def field_key(n):
     if isinstance(n, ast.Subscript):
-        return literal(n.slice)
+        return n.slice
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get" and n.args:
+        return n.args[0]
+
+
+def key(n):
+    if (field := field_key(n)) is not None:
+        return literal(field)
     return name(n).rsplit(".", 1)[-1]
 
 
@@ -113,8 +123,10 @@ class Scope:
         self.nodes = list(nodes(tree))
         self.args = [a.arg for a in (*tree.args.posonlyargs, *tree.args.args, *tree.args.kwonlyargs)] if isinstance(tree, DEFS[:2]) else []
         self.symbols, self.assignments, self.stars = {}, {}, []
+        self.bindings = []
         self.sources = set(TEXT)
         self.enums = {}
+        self.matches = set()
         self.calls = []
         for n in self.nodes:
             if isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -136,15 +148,51 @@ class Scope:
                 for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
                     if isinstance(t, ast.Name):
                         self.assignments[t.id] = n.value
+                        self.bindings.append((t.id, n.value))
             elif isinstance(n, ast.Call):
                 self.calls.append(n)
+
+    def captured_field(self, node):
+        """Only a named group read from an annotated re.Match, with no text fallback."""
+        if not (isinstance(node, ast.Call) and literal(field_key(node))
+                and len(node.args) == 1 and not node.keywords):
+            return False
+        groups = node.func.value
+        return (isinstance(groups, ast.Call) and not groups.args and not groups.keywords
+                and isinstance(groups.func, ast.Attribute) and groups.func.attr == "groupdict"
+                and isinstance(groups.func.value, ast.Name) and groups.func.value.id in self.matches)
+
+    def text_field(self, node):
+        field = field_key(node)
+        if isinstance(field, ast.Name):
+            field = self.assignments.get(field.id, self.top.assignments.get(field.id))
+        return literal(field) in TEXT
+
+    def carries(self, node):
+        """Track values through assignment and helper calls, not every use of a string (e.g. len)."""
+        if self.text_field(node) or key(node) in self.sources:
+            return True
+        if isinstance(node, ast.Call):
+            if field_key(node) is not None:
+                return any(self.carries(x) for x in node.args[1:])
+            if isinstance(node.func, ast.Attribute) and node.func.attr in TEXT_TRANSFORMS:
+                if self.carries(node.func.value):
+                    return True
+            return key(node.func) in TEXT_TRANSFORMS and self.reads(node)
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            return any(self.carries(x) for x in node.values)
+        if isinstance(node, ast.IfExp):
+            return self.carries(node.body) or self.carries(node.orelse)
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, (ast.Slice, ast.Constant)):
+            return not literal(node.slice) and any(self.text_field(part) for part in ast.walk(node.value))
+        return False
 
     def reads(self, node):
         # A free-text receiver name does not make every field a natural-language input.
         # Only a field statically declared as typing.Literal is known to be finite.
         if isinstance(node, ast.Attribute) and node.attr in self.enums.get(name(node.value), ()):
             return False
-        if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and key(node) in self.sources:
+        if self.text_field(node) or isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and key(node) in self.sources:
             return True
         return any(self.reads(child) for child in ast.iter_child_nodes(node))
 
@@ -240,20 +288,35 @@ def analyze(sources):
             symbol = dest + suffix
         return symbol
 
+    def alternatives(scope, annotation):
+        if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+            yield from alternatives(scope, annotation.left)
+            yield from alternatives(scope, annotation.right)
+        elif (isinstance(annotation, ast.Subscript) and isinstance(annotation.slice, ast.Tuple)
+              and resolve(scope.full, name(annotation.value)) == "typing.Union"):
+            for member in annotation.slice.elts:
+                yield from alternatives(scope, member)
+        else:
+            yield annotation
+
     enum_fields = defaultdict(set)
     for s in scopes.values():
         if isinstance(s.tree, ast.ClassDef):
             for field in s.tree.body:
                 if (isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
-                        and isinstance(field.annotation, ast.Subscript)
-                        and resolve(s.full, name(field.annotation.value)) in {"typing.Literal", "typing_extensions.Literal"}):
+                        and all(isinstance(t, ast.Subscript) and resolve(s.full, name(t.value)) in
+                                {"typing.Literal", "typing_extensions.Literal"} for t in alternatives(s, field.annotation))):
                     enum_fields[s.full].add(field.target.id)
     for s in scopes.values():
         for arg in s.nodes:
-            if isinstance(arg, ast.arg) and arg.annotation:
-                record = resolve(s.full, name(arg.annotation))
-                if record in enum_fields:
-                    s.enums[arg.arg] = enum_fields[record]
+            if isinstance(arg, ast.arg) and arg.annotation and arg.arg not in s.assignments:
+                annotation = arg.annotation.value if isinstance(arg.annotation, ast.Subscript) else arg.annotation
+                if resolve(s.full, name(annotation)) == "re.Match":
+                    s.matches.add(arg.arg)
+                # A field must be a closed enum on every possible receiver.
+                records = [resolve(s.full, name(t)) for t in alternatives(s, arg.annotation)]
+                if records and all(t in enum_fields for t in records):
+                    s.enums[arg.arg] = set.intersection(*(enum_fields[t] for t in records))
 
     def core(s):
         if s.mod == "errand.sites":
@@ -287,11 +350,8 @@ def analyze(sources):
     while changed:
         changed = False
         for s in scopes.values():
-            for alias, val in s.assignments.items():
-                if alias not in s.sources and (key(val) in s.sources or (
-                        isinstance(val, ast.Call) and key(val.func) in {
-                            "casefold", "lower", "upper", "strip", "rstrip", "lstrip", "normalize", "flat", "split", "join",
-                        } and s.reads(val))):
+            for alias, val in s.bindings:
+                if alias not in s.sources and s.carries(val):
                     s.sources.add(alias)
                     changed = True
             for call in s.calls:
@@ -302,9 +362,7 @@ def analyze(sources):
                     positional = dest.args[1:] if dest.args[:1] in (["self"], ["cls"]) else dest.args
                     args = list(zip(positional, call.args)) + [(k.arg, k.value) for k in call.keywords if k.arg]
                     for arg, value in args:
-                        if arg not in dest.sources and (key(value) in s.sources or (
-                                isinstance(value, ast.Call) and key(value.func) in {"strip", "casefold", "lower", "upper"}
-                                and s.reads(value))):
+                        if arg not in dest.sources and s.carries(value):
                             dest.sources.add(arg)
                             changed = True
 
@@ -363,8 +421,21 @@ def analyze(sources):
                     found.add(s.find(n, "TEXT_GATE" if simple else "REVIEW", "".join(map(ast.unparse, dependencies))))
             if isinstance(n, ast.Compare) and s.reads(n):
                 if any(isinstance(op, (ast.In, ast.NotIn, ast.Eq, ast.NotEq)) for op in n.ops):
-                    hard = any(terms(x) for x in [n.left, *n.comparators])
-                    if any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops):
+                    if len(n.ops) == 1 and isinstance(n.ops[0], (ast.Eq, ast.NotEq)):
+                        # A named parser capture against a constant is ambiguous. If
+                        # it is itself testing a second free-text input, keep blocking.
+                        pairs = ((n.left, n.comparators[0]), (n.comparators[0], n.left))
+                        other = next((b for a, b in pairs if s.captured_field(a)), None)
+                        if other is not None:
+                            found.add(s.find(n, "TEXT_GATE" if s.reads(other) or terms(other)
+                                             and not isinstance(other, ast.Constant) else "REVIEW"))
+                            continue
+                    # Mapping equality checks the values. A schema's keys alone
+                    # are not a list of candidate responses as in membership tests.
+                    membership = any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops)
+                    hard = any(any(words(v) for v in x.values) if isinstance(x, ast.Dict) and not membership else terms(x)
+                               for x in [n.left, *n.comparators])
+                    if membership:
                         hard |= any(terms(x.iter) for x in s.nodes if isinstance(x, ast.comprehension)
                                     and key(x.target) == key(n.left))
                     found.add(s.find(n, "TEXT_GATE" if hard else "REVIEW"))

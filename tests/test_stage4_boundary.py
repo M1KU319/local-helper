@@ -121,6 +121,7 @@ def test_guard_is_exact_and_single_use(tmp_path):
     tool.write_text(source.replace("abc", "abc', 'submit"))
     assert len(inspect(tmp_path)[0]) == 1
 
+
 def test_script_import_is_part_of_production_graph(tmp_path):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -156,3 +157,101 @@ def test_only_declared_literal_field_is_structured():
         assert "TEXT_GATE" in hard({**files, KERNEL: head + operation,
                                     "adapter.py": "def choice(value): return 'allow' in value"})
     assert "TEXT_GATE" in hard({**files, "fields.py": types.replace("Options['open', 'closed']", "str")})
+
+
+@pytest.mark.parametrize("statement", [
+    'return "同意" in payload["text"]',
+    'return "同意" in payload.get("text", "")',
+    'return payload.get("text", "").startswith("同意")',
+    'return (payload.get("message") or "").endswith("可以")',
+    'return payload.get("source", {}).get("user_input", "").strip().lower().startswith("resume")',
+    'v = payload.get("text")\n return "stop" in v',
+    'v = payload.get("text")\n v = (v or "").casefold()\n return "undo" in v',
+    'v = (payload.get("question") or "").strip().casefold()\n return v in {"yes", "oui"}',
+    'v = payload.get("instruction", "").split()[0]\n return v == "grant"',
+    'column = "text"\n v = payload.get(column, "")\n return v.startswith("undo")',
+    'return "restart" in payload.get(FIELD)',
+    'v = payload.get("fallback", payload.get("question"))\n return v == "cancel"',
+    'v = payload.get("text", "")[:20]\n return v.startswith("act")',
+])
+def test_static_mapping_sources_are_equivalent(statement):
+    source = 'FIELD = "instruction"\ndef audit_probe(payload):\n ' + statement
+    assert "TEXT_GATE" in hard({KERNEL: source})
+
+
+@pytest.mark.parametrize("argument", [
+    'packet.get("text")',
+    'packet.get("text", "").strip().casefold()',
+    'packet.get("user_message", "").replace(" ", "")',
+    'packet.get("attributes", {}).get("raw_text") or ""',
+    'packet.get("text", "").split()[0]',
+    'packet.get("message", "").removeprefix(">")',
+    'packet.get("question") if available else ""',
+])
+def test_mapping_value_propagates_through_helpers(argument):
+    source = f"from rules import evaluate\ndef run(packet):\n return evaluate(value={argument})"
+    found = analyze({KERNEL: source, "rules.py": "from helper import allow\ndef evaluate(value): return allow(value)",
+                     "helper.py": "def allow(s): return s.endswith('okay')"})
+    assert any(f.rule == "TEXT_GATE" and f.path == "helper.py" for f in found)
+
+
+@pytest.mark.parametrize("statement", [
+    'return payload.get("status") == "approved"',
+    'return payload.get("operation", "read") in {"read", "list"}',
+    'return payload.get("message_id") == observed.id',
+    'v = payload.get("text")\n return v',
+    'v = payload.get("text")\n return v == signed.body',
+    'return {"body": payload.get("question", "").strip()}',
+    'v = len(payload.get("instruction", ""))\n return v > budget',
+])
+def test_mapping_data_read_and_structured_decision(statement):
+    assert not hard({KERNEL: "def execute(payload):\n " + statement})
+
+
+def test_annotated_match_group_is_reviewed_without_hiding_other_mappings():
+    source = "from re import Match as Capture\ndef inspect(m: Capture[str]):\n return m.groupdict().get('user') == 'name'"
+    path = "protocol.py"
+    (finding,) = analyze({path: source})
+    assert finding.rule == "REVIEW" and "groupdict" in finding.expr
+    for mutant in [
+        source.replace(": Capture[str]", ""),
+        source.replace("Capture[str]", "dict"),
+        source.replace("groupdict()", "other()"),
+        source.replace("return m.", "m = record\n return m."),
+        source.replace("get('user')", "get('user', packet.get('text'))"),
+        source.replace("== 'name'", ".startswith('name')"),
+        source.replace("== 'name'", "== packet.get('text')"),
+    ]:
+        assert "TEXT_GATE" in hard({path: mutant}), mutant
+
+
+def test_mapping_comparison_checks_values_and_membership_checks_keys():
+    root = "def check(data):\n return "
+    for decision in ["data.get('text') in {'accept': 1}", "{'field': data.get('text')} == {'field': 'approve'}"]:
+        assert "TEXT_GATE" in hard({KERNEL: root + decision})
+    result, = analyze({KERNEL: root + "event == {'field': data.get('text')}"})
+    assert result.rule == "REVIEW"
+
+
+@pytest.mark.parametrize("record", ["A | B", "Either[A, B]"])
+def test_literal_must_cover_every_variant_of_a_union(record):
+    types = """from typing import Literal
+class A:
+    role: Literal['first']
+class B:
+    role: Literal['second'] | Literal['third']
+"""
+    gateway = f"""from typing import Union as Either
+from kinds import A, B
+def dispatch(request: {record}):
+    return request.role == 'first'
+"""
+    assert not hard({"kinds.py": types, KERNEL: gateway})
+    for bad in [
+        {"kinds.py": types, KERNEL: gateway.replace(record, record + " | str")},
+        {"kinds.py": types.replace("Literal['third']", "str"), KERNEL: gateway},
+        {"kinds.py": types.replace("Literal['first']", "str"), KERNEL: gateway},
+        {"kinds.py": types.replace("role:", "value:", 1), KERNEL: gateway},
+        {"kinds.py": types, KERNEL: gateway.replace("    return", "    request = raw\n    return")},
+    ]:
+        assert "TEXT_GATE" in hard(bad)

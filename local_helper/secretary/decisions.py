@@ -208,7 +208,7 @@ def _on(p: dict) -> dict:
 def _time(p: dict, cause: dict) -> dict:
     zone = when.zone(p["tz"])
     due, made = (_local(p[k], zone) for k in ("due_ms", "created_ms"))
-    detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": ""}
+    detail = {"origin": p["origin"], "due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": ""}
     return record(TIME, f"定在 {day_time(due, made)}", SELF, "本机模型根据你的话选定时刻", by=MODEL,
                   model=p["model"], prompt=p["prompt"], refs=[cause], detail=detail, **_on(p))
 
@@ -394,7 +394,7 @@ def _missing(said: str, kinds: list[str]) -> str:
 def _change_time(p: dict) -> str:
     if p["basis"] == SAID:
         return "说错了，告诉我哪天几点就改"
-    if p["by"] == MODEL and (p.get("prompt") or "").startswith(("actions-", "memo-")):
+    if p["by"] == MODEL and p["detail"].get("origin") != "inferred":
         return "告诉我哪天几点，就改这一条"
     if p["by"] == MODEL:
         return f"告诉我哪天几点问，就改这一条。{_missing('说了什么时候问', ['followup'])}"
