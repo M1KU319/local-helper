@@ -855,7 +855,7 @@ def _fixed(f: dict) -> list[str]:
     if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
     lines += [f"改了：{m['line']}" for m in f["made"]]
-    lines += [f"{u['why']}，没动，先问你" if f.get("fit") else f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]          # fit：他只说了一件事，没说要改
+    lines += [f"{u['why']}，没动，先问你" if u["action"] == "unclear" else f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
     return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]
 
 

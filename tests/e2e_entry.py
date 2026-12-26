@@ -339,8 +339,8 @@ class Local(BaseHTTPRequestHandler):
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
-        elif "提醒现在的日子、钟点对他还合不合适" in prompt:         # 问过为什么以后说的一件事（correct.FIT）
-            ans = {"is": "和它无关", "words": None}
+        elif "看他问的是哪一件" in prompt:                            # 他问的是哪一件（secretary/why.py）：最前面的那一件
+            ans = {"is": "认准了", "n": [1]}
         elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 归纳习惯（secretary/learn.py）：时间改到几点就归纳成那个钟点
             m = re.search(r"他的改动：时间从 .+ 改到 .*?([0-9]{1,2}):00", prompt)
             ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}
@@ -383,7 +383,7 @@ class Local(BaseHTTPRequestHandler):
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒我|叫我", question)),
                    "remember": bool(re.search(r"记住|我妈叫|我爸叫|过敏|以后都|以后没说几点", question)),
-                   "correct": bool(re.search(r"不用了|取消|改成|改到|不是这个意思|别跟进", question))}
+                   "correct": bool(re.search(r"不用了|取消|改成|改到|不是这个意思|别跟进", question)), "why": "是" if re.search(r"你.*为什么|为什么.*你|怎么没提醒", question) else "不是"}
         else:
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             materials = ["12 月 9 日 15 点，在邮件里，林晓雨问青石科技的预算表里的人力成本"] if "预算" in question else []

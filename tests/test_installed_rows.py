@@ -156,20 +156,17 @@ def test_what_it_decided_before_can_be_explained(env, was, start):
     texts = {i: p["text"] for i, p in last.items()}
     for rid, text in texts.items():
         whys = [old[k]["why"] for k in sorted(old) if old[k]["reminder_id"] == rid]
-        lines, rec = ask(lh, c, f"{text}那条你为什么这样定")
+        lines, rec = ask(lh, c, f"{text}那条你为什么这样定", of=f"提醒「{text}」")
         if whys:
             (line,) = [x for x in lines if x.startswith(f"提醒「{text}」。")]
             at = [line.index(f"（当时的依据：{w}）") for w in whys]
             assert at == sorted(at) and rec["stay"] == "why"
             assert ("现在：取消了" in line) == (last[rid]["status"] == "cancelled")
         else:
-            assert text == "关火" and (lines, rec["why"], rec.get("stay")) == ([], [], None)      # 配了云端的，没有依据可给，照常问
-    cloud, lh.app.cloud = lh.app.cloud, None
-    assert ask(lh, c, "关火那条你为什么这样定")[0] == ["关于「关火」没有留下为什么的记录"]
-    lh.app.cloud = cloud
-    for question, words in (("你为什么记着我妈妈叫陈桂芳", ["那句话里告诉我的"]), ("你为什么告诉我大提琴修好了没有", ["从你的资料里找到的："]),
-                            ("帮我填签证那次，你职业那一格为什么这样填", ["说的「我是会计」", "你改了："])):
-        lines, _ = ask(lh, c, question)
+            assert text == "关火" and (lines, rec["stay"]) == (["这件事没有留下为什么的记录"], "why")
+    for question, of_, words in (("你为什么记着我妈妈叫陈桂芳", "陈桂芳」", ["那句话里告诉我的"]), ("你为什么告诉我大提琴修好了没有", "主动跟他说的「", ["从你的资料里找到的："]),
+                                 ("帮我填签证那次，你职业那一格为什么这样填", "替他办的「", ["说的「我是会计」", "你改了："])):
+        lines, _ = ask(lh, c, question, of=of_)
         assert all(any(w in x for x in lines) for w in words), (question, lines)
     assert lines[0].startswith("你让我办的那件事。") and lines[0].index("「职业」填「会计」") < lines[0].index("「住处」填")          # 他问的那一格在前
     got = c.decisions(limit=200)["decisions"]

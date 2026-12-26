@@ -107,7 +107,7 @@ class FakeLocal:
             return reply(body, {"words": self.also})
         self.prompts.append(text)
         step = self.scan if "马上要发给云端的大模型" in text else self.prepare
-        ans = ({"remind": False, "remember": False, "correct": False, **self.plan} if "定下怎么查" in text
+        ans = ({"remind": False, "remember": False, "correct": False, "why": "不是", **self.plan} if "定下怎么查" in text
                else step(text) if callable(step) else step)
         return reply(body, ans)
 

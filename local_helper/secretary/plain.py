@@ -200,7 +200,7 @@ _DO = "去开做吃打买学练看办搞弄搬约见交取寄还上下跑走赶�
 _NOT_REMIND = ("(?:noneed|don['’]?tneed|youdon['’]?tneed)toremindme|don['’]?tremindme|(?:不用|不要|别|不必|不需要|没必要|用不着|甭|无需|不)(?:再(?:每次|每天|天天|每周|每月|总|老)?|来|给我|我|都|继续|麻烦){0,3}(?:提醒|[叫喊]醒?(?![^,我你它他她醒了啦])|通知|问|跟进|惦记|管(?!它)|催|响|盯|记着|留着|留(?=[了吧,]|$))"
                "(?:我|它|这个|这事|这件事|了|啦|也行|也可以|也成|就行|就好){0,3}")
 ACT = {
-    "cancel": f"取消|删[掉除]?|撤[掉销]?|去掉|关[掉了闭]|停[掉了]?|跳过|作废|免了|算[了啦]|划掉|拿掉|清掉|{_NOT_REMIND}|(?:不用|不要|不需要|不必)(?:[这那][条个](?:提醒|跟进|闹钟)?)?[了啦]|"
+    "cancel": f"取消|删[掉除]?|撤[掉销]?|去掉|关[掉了闭]|停[掉了]?|跳过|作废|免了|算[了啦]|划掉|拿掉|清掉|{_NOT_REMIND}|(?:不用|不要|不需要|不必)[了啦]|"
               f"(?<![约赶排挂])不(?:再|想|用|要|能|打算)?[{_DO}](?P<thing>[^,了]{{0,5}})了|[{_DO}]不[了成]了?",
     "retime": "改(?:过去(?!的)|[成到为在])?|换[成到]?|推(?:迟|后|延)?[到在成]?|挪[到在]?|移[到在]?|延(?:后|迟|期)?[到在]?|调[到整成]?|提[前早]?[到在]?|往[前后][推挪移延]?[到在]?|"
               "拖到|放[到在]|定[到在成]?|约[到在]|顺延|变[成到]|缓|早|晚|再(?:提醒|叫|喊|说|来|问|响)|叫我",
@@ -394,14 +394,6 @@ def _names(x: str, line: str, act: re.Pattern) -> bool:
     return bool(phrase.commons(x, line) or re.search(f"提醒|跟进|闹钟|[这那]一?条|不是(?:这个|那个)?意思|[说记搞弄][错反]|没(?:这么)?说过|不是这样|{_NOT_REMIND}", x) or any(m.groupdict().get("thing") is not None or _GONE.match(m[0]) for m in act.finditer(x)))
 
 
-def aside(text: str, line: str, base: date, clear: str) -> bool:
-    """他刚问过这一条（line）为什么，接着说「算了」「那不用了」：没说不要的是什么（_names），别的也没说（「已经交了」是说了）。不想问了，还是这一条不要了，
-    分不出（ASIDE）。clear：有这几个字的，说的就是这一条。「不想问了」「别问了」「不用管了」没说不要的是什么，同「算了」。"""
-    act = ACT["cancel"]
-    cs = [re.sub(f"(?:{_NOT_NEED}|不)再?想?[问管]了?", "", c.text) for c in clauses(text)[1]]
-    return not any(_names(x, line, act) or re.search(clear, x) or rest(act.sub(" ", x), _WORDS, base).strip() for x in cs)
-
-
 def _topic(x: str, line: str) -> str:
     """去掉打头的是哪一条（「看牙那条，」）：「看牙不用提前了」说的是「不用提前了」。"""
     a = next((b for a, b in phrase.commons(x, line) if a == 0), 0)
@@ -567,9 +559,6 @@ class Doubt(str):
     def to_you(self) -> str:
         """说给他听的写法（引他的话不动）。"""
         return re.sub("他(?=说的像是|是不是要提醒$)", "你", self)
-
-
-ASIDE = Doubt("不知道是不想问了，还是这一条不要了")              # 问过为什么以后光说「算了」（aside）
 
 
 def heard(after: str) -> Doubt | None:

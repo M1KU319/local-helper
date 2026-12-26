@@ -55,7 +55,7 @@ MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
-FIT = "提醒现在的日子、钟点对他还合不合适"
+WHICH = "看他问的是哪一件"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
 SCAN = "马上要发给云端的大模型"
 WORDS = "每一处都标了编号"             # 和平常的词同形的英文名：都说是平常的词（plain_words）
@@ -78,7 +78,7 @@ def plain_words(prompt: str) -> dict:
 
 
 class FakeLocal:
-    """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
+    """本地模型：定查什么 → 什么都不查（remind、remember、correct、why 照 self 上的同名几项）；挑资料改写 → 原样的问题，
     没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
@@ -88,10 +88,11 @@ class FakeLocal:
 
     def __init__(self):
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
+        self.why = "不是"                   # 他是不是在问秘书自己为什么
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, FIT: {"is": "和它无关", "words": None}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, WHICH: {"is": "都不是", "n": []}, LEARN: {"habit": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
@@ -119,14 +120,14 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, FIT, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, WHICH, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:
             self.hold[1].wait(5)
         if "定下怎么查" in text:
             ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
-                   "remember": self.remember, "correct": self.correct}
+                   "remember": self.remember, "correct": self.correct, "why": self.why}
         elif "多半会印着的词写出来" in text:
             ans = {"words": self.also}
         else:

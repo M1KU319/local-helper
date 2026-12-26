@@ -52,7 +52,7 @@ dev_gateway 名下），只增不改：发给云端之前写一版（status=sent
 （断在半截、截短、被拦下，cloud.py）也是出错。outgoing 是发出去的全文 {model, messages, history：带着哪几轮, topics：里面有哪几类私事}。
 只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
 记 refused：原因，没发、也不问的记 stay：now 他这句话里说了别往外发，here 这个对话里他以前说过，past 用到的有一处不能发，kept 要发的里面说到了他说过
-别往外说的事，why 他问的是秘书自己为什么；都没有 held）。why：给本机模型看的当时的依据是资料里的第几条（他问为什么的才有，secretary/why.py），asked：他在问的是哪几条提醒。kept：别往外说的一查比了几句，说到的是哪几处（总账里的哪一条，不抄那几句），没认出来的为什么。
+别往外说的事，why 他问的是秘书自己为什么；都没有 held）。why：给本机模型看的当时的依据是资料里的第几条（他问为什么的才有，secretary/why.py），why_of：他问的是哪几件（is：认准了、分不出、都不是；of：编号）。kept：别往外说的一查比了几句，说到的是哪几处（总账里的哪一条，不抄那几句），没认出来的为什么。
 heeded：认过他这句话里说没说别往外发。history：本机的几步看过前面第几轮；shown：写要发的那一份的时候给它看过第几轮；from：给它看过的资料、
 记着的事、本机备注，和它们的出处（consent.pack）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
 unread：这一轮开头没读成的那两个文件。
@@ -133,7 +133,7 @@ OUTGOING_CHARS = 30_000  # 发给云端的全文最多多少字：历史从最�
 COPY_CHARS = 120        # 挑出的资料、改写的问题和查到的原文连续这么多字相同：算照抄，不发，这一轮在本机答（真数据上正常压缩时最长 61 字）
 SEEN = 300              # 屏幕上认出的专有名词最多列给本地模型几个
 
-PLAN_VERSION = "plan-1"
+PLAN_VERSION = "plan-2"          # plan-2：顺带判他是不是在问秘书自己为什么（why）
 PLAN = """你在帮一个人查他自己的个人记录，用来回答他的问题。记录里有：电脑屏幕上出现过的字、每段屏幕的描述（在哪个 App、做什么）、每小时和每天的总结；以后还有邮件、笔记。
 现在是 {now}（本地时间）。
 {history}他这次的问题：
@@ -148,10 +148,11 @@ PLAN = """你在帮一个人查他自己的个人记录，用来回答他的问�
 - remind：这次的话里，他是不是要你以后到某个时候提醒他、叫他、通知他（「明天 9 点提醒我打电话」「3 号提醒我交房租」「10 分钟后叫我」「到时候跟我说一声」）。只要有要你到时候提醒他的意思就写 true；问过去的事、让你查东西、只是说起自己的安排，写 false。
 - remember：这次的话里，他是不是亲口告诉你一件关于他自己、以后一直成立的事（「我妈叫王芳」「我对花生过敏」「我搬到曼城了」），或者要你以后都照某种做法办（「邮件都用英文回」「以后没说几点的提醒都定在早上 8 点」）。是就写 true；一时的状态（「今天好累」）、问题、假设、玩笑、一次性的事、转述别人的话、贴进来的文字，写 false。
 - correct：这次的话里，他是不是在改你之前替他定的、建的、记下的东西（「刚才那个提醒不用了」「改成下午三点」「这个别跟进」「不是这个意思」）。是就写 true；新的要求、问题、只是抱怨，写 false。
+- why：这次的话里，他是不是在问你自己：你替他定的、记下的、说过的、做过的，为什么是这样；他以为你会做的，你怎么没做；或者怎样你才会换个做法。在问就写「是」，换个说法问的、话里还说了别的事的也是；问世上的事、别人的事、他自己的事为什么，或者只是问你一件事怎么弄，写「不是」；看不出是不是在问你，写「看不准」。
 只输出一个 JSON：
-{{"keywords": ["关键词"], "from": "YYYY-MM-DDTHH:MM", "to": "YYYY-MM-DDTHH:MM", "remind": false, "remember": false, "correct": false}}"""
+{{"keywords": ["关键词"], "from": "YYYY-MM-DDTHH:MM", "to": "YYYY-MM-DDTHH:MM", "remind": false, "remember": false, "correct": false, "why": "不是"}}"""
 PLAN_SCHEMA = schema(keywords=STRINGS, **{"from": {"type": ["string", "null"]}, "to": {"type": ["string", "null"]}},
-                     remind={"type": "boolean"}, remember={"type": "boolean"}, correct={"type": "boolean"})
+                     remind={"type": "boolean"}, remember={"type": "boolean"}, correct={"type": "boolean"}, why={"type": "string", "enum": [why.YES, why.NO, why.UNSURE]})
 
 # 记录里的写法常和他说的不一样（退税 / 「You have paid too much tax」，暖气 / boiler）：另问一次，想到的也拿去搜
 ALSO_VERSION = "also-1"
@@ -281,7 +282,7 @@ WORDS_IS = ("人名", "平常的词", "看不出")
 # local-6：他问的每一点先照抄资料里写着它的那一句再答，没有那一句的那一点说没查到。以前资料里只有一半时会把另一半补上（同上，没写那一点、只有一半两类）
 # local-7：不再写「你自己建不了提醒」：他说「到时候提醒我」没听明白的时候，它叫他自己去设（编的 15 段对话里 26 处）；改成说没听明白、请他说全（7 段里 0 处）
 # local-7-why：他问秘书为什么这样做、怎么没做：理由只照程序拿来的那几行（secretary/why.py）说
-LOCAL_VERSION = "local-7-why"
+LOCAL_VERSION = "local-7-why-2"
 LOCAL_THINK = "low"           # 不思考时先下结论再看资料（「到了……周五送到」）；多花的时间从少写的字里省回来了
 LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在他自己的电脑上答，用下面从他的个人记录里查到的资料，不发到别处。现在是 {now}（本地时间）。
 日历：{calendar}。
@@ -299,7 +300,7 @@ LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在
 - 同一件事前后说法不一样的，照时间最晚的说，变了什么提一句。
 - 他问一件具体的事、说了大概什么时候：时间他可能记错。那段时间里没有，「不在他问的那段时间里」的那几条有合得上的，就照那几条答，说清记录里是哪天。
 - 他问一件事办完没有、东西到了没有：最后那一步真的发生了才算；说好了日子、那天还没到的，是还没；只是到点提醒过的，办没办不知道，照实说。
-- 他问你为什么这样做、怎么没做、怎样会变：只照资料里「我当时的依据」那几行说，当时的和后来的分开说；那几行说没有留下记录的，就说没有留下，不要猜。
+- 他问你为什么这样做、怎么没做、怎样会变：只照资料里「我当时的依据」那几行说，当时的和后来的分开说；那几行说没有留下记录的，就说没有留下，不要猜；说分不出问的是哪一件的，先不说为什么，写出是哪几件，问他是哪一件。
 - 他问某段时间做了什么：只说这段时间里的。先说要紧的：和谁说了什么、办了什么、订了买了交了什么、看了哪些和他自己有关的东西；写代码、查文档、看新闻、工作群里的日常来回，最后用一句话带过，不要一条条列。
 - 他问有哪些、都有谁、以后哪天有什么事：从头到尾看一遍资料、日历和提醒清单，合得上的一件不漏地列出来，每件一句；别的日子的、别类的不列。你看到的只是搜到的，不一定全：说「我找到的有这些」，不说「只有」「就这些」「没有别的」。
 - 几点说的、谁说的：照「消息」那几行。那一行里用「 / 」隔开的是一句一句，冒号前面是说话的人；句子前面写着钟点的就是那时说的，没写的和前一句同一分钟。「屏幕」那几行的时间是他看到的时间，不是说话的时间。
@@ -1211,7 +1212,7 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
 def check_plan(ans: dict) -> dict:
     """PLAN_SCHEMA 那几样，时间除外（plan_times）。"""
     return {"keywords": [k.strip() for k in ans["keywords"] if k.strip()][:5],
-            "remind": ans["remind"], "remember": ans["remember"], "correct": ans["correct"]}
+            "remind": ans["remind"], "remember": ans["remember"], "correct": ans["correct"], "why": ans["why"]}
 
 
 def plan_times(ans: dict, zone: tzinfo) -> tuple[datetime | None, datetime | None, bool]:
@@ -1804,13 +1805,13 @@ class Gateway:
 
     def search(self, question: str, t_event: datetime, rec: dict, clock: _Clock, *, done: list[dict] = (), abort: Abort | None = None,
                on_plan: Callable[[dict], dict] | None = None, conversation: str | None = None, facts: list[dict] | None = None,
-               fresh: looked.Fresh | None = None, here: consent.Round | None = None) -> None:
+               fresh: looked.Fresh | None = None) -> None:
         """本机的前两步，结果一路记进 rec（rec 要带 usage）：定查什么（再另问一次还有哪些说法）→ 在本机查。conversation：他在对话里问的才有；
         模型定了时间、话里又说了是哪段时间的（「昨天晚上」），照程序算的查（when.asked_span，说法记进 plan 的 said），不照模型定的；
         模型说他没说时间的，不替它填：话里说到了以后哪几天的，只多找说到那几天的。t_event 带着他那里的时区（now）。没查全的地方一条一句记进 rec["missing"]（given 给模型看）。
         done：这个对话前几轮，给模型看的是最近的 HISTORY 轮。facts：找同一个人别的叫法时用的记着的事，不给是在用的全部。
         fresh：看检查清单的一条，从什么时候看起由它定（见 gather）。
-        他在对话里问为什么的，当时的依据排在资料最前面（_whys；here：要发云端的一轮）。"""
+        他在对话里问秘书自己为什么的（plan 的 why），当时的依据排在资料最前面（_why）。"""
         rec["prompts"] = {**rec.get("prompts", {}), "plan": PLAN_VERSION, "also": ALSO_VERSION}
         # 2. 定查什么（顺带判断他是不是要你到点提醒：remind）
         ans, rec["usage"]["plan"], _ = self.vision.ask([{"type": "text", "text": PLAN.format(
@@ -1854,28 +1855,38 @@ class Gateway:
             rec["local_materials"], rec["found"], rec["found_total"], rec["seen"] = gather(
                 conn, self.ctx.embedder, question, {**plan, "keywords": plan["keywords"] + known, "days": days}, t_event, conversation, missing=rec["missing"],
                 fresh=fresh)
-            if conversation:
-                self._reasons(rec, self._whys(conn, question, rec, t_event, conversation, here))
         clock.mark("search")
         _check(abort)
+        rec["why"], rec["why_of"] = [], None
+        if conversation and plan["why"] != why.NO:
+            self._why(question, t_event, rec, _history(done, True), conversation, abort)
+            clock.mark("why")
 
-    def _whys(self, conn: Connection, question: str, rec: dict, t_event: datetime, conversation: str, here: consent.Round | None) -> list[why.Line]:
-        """他问为什么的：当时的依据（why.py）。here：要发云端的一轮。那样的一轮只有问秘书自己做的事、总账里真有的才给，给了就只在本机答：这几行不经过
-        写要发的那一步。"""
-        asks, own = why.heard(conn, question, conversation, rec["turn"])
-        if not asks or here and not own:
-            return []
-        got = why.lines(conn, question, [*rec["plan"]["keywords"], *rec["plan"]["also"]], conversation, rec["turn"], t_event, own)
-        return [] if here and not any(x.refs for x in got) else got
+    def _why(self, question: str, t_event: datetime, rec: dict, history: str, conversation: str, abort: Abort | None) -> None:
+        """他像是在问秘书自己为什么（plan 的 why）：从总账里列出可能是哪几件（why.candidates），请本机模型挑，挑中的各为什么放进资料。
+        看不准是不是在问、又都不是的：不加。"""
+        with self.pool.connection() as conn:
+            given = why.candidates(conn, [question, *rec["plan"]["keywords"], *rec["plan"]["also"]], rec["found"], conversation, rec["turn"])
+            shown = [why.show(conn, m, note, t_event) for m, note in given]
+        how, ms = why.NONE, []
+        if given:
+            ans, rec["usage"]["why"], _ = self.vision.ask([{"type": "text", "text": why.which_prompt(question, history, shown)}], 256, abort,
+                                                          schema=why.which_schema(len(given)), think=why.THINK)
+            rec["prompts"]["why"] = why.WHICH_VERSION
+            how, ms = why.picked(ans, [m for m, _ in given])
+        if how == why.NONE and rec["plan"]["why"] == why.UNSURE:
+            return
+        rec["why_of"] = {"is": how, "of": [{"kind": m.kind, "id": m.id} for m in ms]}
+        with self.pool.connection() as conn:
+            self._reasons(rec, why.lines(conn, question, how, ms, t_event))
 
     @staticmethod
     def _reasons(rec: dict, whys: list[why.Line]) -> None:
-        """当时的依据排在资料最前面，编号接着查到的往下排，出自哪几行记录记进 rec["found"]，他在问的是哪几条提醒记进 rec["asked"]。
+        """当时的依据排在资料最前面，编号接着查到的往下排，出自哪几行记录记进 rec["found"]。
         只有「没有留下」那一行、又查到了别的的：排在最后。他问的可能是别人的事（「小王怎么没提醒我」），为什么写在查到的那几条里。"""
         n = max((x["n"] for x in rec["found"]), default=0) + 1
         rec["why"] = [n + i for i in range(len(whys))]
         rows = [f"[{i}] {decisions.label(DECISION)}｜{plain(x.text)}" for i, x in zip(rec["why"], whys)]
-        rec["asked"], rec["like"] = [x.asked for x in whys if x.asked], [x.like for x in whys if x.like]
         if rec["found"] and whys and not any(x.refs for x in whys):
             rec["local_materials"] += f"\n{rows[0]}。这只是说我自己定的、做的；他问的要是别人、别处的事，看上面的资料"
         else:
@@ -2123,7 +2134,7 @@ class Gateway:
         yield {"type": "stage", "stage": "search", "t_ms": _ms()}
         look = {"abort": abort, "on_plan": on_plan, "conversation": conversation}
         if sends:
-            self.search(question, t_event, rec, clock, done=asked, facts=[e for e in facts if said[e["id"]] is not None], here=here, **look)
+            self.search(question, t_event, rec, clock, done=asked, facts=[e for e in facts if said[e["id"]] is not None], **look)
             if rec["why"]:
                 rec["stay"] = "why"
             else:
