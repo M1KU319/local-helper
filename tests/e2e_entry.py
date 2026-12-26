@@ -83,8 +83,8 @@
   「没说几点的提醒都定在（早上/上午）N 点」认成管着默认钟点的习惯。
   学你改的（docs/秘书后台.md「它怎么学」）：同一个对话里「明天提醒我交房租」→「交房租那个不用了，因为已经交了」取消（那一轮
   下面出“改了”，同步里有 type 是 correction 的条目，secretary-cli unfix 编号 改回去）；「后天提醒我交水费」→
-  「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“你把“交水费”从 09:00 改到 10:00，
-  说“9 点在开会”。以后都这样吗：没说几点的提醒都定在早上 10 点”→ secretary-cli learn 编号 yes|no|edit 一句 → 之后「明天提醒我…」定在 10:00（按你的习惯）。
+  「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“你把周六的“交水费”从 09:00 改到 10:00，
+  说“9 点在开会”。以后都这样吗：周六没说几点的提醒都定在上午 10 点（别的日子的还照上午 9 点）”（照后天是星期几）→ secretary-cli learn 编号 yes|no|edit 一句 → 之后那个星期几的「提醒我…」定在 10:00（按你的习惯）。
   哪些名字是隐私（docs/秘书后台.md「哪些名字是隐私」）：说一句“蓝湖诊所几点开门，白鹭呢，Raycast 呢”→ 一分钟内（入口模型空着就判）：白鹭当隐私、
   Raycast 公开、蓝湖诊所拿不准（看临时目录里的词典，“它替你定的”里各一条）→ 再说一句带“蓝湖诊所”的：答完在同一个对话里
   问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ 一分钟内归类。
@@ -218,7 +218,7 @@ def remember(text: str) -> list[dict]:
     out = []
     for m in re.finditer(r"我(妈|爸)叫([\u4e00-\u9fff]{2,3})", text):
         out.append({"type": "fact", "line": f"{'妈妈' if m.group(1) == '妈' else '爸爸'}叫{m.group(2)}", "section": "家人和朋友",
-                    "values": [{"value": m.group(2), "type": "人物"}], "same": None, "replaces": None})
+                    "values": [{"value": m.group(2), "type": "人物", "who": "妈妈" if m.group(1) == "妈" else "爸爸"}], "same": None, "replaces": None})
     for m in re.finditer(r"我对([\u4e00-\u9fff]{1,6})过敏", text):
         out.append({"type": "fact", "line": f"对{m.group(1)}过敏", "section": "健康", "values": [], "same": None,
                     "replaces": None})
@@ -335,6 +335,33 @@ class Local(BaseHTTPRequestHandler):
                    "alert": "快递到了" if tell else ""}
         elif "你在帮一个人记住他亲口告诉你的" in prompt:              # 摘要记住的事（secretary/remember.py）
             ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
+        elif "他这次有没有叫助手把什么记下来" in prompt:             # 明说「记一下……」的，还有哪几件没记（secretary/remember.py）
+            _, text, *done = (x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:])
+            m = re.search(r"^[0-9]+ [^\n]*记一下[^\n]*\n([0-9]+) ", text, re.M)          # 记它后面的那一段
+            ans = {"items": [{"parts": [int(m[1])], "already": []}] if m and not done else []}
+        elif "一个人叫他的助手记下了几句话" in prompt:                # 那几句是不是说了一件事（secretary/remember.py）：都算
+            ans = {n: "说事" for n in re.findall(r"^([0-9]+) ", prompt.split("<<<\n")[1].split("\n>>>", 1)[0], re.M)}
+        elif "助手问了一个人几件事，他回了一句" in prompt:              # 问了他内容的，他说出来了没有（secretary/remember.py）
+            asked, own = prompt.split("每件前面是编号：\n")[1].split("\n>>>", 1)[0].split("\n他回的：\n")
+            ans = {n: "还没说" if re.search("等一下|忘了|不知道|回头", own) else "说了" for n in re.findall(r"^([0-9]+) ", asked, re.M)}
+        elif "助手从里面写出了一句，要替他长期记着" in prompt:        # 换不换掉记着的一条（secretary/remember.py）：换
+            ans = {"same": "是", "one": "是", "old": "不对了"}
+        elif "是只有这一次不一样，还是从此就变了" in prompt:          # 该换的，再问是不是从此就变了：是
+            ans = {"how": "变了"}
+        elif "从里面找出说「以后怎么办」的" in prompt:                # 叫助手以后照办的几处（secretary/standing.py）：都算他自己叫助手的
+            cs = re.findall(r"^(\*?)([0-9]+) (.*)$", prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0], re.M)
+            marked = [(int(n), c) for star, n, c in cs if star]
+            on, but = [n for n, c in marked if re.search("要是|如果", c)], [n for n, c in marked if "除" in c]
+            what = [n for n, _ in marked if n not in on + but] or on
+            said = "".join(c for n, c in marked if n in what)
+            ans = {"items": [{"what": what, "on": on, "but": but, "kind": "告诉他" if "告诉我" in said and "别" not in said else "别做" if re.search("别|不", said) else "可以做了" if "可以" in said else "要做",
+                              "who": "他叫助手的", "now": "算数", "long": "以后都算"}] if marked else [], "rest": [int(n) for star, n, _ in cs if not star]}
+            ans["bans"] = [{"no": int(n), **({"how": "不用守了", "by": what} if ans["items"] and ans["items"][0]["kind"] == "可以做了" else {"how": "还照旧", "by": []})} for n in re.findall(r"^第 (\d+) 条：", prompt, re.M)]
+        elif "逐段看它和那句做法是什么关系" in prompt:                 # 定几点的一句旁边还有别的话（secretary/standing.py）：说到哪几天、什么时候的是条件，别的是在说为什么
+            ans = {"parts": [{"no": int(n), "is": "只管这些" if re.search("那几|时候|的事", c) else "在说为什么"} for n, c in re.findall(r"^([0-9]+) (.*)$", prompt.split("<<<\n")[3].split("\n>>>", 1)[0], re.M)]}
+        elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
+            lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
+            ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}
         elif "你在帮一个人改你之前替他定的" in prompt:                # 认改动（secretary/correct.py）
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
@@ -342,9 +369,8 @@ class Local(BaseHTTPRequestHandler):
         elif "看他问的是哪一件" in prompt:                            # 是不是在问秘书自己为什么（secretary/why.py）：在问的，是最前面的那一件
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"is": "认准了", "n": [1]} if re.search(r"你.*为什么|为什么.*你|怎么没提醒", text) else {"is": "没问这些", "n": []}
-        elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 归纳习惯（secretary/learn.py）：时间改到几点就归纳成那个钟点
-            m = re.search(r"他的改动：时间从 .+ 改到 .*?([0-9]{1,2}):00", prompt)
-            ans = {"habit": f"没说几点的提醒都定在早上 {int(m.group(1))} 点" if m else None}
+        elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 他为什么改、是哪一类事（secretary/learn.py）：原因里说到工作的是工作，那一句由程序写
+            ans = {"kind": "pattern", "about": "工作" if "工作" in prompt.split("他说的原因：", 1)[1].split("\n", 1)[0] else None, "same": [], "until": None, "on": None, "but": None}
         elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
             ans = {"names": []}
         elif "每一处都标了编号" in prompt:                             # 一处一处认英文名（gateway.worded）
@@ -360,7 +386,7 @@ class Local(BaseHTTPRequestHandler):
             ans = private({"血压|降压药|体检": "健康", "工资|存款": "钱", "签证": "身份和居留"})(prompt)
         elif "这一轮只在他自己的电脑上答" in prompt:                    # 只在本机答（gateway.py）
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"points": [], "open": [], "other": "为什么不" in question, "answer": f"（这一轮只在这台电脑上答）你电脑上没查到「{question}」的记录。要更详细的回答，可以让我发给云端。"}
+            ans = {"points": [], "open": [], "list": [], "other": "为什么不" in question, "answer": f"（这一轮只在这台电脑上答）你电脑上没查到「{question}」的记录。要更详细的回答，可以让我发给云端。"}
         elif "一个名字是不是他的隐私" in prompt:                       # 判断名字（secretary/names.py）
             name = re.search(r"「(.+?)」", prompt).group(1)
             kind, verdict = {"白鹭": ("项目", "隐私"), "Raycast": ("软件", "公开")}.get(name, ("机构", "拿不准"))

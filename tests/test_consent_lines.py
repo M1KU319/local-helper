@@ -73,7 +73,7 @@ def derived(env, path: str) -> set[consent.Source]:
     if path == "清单":
         p = proactive(env, "heartbeat")[-1]
     elif path == "新记的一条":
-        p = next(e for e in memory_heads(env) if e["line"] in ("梯子该要回来了", "大提琴修好了没有"))
+        p = next(e for e in memory_heads(env) if e["line"] in ("梯子该要回来了", "大提琴修好了没有", "告诉我大提琴的事"))          # 最后一句：他这一轮说的，照原话记
     else:
         [p] = reminders(env)
     return consent.unpack(p["seen"])
@@ -115,27 +115,28 @@ def test_not_shown_when_he_speaks_of_something_else(lh, env, tmp_path, path):   
     with env.pool.connection() as conn:
         assert consent.carried(conn, {0: derived(env, path)})[0] == []
     got = sent(lh, env, c, "大提琴修好")
-    assert "大提琴修好了没有" in got and "邻居" not in got and "云端" not in got
+    assert ("大提琴修好了没有" if path != "新记的一条" else "告诉我大提琴的事") in got and "邻居" not in got and "云端" not in got
 
 
 @pytest.mark.parametrize("path", PATHS)
 def test_he_adds_it_to_the_line_later(lh, env, tmp_path, path):          # noqa: F811
     """写的时候那一条能发；后来他给那一条补上「别告诉别人」：以前照着它写的，从这时起不发。他又把那几个字删了，也不发。"""
     c = lh.client()
-    e = c.remember("habit" if path != "新记的一条" else "fact", PLAIN)
+    e, word = c.remember("habit" if path != "新记的一条" else "fact", PLAIN), "梯子该"
     seen_all(lh, env)
-    if path == "新记的一条":                                               # 能发的那几条照字认：写着一样的字
-        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{"type": "fact", "line": "邻居梯子该要回来了", "section": "其他", "values": [], "same": None,
+    if path == "新记的一条":                                               # 能发的那几条照字认：写着一样的字。关于你的事照他的原话记，写不进来；习惯会
+        word = "邻居借的"
+        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [{"type": "habit", "line": "说到邻居借的梯子都短一点", "section": "其他", "values": [], "same": None,
                                                                           "replaces": None, "rule": None}]}
-        chat(lh, c, uid(), "下周三有件事，记住", cloud=["好。"])
+        chat(lh, c, uid(), "以后说到梯子都短一点，记住", cloud=["好。"])
         lh.local.remember = False
     else:
         PATHS[path](lh, env, c, tmp_path, "下周三有事")
-    assert "梯子该要回来了" in sent(lh, env, c, "梯子该")
+    assert word in sent(lh, env, c, "梯子该")
     c.rewrite(e["id"], LINE, PLAIN)
-    assert "梯子该" not in sent(lh, env, c, "梯子该")
+    assert word not in sent(lh, env, c, "梯子该")
     c.rewrite(e["id"], PLAIN, LINE)
-    assert "梯子该" not in sent(lh, env, c, "梯子该")
+    assert word not in sent(lh, env, c, "梯子该")
 
 
 def test_he_took_it_out_of_the_line_first(lh, env, tmp_path):            # noqa: F811
@@ -466,10 +467,10 @@ def test_a_line_put_in_its_place(lh, env, text):                         # noqa:
     assert q["memory"]["facts"] == ([new["id"]] if text == PLAIN else [])
 
 
-@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "撤销了", PLAIN),
+@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "撤销了", PLAIN), ("折叠梯那条删了", "撤销了", PLAIN),
                                                ("折叠梯借给邻居了，记住", "以前就记着", LINE), ("折叠梯借给邻居了，记住", "以前就记着", PLAIN)])
 def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa: F811
-    """备注里引着那一句（没动请他说清楚、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注
+    """备注里、程序自己接在回答末尾的那几句里，引着那一句（没动问他、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注
     也引着它，从他补上那几个字起不再当历史带出去。"""
     c, conv = lh.client(), uid()
     e = told_it(lh, env, c, conv, text)
@@ -483,7 +484,9 @@ def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa:
     chat(lh, c, conv, said, cloud=["好。"] if text == PLAIN else None)
     lh.local.remember = lh.local.correct = False
     p = head(env, conv, 2)
-    assert text in p["local_note"] and noted in p["local_note"] and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    heard = f"{p['local_note']}\n{(p.get('ask') or {'said': ''})['said']}"
+    assert text in heard and noted in heard and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    lh.local.answers[REMEMBER] = {"items": []}
     chat(lh, c, conv, "大提琴的弦断了", cloud=["好。"])
     assert ("折叠梯" in str(lh.cloud.bodies[n:])) == (text == PLAIN)
 

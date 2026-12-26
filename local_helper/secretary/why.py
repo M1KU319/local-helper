@@ -115,7 +115,7 @@ def memory_kind(mid: str | None) -> str:
 
 
 def _here(conn: Connection, conversation: str, turn: int) -> list[tuple[Matter, str]]:
-    """这个对话最近 TURNS 轮说到的，近的在前，照记录里写着的编号：那以后秘书又说的，那一轮问了为什么的、改了的、问他要不要改的、定下的，那一轮自己。"""
+    """这个对话最近 TURNS 轮说到的，近的在前，照记录里写着的编号：那以后秘书又说的，那一轮问了为什么的、列给他看过的、改了的、问他要不要改的、定下的，那一轮自己。"""
     out: list[tuple[Matter, str]] = []
     rows = conn.execute(
         f"SELECT r.kind, r.ext_id, r.t_event, r.payload FROM records r WHERE r.source_id = %s AND r.kind = ANY(%s) AND r.payload->>'conversation_id' = %s AND r.erased_by IS NULL"
@@ -129,11 +129,13 @@ def _here(conn: Connection, conversation: str, turn: int) -> list[tuple[Matter, 
             continue
         n, turns = p["turn"], turns + 1
         h, c = ledger.turn_head(conn, conversation, n), ledger.head(conn, AUDIT_CORRECT, f"{conversation}/{n}")
-        about = [(x["kind"], x["id"]) for x in ((h and h["payload"].get("why_of")) or {"of": []})["of"]]
+        about, told = [(x["kind"], x["id"]) for x in ((h and h["payload"].get("why_of")) or {"of": []})["of"]], h["payload"] if h and h["payload"]["status"] == "done" else {}
+        about += [(REMINDER, i) for i in told.get("displayed") or ()]
+        listed = {(REMINDER, i): f"刚列给他看的第 {k} 条" for k, i in enumerate(told.get("listed") or (), 1)} if r is rows[0] else {}
         about += [(k["payload"]["target"]["kind"], k["payload"]["target"]["id"]) for k in _corrected(conn, conversation, n)]
         about += [(REMINDER, i) for i in (c["payload"]["reminder_ids"] if c else [])] + [(memory_kind(i), i) for i in (c["payload"]["memory_ids"] if c else [])]
         about += [k for d in decisions.listing(conn, conversation_id=conversation, turn=n)["decisions"] for k in _of(d)]
-        out += [(Matter(*k, at=at), note) for k in dict.fromkeys(about)]
+        out += [(Matter(*k, at=at), listed.get(k, note)) for k in dict.fromkeys(about)]
         if h and not h["payload"].get("why"):
             out.append((Matter(TURN, f"{conversation}/{n}", p["text"], at), note))
         if turns == TURNS:

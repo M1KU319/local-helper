@@ -29,7 +29,7 @@ from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.errors import where
 from local_helper.models import Choice
-from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, followups, heartbeat, ledger, when
+from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, followups, heartbeat, ledger, rules, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.heartbeat import Health
@@ -247,23 +247,26 @@ def test_time_phrases(said, now, want, tz):
         assert w.due == datetime.fromisoformat(want).replace(tzinfo=z) and w.how["parser"].startswith("phrase")
 
 
+def ways(**line: str) -> rules.Ways:
+    """在用的几条习惯：编号=那一句。"""
+    return rules.clocks([{"id": i, "line": x, "rule": rules.read(x)} for i, x in line.items()])
+
+
 def test_deadline_rules_and_the_lead_habit():
     """截止的 how.rule 写清怎么定的；有 lead 习惯（截止的事提前多久）照它：带钟点的减它（减完过了取正中间），
     只说了哪天的提前的天数向上取整、至少 1 天，钟点照 time 习惯。"""
     now = datetime(2026, 12, 9, 14, 20, tzinfo=SHANGHAI)
-    lead = {"id": "h7", "line": "截止的事提前两小时提醒我"}
+    lead = ways(h7="截止的事提前两小时提醒我")
     assert when.parse("周五下午三点前", now).how["rule"] == "说的是截止时间：提前 1 小时"
     assert when.parse("周五前", now).how["rule"] == "说的是截止的那天：定在前一天；只说了哪天：取上午 9 点"
-    w = when.parse("周五下午三点前", now, {"lead": (2, 0, lead)})
+    w = when.parse("周五下午三点前", now, lead)
     assert w.due == datetime(2026, 12, 11, 13, 0, tzinfo=SHANGHAI) and w.how["lead_habit"]["id"] == "h7"
-    w = when.parse("今天下午四点前", now, {"lead": (2, 0, lead)})
+    w = when.parse("今天下午四点前", now, lead)
     assert w.due == datetime(2026, 12, 9, 15, 10, tzinfo=SHANGHAI) and "lead_habit" not in w.how
-    days = {"id": "h8", "line": "截止的事提前两天提醒"}
-    eight = {"id": "h1", "line": "没说几点的提醒都定在早上 8 点"}
-    w = when.parse("下周三之前", now, {"lead": (48, 0, days), "time": (8, 0, eight)})
+    w = when.parse("下周三之前", now, ways(h8="截止的事提前两天提醒我", h1="没说几点的提醒都定在早上 8 点"))
     assert w.due == datetime(2026, 12, 14, 8, 0, tzinfo=SHANGHAI) and (w.how["lead_habit"]["id"], w.how["habit"]["id"]) == (
         "h8", "h1")
-    assert when.parse("下周三之前", now, {"lead": (3, 0, lead)}).due == datetime(2026, 12, 15, 9, 0, tzinfo=SHANGHAI)
+    assert when.parse("下周三之前", now, ways(h7="截止的事提前三小时提醒我")).due == datetime(2026, 12, 15, 9, 0, tzinfo=SHANGHAI)
 
 
 def test_deadline_said_by_the_model():
@@ -312,7 +315,7 @@ def test_deadline_span_rules():
     assert when.parse("这周之内", now, None, True).how["rule"].startswith("截止是一段日子：取最后一天；说的是截止的那天：定在前一天")
     assert when.parse("下周前", now).how["rule"].startswith("截止是一段日子：取第一天；")
     assert when.parse("三天之内", now, None, True).how["rule"].startswith("截止是一段时长：从现在算到那天；")
-    w = when.parse("一周内", now, {"lead": (48, 0, {"id": "h8", "line": "截止的事提前两天提醒"})}, True)
+    w = when.parse("一周内", now, ways(h8="截止的事提前两天提醒我"), True)
     assert w.due == datetime(2026, 12, 14, 9, 0, tzinfo=SHANGHAI) and w.how["lead_habit"]["id"] == "h8"
     assert when.parse("这周之内", now).due is None                      # 模型没说是截止：一段日子照旧没说清
 
@@ -926,8 +929,8 @@ def test_trouble_at_night_is_written_and_does_not_ring(lh, env, monkeypatch):
     lh.app.job_error("push", "发推送", ValueError("x"))
     lh.wait(lambda: len(lh.apns.got) == 4)
     lh.now = local(2027, 3, 1, 21, 30)
-    his = heartbeat.Limits((9, 21), {"id": "h1", "text": "晚上 9 点到早上 9 点别找我"}, 3, None)
-    monkeypatch.setattr(heartbeat, "limits", lambda app: his)
+    his = heartbeat.Limits((9, 21), rules.Way({"id": "h1", "line": "晚上 9 点到早上 9 点别找我"}), 3, rules.Way(None))
+    monkeypatch.setattr(heartbeat, "limits", lambda app, day: his)
     lh.app.say(INBOX, "memo", "编的：又记下了", "编的", since=None, seen=set())
     lh.app.say(INBOX, "reminder", "提醒：编的", "编的", since=None, seen=set(), anytime=True)
     lh.wait(lambda: len(lh.apns.got) == 5)
@@ -1543,22 +1546,22 @@ def test_repeating_deadlines_with_the_lead_habit_and_the_rule():
     from local_helper.secretary import asked
     z = ZoneInfo("Asia/Shanghai")
     now = datetime(2026, 12, 9, 14, 20, tzinfo=z)
-    two = {"id": "h7", "line": "截止的事提前两小时提醒我"}
-    w = when.repeating("每周五", "下午三点前", None, now, {"lead": (2, 0, two)})
+    two = ways(h7="截止的事提前两小时提醒我")
+    w = when.repeating("每周五", "下午三点前", None, now, two)
     assert w.repeat["text"] == "每周五 13:00" and w.how["lead_habit"]["id"] == "h7"
     assert w.how["rule"].startswith("说的是截止时间：按你的习惯提前 2 小时；")
-    day = {"id": "h8", "line": "截止的事提前一天提醒我"}
-    w = when.repeating("每周五", "下午三点前", None, now, {"lead": (24, 0, day)})              # 提前一天：连星期几一起挪
+    day = ways(h8="截止的事提前一天提醒我")
+    w = when.repeating("每周五", "下午三点前", None, now, day)              # 提前一天：连星期几一起挪
     assert (w.repeat["text"], w.due) == ("每周四 15:00", datetime(2026, 12, 10, 15, 0, tzinfo=z))
     assert w.how["deadline_every"] == "每周五 15:00" and w.how["lead_habit"]["id"] == "h8"
-    w = when.repeating("每月", "1号上午10点前", None, now, {"lead": (24, 0, day)})
+    w = when.repeating("每月", "1号上午10点前", None, now, day)
     assert (w.repeat["text"], w.due) == ("每月最后一天 10:00", datetime(2026, 12, 31, 10, 0, tzinfo=z))
     assert when.next_time(w.repeat, "Asia/Shanghai", w.due) == datetime(2027, 1, 31, 10, 0, tzinfo=z)
-    assert when.repeating("每个周末", "上午十点前", None, now, {"lead": (24, 0, day)}).repeat["text"] == "每周五、六 10:00"
-    w = when.repeating("每月", "5号前", None, now, {"lead": (36, 0, two)})
+    assert when.repeating("每个周末", "上午十点前", None, now, day).repeat["text"] == "每周五、六 10:00"
+    w = when.repeating("每月", "5号前", None, now, ways(h7="截止的事提前 36 小时提醒我"))
     assert w.repeat["text"] == "每月 3 日 09:00" and w.how["rule"].startswith("说的是截止的那天：按你的习惯提前 2 天；")
     assert when.repeating("每月", "5号前", None, now).how["rule"] == "说的是截止的那天：定在前一天；只说了哪天：取上午 9 点"
-    assert when.repeating("每月", "2号前", None, now, {"lead": (72, 0, two)}).repeat["text"] == "每月倒数第 2 天 09:00"
+    assert when.repeating("每月", "2号前", None, now, ways(h7="截止的事提前三天提醒我")).repeat["text"] == "每月倒数第 2 天 09:00"
     assert when.repeating("每周五", "下午三点前", None, now).how["deadline_every"] == "每周五 15:00"
     assert when.repeating("每月", "5号前", None, now).how["deadline_every"] == "每月 5 日"
     assert when.parse("每周五下午三点前", now).how["repeat"] is True         # 整个写进 when 的：judge 交给 repeating

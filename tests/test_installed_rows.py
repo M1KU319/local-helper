@@ -21,7 +21,6 @@ from local_helper.secretary import consent, decisions, ledger
 from local_helper.secretary.client import follow
 
 DAY = 86_400_000
-RAW = (Path(__file__).parent / "vectors" / "installed-before.json").read_text()
 
 
 def today(raw: str) -> dict:
@@ -37,9 +36,19 @@ FIRST = ("devices", "sources", "batches", "records")          # 别的表指着�
 
 
 @pytest.fixture()
-def was(env, tmp_path) -> dict:
+def raw() -> str:
+    """那一版留下的一份（test_memory_old_rows.py 换成它自己的）。"""
+    return (Path(__file__).parent / "vectors" / "installed-before.json").read_text()
+
+
+@pytest.fixture()
+def was(env, tmp_path, raw) -> dict:
     """库是那一版留下的样子，新版还没起来。向量没留，填一个假的。"""
-    was = today(RAW)
+    was = today(raw)
+    # 他的总账里没有问过的「以后都这样吗」（2026-12-25 数过，装以前再数一次），没有搬它们的代码：这里的几张写成现在的样子，别的旧记录照原样
+    lines = {r["ext_id"]: r["payload"]["target"]["line"] for r in was["tables"]["records"] if r["kind"] == "chat.correction"}
+    for p in (r["payload"] for r in was["tables"]["records"] if r["kind"] == "chat.learn" and r["payload"].get("point") not in (decisions.NAME, decisions.CLOUD)):
+        p |= {"of": [p["correction_id"]], "about": f"{p['point']}/{p['action']}", "covers": None, "matters": [lines[p["correction_id"]]], "stays": None, "over": [], "cites": [], "effect": None}
     for r in was["tables"]["chunks"]:
         r["embedding"] = "[1" + ",0" * (was["dim"] - 1) + "]"
     with env.pool.connection() as conn, conn.transaction():
@@ -90,9 +99,11 @@ def test_nothing_he_had_changes_when_it_starts(env, was, start):
     lh.app.fill_memory()
     env.project()
 
-    # 写进总账的只有两样：以前的每一轮都算告诉过了；清单上以前认过的几行，答案照旧，去掉了的那一行也在
+    # 写进总账的只有三样：以前的每一轮都算告诉过了；清单上以前认过的几行，答案照旧，去掉了的那一行也在；每周的数添上空的一样，别的一个字不差
     new = rows(env, top)
-    assert [r["kind"] for r in new].count("audit.told") == index["chat_turns"] + 1 and {r["kind"] for r in new} == {"audit.told", "audit.typed"}
+    assert [r["kind"] for r in new].count("audit.told") == index["chat_turns"] + 1 and {r["kind"] for r in new} == {"audit.told", "audit.typed", "audit.weekly"}
+    weeks = [r["payload"] for r in rows(env) if r["kind"] == "audit.weekly"]
+    assert len(weeks) == 2 and "pushed" not in weeks[0] and weeks[1] == {**weeks[0], "pushed": []}
     lines = {r["payload"]["line"]: (r["payload"]["stay"], r["payload"]["gone"]) for r in new if r["kind"] == "audit.typed"}
     assert lines == {"大提琴修好了没有": (False, False), "合同签了没有，这件事别告诉别人": (True, False), "体检报告出了没有，这件事别告诉别人": (True, True)}
     # 不推，不说，不拿旧的问模型，云端一次都没叫
@@ -105,7 +116,7 @@ def test_nothing_he_had_changes_when_it_starts(env, was, start):
         assert {x.line for x in consent.secrets(conn) if x.kind == "checklist"} == {"合同签了没有，这件事别告诉别人", "体检报告出了没有，这件事别告诉别人"}
         old = next(r["payload"] for r in rows(env) if r["kind"] == "chat.proactive" and r["payload"].get("check_id"))
         assert old["seen"]["checks"] and consent.UNCLEAR not in consent.unpack(old["seen"])          # 看清单说的一句，认得出是照哪一行说的
-        assert consent.pack(consent.unpack(old["seen"])) == old["seen"]                               # 写出去也是那个样子：退回那一版，它读得懂
+        assert consent.pack(consent.unpack(old["seen"])) == old["seen"]
     c = lh.client()
     assert {m["id"]: m["line"] for m in c.memory()} == was["memory"]
     # App 里看到的：对话、每一轮、提醒，以前有的几项一个字不差
@@ -201,9 +212,9 @@ KINDS = {
 }
 
 
-def test_every_kind_of_row_is_in_the_recording():
+def test_every_kind_of_row_is_in_the_recording(raw):
     had: dict[str, list[dict]] = {}
-    for r in json.loads(RAW)["tables"]["records"]:
+    for r in json.loads(raw)["tables"]["records"]:
         had.setdefault(r["kind"], []).append(r["payload"])
     assert KINDS.keys() <= had.keys()
     for kind, look in KINDS.items():
@@ -212,7 +223,7 @@ def test_every_kind_of_row_is_in_the_recording():
 
 
 # 假模型在心跳里答什么。提示词、回答的样子改了：改这里，不改下面的步骤
-ANSWERS = {LEARN: {"habit": "寄东西的事不用跟进"}, FOLLOWUP: {"done": False, "message": "钥匙配好了吗？", "alert": "钥匙"},
+ANSWERS = {LEARN: {"kind": "pattern", "about": "寄东西", "same": [], "until": None, "on": None, "but": None}, FOLLOWUP: {"done": False, "message": "钥匙配好了吗？", "alert": "钥匙"},
            CHECK: {"tell": True, "message": "大提琴修好了，可以去取了", "alert": "大提琴"}}
 
 

@@ -16,7 +16,7 @@ from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
 from test_secretary import REMEMBER, Lh
 
 from local_helper import erase, sensitive
-from local_helper.secretary import decisions, learn, memory
+from local_helper.secretary import decisions, learn, memory, names
 
 RUN = "2026-12-20-153012"
 SAID = f"帮我填 https://{SITE}/apply 这张签证表，2027-03-01 出发"
@@ -332,9 +332,10 @@ def test_decisions_fold_errands_and_names(lh):
         return decisions.record(point, chose, basis, "编的", by="code", conversation_id=None, **more)
     app = lh.client()
     for n in range(3):
-        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "found": []})], since=None)
+        lh.app.write([decision("name", f"名字{n}", detail={"name": f"名字{n}", "verdict": ["隐私", "公开", "拿不准"][n], "kind": "人名", "found": []})], since=None)
         lh.app.write([decision("time", f"时间{n}")], since=None)
-    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "found": []})], since=None)
+    lh.app.write([decision("name", "名字0 又判了一次", basis="said", detail={"name": "名字0", "verdict": "公开", "kind": "人名", "found": []})], since=None)
+    names.tend(lh.app)          # 词典照总账里判过的名字补上，后台平常也是先做这一步
     do_it(lh)
     read_all(lh)
     one = app.decisions()["decisions"]
@@ -347,8 +348,8 @@ def test_decisions_fold_errands_and_names(lh):
         if not p["more"]:
             break
     assert got == one
-    names = app.decisions(**{"point": "name"})["decisions"]
-    assert [d["chose"] for d in names] == ["名字0 又判了一次", "名字2", "名字1"]
+    judged = app.decisions(**{"point": "name"})["decisions"]
+    assert [d["chose"] for d in judged] == ["名字0 又判了一次", "名字2", "名字1"]
     mine = app.decisions(**{"mine": True})["decisions"]
     assert [d["point"] for d in mine] == ["errand", "time", "names", "time", "time"] and mine[2]["chose"] == "名字（2 个）"
     assert [d["chose"] for d in app.decisions(**{"point": "name", "mine": True})["decisions"]] == ["名字2", "名字1"]

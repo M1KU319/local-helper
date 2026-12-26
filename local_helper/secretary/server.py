@@ -874,15 +874,20 @@ class Entrance:
 
         def on_plan(plan: dict) -> dict:
             fix.planned(plan)
-            hear.planned(plan)
-            return {**screen.planned(plan), "correct": fix.because, "remember": hear.because}
+            ran = {**screen.planned(plan), "correct": fix.because}
+            hear.planned(plan)                       # 它要等前面两步：最后起
+            return {**ran, "remember": hear.because}
 
-        def note() -> tuple[str | None, set[consent.Source]]:
-            text = "\n".join(x for x in (fix.note(), screen.note(), hear.note()) if x) or None
+        def note() -> gateway.Noted:
+            mine = hear.note()                       # 先等它：筛提醒的要问他的一件，它看出来是在定以后怎么办的，就不问了（asked.Screen.ruled）
+            text = "\n".join(x for x in (fix.note(), screen.note(), mine) if x) or None
+            whole = text is None and hear.whole      # 程序自己说的就是全部要答的：不再问模型
+            if hear.put and not whole:
+                text = "\n".join(x for x in (text, remember.QUIET) if x)
             with self.pool.connection() as conn:     # 原话和这一轮一样、没答完的那几轮：说的就是这一句，这一轮自己会认，不算以前的
                 same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text,
                                                                     _at(run.t_ms).astimezone(when.zone(run.tz)), self.now())}
-            return text, (fix.told_in() | screen.told_in() | hear.kept_in) - same
+            return gateway.Noted(text, (fix.told_in() | screen.told_in() | hear.kept_in) - same, {"said": hear.put, **({"whole": True} if whole else {})} if hear.put else None)
         jobs: list = []                              # 认改动、筛提醒、记住的：这一轮没答完，也要等它们停下，把做了的、没做的告诉他
         try:
             self.sync_memory()
@@ -890,7 +895,7 @@ class Entrance:
             fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
             screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix, run.abort)
             jobs += [fix, screen]
-            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
+            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort, fix, screen)
             jobs.append(hear)
             for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort, on_plan=on_plan,
                              note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
@@ -1242,7 +1247,7 @@ class Entrance:
 
     async def do_memory(self, caller: Caller, reply: Reply, body: dict, receive) -> None:
         if body:
-            raise Api(400, "bad_request", "没有参数：在用的一次全给")
+            raise Api(400, "bad_request", "没有参数：在用的、以前的一次全给")
         out = await asyncio.to_thread(self._memory)
         self.unfilled.set()                           # 文件里刚改的、刚写的：补上里面的名字
         await reply.answer(200, out)
@@ -1303,20 +1308,20 @@ class Entrance:
         """记住的事里还没看过的、还没填 values 的，问本地模型（memory.fill；一次能问几分钟）。几次都没填上的告诉他是哪一条；出错告诉用户
         （连不上本地模型的交给心跳），没填的下次再填。看完以前，打开着的授权都不算数（consent.sendable）。"""
         try:
-            for e in memory.fill(self.memory_files(), self.ctx.vision):
-                self.gave_up(e)
+            for e, why in memory.fill(self.memory_files(), self.ctx.vision):
+                self.gave_up(e, why)
         except Exception as e:  # noqa: BLE001
             self.job_error("memory", "认记住的事里的名字", e)
 
-    def gave_up(self, e: dict) -> None:
-        """记住的一条，里面的名字填了几次都没填上（memory.fill 返回的）：告诉他是哪一条。这一会儿他改了、去掉了、彻底删了：不说。
+    def gave_up(self, e: dict, why: str) -> None:
+        """记住的一条，里面的名字填了几次都没填上、条件没看准（memory.fill 返回的）：告诉他是哪一条（why）。这一会儿他改了、去掉了、彻底删了：不说。
         说的时候引着那一句，彻底删了它的时候这条消息一起删（erase._gave_up）。"""
         def part() -> None:
             with self.pool.connection() as conn:
                 since = erase.ledger_top(conn)
                 still = any(x["id"] == e["id"] and x["line"] == e["line"] for x in memory.active(conn))
             if still:
-                self.failed(f"memory:{e['id']}", f"记住的「{e['line']}」里面有哪些名字，本机模型看了 {memory.TRIES} 次都没答上来。这一条不发给云端，别的照常。改一下这一句会重新看。",
+                self.failed(f"memory:{e['id']}", why,
                             since=since, seen=consent.recalled([e], since))
         gateway.afresh(part)
 
@@ -1741,7 +1746,7 @@ class Entrance:
         seen：这句话出自哪里（secretary/consent.py）：写它的时候给模型看过的、抄进去的每一样，和它们自己的出处，记在消息上：发不发得出去
         照它算。空的：里面没有他的话、他的资料。每个调用方都要说。
         rang：到点的提醒响的那一刻（提醒的 fired_ms），记在消息上（rang_ms）：推送没送成要接着送（push.py）。
-        anytime：他自己定了这个时候的（到点的提醒）。别的，他说过几点到几点别找他的，那时候只写进对话，不推送；后台的毛病（job_failed）
+        anytime：他自己定了这个时候的（到点的提醒）。别的，他说过几点到几点别找他的，那时候只写进对话，不推送；说过别主动找他的，什么时候都不推送；后台的毛病（job_failed）
         他没说过也只在平常找他的时段里推送。"""
         mid, t = message_id or str(uuid.uuid4()), int(self.now().timestamp() * 1000)
         with self.say_lock:
@@ -1754,8 +1759,8 @@ class Entrance:
                 conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id)
         push = push and not quiet
         if push and not anytime:
-            lim = heartbeat.limits(self)
-            push = heartbeat.in_window(lim.window, self.now()) or not (lim.window_habit or reason == "job_failed")
+            lim = heartbeat.limits(self, self.now().date())
+            push = lim.daily > 0 and (heartbeat.in_window(lim.window, self.now()) or not (lim.window_way.habit or reason == "job_failed"))
         if push:
             self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send(
                 "proactive", conv, mid, banner_title(reason), summary, (reminder_id, rang) if rang else None)))
@@ -1893,7 +1898,7 @@ class Entrance:
         self.catch_up()
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
-            if first := told.begin(conn) + consent.judged_before(conn):
+            if first := told.begin(conn) + consent.judged_before(conn) + learn.counted_before(conn):
                 ledger.append(conn, self.ctx.blobs, SERVER, first, self.s.max_batch_bytes)
             for t in conn.execute("SELECT conversation_id, turn, message_id FROM chat_turns WHERE status IS NULL OR status = 'sent'").fetchall():
                 self._cut_short(conn, t["conversation_id"], t["turn"], t["message_id"])

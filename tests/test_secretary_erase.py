@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ from test_erase import fake_screenpipe
 from test_secretary import ASKED, FOLLOWUP, INFERRED, Lh, uid
 
 from local_helper import erase
-from local_helper.secretary import INBOX, cli, server
+from local_helper.secretary import INBOX, cli, heartbeat, server
 from local_helper.secretary.client import ApiError, follow
 
 
@@ -112,7 +113,7 @@ def test_reminder_head_gone_between_two_steps(lh, env, monkeypatch):
     conv, _ = a_conversation(lh, c)
     rid = env.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred' AND conversation_id = %s", conv)
     erase_conversation(env, conv)                                       # 投影器还没跟上：chat_reminders 里还在
-    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21)) == "skipped"
+    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), partial(heartbeat.limits, lh.app)) == "skipped"
     r = cli.remind(env.pool, lh.settings, "交房租", within="1h")
     lh.app.catch_up()
     with env.pool.connection() as conn:                                 # 投影表里让它到点
@@ -670,7 +671,7 @@ def test_followup_in_flight_read_a_message_erased_with_turns(lh, env):
     conv, rid = followup_with_a_later_turn(lh, env)
     lh.local.answers[FOLLOWUP] = {"done": False, "message": "面试官说的暗号甲乙丙记住了吗？", "alert": "面试"}
     t = erase_while_asked(lh, env, FOLLOWUP)
-    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21)) == "skipped"
+    assert followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), partial(heartbeat.limits, lh.app)) == "skipped"
     t.join(10)
     assert "暗号甲乙丙" in lh.local.asked(FOLLOWUP)[-1]
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.proactive' AND erased_by IS NULL") == 0
@@ -688,7 +689,7 @@ def test_followup_bad_answer_quoting_an_erased_message_leaves_no_record(lh, env)
     lh.local.answers[FOLLOWUP] = {"done": "不知道", "message": "他说面试官说暗号甲乙丙"}
     t = erase_while_asked(lh, env, FOLLOWUP)
     with pytest.raises(BadAnswer, match="^跟进的回答不对$") as e:
-        followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), window=(9, 21))
+        followups.handle(lh.app, rid, datetime.now().astimezone() + timedelta(days=3), partial(heartbeat.limits, lh.app))
     t.join(10)
     assert "暗号甲乙丙" in e.value.answer and "暗号甲乙丙" not in str(e.value)
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.followup'") == 0
@@ -856,26 +857,32 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     c = lh.client()
     rid, t = dentist(lh, env, c)
     remind(lh, c, INBOX, "明天提醒我买鸡蛋", "买鸡蛋", "明天")                                               # 第 4 轮
-    talk(lh, c, INBOX, "那两条都改到大后天上午十点", [retimed("r1", "大后天上午十点"), retimed("r2", "大后天上午十点")])   # 第 5 轮
+    both = [retimed("r1", "大后天上午十点"), retimed("r2", "大后天上午十点")]
+    asked = talk(lh, c, INBOX, "那两条都改到大后天上午十点，家里谁有空？", both)["end"]["message"]["text"]          # 第 5 轮：隔了别的话，程序列出两条问他是不是，写在回答的末尾
+    assert "这 2 条吗" in asked and "看牙" in asked and "买鸡蛋" in asked
+    talk(lh, c, INBOX, "对", both)                                                                              # 第 6 轮：两条都改了
     assert set(holding(env, "看牙")) >= {
         "audit.correct", "audit.memo", "chat.correction", "chat.reminder", "gateway.turn"}
     assert [x["value"] for x in turn(env, INBOX, 3)["codes"]] == ["杭一舟"]
     rep = preview(env, the_memo(t))
-    assert (rep["turns"]["referencing"], rep["turns"]["later"], rep["turns"]["erased"]) == (3, 2, False)
-    assert rep["scrubbed"] == [f"{INBOX}/{n}" for n in range(1, 6)] and "gateway.turn" not in rep["records"]
-    assert f"留着 5 轮（{INBOX}/1、" in erase.text(rep)
+    assert (rep["turns"]["referencing"], rep["turns"]["later"], rep["turns"]["erased"]) == (4, 2, False)
+    assert rep["scrubbed"] == [f"{INBOX}/{n}" for n in range(1, 7)] and "gateway.turn" not in rep["records"]
+    assert f"留着 6 轮（{INBOX}/1、" in erase.text(rep)
     assert holding(env, "看牙")["gateway.turn"] and env.scalar("SELECT count(*) FROM tombstones") == 0           # 预演什么都不改
     was, cursor = turn(env, INBOX, 1), c.sync("0")["cursor"]
     run(env, lh, the_memo(t))
     assert holding(env, "看牙") == {} and holding(env, "杭一舟") == {}
     one = turn(env, INBOX, 1)
     assert (one["question"], one["answer"], one["status"], one["local_note"]) == (was["question"], was["answer"], "done", None)
-    assert [turn(env, INBOX, n)["codes"] for n in range(1, 6)] == [[]] * 5
-    sent = [turn(env, INBOX, n)["outgoing"]["messages"] for n in range(1, 6)]
-    assert "本机备注(" not in "".join(m["content"] for x in sent[:3] for m in x if m["role"] == "user")
-    assert "买鸡蛋" in turn(env, INBOX, 5)["local_note"] and "买鸡蛋" in sent[4][-1]["content"].split("本机备注(")[1]
+    assert [turn(env, INBOX, n)["codes"] for n in range(1, 7)] == [[]] * 6
+    five = turn(env, INBOX, 5)                                                   # 程序自己写的问他的那几行也擦掉了
+    assert (five["question"], five["answer"], five["ask"]) == ("那两条都改到大后天上午十点，家里谁有空？", "好的。", None)
+    sent = [turn(env, INBOX, n)["outgoing"]["messages"] for n in range(1, 7)]
+    *old, third = [m["content"] for x in sent[:3] for m in x if m["role"] == "user"]
+    assert "本机备注(" not in "".join(old) and third.split("本机备注(")[1].splitlines()[1:] == ["- 这一轮没有改动、取消任何一条提醒,不要说已经改了、取消了。"]          # 第 3 轮自己的备注只有这一行，里面没有那条提醒的字
+    assert "买鸡蛋" in turn(env, INBOX, 6)["local_note"] and "买鸡蛋" in sent[5][-1]["content"].split("本机备注(")[1]
     assert env.scalar("SELECT count(*) FROM gateway_codes") == 0
-    kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND ext_id = %s AND erased_by IS NULL", f"{INBOX}/5")
+    kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND ext_id = %s AND erased_by IS NULL", f"{INBOX}/6")
     assert len(kept["made"]) == 2 and rid in kept["reminder_ids"] and kept["found"] == []
     # 清空了的旧版本里什么都没有；封存的批次里也没有
     assert env.scalar("SELECT count(*) FROM records WHERE payload::text LIKE '%%看牙%%'") == 0
@@ -883,7 +890,7 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     items = c.sync(cursor)["items"]
     (gone,) = [i["erased"] for i in items if i["type"] == "erased"]
     assert gone["turns"] == [] and gone["messages"] == [m for m in gone["messages"] if "/" not in m] and gone["reminders"] == [rid]
-    assert {i["turn"]["turn"] for i in items if i["type"] == "turn"} == {1, 2, 3, 4, 5}
+    assert {i["turn"]["turn"] for i in items if i["type"] == "turn"} == {1, 2, 3, 4, 5, 6}
     # 接着问：发出去的历史里没有
     talk(lh, c, INBOX, "明天呢", plan=False)
     assert "看牙" not in json.dumps(lh.cloud.bodies[-1], ensure_ascii=False) and turn(env, INBOX, 6)["codes"] == []

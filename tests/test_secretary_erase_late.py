@@ -8,17 +8,18 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
 from late import Job, everywhere, settled, stop
 from test_secretary import (ASKED, CHECK, CORRECT, FOLLOWUP, INFERRED, JUDGE, LEARN, MEMO, REMEMBER, Lh, uid)
 from test_secretary_erase import erase_conversation, heard, holding, the_memo, turn
-from test_secretary_learn import corrs, learns, remind, retimed
+from test_secretary_learn import corrs, learns, remind, retimed, sees
 from test_secretary_proactive import proactive
 
 from local_helper import erase
-from local_helper.secretary import HABIT, INBOX, cli, correct, followups, ledger, memory, push
+from local_helper.secretary import HABIT, INBOX, cli, correct, followups, heartbeat, ledger, memory, push
 from local_helper.secretary.client import ApiError, follow
 
 WORD = "阿波罗"
@@ -221,9 +222,9 @@ def test_a_due_followup_waits_for_the_next_beat(lh, env):
     fine = {"done": False, "message": "面试怎么样了？", "alert": "面试", "habit": None}
     late(lh, FOLLOWUP, lambda: forget(lh, h), {**fine, "message": f"面试怎么样了？{LINE}", "habit": h}, fine)
     rid, now = env.scalar("SELECT reminder_id FROM chat_reminders"), datetime.now().astimezone() + timedelta(days=3)
-    assert followups.handle(lh.app, rid, now, window=(9, 21)) == "skipped"
+    assert followups.handle(lh.app, rid, now, partial(heartbeat.limits, lh.app)) == "skipped"
     assert env.scalar("SELECT count(*) FROM records WHERE kind IN ('audit.followup', 'chat.proactive') AND erased_by IS NULL") == 0
-    assert followups.handle(lh.app, rid, now, window=(9, 21)) == "sent"
+    assert followups.handle(lh.app, rid, now, partial(heartbeat.limits, lh.app)) == "sent"
     assert [m["text"] for m in proactive(env, "followup")] == ["面试怎么样了？"]
     nowhere(lh)
 
@@ -261,7 +262,7 @@ def test_a_habit_is_not_drafted_from_an_erased_change(lh, env):
     """归纳“以后都这样吗”时给模型看了上一次的改动，这一会儿那个对话删了：什么都不写；下次心跳重新看（只剩一次，不问）。"""
     c = lh.client()
     first = cancelled_twice(lh, c)
-    late(lh, LEARN, lambda: erase_conversation(env, first), {"habit": f"{WORD}的事不用跟进"}, {"habit": "别的"})
+    late(lh, LEARN, lambda: erase_conversation(env, first), {"kind": "pattern", "about": WORD, "same": ["c1"], "until": None}, sees()(""))
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     lh.beat(day + timedelta(minutes=30))
     assert learns(env) == [] and proactive(env, "learn") == []
@@ -275,7 +276,7 @@ def test_the_question_about_a_habit_is_not_asked_once_it_is_gone(lh, env, monkey
     """归纳好了、还没发的“以后都这样吗”，读出来以后、发以前，它的由来删了：不发。"""
     c = lh.client()
     first = cancelled_twice(lh, c)
-    lh.local.answers[LEARN] = {"habit": f"{WORD}这类事不用跟进"}
+    lh.local.answers[LEARN] = sees(WORD, ".")
     second = env.scalar("SELECT conversation_id FROM chat_reminders WHERE text = '搬家搬完了吗'")
     first_erase(monkeypatch, lh.app, "say", lambda: [erase_conversation(env, x) for x in (first, second)])
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(minutes=30))

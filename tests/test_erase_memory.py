@@ -13,15 +13,16 @@ import pytest
 from late import Job, everywhere
 from test_errand_ledger import RUN, do_it, ledger, read_all  # noqa: F401 —— fixture（ledger：errand_lh 用它）
 from test_errand_ledger import lh as errand_lh  # noqa: F401 —— fixture
-from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, uid
+from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, fill_none, uid
 from test_secretary_erase import holding, turn, unanswered
-from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, talk  # noqa: F401 —— fixture
+from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, sees, talk  # noqa: F401 —— fixture
 from test_secretary_memory import ask, explain, fact, found, habit, heads, say
 from test_secretary_names import judged, seen
+from test_secretary_orders_kept import may, reads
 from test_secretary_proactive import inferred, proactive
 
 from local_helper import erase
-from local_helper.secretary import DECISION, SERVER, decisions, rules
+from local_helper.secretary import DECISION, FACT, HABIT, SERVER, decisions, memory, rules, standing
 from local_helper.secretary import ledger as book
 from local_helper.secretary.client import follow
 
@@ -99,7 +100,7 @@ def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path, monkeypatc
     if older:
         monkeypatch.setattr(lh.app, "write", lambda recs, **kw: write(
             [{**r, "payload": {k: v for k, v in r["payload"].items() if k != "memory_ids"}} for r in recs], **kw))
-    conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
+    conv, _ = say(lh, c, "我搬家了", [fact(LINE, "住处")])
     talk(lh, c, conv, "刚才那条记错了，撤掉", UNDO)
     ask(lh, c, "今天天气怎么样", conv)
     assert WORD in turn(env, conv, 2)["local_note"] and holding(env, WORD)["audit.correct"] == 1
@@ -114,12 +115,19 @@ def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path, monkeypatc
     assert kept.get("memory_ids") == (None if older else ["f1"]) and [set(x) for x in kept["made"]] == [{"id"}] and kept["erased"]
 
 
-def test_the_turn_where_he_was_asked_about_it_forgets_it_too(lh, env, tmp_path):   # noqa: F811
-    """他像是要撤销它、又说得不干脆：没动，备注里写着它、请他说清楚。再彻底删它，留底、备注、发出去的全文里都没有。"""
+def told(p: dict) -> str:
+    """这一轮的备注，和程序在回答末尾自己跟他说的。"""
+    return f"{p['local_note']}\n{(p.get('ask') or {}).get('said')}"
+
+
+@pytest.mark.parametrize("text, heard", [("地址那条先别撤销，我想想", []), ("不对，是河边街", []), ("不对，是河边街", [fact("住在河边街", "住处", replaces="f1")])])
+def test_the_turn_where_he_was_asked_about_it_forgets_it_too(lh, env, tmp_path, text, heard):   # noqa: F811
+    """他像是要撤销它、又说得不干脆，或者说它不对：没动、备注里写着它请他说清楚，或者换掉了。再彻底删它，留底、备注、发出去的全文里都没有。"""
     c = lh.client()
     conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
-    talk(lh, c, conv, "地址那条先别撤销，我想想", UNDO)
-    assert f"「{LINE}」没动" in turn(env, conv, 2)["local_note"] and "f1" in heads(env)
+    lh.local.answers[REMEMBER] = {"items": heard}
+    talk(lh, c, conv, text, UNDO)
+    assert (f"换掉了以前记的「{LINE}」" if heard else f"「{LINE}」没动") in told(turn(env, conv, 2)) and "f1" in heads(env)
     wipe(lh, memory="f1")
     nowhere(lh, tmp_path)
     kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND erased_by IS NULL ORDER BY seq DESC LIMIT 1")
@@ -138,12 +146,41 @@ def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path):                 
     nowhere(lh, tmp_path)
 
 
+@pytest.mark.parametrize("how", ["别人说的", "没看准", "没另记"])
+def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_path, how):     # noqa: F811
+    """他的话说到了一条不许的，没放开：那一轮的备注、回答末尾问他的那一句里写着它。再彻底删它，都没有。"""
+    c, line = lh.client(), f"别把信寄到{WORD}"
+    conv, _ = say(lh, c, "记一下寄信的规矩", [habit(line)])
+    reads(lh, *([] if how == "没另记" else [may(1, who=standing.OTHERS if how == "别人说的" else standing.HIS)]), rest=[1] if how == "没另记" else [],
+          bans=[(standing.UNSURE, 1) if how == "没看准" else (standing.STAYS,)])
+    say(lh, c, ("邻居说，" if how == "别人说的" else "") + "现在可以把信寄过去了", [habit("把信寄过去")] if how == "没另记" else [], conv)
+    ask(lh, c, "今天天气怎么样", conv)
+    assert WORD in told(turn(env, conv, 2)) and heads(env)["h1"]["status"] == "active"
+    wipe(lh, memory="h1")
+    nowhere(lh, tmp_path)
+
+
+def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path):         # noqa: F811
+    """他答了对、放开的那一轮没答完，他又说了一遍「对」：那一轮的备注抄着「刚才已经改了：不许的……不用守了」，也擦掉。"""
+    c, text = lh.client(), "现在可以把信寄过去了"
+    conv, _ = say(lh, c, "记一下寄信的规矩", [habit(f"别把信寄到{WORD}")])
+    reads(lh, may(1), bans=[(standing.FREED, 1)])
+    say(lh, c, text, [], conv)
+    unanswered(lh, c, conv, "对", [])
+    say(lh, c, "对", [], conv)
+    assert "刚才已经改了：不许的" in turn(env, conv, 4)["local_note"] and WORD in turn(env, conv, 4)["local_note"]
+    assert explain(c, conv, 4)["记住"]
+    wipe(lh, memory="h1")
+    nowhere(lh, tmp_path)
+
+
 def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_path):     # noqa: F811
     """这一轮撤销了它、正在摘提醒的时候它被彻底删了：和改过的提醒被删一样，这一轮停下，不再问模型，只记没答完。"""
     c = lh.client()
     conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
     lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"what": None, "once": False, "reason": None, **UNDO[0]}]}
     lh.local.remind, lh.local.answers[ASKED] = True, {"reminders": [{"what": "交房租", "when": "明天", "deadline": False, "repeat": None, "until": None}]}
+    lh.local.answers[REMEMBER] = {"items": []}                                   # 这一句里没有要记的
     go = threading.Event()
     lh.local.hold = (ASKED, go)
     lh.cloud.answers.append(["好的。"])
@@ -154,6 +191,377 @@ def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_p
     assert job.done()["end"]["error"] == "material_erased"
     assert len(lh.local.asked(ASKED)) == 1 and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     nowhere(lh, tmp_path)
+
+
+# ───────────── 挪到另一个文件的一行，是同一条 ─────────────
+
+def settle(lh, c) -> None:                           # noqa: F811
+    """两个文件读回了，后台也把每一条里的名字看过了：不再有新的一版写进来（预演不拿锁，正数着的时候会多出一版）。"""
+    c.memory()
+    lh.wait(lambda: not any(memory.filling(e) for e in heads(lh.env).values()))
+
+
+def in_file(lh, kind: str, change) -> None:          # noqa: F811
+    """他改一个文件（change：旧的全文 → 新的全文）。拿着记忆的锁写，不和后台正好在重写这个文件的撞上。"""
+    path = lh.app.memory_files().path(kind)
+    with memory.locked(lh.env.pool):
+        path.write_text(change(path.read_text() if path.exists() else ""))
+
+
+def cut(lh, mid: str) -> None:                       # noqa: F811
+    in_file(lh, memory.kind_of(mid), lambda t: "\n".join(x for x in t.split("\n") if not x.endswith(f" ^{mid}")))
+
+
+def move(lh, mid: str, to: str | None = None, numbered: bool = True) -> None:        # noqa: F811
+    """他把一行从它在的文件剪到另一个文件（to：路上改成了什么字）。还没读回。"""
+    line = f"- {to or heads(lh.env)[mid]['line']}" + f" ^{mid}" * numbered
+    cut(lh, mid)
+    in_file(lh, HABIT if mid[0] == "f" else FACT, lambda t: t + line + "\n")
+
+
+def noted(lh, c, kind: str = "fact", line: str = LINE) -> tuple[str, str]:           # noqa: F811
+    """在一个对话里记下一条，写进了文件。返回（对话，编号）。"""
+    conv, _ = say(lh, c, "记一下我现在的地址", [fact(line, "住处") if kind == "fact" else habit(line)])
+    settle(lh, c)
+    [mid] = [i for i, e in heads(lh.env).items() if e["line"] == line]
+    return conv, mid
+
+
+def in_use(env) -> dict[str, str]:
+    return {i: e["line"] for i, e in heads(env).items() if e["status"] == "active"}
+
+
+def came(env, mid: str) -> list[str]:
+    """这一条现在的那一句是从哪几条挪来的。"""
+    return [x["id"] for x in heads(env)[mid]["moved_from"]]
+
+
+@pytest.mark.parametrize("read_back", [True, False], ids=["读回过", "还没读回"])
+@pytest.mark.parametrize("numbered", [True, False], ids=["带着编号", "去掉编号"])
+@pytest.mark.parametrize("kind", ["fact", "habit"])
+def test_a_line_he_moved_goes_with_the_conversation(lh, env, tmp_path, kind, numbered, read_back):       # noqa: F811
+    """在对话里记下的一条，他剪到另一个文件去了：删说它的那个对话，挪过去的那一行也没了，文件里、总账里、检索里都没有。"""
+    c = lh.client()
+    conv, mid = noted(lh, c, kind)
+    move(lh, mid, numbered=numbered)
+    if read_back:
+        settle(lh, c)
+        [new] = in_use(env)
+        assert new != mid and preview(lh, conversation=conv)["memory"] == {"gone": 2, "kept": 0}
+    wipe(lh, conversation=conv)
+    nowhere(lh, tmp_path)
+    settle(lh, c)
+    nowhere(lh, tmp_path)
+    assert heads(env) == {}
+
+
+def test_a_line_he_moved_says_where_it_was_said(lh, env):                        # noqa: F811
+    """挪过去的新的一条：谁写的、在哪一轮说的，都接着旧的；App 里问它为什么，说得出是哪句话。以后他再改它，算改了记下的，挂在那条决定上。"""
+    c = lh.client()
+    conv, mid = noted(lh, c)
+    move(lh, mid)
+    settle(lh, c)
+    [new] = [e for e in c.memory() if e["kind"] == "habit"]
+    assert (new["id"], new["origin"], new["conversation_id"], new["turn"]) == ("h1", "said", conv, 1)
+    old, e = heads(env)[mid], heads(env)["h1"]
+    assert (e["origin"], e["said_in"], came(env, "h1")) == (old["origin"], old["said_in"], [mid]) and old["moved_from"] == []
+    assert chose(c, memory_id="h1") == [f"记下了（关于你）：{LINE}"]
+    c.rewrite("h1", "住在河边街", LINE)
+    k = corrs(env)[-1]
+    assert (k["memory_id"], k["before"], k["conversation_id"]) == ("h1", LINE, conv) and k["decision_id"] == c.decisions(memory_id=mid)["decisions"][0]["id"]
+    assert heads(env)["h1"]["origin"] == {"by": "edited"} and came(env, "h1") == [mid]
+
+
+def test_a_line_he_changed_on_the_way_stays_with_him(lh, env, tmp_path):         # noqa: F811
+    """挪的时候改了字的（行尾带着编号，认得出）：是他亲手写的，删说它的那个对话，它留着；预演里写明是哪一条、怎么删。"""
+    c = lh.client()
+    conv, mid = noted(lh, c)
+    move(lh, mid, "家在河边街附近")
+    settle(lh, c)
+    assert (heads(env)["h1"]["origin"], came(env, "h1")) == ({"by": "written"}, [mid])
+    rep = preview(lh, conversation=conv)
+    assert rep["reworded"] == ["h1"] and "你亲手改过字的 1 条（h1），不跟着删（它是你写的）；要删：local-helper erase memory 编号" in erase.text(rep)
+    wipe(lh, conversation=conv)
+    nowhere(lh, tmp_path)
+    assert in_use(env) == {"h1": "家在河边街附近"}
+    wipe(lh, memory="h1")
+    nowhere(lh, tmp_path, "河边街")
+
+
+@pytest.mark.parametrize("to", [None, "家在港口路附近"], ids=["一字不差", "改了字"])
+@pytest.mark.parametrize("end", ["f1", "h1"])
+def test_either_number_erases_both(lh, env, tmp_path, end, to):                  # noqa: F811
+    """按编号删，删哪一头，两头都没了，每一版都删；预演写明连带的是哪几个编号。"""
+    c = lh.client()
+    noted(lh, c)
+    move(lh, "f1", to)
+    settle(lh, c)
+    rep = preview(lh, memory=end)
+    other = "h1" if end == "f1" else "f1"
+    assert rep["linked"] == [other] and f"和它是一条的（挪到另一个文件的）一起删：{other}" in erase.text(rep) and rep["memory"] == {"gone": 2, "kept": 0}
+    wipe(lh, memory=end)
+    nowhere(lh, tmp_path)
+    settle(lh, c)
+    assert heads(env) == {}
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["带着编号", "去掉编号"])
+@pytest.mark.parametrize("scope", ["conversation", "f1", "h1", "f2"])
+def test_moved_there_and_back(lh, env, tmp_path, scope, numbered):               # noqa: F811
+    """挪过去又挪回来：从哪一头删、删对话，一路上的都没了。"""
+    c = lh.client()
+    conv, _ = noted(lh, c)
+    for mid in ("f1", "h1"):
+        move(lh, mid, numbered=numbered)
+        settle(lh, c)
+    assert in_use(env) == {"f2": LINE} and came(env, "f2") == ["f1", "h1"]
+    wipe(lh, **({"conversation": conv} if scope == "conversation" else {"memory": scope}))
+    nowhere(lh, tmp_path)
+    settle(lh, c)
+    assert heads(env) == {}
+
+
+def test_moved_and_then_said_again_somewhere_else(lh, env, tmp_path):            # noqa: F811
+    """挪了以后又在另一个对话里说了一遍：删头一个对话，它还在，算后一个对话说的；后一个也删了才没有。"""
+    c = lh.client()
+    a, _ = noted(lh, c, "habit")
+    move(lh, "h1")
+    settle(lh, c)
+    b, _ = say(lh, c, "地址还是老样子", [fact(LINE, "住处", same="f1")])
+    assert in_use(env) == {"f1": LINE}
+    wipe(lh, conversation=a)
+    settle(lh, c)
+    assert in_use(env) == {"f1": LINE} and heads(env)["f1"]["origin"]["conversation_id"] == b
+    wipe(lh, conversation=b)
+    nowhere(lh, tmp_path)
+
+
+@pytest.mark.parametrize("first", ["f1", "h1"])
+def test_a_line_two_old_ones_match_follows_the_one_said_last(lh, env, tmp_path, first):      # noqa: F811
+    """两个文件里都有过这一句，在两个对话里说的，都去掉了，他又写回一行：接后说的那一条（不管先去掉的是哪一条），两条都记着。"""
+    c = lh.client()
+    a, _ = noted(lh, c)
+    b, _ = say(lh, c, "记住我的一个习惯", [habit(LINE)])
+    settle(lh, c)
+    for mid in (first, "h1" if first == "f1" else "f1"):
+        cut(lh, mid)
+        settle(lh, c)
+    in_file(lh, HABIT, lambda t: t + f"- {LINE}\n")
+    settle(lh, c)
+    e = heads(env)["h2"]
+    assert e["origin"]["conversation_id"] == e["said_in"]["conversation_id"] == b and came(env, "h2") == ["f1", "h1"]
+    assert preview(lh, memory="f1")["linked"] == ["h1", "h2"]
+    wipe(lh, conversation=a)
+    assert in_use(env) == {"h2": LINE}
+    wipe(lh, conversation=b)
+    nowhere(lh, tmp_path)
+
+
+@pytest.mark.parametrize("said", [False, True], ids=["他写的", "他说的"])
+@pytest.mark.parametrize("scope", ["conversation", "f1", "h1"])
+@pytest.mark.parametrize("how", ["App", "文件"])
+def test_another_line_he_turned_into_it(lh, env, tmp_path, how, scope, said):    # noqa: F811
+    """他把别的一条改成了这一句：从那一版起也是这一条的。删对话、按编号删这一句，它都回到改以前的样子（那几版说的是另一件事），预演写明；
+    指着它自己的编号删，才整条没了，这一句也跟着没。"""
+    c = lh.client()
+    conv, _ = noted(lh, c)
+    if said:
+        noted(lh, c, "habit", "回答短一点")
+    else:
+        c.remember("habit", "回答短一点")
+    if how == "App":
+        c.rewrite("h1", LINE, "回答短一点")
+    else:
+        in_file(lh, HABIT, lambda t: t.replace("回答短一点", LINE))
+    settle(lh, c)
+    e = heads(env)["h1"]
+    assert (e["origin"]["conversation_id"], e["said_in"]["turn"], came(env, "h1")) == (conv, 1, ["f1"])
+    if scope != "conversation":
+        rep = preview(lh, memory=scope)
+        assert (rep["linked"], rep["turned"], rep["memory"]) == (([], ["h1"], {"gone": 1, "kept": 1}) if scope == "f1" else (["f1"], [], {"gone": 2, "kept": 0}))
+        assert ("你把别的一条改成过这一句的：h1，只删改成它的那几版" in erase.text(rep)) == (scope == "f1")
+    wipe(lh, **({"conversation": conv} if scope == "conversation" else {"memory": scope}))
+    nowhere(lh, tmp_path)
+    settle(lh, c)
+    nowhere(lh, tmp_path)
+    assert in_use(env) == ({} if scope == "h1" else {"h1": "回答短一点"})
+
+
+def test_a_line_he_went_on_changing_after_it_became_this_one(lh, env, tmp_path):         # noqa: F811
+    """改成了这一句以后又接着改字：接着改的那几版也算这一句的，一起删，回到改成它以前的样子。"""
+    c = lh.client()
+    noted(lh, c)
+    c.remember("habit", "回答短一点")
+    c.rewrite("h1", LINE, "回答短一点")
+    c.rewrite("h1", "家在河边街附近", LINE)
+    settle(lh, c)
+    assert came(env, "h1") == ["f1"] and preview(lh, memory="f1")["turned"] == ["h1"]
+    wipe(lh, memory="f1")
+    nowhere(lh, tmp_path, LINE, "河边街")
+    assert in_use(env) == {"h1": "回答短一点"}
+
+
+@pytest.mark.parametrize("scope", ["f1", "f2"])
+def test_a_line_that_became_one_then_another(lh, env, tmp_path, scope):          # noqa: F811
+    """一条先改成这一句，又改成另外记着的一句：两句不是一件事，按编号删哪一句，另一句一个字不少。"""
+    c, other = lh.client(), "不吃辣"
+    noted(lh, c)
+    noted(lh, c, line=other)
+    c.remember("habit", "回答短一点")
+    c.rewrite("h1", LINE, "回答短一点")
+    c.rewrite("h1", other, LINE)
+    settle(lh, c)
+    assert came(env, "h1") == ["f2"]
+    rep = preview(lh, memory=scope)
+    assert (rep["linked"], rep["turned"]) == ([], ["h1"])
+    wipe(lh, memory=scope)
+    nowhere(lh, tmp_path, LINE if scope == "f1" else other)
+    assert in_use(env) == ({"f2": other, "h1": other} if scope == "f1" else {"f1": LINE, "h1": LINE})
+
+
+def test_a_moved_line_he_turned_into_another_one(lh, env, tmp_path):             # noqa: F811
+    """剪到另一个文件，行尾还带着旧编号，字却改成了另外记着的一句：它是那一句的。按编号删那一句，旧编号说的事不动。"""
+    c, other = lh.client(), "不吃辣"
+    noted(lh, c)
+    noted(lh, c, line=other)
+    move(lh, "f1", other)
+    settle(lh, c)
+    assert came(env, "h1") == ["f2"] and preview(lh, memory="f2")["linked"] == ["h1"]
+    wipe(lh, memory="f2")
+    nowhere(lh, tmp_path, other)
+    assert {i: (e["line"], e["status"]) for i, e in heads(env).items()} == {"f1": (LINE, "removed")}
+
+
+def test_a_line_only_replaced_there_is_not_called_erased(lh, env):               # noqa: F811
+    """一条在别的对话里被换掉过，他挪走改了字：删换掉它的那个对话，那一句没删，预演不说它是「从删掉的那里挪来的」。"""
+    c = lh.client()
+    a, _ = noted(lh, c)
+    b, _ = say(lh, c, "我搬到河边街了", [fact("住在河边街", "住处", replaces="f1")])
+    settle(lh, c)
+    in_file(lh, HABIT, lambda t: t + "- 以前的家在港口路附近 ^f1\n")
+    settle(lh, c)
+    assert came(env, "h1") == ["f1"] and heads(env)["f1"]["status"] == "replaced"
+    assert preview(lh, conversation=b)["reworded"] == [] and preview(lh, conversation=a)["reworded"] == ["h1"]
+
+
+def test_a_line_he_had_edited_before_it_moved(lh, env, tmp_path):                # noqa: F811
+    """说过一条，他在文件里改了字，再一字不差地挪过去：和没挪的时候一样，改过的那一句是他写的，删对话时留着。"""
+    c = lh.client()
+    conv, _ = noted(lh, c)
+    c.rewrite("f1", "家在河边街附近", LINE)
+    move(lh, "f1")
+    settle(lh, c)
+    assert heads(env)["h1"]["origin"] == {"by": "edited"}
+    assert preview(lh, conversation=conv)["reworded"] == ["h1"]
+    wipe(lh, conversation=conv)
+    nowhere(lh, tmp_path)
+    assert in_use(env) == {"h1": "家在河边街附近"}
+
+
+def test_a_line_said_in_an_errand_and_moved(errand_lh, env, tmp_path):           # noqa: F811
+    """办事时说的一件事，他挪到了另一个文件：删那件事，挪过去的也删。"""
+    lh, c = errand_lh, errand_lh.client()                                        # noqa: F811
+    do_it(lh)
+    read_all(lh)
+    lh.wait(lambda: "f1" in heads(env))
+    lh.local.answers[FILL] = fill_none
+    settle(lh, c)
+    move(lh, "f1")
+    settle(lh, c)
+    assert heads(env)["h1"]["origin"]["errand"]["id"] == RUN and heads(env)["h1"]["said_in"] is None
+    wipe(lh, errand=RUN)
+    nowhere(lh, tmp_path, "陈桂芳")
+    assert "h1" not in heads(env)
+
+
+def test_a_way_he_moved_among_the_habits_is_still_followed(lh, env):             # noqa: F811
+    """记成了关于你的一句，说的其实是提醒定在几点：他挪进「我的习惯」，照样认出管着哪一样（他亲手放过去的，照这一句读）。"""
+    c, line = lh.client(), next(iter(RULES))
+    noted(lh, c, line=line)
+    lh.local.answers[FILL] = fill_rules({line: {**rules.NONE, **RULES[line]}})
+    move(lh, "f1")
+    read(lh)
+    assert heads(env)["h1"]["origin"]["by"] == "said" and heads(env)["h1"]["rule"] == RULES[line]
+
+
+def test_a_learned_habit_he_moved_is_named_in_the_preview(lh, env):              # noqa: F811
+    """答了“以后都这样吗”记下的习惯，他挪进「关于我」：删那个对话的预演里两个编号都写着，不跟着删。"""
+    c = lh.client()
+    conv = uid()
+    cancelled(lh, c, conv, "面试怎么样了", "我自己有数")
+    lh.local.answers[LEARN] = sees("面试")
+    lh.beat(datetime.now().astimezone().replace(hour=10, minute=0) + timedelta(days=1))
+    c.learn(learns(env)[0]["learn_id"], answer="yes")
+    settle(lh, c)
+    move(lh, "h1")
+    settle(lh, c)
+    assert heads(env)["f1"]["origin"]["by"] == "learned" and preview(lh, conversation=conv)["learned"] == ["f1", "h1"]
+
+
+HOW = {"加句号": [f"{LINE}。"], "去空格": [LINE], "改走又改回": ["家在河边街附近", LINE]}
+
+
+@pytest.mark.parametrize("scope", ["conversation", "memory"])
+@pytest.mark.parametrize("by", ["文件", "App"])
+@pytest.mark.parametrize("how", HOW)
+def test_the_same_words_he_touched_are_still_the_ones_he_said(lh, env, tmp_path, how, by, scope):        # noqa: F811
+    """在对话里记下的一条，他只添了个句号、去了个空格，或者改走又改回来：还是在那里说的那一句。删那个对话，它也没了。改走时他写的那一句是他自己的，留着。"""
+    c = lh.client()
+    said = "住在 港口路" if how == "去空格" else LINE
+    conv, mid = noted(lh, c, line=said)
+    was, now = heads(env)[mid], said
+    for to in HOW[how]:
+        if by == "App":
+            c.rewrite(mid, to, now)
+        else:
+            in_file(lh, FACT, lambda t: t.replace(f"- {now} ^", f"- {to} ^"))
+        settle(lh, c)
+        now = to
+    e = heads(env)[mid]
+    assert (e["line"], e["origin"], e["said_in"], e["moved_from"]) == (HOW[how][-1], was["origin"], was["said_in"], [])
+    left = {mid: "家在河边街附近"} if how == "改走又改回" and scope == "conversation" else {}
+    rep = preview(lh, **({"conversation": conv} if scope == "conversation" else {"memory": mid}))
+    assert (rep["memory"], rep["memory_kept"]) == ({"gone": 1 - len(left), "kept": len(left)}, [*left])
+    assert (f"（{mid}）只删从这里来的版本" in erase.text(rep)) == bool(left)
+    wipe(lh, **({"conversation": conv} if scope == "conversation" else {"memory": mid}))
+    nowhere(lh, tmp_path, LINE, said)
+    c.memory()
+    nowhere(lh, tmp_path, LINE, said)
+    assert in_use(env) == left
+
+
+@pytest.mark.parametrize("by", ["文件", "App"])
+def test_a_line_he_really_changed_stays_and_is_named(lh, env, tmp_path, by):     # noqa: F811
+    """真改了字的（多了个「不」、换了门牌）：是他亲手写的，删对话时留着，预演写明是哪一条、怎么删。"""
+    c = lh.client()
+    conv, mid = noted(lh, c)
+    to = "不住在港口路"
+    if by == "App":
+        c.rewrite(mid, to, LINE)
+    else:
+        in_file(lh, FACT, lambda t: t.replace(f"- {LINE} ^", f"- {to} ^"))
+    settle(lh, c)
+    assert heads(env)[mid]["origin"] == {"by": "edited"}
+    rep = preview(lh, conversation=conv)
+    assert rep["memory_kept"] == [mid] and f"记住的事 1 条（{mid}）只删从这里来的版本，别的版本（你亲手改过的、在别处说的）留着；要删：local-helper erase memory 编号" in erase.text(rep)
+    wipe(lh, conversation=conv)
+    assert in_use(env) == {mid: to}
+
+
+@pytest.mark.parametrize("by", ["文件", "App"])
+def test_a_rule_he_only_put_a_full_stop_to_is_followed(lh, env, by):             # noqa: F811
+    """在对话里说过、模型没认出管着哪一样的一条规矩，他在文件里、App 里只添了个句号：是他亲手放在那儿的，照这一句认，管着程序。没碰过的不认。"""
+    c, line = lh.client(), next(iter(RULES))
+    noted(lh, c, "habit", line)
+    lh.local.answers[FILL] = fill_rules({x: {**rules.NONE, **RULES[line]} for x in (line, f"{line}。")})
+    read(lh)
+    assert heads(env)["h1"]["rule"] is None
+    if by == "App":
+        c.rewrite("h1", f"{line}。", line)
+    else:
+        in_file(lh, HABIT, lambda t: t.replace(line, f"{line}。"))
+    read(lh)
+    assert heads(env)["h1"]["origin"]["by"] == "said" and heads(env)["h1"]["rule"] == RULES[line]
 
 
 # ───────────── 照它定的 ─────────────
@@ -241,9 +649,9 @@ def test_a_name_judged_by_it_goes_with_it(lh, env, tmp_path, scope):            
 
 def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):       # noqa: F811
     """「以后都这样吗」答了是记下的习惯：问的那条消息、归纳那一句的留底也跟着删。归纳出来、因为已经记着没问的，也没有那一句。"""
-    c, line = lh.client(), "面试的事不用跟进"
+    c, lines = lh.client(), [f"「第 {i} 次面试怎么样了」的事不用跟进" for i in (1, 2)]
     day = datetime.now().astimezone().replace(hour=10, minute=0)
-    lh.local.answers[LEARN] = {"habit": line}
+    lh.local.answers[LEARN] = sees("面试")
     for i in (1, 2):
         lh.local.answers[INFERRED] = {"followups": [{"what": f"第 {i} 次面试怎么样了", "when": "明天上午"}]}
         conv, _ = ask(lh, c, f"明天第 {i} 次面试")
@@ -251,23 +659,24 @@ def test_the_question_it_was_learned_from_goes_with_it(lh, env, tmp_path):      
         lh.local.answers[INFERRED] = {"followups": []}
         talk(lh, c, conv, "这个别跟进了，我自己有数", [{"target": "r1", "action": "cancel", "when": None, "reason": "我自己有数"}])
         lh.beat(day + timedelta(days=i))
-        if i == 1:
+        if i == 1:                                   # 答了是，又把记下的那一句改成了第 2 次的：第 2 次归纳出来的，已经记着
             c.learn(learns(env)[0]["learn_id"], answer="yes")
-    drafted = env.scalar("SELECT json_agg(payload->'skipped' ORDER BY seq) FROM records WHERE kind = 'audit.learn' AND payload->>'drafted' = %s", line)
-    assert drafted == [None, "一样的问过了或者已经记着"] and heads(env)["h1"]["line"] == line
+            c.rewrite("h1", lines[1], lines[0])
+    wrote = [env.scalar("SELECT json_agg(payload->'skipped' ORDER BY seq) FROM records WHERE kind = 'audit.learn' AND payload->>'line' = %s", x) for x in lines]
+    assert wrote == [[None], ["已经记着"]] and heads(env)["h1"]["line"] == lines[1]
     wipe(lh, memory="h1")
-    nowhere(lh, tmp_path, line)
+    nowhere(lh, tmp_path, *lines)
     assert len(corrs(env)) == 2
 
 
 @pytest.mark.parametrize("answer", [None, "no"])
 def test_a_question_with_the_same_words_goes_with_it(lh, env, tmp_path, answer):         # noqa: F811
     """问过「以后都这样吗」，没答、答了不是，他自己写下了一字不差的一句：彻底删它，问过的那一句也跟着删。问的是别的话：不动。"""
-    c, line, other = lh.client(), "面试的事不用跟进", "合同的事不用跟进"
+    c, other, line = lh.client(), *(f"「第 {i} 件怎么样了」的事不用跟进" for i in (1, 2))
     day = datetime.now().astimezone().replace(hour=10, minute=0)
     for i, x, said in ((1, other, "no"), (2, line, answer)):
         cancelled(lh, c, uid(), f"第 {i} 件怎么样了", "我自己有数")
-        lh.local.answers[LEARN] = {"habit": x}
+        lh.local.answers[LEARN] = sees()
         lh.beat(day + timedelta(days=i))
         if said:
             c.learn(next(q["learn_id"] for q in learns(env) if q["line"] == x), answer=said)

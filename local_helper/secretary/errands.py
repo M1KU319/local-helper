@@ -132,7 +132,7 @@ class Told(remember.Hear):
     def _run(self) -> None:
         self.stay = self._stays()
         super()._run()
-        noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made])
+        noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made] + [x.text for x in self.asks])          # asks：没记的、他不许的还照旧的
 
     def _stays(self) -> bool:
         """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，开着的都停下来，说一声。"""

@@ -215,7 +215,7 @@ def test_giving_up_on_a_line_that_is_no_longer_there_is_not_told(lh, env, what):
     mid = c.remember("habit", "港口的事都提前一天说")["id"]
     (e,) = memories(env)
     forget(lh, mid) if what == "彻底删了" else c.rewrite(mid, "别的一句" if what == "改了" else None)
-    lh.app.gave_up(e)
+    lh.app.gave_up(e, f"记住的「{e['line']}」没填上")
     assert proactive(env, "job_failed") == []
 
 
@@ -224,7 +224,7 @@ def test_giving_up_is_told_when_something_else_was_erased(lh, env, monkeypatch):
     lh.client().remember("habit", "回答都写短一点")
     (e,) = memories(env)
     first_erase(monkeypatch, lh.app, "failed", lambda: something_else(env))
-    lh.app.gave_up(e)
+    lh.app.gave_up(e, f"记住的「{e['line']}」没填上")
     assert len(proactive(env, "job_failed")) == 1
 
 

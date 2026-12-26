@@ -26,6 +26,7 @@ from local_helper import erase, gateway, sensitive
 from local_helper.config import Settings
 from local_helper.secretary import CONSENT, INBOX, LEARN, SERVER, consent, decisions, ledger, memory, names, server, steps
 from local_helper.secretary.client import ApiError, follow
+from local_helper.secretary.plain import undated
 
 mine = private({"降压药": "健康", "工资": "钱", "签证": "身份和居留"})              # 假模型认私事：哪一段里有这几个词，就是他本人的那一类
 # 总账里一共几条。重答的结果告诉过他了那一笔（audit.told）不数：有了结果过十秒才写，点没点第二下、重启没重启都写
@@ -106,7 +107,8 @@ def learned(lh, c, line: str, how: str) -> None:
     with lh.env.pool.connection() as conn:
         ledger.append(conn, lh.env.ctx.blobs, SERVER, [ledger.record(LEARN, lid, {
             "learn_id": lid, "conversation_id": INBOX, "line": drafted, "correction_id": None, "decision_id": None, "because": "",
-            "point": "remind", "action": "cancel", "status": "asked", "message_id": None, "habit_id": None, "answered": None,
+            "point": "remind", "action": "cancel", "of": [], "about": "remind/cancel", "covers": None, "matters": [], "stays": None, "over": [], "cites": [], "effect": None,
+            "status": "asked", "message_id": None, "habit_id": None, "answered": None,
             "created_ms": ledger.now_ms()}, ledger.now_ms())], 1 << 20)
     c.learn(lid, **({"answer": "yes"} if how == "yes" else {"answer": "edit", "line": line}))
 
@@ -1206,7 +1208,7 @@ def remembered(lh, env, c, line: str, kind: str = "fact", said: str = "我的降
     lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [item(kind, line)]}
     chat(lh, c, uid(), said)
     lh.local.remember = False
-    [e] = [e for e in memory_heads(env) if e["line"] == line]
+    [e] = [e for e in memory_heads(env) if undated(e["line"]) == line]             # 只有那一天看得懂的，后面写着是哪天说的
     return e["id"]
 
 

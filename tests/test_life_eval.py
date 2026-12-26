@@ -60,7 +60,7 @@ def small(folder: Path, until: int, commit: str) -> None:
     local = Local()
     local.remind = True
     local.answers |= {
-        T.CORRECT: {"changes": [{"target": "r1", "action": "retime", "what": None, "when": "早上七点半", "once": False, "which": None, "reason": "因为我出门早"}]}, T.LEARN: {"habit": "没说几点的提醒都定在早上 7 点半"},
+        T.CORRECT: {"changes": [{"target": "r1", "action": "retime", "what": None, "when": "早上七点半", "once": False, "which": None, "reason": "因为我出门早"}]}, T.LEARN: {"kind": "pattern", "about": None, "same": [], "until": None, "on": None, "but": None},
         T.SENSITIVE: private({"降压药": "健康"}), T.INFERRED: lambda p: {"followups": [{"what": "和房东谈价谈得怎么样", "when": "明天上午"}] if "谈价" in p.split("<<<")[1] else []},
         "屏幕记录写日志": {"what": "和老周聊图书馆", "details": [], "entities": [], "category": "沟通"},
         "写每小时的小结": {"summary": "聊了图书馆几点开门。", "blocks": [], "entities": []},

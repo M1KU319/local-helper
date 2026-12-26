@@ -51,6 +51,13 @@ struct RouterTests {
         #expect(blocks.map { $0.entries.map(\.id) } == [["f1", "f4"], ["f3"], ["f2"], []] && blocks.map(\.adds) == [false, false, true, true])
         #expect(MemoryView.groups([e("h1", nil, .habit), e("f1", nil)]).map(\.title) == ["关于你", "关于你 · 其他", "你的习惯"])
         #expect(MemoryView.groups([]).map(\.title) == ["关于你", "你的习惯"] && MemoryView.groups([]).allSatisfy(\.adds))
+        var old = e("f5", "健康")
+        (old.status, old.was) = (.replaced, "以前的：2026 年 3 月 2 日记下，2026 年 12 月 25 日改掉")
+        let two = MemoryView.groups([e("f1", "健康"), old])
+        #expect(two.map(\.title) == ["关于你 · 健康", "关于你 · 其他", "你的习惯", "以前的"] && two.last!.entries.map(\.id) == ["f5"] && !two.last!.adds)
+        #expect(MemoryRow.caption(old) == "以前的：2026 年 3 月 2 日记下，2026 年 12 月 25 日改掉 · 你说的")
+        (old.status, old.removedBy) = (.removed, "app")
+        #expect(MemoryRow.caption(old) == "已去掉" && MemoryView.groups([old]).last!.title == "以前的")
     }
 
     /// 一条下面的小字；写一句只收一行。

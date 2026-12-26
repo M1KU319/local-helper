@@ -609,9 +609,9 @@ struct FakeWorld: Sendable {
         w.decide(for: weekly, why: "你没让我提醒，是我自己要跟进的。起因：你 \(hm(memo.tMs)) 录的口述备忘",
                  time: "你没说什么时候问，我挑了“后天上午”，定在 10:00", timeBasis: .own)
         w.corrected(weekly, reason: "工作上的事我自己记着", now: now - 170 * min)
-        w.put(Learn(id: "learn-demo", line: "工作上的事不用跟进", messageID: "msg-learn", createdMs: now - 150 * min))
+        w.put(Learn(id: "learn-demo", line: "「周报写完了没有」的事不用跟进", messageID: "msg-learn", createdMs: now - 150 * min))
         w.put(Message(id: "msg-learn", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
-                      text: "你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。以后都这样吗：工作上的事不用跟进",
+                      text: "你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。以后都这样吗：「周报写完了没有」的事不用跟进（是：以后照这一句，别的事照旧。只这一次：不记，以后照旧。想换个范围或说法：改一下再记，自己写。）",
                       createdMs: now - 150 * min, deviceID: nil, turn: nil,
                       reason: "learn", learnID: "learn-demo"))
         // 发不发云端：健康的点过、钱的改过、身份的说到过所以先停了，别的两类没定过。

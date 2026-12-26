@@ -54,6 +54,17 @@ ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提�
 MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
+JOTS = "他这次有没有叫助手把什么记下来"
+WORTH = "他有没有告诉助手一件以后还用得上的事"
+SAID = "一个人叫他的助手记下了几句话"
+TOLD = "助手问了一个人几件事，他回了一句"
+SWAP = "助手从里面写出了一句，要替他长期记着"
+CHANGED = {"same": "是", "one": "是", "old": "不对了"}          # 换掉记着的一条以前问的：换
+LASTING = "是只有这一次不一样，还是从此就变了"
+ORDERS = "从他的话里还摘出了几条"
+STANDING = "从里面找出说「以后怎么办」的"
+SETTING = "助手有几样做法可以由他定"
+ASIDE = "逐段看它和那句做法是什么关系"
 CORRECT, LEARN = "你在帮一个人改你之前替他定的", "你在帮一个人的私人秘书学他的习惯"
 WHICH = "看他问的是哪一件"
 SAME = "你在帮一个人看新找出的跟进是不是他取消过的事"
@@ -65,6 +76,49 @@ KEPT = "他说过不想让外人知道的几句话"               # 别往外说
 JUDGE, LOOK, KNOW, USE, LEVEL, NAME_SAID = (
     "一个名字是不是他的隐私", "你来挑错：它是外面公开的东西，还是他这边的东西", "只凭你本来就知道的答",
     "是一个平常说的词，也可能有人拿它当名字", "是哪一级的地方？", "他自己写了一句它是什么")
+
+
+def all_told(prompt: str) -> dict:
+    """他叫助手记的几句，问是不是说了一件事：都答是。"""
+    return {n: "说事" for n in re.findall(r"^(\d+) ", prompt.split("<<<\n")[1].split("\n>>>")[0], re.M)}
+
+
+def all_answered(prompt: str) -> dict:
+    """问了他内容的几处，他说出来了没有：都答说了。"""
+    return {n: "说了" for n in re.findall(r"^(\d+) ", prompt.split("每件前面是编号：\n")[1].split("\n他回的：")[0], re.M)}
+
+
+def other_rules(prompt: str) -> dict:
+    """这一轮说到了提醒、又摘出了习惯的，问它是不是就是那条提醒：都答另外的做法。"""
+    return {n: "另外的做法" for n in re.findall(r"^(\d+)：", prompt.split("<<<\n")[3], re.M)}
+
+
+def no_setting(prompt: str) -> dict:
+    """他的话程序读不出、单独问在定哪一样的：都答不是。"""
+    return {"what": "都不是", "about": None, "days": None, "value": None, "by": None, "rest": [], "why": [], "talk": []}
+
+
+def lasted(prompt: str) -> dict:
+    """说该换掉记着的一句的，问它是后来变了还是一开始就记错了：他说不对的是记错了，别的是变了。"""
+    return {"how": "记错了" if "不对" in prompt.split("他后来说：\n<<<\n")[1].split("\n>>>")[0].splitlines()[-1] else "变了"}
+
+
+def all_his(prompt: str) -> dict:
+    """他叫助手以后照办的几处，是谁的意思、现在算不算：都答是他自己叫助手的、算数、以后都算。标了 * 的几段是一件事：说「要是」的是条件，说「除」的是例外。
+    给它看的几条不许的：说的是可以了的，每一条都答不用守了；别的都照旧。"""
+    cs = re.findall(r"^(\*?)(\d+) (.*)$", prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0], re.M)
+    marked = [(int(n), c) for star, n, c in cs if star]
+    on, but = [n for n, c in marked if "要是" in c or "如果" in c], [n for n, c in marked if "除" in c]
+    what = [n for n, _ in marked if n not in on + but] or on
+    said = "".join(c for n, c in marked if n in what)
+    kind = "别做" if re.search("别|不要|不许|不", said) else "可以做了" if "可以" in said else "告诉他" if "告诉我" in said else "要做"
+    return {"items": [{"what": what, "on": on, "but": but, "kind": kind, "who": "他叫助手的", "now": "算数", "long": "以后都算"}] if marked else [], "rest": [int(n) for star, n, _ in cs if not star],
+            "bans": [{"no": int(n), **({"how": "不用守了", "by": what} if kind == "可以做了" else {"how": "还照旧", "by": []})} for n in re.findall(r"^第 (\d+) 条：", prompt, re.M)]}
+
+
+def all_reasons(prompt: str) -> dict:
+    """定几点、几条的一句旁边、说不相干的几段，单独问各是什么：都答在说为什么。"""
+    return {"parts": [{"no": int(n), "is": "在说为什么"} for n in re.findall(r"^(\d+) ", prompt.split("<<<\n")[3], re.M)]}
 
 
 def fill_none(prompt: str) -> dict:
@@ -79,7 +133,7 @@ def plain_words(prompt: str) -> dict:
 
 class FakeLocal:
     """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
-    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、填 values、认改动、
+    没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、他叫助手记的、填 values、认改动、
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
     prompts 记下每次的提示词。
@@ -91,7 +145,7 @@ class FakeLocal:
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
-                        REMEMBER: {"items": []}, FILL: fill_none, CORRECT: {"changes": []}, WHICH: {"is": "没问这些", "n": []}, LEARN: {"habit": None},
+                        REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: lasted, ORDERS: other_rules, SETTING: no_setting, STANDING: all_his, ASIDE: all_reasons, FILL: fill_none, CORRECT: {"changes": []}, WHICH: {"is": "没问这些", "n": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None, "on": None, "but": None},
                         SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
@@ -119,7 +173,7 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][0]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, WHICH, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT))
+        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, WHICH, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING, SETTING, LASTING))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:
@@ -141,6 +195,10 @@ class FakeLocal:
             for k in ("reminders", "changes"):           # 摘提醒、认改动都要说他接着又说了什么（after）：没写的是没再说什么
                 if isinstance(ans, dict) and k in ans:
                     ans = {**ans, k: [{"after": "没有", **x} for x in ans[k]]}
+            if isinstance(ans, dict) and "changes" in ans and "JSON 里先写 reply" in text:      # 上一轮问了他一条提醒：没写是不是在答的，指了哪条就是在答
+                ans = {"reply": "在答，要改" if ans["changes"] else "不是在答", **ans}
+            if isinstance(ans, dict) and "points" in ans:        # 本机答：没写他问的是清单里哪几条提醒的，就是没问提醒
+                ans = {"list": [], **ans}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
         return httpx.Response(200, content=b"".join(sse(text, {"prompt_tokens": 10, "completion_tokens": 5})))
 
