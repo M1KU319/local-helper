@@ -91,11 +91,11 @@ def how_he_answered(told: str | dict[str, str]):
 
 
 def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: list[dict] = (), heard: list[dict] = (), remind: list[dict] | None = (),
-         jots=(), says: dict[str, str] | None = None, same=(), told: str | dict[str, str] = ANSWERED, abort: Abort | None = None, answer: str | None = None, failed: bool = False) -> str:
+         jots=(), says: dict[str, str] | None = None, same=(), told: str | dict[str, str] = ANSWERED, abort: Abort | None = None, answer: str | None = None, failed: bool = False, plan: bool | None = None) -> str:
     """一轮里认改动、筛提醒、记他说的话的三步，照入口的次序（server.work）走一遍，不问云端。remember：定查什么判断有要记的；points：认改动的模型给什么；
     remind：筛提醒的给什么；heard：摘的那一步给什么；jots：问他叫没叫记什么的给什么（points_at），或者一个函数；says：那几句里不是说事的是哪一种；
     same：摘出的习惯里哪几句，本机模型说就是这一轮的那条提醒，或者一个函数；told：上一轮问了他内容的，他说出来了没有（how_he_answered）；answer：这一轮答他的话（空的：不写这一轮的回答；
-    回答末尾程序要问他一句的，照写，failed：没答完）。返回本机备注，连同由程序自己跟他说的几行。"""
+    回答末尾程序要问他一句的，照写，failed：没答完）；plan：定查什么判断是不是要提醒，不给的，筛提醒的给了几件就是。返回本机备注，连同由程序自己跟他说的几行。"""
     lh.local.answers[CORRECT] = {"changes": [{"what": None, "when": None, "once": False, "reason": None, **x} for x in points]}
     lh.local.answers[REMEMBER] = {"items": list(heard)}
     if remind is not None:                               # None：上一次给的还在（出错的回答）
@@ -109,7 +109,7 @@ def turn(lh, conv: str, n: int, text: str, *, remember: bool = False, points: li
     screen = asked.Screen(*at[:-1], fix, at[-1])
     hear = Hear(*at, fix, screen)
     for step in (fix, screen, hear):
-        step.planned({"remember": remember, "correct": bool(points), "remind": bool(remind)})
+        step.planned({"remember": remember, "correct": bool(points), "remind": bool(remind) if plan is None else plan})
     mine = hear.note()                                   # 照入口：先等它
     note = "\n".join(x for x in (fix.note(), screen.note(), mine, *(f"- {x}" for x in (hear.put or "").splitlines())) if x)          # put：不给回答的模型，程序自己跟他说的
     if answer is not None or hear.put:

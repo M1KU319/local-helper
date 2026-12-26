@@ -105,6 +105,7 @@ FORMS = {(False, False): (PROMPT, SCHEMA), (True, False): (PROMPT_H, SCHEMA_H),
          (False, True): (memory.with_topics(PROMPT, **_AT, last='"after": "没有"'), memory.asks_topics(SCHEMA, "reminders")),
          (True, True): (memory.with_topics(PROMPT_H, **_AT, last='"habit": null'), memory.asks_topics(SCHEMA_H, "reminders"))}
 # 定查什么漏判时兜一下：话里有这些字也摘一次（摘的提示词很严，不是提醒的什么都摘不出来，只多花一次调用）
+NO_DAY = "他说的像是要记住的事，没说是哪天要提醒"
 WORDS = re.compile(r"提醒我|叫我|喊我|叫醒我|通知我|跟我说一声|告诉我一声|别让我忘|remind me", re.I)
 
 
@@ -666,7 +667,7 @@ def passed(it: dict, ws: list[when.When], real: datetime) -> str | None:
 
 def settle(items: list[dict], text: str, now: datetime, clocks: rules.Ways | None = None,
            pending: list[dict] = (), before: str = "", found: list[dict] | None = None, last: date | str | None = None,
-           real: datetime | None = None, done: list[str] = ()) -> tuple[list[tuple[dict, when.When]], list[dict]]:
+           real: datetime | None = None, done: list[str] = (), maybe: bool = False) -> tuple[list[tuple[dict, when.When]], list[dict]]:
     """摘出的几件 → （要建的：[(那一件, 一个时刻)]，没说清的：[{那一件, why, times, rest, said_ms}]）。
     now：说这段话的时刻，时间都从它算；real：现在，算出来已经过了的（passed）和没说清的一样不建，gone 是 true；说不准他是不是要提醒的
     （plain.Doubt）doubt 是 true；不知道是哪一天的（只说了几点，几种接法不一样；「那天」）undated 是 true。
@@ -675,7 +676,8 @@ def settle(items: list[dict], text: str, now: datetime, clocks: rules.Ways | Non
     同一件事（what 一样）在几件里、或一件里有几个时刻：都算得出才建，有一个算不出就这件事一个都不建，
     免得只留下一个时刻（「每天早晚8点」只剩晚上那次）。rest：同一件事里说清了的另外几个时刻，等那一个补上了一起建（这一轮没说到它们，after 当「没有」）。
     pending：上一轮没说清、等他补的（pending_out）；before：说那几样的原话；last：这个对话里上回说的提醒是哪天的（last_day）。
-    found：这段话里摘出的全部（items 只是其中一部分时给）；done：同一段话里已经改了的几处（judge）。"""
+    found：这段话里摘出的全部（items 只是其中一部分时给）；done：同一段话里已经改了的几处（judge）。
+    maybe：定查什么的那一步说他不是要提醒、是有要记的：他没说是哪天的，不替他补上哪天就建，和说不准他是不是要提醒的（plain.Doubt）一样问；上一轮问了、他在答的不算。"""
     parts = {id(it): _apart(it, now.date()) for it in found or items}      # 「明天九点和六点」：两件
     items = [x for it in items for x in parts[id(it)]]
     found = found and [x for it in found for x in parts[id(it)]]
@@ -737,6 +739,8 @@ def settle(items: list[dict], text: str, now: datetime, clocks: rules.Ways | Non
                     days[id(new)] = [Day(), Day(full=late)]
             group = [*both, *({**old, **x, "after": plain.NOTHING} for x in old["rest"])]
         judged = [(it, *look(it, old, group)) for it in group]
+        if maybe and not old:
+            judged = [(it, ws, why or (None if all(_dated(w, now.date()) for w in ws) else plain.Doubt(NO_DAY))) for it, ws, why in judged]
         bad = [(it, why) for it, _, why in judged if why][:1]
         gone = [] if bad else [(it, why) for it, ws, _ in judged if (why := passed(it, ws, real or now))]
         if bad or gone:
@@ -755,13 +759,18 @@ def settle(items: list[dict], text: str, now: datetime, clocks: rules.Ways | Non
             late = {w.kind for w in phrase.words(phrase.norm(first["when"] or first["repeat"] or ""), now.date())} & set("BWXZ")
             unclear.append({**first, **({"when": None, "until": None} if gone else {}), "why": plain.his(why, text, before), "deadline": first["deadline"] or bool(late),
                             "ahead": lead[0][2].said if lead else None,
-                            "undated": bool(first.get("undated") or either and not why.one_day or _THAT.search(first["when"] or "")), "clear": either, "both": either and why.both, "gone": bool(gone), "doubt": bool(bad) and isinstance(bad[0][1], plain.Doubt), "times": len(group), "said_ms": first.get("said_ms", ledger.ms(now)),
+                            "undated": bool(first.get("undated") or either and not why.one_day or why == NO_DAY or _THAT.search(first["when"] or "")), "clear": either, "both": either and why.both, "gone": bool(gone), "doubt": bool(bad) and isinstance(bad[0][1], plain.Doubt), "times": len(group), "said_ms": first.get("said_ms", ledger.ms(now)),
                             "rest": [{**{k: it[k] for k in (*TIMES, "deadline")}, "said_ms": it.get("said_ms", ledger.ms(now))} for it in left]})
         else:
             seen: set = set()                        # 两件算出来是同一个时刻的（「早上8点」和「8点」）：只建一条
             made += [(it, w) for it, ws, _ in judged for w in ws
                      if (k := (w.due, w.repeat and w.repeat["text"])) not in seen and not seen.add(k)]
     return made, unclear
+
+
+def _dated(w: when.When, today: date) -> bool:
+    """算出来的一个时刻，哪天是他说的（「明天」「两小时后」「每天」），不是程序取的最近一个。"""
+    return w.repeat is not None or any(x.kind in "DSLNMH" for x in phrase.words(w.how["parsed_as"], today))
 
 
 def _quoted(conn, habit: str, now: datetime) -> bool:
@@ -809,6 +818,7 @@ class Screen:
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.past: set[consent.Source] = set()       # 备注里的话还出自哪里（told_in）
+        self.maybe = False                           # 定查什么的那一步说他不是要提醒、是有要记的（settle 的 maybe）
         self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words；kept：上一轮等着补时间，他这一整句只在定以后怎么办，不是在答，那几件接着等
         self.unsure: dict[int, tuple[str, dict]] = {}      # 没说清、正要问他的（留底 unclear 的第几件）：备注里的那一行，写了的决定记录
         self.rec: dict = {}                          # 写了的留底
@@ -831,6 +841,7 @@ class Screen:
     def planned(self, plan: dict) -> dict:
         """网关的钩子：上一轮在等他补时间、定查什么判断为要提醒、话里有“提醒我”这类字，有一样就筛。返回筛没筛、为什么
         （记进这一轮的 remind_check）。在定以后怎么办的几句（rules.settled）不是要提醒，只看剩下的（left）；没有剩下的，上一轮等着补的几件原样留给下一轮，不问模型。等到这时候才筛：同一轮认改动的（fix）这时已经定了看不看，筛以前要等它改完。"""
+        self.maybe = plan["remember"] and not plan["remind"]
         if self.pending:
             self.start("pending" if self.left else "kept")
         elif self.left and plan["remind"]:
@@ -926,7 +937,7 @@ class Screen:
                 rec["error"], failed = error_text(e), e
 
         def settled(day: date | str | None) -> tuple[list, list]:
-            return settle(rec["found"] or [], self.left, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed, last=day)
+            return settle(rec["found"] or [], self.left, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed, last=day, maybe=self.maybe)
         made, unclear = settled(last)
         if of and settled(None) != (made, unclear):  # 「再加一个，三点……」：哪天是从上回那条来的
             self.past |= of

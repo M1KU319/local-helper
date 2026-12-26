@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_secretary import ASKED, ORDERS, SETTING, STANDING, uid
@@ -16,7 +17,7 @@ from test_secretary_remembered import forget, kept, turn
 from test_secretary_rules_beside import EIGHT, governs, sets
 from test_secretary_scope import at, remind
 
-from local_helper.secretary import rules, setting, standing
+from local_helper.secretary import asked, plain, rules, setting, standing
 from local_helper.secretary.standing import DO
 
 NAMES = {v: k for k, v in setting.KINDS.items()}
@@ -344,3 +345,53 @@ def test_the_question_about_another_reminder_stays(lh, env):  # noqa: F811
     note = turn(lh, uid(), 1, f"{text}。睡觉前提醒我交表", remember=True, heard=picks(text, NOON),
                 remind=[{"what": "交水电费", "when": "中午十二点", "repeat": None}, {"what": "交表", "when": "睡觉前", "repeat": None}])
     assert [*governs(env).values()] == [NOON] and pending(env) == ["交表"] and "「交表」" in note and "没建提醒：" not in note.replace("「交表」", ""), note
+
+
+RENT, QUARTER = "[凡是|talk][交房租|about]的提醒[没带钟点|by]的，[早上八点一刻|value][叫我就行|talk]", {"kind": "time", "at": "08:15", "on": {"about": "交房租"}}
+
+
+def test_a_rule_the_reminder_step_took_for_a_reminder(lh, env):  # noqa: F811
+    """定查什么说不是要提醒、是有要记的，话里有「叫我」，又筛了一遍，筛的那一步当成了一条提醒、没说是哪天的：不替他补上今天建一条，规矩照记、照办，什么都不问。"""
+    text, conv = answers(lh, "time", RENT), uid()
+    note = turn(lh, conv, 1, text, remember=True, plan=False, remind=[{"what": "交房租", "when": "早上八点一刻", "repeat": None}], heard=picks(text, QUARTER))
+    assert reminders(env) == [] and [*governs(env).values()] == [QUARTER] and pending(env) == [] and kept(env)["open"] == [], note
+    assert "没建提醒" not in note and "请问他" not in note and f"你说的是「{text}」" in note, note
+
+
+@pytest.mark.parametrize("plan", [False, True])
+@pytest.mark.parametrize("day", ["明天", ""])
+def test_a_reminder_beside_something_to_keep(lh, env, day, plan):  # noqa: F811
+    """同一句里有要记的，也有要提醒的：说了是哪天的照建；没说、定查什么又说不是要提醒的，不建，问一次，他答了是哪天就建；定查什么说是要提醒的照旧。"""
+    conv, item_ = uid(), {"what": "买药", "when": f"{day}早上八点", "repeat": None}
+    note = turn(lh, conv, 1, f"我对花生过敏，{day}早上八点提醒我买药", remember=True, plan=plan, remind=[item_], heard=[fact("对花生过敏", "身体")])
+    assert [h["line"] for h in heads(env).values()] == ["对花生过敏"]
+    asks = not plan and not day
+    assert [r["text"] for r in reminders(env)] == ([] if asks else ["买药"]) and pending(env) == (["买药"] if asks else []) and ("请问他" in note) == asks, note
+    if asks:
+        turn(lh, conv, 2, "明天", remember=True, plan=False, remind=[{"what": "买药", "when": "明天", "repeat": None}])
+        (r,) = reminders(env)
+        due = datetime.fromtimestamp(r["due_ms"] / 1000).astimezone()
+        assert (r["text"], due.date(), due.hour) == ("买药", (datetime.now().astimezone() + timedelta(days=1)).date(), 8)
+
+
+def test_whose_day_it_is():
+    """定查什么说不是要提醒的一句里，哪天是他说的才建：「两小时后」「每天」「月底」、接着前面一件的那天，都算他说的。没说的问，他答「今天」就是今天，答「对」还是不知道哪天。"""
+    now = datetime(2026, 12, 26, 4, 49, tzinfo=ZoneInfo("Europe/London"))
+
+    def one(what: str, when: str | None, **k) -> dict:
+        return {"what": what, "when": when, "repeat": None, "until": None, "deadline": False, "after": plain.NOTHING, **k}
+
+    def settle(text: str, *items: dict, **k) -> tuple[list[str], list[dict]]:
+        made, unclear = asked.settle([*items], text, now, maybe=True, **k)
+        return [f"{w.due:%m-%d %H:%M}" for _, w in made], unclear
+    for text, items, due in (("两小时后提醒我关火", [one("关火", "两小时后")], ["12-26 06:49"]), ("今晚九点提醒我关窗", [one("关窗", "今晚九点")], ["12-26 21:00"]),
+                             ("每天八点提醒我吃药", [one("吃药", None, repeat="每天八点")], ["12-26 08:00"]), ("月底提醒我交表", [one("交表", "月底")], ["12-31 09:00"]),
+                             ("明天九点提醒我开会，十点提醒我交表", [one("开会", "明天九点"), one("交表", "十点")], ["12-27 09:00", "12-27 10:00"])):
+        assert settle(text, *items) == (due, []), text
+    text, item_ = "早上八点一刻叫我交房租", one("交房租", "早上八点一刻")
+    made, (left,) = settle(text, item_)
+    assert made == [] and left["doubt"] and left["undated"] and [f"{w.due:%m-%d %H:%M}" for _, w in asked.settle([item_], text, now)[0]] == ["12-26 08:15"]
+    old = {**{k: left[k] for k in ("what", *asked.TIMES, "deadline", "rest", "said_ms", "gone", "undated", "clear", "both", "ahead")}, "turns": [1]}
+    for answer, when, due in (("今天", "今天", ["12-26 08:15"]), ("明天", "明天", ["12-27 08:15"]), ("对", None, [])):
+        got, left = settle(answer, one("交房租", when), pending=[old], before=text)
+        assert got == due and len(left) == (not due), (answer, got, left)
