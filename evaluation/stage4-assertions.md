@@ -11,3 +11,13 @@
 ```sh
 python -m pytest -q tests/test_agent_replay.py tests/test_attribution_entry.py tests/test_attribution.py tests/test_gateway.py::test_ask_end_to_end tests/test_gateway.py::test_names_that_are_also_words_are_judged_place_by_place tests/test_gateway.py::test_without_a_cloud_key_every_turn_is_answered_here
 ```
+
+## 旧账删除与回执
+
+扩大到整份 `tests/test_erase_memory.py` 后，`6408bf62` 与 `25e54ba4` 各有 18/92 通过。第一次受阻多在旧测试建档阶段，不能把 74 项全归因于删除实现。`ff6e340a` 已校正建档、时间源和跨会话重述的处理，增加了 7 项对照。随后逐个修复仍调用已废弃的撤销提取、提醒补时、记忆替换等夹具。
+
+- 现行写入使用签名请求、明确目标、版本和工具动作，核对提交前后、丢失回执的同消息重放、实际发出的历史、逐项回执及删除后的剩余内容。没有改回从措辞判断撤销或重述。
+- 旧记录保留早期形状单独回放，包括含正文的备注、只有更正记录而没有 `memory_ids` 的旧审计、习惯定时决定、办事重述后再手动改写。核实应删的正文、版本、引用及本机回执消失，无关历史、后续独立修改、时窗和配额继续有效。没有访问真实数据库。
+- 回放暴露了两个产品问题。旧更正缺少 `memory_ids` 会让下一轮读取解释时抛异常，纯记忆删除后解释误称删了提醒。现按实际存在的标识读取，能证明只涉及提醒时才显示提醒文案，未知对象保持中性。
+
+在 `ff6e340a` 导出上叠加本组代码与测试，`legacy2` 组合通过 99 + 71 项。另一个子智能体复核过 99 项，使用的是最后一次细分纯提醒文案之前的版本，未累加。复跑用 `python -m pytest -q tests/test_erase_memory.py tests/test_secretary_erase.py tests/test_stage4_interruption.py tests/test_stage4_receipts.py tests/test_secretary_why.py::test_a_habit_that_was_not_used_says_so tests/test_every_pattern.py::test_execution_boundaries`。

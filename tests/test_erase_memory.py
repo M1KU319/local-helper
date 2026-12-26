@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -13,9 +12,9 @@ import pytest
 from late import Job, everywhere
 from test_errand_ledger import RUN, do_it, ledger, read_all  # noqa: F401 —— fixture（ledger：errand_lh 用它）
 from test_errand_ledger import lh as errand_lh  # noqa: F401 —— fixture
-from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, fill_none, uid
-from test_secretary_erase import holding, turn, unanswered
-from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, sees, talk  # noqa: F401 —— fixture
+from test_secretary import FILL, FOLLOWUP, INFERRED, LEARN, fill_none, uid
+from test_secretary_erase import holding, turn
+from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, sees  # noqa: F401 —— fixture
 from test_secretary_memory import ask, explain, fact, found, habit, heads, say
 from test_secretary_names import judged, seen
 from test_secretary_proactive import inferred, proactive
@@ -27,7 +26,33 @@ from local_helper.secretary.client import follow
 
 WORD = "港口路"
 LINE = f"住在{WORD}"
-UNDO = [{"target": "f1", "action": "undo", "when": None}]
+
+
+def undo_address(lh, c):                     # noqa: F811
+    from test_stage4_retrieval import policy
+    policy(lh, context_mode="full", auto_followup=False)
+    conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处和联系方式")])
+    e = heads(lh.env)["f1"]
+    assert e["line"] == LINE and e["status"] == "active"
+    return conv, dict(tool="forget", target="f1", version=e["seq"])
+
+
+def legacy_undo(env, conv, n, note):
+    """给真实已完成的一轮追加一版合成旧账，回放旧版备注及其外发副本，不触发模型或操作。"""
+    from local_helper.gateway import NOTE
+    with env.pool.connection() as conn:
+        row = book.answered(conn, conv, n)
+        p = row["payload"]
+        p["local_note"] = note
+        if out := p.get("outgoing"):
+            msg, count = out["messages"][-1], out["note_lines"][-1]
+            msg["content"] = (msg["content"].rsplit("\n", count)[0] + "\n" if count else msg["content"] + NOTE) + note
+            out["note_lines"][-1] = 1
+            p["answer"] = p["answer_raw"]
+        for k in ("receipt_targets", "receipt_first", "itemized"):
+            p.pop(k, None)
+        old = book.record(row["kind"], row["ext_id"], p, book.ms(row["t_event"]), source=row["source_id"])
+        book.append(conn, env.ctx.blobs, row["device_id"], [old], 1 << 20)
 
 
 def wipe(lh, **scope) -> dict:               # noqa: F811
@@ -61,56 +86,121 @@ def chose(c, **by) -> list[str]:
 def test_the_line_that_was_replaced_is_nowhere(lh, env, tmp_path, scopes):       # noqa: F811
     """在对话 A 里记下，在对话 B 里换成了新的。App 里看得到换掉了什么；删了旧的那一条（或者说它的那个对话）以后哪儿都没有它：
     B 的决定、备注、发出去的全文、后面几轮抄着的历史。新的那一条照旧在用。"""
+    from local_helper.gateway import NOTE, scrub
+
     c = lh.client()
-    a, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
-    b, _ = say(lh, c, "搬家了，现在住河边街", [fact("住在河边街", "住处", replaces="f1")])
+    a, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处和联系方式")])
+    start = len(lh.cloud.bodies)
+    b, got = say(lh, c, "搬家了，现在住河边街", [fact("住在河边街", "住处和联系方式", replaces="f1")])
     ask(lh, c, "今天天气怎么样", b)
+    first, second = lh.cloud.bodies[start:]
     ask(lh, c, "明天呢", a)
     was = f"记下了（关于你）：住在河边街，换掉了以前记的「{LINE}」"
     assert chose(c, memory_id="f2") == [was] and explain(c, b, 1)["记住"][1] == was
-    assert WORD in turn(env, b, 1)["local_note"] and all("本机备注(" in sent(env, b, n) for n in (1, 2))
+    assert {x["id"]: (x["line"], x["status"]) for x in c.memory()} == {
+        "f1": (LINE, "replaced"), "f2": ("住在河边街", "active")}
+    receipt = "已记下 f2，替换了 f1"
+    assert turn(env, b, 1)["local_note"] == receipt and receipt in got["text"] and WORD not in got["text"]
+    for n, body in enumerate((first, second), 1):
+        sent_text = sent(env, b, n)
+        assert sent_text == "\n".join(m["content"] for m in body["messages"])
+        assert "本机备注(" in sent_text and "替换了原记录" in sent_text
+        assert all(word not in sent_text for word in (WORD, "住在河边街", "f1", "f2"))
     rep = preview(lh, **({"memory": "f1"} if scopes[0] == "memory" else {"conversation": a}))
     assert {f"{b}/1", f"{b}/2"} <= set(rep["scrubbed"]) and f"{b}/1" in erase.text(rep)
     for s in scopes:
         wipe(lh, **({"memory": "f1"} if s == "memory" else {"conversation": a}))
     nowhere(lh, tmp_path)
-    assert chose(c, memory_id="f2") == ["记下了（关于你）：住在河边街，换掉了以前记的一条（已经彻底删了）"]
+    now = "记下了（关于你）：住在河边街，换掉了以前记的一条（已经彻底删了）"
+    assert chose(c, memory_id="f2") == [now] and explain(c, b, 1)["记住"][1] == now
     assert [i for i, e in heads(env).items() if e["status"] == "active"] == ["f2"]
-    assert turn(env, b, 1)["local_note"] is None and turn(env, b, 1)["question"] == "搬家了，现在住河边街"
-    assert all("本机备注(" not in sent(env, b, n) for n in (1, 2))
+    assert [(x["id"], x["line"]) for x in c.memory()] == [("f2", "住在河边街")]
+    assert turn(env, b, 1)["question"] == "搬家了，现在住河边街"
+    assert all(WORD not in sent(env, b, n) for n in (1, 2))
+
+    # 独立回放旧版合成记录。那时备注直接引用原文，次轮历史也有一份。
+    old = {"content": "搬家了，现在住河边街" + NOTE + was}
+    legacy = [
+        {"turn": 1, "local_note": was, "outgoing": {"messages": [old], "note_lines": [1], "history": []}},
+        {"turn": 2, "outgoing": {"messages": [old, {"content": "好的。"}, {"content": "今天天气怎么样"}],
+                                 "note_lines": [1, 0, 0], "history": [1]}},
+    ]
+    clean = scrub(legacy, {1}, set(), {"f1": {LINE}})
+    assert clean[0]["local_note"] is None
+    for row in clean:
+        assert row["outgoing"]["messages"][0]["content"] == "搬家了，现在住河边街"
+        assert WORD not in json.dumps(row, ensure_ascii=False)
 
 
 def test_the_turn_where_he_said_it_again_forgets_it_too(lh, env, tmp_path):      # noqa: F811
-    """在另一个对话里又说了一遍（没有再记一条）：那一轮的备注里也有它。同一轮里记下的别的事，备注照旧写着。"""
+    """另一个对话提到同一条，另记了一件事。删前一条，保留后一条的原文和回执。"""
+    from local_helper.gateway import scrub
+
     c = lh.client()
-    say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
-    b, _ = say(lh, c, "地址还是老样子，另外我不吃辣", [fact(LINE, "住处", same="f1"), fact("不吃辣", "饮食")])
-    assert WORD in turn(env, b, 1)["local_note"] and "不吃辣" in turn(env, b, 1)["local_note"]
+    say(lh, c, "记一下我现在的地址", [fact(LINE, "住处和联系方式")])
+    b, got = say(lh, c, "地址还是老样子，另外我不吃辣", [fact(LINE, "住处和联系方式"), fact("不吃辣", "其他")])
+    assert {x["id"]: x["line"] for x in c.memory()} == {"f1": LINE, "f2": "不吃辣"}
+    assert f"以前就记着（关于你）：{LINE}" in explain(c, b, 1)["记住"]
+    assert turn(env, b, 1)["local_note"] == "已有相同记忆 f1\n已记下 f2"
+    assert "已有相同记忆 f1" in got["text"] and "已记下 f2" in got["text"]
+    assert "已有相同记忆" in sent(env, b, 1) and WORD not in sent(env, b, 1)
     wipe(lh, memory="f1")
     nowhere(lh, tmp_path)
-    assert "不吃辣" in turn(env, b, 1)["local_note"] and "以前就记着" not in turn(env, b, 1)["local_note"]
+    assert [(x["id"], x["line"]) for x in c.memory()] == [("f2", "不吃辣")]
+    assert turn(env, b, 1)["local_note"] == "已记下 f2"
+    assert "已有相同记忆" not in sent(env, b, 1) and "已记下记忆" in sent(env, b, 1)
+    details = explain(c, b, 1)
+    assert "记下了（关于你）：不吃辣" in details["记住"] and "以前就记着一条（已经彻底删了）" in details["记住"]
+    # 旧版合成备注没有编号，仍按原文只删对应的行。
+    legacy = {"turn": 1, "local_note": f"以前就记着（关于你）：{LINE}\n记下了（关于你）：不吃辣"}
+    clean, = scrub([legacy], {1}, set(), {"f1": {LINE}})
+    assert clean["local_note"] == "记下了（关于你）：不吃辣"
+    assert all("提醒" not in line for line in details["改"]), details["改"]
 
 
 @pytest.mark.parametrize("older", [False, True])
 def test_the_turn_where_he_undid_it_forgets_it_too(lh, env, tmp_path, monkeypatch, older):         # noqa: F811
-    """在对话里撤销过，再彻底删：认改动的留底、备注、发出去的全文、后面一轮抄着的历史里都没有它；那一轮他说的话、回答不动。
-    older：总账里有的留底没写撤销的是哪几条，照更正记录找到那一轮。"""
-    c, write = lh.client(), lh.app.write
+    """撤销后擦除更正及后续历史。旧账回放只去掉目标元数据，必须能从实际更正追到这一轮。"""
+    from test_stage4_sources import audit
+    c = lh.client()
+    conv, action = undo_address(lh, c)
     if older:
-        monkeypatch.setattr(lh.app, "write", lambda recs, **kw: write(
-            [{**r, "payload": {k: v for k, v in r["payload"].items() if k != "memory_ids"}} for r in recs], **kw))
-    conv, _ = say(lh, c, "我搬家了", [fact(LINE, "住处")])
-    talk(lh, c, conv, "刚才那条记错了，撤掉", UNDO)
+        append = book.append
+
+        def historical(conn, blobs, device, recs, limit):
+            for r in recs:
+                if r["kind"] == "audit.correct" and r["ext_id"] == f"{conv}/2":
+                    r["payload"].pop("memory_ids")
+            return append(conn, blobs, device, recs, limit)
+
+        monkeypatch.setattr(book, "append", historical)
+    lh.local.plan = dict(actions=[action], question=None, supplement=True)
+    ask(lh, c, "刚才那条记错了，撤掉", conv)
+    was, before = turn(env, conv, 2), audit(lh, conv, 2)
+    assert heads(env)["f1"]["status"] == "removed" and was["local_note"] == "已移除记忆 f1"
+    assert before.get("memory_ids") == (None if older else ["f1"])
+    assert LINE in before["made"][0]["line"] and holding(env, WORD)["audit.correct"] >= 2
+    if older:
+        legacy_undo(env, conv, 2, before["made"][0]["line"])
+        was = turn(env, conv, 2)
+        assert WORD in was["local_note"]
+    lh.local.plan = dict(actions=[], question=None)
     ask(lh, c, "今天天气怎么样", conv)
-    assert WORD in turn(env, conv, 2)["local_note"] and holding(env, WORD)["audit.correct"] == 1
+    for n in (2, 3):
+        assert (WORD in sent(env, conv, n)) == older
+        assert ("已移除记忆" in sent(env, conv, n)) != older
     rep = preview(lh, memory="f1")
     assert rep["scrubbed"] == [f"{conv}/{n}" for n in (1, 2, 3)] and rep["records"]["chat.correction"] == 1
-    was = turn(env, conv, 2)
     wipe(lh, memory="f1")
     nowhere(lh, tmp_path)
     two = turn(env, conv, 2)
-    assert (two["question"], two["answer"], two["status"], two["local_note"]) == (was["question"], was["answer"], "done", None)
-    kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND erased_by IS NULL ORDER BY seq DESC LIMIT 1")
+    if not older:
+        assert was["answer"].endswith("> 好的。") and "f1" in was["answer"]
+    answer = was["answer"] if older else "附加答复（仅供参考）\n\n> 好的。"
+    assert (two["question"], two["answer"], two["status"], two["local_note"]) == (was["question"], answer, "done", None)
+    assert follow(c.events(conv, 2))["text"] == two["answer"]
+    assert all("已移除记忆" not in sent(env, conv, n) for n in (2, 3))
+    kept = audit(lh, conv, 2)
     assert kept.get("memory_ids") == (None if older else ["f1"]) and [set(x) for x in kept["made"]] == [{"id"}] and kept["erased"]
 
 
@@ -119,30 +209,74 @@ def told(p: dict) -> str:
     return f"{p['local_note']}\n{(p.get('ask') or {}).get('said')}"
 
 
-@pytest.mark.parametrize("text, heard", [("地址那条先别撤销，我想想", []), ("不对，是河边街", []), ("不对，是河边街", [fact("住在河边街", "住处", replaces="f1")])])
-def test_the_turn_where_he_was_asked_about_it_forgets_it_too(lh, env, tmp_path, text, heard):   # noqa: F811
-    """他像是要撤销它、又说得不干脆，或者说它不对：没动、备注里写着它请他说清楚，或者换掉了。再彻底删它，留底、备注、发出去的全文里都没有。"""
+@pytest.mark.parametrize("text, replace", [("地址那条先别撤销，我想想", False), ("不对，是河边街", False), ("不对，是河边街", True)])
+def test_the_turn_where_he_was_asked_about_it_forgets_it_too(lh, env, tmp_path, text, replace):   # noqa: F811
+    """明确追问和替换分开回放。观察对象、真正写入的对象分开记录。"""
+    from test_stage4_sources import audit
     c = lh.client()
-    conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
-    lh.local.answers[REMEMBER] = {"items": heard}
-    talk(lh, c, conv, text, UNDO)
-    assert (f"换掉了以前记的「{LINE}」" if heard else f"「{LINE}」没动") in told(turn(env, conv, 2)) and "f1" in heads(env)
+    conv, old = undo_address(lh, c)
+    if replace:
+        say(lh, c, text, [fact("住在河边街", "住处和联系方式", replaces="f1")], conv)
+        assert f"换掉了以前记的「{LINE}」" in explain(c, conv, 2)["记住"][1]
+        assert heads(env)["f1"]["replaced_by"] == "f2" and heads(env)["f2"]["status"] == "active"
+    else:
+        lh.local.plan = dict(actions=[], question=f"「{LINE}」没动。你想怎样改？")
+        ask(lh, c, text, conv)
+        assert f"「{LINE}」没动" in told(turn(env, conv, 2)) and heads(env)["f1"]["seq"] == old["version"]
+    before = audit(lh, conv, 2)
+    assert "f1" in before["observed"] and before["memory_ids"] == (["f2"] if replace else [])
     wipe(lh, memory="f1")
     nowhere(lh, tmp_path)
-    kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND erased_by IS NULL ORDER BY seq DESC LIMIT 1")
-    assert (kept["memory_ids"], kept["unclear"], kept["erased"]) == (["f1"], [], True)
+    kept = audit(lh, conv, 2)
+    assert kept["memory_ids"] == before["memory_ids"] and kept["unclear"] == [] and kept["found"] == []
+    assert "outcome" not in kept and "result" not in kept and turn(env, conv, 2)["question"] == text
+    if replace:
+        assert in_use(env) == {"f2": "住在河边街"}
+    else:
+        assert kept["erased"] and turn(env, conv, 2).get("ask") is None
 
 
-def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path):                  # noqa: F811
-    """撤销的那一轮没答完，他把原话又发了一遍：那一轮的备注抄着「刚才已经改了：撤销了记下的……」，也擦掉。"""
+def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path, monkeypatch):       # noqa: F811
+    """撤销落账后丢回执，同一签名消息重放只能收到同一结果，彻底删除也擦掉已办通知。"""
+    from test_stage4_interruption import shown
+    from test_stage4_sources import audit
     c = lh.client()
-    conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
-    text = "刚才那条记错了，撤掉"
-    unanswered(lh, c, conv, text, [{"once": False, **UNDO[0]}])
-    talk(lh, c, conv, text, [])
-    assert f"刚才已经改了：撤销了记下的「{LINE}」" in turn(env, conv, 3)["local_note"]
+    conv, action = undo_address(lh, c)
+    text, mid = "刚才那条记错了，撤掉", uid()
+    apply = lh.app.actions
+
+    def disconnect(*args, **kwargs):
+        apply(*args, **kwargs)
+        raise ConnectionError("synthetic lost reply")
+
+    lh.local.plan = dict(actions=[action], question=None)
+    with monkeypatch.context() as patch:
+        patch.setattr(lh.app, "actions", disconnect)
+        first = follow(c.send(conv, mid, text))["end"]
+    repeated = follow(c.send(conv, mid, text))["end"]
+    assert first["type"] == repeated["type"] == "error"
+    message, = shown(c, conv)
+    for report in (first["detail"], repeated["detail"], message):
+        assert "f1" in report and "移除" in report and "已执行" in report and WORD not in report
+    assert heads(env)["f1"]["status"] == "removed" and len(corrs(env)) == 1
+    assert env.scalar("SELECT count(*) FROM records WHERE kind='audit.correct' AND ext_id=%s", f"{conv}/2") == 1
+    assert f"撤销了记下的「{LINE}」" in audit(lh, conv, 2)["made"][0]["line"]
+
+    # 早期客户端按新的一轮重发，旧账把上一次的结果抄入这一轮的备注。
+    lh.local.plan = dict(actions=[], question=None)
+    ask(lh, c, text, conv)
+    assert not audit(lh, conv, 3)["outcome"]["effects"] and len(corrs(env)) == 1
+    old = f"刚才已经改了：撤销了记下的「{LINE}」"
+    legacy_undo(env, conv, 3, old)
+    with env.pool.connection() as conn:
+        row = book.head(conn, "audit.correct", f"{conv}/3")
+        data = dict(row["payload"], memory_ids=["f1"], again=[2], local_note=old)
+        book.append(conn, env.ctx.blobs, SERVER, [book.record("audit.correct", f"{conv}/3", data, book.ms(row["t_event"]))], 1 << 20)
+    assert old in turn(env, conv, 3)["local_note"] and old in audit(lh, conv, 3)["local_note"]
     wipe(lh, memory="f1")
     nowhere(lh, tmp_path)
+    assert not shown(c, conv) and "f1" not in follow(c.events(conv, 2))["end"]["detail"]
+    assert audit(lh, conv, 3)["erased"] and turn(env, conv, 3)["local_note"] is None
 
 
 def signed_ban(lh, c):                   # noqa: F811
@@ -224,21 +358,32 @@ def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path, monkeypatc
 
 
 def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_path):     # noqa: F811
-    """这一轮撤销了它、正在摘提醒的时候它被彻底删了：和改过的提醒被删一样，这一轮停下，不再问模型，只记没答完。"""
+    """同一签名请求。第一批已撤销，第二批拟建提醒时彻底删除，不能重试或写入。"""
+    from late import Gate
+    from test_agent_kernel import create, plan
+    from test_stage4_workflow import Route, names
+    from local_helper import runtime
     c = lh.client()
-    conv, _ = say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
-    lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"what": None, "once": False, "reason": None, **UNDO[0]}]}
-    lh.local.remind, lh.local.answers[ASKED] = True, {"reminders": [{"what": "交房租", "when": "明天", "deadline": False, "repeat": None, "until": None}]}
-    lh.local.answers[REMEMBER] = {"items": []}                                   # 这一句里没有要记的
-    go = threading.Event()
-    lh.local.hold = (ASKED, go)
-    lh.cloud.answers.append(["好的。"])
+    conv, action = undo_address(lh, c)
+    gate = Gate()
+
+    def decide(task):
+        if not task.context.get("completed"):
+            return plan(action).model_dump()
+        gate()
+        return plan(create("交房租")).model_dump()
+
+    agent = Route(["actions", "actions", "local"], decide)
+    lh.app._assistant = runtime.Assistant(agent, "fixture", runtime.Policy(context_mode="full", auto_followup=False))
     job = Job(lambda: follow(c.send(conv, uid(), "刚才那条记错了，撤掉。另外明天提醒我交房租")))
-    lh.wait(lambda: lh.local.asked(ASKED))
-    wipe(lh, memory="f1")
-    go.set()
+    try:
+        gate.reached()
+        assert heads(env)["f1"]["status"] == "removed" and len(corrs(env)) == 1
+        wipe(lh, memory="f1")
+    finally:
+        gate.go.set()
     assert job.done()["end"]["error"] == "material_erased"
-    assert len(lh.local.asked(ASKED)) == 1 and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
+    assert names(agent) == ["actions", "actions"] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     nowhere(lh, tmp_path)
 
 
@@ -672,33 +817,85 @@ def test_what_was_set_by_a_habit_does_not_keep_its_words(lh, env, tmp_path):    
     lh.local.answers[FILL] = fill_rules({x: {**rules.NONE, **r} for x, r in RULES.items()})
     read(lh)
     assert [e["rule"] is not None for e in heads(env).values()] == [True] * 6
-    conv = uid()
-    mine = [remind(lh, c, conv, "明天提醒我交房租", "交房租", "明天"), remind(lh, c, conv, "明天下午五点前把发票交了", "交发票", "明天下午五点前")]
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
-    ask(lh, c, "明天面试", conv)
-    mine.append(lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'")))
-    lh.local.answers[INFERRED] = {"followups": []}
-    whys = {d["why"] for r in mine for d in c.decisions(reminder_id=r)["decisions"] if d["point"] == "time"}
+    from local_helper.secretary import CONVERSATION, MESSAGE, REMINDER, consent, when
+
+    # 旧账本样本（7c4b6900^ 的 decisions._time）：how 只存编号，决定记录才引原文。
+    # 现行模型不再让程序根据“明天”补时刻。下半段的时窗和配额仍由真实心跳判断。
+    conv, now = uid(), book.now_ms()
+    day = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=3)
+    due = (day + timedelta(days=7)).astimezone(when.zone("Europe/London")).replace(minute=0)
+    habits = heads(env)
+    assert [habits[f"h{i}"]["line"] for i in range(1, 7)] == list(RULES)
+    mine, links, unrelated = [], {}, set()
+    messages = [book.record(CONVERSATION, conv, dict(conversation_id=conv, title="合成历史"), now)]
+    archive = []
+    for n, (said, text, at, used) in enumerate([
+        ("提醒我交房租", "交房租", due.replace(hour=8), {"habit": "h1"}),
+        ("下午五点前把发票交了", "交发票", due.replace(hour=15), {"lead_habit": "h2"}),
+        ("面试", "面试怎么样了", due.replace(hour=21, minute=30), {"followup_habit": "h3", "part_habit": "h4"}),
+    ], 1):
+        rid, message = uid(), uid()
+        mine.append(rid)
+        origin = "inferred" if n == 3 else "asked"
+        messages.append(book.record(MESSAGE, message, dict(conversation_id=conv, message_id=message,
+                                    text=said, turn=n, tz="Europe/London"), now))
+        item = dict(reminder_id=rid, conversation_id=conv, text=text, due_ms=book.ms(at), tz="Europe/London",
+                    turn=n, created_ms=now, status="active", origin=origin, fired_ms=None, repeat=None,
+                    how={k: {"id": mid} for k, mid in used.items()}, model="archive", prompt=origin,
+                    seen=consent.pack({(conv, n)}))
+        action, _ = decisions.of_reminder(item, message_id=message, said_ms=now)
+        unrelated.add(action["ext_id"])
+        refs = [{"kind": MESSAGE, "id": message}, *({"kind": HABIT, "id": mid} for mid in used.values())]
+        why = "；".join(f"按你的习惯「{habits[mid]['line']}」" for mid in used.values())
+        chosen = decisions.record(decisions.TIME, f"定在 {at:%H:%M}", decisions.HABIT, why, conversation_id=conv,
+                                  by=decisions.MODEL if n == 3 else decisions.CODE, turn=n, reminder_id=rid, refs=refs,
+                                  detail={"due_ms": book.ms(at), "rule": "", "repeat": None})
+        archive += [book.record(REMINDER, rid, item, now), action, chosen]
+        links[rid] = refs
+    with env.pool.connection() as conn:
+        book.append(conn, env.ctx.blobs, c.device_id, messages, 1 << 20)
+        book.append(conn, env.ctx.blobs, SERVER, archive, 1 << 20)
+    lh.app.catch_up()
+    whys = set()
+    for rid, refs in links.items():
+        time, = [d for d in c.decisions(reminder_id=rid)["decisions"] if d["point"] == "time"]
+        assert time["refs"] == refs and all(habits[r["id"]]["line"] in time["why"] for r in refs[1:])
+        whys.add(time["why"])
     assert len(whys) == 3 and all(any(x in w for w in whys) for x in [*RULES][:4])
     for r in mine:                                # 提醒里没有那几句
         assert not any(x in json.dumps(head(env, r), ensure_ascii=False) for x in RULES)
-    day = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=3)
     lh.local.answers[FOLLOWUP] = {"done": False, "message": "那件事怎么样了？", "alert": "那件事"}
     late, a, b = inferred(env, "体检怎么样了", day.replace(hour=22, minute=10)), inferred(env, "第一件", (day + timedelta(days=2)).replace(hour=9)), \
         inferred(env, "第二件", (day + timedelta(days=2)).replace(hour=9, minute=5))
     lh.beat((day + timedelta(days=1)).replace(hour=8))
     lh.beat((day + timedelta(days=2)).replace(hour=10))
-    held = {d["why"] for d in env.scalar("SELECT json_agg(payload) FROM records WHERE kind = 'chat.decision'") if d["point"] == "held"}
+    rows = env.scalar("SELECT json_agg(payload) FROM records WHERE kind='chat.decision'")
+    held = {d["why"] for d in rows if d["point"] == "held"}
+    assert {d["reminder_id"]: d["refs"] for d in rows if d["point"] == "held"} == {
+        late: [{"kind": HABIT, "id": "h5"}], b: [{"kind": HABIT, "id": "h6"}]}
     assert any("只在 8 到 22 点找我" in w for w in held) and any("每天最多找我一次" in w for w in held), held
+    related = {d["decision_id"]: {r["id"] for r in d["refs"] if r["kind"] == HABIT}
+               for d in rows if d["point"] in ("time", "held")}
+    assert set().union(*related.values()) == habits.keys()
+    before = {rid: head(env, rid) for rid in [*mine, late, a, b]}
+    sent_before = proactive(env, "followup")
     n = lh.scalar("SELECT count(*) FROM chat_reminders")
     for mid, e in heads(env).items():             # 预演数得到：认出它管着什么的那条，和照它定的
         rep = preview(lh, memory=mid)
         assert rep["records"]["chat.decision"] >= 2, (e["line"], rep["records"])
+    removed = set()
     for mid, e in heads(env).items():
         wipe(lh, memory=mid)
+        removed.add(mid)
         assert holding(env, e["line"]) == {}, e["line"]
+        with env.pool.connection() as conn:
+            assert all(book.head(conn, DECISION, did) for did in unrelated)
+            for did, refs in related.items():
+                assert bool(book.head(conn, DECISION, did)) == refs.isdisjoint(removed)
     nowhere(lh, tmp_path, *RULES)
-    assert lh.scalar("SELECT count(*) FROM chat_reminders") == n and {late, a, b} and proactive(env, "followup")
+    assert lh.scalar("SELECT count(*) FROM chat_reminders") == n == len(before) == 6
+    assert {rid: head(env, rid) for rid in before} == before
+    assert sent_before and proactive(env, "followup") == sent_before
 
 
 def test_a_choice_the_model_made_by_a_habit_goes_with_it(lh, env, tmp_path):     # noqa: F811
@@ -833,17 +1030,22 @@ def test_an_errand_that_cites_it_stays_and_is_named(errand_lh, env, tmp_path):  
 
 
 def test_a_line_he_said_in_an_errand_and_replaced_later(errand_lh, env, tmp_path):       # noqa: F811
-    """办事时说的一件事，后来在对话里换掉了：删那件事，对话里写着它的备注也擦掉。"""
+    """办事时说的一件事，后来在对话里换掉了：删那件事，对话里的说明也不再显示原文。"""
     lh, c = errand_lh, errand_lh.client()                                        # noqa: F811
     do_it(lh)
     read_all(lh)
     lh.wait(lambda: "f1" in heads(env))
     lh.local.answers[FILL] = {"lines": []}
-    b, _ = say(lh, c, "我妈改名了", [fact("妈妈改名叫林晚", "家人和朋友", replaces="f1")])
-    assert found(turn(env, b, 1)["local_note"], "换掉了以前记的「妈妈叫陈桂芳」")
+    b, got = say(lh, c, "我妈改名了", [fact("妈妈改名叫林晚", "家人和朋友", replaces="f1")])
+    assert {x["id"]: x["line"] for x in c.memory()} == {"f1": "妈妈叫陈桂芳", "f2": "妈妈改名叫林晚"}
+    assert found(explain(c, b, 1)["记住"][1], "换掉了以前记的「妈妈叫陈桂芳」")
+    assert turn(env, b, 1)["local_note"] == "已记下 f2，替换了 f1" and "替换了 f1" in got["text"]
+    assert "替换了原记录" in sent(env, b, 1) and "陈桂芳" not in sent(env, b, 1)
     wipe(lh, errand=RUN)
     nowhere(lh, tmp_path, "陈桂芳")
     assert heads(env)["f2"]["status"] == "active"
+    assert [(x["id"], x["line"]) for x in c.memory()] == [("f2", "妈妈改名叫林晚")]
+    assert "换掉了以前记的一条（已经彻底删了）" in explain(c, b, 1)["记住"][1]
 
 
 @pytest.mark.parametrize("before", [False, True])
@@ -852,14 +1054,42 @@ def test_a_line_he_said_in_an_errand_and_rewrote_later(errand_lh, env, tmp_path,
     before：以前在一个对话里说过，那个对话（连记下它的决定）先删了：更正没有挂的决定，只有这一条的编号，一样删。"""
     lh, c = errand_lh, errand_lh.client()                                        # noqa: F811
     if before:
-        mine = lh.local.answers[REMEMBER]
+        from local_helper.secretary import AUDIT_REMEMBER, consent
+        from local_helper.secretary.client import ApiError
+
+        mine = lh.local.plan
         conv, _ = say(lh, c, "我妈叫陈桂芳", [fact("妈妈叫陈桂芳", "家人和朋友")])
-        lh.local.answers[REMEMBER] = mine
+        lh.local.plan = mine
+        first = heads(env)["f1"]["origin"]
+        assert first["conversation_id"] == conv
     do_it(lh)
     read_all(lh)
-    lh.wait(lambda: "f1" in heads(env) and heads(env)["f1"]["origin"].get("errand"))
     if before:
+        # 现行流程中，办事模型重复同一句不能改写原来源。先核对重复动作确实发生。
+        files = lh.app.memory_files()
+        with memory.locked(env.pool) as conn, memory.writing(conn):
+            said = conn.execute("SELECT ext_id, t_event FROM records WHERE kind='errand.said'"
+                                " AND payload->>'said' LIKE %s", ("%陈桂芳%",)).fetchone()
+            repeated = book.head(conn, AUDIT_REMEMBER, said["ext_id"])["payload"]
+            assert repeated["observed"] == ["f1"] and not repeated["made"]
+            old = memory.head(conn, FACT, "f1")
+            assert old["origin"] == first and old["line"] == "妈妈叫陈桂芳"
+            # 单独装入旧库可能遗留的重述版本（7c4b6900^ remember._again_said）。
+            # 老版本换了 origin、保留旧出处，并未再建记忆决定。
+            source = dict(by="said", conversation_id=None, turn=None, message_id=None, t_ms=book.ms(said["t_event"]),
+                          tz=first["tz"], errand={"id": RUN, "step": said["ext_id"]})
+            historical = memory.version(old, {"origin": source, "said_in": None}, source, book.now_ms())
+            memory.append(files, conn, [historical])
+        archived = heads(env)["f1"]
+        assert {(conv, 1), consent.Errand(RUN)} <= consent.told_in(archived)
+        assert archived["origin"] == source and not archived["said_in"]
         wipe(lh, conversation=conv)
+        assert heads(env)["f1"]["origin"] == source and not chose(c, memory_id="f1")
+        with pytest.raises(ApiError) as stale:
+            c.rewrite("f1", "不应写入", seen="已经过期的旧版本")
+        assert stale.value.status == 409 and heads(env)["f1"]["line"] == "妈妈叫陈桂芳"
+    else:
+        lh.wait(lambda: "f1" in heads(env) and heads(env)["f1"]["origin"].get("errand"))
     lh.local.answers[FILL] = {"lines": []}
     c.rewrite("f1", "妈妈改名叫林晚")
     assert holding(env, "陈桂芳")["chat.correction"] == 1 and [k["decision_id"] is None for k in corrs(env) if k["memory_id"] == "f1"] == [before]

@@ -116,7 +116,9 @@ def _here(conn: Connection, conversation: str, turn: int) -> list[tuple[Matter, 
         about += [(REMINDER, i) for i in told.get("displayed") or ()]
         listed = {(REMINDER, i): f"刚列给他看的第 {k} 条" for k, i in enumerate(told.get("listed") or (), 1)} if r is rows[0] else {}
         about += [(k["payload"]["target"]["kind"], k["payload"]["target"]["id"]) for k in _corrected(conn, conversation, n)]
-        about += [(REMINDER, i) for i in (c["payload"]["reminder_ids"] if c else [])] + [(memory_kind(i), i) for i in (c["payload"]["memory_ids"] if c else [])]
+        if c:
+            about += [(REMINDER, i) for i in c["payload"].get("reminder_ids", ())]
+            about += [(memory_kind(i), i) for i in c["payload"].get("memory_ids", ())]
         about += [k for d in decisions.listing(conn, conversation_id=conversation, turn=n)["decisions"] for k in _of(d)]
         out += [(Matter(*k, at=at), listed.get(k, note)) for k in dict.fromkeys(about)]
         if h and not h["payload"].get("why"):

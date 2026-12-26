@@ -817,6 +817,8 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
 def _fixed(f: dict, kept: dict | None) -> list[str]:
     lines = [f"看了你是不是在改我之前定的：{BECAUSE_CORRECT[f['because']]}"]
     if f.get("erased"):
+        if f.get("memory_ids") or not f.get("reminder_ids"):
+            return lines + ["涉及已彻底删除的记录，相关操作详情已清除"]
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
     if f["because"] == "agent":
         return lines + ([f["error"]] if f.get("error") else f.get("outcome", {}).get("lines", []))
