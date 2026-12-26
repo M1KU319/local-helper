@@ -54,7 +54,7 @@ from ..projections.describe import DESCRIPTION
 from ..projections.screen import SEGMENT
 from ..projections.worker import Worker
 from ..pseudonym import OTHER, Dictionary, DictionaryError, cities, codes_in, key, normalize, plain_name, public
-from ..inference import BadAnswer, ModelUnavailable, schema
+from ..inference import BadAnswer, ContextLimit, ModelUnavailable, schema
 from . import DECISION, LEARN, PROACTIVE, SERVER, SOURCE, authority, consent, decisions, ledger, memory, outages, when
 from .learn import STATUS, Answered
 
@@ -350,7 +350,7 @@ def _judge(app, c: dict, since: int) -> str:
     else:
         try:
             got = app.asking(lambda: judge(app.assistant, c["name"], c["count"], c["days"], lines))
-        except BadAnswer as e:                          # 答得不合格式、只有问它才出错：先当你的隐私，排到队尾（unsettled）
+        except (BadAnswer, ContextLimit) as e:                          # 答得不合格式、只有问它才出错：先当你的隐私，排到队尾（unsettled）
             app.job_error("names", "判断哪些名字是隐私", e)
             failed = c.get("failed", 0) + 1
             got = {"verdict": UNSURE, "kind": OTHER, "why": f"{app.gist(e)}，第 {failed} 次", "line": None, "first": None, "look": None, "know": None,

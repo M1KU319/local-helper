@@ -29,7 +29,7 @@ from psycopg_pool import ConnectionPool
 from ..abort import Abort
 from ..projections.gateway_codes import TURN
 from ..pseudonym import CODE_RE, Codebook, canonical, normalize
-from ..inference import BadAnswer, ModelUnavailable, schema
+from ..inference import BadAnswer, ContextLimit, ModelUnavailable, schema
 from . import FACT, HABIT, consent, period
 from .consent import Secret
 
@@ -119,7 +119,7 @@ class Look:
                 got.update(i for i, x in enumerate(lines) if x.kind in (FACT, HABIT)
                            and (quote := period.unmarked(x.line)) and normalize(quote) in body)
                 self.told, self.usage = [lines[i] for i in sorted(got)], self.usage + usage
-            except BadAnswer as e:
+            except (BadAnswer, ContextLimit) as e:
                 self.odd = f"本机模型答得不成样子，没认出来有没有说到（{type(e).__name__}）"
         if not self.hit:
             self._clear = set(_real(messages, codes))

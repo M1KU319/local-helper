@@ -75,7 +75,7 @@ from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
 from ..contracts import Privacy
-from ..inference import BadAnswer, ModelUnavailable, asking, schema
+from ..inference import BadAnswer, ContextLimit, ModelUnavailable, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, authority, consent, corrections, decisions, inputs, ledger, people, period, rules, standing
 from .plain import undated
 
@@ -1064,7 +1064,7 @@ def hushed(ask: Callable[[], bool]) -> bool:
     """Invalid privacy decisions must never clear a line for sharing."""
     try:
         return ask()
-    except BadAnswer as e:
+    except (BadAnswer, ContextLimit) as e:
         log.warning("记住的一条，认它有没有别往外说的意思：%s", where(e))
         return True
 
@@ -1083,7 +1083,7 @@ def heed(files: Files, assistant) -> None:
         try:
             decision = (asking(assistant, lambda: sensitive.assess(assistant, source.user, used=used), TRIES)
                         if source.user.strip() else Privacy(source=1, action="local", target="source", topics=[]))
-        except BadAnswer:
+        except (BadAnswer, ContextLimit):
             decision = Privacy.unresolved()
         except ModelUnavailable as error:
             failure, decision = error, Privacy.unresolved()
@@ -1179,7 +1179,7 @@ def _fill(files: Files, assistant, kind: str, mine: dict[str, dict]) -> list[dic
         model = usage["model"]
         if not isinstance(got := ans.get("lines"), list):
             raise BadAnswer("填 values 的回答不对", json.dumps(ans, ensure_ascii=False))
-    except BadAnswer as e:
+    except (BadAnswer, ContextLimit) as e:
         log.warning("填 values 没成：%s", where(e))
         got = []
     answers = [x for x in got if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"] in mine]

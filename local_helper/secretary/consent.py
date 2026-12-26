@@ -61,7 +61,7 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.screen import FRAME
 from ..sensitive import TOPICS
-from ..inference import BadAnswer, ModelUnavailable
+from ..inference import BadAnswer, ContextLimit, ModelUnavailable
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TYPED, CHECKLIST, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
                authority, decisions, inputs, ledger, own_window, title_parts)
 
@@ -205,7 +205,7 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
             continue
         try:
             decision = app.asking(lambda: sensitive.assess(app.assistant, source.user), TRIES)
-        except BadAnswer as e:
+        except (BadAnswer, ContextLimit) as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
             decision = Privacy.unresolved()
         except ModelUnavailable:

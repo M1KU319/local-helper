@@ -35,7 +35,7 @@ import submission
 import sites
 from local_helper.client import Client, UploadError
 from local_helper.config import Settings
-from local_helper.inference import BadAnswer, ModelUnavailable, Rejected
+from local_helper.inference import BadAnswer, ContextLimit, ModelUnavailable, Rejected
 from local_helper.runtime import local
 from local_helper.vision import make_vision
 
@@ -824,8 +824,10 @@ def model() -> tuple[check.Ask, Callable[[], str | None]]:
     return ask, lambda: last.get("model", assistant.name if assistant else None)
 
 
-def unasked(e: ModelUnavailable | BadAnswer) -> str:
+def unasked(e: ModelUnavailable | BadAnswer | ContextLimit) -> str:
     """没问成的是哪一种。"""
+    if isinstance(e, ContextLimit):
+        return "超过上下文预算，未派发"
     return "本机模型连不上" if isinstance(e, ModelUnavailable) else "本机模型不收这一问" if isinstance(e, Rejected) else "本机模型的回答一直不能用"
 
 
@@ -844,7 +846,7 @@ def split(said: list[dict]) -> dict:
     ask, name = model()
     try:
         got, error = check.split(ask, [r["typed"] for r in said], changed(load("state.json"))), None
-    except (ModelUnavailable, BadAnswer) as e:
+    except (ModelUnavailable, BadAnswer, ContextLimit) as e:
         got, error = {"submit": None, "hold": [], "no_submit": [], "needs": []}, f"{unasked(e)}：{str(e)[:300]}"
     if got["hold"] or got["no_submit"]:
         restrict_submission("review")
@@ -878,9 +880,9 @@ def judged(d: dict | None, ask: bool) -> dict | None:
         ask_, name = model()
         try:
             judge = check.judge(ask_, theirs, ss, pages) | {"model": name()}
-        except (ModelUnavailable, Rejected) as e:
+        except (ModelUnavailable, Rejected, ContextLimit) as e:
             check.skip(theirs, f"{unasked(e)}，没能判")
-            judge = {"model": name(), "prompt": check.JUDGE_VERSION, "tries": 1, "errors": [], "failed": True}
+            judge = {"model": name(), "prompt": check.JUDGE_VERSION, "tries": 0 if isinstance(e, ContextLimit) else 1, "errors": [], "failed": True}
             why.append(f"{unasked(e)}：{str(e)[:300]}")
         if judge.get("failed") and judge["errors"]:
             why.append(f"本机模型判了 {judge['tries']} 次，回答都不能用（最后一次：{'；'.join(judge['errors'][-1])[:300]}）")

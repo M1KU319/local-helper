@@ -48,7 +48,8 @@ from local_helper.projections import errand as work
 from local_helper.pseudonym import Codebook, DictionaryError, Pseudonymizer, Restorer, codes_in
 from local_helper.runtime import local
 from local_helper.secretary import checklist, consent, kept, memory
-from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
+from local_helper.inference import BadAnswer, ContextLimit, ModelUnavailable
+from local_helper.vision import make_vision
 
 MODEL = "gemini-4-neon-xhigh"
 PREFACE_VERSION = "expert-1"
@@ -119,7 +120,7 @@ def ask(a: dict) -> str:
     except Refused as e:
         gate.asked(a, "denied", why=str(e))
         raise Unasked(f"没有发给 Gemini：{e}。") from e
-    except (ModelUnavailable, BadAnswer, DictionaryError) as e:
+    except (ModelUnavailable, BadAnswer, ContextLimit, DictionaryError) as e:
         gate.asked(a, "failed", error=f"脱敏失败（{type(e).__name__}）")
         raise Unasked("词典或本机隐私检查未就绪，没有发给 Gemini。") from e
     sens = a["sensitive"]
@@ -283,7 +284,7 @@ def send(a: dict) -> str:
     """只发送通过核对的原件，核对失败不改正文、不重发。"""
     try:
         reserve(a)
-    except (ModelUnavailable, BadAnswer, DictionaryError, gate.Unsent) as e:
+    except (ModelUnavailable, BadAnswer, ContextLimit, DictionaryError, gate.Unsent) as e:
         why = str(e) if isinstance(e, Refused) else f"总账、隐私或授权检查未通过（{type(e).__name__}）"
         gate.asked(a, "denied", why=why)
         raise Unasked("总账、隐私或授权检查未通过，没有发给 Gemini。") from e

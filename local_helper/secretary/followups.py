@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from .. import erase
 from ..contracts import HISTORY, Conflict, FollowupQuery, Followups, Memo, Result, Schedule
 from ..gateway import HISTORY_CHARS, Erased, Stale, error_text
-from ..inference import BadAnswer, ModelUnavailable, schema
+from ..inference import BadAnswer, ContextLimit, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, authority, catalog, consent, decisions, inputs, ledger, memory,
                kernel, receipts, rules, tools, when)
 from .when import day_time
@@ -306,7 +306,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
             failure = exc
         else:
             raise
-    except BadAnswer as exc:
+    except (BadAnswer, ContextLimit) as exc:
         failure = exc
     effects = [dict(tool="followup", id=x["reminder_id"], created=True) for x in made]
     rec = dict(conversation=conversation, turn=turn, found=trace, observed=observed, made=made, usage=trace[-1]["usage"],

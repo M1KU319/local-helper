@@ -115,3 +115,47 @@ def test_adapter_may_not_reduce_the_requested_output():
 
     with pytest.raises(ValueError, match="invalid output reserve"):
         LocalAgent(Model(), inference.profile(None)).decide(task("why"))
+
+
+def invoke(assistant, job):
+    if job.stream:
+        return list(assistant.stream(job.name, job.context, job.schema, {}))
+    return assistant.read(job.name, job.context, job.schema)
+
+
+@pytest.mark.parametrize("name", ["why", "answer"])
+def test_host_budget_rejection_is_not_an_answer_or_a_retry(name):
+    from local_helper import gateway, runtime
+
+    calls = []
+    assistant = runtime.configured(adapter(["none"], calls), "stub", limited(inference.profile(None), name, 1))
+    with pytest.raises(inference.ContextLimit) as exc:
+        inference.asking(assistant, lambda: invoke(assistant, task(name)), tries=3)
+    assert not calls and gateway.error_code(exc.value) == "context_limit"
+    proof = exc.value.evidence
+    assert proof["stage"] == name and proof["dispatched"] is False
+    assert proof["input_tokens"] + proof["reserve"] > proof["token_limit"] == 1
+
+
+@pytest.mark.parametrize("name", ["why", "answer"])
+@pytest.mark.parametrize("error", [Conflict("context_limit"), inference.ContextLimit("why", {"size": 999})])
+def test_dispatched_agent_cannot_claim_host_preflight_failure(name, error):
+    from local_helper import gateway, runtime
+
+    received = []
+
+    class Agent:
+        def decide(self, job, abort):
+            received.append(job.name)
+            if not job.stream:
+                raise error
+
+            def parts():
+                yield {"answer": "already visible"}
+                raise error
+
+            return Reply(parts(), {})
+
+    with pytest.raises(inference.BadAnswer) as exc:
+        invoke(runtime.Assistant(Agent()), task(name))
+    assert received == [name] and gateway.error_code(exc.value) == "local_model"

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 
-from local_helper.inference import BadAnswer, ModelUnavailable, Rejected, schema
+from local_helper.inference import BadAnswer, ContextLimit, ModelUnavailable, Rejected, schema
 
 DONE, UNDONE, LOOK = "办完了", "没办完", "要你看"
 SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"
@@ -161,7 +161,7 @@ def audit(ask: Ask | None, needs: dict, said: list[str], steps: list[dict], page
         if ask:
             try:
                 answer = report["answer"] = observe(ask, said, actions, pages, controls)
-            except (ModelUnavailable, BadAnswer) as e:
+            except (ModelUnavailable, BadAnswer, ContextLimit) as e:
                 report["error"] = type(e).__name__
                 info["why"].append("本机模型未能核对网页证据")
         if controls and not answer:

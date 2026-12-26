@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache, partial
@@ -12,7 +13,7 @@ from pydantic import ValidationError
 
 from .contracts import (Agent, Choice, Conflict, Contract, FollowupChoice, Followups, MailQuery, Memo, MemoChoice, Model,
                         Outline, Plan, Policy, Query, Result, Task, Workflow)
-from .inference import BadAnswer, Profile, VisionModel, profile
+from .inference import BadAnswer, ContextLimit, Profile, VisionModel, profile
 
 
 class Renderer(Protocol):
@@ -43,21 +44,31 @@ class Assistant:
     def idle(self):
         return self.health.idle() if self.health else True
 
-    def read(self, name: str, context: dict, schema: dict, abort=None):
-        """Read-only tasks cannot submit actions. Callers check references and security invariants."""
+    @contextmanager
+    def _response(self, task: Task, abort):
         try:
-            task = Task(name, deepcopy(context), deepcopy(schema))
-            reply = self._admit(task, abort)(abort)
+            dispatch = self._admit(task, abort)
+        except Conflict as e:
+            if self.agent is self.renderer and e.result.code == "context_limit":
+                raise ContextLimit(task.name, e.result.evidence) from None
+            raise BadAnswer(e.result.code) from None
+        # A failure from decide/infer cannot prove a request was never sent.
+        try:
+            yield dispatch(abort)
+        except ContextLimit:
+            raise BadAnswer("dispatch_failed") from None
         except Conflict as e:
             raise BadAnswer(e.result.code) from None
-        if not isinstance(reply.value, dict):
-            raise BadAnswer("invalid_output")
-        return reply.value, {"model": self.name, **reply.usage}
+
+    def read(self, name: str, context: dict, schema: dict, abort=None):
+        """Read-only tasks cannot submit actions. Callers check references and security invariants."""
+        with self._response(Task(name, deepcopy(context), deepcopy(schema)), abort) as reply:
+            if not isinstance(reply.value, dict):
+                raise BadAnswer("invalid_output")
+            return reply.value, {"model": self.name, **reply.usage}
 
     def stream(self, name, context, schema, usage, abort=None):
-        try:
-            task = Task(name, deepcopy(context), deepcopy(schema), stream=True)
-            answer = self._admit(task, abort)(abort)
+        with self._response(Task(name, deepcopy(context), deepcopy(schema), stream=True), abort) as answer:
             parts = [answer.value] if isinstance(answer.value, dict) else answer.value
             last = None
             for part in parts:
@@ -68,8 +79,6 @@ class Assistant:
             if last is None:
                 raise BadAnswer("empty_output")
             usage.update({"model": self.name, **answer.usage})
-        except Conflict as e:
-            raise BadAnswer(e.result.code) from None
 
     def _admit(self, task, abort, before_dispatch=None):
         # Only a trusted renderer may reject an input before dispatch. A

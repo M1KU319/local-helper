@@ -36,7 +36,7 @@ values 没填的、说到“发不发出去”的不发。发之前和别的一�
                                                                            和照哪条授权办的（没走到认这一步，是 null）；refused 是照抄了
                                                                            原文、没发的原因（没这回事是 null）；stay 是没发、
                                                                            也不问的原因（同留底里的 stay）
-出错直接抛出来，不兜底、不改走别的路；error_code() 说是哪一头的错（local_model / cloud / internal）。
+出错直接抛出来，不兜底、不改走别的路；error_code() 区分请求预算、模型、云端及宿主错误。
 调用方中途不要了（关掉这个生成器，或 abort）：记一版 failed，error 和 error_code 写 cancelled；abort 的抛 Cancelled。
 Gateway.preview(对话编号, 这句话)：走到发出前为止，返回（将要发给云端的消息，认出的私事）；不发、不留底。
 Gateway.resend(对话编号, 第几轮, 为什么)：先只在本机答的一轮（held），他点了“发”：照这一刻的词典再查一遍名字，照这一刻的授权再核一遍，
@@ -97,7 +97,7 @@ from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
 from .secretary import DECISION, checklist, consent, corrections, decisions, kept, looked, memory, when, why
 from .secretary import people as folk
-from .inference import STRING, STRINGS, BadAnswer, ModelUnavailable, schema
+from .inference import STRING, STRINGS, BadAnswer, ContextLimit, ModelUnavailable, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 SAMPLE = 2000           # 问的那段时间里日历上的、总结、屏幕片段，每样最多均匀地取多少条来装
@@ -241,6 +241,8 @@ def error_code(e: BaseException) -> str:
         return "access_denied"
     if isinstance(e, session.InvalidStage):
         return "workflow"
+    if isinstance(e, ContextLimit):
+        return "context_limit"
     if isinstance(e, (ModelUnavailable, BadAnswer)):
         return "local_model"
     return "cloud" if isinstance(e, CloudError) else "internal"
@@ -1618,12 +1620,22 @@ class Gateway:
             page = directory[start:start + self.profile.why_candidates]
             with self.pool.connection() as conn:
                 rows = [f"{i}：{why.show(conn, m, note, t_event)}" for i, (m, note) in enumerate(page, start + 1)]
-            end = start + len(page)
-            remaining = len(directory) - end
-            more = bool(remaining) and len(costs) < self.profile.read_steps
-            context = dict(question=question, history=history, things="\n".join(rows), remaining=remaining, more=more)
-            # Normal read() runs the configured input budget and signed turn guard on every dispatch.
-            answer, usage = self.assistant.read("why", context, why.which_schema(end, more), abort)
+            while True:
+                end = start + len(page)
+                remaining = len(directory) - end
+                more = bool(remaining) and len(costs) < self.profile.read_steps
+                context = dict(question=question, history=history, things="\n".join(rows), remaining=remaining, more=more)
+                try:
+                    answer, usage = self.assistant.read("why", context, why.which_schema(end, more), abort)
+                    break
+                except ContextLimit as e:
+                    rec.setdefault("why_rejected", []).append(dict(first=start + 1, count=len(page), **e.evidence))
+                    if len(page) == 1:
+                        raise
+                    authorized()
+                    # A rejected prefix consumed no read step. Never retry a dispatched request.
+                    width = len(page) // 2
+                    page, rows = page[:width], rows[:width]
             given.extend(m for m, _ in page)
             costs.append(usage)
             rec["usage"]["why"] = costs if start else usage
@@ -1785,7 +1797,7 @@ class Gateway:
             try:
                 out, usage = self.assistant.read("listing", {"selection": context, "feedback": error},
                                                  schema(list=_NUMBERS), abort)
-            except (BadAnswer, ModelUnavailable) as e:
+            except (BadAnswer, ContextLimit, ModelUnavailable) as e:
                 _check(abort)
                 rec["selection_errors"][-1]["recovery_error"] = type(e).__name__
                 break
@@ -1876,7 +1888,7 @@ class Gateway:
         try:
             decision = (sensitive.assess(self.assistant, question, abort) if question.strip() else
                         Privacy(source=1, action="local", target="source", topics=[]))
-        except (BadAnswer, ModelUnavailable):
+        except (BadAnswer, ContextLimit, ModelUnavailable):
             # A later automatic retry can finish the turn audit but cannot undo the hold.
             decision = Privacy.unresolved()
             rec.update(stay="scope", privacy_check={**decision.model_dump(), "unavailable": True})
@@ -1934,7 +1946,7 @@ class Gateway:
                 message.stamp(p)
             try:
                 self._heed(message.user, p, _Clock(), partial(self._restrict, p, said_ms=ledger.ms(r["t_event"]), previous=r["seq"]), abort)
-            except BadAnswer:
+            except (BadAnswer, ContextLimit):
                 if must:
                     raise
                 continue
@@ -2268,7 +2280,7 @@ class Gateway:
                                         lambda choice: Result("selected" if choice.publish else "rejected", {}),
                                         trace, abort)
             published, reason = result.code == "selected", result.code
-        except (BadAnswer, ModelUnavailable):
+        except (BadAnswer, ContextLimit, ModelUnavailable):
             published, reason = False, "unavailable"
         rec["supplement_review"] = dict(published=published, reason=reason)
         rec["usage"]["supplement"] = [e["usage"] for e in trace]
@@ -2394,6 +2406,8 @@ class Gateway:
             stopped = isinstance(e, (GeneratorExit, Cancelled)) or bool(abort and abort.fired)   # 断开连接引起的错也算停止
             rec.update(status="failed", error="cancelled" if stopped else error_text(e),
                        error_code="cancelled" if stopped else error_code(e), cloud_called=state["called"])
+            if isinstance(e, ContextLimit):
+                rec["budget_rejection"] = e.evidence
             if raw:                                  # 云端已经答了一半：答到哪儿也留着
                 rec.update(answer_raw="".join(raw), answer=None if rec.get("receipt_first") else "".join(answer))
             if self._write(ext_id, t_event, rec, gone, since) is None and not isinstance(e, GeneratorExit):

@@ -37,7 +37,7 @@ from psycopg_pool import ConnectionPool
 
 from .. import runtime, video
 from ..models import Status
-from ..inference import BadAnswer, Profile, asking
+from ..inference import BadAnswer, ContextLimit, Profile, asking
 from . import Ctx, Projector, describe, errand, error_text, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
@@ -186,7 +186,7 @@ class Worker:
 
         try:
             ans, usage, took = asking(self.vision, once, TRIES)
-        except BadAnswer as e:     # 原因在 screen_descriptions.error 里，不带模型答的字（vision.ModelError）
+        except (BadAnswer, ContextLimit) as e:     # 原因在 screen_descriptions.error 里，不带模型答的字（vision.ModelError）
             log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = error_text(str(e))
         else:
@@ -229,7 +229,7 @@ class Worker:
 
         try:
             ans, usage, took = asking(self.vision, once, TRIES)
-        except BadAnswer as e:
+        except (BadAnswer, ContextLimit) as e:
             log.warning("总结 %s 失败：%s", period.label, type(e).__name__)
             row["error"] = error_text(str(e))
         else:
@@ -257,7 +257,7 @@ class Worker:
 
         try:
             names, usage, took = asking(self.vision, once, TRIES)
-        except BadAnswer as e:     # 只记类型：原话里有这一批每一行的字，记在哪一行上，别的行删了都还留着
+        except (BadAnswer, ContextLimit) as e:     # 只记类型：原话里有这一批每一行的字，记在哪一行上，别的行删了都还留着
             log.warning("扫名字 %d 行失败：%s", len(lines), type(e).__name__)
             with self.pool.connection() as conn:
                 name_scan.store(conn, lines, None, self.vision.model, type(e).__name__)

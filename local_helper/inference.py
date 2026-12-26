@@ -45,6 +45,13 @@ class ModelChoiceUnreadable(ModelUnavailable):
     """在用哪个型号读不出来：一个请求都没发。"""
 
 
+class ContextLimit(ModelError):
+    """The trusted renderer could not admit this request. No inference took place."""
+    def __init__(self, stage: str, budget: dict):
+        super().__init__(f"context_limit ({stage}, not dispatched)")
+        self.evidence = {**budget, "stage": stage, "code": "context_limit", "dispatched": False}
+
+
 class BadAnswer(ModelError):
     """这一次的回答不能用（断在半截，或意思上不对）：记下来，跳过。"""
 
