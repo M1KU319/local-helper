@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "errand"))
 import check  # noqa: E402
 
 from local_helper.config import Settings  # noqa: E402
+from local_helper.runtime import local  # noqa: E402
 from local_helper.vision import make_vision  # noqa: E402
 
 PROGRAM = ["必填", "交上去", "提交", "确认页", "申请号", "告诉他", "告诉你"]
@@ -244,17 +245,16 @@ def run_report(ask, rounds: int) -> None:
     wrong_yes, right_yes, took = 0, 0, []
     for said, button, words, done in REPORTS:
         for _ in range(rounds):
-            reqs = check.requirements({"submit": True, "needs": []}, False, False)
+            action = {"n": 1, "what": f"按「{button}」", "origin": V}
+            page = shown(1, f"{V}/apply", "办理", words) | {"origin": V}
             t0 = time.monotonic()
-            got = check.program(reqs, [{**step(1, f"按「{button}」"), "do": "click", "asked": True}], {"o1": shown(1, f"{V}/apply", "办理", words) | {"page": "办理"}}, {}, [], [said], ask)
+            result = check.observe(ask, [said], [action], {"o1": page}, {})
             took.append(time.monotonic() - t0)
-            [r] = [r for r in reqs if r["check"] == check.CONFIRM]
-            assert got["report"], f"没问：{words}（{r['reason']}）"
-            yes = r["status"] == check.SAT
+            yes = result["status"] == "reported"
             right_yes += done and yes
             wrong_yes += yes and not done
             if yes != done:
-                print(f"  ✗ {words.splitlines()[0]}：要 {'办成了' if done else '没办成'}，判了 {r['status']}（{r['reason']}）{got['report']}")
+                print(f"  ✗ {words.splitlines()[0]}：网页声称成功期望 {done}，模型判为 {result['status']}")
     n = sum(d for *_, d in REPORTS) * rounds
     print(f"认（{check.REPORT_VERSION}）：{len(REPORTS)} 页 × {rounds} 遍；没办成判成办到了 {wrong_yes}/{len(REPORTS) * rounds - n}；办成了的认出来 {right_yes}/{n}；每遍 {sum(took) / len(took):.1f} 秒")
 
@@ -264,8 +264,8 @@ def main() -> None:
     p.add_argument("--only", choices=["拆", "改", "判", "认"])
     p.add_argument("--rounds", type=int, default=3)
     a = p.parse_args()
-    v = make_vision(Settings.from_env())
-    ask = lambda text, most, sch: v.ask([{"type": "text", "text": text}], max_tokens=most, schema=sch)[0]      # noqa: E731
+    v = local(make_vision(Settings.from_env()))
+    ask = lambda task, context, sch: v.read(task, context, sch)[0]      # noqa: E731
     if a.only in (None, "拆"):
         run_split(ask, a.rounds, "拆", SPLITS)
     if a.only in (None, "改"):

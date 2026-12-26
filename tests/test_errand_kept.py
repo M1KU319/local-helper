@@ -131,6 +131,28 @@ def live(clinic, home: Path, tmp_path: Path):  # noqa: F811
     r.p.wait(20)
 
 
+@pytest.fixture
+def authorized_clinic(live, monkeypatch):
+    """独立宿主仅授权这份合成的三步挂号表，控件替换后重新标记。"""
+    perform = live.do
+
+    def execute(tool, **args):
+        result = perform(tool, **args)
+        if result[0] in ("allow", "ask") and tool in ("open", "click"):
+            roles = {}
+            for ref, item in live.state["items"].items():
+                if item["role"] == "button":
+                    roles[ref] = "change"
+                elif item["name"] == "box":
+                    roles[ref] = "navigate"
+                elif item["name"] in ("who", "day", "site", "slot") or item["role"] == "option":
+                    roles[ref] = "entry"
+            live.bind(**roles)
+        return result
+
+    monkeypatch.setattr(live, "do", execute)
+
+
 def to_the_check(r: Live, url: str) -> None:
     """填完两步，到核对那一步。"""
     assert r.do("open", url=url)[0] == "allow"
@@ -149,7 +171,7 @@ def goes_back(r: Live) -> str:
     return text
 
 
-def test_what_the_page_emptied_is_filled_again(live: Live, clinic) -> None:
+def test_what_the_page_emptied_is_filled_again(live: Live, clinic, authorized_clinic) -> None:
     to_the_check(live, clinic)
     text = goes_back(live)
     assert "注意：这一页上你填过的 1 格不是原来那样了：「就诊科室」原来填的「内科」，现在空着。" in text
@@ -164,7 +186,7 @@ def test_what_the_page_emptied_is_filled_again(live: Live, clinic) -> None:
     assert "挂号成功" in live.shown and Clinic.got == {"who": "郑小满", "day": "2027-03-12", "site": "东院", "slot": "下午", "dept": "内科", "note": ""}
 
 
-def test_the_second_press_goes_through_and_the_list_says_so(live: Live, clinic) -> None:
+def test_the_second_press_goes_through_and_the_list_says_so(live: Live, clinic, authorized_clinic) -> None:
     """同一个样子再按就放行，框里最前面写着；翻走再回来、又空了的，重新拦。"""
     to_the_check(live, clinic)
     goes_back(live)
@@ -178,7 +200,7 @@ def test_the_second_press_goes_through_and_the_list_says_so(live: Live, clinic) 
     assert "还空着：就诊科室" in json.dumps(live.rows("ledger.jsonl")[-1], ensure_ascii=False)
 
 
-def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic) -> None:
+def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic, authorized_clinic) -> None:
     Clinic.mode = "mute"
     to_the_check(live, clinic)
     assert "注意" not in goes_back(live) and live.put_in('combobox "时段', "下午", "时段改成下午")[0] == "allow"
@@ -190,7 +212,7 @@ def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic) -> N
     assert "还空着" not in json.dumps([x for x in live.rows("ledger.jsonl") if x["kind"] == "errand.verdict"], ensure_ascii=False)
 
 
-def test_one_cell_empties_another(live: Live, clinic) -> None:
+def test_one_cell_empties_another(live: Live, clinic, authorized_clinic) -> None:
     """换了院区，科室被网页清空，没再看一眼就点下一步：不点，再点时拦下，说清是哪一格。"""
     live.do("open", url=clinic)
     live.put_in('textbox "就诊人', "郑小满", "郑小满")
@@ -214,18 +236,16 @@ def change(run: Run, label: str, **more) -> None:
 
 
 def press(run: Run, text: str, **more) -> tuple[str, str]:
-    return run.put("b", "button", text, type="submit", form=POST, **more).pre("click", {"ref": "b"})
+    return run.put("b", "button", text, "change", type="submit", form=POST, **more).pre("click", {"ref": "b"})
 
 
 def test_which_buttons_leave_the_page(run: Run) -> None:
-    run.put("e1", T, "护照号码", required=True).filled("e1", "E76543210", "about_me", "f4")
+    run.put("e1", T, "护照号码", "f4", required=True).filled("e1", "E76543210", "about_me", "f4")
     change(run, "护照号码", value="")
-    for text in ("上一步", "返回修改", "取消"):
-        assert press(run, text)[0] == "ask", text
     for text in ("添加同行人", "查看须知"):
         # A genuine disclosure widget can expand with incomplete fields. A POST with the same text cannot.
-        assert run.put("b", "button", text, type="button", opens=True).pre("click", {"ref": "b"})[0] == "allow"
-    for n, text in enumerate(("下一步", "保存", "保存并继续", "提交申请", "Next", "Save and continue", "Submit", "添加同行人", "查看须知"), 1):
+        assert run.put("b", "button", text, "navigate", type="button", opens=True).pre("click", {"ref": "b"})[0] == "allow"
+    for n, text in enumerate(("上一步", "返回修改", "取消", "下一步", "保存", "保存并继续", "提交申请", "Next", "Save and continue", "Submit", "添加同行人", "查看须知"), 1):
         change(run, "护照号码", since=n)                                                            # 每次都像刚翻回来
         say, why = press(run, text)
         assert say == "deny" and "「护照号码」原来填的「E76543210」，现在空着" in why, text
@@ -250,10 +270,10 @@ CASES = [      # 名字、种类、填的、填以前、现在、后来他说的
     ("清空了", T, "三点以后到", "", "", None, True, False),
     ("变回原来的默认值", S, "英国", "中国", "中国", None, True, False),
     ("改成了别的", S, "英国", "中国", "法国", None, False, True),
-    ("只是多写了几个字", S, "上海", "", "上海（浦东）", None, False, False),
-    ("日期换了写法", T, "2027-03-01", "", "2027年3月1日", None, False, False),
+    ("只是多写了几个字", S, "上海", "", "上海（浦东）", None, False, False, "上海（浦东）"),
+    ("日期换了写法", T, "2027-03-01", "", "2027年3月1日", None, False, False, "2027年3月1日"),
     ("数不一样", T, "2", "", "12", None, False, True),
-    ("电话前面加了国家码", T, "13800138000", "", "+86 138 0013 8000", None, False, False),
+    ("电话前面加了国家码", T, "13800138000", "", "+86 138 0013 8000", None, False, False, "+86 138 0013 8000"),
     ("去掉的勾又勾上了", C, "不勾", "勾上", "勾上", None, True, False),
     ("去掉的勾还是没勾", C, "不勾", "勾上", "", None, False, False),
     ("勾没了", C, "勾上", "", "", None, True, False),
@@ -264,11 +284,11 @@ CASES = [      # 名字、种类、填的、填以前、现在、后来他说的
 ]
 
 
-@pytest.mark.parametrize("role,value,was,now,said,lost,other", [c[1:] for c in CASES], ids=[c[0] for c in CASES])
-def test_what_counts_as_gone(monkeypatch, tmp_path, role, value, was, now, said, lost, other) -> None:
+@pytest.mark.parametrize("role,value,was,now,said,lost,other,read", [(*c[1:8], c[8] if len(c) > 8 else c[2]) for c in CASES], ids=[c[0] for c in CASES])
+def test_what_counts_as_gone(monkeypatch, tmp_path, role, value, was, now, said, lost, other, read) -> None:
     monkeypatch.syspath_prepend(str(ERRAND))
     import kept
-    f = {"key": "k", "label": "到店说明", "value": value, "was": was, "read": "" if value == "不勾" else value, "t": 10}
+    f = {"key": "k", "label": "到店说明", "value": value, "was": was, "read": "" if value == "不勾" else read, "t": 10}
     s = {"group": "", "label": "到店说明", "value": now, "secret": None}
     # Fixtures supply the Agent's independent target, preserving the original words as case context only.
     empty = {said[1]} if said and said[1] else set()
@@ -278,7 +298,7 @@ def test_what_counts_as_gone(monkeypatch, tmp_path, role, value, was, now, said,
 
 
 def test_the_list_shows_the_page_as_it_is(run: Run) -> None:
-    run.put("e1", T, "到店说明").put("e2", T, "递签城市").put("e3", T, "停留天数").put("e4", T, "入境日期").put("e5", T, "称谓")
+    run.put("e1", T, "到店说明").put("e2", T, "递签城市", "delegate").put("e3", T, "停留天数", "delegate").put("e4", T, "入境日期", "entry").put("e5", T, "称谓", "delegate")
     run.filled("e2", "上海", "guess", "没写")
     run.filled("e3", "30", "page", "本次最多停留 30 天")
     run.filled("e4", "2027-03-01", "said", "2027-03-01")
@@ -290,5 +310,16 @@ def test_the_list_shows_the_page_as_it_is(run: Run) -> None:
     press(run, "提交申请")
     say, text = press(run, "提交申请")
     lines = text.splitlines()
-    assert say == "ask" and lines[1:5] == ["还空着的必填 1 处：称谓（填过「Mr」，后来没了）", "填了以后又变了的 2 处：", "  · 递签城市：现在空着，填的是「上海」", "  · 停留天数：现在是「15」，填的是「30」"]
-    assert "我猜的" not in text and "推的" not in text and "入境日期：2027年3月1日（" in text
+    assert say == "ask" and lines[1:6] == ["还空着的必填 1 处：称谓（填过「Mr」，后来没了）", "填了以后又变了的 3 处：", "  · 递签城市：现在空着，填的是「上海」", "  · 停留天数：现在是「15」，填的是「30」", "  · 入境日期：现在是「2027年3月1日」，填的是「2027-03-01」"]
+    assert "我猜的" not in text and "推的" not in text
+
+
+@pytest.mark.parametrize(("value", "now"), [
+    ("上海", "上海（浦东）"), ("2027-03-01", "2027年3月1日"), ("13800138000", "+86 138 0013 8000"),
+    ("2027-03-01", "2027-01-03"), ("A01", "A1"), ("11", "011"), ("1-2", "2-1"),
+])
+def test_later_changes_cannot_be_assumed_equivalent(monkeypatch, value, now):
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import kept
+    f = dict(key="k", value=value, was="", read=value)
+    assert kept.turned([f], {"k": {"value": now}}, set()) == ({}, {"k": f})

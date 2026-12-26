@@ -159,6 +159,8 @@ def answered(p: dict) -> str:
     """停下来问他的，他怎么答的。"""
     if p["state"] == "refused":
         return "你没点头" + (f"，说「{p['answer']}」" if p.get("answer") else "")
+    if p.get("dispatched") is False:
+        return f"未核验到派发，无法确认你的决定。工具报错：{p['error']}"
     return "你点了头" + (f"，没做成：{p['error']}" if p["state"] == "failed" else "")
 
 

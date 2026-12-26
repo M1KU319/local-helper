@@ -56,6 +56,7 @@ def test_native_post_payload(tmp_path, home, changed):  # noqa: F811
     h = Live(tmp_path, home, f"{url} 城市填青岛", target=url)
     try:
         assert h.do("open", url=url)[0] == "allow"
+        h.bind(**{h.ref('textbox "城市'): "entry", h.ref('button "提交'): "change"})
         assert h.put_in('textbox "城市', "青岛", "青岛")[0] == "allow"
         decision, review = h.pre("click", {"ref": h.ref('button "提交')})
         assert decision == "ask" and "青岛" in review and not received

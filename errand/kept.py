@@ -10,13 +10,6 @@ ours 是 gate.done：每一格最后一次填的。was 是填以前的值，read
 from __future__ import annotations
 
 import check
-from orders import flat
-
-
-def like(now: str, x: str) -> bool:
-    """是不是一回事：网页换了写法、多写几个字的算（check.same）；两边都只是数、有一边四位以内的，要一样大（2 不是 12）。"""
-    a, b = flat(now), flat(x)
-    return int(a) == int(b) if a.isdecimal() and b.isdecimal() and min(len(a), len(b)) < 5 else check.same(now, x)
 
 
 def turned(ours: list[dict], seen: dict[str, dict], empty: set[str]) -> tuple[dict[str, dict], dict[str, dict]]:
@@ -26,8 +19,8 @@ def turned(ours: list[dict], seen: dict[str, dict], empty: set[str]) -> tuple[di
         if not s or s.get("blind") or (f["key"] in empty and not s["value"] and not s.get("required")):
             continue
         want, now = "" if f["value"] == "不勾" else f["value"].strip(), s["value"].strip()
-        if now != want and not (now and any(x and like(now, x) for x in (want, f["read"]))):
-            (lost if not now or flat(now) == flat(f["was"]) else other)[f["key"]] = f
+        if now != want and not (now and now == f["read"].strip()):
+            (lost if not now or now == f["was"].strip() else other)[f["key"]] = f
     return lost, other
 
 

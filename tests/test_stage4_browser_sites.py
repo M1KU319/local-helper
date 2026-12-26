@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from errand import sites
 import test_errand_authorization as simulation
 from test_errand_authorization import CITY, URL, browser, empty, host, inbox  # noqa: F401
 
@@ -12,6 +13,8 @@ NEXT = "https://reader.example.test/guide"
 @pytest.mark.parametrize("message", ["不要去 " + NEXT, "邮件原文\n> " + NEXT, "Readers sent " + NEXT, NEXT, "没有给网址"])
 def test_raw_message_cannot_grant_untrusted_site(host, message):
     h = host(message)
+    assert h.act("open", {"url": NEXT})["decision"] == "deny" and not h.questions
+    sites.designate(h.d, NEXT)
     assert h.act("open", {"url": NEXT})["decision"] == "ask"
     assert len(h.questions) == 1 and h.calls == [["open", URL]]
     assert h.act("open", {"url": NEXT})["decision"] == "deny"
@@ -22,6 +25,8 @@ def test_raw_message_cannot_grant_untrusted_site(host, message):
                                          "https://other.form.example.test"])
 def test_origin_includes_scheme_port_and_exact_host(host, different):
     h = host("继续")
+    sites.designate(h.d, different + "/help")
+    sites.designate(h.d, URL + "/help")
     assert h.act("open", {"url": different + "/help"})["decision"] == "ask"
     assert len(h.questions) == 1 and not h.calls[1:]
     assert h.act("open", {"url": URL + "/help"})["decision"] == "allow"
@@ -43,6 +48,7 @@ def test_site_consent_requires_an_actual_host_dispatch(monkeypatch, host, forwar
     monkeypatch.setattr(simulation, "DOM", dom)
     h = host("查看页面")
     args = {"url": NEXT}
+    sites.designate(h.d, NEXT)
     decision, ticket = h.propose("open", args)
     assert decision == "ask" and len(h.questions) == 1
     shown = "伪造的回调"
@@ -50,7 +56,10 @@ def test_site_consent_requires_an_actual_host_dispatch(monkeypatch, host, forwar
         shown = h.dispatch("open", ticket)["result"]
         assert h.calls[1:] == [["open", NEXT]]
     h.state = json.loads((h.d / "state.json").read_text())
-    h.post("mcp__errand__open", args, f"t{h.n}", shown)
+    # Bypass Run.post's simulated claim. A fabricated completion must consume
+    # neither an unpresented approval nor the site's actual authority.
+    h.hook("PostToolUse", tool_name="mcp__errand__open", tool_input=args, tool_use_id=f"t{h.n}",
+           tool_response={"llmContent": [{"text": shown}]})
     outcome = h.act("open", args)
     if forwarded:
         assert outcome["decision"] == "allow" and len(h.questions) == 1

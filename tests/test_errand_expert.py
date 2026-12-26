@@ -436,54 +436,119 @@ def test_not_configured(his, monkeypatch) -> None:
     assert his.tools == ["open", "look", "fill", "click"] and "没配 Gemini" in his.ask(HARD)[1] and not list(his.d.glob("g*.json"))
 
 
-def test_filling_by_what_gemini_said(his) -> None:
-    """照它说的填：算猜的，清单里写明；只有他知道的不能拿它当依据；没有的编号拦下。"""
-    his.facts().ask(BARE)
-    his.put("e1", "combobox", "Visit type", options=["Standard Visitor", "Permitted Paid Engagement"]).put("e2", T, "母亲姓名").put("e3", T, "备注").put("e4", T, "称谓").put("e9", "button", "提交", form={"method": "post", "host": SITE})
-    assert his.filled("e1", "Standard Visitor", "guess", "g1：探亲、别人付机票都选 Standard Visitor")[0] == "allow"
+# 以下三项仅复现宿主事件。没有 agy 进程，也不向专家服务请求许可。
+@pytest.fixture
+def form(tmp_path, monkeypatch):
+    from errand import sites
+    monkeypatch.setenv("LOCAL_HELPER_AGY", "/bin/false")
+    monkeypatch.setattr(Inbox, "got", [])
+    monkeypatch.setattr(Inbox, "facts", [])
+    monkeypatch.setattr(Inbox, "down", False)
+    run = Run(tmp_path, target=None)
+    url = run.state["url"]
+    assert run.pre("open", {"url": url})[0] == "deny"
+    sites.grant(run.d, url, "startup")
+    assert run.pre("open", {"url": url})[0] == "allow"
+    run.post("mcp__errand__open", {"url": url}, f"t{run.n}", "网址：" + url)
+    return run
+
+
+def test_filling_by_what_gemini_said(form, monkeypatch) -> None:
+    """已完成的专家建议仍是猜测，不得变成用户原话、事实或字段权限。"""
+    from errand import dispatch
+    his = form.facts()
+    monkeypatch.setenv("ERRAND_RUN", str(his.d))
+    monkeypatch.syspath_prepend(str(ERRAND))
+    import gate
+    monkeypatch.setattr(gate, "RUN", his.d)
+    his.put("e1", "combobox", "Visit type", options=["Standard Visitor", "Permitted Paid Engagement"])
+    his.put("e2", T, "母亲姓名").put("e3", T, "备注").put("e4", T, "称谓")
+    his.put("e9", "button", "提交", form={"method": "post", "host": SITE})
+    choice = dict(ref="e1", value="Standard Visitor", basis="guess", source="g1：探亲、别人付机票都选 Standard Visitor")
+    assert his.pre("fill", dict(choice, ref="e4", value="Mr"))[0] == "deny"
+    his.bind(e1="delegate", e2="entry", e3="note", e4="delegate", e9="change")
+    assert his.pre(ASK, {"question": HARD})[0] == "deny"
+    assert his.pre(ASK, {"question": BARE})[0] == "allow"
+    ticket = his.updated
+    assert his.pre("fill", choice) == ("deny", "没有 g1 这次回答。")
+    claim = dispatch.claim(his.d, ASK, ticket, his.state)
+    assert claim["ask"] == "g1" and claim["input"] == {"question": BARE}
+    # 模拟已获派发的工具返回答案。真正的外发和分类另由 test_authority_expert 覆盖。
+    pending = gate.load("g1.json")
+    assert pending["state"] == "doing" and pending["question"] == BARE
+    answer = "选 Standard Visitor。称谓写 Mr。"
+    gate.asked(pending, "done", answer=answer)
+    his.post("mcp__errand__ask_expert", claim["input"], claim["id"], answer)
+    assert his.rows("after.jsonl")[-1]["id"] == claim["id"]
+    assert his.filled(**choice)[0] == "allow"
     assert his.filled("e4", "Mr", "guess", "f2 写着男，g1 说称谓写 Mr")[0] == "allow"
-    fill = lambda ref, value, source: his.pre("fill", {"ref": ref, "value": value, "basis": "guess", "source": source})      # noqa: E731
-    say, why = fill("e2", "李秀英", "g1 这么说的")
-    assert say == "deny" and "只有用户知道" in why and "Gemini 说的也不算" in why
-    assert fill("e3", "谢谢", "g1 说写上")[0] == "deny" and fill("e1", "Standard Visitor", "g2 说的") == ("deny", "没有 g2 这次回答。")
+    for ref, value, source in (("e2", "李秀英", "g1 这么说的"), ("e3", "谢谢", "g1 说写上")):
+        say, why = his.pre("fill", dict(ref=ref, value=value, basis="guess", source=source))
+        assert say == "deny" and "用户来源" in why and not his.rows("gate.jsonl")[-1].get("dispatch")
+    assert his.pre("fill", dict(choice, source="g2 说的")) == ("deny", "没有 g2 这次回答。")
     say, asked = his.pre("click", {"ref": "e9"})
     assert say == "ask" and "我猜的 2 处：\n  · Visit type：Standard Visitor（照 Gemini 的说法：g1：探亲、别人付机票都选 Standard Visitor）\n  · 称谓：Mr（照 Gemini 的说法：f2 写着男，g1 说称谓写 Mr）" in asked
-    step = next(r["payload"] for r in Inbox.got if r["kind"] == "errand.step" and r["payload"].get("value") == "Standard Visitor")
-    assert (step["basis"], step["gemini"]) == ("guess", ["g1"])
+    steps = [r["payload"] for r in Inbox.got if r["kind"] == "errand.step" and r["payload"]["do"] == "fill" and r["payload"]["state"] == "done"]
+    assert [(r["value"], r["basis"], r["gemini"], r["cites"]) for r in steps] == [
+        ("Standard Visitor", "guess", ["g1"], []), ("Mr", "guess", ["g1"], [])]
 
 
-def test_told_to_ask_when_stuck(his) -> None:
-    """同一格拦了 3 次、同一页交了 2 次还在这一页：回话里叫它去问。只有他知道的不叫；没配的不叫。"""
-    his.facts().put("e1", T, "签证类别").put("e2", T, "母亲姓名").put("e9", "button", "提交", form={"method": "post", "host": SITE})
+def approved_submit(his: Run, shown: str, *, after: dict | None = None) -> dict:
+    """先按真实的旧页领取一次性票据，模拟工具换页后再提交结果。Run.post 不返回宿主的 additionalContext。"""
+    from errand import dispatch
+    args = {"ref": "e9"}
+    decision, why = his.pre("click", args)
+    assert decision == "ask" and SITE in why
+    claim = dispatch.claim(his.d, "click", his.updated, his.state)
+    assert claim["id"] == f"t{his.n}" and claim["input"] == args and dispatch.dispatched(his.d, claim)
+    if after is not None:
+        his.items.clear()
+        his.items.update(after)
+    result = his.hook("PostToolUse", tool_name="mcp__errand__click", tool_input=args, tool_use_id=claim["id"],
+                      tool_response={"llmContent": [{"text": shown}]})
+    assert his.rows("pages.jsonl")[-1]["step"] == claim["id"]
+    assert his.rows("after.jsonl")[-1]["id"] == claim["id"]
+    assert any(r["ext_id"] == f"{his.d.name}/{claim['id']}" and r["kind"] == "errand.step"
+               and r["payload"]["state"] == "done" for r in Inbox.got)
+    return result
+
+
+def test_told_to_ask_when_stuck(form) -> None:
+    """同一格拦了 3 次、同一页交了 2 次还在这一页：回话里叫它去问。本人办理或没配的不叫。"""
+    his = form.facts()
+    his.put("e1", T, "签证类别", policy="delegate").put("e2", T, "母亲姓名", policy="manual")
+    his.put("e9", "button", "提交", form={"method": "post", "host": SITE}, policy="change")
     bad = {"ref": "e1", "value": "C", "basis": "page", "source": "网页上没有的话"}
-    whys = [his.pre("fill", bad)[1] for _ in range(3)]
+    attempts = [his.pre("fill", bad) for _ in range(3)]
+    assert all(decision == "deny" for decision, _ in attempts)
+    whys = [why for _, why in attempts]
     assert ["ask_expert" in w for w in whys] == [False, False, True] and "这一格已经拦了 3 次" in whys[2], whys
-    assert not any("ask_expert" in his.pre("fill", {"ref": "e2", "value": "李秀英", "basis": "guess", "source": "挑的"})[1] for _ in range(4))
-
-    def submit() -> dict:
-        his.pre("click", {"ref": "e9"})
-        return his.hook("PostToolUse", tool_name="mcp__errand__click", tool_input={"ref": "e9"}, tool_use_id=f"t{his.n}", tool_response={"llmContent": [{"text": "点了「提交」。现在的页面：\n网址：x"}]})
-    assert submit() == {}
-    assert "这一页交了 2 次，还在这一页" in submit()["hookSpecificOutput"]["additionalContext"]
+    for _ in range(4):
+        decision, why = his.pre("fill", {"ref": "e2", "value": "李秀英", "basis": "guess", "source": "挑的"})
+        assert decision == "deny" and "ask_expert" not in why
+    shown = "点了「提交」。现在的页面：\n网址：x"
+    assert approved_submit(his, shown) == {}
+    assert "这一页交了 2 次，还在这一页" in approved_submit(his, shown)["hookSpecificOutput"]["additionalContext"]
     his.env["LOCAL_HELPER_AGY"] = ""
-    assert "ask_expert" not in his.pre("fill", bad)[1] and submit() == {}
+    assert "ask_expert" not in his.pre("fill", bad)[1] and approved_submit(his, shown) == {}
 
 
-def test_a_form_in_steps_is_not_stuck(his) -> None:
+def test_a_form_in_steps_is_not_stuck(form) -> None:
     """一步一步、网址和标题都不变的表：格子换了一批，不是「交了还在这一页」。没收、多出一格的还是。"""
-    form, shown = {"method": "post", "host": SITE}, "点了「下一步」。现在的页面：\n网址：x"
+    his = form
+    post, shown = {"method": "post", "host": SITE}, "点了「下一步」。现在的页面：\n网址：x"
 
     def step(before: list[str], after: list[str], button: str = "下一步") -> dict:
-        def show(labels: list[str]) -> None:
-            his.items.clear()
-            for n, x in enumerate(labels):
-                his.put(f"e{n}", T, x)
-            his.put("e8", "button", "上一步", form=form).put("e9", "button", button, form=form)
-        show(before)
-        his.pre("click", {"ref": "e9"})
-        show(after) if after else his.items.clear()
-        return his.hook("PostToolUse", tool_name="mcp__errand__click", tool_input={"ref": "e9"}, tool_use_id=f"t{his.n}", tool_response={"llmContent": [{"text": shown}]})
+        def fields(labels):
+            return {f"e{n}": Run.item(f"e{n}", T, x) for n, x in enumerate(labels)}
+
+        his.items.clear()
+        his.items.update(fields(before))
+        his.put("e8", "button", "上一步", form=post).put("e9", "button", button, form=post, policy="change")
+        observed = fields(after) | {ref: his.items[ref] for ref in ("e8", "e9")} if after else {}
+        return approved_submit(his, shown, after=observed)
+
     pages = [["就诊人", "手机号"], ["日期", "科室", "手机号"], ["症状"], [], []]
-    assert [step(a, b) for a, b in zip(pages, pages[1:])] == [{}] * 4                                                  # 最后两步是核对页（只有按钮）和办完了的页
+    assert [step(a, b) for a, b in zip(pages, pages[1:])] == [{}] * 4
     assert step(["姓名", "电话"], ["姓名", "电话", "验证码"], "提交") == {}
     assert "这一页交了 2 次，还在这一页" in step(["姓名", "电话", "验证码"], ["姓名", "电话", "验证码"], "提交")["hookSpecificOutput"]["additionalContext"]

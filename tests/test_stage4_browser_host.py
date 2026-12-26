@@ -51,6 +51,11 @@ assert not os.getenv("HTTP_PROXY")
 assert (run / "opening.txt").read_text() == " ".join(sys.argv[1:])
 send("prompt", text=(run / "opening.txt").read_text())
 done(*proposed(1, "open", {"url": url}))
+inspection = send("prompt", text=":inspect-controls")
+assert inspection["decision"] == "block"
+assign = inspection["reason"].splitlines()[-1] + " e2=entry e4=change e6=manual"
+bound = send("prompt", text=assign)
+assert bound["decision"] == "block" and "已标记 3 个控件" in bound["reason"]
 done(*proposed(2, "fill", {"ref":"e2", "basis":"said", "value":"青岛", "source":"青岛"}))
 for n, bad in enumerate([{"ref":"e6"}, {"ref":"e4", "approved":True}], 3):
     _, result = proposed(n, "click", bad)

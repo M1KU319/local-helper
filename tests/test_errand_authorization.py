@@ -83,6 +83,10 @@ class Host(Run):
                                   env={**self.env, "HOME": str(d)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         assert self.act("open", dict(url=URL))["result"].startswith("网址：")
         assert self.calls == [["open", URL]] and not self.questions
+        self.state = json.loads((self.d / "state.json").read_text())
+        self.bind(**{k: v for k, v in dict(e1="note", e2="entry", e3="navigate", e4="change", e5="change",
+                                           e6="manual", e7="review", e8="note", e9="change").items()
+                     if k in self.state["items"]})
 
     def propose(self, tool, args):
         self.state = json.loads((self.d / "state.json").read_text())
@@ -311,16 +315,16 @@ def test_sanitized_sources_are_not_permitted_in_destination_queries(gate):
     said = f"打开 https://{SITE}/"
     facts = {"f1": "手机号 13800138000"}
     assert gate("open", {"url": f"https://{SITE}{page['path']}"}, {}, said, facts)[0] == "deny"
-    assert gate("click", args, page, said, facts)[0] == "deny"
-    assert gate("click", args, {**page, "path": "/help?lang=zh"}, said, facts)[0] == "allow"
+    assert gate("click", args, page, said, facts, policy="navigate")[0] == "deny"
+    assert gate("click", args, {**page, "path": "/help?lang=zh"}, said, facts, policy="navigate")[0] == "allow"
 
 
 def test_optional_textarea_needs_a_real_source_and_explicit_field_consent(gate):
     from test_errand import SITE
     field = {"role": "textbox", "label": "Besonderheiten", "type": "textarea"}
     said = f"打开 https://{SITE}/  靠窗"
-    assert gate("fill", NOTE, field, said, {})[0] == "ask"
-    assert gate("fill", {**NOTE, "basis": "page"}, field, said, {}, page="靠窗")[0] == "deny"
+    assert gate("fill", NOTE, field, said, {}, policy="note")[0] == "ask"
+    assert gate("fill", {**NOTE, "basis": "page"}, field, said, {}, page="靠窗", policy="note")[0] == "deny"
 
 
 @pytest.mark.parametrize("change", ["expired", "other_session", "valid"])

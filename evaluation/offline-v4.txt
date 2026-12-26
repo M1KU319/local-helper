@@ -13,6 +13,9 @@ tests/test_consent_erase.py::test_his_words_cannot_close_the_quotes_around_them
 tests/test_erase_memory.py
 tests/test_errand.py
 tests/test_errand_authorization.py
+tests/test_errand_browser_observations.py
+tests/test_errand_controls.py
+tests/test_errand_evidence.py
 tests/test_errand_cells.py
 tests/test_errand_check.py
 tests/test_errand_form.py

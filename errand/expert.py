@@ -94,8 +94,8 @@ def mask(a: dict) -> dict:
     p = Pseudonymizer(book, names, turn, entities(listed), memory=values)
     messages, scan, _ = rescanned(assistant, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     text = messages[-1]["content"]
-    if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):
-        raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
+    if gate.exposes_number(text):
+        raise Refused("换过代号以后里面还有用户的号码。把号码从问话里拿掉再问")
     items, _ = sensitive.classify(assistant, messages, originals=[a["question"]], errand=True)
     decision = sensitive.decide(items, cloud)
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,

@@ -6,6 +6,7 @@ nothing. Like the browser and gate logs, all state lives only in the private run
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -13,6 +14,11 @@ import secrets
 import sys
 import time
 from pathlib import Path
+
+if __package__:
+    from . import submission
+else:
+    import submission
 
 INPUTS = {"open": {"url"}, "fill": {"ref", "value", "basis", "source"}, "click": {"ref"}, "ask_expert": {"question"}, "pause_submission": set(), "keep_empty": {"ref"}}
 LIFETIME_MS = 15 * 60_000
@@ -25,7 +31,7 @@ def begin(run: Path, session: str) -> None:
 def context(run: Path) -> str:
     """A new prompt, site permission or new evidence invalidates a pending operation."""
     h = hashlib.sha256(str(run.resolve()).encode())
-    for name in ("turn.json", "submission.json", "said.jsonl", "hosts.jsonl", "facts.jsonl", "marks.json"):
+    for name in ("turn.json", "submission.json", "controls.json", "said.jsonl", "hosts.jsonl", "facts.jsonl", "marks.json"):
         p = run / name
         if p.exists():
             h.update(name.encode())
@@ -82,7 +88,19 @@ def claim(run: Path, tool: str, args: dict, view: dict) -> dict:
         raise ValueError
     if tool in ("click", "fill", "keep_empty") and row["target"] != target(view, args["ref"]):
         raise ValueError
-    (run / (row["dispatch"] + ".used")).touch(mode=0o600, exist_ok=False)
+    used = run / (row["dispatch"] + ".used")
+    if tool == "click":
+        with (run / "submission.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            # Native GET and POST both submit. A non-form click must have an
+            # explicit navigation decision to remain eligible during a hold.
+            item = view["items"][args["ref"]]
+            navigation = not item.get("form") and row.get("submits") is False
+            if not live(run, row) or not navigation and submission.held(run):
+                raise ValueError
+            used.touch(mode=0o600, exist_ok=False)
+    else:
+        used.touch(mode=0o600, exist_ok=False)
     return row
 
 

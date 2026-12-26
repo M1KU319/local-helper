@@ -40,6 +40,7 @@ def test_same_endpoint_separate_runs_no_cross_release(host, tmp_path, monkeypatc
     assert page != simulated.DOM and "/submit/continue" in page
     monkeypatch.setattr(simulated, "DOM", page)
     g = host("处理托运单")
+    g.bind(e2="entry", e3="change", e4="change")
     unmodified_page = json.loads((g.d / "state.json").read_text())
     assert g.act("fill", CITY)["decision"] == "allow"
     decision, stale = g.propose("click", SUBMIT)

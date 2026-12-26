@@ -1,11 +1,7 @@
 # Exact site	justification (scripts/check_boundaries.py and docs/秘书四阶段边界.md)
-errand/check.py program TEXT_GATE 892bade98ea7938c	page
-errand/check.py program TEXT_GATE 3f73f644dcde1faf	page
-errand/check.py program TEXT_GATE 892bade98ea7938c	page
 errand/expert.py reserve TEXT_GATE 8e2d6580e68708c4	envelope
 errand/expert.py reserve TEXT_GATE 1f96f030200a6c4a	envelope
 errand/expert.py send TEXT_GATE 8e2d6580e68708c4	envelope
-errand/gate.py click TEXT_GATE 86ebb0fe8ee1c0ea	page
 errand/submission.py change TEXT_GATE 0f714d9384814517	envelope
 local_helper/cloud.py Cloud.stream TEXT_GATE 4ad413246e9e5da4	envelope
 local_helper/erase.py _saw BOUNDARY_REGEX 0965eeb62c08c25c	source

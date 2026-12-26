@@ -65,6 +65,7 @@ def test_courier_table(tmp_path, home, change, value):  # noqa: F811
         h = Live(tmp_path, home, f"{url} 城市填宁波", target=url)
         try:
             assert h.do("open", url=url)[0] == "allow"
+            h.bind(**{h.ref('textbox "城市'): "entry", h.ref('button "提交'): "change"})
             assert h.put_in('textbox "城市', "宁波", "宁波")[0] == "allow"
             permission, review = h.pre("click", {"ref": h.ref('button "提交')})
             assert permission == "ask" and "宁波" in review and not received

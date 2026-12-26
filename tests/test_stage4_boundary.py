@@ -27,7 +27,8 @@ def test_core_rejects_regex(expr):
                                   "local_helper/secretary/catalog.py", "local_helper/secretary/session.py",
                                   "local_helper/secretary/dependencies.py",
                                   "local_helper/secretary/watches.py", "local_helper/secretary/receipts.py",
-                                  "local_helper/secretary/inputs.py", "errand/submission.py", "errand/sites.py"])
+                                  "local_helper/secretary/inputs.py", "errand/submission.py", "errand/sites.py",
+                                  "errand/controls.py", "errand/dispatch.py"])
 def test_reexports_and_compiled_aliases(path):
     assert "CORE_REGEX" in hard({
         "pattern.py": "from re import compile as build\nGO = build('go')",

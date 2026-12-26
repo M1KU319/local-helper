@@ -29,10 +29,29 @@ def origin(url: str) -> str | None:
         return None
 
 
+def _address(url: str) -> str:
+    parsed = urlsplit(url)
+    return hashlib.sha256(json.dumps([origin(url), parsed.path or "/", parsed.query, parsed.fragment]).encode()).hexdigest()
+
+
+def designate(run: Path, url: str) -> None:
+    """A reviewed navigation target is separate from an origin grant."""
+    if not origin(url):
+        raise ValueError("无法核验网址")
+    with (run / "hosts.jsonl").open("a") as f:
+        print(json.dumps({"address": _address(url)}), file=f)
+
+
+def designated(run: Path, url: str) -> bool:
+    path = run / "hosts.jsonl"
+    key = _address(url)
+    return path.is_file() and any(json.loads(r).get("address") == key for r in path.read_text().splitlines())
+
+
 def grant(run: Path, url: str, source: str) -> None:
     if site := origin(url):
         with (run / "hosts.jsonl").open("a") as f:
-            print(json.dumps({"origin": site, "source": source}), file=f)
+            print(json.dumps({"origin": site, "source": source, "address": _address(url)}), file=f)
 
 
 def channel(route: str) -> Path:

@@ -91,7 +91,7 @@ def test_hold_survives_restart_and_user_controls_cannot_cross_tasks(host, tmp_pa
     from test_errand import Run
     from test_errand import POST, SITE
     another = Run(other, f"https://{SITE}/")
-    another.put("e4", "button", "提交", form=POST)
+    another.put("e4", "button", "提交", form=POST, policy="change")
     another.hook("UserPromptSubmit", prompt=":pause-submit", submitted_prompt=":pause-submit", prompt_id="s#1")
     another.hook("UserPromptSubmit", prompt=original, submitted_prompt=original, prompt_id="s#2")
     assert another.pre("click", SUBMIT)[0] == "deny"
@@ -173,3 +173,76 @@ def test_resume_is_not_a_form_payment_signature_or_delete_approval(host):
     assert h.calls[1:] == [["fill", "e2", "青岛"]] and len(h.questions) == 3
     assert command not in (h.d / "said.jsonl").read_text()
     assert command not in (h.d / "ledger.jsonl").read_text()
+
+
+@pytest.fixture
+def get_form(host, monkeypatch):
+    """Same host, hook, tool and controls as the POST tests. Record the browser's actual method."""
+    import test_errand_authorization as browser_host
+
+    dom = browser_host.DOM.replace("method:'post'", "method:'get'").replace(
+        "calls.push(['post',el.form.action", "calls.push([el.form.method,el.form.action")
+    monkeypatch.setattr(browser_host, "DOM", dom)
+    h = host("查城市资料")
+    assert h.state["items"]["e4"]["form"]["method"] == "get"
+    h.bind(e2="entry", e3="navigate", e4="navigate")
+    assert h.act("fill", CITY)["decision"] == "allow"
+    assert h.calls == [["open", URL], ["fill", "e2", "青岛"]] and not h.questions
+    return h
+
+
+def pause_get(h, source):
+    from errand import submission
+
+    if source == "host":
+        assert "已暂停" in enter(h, ":pause-submit", 1)["reason"]
+    else:
+        assert "已暂停" in h.act("pause_submission", {})["result"]
+    assert submission.held(h.d)
+
+
+@pytest.mark.parametrize("source", ["host", "agent"])
+def test_get_pause_stops_native_form_but_not_plain_link(get_form, source):
+    from errand import submission
+
+    h = get_form
+    pause_get(h, source)
+    assert h.act("click", {"ref": "e3"})["decision"] == "allow"
+    attempts = [h.act("click", SUBMIT)["decision"] for _ in range(2)]
+    assert submission.held(h.d)
+    assert (attempts, h.questions, h.calls[2:]) == (["deny", "deny"], [], [["click", "e3"]]), h.calls
+    assert all("dispatch" not in row for row in h.rows("gate.jsonl")[-2:])
+
+
+@pytest.mark.parametrize("source", ["host", "agent"])
+def test_get_pause_revokes_ticket_even_after_resume(get_form, source):
+    from errand import submission
+
+    h = get_form
+    decision, old = h.propose("click", SUBMIT)
+    assert decision == "allow" and old["_dispatch"]
+    pause_get(h, source)
+    assert "error" in h.dispatch("click", old)
+    assert "已恢复" in enter(h, resume(h), 2)["reason"]
+    assert not submission.held(h.d)
+    assert "error" in h.dispatch("click", old)
+    assert not h.calls[2:] and not h.questions
+    # A fresh authorized search may carry the city again, once.
+    decision, fresh = h.propose("click", SUBMIT)
+    assert decision == "allow" and "result" in h.dispatch("click", fresh)
+    assert "error" in h.dispatch("click", fresh)
+    assert not h.questions and h.calls[2:] == [["click", "e4"], ["get", URL + "/finish", "", "青岛"]]
+
+
+def test_get_resume_does_not_autoapprove_a_change(get_form):
+    h = get_form
+    h.bind(e2="entry", e3="navigate", e4="change")
+    pause_get(h, "agent")
+    assert h.act("click", SUBMIT)["decision"] == "deny"
+    assert not h.calls[2:] and not h.questions
+    assert "已恢复" in enter(h, resume(h), 2)["reason"]
+    decision, ticket = h.propose("click", SUBMIT)
+    assert decision == "ask" and len(h.questions) == 1 and not h.calls[2:]
+    assert "result" in h.dispatch("click", ticket)
+    assert "error" in h.dispatch("click", ticket)
+    assert h.calls[2:] == [["click", "e4"], ["get", URL + "/finish", "", "青岛"]]

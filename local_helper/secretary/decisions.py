@@ -290,7 +290,7 @@ def filled(p: dict, link: dict, seq: int, t_ms: int, offset_min: int) -> dict:
     agreed = bool(p["why"])
     return record(FILL, work.did(p), SAID if agreed and base == SELF else base,
                   work.basis(p, offset_min) + work.marks(p) + ("；停下来问过你，你点了头" if agreed else ""), by=MODEL, conversation_id=None, errand=link, t_ms=t_ms,
-                  refs=_refs(p, link, seq), detail=_cell(p) | {"asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
+                  refs=_refs(p, link, seq), detail=_cell(p) | {"source_basis": p["basis"], "asked": p["why"], "agreed": True if agreed else None}, model=p["model"], prompt=p["prompt"])
 
 
 def _refs(p: dict, link: dict, seq: int) -> list[dict]:
@@ -318,7 +318,7 @@ def stopped(p: dict, link: dict, seq: int, t_ms: int) -> dict:
     return record(ASK, f"{work.did(p)}：停下来问你，{work.answered(p)}", SAID, p["why"].split("\n", 1)[0], by=CODE, conversation_id=None,
                   errand=link, t_ms=t_ms, refs=[{"kind": work.STEP, "id": link["step"], "seq": seq}],
                   detail={"do": p["do"], "kind": work.sort(p), "on": p["on"], "site": p.get("site"), "title": p.get("title"), "url": p["url"], "new_site": p["new_site"], "form": p.get("form"),
-                          "asked": p["why"], "agreed": p["state"] != "refused", "done": p["state"] == "done", "answer": p.get("answer")}
+                          "asked": p["why"], "agreed": None if p.get("dispatched") is False else p["state"] != "refused", "done": p["state"] == "done", "answer": p.get("answer")}
                   | {k: p[k] for k in ("late", "changed") if p.get(k) is not None})
 
 
@@ -579,7 +579,8 @@ def _errands(conn: Connection, ids: list[str]) -> dict[str, dict]:
 
 def _errand_obj(e: dict, seq: int, t: datetime) -> dict:
     """“它替你定的”里办的一件事那一行。没填过、没问过的（跑命令、查东西）不说填了几处、提没提交；按过认不出的、在网页弹的框里点了确定的、按到一半的、填完网页自己走了的，不说没提交，说没看到。"""
-    a, derived, v = e["about"], sum(not d["detail"]["exact"] for d in e["cells"]), e["about"]["verdict"]
+    a, v = e["about"], e["about"]["verdict"]
+    derived = sum(not d["detail"]["exact"] and d["basis"] != SELF and d["detail"].get("source_basis") != "guess" for d in e["cells"])
     form, bases = bool(e["cells"] or any(d["detail"]["do"] != "run" for d in e["asks"])), {d["basis"] for d in e["cells"] + e["acts"]}
     kinds, unknown = Counter(work.KINDS.get(d["detail"]["kind"], "别的") for d in e["acts"]), sum(bool(d["detail"].get("late") or d["detail"].get("running")) for d in e["acts"])
     parts = [*([v["verdict"] + (f"（差 {len(v['missing'])} 条）" if v["verdict"] == "没办完" else "")] if v else []),

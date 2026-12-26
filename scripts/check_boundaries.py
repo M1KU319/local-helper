@@ -296,7 +296,7 @@ def collect(sources):
 
 
 def core(scope):
-    if scope.mod == "errand.sites":
+    if scope.mod in {"errand.sites", "errand.controls", "errand.dispatch"}:
         return True
     if scope.mod.startswith("local_helper.secretary.") and scope.mod.split(".")[2] in SECRETARY_CORE:
         return True
@@ -783,7 +783,6 @@ def sources_at(root):
 
 
 REASONS = {
-    "page": "网页状态或风险提示，不作为用户授权",
     "source": "来源、记录号、散列或删除追溯",
     "envelope": "固定帧、请求、展示、提示或模型回执协议",
     "restrict": "旧外发过滤，仅作收紧或本地处理，需独立迁移",
