@@ -124,7 +124,7 @@ struct LearnTests {
         try await m.syncOnce(wait: 0)
         let message = try #require(m.messages(in: FakeDemo.inbox).first { $0.reason == "learn" })
         let learn = try #require(m.cache.learn(of: message))
-        #expect(learn.status == .asked && message.text.hasSuffix("。以后都这样吗：\(learn.line)"))
+        #expect(learn.status == .asked && message.text.contains("。以后都这样吗：\(learn.line)（是：") && learn.noTitle == "只这一次")
         #expect(message.text.hasPrefix("你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。"))
         try await m.answer(learn, .edit("没说几点的提醒都定在上午 10 点半"))
         let answered = try #require(m.cache.learns[learn.id])
@@ -139,14 +139,17 @@ struct LearnTests {
 
     /// 答完说一句以后有什么不一样（`effect`）；以前答的没有这一句，照旧。
     @Test func whatIsDifferentFromNowOn() throws {
-        func card(_ status: String, _ effect: String) throws -> Learn {
+        func card(_ status: String, _ effect: String, about: String = "habit", habit: String = "null") throws -> Learn {
             try JSONDecoder().decode(Learn.self, from: Data("""
-            {"id":"l1","about":"habit","line":"没说几点的提醒都定在上午 10 点","status":"\(status)","habit_id":null,"effect":\(effect),"message_id":"p1","created_ms":1,"changed_ms":2}
+            {"id":"l1","about":"\(about)","line":"没说几点的提醒都定在上午 10 点","status":"\(status)","habit_id":\(habit),"effect":\(effect),"message_id":"p1","created_ms":1,"changed_ms":2}
             """.utf8))
         }
         #expect(try card("yes", "\"记下了，以后没说几点的提醒定在 10:00\"").answerText == "没说几点的提醒都定在上午 10 点：记下了，以后没说几点的提醒定在 10:00")
+        #expect(try card("no", "\"只这一次，没记。以后还照上午 9 点，不再问这个\"").answerText == "只这一次，没记。以后还照上午 9 点，不再问这个")
         #expect(try card("no", "\"去掉了，以后不照它办\"").answerText == "去掉了，以后不照它办")
         #expect(try card("no", "null").answerText == "好，不记" && card("asked", "null").answerText == nil)
+        // 中间那个按钮：问在用的一条还照不照着办的、问名字的，「不是」不能写成「只这一次」
+        #expect(try card("asked", "null").noTitle == "只这一次" && card("asked", "null", habit: "\"h3\"").noTitle == "不是" && card("asked", "null", about: "name").noTitle == "不是")
     }
 
     /// 问一个名字是不是隐私的也用这一套：答过写“记下了：…”，不说是习惯，也不记成习惯。

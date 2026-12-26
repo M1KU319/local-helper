@@ -1168,7 +1168,8 @@ class Hear:
 
     def _followed(self, items: list[dict]) -> list[dict]:
         """要记的几条习惯里，本机模型说是在定几点、几条（sets），程序没照着办（rule 空着）的：一条都不许一声不响，怎么说只在这里定。
-          · 他那几个字（his）程序读不出，模型替他写的那一句（heard）读得出，定的和模型说的一样，他说的每个字都还在里面（rules.unfound）：先不记，拿那一句问他，他答「对」就记它、照着办。
+          · 他那几个字（his）程序读不出，模型替他写的那一句（heard）读得出，定的和模型说的一样，他说的每个字都还在里面（rules.unfound）、没多出哪几天和哪一类事（rules.added）：他说清楚了，
+            记它、当场照着办，不问；备注里两句都说全（said_as），他看见不对，说一声就改。多出来的，管多宽是模型猜的：先不记，拿那一句问他，他答「对」才记它、照着办。
           · 别的：照他的话记着，告诉他还没照着办、是哪几个字没读准。条件、例外找不着的在这里：不拿丢了条件的一句问他。"""
         out = []
         for it in items:
@@ -1179,7 +1180,10 @@ class Hear:
             heard, his = it.get("heard"), it.get("his") or it["line"]
             lost = rules.unfound(his, heard) if heard else []
             if heard and not lost and phrase.flat(heard) != phrase.flat(his) and (rule := rules.check(raw, heard)):
-                self.asks.append(self._put(lambda who: f"{who}说的「{his}」还没记", f"我照这样办：{heard}，对吗？", FOR_GOOD, heard, rule=rule, on=(his,)))
+                if rules.added(his, heard):
+                    self.asks.append(self._put(lambda who: f"{who}说的「{his}」还没记", f"我照这样办：{heard}，对吗？", FOR_GOOD, heard, rule=rule, on=(his,)))
+                else:
+                    out.append({**it, "line": heard, "rule": rule, "unread": None, "said_as": his})
                 continue
             line = his if lost and len(his) <= memory.MAX_LINE else it["line"]
             out.append({**it, "line": line, "unread": rules.unread(raw, line, lost)})
@@ -1685,7 +1689,7 @@ class Hear:
     def _begun(self, it: dict, day: date) -> dict:
         """摘出的一件，他说了以后的哪天起才这样的（「九月起改成周四」「从下周一开始」）：写上 begin，那几个字从这一句里去掉（记下来的时候写在末尾，_records）。看他说它的那一小句，和挨着的、
         只说了从哪天起的一小句；几处像的说得不一样，问他。定几点、几条的习惯，他打头说了只到哪天的（「到一月十号为止」「这周」）：写在末尾（_until）。"""
-        if it.get("twin") or it.get("terms") and rules.mixed(it["line"]) and _undated(it["terms"], day) is it["terms"]:          # 旁边那几个字里的日子，不是他说的从哪天起、到哪天为止
+        if it.get("twin") or it.get("said_as") or it.get("terms") and rules.mixed(it["line"]) and _undated(it["terms"], day) is it["terms"]:          # 旁边那几个字里的日子，不是他说的从哪天起、到哪天为止；照另一种写法办的（said_as），他说的日子都在那一句里
             return it
         text, found = self.words, []
         every = clauses_at(text)
@@ -2171,15 +2175,17 @@ class Hear:
             beside, near_by = rules.beside(e, [x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and x["id"] != mid])
             self.kept_in |= consent.recalled([x for x in near_by if "seq" in x], since)          # 这一句里刚记下的几条，出处就是这一句
             rec["quoted"] += [x["id"] for x in near_by]
-            apart = bool(it["unread"]) and not it["rule"]          # 记下了、还没照着办的，由程序自己跟他说
+            his = it.get("said_as")
+            apart = bool(it["unread"]) and not it["rule"] or bool(his)          # 记下了、还没照着办的，照另一种写法办的：由程序自己跟他说
             who = "你" if apart else "他"
             told_ = (f"记下了（{label}）：{it['line']}{managed(it['line'], it, it['hush'])}"
                               + ("" if old is None else f"。以前记的「{period.unmarked(old['line'])}」到那天以前照旧" if now[old["id"]]["status"] == "active" else f"。换掉了以前记的「{old['line']}」")
                               + (f"。{'到那天' if starts else ''}换掉以前记的{'、'.join('「' + period.unmarked(x['line']) + '」' for x in out_)}" if out_ else "")
                               + (f"。{beside}" if beside else "") + "。"
                               + (f"以前说好的「{next_['line']}」照旧，不改了的话{who}说一声。" if next_ else "")
-                              + (f"以前记着的{'、'.join('「' + e['line'] + '」' for e in it['stays'])}也还留着，{who}要去掉说一声就行。" if it.get("stays") else ""))
-            self.notes.append(self._say(told_, it["line"]) if apart else Note(told_))
+                              + (f"以前记着的{'、'.join('「' + e['line'] + '」' for e in it['stays'])}也还留着，{who}要去掉说一声就行。" if it.get("stays") else "")
+                              + (f"你说的是「{his}」，我照上面这一句办，不对就说一声。" if his else ""))
+            self.notes.append(self._say(told_, his or it["line"]) if apart else Note(told_))
             if memory.watches(e) and (no := next((x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and rules.quiet(x["rule"]) and not period.coming(x["line"])), None)):
                 self.kept_in |= consent.recalled([no], since)              # 他说过别主动找他：照旧，到时候不说；现在就告诉他
                 rec["quoted"].append(no["id"])

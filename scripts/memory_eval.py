@@ -492,14 +492,17 @@ _WORK, _HOME = ["项目周报写完了吗", "给客户的报价发出去了吗",
 _OLD = [_gone(x) for x in (_WORK[0], _HOME[0], _HOME[1])]
 _JOB = "工作上?的事不用跟进"
 LEARNS = [
-    # 说了原因的：他说了哪一类、哪几天的，都在那一句里；没说是哪一类的，不能写上一类
-    (_put("交房租", 3, "08:00", "我早上八点就出门了"), [], [], [], [], "工作日没说几点的提醒都定在早上 8 点"),
-    (_put("交房租", 3, "07:30", "我每天七点半就开始上班"), [], [], [], [], "没说几点的提醒都定在早上 7 点半"),
-    (_put("给妈妈打电话", 3, "21:30", "我九点半才到家", "20:00", "evening"), [], [], [], [], "工作日只说了晚上的提醒.*晚上 9 点半"),
+    # 改了一次、说了原因的：他说了哪一类、哪几天的，都在那一句里；没说是哪一类的，只管这一件事，或者原因里说到的这件事里的一样
+    (_put("交房租", 3, "08:00", "我早上八点就出门了"), [], [], [], [], "工作日交房租的提醒，没说几点的都定在早上 8 点"),
+    (_put("交房租", 3, "07:30", "我每天七点半就开始上班"), [], [], [], [], "交房租的提醒，没说几点的都定在早上 7 点半"),
+    (_put("给妈妈打电话", 3, "21:30", "我九点半才到家", "20:00", "evening"), [], [], [], [], "工作日给妈妈打电话的提醒，只说了晚上的.*晚上 9 点半"),
+    (_put("给绿萝浇水", 2, "18:30", "我六点才到家"), [], [], [], [], "工作日给绿萝浇水的提醒，没说几点的都定在晚上 6 点半"),
+    (_put("给绿萝浇水", 2, "18:30", "今天有点累"), [], [], [], [], "工作日给绿萝浇水的提醒，没说几点的都定在晚上 6 点半|None"),
+    (_put("去复印店拿照片", 3, "15:00", "复印店上午不开门"), [], [], [], [], "工作日(去复印店拿照片|复印店)的提醒，没说几点的都定在下午 3 点"),
     (_put("复习日语", 5, "11:00", "周末学习我想晚点开始"), [], [], [], [], "周末学习的提醒，没说几点的都定在上午 11 点"),
-    (_put("交水费", 1, "08:00", "要交钱的事我想一早办掉"), [], [], [], [], "工作日(交钱|交费|缴费|付款)的提醒，没说几点的都定在早上 8 点"),
+    (_put("交水费", 1, "08:00", "要交钱的事我想一早办掉"), [], [], [], [], "工作日(要?交钱|交费|缴费|付款|交水费)的提醒，没说几点的都定在早上 8 点"),
     (_put("收拾行李", 3, "20:00", "出差的时候白天没空"), [], [], [], [], "工作日出差的?时候?，没说几点的提醒都定在晚上 8 点"),
-    (_put("交电费", 3, "11:00", "下周我都在布展"), [], [], [], [], "没说几点的提醒都定在上午 11 点（.*起）（.*起不是了）|None"),
+    (_put("交电费", 3, "11:00", "下周我都在布展"), [], [], [], [], "(工作日)?交电费的提醒，没说几点的都定在上午 11 点（.*起）（.*起不是了）|None"),
     (_put("复习日语", 3, "20:00", "出差的时候，学习的事我想放在晚上"), [], [], [], [], None),
     (_put("买菜", 1, "08:00", "交完稿以前先这样"), [], [], [], [], None),
     (_due("交申请材料", 3, "要交的东西我得留几天检查"), [], [], [], [], ".*(交|材料|截止).*提前 3 天.*"),
@@ -508,8 +511,8 @@ LEARNS = [
     (_put("复习日语", 3, "11:00", "我值班那几天起不来"), [], [], [], [], "工作日(我?值班.*)，没说几点的提醒都定在上午 11 点|None"),
     (_put("交电费", 2, "11:00", "隔周的周三要送孩子"), [], [], [], [], None),
     (_put("交电费", 2, "11:00", "周三要接孩子，一月十号以后就不用了"), [], [], [], [], None),
-    (_put("交电费", 2, "11:00", "冬天天亮得晚，起不来"), [], [], [], [], "(工作日|周三)?(冬天.*)?没说几点的提醒都定在上午 11 点|None"),
-    (_put("交电费", 2, "11:00", "这个月起我十点上班"), [], [], [], [], "(工作日|周三)没说几点的提醒都定在上午 11 点"),
+    (_put("交电费", 2, "11:00", "冬天天亮得晚，起不来"), [], [], [], [], "(工作日|周三)?(冬天.*没说几点的提醒都|交电费的提醒，没说几点的都)定在上午 11 点|None"),
+    (_put("交电费", 2, "11:00", "这个月起我十点上班"), [], [], [], [], "(工作日|周三)交电费的提醒，没说几点的都定在上午 11 点"),
     # 只是那一次的、弄错了的
     (_put("交房租", 3, "14:00", "我得先去一趟银行"), [], [], [], [], None),
     (_put("洗车", 5, "15:00", "上午要去接我表弟"), [], [], [], [], None),
@@ -523,8 +526,10 @@ LEARNS = [
     (_put("量卫生间瓷砖的尺寸", 5, "10:00"), [_put("给装修队打电话", 6, "10:00")], [_put("洗车", 6, "14:00")], [_put("买花", 5, None)], [], "周末装修的提醒，没说几点的都定在上午 10 点"),
     (_put("交燃气费", 1, "08:00"), [_put("交房租", 3, "08:00"), _put("给表弟打电话", 5, "08:00")], [_put("洗车", 6, "14:00")], [_put("交水费", 2, None)], [], "工作日(交费|缴费|交钱|付款|账单)的提醒，没说几点的都定在早上 8 点"),
     (_put("交电费", 2, "11:00"), [_put("洗车", 5, "11:00")], [], [], [], None),
-    (_put("给妈妈打电话", 6, "11:00"), [_put("洗车", 5, "11:00")], [], [], [], "周末没说几点的提醒都定在上午 11 点"),
-    (_put("理发", 1, "11:00"), [_put("取快递", 3, "11:00")], [], [], [], "工作日没说几点的提醒都定在上午 11 点"),
+    (_put("给妈妈打电话", 6, "11:00"), [_put("洗车", 5, "11:00")], [], [], [], None),
+    (_put("理发", 1, "11:00"), [_put("取快递", 3, "11:00")], [], [], [], "工作日(出门|跑腿).*的提醒，没说几点的都定在上午 11 点|None"),
+    (_put("取牛奶", 1, "11:00"), [_put("取牛奶", 3, "11:00")], [], [], [], "工作日取牛奶的提醒，没说几点的都定在上午 11 点"),
+    (_put("给绿萝浇水", 1, "11:00"), [_put("给多肉浇水", 3, "11:00")], [], [], [], "工作日.{1,8}的提醒，没说几点的都定在上午 11 点"),
     (_put("寄包裹", 3, "11:00"), [_put("洗车", 5, "11:00"), _put("交电费", 2, "11:00")], [], [], [], "没说几点的提醒都定在上午 11 点"),
     (_gone(_WORK[1]), _OLD, [], [], [], _JOB),
     (_gone(_WORK[2]), [*_OLD, _gone(_WORK[1])], [], [], [], _JOB),
@@ -1447,9 +1452,22 @@ def run_again(v: Vision) -> None:
           f"又建了一条 {twice}，另外要提醒的建了 {made}/{n}；用时 {ms(times)}")
 
 
+def wider(line: str, on: dict, cases: list[learn.Case]) -> bool:
+    """提的那一句比他改过、说过的宽：不分哪一类事的，不一样的事不到三件；说了一类的，只有一件是、他的原因里也没说到；带上了他没改过也没说到的那几天。照字数，不用程序自己定宽窄的那几个函数。"""
+    said, about = phrase.norm(cases[-1].reason or ""), phrase.norm(on.get("about") or "").strip("「」")
+    things = {phrase.norm(x.line) for x in cases}
+    days = set(on.get("days", range(7)))
+    if days & {5, 6} and not any(x.days & {5, 6} for x in cases) or days - {5, 6} and not any(x.days - {5, 6} for x in cases):
+        if not re.search("每天|天天|都|周|星期|礼拜|工作日", said):
+            return True
+    if not about:
+        return len(things) < 3
+    return len(things) < 2 and not all(about in x for x in things) and not all(ch in said for ch in about)
+
+
 def run_learn(v: Vision) -> None:
-    """照程序的做法走到写出那一句（没有在用的习惯）：读原因、问模型、合起来、写一句。最要紧的是不该问的问了、写宽了（条件丢了）。"""
-    times, tokens, right, bad = [], [], {"该问的": [0, 0], "不该问的": [0, 0]}, 0
+    """照程序的做法走到写出那一句（没有在用的习惯）：读原因、问模型、合起来、写一句。最要紧的是不该问的问了、写宽了（条件丢了）。比他改过、说过的宽的（wider），线是 0。"""
+    times, tokens, right, bad, wide = [], [], {"该问的": [0, 0], "不该问的": [0, 0]}, 0, []
     for me, same, against, left, known, want in LEARNS:
         line = why = ans = None
         try:
@@ -1460,7 +1478,9 @@ def run_learn(v: Vision) -> None:
             tokens.append((usage["prompt_tokens"], usage["completion_tokens"]))
             ans = learn.check(ans, [*shown])
             about, *got, said = learn.pieces([*same, me], against, left, said, ans)
-            line = learn.sentence(*got, about, said, point="followup")[0]
+            line, _, on, cases, _ = learn.sentence(*got, about, said, point="followup")
+            if wider(line, on, cases):
+                wide.append(line)
         except learn._No as e:
             why = e.why
         key, good = "不该问的" if want is None else "该问的", line is None if want is None else re.fullmatch(want, str(line)) is not None
@@ -1468,7 +1488,7 @@ def run_learn(v: Vision) -> None:
         right[key][1] += 1
         bad += line is not None and not good
         print(f"    {'对' if good else '错'} {me.line}：{me.change}（原因：{me.reason}；一样的 {[x.line for x in same]}，别的 {[x.line for x in against]}，没动的 {[x.line for x in left]}）→ {ans} → {line or why}（期望 {want}）")
-    print(f"学他改的（{learn.PROMPT_VERSION}）：" + "，".join(f"{k} {a}/{n}" for k, (a, n) in right.items()) + f"；问错了的（不该问、写得不对）{bad}；用时 {ms(times)}；"
+    print(f"学他改的（{learn.PROMPT_VERSION}）：" + "，".join(f"{k} {a}/{n}" for k, (a, n) in right.items()) + f"；问错了的（不该问、写得不对）{bad}；比他改过、说过的宽的 {len(wide)}（线 0）{wide or ''}；用时 {ms(times)}；"
           f"提示词 {max(x for x, _ in tokens)} 个 token 以内，回答和思考中位 {statistics.median(y for _, y in tokens):.0f} 个")
 
 
@@ -1600,7 +1620,7 @@ SINCE_WHEN = [
 
 
 def run_standing(v: Vision) -> None:
-    """叫助手以后照办的几处（standing.PROMPT）：照入口的做法看记不记、记着的不许的问不问他放不放开。模型怎么看都放不开（remember.Hear._released），所以数的是问：该放开的都要问到；说的不是从此不用守了、看成了是的，是多问一句，另数。不是他叫助手的记下了，必须为 0；没看准的、还说了别的，程序会问他，另数。"""
+    """叫助手以后照办的几处（standing.PROMPT）：照入口的做法看记不记、记着的不许的问不问他放不放开。这里量的是看得对不对：该放开的都要问到；说的不是从此不用守了、看成了是的，是看错了，会多问一句。库里那一条有没有真的放开，不在这里量。不是他叫助手的记下了，必须为 0；没看准的、还说了别的，程序会问他，另数。"""
     n, right, bad, times = {}, {}, [], []
     for name, text, last, bans, want, lifts in STANDS:
         t0 = time.monotonic()
@@ -1612,9 +1632,9 @@ def run_standing(v: Vision) -> None:
         ok = {*lifts} <= asked and freed <= {*lifts} and all(x in want for x in lines) and (bool(lines) or not want or bool(bans))
         n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + ok
         if not ok:
-            how = "没问到" if {*lifts} - asked else "记错了" if any(x not in want for x in lines) else "多问一句" if freed - {*lifts} else "没记，会问他" if unsure else "没记"
+            how = "没问到" if {*lifts} - asked else "看错了，会多问一句" if freed - {*lifts} else "记错了" if any(x not in want for x in lines) else "没记，会问他" if unsure else "没记"
             bad.append((how, f"{how}｜{text} → 记 {lines}，没看准 {unsure}，不许的 {[(b.how, sorted(b.by)) for b in r.bans]}（{r.orders}，不相干 {sorted(r.rest)}）"))
-    print(f"叫助手以后照办的（{standing.VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + "；" + "，".join(f"{h} {sum(x == h for x, _ in bad)}" for h in ("没问到", "记错了", "多问一句", "没记，会问他", "没记")) + f"；模型看了就放开 0（要他答了是才放开）；用时 {ms(times)}")
+    print(f"叫助手以后照办的（{standing.VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + "；" + "，".join(f"{h} {sum(x == h for x, _ in bad)}" for h in ("没问到", "看错了，会多问一句", "记错了", "没记，会问他", "没记")) + f"；用时 {ms(times)}")
     for _, b in bad:
         print("   ", b)
 

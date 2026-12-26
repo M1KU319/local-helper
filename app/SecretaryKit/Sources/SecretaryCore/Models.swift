@@ -1005,7 +1005,7 @@ public struct Correction: Codable, Sendable, Hashable, Identifiable {
 }
 
 /// 秘书问的一次“以后都这样吗：…”（同步里的 `learn` 条目，接口 3.12），连着“秘书”对话里那条消息（`messageID`）。
-/// 三个答法：是、不是、改一下再记。
+/// 三个答法：是、只这一次（问在用的一条习惯还照不照着办的、问名字的是「不是」，`noTitle`）、改一下再记。
 public struct Learn: Codable, Sendable, Hashable, Identifiable {
     public enum Status: String, Codable, Sendable {
         /// 问了，还没答。
@@ -1032,7 +1032,7 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
     public var about: About
     public var line: String
     public var status: Status
-    /// 答“是”“改一下再记”以后记下的那条习惯。
+    /// 答“是”“改一下再记”以后记下的那条习惯。还没答就有的：问的就是这一条还照不照着办。
     public var habitID: String?
     /// 答完以后有什么不一样，一句（只有问“以后都这样吗”的有）。
     public var effect: String?
@@ -1061,7 +1061,7 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         case changedMs = "changed_ms"
     }
 
-    /// 答过以后那一句：“没说几点的提醒都定在上午 10 点：记下了，以后没说几点的提醒定在 10:00”“好，不记，以后不再问这个”（以前答的没有后半句）；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
+    /// 答过以后那一句：“没说几点的提醒都定在上午 10 点：记下了，以后没说几点的提醒定在 10:00”“只这一次，没记。以后还照上午 9 点，不再问这个”（以前答的没有后半句）；问名字的答什么都是“记下了：「蓝湖诊所」不是你的隐私…”；
     /// 问发不发云端的：“这次发了，云端重答”，或这一类以后怎么办（那不是习惯，在“发不发云端”那一页改）。
     public var answerText: String? {
         switch status {
@@ -1074,13 +1074,18 @@ public struct Learn: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    /// 中间那个按钮上的字。问以后要不要都这样：只这一次。问在用的一条还照不照着办、一个名字是不是隐私：不是。
+    public var noTitle: String {
+        about == .habit && habitID == nil ? "只这一次" : "不是"
+    }
+
     /// 问发不发云端的，按钮上面那一句：这次问的是哪几类。按钮送出去的 `seen` 和它是同一个 `line`，点的就是看到的这几类。
     public var asks: String? {
         about == .cloud && status == .asked ? "这次问的是：\(line)" : nil
     }
 }
 
-/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是、改一下再记（一行，最多 60 字）。
+/// 答“以后都这样吗”（`PATCH /v1/learn/{id}`）：是、不是（只这一次）、改一下再记（一行，最多 60 字）。
 /// 问发不发云端的：这次发、这类以后都发、这类不发，都带着 `seen`：你看到的那张卡片问的是哪几类（`Learn.line`）。
 /// Mac 上现在问的不是这几类就不算，抛 `cardChanged`。
 public enum LearnAnswer: Encodable, Sendable, Hashable {

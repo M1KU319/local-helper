@@ -359,7 +359,7 @@ def read(line: str, terms: dict | None = None) -> dict | None:
         return None if any(w.kind in "DSHNM" for w in phrase.words(left, _ANY.date())) else read(x)          # 说到了哪几天的，不当只是在说为什么
     on, rule, _ = copy.deepcopy(got)
     if about := topic(on):
-        on.get("but", on)["about"] = _written(about, line)
+        on.get("but", on)["about"] = written(about, line)
     return {**rule, **({"on": on} if on else {})}
 
 
@@ -402,7 +402,7 @@ def around(line: str) -> list[str]:
     return [y for part in line.split(x, 1) if (y := part.strip(_EDGES))] if x else []
 
 
-def _written(about: str, line: str) -> str:
+def written(about: str, line: str) -> str:
     """norm 过的几个字 → 他在那一句里写的样子。"""
     m = re.search(r"\s*".join(map(re.escape, about)), unicodedata.normalize("NFKC", line), re.I)
     return m[0] if m else about
@@ -488,7 +488,7 @@ def inside(a: dict | None, b: dict | None) -> bool:
 def named(x: str) -> str | None:
     """说哪一类事、什么情形的几个字，读得成条件的（on 的 about，照他写的字）；读不成的：None。带着哪几天的，只要后面那一截。"""
     on = _cond(phrase.norm(x)) or {}
-    return on.get("about") and _written(on["about"], x)
+    return on.get("about") and written(on["about"], x)
 
 
 def rest(on: dict) -> str:
@@ -803,6 +803,12 @@ def unfound(his: str, line: str) -> list[str]:
         if any(core(y) or re.search(r"\d", y) or _ENDS.search(y) or SOMEONE.search(y) or _SOMETIME.search(y.rstrip("的")) or {w.kind for w in phrase.words(y, _ANY.date())} - {"?", "-"} for y in left):
             out.append(c.strip(_EDGES))
     return out
+
+
+def added(his: str, line: str) -> list[str]:
+    """模型替他写的一句（line）里说的哪几天、哪一类事，他的话（his）里没有的那几样。"""
+    x, about = phrase.norm(his), topic((read(line) or {}).get("on"))
+    return [w.said for w in phrase.words(phrase.norm(line), _ANY.date()) if w.kind in "DSHNM" and w.said not in x] + ([about] if about and any(y not in x for y in core(about) or [phrase.norm(about)]) else [])
 
 
 def unread(raw: dict, line: str, lost: list[str] = ()) -> str:

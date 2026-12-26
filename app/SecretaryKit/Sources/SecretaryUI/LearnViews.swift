@@ -53,7 +53,7 @@ struct CorrectionNote: View {
     }
 }
 
-/// “以后都这样吗”下面的三个答法：是、不是、改一下再记（改一行再记）。问发不发云端的：这次发、这类以后都发、这类不发。
+/// “以后都这样吗”下面的三个答法：是、只这一次（`Learn.noTitle`）、改一下再记（改一行再记）。问发不发云端的：这次发、这类以后都发、这类不发。
 /// 发不发云端的，按钮上面写着这次问的是哪几类：点的只管这几类，Mac 上已经换成问别的了就不算，换上现在的那张。
 /// 答过的写答了什么。点了一个、还在路上时，几个按钮都点不了：先点“这次发”又点“这类不发”，不会两个都送出去。
 struct LearnAnswerView: View {
@@ -94,7 +94,7 @@ struct LearnAnswerView: View {
             } else {
                 HStack {
                     Button("是") { send(.yes) }.buttonStyle(.borderedProminent)
-                    Button("不是") { send(.no) }.buttonStyle(.bordered)
+                    Button(learn.noTitle) { send(.no) }.buttonStyle(.bordered)
                     Button("改一下再记") {
                         line = learn.line
                         editing = true

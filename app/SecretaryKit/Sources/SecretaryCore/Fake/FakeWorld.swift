@@ -609,7 +609,7 @@ struct FakeWorld: Sendable {
         w.corrected(weekly, reason: "工作上的事我自己记着", now: now - 170 * min)
         w.put(Learn(id: "learn-demo", line: "工作上的事不用跟进", messageID: "msg-learn", createdMs: now - 150 * min))
         w.put(Message(id: "msg-learn", conversationID: FakeDemo.inbox, seq: nil, role: .assistant, proactive: true,
-                      text: "你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。以后都这样吗：工作上的事不用跟进",
+                      text: "你取消了“周报写完了没有”的跟进，说“工作上的事我自己记着”。以后都这样吗：工作上的事不用跟进（是：以后照这一句，别的事照旧。只这一次：不记，以后照旧。想管得宽些、换个说法：改一下再记，自己写。）",
                       createdMs: now - 150 * min, deviceID: nil, turn: nil,
                       reason: "learn", learnID: "learn-demo"))
         // 发不发云端：健康的点过、钱的改过、身份的说到过所以先停了，别的两类没定过。

@@ -37,35 +37,45 @@ def test_every_wording_ends_in_the_rule_a_question_or_a_word_to_him(lh, env, x):
     note, now = hear(lh, x, conv), governs(env)
     if x["how"] == "照办":
         assert [*now.values()] == [x["want"]] and "还没照着办" not in note, note
-    elif x["how"] == "问":
-        assert now == {} and note.count("对吗？") == 1 and f"「{x['text']}」" in note and note.endswith("对吗？"), note
-        turn(lh, conv, 2, "对")
-        assert [*governs(env).values()] == [x["want"]]
+    elif x["how"] == "照这一句办":                    # 说清楚了、只是换了说法：不问，当场照办，两句都告诉他
+        assert [*now.values()] == [x["want"]] and "吗？" not in note and "还没照着办" not in note, note
+        assert f"：{[*now][0]}（" in note and f"你说的是「{x['text'].rstrip('。')}」，我照上面这一句办，不对就说一声。" in note, note
     elif x["how"] == "告诉":
         assert "还没照着办" in note and "对吗？" not in note and not any(now.values()) and all(w in "；".join(now) for w in x["want"]), (note, now)
     else:
         assert now == {} and "？" not in note and "没记成以后照办的" in note, note
 
 
-def test_the_answer_makes_the_next_reminder_follow_it(lh, env):  # noqa: F811
-    """答了「对」：下一条周日倒厨余垃圾、没说几点的，九点半；周三的、别的事不归它管。答以前，什么都不照它。"""
+def test_the_next_reminder_follows_a_clear_order_at_once(lh, env):  # noqa: F811
+    """他说清楚了的：下一条周日倒厨余垃圾、没说几点的，九点半，中间不用他再答什么；周三的、别的事、以前建好的不归它管。"""
     conv, c, d = uid(), lh.client(), datetime.now().astimezone() + timedelta(days=1)
     sunday, wednesday = (f"{x.month}月{x.day}号" for x in (d + timedelta(days=(n - d.weekday()) % 7) for n in (6, 2)))
-    hear(lh, KITCHEN, conv)
     same = {rules.topic(KITCHEN["want"]["on"]): "是"}
-    (before,) = remind(lh, c, "倒厨余垃圾", sunday, same)
-    turn(lh, conv, 2, "对")
+    (before,) = remind(lh, c, "倒厨余垃圾", sunday)
+    hear(lh, KITCHEN, conv)
     after = [r for r in remind(lh, c, "把厨余垃圾倒了", sunday, same)]
     others = [*remind(lh, c, "倒厨余垃圾桶", wednesday, same), *remind(lh, c, "给狗剪指甲", sunday)]
     assert [at(env, r) for r in (before, *after)] == ["09:00", "09:30"] and {at(env, r) for r in others} == {"09:00"}
 
 
-@pytest.mark.parametrize("answer", ["不对", "不用了", "对，但是九点", "对吗", "他说对"])
-def test_only_a_plain_yes_keeps_it(lh, env, answer):  # noqa: F811
+NARROWER = {**KITCHEN, "text": KITCHEN["text"].replace("周末", "")}
+
+
+@pytest.mark.parametrize("answer,keeps", [("对", True), ("不对", False), ("不用了", False), ("对，但是九点", False), ("对吗", False), ("他说对", False)])
+def test_a_scope_he_never_said_is_asked_not_followed(lh, env, answer, keeps):  # noqa: F811
+    """模型替他写的一句多出了他没说的哪几天：不当场照办，问一句；他整句答「对」才记它、照着办。"""
     conv = uid()
-    hear(lh, KITCHEN, conv)
+    note = hear(lh, NARROWER, conv)
+    assert governs(env) == {} and note.count("对吗？") == 1 and f"「{NARROWER['text']}」" in note and "周末" in note, note
     turn(lh, conv, 2, answer)
-    assert not any(r == KITCHEN["want"] for r in governs(env).values())
+    assert (KITCHEN["want"] in governs(env).values()) == keeps
+
+
+@pytest.mark.parametrize("his,line,more", [
+    ("我没说几点的话就九点半", "没说几点的提醒都定在九点半", 0), ("我没说几点的话就九点半", "周末没说几点的提醒都定在九点半", 1), ("我没说几点的话就九点半", "学习的提醒，没说几点的都定在九点半", 1),
+    ("以后周末练琴的，我没说几点就九点半", "周末练琴的提醒，没说几点的都定在九点半", 0), ("工作日我没说几点就九点半", "周一没说几点的提醒都定在九点半", 1), ("没说几点的默认十点，周日除外", "没说几点的提醒默认十点，周日除外", 0)])
+def test_a_scope_he_never_said_is_seen(his, line, more):
+    assert len(rules.added(his, line)) == more
 
 
 @pytest.mark.parametrize("his,line,lost", [
