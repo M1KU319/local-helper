@@ -238,7 +238,8 @@ def test_one_spoken_repeat_stays_one_thing(lh, env):
     assert [head(env, i)["status"] for i in ids] == ["cancelled"] * 2, cloud_user(lh)
     ids = two("吃药")
     change("吃药", "吃药改到早上8点半", action="retime", when="早上8点半")
-    assert [at(env, i) for i in ids] == ["08:30"] * 2 and [head(env, i)["status"] for i in ids] == ["active"] * 2, cloud_user(lh)
+    # 今天就是那一天、8 点半又过了的，今天那一次还在原来的钟点响，下一次起是新的
+    assert [head(env, i)["repeat"]["text"][4:] for i in ids] == ["08:30"] * 2 and [head(env, i)["status"] for i in ids] == ["active"] * 2, cloud_user(lh)
     change("吃药", "吃药不用提醒了", action="cancel")
     ids = two("浇花")
     change("浇花", "浇花改到周日", action="retime", when="周日")
