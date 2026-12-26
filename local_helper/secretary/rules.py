@@ -688,6 +688,19 @@ def over(new: dict, old: dict) -> bool:
     return not temporary(new) or start <= max(was, period.today()) and end >= till
 
 
+def loosens(new: dict, old: dict) -> bool:
+    """记着一条不许找他的（old），后写的一条（new）会不会松开它：换得掉它（over），或者比它先算（_before），又准了它不准的钟点。"""
+    a, b = new["rule"], old["rule"]
+    if not b or not barring_line(old) or a["kind"] != b["kind"] or not over(new, old) and (quiet(b) or not _before(new, old)):
+        return False
+    return quiet(b) and not quiet(a) or any(_open(a, h) and not _open(b, h) for h in range(24))
+
+
+def _open(rule: dict, hour: int) -> bool:
+    """照这一条，这个钟点可以找他。"""
+    return within((rule.get("start", 0), rule.get("end", 24)), hour)
+
+
 def told(text: str) -> list[tuple[str, dict]]:
     """他在对话里说的整段话里定的几样：[(哪一句，哪一样)]。整段都是这样的话才算（一句里用逗号连着说几样的也行，客气话不算）；还有一截读不出来的：说不准那一截是不是在
     加条件、反悔、转述别人的，一样都不算。同一样、同一个范围说了两个数的（「……8 点。算了，……9 点」）也不算。"""

@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
@@ -355,6 +355,13 @@ def _heirs(conn: Connection, recs: list[dict]) -> list[dict]:
             old.setdefault(r["payload"]["replaced_by"], set()).update(consent.recalled([e], top))
     return [{**r, "payload": {**r["payload"], "seen": consent.pack(consent.told_in(r["payload"]) | old[r["ext_id"]])}}
             if r["kind"] in KINDS and r["ext_id"] in old and ((e := head(conn, r["kind"], r["ext_id"])) is None or e["status"] == "active") else r for r in recs]
+
+
+def revised(conn: Connection, ids: Iterable[str]) -> dict[str, int]:
+    """编号 → 最后一次变了的那一版（总账的编号）：记下、改、去掉、写回来、又说了一遍都算，后台填值（cause 是 fill）不算。"""
+    return {r["ext_id"]: r["seq"] for r in conn.execute(
+        "SELECT DISTINCT ON (ext_id) ext_id, seq FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = ANY(%s) AND device_id = %s AND erased_by IS NULL"
+        " AND payload->'cause'->>'by' <> 'fill' ORDER BY ext_id, t_captured DESC, seq DESC", (SOURCE, list(KINDS), [*ids], SERVER))}
 
 
 def wrote(conn: Connection, e: dict) -> int:

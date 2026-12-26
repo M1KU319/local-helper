@@ -161,14 +161,15 @@ def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_p
 
 
 def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path):         # noqa: F811
-    """放开的那一轮没答完，他把原话又发了一遍：那一轮的备注抄着「刚才已经改了：不许的……不用守了」，也擦掉。"""
+    """他答了对、放开的那一轮没答完，他又说了一遍「对」：那一轮的备注抄着「刚才已经改了：不许的……不用守了」，也擦掉。"""
     c, text = lh.client(), "现在可以把信寄过去了"
     conv, _ = say(lh, c, "记一下寄信的规矩", [habit(f"别把信寄到{WORD}")])
     reads(lh, may(1), bans=[(standing.FREED, 1)])
-    unanswered(lh, c, conv, text, [])
     say(lh, c, text, [], conv)
-    assert "刚才已经改了：不许的" in turn(env, conv, 3)["local_note"] and WORD in turn(env, conv, 3)["local_note"]
-    assert explain(c, conv, 3)["记住"]
+    unanswered(lh, c, conv, "对", [])
+    say(lh, c, "对", [], conv)
+    assert "刚才已经改了：不许的" in turn(env, conv, 4)["local_note"] and WORD in turn(env, conv, 4)["local_note"]
+    assert explain(c, conv, 4)["记住"]
     wipe(lh, memory="h1")
     nowhere(lh, tmp_path)
 

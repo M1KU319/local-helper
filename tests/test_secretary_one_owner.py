@@ -139,6 +139,15 @@ def test_this_trip_does_not_change_where_he_usually_stays(lh, env, how):  # noqa
     assert active(heads(env)) == ["出差住公寓"] and [x["lack"] for x in kept(env)["open"]] == [remember.INSTEAD] and noted(env, conv).count("吗？") == 1, noted(env, conv)
 
 
+@pytest.mark.parametrize("points,text,said", [(True, HOTEL, "没看准你是不是要改它"), (False, HOTEL, None), (False, "牙医约的是十点半", None), (False, f"不对，{HOTEL}", "你说不对"), (True, f"不对，{HOTEL}", "你说不对")])
+def test_he_is_not_told_he_said_it_was_wrong_when_he_did_not(lh, env, points, text, said):  # noqa: F811
+    """他没说记着的一条不对，只是说了和它像的一件事：不动，问他是不是要改，不说成「你说不对」。他说了不对的，才这么说。"""
+    conv = uid()
+    turn(lh, conv, 1, "我出差住公寓", remember=True, heard=[fact("出差住公寓", "其他")])
+    note = turn(lh, conv, 2, text, points=[{"target": "f1", "action": "undo"}] if points else [])
+    assert active(heads(env)) == ["出差住公寓"] and (said in note if said else "出差住公寓" not in note) and ("你说不对" in note) == (said == "你说不对"), note
+
+
 def test_what_he_says_was_wrong_is_replaced_and_never_was(lh, env):  # noqa: F811
     """「不对，是核桃不是花生」：换掉，旧的一句不算「以前是这样」。"""
     conv, lh.local.answers[LASTING] = uid(), {"how": "记错了"}

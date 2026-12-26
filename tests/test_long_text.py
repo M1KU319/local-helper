@@ -119,7 +119,7 @@ def ordering(text: str) -> None:
     if not plain.clauses_at(text):
         return
     r = standing.Reading(text, {1}, [standing.Order((1,), (), (), standing.MAY, standing.HIS, standing.HOLDS, standing.ALWAYS)], bans=[standing.Ban(standing.FREED, frozenset({1}))])
-    r.clear(), r.line(r.orders[0]), r.plain(r.orders[0]), rules.covers(text, ban["line"]), rules.touches(text, ban["line"]), plain.only_always(text)
+    r.line(r.orders[0]), r.plain(r.orders[0]), rules.covers(text, ban["line"]), rules.touches(text, ban["line"]), plain.only_always(text)
 
 
 def whom(text: str) -> None:

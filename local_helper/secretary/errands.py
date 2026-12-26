@@ -24,7 +24,7 @@ from .. import erase, sensitive
 from ..gateway import Erased
 from ..projections import errand as work
 from ..vision import ModelUnavailable
-from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, period, remember, steps, when
+from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, remember, steps, when
 from .memos import zone_of
 
 # 还没处理的，先后照总账；先写填的和问的（不用模型），再摘他说的话
@@ -132,8 +132,7 @@ class Told(remember.Hear):
     def _run(self) -> None:
         self.stay = self._stays()
         super()._run()
-        noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made]
-              + [f"不用守了：{e['line']}" + (f"（{period.day_text(self.until)}起）" if self.until else "") for e in self.drops])
+        noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made] + [x.text for x in self.asks])          # asks：没记的、他不许的还照旧的
 
     def _stays(self) -> bool:
         """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，开着的都停下来，说一声。"""

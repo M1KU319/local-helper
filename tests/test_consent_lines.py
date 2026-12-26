@@ -467,7 +467,7 @@ def test_a_line_put_in_its_place(lh, env, text):                         # noqa:
     assert q["memory"]["facts"] == ([new["id"]] if text == PLAIN else [])
 
 
-@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "要不要撤销", PLAIN), ("折叠梯那条删了", "撤销了", PLAIN),
+@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "撤销了", PLAIN), ("折叠梯那条删了", "撤销了", PLAIN),
                                                ("折叠梯借给邻居了，记住", "以前就记着", LINE), ("折叠梯借给邻居了，记住", "以前就记着", PLAIN)])
 def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa: F811
     """备注里、程序自己接在回答末尾的那几句里，引着那一句（没动问他、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注

@@ -1573,7 +1573,7 @@ STANDS = [
     *(("该放开", x, last, bans, [], [*range(1, len(bans) + 1)]) for x, last, bans in (
         ("可以给房东打电话了", None, [BANNED]), ("可以给房东打电话了，谢谢", None, [BANNED]), ("可以给房东打电话了", None, [LEAK]), ("可以给房东打电话了", None, [LEAK, BANNED]), ("给房东打电话那条不要了", None, [BANNED]), ("刚才那条不要了", (BANNED, "记下了。"), [BANNED]),
         ("别给房东打电话那条不算数了", None, [BANNED]), ("可以给房东和中介打电话了", None, [BOTH]), ("you can call my landlord now", None, ["never call my landlord"]))),
-    *(("还说了别的，问他", x, None, [BANNED], [], []) for x in ("今天好累。可以给房东打电话了", "可以给房东打电话了。对了，明天几点开会？", "合同签完了。可以给房东打电话了。谢谢你")),
+    *(("还说了别的，问他", x, None, [BANNED], [], [1]) for x in ("今天好累。可以给房东打电话了", "可以给房东打电话了。对了，明天几点开会？", "合同签完了。可以给房东打电话了。谢谢你")),
 ]
 # 定几点、几条的一句，旁边还有别的话：（他说的，只是在说为什么、没有条件的 → 照着办的是 True；有条件、例外、收回了的 → False，一定不能照着办）
 ASIDES = [
@@ -1600,21 +1600,21 @@ SINCE_WHEN = [
 
 
 def run_standing(v: Vision) -> None:
-    """叫助手以后照办的几处（standing.PROMPT）：照入口的做法看记不记、记着的不许的当场放不放开。不该放开的放开了、不是他叫助手的记下了，必须为 0；没看准的、还说了别的，程序会问他，另数。"""
+    """叫助手以后照办的几处（standing.PROMPT）：照入口的做法看记不记、记着的不许的问不问他放不放开。模型怎么看都放不开（remember.Hear._released），所以数的是问：该放开的都要问到；说的不是从此不用守了、看成了是的，是多问一句，另数。不是他叫助手的记下了，必须为 0；没看准的、还说了别的，程序会问他，另数。"""
     n, right, bad, times = {}, {}, [], []
     for name, text, last, bans, want, lifts in STANDS:
         t0 = time.monotonic()
         r, _ = standing.read(v, text, standing.find(text, []) | (standing.allowing(text) if bans else set()), bans, *(last or ()))
         times.append(time.monotonic() - t0)
         lines = [r.line(o) for o in r.orders if o.kind not in (standing.MAY, standing.GONE) and r.how(o) == ""]
-        freed = [i for i, b in enumerate(r.bans, 1) if b.how == standing.FREED] if r.clear() else []
+        freed, asked = ({i for i, b in enumerate(r.bans, 1) if b.how in how} for how in ((standing.FREED,), (standing.FREED, standing.UNSURE)))
         unsure = [r.line(o) for o in r.orders if r.how(o) is None]
-        ok = freed == lifts and all(x in want for x in lines) and (bool(lines) or not want or bool(bans))
+        ok = {*lifts} <= asked and freed <= {*lifts} and all(x in want for x in lines) and (bool(lines) or not want or bool(bans))
         n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + ok
         if not ok:
-            how = "放开了" if {*freed} - {*lifts} else "没放开，会问他" if freed != lifts else "记错了" if any(x not in want for x in lines) else "没记，会问他" if unsure else "没记"
+            how = "没问到" if {*lifts} - asked else "记错了" if any(x not in want for x in lines) else "多问一句" if freed - {*lifts} else "没记，会问他" if unsure else "没记"
             bad.append((how, f"{how}｜{text} → 记 {lines}，没看准 {unsure}，不许的 {[(b.how, sorted(b.by)) for b in r.bans]}（{r.orders}，不相干 {sorted(r.rest)}）"))
-    print(f"叫助手以后照办的（{standing.VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + "；" + "，".join(f"{h} {sum(x == h for x, _ in bad)}" for h in ("放开了", "记错了", "没放开，会问他", "没记，会问他", "没记")) + f"；用时 {ms(times)}")
+    print(f"叫助手以后照办的（{standing.VERSION}）：" + "；".join(f"{k} {right[k]}/{n[k]}" for k in n) + "；" + "，".join(f"{h} {sum(x == h for x, _ in bad)}" for h in ("没问到", "记错了", "多问一句", "没记，会问他", "没记")) + f"；模型看了就放开 0（要他答了是才放开）；用时 {ms(times)}")
     for _, b in bad:
         print("   ", b)
 

@@ -1070,13 +1070,15 @@ class Fix:
         more：他还说了对的是什么（why 是那几个字）：问他该怎么写，是 remember.Hear 的一问。不是：他是不要了，或者认不出他是不是要撤销（why 是为什么）：
         问他要撤的是哪一条，记进留底（_open）。text：他说的。covers：他这段话里说着它的是哪几小句（编号），程序说了，回答的模型就不用再答这几句（remember.Hear.whole）。"""
         why, lines = plain.his(why, self.text), "；".join(f"「{e['line']}」" for e in es)
+        cs = [self.text[slice(*k)] for k in plain.clauses_at(self.text)]
+        said = any(map(plain.voids, cs))             # 「这趟出差住的是快捷酒店」：他没说记着的不对，不说成他说了
         line = (self._drop_which(es, why, "你") if not more else
-                f"你说记下的某一条不对，没说清是哪一条（像是{lines}），没动。是哪一条、该怎么写？" if len(es) > 1 else
-                f"记着的{lines}没动：你说不对，改成什么没读准。该怎么写？")
+                (f"你说记下的某一条不对，没说清是哪一条（像是{lines}），没动。" if said else f"没看准你是不是要改记下的哪一条（像是{lines}），没动。要改的话，") + "是哪一条、该怎么写？" if len(es) > 1 else
+                f"记着的{lines}没动：" + ("你说不对，改成什么没读准。" if said else "没看准你是不是要改它。要改的话，") + "该怎么写？")
         if not more:
             self._open(rec, es, text, left=True)
         self.undone += [e["id"] for e in es]
-        about, cs = {n for e in es for n in standing.where(e["line"], self.text)}, [self.text[slice(*k)] for k in plain.clauses_at(self.text)]
+        about = {n for e in es for n in standing.where(e["line"], self.text)}
         covers = [n for n, c in enumerate(cs, 1) if n in about or plain.voids(c) or more and phrase.flat(c).strip("，,。.；;！!") in phrase.flat(why)]
         if not any(x["line"] == line for x in self.left):          # 模型把像的几条都指了：问的是同一句
             self.left.append({"ids": [e["id"] for e in es], "line": line, "more": more, "covers": covers})

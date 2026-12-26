@@ -2221,7 +2221,8 @@ def test_he_says_which_one_to_drop(lh, env, text, left):  # noqa: F811
     c = lh.client()
     conv, _ = say(lh, c, "健身卡 5 月到期", [fact("健身卡 5 月到期", "其他")])
     say(lh, c, "佟芷兮对花生过敏，车停在 B2", [fact("佟芷兮对花生过敏", "健康"), fact("车停在 B2", "其他")], conv)
-    assert "没动。是哪一条？" in drops(lh, c, conv, "那条不要了", "f2")
+    note = drops(lh, c, conv, "那条不要了", "f2")
+    assert "没动" in note and "是哪一条" in note
     before_ = len(lh.local.asked(CORRECT))
     note = drops(lh, c, conv, text)
     want = left or ["健身卡 5 月到期", "佟芷兮对花生过敏", "车停在 B2"]
@@ -2424,14 +2425,14 @@ def test_not_after_nine_is_not_lifted_on_the_models_word(lh, env, text, rule):  
 @pytest.mark.parametrize("text", ["晚上九点以后可以找我了", "随时可以找我"])
 @pytest.mark.parametrize("how", ["不用守了", "说不准", "还照旧"])
 def test_not_after_nine_is_lifted_by_the_reading(lh, env, text, how):  # noqa: F811
-    """记着两条不许找他的，他说可以找他了：拿他整段话问，说不用守了的几条一起撤；说不准的照旧，问他，他说对才撤；说的不是它们的照旧。都不记「可以找我」。"""
+    """记着两条不许找他的，他说可以找他了：拿他整段话问，说不用守了的、说不准的都照旧，问他，他说对才一起撤；说的不是它们的照旧。都不记「可以找我」。"""
     conv = uid()
     turn(lh, conv, 1, "九点以后别找我")
     turn(lh, conv, 2, "早上八点以前别找我")
     lh.local.answers[STANDING] = lambda p: {**all_his(p), "bans": [{"no": n, "how": how, "by": [1]} for n in (1, 2)]}
     note = turn(lh, conv, 3, f"以后{text}", remember=True, heard=[{**habit(text), "replaces": "h1"}])
-    assert active(heads(env)) == ([] if how == "不用守了" else ["九点以后别找我", "早上八点以前别找我"]), note
-    if how == "说不准":
+    assert active(heads(env)) == ["九点以后别找我", "早上八点以前别找我"], note
+    if how != "还照旧":
         assert "「九点以后别找我」、「早上八点以前别找我」这几条从现在起都不算数了，对吗？" in note, note
         turn(lh, conv, 4, "对")
         assert active(heads(env)) == []

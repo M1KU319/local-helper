@@ -765,7 +765,7 @@ def _off(x: str, what: str, base: date, marks: set[str]) -> bool | None:
         return None
     if x in what or any(w.kind in "DSNH" and w.said not in marks for w in phrase.words(x, base)):
         return False
-    who, it = re.sub("提醒|闹钟|[的我这那个场次事得 ]", "", _blank(m["who"], base)), re.sub("[的这那个边儿里次]", "", m["it"] or "")
+    who, it = re.sub("提醒|闹钟|[的我这那个场次事得 ]", "", untimed(m["who"], base)), re.sub("[的这那个边儿里次]", "", m["it"] or "")
     if any(c not in what for c in who + it):
         return False
     do = m["do"] or m["cant"]
@@ -790,7 +790,7 @@ def _done(x: str, what: str, base: date, repeated: bool) -> bool:
     x = _HM.sub("", x)
 
     def left(s: str | None) -> str:
-        return "".join(c for c in re.sub(f"{WHO.pattern}|事情|其实|好像|自己|刚[刚才]?|[的我这那个它事都也就]", "", _blank(s or "", base)) if c not in what)
+        return "".join(c for c in re.sub(f"{WHO.pattern}|事情|其实|好像|自己|刚[刚才]?|[的我这那个它事都也就]", "", untimed(s or "", base)) if c not in what)
 
     def done() -> bool:
         if (m := _DID.search(x)) and m["do"] in what and not left(m["it"]) and not re.search("[不没别又再]|上次", x[:m.start()]):
@@ -864,7 +864,7 @@ def _asks(c: Clause, verb: re.Match, what: str, others: list[str], base: date) -
         return f"{verb[0]}{m[0]}"                            # 「明天4点提醒小李见客户」：要提醒的是别人
     if polite and tail[-1:] in ("吗", "么") and not _DOING.search(tail):
         tail = tail[:-1]
-    pieces = _blank(re.sub("到点|到时候?|到那时候?", " ", lead), base).split()
+    pieces = untimed(re.sub("到点|到时候?|到那时候?", " ", lead), base).split()
     for r in pieces:
         if rest(r, _LEAD, base, (what, *others)) and not _EVENT.fullmatch(r) and not WHO.fullmatch(r):
             return r if len(r) > 1 else x
@@ -872,7 +872,7 @@ def _asks(c: Clause, verb: re.Match, what: str, others: list[str], base: date) -
         return they
     # 字都认得、可是整句是假设、没定、去打听、做过的事、别的东西在提醒他
     if (re.search(f"{_MIGHT}|{_UNSETTLED}", bare) or _LOOK.search(bare) or _TOLD.search(bare) or not _HELP.search(bare) and _SET.search(bare)
-            or _ELSE.search(re.sub(" +", " ", _blank(bare, base)))):
+            or _ELSE.search(re.sub(" +", " ", untimed(bare, base)))):
         return x
     left = tail                                              # 要做的事里的字不看；「提醒我问问房东暖气什么时候修」是要去问的
     for a, b in phrase.commons(tail, what):
@@ -889,7 +889,7 @@ def _asks(c: Clause, verb: re.Match, what: str, others: list[str], base: date) -
     return None
 
 
-def _blank(x: str, base: date) -> str:
+def untimed(x: str, base: date) -> str:
     """说时间的词换成空格。"""
     out = list(x)
     for w in phrase.words(x, base):
@@ -903,8 +903,8 @@ def _blank(x: str, base: date) -> str:
 # 说这一条不对、记错了；说不要它了。两样分开：不对，后面多半接着说对的是什么；不要了，后面多半是缘由
 _WRONG = re.compile("(?:是?[我你])?(?:说|记|搞|弄|写|打|听|讲)[错反]了?|(?<!对)(?:不对)+(?![劲称付等])|(?<![没说记搞弄写打听讲不])错了|不准确?|不正确|不属实|有误|不算数?(?!了?吗)|不是这样|不是(?:这个|那个|这)?意思|"
                     "我?(?:可|从来|根本)?没(?:有)?(?:这么|这样|那么)?说过?|(?:that'?s|it'?s)?(?:wrong|notright|incorrect)")
-_DROP = re.compile("(?:不用|不要|不必|不需要|没必要|用不着|别|甭)再?(?:帮我|给我)?(?:记|留|存|保留|保存)(?:着|住|下来|下|在)?(?!得)了?|(?:不要|不用)(?=[了啦吧]|$)|删[掉除去]?|去掉|撤[销回掉]?|取消|划掉|拿掉|清掉|清除|抹掉|擦掉|"
-                   "作废|忘掉|忘了(?=吧|它|[这那刚])|(?:delete|remove|forget)(?=it|that|this|the|$)")
+_DROP = re.compile("(?:不用|不要|不必|不需要|没必要|用不着|别|甭)再?(?:帮我|给我)?(?:记|留|存|保留|保存)(?:着|住|下来|下|在)?(?!得)了?|(?:不要|不用)(?=[了啦吧]|$)|(?:删除?|撤[销回]?|取消|清除|作废)[掉去]?|(?:划|抹|擦)[掉去]|(?:去|拿|清|忘)掉|"
+                   "忘了(?=吧|它|[这那刚])|(?:delete|remove|forget)(?=it|that|this|the|$)")
 # 有没有都一样的字：是哪一条、谁记的、口气。「我」「对」「是」不在里面：「是我对花生过敏」「对虾过敏」说的是别的
 _ENTRY = re.compile("[你我](?:刚才|刚刚|刚|上面|前面|之前)?(?:说|讲|写|记|存|加)(?:过的|下来的|下的|的)|(?:说|讲|写|记|存|加)(?:过的|下来的|下的|的)|我(?:想要|想|要|让|叫)(?:请?你)?(?=[把将删去忘撤划取])|"
                     "我的(?=[ 这那])|(?:麻烦|请|劳驾)你|你(?:帮我)?(?=[别把将删去忘撤划取不给])|[这那]?[一两二三四五六七八九十俩](?:条|句|个|件)?(?=都|全|[不别删去忘撤划取记]|$)|"
@@ -1153,9 +1153,10 @@ def bare_value(line: str) -> bool:
 
 
 _MILDLY = " \t\r\u3000~…、啊哦呀呗嘛呢哈啦"
-_YES = re.compile(r"(?:都|全都?)?(?:对|是|嗯|好|行)+(?:的|了|吧)?|(?:都|全都?)?(?:成|要|可以|没错|确定|当然|可|换)(?:的|了|吧)?|"
+_OK = re.compile(r"(?:都|全都?)?(?:对|是|嗯|好|行)+(?:的|了|吧)?|(?:都|全都?)?(?:成|可以|没错|确定|当然)(?:的|了|吧)?|是这样(?:的)?|yes|yeah|yep|ok(?:ay)?|sure|right|correct", re.I)          # 只是说是
+_YES = re.compile(rf"{_OK.pattern}|(?:都|全都?)?(?:要|可|换)(?:的|了|吧)?|"
                   r"(?:就|都|全都?)?(?:这么|这样|照这个|照着|照原样|按这个|照这样|原样)?(?:换|记)(?:掉|上|下来?|录)?(?:这个|这句|这条|那句|那条|它)?(?:吧|就行|就好|了)?|"
-                  r"就(?:是)?(?:这个|这样|这么着|这句|它)(?:吧|了)?|是这样(?:的)?|yes|yeah|yep|ok(?:ay)?|sure|right|correct|please", re.I)
+                  r"就(?:是)?(?:这个|这样|这么着|这句|它)(?:吧|了)?|please", re.I)
 _NAY = re.compile(r"(?:不|不是|不对|没有?|还没有?|不用|不要|不必|不需要|算|别|不记|不换|别记|别换|不用记|不要记|不用换|没事|没什么|随便|取消)(?:了|的|吧){0,2}|"
                   r"no|nope|not yet|never ?mind|no need|no,? thanks?", re.I)
 
@@ -1183,6 +1184,11 @@ def myself(text: str) -> bool:
 def agrees(text: str) -> bool:
     """问了他，他整句只是答应（「对」「要」「帮我记一下吧」「就这么记」）。"""
     return not _asking(text) and _all(_YES, "".join("记，" if p.told and not _KINDLY.fullmatch(text[p.a:p.b]) else text[p.a:p.b] for p in parts(text)))
+
+
+def affirms(text: str) -> bool:
+    """问了他是不是，他整句只是说是（「对」「好的」「没错」）。叫它做什么的（「照原样记」「就这么记」「帮我记一下」「要」「就这样」）不算：做的是不是问的那一件，看不出来。"""
+    return not _asking(text) and _all(_OK, text)
 
 
 def as_written(text: str) -> bool:
@@ -1367,7 +1373,7 @@ _BETWEEN = re.compile("提醒(?:只|要|得)?在 +(?:之间|以内|内|这段|�
 def to_remind(line: str, base: date) -> bool:
     """这一句说的是几点提醒他什么（「每天早上八点提醒看新闻」）；说提醒该怎么做的（「没说几点的提醒都定在早上 8 点」「周末的提醒推迟到十点」）不是。"""
     t = phrase.norm(line)
-    bare = _blank(t, base)
+    bare = untimed(t, base)
     return "提醒" in t and bare != t and not _HOW_TO.search(t) and not _BETWEEN.search(bare)
 
 

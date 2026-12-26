@@ -5,7 +5,8 @@
 或者整段话只说了那一件不许的，不问。模型不写字，只答编号和固定的几样；记哪几个字，照他写的取（Reading.line）。
 程序再对一遍（Reading.how）：是他自己叫助手的、现在就算、以后都算，那一整句里标出来的几段都有着落，才照办；说是别人的话、在问、收回了、只这一次的，不办；
 看不出、漏了一段、前后对不上的，都算没看准：问他。不许的一条漏了一段的，照整句记，还是不许的。
-记着的一条不许的放不放开只在这里定（Reading.clear）：模型说从此不用守了，他整段话又除了这个什么都没说，才当场放开；还说了别的、说不准的，都照旧，问他一句。不拿他的字和那一条的字比。
+记着的一条不许的，模型怎么看都放不开它：看出来不用守了、说不准的，都照旧，只引出一问，他答了是才放开（remember.Hear._released）。不拿他的字和那一条的字比。
+同一整句里刚说了不许、又说什么情况可以的（「以后别给我发语音了，要是急就打电话」），模型写成两件的，并成一件：可以的那几段是这一条不许的例外（_joined）。
 记下来的一条旁边留着看出来的是哪一种、哪几个字是条件、哪几个字是例外（terms）：后面谁要知道「除非」和「要是」各是哪个意思，看它，不再从字里猜。
 """
 
@@ -16,7 +17,6 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass, replace
 from datetime import date
-from unicodedata import category
 
 from ..vision import BadAnswer, schema
 from . import HABIT, period, rules
@@ -326,22 +326,28 @@ class Reading:
         """单独问过、当成在说为什么的几段，他写的字。"""
         return [self.words({n}) for n, x in sorted(self.aside.items()) if x == WHY]
 
-    def clear(self) -> bool:
-        """他这段话说了记着的哪几条不用守了，别的什么都没说：每一段都归到了一件（客气话、表情也要，只有标点的不用），每一件说的都是其中哪一条，没有条件、例外、问号；一条正好落在一件里；
-        哪一条都没有说不准的。"""
-        freed, said = [b for b in self.bans if b.how == FREED], {n for n, c in enumerate(self.cs, 1) if any(category(x)[0] in "LNS" for x in c)}
-        return (bool(freed) and all(b.how != UNSURE for b in self.bans) and not {*"?？"} & {*self.text}
-                and said <= self.claimed and not said & self.rest
-                and all(o.kind in (MAY, GONE) and not o.on and not o.but and self.how(o) == "" and any(b.by & {*o.what} for b in freed) for o in self.orders)
-                and all(sum(bool(b.by & {*o.what}) for o in self.orders) == 1 for b in freed))
-
 
 def read(vision, text: str, marked: set[int], bans: list[str] = (), last: str = "", answer: str = "", abort=None) -> tuple[Reading, dict | None]:
     """问一次本机模型。返回（看过以后的，用量）；没有要问清楚的，也没有可能说到的：不问。"""
     if not marked and not bans:
         return Reading(text), None
     ans, usage, _ = vision.ask([{"type": "text", "text": prompt(text, marked, bans, last, answer)}], 2048, abort, schema=SCHEMA, think=THINK)
-    return _apart(vision, Reading(text, marked, *check(ans, len(clauses_at(text)), len(bans))), abort), usage
+    orders, rest, how = check(ans, len(clauses_at(text)), len(bans))
+    return _apart(vision, Reading(text, marked, _joined(orders, _split(text)[1], how), rest, how), abort), usage
+
+
+def _joined(orders: list[Order], sents: list[int], bans: list[Ban]) -> list[Order]:
+    """同一整句里有一件不许的，模型又另写了一件可以做了的，说的不是记着的哪一条（bans）：是那一件不许的例外，并进去（前面最近的一件，前面没有的，后面第一件）。说是别人的意思、在问、收回了的不并。"""
+    out = [*orders]
+    for p in orders:
+        if p.kind != MAY or not p.what or p.who not in (HIS, UNCLEAR) or p.now not in (HOLDS, UNCLEAR) or any(b.by & p.all for b in bans):
+            continue
+        near = sorted((o for o in out if o.kind == BAN and o.what and {sents[n - 1] for n in o.what} & {sents[n - 1] for n in p.what} and not o.all & p.all), key=lambda o: o.what[0])
+        if near:
+            o = next((x for x in reversed(near) if x.what[0] < p.what[0]), near[0])
+            out[out.index(o)] = replace(o, but=tuple(sorted({*o.but} | p.all)))
+            out.remove(p)
+    return out
 
 
 def aside_prompt(r: Reading, o: Order, ns: list[int]) -> str:
