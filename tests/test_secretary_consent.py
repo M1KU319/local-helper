@@ -107,7 +107,8 @@ def learned(lh, c, line: str, how: str) -> None:
     with lh.env.pool.connection() as conn:
         ledger.append(conn, lh.env.ctx.blobs, SERVER, [ledger.record(LEARN, lid, {
             "learn_id": lid, "conversation_id": INBOX, "line": drafted, "correction_id": None, "decision_id": None, "because": "",
-            "point": "remind", "action": "cancel", "status": "asked", "message_id": None, "habit_id": None, "answered": None,
+            "point": "remind", "action": "cancel", "of": [], "about": "remind/cancel", "covers": None, "matters": [], "stays": None, "over": [], "cites": [], "effect": None,
+            "status": "asked", "message_id": None, "habit_id": None, "answered": None,
             "created_ms": ledger.now_ms()}, ledger.now_ms())], 1 << 20)
     c.learn(lid, **({"answer": "yes"} if how == "yes" else {"answer": "edit", "line": line}))
 

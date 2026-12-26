@@ -282,7 +282,7 @@ def test_the_coming_one_is_taken_back_after_another_change(lh, env, days, how): 
     if how == "undo":
         memory.undo(files, new, APP, APP)
     elif how == "said":
-        turn(lh, conv, 5, "刚才那条不要了", points=[{"target": new, "action": "undo"}])
+        turn(lh, conv, 3, "刚才那条不要了", points=[{"target": new, "action": "undo"}])
     elif how == "drop":
         memory.edit(files, new, None, APP, heads(env)[new]["line"])
     else:
@@ -292,6 +292,17 @@ def test_the_coming_one_is_taken_back_after_another_change(lh, env, days, how): 
     days(1)
     turn(lh, uid(), 1, "我住在约克", remember=True, heard=[fact("住在约克", "其他")])
     assert active(heads(env)) == [line, "住在约克"]
+
+
+def test_the_coming_one_is_asked_about_after_other_talk(lh, env):  # noqa: F811
+    """同上，中间隔了一句不相干的，他再说「刚才那条不要了」：没有哪一处写着他说的是周四那条。都不动，问他一次；他答「对」才撤。"""
+    conv, old, new, _ = moved(lh)
+    turn(lh, conv, 3, "今天真冷")
+    was = heads(env)
+    note = turn(lh, conv, 4, "刚才那条不要了", points=[{"target": new, "action": "undo"}])
+    assert heads(env) == was and f"要不要撤销「{was[new]['line']}」" in note and "改了：" not in note, note
+    turn(lh, conv, 5, "对")
+    assert heads(env)[new]["status"] != "active" and heads(env)[old]["status"] == "active", active(heads(env))
 
 
 def test_the_middle_change_is_taken_back(lh, env):  # noqa: F811

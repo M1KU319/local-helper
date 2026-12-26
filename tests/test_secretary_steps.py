@@ -467,7 +467,7 @@ def test_one_change_that_cannot_be_asked_about_does_not_hold_up_the_rest(lh, env
     lh.local.answers[LEARN] = lambda p: asked.append(p) or (httpx.Response(500, text="x") if len(asked) == 1 else {"kind": "pattern", "about": "家里", "same": [], "until": None})
     lh.beat(datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1))
     assert [x["line"] for x in env.scalar("SELECT json_agg(payload) FROM records WHERE kind = 'chat.learn' AND payload->>'status' = 'asked'")] == [
-        "家里的事不用跟进"]
+        "「坏的那一条」的事不用跟进"]
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.learn'") == 1 and lh.app.model_down is None
 
 
