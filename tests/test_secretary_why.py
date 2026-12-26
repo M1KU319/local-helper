@@ -421,7 +421,7 @@ def test_never_mind_after_a_reason_cancels_nothing(lh, env, target):
     talk(lh, c, conv, "不要了", [drop])
     assert not on()
     other = remind(lh, c, conv, "大后天下午三点提醒我交报告", "交报告", "大后天下午三点")
-    for text, said in (("买菜那条不用了", "r1"), ("算了，买菜那条取消吧", "r1"), ("算了，不用提醒了", target), ("别提醒我了", target), ("算了，把它取消吧", target), ("删了吧", target)):
+    for text, said in (("买菜那条不用了", "r1"), ("算了，买菜那条取消吧", "r1"), ("算了，不用提醒了", target), ("别提醒我了", target), ("算了，把它取消吧", target), ("删了吧", target), ("不要这条提醒了，取消", target)):
         rid = remind(lh, c, conv, "后天提醒我买菜", "买菜", "后天")
         ask(lh, c, "你为什么把买菜那条定在九点", conv)
         talk(lh, c, conv, text, [{**drop, "target": said}])         # 说清了不要的是这条提醒：取消他问的那一条，别的不动
