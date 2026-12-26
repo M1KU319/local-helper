@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from conftest import note
 from test_gateway import ask as gw_ask, chat, fakes
 from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, SAME, Lh, uid
@@ -18,10 +19,10 @@ from test_secretary_memory import explain, fact, found, habit, heads, say
 from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
+from local_helper.contracts import Choice
 from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, corrections, decisions, followups, heartbeat, learn, ledger,
-                                    memory, memos, remember, rules, standing, when)
+                                    memory, memos, rules, standing, when)
 from local_helper.secretary.client import ApiError, follow
-from local_helper.vision import BadAnswer
 
 
 @pytest.fixture()
@@ -1269,12 +1270,13 @@ def test_no_to_a_kind_covers_every_time(lh, env, hours):
 
 
 def test_the_same_box_filled_the_same_way_twice(lh, env):
-    """办事时同一格他第二次换成同一个值：问以后都这样吗，不用模型。换成别的值、别的格：不问。"""
+    """同一格两次改成同一值，两笔更正仍可回看。未绑定办事对象时须由本人明确记入习惯。"""
     c = lh.client()
 
     def refilled(name: str, value: str) -> None:
         t, eid = ledger.now_ms(), f"2026-12-2{len(corrs(env))}-101010"
-        d = decisions.record("fill", f"「{name}」填了「靠窗」", "self", "我猜的", by="model", conversation_id=None, errand={"id": eid, "step": f"{eid}/3"}, detail={"value": "靠窗", "exact": False}, t_ms=t)
+        d = decisions.record("fill", f"「{name}」填了「靠窗」", "self", "我猜的", by="model", conversation_id=None, errand={"id": eid, "step": f"{eid}/3"},
+                             detail={"site": "train.example", "title": "订票", "cell": name, "asked": None, "value": "靠窗", "exact": False}, t_ms=t)
         k = corrections.of_errand({"ext_id": d["ext_id"], "payload": d["payload"]}, {"group": None, "on": name, "site": "train.example", "value": value, "cites": [{"line": "换一个"}]}, {"id": eid, "step": f"{eid}/5"}, t)
         lh.app.write([d, k], since=None)
         env.w.upload([{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": "帮我订去里士满的票"}}])
@@ -1284,10 +1286,13 @@ def test_the_same_box_filled_the_same_way_twice(lh, env):
     assert learns(env) == []
     refilled("座位", "靠走道")
     lh.beat(ten(minutes=30))
-    (ln,) = learns(env)
-    assert ln["line"] == "在 train.example 办事时「座位」填「靠走道」" and lh.local.asked(LEARN) == []
-    assert ln["because"] == "你把“座位”从“靠窗”改成“靠走道”，又把“座位”从“靠窗”改成“靠走道”。"
-    assert c.learn(ln["learn_id"], answer="yes")["effect"] == "记下了，以后办事填到这一格，照这一条"
+    assert learns(env) == [] and lh.local.asked(LEARN) == [] and heads(env) == {}
+    seats = [d for x in corrs(env) for d in c.decisions(errand_id=x["errand"]["id"])["decisions"] if "座位" in d["chose"]]
+    assert len(seats) == 2
+    assert all(len(d["corrections"]) == 1 and "从「靠窗」改成「靠走道」" in d["corrections"][0]["line"] for d in seats)
+    line = "在 train.example 办事时「座位」填「靠走道」"
+    saved = c.remember("habit", line)
+    assert saved["line"] == heads(env)[saved["id"]]["line"] == line
 
 
 def test_erasing_an_earlier_change_takes_the_question_that_quoted_it(lh, env):
@@ -1848,17 +1853,30 @@ def test_followup_habit_in_chat_and_in_a_memo(lh, env):
         == followups.INFER_VERSION + "+" + memory.HABITS_VERSION
 
 
-def test_correct_prompt_and_checks():
-    """认改动的提示词：只给他自己说的话和编号；回答不合格式抛 BadAnswer。"""
-    now = datetime(2026, 12, 9, 14, 20).astimezone()
-    p = correct.prompt(now, "那个不用了", {"r1": {"show": "提醒「交房租」"}})
-    assert "r1：提醒「交房租」" in p and "{" not in p.split("只输出一个 JSON：", 1)[0].replace("{\"changes\": []}", "")
-    one = {"target": "r1", "action": "reword", "what": " 买牛奶 ", "when": None, "once": False, "which": None, "reason": " ", "after": "没有"}
-    assert correct.check({"changes": [one]}) == [{**one, "what": "买牛奶", "reason": None}]
-    for bad in ({**one, "action": "delete"}, {**one, "once": None}):
-        with pytest.raises(BadAnswer):
-            correct.check({"changes": [bad]})
-    assert correct.WORDS.search("刚才那个提醒不用了") and not correct.WORDS.search("今天天气怎么样")
-    assert correct.WORDS.search("房东那条再加一句") and correct.WORDS.search("报告的跟进改问老板看过了没有")
-    assert remember.PROMPT_VERSION == "remember-12"
-    assert memory.FILL_HABITS != memory.FILL and DECISION
+def test_correct_prompt_and_checks(lh, env):
+    """由签名请求限制可改对象，模型取得当前编号和版本，执行层保留原决定。"""
+    from test_secretary_again import put
+
+    rid, _ = put(lh, env, "交房租", repeat=None)
+    mid, text = uid(), "房东那条换成买牛奶"
+    pages = []
+
+    def choose(prompt):
+        data = json.loads(prompt.splitlines()[-1])["input"]
+        assert data["user"] == text and data["source"] == mid and data["permissions"]["targets"] == [rid]
+        if "page" not in data:
+            return dict(actions=[], question=None, read=dict(resource="reminders", ids=[rid]))
+        item, = data["page"]["items"]
+        assert item["id"] == rid and item["text"] == "交房租"
+        pages.append(item)
+        return dict(actions=[dict(tool="rename", target=rid, version=item["version"], text=" 买牛奶 ")], question=None)
+
+    lh.local.plan = choose
+    scope = dict(tools=["rename"], targets=[rid], local_only=True)
+    assert follow(lh.client().send(uid(), mid, text, scope=scope))["end"]["type"] == "done"
+    assert head(env, rid)["text"] == " 买牛奶 " and len(pages) == 1 and not lh.cloud.bodies
+    one = dict(tool="rename", target=rid, version=pages[0]["version"], text=" 买牛奶 ")
+    for bad in ({**one, "tool": "delete"}, {**one, "version": None}, {**one, "once": None}):
+        with pytest.raises(ValidationError):
+            Choice.model_validate(dict(actions=[bad], question=None))
+    assert memory.FILL_HABITS_SCHEMA != memory.FILL_SCHEMA

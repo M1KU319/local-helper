@@ -2,10 +2,10 @@
 
 问（consider、pushes → send）：看还没看过的、算数的更正（corrections.py），和 90 天里别的几处一起看。只提程序办得到的：
   · 改的是程序自己定的几点、提前多久（rules.py 的那几样）；取消它自己记下的跟进、听出来的提醒；响了以后往后推的提醒（pushed，一周看一次）。
-  · 办事时换掉的一格：同一个网站、同一个人的同一格，第二次换成同一个值，才问。给谁办的，照他叫办那件事的话看（_whose）。
+  · 办事回填没有可信的办事对象绑定，只保留逐次更正记录，不合并为习惯。
   撤销、改写它记下的事，改提醒的内容：只记，不问（记什么、写什么没有习惯管得到）。
 
-提哪一句（offered，几种都走这一处）：只提他做过的，不猜他是什么意思。他说的以后都怎么办（「学习的事我想放晚上」）归记住的事（remember.py），这里只看他改了什么。
+提哪一句（offered，几种都走这一处）：只提他做过的，不猜他是什么意思。他说的以后都怎么办（「学习的事我想放晚上」）归记住的事，这里只看他改了什么。
   · 一处改动是三样：哪一件事（提醒自己的那一句）、落在星期几、改成多少（_moved：程序的哪一样、几点）。一样就是一模一样，差几分钟也是另一样。
   · 提的是这一件事，他把它改成一模一样的那几天。两件以上不一样的事改成了一模一样的、本机模型说它们是一类（about、same），提这一类，还是只提那几天；卡片上写明是哪几件、那一类的都算。
     没有别的路提得更宽；不分哪一类事的从来不提。他要更宽的，在「改一下再记」里自己写。
@@ -48,11 +48,9 @@ from dateutil.rrule import rrulestr
 
 from .. import erase
 from ..gateway import Erased
-from ..projections import errand as work
 from ..pseudonym import luhn_ok
 from ..inference import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, REMINDER, SERVER, SOURCE, authority, consent, corrections, decisions, ledger, memory, period, phrase, plain, rules, when
-from .remember import known_people
+from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, REMINDER, SERVER, SOURCE, authority, consent, corrections, decisions, ledger, memory, period, phrase, rules, when
 
 AGAIN = timedelta(days=90)          # 这么久以内的改动拿来一起看
 LAPSE = timedelta(days=7)           # 问了这么久没答：当没答
@@ -67,6 +65,7 @@ SCHEMA = schema(kind={"type": "string", "enum": [*KINDS]}, about={"type": ["stri
 ANSWERS = ("yes", "no", "edit")
 STATUS = {"yes": "yes", "no": "no", "edit": "edited"}
 KEEP = "habit:"                     # 问的是在用的那条习惯还照不照着办：about 是它加编号（habit:h3）
+UNBOUND = "无法核验这张旧卡的办事对象，没记。请在习惯里明确写下适用对象。"
 
 
 class Answered(Exception):
@@ -387,7 +386,7 @@ def _rest(line: str, rule: dict | None, on: dict, over: list[dict], hs: list[dic
 
 def _known(conn, since: int) -> tuple[list[str], set[consent.Source]]:
     """在用的习惯、他答过“不是”的几句（给模型看，说的是同一类事的用一样的字），和它们的出处。受限来源不自动加入。"""
-    no = [x["payload"] for x in heads(conn) if x["payload"]["status"] == "no" and not x["payload"]["about"].startswith(KEEP)]
+    no = [p for x in heads(conn) if (p := x["payload"])["status"] == "no" and p.get("action") != corrections.REFILL and not p["about"].startswith(KEEP)]
     held = consent.held(conn, {i: consent.unpack(x.get("seen")) for i, x in enumerate(no)})
     no = [x for i, x in enumerate(no) if i not in held]
     hs = consent.offer(conn, memory.active(conn, (HABIT,)), since)
@@ -400,10 +399,10 @@ def _undone(conn, ids: list[str]) -> bool:
 
 
 def _from(conn, x: Case, since: int) -> set[consent.Source]:
-    """一处的话出自哪里：办事时改的一格，那件事；别的更正（corrected）；推后的，那条提醒。"""
+    """一处的话出自哪里：更正（corrected）；推后的，那条提醒。"""
     if x.fix is None:
         return consent.reminded_in(conn, [x.id])[x.id]
-    return {consent.Errand(x.fix["errand"]["id"])} if x.fix["action"] == corrections.REFILL else consent.corrected(conn, x.fix, since)
+    return consent.corrected(conn, x.fix, since)
 
 
 # ───────────── 看一处改动要不要问 ─────────────
@@ -544,6 +543,14 @@ def _one(app, c: dict, now: datetime, since: int) -> int:
     """since：读这些更正以前总账的最大编号。返回起了几次问。"""
     cid = c["correction_id"]
     look = _Look(app, cid, None, [cid], since, c)
+    if c["action"] == corrections.REFILL:
+        # 控件授权只说明本次可用哪份资料。旧 target.whose、办事原话均不能绑定跨任务的办事对象。
+        if c["point"] != decisions.FILL:
+            return look.done("同意、签名只认他自己点的")
+        digits = re.sub(r"\W", "", c["after"])
+        if 13 <= len(digits) <= 19 and digits.isdigit() and luhn_ok(digits):
+            return look.done("像是卡号，不记")
+        return look.done("没认准是给谁办的")
     with app.pool.connection() as conn:
         me, cards, ruled = _case(conn, c), heads(conn), _ruled(conn, c)
         read = _read_as(conn)
@@ -568,8 +575,6 @@ def _one(app, c: dict, now: datetime, since: int) -> int:
         return look.done(GONE)
     if habit and (memory.banned(habit) or rules.barring_line(habit)):
         return look.done("那条是他不许的，只认他自己说清楚的话")
-    if c["action"] == corrections.REFILL:
-        return _box(look, me, before, cards, now)
     if c["action"] == corrections.RETIME and me.rule is None:
         return look.done("不是程序那几样默认定的，或者改的是哪一天")
     look.rec["about"] = f"rule:{me.rule['kind']}" if me.rule else f"{c['point']}/{c['action']}"
@@ -578,56 +583,12 @@ def _one(app, c: dict, now: datetime, since: int) -> int:
     return look.ask(me, [x for x in before if x.at >= wrote and (x.rule if me.rule else x.fix["point"] == c["point"])], cards, habit)
 
 
-def _whose(conn, c: dict, names: set[str]) -> str | None:
-    """这件事是给谁办的，照他自己说的每一句（errand.said）看：从头到尾没说到别人，是他自己的，""；只说到一个人，又就是记着的那一个（target 的 whose），是那个人；别的看不出：None。"""
-    said = [r["said"] for r in conn.execute("SELECT DISTINCT ON (ext_id) payload->>'said' AS said FROM records WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
-                                            " AND erased_by IS NULL ORDER BY ext_id, t_captured DESC, seq DESC", (work.SOURCE, work.SAID, c["errand"]["id"])).fetchall()]
-    who, whose = {w for x in [*said, c["where"]["said"]] for *_, w in plain.refs(x, names)} - {"我"}, c["target"].get("whose") or ""
-    return whose if said and who - {"她"} == ({plain.kin(whose)} if whose else set()) and (whose or not who) else None
-
-
-def _box(look: _Look, me: Case, before: list[Case], cards: list[dict], now: datetime) -> int:
-    """办事时他换掉的一格：同一个网站、同一个人的同一格第二次换成同一个值，才问；那一句写明是哪个网站、给谁办的。是给谁办的，照他叫办这件事的话看（_whose），看不出的不问。不用模型。"""
-    def box(x: dict) -> str:
-        return f"fill:{x['target'].get('site')}/{x['target'].get('whose') or ''}/{when.flat(x['target']['line'])}"
-    c = me.fix
-    t, value = c["target"], c["after"]
-    whose, digits = t.get("whose"), re.sub(r"\W", "", value)
-    if c["point"] != decisions.FILL:
-        return look.done("同意、签名只认他自己点的")
-    if 13 <= len(digits) <= 19 and digits.isdigit() and luhn_ok(digits):
-        return look.done("像是卡号，不记")
-    if not t.get("site"):
-        return look.done("不知道是哪个网站的")
-    with look.app.pool.connection() as conn:
-        names, _ = known_people(conn, look.app.s.dictionary)
-        if _whose(conn, c, names) is None:
-            return look.done("没认准是给谁办的")
-        there = [x for x in before if box(x.fix) == box(c) and _whose(conn, x.fix, names) is not None]
-    look.rec["about"] = box(c)
-    if _asking(cards, {box(c)}, now):
-        return 0
-    alike = [x for x in there if when.flat(x.fix["after"]) == when.flat(value)]
-    if not alike:
-        return look.done(FIRST)
-    if len(alike) < len(there):
-        return look.done("一样的一格，他也填过别的")
-    line, of = f"在 {t['site']} {f'给{whose}' if whose else ''}办事时「{t['line']}」填「{value}」", [*alike, me]
-    look.rec["line"] = line
-    if len(line) > MAX_LINE:
-        return look.done("那一格填的太长，写不成一句习惯")
-    with look.app.pool.connection() as conn:
-        noted = any(when.flat(e["line"]) == when.flat(line) for e in memory.active(conn, (HABIT,)))
-        seen = set().union(*(_from(conn, x, look.since) for x in of))
-    if noted or any((x["payload"]["status"], x["payload"]["about"], when.flat(x["payload"]["line"])) == ("no", box(c), when.flat(line)) for x in cards):
-        return look.done(NOTED if noted else "他说过不是他的习惯")
-    return look.done(about=box(c), line=line, why=because(of), of=[x.id for x in of], seen=seen)
-
-
 # ───────────── 发 ─────────────
 
 def _stale(conn, p: dict) -> bool:
     """还没发的一次用不着问了：那几处改动里有撤销了的；那一句这时已经记着；话里说到的几条习惯里有不在用了的，问的那一条、要换掉的几条改了字。"""
+    if p.get("action") == corrections.REFILL:
+        return True  # 未发出的旧建议没有可信对象绑定
     now = {e["id"]: e for e in memory.active(conn, (HABIT,))}
     if p["about"].startswith(KEEP):
         return p["habit_id"] not in now or now[p["habit_id"]]["line"] != p["line"] or _undone(conn, p["of"])
@@ -682,7 +643,9 @@ def _effect(p: dict, how: str, line: str, rule: dict | None, old: dict | None, h
     kind = old and old["rule"] and old["rule"]["kind"] or p["about"].partition("rule:")[2]
     if kind:
         return "已保存原文，偏好尚未生效"
-    return "记下了，" + {"followup": "以后我自己要跟进什么，先看这一条", "heard": "以后从口述备忘里听提醒，先看这一条", "fill": "以后办事填到这一格，照这一条"}.get(
+    if p.get("action") == corrections.REFILL:
+        return "已记下你写的习惯，办事时仍按当次授权填表"
+    return "记下了，" + {"followup": "以后我自己要跟进什么，先看这一条", "heard": "以后从口述备忘里听提醒，先看这一条"}.get(
         p["point"], "以后照这一条办")
 
 
@@ -713,6 +676,9 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
                 if p["status"] != STATUS[how] or (how == "edit" and line != p["line"]):
                     raise Answered(lid)
                 return ledger.learn_obj(r)
+            refill = p.get("action") == corrections.REFILL
+            if refill and p["status"] != "asked":
+                return {**ledger.learn_obj(r), "effect": UNBOUND}
             text = line if how == "edit" else p["line"]
             rule, by = (None if how == "edit" else rules.known(p.get("rule"))), {"by": "learned", "learn_id": lid, "device_id": device_id}
             now, recs = memory.as_now(conn, (HABIT,)), []
@@ -720,7 +686,9 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
             keep = p["about"].startswith(KEEP)
             old = next((e for e in using if keep and (e["id"], e["line"]) == (p["habit_id"], p["line"])), None)          # 问完他自己改过的：答的不是现在这一句
             done = {**p, "status": STATUS[how], "answered": {"device_id": device_id, "t_ms": t}, "effect": _effect(p, how, text, rule, old, using)}
-            if keep and old is None and how != "edit":
+            if refill and how != "no" and text == p["line"]:
+                done["effect"] = UNBOUND
+            elif keep and old is None and how != "edit":
                 done["effect"] = "那条习惯你后来改过了，没动它" if any(e["id"] == p["habit_id"] for e in using) else "那条习惯已经不在用了"
             elif how != "no" and period.past(text):
                 done.update(effect="那段日子已经过了，没记", line=text)

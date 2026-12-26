@@ -190,7 +190,7 @@ def of_memory(conn: Connection, e: dict, action: str, after: str, where: dict, t
 
 def of_errand(d: dict, p: dict, link: dict, t: int) -> dict:
     """办事时填过的一格，照你的话换了一个值（d：原来填它的那条决定；p：重填的那一步 errand.step；link：{id, step}）。
-    target 里写着是哪个网站的、说的是谁（whose：依据说的是别人才有，errand/gate.py）：同一个网站、同一个人的同一格才算一样的（learn._box）。"""
+    target 的 site 及旧记录可能携带的 whose 只描述本次更正，不能证明不同任务的办事对象相同。"""
     old = d["payload"]
     return record(d, REFILL, {"kind": work.STEP, "id": old["errand"]["step"], "line": work.name(p), "site": p["site"], "whose": p.get("whose")}, old["detail"]["value"], p["value"],
                   {"by": "errand", "said": p["cites"][0]["line"]}, None, {}, {}, t, old["basis"] in MINE or not old["detail"]["exact"], {}, link)

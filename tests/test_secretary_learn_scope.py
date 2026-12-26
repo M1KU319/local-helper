@@ -18,7 +18,7 @@ from test_secretary_remembered import REMEMBER
 from test_secretary_scope import GEN, at, keep, remind, timed
 
 from local_helper import erase
-from local_helper.secretary import corrections, decisions, learn, ledger, period, rules
+from local_helper.secretary import consent, corrections, decisions, learn, ledger, period, rules
 from local_helper.secretary.client import follow
 
 STUDY = "周末学习的提醒，没说几点的都定在上午 11 点"
@@ -723,20 +723,67 @@ def refilled(lh, env, name: str, value: str, site: str = "visa.example", whose: 
         env.w.upload([{"source": "mac:errand", "kind": "errand.said", "ext_id": f"{eid}/s1", "t_event_ms": t, "payload": {"errand": eid, "said": order}}])
 
 
+def test_unbound_refill_is_not_evidence_for_a_personal_habit(lh, env):  # noqa: F811
+    """两个不同的申请对象均未获得宿主绑定，不能把相同的更正归给本人。"""
+    for order in ("替俱乐部今年的新成员提交申请", "再帮隔壁球队的队长填一张"):
+        refilled(lh, env, "职业", "退休", order=order)
+    lh.beat(ten())
+    assert len(corrs(env)) == 2
+    assert learns(env) == [] and lh.local.asked(LEARN) == []
+    assert [x["skipped"] for x in looked(env)] == ["没认准是给谁办的"] * 2
+
+
 @pytest.mark.parametrize("orders, whose, line", [
     (("帮我妈填养老金的申请表", "再帮我妈填一次养老金的申请表"), None, None), (("帮我填签证申请表", "帮我妈填养老金的申请表"), None, None), (("填一下签证申请表", "帮我填签证申请表"), None, "在 visa.example 办事时「职业」填「退休」"),
     (("帮我妈填养老金的申请表", "给妈妈填申请表"), "妈妈", "在 visa.example 给妈妈办事时「职业」填「退休」"), (("帮我填签证申请表", "帮我妈填养老金的申请表"), "妈妈", None), (("帮我给我妈填申请表",) * 2, "妈妈", "在 visa.example 给妈妈办事时「职业」填「退休」"), (("帮我和我妈填申请表",) * 2, None, None),
     (("", ""), None, None)])
-def test_whose_form_it_was_comes_from_the_order(lh, env, orders, whose, line):  # noqa: F811
-    """给谁办的，照他叫办那件事的话看：说到了别人、模型又没记下是谁的，一处也不算；记下了是谁的，他说的也要是那个人。看不到他怎么说的，不算。"""
+def test_orders_and_legacy_whose_cannot_bind_a_form(lh, env, orders, whose, line):  # noqa: F811
+    """曾由原话或 whose 推出的建议不再自动生成。相同习惯仍可由签名客户端明确录入。"""
     for x in orders:
         refilled(lh, env, "职业", "退休", whose=whose, said="职业填退休", order=x)
     lh.beat(ten())
-    assert [x["line"] for x in learns(env)] == ([line] if line else []), looked(env)
+    assert learns(env) == [] and heads(env) == {} and lh.local.asked(LEARN) == []
+    assert [x["skipped"] for x in looked(env)] == ["没认准是给谁办的"] * 2
+    assert [x["target"]["whose"] for x in corrs(env)] == [whose] * 2
+    if line:
+        saved = lh.client().remember("habit", line)
+        assert saved["line"] == heads(env)[saved["id"]]["line"] == line
+
+
+@pytest.mark.parametrize("status, answer", [("pending", "yes"), ("asked", "yes"), ("asked", "no"), ("asked", "same"), ("asked", "edit")])
+def test_old_unbound_refill_card_needs_explicit_input(lh, env, status, answer):  # noqa: F811
+    """模拟升级前的卡片。未发的撤下，已发的不能仅点“是”应用，手工重写保留原始出处。"""
+    c = lh.client()
+    for _ in range(2):
+        refilled(lh, env, "职业", "退休")
+    changes = corrs(env)
+    old = learn._card("fill:visa.example//职业", "在 visa.example 办事时「职业」填「退休」", "旧版建议",
+                      [x["correction_id"] for x in changes], {consent.Errand(x["errand"]["id"]) for x in changes}, c=changes[0])
+    if status == "asked":
+        old["payload"].update(status=status, message_id=uid())
+    lh.app.write([old], since=None)
+    lid = old["ext_id"]
+    if status == "pending":
+        assert learn.send(lh.app, ten(), lambda: 1) == 0
+        assert card(env)["status"] == "dropped" and card(env)["message_id"] is None
+    line = "在 visa.example 给妈妈办事时「职业」填「退休」"
+    kw = {"answer": "edit", "line": line if answer == "edit" else old["payload"]["line"]} if answer in ("same", "edit") else {"answer": answer}
+    result = c.learn(lid, **kw)
+    assert c.learn(lid, **kw) == result
+    if answer == "edit":
+        saved = heads(env)[result["habit_id"]]
+        assert saved["line"] == line and saved["origin"]["edited"] and saved["origin"]["learn_id"] == lid
+        assert consent.unpack(card(env)["seen"]) <= consent.told_in(saved)
+    else:
+        assert result["habit_id"] is None and heads(env) == {}
+        with env.pool.connection() as conn:
+            assert old["payload"]["line"] not in learn._known(conn, erase.ledger_top(conn))[0]
+        if answer != "no":
+            assert "办事对象" in result["effect"] and "没记" in result["effect"]
 
 
 def test_a_box_belongs_to_one_site_and_one_person(lh, env):  # noqa: F811
-    """同一格要同一个网站、同一个人才算一样的；那一句两样都写明，妈妈表上的「退休」不会变成他自己的。"""
+    """同名表格与旧对象标签不会把家人的偏好转给本人，手写的两条偏好保持独立。"""
     c = lh.client()
     refilled(lh, env, "职业", "退休", whose="妈妈")
     refilled(lh, env, "职业", "退休")
@@ -745,11 +792,16 @@ def test_a_box_belongs_to_one_site_and_one_person(lh, env):  # noqa: F811
     assert learns(env) == [] and lh.local.asked(LEARN) == []
     refilled(lh, env, "职业", "退休", whose="妈妈")
     lh.beat(ten(minutes=30))
-    assert card(env)["line"] == "在 visa.example 给妈妈办事时「职业」填「退休」"
-    c.learn(card(env)["learn_id"], answer="yes")
+    assert learns(env) == [] and heads(env) == {}
+    mother = "在 visa.example 给妈妈办事时「职业」填「退休」"
+    a = c.remember("habit", mother)
     refilled(lh, env, "职业", "退休")
     lh.beat(ten(minutes=60))
-    assert [x["line"] for x in learns(env)][1:] == ["在 visa.example 办事时「职业」填「退休」"]
+    assert learns(env) == [] and len(looked(env)) == len(corrs(env)) == 5
+    assert [h["line"] for h in heads(env).values()] == [mother]
+    personal = "在 visa.example 办事时「职业」填「退休」"
+    b = c.remember("habit", personal)
+    assert a["id"] != b["id"] and {k: h["line"] for k, h in heads(env).items()} == {a["id"]: mother, b["id"]: personal}
 
 
 @pytest.mark.parametrize("more, why", [({"said": "我妈退休了"}, "没认准是给谁办的"), ({"whose": "别人"}, "没认准是给谁办的"), ({"point": "act"}, "同意、签名只认他自己点的"),
@@ -765,7 +817,8 @@ def test_the_same_box_changed_to_two_values_is_not_asked(lh, env):  # noqa: F811
     for v in ("会计", "老师", "会计"):
         refilled(lh, env, "职业", v)
     lh.beat(ten())
-    assert learns(env) == [] and looked(env)[-1]["skipped"] == "一样的一格，他也填过别的"
+    assert learns(env) == [] and [x["after"] for x in corrs(env)] == ["会计", "老师", "会计"]
+    assert [x["skipped"] for x in looked(env)] == ["没认准是给谁办的"] * 3
 
 
 # ───────────── 取消的 ─────────────
