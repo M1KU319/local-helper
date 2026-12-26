@@ -1300,7 +1300,7 @@ def test_two_habits_one_of_them_the_reminder(lh, env):  # noqa: F811
                                 remind=[{"what": "量血压", "when": None, "repeat": "每天早上八点"}], same=["每天早上八点量血压"])
     assert sorted(lines) == ["周末别提醒量血压", "血压偏高"] and "「每天早上八点量血压」就是那条提醒，没另记成习惯" in note
     rec = env.scalar("SELECT payload FROM records WHERE kind = 'audit.remember' ORDER BY seq DESC LIMIT 1")
-    assert lh.local.asked(ORDERS) == [] and rec["owners"] == {"rule": [], "made": [1], "changed": [], "when": [], "placed": True}
+    assert lh.local.asked(ORDERS) == [] and rec["owners"] == {"rule": [], "made": [1], "changed": [], "dropped": [], "when": [], "placed": True}
     assert rec["theirs"] == [{"kind": "chat.habit", "clauses": [1], "why": "made", "kept": []}]
     lines, note = remember_note(lh, text, [habit("BP check at breakfast"), fact("血压偏高", "健康"), habit("no BP alarms at weekends")], remember=True,
                                 remind=[{"what": "量血压", "when": None, "repeat": "每天早上八点"}], same=["BP check at breakfast"])

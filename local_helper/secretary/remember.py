@@ -64,7 +64,7 @@ from ..gateway import Erased, Stale, error_text, plain
 from ..pseudonym import PERSONS
 from ..vision import BadAnswer, schema
 from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, PROACTIVE, REMINDER, SOURCE, again, consent, corrections, decisions, ledger, memory, people, period, phrase, rules, standing, when
-from .plain import (JOT, PEOPLE, SOMEONE, STRONG, WHO, Part, agrees, alone, always, as_written, bare_value, before_handed, between, borrowed, clauses_at, clauses_of, codes, copied, core, dated, declines, denied, disown, himself,
+from .plain import (JOT, PEOPLE, SOMEONE, STRONG, WHO, Part, agrees, alone, always, as_written, bare_value, before_handed, between, borrowed, clauses_at, clauses_of, codes, copied, core, dated, declines, denied, disown, drops, himself,
                     inside, is_reminder, joined, kin, lent, mentions, missed, myself, near, nearest, only_always, opened, others, owner, parts, persons, picks, refs, sentence, tells, that_day, there, to_note, to_remind, undated)
 from .plain import his as in_his
 from .when import day_time
@@ -465,10 +465,11 @@ QUIET = "- 他这句话里还有一样要记的事，程序自己会在回答的
 
 class Owners(NamedTuple):
     """他这段话的每一小句归哪一步（Hear._owners，编号照 clauses_at，从 1 数）。rule：程序自己读得准是在定以后怎么办的，归记忆；made：这一轮新建的、正在问他要不要建的一条提醒是从这一句来的，不从这里记习惯；
-    changed：改了、取消了、正在问他要不要改的一条是从这一句来的，习惯和事实都不记；when：只说了新建的那条什么时候；别的归记忆。placed：这一轮的每一条提醒都找到了是从哪一句来的。"""
+    changed：改了、取消了、正在问他要不要改的一条是从这一句来的，习惯和事实都不记；dropped：说的是记着的哪一条不要了（撤了，或者正在问他要不要撤），也都不记；when：只说了新建的那条什么时候；别的归记忆。placed：这一轮的每一条提醒都找到了是从哪一句来的。"""
     rule: set[int] = set()
     made: set[int] = set()
     changed: set[int] = set()
+    dropped: set[int] = set()
     when: set[int] = set()
     placed: bool = True
 
@@ -1017,25 +1018,31 @@ class Hear:
                 made |= (here := named & timed or named)
                 times |= {n for t in h.times if not any(t in cs[k - 1] for k in named) for n, c in enumerate(cs, 1) if t in c}
             placed = placed and bool(here)
-        return Owners(rule, made - changed - rule, changed - rule, times - made - changed - rule, placed)
+        gone = self.fix is not None and (self.fix.gone or any(not x["more"] for x in self.left))          # 记着的一条撤了，或者正在问他要不要撤（correct.Fix）
+        dropped = {n for n, c in enumerate(cs, 1) if drops(c)} - changed - rule if gone else set()
+        return Owners(rule, made - changed - dropped - rule, changed - rule, dropped, times - made - changed - dropped - rule, placed)
 
     def _memorys(self, items: list[dict], text: str, rec: dict) -> list[dict]:
         """摘出的几件（items）里，照 _owners 归记忆的。
           · 习惯：整条都从提醒的那几句来的，不记，说一声没另记；一半是的，还不知道是不是同一件，_ordered 再问一次。
+          · 说记着的哪一条不要了的那几句（「周末练吉他那条规矩不要了」）：习惯、事实都不记，不然撤掉一条又多出一条「…取消了」；整句说的就是这个的，摘出的认不出是哪一句的也算。
           · 事实：只有改了、取消了提醒的那几句不算（「周日的练吉他改到周六」）；还说了别的的（「练吉他改到周六，因为周日我要上班了」），只记别的那几句。新建提醒的那一句里说了他的事，照记
             （「提醒我周五给住在利兹的妹妹打电话」）。
         没记的、少记了几句的，留底里写着是哪几句、为什么（theirs）。"""
         out, own, rec["theirs"] = [], self.owners, []
         for it in items:
-            ns, theirs = standing.where(it["line"], text, True), own.changed if it["kind"] == FACT else own.made | own.changed
+            ns = standing.where(it["line"], text, True) or (own.dropped if {*self._said} <= own.dropped else set())
+            theirs = own.changed | own.dropped | (own.made if it["kind"] == HABIT else set())
             left = ns - theirs - (own.when if it["kind"] == HABIT else set())
             if not ns & theirs or left and it["kind"] == HABIT:
                 out.append(it)
                 continue
-            rec["theirs"].append({"kind": it["kind"], "clauses": sorted(ns & theirs), "why": "changed" if ns & own.changed else "made", "kept": sorted(left)})
+            rec["theirs"].append({"kind": it["kind"], "clauses": sorted(ns & theirs), "why": "changed" if ns & own.changed else "dropped" if ns & own.dropped else "made", "kept": sorted(left)})
             if left:
                 out.append({**it, "line": self.reading.words(left), "values": None})
             elif it["kind"] == HABIT:
+                if ns & own.dropped:
+                    continue
                 self._lent(it["line"])
                 self.told.append(Note(f"他说的「{it['line']}」就是那条提醒，没另记成习惯（不用特意跟他说）。"))
         return out
@@ -1043,7 +1050,7 @@ class Hear:
     def _spoken(self) -> set[int]:
         """他这段话里归提醒的几段（_owners），和模型说不相干、另有着落的。它们不是同一句里那条吩咐的条件、例外，不跟着它记（「明天下午三点提醒我看牙，以后周末都别给我排事」）。"""
         r, touched = self.reading, self.fix is not None and self.fix.touched
-        return r.rest & (self.owners.made | self.owners.changed | self.owners.when | {n for n in r.rest if touched and rules.lifts(r.cs[n - 1])})
+        return r.rest & (self.owners.made | self.owners.changed | self.owners.dropped | self.owners.when | {n for n in r.rest if touched and rules.lifts(r.cs[n - 1])})
 
     def _standing(self, items: list[dict]) -> list[dict]:
         """摘出的几件，照问过的（reading）定记不记、记哪几个字：
@@ -1136,7 +1143,7 @@ class Hear:
         mine = spoken | {x for xs in where for x in xs}
         for o in r.orders:
             no_ = o.kind not in (standing.MAY, standing.GONE) and rules.bans(r.words({*o.what}))
-            if o in used or {*o.what} <= self.owners.made | self.owners.changed or o.kind == standing.GONE or not o.all & r.marked or not (o.kind == standing.TELL and o.on or no_ or r.run(o)):
+            if o in used or {*o.what} <= self.owners.made | self.owners.changed | self.owners.dropped or o.kind == standing.GONE or not o.all & r.marked or not (o.kind == standing.TELL and o.on or no_ or r.run(o)):
                 continue
             how, line = r.how(o), line_of(o, taken := mine - o.all)
             if self._about_it({*o.what}, line):
@@ -1145,7 +1152,7 @@ class Hear:
         for a, b, _ in r.runs:                       # 定几点、几条的一截，模型没说它是哪一件
             if not {*range(a + 1, b + 1)} & (r.claimed | mine):
                 unsure(r.words(r.beside({*range(a + 1, b + 1)}) - mine))
-        for n in sorted(standing.find(r.text, []) & r.marked - r.claimed - self.owners.made - self.owners.changed):          # 他说以后别做的一段，模型没说它是哪一件
+        for n in sorted(standing.find(r.text, []) & r.marked - r.claimed - self.owners.made - self.owners.changed - self.owners.dropped):          # 他说以后别做的一段，模型没说它是哪一件
             if rules.bans(r.cs[n - 1]) and not self._about_it({n}, r.cs[n - 1]) and not any(r.cs[n - 1].strip("，,。.；;！! \n") in x for x in [*quoted, *(y["line"] for y in out)]):
                 unsure(r.words(r.beside({n}) - mine | {n}))
         for it in (some := out if asked else [{**it, "heard": it["line"], "his": his(it, ns)} for it, ns in zip(items, where)]):

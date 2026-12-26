@@ -35,7 +35,7 @@ def test_a_rule_about_reminders_is_his_rule_not_a_reminder(lh, env, found):  # n
     说了几点的、别的事、平日的，都不照它。"""
     note = turn(lh, uid(), 1, GUITAR, remember=True, heard=[habit(GUITAR)], remind=found, same=[GUITAR])
     assert governs(env) == {GUITAR: ELEVEN} and not live(env) and "没另记" not in note and lh.local.asked(ORDERS) == [], note
-    assert kept(env)["owners"] == {"rule": [1, 2], "made": [], "changed": [], "when": [], "placed": True}
+    assert kept(env)["owners"] == {"rule": [1, 2], "made": [], "changed": [], "dropped": [], "when": [], "placed": True}
     c, sunday = lh.client(), f"{day(6).month}月{day(6).day}号"
     (rid,) = remind(lh, c, "练吉他", sunday, {rules.topic(ELEVEN["on"]): "是"})
     assert at(env, rid) == "11:00" and GUITAR in str(timed(c, rid))
@@ -269,3 +269,20 @@ def test_a_rule_says_nothing_more_when_nothing_was_asked(lh, env, before):  # no
 @pytest.mark.parametrize("text", ["谢谢", "好的，明天早上七点"])
 def test_polite_words_alone_are_not_a_rule(text):
     assert rules.settled(text, date.today()) == (set(), text)
+
+
+@pytest.mark.parametrize("text,heard,want", [
+    ("周末倒厨余垃圾那条规矩不要了", [habit("周末倒厨余垃圾那条规矩取消，不用再提醒")], []),
+    ("周末倒厨余垃圾那条规矩不要了", [fact("周末不用倒厨余垃圾", "其他")], []),
+    ("倒厨余垃圾那条不要了", [habit("倒厨余垃圾不用再提醒")], []),
+    ("倒厨余垃圾那条不要了，我不对花粉过敏", [habit("倒厨余垃圾不用再提醒"), fact("不对花粉过敏", "其他")], ["不对花粉过敏"]),
+    ("周末倒厨余垃圾那条规矩不要了，以后周末上午别给我排事", [habit("以后周末上午别给我排事")], ["以后周末上午别给我排事"])])
+def test_taking_a_rule_back_never_leaves_another_one(lh, env, text, heard, want):  # noqa: F811
+    """说记着的一条不要了（撤了，或者还在问他）：这一小句归撤的那一步，模型又摘成一条「…取消了」的，不记，也不拿它换掉那一条；同一句里别的照记。"""
+    turn(lh, uid(), 1, RULE, remember=True, heard=sets(RULE))
+    (mid,) = heads(env)
+    turn(lh, conv := uid(), 1, text, remember=True, heard=[{**x, "replaces": mid if x["line"] not in want else None} for x in heard],
+         points=[{"target": mid, "action": "undo", "reason": None}])
+    now = heads(env)
+    assert [e["line"] for i, e in now.items() if i != mid and e["status"] == "active"] == want and now[mid]["replaced_by"] is None, now
+    assert now[mid]["status"] == "removed" or f"要不要撤销「{RULE}」？" in noted(env, conv)

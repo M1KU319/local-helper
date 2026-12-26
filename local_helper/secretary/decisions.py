@@ -757,14 +757,16 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
                   for m in kept["made"]]
         lines += [f"以前就记着{line(x)}" for x in kept["same"]]
         lines += [f"你不许我做的，不用守了{line(x)}" for x in kept.get("dropped", [])]
-        theirs = {x["kind"] for x in kept.get("theirs", [])}
+        theirs = {x["kind"] for x in kept.get("theirs", []) if x["why"] != "dropped"}
+        if any(x["why"] == "dropped" for x in kept.get("theirs", [])):
+            lines.append("有一处说的是记着的哪一条不要了，见“改”，没另记")
         if kept.get("orders") or HABIT_KIND in theirs:
             lines.append("有一条说的是这一轮的提醒，没另记成习惯")
         if FACT_KIND in theirs:
             lines.append("有一处说的就是改提醒，照着改了、问你了，没另记成关于你的事")
         if kept.get("asked"):
             lines.append("有没记的（没说内容、没认出是哪一句、没说清是谁、太长……），告诉你了")
-        elif not kept["made"] and not kept["same"] and not kept.get("orders") and not theirs and not kept.get("dropped"):
+        elif not kept["made"] and not kept["same"] and not kept.get("orders") and not kept.get("theirs") and not kept.get("dropped"):
             lines.append("看了一遍，没有要记住的")
     if "memory" in r:
         used, here = r["memory"], r.get("no_cloud") or r.get("refused") or r.get("stay")
