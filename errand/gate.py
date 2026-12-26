@@ -665,8 +665,15 @@ def click(a: dict, st: dict) -> dict:
         raise Stop("表单带有文件，上传请用户自己来。")
     go = form.get("host") or link or i["host"]
     path = form.get("path") or i.get("path") or ""
+    address = path
+    if form and i.get("plan"):
+        try:
+            address = sites.destination(i)
+            path = address.removeprefix(i["targetOrigin"])
+        except (KeyError, ValueError, OSError, TypeError, AttributeError):
+            raise Stop("无法核验表单的提交地址，先刷新页面。") from None
     if path:
-        protect_address(path, path)
+        protect_address(address, path)
         check_destination(path)
     navigation = (not form and (link or i["role"] == "tab" or i["opens"])) or form.get("method") == "get"
     level = max(risk(text, path), risk(i["label"]))

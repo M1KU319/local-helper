@@ -14,6 +14,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createHmac, randomBytes } from 'node:crypto';
 import os from 'node:os';
+import { reference, serve } from './destination.mjs';
 
 const M = os.homedir() + '/.qwen/browser-use/node_modules/';
 const { setupBrowserRuntime, closeBrowserRuntime } = await import(M + '@qwen-code/browser-use/dist/index.js');
@@ -102,7 +103,7 @@ function describe(el) {
   const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
   return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
-    scope, slot, entry: entry(t), submission, position: position(t),
+    scope, slot, entry: entry(t), submission, position: position(t), caption: clean(t.innerText),
     text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
     veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true || a('aria-readonly') === 'true',
     disabled: t.disabled === true || a('aria-disabled') === 'true' || !!t.closest('fieldset[disabled]'),
@@ -172,10 +173,11 @@ function item(role, name, d) {
   const secret = d.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
   const plan = d.submission && { ...d.submission, settings: seal([d.destination, d.submission.settings]), entries: d.submission.entries.map(seal) };
+  if (plan) plan.address = reference(plan.settings, d.destination);
   return { origin: d.origin, targetOrigin: d.targetOrigin, scope: d.scope && seal([d.frame, d.scope]), slot: d.slot, entry: seal(d.entry), plan,
     role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
     value: secret || d.veiled ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
-    [identity]: [d.frame, d.position, d.own, d.label, d.autocomplete, d.required, d.readonly, d.disabled, d.veiled, d.options],
+    [identity]: [d.frame, d.position, d.own, d.label, d.autocomplete, d.required, d.readonly, d.disabled, d.veiled, d.options, ...(CLICK.includes(role) ? [d.caption, d.text] : [])],
     readonly: d.readonly, disabled: d.disabled, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, [destination]: d.destination, href: d.href, path: d.path, opens: d.opens };
 }
 // 单选组共用读回值，但各选项仍分别进入提交快照。无原生表单的同名控件按 ref 区分。
@@ -210,6 +212,9 @@ async function look() {
   for (const i of Object.values(state.items)) if (i.plan) {
     const listed = Object.values(state.items).filter(x => x.scope === i.scope && x.slot >= 0);
     if (listed.some(x => i.plan.entries[x.slot] !== x.entry)) throw new Error('读取清单时表单已改变，请重新 look。');
+  }
+  if (Object.values(state.items).some(i => i.plan?.address)) {
+    await serve(digest => Object.values(state.items).find(i => i.plan?.address?.digest === digest)?.[destination]);
   }
   const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
   lines.forEach((l, n) => {
@@ -260,7 +265,7 @@ async function still(ref, was = state.items[ref]) {
   const now = (await loc.count()) === 1 ? item(was.role, was.role === 'radio' || CHOICE.includes(was.role) ? was.choice : '', await loc.evaluate(describe)) : null;
   if (now?.form && (!now[destination] || !now.plan || now.plan.upload)) throw new Error('无法核验表单提交地址，请用户自己操作。');
   const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.origin, i.targetOrigin, i.form, i.scope, i.slot, i.entry, i.plan, i[destination], i.href, i.path, i.opens, i.group, i[identity]]);
-  if (!now || gist(now) !== gist(was) || (CLICK.includes(was.role) && !was.text.endsWith(now.text))) { await look(); throw new Error('页面变了，先 look 再来。'); }
+  if (!now || gist(now) !== gist(was)) { await look(); throw new Error('页面变了，先 look 再来。'); }
   return now;
 }
 
@@ -307,6 +312,7 @@ async function click(args) {
   if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
   if (g.decision === 'ask' || g.leaves) {      // 用户点头的是那张清单，页面上的值变了要重新问；要离开这一页的，关卡看过以后又空了的也要再过一遍关卡
     const was = { ...state.seen }; await look();
+    if (CLICK.includes(i.role) && state.items[ref]?.text !== i.text) throw new Error('页面变了，先 look 再来。');
     const gone = Object.entries(state.seen).filter(([k, s]) => (!i.form || !s.scope || s.scope === i.scope) && was[k]?.value && !s.value).map(([, s]) => `「${s.label}」`);
     if (gone.length) throw new Error(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
     // 原生表单由 still 核对按顺序捕获的完整控件。其他脚本按钮只能核对当前页的可见控件。
