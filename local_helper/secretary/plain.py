@@ -423,7 +423,7 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
         if not any(c.a <= m.start() < c.b and not any(a <= m.start() and m.end() <= b for a, b in held) for m in _REWRITES.finditer(t) for c in about):
             return done[0].text
     if action in ("cancel", "undo") and not any(_names(c.text, line, act) for c in done) and (
-            lost := next((c.text for c in about if c not in done and not _dropped(c.text, line, action, base, repeated)), None)):
+            lost := next((c.text for c in about if c not in done and not affirms(c.text) and not _dropped(c.text, line, action, base, repeated)), None)):          # 「对，取消吧」：「对」是答应一声，不是一件事
         return Doubt(f"不知道是「{_topic(lost, line)}」，还是这一条不要了")
     if lost := _around(cs, about, done, line, action, action != "retime" or turned, base):
         return lost

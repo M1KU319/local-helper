@@ -702,10 +702,10 @@ def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     # 两条都说得通：不动，问他，备注里列出像是哪几条
     remind(lh, c, a, "明天提醒我取快递单", "取快递单", "明天")
     talk(lh, c, b, "快递那个取消", [{"target": None, "action": "cancel", "when": None}])
-    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单），没动。请问他是哪一条") and len(corrs(env)) == 1
+    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单，别的对话里建的），没动。请问他是哪一条") and len(corrs(env)) == 1
     # 模型自己挑了一条的也一样；他把那条说全了，就是那条
     talk(lh, c, b, "快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
-    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单），没动。请问他是哪一条") and len(corrs(env)) == 1
+    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单，别的对话里建的），没动。请问他是哪一条") and len(corrs(env)) == 1
     talk(lh, c, b, "取快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
     assert head(env, here)["status"] == "cancelled" and len(corrs(env)) == 2
 

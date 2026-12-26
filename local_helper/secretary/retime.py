@@ -731,7 +731,7 @@ def is_once(said: str | None, which: str | None, text: str, flagged: bool, now: 
     why = "没说清是只那一次，还是以后都这样"
     if named := _named(text, now, said):
         days = phrase.text_of(named)
-        if re.search("[到至]" + re.escape(days), t):              # 「取消到一月」：一月算不算在里面，两种说法对不上
+        if f"到{days}" in t or f"至{days}" in t:                 # 「取消到一月」：一月算不算在里面，两种说法对不上
             raise Unclear(why)
         if days not in t or any(w.kind == "?" or (w.v.b if w.kind == "S" else max((x for d in w.v for x in d.options), default=date.min)) < now.date() for w in named):
             raise Unclear(why)                                # 说到好几处日子，没说是哪几天，那天过去了：不知道他说的是哪一次
