@@ -42,7 +42,7 @@ def compact(row: dict) -> dict:
     if "line" in row:
         terms = row.get("terms") or {}
         return dict(id=row["id"], version=row["seq"], line=row["line"], kind=row["kind"],
-                    ban=memory.banned(row), rule=terms.get("preference") or row.get("rule"),
+                    ban=memory.policy(row), rule=terms.get("preference") or row.get("rule"),
                     enforcement=memory.enforcement(row), deny=terms.get("deny"))
     return dict(id=row["ext_id"], version=row["seq"], **{k: row["payload"].get(k)
                 for k in ("text", "tz", "repeat", "due_ms", "fired_ms", "origin")})

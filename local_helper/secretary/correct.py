@@ -56,7 +56,7 @@ def undo(app, cid: str, device_id: str) -> dict:
                     raise memory.Gone(cid)
                 if (e["status"], e["removed_by"]) != ("removed", "undo"):
                     raise Changed(cid)
-                if not memory.banned(e):
+                if not memory.policy(e):
                     authority.require(conn, "remember")
                 recs, now = [memory.version(e, {"status": "active", "removed_by": None}, cause, t)], memory.as_now(conn, (kind,))
                 starts = period.spans(e["line"])[0] if period.coming(e["line"]) else None

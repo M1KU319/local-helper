@@ -1,4 +1,4 @@
-"""结构化偏好、适用范围和主动消息上限。旧禁令的防护单独保留在 bans。"""
+"""结构化偏好、适用范围和主动消息上限。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from collections.abc import Iterable
 from datetime import date
 from typing import NamedTuple
 
-from .. import sensitive
 from ..inference import schema
 from . import period, phrase
 from .when import span
@@ -116,19 +115,6 @@ def quiet(rule: dict | None) -> bool:
 def barring_line(e: dict) -> bool:
     """记下的一条是不许找他的（哪几个钟点、哪几天、一直）。"""
     return (e.get("rule") or {}).get("kind") in ("hours", "daily")
-
-
-# 仅用作无结构化标记的旧记录保护，不据此推算时段、数量，也不解除已有禁令。
-_BAN = re.compile("(?<![特分级类区个识鉴派辨送离告性派])别(?![的人处名墅致扭针墨是]|忘|漏|落下|错过|弄丢|迟到)|(?<!要)不要(?!紧|忘|漏|落下|错过|弄丢|迟到|钱|求)|不许|不准|(?<!能)不能(?!忘|漏|少|没有)|不可以?(?![思能])|不得(?![不已了])|"
-                  "禁止|严禁|切勿|请勿|勿(?=[动扰打发给提])|甭|(?:绝|再也)不(?:要|能|许|准)?|不再|"
-                  "(?<![是要会能用必])不(?:主动|擅自|随便|私自)?(?:替|帮|跟|和|给|把|向|往|对(?=\\w)(?![不啊呀吧])|发|打|回复?|提(?!前|醒)|说|讲|写|用(?=[^再]*[字词表语文])|推荐|联系|透露|告诉|约|订|买|付|转发?|删|动|碰|打扰|催|谈|聊)|"
-                  r"(?<![a-z])(?:never|don['’]?t|do not|must not|mustn['’]?t|no more|stop)(?![a-z])", re.I)
-
-
-def bans(line: str) -> bool:
-    """没有结构化标记的历史记录，保留原有禁令保护，不能据此获得授权。"""
-    line = period.unmarked(line)
-    return _BAN.search(phrase.norm(line)) is not None or _BAN.search(line) is not None          # norm 去掉了空格，英文照原样看
 
 
 def temporary(e: dict) -> bool:
@@ -293,9 +279,12 @@ def say(rule: dict) -> str:
     return f"{head}{WHAT[kind].removesuffix('提醒') if head.endswith('的提醒，') else WHAT[kind]}都定在{spoken(rule['at'])}{tail}"
 
 
-def managed(line: str, rule: dict | None, hush: bool | None) -> str | None:
-    """记住的一句管到了程序的哪一样，给人看：rule 那一样；说到“发不发出去”的（按词，或者本机模型看过：hush），写清楚那只认他点的。都没有是 None。"""
-    return "；".join([*([describe(rule)] if rule else []), *([ONLY_CLICKS] if hush or sensitive.says_out(line) else [])]) or None
+def managed(rule: dict | None, hush: bool | None) -> str | None:
+    """展示已保存的规则和保密状态，不重新解释原文。"""
+    notes = [describe(rule)] if rule else []
+    if hush:
+        notes.append(ONLY_CLICKS)
+    return "；".join(notes) or None
 
 
 # ───────────── 照哪一条 ─────────────

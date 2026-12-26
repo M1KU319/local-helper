@@ -725,7 +725,7 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
             elif how != "no" and period.past(text):
                 done.update(effect="那段日子已经过了，没记", line=text)
             elif old is not None and how == "no":
-                if not memory.banned(old):
+                if not memory.policy(old):
                     authority.require(conn, "forget")
                 recs.append(memory.version(old, {"status": "removed", "removed_by": "app"}, by, t))
             elif how == "edit" or how == "yes" and old is None:

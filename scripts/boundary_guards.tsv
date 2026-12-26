@@ -87,7 +87,6 @@ local_helper/secretary/errands.py typed BOUNDARY_REGEX 41beb055ef0eb554	source
 local_helper/secretary/learn.py _kept TEXT_GATE 56956032c5c31aa8	memory
 local_helper/secretary/learn.py _box TEXT_GATE d0fbed5897ba2fa4	memory
 local_helper/secretary/memory.py bare BOUNDARY_REGEX 798004fe6b1a41d4	memory
-local_helper/secretary/memory.py banned INTENT_DEP 816d1c41afd77b04	legacy-ban
 local_helper/secretary/memory.py front BOUNDARY_REGEX 4deba12b5888ce63	memory
 local_helper/secretary/memory.py parse TEXT_GATE 481f42dc3185ca4a	memory
 local_helper/secretary/memory.py parse BOUNDARY_REGEX 0a910984de162868	memory
@@ -110,8 +109,6 @@ local_helper/secretary/phrase.py number BOUNDARY_REGEX dc50f49e7bd36e1a	privacy
 local_helper/secretary/plain.py core BOUNDARY_REGEX bec4ccc53c27b7fe	privacy
 local_helper/secretary/plain.py core BOUNDARY_REGEX 22ca82d3ad5089c9	privacy
 local_helper/secretary/plain.py undated BOUNDARY_REGEX 7fc4cbd972b7a67a	privacy
-local_helper/secretary/rules.py bans BOUNDARY_REGEX a18b4e35f905847b	legacy-ban
-local_helper/secretary/rules.py bans BOUNDARY_REGEX 460830abf40ad91c	legacy-ban
 local_helper/secretary/rules.py known BOUNDARY_REGEX af2cbf2e478f6939	policy
 local_helper/secretary/rules.py _fits TEXT_GATE 72af8f63a8b80f43	policy
 local_helper/secretary/rules.py undoubted BOUNDARY_REGEX 11eeb47ab2144362	policy

@@ -6,21 +6,30 @@ import pytest
 from test_agent_kernel import accepted, commit, create, lh, plan
 from test_secretary_memory import heads
 from local_helper.contracts import Conflict
-from local_helper.secretary import HABIT, authority, heartbeat, memory, period, rules, standing
+from local_helper.secretary import HABIT, authority, heartbeat, ledger, memory, period, rules, standing
 
 
 @pytest.mark.parametrize("line", [
     "以后别给房东打电话", "以后都别跟我提赵敏", "不要再给我推荐奶茶", "邮件里不写电话号码", "不要用感叹号", "别替我回工作群的消息", "绝不要把地址告诉别人", "不能删照片", "不主动给房东发消息",
     "开会的时候不要打扰我", "周末不谈工作", "晚上十点以后别给我发消息", "Never call my landlord", "Don't use emojis"])
 def test_what_he_forbids(line):
-    assert rules.bans(line)
+    # 无条款旧账仍需核实。保存禁令原文既不能据此授予权限，也不能臆造工具范围。
+    old = dict(id="h1", kind=HABIT, line=line)
+    assert memory.banned(old) and not memory.policy(old) and memory.enforcement(old) == "clarify"
+    recorded = dict(old, terms=dict(kind=standing.BAN, enforcement="recorded"))
+    assert memory.banned(recorded) and memory.enforcement(recorded) == "recorded"
+    assert not authority.blocked([old, recorded])
 
 
 @pytest.mark.parametrize("line", [
     "邮件都用英文回", "别忘了每天提醒我吃药", "不用每次都问我", "没说几点的提醒定在早上 8 点", "特别重要的事打电话给我", "分别列出来", "不要紧的事放到周末说", "订机票先看价格，不要求直飞",
     "不能忘了带护照", "可以给房东打电话了", "跟进的事晚上问我"])
 def test_what_is_no_ban(line):
-    assert not rules.bans(line)
+    item = dict(id="h1", kind=HABIT, line=line, terms={"kind": standing.DO})
+    assert not memory.banned(item) and memory.enforcement(item) is None
+    assert not authority.blocked([item])
+    constrained = dict(item, terms={"kind": standing.BAN, "deny": ["remind"]})
+    assert memory.policy(constrained) and authority.blocked([constrained]) == {"remind": "h1"}
 
 
 def ban(line, **kw):
@@ -132,8 +141,8 @@ def test_no_effect_before_explicit_start_or_after_end(lh, monkeypatch):
     ("房东要是回邮件了就告诉我", standing.TELL, True, False),
     ("如果是推销的就别再告诉我", standing.BAN, False, True),
     ("要是下雨就不要再提醒我跑步", standing.BAN, False, True),
-    ("房东要是回邮件了就别再告诉我", standing.TELL, False, True),
-    ("以后别自己找人修，要是漏水了就告诉我", standing.TELL, False, True),
+    ("房东要是回邮件了就别再告诉我", standing.BAN, False, True),
+    ("以后别自己找人修，要是漏水了就告诉我", standing.BAN, False, True),
     ("房东要是回邮件了就告诉我", standing.NEITHER, False, False),
 ])
 def test_manually_written_prohibitions_and_conditional_watches(lh, line, proposed, watch, ban_expected):
@@ -146,11 +155,76 @@ def test_manually_written_prohibitions_and_conditional_watches(lh, line, propose
     lh.app.fill_memory()
     [h] = heads(lh.env).values()
     assert h["line"] == line and memory.banned(h) is ban_expected and memory.watches(h) is watch
-    if ban_expected and proposed != standing.BAN:
-        assert h.get("terms") is None and h["values"] is None and memory.enforcement(h) == "clarify"
-    else:
-        assert h["values"] == [] and h["terms"]["kind"] == proposed
-        lh.app.fill_memory()
-        assert len(lh.local.asked(FILL)) == 1
+    assert h["values"] == [] and h["terms"]["kind"] == proposed
+    lh.app.fill_memory()
+    assert len(lh.local.asked(FILL)) == 1
     with lh.env.pool.connection() as conn:
         assert len(heartbeat.watched(conn)) == int(watch)
+
+
+def install_old_habit(lh, line, *, written):
+    files = lh.app.memory_files()
+    origin = {"by": "written"} if written else {"by": "said", "conversation_id": "synthetic", "turn": 1}
+    old = memory.new(HABIT, "h1", line, None, None if written else [], origin,
+                     None if written else origin, dict(by="file" if written else "said"), ledger.now_ms(), hush=False)
+    del old["payload"]["terms"]  # 引入 terms 以前的记录，保留原版缺字段。
+    with memory.locked(files.pool) as conn:
+        with memory.writing(conn):
+            memory.append(files, conn, [old])
+        memory.publish(files, conn)
+
+
+@pytest.mark.parametrize("line", [
+    "房东要是回邮件了就别再告诉我", "以后别自己找人修，要是漏水了就告诉我", "採用しないでください", "⟐ β",
+])
+def test_unclassified_legacy_habit_cannot_become_a_watch_during_backfill(lh, line):
+    from test_secretary import FILL
+
+    install_old_habit(lh, line, written=True)
+    lh.local.answers[FILL] = {"lines": [{"id": "h1", "values": [], "rule": rules.NONE,
+                                          "terms": {**standing.NONE, "kind": standing.TELL}}]}
+    lh.app.fill_memory()
+    h = heads(lh.env)["h1"]
+    assert h["line"] == line and h.get("terms") is None and h["values"] is None
+    assert memory.banned(h) and memory.enforcement(h) == "clarify" and not memory.watches(h)
+    with lh.env.pool.connection() as conn:
+        assert not heartbeat.watched(conn)
+
+
+def test_legacy_guard_is_not_authority_to_block_or_bypass_other_tools(lh):
+    from local_helper.secretary.client import ApiError
+
+    c, line = lh.client(), "シルク見本"
+    install_old_habit(lh, line, written=False)
+    turn = accepted(lh, c.device_id)
+    version = turn[1].versions["h1"]
+    candidate, = turn[1].context["memory"]
+    local, = lh.env.r.get("/v1/memory/habits")["habits"]
+    for row in (candidate, local):
+        assert row["id"] == "h1" and row["ban"] is False and row["enforcement"] == "clarify"
+    assert local["may_tell_outside"] is False
+    for action in (dict(tool="forget", target="h1", version=version),
+                   dict(tool="remember", kind="habit", line="新样本", values=[], starts=None, ends=None, replaces="h1", version=version)):
+        with pytest.raises(Conflict, match="protected_memory"):
+            commit(lh, turn, plan(action))
+    assert heads(lh.env)["h1"]["seq"] == version
+    assert commit(lh, turn, plan(create())).code == "ok"
+    written = ban("仅限制删除", deny=["forget"])
+    result = commit(lh, accepted(lh, c.device_id), plan(written))
+    lock = result.evidence["effects"][0]["id"]
+    policies = {row["id"]: row for row in lh.env.r.get("/v1/memory/habits")["habits"]}
+    assert policies[lock]["ban"] is True and policies[lock]["enforcement"] == "enforced"
+    with pytest.raises(ApiError) as exc:
+        c.rewrite("h1", None, line)
+    assert exc.value.status == 403 and heads(lh.env)["h1"]["seq"] == version
+    assert c.rewrite(lock, None, written["line"])["status"] == "removed"
+    assert c.rewrite("h1", None, line)["status"] == "removed"
+
+
+def test_managed_displays_only_saved_state():
+    assert rules.managed(None, None) is None
+    assert rules.managed(None, False) is None
+    assert rules.managed(None, True) == rules.ONLY_CLICKS
+    rule = dict(kind="time", at="07:00")
+    assert rules.managed(rule, False) == rules.describe(rule)
+    assert rules.managed(rule, True) == rules.describe(rule) + "；" + rules.ONLY_CLICKS

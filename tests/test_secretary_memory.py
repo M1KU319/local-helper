@@ -845,8 +845,18 @@ def managing(c, mid: str) -> list[str]:
 def test_he_can_see_what_a_line_he_wrote_came_to_manage(lh, env):
     """他亲手写在文件里的一句认成了规矩：写一条决定，说管到了什么（那一句只写编号）；又填一次不再写。已有禁止项不被填值放松。结构化偏好由 Agent 明确决定，核验结果在决定中可见。"""
     c, habits = lh.client(), Path(lh.settings.habits)
-    lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00"), "只说下午的提醒不要定在 4 点": {**clock("16:00"), "kind": "afternoon"},
-                                         "晚上的提醒放在 9 点半": {**clock("21:00"), "kind": "evening"}})
+    propose = rule_filled({EIGHT: clock("08:00"), "只说下午的提醒不要定在 4 点": {**clock("16:00"), "kind": "afternoon"},
+                           "晚上的提醒放在 9 点半": {**clock("21:00"), "kind": "evening"}})
+
+    def conflict(prompt):
+        # 禁止项与设置时刻的结构化指令矛盾，不能借提取偏好把禁令变成默认时刻。
+        answer = propose(prompt)
+        for row in answer["lines"]:
+            if row["id"] == "h2":
+                row["terms"]["kind"] = standing.BAN
+        return answer
+
+    lh.local.answers[FILL] = conflict
     habits.write_text(f"- {EIGHT}\n- 只说下午的提醒不要定在 4 点\n- 晚上的提醒放在 9 点半\n")
     lh.app.sync_memory()
     lh.app.fill_memory()
@@ -1006,9 +1016,13 @@ def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
     assert {k: [e["id"] for e in es] for k, es in rules.of(ways).items()} == {"time": ["h3"], "daily": ["h4"]}
     context = memory.for_model(ways)
     assert [(e["id"], e["line"]) for e in context if not rules.known(e["rule"])] == [
-        ("h2", lines["h2"][0]), ("h1", lines["h1"][0])]
+        ("h1", lines["h1"][0]), ("h2", lines["h2"][0])]
+    # Only the saved daily limit is prioritized. Unknown text must neither
+    # grant cloud access nor masquerade as a confirmed prohibition.
+    assert [e["id"] for e in context if memory.policy(e)] == ["h4"]
+    assert [e["id"] for e in context if memory.enforcement(e) == "clarify"] == ["h1", "h2"]
     assert [(e["id"], e["line"]) for e in context] == [
-        (mid, lines[mid][0]) for mid in ("h2", "h4", "h1", "h3")]
+        (mid, lines[mid][0]) for mid in ("h4", "h1", "h2", "h3")]
     # 已知规则交给本地 Agent，内核独立核对实际限额。
     seen = []
 

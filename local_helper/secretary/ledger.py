@@ -175,7 +175,11 @@ def memory_entry(r: dict) -> dict:
     就算被换掉了。"""
     p, over = r["payload"], period.spans(r["payload"]["line"])[1]
     ended = {"status": "replaced", "ended": over.isoformat()} if over and p["status"] == "active" and over <= period.today() else {}
-    return {**p, **ended, "rule": rules.known(p.get("rule")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    # Old cloud preferences are local notices only. No memory entry can grant disclosure.
+    rule = p.get("rule")
+    if isinstance(rule, dict) and rule.get("kind") in tuple(f"cloud.{k}" for k in sensitive.TOPICS):
+        p = {**p, "hush": True}
+    return {**p, **ended, "rule": rules.known(rule), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
 def came_from(conn: Connection, e: dict) -> list[str]:
@@ -199,7 +203,7 @@ def memory_obj(e: dict, states=None) -> dict:
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
-            "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None,
+            "changed_ms": e["changed_ms"], "rule": rules.managed(e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None,
             "was": was(e), **({"ban": ban} if ban else {}), **({"ban_state": state} if state else {})}
 
 

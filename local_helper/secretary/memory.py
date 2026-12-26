@@ -234,7 +234,7 @@ def _ordered(conn: Connection, out: list[dict]) -> list[dict]:
 
 def _bans_first(entries: list[dict]) -> list[dict]:
     """他不许的在前面。"""
-    return sorted(entries, key=lambda e: not banned(e))
+    return sorted(entries, key=lambda e: not policy(e))
 
 
 def watches(e: dict) -> bool:
@@ -248,19 +248,19 @@ def _limit(e: dict) -> dict | None:
     return rules.constraint(e) or (old if old and old["kind"] in ("hours", "daily") else None)
 
 
-def _policy(e: dict) -> bool:
-    """Only stored clauses and supported constraints can identify a policy to the client."""
+def policy(e: dict) -> bool:
+    """只有存储的条款和有效限制才是策略。未知旧行不享有策略本身的授权例外。"""
     return e["kind"] == HABIT and bool((e.get("terms") or {}).get("kind") == standing.BAN
                                        or authority.scope(e) or _limit(e))
 
 
 def banned(e: dict) -> bool:
-    """Keep the conservative legacy removal guard. It grants no execution or display scope."""
-    if _policy(e):
+    """防止自动覆盖。未分类的习惯也保留原文，但不据此推导任何受限工具。"""
+    if policy(e):
         return True
-    return (e["kind"] == HABIT and (e.get("terms") or {}).get("kind") not in (
-                standing.DO, standing.TELL, standing.WATCH, standing.DEPENDENCY)
-            and rules.bans(e["line"]))
+    if e["kind"] != HABIT or rules.known(e.get("rule")):
+        return False
+    return (e.get("terms") or {}).get("kind") not in (*standing.KINDS, standing.WATCH, standing.DEPENDENCY)
 
 
 def enforcement(e: dict) -> str | None:
@@ -268,11 +268,11 @@ def enforcement(e: dict) -> str | None:
         return None
     if authority.scope(e) or _limit(e):
         return "enforced"
-    return "recorded" if (e.get("terms") or {}).get("enforcement") == "recorded" else "clarify"
+    return "recorded" if policy(e) and (e.get("terms") or {}).get("enforcement") == "recorded" else "clarify"
 
 
 def ban_info(e: dict) -> dict | None:
-    if not _policy(e):
+    if not policy(e):
         return None
     rule = _limit(e) or {}
     start, end = period.spans(e["line"])
@@ -330,6 +330,8 @@ def told(e: dict) -> str:
     state = enforcement(e)
     if state is None:
         return e["line"]
+    if not policy(e):
+        return f"{e['line']}（条款待核实，未自动执行）"
     label = {"enforced": "已有强制约束", "recorded": "只保存了原文，未自动执行", "clarify": "执行范围待澄清"}[state]
     return f"{e['line']}（他不许的，没写的例外都不算。{label}）"
 
@@ -1189,10 +1191,10 @@ def _fill(files: Files, assistant, kind: str, mine: dict[str, dict]) -> list[dic
                 rule, terms = e["rule"], e.get("terms")
                 if vals is not None and kind == HABIT and not (rule or terms) and _by_him(conn, e):
                     try:
+                        # 只有新版手写条目的首次填值可归类。缺字段旧版和已填值旧版必须由本人核实。
+                        if "terms" not in e or e["values"] is not None:
+                            raise ValueError("unverified_legacy")
                         terms, rule = standing.check(x, e["line"])
-                        if banned(e) and terms["kind"] != standing.BAN:
-                            # 未带条款的旧禁令也不能通过补填字段解除。
-                            raise ValueError("protected_ban")
                     except ValueError as error:
                         log.warning("习惯校验失败：%s", error)
                         vals = None
@@ -1259,7 +1261,7 @@ def listing(files: Files) -> list[dict]:
         with conn.transaction():
             entries = heads(conn)
             now = [e for e in entries if e["status"] == "active"]
-            gone = past(conn) + [e for e in entries if e["status"] != "active" and _policy(e)]
+            gone = past(conn) + [e for e in entries if e["status"] != "active" and policy(e)]
     return [e for kind in KINDS for _, items in sections(kind, now) for e in items] + gone
 
 
@@ -1313,7 +1315,7 @@ def _by_hand(files: Files, by: dict, recs: Callable[[Connection, int], tuple[str
             if out:
                 previous = head(conn, kind_of(mid), mid)
                 # Direct owner edits to the policy itself remain available, including revocation.
-                if not previous or not banned(previous):
+                if not previous or not policy(previous):
                     item = next(x["payload"] for x in out if x["ext_id"] == mid)
                     authority.require(conn, "forget" if item["status"] == "removed" else "remember")
             append(files, conn, out)
@@ -1349,7 +1351,7 @@ def undo(files: Files, mid: str, cause: dict, where: dict, reason: str | None = 
                 return e, None
             if seen not in (None, e["line"]):
                 raise Changed(e)
-            if not banned(e):
+            if not policy(e):
                 authority.require(conn, "forget")
             t = ledger.now_ms()
             recs, c = withdrawn(conn, as_now(conn), e, cause, where, t, reason, more, again)
@@ -1374,7 +1376,8 @@ def local_objs(conn: Connection, entries: list[dict]) -> list[dict]:
 
 def _local_obj(e: dict) -> dict:
     return {"id": e["id"], "line": e["line"], **({"section": e["section"]} if e["kind"] == FACT else {}),
-            **({"rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "ban": banned(e)} if e["kind"] == HABIT else {}),
+            **({"rule": rules.managed(e.get("rule"), e.get("hush")), "ban": policy(e),
+                "enforcement": enforcement(e)} if e["kind"] == HABIT else {}),
             "origin": ORIGINS[e["origin"]["by"]], "values_filled": e["values"] is not None,
             "created_ms": e["created_ms"], "changed_ms": e["changed_ms"]}
 
