@@ -266,7 +266,7 @@ def test_it_sees_what_he_sees(home: Path, tmp_path: Path) -> None:  # noqa: F811
     threading.Thread(target=site.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{site.server_port}/p.html"
     from test_errand import Run
-    host = Run(tmp_path, url)
+    host = Run(tmp_path, url, target=url)
     assert host.pre("open", {"url": url})[0] == "allow"
     calls = [("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}), ("tools/call", {"name": "open", "arguments": host.updated}), ("tools/call", {"name": "look", "arguments": {}})]
     p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**os.environ, "HOME": str(home), "ERRAND_RUN": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

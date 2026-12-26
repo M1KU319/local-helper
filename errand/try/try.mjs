@@ -14,6 +14,7 @@ const inbox = http.createServer((q, r) => q.resume().on('end', () => r.end('{"st
 await new Promise((ready) => inbox.listen(0, '127.0.0.1', ready));
 const RUN = fs.mkdtempSync(os.tmpdir() + '/errand-'), env = { ...process.env, ERRAND_RUN: RUN, LOCAL_HELPER_URL: `http://127.0.0.1:${inbox.address().port}`, LOCAL_HELPER_TOKEN: 'fake', LOCAL_HELPER_READ_TOKEN: 'fake', ERRAND_MODEL: 'try', PYTHONDONTWRITEBYTECODE: '1' };
 const form = await serve(0), URL0 = `http://127.0.0.1:${form.port}/apply`;
+fs.writeFileSync(RUN + '/hosts.jsonl', JSON.stringify({origin:new URL(URL0).origin,source:'startup'}) + '\n');
 const mcp = new Client({ name: 'try', version: '1' });
 await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [HERE + '/browser.mjs'], env, cwd: HERE, stderr: 'inherit' }));
 

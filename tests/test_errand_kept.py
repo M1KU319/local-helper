@@ -67,9 +67,9 @@ class Clinic(BaseHTTPRequestHandler):
 class Live(Run):
     """关卡和浏览器工具都是真的：模型的每一次调用照写好的来。"""
 
-    def __init__(self, d: Path, home: Path, said: str) -> None:  # noqa: F811
+    def __init__(self, d: Path, home: Path, said: str, *, target: str) -> None:  # noqa: F811
         self.shown = ""
-        super().__init__(d, said)
+        super().__init__(d, said, target=target)
         self.p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**self.env, "HOME": str(home)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
 
@@ -125,7 +125,7 @@ def clinic():
 
 @pytest.fixture
 def live(clinic, home: Path, tmp_path: Path):  # noqa: F811
-    r = Live(tmp_path, home, f"帮我在 {clinic} 给郑小满挂内科，2027-03-12 上午，去东院")
+    r = Live(tmp_path, home, f"帮我在 {clinic} 给郑小满挂内科，2027-03-12 上午，去东院", target=clinic)
     yield r
     r.p.stdin.close()
     r.p.wait(20)
@@ -241,7 +241,9 @@ def test_required_and_never_filled(run: Run) -> None:
     assert press(run, "下一步")[0] == "ask"
     run.state["seen"]["a"]["value"] = "教师"
     run.hook("UserPromptSubmit", prompt="验证码填好了", submitted_prompt="验证码填好了")
-    assert press(run, "下一步")[0] == "ask"                                                        # 验证码他说填好了，还没再看一眼：不拦
+    assert press(run, "下一步")[0] == "deny"  # 说话本身不是回读
+    run.state["seen"]["b"]["value"] = "（已填）"
+    assert press(run, "下一步")[0] == "ask"
 
 
 CASES = [      # 名字、种类、填的、填以前、现在、后来他说的、算没了、算变了
@@ -255,10 +257,10 @@ CASES = [      # 名字、种类、填的、填以前、现在、后来他说的
     ("去掉的勾又勾上了", C, "不勾", "勾上", "勾上", None, True, False),
     ("去掉的勾还是没勾", C, "不勾", "勾上", "", None, False, False),
     ("勾没了", C, "勾上", "", "", None, True, False),
-    ("他叫清空的", T, "三点以后到", "", "", "把到店说明清空吧", False, False),
-    ("他说不填了", T, "三点以后到", "", "", "到店说明不填了，别的照旧", False, False),
-    ("他叫清空的是别的", T, "三点以后到", "", "", "把发票抬头清空", True, False),
-    ("他在问怎么空着", T, "三点以后到", "", "", "到店说明怎么空着？", True, False),
+    ("他叫清空的", T, "三点以后到", "", "", ("把到店说明清空吧", "k"), False, False),
+    ("他说不填了", T, "三点以后到", "", "", ("到店说明不填了，别的照旧", "k"), False, False),
+    ("他叫清空的是别的", T, "三点以后到", "", "", ("把发票抬头清空", "other"), True, False),
+    ("他在问怎么空着", T, "三点以后到", "", "", ("到店说明怎么空着？", None), True, False),
 ]
 
 
@@ -268,9 +270,11 @@ def test_what_counts_as_gone(monkeypatch, tmp_path, role, value, was, now, said,
     import kept
     f = {"key": "k", "label": "到店说明", "value": value, "was": was, "read": "" if value == "不勾" else value, "t": 10}
     s = {"group": "", "label": "到店说明", "value": now, "secret": None}
-    got = kept.turned([f], {"k": s}, [{"t_ms": 5, "text": "到店说明清空"}, *([{"t_ms": 20, "text": said}] if said else [])])
+    # Fixtures supply the Agent's independent target, preserving the original words as case context only.
+    empty = {said[1]} if said and said[1] else set()
+    got = kept.turned([f], {"k": s}, empty)
     assert ("k" in got[0], "k" in got[1]) == (lost, other)
-    assert kept.turned([f], {"k": s | {"blind": True}}, []) == ({}, {})
+    assert kept.turned([f], {"k": s | {"blind": True}}, set()) == ({}, {})
 
 
 def test_the_list_shows_the_page_as_it_is(run: Run) -> None:

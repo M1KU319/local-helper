@@ -76,7 +76,7 @@ process.exit(0);
 class Host(Run):
     """Host grants are never supplied by the fake Agent. No dispatch after a refusal."""
     def __init__(self, d, text):
-        super().__init__(d, f"{URL} 青岛。{text}")
+        super().__init__(d, f"{URL} 青岛。{text}", target=URL)
         self.questions = []
         self.calls = []
         self.p = subprocess.Popen([NODE, "--input-type=module", "-e", DOM], cwd=ROOT, text=True,

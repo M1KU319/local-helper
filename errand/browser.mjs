@@ -106,7 +106,8 @@ function describe(el) {
     text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
     veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true || a('aria-readonly') === 'true',
     disabled: t.disabled === true || a('aria-disabled') === 'true' || !!t.closest('fieldset[disabled]'),
-    frame: win.location.href,
+    frame: win.location.href, origin: win.location.origin,
+    targetOrigin: destination ? new URL(destination).origin : href ? t.protocol + '//' + (t.host || t.hostname) : win.location.origin,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, destination, href, path: form?.path ?? (href && t.pathname + t.search), opens: tag === 'summary' || a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', host: win.location.hostname };
 }
@@ -171,7 +172,7 @@ function item(role, name, d) {
   const secret = d.type === 'password' || /password/.test(d.autocomplete) ? '密码' : d.autocomplete === 'one-time-code' ? '验证码' : d.autocomplete.startsWith('cc-') ? '银行卡'
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
   const plan = d.submission && { ...d.submission, settings: seal([d.destination, d.submission.settings]), entries: d.submission.entries.map(seal) };
-  return { scope: d.scope && seal([d.frame, d.scope]), slot: d.slot, entry: seal(d.entry), plan,
+  return { origin: d.origin, targetOrigin: d.targetOrigin, scope: d.scope && seal([d.frame, d.scope]), slot: d.slot, entry: seal(d.entry), plan,
     role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
     value: secret || d.veiled ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
     [identity]: [d.frame, d.position, d.own, d.label, d.autocomplete, d.required, d.readonly, d.disabled, d.veiled, d.options],
@@ -258,7 +259,7 @@ async function still(ref, was = state.items[ref]) {
   const loc = at(ref);
   const now = (await loc.count()) === 1 ? item(was.role, was.role === 'radio' || CHOICE.includes(was.role) ? was.choice : '', await loc.evaluate(describe)) : null;
   if (now?.form && (!now[destination] || !now.plan || now.plan.upload)) throw new Error('无法核验表单提交地址，请用户自己操作。');
-  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i.scope, i.slot, i.entry, i.plan, i[destination], i.href, i.path, i.opens, i.group, i[identity]]);
+  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.origin, i.targetOrigin, i.form, i.scope, i.slot, i.entry, i.plan, i[destination], i.href, i.path, i.opens, i.group, i[identity]]);
   if (!now || gist(now) !== gist(was) || (CLICK.includes(was.role) && !was.text.endsWith(now.text))) { await look(); throw new Error('页面变了，先 look 再来。'); }
   return now;
 }
@@ -356,6 +357,13 @@ const tool = (name, description, inputSchema, run) => server.registerTool(name, 
   inputSchema: name === 'look' ? inputSchema : { ...inputSchema, _dispatch: z.string().optional().describe('宿主专用，调用时省略') } }, async (args, extra) => ({ content: [{ type: 'text', text: await run(args, extra) }] }));
 const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
 tool('open', '打开一个网址，返回页面上的字和每个能动的东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, open);
+tool('keep_empty', '本页曾填写的选填项已经为空，需要保留空白时标记该格。不更改网页或免除提交确认。', { ref }, async args => {
+  const {claim} = pending('keep_empty', args);
+  const now = await still(args.ref);
+  if (now.value || now.required || now.secret || now.veiled) throw new Error('不能确认此选填项为空。');
+  claim();
+  return '已标记保留空白。没有写入，提交时仍会展示。';
+});
 tool('pause_submission', '用户要求暂缓、不提交或只填写时，立即暂停本任务的提交。无恢复权限。', {}, args => {
   pending('pause_submission', args).claim();
   return '本任务已暂停提交。可以继续填写，用户可在终端恢复。';

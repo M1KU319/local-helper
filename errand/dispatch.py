@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-INPUTS = {"open": {"url"}, "fill": {"ref", "value", "basis", "source"}, "click": {"ref"}, "ask_expert": {"question"}, "pause_submission": set()}
+INPUTS = {"open": {"url"}, "fill": {"ref", "value", "basis", "source"}, "click": {"ref"}, "ask_expert": {"question"}, "pause_submission": set(), "keep_empty": {"ref"}}
 LIFETIME_MS = 15 * 60_000
 
 
@@ -49,7 +49,7 @@ def issue(row: dict, source: str, st: dict) -> dict:
     """Store only the digest. Do not put the dispatch secret in filled, the ledger or the tool result."""
     token = secrets.token_hex(32)
     row.update(context=source, expires=row["t_ms"] + LIFETIME_MS)
-    if row["tool"] in ("click", "fill"):
+    if row["tool"] in ("click", "fill", "keep_empty"):
         row["target"] = target(st, row["input"]["ref"])
     row["dispatch"] = digest([token, row])
     return {**row["input"], "_dispatch": token}
@@ -80,7 +80,7 @@ def claim(run: Path, tool: str, args: dict, view: dict) -> dict:
     unsigned = {k: v for k, v in row.items() if k != "dispatch"}
     if row["decision"] not in ("allow", "ask") or row["dispatch"] != digest([token, unsigned]) or not live(run, row):
         raise ValueError
-    if tool in ("click", "fill") and row["target"] != target(view, args["ref"]):
+    if tool in ("click", "fill", "keep_empty") and row["target"] != target(view, args["ref"]):
         raise ValueError
     (run / (row["dispatch"] + ".used")).touch(mode=0o600, exist_ok=False)
     return row

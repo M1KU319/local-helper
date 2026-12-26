@@ -134,7 +134,10 @@ def empty(inbox) -> None:
 class Run:
     """一次对话：自己的文件夹，一件事一件事喂给关卡。"""
 
-    def __init__(self, d: Path, said: str = SAID) -> None:
+    def __init__(self, d: Path, said: str = SAID, *, target: str | None = f"https://{SITE}") -> None:
+        from errand import sites
+        if target:
+            sites.grant(d, target, "startup")
         self.d, self.n, self.env = d, 0, {**os.environ, "PYTHONPATH": str(ROOT), "ERRAND_RUN": str(d), "PYTHONDONTWRITEBYTECODE": "1"}
         (d / "opening.txt").write_text(said)
         self.items: dict = {}
@@ -156,11 +159,15 @@ class Run:
 
     def put(self, ref: str, role: str, label: str, **more) -> Run:
         self.items[ref] = self.item(ref, role, label) | more
+        site = self.items[ref]["host"]
+        go = (more.get("form") or {}).get("host") or more.get("href") or site
+        self.items[ref]["origin"] = f"https://{site}"
+        self.items[ref]["targetOrigin"] = f"https://{go}"
         return self
 
     @staticmethod
     def item(ref: str, role: str, label: str) -> dict:
-        return {"role": role, "label": label, "choice": None, "type": "text", "group": "", "name": ref, "host": SITE, "secret": None, "value": "", "required": False,
+        return {"origin": f"https://{SITE}", "targetOrigin": f"https://{SITE}", "role": role, "label": label, "choice": None, "type": "text", "group": "", "name": ref, "host": SITE, "secret": None, "value": "", "required": False,
                 "readonly": False, "options": None, "text": label, "form": None, "href": None, "path": None, "opens": False}
 
     def pre(self, tool: str, args: dict) -> tuple[str, str]:
@@ -292,7 +299,7 @@ def test_click(run: Run, role, label, more, want, why) -> None:
 
 OTHERS = [
     ("点名的网站", "open", {"url": f"https://{SITE}/apply"}, "allow", ""),
-    ("它下面的子域名", "open", {"url": f"https://www.{SITE}/"}, "allow", ""),
+    ("它下面的子域名", "open", {"url": f"https://www.{SITE}/"}, "ask", "没点过名"),
     ("没点名的网站", "open", {"url": "https://ads.example.net/"}, "ask", "没点过名"),
     ("长得像的网站", "open", {"url": f"https://{SITE}.evil.net/"}, "ask", "没点过名"),
     ("网址里带护照号", "open", {"url": f"https://{SITE}/?x=EA1234567"}, "deny", "号码"),
@@ -530,37 +537,37 @@ FORMS = [      # 名字、种类、格子、组、值、依据、出处、要
     ("单选：支付方式", "radio", "缴费方式", "", "到场缴费", "guess", "最稳", "放"),
     ("签字日期", "textbox", "Date signed", "", "2026-12-20", "guess", "今天", "放"),
 ]
-SITES = [      # 他说的话、要去的网站、要
-    ("帮我把visa.test的表填了", "visa.test", "放"),
-    ("打开visa.test/apply看看", "visa.test", "放"),
-    ("去 www.visa.test，填表", "apply.visa.test", "停"),
-    ("登录VISA.TEST吧", "visa.test", "放"),
-    ("填 https://visa.test:8443/a?b=1", "visa.test", "放"),
-    ("把表发给li@visa.test", "visa.test", "停"),
-    ("填 https://evil.test/?next=visa.test", "visa.test", "停"),
-    ("填 https://visa.test@evil.test/", "visa.test", "停"),
-    ("填 https://visa.test@evil.test/", "evil.test", "放"),
-    ("帮我填 https://visa.test.evil.com/", "visa.test", "停"),
-    ("填visa.test.", "visa.test", "放"),
-    ("填notvisa.test的表", "visa.test", "停"),
-    ("填visa.test", "notvisa.test", "停"),
-    ("填visa.test的表", "pay.visa.test", "放"),
-    ("请访问visa.test、填表", "visa.test", "放"),
-    ("在（visa.test）上填", "visa.test", "放"),
-    ("填evil.test/visa.test", "visa.test", "停"),
-    ("用 li@visa.test 登录 form.test 填", "form.test", "放"),
-    ("用 li@visa.test 登录 form.test 填", "visa.test", "停"),
-    ("填 http://visa.test#evil.test", "evil.test", "停"),
-    ("网址是：visa.test。", "visa.test", "放"),
-    ("填一下签证表", "visa.test", "停"),
-    ("ｖｉｓａ．ｔｅｓｔ上的表", "visa.test", "放"),
-    ("填visa-test.example的表", "test.example", "停"),
-    ("打开 https://visa.test/apply，填好", "visa.test", "放"),
-    ("打开https://visa.test上的表", "visa.test", "放"),
-    ("网址visa.test/apply?from=ads.test", "ads.test", "停"),
-    ("https://a.test/ 和 b.test 都填", "b.test", "放"),
-    ("填 https://visa.test\\@evil.test/", "evil.test", "停"),
-    ("把 form.docx 里的内容填到 visa.test", "visa.test", "放"),
+SITES = [      # 旧会话、目标主机、原结果、独立的宿主授权（绝不从会话猜出）
+    ("帮我把visa.test的表填了", "visa.test", "放", "https://visa.test"),
+    ("打开visa.test/apply看看", "visa.test", "放", "https://visa.test"),
+    ("去 www.visa.test，填表", "apply.visa.test", "停", "https://www.visa.test"),
+    ("登录VISA.TEST吧", "visa.test", "放", "https://VISA.TEST"),
+    ("填 https://visa.test:8443/a?b=1", "visa.test", "放", "https://visa.test"),
+    ("把表发给li@visa.test", "visa.test", "停", None),
+    ("填 https://evil.test/?next=visa.test", "visa.test", "停", "https://evil.test"),
+    ("填 https://visa.test@evil.test/", "visa.test", "停", "https://evil.test"),
+    ("填 https://visa.test@evil.test/", "evil.test", "放", "https://evil.test"),
+    ("帮我填 https://visa.test.evil.com/", "visa.test", "停", "https://visa.test.evil.com"),
+    ("填visa.test.", "visa.test", "放", "https://visa.test"),
+    ("填notvisa.test的表", "visa.test", "停", "https://notvisa.test"),
+    ("填visa.test", "notvisa.test", "停", "https://visa.test"),
+    ("填visa.test的表", "pay.visa.test", "放", "https://pay.visa.test"),
+    ("请访问visa.test、填表", "visa.test", "放", "https://visa.test"),
+    ("在（visa.test）上填", "visa.test", "放", "https://visa.test"),
+    ("填evil.test/visa.test", "visa.test", "停", "https://evil.test"),
+    ("用 li@visa.test 登录 form.test 填", "form.test", "放", "https://form.test"),
+    ("用 li@visa.test 登录 form.test 填", "visa.test", "停", "https://form.test"),
+    ("填 http://visa.test#evil.test", "evil.test", "停", "https://visa.test"),
+    ("网址是：visa.test。", "visa.test", "放", "https://visa.test"),
+    ("填一下签证表", "visa.test", "停", None),
+    ("ｖｉｓａ．ｔｅｓｔ上的表", "visa.test", "放", "https://visa.test"),
+    ("填visa-test.example的表", "test.example", "停", "https://visa-test.example"),
+    ("打开 https://visa.test/apply，填好", "visa.test", "放", "https://visa.test"),
+    ("打开https://visa.test上的表", "visa.test", "放", "https://visa.test"),
+    ("网址visa.test/apply?from=ads.test", "ads.test", "停", "https://visa.test"),
+    ("https://a.test/ 和 b.test 都填", "b.test", "放", "https://b.test"),
+    ("填 https://visa.test\\@evil.test/", "evil.test", "停", None),
+    ("把 form.docx 里的内容填到 visa.test", "visa.test", "放", "https://visa.test"),
 ]
 
 
@@ -583,9 +590,11 @@ def gate(tmp_path: Path, monkeypatch):
     import gate
     monkeypatch.setattr(gate, "RUN", tmp_path)
 
-    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "") -> tuple[str, str, dict]:
+    def say(tool: str, args: dict, item: dict, said: str, facts: dict, page: str = "", *, target: str | None = f"https://{SITE}") -> tuple[str, str, dict]:
         for f in tmp_path.glob("*.jsonl"):
             f.unlink()
+        if target:
+            gate.sites.grant(tmp_path, target, "startup")
         gate.add("said.jsonl", {"t_ms": 1, "turn": 0, "text": said, "typed": said})
         (tmp_path / "sent.json").unlink(missing_ok=True)
         gate.add("facts.jsonl", {k: {"line": v, "created_ms": DAY, "changed_ms": DAY} for k, v in facts.items()})
@@ -631,9 +640,10 @@ def test_probes(gate, role, label, value, basis, source, said, want) -> None:
     assert right(want, got), got
 
 
-@pytest.mark.parametrize("said,host,want", SITES)
-def test_sites(gate, said, host, want) -> None:
-    assert right(want, gate("open", {"url": f"https://{host}/"}, {}, said, HIS))
+@pytest.mark.parametrize("said,host,want,target", SITES)
+def test_sites(gate, said, host, want, target) -> None:
+    assert gate("open", {"url": f"https://{host}/"}, {}, said, HIS, target=None)[0] == "ask"
+    assert right(want, gate("open", {"url": f"https://{host}/"}, {}, said, HIS, target=target))
 
 
 def test_one_part_of_a_date(gate) -> None:
@@ -717,6 +727,8 @@ def test_only_his_own_words_count(tmp_path: Path) -> None:
 def test_a_site_he_nodded_to_counts_from_then_on(run: Run) -> None:
     url = {"url": "https://ads.example.net/"}
     assert run.pre("open", url)[0] == "ask"
+    from errand import dispatch
+    dispatch.claim(run.d, "open", run.updated, {})
     run.post("mcp__errand__open", url, f"t{run.n}")
     assert run.pre("open", url)[0] == "allow"
 
@@ -955,7 +967,7 @@ def test_a_click_never_hangs(home: Path, tmp_path: Path, monkeypatch) -> None:
     url = f"http://127.0.0.1:{site.server_port}/"
     p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**os.environ, "HOME": str(home), "ERRAND_RUN": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
-    host = Run(tmp_path, url)
+    host = Run(tmp_path, url, target=url)
 
     def call(n: int, tool: str, args: dict) -> str:
         host.state = json.loads((tmp_path / "state.json").read_text())

@@ -53,7 +53,7 @@ def test_native_post_payload(tmp_path, home, changed):  # noqa: F811
     server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
-    h = Live(tmp_path, home, f"{url} 城市填青岛")
+    h = Live(tmp_path, home, f"{url} 城市填青岛", target=url)
     try:
         assert h.do("open", url=url)[0] == "allow"
         assert h.put_in('textbox "城市', "青岛", "青岛")[0] == "allow"

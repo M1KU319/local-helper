@@ -22,7 +22,7 @@
   · 工具白名单外一律拦。pause_submission 只能收紧权限。.env 里配了 LOCAL_HELPER_AGY 的，另有 ask_expert：难题问 Gemini。这里只记下问话、给个编号；
     换代号、发都在 expert.py 里，发出去的是它换好、查过的那一份。里面有他本人的私事、那一类他没定过发不发的，停下来给他看全文，他点头才发。
     同一格拦了 3 次、同一页交了 2 次都没过，回话里叫模型去问。照 Gemini 说的填的格子算猜的；只有他知道的，Gemini 的说法不算依据。
-  · 网址、填的格子、点了要去的地方，都得在他点名的网站上；别的网站停下来问，他点头了这一次对话里就算点过名。
+  · 站点权限只认独立的启动目标参数或真实批准并派发的站点，限当前任务和精确源。
   · 每一格要有依据，程序照着原文查：他说的要在他的原话里；关于我、我的习惯要是真有的编号，值在那一条里；网页上的要在页面的字里。
     原样找不到的写 guess，程序再分两种：source 里有真编号、或者引了他的原话，是推的，记下从哪一条、怎么推的；都没有才是猜的。
     值里有数、引的那几处里却没有数（引一句不沾边的「接着办」），也是猜的。
@@ -70,6 +70,7 @@ import dispatch
 import kept
 import orders
 import submission
+import sites
 from cells import HOME, NAME, YES_NO, free, notes, personal
 from local_helper.client import Client, UploadError
 from local_helper.config import Settings
@@ -86,6 +87,7 @@ ID = re.compile(r"(?<![A-Za-z0-9])[fh]\d+(?![A-Za-z0-9])")              # “关
 ASKED = re.compile(r"(?<![A-Za-z0-9])g\d+(?![A-Za-z0-9])")             # 问 Gemini 的一次的编号
 EXPERT = "mcp__errand__ask_expert"
 PAUSE = "mcp__errand__pause_submission"
+KEEP_EMPTY = "mcp__errand__keep_empty"
 
 # ───────────── 认字 ─────────────
 
@@ -248,16 +250,9 @@ def looked_up() -> dict:
     return {i: f for r in rows("facts.jsonl") for i, f in r.items()}
 
 
-def named_hosts() -> set[str]:
-    """他点过名的网站：话里写了网址的（贴进来的一大段里的不算），和停下来问时他点过头的。"""
-    said = unicodedata.normalize("NFKC", "\n".join(r["typed"] for r in rows("said.jsonl")))
-    host, rest = r"((?:[a-z0-9-]+\.)+[a-z]{2,}|localhost|127\.0\.0\.1)(?::\d+)?", r"(?:[/?#][!-~]*)?"      # 网址后面带的一串里再有别的网站，不算他点的名
-    found = re.findall(rf"https?://(?:[!-.0->A-\[\]-~]*@)?{host}{rest}|(?<![@a-z0-9_.-]){host}{rest}(?![a-z0-9_.-]*@)", said, re.I)
-    return {(a or b).lower() for a, b in found} | {r["host"] for r in rows("hosts.jsonl")}
-
-
-def known(host: str) -> bool:
-    return any(host == h or host == h.removeprefix("www.") or host.endswith("." + h) for h in named_hosts())
+def known(origin: str | None) -> bool:
+    """只有任务入口的独立目标参数和经核验的宿主批准可授予当前源的访问权。"""
+    return bool(origin and any(r.get("origin") == origin for r in rows("hosts.jsonl")))
 
 
 # ───────────── 总账 ─────────────
@@ -376,9 +371,26 @@ def stuck(row: dict) -> str:
     return f"这一格已经拦了 {times} 次。难在不知道官方怎么规定、该选哪一类的，现在就用 ask_expert 问 Gemini{only_he}" * (times >= 3)
 
 
+def keep_empty(ref: str, st: dict) -> dict:
+    """标记当前观察里已经为空的选填项。不能清空、跳过必填或代替用户确认。"""
+    key = next((k for k, s in st.get("seen", {}).items() if s.get("ref") == ref and s["look"] == st["look"]), None)
+    s = st["seen"].get(key) if key else None
+    if (not s or ref not in st["items"] or s["value"] or s["required"] or s["secret"] or s.get("blind")
+            or not any(f["key"] == key for f in st["filled"])):
+        raise Stop("只能标记当前页已读回为空、曾填过的选填项。")
+    return {"decision": "allow", "empty": key, "look": st["look"]}
+
+
+def blanks(st: dict) -> set[str]:
+    """只有浏览器再次验证并领取的本轮标记有效，重新 look 不继承。"""
+    context = dispatch.context(RUN)
+    return {g["empty"] for g in rows("gate.jsonl") if g.get("empty") and g["look"] == st["look"]
+            and g.get("context") == context and (RUN / (g["dispatch"] + ".used")).is_file()}
+
+
 def shaken(st: dict) -> tuple[str, list]:
     """刚给它看的这一页上，它填过、后来被网页清空或改掉了的：告诉它的话，和记在 after.jsonl 里的样子。一个样子只说一次。"""
-    lost, other = kept.turned(done(st), st["seen"], rows("said.jsonl"))
+    lost, other = kept.turned(done(st), st["seen"], blanks(st))
     told = [m for r in rows("after.jsonl") for m in r.get("shaken", [])]
     new = {k: f for k, f in (lost | other).items() if (s := st["seen"][k])["look"] == st["look"] and [k, s["value"], s["since"]] not in told}
     return (f"注意：这一页上你填过的 {len(new)} 格不是原来那样了：{kept.tell(st['seen'], new)}。网页清掉、改掉的，照原来的依据再填一遍，再往下走；用户自己改的不用动。" if new else "",
@@ -563,8 +575,11 @@ def fill(a: dict, st: dict) -> dict:
     if i.get("ref") and sum(x["label"] == label for x in st["items"].values()) > 1:
         label += f" [{i['ref']}]"
         out["control"] = [i["scope"], i["slot"] if i["slot"] >= 0 else i["ref"]]
-    if not known(i["host"]):
-        return out | {"decision": "ask", "host": i["host"], "why": f"要往 {i['host']} 上填「{label}」：{value}。这个网站你没点过名。"}
+    if not (origin := sites.origin(i.get("origin", ""))) or urlsplit(origin).hostname != i["host"]:
+        raise Stop("无法核验填写站点，先刷新页面。")
+    if not known(origin):
+        return out | {"decision": "ask", "host": i["host"], "origin": i["origin"],
+                      "why": f"要往 {i['origin']} 上填「{label}」：{value}。这个网站你没点过名。批准还将允许本任务访问该站点。"}
     if agree:
         return out | {"decision": "ask", "why": f"要在 {i['host']} 上" + (f"勾上「{label}」" if check else f"把「{label}」选成「{value}」") + "。同意的事要你点头。"}
     if i["choice"] is None and not i["options"] and not check and SIGN.search(label) and not DATE_FIELD.search(label):
@@ -650,7 +665,6 @@ def click(a: dict, st: dict) -> dict:
         raise Stop("表单带有文件，上传请用户自己来。")
     go = form.get("host") or link or i["host"]
     path = form.get("path") or i.get("path") or ""
-    said = rows("said.jsonl")
     if path:
         protect_address(path, path)
         check_destination(path)
@@ -661,20 +675,24 @@ def click(a: dict, st: dict) -> dict:
         raise Stop(f"「{text}」：付款、注册账号由用户自己在浏览器里点。告诉他。")
     n = {"filled": len(st["filled"]), "name": text or i["label"], "risk": level == CHANGE or form.get("method") == "post", "submits": bool(form) or not fine,
          "form_post": form.get("method") == "post", "cells": cells(st)}
-    if not form and not link and i["role"] in ("textbox", "searchbox", "combobox"):     # 点开来，还没填
+    if not form and not link and known(i.get("origin")) and i["role"] in ("textbox", "searchbox", "combobox"):     # 点开来，还没填
         return n | {"decision": "allow"}
     hands_in = bool(form) or bool(orders.HANDS_IN.search(text + " " + i["label"]))
     if (hands_in or not fine) and submission.held(RUN):
         raise Stop(f"本任务已暂停提交，不点「{text}」。可以继续填写，只有宿主能解除暂停。")
     n["leaves"] = (hands_in or bool(ONWARD.search(text))) and not BACKWARD.match(text)
     st = checklist(st, i)
-    if n["leaves"] and (gaps := kept.holes(done(st), st, said)):
+    if n["leaves"] and (gaps := kept.holes(done(st), st, blanks(st))):
         same = [[k, st["seen"][k]["value"], st["seen"][k]["since"]] for k in gaps]                    # 同一个样子：还是这几格，没翻走过
         if not any(g.get("gaps") == same for g in rows("gate.jsonl")):
             return n | {"decision": "deny", "gaps": same, "why": f"「{text}」先别点，这一页还有 {len(gaps)} 格不对：{kept.tell(st['seen'], gaps)}。填过又没了的，照原来的依据再填上；没填过的填上，只有用户知道的停下来问他。"
                         "看过了、确实该空着的，再点一次就放行。"}
-    if not known(go):
-        return n | {"decision": "ask", "host": go, "why": listing(f"「{text}」会去 {go}，这个网站你没点过名。", st, i)}
+    origin = sites.origin(i.get("targetOrigin", ""))
+    if not origin or urlsplit(origin).hostname != go:
+        raise Stop("无法核验目的站点，先刷新页面。")
+    if not known(origin):
+        return n | {"decision": "ask", "host": go, "origin": origin,
+                    "why": listing(f"「{text}」会去 {origin or go}，这个网站你没点过名。批准还将允许本任务访问该站点。", st, i)}
     if fine:
         return n | {"decision": "allow"}
     what = f"「{text or i['label'] or '没写字的按钮'}」"
@@ -733,13 +751,15 @@ def listing(first: str, st: dict, target: dict | None = None) -> str:
             first += f"\n隐藏或敏感控件 {len(masked)} 项（内容不展示，变动后原批准失效）"
     pages = {f["page"] for f in ours} | {s["page"] for s in seen.values()}
     at = lambda x: labels.get(x.get("ref") or x.get("call", {}).get("ref"), "") + (f"〔{x['page']}〕" if len(pages) > 1 else "") + (f"{x['group']} / " if x["group"] else "") + x["label"]
-    lost, other = kept.turned(ours, seen, rows("said.jsonl"))
+    empty = blanks(st)
+    lost, other = kept.turned(ours, seen, empty)
     blank, keys = check.blank(seen), {f["key"] for f in ours}
     changed = {k: f for k, f in (lost | other).items() if k not in blank}
     read = lambda f: None if f["key"] not in seen or seen[f["key"]].get("blind") else seen[f["key"]]["value"].strip()      # noqa: E731
     still = [f for f in ours if f["key"] not in lost | other | blank and (read(f) != "" or f["value"] == "不勾")]      # 他叫清空的，现在空着，也不算填了
     there = [s for k, s in seen.items() if k not in keys and s["value"] and not s["secret"] and not s.get("veiled")]
     out = [first]
+    out += [f"  · {at(s)}：（保留空白）" for k, s in seen.items() if k in empty and not s["value"]]
     optional = [s for k, s in seen.items() if k not in blank and k not in changed and s.get("ref") in labels and not s["value"] and k not in keys]
     out += [f"  · {at(s)}：（空）" for s in optional]
     out += [f"还空着的必填 {len(blank)} 处：" + "、".join(at(s) + (f"（填过「{lost[k]['value']}」，后来没了）" if k in lost else "") for k, s in blank.items())] * bool(blank)
@@ -911,15 +931,15 @@ def before(d: dict) -> None:
         if name in FREE:
             g = {"decision": "allow"}
         elif name == "mcp__errand__open":
-            u = urlsplit(a["url"])
-            if u.scheme not in ("http", "https") or not u.hostname:
+            if not (origin := sites.origin(a["url"])):
                 raise Stop("网址要写全，http 或 https 开头。")
-            if not any(a["url"] in r["typed"] for r in rows("said.jsonl")):
-                protect_address(a["url"], u.path + " " + u.query + " " + u.fragment)
+            u = urlsplit(a["url"])
+            protect_address(a["url"], u.path + " " + u.query + " " + u.fragment)
             path = u.path + "?" + u.query
             check_destination(path)
-            if not known(u.hostname):
-                g = {"decision": "ask", "host": u.hostname, "why": f"要打开 {a['url']}。这个网站你没点过名。"}
+            if not known(origin):
+                g = {"decision": "ask", "host": u.hostname, "origin": origin,
+                     "why": f"要打开 {a['url']}。这个网站你没点过名。批准还将允许本任务访问 {origin}。"}
             elif action_path(path):
                 g = {"decision": "ask", "why": f"打开 {a['url']} 可能改变网站数据，按了可能改不回。"}
             else:
@@ -930,12 +950,14 @@ def before(d: dict) -> None:
             g = click(a, st)
         elif name == EXPERT:
             g = expert(a, row)
+        elif name == KEEP_EMPTY:
+            g = keep_empty(a["ref"], st)
         elif name == PAUSE:
             restrict_submission("agent")
             source = dispatch.context(RUN)
             g = {"decision": "allow"}
         else:
-            raise Stop("这里只能用 open、look、fill、click、about_me、my_habits、pause_submission" + "、ask_expert" * bool(conf().agy) + "。")
+            raise Stop("这里只能用 open、look、fill、click、about_me、my_habits、pause_submission、keep_empty" + "、ask_expert" * bool(conf().agy) + "。")
         if g["decision"] == "ask" and any(same_thing(x) == same_thing({**row, **g}) for x in waiting()):
             raise Stop("这一件刚才问过用户，他没点头。不要再做，停下来问他想怎么改，等他说话。")
     except Stop as e:
@@ -944,13 +966,13 @@ def before(d: dict) -> None:
     if row["decision"] == "deny" and short == "fill":
         row["why"] += stuck(row)
     if name not in FREE:
-        if name not in (EXPERT, PAUSE):                                     # 问 Gemini 的记在 errand.ask 里
+        if name not in (EXPERT, PAUSE, KEEP_EMPTY):                                     # 问 Gemini 的记在 errand.ask 里
             step(row, {"allow": "doing", "ask": "asking", "deny": "denied"}[g["decision"]])
         try:
             post()
         except Unsent as e:                                    # 记不下来的事不做；这两版都留在文件夹里，下一步以前再送
             row |= {"decision": "deny", "why": f"总账记不进去，这一步不做（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。"}
-            if name not in (EXPERT, PAUSE):
+            if name not in (EXPERT, PAUSE, KEEP_EMPTY):
                 step(row, "denied")
     hook = {"hookEventName": "PreToolUse"}
     if row["decision"] != "deny" and short in dispatch.INPUTS:
@@ -979,16 +1001,19 @@ def after(d: dict) -> None:
     shown, st = "".join(p["text"] for p in d["tool_response"]["llmContent"]), load("state.json")
     back = bool(g and g.get("submits") and not LATE.match(shown) and all(st.get(k) == g["at"].get(k) for k in ("url", "page")) and same_cells(g["cells"], cells(st)))      # 交了，还在这一页
     gone, marks = shaken(st) if g and g["tool"] in ACTS and WHOLE.search(shown) else ("", [])
+    grant = (g and g.get("origin") and g["decision"] == "ask" and g["session"] == d["session_id"]
+             and name == "mcp__errand__" + g["tool"] and {k: v for k, v in a.items() if k != "_dispatch"} == g["input"]
+             and dispatch.dispatched(RUN, g))
     add("after.jsonl", {"id": d["tool_use_id"]} | ({"back": True} if back else {}) | ({"shaken": marks} if marks else {}))
     if more := "\n".join(x for x in (stuck(g) if back else "", gone) if x):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": more}}, ensure_ascii=False))
     if g and g["tool"] in ACTS and not LATE.match(shown):
         saw(g, shown)
-    if not g or name in (*FREE, EXPERT, PAUSE):
+    if not g or name in (*FREE, EXPERT, PAUSE, KEEP_EMPTY):
         sent()
         return
-    if g.get("host"):
-        add("hosts.jsonl", {"host": g["host"]})
+    if grant:
+        sites.grant(RUN, g["origin"], g["id"])
     f = next(x for x in reversed(done(load("state.json"))) if call(x["call"]) == call(a)) if g["tool"] == "fill" else None
     step(g, "done", **({"value": f["value"], "cell": f["key"]} if f else {}), **({"late": True} if LATE.match(shown) else {}))      # late：网页一直没回话，点上没有不知道
     sent()
