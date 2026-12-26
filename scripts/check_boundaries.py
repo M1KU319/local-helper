@@ -5,7 +5,7 @@ import argparse
 import ast
 import re
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -47,6 +47,7 @@ class Finding:
     rule: str
     expr: str
     binding: str = ""
+    factory: tuple[str, str] | None = None
 
     @property
     def key(self):
@@ -127,6 +128,8 @@ class Scope:
         self.sources = set(TEXT)
         self.enums = {}
         self.matches = set()
+        self.fields, self.returned = set(), set()
+        self.returns = [n.value for n in self.nodes if isinstance(n, ast.Return) and n.value]
         self.calls = []
         for n in self.nodes:
             if isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -146,9 +149,15 @@ class Scope:
                         self.symbols[k] = dest if prefix or item.asname else k
             elif isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and n.value:
                 for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
-                    if isinstance(t, ast.Name):
-                        self.assignments[t.id] = n.value
-                        self.bindings.append((t.id, n.value))
+                    pairs = [(t, n.value)]
+                    if (isinstance(t, (ast.Tuple, ast.List)) and isinstance(n.value, (ast.Tuple, ast.List))
+                            and len(t.elts) == len(n.value.elts)):
+                        pairs = zip(t.elts, n.value.elts)
+                    for var, value in pairs:
+                        if isinstance(var, ast.Name):
+                            if var is t:
+                                self.assignments[var.id] = value
+                            self.bindings.append((var.id, value))
             elif isinstance(n, ast.Call):
                 self.calls.append(n)
 
@@ -163,14 +172,23 @@ class Scope:
                 and isinstance(groups.func.value, ast.Name) and groups.func.value.id in self.matches)
 
     def text_field(self, node):
+        if node in self.returned or isinstance(node, ast.Name) and node.id in self.fields:
+            return True
         field = field_key(node)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
+            getter = self.assignments.get(node.func.id)
+            if isinstance(getter, ast.Attribute) and getter.attr == "get":
+                field = node.args[0]
         if isinstance(field, ast.Name):
             field = self.assignments.get(field.id, self.top.assignments.get(field.id))
         return literal(field) in TEXT
 
+    def field_value(self, node):
+        return self.carries(node) and any(self.text_field(part) for part in ast.walk(node))
+
     def carries(self, node):
         """Track values through assignment and helper calls, not every use of a string (e.g. len)."""
-        if self.text_field(node) or key(node) in self.sources:
+        if self.text_field(node) or isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and key(node) in self.sources:
             return True
         if isinstance(node, ast.Call):
             if field_key(node) is not None:
@@ -178,7 +196,7 @@ class Scope:
             if isinstance(node.func, ast.Attribute) and node.func.attr in TEXT_TRANSFORMS:
                 if self.carries(node.func.value):
                     return True
-            return key(node.func) in TEXT_TRANSFORMS and self.reads(node)
+            return key(node.func) in {"normalize", "flat", "join"} and self.reads(node)
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             return any(self.carries(x) for x in node.values)
         if isinstance(node, ast.IfExp):
@@ -235,6 +253,9 @@ def analyze(sources):
     scopes = collect({p: source for p, source in sources.items() if p.endswith(".py")})
     bindings = {}
     for s in scopes.values():
+        parent = scopes.get(s.full.rpartition(".")[0])
+        if parent and isinstance(parent.tree, ast.ClassDef) and s.args[:1] == ["self"]:
+            bindings[s.full + ".self"] = parent.full
         for alias, dest in s.symbols.items():
             if s.mod.startswith("errand.") and ("errand." + dest.split(".")[0]) in scopes:
                 dest = "errand." + dest
@@ -287,6 +308,22 @@ def analyze(sources):
                     dependencies.append(definition)
             symbol = dest + suffix
         return symbol
+
+    # A module-level alias may acquire its pattern through a local factory.
+    factories = {}
+    for s in scopes.values():
+        for alias, expr in s.assignments.items():
+            if not isinstance(expr, ast.Call):
+                continue
+            target = resolve(s.full, name(expr.func))
+            if target in {"importlib.import_module", "__import__"} and expr.args and literal(expr.args[0]):
+                bindings[s.full + "." + alias] = literal(expr.args[0])
+            elif target in scopes:
+                for result in scopes[target].returns:
+                    value = resolve(target, name(result))
+                    if value.split(".")[0] in REGEX:
+                        bindings[s.full + "." + alias] = value
+                        factories[s.full + "." + alias] = (scopes[target].path, scopes[target].owner)
 
     def alternatives(scope, annotation):
         if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
@@ -350,7 +387,17 @@ def analyze(sources):
     while changed:
         changed = False
         for s in scopes.values():
+            parent = scopes.get(s.full.rpartition(".")[0])
+            if parent and isinstance(parent.tree, DEFS[:2]):
+                captured = parent.sources.difference(s.sources, s.assignments, s.args)
+                if captured:
+                    s.sources.update(captured)
+                    s.enums.update({x: parent.enums[x] for x in captured if x in parent.enums})
+                    changed = True
             for alias, val in s.bindings:
+                if alias not in s.fields and s.field_value(val):
+                    s.fields.add(alias)
+                    changed = True
                 if alias not in s.sources and s.carries(val):
                     s.sources.add(alias)
                     changed = True
@@ -359,6 +406,9 @@ def analyze(sources):
                     continue
                 dest = scopes.get(resolve(s.full, name(call.func)))
                 if dest and dest.owner != "<module>":
+                    if call not in s.returned and any(dest.field_value(r) for r in dest.returns):
+                        s.returned.add(call)
+                        changed = True
                     positional = dest.args[1:] if dest.args[:1] in (["self"], ["cls"]) else dest.args
                     args = list(zip(positional, call.args)) + [(k.arg, k.value) for k in call.keywords if k.arg]
                     for arg, value in args:
@@ -399,8 +449,12 @@ def analyze(sources):
                 regex = target.split(".")[0] in REGEX or name(n) in REGEX
                 if isinstance(n.func, ast.Attribute) and n.func.attr not in {"match","search","findall","finditer","fullmatch","sub","subn","split"} and isinstance(n.func.value, ast.Call):
                     regex = False
+                if target in {"importlib.import_module", "__import__"} and n.args:
+                    regex |= literal(n.args[0]).split(".")[0] in REGEX
                 if strict and regex:
-                    found.add(s.find(n, regex_rule, "".join(map(ast.unparse, dependencies))))
+                    pattern = s.find(n, regex_rule, "".join(map(ast.unparse, dependencies)))
+                    receiver = name(n.func).partition(".")[0]
+                    found.add(replace(pattern, factory=factories.get(s.mod + "." + receiver)))
                 if set(target.split(".")) & INTENT or target in {"errand.orders.held", "local_helper.secretary.rules.bans"}:
                     binding = ast.unparse(scopes[target].tree) if target in scopes else ""
                     if target in scopes:
@@ -516,11 +570,18 @@ def inspect(root):
     sources = sources_at(root)
     if (root / "pyproject.toml").exists():
         errors.extend(Finding(p, 1, "<module>", "MISSING_CORE", p) for p in ANCHORS if p not in sources)
-    for finding in analyze(sources):
+    findings = analyze(sources)
+    whole = {(f.path, f.owner) for f in findings if f.rule == "LEGACY_FILTER" and guards.get(f.key)}
+    for finding in findings:
         if finding.rule == "REVIEW":
             review.append(finding)
         elif guards.get(finding.key):
             approved.append((finding, REASONS[guards[finding.key].pop()]))
+        elif (finding.rule == "BOUNDARY_REGEX" and finding.factory in whole
+              and (finding.path, finding.owner) in whole):
+            # Both the factory and its consumer matched whole-function guards
+            # including constants. List this nested operation for review only.
+            review.append(replace(finding, rule="REVIEW"))
         else:
             errors.append(finding)
     return errors, review, approved, [k for k, pending in guards.items() if pending]

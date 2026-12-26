@@ -255,3 +255,58 @@ def dispatch(request: {record}):
         {"kinds.py": types, KERNEL: gateway.replace("    return", "    request = raw\n    return")},
     ]:
         assert "TEXT_GATE" in hard(bad)
+
+
+@pytest.mark.parametrize(("use", "provider"), [
+    ("from importlib import import_module as load\nm = load('re')\nm.search('go', data)", ""),
+    ("import importlib as lib\nlib.import_module('regex').compile('go')", ""),
+    ("from hidden import pick\npick.search(value)", "import re\ndef make(): return re.compile('x')\npick=make()"),
+    ("from hidden import pick\npick(value)", "import re\nclass Check:\n def match(self, x): return re.search('a', x)\n def __call__(self, x): return self.match(x)\npick = Check()"),
+])
+def test_hidden_regular_expression_in_static_call(use, provider):
+    assert hard({KERNEL: use, "hidden.py": provider}) & {"CORE_REGEX", "BOUNDARY_REGEX"}
+
+
+@pytest.mark.parametrize(("use", "provider"), [
+    ("from fields import read as get_value\nif 'go' in get_value(packet): run()", "def read(row): return row.get('text')"),
+    ("from fields import read\nitem = read(packet)\nif item.endswith('yes'): run()", "def read(row): return row.get('text', '').strip()"),
+    ("raw_value = packet.get('text')\nshort = raw_value[:12]\nif 'okay' in short: run()", ""),
+    ("raw_value = packet.get('text')\nshort = raw_value.strip()[:12]\nif 'okay' in short: run()", ""),
+    ("from fields import choose\nchoose(packet.get('text'))", "def choose(x):\n def run(): return 'yes' in x\n return run()"),
+    ("a, b = packet.get('text'), packet.get('status')\nif 'okay' in a: run()", ""),
+    ("fetch = packet.get\nif 'okay' in fetch('text'): run()", ""),
+])
+def test_static_field_paths(use, provider):
+    assert "TEXT_GATE" in hard({KERNEL: use, "fields.py": provider})
+
+
+@pytest.mark.parametrize(("use", "provider"), [
+    ("from importlib import import_module as load\nm = load('json')", ""),
+    ("from fields import read\nif read(packet) == 'open': run()", "def read(row): return row.get('status')"),
+    ("from fields import length\nif length(packet) > maximum: stop()", "def length(row): return len(row.get('text'))"),
+    ("a,b = packet.get('text'),packet.get('status')\nif b == 'active': run()", ""),
+    ("get = packet.get\nif get('approval_status') == 'allowed': run()", ""),
+    ("from fields import choose\nchoose(packet.get('text'))", "def choose(x):\n def run(x): return 'yes' in x\n return run('ok')"),
+])
+def test_static_paths_do_not_block_other_data(use, provider):
+    assert not hard({KERNEL: use, "fields.py": provider})
+
+
+def test_nested_pattern_review_depends_on_whole_unchanged_function(tmp_path):
+    package = tmp_path / "local_helper"
+    package.mkdir()
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (package / "runtime.py").write_text("from .sensitive import speaks\nspeaks(data)")
+    source = "import re\ndef _rx(): return re.compile('X')\nSEP=_rx()\ndef speaks(v): return SEP.split(v)"
+    module = package / "sensitive.py"
+    module.write_text(source)
+    guards = [f for f in analyze({"local_helper/sensitive.py": source}) if f.rule == "LEGACY_FILTER"]
+    (scripts / "boundary_guards.tsv").write_text("".join(g.key + "\trestrict\n" for g in guards))
+    errors, review, approved, unused = inspect(tmp_path)
+    assert not errors and not unused and {g.owner for g, _ in approved} == {"speaks", "_rx"}
+    assert any(f.expr == "SEP.split(v)" for f in review)
+    module.write_text(source.replace("SEP.split(v)", "SEP.search(v)"))
+    assert {f.rule for f in inspect(tmp_path)[0]} == {"LEGACY_FILTER", "BOUNDARY_REGEX"}
+    module.write_text(source.replace("'X'", "'changed'"))
+    assert {f.rule for f in inspect(tmp_path)[0]} == {"LEGACY_FILTER", "BOUNDARY_REGEX"}
