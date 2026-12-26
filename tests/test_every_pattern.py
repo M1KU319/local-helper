@@ -196,3 +196,10 @@ def test_the_check_itself_finds_one() -> None:
     assert not slow(re.compile("(?:没有|是)+")) and not slow(re.compile("(?:没有|没|有)++"))
     assert drags(re.compile(r"\s*，")) and drags(re.compile(r"\s*+，")) and drags(re.compile(r"\d+点")) and drags(re.compile(r"(?>\s*)，"))
     assert not drags(re.compile(r"(?<!\s)\s*+，")) and not drags(re.compile(r"\d{1,12}点")) and not drags(re.compile(r"\s+"))
+
+
+def test_execution_boundaries():
+    """The project-wide offline pattern audit also checks the zero-regex decision boundary."""
+    from scripts.check_boundaries import inspect
+    errors, _, _, _ = inspect(ROOT)
+    assert not errors, "\n" + "\n".join(map(str, errors))
