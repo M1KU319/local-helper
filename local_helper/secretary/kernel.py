@@ -211,6 +211,8 @@ def check_bans(conn, actions):
 
 def memory_effect(action: Remember, key: str, created: bool) -> dict:
     effect = dict(tool=action.tool, id=key, created=created)
+    if created and action.replaces:
+        effect["replaced"] = True
     if action.kind == "ban":
         effect["enforcement"] = action.enforcement or "enforced"
     return effect

@@ -173,7 +173,7 @@ def test_change_receipt_is_erased_without_removing_independent_answer(lh, env):
     run(env, lh, erase.Scope(conversation=source))
     assert holding(env, "买鸡蛋") == {}
     kept = turn(env, other, 1)
-    assert kept["question"] == "照两项变更处理" and kept["answer"] == "收到"
+    assert kept["question"] == "照两项变更处理" and kept["answer"] == "附加答复（仅供参考）\n\n> 收到"
     assert "换芯校对" not in kept["answer"] and kept["local_note"] is None
 
 

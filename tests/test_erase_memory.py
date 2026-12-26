@@ -181,7 +181,7 @@ def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_p
     assert turn(env, conv, 2)["question"] == text and turn(env, conv, 2).get("ask") is None
 
 
-def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path):         # noqa: F811
+def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path, monkeypatch):         # noqa: F811
     """中断后重发的“对”不能替用户解禁。签名 App 才可解除，彻底删除还须擦除原文及副本。"""
     c = lh.client()
     conv, saved = signed_ban(lh, c)
@@ -190,7 +190,22 @@ def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path):         #
     ask(lh, c, "规则在哪里改", conv)
     assert WORD in told(turn(env, conv, 2))
     proposed = dict(tool="forget", target=key, version=saved["seq"])
-    unanswered(lh, c, conv, "对", [proposed])
+    # A refused action has no cloud call. Lose the local reply after the refusal commits instead.
+    from local_helper.secretary import kernel
+    apply = kernel.execute
+
+    def disconnect(*args, **kwargs):
+        result = apply(*args, **kwargs)
+        assert result.code == "protected_memory"
+        raise ConnectionError("lost local rejection")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kernel, "execute", disconnect)
+        lh.local.plan = dict(actions=[proposed], question=None)
+        sent = len(lh.cloud.bodies)
+        interrupted = follow(c.send(conv, uid(), "对"))["end"]
+        assert interrupted["type"] == "error" and "待授权" in interrupted["detail"]
+        assert len(lh.cloud.bodies) == sent
     lh.local.plan = dict(actions=[proposed], question=None)
     mid = uid()
     lh.cloud.answers.append(["未解除。"])
@@ -719,7 +734,8 @@ def test_a_question_with_the_same_words_goes_with_it(lh, env, tmp_path, answer):
 def test_an_older_decision_that_quotes_it_goes_with_it(lh, env, tmp_path):       # noqa: F811
     """总账里有的决定把换掉的那一句也抄了进去（detail.replaced 是它的编号）：照样跟着删。"""
     c = lh.client()
-    say(lh, c, "记一下我现在的地址", [fact(LINE, "住处")])
+    say(lh, c, "记一下我现在的地址", [fact(LINE, "住处和联系方式")])
+    assert heads(env)["f1"]["line"] == LINE
     with env.pool.connection() as conn:
         book.append(conn, env.ctx.blobs, SERVER, [decisions.record(
             decisions.REMEMBER, f"记下了（关于你）：住在河边街，换掉了以前记的「{LINE}」", decisions.SAID, "你说的", by="model",

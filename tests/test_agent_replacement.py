@@ -84,7 +84,7 @@ def test_signed_agent_replacement(env, tmp_path):
         c.url = h.url
         assert h.ctx.vision is None and c.memory() == before
         conv, message = send(c, "记录一次")
-        assert message.split("\n\n")[-1] == "本地响应" and "已建提醒" in message
+        assert message.split("\n\n")[-1] == "> 本地响应" and "已建提醒" in message
         effect, = audit(h, conv)["outcome"]["effects"]
         assert head(h, effect["id"])["payload"]["text"] == "模拟站标 821"
         other, _ = send(c, "改名")
@@ -141,7 +141,7 @@ def test_alternate_protocol(env, tmp_path):
     try:
         c = h.client()
         conv, answer = send(c, "存个提醒")
-        assert h.ctx.vision is None and answer.split("\n\n")[-1] == "已核验" and "已建提醒" in answer
+        assert h.ctx.vision is None and answer.split("\n\n")[-1] == "> 已核验" and "已建提醒" in answer
         a = audit(h, conv)
         event, = a["found"]
         assert event["raw"] == {"result": event["decision"]}

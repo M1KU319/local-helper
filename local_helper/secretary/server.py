@@ -951,7 +951,8 @@ class Entrance:
             receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", [])) or receipts.heading(outcome)
             lines = outcome.get("lines", ())
             return gateway.Noted(text="\n".join(lines) or None, sources=sources,
-                                 ask={"said": question} if question else None, receipt=receipt,
+                                 ask={"said": question, "agent": True} if question else None, receipt=receipt,
+                                 external=receipts.external(outcome),
                                  itemized=len(lines) if outcome.get("itemized") else 0,
                                  targets=[x.get("id") for x in outcome.get("items", ())],
                                  selection=selection, code=outcome.get("error") or "ok")

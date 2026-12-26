@@ -109,3 +109,33 @@ def heading(outcome):
     if outcome.get("error") or outcome.get("lines") and not outcome.get("supplement"):
         return "本机操作结果"
     return None
+
+
+REFERENCE = "附加答复（仅供参考）"
+
+
+def quote(text):
+    """Frame every line, including blank lines and Unicode line breaks."""
+    return "\n".join("> " + line for line in text.splitlines())
+
+
+def clarification(ask):
+    return "待补充\n" + quote(ask["said"]) if ask.get("agent") else ask["said"]
+
+
+def external(outcome):
+    """One line per local result for erasure. Never copy memory or condition IDs."""
+    lines = list(outcome.get("lines", ()))
+    for index, effect in enumerate(outcome.get("effects", ())):
+        if effect.get("watch"):
+            lines[index] = "条件通知已处理"
+        elif effect["tool"] == "forget":
+            lines[index] = "已移除记忆"
+        elif effect["tool"] == "remember":
+            if effect.get("enforcement") == "recorded":
+                lines[index] = "仅保存原文，尚未启用强制约束"
+            elif effect.get("created"):
+                lines[index] = "已记下记忆" + ("，替换了原记录" if effect.get("replaced") else "")
+            else:
+                lines[index] = "已有相同记忆" + ("，无变化" if effect.get("unchanged") else "")
+    return "\n".join(lines) or None

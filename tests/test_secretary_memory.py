@@ -141,7 +141,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     c = lh.client()
     about, habits = Path(lh.settings.about_me), Path(lh.settings.habits)
     conv, got = say(lh, c, "记住，我妈叫王芳", [fact("妈妈叫王芳", "家人和朋友", ("王芳", "人物"))])
-    assert got["text"].split("\n\n")[-1] == "好的。" and "已记下 f1" in got["end"]["message"]["text"]
+    assert got["text"].split("\n\n")[-1] == "> 好的。" and "已记下 f1" in got["end"]["message"]["text"]
     (e,) = heads(env).values()
     assert (e["id"], e["line"], e["section"], e["status"], e["origin"]["by"], e["values"]) == (
         "f1", "妈妈叫王芳", "家人和朋友", "active", "said", [{"value": "王芳", "type": "人物", "who": None}])
@@ -157,7 +157,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert ex[:2] == ["看了有没有要记住的事：" + decisions.BECAUSE_REMEMBER["agent"], "记下了（关于你）：妈妈叫王芳"]
     assert ex[-1] == "发给云端的：关于你 0 条（只挑和这句话有关的）、你的习惯 0 条"
     body = json.dumps(lh.cloud.bodies[-1], ensure_ascii=False)
-    assert "王芳" not in body and "已记下 f1" in body and re.search(r"<人物\d+>", body)
+    assert "王芳" not in body and "已记下记忆" in body and "f1" not in body and re.search(r"<人物\d+>", body)
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=1)["decisions"] if d["point"] == "remember"]
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
@@ -188,21 +188,21 @@ def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
     c = lh.client()
     about = Path(lh.settings.about_me)
     conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
-    say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
+    _, replaced = say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
     h = heads(env)
     assert (h["f1"]["status"], h["f1"]["replaced_by"], h["f2"]["status"]) == ("replaced", "f2", "active")
     assert "住在伦敦" not in about.read_text() and "- 住在曼城 ^f2" in about.read_text()
     assert explain(c, conv, 2)["记住"][1] == "记下了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
-    assert "替换了 f1" in sent(lh) and "伦敦" not in sent(lh) and "曼城" not in sent(lh)
+    assert "替换了 f1" in replaced["text"] and "替换了原记录" in sent(lh) and "f1" not in sent(lh) and "伦敦" not in sent(lh) and "曼城" not in sent(lh)
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=2)["decisions"] if d["point"] == "remember"]
     assert d["chose"] == "记下了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
     # 一样的话再说两遍（一字不差；只差空白和标点）：都不新建，各加一版，原始来源独立于最新发言
     say(lh, c, "我住在曼城", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
-    say(lh, c, "我住在 曼城。", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
+    _, repeated = say(lh, c, "我住在 曼城。", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
     assert set(heads(env)) == {"f1", "f2"} and versions(env, "f2") == 3
     assert (heads(env)["f2"]["origin"]["turn"], heads(env)["f2"]["said_in"]["turn"]) == (2, 4)
     assert explain(c, conv, 4)["记住"][1] == "以前就记着（关于你）：住在曼城"
-    assert "已有相同记忆 f2" in sent(lh) and "曼城" not in sent(lh)
+    assert "已有相同记忆 f2" in repeated["text"] and "已有相同记忆" in sent(lh) and "f2" not in sent(lh) and "曼城" not in sent(lh)
     # 撤销曼城：伦敦回来
     c.undo("f2")
     h = heads(env)
@@ -227,13 +227,14 @@ def test_not_quite_the_same_replaces_what_was_there(lh, env):
     模型说的那一条已经不在用了：照新的记。"""
     c, about = lh.client(), Path(lh.settings.about_me)
     conv, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
-    say(lh, c, "我现在对花生不过敏了", [fact("对花生不过敏", "健康", replaces="f1")], conv)
+    _, replaced = say(lh, c, "我现在对花生不过敏了", [fact("对花生不过敏", "健康", replaces="f1")], conv)
     h = heads(env)
     assert {k: (e["line"], e["status"], e["replaced_by"]) for k, e in h.items()} == {
         "f1": ("对花生过敏", "replaced", "f2"), "f2": ("对花生不过敏", "active", None)}
     assert "- 对花生不过敏 ^f2" in about.read_text() and "对花生过敏" not in about.read_text()
     note = lh.cloud.bodies[-1]["messages"][-1]["content"]
-    assert "已记下 f2" in note and "替换了 f1" in note and "以前就记着" not in note
+    assert "已记下 f2" in replaced["text"] and "替换了 f1" in replaced["text"]
+    assert "已记下记忆" in note and "替换了原记录" in note and not any(s in note for s in ("f1", "f2", "以前就记着"))
     assert explain(c, conv, 2)["记住"][1] == "记下了（关于你）：对花生不过敏，换掉了以前记的「对花生过敏」"
     say(lh, c, "又过敏了，一点都不能吃", [fact("对花生又过敏了", "健康", replaces="f2"), fact("花生一点都不能吃", "健康")], conv)       # 两件都指着同一条
     h = heads(env)
@@ -301,7 +302,7 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     about = Path(lh.settings.about_me)
     raw = ["刘雨桐", "E12345678", "07700900123", "曼城牛津路 12 号", "1990 年 3 月 5 日", "周明瀚", "孙悦琪"]
     lh.local.prepare = picks_all_facts          # 问题原样交给云端（换代号以后）
-    conv, _ = say(lh, c, "记住：我护照号 E12345678，电话 07700900123，住在曼城牛津路 12 号，"
+    conv, saved = say(lh, c, "记住：我护照号 E12345678，电话 07700900123，住在曼城牛津路 12 号，"
                          "生日是 1990 年 3 月 5 日；我妈叫刘雨桐；以后给周明瀚的邮件都抄送我", [
                              fact("妈妈叫刘雨桐", "家人和朋友", ("刘雨桐", "人物")),
                              fact("护照号 E12345678", "身份", ("E12345678", "证件")),
@@ -312,7 +313,8 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     assert len(heads(env)) == 6
     first = json.dumps(lh.cloud.bodies[-1], ensure_ascii=False)
     code = re.search(r"我妈叫(<人物\d+>)", first).group(1)
-    assert "已记下 f1" in first and "妈妈叫" not in first
+    assert "已记下 f1" in saved["text"] and "已记下记忆" in first and "妈妈叫" not in first
+    assert not any(key in first for key in heads(env))
     about.write_text(about.read_text() + "\n## 家人和朋友\n\n- 表妹叫孙悦琪\n")
     lh.local.answers[FILL] = {"lines": []}       # 本地模型没填：这一条不发
     _, got = ask(lh, c, "我妈生日那天我该准备什么？", conv, answer=f"记得给{code}准备礼物。")
@@ -347,8 +349,8 @@ def test_names_in_what_was_replaced_dropped_or_changed_stay_coded(lh, env):
     ask(lh, c, "晨曦花园的押金退了吗")
     assert "晨曦" not in sent(lh) and len(re.findall(r"<地址1>的押金", sent(lh))) == 2
     lh.local.prepare = {**asks, "materials": [], "question": "我搬家了"}
-    say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
-    assert "替换了 f1" in sent(lh) and "晨曦" not in sent(lh) and "青柠" not in sent(lh)
+    _, replaced = say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
+    assert "替换了 f1" in replaced["text"] and "替换了原记录" in sent(lh) and "f1" not in sent(lh) and "晨曦" not in sent(lh) and "青柠" not in sent(lh)
     lh.local.prepare = asks                       # 换掉了
     ask(lh, c, "晨曦花园的押金退了吗")
     assert "晨曦" not in sent(lh) and len(re.findall(r"<地址1>的押金", sent(lh))) == 2
@@ -379,8 +381,8 @@ def test_what_was_not_filled_yet_stays_off_the_cloud(lh, env, unfilled):
     c.remember("fact", "住在晨曦花园")
     memory.heed(lh.app.memory_files(), lh.app.assistant)
     lh.local.prepare = {"materials": [], "question": "我搬家了", "entities": [], "facts": []}
-    say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
-    assert "替换了 f1" in sent(lh) and "晨曦" not in sent(lh)
+    _, replaced = say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
+    assert "替换了 f1" in replaced["text"] and "替换了原记录" in sent(lh) and "f1" not in sent(lh) and "晨曦" not in sent(lh)
     lh.local.answers[FILL] = fill_from({"晨曦花园": "地址"})
     unfilled()
     assert (heads(env)["f1"]["status"], heads(env)["f1"]["values"]) == ("replaced", [{"value": "晨曦花园", "type": "地址"}])
@@ -622,7 +624,7 @@ def test_erase_one_entry_by_id(lh, env):
     c = lh.client()
     about = Path(lh.settings.about_me)
     conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
-    say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
+    _, replaced = say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
     cursor = c.sync("0")["cursor"]
     with env.pool.connection() as conn:
         rep = erase.report(erase.plan(conn, erase.Scope(memory="f2"), env.ctx.blobs))
@@ -724,7 +726,7 @@ def test_page_drop_and_put_back(lh, env):
     c = lh.client()
     about = Path(lh.settings.about_me)
     conv, _ = say(lh, c, "我住在伦敦", [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))])
-    say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
+    _, replaced = say(lh, c, "我搬到曼城了", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"), replaces="f1")], conv)
     cursor = c.sync("0")["cursor"]
     out = c.rewrite("f2", None)
     assert (out["status"], out["removed_by"], out["line"]) == ("removed", "app", "住在曼城")

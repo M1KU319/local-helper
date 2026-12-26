@@ -85,7 +85,7 @@ from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
 from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Result, Search, Supplement
-from .secretary import inputs, session, tools
+from .secretary import inputs, receipts, session, tools
 from .embedder import Embedder
 from .projections import Ctx, errand
 from .projections.describe import DESCRIPTION
@@ -1232,6 +1232,7 @@ class Noted:
     targets: list[str | None] | None = None  # Display locally, never include in the model note.
     selection: set[str] | None = None  # Host-verified current IDs for the answer.
     code: str = "ok"
+    external: str | None = None  # Display IDs stay in the local note.
 
 
 def alone(rec: dict) -> bool:
@@ -1244,8 +1245,8 @@ def _items(rec: dict) -> str:
     ids = rec.get("receipt_targets") or []
     text = "\n".join(f"{n}. {line}" + (f" 〔{ids[n - 1]}〕" if n <= len(ids) and ids[n - 1] else "")
                      for n, line in enumerate(rows, 1))
-    if text and rec.get("receipt_first"):
-        return "本机操作结果\n" + text + "\n\n附加答复（仅供参考）"
+    if rec.get("receipt_first"):
+        return ("本机操作结果\n" + text + "\n\n" if text else "") + receipts.REFERENCE
     return text
 
 
@@ -1254,7 +1255,7 @@ def asking(rec: dict, answer: str) -> str | None:
     tail = "" if rec.get("receipt_first") else _items(rec)
     if (ask := rec.get("ask")) and ask["said"]:
         rec["ask"] = {**ask, "t_ms": ask.get("t_ms") or _ms()}
-        question = "待补充　" + ask["said"] if tail else ask["said"]
+        question = receipts.clarification(ask)
         tail = "\n\n".join(filter(None, (tail, question)))
     return "\n\n" * bool(answer) + tail if tail else None
 
@@ -1353,7 +1354,11 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
         if p.get("points") and (drop or gone_here or quoted):
             q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in (*said, *quoted))]
         if p["turn"] in touched and (ask := p.get("ask")) and any(t in ask["said"] for t in (*texts, *said)):
-            q |= {"ask": None, **{k: q[k].replace(f"\n\n{ask['said']}", "").replace(ask["said"], "") for k in ("answer", "local_answer") if q.get(k)}}
+            shown = receipts.clarification(ask)
+            q["ask"] = None
+            for field in ("answer", "local_answer"):
+                if q.get(field):
+                    q[field] = q[field].replace(shown, "").rstrip("\n")
         for k in ("outgoing", "held"):
             if p.get(k):
                 history = p[k]["history"]
@@ -1976,7 +1981,8 @@ class Gateway:
             rec["receipt"] = receipt
         if result.ask:
             rec["ask"] = result.ask
-        rec["local_note"] = "\n".join(x for x in (result.text, rec.get("paused") and f"- 因为这句话，{sensitive.paused(rec['paused'], '他')}。") if x) or None
+        paused = rec.get("paused") and f"- 因为这句话，{sensitive.paused(rec['paused'], '他')}。"
+        rec["local_note"] = "\n".join(filter(None, (result.text, paused))) or None
         rec["note_from"] = consent.pack(noted_in)
         clock.mark("note")
         _check(abort)
@@ -2044,12 +2050,16 @@ class Gateway:
         with self.pool.connection() as conn:
             past = recent(conn, done, consent.sendable(conn, rec["unread"]), CLOUD_HISTORY, here)
         rec["shown"] = sorted({*rec["shown"], *(q["turn"] for q in past)})
-        to_say = "\n".join(x for x in (rec["local_note"], rec["withheld"] and LEFT.format(n=len(rec["withheld"]))) if x)
+        to_say = "\n".join(filter(None, (result.external or result.text, paused,
+                                      rec["withheld"] and LEFT.format(n=len(rec["withheld"])))))
         p.notice([*(x for q in past for x in (q["outgoing"]["messages"][-1]["content"], q["answer_raw"])), prep["question"], *prep["materials"], to_say,
                   *(e["line"] for e in [*picked, *habits])])
         for q in past:
+            prior = p.apply(q["answer_raw"], coded=True)
+            if q.get("receipt_first"):
+                prior = receipts.REFERENCE + "\n" + receipts.quote(prior)
             messages += [{"role": "user", "content": p.apply(q["outgoing"]["messages"][-1]["content"], coded=True)},
-                         {"role": "assistant", "content": p.apply(q["answer_raw"], coded=True)}]
+                         {"role": "assistant", "content": prior}]
         wrote = p.apply(to_say) if to_say else None
         messages.append({"role": "user", "content": user_message(
             p.apply(prep["question"]), [p.apply(m) for m in prep["materials"]], wrote,
@@ -2174,7 +2184,7 @@ class Gateway:
             published, reason = False, "unavailable"
         rec["supplement_review"] = dict(published=published, reason=reason)
         rec["usage"]["supplement"] = [e["usage"] for e in trace]
-        return candidate if published else "未能核对附加答复。"
+        return receipts.quote(candidate) if published else "未能核对附加答复。"
 
     def _stream(self, rec: dict, raw: list[str], answer: list[str], state: dict, clock: _Clock, abort: Abort | None, last: kept.Look) -> Iterator[dict]:
         """10. 把写进总账的那一版（rec 的 outgoing）发给云端，回答边生成边传回；11. 边收边换回真名（只换发出去过的代号，链接里的不换）。答完记进 rec。

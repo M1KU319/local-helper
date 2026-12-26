@@ -925,7 +925,7 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     assert holding(env, "看牙") == {} and holding(env, "杭一舟") == {}
     one = turn(env, INBOX, 1)
     assert rid in was["answer"] and "看牙" in was["answer"] and was["answer"].endswith("好的。")
-    assert (one["question"], one["answer"], one["status"], one["local_note"]) == (was["question"], "好的。", "done", None)
+    assert (one["question"], one["answer"], one["status"], one["local_note"]) == (was["question"], "附加答复（仅供参考）\n\n> 好的。", "done", None)
     assert rid not in one["answer"] and rid not in one.get("receipt_targets", [])
     assert follow(c.events(INBOX, 1))["text"] == one["answer"]
     assert [turn(env, INBOX, n)["codes"] for n in range(1, 7)] == [[]] * 6

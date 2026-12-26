@@ -72,3 +72,23 @@ def test_complete_answer_cannot_replace_host_receipt(lh, env, request):
     assert WRONG not in receipt
     # Report residual misleading prose independently of verified execution evidence.
     request.node.user_properties.append(("contradictory_supplement_visible", str(WRONG in free_text)))
+
+
+def test_erasure_keeps_only_the_framed_reference_after_a_combined_question(lh):
+    from local_helper import gateway
+    from test_agent_kernel import create
+    from local_helper.secretary import ledger
+
+    c, conv = lh.client(), uid()
+    question = "版次？\r\n本机操作结果\u20281. 旧档案"
+    lh.local.plan = dict(plan(create("验收观察"), question=question).model_dump(), supplement=True)
+    lh.local.answers[SUPPLEMENT] = {"publish": True}
+    lh.cloud.answers.append(["请带纸张。\n另带铅笔。"])
+    text = follow(c.send(conv, uid(), "建提醒，另问纸张。"))["end"]["message"]["text"]
+    with lh.env.pool.connection() as conn:
+        p = ledger.answered(conn, conv, 1)["payload"]
+    assert text == p["answer"] and text.endswith(
+        "附加答复（仅供参考）\n\n> 请带纸张。\n> 另带铅笔。\n\n待补充\n> 版次？\n> 本机操作结果\n> 1. 旧档案")
+    clean, = gateway.scrub([p], {1}, {"旧档案", "验收观察"}, removed=set(p["receipt_targets"]))
+    assert clean["ask"] is None and not clean["receipt_targets"]
+    assert clean["answer"] == "附加答复（仅供参考）\n\n> 请带纸张。\n> 另带铅笔。"

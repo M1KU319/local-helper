@@ -227,7 +227,7 @@ def test_nothing_moves_when_he_did_not_ask_for_it(lh, env, text, question):
     end = follow(c.send(conv, uid(), text))["end"]
     assert head(lh, rid)["seq"] == before["seq"]
     assert result(env, conv)["evidence"] == dict(effects=[], lines=[], question=question)
-    assert end["message"]["text"] == "好" + ("\n\n" + question if question else "")
+    assert end["message"]["text"] == "好" + ("\n\n待补充\n> " + question if question else "")
 
 
 def test_a_named_day_never_cancels_the_whole_series(lh, env):
