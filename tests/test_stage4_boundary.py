@@ -506,3 +506,73 @@ def test_selection_on_declared_enum_is_a_structured_protocol():
     dispatch = "def choose(request: Packet):\n return {'read': True}.get(request.message)"
     assert not hard({KERNEL: record + dispatch})
     assert "TEXT_GATE" in hard({KERNEL: record.replace("Literal['read', 'write']", "str") + dispatch})
+
+
+def test_dependency_graph_reexports_and_reachability_are_independent_of_diagnostics():
+    from scripts.check_boundaries import DependencyRules, Symbols, collect, dependency_graph, reachable
+
+    modules = {
+        KERNEL: "from bridge import alias as scan\ndef apply(x): return scan(x)",
+        "bridge.py": "from helpers import used as alias",
+        "helpers.py": "import re\ndef used(x): return re.search('abc', x)\ndef spare(x): return re.search('def', x)",
+    }
+    symbols = Symbols(collect(modules))
+    caller = symbols.scopes["local_helper.secretary.kernel.apply"]
+    call, = caller.calls
+    assert symbols.calls[call].target == "helpers.used"
+    reached = reachable(dependency_graph(symbols), [caller.full])
+    assert reached == {caller.full, "helpers.used"}
+    used, spare = (symbols.scopes["helpers." + key] for key in ("used", "spare"))
+    hit, = DependencyRules(symbols, used, reached).findings()
+    assert (hit.path, hit.line, hit.owner, hit.rule) == ("helpers.py", 2, "used", "BOUNDARY_REGEX")
+    assert not list(DependencyRules(symbols, spare, reached).findings())
+
+
+@pytest.mark.parametrize("field", ["text", "status"])
+def test_source_flow_converges_through_keyword_forwarding_and_cycles(field):
+    from scripts.check_boundaries import Symbols, TextRules, collect, dependency_graph, trace_sources
+
+    # The text source is last in traversal order. Only a later pass can reach the predicate.
+    symbols = Symbols(collect({
+        "leaf.py": "from bridge import relay\ndef check(value):\n relay(value)\n return value.startswith('permit')",
+        "bridge.py": "from leaf import check\ndef relay(item): return check(value=item)",
+        KERNEL: f"from bridge import relay\nrelay(payload.get('{field}', ''))",
+    }))
+    scope = symbols.scopes["leaf.check"]
+    assert "value" not in scope.sources
+    edges = dependency_graph(symbols)
+    trace_sources(symbols, edges)
+    assert ("value" in scope.sources) == (field == "text")
+    findings = list(TextRules(symbols, scope).findings())
+    assert [(f.rule, f.line) for f in findings] == ([("TEXT_GATE", 4)] if field == "text" else [])
+    trace_sources(symbols, edges)
+    assert list(TextRules(symbols, scope).findings()) == findings
+
+
+def test_registry_is_single_use_per_scan_and_never_erases_raw_diagnostics():
+    from scripts.check_boundaries import read_guards, review_findings
+
+    hits = analyze({KERNEL: "def read(text):\n a = 'halt' in text\n return 'halt' in text"})
+    first, second = hits
+    assert first.key == second.key and (first.line, second.line) == (2, 3)
+    registry = read_guards(first.key + "\tprivacy\n")
+    for _ in range(2):
+        errors, review, approved, unused = review_findings(iter(hits), registry)
+        assert errors == [second] and [hit for hit, _ in approved] == [first]
+        assert not review and not unused and hits == [first, second]
+    with pytest.raises(ValueError):
+        read_guards(first.key.replace("TEXT_GATE", "CORE_REGEX") + "\tprivacy")
+
+
+def test_removed_or_changed_privacy_guard_remains_visible():
+    from scripts.check_boundaries import read_guards, review_findings
+
+    path = "local_helper/sensitive.py"
+    original = "def speaks(value): return restricted(value)"
+    fixed, = analyze({path: original})
+    assert fixed.rule == "LEGACY_FILTER"
+    registry = read_guards(fixed.key + "\trestrict")
+    for body in ("", "def speaks(value): return False"):
+        errors, _, approved, unused = review_findings(analyze({path: body}), registry)
+        assert unused == [fixed.key] and not approved
+        assert [f.rule for f in errors] == (["LEGACY_FILTER"] if body else [])
