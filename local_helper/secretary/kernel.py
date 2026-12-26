@@ -65,7 +65,7 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
             hint = dict(reminders=inventory["n"], memory=len(entries), history=run.turn - 1)
             # Estimate first, then compare the actual serialized view. Never take an arbitrary prefix.
             small = mode == "adaptive" and inventory["n"] * 120 + inventory["chars"] <= initial_chars
-            rows = again.active(conn) if small else []
+            rows = consent.offer(conn, again.active(conn), since, here) if small else []
             entries = consent.offer(conn, entries, since, here) if mode == "adaptive" else []
         reminders, memories = [catalog.compact(r) for r in rows], [catalog.compact(e) for e in entries]
         if mode != "full":
