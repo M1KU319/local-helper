@@ -42,9 +42,9 @@ def pairs(runs: list[str]) -> set[str]:
 
 def mentions(text: str, line: str) -> bool:
     """他的话里提没提到这条提醒：去掉谁都会说的词以后，有两个字连着一样，或有一个一样的英文词；内容只剩两三个字的（「吃药」），
-    那几个字都在也算（「明天的药晚点吃」）。宁可多认一次。"""
-    said, mine = core(text), core(line)
-    return bool(pairs(said) & pairs(mine)) or len("".join(mine)) in (2, 3) and set("".join(mine)) <= set("".join(said))
+    那几个字都在也算（「明天的药晚点吃」）；去掉以后只剩一个字的（「还书」「叫车」），整个写在他话里也算。宁可多认一次。"""
+    said, mine, whole = core(text), core(line), phrase.norm(line)
+    return len(whole) > 1 and whole in phrase.norm(text) or bool(pairs(said) & pairs(mine)) or len("".join(mine)) in (2, 3) and set("".join(mine)) <= set("".join(said))
 
 
 def codes(x: str) -> set[str]:

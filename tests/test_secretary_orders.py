@@ -16,7 +16,7 @@ from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import inferred, proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import INBOX, asked, consent, correct, ledger, memos, server, when
+from local_helper.secretary import INBOX, asked, consent, correct, ledger, memos, plain, server, when
 from local_helper.secretary.client import follow
 from local_helper.vision import BadAnswer
 
@@ -635,6 +635,53 @@ def test_one_he_names_to_keep_is_not_asked_about(lh, env, monkeypatch, text, las
     if left != {"看牙"}:
         say(lh, c, conv, "对", change={"reply": correct.YES, "changes": []})
         assert "看牙" in {p["text"] for p in reminders(env) if p["status"] == "active"}
+
+
+def three(lh, c, *names: str) -> tuple[str, dict[str, str]]:  # noqa: F811
+    """一个对话里先后建的几条：（对话，内容 → 编号）。"""
+    conv = uid()
+    return conv, {x: remind(lh, c, conv, f"后天提醒我{x}", x, "后天") for x in names}
+
+
+@pytest.mark.parametrize("name", ["看牙", "还书", "叫车", "还钱"])
+@pytest.mark.parametrize("pointed", [True, False])
+@pytest.mark.parametrize("reason", [False, True])
+def test_the_rest_never_holds_the_one_he_names(lh, env, monkeypatch, name, pointed, reason):
+    """「还书留着，剩下的都取消」：模型连要留着的那一条也指了（2026-12-26 真的 Qwen 答的）、把那几个字写成了原因，列给他的里面也没有它，说什么都动不到它。
+    内容去掉常用字只剩一个字的（还书、叫车），整个写在他话里就是说到了它。模型连它也指了的，另外还问一句它是不是要取消：光一声「对」不知道答的是哪一问，都不动；说了名字的照办。"""
+    c = lh.client()
+    conv, ids = three(lh, c, name, "寄快递", "买鱼食")
+    with monkeypatch.context() as m:
+        keyed_as(lh, m, [*([name] if pointed else []), "寄快递", "买鱼食"], reason=f"{name}留着" if reason else None)
+        note = say(lh, c, conv, f"{name}留着，剩下的都取消", change={"changes": []})
+    assert set(which(env, note)) == {"寄快递", "买鱼食"} and all(head(env, i)["status"] == "active" for i in ids.values())
+    say(lh, c, conv, "对", change={"reply": correct.YES, "changes": []})
+    assert {x for x, i in ids.items() if head(env, i)["status"] == "active"} == (set(ids) if pointed else {name})
+    if pointed:
+        with monkeypatch.context() as m:
+            keyed_as(lh, m, ["寄快递", "买鱼食"])
+            say(lh, c, conv, "寄快递和买鱼食取消", change={"changes": []})
+        assert {x for x, i in ids.items() if head(env, i)["status"] == "active"} == {name}
+
+
+@pytest.mark.parametrize("name", ["还书", "叫车"])
+@pytest.mark.parametrize("text, also, gone, asks", [("那两条取消，{}不动", False, {"寄快递", "买鱼食"}, set()), ("{}取消，剩下的也都取消", True, set(), {"寄快递", "买鱼食"})])
+def test_a_short_name_beside_an_order_for_two(lh, env, monkeypatch, name, text, also, gone, asks):
+    """「那两条取消，还书不动」：取消的是那两条，不问「还书不动」是什么。「还书取消，剩下的也都取消」：还书取消了，问的是剩下的两条。"""
+    c = lh.client()
+    conv, ids = three(lh, c, name, "寄快递", "买鱼食")
+    with monkeypatch.context() as m:
+        keyed_as(lh, m, [*([name] if also else []), "寄快递", "买鱼食"])
+        note = say(lh, c, conv, text.format(name), change={"changes": []})
+    assert {x for x, i in ids.items() if head(env, i)["status"] == "cancelled"} == (gone or {name}) and set(which(env, note)) == asks
+
+
+def test_a_filler_character_alone_is_no_name():
+    """「还是取消吧」没说到还书，「把车叫来」没说到叫车：要整个写着才算。光是一个字的内容，照旧不算（「别忘了」没说到「别」）。"""
+    for text, line in (("还是取消吧", "还书"), ("还是买书吧", "还书"), ("把车叫来", "叫车"), ("叫他来", "叫车"), ("我要还，书不买了", "还书"), ("还没定", "还"), ("别忘了交表", "别")):
+        assert not plain.mentions(text, line), (text, line)
+    for text, line in (("还书留着", "还书"), ("把还书那条取消", "还书"), ("不叫车了", "叫车"), ("还钱改到十点", "还钱")):
+        assert plain.mentions(text, line), (text, line)
 
 
 def test_a_name_the_model_wrote_down_as_the_reason_still_counts(lh, env):

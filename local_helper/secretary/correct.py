@@ -259,6 +259,7 @@ def reckon(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: N
     """模型指的这一条他没说到（或者模型没指），照记录（by）他指的只能是哪几条；准不准：准的照着动，不准的列出来问他。
     他说到了另外几条（spoken_of）：说的是一条的，就是说到的那一条，刚说到的里正好有它才准（「看牙取消」，模型指的是刚说到的交水费：问他是不是看牙）；
     说的是几条的，模型没指它，它就是要留着的（「看牙留着，剩下的都取消」「那两条取消，看牙不动」）：不在里面，也不问；模型一条都没指的，问说到的那几条。
+    说「剩下的」的，他这一句里说到的都不在剩下的里面，模型指没指它、是不是写成了原因都一样。
     说的是一条：上一轮的凭据里只有一条，才准。
     说了是几条的：从上一轮往回，凑到正好这么多（「那两条」：先后两句话建的）。
     说「都」的：上一轮有两条以上（问过他的，一条也算），前面几轮又没有别的。
@@ -271,12 +272,12 @@ def reckon(text: str, ch: dict, shown: dict[str, dict], found: list[dict], by: N
         return (just, True) if len(just) == 1 else (named, False)
     if named and not left and not ch["target"]:
         return named, False
-    stay = {p["reminder_id"] for p in named}
+    stay = {p["reminder_id"] for p in (named if not left else [x["p"] for x in shown.values() if x["kind"] == REMINDER and mentions(text, x["p"]["text"])])}
     live = lambda ps, no=(): [p for p in {p["reminder_id"]: p for p in ps}.values() if p["status"] == "active" and p["reminder_id"] not in stay and p["reminder_id"] not in no]          # noqa: E731
     seen = live(p for ps in by.run for p in ps)
     if left:
         k = next((i for i, ps in enumerate(by.run) if size(ps) > 1 or i == 0 and by.asked), len(by.run))
-        gone = {i for x in by.done[:k + 1] for i in x} | {p["reminder_id"] for p in seen if mentions(text, p["text"])} | stay
+        gone = {i for x in by.done[:k + 1] for i in x} | stay
         pool = live(by.run[k], gone) if by.run[k:] else []
         sure = bool(pool) and any(p["reminder_id"] in gone or p["status"] != "active" for p in by.run[k]) and (not many or bool({len(pool), size(pool)} & many)) and not [p for ps in by.run[:k] for p in live(ps, gone) if p not in pool]
     elif many:
