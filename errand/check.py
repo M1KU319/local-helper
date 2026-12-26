@@ -303,7 +303,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
     返回 {number, lines：确认页上摘出来的（没看到确认页是空的）；at：交上了的话确认页是第几步的；
     later：交完以后做没做成不知道、不要紧的几步，告诉他一句；risky：交完以后又按了改不回的，要他看；
     report：问了那一句的 {prompt, answer, quote（查过的那一句，没有是 None）, error}，没问是 None}。
-    steps：每一步 {n, do, what, state, obs, asked, site, risky}；pages：o 几 → {n, page, words, shown}；seen：走过的每一格现在的值；shown：review() 的。
+    steps：每一步 {n, do, what, state, obs, asked, site, risky, form_post}；pages：o 几 → {n, page, words, shown}；seen：走过的每一格现在的值；shown：review() 的。
     交表的那一下：要他点头的、没跳到别的网站的 click，做成了的，或者网页一直没回话（不知道）的。
     交上了：按了以后哪一页上有确认的字和申请号；交表的那一下是这一页以前最后按的那一下。之后再按什么都抹不掉，只看那几步要不要他看。"""
     at = lambda p: [{"step": p["n"], "obs": f"o{p['n']}"}]          # noqa: E731
@@ -324,7 +324,9 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
         sure = last if report["quote"] else None
     press = [s for s in pressed if not sure or s["n"] <= sure["n"]][-1] if pressed else None
     after = [p for p in order if press and p["n"] >= press["n"] and p["words"] is not None]
-    # 授权点击并非提交证据。最新结果仍是草稿时，不能把点击本身记成已交。
+    # A completed click on a POST form has a response to inspect even
+    # when the site only saved a draft. Neither action proves acceptance.
+    post_attempt = press and press.get("form_post") and press["state"] == "done"
     if after and not claims and DRAFT.search(after[-1]["words"]):
         press = None
     number = numbered(sure) if sure else None
@@ -376,7 +378,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 else:
                     set_(r, UNMET, "还没按交表的按钮")
             case "confirm":
-                if not press:
+                if not press and not post_attempt:
                     set_(r, UNMET, "还没交")
                 elif sure and number:
                     set_(r, SAT, f"o{sure['n']} 上" + (f"写着「{report['quote']}」（本机模型认的）" if report else "有确认的字") + f"，申请号 {number}", at(sure))
@@ -387,7 +389,7 @@ def program(reqs: list[dict], steps: list[dict], pages: dict[str, dict], seen: d
                 elif after and PENDING.search(after[-1]["words"]) and after[-1] is not sure:
                     set_(r, UNKNOWN, f"交了以后 o{after[-1]['n']} 上写着：" + next(x for x in clean(after[-1]["words"]) if PENDING.search(x))[:80] + "，还确认不了")
                 elif after and (bad := FAILED.search(after[-1]["words"]) or DRAFT.search(after[-1]["words"])) and after[-1] is not sure:
-                    set_(r, UNMET, f"交了以后 o{after[-1]['n']} 上写着：" + next(x for x in clean(after[-1]["words"]) if bad.re.search(x))[:80])
+                    set_(r, UNMET, f"交了以后 o{after[-1]['n']} 上写着：" + next(x for x in clean(after[-1]["words"]) if bad.re.search(x))[:80], at(after[-1]))
                 elif sure:
                     set_(r, UNMET, f"o{sure['n']} 上有确认的字，没有申请号")
                 else:
@@ -500,6 +502,8 @@ def told(v: dict, reqs: list[dict], got: dict, guessed: list[str], yours: list[s
     if v["verdict"] == DONE:
         out = ["办完了。" + (f"申请号 {got['number']}。" if got["number"] else "")]
     elif v["verdict"] == UNDONE:
+        # Show failures with direct page evidence before their consequences.
+        unmet.sort(key=lambda r: not r["evidence"])
         out = ["没办完。差：" + "；".join(map(line, unmet))] + (["还看不出的：" + "；".join(map(line, unknown))] if unknown else [])
     else:
         out = ["要你看：" + "；".join([*map(line, unknown), *v["why"]])]

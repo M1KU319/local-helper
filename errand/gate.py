@@ -630,7 +630,8 @@ def click(a: dict, st: dict) -> dict:
     fine = bool(navigation and not level)
     if (form or not fine) and OWNER.search(normalized_label(text + " " + i["label"])):
         raise Stop(f"「{text}」：付款、注册账号由用户自己在浏览器里点。告诉他。")
-    n = {"filled": len(st["filled"]), "name": text or i["label"], "risk": level == CHANGE or form.get("method") == "post", "submits": bool(form) or not fine, "cells": cells(st)}
+    n = {"filled": len(st["filled"]), "name": text or i["label"], "risk": level == CHANGE or form.get("method") == "post", "submits": bool(form) or not fine,
+         "form_post": form.get("method") == "post", "cells": cells(st)}
     if not form and not link and i["role"] in ("textbox", "searchbox", "combobox"):     # 点开来，还没填
         return n | {"decision": "allow"}
     hands_in = bool(form) or bool(orders.HANDS_IN.search(text + " " + i["label"]))
@@ -745,7 +746,7 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
         state = ("done" if obs in pages else "failed" if after.get(i, {}).get("failed") else "refused" if after.get(i, {}).get("refused")
                  else "unknown" if i in after else "denied" if g["decision"] == "deny" else "refused" if g["decision"] == "ask" else "unknown")
         out.append({"n": n, "id": i, "do": g["tool"], "what": act(g), "state": state, "obs": obs if state == "done" else None, "asked": g["decision"] == "ask",
-                    "site": g.get("host"), "note": after.get(i, {}).get("failed"),
+                    "site": g.get("host"), "note": after.get(i, {}).get("failed"), "form_post": g.get("form_post", False),
                     "risky": g["tool"] == "click" and g["decision"] == "ask" and bool(g.get("risk"))})
     return out, pages
 

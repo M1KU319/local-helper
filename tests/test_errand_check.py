@@ -301,6 +301,26 @@ def test_saved_as_a_draft_is_not_submitted(run: Run) -> None:
     assert run.hook("Stop")["systemMessage"].startswith("没办完。差：交上去（o5 上写着：草稿已保存，可以稍后继续（存成了草稿，没交））")
 
 
+@pytest.mark.parametrize("form_info", [POST, None], ids=["post", "ordinary"])
+def test_draft_is_not_a_receipt_for_an_approved_click(run: Run, form_info) -> None:
+    Model.answer = answers(GOOD)
+    opened(run)
+    form(run)
+    run.put("e9", "button", "Continue", form=form_info)
+    assert run.pre("click", {"ref": "e9"})[0] == "ask"
+    shown = page(run, "申请", "草稿已保存\n编号 CG-20931", f"https://{SITE}/result")
+    run.post("mcp__errand__click", {"ref": "e9"}, f"t{run.n}", shown)
+    first = run.hook("Stop")["systemMessage"].splitlines()[0]
+    v = got("errand.verdict")[-1]["payload"]
+    sent, receipt = v["requirements"][1:3]
+    assert v["verdict"] == "没办完" and "草稿已保存" in first and "没交" in first
+    assert sent["status"] == receipt["status"] == "unmet" and v["judge"] is None
+    if form_info:
+        assert receipt["evidence"] == [{"step": 5, "obs": "o5"}] and "草稿已保存" in receipt["reason"]
+    else:
+        assert receipt["reason"] == "还没交" and not receipt["evidence"]
+
+
 def test_he_said_wait_so_it_is_not_done(tmp_path: Path) -> None:
     run = Run(tmp_path, SAID).facts()
     Model.answer = answers(GOOD)                                                                  # 拆的时候没把“先别交”当成不用交
