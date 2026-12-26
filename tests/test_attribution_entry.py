@@ -13,6 +13,10 @@ from test_agent_kernel import accepted, commit, create, head, lh, plan, uid
 
 
 def test_intervention_and_context_controls(lh, monkeypatch):
+    # Hold visibility fixed for the fault-control pair. Seed commits deliberately
+    # have no completed answer and therefore are not public adaptive candidates.
+    from test_stage4_retrieval import policy
+    policy(lh, context_mode="full")
     client = lh.client()
     title = "霜蓝"
     source = client.remember("fact", title)["id"]

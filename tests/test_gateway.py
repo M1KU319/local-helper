@@ -35,6 +35,15 @@ CLOUD_MODEL = "gemini-4-carbon"
 CLOUD_KEY = "test-key-not-real"
 USED = {"model": VISION_MODEL, "prompt_tokens": 100, "completion_tokens": 20}      # 每一次问本机模型，跟着记的
 
+def metered(usage):
+    """The provider usage and the host's admission estimate are different observations."""
+    budget = usage["budget"]
+    assert budget["meter"] == "utf8_estimate" and 0 < budget["size"] <= budget["limit"]
+    assert budget["input_tokens"] > 0 and budget["reserve"] > 0
+    assert budget["input_tokens"] + budget["reserve"] <= budget["token_limit"]
+    return {**USED, "budget": budget}
+
+
 DICTIONARY = """# 词典
 
 ## 你
@@ -263,8 +272,10 @@ def test_ask_end_to_end(env, tmp_path):
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
     assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": f"search-{inference.profile(None).version}", "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
-    assert t["usage"] == {"plan": USED, "prepare": USED, "scan": USED, "sensitive": [USED],
-                          "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
+    usage = t["usage"]
+    assert usage == {"plan": metered(usage["plan"]), "prepare": metered(usage["prepare"]),
+                     "scan": metered(usage["scan"]), "sensitive": [metered(usage["sensitive"][0])],
+                     "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
     assert t["scan"] == {"listed": [], "dropped": [], "replaced": [], "words": []}
 
     # 留底不当资料：全文、向量、时间序列都不收它
@@ -833,7 +844,9 @@ def test_names_that_are_also_words_are_judged_place_by_place(env, tmp_path):
     assert events[-1]["answer"] == "Will Harding 说 5 月。"
     t = env.r.get("/v1/gateway/turns", conversation="w1")["turns"][0]
     assert t["scan"]["words"] == [{"found": "Will", "is": "人名"}, {"found": "will", "is": "平常的词"}, {"found": "May", "is": "平常的词"}]
-    assert [(x["found"], x["code"]) for x in t["scan"]["replaced"]] == [("Will", "<人物1>")] and t["usage"]["scan"]["words"] == [USED] * 2
+    assert [(x["found"], x["code"]) for x in t["scan"]["replaced"]] == [("Will", "<人物1>")]
+    words = t["usage"]["scan"]["words"]
+    assert len(words) == 2 and words == [metered(x) for x in words]
 
     n = len(local.others)
     local.prepare = {"materials": [], "question": "谢谢", "entities": []}
@@ -1196,7 +1209,7 @@ def test_without_a_cloud_key_every_turn_is_answered_here(env, tmp_path):
     assert "这一轮只在他自己的电脑上答" in local.others[0] and "张三：明天 10 点在盈科资本开会" in local.others[0]
     (v,) = versions(env, f"{done['conversation']}/1")
     assert (v["status"], v["cloud_called"], v["answered_by"], v["no_cloud"], v["models"]["cloud"]) == ("done", False, "local", True, None)
-    assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], USED)
+    assert (v["answer"], v["local_raw"], v["usage"]["local"]) == (done["answer"], local.local["answer"], metered(v["usage"]["local"]))
     seq = env.scalar("SELECT max(seq) FROM records WHERE ext_id = 'f1'")
     assert v["codes"] == [] and v["memory"] == {"facts": ["f1"], "habits": [], "read": {"f1": seq}}
     assert not {"outgoing", "held", "sensitive", "scan", "caught", "removed", "rewritten", "picked", "entities"} & set(v)

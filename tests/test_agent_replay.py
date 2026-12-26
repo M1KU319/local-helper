@@ -70,7 +70,13 @@ def test_replay(lh, env, monkeypatch):
         checks += [Check("kernel", expected == "ok", accepted_effect),
                    Check("intervention", expected, result.code)]
         if accepted_effect:
-            checks.append(Check("override", raw["actions"], list(calls)))
+            # Optional protocol fields have a defined null value when omitted.
+            # Compare every argument, including an unexpected first occurrence.
+            expected_calls = deepcopy(raw["actions"])
+            for a in expected_calls:
+                if "schedule" in a:
+                    a["schedule"].setdefault("first_at", None)
+            checks.append(Check("override", expected_calls, list(calls)))
         if state and calls:
             checks.append(Check("tool", (1, requested, state), (writes, dispatched, read(state))))
         checks.append(Check("confirmation", clarification, bool(asked)))
