@@ -82,6 +82,18 @@ DeniedTool = Literal["remind", "move", "rename", "skip", "cancel", "remember", "
 Enforcement = Literal["enforced", "clarify", "recorded"]
 
 
+class MailWatch(Contract):
+    """One reply thread on an already authorized collector. Notification is local only."""
+    source: str = Field(min_length=1)
+    device: str = Field(min_length=1)
+    sender: str = Field(min_length=1)
+    reply_to: str = Field(min_length=1)
+    every_minutes: int = Field(ge=30, multiple_of=30)
+    once: bool
+    paused: bool
+    notice: str = Field(min_length=1)
+
+
 class Remember(Contract):
     tool: Literal["remember"]
     kind: Literal["fact", "habit", "ban"]
@@ -95,6 +107,7 @@ class Remember(Contract):
     values: list[PrivateValue] | None = None
     deny: list[DeniedTool] | None = None
     enforcement: Enforcement | None = None
+    watch: MailWatch | None = None
 
 
 Action = Create | Move | Change | Rename | Remember
@@ -120,9 +133,18 @@ class Query(Contract):
     cursor: str | None = Field(default=None, max_length=60)
 
 
+class MailQuery(Contract):
+    """Only header candidates from an explicitly authorized local collection."""
+    resource: Literal["mail_sources", "mail_threads"]
+    source: str | None = None
+    device: str | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str | None = None
+
+
 class Choice(Plan):
     """A read or a final decision, never both in a single step."""
-    read: Query | None = None
+    read: Query | MailQuery | None = None
 
 
 class Followup(Contract):

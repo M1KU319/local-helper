@@ -36,7 +36,7 @@ cancel = "取消该提醒。"
 remember = "分开记录用户亲口说的事实、偏好或禁令。line 保留完整范围和否定，起止日用 YYYY-MM-DD，结束日不含。没有替换对象时 replaces 和 version 均为 null。事实的 section 为身份、家人和朋友、住处和联系方式、健康、工作和学习或其他。values 列原句里应换代号的值及类别。不确定填 null，保留在本机。仅用户明确全面禁止某项操作时以 ban 和 deny 列相应工具，有准确范围的禁令用 enforcement=enforced。未明确可执行范围时用 clarify 请求澄清，无法表达的复杂条件仅单独用 recorded 记录，不能宣称已强制生效。用户明确设置的通用偏好可写 rule，at 用 HH:MM。主动消息上限 daily、允许时段 hours 只能收紧现有限制，必须用 ban。"
 forget = "撤回用户曾交代记下的非保护条目。永久删除和解除禁令只能用户操作。"
 [guidance]
-actions = "可先按需读取。catalog 给出数量，未展开不代表不存在。每次 read 单独返回，actions 置空，question 为 null。按创建、修改或到期排序，可使用 ids、contains、起止毫秒、状态和 next 游标；下一步看 page。版本历史仅供参考，改动前须另取当前版。需要缩小范围时可减小 limit。"
+actions = "可先按需读取。catalog 给出数量，未展开不代表不存在。每次 read 单独返回，actions 置空，question 为 null。按创建、修改或到期排序，可使用 ids、contains、起止毫秒、状态和 next 游标；下一步看 page。版本历史仅供参考，改动前须另取当前版。需要缩小范围时可减小 limit。条件通知用 habit 的 watch，不能把普通习惯升级成监控。只在明确需要时读 mail_sources、mail_threads，按授权的来源和设备、真实发件地址、原信 Message-ID 登记。必要信息缺失时先问。"
 [prompt]
 outline = "只列需要完成的步骤和要核实的事实，不选择操作或授予权限。"
 infer = "你在帮一个人留意以后该回头跟进的事。仅从当前用户消息或口述提取值得问进展、没有明确要求提醒的安排。严格遵守习惯，不重复已建或取消的事。没有就给空数组。segment 为原始段编号，what 为要问的事，when 给出本地 ISO 8601 日期时间。"

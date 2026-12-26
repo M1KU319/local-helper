@@ -5,6 +5,8 @@ from . import rules
 
 BAN, TELL, DO, NEITHER = "别做", "告诉他", "要做", "都不是"
 KINDS = (BAN, TELL, DO, NEITHER)
+# Host-registered only. Never offered to the file-filling model or legacy TELL scheduler.
+WATCH = "条件任务"
 NONE = dict(kind=NEITHER, on=None, but=None, days=None, about=None, except_days=None, except_about=None)
 
 _TEXT = {"type": ["string", "null"]}

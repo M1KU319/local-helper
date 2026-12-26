@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -34,6 +35,15 @@ def home() -> Path:
     """主目录：.env、在用哪个型号只记在那儿。git worktree（子代理、评测在里面跑）的主目录是它从哪儿来的那一个；别的就是项目目录自己。"""
     git = ROOT / ".git"
     return (ROOT / git.read_text().split(":", 1)[1].strip()).resolve().parents[2] if git.is_file() else ROOT
+
+
+def _mail_grants(raw: str | None) -> tuple[tuple[str, str, str], ...]:
+    """Explicit (source, collector, paired App) grants. Never infer one from a mailbox name."""
+    rows = json.loads(raw or "[]")
+    if not isinstance(rows, list) or any(not isinstance(row, list) or len(row) != 3 or
+                                         not all(isinstance(x, str) and x.strip() for x in row) for row in rows):
+        raise ValueError("LOCAL_HELPER_MAIL_WATCH_GRANTS requires [source, collector, paired device] triples")
+    return tuple(tuple(row) for row in rows)
 
 
 @dataclass(frozen=True)
@@ -102,6 +112,7 @@ class Settings:
     # 秘书的“主动”（docs/秘书后台.md）：心跳只在这个时段里干活（这台 Mac 的时区，几点到几点，不含后一个钟点）；
     # 检查清单（用户用 Obsidian 改，不进 git）
     proactive_hours: str = "9-21"
+    mail_watch_grants: tuple[tuple[str, str, str], ...] = ()
     checklist: str | None = None
     # 秘书记住的事（secretary/memory.py）：关于你、你的习惯两个文件，用户用 Obsidian 改，不进 git
     about_me: str | None = None
@@ -154,6 +165,7 @@ class Settings:
             apns_key_id_sandbox=env("LOCAL_HELPER_APNS_KEY_ID_SANDBOX") or None,
             apns_key_id_production=env("LOCAL_HELPER_APNS_KEY_ID_PRODUCTION") or None,
             proactive_hours=env("LOCAL_HELPER_PROACTIVE_HOURS") or d.proactive_hours,
+            mail_watch_grants=_mail_grants(env("LOCAL_HELPER_MAIL_WATCH_GRANTS")),
             screenpipe_url=env("SCREENPIPE_URL") or d.screenpipe_url,
             screenpipe_token=env("SCREENPIPE_TOKEN") or None,
             max_batch_bytes=int(env("LOCAL_HELPER_MAX_BATCH_BYTES", str(d.max_batch_bytes))),

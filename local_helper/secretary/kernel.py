@@ -14,7 +14,7 @@ from .. import erase
 from . import authority
 from .authority import blocked
 from ..projections import errand as work
-from ..contracts import Conflict, Create, Move, Plan, Query, Quota, Remember, Rename, Result, Target, Window
+from ..contracts import Conflict, Create, MailQuery, Move, Plan, Query, Quota, Remember, Rename, Result, Target, Window
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
                again, catalog, consent, corrections, decisions, inputs, ledger, memory, period, retime, standing, tools, when)
 from .catalog import Snapshot
@@ -86,7 +86,7 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
         return Snapshot(since, versions, sources, context, observed)
 
 
-def query(app, run, snapshot: Snapshot, request: Query):
+def query(app, run, snapshot: Snapshot, request: Query | MailQuery):
     """A cursor and the authenticated read cannot be transferred across turns."""
     run.abort.check()
     snapshot.check(run)
@@ -95,7 +95,19 @@ def query(app, run, snapshot: Snapshot, request: Query):
         authenticate(conn, run)
         if erase.wiped(conn, snapshot.since) or app._gone(conn, run.conversation, run.message_id, run.turn):
             raise Conflict("erased", retryable=False)
-        return catalog.page(conn, run, snapshot, request)
+        if isinstance(request, MailQuery):
+            return catalog.mail_page(conn, run, snapshot, request, app.s)
+        data, observe = catalog.page(conn, run, snapshot, request)
+        if request.resource == "memory":
+            from . import watches
+            for item in data["items"]:
+                if item["kind"] != HABIT or not item["current"]:
+                    continue
+                entry = memory.head(conn, HABIT, item["id"])
+                watch = (entry.get("terms") or {}).get("watch")
+                if watch and watch["owner"] == run.device_id:
+                    item["condition"] = watches.state(conn, entry, app.now(), app.s)
+        return data, observe
 
 
 def current(row: dict | None, key: str, version: int, versions: dict):
@@ -204,7 +216,7 @@ def memory_effect(action: Remember, key: str, created: bool) -> dict:
     return effect
 
 
-def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, stamp, hush=None):
+def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, stamp, hush=None, *, watch=None):
     start, end = dates(a)
     if a.kind == "ban" and a.replaces is not None:
         raise Conflict("invalid_ban", retryable=False)
@@ -226,8 +238,20 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
     hush = prior.hush or hush
     vals = prior.masked(value, vals)
     seen = seen | prior.seen
+    if watch is not None:
+        if a.kind != "habit" or a.rule is not None or not a.watch or (twin is not None and twin != old):
+            raise Conflict("invalid_watch")
+        if old is not None:
+            if watch["paused"] and value != old["line"]:
+                raise Conflict("invalid_watch")
+            changes = dict(line=value, terms={"kind": standing.WATCH, "watch": watch}, hush=True, values=vals)
+            rows = [] if all(old.get(k) == v for k, v in changes.items()) else [memory.version(old, changes, origin, t, seen)]
+            return old["id"], rows, False
+        hush = True
     if twin:
         terms = twin.get("terms") or {}
+        if terms.get("watch"):
+            raise Conflict("duplicate_destination", target=twin["id"])
         if old and old != twin:
             raise Conflict("duplicate_destination", target=twin["id"])
         if a.section is not None and twin["section"] != a.section:
@@ -246,7 +270,9 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         return twin["id"], rows, False
     mid = ids(kind)
     terms = None
-    if a.kind == "ban":
+    if watch is not None:
+        terms = {"kind": standing.WATCH, "watch": watch}
+    elif a.kind == "ban":
         terms = {"kind": standing.BAN, "enforcement": a.enforcement or "enforced", "on": None, "but": None}
     elif a.kind == "habit":
         terms = {"kind": standing.DO, "on": None, "but": None}
@@ -256,7 +282,7 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         terms = {**(terms or {}), "preference": a.rule.model_dump()}
     # A new task keeps its own identity and audit trail. Repeating a manual
     # entry does not turn the original owner into an Agent.
-    manual = prior.origin and prior.origin["by"] in ("written", "edited")
+    manual = watch is None and prior.origin and prior.origin["by"] in ("written", "edited")
     owner = prior.origin if manual else origin
     said = None if manual or origin.get("errand") else origin
     record = memory.new(kind, mid, value, (a.section or memory.REST) if kind == FACT else None,
@@ -348,7 +374,9 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
     for action in plan.actions:
         if isinstance(action, Remember) and action.line not in private:
             line(action.line)
-            private[action.line] = app.private_memory(action.line, run.abort)
+            if action.watch:
+                snap.sources.add(consent.UNCLEAR)  # Mail grants never include permission to transmit.
+            private[action.line] = bool(action.watch) or app.private_memory(action.line, run.abort)
     files = app.memory_files()
     with app.reminder_lock, memory.locked(files.pool) as conn:
         writes_memory = any(isinstance(a, Remember) or a.tool == "forget" for a in plan.actions)
@@ -385,14 +413,25 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         touched.add(target)
                         e = entries.get(target)
                         current(e, target, a.version, snap.versions)
-                        if protected(e) or a.tool == "forget" and e["origin"]["by"] not in ("said", "learned"):
+                        watch = (e.get("terms") or {}).get("watch")
+                        if watch:
+                            if watch["owner"] != run.device_id or (isinstance(a, Remember) and not a.watch):
+                                raise Conflict("protected_memory", target=target, retryable=False)
+                        elif protected(e) or (a.tool == "forget" and e["origin"]["by"] not in ("said", "learned")):
                             raise Conflict("protected_memory", target=target, retryable=False)
                     if isinstance(a, Remember):
                         dest = (a.kind, a.line, a.starts, a.ends)
                         if dest in destinations:
                             raise Conflict("duplicate_action")
                         destinations.add(dest)
-                        mid, rows, created = memorize(before, a, entries, ids, origin, seen, t, stamp, private[a.line])
+                        spec = None
+                        if a.watch:
+                            from . import watches
+                            previous = entries.get(target)
+                            if a.kind != "habit" or a.rule or previous and not watches.registered(previous):
+                                raise Conflict("invalid_watch")
+                            spec = watches.register(conn, run, a.watch, now, app.s, old=previous)
+                        mid, rows, created = memorize(before, a, entries, ids, origin, seen, t, stamp, private[a.line], watch=spec)
                         if created:
                             saved.append(dict(id=mid, replaced=target))
                         else:
@@ -403,6 +442,9 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         effect = memory_effect(a, mid, created)
                         effects.append(effect)
                         lines.append((f"已记下 {mid}" + (f"，替换了 {target}" if target else "")) if created else f"已有相同记忆 {mid}")
+                        if spec:
+                            effect.update(watch="paused" if spec["paused"] else "registered", unchanged=not rows)
+                            lines[-1] = f"邮件回复通知 {mid} " + ("已暂停" if spec["paused"] else "已登记，尚未核实回复")
                         if effect.get("enforcement") == "recorded":
                             lines[-1] = f"{mid} 仅保存原文，尚未启用强制约束"
                     else:
@@ -411,7 +453,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                             raise Conflict("protected_memory", target=target, retryable=False)
                         changes.append({"id": c["ext_id"], "line": corrections.said(c["payload"])})
                         lines.append(changes[-1]["line"])
-                        effects.append(dict(tool=a.tool, id=target))
+                        effects.append(dict(tool=a.tool, id=target, **({"watch": "removed"} if watch else {})))
                     records.extend(rows)
                 elif isinstance(a, Create):
                     line(a.text)
@@ -472,10 +514,23 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     records.append(ledger.record(REMINDER, target, changed, t))
             if records:
                 verify(conn, records, memory.append(files, conn, records))
+            for i, effect in enumerate(effects):
+                if effect.get("watch"):
+                    from . import watches
+                    entry = memory.head(conn, HABIT, effect["id"])
+                    state = watches.state(conn, entry, now, app.s)
+                    if not state:
+                        raise Conflict("verification_failed", retryable=False)
+                    effect["condition"] = state
+                    if effect["watch"] == "registered":
+                        label = "已通知" if state["notified"] else "可按计划检查" if state["runnable"] else "暂不可运行"
+                        lines[i] = f"条件通知 {entry['id']} 已登记，{label}"
+                    elif effect["watch"] == "removed":
+                        lines[i] = f"条件通知 {entry['id']} 已撤销"
             if failure:
                 lines.extend(unapplied or [f"操作未执行（{failure.code}）"])
             outcome = {"effects": effects, "lines": lines, "question": plan.question}
-            if unapplied or sum(len(requests) for _, _, requests in edits.values()) > 1:
+            if unapplied or any(e.get("watch") for e in effects) or sum(len(requests) for _, _, requests in edits.values()) > 1:
                 outcome["itemized"] = True
             if failure:
                 outcome["error"] = failure.code
@@ -509,7 +564,7 @@ def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=N
     if plan.actions:
         if "remember" not in enabled:
             raise Conflict("tool_unavailable", tools=["remember"], retryable=False)
-        if any(not isinstance(a, Remember) or a.replaces is not None for a in plan.actions):
+        if any(not isinstance(a, Remember) or a.replaces is not None or a.watch for a in plan.actions):
             raise Conflict("unauthorized_errand_tool", retryable=False)
         if not errands.typed(row):
             raise Conflict("no_instruction", retryable=False)

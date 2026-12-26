@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import uuid
 
-from ..contracts import Conflict, Query
+from ..contracts import Conflict, MailQuery, Query
 from . import FACT, HABIT, MESSAGE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, consent, inputs, ledger, memory
 
 
@@ -175,3 +175,37 @@ def page(conn, run, snapshot: Snapshot, req: Query):
             snapshot.versions.update((x["id"], x["version"]) for x in items if x["current"])
 
     return body, observe
+
+
+def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings):
+    from . import watches
+
+    selection = req.model_dump(exclude={"limit", "cursor"})
+    after = 0
+    if req.cursor is not None:
+        old = snapshot.cursors.get(req.cursor)
+        if not old or old[0] != selection:
+            raise Conflict("invalid_cursor")
+        after = old[2]
+    if req.resource == "mail_sources":
+        if req.source is not None or req.device is not None or req.cursor:
+            raise Conflict("invalid_query")
+        items = watches.sources(conn, run, settings)
+        marker = None
+        seen = set()
+    else:
+        if not req.source or not req.device:
+            raise Conflict("missing_mail_source")
+        result = watches.threads(conn, run, settings, source=req.source, device=req.device,
+                                 after=after, limit=req.limit)
+        items, marker = result["threads"], result["next"]
+        seen = consent.drawn(conn, items, snapshot.since)
+    cursor = str(uuid.uuid4()) if marker else None
+
+    def observe():
+        if cursor:
+            snapshot.cursors[cursor] = (selection, 0, marker)
+        if items:
+            snapshot.sources.update({consent.UNCLEAR, *seen})
+
+    return dict(resource=req.resource, items=items, next=cursor), observe

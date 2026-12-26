@@ -69,7 +69,7 @@ from ..inference import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, M
 from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, authority, checklist, consent, correct, corrections, decisions, errands,
-               followups, heartbeat, inputs, kept, kernel, learn, ledger, memory, memos, names, pairing, retime, steps, told, uploads, when, wire)
+               followups, heartbeat, inputs, kept, kernel, learn, ledger, memory, memos, names, pairing, receipts, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -936,7 +936,7 @@ class Entrance:
         def note() -> gateway.Noted:
             outcome, sources = self.actions(run, gw.assistant)
             question = outcome.get("question")
-            receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", []))
+            receipt = receipts.condition(outcome) or memory.ban_notice(outcome.get("error"), outcome.get("effects", []))
             lines = outcome.get("lines", ())
             return gateway.Noted("\n".join(lines) or None, sources, {"said": question} if question else None,
                                  receipt, len(lines) if outcome.get("itemized") else 0)
@@ -1739,7 +1739,7 @@ class Entrance:
 
     def write(self, recs: list[dict], *, since: int | None, conv: str | None = None, message_id: str | None = None,
               memo: dict | None = None, step: tuple[str, dict] | None = None, errand: int | None = None,
-              reminder_id: str | None = None, typed: tuple[consent.Typed, str] | None = None) -> list[int]:
+              reminder_id: str | None = None, typed: tuple[consent.Typed, str] | None = None, watch=None) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         since：写这批以前最早从总账读东西那一刻的最大编号（erase.ledger_top，读以前取）；这以后有记录被彻底删了：不写，抛
         gateway.Stale，重新读了再来。None：这批里没有一个字是从总账读来的、照读来的东西答的。每个调用方都要说。
@@ -1763,10 +1763,15 @@ class Entrance:
                 errands.claim(conn, errand)
             if since is not None and erase.wiped(conn, since):
                 raise gateway.Stale("读过以后有记录被彻底删了")
+            from . import watches
+            watches.claim(conn, watch, recs, since, self.now(), self.s, self.ctx.blobs)
             for r in recs:
                 if r["kind"] == PROACTIVE and r["payload"]["reason"] in ("heartbeat", "followup", "learn"):
-                    heartbeat.authorize(conn, self.now(), r["payload"]["reason"])
+                    heartbeat.authorize(conn, self.now(), r["payload"]["reason"],
+                                        default_hours=heartbeat.hours(self.s) if watch is not None else None)
             seqs = kernel.background(conn, self.ctx.blobs, recs, self.s.max_batch_bytes, message_id=message_id, memo=memo, step=step)
+            if watch is not None:
+                kernel.verify(conn, recs, seqs)
             if typed is not None:
                 consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, *typed)
         self.catch_up()
@@ -1803,7 +1808,8 @@ class Entrance:
 
     def say(self, conv: str, reason: str, text: str, summary: str, *, since: int | None, seen: set[consent.Source], reminder_id: str | None = None,
             extra: dict | None = None, also: list[dict] = (), memo: dict | None = None, errand: int | None = None,
-            message_id: str | None = None, push: bool = True, quiet: bool = False, rang: int | None = None, anytime: bool = False) -> str:
+            message_id: str | None = None, push: bool = True, quiet: bool = False, rang: int | None = None, anytime: bool = False,
+            watch=None) -> str:
         """秘书主动发一条（在后台线程里调）：写 chat.proactive（“秘书”对话第一次用时先写它的 chat.conversation），
         also 里的记录（比如提醒的新版本、看清单的留底）同一批写；写成了才推送（summary 是推送里、Mac 弹的通知上的摘要；push=False 不推）。
         quiet：同一件事另有一条会告诉他（那一轮的结果，_tell），这一条不推，在 Mac 上也不弹；还是算未读。
@@ -1821,14 +1827,18 @@ class Entrance:
             self.write([*recs, ledger.record(PROACTIVE, mid, {
                 "conversation_id": conv, "message_id": mid, "text": text, "summary": summary, "reason": reason,
                 "reminder_id": reminder_id, "seen": consent.pack(seen), **({"rang_ms": rang} if rang else {}), **({"quiet": True} if quiet else {}), **(extra or {})}, t), *also], since=since,
-                conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id)
+                conv=None if conv == INBOX else conv, memo=memo, errand=errand, reminder_id=reminder_id, watch=watch)
         push = push and not quiet
         if push and not anytime:
             lim = heartbeat.limits(self, self.now().date())
             push = lim.daily > 0 and (heartbeat.in_window(lim.window, self.now()) or not (lim.window_way.habit or reason == "job_failed"))
         if push:
+            options = {}
+            if watch is not None:
+                from . import watches
+                options = dict(fixed=True, still=lambda: watches.still(self, watch, mid))
             self.loop.call_soon_threadsafe(lambda: self.spawn(self.pusher.send(
-                "proactive", conv, mid, banner_title(reason), summary, (reminder_id, rang) if rang else None)))
+                "proactive", conv, mid, banner_title(reason), summary, (reminder_id, rang) if rang else None, **options)))
         log.info("主动发了一条：%s %s", reason, mid)
         return mid
 

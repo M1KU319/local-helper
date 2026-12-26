@@ -41,7 +41,7 @@ from ..contracts import Conflict
 from ..gateway import Erased, Gateway, error_text
 from ..inference import BadAnswer, ModelUnavailable, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, authority, checklist, consent, decisions, followups, learn, ledger,
-               looked, memory, outages, rules, when)
+               looked, memory, outages, rules, watches, when)
 from .checklist import TEMPLATE, ChecklistError, Item, line_ids
 from .push import RING_FOR
 from .when import day_time
@@ -120,13 +120,13 @@ def _left(conn, now: datetime, daily: int) -> int:
     return max(0, daily - used)
 
 
-def authorize(conn, now: datetime, reason: str) -> None:
+def authorize(conn, now: datetime, reason: str, *, default_hours=None) -> None:
     """最终写入时重读用户禁令和用量。手动心跳可略过默认时段，不能略过用户的时段。"""
     if reason == "followup":
         authority.require(conn, "followup")
-    lim = _limits(conn, (0, 24), now.date())
-    if lim.window_way.habit and not in_window(lim.window, now):
-        raise Conflict("forbidden", policy=lim.window_way.habit["id"], retryable=False)
+    lim = _limits(conn, default_hours or (0, 24), now.date())
+    if (default_hours or lim.window_way.habit) and not in_window(lim.window, now):
+        raise Conflict("forbidden", policy=lim.window_way.habit["id"] if lim.window_way.habit else "hours", retryable=False)
     if not _left(conn, now, lim.daily):
         raise Conflict("forbidden", policy=lim.daily_way.habit["id"] if lim.daily_way.habit else "daily", retryable=False)
 
@@ -444,6 +444,23 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
                 h["known"].append({"problem": key, "text": text})
 
     def check_list() -> None:
+        # Structured watches use only their approved sources and need no model.
+        if in_window(lim.window, now):
+            with app.pool.connection() as conn:
+                tasks = [e for e in memory.habits(conn) if watches.registered(e)]
+            for task in tasks:
+                if left(app, now, lim.daily) <= 0:
+                    break
+                out["checklist"]["items"] += 1
+                try:
+                    sent = watches.poll(app, task, now)
+                except (Conflict, Erased, OSError):
+                    continue  # No advance on revoked authority, stale state or missing original.
+                if sent is not None:
+                    out["checklist"]["checked"] += 1
+                    out["checklist"]["told"] += int(sent)
+        if app.assistant is None:
+            return
         wrong, why = {}, {}
         try:
             go_over(app, now, out["checklist"], lim.daily)
@@ -460,7 +477,7 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
 
     for name, label, part, needs_model in (("followup", "处理到点的跟进", followup, True),
                                            ("health", "检查系统", health, False),
-                                           ("checklist", "看检查清单", check_list, True),
+                                           ("checklist", "看检查清单", check_list, False),
                                            ("learn", "学你改过的", learning, False)):
         if needs_model and app.assistant is None:
             continue

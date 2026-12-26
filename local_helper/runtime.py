@@ -10,7 +10,7 @@ from typing import Callable, Protocol
 
 from pydantic import ValidationError
 
-from .contracts import Agent, Choice, Conflict, Contract, Model, Outline, Plan, Policy, Query, Result, Task
+from .contracts import Agent, Choice, Conflict, Contract, MailQuery, Model, Outline, Plan, Policy, Query, Result, Task
 from .inference import BadAnswer, Profile, VisionModel, profile
 
 
@@ -61,7 +61,7 @@ class Assistant:
 
     def run(self, name: str, context: dict, contract: type[Contract], execute: Callable[[Contract], Result],
             trace: list, abort=None, *, refresh: Callable[[Result], tuple[dict, dict]] | None = None,
-            query: Callable[[Query], tuple[dict, Callable[[], None]]] | None = None) -> Result:
+            query: Callable[[Query | MailQuery], tuple[dict, Callable[[], None]]] | None = None) -> Result:
         """Only a known, uncommitted conflict can trigger a new decision. Never resubmit a plan."""
         tools = self.policy.tools if name != "errand" else ["remember"]
         decision_type = Choice if query and contract is Plan and self.policy.read_steps else contract
@@ -115,7 +115,7 @@ class Assistant:
                     observe()
                     page = data
                     result = Result("read", dict(resource=decision.read.resource, size=size, more=bool(data["next"]),
-                                                items=[[x["id"], x["version"]] for x in data["items"]]))
+                                                items=[[x["id"], x["version"]] for x in data["items"] if "version" in x]))
                 else:
                     if isinstance(decision, Choice):
                         decision = Plan(actions=decision.actions, question=decision.question)

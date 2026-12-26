@@ -239,7 +239,8 @@ def _bans_first(entries: list[dict]) -> list[dict]:
 
 def watches(e: dict) -> bool:
     """一条习惯是到了什么情况要告诉他的（「房东要是回邮件了就告诉我」）：记它的时候问过本机模型（standing.py），记在 terms。"""
-    return (e.get("terms") or {}).get("kind") == standing.TELL
+    terms = e.get("terms") or {}
+    return terms.get("kind") == standing.TELL and "watch" not in terms
 
 
 def _limit(e: dict) -> dict | None:
@@ -257,7 +258,7 @@ def banned(e: dict) -> bool:
     """Keep the conservative legacy removal guard. It grants no execution or display scope."""
     if _policy(e):
         return True
-    return (e["kind"] == HABIT and (e.get("terms") or {}).get("kind") not in (standing.DO, standing.TELL)
+    return (e["kind"] == HABIT and (e.get("terms") or {}).get("kind") not in (standing.DO, standing.TELL, standing.WATCH)
             and rules.bans(e["line"]))
 
 
@@ -386,6 +387,13 @@ def version(e: dict, changes: dict, cause: dict, t: int, more: set[consent.Sourc
     """这一条的下一版。又说了一遍的（changes 里换了 origin 的，或者给了 more：又说的那一处），出处加上这一处，以前的都留着；你改了字的，出处照旧，改成的那句以前有过的（Before）
     加上那一条的。"""
     p = {k: v for k, v in e.items() if k not in ("id", "kind", "seq", "changed_ms")}
+    terms = e.get("terms") or {}
+    if terms.get("watch") and cause.get("by") != "said" and (
+            changes.get("line", e["line"]) != e["line"] or
+            e["status"] != "active" and changes.get("status") == "active"):
+        # File/App edits cannot silently extend a grant or fall back to the
+        # unrestricted legacy checklist. The owner can re-register explicitly.
+        changes = {**changes, "terms": {**terms, "watch": {**terms["watch"], "paused": True}}, "hush": True}
     if e.get("hush") is True:
         changes = {**changes, "hush": True}
     if changes.get("origin", {}).get("by") == "said":
