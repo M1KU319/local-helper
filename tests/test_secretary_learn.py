@@ -71,6 +71,14 @@ def remind(lh, c, conv: str, text: str, what: str, when_said: str | None, deadli
     return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s ORDER BY record_seq DESC LIMIT 1", what)
 
 
+def ringing(h: dict, n: int) -> list[datetime]:
+    """重复的提醒接下来 n 次在什么时候响。"""
+    out = [datetime.fromtimestamp(h["due_ms"] / 1000).astimezone()]
+    while len(out) < n:
+        out.append(when.next_time(h["repeat"], h["tz"], out[-1]))
+    return out
+
+
 def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: bool = True) -> dict:
     """说一句（定查什么判断在改：plan；认改动的回答：changes），答完。返回 follow 的结果。"""
     lh.local.correct = plan
@@ -610,6 +618,35 @@ def test_chat_retime_and_skip_only_this_time(lh, env):
     # 没认出是哪一次：不动，请云端问
     talk(lh, c, conv, "练琴这两天不用提醒", [{"target": "r1", "action": "cancel", "when": None, "once": True}])
     assert head(env, rid) == was and found(cloud_user(lh), "他说「练琴」有的不用提醒，但没认出是哪几次（这一句里还说了「这两天」，没用上），没动。请问他是只有哪天的不用，还是以后都不用")
+
+
+def test_the_clear_part_is_done_now_and_the_rest_waits_for_his_word(lh, env):
+    """没说是只这一次还是以后都这样：说到的那一次当场改，备注请云端告诉他改了哪一次、别的照旧、要都这样怎么说，不问他。他照着那一整句说：
+    以后每一次都改，挪过的那一次不再挪。他不接这个话：以后的都不动，也不再提。不用提醒的也一样。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "每天晚上8点提醒我练琴", "练琴", "晚上8点", repeat="每天")
+    talk(lh, c, conv, "明天的练琴改到九点", [retimed("r1", "九点")])
+    h, tomorrow = head(env, rid), datetime.now().astimezone() + timedelta(days=1)
+    at = lambda h, n: [t.strftime("%d %H:%M") for t in ringing(h, n)]          # noqa: E731
+    want = f"{tomorrow:%d} 21:00"
+    assert h["repeat"]["text"] == "每天 20:00" and want in at(h, 3) and f"{tomorrow:%d} 20:00" not in at(h, 3)
+    assert found(cloud_user(lh), "没说到的几次都照旧（每天 20:00），没替他改以后的") and found(cloud_user(lh), "说一声「练琴的提醒以后改到每天 21:00」就改") and found(cloud_user(lh), "不要问他")
+    a = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1")
+    assert a["unclear"] == [] and [m["rest"] for m in a["made"]] == [True]
+    k = corrs(env)[-1]
+    assert (k["scope"], k["counts"]) == ("once", False) and learns(env) == []              # 只这一次的不当成习惯
+    talk(lh, c, conv, "今天有点累")                                                        # 不接这个话：以后的不动，不再提
+    assert head(env, rid) == h and env.scalar("SELECT payload->'local_note' FROM records WHERE kind = 'audit.correct' AND payload->>'turn' = '3'") is None
+    talk(lh, c, conv, "练琴的提醒以后改到每天 21:00", [retimed("r1", "每天 21:00")])
+    h = head(env, rid)
+    assert h["repeat"]["text"] == "每天 21:00" and len(corrs(env)) == 2 and at(h, 3).count(want) == 1
+    talk(lh, c, conv, "后天的练琴不用提醒了", [{"target": "r1", "action": "cancel", "when": None}])
+    h, after = head(env, rid), tomorrow + timedelta(days=1)
+    assert h["status"] == "active" and want in at(h, 3) and f"{after:%d} 21:00" not in at(h, 3)
+    assert found(cloud_user(lh), "说一声「以后不用提醒我练琴了」就改")
+    talk(lh, c, conv, "以后不用提醒我了", [{"target": "r1", "action": "cancel", "when": None}])
+    assert head(env, rid)["status"] == "cancelled"
 
 
 def test_a_message_that_mentions_a_reminder_is_looked_at(lh, env):

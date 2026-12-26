@@ -508,9 +508,11 @@ def _that_day(text: str, p: dict, ch: dict, now: datetime, clocks: rules.Ways, f
 
 
 def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, then: dict | None = None, real: datetime | None = None,
-              found: list[dict] = (), others: list[str] = ()) -> tuple[dict, str | None, str | None]:
+              found: list[dict] = (), others: list[str] = ()) -> tuple[dict, str | None, str | None, str | None]:
     """他要的一处改动 → 这条提醒要改的几项；重复的改时间：只这一次还是以后每一次（scope），这一次改到什么时候、跳过了哪几次
-    （corrections.of_reminder）。没说清：retime.Unclear。text：他的整句话；found：这一轮的几处改动；others：别的几条提醒的内容。"""
+    （corrections.of_reminder）；只没说清是不是以后都这样：两种说法都要改的那一次照改，别的几次不动，
+    以后都要这样他怎么说（for_all；没有这回事：None）。别的没说清：retime.Unclear。
+    text：他的整句话；found：这一轮的几处改动；others：别的几条提醒的内容。"""
     own = scoped(text, p, ch, found, others)
     alone, ch = plain.just_once(own, ch["once"]), {**ch, "once": ch["once"] or plain.unchanged(own) == "usual"}          # 「平常的不变」：改的只是这一次
     text, own = plain.changing(text), plain.changing(own)
@@ -537,23 +539,70 @@ def change_of(p: dict, ch: dict, text: str, now: datetime, clocks: rules.Ways, t
             raise retime.Unclear(f"改成的「{ch['what']}」里「{lost}」不是他说的")
         if what == old:
             raise retime.Unclear(AS_IS)
-        return {"text": what}, None, None
+        return {"text": what}, None, None, None
     if ch["action"] == "cancel":
         if not p.get("repeat") and then and p["fired_ms"] != then["fired_ms"]:
             raise retime.Past(f"{day_time(datetime.fromtimestamp(p['due_ms'] / 1000, now.tzinfo), real)} 已经响过了")
-        if not (p.get("repeat") and retime.is_once(None, ch["which"], own, ch["once"], now, p["text"])):
-            return {"status": "cancelled"}, None, None
-        change, gone = retime.skip(ch["which"], text, p, now, then, real)
+        if not p.get("repeat"):
+            return {"status": "cancelled"}, None, None, None
+        one, which, open_ = _once(None, own, p, ch, now, real)
+        if not one:
+            return {"status": "cancelled"}, None, None, None
+        with _still(open_):
+            change, gone = retime.skip(which, text, p, now, then, real)
         return change, None, (f"{day_time(gone[0], now)} 这一次" if len(gone) == 1
-                              else f"{day_time(gone[0], now)} 到 {day_time(gone[-1], now)} 里的 {len(gone)} 次")
+                              else f"{day_time(gone[0], now)} 到 {day_time(gone[-1], now)} 里的 {len(gone)} 次"), open_ and for_all({**p, **change}, ch, own, now, clocks, others)
     if ch["when"] is None:
         raise retime.Unclear("没说改到什么时候")
     if not p.get("repeat"):
-        return retime.one(ch["when"], text, p, now, clocks, real), corrections.ONCE if alone else None, None
-    if retime.is_once(ch["when"], ch["which"], own, ch["once"], now, p["text"]):
-        change, new = retime.once(ch["when"], ch["which"], own, p, now, clocks, then, real)
-        return change, corrections.ONCE, day_time(new, now)
-    return retime.every(ch["when"], own, p, now, clocks, real), corrections.ALWAYS, None
+        return retime.one(ch["when"], text, p, now, clocks, real), corrections.ONCE if alone else None, None, None
+    one, which, open_ = _once(ch["when"], own, p, ch, now, real)
+    if one:
+        with _still(open_):
+            change, new = retime.once(ch["when"], which, own, p, now, clocks, then, real)
+        return change, corrections.ONCE, day_time(new, now), open_ and for_all({**p, **change}, ch, own, now, clocks, others)
+    return retime.every(ch["when"], own, p, now, clocks, real), corrections.ALWAYS, None, None
+
+
+def _once(said: str | None, own: str, p: dict, ch: dict, now: datetime, real: datetime | None) -> tuple[bool, str | None, retime.Scope | None]:
+    """重复的一条，他改的是只这一次吗；是哪一次；没说清是不是以后都这样的那一处（说清了：None），两种说法都要改的那一次照改。"""
+    try:
+        return retime.is_once(said, ch["which"], own, ch["once"], now, p["text"]), ch["which"], None
+    except retime.Scope as e:
+        return True, retime.sure(e, p, real or now), e
+
+
+@contextlib.contextmanager
+def _still(e: retime.Scope | None):
+    """那一次认不准（有好几次、那天没有）：没说清的还是那一处（e），问他。那一次过去了、本来就是这个时候的，照直说。"""
+    try:
+        yield
+    except retime.Unclear as x:
+        if e is None or isinstance(x, retime.Past) or str(x) == retime.SAME:
+            raise
+        raise e from None
+
+
+def for_all(p: dict, ch: dict, own: str, now: datetime, clocks: rules.Ways, others: list[str]) -> str | None:
+    """只改了一次的（改成了 p），以后每一次都要这样的话他怎么说：一整句，先当他说的认一遍，认得才给他。说不出来：空的。那是最后一次，没有以后的了：None。"""
+    if p["status"] != "active":
+        return None
+    ch = {**ch, "which": None, "once": False, "reason": None}
+    if ch["action"] == "cancel":
+        said = f"以后不用提醒我{p['text']}了"                   # 不带「都」：「都」听着像说的是好几条
+    else:
+        try:
+            ch["when"] = retime.every(ch["when"], own, p, now, clocks)["repeat"]["text"]
+        except retime.Unclear:
+            return ""
+        said = f"{p['text']}的提醒以后改到{ch['when']}"
+    if plain.change(said, p["text"], ch["action"], now.date(), ch["when"], others=others, repeated=True, follows=p["origin"] == "inferred"):
+        return ""
+    try:
+        change, scope, _, rest = change_of(p, ch, said, now, clocks, found=[ch], others=others)
+    except retime.Unclear:
+        return ""
+    return said if rest is None and (scope == corrections.ALWAYS or change == {"status": "cancelled"}) else ""
 
 
 class Fix:
@@ -960,8 +1009,8 @@ class Fix:
             self._ask(rec, ch, no, f"「{p['text']}」没动：不能确定他是不是要{do}（{no}）。请问他一句，不要说已经{do}了。", f"是不是要{do}", [p["reminder_id"]])
             return
         try:
-            change, scope, after = change_of(p, ch, text, now, clocks, t["then"], self.got.astimezone(now.tzinfo),
-                                             found, beside(t, shown))
+            change, scope, after, rest = change_of(p, ch, text, now, clocks, t["then"], self.got.astimezone(now.tzinfo),
+                                                   found, beside(t, shown))
         except retime.Past as e:
             why = plain.his(str(e), text)
             self._ask(rec, ch, why, f"「{p['text']}」没动：他这句话是 {day_time(now)} 说的，{why}。请告诉他，问他还要不要改。")
@@ -979,7 +1028,7 @@ class Fix:
             return
         if change.get("repeat") and any(x is not t and x["kind"] == REMINDER and x["p"]["status"] == "active" and one_said(x["p"]) == one_said(p)
                                         and x["p"]["repeat"]["text"] == change["repeat"]["text"] for x in shown.values()):          # 一句话拆成的几条，改完成了一样的：留一条
-            change, scope, after = {"status": "cancelled"}, None, None
+            change, scope, after, rest = {"status": "cancelled"}, None, None, None
         with app.reminder_lock:
             with app.pool.connection() as conn:
                 h = ledger.head(conn, REMINDER, p["reminder_id"])
@@ -1003,9 +1052,12 @@ class Fix:
             t["p"] = t["then"] = fixed               # 同一条还有一处要改的，接着改完的样子算
             t["was"] = cur["text"]                   # 他说的是原来的名字（「房东那条改成下午三点给中介打」）
         line = corrections.said(c["payload"])
-        rec["made"].append({"id": c["ext_id"], "line": line})
+        rec["made"].append({"id": c["ext_id"], "line": line, **({} if rest is None else {"rest": True})})
         self.lines.append(f"- 改了：{line}。" + (f"下一次：{day_time(datetime.fromtimestamp(change['due_ms'] / 1000, now.tzinfo), now)}。"
                                               if "repeat" in change else "") + ("他没说几点，照他那天的习惯定的，请告诉他。" if retime.rehoured(text, cur, change, now) else "") + self._quiet(cur, change, now))
+        if rest is not None:
+            self.lines.append(f"- 「{p['text']}」没说到的几次都照旧（{p['repeat']['text']}），没替他改以后的：请告诉他改的是哪一次、别的照旧，"
+                              + (f"以后都要这样，说一声「{rest}」就改，这一句照抄。" if rest else "以后都要这样，说一声以后每次怎么改。") + "不要问他。")
         self.made.append(line)
 
     def _quiet(self, p: dict, change: dict, now: datetime) -> str:

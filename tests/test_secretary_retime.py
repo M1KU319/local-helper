@@ -18,7 +18,7 @@ def series(text: str, rep: str, at: str, until: str | None = None) -> dict:
     """12 月 1 日建的，到 NOW 已经响过几次。"""
     w = when.repeating(rep, at, until, datetime(2026, 12, 1, 6, 0, tzinfo=ZONE))
     due = when.next_time(w.repeat, "Europe/London", NOW)
-    return {"text": text, "due_ms": ledger.ms(due), "repeat": w.repeat, "status": "active", "fired_ms": None, "tz": "Europe/London"}
+    return {"text": text, "due_ms": ledger.ms(due), "repeat": w.repeat, "status": "active", "fired_ms": None, "tz": "Europe/London", "origin": "asked"}
 
 
 PILL, PIANO, CARD = series("吃药", "每天", "早上8点"), series("练琴", "每天", "晚上8点"), series("打卡", "工作日", "上午9点")
@@ -27,12 +27,16 @@ RENT, RUN = series("交房租", "每月5号", "上午9点"), series("跑步", "�
 LAST, COURSE = series("交房租", "每月", "1号前"), series("吃药", "每天", "早上8点", "12月20日")
 
 
-def times(p: dict, n: int = 3, since: datetime = NOW) -> str:
-    """接下来 n 次：「12-10 08:00、12-11 08:00」。"""
+def ringing(p: dict, n: int) -> list[datetime]:
     out = [datetime.fromtimestamp(p["due_ms"] / 1000, ZONE)]
     while len(out) < n and (t := when.next_time(p["repeat"], p["tz"], out[-1])):
         out.append(t)
-    return "、".join(f"{t:%m-%d %H:%M}" for t in out)
+    return out
+
+
+def times(p: dict, n: int = 3, since: datetime = NOW) -> str:
+    """接下来 n 次：「12-10 08:00、12-11 08:00」。"""
+    return "、".join(f"{t:%m-%d %H:%M}" for t in ringing(p, n))
 
 
 @pytest.mark.parametrize("p, said, text, rule, next3", [
@@ -217,6 +221,62 @@ def test_once_or_always(said, which, text, flagged, want):
             retime.is_once(said, which, text, flagged, NOW)
     else:
         assert retime.is_once(said, which, text, flagged, NOW) is want
+
+
+@pytest.mark.parametrize("p, said, which, text, next3", [
+    (PIANO, "九点", None, "今天太晚了，练琴改到九点", "12-09 21:00、12-10 20:00、12-11 20:00"),
+    (PIANO, None, None, "周五的琴不用提醒了", "12-09 20:00、12-10 20:00、12-12 20:00"),
+    (PIANO, "九点", None, "练琴先改到九点", "12-09 21:00、12-10 20:00、12-11 20:00"),
+    (PIANO, None, None, "练琴的提醒先停了", "12-10 20:00、12-11 20:00、12-12 20:00"),
+    (MEET, "周五", None, "这次例会改到周五", "12-11 14:00、12-17 14:00、12-24 14:00"),
+    (PILL, "九点", None, "吃药先改到九点", None),                              # 今天的响过了：说的是响过的那次，还是下一次，不知道
+    (PILL, "九点", None, "昨天忘了，吃药改到九点", None),                      # 那天过去了
+    (PILL, "九点", None, "这两天吃药改到九点", None),                          # 哪几天没说
+    (CARD, "十点", None, "这周打卡改到十点", None),                            # 好几次、一个新时间
+    (CARD, None, None, "打卡的提醒停到下周", None),                            # 下周算不算在里面
+    (MEET, "周三", None, "这周例会改到周三", "12-16 14:00", ),
+])
+def test_what_both_readings_change_is_changed(p, said, which, text, next3):
+    """没说清是只这一次，还是以后都这样：说到的那一次、没说到就是下一次，两种说法都要改，照改；别的几次不动。说不准是哪一次的：不动，问。"""
+    q = {"text": p["text"], "target": "r1", "action": "retime" if said else "cancel", "when": said, "what": None, "which": which, "once": False, "reason": None}
+    if next3 is None or next3 == "12-16 14:00":
+        with pytest.raises(retime.Unclear):
+            correct.change_of(p, q, text, NOW, rules.clocks([]))
+        return
+    change, _, _, rest = correct.change_of(p, q, text, NOW, rules.clocks([]))
+    assert rest and times({**p, **change}) == next3 and change["repeat"]["text"] == p["repeat"]["text"]
+
+
+@pytest.mark.parametrize("p, said, text", [
+    (PIANO, "九点", "明天的练琴改到九点"), (PIANO, "早上9点", "明天的练琴改到早上9点"), (PIANO, "提前半小时", "明天的练琴提前半小时"),
+    (CARD, "十点", "明天的打卡改到十点"), (TRASH, "周三", "下周的倒垃圾改到周三"), (MEET, "周五下午三点", "明天的例会改到周五下午三点"),
+    (RENT, "3号", "下个月的交房租改到3号"), (RUN, "八点", "周五的跑步改到八点"), (COURSE, "九点", "明天的吃药改到九点"),
+    (PIANO, None, "明天的练琴不用提醒"), (CARD, None, "明天的打卡取消"), (RUN, None, "周五的跑步不用提醒了"),
+])
+def test_the_sentence_for_all_of_them_is_understood(p, said, text):
+    """改了一次以后告诉他的那一整句，他照着说：以后每一次都照那样改（不用的整条取消），已经挪过的那一次还在原处、不响两遍；只说后半句、
+    不带提醒的名字也一样。"""
+    ch = {"target": "r1", "action": "retime" if said else "cancel", "when": said, "what": None, "which": None, "once": False, "reason": None}
+    change, _, at, rest = correct.change_of(p, ch, text, NOW, rules.clocks([]))
+    q = {**p, **change}
+    for whole in (rest, rest.replace(p["text"] + "的提醒", "").replace(p["text"], "")):
+        when_ = whole.split("改到")[1] if said else None
+        assert correct.plain.change(whole, p["text"], ch["action"], NOW.date(), when_, repeated=True) is None
+        new, scope, _, more = correct.change_of(q, {**ch, "when": when_}, whole, NOW, rules.clocks([]))
+        assert more is None
+        if said is None:
+            assert new == {"status": "cancelled"}
+            continue
+        assert scope == "every" and new["repeat"]["text"] == when_
+        got = ringing({**q, **new}, 6)
+        assert at in [when.day_time(t, NOW) for t in got] and len({t.date() for t in got}) == 6          # 挪过的那一次还在原处，一天一次
+
+
+def test_a_moved_one_at_the_new_hour_still_rings():
+    """只挪了明天的到九点，再说以后都九点：明天九点照响，不能因为它单独挪过就没了。"""
+    p = {**PILL, **retime.once("九点", "明天", "明天的药改到九点", PILL, NOW, {})[0]}
+    q = {**p, **retime.every("九点", "吃药以后改到九点", p, NOW, {})}
+    assert times(q) == "12-10 09:00、12-11 09:00、12-12 09:00"
 
 
 def test_this_time_is_the_next_one_only_when_the_days_agree():

@@ -73,7 +73,7 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
         return f"问：{no}"
     p = t["p"]
     try:
-        new, scope, on = correct.change_of(p, ch, text, NOW, rules.clocks([]), p, NOW, found, correct.beside(t, sees))
+        new, scope, on, rest = correct.change_of(p, ch, text, NOW, rules.clocks([]), p, NOW, found, correct.beside(t, sees))
     except retime.Unclear as e:
         return f"问：{e}"
     if "text" in new:
@@ -82,8 +82,9 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
         return "取消"
     due = datetime.fromtimestamp({**p, **new}["due_ms"] / 1000, LONDON)
     at = ("" if due.year == NOW.year else f"{due.year}-") + f"{due:%m-%d %H:%M}"
-    return at if not p["repeat"] else f"{new['repeat']['text']} @ {at}" if scope == "every" else ("只这次 " if scope == "once" else "跳过 ") + DAY.sub(
+    said = at if not p["repeat"] else f"{new['repeat']['text']} @ {at}" if scope == "every" else ("只这次 " if scope == "once" else "跳过 ") + DAY.sub(
         lambda m: (f"{m[1]}-" if m[1] else "") + f"{int(m[2]):02}-{int(m[3]):02} ", on)
+    return said + ("，别的照旧；都要这样说：" + (rest or "没有") if rest is not None else "")
 
 
 def build(name: str, text: str, items: list[dict]) -> str:
