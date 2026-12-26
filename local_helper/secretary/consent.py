@@ -105,7 +105,8 @@ def waiting(conn: Connection, unread: list[str], after: int = 0) -> str | None:
     （memory.unseen）、清单上有一行（unheard_lines）还没看过。after：只看总账这一行以后写的。全知道是 None。"""
     from . import memory
     return (sensitive.UNREAD.format(files="、".join(unread)) if unread else sensitive.WAIT if memory.unseen(conn, after)
-            else sensitive.WAIT_LIST if unheard_lines(conn, after) else None)
+            else sensitive.WAIT_LIST if unheard_lines(conn, after)
+            else sensitive.WAIT_TYPED if _pending_typed(conn, after) else None)
 
 
 def sendable(conn: Connection, unread: list[str]) -> dict[str, dict]:
@@ -181,11 +182,12 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
             stopped = pause(conn, app.ctx.blobs, app.s.max_batch_bytes, by, t)
         if stopped:
             paused(stopped)
-    stay = any(sensitive.forbids(text) for text, _ in said)
-    if spoke := [t for text, t in said if sensitive.speaks(text)]:
+    assessed = [(text, t, sensitive.speaks(text)) for text, t in said]
+    stay = any(risk in (sensitive.Exposure.BLOCK, sensitive.Exposure.PENDING) for _, _, risk in assessed)
+    if spoke := [t for _, t, risk in assessed if risk and risk.pauses]:
         stop(max(spoke))
-    for text, t in said:
-        if sensitive.forbids(text):
+    for text, t, risk in assessed:
+        if risk is sensitive.Exposure.BLOCK:
             continue
         try:
             says = app.asking(lambda: sensitive.hush(app.assistant, text), TRIES)
@@ -194,7 +196,7 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
             says = True
         if says:
             stay = True
-            if not sensitive.speaks(text):
+            if not risk or not risk.pauses:
                 stop(t)
     return stay
 
@@ -202,9 +204,13 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
 def typed(conn: Connection, blobs: BlobStore, max_bytes: int, what: Typed, text: str) -> None:
     """他在 App、命令行里打的一句（text），写进了总账的哪一条（what）：收到的当场用词认，和那一条同一个事务。说到了发不发的，开着的授权都停下来，算他说了。
     词没认出来的，后台再问本机模型（listen），问过以前出自它的都不发。"""
-    if sensitive.speaks(text):
+    risk = sensitive.speaks(text)
+    if risk and risk.pauses:
         pause(conn, blobs, max_bytes, {"by": "typed", "kind": what.kind, "id": what.id})
         assert ledger.append(conn, blobs, SERVER, [_noted(what, True)], max_bytes)
+    elif risk is sensitive.Exposure.PENDING:
+        # Missing judgement keeps the source private and temporarily holds grants.
+        assert ledger.append(conn, blobs, SERVER, [_noted(what, None)], max_bytes)
 
 
 def _noted(what: Typed, stay: bool | None, **more) -> dict:
@@ -217,9 +223,17 @@ _TYPED = ("(SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, payloa
           " FROM records WHERE source_id = %(source)s AND erased_by IS NULL AND (kind = %(fix)s AND payload->'where'->>'by' = 'app' AND payload->>'reason' IS NOT NULL"
           " OR kind = %(learn)s AND payload->>'point' = %(name)s AND payload->>'status' = 'edited'"
           " OR kind = %(reminder)s AND payload->'seen'->'typed' @> jsonb_build_array(jsonb_build_array(kind, ext_id))) ORDER BY kind, ext_id, seq) t")
-_STAY = ("(SELECT a.payload->'stay' FROM records a WHERE a.source_id = %(source)s AND a.kind = %(audit)s AND a.device_id = %(server)s AND a.ext_id = t.kind || '/' || t.ext_id"
+_STAY = ("(SELECT NULLIF(a.payload->'stay', 'null'::jsonb) FROM records a WHERE a.source_id = %(source)s AND a.kind = %(audit)s AND a.device_id = %(server)s AND a.ext_id = t.kind || '/' || t.ext_id"
          " AND a.erased_by IS NULL ORDER BY a.seq DESC LIMIT 1)")
 _IN = {"source": SOURCE, "server": SERVER, "audit": AUDIT_TYPED, "fix": CORRECTION, "learn": LEARN, "reminder": REMINDER, "name": decisions.NAME}
+
+
+def _pending_typed(conn, after):
+    return conn.execute(
+        "SELECT 1 FROM (SELECT DISTINCT ON (ext_id) payload FROM records WHERE source_id=%s AND kind=%s"
+        " AND device_id=%s AND erased_by IS NULL AND seq>%s ORDER BY ext_id, seq DESC) a"
+        " WHERE payload->'stay' = 'null'::jsonb AND payload->>'kind'<>%s LIMIT 1",
+        (SOURCE, AUDIT_TYPED, SERVER, after, CHECKLIST)).fetchone() is not None
 
 
 def unheard(app) -> dict | None:
@@ -234,7 +248,7 @@ def listen(app, r: dict) -> None:
     """后台认他打的一句（unheard）：和备忘、办事时说的一样认（heard），答案写成留底。本地模型连不上：抛 ModelUnavailable，过会儿再来。"""
     what = Typed(r["kind"], r["ext_id"])
     stay = heard(app, [(r["text"], ledger.ms(r["t_event"]))], {"by": "typed", "kind": what.kind, "id": what.id}, lambda stopped: None)
-    app.write([_noted(what, stay or sensitive.speaks(r["text"]))], since=r["since"])
+    app.write([_noted(what, stay or bool(sensitive.speaks(r["text"])))], since=r["since"])
 
 
 def _lines(conn: Connection) -> dict[str, dict]:
@@ -279,7 +293,11 @@ def on_list(files, items: list, before: Callable[[Connection, object], list[str]
         with conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))       # 几处同时读到：先后来，一行只记一次
             new, left = changed(conn)
-            stay = {x.id: sensitive.speaks(x.what) or (old["stay"] if old else None) for x, old in new}
+            stay = {}
+            for x, old in new:
+                risk = sensitive.speaks(x.what)
+                # Re-added local material is not evidence of a durable user instruction.
+                stay[x.id] = None if risk is sensitive.Exposure.PENDING else bool(risk) or (old["stay"] if old else None)
             if True in stay.values():
                 pause(conn, files.blobs, files.max_bytes, {"by": "check"}, wrote)
             recs = [_noted(Typed(CHECKLIST, x.id), stay[x.id], line=x.what, was=list(dict.fromkeys(before(conn, x) + (old["was"] if old else []))), said_ms=wrote, gone=False) for x, old in new]

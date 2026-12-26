@@ -752,7 +752,7 @@ def test_the_words_know_these():
     """三道词一道比一道宽：说了别往外发的（forbids），随口说到的（speaks）也认；它认出的，记着的一条（says_out）也认。平常的话随口说，一句都不停。"""
     assert [x for x in SHUT if not sensitive.speaks(x)] == [] and [x for x in TALK if sensitive.speaks(x)] == []
     every = [*SHUT, *TALK, *NOT_ONLY, *MORE, *SENTENCES, *random_sentences(3000, 7)]
-    assert [x for x in every if sensitive.forbids(x) > sensitive.speaks(x) or sensitive.speaks(x) > sensitive.says_out(x)] == []
+    assert [x for x in every if sensitive.forbids(x) > bool(sensitive.speaks(x)) or bool(sensitive.speaks(x)) > sensitive.says_out(x)] == []
 
 
 # ───────────── 光有云、AI、公司的名字不算 ─────────────

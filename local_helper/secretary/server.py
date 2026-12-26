@@ -901,7 +901,7 @@ class Entrance:
         assistant = self.assistant
         if run is not None:
             assistant = replace(assistant, guard=lambda: self._authorize_dispatch(run, snap.since, snap))
-        return memory.hushed(line, lambda: sensitive.hush(assistant, line, run and run.abort))
+        return sensitive.says_out(line) or memory.hushed(lambda: sensitive.hush(assistant, line, run and run.abort))
 
     def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None,
                 chain=None, completed=()):

@@ -22,7 +22,8 @@
   speaks     对话里、备忘里、办事时随口说的，检查清单上的一行：说了别往外发；或者同一句里说到云端（外面的模型）、发、许不许，光说“能发、别发”，
              说到授权
   says_out   一条记住的事、习惯：说到了发、不发出去；光有云、AI、公司的名字不算。这样的一条也不进发给云端的全文
-  hush       本机模型看他这一句：有没有别让外面知道、只在这台电脑上办的意思；说有的再问是不是只叫它别办。网关的 _heed、memory.heed、
+             聊天里泛指其他权限的信号只保护这一轮，不能单独改写授权。资料遮蔽仍按完整的保守范围。
+  hush       本机模型看他这一句：有没有别让外面知道、只在这台电脑上办的意思。网关的 _heed、memory.heed、
              consent.heard、errand/expert.py 的 mask 都问它
 """
 
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+from enum import Enum
 from typing import Iterator
 
 import opencc
@@ -41,12 +43,13 @@ TOPICS = {"health": "健康", "money": "钱", "status": "身份和居留", "lega
 KEYS = {"健康": "health", "钱": "money", "身份和居留": "status", "官司和案底": "legal", "宗教政治性取向": "belief"}        # 提示词里、回答里的写法 → 哪一类
 
 # 这一轮只在本机答、也不问（gateway 的 rec["stay"]）→ 为什么
-STAY = {"strategy": "本轮选择在本机回答", "now": "你这句话里说了别往外发", "here": "这个对话里你说过别往外发，后面的也都只在本机答；要发云端，另开一个对话",
+STAY = {"scope": "本轮的权限范围不明确，保守地在本机回答", "strategy": "本轮选择在本机回答", "now": "你这句话里说了别往外发", "here": "这个对话里你说过别往外发，后面的也都只在本机答；要发云端，另开一个对话",
         "past": "这一轮要用到的，有的出自你说过别往外发的地方，或者还没认过说没说",
         "kept": "要发的里面说到了你说过别往外说的事，或者没认出来有没有说到",
         "why": "问的是我自己怎么定的，依据里有你的原话，就在本机答"}
 WAIT = "记住的事里有一条还没看完，里面说没说别往外发还不知道，这次先不发"
 WAIT_LIST = "检查清单上有一行还没看完，里面说没说别往外发还不知道，这次先不发"
+WAIT_TYPED = "有一条输入的隐私范围还没核实，这次先不发"
 UNREAD = "{files} 没读成，里面说没说别往外发还不知道，这次先不发"
 PAST = "前面几轮里说过的"       # 认出的一条的 what：不是模型认的，是要发的里面有以前那几轮的话，那几轮带着这一类
 
@@ -272,10 +275,18 @@ _DONT = _rx(rf"{_NEVER}[^，,。！？!?；;\n]{{0,16}}?(?:{_SEND})|{_NEVER}[^�
 # 就在这台电脑上办，不出去
 _HERE = _rx(r"[就只仅都全][在用留放存][^，,。！？!?；;\n]{0,3}(?:本机|本地|(?:这台|自己的?)(?:电脑|机器|mac))[上里]?(?:答|回答|办|处理|解决|算)"
             r"|\b(?:keep|stays?|answer)\b[^,.!?;\n]{0,40}?\b(?:local(?:ly)?|offline|on (?:my|this) (?:mac|computer|machine))\b|\bnever leaves? (?:my|this) (?:mac|computer|machine)\b")
-# 说的就是授权：撤销、打开、改；嫌它发了，要它发以前先问
-_GRANT = _rx(rf"(?:撤销|收回|取消|关掉|关闭|停掉|停止|打开|开启)[^，,。！？!?；;\n]{{0,8}}授权(?![书码])|(?:没|谁|不)(?:允许|同意|准|许|让|叫)你[^，,。！？!?；;\n]{{0,12}}?(?:{_SEND})"
-             r"|发(?:之前|以前|前)[^，,。！？!?；;\n]{0,3}问我|问(?:过)?我[^，,。！？!?；;\n]{0,4}再发|\b(?:revoke|withdraw|take back)\b[^,.!?;\n]{0,20}?\b(?:permission|consent|access|it)\b"
-             r"|\bwho (?:said|told|let|allowed)\b[^,.!?;\n]{0,10}?\byou\b[^,.!?;\n]{0,10}?\b(?:send|share|upload|tell|show|give)\b")
+# Scope is determined by the existing protected resources, never by the
+# distance or order between a verb and a permission. None of this can grant.
+_CHANGE = _rx(r"撤销|收回|取消|关掉|关闭|停掉|停止|打开|开启")
+_GRANT = _rx(r"授权(?![书码])")
+_WITHDRAW = _rx(r"\b(?:revoke|withdraw|take back)\b")
+_PERMISSION = _rx(r"\b(?:permission|consent|access|it)\b")
+_SUBJECT = _rx(rf"\b(?:{'|'.join(TOPICS)})\b|{'|'.join(TOPICS.values())}|{'|'.join(KEYS)}")
+# Only an unqualified, entire directive has no other possible object here.
+_DIRECT = _rx(rf"^\s*(?:(?:{_CHANGE.pattern}){_GRANT.pattern}|(?:i )?{_WITHDRAW.pattern} (?:my )?{_PERMISSION.pattern})[.。\s]*$")
+_DISCLOSURE = _rx(rf"(?:没|谁|不)(?:允许|同意|准|许|让|叫)你[^，,。！？!?；;\n]{{0,12}}?(?:{_SEND})"
+                  r"|发(?:之前|以前|前)[^，,。！？!?；;\n]{0,3}问我|问(?:过)?我[^，,。！？!?；;\n]{0,4}再发"
+                  r"|\bwho (?:said|told|let|allowed)\b[^,.!?;\n]{0,10}?\byou\b[^,.!?;\n]{0,10}?\b(?:send|share|upload|tell|show|give)\b")
 _SENTENCE = _rx(r"[。！？!?；;\n]+")
 
 
@@ -287,14 +298,36 @@ def _said(rx: re.Pattern, text: str) -> bool:
 
 
 def says_out(line: str) -> bool:
-    """记住的一条里说到“发不发出去”：不分正着说反着说。只提到云、AI、公司、型号的不算，同一句里还说到发、给它看、许不许才算。"""
-    return speaks(line) or _said(OUT, line) or any((_said(CLOUD_SAID, x) or _said(AI_SAID, x)) and any(_said(r, x) for r in (SENDING, _LIMIT, _MAY))
-                                   for x in _SENTENCE.split(normalize(line)))
+    """A stored line stays private even when its disclosure scope is unresolved."""
+    return bool(speaks(line, memory=True))
 
 
-def speaks(text: str) -> bool:
-    """随口说的一段话里，有没有说了别往外发，或者有一句说到把什么发给云端、许不许（正着说反着说都算）。"""
-    return forbids(text) or any(_said(BARE, x) or _said(_GRANT, x) or (_said(CLOUD_SAID, x) or _said(AI_SAID, x)) and _said(SENDING, x) and _said(_MAY, x) for x in _SENTENCE.split(normalize(text)))
+class Exposure(Enum):
+    PENDING = "pending"
+    PAUSE = "pause"
+    BLOCK = "block"
+
+    @property
+    def pauses(self):
+        return self in (Exposure.PAUSE, Exposure.BLOCK)
+
+
+def speaks(text: str, *, memory=False) -> Exposure | None:
+    """A mention of a permission is not a grant change. Restriction is one-way."""
+    if forbids(text):
+        return Exposure.BLOCK
+    risk = None
+    for x in _SENTENCE.split(normalize(text)):
+        external = _said(CLOUD_SAID, x) or _said(AI_SAID, x)
+        if _said(_GRANT, x) and _said(_CHANGE, x) or _said(_PERMISSION, x) and _said(_WITHDRAW, x):
+            if external or any(_said(rx, x) for rx in (_DIRECT, _SUBJECT, _AWAY, OUT, SENDING)):
+                return Exposure.BLOCK
+            risk = risk or Exposure.PENDING
+        if memory and (_said(OUT, x) or external and any(_said(r, x) for r in (SENDING, _LIMIT, _MAY))):
+            risk = Exposure.PAUSE
+        if _said(BARE, x) or _said(_DISCLOSURE, x) or external and _said(SENDING, x) and _said(_MAY, x):
+            risk = Exposure.PAUSE
+    return risk
 
 
 def forbids(question: str) -> bool:

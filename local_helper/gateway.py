@@ -1860,16 +1860,24 @@ class Gateway:
         return prep
 
     def _heed(self, question: str, rec: dict, clock: _Clock, stop: Callable[[], None], abort: Abort | None = None) -> None:
-        """他这句话里说到发不发出去。说了别往外发：这一轮只在本机答（rec["stay"]）；说到了发不发，开着的授权都停下来（stop）。
-        词认得出的当场停，再问本机模型（sensitive.hush）：它说没有，停了的也不变；词没认出来、它认出来的这时候停。后面出错、按了停，停了的都还在。认完记 heeded：没有这一项的，
-        说没说还不知道，它和它看得到的前几轮都不能发（consent.rounds）。配没配云端都认：这句话后来也不能发。以前没认过的一轮补认也走这里（_unheeded）。"""
-        if sensitive.forbids(question):
+        """Check only the signed instruction, both here and during catch-up.
+        Protect this turn on a broad signal. Only a binding restriction or a positive
+        privacy decision pauses standing grants. Failed classification stays unheeded.
+        """
+        risk = sensitive.speaks(question)
+        # Retain the two independent pieces of evidence, never a second copy of the text.
+        check = rec["privacy_check"] = {"screen": risk.value if risk else None, "hush": None}
+        if risk is sensitive.Exposure.BLOCK:
             rec["stay"] = "now"
-        if spoke := sensitive.speaks(question):
+        elif risk is sensitive.Exposure.PENDING:
+            rec.setdefault("stay", "scope")
+        paused = risk and risk.pauses
+        if paused:
             stop()
-        if sensitive.hush(self.assistant, question, abort):
+        check["hush"] = sensitive.hush(self.assistant, question, abort)
+        if check["hush"]:
             rec["stay"] = "now"
-            if not spoke:
+            if not paused:
                 stop()
         rec["prompts"], rec["heeded"] = {**rec.get("prompts", {}), "hush": sensitive.HUSH_VERSION}, True
         clock.mark("hush")
@@ -1913,7 +1921,7 @@ class Gateway:
                     now = self._current(conn, ext_id)
                 except Erased:                       # 认的时候彻底删了
                     continue
-                self._append(conn, ext_id, now["t_event"], {**now["payload"], **{k: p[k] for k in ("stay", "paused", "prompts", "heeded") if k in p}}, None, None)
+                self._append(conn, ext_id, now["t_event"], {**now["payload"], **{k: p[k] for k in ("stay", "paused", "prompts", "heeded", "privacy_check") if k in p}}, None, None)
 
     def _asked_before(self, conn: Connection, rows: list[dict], here: consent.Round) -> list[dict]:
         """要发云端的一轮，定查什么的那两步看的前几轮（rows：以前的每一轮）。搜到什么、问的是哪段时间都跟着它们走，所以只给看说得出去的：

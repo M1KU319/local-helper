@@ -545,7 +545,13 @@ def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
         seqs += ledger.append(conn, files.blobs, SERVER, more, files.max_bytes)
     for r in recs:
         p = r["payload"]
-        if r["kind"] in KINDS and p["status"] == "active" and p["cause"]["by"] != "fill" and (p.get("hush") or sensitive.says_out(p["line"])):
+        # A private copy, an automatically filled value or an Agent's tool
+        # output cannot act as another instruction. Chat and errands have
+        # already screened the original source, before extracting any lines.
+        if r["kind"] not in KINDS or p["status"] != "active" or p["cause"]["by"] in ("fill", "said"):
+            continue
+        risk = sensitive.speaks(p["line"], memory=True)
+        if risk and risk.pauses:
             consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": r["ext_id"]})
     return seqs
 
@@ -1054,10 +1060,8 @@ def sync(files: Files) -> None:
 
 # ───────────── 有没有别往外说的意思 ─────────────
 
-def hushed(line: str, ask: Callable[[], bool]) -> bool:
-    """这一句里有没有别往外说的意思。词认得出的（says_out）就是有；别的问本机模型（ask：sensitive.hush），回答不成样子、不收这一句也当有。"""
-    if sensitive.says_out(line):
-        return True
+def hushed(ask: Callable[[], bool]) -> bool:
+    """Invalid privacy decisions must never clear a line for sharing."""
     try:
         return ask()
     except BadAnswer as e:
@@ -1075,12 +1079,17 @@ def heed(files: Files, assistant) -> None:
         old = {(*k, line): seq for k, vs in consent.written(conn).items() for seq, line, said in vs if said is None}
     for (kind, mid, line), seq in {**todo, **old}.items():
         used = {"model": assistant.name}
-        says = hushed(line, lambda: asking(assistant, lambda: sensitive.hush(assistant, line, used=used), TRIES))
+        # A broad signal protects the line on its own. Only a confirmed
+        # instruction may also change future disclosures.
+        risk = sensitive.speaks(line, memory=True)
+        pause = not (risk and risk.pauses) and hushed(
+            lambda: asking(assistant, lambda: sensitive.hush(assistant, line, used=used), TRIES))
+        says = bool(risk) or pause
         with locked(files.pool) as conn, writing(conn):
             now = head(conn, kind, mid)
             if now is None or now["line"] == line and now.get("hush") is not None:
                 continue
-            if says and (now["line"], now["status"]) == (line, "active"):
+            if pause and (now["line"], now["status"]) == (line, "active") and now["cause"]["by"] != "said":
                 consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, wrote(conn, now))
             found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
             append(files, conn, [version(now, found, {"by": "fill", "model": used["model"], "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
