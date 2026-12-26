@@ -304,16 +304,16 @@ class Reading:
         return next((x for x in self.runs if o and o.all & {*range(x[0] + 1, x[1] + 1)}), None)
 
     def counted(self, o: Order, loose: set[int], reminding: set[int]) -> bool:
-        """定几点、几条的一件（run），他整段话里别的几段都有着落，才能照着办：是它的条件、例外，是不相干的，叫它到点提醒的（reminding），或者是另一整句里看准了的另一件（loose：摘出来了、程序读不出的几件说到的几段，不算）。
+        """定几点、几条的一件（run），他整段话里别的几段都有着落，才能照着办：是它的条件、例外，是不相干的（同一整句里说到了哪几天的不算，rules.dated），叫它到点提醒的（reminding），或者是另一整句里看准了的另一件（loose：摘出来了、程序读不出的几件说到的几段，不算）。
         那一截里说了几样的，别处又给同一样定了别的数的，不算。"""
-        a, b, some = self.run(o)
+        (a, b, some), here = self.run(o), self.beside(o.all)
         def apart(n: int) -> bool:
             p = self.of({n})
             if n in self.aside and self.aside[n] != APART and (self.aside[n] != WHY or p is None or self.how(p) == ""):          # 单独问过：不是另一件事；一处当它是吩咐、一处当它是原因，也不算
                 return False
             return p is not None and p is not o and p.kind != NEITHER and self.how(p) is not None and not p.all & (self.beside(o.all) | loose)
         return len(some) == 1 and not any(rules.clash(r, some[0][1]) for x in self.runs for _, r in x[2]) and all(
-            n in self.rest or n in reminding or apart(n) for n in self.solid - o.all - {*range(a + 1, b + 1)})
+            n in self.rest and not (n in here and rules.dated(self.cs[n - 1])) or n in reminding or apart(n) for n in self.solid - o.all - {*range(a + 1, b + 1)})
 
     def terms(self, o: Order, taken: set[int] = frozenset()) -> dict | None:
         """记在那一条旁边的：哪一种，条件、例外是哪几个字。同一整句里有一段没归到哪一件的（另有着落的 taken 不算）、说是告诉他里面又有不许的：不知道它是什么，空着（memory.weigh 再单独问）。

@@ -813,6 +813,25 @@ def test_chat_undo_of_a_recorded_entry(lh, env):
     assert "- 住在迪兹伯里 ^f2" in Path(lh.settings.about_me).read_text()
 
 
+@pytest.mark.parametrize("said", ["那条别记了", "刚才记的不要了", "撤销那条"])
+@pytest.mark.parametrize("between", [None, "明天天气怎么样", "我住在伦敦"])
+def test_that_one_is_only_what_the_exchange_before_recorded(lh, env, said, between):
+    """「那条别记了」：上一轮刚记下的，当场撤；中间说了别的，哪怕这个对话里只记过它一条，也先问他是不是它，没动；他答「对」才撤。上一轮记下的是另一条，指的就是那一条，旧的不动。"""
+    c = lh.client()
+    conv, _ = say(lh, c, "我对花生过敏", [fact("对花生过敏", "健康")])
+    if between:
+        say(lh, c, between, [fact("住在伦敦", "住处和联系方式", ("伦敦", "地点"))] if "住" in between else [], conv)
+    lh.local.answers[REMEMBER] = {"items": []}
+    there = "f2" if between and "住" in between else "f1"
+    talk(lh, c, conv, said, [{"target": there, "action": "undo", "when": None, "reason": None}])
+    asks = between == "明天天气怎么样"
+    assert {k: v["status"] for k, v in heads(env).items()} == {**({"f1": "active", "f2": "active"} if there == "f2" else {"f1": "active"}), **({} if asks else {there: "removed"})}
+    assert bool(found(cloud_user(lh), "要不要撤销「对花生过敏」？")) == asks
+    if asks:
+        talk(lh, c, conv, "对，撤销", [{"target": "f1", "action": "undo", "when": None, "reason": None}])
+        assert heads(env)["f1"]["status"] == "removed"
+
+
 # ───────────── B：问“以后都这样吗” ─────────────
 
 def ten(days: int = 0, minutes: int = 0) -> datetime:

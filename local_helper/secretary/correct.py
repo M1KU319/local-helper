@@ -399,8 +399,8 @@ def alike(text: str, e: dict, entries: list[dict]) -> list[dict]:
 
 def meant(text: str, e: dict, found: list[dict], entries: list[dict], just: list[dict], conversation: str) -> list[dict] | None:
     """他说不要了的（「那条别记了」），是不是模型指的这一条（e）。entries：在用的每一条；just：上一轮记下的、说到要改的那几条（remember.lately）。
-    说到了内容的：在用的里只有它对得上（刚说到的只有它，也算）。没说到内容的，只能是 just；上一轮没有，他说「那条、刚才、记的」这样指着的，是这个对话里
-    最近记下的那一轮的。那里面有好几条的，要他这一次都不要。是它：None；不是：像的那几条，问他。"""
+    说到了内容的：在用的里只有它对得上（刚说到的只有它，也算）。没说到内容的，只能是 just，里面有好几条的，要他这一次都不要。是它：None；不是：像的那几条，问他。
+    just 没有，他说「那条、刚才、记的」这样指着的：多半是这个对话里最近记下的那一轮的，隔了别的话，留底里没有哪一处写着他说的是它，只问他。"""
     if like := alike(text, e, entries):
         near = [o for o in like if o["id"] in {x["id"] for x in just}]
         like = near if len(near) == 1 else like
@@ -408,7 +408,7 @@ def meant(text: str, e: dict, found: list[dict], entries: list[dict], just: list
         like = just
         if not like and _THAT_ONE.search(phrase.norm(text)):
             here = [o for o in entries if _here(o, conversation)]
-            like = [o for o in here if o["said_in"]["turn"] == max(x["said_in"]["turn"] for x in here)]
+            return [o for o in here if o["said_in"]["turn"] == max(x["said_in"]["turn"] for x in here)] or [e]
     ids, gone = {o["id"] for o in like}, {c["target"] for c in found if c["action"] == "undo"} | {e["id"]}
     return None if e["id"] in ids and ids <= gone else like or [e]
 

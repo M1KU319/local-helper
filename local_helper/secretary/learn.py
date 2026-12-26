@@ -753,7 +753,7 @@ def _stays(old: dict, line: str, rule: dict | None) -> bool:
 
 def _dated(line: str) -> str:
     """他改的一句打头说了只到哪天的（「到一月十号为止，……」）：写成末尾带日子的，和在对话里说的一样（remember.py）。整句就是一条规矩的（「周末……」是每个周末）、去掉日子也读不成的不动。"""
-    got = None if rules.read(line) else period.lasts(line, period.today())
+    got = rules.lasts(line, period.today())
     return period.mark(got[2], got[0], got[1]) if got and rules.read(got[2]) else line
 
 

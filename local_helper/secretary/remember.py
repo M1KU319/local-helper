@@ -1058,7 +1058,7 @@ class Hear:
         apart = set().union(*(ns for x in items if not (ns := standing.where(x["line"], text, True)) & (own.done | own.dropped)))          # 自己另摘成一件的几句
         for it in items:
             ns = standing.where(it["line"], text, True) or (own.dropped if {*self._said} <= own.dropped else set())
-            theirs = own.changed | own.dropped | (own.made | (asked if ns - asked else set()) if it["kind"] == HABIT else set())
+            theirs = own.changed | own.dropped | (asked if ns - asked else set()) | (own.made if it["kind"] == HABIT else set())
             left = ns - theirs - (own.when if it["kind"] == HABIT else set())
             if not ns & theirs or left and it["kind"] == HABIT and not self._carries(it["line"], ns & theirs):
                 out.append(it)
@@ -1108,6 +1108,10 @@ class Hear:
 
         def line_of(o: standing.Order, taken: set[int]) -> str:
             return line if len(line := r.line(o, taken | reminding if r.run(o) else taken)) <= memory.MAX_LINE else r.words(o.all)
+
+        def full(it: dict, line: str) -> str:
+            """问他的那一句：在定程序的哪一样的，他说这一条的全部的字（_whole），别的一件拿走了的条件也在里面。"""
+            return self._whole(it, items)[1] if (it.get("sets") or rules.NONE)["kind"] != "none" else line
 
         def add(it: dict, o: standing.Order, line: str, taken: set[int]) -> None:
             if it and r.run(o) is not None and (got := rules.read(line)) and (mine := rules.read(it["line"])) and rules.same(mine, got):          # 旁边没有别的话了：摘出来的那一句就够了
@@ -1172,7 +1176,7 @@ class Hear:
                 out.append(it)
             elif o is None:
                 self._lent(it["line"])
-                unsure(r.words(r.beside(ns) - taken) or it["line"])
+                unsure(full(it, r.words(r.beside(ns) - taken) or it["line"]))
             elif how == "" and r.plain(o, taken) and r.run(o) is None:
                 used.append(o)
                 out.append({**it, "terms": r.terms(o, taken), "heard": it["line"], "his": line})
@@ -1181,7 +1185,7 @@ class Hear:
                 if how == "":
                     add(it, o, line, taken)
                 elif how is None or how == standing.NOT_ORDER:          # 摘成了要助手照办的，又看成不是在说助手：两回说的不一样
-                    unsure(it["line"] if it["rule"] else line, it["rule"])
+                    unsure(it["line"] if it["rule"] else full(it, line), it["rule"])
                 else:
                     no(line, how)
         mine = spoken | {x for xs in where for x in xs}
@@ -1208,10 +1212,11 @@ class Hear:
 
     def _followed(self, items: list[dict], rec: dict) -> list[dict]:
         """要记的几条习惯里，本机模型说是在定几点、几条（sets），程序没照着办（rule 空着）的：一条都不许一声不响，怎么说只在这里定。
+        看的是他说这一条的全部的字（_whole），另记成了一件的条件也在里面。
           · 他那几个字（his）程序读不出，模型替他写的那一句（heard）读得出，定的和模型说的一样，他说的每个字都还在里面（rules.unfound）、没多出哪几天和哪一类事（rules.added）：他说清楚了，
             记它、当场照着办，不问；备注里两句都说全（said_as），他看见不对，说一声就改。多出来的，管多宽是模型猜的：先不记，拿那一句问他，他答「对」才记它、照着办。
-          · 两句都读不出来的：拿他的原话单独问一次（setting.py），定的是哪一样、哪几个字说的是多少、哪几天、哪一类事，那一句由程序照他的字写，同上当场照着办。有几个字模型漏了、程序也认不得，和模型摘的那一步
-            报的不是一回事，正要问他改不改哪一条提醒的（_asks）：先不照着办，拿那一句问他。
+          · 两句都读不出来的：拿他的原话单独问一次（setting.py），定的是哪一样、哪几个字说的是多少、哪几天、哪一类事，那一句由程序照他的字写，同上当场照着办。有几个字只是程序认不准（odd、unsure），和模型摘的那一步
+            报的不是一回事，正要问他改不改哪一条提醒的（_asks）：先不照着办，拿那一句问他，没写进去的几个字也说出来。
           · 别的：照他的话记着，告诉他还没照着办、是哪几个字没读准。条件、例外找不着的在这里：不拿丢了条件的一句问他。
         看出来是在定哪一样的，写着 sets_it：不是要提醒，_ordered 不再问。"""
         out, self.sets = [], set()
@@ -1220,43 +1225,61 @@ class Hear:
             if it["kind"] != HABIT or it["rule"] or raw["kind"] == "none" and not rules.forbids(it["line"]):
                 out.append(it if it["kind"] != HABIT else {**it, "unread": None})
                 continue
-            heard, his = it.get("heard"), it.get("his") or it["line"]
+            if raw["kind"] == "none":          # 模型没说在定哪一样，程序读得出是不许在哪几个钟点找他的
+                raw = {**rules.NONE, **rules.inside_line(it["line"])[1]}
+            heard, (ns, his) = it.get("heard"), self._whole(it, items)
             lost = rules.unfound(his, heard) if heard else []
-            ns = standing.where(his, self.reading.text, True)
             if heard and not lost and phrase.flat(heard) != phrase.flat(his) and (rule := rules.check(raw, heard)):
                 self.sets |= ns
                 if rules.added(his, heard):
                     self.asks.append(self._put(lambda who: f"{who}说的「{his}」还没记", f"我照这样办：{heard}，对吗？", FOR_GOOD, heard, rule=rule, on=(his,)))
                 else:
-                    out.append({**it, "line": heard, "rule": rule, "unread": None, "said_as": his})
+                    out.append({**it, "line": heard, "rule": rule, "unread": None, "said_as": his, "taken": ""})
                 continue
-            got = self._set(his, rec) if raw["kind"] != "none" and rules.amounts(his) and not rules.mixed(his) else setting.Set()
+            got = self._set(his, raw["kind"], rec) if raw["kind"] != "none" and rules.amounts(his) else setting.Set()
             self.sets |= ns if got.line else set()
             if got.line and not got.lost:
-                if got.odd or not rules.agrees(raw, got.rule) or self._asks(his):
-                    self.asks.append(self._put(lambda who: f"{who}说的「{his}」还没记", f"我照这样办：{got.line}，对吗？", FOR_GOOD, got.line, rule=got.rule, on=(his,)))
+                odd = [*got.odd, *(c for n in sorted({n for o in self.reading.orders for n in (*o.on, *o.but)}) if (c := self.reading.words({n})) in his and not got.holds(c))]          # 问以后照不照办的那一步说是条件、例外的，这一次没当成条件
+                if odd or got.unsure or not rules.agrees(raw, got.rule) or self._asks(ns):
+                    left = f"：{'、'.join(f'「{x}」' for x in dict.fromkeys(odd))}没写进去" if odd else ""
+                    self.asks.append(self._put(lambda who: f"{who}说的「{his}」还没记{left}", f"我照这样办：{got.line}，对吗？", FOR_GOOD, got.line, rule=got.rule, on=(his,)))
                 else:
-                    out.append({**it, "line": got.line, "rule": got.rule, "unread": None, "said_as": his, "sets_it": True})
+                    out.append({**it, "line": got.line, "rule": got.rule, "unread": None, "said_as": his, "taken": got.taken, "sets_it": True})
                 continue
             lost = [*got.lost] or lost
-            line = his if lost and len(his) <= memory.MAX_LINE else it["line"]
+            line = his if lost or rules.unfound(his, it["line"]) else it["line"]          # 少了他说的几个字的一句，不记：以后读它的，不知道少了
+            if len(line) > memory.MAX_LINE:
+                self.asks.append(self._say(f"你说的「{short(line)}」太长，没记。请你单独说一遍。", line))
+                continue
             out.append({**it, "line": line, "unread": rules.unread(raw, line, lost), "sets_it": got.line is not None})
         return out
 
-    def _set(self, his: str, rec: dict) -> setting.Set:
-        """他的原话（his）在定哪一样，单独问一次。"""
+    def _whole(self, it: dict, items: list[dict]) -> tuple[set[int], str]:
+        """他说这一条（it）的是哪几小句，和没有别的着落的全部的字：条件、例外会另成一小句、另成一句，摘的那一步又拿它记成了一件事实、一条别的习惯（「往后周二周四背单词，没说时间的就晚上八点一刻」），
+        记在哪里都还是他说这一条的时候说的。不算在里面的：归那条提醒的、说哪一条不要了的（owners），另一整句里要提醒、正问他什么时候的，在定程序的另一样的，另一整句里单独叫助手做的一件（reading.orders）。认不出是从哪一小句来的：整段话。"""
+        r, own, kind = self.reading, self.owners, (it.get("sets") or rules.NONE)["kind"]
+        ns = standing.where(it.get("his") or "", r.text, True) | standing.where(it["line"], r.text, True)
+        if not ns and any(standing.where(it["line"], x["piece"], True) for x in self.open):          # 他在答上一轮问的那一句：条件都在问他的那几个字里（_agreed）
+            return ns, it["line"]
+        here = r.beside(ns)
+        away = own.done | own.dropped | {n for h, at in self.whose if h.ref.startswith("unclear/") for n in at - here} | {n for x in items if x is not it and (x.get("sets") or rules.NONE)["kind"] not in ("none", kind) for n in standing.where(x["line"], r.text, True)} | {
+            n for o in r.orders if r.how(o) == "" and not o.all & here for n in o.all}
+        left = ({*range(1, len(r.cs) + 1)} - away | ns - own.done) & r.solid
+        return ns, (self._left(left) if own.done & here else r.words(left)) or self.words
+
+    def _set(self, his: str, kind: str, rec: dict) -> setting.Set:
+        """他的原话（his）在定哪一样，单独问一次。kind：摘的那一步说的是哪一样。"""
         t0 = time.monotonic()
-        got, usage = setting.read(self.app.ctx.vision, his, self.abort)
+        got, usage = setting.read(self.app.ctx.vision, his, self.abort, kind)
         if self.abort is not None:
             self.abort.check()
         self.app.model_ok()
         rec.setdefault("settings", []).append({"prompt": setting.VERSION, "usage": usage, "took_ms": round((time.monotonic() - t0) * 1000), "kind": got.kind, "read": got.line is not None,
-                                               "lost": len(got.lost), "odd": len(got.odd), "why": len(got.why)})
+                                               "lost": len(got.lost), "odd": len(got.odd), "unsure": got.unsure, "why": len(got.why)})
         return got
 
-    def _asks(self, his: str) -> bool:
-        """他这几个字（his）里有没有一句，认改动的当成了要改以前的哪一条提醒、没动、正要问他（correct.Fix）：是改那一条，还是以后都这样，程序定不了。"""
-        ns = standing.where(his, self.reading.text, True)
+    def _asks(self, ns: set[int]) -> bool:
+        """他这几小句（ns）里有没有一句，认改动的当成了要改以前的哪一条提醒、没动、正要问他（correct.Fix）：是改那一条，还是以后都这样，程序定不了。"""
         return any(h.by == "wait" and h.ref in self.fix.touched and at & ns for h, at in self.whose)
 
     def _concerned(self, items: list[dict]) -> list[dict]:
@@ -1784,10 +1807,10 @@ class Hear:
         不是这样的：None。"""
         own, line = ((period.cut(x, day) if begin else x) for x in (own_words(self.text), it["line"]))
         terms = _undated(it.get("terms"), day)
-        if it["kind"] != HABIT or (till := period.lasts(line if terms else own, day)) is None:
+        if it["kind"] != HABIT or (till := rules.lasts(line if terms else own, day)) is None:
             return None
         start, over, rest = till
-        said, line = rules.told(rest), rest if terms else (period.lasts(line, day) or (0, 0, line))[2]
+        said, line = rules.told(rest), rest if terms else (rules.lasts(line, day) or (0, 0, line))[2]
         if (got := rules.read(line, terms)) is None or not terms and (len(said) != 1 or not rules.same(got, said[0][1])):
             return None
         return {**it, "line": period.mark(line, None, over), "rule": got, "unread": None, **({"begin": begin or period.Begin(start)} if begin or start else {}), **({"terms": terms} if terms else {})}
@@ -2261,7 +2284,7 @@ class Hear:
                               + (f"。{beside}" if beside else "") + "。"
                               + (f"以前说好的「{next_['line']}」照旧，不改了的话{who}说一声。" if next_ else "")
                               + (f"以前记着的{'、'.join('「' + e['line'] + '」' for e in it['stays'])}也还留着，{who}要去掉说一声就行。" if it.get("stays") else "")
-                              + (f"你说的是「{his}」，我照上面这一句办，不对就说一声。" if his else ""))
+                              + (f"你说的是「{his}」，{it['taken'] and it['taken'] + '，'}我照上面这一句办，不对就说一声。" if his else ""))
             self.notes.append(self._say(told_, his or it["line"]) if apart else Note(told_))
             if memory.watches(e) and (no := next((x for x in now.values() if x["kind"] == HABIT and x["status"] == "active" and rules.quiet(x["rule"]) and not period.coming(x["line"])), None)):
                 self.kept_in |= consent.recalled([no], since)              # 他说过别主动找他：照旧，到时候不说；现在就告诉他

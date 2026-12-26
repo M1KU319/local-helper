@@ -9,14 +9,14 @@ from datetime import datetime, timedelta
 import pytest
 from test_secretary import ASKED, ORDERS, SETTING, STANDING, uid
 from test_secretary_learn import heads
-from test_secretary_memory import habit, lh, say  # noqa: F401
+from test_secretary_memory import fact, habit, lh, say  # noqa: F401
 from test_secretary_orders_kept import item, reads
 from test_secretary_proactive import local, proactive, reminders  # noqa: F401
-from test_secretary_remembered import kept, turn
+from test_secretary_remembered import forget, kept, turn
 from test_secretary_rules_beside import EIGHT, governs, sets
 from test_secretary_scope import at, remind
 
-from local_helper.secretary import rules, setting
+from local_helper.secretary import rules, setting, standing
 from local_helper.secretary.standing import DO
 
 NAMES = {v: k for k, v in setting.KINDS.items()}
@@ -96,6 +96,76 @@ def test_only_what_he_said_counts():
     assert not clear(read("evening", "[只说了晚上|by]就[早上九点|value]")) and not clear(read("never", "[早上九点到晚上九点|value]别找我"))          # 晚上的不能定在早上；剩下的里有半夜
 
 
+@pytest.mark.parametrize("wrong, asks", [({"by": "我出差没说时间"}, "我出差"), ({"by": "我出差没报钟点"}, "我出差"), ({"by": "我出差的时候"}, "我出差的时候"), ({"by": None, "talk": ["就"]}, "没报钟点"),
+                                         ({"about": "我出差这种事"}, None), ({"about": "不上班的时候"}, None)])
+def test_what_only_the_program_doubts_is_one_question(wrong, asks):
+    """只是程序认不准的字：写得出那一句，问他一次，没写进去的几个字是他的原话。管哪一类事，程序单独读不准的，括起来写，读回来一字不差。"""
+    text = {"我出差没说时间": "我出差没说时间的就晚上七点", "我出差的时候": "我出差的时候就晚上七点", "我出差这种事": "我出差这种事没报钟点就晚上七点", "不上班的时候": "不上班的时候没报钟点就晚上七点"}.get(
+        wrong.get("by") or wrong.get("about"), "我出差没报钟点就晚上七点")
+    got = setting.check({"what": NAMES["time"], "value": "晚上七点", "by": "没报钟点", "about": None, "days": None, "rest": [], "why": [], "talk": [], **wrong}, text)
+    assert got.line and not got.lost and (asks in "；".join(got.odd) if asks else got.unsure and got.rule["on"] == {"about": wrong["about"]}) and rules.read(got.line) == got.rule, got
+    assert all(x in text for x in got.odd)
+
+
+def test_hours_the_model_did_not_name_as_a_setting(lh, env):  # noqa: F811
+    """摘的那一步替他写的一句，程序读得出是不许在哪几个钟点找他的，模型却没说在定哪一样；他自己的写法程序读不出：照样再问一次、不出错，条件也不丢。"""
+    for line in ("晚上十点以后别找我", "晚上十点以后别找我，我要睡了"):
+        for marked, says_ in (("过了[晚上十点以后|value]就甭[来烦我|by]", "我照这样办：晚上 10 点以后别找我，对吗？"), ("过了[晚上十点以后|value]就甭[来烦我|by]，[我出差那几天除外|rest]", "我出差那几天除外"), ("过了晚上十点甭来烦我", "还没照着办")):
+            text = answers(lh, "never", marked)
+            if "|" not in marked:
+                lh.local.answers[SETTING] = {"what": rules.NEITHER, "about": None, "days": None, "value": None, "by": None, "rest": [], "why": [], "talk": []}
+            note = turn(lh, uid(), 1, text, remember=True, heard=[habit(line)])
+            assert set(governs(env).values()) <= {None} and says_ in note, (governs(env), note)
+            forget(lh)
+
+
+@pytest.mark.parametrize("saw", [[2], [1, 2]])
+def test_saying_no_time_is_no_other_condition(lh, env, saw):  # noqa: F811
+    """问以后照不照办的那一步说「我没讲钟点」是条件：说的就是没说几点的那一样，写在那一句里了，不另问。它说是条件、那一句里没有的，问，说出是哪几个字。"""
+    text = answers(lh, "time", "[练瑜伽|about]这件事，[要是我没讲钟点|by]，就放[晚上七点|value]，[我那会儿刚下班|why]")
+    for more in ([], [4]):
+        reads(lh, item(3, on=[*saw, *more], kind=DO), rest=[n for n in (1, 2, 4) if n not in (*saw, *more)])
+        note = turn(lh, uid(), 1, text, remember=True, heard=picks(text, YOGA[1]))
+        assert list(governs(env).values()) == ([] if more else [YOGA[1]]) and ("「我那会儿刚下班」没写进去" in note) == bool(more), (governs(env), note)
+        forget(lh)
+
+
+def test_what_was_taken_for_what_is_said(lh, env):  # noqa: F811
+    """模型说只是在说「没说几点」的几个字，程序不认得这个写法：照办，告诉他哪几个字当成了什么。认得的写法不多说。"""
+    for marked, seen in (("[练瑜伽|about][忘了报钟点|by]就[晚上七点|value]", True), ("[练瑜伽|about][没讲时间|by]就放[晚上七点|value]", False)):
+        text = answers(lh, "time", marked)
+        note = turn(lh, uid(), 1, text, remember=True, heard=picks(text, YOGA[1]))
+        assert list(governs(env).values()) == [YOGA[1]] and ("「忘了报钟点」我当成是在说没说几点的提醒，我照上面这一句办" in note) == seen and "当成是在说" * seen in note, note
+        forget(lh)
+
+
+def test_a_day_inside_the_matter_is_kept():
+    """哪几天抄进了哪一类事里：还是只管那几天；说的是哪一天的，说出来，不照办。哪一类事、哪几天读不出的，也说出来。"""
+    text, base = "周末的游泳没说时间就晚上七点", {"what": NAMES["time"], "value": "晚上七点", "by": "没说时间", "about": "周末的游泳", "days": None, "rest": [], "why": [], "talk": []}
+    assert setting.check(base, text).rule["on"] == {"days": [5, 6], "about": "游泳"}
+    for x in ("下周末游泳", "除了游泳", "三号的游泳"):
+        got = setting.check({**base, "about": x}, text.replace("周末的游泳", x))
+        assert got.line is None and got.lost == (x,), got
+
+
+def test_the_two_steps_disagree_on_what_he_sets():
+    """单独问的那一次认成了另一样、写不成一句，照摘的那一步说的写得成：两回说的不一样，拿那一句问他。都写得成的，照单独问的。"""
+    text, ans = said("[练瑜伽|about][没说时间|by]就[晚上七点|value]")
+    got = setting.check({"what": NAMES["morning"], **ans}, text, "time")
+    assert got.unsure and got.rule == YOGA[1] and setting.check({"what": NAMES["morning"], **ans}, text).line is None
+    assert not setting.check({"what": NAMES["time"], **ans}, text, "evening").unsure
+
+
+@pytest.mark.parametrize("day", ["周末", "每个周末", "双休日", "周六", "工作日", "周一到周三"])
+@pytest.mark.parametrize("what", ["上午九点以前别来找我", "没说几点的提醒都定在上午十点", "每天最多找我两次"])
+def test_a_day_of_every_week_is_no_end(day, what):
+    """「周末上午九点以前别来找我」今天就是周末也是每个周末，不是到这个周末为止；说了是哪一个的（「这周末」「下周」）才是。"""
+    line = f"{day}{what}"
+    assert rules.lasts(line, datetime(2026, 12, 26).date()) is None and rules.stated(line, datetime(2026, 12, 26).date()) == [(line, rules.read(line))]
+    for x in ("这周末", "下周", "明天"):
+        assert rules.lasts(f"{x}{what}", datetime(2026, 12, 23).date())
+
+
 def test_only_a_whole_clause_is_a_reason():
     """说是在说为什么的，要是一整小句；截下来的半句不算，里面可能有条件。"""
     got = read("time", "[练瑜伽|about][没说时间|by]就[晚上七点|value]，[我那会儿刚下班|why]")
@@ -163,6 +233,36 @@ def test_a_condition_beside_it_is_said_and_not_followed(lh, env, saw, order):  #
         assert governs(env) == {text: None} and "还没照着办，「我出差那几天除外」我没读准" in note and "对吗？" not in note, note
     else:
         assert governs(env) == {} and note.count("？") == 1 and f"以后都照「{text}」办，对吗？" in note, note
+
+
+LIMITED = [("往后周二周四背单词", {"days": "周二周四", "about": "背单词"}), ("我在布展那段日子", {"about": "我在布展那段日子"}), ("我老婆的提醒是这样", {}), ("到月底为止", {}), ("说的是背单词", {"about": "背单词"})]
+EIGHTISH = "没说时间的就晚上八点一刻"
+
+
+@pytest.mark.parametrize("limit, parts", LIMITED, ids=[x for x, _ in LIMITED])
+@pytest.mark.parametrize("sep", ["，", "。"])
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("model", ["抄对了", "说是条件", "没看见"])
+def test_a_limit_that_became_something_else_still_limits(lh, env, limit, parts, sep, first, model):  # noqa: F811
+    """条件另成一小句、另成一句，在前在后，摘的那一步拿它记成了一件事实、一条别的习惯，或者没摘：绝不照着一条没有它的办；没照着办的，说一声或者问一句，那几个字都在里面。
+    只有模型单独看过、说这一段不是条件的，才照着办，也说出是哪几个字；同一整句里说到了哪几天的，它说不相干也不算。"""
+    text = f"{limit}{sep}{EIGHTISH}" if first else f"{EIGHTISH}{sep}{limit}"
+    n, k = (2, 1) if first else (1, 2)
+    lh.local.answers[SETTING] = {"what": NAMES["time"], "value": "晚上八点一刻", "by": "没说时间的", "about": None, "days": None, "rest": [limit] if model == "说是条件" else [], "why": [], "talk": [],
+                                 **(parts if model == "抄对了" else {})}
+    wrong = []
+    for kept_as, as_ in {"事实": [fact(limit, "其他")], "习惯": [habit(limit)], "没摘": []}.items():
+        for how, order in {"是条件": [item(n, on=[k], kind=DO)], "是他自己的事": [item(n, kind=DO), item(k, kind=DO, who=standing.OWN_LIFE)], "没说是什么": [item(n, on=[n], kind=DO), item(k, kind=DO, who="看不出")], "不相干": [item(n, kind=DO)]}.items():
+            reads(lh, *order, rest=[k] if how == "不相干" else [])
+            note = turn(lh, uid(), 1, text, remember=True, heard=[*as_, *picks("没说时间的提醒都定在晚上八点一刻", {"kind": "time", "at": "20:15"})])
+            ruled = [(x, r) for x, r in governs(env).items() if r]
+            fits = all(model == "抄对了" and parts and parts["about"] in str(rule.get("on")) and ("days" in parts) == ("days" in rule["on"]) or limit == "到月底为止" and "2027 年 1 月 1 日起不是了" in x
+                       or how in ("是他自己的事", "不相干") and f"「{limit}」我当是在说为什么。要是只管那些" in note and not (how == "不相干" and sep == "，" and "days" in parts) for x, rule in ruled)
+            told = limit in note and ("还没照着办" in note or "对吗？" in note)
+            if not (fits and (ruled or told) and all(limit in x for x, r in governs(env).items() if not r and "八点一刻" in x)):
+                wrong.append((how, kept_as, governs(env), note))
+            forget(lh)
+    assert not wrong, "\n".join(map(str, wrong))
 
 
 @pytest.mark.parametrize("why", ["漏了几个字", "和摘的那一步不一样"])

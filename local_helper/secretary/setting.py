@@ -1,14 +1,14 @@
 """他的一句话在定程序的哪一样（几点、几条、提前多久：rules.KINDS），摘的那一步看出来了，可他的写法程序读不出（rules.read），模型替他写的那一句也读不出：拿他的原话单独问一次本机模型
 （remember.Hear._followed）。模型说管的是哪一样，再把他话里的字分开抄出来；意思归它，事实归程序：
   · 每一截都要一字不差在他的话里、不叠着；多少、哪几天由认时间的那几段读，哪一类事照抄（rules.quoted）。
-  · 模型说另有条件的几个字（rest），和没抄进哪一处、还有意思的几个字（rules.unclaimed）：都是没读准的（lost），这一句不照着办，告诉他是哪几个字。
-  · 模型哪一处都没抄、程序也认不得的几个字（odd）：先不照着办，拿写好的那一句问他一次。
+  · 模型说另有条件的几个字（rest），和没抄进哪一处、里面有数、日子、钟点、说谁的几个字（rules.unclaimed）：都是没读准的（lost），这一句不照着办，告诉他是哪几个字。
+  · 别的，只是程序认不准的几个字（odd），和程序单独读不准的哪一类事（unsure）：先不照着办，拿写好的那一句问他一次，说出是哪几个字。
   · 照着办的那一句由程序写（rules.say），两句都给他看。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..vision import schema
 from . import phrase, rules, standing
@@ -51,13 +51,20 @@ SCHEMA = schema(what={"type": "string", "enum": [*KINDS, NEITHER]}, about=_TEXT,
 @dataclass(frozen=True)
 class Set:
     """看过以后的一句。kind：定的是哪一样（KINDS 的值；都不是：None）。line、rule：程序照他那几个字写的一句，和它管着的；写不成的：None。lost：没读准的是哪几个字：条件、例外，没着落的数、日子、说谁的。
-    odd：模型漏了、程序认不得的几个字。why：当成在说为什么的几小句。"""
+    odd：没写进去、程序认不准的几个字。unsure：管哪一类事，写的是他的字，程序单独读不准。facts：抄出来的多少、哪几天、哪一类事、说这一样的几个字。taken：当成了在说这一样的几个字，程序不认得这个写法的，和当成了什么（「忘了报钟点」当成没说几点的提醒），照着办的时候告诉他。why：当成在说为什么的几小句。"""
     kind: str | None = None
     line: str | None = None
     rule: dict | None = None
     lost: tuple[str, ...] = ()
     odd: tuple[str, ...] = ()
+    unsure: bool = False
+    facts: tuple[str, ...] = ()
+    taken: str = ""
     why: tuple[str, ...] = ()
+
+    def holds(self, clause: str) -> bool:
+        """他的这一小句，有没有写进那一句里。"""
+        return any(phrase.norm(x) in phrase.norm(clause) for x in self.facts)
 
 
 def prompt(text: str) -> str:
@@ -65,24 +72,34 @@ def prompt(text: str) -> str:
     return PROMPT.format(text=text)
 
 
-def check(ans: dict, text: str) -> Set:
-    """模型的回答，照他的话（text）一处一处对过。"""
+def check(ans: dict, text: str, picked: str | None = None) -> Set:
+    """模型的回答，照他的话（text）一处一处对过。picked：摘的那一步说的是哪一样（KINDS 的值）；这一次说的是另一样、写不成一句的，照那一样写，拿那一句问他（unsure）。"""
     kind = KINDS.get(ans["what"])
     if kind is None:
         return Set()
+    got = _check(ans, text, kind)
+    other = _check(ans, text, picked) if got.line is None and picked in KINDS.values() and picked != kind else got
+    return got if other.line is None else replace(other, unsure=other.unsure or other is not got)
+
+
+def _check(ans: dict, text: str, kind: str) -> Set:
     value, days, about = (ans[k] or None for k in ("value", "days", "about"))
     cs = [text[slice(*k)].strip(rules._EDGES) for k in clauses_at(text)]
     why = [c for c in cs if any(rules.begun(c) == rules.begun(x) for x in ans["why"])]          # 只有整小句的才是在说为什么
     left = "，".join(c for c in cs if c not in why)
     got = value and rules.unclaimed(left, kind, [x for x in (value, days, about) if x], ans["by"] or "", [x for x in ans["talk"] if not standing.conditional(x)])
-    if not got or (line := rules.quoted(kind, value, days, about)) is None:
+    if not got or rules.quoted(kind, value, None, None) is None:
         return Set(kind)
     rest = [x for x in ans["rest"] if not rules.empty(x, kind)]
     lost = dict.fromkeys([*(x for x in rest if phrase.norm(x) in phrase.norm(text)), *got[0]])
-    return Set(kind, *line, tuple(lost) or ((text,) if rest else ()), tuple(got[1]), tuple(why))
+    line = rules.quoted(kind, value, days, about)
+    if line is None or about and rules.named(about) is None and standing.conditional(about):          # 多少读得出，哪几天、哪一类事读不出；「要是下雨」不是哪一类事
+        return Set(kind, lost=tuple(lost | dict.fromkeys(x for x in (days, about) if x)))
+    return Set(kind, *line, tuple(lost) or ((text,) if rest else ()), tuple(got[1]), bool(about) and rules.named(about) is None, tuple(x for x in (value, days, about, ans["by"]) if x),
+               f"「{ans['by']}」我当成是在说{next(k for k, v in KINDS.items() if v == kind)}" if ans["by"] and not rules.says(ans["by"], kind) else "", tuple(why))
 
 
-def read(vision, text: str, abort=None) -> tuple[Set, dict]:
+def read(vision, text: str, abort=None, picked: str | None = None) -> tuple[Set, dict]:
     """问一次本机模型。返回（看过以后的，用量）。"""
     ans, usage, _ = vision.ask([{"type": "text", "text": prompt(text)}], 1024, abort, schema=SCHEMA, think=THINK)
-    return check(ans, text), usage
+    return check(ans, text, picked), usage

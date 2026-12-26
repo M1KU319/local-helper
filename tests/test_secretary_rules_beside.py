@@ -263,10 +263,10 @@ def test_a_reminder_beside_a_rule_is_another_matter(lh, env):  # noqa: F811
 
 @pytest.mark.parametrize("heard_", ["rule", "none"])
 def test_a_rule_with_a_sentence_nobody_accounts_for_says_how_to_say_it(lh, env, heard_):  # noqa: F811
-    """另一整句没有着落，规矩先不照办：告诉他单独说这一句就行。模型没说它在定哪一样的，也照程序读到的那一样说，不会出错。"""
+    """另一整句没有着落，规矩先不照办，记下的一句里也有那几个字：告诉他单独说哪一句就行。模型没说它在定哪一样的，也照程序读到的那一样说，不会出错。"""
     reads(lh, item(1, kind=DO))
     note = turn(lh, uid(), 1, f"以后{EIGHT}。爸妈来住几天", remember=True, heard=sets(EIGHT) if heard_ == "rule" else [habit(EIGHT)])
-    assert set(governs(env).values()) <= {None} and "单独说这一句就行" in note and "出错" not in note, note
+    assert governs(env) == {f"以后{EIGHT}。爸妈来住几天": None} and f"单独说「以后{EIGHT}」" in note and "出错" not in note, note
 
 
 def test_nothing_is_a_rule_while_a_day_is_left_over(lh, env):  # noqa: F811
