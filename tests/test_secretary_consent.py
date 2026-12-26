@@ -1811,6 +1811,7 @@ def test_restarted_while_a_turn_is_being_answered_again(lh, env, tmp_path, monke
     conv, hold = uid(), threading.Event()
     chat(lh, c, conv, "我的降压药还剩几天")
     lid = card(lh)["learn_id"]
+    lh.wait_inferred(conv)  # No unrelated background append between the two recovery counts.
     if left == "还没往外发":
         monkeypatch.setattr(lh.app, "resend", lambda *a: None)
     else:

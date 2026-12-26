@@ -375,6 +375,11 @@ class Lh:
         from local_helper.secretary import names
         return names.step(self.app)[0]
 
+    def wait_inferred(self, conversation, turn=1):
+        """The foreground reply precedes the final background audit of this turn."""
+        return self.wait(lambda: self.scalar("SELECT payload FROM records WHERE kind='audit.inferred' AND ext_id=%s",
+                                             f"{conversation}/{turn}"))
+
     def wait(self, cond, timeout: float = 10.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:

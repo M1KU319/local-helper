@@ -902,7 +902,8 @@ def test_a_choice_the_model_made_by_a_habit_goes_with_it(lh, env, tmp_path):    
     """模型说这一条跟进是照着哪条习惯记下的（decisions.follow）：两条决定都引着那一句。"""
     c = lh.client()
     line = "面试完都要问我一声结果"
-    say(lh, c, "记住我的一个习惯", [habit(line)])
+    first, _ = say(lh, c, "记住我的一个习惯", [habit(line)])
+    assert not lh.wait_inferred(first)["made"]
     at = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT10:00:00")
     lh.local.answers[INFERRED] = {"followups": [{"segment": 0, "what": "面试怎么样了", "when": at, "habit": "h1"}]}
     ask(lh, c, "明天面试")
@@ -917,6 +918,7 @@ def test_a_choice_made_by_the_line_he_rewrote_stays(lh, env, tmp_path):         
     """说过一条习惯，后来他在 App 里改了一句，照改后的定过一处：删说它的那个对话，只有原来那一句没了；引着改后那一句的决定不动。"""
     c = lh.client()
     conv, _ = say(lh, c, "记住我的一个习惯", [habit(f"去{WORD}以前问我一声")])
+    assert not lh.wait_inferred(conv)["made"]
     line = "面试完都要问我一声结果"
     c.rewrite("h1", line)
     at = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT10:00:00")
@@ -991,7 +993,8 @@ def test_an_older_decision_that_quotes_it_goes_with_it(lh, env, tmp_path):      
 @pytest.mark.parametrize("line", ['他说"住在港口路"最好', "路径是 C:\\港口路\\3 号"])
 def test_a_line_with_quotes_or_backslashes(lh, env, tmp_path, line):             # noqa: F811
     c = lh.client()
-    say(lh, c, "记一下", [habit(line)])
+    first, _ = say(lh, c, "记一下", [habit(line)])
+    assert not lh.wait_inferred(first)["made"]
     at = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT10:00:00")
     lh.local.answers[INFERRED] = {"followups": [{"segment": 0, "what": "面试怎么样了", "when": at, "habit": "h1"}]}
     ask(lh, c, "明天面试")
