@@ -59,6 +59,7 @@ from psycopg import Connection
 
 from .. import erase, sensitive
 from ..blobstore import BlobStore
+from ..contracts import Conflict
 from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..projections import errand
@@ -799,6 +800,16 @@ def shut(topics: list[str] | None, grants: dict[str, dict]) -> bool:
     return topics is None or any(grants[k]["send"] is not True for k in topics)
 
 
+def preloadable(turn: dict, grants: dict[str, dict]) -> bool:
+    """Keep already classified, currently closed topics out of automatic history.
+    This is only a candidate filter. It cannot authorize disclosure or remove a source.
+    A later manual read, including a local quotation, still carries the original turn.
+    """
+    topics = {k for field, key in (("sensitive", "found"), ("outgoing", "topics"), ("held", "topics"))
+              for k in (turn.get(field) or {}).get(key, ())}
+    return not shut(list(topics), grants)
+
+
 def held(conn: Connection, ways: dict, here: Round | None = None) -> set:
     """几样东西（ways：哪一样 → 它的出处）里，此刻不能照常发的那几样。here 见 rounds。"""
     grants = sendable(conn, [])
@@ -1046,6 +1057,22 @@ class Changed(Exception):
     def __init__(self, learn: dict, message: dict):
         super().__init__(learn["id"])
         self.learn, self.message = learn, message
+
+
+def current_click(conn: Connection, conversation: str, turn: int, claim: dict) -> bool:
+    """The host must still have the exact signed choice for this turn, not just a sequence number."""
+    rows = questions(conn, claim["learn_id"])
+    if not rows or rows[0]["seq"] != claim["seq"]:
+        return False
+    q = rows[0]["payload"]
+    if (q["status"] not in (ONCE, ALWAYS) or q["status"] != claim["by"] or q["topics"] != claim["topics"]
+            or q["conversation_id"] != conversation or q["turn"] != turn):
+        return False
+    try:
+        authority.device(conn, (q.get("answered") or {}).get("device_id"))
+    except Conflict:
+        return False
+    return True
 
 
 def answer(app, lid: str, how: str, seen: str, device_id: str) -> dict:

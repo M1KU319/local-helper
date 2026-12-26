@@ -1921,10 +1921,12 @@ class Gateway:
         if not self.history_limit:
             return []
         last = [p for p in rows if p["status"] == "done"][-self.history_limit:]
-        held = consent.carried(conn, {p["turn"]: consent.answered(conn, rows, p) for p in last if p.get("answered_by") == "local"}, here)
-        return [{**p, "answered_by": None} if held.get(p["turn"], []) is None else p for p in last if not p.get("stay")]
+        grants = consent.sendable(conn, [])
+        last = [p for p in last if not p.get("stay") and consent.preloadable(p, grants)]
+        held = consent.held(conn, {p["turn"]: consent.answered(conn, rows, p) for p in last if p.get("answered_by") == "local"}, here)
+        return [{**p, "answered_by": None} if p["turn"] in held else p for p in last]
 
-    def _route(self, question, t_event, rec, clock, since, message, note, done, look, abort):
+    def _route(self, question, t_event, rec, clock, since, message, note, look, abort):
         """Expose completed steps as data. Only the host has access to the signed action port."""
         conversation, turn = rec["conversation"], rec["turn"]
         view = dict(user=question) if message is None else dict(user=message.user, references=message.references,
@@ -1961,7 +1963,7 @@ class Gateway:
                 if staged:
                     progress["bounds"] = [rec["plan"][k] for k in ("from", "to")]
             elif choice.step == "why":
-                explanation = self._asking(question, t_event, _history(done, True, self.history_limit), conversation, turn, abort)
+                explanation = self._asking(question, t_event, _history(look["done"], True, self.history_limit), conversation, turn, abort)
                 clock.mark("why")
             elif choice.step == "actions":
                 args = dict(completed=completed) if completed else {}
@@ -1998,7 +2000,7 @@ class Gateway:
         rec["codes"], rec["history"] = book.codes, [p["turn"] for p in done[-self.history_limit:]] if self.history_limit else []
         clock.mark("history")
         look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
-        result, explanation = yield from self._route(question, t_event, rec, clock, since, message, note, done, look, abort)
+        result, explanation = yield from self._route(question, t_event, rec, clock, since, message, note, look, abort)
         sends = sends and "stay" not in rec
         opening = self._reasons(question, t_event, rec, explanation)
         receipt, selection, noted_in = result.receipt, result.selection, result.sources
@@ -2236,14 +2238,18 @@ class Gateway:
         rec["usage"]["supplement"] = [e["usage"] for e in trace]
         return receipts.quote(candidate) if published else "未能核对附加答复。"
 
-    def _stream(self, rec: dict, raw: list[str], answer: list[str], state: dict, clock: _Clock, abort: Abort | None, last: kept.Look) -> Iterator[dict]:
+    def _stream(self, rec: dict, raw: list[str], answer: list[str], state: dict, clock: _Clock, abort: Abort | None,
+                last: kept.Look, *, recheck: Callable[[], bool] | None = None) -> Iterator[dict]:
         """10. 把写进总账的那一版（rec 的 outgoing）发给云端，回答边生成边传回；11. 边收边换回真名（只换发出去过的代号，链接里的不换）。答完记进 rec。
         全部的云端请求都从这里走：发的每一条都要查过说没说到别往外说的事（last）。"""
         messages = rec["outgoing"]["messages"]
         assert last.covers(messages, rec["codes"]), "要发的里面有一条没查过说没说到他说过别往外说的事"
         back, usage = Restorer(Codebook(rec["codes"]), codes_in(m["content"] for m in messages if m["role"] != "system")), {}          # 系统提示词里举例的代号不算发出去过
         prefix = _items(rec) + "\n\n" if rec.get("receipt_first") else ""
-        if self.assistant.guard:
+        if recheck:
+            if not recheck():
+                return
+        elif self.assistant.guard:
             # The signed caller may have revoked a topic while the stage event
             # was being delivered. The outgoing topics include retained history.
             with self.pool.connection() as conn:
@@ -2424,23 +2430,37 @@ class Gateway:
                 since = erase.ledger_top(conn)
                 row = self._current(conn, ext_id)
             old = row["payload"]
-            if old["answered_by"] != "local" or (old.get("resent") or {}).get("state") == "gone":
+            prior = old.get("resent") or {}
+            if old["answered_by"] != "local" or prior.get("state") == "gone" or prior.get("seq", 0) >= why["seq"]:
                 return
             try:
                 fresh, words = self._masked(conversation, old, "held")
                 last = kept.Look(self.pool, self.assistant, clicked=(conversation, why["seq"]))
                 last.at(fresh["held"]["messages"], fresh["codes"])
-                rec = self._resending(conversation, ext_id, row, fresh, words, unread, why, resent, gone, since, last)
+                attempt = self._resending(conversation, ext_id, row, fresh, words, unread, why, resent, gone, since, last)
+                if attempt is not None:
+                    rec, checkpoint = attempt
             except (DictionaryError, Refused, ModelUnavailable) as e:
                 failed(e, False, {})
                 raise
         if rec["resent"]["state"] != "sending":
             return
+
+        def recheck():
+            # A sending checkpoint is not authority. Use the identical rule at the final call boundary.
+            current = self._resending(conversation, ext_id, row, fresh, words, self._unread(), why, resent,
+                                      gone, since, last, prepared=(rec, checkpoint))
+            return current is not None and current[0]["resent"]["state"] == "sending"
+
         raw: list[str] = []
         state = {"called": False}
         try:
-            for _ in self._stream(rec, raw, [], state, clock, None, last):
+            for _ in self._stream(rec, raw, [], state, clock, None, last, recheck=recheck):
                 pass
+            if rec["answered_by"] != "cloud":
+                return
+        except Erased:
+            raise
         except Exception as e:
             clock.total()
             failed(e, state["called"], {k: rec[k] for k in ("held", "codes", "caught", "removed", *(("outgoing", "cloud_called") if state["called"] else ()))})
@@ -2451,39 +2471,74 @@ class Gateway:
         if self._write(ext_id, row["t_event"], rec, gone, since) is None:
             self._dropped(ext_id, resent, True, gone)
 
-    def _resending(self, conversation: str, ext_id: str, row: dict, fresh: dict, words: Dictionary, unread: list[str], why: dict, resent: dict,
-                   gone: Callable | None, since: int, last: kept.Look) -> dict | None:
-        """resend 拿着锁的那一步：发不发定下来，写一版。row：刚才读的那一版；fresh：它照 words 这本词典再查过一遍的样子（_masked）；unread：没读成的文件；
-        last：fresh 查过说没说到别往外说的事。
-        返回写下的这一版；这一轮已经不是 row 了、词典已经不是 words 了：什么都不写，返回 None。"""
+    def _resending(self, conversation: str, ext_id: str, row: dict, fresh: dict, words: Dictionary, unread: list[str],
+                   why: dict, resent: dict, gone: Callable | None, since: int, last: kept.Look, *,
+                   prepared: tuple[dict, int] | None = None) -> tuple[dict, int] | None:
+        """Prepare a single attempt, or revalidate exactly that attempt at dispatch.
+
+        Only preparation may refresh a changed turn. No transaction spans a network call.
+        On withdrawal restore the local answer. Never copy erased data back from an old snapshot.
+        """
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
-            if self._current(conn, ext_id)["seq"] != row["seq"] or dictionary.load(conn, self.dictionary) != words:
+            current = self._current(conn, ext_id)
+            old = row["payload"]
+            same_words = dictionary.load(conn, self.dictionary) == words
+            if not prepared and (current["seq"] != row["seq"] or not same_words):
                 return None
-            old, grants = row["payload"], consent.sendable(conn, unread)
-            sources = consent.origin(conn, turns(conn, conversation), old)
-            past = consent.carried(conn, {0: sources}, clicked=(conversation, why["seq"]))[0]
-            found = list(dict.fromkeys([*old["sensitive"]["found"], *(past or [])]))
-            clicked = [k for k in why["topics"] if grants[k]["seq"] < why["seq"]]
-            back = [k for k in found if k not in clicked and grants[k]["send"] is not True]
-            wait = consent.waiting(conn, unread, why["seq"]) or next((grants[k]["wait"] for k in back if grants[k]["wait"]), None)
-            said = last.later(conn) or last.hit
-            if consent.gone(conn, sources):
-                rec = {**old, "resent": {**resent, "state": "gone", "why": GONE}}
-            elif back or wait or past is None or said:
-                closed = [k for k in back if not grants[k]["wait"]]
-                asked, more = [k for k in closed if k in why["topics"]], [k for k in closed if k not in why["topics"]]
-                rec = {**old, "kept": last.note(), "resent": {**resent, "state": "withdrawn", "back": closed, "why": "；".join(
-                    [*([f"点了以后{sensitive.names(asked)}又改成了不发或者先问"] if asked else []), *([f"里面还有你的{sensitive.names(more)}，这会儿没开着"] if more else []),
-                     *([HELD] if past is None else []), *([sensitive.STAY["kept"]] if said else []), *([wait] if wait else [])])}}
+            if prepared and current["payload"].get("resent") != prepared[0]["resent"]:
+                return None  # A later recovery or attempt owns the head.
+            changed = prepared and (prepared[1] != current["seq"] or not same_words)
+            sources = consent.origin(conn, turns(conn, conversation), current["payload"])
+            lost = consent.gone(conn, sources) or self._lost(conn, ext_id, current["payload"], since)
+            if lost or changed or not consent.current_click(conn, conversation, old["turn"], why):
+                # Preserve concurrent edits and redactions. Never leave the tentative
+                # sending checkpoint as evidence that we made a new call.
+                reason = (dict(state="gone", why=GONE) if lost else
+                          dict(state="withdrawn", why="授权设备、卡片或待发资料已变更"))
+                rec = {**(current["payload"] if lost or changed else old), "resent": {**resent, **reason}}
+                if not old.get("cloud_called"):
+                    rec.pop("outgoing", None)
+                    rec["cloud_called"] = False
             else:
-                out = cleared(conn, conversation, fresh["held"], found, grants)
-                rec = {**fresh, "kept": last.note(), "cloud_called": True, "outgoing": {**out, "model": self.cloud.model}, "resent": {**resent, "state": "sending"},
-                       "models": {**old["models"], "cloud": self.cloud.model}, "usage": {**old["usage"]}}
-                self._apart(conn, ext_id, rec, since)
-            if self._append(conn, ext_id, row["t_event"], rec, gone, None) is None:
+                grants = consent.sendable(conn, unread)
+                past = consent.carried(conn, {0: sources}, clicked=(conversation, why["seq"]))[0]
+                topics = list(dict.fromkeys([*old["sensitive"]["found"], *(past or [])]))
+                if prepared:
+                    topics = list(dict.fromkeys([*topics, *prepared[0]["outgoing"]["topics"]]))
+                denied = self._resend_denial(conn, why, grants, topics, past, unread, last)
+                if denied:
+                    rec = {**old, "kept": last.note(), "resent": {**resent, **denied}}
+                elif prepared:
+                    outgoing = prepared[0]["outgoing"]
+                    if cleared(conn, conversation, outgoing, topics, grants)["messages"] == outgoing["messages"]:
+                        return prepared
+                    rec = {**old, "resent": {**resent, "state": "withdrawn", "why": "待发历史的授权已变更"}}
+                else:
+                    out = cleared(conn, conversation, fresh["held"], topics, grants)
+                    rec = {**fresh, "kept": last.note(), "cloud_called": True, "outgoing": {**out, "model": self.cloud.model},
+                           "resent": {**resent, "state": "sending"}, "models": {**old["models"], "cloud": self.cloud.model},
+                           "usage": {**old["usage"]}}
+                    self._apart(conn, ext_id, rec, since)
+            seq = self._append(conn, ext_id, row["t_event"], rec, gone, None)
+            if seq is None:
                 raise Erased(ext_id)
-        return rec
+            return rec, seq
+
+    @staticmethod
+    def _resend_denial(conn, why, grants, topics, past, unread, last):
+        clicked = {k for k in why["topics"] if grants[k]["seq"] < why["seq"]}
+        back = [k for k in topics if k not in clicked and grants[k]["send"] is not True]
+        wait = consent.waiting(conn, unread, why["seq"]) or next((grants[k]["wait"] for k in back if grants[k]["wait"]), None)
+        said = last.later(conn) or last.hit
+        if not (back or wait or past is None or said):
+            return None
+        closed = [k for k in back if not grants[k]["wait"]]
+        asked, more = [k for k in closed if k in why["topics"]], [k for k in closed if k not in why["topics"]]
+        reasons = [*([f"点了以后{sensitive.names(asked)}又改成了不发或者先问"] if asked else []),
+                   *([f"里面还有你的{sensitive.names(more)}，这会儿没开着"] if more else []),
+                   *([HELD] if past is None else []), *([sensitive.STAY["kept"]] if said else []), *([wait] if wait else [])]
+        return {"state": "withdrawn", "back": closed, "why": "；".join(reasons)}
 
     def _dropped(self, ext_id: str, resent: dict, sent: bool, gone: Callable | None) -> None:
         """重答的时候，这一轮用到的有一样彻底删了：手里的（云端的回答、照删以前读的那一版改的）都不写，照总账里现在的那一版写 gone。

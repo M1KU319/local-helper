@@ -55,15 +55,21 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
             raise Conflict("erased", retryable=False)
         at = datetime.fromtimestamp(run.t_ms / 1000, when.zone(run.tz))
         past, sources = [], set(previous.sources) if previous else set()
+        grants = (consent.sendable(conn, []) if history and run.turn > 1 and mode != "full"
+                  and not run.message.permissions["local_only"] else None)
         for number in range(max(1, run.turn - history), run.turn):
             row = ledger.question(conn, run.conversation, number)
             if row:
                 head = ledger.turn_head(conn, run.conversation, number)
                 h = head["payload"] if head else {}
+                if grants and not consent.preloadable(h, grants):
+                    continue
                 past.append({**inputs.stored(row["payload"]).view(row["ext_id"]), "at": row["t_event"].isoformat(),
                              "listed": h.get("listed"), "displayed": h.get("displayed"),
                              "question": (h.get("ask") or {}).get("said") if h.get("status") == "done" else None})
                 sources.add((run.conversation, number))
+                if h.get("listed") or h.get("displayed") or past[-1]["question"]:
+                    sources.update(consent.unpack(h.get("note_from")))
         here = run.conversation, run.turn
         hint = {}
         entries = [e for e in memory.active(conn) if recall == "active" or

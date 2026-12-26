@@ -1365,13 +1365,29 @@ def test_his_health_is_answered_here_until_he_says(env, tmp_path):
     assert events[-1]["answered_by"] == "cloud" and [m["role"] for m in cloud.bodies[0]["messages"]] == ["system", "user"]
 
 
+def paired_device(conn):
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    conn.execute("INSERT INTO devices(device_id,name,platform,sign_pub) VALUES ('x','fixture','iOS',%s) ON CONFLICT DO NOTHING", (key,))
+
+
+def clicked_once(env, conversation):
+    # Use a new host record for every click, including retries. A made-up seq must never authorize dispatch.
+    from local_helper.secretary import LEARN
+    with env.pool.connection() as conn:
+        paired_device(conn)
+        now = ledger.now_ms()
+        choice = dict(learn_id="x", point=decisions.CLOUD, conversation_id=conversation, turn=1, status="once",
+                      topics=["health"], created_ms=now, answered=dict(device_id="x", t_ms=now))
+        seq, = ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(LEARN, "x", choice, now)], 1 << 20)
+        return dict(by="once", learn_id="x", topics=["health"], seq=seq)
+
+
 def grant(env, topic: str, send: bool | None) -> None:
     """他在 App 里改的一类。"""
     with env.pool.connection() as conn, conn.transaction():
-        from cryptography.hazmat.primitives.asymmetric import ec
-        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-        key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-        conn.execute("INSERT INTO devices(device_id,name,platform,sign_pub) VALUES ('x','fixture','iOS',%s) ON CONFLICT DO NOTHING", (key,))
+        paired_device(conn)
         consent.put(conn, env.ctx.blobs, 1 << 20, topic, send, {"by": "app", "device_id": "x"}, said="你在 App「发不发云端」里改的")
 
 
@@ -1420,7 +1436,7 @@ def test_resend_sends_what_was_held(env, tmp_path):
     conv = done["conversation"]
     held = versions(env, f"{conv}/1")[0]["held"]
     gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "dev_x")
-    why = {"by": "once", "learn_id": "x", "topics": ["health"], "seq": 1 << 40}
+    why = clicked_once(env, conv)
     cloud.answers.append(httpx.Response(500, text="boom"))
     with pytest.raises(Exception):
         gw.resend(conv, 1, why)
@@ -1428,6 +1444,9 @@ def test_resend_sends_what_was_held(env, tmp_path):
     assert failed["answer"] == "本机答的" and (failed["resent"]["state"], failed["resent"]["error_code"]) == ("failed", "cloud")
     assert failed["cloud_called"] and failed["outgoing"] == held == failed["held"]
     cloud.answers.append(["<人物1>说在药店买。"])
+    gw.resend(conv, 1, why)
+    assert len(cloud.bodies) == 1  # An old click cannot authorize a second network attempt.
+    why = clicked_once(env, conv)
     gw.resend(conv, 1, why)
     vs = versions(env, f"{conv}/1")
     assert [(v["status"], v["cloud_called"], v.get("answered_by"), v.get("resent", {}).get("state")) for v in vs] == [
@@ -1460,7 +1479,7 @@ def test_a_name_that_is_a_word_written_down_before_he_clicks_send(env, tmp_path)
     (tmp_path / "词典.md").write_text(DICTIONARY.replace("- 张三 | 小张\n", "- 张三 | 小张\n- Nora Baker\n"))
     cloud.answers.append(["好的。"])
     Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "dev_x").resend(
-        conv, 1, {"by": "once", "learn_id": "x", "topics": ["health"], "seq": 1 << 40})
+        conv, 1, clicked_once(env, conv))
     text = cloud.bodies[-1]["messages"][-1]["content"]
     last = versions(env, f"{conv}/1")[-1]
     assert not re.search("Baker|pear5521", text) and "<姓名1> 说降压药" in text
