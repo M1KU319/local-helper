@@ -21,8 +21,10 @@ TEXT = {"said", "message", "prompt", "instruction", "utterance", "question", "ra
         "typed", "user_text", "request_text", "user_input", "user_message", "instructions", "prose",
         "userText", "msg", "utter", "user_prompt", "words", "user_said", "raw_text", "sentence",
         "line", "user", "request", "original", "input_text", "utterance_text", "submitted_prompt"}
-STRING_OPS = {"startswith", "endswith", "find", "rfind", "split", "rsplit", "partition", "rpartition",
-              "removeprefix", "removesuffix", "index", "count", "replace", "__contains__"}
+PREDICATES = {"startswith", "endswith", "__contains__"}
+UNBOUND_PREDICATES = {"operator.contains"} | {f"str.{method}" for method in PREDICATES}
+STRING_OPS = PREDICATES | {"find", "rfind", "split", "rsplit", "partition", "rpartition", "removeprefix",
+                           "removesuffix", "index", "count", "replace"}
 TEXT_TRANSFORMS = {"strip", "rstrip", "lstrip", "lower", "upper", "casefold", "title", "capitalize", "swapcase",
                    "normalize", "flat", "split", "rsplit", "partition", "rpartition", "join", "replace",
                    "removeprefix", "removesuffix"}
@@ -448,9 +450,8 @@ def analyze(sources):
         if s.mod == "local_helper.sensitive" and s.owner in {"_said", "_rx", "says_out", "speaks", "forbids"}:
             found.add(s.find(s.tree, "LEGACY_FILTER"))
 
-        def terms(node):
-            return (words(node) or isinstance(node, ast.Name) and (
-                    node.id.isupper() or words(s.assignments.get(node.id)) or words(scopes[s.mod].assignments.get(node.id))))
+        parents = {child: parent for parent in s.nodes if not isinstance(parent, DEFS)
+                   for child in ast.iter_child_nodes(parent)}
 
         def constant(value):
             # Resolve local and imported literal containers. Naming alone proves nothing.
@@ -463,14 +464,45 @@ def analyze(sources):
                     return s.assignments.get(var, s.top.assignments.get(var, value))
             return value
 
+        def predicate_receiver(function):
+            # resolve() names imports, but a receiver such as body["text"] has no dotted name.
+            seen = set()
+            while isinstance(function, ast.Name) and function.id not in seen:
+                seen.add(function.id)
+                function = s.assignments.get(function.id) or constant(function)
+            if isinstance(function, ast.Attribute) and function.attr in PREDICATES:
+                return function.value
+
+        def loop_terms(node):
+            # Only the nearest enclosing binding supplies this loop variable. A previous
+            # loop in the same function might have used the same name for another list.
+            if isinstance(node, ast.Name):
+                child = node
+                while parent := parents.get(child):
+                    if isinstance(parent, ast.For) and child in parent.body and isinstance(parent.target, ast.Name):
+                        if parent.target.id == node.id:
+                            return words(constant(parent.iter))
+                    child = parent
+            return False
+
+        def terms(node):
+            return (words(node) or loop_terms(node) or isinstance(node, ast.Name) and (
+                    node.id.isupper() or words(s.assignments.get(node.id)) or words(scopes[s.mod].assignments.get(node.id))))
+
         def selection(site, choices):
             fixed = constant(choices)
-            hard = words(fixed)
+            hard = words(fixed) or loop_terms(choices)
             if isinstance(fixed, ast.Dict):
                 hard = any(words(constant(k)) for k in fixed.keys if k)
             elif isinstance(fixed, ast.Call) and name(fixed.func) in {"dict", "builtins.dict"}:
                 hard = any(k.arg for k in fixed.keywords)
             found.add(s.find(site, "TEXT_GATE" if hard else "REVIEW"))
+
+        def predicate(site, receiver, needle):
+            if s.carries(receiver):
+                selection(site, needle)
+            elif s.carries(needle):
+                selection(site, receiver)
 
         for subject, case in s.cases:
             for part in text_patterns(case, s.carries(subject)):
@@ -478,6 +510,14 @@ def analyze(sources):
                     selection(case, part.value)
 
         for n in s.nodes:
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.BitAnd):
+                # Require an actual set of free-text values. A bit mask or a set of
+                # field names used to project a payload is not text selection.
+                for values, choices in ((n.left, n.right), (n.right, n.left)):
+                    items = constant(values)
+                    if isinstance(items, ast.Set) and any(s.carries(x) for x in items.elts):
+                        selection(n, choices)
+                        break
             selector = field_key(n)
             if selector is not None and s.carries(selector) and (
                     isinstance(n, ast.Call) or isinstance(n.ctx, ast.Load)):
@@ -502,9 +542,8 @@ def analyze(sources):
                 dependencies = []
                 target = resolve(s.full, name(n.func), dependencies)
                 if target in {"map", "builtins.map"} and len(n.args) >= 2:
-                    method = constant(n.args[0])
-                    if (isinstance(method, ast.Attribute) and method.attr in {"startswith", "endswith"}
-                            and s.carries(method.value)):
+                    receiver = predicate_receiver(n.args[0])
+                    if receiver is not None and s.carries(receiver):
                         selection(n, n.args[1])
                 regex = target.split(".")[0] in REGEX or name(n) in REGEX
                 if isinstance(n.func, ast.Attribute) and n.func.attr not in {"match","search","findall","finditer","fullmatch","sub","subn","split"} and isinstance(n.func.value, ast.Call):
@@ -528,6 +567,10 @@ def analyze(sources):
                         or target.rpartition(".")[2] in STRING_OPS and set(target.split(".")[:-1]) & s.sources):
                     hard = n.args and terms(n.args[0])
                     found.add(s.find(n, "TEXT_GATE" if hard else "REVIEW"))
+                elif len(n.args) >= 2 and target.removeprefix("builtins.") in UNBOUND_PREDICATES:
+                    predicate(n, n.args[0], n.args[1])
+                elif n.args and (receiver := predicate_receiver(n.func)) is not None:
+                    predicate(n, receiver, n.args[0])
                 if regex and not strict and any(s.reads(x) for x in n.args):
                     patterns = dependencies + [x for x in ast.walk(n.func) if isinstance(x, ast.Call)]
                     simple = bool(n.args and literals(n.args[0])) or any(

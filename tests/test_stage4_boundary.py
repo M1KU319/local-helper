@@ -364,6 +364,64 @@ def test_structured_selection_and_text_transport(statement):
     assert not hard({KERNEL: probe(statement)})
 
 
+# Same user-value operations in operator, unbound, bound, higher-order and loop forms.
+MEMBERSHIP = [
+    "from operator import contains as has\n return has(t, '同意')",
+    "return str.startswith(t, '同意')",
+    "f = t.startswith\n return f('同意')",
+    "return any(map(t.__contains__, ('同意', '允许')))",
+    "return ('同意', '允许').__contains__(t)",
+    "return bool({'同意', '允许'} & {t})",
+    "for term in ['同意', '允许']:\n  if term in t: return True",
+]
+BODY = ['payload["text"]', 'payload.get("text", "")']
+STATE = ['payload["status"]', 'payload.get("status", "")']
+
+
+@pytest.mark.parametrize("operation", MEMBERSHIP + [
+    "import operator as op\n return op.contains(('oui', 'si'), t)",
+    "check = str.endswith\n return check(t, 'annuler')",
+    "test = t.casefold().__contains__\n return test('nein')",
+    "options = ('green', 'red')\n return options.__contains__(t)",
+    "options = {'retirer', 'continuer'}\n return {t} & options",
+    "options = ['oui', 'si']\n for word in options:\n  if word not in t: return False",
+])
+def test_static_membership_tracks_the_user_value(operation):
+    for field in BODY + STATE:
+        source = probe(f"t = {field}\n {operation}")
+        assert [f.rule for f in analyze({KERNEL: source})] == (["TEXT_GATE"] if field in BODY else [])
+
+
+@pytest.mark.parametrize("operation", [
+    "from operator import contains as has\n return has(t, candidate)",
+    "f = t.startswith\n return f(candidate)",
+    "return any(map(t.__contains__, candidates))",
+    "return candidates.__contains__(t)",
+    "return candidates & {t}",
+    "for term in candidates:\n  if term in t: return True",
+    "for term in ['oui']:\n  keep(term)\n for term in candidates:\n  if term in t: return True",
+])
+def test_unknown_membership_requires_review(operation):
+    source = probe(f't = payload.get("text")\n {operation}')
+    assert [f.rule for f in analyze({KERNEL: source})] == ["REVIEW"]
+
+
+@pytest.mark.parametrize("field", BODY + STATE)
+def test_bound_method_on_field_expression(field):
+    code = probe(f"alias = {field}.startswith\n check = alias\n return check('continuer')")
+    assert [f.rule for f in analyze({KERNEL: code})] == (["TEXT_GATE"] if field in BODY else [])
+
+
+def test_map_keeps_imported_bound_method():
+    code = "from provider import check as accepts\n" + probe("return any(map(accepts, ('ok', 'yes')))")
+    assert hard({KERNEL: code, "provider.py": "check = body['text'].startswith"}) == {"TEXT_GATE"}
+
+
+def test_body_transport_and_unrelated_sets_are_not_gates():
+    source = probe('t = payload["text"]\n fields = {"text", "id"} & set(payload)\n return send(t, fields)')
+    assert not analyze({KERNEL: source})
+
+
 def test_text_selection_cli(tmp_path):
     import subprocess
     import sys
@@ -374,11 +432,18 @@ def test_text_selection_cli(tmp_path):
     script.write_bytes((Path(__file__).parents[1] / "scripts" / script.name).read_bytes())
     (folder / "boundary_guards.tsv").write_text("")
     source = tmp_path / "kernel.py"
-    for statements, status in [(LOOKUPS, 1), (['return {"active": True}.get(payload["status"])'], 0)]:
+
+    def examples(fields):
+        return ([f"t = {field}\n {op}" for field in fields for op in MEMBERSHIP]
+                + [f"f = {field}.startswith\n return f('continuer')" for field in fields])
+
+    controls = ['return {"active": True}.get(payload["status"])', 'return emit(payload.get("text"))']
+    for statements, status in [(LOOKUPS + examples(BODY), 1), (controls + examples(STATE), 0)]:
         source.write_text("\n".join(probe(s).replace("choose", f"choose{i}") for i, s in enumerate(statements)))
-        proc = subprocess.run([sys.executable, "-I", script], capture_output=True, text=True, timeout=10)
+        proc = subprocess.run([sys.executable, "-I", script, "--review"], capture_output=True, text=True, timeout=10)
         assert proc.returncode == status, proc.stderr or proc.stdout
         assert proc.stdout.count("[TEXT_GATE]") == len(statements) * status
+        assert "[REVIEW]" not in proc.stdout
 
 
 def test_imported_selection_constants_distinguish_keys_from_values():
