@@ -91,6 +91,12 @@ def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: b
     return got
 
 
+def asks(got: dict) -> list[str]:
+    """程序自己问他的那几行（talk 的结果里，回答的末尾）：第一行是问的，下面是像的几条。没问的是空的。"""
+    text = got["end"]["message"]["text"]
+    return text[text.index("你要"):].split("\n") if "你要" in text else []
+
+
 THE_REST = ["平常的不变", "别的照旧", "以后还是老样子", "其他不动"]
 
 
@@ -428,9 +434,10 @@ def test_chat_cancel_retime_undo_and_the_undo_button(lh, env):
     # 记下的事不能 cancel、提醒不能 undo：不动
     talk(lh, c, conv, "撤销吧", [{"target": "r1", "action": "undo", "when": None, "reason": None}])
     assert head(env, rid)["status"] == "active" and len(corrs(env)) == 1
-    # 没说清是哪一条：不动，请云端问
-    talk(lh, c, conv, "那个不用了", [{"target": None, "action": "cancel", "when": None, "reason": None}])
-    assert head(env, rid)["status"] == "active" and found(cloud_user(lh), "，交房租），没动。请问他是哪一条")
+    # 没说清是哪一条：不动，程序自己问，不经云端
+    n = len(lh.cloud.bodies)
+    (ask, line) = asks(talk(lh, c, conv, "那个不用了", [{"target": None, "action": "cancel", "when": None, "reason": None}]))
+    assert head(env, rid)["status"] == "active" and ask == "你要取消的是这一条吗？还没动。" and line.startswith("交房租：") and len(lh.cloud.bodies) == n
     # 改到下午三点：没说哪天的照那条提醒原来那天
     talk(lh, c, conv, "改成下午三点", [{"target": "r1", "action": "retime", "when": "下午三点", "reason": None}])
     new = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone()
@@ -678,15 +685,15 @@ def test_what_counts_as_mentioning(text, line, yes):
 
 def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     """在新对话里改别处建的提醒（对话里说的、口述备忘里听出来的都算）：这个对话里的排前面，别处的写明是别处建的；更正记在说改动的
-    这个对话这一轮，“撤销”照常。只说“刚才那个”、话里没提到它的：模型指了别处的也不动，请云端问他是不是这一条。"""
+    这个对话这一轮，“撤销”照常。只说“刚才那个”、话里没提到它的：模型指了别处的也不动，程序问他是不是这一条。"""
     c = lh.client()
     a, b = uid(), uid()
     eggs = remind(lh, c, a, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
     was = head(env, eggs)
-    talk(lh, c, b, "刚才那个不用了", [{"target": "r1", "action": "cancel", "when": None}])
+    ask, line = asks(talk(lh, c, b, "刚才那个不用了", [{"target": "r1", "action": "cancel", "when": None}]))
     assert "r1：提醒「买鸡蛋」（" in lh.local.asked(CORRECT)[-1] and "，别的对话里建的\n" in lh.local.asked(CORRECT)[-1]
     assert head(env, eggs) == was and corrs(env) == []
-    assert found(cloud_user(lh), "他要改的像是在别的对话里建的提醒「买鸡蛋」，但他没说到它，没动。请问他是不是这一条")
+    assert ask == "你要取消的是这一条吗？还没动。" and line.startswith("买鸡蛋：")
     here = remind(lh, c, b, "后天提醒我取快递", "取快递", "后天")
     talk(lh, c, b, "买鸡蛋那条改成买牛奶", [reword("r2", "买牛奶")])
     listed = lh.local.asked(CORRECT)[-1].split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0].splitlines()
@@ -699,13 +706,14 @@ def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     assert explain(c, b, 3)["改"][1] == "改了：提醒「买鸡蛋」改成「买牛奶」"
     c.correction(k["correction_id"], status="undone")
     assert head(env, eggs) == was
-    # 两条都说得通：不动，问他，备注里列出像是哪几条
+    # 两条都说得通：不动，问他，列出像是哪几条
     remind(lh, c, a, "明天提醒我取快递单", "取快递单", "明天")
-    talk(lh, c, b, "快递那个取消", [{"target": None, "action": "cancel", "when": None}])
-    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单，别的对话里建的），没动。请问他是哪一条") and len(corrs(env)) == 1
+    ask, *lines = asks(talk(lh, c, b, "快递那个取消", [{"target": None, "action": "cancel", "when": None}]))
+    assert ask.startswith("你要取消的是哪一条？都还没动") and {x.split("：")[0][3:] for x in lines} >= {"取快递", "取快递单"} and len(corrs(env)) == 1
+    talk(lh, c, b, "先聊点别的")
     # 模型自己挑了一条的也一样；他把那条说全了，就是那条
-    talk(lh, c, b, "快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
-    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单，别的对话里建的），没动。请问他是哪一条") and len(corrs(env)) == 1
+    ask, *lines = asks(talk(lh, c, b, "快递那个取消", [{"target": "r1", "action": "cancel", "when": None}]))
+    assert ask.startswith("你要取消的是哪一条？都还没动") and [x.split("：")[0][3:] for x in lines] == ["取快递", "取快递单"] and len(corrs(env)) == 1
     talk(lh, c, b, "取快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
     assert head(env, here)["status"] == "cancelled" and len(corrs(env)) == 2
 

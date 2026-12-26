@@ -101,7 +101,8 @@ BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得
                     "mention": "话里说到了记着的一件事，或者接着上一轮说着的那件说", "answer": "上一轮有没记清的问了你，这句话接着答",
                     "ban": "话里像是在说，不许我做的哪一条不用守了", "worth": "本地模型单独看了一次，说这句话里有以后还用得上的事"}
 BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
-                   "mention": "话里提到了还在等的提醒", "kept": "上一轮问了你怎么改；这一句只在定以后怎么办，不是在答，接着等"}
+                   "mention": "话里提到了还在等的提醒", "kept": "上一轮问了你怎么改；这一句只在定以后怎么办，不是在答，接着等",
+                   "asked": "上一轮问了你一条提醒怎么改，这一句可能在答"}
 
 
 def _local(ms: int, zone) -> datetime:
@@ -726,6 +727,8 @@ def _fixed(f: dict, kept: dict | None) -> list[str]:
         return lines + ["没有还能改的提醒，这个对话里也没有记下的事，什么都没改"]
     if f.get("erased"):                       # 说的那条提醒彻底删了（erase._scrub）：留底里只剩编号
         return lines + ["说的那条提醒已经彻底删了，改了什么不留"]
+    if f.get("reply"):
+        lines.append(f"前面问了你一条提醒怎么改，这一句本地模型看成「{f['reply']}」")
     lines += [f"改了：{m['line']}" for m in f["made"]]
     swapped = {m["replaced"] for m in kept["made"]} if kept else set()
     lines += ["你说记着的一条不对：照你说的换掉了（见“记住”）" if swapped & set((u.get("left") or {}).get("ids", [])) else

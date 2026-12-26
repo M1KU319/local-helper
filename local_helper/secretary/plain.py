@@ -309,6 +309,12 @@ def named(text: str, line: str, action: str, base: date) -> bool:
                for c in cs for w in rest(ACT[action].sub(" ", c.text), _EVERY, base).split())
 
 
+def hinted(text: str, action: str, base: date) -> bool:
+    """问了他是哪一条，动手的、指着它的那一小句里，除了这些字还说了别的（「早的那条」「家里的那个取消」）：是在说哪一条。「刚才那条取消」「就那条吧」没有。"""
+    cs = clauses(text)[1]
+    return any(rest(ACT[action].sub(" ", c.text), _WORDS, base) for c in cs if len(cs) == 1 or ACT[action].search(c.text) or _ENTRY.search(c.text))
+
+
 def everything(text: str, action: str, when: str | None, names: list[str]) -> bool:
     """动手的那一小句里说了「都、全部、所有」：说的不止一条。「都八点半了」是已经。"""
     held, new = [phrase.norm(n) for n in names], phrase.norm(when or "")
@@ -1209,6 +1215,20 @@ _NTH = re.compile("第?([一二三四五六七八九十]|[0-9]{1,2})[条个句�
 _POINTING = re.compile("(?:就|是|我?说的|应该|指的)++")            # 「要花生那条」：可能是要留着，不算
 
 
+def wavers(text: str, action: str, base: date) -> str | None:
+    """问了他要不要、是哪一条，他答的这一句不是干脆的：在问、反着说、带条件、还没定、说笑、说的是以前的、收回的，是哪一小句。干脆的：None。
+    他答的不是一句吩咐（「交表那条」），认得的字不用一个不剩（change 那样），口气照一样的看。"""
+    if _all(_NAY, text) and "取消" not in text:                                  # 「算了」「不用了」：不改了，不是取消它
+        return phrase.norm(text)
+    for c in clauses(text)[1]:
+        x = c.text
+        tag = _TAG.search(x)[0]
+        if (c.asks or re.search("[吗么]$", x) or _WONDER.search(x)) and not tag or _SHOULD.search(x) or _LOOK.search(x) or re.search(f"{_MIGHT}|{_UNSETTLED}|{_JOKE}", x) or KEEP[action].search(x) \
+                or _spared(x, base, x if action == "retime" else "") or was(x, action) or not ACT[action].search(x) and _back(x, action):
+            return x
+    return None
+
+
 def picks(text: str, lines: list[str]) -> list[int] | None:
     """问了他要撤的是哪一条（lines，照问他的次序）：他整句只是在指其中的几条（「花生那条」「第一条」「都不要了」；只问了一条的，「对」「撤销那条」也是），是第几条（从 0 数）。
     说留着、不用了的：空的。说的是别的、认不准是哪一条的（两条都有「过敏」）：None。整句每个字都要有着落，剩一个字就不算。"""
@@ -1219,7 +1239,7 @@ def picks(text: str, lines: list[str]) -> list[int] | None:
     if agrees(text):
         return [0] if len(lines) == 1 else None
     out, norms = [], [phrase.norm(x) for x in lines]
-    for c in re.split(r"[，。；！、,;!\n]|\.(?=\s|$)|[和跟](?=[^，。；！,;!\n]{1,20}[这那][条句个件])", text):
+    for c in re.split(r"[，。；！、,;!\n]|\.(?=\s|$)|[和跟](?=[^，。；！,;!\n]{1,20}[这那][条句个件]|第[一二三四五六七八九十0-9])", text):
         x = phrase.norm(c).strip(_MILDLY)
         if not x or _KINDLY.fullmatch(x) or _YES.fullmatch(x):
             continue
@@ -1246,6 +1266,16 @@ def picks(text: str, lines: list[str]) -> list[int] | None:
             return None
         out += like
     return sorted(set(out)) or None
+
+
+def numbered(text: str, count: int) -> tuple[str, list[int]]:
+    """列给他看过 count 条，他说第几条的（「第二条取消」「第一条和第三条都不要了」「最后一条改到五点」）：那几个字换成「那条」「那两条」的话，和是第几条（从 0 数）。
+    没说的、说到列出来的以外去了的、分开说了几处的（「第一条取消，第二条改到五点」）：原样，空的。"""
+    hits = [m for m in _NTH.finditer(text) if m[0][0] in "第最头"]
+    at = [_nth(m, count) for m in hits]
+    if not hits or not all(0 <= n < count for n in at) or any(text[a.end():b.start()].strip(" 和跟、,，") for a, b in zip(hits, hits[1:])):
+        return text, []
+    return text[:hits[0].start()] + (f"那{len(at)}条" if len(at) > 1 else "那条") + text[hits[-1].end():], at
 
 
 def _nth(m: re.Match, count: int) -> int:

@@ -57,7 +57,7 @@ def change(do: str, name: str, text: str, when_: str | None = None, sees: dict |
     found, t = [ch, *({**blank, "target": at[n], "action": DO[a], "when": w} for a, n, w in also)], sees[at[name]]
     ps = [x["p"] for x in sees.values() if x["kind"] == REMINDER]
     just = [n for a, n, _ in [(do, name, None), *also] if a == do] if just is None else just
-    by = correct.Near([[p for p in ps if p["text"] in just]], here=ps)
+    by = correct.Near([[p for p in ps if p["text"] in just]])
     if correct.plain.LEFT.search(text):                       # 列过：上面列出来的几条里还没动的（correct.reckon）
         gone = {**once("寄信", "2026-12-24 12:00"), "status": "cancelled"}                   # 列过、后来取消了的那条
         by = correct.Near([[gone, *(p for p in ps if p["text"] in (listed or []))]], [{gone["reminder_id"]}])

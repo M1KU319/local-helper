@@ -186,6 +186,10 @@ class FakeLocal:
             for k in ("reminders", "changes"):           # 摘提醒、认改动都要说他接着又说了什么（after）：没写的是没再说什么
                 if isinstance(ans, dict) and k in ans:
                     ans = {**ans, k: [{"after": "没有", **x} for x in ans[k]]}
+            if isinstance(ans, dict) and "changes" in ans and "JSON 里先写 reply" in text:      # 上一轮问了他一条提醒：没写是不是在答的，指了哪条就是在答
+                ans = {"reply": "在答，要改" if ans["changes"] else "不是在答", **ans}
+            if isinstance(ans, dict) and "points" in ans:        # 本机答：没写他问的是清单里哪几条提醒的，就是没问提醒
+                ans = {"list": [], **ans}
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
         return httpx.Response(200, content=b"".join(sse(text, {"prompt_tokens": 10, "completion_tokens": 5})))
 
