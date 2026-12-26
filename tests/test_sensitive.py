@@ -12,20 +12,22 @@ import jsonschema
 import pytest
 from private import nothing, private, rows
 
-from local_helper import gateway, sensitive
+from local_helper import gateway, sensitive, inference, runtime
 from local_helper.pseudonym import CODE_RE, normalize
 from local_helper.vision import BadAnswer
 
+TEMPLATE = inference.profile(None).templates["privacy"]
 TITLES = {"查到的资料:": "资料", "关于他的事(他自己在电脑上记下的):": "关于他的事", "他的习惯(他要你照着办的):": "他的习惯", "本机备注(他电脑上的程序写的,不是他说的):": "本机备注"}
 
 
 class Local:
+    model = "simulator"
     """假的本机模型：照 answer 答，回答要过得了请求里带的 JSON Schema。asked 记下每一次的提示词，most 每一次最多多少 token。"""
 
     def __init__(self, answer):
         self.answer, self.asked, self.most = answer, [], []
 
-    def ask(self, content, most, abort=None, *, schema, think):
+    def ask(self, content, most, abort=None, *, schema, think, system):
         self.asked.append(content[0]["text"])
         self.most.append(most)
         jsonschema.validate(ans := self.answer(content[0]["text"]), schema)
@@ -34,7 +36,7 @@ class Local:
 
 def judge(content: str, words: dict[str, str], **k) -> tuple[list[tuple[str, str]], Local]:
     local = Local(private(words))
-    items, usage = sensitive.classify(local, [{"content": "前一轮的降压药"}, {"content": content}], originals=[], **k)
+    items, usage = sensitive.classify(runtime.local(local), [{"content": "前一轮的降压药"}, {"content": content}], originals=[], **k)
     assert len(usage) == len(local.asked) and all(x["his"] is True and x.keys() == {"what", "topic", "his"} for x in items)
     return [(x["what"], x["topic"]) for x in items], local
 
@@ -94,7 +96,8 @@ def test_every_word_is_in_exactly_one_unit():
         small, joined, rest = ([sensitive._line(x) for x in xs] for xs in (small, joined, rest))
         assert [x for *_, part in asked for _, x in part] == [*small, *(x for x in joined if x not in small), *rest], content
         assert [w for *_, part in asked for w, _ in part] == ["他问的"] * len(small) + ["他问的，连起来"] * sum(x not in small for x in joined) + [w for w, _ in us if w != "他问的"]
-        for prompt, most, shape, part in asked:
+        for text, shape, part in asked:
+            prompt = TEMPLATE.format(text=text)
             text = prompt.split("<<<\n", 1)[1].split("\n>>>\n", 1)[0]
             assert [*rows(prompt).values()] == [x for _, x in part] and len(part) <= 60 and not any(x.splitlines()[1:] for _, x in part)
             assert sum(x.startswith("[") for x in text.split("\n")) == len(part) == len(shape["required"]) and len(text.split("\n")) <= len(part) + 2
@@ -177,7 +180,7 @@ def test_a_long_question_joined_in_the_second_batch():
 def test_a_long_question_is_listed_at_once():
     text = "我的降压药吃完了," * 3300
     began = time.process_time()
-    items, _ = sensitive.classify(SimpleNamespace(ask=lambda c, *a, **k: (dict.fromkeys(rows(c[0]["text"]), ["健康", "钱"]), None, 0.0)), [{"content": text}], originals=[])
+    items, _ = sensitive.classify(runtime.local(SimpleNamespace(model="fixture", ask=lambda c, *a, **k: (dict.fromkeys(rows(c[0]["text"]), ["健康", "钱"]), None, 0.0))), [{"content": text}], originals=[])
     assert time.process_time() - began < 3 and {x["what"] for x in items if x["topic"] == "health"} == {"我的降压药吃完了"}
 
 
@@ -249,4 +252,4 @@ def test_what_he_reads():
 
 
 def test_nothing_recognised_is_nothing():
-    assert sensitive.classify(Local(nothing), [{"content": "明天几点开会"}], originals=[])[0] == []
+    assert sensitive.classify(runtime.local(Local(nothing)), [{"content": "明天几点开会"}], originals=[])[0] == []

@@ -51,7 +51,8 @@ from psycopg.types.json import Jsonb
 from ..blobstore import sync
 from ..errors import where
 from ..ingest import LEDGER_LOCK
-from ..vision import STRING, STRINGS, Vision, schema
+from ..inference import STRING, STRINGS, schema
+from ..vision import Vision
 from . import Ctx, Projector, describe, screen, touch, voice
 
 log = logging.getLogger("local_helper.summary")
@@ -458,10 +459,10 @@ def request(conn: Connection | Cursor, period: Hour | Day, model: str) -> tuple[
     return text, row
 
 
-def fitted(period: Hour | Day, text: str, apps: list[dict] | None, vision: Vision) -> str:
+def fitted(period: Hour | Day, text: str, apps: list[dict] | None, vision: Vision, budget: tuple[int, str] | None = None) -> str:
     """真发给模型的那一份。放得下就是 text（request 给的，basis 照它算：换个型号，写好的照样作数）；放不下（vision.room）：
     小时只列最长的几段，能列几段列几段；天不带时间块。少了什么都写在里面。"""
-    room = vision.room(MAX_TOKENS)
+    room = vision.room(*(budget or (MAX_TOKENS, "none")))
     if vision.tokens(text) <= room:
         return text
     if isinstance(period, Day):

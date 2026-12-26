@@ -13,11 +13,11 @@ from datetime import datetime, timedelta
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from .. import agent, erase, sensitive
+from .. import erase, sensitive
 from ..contracts import Conflict, Memo, Result
 from ..gateway import Erased, afresh
-from ..vision import BadAnswer, ModelUnavailable
-from . import AUDIT_MEMO, INBOX, REMINDER, again, consent, decisions, ledger, memory, steps, when
+from ..inference import BadAnswer, ModelUnavailable
+from . import AUDIT_MEMO, INBOX, REMINDER, consent, decisions, ledger, memory, steps, when
 from . import kernel, tools
 from .when import day_time
 from .followups import propose
@@ -136,7 +136,7 @@ def screen(app, job: dict) -> None:
             t0 = time.monotonic()
             try:
                 build, out, read = app.asking(lambda: run(app, job, part, start))
-                with app.reminder_lock:          # 查有没有一样的到写进去之间，对话里建不进来
+                with app.reminder_lock:          # 与对话操作串行，claim 和写入在同一事务
                     recs = build()
                     out["took_ms"] = round((time.monotonic() - t0) * 1000)
                     app.write(recs, since=read, memo=job, step=(name, out))
@@ -201,14 +201,14 @@ def _asked(app, job: dict, part: list[dict], start: datetime):
         hs = memory.governing(conn)
         forbidden = kernel.blocked(hs)
         hs, _ = consent.offer(conn, hs, "\n".join(s["text"] for s in part), since)
-    planner = app.planner_factory(app.ctx.vision)
+    assistant = app.assistant
     segments = [{"id": i, "at": (start + timedelta(seconds=s["start"])).isoformat(), "text": s["text"]}
                 for i, s in enumerate(part)]
     context = dict(segments=segments, zone=start.tzinfo.key, names=job["names"], habits=[h["line"] for h in hs])
     trace, ready, now = [], [], app.now()
 
     def validate(plan: Memo):
-        batch = []
+        batch, requested = [], set()
         if plan.reminders and "remind" in forbidden:
             raise Conflict("forbidden", policy=forbidden["remind"], retryable=False)
         for item in plan.reminders:
@@ -216,15 +216,20 @@ def _asked(app, job: dict, part: list[dict], start: datetime):
                 raise Conflict("invalid_segment", segment=item.segment, count=len(part))
             kernel.line(item.text)
             w = tools.schedule(item.schedule, now) if item.schedule else None
+            if w:
+                action = (item.segment, item.text, ledger.ms(w.due), item.schedule.zone, item.schedule.repeat, item.schedule.until)
+                if action in requested:
+                    raise Conflict("duplicate_action", segment=item.segment)
+                requested.add(action)
             batch.append((item, w))
         ready.extend(batch)
         return Result("validated", {"count": len(batch)})
 
-    result = agent.run(planner, "memo", context, Memo, validate, trace, planner.settings.retries)
+    result = assistant.run("memo", context, Memo, validate, trace)
     if result.code != "validated":
         raise BadAnswer(result.code)
-    out = dict(found=trace, observed=[e["id"] for e in hs], made=[], asked_again=[], unclear=[], lines=[], model=app.ctx.vision.model,
-               prompt=f"memo-{planner.settings.version}", usage=trace[-1]["usage"],
+    out = dict(found=trace, observed=[e["id"] for e in hs], made=[], asked_again=[], unclear=[], lines=[], model=assistant.name,
+               prompt=f"memo-{assistant.policy.version}", usage=trace[-1]["usage"],
                seen=consent.pack({_memo(job)} | consent.recalled(hs, since)), noted=consent.pack(set()))
 
     def build():
@@ -244,12 +249,12 @@ def _asked(app, job: dict, part: list[dict], start: datetime):
 def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[[], list[dict]], dict, int]:
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-    planner = app.planner_factory(app.ctx.vision)
+    assistant = app.assistant
     trace, observed = [], []
     segments = [{"id": i, "at": (start + timedelta(seconds=s["start"])).isoformat(), "text": s["text"]}
                 for i, s in enumerate(part)]
-    ready, sources = propose(app, planner, segments, start.tzinfo, [], since, trace, observed)
-    out = dict(inferred=trace, observed=observed, made=[], lines=[], model=app.ctx.vision.model, prompt=f"infer-{planner.settings.version}",
+    ready, sources = propose(app, assistant, segments, start.tzinfo, [], since, trace, observed, names=job["names"])
+    out = dict(inferred=trace, observed=observed, made=[], lines=[], model=assistant.name, prompt=f"infer-{assistant.policy.version}",
                usage=trace[-1]["usage"], seen=consent.pack(sources | {_memo(job)}), noted=consent.pack(set()))
 
     def build():
@@ -263,24 +268,13 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
 
 def _reminder(app, job, what: str, w: when.When, origin: str, said: str | None, prompt: str, at_s: float, tz: str, real_now: datetime,
               recs: list[dict], out: dict, habit=None) -> None:
-    """Build a memo reminder with a verifiable source and duplicate evidence."""
+    """A step is claimed once per audio, segment and operation, independent of wording."""
     zone, first = when.zone(tz), datetime.fromisoformat(w.how["first"]) if "first" in w.how else w.due
     due, due_ms, repeat, late = w.due, ledger.ms(w.due), w.repeat, first <= real_now
-    have = None
-    if origin != "inferred":
-        with app.pool.connection() as conn:
-            if have := again.same_reminder(conn, what, due_ms, repeat, tz):          # 说给他听的那句里引着它：也出自它的出处
-                out["noted"] = consent.pack(consent.unpack(out["noted"]) | consent.reminded_in(conn, [have["reminder_id"]])[have["reminder_id"]])
-        if not have and any(m["what"] == what and (m["due"], m["repeat"]) == (due.isoformat(), repeat and repeat["text"]) for m in out["made"]):
-            return
-    rid, t = have["reminder_id"] if have else str(uuid.uuid4()), ledger.now_ms()
+    rid, t = str(uuid.uuid4()), ledger.now_ms()
     p = {"reminder_id": rid, "conversation_id": INBOX, "text": what, "due_ms": due_ms, "tz": tz, "status": "active",
          "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said, "how": w.how,
          "repeat": repeat, "model": out["model"], "prompt": prompt, "memo": {**link(job), "at_s": at_s}, "seen": out["seen"]}
-    if have:                                 # 建它的那一处以后要是彻底删了，它照这一份留着（erase._asked_again）
-        out["asked_again"].append(p)
-        out["lines"].append(f"- 已经有了，没再建：{again.line(have, real_now)}。")
-        return
     recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, habit=habit)]
     if late:
         recs.append(decisions.late(p, first, real_now))

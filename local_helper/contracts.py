@@ -1,10 +1,13 @@
-"""Data crossing the planner boundary. Authority is deliberately absent from the wire format."""
+"""Data-only boundaries. A decision has no executor, database handle or grant."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+
+from .abort import Abort
 
 
 HISTORY = 6  # Maximum history covered by the consent check.
@@ -75,6 +78,10 @@ class Window(Contract):
     end: int = Field(ge=1, le=24)
 
 
+DeniedTool = Literal["remind", "move", "rename", "skip", "cancel", "remember", "forget", "followup"]
+Enforcement = Literal["enforced", "clarify", "recorded"]
+
+
 class Remember(Contract):
     tool: Literal["remember"]
     kind: Literal["fact", "habit", "ban"]
@@ -86,7 +93,8 @@ class Remember(Contract):
     rule: TimePreference | Quota | Window | None = None
     section: str | None = None
     values: list[PrivateValue] | None = None
-    deny: list[Literal["remind", "move", "rename", "skip", "cancel", "remember", "forget", "followup"]] | None = None
+    deny: list[DeniedTool] | None = None
+    enforcement: Enforcement | None = None
 
 
 Action = Create | Move | Change | Rename | Remember
@@ -132,5 +140,68 @@ class Conflict(Exception):
         self.result = Result(code, evidence, retryable)
 
 
-class Planner(Protocol):
-    def decide(self, task: str, context: dict, contract: type[Contract], feedback: list[dict]) -> tuple[dict, dict]: ...
+class Alternatives(Contract):
+    words: list[str]
+
+
+class Outline(Contract):
+    steps: list[str]
+    checks: list[str]
+
+
+class Policy(Contract):
+    """What to offer, never what is authorized. The kernel applies its own upper bounds."""
+    version: PositiveInt = 1
+    tools: list[str] = ["remind", "move", "rename", "skip", "cancel", "remember", "forget"]
+    workflow: Literal["direct", "outline"] = "direct"
+    retries: int = Field(default=1, ge=0, le=5)
+    history: int = Field(default=HISTORY, ge=0)
+    memory: Literal["active", "habits", "none"] = "active"
+    expand_queries: bool = False
+    aliases: bool = False
+    why_candidates: PositiveInt = 24
+
+
+@dataclass(frozen=True)
+class Task:
+    name: str
+    context: dict
+    schema: dict
+    feedback: tuple[dict, ...] = ()
+    stream: bool = False
+
+
+@dataclass(frozen=True)
+class Request:
+    """Provider-neutral inference, including one-shot and incremental structured outputs."""
+    task: str
+    prompt: str
+    schema: dict
+    system: str
+    tokens: int
+    effort: str
+    stream: bool
+    media: tuple[dict, ...] = ()
+
+
+@dataclass(frozen=True)
+class Reply:
+    value: dict | Iterator[dict]
+    usage: dict = field(default_factory=dict)
+    # Set when the model's original output differs from the proposed decision.
+    raw: object | None = None
+
+
+class Agent(Protocol):
+    def decide(self, task: Task, abort: Abort | None = None) -> Reply: ...
+
+
+class ExternalModel(Protocol):
+    """Separate channel for already authorized, masked, text-only traffic."""
+    model: str
+
+    def stream(self, messages: list[dict], usage: dict, state: dict, abort: Abort | None = None) -> Iterator[str]: ...
+
+
+class Model(Protocol):
+    def infer(self, request: Request, abort: Abort | None = None) -> Reply: ...

@@ -65,9 +65,9 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.screen import FRAME
 from ..sensitive import TOPICS
-from ..vision import BadAnswer
+from ..inference import BadAnswer
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TYPED, CHECKLIST, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
-               decisions, ledger, own_window, phrase, title_parts)
+               authority, decisions, ledger, own_window, phrase, title_parts)
 from .plain import mentions
 
 log = logging.getLogger("local_helper.secretary")
@@ -135,6 +135,8 @@ def _why(conn: Connection, p: dict, seq: int) -> str:
 def put(conn: Connection, blobs: BlobStore, max_bytes: int, topic: str, send: bool | None, by: dict, *, said: str, **where) -> None:
     """他亲手把一类定成 send（调用方在事务里）。和现在一样的不写。said：依据那一句（他点了什么）；where：决定记录属于哪个对话、哪一轮。"""
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+    if by["by"] == "app":
+        authority.device(conn, by.get("device_id"))
     if now(conn)[topic]["send"] is send:
         return
     t = ledger.now_ms()
@@ -181,7 +183,7 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
         if sensitive.forbids(text):
             continue
         try:
-            says = app.asking(lambda: sensitive.hush(app.ctx.vision, text), TRIES)
+            says = app.asking(lambda: sensitive.hush(app.assistant, text), TRIES)
         except BadAnswer as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
             says = True
@@ -1038,6 +1040,7 @@ def answer(app, lid: str, how: str, seen: str, device_id: str) -> dict:
     max_bytes = app.s.max_batch_bytes
     with _opening(app.memory_files(), how == ALWAYS) as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        authority.device(conn, device_id)
         rows = questions(conn, lid)
         if not rows:
             raise memory.Gone(lid)

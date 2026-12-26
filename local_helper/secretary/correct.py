@@ -2,7 +2,7 @@
 from datetime import datetime
 from .. import erase
 from ..gateway import Stale
-from . import CORRECTION, REMINDER, SOURCE, corrections, ledger, memory, period, retime, when
+from . import CORRECTION, REMINDER, SOURCE, authority, corrections, ledger, memory, period, retime, when
 
 AS_IS = "原来就是这样"
 
@@ -48,6 +48,7 @@ def undo(app, cid: str, device_id: str) -> dict:
             memory.pull(files, conn)
             with conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (memory.LEDGER_LOCK,))
+                authority.device(conn, device_id)
                 if erase.wiped(conn, since):
                     raise Stale(cid)
                 e = memory.head(conn, kind, target["id"])
@@ -55,6 +56,8 @@ def undo(app, cid: str, device_id: str) -> dict:
                     raise memory.Gone(cid)
                 if (e["status"], e["removed_by"]) != ("removed", "undo"):
                     raise Changed(cid)
+                if not memory.banned(e):
+                    authority.require(conn, "remember")
                 recs, now = [memory.version(e, {"status": "active", "removed_by": None}, cause, t)], memory.as_now(conn, (kind,))
                 starts = period.spans(e["line"])[0] if period.coming(e["line"]) else None
                 for oid in p["restore"].get("reactivated", []):

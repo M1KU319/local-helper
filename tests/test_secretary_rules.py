@@ -6,9 +6,8 @@ from datetime import date, datetime
 
 import pytest
 from test_agent_kernel import accepted, commit, create, head, lh, plan
-from test_every_pattern import loops, over, parsed, patterns
 
-from local_helper.secretary import rules
+from local_helper.secretary import period, rules, standing
 
 
 def at(kind: str, hm: str) -> dict:
@@ -121,77 +120,97 @@ def answers():
     yield None
 
 
-@pytest.mark.parametrize("line", [*READ, *NOT_READ])
-def test_whatever_the_model_says_the_rule_means_what_he_said(line, monkeypatch):
-    """不管模型给什么，程序收下的都要和那句话一个意思；模型说对了才收。不许在哪几个钟点找他的，程序读得出就收，模型说什么都一样。"""
-    want = READ.get(line)
-    assert rules.read(line) == want
-    forbids = rules.forbids(line)
-    monkeypatch.setattr(rules, "read", lambda *_: want)          # 一样的一句不用读几千遍
-    monkeypatch.setattr(rules, "forbids", lambda _: forbids)
-    got = [r for a in answers() if (r := rules.check(a, line))]
-    assert got == [want] * len(got) and bool(got) == bool(want) and (not forbids or len(got) == len([*answers()]))
+def filled(rule, **extra):
+    """模拟填值协议。原文只用于核对原文引用。"""
+    terms = {**standing.NONE, "kind": standing.BAN if rule["kind"] in ("hours", "daily") else standing.DO}
+    on = rule.get("on", {})
+    terms.update(days=on.get("days"), about=on.get("about"), except_about=on.get("but", {}).get("about"))
+    return {"rule": {k: rule.get(k) for k in rules.NONE}, "terms": {**terms, **extra}}
 
 
-def test_the_model_may_write_the_hour_its_own_way():
-    said = "晚上 8 点到 12 点找我"
-    assert rules.check({**rules.NONE, "kind": "hours", "start": 20, "end": 0}, said) == hours(20, 24)
-    assert rules.check({**rules.NONE, "kind": "time", "at": "8:00"}, "没说几点的提醒都定在早上 8 点") == at("time", "08:00")
+@pytest.mark.parametrize("line,expected", READ.items())
+def test_one_decision_keeps_time_and_scope(line, expected):
+    item = filled(expected)
+    terms, actual = standing.check(item, line)
+    assert actual == expected and rules.known(actual) == expected
+    assert standing.check(item, "⚓ " + line + " / test")[1] == actual
+    if actual["kind"] in ("hours", "daily"):
+        assert terms["kind"] == standing.BAN and terms["enforcement"] == "enforced"
+
+
+@pytest.mark.parametrize("line", NOT_READ)
+def test_no_rule_never_becomes_a_preference(line):
+    assert standing.check({"rule": rules.NONE, "terms": standing.NONE}, line)[1] is None
+
+
+def test_wrong_fields_do_not_make_a_rule():
+    for answer in answers():
+        got = rules.check(answer)
+        if answer is None or answer == rules.NONE:
+            assert got is None
+            continue
+        k = answer["kind"]
+        fields = {key for key, value in answer.items() if value is not None} - {"kind"}
+        if k in rules.CLOCKS:
+            valid = fields == {"at"}
+        elif k == "followup":
+            valid = fields in ({"at"}, {"part"})
+        elif k == "hours":
+            valid = bool(fields) and fields <= {"start", "end"} and answer["start"] != (24 if answer["end"] == 0 else answer["end"])
+        else:
+            valid = fields == {"n"} and (0 <= answer["n"] <= 20 if k == "daily" else 1 <= answer["n"] <= 744)
+        assert valid == bool(got), answer
+        if got:
+            assert rules.known(got) == got and rules.say(got)
+
+
+def test_clock_format_is_normalized_without_changing_the_time():
+    assert rules.check({**rules.NONE, "kind": "hours", "start": 20, "end": 0}) == hours(20, 24)
+    assert rules.check({**rules.NONE, "kind": "time", "at": "8:00"}) == at("time", "08:00")
 
 
 EIGHT = "没说几点的提醒都定在早上 8 点"
 
 
-@pytest.mark.parametrize("said, ok", [
-    (EIGHT, True), (f"以后{EIGHT}。谢谢！", True), (f"记住，{EIGHT}", True), (f"晚上十点以后、早上八点以前别找我，{EIGHT}", True),
-    (f"每天最多找我 3 次。{EIGHT}", True),
-    # 模型摘成了正着说的一句，他的原话不是这个意思，或者还说了别的
-    ("没说几点的提醒不要定在早上 8 点", False), (f"{EIGHT}。算了", False), (f"{EIGHT}，算了", False), (f"周末的话，{EIGHT}", False), (f"{EIGHT}，周末除外", False),
-    (f"我上夜班那几天，{EIGHT}。", False), (f"小满问我：\n{EIGHT}", False), (f"{EIGHT}\n？", False), (f"{EIGHT}。算了，没说几点的定在 9 点", False),
-    ("没说几点的提醒都定在晚上 8 点", False), ("邮件都用英文回", False), ("", False),
+@pytest.mark.parametrize("bad", [
+    {"kind": "cloud.health", "send": True}, {"kind": "hours", "start": True}, {"kind": "daily", "n": False},
+    {"kind": "lead", "n": -1}, {"kind": "hours", "start": 8, "end": 8},
+    {"kind": "followup", "part": []}, {"kind": "followup", "part": "evening", "at": "08:30"},
+    at("time", "24:00"), at("time", "01:61"), at("time", "8:9"), {**at("time", "08:00"), "send": None},
+    on(at("time", "08:00"), [1, 1]), on(at("time", "08:00"), [7]), on(at("time", "08:00"), [True]),
+    on(hours(3, 10), about="临时"), {"kind": "daily", "n": 2, "on": {"but": {"days": [2]}}},
+    None, [], "bad",
 ])
-def test_what_the_model_took_down_must_be_what_he_said(said, ok):
-    """对话里说的：记下的那一句是模型摘的，他的原话里也要是这个意思，整段每一截都读得出来。"""
-    assert rules.check({**rules.NONE, "kind": "time", "at": "08:00"}, EIGHT, said) == (at("time", "08:00") if ok else None)
+def test_invalid_ledger_rule_does_not_authorize_anything(bad):
+    assert rules.known(bad) is None and rules.check(bad) is None
 
 
-def test_a_line_of_filler_words_is_read_at_once():
-    """一句规矩那么长（rules.LONGEST）的一行，式子里每一处重复都填满（「请你，请你，请你……」）、末尾带不带一个不认得的字，都马上读完。
-    test_every_pattern.py 用的串更长，这几个式子一看长短就不认，试不到里面。"""
-    for name, p in patterns("local_helper.secretary.rules").items():
-        texts = {(ahead + w * rules.LONGEST)[:rules.LONGEST - len(end)] + end for ahead, ws in loops(parsed(p), kept=True) for w in ws for end in ("", "鬱")}
-        assert (t := over(p, texts, 0.25)) is None, (name, t)
-
-
-def test_a_rule_in_the_ledger_must_still_mean_what_the_line_says():
-    """总账里以前记错的（「不要定在早上 8 点」记成了 8 点）、旧版的，读出来就不算规矩。"""
-    eight = at("time", "08:00")
-    assert rules.known(eight, EIGHT) == eight
-    for rule, line in ((eight, "没说几点的提醒不要定在早上 8 点"), (eight, "没说几点的提醒都定在 8 点半"), ({"kind": "daily", "n": 1}, "一天别找我太多次"),
-                       ({"kind": "cloud.health", "send": True}, "健康的事可以发给云端"), (None, EIGHT)):
-        assert rules.known(rule, line) is None
-
-
-def test_the_condition_must_be_in_what_he_said_too():
-    """他原话里带着条件，模型摘丢了的：不收；一起带着的，收，条件也在。一段里定了平常的、又定了周末的：两样都算，一样一份。"""
-    raw = {**rules.NONE, "kind": "time", "at": "11:00"}
-    said = "周末学习的提醒，没说几点的都定在上午 11 点"
-    assert rules.check(raw, "没说几点的提醒都定在上午 11 点", said) is None
-    assert rules.check(raw, "周末的提醒，没说几点的都定在上午 11 点", said) is None
-    assert rules.check(raw, said, f"以后{said}") == READ[said]
-    both = f"{EIGHT}，周末的定在上午 11 点"
-    assert [r for _, r in rules.told(both)] == [at("time", "08:00"), on(at("time", "11:00"), WEEKEND)]
-    assert rules.told(f"{said}。算了，{said.replace('11', '10')}") == []
-
-
-# ───────────── 照哪一条 ─────────────
-
-def lines(*said: str) -> list[dict]:
-    """记住的几条习惯，先写的在前。"""
-    return [{"id": f"h{n}", "line": x, "rule": rules.read(x)} for n, x in enumerate(said, 1)]
+def test_missing_scope_is_never_silently_generalized():
+    for field in ("on", "but"):
+        with pytest.raises(ValueError, match="missing_scope"):
+            standing.check(filled(at("time", "11:00"), **{field: "周末"}), "周末学习的提醒都定在上午 11 点")
+    with pytest.raises(ValueError, match="invalid_quote"):
+        standing.check(filled(at("time", "11:00"), about="朋友"), "周末学习的提醒都定在上午 11 点")
 
 
 WEEKENDS, STUDY, MINE = "周末没说几点的提醒定在上午 11 点", "学习的提醒，没说几点的定在上午 10 点", "周末学习的提醒，没说几点的定在中午 12 点"
+
+
+def lines(*said: str) -> list[dict]:
+    """合成总账，结构化字段均由测试夹具指定。"""
+    fixtures = {**READ, EIGHT: at("time", "08:00"), EIGHT.replace("8", "7"): at("time", "07:00"),
+                "工作日没说几点的提醒定在早上 7 点": on(at("time", "07:00"), WORKDAY),
+                WEEKENDS: on(at("time", "11:00"), WEEKEND), STUDY: on(at("time", "10:00"), about="学习"), MINE: on(at("time", "12:00"), WEEKEND, "学习"),
+                "我上夜班的时候，没说几点的提醒都定在早上 10 点": on(at("time", "10:00"), about="我上夜班的时候"),
+                "跟进的事晚上问我": {"kind": "followup", "part": "evening"},
+                "周末别主动找我": on({"kind": "daily", "n": 0}, WEEKEND), "以后别主动找我": {"kind": "daily", "n": 0},
+                "每天最多找我 3 次": {"kind": "daily", "n": 3}, "每天最多找我 5 次": {"kind": "daily", "n": 5},
+                "周末每天最多找我 3 次": on({"kind": "daily", "n": 3}, WEEKEND),
+                "周末每天最多找我 2 次": on({"kind": "daily", "n": 2}, WEEKEND), "九点以后别找我": {"kind": "hours", "end": 21},
+                "晚上八点以后别找我": {"kind": "hours", "end": 20},
+                "piano class 的提醒，没说几点的定在上午 11 点": on(at("time", "11:00"), about="piano class"),
+                "Piano  Class 的提醒，没说几点的定在上午 10 点": on(at("time", "10:00"), about="Piano  Class")}
+    return [{"id": f"h{n}", "line": x, "rule": fixtures[period.unmarked(x)]} for n, x in enumerate(said, 1)]
 
 
 def preference(line, clock, **bounds):
@@ -251,7 +270,7 @@ def test_weekend_and_mixed_day_series_keep_their_respective_times(lh):
 def test_a_line_replaces_another_only_with_the_same_scope():
     r = {x: lines(x)[0] for x in (EIGHT, WEEKENDS, STUDY, MINE, "只在 8 到 22 点找我", "周末九点以后别找我", "九点以后别找我")}
     for new in (EIGHT, WEEKENDS, STUDY, MINE):
-        assert [old for old in (EIGHT, WEEKENDS, STUDY, MINE) if rules.over(lines(new.replace("定在", "都定在").replace("都都", "都"))[0], r[old])] == [new]
+        assert [old for old in (EIGHT, WEEKENDS, STUDY, MINE) if rules.over({**r[new], "line": "⚙"}, r[old])] == [new]
     assert not rules.over(r["周末九点以后别找我"], r["九点以后别找我"]) and not rules.over(r["九点以后别找我"], r["只在 8 到 22 点找我"])
     assert rules.over(*lines("piano class 的提醒，没说几点的定在上午 11 点", "Piano  Class 的提醒，没说几点的定在上午 10 点"))      # 空格、大小写不算两样
 
@@ -261,12 +280,12 @@ NEW_YEAR = "2099 年 1 月 1 日"
 
 @pytest.mark.parametrize("line, others, want", [
     ("没说几点的提醒都定在早上 7 点", [MINE], "周末学习的还照中午 12 点"), (MINE, [EIGHT], "别的还照早上 8 点"),
-    (STUDY, [WEEKENDS], f"「{WEEKENDS}」还照旧，两条都管得到的照刚说的这条"), (EIGHT, [f"我上夜班的时候，{EIGHT.replace('8', '10')}"], "我上夜班的时候还照上午 10 点"),
+    (STUDY, [WEEKENDS], f"「{WEEKENDS}」还照旧，两条都管得到的照刚说的这条"), (EIGHT, [f"我上夜班的时候，{EIGHT.replace('8', '10')}"], "我上夜班的时候的还照上午 10 点"),
     ("工作日没说几点的提醒定在早上 7 点", [WEEKENDS], "周末的还照上午 11 点"), (EIGHT, ["跟进的事晚上问我"], ""), (EIGHT, [EIGHT.replace("8", "7")], ""),
     (f"{EIGHT}（{NEW_YEAR}起不是了）", [EIGHT.replace("8", "7")], "过了那天还照早上 7 点"), (EIGHT, [f"{EIGHT.replace('8', '7')}（{NEW_YEAR}起不是了）"], f"「{EIGHT.replace('8', '7')}（{NEW_YEAR}起不是了）」还照旧"),
-    (f"{EIGHT}（2098 年 1 月 1 日起不是了）", [f"{WEEKENDS}（{NEW_YEAR}起）"], ""), ("周末别主动找我", ["每天最多找我 3 次"], "别的还照每天 3 次"),
+    (f"{EIGHT}（2098 年 1 月 1 日起不是了）", [f"{WEEKENDS}（{NEW_YEAR}起）"], ""), ("周末别主动找我", ["每天最多找我 3 次"], "「每天最多找我 3 次」还在，两条都管得到的时候照严的"),
     ("每天最多找我 3 次", ["周末别主动找我"], "「周末别主动找我」还在，它说的那些日子还是一条都不主动说"), ("以后别主动找我", ["周末每天最多找我 3 次"], "「周末每天最多找我 3 次」还在，现在说的这条先算"),
-    ("周末只在 10 点到 22 点找我", ["只在 8 到 22 点找我"], "别的还照8–22 点"), ("只在 8 到 22 点找我", ["周末九点以后别找我"], "「周末九点以后别找我」还在，两条都管得到的时候照严的"),
+    ("周末只在 10 点到 22 点找我", ["只在 8 到 22 点找我"], "「只在 8 到 22 点找我」还在，两条都管得到的时候照严的"), ("只在 8 到 22 点找我", ["周末九点以后别找我"], "「周末九点以后别找我」还在，两条都管得到的时候照严的"),
 ])
 def test_a_new_line_says_what_stays_as_it_is(line, others, want):
     said, of = rules.beside(lines(line)[0], lines(*others))
@@ -274,13 +293,13 @@ def test_a_new_line_says_what_stays_as_it_is(line, others, want):
 
 
 def test_a_day_of_its_own_in_the_hours_never_loosens_what_he_forbade():
-    """主动消息的时段：那一天的那条先算。后来说的不许，说到了那一天，前面的例外松不开它；先说的不许，他后来自己给那一天说清楚了的，照后来的。"""
+    """交集与记录顺序无关，新增偏好不能自行放松已有禁令。"""
     def hours_on(day: int, *said: str) -> tuple[int, int]:
         d = date(2026, 12, 7 + day)                    # 12 月 7 日是周一
         return rules.window(lines(*said), (9, 21), d)[0]
     assert (hours_on(5, "周末只在 10 点到 22 点找我"), hours_on(2, "周末只在 10 点到 22 点找我")) == ((10, 22), (9, 21))
     assert hours_on(5, "周末只在 10 点到 22 点找我", "晚上八点以后别找我") == (10, 20)
-    assert hours_on(5, "晚上八点以后别找我", "周末只在 10 点到 22 点找我") == (10, 22)
+    assert hours_on(5, "晚上八点以后别找我", "周末只在 10 点到 22 点找我") == (10, 20)
     assert hours_on(5, "只在 8 到 22 点找我", "周末九点以后别找我") == (8, 21) and hours_on(2, "只在 8 到 22 点找我", "周末九点以后别找我") == (8, 22)
     n = [rules.daily(lines("每天最多找我 3 次", "周末每天最多找我 1 次"), 5, date(2026, 12, d)) for d in (12, 9)]
     assert [(x, w.habit["id"]) for x, w in n] == [(1, "h2"), (3, "h1")]
@@ -306,12 +325,14 @@ def test_not_to_be_contacted_comes_before_any_number():
     assert n(12, "周末别主动找我")[0] == n(12, "周末别主动找我", "每天最多找我 5 次")[0] == n(12, "以后别主动找我", "周末每天最多找我 2 次")[0] == 0 and n(9, "周末别主动找我")[0] == 3
     x, way = n(12, "以后别主动找我", "周末每天最多找我 2 次")
     assert (x, way.habit["id"], [(e["id"], why) for e, why in way.lost]) == (0, "h1", [("h2", "quiet")])
-    assert rules.read("以后周末别找我") == rules.read("每个周末都别找我") == rules.read("周末别主动找我") and rules.read("周末别找我") is None
-    assert rules.describe(rules.read("周末别主动找我")) == "以后周末不主动找你，也不响；你自己定的提醒照常"
+    assert rules.describe(lines("周末别主动找我")[0]["rule"]) == "以后周末不主动找你，也不响；你自己定的提醒照常"
 
 
-def test_what_the_program_writes_reads_back_with_its_condition():
-    """程序写的一句（say）读回来是同一样，条件一个不少。"""
+def test_every_formatted_scope_retains_its_condition():
     for rule in READ.values():
-        if rule["kind"] in rules.CLOCKS or rule["kind"] == "lead" or rule.get("at"):
-            assert rules.read(rules.say(rule)) == rule, rules.say(rule)
+        rendered = rules.say(rule)
+        assert rules.known(rule) == rule
+        if scope := rule.get("on"):
+            assert rules.where(scope) in rendered
+            if "but" in scope:
+                assert rules.where(scope["but"]) + "除外" in rendered

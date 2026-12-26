@@ -21,13 +21,14 @@ from private import nothing, private
 from test_voice import FakeAsr, anywhere, memo, sha, utc, worker
 
 from local_helper import auth, erase, gateway, homophones, ingest, sensitive
-from local_helper.secretary import FACT, HABIT, INBOX, MESSAGE, REMINDER, SERVER, consent, decisions, ledger, memory, rules
+from local_helper.secretary import FACT, HABIT, INBOX, MESSAGE, REMINDER, SERVER, consent, decisions, ledger, memory
 from local_helper.cli import ask as cli_ask
 from local_helper.cloud import Cloud, make_cloud
 from local_helper.config import Settings
 from local_helper.gateway import CLOUD_HISTORY, COPY_CHARS, DEVICE, OUTGOING_CHARS, SOURCE, TURN, Gateway, Noted, candidates, check_scan
 from local_helper.projections import request_replay
 from local_helper.pseudonym import SECRET, Codebook, Dictionary, Pseudonymizer, key
+from local_helper import runtime, inference
 from local_helper.vision import BadAnswer, ModelUnavailable, Vision, schema
 
 CLOUD_MODEL = "gemini-4-carbon"
@@ -257,10 +258,10 @@ def test_ask_end_to_end(env, tmp_path):
     # 认私事：本地模型看的是这一轮新加的那条（换过代号）；什么都没认出，照常发
     (seen,) = local.others
     assert "几类私事" in seen and "张三" not in seen and "你是一个人的私人秘书" not in seen
-    assert [seen] == [x[0] for x in sensitive.asks(body["messages"][-1]["content"])] and "\n[2]（资料）12 月 8 日 13 点,<人物1>在<其他1>里说" in seen
+    assert [seen] == [inference.profile(None).templates["privacy"].format(text=x[0]) for x in sensitive.asks(body["messages"][-1]["content"])] and "\n[2]（资料）12 月 8 日 13 点,<人物1>在<其他1>里说" in seen
     assert t["sensitive"] == {"prompt": "sensitive-4", "items": [], "found": [], "rules": {}, "action": "cloud", "ask": [], "wait": [], "wait_why": None}
     assert t["answered_by"] == "cloud" and "held" not in t and done["answered_by"] == "cloud"
-    assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": "search-1", "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
+    assert t["prompts"] == {"hush": sensitive.HUSH_VERSION, "plan": f"search-{inference.profile(None).version}", "prepare": gateway.PREPARE_VERSION,   # 没有记着的事
                             "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION}
     assert t["usage"] == {"plan": USED, "prepare": USED, "scan": USED, "sensitive": [USED],
                           "cloud": {"prompt_tokens": 900, "completion_tokens": 40}}
@@ -643,7 +644,7 @@ def test_other_ways_to_say_it_are_searched_too(env, tmp_path):
     list(gw.ask("c", 1, "退税能退多少？"))
     assert "退税能退多少？" in local.asked_also[-1] and "you paid too much tax" in local.others[-1]
     (v,) = versions(env, "c/1")
-    assert v["plan"]["also"] == ["P800"] and v["prompts"]["also"] == "expand-1"
+    assert v["plan"]["also"] == ["P800"] and v["prompts"]["also"] == f"expand-{inference.profile(None).version}"
 
 
 def test_exact_evening_window_from_model(env, tmp_path):
@@ -777,14 +778,15 @@ def test_a_password_said_in_a_round_that_failed_is_deleted(env, tmp_path):
 
 def test_the_background_scan_does_not_ask_for_passwords():
     """后台扫名字用的提示词只差密码那一句：它找的是要记进词典的名字。"""
-    assert gateway.SCAN.replace(gateway.SCAN_PASSWORDS, "") == gateway.SCAN_NAMES != gateway.SCAN and "密码" not in gateway.SCAN_NAMES
+    scan, names = (inference.profile(None).templates[t] for t in ("scan", "scan_names"))
+    assert scan.replace("- 密码、口令、验证码（type 写 密码）：只抄那个值。\n", "") == names != scan and "密码" not in names
 
 
 def test_codes_in_the_system_prompt_were_never_sent():
     """系统提示词里举例的代号不算发出去过：这一轮没发 <公司2>，云端照着例子写了，不换回。"""
     codes = [{"code": "<人物1>", "category": "人物", "value": "张三", "turn": 1}, {"code": "<公司2>", "category": "公司", "value": "盈科资本", "turn": 1}]
-    assert "<公司2>" in gateway.SYSTEM
-    messages = [{"role": "system", "content": gateway.SYSTEM}, {"role": "user", "content": "<人物1>在哪?"}]
+    assert "<公司2>" in inference.profile(None).cloud_system
+    messages = [{"role": "system", "content": inference.profile(None).cloud_system}, {"role": "user", "content": "<人物1>在哪?"}]
     here = SimpleNamespace(cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
     rec, answer = {"usage": {}, "codes": codes, "outgoing": {"messages": messages}}, []
     list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None, SimpleNamespace(covers=lambda *a: True)))
@@ -797,7 +799,7 @@ def test_many_places_are_asked_in_parts(env, tmp_path):
     local.people = {"Will"}
     p = Pseudonymizer(Codebook(), Dictionary(), 1)
     text = "\n".join(["Will may call. " * 10] * 5)
-    [out], words, used = gateway.worded(env.ctx.vision, p, [{"role": "user", "content": text}])
+    [out], words, used = gateway.worded(runtime.local(env.ctx.vision), p, [{"role": "user", "content": text}])
     assert out["content"] == text.replace("Will", "<姓名1>") and len(words) == 100 and len(used) == 3
     assert [len(re.findall("【", x.split("<<<")[1])) for x in local.others] == [40, 40, 20]
 
@@ -805,13 +807,14 @@ def test_many_places_are_asked_in_parts(env, tmp_path):
 def test_a_place_that_looks_like_a_name_needs_two_answers_to_stay():
     """写法像名字的，两次都说是平常的词才留着；小写的、像月份的只问一次。"""
     class Twice:
+        model = "simulator"
         said = [{"1": "平常的词", "2": "平常的词", "3": "平常的词"}, {"1": "看不出"}]
 
-        def ask(self, content, max_tokens, abort, *, schema, think):
+        def ask(self, content, max_tokens, abort, *, schema, think, system):
             ans = self.said.pop(0)
             assert list(schema["properties"]) == list(ans) and think == "low"
             return ans, None, 0.1
-    [out], words, _ = gateway.worded(Twice(), Pseudonymizer(Codebook(), Dictionary(), 1), [{"role": "user", "content": "Chase 给我的号，will be sent 3 May"}])
+    [out], words, _ = gateway.worded(runtime.local(Twice()), Pseudonymizer(Codebook(), Dictionary(), 1), [{"role": "user", "content": "Chase 给我的号，will be sent 3 May"}])
     assert out["content"] == "<姓名1> 给我的号，will be sent 3 May" and [w["is"] for w in words] == ["看不出", "平常的词", "平常的词"] and not Twice.said
 
 
@@ -1100,7 +1103,7 @@ def test_what_the_words_miss_is_asked_first(env, tmp_path):
     local.hush = {"says": "有"}
     got = ask(env, chat(env), "体检的结果就咱俩晓得")[-1]
     assert (got["answered_by"], got["stay"], cloud.bodies, local.prompts[1:]) == ("local", "now", [], [])
-    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-3"
+    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-4"
     local.hush = {"says": "没有"}
     local.prepare = {"materials": [], "question": "今天星期几", "entities": []}
     cloud.answers = [["星期四。"]]
@@ -1245,10 +1248,10 @@ def test_an_answer_written_here_comes_out_as_it_is_written(env, tmp_path):
 # ───────────── 他本人的私事：发不发云端（sensitive.py） ─────────────
 
 def habit(env, mid: str, line: str, hush: bool | None = False) -> None:
-    """记一条习惯（values 填好了，看过没有别往外说的意思，hush=None 是还没看过；rule 照这一行认，和 memory.fill 一样），f 开头的编号是关于他的事。"""
+    """记一条习惯（values 填好了，看过没有别往外说的意思，hush=None 是还没看过），f 开头的编号是关于他的事。"""
     kind = FACT if mid.startswith("f") else HABIT
     rec = memory.new(kind, mid, line, None, [], {"by": "written"}, None, {"by": "file"}, ms("2026-12-01T09:00:00"),
-                     rule=rules.check(None, line) if kind == HABIT else None, hush=hush)
+                     hush=hush)
     with env.pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
         ledger.append(conn, env.ctx.blobs, SERVER, [rec], 1 << 20)
@@ -1256,6 +1259,7 @@ def habit(env, mid: str, line: str, hush: bool | None = False) -> None:
 
 HEALTH = private({"降压药|血压药": "健康"})
 class Blind:
+    model = "simulator"
     """一样都认不出来的本机模型。"""
     def ask(self, content, *a, **k):
         return nothing(content[0]["text"]), None, 0.0
@@ -1276,7 +1280,7 @@ NOTHING_SET = {k: {"send": None, "why": None, "wait": False} for k in sensitive.
 ])
 def test_visa_references_are_his_status(text, what):
     """签证、居留的编号换成代号以后，模型常当成普通单号：程序认，算他的身份和居留。只说这个词、没跟着号码的不算。"""
-    items, _ = sensitive.classify(Blind(), [{"content": "前几轮的 GWF <单号9>"}, {"content": text}], originals=[])
+    items, _ = sensitive.classify(runtime.local(Blind()), [{"content": "前几轮的 GWF <单号9>"}, {"content": text}], originals=[])
     assert [x["what"] for x in items] == what
     assert all(x["topic"] == "status" and x["his"] for x in items)
     assert sensitive.decide(items, NOTHING_SET)["ask"] == (["status"] if what else [])
@@ -1288,7 +1292,7 @@ def test_visa_references_are_his_status(text, what):
     ("GWF 号是什么？在哪儿能查到？", False), ("快递 SF1234567890 到哪了", False), ("签证 2026-12-08 到期的规定是哪年出的", False), ("eVisa 是 2025 年开始的吗", False)])
 def test_a_visa_number_is_seen_before_it_is_coded(text, want):
     """「我的 GWF012345678」换完代号只剩一个 <编号1>，看不出是签证的：在换代号以前的原文上认。写进记录的是「GWF的编号」，没有号码。"""
-    items, _ = sensitive.classify(Blind(), [{"content": "我的 <编号1> 到哪一步了"}], originals=["查到的别的资料", text])
+    items, _ = sensitive.classify(runtime.local(Blind()), [{"content": "我的 <编号1> 到哪一步了"}], originals=["查到的别的资料", text])
     assert [x["topic"] for x in items] == (["status"] if want else [])
     assert not re.search("[0-9]{3}", json.dumps(items, ensure_ascii=False))
 
@@ -1350,6 +1354,10 @@ def test_his_health_is_answered_here_until_he_says(env, tmp_path):
 def grant(env, topic: str, send: bool | None) -> None:
     """他在 App 里改的一类。"""
     with env.pool.connection() as conn, conn.transaction():
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        conn.execute("INSERT INTO devices(device_id,name,platform,sign_pub) VALUES ('x','fixture','iOS',%s) ON CONFLICT DO NOTHING", (key,))
         consent.put(conn, env.ctx.blobs, 1 << 20, topic, send, {"by": "app", "device_id": "x"}, said="你在 App「发不发云端」里改的")
 
 

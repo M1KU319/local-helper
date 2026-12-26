@@ -80,6 +80,9 @@ class Memo:
 
 @pytest.fixture()
 def memo(env, tmp_path) -> Memo:
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO devices (device_id,name,platform,sign_pub) VALUES (%s,'fixture','iOS',%s)",
+                     (APP["device_id"], bytes(65)))
     return Memo(env, tmp_path)
 
 

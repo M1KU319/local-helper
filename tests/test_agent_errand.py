@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_helper import agent, erase
-from local_helper.contracts import Conflict, Plan
+from local_helper import runtime, erase
+from local_helper.contracts import Conflict, Plan, Policy, Reply
 from local_helper.projections import errand as work
 from local_helper.secretary import AUDIT_REMEMBER, FACT, consent, errands, kernel, ledger, memory
 
@@ -31,17 +31,17 @@ def test_typed_channel(payload, expected):
 @pytest.fixture
 def job(env, tmp_path, monkeypatch):
     files = memory.Files(env.pool, env.ctx.blobs, 1 << 20, tmp_path / "关于我.md", tmp_path / "我的习惯.md")
-    settings = agent.profile(None)
+    settings = Policy()
     calls, privacy = [], []
 
-    def decide(task, context, contract, feedback):
-        calls.append(context)
-        return RAW, {"model": "fixture"}
+    def decide(task, abort):
+        calls.append(task.context)
+        return Reply(RAW, {"model": "fixture"})
 
-    planner = SimpleNamespace(settings=settings, decide=decide)
+    assistant = runtime.Assistant(SimpleNamespace(decide=decide), "fixture", settings)
     app = SimpleNamespace(pool=env.pool, ctx=env.ctx, s=SimpleNamespace(errand_dir=tmp_path),
                           memory_files=lambda: files, catch_up=lambda: None, private_memory=lambda *a: False,
-                          planner_factory=lambda vision: planner)
+                          assistant=assistant)
     monkeypatch.setattr(consent, "heard", lambda app, said, *a: privacy.extend(said) or True)
     env.w.upload([dict(source=work.SOURCE, kind=work.SAID, ext_id=KEY, t_event_ms=ledger.now_ms(),
                        payload=dict(session="s", turn=0, errand=EID, typed="离线样本甲 [Pasted Content 4 chars]",
@@ -106,4 +106,24 @@ def test_forgery_and_revocation_before_commit_reject_the_entire_batch(job, env):
 def test_errand_cannot_replace_existing_state_or_operate_other_tools(change):
     plan = Plan.model_validate({"actions": [change], "question": None})
     with pytest.raises(Conflict, match="unauthorized_errand_tool"):
-        kernel.errand(None, {}, plan, False, [], enabled=agent.profile(None).tools)
+        kernel.errand(None, {}, plan, False, [], enabled=Policy().tools)
+
+
+@pytest.mark.parametrize("status", ["clarify", "recorded"])
+def test_errand_ban_notice_matches_enforcement(job, env, status):
+    app, row, _, _, _ = job
+    folder = app.s.errand_dir / EID
+    folder.mkdir()
+    action = dict(RAW["actions"][0], kind="ban", enforcement=status, deny=None)
+    app.assistant = runtime.Assistant(SimpleNamespace(
+        decide=lambda task, abort: Reply(dict(actions=[action], question=None))), "fixture")
+    errands.handle(app, row)
+    notice = (folder / "noted.txt").read_text()
+    with env.pool.connection() as conn:
+        entries = memory.active(conn)
+        result = ledger.head(conn, AUDIT_REMEMBER, KEY)["payload"]["found"][0]["result"]
+        if status == "recorded":
+            assert result["evidence"]["effects"][0]["enforcement"] == memory.enforcement(entries[0]) == status
+            assert "尚不能自动强制执行" in notice
+        else:
+            assert not entries and result["code"] == "ban_scope_required" and "本批操作未执行" in notice

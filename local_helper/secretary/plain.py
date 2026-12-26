@@ -1,4 +1,4 @@
-"""隐私出处比对、手写偏好分句和称谓归一化。动作和目标均由 Agent 提供。"""
+"""隐私出处比对、候选排序和称谓归一化。动作和目标均由 Agent 提供。"""
 
 from __future__ import annotations
 
@@ -39,21 +39,6 @@ def lent(new: str, said: str, other: str) -> bool:
     return bool((_bits(new) - _bits(said)) & _bits(other))
 
 
-_ENDS = re.compile(r"[，。；！？;?\n]|,(?!\d)|\.(?=\s|$)|(?<![0-9A-Za-z])!")            # 一段到这里为止（「1,200」「3.5」「Abc123!」里的不算）
-FULL = re.compile(r"[。！？!?\n]|\.(?=\s|$)")                                          # 一整句到这里为止
-_EDGE = " \t\r\u3000:：,，、"
-# 照他原话记的一句，开头只是引出它的、只是指着它的字：「对了，」「两件事：」「东西吗？」「这个：」。「这个月」「还有三天」不是
-_OPENING = re.compile(r"(?:(?:另外(?![一两几的])|对了|顺带|顺便)[\s，,：:、。]*+|"
-                      r"(?:还有|点|(?:[这那]|[一两二三四五几0-9]{1,2})?(?:个|条|点|件)?(?:东西|事情|事儿?)|[这那][个条件些]|个|如下|以下|内容)[吗呢吧啊是]?(?:\s*[，,：:、。；;？?！!]+\s*|\s+|$))++")
-_THAT_ONE = re.compile(r"^([\u4e00-\u9fff]{1,8}?)的?[这那][条个件]事?(?=[\s，,：:])")             # 「停车那条：」
-
-
-def opened(line: str) -> str:
-    """照他原话记的一句（一截），去掉开头只是引出它的字（_OPENING）；「停车那条：换到 C4」里只去掉「那条」：说的是什么要留着。"""
-    m = _OPENING.match(line)
-    return _THAT_ONE.sub(r"\1", line[m.end():] if m else line, count=1).strip(_EDGE)
-
-
 _SAID_ON = re.compile(r"(?<!\s)(?:\s*+（\s*[0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*日(?:说的|起|起不是了)\s*）)+\s*$")
 
 
@@ -75,12 +60,6 @@ PEOPLE = re.compile("妈|爸|爹|母亲|父亲|父母|哥哥|姐姐|弟弟|妹�
                     "partner|girlfriend|boyfriend|manager|aunt|uncle|cousin|grandma|grandpa)s?(?![a-z])", re.I)
 _I = re.compile("我|咱|(?<![a-z])(?:i|my|me|mine|we|our|ours)(?![a-z])", re.I)
 _KIN = re.compile(f"(?:(?:我|咱)们?的?|(?<![a-z])(?:my|our) )(?=[哥姐弟妹]|{PEOPLE.pattern})", re.I)               # 「我姐」：说的不是他自己
-
-
-def clauses_at(text: str) -> list[tuple[int, int]]:
-    """他的话里的一小句一小句，各从哪到哪。"""
-    at = [0, *(m.end() for m in _ENDS.finditer(text)), len(text)]
-    return [(a, b) for a, b in zip(at, at[1:]) if text[a:b].strip()]
 
 
 _KINS = {"妈": "母亲|老妈|妈|mum|mom|mother", "爸": "父亲|老爸|老爹|爸|爹|dad|father", "老婆": "老婆|妻子|太|媳妇|wife", "老公": "老公|丈夫|husband", "哥": "哥|大哥", "姐": "姐|大姐",

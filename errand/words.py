@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from urllib.parse import unquote
 
 # ───────────── 动作 ─────────────
 
@@ -22,7 +23,7 @@ WIPE_ZH = re.compile(r"删|移除|移出|清空|清除|抹|擦除|销毁|重置|
 ABOUT_ZH = re.compile(r"^(如何|怎么|怎样|为什么|什么是|什么情况|关于).*|^我的.{1,6}$|.*(记录|规则|政策|须知|流程|指南|历史|进度|说明|标准|制度|办法|攻略|指引|常见问题)$")
 
 _VERBS = (r"submit\w*|(re)?send|publish|post|share|un(register|enrol+|publish|send|pair|install|like|pin|mark|lock|tag|assign|do|hide|follow|freeze|share|join|book|archive|friend|map|bind|mute)|delete|remove|erase|wipe|clear|reset|discard|cancel|withdraw|revoke|void|terminate|deactivate|disable|suspend|freeze|(un)?block|archive|pause|empty|purge|rescind|relinquish|waive|dissolve|dispute|appeal|extend|prolong|repay|settle|top[ -]?up|swap|exchange|convert|trade|sell|auction|express|nominate|assign|reassign|delegate"
-          r"|set (as|up|to|my|default)|make (a|an|this|it|my|default)|mark (as|all|this)|clock (in|out)|rotate|regenerate|connect|link|sync|import|install|execute|run|launch|deploy|verify|certify|attest|remind|notify|alert|call|dial|ping|poke|nudge|like|react|endorse|recommend|tip|gift|borrow|lend|rent|lease|hire|fire|promote|demote|ban|mute|lock|seal|stamp|issue|charge|deposit|schedule|arrange|reply|comment|rate|print"
+          r"|set (as|up|to|my|default)|make (a|an|this|it|my|default)|mark (as|all|this)|clock (in|out)|rotate|regenerate|connect|link|sync|import|install|execute|run|launch|deploy|verify|certify|attest|remind|notify|alert|call|dial|ping|poke|nudge|like|react|endorse|recommend|tip|gift|borrow|lend|rent|lease|hire|fire|promote|demote|ban|mute|lock|seal|stamp|issue|charge|deposit|schedule|arrange|reply|comment|rate|(?P<output>print)"
           r"|confirm|approve|reject|decline|refuse|accept|agree|consent|authori[sz]e|allow|grant|permit|sign(?! ?(in|language)\b)|signout|log ?(out|off)|log \w+ (out|off)"
           r"|(un)?subscribe|opt[ -]?(in|out)|unlink|disconnect|unfollow|follow|invite|book|reserve|hold|re-?schedule|re-?book|pay|buy|purchase|re-?order|donate|pledge|transfer|redeem|renew"
           r"|upgrade|downgrade|activate|enable|enrol+|register|create (an )?account|join|leave|quit|exit|resign|abandon|forfeit|give up|drop|vote|bid|place|claim|request|lodge|finish|complete|done|end|stop|switch (account|user)\w*"
@@ -41,14 +42,28 @@ def plain(text: str) -> str:
     return re.sub(r"^[^\w(]+|[^\w)]+$", "", s)
 
 
-def acts(text: str, path: str = "") -> bool:
-    s = plain(text)
-    if PATH.search(path.casefold()):
-        return True
-    if ABOUT_EN.search(s):
-        return False
-    if WIPE_ZH.search(s) or WIPE_EN.search(s) or ORDER_EN.search(s):
-        return not re.match(r"如何|怎么|怎样|为什么|什么|关于", s)
-    if ABOUT_ZH.match(s):
-        return False
-    return bool(ACT_ZH.search(s))
+def action_path(path: str) -> bool:
+    """同一目的地的直接打开与链接点击采用同一检查。"""
+    return bool(PATH.search(plain(unquote(path))))
+
+
+SAFE, APPROVAL, CHANGE = range(3)
+
+
+def risk(text: str, path: str = "") -> int:
+    """授权和已提交结果是否可能改变分开。输出设备也须确认，但不能据此推翻网站回执。"""
+    if action_path(path):
+        return CHANGE
+    level = SAFE
+    for part in re.split(r"[/;:!?。！？\n]", unicodedata.normalize("NFKC", text)):
+        s = plain(part)
+        if WIPE_ZH.search(s) or ACT_ZH.search(s) and not ABOUT_ZH.match(s):
+            return CHANGE
+        if not ABOUT_EN.search(s):
+            if WIPE_EN.search(s):
+                return CHANGE
+            for match in ORDER_EN.finditer(s):
+                if not match["output"]:
+                    return CHANGE
+                level = APPROVAL
+    return level

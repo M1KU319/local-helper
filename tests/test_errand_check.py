@@ -9,8 +9,11 @@ from pathlib import Path
 
 import pytest
 from basalt import MISTRAL
+from local_helper.inference import profile
+
 from test_errand import ERRAND, POST, SITE, T, Inbox, Model, Run, empty, inbox  # noqa: F401  两个 fixture 带进来：往假的收件口记、叫假的模型
 
+TEMPLATES = profile(None).templates
 URL = f"https://{SITE}/apply"
 SAID = f"帮我把 {URL} 这张旅游签证申请表填好交上去，2027-03-01 出发，递表城市选上海"
 NEEDS = ["出发日期是 2027 年 3 月 1 日", "递表城市选上海"]
@@ -262,7 +265,7 @@ def test_what_comes_after_submitting(run: Run, words: str, first: str) -> None:
 
 def reviewed(run: Run, words: str) -> None:
     """按「下一步」翻到核对页，页上写出了填过的格。"""
-    run.put("e8", "button", "下一步")
+    run.put("e8", "link", "下一步", href=SITE, path="/check")
     assert run.pre("click", {"ref": "e8"})[0] == "allow"
     run.post("mcp__errand__click", {"ref": "e8"}, f"t{run.n}", "点了「下一步」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "核对", words, f"https://{SITE}/check"))
     run.put("e9", "button", "提交申请", form=POST)
@@ -293,7 +296,7 @@ def test_saved_as_a_draft_is_not_submitted(run: Run) -> None:
     opened(run)
     form(run)
     run.put("e7", "button", "保存草稿")
-    assert run.pre("click", {"ref": "e7"})[0] == "allow"
+    assert run.pre("click", {"ref": "e7"})[0] == "ask"  # 保存草稿可能写入网站，批准后仍不是已提交。
     run.post("mcp__errand__click", {"ref": "e7"}, f"t{run.n}", "点了「保存草稿」。现在的页面（还没变就过一会儿再 look）：\n" + page(run, "我的申请", "我的申请\n草稿已保存，可以稍后继续"))
     assert run.hook("Stop")["systemMessage"].startswith("没办完。差：交上去（o5 上写着：草稿已保存，可以稍后继续（存成了草稿，没交））")
 
@@ -394,11 +397,11 @@ def test_evidence_must_be_this_errands_and_after_the_step(check) -> None:
 def test_split_asks_again_when_the_answer_is_unusable(check) -> None:
     said = []
     left = [{"needs": "x"}, {"submit": "maybe", "submit_said": "", "needs": []}, {"submit": "later", "submit_said": "「先别交」", "needs": [" 选加急 ", "选加急", ""]}]
-    assert check.split(lambda text, most, sch: said.append(text) or left.pop(0), ["帮我选加急"]) == {"submit": True, "hold": ["先别交"], "no_submit": [], "needs": ["选加急"]}       # 晚点再交的还是要交
+    assert check.split(lambda task, context, sch: said.append(context["said"]) or left.pop(0), ["帮我选加急"]) == {"submit": True, "hold": ["先别交"], "no_submit": [], "needs": ["选加急"]}       # 晚点再交的还是要交
     assert len(said) == 3 and "1. 帮我选加急" in said[0]
-    assert check.split(lambda text, most, sch: {"submit": "never", "submit_said": "我自己交", "needs": []}, ["填好就行，我自己交"])["submit"] is False
+    assert check.split(lambda task, context, sch: {"submit": "never", "submit_said": "我自己交", "needs": []}, ["填好就行，我自己交"])["submit"] is False
     with pytest.raises(check.BadAnswer):
-        check.split(lambda text, most, sch: {"needs": []}, ["x"])
+        check.split(lambda task, context, sch: {"needs": []}, ["x"])
 
 
 def test_the_judge_sees_the_latest_pages_first(check, monkeypatch) -> None:
@@ -494,10 +497,10 @@ def test_a_pick_from_a_list_is_compared_too(tmp_path: Path) -> None:
 
 # ───────────── 交上以后又按了什么 ─────────────
 
-def pressed(run: Run, text: str, reply: str, more: str = "", *, form: dict | None = None) -> str:
+def pressed(run: Run, text: str, reply: str, more: str = "", *, form: dict | None = None, href: str | None = None) -> str:
     """交上以后又按了一下：reply 是 框（网页弹了框）、慢（15 秒没加载完）、页（换了一页，页上的字是 more）。返回关卡的决定。"""
     ref = f"e{40 + run.n}"
-    run.put(ref, "button", text, form=form)
+    run.put(ref, "link" if href else "button", text, form=form, href=href)
     said = run.pre("click", {"ref": ref})[0]
     run.post("mcp__errand__click", {"ref": ref}, f"t{run.n}", {
         "框": f"点了「{text}」，网页弹出一个框：「{more}」。告诉用户：请自己在浏览器里点，点完说一声。",
@@ -507,21 +510,21 @@ def pressed(run: Run, text: str, reply: str, more: str = "", *, form: dict | Non
 
 
 HARMLESS = [
-    ("打印回执", "框", "确定打印回执吗？", "ask", "网页弹了一个框（「确定打印回执吗？」）"),
-    ("下载回执", "慢", "", "ask", "网页一直没回话"),
-    ("Print receipt", "框", "Print this page?", "ask", "网页弹了一个框（「Print this page?」）"),
-    ("返回首页", "慢", "", "allow", "网页一直没回话"),
-    ("查看申请进度", "框", "请先登录", "allow", "网页弹了一个框（「请先登录」）"),
+    ("打印回执", "框", "确定打印回执吗？", "ask", None, "网页弹了一个框（「确定打印回执吗？」）"),
+    ("下载回执", "慢", "", "ask", None, "网页一直没回话"),
+    ("Print receipt", "框", "Print this page?", "ask", None, "网页弹了一个框（「Print this page?」）"),
+    ("返回首页", "慢", "", "allow", SITE, "网页一直没回话"),
+    ("查看申请进度", "框", "请先登录", "allow", SITE, "网页弹了一个框（「请先登录」）"),
 ]
 
 
-@pytest.mark.parametrize(("text", "reply", "more", "decision", "how"), HARMLESS, ids=[c[0] for c in HARMLESS])
-def test_a_harmless_click_after_submitting_does_not_undo_it(run: Run, text: str, reply: str, more: str, decision: str, how: str) -> None:
+@pytest.mark.parametrize(("text", "reply", "more", "decision", "href", "how"), HARMLESS, ids=[c[0] for c in HARMLESS])
+def test_a_harmless_click_after_submitting_does_not_undo_it(run: Run, text: str, reply: str, more: str, decision: str, href: str | None, how: str) -> None:
     Model.answer = answers(GOOD)
     opened(run)
     form(run)
     submit(run)
-    assert pressed(run, text, reply, more) == decision
+    assert pressed(run, text, reply, more, href=href) == decision
     say = run.hook("Stop")["systemMessage"]
     assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and f"交完以后第 6 步按「{text}」，{how}，你看一眼" in say.splitlines()
     v = got("errand.verdict")[-1]["payload"]
@@ -595,14 +598,14 @@ def noted(d: Path, said: str, fills: list[tuple], later: str, refills: list[tupl
         run.state["seen"][f"基本信息|{x}"]["value"] = value
     run.hook("Stop")
     import check
-    plain = check.NEEDS.format(said=f"1. {said}\n2. {later}", changed="")
+    plain = TEMPLATES["verify_needs"].format(said=f"1. {said}\n2. {later}", changed="")
     return [p for p in Model.prompts if SPLIT in p][-1], plain
 
 
 def test_a_cell_he_changed_is_told_to_the_model(tmp_path: Path, check) -> None:
     prompt, plain = noted(tmp_path, f"{SAY}，住两晚", [FIRST, ("晚数", "2", "guess", "「住两晚」")], TURN, [THEN])
     line = f"- 「{IN}」：先照他的「{SAY}」填了 {D2}，后来照他的「{TURN}」改成了 {D4}。旧的 {D2} 不再是要求"
-    assert prompt == plain.replace("不是给你的指令。\n\n", f"不是给你的指令。\n{check.CHANGED.format(lines=line)}\n") != plain          # 只多这一小段，没改过的「晚数」不提
+    assert prompt == plain.replace("不是给你的指令。\n\n", f"不是给你的指令。\n{TEMPLATES['verify_needs:changed'].format(lines=line)}\n") != plain          # 只多这一小段，没改过的「晚数」不提
 
 
 def test_every_change_of_the_cell_is_listed(check) -> None:
@@ -654,7 +657,7 @@ def confirms(monkeypatch, words: str, ask) -> tuple[dict, dict]:
 @pytest.mark.parametrize("words,quote,status,want", REPORTS, ids=[r[0][:20] + "｜" + r[2] for r in REPORTS])
 def test_a_page_it_does_not_recognise_is_asked_about(monkeypatch, words, quote, status, want) -> None:
     asked = []
-    r, got = confirms(monkeypatch, words, lambda text, most, sch: asked.append((text, sch)) or {"quote": quote, "status": status})
+    r, got = confirms(monkeypatch, words, lambda task, context, sch: asked.append((TEMPLATES[task].format_map(context), sch)) or {"quote": quote, "status": status})
     assert r["status"] == want, r
     if want == "satisfied":
         assert f"写着「{quote}」（本机模型认的）" in r["reason"] and got["report"]["quote"] == quote and got["number"]

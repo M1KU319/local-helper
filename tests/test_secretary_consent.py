@@ -243,25 +243,22 @@ def test_nothing_of_the_sort_goes_on_as_before(lh, env):
     assert grants(lh)["health"] is True and "stay" not in head(env, conv, 2)
 
 
-@pytest.mark.parametrize("kind,out", [("别办了", True), ("别的", False), ("别往外说", False)])
-def test_only_leave_it_be_is_let_go(lh, env, kind, out):
-    """第一问说有的，再问一次是哪一种：只是叫它别办的照常发，授权不动；另外两样都留在本机。只给它看他这一句。"""
-    c = lh.client()
-    conv = uid()
+@pytest.mark.parametrize("says_out", [True, False])
+def test_privacy_decision_is_never_reversed_by_a_second_prompt(lh, env, says_out):
+    c, conv = lh.client(), uid()
     c.set_consent("health", True)
-    lh.local.answers |= {HUSH: says("别管它了"), KIND: {"says": kind}}
-    chat(lh, c, conv, "别管它了", cloud=["好。"] if out else None)
-    assert (lh.cloud.calls, grants(lh)["health"], head(env, conv, 1).get("stay")) == ((1, True, None) if out else (0, None, "now"))
-    assert [x.split("<<<\n", 1)[1].split("\n>>>", 1)[0] for x in lh.local.asked(KIND)] == ["别管它了"]
+    lh.local.answers |= {HUSH: {"says": "有" if says_out else "没有"}, KIND: {"says": "别办了"}}
+    chat(lh, c, conv, "别管它了", cloud=None if says_out else ["好。"])
+    assert (lh.cloud.calls, grants(lh)["health"], head(env, conv, 1).get("stay")) == (
+        (0, None, "now") if says_out else (1, True, None))
+    assert len(lh.local.asked(HUSH)) == 1 and not lh.local.asked(KIND)
 
 
-@pytest.mark.parametrize("ask,ans", [(HUSH, {"says": "不知道"}), (HUSH, {}), (HUSH, "{\"says\": \"没"), (KIND, {"says": "没有"}), (KIND, {}), (KIND, "{\"says\": \"别")],
-                         ids=["别的词", "空的", "断在半截", "第二问别的词", "第二问空的", "第二问断在半截"])
-def test_an_answer_that_cannot_be_read_sends_nothing(lh, env, ask, ans):
+@pytest.mark.parametrize("ans", [{"says": "不知道"}, {}, "{\"says\": \"没"], ids=["别的词", "空的", "断在半截"])
+def test_an_answer_that_cannot_be_read_sends_nothing(lh, env, ans):
     """对话里问的，回答不成样子：这一轮出错，什么都不发。"""
-    c = lh.client()
-    conv = uid()
-    lh.local.answers |= {HUSH: {"says": "有"}, ask: ans}
+    c, conv = lh.client(), uid()
+    lh.local.answers[HUSH] = ans
     end = follow(c.send(conv, uid(), "今天星期几"))["end"]
     assert end["type"] == "error" and lh.cloud.calls == 0 and head(env, conv, 1)["status"] == "failed"
 
@@ -537,7 +534,7 @@ def test_the_answer_counts_when_the_line_was_filled_meanwhile(lh, env, later):
         lh.local.answers[HUSH] = slow(change)
         with memory.locked(env.pool) as conn, conn.transaction():
             memory.append(files_, conn, [memory.new(memory.HABIT, "h900", QUIET[1], None, None, {"by": "written"}, None, {"by": "file"}, ledger.now_ms())])
-        memory.heed(files_, lh.app.ctx.vision)
+        memory.heed(files_, lh.app.assistant)
         assert asked == [QUIET[1]] and line_of(env, "h900")["hush"] is want
     assert grants(lh)["health"] is None
 

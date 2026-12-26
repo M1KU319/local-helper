@@ -18,7 +18,6 @@ Rejected 不收这个请求，TooLong 太长，Interrupted 只有这一个没答
 from __future__ import annotations
 
 import json
-import logging
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,57 +29,13 @@ from pydantic_core import from_json
 from .abort import Abort
 from .client import lines, storable
 from .config import Settings
+from .inference import (STRING, STRINGS, BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelError,
+                        ModelUnavailable, Rejected, Silent, TooLong, asking, schema)
 from .models import THINK_TOKENS, Choice, Model, Status  # noqa: F401 —— THINK_TOKENS 从这里也引得到
 
 T = TypeVar("T")
-log = logging.getLogger("local_helper.vision")
 
 SILENCE = 60.0              # 这么多秒一行都没来：断了（keep-alive 最多隔 10 秒一行）
-
-
-class ModelError(Exception):
-    """问模型没问成。话里不抄模型答的、服务回的原文：里面可能有屏幕上的字、真名，写进错误列、状态、日志，彻底删除（erase.py）清不到。
-    原文在 answer 上，只给 scripts/ 里的评测看（shown）。看状态、ping 的请求里没有他的内容，服务回的照写。"""
-
-    def __init__(self, what: str, answer: str | None = None):
-        super().__init__(what)
-        self.answer = answer
-
-    def shown(self) -> str:
-        """连着原文头上的一段：只给评测打印，话都是编的。"""
-        return f"{self}：{self.answer[:300]}" if self.answer else str(self)
-
-
-class ModelUnavailable(ModelError):
-    """连不上、服务出错：后台活过一会儿再试。"""
-
-
-class Silent(ModelUnavailable):
-    """连上了，SILENCE 秒没有动静。"""
-
-
-class ModelChoiceUnreadable(ModelUnavailable):
-    """在用哪个型号读不出来：一个请求都没发。"""
-
-
-class BadAnswer(ModelError):
-    """这一次的回答不能用（断在半截，或意思上不对）：记下来，跳过。"""
-
-
-class CutOff(BadAnswer):
-    """写到 max_tokens，断在半截。"""
-
-
-class Rejected(BadAnswer):
-    """模型不收这一个请求（格式不对）。多半是这一个请求的错，再问别的照样能答；服务换了参数、什么都不收，也是这个：拿 ping 分。"""
-
-
-class TooLong(Rejected):
-    """提示加上回答的上限，超过这个型号的上下文。"""
-
-
-class Interrupted(Rejected):
-    """这一个请求没答完（没有动静、断在半截、5xx）；极小的请求却答得成，不是模型断了。"""
 
 
 class Vision:
@@ -176,11 +131,11 @@ class Vision:
         return _parsed(text), usage, time.monotonic() - t0
 
     def stream(self, content: list[dict], max_tokens: int, usage: dict, abort: Abort | None = None, *, schema: dict,
-               think: str = "none") -> Iterator[dict]:
+               think: str = "none", system: str = "") -> Iterator[dict]:
         """和 ask 一样问，边写边出：每来一块，吐一次写到这里的对象（最后那个字符串可以是半截；转义切在中间的，那一个字先不算）；
         最后吐的是写完的，和 ask 返回的一样。用了多少 token、问的是哪个型号写进 usage。中途断线、断在半截：照 ask 那样报错。"""
         text, m = "", self.spec
-        for piece in self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think):
+        for piece in self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think, system):
             text += piece
             if text.strip():                         # 开头可以先来几个空白
                 yield _parsed(text, lambda x: from_json(x, allow_partial="trailing-strings"))
@@ -246,33 +201,6 @@ def _parsed(text: str, read: Callable[[str], Any] = json.loads) -> dict:
     if not isinstance(ans, dict):
         raise BadAnswer(f"回答不是 JSON 对象（{len(text)} 字）", text)
     return storable(ans)
-
-
-def asking(vision: Vision, call: Callable[[], T], tries: int = 1) -> T:
-    """后台为一件事问模型（call），没问成的当场再问，一共最多 tries 次。连不上、报错、不收：先发那个极小的请求（ping）。它也不成，是模型断了，
-    或者换了参数什么都不收：抛 ModelUnavailable，不算在这一件上。它成了，是这一件的事：不收的再问也一样，马上抛 Rejected；没答完的、回答不能用的再问，
-    最后一次还不成，抛 Interrupted、那一次的 BadAnswer。日志里不写模型答的字。"""
-    for i in range(1, tries + 1):
-        try:
-            return call()
-        except Rejected:
-            vision.ping()
-            raise
-        except ModelUnavailable as e:
-            vision.ping()
-            failed: BadAnswer = Interrupted(str(e), e.answer)
-        except BadAnswer as e:
-            failed = e
-        log.warning("问模型第 %d 次没问成（%s），一共问 %d 次", i, type(failed).__name__, tries)
-    raise failed
-
-
-STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
-
-
-def schema(**props) -> dict:
-    """给 ask(schema=…) 用的一个对象：这些字段都要有，照这个次序写，不许多别的。"""
-    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
 def make_vision(s: Settings) -> Vision | None:

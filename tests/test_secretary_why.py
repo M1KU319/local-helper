@@ -22,13 +22,12 @@ from test_secretary_learn import explain, fill_rules, head, read, remind, talk
 from test_secretary_memory import fact, habit, say
 from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_names import answers, seen
-from test_secretary_orders_kept import item, reads
+from test_agent_kernel import create, plan
 from test_secretary_proactive import Listing, inferred, reminders
-from test_secretary_rules_beside import asides
 from test_voice import FakeAsr
 
 from local_helper import erase, gateway, sensitive
-from local_helper.secretary import AUDIT_CHECK, FACT, INBOX, MESSAGE, PROACTIVE, correct, corrections, decisions, ledger, memory, plain, rules, standing, when, why
+from local_helper.secretary import AUDIT_CHECK, FACT, INBOX, MESSAGE, PROACTIVE, correct, corrections, decisions, ledger, memory, plain, rules, when, why
 from local_helper.secretary.client import follow
 from local_helper.secretary.why import NONE, ONE, SEVERAL
 
@@ -214,24 +213,26 @@ def test_the_way_to_change_it_is_the_default_that_was_used_not_the_hour_it_rings
 
 
 def test_a_habit_that_was_not_used_says_so(lh, env):
-    """带着条件的一条，程序没读准，定几点的时候没照它：问起来，那条提醒说没有一样照得上，那条习惯说为什么没照。单独说清楚了，就照了。"""
+    """条件只记原文，未用于定时。问起时只提供真实决定，不捏造习惯的引用或猜测原因。"""
     c, line = lh.client(), "没说几点的提醒都定在晚上 8 点，我妈来住的那阵子"
-    asides(lh, n2=standing.ONLY)
-    reads(lh, item(1, on=[2], kind=standing.DO))
-    raw = {"kind": "time", "at": "20:00", "part": None, "start": None, "end": None, "n": None}
-    say(lh, c, f"以后{line}", [{**habit(line), "rule": raw}])
-    lh.local.answers[REMEMBER] = {"items": []}
+    say(lh, c, f"以后{line}", [habit(line)])
     with env.pool.connection() as conn:
         (h,) = memory.habits(conn)
+    assert h["line"] == line and not h.get("rule")
     conv = uid()
-    remind(lh, c, conv, "周六提醒我给自行车打气", "给自行车打气", "周六")
+    lh.local.plan = plan(create("给自行车打气", at="2040-06-02T09:00:00")).model_dump()
+    lh.cloud.answers.append(["好的。"])
+    assert follow(c.send(conv, uid(), "周六提醒我给自行车打气"))["end"]["type"] == "done"
+    lh.local.plan = plan().model_dump()
+    (time_decision,) = rows(env, point=decisions.TIME)
+    assert time_decision["basis"] == decisions.SELF and time_decision["by"] == decisions.MODEL
+    assert all(r["id"] != h["id"] for r in time_decision["refs"])
     for question, where in (("给自行车打气那条为什么定在九点", None), ("我说过没说几点的定在晚上八点，你刚才怎么没照着定", conv)):
         (tire,) = [x for x in ask(lh, c, question, where, "提醒「给自行车打气」")[0] if x.startswith("提醒「给自行车打气」。")]
-        assert "没说几点，我定了上午 9:00" in tire and "定这条的时候这两样都没有用得上的，才由我自己定" in tire
+        assert time_decision["why"] in tire and line not in tire
     (kept,), _ = ask(lh, c, "没说几点的提醒都定在晚上 8 点，你为什么没照这条", of=f"{line}」")
-    assert h["line"].endswith(line) and kept.startswith(f"你的习惯：「{h['line']}」。") and "我没读准，定的时候没照它" in kept
-    (d,) = [d for d in rows(env) if d["point"] == "remember"]
-    assert d["detail"] == {"over": None, "unread": True} and d["why"].endswith("说的那句话里告诉我的")
+    (d,) = rows(env, point=decisions.REMEMBER)
+    assert kept.startswith(f"你的习惯：「{line}」。") and d["why"] in kept and "我没读准" not in kept
 
 
 def test_why_at_that_hour(lh, env):

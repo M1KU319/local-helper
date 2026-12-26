@@ -8,6 +8,7 @@ import json
 import logging
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -23,19 +24,20 @@ import pytest
 from basalt import MISTRAL, QWEN, Basalt, listing
 from conftest import VISION_MODEL
 from psycopg.types.json import Jsonb
-from test_secretary import ASKED, CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
+from test_agent_kernel import plan
+from test_secretary import CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
 
 from local_helper import auth, ingest
 from local_helper.config import ROOT, Settings
 from local_helper.errors import where
 from local_helper.models import Choice
-from local_helper.secretary import AUDIT_ASKED, INBOX, REMINDER, SERVER, cli, consent, followups, heartbeat, ledger, rules, when
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, INBOX, REMINDER, SERVER, cli, consent, heartbeat, ledger, rules, when
 from local_helper.secretary.client import ApiError, follow
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.heartbeat import Health
 from local_helper.secretary.keys import Keys
 from local_helper.secretary.server import Entrance
-from local_helper.vision import ModelChoiceUnreadable, ModelUnavailable, Silent
+from local_helper.vision import BadAnswer, ModelChoiceUnreadable, ModelUnavailable, Silent
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -77,11 +79,6 @@ def test_calendar_for_the_model():
     assert got.startswith("上周：周一 11-30、") and "这周：周一 12-07、周二 12-08、周三 12-09" in got and got.endswith("周日 12-20")
 
 
-def ways(**line: str) -> rules.Ways:
-    """在用的几条习惯：编号=那一句。"""
-    return rules.clocks([{"id": i, "line": x, "rule": rules.read(x)} for i, x in line.items()])
-
-
 def test_the_question_is_read_on_the_clock_where_he_is(lh, env):
     """他在外地问「昨天」：查的是他那里的昨天，不是 Mac 这里的。"""
     c, conv, t0 = lh.client(), uid(), datetime.now(SHANGHAI)
@@ -90,22 +87,25 @@ def test_the_question_is_read_on_the_clock_where_he_is(lh, env):
     lh.cloud.answers.append(["没查到。"])
     assert follow(c.send(conv, uid(), "昨天我看了什么", tz="Asia/Shanghai"))["end"]["type"] == "done"
     plan = env.scalar("SELECT payload->'plan' FROM records WHERE kind = 'gateway.turn' AND ext_id = %s ORDER BY seq DESC LIMIT 1", f"{conv}/1")
-    assert datetime.fromisoformat(plan["from"]) == day and plan["said"] == "昨天"
+    assert datetime.fromisoformat(plan["from"]) == day and datetime.fromisoformat(plan["to"]) == day+timedelta(days=1)
 
 
 # ───────────── 明说的提醒 ─────────────
 
+def remind_at(text, at, repeat=None, until=None):
+    schedule = dict(at=at.isoformat(), zone=at.tzinfo.key, repeat=repeat, until=until and until.isoformat())
+    return dict(tool="remind", text=text, schedule=schedule)
+
+
 def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
-    lh.local.remind = True
-    lh.local.answers[ASKED] = {"reminders": [{"what": "给张三打电话", "when": "明天上午 9 点", "repeat": None}]}
+    want = (datetime.now(SHANGHAI) + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    lh.local.plan = plan(remind_at("给张三打电话", want)).model_dump()
     lh.cloud.answers.append(["好的，明天上午 9 点提醒你。"])
     conv = uid()
-    t0 = datetime.now(SHANGHAI)
     st = follow(c.send(conv, uid(), "明天上午 9 点提醒我给张三打电话", tz="Asia/Shanghai"))
     assert st["end"]["type"] == "done"
-    want = (t0 + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
     rem = [i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"]
     assert len(rem) == 1
     r = rem[0]
@@ -113,18 +113,19 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
         "给张三打电话", int(want.timestamp() * 1000), "Asia/Shanghai", "asked", 1, "active", conv)
     # 发给云端的那条用户消息后面有本机备注，也换了代号（词典里有张三）
     sent = outgoing_user(lh)
-    assert "本机备注" in sent and nk(f"已建提醒：{want.month} 月 {want.day} 日") in sent and "09:00" in sent
+    assert "本机备注" in sent and "已建提醒" in sent and nk(f"{want.month} 月 {want.day} 日") in sent and "09:00" in sent
     assert "张三" not in sent and "<人物1>打电话" in sent
-    system = lh.cloud.bodies[-1]["messages"][0]["content"]
-    assert "只有备注里列出的提醒才真的建好了" in system
-    # 留底：提醒里有原话、怎么换算的、模型、提示词版本；摘的这一次有 audit.asked；它们都不进同步
+    # 结构化决定、写入证据与用户可见记录一致，留底不进同步。
     p = reminders(env)[0]
-    assert p["when"] == "明天上午 9 点" and p["how"]["parsed_as"] == "明天上午9点" and p["model"] and p["prompt"] == "asked-7"
+    assert p["when"] == want.isoformat() and p["how"]["planner"] and p["model"] and p["prompt"]
     a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
-    assert a["made"][0]["what"] == "给张三打电话" and a["local_note"].startswith("- 已建提醒")
+    assert a["made"][0]["what"] == "给张三打电话"
+    fixed = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_CORRECT)
+    assert fixed["found"][0]["raw"] == lh.local.plan
+    assert fixed["result"]["evidence"]["effects"][0]["id"] == p["reminder_id"]
     assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])
     gw = env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")
-    assert gw["local_note"].startswith("- 已建提醒") and gw["plan"]["remind"] is True and gw["took_ms"]["note"] >= 0
+    assert "已建提醒" in gw["local_note"] and gw["took_ms"]["note"] >= 0
     # 建的时候不推送（到点才推）
     time.sleep(0.3)
     assert lh.apns.got == []
@@ -137,76 +138,82 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
 
 
 def test_unclear_time_waits_for_the_next_message(lh, env):
-    c = lh.client()
-    lh.local.remind = True
-    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": None, "repeat": None}]}
-    lh.cloud.answers += [["什么时候提醒你？"], ["好的。"], ["嗯。"]]
-    conv = uid()
-    follow(c.send(conv, uid(), "记得提醒我交报告"))
+    c, conv = lh.client(), uid()
+    ask = "什么时候提醒你交报告？"
+    lh.local.plan = plan(question=ask).model_dump()
+    lh.cloud.answers += [["收到"], ["好的。"], ["嗯。"]]
+    assert ask in follow(c.send(conv, uid(), "记得提醒我交报告"))["end"]["message"]["text"]
     assert reminders(env) == []
-    assert nk("他要提醒「交报告」，但没说清什么时候（没说时间），没建。请问他具体哪天几点。") in outgoing_user(lh)
-    # 下一条补了时间：定查什么判断不是提醒也照样摘（上一轮有等着补时间的），接上
-    lh.local.remind = False
-    lh.local.answers[ASKED] = {"reminders": [{"what": "交报告", "when": "明天下午3点", "repeat": None}]}
+    want = (datetime.now(SHANGHAI)+timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
+    history = []
+
+    def decide(prompt):
+        history.extend(json.loads("{" + prompt.split("\n{")[-1])["input"]["history"])
+        return plan(remind_at("交报告", want)).model_dump()
+
+    lh.local.plan = decide
     follow(c.send(conv, uid(), "明天下午3点吧"))
-    assert "上一条消息里他要你提醒「交报告」" in lh.local.asked(ASKED)[-1]
-    (r,) = reminders(env)
-    assert r["text"] == "交报告" and r["turn"] == 2 and r["when"] == "明天下午3点"
+    assert history[0]["question"] == ask and history[0]["user"] == "记得提醒我交报告"
+    r, = reminders(env)
+    assert r["text"] == "交报告" and r["turn"] == 2 and r["due_ms"] == ledger.ms(want)
     assert "已建提醒" in outgoing_user(lh)
-    # 再下一条：没有等着补的了，平常的问答不摘
-    n = len(lh.local.asked(ASKED))
+    lh.local.plan = plan().model_dump()
     follow(c.send(conv, uid(), "谢谢"))
-    assert len(lh.local.asked(ASKED)) == n and "本机备注" not in outgoing_user(lh)
+    assert len(reminders(env)) == 1 and "本机备注" not in outgoing_user(lh)
 
 
 def test_made_up_time_and_repeats(lh, env):
+    """同一批次的明确时间、重复规则和待澄清事项，分别核对持久化及用户可见结果。"""
     c = lh.client()
-    lh.local.remind = True
-    lh.local.answers[ASKED] = {"reminders": [
-        {"what": "吃药", "when": "早上8点", "repeat": "每天", "until": None},
-        {"what": "背单词", "when": "晚上10点", "repeat": "每天", "until": "这周"},
-        {"what": "喝水", "when": None, "repeat": "经常", "until": None},              # 说不清多久一次：不建
-        {"what": "开会", "when": "2026-12-10 15:00", "repeat": None, "until": None}]}  # 不是原话（模型自己算了日期）：不建
+    tomorrow = (datetime.now(SHANGHAI)+timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+    until = tomorrow.replace(hour=22)+timedelta(days=6)
+    ask = "喝水每隔多久提醒一次？"
+    lh.local.plan = plan(remind_at("吃药", tomorrow, "daily"),
+                         remind_at("背单词", tomorrow.replace(hour=22), "daily", until),
+                         remind_at("开会", tomorrow.replace(hour=15)), question=ask).model_dump()
     lh.cloud.answers.append(["好"])
-    t0 = datetime.now().astimezone()
-    follow(c.send(uid(), uid(), "每天早上8点提醒我吃药，这周每天晚上10点提醒我背单词，经常提醒我喝水，还有明天下午三点提醒我开会"))
+    end = follow(c.send(uid(), uid(), "明起每天早上八点吃药、晚上十点背单词一周，经常喝水，还有明天下午三点开会"))["end"]
     made = {r["text"]: r for r in reminders(env)}
-    assert set(made) == {"吃药", "背单词"}
+    assert set(made) == {"吃药", "背单词", "开会"} and ask in end["message"]["text"]
     pill = made["吃药"]
-    want = t0.replace(hour=8, minute=0, second=0, microsecond=0)
-    want += timedelta(days=1) if want <= t0 else timedelta(0)
-    assert pill["repeat"]["text"] == "每天 08:00" and pill["repeat"]["until_ms"] is None and pill["due_ms"] == ledger.ms(want)
-    assert pill["repeat"]["rule"].endswith("RRULE:FREQ=DAILY")
-    assert made["背单词"]["repeat"]["text"].startswith("每天 22:00，到 ") and made["背单词"]["repeat"]["until_ms"]
+    assert pill["repeat"]["text"] == "每天 08:00" and pill["repeat"]["until_ms"] is None
+    assert pill["due_ms"] == ledger.ms(tomorrow) and pill["repeat"]["rule"].endswith("RRULE:FREQ=DAILY")
+    assert made["背单词"]["repeat"]["text"].startswith("每天 22:00，到 ") and made["背单词"]["repeat"]["until_ms"] == ledger.ms(until)
+    assert made["开会"]["due_ms"] == ledger.ms(tomorrow.replace(hour=15))
     note = outgoing_user(lh)
-    assert nk(f"已建重复提醒：每天 08:00，吃药。下一次：{want.month} 月 {want.day} 日") in note
-    assert nk("他要每次都提醒「喝水」，但没说清（没听懂「经常」），没建。请问他多久一次、几点。") in note
-    assert "摘出的时间不是消息里的原话" in note
-    # 同步里：一条提醒，带显示用的一句和下一次
+    assert all(x in note for x in ("吃药", "背单词", "开会")) and "喝水" not in note
     rem = {i["reminder"]["text"]: i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"}
-    assert rem["吃药"]["repeat"]["text"] == "每天 08:00" and rem["吃药"]["due_ms"] == ledger.ms(want)
+    assert rem["吃药"]["repeat"]["text"] == "每天 08:00" and rem["吃药"]["due_ms"] == ledger.ms(tomorrow)
+
+
+def test_invalid_plan_is_told_and_never_claims_a_write(lh, env):
+    c = lh.client()
+    lh.local.plan = {"actions": [], "forged": True}
+    lh.cloud.answers.append(["提醒未创建。"])
+    end = follow(c.send(uid(), uid(), "提醒我一下"))["end"]
+    assert reminders(env) == [] and end["message"]["text"] == "提醒未创建。"
+    assert "invalid_schema" in outgoing_user(lh)
+    audit = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_CORRECT)
+    assert audit["result"]["code"] == "invalid_schema" and audit["outcome"]["effects"] == []
+    assert audit["found"][0]["raw"] == lh.local.plan
 
 
 def test_screening_failure_is_told_once_a_day(lh, env):
+    """单独验证后台错误去重、无原文的通知及收件箱。前台格式错误由本轮回执报告。"""
     c = lh.client()
-    lh.now = datetime.now().astimezone().replace(hour=12)                               # 后台出错只在平常找他的时段里推送
+    lh.now = datetime.now().astimezone().replace(hour=12)
     c.push_token("ab" * 32)
-    lh.local.remind = True
-    lh.local.answers[ASKED] = {"oops": 1}
-    lh.cloud.answers += [["嗯"], ["嗯"]]
-    follow(c.send(uid(), uid(), "提醒我一下"))
-    assert nk("本机没能检查这句话里有没有要建的提醒") in outgoing_user(lh)
-    (m,) = proactive(env, "job_failed")
+    failure = BadAnswer("无效格式", "私人原始输出")
+    lh.app.job_error("asked", "筛提醒", failure)
+    m, = proactive(env, "job_failed")
     assert m["conversation_id"] == INBOX and m["problem"] == "job:asked" and "筛提醒" in m["text"]
     push = c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])
     assert push["title"] == "秘书" and push["body"] == "筛提醒出错了：本地模型的回答格式不对"
     assert m["text"] == "筛提醒出错了：本地模型的回答格式不对，这一次没做成。详细的在 secretary.log 和总账的留底里。"
-    # “秘书”对话由入口自己写的 chat.conversation 建出来
     convs = [i["conversation"] for i in c.sync("0")["items"] if i["type"] == "conversation"]
     assert {"id": INBOX, "title": "秘书"} in [{"id": x["id"], "title": x["title"]} for x in convs]
-    follow(c.send(uid(), uid(), "再提醒我一下"))
-    assert len(proactive(env, "job_failed")) == 1                  # 同一个问题一天只说一次
-    assert env.scalar("SELECT payload->>'error' FROM records WHERE kind = %s LIMIT 1", AUDIT_ASKED).startswith("BadAnswer")
+    lh.app.job_error("asked", "筛提醒", failure)
+    assert len(proactive(env, "job_failed")) == 1
 
 
 # ───────────── 推断的跟进 ─────────────
@@ -226,7 +233,8 @@ def inferred(env, what: str, due: datetime, conv: str | None = None, turn: int =
 def test_inferred_followup_is_silent_then_checked(lh, env):
     c = lh.client()
     c.push_token("ab" * 32)
-    lh.local.answers[INFERRED] = {"followups": [{"what": "报告交了没有", "when": "明天上午"}]}
+    at = (datetime.now().astimezone()+timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    lh.local.answers[INFERRED] = {"followups": [{"what": "报告交了没有", "when": at.isoformat(), "segment": 0}]}
     lh.cloud.answers.append(["加油。"])
     conv = uid()
     follow(c.send(conv, uid(), "下周三要交报告，还没开始写"))
@@ -237,6 +245,7 @@ def test_inferred_followup_is_silent_then_checked(lh, env):
     assert lh.apns.got == [] and proactive(env) == []               # 建的时候不发消息、不推送
     rem = [i["reminder"] for i in c.sync("0")["items"] if i["type"] == "reminder"][-1]
     assert rem["origin"] == "inferred" and rem["turn"] == 1
+    lh.local.answers[INFERRED] = {"followups": []}
     # 用户在后来的消息里说已经交了：到点前心跳看一眼，悄悄标完成
     lh.cloud.answers.append(["好的"])
     follow(c.send(conv, uid(), "报告交了"))
@@ -255,6 +264,25 @@ def test_inferred_followup_is_silent_then_checked(lh, env):
     assert (m["text"], m["reminder_id"], m["conversation_id"], m["summary"]) == ("昨天的面试怎么样？", rid, conv, "面试怎么样")
     assert c.open_push(lh.wait(lambda: lh.apns.got)[0]["body"])["body"] == "面试怎么样"
     assert [x["fired_ms"] for x in reminders(env) if x["reminder_id"] == rid][0]
+
+
+def test_cancelled_followup_is_context_not_a_veto(lh, env):
+    """不同来源可提出同名同刻的独立跟进，已取消的任务保留原状态。"""
+    c, first, later = lh.client(), uid(), uid()
+    item = dict(segment=0, what="归档回执", when="2042-05-08T17:13:14")
+    lh.local.answers[INFERRED] = {"followups": [item]}
+    lh.cloud.answers += [["好"], ["好"]]
+    follow(c.send(first, uid(), "蓝色档案下周会有回执。", tz="Asia/Shanghai"))
+    old, = lh.wait(lambda: reminders(env))
+    c.reminder(old["reminder_id"], status="cancelled")
+    follow(c.send(later, uid(), "另一份绿色档案下周也会有回执。", tz="Asia/Shanghai"))
+    lh.wait(lambda: len(reminders(env)) == 2)
+    by_conv = {r["conversation_id"]: r for r in reminders(env)}
+    assert by_conv[first]["status"] == "cancelled" and by_conv[later]["status"] == "active"
+    assert by_conv[first]["text"] == by_conv[later]["text"] == "归档回执"
+    assert by_conv[first]["due_ms"] == by_conv[later]["due_ms"] and not proactive(env)
+    data = json.loads("{" + lh.local.asked(INFERRED)[-1].split("\n{")[-1])["input"]
+    assert [(r["id"], r["text"]) for r in data["cancelled"]] == [(old["reminder_id"], "归档回执")]
 
 
 def test_followup_changed_while_the_model_is_asked(lh, env):
@@ -897,7 +925,8 @@ def test_stop_and_a_cut_line_halfway_through_an_answer_written_here(env, tmp_pat
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             got = lh.local.handle(httpx.Request("POST", "http://x" + self.path, content=raw)).content
-            answers = LOCAL_ANSWER in json.loads(raw)["messages"][0]["content"][0]["text"]
+            form = json.loads(raw)["response_format"]["json_schema"]["schema"]["properties"]
+            answers = {"answer", "points"} <= form.keys()
             self.send_response(200)
             self.end_headers()
             self.wfile.write(got[:-400] if answers else got)           # 少了最后几块和 [DONE]
@@ -1258,33 +1287,33 @@ def test_repeat_ends_at_until(lh, env):
 
 
 def test_time_libraries_stay_offline():
-    """JioNLP、dateutil：导入和算时间都不联网（把套接字堵死了照样能用）。"""
+    """导入和结构化日期、重复计算都不能依赖联网。"""
     code = ("import socket\n"
             "def no(*a, **k): raise RuntimeError('联网了')\n"
             "socket.socket.connect = socket.socket.connect_ex = no\n"
             "socket.create_connection = socket.getaddrinfo = no\n"
             "from datetime import datetime\n"
             "from zoneinfo import ZoneInfo\n"
-            "from local_helper.secretary import when\n"
+            "from local_helper.contracts import Schedule\n"
+            "from local_helper.secretary import when, tools\n"
             "now = datetime(2026, 12, 9, 14, 20, tzinfo=ZoneInfo('Europe/London'))\n"
-            "assert when.parse('明天上午9点', now).due\n"
-            "w = when.repeating('每周一三五', '早上7点', '月底', now)\n"
+            "w = tools.schedule(Schedule(at='2026-12-11T07:00',zone='Europe/London',repeat='weekly:1,3,5',until='2026-12-31T23:59'),now)\n"
             "assert w.due and when.next_time(w.repeat, 'Europe/London', w.due)\n"
             "print('ok')\n")
-    out = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), "-c", code], capture_output=True, text=True, cwd=ROOT)
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT)
     assert out.stdout.strip() == "ok", out.stderr
 
 
 def test_two_times_in_one_message_make_two_reminders(lh, env):
     c = lh.client()
-    lh.local.remind = True
-    lh.local.answers[ASKED] = {"reminders": [{"what": "量血压", "when": "早晚8点", "repeat": "每天", "until": None}]}
+    tomorrow = (datetime.now(SHANGHAI)+timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+    lh.local.plan = plan(*(remind_at("量血压", tomorrow.replace(hour=h), "daily") for h in [8, 20])).model_dump()
     lh.cloud.answers.append(["好"])
     follow(c.send(uid(), uid(), "每天早晚8点提醒我量血压"))
     rem = sorted((r["repeat"]["text"], r["text"]) for r in reminders(env))
     assert rem == [("每天 08:00", "量血压"), ("每天 20:00", "量血压")]
     note = outgoing_user(lh)
-    assert nk("已建重复提醒：每天 08:00，量血压。") in note and nk("已建重复提醒：每天 20:00，量血压。") in note
+    assert note.count("量血压") == 2 and "每天 08:00" in note and "每天 20:00" in note
 
 
 def test_a_choice_that_cannot_be_read_is_told_like_an_outage(lh, env, tmp_path):
@@ -1432,20 +1461,45 @@ def test_a_model_that_goes_down_does_not_mend_the_background_work(health):
 
 
 def test_long_messages_still_fit_the_model(lh, env):
-    """他前面贴过几大段、后来又贴了几大段：给模型看的一共只有那么多字，短的整句留着，长的留头留尾、写着少了多少。"""
-    c, conv, long = lh.client(), uid(), "头" + "编" * 19_000 + "尾"
+    """默认跟进提案的预算内保留完整短消息。到点复查的历史摘要仍需保留本轮重点。"""
+    c, conv, long = lh.client(), uid(), "头" + "编" * 6500 + "尾"
     lh.local.answers[INFERRED] = {"followups": []}
-    for text in (long, "我妹下个月搬家", long, long, "好的"):
+    history = [long, "我妹下个月搬家", long, long]
+    for n, text in enumerate([*history, "好的"], 1):
         lh.cloud.answers.append(["好"])
-        follow(c.send(conv, uid(), text))
-    lh.wait(lambda: len(lh.local.asked(INFERRED)) == 5)
+        assert follow(c.send(conv, uid(), text))["end"]["type"] == "done"
+        lh.wait(lambda: len(lh.local.asked(INFERRED)) == n)
     p = lh.local.asked(INFERRED)[-1]
-    assert "我妹下个月搬家" in p and p.count("字没列") == 3 and p.count("- 头编") == 3 and p.count("编尾") == 3 and len(p) < 13_000 + len(followups.INFER)
+    data = json.loads("{" + p.split("\n{")[-1])["input"]
+    assert data["segments"][0]["text"] == "好的" and data["history"] == history
+    assert len(p) <= 48_000
     inferred(env, "搬家怎么样了", datetime.now().astimezone() - timedelta(minutes=5), conv)
     lh.local.answers[FOLLOWUP] = {"done": False, "message": "搬家怎么样了？", "alert": "搬家"}
-    lh.beat((datetime.now().astimezone() + timedelta(days=1)).replace(hour=10))                # 允许的时段里：晚上跑也一样
+    lh.beat((datetime.now().astimezone() + timedelta(days=1)).replace(hour=10))
     (p,) = lh.local.asked(FOLLOWUP)
-    assert "我妹下个月搬家" in p and p.count("字没列") == 2 and len(p) < len(long) + 13_000 + len(followups.FOLLOWUP)
+    assert "我妹下个月搬家" in p and "好的" in p and p.count("头编") == p.count("编尾") == 3
+    assert len(p) <= 48_000
+
+
+@pytest.mark.parametrize("name", ["actions", "infer", "search"])
+def test_context_limit_is_explicit_without_inference_or_write(name):
+    from local_helper import runtime
+    from local_helper.contracts import Followups, Plan, Search
+
+    class Never:
+        def infer(self, request, abort):
+            pytest.fail("预算超限时不得悄悄截短并继续推理")
+
+    def execute(decision):
+        pytest.fail("预算超限时不得执行工具")
+
+    agent, trace = runtime.configured(Never(), None), []
+    forms = {"actions": Plan, "infer": Followups, "search": Search}
+    output = agent.run(name, {"text": "甲" * 48_001}, forms[name], execute, trace)
+    assert output.code == "context_limit" and not output.retryable
+    assert output.evidence["size"] > output.evidence["limit"] == 48_000
+    assert len(trace) == 1 and trace[0]["raw"] is None and trace[0]["result"]["code"] == output.code
+    assert "甲" not in json.dumps(trace, ensure_ascii=False)
 
 
 def broken_choice(lh, f):
@@ -1531,3 +1585,18 @@ def test_a_model_that_went_away_is_one_outage(lh, env):
             conn.execute("UPDATE projections SET state = %s WHERE name = 'screen_descriptions'", (Jsonb({"error": where(e), "error_at": now.isoformat()}),))
         _, watching, _, _ = lh.app.health.run(lh.app, now)
         assert ("worker:screen_descriptions" in watching) is own, type(e)
+
+
+def test_followup_replans_instead_of_discarding_an_unknown_habit(lh, env):
+    c, conv, calls = lh.client(), uid(), []
+    at = (datetime.now().astimezone() + timedelta(days=2)).replace(microsecond=0)
+    def propose(prompt):
+        calls.append(prompt)
+        return {"followups": [{"segment": 0, "what": "核对到期时间", "when": at.isoformat(),
+                                "habit": "h999999" if len(calls) == 1 else None}]}
+    lh.local.answers[INFERRED] = propose
+    lh.cloud.answers.append(["好的。"])
+    assert follow(c.send(conv, uid(), "后天办完续期"))["end"]["type"] == "done"
+    (saved,) = lh.wait(lambda: [x for x in reminders(env) if x["origin"] == "inferred"])
+    assert len(calls) == 2 and "invalid_habit_reference" in calls[1] and "h999999" in calls[1]
+    assert saved["due_ms"] == int(at.timestamp() * 1000)

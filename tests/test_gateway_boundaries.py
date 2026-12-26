@@ -88,9 +88,10 @@ def test_cloud_memory_selection_does_not_grow_by_person(gateway, monkeypatch):
     assert prep["facts"] == ["a"]
 
 
-@pytest.mark.parametrize("text,expected", [("晚间提醒从晚上10点到早上7点", None), ("晚上10点到早上7点", (22, 7))])
-def test_explicit_quiet_hours_still_parse(text, expected):
-    assert rules._band(text) == expected
+@pytest.mark.parametrize("start,end,expected", [(22, 7, (22, 7)), (22, 22, None), (25, 7, None)])
+def test_explicit_quiet_hours_keep_the_selected_range(start, end, expected):
+    rule = rules.check({"kind": "hours", "start": start, "end": end})
+    assert ((rule["start"], rule["end"]) if rule else None) == expected
 
 
 DUE = [("a", "first", {}, "first line"), ("b", "second", {}, "second line")]
@@ -106,35 +107,35 @@ def test_listing_conflict_is_atomic(bad):
 
 
 def test_listing_retry_only_selects_references(gateway):
-    gateway.vision = MagicMock()
-    gateway.vision.ask.return_value = ({"list": [2, 1, 2]}, {"completion_tokens": 8}, 0)
+    gateway.assistant = MagicMock()
+    gateway.assistant.read.return_value = ({"list": [2, 1, 2]}, {"completion_tokens": 8})
     rec = {"list": [1, 19], "question": "show", "usage": {}}
     assert gateway._listing(rec, DUE, "answer", None) == "\n\n1. second line\n2. first line"
     assert rec["listed"] == rec["displayed"] == ["b", "a"]
     assert rec["selection_errors"][0]["raw"] == [1, 19]
     assert rec["usage"]["list_retry_1"]["completion_tokens"] == 8
-    gateway.vision.ask.assert_called_once()
-    assert set(gateway.vision.ask.call_args.kwargs["schema"]["properties"]) == {"list"}
-    assert "invalid_reference" in gateway.vision.ask.call_args.args[0][0]["text"]
+    gateway.assistant.read.assert_called_once()
+    assert set(gateway.assistant.read.call_args.args[2]["properties"]) == {"list"}
+    assert "invalid_reference" in gateway.assistant.read.call_args.args[1]["feedback"]
 
 
 def test_listing_without_retry_reports_failure_without_partial_output(gateway):
-    gateway.vision = MagicMock()
+    gateway.assistant = MagicMock()
     gateway.profile.retries = 0
     rec = {"list": [2, 10], "displayed": ["a"]}
     msg = gateway._listing(rec, DUE, "", None)
     assert "编号无效" in msg and "second line" not in msg
     assert rec["displayed"] == ["a"] and "listed" not in rec
     assert rec["selection_errors"][0]["result"]["code"] == "invalid_reference"
-    gateway.vision.ask.assert_not_called()
+    gateway.assistant.read.assert_not_called()
 
 
 def test_listing_valid_uses_model_order_without_extra_call(gateway):
-    gateway.vision = MagicMock()
+    gateway.assistant = MagicMock()
     rec = {"list": [2, 1, 2], "displayed": ["a"]}
     assert gateway._listing(rec, DUE, "", None) == "1. second line"
     assert rec["displayed"] == ["a", "b"] and rec["listed"] == ["b"]
-    gateway.vision.ask.assert_not_called()
+    gateway.assistant.read.assert_not_called()
 
 
 def prepared(ids, materials=()):
@@ -151,32 +152,32 @@ def test_fact_ids_require_visible_authority():
 
 
 def test_fact_retry_reuses_only_visible_input_and_discards_invalid_materials(gateway):
-    gateway.vision, gateway.sends = MagicMock(), True
-    gateway.vision.ask.side_effect = [(prepared(["f1", "hidden text"], ["invented"]), {"completion_tokens": 4}, 0),
-                                      (prepared(["f1"]), {"completion_tokens": 7}, 0)]
+    gateway.assistant, gateway.sends = MagicMock(), True
+    gateway.assistant.read.side_effect = [(prepared(["f1", "hidden text"], ["invented"]), {"completion_tokens": 4}),
+                                      (prepared(["f1"]), {"completion_tokens": 7})]
     rec = dict(prompts={}, usage={}, local_materials="")
     result = gateway._pick("q", NOW, rec, gw._Clock(), "", [], [], [{"id": "f1", "line": "visible"}], None)
     assert result["facts"] == ["f1"] and result["materials"] == []
     assert "hidden text" not in str(rec) and "invented" not in str(rec)
-    assert "invalid_reference" in str(gateway.vision.ask.call_args)
-    assert "hidden text" not in str(gateway.vision.ask.call_args)
+    assert "invalid_reference" in str(gateway.assistant.read.call_args)
+    assert "hidden text" not in str(gateway.assistant.read.call_args)
     assert rec["usage"]["prepare_rejected_1"]["completion_tokens"] == 4
 
 
 def test_fact_retry_exhausted_cannot_continue_to_cloud(gateway):
-    gateway.vision, gateway.sends = MagicMock(), True
-    gateway.vision.ask.return_value = (prepared(["f2"]), {}, 0)
+    gateway.assistant, gateway.sends = MagicMock(), True
+    gateway.assistant.read.return_value = (prepared(["f2"]), {})
     rec = dict(prompts={}, usage={}, local_materials="")
     with pytest.raises(gw.Refused, match="未发往云端"):
         gateway._pick("q", NOW, rec, gw._Clock(), "", [], [], [{"id": "f1", "line": "visible"}], None)
-    assert gateway.vision.ask.call_count == 2
+    assert gateway.assistant.read.call_count == 2
     assert "picked" not in rec and "rewritten" not in rec and "outgoing" not in rec
     assert len(rec["selection_errors"]) == 2
 
 
 def test_failed_listing_retry_keeps_the_existing_answer(gateway):
-    gateway.vision = MagicMock()
-    gateway.vision.ask.side_effect = gw.BadAnswer("private model error")
+    gateway.assistant = MagicMock()
+    gateway.assistant.read.side_effect = gw.BadAnswer("private model error")
     rec = {"list": [9], "question": "show", "usage": {}}
     suffix = gateway._listing(rec, DUE, "answer", None)
     assert suffix.startswith("\n\n") and "编号无效" in suffix
@@ -185,9 +186,9 @@ def test_failed_listing_retry_keeps_the_existing_answer(gateway):
 
 
 def test_reference_diagnostics_follow_turn_deletion(gateway):
-    gateway.vision, gateway.sends = MagicMock(), True
+    gateway.assistant, gateway.sends = MagicMock(), True
     gateway.profile.retries = 0
-    gateway.vision.ask.return_value = (prepared(["f1", "f9", "hidden text"]), {}, 0)
+    gateway.assistant.read.return_value = (prepared(["f1", "f9", "hidden text"]), {})
     rec = dict(turn=4, prompts={}, usage={}, local_materials="")
     with pytest.raises(gw.Refused):
         gateway._pick("q", NOW, rec, gw._Clock(), "", [], [], [{"id": "f1", "line": "visible"}], None)

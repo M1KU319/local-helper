@@ -123,10 +123,10 @@ def test_an_earlier_line_is_looked_at_once_more(lh, env):  # noqa: F811
     with memory.locked(env.pool) as conn, conn.transaction():
         memory.append(lh.app.memory_files(), conn, [memory.new("chat.fact", "f1", line, "家人和朋友", old, {"by": "written"}, None, {"by": "written"}, ledger.now_ms(), hush=False)])
     lh.local.answers[FILL] = {"lines": []}
-    assert memory.fill(lh.app.memory_files(), lh.ctx.vision) == [] and heads(env)["f1"]["values"] == old
+    assert memory.fill(lh.app.memory_files(), lh.app.assistant) == [] and heads(env)["f1"]["values"] == old
     lh.local.answers[FILL] = {"lines": [{"id": "f1", "values": vals((SIS, "人物", "妹妹"))}]}
-    memory.fill(lh.app.memory_files(), lh.ctx.vision)
+    memory.fill(lh.app.memory_files(), lh.app.assistant)
     assert heads(env)["f1"]["values"] == vals((SIS, "人物", "妹妹"))
     n = len(lh.local.asked(FILL))
-    memory.fill(lh.app.memory_files(), lh.ctx.vision)
+    memory.fill(lh.app.memory_files(), lh.app.assistant)
     assert len(lh.local.asked(FILL)) == n

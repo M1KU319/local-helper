@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from local_helper import runtime  # noqa: E402
 from local_helper.config import Settings  # noqa: E402
 from local_helper.gateway import SCAN_SCHEMA  # noqa: E402
 from local_helper.projections import name_scan  # noqa: E402
@@ -184,7 +185,9 @@ def once(v: Vision, chars: int) -> dict:
         wait_free(v)
         for i in range(3):
             try:
-                ans, usage, t = v.ask([{"type": "text", "text": name_scan.prompt(c)}], name_scan.MAX_TOKENS, schema=SCAN_SCHEMA)
+                start = time.monotonic()
+                ans, usage = runtime.local(v).read("scan_names", name_scan.context(c), SCAN_SCHEMA)
+                t = time.monotonic() - start
                 names = name_scan.found(c, ans)
                 break
             except BadAnswer:

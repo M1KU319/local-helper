@@ -43,7 +43,7 @@ sys.path[:0] = [str(ROOT.parent), str(ROOT)]
 
 import leak_eval as le  # noqa: E402
 from collectors.imap_mail import email_to_record  # noqa: E402
-from local_helper import auth, gateway, sensitive  # noqa: E402
+from local_helper import auth, gateway, runtime, sensitive  # noqa: E402
 from local_helper.client import Client  # noqa: E402
 from local_helper.config import Settings  # noqa: E402
 from local_helper.projections import describe, name_scan, run_all, summary  # noqa: E402
@@ -547,7 +547,7 @@ def ask_day(v, d: dict) -> tuple[str, dict]:
 
 def ask_scan(v, d: dict) -> tuple[str, dict]:
     lines = [{"hash": k, "line": x} for k, x in enumerate(name_scan.lines_of(d["text"]))]
-    ans, _, _ = v.ask([{"type": "text", "text": name_scan.prompt(lines)}], name_scan.MAX_TOKENS, schema=gateway.SCAN_SCHEMA)
+    ans, _ = runtime.local(v).read("scan_names", name_scan.context(lines), gateway.SCAN_SCHEMA)
     return "\n".join(dict.fromkeys(x["text"] for ns in name_scan.found(lines, ans) for x in ns)), ans
 
 

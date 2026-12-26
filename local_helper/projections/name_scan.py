@@ -34,7 +34,6 @@ from . import Ctx, Projector, errand, screen, voice
 
 CHARS = 1000            # 一次给模型多少字（scripts/name_scan_eval.py 量的：比 2000、4000 列得全，多花两成时间）
 LINE = 300              # 一行最长多少字，长的按句子切开
-MAX_TOKENS = 2048       # 回答最多多少 token（一段字里名字多的时候列得长）
 _LETTER = re.compile(r"[^\W\d_]")
 _SENTENCE = re.compile(r"(?<=[。！？!?；;])|(?<=\.)(?=\s)")
 
@@ -201,9 +200,8 @@ def again(conn: Connection) -> int:
     return conn.execute("UPDATE name_lines SET scanned_at = NULL, error = NULL WHERE error IS NOT NULL").rowcount
 
 
-def prompt(lines: list[dict]) -> str:
-    from ..gateway import SCAN_NAMES
-    return SCAN_NAMES.format(text="\n".join(x["line"] for x in lines), types="、".join(ENTITY_TYPES))
+def context(lines: list[dict]) -> dict[str, str]:
+    return {"text": "\n".join(x["line"] for x in lines), "types": "、".join(ENTITY_TYPES)}
 
 
 def found(lines: list[dict], ans: dict) -> list[list[dict]]:

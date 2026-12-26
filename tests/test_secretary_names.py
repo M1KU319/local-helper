@@ -81,6 +81,9 @@ def unsure(lh, env, name: str, kind: str = "机构") -> None:
 
 # ───────────── 判断 ─────────────
 
+from local_helper import runtime
+
+
 class FakeVision:
     """judge() 直接用的假模型：按次序回答，记下提示词。"""
     model = "fake"
@@ -88,7 +91,7 @@ class FakeVision:
     def __init__(self, *got):
         self.got, self.prompts = list(got), []
 
-    def ask(self, parts, max_tokens=1024, schema=None, think="none"):
+    def ask(self, parts, max_tokens=1024, abort=None, *, schema=None, think="none", system=""):
         self.prompts.append(parts[0]["text"])
         return self.got.pop(0), {"model": self.model, "prompt_tokens": 1}, 0.0
 
@@ -101,7 +104,7 @@ def test_public_needs_two_looks():
 
     def run(first: dict, *look) -> tuple[str, int]:
         v = FakeVision(first, *look)
-        got = names.judge(v, "Raycast", 2, ["2026-12-08"], said)
+        got = names.judge(runtime.local(v), "Raycast", 2, ["2026-12-08"], said)
         return got["verdict"], len(v.prompts)
     public = {"what": "Mac 上的启动器", "kind": "软件", "verdict": "公开"}
     assert run(public, ok, know, none) == ("公开", 4)
@@ -116,7 +119,7 @@ def test_public_needs_two_looks():
         assert run({**public, "kind": kind}, ok, know, none) == ("公开", 4) and run({**public, "kind": kind}, {**ok, "tied": True}) == ("拿不准", 2)
     assert run({**public, "verdict": "隐私"}) == ("隐私", 1) and run({**public, "verdict": "拿不准"}) == ("拿不准", 1)
     v = FakeVision(public, ok, know, none)
-    got = names.judge(v, "Raycast", 2, ["2026-12-08", "2026-12-09"], said)
+    got = names.judge(runtime.local(v), "Raycast", 2, ["2026-12-08", "2026-12-09"], said)
     assert got["prompt"] == f"{names.JUDGE_VERSION}+{names.LOOK_VERSION}+{names.KNOW_VERSION}+{names.LEVEL_VERSION}" and got["level"] == none
     assert got["first"] == "公开" and got["look"] == ok and got["know"] == know and got["what"] == "Mac 上的启动器" and got["kind"] == "软件"
     assert all("「Raycast」" in p for p in v.prompts) and "用 Raycast 打开" not in v.prompts.pop(2)              # 认不认识：不给看原文
@@ -124,13 +127,13 @@ def test_public_needs_two_looks():
     assert "见过 2 次（12 月 8 日、12 月 9 日）" in v.prompts[0] and "启动器" not in v.prompts[1]   # 第二问不给看第一遍的说法
     for bad in ({"what": "x", "kind": "软件", "verdict": "也许"}, {"kind": "软件", "verdict": "公开"}):
         with pytest.raises(BadAnswer):
-            names.judge(FakeVision(bad), "Raycast", 2, [], said)
+            names.judge(runtime.local(FakeVision(bad)), "Raycast", 2, [], said)
     with pytest.raises(BadAnswer):
-        names.judge(FakeVision(public, ok, know, {"what": "x", "level": "镇"}), "Raycast", 2, [], said)
+        names.judge(runtime.local(FakeVision(public, ok, know, {"what": "x", "level": "镇"})), "Raycast", 2, [], said)
     with pytest.raises(BadAnswer):
-        names.judge(FakeVision(public, ok, {"what": "x", "know": "也许"}), "Raycast", 2, [], said)
+        names.judge(runtime.local(FakeVision(public, ok, {"what": "x", "know": "也许"})), "Raycast", 2, [], said)
     with pytest.raises(BadAnswer):
-        names.judge(FakeVision(public, {"what": "x", "open": True, "tied": False}), "Raycast", 2, [], said)
+        names.judge(runtime.local(FakeVision(public, {"what": "x", "open": True, "tied": False})), "Raycast", 2, [], said)
 
 
 def test_everyday_words_are_asked_how_they_are_used():
@@ -139,14 +142,14 @@ def test_everyday_words_are_asked_how_they_are_used():
 
     def run(use: str, *more) -> tuple[str, int]:
         v = FakeVision(word, {"what": "x", "use": use}, *more)
-        got = names.judge(v, "需求评审", 2, ["2026-12-08"], ["〔屏幕片段，12 月 8 日〕下午有个需求评审"])
+        got = names.judge(runtime.local(v), "需求评审", 2, ["2026-12-08"], ["〔屏幕片段，12 月 8 日〕下午有个需求评审"])
         assert got["look"] == {"what": "x", "use": use} and names.USE_VERSION in got["prompt"] and names.LOOK_VERSION not in got["prompt"]
         return got["verdict"], len(v.prompts)
     assert run("平常的词", {"what": "x", "level": "不是地方"}) == ("公开", 3)
     assert run("平常的词", {"what": "x", "level": "市以下"}) == ("隐私", 3)
     assert run("拿来当名字") == run("看不出") == ("拿不准", 2)
     with pytest.raises(BadAnswer):
-        names.judge(FakeVision(word, {"what": "x", "open": "知道", "tied": False}), "需求评审", 2, [], [])
+        names.judge(runtime.local(FakeVision(word, {"what": "x", "open": "知道", "tied": False})), "需求评审", 2, [], [])
 
 
 @pytest.mark.parametrize("name, kind", [
@@ -158,7 +161,7 @@ def test_below_city_from_the_table(name, kind):
     """行政区划表里市以下的，和名字用它开头的单位：不问模型，直接是隐私。"""
     assert names.below_city(name) == kind
     if kind:
-        got = names.judge(FakeVision(), name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻里说到" + name])
+        got = names.judge(runtime.local(FakeVision()), name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻里说到" + name])
         assert (got["verdict"], got["kind"], got["prompt"], got["look"]) == ("隐私", kind, None, None)
 
 
@@ -174,13 +177,13 @@ def test_places_are_judged_by_level_not_fame(name, kind, level, verdict):
     first, look, lv = {"what": "一个地方", "kind": kind, "verdict": "公开"}, {"what": "很有名", "open": "知道", "tied": False}, {"what": "x", "level": level}
     second = [{"what": "很有名", "use": "平常的词"}] if kind == "普通词" else [look, {"what": "很有名", "know": "知道"}]
     v = FakeVision(first, *([lv, *second] if kind == "地点" else [*second, lv]))      # 看着是地名的先问是哪一级，市以下的就不用再问
-    assert names.judge(v, name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻"])["verdict"] == verdict
+    assert names.judge(runtime.local(v), name, 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕新闻"])["verdict"] == verdict
     assert v.got == (second if kind == "地点" and verdict == "隐私" else [])
 
 
 def test_an_unsure_place_below_the_city_is_private_without_asking_him():
     v = FakeVision({"what": "像是地名", "kind": "地点", "verdict": "拿不准"}, {"what": "曼彻斯特南边的一个区", "level": "市以下"})
-    assert names.judge(v, "Didsbury", 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕Didsbury"])["verdict"] == "隐私"
+    assert names.judge(runtime.local(v), "Didsbury", 2, ["2026-12-08"], ["〔笔记，12 月 8 日〕Didsbury"])["verdict"] == "隐私"
 
 
 def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
@@ -582,7 +585,7 @@ def test_model_unavailable_passes_through():
         def ask(self, *a, **k):
             raise ModelUnavailable("连不上")
     with pytest.raises(ModelUnavailable):
-        names.judge(Down(), "x", 1, [], [])
+        names.judge(runtime.local(Down()), "x", 1, [], [])
 
 
 def test_a_server_being_replaced_does_not_stop_the_loop(lh, env):

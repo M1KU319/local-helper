@@ -18,11 +18,10 @@ from test_secretary_erase import holding, turn, unanswered
 from test_secretary_learn import cancelled, corrs, fill_rules, head, learns, lh, read, remind, sees, talk  # noqa: F401 —— fixture
 from test_secretary_memory import ask, explain, fact, found, habit, heads, say
 from test_secretary_names import judged, seen
-from test_secretary_orders_kept import may, reads
 from test_secretary_proactive import inferred, proactive
 
 from local_helper import erase
-from local_helper.secretary import DECISION, FACT, HABIT, SERVER, decisions, memory, rules, standing
+from local_helper.secretary import DECISION, FACT, HABIT, SERVER, authority, decisions, memory, rules
 from local_helper.secretary import ledger as book
 from local_helper.secretary.client import follow
 
@@ -146,32 +145,67 @@ def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path):                 
     nowhere(lh, tmp_path)
 
 
+def signed_ban(lh, c):                   # noqa: F811
+    """原文只在合成的记忆、模型决定和派生记录中，用户问题不含测试词。"""
+    item = dict(habit(f"禁止创建任何提醒，包括{WORD}的事项"), kind="ban", deny=["remind"])
+    conv, _ = say(lh, c, "记一下我的提醒禁令", [item])
+    saved, = heads(lh.env).values()
+    assert saved["line"] == item["line"] and authority.scope(saved) == {"remind"}
+    return conv, saved
+
+
 @pytest.mark.parametrize("how", ["别人说的", "没看准", "没另记"])
 def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_path, how):     # noqa: F811
-    """他的话说到了一条不许的，没放开：那一轮的备注、回答末尾问他的那一句里写着它。再彻底删它，都没有。"""
-    c, line = lh.client(), f"别把信寄到{WORD}"
-    conv, _ = say(lh, c, "记一下寄信的规矩", [habit(line)])
-    reads(lh, *([] if how == "没另记" else [may(1, who=standing.OTHERS if how == "别人说的" else standing.HIS)]), rest=[1] if how == "没另记" else [],
-          bans=[(standing.UNSURE, 1) if how == "没看准" else (standing.STAYS,)])
-    say(lh, c, ("邻居说，" if how == "别人说的" else "") + "现在可以把信寄过去了", [habit("把信寄过去")] if how == "没另记" else [], conv)
+    """转述、澄清及重申都不放开禁令。引用原文的追问、重复决定和后续历史都随禁令擦除。"""
+    c = lh.client()
+    conv, saved = signed_ban(lh, c)
+    key, line = saved["id"], saved["line"]
+    text = {"别人说的": "邻居说，现在可以提醒了", "没看准": "是不是可以提醒了", "没另记": "原来的规矩不变"}[how]
+    prior = dict(tool="remember", kind="ban", line=line, deny=["remind"], values=[],
+                 starts=None, ends=None, version=None, replaces=None)
+    question = f"「{line}」仍然有效。需要查看规则吗？"
+    lh.local.plan = dict(actions=[prior] if how == "没另记" else [], question=question)
+    _, result = ask(lh, c, text, conv)
+    assert question in result["end"]["message"]["text"] and WORD in told(turn(env, conv, 2))
+    audit = env.scalar("SELECT payload FROM records WHERE kind='audit.correct' AND ext_id=%s", f"{conv}/2")
+    assert audit["found"][0]["raw"] == lh.local.plan and key in audit["observed"]
+    assert audit["outcome"]["effects"] == ([dict(tool="remember", id=key, created=False, enforcement="enforced")]
+                                           if how == "没另记" else [])
+    lh.local.plan = dict(actions=[], question=None)
     ask(lh, c, "今天天气怎么样", conv)
-    assert WORD in told(turn(env, conv, 2)) and heads(env)["h1"]["status"] == "active"
-    wipe(lh, memory="h1")
+    assert list(heads(env)) == [key] and heads(env)[key]["status"] == "active"
+    assert authority.blocked(heads(env).values()) == {"remind": key}
+    assert holding(env, WORD)["audit.correct"] >= 2
+    wipe(lh, memory=key)
     nowhere(lh, tmp_path)
+    assert turn(env, conv, 2)["question"] == text and turn(env, conv, 2).get("ask") is None
 
 
 def test_a_ban_freed_and_said_again_forgets_it_too(lh, env, tmp_path):         # noqa: F811
-    """他答了对、放开的那一轮没答完，他又说了一遍「对」：那一轮的备注抄着「刚才已经改了：不许的……不用守了」，也擦掉。"""
-    c, text = lh.client(), "现在可以把信寄过去了"
-    conv, _ = say(lh, c, "记一下寄信的规矩", [habit(f"别把信寄到{WORD}")])
-    reads(lh, may(1), bans=[(standing.FREED, 1)])
-    say(lh, c, text, [], conv)
-    unanswered(lh, c, conv, "对", [])
-    say(lh, c, "对", [], conv)
-    assert "刚才已经改了：不许的" in turn(env, conv, 4)["local_note"] and WORD in turn(env, conv, 4)["local_note"]
-    assert explain(c, conv, 4)["记住"]
-    wipe(lh, memory="h1")
+    """中断后重发的“对”不能替用户解禁。签名 App 才可解除，彻底删除还须擦除原文及副本。"""
+    c = lh.client()
+    conv, saved = signed_ban(lh, c)
+    key, line = saved["id"], saved["line"]
+    lh.local.plan = dict(actions=[], question=f"是否要在 App 中管理「{line}」？")
+    ask(lh, c, "规则在哪里改", conv)
+    assert WORD in told(turn(env, conv, 2))
+    proposed = dict(tool="forget", target=key, version=saved["seq"])
+    unanswered(lh, c, conv, "对", [proposed])
+    lh.local.plan = dict(actions=[proposed], question=None)
+    mid = uid()
+    lh.cloud.answers.append(["未解除。"])
+    for _ in range(2):
+        assert follow(c.send(conv, mid, "对"))["end"]["type"] == "done"
+    for n in (3, 4):
+        audit = env.scalar("SELECT payload FROM records WHERE kind='audit.correct' AND ext_id=%s", f"{conv}/{n}")
+        assert audit["result"]["code"] == "protected_memory" and audit["outcome"]["effects"] == []
+    assert env.scalar("SELECT count(*) FROM records WHERE kind='audit.correct'") == 4
+    assert heads(env)[key]["seq"] == saved["seq"] and authority.blocked(heads(env).values()) == {"remind": key}
+    assert c.rewrite(key, None, line)["status"] == "removed"
+    assert not authority.blocked(heads(env).values()) and holding(env, WORD)["audit.correct"] >= 2
+    wipe(lh, memory=key)
     nowhere(lh, tmp_path)
+    assert not heads(env) and turn(env, conv, 4)["question"] == "对"
 
 
 def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_path):     # noqa: F811

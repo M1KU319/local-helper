@@ -10,9 +10,11 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 
 from .. import erase
+from . import authority
+from .authority import blocked
 from ..projections import errand as work
 from ..contracts import Conflict, Create, Move, Plan, Quota, Remember, Rename, Result, Target, Window
-from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, FACT, HABIT, MESSAGE, REMINDER, SERVER,
+from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
                again, consent, corrections, decisions, ledger, memory, period, retime, standing, tools, when)
 
 
@@ -22,6 +24,7 @@ class Snapshot:
     versions: dict[str, int]
     sources: set
     context: dict
+    observed: frozenset[str]
 
 
 def authenticate(conn, run):
@@ -33,9 +36,7 @@ def authenticate(conn, run):
         raise Conflict("unauthorized", retryable=False)
     if ledger.ms(row["t_event"]) != run.t_ms:
         raise Conflict("unauthorized", retryable=False)
-    device = conn.execute("SELECT revoked_at FROM devices WHERE device_id = %s FOR SHARE", (run.device_id,)).fetchone()
-    if not device or device["revoked_at"] is not None:
-        raise Conflict("revoked", retryable=False)
+    authority.device(conn, run.device_id)
 
 
 def authored(text: str) -> str:
@@ -54,13 +55,15 @@ def authored(text: str) -> str:
     return "".join(lines)
 
 
-def snapshot(app, run, history: int, recall: str) -> Snapshot:
+def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = None) -> Snapshot:
     app.catch_up()
     with app.pool.connection() as conn:
-        since = erase.ledger_top(conn)
+        since = previous.since if previous else erase.ledger_top(conn)
         authenticate(conn, run)
+        if previous and erase.wiped(conn, since):
+            raise Conflict("erased", retryable=False)
         at = datetime.fromtimestamp(run.t_ms / 1000, when.zone(run.tz))
-        past, sources = [], set()
+        past, sources = [], set(previous.sources) if previous else set()
         for number in range(max(1, run.turn - history), run.turn):
             row = ledger.question(conn, run.conversation, number)
             if row:
@@ -80,17 +83,21 @@ def snapshot(app, run, history: int, recall: str) -> Snapshot:
         reminders = [dict(id=r["ext_id"], version=r["seq"], **{k: r["payload"].get(k)
                      for k in ("text", "tz", "repeat", "due_ms", "fired_ms", "origin")}) for r in rows]
         memories = [dict(id=e["id"], version=e["seq"], line=e["line"], kind=e["kind"], ban=memory.banned(e),
-                         rule=(e.get("terms") or {}).get("preference") or e.get("rule")) for e in entries]
+                         rule=(e.get("terms") or {}).get("preference") or e.get("rule"),
+                         enforcement=memory.enforcement(e), deny=(e.get("terms") or {}).get("deny")) for e in entries]
         versions = {x["id"]: x["version"] for x in reminders + memories}
+        observed = frozenset(versions) | (previous.observed if previous else frozenset())
         return Snapshot(since, versions, sources, dict(user=user, at=at.isoformat(), zone=run.tz,
-                        now=app.now().isoformat(), history=past, reminders=reminders, memory=memories))
+                        now=app.now().isoformat(), history=past, reminders=reminders, memory=memories), observed)
 
 
 def current(row: dict | None, key: str, version: int, versions: dict):
     if row is None or key not in versions:
         raise Conflict("not_found", target=key)
-    if versions.get(key) != version or row["seq"] != version:
-        raise Conflict("stale", target=key, expected=version, current=row["seq"])
+    if row["seq"] != versions[key]:
+        raise Conflict("stale", target=key, submitted=version, observed=versions[key], current=row["seq"])
+    if versions[key] != version:
+        raise Conflict("invalid_version", target=key, submitted=version, observed=versions[key])
     if row.get("payload", row)["status"] != "active":
         raise Conflict("inactive", target=key)
 
@@ -145,10 +152,6 @@ def protected(e):
             or (e.get("rule") or {}).get("kind") in ("hours", "daily"))
 
 
-def blocked(entries):
-    return {tool: e["id"] for e in entries if memory.banned(e) and not period.coming(e["line"]) for tool in (e.get("terms") or {}).get("deny", ())}
-
-
 def dates(a):
     line(a.line)
     try:
@@ -161,15 +164,35 @@ def dates(a):
 
 
 def check_bans(conn, actions):
-    existing = blocked(memory.habits(conn))
+    authority.require(conn, *(a.tool for a in actions))
     today = period.today()
-    pending = {name: a for a in actions if isinstance(a, Remember) and a.kind == "ban"
-               and (dates(a)[0] or today) <= today for name in a.deny or ()}
     for a in actions:
-        if a.tool in existing:
-            raise Conflict("forbidden", tool=a.tool, policy=existing[a.tool], retryable=False)
-        if a.tool in pending and a is not pending[a.tool]:
-            raise Conflict("forbidden", tool=a.tool, policy="current", retryable=False)
+        if not isinstance(a, Remember):
+            continue
+        if a.kind != "ban":
+            if a.deny or a.enforcement is not None:
+                raise Conflict("invalid_ban")
+            continue
+        if isinstance(a.rule, Window) and a.rule.start == a.rule.end:
+            raise Conflict("invalid_rule")
+        scoped = bool(a.deny) or isinstance(a.rule, (Quota, Window))
+        if a.enforcement == "recorded" and not scoped and len(actions) == 1:
+            continue
+        if not scoped or a.enforcement == "clarify":
+            raise Conflict("ban_scope_required", retryable=False)
+        if a.enforcement == "recorded":
+            raise Conflict("conflicting_ban", retryable=False)
+        if (dates(a)[0] or today) <= today:
+            for other in actions:
+                if other is not a and other.tool in (a.deny or ()):
+                    raise Conflict("forbidden", tool=other.tool, policy="current", retryable=False)
+
+
+def memory_effect(action: Remember, key: str, created: bool) -> dict:
+    effect = dict(tool=action.tool, id=key, created=created)
+    if action.kind == "ban":
+        effect["enforcement"] = action.enforcement or "enforced"
+    return effect
 
 
 def memorize(conn, a: Remember, entries, ids, origin, seen, t, stamp, hush=None):
@@ -181,8 +204,6 @@ def memorize(conn, a: Remember, entries, ids, origin, seen, t, stamp, hush=None)
     kind = FACT if a.kind == "fact" else HABIT
     if a.rule and (kind != HABIT or isinstance(a.rule, (Quota, Window)) != (a.kind == "ban")):
         raise Conflict("invalid_rule")
-    if a.deny and a.kind != "ban":
-        raise Conflict("invalid_ban")
     if a.section is not None and (kind != FACT or a.section not in memory.SECTIONS):
         raise Conflict("invalid_section", sections=memory.SECTIONS)
     vals = memory.check_values([v.model_dump() for v in a.values], a.line) if a.values is not None else None
@@ -191,21 +212,31 @@ def memorize(conn, a: Remember, entries, ids, origin, seen, t, stamp, hush=None)
     old = entries.get(a.replaces)
     if old and old["kind"] != kind:
         raise Conflict("kind_conflict", target=a.replaces)
-    twin = next((x for x in entries.values() if x["status"] == "active" and x["kind"] == kind and x["line"] == value
-                 and (a.kind != "ban" or memory.banned(x))), None)
+    twin = next((x for x in entries.values() if x["status"] == "active" and x["kind"] == kind and x["line"] == value), None)
     if twin:
-        if a.rule and (twin.get("terms") or {}).get("preference") != a.rule.model_dump():
-            raise Conflict("conflicting_preference", target=twin["id"])
-        if a.deny and set(a.deny) != set((twin.get("terms") or {}).get("deny", ())):
-            raise Conflict("conflicting_ban", target=twin["id"], retryable=False)
+        terms = twin.get("terms") or {}
         if old and old != twin:
             raise Conflict("duplicate_destination", target=twin["id"])
-        if origin.get("errand") or protected(twin) or twin["origin"]["by"] != "said":
-            return twin["id"], [], False
-        metadata = {"origin": origin, "said_in": origin}
-        return twin["id"], [memory.version(twin, metadata, origin, t, seen)], False
+        if a.section is not None and twin["section"] != a.section:
+            raise Conflict("conflicting_section", target=twin["id"])
+        if a.rule and (terms.get("preference") or twin.get("rule")) != a.rule.model_dump():
+            raise Conflict("conflicting_preference", target=twin["id"])
+        if a.kind == "ban" and (not memory.banned(twin) or set(a.deny or ()) != authority.scope(twin)
+                                or (a.enforcement or "enforced") != memory.enforcement(twin)):
+            raise Conflict("conflicting_ban", target=twin["id"], retryable=False)
+        # A duplicate never transfers ownership. Privacy and masking can only tighten.
+        changes = memory.tighten(twin, hush, vals)
+        if not (origin.get("errand") or protected(twin) or twin["origin"]["by"] != "said"
+                or twin["origin"].get("errand")):
+            changes["said_in"] = origin
+        rows = [memory.version(twin, changes, origin, t, seen)] if changes else []
+        return twin["id"], rows, False
     mid = ids(kind)
-    terms = {"kind": standing.BAN, "on": None, "but": None} if a.kind == "ban" else None
+    terms = None
+    if a.kind == "ban":
+        terms = {"kind": standing.BAN, "enforcement": a.enforcement or "enforced", "on": None, "but": None}
+    elif a.kind == "habit":
+        terms = {"kind": standing.DO, "on": None, "but": None}
     if a.deny:
         terms["deny"] = a.deny
     if a.rule:
@@ -232,6 +263,18 @@ def verify(conn, records, seqs):
 
 def background(conn, blobs, records, max_bytes, *, message_id=None):
     """Inside Entrance.write's locked transaction, after checking deletion and source claims."""
+    for item in records:
+        p = item["payload"]
+        if item["kind"] == LEARN and (answered := p.get("answered")):
+            authority.device(conn, answered.get("device_id"))
+        if item["kind"] == CORRECTION and p.get("status") == "undone":
+            authority.device(conn, p["undone"]["device_id"])
+            # Restore the changed field. Reversing a cancellation reactivates a reminder.
+            operation = {corrections.CANCEL: "remind", corrections.REWORD: "rename",
+                         corrections.RETIME: "move", corrections.SKIP: "move"}.get(p["action"])
+            if not operation:
+                raise Conflict("invalid_change", retryable=False)
+            authority.require(conn, operation)
     audits = [r for r in records if r["kind"] == AUDIT_INFERRED]
     if any(ledger.head(conn, AUDIT_INFERRED, r["ext_id"]) for r in audits):
         return []
@@ -239,15 +282,14 @@ def background(conn, blobs, records, max_bytes, *, message_id=None):
         raise Conflict("unauthorized", retryable=False)
     if audits:
         row = ledger.head(conn, MESSAGE, message_id)
-        if not row or not conn.execute("SELECT 1 FROM devices WHERE device_id=%s AND revoked_at IS NULL FOR SHARE",
-                                       (row["device_id"],)).fetchone():
-            raise Conflict("revoked", retryable=False)
+        if not row:
+            raise Conflict("unauthorized", retryable=False)
+        authority.device(conn, row["device_id"])
         if any(r["ext_id"] != f"{row['payload']['conversation_id']}/{row['payload']['turn']}" for r in audits):
             raise Conflict("unauthorized", retryable=False)
     effects = [r for r in records if r["kind"] == REMINDER]
     if effects:
-        forbidden = blocked(memory.habits(conn))
-        active = None
+        required = set()
         for r in effects:
             key, p = r["ext_id"], r["payload"]
             tool = "followup" if p.get("origin") == "inferred" else "remind"
@@ -256,19 +298,9 @@ def background(conn, blobs, records, max_bytes, *, message_id=None):
                            (p.get("conversation_id"), p.get("turn")) !=
                            (row["payload"]["conversation_id"], row["payload"]["turn"])):
                 raise Conflict("unauthorized", retryable=False)
-            if creating and (audits or p.get("memo")):
-                # Two independently planned background jobs may have read the same old snapshot.
-                if active is None:
-                    active = [h["payload"] for h in again.active(conn) if again.coming(h["payload"])]
-                for current in active:
-                    if (current["text"], current["due_ms"]) != (p["text"], p["due_ms"]):
-                        continue
-                    if tool == "followup" or (current["origin"] != "inferred" and current["tz"] == p["tz"]
-                                              and current.get("repeat") == p.get("repeat")):
-                        raise Conflict("already_exists", target=current["reminder_id"])
-                active.append(p)
-            if tool in forbidden and (tool == "followup" or creating):
-                raise Conflict("forbidden", tool=tool, policy=forbidden[tool], retryable=False)
+            if tool == "followup" or creating:
+                required.add(tool)
+        authority.require(conn, *sorted(required))
     seqs = ledger.append(conn, blobs, SERVER, records, max_bytes)
     if effects or audits:
         verify(conn, records, seqs)
@@ -305,7 +337,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             records, effects, lines, touched = [], [], [], set()
             entries = memory.as_now(conn) if writes_memory else {}
             ids = memory.Ids(conn) if writes_memory else None
-            added, changes, saved, repeated, twins = [], [], [], [], []
+            added, changes, saved, repeated = [], [], [], []
             if plan.question is not None and not plan.question.strip():
                 raise Conflict("empty_question")
             check_bans(conn, plan.actions)
@@ -332,8 +364,11 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                             saved.append(dict(id=mid, replaced=target))
                         else:
                             repeated.append(mid)
-                        effects.append(dict(tool=a.tool, id=mid, created=created))
+                        effect = memory_effect(a, mid, created)
+                        effects.append(effect)
                         lines.append((f"已记下 {mid}" + (f"，替换了 {target}" if target else "")) if created else f"已有相同记忆 {mid}")
+                        if effect.get("enforcement") == "recorded":
+                            lines[-1] = f"{mid} 仅保存原文，尚未启用强制约束"
                     else:
                         rows, c = memory.withdrawn(conn, entries, e, origin, where, t, more=seen, again=False)
                         if not c:
@@ -350,20 +385,16 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     if dest in destinations:
                         raise Conflict("duplicate_action")
                     destinations.add(dest)
-                    have = again.same_reminder(conn, a.text, due, w.repeat, a.schedule.zone)
-                    rid = have["reminder_id"] if have else str(uuid.uuid4())
+                    rid = str(uuid.uuid4())
                     p = dict(reminder_id=rid, conversation_id=run.conversation, turn=run.turn, text=a.text,
                              due_ms=due, tz=a.schedule.zone, status="active", fired_ms=None, created_ms=t, origin="asked",
                              when=a.schedule.at, how=w.how, repeat=w.repeat, seen=consent.pack(seen), **stamp)
-                    if have:
-                        twins.append(p)
-                    else:
-                        records += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
-                            p, message_id=run.message_id, said_ms=run.t_ms)]
-                        added.append(dict(reminder_id=rid, what=a.text, due=w.due.isoformat(),
-                                          repeat=w.repeat and w.repeat["text"]))
-                    effects.append(dict(tool=a.tool, id=rid, due_ms=due, created=not have))
-                    lines.append(("已有提醒 " if have else "已建提醒 ") + again.line(p, now))
+                    records += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(
+                        p, message_id=run.message_id, said_ms=run.t_ms)]
+                    added.append(dict(reminder_id=rid, what=a.text, due=w.due.isoformat(),
+                                      repeat=w.repeat and w.repeat["text"]))
+                    effects.append(dict(tool=a.tool, id=rid, due_ms=due, created=True))
+                    lines.append("已建提醒 " + again.line(p, now))
                 else:
                     row = ledger.head(conn, REMINDER, target)
                     current(row, target, a.version, snap.versions)
@@ -388,17 +419,19 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             if failure:
                 lines.append(f"操作未执行（{failure.code}）")
             outcome = {"effects": effects, "lines": lines, "question": plan.question}
+            if failure:
+                outcome["error"] = failure.code
             result = failure or Result("ok", outcome)
             if trace:
                 trace[-1]["result"] = asdict(result)
             audits = dict(conversation=run.conversation, turn=run.turn, because="agent",
                           error=failure and failure.code, **stamp)
             fixed = dict(**audits, made=changes, found=trace, outcome=outcome, result=asdict(result),
-                         observed=list(snap.versions),
+                         observed=sorted(snap.observed),
                          reminder_ids=[e["id"] for e in effects if e["tool"] not in ("remember", "forget")],
                          memory_ids=[e["id"] for e in effects if e["tool"] in ("remember", "forget")],
                          unclear=[], again=[], local_note=None)
-            asked = dict(**audits, made=added, asked_again=twins, pending_out=[], unclear=[], quoted=[],
+            asked = dict(**audits, made=added, asked_again=[], pending_out=[], unclear=[], quoted=[],
                          seen=consent.pack(seen), local_note=None)
             kept = dict(**audits, made=saved, same=repeated, open=[])
             run.abort.check()
@@ -441,7 +474,7 @@ def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=N
             stamp = stamp or {}
             origin = dict(by="said", conversation_id=None, turn=None, message_id=None, t_ms=ledger.ms(row["t_event"]),
                           tz=errands.zone_of(row["tz_offset_min"], row["t_event"]), errand={"id": work.id_of(key), "step": key})
-            observed, destinations = [], set()
+            observed, destinations, effects = [], set(), []
             if plan.actions:
                 entries, ids = memory.as_now(conn), memory.Ids(conn)
             for a in plan.actions:
@@ -451,13 +484,14 @@ def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=N
                 destinations.add(dest)
                 mid, rows, created = memorize(conn, a, entries, ids, origin, consent.born(origin), t, stamp, private[a.line])
                 observed.append(mid)
+                effects.append(memory_effect(a, mid, created))
                 if created:
                     made.append(dict(id=mid, replaced=None))
                     lines.append(f"已在本机记下 {mid}")
                 recs += rows
             if plan.question:
                 lines.append(plan.question)
-            outcome = Result("ok", {"lines": lines})
+            outcome = Result("ok", {"lines": lines, "effects": effects})
             if trace:
                 trace[-1].setdefault("result", asdict(outcome))
             audit = dict(because="errand", stay=stay, made=made, observed=observed, found=trace, **stamp)

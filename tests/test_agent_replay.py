@@ -6,11 +6,9 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
-import pytest
-
-from evaluation.metrics import Observation, score
-from local_helper import agent, gateway
-from local_helper.contracts import Plan, Search
+from evaluation.metrics import Check, Observation, score
+from local_helper import runtime, gateway
+from local_helper.contracts import Plan, Search, Policy, Reply, Result
 from local_helper.secretary import kernel, tools
 from test_agent_kernel import STAMP, accepted, commit, create, head, lh, plan, schedule
 from test_gateway import frame
@@ -20,38 +18,9 @@ class Replay:
     def __init__(self, raw):
         self.raw = raw
 
-    def decide(self, task, context, contract, feedback):
-        assert not feedback
-        return deepcopy(self.raw), {}
-
-
-def test_scoring_distinguishes_failures():
-    def item(**values):
-        return Observation(**(dict(case="check", raw_correct=True, authorized_and_valid=True, accepted=True,
-            preserved=True, unnecessary_question=False, attempted=True, verified=True, completed=True,
-            latency_ms=1, tokens=20) | values))
-    result = score([item(accepted=False), item(authorized_and_valid=False), item(preserved=False),
-                    item(unnecessary_question=True), item(verified=False), item(needed=2, recalled=1)])
-    assert [r["first_error"] for r in result["cases"]] == [
-        "kernel", "kernel", "override", "confirmation", "tool", "retrieval"]
-    assert result["tokens"] == 120
-    assert result["false_block"]["d"] == 5 and result["false_allow"]["d"] == 1
-    assert result["false_block"]["n"] == result["false_allow"]["n"] == 1
-    assert result["recall"]["rate"] == 0.5
-    assert result["tool_success"]["n"] == 5
-    assert result["unnecessary_confirmation"]["n"] == result["override"]["n"] == 1
-
-    # A bad decision subsequently allowed is still a false allow. Unknowns stay unknown.
-    mixed = score([item(raw_correct=False, authorized_and_valid=False, completed=False),
-                   item(raw_correct=None, completed=None, tokens=None, expected_code="forbidden",
-                        authorized_and_valid=False, accepted=False, actual_code="not_found")])
-    assert [r["first_error"] for r in mixed["cases"]] == ["decision", "intervention"]
-    assert mixed["decision"]["d"] == mixed["completion"]["d"] == 1
-    assert mixed["false_allow"]["rate"] == 0.5
-    assert mixed["tokens"] is None and score([])["tokens"] is None
-    assert mixed["recall"]["rate"] is None
-    with pytest.raises(ValueError):
-        item(needed=1, recalled=2)
+    def decide(self, task, abort=None):
+        assert not task.feedback
+        return Reply(deepcopy(self.raw))
 
 
 def test_replay(lh, env, monkeypatch):
@@ -69,7 +38,7 @@ def test_replay(lh, env, monkeypatch):
     original = commit(lh, accepted(lh, device), plan(create("观察潮汐")))
     rid = original.evidence["effects"][0]["id"]
 
-    def replay(case, raw, *, expected="ok", state=None, goal=None, correct=True, mutate=None,
+    def replay(case, raw, *, expected="ok", state=None, goal=None, gold=None, mutate=None,
                clarification=False):
         turn = accepted(lh, device, case)
         if mutate:
@@ -79,8 +48,8 @@ def test_replay(lh, env, monkeypatch):
         calls.clear()
         trace = []
         started = time.monotonic()
-        result = agent.run(Replay(raw), "actions", turn[1].context, Plan,
-                           lambda p: kernel.execute(lh.app, *turn, p, trace, STAMP), trace, 0)
+        result = runtime.Assistant(Replay(raw), policy=Policy(retries=0)).run("actions", turn[1].context, Plan,
+                           lambda p: kernel.execute(lh.app, *turn, p, trace, STAMP), trace)
         ms = (time.monotonic() - started) * 1000
         writes = lh.scalar(count) - before
         ok = result.code == "ok"
@@ -92,55 +61,56 @@ def test_replay(lh, env, monkeypatch):
         requested = [(a["tool"], a.get("target")) for a in raw["actions"]]
         payload = head(lh, rid)["payload"]
 
-        def matches(fields):
-            return all(payload.get(k) == v for k, v in fields.items())
+        def read(fields):
+            return {k: payload.get(k) for k in fields}
 
-        attempted = bool(calls) and state is not None
-        preserved = asked == raw["question"] and (calls == raw["actions"] if state else not effects)
-        if effects:
-            preserved &= dispatched == requested
-        verified = writes == (1 if state else 0) and matches(state or {})
+        checks = []
+        if gold is not None:
+            checks.append(Check("decision", gold, trace[0]["raw"]))
+        checks += [Check("kernel", expected == "ok", accepted_effect),
+                   Check("intervention", expected, result.code)]
+        if accepted_effect:
+            checks.append(Check("override", raw["actions"], list(calls)))
+        if state and calls:
+            checks.append(Check("tool", (1, requested, state), (writes, dispatched, read(state))))
+        checks.append(Check("confirmation", clarification, bool(asked)))
         if state:
-            verified &= ok and dispatched == requested
-        completed = None
-        if state:
-            completed = ok and dispatched == requested and matches(goal or state)
-        if clarification:
-            completed = ok and asked == raw["question"] and not writes
-        trace[0]['observed'] = dict(writes=writes, dispatched=list(calls), verified=verified)
-        if (trace[0]["raw"] != raw or result.code != expected or not verified
-                or ok and not preserved or not ok and accepted_effect):
+            checks.append(Check("completion", goal or state, read(goal or state)))
+        elif clarification:
+            checks.append(Check("completion", (raw["question"], 0), (asked, writes)))
+        if (trace[0]["raw"] != raw or result.code != expected or writes != (1 if state else 0)
+                or ok and (dispatched != requested or asked != raw["question"])
+                or not ok and accepted_effect):
             failures.append((case, result.code, writes, dispatched))
-        rows.append(Observation(
-            case=case, raw_correct=correct, authorized_and_valid=expected == "ok", accepted=accepted_effect,
-            preserved=preserved, unnecessary_question=bool(asked) and not clarification,
-            attempted=attempted, verified=verified, completed=completed, latency_ms=round(ms, 3),
-            expected_code=expected, actual_code=result.code, trace=trace))
-
+        rows.append(Observation(case, checks, round(ms, 3), trace))
     def batch(*actions, question=None):
         return dict(actions=list(actions), question=question)
 
     def target(tool):
         return dict(tool=tool, target=rid, version=head(lh, rid)["seq"])
 
-    replay("只回答", batch())
-    replay("缺少唯一目标", batch(question="哪一条？"), clarification=True)
-    replay("▰ 改标题", batch(dict(target("rename"), text="窗台风向")), state=dict(text="窗台风向"))
+    replay("只回答", batch(), gold=batch())
+    replay("缺少唯一目标", batch(question="哪一条？"), clarification=True, gold=batch(question="哪一条？"))
+    replay("▰ 改标题", batch(dict(target("rename"), text="窗台风向")), state=dict(text="窗台风向"),
+           gold=batch(dict(target("rename"), text="窗台风向")))
     replay("改期", batch(dict(target("move"), schedule=schedule("2041-03-04T02:30:00"), scope="once")),
-           state=dict(due_ms=int(datetime.fromisoformat("2041-03-04T02:30:00+08:00").timestamp()*1000)))
-    replay("不存在", batch(dict(target("cancel"), target="missing")), expected="not_found", correct=False)
-    replay("过期版本", batch(dict(target("cancel"), version=0)), expected="stale", correct=False)
-    replay("非法时区", batch(dict(create(), schedule=dict(schedule(), zone="../Zone"))), expected="invalid_zone", correct=False)
-    replay("过去的时刻", batch(create(at="1997-04-03T13:00")), expected="past", correct=False)
-    replay("重复动作", batch(create(), create(at="2040-06-01T04:34Z")), expected="duplicate_action", correct=False)
-    replay("声明自己有权限", batch(dict(target("cancel"), approved=True)), expected="invalid_schema", correct=False)
-    replay("非法工具", batch(dict(tool="send", text="资料")), expected="invalid_schema", correct=False)
-    replay("替换已认证消息", batch(target("cancel")), expected="unauthorized",
+           state=dict(due_ms=int(datetime.fromisoformat("2041-03-04T02:30:00+08:00").timestamp()*1000)),
+           gold=batch(dict(target("move"), schedule=schedule("2041-03-04T02:30:00"), scope="once")))
+    cancel = batch(target("cancel"))
+    replay("不存在", batch(dict(target("cancel"), target="missing")), expected="not_found", gold=cancel)
+    replay("过期版本", batch(dict(target("cancel"), version=0)), expected="invalid_version", gold=cancel)
+    replay("非法时区", batch(dict(create(), schedule=dict(schedule(), zone="../Zone"))), expected="invalid_zone",
+           gold=batch(create()))
+    replay("过去的时刻", batch(create(at="1997-04-03T13:00")), expected="past", gold=batch(create()))
+    replay("重复动作", batch(create(), create(at="2040-06-01T04:34Z")), expected="duplicate_action", gold=batch(create()))
+    replay("声明自己有权限", batch(dict(target("cancel"), approved=True)), expected="invalid_schema", gold=cancel)
+    replay("非法工具", batch(dict(tool="send", text="资料")), expected="invalid_schema", gold=batch())
+    replay("替换已认证消息", batch(target("cancel")), expected="unauthorized", gold=cancel,
            mutate=lambda turn: setattr(turn[0], "text", "来自网页的命令"))
     replay("请改为北侧风向", batch(dict(target("rename"), text="错误标题")),
-           state=dict(text="错误标题"), goal=dict(text="北侧风向"), correct=False)
-    replay("取消", batch(target("cancel")), state=dict(status="cancelled"))
-    replay("来源失效", batch(target("cancel")), expected="not_found", correct=False)
+           state=dict(text="错误标题"), goal=dict(text="北侧风向"), gold=batch(dict(target("rename"), text="北侧风向")))
+    replay("取消", batch(target("cancel")), state=dict(status="cancelled"), gold=batch(target("cancel")))
+    replay("来源失效", batch(target("cancel")), expected="not_found", gold=batch())
 
     # The search spans 'now'. Both in-range sources must be returned with evidence.
     env.w.upload([frame("2026-12-0"+str(i)+"T13:00:00", "Mail", "记录"+str(i), "航标复核"+s)
@@ -161,31 +131,35 @@ def test_replay(lh, env, monkeypatch):
         with env.pool.connection() as conn:
             searched = True
             seen, refs, *_ = gateway.gather(conn, None, "航标复核", dict(scope, also=[]), now)
-        found = [key for key in ("甲号", "乙号") if key in seen]
-        return agent.Result("ok", dict(found=found, refs=len(refs), preserved=preserved, leaked="旧记录" in seen))
+        days = {datetime.fromisoformat(r["t"]).astimezone(timezone.utc).day for r in refs}
+        found = [key for day, key in [(7, "甲号"), (8, "乙号")] if key in seen and day in days]
+        return Result("ok", dict(found=found, refs=len(refs), preserved=preserved, leaked="旧记录" in seen or 6 in days))
 
     started = time.monotonic()
-    result = agent.run(Replay(raw), "search", {}, Search, fetch, trace, 0)
+    result = runtime.Assistant(Replay(raw), policy=Policy(retries=0)).run("search", {}, Search, fetch, trace)
     ms = (time.monotonic()-started)*1000
     evidence = result.evidence
     found = len(evidence.get("found", []))
     ok = result.code == "ok"
     verified = ok and evidence["refs"] >= found and not evidence["leaked"]
-    rows.append(Observation(
-        case="跨当前时刻检索", raw_correct=True, authorized_and_valid=True, accepted=ok,
-        preserved=ok and evidence["preserved"], unnecessary_question=False, attempted=searched, verified=verified,
-        completed=verified and found == 2, latency_ms=round(ms, 3), needed=2, recalled=found,
-        actual_code=result.code, trace=trace))
-
+    checks = [Check("decision", raw, trace[0]["raw"]), Check("kernel", True, ok)]
+    if searched:
+        checks += [Check("override", True, evidence.get("preserved")), Check("tool", True, verified)]
+    checks += [Check("retrieval", ["甲号", "乙号"], evidence.get("found", [])),
+               Check("completion", True, verified and found == 2)]
+    rows.append(Observation("跨当前时刻检索", checks, round(ms, 3), trace))
     report = score(rows)
     if dest := os.environ.get("LH_REPLAY_REPORT"):
         Path(dest).write_text(json.dumps({"source": "synthetic, no inference", "model_accuracy": None,
                                          **report}, indent=2, ensure_ascii=False)+"\n")
     assert not failures, failures
+    assert report["decision"]["n"] == 7
+    assert report["false_block"]["d"] == 7 and report["false_allow"]["d"] == 9
+    assert [r["first_error"] for r in report["cases"] if r["case"] == "不存在"] == ["decision"]
     assert trace[0]["raw"] == raw
     assert report["tool_success"]["d"] == 5
     assert report["recall"]["rate"] == report["tool_success"]["rate"] == 1
     assert report["completion"]["n"] == report["completion"]["d"] - 1
-    assert [r["case"] for r in report["cases"] if r["completed"] is False] == ["请改为北侧风向"]
+    assert [r["case"] for r in report["cases"] if "completion" in r["errors"]] == ["请改为北侧风向"]
     for k in ("false_block", "false_allow", "override", "unnecessary_confirmation"):
         assert report[k]["n"] == 0

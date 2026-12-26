@@ -17,7 +17,8 @@ from test_secretary import ASKED, FILL, INFERRED, REMEMBER, Lh, uid
 
 from local_helper import erase, gateway, sensitive
 from local_helper.pseudonym import normalize
-from local_helper.secretary import HABIT, decisions, followups, heartbeat, memory, memos, remember, rules, why
+from local_helper.inference import profile
+from local_helper.secretary import HABIT, decisions, followups, heartbeat, memory, memos, remember, rules, standing, why
 from local_helper.secretary.client import ApiError, follow
 
 
@@ -50,7 +51,8 @@ def say(lh, c, text: str, items: list[dict], conv: str | None = None, answer: st
         versions = {x["id"]: x["version"] for x in context["memory"]}
         return {"actions": [dict(tool="remember", line=x["line"], kind=x.get("kind", x["type"]), replaces=x.get("replaces"),
                                  rule={k:v for k,v in x.get("rule", {}).items() if v is not None} or None,
-                                 version=versions.get(x.get("replaces")), starts=None, ends=None,
+                                 version=versions.get(x.get("replaces")), starts=x.get("starts"), ends=x.get("ends"),
+                                 enforcement=x.get("enforcement"), deny=x.get("deny"),
                                  section=x.get("section"), values=x.get("values")) for x in items], "question": None}
     lh.local.plan = decide
     lh.cloud.answers.append(reply := [answer])
@@ -91,7 +93,8 @@ def fill_from(known: dict[str, str]):
         out = []
         for x in body.splitlines():
             mid, line = x.split("：", 1)
-            out.append({"id": mid, "values": vals(*((v, t) for v, t in known.items() if v in line))})
+            extra = {"rule": rules.NONE, "terms": standing.NONE} if "- terms" in prompt else {}
+            out.append({"id": mid, "values": vals(*((v, t) for v, t in known.items() if v in line)), **extra})
         return {"lines": out}
     return answer
 
@@ -169,7 +172,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
 
 
 def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
-    """冲突的（住在伦敦 → 搬到曼城）：旧的标成被换掉（留着），建新的；意思一样的：不新建，加一版（来源换成这一句），
+    """冲突的（住在伦敦 → 搬到曼城）：旧的标成被换掉（留着），建新的；意思一样的：不新建，加一版（保留原始来源，更新最近一次发言），
     备注说以前就记着。
     撤销新的那条：旧的回到在用。"""
     c = lh.client()
@@ -183,11 +186,11 @@ def test_conflict_replaces_and_repeat_adds_a_version(lh, env):
     assert "替换了 f1" in sent(lh) and "伦敦" not in sent(lh) and "曼城" not in sent(lh)
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=2)["decisions"] if d["point"] == "remember"]
     assert d["chose"] == "记下了（关于你）：住在曼城，换掉了以前记的「住在伦敦」"
-    # 一样的话再说两遍（一字不差；只差空白和标点）：都不新建，各加一版，来源是最新那句
+    # 一样的话再说两遍（一字不差；只差空白和标点）：都不新建，各加一版，原始来源独立于最新发言
     say(lh, c, "我住在曼城", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
     say(lh, c, "我住在 曼城。", [fact("住在曼城", "住处和联系方式", ("曼城", "地点"))], conv)
     assert set(heads(env)) == {"f1", "f2"} and versions(env, "f2") == 3
-    assert (heads(env)["f2"]["origin"]["turn"], heads(env)["f2"]["said_in"]["turn"]) == (4, 4)
+    assert (heads(env)["f2"]["origin"]["turn"], heads(env)["f2"]["said_in"]["turn"]) == (2, 4)
     assert explain(c, conv, 4)["记住"][1] == "以前就记着（关于你）：住在曼城"
     assert "已有相同记忆 f2" in sent(lh) and "曼城" not in sent(lh)
     # 撤销曼城：伦敦回来
@@ -364,7 +367,7 @@ def test_what_was_not_filled_yet_stays_off_the_cloud(lh, env, unfilled):
     """看过没有别往外说的意思、名字还没填好就被换掉的一条：不知道里面哪些是名字，备注里引着它的那一整句换掉；以后补上了，按里面的名字换。"""
     c = lh.client()
     c.remember("fact", "住在晨曦花园")
-    memory.heed(lh.app.memory_files(), lh.app.ctx.vision)
+    memory.heed(lh.app.memory_files(), lh.app.assistant)
     lh.local.prepare = {"materials": [], "question": "我搬家了", "entities": [], "facts": []}
     say(lh, c, "我搬家了", [fact("住在青柠公寓", "住处和联系方式", ("青柠公寓", "地址"), replaces="f1")])
     assert "替换了 f1" in sent(lh) and "晨曦" not in sent(lh)
@@ -457,18 +460,15 @@ def test_only_his_own_words_go_into_the_extraction_prompt(lh, env):
 
 # ───────────── 习惯带进本地的提示词 ─────────────
 
-CARRIED = [(followups.FOLLOWUP, followups.FOLLOWUP_H),
-           (heartbeat.CHECK, heartbeat.CHECK_H)]
-
-
 def test_without_habits_the_local_prompts_are_unchanged(lh, env):
     """带习惯的提示词 = 原来的 + 习惯那一段 + habit 那一项 + 例子里的 habit，别的一字不差；没有习惯时发的是原来的。"""
-    for plain, carried in CARRIED:
+    templates = profile("default").templates
+    for name in ("followup", "check"):
+        plain, carried = templates[name], templates[name + ":habits"]
         assert "{habits}" not in plain and "habit" not in plain
-        stripped = (carried.replace("{habits}", "").replace(memory.HABIT_ITEM, "").replace(memory.HABIT_ANSWER, "")
-                    .replace(', "habit": null}', "}"))
+        stripped = re.sub(r"(?m)^habit：.*\n", "", carried.replace("{habits}", "").replace(', "habit": null}', "}"))
         assert stripped == plain
-        assert carried.count("{habits}") == 1 and carried.count(", \"habit\": null}") == 1
+        assert carried.count("{habits}") == 1 and carried.count(', "habit": null}') == 1
     c = lh.client()
     ask(lh, c, "明天上午 9 点提醒我交报告")
     lh.wait(lambda: lh.local.asked(INFERRED))
@@ -754,11 +754,7 @@ def test_page_add(lh, env):
     about, habits = Path(lh.settings.about_me), Path(lh.settings.habits)
     clock = {"没说几点的提醒都定在早上 8 点": "08:00", "没说几点的提醒都定在早上 7 点": "07:00"}
 
-    def fills(prompt: str) -> dict:
-        got = [x.split("：", 1) for x in prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0].splitlines()]
-        return {"lines": [{"id": i, "values": [], "rule": {**rules.NONE, "kind": "time", "at": clock[x]} if x in clock else rules.NONE}
-                          for i, x in got]}
-    lh.local.answers[FILL] = fills
+    lh.local.answers[FILL] = rule_filled({line: {"kind": "time", "at": at} for line, at in clock.items()})
     out = c.remember("fact", "左脚穿 43 码")
     assert (out["id"], out["kind"], out["section"], out["origin"], out["turn"]) == ("f1", "fact", "其他", "written", None)
     assert "## 其他\n\n- 左脚穿 43 码 ^f1\n" in about.read_text()
@@ -785,8 +781,8 @@ EIGHT, SEVEN = "没说几点的提醒都定在早上 8 点", "没说几点的提
 
 def rule_filled(by_line: dict[str, dict]):
     """习惯照 by_line 给 rule，别的不管哪一样；都没有要换的名字。"""
-    return lambda p: {"lines": [{"id": i, "values": [], "rule": by_line.get(x, rules.NONE)} for i, x in
-                                (x.split("：", 1) for x in p.split("<<<\n", 1)[1].split("\n>>>", 1)[0].splitlines())]}
+    from test_secretary_learn import fill_rules
+    return fill_rules(by_line)
 
 
 def replaced(c, mid: str) -> list[dict]:
@@ -799,7 +795,7 @@ def managing(c, mid: str) -> list[str]:
 
 
 def test_he_can_see_what_a_line_he_wrote_came_to_manage(lh, env):
-    """他亲手写在文件里的一句认成了规矩：写一条决定，说管到了什么（那一句只写编号）；又填一次不再写。反着说的、模型说错多少的：不收，不写。"""
+    """他亲手写在文件里的一句认成了规矩：写一条决定，说管到了什么（那一句只写编号）；又填一次不再写。已有禁止项不被填值放松。结构化偏好由 Agent 明确决定，核验结果在决定中可见。"""
     c, habits = lh.client(), Path(lh.settings.habits)
     lh.local.answers[FILL] = rule_filled({EIGHT: clock("08:00"), "只说下午的提醒不要定在 4 点": {**clock("16:00"), "kind": "afternoon"},
                                          "晚上的提醒放在 9 点半": {**clock("21:00"), "kind": "evening"}})
@@ -807,19 +803,24 @@ def test_he_can_see_what_a_line_he_wrote_came_to_manage(lh, env):
     lh.app.sync_memory()
     lh.app.fill_memory()
     lh.app.fill_memory()
-    assert [(e["rule"], e["values"]) for e in heads(env).values()] == [(clock_rule("08:00"), []), (None, []), (None, [])]
+    assert [(e["rule"], e["values"]) for e in heads(env).values()] == [
+        (clock_rule("08:00"), []), (None, None), ({"kind": "evening", "at": "21:00"}, [])]
+    assert memory.banned(heads(env)["h2"])
     (d,) = c.decisions(memory_id="h1")["decisions"]
     assert (d["point"], d["basis"], d["by"], d["chose"], d["why"]) == (
         "remember", "habit", "model", "以后没说几点的提醒定在 8:00", "你的习惯 h1 说的是这一样，以后照它定")
-    assert managing(c, "h2") + managing(c, "h3") == []
+    assert managing(c, "h2") == [] and managing(c, "h3") == ["以后只说了晚上的提醒定在 21:00"]
 
 
-def test_every_example_of_a_rule_can_be_read():
-    """告诉他怎么说的那几个例子，照着说都读得出来，读成那一样。"""
-    assert {k: rules.read(x)["kind"] for k, x in rules.EXAMPLES.items()} == {k: k for k in rules.KINDS}
-    for k, x in rules.EXAMPLES.items():
-        got = {**rules.NONE, **rules.read(x)}
-        assert rules.check(got, x, x) and rules.unread(got, x).endswith("；单独说这一句就行") and f"例如「{x}」" in rules.unread({**got, "n": 5, "at": "05:00", "start": 1}, "三点以后别找我"), k
+def test_every_rule_can_be_persisted_and_described():
+    examples = [{"kind": kind, "at": "08:00"} for kind in rules.CLOCKS] + [
+        {"kind": "daily", "n": 4}, {"kind": "lead", "n": 48}, {"kind": "followup", "part": "morning"},
+        {"kind": "hours", "start": 8, "end": 22}]
+    assert {r["kind"] for r in examples} == set(rules.KINDS)
+    for rule in examples:
+        assert rules.known(rules.check({**rules.NONE, **rule})) == rule
+        assert rules.describe(rule) and rules.say(rule)
+        assert rules.check({**rule, "n": 5, "at": "05:00", "start": 1}) is None
 
 
 @pytest.mark.parametrize("text", ["三点以后别找我", "十二点以后别找我"])
@@ -837,7 +838,7 @@ def test_incomplete_window_is_not_permission_or_a_question(lh, env, text):
 def test_model_cannot_reverse_a_saved_prohibition(lh, env):
     c = lh.client()
     his = "没说几点的提醒不要定在早上 8 点"
-    say(lh, c, his, [{**habit(his), "kind": "ban"}])
+    say(lh, c, his, [{**habit(his), "kind": "ban", "enforcement": "recorded"}])
     say(lh, c, EIGHT, [{**habit(EIGHT), "replaces": "h1", "rule":{"kind":"time", "at":"08:00"}}])
     h = heads(env)
     assert list(h) == ["h1"] and h["h1"]["status"] == "active" and h["h1"]["line"] == his
@@ -1044,4 +1045,5 @@ def test_pseudonymizer_takes_memory_values():
     assert "Liu Yutong" not in p.final_check("Liu Yutong 和 刘雨桐")
     p = Pseudonymizer(Codebook(), Dictionary(), 1, memory=[("其他", "住在晨曦花园 3 号，电话 07700 900123")])      # 还没填好的：整句
     assert p.apply("换掉了以前记的「住在晨曦花园 3 号，电话 07700 900123」。") == "换掉了以前记的「<其他1>」。"
-    assert gateway.PREPARE_FACTS != gateway.PREPARE
+    templates = profile("default").templates
+    assert templates["prepare:facts"] != templates["prepare"]

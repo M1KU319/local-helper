@@ -18,7 +18,7 @@ from test_secretary_erase import erase_conversation
 from test_secretary_memos import transcribe_all, upload
 from test_voice import FakeAsr
 
-from local_helper import erase, gateway, sensitive
+from local_helper import erase, gateway, inference, sensitive
 from local_helper.db import make_pool
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
@@ -185,14 +185,21 @@ def test_what_he_erased_is_off_the_list(lh, env):                         # noqa
     assert len(asked(lh)) == n                        # 一句都没有：不问模型
 
 
-@pytest.mark.parametrize("line, counted", [
-    ("健康的事别发云端", False), ("钱和身份的都别往外发", False), ("什么都别往外发", False), ("以后都别发云端", False), ("隐私的内容不要告诉别人", False),
-    ("Don't send anything about my health to the cloud", False),
-    ("我在和青栎公司谈跳槽，这个别发云端", True), ("青栎公司的事都别往外说", True), ("我爸的病别往外说", True), ("签证的事别发云端", True), ("健康的事，尤其是青栎体检那次，别发云端", True),
-    ("刚才说的别告诉别人", True), ("这个别发云端", True), ("别发云端", True), ("所有人都不许说", True), ("钱的事别告诉我太太", True)])
-def test_a_whole_topic_is_left_to_the_grants(line, counted):
-    """只说了一整类、什么都别发的，归授权管：他后来又点开了，就是开着的。说到哪一件事的、说不清的，算。"""
-    assert kept._whole(line) is not counted
+@pytest.mark.parametrize("line", [
+    "健康的事别发云端", "钱和身份的都别往外发", "什么都别往外发", "以后都别发云端", "隐私的内容不要告诉别人",
+    "Don't send anything about my health to the cloud", "我在和青栎公司谈跳槽，这个别发云端", "青栎公司的事都别往外说",
+    "我爸的病别往外说", "签证的事别发云端", "健康的事，尤其是青栎体检那次，别发云端",
+    "刚才说的别告诉别人", "这个别发云端", "别发云端", "所有人都不许说", "钱的事别告诉我太太"])
+def test_no_privacy_candidate_is_exempted_by_its_wording(lh, env, line, monkeypatch):
+    """既不能因类别词丢失具体禁令，也不能因出现类别词就覆盖有效授权。"""
+    secret = consent.Secret(TURN, "c/1", line)
+    monkeypatch.setattr(consent, "secrets", lambda *_: [secret])
+    view = kept.Look(env.pool, lh.app.assistant)
+    for hit in (True, False):
+        lh.local.answers[KEPT] = {"told": ["1"] if hit else []}
+        assert view.at([{"role": "user", "content": "合成内容"}], []) is not hit
+        assert parts(asked(lh)[-1])[0] == {"1": line}
+        assert view.hit is hit
 
 
 def test_a_whole_topic_does_not_hold_what_he_opened_later(lh, env):       # noqa: F811
@@ -200,7 +207,8 @@ def test_a_whole_topic_does_not_hold_what_he_opened_later(lh, env):       # noqa
     chat(lh, c, uid(), "健康的事别发云端")
     c.set_consent("health", True)
     chat(lh, c, uid(), "我的降压药还剩几天", cloud=["两天。"])
-    assert not asked(lh)
+    assert parts(asked(lh)[-1])[0] == {"1": "健康的事别发云端"}
+    assert lh.cloud.bodies
 
 
 def test_what_this_was_about(lh, env):                                    # noqa: F811
@@ -295,7 +303,7 @@ def test_it_reads_real_names_and_the_history(lh, env):                    # noqa
     chat(lh, c, conv, "几点", cloud=["三点。"])
     assert "张三" not in got_by_cloud(lh)
     lines, text = parts(asked(lh)[-1])
-    assert "张三明天来吗" in text and "张三 明天来。" in text and "几点" in text and "<人物1>" not in text and gateway.SYSTEM[:20] not in text
+    assert "张三明天来吗" in text and "张三 明天来。" in text and "几点" in text and "<人物1>" not in text and inference.profile(None).cloud_system[:20] not in text
 
 
 def test_text_cannot_close_its_own_fence(lh, env):                        # noqa: F811
@@ -305,16 +313,21 @@ def test_text_cannot_close_its_own_fence(lh, env):                        # noqa
     assert asked(lh)[-1].count("<<<") == asked(lh)[-1].count(">>>") == 2
 
 
+from local_helper import runtime, inference
+
+
 class Judge:
     """假的本机模型，直接给 kept.told 用：记下每一次问了哪几句。"""
+
+    model = "fixture"
 
     def __init__(self, answer=same):
         self.answer, self.prompts = answer, []
 
-    def ask(self, content, max_tokens, abort, *, schema, think):
+    def ask(self, content, max_tokens, abort, *, schema, think, system):
         self.prompts.append(content[0]["text"])
         ans = self.answer(self.prompts[-1])
-        assert schema["properties"]["told"]["items"]["enum"] == list(parts(self.prompts[-1])[0]) and think == kept.THINK
+        assert schema["properties"]["told"]["items"]["enum"] == list(parts(self.prompts[-1])[0]) and think == inference.profile(None).effort["kept"]
         return ans, {"n": len(self.prompts)}, 0.0
 
 
@@ -327,7 +340,7 @@ def test_a_long_list_is_asked_in_several_goes():
     many = lines(2 * kept.AT_ONCE + 3)
     for at in (0, kept.AT_ONCE, len(many) - 1):
         some = [*many[:at], consent.Secret(TURN, "c/x", SAID), *many[at + 1:]]
-        got, usage = kept.told(j := Judge(), some, ASK)
+        got, usage = kept.told(runtime.local(j := Judge()), some, ASK)
         assert got == {at} and len(j.prompts) == len(usage) == 3
         assert [x for p in j.prompts for x in parts(p)[0].values()] == [x.line for x in some]
 
@@ -340,7 +353,7 @@ def test_long_ones_go_in_goes_of_their_own():
 @pytest.mark.parametrize("ans", [{}, {"told": None}, {"told": "1"}, {"told": ["9"]}, {"told": [1]}, {"told": [["1"]]}])
 def test_an_answer_out_of_shape(ans):
     with pytest.raises(BadAnswer):
-        kept.told(Judge(lambda _: ans), lines(1), ASK)
+        kept.told(runtime.local(Judge(lambda _: ans)), lines(1), ASK)
 
 
 @pytest.mark.parametrize("ans", ['{"told": ["', {"told": ["7"]}, httpx.Response(400, text="太长")])
@@ -476,7 +489,7 @@ def test_nothing_leaves_unchecked(lh, env):                               # noqa
     """云端请求只有 _stream 一个口：要发的有一条没查过，就停在这里，一个字都不发。"""
     g, messages = gateway.Gateway(env.pool, lh.app.ctx, lh.app.cloud, lh.settings, SERVER), [{"role": "system", "content": "甲"}, {"role": "user", "content": "乙"}]
     rec = {"outgoing": {"messages": messages}, "codes": [], "usage": {}}
-    look = kept.Look(env.pool, lh.app.ctx.vision)
+    look = kept.Look(env.pool, lh.app.assistant)
     with pytest.raises(AssertionError):
         list(g._stream(rec, [], [], {}, gateway._Clock(), None, look))
     assert look.at(messages, []) and look.covers(messages[1:], []) and not look.covers([{"role": "system", "content": "丙"}], [])
@@ -502,14 +515,14 @@ def test_the_banner_of_an_answer(lh, env, ans, shown):                    # noqa
     chat(lh, c, uid(), SAID)
     chat(lh, c, conv := uid(), "今天星期几", cloud=["星期四。"])
     lh.local.answers[KEPT] = ans
-    assert kept.banner(env.pool, lh.app.ctx.vision, f"{conv}/1", "周五去青栎公司") == ("周五去青栎公司" if shown else consent.QUIET)
+    assert kept.banner(env.pool, lh.app.assistant, f"{conv}/1", "周五去青栎公司") == ("周五去青栎公司" if shown else consent.QUIET)
 
 
 def test_the_banner_of_a_reminder_goes_by_where_it_came_from(lh, env):    # noqa: F811
     c = lh.client()
     chat(lh, c, uid(), SAID)
     n = len(asked(lh))
-    assert kept.banner(env.pool, lh.app.ctx.vision, uid(), "周五去青栎公司") == "周五去青栎公司" and len(asked(lh)) == n
+    assert kept.banner(env.pool, lh.app.assistant, uid(), "周五去青栎公司") == "周五去青栎公司" and len(asked(lh)) == n
 
 
 def answer_pushed(lh, c, text: str = ANSWERED) -> None:                   # noqa: F811
@@ -572,7 +585,7 @@ def test_the_banner_holds_no_connection_while_it_asks(lh, env, meanwhile):      
                 chat(lh, c, uid(), meanwhile)
             return {"told": []}
 
-        assert kept.banner(one, Judge(answer), f"{conv}/1", ANSWERED) == (consent.QUIET if meanwhile else ANSWERED)
+        assert kept.banner(one, runtime.local(Judge(answer)), f"{conv}/1", ANSWERED) == (consent.QUIET if meanwhile else ANSWERED)
 
 
 @pytest.mark.parametrize("then", ["没说到", "说到了", "这几秒里删了"])

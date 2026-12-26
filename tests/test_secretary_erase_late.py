@@ -35,9 +35,9 @@ def lh(env, tmp_path):
 
 def keep(lh, line: str = LINE) -> str:
     """记一条习惯（本地模型的提示词都带着它），返回编号。"""
-    e = memory.add(lh.app.memory_files(), HABIT, line, {"by": "app", "device_id": "编的"})
+    e = memory.add(lh.app.memory_files(), HABIT, line, {"by": "app", "device_id": lh.client().device_id})
     memory.sync(lh.app.memory_files())
-    memory.fill(lh.app.memory_files(), lh.ctx.vision)
+    memory.fill(lh.app.memory_files(), lh.app.assistant)
     return e["id"]
 
 
@@ -214,14 +214,16 @@ def test_a_memo_is_screened_again(lh, env):
 
 def test_a_due_followup_waits_for_the_next_beat(lh, env):
     c = lh.client()
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
-    said(lh, c, "下午有个面试")
+    due = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+    lh.local.answers[INFERRED] = {"followups": [{"segment": 0, "what": "面试怎么样了", "when": due.isoformat()}]}
+    assert said(lh, c, "下午有个面试")["end"]["type"] == "done"
     lh.wait(lambda: reminder_texts(lh))
     lh.local.answers[INFERRED] = {"followups": []}
     h = keep(lh)
     fine = {"done": False, "message": "面试怎么样了？", "alert": "面试", "habit": None}
     late(lh, FOLLOWUP, lambda: forget(lh, h), {**fine, "message": f"面试怎么样了？{LINE}", "habit": h}, fine)
-    rid, now = env.scalar("SELECT reminder_id FROM chat_reminders"), datetime.now().astimezone() + timedelta(days=3)
+    rid, now = env.scalar("SELECT reminder_id FROM chat_reminders"), due + timedelta(hours=1)
+    lh.now = now
     assert followups.handle(lh.app, rid, now, partial(heartbeat.limits, lh.app)) == "skipped"
     assert env.scalar("SELECT count(*) FROM records WHERE kind IN ('audit.followup', 'chat.proactive') AND erased_by IS NULL") == 0
     assert followups.handle(lh.app, rid, now, partial(heartbeat.limits, lh.app)) == "sent"

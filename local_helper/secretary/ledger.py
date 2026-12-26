@@ -175,7 +175,7 @@ def memory_entry(r: dict) -> dict:
     就算被换掉了。"""
     p, over = r["payload"], period.spans(r["payload"]["line"])[1]
     ended = {"status": "replaced", "ended": over.isoformat()} if over and p["status"] == "active" and over <= period.today() else {}
-    return {**p, **ended, "rule": rules.known(p.get("rule"), p["line"], p.get("terms")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
+    return {**p, **ended, "rule": rules.known(p.get("rule")), "id": r["ext_id"], "kind": r["kind"], "seq": r["seq"], "changed_ms": ms(r["t_event"])}
 
 
 def came_from(conn: Connection, e: dict) -> list[str]:

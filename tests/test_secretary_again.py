@@ -1,19 +1,19 @@
-"""同一句话不办两遍、只听懂一半不动手：没答完又重发、点停止、改的时候那条刚变了、反着说、上一轮没说清这一轮补。
-真的 uvicorn + 真的数据库；模型、云端是假的，话全是编的。"""
+"""按来源重放、取消、并发冲突及结构化澄清。真实签名客户端、本地模拟服务、合成数据。"""
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from datetime import datetime, timedelta
 
 import httpx
 import pytest
-from test_secretary import ASKED, CORRECT, Lh, uid
-from test_secretary_learn import head
+from test_secretary import Lh, uid
+from test_agent_kernel import head, plan
 from test_secretary_proactive import outgoing_user as sent, proactive, reminders
 
-from local_helper.secretary import REMINDER, SERVER, consent, ledger, when
+from local_helper.secretary import AUDIT_CORRECT, REMINDER, SERVER, consent, ledger, when
 from local_helper.secretary.client import follow
 
 RENT = "明天上午九点提醒我交房租"
@@ -22,7 +22,6 @@ RENT = "明天上午九点提醒我交房租"
 @pytest.fixture()
 def lh(env, tmp_path):
     h = Lh(env, tmp_path)
-    h.local.remind = True
     yield h
     h.stop()
 
@@ -41,12 +40,12 @@ def changes(*xs: dict) -> dict:
     return {"changes": [{"target": "r1", "action": "retime", "what": None, "when": None, "which": None, "once": False, "reason": None, **x} for x in xs]}
 
 
-def put(lh, env, text: str = "吃药", hours: int = 3, repeat: str | None = "每天",
+def put(lh, env, text: str = "吃药", hours: int = 3, repeat: str | None = "daily",
         conv: str | None = None) -> tuple[str, datetime]:
     """直接建一条在等的（整点，today + hours 小时）。"""
     now = datetime.now().astimezone(when.zone("Europe/London"))
     due = (now + timedelta(hours=hours)).replace(minute=0, second=0, microsecond=0)
-    w = when.repeating(repeat, f"{due:%H:%M}", None, now) if repeat else when.When(due)
+    w = when.When(due, repeat=when.cli_repeat(repeat, due, None) if repeat else None)
     rid, t = uid(), ledger.now_ms()
     with env.pool.connection() as conn:
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, rid, {
@@ -68,184 +67,217 @@ def cloud_down(lh):
     return turn
 
 
-# ───────────── 没答完，又发一遍 ─────────────
+def timing(at, repeat=None):
+    return dict(at=at.isoformat(), zone="Europe/London", repeat=repeat, until=None)
+
+
+def rent():
+    return dict(tool="remind", text="交房租", schedule=timing(
+        (datetime.now(when.zone("Europe/London")) + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)))
+
+
+def move(lh, rid, at, repeat=None):
+    return dict(tool="move", target=rid, version=head(lh, rid)["seq"],
+                scope="every" if repeat else "once", schedule=timing(at, repeat))
+
+
+def result(env, conv, turn=1):
+    with env.pool.connection() as conn:
+        return ledger.head(conn, AUDIT_CORRECT, f"{conv}/{turn}")["payload"]["result"]
+
 
 def test_sent_again_after_a_failed_turn(lh, env, cloud_down):
-    """提醒建好了，云端没答出来：告诉他已经建了，不推送。他又发一遍：不再建，备注里写已经有了；再另说一件，照建。"""
-    c, conv = lh.client(), uid()
+    """相同消息 ID 重发两次只执行一次。另一个消息 ID 可以表达内容相同的独立任务。"""
+    c, conv, mid = lh.client(), uid(), uid()
     c.push_token("ab" * 32)
-    lh.local.answers[ASKED] = items(("交房租", "明天上午九点"))
+    lh.local.plan = plan(rent()).model_dump()
     cloud_down(True)
-    assert follow(c.send(conv, uid(), RENT))["end"]["type"] == "error"
-    (m,) = lh.wait(lambda: proactive(env, "made"))
+    assert follow(c.send(conv, mid, RENT))["end"]["type"] == "error"
+    m, = lh.wait(lambda: proactive(env, "made"))
     assert m["conversation_id"] == conv and m["turn"] == 1 and "建了提醒「交房租」" in m["text"] and "不用再说一遍" in m["text"]
     cloud_down(False)
-    lh.cloud.answers += [["好"], ["好"]]
-    follow(c.send(conv, uid(), RENT + " "))
-    assert len(reminders(env)) == 1 and len(lh.local.asked(ASKED)) == 1
-    assert "已经有了（上一轮建的），没再建" in outgoing_user(lh)
-    follow(c.send(conv, uid(), RENT))                                 # 上一轮答完了，又说一遍：也不会有两条一样的
-    assert len(reminders(env)) == 1 and "已经有了，没再建" in outgoing_user(lh)
+    for _ in range(2):
+        follow(c.send(conv, mid, RENT))
+        assert len(reminders(env)) == 1
     assert len(proactive(env, "made")) == 1 and lh.apns.got == []
+    lh.cloud.answers.append(["收到"])
+    assert follow(c.send(conv, uid(), RENT))["end"]["type"] == "done"
+    one, two = reminders(env)
+    assert one["reminder_id"] != two["reminder_id"] and one["due_ms"] == two["due_ms"]
+    assert {one["turn"], two["turn"]} == {1, 2} and one["text"] == two["text"] == "交房租"
 
 
 def test_sent_again_after_it_was_changed_elsewhere(lh, env, cloud_down):
-    """没答完的那一轮建的提醒，他在别的对话里改了字、说了别告诉别人；又把原话发一遍：备注里引着的是改过的字，出自那一轮，只在本机答。"""
-    c, conv, other = lh.client(), uid(), uid()
-    lh.local.answers[ASKED] = items(("交房租", "明天上午九点"))
+    """另一来源已改写并标为本机私密。重发不覆盖，后续改期也不能将新标题带到云端。"""
+    c, conv, other, mid = lh.client(), uid(), uid(), uid()
+    lh.local.plan = plan(rent()).model_dump()
     cloud_down(True)
-    follow(c.send(conv, uid(), RENT))
+    follow(c.send(conv, mid, RENT))
     cloud_down(False)
-    del lh.local.answers[ASKED]
+    rid = reminders(env)[0]["reminder_id"]
+    lh.local.plan = plan(dict(tool="rename", target=rid, version=head(lh, rid)["seq"], text="去青栎公司谈跳槽")).model_dump()
     follow(c.send(other, uid(), "交房租那天去青栎公司谈跳槽，别告诉别人"))
-    with env.pool.connection() as conn:
-        p = reminders(env)[0]
-        ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, p["reminder_id"], {
-            **p, "text": "去青栎公司谈跳槽", "seen": consent.pack(consent.unpack(p["seen"]) | {(other, 1)})}, ledger.now_ms())], 1 << 20)
-    env.project()
+    before = head(lh, rid)
+    assert before["payload"]["text"] == "去青栎公司谈跳槽"
     n = lh.cloud.calls
-    follow(c.send(conv, uid(), RENT))
+    follow(c.send(conv, mid, RENT))
+    assert head(lh, rid)["seq"] == before["seq"] and len(reminders(env)) == 1
+    lh.local.plan = plan(move(lh, rid, datetime.now().astimezone().replace(microsecond=0)+timedelta(days=3))).model_dump()
+    follow(c.send(conv, uid(), "把那条移到三天后"))
     with env.pool.connection() as conn:
         got = ledger.turn_head(conn, conv, 2)["payload"]
-    assert "已经有了（上一轮建的），没再建" in got["local_note"] and "跳槽" in got["local_note"]
-    assert (got["stay"], got["answered_by"], lh.cloud.calls) == ("past", "local", n)
+    assert "跳槽" in got["local_note"] and (got["stay"], got["answered_by"], lh.cloud.calls) == ("past", "local", n)
 
 
 def test_a_change_sent_again_moves_once(lh, env, cloud_down):
-    """「晚一个小时」，没答出来，又发一遍：只晚一个小时。"""
-    c, conv = lh.client(), uid()
+    c, conv, mid = lh.client(), uid(), uid()
     rid, due = put(lh, env, "交房租", 48, None)
-    lh.local.remind, lh.local.correct = False, True
-    lh.local.answers[CORRECT] = changes({"when": "晚一个小时"})
+    lh.local.plan = plan(move(lh, rid, due + timedelta(hours=1))).model_dump()
     cloud_down(True)
-    follow(c.send(conv, uid(), "交房租那个晚一个小时"))
-    lh.wait(lambda: proactive(env, "made"))
+    follow(c.send(conv, mid, "交房租那个晚一个小时"))
+    made, = lh.wait(lambda: proactive(env, "made"))
+    assert "交房租" in made["text"]
     cloud_down(False)
-    lh.cloud.answers.append(["好"])
-    follow(c.send(conv, uid(), "交房租那个晚一个小时"))
-    assert head(env, rid)["due_ms"] == ledger.ms(due + timedelta(hours=1))
-    assert "刚才已经改了" in outgoing_user(lh) and len(lh.local.asked(CORRECT)) == 1
+    follow(c.send(conv, mid, "交房租那个晚一个小时"))
+    assert head(lh, rid)["payload"]["due_ms"] == ledger.ms(due + timedelta(hours=1))
+    assert env.scalar("SELECT count(*) FROM records WHERE kind='chat.correction'") == 1
 
 
-@pytest.mark.parametrize("step", [ASKED, CORRECT])
+@pytest.mark.parametrize("step", ["remind", "move"])
 def test_stopped_while_it_is_being_worked_out(lh, env, step):
-    """问模型的那一会儿点了停止：连接马上断开，什么都不写，模型后来答了也不写。"""
-    c, conv, gate, out = lh.client(), uid(), threading.Event(), {}
+    """问模型时点停止，晚到的结果不能提交。"""
+    c, conv, ready, gate, out = lh.client(), uid(), threading.Event(), threading.Event(), {}
     rid, due = put(lh, env)
-    lh.local.remind, lh.local.correct = step == ASKED, step == CORRECT
-    lh.local.answers[ASKED], lh.local.answers[CORRECT] = items(("交房租", "明天上午九点")), changes({"when": "晚一个小时"})
-    lh.local.hold = (step, gate)
-    text = RENT if step == ASKED else "吃药那个晚一个小时"
-    th = threading.Thread(target=lambda: out.update(follow(c.send(conv, uid(), text))))
-    th.start()
-    lh.wait(lambda: lh.local.asked(step))
-    c.cancel(conv, 1)
-    gate.set()
-    th.join(15)
+    action = rent() if step == "remind" else move(lh, rid, due+timedelta(hours=1))
+
+    def decide(_):
+        ready.set()
+        gate.wait(5)
+        return plan(action).model_dump()
+
+    lh.local.plan = decide
+    thread = threading.Thread(target=lambda: out.update(follow(c.send(conv, uid(), RENT if step == "remind" else "吃药晚一小时"))))
+    thread.start()
+    try:
+        assert ready.wait(10)
+        c.cancel(conv, 1)
+    finally:
+        gate.set()
+        thread.join(15)
     time.sleep(0.5)
-    assert out["end"]["error"] == "cancelled" and head(env, rid)["due_ms"] == ledger.ms(due)
+    assert out["end"]["error"] == "cancelled" and head(lh, rid)["payload"]["due_ms"] == ledger.ms(due)
     assert [r["text"] for r in reminders(env)] == ["吃药"] and proactive(env) == []
 
 
-# ───────────── 只听懂一半，不动 ─────────────
-
 def test_one_unclear_item_does_not_take_the_others_with_it(lh, env):
     c = lh.client()
-    lh.local.answers[ASKED] = items(("关火", "睡觉前"), ("交房租", "明天上午九点"), ("交表", "2月30号"))
+    question = "睡觉前是几点，2 月 30 日是指哪一天？"
+    lh.local.plan = plan(rent(), question=question).model_dump()
     lh.cloud.answers.append(["好"])
-    follow(c.send(uid(), uid(), "睡觉前叫我关火，明天上午九点提醒我交房租，2月30号提醒我交表"))
+    end = follow(c.send(uid(), uid(), "睡觉前叫我关火，明天上午九点提醒我交房租，2月30号提醒我交表"))["end"]
+    assert [r["text"] for r in reminders(env)] == ["交房租"] and question in end["message"]["text"]
     note = outgoing_user(lh)
-    assert [r["text"] for r in reminders(env)] == ["交房租"] and "没听懂「睡觉前」" in note and "2 月没有 30 号" in note
-    assert "Traceback" not in note and "Error" not in note and proactive(env) == []
+    assert "交房租" in note and "Traceback" not in note and "Error" not in note and proactive(env) == []
 
 
-@pytest.mark.parametrize("second", [("早上8点", "每天"), ("早上8点", None)])
-def test_what_was_missing_is_filled_in_next_turn(lh, env, second):
-    """「每天提醒我吃药」问几点，答「早上8点」：每天 08:00，不是只响一次。模型把「每天」又写一遍、没写，都一样。"""
+@pytest.mark.parametrize("repeat", ["daily", None])
+def test_what_was_missing_is_filled_in_next_turn(lh, env, repeat):
     c, conv = lh.client(), uid()
-    lh.local.answers[ASKED] = items(("吃药", None, "每天"))
-    lh.cloud.answers += [["几点？"], ["好"]]
-    follow(c.send(conv, uid(), "每天提醒我吃药"))
-    assert reminders(env) == [] and "没说几点" in outgoing_user(lh)
-    lh.local.remind, lh.local.answers[ASKED] = False, items(("吃药", *second))
+    question = "几点？"
+    first = "每天提醒我吃药" if repeat else "明天提醒我吃药"
+    lh.local.plan = plan(question=question).model_dump()
+    lh.cloud.answers += [["收到"], ["好"]]
+    assert question in follow(c.send(conv, uid(), first))["end"]["message"]["text"]
+    assert reminders(env) == []
+    observed = []
+    due = (datetime.now(when.zone("Europe/London"))+timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+
+    def decide(prompt):
+        observed.append(json.loads("{" + prompt.split("\n{")[-1])["input"]["history"])
+        return plan(dict(tool="remind", text="吃药", schedule=timing(due, repeat))).model_dump()
+
+    lh.local.plan = decide
     follow(c.send(conv, uid(), "早上8点"))
-    (r,) = reminders(env)
-    assert r["repeat"]["text"] == "每天 08:00"
+    assert observed[0][0]["user"] == first and observed[0][0]["question"] == question
+    r, = reminders(env)
+    assert r["due_ms"] == ledger.ms(due) and r["turn"] == 2
+    assert (r["repeat"] and r["repeat"]["text"]) == ("每天 08:00" if repeat else None)
 
 
-@pytest.mark.parametrize("text, ch, why", [
-    ("吃药先别取消", {"action": "cancel"}, "别取消"),
-    ("吃药那个不用推迟", {"when": "晚一个小时"}, "不用推迟"),
-    ("吃药取消了吗", {"action": "cancel"}, "取消了吗"),
-    ("后天那次吃药不用提醒，睡觉前那次也不用", {"action": "cancel", "which": "睡觉前那次"}, "睡觉前"),
-    ("吃药改到开完会", {"when": "开完会"}, "开完会"),
+@pytest.mark.parametrize("text,question", [
+    ("吃药先别取消", None), ("吃药那个不用推迟", None), ("吃药取消了吗", None),
+    ("后天那次吃药不用提醒，睡觉前那次也不用", "睡觉前指几点？"), ("吃药改到开完会", "会议几点结束？"),
 ])
-def test_nothing_moves_when_he_did_not_ask_for_it(lh, env, text, ch, why):
-    c = lh.client()
+def test_nothing_moves_when_he_did_not_ask_for_it(lh, env, text, question):
+    c, conv = lh.client(), uid()
     rid, _ = put(lh, env)
-    was = head(env, rid)
-    lh.local.remind, lh.local.correct = False, True
-    lh.local.answers[CORRECT] = changes(ch)
+    before = head(lh, rid)
+    lh.local.plan = plan(question=question).model_dump()
     lh.cloud.answers.append(["好"])
-    follow(c.send(uid(), uid(), text))
-    assert head(env, rid) == was and why in outgoing_user(lh) and "没动" in outgoing_user(lh)
+    end = follow(c.send(conv, uid(), text))["end"]
+    assert head(lh, rid)["seq"] == before["seq"]
+    assert result(env, conv)["evidence"] == dict(effects=[], lines=[], question=question)
+    assert end["message"]["text"] == "好" + ("\n\n" + question if question else "")
 
 
 def test_a_named_day_never_cancels_the_whole_series(lh, env):
-    """「明天那次吃药不用提醒了」，模型说不是只这一次：也只跳过那一次。"""
+    """Agent 明确要求跳过下一次，系列其余日期保持不变。"""
     c = lh.client()
     rid, due = put(lh, env, hours=26)
-    lh.local.remind, lh.local.correct = False, True
-    lh.local.answers[CORRECT] = changes({"action": "cancel", "which": "明天那次"})
+    lh.local.plan = plan(dict(tool="skip", target=rid, version=head(lh, rid)["seq"])).model_dump()
     lh.cloud.answers.append(["好"])
-    follow(c.send(uid(), uid(), "明天那次吃药不用提醒了"))
-    h = head(env, rid)
-    day = datetime.now().astimezone(due.tzinfo).date() + timedelta(days=1)
-    assert h["status"] == "active" and "EXDATE" in h["repeat"]["rule"]
-    left, t = [], datetime.now().astimezone()
-    for _ in range(3):
-        t = when.next_time(h["repeat"], "Europe/London", t)
-        left.append(t.date())
-    assert day not in left
+    follow(c.send(uid(), uid(), "下次吃药不用提醒了"))
+    p = head(lh, rid)["payload"]
+    assert p["status"] == "active" and "EXDATE" in p["repeat"]["rule"]
+    assert p["due_ms"] == ledger.ms(due + timedelta(days=1))
 
 
 def test_two_changes_to_one_reminder_in_a_sentence(lh, env):
-    """「明天那次改到上午10点，以后都改到上午9点」：两处都做，或者说清哪一处没做。"""
-    c = lh.client()
+    """同一版上有两个相互冲突的改动，不得只执行其中一个。"""
+    c, conv = lh.client(), uid()
     rid, due = put(lh, env, hours=26)
-    lh.local.remind, lh.local.correct = False, True
-    lh.local.answers[CORRECT] = changes({"when": "上午10点", "which": "明天那次", "once": True}, {"when": "上午9点"})
+    old = head(lh, rid)
+    lh.local.plan = plan(move(lh, rid, due.replace(hour=10)), move(lh, rid, due.replace(hour=9), "daily")).model_dump()
     lh.cloud.answers.append(["好"])
-    follow(c.send(uid(), uid(), "吃药明天那次改到上午10点，以后都改到上午9点"))
-    note = outgoing_user(lh)
-    assert note.count("- 改了：") + note.count("没动") + note.count("没改成") == 2, note
-    assert head(env, rid)["repeat"]["text"].startswith("每天 09:00") or "没动" in note
+    follow(c.send(conv, uid(), "吃药明天那次改到上午10点，以后都改到上午9点"))
+    assert result(env, conv)["code"] == "duplicate_target" and head(lh, rid)["seq"] == old["seq"]
+    assert "duplicate_target" in outgoing_user(lh)
 
 
 def test_changed_elsewhere_while_it_is_being_worked_out(lh, env):
-    """问模型的那一会儿，他在另一台上跳过了这一次：不盖上去，备注里写没改成。"""
-    c, gate = lh.client(), threading.Event()
+    c, conv, gate, ready = lh.client(), uid(), threading.Event(), threading.Event()
     rid, due = put(lh, env)
-    lh.local.remind, lh.local.correct, lh.local.hold = False, True, (CORRECT, gate)
-    to = "上午10点" if due.hour != 10 else "上午11点"                  # 和现在的时刻一样就不是改了
-    lh.local.answers[CORRECT] = changes({"when": to})
+    action = move(lh, rid, due+timedelta(hours=1), "daily")
+
+    def decide(_):
+        ready.set()
+        gate.wait(5)
+        return plan(action).model_dump()
+
+    lh.local.plan = decide
     lh.cloud.answers.append(["好"])
-    th = threading.Thread(target=lambda: follow(c.send(uid(), uid(), f"吃药以后都改到{to}")))
-    th.start()
-    lh.wait(lambda: lh.local.asked(CORRECT))
-    lh.client("macos", "另一台").reminder(rid, skip="next", due_ms=ledger.ms(due))
-    was = head(env, rid)
-    gate.set()
-    th.join(15)
-    assert head(env, rid) == was and "没改成" in outgoing_user(lh)
+    thread = threading.Thread(target=lambda: follow(c.send(conv, uid(), "吃药以后都晚一小时")))
+    thread.start()
+    try:
+        assert ready.wait(10)
+        lh.client("macos", "另一台").reminder(rid, skip="next", due_ms=ledger.ms(due))
+        was = head(lh, rid)
+    finally:
+        gate.set()
+        thread.join(15)
+    assert head(lh, rid)["seq"] == was["seq"]
+    with env.pool.connection() as conn:
+        audit = ledger.head(conn, AUDIT_CORRECT, conv + "/1")["payload"]
+    assert audit["found"][0]["result"]["code"] == "stale"
+    assert audit["result"]["code"] in ("stale", "invalid_version")
 
 
 def test_a_change_to_what_it_already_is(lh, env):
-    c = lh.client()
+    c, conv = lh.client(), uid()
     rid, due = put(lh, env, "交房租", 48, None)
-    was = head(env, rid)
-    lh.local.remind, lh.local.correct = False, True
-    lh.local.answers[CORRECT] = changes({"when": f"{due.month}月{due.day}号{due:%H:%M}"})
+    was = head(lh, rid)
+    lh.local.plan = plan(move(lh, rid, due)).model_dump()
     lh.cloud.answers.append(["好"])
-    follow(c.send(uid(), uid(), f"交房租改到{due.month}月{due.day}号{due:%H:%M}"))
-    assert head(env, rid) == was and "本来就是这样，没动" in outgoing_user(lh)
+    follow(c.send(conv, uid(), "时间照旧"))
+    assert head(lh, rid)["seq"] == was["seq"]
+    assert result(env, conv)["evidence"]["effects"] == [dict(tool="move", id=rid, unchanged=True)]

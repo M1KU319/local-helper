@@ -20,12 +20,12 @@ from pathlib import Path
 
 from psycopg import Connection
 
-from .. import agent, erase, sensitive
+from .. import erase, sensitive
 from ..contracts import Conflict, Plan
 from ..gateway import Erased
 from ..projections import errand as work
-from ..vision import ModelUnavailable
-from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, kernel, steps, when
+from ..inference import ModelUnavailable
+from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, kernel, memory, steps, when
 from .memos import zone_of
 
 # 还没处理的，先后照总账；先写填的和问的（不用模型），再摘他说的话
@@ -168,19 +168,20 @@ class Told:
         text = typed(self.r)
         if not text:
             return self.judge(stay)
-        planner = self.app.planner_factory(self.app.ctx.vision)
-        if "remember" not in planner.settings.tools:
+        assistant = self.app.assistant
+        if "remember" not in assistant.policy.tools:
             return self.judge(stay)
         trace = []
 
         def store(plan: Plan):
-            return kernel.errand(self.app, self.r, plan, stay, trace, enabled=planner.settings.tools,
-                                 stamp=dict(model=self.app.ctx.vision.model, prompt=f"errand-{planner.settings.version}"))
+            return kernel.errand(self.app, self.r, plan, stay, trace, enabled=assistant.policy.tools,
+                                 stamp=dict(model=assistant.name, prompt=f"errand-{assistant.policy.version}"))
 
-        result = agent.run(planner, "errand", {"user": text}, Plan, store, trace, planner.settings.retries)
+        result = assistant.run("errand", {"user": text}, Plan, store, trace)
         if result.code != "ok":
             store(Plan(actions=[], question=None))
-        noted(self.app, self.r, result.evidence.get("lines", [f"未记下（{result.code}）"]))
+        notice = memory.ban_notice(result.code, result.evidence.get("effects", []))
+        noted(self.app, self.r, [notice] if notice else result.evidence.get("lines", [f"未记下（{result.code}）"]))
 
     def _stays(self) -> bool:
         with self.app.pool.connection() as conn:

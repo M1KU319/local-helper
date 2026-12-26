@@ -733,3 +733,53 @@ def test_model_is_used_whenever_there_is_work(env):
     assert did() == []
     clock.set("2026-12-08T14:50:00")
     assert did() == ["ping"]
+
+
+def test_background_agent_receives_media_and_budget_but_cannot_write_metadata(env, monkeypatch):
+    """模型、Agent 和宿主可分开。交错媒体、预算和来源信息在注入后仍受约束。"""
+    from local_helper.contracts import Reply
+    from local_helper.inference import profile
+    from local_helper.runtime import Assistant
+
+    clock = Clock("2026-12-08T14:30:00")
+    host = FakeModel(clock, loaded=QWEN)
+    base = worker(env, host, clock)
+    room, budgets, tasks = base.vision.room, [], []
+
+    def capacity(tokens, effort):
+        budgets.append((tokens, effort))
+        return room(tokens, effort)
+
+    class Reader:
+        def decide(self, task, abort):
+            tasks.append(task)
+            if task.name == "describe":
+                good = dict(what="查收资料", details=[], entities=[], category="工作")
+                return Reply({**good, "source_id": "伪造来源"} if len(tasks) == 1 else good)
+            if task.name == "summarize":
+                return Reply(dict(summary="收件", entities=[], blocks=[]))
+            assert task.name == "scan_names"
+            return Reply({"names": []})
+
+    monkeypatch.setattr(base.vision, "room", capacity)
+    conf = profile(None)
+    conf.tokens.update(describe=1377, summarize=1589)
+    conf.effort.update(describe="low")
+    reader = Assistant(Reader(), "离线测试", conf)
+    job = Worker(env.pool, env.ctx, base.p, clock, assistant=reader)
+    env.w.upload([shot(env, "2026-12-08T13:00:00", "测试工具", "信箱", "合成信件", "blue")])
+    env.project()
+    run(env, job)
+    assert host.calls == ["ping"] and not host.scans
+    assert [x.name for x in tasks] == ["describe", "describe", "summarize", "scan_names"]
+    label, image = tasks[1].context["media"]
+    assert label == {"type": "text", "text": "截图 13:00:00："}
+    assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert "合成信件" in tasks[1].context["text"]
+    assert "查收资料" in tasks[2].context["text"]
+    assert "合成信件" in tasks[3].context["text"] and "types" in tasks[3].context
+    assert budgets == [(1377, "low"), (1589, "none")]
+    assert env.scalar("SELECT source_id FROM screen_descriptions") == SCREEN
+    assert env.scalar("SELECT model FROM screen_descriptions") == "离线测试"
+    assert env.scalar("SELECT model FROM screen_summaries") == "离线测试"
+    assert env.scalar("SELECT model FROM name_lines LIMIT 1") == "离线测试"

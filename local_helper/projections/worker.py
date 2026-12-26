@@ -35,9 +35,9 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .. import video
+from .. import runtime, video
 from ..models import Status
-from ..vision import BadAnswer, asking
+from ..inference import BadAnswer, Profile, asking
 from . import Ctx, Projector, describe, errand, error_text, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
@@ -59,11 +59,12 @@ class Worker:
     """状态（存在 projections.state，/v1/status 里能看到）：note 现在在干什么、等什么，note_at 什么时候写的。"""
 
     def __init__(self, pool: ConnectionPool, ctx: Ctx, projector: Projector,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None, *, assistant: runtime.Assistant | None = None):
         from .registry import REGISTRY
 
         assert ctx.vision is not None
         self.pool, self.ctx, self.p, self.vision = pool, ctx, projector, ctx.vision
+        self._assistant = assistant
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         enabled = {p.name for p in REGISTRY if p.enabled(ctx)}
         self.after_describe = [n for n in describe.INDEXERS if n in enabled]
@@ -72,6 +73,19 @@ class Worker:
         self.note: str | None = None
         self.pinged: datetime | None = None   # 上一次发保持加载的请求
         self.later: set[tuple[str, str]] = set()   # 准备材料时出了错、不怪它的那几段（来源，ext_id）：先做别的
+
+    @property
+    def assistant(self) -> runtime.Assistant:
+        # 默认实现每次按宿主当前模型取配置，切换模型无需重启后台。
+        return self._assistant or runtime.local(self.vision)
+
+    @staticmethod
+    def _read(assistant, task, context, schema):
+        started = time.monotonic()
+        answer, usage = assistant.read(task, context, schema)
+        if answer.keys() != schema["properties"].keys():
+            raise BadAnswer("invalid_output_fields")
+        return answer, usage, time.monotonic() - started
 
     def _note(self, note: str) -> None:
         if note != self.note:
@@ -145,10 +159,16 @@ class Worker:
                "image_seqs": [], "what": None, "details": None, "entities": None, "category": None, "error": None,
                "usage": None, "took_ms": 0}
         key = (seg["source_id"], seg["ext_id"])
+
+        def prepare():
+            assistant = self.assistant
+            budget = assistant.policy.budget("describe", describe.SCHEMA) if isinstance(assistant.policy, Profile) else None
+            with self.pool.connection() as conn:
+                return assistant, describe.build(conn, self.ctx, seg, budget)
+
         self.later.add(key)
         try:
-            with self.pool.connection() as conn:
-                job = describe.build(conn, self.ctx, seg)
+            assistant, job = prepare()
         except video.Unreadable as e:     # 截图坏了：记下来跳过。别的错（没有 ffmpeg、数据库断了）不怪这一段，往上抛
             log.warning("描述 %s：截图坏了", seg["ext_id"])
             self.later.discard(key)
@@ -158,11 +178,11 @@ class Worker:
         row["image_seqs"] = job.image_seqs
 
         def once() -> tuple[dict, dict, float]:
-            nonlocal job
+            nonlocal assistant, job
             if (now := self.vision.model) != row["model"]:               # 断了再问的时候换了型号：照它的上下文重新放
-                with self.pool.connection() as conn:
-                    row["model"], job = now, describe.build(conn, self.ctx, seg)
-            return self.vision.ask(job.content, describe.MAX_TOKENS, schema=describe.SCHEMA)
+                assistant, job = prepare()
+                row.update(model=now, image_seqs=job.image_seqs)
+            return self._read(assistant, "describe", {"text": job.content[-1]["text"], "media": tuple(job.content[:-1])}, describe.SCHEMA)
 
         try:
             ans, usage, took = asking(self.vision, once, TRIES)
@@ -170,7 +190,7 @@ class Worker:
             log.warning("描述 %s 失败：%s", seg["ext_id"], type(e).__name__)
             row["error"] = error_text(str(e))
         else:
-            row.update(ans, model=usage["model"], usage=Jsonb(usage), took_ms=round(took * 1000))
+            row.update(ans, model=usage.get("model") or row["model"], usage=Jsonb(usage), took_ms=round(took * 1000))
             log.info("描述 %s %s–%s（%d 帧，%d 张图，%d 字）：%.1f 秒", seg["ext_id"],
                      f"{_local(seg['t_start']):%H:%M:%S}", f"{_local(seg['t_end']):%H:%M:%S}",
                      len(seg["frame_seqs"]), len(job.image_seqs), job.text_chars, took)
@@ -191,13 +211,21 @@ class Worker:
         """总结一小时或一天，存下来（没做成也存，带着原因），日记跟着重写。返回做成了没有。"""
         with self.pool.connection() as conn:
             text, row = summary.request(conn, period, self.vision.model)
-        prompt = summary.fitted(period, text, row["apps"], self.vision)
+        schema = summary.SCHEMA[period.level]
+
+        def prepare():
+            assistant = self.assistant
+            budget = assistant.policy.budget("summarize", schema) if isinstance(assistant.policy, Profile) else None
+            return assistant, summary.fitted(period, text, row["apps"], self.vision, budget)
+
+        assistant, prompt = prepare()
 
         def once() -> tuple[dict, dict, float]:
-            nonlocal prompt
+            nonlocal assistant, prompt
             if (now := self.vision.model) != row["model"]:               # 断了再问的时候换了型号：照它的上下文重新放
-                row["model"], prompt = now, summary.fitted(period, text, row["apps"], self.vision)
-            return self.vision.ask([{"type": "text", "text": prompt}], summary.MAX_TOKENS, schema=summary.SCHEMA[period.level])
+                row["model"] = now
+                assistant, prompt = prepare()
+            return self._read(assistant, "summarize", {"text": prompt}, schema)
 
         try:
             ans, usage, took = asking(self.vision, once, TRIES)
@@ -205,7 +233,7 @@ class Worker:
             log.warning("总结 %s 失败：%s", period.label, type(e).__name__)
             row["error"] = error_text(str(e))
         else:
-            row.update(ans, model=usage["model"], usage=usage, took_ms=round(took * 1000))
+            row.update(ans, model=usage.get("model") or row["model"], usage=usage, took_ms=round(took * 1000))
             log.info("总结 %s（提示 %s token）：%.1f 秒", period.label, usage.get("prompt_tokens"), took)
         with self.pool.connection() as conn:
             with conn.transaction():
@@ -224,7 +252,7 @@ class Worker:
         from ..gateway import SCAN_SCHEMA
 
         def once() -> tuple[list[list[dict]], dict, float]:
-            ans, usage, took = self.vision.ask([{"type": "text", "text": name_scan.prompt(lines)}], name_scan.MAX_TOKENS, schema=SCAN_SCHEMA)
+            ans, usage, took = self._read(self.assistant, "scan_names", name_scan.context(lines), SCAN_SCHEMA)
             return name_scan.found(lines, ans), usage, took
 
         try:
@@ -235,7 +263,7 @@ class Worker:
                 name_scan.store(conn, lines, None, self.vision.model, type(e).__name__)
             return
         with self.pool.connection() as conn:
-            name_scan.store(conn, lines, names, usage["model"])
+            name_scan.store(conn, lines, names, usage.get("model") or self.vision.model)
         log.info("扫名字 %d 行（%d 字，提示 %s token）：%.1f 秒", len(lines), sum(len(x["line"]) for x in lines),
                  usage.get("prompt_tokens"), took)
 

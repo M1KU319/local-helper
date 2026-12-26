@@ -18,6 +18,7 @@ agy 是 Antigravity 官方的命令行（.env 的 LOCAL_HELPER_AGY），关在 a
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -30,20 +31,22 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
-import psycopg
 from dotenv import load_dotenv
-from psycopg.rows import dict_row
 
 import gate
 from gate import RUN
-from local_helper import sensitive
+from local_helper import dictionary, erase, ingest, sensitive
+from local_helper.blobstore import BlobStore
 from local_helper.config import ROOT, Settings
-from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, known_codes, list_names, rescanned
-from local_helper.pseudonym import CODE_RE, Codebook, Dictionary, Pseudonymizer, Restorer, codes_in
-from local_helper.secretary import memory, rules
+from local_helper.db import make_pool
+from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, entities, known_codes, list_names, rechecked, rescanned
+from local_helper.projections import errand as work
+from local_helper.pseudonym import Codebook, DictionaryError, Pseudonymizer, Restorer, codes_in
+from local_helper.runtime import local
+from local_helper.secretary import checklist, consent, kept, memory
 from local_helper.vision import BadAnswer, ModelUnavailable, make_vision
 
 MODEL = "gemini-4-neon-xhigh"
@@ -60,8 +63,6 @@ SETTINGS = {"permissions": {"deny": [f"{x}(*)" for x in ("read_file", "write_fil
 
 # 转发口只转这几台，别的一律不转：型号走 cloudcode-pa，登录过期了走 oauth2。play.googleapis.com 不转：它每 5 秒往那儿发一次日志
 HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"}
-VISA = re.compile(r"签证|居留|移民|入籍|入境|国籍|(?<![A-Za-z])(?i:visas?(?![ ]?(?:card|debit|credit|卡))|immigration|residence permit)(?![A-Za-z])")
-PUBLIC = re.compile(r"新闻|公开")                                           # 认私事时 whose 写的是这些：说的是新闻、政策，不是谁的私事
 
 
 class Unasked(Exception):
@@ -70,26 +71,35 @@ class Unasked(Exception):
 
 # ───────────── 换代号 ─────────────
 
+def unread(pool, s: Settings) -> list[str]:
+    files = memory.Files(pool, BlobStore(s.blob_dir), s.max_batch_bytes, Path(s.about_me), Path(s.habits))
+    return memory.unread(files) + checklist.unread(files, Path(s.checklist))
+
+
 def mask(a: dict) -> dict:
-    """问话 → 能发出去的全文（outgoing）、代号对照、认出的私事和照哪条规矩。换不干净、太长：Refused；本机模型不能用：ModelUnavailable、BadAnswer。"""
+    """用网关的脱敏和授权接口，保留每一个相关类别的授权版本。"""
     s = Settings.from_env()
-    vision, text, turn = make_vision(s), a["question"], int(a["id"][1:])
-    with psycopg.connect(s.dsn, row_factory=dict_row) as conn:
-        facts, habits = memory.for_turn(conn)
-        others, cloud = known_codes(conn), rules.cloud_rules(memory.habits(conn))
-    listed, _, _ = list_names(vision, text)
-    book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())      # 这件事里前几次问过的，代号接着用
-    p = Pseudonymizer(book, Dictionary.load(Path(s.dictionary)), turn, entities(listed), memory=memory.values(facts + habits))
-    messages, scan, _ = rescanned(vision, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
+    assistant, text, turn = local(make_vision(s)), a["question"], int(a["id"][1:])
+    if assistant is None:
+        raise Refused("没有配置本机隐私检查")
+    with closing(make_pool(s.dsn, max_size=2)) as pool:
+        missed = unread(pool, s)
+        with pool.connection() as conn:
+            since = erase.ledger_top(conn)
+            others, cloud = known_codes(conn), consent.sendable(conn, missed)
+            names, values = dictionary.load(conn, Path(s.dictionary)), memory.values(conn)
+    listed, _, _ = list_names(assistant, text)
+    book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())
+    p = Pseudonymizer(book, names, turn, entities(listed), memory=values)
+    messages, scan, _ = rescanned(assistant, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
     text = messages[-1]["content"]
     if left := next((k for m in gate.RUN5.finditer(gate.digits(text)) for k in [gate.strays(m[0], lambda kind: False)[0]] if k), None):
         raise Refused(f"换过代号以后里面还有用户的{left}。把号码从问话里拿掉再问")
-    items, _ = sensitive.classify(vision, messages)
-    items = [{**x, "his": not PUBLIC.search(x["whose"])} for x in items]    # 办的是他的事，问话却常写成「我在帮人填表，申请人……」，本机模型就当成别人的：都算他的
-    if VISA.search(text) and CODE_RE.search(text) and not any(x["his"] and x["topic"] == "status" for x in items):       # 说签证、又带着他的东西（有代号）：就是他的签证。模型偶尔一条都不列
-        items.append({"what": "他的签证、居留", "topic": "status", "whose": "他本人", "his": True})
+    items, _ = sensitive.classify(assistant, messages, originals=[a["question"]], errand=True)
+    decision = sensitive.decide(items, cloud)
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
-            "scan": {"first": listed, **scan}, "sensitive": {"items": items, **sensitive.decide(items, cloud)},
+            "scan": {"first": listed, **scan}, "sensitive": {"items": items, **decision},
+            "since": since, "grants": {k: cloud[k]["seq"] for k in decision["found"]},
             "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
 
 
@@ -100,17 +110,15 @@ def ask(a: dict) -> str:
     except Refused as e:
         gate.asked(a, "denied", why=str(e))
         raise Unasked(f"没有发给 Gemini：{e}。") from e
-    except (ModelUnavailable, BadAnswer) as e:
-        gate.asked(a, "failed", error=f"本机模型{'连不上' if isinstance(e, ModelUnavailable) else '的回答不能用'}，换不了代号：{str(e)[:300]}")
-        raise Unasked("本机模型这会儿用不了，换不了代号，没有发给 Gemini。拿不准的停下来问用户。") from e
+    except (ModelUnavailable, BadAnswer, DictionaryError) as e:
+        gate.asked(a, "failed", error=f"脱敏失败（{type(e).__name__}）")
+        raise Unasked("词典或本机隐私检查未就绪，没有发给 Gemini。") from e
     sens = a["sensitive"]
     if sens["action"] == "cloud":
         return send(a)
-    if not sens["ask"]:
-        no = [r for r in sens["rules"].values() if not r["send"]]
-        gate.asked(a, "denied", why="你定了不发：" + "；".join(f"{r['habit_id']}「{r['line']}」" for r in no))
-        raise Unasked(f"没有发给 Gemini：里面说到用户的{sensitive.names([k for k, r in sens['rules'].items() if not r['send']])}，他定了这一类不发。"
-                      "换个不带这件事的问法，或者停下来问用户。")
+    if sens["wait"] or not sens["ask"]:
+        gate.asked(a, "denied", why=sens["wait_why"] or "这类内容不允许发给云端")
+        raise Unasked("当前授权禁止外发或仍在检查隐私，没有发给 Gemini。")
     gate.asked(a, "asking")
     return (f"还没有发。里面说到用户的{sensitive.names(sens['ask'])}，他没定过这一类发不发。现在再叫一次 ask_expert，question 只写 {a['id']}："
             "程序会弹框给他看要发的全文，他点头了就发。不要在对话里另外问他。")
@@ -209,15 +217,67 @@ def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, d
     return r, {k: list(v) for k, v in net.items()}
 
 
+def reserve(a: dict) -> None:
+    """核对钩子、总账及实时授权，再占用单次发送凭据。模型调用和网络请求都不持有总账锁。"""
+    key = a["id"]
+    if not gate.ASKED.fullmatch(key) or a.get("sent") or (RUN / f"{key}.sent").exists():
+        raise Unasked("编号无效或已经发送过。")
+    g = next((r for r in reversed(gate.rows("gate.jsonl")) if r["tool"] == "ask_expert" and
+              (r.get("ask") == key or r["input"]["question"].strip() == key)), {})
+    if (g.get("ask") != key or g["session"] != a["session"] or "grants" not in a
+            or any(r["id"] == g["id"] for r in gate.rows("after.jsonl"))):
+        raise Unasked("缺少这次调用的授权记录。")
+    body = a["outgoing"]["text"].removeprefix(PREFACE)
+    once = a["state"] in ("asking", "refused") and g["decision"] == "ask" and g["input"]["question"].strip() == key
+    auto = a["state"] == "doing" and g["decision"] == "allow" and g["input"]["question"].strip() == a["question"]
+    if once and g.get("approved_sha256") != hashlib.sha256(a["outgoing"]["text"].encode()).hexdigest():
+        raise Unasked("待发送内容与批准时的内容不同。")
+    if not (auto or once) or a["outgoing"] != {"model": MODEL, "text": PREFACE + body}:
+        raise Unasked("批准的内容和待发送内容不一致。")
+    gate.post()
+    s = Settings.from_env()
+    with closing(make_pool(s.dsn, max_size=2)) as pool:
+        missed = unread(pool, s)
+        messages = [{"role": "user", "content": body}]
+        if not (assistant := local(make_vision(s))):
+            raise Refused("没有配置本机隐私检查")
+        look = kept.Look(pool, assistant)
+        if not look.at(messages, a["codes"]):
+            raise Refused("内容受本地隐私约束")
+        with pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            row = conn.execute("SELECT r.payload, r.gone, d.revoked_at FROM records r JOIN devices d USING (device_id)"
+                               " WHERE r.source_id=%s AND r.kind=%s AND r.ext_id=%s AND r.erased_by IS NULL"
+                               " ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1 FOR SHARE OF d",
+                               (work.SOURCE, work.CONSULT, f"{RUN.name}/{key}")).fetchone()
+            payload = {"errand": RUN.name, **{k: v for k, v in a.items() if k not in ("id", "t_ms")}}
+            if not row or row["gone"] or row["revoked_at"] or row["payload"] != payload or erase.wiped(conn, a["since"]):
+                raise Unasked("总账记录发生变化或来源已撤销。")
+            if look.later(conn) or consent.carried(conn, {key: {consent.Errand(RUN.name)}})[key] is None:
+                raise Refused("这件事的来源不允许外发或尚未核实")
+            grants = consent.sendable(conn, missed)
+            now = sensitive.decide(a["sensitive"]["items"], grants)
+            if now["wait"] or a["grants"] != {k: grants[k]["seq"] for k in now["found"]} or not (
+                    auto and now["action"] == "cloud" or once and now["ask"] and now["ask"] == a["sensitive"]["ask"]):
+                raise Refused("授权已变化或没有授权")
+            p = Pseudonymizer(Codebook(a["codes"]), dictionary.load(conn, Path(s.dictionary)), int(key[1:]),
+                              entities(a["scan"]["first"]), memory=memory.values(conn))
+            if rechecked(p, messages, known_codes(conn), [a["question"]], [x["found"] for x in a["scan"]["words"]]) != messages:
+                raise Refused("脱敏结果已变化")
+            (RUN / f"{key}.sent").touch(exist_ok=False)
+
+
 def send(a: dict) -> str:
-    """把换过代号的那一份发出去，等回答，换回真名。返回给模型看的话。"""
-    a = gate.asked(a, "doing")
+    """只发送通过核对的原件，核对失败不改正文、不重发。"""
     try:
-        gate.post()                                                        # 先记总账再发
-    except gate.Unsent as e:
-        gate.asked(a, "failed", error=f"总账记不进去，没有发（{e}）")
-        raise Unasked(f"总账记不进去，没有发给 Gemini（{e}）。停下来，把这句话告诉用户，等他说好了再接着办。") from e
-    (RUN / f"{a['id']}.sent").touch(exist_ok=False)
+        reserve(a)
+    except (ModelUnavailable, BadAnswer, DictionaryError, gate.Unsent) as e:
+        why = str(e) if isinstance(e, Refused) else f"总账、隐私或授权检查未通过（{type(e).__name__}）"
+        gate.asked(a, "denied", why=why)
+        raise Unasked("总账、隐私或授权检查未通过，没有发给 Gemini。") from e
+    except FileExistsError as e:
+        raise Unasked("这份已经发送过。") from e
+    a = gate.asked(a, "doing")
     a, work, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", time.monotonic()
     work.mkdir(mode=0o700)
     try:
@@ -248,7 +308,11 @@ def main(what: str, *rest: str) -> None:
         with tempfile.TemporaryDirectory() as empty:
             sys.exit(subprocess.call([agy, "--no-server"], cwd=empty, env=env(home()) | {"TERM": os.environ["TERM"]}))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("中途停了"))          # 他按了停：subprocess.run 会先把 agy 停掉
+    if len(rest) != 1 or not gate.ASKED.fullmatch(rest[0]):
+        sys.exit("没有这个提问编号")
     a = gate.load(f"{rest[0]}.json")
+    if a.get("id") != rest[0]:
+        sys.exit("提问编号与记录不符")
     try:
         if (RUN / f"{a['id']}.sent").exists():
             raise Unasked(f"{a['id']} 已经问过了，一份只发一次。")

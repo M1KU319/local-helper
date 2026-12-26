@@ -49,7 +49,7 @@ from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
-from local_helper import agent, auth
+from local_helper import inference, auth
 from local_helper.api import create_app
 from local_helper.client import Client as Api
 from local_helper.config import PATHS, Settings
@@ -70,16 +70,16 @@ QUICK, SLOW = 20.0, 90.0          # 等一件事最多几秒：一步、整套�
 
 # 每件活用的提示词（模块:名字）。一件活里有一个问过，就算这件活问过
 JOBS = {
-    "对话": "gateway:PREPARE gateway:PREPARE_FACTS gateway:LOCAL secretary.why:WHICH",
-    "发出去以前再看": "gateway:SCAN gateway:WORDS sensitive:PROMPT sensitive:HUSH sensitive:KIND secretary.kept:PROMPT",
-    "判断名字": "secretary.names:JUDGE secretary.names:LOOK secretary.names:KNOW secretary.names:USE secretary.names:LEVEL",
-    "提醒、跟进": "secretary.followups:FOLLOWUP",
-    "检查清单": "secretary.heartbeat:CHECK secretary.heartbeat:CHECK_H",
+    "对话": "prepare prepare:facts answer why",
+    "发出去以前再看": "scan words privacy hush kept",
+    "判断名字": "name_judge name_look name_know name_use name_level",
+    "提醒、跟进": "followup",
+    "检查清单": "check check:habits",
     "口述备忘": "",
-    "记住的事、学你改的": "secretary.memory:FILL secretary.memory:FILL_HABITS secretary.learn:PROMPT",
+    "记住的事、学你改的": "fill fill:habits learn",
     "看图描述": "projections.describe:PROMPT",
     "每小时、每天的总结": "projections.summary:HOUR_PROMPT projections.summary:HOUR_MEMO_PROMPT projections.summary:DAY_PROMPT",
-    "扫名字": "gateway:SCAN_NAMES",
+    "扫名字": "scan_names",
 }
 DONE = "办完了没有"                                                  # errand/check.py 的，./do 每一轮末尾问
 SAYS = {"./ask": "编的问题：最近忙什么", "./do": "编的一件事：看看那张表"}      # Qwen Code 自己发的，照这句话认
@@ -94,11 +94,12 @@ def mark(template: str) -> str:
 
 
 sys.path.insert(0, str(ROOT / "errand"))
-MARKS = {name: (job, mark(getattr(importlib.import_module("local_helper." + name.split(":")[0]), name.split(":")[1])))
+TEMPLATES = inference.profile(None).templates
+MARKS = {name: (job, mark(TEMPLATES[name] if name in TEMPLATES else getattr(importlib.import_module("local_helper." + name.split(":")[0]), name.split(":")[1])))
          for job, names in JOBS.items() for name in names.split()}
-MARKS |= {task: (job, agent.profile(None).prompt[task]) for task, job in
+MARKS |= {task: (job, inference.profile(None).prompt[task]) for task, job in
           [("search", "对话"), ("actions", "提醒、跟进"), ("memo", "口述备忘"), ("infer", "提醒、跟进")]}
-MARKS |= {f"check:{n}": (DONE, mark(getattr(importlib.import_module("check"), n))) for n in ("NEEDS", "JUDGE", "REPORT")}
+MARKS |= {n: (DONE, mark(TEMPLATES[n])) for n in ("verify_needs", "verify_item", "verify_report")}
 
 
 def asked(body: dict) -> tuple[str, str]:

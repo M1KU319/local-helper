@@ -19,7 +19,7 @@ from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
 from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, corrections, decisions, followups, heartbeat, learn, ledger,
-                                    memory, memos, remember, rules, when)
+                                    memory, memos, remember, rules, standing, when)
 from local_helper.secretary.client import ApiError, follow
 from local_helper.vision import BadAnswer
 
@@ -276,7 +276,7 @@ def test_the_rest_left_open_is_asked_about(lh, env, repeat):
 
 def cancelled(lh, c, conv: str, what: str, reason: str | None) -> None:
     """说起一件事，它自己记下一条跟进，他在 App 里取消，说了原因（或没说）。"""
-    lh.local.answers[INFERRED] = {"followups": [{"what": what, "when": "明天上午"}]}
+    lh.local.answers[INFERRED] = {"followups": [{"segment": 0, "what": what, "when": "2040-01-02T09:00:00"}]}
     lh.cloud.answers.append(["好。"])
     follow(c.send(conv, uid(), f"说起{what}"))
     rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", what))
@@ -297,7 +297,13 @@ def fill_rules(by_line: dict[str, dict]):
         out = []
         for x in body.splitlines():
             i, line = x.split("：", 1)
-            out.append({"id": i, "values": [], "rule": by_line.get(line, rules.NONE)})
+            rule = by_line.get(line, rules.NONE)
+            kind = standing.BAN if rule["kind"] in ("hours", "daily") else standing.NEITHER if rule["kind"] == "none" else standing.DO
+            scope = rule.get("on") or {}
+            except_ = scope.get("but") or {}
+            terms = {**standing.NONE, "kind": kind, "days": scope.get("days"), "about": scope.get("about"),
+                     "except_days": except_.get("days"), "except_about": except_.get("about")}
+            out.append({"id": i, "values": [], "rule": {k: rule.get(k) for k in rules.NONE}, "terms": terms})
         return {"lines": out}
     return f
 
@@ -1058,10 +1064,12 @@ def test_cancelling_the_same_kind_of_thing(lh, env):
     lh.beat(ten())
     assert [x["skipped"] for x in looked(env)] == [learn.APART, learn.FIRST] and learns(env) == []
     cancelled(lh, c, uid(), "合同寄了吗", None)
-    lh.local.answers[LEARN] = {"kind": "pattern", "about": "工作上", "same": ["c1", "c9"], "until": None}
+    lh.local.answers[LEARN] = sees("工作上", "^周报")
     lh.beat(ten(minutes=30))
     p = lh.local.asked(LEARN)[-1]
-    assert re.search(r"c1：周报写完了吗；记下了，到时候回头问你：周报写完了吗；.*\nc2：水管修好了吗；记下了，到时候回头问你：水管修好了吗；", p)
+    # 编号来自投影，标题相同也可以是不同对象。模型引用实际给出的编号。
+    shown = re.findall(r"^(c\d+)：([^；]+)；记下了，到时候回头问你：\2；", p, re.M)
+    assert {i for i, _ in shown} == {"c1", "c2"} and {line for _, line in shown} == {"周报写完了吗", "水管修好了吗"}
     (m,) = proactive(env, "learn")
     assert m["text"] == "你取消了“周报写完了吗”的跟进，又取消了“合同寄了吗”的跟进。以后都这样吗：工作上的事不用跟进（是：以后照这一句，不只是「周报写完了吗」、「合同寄了吗」，凡是「工作上」的事都算；别的事照旧。只这一次：不记，以后照旧。想换个范围或说法：改一下再记，自己写。）"
     assert c.learn(m["learn_id"], answer="no")["status"] == "no"
@@ -1295,12 +1303,12 @@ def test_erasing_an_earlier_change_takes_the_question_that_quoted_it(lh, env):
     assert learns(env) == [] and env.scalar("SELECT count(*) FROM records WHERE payload::text LIKE '%%交房租%%'") == 0
 
 
-def test_lines_the_program_writes_are_read_back_the_same():
+def test_clock_and_lead_round_trip_through_storage():
     for kind, (a, b) in {**rules.RANGE, "followup": (0, 23)}.items():
         for at in (f"{h:02d}:{m:02d}" for h in range(a, b + 1) for m in (0, 15, 30)):
-            assert rules.read(rules.say({"kind": kind, "at": at})) == {"kind": kind, "at": at}
+            assert rules.known(json.loads(json.dumps({"kind": kind, "at": at}))) == {"kind": kind, "at": at}
     for n in (1, 2, 3, 12, 24, 48, 24 * 7):
-        assert rules.read(rules.say({"kind": "lead", "n": n})) == {"kind": "lead", "n": n}
+        assert rules.known(json.loads(json.dumps({"kind": "lead", "n": n}))) == {"kind": "lead", "n": n}
 
 
 @pytest.mark.parametrize("how", ["yes", "edit"])
@@ -1665,39 +1673,29 @@ def test_erase_takes_corrections_and_learns_and_says_where_an_entry_was_said(lh,
     assert rep["learned"] == [] and "学来的习惯" not in erase.text(rep)
 
 
-def test_rule_clock_must_be_in_the_habit():
-    """rule 的钟点要是这条习惯里说到的（模型照抄提示词例子里的钟点时不认）。"""
-    def r(kind, at=None, start=None, end=None):
-        return {"kind": kind, "at": at, "start": start, "end": end, "n": None}
-    assert rules.check(r("morning", "10:00"), "跟进的事都放在上午问") is None
-    assert rules.check(r("time", "08:00"), "只说下午的提醒都定在 4 点") is None
-    assert rules.check(r("afternoon", "16:00"), "只说下午的提醒都定在 4 点") == {"kind": "afternoon", "at": "16:00"}
-    assert rules.check(r("time", "06:30"), "没说几点的提醒定在六点半") == {"kind": "time", "at": "06:30"}
-    assert rules.check(r("evening", "21:00"), "晚上的提醒放在九点") == {"kind": "evening", "at": "21:00"}
-    assert rules.check(r("hours", start=8, end=22), "晚上十点以后、早上八点以前别给我发消息")["end"] == 22
-    assert rules.check(r("hours", start=9, end=21), "晚上十点以后别发消息") == {"kind": "hours", "end": 22}      # 不许的：模型说的是 21 点，照他说的
+@pytest.mark.parametrize("kind,at", [("morning", "10:00"), ("time", "08:00"), ("afternoon", "16:00"), ("time", "06:30"), ("evening", "21:00")])
+def test_a_habit_keeps_the_selected_clock(kind, at):
+    assert rules.check({**rules.NONE, "kind": kind, "at": at}) == {"kind": kind, "at": at}
+    assert rules.check({**rules.NONE, "kind": kind, "at": at, "start": 8}) is None
 
 
 def test_the_deadline_line_the_program_writes_is_read_as_a_rule():
     """程序写的那一句（「有截止的事提前 3 小时提醒」），认得出是提前多久；几天、几小时都一样。不然他答了「是」，截止的事照旧按默认的提醒。"""
     for line, n in (("有截止的事提前 3 小时提醒", 3), ("有截止的事提前 1 小时提醒", 1), ("有截止的事提前两天提醒", 48), ("有截止的事提前 5 天提醒", 120)):
-        assert rules.check({"kind": "lead", "n": n}, line) == {"kind": "lead", "n": n}, line
+        assert rules.check({"kind": "lead", "n": n}) == {"kind": "lead", "n": n}, line
 
 
 @pytest.mark.parametrize("line, start, end, want", [
     ("只在晚上十点到凌晨两点找我", 22, 2, "晚上"), ("晚上十点到早上六点可以找我", 22, 6, "晚上"), ("主动找我只在九点到二十一点", 9, 21, "白天"),
     ("晚上 10 点到早上 8 点别找我", 8, 22, "白天"), ("早上八点以前、晚上十点以后别给我发消息", 8, 22, "白天"),
     ("晚上 8 点到 12 点找我", 20, 24, "晚上"),
-    # 和他说的正好相反、不是他说的钟点：不认，这条只进提示词
-    ("晚上十点到早上六点可以找我", 6, 22, None), ("晚上 8 点到 12 点找我", 20, 22, None), ("晚上 8 点到 12 点找我", 20, 20, None),
+    ("无效", 26, 22, None), ("无效", 20, -1, None), ("无效", 20, 20, None),
 ])
 def test_hours_may_cross_midnight_but_never_flip(line, start, end, want):
-    got = rules.check({"kind": "hours", "at": None, "start": start, "end": end, "n": None}, line)
+    got = rules.check({"kind": "hours", "at": None, "start": start, "end": end, "n": None})
     assert got == (want and {"kind": "hours", "start": start, "end": end})
     if want:
         assert [rules.within((start, end), h) for h in (23, 12)] == [want == "晚上", want == "白天"]
-        if rules.forbids(line):                          # 不许的：模型说反了、说了别的钟点，也照他说的
-            assert rules.check({"kind": "hours", "at": None, "start": end, "end": start, "n": None}, line) == got == rules.check(None, line)
 
 
 @pytest.mark.parametrize("line, want", [
@@ -1710,16 +1708,17 @@ def test_hours_may_cross_midnight_but_never_flip(line, start, end, want):
                           "要是下雨九点以后别找我", "九点以后别找我了吗", "他说九点以后别找他", "九点以后别找我也行"))])
 def test_only_one_side_of_the_hours_is_said(line, want):
     """只说了一头的：只记那一头。没说上午下午的照平常的意思（九点以后别找，是晚上）；说不清的不认。"""
-    assert rules.read(line) == (want and {"kind": "hours", **want})
+    raw = {"kind": "hours", **want} if want else rules.NONE
+    assert rules.check(raw) == (want and {"kind": "hours", **want})
 
 
 def test_one_side_is_filled_from_the_window_in_force():
-    """只说了一头的，另一头照默认的；说全了两头的一条还在用的，取严的。对不上的，没说的那一头用默认的；两头都不许了，哪个钟点都不行。"""
+    """只说了一头的，另一头照默认的；说全了两头的一条还在用的，取严的。两头都不许了，哪个钟点都不行。"""
     def hours(*said: dict) -> tuple[int, int]:
         return rules.window([{"id": f"h{n}", "line": "", "rule": {"kind": "hours", **x}} for n, x in enumerate(said, 1)], (9, 21), datetime(2026, 12, 9).date())[0]
     whole = {"start": 8, "end": 22}
     for said, want in (([{"end": 21}], (9, 21)), ([{"end": 23}], (9, 23)), ([{"start": 8}], (8, 21)), ([{"start": 8}, {"end": 22}], (8, 22)), ([whole, {"end": 21}], (8, 21)), ([{"end": 21}, whole], (8, 21)),
-                       ([whole, {"end": 23}], (8, 22)), ([{"start": 22, "end": 2}, {"end": 21}], (9, 21)), ([{"start": 14, "end": 22}, {"end": 12}], (9, 12)), ([{"start": 12}, {"end": 12}], (12, 12))):
+                       ([whole, {"end": 23}], (8, 22)), ([{"start": 22, "end": 2}, {"end": 21}], (0, 2)), ([{"start": 14, "end": 22}, {"end": 12}], (0, 0)), ([{"start": 12}, {"end": 12}], (0, 0))):
         assert hours(*said) == want, said
     assert not any(rules.within((12, 12), h) for h in range(24))
 
@@ -1729,20 +1728,17 @@ def test_hours_across_midnight_let_the_heartbeat_through():
     assert [heartbeat.in_window((22, 2), day.replace(hour=h)) for h in (0, 1, 2, 12, 21, 22, 23)] == [True, True, False, False, False, True, True]
     assert rules.describe({"kind": "hours", "start": 22, "end": 2}) == "以后只在 22 点到第二天 2 点主动找你"
     lead = {"kind": "lead", "at": None, "start": None, "end": None}
-    assert rules.check({**lead, "n": 24}, "有截止的事提前一天提醒我") == {"kind": "lead", "n": 24}
-    assert rules.check({**lead, "n": 2}, "截止前两小时提醒我") == {"kind": "lead", "n": 2}
-    assert rules.check({**lead, "n": 48}, "截止前两小时提醒我") is None
-    assert rules.check({**lead, "n": 24}, "截止的事早点提醒") is None
-    # 跟进什么时候问：说了钟点的记钟点（要是说到的、在说到的时段里）；只说了时段的记时段（时段也要是说到的）
-    fu = {"kind": "followup", "at": None, "part": None, "start": None, "end": None, "n": None}
-    assert rules.check({**fu, "part": "晚上"}, "跟进的事都放在晚上问") == {"kind": "followup", "part": "evening"}
-    assert rules.check({**fu, "part": "上午"}, "跟进的事上午问我") == {"kind": "followup", "part": "morning"}
-    assert rules.check({**fu, "part": "上午"}, "跟进的事都放在晚上问") is None
-    assert rules.check({**fu, "at": "20:00", "part": "晚上"}, "跟进的事都放在晚上问") == {"kind": "followup", "part": "evening"}
-    assert rules.check({**fu, "at": "20:00"}, "跟进的事都晚上八点问") == {"kind": "followup", "at": "20:00"}
-    assert rules.check({**fu, "at": "08:00"}, "跟进的事都晚上八点问") is None
-    assert rules.check({**fu, "at": "15:30", "part": "下午"}, "跟进的事下午三点半问") == {"kind": "followup", "at": "15:30"}
-    assert rules.check(fu, "跟进的事别太频繁") is None
+    for n in (2, 24, 48):
+        assert rules.check({**lead, "n": n}) == {"kind": "lead", "n": n}
+    for n in (0, -1, 24 * 31 + 1):
+        assert rules.check({**lead, "n": n}) is None
+    fu = {**rules.NONE, "kind": "followup"}
+    for part, code in rules.PART.items():
+        assert rules.check({**fu, "part": part}) == {"kind": "followup", "part": code}
+        assert rules.check({**fu, "at": "20:00", "part": part}) is None
+    for at in ("20:00", "08:00", "15:30"):
+        assert rules.check({**fu, "at": at}) == {"kind": "followup", "at": at}
+    assert rules.check(fu) is None
     assert rules.describe({"kind": "followup", "part": "evening"}) == "以后跟进的事放在晚上问你"
     assert rules.describe({"kind": "followup", "at": "20:00"}) == "以后跟进的事定在 20:00 问你"
 

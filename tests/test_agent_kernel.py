@@ -118,7 +118,7 @@ def test_revoked_and_cancelled(lh):
 def test_memory_ban_and_device_binding(lh):
     device = lh.client().device_id
     turn = accepted(lh, device)
-    data = dict(tool="remember", line="不得对外披露试航计划", kind="ban", starts=None, ends=None, replaces=None, version=None)
+    data = dict(tool="remember", line="不得对外披露试航计划", kind="ban", enforcement="recorded", starts=None, ends=None, replaces=None, version=None)
     result = commit(lh, turn, plan(data))
     key = result.evidence["effects"][0]["id"]
     other = accepted(lh, device)
@@ -228,14 +228,16 @@ def test_observation_redacts_trace_without_deleting_an_unrelated_turn(lh):
         assert not ledger.head(conn, AUDIT_CORRECT, second + "/1")["payload"]["found"]
 
 
-def test_duplicate_before_projection_and_after_cancellation(lh, monkeypatch):
+def test_independent_sources_before_projection_and_after_cancellation(lh, monkeypatch):
     device = lh.client().device_id
     a, b = (accepted(lh, device) for _ in range(2))
     with monkeypatch.context() as m:
         m.setattr(lh.app, "catch_up", lambda: None)
         first = commit(lh, a, plan(create())).evidence["effects"][0]
         second = commit(lh, b, plan(create())).evidence["effects"][0]
-    assert first["id"] == second["id"] and first["created"] and not second["created"]
+    assert first["id"] != second["id"] and first["created"] and second["created"]
+    assert commit(lh, b, plan(create())).code == "replayed"
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind='chat.reminder'") == 2
     rid = first["id"]
     cancel = accepted(lh, device)
     fresh = accepted(lh, device)
@@ -283,13 +285,14 @@ def test_background_cannot_omit_authorization(lh):
     assert not lh.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred'")
 
 
-def test_independent_background_claims_of_same_instant_are_atomic(lh, monkeypatch):
+@pytest.mark.parametrize("independent", [True, False])
+def test_independent_background_claims_of_same_instant_are_atomic(lh, monkeypatch, independent):
     from threading import Barrier
     from local_helper.secretary import followups
     from test_secretary import INFERRED
 
     device = lh.client().device_id
-    turns = [accepted(lh, device)[0] for _ in range(2)]
+    turns = [accepted(lh, device)[0] for _ in range(2)] if independent else [accepted(lh, device)[0]] * 2
     lh.local.answers[INFERRED] = dict(followups=[dict(what="取回回执", when="2042-06-12T11:17:00", segment=0)])
     gate = Barrier(2, timeout=10)
     original = followups.propose
@@ -306,10 +309,10 @@ def test_independent_background_claims_of_same_instant_are_atomic(lh, monkeypatc
 
     with ThreadPoolExecutor(2) as executor:
         list(executor.map(submit, turns))
-    assert lh.scalar("SELECT count(*) FROM records WHERE kind='chat.reminder'") == 1
-    assert lh.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred'") == 2
-    assert lh.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred' "
-                     "AND payload->'intervention'->>'code'='already_exists' AND payload->'made'='[]'::jsonb") == 1
+    count = 2 if independent else 1
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind='chat.reminder'") == count
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred'") == count
+    assert lh.scalar("SELECT count(DISTINCT payload->>'conversation_id') FROM records WHERE kind='chat.reminder'") == count
 
 
 def test_inference_source_cannot_be_swapped(lh):

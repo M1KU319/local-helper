@@ -57,16 +57,18 @@ from ..client import storable
 from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
-from .. import agent, sensitive
+from .. import runtime, sensitive
+from ..contracts import HISTORY, Conflict, Plan
 from ..embedder import make_embedder
 from ..errors import where
 from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
-from ..vision import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking, make_vision
+from ..inference import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking
+from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, checklist, consent, correct, corrections, decisions, errands,
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, authority, checklist, consent, correct, corrections, decisions, errands,
                followups, heartbeat, kept, kernel, learn, ledger, memory, memos, names, pairing, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
@@ -356,8 +358,8 @@ class Entrance:
                  wait_429: float = 60.0, wait_5xx: float = 900.0,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone(), beat: float = heartbeat.BEAT,
                  working: Callable[[str], bool] = heartbeat.working, die: Callable[[], None] = _exit,
-                 judging: bool = True, planner_factory=agent.LocalPlanner):
-        self.planner_factory = planner_factory
+                 judging: bool = True, assistant: runtime.Assistant | None = None):
+        self._assistant = assistant
         self.s, self.ctx, self.cloud, self.apns, self.clock = settings, ctx, cloud, apns, clock
         self.now, self.beat, self.working, self.die, self.judging_on = now, beat, working, die, judging
         self.waits = (wait_429, wait_5xx)
@@ -424,7 +426,7 @@ class Entrance:
             self.apns = make_apns(s)
         if self.apns is None:
             log.info("没配 APNs（.env 里的 LOCAL_HELPER_APNS_…）：不发推送")
-        self.pusher = Pusher(self.pool, self.ctx.blobs, self.keys, self.apns, s.max_batch_bytes, self.ctx.vision,
+        self.pusher = Pusher(self.pool, self.ctx.blobs, self.keys, self.apns, s.max_batch_bytes, lambda: self.assistant,
                              wait_429=self.waits[0], wait_5xx=self.waits[1],
                              on_error=lambda e: self.spawn(asyncio.to_thread(self.job_error, "push", "发推送", e)))
         await asyncio.to_thread(self.keys.rotate)
@@ -447,7 +449,7 @@ class Entrance:
         self.spawn(self.forever("换钥匙", self.rotate_daily()))
         self.spawn(self.forever("心跳", self.heartbeats()))
         self.spawn(self.forever("清传到一半的文件", self.uploads_gc()))
-        if self.ctx.vision is not None:
+        if self.assistant is not None:
             self.spawn(self.leftovers([t for t in left if t["status"] == "done"]))
             self.spawn(self.forever("筛口述备忘", self.memos()))
             self.spawn(self.forever("读办的事", self.errands()))
@@ -514,6 +516,14 @@ class Entrance:
             await self.route(caller, env, reply, receive)
         except Api as e:
             await reply.answer(e.status, e.body)
+        except Conflict as e:
+            code = e.result.code
+            if reply.started:
+                await reply.cut()
+            else:
+                await reply.answer(403 if code in ("revoked", "forbidden", "unauthorized") else 409,
+                                   {"error": code, "detail": "设备已撤销" if code == "revoked" else "操作未获授权或条件已改变",
+                                    **e.result.evidence})
         except Exception as e:
             log.error("入口出错：%s %s：%s", caller.keyid, what, where(e))
             if reply.started:
@@ -792,7 +802,7 @@ class Entrance:
                 raise Api(429, "busy", f"已经有 {MAX_RUNNING} 轮在跑，等一轮答完再发")
             self.taking += 1
             try:
-                gw = gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, device_id, planner_factory=self.planner_factory)
+                gw = gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, device_id, assistant=self.assistant)
                 run = await asyncio.to_thread(self._again, old) if old else await asyncio.to_thread(
                     self._accept, device_id, conv, mid, text, tz, written)
                 if isinstance(run, int):                 # 查过以后、写以前，同一句已经写进去了
@@ -847,6 +857,7 @@ class Entrance:
             t = written
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))     # 查“删了没有”到写进去之间删不进来
+            authority.device(conn, device_id)
             if self._gone(conn, conv, mid):            # 对话删了；或者只删了后面几轮，又用被删的那句的编号重发
                 raise Api(410, "erased", "这个对话（或这一句）已经彻底删了（local-helper erase）：在 App 里删掉本机那一份")
             if old := ledger.head(conn, MESSAGE, mid):
@@ -866,8 +877,41 @@ class Entrance:
             accepted["conversation"] = ledger.conversation_obj(rows[CONVERSATION])
         return Run(conv, turn, device_id, mid, text, accepted, tz, t)
 
+    @property
+    def assistant(self) -> runtime.Assistant | None:
+        return self._assistant or runtime.local(self.ctx.vision)
+
     def private_memory(self, line, abort):
-        return memory.hushed(line, lambda: sensitive.hush(self.ctx.vision, line, abort))
+        return memory.hushed(line, lambda: sensitive.hush(self.assistant, line, abort))
+
+    def actions(self, turn: Run, assistant: runtime.Assistant):
+        """Only this host binds a signed message and snapshot to the execution capability."""
+        policy = assistant.policy
+        history = min(policy.history, HISTORY)
+        snap = kernel.snapshot(self, turn, history, policy.memory)
+        stamp = dict(model=assistant.name, prompt=f"actions-{policy.version}")
+        trace = []
+
+        def refresh(failure):
+            nonlocal snap
+            snap = kernel.snapshot(self, turn, history, policy.memory, previous=snap)
+            key = failure.evidence["target"]
+            return snap.context, {"target": key, "version": snap.versions.get(key)}
+
+        def commit(plan: Plan):
+            if disabled := sorted({a.tool for a in plan.actions} - set(policy.tools)):
+                raise Conflict("tool_unavailable", tools=disabled)
+            return kernel.execute(self, turn, snap, plan, trace, stamp)
+
+        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh)
+        if result.code not in ("ok", "replayed"):
+            result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, failure=result)
+            if result.code != "replayed":
+                return {"lines": [f"操作未执行（{result.code}）"], "error": result.code, "question": None}, set()
+        sources = snap.sources
+        if result.code == "replayed":
+            sources = sources | consent.unpack(result.evidence.pop("seen", None))
+        return result.evidence, sources if result.evidence.get("lines") or result.evidence.get("question") else set()
 
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
@@ -876,11 +920,11 @@ class Entrance:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
         def note() -> gateway.Noted:
-            planner = self.planner_factory(self.ctx.vision, run.abort, gw.profile)
-            outcome, sources = agent.actions(self, run, planner, planner.settings)
+            outcome, sources = self.actions(run, gw.assistant)
             question = outcome.get("question")
+            receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", []))
             return gateway.Noted("\n".join(outcome.get("lines", ())) or None, sources,
-                                 {"said": question} if question else None)
+                                 {"said": question} if question else None, receipt)
 
         try:
             self.sync_memory()
@@ -917,7 +961,7 @@ class Entrance:
                 post({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e)})
             if isinstance(e, Rejected):               # 是这一句的事，还是换了参数什么都不收：问一句最短的
                 try:
-                    self.ctx.vision.ping()
+                    self.assistant.ping()
                 except ModelUnavailable as down:
                     self.model_failed(down)
             return
@@ -1200,7 +1244,7 @@ class Entrance:
             else:
                 h = ledger.head(conn, PROACTIVE, message_id)
                 title, text = (banner_title(h["payload"]["reason"]), h["payload"]["summary"]) if h else (None, None)
-        line = fixed if text is None else kept.banner(self.pool, self.ctx.vision, message_id, text)
+        line = fixed if text is None else kept.banner(self.pool, self.assistant, message_id, text)
         with self.pool.connection() as conn:
             gone = self._gone(conn, conv, turn=int(turn)) if turn else Pusher.erased(conn, message_id)
             if gone:
@@ -1294,7 +1338,7 @@ class Entrance:
         """记住的事里还没看过的、还没填 values 的，问本地模型（memory.fill；一次能问几分钟）。几次都没填上的告诉他是哪一条；出错告诉用户
         （连不上本地模型的交给心跳），没填的下次再填。看完以前，打开着的授权都不算数（consent.sendable）。"""
         try:
-            for e, why in memory.fill(self.memory_files(), self.ctx.vision):
+            for e, why in memory.fill(self.memory_files(), self.assistant):
                 self.gave_up(e, why)
         except Exception as e:  # noqa: BLE001
             self.job_error("memory", "认记住的事里的名字", e)
@@ -1347,6 +1391,7 @@ class Entrance:
         取消、到点以前改时间：同一个事务里另写一条更正记录（记在入口名下，corrections.py；reason 是取消时写的原因）。"""
         with self.reminder_lock, self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))     # 查“删了没有”到写进去之间删不进来
+            authority.device(conn, device_id)
             if conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s",
                             (SOURCE, REMINDER, rid)).fetchone():
                 raise Api(410, "erased", "这个提醒已经彻底删了（local-helper erase）")
@@ -1360,6 +1405,12 @@ class Entrance:
             change = retime.pressed(p, want, here)
             if not change:
                 return ledger.reminder_obj(h)
+            if "skip" in want:
+                authority.require(conn, "skip")
+            elif "due_ms" in want:
+                authority.require(conn, "move")
+            elif want.get("status") == "cancelled":
+                authority.require(conn, "cancel")
             c = None
             if "skip" not in want and not (p.get("repeat") and "due_ms" in want and retime.waiting(p)):     # 响过以后推后那一次：正常用
                 c = corrections.of_reminder(conn, p, change, {"by": "app", "device_id": device_id}, reason, now, **(
@@ -1687,6 +1738,9 @@ class Entrance:
                 errands.claim(conn, errand)
             if since is not None and erase.wiped(conn, since):
                 raise gateway.Stale("读过以后有记录被彻底删了")
+            for r in recs:
+                if r["kind"] == PROACTIVE and r["payload"]["reason"] in ("heartbeat", "followup", "learn"):
+                    heartbeat.authorize(conn, self.now(), r["payload"]["reason"])
             seqs = kernel.background(conn, self.ctx.blobs, recs, self.s.max_batch_bytes, message_id=message_id)
             if typed is not None:
                 consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, *typed)
@@ -1773,7 +1827,7 @@ class Entrance:
         没发成：卡片回到可以再点的样子（consent.reopen），出错的在“秘书”对话里另说一句。成没成都告诉他（_tell；几点都说，是他刚点的）。"""
         def run() -> None:
             try:
-                gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, SERVER).resend(
+                gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, SERVER, assistant=self.assistant).resend(
                     conv, turn, why, gone=lambda conn: self._gone(conn, conv))
             except gateway.Erased:
                 log.info("对话 %s 第 %d 轮：发给云端重答时被彻底删了，停下", conv, turn)
@@ -1819,10 +1873,10 @@ class Entrance:
         return steps.missed(self, seq, step, e)
 
     def asking(self, part: Callable[[], Any], tries: int = 1) -> Any:
-        """跑一段要问本地模型的后台活（vision.asking）。模型真的断了，抛 ModelUnavailable：整个活停下等它好；是这一件的事，抛 BadAnswer（不收的、
+        """跑一段要问本地模型的后台活（inference.asking）。模型真的断了，抛 ModelUnavailable：整个活停下等它好；是这一件的事，抛 BadAnswer（不收的、
         没答完的是它的子类 Rejected，说明模型好着）：这一件记成没做成，别的接着做。"""
         try:
-            return asking(self.ctx.vision, part, tries)
+            return asking(self.assistant, part, tries)
         except Rejected:
             self.model_ok()
             raise
@@ -1910,7 +1964,7 @@ class Entrance:
             return False
         q = ledger.head(conn, MESSAGE, mid)
         p = ({**h["payload"], "cloud_called": ledger.cloud_called(h["payload"])} if h else
-             gateway.blank_turn(conv, turn, q["payload"]["text"], q["device_id"], self.ctx.vision, self.cloud))
+             gateway.blank_turn(conv, turn, q["payload"]["text"], q["device_id"], self.assistant, self.cloud))
         self._turn_version(conn, {**p, "status": "failed", "error": error, "error_code": code}, (h or q)["t_event"])
         return True
 

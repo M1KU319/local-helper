@@ -1,4 +1,4 @@
-"""Deduplicate exact scheduled effects and report interrupted turns."""
+"""Read current reminder versions and report interrupted turns."""
 
 from __future__ import annotations
 
@@ -38,20 +38,6 @@ def active(conn: Connection) -> list[dict]:
         " FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
         f" AND {TRUSTED_SQL} ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC) latest"
         " WHERE payload->>'status' = 'active' ORDER BY seq", (SOURCE, REMINDER)).fetchall()
-
-
-def same_reminder(conn: Connection, text: str, due_ms: int, repeat: dict | None, tz: str) -> dict | None:
-    """已经有一条一样的在等着响：同样的事、同样的时刻、同样的重复。跟进不算（那是问他办了没有，不是提醒他去办）。"""
-    for row in active(conn):
-        p = row["payload"]
-        if (p["origin"] in ("asked", "heard") and coming(p) and p["due_ms"] == due_ms and p["text"] == text
-                and p["tz"] == tz and _rule(p.get("repeat")) == _rule(repeat)):
-            return p
-    return None
-
-
-def _rule(r: dict | None) -> tuple:
-    return (r["rule"], r["until_ms"]) if r else ()
 
 
 def line(p: dict, now: datetime) -> str:

@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from local_helper import gateway
+from local_helper import gateway, inference
 from local_helper.pseudonym import (CODE_RE, PASSWORD, SECRET, Codebook, Dictionary, Pseudonymizer, Restorer, _aliases, _near, _only_dates, _syllabled, codes_in,
                                     key, normalize)
 
@@ -998,7 +998,7 @@ def test_what_could_not_be_looked_up_is_sent_as_written(line):
 
 
 def test_the_last_look_asks_for_passwords():
-    assert PASSWORD in gateway.SCAN and PASSWORD in gateway.SCAN_TYPES
+    assert PASSWORD in inference.profile(None).templates["scan"] and PASSWORD in gateway.SCAN_TYPES
 
 
 @pytest.mark.parametrize("text", ["找 bob@Larchmere Labs 去", "关注 @Larchmere Labs 去", "到 £12.50@Larchmere Labs 去"])

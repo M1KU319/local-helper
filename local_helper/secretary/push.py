@@ -105,11 +105,11 @@ def make_apns(s: Settings) -> Apns | None:
 
 
 class Pusher:
-    def __init__(self, pool: ConnectionPool, blobs: BlobStore, keys: Keys, apns: Apns | None, max_bytes: int, vision, *,
+    def __init__(self, pool: ConnectionPool, blobs: BlobStore, keys: Keys, apns: Apns | None, max_bytes: int, assistant, *,
                  wait_429: float = 60, wait_5xx: float = 900, on_error=None):
-        """vision：本机模型，看一轮的回答里说没说到他说过别往外说的事。on_error(异常)：一次推送任务出错（不是 Apple 拒了，是这里的代码出错）时调，入口拿它在“秘书”对话里说一句。"""
+        """assistant：取当前本机助手，看一轮的回答里说没说到他说过别往外说的事。on_error(异常)：一次推送任务出错（不是 Apple 拒了，是这里的代码出错）时调，入口拿它在“秘书”对话里说一句。"""
         self.pool, self.blobs, self.keys, self.apns, self.max_bytes = pool, blobs, keys, apns, max_bytes
-        self.vision, self.wait_429, self.wait_5xx, self.on_error = vision, wait_429, wait_5xx, on_error
+        self.assistant, self.wait_429, self.wait_5xx, self.on_error = assistant, wait_429, wait_5xx, on_error
         self.tasks: dict[asyncio.Task, tuple[str, str]] = {}         # 正在送、等着再送的：哪条消息、哪台设备。只在内存里，重启就没有了
 
     def targets(self) -> list[dict]:
@@ -179,7 +179,7 @@ class Pusher:
 
     def _shown(self, message_id: str, body: str, fixed: bool) -> str | None:
         """这一次送，横幅上写哪一句；这条消息彻底删了：None，不送。定写哪一句可能要问本机模型，几秒：删没删在它后面看，这几秒里删了的也不送。"""
-        shown = body if fixed else kept.banner(self.pool, self.vision, message_id, body)
+        shown = body if fixed else kept.banner(self.pool, self.assistant(), message_id, body)
         with self.pool.connection() as conn:
             return None if self.erased(conn, message_id) else shown
 

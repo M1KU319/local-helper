@@ -124,7 +124,9 @@ def all_reasons(prompt: str) -> dict:
 def fill_none(prompt: str) -> dict:
     """填 values：每一条都说没有要换的（编号从提示词里“编号：一句”那几行取）。"""
     body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
-    return {"lines": [{"id": x.split("：", 1)[0], "values": []} for x in body.splitlines()]}
+    from local_helper.secretary import rules, standing
+    extra = {"rule": rules.NONE, "terms": standing.NONE} if "- terms" in prompt else {}
+    return {"lines": [{"id": x.split("：", 1)[0], "values": [], **extra} for x in body.splitlines()]}
 
 
 def plain_words(prompt: str) -> dict:
@@ -289,7 +291,7 @@ class Lh:
     （down 里的除外）；后台循环坏了不退出进程，只记下（died）。"""
 
     def __init__(self, env, tmp_path: Path, *, clock=time.time, keys_dir: Path | None = None,
-                 local_url: str | None = None, cloud_url: str | None = None, **settings):
+                 local_url: str | None = None, cloud_url: str | None = None, assistant=None, **settings):
         """local_url、cloud_url：本地模型、云端换成真的 HTTP 服务（测停止时断开连接）。"""
         self.env, self.tmp = env, tmp_path
         self.local, self.cloud = FakeLocal(), FakeCloud()
@@ -308,9 +310,9 @@ class Lh:
         (tmp_path / "词典.md").write_text("# 词典\n\n## 人物\n\n- 张三\n")
         Path(self.settings.secretary_dir).mkdir(mode=0o700, exist_ok=True)   # 目录已有：不跑 tmutil（一次 11 秒，单测一项）
         self.ctx = Ctx(blobs=env.ctx.blobs, embedder=env.embedder,
-                       vision=Vision(local_url or "http://192.168.1.169:8080/v1", VISION_MODEL,
+                       vision=None if assistant is not None else Vision(local_url or "http://192.168.1.169:8080/v1", VISION_MODEL,
                                      transport=None if local_url else serving(self.local.handle)))
-        self.app = Entrance(self.settings, ctx=self.ctx,
+        self.app = Entrance(self.settings, ctx=self.ctx, assistant=assistant,
                             cloud=Cloud(cloud_url or Settings().cloud_url, CLOUD_MODEL, CLOUD_KEY,
                                         transport=None if cloud_url else httpx.MockTransport(self.cloud.handle)),
                             apns=Apns(TEAM, TOPIC, {"sandbox": (KEY_ID, str(tmp_path / "AuthKey_TEST.p8"))},
@@ -943,7 +945,8 @@ def test_without_a_cloud_key_turns_are_answered_here(lh):
     got = follow(c.send(conv, uid(), "我的降压药该什么时候吃"))
     assert [e["stage"] for e in got["events"] if e["type"] == "stage"] == ["search", "local"]
     assert "".join(e["text"] for e in got["events"] if e["type"] == "delta") == "2026 年 12 月 9 日（星期二）早上。"
-    assert got["text"] == got["end"]["message"]["text"] == "2026 年 12 月 9 日（星期三）早上。" and got["end"]["outgoing"] is None      # 改过的换掉拼出来的
+    assert got["text"] == got["end"]["message"]["text"] == lh.local.answers[LOCAL_ANSWER]["answer"]
+    assert got["end"]["outgoing"] is None  # 原回答与流、账本一致，内核不改写星期。
     turn = got["end"]["turn"]
     assert (turn["answered_by"], turn["cloud_called"], turn["model"]) == ("local", False, VISION_MODEL)
     d = c.turn(conv, 1)

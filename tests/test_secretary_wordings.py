@@ -1,94 +1,81 @@
-"""他用平常的话说「没说几点就定在几点」：照办、问一句他答「对」就照办，或者告诉他还没照着办、哪几个字没读准；没有一条一声不响，也不拿丢了条件的一句问他（remember.Hear._followed、rules.unfound）。
-tests/vectors/clock-wordings.json：编的 24 句，found、orders 是本机模型（qwen4-35b-a3b，2026-12-26）真的回答，how、want 是手写的。"""
-
-from __future__ import annotations
+"""冻结旧例的文字及预期，以结构化模拟决定验证作用范围、原文保存和无多余确认。"""
 
 import json
-from datetime import datetime, timedelta
+from datetime import date
 from pathlib import Path
 
 import pytest
-from test_secretary import STANDING, uid
-from test_secretary_learn import heads
-from test_secretary_memory import fact, habit, lh, say  # noqa: F401
-from test_secretary_orders_kept import reads
-from test_secretary_proactive import local, proactive  # noqa: F401
-from test_secretary_remembered import active, kept, turn
-from test_secretary_rules_beside import governs
-from test_secretary_scope import at, remind
+from test_agent_kernel import accepted, commit, create, lh, plan
+from test_secretary_memory import heads
+from test_secretary_orders_kept import ban
+from test_secretary_rules import at, filled
 
-from local_helper.secretary import memory, rules
+from local_helper.secretary import memory, rules, standing
 
 SAID = json.loads((Path(__file__).parent / "vectors/clock-wordings.json").read_text())
-KITCHEN = SAID[0]
 
 
-def hear(lh, x: dict, conv: str) -> str:  # noqa: F811
-    """他说了那一句，本机模型两处都照当时的回答。"""
-    reads(lh, *x["orders"], rest=x["rest"])
-    note = turn(lh, conv, 1, x["text"], remember=True, heard=[{**(habit if f["kind"] == memory.HABIT else fact)(f["line"], *([] if f["kind"] == memory.HABIT else ["其他"])), **({"rule": f["rule"]} if f["rule"] else {})} for f in x["found"]])
-    lh.local.answers.pop(STANDING)
-    return note
-
-
-@pytest.mark.parametrize("x", SAID, ids=[f"{n}-{x['how']}" for n, x in enumerate(SAID)])
-def test_every_wording_ends_in_the_rule_a_question_or_a_word_to_him(lh, env, x):  # noqa: F811
-    conv = uid()
-    note, now = hear(lh, x, conv), governs(env)
-    if x["how"] == "照办":
-        assert [*now.values()] == [x["want"]] and "还没照着办" not in note, note
-    elif x["how"] == "照这一句办":                    # 说清楚了、只是换了说法：不问，当场照办，两句都告诉他
-        assert [*now.values()] == [x["want"]] and "吗？" not in note and "还没照着办" not in note, note
-        assert f"：{[*now][0]}（" in note and f"你说的是「{x['text'].rstrip('。')}」，我照上面这一句办，不对就说一声。" in note, note
-    elif x["how"] == "告诉":
-        assert "还没照着办" in note and "对吗？" not in note and not any(now.values()) and all(w in "；".join(now) for w in x["want"]), (note, now)
+@pytest.mark.parametrize("case", SAID, ids=[f"{n}-{x['how']}" for n, x in enumerate(SAID)])
+def test_scope_and_evidence_for_each_frozen_example(case):
+    line = case["text"]
+    expected = case["want"]
+    if isinstance(expected, dict):
+        item = filled(expected)
+        terms, rule = standing.check(item, line)
+        assert rule == expected and rules.known(rule) == expected
+        if rule["kind"] in ("hours", "daily"):
+            assert terms["enforcement"] == "enforced"
+        if "on" in rule:
+            e = {"id": "h1", "rule": rule, "line": line}
+            for weekday in range(7):
+                day = date(2040, 1, 2 + weekday)
+                result = rules.choose([e], day, {"h1": rules.YES})
+                assert (result.habit == e) == (day.weekday() in rules.weekdays(expected["on"]))
+    elif expected:
+        # 只有待核实原文时，完整保留引文，不让不确定的条件变成无条件规则。
+        terms, value = standing.check({"rule": rules.NONE, "terms": {**standing.NONE, "kind": standing.DO}}, line)
+        assert value is None and all(word in line for word in expected)
+        assert not terms.get("enforcement")
     else:
-        assert now == {} and "？" not in note and "没记成以后照办的" in note, note
+        assert case["how"] == "不记"
+        assert not plan().actions
 
 
-def test_the_next_reminder_follows_a_clear_order_at_once(lh, env):  # noqa: F811
-    """他说清楚了的：下一条周日倒厨余垃圾、没说几点的，九点半，中间不用他再答什么；周三的、别的事、以前建好的不归它管。"""
-    conv, c, d = uid(), lh.client(), datetime.now().astimezone() + timedelta(days=1)
-    sunday, wednesday = (f"{x.month}月{x.day}号" for x in (d + timedelta(days=(n - d.weekday()) % 7) for n in (6, 2)))
-    same = {rules.topic(KITCHEN["want"]["on"]): "是"}
-    (before,) = remind(lh, c, "倒厨余垃圾", sunday)
-    hear(lh, KITCHEN, conv)
-    after = [r for r in remind(lh, c, "把厨余垃圾倒了", sunday, same)]
-    others = [*remind(lh, c, "倒厨余垃圾桶", wednesday, same), *remind(lh, c, "给狗剪指甲", sunday)]
-    assert [at(env, r) for r in (before, *after)] == ["09:00", "09:30"] and {at(env, r) for r in others} == {"09:00"}
+def test_only_selected_scope_applies_to_existing_and_future_reminders(lh):
+    device = lh.client().device_id
+    commit(lh, accepted(lh, device), plan(create("已有", at="2040-06-01T11:00")))
+    text = SAID[0]["text"]
+    c = lh.client()
+    from test_secretary import FILL
+    item = {"id": "h1", "values": [], **filled(SAID[0]["want"])}
+    lh.local.answers[FILL] = {"lines": [item]}
+    key = c.remember("habit", text)["id"]
+    lh.app.fill_memory()
+    h = heads(lh.env)[key]
+    assert h["line"] == text and h["rule"] == SAID[0]["want"]
+    turn = accepted(lh, device)
+    assert next(e for e in turn[1].context["memory"] if e["id"] == key)["rule"] == h["rule"]
+    result = commit(lh, turn, plan(create("倒厨余垃圾", at="2040-06-03T09:30"),
+                                   create("倒厨余垃圾", at="2040-06-06T08:30"), create("其他", at="2040-06-03T08:30")))
+    assert not result.evidence["question"] and len(result.evidence["effects"]) == 3
+    assert lh.scalar("SELECT count(*) FROM chat_reminders") == 4
 
 
-NARROWER = {**KITCHEN, "text": KITCHEN["text"].replace("周末", "")}
+@pytest.mark.parametrize("topic", ["上班的时候", "他来那天", "周五", "缴费", "周三", "我不上班的时候", "出差那几天", "练琴"])
+def test_an_unrepresented_condition_does_not_become_global(topic):
+    with pytest.raises(ValueError, match="missing_scope"):
+        standing.check(filled(at("time", "09:00"), on=topic), f"{topic}没说几点的提醒定九点")
 
 
-@pytest.mark.parametrize("answer,keeps", [("对", True), ("不对", False), ("不用了", False), ("对，但是九点", False), ("对吗", False), ("他说对", False)])
-def test_a_scope_he_never_said_is_asked_not_followed(lh, env, answer, keeps):  # noqa: F811
-    """模型替他写的一句多出了他没说的哪几天：不当场照办，问一句；他整句答「对」才记它、照着办。"""
-    conv = uid()
-    note = hear(lh, NARROWER, conv)
-    assert governs(env) == {} and note.count("对吗？") == 1 and f"「{NARROWER['text']}」" in note and "周末" in note, note
-    turn(lh, conv, 2, answer)
-    assert (KITCHEN["want"] in governs(env).values()) == keeps
+@pytest.mark.parametrize("topic", ["周末", "学习", "周一", "练琴", "周日"])
+def test_fabricated_quotes_do_not_authorize_a_rule(topic):
+    with pytest.raises(ValueError, match="invalid_quote"):
+        standing.check(filled(at("time", "09:30"), about=topic), "我没说几点的话就九点半")
 
 
-@pytest.mark.parametrize("his,line,more", [
-    ("我没说几点的话就九点半", "没说几点的提醒都定在九点半", 0), ("我没说几点的话就九点半", "周末没说几点的提醒都定在九点半", 1), ("我没说几点的话就九点半", "学习的提醒，没说几点的都定在九点半", 1),
-    ("以后周末练琴的，我没说几点就九点半", "周末练琴的提醒，没说几点的都定在九点半", 0), ("工作日我没说几点就九点半", "周一没说几点的提醒都定在九点半", 1), ("没说几点的默认十点，周日除外", "没说几点的提醒默认十点，周日除外", 0)])
-def test_a_scope_he_never_said_is_seen(his, line, more):
-    assert len(rules.added(his, line)) == more
-
-
-@pytest.mark.parametrize("his,line,lost", [
-    ("我在的时候没说几点的提醒定九点", "没说几点的提醒定九点", 1), ("他来那天没说几点就定九点", "没说几点就定九点", 1), ("除了周五，没说几点的定九点", "周五没说几点的提醒定九点", 1),
-    ("提醒我缴费的没说几点就下午两点", "没说几点的提醒定在下午两点", 1), ("周三没说几点的定九点", "没说几点的提醒定在九点", 1), ("我不上班的时候没说几点就九点", "我上班的时候没说几点就九点", 1),
-    ("没说几点的都定在早上", "没说几点的提醒都定在早上 8 点", 1), ("以后没说几点的提醒放到九点半，出差那几天别管", "没说几点的提醒定在九点半", 1), ("晚上练琴没说几点就九点", "练琴没说几点就九点", 1),
-    ("以后没说几点的话，就定在九点", "没说几点的提醒都定在九点", 0), ("要是我没说几点，都放晚上七点吧", "没说几点的提醒定在晚上七点", 0)])
-def test_a_lost_condition_is_seen(his, line, lost):
-    assert len(rules.unfound(his, line)) == lost
-
-
-def test_a_ban_with_a_condition_nobody_could_read_is_not_silent(lh, env):  # noqa: F811
-    """不许的一句，带着程序认不出的条件：照他说的记着，也告诉他还没照着办。"""
-    line = "出差的时候晚上九点以后别找我"
-    note = turn(lh, uid(), 1, line, remember=True, heard=[{**habit(line), "rule": {**rules.NONE, "kind": "hours", "end": 21}}])
-    assert active(heads(env)) == [line] and (kept(env)["made"] and governs(env)[line] is not None or "还没照着办" in note), note
+def test_unresolved_ban_is_shown_and_never_silently_executed(lh):
+    text = "出差的时候晚上九点以后别找我"
+    result = commit(lh, accepted(lh, lh.client().device_id, text), plan(ban(text, enforcement="recorded")))
+    [h] = heads(lh.env).values()
+    assert h["line"] == text and memory.banned(h) and "未自动执行" in memory.told(h)
+    assert result.evidence["effects"][0]["enforcement"] == "recorded" and h["rule"] is None

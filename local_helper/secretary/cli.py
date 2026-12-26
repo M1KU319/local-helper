@@ -30,8 +30,9 @@ import segno
 from .. import auth, erase
 from ..blobstore import BlobStore
 from ..config import Settings
+from ..contracts import Conflict
 from ..db import make_pool
-from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, PUSH_SENT, REMINDER, SERVER, SOURCE, consent, ledger, memory, pairing
+from . import AUDIT_BEAT, CONVERSATION, INBOX, INBOX_TITLE, PUSH_SENT, REMINDER, SERVER, SOURCE, consent, kernel, ledger, memory, pairing
 from .keys import Keys
 from .when import cli_repeat, local_zone
 
@@ -139,7 +140,7 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
     payload = {"reminder_id": rid, "conversation_id": conv, "text": text, "due_ms": int(due.timestamp() * 1000),
                "tz": tz, "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": "asked",
                "repeat": repeat and cli_repeat(repeat, due, until and parse_at(until, z)), "seen": consent.pack({typed})}
-    with pool.connection() as conn:
+    with pool.connection() as conn, memory.writing(conn):
         recs = []
         if ledger.head(conn, CONVERSATION, conv) is None:
             if conv != INBOX:
@@ -147,7 +148,7 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
             recs.append(ledger.record(CONVERSATION, INBOX, {"conversation_id": INBOX, "title": INBOX_TITLE}, t))
         recs.append(ledger.record(REMINDER, rid, payload, t))
         blobs = BlobStore(s.blob_dir)
-        ledger.append(conn, blobs, SERVER, recs, s.max_batch_bytes)
+        kernel.background(conn, blobs, recs, s.max_batch_bytes)
         consent.typed(conn, blobs, s.max_batch_bytes, typed, text)
     return payload
 
@@ -267,6 +268,9 @@ def main(argv: list[str]) -> int:
             due = datetime.fromtimestamp(r["due_ms"] / 1000, ZoneInfo(r["tz"]))
             print(f"建好了提醒 {r['reminder_id']}：{due:%Y-%m-%d %H:%M:%S}（{r['tz']}）{r['text']}"
                   + (f"；重复：{r['repeat']['text']}" if r["repeat"] else ""))
+    except Conflict as e:
+        print(f"操作未执行（{e.result.code}）", file=sys.stderr)
+        return 1
     except auth.NoDevice as e:
         print(e, file=sys.stderr)
         return 1
