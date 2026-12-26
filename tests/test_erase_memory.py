@@ -270,7 +270,7 @@ def move(lh, mid: str, to: str | None = None, numbered: bool = True) -> None:   
 
 def noted(lh, c, kind: str = "fact", line: str = LINE) -> tuple[str, str]:           # noqa: F811
     """在一个对话里记下一条，写进了文件。返回（对话，编号）。"""
-    conv, _ = say(lh, c, "记一下我现在的地址", [fact(line, "住处") if kind == "fact" else habit(line)])
+    conv, _ = say(lh, c, "记一下我现在的地址", [fact(line, "住处和联系方式") if kind == "fact" else habit(line)])
     settle(lh, c)
     [mid] = [i for i, e in heads(lh.env).items() if e["line"] == line]
     return conv, mid
@@ -370,17 +370,62 @@ def test_moved_there_and_back(lh, env, tmp_path, scope, numbered):              
     assert heads(env) == {}
 
 
-def test_moved_and_then_said_again_somewhere_else(lh, env, tmp_path):            # noqa: F811
-    """挪了以后又在另一个对话里说了一遍：删头一个对话，它还在，算后一个对话说的；后一个也删了才没有。"""
+def moved_address(lh, env):                                                    # noqa: F811
     c = lh.client()
     a, _ = noted(lh, c, "habit")
     move(lh, "h1")
     settle(lh, c)
-    b, _ = say(lh, c, "地址还是老样子", [fact(LINE, "住处", same="f1")])
+    moved = heads(env)["f1"]
+    assert moved["section"] == "其他" and moved["origin"]["conversation_id"] == a
+    return c, a, moved
+
+
+@pytest.mark.parametrize("first", ["original", "repeat"])
+def test_moved_and_then_said_again_somewhere_else(lh, env, tmp_path, first):      # noqa: F811
+    """第二个对话独立说出整句。删任一个对话后只剩另一处说的版本，两个都删才彻底消失。"""
+    c, a, moved = moved_address(lh, env)
+    b, _ = say(lh, c, LINE, [fact(LINE, "其他", same="f1")])
+    repeated = heads(env)["f1"]
+    assert repeated["seq"] > moved["seq"] and repeated["said_in"]["conversation_id"] == b
+    assert sorted(repeated["seen"]["turns"]) == sorted([[a, 1], [b, 1]])
     assert in_use(env) == {"f1": LINE}
+    remove, keep = (a, b) if first == "original" else (b, a)
+    wipe(lh, conversation=remove)
+    settle(lh, c)
+    assert in_use(env) == {"f1": LINE} and heads(env)["f1"]["origin"]["conversation_id"] == keep
+    assert heads(env)["f1"]["seq"] == (repeated if keep == b else moved)["seq"]
+    wipe(lh, conversation=keep)
+    nowhere(lh, tmp_path)
+
+
+@pytest.mark.parametrize("text,scope,code", [
+    ("地址还是老样子", None, "ok"),
+    ("不" + LINE, None, "ok"),
+    ("> " + LINE, None, "no_instruction"),
+    (LINE, {"tools": ["remember"], "targets": ["f1"], "spans": [{"kind": "document", "start": 0, "end": len(LINE)}]}, "no_instruction"),
+    (LINE + "附件", {"tools": ["remember"], "targets": ["f1"], "spans": [{"kind": "web", "start": len(LINE), "end": len(LINE) + 2}]}, "ok"),
+    (LINE, {"tools": ["remember"], "targets": []}, "scope_denied"),
+], ids=["indirect", "negative", "quote", "document", "mixed", "no-target"])
+def test_model_echo_does_not_own_the_moved_line(lh, env, tmp_path, text, scope, code):  # noqa: F811
+    """模型复述、否定句中的片段、资料和超出授权的动作都不能变成独立来源。"""
+    from test_authority import remember
+    c, a, moved = moved_address(lh, env)
+    b = uid()
+    lh.local.plan = {"actions": [remember(LINE, section="其他")], "question": None}
+    lh.cloud.answers.append(["收到。"])
+    assert follow(c.send(b, uid(), text, scope=scope))["end"]["type"] == "done"
+    assert env.scalar("SELECT payload->'result'->>'code' FROM records WHERE kind='audit.correct' AND ext_id=%s", f"{b}/1") == code
+    latest = heads(env)["f1"]
+    assert latest["origin"] == moved["origin"] and in_use(env) == {"f1": LINE}
+    if code == "ok":
+        assert latest["seq"] > moved["seq"] and latest["said_in"]["conversation_id"] == b
+    else:
+        assert latest["seq"] == moved["seq"]
     wipe(lh, conversation=a)
     settle(lh, c)
-    assert in_use(env) == {"f1": LINE} and heads(env)["f1"]["origin"]["conversation_id"] == b
+    assert heads(env) == {}
+    if WORD not in text:
+        nowhere(lh, tmp_path)
     wipe(lh, conversation=b)
     nowhere(lh, tmp_path)
 
@@ -485,7 +530,7 @@ def test_a_line_only_replaced_there_is_not_called_erased(lh, env):              
     """一条在别的对话里被换掉过，他挪走改了字：删换掉它的那个对话，那一句没删，预演不说它是「从删掉的那里挪来的」。"""
     c = lh.client()
     a, _ = noted(lh, c)
-    b, _ = say(lh, c, "我搬到河边街了", [fact("住在河边街", "住处", replaces="f1")])
+    b, _ = say(lh, c, "我搬到河边街了", [fact("住在河边街", "住处和联系方式", replaces="f1")])
     settle(lh, c)
     in_file(lh, HABIT, lambda t: t + "- 以前的家在港口路附近 ^f1\n")
     settle(lh, c)
@@ -661,7 +706,8 @@ def test_a_choice_the_model_made_by_a_habit_goes_with_it(lh, env, tmp_path):    
     c = lh.client()
     line = "面试完都要问我一声结果"
     say(lh, c, "记住我的一个习惯", [habit(line)])
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "habit": "h1"}]}
+    at = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT10:00:00")
+    lh.local.answers[INFERRED] = {"followups": [{"segment": 0, "what": "面试怎么样了", "when": at, "habit": "h1"}]}
     ask(lh, c, "明天面试")
     rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
     assert sum(line in d["why"] for d in c.decisions(reminder_id=rid)["decisions"]) == 2
@@ -676,7 +722,8 @@ def test_a_choice_made_by_the_line_he_rewrote_stays(lh, env, tmp_path):         
     conv, _ = say(lh, c, "记住我的一个习惯", [habit(f"去{WORD}以前问我一声")])
     line = "面试完都要问我一声结果"
     c.rewrite("h1", line)
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "habit": "h1"}]}
+    at = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT10:00:00")
+    lh.local.answers[INFERRED] = {"followups": [{"segment": 0, "what": "面试怎么样了", "when": at, "habit": "h1"}]}
     ask(lh, c, "明天面试")
     rid = lh.wait(lambda: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE origin = 'inferred'"))
     wipe(lh, conversation=conv)
@@ -748,7 +795,8 @@ def test_an_older_decision_that_quotes_it_goes_with_it(lh, env, tmp_path):      
 def test_a_line_with_quotes_or_backslashes(lh, env, tmp_path, line):             # noqa: F811
     c = lh.client()
     say(lh, c, "记一下", [habit(line)])
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "habit": "h1"}]}
+    at = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT10:00:00")
+    lh.local.answers[INFERRED] = {"followups": [{"segment": 0, "what": "面试怎么样了", "when": at, "habit": "h1"}]}
     ask(lh, c, "明天面试")
     lh.wait(lambda: holding(env, WORD).get(DECISION) == 3)
     wipe(lh, memory="h1")

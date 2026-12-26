@@ -56,6 +56,10 @@ class Message:
             result["permissions"] = self.permissions
         return result
 
+    def is_copy(self, value: str) -> bool:
+        """Evidence for erasing independent copies. No permission or intent is derived here."""
+        return not self.references and self.user == value
+
     def stamp(self, record: dict):
         """Carry only boundaries into the existing turn. Never duplicate reference text."""
         if self.permissions["local_only"]:

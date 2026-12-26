@@ -190,7 +190,8 @@ def memory_effect(action: Remember, key: str, created: bool) -> dict:
     return effect
 
 
-def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, stamp, hush=None, *, watch=None):
+def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, stamp, hush=None, *,
+             watch=None, message: inputs.Message | None = None):
     start, end = dates(a)
     if a.kind == "ban" and a.replaces is not None:
         raise Conflict("invalid_ban", retryable=False)
@@ -235,11 +236,15 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         if a.kind == "ban" and (not memory.banned(twin) or set(a.deny or ()) != authority.scope(twin)
                                 or (a.enforcement or "enforced") != memory.enforcement(twin)):
             raise Conflict("conflicting_ban", target=twin["id"], retryable=False)
-        # A duplicate never transfers ownership. Privacy and masking can only tighten.
+        # A repeated decision alone establishes no new ownership. Keep every privacy source.
         changes = memory.tighten(twin, hush, vals)
         if not (origin.get("errand") or protected(twin) or twin["origin"]["by"] != "said"
                 or twin["origin"].get("errand")):
             changes["said_in"] = origin
+            prior_conversation = twin["origin"].get("conversation_id")
+            if (message is not None and prior_conversation and origin["conversation_id"] != prior_conversation
+                    and message.is_copy(value)):
+                changes["origin"] = origin
         rows = [memory.version(twin, changes, origin, t, seen)] if changes else []
         return twin["id"], rows, False
     mid = ids(kind)
@@ -403,7 +408,8 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                             if a.kind != "habit" or a.rule or previous and not watches.registered(previous):
                                 raise Conflict("invalid_watch")
                             spec = watches.register(conn, run, a.watch, now, app.s, old=previous)
-                        mid, rows, created = memorize(before, a, entries, ids, origin, seen, t, stamp, private[a.line], watch=spec)
+                        mid, rows, created = memorize(before, a, entries, ids, origin, seen, t, stamp, private[a.line],
+                                                      watch=spec, message=run.message)
                         if created:
                             saved.append(dict(id=mid, replaced=target))
                         else:
