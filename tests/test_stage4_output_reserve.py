@@ -15,6 +15,8 @@ from local_helper.vision import Vision
 def task(name):
     context = dict(question="合成问题", history="", things="", now="", calendar="", materials="", reminders=[],
                    facts=[], habits=[], opened="", note="", opening="unknown", said="", span="")
+    if name == "why":
+        context.update(remaining=0, more=False)
     return Task(name, context, inference.schema(answer=inference.STRING), stream=name == "answer")
 
 
