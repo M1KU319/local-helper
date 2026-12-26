@@ -42,7 +42,7 @@ from typing import NamedTuple
 from .. import sensitive
 from ..vision import schema
 from . import period, phrase
-from .plain import clauses_at
+from .plain import SOMEONE, clauses_at, core
 from .when import span
 
 KINDS = ("time", "morning", "afternoon", "evening", "hours", "daily", "lead", "followup")
@@ -594,7 +594,7 @@ def allows(line: str) -> bool:
 # 不许的：「别、不要、不许……」，或者「不」后面跟着替他做的事（「不主动给房东发消息」）；「不用、不必」是用不着，不是不许。「别忘了、别漏了」是要做的事
 _BAN = re.compile("(?<![特分级类区个识鉴派辨送离告性派])别(?![的人处名墅致扭针墨是]|忘|漏|落下|错过|弄丢|迟到)|(?<!要)不要(?!紧|忘|漏|落下|错过|弄丢|迟到|钱|求)|不许|不准|(?<!能)不能(?!忘|漏|少|没有)|不可以?(?![思能])|不得(?![不已了])|"
                   "禁止|严禁|切勿|请勿|勿(?=[动扰打发给提])|甭|(?:绝|再也)不(?:要|能|许|准)?|不再|"
-                  "(?<![是要会能用必])不(?:主动|擅自|随便|私自)?(?:替|帮|跟|和|给|把|向|往|对|发|打|回复?|提(?!前|醒)|说|讲|写|用(?=[^再]*[字词表语文])|推荐|联系|透露|告诉|约|订|买|付|转发?|删|动|碰|打扰|催|谈|聊)|"
+                  "(?<![是要会能用必])不(?:主动|擅自|随便|私自)?(?:替|帮|跟|和|给|把|向|往|对(?=\\w)(?![不啊呀吧])|发|打|回复?|提(?!前|醒)|说|讲|写|用(?=[^再]*[字词表语文])|推荐|联系|透露|告诉|约|订|买|付|转发?|删|动|碰|打扰|催|谈|聊)|"
                   r"(?<![a-z])(?:never|don['’]?t|do not|must not|mustn['’]?t|no more|stop)(?![a-z])", re.I)
 _MAY_NOW = re.compile("(?:可以|能|准|允许|随便)(?:再|继续|照常|直接)?.{0,40}?(?:了|啦|没关系|没事|无所谓)|(?:不用|不必)(?:再|继续)?(?:避|忌|守|管|照).{0,12}|(?:取消|作废|解除|不算数?了|放开|不管用了).{0,6}|.{1,20}(?:取消|作废|解除|不算数?了|放开)(?:了|吧)?|"
                       r"you can .{1,60} (?:again|now)|it['’]?s (?:ok|okay|fine) to .{1,60} (?:again|now)", re.I)
@@ -711,6 +711,17 @@ def stated(text: str, base: date) -> list[tuple[str, dict]]:
     return got if len(got) == 1 else []
 
 
+def settled(text: str, base: date) -> tuple[set[int], str]:
+    """他整段话里，程序自己读得准就是在定以后怎么办的是哪几小句（编号，clauses_at，从 1 数；stated、runs，可能只说这一次的 once 不算），和去掉它们剩下的话。是规矩还是要提醒，
+    只在这里定：这几句归记忆，筛提醒的、认改动的只看剩下的（asked.Screen、correct.Fix），记忆不再问它们是不是那条提醒（remember.Hear._ordered）。一句都不是的：剩下的就是他的原话；
+    剩下的是空的：他整句只在定以后怎么办，不是在答上一轮问他的。"""
+    cs = [text[slice(*k)] for k in clauses_at(text)]
+    whole = stated(text, base)
+    got = [(0, len(cs), whole)] if whole else runs(cs)
+    ns = {n + 1 for i, j, some in got if not any(once(x) for x, _ in some) for n in range(i, j)}
+    return ns, "".join(c for n, c in enumerate(cs, 1) if n not in ns and not polite(c)).strip(_EDGES) if ns else text
+
+
 def alone(x: str, rule: dict) -> str:
     """told 的一截单独拿出来，还是那个意思的一句：「周末的定在 11 点」接着前一句说的，写全。"""
     return x.strip(_EDGES) if read(x) else say(rule)
@@ -762,8 +773,27 @@ EXAMPLES = {"time": "没说几点的提醒定在早上 8 点", "morning": "只�
             "hours": "只在早上 9 点到晚上 9 点找我", "daily": "每天最多找我 3 次", "lead": "截止的事提前两天提醒我", "followup": "跟进的事晚上问我"}
 
 
-def unread(raw: dict, line: str) -> str:
-    """模型说这一句在定其中一样，程序没收（check）：在备注里告诉他怎么说。这一句读得出、和模型说的一样的，是他原话里还有别的：单独说就行；读不出的，给一个例子。"""
+def unfound(his: str, line: str) -> list[str]:
+    """他的话（his）里，在模型替他写的一句（line）里找不全的几小句：少了一个有意思的字就算（条件、例外、哪几天、谁、反着说的都在里面）。以后、要是、的话、提醒、定在、我这样的字，有没有都一样。
+    line 里有他没说过的数，全都算。"""
+    if len(phrase.norm(his)) > LONGEST:
+        return [his]
+    cs, m = [his[slice(*k)] for k in clauses_at(his)], phrase.norm(line)
+    if {phrase.number(x) for x in re.findall(phrase.NUM, m)} - {phrase.number(x) for x in re.findall(phrase.NUM, phrase.norm(his))}:
+        return cs
+    out = []
+    for c in cs:
+        x, at, left = re.sub(rf"\A{_IF}", "", re.sub(rf"\A{_AH}", "", phrase.norm(c))).replace("的话", ""), 0, []
+        for a, b in [*phrase.commons(x, m), (len(x), len(x))]:
+            left.append(re.sub(rf"{_END}\Z", "", re.sub(rf"\A{_PUT}", "", re.sub(_THING, "", x[at:a]))))
+            at = b
+        if any(core(y) or re.search(r"\d", y) or _ENDS.search(y) or SOMEONE.search(y) or _SOMETIME.search(y.rstrip("的")) or {w.kind for w in phrase.words(y, _ANY.date())} - {"?", "-"} for y in left):
+            out.append(c.strip(_EDGES))
+    return out
+
+
+def unread(raw: dict, line: str, lost: list[str] = ()) -> str:
+    """模型说这一句在定其中一样，程序没收（check）：在备注里告诉他怎么说；lost：是哪几个字没读准（unfound）。这一句读得出、和模型说的一样的，是他原话里还有别的：单独说就行；读不出的，给一个例子。"""
     if mixed(line):
         if (x := _among(line)) is None:
             return "还没照着办，先照旧：一句里说了几样，我没读准，要一样说一句"
@@ -774,7 +804,7 @@ def unread(raw: dict, line: str) -> str:
     part = "" if check(raw, line) or not re.search("周|星期|礼拜|工作日|平日|除|例外|只有|时候|期间|那几天", line) else (
         "；只管哪几天的，把哪几天写在最前面，例如「周末只在早上 10 点到晚上 9 点找我」" if raw["kind"] in ("hours", "daily") else
         "；只管哪几天、哪一类事的写在最前面，例如「周末学习的提醒，没说几点的定在上午 11 点」")
-    return f"还没照着办，这句话我没读准，先照旧；{how}{part}"
+    return f"还没照着办，{'、'.join(f'「{x}」' for x in lost) or '这句话'}我没读准，先照旧；{how}{part}"
 
 
 def _given(raw: dict, k: str):

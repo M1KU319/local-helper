@@ -1251,6 +1251,12 @@ def drops(text: str) -> bool:
     return _DROP.search(phrase.norm(text)) is not None
 
 
+def voids(clause: str) -> bool:
+    """这一小句里有没有说不要了、不对的字：说的是记着的哪一条不算数。"""
+    x = phrase.norm(clause)
+    return _DROP.search(x) is not None or _WRONG.search(x) is not None
+
+
 def restores(text: str) -> bool:
     """说的是撤回、改回去（换掉的旧的一条要回来），不是不要了。"""
     return re.search("撤[销回]|改回|换回|还原|恢复|(?<![a-z])(?:undo|revert)(?![a-z])", text, re.I) is not None

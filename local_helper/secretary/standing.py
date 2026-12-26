@@ -144,11 +144,13 @@ def _split(text: str) -> tuple[list[str], list[int]]:
     return [text[a:b] for a, b in at], [bisect_right(ends, a) for a, _ in at]
 
 
-def _where(line: str, text: str) -> set[int]:
+def where(line: str, text: str, every: bool = False) -> set[int]:
     """说这一句（line）的是哪几段（编号，从 1 数）；像的有好几段的，都算。不许的一句，字有一半是从别的一段里带来的（「提醒我量血压，周末别提醒」→「周末别提醒量血压」），
-    是说不许的那一段。没有的：空的。"""
+    是说不许的那一段。没有的：空的。every：后面那几段里还有它的字的也算（「每周三晚上八点，提醒我倒垃圾」里的「每周三晚上八点倒垃圾」），不许的不看。"""
     at = clauses_at(text)
     number, own = {k: n for n, k in enumerate(at, 1)}, {k for k in at if rules.bans(line) and rules.bans(text[slice(*k)])}
+    if every and not own:
+        return {number[k] for ks in clauses_of(line, text) for k in ks}
     return {number[next((k for k in ks if k in own), ks[0])] for ks in clauses_of(line, text)}
 
 
@@ -165,12 +167,12 @@ def find(text: str, found: list[dict], day: date | None = None) -> set[int]:
     if rules.stated(text, day or period.today()) or len(solid) == 1 and any(rules.same_ban(cs[min(solid) - 1], x) for x in banned):
         return set()
     ifs, nos = ({n for n in solid if p(cs[n - 1])} for p in (conditional, rules.bans))
-    here = {n for x in found for n in _where(x["line"], text)} if ifs or banned and not nos else set()
+    here = {n for x in found for n in where(x["line"], text)} if ifs or banned and not nos else set()
     if banned and not nos:                           # 摘成了不许的，他的话里认不出是哪一段
         nos = here or solid
     if not banned:
         nos -= {n for n in nos if _THIS_WAY.search(cs[n - 1])}
-    said = {n for x in found if x["kind"] == HABIT for n in _where(x["line"], text)}
+    said = {n for x in found if x["kind"] == HABIT for n in where(x["line"], text)}
     out, whole = set(), {}
     for a, b, _ in rules.runs(cs):          # 「3 月 1 号截止，截止前一天提醒我」：可能只说这一次的，没摘成习惯就不问
         out |= {*range(a + 1, b + 1)} if said & {*range(a + 1, b + 1)} or not rules.once("".join(cs[a:b])) else set()
@@ -251,7 +253,7 @@ class Reading:
         self.aside: dict[int, str] = {}              # 模型说不相干、又单独问过的几段（_apart），各是什么
 
     def where(self, line: str) -> set[int]:
-        return _where(line, self.text)
+        return where(line, self.text)
 
     def words(self, ns: set[int]) -> str:
         """这几段他写的字，照先后连起来。"""

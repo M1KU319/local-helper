@@ -179,7 +179,8 @@ def test_the_ones_he_left_alone_only_hold_it_back(lh, env):  # noqa: F811
     a, b = untouched(env, "复习历史", 5), untouched(env, "复习地理", 6)
     lh.beat(ten(20))
     assert learns(env) == [] and looked(env)[-1]["skipped"] == learn.QUIET and {a, b} <= {*looked(env)[-1]["shown"]}
-    assert re.search(r"^k1：复习历史；.*；没动；（没说）$", lh.local.asked(LEARN)[-1], re.M)
+    alone = re.findall(r"^k\d：(.*?)；.*；没动；（没说）$", lh.local.asked(LEARN)[-1], re.M)          # 照响的先后编号，今天星期几就谁在前
+    assert sorted(alone) == ["复习历史", "复习地理"], alone
 
 
 def test_the_ones_left_alone_outside_it_do_not_matter(lh, env):  # noqa: F811

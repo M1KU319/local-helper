@@ -203,9 +203,12 @@ def test_another_request_beside_it_is_still_answered(lh, env, more):  # noqa: F8
     assert sent == 1 and p["answer"] == f"会议是十点。\n\n{p['ask']['said']}" and p["local_note"] == remember.QUIET
 
 
-def test_the_closing_words_are_not_said_twice():
-    rec = {"ask": {"said": "是以后都这样，还是只这一次？"}}
-    assert gateway.asking(rec, "好的。") == "\n\n是以后都这样，还是只这一次？" and gateway.asking(rec, "好的。是以后都这样，还是只这一次？") is None and rec["ask"]["t_ms"]
+def test_the_closing_words_always_stand_last():
+    """回答的模型自己也写了这一句：不看它写了什么，程序的照接在最后，他答的就是最后这一句。"""
+    for answer in ("好的。", "好的。是以后都这样，还是只这一次？", ""):
+        rec = {"ask": {"said": "是以后都这样，还是只这一次？"}}
+        assert (answer + gateway.asking(rec, answer)).endswith("是以后都这样，还是只这一次？") and rec["ask"]["t_ms"]
+    assert gateway.asking({"ask": None}, "好的。") is None
 
 
 def test_a_prohibition_in_its_own_sentence_is_kept_whatever_it_is_called(lh, env):  # noqa: F811
@@ -355,7 +358,7 @@ def test_never_the_default_without_its_exception(lh, env, heard):  # noqa: F811
     note = turn(lh, conv, 1, BOTH, remember=True, heard=[{**habit(x), "rule": answered(x) if rules.read(x) else rules.NONE} for x in heard],
                 answer="没说几点的提醒，以后都定在上午 11 点、学习的定在 9 点，对吗？")
     assert not any(governs(env).values())
-    assert "没说几点的提醒都定在上午 11 点" in note and "学习" in note and note.count("请问他") == 1
+    assert "没说几点的提醒都定在上午 11 点" in note and "学习" in note and note.count("对吗？") == 1
     turn(lh, conv, 2, "对")
     assert [r for r in governs(env).values() if r] == [{"kind": "time", "at": "11:00"}, {"kind": "time", "at": "09:00", "on": {"about": "学习"}}]
 

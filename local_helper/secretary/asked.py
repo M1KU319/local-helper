@@ -87,6 +87,7 @@ FIXED = """这条消息里有些话说的是以前建过的提醒，那几条已
 这几条不要再列，连同消息里说它们原来是什么、几点的那几个字；只列他另外要你提醒的，没有另外的就是空的。
 """
 AFTER = {"type": "string", "enum": [plain.NOTHING, *plain.AGAIN]}
+
 NOT_CHECKED = "- 本机没能检查这句话里有没有要建的提醒（出错了），不要说会提醒他。"
 SCHEMA = schema(reminders={"type": "array", "items": schema(
     what={"type": "string"}, when={"type": ["string", "null"]}, deadline={"type": "boolean"}, repeat={"type": ["string", "null"]},
@@ -769,6 +770,11 @@ def _quoted(conn, habit: str, now: datetime) -> bool:
                         (SOURCE, AUDIT_ASKED, now - timedelta(days=7), habit)).fetchone() is not None
 
 
+def needs(it: dict) -> str:
+    """没说清的一件（unclear、pending_out 里的），还要他说什么。"""
+    return "改到哪天几点" if it["gone"] else "多久一次、几点" + ("、到什么时候为止" if it["until"] else "") if it["repeat"] else "具体哪天几点"
+
+
 def last_day(conn, conversation: str, turn: int, now: datetime) -> tuple[date | str | None, set[consent.Source]]:
     """这个对话里、这一轮以前（往回二十轮），最近一次说的提醒（建了、没说清问了他、说到要改）是哪天的。它自己没说清是哪天（「那天下午三点」）：再往前一次的那天，也没有
     就是 UNSAID。是重复的、没说过提醒：None。跟着返回那天出自哪里（说它的那一轮，或者那条提醒的出处）；没有哪一天的，空的。"""
@@ -781,7 +787,7 @@ def last_day(conn, conversation: str, turn: int, now: datetime) -> tuple[date | 
             if left[-1].get("undated") or days and not (days[0].kind == "D" and days[0].v[0].options):
                 unsaid = UNSAID
                 continue
-            day, of = days[0].v[0].options[0] if days and not left[-1]["repeat"] else None, {(conversation, n)}
+            day, of = days[0].v[0].options[0] if days and not left[-1]["repeat"] else None, {(conversation, t) for t in left[-1]["turns"]}
         elif ids := [x["reminder_id"] for x in asked["made"]] if asked and asked["made"] else fixed and fixed["reminder_ids"]:
             h = ledger.head(conn, REMINDER, ids[-1])
             day = datetime.fromtimestamp(h["payload"]["due_ms"] / 1000, now.tzinfo).date() if h and not h["payload"].get("repeat") else None
@@ -803,13 +809,15 @@ class Screen:
         self.thread: threading.Thread | None = None
         self.lines: list[str] = []
         self.past: set[consent.Source] = set()       # 备注里的话还出自哪里（told_in）
-        self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words
+        self.because: str | None = None              # 为什么筛：pending（上一轮等着补时间）、plan、words；kept：上一轮等着补时间，他这一整句只在定以后怎么办，不是在答，那几件接着等
+        self.waits: list[str] = []                   # 接着等的几件，由程序自己跟他说（remember.Hear._tell），一件一句
+        self.left = rules.settled(text, datetime.fromtimestamp(t_ms / 1000, when.zone(tz)).date())[1]          # 去掉在定以后怎么办的几句，剩下的话：提醒只从这里筛
         self.read()
 
     def read(self) -> None:
         """从头来：记下从哪一刻起读的总账（since，写的时候用），读上一轮等着补时间的。同一轮改过的提醒（fix）里有被彻底删了的：
         抛 Erased，这一轮不能再写了。"""
-        self.lines = []
+        self.lines, self.waits = [], []
         with self.app.pool.connection() as conn:
             self.since = erase.ledger_top(conn)
             if self.fix.erased(conn):
@@ -820,12 +828,12 @@ class Screen:
 
     def planned(self, plan: dict) -> dict:
         """网关的钩子：上一轮在等他补时间、定查什么判断为要提醒、话里有“提醒我”这类字，有一样就筛。返回筛没筛、为什么
-        （记进这一轮的 remind_check）。等到这时候才筛：同一轮认改动的（fix）这时已经定了看不看，筛以前要等它改完。"""
+        （记进这一轮的 remind_check）。在定以后怎么办的几句（rules.settled）不是要提醒，只看剩下的（left）；没有剩下的，上一轮等着补的几件原样留给下一轮，不问模型。等到这时候才筛：同一轮认改动的（fix）这时已经定了看不看，筛以前要等它改完。"""
         if self.pending:
-            self.start("pending")
-        elif plan["remind"]:
+            self.start("pending" if self.left else "kept")
+        elif self.left and plan["remind"]:
             self.start("plan")
-        elif WORDS.search(self.text):
+        elif WORDS.search(self.left):
             self.start("words")
         return {"ran": self.because is not None, "because": self.because}
 
@@ -839,7 +847,7 @@ class Screen:
     def told_in(self) -> set[consent.Source]:
         """备注里的话还出自哪里：接着以前没说清的，算说它的那几轮；哪天是从上回那条提醒来的（last_day），算那一条的出处；模型写的事里有他没说、他的哪条习惯里有的字，也出自那一条（plain.lent），
         给它看了的习惯里不能发的几条，看不出抄没抄，都算。已经有了、没再建的那一条（多半是别的对话里建的），它的出处。没答完的那一轮建过了、照抄它的备注的，照它留底里写的算。"""
-        return self.past if self.lines else set()
+        return self.past if self.lines or self.waits else set()
 
     def start(self, because: str) -> None:
         if self.thread is None:
@@ -855,9 +863,9 @@ class Screen:
                 except Stale:                        # 他要的提醒不能跟着别的东西丢了：重新读、重新摘
                     self.read()
         except (Erased, Cancelled):                  # 对话（或这一句）刚好被彻底删了、点了停止：什么都不写
-            self.lines = []
+            self.lines, self.waits = [], []
         except Exception as e:  # noqa: BLE001 —— 后台线程：出错告诉用户（job_failed），备注写没能检查
-            self.lines = [NOT_CHECKED]
+            self.lines, self.waits = [NOT_CHECKED], []
             self.app.job_error("asked", "筛提醒", e)
 
     def _run(self) -> None:
@@ -883,13 +891,13 @@ class Screen:
                "made": [], "asked_again": [], "unclear": [], "pending_out": [], "quoted": [], "local_note": None, "model": vision.model, "prompt": version,
                "usage": None, "took_ms": None, "error": None}
         failed = None
-        if not old:
+        if not old and self.because != "kept":
             try:
                 pending = "".join(PENDING.format(what=p["what"]) for p in self.pending)
                 if fixed:
                     pending += FIXED.format(lines="\n".join(f"- {x}" for x in fixed))
                 ans, rec["usage"], _ = vision.ask([{"type": "text", "text": prompt.format(
-                    now=day_time(now), pending=pending, text=self.text, habits=memory.block(mh), topics=memory.topics_block(kinds))}], 1024, abort=self.abort,
+                    now=day_time(now), pending=pending, text=self.left, habits=memory.block(mh), topics=memory.topics_block(kinds))}], 1024, abort=self.abort,
                     schema=form)
                 app.model_ok()
                 rec["model"], rec["found"] = rec["usage"]["model"], check(ans)
@@ -902,7 +910,7 @@ class Screen:
                 rec["error"], failed = error_text(e), e
 
         def settled(day: date | str | None) -> tuple[list, list]:
-            return settle(rec["found"] or [], self.text, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed, last=day)
+            return settle(rec["found"] or [], self.left, now, rules.clocks(hs), self.pending, before, real=self.got, done=fixed, last=day)
         made, unclear = settled(last)
         if of and settled(None) != (made, unclear):  # 「再加一个，三点……」：哪天是从上回那条来的
             self.past |= of
@@ -923,6 +931,9 @@ class Screen:
             self.past |= consent.unpack(first.get("seen"))
             self.lines += [x for x in first["local_note"].splitlines() if "没建。" in x]
         recs = []
+        if self.because == "kept":
+            rec["pending_out"] = self.pending
+            self.waits = [f"上一轮问你的还等着你答：「{p['what']}」还没建提醒，要你说{needs(p)}。" for p in self.pending]
         for it in unclear:
             why = it["why"]
             rec["unclear"].append(it)
@@ -931,10 +942,9 @@ class Screen:
                                           said_ms=self.t_ms))
             self.lines.append(
                 f"- 他说到「{it['what']}」，没建提醒：{why}。请问他一句要不要到时候提醒、哪天几点，不要说已经建了。" if it["doubt"] else
-                f"- 他要提醒「{it['what']}」，但{why}，没建。请告诉他，问他还要不要提醒、改到哪天几点。" if it["gone"] else
-                f"- 他要每次都提醒「{it['what']}」，但没说清（{why}），没建。请问他多久一次、几点"
-                + ("、到什么时候为止" if it["until"] else "") + "。" if it["repeat"] else
-                f"- 他要提醒「{it['what']}」，但没说清什么时候（{why}），没建。请问他具体哪天几点。")
+                f"- 他要提醒「{it['what']}」，但{why}，没建。请告诉他，问他还要不要提醒、{needs(it)}。" if it["gone"] else
+                f"- 他要每次都提醒「{it['what']}」，但没说清（{why}），没建。请问他{needs(it)}。" if it["repeat"] else
+                f"- 他要提醒「{it['what']}」，但没说清什么时候（{why}），没建。请问他{needs(it)}。")
             turns_said = {self.turn} | {n for p in self.pending if when.flat(p["what"]) == when.flat(it["what"]) for n in p["turns"]}
             rec["pending_out"].append({**{k: it[k] for k in ("what", *TIMES, "deadline", "rest", "said_ms", "gone", "undated", "clear", "both", "ahead")}, **({"fits": it["fits"]} if "fits" in it else {}), "turns": sorted(turns_said)})
         with app.reminder_lock:                      # 查有没有一样的到写进去之间，别的对话建不进来

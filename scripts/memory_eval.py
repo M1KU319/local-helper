@@ -997,10 +997,10 @@ def run_swaps(v: Vision) -> None:
             ans = remember.check_swap(ans)
             how = SWAPPED if remember.swaps(ans, wrong) else BESIDE if ans["same"] == remember.YES else NEITHER
             if how == SWAPPED and not wrong:
-                more, t = ask(v, remember.lasting_prompt("\n".join(talk), b["line"]), 1024, remember.LASTING_SCHEMA)
+                more, t = ask(v, remember.lasting_prompt("\n".join(talk), b["line"]), 1024, remember.LASTING_SCHEMA, remember.THINK)
                 later.append(t)
                 ans["lasting"] = remember.check_lasting(more)
-                how = SWAPPED if ans["lasting"] in (remember.CHANGED, remember.WRONG) else NEITHER
+                how = SWAPPED if ans["lasting"] == remember.CHANGED else NEITHER
         n[name], right[name] = n.get(name, 0) + 1, right.get(name, 0) + (how == want)
         if how != want:
             bad.append((want, how, f"{'换错了' if how == SWAPPED else '该换没换' if want == SWAPPED else '没换，记不记不对'}｜{' → '.join(talk)}：「{old}」→「{new}」该是{want}，得到{how}（{ans}）"))
@@ -1653,7 +1653,7 @@ def run_whose(v: Vision) -> None:
         print(f"    {line}：{name} 该是 {who}，得到 {had}")
     wrong, times = [], []
     for text, old, want in SINCE_WHEN:
-        more, t = ask(v, remember.lasting_prompt(text, old), 1024, remember.LASTING_SCHEMA)
+        more, t = ask(v, remember.lasting_prompt(text, old), 1024, remember.LASTING_SCHEMA, remember.THINK)
         times.append(t)
         if (how := remember.check_lasting(more)) != want:
             wrong.append(f"{text}（记着「{old}」）该是{want}，得到{how}")

@@ -467,10 +467,10 @@ def test_a_line_put_in_its_place(lh, env, text):                         # noqa:
     assert q["memory"]["facts"] == ([new["id"]] if text == PLAIN else [])
 
 
-@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "撤销了", PLAIN),
+@pytest.mark.parametrize("said, noted, text", [("折叠梯那条先别撤销，我想想", "没动", LINE), ("折叠梯那条先别撤销，我想想", "没动", PLAIN), ("折叠梯那条撤销掉", "要不要撤销", PLAIN), ("折叠梯那条删了", "撤销了", PLAIN),
                                                ("折叠梯借给邻居了，记住", "以前就记着", LINE), ("折叠梯借给邻居了，记住", "以前就记着", PLAIN)])
 def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa: F811
-    """备注里引着那一句（没动请他说清楚、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注
+    """备注里、程序自己接在回答末尾的那几句里，引着那一句（没动问他、撤销了、以前就记着）：说过别往外说的，这一轮只在本机答；没说过的照常。记下它的那一轮的备注
     也引着它，从他补上那几个字起不再当历史带出去。"""
     c, conv = lh.client(), uid()
     e = told_it(lh, env, c, conv, text)
@@ -484,7 +484,8 @@ def test_a_note_that_quotes_the_line(lh, env, said, noted, text):        # noqa:
     chat(lh, c, conv, said, cloud=["好。"] if text == PLAIN else None)
     lh.local.remember = lh.local.correct = False
     p = head(env, conv, 2)
-    assert text in p["local_note"] and noted in p["local_note"] and p["answered_by"] == ("cloud" if text == PLAIN else "local")
+    heard = f"{p['local_note']}\n{(p.get('ask') or {'said': ''})['said']}"
+    assert text in heard and noted in heard and p["answered_by"] == ("cloud" if text == PLAIN else "local")
     lh.local.answers[REMEMBER] = {"items": []}
     chat(lh, c, conv, "大提琴的弦断了", cloud=["好。"])
     assert ("折叠梯" in str(lh.cloud.bodies[n:])) == (text == PLAIN)

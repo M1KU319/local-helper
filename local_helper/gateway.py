@@ -1467,12 +1467,12 @@ def alone(rec: dict) -> bool:
 
 
 def asking(rec: dict, answer: str) -> str | None:
-    """程序接在回答最后的那一段（rec 的 ask），记下写出来的时刻；没有要接的、回答（answer）里已经一字不差有了的：None。"""
+    """程序接在回答（answer）最后的那一段（rec 的 ask），记下写出来的时刻；没有要接的：None。"""
     ask = rec.get("ask")
     if not ask or not ask["said"]:
         return None
     rec["ask"] = {**ask, "t_ms": ask.get("t_ms") or _ms()}
-    return None if ask["said"] in answer else "\n\n" * bool(answer) + ask["said"]
+    return "\n\n" * bool(answer) + ask["said"]
 
 
 def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None) -> list[dict]:

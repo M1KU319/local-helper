@@ -229,9 +229,10 @@ def test_the_day_it_starts_is_moved(lh, env, days, said, points, day):  # noqa: 
     """内容照旧，说的是另一天起：改那一天，旧的跟着改；不另记一条，也不当成没说清。"""
     conv, old, new, _ = moved(lh)
     lh.local.answers[SWAP] = GONE
+    before = heads(env)
     note = turn(lh, conv, 3, said, remember=True, points=[{"target": new, "action": "undo"}] if points else [], heard=[fact("钢琴课每周四", "其他", replaces=new)])
-    if day is None:                                                                      # 「今天起」不是以后的一天，读不出是哪天：问他，不猜
-        assert "请问他是从哪天起" in note or "请问他" in note or active(heads(env)) == ["钢琴课每周四"], note
+    if day is None:                                                                      # 「今天起」不是以后的一天，读不出是哪天：问他一句，不猜，什么都不动，也不多记一条
+        assert note.count("？") == 1 and heads(env) == before, note
         return
     assert active(heads(env)) == [f"钢琴课每周三（{later(day)}起不是了）", f"钢琴课每周四（{later(day)}起）"] and len(heads(env)) == 2, note
     assert "请问" not in note
@@ -306,7 +307,7 @@ def test_not_clear_from_which_day(lh, env, answer, day):  # noqa: F811
     """没说准从哪天起：不记，旧的不动，问他；他答了哪天，照那天记；已经是这样了的，就换掉。"""
     conv, old = keep(lh, "钢琴课每周三")
     note = turn(lh, conv, 2, "钢琴课下学期起改成周四", remember=True, heard=[fact("钢琴课每周四", "其他", replaces=old)])
-    assert active(heads(env)) == ["钢琴课每周三"] and "没说准是哪一天。请问他是从哪天起。" in note and "记下了" not in note
+    assert active(heads(env)) == ["钢琴课每周三"] and "没说准是哪一天。是从哪天起？" in note and "记下了" not in note
     note = turn(lh, conv, 3, answer, heard=[fact("钢琴课每周四", "其他", replaces=old)])
     assert active(heads(env)) == ([f"钢琴课每周三（{later()}起不是了）", f"钢琴课每周四（{later()}起）"] if day else ["钢琴课每周四"]), note
 

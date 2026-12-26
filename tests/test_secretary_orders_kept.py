@@ -17,10 +17,10 @@ from test_secretary_remembered import active, forget, kept, noted, turn
 
 from local_helper.pseudonym import normalize
 from local_helper.secretary import correct, decisions, heartbeat, memory, remember, rules, standing
-from local_helper.secretary.remember import NOT_CHECKED
 from local_helper.vision import BadAnswer
 
 CALL = "别给房东打电话"
+NOT_CHECKED = f"- {remember.NOT_CHECKED}"                 # 备注里的那一行
 
 
 @pytest.mark.parametrize("line", [
@@ -171,7 +171,7 @@ def test_it_is_not_freed_while_anything_else_is_said(lh, env, text, items, rest,
     reads(lh, *items, rest=rest, bans=[(how, *{n, *(x for i in items if i["kind"] == standing.BAN and not i["but"] for x in i["what"])})])
     note = turn(lh, conv, 2, text)
     if any(x["kind"] == standing.BAN and not x["but"] for x in items):
-        assert active(heads(env)) == [f"以后{CALL}"] and "请他把现在还不许什么说全一遍" in note and not kept(env)["open"], note
+        assert active(heads(env)) == [f"以后{CALL}"] and "请你把现在还不许什么说全一遍" in note and not kept(env)["open"], note
         return
     assert f"以后{CALL}" in active(heads(env)) and not any("可以" in x or "还是" in x for x in active(heads(env))) and ASKED in note and [x["of"] for x in kept(env)["open"]] == [[mid]], note
     turn(lh, conv, 3, "对")
@@ -266,7 +266,7 @@ def test_part_of_it_allowed_part_of_it_still_forbidden(lh, env):  # noqa: F811
     conv, mid = banned(lh, line)
     reads(lh, may(1), item(2), bans=[(standing.UNSURE, 1, 2)])
     note = turn(lh, conv, 2, "可以给房东打电话了，别给中介打电话", remember=True, heard=[{**habit("别给中介打电话"), "replaces": mid}])
-    assert active(heads(env)) == [line] and "请他把现在还不许什么说全一遍" in note
+    assert active(heads(env)) == [line] and "请你把现在还不许什么说全一遍" in note
     lh.local.answers[STANDING] = all_his
     note = turn(lh, conv, 3, "别给中介打电话", remember=True, heard=[{**habit("别给中介打电话"), "replaces": mid}])
     assert active(heads(env)) == [line, "别给中介打电话"] and f"以前记着的「{line}」也还留着，他要去掉说一声就行" in note
@@ -416,7 +416,7 @@ def test_when_it_happens_he_is_told(lh, env):  # noqa: F811
 def test_told_when_it_happens_but_never_on_its_own(lh, env):  # noqa: F811
     """他说过别主动找他，又叫它到时候告诉他：不许的照旧，当场说清楚到时候不会说；说了可以主动找他，就照说。"""
     turn(lh, uid(), 1, "以后别主动找我", remember=True, heard=[habit("以后别主动找我")])
-    assert "这一件到时候也不会主动告诉他" in turn(lh, uid(), 1, "房东要是回邮件了就告诉我")
+    assert "这一件到时候也不会主动告诉你" in turn(lh, uid(), 1, "房东要是回邮件了就告诉我")
     lh.local.prepare = {"materials": ["房东的邮件：周二来修"], "question": "房东", "entities": []}
     lh.local.answers[CHECK] = {"tell": True, "message": "房东回邮件了，周二来修。", "alert": "房东回邮件了"}
     lh.beat(local(2027, 3, 3, 9))
@@ -502,7 +502,7 @@ def test_too_long_to_keep_is_said(lh, env):  # noqa: F811
     assert active(heads(env)) == ["反正以后别接他电话"]
     reads(lh, item(1))
     note = turn(lh, uid(), 1, "以后别" + "把那份很长很长的合同" * 25 + "发给他", heard=[])
-    assert active(heads(env)) == ["反正以后别接他电话"] and "太长，没记。请他单独说一遍" in note, note
+    assert active(heads(env)) == ["反正以后别接他电话"] and "太长，没记。请你单独说一遍" in note, note
 
 
 def test_the_same_permission_said_again(lh, env):  # noqa: F811
@@ -543,7 +543,7 @@ def test_one_question_a_turn(lh, env):  # noqa: F811
     conv = uid()
     reads(lh, item(1, who=standing.UNCLEAR), item(2, who=standing.UNCLEAR))
     note = turn(lh, conv, 1, "以后别接他电话。以后别回他邮件")
-    assert note.count("对吗？") == 1 and "没看准是不是以后都要照办。请他单独说一遍。" in note and len(kept(env)["open"]) == 1, note
+    assert note.count("对吗？") == 1 and "没看准是不是以后都要照办。请你单独说一遍。" in note and len(kept(env)["open"]) == 1, note
     turn(lh, conv, 2, "对")
     assert active(heads(env)) == ["以后别接他电话"]
 
