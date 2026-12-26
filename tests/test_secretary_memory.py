@@ -29,6 +29,12 @@ def lh(env, tmp_path):
     h.stop()
 
 
+def default_stamp(lh, task):
+    version = profile("default").version
+    assert lh.app.assistant.policy.version == version
+    return f"{task}-{version}"
+
+
 def vals(*values: tuple[str, ...]) -> list[dict]:
     """一句里要换代号的值：（值，类别，是他的谁）。是谁只有人名的写，没写的是 None。"""
     return [{"value": v, "type": t, **({"who": who[0] if who else None} if t == "人物" else {})} for v, t, *who in values]
@@ -152,7 +158,7 @@ def test_said_fact_is_recorded_shown_and_undone(lh, env):
     assert (d["basis"], d["memory_id"], d["chose"]) == ("said", "f1", "记下了（关于你）：妈妈叫王芳")
     assert {"kind": "chat.fact", "id": "f1"} in [{k: r[k] for k in ("kind", "id")} for r in d["refs"]]
     audit = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.remember'")
-    assert (audit["because"], audit["made"], audit["prompt"]) == ("agent", [{"id": "f1", "replaced": None}], "actions-1")
+    assert (audit["because"], audit["made"], audit["prompt"]) == ("agent", [{"id": "f1", "replaced": None}], default_stamp(lh, "actions"))
     assert "王芳" not in json.dumps(audit, ensure_ascii=False)          # 留底只记编号
 
     cursor = c.sync("0")["cursor"]
@@ -315,7 +321,7 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     assert found(last, "他的习惯（他要你照着办的）：\n- 给", r"<人物\d+>的邮件都抄送我")
     rec = lh.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' AND ext_id = %s", f"{conv}/2")
     assert len(rec["memory"]["facts"]) == 5 and len(rec["memory"]["habits"]) == 1
-    assert rec["prompts"] == {"plan": "search-1", "prepare": gateway.PREPARE_FACTS_VERSION,    # 带了记着的事
+    assert rec["prompts"] == {"plan": default_stamp(lh, "search"), "prepare": gateway.PREPARE_FACTS_VERSION,    # 带了记着的事
                               "scan": gateway.SCAN_VERSION, "words": gateway.WORDS_VERSION, "hush": sensitive.HUSH_VERSION, "why": why.WHICH_VERSION}
     assert rec["models"]["local"] == lh.ctx.vision.model
     assert explain(c, conv, 2)["记住"][-1] == "发给云端的：关于你 5 条（只挑和这句话有关的）、你的习惯 1 条"
@@ -482,13 +488,41 @@ def test_without_habits_the_local_prompts_are_unchanged(lh, env):
 
 
 def test_habit_basis_only_for_a_real_active_habit(lh, env):
-    """模型说照着哪条习惯办的：是在用的那条，依据写“按你的习惯”，指到它；编不出来的编号、已经不用了的：依据是我自己定的。"""
+    """模型说照着哪条习惯办的：是在用的那条，依据写“按你的习惯”，指到它；不存在或已停用的编号先拒绝，重新决策未引用时才标为自主。"""
     c = lh.client()
     habits = Path(lh.settings.habits)
     habits.write_text("- 面试之后都要问我感觉怎么样\n")
-    lh.local.answers[INFERRED] = {"followups": [
+
+    def replan(prompt):
+        request = json.loads(prompt.splitlines()[-1])
+        requests.append(request)
+        if not request["attempts"]:
+            return {"followups": first}
+        previous, = request["attempts"]
+        assert previous["result"]["code"] == "invalid_habit_reference"
+        invalid = previous["result"]["evidence"]["target"]
+        return {"followups": [dict(item, habit=None) if item["habit"] == invalid else item
+                              for item in previous["raw"]["followups"]]}
+
+    def evidence(conv, invalid, expected_refs):
+        initial, retry = requests
+        assert initial["input"] == retry["input"] and not initial["attempts"]
+        rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred' AND ext_id = %s", conv + "/1")
+        rejected, accepted = rec["found"]
+        assert rec["prompt"] == default_stamp(lh, "infer")
+        assert rejected["raw"] == {"followups": first} and retry["attempts"] == [rejected]
+        assert rejected["result"] == {"code": "invalid_habit_reference", "retryable": True,
+                                      "evidence": {"target": invalid}}
+        assert accepted["result"]["code"] == "validated" and not rec["error"]
+        assert accepted["raw"] == {"followups": [dict(item, habit=ref)
+                                                   for item, ref in zip(first, expected_refs, strict=True)]}
+        assert [item["what"] for item in rec["made"]] == [item["what"] for item in first]
+
+    requests = []
+    first = [
         {"what": "面试怎么样了", "when": "2041-03-02T10:00:00", "segment": 0, "habit": "h1"},
-        {"what": "体检报告拿了没有", "when": "2041-03-03T10:00:00", "segment": 0, "habit": "h9"}]}
+        {"what": "体检报告拿了没有", "when": "2041-03-03T10:00:00", "segment": 0, "habit": "h9"}]
+    lh.local.answers[INFERRED] = replan
     conv, _ = ask(lh, c, "明天面试，然后去拿体检报告")
     lh.wait(lambda: env.scalar("SELECT count(*) FROM chat_reminders") == 2)
     ds = {(d["point"], d["chose"].split("：")[-1] if d["point"] == "followup" else d["reminder_id"]): d
@@ -498,16 +532,19 @@ def test_habit_basis_only_for_a_real_active_habit(lh, env):
     assert a["why"].startswith("按你的习惯「面试之后都要问我感觉怎么样」。") and {"kind": "chat.habit", "id": "h1"} in [
         {k: r[k] for k in ("kind", "id")} for r in a["refs"]]
     assert ds[("time", a["reminder_id"])]["basis"] == "habit" and ds[("time", b["reminder_id"])]["basis"] == "self"
-    rec = lh.scalar("SELECT payload FROM records WHERE kind = 'audit.inferred'")
-    assert rec["prompt"] == "infer-1"
+    evidence(conv, "h9", ["h1", None])
     # 不用了的习惯：模型还说照它办的，也不算
     habits.write_text(habits.read_text().replace("- 面试之后都要问我感觉怎么样 ^h1\n", "") + "- 跟进都在上午\n")
-    lh.local.answers[INFERRED] = {"followups": [{"what": "二面怎么样了", "when": "2041-03-02T10:00:00", "segment": 0, "habit": "h1"}]}
+    requests.clear()
+    first = [{"what": "二面怎么样了", "when": "2041-03-02T10:00:00", "segment": 0, "habit": "h1"}]
     conv, _ = ask(lh, c, "下周二面")
     lh.wait(lambda: env.scalar("SELECT count(*) FROM chat_reminders") == 3)
     (d,) = [d for d in c.decisions(conversation_id=conv, turn=1)["decisions"] if d["point"] == "followup"]
     assert d["basis"] == "self"
-    assert '"h2"' in lh.local.asked(INFERRED)[-1] and "跟进都在上午" in lh.local.asked(INFERRED)[-1] and '"h1"' not in lh.local.asked(INFERRED)[-1]
+    evidence(conv, "h1", [None])
+    # 上一次被拒的决定里有 h1，但候选里不再有。
+    for request in requests:
+        assert request["input"]["habits"] == [{"id": "h2", "line": "跟进都在上午"}]
 
 
 # ───────────── 删除 ─────────────
@@ -956,7 +993,27 @@ def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
     with env.pool.connection() as conn:
         ways = memory.habits(conn)
     assert {k: [e["id"] for e in es] for k, es in rules.of(ways).items()} == {"time": ["h3"], "daily": ["h4"]}
-    assert [e["id"] for e in memory.for_model(ways)] == ["h2", "h1"]          # 当普通的一句，进本机模型的提示词；不许的在前面
+    context = memory.for_model(ways)
+    assert [(e["id"], e["line"]) for e in context if not rules.known(e["rule"])] == [
+        ("h2", lines["h2"][0]), ("h1", lines["h1"][0])]
+    assert [(e["id"], e["line"]) for e in context] == [
+        (mid, lines[mid][0]) for mid in ("h2", "h4", "h1", "h3")]
+    # 已知规则交给本地 Agent，内核独立核对实际限额。
+    seen = []
+
+    def inspect(prompt):
+        seen.extend(json.loads(prompt.splitlines()[-1])["input"]["memory"])
+        return {"actions": [], "question": None}
+
+    lh.local.plan = inspect
+    ask(lh, c, "看看现在的安排")
+    assert {e["id"]: e["line"] for e in seen} == {mid: line for mid, (line, _) in lines.items()}
+    assert {e["id"]: e["rule"] for e in seen if e["id"] in ("h3", "h4")} == {
+        "h3": lines["h3"][1], "h4": lines["h4"][1]}
+    day = lh.app.now().date()
+    assert rules.Ways(ways)("time", day).habit["id"] == "h3"
+    maximum, source = rules.daily(ways, 9, day)
+    assert maximum == 5 and source.habit["id"] == "h4"
     assert c.rewrite("h1", None)["status"] == "removed"
 
 

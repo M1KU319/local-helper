@@ -1140,6 +1140,24 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
         case removed
     }
 
+    /// 服务器返回的只读状态。允许以后增加状态或字段，客户端不从正文推测约束。
+    public struct Ban: Codable, Sendable, Hashable {
+        public struct Hours: Codable, Sendable, Hashable {
+            public let start: Int?
+            public let end: Int?
+        }
+
+        public let enforcement: String?
+        public let applicability: String?
+        public let deny: [String]?
+        public let daily: Int?
+        public let hours: Hours?
+        public let starts: String?
+        public let ends: String?
+        public let weekdays: [Int]?
+    }
+
+    public let ban: Ban?
     public var id: String
     public var kind: Kind
     public var line: String
@@ -1163,7 +1181,8 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
 
     public init(id: String, kind: Kind, line: String, section: String? = nil, status: Status = .active, replacedBy: String? = nil,
                 removedBy: String? = nil, origin: String = "said", conversationID: String?, turn: Int?, createdMs: Int,
-                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true, was: String? = nil) {
+                changedMs: Int? = nil, rule: String? = nil, valuesFilled: Bool? = true, was: String? = nil, ban: Ban? = nil) {
+        self.ban = ban
         self.id = id
         self.kind = kind
         self.line = line
@@ -1182,7 +1201,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, line, section, status, origin, turn, rule, was
+        case id, kind, line, section, status, origin, turn, rule, was, ban
         case valuesFilled = "values_filled"
         case replacedBy = "replaced_by"
         case removedBy = "removed_by"

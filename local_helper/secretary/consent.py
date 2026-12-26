@@ -166,13 +166,17 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, by: dict, said_ms:
     return stopped
 
 
-def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None]) -> bool:
+def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None],
+          *, verify: Callable[[Connection], None] | None = None) -> bool:
     """备忘里、办事时他随口说的几段，在别处打的一句、检查清单上的一行（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，开着的都停下来（pause），停一次叫一次 paused（停了哪几类）。
     返回他有没有说别往外说：由调用方记进那条备忘、那一句、那一行的留底（stay），出自它们的东西发不发照它算（_quiet）。
     词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush；词已经认出说了别往外说的不用问），词没认出来、它认出来的这时候停。回答不成样子、只有问它才出错的，当场再问（Entrance.asking），问了 TRIES 次还不行：当他说了。
     连不上：抛 ModelUnavailable，过会儿整个再来一遍，已经停了的不变。"""
     def stop(t: int) -> None:
         with app.pool.connection() as conn, conn.transaction():
+            if verify:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+                verify(conn)
             stopped = pause(conn, app.ctx.blobs, app.s.max_batch_bytes, by, t)
         if stopped:
             paused(stopped)
@@ -698,20 +702,37 @@ def _quiet(conn: Connection, which: set[Told]) -> set[Told]:
     return {x for x, said in _judged(conn, which).items() if said is False}
 
 
-def written(conn: Connection, ids: list[str] | None = None) -> dict[tuple[str, str], list[tuple[int, str, bool | None]]]:
-    """记住的几条（ids：编号；None 是每一条），他在里面自己写没写着别往外说：（哪一种，编号）→ 每一版的（seq，那一句，写没写着），没认过的是 None。
-    认的是那几个字，一样的字认一次就够：认的结果另写一版（memory.heed），现在这一句的在 hush，改掉了的在 heard（哪一版的 seq → 写没写着）。"""
-    rows = conn.execute("SELECT seq, kind, ext_id, payload->>'line' AS line, payload->'hush' AS hush, payload->'heard' AS heard FROM records WHERE source_id = %s"
-                        " AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL AND (%s::text[] IS NULL OR ext_id = ANY(%s)) ORDER BY seq",
-                        (SOURCE, [FACT, HABIT], SERVER, ids, ids)).fetchall()
-    heard = {int(n): x for r in rows for n, x in (r["heard"] or {}).items()}
-    said: dict[tuple, set] = {}
+def classified(rows: list[dict]) -> dict[int, bool | None]:
+    """Only positive confidentiality evidence crosses IDs. An unreviewed row
+    cannot acquire clearance from a different ID. Ignore erased versions even
+    when a later review still names their sequence number."""
+    from .memory import privacy_key
+
+    heard = {int(n) for r in rows for n, yes in (r["heard"] or {}).items() if yes is True}
+    clear = {int(n) for r in rows for n, yes in (r["heard"] or {}).items() if yes is False}
+    restricted, checked = set(), set()
     for r in rows:
-        said.setdefault((r["kind"], r["ext_id"], r["line"]), set()).update((r["hush"], heard.get(r["seq"]), sensitive.says_out(r["line"]) or None))
+        if r["hush"] is True or r["seq"] in heard or sensitive.says_out(r["line"]):
+            restricted.add(privacy_key(r["line"]))
+        if r["hush"] is False or r["seq"] in clear:
+            checked.add((r["ext_id"], r["line"]))
+    return {r["seq"]: True if privacy_key(r["line"]) in restricted else
+            False if (r["ext_id"], r["line"]) in checked else None for r in rows}
+
+
+def written(conn: Connection, ids: list[str] | None = None) -> dict[tuple[str, str], list[tuple[int, str, bool | None]]]:
+    """Read retained versions before filtering by ID. A move or an ordinary removal cannot declassify a line."""
+    if ids == []:
+        return {}
+    rows = conn.execute("SELECT seq, kind, ext_id, payload->>'line' AS line, payload->'hush' AS hush, payload->'heard' AS heard FROM records WHERE source_id = %s"
+                        " AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL ORDER BY seq",
+                        (SOURCE, [FACT, HABIT], SERVER)).fetchall()
+    state = classified(rows)
+    wanted = None if ids is None else set(ids)
     out: dict[tuple[str, str], list] = {}
     for r in rows:
-        got = said[(r["kind"], r["ext_id"], r["line"])]
-        out.setdefault((r["kind"], r["ext_id"]), []).append((r["seq"], r["line"], True if True in got else False if False in got else None))
+        if wanted is None or r["ext_id"] in wanted:
+            out.setdefault((r["kind"], r["ext_id"]), []).append((r["seq"], r["line"], state[r["seq"]]))
     return out
 
 

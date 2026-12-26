@@ -633,10 +633,28 @@ def test_a_service_that_runs_and_does_not_answer(monkeypatch):
 
 def test_trouble_at_night_is_written_and_does_not_ring(lh, env, monkeypatch):
     """不找他的时段里，后台出错只写进对话；他定在夜里的提醒照常响，没响成也说。他说过别找他的：口述备忘的回话也不推送。"""
-    lh.client().push_token("ab" * 32)
+    from test_secretary import MEMO
+    from test_secretary_memos import memo_item, screened, transcribe_all, upload
+    from test_voice import FakeAsr
+
+    from local_helper.contracts import Conflict
+
+    c = lh.client()
+    c.push_token("ab" * 32)
+    lh.asr = FakeAsr()
+
+    def spoken(text):
+        due = (max(lh.now, datetime.now().astimezone()) + timedelta(days=2)).replace(microsecond=0)
+        lh.local.answers[MEMO] = {"reminders": [memo_item(0, text, due)]}
+        ext, _ = upload(lh, c, [text], datetime.now().astimezone() - timedelta(hours=1))
+        transcribe_all(lh)
+        screened(lh, ext)
+        message = proactive(env, "memo")[-1]
+        assert message["memo"]["ext_id"] == ext and text in message["text"]
+
     lh.now = local(2027, 3, 1, 3)
     lh.app.job_error("names", "判断名字", ValueError("x"))
-    lh.app.say(INBOX, "memo", "编的：记下了", "编的", since=None, seen=set())
+    spoken("合成夜间备忘甲")
     lh.wait(lambda: len(lh.apns.got) == 1)                          # 默认的时段不是他说的：备忘的回话照推
     lh.app.say(INBOX, "reminder", "提醒：编的", "编的", since=None, seen=set(), anytime=True)
     lh.app.failed("reminder:x", "有一条提醒没发成。", since=None, seen=set(), anytime=True)
@@ -647,10 +665,16 @@ def test_trouble_at_night_is_written_and_does_not_ring(lh, env, monkeypatch):
     lh.now = local(2027, 3, 1, 21, 30)
     his = heartbeat.Limits((9, 21), rules.Way({"id": "h1", "line": "晚上 9 点到早上 9 点别找我"}), 3, rules.Way(None))
     monkeypatch.setattr(heartbeat, "limits", lambda app, day: his)
-    lh.app.say(INBOX, "memo", "编的：又记下了", "编的", since=None, seen=set())
+    spoken("合成夜间备忘乙")
+    assert len(lh.apns.got) == 4 and len(proactive(env, "memo")) == 2
     lh.app.say(INBOX, "reminder", "提醒：编的", "编的", since=None, seen=set(), anytime=True)
     lh.wait(lambda: len(lh.apns.got) == 5)
     time.sleep(0.5)
+    assert len(lh.apns.got) == 5 and len(proactive(env)) == 7
+    # 回到允许推送的时段，没有原始采集来源仍不得写入或推送。
+    lh.now = local(2027, 3, 2, 10)
+    with pytest.raises(Conflict, match="unauthorized"):
+        lh.app.say(INBOX, "memo", "没有来源的回执", "编的", since=None, seen=set())
     assert len(lh.apns.got) == 5 and len(proactive(env)) == 7
 
 

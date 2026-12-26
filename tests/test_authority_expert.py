@@ -25,6 +25,7 @@ def task(env, tmp_path, monkeypatch):
     import expert
 
     gate = expert.gate
+    gate.dispatch.begin(run, "本次")
     calls, items = [], []
     files = memory.Files(env.pool, env.ctx.blobs, 1 << 20, tmp_path / "关于我.md", tmp_path / "我的习惯.md")
     s = Settings(dsn=DSN, blob_dir=env.ctx.blobs.root, dictionary=tmp_path / "词典.md", checklist=tmp_path / "清单.md",
@@ -59,10 +60,15 @@ def task(env, tmp_path, monkeypatch):
     monkeypatch.setattr(expert, "run", deliver)
     monkeypatch.setattr(expert.sensitive, "classify", classify)
 
-    def hook(question):
+    def hook(question, *, approved=True):
         g = dict(id=f"工具{len(gate.rows('gate.jsonl'))}", t_ms=gate.now(), session="本次", turn=1, model="模拟", prompt="模拟", tool="ask_expert", input={"question": question})
-        gate.add("gate.jsonl", {**g, **gate.expert(g["input"], g)})
+        g.update(gate.expert(g["input"], g))
+        updated = gate.dispatch.issue(g, gate.dispatch.context(run), {})
+        gate.add("gate.jsonl", g)
         post()
+        # Host forwards the hook's private input only after the simulated approval.
+        if approved:
+            gate.dispatch.claim(run, g["tool"], updated, {})
         return gate.load("g1.json")
 
     def stay(value):
@@ -86,13 +92,13 @@ def test_masked_expert_request_is_sent_once(task):
     assert task.calls == [x.PREFACE + QUESTION]
 
 
-@pytest.mark.parametrize("change", ["approved", "missing", "text", "revoked", "unposted", "private", "redaction", "refused", "device", "erase"])
+@pytest.mark.parametrize("change", ["approved", "pending", "missing", "text", "revoked", "unposted", "private", "redaction", "refused", "device", "erase"])
 def test_one_time_requires_matching_grant_and_current_evidence(task, monkeypatch, change, env):
     x = task.module
     task.items.append(dict(topic="status", what="材料", his=True))
     assert "还没有发" in x.ask(task.hook(QUESTION))
     assert not task.calls
-    a = task.gate.load("g1.json") if change == "missing" else task.hook("g1")
+    a = task.gate.load("g1.json") if change == "missing" else task.hook("g1", approved=change != "pending")
     if change == "approved":
         assert "示例答复" in x.send(a)
         assert task.calls == [x.PREFACE + QUESTION]

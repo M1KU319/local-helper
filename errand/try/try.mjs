@@ -26,9 +26,10 @@ const hook = async (event, more) => {
   if (p.exitCode ?? await new Promise((end) => p.on('exit', end))) throw new Error('关卡出错');
   return out ? JSON.parse(out).hookSpecificOutput : {};
 };
-async function pre(tool, args) { const id = `t${++n}`, g = await hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '' }; }
+const offered = new Map();
+async function pre(tool, args) { const id = `t${++n}`, g = await hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); offered.set(id, g.updatedInput ?? args); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '' }; }
 async function run(tool, args, id) {
-  const r = await mcp.callTool({ name: tool, arguments: args }), text = r.content[0].text;
+  const r = await mcp.callTool({ name: tool, arguments: offered.get(id) }), text = r.content[0].text;
   if (!r.isError) { filled += tool === 'fill'; if (/^网址：|的页面/.test(text)) page = text; await hook('PostToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, tool_response: { llmContent: [{ text }] } }); }
   else await hook('PostToolUseFailure', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, error: text });
   return { failed: Boolean(r.isError), text };

@@ -463,9 +463,18 @@ def _bounds(hours: set[int]) -> tuple[int, int]:
     return (starts[0], ends[0]) if len(starts) == 1 else (0, 0)
 
 
+def constraint(entry: dict) -> dict | None:
+    """Structured limits on new entries use a complete, unqualified window or quota."""
+    rule = known((entry.get("terms") or {}).get("preference"))
+    if rule and "on" not in rule and (rule["kind"] == "daily" or
+                                      rule["kind"] == "hours" and {"start", "end"} <= rule.keys()):
+        return rule
+    return None
+
+
 def constraints(habits, kind, day):
     for entry in habits:
-        rule = (entry.get("terms") or {}).get("preference")
+        rule = constraint(entry)
         if rule and rule["kind"] == kind and not _then(entry, day):
             yield {**entry, "rule": rule}
 

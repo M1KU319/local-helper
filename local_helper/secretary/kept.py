@@ -28,9 +28,9 @@ from psycopg_pool import ConnectionPool
 
 from ..abort import Abort
 from ..projections.gateway_codes import TURN
-from ..pseudonym import CODE_RE, Codebook, canonical
+from ..pseudonym import CODE_RE, Codebook, canonical, normalize
 from ..inference import BadAnswer, ModelUnavailable, schema
-from . import consent
+from . import FACT, HABIT, consent, period
 from .consent import Secret
 
 VERSION = "kept-2"
@@ -111,7 +111,13 @@ class Look:
             self.odd = "有一条口述备忘还没转成字，不知道里面说没说"
         elif lines:
             try:
-                got, usage = told(self.assistant, lines, text(messages, codes), self.abort)
+                outgoing = text(messages, codes)
+                got, usage = told(self.assistant, lines, outgoing, self.abort)
+                # A verbatim copy of a retained protected memory is direct
+                # evidence even if the semantic review missed it.
+                body = normalize(outgoing)
+                got.update(i for i, x in enumerate(lines) if x.kind in (FACT, HABIT)
+                           and (quote := period.unmarked(x.line)) and normalize(quote) in body)
                 self.told, self.usage = [lines[i] for i in sorted(got)], self.usage + usage
             except BadAnswer as e:
                 self.odd = f"本机模型答得不成样子，没认出来有没有说到（{type(e).__name__}）"

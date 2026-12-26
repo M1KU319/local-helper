@@ -75,4 +75,4 @@ def personal(i: dict, value: str) -> str | None:
 
 
 def notes(i: dict) -> bool:
-    return free(i) and not i["required"] and bool(NOTES.search(plain(i["label"])))
+    return free(i) and not i["required"] and (i["type"] == "textarea" or bool(NOTES.search(plain(i["label"]))))

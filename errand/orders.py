@@ -6,7 +6,7 @@
   carries(text)       一段字里带着“关于我”里的哪几种私事：名字、家里人的名字、生日、住址、健康
   spill(...)          他的私事写进了不问它的格：是哪一种
   marks(facts)        照记着的事带的 values 认：他的单位名（公司、学校、医院……和它们的简称），住处的区县、路名、小区
-  bears(text, marks)  一段字里带着 marks 里的哪几种；他自己说过那个单位、那一截的不算
+  bears(text, marks)  一段字里带着 marks 里的哪几种
   misplaced(...)      marks 里的写进了不问它的格：是哪一种
   held(said)          他最后一次说到交不交，说的是不是先别交
 认不出的当没有：靠提示词和交以前的那张清单。
@@ -119,12 +119,12 @@ def carries(text: str, facts: list[str], nums: Callable[[str], list[int]]) -> se
     return got
 
 
-def spill(label: str, group: str, value: str, facts: list[str], said: str, nums: Callable[[str], list[int]]) -> str | None:
-    """他的私事（住址、家里人的名字、生日、健康）写进了不问它的格：是哪一种。他在这次对话里自己说过要写的不算。"""
+def spill(label: str, group: str, value: str, facts: list[str], nums: Callable[[str], list[int]]) -> str | None:
+    """他的私事（住址、家里人的名字、生日、健康）写进了不问它的格：是哪一种。"""
     where = f"{label} {group}"
     asked = {"名字": True, "住址": LIVES.search(where) or HOME_ASKED.search(where), "健康情况": ILL_ASKED.search(where), "生日": BORN.search(where) or BORN_ASKED.search(where),
              "家里人的名字": KIN_ASKED.search(where) or any(p.search(plain(x)) for p in (NAME_ZH, WHO_ZH, NAME_EN, WHO_EN) for x in (label, group))}
-    return next((k for k in sorted(carries(value, facts, nums)) if not asked[k] and k not in carries(said, facts, nums)), None)
+    return next((k for k in sorted(carries(value, facts, nums)) if not asked[k]), None)
 
 
 def bits(place: str) -> list[str]:
@@ -161,17 +161,17 @@ def marks(facts: list[dict]) -> dict[str, list[list[str]]]:
     return {UNIT: units, PLACE: homes}
 
 
-def bears(text: str, marks: dict[str, list[list[str]]], said: str) -> list[str]:
-    t, s = flat(text), flat(said)
-    return [k for k, groups in marks.items() if any(any(flat(x) in t for x in xs) and not any(flat(x) in s for x in xs) for xs in groups)]
+def bears(text: str, marks: dict[str, list[list[str]]]) -> list[str]:
+    t = flat(text)
+    return [k for k, groups in marks.items() if any(any(flat(x) in t for x in xs) for xs in groups)]
 
 
-def misplaced(label: str, group: str, value: str, marks: dict[str, list[list[str]]], said: str) -> str | None:
+def misplaced(label: str, group: str, value: str, marks: dict[str, list[list[str]]]) -> str | None:
     """他的单位名、住处的一截写进了不问它的格。写地址的格子里带着单位名的不算（寄到公司）。"""
     where = f"{label} {group}"
     home = LIVES.search(plain(where)) or HOME_ASKED.search(where) or NEAR_ASKED.search(where)
     asked = {UNIT: UNIT_ASKED.search(where) or TELL_US.search(label) or home, PLACE: home}
-    return next((k for k in bears(value, marks, said) if not asked[k]), None)
+    return next((k for k in bears(value, marks) if not asked[k]), None)
 
 
 def held(said: list[str]) -> bool:

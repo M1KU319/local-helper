@@ -63,20 +63,37 @@ def test_control_must_isolate_the_missing_evidence():
 
 def test_engineering_counts_reruns_parameters_and_skips_without_logging_payloads(tmp_path):
     from evaluation.engineering import collect, markdown
-    xml = tmp_path / "one.xml"
-    xml.write_text("""<testsuite>
-        <testcase classname="tests.test_samples" name="test_check[1]"/>
-        <testcase classname="tests.test_samples" name="test_check[2]"/>
-        <testcase classname="tests.test_samples" name="test_check[2]"><failure>secret</failure></testcase>
-        <testcase classname="tests.test_samples" name="test_skip"><skipped/></testcase>
-    </testsuite>""")
-    nodes = collect([xml, xml])
-    assert len(nodes) == 3
-    assert nodes["test_samples", "test_check[2]"] == "mixed"
-    report = "\n".join(markdown(nodes))
-    assert "secret" not in report
-    assert "2 个函数和 3 个独立节点" in report
-    assert "skipped 1" in report and "本批无证据" in report
+    from uuid import uuid4
+
+    def render(body):
+        xml = tmp_path / "one.xml"
+        xml.write_text(f"""<testsuite>
+            <testcase classname="tests.test_secretary_samples" name="test_check[1]"/>
+            <testcase classname="tests.test_secretary_samples" name="test_check[2]"/>
+            <testcase classname="tests.test_secretary_samples" name="test_check[2]"><failure>{body}</failure></testcase>
+            <testcase classname="tests.test_secretary_samples" name="test_skip"><skipped/></testcase>
+        </testsuite>""")
+        nodes = collect([xml, xml])
+        assert len(nodes) == 3
+        assert nodes["test_secretary_samples", "test_check[2]"] == "mixed"
+        report = "\n".join(markdown(nodes))
+        assert "test_secretary_samples" in report
+        assert "2 个函数和 3 个独立节点" in report and "其中 2 个带参数" in report
+        assert all(s in report for s in ("passed 1", "mixed 1", "skipped 1", "本批无证据"))
+        return report
+
+    markers = (f"LH_BODY_{uuid4().hex}", f"LH_TRACE_{uuid4().hex}")
+
+    def check_private(report):
+        assert all(marker not in report for marker in markers), "failure body escaped"
+
+    first, second = map(render, markers)
+    check_private(first)
+    check_private(second)
+    assert first == second
+    # Positive control: a contaminated report must fail the same privacy check.
+    with pytest.raises(AssertionError, match="failure body escaped"):
+        check_private(first + "\n" + markers[0])
 
 
 def test_request_delivery_and_agent_translation():

@@ -104,7 +104,7 @@ class Assistant:
             event["result"] = asdict(result)
             if not result.retryable or attempt == self.policy.retries:
                 break
-            refreshed = result.code == "stale"
+            refreshed = result.code in {"stale", "conflicting_edits"}
             if refreshed:
                 if not refresh:
                     break

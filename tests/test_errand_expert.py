@@ -250,7 +250,7 @@ class Asker(Run):
         say, why = self.pre(ASK, {"question": question})
         if say == "deny" or say == "ask" and not nod:
             return say, why
-        [r] = self.tool((ASK, {"question": question}))
+        [r] = self.tool((ASK, self.updated))
         text, args = r["content"][0]["text"], {"tool_name": f"mcp__errand__{ASK}", "tool_input": {"question": question}, "tool_use_id": f"t{self.n}"}
         if r.get("isError"):
             self.hook("PostToolUseFailure", **args, error=text)
@@ -361,7 +361,7 @@ def test_nothing_goes_when_something_is_wrong(his, box) -> None:
     q = "会员号一三八零零一三八零零零怎么填？"
     assert his.pre(ASK, {"question": q})[0] == "allow"
     his.facts()
-    [r] = his.tool((ASK, {"question": q}))                                 # 关卡看的时候还没查到这个号码：换代号那一步再查一遍，换掉了，或者不发
+    [r] = his.tool((ASK, his.updated))                                 # 关卡看的时候还没查到这个号码：换代号那一步再查一遍，换掉了，或者不发
     assert "一三八" not in json.loads((his.d / "g1.json").read_text()).get("outgoing", {}).get("text", "") and ("里面还有用户的电话" in r["content"][0]["text"] or (his.d / "g1.sent").exists())
     say, why = his.ask(q)
     assert say == "deny" and "问话里写着用户的电话" in why and not (his.d / "g2.json").exists()

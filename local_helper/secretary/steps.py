@@ -22,8 +22,17 @@ RESTING = "SELECT 1 FROM job_steps j WHERE j.record_seq = {seq} AND NOT j.done A
 
 def alive(conn: Connection, seq: int) -> None:
     """写以前（拿着收件的锁）：这一版已经彻底删了就不写，抛 Erased。"""
-    if conn.execute("SELECT erased_by FROM records WHERE seq = %s", (seq,)).fetchone()["erased_by"]:
+    if not conn.execute("SELECT 1 FROM records WHERE seq=%s AND erased_by IS NULL", (seq,)).fetchone():
         raise Erased(f"记录 {seq}")
+
+
+def revoked(app, seq: int) -> None:
+    """Record a terminal rejection for this record version, without any transcript or model output."""
+    with app.pool.connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+        alive(conn, seq)
+        conn.execute("INSERT INTO job_steps(record_seq, step, done, tries, result) VALUES (%s, 'revoked', false, 0, %s)"
+                     " ON CONFLICT DO NOTHING", (seq, Jsonb({"error": "revoked"})))
 
 
 def did(conn: Connection, seq: int, step: str, result: dict) -> None:

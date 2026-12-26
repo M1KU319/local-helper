@@ -233,15 +233,28 @@ def test_a_named_day_never_cancels_the_whole_series(lh, env):
 
 
 def test_two_changes_to_one_reminder_in_a_sentence(lh, env):
-    """同一版上有两个相互冲突的改动，不得只执行其中一个。"""
+    """单次和系列都改下一次，当前协议未指定例外优先关系。核验真实交付。"""
     c, conv = lh.client(), uid()
-    rid, due = put(lh, env, hours=26)
+    now = datetime.now(when.zone("Europe/London"))
+    rid, due = put(lh, env, hours=24 + 14 - now.hour)
     old = head(lh, rid)
-    lh.local.plan = plan(move(lh, rid, due.replace(hour=10)), move(lh, rid, due.replace(hour=9), "daily")).model_dump()
-    lh.cloud.answers.append(["好"])
-    follow(c.send(conv, uid(), "吃药明天那次改到上午10点，以后都改到上午9点"))
-    assert result(env, conv)["code"] == "duplicate_target" and head(lh, rid)["seq"] == old["seq"]
-    assert "duplicate_target" in outgoing_user(lh)
+    tomorrow = due.replace(hour=10)
+    requested = plan(move(lh, rid, tomorrow), move(lh, rid, tomorrow.replace(hour=9), "daily"))
+    lh.local.plan = requested.model_dump()
+    lh.cloud.answers.append(["收到"])
+    got = follow(c.send(conv, uid(), "吃药明天那次改到上午10点，以后都改到上午9点"))
+    assert got["end"]["type"] == "done" and got["text"] == got["end"]["message"]["text"]
+    text = got["text"]
+    assert "单次" in text and "10:00" in text and "系列" in text and "09:00" in text
+    assert text.count("未执行") == 2 and "冲突" in text
+    assert "duplicate_target" not in text and "conflicting_edits" not in text
+    assert head(lh, rid) == old
+    with env.pool.connection() as conn:
+        audit = ledger.head(conn, AUDIT_CORRECT, conv + "/1")["payload"]
+        assert ledger.answered(conn, conv, 1)["payload"]["answer"] == text
+    assert audit["result"]["code"] == "conflicting_edits"
+    assert audit["found"][0]["raw"] == requested.model_dump() and audit["found"][0]["refresh"]["target"] == rid
+    assert audit["outcome"]["effects"] == [] and audit["made"] == []
 
 
 def test_changed_elsewhere_while_it_is_being_worked_out(lh, env):

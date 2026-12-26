@@ -171,10 +171,18 @@ def alike(a: str, b: str) -> bool:
     return bare(a) == bare(b)
 
 
+def privacy_key(line: str) -> str:
+    """The existing file equality rule, independent of the calendar suffix."""
+    body = shown(period.unmarked(line))
+    return bare(body) or body
+
+
 def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
     """一轮发云端能用的：（values 已填的关于你，以前的也在里面、写明了是以前的（facts）；在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out、hush）不发：
     那是对这台电脑说的，云端用不上；还没看过有没有这个意思的也不发。"""
-    ready = [e for e in [*facts(conn), *habits(conn)] if e["values"] is not None and e.get("hush") is False and not sensitive.says_out(e["line"])]
+    reviewed = {seq for versions in consent.written(conn).values() for seq, _, stay in versions if stay is False}
+    ready = [e for e in [*facts(conn), *habits(conn)]
+             if e["seq"] in reviewed and e["values"] is not None and e.get("hush") is False]
     return [e for e in ready if e["kind"] == FACT], [e for e in ready if e["kind"] == HABIT]
 
 
@@ -231,26 +239,42 @@ def watches(e: dict) -> bool:
     return (e.get("terms") or {}).get("kind") == standing.TELL
 
 
+def _limit(e: dict) -> dict | None:
+    old = rules.known(e.get("rule"))
+    return rules.constraint(e) or (old if old and old["kind"] in ("hours", "daily") else None)
+
+
+def _policy(e: dict) -> bool:
+    """Only stored clauses and supported constraints can identify a policy to the client."""
+    return e["kind"] == HABIT and bool((e.get("terms") or {}).get("kind") == standing.BAN
+                                       or authority.scope(e) or _limit(e))
+
+
 def banned(e: dict) -> bool:
-    """明确的禁令和历史限额不可由模型撤销。只给未结构化的旧记录保留兼容保护。"""
-    if e["kind"] != HABIT:
-        return False
-    terms = e.get("terms") or {}
-    if (terms.get("kind") == standing.BAN or authority.scope(e)
-            or any((r or {}).get("kind") in ("hours", "daily") for r in (e.get("rule"), terms.get("preference")))):
+    """Keep the conservative legacy removal guard. It grants no execution or display scope."""
+    if _policy(e):
         return True
-    return terms.get("kind") not in (standing.DO, standing.TELL) and rules.bans(e["line"])
+    return (e["kind"] == HABIT and (e.get("terms") or {}).get("kind") not in (standing.DO, standing.TELL)
+            and rules.bans(e["line"]))
 
 
 def enforcement(e: dict) -> str | None:
-    """旧记录保留原来的强制范围。缺少执行范围时，绝不从原话推测工具。"""
     if not banned(e):
         return None
-    terms = e.get("terms") or {}
-    if authority.scope(e) or any((r or {}).get("kind") in ("hours", "daily")
-                                 for r in (e.get("rule"), terms.get("preference"))):
+    if authority.scope(e) or _limit(e):
         return "enforced"
-    return "recorded" if terms.get("enforcement") == "recorded" else "clarify"
+    return "recorded" if (e.get("terms") or {}).get("enforcement") == "recorded" else "clarify"
+
+
+def ban_info(e: dict) -> dict | None:
+    if not _policy(e):
+        return None
+    rule = _limit(e) or {}
+    start, end = period.spans(e["line"])
+    return dict(enforcement=enforcement(e), applicability=authority.applicability(e),
+                deny=sorted(authority.scope(e)), starts=start and start.isoformat(), ends=end and end.isoformat(),
+                daily=rule.get("n"), weekdays=(rule.get("on") or {}).get("days"),
+                hours={k: rule.get(k) for k in ("start", "end")} if rule.get("kind") == "hours" else None)
 
 
 def ban_notice(error: str | None, effects: list[dict]) -> str | None:
@@ -575,6 +599,16 @@ class Was:
     origin: dict | None = None
     said_in: dict | None = None
     hush: bool | None = None
+    masks: list[dict] = field(default_factory=list)
+
+    def masked(self, line: str, values: list[dict] | None) -> list[dict] | None:
+        """Only carry values that still occur. A missing review must stay missing."""
+        if values is None or not self.masks:
+            return values
+        return check_values([*(v for v in self.masks if _part(v["value"], line)), *values], line)
+
+    def restrictions(self, entry: dict, line: str) -> dict:
+        return tighten(entry, self.hush, self.masked(line, []))
 
 
 class Before:
@@ -590,22 +624,34 @@ class Before:
         return {e["id"]: e for e in heads(self.conn)}
 
     @cached_property
-    def lines(self) -> dict[str, dict[str, tuple[dict, dict | None, int, int]]]:
-        """收齐了的一句 → 是哪几条：编号 → 最后写着这一句的那一版的 origin、said_in，那个 origin 总账里头一回出现是第几行（越大，说得越晚），
-        那一版是第几行。"""
-        out, first = {}, {}
-        for r in self.conn.execute("SELECT seq, ext_id, payload->>'line' AS line, payload->'origin' AS origin, payload->'said_in' AS said_in FROM records"
-                                   " WHERE source_id = %s AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL ORDER BY t_captured, seq",
-                                   (SOURCE, list(KINDS), SERVER)):
+    def history(self):
+        """Temporary lookup inside the ledger transaction. Lineage is by the
+        original file key. Only privacy and masks ignore the date suffix."""
+        rows = self.conn.execute(
+            "SELECT seq, ext_id, payload->>'line' AS line, payload->'origin' AS origin,"
+            " payload->'said_in' AS said_in, payload->'hush' AS hush, payload->'heard' AS heard,"
+            " payload->'values' AS vals FROM records WHERE source_id = %s AND kind = ANY(%s)"
+            " AND device_id = %s AND erased_by IS NULL ORDER BY t_captured, seq",
+            (SOURCE, list(KINDS), SERVER)).fetchall()
+        state = consent.classified(rows)
+        out, first, masks, private = {}, {}, {}, set()
+        for r in rows:
             at = first.setdefault(json.dumps(r["origin"], sort_keys=True), r["seq"])
             out.setdefault(bare(shown(r["line"])), {})[r["ext_id"]] = (r["origin"], r["said_in"], at, r["seq"])
-        return out
+            key = privacy_key(r["line"])
+            if state[r["seq"]] is True:
+                private.add(key)
+            for v in r["vals"] or []:
+                masks.setdefault(key, {})[v["type"], v["value"]] = v
+        return out, masks, private
 
     def __call__(self, line: str, mid: str | None = None, but: str | None = None) -> Was:
         """line 以前是哪几条：出自对得上的每一条自己和它的出处；谁写的、在哪说的，接一字不差的那一条的，有几条就接最后说的（学来的也算；都是
         他亲手写的、改的，接最后写的）。都对不上，是他新写的，没有出处。mid：行尾带着的编号，那一条也算；它有彻底删了的字、
         这一句又不是还留着的哪一版：说不清。but：正在改的那一条，出处、从哪挪来的不算它自己；谁写的、在哪说的算。"""
-        alike = self.lines.get(bare(shown(line)), {})
+        history, masks, private = self.history
+        key = privacy_key(line)
+        alike = history.get(bare(shown(line)), {})
         same = {i: x for i, x in alike.items() if i != but}
         there = {i: x[3] for i, x in same.items()}
         lost = mid is not None and mid not in there and self.conn.execute(
@@ -615,7 +661,8 @@ class Before:
         origin, said_in, *_ = max(alike.values(), key=lambda x: (x[0]["by"] in ("said", "learned"), x[2]), default=(None, None))
         return Was(consent.recalled([self.now[i] for i in there], erase.ledger_top(self.conn)) | ({consent.UNCLEAR} if lost else set()),
                    [{"id": i, "seq": there[i]} for i in sorted(same or there)], origin, said_in,
-                   True if any(self.now[i].get("hush") is True for i in there) else None)
+                   True if key in private or any(self.now[i].get("hush") is True for i in there) else None,
+                   list(masks.get(key, {}).values()))
 
 
 # 一行变成记录，三样：改了字（换了节、写回来了）、没了、新的。读回文件和 App 那一页（edit、add）都走这里。
@@ -633,10 +680,15 @@ def rewritten(conn: Connection, now: dict[str, dict], e: dict, line: str, sectio
                      for r in swapped(now, o, e["id"], by, t, period.today(), new_start if new_start and new_start > period.today() else None)]
         if over and not new_over:                    # 他把「不是了」那一截去掉了：不换了
             changes.update(replaced_by=None)
-        was = before(line, but=e["id"])
-        more = was.seen
-        changes.update(line=line, values=None, rule=None, terms=None, hush=was.hush, tries=0, origin=was.origin or {"by": "edited"},
-                       said_in=was.said_in if was.origin else e["said_in"], moved_from=was.moved_from or e.get("moved_from", []))
+        if period.redated(e["line"], line):
+            changes["line"] = line
+        else:
+            if e["status"] == "active" and enforcement(e) == "enforced":
+                raise PolicyChange(e["id"])
+            was = before(line, but=e["id"])
+            more = was.seen
+            changes.update(line=line, values=None, rule=None, terms=None, hush=was.hush, tries=0, origin=was.origin or {"by": "edited"},
+                           said_in=was.said_in if was.origin else e["said_in"], moved_from=was.moved_from or e.get("moved_from", []))
         if e["status"] == "active" and (c := corrections.of_memory(conn, e, corrections.EDIT, line, by, t)):
             recs.append(c)
     if section != e["section"]:
@@ -645,6 +697,11 @@ def rewritten(conn: Connection, now: dict[str, dict], e: dict, line: str, sectio
         changes.update(status="active", replaced_by=None, removed_by=None, ended=None)
         recs += [ledger.record(CORRECTION, r["ext_id"], {**r["payload"], "status": "undone", "undone": {**by, "t_ms": t}}, t)
                  for r in corrections.dropping(conn, e["id"])]
+    if changes and "values" not in changes:
+        prior = before(line, but=e["id"])
+        if stricter := prior.restrictions(e, line):
+            changes.update(stricter)
+            more.update(prior.seen)
     return recs + ([version(e, changes, by, t, more)] if changes else [])
 
 
@@ -752,7 +809,19 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
     for n, (_, body, mid) in enumerate(items):                  # 编号对得上，字是新的
         if n not in at.values() and mid in have and mid not in at:
             at[mid] = n
-    recs, state, before = [], {}, Before(conn)
+    # A file editor can strip the block ID while changing the date. Reattach only
+    # an unambiguous match against the exact body from this export. Never guess
+    # that an unmatched new line authorizes dropping a protected entry.
+    guarded = {i for i in now if enforcement(have[i]) == "enforced"}
+    unmatched = {n for n in range(len(items)) if n not in at.values()}
+    for i in guarded - at.keys():
+        if i not in had or _d(now[i]) != had[i][0]:
+            continue
+        matches = [n for n in unmatched if not items[n][2] and period.redated(now[i], items[n][1])]
+        if len(matches) == 1 and sum(period.unmarked(now[i]) == period.unmarked(now[j]) for j in guarded - at.keys()) == 1:
+            at[i] = matches[0]
+            unmatched.remove(matches[0])
+    recs, state, before, separate = [], {}, Before(conn), set()
     for mid in sorted(at, key=lambda i: (-len(_chain(have, have[i])), at[i])):          # 说好了哪天换掉的排在换它的那条前面：换它的那条改了哪天起，跟着改的是他刚改过的字
         section, body, _ = items[n := at[mid]]
         e, k = have[mid], known(mid)
@@ -762,16 +831,24 @@ def read_back(conn: Connection, kind: str, text: str, ids: Ids, t: int, ours: di
         mine, moved = _d(body) not in k[0], _d(section) not in k[1]
         if e["status"] == "active":
             line = body if mine and body != now[mid] else e["line"]
+            if mid in guarded and line != e["line"] and not period.redated(e["line"], line):
+                # Publish both lines. The new text goes through normal import and
+                # inherits privacy, never the original policy's authority.
+                separate.add(n)
+                del state[mid]
+                continue
             recs += put(have, rewritten(conn, have, e, line, section if moved else e["section"], by, t, before))
             now[mid] = shown(line)
         elif mine:
             recs += put(have, rewritten(conn, have, e, body if body != shown(e["line"]) else e["line"], section, by, t, before))
             now[mid] = body
     for mid in sorted(had.keys() - at.keys(), key=_num):        # 只有知道是哪一版的才走得到这里
+        if mid in guarded and (unmatched or any(i == mid for _, _, i in items)):
+            continue
         if mid in row["lines"] and mid in now and _d(now[mid]) == had[mid][0]:
             recs += put(have, dropped(conn, have, have[mid], by, t))
             del now[mid]
-    rows, untaken = {n for mid, n in at.items() if known(mid) is not None}, []
+    rows, untaken = {n for mid, n in at.items() if known(mid) is not None} - separate, []
     same = {items[n][1] for n in rows} | set(now.values())
     for n, (section, body, mid) in enumerate(items):
         if n in rows or body in same:
@@ -1048,7 +1125,7 @@ def _fill(files: Files, assistant, kind: str, mine: dict[str, dict]) -> list[dic
         pull(files, conn)                            # 问模型这一会儿他在文件里改的先读回，再认没变过
         t = ledger.now_ms()
         with writing(conn):
-            ruled = {}
+            ruled, before = {}, Before(conn)
             for mid, e in mine.items():
                 now, x = head(conn, kind, mid), said.get(mid, {})
                 if not now or now["seq"] != e["seq"]:
@@ -1072,7 +1149,9 @@ def _fill(files: Files, assistant, kind: str, mine: dict[str, dict]) -> list[dic
                 if e["values"] is not None:              # 名字早填过了，只补是他的谁
                     whose = {v["value"]: v["who"] for v in vals if v["type"] == people.PERSON}
                     vals = [{**v, "who": whose.get(v["value"])} if v["type"] == people.PERSON else v for v in e["values"]]
-                recs.append(version(e, {"values": vals, "rule": rule, "terms": terms}, cause, t))
+                prior = before(e["line"], but=mid)
+                recs.append(version(e, {"values": prior.masked(e["line"], vals), "rule": rule, "terms": terms,
+                                        "hush": prior.hush or e.get("hush")}, cause, t))
                 if rule and not e["rule"]:
                     ruled[mid] = rule
             append(files, conn, recs)
@@ -1094,6 +1173,10 @@ class Gone(Exception):
 
 class Duplicate(Exception):
     """改成了和别的一条在用的一字不差。"""
+
+
+class PolicyChange(Exception):
+    """A body rewrite is not an explicit revocation of a live policy."""
 
 
 class Changed(Exception):
@@ -1119,7 +1202,9 @@ def listing(files: Files) -> list[dict]:
         pull(files, conn)
         publish(files, conn)
         with conn.transaction():
-            now, gone = active(conn), past(conn)
+            entries = heads(conn)
+            now = [e for e in entries if e["status"] == "active"]
+            gone = past(conn) + [e for e in entries if e["status"] != "active" and _policy(e)]
     return [e for kind in KINDS for _, items in sections(kind, now) for e in items] + gone
 
 
@@ -1153,9 +1238,11 @@ def edit(files: Files, mid: str, line: str | None, by: dict, seen: str) -> dict:
 def add(files: Files, kind: str, line: str, by: dict) -> dict:
     """在 App 里加一条，等于在文件里加一行（关于你的加在「其他」那一节）。在用的里有一字不差的：不重复记，返回那一条。"""
     def recs(conn: Connection, t: int) -> tuple[str, list[dict]]:
-        twin = next((e["id"] for e in active(conn, (kind,)) if e["line"] == line), None)
+        twin = next((e for e in active(conn, (kind,)) if e["line"] == line), None)
         if twin:
-            return twin, []
+            prior = Before(conn)(line, but=twin["id"])
+            changes = prior.restrictions(twin, line)
+            return twin["id"], [version(twin, changes, by, t, prior.seen)] if changes else []
         mid = Ids(conn)(kind)
         return mid, [written(kind, mid, line, REST if kind == FACT else None, by, t, Before(conn)(line))]
     return _by_hand(files, by, recs)

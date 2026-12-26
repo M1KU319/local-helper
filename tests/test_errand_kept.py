@@ -88,7 +88,7 @@ class Live(Run):
         say, why = self.pre(tool, args)
         if say == "deny":
             return say, why
-        r = self.rpc("tools/call", {"name": tool, "arguments": args})
+        r = self.rpc("tools/call", {"name": tool, "arguments": self.updated})
         text, more = r["content"][0]["text"], dict(tool_name=f"mcp__errand__{tool}", tool_input=args, tool_use_id=f"t{self.n}")
         if r.get("isError"):
             self.hook("PostToolUseFailure", **more, error=text)
@@ -96,7 +96,7 @@ class Live(Run):
         if "网址：" in text:
             self.shown = text
         out = self.hook("PostToolUse", **more, tool_response={"llmContent": [{"text": text}]})
-        return say, why or text + "\n" + out.get("hookSpecificOutput", {}).get("additionalContext", "")
+        return say, "\n".join(x for x in (why, text, out.get("hookSpecificOutput", {}).get("additionalContext")) if x)
 
     def ref(self, what: str) -> str:
         return re.search(rf"{what}.*?\[ref=(\w+)\]", self.shown)[1]
@@ -134,19 +134,19 @@ def live(clinic, home: Path, tmp_path: Path):  # noqa: F811
 def to_the_check(r: Live, url: str) -> None:
     """填完两步，到核对那一步。"""
     assert r.do("open", url=url)[0] == "allow"
-    assert r.put_in('textbox "就诊人', "郑小满", "郑小满")[0] == "allow" and r.click("下一步")[0] == "allow"
+    assert r.put_in('textbox "就诊人', "郑小满", "郑小满")[0] == "allow" and r.click("下一步")[0] == "ask"
     for what, value, source in (('textbox "就诊日期', "2027-03-12", "2027-03-12 上午"), ('combobox "院区', "东院", "去东院"), ('combobox "时段', "上午", "2027-03-12 上午")):
         assert r.put_in(what, value, source)[0] == "allow"
     r.pick("内科")
     say, text = r.click("下一步")
-    assert say == "allow" and "第三步" in text and "不是原来那样" not in text
+    assert say == "ask" and "提交" in text and "第三步" in r.shown and "不是原来那样" not in text
 
 
 def goes_back(r: Live) -> str:
     r.hook("UserPromptSubmit", prompt="时段改成下午", submitted_prompt="时段改成下午")
     say, text = r.click("返回修改")
-    assert say == "ask" or say == "allow", text
-    return text if say == "allow" else r.do("look")[1]
+    assert say == "ask" and "第二步" in text, text
+    return text
 
 
 def test_what_the_page_emptied_is_filled_again(live: Live, clinic) -> None:
@@ -158,7 +158,7 @@ def test_what_the_page_emptied_is_filled_again(live: Live, clinic) -> None:
     say, why = live.click("下一步")
     assert say == "deny" and "「就诊科室」原来填的「内科」，现在空着" in why and "再点一次就放行" in why
     live.pick("内科")
-    assert live.click("下一步")[0] == "allow"
+    assert live.click("下一步")[0] == "ask"
     say, why = live.click("提交挂号")
     assert say == "ask" and "空着" not in why and "又变了" not in why and "就诊科室：内科" in why and "时段：下午" in why and "时段：上午" not in why
     assert "挂号成功" in live.shown and Clinic.got == {"who": "郑小满", "day": "2027-03-12", "site": "东院", "slot": "下午", "dept": "内科", "note": ""}
@@ -168,10 +168,10 @@ def test_the_second_press_goes_through_and_the_list_says_so(live: Live, clinic) 
     """同一个样子再按就放行，框里最前面写着；翻走再回来、又空了的，重新拦。"""
     to_the_check(live, clinic)
     goes_back(live)
-    assert live.click("下一步")[0] == "deny" and live.click("下一步")[0] == "allow"
+    assert live.click("下一步")[0] == "deny" and live.click("下一步")[0] == "ask"
     assert "第三步" in live.shown
     text = goes_back(live)
-    assert "「就诊科室」原来填的「内科」，现在空着" in text and live.click("下一步")[0] == "deny" and live.click("下一步")[0] == "allow"
+    assert "「就诊科室」原来填的「内科」，现在空着" in text and live.click("下一步")[0] == "deny" and live.click("下一步")[0] == "ask"
     say, why = live.click("提交挂号")
     assert say == "ask" and why.splitlines()[1] == "还空着的必填 1 处：就诊科室（填过「内科」，后来没了）" and "就诊科室：内科" not in why
     live.hook("Stop")
@@ -182,7 +182,7 @@ def test_a_box_that_never_shows_its_value_is_left_alone(live: Live, clinic) -> N
     Clinic.mode = "mute"
     to_the_check(live, clinic)
     assert "注意" not in goes_back(live) and live.put_in('combobox "时段', "下午", "时段改成下午")[0] == "allow"
-    assert live.click("下一步")[0] == "allow"
+    assert live.click("下一步")[0] == "ask"
     say, why = live.click("提交挂号")
     assert say == "ask" and "空着" not in why and "又变了" not in why and "就诊科室：内科" in why
     assert Clinic.got["dept"] == "内科" and Clinic.got["slot"] == "下午"
@@ -204,7 +204,7 @@ def test_one_cell_empties_another(live: Live, clinic) -> None:
     say, why = live.click("下一步")
     assert say == "deny" and "「就诊科室」原来填的「内科」，现在空着" in why
     live.pick("内科")
-    assert live.click("下一步")[0] == "allow" and Clinic.got["dept"] == "内科"
+    assert live.click("下一步")[0] == "ask" and Clinic.got["dept"] == "内科"
 
 
 # ───────────── 不开浏览器的 ─────────────
@@ -220,13 +220,16 @@ def press(run: Run, text: str, **more) -> tuple[str, str]:
 def test_which_buttons_leave_the_page(run: Run) -> None:
     run.put("e1", T, "护照号码", required=True).filled("e1", "E76543210", "about_me", "f4")
     change(run, "护照号码", value="")
-    for text in ("上一步", "返回修改", "添加同行人", "查看须知", "取消"):
-        assert press(run, text)[0] != "deny", text
-    for n, text in enumerate(("下一步", "保存", "保存并继续", "提交申请", "Next", "Save and continue", "Submit"), 1):
+    for text in ("上一步", "返回修改", "取消"):
+        assert press(run, text)[0] == "ask", text
+    for text in ("添加同行人", "查看须知"):
+        # A genuine disclosure widget can expand with incomplete fields. A POST with the same text cannot.
+        assert run.put("b", "button", text, type="button", opens=True).pre("click", {"ref": "b"})[0] == "allow"
+    for n, text in enumerate(("下一步", "保存", "保存并继续", "提交申请", "Next", "Save and continue", "Submit", "添加同行人", "查看须知"), 1):
         change(run, "护照号码", since=n)                                                            # 每次都像刚翻回来
         say, why = press(run, text)
         assert say == "deny" and "「护照号码」原来填的「E76543210」，现在空着" in why, text
-        assert press(run, text)[0] == ("allow" if text not in ("提交申请", "Submit") else "ask"), text
+        assert press(run, text)[0] == "ask", text
 
 
 def test_required_and_never_filled(run: Run) -> None:
@@ -235,10 +238,10 @@ def test_required_and_never_filled(run: Run) -> None:
     run.state["seen"] |= {"a": empty_one | {"label": "职业"}, "b": empty_one | {"label": "验证码", "secret": "验证码"}, "c": empty_one | {"label": "别的页上的", "look": 0}, "d": empty_one | {"label": "中间名", "required": False}}
     say, why = press(run, "下一步")
     assert say == "deny" and "这一页还有 2 格不对：「职业」必填，还空着；「验证码」必填，还空着，要用户自己填。" in why
-    assert press(run, "下一步")[0] == "allow"
+    assert press(run, "下一步")[0] == "ask"
     run.state["seen"]["a"]["value"] = "教师"
     run.hook("UserPromptSubmit", prompt="验证码填好了", submitted_prompt="验证码填好了")
-    assert press(run, "下一步")[0] == "allow"                                                        # 验证码他说填好了，还没再看一眼：不拦
+    assert press(run, "下一步")[0] == "ask"                                                        # 验证码他说填好了，还没再看一眼：不拦
 
 
 CASES = [      # 名字、种类、填的、填以前、现在、后来他说的、算没了、算变了

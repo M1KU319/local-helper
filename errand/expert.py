@@ -36,6 +36,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+import dispatch
 import gate
 from gate import RUN
 from local_helper import dictionary, erase, ingest, sensitive
@@ -225,7 +226,7 @@ def reserve(a: dict) -> None:
     g = next((r for r in reversed(gate.rows("gate.jsonl")) if r["tool"] == "ask_expert" and
               (r.get("ask") == key or r["input"]["question"].strip() == key)), {})
     if (g.get("ask") != key or g["session"] != a["session"] or "grants" not in a
-            or any(r["id"] == g["id"] for r in gate.rows("after.jsonl"))):
+            or not dispatch.dispatched(RUN, g)):
         raise Unasked("缺少这次调用的授权记录。")
     body = a["outgoing"]["text"].removeprefix(PREFACE)
     once = a["state"] in ("asking", "refused") and g["decision"] == "ask" and g["input"]["question"].strip() == key
@@ -264,6 +265,8 @@ def reserve(a: dict) -> None:
                               entities(a["scan"]["first"]), memory=memory.values(conn))
             if rechecked(p, messages, known_codes(conn), [a["question"]], [x["found"] for x in a["scan"]["words"]]) != messages:
                 raise Refused("脱敏结果已变化")
+            if not dispatch.dispatched(RUN, g):
+                raise Unasked("本次调用授权已失效。")
             (RUN / f"{key}.sent").touch(exist_ok=False)
 
 

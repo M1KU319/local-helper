@@ -1221,6 +1221,7 @@ class Noted(NamedTuple):
     sources: set = frozenset()
     ask: dict | None = None
     receipt: str | None = None
+    itemized: int = 0  # First N lines of the verified note, appended to either answer.
 
 
 def alone(rec: dict) -> bool:
@@ -1228,13 +1229,18 @@ def alone(rec: dict) -> bool:
     return bool(rec.get("receipt")) or (bool((rec.get("ask") or {}).get("whole")) and not rec["local_note"] and not rec["why"])
 
 
+def _items(rec: dict) -> str:
+    rows = (rec.get("local_note") or "").splitlines()[:rec.get("itemized", 0)]
+    return "\n".join(f"{n}. {line}" for n, line in enumerate(rows, 1))
+
+
 def asking(rec: dict, answer: str) -> str | None:
-    """程序接在回答（answer）最后的那一段（rec 的 ask），记下写出来的时刻；没有要接的：None。"""
-    ask = rec.get("ask")
-    if not ask or not ask["said"]:
-        return None
-    rec["ask"] = {**ask, "t_ms": ask.get("t_ms") or _ms()}
-    return "\n\n" * bool(answer) + ask["said"]
+    """Keep a verified batch receipt separate from the answer and any Agent question."""
+    tail = _items(rec)
+    if (ask := rec.get("ask")) and ask["said"]:
+        rec["ask"] = {**ask, "t_ms": ask.get("t_ms") or _ms()}
+        tail = "\n\n".join(filter(None, (tail, ask["said"])))
+    return "\n\n" * bool(answer) + tail if tail else None
 
 
 def listing(rec: dict, due: list[tuple[str, str, dict, str]], answer: str) -> str | None:
@@ -1313,6 +1319,11 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
         if drop:
             hidden += [rows[i] for i in drop]
             q["local_note"] = "\n".join(x for i, x in enumerate(rows) if i not in drop) or None
+            if receipt := _items(p):
+                q["itemized"] -= sum(i < p["itemized"] for i in drop)
+                for field in ("answer", "local_answer"):
+                    if q.get(field):
+                        q[field] = q[field].replace(receipt, _items(q)).strip("\n")
         gone_here = lines.keys() & {x for k in ("facts", "habits") for x in carried.get(p["turn"], {}).get(k, [])}
         if p["turn"] in touched or gone_here:
             q.pop("selection_errors", None)
@@ -1322,7 +1333,7 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
         if p.get("points") and (drop or gone_here or quoted):
             q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in (*said, *quoted))]
         if p["turn"] in touched and (ask := p.get("ask")) and any(t in ask["said"] for t in (*texts, *said)):
-            q |= {"ask": None, **{k: p[k].replace(f"\n\n{ask['said']}", "").replace(ask["said"], "") for k in ("answer", "local_answer") if p.get(k)}}
+            q |= {"ask": None, **{k: q[k].replace(f"\n\n{ask['said']}", "").replace(ask["said"], "") for k in ("answer", "local_answer") if q.get(k)}}
         for k in ("outgoing", "held"):
             if p.get(k):
                 history = p[k]["history"]
@@ -1901,7 +1912,9 @@ class Gateway:
                 except Refused as e:
                     rec["refused"] = str(e)
         # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完），和回答的末尾程序要问他什么（ask）；他这句话停了哪几类授权
-        noted, noted_in, asks, receipt = note() if note else Noted()
+        noted, noted_in, asks, receipt, itemized = note() if note else Noted()
+        if itemized:
+            rec["itemized"] = itemized
         if receipt:
             rec["receipt"] = receipt
         if note:

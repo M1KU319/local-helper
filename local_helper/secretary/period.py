@@ -25,17 +25,33 @@ def unmarked(line: str) -> str:
     return line
 
 
-def spans(line: str) -> tuple[date | None, date | None]:
+def spans(line: str, *, strict: bool = False) -> tuple[date | None, date | None]:
     """（从哪天起才是这样，从哪天起不是了）。没写、写的没有这一天：None。"""
     start = over = None
     while m := _MARK.search(line):
         try:
             day = date(int(m[1]), int(m[2]), int(m[3]))
+            if strict and (over if m[4] else start) is not None:
+                raise ValueError("duplicate date")
             start, over = (start, day) if m[4] else (day, over)
         except ValueError:
-            pass
+            if strict:
+                raise
         line = line[:m.start()]
+    if strict and start and over and start >= over:
+        raise ValueError("empty period")
     return start, over
+
+
+def redated(old: str, new: str) -> bool:
+    """Only the existing calendar suffix may differ. Never infer scope from prose."""
+    if unmarked(old) != unmarked(new):
+        return False
+    try:
+        spans(new, strict=True)
+    except ValueError:
+        return False
+    return True
 
 
 def mark(line: str, start: date | None, over: date | None = None) -> str:

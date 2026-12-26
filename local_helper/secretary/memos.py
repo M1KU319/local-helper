@@ -17,7 +17,7 @@ from .. import erase, sensitive
 from ..contracts import Conflict, Memo, Result
 from ..gateway import Erased, afresh
 from ..inference import BadAnswer, ModelUnavailable
-from . import AUDIT_MEMO, INBOX, REMINDER, consent, decisions, ledger, memory, steps, when
+from . import AUDIT_MEMO, INBOX, PROACTIVE, REMINDER, authority, consent, decisions, ledger, memory, steps, when
 from . import kernel, tools
 from .when import day_time
 from .followups import propose
@@ -52,12 +52,20 @@ def chunks(segments: list[dict]) -> list[list[dict]]:
     return out
 
 
-WAITING = ("SELECT v.record_seq, v.source_id, v.ext_id, v.t_event, v.audio_sha256, v.segments, v.names, r.tz_offset_min"
-           " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
-           " WHERE v.transcribed_at IS NOT NULL AND v.error IS NULL AND v.text <> '' AND r.erased_by IS NULL AND NOT r.gone"
-           " AND NOT EXISTS (SELECT 1 FROM memo_screens s WHERE s.source_id = v.source_id AND s.ext_id = v.ext_id"
-           "   AND s.audio_sha256 = v.audio_sha256)"
-           f" AND NOT EXISTS ({steps.RESTING.format(seq='v.record_seq')})"
+# A projection can lag behind an incoming edit or deletion. Check the authoritative head even before dequeue.
+_READY = (
+    "SELECT r.seq AS record_seq, r.source_id, r.ext_id, r.device_id, r.t_event, r.tz_offset_min,"
+    " v.audio_sha256, v.segments, v.names FROM voice_transcripts v JOIN records r ON r.seq=v.record_seq"
+    " AND r.source_id=v.source_id AND r.ext_id=v.ext_id AND r.t_event=v.t_event"
+    " WHERE r.kind='voice.memo' AND r.erased_by IS NULL AND NOT r.gone"
+    " AND v.transcribed_at IS NOT NULL AND v.error IS NULL AND v.text <> ''"
+    " AND EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq=r.seq AND b.role='original' AND b.sha256=v.audio_sha256)"
+    " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id=r.source_id AND n.kind=r.kind AND n.ext_id=r.ext_id"
+    " AND n.erased_by IS NULL AND (n.t_captured,n.seq) > (r.t_captured,r.seq))"
+    " AND NOT EXISTS (SELECT 1 FROM job_steps j WHERE j.record_seq=r.seq AND j.step='revoked')"
+    " AND NOT EXISTS (SELECT 1 FROM memo_screens s WHERE s.source_id=r.source_id AND s.ext_id=r.ext_id"
+    " AND s.audio_sha256=v.audio_sha256)")
+WAITING = (_READY + f" AND NOT EXISTS ({steps.RESTING.format(seq='v.record_seq')})"
            " ORDER BY v.transcribed_at, v.record_seq LIMIT 1")
 
 
@@ -78,17 +86,43 @@ def _memo(job: dict) -> consent.Memo:
     return consent.Memo(job["source_id"], job["ext_id"])
 
 
-def claim(conn, job: dict, step: tuple[str, dict] | None) -> None:
-    """写筛出来的东西的那个事务里（拿着收件的锁）：这一版已经彻底删了就不写（Erased）。step：（哪一步，它的留底），记成做成了；
-    没有：整条筛完了，记进 memo_screens，各步的记录不留。"""
-    steps.alive(conn, job["record_seq"])
-    if conn.execute("SELECT 1 FROM memo_screens WHERE source_id=%s AND ext_id=%s AND audio_sha256=%s",
-                    (job["source_id"], job["ext_id"], job["audio_sha256"])).fetchone():
-        raise Erased("memo already completed")
+def source(conn, job: dict) -> None:
+    """Recheck the exact ledger version, audio, transcript and collecting device before every derived write."""
+    current = conn.execute(_READY + " AND r.seq=%s FOR SHARE OF v", (job["record_seq"],)).fetchone()
+    if not current:
+        raise Erased("memo superseded, deleted or already processed")
+    if current != job:
+        raise Erased("memo input changed")
+    authority.collector(conn, current["device_id"])
+
+
+def claim(conn, job: dict, step: tuple[str, dict] | None, records: list[dict]) -> None:
+    """The receipt and its effects must be bound to the same authorized source."""
+    source(conn, job)
+    ref = link(job)
+    finished = False
+    for row in records:
+        kind, payload = row["kind"], row["payload"]
+        if kind not in (REMINDER, AUDIT_MEMO, PROACTIVE):
+            continue
+        memo = payload.get("memo") or {}
+        if any(memo.get(k) != v for k, v in ref.items()):
+            raise Conflict("unauthorized", retryable=False)
+        if kind == REMINDER:
+            stage = "inferred" if payload["origin"] == "inferred" else "asked"
+            if not step or not any(step[0] == step_name(job, part, stage) and
+                                   any(s["start"] == memo.get("at_s") for s in part) for part in chunks(job["segments"])):
+                raise Conflict("unauthorized", retryable=False)
+        if kind == AUDIT_MEMO:
+            if step or payload.get("audio") != job["audio_sha256"]:
+                raise Conflict("unauthorized", retryable=False)
+            finished = True
     if step:
         if progress(conn, job).get(step[0], {}).get("done"):
             raise Erased("memo step already completed")
         steps.did(conn, job["record_seq"], *step)
+        return
+    if not finished:  # A privacy-pause notice is not a completed screening.
         return
     conn.execute("INSERT INTO memo_screens (record_seq, source_id, ext_id, audio_sha256) VALUES (%s, %s, %s, %s)",
                  (job["record_seq"], job["source_id"], job["ext_id"], job["audio_sha256"]))
@@ -111,6 +145,16 @@ def step_name(job: dict, part: list[dict], what: str) -> str:
 
 
 def screen(app, job: dict) -> None:
+    try:
+        _screen(app, job)
+    except Conflict as e:
+        if e.result.code != "revoked":
+            raise
+        steps.revoked(app, job["record_seq"])
+        log.info("口述备忘记录 %d 的来源已撤权，停止未提交步骤", job["record_seq"])
+
+
+def _screen(app, job: dict) -> None:
     """筛一条备忘：先认他说没说别往外说（一步）；再每一块两步，先摘提醒，再找跟进（要看刚摘的，摘完或试满了才找）。每一步做成就写进总账，一步出错不连累别的，
     下一趟只补没做成的（steps.py）。每一步都做成了、试满了：收尾（_finish）。
     本地模型连不上：抛 ModelUnavailable。这一版、别的记录这时彻底删了：抛 gateway.Erased（Stale），正在做的这一步什么都不写；
@@ -120,12 +164,13 @@ def screen(app, job: dict) -> None:
     parts, judged = chunks(segs), step_name(job, segs, "stay")
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
+        source(conn, job)
         done = progress(conn, job)
     if judged not in done:
         # 一段一段看，连着它前面那一段（一句话可能断在两段里），算这一段说完的时刻说的：那以后他又亲手打开的不停。没认完就断了的再来一趟，停过的不变
         said = [(a + s["text"], ledger.ms(job["t_event"]) + round(s["end"] * 1000)) for a, s in zip(["", *(s["text"] for s in segs)], segs)]
         stay = consent.heard(app, said, {"by": "memo", "ext_id": job["ext_id"]},
-                             lambda stopped: afresh(lambda: _paused(app, job, start, stopped)))      # 已经停了：别的记录这时删了也要说出来
+                             lambda stopped: afresh(lambda: _paused(app, job, start, stopped)), verify=lambda conn: source(conn, job))
         done[judged] = {"done": True, "tries": 0, "result": {"stay": stay}}
         app.write([], since=None, memo=job, step=(judged, done[judged]["result"]))           # 只出自这条备忘自己：它删了 claim 会拦
     names = [(part, step_name(job, part, "asked"), step_name(job, part, "inferred")) for part in parts]
@@ -144,6 +189,8 @@ def screen(app, job: dict) -> None:
             except (Erased, ModelUnavailable):
                 raise
             except Exception as e:  # noqa: BLE001 —— 这一步没做成：记一次，别的照做；试满了收尾时告诉他
+                if isinstance(e, Conflict) and e.result.code == "revoked":
+                    raise
                 done[name] = app.step_failed("口述备忘", job["record_seq"], name, e)
     if all(steps.over(done.get(n)) for _, *two in names for n in two):
         _finish(app, job, start, names, done, done[judged]["result"]["stay"], since)
@@ -190,9 +237,8 @@ def _paused(app, job: dict, start: datetime, stopped: list[str]) -> None:
     """这条备忘停了哪几类授权，说一句。它这时彻底删了：抛 Erased，不说。"""
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-        steps.alive(conn, job["record_seq"])
     app.say(INBOX, "memo", f"你 {day_time(start, app.now())} 录的口述备忘里说到发不发云端：{sensitive.paused(stopped)}。",
-            f"{sensitive.names(stopped)}先不发给云端了", since=since, seen={_memo(job)}, extra={"memo": link(job)})
+            f"{sensitive.names(stopped)}先不发给云端了", since=since, seen={_memo(job)}, extra={"memo": link(job)}, memo=job)
 
 
 def _asked(app, job: dict, part: list[dict], start: datetime):

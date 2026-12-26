@@ -22,7 +22,7 @@ def browser(tmp_path):
               connect() {}
             }""",
         "@modelcontextprotocol/sdk/dist/esm/server/stdio.js": "export class StdioServerTransport {}",
-        "zod/index.js": "export const z = {string: () => z, enum: () => z, min: () => z, describe: () => z};",
+        "zod/index.js": "export const z = {string: () => z, enum: () => z, min: () => z, optional: () => z, describe: () => z};",
     }.items():
         target = modules / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -42,6 +42,7 @@ def browser(tmp_path):
 
 SCENARIO = r"""
 import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
 const {action, after, override} = JSON.parse(process.env.CASE);
 const url = 'https://page.example.test/form';
 const attrs = override ? {formaction: 'send?token=synthetic-secret', formmethod: 'POST'} : {};
@@ -74,14 +75,28 @@ const tab = {
 globalThis.browser = {tabs: {list: () => [], new: () => tab}};
 globalThis.tools = {};
 await import('./errand/browser.mjs');
-fs.writeFileSync(process.env.ERRAND_RUN + '/gate.jsonl', [
-  {tool:'open', input:{url}, decision:'allow'},
-  {tool:'click', input:{ref:'e1'}, decision:'ask', filled:0}
-].map(x => JSON.stringify(x)).join('\n'));
-const opened = await tools.open({url});
+// The synthetic host grants the exact controls shown before the test changes the DOM.
+function approve(tool,input,decision) {
+  return JSON.parse(execFileSync('.venv/bin/python',['-c',`
+import json,sys,os,time
+from pathlib import Path
+from errand import dispatch
+run=Path(os.environ["ERRAND_RUN"])
+tool,args,decision=json.load(sys.stdin)
+if tool=='open':
+    dispatch.begin(run,'host')
+state=run/'state.json'
+row=dict(tool=tool,input=args,decision=decision,id=tool,session='host',filled=0,t_ms=time.time_ns()//1_000_000)
+updated=dispatch.issue(row,dispatch.context(run),json.loads(state.read_text()) if state.exists() else {})
+with (run/'gate.jsonl').open('a') as f:
+    print(json.dumps(row),file=f)
+print(json.dumps(updated))
+`],{input:JSON.stringify([tool,input,decision])}));
+}
+const opened = await tools.open(approve('open',{url},'allow'));
 const {form} = JSON.parse(fs.readFileSync(process.env.ERRAND_RUN + '/state.json')).items.e1;
 let message;
-try { message = await tools.click({ref:'e1'}); } catch(e) { message = e.message; }
+try { message = await tools.click(approve('click',{ref:'e1'},'ask')); } catch(e) { message = e.message; }
 console.log(JSON.stringify({form, clicks, message, opened}));
 process.exit(0);
 """

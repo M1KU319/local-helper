@@ -17,6 +17,16 @@ def device(conn, device_id: str) -> None:
         raise Conflict("revoked", retryable=False)
 
 
+def collector(conn, device_id: str) -> None:
+    """A ledger source may be a paired App or a token-authenticated collector."""
+    row = conn.execute("SELECT sign_pub IS NOT NULL AS signed FROM devices"
+                       " WHERE device_id=%s AND revoked_at IS NULL FOR SHARE", (device_id,)).fetchone()
+    if not row or (not row["signed"] and not conn.execute(
+            "SELECT 1 FROM tokens WHERE device_id=%s AND revoked_at IS NULL AND scopes && ARRAY['write','admin']"
+            " LIMIT 1 FOR SHARE", (device_id,)).fetchone()):
+        raise Conflict("revoked", retryable=False)
+
+
 def scope(entry: dict) -> set[str]:
     # Preserve existing explicit scopes even on older entries without an enforcement label.
     if entry["kind"] != HABIT:
@@ -25,9 +35,20 @@ def scope(entry: dict) -> set[str]:
     return {x for x in deny if isinstance(x, str) and x in TOOLS} if isinstance(deny, list) else set()
 
 
+def applicability(entry: dict) -> str:
+    """Calendar lifecycle, independent of whether an enforceable scope exists."""
+    status = entry.get("status", "active")
+    if status == "removed":
+        return "revoked"
+    if period.past(entry["line"]):
+        return "expired"
+    if status != "active":
+        return "revoked"
+    return "pending" if period.coming(entry["line"]) else "active"
+
+
 def blocked(entries) -> dict[str, str]:
-    return {tool: e["id"] for e in entries if e.get("status", "active") == "active"
-            and not period.coming(e["line"]) and not period.past(e["line"]) for tool in scope(e)}
+    return {tool: e["id"] for e in entries if applicability(e) == "active" for tool in scope(e)}
 
 
 def require(conn, *tools: DeniedTool) -> None:

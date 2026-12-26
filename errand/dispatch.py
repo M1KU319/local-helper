@@ -1,0 +1,89 @@
+"""PreToolUse issues one capability into the host's replacement input.
+
+The interactive host dispatches that input only on allow or after approval. The
+model cannot present its own ticket to the hook. A pending log row alone grants
+nothing. Like the browser and gate logs, all state lives only in the private run.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import sys
+import time
+from pathlib import Path
+
+INPUTS = {"open": {"url"}, "fill": {"ref", "value", "basis", "source"}, "click": {"ref"}, "ask_expert": {"question"}}
+LIFETIME_MS = 15 * 60_000
+
+
+def begin(run: Path, session: str) -> None:
+    (run / "turn.json").write_text(json.dumps(dict(session=session, epoch=secrets.token_hex(16))))
+
+
+def context(run: Path) -> str:
+    """A new prompt, site permission or new evidence invalidates a pending operation."""
+    h = hashlib.sha256(str(run.resolve()).encode())
+    for name in ("turn.json", "said.jsonl", "hosts.jsonl", "facts.jsonl", "marks.json"):
+        p = run / name
+        if p.exists():
+            h.update(name.encode())
+            h.update(hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def digest(data) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def target(st: dict, ref: str) -> str:
+    return digest([st["url"], st["look"], st["items"][ref]])
+
+
+def issue(row: dict, source: str, st: dict) -> dict:
+    """Store only the digest. Do not put the dispatch secret in filled, the ledger or the tool result."""
+    token = secrets.token_hex(32)
+    row.update(context=source, expires=row["t_ms"] + LIFETIME_MS)
+    if row["tool"] in ("click", "fill"):
+        row["target"] = target(st, row["input"]["ref"])
+    row["dispatch"] = digest([token, row])
+    return {**row["input"], "_dispatch": token}
+
+
+def live(run: Path, row: dict) -> bool:
+    clock = time.time_ns() // 1_000_000
+    if not row.get("dispatch") or not row["t_ms"] <= clock < row["expires"] or row["context"] != context(run):
+        return False
+    if json.loads((run / "turn.json").read_text())["session"] != row["session"]:
+        return False
+    done = run / "after.jsonl"
+    return not done.exists() or all(json.loads(line)["id"] != row["id"] for line in done.read_text().splitlines())
+
+
+def dispatched(run: Path, row: dict) -> bool:
+    return live(run, row) and (run / (row["dispatch"] + ".used")).is_file()
+
+
+def claim(run: Path, tool: str, args: dict, view: dict) -> dict:
+    """Check exact args, current evidence, current browser snapshot and exclusive use before a tool action."""
+    token = args.get("_dispatch")
+    if not isinstance(token, str) or not token or args.keys() != INPUTS[tool] | {"_dispatch"}:
+        raise ValueError
+    supplied = {k: args[k] for k in INPUTS[tool]}
+    rows = map(json.loads, reversed((run / "gate.jsonl").read_text().splitlines()))
+    row = next(x for x in rows if x["tool"] == tool and x["input"] == supplied)
+    unsigned = {k: v for k, v in row.items() if k != "dispatch"}
+    if row["decision"] not in ("allow", "ask") or row["dispatch"] != digest([token, unsigned]) or not live(run, row):
+        raise ValueError
+    if tool in ("click", "fill") and row["target"] != target(view, args["ref"]):
+        raise ValueError
+    (run / (row["dispatch"] + ".used")).touch(mode=0o600, exist_ok=False)
+    return row
+
+
+if __name__ == "__main__":
+    try:
+        print(claim(Path(os.environ["ERRAND_RUN"]), **json.load(sys.stdin))["dispatch"])
+    except (KeyError, TypeError, ValueError, OSError, StopIteration):
+        sys.exit(1)

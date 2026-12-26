@@ -898,16 +898,21 @@ class Entrance:
             key = failure.evidence["target"]
             return snap.context, {"target": key, "version": snap.versions.get(key)}
 
+        proposed = None
+
         def commit(plan: Plan):
+            nonlocal proposed
+            proposed = plan
             if disabled := sorted({a.tool for a in plan.actions} - set(policy.tools)):
                 raise Conflict("tool_unavailable", tools=disabled)
             return kernel.execute(self, turn, snap, plan, trace, stamp)
 
         result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh)
         if result.code not in ("ok", "replayed"):
-            result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, failure=result)
+            result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, failure=result,
+                                    unapplied=corrections.unapplied(proposed, result))
             if result.code != "replayed":
-                return {"lines": [f"操作未执行（{result.code}）"], "error": result.code, "question": None}, set()
+                return result.evidence, snap.sources if result.evidence.get("itemized") else set()
         sources = snap.sources
         if result.code == "replayed":
             sources = sources | consent.unpack(result.evidence.pop("seen", None))
@@ -923,8 +928,9 @@ class Entrance:
             outcome, sources = self.actions(run, gw.assistant)
             question = outcome.get("question")
             receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", []))
-            return gateway.Noted("\n".join(outcome.get("lines", ())) or None, sources,
-                                 {"said": question} if question else None, receipt)
+            lines = outcome.get("lines", ())
+            return gateway.Noted("\n".join(lines) or None, sources, {"said": question} if question else None,
+                                 receipt, len(lines) if outcome.get("itemized") else 0)
 
         try:
             self.sync_memory()
@@ -1318,6 +1324,8 @@ class Entrance:
             raise Api(404, "not_found", "没有这一条") from None
         except memory.Duplicate:
             raise Api(409, "duplicate", "已经记着一样的一句了") from None
+        except memory.PolicyChange:
+            raise Api(409, "policy_change", "原禁令仍保留。请核对有效期，要更换正文请先明确撤销原禁令，再另行添加。") from None
         except memory.Changed as e:
             raise Api(409, "changed", "这一条在别处改过了，不是你看到的那一句：没有改", memory=memory.entry_obj(e.entry)) from None
         finally:
@@ -1718,7 +1726,7 @@ class Entrance:
         gateway.Stale，重新读了再来。None：这批里没有一个字是从总账读来的、照读来的东西答的。每个调用方都要说。
         conv、message_id：这批属于这个对话（这一轮你发的那句）。它已经彻底删了（erase.py）：不写，抛 gateway.Erased。
         memo：这批是从这条口述备忘（这一版）筛出来的（memos.py）：这一版已经删了一样不写；写的同时记下做成了哪一步（step），
-        没有 step 是整条筛完了（memos.claim）。
+        没有 step 且带 audit.memo 是整条筛完了；单独通知暂停外发也复核来源（memos.claim）。
         errand：这批是从办事的这一条记录（它的 seq）写出来的（errands.py）：同上，处理过了记在 errand_seen。
         reminder_id：这批是因为这条提醒写的（到点发的消息、跟进的结论和留底）：这条提醒已经彻底删了（拒收名单里有它：
         删了它所在的对话、它出自的备忘、或者 --turns 删了建它的那一轮）一样不写。“秘书”对话本身不会删，只能靠这个认。
@@ -1732,8 +1740,6 @@ class Entrance:
             if reminder_id and conn.execute("SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND ext_id = %s",
                                             (SOURCE, REMINDER, reminder_id)).fetchone():
                 raise gateway.Erased(reminder_id)
-            if memo is not None:
-                memos.claim(conn, memo, step)
             if errand is not None:
                 errands.claim(conn, errand)
             if since is not None and erase.wiped(conn, since):
@@ -1741,7 +1747,7 @@ class Entrance:
             for r in recs:
                 if r["kind"] == PROACTIVE and r["payload"]["reason"] in ("heartbeat", "followup", "learn"):
                     heartbeat.authorize(conn, self.now(), r["payload"]["reason"])
-            seqs = kernel.background(conn, self.ctx.blobs, recs, self.s.max_batch_bytes, message_id=message_id)
+            seqs = kernel.background(conn, self.ctx.blobs, recs, self.s.max_batch_bytes, message_id=message_id, memo=memo, step=step)
             if typed is not None:
                 consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, *typed)
         self.catch_up()

@@ -10,7 +10,7 @@
 // 人看不见的字（白底白字、移出屏幕、缩成一个点、透明）不进快照：它看到的就是你看得到的。看不见的格子标出来，关卡不让填。
 // 密码、验证码、银行卡的格子：值不给模型看，也不写进文件。
 // open、fill、click 动手以前先查 gate.jsonl：关卡没放行过这一次的调用，就是钩子没跑（没批准），一律不做。
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 
@@ -38,7 +38,10 @@ function describe(el) {
   const a = (n) => t.getAttribute(n), root = t.getRootNode(), win = t.ownerDocument.defaultView;
   const named = (ids) => clean((ids ?? '').split(/\s+/).map((i) => (i ? root.getElementById(i)?.innerText : '')).join(' '));
   const tag = t.tagName.toLowerCase(), type = tag === 'input' || tag === 'button' ? t.type : tag;
-  const cell = t.closest('td,th,dd')?.previousElementSibling;
+  const tableCell = t.closest('td,th,dd'), cell = tableCell?.previousElementSibling;
+  const column = tableCell ?? t.closest('[role=cell],[role=gridcell]');
+  const row = t.closest('tr,[role=row]');
+  const header = row?.querySelector('th[scope=row],[role=rowheader]');
   const own = clean(named(a('aria-labelledby')) || a('aria-label') || [...(t.labels ?? [])].map((l) => l.innerText).join(' '));
   const label = own || clean(cell?.innerText) || clean(a('placeholder') || a('title')) || clean(t.previousElementSibling?.innerText).slice(0, 40);
   const box = t.closest('fieldset,[role=group],[role=radiogroup]');
@@ -71,8 +74,11 @@ function describe(el) {
   const href = tag === 'a' && /^https?:$/.test(t.protocol) && !(a('href') || '').startsWith('#') ? t.hostname : null;
   return { tag, type, own, label, group, name: a('name') || t.id || '', autocomplete: a('autocomplete') || '', value,
     row: type === 'radio' || a('role') === 'radio' ? clean(cell?.innerText) : '',
+    position: [row?.id, row?.getAttribute('aria-rowindex'), column?.cellIndex, clean(header?.innerText), clean(column?.previousElementSibling?.innerText)],
     text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
-    veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
+    veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true || a('aria-readonly') === 'true',
+    disabled: t.disabled === true || a('aria-disabled') === 'true' || !!t.closest('fieldset[disabled]'),
+    frame: win.location.href,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
     form, destination, href, path: form?.path ?? (href && t.pathname + t.search), opens: tag === 'summary' || a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', host: win.location.hostname };
 }
@@ -124,8 +130,8 @@ const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
 const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
-// 完整提交地址可能带令牌。Symbol 属性不进入 state.json 或清单。
-const destination = Symbol('form destination');
+// 地址、相邻单元格和行标题仅在内存中做控件比对，Symbol 属性不进入 state.json 或清单。
+const destination = Symbol('form destination'), identity = Symbol('control identity');
 
 // 一行快照里的东西 → 关卡要看的样子
 function item(role, name, d) {
@@ -136,7 +142,8 @@ function item(role, name, d) {
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
   return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
     value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
-    readonly: d.readonly, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, [destination]: d.destination, href: d.href, path: d.path, opens: d.opens };
+    [identity]: [d.frame, d.position, d.own, d.label, d.autocomplete, d.required, d.readonly, d.disabled, d.veiled, d.options],
+    readonly: d.readonly, disabled: d.disabled, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, [destination]: d.destination, href: d.href, path: d.path, opens: d.opens };
 }
 const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
 
@@ -186,29 +193,44 @@ async function look() {
   return `网址：${state.url}\n标题：${state.title}\n${shown.join('\n')}`;
 }
 
-// 关卡对这一次调用说了什么（gate.py 写的，最后一条参数一样的）。没有：钩子没跑
-function passed(tool, args) {
-  const f = RUN + '/gate.jsonl', rows = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-  const same = (x) => x.tool === tool && Object.entries(args).every(([k, v]) => x.input[k] === v);
-  const g = rows.findLast(same);
-  if (!g || g.decision === 'deny') throw new Error('关卡没有跑，这一步不做。告诉用户：退出，重新进 ./do，批准钩子。');
-  return g;
+// Only the trusted host can forward updatedInput. A matching ask row alone is not permission.
+// Read the checklist flags before the final DOM refresh. Claim the exact action once just before use.
+function pending(tool, args) {
+  const { _dispatch, ...input } = args;
+  const missing = '关卡没有跑、授权不匹配或已失效。这一步不做，一份只发一次。';
+  if (!_dispatch) throw new Error(missing);
+  const f = RUN + '/gate.jsonl';
+  const rows = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  const g = rows.findLast(x => x.tool === tool && Object.keys(x.input).length === Object.keys(input).length &&
+    Object.entries(input).every(([k, v]) => x.input[k] === v));
+  if (!g?.dispatch || g.decision === 'deny') throw new Error(missing);
+  const view = { url: state.url, look: state.look, items: input.ref ? { [input.ref]: state.items[input.ref] } : {} };
+  const request = JSON.stringify({ tool, args, view });
+  const claim = () => {
+    const result = spawnSync(import.meta.dirname + '/../.venv/bin/python', [import.meta.dirname + '/dispatch.py'],
+      { input: request, encoding: 'utf8', timeout: 5000, maxBuffer: 2 ** 26 });
+    if (result.status !== 0 || result.stdout.trim() !== g.dispatch) throw new Error(missing);
+  };
+  return {g, input, claim};
 }
 
 // 动手以前再看一眼这个东西，和关卡看见的不一样就不动
 async function still(ref, was = state.items[ref]) {
+  if (!was || await tab.url() !== state.url) throw new Error('页面变了，先 look 再来。');
   const loc = at(ref);
   const now = (await loc.count()) === 1 ? item(was.role, was.role === 'radio' || CHOICE.includes(was.role) ? was.choice : '', await loc.evaluate(describe)) : null;
   if (now?.form && !now[destination]) throw new Error('无法核验表单提交地址，请用户自己操作。');
-  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i[destination], i.href, i.path, i.opens, i.group]);
+  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i[destination], i.href, i.path, i.opens, i.group, i[identity]]);
   if (!now || gist(now) !== gist(was) || (CLICK.includes(was.role) && !was.text.endsWith(now.text))) { await look(); throw new Error('页面变了，先 look 再来。'); }
   return now;
 }
 
 async function fill(args) {
-  passed('fill', args);
+  const {input, claim} = pending('fill', args);
   const { ref, value } = args, i = state.items[ref], loc = at(ref);
-  await still(ref);
+  const now = await still(ref);
+  if (now.secret || now.disabled || now.veiled || now.type === 'file' || i.secret) throw new Error('这一格不可填写。');
+  claim();
   if (i.options) {
     if (!i.options.includes(value.trim())) throw new Error(`没有「${value}」这一项。有这些：${i.options.slice(0, 60).join('、')}${i.options.length > 60 ? `……共 ${i.options.length} 项` : ''}`);
     await loc.selectOption({ label: value.trim() });
@@ -225,7 +247,7 @@ async function fill(args) {
     i.value = got;
     if (i.role === 'radio') for (const o of Object.values(state.items)) if (o !== i && keyOf(o) === keyOf(i)) o.value = '';
   }
-  state.filled.push({ key, page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, was, read: pick ? null : got, call: args, t: Date.now() });
+  state.filled.push({ key, page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, was, read: pick ? null : got, call: input, t: Date.now() });
   if (!pick) remember(i);
   save();
   if (pick) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look();
@@ -233,7 +255,7 @@ async function fill(args) {
 }
 
 async function click(args) {
-  const g = passed('click', args), { ref } = args, i = state.items[ref];
+  const {g, claim} = pending('click', args), { ref } = args, i = state.items[ref];
   if (!i) throw new Error('页面变了，先 look 再来。');
   if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
   if (g.decision === 'ask' || g.leaves) {      // 用户点头的是那张清单，页面上的值变了要重新问；要离开这一页的，关卡看过以后又空了的也要再过一遍关卡
@@ -244,7 +266,8 @@ async function click(args) {
     if (g.decision === 'ask' && all(was) !== all(state.seen)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   }
   const before = await browser.tabs.list(), name = i.text || i.label;
-  await still(ref, i);   // 清单复查中的 look 会替换 state.items，仍须与获批时的原始快照核对。
+  if ((await still(ref, i)).disabled) throw new Error('这个按钮不能点。');
+  claim();   // 清单复查中的 look 会替换 state.items，仍须与获批时的原始快照核对。
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
   const went = (async () => {                                       // 点下去、等网页加载完；一共最多 LOAD 毫秒，到了就如实说，不等了
     await at(ref).click();
@@ -266,13 +289,14 @@ async function click(args) {
 
 // 难题问 Gemini：只交编号，问话由 expert.py 照关卡记下的那份换代号、查过再发。他按了停（signal）就把它停掉
 function ask(args, { signal }) {
-  const g = passed('ask_expert', args);
+  const {g, claim} = pending('ask_expert', args);
+  claim();
   return new Promise((ok, no) => execFile('../.venv/bin/python', ['expert.py', g.decision === 'ask' ? 'send' : 'ask', g.ask], { signal, maxBuffer: 2 ** 26 },
     (e, out, err) => (e ? no(new Error(err.trim() || e.message)) : ok(out.trim()))));
 }
 
 async function open(args) {
-  passed('open', args);
+  pending('open', args).claim();
   agent ??= await setupBrowserRuntime(); browser ??= await agent.browsers.get('chrome');
   tab ??= await browser.tabs.new();
   const there = (await browser.tabs.list()).find((t) => t.id !== tab.id && t.url === args.url);
@@ -281,7 +305,8 @@ async function open(args) {
 }
 
 const server = new McpServer({ name: 'errand', version: '1' });
-const tool = (name, description, inputSchema, run) => server.registerTool(name, { description, inputSchema }, async (args, extra) => ({ content: [{ type: 'text', text: await run(args, extra) }] }));
+const tool = (name, description, inputSchema, run) => server.registerTool(name, { description,
+  inputSchema: name === 'look' ? inputSchema : { ...inputSchema, _dispatch: z.string().optional().describe('宿主专用，调用时省略') } }, async (args, extra) => ({ content: [{ type: 'text', text: await run(args, extra) }] }));
 const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
 tool('open', '打开一个网址，返回页面上的字和每个能动的东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, open);
 tool('look', '再看一遍现在的页面：上面的字、每个能动的东西的 ref、每一格现在的值。', {}, () => { if (!tab) throw new Error('还没打开网页，先 open。'); return look(); });

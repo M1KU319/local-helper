@@ -124,7 +124,7 @@ struct MemoryView: View {
 
     @ViewBuilder
     private func row(_ e: MemoryEntry) -> some View {
-        if writing == .edit(e.id) {
+        if writing == .edit(e.id), !e.archivedBan {
             MemoryEditor(prompt: "改成…", now: changed ? seen?.line : nil, line: $draft, save: saveEdit,
                          cancel: { writing = nil })
         } else {
@@ -146,6 +146,7 @@ struct MemoryView: View {
     }
 
     private func edit(_ e: MemoryEntry) {
+        guard !e.archivedBan else { return }
         seen = e
         changed = false
         start(.edit(e.id), with: e.line)
@@ -216,9 +217,9 @@ struct MemoryView: View {
 
     /// 关于你按节分（照文件里的先后），“其他”放在最后：加的一条就记在那一节。再是你的习惯，最后是以前的。
     static func groups(_ entries: [MemoryEntry]) -> [Block] {
-        let past = entries.filter { $0.was != nil }
+        let past = entries.filter { $0.was != nil || $0.archivedBan }
         return [MemoryEntry.Kind.fact, .habit].flatMap { kind -> [Block] in
-            let its = entries.filter { $0.kind == kind && $0.was == nil }, home = kind == .fact && !its.isEmpty ? "其他" : nil
+            let its = entries.filter { $0.kind == kind && $0.was == nil && !$0.archivedBan }, home = kind == .fact && !its.isEmpty ? "其他" : nil
             var names: [String?] = []
             for e in its where !names.contains(e.section) { names.append(e.section) }
             names = names.filter { $0 != home } + [home]
@@ -251,16 +252,17 @@ struct MemoryRow: View {
                     .strikethrough(!active && !past)
                     .foregroundStyle(active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                     .textSelection(.enabled)
-                if active, let rule = entry.rule {
+                if active, entry.ban == nil, let rule = entry.rule {
                     Label(rule, systemImage: "gearshape").font(.caption).foregroundStyle(.green)
                 }
                 HStack(spacing: 10) {
                     Text(Self.caption(entry)).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if Self.hasWhy(entry) { WhyButton(action: why) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if active || past {
+            if !entry.archivedBan && (active || past) {
                 Menu {
                     if active { Button("改一句", action: edit) } else { Button("又是这样了", action: putBack) }
                     Button(active ? "不用了" : "去掉", role: .destructive, action: drop)
@@ -271,7 +273,7 @@ struct MemoryRow: View {
                 .buttonStyle(.borderless)
                 .fixedSize()
                 .accessibilityLabel(active ? "改一句或去掉" : "又是这样了，或去掉")
-            } else {
+            } else if !entry.archivedBan {
                 Button("撤回", action: putBack).buttonStyle(.bordered).controlSize(.small)
             }
         }
@@ -279,7 +281,7 @@ struct MemoryRow: View {
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         #if os(iOS)
         .swipeActions(edge: .trailing) {
-            if active {
+            if active, !entry.archivedBan {
                 Button("不用了", action: drop).tint(.red)
                 Button("改一句", action: edit).tint(.orange)
             }
@@ -289,13 +291,74 @@ struct MemoryRow: View {
 
     /// “12月9日 · 你说的”；你改过的写改的那天；去掉了的写已去掉；以前的写从什么时候到什么时候。
     static func caption(_ e: MemoryEntry, now: Date = .now) -> String {
-        if let was = e.was, e.status == .replaced { return "\(was) · \(e.originText)" }
-        guard e.status == .active else { return e.statusText! }
-        return "\(Fmt.short(e.origin == "edited" ? e.changedMs : e.createdMs, now: now)) · \(e.originText)"
+        let origin: String
+        if let was = e.was, e.status == .replaced { origin = "\(was) · \(e.originText)" }
+        else if let status = e.statusText { origin = status }
+        else { origin = "\(Fmt.short(e.origin == "edited" ? e.changedMs : e.createdMs, now: now)) · \(e.originText)" }
+        guard let ban = e.ban else { return origin }
+        return "\(ban.caption(active: e.status == .active))\n\(origin)"
     }
 
     /// 你亲手写的不是它定的，没有“为什么”。
     static func hasWhy(_ e: MemoryEntry) -> Bool { e.origin != "written" }
+}
+
+private extension MemoryEntry {
+    var archivedBan: Bool {
+        guard let ban else { return false }
+        return status != .active || ban.applicability == "expired" || ban.applicability == "revoked"
+    }
+}
+
+private extension MemoryEntry.Ban {
+    static let tools = ["remind": "创建提醒", "move": "调整提醒时间", "rename": "修改提醒内容", "skip": "跳过一次提醒",
+                        "cancel": "取消提醒", "remember": "写入记忆", "forget": "移除记忆", "followup": "主动跟进"]
+
+    /// 有效期与执行状态是两个独立字段。未知状态、无可识别范围均不声称正在执行。
+    func caption(active: Bool) -> String {
+        let lifecycle = ["pending": "尚未开始", "active": "有效期内", "expired": "已到期", "revoked": "已撤销"]
+        var dates = [lifecycle[applicability ?? ""] ?? "有效期未知"]
+        if let starts { dates.append("\(starts) 起") }
+        if let ends { dates.append("至 \(ends)（不含）") }
+        var scope: [String] = []
+        let names = (deny ?? []).compactMap { Self.tools[$0] }
+        if !names.isEmpty { scope.append("禁止" + names.joined(separator: "、")) }
+        if let daily, (0...20).contains(daily) { scope.append("主动消息每天最多 \(daily) 条") }
+        if let window = hours?.label { scope.append("主动消息时段 \(window)") }
+        var daysKnown = true
+        if let weekdays {
+            let week = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+            if !weekdays.isEmpty, weekdays.allSatisfy(week.indices.contains) {
+                dates.append("仅" + weekdays.map { week[$0] }.joined(separator: "、"))
+            } else {
+                dates.append("适用星期未知")
+                daysKnown = false
+            }
+        }
+        let state: String
+        switch enforcement {
+        case "recorded": state = "仅保存原文，未强制执行"
+        case "clarify": state = "待澄清，未强制执行"
+        case "enforced" where daysKnown && !scope.isEmpty:
+            state = active && applicability == "active" ? "执行中" : "已设执行范围"
+        default: state = "执行状态未确认"
+        }
+        if enforcement != "enforced" { scope.removeAll() }
+        return (["禁令 · \(state)", dates.joined(separator: " · ")] + scope).joined(separator: "\n")
+    }
+}
+
+private extension MemoryEntry.Ban.Hours {
+    var label: String? {
+        func hour(_ value: Int) -> String { String(format: "%02d:00", value) }
+        switch (start, end) {
+        case let (a?, b?) where (0...23).contains(a) && (1...24).contains(b) && a != b:
+            return "\(hour(a)) 至 \(a > b ? "次日 " : "")\(hour(b))"
+        case let (a?, nil) where (0...23).contains(a): return "\(hour(a)) 开始，结束沿用默认"
+        case let (nil, b?) where (1...24).contains(b): return "开始沿用默认，\(hour(b)) 结束"
+        default: return nil
+        }
+    }
 }
 
 /// 写一句：改的、加的都用它。只有一行：贴进来的换行变成空格，按回车就是记下。

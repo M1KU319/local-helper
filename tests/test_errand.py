@@ -166,6 +166,7 @@ class Run:
     def pre(self, tool: str, args: dict) -> tuple[str, str]:
         self.n += 1
         g = self.hook("PreToolUse", tool_name=tool if "__" in tool or tool[0].isupper() else f"mcp__errand__{tool}", tool_input=args, tool_use_id=f"t{self.n}").get("hookSpecificOutput", {})
+        self.updated = g.get("updatedInput", args)
         return g.get("permissionDecision", "allow"), g.get("permissionDecisionReason", "")
 
     def post(self, tool: str, args: dict, id: str, text: str = "好") -> None:
@@ -954,9 +955,12 @@ def test_a_click_never_hangs(home: Path, tmp_path: Path, monkeypatch) -> None:
     url = f"http://127.0.0.1:{site.server_port}/"
     p = subprocess.Popen([NODE, "browser.mjs"], cwd=ERRAND, env={**os.environ, "HOME": str(home), "ERRAND_RUN": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
+    host = Run(tmp_path, url)
+
     def call(n: int, tool: str, args: dict) -> str:
-        with open(tmp_path / "gate.jsonl", "a") as f:
-            f.write(json.dumps({"tool": tool, "input": args, "decision": "allow"}) + "\n")
+        host.state = json.loads((tmp_path / "state.json").read_text())
+        assert host.pre(tool, args)[0] == ("ask" if tool == "click" else "allow")
+        args = host.updated
         p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": tool, "arguments": args}}) + "\n")
         p.stdin.flush()
         return json.loads(p.stdout.readline())["result"]["content"][0]["text"]

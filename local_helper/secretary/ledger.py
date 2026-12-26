@@ -192,12 +192,14 @@ def memory_obj(e: dict) -> dict:
     """App 看到的一条记住的事（同步、GET / POST / PATCH /v1/memory 的回答，第 3.10 节）。values_filled：这一句里要换代号的
     名字填好了没有（没填好不发云端；习惯管着程序哪一样也是那时认的）。rule：这一句管到了程序的哪一样；说到“发不发出去”的，
     写清楚那只认他点的。was：以前是这样、后来变了的，从什么时候到什么时候（period.was）；别的是 null。"""
-    said = e["said_in"] or {}
+    from .memory import ban_info
+
+    said, ban = e["said_in"] or {}, ban_info(e)
     return {"id": e["id"], "kind": "fact" if e["kind"] == FACT else "habit", "line": e["line"], "section": e["section"],
             "status": e["status"], "replaced_by": e["replaced_by"], "removed_by": e["removed_by"], "origin": e["origin"]["by"],
             "conversation_id": said.get("conversation_id"), "turn": said.get("turn"), "created_ms": e["created_ms"],
             "changed_ms": e["changed_ms"], "rule": rules.managed(e["line"], e.get("rule"), e.get("hush")), "values_filled": e["values"] is not None,
-            "was": was(e)}
+            "was": was(e), **({"ban": ban} if ban else {})}
 
 
 def was(e: dict) -> str | None:
