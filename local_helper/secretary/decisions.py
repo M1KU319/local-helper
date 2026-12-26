@@ -56,7 +56,7 @@ from .. import sensitive
 from ..projections import errand as work
 from ..projections.gateway_codes import TURN
 from . import AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CHECKLIST, CONSENT, CORRECTION, DECISION, FACT as FACT_KIND, \
-    HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, VOICE_MEMO, corrections, ledger, phrase, when
+    HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, VOICE_MEMO, corrections, ledger, when
 from .rules import describe, window_text
 from .when import day_time
 
@@ -79,23 +79,17 @@ KINDS = {"screen.segment": "屏幕片段", "screen.description": "屏幕片段",
          "location.visit": "到访的地方", "screen.message": "屏幕上的消息", MESSAGE: "你在秘书里说的话",
          PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯", CONSENT: "发不发云端",
          **dict.fromkeys((DECISION, TURN, AUDIT_CHECK, work.STEP), "我当时的依据"), CORRECTION: "你改过的"}
-# 时间是程序补的（when.py 用的规则里有这几句）→ 补了什么
-DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小时"),
-             ("定在现在和截止的正中间", "离截止已经很近，我定在现在和截止的正中间"),
-             ("说的是截止的那天：定在前一天", "我定在前一天"),
-             ("只说了哪天：取上午 9 点", "没说几点，我定了上午 9:00"),
-             ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
-             ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
-             (phrase.AFTERNOON, "没说上午还是下午，我当成下午"),
-             (phrase.EARLY, "没说上午还是下午，这是要早起、熬夜的事，我当成凌晨"),
-             ("约数：取小的那个", "说的是个约数，我取了小的那个"),
-             ("半个月按 15 天", "半个月我按 15 天算"),
-             ("说的是一段时间：取开始", "说的是一段时间，我定在开始的时候"),
-             ("没有这一天的月份在最后一天", "没有这一天的月份，我定在最后一天"),
-             ("没有第五个", "没有第五个的月份不提醒"),
-             ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
-CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), ("截止是一段日子：取第一天", "（说的是一段日子，取第一天）"),
-       ("截止是一段日子：取最后一天", "（说的是一段日子，取最后一天）"), ("截止是一段时长", "（从现在算）"))   # 截止怎么读出来的
+# 时间是程序补的哪一样（when.Rule 的 filled：定时间的那一处写下的）→ 补了什么；照你的习惯补的是 FOLLOWED 里的那一句
+DEFAULTED = {"lead": "我定在提前 {by}", "middle": "离截止已经很近，我定在现在和截止的正中间", "lead_day": "我定在前一天",
+             "time": "没说几点，我定了上午 9:00", "part": "没说几点，我按这个时段常用的钟点定了 {hm}",
+             "to_night": "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}", "afternoon": "没说上午还是下午，我当成下午",
+             "dawn": "没说上午还是下午，这是要早起、熬夜的事，我当成凌晨", "about": "说的是个约数，我取了小的那个", "half_month": "半个月我按 15 天算",
+             "range": "说的是一段时间，我定在开始的时候", "month_end": "没有这一天的月份，我定在最后一天", "no_fifth": "没有第五个的月份不提醒",
+             "next": "最近的那一次已经过了，我定成了下一次"}
+FOLLOWED = {"lead": "按你的习惯「{line}」提前 {by}", "lead_day": "按你的习惯「{line}」提前 {by}", "time": "没说几点，按你的习惯「{line}」定了 {hm}",
+            "part": "没说几点，按你的习惯「{line}」定了 {hm}"}
+CUT = {"part_begins": "（只说了时段，取开始的时刻）", "first_day": "（说的是一段日子，取第一天）", "last_day": "（说的是一段日子，取最后一天）",
+       "from_now": "（从现在算）"}                                                      # 截止怎么读出来的
 BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话里有“提醒我”这类字",
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
@@ -205,10 +199,10 @@ def _time(p: dict, cause: dict, lines: dict[str, str]) -> dict:
     lines：照它定的那几条习惯的原话，{编号: 那一句}（提醒里只记着编号）。"""
     zone = when.zone(p["tz"])
     due, made, how = _local(p["due_ms"], zone), _local(p["created_ms"], zone), p.get("how") or {}
-    rule = how.get("rule") or ""
-    detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": rule}
+    detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": how.get("rule") or "", **{k: how[k] for k in ("filled",) if k in how}}
+    got = {x["what"]: x for x in how.get("filled", ())}
     if p["origin"] == "inferred":
-        why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "换成明天上午" in rule else "")
+        why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "soon" in got else "")
         if fh := how.get("followup_habit"):          # 跟进在一天里什么时候问照你的习惯（rules.followup、when.bucket）
             part = how.get("part_habit")
             why += (f"（{day_time(datetime.fromisoformat(how['bucket_due']).astimezone(zone), made)}）；按你的习惯「{lines[fh['id']]}」"
@@ -225,20 +219,17 @@ def _time(p: dict, cause: dict, lines: dict[str, str]) -> dict:
     else:
         said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due, made)}"
     quoted = f"你说“{said}”" + (f"，日子接着前面说的“{how['day']}”" if how.get("day") else "") + (f"，到“{until}”为止" if until else "") + (f"，“{how['ahead']}”提醒" if how.get("ahead") else "")
-    note = "".join(text for key, text in CUT if key in rule)
+    note = "".join(text for key, text in CUT.items() if key in got)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
         c = datetime.fromisoformat(cut)
         quoted += "，截止是 " + (day_time if "T" in cut else when.day_name)(c, made) + note
     if every := how.get("deadline_every"):           # 重复的截止：每次的截止（when.repeating）
         quoted += f"，截止是{every}" + note
-    filled = [text.format(hm=f"{due:%H:%M}") for key, text in DEFAULTED if key in rule]
+    filled = [text.format_map(got[key]) for key, text in DEFAULTED.items() if key in got and "habit" not in got[key]]
     own = bool(filled or note)
-    if any(k == "part" and key in rule for key, (_, k) in MISSING.items()):                 # 只说了时段：管得着它的是哪一种习惯（怎样会变，MISSING）
-        detail["part"] = next((key for hour, _, _, key in phrase.PARTS.values() if key and hour == due.hour), None)
     habit, lead = how.get("habit"), how.get("lead_habit")   # 钟点、截止提前多久照的是你的习惯（rules.py）
     if habit or lead:
-        followed = ([f"按你的习惯「{lines[lead['id']]}」{rule.split('按你的习惯', 1)[1].split('；', 1)[0]}"] if lead else []) + (
-            [f"没说几点，按你的习惯「{lines[habit['id']]}」定了 {due:%H:%M}"] if habit else [])
+        followed = [text.format(line=lines[got[key]["habit"]], **got[key]) for key, text in FOLLOWED.items() if "habit" in got.get(key, ())]
         return record(TIME, chose, SELF if own else HABIT, "，".join([quoted, "；".join([*followed, *filled])]), by=CODE,
                       model=how.get("parser"), refs=[cause, *({"kind": HABIT_KIND, "id": h["id"]} for h in (lead, habit) if h)],
                       detail=detail, **_on(p))
@@ -399,10 +390,10 @@ def has_held(conn: Connection, reminder_id: str) -> bool:
 EXAMPLE = {"time": "没说几点的提醒都定在早上 8 点", "morning": "只说了上午的提醒都定在 10 点", "afternoon": "只说了下午的提醒都定在 4 点",
            "evening": "只说了晚上的提醒都定在 9 点", "lead": "截止的事都提前 2 小时提醒", "lead_day": "截止的事都提前 2 天提醒",
            "followup": "跟进的事都放在下午问", "hours": "只在早上 8 点到晚上 10 点找我", "daily": "每天最多找我 5 次"}
-_HALF = "说了上午、下午还是晚上"
-# 补出来的时间（DEFAULTED、CUT）各是因为他没说哪一样，哪一种习惯管得着；不在这里的：没说准哪天几点，没有习惯管得着
-MISSING = {"说的是截止时间：提前 1 小时": ("说了提前多久", "lead"), "说的是截止的那天：定在前一天": ("说了提前多久", "lead_day"), "只说了哪天：取上午 9 点": ("说了几点", "time"),
-           "只说了时段：取这个时段的常用钟点": ("说了几点", "part"), "挪到晚上": (_HALF, None), phrase.AFTERNOON: (_HALF, None), phrase.EARLY: (_HALF, None)}
+# 补上去的哪一样（DEFAULTED、CUT）是因为他没说哪一样，哪一种习惯管得着（只说了时段的：那个时段的，写在 filled 的 part 里）；
+# 不在这里的：没说准哪天几点，没有习惯管得着
+MISSING = {"lead": ("说了提前多久", "lead"), "lead_day": ("说了提前多久", "lead_day"), "time": ("说了几点", "time"), "part": ("说了几点", None),
+           **dict.fromkeys(("to_night", "afternoon", "dawn"), ("说了上午、下午还是晚上", None))}
 CHANGE = {HABIT: "跟我说新的做法，或者在「记住的事」里改掉那一条，以后就不这样", ABOUT_ME: "记着的那一条不对，说一声就改"}
 CHANGE_AT = {REMIND: "说错了说一声就改，不要了说一声就取消", HEARD: "不要的，说一声就取消；录的时候没说什么时候的，不会建",
              FOLLOWUP: "不用问的，说一声就取消；你自己说了什么时候提醒的，照你说的；你说过已经办了的，到时候不再问", LATE: "告诉我另外哪天几点，就改",
@@ -440,12 +431,13 @@ def _change_time(p: dict) -> str:
         return "说错了，告诉我哪天几点就改"
     if p["by"] == MODEL:                                    # 跟进：哪天问是模型挑的档
         return f"告诉我哪天几点问，就改这一条。{_missing('说了什么时候问', ['followup'])}"
-    d = p["detail"]
-    lost = [MISSING.get(key, ("说准了哪天几点", None)) for key, _ in (*DEFAULTED, *CUT) if key in (d.get("rule") or "")]
+    filled = p["detail"].get("filled")
+    if filled is None:
+        return "告诉我哪天几点，就改这一条。那时补了哪一样没记下，往后怎样会变说不出"
+    lost = {x: k or part for x, k, part in ((*MISSING.get(f["what"], ("说准了哪天几点", None)), f.get("part")) for f in filled if "habit" not in f)}
     if not lost:
         return "告诉我哪天几点，就改这一条"
-    kinds = [d.get("part") if k == "part" else k for _, k in lost]
-    return f"告诉我哪天几点，就改这一条。{_missing('、'.join(dict.fromkeys(x for x, _ in lost)), [k for k in kinds if k])}"
+    return f"告诉我哪天几点，就改这一条。{_missing('、'.join(lost), [k for k in lost.values() if k])}"
 
 
 def _change_held(d: dict) -> str | None:
@@ -773,7 +765,7 @@ def turn_lines(conn: Connection, conv: str, turn: int) -> list[dict]:
 def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | None = None,
             entries: dict[str, dict] | None = None, fixed: dict | None = None) -> list[dict]:
     """gateway.turn 的当前版本（和这一轮筛提醒、找跟进、记住的事、认你改了什么的留底；entries：说到的记忆那时候的样子，编号 → 一条，
-    later 是后来怎么了，见 turn_lines）→ 给人看的几节：[{"title", "lines"}]。走到哪一步就写到哪一步（没走到的那一节没有）。不写密钥本身，只写种类和处数。"""
+    later 是后来怎么了，见 turn_lines）→ 给人看的几节：[{"key": 哪一节, "title", "lines"}]。走到哪一步就写到哪一步（没走到的那一节没有）。不写密钥本身，只写种类和处数。"""
     out = []
     plan = r.get("plan")
     if plan:
@@ -793,12 +785,12 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
             lines += [f"{k} {len(v)} 条：{'、'.join(v)}" for k, v in groups.items()]
             if r.get("opened"):
                 lines.append(f"资料里只有半截，又打开 {len(r['opened'])} 条看了全文再答")
-        out.append({"title": "查资料", "lines": lines})
+        out.append({"key": "search", "title": "查资料", "lines": lines})
     if "rewritten" in r:
         picked = r.get("picked") or []
         lines = [f"问题改写成：{r['rewritten']}", f"留下 {len(picked)} 条资料" + ("：" if r.get("refused") else "，用本地模型自己的话压缩过：") if picked
                  else "一条资料也没留：查到的都用不上"]
-        out.append({"title": "整理", "lines": lines + [f"· {m}" for m in picked]})
+        out.append({"key": "tidy", "title": "整理", "lines": lines + [f"· {m}" for m in picked]})
     if "removed" in r or (r.get("error") or "").startswith("Refused: "):
         lines = []
         if "removed" in r:
@@ -815,7 +807,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
                 lines.append(f"发出前本地模型再看了一遍，又换了 {n} 处" if n else "发出前本地模型再看了一遍，没找到还剩的名字、号码")
         if (r.get("error") or "").startswith("Refused: "):
             lines.append("没发出去：" + r["error"].removeprefix("Refused: "))
-        out.append({"title": "换代号", "lines": lines})
+        out.append({"key": "codes", "title": "换代号", "lines": lines})
     check = r.get("remind_check")
     if check is not None:
         if not check["ran"]:
@@ -836,19 +828,19 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
         if inferred and inferred["made"]:
             lines += [f"另外记下了跟进：{_due(m['due'])} 来问你“{m['what']}”（你没让我提醒，是我自己要跟进的）"
                       for m in inferred["made"]]
-        out.append({"title": "提醒", "lines": lines})
+        out.append({"key": "remind", "title": "提醒", "lines": lines})
     if check is not None or "memory" in r:
-        out.append({"title": "记住", "lines": _kept(r, kept, entries or {})})
+        out.append({"key": "remember", "title": "记住", "lines": _kept(r, kept, entries or {})})
     if r.get("no_cloud"):
-        out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
     elif r.get("stay"):
-        out.append({"title": "发不发云端", "lines": [sensitive.STAY.get(r["stay"], "没发云端"), *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": [sensitive.STAY.get(r["stay"], "没发云端"), *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
-        out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
-        out.append({"title": "发不发云端", "lines": _sent(r)})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": _sent(r)})
     if fixed is not None:
-        out.append({"title": "改", "lines": _fixed(fixed)})
+        out.append({"key": "correct", "title": "改", "lines": _fixed(fixed)})
     return out
 
 

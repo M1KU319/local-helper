@@ -1170,9 +1170,9 @@ def test_followup_time_from_the_habit():
     assert due("明天上午", evening) == "12-10 20:00" and due("一周后", evening) == "12-16 20:00"
     assert due("明天上午", evening, late) == "12-10 21:30"
     w = when.bucket("明天晚上", now, rules.followup([morning]))
-    assert w.how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点；按你的习惯取不早于它的第一个 09:00",
+    assert w.how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点；按你的习惯取不早于它的第一个 09:00", "filled": [],
                      "bucket_due": "2026-12-10T20:00:00+00:00", "followup_habit": {"id": "h1"}}
-    assert when.bucket("明天晚上", now, None).how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点"}
+    assert when.bucket("明天晚上", now, None).how == {"said": "明天晚上", "rule": "明天晚上：1 天后 20 点", "filled": []}
     p = {"reminder_id": "r1", "conversation_id": "c1", "turn": 1, "text": "面试怎么样了", "due_ms": ledger.ms(w.due),
          "tz": "Europe/London", "origin": "inferred", "when": "明天晚上", "how": w.how, "repeat": None, "model": "m",
          "prompt": "inferred-4", "created_ms": ledger.ms(now)}

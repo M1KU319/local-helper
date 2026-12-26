@@ -26,7 +26,7 @@ from . import AUDIT_CHECK, CORRECTION, DECISION, FACT, HABIT, MESSAGE, PROACTIVE
 from .decisions import short
 
 MOST = 3                                             # 一次说几件
-SECTIONS = ("提醒", "记住", "改", "发不发云端")          # 一轮的过程（decisions.explain）里说得出为什么的几节
+SECTIONS = ("remind", "remember", "correct", "cloud")        # 一轮的过程（decisions.explain）里说得出为什么的几节
 
 _CHANGE = "[什啥]么(?:情况|条件)|[怎咋]么?样?[^，,。.？?！!]{0,8}才|[什啥]么?[能会]让你|(?i:\\bwhat (?:would|could)\\b)"          # 怎样才会改
 _WHY = re.compile("为什么|为啥|为何|干嘛|干吗|凭[什啥]么?|[怎咋]么?[没不会又还]|根据[什啥]么?|依据|理由|[什啥]么?原因|谁让你|谁说的|"
@@ -362,7 +362,7 @@ def _name(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], list[d
 def _turn(conn: Connection, conversation: str, n: int, now: datetime) -> Line | None:
     """他说的一句，那一轮提醒、记住、改、发不发云端各是怎么定的（出错了没查成也写在里面）。"""
     q, h = ledger.question(conn, conversation, n), ledger.turn_head(conn, conversation, n)
-    parts = [f"{s['title']}：{'；'.join(s['lines'])}" for s in decisions.turn_lines(conn, conversation, n) if s["title"] in SECTIONS]
+    parts = [f"{s['title']}：{'；'.join(s['lines'])}" for s in decisions.turn_lines(conn, conversation, n) if s["key"] in SECTIONS]
     if not (q and h and parts):
         return None
     p = h["payload"]

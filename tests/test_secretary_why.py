@@ -153,6 +153,47 @@ def test_what_would_change_it_is_what_was_missing():
     assert decisions.change(time("明天下午三点")) == "说错了，告诉我哪天几点就改"
 
 
+def test_the_way_to_change_it_is_the_default_that_was_used_not_the_hour_it_rings(lh, env, monkeypatch):
+    """每周三下午的事，提前六小时提醒：补的是「下午」的 15 点，响在早上 9 点。怎样会变说的是下午的习惯，和没提前的那条一样，不看响的钟点；真记着那条习惯，就照它。
+    给人看的字怎么写都不影响；补了什么没记下的，说没记下。"""
+    c, conv = lh.client(), uid()
+    ids = {"开组会": remind(lh, c, conv, "每周三下午开组会，提前六小时提醒我", "开组会", "下午", repeat="每周三"),
+           "浇花": remind(lh, c, conv, "每周三下午提醒我浇花", "浇花", "下午", repeat="每周三")}
+    hours = {p["text"]: datetime.fromtimestamp(p["due_ms"] / 1000).hour for p in reminders(env)}
+    assert hours == {"开组会": 9, "浇花": 15}
+    ds = {what: next(d for d in c.decisions(reminder_id=i)["decisions"] if d["point"] == "time") for what, i in ids.items()}
+    filled = [{"what": "part", "part": "afternoon", "hm": "15:00"}]
+    assert [d["detail"]["filled"] for d in ds.values()] == [filled, filled] and {d["basis"] for d in ds.values()} == {"self"}
+    assert all(d["why"].endswith("没说几点，我按这个时段常用的钟点定了 15:00") for d in ds.values()), [d["why"] for d in ds.values()]
+    says = decisions._missing("说了几点", ["afternoon"])
+    assert {d["change"] for d in ds.values()} == {f"告诉我哪天几点，就改这一条。{says}"} and decisions.EXAMPLE["morning"] not in says
+    (line,) = [x for x in ask(lh, c, "开组会那条为什么定在九点")[0] if x.startswith("提醒「开组会」。")]
+    assert says in line and decisions.EXAMPLE["morning"] not in line
+    # 给人看的字换个写法：依据、怎样会变都不变
+    now = datetime(2026, 12, 23, 10, 0).astimezone()
+    p = next(p for p in reminders(env) if p["text"] == "开组会")
+    for how in ({**p["how"], "rule": "上午按习惯提前的，截止只说了时段；约数"}, {**p["how"], "rule": ""}):
+        r = decisions.of_reminder({**p, "how": how}, message_id="m", said_ms=ledger.ms(now))[1]["payload"]
+        assert (r["basis"], r["why"], decisions.change(r)) == ("self", ds["开组会"]["why"], ds["开组会"]["change"])
+    with env.pool.connection() as conn:
+        old, real, named = why._turn(conn, conv, 1, now), decisions.explain, {}
+
+        def renamed(*a, **k) -> list[dict]:
+            out = real(*a, **k)
+            named.update({f"第 {i} 节：": f"{x['title']}：" for i, x in enumerate(out)})
+            return [{**x, "title": f"第 {i} 节"} for i, x in enumerate(out)]
+        monkeypatch.setattr(decisions, "explain", renamed)
+        new = why._turn(conn, conv, 1, now)
+    assert "节：" in new.text and re.sub("第 \\d+ 节：", lambda m: named[m[0]], new.text) == old.text and new.refs == old.refs
+    # 没记下补了什么：说没记下，不猜是哪一样
+    d = {**ds["开组会"], "detail": {k: v for k, v in ds["开组会"]["detail"].items() if k != "filled"}, "by": decisions.CODE}
+    assert decisions.change(d) == "告诉我哪天几点，就改这一条。那时补了哪一样没记下，往后怎样会变说不出"
+    # 说的那条习惯真管用：下午 4 点的事，提前六小时是 10 点；照的是哪一条、定在几点也说得对
+    e = {"id": "h1", "changed_ms": 1, "line": decisions.EXAMPLE["afternoon"], "rule": rules.read(decisions.EXAMPLE["afternoon"])}
+    w = when.repeating("每周三", "下午", None, now, clocks=rules.clocks([e]))
+    assert (w.due.hour, w.how["filled"]) == (16, [{"what": "part", "part": "afternoon", "hm": "16:00", "habit": "h1"}])
+
+
 def test_a_habit_that_was_not_used_says_so(lh, env):
     """带着条件的一条，程序没读准，定几点的时候没照它：问起来，那条提醒说没有一样照得上，那条习惯说为什么没照。单独说清楚了，就照了。"""
     c, line = lh.client(), "周末没说几点的提醒都定在上午 10 点"
