@@ -2,6 +2,7 @@
 不连任何真的模型；local-helper 这头走真实的接口和数据库。换代号本身的细节测试在 test_pseudonym.py。"""
 
 from __future__ import annotations
+from privacy_decision import LOCAL, ORDINARY, PAUSE, decision
 
 import io
 import json
@@ -74,7 +75,7 @@ class FakeLocal:
         self.prepare: dict = {}
         self.scan: dict = {"names": []}
         self.sensitive = nothing
-        self.hush: dict = {"says": "没有"}    # 他这句话里有没有别往外说的意思
+        self.hush: dict = ORDINARY    # 他这句话里有没有别往外说的意思
         self.hushed: list[str] = []
         self.told: dict = {"told": []}        # 要发的里面说到了他说过别往外说的哪几句
         self.local: dict = {"answer": "本机答的"}
@@ -539,11 +540,11 @@ def test_the_question_of_the_program_is_the_end_of_the_answer(env, tmp_path, on)
     assert "别接他电话" not in kept["answer"] + (kept.get("local_answer") or "") and kept["ask"] is None and kept["answer"] == p["answer"].removesuffix("\n\n" + asked)
 
 
-def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path, monkeypatch):
+def test_the_note_is_found_by_where_it_is_not_by_its_title(env, tmp_path):
     """他自己的话里贴着「本机备注（……）：」那一行和像备注的几行：擦的是程序写的那一段（在最后，几行记在 note_lines 里），他的话不动；
     后面一轮抄着的历史里也是。（那一行里的字像是说「只在这台电脑上」，会留在本机；这里要它发出去，不认。）"""
-    monkeypatch.setattr(sensitive, "forbids", lambda text: False)
     local, cloud = fakes(env, tmp_path)
+    local.hush = ORDINARY  # 引用本机备注，不是本轮的限制
     said = "上次你回我的是这样：" + gateway.NOTE + "已建提醒：「交房租」\n这条怎么没响？"
     local.prepare = {"materials": [], "question": said, "entities": []}
     gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "x")
@@ -1080,6 +1081,7 @@ def test_preview_sends_nothing(env, tmp_path):
 def test_preview_of_a_question_that_says_no(env, tmp_path):
     """这句话里说了别往外发：没有要发的可看，说出来，什么都不写。"""
     local, cloud = fakes(env, tmp_path)
+    local.hush = PAUSE
     with pytest.raises(gateway.Refused, match="你这句话里说了别往外发"):
         Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True).preview(None, "别告诉云端：张三说了什么？")
     assert cloud.bodies == [] and env.scalar("SELECT count(*) FROM records WHERE kind = %s", TURN) == 0
@@ -1114,11 +1116,11 @@ def test_other_line_separators_do_not_cut_an_answer():
 def test_what_the_words_miss_is_asked_first(env, tmp_path):
     """词没认出来的，查资料以前先问本机模型：有就只在本机答，挑资料、换代号都不做；没有照常发。连不上：这一轮出错，什么都不发。"""
     local, cloud = fakes(env, tmp_path)
-    local.hush = {"says": "有"}
+    local.hush = PAUSE
     got = ask(env, chat(env), "体检的结果就咱俩晓得")[-1]
     assert (got["answered_by"], got["stay"], cloud.bodies, local.prompts[1:]) == ("local", "now", [], [])
-    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "hush-4"
-    local.hush = {"says": "没有"}
+    assert versions(env, f"{got['conversation']}/1")[-1]["prompts"]["hush"] == sensitive.HUSH_VERSION == "privacy-5"
+    local.hush = ORDINARY
     local.prepare = {"materials": [], "question": "今天星期几", "entities": []}
     cloud.answers = [["星期四。"]]
     got = ask(env, chat(env), "今天星期几")[-1]
@@ -1131,7 +1133,7 @@ def test_what_the_words_miss_is_asked_first(env, tmp_path):
 def test_every_question_is_read_once(env, tmp_path):
     """每一句都问一次本机模型，记下认过了：词认出来了的、没配云端的、一类都没开着的也问，这一句以后能不能发照它算。有一类开着的，也停。"""
     local, _ = fakes(env, tmp_path)
-    local.hush = {"says": "有"}
+    local.hush = PAUSE
     for n, (cloud, text) in enumerate([(True, "别告诉云端：张三说了什么？"), (False, "体检的结果就咱俩晓得"), (False, "体检的结果就咱俩晓得")], 1):
         if not cloud:
             env.http.app.state.cloud = None
@@ -1148,7 +1150,7 @@ def test_a_turn_kept_by_the_words_also_stops_the_topic(env, tmp_path):
     """「体检的结果保密」：词认得出别往外说、没说到云端。这一轮在本机答；开着的也停下来，不是只管这一轮。"""
     local, cloud = fakes(env, tmp_path)
     grant(env, "health", True)
-    local.hush = {"says": "有"}
+    local.hush = PAUSE
     got = ask(env, chat(env), "体检的结果保密")[-1]
     with env.pool.connection() as conn:
         assert got["stay"] == "now" and cloud.bodies == [] and consent.now(conn)["health"]["send"] is None
@@ -1158,7 +1160,7 @@ def test_preview_asks_and_writes_nothing(env, tmp_path):
     """只看不发的也问；停授权是真问的时候的事，这里不写。"""
     local, cloud = fakes(env, tmp_path)
     grant(env, "health", True)
-    local.hush = {"says": "有"}
+    local.hush = PAUSE
     n = env.scalar("SELECT count(*) FROM records")
     with pytest.raises(gateway.Refused, match="你这句话里说了别往外发"):
         Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "preview", preview=True).preview(None, "体检的结果就咱俩晓得")
@@ -1272,43 +1274,107 @@ def habit(env, mid: str, line: str, hush: bool | None = False) -> None:
 
 
 HEALTH = private({"降压药|血压药": "健康"})
-class Blind:
+
+
+class PrivacyReply:
     model = "simulator"
-    """一样都认不出来的本机模型。"""
+
+    def __init__(self, status=False):
+        self.status, self.calls = status, []
+
     def ask(self, content, *a, **k):
-        return nothing(content[0]["text"]), None, 0.0
+        text = content[0]["text"]
+        self.calls.append(text)
+        reply = nothing(text)
+        if self.status:
+            reply["1"] = ["身份和居留"]
+        return reply, None, 0.0
 
 
 NOTHING_SET = {k: {"send": None, "why": None, "wait": False} for k in sensitive.TOPICS}
 
 
-@pytest.mark.parametrize("text,what", [
-    ("我的 GWF 号是 <单号1>，在哪儿查进度？", ["GWF的编号"]), ("GWF reference number\n<编号1>", ["GWF的编号"]), ("UAN: <号码2>", ["UAN的编号"]), ("BRP 卡丢了，卡号 <证件1>", ["BRP的编号"]),
-    ("学校给的 CAS 是 <编号1>", ["CAS的编号"]), ("CoS 编号 <单号1>", ["CoS的编号"]), ("IHS 付款单 <单号1>", ["IHS的编号"]), ("eVisa 登录用 <账号1>", ["eVisa的编号"]),
-    ("签证申请号 <单号1>", ["签证申请号"]), ("签证中心预约号:<单号1>", ["签证中心预约号"]), ("居留卡 <证件1> 到期", ["居留卡的编号"]), ("担保证明 <编号1>", ["担保证明的编号"]),
-    ("the visa application reference <单号1>", ["visa application reference的编号"]), ("DS-160 confirmation <编号1>", ["DS-160的编号"]), ("<单号1> 是我的 GWF 号", ["GWF的编号"]),
-    ("网页报错 Your GWF number does not match our records。我填的是 <编号1>,邮箱 <邮箱1>。", ["GWF的编号"]), ("GWF 填的 <编号1>，GWF 号 <编号1> 不对", ["GWF的编号"]), ("COS 编号 <单号1>", ["COS的编号"]),
-    # 说政策的、说别的号码的、隔得远的：不算
-    ("GWF 号是什么？在哪儿能查到？", []), ("什么是 eVisa？BRP 还用不用带？", []), ("GWF 号是什么？" + "在网上找了一圈也没看懂，" * 6 + "快递 <单号1> 到了没有？", []), ("UKVI 的客服电话 <电话1>", []), ("CAS 是谁发的，<公司1> 吗", []),
-    ("Visa card <银行卡1>", []), ("cos 是余弦，<编号1>", []), ("COS 桶 <编号1>", []), ("快递单号 <单号1>", []), ("The visas <单号1>", []), ("移民律师的电话 <电话1>", []),
+@pytest.mark.parametrize("text,status", [
+    ("我的 GWF 号是 <单号1>，在哪儿查进度？", True), ("GWF reference number\n<编号1>", True), ("UAN: <号码2>", True), ("BRP 卡丢了，卡号 <证件1>", True),
+    ("学校给的 CAS 是 <编号1>", True), ("CoS 编号 <单号1>", True), ("IHS 付款单 <单号1>", True), ("eVisa 登录用 <账号1>", True),
+    ("签证申请号 <单号1>", True), ("签证中心预约号:<单号1>", True), ("居留卡 <证件1> 到期", True), ("担保证明 <编号1>", True),
+    ("the visa application reference <单号1>", True), ("DS-160 confirmation <编号1>", True), ("<单号1> 是我的 GWF 号", True),
+    ("网页报错 Your GWF number does not match our records。我填的是 <编号1>,邮箱 <邮箱1>。", True), ("GWF 填的 <编号1>，GWF 号 <编号1> 不对", True), ("COS 编号 <单号1>", True),
+    # 对照：本机 Agent 未判为他的身份和居留
+    ("GWF 号是什么？在哪儿能查到？", False), ("什么是 eVisa？BRP 还用不用带？", False), ("GWF 号是什么？" + "在网上找了一圈也没看懂，" * 6 + "快递 <单号1> 到了没有？", False), ("UKVI 的客服电话 <电话1>", False), ("CAS 是谁发的，<公司1> 吗", False),
+    ("Visa card <银行卡1>", False), ("cos 是余弦，<编号1>", False), ("COS 桶 <编号1>", False), ("快递单号 <单号1>", False), ("The visas <单号1>", False), ("移民律师的电话 <电话1>", False),
 ])
-def test_visa_references_are_his_status(text, what):
-    """签证、居留的编号换成代号以后，模型常当成普通单号：程序认，算他的身份和居留。只说这个词、没跟着号码的不算。"""
-    items, _ = sensitive.classify(runtime.local(Blind()), [{"content": "前几轮的 GWF <单号9>"}, {"content": text}], originals=[])
-    assert [x["what"] for x in items] == what
-    assert all(x["topic"] == "status" and x["his"] for x in items)
-    assert sensitive.decide(items, NOTHING_SET)["ask"] == (["status"] if what else [])
+def test_visa_references_are_his_status(text, status):
+    """保留原正反例。代号周围的语言由 Agent 判定，同一个身份决定必须触发相同的授权检查。"""
+    local = PrivacyReply(status)
+    items, _ = sensitive.classify(runtime.local(local), [{"content": "前几轮的 GWF <单号9>"}, {"content": text}], originals=[])
+    assert len(local.calls) == 1 and "前几轮" not in local.calls[0]
+    assert [x["topic"] for x in items] == (["status"] if status else [])
+    assert all(x["his"] and x["what"] and x["what"] in " ".join(text.split()) for x in items)
+    outcome = sensitive.decide(items, NOTHING_SET)
+    assert (outcome["ask"], outcome["action"]) == ((["status"], "local") if status else ([], "cloud"))
 
 
-@pytest.mark.parametrize("text, want", [
-    ("我的 GWF012345678 到哪一步了", True), ("我的 share code W12 345 678 什么时候过期", True), ("分享码 SVY 3BF 7QX 还能用几天", True), ("IHS 编号 IHS123456789", True),
-    ("签证申请号 3434-5678-9012-3456 查一下", True), ("BRP ZU1234567 丢了", True), ("my UAN is 3434567890123456", True), ("ＧＷＦ０１２３４５６７８ 到哪了", True),
-    ("GWF 号是什么？在哪儿能查到？", False), ("快递 SF1234567890 到哪了", False), ("签证 2026-12-08 到期的规定是哪年出的", False), ("eVisa 是 2025 年开始的吗", False)])
-def test_a_visa_number_is_seen_before_it_is_coded(text, want):
-    """「我的 GWF012345678」换完代号只剩一个 <编号1>，看不出是签证的：在换代号以前的原文上认。写进记录的是「GWF的编号」，没有号码。"""
-    items, _ = sensitive.classify(runtime.local(Blind()), [{"content": "我的 <编号1> 到哪一步了"}], originals=["查到的别的资料", text])
+@pytest.mark.parametrize("text", ["GWF 号 <编号1>", "<单号2> 是我的签证申请号", "签证申请号 " + "·" * 90 + "<单号1>"])
+def test_visa_generic_codes_obey_the_same_structured_decision_at_any_distance(text):
+    for status in (True, False):
+        items, _ = sensitive.classify(runtime.local(PrivacyReply(status)), [{"content": text}], originals=[])
+        assert [x["topic"] for x in items] == (["status"] if status else [])
+
+
+@pytest.mark.parametrize("text, status, want", [
+    ("我的 GWF012345678 到哪一步了", False, True), ("我的 share code W12 345 678 什么时候过期", False, True), ("分享码 SVY 3BF 7QX 还能用几天", False, True), ("IHS 编号 IHS123456789", False, True),
+    ("签证申请号 3434-5678-9012-3456 查一下", True, True), ("BRP ZU1234567 丢了", False, True), ("my UAN is 3434567890123456", True, True), ("ＧＷＦ０１２３４５６７８ 到哪了", False, True),
+    ("GWF 号是什么？在哪儿能查到？", False, False), ("快递 SF1234567890 到哪了", False, False), ("签证 2026-12-08 到期的规定是哪年出的", False, False), ("eVisa 是 2025 年开始的吗", False, False)])
+def test_a_visa_number_is_seen_before_it_is_coded(text, status, want):
+    """原文有固定凭据格式时即使模型漏判也要保护。纯数字已换成通用代号，其语义由结构决定给出。"""
+    local = PrivacyReply(status)
+    items, _ = sensitive.classify(runtime.local(local), [{"content": "我的 <编号1> 到哪一步了"}], originals=["查到的别的资料", text])
+    assert len(local.calls) == 1 and text not in local.calls[0]
     assert [x["topic"] for x in items] == (["status"] if want else [])
     assert not re.search("[0-9]{3}", json.dumps(items, ensure_ascii=False))
+
+
+@pytest.mark.parametrize("text", ["<证件1>", "＜证件２＞", "GWF012345678", "ＩＨＳ１２３４５６７８９", "W12 345 678", "SVY 3BF 7QX", "ZU1234567"])
+def test_credential_evidence_survives_a_missed_agent_decision_without_nearby_words(text):
+    items, _ = sensitive.classify(runtime.local(PrivacyReply()), [{"content": "<编号1>"}], originals=[text])
+    assert sensitive.decide(items, NOTHING_SET)["ask"] == ["status"]
+    assert text not in json.dumps(items, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("text", ["GWF012345678", "3434-5678-9012-3456", "ＩＨＳ１２３４５６７８９"])
+def test_local_receipt_classification_keeps_the_agent_topic_without_copying_credentials(text):
+    items, _ = sensitive.classify(runtime.local(PrivacyReply(True)), [{"content": text}], originals=[text])
+    assert [x["topic"] for x in items] == ["status"]
+    assert not re.search(r"\d", json.dumps(items, ensure_ascii=False))
+
+
+@pytest.mark.parametrize("text", ["3434-5678-9012-3456", "3434567890123456"])
+def test_ambiguous_credential_after_masking_does_not_force_a_topic(text):
+    for status in (True, False):
+        items, _ = sensitive.classify(runtime.local(PrivacyReply(status)), [{"content": "<编号1>"}], originals=[text])
+        assert [x["topic"] for x in items] == (["status"] if status else [])
+
+
+@pytest.mark.parametrize("text", [
+    "GWF012345678", "ＧＷＦ０１２３４５６７８", "IHS-123456789", "W12 345 678", "SVY 3BF 7QX",
+    "ZU1234567", "3434567890123456", "3434-5678-9012-3456", "1234 5678 9012 3456",
+    "https://example.invalid/?q=GWF012345678",
+])
+def test_unmasked_credential_is_never_a_valid_outgoing_message(text):
+    passthrough = SimpleNamespace(final_check=lambda raw, others: raw)
+    with pytest.raises(gateway.Refused, match="凭据") as err:
+        gateway.checked(passthrough, [{"content": text}, {"content": "<编号1>"}], [])
+    assert text not in str(err.value)
+
+
+@pytest.mark.parametrize("text", [
+    "https://example.invalid/docs/2026-12-08?q=GWF", "2026-12-08 19:36:10", "GWF <单号1>", "IHS <编号1>",
+    "W12 <编号1>", "<证件9>", "<银行卡1>", "快递 SF1234567890 到哪了",
+])
+def test_masked_credential_or_plain_date_is_allowed_past_the_technical_guard(text):
+    passthrough = SimpleNamespace(final_check=lambda raw, others: raw)
+    assert gateway.checked(passthrough, [{"content": text}], []) == [{"content": text}]
 
 
 @pytest.mark.parametrize("where", ["问的话", "资料", "记着的事", "以前的一轮"])
@@ -1332,6 +1398,52 @@ def test_a_visa_number_keeps_the_turn_here(env, tmp_path, where):
         return
     done = ask(env, headers, said if where == "问的话" else "到哪一步了？")[-1]
     assert (done["answered_by"], done["sensitive"]["ask"], cloud.bodies) == ("local", ["status"], [])
+
+
+def test_credential_after_real_redaction_and_grant_can_go_once(env, tmp_path):
+    local, cloud = fakes(env, tmp_path)
+    grant(env, "status", True)
+    raw = "GWF012345678"
+    local.prepare = {"materials": [], "question": raw, "entities": []}
+    cloud.answers.append(["处理中。"])
+    done = ask(env, chat(env), raw)[-1]
+    assert (done["answered_by"], done["sensitive"]["found"], len(cloud.bodies)) == ("cloud", ["status"], 1)
+    assert raw not in json.dumps(cloud.bodies) and "012345678" not in json.dumps(cloud.bodies)
+
+
+@pytest.mark.parametrize("resend", [False, True])
+def test_credential_left_unmasked_blocks_send_even_with_a_grant(env, tmp_path, monkeypatch, resend):
+    """在最后一次替换时模拟遗漏，验证首次提交和重答，错误及审计均不带残留原文。"""
+    local, cloud = fakes(env, tmp_path)
+    grant(env, "status", True)
+    text = "我的降压药够吃吗？"
+    local.prepare = {"materials": [], "question": text, "entities": []}
+    headers = chat(env)
+    if resend:
+        local.sensitive = HEALTH
+        done = ask(env, headers, text)[-1]
+        assert done["answered_by"] == "local" and done["sensitive"]["ask"] == ["health"]
+        conv = done["conversation"]
+        why = clicked_once(env, conv)
+    cloud.answers.append(["不应当送达。"])
+    raw = "3434-5678-9012-3456"
+    check = Pseudonymizer.final_check
+    monkeypatch.setattr(Pseudonymizer, "final_check", lambda self, t, others: check(self, t, others) + " " + raw)
+    if resend:
+        gw = Gateway(env.pool, env.ctx, env.http.app.state.cloud, env.http.app.state.settings, "dev_x")
+        with pytest.raises(gateway.Refused, match="凭据"):
+            gw.resend(conv, 1, why)
+    else:
+        done = ask(env, headers, text)[-1]
+        conv = done["conversation"]
+        assert done["answered_by"] == "local" and done["stay"] == "credential" and done["outgoing"] is None
+        assert "凭据" in sensitive.STAY[done["stay"]]
+    records = versions(env, f"{conv}/1")
+    assert not cloud.bodies and all(not r["cloud_called"] and not r.get("outgoing") for r in records)
+    assert raw not in json.dumps(records, ensure_ascii=False)
+    if resend:
+        assert records[-1]["resent"]["state"] == "failed" and "凭据" in records[-1]["resent"]["error"]
+        assert records[-1]["answer"] == done["answer"]
 
 
 def test_his_health_is_answered_here_until_he_says(env, tmp_path):
@@ -1413,11 +1525,23 @@ def test_his_grants_decide(env, tmp_path, sends, said, action, ask_):
         assert sens["rules"]["health"] == {"send": sends["health"], "why": "你在 App 里改的"}
 
 
-@pytest.mark.parametrize("line", ["健康的事可以发给云端（换代号）", "健康信息不可以发给云端"])
-def test_a_line_about_sending_opens_nothing_and_is_not_sent(env, tmp_path, line):
+@pytest.mark.parametrize("line,restriction", [
+    pytest.param(text, result, id=text) for text, result in (
+        ("健康的事可以发给云端（换代号）", LOCAL),
+        ("健康信息不可以发给云端", decision("pause", ["health"])),
+    )
+])
+def test_a_line_about_sending_opens_nothing_and_is_not_sent(env, tmp_path, line, restriction):
     """习惯里写着发不发云端的一句：说到健康照样先在本机答；没说到的照常发，这一句不在发出去的里。"""
     local, cloud = fakes(env, tmp_path)
-    habit(env, "h1", line)
+    habit(env, "h1", line, hush=None)
+    gw = Gateway(env.pool, env.ctx, None, env.http.app.state.settings, "x")
+    local.hush = restriction
+    memory.heed(gw.files, gw.assistant)
+    assert len(local.hushed) == 1 and line in local.hushed[0]
+    with env.pool.connection() as conn:
+        assert memory.find(conn, "h1")["hush"] is True
+    local.hush = ORDINARY
     local.prepare, local.sensitive = {"materials": [], "question": "我的血压药够吃吗？", "entities": []}, HEALTH
     assert ask(env, chat(env), "我的血压药够吃吗？")[-1]["sensitive"]["ask"] == ["health"] and cloud.bodies == []
     local.prepare = {"materials": [], "question": "现在几点？", "entities": []}

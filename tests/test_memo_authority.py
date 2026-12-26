@@ -3,12 +3,13 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from test_secretary import INFERRED, MEMO, Lh, revoke
+from privacy_decision import PAUSE
+from test_secretary import HUSH, INFERRED, MEMO, Lh, revoke
 from test_secretary_consent import grants
 from test_secretary_memos import SOURCE, at, followup, memo_item, memo_messages, record, reminders, transcribe_all, upload
 from test_voice import FakeAsr, memo, sha
 
-from local_helper import erase, sensitive
+from local_helper import erase
 from local_helper.contracts import Conflict
 from local_helper.gateway import Erased
 from local_helper.secretary import REMINDER, ledger, memos, server
@@ -151,18 +152,19 @@ def test_retry_after_restart_respects_existing_commit_and_authorization(desk, en
         fresh.stop()
 
 
-def test_revoked_while_judging_privacy_cannot_change_consent(desk, env, monkeypatch):
+def test_revoked_while_judging_privacy_cannot_change_consent(desk, env):
     c = desk.client()
     c.set_consent("health", True)
     desk.t = datetime.now().astimezone()
     queue(desk, c)
 
-    def hush(*args):
+    def hush(prompt):
         revoke(env, c.device_id)
-        return True
+        return PAUSE
 
-    monkeypatch.setattr(sensitive, "hush", hush)
+    desk.local.answers[HUSH] = hush
     desk.drain()
+    assert any("虚构音频用于授权回放" in prompt for prompt in desk.local.asked(HUSH))
     assert grants(desk)["health"] is True
     assert not reminders(desk)
     assert not [p for p in memo_messages(desk) if p["reason"] == "memo"]

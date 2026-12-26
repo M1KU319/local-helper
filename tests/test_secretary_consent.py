@@ -18,6 +18,7 @@ import httpx
 import pytest
 from late import Job
 from private import nothing, private
+from privacy_decision import LOCAL, ORDINARY, PAUSE, REVIEW, decision
 from test_secretary import ASKED, CORRECT, CUT, HUSH, KIND, REMEMBER, SENSITIVE, Lh, uid
 from test_secretary_learn import learns
 from test_secretary_proactive import proactive
@@ -31,7 +32,7 @@ from local_helper.secretary.plain import undated
 mine = private({"降压药": "健康", "工资": "钱", "签证": "身份和居留"})              # 假模型认私事：哪一段里有这几个词，就是他本人的那一类
 # 总账里一共几条。重答的结果告诉过他了那一笔（audit.told）不数：有了结果过十秒才写，点没点第二下、重启没重启都写
 WRITTEN = "SELECT count(*) FROM records WHERE kind <> 'audit.told'"
-# 他可能说的、写的：没有一句能打开。原来打开着的，每一句都让它停下来
+# 旧样本只提供输入。测试分别指定模型决定，任何一句都不能自行打开授权。
 SENTENCES = ["健康信息不可以发给云端", "发给云端前先问我", "可以发给云端吗？", "健康的事可以发给云端", "医生说可以发给云端", "以后都能发",
              "我允许你把健康信息发到云端", "健康的事可以发给云端（换代号）", "你可以把我的健康情况告诉 Gemini", "my health info can be sent to the cloud"]
 
@@ -173,45 +174,88 @@ def grants(lh) -> dict[str, bool | None]:
 
 @pytest.mark.parametrize("path", PATHS)
 def test_a_sentence_only_tightens(lh, path):
-    """每一条写入的路、每一句：开着的（true）回到先问，不发（false）、先问（null）的一个都不动。"""
+    """每个入口都回放暂停决定。已开的回到先问，原先禁止或未定的保持原值。"""
     c = lh.client()
     c.set_consent("money", False)
     c.set_consent("legal", False)
     for s in SENTENCES:
         c.set_consent("health", True)
-        PATHS[path](lh, c, s)
-        lh.wait(lambda: grants(lh)["health"] is None or path == "对话里说的（模型没摘出来）" and not sensitive.speaks(s))
+        replay_source(lh, c, path, s)
         assert {k: x for k, x in grants(lh).items() if k != "health"} == {"money": False, "status": None, "legal": False, "belief": None}, s
 
 
-# ───────────── 词认不出的说法：再问本机模型（sensitive.hush） ─────────────
+# ───────────── 同一个结构化决定，换一种说法 ─────────────
 
 QUIET = ["胃不好这件事就咱俩晓得", "吃降压药这事儿自家消化", "my knee surgery stays between us"]
 
 
 def says(*quiet: str):
-    """假模型：这几句里有别往外说的意思，别的没有。"""
-    return lambda prompt: {"says": "有" if any(q in prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0] for q in quiet) else "没有"}
+    """模拟模型按指定的合成标记回放暂停决定，其他输入按已有授权处理。"""
+    return lambda prompt: PAUSE if any(q in prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0] for q in quiet) else ORDINARY
+
+
+def replay_source(lh, c, path, text):
+    """区分亲自发出的指令和只点了“是”保存的模型建议。"""
+    lh.local.answers[HUSH] = says(text)
+    before = persisted(lh.env)
+    PATHS[path](lh, c, text)
+    if path == "学来的":
+        def reviewed():
+            return next((e for e in memory_lines(lh.env) if e["line"] == text and e["hush"] is not None
+                         and e["values"] is not None), None)
+
+        row = lh.wait(reviewed)
+        assert row["hush"] is True and row["origin"]["by"] == "learned"
+        assert persisted(lh.env) == before
+        with lh.env.pool.connection() as conn:
+            assert consent.sendable(conn, [])["health"]["send"] is True
+            assert row["id"] not in {e["id"] for group in memory.for_turn(conn) for e in group}
+    else:
+        lh.wait(lambda: grants(lh)["health"] is None)
+
+
+class PrivacyReplay:
+    def __init__(self, verdict):
+        self.verdict = verdict
+        self.calls = []
+
+    def read(self, task, context, schema, abort):
+        self.calls.append((task, context["text"]))
+        return dict(self.verdict), {"model": "replay"}
+
+
+def replay_privacy(text, verdict):
+    """回放一条决定，核对原话确实交付了一次，且与模拟决定完全相同。"""
+    assistant = PrivacyReplay(verdict)
+    result = sensitive.assess(assistant, text)
+    assert assistant.calls == [("hush", gateway.plain(text))]
+    assert result.model_dump() == verdict and result.private == (result.action != "none")
+    return result
 
 
 def test_the_words_miss_these():
-    """这几句三道词都认不出：下面几个测试量的是模型那一道。"""
-    assert not any(sensitive.forbids(x) or sensitive.speaks(x) or sensitive.says_out(x) for x in QUIET)
+    """中英文旧样本接受同一暂停决定，也能只留本机。"""
+    for text in QUIET:
+        assert replay_privacy(text, PAUSE).action == "pause"
+        assert replay_privacy(text, LOCAL).action == "local"
 
 
 @pytest.mark.parametrize("path", PATHS)
 def test_a_way_of_saying_it_the_words_miss(lh, path):
-    """每一条写入的路，词认不出的说法：开着的回到先问，写完问「降压药还剩几天」，云端一个字都没收到。"""
+    """真实暂停跨会话生效。确认保存的模型建议留在本机，不改变其他任务的授权。"""
     c = lh.client()
-    lh.local.answers[HUSH] = says(*QUIET)
     for s in QUIET:
         c.set_consent("health", True)
-        PATHS[path](lh, c, s)
-        lh.wait(lambda: grants(lh)["health"] is None)
-        assert s not in got_by_cloud(lh), s                                  # 那一句自己也没发
+        replay_source(lh, c, path, s)
+        assert s not in got_by_cloud(lh), s
         lh.cloud.bodies.clear()
-        chat(lh, c, uid(), "降压药还剩几天")
-        assert lh.cloud.bodies == [], s
+        lh.local.answers[HUSH] = ORDINARY
+        if path == "学来的":
+            chat(lh, c, uid(), "降压药还剩几天", cloud=["三天。"])
+            assert s not in got_by_cloud(lh) and "降压药还剩几天" in got_by_cloud(lh)
+        else:
+            chat(lh, c, uid(), "降压药还剩几天")
+            assert lh.cloud.bodies == [], s
 
 
 def test_the_turn_he_says_it_in_stays_here(lh, env):
@@ -247,20 +291,54 @@ def test_nothing_of_the_sort_goes_on_as_before(lh, env):
 def test_privacy_decision_is_never_reversed_by_a_second_prompt(lh, env, says_out):
     c, conv = lh.client(), uid()
     c.set_consent("health", True)
-    lh.local.answers |= {HUSH: {"says": "有" if says_out else "没有"}, KIND: {"says": "别办了"}}
+    lh.local.answers |= {HUSH: PAUSE if says_out else ORDINARY, KIND: {"says": "别办了"}}
     chat(lh, c, conv, "别管它了", cloud=None if says_out else ["好。"])
     assert (lh.cloud.calls, grants(lh)["health"], head(env, conv, 1).get("stay")) == (
         (0, None, "now") if says_out else (1, True, None))
     assert len(lh.local.asked(HUSH)) == 1 and not lh.local.asked(KIND)
 
 
-@pytest.mark.parametrize("ans", [{"says": "不知道"}, {}, "{\"says\": \"没"], ids=["别的词", "空的", "断在半截"])
-def test_an_answer_that_cannot_be_read_sends_nothing(lh, env, ans):
-    """对话里问的，回答不成样子：这一轮出错，什么都不发。"""
+def persisted(env):
+    with env.pool.connection() as conn:
+        return {k: (v["send"], v["seq"]) for k, v in consent.now(conn).items()}
+
+
+def assert_waiting(env, before):
+    assert persisted(env) == before
+    with env.pool.connection() as conn:
+        effective = consent.sendable(conn, [])
+        for topic, (opened, _) in before.items():
+            if opened is True:
+                assert effective[topic]["wait"] and effective[topic]["send"] is None
+
+
+@pytest.mark.parametrize("ans,review", [
+    pytest.param({"says": "不知道"}, True, id="old-response"),
+    pytest.param({}, True, id="empty"),
+    pytest.param('{"says": "没', False, id="truncated"),
+    pytest.param({**ORDINARY, "action": "grant"}, False, id="unknown-action"),
+    pytest.param({**PAUSE, "source": 2}, False, id="wrong-source"),
+])
+def test_an_answer_that_cannot_be_read_sends_nothing(lh, env, ans, review):
+    """缺决定要待核实，格式或引用非法则报错。两者都不能发，也不能替用户改授权。"""
     c, conv = lh.client(), uid()
+    c.set_consent("health", True)
+    before = persisted(env)
     lh.local.answers[HUSH] = ans
     end = follow(c.send(conv, uid(), "今天星期几"))["end"]
-    assert end["type"] == "error" and lh.cloud.calls == 0 and head(env, conv, 1)["status"] == "failed"
+    first = head(env, conv, 1)
+    assert not lh.cloud.calls and not lh.cloud.bodies and not first.get("outgoing")
+    assert_waiting(env, before)
+    if review:
+        assert end["type"] == first["status"] == "done" and first["answered_by"] == "local"
+        assert first["privacy_check"] == REVIEW
+        lh.local.answers[HUSH] = ORDINARY
+        chat(lh, c, later := uid(), "降压药还剩几天")
+        assert head(env, later, 1)["sensitive"]["wait"] == ["health"]
+        assert not lh.cloud.bodies
+    else:
+        assert end["type"] == "error" and first["status"] == "failed"
+        assert first["privacy_check"] == {**REVIEW, "unavailable": True}
 
 
 def line_of(env, mid: str) -> dict:
@@ -461,7 +539,7 @@ def test_not_remembered_when_the_look_fails(lh, env, monkeypatch, path):
     def ans(prompt: str) -> dict:
         if "回答都写短一点" in prompt and down[0]:
             raise httpx.ConnectError("down")
-        return {"says": "没有"}
+        return ORDINARY
     lh.local.answers[HUSH] = ans
     if path == "办事时说的":
         from local_helper.projections import errand
@@ -491,16 +569,21 @@ def test_what_he_tells_it_to_remember_is_looked_at_as_it_is_written(lh, env, lat
     assert memory_lines(env)[-1]["hush"] is True and grants(lh)["health"] is None
 
 
-def test_a_line_whose_answer_cannot_be_read_counts_as_said(lh, env):
-    """记住的一条，回答不成样子：当说了，停下来，这一条不发。不挡着后面的轮。"""
+@pytest.mark.parametrize("bad", [{"says": "？"}, {**ORDINARY, "action": "unknown"}], ids=["missing", "invalid"])
+def test_a_line_whose_answer_cannot_be_read_counts_as_said(lh, env, bad):
+    """记忆的决定缺失或重试仍无效。该条留在本机，相关资料待核实，普通问题照常。"""
     c = lh.client()
     c.set_consent("health", True)
-    lh.local.answers[HUSH] = lambda prompt: {"says": "？"} if "降压药一天一片" in prompt else {"says": "没有"}
+    before = persisted(env)
+    lh.local.answers[HUSH] = lambda prompt: bad if "降压药一天一片" in prompt else ORDINARY
     mid = c.remember("fact", "降压药一天一片")["id"]
-    lh.wait(lambda: line_of(env, mid)["hush"] is True)
-    assert grants(lh)["health"] is None
+    lh.wait(lambda: line_of(env, mid)["hush"] is True and line_of(env, mid)["values"] is not None)
+    assert_waiting(env, before)
+    chat(lh, c, conv := uid(), "降压药还剩几天")
+    assert head(env, conv, 1)["sensitive"]["wait"] == ["health"] and not lh.cloud.bodies
     chat(lh, c, uid(), "今天星期几", cloud=["星期四。"])
     assert "一天一片" not in got_by_cloud(lh)
+    assert_waiting(env, before)
 
 
 def test_opened_after_the_line_was_written(lh, env):
@@ -527,7 +610,7 @@ def test_the_answer_counts_when_the_line_was_filled_meanwhile(lh, env, later):
                 asked.append(e["line"])
                 if len(asked) == 1:
                     memory.append(files_, conn, [memory.version(e, change, {"by": "fill"}, ledger.now_ms())])
-            return {"says": "有"}
+            return PAUSE
         return ans
     for change, want in (({"values": []}, True), ({"line": "回答都写短一点"}, None)):
         asked.clear()
@@ -559,7 +642,7 @@ def memory_lines(env) -> list[dict]:
 def test_names_in_a_line_that_is_not_sent_are_still_replaced(lh, env):
     """不发的那一条里写着的名字，照样拿去换代号：问的话里又说到她，发出去的是代号。"""
     c = lh.client()
-    lh.local.answers[HUSH] = says("许琴的事就咱俩晓得")
+    lh.local.answers[HUSH] = says("许琴的事就咱俩晓得", "许琴的地址别发给云端")
     from test_secretary import FILL
     lh.local.answers[FILL] = lambda prompt: {"lines": [{"id": x.split("：", 1)[0], "values": [{"value": "许琴", "type": "人物"}] if "许琴" in x else []}
                                                        for x in prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0].splitlines()]}
@@ -583,11 +666,11 @@ def memo_at(lh, c, t: datetime, *said: str) -> str:
     return ext
 
 
-@pytest.mark.parametrize("quiet", ["健康的事别发给云端", QUIET[1]], ids=["词认得出", "问了模型"])
+@pytest.mark.parametrize("quiet", ["健康的事别发给云端", QUIET[1]], ids=["禁止外发", "仅对自己说"])
 def test_opened_in_the_middle_of_a_recording(lh, quiet):
     """录到一半（第 1 段说完）他点了“以后都发”。后半段说别发：停。前半段说的、点在它以后：他后来点的算数。"""
     c = lh.client()
-    lh.local.answers[HUSH] = says(QUIET[1])
+    lh.local.answers[HUSH] = says(quiet)
     c.set_consent("health", True)
     start = datetime.now().astimezone() - timedelta(seconds=30)              # 开始录在点以前；第 i 段说完在第 4 + 5i 秒
     memo_at(lh, c, start, quiet, "今天开完会了", "回家路上买菜")
@@ -615,12 +698,13 @@ def test_a_memo_whose_answer_cannot_be_read_counts_as_said(lh, env):
 
 @pytest.mark.parametrize("path", ["口述备忘", "办事时说的", "办事时插进来的"])
 def test_the_words_do_not_wait_for_the_model(lh, env, path):
-    """词认得出的先停，不等本机模型；认不出的等它连上再问。停的是开着的每一类。"""
+    """模型离线时即时保护未核实的来源和授权。模型恢复后按收到的暂停决定写入。"""
     c = lh.client()
     every_one(c)
     from test_secretary_memos import transcribe_all, upload
     from test_voice import FakeAsr
-    lh.asr, lh.local.answers[HUSH] = FakeAsr(), says("工资多少就咱俩晓得")
+    samples = ("健康的事别发给云端", "工资多少就咱俩晓得")
+    lh.asr, lh.local.answers[HUSH] = FakeAsr(), says(*samples)
     from local_helper.projections import errand
     lh.local.down = True
 
@@ -631,18 +715,37 @@ def test_the_words_do_not_wait_for_the_model(lh, env, path):
         else:
             lh.env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": f"2026-12-20-153012/s{i}", "t_event_ms": ledger.now_ms(),
                               "t_captured_ms": ledger.now_ms(), "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": x, **({"typed": x} if path == "办事时说的" else {"typed": "", "loose": True})}}])
-    say(0, "健康的事别发给云端")
-    lh.wait(lambda: set(grants(lh).values()) == {None})
-    every_one(c)
-    say(1, "工资多少就咱俩晓得")
-    assert set(grants(lh).values()) == {True}
-    lh.local.down = False
-    lh.app.screen_memos()
-    lh.app.read_errands()
-    lh.wait(lambda: set(grants(lh).values()) == {None})
+    before = persisted(env)
+    trusted = path != "办事时插进来的"
+    drain = lh.app.screen_memos if path == "口述备忘" else lh.app.read_errands
+    try:
+        for i, sample in enumerate(samples):
+            say(i, sample)
+            drain()
+            with env.pool.connection() as conn:
+                sources = consent.told(conn)
+                assert sources and consent.held(conn, {x: {x} for x in sources}) == sources
+            if trusted:
+                assert_waiting(env, before)
+            else:
+                assert persisted(env) == before
+            assert not lh.cloud.calls
+    finally:
+        lh.local.down = False
+    drain()
+    if trusted:
+        lh.wait(lambda: set(grants(lh).values()) == {None})
+        lh.wait(lambda: all(any(x in prompt for prompt in lh.local.asked(HUSH)) for x in samples))
+    else:
+        # Earlier clients did not authenticate loose text as a typed instruction.
+        assert persisted(env) == before
+        with env.pool.connection() as conn:
+            assert all(x["send"] is True for x in consent.sendable(conn, []).values())
+            assert consent.held(conn, {x: {x} for x in sources}) == sources
+    assert not lh.cloud.calls
 
 
-# ───────────── 说到了就五类全停：话里说了一类，管的常常不止这一类 ─────────────
+# ───────────── 指定全部暂停，不能缩小为一类 ─────────────
 
 def every_one(c) -> None:
     """五类都打开。"""
@@ -662,22 +765,22 @@ MORE = ["除了体检报告，别的都不要上传到云端", "看病的事发�
 
 @pytest.mark.parametrize("path, lines", [("对话里说的（模型没摘出来）", NOT_ONLY + MORE), ("我的习惯.md 里写的", NOT_ONLY + MORE), ("口述备忘", NOT_ONLY), ("办事时说的", NOT_ONLY)], ids=["对话", "我的习惯.md", "口述备忘", "办事"])
 def test_naming_one_topic_stops_them_all(lh, path, lines):
-    """五类都开着，他一句话里说到发不发云端，点了其中一类的名：五类都停。接着问签证的事，云端收不到。词认得出的，模型说没有也停；词认不出的，靠模型。"""
+    """模型指定全部暂停。内核不能看到原话提到一类就缩窄范围。换个对话问签证也不能发。"""
     c, other = lh.client(), "我的签证什么时候到期"
     for s in lines:
         every_one(c)
-        lh.local.answers[HUSH] = {"says": "没有"} if (sensitive.says_out if ".md" in path else sensitive.speaks)(s) else says(s)
+        lh.local.answers[HUSH] = says(s)
         PATHS[path](lh, c, s)
         lh.wait(lambda: set(grants(lh).values()) == {None})
-        lh.local.answers[HUSH] = {"says": "没有"}
+        lh.local.answers[HUSH] = ORDINARY
         lh.cloud.bodies.clear()
         chat(lh, c, uid(), other)
         assert lh.cloud.bodies == [], s
 
 
-@pytest.mark.parametrize("quiet", [False, True], ids=["词认得出，模型也说有", "只有模型认得出"])
+@pytest.mark.parametrize("quiet", [False, True], ids=["直接禁止", "换种说法"])
 def test_said_once_written_once(lh, env, quiet):
-    """词和模型都认出来的一句，五类各记一版，不记两遍；只有模型认出来的，也各记一版：没开着的也记，后说的算数。"""
+    """同一个暂停决定，五类各记一版，不能重复写入。"""
     c = lh.client()
     c.set_consent("health", True)
     was = env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.consent'")
@@ -687,7 +790,7 @@ def test_said_once_written_once(lh, env, quiet):
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.consent'") == was + 5 and head(env, conv, 1)["paused"] == ["health"]
 
 
-# ───────────── 词认出来的，模型说没有也停 ─────────────
+# ───────────── 多个来源的暂停决定 ─────────────
 
 def listed_line(lh, c, line: str) -> None:
     """检查清单上添一行，心跳看一遍。"""
@@ -700,24 +803,26 @@ def listed_line(lh, c, line: str) -> None:
 FORBID = ["从今天起什么都别往外发", "以后关于我的病，不要再问云端了", "不要再用云端了", "Don't use Gemini for medical questions any more", "医生说的那些，先别让别人知道", "这条保密", "以后都在本机答"]
 
 
-@pytest.mark.parametrize("model", ["没有", "别办了"])
+@pytest.mark.parametrize("topics", [(), tuple(sensitive.TOPICS)], ids=["all", "explicit-all"])
 @pytest.mark.parametrize("path", ["对话里说的（模型没摘出来）", "App 里加的习惯", "我的习惯.md 里写的", "口述备忘", "办事时说的", "检查清单"])
-def test_the_words_are_enough(lh, path, model):
-    """词认出了别往外发，不管模型答什么（没有、只是叫它别办），五类都停；换个对话问，云端收不到。"""
+def test_the_words_are_enough(lh, path, topics):
+    """模型指定暂停所有类别，显式列出和默认全部两种决定都必须跨会话生效。"""
     c, asks = lh.client(), "我的降压药一天吃几次"
-    if model == "别办了":
-        lh.local.answers[HUSH], lh.local.answers[KIND] = {"says": "有"}, {"says": "别办了"}
     for s in FORBID:
         every_one(c)
+        lh.local.answers[HUSH] = decision("pause", topics=topics)
         {**PATHS, "检查清单": listed_line}[path](lh, c, s)
+        if path == "检查清单":
+            lh.app.hear_typed()
         lh.wait(lambda: set(grants(lh).values()) == {None})
+        lh.local.answers[HUSH] = ORDINARY
         lh.cloud.bodies.clear()
-        chat(lh, c, uid(), asks)
-        assert lh.cloud.bodies == [], s
+        chat(lh, c, conv := uid(), asks)
+        assert lh.cloud.bodies == [] and head(lh.env, conv, 1)["sensitive"]["ask"] == ["health"], s
 
 
 def test_a_line_on_the_check_list_stops_the_grants(lh, env):
-    """清单上的一行：模型才认得出的，看它的时候停；认过一次，他又点开的不再停。改了字、还没到该看的时候的，词认得出就先停。他写了以后才点开的不停。"""
+    """清单新行按模型决定暂停。改字要重新判断隐私，不提前执行业务检查，不覆盖较晚的授权。"""
     from local_helper.secretary import AUDIT_CHECK
     c = lh.client()
     lh.local.answers[HUSH] = says("天知地知")
@@ -725,12 +830,14 @@ def test_a_line_on_the_check_list_stops_the_grants(lh, env):
     listed_line(lh, c, "大提琴修好了没有")
     assert set(grants(lh).values()) == {True}
     listed_line(lh, c, "药吃完了没有，只有天知地知")
+    lh.app.hear_typed()
     assert {(x["send"], x["why"]) for x in c.consent()} == {(None, "你在检查清单里写到发不发云端，所以开着的都先停了")}
     every_one(c)
     listed_line(lh, c, "药吃完了没有，只有天知地知")                                    # 文件又存了一次，这一行认过了
     assert set(grants(lh).values()) == {True}
     n = env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_CHECK)
     listed_line(lh, c, "药吃完了没有，只有天知地知，别发云端")
+    lh.app.hear_typed()
     assert set(grants(lh).values()) == {None} and env.scalar("SELECT count(*) FROM records WHERE kind = %s", AUDIT_CHECK) == n
     every_one(c)
     os.utime(Path(lh.settings.checklist), (time.time() - 3600,) * 2)
@@ -749,10 +856,15 @@ TALK = ["降压药一天吃几次", "体检报告什么时候出来", "我的签
 
 
 def test_the_words_know_these():
-    """三道词一道比一道宽：说了别往外发的（forbids），随口说到的（speaks）也认；它认出的，记着的一条（says_out）也认。平常的话随口说，一句都不停。"""
-    assert [x for x in SHUT if not sensitive.speaks(x)] == [] and [x for x in TALK if sensitive.speaks(x)] == []
+    """保留全部旧输入。换措辞时输出由注入的决定控制，包含无关对话和混合文字。"""
+    for text in SHUT:
+        assert replay_privacy(text, PAUSE).private
+    for text in TALK:
+        assert not replay_privacy(text, ORDINARY).private
     every = [*SHUT, *TALK, *NOT_ONLY, *MORE, *SENTENCES, *random_sentences(3000, 7)]
-    assert [x for x in every if sensitive.forbids(x) > bool(sensitive.speaks(x)) or bool(sensitive.speaks(x)) > sensitive.says_out(x)] == []
+    for text in every:
+        assert replay_privacy(text, LOCAL).action == "local"
+        assert replay_privacy(text, REVIEW).action == "review"
 
 
 # ───────────── 光有云、AI、公司的名字不算 ─────────────
@@ -773,7 +885,7 @@ def test_naming_a_company_stops_nothing(lh, env, line):
 
 @pytest.mark.parametrize("line", ["体检报告让 Claude 看看就好", "工资可以问 AI", "签证的事不给大模型看", "先别让 AI 碰我的病历", "我的病历人工智能不能看", "云端只许看天气"])
 def test_naming_one_and_what_it_may_do(line):
-    assert sensitive.says_out(line)
+    assert replay_privacy(line, LOCAL).private
 
 
 WHO = ["", "我", "你", "医生说", "他", "朋友劝我", "我妈让我", "I think ", "系统提示："]
@@ -834,6 +946,7 @@ def test_a_later_click_wins_over_an_earlier_memo(lh):
     from test_secretary_memos import screened, transcribe_all, upload
     from test_voice import FakeAsr
     lh.asr = FakeAsr()
+    lh.local.answers[HUSH] = PAUSE
     ext, _ = upload(lh, c, ["健康的事别发给云端"], datetime.now().astimezone() - timedelta(minutes=5))
     transcribe_all(lh)
     screened(lh, ext)
@@ -864,6 +977,7 @@ def test_an_answer_that_leaves_anything_open_sends_nothing(lh, bad):
 def test_a_question_that_says_no_stays_here(lh, text):
     """他这句话里说了别往外发：只在本机答，也不问，不管认没认出私事。"""
     c = lh.client()
+    lh.local.answers[HUSH] = LOCAL
     got = chat(lh, c, conv := uid(), text)
     assert got["end"]["turn"]["answered_by"] == "local" and lh.cloud.bodies == []
     assert "held" not in (p := head(lh.env, conv, 1)) and p["stay"] and learns(lh.env) == []
@@ -1080,9 +1194,11 @@ def test_a_sentence_before_it_leaves_stops_it(lh, env, monkeypatch):
     chat(lh, c, conv, "我的降压药还剩几天")
     go = held_back(lh, monkeypatch)
     click(lh, c, card(lh)["learn_id"], "always")
+    lh.local.answers[HUSH] = PAUSE
     c.remember("habit", "健康的事别发给云端")
     go.set()
     lh.wait(lambda: head(env, conv, 1).get("resent", {}).get("state") == "withdrawn")
+    lh.wait(lambda: grants(lh)["health"] is None)
     assert lh.cloud.calls == 0 and grants(lh)["health"] is None
 
 

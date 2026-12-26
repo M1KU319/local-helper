@@ -149,7 +149,7 @@ def remind(pool, s: Settings, text: str, *, at: str | None = None, within: str |
         recs.append(ledger.record(REMINDER, rid, payload, t))
         blobs = BlobStore(s.blob_dir)
         kernel.background(conn, blobs, recs, s.max_batch_bytes)
-        consent.typed(conn, blobs, s.max_batch_bytes, typed, text)
+        consent.typed(conn, blobs, s.max_batch_bytes, typed)
     return payload
 
 
@@ -210,7 +210,7 @@ def sends(pool, s: Settings, topic: str | None, how: str | None) -> None:
         consent.choose(files, topic, SENDS[how], {"by": "cli"}, "你用命令行改的")
     with pool.connection() as conn:
         for x in consent.now(conn).values():
-            state = {True: "以后都发", False: "不发", None: "每次先问"}[x["send"]]
+            state = x["wait"] or {True: "以后都发", False: "不发", None: "每次先问"}[x["send"]]
             when = f"{datetime.fromtimestamp(x['changed_ms'] / 1000):%Y-%m-%d %H:%M}  {x['why']}" if x["changed_ms"] else "没定过"
             print(f"{x['topic']:<7} {x['name']}：{state}  {when}")
 

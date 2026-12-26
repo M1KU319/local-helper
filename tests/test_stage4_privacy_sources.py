@@ -1,11 +1,12 @@
 """跨入口隐私回归。合成来源只能在本机看，单独核对后续不相关对话的真实发送边界。"""
 
 import pytest
+from privacy_decision import ORDINARY, PAUSE, LOCAL
 
 from test_consent_sources import step
 from test_secretary import HUSH, uid
 from test_secretary_consent import PATHS, got_by_cloud, grants, lh, listed_line, memory_lines, spoken_memo  # noqa: F401
-from test_stage4_privacy_pause import CAMERA, NO, STOP, probe, snapshot
+from test_stage4_privacy_pause import CAMERA, STOP, probe, snapshot
 from test_stage4_sources import send
 
 from local_helper.secretary import cli, consent, errands
@@ -44,7 +45,7 @@ def test_only_a_real_stop_changes_later_consent(lh, request, write, text, expect
     c.set_consent("health", True)
     c.set_consent("money", False)
     before = snapshot(lh)
-    lh.local.answers[HUSH] = NO
+    lh.local.answers[HUSH] = LOCAL if expected else PAUSE
     write(lh, c, text)
     stay, held = lh.wait(lambda: assessed(lh))
     request.node.user_properties.extend([("stay", str(stay)), ("held", str(held))])
@@ -72,11 +73,27 @@ def test_unjudged_errand_stays_local_during_outage(lh, request):  # noqa: F811
         assert not lh.cloud.calls
     finally:
         lh.local.down = False
-    lh.local.answers[HUSH] = NO
+    lh.local.answers[HUSH] = ORDINARY
     lh.app.read_errands()
     assert lh.wait(lambda: assessed(lh)) == (False, False)
-    probe(lh, c, True, request)
+    verify_pending(lh, c, request, before)
+
+
+def verify_pending(lh, c, request, before):
+    """A later assessment of the source may not undo the disclosure fence."""
     assert snapshot(lh) == before
+    with lh.env.pool.connection() as conn:
+        row = consent.sendable(conn, [])["health"]
+        assert row["send"] is None and row["wait"]
+    from test_stage4_privacy_pause import signed, PROBE
+    lh.local.answers[HUSH] = ORDINARY
+    end, result = signed(lh, c, PROBE, local=False)
+    assert end["type"] == "done" and result["answered_by"] == "local"
+    assert result["sensitive"]["wait"] == ["health"] and not lh.cloud.calls
+    assert snapshot(lh) == before
+    c.set_consent("health", True)
+    probe(lh, c, True, request)
+
 
 def check_memory(lh, c, request, before, text, stop):
     """等后台填完，核对记忆的私密标记、来源门禁、每类授权的实写次数和下一轮。"""
@@ -110,7 +127,7 @@ def test_written_memory_does_not_conflate_local_with_pause(lh, request, path, te
     c.set_consent("health", True)
     c.set_consent("money", False)
     before = snapshot(lh)
-    lh.local.answers[HUSH] = NO
+    lh.local.answers[HUSH] = PAUSE if stop else LOCAL
     PATHS[path](lh, c, text)
     check_memory(lh, c, request, before, text, stop)
 
@@ -121,7 +138,7 @@ def test_remembered_copy_cannot_issue_another_pause(lh, request, web):  # noqa: 
     c.set_consent("health", True)
     c.set_consent("money", False)
     before = snapshot(lh)
-    lh.local.answers[HUSH] = NO
+    lh.local.answers[HUSH] = lambda prompt: PAUSE if STOP in prompt else ORDINARY
     prefix = "请记下这段文字。\n"
     spans = [dict(kind="web", start=len(prefix), end=len(prefix + STOP))] if web else []
     action = dict(tool="remember", kind="fact", section="其他", line=STOP, values=[],
@@ -150,11 +167,40 @@ def test_unresolved_typed_input_is_not_a_persistent_grant_change(lh, request, ag
         assert snapshot(lh) == before and not lh.cloud.calls
     finally:
         lh.local.down = False
-    lh.local.answers[HUSH] = {"says": again}
+    lh.local.answers[HUSH] = PAUSE if again == "有" else LOCAL
     lh.app.hear_typed()
     assert lh.wait(lambda: assessed(lh)) == (True, True)
     with lh.env.pool.connection() as conn:
         assert not consent.waiting(conn, [])
-    probe(lh, c, None if again == "有" else True, request)
     if again == "没有":
-        assert snapshot(lh) == before
+        verify_pending(lh, c, request, before)
+    else:
+        probe(lh, c, None, request)
+
+
+@pytest.mark.parametrize("write", [listed_line, spoken_memo, errand, command], ids=["checklist", "memo", "errand", "typed"])
+def test_reference_alone_never_changes_permissions(lh, write):
+    c = lh.client()
+    c.set_consent("health", True)
+    before = snapshot(lh)
+    lh.local.answers[HUSH] = lambda p: PAUSE if STOP in p else ORDINARY
+    write(lh, c, "> " + STOP)
+    assert lh.wait(lambda: assessed(lh)) == (True, True)
+    assert snapshot(lh) == before and not lh.cloud.calls
+    assert all(STOP not in p for p in lh.local.asked(HUSH))
+
+
+def test_legacy_negative_flag_cannot_replace_disclosure_proof(env):
+    from local_helper.secretary import FACT, SERVER, ledger, memory
+    from local_helper.ingest import LEDGER_LOCK
+    rows = [memory.new(FACT, f"f{n}", line, None, [], {"by": "written"}, None, {"by": "file"},
+                       ledger.now_ms(), hush=False) for n, line in enumerate((STOP, STOP, CAMERA), 1)]
+    rows[0]["payload"].pop("privacy_version")
+    with env.pool.connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        ledger.append(conn, env.ctx.blobs, SERVER, rows, 1 << 20)
+        facts, _ = memory.for_turn(conn)
+        assert [e["id"] for e in facts] == ["f3"]
+        assert {e["id"]: e["may_tell_outside"] for e in memory.local_objs(conn, memory.active(conn))} == {
+            "f1": False, "f2": False, "f3": True}
+        assert set(r["id"] for r in memory.active(conn)) == {"f1", "f2", "f3"}

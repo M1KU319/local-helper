@@ -42,7 +42,7 @@ def job(env, tmp_path, monkeypatch):
     app = SimpleNamespace(pool=env.pool, ctx=env.ctx, s=SimpleNamespace(errand_dir=tmp_path),
                           memory_files=lambda: files, catch_up=lambda: None, private_memory=lambda *a: False,
                           assistant=assistant)
-    monkeypatch.setattr(consent, "heard", lambda app, said, *a: privacy.extend(said) or True)
+    monkeypatch.setattr(consent, "heard", lambda app, said, *a, **kw: privacy.extend(said) or True)
     env.w.upload([dict(source=work.SOURCE, kind=work.SAID, ext_id=KEY, t_event_ms=ledger.now_ms(),
                        payload=dict(session="s", turn=0, errand=EID, typed="离线样本甲 [Pasted Content 4 chars]",
                                     said="离线样本甲 网页内容"))])
@@ -53,7 +53,7 @@ def test_memory_stays_local_and_source_erasure_removes_trace(job, env):
     app, row, settings, calls, privacy = job
     errands.handle(app, row)
     assert calls == [{"user": "离线样本甲"}]
-    assert privacy[0][0] == row["payload"]["said"]
+    assert privacy[0][0] == "离线样本甲" and "网页内容" not in privacy[0][0]
     assert errands.next_waiting(app) is None
     with env.pool.connection() as conn:
         audit = ledger.head(conn, AUDIT_REMEMBER, KEY)["payload"]

@@ -2,6 +2,7 @@
 本地模型、云端模型、APNs 都是测试里的假服务（httpx.MockTransport），不连任何真的模型和 Apple。"""
 
 from __future__ import annotations
+from privacy_decision import ORDINARY
 
 import asyncio
 import io
@@ -150,7 +151,7 @@ class FakeLocal:
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {SUPPLEMENT: {"publish": True}, ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
                         REMEMBER: {"items": []}, WORTH: {"tells": False}, JOTS: {"items": []}, SAID: all_told, TOLD: all_answered, SWAP: CHANGED, LASTING: lasted, ORDERS: other_rules, SETTING: no_setting, STANDING: all_his, ASIDE: all_reasons, FILL: fill_none, CORRECT: {"changes": []}, WHICH: {"is": "没问这些", "n": []}, LEARN: {"kind": "unsure", "about": None, "same": [], "until": None, "on": None, "but": None},
-                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: {"says": "没有"}, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
+                        SAME: {"same": []}, SCAN: {"names": []}, WORDS: plain_words, SENSITIVE: nothing, HUSH: ORDINARY, KIND: {"says": "别往外说"}, KEPT: {"told": []}, LOCAL_ANSWER: {"points": [], "open": [], "answer": "本机答的"},
                         JUDGE: {"what": "看不出是什么", "kind": "其他", "verdict": "拿不准"},
                         LOOK: {"what": "不知道", "open": "没出处", "tied": True}, KNOW: {"what": "说得出", "know": "知道"},
                         USE: {"what": "看不出", "use": "看不出"}, LEVEL: {"what": "软件", "level": "不是地方"},

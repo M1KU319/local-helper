@@ -878,6 +878,10 @@ class Entrance:
                                                      "turn": turn, "tz": tz, **({"scope": scope} if scope is not None else {})}, t))
             rows = {r["kind"]: r for r in (ledger.by_seq(conn, s) for s in ledger.append(
                 conn, self.ctx.blobs, device_id, recs, self.s.max_batch_bytes))}
+            if scope and scope.get("suspend"):
+                consent.pause(conn, self.ctx.blobs, self.s.max_batch_bytes,
+                              {"by": "talk", "conversation_id": conv, "turn": turn, "signed": True},
+                              topics=scope["suspend"])
         self.catch_up()
         accepted = {"type": "accepted", "turn": turn, "message": ledger.message_obj(rows[MESSAGE])}
         if new:
@@ -901,7 +905,7 @@ class Entrance:
         assistant = self.assistant
         if run is not None:
             assistant = replace(assistant, guard=lambda: self._authorize_dispatch(run, snap.since, snap))
-        return sensitive.says_out(line) or memory.hushed(lambda: sensitive.hush(assistant, line, run and run.abort))
+        return memory.hushed(lambda: sensitive.assess(assistant, line, run and run.abort).private)
 
     def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None,
                 chain=None, completed=()):
@@ -1531,7 +1535,7 @@ class Entrance:
                                    [ledger.record(REMINDER, rid, {**p, **change}, now)], self.s.max_batch_bytes)
             if c:                                    # 更正记录记在入口名下（和别的它写的记录一样）
                 ledger.append(conn, self.ctx.blobs, SERVER, [c], self.s.max_batch_bytes)
-                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, consent.Typed(c["kind"], c["ext_id"]), reason or "")
+                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, consent.Typed(c["kind"], c["ext_id"]))
             row = ledger.by_seq(conn, seq)
         self.catch_up()
         return ledger.reminder_obj(row)
@@ -1823,7 +1827,7 @@ class Entrance:
 
     def write(self, recs: list[dict], *, since: int | None, conv: str | None = None, message_id: str | None = None,
               memo: dict | None = None, step: tuple[str, dict] | None = None, errand: int | None = None,
-              reminder_id: str | None = None, typed: tuple[consent.Typed, str] | None = None, watch=None) -> list[int]:
+              reminder_id: str | None = None, typed: consent.Typed | None = None, watch=None) -> list[int]:
         """入口自己写的一批（记在 dev_secretary 名下），写完投影器 chat 追上。返回写进去的编号（拒收的不在里面）。
         since：写这批以前最早从总账读东西那一刻的最大编号（erase.ledger_top，读以前取）；这以后有记录被彻底删了：不写，抛
         gateway.Stale，重新读了再来。None：这批里没有一个字是从总账读来的、照读来的东西答的。每个调用方都要说。
@@ -1860,7 +1864,7 @@ class Entrance:
             if watch is not None:
                 kernel.verify(conn, recs, seqs)
             if typed is not None:
-                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, *typed)
+                consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, typed)
         self.catch_up()
         return seqs
 

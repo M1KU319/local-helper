@@ -2,6 +2,7 @@
 import json
 
 import pytest
+from privacy_decision import LOCAL
 
 from test_agent_kernel import accepted, commit, create, head, lh, plan, uid
 from test_stage3_actions import counts
@@ -90,7 +91,7 @@ def test_initial_adaptive_view_is_counted_only_when_dispatched(lh, workflow, req
     class Local:
         def infer(self, req, abort):
             if req.task == "hush":
-                return Reply({"says": "有"})
+                return Reply(LOCAL)
             if req.task in ("actions", "outline"):
                 data = json.loads(req.prompt.splitlines()[-1])["input"]
                 sent.append((req.task, {r["id"]: r["version"] for r in data["reminders"]}))

@@ -3,6 +3,7 @@
 真的 uvicorn + 真的数据库 + 参考客户端；本地模型、云端是假服务，认私事的假模型认不出“谈跳槽”：拦得住只能靠出处。话全是编的。"""
 
 from __future__ import annotations
+from privacy_decision import ORDINARY
 
 import json
 import re
@@ -123,7 +124,7 @@ def test_a_turn_nobody_read_yet(lh, env, said):                          # noqa:
     说了的，它和它前面几轮说的别处不发，这个对话后面的只在本机答；没说的，照常发，历史照常带。"""
     c, conv = lh.client(), uid()
     chat(lh, c, conv, "我在和青栎公司谈跳槽", cloud=["祝顺利。"])
-    lh.local.answers[HUSH] = lambda prompt: {} if "天知地知" in prompt else {"says": "没有"}
+    lh.local.answers[HUSH] = lambda prompt: {} if "天知地知" in prompt else ORDINARY
     assert follow(c.send(conv, uid(), "刚才那件事只有天知地知"))["end"]["type"] == "error" and "heeded" not in head(env, conv, 2)
     kept_back(asked(lh, env, c), "chat.message")
     lh.local.answers[HUSH] = says("天知地知") if said else says()
@@ -144,7 +145,7 @@ def test_a_turn_nobody_read_yet(lh, env, said):                          # noqa:
 def test_nothing_leaves_until_it_was_read(lh, env):                      # noqa: F811
     """补认的时候本机模型用不了：这一轮出错，什么都不发。它自己那一句认过了，下回只补前面那一轮。"""
     c, conv = lh.client(), uid()
-    lh.local.answers[HUSH] = lambda prompt: {} if "天知地知" in prompt else {"says": "没有"}
+    lh.local.answers[HUSH] = lambda prompt: {} if "天知地知" in prompt else ORDINARY
     for text in ("那件事只有天知地知", "现在几点"):
         assert follow(c.send(conv, uid(), text))["end"]["type"] == "error"
     assert "heeded" not in head(env, conv, 1) and head(env, conv, 2)["heeded"] is True and lh.cloud.calls == 0

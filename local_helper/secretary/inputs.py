@@ -11,7 +11,7 @@ from typing import Literal, get_args
 
 from pydantic import Field
 
-from ..contracts import Conflict, Contract, DeniedTool
+from ..contracts import Conflict, Contract, DeniedTool, Topic
 
 
 class Span(Contract):
@@ -25,6 +25,7 @@ class Scope(Contract):
     targets: list[str] | None = None
     spans: list[Span] = []
     local_only: bool = False
+    suspend: list[Topic] = []  # Signed, restrictive only. Never accepted on an Agent action.
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,7 @@ class Message:
             targets = []
         return dict(tools=tools if self.user.strip() else [], targets=targets,
                     new_facts_only=bool(self.references and self.scope is None),
-                    local_only=bool(self.references or self.scope and self.scope.local_only))
+                    local_only=bool(self.references or self.scope and (self.scope.local_only or self.scope.suspend)))
 
     def view(self, source: str, *, current=False) -> dict:
         result = dict(user=self.user, source=source)
@@ -64,6 +65,8 @@ class Message:
         """Carry only boundaries into the existing turn. Never duplicate reference text."""
         if self.permissions["local_only"]:
             record["stay"] = "past"
+        if self.scope and self.scope.suspend:
+            record["suspended"] = list(dict.fromkeys(self.scope.suspend))
         if self.scope and self.scope.spans:
             record["material_spans"] = [s.model_dump() for s in self.scope.spans]
 

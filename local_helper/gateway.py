@@ -2,7 +2,7 @@
 认他本人的私事（sensitive.py：他定了不发、还没定的，这一轮只在本机答）→ 别往外说的一查：说没说到他说过别往外说的事（secretary/kept.py：说到了，
 这一轮只在本机答）→ 云端大模型回答 → 边收边换回真名。
 没配云端的 key：查完资料就只在本机答，后面几步都不做（什么都不发）。挑出的资料、改写的问题照抄了一大段原文：也不发，在本机答。
-他这句话里说了别往外发（_heed：先按词认，没认出来的问本机模型）：也只在本机答，不问（stay now）。
+他这句话里说了别往外发（_heed：本机 Agent 返回带来源、对象和范围的决定）：也只在本机答，不问（stay now）。
 什么能发：只看发的那一刻的授权（secretary/consent.py，一类一条，只有他点的能打开）。发出去的全文是两样拼的：
   这一轮新加的  认出的每一类此刻都开着；重答是他刚点了“这次发”的那几类
   前几轮的历史  只带 usable 的：云端好好答完的、当时认过私事的、它连同它带着的历史里有的每一类此刻都开着。“这次发”的只管那一次，
@@ -84,8 +84,8 @@ from . import runtime, cjk, dictionary, erase, homophones, ingest, query, sensit
 from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
-from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Result, Search, Supplement
-from .secretary import authority, inputs, receipts, session, tools
+from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Privacy, Result, Search, Supplement
+from .secretary import authority, inputs, ledger, receipts, session, tools
 from .embedder import Embedder
 from .projections import Ctx, errand
 from .projections.describe import DESCRIPTION
@@ -186,6 +186,10 @@ class NotConfigured(Exception):
 
 class Refused(BadAnswer):
     """外发前的材料校验未通过，禁止发送。"""
+
+
+class UnmaskedCredential(Refused):
+    """外发内容仍有可能未脱敏的凭据，错误中不保留原文。"""
 
 
 class AccessDenied(Exception):
@@ -1039,7 +1043,10 @@ def entities(listed: list[dict]) -> list[tuple[str, str]]:
 # 发出去以前的最后几步，网关（_prepare、_masked）和 ./do 问 Gemini（errand/expert.py）都走这几个
 def checked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]]) -> list[dict]:
     """发出前最后一查：每一条都查。"""
-    return [{**m, "content": p.final_check(m["content"], others)} for m in messages]
+    masked = [{**m, "content": p.final_check(m["content"], others)} for m in messages]
+    if any(sensitive.has_unmasked_credential(m["content"]) for m in masked):
+        raise UnmaskedCredential(sensitive.STAY["credential"])
+    return masked
 
 
 def rechecked(p: Pseudonymizer, messages: list[dict], others: list[tuple[str, str]], said: Iterable[str], asked: Iterable[str]) -> list[dict]:
@@ -1254,6 +1261,8 @@ def _items(rec: dict) -> str:
     ids = rec.get("receipt_targets") or []
     text = "\n".join(f"{n}. {line}" + (f" 〔{ids[n - 1]}〕" if n <= len(ids) and ids[n - 1] else "")
                      for n, line in enumerate(rows, 1))
+    if suspended := rec.get("suspended"):
+        text = "\n".join(filter(None, (text, f"已按随消息提交的设置暂停 {sensitive.names(suspended)} 的自动外发。")))
     if rec.get("receipt_first"):
         return ("本机操作结果\n" + text + "\n\n" if text else "") + receipts.REFERENCE
     return text
@@ -1859,35 +1868,48 @@ class Gateway:
         _check(abort)
         return prep
 
-    def _heed(self, question: str, rec: dict, clock: _Clock, stop: Callable[[], None], abort: Abort | None = None) -> None:
-        """Check only the signed instruction, both here and during catch-up.
-        Protect this turn on a broad signal. Only a binding restriction or a positive
-        privacy decision pauses standing grants. Failed classification stays unheeded.
-        """
-        risk = sensitive.speaks(question)
-        # Retain the two independent pieces of evidence, never a second copy of the text.
-        check = rec["privacy_check"] = {"screen": risk.value if risk else None, "hush": None}
-        if risk is sensitive.Exposure.BLOCK:
-            rec["stay"] = "now"
-        elif risk is sensitive.Exposure.PENDING:
-            rec.setdefault("stay", "scope")
-        paused = risk and risk.pauses
-        if paused:
-            stop()
-        check["hush"] = sensitive.hush(self.assistant, question, abort)
-        if check["hush"]:
-            rec["stay"] = "now"
-            if not paused:
-                stop()
+    def _heed(self, question: str, rec: dict, clock: _Clock, restrict: Callable[[Privacy], None],
+              abort: Abort | None = None) -> None:
+        """A single decision for the instruction. Material can only restrict its own source."""
+        try:
+            decision = (sensitive.assess(self.assistant, question, abort) if question.strip() else
+                        Privacy(source=1, action="local", target="source", topics=[]))
+        except (BadAnswer, ModelUnavailable):
+            # A later automatic retry can finish the turn audit but cannot undo the hold.
+            decision = Privacy.unresolved()
+            rec.update(stay="scope", privacy_check={**decision.model_dump(), "unavailable": True})
+            restrict(decision)
+            raise
+        rec["privacy_check"] = decision.model_dump()
+        if decision.private:
+            rec["stay"] = {"pause": "now", "review": "scope", "local": "source"}[decision.action]
+        if decision.target == "cloud":
+            restrict(decision)
         rec["prompts"], rec["heeded"] = {**rec.get("prompts", {}), "hush": sensitive.HUSH_VERSION}, True
         clock.mark("hush")
 
-    def _pause(self, rec: dict, said_ms: int | None = None) -> None:
-        """rec 这一轮的话里说到了发不发云端：开着的授权都停下来，停了哪几类记进 rec["paused"]。said_ms：补认的一轮，他那时候说的，以后点开的不动。"""
+    def _restrict(self, rec: dict, decision: Privacy, *, said_ms: int,
+                  gone: Callable | None = None, previous: int | None = None) -> None:
+        topics = [k for k in decision.topics or sensitive.TOPICS if k not in rec.get("suspended", ())]
+        if not topics:
+            return
         with self.pool.connection() as conn, conn.transaction():
-            stopped = consent.pause(conn, self.ctx.blobs, self.max_batch_bytes, {"by": "talk", "conversation_id": rec["conversation"], "turn": rec["turn"]}, said_ms)
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            if gone:
+                try:
+                    authority.device(conn, self.device_id)
+                except Conflict as denied:
+                    raise AccessDenied(denied.result.code) from None
+                if gone(conn):
+                    raise Erased(rec["conversation"])
+            if previous is not None and not conn.execute(
+                    "SELECT 1 FROM records WHERE seq=%s AND erased_by IS NULL", (previous,)).fetchone():
+                return
+            stopped = consent.pause(conn, self.ctx.blobs, self.max_batch_bytes,
+                                    {"by": "talk", "conversation_id": rec["conversation"], "turn": rec["turn"]},
+                                    said_ms, topics=topics, review=decision.action == "review")
         if stopped:
-            rec["paused"] = [k for k in sensitive.TOPICS if k in [*rec.get("paused", []), *stopped]]
+            rec["paused"] = stopped
 
     def _unheeded(self, conversation: str, turn: int) -> list[tuple[dict, bool]]:
         """要发云端以前得补认的几轮（总账里的行）：别的每一轮，不管多早、在哪个对话，他说没说别往外发还没认过的（heeded：入口重启、本机模型出错、他按了停、
@@ -1909,7 +1931,7 @@ class Gateway:
             if message.references and not p.get("stay"):
                 message.stamp(p)
             try:
-                self._heed(message.user, p, _Clock(), partial(self._pause, p, said_ms=int(r["t_event"].timestamp() * 1000)), abort)
+                self._heed(message.user, p, _Clock(), partial(self._restrict, p, said_ms=ledger.ms(r["t_event"]), previous=r["seq"]), abort)
             except BadAnswer:
                 if must:
                     raise
@@ -2093,7 +2115,11 @@ class Gateway:
         yield {"type": "stage", "stage": "pseudonymize", "t_ms": _ms()}
         note_text = result.external if result.external is not None else result.text
         to_say = "\n".join(filter(None, (note_text, paused, rec["withheld"] and LEFT.format(n=len(rec["withheld"])))))
-        words = self._outbound(rec, clock, t_event, since, last, abort, book, before, question, prep, known, picked, habits, to_say)
+        try:
+            words = self._outbound(rec, clock, t_event, since, last, abort, book, before, question, prep, known, picked, habits, to_say)
+        except UnmaskedCredential:
+            rec["stay"] = "credential"
+            return local, opening, None
         return local, opening, words
 
     def _outbound(self, rec, clock, t_event, since, last, abort, book, before, question, prep, known, picked, habits, to_say):
@@ -2214,10 +2240,10 @@ class Gateway:
             turn = next_turn(conn, conversation)
             since = erase.ledger_top(conn)
         rec, clock = {"conversation": conversation, "turn": turn, "question": question, "models": {}, "usage": {}, "unread": []}, _Clock()      # 不写总账，所以也不读回那两个文件
-        self._heed(question, rec, clock, lambda: None)
-        for r in self._unheeded(conversation, turn):
+        self._heed(inputs.read(question).user, rec, clock, lambda decision: None)
+        for r, _ in self._unheeded(conversation, turn):
             p = {**r["payload"]}
-            self._heed(inputs.prior(p).user, p, _Clock(), lambda: None)
+            self._heed(inputs.prior(p).user, p, _Clock(), lambda decision: None)
             if p["conversation"] == conversation and p.get("stay") == "now":
                 rec.setdefault("stay", "here")
         steps = self._prepare(conversation, turn, question, rec, clock, self.now(), since, kept.Look(self.pool, self.assistant, here=(conversation, turn)))
@@ -2315,7 +2341,8 @@ class Gateway:
         try:
             if message:
                 message.stamp(rec)
-            self._heed(message.user if message else question, rec, clock, partial(self._pause, rec), abort)
+            self._heed(message.user if message else inputs.read(question).user, rec, clock,
+                       partial(self._restrict, rec, said_ms=ledger.ms(t_event), gone=gone), abort)
             self._catch_up(conversation, turn, abort)
             with unsent():
                 # The turn keeps the signed text. Data is not an instruction to revoke consent.

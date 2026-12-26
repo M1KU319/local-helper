@@ -733,6 +733,8 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
                 e = next((e for e in using if e["line"] == text and e is not old), None)
                 hid = e["id"] if e else memory.Ids(conn)(HABIT)
                 seen, origin = consent.unpack(p.get("seen")), {"by": "learned", "learn_id": lid, "correction_id": p["correction_id"]}
+                if how == "edit":
+                    origin["edited"] = True
                 # 它换掉的：问的那一条（除非它只管那一条的一部分，_stays）；问的时候写明要换掉的几条里，还是那时那一句的、它管得到的。他改成只到哪天的，一条都不换
                 shown = [(x["id"], x["line"]) for x in p["over"]] if period.spans(text) == (None, None) else []
                 gone = [x for x in using if x is old and not _stays(old, text, rule) or (x["id"], x["line"]) in shown and rule and x["rule"]

@@ -3,6 +3,7 @@ import json
 import threading
 
 import pytest
+from privacy_decision import ORDINARY, PAUSE
 
 from local_helper import gateway, runtime
 from local_helper.secretary import FACT, ledger, wire
@@ -35,7 +36,7 @@ def signed(lh, c, text, scope, revoked):
 def test_memory_privacy_inference_needs_current_authority(lh, monkeypatch, revoked, request):
     c, line = lh.client(), "合成标本存放在蓝柜第四层"
     lh.local.plan = plan(remember(line)).model_dump()
-    lh.local.answers[HUSH] = lambda prompt: {"says": "有" if line in prompt else "没有"}
+    lh.local.answers[HUSH] = lambda prompt: PAUSE if line in prompt else ORDINARY
     base = lh.app.assistant
     profile = base.policy.model_copy(update=dict(stages=["actions", "local"], auto_followup=False))
     agent = lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health)

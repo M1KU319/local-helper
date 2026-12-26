@@ -299,6 +299,9 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     """记着的名字（不在词典里）、证件号、电话、住址、生日：发云端的东西里都换成了代号，回答在本机换回来；
     习惯里的人名也换；亲手写、还没填好值的那一条不发。"""
     c = lh.client()
+    # A passport number now requires identity consent even when the model
+    # fails to classify it. Verify that an allowed transmission is still masked.
+    c.set_consent("status", True)
     about = Path(lh.settings.about_me)
     raw = ["刘雨桐", "E12345678", "07700900123", "曼城牛津路 12 号", "1990 年 3 月 5 日", "周明瀚", "孙悦琪"]
     lh.local.prepare = picks_all_facts          # 问题原样交给云端（换代号以后）
@@ -317,6 +320,12 @@ def test_cloud_never_sees_memory_values_raw(lh, env):
     assert not any(key in first for key in heads(env))
     about.write_text(about.read_text() + "\n## 家人和朋友\n\n- 表妹叫孙悦琪\n")
     lh.local.answers[FILL] = {"lines": []}       # 本地模型没填：这一条不发
+    lh.app.sync_memory()
+    # While a new source is pending the identity grant cannot be used. Once
+    # its own retries end it stays excluded, with the older masked records usable.
+    for _ in range(memory.TRIES):
+        lh.app.fill_memory()
+    assert heads(env)["f6"]["values"] is None
     _, got = ask(lh, c, "我妈生日那天我该准备什么？", conv, answer=f"记得给{code}准备礼物。")
     assert got["text"] == "记得给刘雨桐准备礼物。"
     sent = json.dumps(lh.cloud.bodies, ensure_ascii=False)

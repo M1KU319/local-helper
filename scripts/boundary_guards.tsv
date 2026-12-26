@@ -120,12 +120,6 @@ local_helper/secretary/tools.py schedule BOUNDARY_REGEX b413ec19d6cfc517	time
 local_helper/secretary/tools.py schedule BOUNDARY_REGEX 494f4b27eb073a65	time
 local_helper/secretary/when.py cli_repeat BOUNDARY_REGEX 18b87d29861b45e1	time
 local_helper/sensitive.py said BOUNDARY_REGEX 09aedf9565528add	privacy
-local_helper/sensitive.py _rx LEGACY_FILTER 6bb587c2206ba36f	restrict
-local_helper/sensitive.py _said LEGACY_FILTER f9615a93a6af47cf	restrict
-local_helper/sensitive.py _said BOUNDARY_REGEX 403bcc232cbb1453	privacy
-local_helper/sensitive.py says_out LEGACY_FILTER d25f2d7b35d49f55	restrict
-local_helper/sensitive.py speaks LEGACY_FILTER 349b75c0868d3cca	restrict
-local_helper/sensitive.py forbids LEGACY_FILTER c08de516da6ed4cf	restrict
 local_helper/vision.py Vision._sent TEXT_GATE 6127c3dcc973af04	envelope
 local_helper/vision.py Vision._sent TEXT_GATE 7ff6bd5506d2a204	envelope
 local_helper/vision.py Vision._sent TEXT_GATE 27ea56774ca82d4a	envelope

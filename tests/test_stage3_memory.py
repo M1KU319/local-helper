@@ -8,7 +8,7 @@ from test_authority import issue, remember
 from test_secretary import Lh, lh
 from test_secretary_memory import ask, heads, mem_items, picks_all_facts
 
-from local_helper import erase
+from local_helper import erase, sensitive
 from local_helper.contracts import Conflict
 from local_helper.secretary import AUDIT_CORRECT, FACT, HABIT, REMINDER, consent, ledger, memory, period, rules, standing
 from local_helper.secretary.client import ApiError
@@ -249,7 +249,9 @@ def test_older_weak_duplicate_and_heard_version(lh, monkeypatch, route):
         t = ledger.now_ms()
         memory.append(files, conn, [memory.new(FACT, "f1", PRIVATE, memory.REST, [MASK], {"by": "written"}, None, cause, t)])
         first = memory.head(conn, FACT, "f1")
-        changed = memory.version(first, {"line": PUBLIC, "hush": False, "values": [], "heard": {str(first["seq"]): True}}, cause, t+1)
+        # The new body has a structured review. A legacy flag without provenance is local-only.
+        changed = memory.version(first, {"line": PUBLIC, "hush": False, "values": [], "heard": {str(first["seq"]): True}},
+                                 {"by": "fill", "prompt": sensitive.HUSH_VERSION}, t+1)
         weak = memory.new(FACT, "f2", PRIVATE, memory.REST, [], {"by": "written"}, None, cause, t+1, hush=False)
         memory.append(files, conn, [changed, weak])
     memory.sync(files)

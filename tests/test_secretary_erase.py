@@ -3,6 +3,7 @@
 数据全是编的。"""
 
 from __future__ import annotations
+from privacy_decision import ORDINARY, LOCAL
 
 import json
 import threading
@@ -746,8 +747,11 @@ def test_a_line_on_the_check_list_is_erased_with_everything_said_from_it(lh, env
     from test_secretary import CHECK
     from local_helper.secretary import consent
     lh.local.answers[CHECK] = {"tell": True, "message": "青栎公司还没回信。", "alert": "青栎公司"}
+    from test_secretary import HUSH
+    lh.local.answers[HUSH] = LOCAL
     on_the_list(tmp_path, "青栎公司给信了没有，别告诉别人")
     lh.beat(datetime.now().astimezone().replace(hour=12))
+    lh.local.answers[HUSH] = ORDINARY
     on_the_list(tmp_path, "快递到了没有")
     lh.app.hear_typed()
     assert set(everywhere(env, ["青栎"], tmp_path)) >= {"records.payload"}
@@ -770,6 +774,8 @@ def test_a_line_on_the_check_list_is_erased_with_everything_said_from_it(lh, env
 def test_a_line_still_on_the_check_list_is_read_again(lh, env, tmp_path):
     """还写在清单上的一行，按时间段删：预演说清文件不动、又会记下来。删完再读到，照样记下、照样算他说过，不报错。"""
     from local_helper.secretary import consent
+    from test_secretary import HUSH
+    lh.local.answers[HUSH] = LOCAL
     on_the_list(tmp_path, "青栎公司给信了没有，别告诉别人")
     lh.app.hear_typed()
     scope = erase.Scope(datetime.now(timezone.utc) - timedelta(hours=1), source="secretary")
@@ -791,7 +797,7 @@ def test_a_line_erased_while_the_model_reads_it(lh, env, tmp_path):
     def erased(prompt: str) -> dict:
         path.unlink()
         erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime.now(timezone.utc) - timedelta(hours=1), source="secretary"), by="测试", screenpipe=None)
-        return {"says": "没有"}
+        return ORDINARY
     lh.local.answers[HUSH] = erased
     lh.app.hear_typed()
     lh.app.hear_typed()

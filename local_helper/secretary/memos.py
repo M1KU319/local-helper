@@ -168,7 +168,7 @@ def _screen(app, job: dict) -> None:
         done = progress(conn, job)
     if judged not in done:
         # 一段一段看，连着它前面那一段（一句话可能断在两段里），算这一段说完的时刻说的：那以后他又亲手打开的不停。没认完就断了的再来一趟，停过的不变
-        said = [(a + s["text"], ledger.ms(job["t_event"]) + round(s["end"] * 1000)) for a, s in zip(["", *(s["text"] for s in segs)], segs)]
+        said = [("\n".join(filter(None, (a, s["text"]))), ledger.ms(job["t_event"]) + round(s["end"] * 1000)) for a, s in zip(["", *(s["text"] for s in segs)], segs)]
         stay = consent.heard(app, said, {"by": "memo", "ext_id": job["ext_id"]},
                              lambda stopped: afresh(lambda: _paused(app, job, start, stopped)), verify=lambda conn: source(conn, job))
         done[judged] = {"done": True, "tries": 0, "result": {"stay": stay}}

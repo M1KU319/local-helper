@@ -9,7 +9,8 @@ from datetime import datetime, timedelta
 
 import httpx
 import pytest
-from test_secretary import Lh, uid
+from privacy_decision import ORDINARY, LOCAL
+from test_secretary import HUSH, Lh, uid
 from test_agent_kernel import head, plan
 from test_secretary_proactive import outgoing_user as sent, proactive, reminders
 
@@ -126,7 +127,9 @@ def test_sent_again_after_it_was_changed_elsewhere(lh, env, cloud_down):
         return choose
 
     lh.local.plan = by_id(dict(tool="rename", target=rid, version=head(lh, rid)["seq"], text="去青栎公司谈跳槽"))
-    follow(c.send(other, uid(), "交房租那天去青栎公司谈跳槽，别告诉别人"))
+    lh.local.answers[HUSH] = LOCAL
+    assert follow(c.send(other, uid(), "交房租那天去青栎公司谈跳槽，别告诉别人"))["end"]["type"] == "done"
+    lh.local.answers[HUSH] = ORDINARY
     before = head(lh, rid)
     assert before["payload"]["text"] == "去青栎公司谈跳槽"
     n = lh.cloud.calls

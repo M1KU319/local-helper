@@ -1,5 +1,6 @@
 """Alternative brains use the public ports through signed, offline requests."""
 from __future__ import annotations
+from privacy_decision import LOCAL
 
 import json
 import shutil
@@ -40,7 +41,7 @@ class Tape:
         if task.name == "privacy":
             return Reply({k: [] for k in task.schema["properties"]})
         return Reply({
-            "hush": {"says": "有"},
+            "hush": LOCAL,
             "search": {"keywords": [], "from": None, "to": None},
             "answer": {"open": [], "points": [], "list": [], "answer": "本地响应"},
             "why": {"is": "没问这些", "n": []},
@@ -110,7 +111,7 @@ class PacketModel:
         if opcode == 1:
             assert "固定协议样例" in payload.decode()
         value = {
-            1: {"says": "有"},
+            1: LOCAL,
             2: {"keywords": [], "from": None, "to": None},
             3: dict(plan(create("备份带")).model_dump(), supplement=True),
             4: {"open": [], "points": [], "list": [], "answer": "已核验"},

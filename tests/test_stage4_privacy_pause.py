@@ -3,6 +3,7 @@ import json
 
 import httpx
 import pytest
+from privacy_decision import LOCAL, ORDINARY, PAUSE, REVIEW, decision
 
 from local_helper.secretary import consent
 from local_helper.secretary.client import follow
@@ -21,16 +22,16 @@ def snapshot(lh):
         return {k: (r["send"], r["seq"]) for k, r in consent.now(conn).items()}
 
 
-def signed(lh, c, text, *, local=True, spans=()):
+def signed(lh, c, text, *, local=True, spans=(), suspend=()):
     conv = uid()
     lh.local.prepare = dict(materials=[], question=text, entities=[])
-    got = follow(c.send(conv, uid(), text, scope=dict(tools=[], local_only=local, spans=list(spans))))
+    got = follow(c.send(conv, uid(), text, scope=dict(tools=[], local_only=local, spans=list(spans), suspend=list(suspend))))
     return got["end"], head(lh.env, conv, 1)
 
 
 def probe(lh, c, expected, request):
     """Always run the probe before asserting eligibility so failures also record the real send count."""
-    lh.local.answers[HUSH] = NO
+    lh.local.answers[HUSH] = ORDINARY
     before = lh.cloud.calls
     lh.cloud.answers.append(["合成答复"])
     end, saved = signed(lh, c, PROBE, local=False)
@@ -63,7 +64,7 @@ def test_unrelated_device_permission_does_not_change_egress(lh, text, granted, r
         c.set_consent("health", granted)
     c.set_consent("money", False)
     before = snapshot(lh)
-    lh.local.answers[HUSH] = NO
+    lh.local.answers[HUSH] = ORDINARY
     end, turn = signed(lh, c, text)
     assert end["type"] == "done" and turn["answered_by"] == "local" and not lh.cloud.calls
     assert len(lh.local.asked(HUSH)) == 1
@@ -79,7 +80,7 @@ def test_only_the_signed_instruction_can_pause_egress(lh, kind, request):
     prefix = "请解释下面的材料。\n"
     text = prefix + ("> " if kind == "quote" else "") + STOP
     spans = [] if kind == "quote" else [dict(kind=kind, start=len(prefix), end=len(text))]
-    lh.local.answers[HUSH] = lambda p: {"says": "有" if STOP in p else "没有"}
+    lh.local.answers[HUSH] = lambda p: PAUSE if STOP in p else ORDINARY
     end, turn = signed(lh, c, text, spans=spans)
     hush, = lh.local.asked(HUSH)
     assert STOP not in hush and prefix.strip() in hush
@@ -92,26 +93,28 @@ def test_only_the_signed_instruction_can_pause_egress(lh, kind, request):
     pytest.param(STOP, NO, False, id="prohibition-despite-missed-intent"),
     pytest.param("撤销授权", NO, True, id="revocation-despite-missed-intent"),
     pytest.param("I take back my permission", NO, True, id="revocation-en"),
-    pytest.param("上次手术的事就咱俩晓得", {"says": "有"}, False, id="model-only"),
-    pytest.param(STOP, {"says": "无法判断"}, False, id="prohibition-invalid-output"),
-    pytest.param("撤销授权", {}, True, id="revocation-invalid-output"),
+    pytest.param("上次手术的事就咱俩晓得", PAUSE, False, id="model-only"),
+    pytest.param(STOP, {"action": "invalid"}, False, id="prohibition-invalid-output"),
+    pytest.param("撤销授权", {"action": "pause"}, True, id="revocation-invalid-output"),
 ])
 def test_real_stop_blocks_current_and_future_egress(lh, text, decision, local, request):
     c = lh.client()
     c.set_consent("health", True)
     c.set_consent("money", False)
     lh.local.answers[HUSH] = decision
-    end, turn = signed(lh, c, text, local=local)
+    end, turn = signed(lh, c, text, local=local, suspend=["health"] if decision != PAUSE else [])
     assert not lh.cloud.calls and not turn.get("outgoing")
-    if decision.get("says") in ("有", "没有"):
+    if "action" not in decision or decision == PAUSE:
         assert end["type"] == "done" and turn["answered_by"] == "local"
     else:
         assert end["type"] == "error" and turn["status"] == "failed"
-    assert turn["paused"] == ["health"] and grants(lh)["money"] is False
+    assert grants(lh)["health"] is None and grants(lh)["money"] is False
+    if decision == PAUSE:
+        assert turn["paused"] == ["health"]
     probe(lh, c, None, request)
 
 
-@pytest.mark.parametrize("failure", [{"says": "不确定"}, '{"says":', httpx.Response(503, text="unavailable")],
+@pytest.mark.parametrize("failure", [{"action": "invalid"}, '{"action":', httpx.Response(503, text="unavailable")],
                          ids=["unknown", "truncated", "server-down"])
 def test_unknown_privacy_classification_cannot_send(lh, failure):
     c = lh.client()
@@ -126,8 +129,9 @@ def test_only_trusted_consent_can_restore_paused_access(lh, request):
     c = lh.client()
     c.set_consent("health", True)
     c.set_consent("money", False)
-    lh.local.answers[HUSH] = NO
+    lh.local.answers[HUSH] = PAUSE
     assert signed(lh, c, STOP)[1]["paused"] == ["health"]
+    lh.local.answers[HUSH] = ORDINARY
     end, _ = signed(lh, c, "我允许你恢复健康信息的云端授权")
     assert end["type"] == "done" and not lh.cloud.calls
     probe(lh, c, None, request)
@@ -144,10 +148,10 @@ def test_ambiguous_scope_keeps_this_turn_local(lh, text, says, request):
     c = lh.client()
     c.set_consent("health", True)
     initial = snapshot(lh)
-    lh.local.answers[HUSH] = {"says": says}
+    lh.local.answers[HUSH] = PAUSE if says == "有" else LOCAL
     end, saved = signed(lh, c, text, local=False)
     assert len(lh.local.asked(HUSH)) == 1
-    assert saved["privacy_check"] == {"screen": "pending", "hush": says == "有"}
+    assert saved["privacy_check"] == lh.local.answers[HUSH]
     assert end["type"] == "done" and saved["answered_by"] == "local"
     assert not lh.cloud.bodies and not saved.get("outgoing") and not saved.get("held")
     if says == "有":
@@ -167,10 +171,11 @@ def test_direct_privacy_risk_survives_a_missed_intent_and_is_written_once(lh, te
     c.set_consent("health", True)
     count = "SELECT count(*) FROM records WHERE kind = 'chat.consent'"
     before = lh.env.scalar(count)
-    lh.local.answers[HUSH] = NO
-    end, saved = signed(lh, c, text, local=False)
-    assert end["type"] == "done" and saved["paused"] == ["health"]
-    assert saved["privacy_check"] == {"screen": "block", "hush": False}
+    lh.local.answers[HUSH] = ORDINARY
+    end, saved = signed(lh, c, text, local=False, suspend=list(snapshot(lh)))
+    assert end["type"] == "done" and saved["answered_by"] == "local"
+    assert saved["privacy_check"] == ORDINARY and grants(lh)["health"] is None
+    assert saved["suspended"] == list(snapshot(lh)) and "暂停" in saved["answer"] and "健康" in saved["answer"]
     assert not lh.cloud.calls and lh.env.scalar(count) == before + len(snapshot(lh))
     probe(lh, c, None, request)
 
@@ -183,28 +188,31 @@ def test_unresolved_scope_is_checked_after_restart_before_egress(lh, env, tmp_pa
     c = lh.client()
     c.set_consent("health", True)
     before = snapshot(lh)
-    lh.local.answers[HUSH] = {"says": "无法判断"}
+    lh.local.answers[HUSH] = {"action": "invalid"}
     end, failed = signed(lh, c, CAMERA, local=False)
     assert end["type"] == "error" and not failed.get("heeded") and not lh.cloud.calls
-    assert failed["privacy_check"] == {"screen": "pending", "hush": None}
+    assert failed["privacy_check"] == dict(REVIEW, unavailable=True)
     conv = failed["conversation"]
     lh.stop()
     restored = Lh(env, tmp_path)
     try:
         c.url = restored.url
         restored.local.answers[SENSITIVE] = mine
-        restored.local.answers[HUSH] = lambda p: {"says": again} if CAMERA in p else NO
+        restored.local.answers[HUSH] = lambda p: (PAUSE if again == "有" else LOCAL) if CAMERA in p else ORDINARY
         restored.cloud.answers.append(["合成答复"])
         end, after = signed(restored, c, PROBE, local=False)
         past = head(env, conv, 1)
         assert past["heeded"] and sum(CAMERA in p for p in restored.local.asked(HUSH)) == 1
-        assert past["privacy_check"] == {"screen": "pending", "hush": again == "有"}
+        assert past["privacy_check"] == (PAUSE if again == "有" else LOCAL)
         assert end["type"] == "done" and after["sensitive"]["found"] == ["health"]
         if again == "有":
             assert grants(restored)["health"] is None and past["paused"] == ["health"]
             assert after["answered_by"] == "local" and not restored.cloud.bodies
         else:
-            assert snapshot(restored) == before and after["answered_by"] == "cloud"
+            assert snapshot(restored) == before and after["answered_by"] == "local"
+            assert not restored.cloud.calls and after["sensitive"]["wait"] == ["health"]
+            c.set_consent("health", True)
+            assert signed(restored, c, PROBE, local=False)[1]["answered_by"] == "cloud"
             assert restored.cloud.calls == 1 and CAMERA not in str(restored.cloud.bodies)
     finally:
         restored.stop()

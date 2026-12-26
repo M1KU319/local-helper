@@ -1,19 +1,27 @@
-"""Compare an existing conservative outbound filter with an unrelated, neutral fact."""
+"""Replay the same signed writes across decisions, including a retained private copy."""
 import json
 
 import pytest
-from test_secretary import lh
+from privacy_decision import LOCAL, ORDINARY, PAUSE
+from test_secretary import HUSH, lh
 from test_secretary_memory import ask, fact, heads, picks_all_facts, say
 
-from local_helper import sensitive
-from local_helper.secretary import memory
+from local_helper.secretary import consent, memory
+
+
+def remember_copy(lh, c, line, verdict):
+    """The signed request is ordinary. The second assessment concerns the generated line."""
+    lh.local.answers[HUSH] = lambda prompt: verdict if line in prompt else ORDINARY
+    say(lh, c, "保存这份合成记录", [fact(line, "其他")])
+    assert any(line in prompt for prompt in lh.local.asked(HUSH))
+    lh.local.answers[HUSH] = ORDINARY
 
 
 @pytest.mark.parametrize("line", ["公开样卡采用浅蓝底", "折页样卡采用浅蓝底"])
-def test_existing_outbound_filter(lh, env, monkeypatch, line):
+@pytest.mark.parametrize("verdict,private", [(ORDINARY, False), (LOCAL, True)], ids=["ordinary", "local"])
+def test_existing_outbound_filter(lh, env, line, verdict, private):
     c = lh.client()
-    monkeypatch.setattr(lh.app, "private_memory", lambda *args: False)
-    say(lh, c, "保存这份合成记录", [fact(line, "其他")])
+    remember_copy(lh, c, line, verdict)
     row, = heads(env).values()
     with env.pool.connection() as conn:
         candidates = {e["id"] for group in memory.for_turn(conn) for e in group}
@@ -21,21 +29,23 @@ def test_existing_outbound_filter(lh, env, monkeypatch, line):
     before = len(lh.cloud.bodies)
     ask(lh, c, "样卡是什么颜色？")
     sent = json.dumps(lh.cloud.bodies[before:], ensure_ascii=False)
-    assert row["hush"] is False
+    assert row["hush"] is private
     assert len(lh.cloud.bodies) == before + 1
-    if line == "公开样卡采用浅蓝底":
-        assert sensitive.says_out(line) and candidates == set() and line not in sent
+    if private:
+        assert not candidates and line not in sent
     else:
-        assert not sensitive.says_out(line) and candidates == {row["id"]} and line in sent
+        assert candidates == {row["id"]} and line in sent
 
 
 @pytest.mark.parametrize("path", ["agent", "app"])
-def test_existing_filter_on_rerecord(lh, env, monkeypatch, path):
-    # Only the simulated privacy decision is loose. The host filter remains active.
-    monkeypatch.setattr(sensitive, "hush", lambda *args: False)
+def test_existing_filter_on_rerecord(lh, env, path):
     c = lh.client()
+    c.set_consent("health", True)
+    with env.pool.connection() as conn:
+        before = consent.now(conn)
     line = "公开样卡采用浅蓝底"
-    say(lh, c, "保存这份合成记录", [fact(line, "其他")])
+    # Even a pause decision on a generated copy cannot rewrite the signed user's grants.
+    remember_copy(lh, c, line, PAUSE)
     row, = heads(env).values()
     assert row["hush"] is True
     assert c.rewrite(row["id"], None, line)["status"] == "removed"
@@ -48,3 +58,9 @@ def test_existing_filter_on_rerecord(lh, env, monkeypatch, path):
     assert row["id"] != restored["id"] and restored["hush"] is True
     with env.pool.connection() as conn:
         assert memory.for_turn(conn) == ([], [])
+        assert consent.now(conn) == before
+    lh.local.prepare = picks_all_facts
+    start = len(lh.cloud.bodies)
+    ask(lh, c, "样卡是什么颜色？")
+    assert len(lh.cloud.bodies) == start + 1
+    assert line not in json.dumps(lh.cloud.bodies[start:], ensure_ascii=False)

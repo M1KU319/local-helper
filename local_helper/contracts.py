@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 from .abort import Abort
 
@@ -15,6 +15,33 @@ HISTORY = 6  # Maximum history covered by the consent check.
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, populate_by_name=False)
+
+
+Topic = Literal["health", "money", "status", "legal", "belief"]
+
+
+class Privacy(Contract):
+    """A reference into the one supplied source, never a grant or an executable command."""
+    source: Literal[1]
+    action: Literal["none", "local", "review", "pause"]
+    target: Literal["source", "cloud"]
+    topics: list[Topic]
+
+    @model_validator(mode="after")
+    def coherent(self):
+        if (self.action in ("none", "local")) != (self.target == "source"):
+            raise ValueError("wrong privacy target")
+        if (self.target == "source" and self.topics) or len(self.topics) != len(set(self.topics)):
+            raise ValueError("invalid privacy scope")
+        return self
+
+    @property
+    def private(self) -> bool:
+        return self.action != "none"
+
+    @classmethod
+    def unresolved(cls):
+        return cls(source=1, action="review", target="cloud", topics=[])
 
 
 class Search(Contract):

@@ -8,7 +8,7 @@
             （你亲手写、亲手改的，模型列的在这一句里对不上的，等本地模型填），没填的这一条不进任何发给云端的东西
   tries     values 填了几次没填上（没填上过、改过字的才有）。到 TRIES 次就不再填，告诉他是哪一条；改了字从头来
   rule      习惯管到程序定的哪一样（rules.py：没说几点的提醒定在几点、主动消息的时段、每天几条）；不是这几样的、关于你的是 None
-  hush      这一句里有没有别往外说的意思（sensitive.hush，本机模型看过）。true：不进任何发给云端的东西；None：还没看过，也不进。
+  hush      这一句里有没有别往外说的意思（sensitive.assess，本机 Agent 看过）。true：不进任何发给云端的东西；None：还没看过，也不进。
             照着它写出来的东西（提醒、答的一轮）也跟着它（consent.written）
   heard     改掉了的几句里有没有：哪一版的 seq → true、false（heed）
   origin    这一句是谁写的：said（你在对话里说的，带对话、轮次、你那句话的编号；你又说了一遍时记最新的那句）、edited（你
@@ -26,8 +26,8 @@
   cause     这一版是怎么来的：said（你说的那句话，换掉别的那条时带 entry：新的那条）、file（读回文件）、app（App 那一页，
             带设备）、undo（撤销“记下了”，带设备）、fill（本地模型填了 values，顺带认了 rule）、learned（你答了“是”）
 字段名避开检索收的那些（text、summary、title、name……）：记住的事不进全文检索和向量，只从这里读。
-一句里说到“发不发出去”：照样记，不发云端；开着的授权都停下来（consent.pause）。先按词认（sensitive.says_out，写进总账时，
-append）；词没认出来的一条一条问本机模型（对话、办事时说的，写的时候就问；别的由 heed 问）。有一条还没看过、没填好（unseen），
+手写资料由本机 Agent 识别来源隐私和限制范围。派生材料只能保护自身，不改变授权。
+有一条还没看过、没填好（unseen），
 或者有一个文件没读成（unread）：打开着的授权这会儿都不算数（consent.sendable）。授权打开只认他点的，一句话打不开；这一行删了、撤销了，授权也不会自己变回打开。
 
 两个文件（Settings.about_me、Settings.habits，你用 Obsidian 改，不进 git）由总账里在用的条目写出来：一行一条，行尾是
@@ -74,8 +74,9 @@ from ..blobstore import BlobStore
 from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
-from ..inference import BadAnswer, asking, schema
-from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, authority, consent, corrections, decisions, ledger, people, period, rules, standing
+from ..contracts import Privacy
+from ..inference import BadAnswer, ModelUnavailable, asking, schema
+from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, authority, consent, corrections, decisions, inputs, ledger, people, period, rules, standing
 from .plain import lent, undated
 
 log = logging.getLogger("local_helper.secretary")
@@ -178,7 +179,7 @@ def privacy_key(line: str) -> str:
 
 
 def for_turn(conn: Connection) -> tuple[list[dict], list[dict]]:
-    """一轮发云端能用的：（values 已填的关于你，以前的也在里面、写明了是以前的（facts）；在用、values 已填的习惯）。说到“发不发出去”的（sensitive.says_out、hush）不发：
+    """一轮发云端能用的：（values 已填的关于你，以前的也在里面、写明了是以前的（facts）；在用、values 已填的习惯）。说到“发不发出去”的（hush）不发：
     那是对这台电脑说的，云端用不上；还没看过有没有这个意思的也不发。"""
     reviewed = {seq for versions in consent.written(conn).values() for seq, _, stay in versions if stay is False}
     ready = [e for e in [*facts(conn), *habits(conn)]
@@ -369,6 +370,7 @@ def new(kind: str, mid: str, line: str, section: str | None, vals: list[dict] | 
     """新的一条。seen：它出自哪里；不给的照 origin 算（consent.born）。by：说好了哪天让哪一条换掉的。"""
     return ledger.record(kind, mid, {
         "memory_id": mid, "line": line, "section": section, "values": vals, "rule": rule, "terms": terms, "hush": hush, "origin": origin,
+        "privacy_version": sensitive.HUSH_VERSION if hush is not None else None,
         "said_in": said_in, "moved_from": moved_from or [], "seen": consent.pack(consent.born(origin) if seen is None else seen), "status": "active", "replaced_by": by,
         "removed_by": None, "cause": cause, "created_ms": t, "model": model, "prompt": prompt}, t)
 
@@ -399,6 +401,8 @@ def version(e: dict, changes: dict, cause: dict, t: int, more: set[consent.Sourc
         changes = {**changes, "terms": {**terms, "watch": {**terms["watch"], "paused": True}}, "hush": True}
     if e.get("hush") is True:
         changes = {**changes, "hush": True}
+    if cause.get("prompt") == sensitive.HUSH_VERSION and (changes.get("hush") is False or "heard" in changes):
+        changes = {**changes, "privacy_version": sensitive.HUSH_VERSION}
     if changes.get("origin", {}).get("by") == "said":
         more = more | consent.born(changes["origin"])
     return ledger.record(e["kind"], e["id"], {**p, **changes, "seen": consent.pack(consent.told_in(e) | more), "cause": cause}, t)
@@ -545,16 +549,8 @@ def append(files: Files, conn: Connection, recs: list[dict]) -> list[int]:
     ruled = [r["payload"] for r in recs if r["kind"] == HABIT and r["payload"]["status"] == "active" and r["payload"].get("rule")]
     if ruled and (more := _one_each(conn, ruled[-1]["cause"], ledger.now_ms())):
         seqs += ledger.append(conn, files.blobs, SERVER, more, files.max_bytes)
-    for r in recs:
-        p = r["payload"]
-        # A private copy, an automatically filled value or an Agent's tool
-        # output cannot act as another instruction. Chat and errands have
-        # already screened the original source, before extracting any lines.
-        if r["kind"] not in KINDS or p["status"] != "active" or p["cause"]["by"] in ("fill", "said"):
-            continue
-        risk = sensitive.speaks(p["line"], memory=True)
-        if risk and risk.pauses:
-            consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": r["ext_id"]})
+    # New hand-written lines already withhold candidate disclosures through
+    # unseen(). Neither a stored value nor a generated copy is an instruction.
     return seqs
 
 
@@ -684,10 +680,12 @@ class Before:
         rows = self.conn.execute(
             "SELECT seq, ext_id, payload->>'line' AS line, payload->'origin' AS origin,"
             " payload->'said_in' AS said_in, payload->'hush' AS hush, payload->'heard' AS heard,"
-            " payload->'values' AS vals FROM records WHERE source_id = %s AND kind = ANY(%s)"
+            " payload->>'privacy_version' AS privacy_version, payload->'values' AS vals FROM records WHERE source_id = %s AND kind = ANY(%s)"
             " AND device_id = %s AND erased_by IS NULL ORDER BY t_captured, seq",
             (SOURCE, list(KINDS), SERVER)).fetchall()
-        state = consent.classified(rows)
+        # A missing historical clearance blocks egress, but is not evidence that
+        # the user explicitly prohibited edits or asked for a specific policy.
+        state = consent.classified(rows, disclosure=False)
         out, first, masks, private = {}, {}, {}, set()
         for r in rows:
             at = first.setdefault(json.dumps(r["origin"], sort_keys=True), r["seq"])
@@ -1081,20 +1079,30 @@ def heed(files: Files, assistant) -> None:
         old = {(*k, line): seq for k, vs in consent.written(conn).items() for seq, line, said in vs if said is None}
     for (kind, mid, line), seq in {**todo, **old}.items():
         used = {"model": assistant.name}
-        # A broad signal protects the line on its own. Only a confirmed
-        # instruction may also change future disclosures.
-        risk = sensitive.speaks(line, memory=True)
-        pause = not (risk and risk.pauses) and hushed(
-            lambda: asking(assistant, lambda: sensitive.hush(assistant, line, used=used), TRIES))
-        says = bool(risk) or pause
+        source, failure = inputs.read(line), None
+        try:
+            decision = (asking(assistant, lambda: sensitive.assess(assistant, source.user, used=used), TRIES)
+                        if source.user.strip() else Privacy(source=1, action="local", target="source", topics=[]))
+        except BadAnswer:
+            decision = Privacy.unresolved()
+        except ModelUnavailable as error:
+            failure, decision = error, Privacy.unresolved()
+        says = decision.private or bool(source.references)
         with locked(files.pool) as conn, writing(conn):
             now = head(conn, kind, mid)
             if now is None or now["line"] == line and now.get("hush") is not None:
                 continue
-            if pause and (now["line"], now["status"]) == (line, "active") and now["cause"]["by"] != "said":
-                consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, wrote(conn, now))
-            found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
-            append(files, conn, [version(now, found, {"by": "fill", "model": used["model"], "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
+            if (decision.target == "cloud" and (now["line"], now["status"]) == (line, "active")
+                    and (now["origin"].get("by") in ("written", "edited") or now["origin"].get("edited") is True)
+                    and not now.get("said_in")):
+                consent.pause(conn, files.blobs, files.max_bytes, {"by": "line", "memory_id": mid}, wrote(conn, now),
+                              topics=decision.topics, review=decision.action == "review")
+            if not failure:
+                found = {"hush": says} if now["line"] == line else {"heard": {**(now.get("heard") or {}), str(seq): says}}
+                append(files, conn, [version(now, found, {"by": "fill", "model": used["model"], "prompt": sensitive.HUSH_VERSION}, ledger.now_ms())])
+        if failure:
+            # Commit the hold, leaving the source pending for the next local attempt.
+            raise failure
 
 
 # ───────────── 填 values（你亲手写、亲手改的）─────────────
@@ -1369,7 +1377,7 @@ def local_objs(conn: Connection, entries: list[dict]) -> list[dict]:
     """本机的只读工具（mcp_server.py）看到的几条：真名，不换代号。may_tell_outside：这一条的内容能不能说给外面的人、外面的模型：
     他自己说过别往外说的、出自他说过别往外说的地方的、出自一轮有没开着的私事的、还没看过的都不能（和一轮发云端用的是同一套，
     for_turn、consent.carried）。"""
-    ready, grants = {e["id"] for xs in for_turn(conn) for e in xs}, consent.now(conn)
+    ready, grants = {e["id"] for xs in for_turn(conn) for e in xs}, consent.sendable(conn, [])
     held = consent.carried(conn, {e["id"]: consent.told_in(e) for e in entries})
     return [{**_local_obj(e), "may_tell_outside": e["id"] in ready and not consent.shut(held[e["id"]], grants)} for e in entries]
 

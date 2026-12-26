@@ -2,6 +2,7 @@
 删的是它自己，一个字不留。真的 uvicorn + 真的数据库；模型、云端是假的，话全是编的。"""
 
 from __future__ import annotations
+from privacy_decision import ORDINARY
 
 import threading
 import time
@@ -317,7 +318,7 @@ def test_one_remembered_line_the_model_cannot_answer_does_not_hold_up_the_rest(l
     c = lh.client()
     c.set_consent("money", True)
     bad = lambda p, ok: httpx.Response(500, text="boom") if "体检报告" in p else ok     # noqa: E731
-    lh.local.answers[HUSH] = lambda p: bad(p, {"says": "没有"})
+    lh.local.answers[HUSH] = lambda p: bad(p, ORDINARY)
     lh.local.answers[FILL] = lambda p: bad(p, fill_none(p))
     mid, other = put_line(lh, "体检报告都存成 PDF", None, None), put_line(lh, "回答都写短一点", None, None)
     c.set_consent("health", True)

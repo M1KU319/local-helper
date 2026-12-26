@@ -8,10 +8,8 @@
               卡片上的按钮  answer()，PATCH /v1/learn/{id}
               App 的开关    choose()，PUT /v1/consent/{类}
               命令行        choose()，local-helper secretary consent 类 on|off|ask
-  pause()   他写的、说的一句里说到发不发出去（sensitive 的 says_out、speaks，再问本机模型 hush）：五类各写一版，是 true 的变回 null，
-            别的值不变。说的是哪几类不猜：「除了健康，别的都别发」猜窄了，别的就还开着。没开着的也写：后说的算数，他在那以前点的“这次发”不再算。不分正着说反着说，也没有 send 这个参数。
-            记住的事（memory 的 append、heed）、对话（网关的 ask）、备忘和办事时随口说的（heard）、在别处打的（typed）、写在检查清单上的（on_list）都调它。
-            他打字、说话的入口有哪些、各在哪里认：docs/秘书网关.md「他说的每一句在哪里认」。加一个入口就要加在那里
+  pause()   只有收紧能力。暂停把打开的类改为每次先问，明确拒绝保留。待核实只写限发凭据，不改原授权。
+            每个相关类分别比较限制、授权与一次性点击的序号。只有用户后来的可信设置或针对该次请求的确认能解除。
 每一版的 by 记着是谁改的（card、app、cli、line、talk、memo、errand、check、typed）、指到哪儿；不抄他的原话：那一句彻底删了，这里不留。
 读现在的值按 seq 取最后一版；最后一版被删了也不看以前的，当没定过。
 
@@ -59,16 +57,16 @@ from psycopg import Connection
 
 from .. import erase, sensitive
 from ..blobstore import BlobStore
-from ..contracts import Conflict
+from ..contracts import Conflict, Privacy
 from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.screen import FRAME
 from ..sensitive import TOPICS
-from ..inference import BadAnswer
+from ..inference import BadAnswer, ModelUnavailable
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TYPED, CHECKLIST, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
-               authority, decisions, ledger, own_window, phrase, title_parts)
+               authority, decisions, inputs, ledger, own_window, phrase, title_parts)
 from .plain import mentions
 
 log = logging.getLogger("local_helper.secretary")
@@ -97,6 +95,9 @@ def now(conn: Connection) -> dict[str, dict]:
         out[k] = {"topic": k, "name": name, "send": send if isinstance(send, bool) else None,
                   "wait": None, "changed_ms": ledger.ms(r["t_event"]) if p else None, "why": _why(conn, p, r["seq"]) if p else None,
                   "seq": r["seq"] if r else 0}
+        hold = rows.get("review/" + k)
+        if hold and hold["seq"] > out[k]["seq"] and out[k]["send"] is not False:
+            out[k].update(wait=sensitive.WAIT_REVIEW, review_seq=hold["seq"])
     return out
 
 
@@ -112,8 +113,12 @@ def waiting(conn: Connection, unread: list[str], after: int = 0) -> str | None:
 def sendable(conn: Connection, unread: list[str]) -> dict[str, dict]:
     """往外发以前看的授权。和 now 一样，只是他写下的话还不全知道时（waiting），开着的都当没开着：send None，wait 写着为什么。"""
     got = now(conn)
-    if why := waiting(conn, unread):
-        got |= {k: {**x, "send": None, "wait": why} for k, x in got.items() if x["send"] is True}
+    why = waiting(conn, unread)
+    for row in got.values():
+        if row["wait"]:
+            row.update(send=None, seq=row["review_seq"])
+        elif why and row["send"] is True:
+            row.update(send=None, wait=why)
     return got
 
 
@@ -131,6 +136,8 @@ def _why(conn: Connection, p: dict, seq: int) -> str:
         r = conn.execute("SELECT payload->>'line' AS line FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = %s AND seq < %s"
                          " ORDER BY seq DESC LIMIT 1", (SOURCE, [FACT, HABIT], by["memory_id"], seq)).fetchone()
         return f"你写了「{r['line']}」，{then}" if r and r["line"] else f"你写了一句（已经彻底删了），{then}"
+    if by.get("signed"):
+        return f"你随消息明确暂停了这一类，{then}"
     return f"{SPOKEN[by['by']]}，{then}"
 
 
@@ -139,7 +146,8 @@ def put(conn: Connection, blobs: BlobStore, max_bytes: int, topic: str, send: bo
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     if by["by"] == "app":
         authority.device(conn, by.get("device_id"))
-    if now(conn)[topic]["send"] is send:
+    previous = now(conn)[topic]
+    if previous["send"] is send and not previous["wait"]:
         return
     t = ledger.now_ms()
     chose = {True: f"{sensitive.names([topic])}的事以后都发给云端（名字换成代号）", False: f"{sensitive.names([topic])}的事不发给云端，只在本机答",
@@ -150,12 +158,24 @@ def put(conn: Connection, blobs: BlobStore, max_bytes: int, topic: str, send: bo
                          detail={"topic": topic, "send": send}, t_ms=t, **{"conversation_id": None, **where})], max_bytes)
 
 
-def pause(conn: Connection, blobs: BlobStore, max_bytes: int, by: dict, said_ms: int | None = None) -> list[str]:
-    """他的一句话说到了发不发出去：五类各写一版，此刻是 true 的变回先问，别的值不变（调用方在事务里）。返回停了哪几类：原来开着的。
-    said_ms：这句话是什么时候说的（备忘、办事时说的过一会儿才读到）：那以后改过的不动，他后来点的算数。"""
+def pause(conn: Connection, blobs: BlobStore, max_bytes: int, by: dict, said_ms: int | None = None, *,
+          topics=(), review=False) -> list[str]:
+    """Only restrictive events. A review never replaces a grant or an explicit refusal.
+
+    A later signed choice supersedes a hold for that topic only. A hold also
+    invalidates older one-shot tickets, including on currently undecided topics.
+    """
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
     have, t = now(conn), ledger.now_ms()
-    told = [k for k in TOPICS if said_ms is None or (have[k]["changed_ms"] or 0) <= said_ms]
+    told = [k for k in TOPICS if (not topics or k in topics)
+            and (said_ms is None or (have[k]["changed_ms"] or 0) <= said_ms)]
+    if review:
+        # Keep only the provenance and sequence fence. No duplicate private text.
+        pending = [ledger.record(CONSENT, "review/" + k, {"topic": k, "by": by, "t_ms": t}, t)
+                   for k in told if have[k]["send"] is not False and not have[k]["wait"]]
+        if pending:
+            ledger.append(conn, blobs, SERVER, pending, max_bytes)
+        return []
     stopped = [k for k in told if have[k]["send"] is True]
     recs = [ledger.record(CONSENT, k, {"topic": k, "send": False if have[k]["send"] is False else None, "was": have[k]["send"], "by": by, "t_ms": t}, t) for k in told]
     if stopped:
@@ -170,47 +190,40 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, by: dict, said_ms:
 
 def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None],
           *, verify: Callable[[Connection], None] | None = None) -> bool:
-    """备忘里、办事时他随口说的几段，在别处打的一句、检查清单上的一行（说的话，说完的时刻；对话里的由网关认，Gateway.ask）：说到发不发云端的，开着的都停下来（pause），停一次叫一次 paused（停了哪几类）。
-    返回他有没有说别往外说：由调用方记进那条备忘、那一句、那一行的留底（stay），出自它们的东西发不发照它算（_quiet）。
-    词认得出的先停，不等本机模型；再一段一段问它（sensitive.hush；词已经认出说了别往外说的不用问），词没认出来、它认出来的这时候停。回答不成样子、只有问它才出错的，当场再问（Entrance.asking），问了 TRIES 次还不行：当他说了。
-    连不上：抛 ModelUnavailable，过会儿整个再来一遍，已经停了的不变。"""
-    def stop(t: int) -> None:
+    """Screen trusted input once. An unreadable response cannot release a pending disclosure."""
+    def restrict(t, decision):
         with app.pool.connection() as conn, conn.transaction():
             if verify:
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
                 verify(conn)
-            stopped = pause(conn, app.ctx.blobs, app.s.max_batch_bytes, by, t)
+            stopped = pause(conn, app.ctx.blobs, app.s.max_batch_bytes, by, t,
+                            topics=decision.topics, review=decision.action == "review")
         if stopped:
             paused(stopped)
-    assessed = [(text, t, sensitive.speaks(text)) for text, t in said]
-    stay = any(risk in (sensitive.Exposure.BLOCK, sensitive.Exposure.PENDING) for _, _, risk in assessed)
-    if spoke := [t for _, t, risk in assessed if risk and risk.pauses]:
-        stop(max(spoke))
-    for text, t, risk in assessed:
-        if risk is sensitive.Exposure.BLOCK:
+
+    stay = False
+    for text, t in said:
+        source = inputs.read(text)
+        stay |= bool(source.references)
+        if not source.user.strip():
             continue
         try:
-            says = app.asking(lambda: sensitive.hush(app.assistant, text), TRIES)
+            decision = app.asking(lambda: sensitive.assess(app.assistant, source.user), TRIES)
         except BadAnswer as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
-            says = True
-        if says:
-            stay = True
-            if not risk or not risk.pauses:
-                stop(t)
+            decision = Privacy.unresolved()
+        except ModelUnavailable:
+            restrict(t, Privacy.unresolved())
+            raise
+        stay |= decision.private
+        if decision.target == "cloud":
+            restrict(t, decision)
     return stay
 
 
-def typed(conn: Connection, blobs: BlobStore, max_bytes: int, what: Typed, text: str) -> None:
-    """他在 App、命令行里打的一句（text），写进了总账的哪一条（what）：收到的当场用词认，和那一条同一个事务。说到了发不发的，开着的授权都停下来，算他说了。
-    词没认出来的，后台再问本机模型（listen），问过以前出自它的都不发。"""
-    risk = sensitive.speaks(text)
-    if risk and risk.pauses:
-        pause(conn, blobs, max_bytes, {"by": "typed", "kind": what.kind, "id": what.id})
-        assert ledger.append(conn, blobs, SERVER, [_noted(what, True)], max_bytes)
-    elif risk is sensitive.Exposure.PENDING:
-        # Missing judgement keeps the source private and temporarily holds grants.
-        assert ledger.append(conn, blobs, SERVER, [_noted(what, None)], max_bytes)
+def typed(conn: Connection, blobs: BlobStore, max_bytes: int, what: Typed) -> None:
+    """Hold unreviewed input in the same transaction as its source. No text is copied."""
+    assert ledger.append(conn, blobs, SERVER, [_noted(what, None)], max_bytes)
 
 
 def _noted(what: Typed, stay: bool | None, **more) -> dict:
@@ -247,8 +260,13 @@ def unheard(app) -> dict | None:
 def listen(app, r: dict) -> None:
     """后台认他打的一句（unheard）：和备忘、办事时说的一样认（heard），答案写成留底。本地模型连不上：抛 ModelUnavailable，过会儿再来。"""
     what = Typed(r["kind"], r["ext_id"])
-    stay = heard(app, [(r["text"], ledger.ms(r["t_event"]))], {"by": "typed", "kind": what.kind, "id": what.id}, lambda stopped: None)
-    app.write([_noted(what, stay or bool(sensitive.speaks(r["text"])))], since=r["since"])
+    def verify(conn):
+        if not conn.execute("SELECT 1 FROM records WHERE seq=%s AND erased_by IS NULL", (r["seq"],)).fetchone():
+            from ..gateway import Erased
+            raise Erased(what.id)
+    stay = heard(app, [(r["text"], ledger.ms(r["t_event"]))], {"by": "typed", "kind": what.kind, "id": what.id},
+                 lambda stopped: None, verify=verify)
+    app.write([_noted(what, stay)], since=r["since"])
 
 
 def _lines(conn: Connection) -> dict[str, dict]:
@@ -278,10 +296,10 @@ def unheard_lines(conn: Connection, after: int = 0) -> set[str]:
 
 
 def on_list(files, items: list, before: Callable[[Connection, object], list[str]], wrote: int) -> None:
-    """检查清单上这会儿写着的几行（checklist.Item；wrote：文件最后动过的时刻）。没见过的，和 typed 一样：词认得出的当场停授权、算他说了（那以后他点开的不动）；
-    别的先记下还没认，等后台问本机模型（line）。before：一行改字以前是哪几行（was），补上别往外说的，照着以前那几行说的也算。
+    """新写和重新添加的行均在本机等待核实。旧版 stay 只保护原来源，不能替用户更改权限。
+    before：一行改字以前是哪几行（was），补上别往外说的，照着以前那几行说的也算。
     那几个字一起记下（line），以后每一版照抄：文件里去掉了、改了，别往外说的一查（kept.py）还拿它比。总账里就有了他的字，删除认得它（erase._window）。
-    不在清单上了的记下来（gone）：认过的照旧算数，还没认的不用认了（_counted）。又写回来的，是他又说了一遍：一样的几个字不再问，认过说了的，授权照这时候再停一次。"""
+    不在清单上了的记下来（gone）：认过的照旧算数，还没认的不用认了（_counted）。重新添加时用新来源的时间。"""
     here = {x.id: x for x in items}
 
     def changed(conn: Connection) -> tuple[list[tuple], list[dict]]:
@@ -293,14 +311,7 @@ def on_list(files, items: list, before: Callable[[Connection, object], list[str]
         with conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))       # 几处同时读到：先后来，一行只记一次
             new, left = changed(conn)
-            stay = {}
-            for x, old in new:
-                risk = sensitive.speaks(x.what)
-                # Re-added local material is not evidence of a durable user instruction.
-                stay[x.id] = None if risk is sensitive.Exposure.PENDING else bool(risk) or (old["stay"] if old else None)
-            if True in stay.values():
-                pause(conn, files.blobs, files.max_bytes, {"by": "check"}, wrote)
-            recs = [_noted(Typed(CHECKLIST, x.id), stay[x.id], line=x.what, was=list(dict.fromkeys(before(conn, x) + (old["was"] if old else []))), said_ms=wrote, gone=False) for x, old in new]
+            recs = [_noted(Typed(CHECKLIST, x.id), None, line=x.what, was=list(dict.fromkeys(before(conn, x) + (old["was"] if old else []))), said_ms=wrote, gone=False) for x, old in new]
             recs += [_noted(Typed(CHECKLIST, p["id"]), p["stay"], line=p["line"], was=p["was"], said_ms=p["said_ms"], gone=True) for p in left]
             if recs:
                 assert len(ledger.append(conn, files.blobs, SERVER, recs, files.max_bytes)) == len(recs)
@@ -318,7 +329,12 @@ def line(app, id: str, what: str) -> bool:
             raise Erased(id)
         if p["stay"] is not None:
             return p["stay"]
-        stay = heard(app, [(what, p["said_ms"])], {"by": "check"}, lambda stopped: None) or sensitive.says_out(what)
+        if what != p["line"]:
+            raise Erased(id)
+        def verify(conn):
+            if _lines(conn).get(id) != p:
+                raise Erased(id)
+        stay = heard(app, [(p["line"], p["said_ms"])], {"by": "check"}, lambda stopped: None, verify=verify)
         app.write([_noted(Typed(CHECKLIST, id), stay, line=p["line"], was=p["was"], said_ms=p["said_ms"], gone=False)], since=since)
         return stay
 
@@ -347,7 +363,10 @@ def choose(files, topic: str, send: bool | None, by: dict, said: str) -> dict:
 
 def obj(x: dict) -> dict:
     """App 看到的一类（GET / PUT /v1/consent）。"""
-    return {k: x[k] for k in ("topic", "name", "send", "changed_ms", "why")}
+    visible = {k: x[k] for k in ("topic", "name", "send", "changed_ms", "why")}
+    if x.get("wait"):
+        visible.update(send=None, why=x["wait"])
+    return visible
 
 
 # ───────────── 出处 ─────────────
@@ -719,7 +738,7 @@ def _quiet(conn: Connection, which: set[Told]) -> set[Told]:
     return {x for x, said in _judged(conn, which).items() if said is False}
 
 
-def classified(rows: list[dict]) -> dict[int, bool | None]:
+def classified(rows: list[dict], *, disclosure=True) -> dict[int, bool | None]:
     """Only positive confidentiality evidence crosses IDs. An unreviewed row
     cannot acquire clearance from a different ID. Ignore erased versions even
     when a later review still names their sequence number."""
@@ -727,9 +746,13 @@ def classified(rows: list[dict]) -> dict[int, bool | None]:
 
     heard = {int(n) for r in rows for n, yes in (r["heard"] or {}).items() if yes is True}
     clear = {int(n) for r in rows for n, yes in (r["heard"] or {}).items() if yes is False}
+    # Older false flags depended on an additional, now removed free-text filter.
+    # Without proof of a structured review, keep that version and its copies local.
+    legacy = {int(n) for r in rows if disclosure and not r.get("privacy_version") for n, yes in (r["heard"] or {}).items() if yes is False}
     restricted, checked = set(), set()
     for r in rows:
-        if r["hush"] is True or r["seq"] in heard or sensitive.says_out(r["line"]):
+        if (r["hush"] is True or r["seq"] in heard or r["seq"] in legacy
+                or disclosure and r["hush"] is False and not r.get("privacy_version")):
             restricted.add(privacy_key(r["line"]))
         if r["hush"] is False or r["seq"] in clear:
             checked.add((r["ext_id"], r["line"]))
@@ -741,7 +764,8 @@ def written(conn: Connection, ids: list[str] | None = None) -> dict[tuple[str, s
     """Read retained versions before filtering by ID. A move or an ordinary removal cannot declassify a line."""
     if ids == []:
         return {}
-    rows = conn.execute("SELECT seq, kind, ext_id, payload->>'line' AS line, payload->'hush' AS hush, payload->'heard' AS heard FROM records WHERE source_id = %s"
+    rows = conn.execute("SELECT seq, kind, ext_id, payload->>'line' AS line, payload->'hush' AS hush, payload->'heard' AS heard,"
+                        " payload->>'privacy_version' AS privacy_version FROM records WHERE source_id = %s"
                         " AND kind = ANY(%s) AND device_id = %s AND erased_by IS NULL ORDER BY seq",
                         (SOURCE, [FACT, HABIT], SERVER)).fetchall()
     state = classified(rows)

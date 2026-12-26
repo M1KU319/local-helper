@@ -132,7 +132,7 @@ def source(conn: Connection, row: dict) -> None:
 
 
 def typed(row: dict) -> str:
-    """只有协议里的 typed 可用于记忆。全文中的粘贴块只交给隐私检查。"""
+    """只有协议里的 typed 可用于记忆。粘贴块只归本机，不进入权限决定。"""
     p, eid = row["payload"], work.id_of(row["ext_id"])
     if (p.get("loose") or not erase.ERRAND_ID.fullmatch(eid) or p.get("errand", eid) != eid
             or not isinstance(p.get("typed"), str) or not isinstance(p.get("said"), str)):
@@ -187,9 +187,16 @@ class Told:
     def _stays(self) -> bool:
         with self.app.pool.connection() as conn:
             source(conn, self.r)
-        return consent.heard(self.app, [(self.r["payload"]["said"], ledger.ms(self.r["t_event"]))],
+        instruction = typed(self.r)
+        if not instruction:
+            return True
+        stay = consent.heard(self.app, [(instruction, ledger.ms(self.r["t_event"]))],
                              {"by": "errand", "id": work.id_of(self.r["ext_id"])},
-                             lambda stopped: noted(self.app, self.r, [sensitive.paused(stopped)]))
+                             lambda stopped: noted(self.app, self.r, [sensitive.paused(stopped)]),
+                             verify=lambda conn: source(conn, self.r))
+        # The record also contains untrusted material. It cannot change any
+        # permission, and the whole source remains unavailable for disclosure.
+        return stay or instruction != self.r["payload"]["said"].strip()
 
     def judge(self, stay=None) -> None:
         kernel.errand(self.app, self.r, Plan(actions=[], question=None), self._stays() if stay is None else stay, [])

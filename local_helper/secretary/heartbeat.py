@@ -36,7 +36,7 @@ from pathlib import Path
 
 import httpx
 
-from .. import erase, query, sensitive
+from .. import erase, query
 from ..contracts import Conflict
 from ..gateway import Erased, Gateway, error_text
 from ..inference import BadAnswer, ModelUnavailable, schema
@@ -158,7 +158,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
            "found": None, "upto": None, "left": None, "picked": None, "tell": None, "message_id": None, "model": assistant.name,
            "prompt": CHECK_VERSION, "usage": {}, "took_ms": None, "error": None}
     try:
-        stay = consent.line(app, item.id, item.what) if habit is None else habit.get("hush") is not False or sensitive.says_out(item.what)
+        stay = consent.line(app, item.id, item.what) if habit is None else habit.get("hush") is not False or not habit.get("privacy_version")
         gw = Gateway(app.pool, app.ctx, None, app.s, SERVER, assistant=assistant)            # 什么都不发
         look = {"usage": rec["usage"]}
         prep = gw.look(f"{item.what}（只看 {start.astimezone():%m-%d %H:%M} 以后的）", now.astimezone(when.zone(when.local_zone())), look, fresh=fresh)
