@@ -222,3 +222,28 @@ def test_revised_candidate_cannot_replace_an_authorized_version(lh):
     assert len(lh.local.asked(INFERRED)) == 2
     assert not any("未提供的新版本" in p for p in lh.local.asked(INFERRED))
     assert not audit(lh, turn)["observed"]
+
+
+def test_changed_version_before_first_delivery_is_not_a_bad_model_answer(lh, monkeypatch):
+    # The user can update a row just as the background task prepares its first prompt.
+    rid, = seed(lh, 1)
+    turn, _ = small(lh, lh.client().device_id)
+    policy(lh, context_mode="full")
+    renderer = lh.app.assistant.renderer
+    original = renderer.prepare
+
+    def prepare(task):
+        dispatch = original(task)
+        changed = dict(head(lh, rid)["payload"], text="新版本不得替换已读版本")
+        lh.app.write([ledger.record(REMINDER, rid, changed, ledger.now_ms())], since=None)
+        return dispatch
+
+    monkeypatch.setattr(renderer, "prepare", prepare)
+    run(lh, turn)
+    result = audit(lh, turn)
+    assert result["skipped"] == "stale" and result["error"] is None
+    assert not result["observed"] and not result["made"] and not result["effects"]
+    assert result["found"][-1]["result"]["code"] == "stale" and result["found"][-1]["raw"] is None
+    assert not lh.local.asked(INFERRED)
+    run(lh, turn)
+    assert audit(lh, turn) == result

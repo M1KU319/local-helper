@@ -1987,6 +1987,8 @@ class Entrance:
     @staticmethod
     def gist(e: BaseException) -> str:
         """给他看的出错原因：哪一种错。不带异常的原文（里面可能有模型的回答、网址、堆栈）。"""
+        if isinstance(e, Conflict) and e.result.code == "context_limit":
+            return "本次上下文超出配置的预算"
         return ("不知道在用哪个本地模型" if isinstance(e, ModelChoiceUnreadable) else "本地模型没有动静了" if isinstance(e, Silent)
                 else "本地模型连不上" if isinstance(e, ModelUnavailable) else "太长，本地模型不收" if isinstance(e, TooLong)
                 else "本地模型没答完这个请求" if isinstance(e, Interrupted) else "本地模型不收这个请求" if isinstance(e, Rejected) else "本地模型的回答断在半截" if isinstance(e, CutOff)

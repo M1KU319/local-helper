@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from threading import Event
 
 import httpx
 import pytest
@@ -72,6 +73,17 @@ def test_signed_supplement_scale(lh, monkeypatch):
     lh.app.cloud = None
     lh.local.keywords = ["冰原回廊"]
     calls, reads, writes, searches, expanded = probe(monkeypatch)
+    # The signed stream ends before the background follow-up finishes. Capture
+    # its full budget in the same trial and never count it in the next trial.
+    finished, after = Event(), lh.app.after
+
+    def observe_after(*args, **kwargs):
+        result = after(*args, **kwargs)
+        if result:
+            finished.set()
+        return result
+
+    monkeypatch.setattr(lh.app, "after", observe_after)
     for count, pos, mode in ((1, 0, "first"), (200, 199, "last"), (300, 150, "middle"), (640, 0, "history")):
         for first in range(len(ids), count, 100):
             batch = [f"合成日程第{i:04d}项" for i in range(first, min(count, first+100))]
@@ -118,8 +130,10 @@ def test_signed_supplement_scale(lh, monkeypatch):
         lh.local.plan, lh.local.answers[LOCAL_ANSWER] = choose, answer
         question = ("核对最初叫合成日程第0000项的那条" if mode == "history" else f"核对按创建顺序第{pos+1}项")
         conv = uid()
+        finished.clear()
         result = follow(c.send(conv, uid(), question+"，改名加核对标记，另请列出这一项。", ZONE))
         assert result["end"]["type"] == "done", result["end"]
+        assert finished.wait(30), "the signed turn did not finish its actual follow-up"
         audit, saved = record(lh, conv), head(lh, target)
         with lh.env.pool.connection() as conn:
             turn = ledger.answered(conn, conv, 1)["payload"]

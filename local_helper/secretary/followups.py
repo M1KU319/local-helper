@@ -176,8 +176,8 @@ def plan_background(app, assistant, context, since, trace, observed, *, source_c
     name, contract = ("infer", Followups) if infer else ("memo", Memo)
     outcome = assistant.run(name, context, contract, lambda plan: validate(plan, forbidden, offered),
                             trace, before_dispatch=admit, query=query)
-    if outcome.code == "revoked":
-        raise Conflict("revoked", retryable=False)
+    if outcome.code in {"revoked", "stale", "context_limit"}:
+        raise Conflict(outcome.code, retryable=False)
     if outcome.code != "validated":
         raise BadAnswer(outcome.code)
     return snapshot.sources
@@ -252,7 +252,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         app.write([ledger.record(AUDIT_INFERRED, key, skipped, ledger.now_ms())], since=since,
                   conv=conversation, message_id=message_id)
         return
-    failure = None
+    failure = skipped = None
     try:
         message = inputs.stored(source["payload"])
         current = message.view(message_id, current=True)
@@ -278,14 +278,23 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
                      when=item.when, how=w.how, repeat=None, seen=consent.pack(sources | {(conversation, turn)}), **stamp)
             recs += [ledger.record(REMINDER, rid, p, t), *decisions.of_reminder(p, message_id=message_id, said_ms=t_ms, habit=habit)]
             made.append(dict(reminder_id=rid, what=item.what, due=w.due.isoformat()))
-    except ModelUnavailable:
-        raise
+    except Conflict as exc:
+        if exc.result.code == "stale":
+            # The source changed. Finalize once with no effects. Do not retry
+            # this snapshot or present a model error for an undelivered prompt.
+            skipped = exc.result.code
+        elif exc.result.code == "context_limit":
+            failure = exc
+        else:
+            raise
     except BadAnswer as exc:
         failure = exc
     effects = [dict(tool="followup", id=x["reminder_id"], created=True) for x in made]
     rec = dict(conversation=conversation, turn=turn, found=trace, observed=observed, made=made, usage=trace[-1]["usage"],
                effects=effects, items=receipts.committed(effects),
                error=str(failure) if failure else None, took_ms=round((time.monotonic()-t0)*1000), **stamp)
+    if skipped:
+        rec["skipped"] = skipped
     app.write([*recs, ledger.record(AUDIT_INFERRED, key, rec, ledger.now_ms())], since=since,
               conv=conversation, message_id=message_id)
     if failure:

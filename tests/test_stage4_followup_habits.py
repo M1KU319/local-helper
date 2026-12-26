@@ -11,6 +11,7 @@ from test_memo_authority import desk, queue
 from test_secretary import INFERRED, MEMO, revoke
 from test_stage4_followup_budget import audit, run
 from test_stage4_retrieval import policy, small
+from local_helper.contracts import Conflict
 from local_helper.inference import BadAnswer
 from local_helper.secretary import AUDIT_INFERRED, HABIT, REMINDER, consent, ledger, memory
 from local_helper.secretary.client import follow
@@ -94,9 +95,11 @@ def test_full_overflow_never_reports_an_undispatched_inventory(lh):
     habits(lh, client, 300)
     turn, _ = small(lh, client.device_id)
     policy(lh, context_mode="full")
-    with pytest.raises(BadAnswer, match="context_limit"):
+    with pytest.raises(Conflict, match="context_limit") as failure:
         run(lh, turn)
+    assert lh.app.gist(failure.value) == "本次上下文超出配置的预算"
     rec = audit(lh, turn)
+    assert rec["error"] == "context_limit" and rec["found"][-1]["raw"] is None
     assert not lh.local.asked(INFERRED) and not rec["effects"]
     assert not rec["observed"]
 
@@ -233,9 +236,10 @@ def test_stale_before_dispatch_does_not_grant_the_habit(lh, monkeypatch, point):
 
     monkeypatch.setattr(renderer, "prepare", change)
     lh.local.answers[INFERRED] = read(ids=["h1"])
-    with pytest.raises(BadAnswer, match="stale"):
-        run(lh, turn)
+    run(lh, turn)
     rec = audit(lh, turn)
+    assert rec["error"] is None and rec["skipped"] == "stale"
+    assert rec["found"][-1]["result"]["code"] == "stale" and rec["found"][-1]["raw"] is None
     assert not rec["observed"] and not rec["effects"]
     assert len(lh.local.asked(INFERRED)) == int(point == "page")
 
