@@ -22,7 +22,9 @@ TEXT = {"said", "message", "prompt", "instruction", "utterance", "question", "ra
         "userText", "msg", "utter", "user_prompt", "words", "user_said", "raw_text", "sentence",
         "line", "user", "request", "original", "input_text", "utterance_text", "submitted_prompt"}
 PREDICATES = {"startswith", "endswith", "__contains__"}
-UNBOUND_PREDICATES = {"operator.contains"} | {f"str.{method}" for method in PREDICATES}
+COLLECTION_TESTS = {"count", "index", "intersection", "isdisjoint"}
+UNBOUND_PREDICATES = {"operator.contains", "operator.eq", "operator.ne", "operator.__eq__", "operator.__ne__"} | {
+    f"str.{method}" for method in PREDICATES}
 STRING_OPS = PREDICATES | {"find", "rfind", "split", "rsplit", "partition", "rpartition", "removeprefix",
                            "removesuffix", "index", "count", "replace"}
 TEXT_TRANSFORMS = {"strip", "rstrip", "lstrip", "lower", "upper", "casefold", "title", "capitalize", "swapcase",
@@ -134,6 +136,34 @@ def text_patterns(pattern, free):
                 yield from text_patterns(sub, free)
 
 
+def loop_sources(body):
+    """Bind each use to its visible iterable. A comprehension's own input is outside its target binding."""
+    parents = {child: n for n in body if not isinstance(n, DEFS) for child in ast.iter_child_nodes(n)}
+    names = {n.target.id for n in body if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension))
+             and isinstance(n.target, ast.Name)}
+    for use in body:
+        if not (isinstance(use, ast.Name) and isinstance(use.ctx, ast.Load) and use.id in names):
+            continue
+        previous = child = use
+        while parent := parents.get(child):
+            if isinstance(parent, ast.Lambda) and child is parent.body:
+                if any(isinstance(a, ast.arg) and a.arg == use.id for a in ast.iter_child_nodes(parent.args)):
+                    break
+            if isinstance(parent, (ast.For, ast.AsyncFor)) and child in parent.body:
+                visible = [parent]
+            elif isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                visible = parent.generators
+                if isinstance(child, ast.comprehension):
+                    visible = visible[:visible.index(child) + int(previous in child.ifs)]
+            else:
+                visible = ()
+            binding = next((g for g in reversed(visible) if isinstance(g.target, ast.Name) and g.target.id == use.id), None)
+            if binding:
+                yield use, binding.iter
+                break
+            previous, child = child, parent
+
+
 class Scope:
     """One lexical body. Nested functions and classes are indexed separately by collect()."""
 
@@ -142,6 +172,8 @@ class Scope:
         self.tree = tree
         self.owner = full.removeprefix(self.mod).lstrip(".") or "<module>"
         self.nodes = list(nodes(tree))
+        self.iterables = dict(loop_sources(self.nodes))
+        self.getters = {}
         self.parameters = (*tree.args.posonlyargs, *tree.args.args, *tree.args.kwonlyargs) if isinstance(tree, DEFS[:2]) else ()
         self.args = [a.arg for a in self.parameters]
         self.symbols, self.assignments, self.stars = {}, {}, []
@@ -215,11 +247,27 @@ class Scope:
                 and isinstance(groups.func, ast.Attribute) and groups.func.attr == "groupdict"
                 and isinstance(groups.func.value, ast.Name) and groups.func.value.id in self.matches)
 
+    def token_source(self, node):
+        """Looping over a mapping or a list of records is not the same as splitting a text value."""
+        value = self.iterables.get(node)
+        seen = set()
+        while isinstance(value, ast.Name) and value.id not in seen:
+            seen.add(value.id)
+            assignment = self.assignments.get(value.id)
+            if assignment is None or (assignment.lineno, assignment.col_offset) >= (value.lineno, value.col_offset):
+                return None
+            value = assignment
+        if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+                and value.func.attr in {"split", "rsplit", "splitlines", "partition", "rpartition"}):
+            return value.func.value
+
     def text_field(self, node):
         if node in self.returned or isinstance(node, ast.Name) and node.id in self.fields:
             return True
-        field = field_key(node)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
+        if (origin := self.token_source(node)) is not None and self.field_value(origin):
+            return True
+        field = self.getters.get(node, field_key(node))
+        if field is None and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
             getter = self.assignments.get(node.func.id)
             if isinstance(getter, ast.Attribute) and getter.attr == "get":
                 field = node.args[0]
@@ -257,6 +305,10 @@ class Scope:
         if isinstance(node, ast.Attribute) and node.attr in self.enums.get(name(node.value), ()):
             return False
         if self.text_field(node) or isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and key(node) in self.sources:
+            return True
+        # A heuristic parameter name is enough to inspect a local comparison.
+        # Forward tokens through function calls only with explicit field evidence.
+        if (origin := self.token_source(node)) is not None and self.carries(origin):
             return True
         return any(self.reads(child) for child in ast.iter_child_nodes(node))
 
@@ -340,6 +392,19 @@ class Symbols:
                 definitions = []
                 target = self.resolve(scope.full, name(node.func), definitions)
                 self.calls[node] = Call(target, tuple(definitions))
+        for scope in scopes.values():
+            self._getters(scope)
+
+    def _getters(self, scope):
+        """Normalize resolved field readers before following aliases, transformations or helper returns."""
+        for node in scope.calls:
+            if self.calls[node].target in {"dict.get", "builtins.dict.get"} and len(node.args) >= 2:
+                scope.getters[node] = node.args[1]
+            elif len(node.args) == 1:
+                reader = self.constant(scope, node.func)
+                if (isinstance(reader, ast.Call) and self.calls[reader].target == "operator.itemgetter"
+                        and len(reader.args) == 1):
+                    scope.getters[node] = reader.args[0]
 
     def _bind(self, scope):
         parent = self.scopes.get(scope.full.rpartition(".")[0])
@@ -360,6 +425,8 @@ class Symbols:
             if candidate in self.bindings or candidate in self.scopes:
                 return where + "." + symbol
             if where in self.scopes:
+                if first in self.scopes[where].args:
+                    return where + "." + symbol
                 for source in self.scopes[where].stars:
                     if source in REGEX or source + "." + first in self.bindings:
                         return source + "." + symbol
@@ -616,8 +683,6 @@ class TextRules:
 
     def __init__(self, symbols, scope):
         self.symbols, self.scope = symbols, scope
-        self.parents = {child: parent for parent in scope.nodes if not isinstance(parent, DEFS)
-                        for child in ast.iter_child_nodes(parent)}
 
     def predicate_receiver(self, function):
         # Dotted aliases alone lose receivers such as body["text"].
@@ -625,19 +690,12 @@ class TextRules:
         while isinstance(function, ast.Name) and function.id not in seen:
             seen.add(function.id)
             function = self.scope.assignments.get(function.id) or self.symbols.constant(self.scope, function)
-        if isinstance(function, ast.Attribute) and function.attr in PREDICATES:
+        if isinstance(function, ast.Attribute) and function.attr in PREDICATES | COLLECTION_TESTS:
             return function.value
 
     def loop_terms(self, node):
-        # A previous loop may have used the same name for a different list.
-        if isinstance(node, ast.Name):
-            child = node
-            while parent := self.parents.get(child):
-                if isinstance(parent, ast.For) and child in parent.body and isinstance(parent.target, ast.Name):
-                    if parent.target.id == node.id:
-                        return words(self.symbols.constant(self.scope, parent.iter))
-                child = parent
-        return False
+        iterable = self.scope.iterables.get(node)
+        return iterable is not None and words(self.symbols.constant(self.scope, iterable))
 
     def terms(self, node):
         s = self.scope
@@ -670,9 +728,6 @@ class TextRules:
         membership = any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops)
         hard = any(any(words(v) for v in x.values) if isinstance(x, ast.Dict) and not membership else self.terms(x)
                    for x in [node.left, *node.comparators])
-        if membership:
-            hard |= any(self.terms(x.iter) for x in s.nodes if isinstance(x, ast.comprehension)
-                        and key(x.target) == key(node.left))
         yield s.find(node, "TEXT_GATE" if hard else "REVIEW")
 
     def call(self, node):
@@ -681,8 +736,10 @@ class TextRules:
             receiver = self.predicate_receiver(node.args[0])
             if receiver is not None and s.carries(receiver):
                 yield self.selection(node, node.args[1])
+        # A module or function named like an input (e.g. query) is not the receiver.
+        member = target.removeprefix(s.full + ".")
         if ((isinstance(node.func, ast.Attribute) and node.func.attr in STRING_OPS and s.reads(node.func.value))
-                or target.rpartition(".")[2] in STRING_OPS and set(target.split(".")[:-1]) & s.sources):
+                or member.rpartition(".")[2] in STRING_OPS and set(member.split(".")[:-1]) & s.sources):
             hard = node.args and self.terms(node.args[0])
             yield s.find(node, "TEXT_GATE" if hard else "REVIEW")
             return

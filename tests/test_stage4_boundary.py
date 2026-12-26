@@ -577,3 +577,81 @@ def test_removed_or_changed_privacy_guard_remains_visible():
         errors, _, approved, unused = review_findings(analyze({path: body}), registry)
         assert unused == [fixed.key] and not approved
         assert [f.rule for f in errors] == (["LEGACY_FILTER"] if body else [])
+
+
+EQUIVALENT_GATES = [
+    "return dict.get(payload, 'text', '') == '同意'",
+    "from operator import itemgetter\n return itemgetter('text')(payload) == '同意'",
+    "from operator import eq\n return eq(payload['text'], '同意')",
+    "return bool(['同意','允许'].count(payload['text']))",
+    "return any(w in ('同意','允许') for w in payload['text'].split())",
+    "return any(payload['text'].startswith(w) for w in ('同意','允许'))",
+    "return bool({'同意','允许'}.intersection(payload['text'].split()))",
+]
+
+
+@pytest.mark.parametrize("operation", EQUIVALENT_GATES + [
+    "from builtins import dict as mapping\n read = mapping.get\n return read(payload, 'text') == 'accept'",
+    "from operator import itemgetter as get\n fetch = get('text')\n t = fetch(payload).casefold()\n return t in ('oui', 'non')",
+    "import operator as ops\n equal = ops.eq\n return equal('agree', payload.get('text'))",
+    "check = ('ja', 'nein').count\n return check(payload.get('text'))",
+    "parts = payload.get('text').split()\n return [x for x in parts if x == 'submit']",
+    "parts = payload['text'].split(); return any(w == 'skip' for w in parts)",
+    "terms = ('allow', 'stop')\n return {key:payload['text'].endswith(key) for key in terms}",
+    "tags = {'start', 'stop'}\n return tags.intersection(payload.get('text').split())",
+])
+def test_normalized_text_gate_preserves_field_provenance(operation):
+    found = analyze({KERNEL: probe(operation)})
+    failure, = [f for f in found if f.rule == "TEXT_GATE"]
+    assert failure.owner == "choose" and failure.line == len(operation.splitlines()) + 1
+    assert not hard({KERNEL: probe(operation.replace("'text'", "'status'"))})
+
+
+@pytest.mark.parametrize("operation", [
+    "return log(dict.get(payload, 'text'))",
+    "from operator import itemgetter\n return receive(itemgetter('text')(payload))",
+    "return [emit(word) for word in payload['text'].split()]",
+    "for word in payload.get('text').split():\n  store(word)\n return word_id == 'new'",
+    "from helper import eq, itemgetter\n return eq(payload['text'], 'ok') or itemgetter('text')(payload) == 'ok'",
+    "def eq(value, expected): return 3\n return eq(payload['text'], 'ok')",
+    "class dict:\n  def get(source, field): return 'protocol'\n return dict.get(payload, 'text') == 'protocol'",
+    "return any(word in ('ok', 'active') for word in payload['status'].split())",
+    "emit([x for x in payload['text'].split()])\n return any(x == 'active' for x in states)",
+    "return any(x == 'ready' for x in payload['text'].split() for x in statuses)",
+    "return [(lambda x: x == 'ok')(status) for x in payload['text'].split()]",
+])
+def test_nonstandard_getters_and_transport_are_not_word_gates(operation):
+    assert not hard({KERNEL: probe(operation)})
+
+
+def test_operator_import_shadowing_and_closed_protocol():
+    code = """from operator import eq, itemgetter
+from typing import Literal
+class Packet:
+    message: Literal['read', 'send']
+def run(request: Packet):
+    return eq(request.message, 'read')
+def choose(payload, eq, itemgetter, dict):
+    return (eq(payload['text'], 'yes') or itemgetter('text')(payload) == 'yes'
+            or dict.get(payload, 'text') == 'yes')
+"""
+    assert not hard({KERNEL: code})
+
+
+def test_normalized_text_gates_cli(tmp_path):
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = scripts / "check_boundaries.py"
+    script.write_bytes((Path(__file__).parents[1] / "scripts" / script.name).read_bytes())
+    (scripts / "boundary_guards.tsv").write_text("")
+    sample = tmp_path / "kernel.py"
+    for field, status in (("text", 1), ("status", 0)):
+        sample.write_text("\n".join(probe(op.replace("'text'", repr(field))).replace("choose", f"probe{i}")
+                                    for i, op in enumerate(EQUIVALENT_GATES)))
+        run = subprocess.run([sys.executable, "-I", script, "--review"], capture_output=True, text=True, timeout=10)
+        assert run.returncode == status, run.stdout + run.stderr
+        assert run.stdout.count("[TEXT_GATE]") == status * len(EQUIVALENT_GATES)
