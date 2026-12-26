@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
@@ -219,11 +219,22 @@ class Outline(Contract):
     checks: list[str]
 
 
+Step = Literal["search", "why", "actions", "answer", "local"]
+
+
+class Stage(Contract):
+    step: Step
+    use_search: bool = False
+
+
 class Policy(Contract):
     """What to offer, never what is authorized. The kernel applies its own upper bounds."""
     version: PositiveInt = 1
     tools: list[str] = ["remind", "move", "rename", "skip", "cancel", "remember", "forget"]
     workflow: Literal["direct", "outline"] = "direct"
+    stages: list[Step] = Field(default=["actions", "search", "why", "answer"], min_length=1, max_length=4)
+    turn_timeout: int = Field(default=600, ge=1, le=1800)
+    auto_followup: bool = True
     retries: int = Field(default=1, ge=0, le=5)
     history: int = Field(default=HISTORY, ge=0)
     memory: Literal["active", "habits", "none"] = "active"
@@ -268,6 +279,12 @@ class Reply:
 
 class Agent(Protocol):
     def decide(self, task: Task, abort: Abort | None = None) -> Reply: ...
+
+
+@runtime_checkable
+class Workflow(Protocol):
+    """Chooses the next step from data. A route never receives host callbacks."""
+    def route(self, task: Task, abort: Abort | None = None) -> Reply: ...
 
 
 class ExternalModel(Protocol):

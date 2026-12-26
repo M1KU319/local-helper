@@ -68,14 +68,13 @@ import re
 import secrets
 import time
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import partial
 from itertools import islice, zip_longest
 from pathlib import Path
-from typing import Callable, Generator, Iterable, Iterator, NamedTuple
+from typing import Callable, Generator, Iterable, Iterator
 
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
@@ -86,7 +85,7 @@ from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
 from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Result, Search, Supplement
-from .secretary import inputs, tools
+from .secretary import inputs, session, tools
 from .embedder import Embedder
 from .projections import Ctx, errand
 from .projections.describe import DESCRIPTION
@@ -235,6 +234,8 @@ def error_code(e: BaseException) -> str:
         return "cancelled"
     if isinstance(e, Erased):
         return "erased"
+    if isinstance(e, session.InvalidStage):
+        return "workflow"
     if isinstance(e, (ModelUnavailable, BadAnswer)):
         return "local_model"
     return "cloud" if isinstance(e, CloudError) else "internal"
@@ -1220,7 +1221,8 @@ def quoting(p: dict, said: set[str], gone: set[int]) -> list[str]:
             and (int(m[1]) in bad or any(f"「{plain(q)}」" in x for t in said for q in (t, decisions.short(t))))]
 
 
-class Noted(NamedTuple):
+@dataclass(frozen=True)
+class Noted:
     """入口这一轮写的本机备注：text 全文，sources 它的出处，ask 回答的末尾程序自己跟他说的那几句（{"said": 那几句}；whole：没有别的要答，alone）。"""
     text: str | None = None
     sources: set = frozenset()
@@ -1229,6 +1231,7 @@ class Noted(NamedTuple):
     itemized: int = 0  # First N lines of the verified note, appended to either answer.
     targets: list[str | None] | None = None  # Display locally, never include in the model note.
     selection: set[str] | None = None  # Host-verified current IDs for the answer.
+    code: str = "ok"
 
 
 def alone(rec: dict) -> bool:
@@ -1900,7 +1903,7 @@ class Gateway:
 
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime, since: int,
                  last: kept.Look, abort: Abort | None = None,
-                 note: Callable[[], Noted] | None = None) -> Generator[dict, None, tuple[Callable[..., str], why.Opening | None, Dictionary | None]]:
+                 note: Callable[..., Noted] | None = None, message: inputs.Message | None = None) -> Generator[dict, None, tuple[Callable[..., str], why.Opening | None, Dictionary | None]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec，要发的那一份是 rec["outgoing"]；吐出阶段事件，
         最后返回（只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的；他问秘书自己为什么的，程序写在回答最前面的那一段；换代号用的词典）。没配云端、
         没认就不发的（rec["stay"]，问秘书自己为什么的也是）、挑资料时照抄了原文的（rec["refused"]）：没有要发的，也没有词典。since：这一轮开始时总账写到哪一行。last：别往外说的一查（kept.py）。"""
@@ -1917,14 +1920,39 @@ class Gateway:
         done = [p for p in before if p["status"] == "done"]
         rec["codes"], rec["history"] = book.codes, [p["turn"] for p in done[-self.history_limit:]] if self.history_limit else []
         clock.mark("history")
-        yield {"type": "stage", "stage": "search", "t_ms": _ms()}
-        look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
-        with ThreadPoolExecutor(1, thread_name_prefix="why") as beside:         # 他是不是在问秘书自己为什么：和定查什么同时问，谁也不看谁的
-            asking = beside.submit(self._asking, question, t_event, _history(done, True, self.history_limit), conversation, turn, abort)
-            self.search(question, t_event, rec, clock, abort=abort, conversation=conversation, **look)
-            opening = self._reasons(question, t_event, rec, asking.result())
-        clock.mark("why")
-        noted, noted_in, asks, receipt, itemized, targets, selection = note() if note else Noted()
+        view = dict(user=question) if message is None else dict(user=message.user, references=message.references,
+                                                               permissions=message.permissions)
+        rec.update(workflow=[], plan={}, found=[], found_total=0, local_materials="", seen=[], why=[], why_of=None)
+        if note and not self.profile.auto_followup:
+            rec["auto_followup"] = False
+        result = Noted(selection=set() if note else None)
+        explanation = None
+        while True:
+            choice = session.advance(self.assistant, view, rec["workflow"], abort, actions=note is not None)
+            progress = rec["workflow"][-1]["result"]
+            if choice.step == "search":
+                yield {"type": "stage", "stage": "search", "t_ms": _ms()}
+                look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
+                self.search(question, t_event, rec, clock, abort=abort, conversation=conversation, **look)
+                progress["found"] = len(rec["found"])
+            elif choice.step == "why":
+                explanation = self._asking(question, t_event, _history(done, True, self.history_limit), conversation, turn, abort)
+                clock.mark("why")
+            elif choice.step == "actions":
+                if choice.use_search:
+                    result = note(materials=given(rec), found=rec["found"], since=since)
+                else:
+                    result = note()
+                progress["items"] = result.itemized
+                rec["remind_check"] = dict(ran=True, correct=True, remember=True, because="agent")
+            elif choice.step == "local":
+                sends = False
+                rec.setdefault("stay", "strategy")
+            progress["code"] = result.code if choice.step == "actions" else "ok"
+            if result.receipt or choice.step in ("answer", "local"):
+                break
+        opening = self._reasons(question, t_event, rec, explanation)
+        receipt, selection, noted_in = result.receipt, result.selection, result.sources
 
         def selected(entries):
             return entries if selection is None else [e for e in entries if e["id"] in selection]
@@ -1938,19 +1966,17 @@ class Gateway:
                 except Refused as e:
                     rec["refused"] = str(e)
         # 显示本轮的已核验结果、追问和已暂停的授权。
-        if targets:
-            rec["receipt_targets"] = targets
+        if result.targets:
+            rec["receipt_targets"] = result.targets
             if not receipt:
                 rec["receipt_first"] = True
-        if itemized:
-            rec["itemized"] = itemized
+        if result.itemized:
+            rec["itemized"] = result.itemized
         if receipt:
             rec["receipt"] = receipt
-        if note:
-            rec["remind_check"] = dict(ran=True, correct=True, remember=True, because="agent")
-        if asks:
-            rec["ask"] = asks
-        rec["local_note"] = "\n".join(x for x in (noted, rec.get("paused") and f"- 因为这句话，{sensitive.paused(rec['paused'], '他')}。") if x) or None
+        if result.ask:
+            rec["ask"] = result.ask
+        rec["local_note"] = "\n".join(x for x in (result.text, rec.get("paused") and f"- 因为这句话，{sensitive.paused(rec['paused'], '他')}。") if x) or None
         rec["note_from"] = consent.pack(noted_in)
         clock.mark("note")
         _check(abort)
@@ -2185,7 +2211,7 @@ class Gateway:
                    unknown_codes=back.unknown, codes_in_links=back.in_links)
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
-            note: Callable[[], Noted] | None = None,
+            note: Callable[..., Noted] | None = None,
             gone: Callable | None = None, tz: str | None = None, at: datetime | None = None,
             message: inputs.Message | None = None) -> Iterator[dict]:
         """tz、at：这条消息带来的时区、他说这句话的时刻（见 now）。gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
@@ -2212,7 +2238,7 @@ class Gateway:
             with unsent():
                 # The turn keeps the signed text. Data is not an instruction to revoke consent.
                 prompt = message.prompt() if message else question
-                local, opening, words = yield from self._prepare(conversation, turn, prompt, rec, clock, t_event, since, last, abort, note)
+                local, opening, words = yield from self._prepare(conversation, turn, prompt, rec, clock, t_event, since, last, abort, note, message)
                 due = rec.pop("reminders")
                 off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since, last)
             prefix = _items(rec) + "\n\n" if rec.get("receipt_first") else ""

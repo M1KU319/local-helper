@@ -891,18 +891,27 @@ class Entrance:
     def private_memory(self, line, abort):
         return memory.hushed(line, lambda: sensitive.hush(self.assistant, line, abort))
 
-    def actions(self, turn: Run, assistant: runtime.Assistant):
+    def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None):
         """Only this host binds a signed message and snapshot to the execution capability."""
         policy = assistant.policy
         history = min(policy.history, HISTORY)
         options = dict(mode=policy.context_mode, initial_chars=policy.initial_chars)
         snap = kernel.snapshot(self, turn, history, policy.memory, **options)
+        if materials is not None:
+            with self.pool.connection() as conn:
+                if erase.wiped(conn, since):
+                    raise gateway.Erased(turn.message_id)
+                snap.sources |= consent.drawn(conn, found, since)
+            snap.since = since
+            snap.context["materials"] = materials
         stamp = dict(model=assistant.name, prompt=f"actions-{policy.version}")
         trace = []
 
         def refresh(failure):
             nonlocal snap
             snap = kernel.snapshot(self, turn, history, policy.memory, previous=snap, **options)
+            if materials is not None:
+                snap.context["materials"] = materials
             key = failure.evidence["target"]
             return snap.context, {"target": key, "version": snap.versions.get(key)}
 
@@ -936,15 +945,20 @@ class Entrance:
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
-        def note() -> gateway.Noted:
-            outcome, sources, selection = self.actions(run, gw.assistant)
+        def note(**references) -> gateway.Noted:
+            outcome, sources, selection = self.actions(run, gw.assistant, **references)
             question = outcome.get("question")
             receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", [])) or receipts.heading(outcome)
             lines = outcome.get("lines", ())
-            return gateway.Noted("\n".join(lines) or None, sources, {"said": question} if question else None,
-                                 receipt, len(lines) if outcome.get("itemized") else 0,
-                                 [x.get("id") for x in outcome.get("items", ())], selection)
+            return gateway.Noted(text="\n".join(lines) or None, sources=sources,
+                                 ask={"said": question} if question else None, receipt=receipt,
+                                 itemized=len(lines) if outcome.get("itemized") else 0,
+                                 targets=[x.get("id") for x in outcome.get("items", ())],
+                                 selection=selection, code=outcome.get("error") or "ok")
 
+        deadline = threading.Timer(min(gw.assistant.policy.turn_timeout, 1800), run.abort.fire)
+        deadline.daemon = True
+        deadline.start()
         try:
             self.sync_memory()
             self.loop.call_soon_threadsafe(self.unfilled.set)
@@ -985,6 +999,8 @@ class Entrance:
                 except ModelUnavailable as down:
                     self.model_failed(down)
             return
+        finally:
+            deadline.cancel()
         self.model_ok()
         if not self.after(run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id):
             left = {"conv": run.conversation, "turn": run.turn, "status": "done", "text": run.text, "tz": run.tz, "t_ms": run.t_ms,

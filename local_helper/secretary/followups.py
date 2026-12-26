@@ -194,10 +194,19 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
         if (source["ext_id"], source["payload"]["text"], source["payload"]["tz"], ledger.ms(source["t_event"])) != (
                 message_id, text, tz, t_ms):
             raise Conflict("unauthorized", retryable=False)
+        answer = ledger.turn_head(conn, conversation, turn)
+        enabled = assistant.policy.auto_followup and (not answer or answer["payload"].get("auto_followup", True))
         before = conn.execute(
             f"SELECT r.ext_id, r.payload, (r.payload->>'turn')::int AS turn FROM records r WHERE r.source_id = %s AND r.kind = %s AND r.erased_by IS NULL"
             f" AND r.payload->>'conversation_id' = %s AND (r.payload->>'turn')::int < %s AND {TRUSTED_SQL}"
-            " ORDER BY (r.payload->>'turn')::int DESC LIMIT %s", (SOURCE, MESSAGE, conversation, turn, min(assistant.policy.history, HISTORY))).fetchall()
+            " ORDER BY (r.payload->>'turn')::int DESC LIMIT %s", (SOURCE, MESSAGE, conversation, turn, min(assistant.policy.history, HISTORY))).fetchall() if enabled else []
+    if not enabled:
+        # Persist the choice in the same completion marker the restart path consults.
+        skipped = dict(conversation=conversation, turn=turn, found=[], observed=[], made=[], items=[], effects=[],
+                       usage={}, error=None, took_ms=0, skipped="profile", **stamp)
+        app.write([ledger.record(AUDIT_INFERRED, key, skipped, ledger.now_ms())], since=since,
+                  conv=conversation, message_id=message_id)
+        return
     failure = None
     try:
         message = inputs.stored(source["payload"])

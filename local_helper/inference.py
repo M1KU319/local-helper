@@ -139,6 +139,8 @@ def profile(name: str | None, root: Path = PROFILES) -> Profile:
     if (not required <= p.prompt.keys() or "schedule" not in p.prompt or
             not (required | tasks) <= p.tokens.keys() & p.effort.keys()):
         raise ValueError("incomplete task configuration")
+    if len(p.stages) != len(set(p.stages)) or p.stages[-1] not in ("answer", "local") or {"answer", "local"}.intersection(p.stages[:-1]):
+        raise ValueError("invalid turn stages")
     if set(p.tools) - p.descriptions.keys() or set(p.tools) - config_tools():
         raise ValueError("unknown tool description")
     return p

@@ -11,7 +11,7 @@ from typing import Callable, Protocol
 from pydantic import ValidationError
 
 from .contracts import (Agent, Choice, Conflict, Contract, FollowupChoice, Followups, MailQuery, Model,
-                        Outline, Plan, Policy, Query, Result, Task)
+                        Outline, Plan, Policy, Query, Result, Task, Workflow)
 from .inference import BadAnswer, Profile, VisionModel, profile
 
 
@@ -33,6 +33,7 @@ class Assistant:
     # Trusted composition only. A replacement Agent with decide() receives the
     # supplied data immediately, regardless of its eventual answer or error.
     renderer: Renderer | None = None
+    workflow: Workflow | None = None
 
     def ping(self):
         if self.health:

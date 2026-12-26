@@ -607,7 +607,7 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
                        key=lambda h: h["payload"]["turn"])
         clean = scrub([h["payload"] for h in turns], ns, texts, lines, gone, set(observed))
         for h, q in zip(turns, clean):
-            again(h, {k: v for k, v in q.items() if k not in ("retrieval", "local_raw")})
+            again(h, {k: v for k, v in q.items() if k not in ("retrieval", "local_raw", "workflow")})
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
                         [CHAT_SOURCE, AUDIT_CORRECT, [f"{c}/{n}" for c, n in touched if c == conv]]):
             again(h, {**{k: v for k, v in h["payload"].items() if k not in ("outcome", "result")}, "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "local_note": None,
