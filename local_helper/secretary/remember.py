@@ -462,7 +462,7 @@ def check_said(ans: dict, count: int) -> list[str]:
     return [ans[str(n)] for n in range(1, count + 1)]
 
 
-QUIET = "- 他这句话里还有一样要记的事，程序自己会在回答的末尾跟他说：你不要提。"
+QUIET = "- 他这句话里还有一样要记的、要改的，程序自己会在回答的末尾跟他说：你不要提。"
 
 
 class Owners(NamedTuple):
@@ -1618,19 +1618,19 @@ class Hear:
 
     def _tell(self) -> None:
         """分开：写给回答的模型看的进备注（lines）；没记的、没照着办的、要问他的、要他再说一遍的，由程序在回答的末尾照原样跟他说（put），不靠回答的模型转述：它改了说法，他答的就不是问的那一句。
-        答一声「对」就算的那一问在最后。他这一整句只在定以后怎么办的：上一轮问他的提醒还等着什么，也在这里说（asked.Screen、correct.Fix 的 waits）。"""
+        答一声「对」就算的那一问在最后。他这一整句只在定以后怎么办的：上一轮问他的提醒还等着什么，也在这里说（asked.Screen、correct.Fix 的 waits）；他要改的是哪一条提醒没说清的，那一问也是（correct.Fix 的 asks）。"""
         if self.fix is not None:
             if self.screen.thread is not None:
                 self.screen.thread.join()
-            self.notes += [Note(x, True) for x in (*self.fix.waits, *self.screen.waits)]
+            self.notes += [*(Note(x["line"], True, covers=frozenset(x["covers"])) for x in self.fix.asks), *(Note(x, True) for x in (*self.fix.waits, *self.screen.waits))]
         self.lines = [f"- {x.text}" for x in self.notes if not x.him]
         self.put = "\n".join(x.text for x in sorted((x for x in self.notes if x.him), key=lambda x: x.yes)) or None
 
     @property
     def whole(self) -> bool:
-        """他这句话说的，程序自己都说到了，没有别的要答：不用再问回答的模型。有一小句是在问的、程序的话里没有的，定查什么的说他要提醒、要改什么的（改的那一步没动、留给程序问他的 left 不算），
+        """他这句话说的，程序自己都说到了，没有别的要答：不用再问回答的模型。有一小句是在问的、程序的话里没有的，定查什么的说他要提醒、要改什么的（改的那一步没动、留给程序问他的 left、asks 不算），
         说了几句、又有要查的，都照常去答。"""
-        if self.put is None or self.lines or self.plan["remind"] or self.plan["correct"] and not self.left:
+        if self.put is None or self.lines or self.plan["remind"] or self.plan["correct"] and not (self.left or self.fix.asks):
             return False
         cs = [*self._said.values()]
         if any(x[-1] in phrase.STOPS for x in cs[:-1]) and any(self.plan[k] for k in ("keywords", "from", "to")):

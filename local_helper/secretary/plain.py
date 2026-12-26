@@ -109,12 +109,12 @@ NO = "不别没莫勿甭非未无休"                                  # 事的�
 _ASK = "能不能|可不可以|可以不可以|能否|可否"
 _FILL = _any("你|您|我|咱|把|将|帮我|帮忙|帮|给我|替我|给|麻烦|劳驾|辛苦|拜托|请|谢谢|谢了|多谢|那|那么|那就|就|直接|赶紧|赶快|马上|立刻|都|也|全|全部|"
              "一起|还是|干脆|想|想要|要|需要|得|一下|了|啦|吧|呀|啊|哦|噢|哈|嗯|呗|嘛|嘞|哎|唉|喂|嗨|好|好的|好了|行|行了|ok|okay|hi|hey|please|pls|"
-             "这个|那个|这条|那条|这件|那件|这|那|它|个|条|件|事|事情|事儿|时间|的|地|得|之|另外|对了|还有|顺便|然后|接着|所以|不过|但是|但|因为|由于|"
+             "这个|那个|这条|那条|这件|那件|这|那|它|个|条|件|事|事情|事儿|时间|的|地|得|之|对了|还有|顺便|然后|接着|所以|不过|但是|但|因为|由于|"
              "既然|其实|反正|嗯嗯|小助手|秘书|亲爱的|干活|记得|一定|务必|千万|不好意思|抱歉|对不起|打扰了?|打扰一下|劳烦")
-_CHANGE = _any(_FILL, "提醒|跟进|闹钟|日程|安排|通知|刚|刚才|刚刚|上面|前面|之前|说的|建的|定的|设的|记的|加的|叫你|让你|这边|那边|里面|里头|里|掉|"
+_CHANGE = _any(_FILL, "另外(?![那这]?[一两二三几]?[条个件])|提醒|跟进|闹钟|日程|安排|通知|刚|刚才|刚刚|上面|前面|之前|说的|建的|定的|设的|记的|加的|叫你|让你|这边|那边|里面|里头|里|掉|"
                "所有|这次|那次|这回|那回|下次|那一次|这一次|下一次|当天|现在|先|暂时|临时|要不(?!要)|是|去|来|在|这事|那事|整条|整个|彻底|永久|永远|统统|"
                "剩下的?几[条个件]|其余的?几[条个件]|剩余的?几[条个件]|余下的?几[条个件]|剩下的?|其余的?|剩余的?|余下的?|那些|the|my|about|for|reminder|anymore|原来(?=[的那定约说])|本来(?=[的那定约说])|又(?=[得要])")
-LEFT = re.compile("剩下|其余|剩余|余下")                    # 「剩下的都删了」：上面列过、说过的几条里还没动的（correct.left_over）
+LEFT = re.compile("剩下|其余|剩余|余下")                    # 「剩下的都删了」：上面列过、说过的几条里还没动的（correct.reckon）
 _POLITE = re.compile(f"(?:{_ASK}|能|可以|方便|可否)")
 _TAG = re.compile("(?:好吗|行吗|可以吗|好么|行么|可以么|好不好|行不行|可不可以|成吗|好嘛|好不|行不|ok吗)?$")
 _ALLOWED = re.compile("可以(?=(?:删|去|撤|关|停|取消|不用)[^吗么?]{0,6}[了吧]$)")                # 「这条可以删了」：是叫删
@@ -288,7 +288,7 @@ _SHOULD = re.compile("应该(?!是)|估计|可能|也许|大概|恐怕|好像|�
 
 
 # 「那两条」「三个提醒」「俩」「那一条」：说的是几条。「前两条」不认：他看到的先后和给模型的不一定一样；「另外两条」不认：
-# 要先弄清除掉的是哪几条；「剩下两条」认，是哪几条有 correct.left_over
+# 要先弄清除掉的是哪几条；「剩下两条」认，是哪几条有 correct.reckon
 _MANY = re.compile("(?:(?<=剩下|其余|剩余|余下)那?|(?<![外余他下别])[这那]|(?<![前后头首末外余他下别剩上面中这那]))(?:(?P<n>[两二三四五六七八九十0-9]{1,2}|(?<=[这那])一)(?:条|件|个(?!小时|钟|半|月|星期|礼拜|周|多|点|人|工作日))|俩个?)(?:提醒|跟进|事情?)?")
 
 
@@ -307,6 +307,12 @@ def named(text: str, line: str, action: str, base: date) -> bool:
     mine = set("".join(core(line)))
     return any(set(w) <= mine and (ACT[action].search(c.text) or re.match(f"(?:把|将|那个?|这个?)?{re.escape(w)}", c.text))
                for c in cs for w in rest(ACT[action].sub(" ", c.text), _EVERY, base).split())
+
+
+def hinted(text: str, action: str, base: date) -> bool:
+    """问了他是哪一条，动手的、指着它的那一小句里，除了这些字还说了别的（「早的那条」「家里的那个取消」）：是在说哪一条。「刚才那条取消」「就那条吧」没有。"""
+    cs = clauses(text)[1]
+    return any(rest(ACT[action].sub(" ", c.text), _WORDS, base) for c in cs if len(cs) == 1 or ACT[action].search(c.text) or _ENTRY.search(c.text))
 
 
 def everything(text: str, action: str, when: str | None, names: list[str]) -> bool:
@@ -423,7 +429,7 @@ def change(text: str, line: str, action: str, base: date, when: str | None = Non
         if not any(c.a <= m.start() < c.b and not any(a <= m.start() and m.end() <= b for a, b in held) for m in _REWRITES.finditer(t) for c in about):
             return done[0].text
     if action in ("cancel", "undo") and not any(_names(c.text, line, act) for c in done) and (
-            lost := next((c.text for c in about if c not in done and not _dropped(c.text, line, action, base, repeated)), None)):
+            lost := next((c.text for c in about if c not in done and not affirms(c.text) and not _dropped(c.text, line, action, base, repeated)), None)):          # 「对，取消吧」：「对」是答应一声，不是一件事
         return Doubt(f"不知道是「{_topic(lost, line)}」，还是这一条不要了")
     if lost := _around(cs, about, done, line, action, action != "retime" or turned, base):
         return lost
@@ -578,7 +584,7 @@ REMIND = re.compile(_ME + "|催我")
 _TURNED = re.compile(f"(?:别|不要|不用|不必|不需要|没必要|用不着|甭|无需|不许|不准|勿|先不|没让你|没叫你|没要你|don't|donot|no需)(?:再|要|都|来|给我|你|总|老|每次|必){{0,3}}(?:{_ME}|叫|喊)|"
                      "(?:[提叫喊]?不(?:提醒|叫|喊|通知)|[要用]不[要用]提醒)我?[也都]?(?:行|可以|没事|没关系|无所谓|成|罢了|算[了啦])|可(?:提醒)?可不(?:提醒)?")
 _FORGOT = re.compile("(?:别|不要|千万别|可别)(?:让我)?(?:再)?忘(?:记|了)?")
-_LEAD = re.compile("[设定建加弄订搞][上好]?(?:[0-9]{1,2}个|[一二两三四五六七八九十几好]{1,2}个|[俩仨])|" + _any(_FILL, "到时候?|到点|到那时|再|还|可以|能|先|准时|准点|定|定个|设|设个|设置|建|建个|加|加个|来|来个|弄个|整个|开个|叫你|让你|要你|想让你|"
+_LEAD = re.compile("[设定建加弄订搞][上好]?(?:[0-9]{1,2}个|[一二两三四五六七八九十几好]{1,2}个|[俩仨])|" + _any(_FILL, "另外|到时候?|到点|到那时|再|还|可以|能|先|准时|准点|定|定个|设|设个|设置|建|建个|加|加个|来|来个|弄个|整个|开个|叫你|让你|要你|想让你|"
                         "设一个|定一个|建一个|加一个|来一个|以后|从此|今后|开始|起|每次|等下|等会|等会儿|待会|待会儿|一会儿|回头|晚点|分别|稍微|大概|大约|左右|差不多|之|是|大家|早点|提早|提前|并且|以及|同时|随后|之后|最后(?![一两几0-9])|canyou|couldyou|would|can|you|at|on|by|to|around|in|for|and|also|"
                         "the|me|a|an|then|用手机|手机|语音|在|到|所以|今天|能不能|可不可以|能否|可否|可以不可以|定时|另|务必|重复|循环|只要|只|就行|就好"))
 # 说时间的字和「提醒我」中间的一件事：「明天三点开会提醒我带电脑」
@@ -1209,6 +1215,20 @@ _NTH = re.compile("第?([一二三四五六七八九十]|[0-9]{1,2})[条个句�
 _POINTING = re.compile("(?:就|是|我?说的|应该|指的)++")            # 「要花生那条」：可能是要留着，不算
 
 
+def wavers(text: str, action: str, base: date) -> str | None:
+    """问了他要不要、是哪一条，他答的这一句不是干脆的：在问、反着说、带条件、还没定、说笑、说的是以前的、收回的，是哪一小句。干脆的：None。
+    他答的不是一句吩咐（「交表那条」），认得的字不用一个不剩（change 那样），口气照一样的看。"""
+    if _all(_NAY, text) and "取消" not in text:                                  # 「算了」「不用了」：不改了，不是取消它
+        return phrase.norm(text)
+    for c in clauses(text)[1]:
+        x = c.text
+        tag = _TAG.search(x)[0]
+        if (c.asks or re.search("[吗么]$", x) or _WONDER.search(x)) and not tag or _SHOULD.search(x) or _LOOK.search(x) or re.search(f"{_MIGHT}|{_UNSETTLED}|{_JOKE}", x) or KEEP[action].search(x) \
+                or _spared(x, base, x if action == "retime" else "") or was(x, action) or not ACT[action].search(x) and _back(x, action):
+            return x
+    return None
+
+
 def picks(text: str, lines: list[str]) -> list[int] | None:
     """问了他要撤的是哪一条（lines，照问他的次序）：他整句只是在指其中的几条（「花生那条」「第一条」「都不要了」；只问了一条的，「对」「撤销那条」也是），是第几条（从 0 数）。
     说留着、不用了的：空的。说的是别的、认不准是哪一条的（两条都有「过敏」）：None。整句每个字都要有着落，剩一个字就不算。"""
@@ -1219,7 +1239,7 @@ def picks(text: str, lines: list[str]) -> list[int] | None:
     if agrees(text):
         return [0] if len(lines) == 1 else None
     out, norms = [], [phrase.norm(x) for x in lines]
-    for c in re.split(r"[，。；！、,;!\n]|\.(?=\s|$)|[和跟](?=[^，。；！,;!\n]{1,20}[这那][条句个件])", text):
+    for c in re.split(r"[，。；！、,;!\n]|\.(?=\s|$)|[和跟](?=[^，。；！,;!\n]{1,20}[这那][条句个件]|第[一二三四五六七八九十0-9])", text):
         x = phrase.norm(c).strip(_MILDLY)
         if not x or _KINDLY.fullmatch(x) or _YES.fullmatch(x):
             continue
@@ -1246,6 +1266,16 @@ def picks(text: str, lines: list[str]) -> list[int] | None:
             return None
         out += like
     return sorted(set(out)) or None
+
+
+def numbered(text: str, count: int) -> tuple[str, list[int]]:
+    """列给他看过 count 条，他说第几条的（「第二条取消」「第一条和第三条都不要了」「最后一条改到五点」）：那几个字换成「那条」「那两条」的话，和是第几条（从 0 数）。
+    没说的、说到列出来的以外去了的、分开说了几处的（「第一条取消，第二条改到五点」）：原样，空的。"""
+    hits = [m for m in _NTH.finditer(text) if m[0][0] in "第最头"]
+    at = [_nth(m, count) for m in hits]
+    if not hits or not all(0 <= n < count for n in at) or any(text[a.end():b.start()].strip(" 和跟、,，") for a, b in zip(hits, hits[1:])):
+        return text, []
+    return text[:hits[0].start()] + (f"那{len(at)}条" if len(at) > 1 else "那条") + text[hits[-1].end():], at
 
 
 def _nth(m: re.Match, count: int) -> int:

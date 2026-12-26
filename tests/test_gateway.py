@@ -92,7 +92,7 @@ class FakeLocal:
             if '"open"' in text:                     # 头一次问：没给要打开看哪几条的，就是不用
                 ans = {"open": [], **ans}
             if '"points"' in text:
-                ans = {"points": [], **ans}
+                ans = {"points": [], "list": [], **ans}
             return reply(body, ans)
         if "他说过不想让外人知道的几句话" in text:
             self.others.append(text)

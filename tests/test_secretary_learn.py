@@ -71,6 +71,14 @@ def remind(lh, c, conv: str, text: str, what: str, when_said: str | None, deadli
     return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s ORDER BY record_seq DESC LIMIT 1", what)
 
 
+def ringing(h: dict, n: int) -> list[datetime]:
+    """重复的提醒接下来 n 次在什么时候响。"""
+    out = [datetime.fromtimestamp(h["due_ms"] / 1000).astimezone()]
+    while len(out) < n:
+        out.append(when.next_time(h["repeat"], h["tz"], out[-1]))
+    return out
+
+
 def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: bool = True) -> dict:
     """说一句（定查什么判断在改：plan；认改动的回答：changes），答完。返回 follow 的结果。"""
     lh.local.correct = plan
@@ -81,6 +89,12 @@ def talk(lh, c, conv: str, text: str, changes: list[dict] | None = None, plan: b
     lh.local.correct, lh.local.answers[CORRECT] = False, {"changes": []}
     assert got["end"]["type"] == "done", got["end"]
     return got
+
+
+def asks(got: dict) -> list[str]:
+    """程序自己问他的那几行（talk 的结果里，回答的末尾）：第一行是问的，下面是像的几条。没问的是空的。"""
+    text = got["end"]["message"]["text"]
+    return text[text.index("你要"):].split("\n") if "你要" in text else []
 
 
 THE_REST = ["平常的不变", "别的照旧", "以后还是老样子", "其他不动"]
@@ -420,9 +434,10 @@ def test_chat_cancel_retime_undo_and_the_undo_button(lh, env):
     # 记下的事不能 cancel、提醒不能 undo：不动
     talk(lh, c, conv, "撤销吧", [{"target": "r1", "action": "undo", "when": None, "reason": None}])
     assert head(env, rid)["status"] == "active" and len(corrs(env)) == 1
-    # 没说清是哪一条：不动，请云端问
-    talk(lh, c, conv, "那个不用了", [{"target": None, "action": "cancel", "when": None, "reason": None}])
-    assert head(env, rid)["status"] == "active" and found(cloud_user(lh), "，交房租），没动。请问他是哪一条")
+    # 没说清是哪一条：不动，程序自己问，不经云端
+    n = len(lh.cloud.bodies)
+    (ask, line) = asks(talk(lh, c, conv, "那个不用了", [{"target": None, "action": "cancel", "when": None, "reason": None}]))
+    assert head(env, rid)["status"] == "active" and ask == "你要取消的是这一条吗？还没动。" and line.startswith("交房租：") and len(lh.cloud.bodies) == n
     # 改到下午三点：没说哪天的照那条提醒原来那天
     talk(lh, c, conv, "改成下午三点", [{"target": "r1", "action": "retime", "when": "下午三点", "reason": None}])
     new = datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).astimezone()
@@ -612,6 +627,36 @@ def test_chat_retime_and_skip_only_this_time(lh, env):
     assert head(env, rid) == was and found(cloud_user(lh), "他说「练琴」有的不用提醒，但没认出是哪几次（这一句里还说了「这两天」，没用上），没动。请问他是只有哪天的不用，还是以后都不用")
 
 
+def test_the_clear_part_is_done_now_and_the_rest_waits_for_his_word(lh, env):
+    """没说是只这一次还是以后都这样：说到的那一次当场改，告诉他改了哪一次，程序接着说别的照旧、要都这样怎么说，不问他。他照着那一整句说：
+    以后每一次都改，挪过的那一次不再挪。他不接这个话：以后的都不动，也不再提。不用提醒的也一样。"""
+    c = lh.client()
+    conv = uid()
+    rid = remind(lh, c, conv, "每天晚上8点提醒我练琴", "练琴", "晚上8点", repeat="每天")
+    said = talk(lh, c, conv, "明天的练琴改到九点", [retimed("r1", "九点")])["end"]["message"]["text"]
+    assert said == "好的。\n\n别的几次照旧。以后每次都要这样，就说：练琴的提醒以后改到每天 21:00"          # 程序照原样说的，不靠回答的模型转述
+    h, tomorrow = head(env, rid), datetime.now().astimezone() + timedelta(days=1)
+    at = lambda h, n: [t.strftime("%d %H:%M") for t in ringing(h, n)]          # noqa: E731
+    want = f"{tomorrow:%d} 21:00"
+    assert h["repeat"]["text"] == "每天 20:00" and want in at(h, 3) and f"{tomorrow:%d} 20:00" not in at(h, 3)
+    assert found(cloud_user(lh), "没说到的几次都照旧，没替他改以后的") and found(cloud_user(lh), "不要问他")
+    a = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1")
+    assert a["unclear"] == [] and [m["rest"] for m in a["made"]] == [True]
+    k = corrs(env)[-1]
+    assert (k["scope"], k["counts"]) == ("once", False) and learns(env) == []              # 只这一次的不当成习惯
+    talk(lh, c, conv, "今天有点累")                                                        # 不接这个话：以后的不动，不再提
+    assert head(env, rid) == h and env.scalar("SELECT payload->'local_note' FROM records WHERE kind = 'audit.correct' AND payload->>'turn' = '3'") is None
+    talk(lh, c, conv, "练琴的提醒以后改到每天 21:00", [retimed("r1", "每天 21:00")])
+    h = head(env, rid)
+    assert h["repeat"]["text"] == "每天 21:00" and len(corrs(env)) == 2 and at(h, 3).count(want) == 1
+    said = talk(lh, c, conv, "后天的练琴不用提醒了", [{"target": "r1", "action": "cancel", "when": None}])["end"]["message"]["text"]
+    h, after = head(env, rid), tomorrow + timedelta(days=1)
+    assert h["status"] == "active" and want in at(h, 3) and f"{after:%d} 21:00" not in at(h, 3)
+    assert said.endswith("别的几次照旧。以后都不用了，就说：以后不用提醒我练琴了")
+    talk(lh, c, conv, "以后不用提醒我了", [{"target": "r1", "action": "cancel", "when": None}])
+    assert head(env, rid)["status"] == "cancelled"
+
+
 def test_a_message_that_mentions_a_reminder_is_looked_at(lh, env):
     """定查什么没判出来、话里也没有“改成”这类字：提到了还在等的提醒就去认一次；没提到的不去。留底、“答的过程”写明为什么看。"""
     c = lh.client()
@@ -640,15 +685,15 @@ def test_what_counts_as_mentioning(text, line, yes):
 
 def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     """在新对话里改别处建的提醒（对话里说的、口述备忘里听出来的都算）：这个对话里的排前面，别处的写明是别处建的；更正记在说改动的
-    这个对话这一轮，“撤销”照常。只说“刚才那个”、话里没提到它的：模型指了别处的也不动，请云端问他是不是这一条。"""
+    这个对话这一轮，“撤销”照常。只说“刚才那个”、话里没提到它的：模型指了别处的也不动，程序问他是不是这一条。"""
     c = lh.client()
     a, b = uid(), uid()
     eggs = remind(lh, c, a, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
     was = head(env, eggs)
-    talk(lh, c, b, "刚才那个不用了", [{"target": "r1", "action": "cancel", "when": None}])
+    ask, line = asks(talk(lh, c, b, "刚才那个不用了", [{"target": "r1", "action": "cancel", "when": None}]))
     assert "r1：提醒「买鸡蛋」（" in lh.local.asked(CORRECT)[-1] and "，别的对话里建的\n" in lh.local.asked(CORRECT)[-1]
     assert head(env, eggs) == was and corrs(env) == []
-    assert found(cloud_user(lh), "他要改的像是在别的对话里建的提醒「买鸡蛋」，但他没说到它，没动。请问他是不是这一条")
+    assert ask == "你要取消的是这一条吗？还没动。" and line.startswith("买鸡蛋：")
     here = remind(lh, c, b, "后天提醒我取快递", "取快递", "后天")
     talk(lh, c, b, "买鸡蛋那条改成买牛奶", [reword("r2", "买牛奶")])
     listed = lh.local.asked(CORRECT)[-1].split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0].splitlines()
@@ -661,42 +706,48 @@ def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     assert explain(c, b, 3)["改"][1] == "改了：提醒「买鸡蛋」改成「买牛奶」"
     c.correction(k["correction_id"], status="undone")
     assert head(env, eggs) == was
-    # 两条都说得通：不动，问他，备注里列出像是哪几条
+    # 两条都说得通：不动，问他，列出像是哪几条
     remind(lh, c, a, "明天提醒我取快递单", "取快递单", "明天")
-    talk(lh, c, b, "快递那个取消", [{"target": None, "action": "cancel", "when": None}])
-    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单），没动。请问他是哪一条") and len(corrs(env)) == 1
+    ask, *lines = asks(talk(lh, c, b, "快递那个取消", [{"target": None, "action": "cancel", "when": None}]))
+    assert ask.startswith("你要取消的是哪一条？都还没动") and {x.split("：")[0][3:] for x in lines} >= {"取快递", "取快递单"} and len(corrs(env)) == 1
+    talk(lh, c, b, "先聊点别的")
     # 模型自己挑了一条的也一样；他把那条说全了，就是那条
-    talk(lh, c, b, "快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
-    assert found(cloud_user(lh), "没说清是哪一条（像是") and found(cloud_user(lh), "，取快递单），没动。请问他是哪一条") and len(corrs(env)) == 1
+    ask, *lines = asks(talk(lh, c, b, "快递那个取消", [{"target": "r1", "action": "cancel", "when": None}]))
+    assert ask.startswith("你要取消的是哪一条？都还没动") and [x.split("：")[0][3:] for x in lines] == ["取快递", "取快递单"] and len(corrs(env)) == 1
     talk(lh, c, b, "取快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
     assert head(env, here)["status"] == "cancelled" and len(corrs(env)) == 2
 
 
-@pytest.mark.parametrize("text, target, when, more, rival", [
-    ("快递那个取消", "取快递", None, [], ["寄快递给表弟"]),                          # 只说了快递，两条都是
-    ("快递那条改到五点", "取快递", "五点", [], ["寄快递给表弟"]),                    # 新时间不帮着认是哪条
-    ("取快递那个不用了", "取快递", None, [], []),                                    # 说全了
-    ("给表弟的快递不用了", "寄快递给表弟", None, [], []),                            # 有另一条没有的字
-    ("六点的快递不用了", "取快递", None, [], []),                                    # 说了几点的：那条不是六点
-    ("快递那两个都取消", "取快递", None, ["寄快递给表弟"], []),                      # 两条都要改
-    ("刚才说的快递那个不用了", "取快递", None, [], []),                              # 刚才：这个对话里的
-    ("那个不用了", "取快递", None, [], []),                                          # 没说是什么事：这里不比，pointed 判
-    ("鸡蛋不用买了", "买鸡蛋", None, [], []),
-    ("买鸡蛋那条取消", "买鸡蛋", None, [], []),                                      # 说全了这条，那条没有
-    ("鸡蛋那条取消", "买鸡蛋", None, [], ["买鸡蛋和牛奶"]),
+@pytest.mark.parametrize("text, target, when, more, just, rival", [
+    ("快递那个取消", "取快递", None, [], [], ["寄快递给表弟"]),                          # 只说了快递，两条都是
+    ("快递那条改到五点", "取快递", "五点", [], [], ["寄快递给表弟"]),                    # 新时间不帮着认是哪条
+    ("取快递那个不用了", "取快递", None, [], [], []),                                    # 说全了
+    ("给表弟的快递不用了", "寄快递给表弟", None, [], [], []),                            # 有另一条没有的字
+    ("六点的快递不用了", "取快递", None, [], [], []),                                    # 说了几点的：那条不是六点
+    ("快递那两个都取消", "取快递", None, ["寄快递给表弟"], [], []),                      # 两条都要改
+    ("快递那个不用了", "取快递", None, [], ["取快递"], []),                          # 刚说到的只有这一条
+    ("快递那个不用了", "寄快递给表弟", None, [], ["取快递"], ["取快递"]),            # 刚说到的是另一条
+    ("快递那个不用了", "取快递", None, [], ["取快递", "寄快递给表弟"], ["寄快递给表弟"]),      # 两条都刚说到
+    ("六点的快递不用了", "寄快递给表弟", None, [], ["寄快递给表弟"], ["取快递"]),    # 刚说到的那条不是六点
+    ("刚才说的快递那个不用了", "取快递", None, [], [], ["寄快递给表弟"]),            # 只有「刚才」两个字，记录里都不是刚说到的
+    ("那个不用了", "取快递", None, [], [], []),                                          # 没说是什么事：这里不比，pointed 判
+    ("鸡蛋不用买了", "买鸡蛋", None, [], [], []),
+    ("买鸡蛋那条取消", "买鸡蛋", None, [], [], []),                                      # 说全了这条，那条没有
+    ("鸡蛋那条取消", "买鸡蛋", None, [], [], ["买鸡蛋和牛奶"]),
 ])
-def test_two_reminders_that_fit_his_words_equally(text, target, when, more, rival):
-    """模型指了一条，照他的话另一条一样说得通：不动，问他。"""
+def test_two_reminders_that_fit_his_words_equally(text, target, when, more, just, rival):
+    """模型指了一条，照他的话另一条一样说得通：不动，问他。照记录刚说到的（just）只有模型指的这一条：就是它。"""
     texts = {"r1": "取快递", "r2": "买鸡蛋", "r3": "寄快递给表弟", "r4": "买鸡蛋和牛奶", "r5": "交电费"}
     if text == "鸡蛋不用买了":
         del texts["r4"]
     due = {k: ledger.ms(datetime(2026, 12, 9, 18 if k == "r1" else 20).astimezone()) for k in texts}      # 取快递是六点的
-    shown = {k: {"kind": "chat.reminder", "p": {"text": t, "due_ms": due[k], "origin": "asked", "repeat": None}, "here": k in ("r1", "r2")}
+    shown = {k: {"kind": "chat.reminder", "p": {"reminder_id": k, "status": "active", "text": t, "due_ms": due[k], "origin": "asked", "repeat": None}, "here": k in ("r1", "r2")}
              for k, t in texts.items()}
     ids = {t: k for k, t in texts.items()}
     found_ = [{"target": ids[t], "action": "retime" if when else "cancel", "what": None, "when": when, "which": None, "once": False, "reason": None}
               for t in (target, *more)]
-    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_, datetime(2026, 12, 9, 14, 20).astimezone())] == rival
+    by = correct.Near([[x["p"] for x in shown.values() if x["p"]["text"] in just]])
+    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_, by, datetime(2026, 12, 9, 14, 20).astimezone())] == rival
 
 
 def test_the_list_of_reminders_is_capped(lh, env):

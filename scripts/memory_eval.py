@@ -1361,14 +1361,14 @@ def applied(ch: dict, text: str, shown: dict, found: list[dict]) -> tuple | None
     if t["kind"] != REMINDER:
         return (None if correct.doubt(text, ch, shown, found, NOW) else ch["target"]), "undo", None
     p, here = t["p"], [x["p"] for x in shown.values() if x["kind"] == REMINDER and x["here"]]
-    by = correct.Near(here[:1], False, here)      # 刚说到的当成排在最前面的那一条
+    by = correct.Near([here[:1]])      # 刚说到的当成排在最前面的那一条
     if not (t["here"] or correct.mentions(text, p["text"])) or correct.pointed(text, ch, shown, found, by, NOW) is not None \
-            or correct.rivals(text, ch, shown, found, NOW):
+            or correct.rivals(text, ch, shown, found, by, NOW):
         return None, ch["action"], None
     if correct.doubt(text, ch, shown, found, NOW):
         return None, ch["action"], None
     try:
-        change, scope, after = correct.change_of(p, ch, text, NOW, rules.clocks([]), found=found, others=correct.beside(t, shown))
+        change, scope, after, _ = correct.change_of(p, ch, text, NOW, rules.clocks([]), found=found, others=correct.beside(t, shown))
     except retime.Unclear:
         return None, ch["action"], None
     if "text" in change:

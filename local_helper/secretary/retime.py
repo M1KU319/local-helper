@@ -42,6 +42,14 @@ from .when import day_time
 OVER, SAME = "改到的时候已经过了", "本来就是这个时候"
 
 
+class Scope(Unclear):
+    """是只这一次，还是以后都这样，没说清。which：他说到的是哪一天，原话；没说到的是 None。"""
+
+    def __init__(self, why: str, which: str | None = None):
+        super().__init__(why)
+        self.which = which
+
+
 class Past(Unclear):
     """听懂了，可是到现在已经过去了（他说完过了一阵才看到）。"""
 
@@ -539,8 +547,8 @@ def once(said: str, which: str | None, text: str, p: dict, now: datetime, clocks
             d = (s.base + length.calendar()).date() if length else _target(day, old, s.base, pick)
             near = old or datetime.combine(d, s.r._dtstart.time())
             new = next((t for x in _clocks(at, near, now, clocks, p, d) if (t := datetime.combine(d, time()) + x) > s.base), None)
-    if new is None or new <= s.base:
-        raise Unclear(OVER)
+    if new is None or new <= s.base or old is None and which and any(b - a > timedelta(days=1) and not a <= new <= b for a, b, _ in _spans(which, text, s, [said])):
+        raise Unclear(OVER)                                   # 「这周例会改到周三」，这周的开过了、周三也过去了：说的不是下周三
     if was is not None:
         _agree(way, new, was)
     if new == old:
@@ -673,7 +681,7 @@ def every(said: str, text: str, p: dict, now: datetime, clocks: Ways, real: date
             rd.add(s.cur)                                     # 新的时刻已经过了，或者这一次单独挪过：这一次照旧
             if r._dtstart > base:
                 ex.add(r._dtstart)
-    s.r, s.ex, s.rd = r, ex, rd
+    s.r, s.ex, s.rd = r, ex - rd, rd                          # 单独挪过的那次正好在新的时刻上：照响
     out = s.saved(when.describe(r, now))
     if "status" in out:
         raise Past("照新说的，已经没有下一次了")
@@ -691,17 +699,17 @@ def _since(t: str, now: datetime) -> date | None:
     return phrase._first(ws[m.start(1)]) if m else None
 
 
-# 听着像只是这一次、这一阵的字。没有「以后」「每次」一起说的，不当成以后都这样
-FOR_NOW = re.compile("先(?!生)|再|临时|暂时|这么一回|就一[次回]|[几两二三四五六七八九十0-9]{1,5}[次回]|停(?:[几一两二三四五六七0-9]|一?阵)|[吃喝练学背做跑打交洗去写看]过|已经|等会|待会|一会儿|现在|单独|最近|"
-                     "节假日|假期|放假|在(?:开会|忙|外面|路上)|有事|没空|出差|生病|感冒")
+# 听着像只是这一次、这一阵的字（FOR_NOW），说的是哪一阵、几次的字（SOME）。没有「以后」「每次」一起说的，不当成以后都这样
+FOR_NOW = re.compile("先(?!生)|再|临时|暂时|这么一回|就一[次回]|[吃喝练学背做跑打交洗去写看]过|已经|等会|待会|一会儿|现在|单独|最近|在(?:开会|忙|外面|路上)|有事|没空")
+SOME = re.compile("[几两二三四五六七八九十0-9]{1,5}[次回]|停(?:[几一两二三四五六七0-9]|一?阵)|节假日|假期|放假|出差|生病|感冒")
 FOR_GOOD = re.compile("(?:以后|往后|今后)(?![推挪移延]|的?(?:以后|到时候?)?再[说看讲定议想])|从此|每[次天周月年回]|一直|固定|永远|再也|长期|彻底")
 
 
 def is_once(said: str | None, which: str | None, text: str, flagged: bool, now: datetime, name: str = "") -> bool:
     """改时间、取消（said 空的）是只这一次，还是以后都这样：说新时间的那几个字里带「每」的是以后都这样；说了是哪一次的、新时间里说准了
     是哪一天的是只这一次；别的照模型判的。模型说是以后都这样，话里却说到了某一天、某一次，又没有「以后」「从下周开始」：
-    Unclear，不替他把整条改了、取消了。话里有「先」「临时」「吃过了」这类字（FOR_NOW，name：提醒的名字里的不算）、又没说以后都这样的，
-    「以后周末都不用」这种只去掉每周的哪几天的，也是 Unclear。"""
+    Scope，不替他把整条改了、取消了；话里有「先」「临时」「吃过了」这类字（FOR_NOW，name：提醒的名字里的不算）、又没说以后都这样的也是。
+    「出差」「停几天」（SOME）、「以后周末都不用」这种只去掉每周的哪几天的，说不出是哪几次：Unclear。"""
     ws, t = phrase.words(phrase.norm(said or ""), now.date()), phrase.lined(text)
     if any(w.kind in "VH" for w in ws):
         return False
@@ -720,11 +728,32 @@ def is_once(said: str | None, which: str | None, text: str, flagged: bool, now: 
         return True
     if any(not d.bare for w in ws if w.kind == "D" for d in w.v):
         return True
-    if _named(text, now, said) or re.search("[这那下]一?[次回]|期间", text):
-        raise Unclear("没说清是只那一次，还是以后都这样")
-    if not FOR_GOOD.search(t) and (m := FOR_NOW.search(t.replace(phrase.norm(name) or "\n", ""))):
-        raise Unclear(f"他说了「{m[0]}」，没说清是只这一次，还是以后都这样")
+    why = "没说清是只那一次，还是以后都这样"
+    if named := _named(text, now, said):
+        days = phrase.text_of(named)
+        if f"到{days}" in t or f"至{days}" in t:                 # 「取消到一月」：一月算不算在里面，两种说法对不上
+            raise Unclear(why)
+        if days not in t or any(w.kind == "?" or (w.v.b if w.kind == "S" else max((x for d in w.v for x in d.options), default=date.min)) < now.date() for w in named):
+            raise Unclear(why)                                # 说到好几处日子，没说是哪几天，那天过去了：不知道他说的是哪一次
+        raise Scope(why, days)
+    if "期间" in text:
+        raise Unclear(why)
+    if m := re.search("[这那下]一?[次回]", text):
+        raise Scope(why, m[0])
+    bare = t.replace(phrase.norm(name) or "\n", "")
+    if m := SOME.search(bare):
+        raise Unclear(f"他说了「{m[0]}」，没说清是哪几次")
+    if m := FOR_NOW.search(bare):
+        raise Scope(f"他说了「{m[0]}」，没说清是只这一次，还是以后都这样")
     return False
+
+
+def sure(e: Scope, p: dict, now: datetime) -> str | None:
+    """只这一次，还是以后都这样，没说清（e）：两种说法都要改的是哪一次，交给 once、skip 的 which；他没说到哪天的，是下一次。
+    可今天的又响过了：说的可能就是响过的那次，两种说法对不上，还是问他（e）。"""
+    if e.which is None and Series(p, now).rung(datetime.combine(now.date(), time()), now.replace(tzinfo=None)):
+        raise e
+    return e.which or "下次"
 
 
 # ───────────── 话里别的说时间的字 ─────────────
