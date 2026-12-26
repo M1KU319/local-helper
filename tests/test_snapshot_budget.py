@@ -1,6 +1,7 @@
 """Measure the actual action context and dispatch without a live model or personal data."""
 import json
 import os
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from local_helper.secretary import AUDIT_CORRECT, kernel, ledger
 
 
 def test_default_snapshot_budget(lh, monkeypatch):
-    """Only the action phase is measured. Each sample addresses the last reminder."""
+    """Keep the unpaged control with the original 48k cap. Default paging is tested separately."""
     device = lh.client().device_id
     lh.now = datetime.fromisoformat("2030-01-03T09:17:00+00:00")
     samples, ids = [], set()
@@ -38,6 +39,7 @@ def test_default_snapshot_budget(lh, monkeypatch):
                                    text="已核实末项")).model_dump())
 
     assistant = runtime.configured(Model(), None)
+    assistant = replace(assistant, policy=assistant.policy.model_copy(update={"context_mode": "full"}))
     profile = assistant.policy
     limit = profile.context_limits.get("actions", profile.context_chars)
     assert limit == 48_000

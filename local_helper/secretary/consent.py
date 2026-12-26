@@ -863,12 +863,10 @@ def _days(text: str) -> set[tuple[int, int]]:
     return {(m, d) for m, d in at if 0 < m < 13 and 0 < d < 32}
 
 
-def offer(conn: Connection, things: list[dict], said: str | None, since: int, here: Round | None = None) -> tuple[list[dict], list[dict]]:
-    """后台的一步给模型看 things（同 _ways）里的哪几条：此刻能发的都给；不能发的，这一步在看的他那句话（said）里提到了才给，said 是 None 的一条都不给。
-    返回（给看的，其中不能发的那几条）。写出来的算出自给看的每一条（given）：抄没抄、换没换说法，程序认不出。"""
+def offer(conn: Connection, things: list[dict], since: int, here: Round | None = None) -> list[dict]:
+    """默认候选只看可传递的来源。授权本机显式读取另走目录，读过就记来源。"""
     no = held(conn, dict(enumerate(_ways(conn, things, since))), here)
-    shown = [i for i, x in enumerate(things) if i not in no or said is not None and mentioned(said, x["line"] if "line" in x else x["text"])]
-    return [things[i] for i in shown], [things[i] for i in shown if i in no]
+    return [x for i, x in enumerate(things) if i not in no]
 
 
 def closed(conn: Connection, things: list[dict], since: int, here: Round | None = None) -> list[dict]:

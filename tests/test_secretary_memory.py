@@ -54,7 +54,11 @@ def say(lh, c, text: str, items: list[dict], conv: str | None = None, answer: st
     """说一句要记的话（定查什么判断要记，摘出 items），答完。返回（对话，follow 的结果）。"""
     def decide(prompt):
         context = json.loads("{" + prompt.split("\n{")[-1])["input"]
-        versions = {x["id"]: x["version"] for x in context["memory"]}
+        visible = context.get("page", {}).get("items", context["memory"])
+        versions = {x["id"]: x["version"] for x in visible}
+        need = [x["replaces"] for x in items if x.get("replaces")]
+        if "page" not in context and set(need) - versions.keys():
+            return {"actions": [], "question": None, "read": {"resource":"memory", "ids":need}}
         return {"actions": [dict(tool="remember", line=x["line"], kind=x.get("kind", x["type"]), replaces=x.get("replaces"),
                                  rule={k:v for k,v in x.get("rule", {}).items() if v is not None} or None,
                                  version=versions.get(x.get("replaces")), starts=x.get("starts"), ends=x.get("ends"),
@@ -1007,7 +1011,10 @@ def test_a_rule_it_no_longer_knows_is_just_a_sentence(lh, env):
     seen = []
 
     def inspect(prompt):
-        seen.extend(json.loads(prompt.splitlines()[-1])["input"]["memory"])
+        view = json.loads(prompt.splitlines()[-1])["input"]
+        if "page" not in view:
+            return {"actions": [], "question": None, "read": {"resource":"memory", "ids":list(lines)}}
+        seen.extend(view["page"]["items"])
         return {"actions": [], "question": None}
 
     lh.local.plan = inspect

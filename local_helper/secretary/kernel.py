@@ -5,26 +5,19 @@ snapshot come from the entrance. Nothing in a Plan can issue or extend a grant.
 """
 from __future__ import annotations
 
+import json
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import date, datetime
 
 from .. import erase
 from . import authority
 from .authority import blocked
 from ..projections import errand as work
-from ..contracts import Conflict, Create, Move, Plan, Quota, Remember, Rename, Result, Target, Window
+from ..contracts import Conflict, Create, Move, Plan, Query, Quota, Remember, Rename, Result, Target, Window
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
-               again, consent, corrections, decisions, inputs, ledger, memory, period, retime, standing, tools, when)
-
-
-@dataclass(frozen=True)
-class Snapshot:
-    since: int
-    versions: dict[str, int]
-    sources: set
-    context: dict
-    observed: frozenset[str]
+               again, catalog, consent, corrections, decisions, inputs, ledger, memory, period, retime, standing, tools, when)
+from .catalog import Snapshot
 
 
 def authenticate(conn, run):
@@ -39,9 +32,13 @@ def authenticate(conn, run):
     authority.device(conn, run.device_id)
 
 
-def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = None) -> Snapshot:
+def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = None, *,
+             mode="full", initial_chars=12000) -> Snapshot:
     app.catch_up()
     with app.pool.connection() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        if previous:
+            previous.check(run)
         since = previous.since if previous else erase.ledger_top(conn)
         authenticate(conn, run)
         if previous and erase.wiped(conn, since):
@@ -57,21 +54,48 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
                              "listed": h.get("listed"), "displayed": h.get("displayed"),
                              "question": (h.get("ask") or {}).get("said") if h.get("status") == "done" else None})
                 sources.add((run.conversation, number))
-        rows = again.active(conn)
+        here = run.conversation, run.turn
+        hint = {}
         entries = [e for e in memory.active(conn) if recall == "active" or
                    recall == "habits" and e["kind"] == HABIT or memory.banned(e)]
-        # Entirely local. Copy every provenance dependency onto the result.
-        # Gateway checks those dependencies again before sharing even one note.
+        if mode == "full":
+            rows = again.active(conn)
+        else:
+            inventory = catalog.count(conn, "reminders", run)
+            hint = dict(reminders=inventory["n"], memory=len(entries), history=run.turn - 1)
+            # Estimate first, then compare the actual serialized view. Never take an arbitrary prefix.
+            small = mode == "adaptive" and inventory["n"] * 120 + inventory["chars"] <= initial_chars
+            rows = again.active(conn) if small else []
+            entries = consent.offer(conn, entries, since, here) if mode == "adaptive" else []
+        reminders, memories = [catalog.compact(r) for r in rows], [catalog.compact(e) for e in entries]
+        if mode != "full":
+            def size(data):
+                return len(json.dumps(data, ensure_ascii=False))
+            if size(past) > initial_chars:
+                past = []
+                sources = set(previous.sources) if previous else set()
+            if size([past, reminders, memories]) > initial_chars:
+                rows, entries, reminders, memories = [], [], [], []
         sources |= consent.given(conn, rows + entries, since)
-        reminders = [dict(id=r["ext_id"], version=r["seq"], **{k: r["payload"].get(k)
-                     for k in ("text", "tz", "repeat", "due_ms", "fired_ms", "origin")}) for r in rows]
-        memories = [dict(id=e["id"], version=e["seq"], line=e["line"], kind=e["kind"], ban=memory.banned(e),
-                         rule=(e.get("terms") or {}).get("preference") or e.get("rule"),
-                         enforcement=memory.enforcement(e), deny=(e.get("terms") or {}).get("deny")) for e in entries]
         versions = {x["id"]: x["version"] for x in reminders + memories}
-        observed = frozenset(versions) | (previous.observed if previous else frozenset())
-        return Snapshot(since, versions, sources, dict(**run.message.view(run.message_id, current=True), at=at.isoformat(), zone=run.tz,
-                        now=app.now().isoformat(), history=past, reminders=reminders, memory=memories), observed)
+        observed = set(versions) | (previous.observed if previous else set())
+        context = dict(**run.message.view(run.message_id, current=True), at=at.isoformat(), zone=run.tz,
+                       now=app.now().isoformat(), history=past, reminders=reminders, memory=memories)
+        if hint:
+            context["catalog"] = hint
+        return Snapshot(since, versions, sources, context, observed)
+
+
+def query(app, run, snapshot: Snapshot, request: Query):
+    """A cursor and the authenticated read cannot be transferred across turns."""
+    run.abort.check()
+    snapshot.check(run)
+    with app.pool.connection() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        authenticate(conn, run)
+        if erase.wiped(conn, snapshot.since) or app._gone(conn, run.conversation, run.message_id, run.turn):
+            raise Conflict("erased", retryable=False)
+        return catalog.page(conn, run, snapshot, request)
 
 
 def current(row: dict | None, key: str, version: int, versions: dict):
@@ -315,6 +339,7 @@ def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, s
 def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, failure: Result | None = None,
             unapplied: list[str] | None = None) -> Result:
     """The outcome and all effects commit together. Never call a model under a lock."""
+    snap.check(run)
     key = f"{run.conversation}/{run.turn}"
     for action in plan.actions:
         run.message.require(action.tool, action.target if isinstance(action, Target) else getattr(action, "replaces", None),

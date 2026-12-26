@@ -246,7 +246,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime):
         since = erase.ledger_top(conn)
         hs = memory.governing(conn)
         forbidden = kernel.blocked(hs)
-        hs, _ = consent.offer(conn, hs, "\n".join(s["text"] for s in part), since)
+        hs = consent.offer(conn, hs, since)
     assistant = app.assistant
     segments = [{"id": i, "at": (start + timedelta(seconds=s["start"])).isoformat(), "text": s["text"]}
                 for i, s in enumerate(part)]

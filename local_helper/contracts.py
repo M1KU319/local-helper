@@ -105,6 +105,26 @@ class Plan(Contract):
     question: str | None
 
 
+class Query(Contract):
+    """Selection supplied by an Agent. Time bounds concern the requested order, in UTC ms."""
+    resource: Literal["reminders", "memory", "history"]
+    ids: list[str] | None = Field(default=None, max_length=100)
+    status: Literal["active", "inactive", "all"] = "active"
+    versions: bool = False
+    contains: str | None = Field(default=None, max_length=1024)
+    order: Literal["created", "modified", "due"] = "modified"
+    direction: Literal["asc", "desc"] = "desc"
+    after_ms: int | None = None
+    before_ms: int | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str | None = Field(default=None, max_length=60)
+
+
+class Choice(Plan):
+    """A read or a final decision, never both in a single step."""
+    read: Query | None = None
+
+
 class Followup(Contract):
     habit: str | None = None
     segment: int
@@ -157,6 +177,10 @@ class Policy(Contract):
     retries: int = Field(default=1, ge=0, le=5)
     history: int = Field(default=HISTORY, ge=0)
     memory: Literal["active", "habits", "none"] = "active"
+    context_mode: Literal["adaptive", "catalog", "full"] = "adaptive"
+    initial_chars: PositiveInt = 12000
+    read_steps: int = Field(default=12, ge=0, le=64)
+    page_chars: PositiveInt = 24000
     expand_queries: bool = False
     aliases: bool = False
     why_candidates: PositiveInt = 24

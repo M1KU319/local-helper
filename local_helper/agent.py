@@ -31,8 +31,6 @@ class LocalAgent:
             parts.append(render(p.templates, task))
         prompt = "\n".join(filter(None, parts))
         limit = p.context_limits.get(name, p.context_chars)
-        if len(prompt) > limit:
-            raise Conflict("context_limit", size=len(prompt), limit=limit, retryable=False)
         form = task.schema
         if p.output == "wrapped":
             form = dict(form)
@@ -42,12 +40,37 @@ class LocalAgent:
         tokens, effort = p.budget(name, task.schema)
         request = Request(task.name, prompt, form, p.task_system.get(name, p.system), tokens, effort,
                           task.stream, tuple(task.context.get("media", ())))
+        budget = measure(request, limit, p.token_limits.get(name, p.context_tokens),
+                         getattr(self.model, "count_tokens", None))
         answer = self.model.infer(request, abort)
+        # A streaming adapter fills this dict only when its iterator ends.
+        usage = answer.usage if task.stream else dict(answer.usage)
+        usage["budget"] = budget
         if p.output == "schema":
-            return answer
+            return Reply(answer.value, usage, answer.raw)
         if isinstance(answer.value, dict):
-            return Reply(_unwrap(answer.value), answer.usage, answer.value if answer.raw is None else answer.raw)
-        return Reply((_unwrap(part) for part in answer.value if part), answer.usage)
+            return Reply(_unwrap(answer.value), usage, answer.value if answer.raw is None else answer.raw)
+        return Reply((_unwrap(part) for part in answer.value if part), usage)
+
+
+def measure(request: Request, limit: int, token_limit: int, count=None):
+    """Adapters may count the complete request with their own chat framing.
+
+    Fallback is a conservative text estimate, one unit per serialized UTF-8
+    byte plus framing. It is not an observation of provider token usage.
+    """
+    schema = json.dumps(request.schema, ensure_ascii=False, separators=(",", ":"))
+    info = dict(size=len(request.prompt), limit=limit, system_chars=len(request.system), schema_chars=len(schema),
+                reserve=request.tokens, token_limit=token_limit)
+    exact = count(request) if callable(count) else None
+    if type(exact) is int and exact >= 0:
+        info.update(input_tokens=exact, meter="adapter")
+    else:
+        estimate = sum(len(x.encode("utf-8")) for x in (request.prompt, request.system, schema)) + 32
+        info.update(input_tokens=estimate, meter="utf8_estimate")
+    if info["size"] > limit or info["input_tokens"] + request.tokens > token_limit:
+        raise Conflict("context_limit", **info, retryable=False)
+    return info
 
 
 def _unwrap(value):

@@ -1,6 +1,7 @@
 """Run a data-only agent against host-supplied validation and bounded execution."""
 from __future__ import annotations
 
+import json
 import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -9,7 +10,7 @@ from typing import Callable, Protocol
 
 from pydantic import ValidationError
 
-from .contracts import Agent, Conflict, Contract, Model, Outline, Plan, Policy, Result, Task
+from .contracts import Agent, Choice, Conflict, Contract, Model, Outline, Plan, Policy, Query, Result, Task
 from .inference import BadAnswer, Profile, VisionModel, profile
 
 
@@ -59,25 +60,30 @@ class Assistant:
             raise BadAnswer(e.result.code) from None
 
     def run(self, name: str, context: dict, contract: type[Contract], execute: Callable[[Contract], Result],
-            trace: list, abort=None, *, refresh: Callable[[Result], tuple[dict, dict]] | None = None) -> Result:
+            trace: list, abort=None, *, refresh: Callable[[Result], tuple[dict, dict]] | None = None,
+            query: Callable[[Query], tuple[dict, Callable[[], None]]] | None = None) -> Result:
         """Only a known, uncommitted conflict can trigger a new decision. Never resubmit a plan."""
         tools = self.policy.tools if name != "errand" else ["remember"]
-        form = tool_form(contract, tools)
+        decision_type = Choice if query and contract is Plan and self.policy.read_steps else contract
+        form = tool_form(decision_type, tools)
+        attempt = reads = 0
         refreshed = False
-        for attempt in range(self.policy.retries + 1):
+        page = None
+        while True:
             if abort:
                 abort.check()
-            if name == "actions" and self.policy.workflow == "outline" and (not attempt or refreshed):
+            if name == "actions" and self.policy.workflow == "outline" and (not reads and not attempt or refreshed):
                 outline = self.run("outline", context, Outline, lambda p: Result("outlined", p.model_dump()), trace, abort)
                 if outline.code != "outlined":
                     return outline
                 context = {**context, "outline": outline.evidence}
             started = time.monotonic()
             event = {"task": name, "raw": None, "usage": {}}
-            feedback = tuple(e for e in trace if e["task"] == name)
+            feedback = tuple(e for e in trace if e["task"] == name and e["result"]["code"] != "read")
             trace.append(event)
             try:
-                task = Task(name, deepcopy(context), deepcopy(form), deepcopy(feedback))
+                view = {**context, "page": page} if page is not None else context
+                task = Task(name, deepcopy(view), deepcopy(form), deepcopy(feedback))
                 try:
                     reply = self.agent.decide(task, abort)
                 except BadAnswer as e:
@@ -88,22 +94,51 @@ class Assistant:
                 if reply.raw is not None:
                     event["decision"] = deepcopy(reply.value)
                 try:
-                    decision = contract.model_validate(reply.value)
+                    decision = decision_type.model_validate(reply.value)
                 except ValidationError as e:
                     raise Conflict("invalid_schema", fields=[{"path": list(x["loc"]), "error": x["type"]}
                                    for x in e.errors(include_input=False, include_url=False)]) from None
                 event["model_ms"] = round((time.monotonic() - started) * 1000, 3)
-                result = execute(decision)
+                if abort:
+                    abort.check()
+                if isinstance(decision, Choice) and decision.read:
+                    if decision.actions or decision.question is not None:
+                        raise Conflict("separate_read_and_write")
+                    if reads >= self.policy.read_steps:
+                        raise Conflict("read_limit", limit=reads, retryable=False)
+                    reads += 1
+                    data, observe = query(decision.read)
+                    size = len(json.dumps(data, ensure_ascii=False))
+                    if size > self.policy.page_chars:
+                        raise Conflict("page_too_large", size=size, limit=self.policy.page_chars,
+                                       requested=decision.read.limit, narrow=True)
+                    observe()
+                    page = data
+                    result = Result("read", dict(resource=decision.read.resource, size=size, more=bool(data["next"]),
+                                                items=[[x["id"], x["version"]] for x in data["items"]]))
+                else:
+                    if isinstance(decision, Choice):
+                        decision = Plan(actions=decision.actions, question=decision.question)
+                    result = execute(decision)
             except Conflict as e:
                 result = e.result
+                # A page may fit the host cap but exceed a narrower model budget.
+                if result.code == "context_limit" and page is not None:
+                    result = Result("context_limit", dict(**result.evidence, narrow=True), True)
+                    page = None
             except Exception as e:
                 event["result"] = {"code": "interrupted", "evidence": {"type": type(e).__name__}}
                 raise
             finally:
                 event["ms"] = round((time.monotonic() - started) * 1000, 3)
             event["result"] = asdict(result)
+            if result.code == "read":
+                refreshed = False
+                continue
             if not result.retryable or attempt == self.policy.retries:
                 break
+            attempt += 1
+            page = None
             refreshed = result.code in {"stale", "conflicting_edits"}
             if refreshed:
                 if not refresh:
@@ -132,7 +167,7 @@ def local(vision) -> Assistant | None:
 
 def tool_form(contract, allowed):
     form = contract.model_json_schema()
-    if contract is Plan:
+    if issubclass(contract, Plan):
         choices = form["properties"]["actions"]["items"]["anyOf"]
         kept = []
         for ref in choices:

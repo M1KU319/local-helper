@@ -77,7 +77,7 @@ def test_signed_agent_replacement(env, tmp_path):
         return plan(dict(tool="rename", target=target["id"], version=target["version"], text="不可写")).model_dump()
 
     tape = Tape(choose)
-    h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "tape"))
+    h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "tape", runtime.Policy(context_mode="full")))
     try:
         h.now = original.now
         c.url = h.url

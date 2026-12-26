@@ -895,13 +895,14 @@ class Entrance:
         """Only this host binds a signed message and snapshot to the execution capability."""
         policy = assistant.policy
         history = min(policy.history, HISTORY)
-        snap = kernel.snapshot(self, turn, history, policy.memory)
+        options = dict(mode=policy.context_mode, initial_chars=policy.initial_chars)
+        snap = kernel.snapshot(self, turn, history, policy.memory, **options)
         stamp = dict(model=assistant.name, prompt=f"actions-{policy.version}")
         trace = []
 
         def refresh(failure):
             nonlocal snap
-            snap = kernel.snapshot(self, turn, history, policy.memory, previous=snap)
+            snap = kernel.snapshot(self, turn, history, policy.memory, previous=snap, **options)
             key = failure.evidence["target"]
             return snap.context, {"target": key, "version": snap.versions.get(key)}
 
@@ -914,7 +915,8 @@ class Entrance:
                 raise Conflict("tool_unavailable", tools=disabled)
             return kernel.execute(self, turn, snap, plan, trace, stamp)
 
-        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh)
+        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh,
+                               query=lambda req: kernel.query(self, turn, snap, req))
         if result.code not in ("ok", "replayed"):
             result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, failure=result,
                                     unapplied=corrections.unapplied(proposed, result))

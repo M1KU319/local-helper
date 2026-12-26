@@ -385,12 +385,12 @@ def _rest(line: str, rule: dict | None, on: dict, over: list[dict], hs: list[dic
     return "；".join(out) or None, [*told, *over]
 
 
-def _known(conn, about: str, since: int) -> tuple[list[str], set[consent.Source]]:
-    """在用的习惯、他答过“不是”的几句（给模型看，说的是同一类事的用一样的字），和它们的出处。不能发的，这几处改动（about）提到了才给（同 consent.offer）。"""
+def _known(conn, since: int) -> tuple[list[str], set[consent.Source]]:
+    """在用的习惯、他答过“不是”的几句（给模型看，说的是同一类事的用一样的字），和它们的出处。受限来源不自动加入。"""
     no = [x["payload"] for x in heads(conn) if x["payload"]["status"] == "no" and not x["payload"]["about"].startswith(KEEP)]
     held = consent.held(conn, {i: consent.unpack(x.get("seen")) for i, x in enumerate(no)})
-    no = [x for i, x in enumerate(no) if i not in held or consent.mentioned(about, x["line"])]
-    hs, _ = consent.offer(conn, memory.active(conn, (HABIT,)), about, since)
+    no = [x for i, x in enumerate(no) if i not in held]
+    hs = consent.offer(conn, memory.active(conn, (HABIT,)), since)
     return list(dict.fromkeys([*(e["line"] for e in hs), *(x["line"] for x in no)])), set().union(*(consent.unpack(x.get("seen")) for x in no), consent.recalled(hs, since))
 
 
@@ -512,7 +512,7 @@ class _Look:
         """问一次本机模型：他说的原因是哪一种，哪几件是一类。返回它答的、给它看的都出自哪里。"""
         shown, assistant = listed(me, before), self.app.assistant
         with self.app.pool.connection() as conn:
-            known, drawn = _known(conn, "\n".join(x for y in (me, *shown.values()) for x in (y.line, y.change, y.reason) if x), self.since)
+            known, drawn = _known(conn, self.since)
             seen = drawn.union(*(_from(conn, x, self.since) for x in shown.values()))
         self.rec.update(model=assistant.name, prompt=PROMPT_VERSION, shown=[x.id for x in shown.values()])
         ans, self.rec["usage"] = assistant.read("learn", evidence(me, shown, known), SCHEMA)

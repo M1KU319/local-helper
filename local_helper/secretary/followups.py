@@ -82,9 +82,9 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
     with app.pool.connection() as conn:
         have, gone, habits = active(conn), cancelled(conn, now), memory.governing(conn)
         text = "\n".join(s["text"] for s in segments)
-        listing, _ = consent.offer(conn, have, text, since)
-        stopped, _ = consent.offer(conn, gone, text, since)
-        permitted, _ = consent.offer(conn, habits, text, since)
+        listing = consent.offer(conn, have, since)
+        stopped = consent.offer(conn, gone, since)
+        permitted = consent.offer(conn, habits, since)
         shown = consent.given(conn, [*listing, *stopped, *permitted], since)
     observed.extend([r["ext_id"] for r in listing + stopped] + [h["id"] for h in permitted])
     context = dict(segments=segments, history=history, zone=zone.key, now=now.astimezone(zone).isoformat(),
@@ -223,8 +223,8 @@ def handle(app, rid: str, now: datetime, limits: Callable[[date], Limits]) -> st
             q = ledger.question(conn, conv, p["turn"])
             said = q["t_event"] if q else made
             origin, said_at = (q["payload"]["text"], f"{day_time(said.astimezone(zone))} ") if q else (None, "")
-        # 只给模型看的那几条习惯（程序照办的不给；不能发的，这件事提到了才给）
-        hs, _ = consent.offer(conn, memory.for_model(memory.habits(conn)), f"{p['text']}\n{origin or ''}", since)
+        # 只给模型看的那几条习惯（程序照办的不给，受限来源不自动加入）
+        hs = consent.offer(conn, memory.for_model(memory.habits(conn)), since)
         # 他的话：说了那件事以后说的都算，早于建这条的也算（断网攒着的几句一起到、备忘转得晚）。秘书主动发的：建了这条以后的才算。
         # “记下了什么”（reason memo）不算：它说的是“到时候来问你”，不是问过了；没答完的那一轮
         # 建了什么（made）也不是；后台出了什么毛病（job_failed）和他的事无关

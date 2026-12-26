@@ -168,13 +168,13 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
                 "SELECT seq, kind, t_event, payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND device_id = %s"
                 " AND erased_by IS NULL AND payload->>'check_id' IS NOT NULL ORDER BY seq DESC LIMIT %s", (SOURCE, PROACTIVE, SERVER, SAID)
             ).fetchall()
-            # 只给模型看的那几条习惯（程序照办的不给；不能发的，这一行提到了才给）
-            hs, _ = consent.offer(conn, memory.for_model(memory.habits(conn)), item.what, top)
+            # 只给模型看的那几条习惯（程序照办的不给，受限来源不自动加入）
+            hs = consent.offer(conn, memory.for_model(memory.habits(conn)), top)
             seen = consent.drawn(conn, rec["found"], top) | consent.given(conn, hs, top)
             # 清单说过的几句，给它看只为不重复说：不能发的不给，不然有一句不能发，以后句句不能发。这一次说出来的本来就不能发（这一行自己写着
             # 别往外说、查到的是不发的那一类）：全给，不然同一件事每次都说一遍
             if not (stay or consent.held(conn, {"now": seen})):
-                said, _ = consent.offer(conn, said, None, top)
+                said = consent.offer(conn, said, top)
             seen |= ({consent.Typed(consent.CHECKLIST, item.id)} if habit is None else consent.recalled([habit], top)) | consent.given(conn, said, top)
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
         ans, rec["usage"]["check"] = assistant.read("check:habits" if hs else "check", dict(

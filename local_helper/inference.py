@@ -105,6 +105,8 @@ class Profile(Policy):
     recovery: str
     context_chars: PositiveInt
     context_limits: dict[str, PositiveInt] = {}
+    context_tokens: PositiveInt = 131072
+    token_limits: dict[str, PositiveInt] = {}
     guidance: dict[str, str] = {}
     templates: dict[str, str] = {}
     output: Literal["schema", "wrapped"]
