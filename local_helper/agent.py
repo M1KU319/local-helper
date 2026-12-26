@@ -1,6 +1,7 @@
 """Default local strategy. It only sees the supplied task and an inference port."""
 from __future__ import annotations
 
+from functools import partial
 import json
 
 from .contracts import Conflict, Model, Reply, Request, Task
@@ -12,6 +13,10 @@ class LocalAgent:
         self.model, self.profile = model, profile
 
     def decide(self, task: Task, abort=None) -> Reply:
+        return self.prepare(task)(abort)
+
+    def prepare(self, task: Task):
+        """Finish host-side rendering and metering before dispatch to inference."""
         p, name = self.profile, task.name.partition(":")[0]
         parts = [p.guidance.get(name, "")]
         if name in p.prompt:
@@ -42,11 +47,14 @@ class LocalAgent:
                           task.stream, tuple(task.context.get("media", ())))
         budget = measure(request, limit, p.token_limits.get(name, p.context_tokens),
                          getattr(self.model, "count_tokens", None))
+        return partial(self._infer, request, budget)
+
+    def _infer(self, request: Request, budget: dict, abort) -> Reply:
         answer = self.model.infer(request, abort)
         # A streaming adapter fills this dict only when its iterator ends.
-        usage = answer.usage if task.stream else dict(answer.usage)
+        usage = answer.usage if request.stream else dict(answer.usage)
         usage["budget"] = budget
-        if p.output == "schema":
+        if self.profile.output == "schema":
             return Reply(answer.value, usage, answer.raw)
         if isinstance(answer.value, dict):
             return Reply(_unwrap(answer.value), usage, answer.value if answer.raw is None else answer.raw)

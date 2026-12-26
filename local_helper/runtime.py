@@ -5,13 +5,17 @@ import json
 import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Callable, Protocol
 
 from pydantic import ValidationError
 
 from .contracts import Agent, Choice, Conflict, Contract, MailQuery, Model, Outline, Plan, Policy, Query, Result, Task
 from .inference import BadAnswer, Profile, VisionModel, profile
+
+
+class Renderer(Protocol):
+    def prepare(self, task: Task) -> Callable: ...
 
 
 class Health(Protocol):
@@ -25,6 +29,9 @@ class Assistant:
     name: str | None = None
     policy: Policy = field(default_factory=Policy)
     health: Health | None = None
+    # Trusted composition only. A replacement Agent with decide() receives the
+    # supplied data immediately, regardless of its eventual answer or error.
+    renderer: Renderer | None = None
 
     def ping(self):
         if self.health:
@@ -68,7 +75,7 @@ class Assistant:
         form = tool_form(decision_type, tools)
         attempt = reads = 0
         refreshed = False
-        page = None
+        page = pending = None
         while True:
             if abort:
                 abort.check()
@@ -85,7 +92,16 @@ class Assistant:
                 view = {**context, "page": page} if page is not None else context
                 task = Task(name, deepcopy(view), deepcopy(form), deepcopy(feedback))
                 try:
-                    reply = self.agent.decide(task, abort)
+                    dispatch = self.renderer.prepare(task) if self.agent is self.renderer else partial(self.agent.decide, task)
+                    if abort:
+                        abort.check()
+                    if pending:
+                        observe, read_event = pending
+                        observe()
+                        proof = read_event["result"]["evidence"]
+                        proof.update(delivered=True, items=[[x["id"], x["version"]] for x in page["items"] if "version" in x])
+                        pending = None
+                    reply = dispatch(abort)
                 except BadAnswer as e:
                     event["raw"] = e.answer
                     raise Conflict("bad_output", type=type(e).__name__) from None
@@ -112,10 +128,9 @@ class Assistant:
                     if size > self.policy.page_chars:
                         raise Conflict("page_too_large", size=size, limit=self.policy.page_chars,
                                        requested=decision.read.limit, narrow=True)
-                    observe()
-                    page = data
-                    result = Result("read", dict(resource=decision.read.resource, size=size, more=bool(data["next"]),
-                                                items=[[x["id"], x["version"]] for x in data["items"] if "version" in x]))
+                    page, pending = data, (observe, event)
+                    result = Result("read", dict(resource=decision.read.resource, size=size,
+                                                 more=bool(data["next"]), delivered=False))
                 else:
                     if isinstance(decision, Choice):
                         decision = Plan(actions=decision.actions, question=decision.question)
@@ -125,7 +140,7 @@ class Assistant:
                 # A page may fit the host cap but exceed a narrower model budget.
                 if result.code == "context_limit" and page is not None:
                     result = Result("context_limit", dict(**result.evidence, narrow=True), True)
-                    page = None
+                    page = pending = None
             except Exception as e:
                 event["result"] = {"code": "interrupted", "evidence": {"type": type(e).__name__}}
                 raise
@@ -138,7 +153,7 @@ class Assistant:
             if not result.retryable or attempt == self.policy.retries:
                 break
             attempt += 1
-            page = None
+            page = pending = None
             refreshed = result.code in {"stale", "conflicting_edits"}
             if refreshed:
                 if not refresh:
@@ -152,7 +167,8 @@ def configured(model: Model, name: str | None, settings: Profile | None = None, 
     from .agent import LocalAgent
 
     settings = settings or profile_for(name)
-    return Assistant(LocalAgent(model, settings), name, settings, health)
+    agent = LocalAgent(model, settings)
+    return Assistant(agent, name, settings, health, renderer=agent)
 
 
 profile_for = lru_cache(maxsize=16)(profile)
