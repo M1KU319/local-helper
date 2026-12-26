@@ -184,6 +184,24 @@ def test_what_it_decided_before_can_be_explained(env, was, start):
     assert got and all(d["change"] is None or d["change"] for d in got) and any(d["change"] for d in got)
 
 
+def test_what_it_asked_before_is_shown_as_it_was(env, tmp_path):
+    """2026-12-26 06:20 装着的那一版记下的「没动、问了你」，每一种样子各一行（tests/vectors/correct-rows.json：那一版走真的入口写的，话全是编的）：
+    是不是这一条、是哪一条、是不是这几条、是不是要取消、改到哪天几点、隔了一句接着等、说了别的、又没说清、没说清是记下的哪一条。新版写给他看的，和那一版写的一个字不差。"""
+    lh = Lh(env, tmp_path)
+    try:
+        c, was = lh.client(), json.loads((Path(__file__).parent / "vectors" / "correct-rows.json").read_text())
+        assert {u.get("needs") for x in was for u in x["row"]["unclear"]} == {"是不是这一条", "是哪一条", "是不是这几条", "是不是要取消", "改到哪天几点", None}
+        assert {k for x in was for u in x["row"]["unclear"] for k in ("ask", "left", "from") if k in u} == {"ask", "left", "from"} and any(x["row"].get("passed") for x in was)
+        for x in was:
+            conv = uid()
+            ask(lh, c, "今天星期几", conv)
+            lh.app.write([ledger.record("audit.correct", f"{conv}/1", {**x["row"], "conversation": conv, "turn": 1}, ledger.now_ms())], since=None)
+            (got,) = [s["lines"] for s in c.turn(conv, 1)["explain"] if s["title"] == "改"]
+            assert got == x["lines"]
+    finally:
+        lh.stop()
+
+
 # ───────────── 每一种旧记录都有，每一步都走一遍 ─────────────
 
 def of(p: dict, *keys: str) -> tuple:
