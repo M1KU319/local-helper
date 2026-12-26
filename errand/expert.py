@@ -77,6 +77,13 @@ def unread(pool, s: Settings) -> list[str]:
     return memory.unread(files) + checklist.unread(files, Path(s.checklist))
 
 
+def source_topics(conn, grants) -> list[str]:
+    topics = consent.carried(conn, {RUN.name: consent.errand_sources(conn, RUN.name)})[RUN.name]
+    if consent.shut(topics, grants):
+        raise Refused("这件事的来源不允许外发或尚未核实")
+    return topics
+
+
 def mask(a: dict) -> dict:
     """用网关的脱敏和授权接口，保留每一个相关类别的授权版本。"""
     s = Settings.from_env()
@@ -88,6 +95,7 @@ def mask(a: dict) -> dict:
         with pool.connection() as conn:
             since = erase.ledger_top(conn)
             others, cloud = known_codes(conn), consent.sendable(conn, missed)
+            sources = source_topics(conn, cloud)
             names, values = dictionary.load(conn, Path(s.dictionary)), memory.values(conn)
     listed, _, _ = list_names(assistant, text)
     book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())
@@ -100,7 +108,7 @@ def mask(a: dict) -> dict:
     decision = sensitive.decide(items, cloud)
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **decision},
-            "since": since, "grants": {k: cloud[k]["seq"] for k in decision["found"]},
+            "since": since, "grants": {k: cloud[k]["seq"] for k in set(decision["found"]) | set(sources)},
             "prompts": {"scan": SCAN_VERSION, "words": WORDS_VERSION, "sensitive": sensitive.VERSION, "preface": PREFACE_VERSION}}
 
 
@@ -251,14 +259,15 @@ def reserve(a: dict) -> None:
                                " WHERE r.source_id=%s AND r.kind=%s AND r.ext_id=%s AND r.erased_by IS NULL"
                                " ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1 FOR SHARE OF d",
                                (work.SOURCE, work.CONSULT, f"{RUN.name}/{key}")).fetchone()
-            payload = {"errand": RUN.name, **{k: v for k, v in a.items() if k not in ("id", "t_ms")}}
+            payload = gate.ledger_payload(work.CONSULT, {k: v for k, v in a.items() if k not in ("id", "t_ms")})
             if not row or row["gone"] or row["revoked_at"] or row["payload"] != payload or erase.wiped(conn, a["since"]):
                 raise Unasked("总账记录发生变化或来源已撤销。")
-            if look.later(conn) or consent.carried(conn, {key: {consent.Errand(RUN.name)}})[key] is None:
+            if look.later(conn):
                 raise Refused("这件事的来源不允许外发或尚未核实")
             grants = consent.sendable(conn, missed)
             now = sensitive.decide(a["sensitive"]["items"], grants)
-            if now["wait"] or a["grants"] != {k: grants[k]["seq"] for k in now["found"]} or not (
+            scope = set(now["found"]) | set(source_topics(conn, grants))
+            if now["wait"] or a["grants"] != {k: grants[k]["seq"] for k in scope} or not (
                     auto and now["action"] == "cloud" or once and now["ask"] and now["ask"] == a["sensitive"]["ask"]):
                 raise Refused("授权已变化或没有授权")
             p = Pseudonymizer(Codebook(a["codes"]), dictionary.load(conn, Path(s.dictionary)), int(key[1:]),

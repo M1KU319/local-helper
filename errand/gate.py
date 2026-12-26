@@ -234,12 +234,18 @@ def memory_reads() -> list[list] | None:
     return [list(row) for row in sorted(versions)]
 
 
+def ledger_payload(kind: str, payload: dict) -> dict:
+    """Host metadata must agree when the row is created and when an external request is reserved."""
+    out = {**payload, "errand": RUN.name}
+    if kind in ("errand.step", "errand.ask", "errand.verdict"):
+        out["memory_reads"] = memory_reads()
+    return out
+
+
 def ledger(kind: str, ext_id: str, t_ms: int, payload: dict) -> None:
     """一条记录，先写进这次的文件夹。同一个 ext_id 再写一次是它的新一版。"""
-    if kind in ("errand.step", "errand.ask", "errand.verdict"):
-        payload = {**payload, "memory_reads": memory_reads()}
     add("ledger.jsonl", {"source": "mac:errand", "kind": kind, "ext_id": ext_id, "t_event_ms": t_ms, "t_captured_ms": now(),
-                         "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": {"errand": RUN.name, **payload}})
+                         "tz_offset_min": int(datetime.now().astimezone().utcoffset().total_seconds() // 60), "payload": ledger_payload(kind, payload)})
 
 
 def settings() -> dict:

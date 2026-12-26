@@ -500,7 +500,7 @@ def found_in(conn: Connection, found: list[dict]) -> dict[tuple, set[Source]]:
         if r["source_id"] in (SOURCE, GW_SOURCE):
             return {(p["conversation_id"], p["turn"])} if r["kind"] == MESSAGE else said[r["kind"]][r["ext_id"]] if r["kind"] in said else {UNCLEAR}
         if r["source_id"] == errand.SOURCE:
-            return {Errand(errand.id_of(r["ext_id"])), *_quoted(conn, errand.id_of(r["ext_id"]))}
+            return errand_sources(conn, errand.id_of(r["ext_id"]))
         if r["kind"] == VOICE_MEMO:
             return {Memo(r["source_id"], r["ext_id"])}
         return {UNCLEAR} if _his_words(p.get("app"), p.get("window")) else set()
@@ -511,6 +511,10 @@ def _his_words(app: str | None, window: str | None) -> bool:
     """这个窗口上有没有他对秘书说的话：秘书自己的窗口（own_window）；本机的 Qwen Code（./ask 开的，标题「Qwen - 文件夹名」，终端常在前面加上自己的
     文件夹名）：他在里面说的，总账里没有原话，所以屏幕上那一份照样搬、照样查得到。"""
     return own_window(app, window) or "Qwen" in title_parts(window)
+
+
+def errand_sources(conn: Connection, id: str) -> set[Source]:
+    return {Errand(id), *_quoted(conn, id)}
 
 
 def _quoted(conn: Connection, id: str) -> set[Source]:

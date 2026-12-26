@@ -134,3 +134,45 @@ def test_hard_cloud_deny_never_offers_one_time(task):
         task.module.ask(task.hook(QUESTION))
     assert task.gate.load("g1.json")["state"] == "denied"
     assert not task.calls
+
+
+@pytest.mark.parametrize("access", ["public", "private", "tightened", "unread", "incomplete", "tampered"])
+def test_consult_uses_current_host_receipts_and_rechecks_disclosure(task, env, monkeypatch, access):
+    """An empty classification and a grant for the question cannot release protected inputs."""
+    gate, x = task.gate, task.module
+
+    def review(stage, context, schema, abort):
+        assert stage == "kept" and QUESTION in context["text"]
+        return {"told": []}, {}  # A missed match cannot override actual exposure.
+
+    monkeypatch.setattr(x, "local", lambda v: SimpleNamespace(read=review))
+    t = gate.now()
+    with env.pool.connection() as conn, memory.writing(conn):
+        row = memory.new(memory.FACT, "f1", "北窗色卡", "其他", [], {"by": "written"}, None, {"by": "cli"}, t,
+                         hush=access in ("private", "unread"))
+        ledger.append(conn, env.ctx.blobs, SERVER, [row], 1 << 20)
+    if access != "unread":
+        gate.add("gate.jsonl", dict(id="read-1", tool="about_me", decision="allow"))
+        if access != "incomplete":
+            gate.add("facts.jsonl", {"f1": dict(line="北窗色卡", created_ms=t, changed_ms=t)})
+            gate.add("after.jsonl", dict(id="read-1", memory_read=True))
+    if access in ("public", "unread"):
+        assert "示例答复" in x.ask(task.hook(QUESTION))
+        assert task.calls == [x.PREFACE + QUESTION]
+        return
+    if access in ("tightened", "tampered"):
+        task.items.append(dict(topic="status", what="材料", his=True))
+        assert "还没有发" in x.ask(task.hook(QUESTION))
+        a = task.hook("g1")
+        if access == "tightened":
+            with env.pool.connection() as conn, memory.writing(conn):
+                edit = ledger.record(memory.FACT, "f1", {**row["payload"], "hush": True}, gate.now())
+                ledger.append(conn, env.ctx.blobs, SERVER, [edit], 1 << 20)
+        else:
+            gate.add("facts.jsonl", {})  # The ledger no longer agrees with the host's receipt.
+        with pytest.raises(x.Unasked):
+            x.send(a)
+    else:
+        with pytest.raises(x.Unasked):
+            x.ask(task.hook(QUESTION))
+    assert task.calls == [] and not (x.RUN / "g1.sent").exists()
