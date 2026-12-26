@@ -16,7 +16,7 @@ from .authority import blocked
 from ..projections import errand as work
 from ..contracts import Conflict, Create, MailQuery, Move, Plan, Query, Quota, Remember, Rename, Result, Target, Window
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
-               again, catalog, consent, corrections, decisions, inputs, ledger, memory, period, retime, standing, tools, when)
+               again, catalog, consent, corrections, decisions, inputs, ledger, memory, period, receipts, retime, standing, tools, when)
 from .catalog import Snapshot
 
 
@@ -244,7 +244,7 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         if old is not None:
             if watch["paused"] and value != old["line"]:
                 raise Conflict("invalid_watch")
-            changes = dict(line=value, terms={"kind": standing.WATCH, "watch": watch}, hush=True, values=vals)
+            changes = dict(line=value, terms={"kind": standing.kind_of_watch(watch), "watch": watch}, hush=True, values=vals)
             rows = [] if all(old.get(k) == v for k, v in changes.items()) else [memory.version(old, changes, origin, t, seen)]
             return old["id"], rows, False
         hush = True
@@ -271,7 +271,7 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
     mid = ids(kind)
     terms = None
     if watch is not None:
-        terms = {"kind": standing.WATCH, "watch": watch}
+        terms = {"kind": standing.kind_of_watch(watch), "watch": watch}
     elif a.kind == "ban":
         terms = {"kind": standing.BAN, "enforcement": a.enforcement or "enforced", "on": None, "but": None}
     elif a.kind == "habit":
@@ -403,7 +403,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                 raise Conflict("empty_question")
             check_bans(conn, plan.actions)
             destinations = set()
-            edits = {}
+            edits, conditions = {}, {}
             for a in plan.actions:
                 target = a.target if isinstance(a, Target) else getattr(a, "replaces", None)
                 if isinstance(a, Remember) or a.tool == "forget":
@@ -443,8 +443,9 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         effects.append(effect)
                         lines.append((f"已记下 {mid}" + (f"，替换了 {target}" if target else "")) if created else f"已有相同记忆 {mid}")
                         if spec:
+                            conditions[mid] = spec
                             effect.update(watch="paused" if spec["paused"] else "registered", unchanged=not rows)
-                            lines[-1] = f"邮件回复通知 {mid} " + ("已暂停" if spec["paused"] else "已登记，尚未核实回复")
+                            lines[-1] = f"条件通知 {mid} " + ("已暂停" if spec["paused"] else "已登记")
                         if effect.get("enforcement") == "recorded":
                             lines[-1] = f"{mid} 仅保存原文，尚未启用强制约束"
                     else:
@@ -454,6 +455,8 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                         changes.append({"id": c["ext_id"], "line": corrections.said(c["payload"])})
                         lines.append(changes[-1]["line"])
                         effects.append(dict(tool=a.tool, id=target, **({"watch": "removed"} if watch else {})))
+                        if watch:
+                            conditions[target] = None
                     records.extend(rows)
                 elif isinstance(a, Create):
                     line(a.text)
@@ -512,6 +515,24 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                 if any(p.get(k) != v for k, v in patch.items()):
                     changed = {**p, **patch, "seen": consent.pack(consent.unpack(p.get("seen")) | seen)}
                     records.append(ledger.record(REMINDER, target, changed, t))
+            if conditions:
+                from .dependencies import validate_graph
+
+                for mid, spec in conditions.items():
+                    if not spec or (spec["paused"] and mid in entries):
+                        continue
+                    for dependency_id in spec.get("task_ids", ()):
+                        run.message.require("remember", dependency_id, kind="habit")
+                        if dependency_id not in snap.versions:
+                            raise Conflict("invalid_dependency", target=dependency_id)
+                        row = entries.get(dependency_id) or ledger.head(conn, REMINDER, dependency_id)
+                        if not row:
+                            raise Conflict("invalid_dependency", target=dependency_id)
+                        if row["seq"] != snap.versions[dependency_id]:
+                            raise Conflict("stale", target=dependency_id, observed=snap.versions[dependency_id], current=row["seq"])
+                        if dependency_id in edits and edits[dependency_id][1].get("status") == "cancelled":
+                            raise Conflict("dependency_cancelled", target=dependency_id)
+                validate_graph(conn, entries, conditions)
             if records:
                 verify(conn, records, memory.append(files, conn, records))
             for i, effect in enumerate(effects):
@@ -524,7 +545,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                     effect["condition"] = state
                     if effect["watch"] == "registered":
                         label = "已通知" if state["notified"] else "可按计划检查" if state["runnable"] else "暂不可运行"
-                        lines[i] = f"条件通知 {entry['id']} 已登记，{label}"
+                        lines[i] = receipts.registered(entry, label)
                     elif effect["watch"] == "removed":
                         lines[i] = f"条件通知 {entry['id']} 已撤销"
             if failure:

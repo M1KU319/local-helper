@@ -1,4 +1,4 @@
-"""Local, structured reply watches. A registration is a habit, checkpoints are audit.check.
+"""Local conditional notifications. A registration is a habit, checkpoints are audit.check.
 
 Neither mail text nor the model can grant access. The host grant and both devices must
 still be live when selecting a thread, reading new headers, and committing a message.
@@ -14,10 +14,11 @@ import uuid
 
 from .. import erase
 from ..blobstore import blob_key
-from ..contracts import Conflict, MailWatch
+from ..contracts import Conflict, MailWatch, TaskWatch
 from ..textview import MAIL
 from . import (AUDIT_CHECK, CONVERSATION, HABIT, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE,
-               authority, consent, ledger, memory, period, standing)
+               authority, consent, dependencies, ledger, memory, period)
+from .dependencies import task as _policy
 
 ALERT = "你在等的条件已经满足"
 
@@ -71,22 +72,42 @@ def _addresses(*headers):
     return [address for _, address in getaddresses([str(h) for h in headers if h])]
 
 
-def register(conn, run, spec: MailWatch, now: datetime, settings, *, old=None) -> dict:
-    """Bind a previously received thread and a host-issued grant. Never widen either."""
-    previous = ((old or {}).get("terms") or {}).get("watch")
+def register(conn, run, spec: MailWatch | TaskWatch, now: datetime, settings, *, old=None) -> dict:
+    """Bind a condition to a trusted requester and an independently verified source."""
+    previous = _policy(old)
+    task = isinstance(spec, TaskWatch)
+    if not spec.notice.strip() or previous and task != ("task_ids" in previous):
+        raise Conflict("invalid_watch")
     if previous and previous["owner"] != run.device_id:
-        raise Conflict("mail_unauthorized", retryable=False)
+        raise Conflict("unauthorized_watch" if task else "mail_unauthorized", retryable=False)
     if previous and spec.paused:
         # An owner can always stop a watch without making any mail query.
         authority.device(conn, run.device_id)
         if any(previous[k] != v for k, v in spec.model_dump().items() if k != "paused"):
             raise Conflict("invalid_watch")
         return {**previous, "paused": True}
-    if (not spec.notice.strip() or _addresses(spec.sender) != [spec.sender] or "@" not in spec.sender
+    if task:
+        authority.device(conn, run.device_id)
+        dependencies.check(spec, now)
+        value = dict(**spec.model_dump(), once=True, every_minutes=30)
+        same = previous and set(previous["task_ids"]) == set(value["task_ids"])
+        identity = ("match", "zone", "delay_days")
+    else:
+        value = dict(**spec.model_dump(), anchor=_anchor(conn, settings, run.device_id, spec))
+        same = previous
+        identity = ("source", "device", "anchor", "sender")
+    if same and all(previous[k] == value[k] for k in identity):
+        return {**previous, **value}
+    return dict(**value, owner=run.device_id, id=str(uuid.uuid4()), issued_by=run.message_id,
+                since=erase.ledger_top(conn), created_ms=ledger.ms(now))
+
+
+def _anchor(conn, settings, owner, spec):
+    if (_addresses(spec.sender) != [spec.sender] or "@" not in spec.sender
             or not spec.reply_to.startswith("<") or not spec.reply_to.endswith(">")
             or "@" not in spec.reply_to or any(c.isspace() for c in spec.reply_to)):
         raise Conflict("invalid_watch")
-    _access(conn, settings, run.device_id, spec.source, spec.device)
+    _access(conn, settings, owner, spec.source, spec.device)
     matches = conn.execute(_MAIL + " AND r.payload->>'message_id'=%s LIMIT 2",
                            (spec.source, spec.device, spec.reply_to)).fetchall()
     if not matches:
@@ -94,15 +115,7 @@ def register(conn, run, spec: MailWatch, now: datetime, settings, *, old=None) -
     p = matches[0]["payload"]
     if len(matches) != 1 or spec.sender not in _addresses(p.get("to"), p.get("cc")):
         raise Conflict("invalid_watch")
-    value = dict(**spec.model_dump(), owner=run.device_id, anchor=matches[0]["seq"])
-    if previous and all(previous[k] == value[k] for k in ("source", "device", "anchor", "sender")):
-        return {**previous, **value}
-    return dict(**value, id=str(uuid.uuid4()), issued_by=run.message_id, since=erase.ledger_top(conn), created_ms=ledger.ms(now))
-
-
-def _policy(entry):
-    terms = (entry or {}).get("terms") or {}
-    return terms.get("watch") if terms.get("kind") == standing.WATCH else None
+    return matches[0]["seq"]
 
 
 def registered(entry):
@@ -115,10 +128,13 @@ def _live(conn, entry, now, settings):
     if (not item or entry["status"] != "active" or item["paused"]
             or start and now.date() < start or end and now.date() >= end):
         raise Conflict("inactive_watch", retryable=False)
-    _access(conn, settings, item["owner"], item["source"], item["device"])
     origin = ledger.head(conn, MESSAGE, item["issued_by"])
     if not origin or origin["device_id"] != item["owner"]:
-        raise Conflict("mail_unauthorized", retryable=False)
+        raise Conflict("unauthorized_watch", retryable=False)
+    if "task_ids" in item:
+        authority.device(conn, item["owner"])
+        return item
+    _access(conn, settings, item["owner"], item["source"], item["device"])
     if not conn.execute(_MAIL + " AND r.seq=%s", (item["source"], item["device"], item["anchor"])).fetchone():
         raise Conflict("mail_unavailable")
     return item
@@ -128,6 +144,10 @@ def _last(conn, watch):
     return conn.execute("SELECT seq,payload FROM records WHERE source_id=%s AND kind=%s AND device_id=%s"
                         " AND erased_by IS NULL AND payload->>'watch'=%s ORDER BY seq DESC LIMIT 1",
                         (SOURCE, AUDIT_CHECK, SERVER, watch["id"])).fetchone()
+
+
+def _evidence(conn, watch, now, settings):
+    return dependencies.evidence(conn, watch, lambda e: _live(conn, e, now, settings))
 
 
 def _sent(conn, message):
@@ -159,6 +179,8 @@ def state(conn, entry, now, settings) -> dict | None:
     if not done:
         try:
             _live(conn, entry, now, settings)
+            if "task_ids" in watch:
+                _, result["due_ms"] = _evidence(conn, watch, now, settings)
             if phase == "unavailable":
                 result["reason"] = "mail_unavailable"
             else:
@@ -202,12 +224,13 @@ class Check:
     phase: str
     event: str | None
     found: list[dict]
+    due_ms: int | None = None
 
     def payload(self, watch):
         told = self.phase == "notified"
         return dict(item_id=self.item_id, item=f"条件任务 {self.item_id}", watch=watch["id"], phase=self.phase, cursor=self.cursor,
                     found=self.found, event=self.event, message_id=_message(watch, self.event) if told else None,
-                    tell=True if told else None)
+                    tell=True if told else None, **({"due_ms": self.due_ms} if self.due_ms is not None else {}))
 
 
 def _observe(app, entry, now):
@@ -227,6 +250,15 @@ def _observe(app, entry, now):
             return None
         after = max(w["since"], p.get("cursor", 0))
         args = (entry["id"], entry["seq"], previous["seq"] if previous else 0, top)
+        if "task_ids" in w:
+            found, due = _evidence(conn, w, now, app.s)
+            if due is None:
+                return None
+            if p.get("phase") == "triggered" and found == p["found"] and due == p["due_ms"]:
+                if ledger.ms(now) < due:
+                    return None
+                return Check(*args, p["cursor"], "notified", p["event"], found, due)
+            return Check(*args, top, "triggered", w["id"], found, due)
         if p.get("phase") == "triggered":
             return Check(*args, after, "notified", p["event"], p["found"])
         if previous and ledger.ms(now) < p["checked_ms"] + w["every_minutes"] * 60_000:
@@ -281,10 +313,21 @@ def claim(conn, check, records, since, now, settings, blobs) -> None:
         if len(records) != 1 or check.event or check.found:
             raise invalid
         return
-    row = conn.execute(_MAIL + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()
-    if not row or check.found != [consent.ref(row)] or check.cursor > since:
+    if check.cursor > since:
         raise invalid
-    if check.phase == "triggered":
+    if "task_ids" in w:
+        found, due = _evidence(conn, w, now, settings)
+        if not found or found != check.found or due != check.due_ms or check.event != w["id"]:
+            raise invalid
+        if check.phase == "triggered" and len(records) == 1:
+            return
+        if ledger.ms(now) < due:
+            raise invalid
+    else:
+        row = conn.execute(_MAIL + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()
+        if not row or check.found != [consent.ref(row)]:
+            raise invalid
+    if "task_ids" not in w and check.phase == "triggered":
         previous = last["payload"] if last else {}
         start = period.spans(entry["line"])[0]
         if (len(records) != 1 or previous.get("phase") == "triggered" or not check.event
@@ -323,7 +366,7 @@ def poll(app, entry, now):
                     extra={"check_id": entry["id"], "watch": w["id"]}, message_id=p["message_id"], watch=check)
             return True
         app.write([audit], since=check.since, watch=check)
-        if check.phase != "triggered":
+        if check.phase != "triggered" or check.due_ms is not None and check.due_ms > t:
             return False
 
 
@@ -339,9 +382,12 @@ def still(app, check: Check, message_id: str) -> bool:
             return False
         try:
             w = _live(conn, entry, now, app.s)
+            if "task_ids" in w:
+                current = _evidence(conn, w, now, app.s) == (check.found, check.due_ms)
+            else:
+                current = conn.execute(_MAIL + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()
         except Conflict:
             return False
         limits = heartbeat._limits(conn, heartbeat.hours(app.s), now.date())
-        return (message_id == _message(w, check.event) and limits.daily > 0
-                and heartbeat.in_window(limits.window, now)
-                and bool(conn.execute(_MAIL + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()))
+        return bool(current and message_id == _message(w, check.event) and limits.daily > 0
+                    and heartbeat.in_window(limits.window, now))

@@ -25,6 +25,7 @@ def test_core_rejects_regex(expr):
 @pytest.mark.parametrize("path", [KERNEL, "local_helper/secretary/authority.py", "local_helper/runtime.py",
                                   "local_helper/kernel/dispatch.py", "new/authority_rules.py",
                                   "local_helper/secretary/catalog.py", "local_helper/secretary/session.py",
+                                  "local_helper/secretary/dependencies.py",
                                   "local_helper/secretary/watches.py", "local_helper/secretary/receipts.py",
                                   "local_helper/secretary/inputs.py", "errand/submission.py", "errand/sites.py"])
 def test_reexports_and_compiled_aliases(path):

@@ -258,7 +258,8 @@ def banned(e: dict) -> bool:
     """Keep the conservative legacy removal guard. It grants no execution or display scope."""
     if _policy(e):
         return True
-    return (e["kind"] == HABIT and (e.get("terms") or {}).get("kind") not in (standing.DO, standing.TELL, standing.WATCH)
+    return (e["kind"] == HABIT and (e.get("terms") or {}).get("kind") not in (
+                standing.DO, standing.TELL, standing.WATCH, standing.DEPENDENCY)
             and rules.bans(e["line"]))
 
 

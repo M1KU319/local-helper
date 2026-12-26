@@ -94,6 +94,16 @@ class MailWatch(Contract):
     notice: str = Field(min_length=1)
 
 
+class TaskWatch(Contract):
+    """An inbox reminder after all or any named tasks complete, using local calendar days."""
+    task_ids: list[str] = Field(min_length=1)
+    match: Literal["all", "any"]
+    delay_days: int = Field(ge=0)
+    zone: str
+    paused: bool
+    notice: str = Field(min_length=1)
+
+
 class Remember(Contract):
     tool: Literal["remember"]
     kind: Literal["fact", "habit", "ban"]
@@ -107,7 +117,7 @@ class Remember(Contract):
     values: list[PrivateValue] | None = None
     deny: list[DeniedTool] | None = None
     enforcement: Enforcement | None = None
-    watch: MailWatch | None = None
+    watch: MailWatch | TaskWatch | None = None
 
 
 Action = Create | Move | Change | Rename | Remember

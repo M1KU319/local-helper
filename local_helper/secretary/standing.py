@@ -6,13 +6,18 @@ from . import rules
 BAN, TELL, DO, NEITHER = "别做", "告诉他", "要做", "都不是"
 KINDS = (BAN, TELL, DO, NEITHER)
 # Host-registered only. Never offered to the file-filling model or legacy TELL scheduler.
-WATCH = "条件任务"
+WATCH, DEPENDENCY = "条件任务", "任务依赖"
 NONE = dict(kind=NEITHER, on=None, but=None, days=None, about=None, except_days=None, except_about=None)
 
 _TEXT = {"type": ["string", "null"]}
 _DAYS = {"type": ["array", "null"], "items": {"type": "integer", "minimum": 0, "maximum": 6}}
 SCHEMA = schema(kind={"type": "string", "enum": list(KINDS)}, on=_TEXT, but=_TEXT,
                 days=_DAYS, about=_TEXT, except_days=_DAYS, except_about=_TEXT)
+
+
+def kind_of_watch(watch):
+    # The earlier mail-only scheduler must leave a newer dependency untouched.
+    return DEPENDENCY if "task_ids" in watch else WATCH
 
 
 def check(item: dict, line: str) -> tuple[dict, dict | None]:
