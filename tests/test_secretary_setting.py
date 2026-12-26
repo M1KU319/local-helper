@@ -430,6 +430,20 @@ def test_an_exception_nothing_was_copied_from_is_named(lh, env):  # noqa: F811
 
 @pytest.mark.parametrize("sep", ["，", "。"])
 @pytest.mark.parametrize("first", [True, False])
+def test_two_picks_that_end_as_one_sentence_are_kept_once(lh, env, sep, first):  # noqa: F811
+    """两半各摘了一条，都是定几点，一半是另一半的例外：照不了，两条记的都是他整句的话。只记一次、只说一次，哪一半都不拿来单独照办。"""
+    rule, limit = "给绿萝浇水我不说时间你就按上午九点来", "周末没说几点就上午十点半"
+    text = f"{rule}{sep}{limit}"
+    lh.local.answers[SETTING] = {"what": NAMES["time"], "value": "上午九点", "by": "不说时间", "about": "给绿萝浇水", "days": None, "rest": [limit], "why": [], "talk": []}
+    reads(lh, item(1, but=[2], kind=DO), item(2, kind=DO))
+    two = [*picks(rule, {"kind": "time", "at": "09:00"}), *sets(limit)]
+    note = turn(lh, uid(), 1, text, remember=True, heard=two[::-1] if first else two)
+    assert governs(env) == {text: None}, (governs(env), note)
+    assert note.count("还没照着办") == 1 and limit in note and kept(env)["open"] == [], note
+
+
+@pytest.mark.parametrize("sep", ["，", "。"])
+@pytest.mark.parametrize("first", [True, False])
 def test_a_ban_the_program_keeps_itself_stays_its_own(lh, env, sep, first):  # noqa: F811
     """例外那几个字自己就是程序管得了的一条不许的：那一条照记、照管；没说几点的那一条带着例外，不照着办，说出来。"""
     limit = "周末别主动找我"

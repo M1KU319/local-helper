@@ -870,6 +870,11 @@ def managed(line: str, it: dict, hush: bool | None) -> str:
     return f"（{what}）" if what else ""
 
 
+def _single(items: list[dict]) -> list[dict]:
+    """要记的几件里，一样的一句只留先来的那一件。"""
+    return [it for n, it in enumerate(items) if not any(it["kind"] == x["kind"] and memory.alike(it["line"], x["line"]) for x in items[:n])]
+
+
 def _over(it: dict, e: dict) -> bool:
     """摘出的一条习惯（it）和记着的一条（e），程序读得出管的是同一样，it 换得掉它（rules.over）。"""
     was = rules.read(e["line"], e.get("terms"))
@@ -1221,7 +1226,7 @@ class Hear:
         for it in (some := out if asked else [{**it, "heard": it["line"], "his": his(it, ns)} for it, ns in zip(items, where)]):
             if len(it["line"]) > memory.MAX_LINE:
                 self.asks.append(self._say(f"你说的「{short(it['line'])}」太长，没记。请你单独说一遍。", it["line"]))
-        return [it for n, it in enumerate(some) if len(it["line"]) <= memory.MAX_LINE and not any(it["kind"] == x["kind"] and memory.alike(it["line"], x["line"]) for x in some[:n])]
+        return [it for it in _single(some) if len(it["line"]) <= memory.MAX_LINE]
 
     def _followed(self, items: list[dict], rec: dict) -> list[dict]:
         """要记的几条习惯里，本机模型说是在定几点、几条（sets），程序没照着办（rule 空着）的：一条都不许一声不响，怎么说只在这里定。
@@ -1231,7 +1236,7 @@ class Hear:
           · 两句都读不出来的：拿他的原话单独问一次（setting.py），定的是哪一样、哪几个字说的是多少、哪几天、哪一类事，那一句由程序照他的字写，同上当场照着办。有几个字只是程序认不准（odd、unsure），和模型摘的那一步
             报的不是一回事，正要问他改不改哪一条提醒的（_asks）：先不照着办，拿那一句问他，没写进去的几个字也说出来。
           · 别的：照他的话记着，告诉他还没照着办、是哪几个字没读准。条件、例外找不着的在这里：不拿丢了条件的一句问他。问以后照不照办的那一步说是这一条的例外的（but）都在这里：程序写的那一句没有地方写例外。
-        看出来是在定哪一样的，写着 sets_it：不是要提醒，_ordered 不再问。"""
+        看出来是在定哪一样的，写着 sets_it：不是要提醒，_ordered 不再问。摘出来的两件，记的都成了他整句的话的（例外自己也读得出是在定几点的）：是一条，只记一次。"""
         out, self.sets = [], set()
         for it in items:
             raw = it.get("sets") or rules.NONE
@@ -1266,7 +1271,7 @@ class Hear:
                 self.asks.append(self._say(f"你说的「{short(line)}」太长，没记。请你单独说一遍。", line))
                 continue
             out.append({**it, "line": line, "unread": rules.unread(raw, line, lost), "sets_it": got.line is not None})
-        return out
+        return _single(out)
 
     def _but(self, ns: set[int]) -> set[int]:
         """这几小句（ns）说的几件，问以后照不照办的那一步说是它们的例外的几小句。"""
