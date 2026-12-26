@@ -710,31 +710,36 @@ def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     assert head(env, here)["status"] == "cancelled" and len(corrs(env)) == 2
 
 
-@pytest.mark.parametrize("text, target, when, more, rival", [
-    ("快递那个取消", "取快递", None, [], ["寄快递给表弟"]),                          # 只说了快递，两条都是
-    ("快递那条改到五点", "取快递", "五点", [], ["寄快递给表弟"]),                    # 新时间不帮着认是哪条
-    ("取快递那个不用了", "取快递", None, [], []),                                    # 说全了
-    ("给表弟的快递不用了", "寄快递给表弟", None, [], []),                            # 有另一条没有的字
-    ("六点的快递不用了", "取快递", None, [], []),                                    # 说了几点的：那条不是六点
-    ("快递那两个都取消", "取快递", None, ["寄快递给表弟"], []),                      # 两条都要改
-    ("刚才说的快递那个不用了", "取快递", None, [], []),                              # 刚才：这个对话里的
-    ("那个不用了", "取快递", None, [], []),                                          # 没说是什么事：这里不比，pointed 判
-    ("鸡蛋不用买了", "买鸡蛋", None, [], []),
-    ("买鸡蛋那条取消", "买鸡蛋", None, [], []),                                      # 说全了这条，那条没有
-    ("鸡蛋那条取消", "买鸡蛋", None, [], ["买鸡蛋和牛奶"]),
+@pytest.mark.parametrize("text, target, when, more, just, rival", [
+    ("快递那个取消", "取快递", None, [], [], ["寄快递给表弟"]),                          # 只说了快递，两条都是
+    ("快递那条改到五点", "取快递", "五点", [], [], ["寄快递给表弟"]),                    # 新时间不帮着认是哪条
+    ("取快递那个不用了", "取快递", None, [], [], []),                                    # 说全了
+    ("给表弟的快递不用了", "寄快递给表弟", None, [], [], []),                            # 有另一条没有的字
+    ("六点的快递不用了", "取快递", None, [], [], []),                                    # 说了几点的：那条不是六点
+    ("快递那两个都取消", "取快递", None, ["寄快递给表弟"], [], []),                      # 两条都要改
+    ("快递那个不用了", "取快递", None, [], ["取快递"], []),                          # 刚说到的只有这一条
+    ("快递那个不用了", "寄快递给表弟", None, [], ["取快递"], ["取快递"]),            # 刚说到的是另一条
+    ("快递那个不用了", "取快递", None, [], ["取快递", "寄快递给表弟"], ["寄快递给表弟"]),      # 两条都刚说到
+    ("六点的快递不用了", "寄快递给表弟", None, [], ["寄快递给表弟"], ["取快递"]),    # 刚说到的那条不是六点
+    ("刚才说的快递那个不用了", "取快递", None, [], [], ["寄快递给表弟"]),            # 只有「刚才」两个字，记录里都不是刚说到的
+    ("那个不用了", "取快递", None, [], [], []),                                          # 没说是什么事：这里不比，pointed 判
+    ("鸡蛋不用买了", "买鸡蛋", None, [], [], []),
+    ("买鸡蛋那条取消", "买鸡蛋", None, [], [], []),                                      # 说全了这条，那条没有
+    ("鸡蛋那条取消", "买鸡蛋", None, [], [], ["买鸡蛋和牛奶"]),
 ])
-def test_two_reminders_that_fit_his_words_equally(text, target, when, more, rival):
-    """模型指了一条，照他的话另一条一样说得通：不动，问他。"""
+def test_two_reminders_that_fit_his_words_equally(text, target, when, more, just, rival):
+    """模型指了一条，照他的话另一条一样说得通：不动，问他。照记录刚说到的（just）只有模型指的这一条：就是它。"""
     texts = {"r1": "取快递", "r2": "买鸡蛋", "r3": "寄快递给表弟", "r4": "买鸡蛋和牛奶", "r5": "交电费"}
     if text == "鸡蛋不用买了":
         del texts["r4"]
     due = {k: ledger.ms(datetime(2026, 12, 9, 18 if k == "r1" else 20).astimezone()) for k in texts}      # 取快递是六点的
-    shown = {k: {"kind": "chat.reminder", "p": {"text": t, "due_ms": due[k], "origin": "asked", "repeat": None}, "here": k in ("r1", "r2")}
+    shown = {k: {"kind": "chat.reminder", "p": {"reminder_id": k, "status": "active", "text": t, "due_ms": due[k], "origin": "asked", "repeat": None}, "here": k in ("r1", "r2")}
              for k, t in texts.items()}
     ids = {t: k for k, t in texts.items()}
     found_ = [{"target": ids[t], "action": "retime" if when else "cancel", "what": None, "when": when, "which": None, "once": False, "reason": None}
               for t in (target, *more)]
-    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_, datetime(2026, 12, 9, 14, 20).astimezone())] == rival
+    by = correct.Near([[x["p"] for x in shown.values() if x["p"]["text"] in just]])
+    assert [p["text"] for p in correct.rivals(text, found_[0], shown, found_, by, datetime(2026, 12, 9, 14, 20).astimezone())] == rival
 
 
 def test_the_list_of_reminders_is_capped(lh, env):

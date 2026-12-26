@@ -809,6 +809,54 @@ def fits(w: Word, p: dict, now: datetime) -> bool:
     return False
 
 
+def displayed(answer: str, ps: list[dict], now: datetime) -> list[str]:
+    """这段回答里真写着哪几条提醒（ps：这一轮给它看过的），编号。一句（一行）里有它的内容，又有它自己的那一天（重复的：它响的哪一天都行）、那个钟点，才算。
+    回答里有一个钟点没有着落（那一句没写内容、没写是哪天，写的是别的时候，写着内容的几条都对得上）：没读全，一条都不算。只读出一半的，会把几条当成一条。
+    只认写出来的字：没认出来的，他没点名的时候多问他一句。"""
+    out: set[str] = set()
+    day, closed = [], False                                  # 一个钟点前面最近说的是哪天：上面一行写着的也算（「都在 12 月 29 日：」，下面一行一条）
+    names = sorted({phrase.norm(p["text"]) for p in ps}, key=len, reverse=True)
+    for s in map(phrase.norm, re.split(f"[{phrase.STOPS}]", answer)):
+        here = [p for p in ps if phrase.norm(p["text"]) in s]
+        base = now.astimezone(when.zone(here[0]["tz"])) if here else now
+        for x in names:
+            s = s.replace(x, "#")
+        part, closed = [], True
+        for w in phrase.words(s, base.date()):
+            if w.kind in "VHS" or w.kind == "D" and not all(d.bare in ("周", "号") for d in w.v) or w.kind in "DNM" and closed:
+                day, part, closed = [w], [], False
+            elif w.kind in "DNM":
+                day.append(w)
+            elif w.kind == "P":
+                part = [w]
+            elif w.kind == "C":
+                like = [p for p in here for t in (p["due_ms"], p["fired_ms"]) if t and _written(day, [*part, w], {**p, "due_ms": t, "origin": "asked", "how": {}}, base)]
+                fit = {p["reminder_id"] for p in like if p["status"] == "active"} or {p["reminder_id"] for p in like}          # 同名同时、早先取消了的那条，不和还在等的混
+                if len(fit) != 1:
+                    return []
+                out |= fit
+                part, closed = [], True
+    return list(dict.fromkeys(p["reminder_id"] for p in ps if p["reminder_id"] in out))
+
+
+def _written(day: list[Word], clock: list[Word], p: dict, now: datetime) -> bool:
+    """写着的这一天（「每周六」「12 月 28 日（星期一）」）、这个钟点，是不是正好 p 的。重复的：往后它响的哪一天都算（「明天 07:30 吃药」，下一次是今天）。"""
+    now = now.astimezone(when.zone(p["tz"]))
+    due = _local(p["due_ms"], now).date()
+    if not all(fits(w, {**p, "repeat": None}, now) for w in clock):
+        return False
+    if any(w.kind in "VHNM" for w in day):
+        return bool(p.get("repeat")) and all(fits(w, p, now) for w in day)
+    days = [d for w in day if w.kind == "D" for d in w.v]
+    full = [d.options for d in days if d.bare != "周"] or [d.options for d in days]          # 「12 月 28 日（星期一）」：星期几只用来核对
+    r, skipped, added = _read(p["repeat"]["rule"]) if p.get("repeat") else (None, set(), set())
+
+    def rings(x: date) -> bool:
+        a = datetime.combine(x, time.min)
+        return x == due or r is not None and x > due and any(t not in skipped for t in [*r.between(a, a + timedelta(hours=23, minutes=59), inc=True), *(t for t in added if t.date() == x)])
+    return any(rings(x) for x in (full[0] if full else ()) if all(x in o for o in full) and all(d.bare != "周" or d.at[0] == x.weekday() for d in days))
+
+
 def used(ch: dict, found: list[dict]) -> list[str]:
     """这一轮别的几处改动用掉的几句。同一条的另一处「提前半小时」，own 拿掉了「提前」：剩下的「半小时」也是它的。"""
     out = [phrase.norm(c[k]) for c in found if c is not ch for k in ("when", "what", "which", "reason") if c[k]]

@@ -96,7 +96,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, WHOLE, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
-from .secretary import checklist, consent, corrections, kept, looked, memory, when
+from .secretary import checklist, consent, corrections, kept, looked, memory, retime, when
 from .secretary import people as folk
 from .secretary.plain import kin
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
@@ -1798,13 +1798,17 @@ class Gateway:
         rec |= {k: {**rec[k], "messages": [m if m["role"] == "system" else recoded(m, moved) for m in rec[k]["messages"]]} for k in ("outgoing", "held") if k in rec}
 
     def _append(self, conn: Connection, ext_id: str, t_event: datetime, payload: dict, gone: Callable | None, since: int | None) -> int | None:
-        """_write 的里面那一半：调用方在事务里、拿着收件的锁。"""
+        """_write 的里面那一半：调用方在事务里、拿着收件的锁。答完的，写下这段回答里真写着哪几条提醒（displayed，编号，retime.displayed）：
+        他接着说「那条取消吧」，凭这个知道说的是哪一条（correct.near）。只在给这一轮看过的（found）里认。"""
         if gone and gone(conn):
             return None
         if since is not None:
             if self._lost(conn, ext_id, payload, since):
                 return None
             self._apart(conn, ext_id, payload, since)
+        if payload["status"] == "done":
+            given = conn.execute("SELECT payload FROM records WHERE seq = ANY(%s) AND kind = 'chat.reminder' AND erased_by IS NULL ORDER BY seq", ([x["seq"] for x in payload.get("found") or []],)).fetchall()
+            payload["displayed"] = retime.displayed(payload["answer"], [r["payload"] for r in given], t_event)
         line = {"source": SOURCE, "kind": TURN, "ext_id": ext_id, "t_event_ms": int(t_event.timestamp() * 1000),
                 "t_captured_ms": int(time.time() * 1000),
                 "tz_offset_min": int(t_event.astimezone().utcoffset().total_seconds() // 60), "payload": payload}
