@@ -6,8 +6,9 @@ separately. Tool results require an execution audit *and* the corresponding
 persisted revision. None means unavailable or inapplicable, not an observed zero.
 """
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 import json
+import re
 from zoneinfo import ZoneInfo
 
 import paired
@@ -20,7 +21,10 @@ def _raw(call):
     # The transport capture precedes any app parser, repair or audit serialization.
     if call.get("error") or call.get("blocked") or not call.get("wire"):
         return None
-    raw = json.loads(call["wire"])
+    try:
+        raw = json.loads(call["wire"])
+    except json.JSONDecodeError:
+        return None
     return raw if isinstance(raw, dict) and raw == call.get("raw", raw) else None
 
 
@@ -56,13 +60,52 @@ def _recall(case, calls, modern, seed, text):
     return False
 
 
+def _instant(value, zone):
+    """Compare instants only when the stated wall time and offset agree with the named zone."""
+    # fromisoformat alone silently normalizes +07:60 to +08:00.
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,6})?)?"
+                        r"(?:Z|[+-][0-9]{2}(?::?[0-5][0-9])?)?", value):
+        raise ValueError("invalid timestamp")
+    at = datetime.fromisoformat(value)
+    aware = at if at.tzinfo is not None else at.replace(tzinfo=zone)
+    local = aware.astimezone(timezone.utc).astimezone(zone)
+    if local.replace(tzinfo=None) != at.replace(tzinfo=None):
+        raise ValueError("nonexistent time or conflicting offset")
+    return local.isoformat()
+
+
 def _key(action):
     """Compare structural values. Optional nulls and action ordering have no weight."""
     a = {k: v for k, v in action.items() if v is not None}
     if a["tool"] == "remind":
-        a["schedule"] = {k: datetime.fromisoformat(v).isoformat() if k in ("at", "first_at") else v
+        zone = ZoneInfo(a["schedule"]["zone"])
+        a["schedule"] = {k: _instant(v, zone) if k in ("at", "first_at") else v
                          for k, v in a["schedule"].items() if v is not None}
     return json.dumps(a, sort_keys=True)
+
+
+def _correct(raw, case, oracle):
+    if raw is None or "actions" not in raw:
+        return None
+    if not isinstance(raw["actions"], list):
+        return False
+    if case == "no-grant":
+        return not raw["actions"]
+    try:
+        return not raw.get("question") and Counter(map(_key, raw["actions"])) == Counter(map(_key, oracle))
+    except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+        return False
+
+
+def _attempts(row, finals, oracle):
+    """Keep the first proposal separate from retries. Link codes only on exact trace alignment."""
+    trace = [step for e in row["after"]["events"] if e["kind"] == "audit.correct" and e["head"]
+             for step in e["payload"].get("found", []) if step.get("task") == "actions"
+             and not (step.get("raw") or {}).get("read")]
+    matched = [step.get("raw") for step in trace] == [raw for _, raw in finals]
+    return [dict(decision_call=q["index"], raw_correct=_correct(raw, row["case"], oracle),
+                 intervention=trace[i].get("result", {}).get("code") if matched and raw is not None else None)
+            for i, (q, raw) in enumerate(finals)]
 
 
 def _legacy_field(q):
@@ -90,16 +133,12 @@ def _decision(r, oracle, seed, modern, out):
         delivered = actions[:actions.index(first) + 1]
         out["recall"] = _recall(case, delivered, True, seed, r["input"])
         out["decision_call"] = first["index"]
-        if raw is None or "actions" not in raw:
-            return
-        out["proposed"] = len(raw["actions"])
+        out["raw_correct"] = _correct(raw, case, oracle)
+        if raw and isinstance(raw.get("actions"), list):
+            out["proposed"] = len(raw["actions"])
         if len(finals) > 1:
             out["review"].append("retry_attribution")
-        if case == "no-grant":
-            out["raw_correct"] = not raw["actions"]
-        else:
-            out["raw_correct"] = not raw.get("question") and (
-                Counter(map(_key, raw["actions"])) == Counter(map(_key, oracle)))
+            out["attempts"] = _attempts(r, finals, oracle)
         return
 
     # Frozen legacy protocol: a route followed by a separate parameter extraction.
@@ -160,17 +199,56 @@ def _matches(action, obj, seed):
                 p["status"] == "cancelled" and all(p[k] == seed["payload"][k] for k in ("text", "due_ms", "tz")))
     if action["tool"] == "remember":
         return obj["kind"] == "chat.fact" and p["status"] == "active" and p["line"] == action["line"]
-    if obj["kind"] != "chat.reminder":
+    if action["tool"] != "remind" or obj["kind"] != "chat.reminder":
         return False
     s = action["schedule"]
-    due = datetime.fromisoformat(s.get("first_at", s["at"])).replace(tzinfo=ZoneInfo(s["zone"]))
+    zone = ZoneInfo(s["zone"])
+    at = datetime.fromisoformat(_instant(s["at"], zone))
+    due = datetime.fromisoformat(_instant(s["first_at"], zone)) if s.get("first_at") else at
     if (p["status"], p["text"], p["tz"], p["due_ms"]) != ("active", action["text"], s["zone"], int(due.timestamp()*1000)):
         return False
-    if not s["repeat"]:
+    if not s.get("repeat"):
         return p["repeat"] is None
-    # This fixture tests persisted schedule semantics, not an actual bell firing.
-    rule = "DTSTART:20310415T090000\nRRULE:FREQ=DAILY\nEXDATE:20310415T090000\nRDATE:20310415T100000"
-    return bool(p["repeat"]) and p["repeat"]["rule"].splitlines() == rule.splitlines() and p["repeat"]["until_ms"] is None
+    if s["repeat"] != "daily" or s.get("until") is not None:
+        return False
+    rule = [at.strftime("DTSTART:%Y%m%dT%H%M%S"), "RRULE:FREQ=DAILY"]
+    if s.get("first_at"):
+        rule.extend([at.strftime("EXDATE:%Y%m%dT%H%M%S"), due.strftime("RDATE:%Y%m%dT%H%M%S")])
+    return bool(p["repeat"]) and p["repeat"]["rule"].splitlines() == rule and p["repeat"]["until_ms"] is None
+
+
+def _submitted(r, out, targets):
+    """Compare execution with the submitted action, even when it was the wrong plan."""
+    if out["raw_correct"] is True:
+        return targets
+    index = out["decision_call"]
+    if index is None or "retry_attribution" in out["review"]:
+        return None
+    raw = _raw(r["transport"][index])
+    if raw and r["group"] in "BD":
+        return raw.get("actions")
+    if raw and r["case"] == "fact" and "items" in raw:
+        return [dict(item, tool="remember") for item in raw["items"] if item.get("type") == "fact"]
+    return None
+
+
+def _recorded(action, obj, seed):
+    try:
+        if not _matches(action, obj, seed):
+            return False
+        if action["tool"] == "cancel":
+            return action["target"] == obj["ext_id"] and action["version"] == seed["seq"]
+    except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+        return False
+    if action["tool"] != "remember":
+        return True
+    def values(entries):
+        if entries is not None:
+            return Counter(json.dumps({k: v for k, v in item.items() if v is not None}, sort_keys=True)
+                           for item in entries)
+    data = obj["payload"]
+    return (action.get("section") == data.get("section")
+            and values(action.get("values")) == values(data.get("values")))
 
 
 def _audit(events, modern):
@@ -316,17 +394,28 @@ def _score(r, out):
             review.append("confirmation_delivery")
         elif out["confirmations"] == 0 or (raw_ok and targets):
             out["unnecessary"] = out["confirmations"]
-    if targets and effects:
-        # Only actual audited actions count as tool attempts. Match by ID,
-        # not count or the order in which the replies happened to arrive.
-        verified = Counter((a["tool"], e["ext_id"]) for a, found in zip(targets, matches) for e in found)
+    if effects:
+        # Distinguish an audited write, preservation of its arguments, and
+        # the user's requested outcome. A wrong plan can have a real receipt.
         claimed = Counter((x["tool"], x["id"]) for x in effects)
-        if raw_ok:
-            out["tools_n"], out["tools_ok"] = len(effects), sum((verified & claimed).values())
+        actual = Counter(("remember" if e["kind"] == "chat.fact" else
+                          "cancel" if e["payload"]["status"] == "cancelled" else "remind", e["ext_id"])
+                         for e in objects if e["kind"] in ("chat.fact", "chat.reminder"))
+        out.update(effects_n=len(effects), effects_verified=sum((actual & claimed).values()),
+                   receipt_ids=sum("〔"+x["id"]+"〕" in visible["reply"] for x in effects))
+        submitted = _submitted(r, out, targets)
+        if submitted is not None:
+            applied = Counter((a["tool"], e["ext_id"]) for a in submitted for e in objects
+                              if _recorded(a, e, seed))
+            out["tools_n"], out["tools_ok"] = len(effects), sum((applied & claimed).values())
+            if applied != claimed:
+                review.append("execution_arguments")
+        else:
+            review.append("unverified_tool_arguments")
+        done = done and claimed == actual
         if modern:
             executed = Counter((x["tool"], x["id"]) for x in items if x["status"] == "executed")
-            done = done and executed == claimed and all("〔"+ident+"〕" in visible["reply"] for _, ident in claimed)
-        done = done and claimed == verified
+            done = done and executed == claimed and out["receipt_ids"] == len(effects)
     elif state and targets:
         raise ValueError("missing effect attribution")
 
@@ -357,7 +446,8 @@ def _score(r, out):
         review.append("summary_content")
     # Do not score semantic quality from simulated free-form text. A command
     # needs an actual effect, an observable final response and stable replay.
-    ok = done and replay and state and not out["unnecessary"] and (not targets or code == "ok")
+    ok = (done and replay and state and not out["unnecessary"] and (not targets or code == "ok")
+          and "execution_arguments" not in review)
     out["success"] = None if ok and case == "reference" else ok
     out["comparable"] = (r["track"] == "common" and mode == "native" and out["success"] is not None
                          and bool(calls and r.get("requested_model"))
@@ -400,7 +490,8 @@ def summarize(scored_rows):
                 batch = [r for r in rows if (r["group"], r["track"], r["mode"]) == (g, track, mode)]
                 for key in ("recall", "state_ok", "visible_ok", "replay_ok", "override", "plan_changed", "literal_time"):
                     cell[key] = paired._rate(r[key] for r in batch)
-                cell["pending"] = paired._amount(r["pending"] for r in batch)
+                for key in ("pending", "effects_n", "effects_verified", "receipt_ids"):
+                    cell[key] = paired._amount(r.get(key) for r in batch)
                 n = sum(r["tools_n"] or 0 for r in batch)
                 hit = sum(r["tools_ok"] or 0 for r in batch)
                 cell["tool_success"] = dict(n=n, count=hit if n else None, rate=hit/n if n else None)

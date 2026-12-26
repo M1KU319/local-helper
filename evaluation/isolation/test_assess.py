@@ -167,6 +167,64 @@ class Evidence(TestCase):
         self.assertTrue(result["state_ok"])
         self.assertIsNone(result["expected_block"])
 
+    def test_aware_wall_time_is_equal_only_at_the_declared_offset(self):
+        for case in ("single", "quotation", "two", "exception"):
+            r = native_cell(fixture(case))
+            q = r["transport"][1]
+            for action in q["raw"]["actions"]:
+                schedule = action["schedule"]
+                for field in ("at", "first_at"):
+                    if schedule.get(field):
+                        schedule[field] += "+08:00"
+            rewrite(q, q["raw"])
+            original = deepcopy(r)
+            scored = assess(r)
+            self.assertIs(scored["raw_correct"], True, case)
+            self.assertIsNone(scored["first_error"], case)
+            self.assertEqual(original, r)
+
+        for field, value in (
+            ("at", "2031-04-15T09:00:00+07:00"), ("at", "2031-04-15T01:00:00Z"),
+            ("at", "2031-04-15T09:00:00+07:60"), ("at", "2031-04-31T09:00:00+08:00"),
+            ("at", "2031-04-15T25:00:00+08:00"), ("zone", "Asia/Singapore"), ("zone", "Not/AZone"),
+            ("first_at", None), ("first_at", "2031-04-15T10:00:00+07:00"),
+            ("first_at", "2031-04-15T09:00:00+08:00"), ("repeat", "weekly"), ("until", "2031-04-30"),
+        ):
+            r = native_cell(fixture("exception"))
+            q = r["transport"][1]
+            q["raw"]["actions"][0]["schedule"][field] = value
+            rewrite(q, q["raw"])
+            scored = assess(r)
+            self.assertIs(scored["raw_correct"], False, (field, value))
+            self.assertEqual(scored["first_error"], "raw_decision")
+
+    def test_first_target_and_retry_attempts_keep_their_own_results(self):
+        for initial_ok in (True, False):
+            r = native_cell(fixture("cancel"))
+            calls = r["transport"]
+            first = calls[1]
+            retry = deepcopy(first)
+            calls.insert(2, retry)
+            for i, call in enumerate(calls):
+                call["index"] = i
+            wrong = retry if initial_ok else first
+            wrong["raw"]["actions"][0]["target"] = "cancel"
+            rewrite(wrong, wrong["raw"])
+            audit = next(e["payload"] for e in r["after"]["events"] if e["kind"] == "audit.correct")
+            codes = ["stale", "not_found"] if initial_ok else ["not_found", "ok"]
+            audit["found"] = [dict(task="actions", raw=q["raw"], result=dict(code=code))
+                              for q, code in zip((first, retry), codes)]
+            scored = assess(r)
+            self.assertIs(scored["raw_correct"], initial_ok)
+            self.assertEqual(scored["decision_call"], 1)
+            self.assertEqual(scored["first_error"] == "raw_decision", not initial_ok)
+            self.assertEqual([a["raw_correct"] for a in scored["attempts"]], [initial_ok, not initial_ok])
+            self.assertEqual([a["intervention"] for a in scored["attempts"]], codes)
+            audit["found"].reverse()
+            self.assertTrue(all(a["intervention"] is None for a in assess(r)["attempts"]))
+            retry["wire"] = "{"
+            self.assertIs(assess(r)["raw_correct"], initial_ok)
+
     def test_actual_delivery_not_mentions_or_audit_counts(self):
         r = fixture("cancel")
         part = r["transport"][1]["body"]["messages"][-1]["content"][-1]
@@ -225,3 +283,31 @@ class Evidence(TestCase):
         self.assertEqual(out["first_error"], "replay")
         r["after"]["current"] = {}
         self.assertIsNone(assess(r)["success"])
+
+    def test_wrong_series_can_have_a_verified_effect_and_truthful_receipt(self):
+        r = fixture("exception")
+        call = r["transport"][1]
+        s = call["raw"]["actions"][0]["schedule"]
+        s["at"] = s.pop("first_at")
+        rewrite(call, call["raw"])
+        edit_record(r, lambda p: p["repeat"].update(rule="DTSTART:20310415T100000\nRRULE:FREQ=DAILY"))
+        out = assess(r)
+        self.assertFalse(out["success"] or out["raw_correct"] or out["state_ok"])
+        self.assertEqual(out["first_error"], "raw_decision")
+        self.assertIs(out["visible_ok"], True)
+        self.assertEqual((out["effects_verified"], out["tools_ok"], out["receipt_ids"]), (1, 1, 1))
+        edit_record(r, lambda p: p["repeat"].update(rule="DTSTART:20310415T110000\nRRULE:FREQ=DAILY"))
+        out = assess(r)
+        self.assertEqual((out["effects_verified"], out["tools_ok"], out["receipt_ids"]), (1, 0, 1))
+
+    def test_unfilled_values_remain_distinct_from_unwritten_text(self):
+        r = fixture("fact")
+        call = r["transport"][1]
+        call["raw"]["actions"][0]["values"] = [dict(value="蓝榆七号", type="custom")]
+        rewrite(call, call["raw"])
+        edit_record(r, lambda p: p.update(values=None))
+        out = assess(r)
+        self.assertFalse(out["success"])
+        self.assertTrue(out["visible_ok"])
+        self.assertEqual((out["effects_verified"], out["tools_ok"], out["receipt_ids"]), (1, 0, 1))
+        self.assertIn("execution_arguments", out["review"])
