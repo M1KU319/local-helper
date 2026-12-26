@@ -37,9 +37,21 @@ def old(lh, was):  # noqa: F811
     return lh.client(), was
 
 
-def act(lh, c, conv, text, action):
+def act(lh, c, conv, text, action, *, target=None):
     def decide(prompt):
-        seen = json.loads("{" + prompt.split("\n{")[-1])["input"]["memory"]
+        context = json.loads(prompt.splitlines()[-1])["input"]
+        seen = context["memory"]
+        if target:
+            # 自动候选不保证含旧资料。按编号核对当前有效版本，不能把没预载当成已删除。
+            if "page" not in context:
+                return dict(actions=[], question=None, read=dict(resource="memory", ids=[target], status="active"))
+            page = context["page"]
+            assert page["resource"] == "memory" and page["next"] is None
+            assert [x["id"] for x in page["items"]] + page["missing"] == [target]
+            assert all(x["current"] and x["status"] == "active" for x in page["items"])
+            if page["missing"]:
+                assert target not in {x["id"] for x in seen}
+            seen = page["items"]
         return {"actions": [action({x["id"]: x for x in seen})], "question": None}
     lh.local.plan = decide
     lh.cloud.answers.append(["好的。"])
@@ -59,7 +71,7 @@ def scheduled(lh, c, text, hour, days=1):
         day = datetime.now().date() + timedelta(days=days)
         schedule = dict(zone=when.local_zone(), at=f"{day}T{hour:02}:00:00", repeat=None, until=None)
         return dict(tool="remind", text=text, schedule=schedule)
-    act(lh, c, uid(), text, decide)
+    act(lh, c, uid(), text, decide, target="h1" if days == 1 else None)
     return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text=%s ORDER BY record_seq DESC LIMIT 1", text)
 
 
@@ -142,8 +154,9 @@ def test_changes_from_before_count_with_new_ones(lh, env, old):
     assert len(before) == len({r["ext_id"] for r in was["tables"]["records"] if r["kind"] == "chat.correction"})
     conv = was["conversation"]
     def forget(memory):
+        assert memory["f1"]["line"] == "妹妹叫佟芷兮"
         return dict(tool="forget", target="f1", version=memory["f1"]["version"])
-    act(lh, c, conv, "妹妹那条不对", forget)
+    act(lh, c, conv, "妹妹那条不对", forget, target="f1")
     assert heads(env)["f1"]["status"] == "removed" and len(corrs(env)) == len(before) + 1
     (k,) = [k for k in corrs(env) if k["correction_id"] not in before]
     c.correction(k["correction_id"], status="undone")

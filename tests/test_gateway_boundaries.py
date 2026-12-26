@@ -66,11 +66,26 @@ def test_external_id_is_scoped_by_source(monkeypatch):
 
 
 @pytest.mark.parametrize("history,expected", [(0, 0), (1, 1), (gw.HISTORY + 3, gw.HISTORY)])
-def test_planner_history_respects_consent_coverage(gateway, monkeypatch, history, expected):
+def test_planner_history_respects_consent_coverage(gateway, env, history, expected):
+    from test_gateway import grant
+
     gateway.profile.history = history
-    monkeypatch.setattr(gw.consent, "carried", lambda *args: {})
-    rows = [dict(status="done", turn=i) for i in range(2 * gw.HISTORY)]
-    assert gateway._asked_before(None, rows, ("chat", len(rows))) == (rows[-expected:] if expected else [])
+    rows = [dict(status="done", conversation="chat", turn=i, answered_by="cloud", sensitive={"found": []})
+            for i in range(1, 2 * gw.HISTORY + 1)]
+    rows[-1]["sensitive"]["found"] = ["health"]
+    here = ("chat", len(rows) + 1)
+    window = rows[-expected:] if expected else []
+
+    grant(env, "health", True)
+    with env.pool.connection() as conn:
+        assert gateway._asked_before(conn, rows, here) == window
+        private = [*rows[:-1], dict(rows[-1], stay="now")]
+        assert gateway._asked_before(conn, private, here) == window[:-1]
+
+    # Revocation excludes that turn without backfilling from outside the covered window.
+    grant(env, "health", False)
+    with env.pool.connection() as conn:
+        assert gateway._asked_before(conn, rows, here) == window[:-1]
 
 
 def test_cloud_memory_selection_does_not_grow_by_person(gateway, monkeypatch):

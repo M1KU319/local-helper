@@ -140,7 +140,8 @@ class Scope:
         self.tree = tree
         self.owner = full.removeprefix(self.mod).lstrip(".") or "<module>"
         self.nodes = list(nodes(tree))
-        self.args = [a.arg for a in (*tree.args.posonlyargs, *tree.args.args, *tree.args.kwonlyargs)] if isinstance(tree, DEFS[:2]) else []
+        self.parameters = (*tree.args.posonlyargs, *tree.args.args, *tree.args.kwonlyargs) if isinstance(tree, DEFS[:2]) else ()
+        self.args = [a.arg for a in self.parameters]
         self.symbols, self.assignments, self.stars = {}, {}, []
         self.bindings = []
         self.sources = set(TEXT)
@@ -180,6 +181,22 @@ class Scope:
                 self.calls.append(n)
             elif isinstance(n, ast.Match):
                 self.cases.extend((n.subject, case.pattern) for case in n.cases)
+
+    def rebindings(self):
+        """Names that cannot safely retain a parameter's declared type in this scope."""
+        names = set(self.symbols)  # imports and named definitions
+        for n in self.nodes:
+            if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                names.add(n.id)  # assignments, loops, comprehensions and context managers
+            elif isinstance(n, ast.arg) and n not in self.parameters:
+                names.add(n.arg)  # variadics and lambda arguments
+            elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
+                names.add(n.name)
+            elif isinstance(n, ast.MatchMapping) and n.rest:
+                names.add(n.rest)
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                names.update(n.names)
+        return names
 
     def captured_field(self, node):
         """Only a named group read from an annotated re.Match, with no text fallback."""
@@ -367,8 +384,15 @@ def analyze(sources):
                                 {"typing.Literal", "typing_extensions.Literal"} for t in alternatives(s, field.annotation))):
                     enum_fields[s.full].add(field.target.id)
     for s in scopes.values():
-        for arg in s.nodes:
-            if isinstance(arg, ast.arg) and arg.annotation and arg.arg not in s.assignments:
+        # collect() visits enclosing functions first. A closed field type belongs to the
+        # lexical binding, independently of whether the name is already a text source.
+        rebound = s.rebindings()
+        parent = scopes.get(s.full.rpartition(".")[0])
+        if parent and isinstance(parent.tree, DEFS[:2]):
+            s.enums.update({key: fields for key, fields in parent.enums.items()
+                            if key not in rebound and key not in s.args})
+        for arg in s.parameters:
+            if arg.annotation and arg.arg not in rebound:
                 annotation = arg.annotation.value if isinstance(arg.annotation, ast.Subscript) else arg.annotation
                 if resolve(s.full, name(annotation)) == "re.Match":
                     s.matches.add(arg.arg)
@@ -414,7 +438,6 @@ def analyze(sources):
                 captured = parent.sources.difference(s.sources, s.assignments, s.args)
                 if captured:
                     s.sources.update(captured)
-                    s.enums.update({x: parent.enums[x] for x in captured if x in parent.enums})
                     changed = True
             for subject, case in s.cases:
                 for part in text_patterns(case, s.carries(subject)):

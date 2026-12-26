@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from local_helper import erase, runtime
-from local_helper.secretary import FACT, HABIT, MESSAGE, REMINDER, ledger, wire
+from local_helper.secretary import AUDIT_INFERRED, FACT, HABIT, MESSAGE, REMINDER, ledger, wire
 from local_helper.secretary.client import OuterError, follow
 from test_agent_kernel import ZONE, create, lh, plan, uid
 from test_authority import remember
@@ -30,6 +30,9 @@ def private_source(lh, c, resource, monkeypatch):
     lh.local.plan = plan(*operations).model_dump()
     text = "本机收存" if operations else SECRET
     send(c, conv, mid, text, dict(tools=[op["tool"] for op in operations], local_only=True))
+    # The first response can finish before its local follow-up request. Finish
+    # that request before measuring every HTTP dispatch of the next turn.
+    lh.wait(lambda: audit(lh, conv, kind=AUDIT_INFERRED))
     key = audit(lh, conv)["outcome"]["effects"][0]["id"] if operations else mid
     with lh.env.pool.connection() as conn:
         assert ledger.turn_head(conn, conv, 1)["payload"]["stay"]
@@ -245,3 +248,64 @@ def test_signed_gateway_authority_at_dispatch(lh, monkeypatch, stage, access, re
         assert row["seq"] == version and not after
         assert turn["payload"]["status"] == "failed" and not turn["payload"].get("answer")
         assert SECRET not in json.dumps(turn["payload"], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("stage", ["snapshot", "query"])
+@pytest.mark.parametrize("change", ["last_seen", "revoke"])
+def test_device_change_during_signed_read(lh, monkeypatch, stage, change):
+    """Commit on a second connection after the signed read's snapshot, before its device lock."""
+    from psycopg.pq import TransactionStatus
+
+    c, mid = lh.client(), uid()
+    conv, _, key, version = private_source(lh, c, "history", monkeypatch)
+    original = lh.app.assistant
+    profile = original.policy.model_copy(update=dict(
+        stages=["actions", "local"], context_mode="catalog", history=0, auto_followup=False, retries=0))
+    lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
+    calls, changed = [], []
+    head = ledger.head
+
+    def interleave(conn, kind, ext_id):
+        row = head(conn, kind, ext_id)
+        if (kind == MESSAGE and ext_id == mid and not changed and bool(calls) == (stage == "query")
+                and conn.info.transaction_status == TransactionStatus.INTRANS
+                and conn.execute("SHOW transaction_isolation").fetchone()["transaction_isolation"] == "repeatable read"):
+            assert row["device_id"] == c.device_id
+            if change == "revoke":
+                revoke(lh.env, c.device_id)
+            else:
+                with lh.env.pool.connection() as other:
+                    assert other.execute("UPDATE devices SET last_seen_at=now() WHERE device_id=%s",
+                                         (c.device_id,)).rowcount == 1
+            changed.append(len(calls))
+        return row
+
+    def choose(prompt):
+        calls.append(SECRET in prompt)
+        if not json.loads(prompt.splitlines()[-1])["input"].get("page"):
+            return dict(read=dict(resource="history", ids=[key]), actions=[], question=None)
+        return plan(create("复核手稿")).model_dump()
+
+    monkeypatch.setattr(ledger, "head", interleave)
+    lh.local.prompts.clear()
+    lh.local.plan = choose
+    stream = c.send(conv, mid, "查上条记录，再提醒我复核手稿。", ZONE, scope=dict(tools=["remind"], local_only=True))
+    if change == "revoke":
+        with pytest.raises(wire.Incomplete):
+            follow(stream)
+        with pytest.raises(OuterError) as denied:
+            c.hello()
+        assert denied.value.status == 401
+    else:
+        assert follow(stream)["end"]["type"] == "done"
+    lh.wait(lambda: not any(t.name == f"turn {conv}/2" for t in threading.enumerate()))
+    assert changed == [int(stage == "query")] and not lh.cloud.bodies
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind=%s", REMINDER) == int(change == "last_seen")
+    record = audit(lh, conv, 2)
+    if change == "revoke":
+        assert calls == ([False] if stage == "query" else []) and not record
+        assert not any(SECRET in prompt for prompt in lh.local.prompts)
+    else:
+        assert calls == [False, True] and len(record["outcome"]["effects"]) == 1
+        read, = [x["result"]["evidence"] for x in record["found"] if x["result"]["code"] == "read"]
+        assert read["delivered"] and read["items"] == [[key, version]]

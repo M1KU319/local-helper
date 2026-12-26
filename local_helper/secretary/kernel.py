@@ -9,6 +9,8 @@ import json
 from dataclasses import asdict
 from datetime import date, datetime
 
+from psycopg.errors import SerializationFailure
+
 from .. import erase
 from . import authority
 from .authority import blocked
@@ -42,11 +44,28 @@ def authorize(app, conn, run, since, mail_reads=None):
         watches.recheck(conn, app.s, run.device_id, mail_reads)
 
 
+def _consistent_read(app, run, read):
+    """Reacquire the entire view if a concurrent device update invalidates its lock.
+
+    Only for reads before delivery. No callbacks, model calls or writes have
+    run at this point. Each fresh transaction rechecks the live pairing.
+    """
+    for _ in range(3):
+        run.abort.check()
+        try:
+            with app.pool.connection() as conn:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                return read(conn)
+        except SerializationFailure:
+            continue
+    raise Conflict("concurrent_update", retryable=False, stage="read")
+
+
 def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = None, *,
              mode="full", initial_chars=12000) -> Snapshot:
     app.catch_up()
-    with app.pool.connection() as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+    def read(conn):
         if previous:
             previous.check(run)
         since = previous.since if previous else erase.ledger_top(conn)
@@ -101,13 +120,14 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
             context["catalog"] = hint
         return Snapshot(since, versions, sources, context, observed)
 
+    return _consistent_read(app, run, read)
+
 
 def query(app, run, snapshot: Snapshot, request: Query | MailQuery):
     """A cursor and the authenticated read cannot be transferred across turns."""
-    run.abort.check()
     snapshot.check(run)
-    with app.pool.connection() as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+    def read(conn):
         authorize(app, conn, run, snapshot.since, snapshot.mail_reads)
         if isinstance(request, MailQuery):
             data, observe = catalog.mail_page(conn, run, snapshot, request, app.s)
@@ -133,6 +153,8 @@ def query(app, run, snapshot: Snapshot, request: Query | MailQuery):
                 if watch and watch["owner"] == run.device_id:
                     item["condition"] = watches.state(conn, entry, app.now(), app.s)
         return data, observe
+
+    return _consistent_read(app, run, read)
 
 
 def current(row: dict | None, key: str, version: int, versions: dict):

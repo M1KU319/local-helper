@@ -258,6 +258,52 @@ def dispatch(request: {record}):
         assert "TEXT_GATE" in hard(bad)
 
 
+def closure_findings(body, *, params="conn", annotation="Query | MailQuery", before=""):
+    from textwrap import indent
+    kinds = """from typing import Literal
+class Query:
+    resource: Literal['memory', 'history']
+class MailQuery:
+    resource: Literal['mail_sources']
+"""
+    kernel = f"""from kinds import Query, MailQuery
+def query(request: {annotation}):
+    {before}
+    def read({params}):
+{indent(body, '        ')}
+    return read
+"""
+    return analyze({"kinds.py": kinds, KERNEL: kernel})
+
+
+def test_nested_reader_preserves_only_unshadowed_literal_fields():
+    check = "return request.resource == 'memory'"
+    assert not closure_findings(check)
+    assert not closure_findings(f"def deliver():\n    {check}\nreturn deliver")
+    for body in ("return request.text == 'approve'", "return 'accept' in request.raw"):
+        assert [f.rule for f in closure_findings(body)] == ["TEXT_GATE"]
+    assert [f.rule for f in closure_findings(check, annotation="Query | str")] == ["TEXT_GATE"]
+
+
+@pytest.mark.parametrize("params", ["request", "*, request", "*request", "**request", "request: str"])
+def test_inner_argument_masks_outer_enum(params):
+    findings = closure_findings("return request.resource == 'permit'", params=params)
+    assert [f.rule for f in findings] == ["TEXT_GATE"]
+
+
+@pytest.mark.parametrize("binding", [
+    "request = conn", "request, data = conn", "request: str = conn", "if (request := conn): pass",
+    "for request in conn: pass", "with conn as request: pass", "match conn:\n    case request: pass",
+    "match conn:\n    case [*request]: pass", "match conn:\n    case {**request}: pass",
+    "try: pass\nexcept Exception as request: pass", "import other as request",
+])
+def test_rebound_value_is_not_an_enum_in_a_closure(binding):
+    check = "return request.resource == 'permit'"
+    assert [f.rule for f in closure_findings(binding + "\n" + check)] == ["TEXT_GATE"]
+    # Rebinding in the enclosing scope invalidates the type there too.
+    assert [f.rule for f in closure_findings(check, before=binding.replace("\n", "\n    "))] == ["TEXT_GATE"]
+
+
 @pytest.mark.parametrize(("use", "provider"), [
     ("from importlib import import_module as load\nm = load('re')\nm.search('go', data)", ""),
     ("import importlib as lib\nlib.import_module('regex').compile('go')", ""),
