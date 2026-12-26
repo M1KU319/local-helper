@@ -784,17 +784,17 @@ def turn_lines(conn: Connection, conv: str, turn: int) -> list[dict]:
         return []
     asked, inferred, kept, fixed = (ledger.head(conn, x, f"{conv}/{turn}") for x in (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT))
     k, zone = kept and kept["payload"], when.zone(when.local_zone())
-    old = {m["replaced"] for m in k["made"]} if k else set()                 # 换掉了的：后来怎么了就是换掉它的那一条
+    old = {m["replaced"] for m in k["made"]} | {*k.get("dropped", [])} if k else set()          # 换掉了的、不用守了的：后来怎么了，那一行自己写着
     at = {i: h["t_captured"] for i in (h["payload"].get("memory") or {}).get("left", ())} | (
         {i: kept["t_captured"] for i in [*(m["id"] for m in k["made"]), *old, *k["same"]] if i} if k else {})
-    entries = {i: {**e, "later": "" if i in old else since_then(conn, e, zone)[0]} for i, t in at.items() if (e := wording(conn, i, t))}
+    entries = {i: (e := wording(conn, i, t)) and {**e, "later": "" if i in old else since_then(conn, e, zone)[0]} for i, t in at.items()}
     return explain(h["payload"], asked and asked["payload"], inferred and inferred["payload"], k, entries, fixed and fixed["payload"])
 
 
 def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | None = None,
             entries: dict[str, dict] | None = None, fixed: dict | None = None) -> list[dict]:
-    """gateway.turn 的当前版本（和这一轮筛提醒、找跟进、记住的事、认你改了什么的留底；entries：说到的记忆那时候的样子，编号 → 一条，
-    later 是后来怎么了，见 turn_lines）→ 给人看的几节：[{"key": 哪一节, "title", "lines"}]。走到哪一步就写到哪一步（没走到的那一节没有）。不写密钥本身，只写种类和处数。"""
+    """gateway.turn 的当前版本（和这一轮筛提醒、找跟进、记住的事、认你改了什么的留底；entries：说到的记忆那时候的样子，编号 → 一条，彻底删了的是 None，
+    later 是后来怎么了，见 turn_lines；没去查的编号不在里面，用到了就报错，不写成删了）→ 给人看的几节：[{"key": 哪一节, "title", "lines"}]。走到哪一步就写到哪一步（没走到的那一节没有）。不写密钥本身，只写种类和处数。"""
     out = []
     plan = r.get("plan")
     if plan:
@@ -901,11 +901,11 @@ NOT_NOW = "出自这会儿不能发的地方：你说过别往外发，那一类
 
 def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
     def line(mid: str) -> str:
-        e = entries.get(mid)
+        e = entries[mid]
         return f"（{label(e['kind'])}）：{e['line']}" + (f"（{e['later']}）" if e["later"] else "") if e else "一条（已经彻底删了）"
 
     def old(mid: str) -> str:
-        e = entries.get(mid)
+        e = entries[mid]
         return f"「{e['line']}」" if e else "一条（已经彻底删了）"
     if kept is None:          # 没另外摘（入口以外问的没有这一步：remind_check 也没有）
         lines = ["没有当成要记住的事：本地模型判断你这句话里没有以后一直用得上的事，话里也没有“记住”“以后都”这类字"
@@ -937,7 +937,7 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if here else "（只挑和这句话有关的）")
                      + f"、你的习惯 {len(used['habits'])} 条")
         if used.get("left"):
-            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if i in entries) + f"，{NOT_NOW}")
+            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if entries.get(i)) + f"，{NOT_NOW}")
     return lines
 
 
