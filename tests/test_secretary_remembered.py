@@ -796,7 +796,7 @@ def test_he_says_never_mind(lh, env):  # noqa: F811
     for text in ("不用了", "算了，谢谢", "不用记了", "算了"):
         turn(lh, conv, n, "记一下快递单号", jots=["快递单号"], says={"快递单号": NAMES})
         note = answered(lh, conv, n + 1, text, None, asks=0, points=[{"target": "f1", "action": "undo"}])
-        assert note == "- 他说不用了，是答上一轮问的「快递单号」；别的都没动。" and lh.local.asked(CORRECT) == [], text
+        assert note == "- 他说不用了，是答上一轮问的「快递单号」：问的那一样还是原来的样子，什么都没有改动、取消、放开，不要说已经取消了、放开了。" and lh.local.asked(CORRECT) == [], text
         n += 2
     assert active(heads(env)) == ["对花生过敏"] and env.scalar("SELECT count(*) FROM chat_reminders WHERE status = 'active'") == 1
     turn(lh, conv, n, "记一下快递单号", jots=["快递单号"], says={"快递单号": NAMES})
@@ -814,7 +814,7 @@ def test_he_says_never_mind_about_a_recorded_line(lh, env):  # noqa: F811
     goes_on(lh, c, conv, "车打算挪到 C4", [fact("车停在 C4", "其他", replaces="f1")])
     lh.local.answers[CORRECT] = {"changes": [{"target": "f1", "action": "undo", "what": None, "when": None, "once": False, "reason": None}]}
     goes_on(lh, c, conv, "不用了", [])
-    assert active(heads(env)) == ["车停在 B2"] and noted(env, conv) == "- 他说不用了，是答上一轮问的那一处；别的都没动。"
+    assert active(heads(env)) == ["车停在 B2"] and noted(env, conv) == "- 他说不用了，是答上一轮问的那一处：问的那一样还是原来的样子，什么都没有改动、取消、放开，不要说已经取消了、放开了。"
     assert (conv, 2) in note_from(lh, conv)[0]
     goes_on(lh, c, conv, "不用了", [])
     assert "是答上一轮问的" not in noted(env, conv)

@@ -556,7 +556,7 @@ def test_chat_reword_of_a_repeating_reminder_and_of_a_followup(lh, env):
         follow(c.send(conv, uid(), f"说起{what}"))
         fid = lh.wait(lambda w=what: lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = %s", w))
         lh.local.answers[INFERRED] = {"followups": []}
-        talk(lh, c, conv, f"那条改成问{new}", [reword("r1", new, "说的是这个")])
+        talk(lh, c, conv, f"{what[:2]}那条改成问{new}", [reword("r1", new, "说的是这个")])          # 后台记的，没列给他看过：他说出是哪一条
         k = corrs(env)[-1]
         assert (head(env, fid)["text"], k["action"], k["point"], k["basis"], k["counts"]) == (
             new, "reword", "followup", "self", True)
@@ -645,7 +645,7 @@ def test_the_clear_part_is_done_now_and_the_rest_waits_for_his_word(lh, env):
     k = corrs(env)[-1]
     assert (k["scope"], k["counts"]) == ("once", False) and learns(env) == []              # 只这一次的不当成习惯
     talk(lh, c, conv, "今天有点累")                                                        # 不接这个话：以后的不动，不再提
-    assert head(env, rid) == h and env.scalar("SELECT payload->'local_note' FROM records WHERE kind = 'audit.correct' AND payload->>'turn' = '3'") is None
+    assert head(env, rid) == h and env.scalar("SELECT payload->'local_note' FROM records WHERE kind = 'audit.correct' AND payload->>'turn' = '3'") == correct.NOTHING_DONE
     talk(lh, c, conv, "练琴的提醒以后改到每天 21:00", [retimed("r1", "每天 21:00")])
     h = head(env, rid)
     assert h["repeat"]["text"] == "每天 21:00" and len(corrs(env)) == 2 and at(h, 3).count(want) == 1
@@ -703,7 +703,7 @@ def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     assert (k["conversation_id"], k["where"]["conversation_id"], k["where"]["turn"]) == (a, b, 3)
     (item,) = [i["correction"] for i in c.sync("0")["items"] if i["type"] == "correction"]
     assert (item["conversation_id"], item["turn"], item["line"]) == (b, 3, "提醒「买鸡蛋」改成「买牛奶」")
-    assert explain(c, b, 3)["改"][1] == "改了：提醒「买鸡蛋」改成「买牛奶」"
+    assert explain(c, b, 3)["改"][1:] == ["前面问了你一条提醒怎么改，这一句本地模型看成「在答，要改」", "改了：提醒「买鸡蛋」改成「买牛奶」"]          # 前面问的是取消哪一条，这一句自己说全了：照它改
     c.correction(k["correction_id"], status="undone")
     assert head(env, eggs) == was
     # 两条都说得通：不动，问他，列出像是哪几条
@@ -713,7 +713,7 @@ def test_chat_changes_a_reminder_from_another_conversation(lh, env):
     talk(lh, c, b, "先聊点别的")
     # 模型自己挑了一条的也一样；他把那条说全了，就是那条
     ask, *lines = asks(talk(lh, c, b, "快递那个取消", [{"target": "r1", "action": "cancel", "when": None}]))
-    assert ask.startswith("你要取消的是哪一条？都还没动") and [x.split("：")[0][3:] for x in lines] == ["取快递", "取快递单"] and len(corrs(env)) == 1
+    assert ask.startswith("你要取消的是哪一条？都还没动") and [x.split("：")[0][3:] for x in lines] == ["取快递单", "取快递"] and len(corrs(env)) == 1
     talk(lh, c, b, "取快递那个取消", [{"target": "r1", "action": "cancel", "when": None}])
     assert head(env, here)["status"] == "cancelled" and len(corrs(env)) == 2
 

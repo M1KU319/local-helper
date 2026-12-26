@@ -333,7 +333,9 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
                 (f"从口述备忘里记下了 {n} 件事" if n else "口述备忘里有事没建提醒，要问你" if rec["unclear"] else
                  "口述备忘里说的已经记着了" if lines else "有一条口述备忘没筛成")
                 + ("，有一段没筛成" if lines and lost else ""),
-                since=since, seen=consent.recalled(unsure, since).union({_memo(job)}, *(consent.unpack(r.get(k)) for r in got for k in ("seen", "noted"))), extra={"memo": link(job)}, also=[audit], memo=job)
+                since=since, seen=consent.recalled(unsure, since).union({_memo(job)}, *(consent.unpack(r.get(k)) for r in got for k in ("seen", "noted"))),
+                extra={"memo": link(job), "displayed": list(dict.fromkeys(m["reminder_id"] for m in [*rec["made"], *rec["asked_again"]]))},          # 这几行里说到的是哪几条：在这儿接着说「那条」，指的就是它们（correct.near）
+                also=[audit], memo=job)
     else:
         app.write([audit], since=since, memo=job)
     log.info("口述备忘 %s：%d 块，建了 %d 条，没说清 %d 件，没筛成 %d 步，%.1f 秒", job["ext_id"], len(names), len(rec["made"]),

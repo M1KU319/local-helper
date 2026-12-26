@@ -163,7 +163,7 @@ def test_no_or_only_part_of_it_leaves_it_whole(lh, env, said):  # noqa: F811
     reads(lh, item(1, kind=standing.GONE), bans=[(standing.FREED, 1)])
     note = turn(lh, conv, 3, said, points=[{"target": mid, "action": "undo"}])
     assert active(heads(env)) == [line] and "对吗？" not in note, note
-    assert "别的都没动" in note if said in ("不用了", "不是") else note.count("还照旧") == 1 and "请你把现在还不许什么说全一遍" in note, note
+    assert "什么都没有改动、取消、放开" in note if said in ("不用了", "不是") else note.count("还照旧") == 1 and "请你把现在还不许什么说全一遍" in note, note
     turn(lh, conv, 4, "对")
     assert active(heads(env)) == [line]
 

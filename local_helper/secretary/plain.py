@@ -1209,6 +1209,7 @@ def declines(text: str) -> bool:
 
 # ───────────── 问了他要撤的是哪一条，他答的（correct.py 里记住的事那一半）─────────────
 
+_CANCEL = re.compile(rf"{_YES.pattern}|(?:都|就){{0,2}}取消[了掉吧]{{0,2}}", re.I)
 _STAY = re.compile("(?:都|全部?|还是|先|就){0,3}(?:留着|留下|保留|别[删撤动]|不[删撤动]|不用[删撤动])[着了吧啊呀]{0,3}")
 _ALL_OF = re.compile("都|全部?|[两二三四五六七八九十]条|(?<![a-z])(?:both|all)(?![a-z])", re.I)
 _NTH = re.compile("第?([一二三四五六七八九十]|[0-9]{1,2})[条个句件]|(最后|头|前面|后面)[那一]?[一]?[条个句件]")
@@ -1227,6 +1228,11 @@ def wavers(text: str, action: str, base: date) -> str | None:
                 or _spared(x, base, x if action == "retime" else "") or was(x, action) or not ACT[action].search(x) and _back(x, action):
             return x
     return None
+
+
+def calls_off(text: str) -> bool:
+    """问了他要取消的是不是这几条，他整句只是叫取消、说是（「取消吧」「对的，都取消了」）。"""
+    return not _asking(text) and _all(_CANCEL, text)
 
 
 def picks(text: str, lines: list[str]) -> list[int] | None:

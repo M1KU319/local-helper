@@ -29,7 +29,7 @@ from test_voice import FakeAsr
 from local_helper import erase, gateway, sensitive, transcribe
 from local_helper.projections import errand
 from local_helper.projections.gateway_codes import TURN
-from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, server, steps
+from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_TYPED, CORRECTION, GATEWAY, HABIT, INBOX, LEARN as LEARN_KIND, PROACTIVE, REMINDER, SERVER, checklist, cli, consent, errands, kept, ledger, memory, memos, remember, server, steps
 from local_helper.secretary.told import UNANSWERED
 from local_helper.secretary.checklist import TEMPLATE
 from local_helper.secretary.client import ApiError
@@ -1638,7 +1638,8 @@ def test_a_reminder_changed_with_words_of_another(lh, env, said, change, turns):
 @pytest.mark.parametrize("target", ["r1", "r2", None])
 @pytest.mark.parametrize("held", [True, False])
 def test_the_ones_he_may_have_meant(lh, env, target, held):              # noqa: F811
-    """「那条取消吧」，没说是哪一条：程序列出像的几条问他，写在回答的末尾，不经回答的模型。里面有一条扣着的，不管模型指的是哪条，这一轮在本机答；都能发的照常。"""
+    """「那条取消吧」，没说是哪一条：程序列出像的几条问他，写在回答的末尾，不经回答的模型：备注里只说有一问，不说是哪几条。里面有一条扣着的，不管模型指的是哪条，这一轮在本机答；都能发的照常。
+    整句话都由程序问了的，没有要回答的模型答的，扣不扣着都不发。"""
     c = lh.client()
     chat(lh, c, kept := uid(), SAID)
     chat(lh, c, free := uid(), "我在学吉他", cloud=["好的。"])
@@ -1651,14 +1652,15 @@ def test_the_ones_he_may_have_meant(lh, env, target, held):              # noqa:
     lh.local.correct = False
     p = head(env, conv, 2)
     ask = p["answer"][p["answer"].index("你要取消的是哪一条"):]
-    assert "给青栎公司回信" in ask and "取大提琴" in ask and p["local_note"] is None
+    assert "给青栎公司回信" in ask and "取大提琴" in ask and p["local_note"] == remember.QUIET
     assert (p["answered_by"], p.get("stay")) == (("local", "past") if held else ("cloud", None))
     assert {r["status"] for r in reminders(env)} == {"active"}
     lh.local.correct, lh.local.answers[CORRECT]["changes"][0]["target"] = True, "r1"
-    chat(lh, c, conv, "剩下的都删了", cloud=None if held else ["哪几条？"])             # 上一轮列的两条，模型只指了一条
+    chat(lh, c, conv, "剩下的都删了")                                               # 上一轮列的两条，模型只指了一条
     lh.local.correct = False
     p = audit(env, AUDIT_CORRECT, conv, 3)
     line = p["unclear"][0]["ask"]["line"]
+    assert head(env, conv, 3)["answer"] == line and p["local_note"] is None
     assert "给青栎公司回信" in line and "取大提琴" in line and [kept if held else free, 1] in p["seen"]["turns"]
     assert {r["status"] for r in reminders(env)} == {"active"}
 
