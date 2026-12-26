@@ -15,7 +15,7 @@ from test_voice import worker as voice_worker
 
 from local_helper import ingest, query, transcribe
 from local_helper.embedder import EmbedderError, FakeEmbedder
-from local_helper.projections import request_replay, run_all
+from local_helper.projections import describe, request_replay, run_all
 from local_helper.projections.registry import REGISTRY
 from local_helper.secretary import GATEWAY, SERVER
 from local_helper.vision import Vision
@@ -337,14 +337,47 @@ def idle(env, *workers) -> None:
     raise AssertionError("后台活停不下来")
 
 
+def checked_tables(env, delivered):
+    """Compare durable results across replays and meter each description against its own HTTP request.
+
+    A late frame in the preceding hour can remove repeated text from a rebuilt
+    prompt. Same deliberately makes the description independent of that history.
+    """
+    rows = tables(env)
+    descriptions = []
+    for encoded in rows["screen_descriptions"]:
+        row = json.loads(encoded)
+        body = delivered[row["source_id"], row["ext_id"], tuple(row["frame_seqs"])]
+        prompt = body["messages"][-1]["content"][-1]["text"]
+        schema = json.dumps(body["response_format"]["json_schema"]["schema"], ensure_ascii=False, separators=(",", ":"))
+        budget = row["usage"]["budget"]
+        assert budget["meter"] == "utf8_estimate" and not budget["system_chars"]
+        assert budget["schema_chars"] == len(schema) and budget["reserve"] == body["max_tokens"]
+        assert budget.pop("size") == len(prompt) <= budget["limit"]
+        tokens = len(prompt.encode()) + len(schema.encode()) + 32
+        assert budget.pop("input_tokens") == tokens <= budget["token_limit"] - budget["reserve"]
+        descriptions.append(json.dumps(row, sort_keys=True, ensure_ascii=False))
+    rows["screen_descriptions"] = sorted(descriptions)
+    return rows
+
+
 @pytest.mark.parametrize("seed", range(8))
-def test_random_summaries(env, seed):
+def test_random_summaries(env, seed, monkeypatch):
     """小时、天的总结：帧、备忘晚到、换时间、换时区（差半小时、45 分的也有）、删了、换录音，后台活随时插进来。
     最后表里、日记里的样子只看总账里有什么。"""
     rng = random.Random(seed)
     clock = Clock("2026-12-05T00:00:00")
     model, asr = FakeModel(clock, loaded=QWEN), FakeAsr()
     model.answers = Same()
+    delivered, store = {}, describe.store
+
+    def capture(conn, row):
+        saved = store(conn, row)
+        if saved:
+            delivered[row["source_id"], row["ext_id"], tuple(row["frame_seqs"])] = model.requests[-1]
+        return saved
+
+    monkeypatch.setattr(describe, "store", capture)
     audio = [env.w.put_blob(f"编的录音 {i}".encode()) for i in range(4)]
     asr.said = dict(zip(audio, (["记得买牛奶"], ["取快递", "交房租"], [], transcribe.Failed("录音坏了"))))
     workers = worker(env, model, clock), voice_worker(env, asr)
@@ -368,11 +401,12 @@ def test_random_summaries(env, seed):
             rng.choice(workers).step()
     diaries = lambda: {p.name: p.read_text() for p in env.ctx.diary.glob("*.md")}       # noqa: E731
     idle(env, *workers)
-    now, written = tables(env), diaries()
+    now, written = checked_tables(env, delivered), diaries()
     assert len(now["screen_summaries"]) >= 4 and written
+    delivered.clear()
     replayed(env)
     idle(env, *workers)
-    again = tables(env)
+    again = checked_tables(env, delivered)
     for t in now:
         assert now[t] == again[t], t
     assert written == diaries()

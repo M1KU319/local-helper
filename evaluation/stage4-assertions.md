@@ -21,3 +21,15 @@ python -m pytest -q tests/test_agent_replay.py tests/test_attribution_entry.py t
 - 回放暴露了两个产品问题。旧更正缺少 `memory_ids` 会让下一轮读取解释时抛异常，纯记忆删除后解释误称删了提醒。现按实际存在的标识读取，能证明只涉及提醒时才显示提醒文案，未知对象保持中性。
 
 在 `ff6e340a` 导出上叠加本组代码与测试，`legacy2` 组合通过 99 + 71 项。另一个子智能体复核过 99 项，使用的是最后一次细分纯提醒文案之前的版本，未累加。复跑用 `python -m pytest -q tests/test_erase_memory.py tests/test_secretary_erase.py tests/test_stage4_interruption.py tests/test_stage4_receipts.py tests/test_secretary_why.py::test_a_habit_that_was_not_used_says_so tests/test_every_pattern.py::test_execution_boundaries`。
+
+## 解释页和投影的额外验证
+
+`b68e3630` 的 `test_stage4_why.py` 与 `test_stage4_output_reserve.py` 共 41 项，均已包括在第四阶段主选集。读页前的预算拒绝首次按 `stage / dispatched / size / limit / input_tokens / reserve / token_limit` 留证。派发后仿真服务返回错误，即使错误文本恰好是 `context_limit`，也不能重发。详见[整改记录](../docs/秘书四阶段整改.md)。
+
+额外运行 `test_errand_check.py`、`test_errand_expert.py`、`test_projection_replay.py`、`test_projection_rounds.py`，首次 195 通过、3 失败、37 跳过。旧 `test_errand_expert.py` 在 `c92b911f` 就标有整组跳过，本轮没有新增、删除或启用这个标记。授权和外部咨询的现行路径由主选集的 `test_authority_expert.py` 和 `test_errand_ledger.py` 验证，旧工具协议没有据此算通过。主选集部分文件与额外运行重叠，分母分开。
+
+独立复核在两个临时导出中使用相同观察代码，比较随机回放第 2、3、6 组。`c92b911f` 和 `b68e3630` 的 14 段描述请求在相同阶段逐项一致。增量与从头重建时，同一窗口前一小时的帧会因晚到或删除而不同。原测试的 `Same.get` 已指明，描述不随前段重做，输入可以不同。第 2 组 f5 从 727 到 733 字，第 3 组 f1 从 731 到 737，第 6 组 f1 从 733 到 727，均只差去重后的正文与无新字占位。其余 11 段不变，两版的 19 行汇总、6 份日记全部相同。`e5736e73` 引入的预算记录增加了对实际消耗的可见性，`screen_descriptions.usage.budget` 的 `size` 和 `input_tokens` 成为唯一跨回放差异，估算相差 18 个单位。
+
+保留描述正文、版本、实际用量、模型、计量方式、预留、所有原有业务字段和其他表、日记的等值断言。仅把上述两个新增动态值改成每次分别按真实模拟 HTTP 请求校验。按实际请求核对 JSON Schema、输出预留和 UTF-8 估算，并验证输入加预留不超限。没有删整列、改生产记录或调整预算。投影补测与主选集独立计数。
+
+在同一生产版本的隔离副本中，`python -m pytest -q tests/test_projection_replay.py::test_random_summaries` 8/8，`python -m pytest -q tests/test_projection_replay.py` 30/30。前者已包括在后者之内。
