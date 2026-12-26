@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import islice
@@ -248,6 +249,12 @@ def _decided(ds: list[dict], now: datetime) -> tuple[list[str], list[dict]]:
     return text, refs
 
 
+def _ways(changes: Iterable[str | None]) -> list[str]:
+    """怎样能改（decisions.change），写明这几句说的是这个，和「它替你定的」那一页一样；一样的只写一遍。"""
+    got = [*dict.fromkeys(x for x in changes if x)]
+    return [f"怎样能改：{got[0]}", *got[1:]] if got else []
+
+
 def _changes(conn: Connection, where: str, id: str, now: datetime) -> tuple[list[str], list[dict]]:
     """他后来改的（更正记录，先改的在前）：哪天、改了什么；在对话里说的，带那一句原话。"""
     text, refs = [], []
@@ -283,7 +290,7 @@ def _reminder(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], li
     said += [*changed, *since]
     if not said:
         return [], []
-    end = [*dict.fromkeys(d["change"] for d in ds if d["change"])]
+    end = _ways(d["change"] for d in ds)
     return [f"提醒「{h['payload']['text']}」", *said, f"现在：{state}（{how}）", *end], [*refs, *more, *wrote, corrections.ref(h)]
 
 
@@ -303,7 +310,7 @@ def _memory(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], list
         said = [f"{_day(first['created_ms'], now)} 记下的「{first['line']}」（{FROM.get(first['origin']['by'], '是怎么来的没有留下')}）"]
     changed, more = _changes(conn, "memory_id", m.id, now)
     later, r = decisions.since_then(conn, first, now.tzinfo)
-    end = [ds[-1]["change"]] if ds and last["status"] == "active" and ds[-1]["change"] else []
+    end = _ways(d["change"] for d in ds[-1:] if last["status"] == "active")
     return [f"{decisions.label(m.kind)}：「{first['line']}」", *said, *changed, *([later] if later else []), *end], [*refs, *more, corrections.ref(vs[0]), *([corrections.ref(r)] if r else [])]
 
 
@@ -325,7 +332,7 @@ def _checked(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], lis
     for d in quiet:
         said.append(f"{d['chose']}（{d['why']}）")
         refs += [_ref(AUDIT_CHECK, d["seq"], d["created_ms"])]
-    end = [d["change"] for d in quiet if d["change"]]
+    end = _ways(d["change"] for d in quiet)
     return [*said, *end], refs
 
 
@@ -343,13 +350,13 @@ def _message(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], lis
     """秘书说的一句：为什么说。"""
     ds, h = decisions.listing(conn, message_id=m.id, limit=200)["decisions"][::-1], ledger.head(conn, PROACTIVE, m.id)
     said, refs = _decided(ds, now)
-    return [f"{_day(ledger.ms(h['t_event']), now)} 我说的「{short(h['payload']['text'])}」", *said, *([ds[-1]["change"]] if ds and ds[-1]["change"] else [])] if ds else [], refs
+    return [f"{_day(ledger.ms(h['t_event']), now)} 我说的「{short(h['payload']['text'])}」", *said, *_ways(d["change"] for d in ds[-1:])] if ds else [], refs
 
 
 def _name(conn: Connection, m: Matter, now: datetime) -> tuple[list[str], list[dict]]:
     (d,) = [d for d in decisions.listing(conn, point=decisions.NAME, limit=10_000)["decisions"] if d["detail"]["name"] == m.id]
     said, refs = _decided([d], now)
-    return [*said, d["change"]], refs
+    return [*said, *_ways([d["change"]])], refs
 
 
 def _turn(conn: Connection, conversation: str, n: int, now: datetime) -> Line | None:

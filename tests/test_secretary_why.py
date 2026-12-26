@@ -21,7 +21,7 @@ from test_secretary_proactive import inferred, reminders
 from test_voice import FakeAsr
 
 from local_helper import erase, sensitive
-from local_helper.secretary import AUDIT_CHECK, INBOX, PROACTIVE, correct, corrections, decisions, ledger, memory, plain, rules, when, why
+from local_helper.secretary import AUDIT_CHECK, FACT, INBOX, PROACTIVE, correct, corrections, decisions, ledger, memory, plain, rules, when, why
 from local_helper.secretary.client import follow
 
 
@@ -276,14 +276,14 @@ def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
         assert (len(lh.local.asked(FIT)), len(lh.local.asked(CORRECT)), head(env, rid)) == (n + 1, long, was)          # 只单问这一次；怎么答都不动：他没叫改
         assert "「交报告」" in (q := lh.local.asked(FIT)[-1]) and "没说几点，我定了上午 9:00" in q
         assert (r["asked_why"], r["fit"], r["prompt"], r["made"], r["because"]) == (True, how, correct.FIT_VERSION, [], "why")
-        assert (r["reminder_ids"], [u["reason"] for u in r["unclear"]]) == (([rid], [words]) if asks else ([], [])), (how, words)
+        assert (r["reminder_ids"], r["about"], [u["reason"] for u in r["unclear"]]) == (([rid], [rid], [words]) if asks else ([], [], [])), (how, words)          # 说到的是它，没叫改
         if asks:
             assert r["local_note"].startswith("- 「交报告」没动：他说「十点才起」，它现在定在 ") and "09:00" in r["local_note"] and "要改到几点" in r["local_note"]
             first, then = explain(c, conv, r["turn"])["改"]
             assert first == "看了你是不是在改我之前定的：刚在说我为什么这样定" and then == "照你说的「十点才起」，它的时间像是不合适了，没动，先问你"
             talk(lh, c, conv, "我周末都起得晚", plan=False)          # 问过他一次了，不追着问
             assert len(lh.local.asked(FIT)) == n + 1 and last_fix(env)["unclear"] == []
-            assert (last_fix(env)["local_note"] or "").startswith("- 上一句问了他「交报告」要不要改，他这句没叫改：没动，还定在 ") and last_fix(env)["reminder_ids"] == [rid]
+            assert (last_fix(env)["local_note"] or "").startswith("- 上一句问了他「交报告」要不要改，他这句没叫改：没动，还定在 ") and last_fix(env)["reminder_ids"] == last_fix(env)["about"] == [rid]
             talk(lh, c, conv, "今天天气不错", plan=False)            # 只说这一次
             assert head(env, rid) == was
     ask(lh, c, "交报告那条为什么定在九点", conv)
@@ -294,6 +294,31 @@ def test_what_he_tells_after_asking_is_looked_at_again(lh, env):
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).strftime("%H:%M") == "10:30"
     (made, *_), _ = ask(lh, c, "交报告那条为什么是十点半", conv)
     assert made.index("没说几点，我定了上午 9:00") < made.index("你改了：") < made.index("你说的是「改到十点半吧」") < made.index("现在：还没到点")
+
+
+def test_what_he_says_of_himself_is_kept_whether_or_not_it_is_changed(lh, env):
+    """问他要不要改，他说不用改、顺口说了他自己的一件事：提醒不动，那件事照记，留底里写着只是说到它（about）。他叫改的，改了，说的那件事也照记，不算只是说到。
+    模型把「不用改」认成取消的，也不动，问他：那是在问他要不要改这一条，不算只是说到。"""
+    c, conv = lh.client(), uid()
+    rid = remind(lh, c, conv, "后天提醒我交报告", "交报告", "后天")
+    was, kept = head(env, rid), []
+    for text, line, change, about, made, unclear in (
+            ("不用改，我每天七点就起", "每天七点就起", [], [rid], 0, 0),
+            ("不用改，我最近不上夜班了", "最近不上夜班了", [{"target": "r1", "action": "cancel"}], [], 0, 1),
+            ("那改到十点半吧，我搬到利兹了", "搬到利兹了", [{"target": "r1", "action": "retime", "when": "十点半"}], [], 1, 0)):
+        ask(lh, c, "交报告那条为什么定在九点", conv)
+        lh.local.answers[FIT] = {"is": "不合适了", "words": "十点才起"}
+        talk(lh, c, conv, "那天我十点才起", plan=False)
+        assert last_fix(env)["about"] == [rid]
+        lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": [fact(line, "其他")]}
+        talk(lh, c, conv, text, change)
+        lh.local.remember = False
+        r = last_fix(env)
+        assert (r["about"], r["reminder_ids"], len(r["made"]), len(r["unclear"])) == (about, [rid], made, unclear), text
+        assert (head(env, rid) == was) == (not made)
+        with env.pool.connection() as conn:
+            assert [e["line"] for e in memory.active(conn, (FACT,))] == (kept := [*kept, line])
+    assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).strftime("%H:%M") == "10:30"
 
 
 def test_an_order_right_after_the_reason_is_carried_out(lh, env):
