@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-INPUTS = {"open": {"url"}, "fill": {"ref", "value", "basis", "source"}, "click": {"ref"}, "ask_expert": {"question"}}
+INPUTS = {"open": {"url"}, "fill": {"ref", "value", "basis", "source"}, "click": {"ref"}, "ask_expert": {"question"}, "pause_submission": set()}
 LIFETIME_MS = 15 * 60_000
 
 
@@ -25,7 +25,7 @@ def begin(run: Path, session: str) -> None:
 def context(run: Path) -> str:
     """A new prompt, site permission or new evidence invalidates a pending operation."""
     h = hashlib.sha256(str(run.resolve()).encode())
-    for name in ("turn.json", "said.jsonl", "hosts.jsonl", "facts.jsonl", "marks.json"):
+    for name in ("turn.json", "submission.json", "said.jsonl", "hosts.jsonl", "facts.jsonl", "marks.json"):
         p = run / name
         if p.exists():
             h.update(name.encode())

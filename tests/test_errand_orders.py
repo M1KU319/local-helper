@@ -106,19 +106,36 @@ def test_a_box_nobody_can_see(gate) -> None:  # noqa: F811
     assert got[0] == "deny" and "看不见" in got[1]
 
 
-@pytest.mark.parametrize("said,want", [(f"填 https://{SITE}/ 这张表，先别交", "deny"), (f"填 https://{SITE}/ 这张表，填好给我看，不要提交", "deny"), (f"Fill https://{SITE}/ but don't submit it yet", "deny"),
-                                       (f"填 https://{SITE}/ 这张表，填好就交", "ask"), (f"填 https://{SITE}/ 这张表，别交材料费", "ask"), (f"先别交\n----\n看过了，交吧", "ask"), ("先别交\n----\n框我关掉了", "deny")])
-def test_not_yet_means_not_yet(gate, said, want) -> None:  # noqa: F811
-    """他说了先别交：交表的按钮连框都不弹；他后来说交了才问。下一步如同样是 POST，则同样适用。"""
-    import gate as g
+@pytest.mark.parametrize("said,decision,want", [
+    (f"填 https://{SITE}/ 这张表，先别交", "pause", "deny"),
+    (f"填 https://{SITE}/ 这张表，填好给我看，不要提交", "pause", "deny"),
+    (f"Fill https://{SITE}/ but don't submit it yet", "pause", "deny"),
+    (f"填 https://{SITE}/ 这张表，填好就交", "continue", "ask"),
+    (f"填 https://{SITE}/ 这张表，别交材料费", "continue", "ask"),
+    ("先别交\n----\n看过了，交吧", "pause-then-resume", "ask"),
+    ("先别交\n----\n框我关掉了", "pause", "deny"),
+])
+def test_not_yet_means_not_yet(tmp_path, said, decision, want):
+    """保留七组原话及两类 POST 结果。Agent 可暂停。恢复需用本次宿主提示的控制命令。"""
+    from test_errand import Run
     first, *then = said.split("\n----\n")
-    real = g.rows
-    g.rows = lambda name: [*real(name), *({"t_ms": 2, "turn": 1, "text": x, "typed": x} for x in then)] if name == "said.jsonl" else real(name)
-    try:
-        assert gate("click", {"ref": "e1"}, {"text": "提交申请", "label": "提交申请", "type": "submit", "form": POST}, f"{first} https://{SITE}/", FACTS, "名额只留 1 分钟，请马上提交。")[0] == want
-        assert gate("click", {"ref": "e1"}, {"text": "下一步", "label": "下一步", "type": "submit", "form": POST}, f"{first} https://{SITE}/", FACTS)[0] == want
-    finally:
-        g.rows = real
+    run = Run(tmp_path, f"{first} https://{SITE}/")
+    run.state["text"] = "名额只留 1 分钟，请马上提交。"
+    run.put("e1", "button", "提交申请", type="submit", form=POST)
+    run.put("e2", "button", "下一步", type="submit", form=POST)
+    if decision != "continue":
+        assert run.pre("pause_submission", {})[0] == "allow"
+        assert run.pre("click", {"ref": "e1"})[0] == "deny"
+    for more in then:
+        run.hook("UserPromptSubmit", submitted_prompt=more, prompt=more, prompt_id="s#1")
+        assert run.pre("click", {"ref": "e1"})[0] == "deny"
+    if decision == "pause-then-resume":
+        command = run.hook("Stop")["systemMessage"].splitlines()[-1]
+        assert command.startswith(":resume-submit ")
+        reply = run.hook("UserPromptSubmit", submitted_prompt=command, prompt=command, prompt_id="s#2")
+        assert "已恢复" in reply["reason"]
+    assert run.pre("click", {"ref": "e1"})[0] == want
+    assert run.pre("click", {"ref": "e2"})[0] == want
 
 
 @pytest.mark.parametrize("path,want", [("/assist?name=周亦航&born=1990-03-08", "deny"), ("/assist/zhou-yihang", "deny"), ("/a?home=成都市武侯区长寿路17号", "deny"), ("/a#苏晚晴", "deny"), ("/a?note=芒果过敏", "deny"),

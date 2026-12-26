@@ -1,4 +1,4 @@
-// ./do 用的浏览器工具（MCP，标准输入输出）：open、look、fill、click 四样，直接用装好的 @qwen-code/browser-use 连用户的 Chrome。
+// ./do 用的浏览器工具（MCP，标准输入输出）：open、look、fill、click 与仅暂停提交的操作，直接用装好的 @qwen-code/browser-use 连用户的 Chrome。
 // 配了 LOCAL_HELPER_AGY 的再加一样 ask_expert：难题问 Gemini，事都在 expert.py 里做，这里只把关卡给的编号交给它。
 // 不带原来的 js 工具：它能跑任意代码，关卡看不住（gate.py 只看得见这里的参数）。
 //
@@ -356,6 +356,10 @@ const tool = (name, description, inputSchema, run) => server.registerTool(name, 
   inputSchema: name === 'look' ? inputSchema : { ...inputSchema, _dispatch: z.string().optional().describe('宿主专用，调用时省略') } }, async (args, extra) => ({ content: [{ type: 'text', text: await run(args, extra) }] }));
 const ref = z.string().describe('页面里 [ref=e12] 中的 e12');
 tool('open', '打开一个网址，返回页面上的字和每个能动的东西的 ref。点开了新标签页以后要回到原来那一页：open 原来的网址。', { url: z.string() }, open);
+tool('pause_submission', '用户要求暂缓、不提交或只填写时，立即暂停本任务的提交。无恢复权限。', {}, args => {
+  pending('pause_submission', args).claim();
+  return '本任务已暂停提交。可以继续填写，用户可在终端恢复。';
+});
 tool('look', '再看一遍现在的页面：上面的字、每个能动的东西的 ref、每一格现在的值。', {}, () => { if (!tab) throw new Error('还没打开网页，先 open。'); return look(); });
 tool('fill', '填一格：打字、在下拉框里选、选中一个单选、勾上或去掉一个勾、在弹出的列表或日历里挑一项。每一格都要说清依据。', {
   ref: ref.describe('要填的那一格；单选、弹出的列表里是要选的那一项'),

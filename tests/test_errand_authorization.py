@@ -238,6 +238,7 @@ def test_click_submission_and_irreversible_operations(host, ref, expected):
 
 def test_hold_and_signature(host):
     h = host("先别交，靠窗")
+    assert h.act("pause_submission", {})["decision"] == "allow"
     assert h.act("click", {"ref": "e4"})["decision"] == "deny"
     assert h.act("fill", {**NOTE, "ref": "e7"})["decision"] == "ask"
     assert len(h.questions) == 1 and "签名" in h.questions[0] and not h.calls[1:]

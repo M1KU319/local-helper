@@ -8,7 +8,6 @@
   marks(facts)        照记着的事带的 values 认：他的单位名（公司、学校、医院……和它们的简称），住处的区县、路名、小区
   bears(text, marks)  一段字里带着 marks 里的哪几种
   misplaced(...)      marks 里的写进了不问它的格：是哪一种
-  held(said)          他最后一次说到交不交，说的是不是先别交
 认不出的当没有：靠提示词和交以前的那张清单。
 """
 
@@ -56,8 +55,6 @@ BIT_ZH = re.compile(r"[一-鿿]{2,}?(?:街道|社区|大街|大道|胡同|花园
 BIT_EN = re.compile(r"[A-Za-z][A-Za-z'’.-]*(?: [A-Za-z][A-Za-z'’.-]*)*")
 NO_BIT = re.compile(r".{0,8}(?:高新|开发|工业园|经济)区|(?:单元|号楼|号院|楼层|房间|邮编|门牌|地址|住址|公司).*|.{0,2}小区|(?:flat|unit|apartment|apt|floor|room|house|building|postcode|near|the)\b.*", re.I)
 
-HOLD = re.compile(r"(?:不要?|别)(?:急着?|忙着?)?(?:交|提交|递交|点提交)(?!材料|费|钱|押金|不)|(?:先|暂时)(?:不要?|别)(?:急着?|忙着?)?(?:报名|发送|寄)|(?:do not|don'?t|not to) (?:submit|send)|hold off", re.I)
-GO = re.compile(r"交|报名|申请|发送|可以|好|行|没问题|对的|就这样|接着|继续|submit|send|go ahead|\bok\b|okay|yes|fine|looks good", re.I)
 HANDS_IN = re.compile(r"交|报名|申请|预约|登记|发送|完成|确认|submit|send|apply|book|register|confirm|finish|lodge", re.I)
 
 
@@ -172,8 +169,3 @@ def misplaced(label: str, group: str, value: str, marks: dict[str, list[list[str
     home = LIVES.search(plain(where)) or HOME_ASKED.search(where) or NEAR_ASKED.search(where)
     asked = {UNIT: UNIT_ASKED.search(where) or TELL_US.search(label) or home, PLACE: home}
     return next((k for k in bears(value, marks) if not asked[k]), None)
-
-
-def held(said: list[str]) -> bool:
-    """said：他先后说的话。后来说了「交吧」「可以了」「接着办」的不算；说的是别的事（「框我关了」）的，照前面那句。"""
-    return next((bool(HOLD.search(x)) for x in reversed(said) if HOLD.search(x) or GO.search(x)), False)
