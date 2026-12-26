@@ -15,7 +15,7 @@ import pytest
 from conftest import ms, note
 from late import Job, everywhere, stop
 from test_erase import fake_screenpipe
-from test_secretary import ASKED, FOLLOWUP, INFERRED, Lh, uid
+from test_secretary import FOLLOWUP, INFERRED, Lh, uid
 
 from local_helper import erase
 from local_helper.secretary import INBOX, cli, heartbeat, server
@@ -39,17 +39,23 @@ def left(env, conv: str) -> int:
                       " OR payload->>'conversation' = %s OR ext_id = %s OR ext_id LIKE %s)", conv, conv, conv, f"{conv}/%%")
 
 
+def tomorrow():
+    return (datetime.now().astimezone()+timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0).isoformat()
+
+
+def schedule(text):
+    return dict(actions=[dict(tool="remind", text=text, schedule=dict(at=tomorrow(), zone="Europe/London", repeat=None, until=None))], question=None)
+
+
 def a_conversation(lh, c) -> tuple[str, dict]:
     """一个对话：一句带提醒的话（明说的提醒、推断的跟进各一条），答完。返回（对话编号，同步的一页）。"""
-    lh.local.remind = True
-    lh.local.answers[ASKED] = {"reminders": [{"what": "给张三打电话", "when": "明天上午9点", "repeat": None, "until": None}]}
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.local.plan = schedule("给张三打电话")
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": tomorrow(), "segment": 0}]}
     lh.cloud.answers.append(["好的。"])
     conv = uid()
     follow(c.send(conv, uid(), "明天上午9点提醒我给张三打电话，下午还有个面试"))
     lh.wait(lambda: lh.env.scalar("SELECT count(*) FROM chat_reminders WHERE conversation_id = %s", conv) == 2)
-    lh.local.remind = False
-    lh.local.answers[ASKED] = {"reminders": []}
+    lh.local.plan = {"actions": [], "question": None}
     lh.local.answers[INFERRED] = {"followups": []}
     return conv, c.sync("0")
 
@@ -226,12 +232,11 @@ def test_erased_later_turns_only(lh, env):
     follow(c.send(conv, uid(), "第一句"))
     env.w.upload([note("n1", "暗号甲乙丙", "2026-12-01T08:00:00")])       # 第 1 轮以后才有
     env.project()
-    lh.local.keywords, lh.local.remind = ["暗号甲乙丙"], True
-    lh.local.answers[ASKED] = {"reminders": [{"what": "查暗号", "when": "明天上午9点", "repeat": None, "until": None}]}
+    lh.local.keywords, lh.local.plan = ["暗号甲乙丙"], schedule("查暗号")
     lh.cloud.answers.append(["嗯嗯"])
     second = follow(c.send(conv, uid(), "暗号是什么，明天上午9点提醒我查暗号"))
     lh.wait(lambda: env.scalar("SELECT count(*) FROM chat_reminders WHERE conversation_id = %s", conv) == 1)
-    lh.local.keywords, lh.local.remind, lh.local.answers[ASKED] = [], False, {"reminders": []}
+    lh.local.keywords, lh.local.plan = [], {"actions": [], "question": None}
     page = c.sync("0")
     rep = erase.execute(env.pool, env.ctx.blobs, erase.Scope(datetime.fromisoformat("2026-12-01T07:59:00+00:00"),
                                                              datetime.fromisoformat("2026-12-01T08:01:00+00:00"),
@@ -377,7 +382,7 @@ def test_turns_erased_while_the_followup_asks_the_model(lh, env):
     env.w.upload([note("n1", "暗号甲乙丙", "2026-12-01T08:00:00")])
     env.project()
     lh.local.keywords = ["暗号甲乙丙"]
-    lh.local.answers[INFERRED] = {"followups": [{"what": "暗号对上了没有", "when": "明天上午"}]}
+    lh.local.answers[INFERRED] = {"followups": [{"what": "暗号对上了没有", "when": tomorrow(), "segment": 0}]}
     lh.cloud.answers.append(["嗯嗯"])
     follow(c.send(conv, uid(), "暗号是什么，明天要去对一下"))
     lh.wait(lambda: env.scalar("SELECT count(*) FROM chat_reminders WHERE conversation_id = %s", conv) == 1)
@@ -634,7 +639,7 @@ def followup_with_a_later_turn(lh, env) -> tuple[str, str]:
     """一个对话：第 1 轮建了一条推断的跟进；第 2 轮你说了一句（“暗号甲乙丙”，那一轮查到了一条笔记）。返回（对话，提醒编号）。"""
     c = lh.client()
     conv = uid()
-    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": "明天上午"}]}
+    lh.local.answers[INFERRED] = {"followups": [{"what": "面试怎么样了", "when": tomorrow(), "segment": 0}]}
     lh.cloud.answers.append(["好"])
     follow(c.send(conv, uid(), "下午有个面试"))
     lh.wait(lambda: env.scalar("SELECT count(*) FROM chat_reminders WHERE conversation_id = %s", conv) == 1)
@@ -802,7 +807,8 @@ def heard(lh, c, what: str) -> tuple[str, datetime]:
     from test_secretary_memos import screened, transcribe_all, upload
     from test_voice import FakeAsr
     lh.asr = FakeAsr()
-    lh.local.answers[MEMO] = {"reminders": [{"type": 2, "what": what, "when": "明天下午三点", "repeat": None, "until": None}]}
+    lh.local.answers[MEMO] = {"reminders": [dict(origin="heard", segment=0, text=what,
+        schedule=dict(at=tomorrow(), zone="Europe/London", repeat=None, until=None))]}
     now = datetime.now().astimezone()
     t = max(now - timedelta(hours=1), now.replace(hour=0, minute=0, second=0, microsecond=0))      # 半夜跑也是今天录的：「明天」才是明天
     ext, _ = upload(lh, c, [f"明天下午三点{what}"], t)
@@ -838,14 +844,52 @@ def holding(env, word: str) -> dict[str, int]:
                       " WHERE erased_by IS NULL AND payload::text LIKE %s GROUP BY kind) x", f"%{word}%")
 
 
+def reminder(lh, rid):
+    from test_agent_kernel import head
+    return head(lh, rid)
+
+
+def edit(lh, rid, tool, **fields):
+    return dict(tool=tool, target=rid, version=reminder(lh, rid)["seq"], **fields)
+
+
+def move(lh, rid, days=2, hour=16):
+    zone = reminder(lh, rid)["payload"]["tz"]
+    at = (datetime.now() + timedelta(days=days)).replace(hour=hour, minute=0, second=0, microsecond=0)
+    return edit(lh, rid, "move", scope="once", schedule=dict(at=at.isoformat(), zone=zone, repeat=None, until=None))
+
+
+def talk(lh, c, conv, text, *actions, question=None):
+    lh.local.plan = dict(actions=list(actions), question=question)
+    lh.cloud.answers.append(["好的。"])
+    try:
+        end = follow(c.send(conv, uid(), text))["end"]
+        assert end["type"] == "done", end
+        return end["message"]["text"]
+    finally:
+        lh.local.plan = dict(actions=[], question=None)
+
+
+def eggs(lh, c, conv):
+    talk(lh, c, conv, "明天提醒我买鸡蛋", *schedule("买鸡蛋")["actions"])
+    rid = lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text = '买鸡蛋'")
+    assert rid
+    return rid
+
+
+def corrs(env):
+    from local_helper.secretary import corrections
+    with env.pool.connection() as conn:
+        return [r["payload"] for r in sorted(corrections.heads(conn), key=lambda r: r["seq"])]
+
+
 def dentist(lh, env, c) -> tuple[str, datetime]:
     """备忘里建的「陪杭一舟看牙」，在“秘书”对话里：第 1 轮改了时间，第 2 轮没改成、问他，第 3 轮说别的（发出去的历史里抄着前两轮）。"""
-    from test_secretary_learn import retimed, talk
     Path(lh.settings.dictionary).write_text("# 词典\n\n## 人物\n\n- 杭一舟\n")
     rid, t = heard(lh, c, "陪杭一舟看牙")
-    talk(lh, c, INBOX, "那条提醒改到后天下午四点", [retimed("r1", "后天下午四点")])
-    talk(lh, c, INBOX, "那条提醒再改个时间", [{"target": "r1", "action": "retime", "when": None}])
-    talk(lh, c, INBOX, "今天天气怎么样", plan=False)
+    talk(lh, c, INBOX, "那条提醒改到后天下午四点", move(lh, rid))
+    talk(lh, c, INBOX, "那条提醒再改个时间", question="提醒「陪杭一舟看牙」改到几点？")
+    talk(lh, c, INBOX, "今天天气怎么样")
     return rid, t
 
 
@@ -853,19 +897,20 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     """删口述备忘，不带 --turns：改过、问过它那条提醒的两轮留着，他说的话、回答不动；本机备注、发出去的全文（连同后面一轮抄着的
     历史）、代号表、认改动的留底、更正里都没有那条提醒的字。预演数得出是哪几轮。App 收到这几轮的新样子，不当成删了。
     备忘里别的提醒、同一轮里改的别的提醒照旧写着。"""
-    from test_secretary_learn import remind, retimed, talk
     c = lh.client()
     rid, t = dentist(lh, env, c)
-    remind(lh, c, INBOX, "明天提醒我买鸡蛋", "买鸡蛋", "明天")                                               # 第 4 轮
-    both = [retimed("r1", "大后天上午十点"), retimed("r2", "大后天上午十点")]
-    asked = talk(lh, c, INBOX, "那两条都改到大后天上午十点，家里谁有空？", both)["end"]["message"]["text"]          # 第 5 轮：隔了别的话，程序列出两条问他是不是，写在回答的末尾
-    assert "这 2 条吗" in asked and "看牙" in asked and "买鸡蛋" in asked
-    talk(lh, c, INBOX, "对", both)                                                                              # 第 6 轮：两条都改了
+    other = eggs(lh, c, INBOX)
+    # 由模型明确问目标，执行器不会因隔了几轮擅自要求再确认。
+    asked = talk(lh, c, INBOX, "那两条都改到大后天上午十点，家里谁有空？",
+                 question="是「陪杭一舟看牙」和「买鸡蛋」这两条吗？")
+    assert "看牙" in asked and "买鸡蛋" in asked
+    talk(lh, c, INBOX, "对", move(lh, rid, 3, 10), move(lh, other, 3, 10))
     assert set(holding(env, "看牙")) >= {
         "audit.correct", "audit.memo", "chat.correction", "chat.reminder", "gateway.turn"}
     assert [x["value"] for x in turn(env, INBOX, 3)["codes"]] == ["杭一舟"]
     rep = preview(env, the_memo(t))
-    assert (rep["turns"]["referencing"], rep["turns"]["later"], rep["turns"]["erased"]) == (4, 2, False)
+    # 第 1、6 轮写了提醒。第 2、5 轮只在澄清中提到它，必须擦除引用，无权触发跨对话删除。
+    assert (rep["turns"]["referencing"], rep["turns"]["later"], rep["turns"]["erased"]) == (2, 4, False)
     assert rep["scrubbed"] == [f"{INBOX}/{n}" for n in range(1, 7)] and "gateway.turn" not in rep["records"]
     assert f"留着 6 轮（{INBOX}/1、" in erase.text(rep)
     assert holding(env, "看牙")["gateway.turn"] and env.scalar("SELECT count(*) FROM tombstones") == 0           # 预演什么都不改
@@ -878,8 +923,8 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     five = turn(env, INBOX, 5)                                                   # 程序自己写的问他的那几行也擦掉了
     assert (five["question"], five["answer"], five["ask"]) == ("那两条都改到大后天上午十点，家里谁有空？", "好的。", None)
     sent = [turn(env, INBOX, n)["outgoing"]["messages"] for n in range(1, 7)]
-    *old, third = [m["content"] for x in sent[:3] for m in x if m["role"] == "user"]
-    assert "本机备注(" not in "".join(old) and third.split("本机备注(")[1].splitlines()[1:] == ["- 这一轮没有改动、取消任何一条提醒,不要说已经改了、取消了。"]          # 第 3 轮自己的备注只有这一行，里面没有那条提醒的字
+    assert "本机备注(" not in "".join(m["content"] for x in sent[:3] for m in x if m["role"] == "user")
+    assert not turn(env, INBOX, 2)["ask"] and turn(env, INBOX, 2)["answer"] == "好的。"
     assert "买鸡蛋" in turn(env, INBOX, 6)["local_note"] and "买鸡蛋" in sent[5][-1]["content"].split("本机备注(")[1]
     assert env.scalar("SELECT count(*) FROM gateway_codes") == 0
     kept = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' AND ext_id = %s AND erased_by IS NULL", f"{INBOX}/6")
@@ -892,7 +937,7 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     assert gone["turns"] == [] and gone["messages"] == [m for m in gone["messages"] if "/" not in m] and gone["reminders"] == [rid]
     assert {i["turn"]["turn"] for i in items if i["type"] == "turn"} == {1, 2, 3, 4, 5, 6}
     # 接着问：发出去的历史里没有
-    talk(lh, c, INBOX, "明天呢", plan=False)
+    talk(lh, c, INBOX, "明天呢")
     assert "看牙" not in json.dumps(lh.cloud.bodies[-1], ensure_ascii=False) and turn(env, INBOX, 6)["codes"] == []
     # 再跑一遍同一个窗：没有要擦的了
     assert preview(env, the_memo(t))["scrubbed"] == []
@@ -900,15 +945,14 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
 
 def test_erasing_a_memo_with_turns_takes_the_turns_that_changed_its_reminder(lh, env):
     """带 --turns：从改它的那一轮起一起删；那几轮里建的提醒又在别的对话里改过的，那边从改它的那一轮起也删。"""
-    from test_secretary_learn import remind, reword, talk
     c = lh.client()
     a, b = uid(), uid()
     rid, t = heard(lh, c, "去看牙")
-    talk(lh, c, a, "你好", plan=False)
-    talk(lh, c, a, "看牙改成洗牙", [reword("r1", "洗牙")])                          # 甲对话第 2 轮用到了
-    remind(lh, c, a, "明天提醒我买鸡蛋", "买鸡蛋", "明天")                            # 第 3 轮：跟着删
-    talk(lh, c, b, "在吗", plan=False)
-    talk(lh, c, b, "买鸡蛋那条改成买牛奶", [reword("r1", "买牛奶")])                   # 乙对话第 2 轮：改了要跟着删的提醒
+    talk(lh, c, a, "你好")
+    talk(lh, c, a, "看牙改成洗牙", edit(lh, rid, "rename", text="洗牙"))                          # 甲对话第 2 轮用到了
+    other = eggs(lh, c, a)                            # 第 3 轮：跟着删
+    talk(lh, c, b, "在吗")
+    talk(lh, c, b, "买鸡蛋那条改成买牛奶", edit(lh, other, "rename", text="买牛奶"))                   # 乙对话第 2 轮：改了要跟着删的提醒
     rep = preview(env, the_memo(t, turns=True))
     assert (rep["turns"]["referencing"], rep["turns"]["later"], rep["turns"]["erased"], rep["scrubbed"]) == (1, 2, True, [])
     assert "加 --turns" not in erase.text(rep)
@@ -922,16 +966,15 @@ def test_erasing_a_memo_with_turns_takes_the_turns_that_changed_its_reminder(lh,
 def test_erasing_the_conversation_that_changed_or_built_a_reminder(lh, env):
     """甲对话建的提醒，在乙对话里改了内容。删乙：提醒还在，内容是改过以后的，更正没了。删甲：提醒没了，乙那一轮留着，
     本机写的字里没有它。"""
-    from test_secretary_learn import corrs, head, remind, reword, talk
     c = lh.client()
     a, b1, b2 = uid(), uid(), uid()
-    rid = remind(lh, c, a, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
-    talk(lh, c, b1, "鸡蛋那条改成买牛奶", [reword("r1", "买牛奶")])
-    talk(lh, c, b2, "牛奶那条再加上酸梅汤", [reword("r1", "买牛奶和酸梅汤")])
+    rid = eggs(lh, c, a)
+    talk(lh, c, b1, "鸡蛋那条改成买牛奶", edit(lh, rid, "rename", text="买牛奶"))
+    talk(lh, c, b2, "牛奶那条再加上酸梅汤", edit(lh, rid, "rename", text="买牛奶和酸梅汤"))
     (k1, k2) = corrs(env)
     assert preview(env, erase.Scope(conversation=b2))["scrubbed"] == []
     run(env, lh, erase.Scope(conversation=b2))
-    assert head(env, rid)["text"] == "买牛奶和酸梅汤" and [k["correction_id"] for k in corrs(env)] == [k1["correction_id"]]
+    assert reminder(lh, rid)["payload"]["text"] == "买牛奶和酸梅汤" and [k["correction_id"] for k in corrs(env)] == [k1["correction_id"]]
     with pytest.raises(ApiError) as e:
         c.correction(k2["correction_id"], status="undone")
     assert e.value.status == 410
@@ -945,22 +988,22 @@ def test_erasing_the_conversation_that_changed_or_built_a_reminder(lh, env):
 def unanswered(lh, c, conv: str, text: str, changes: list[dict]) -> None:
     """说一句改提醒的话，云端出错，这一轮没答完；改动做了，在那个对话里说一句办了什么（made）。"""
     import httpx
-    from test_secretary import CORRECT
-    lh.local.correct = True
-    lh.local.answers[CORRECT] = {"changes": [{"what": None, "reason": None, **x} for x in changes]}
+    lh.local.plan = dict(actions=changes, question=None)
     tr = lh.app.cloud._http._transport
     real, tr.handler = tr.handler, lambda r: httpx.Response(500, text="boom")
-    assert follow(c.send(conv, uid(), text))["end"]["type"] != "done"
-    tr.handler, lh.local.correct = real, False
+    try:
+        assert follow(c.send(conv, uid(), text))["end"]["type"] != "done"
+    finally:
+        tr.handler = real
+        lh.local.plan = dict(actions=[], question=None)
 
 
 @pytest.mark.parametrize("turns", [False, True])
 def test_what_an_unanswered_turn_said_it_did_goes_with_the_reminder(lh, env, turns):
     """改了提醒、没答完的一轮，秘书另说了一句“已经办了：……”。提醒彻底删了：那一句跟着删，留底里也没有它的字。"""
-    from test_secretary_learn import retimed
-    c, conv = lh.client(), uid()
+    c = lh.client()
     rid, t = heard(lh, c, "去看牙")
-    unanswered(lh, c, INBOX, "那条提醒改到后天下午四点", [retimed("r1", "后天下午四点")])
+    unanswered(lh, c, INBOX, "那条提醒改到后天下午四点", [move(lh, rid)])
     lh.wait(lambda: holding(env, "看牙").get("chat.proactive") == 2)                # “记下了什么”和这一句
     run(env, lh, the_memo(t, turns))
     assert holding(env, "看牙") == {} and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
@@ -968,33 +1011,39 @@ def test_what_an_unanswered_turn_said_it_did_goes_with_the_reminder(lh, env, tur
 
 def test_sent_again_after_one_of_the_changed_reminders_was_erased(lh, env):
     """一句话改了两条、没答完，其中一条彻底删了，他把原话又发一遍：没删的那条不改第二遍，说改过了；别的请云端问他。"""
-    from test_secretary import CORRECT
-    from test_secretary_learn import head, remind, retimed
     c = lh.client()
-    _, t = heard(lh, c, "去看牙")
-    rid = remind(lh, c, INBOX, "明天提醒我买鸡蛋", "买鸡蛋", "明天")
-    text, both = "那两条都晚一个小时", [retimed("r1", "晚一个小时"), retimed("r2", "晚一个小时")]
+    original, t = heard(lh, c, "去看牙")
+    rid = eggs(lh, c, INBOX)
+    text = "那两条都晚一个小时"
+    both = []
+    for key in (original, rid):
+        p = reminder(lh, key)["payload"]
+        at = datetime.fromtimestamp(p["due_ms"]/1000 + 3600, timezone.utc)
+        both.append(edit(lh, key, "move", scope="once",
+                         schedule=dict(at=at.isoformat(), zone=p["tz"], repeat=None, until=None)))
     unanswered(lh, c, INBOX, text, both)
     lh.wait(lambda: holding(env, "买鸡蛋").get("chat.proactive") == 1)
-    due = head(env, rid)["due_ms"]
+    due = reminder(lh, rid)["payload"]["due_ms"]
     run(env, lh, the_memo(t))
     assert holding(env, "看牙") == {}
-    lh.local.correct, lh.local.answers[CORRECT] = True, {"changes": [{"what": None, "reason": None, **both[0]}]}
-    lh.cloud.answers.append(["好的。"])
-    assert follow(c.send(INBOX, uid(), text))["end"]["type"] == "done"
-    note = turn(env, INBOX, 3)["local_note"]
-    assert head(env, rid)["due_ms"] == due and "刚才已经改了" in note and "买鸡蛋" in note and "刚才没来得及做" in note
+    # 规划器重放仍可见的目标和绝对时间。内核回读后报告未改，不产生第二次更正。
+    before = reminder(lh, rid)
+    answer = talk(lh, c, INBOX, text, dict(both[1], version=before["seq"]), question="另一条是哪一条？")
+    assert reminder(lh, rid)["seq"] == before["seq"] and before["payload"]["due_ms"] == due
+    assert "另一条是哪一条？" in answer
+    ack = env.scalar("SELECT payload->'outcome' FROM records WHERE kind='audit.correct' "
+                     "AND ext_id=%s AND erased_by IS NULL", f"{INBOX}/3")
+    assert ack["effects"] == [dict(tool="move", id=rid, unchanged=True)]
+    assert len(corrs(env)) == 1
+    assert holding(env, "看牙") == {}
 
 
 def test_turn_in_flight_that_changed_a_reminder_erased_meanwhile(lh, env):
     """正在答的这一轮刚改了一条提醒，云端在答的时候它出自的备忘被删了（不带 --turns）：备注里有它的字，答的不写；写过的那一版擦掉了，
     记成没答完的那一版照擦过的写。"""
-    from test_secretary import CORRECT
-    from test_secretary_learn import retimed
     c = lh.client()
-    _, t = heard(lh, c, "去看牙")
-    lh.local.correct = True
-    lh.local.answers[CORRECT] = {"changes": [{**retimed("r1", "后天下午四点"), "what": None, "reason": None}]}
+    rid, t = heard(lh, c, "去看牙")
+    lh.local.plan = dict(actions=[move(lh, rid)], question=None)
     gate = threading.Event()
     lh.cloud.answers.append(["前半句", gate, "后半句"])
     stream = c.send(INBOX, uid(), "那条提醒改到后天下午四点")
@@ -1011,10 +1060,9 @@ def test_turn_in_flight_that_changed_a_reminder_erased_meanwhile(lh, env):
 
 def test_later_turn_in_flight_with_a_wiped_history(lh, env):
     """正在答的这一轮，历史里抄着刚擦掉的那一轮：答的不写，记成没答完。"""
-    from test_secretary_learn import retimed, talk
     c = lh.client()
-    _, t = heard(lh, c, "去看牙")
-    talk(lh, c, INBOX, "那条提醒改到后天下午四点", [retimed("r1", "后天下午四点")])
+    rid, t = heard(lh, c, "去看牙")
+    talk(lh, c, INBOX, "那条提醒改到后天下午四点", move(lh, rid))
     gate = threading.Event()
     lh.cloud.answers.append(["前半句", gate, "后半句"])
     stream = c.send(INBOX, uid(), "今天天气怎么样")

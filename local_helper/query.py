@@ -60,17 +60,9 @@ def _but(but, start: str, end: str) -> tuple[str, list]:
     return sql, args
 
 
-# 他对秘书说的话里，整句都在问的：以问号、吗、呢结尾（_ENDS），没有哪一小句里不带问的词（_TELLS 对不上）。「钥匙放在花盆底下，记住了吗？」有一句在说事，不算；
-# 「还在刘叔那儿呢」「放花盆底下了对吗？」也是在说事：光一个呢字、对吗好吗，不算带问的词
-_ASK = "什么|多少|几[点号个次天月年岁]|哪|谁|怎么|有没有|是不是|来着|(?<![对好行是])吗|呢[？?]|为啥|干嘛|多久|多大|多长|[Ww]hat|[Ww]here|[Ww]hen|[Ww]ho|[Ww]hy|[Ww]hich|[Hh]ow"
-_STOP = "，,。.！!；;？?\n"
-_ENDS = r"([？?]|吗|呢)[？?！!。.…~～\s]*$"
-_TELLS = rf"(^|[{_STOP}])\s*(?![^{_STOP}]*({_ASK}))[^{_STOP}\s]"
-
-
-def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_seqs=(), questions: bool = True, text: str = "body",
+def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_seqs=(),
              docs: list[tuple[str, str, str]] | None = None) -> tuple[str, list]:
-    """questions 是 False：他对秘书说的话里整句都在问的不要（看 text 这一列）。docs：只要这几篇（来源，种类，ext_id）；None 是不限。"""
+    """docs：只要这几篇（来源，种类，ext_id）；None 是不限。"""
     sql, args = _but(but, f"{alias}.t_event", f"{alias}.t_event")
     if not_kinds:
         sql += f" AND {alias}.kind <> ALL(%s)"
@@ -78,9 +70,6 @@ def _filters(alias: str, kinds, source, t_from, t_to, but=(), not_kinds=(), not_
     if not_seqs:
         sql += f" AND {alias}.record_seq <> ALL(%s)"
         args.append(list(not_seqs))
-    if not questions:
-        sql += f" AND NOT ({alias}.kind = 'chat.message' AND {alias}.{text} ~ %s AND {alias}.{text} !~ %s)"
-        args += [_ENDS, _TELLS]
     if docs is not None:
         sql += f" AND ({alias}.source_id, {alias}.kind, {alias}.ext_id) IN (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))"
         args += [[d[i] for d in docs] for i in range(3)]
@@ -187,7 +176,7 @@ def rarity(conn: Connection, terms: dict[str, float]) -> dict[str, float]:
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
            only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None, but=(),
-           not_kinds=(), not_seqs=(), questions: bool = True, docs: list[tuple[str, str, str]] | None = None) -> dict:
+           not_kinds=(), not_seqs=(), docs: list[tuple[str, str, str]] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -200,12 +189,12 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     snippet 是关键词前后的一段，大约 width * 2 个字；width 是 None：搜到的那一截全文（最多 4000 字），按意思搜到的另给最像的那一块 chunk（约 800 字）、离得多远 dist。
     only：关键词搜到的一行（t_event、title、body）要不要，要就返回 snippet 围着哪几个字取；给了它就从最近的往前看，最多看 LOOK 行。
     more：对上的不止返回的这些（按意思搜的没有“对上”，不算）。
-    but：这几段时间（起、止，None 是不限）里的不要。not_kinds、not_seqs：这几种、这几条记录不要；questions 是 False：他问秘书的话不要；docs：只在这几篇里找（_filters）。
+    but：这几段时间（起、止，None 是不限）里的不要。not_kinds、not_seqs：这几种、这几条记录不要；docs：只在这几篇里找（_filters）。
     不要的都在取前几条以前去掉：先取再去，去掉的多了，该有的就被挤没了。
     weights（词 → 多要紧，见 rarity）：关键词这一路不看 q，沾上一个词就算，按一篇里对上的词加起来多要紧排。
     """
     q = storable(q)
-    drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "questions": questions, "docs": docs}
+    drop = {"but": but, "not_kinds": not_kinds, "not_seqs": not_seqs, "docs": docs}
     rows, more = [], False
     synonyms = load_synonyms(conn) if expand else {}
     terms = cjk.query_terms(q, synonyms)
@@ -264,7 +253,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
     elif mode == "keyword" or not q.strip():
         vector = {"status": "off", "detail": "这次只按关键词找"}
     else:
-        f_sql, f_args = _filters("c", kinds, source, t_from, t_to, **drop, text="text")
+        f_sql, f_args = _filters("c", kinds, source, t_from, t_to, **drop)
         near, vector = _vector_rows(conn, embedder, q, f_sql, f_args, limit)
         seen, rank = set(), 0
         for r in near:

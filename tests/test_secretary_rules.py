@@ -1,11 +1,11 @@
-"""认成规矩的一句（secretary/rules.py，docs/秘书后台.md「程序认得的习惯」）：模型只说它管的是哪一样，多少由程序照那句话自己读。
-不管模型答什么，收下的都要和那句话一个意思；只管哪几天、哪一类事的，那个条件也在里面（on）；反着说、条件读不准、没说清的一律不收。话都是编的。"""
+"""旧账的规则读取与禁令保护，以及结构化偏好进入规划快照后的执行行为。合成数据。"""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 import pytest
+from test_agent_kernel import accepted, commit, create, head, lh, plan
 from test_every_pattern import loops, over, parsed, patterns
 
 from local_helper.secretary import rules
@@ -191,51 +191,61 @@ def lines(*said: str) -> list[dict]:
     return [{"id": f"h{n}", "line": x, "rule": rules.read(x)} for n, x in enumerate(said, 1)]
 
 
-def picked(said: list[str], day: int, fits: dict | None = None, kind: str = "time") -> tuple:
-    w = rules.clocks(lines(*said)).about(fits)(kind, frozenset({day}))
-    return w.habit and w.habit["id"], {e["id"]: why for e, why in w.lost}, w.doubt
-
-
 WEEKENDS, STUDY, MINE = "周末没说几点的提醒定在上午 11 点", "学习的提醒，没说几点的定在上午 10 点", "周末学习的提醒，没说几点的定在中午 12 点"
 
 
-def test_the_narrowest_line_that_fits_counts():
-    """平常的一条和例外都在：管得到的里面照说得最具体的；没照的各是为什么也说得出。写的先后不管。"""
-    for said in ([EIGHT, WEEKENDS], [WEEKENDS, EIGHT]):
-        usual, exception = (f"h{said.index(x) + 1}" for x in (EIGHT, WEEKENDS))
-        assert picked(said, 5) == (exception, {usual: "narrower"}, None)
-        assert picked(said, 2) == (usual, {exception: "day"}, None)
-    every = [EIGHT, WEEKENDS, STUDY, MINE]
-    yes, no, unsure = ({"h3": x, "h4": x} for x in (rules.YES, rules.NO, rules.UNSURE))
-    assert picked(every, 6, yes) == ("h4", {"h1": "narrower", "h2": "narrower", "h3": "narrower"}, None)
-    assert picked(every, 2, yes) == ("h3", {"h2": "day", "h4": "day", "h1": "narrower"}, None)
-    assert picked(every, 6, no) == ("h2", {"h3": "other", "h4": "other", "h1": "narrower"}, None)
-    assert picked(every, 6, unsure) == ("h2", {"h3": "unsure", "h4": "unsure", "h1": "narrower"}, None)       # 看不出：不算那一类
-    assert picked(every, 2) == ("h1", {"h2": "day", "h3": "unasked", "h4": "day"}, None)                     # 没看过：也不算
-    assert picked([], 2) == (None, {}, None) and picked([WEEKENDS], 2) == (None, {"h1": "day"}, None)
+def preference(line, clock, **bounds):
+    return dict(tool="remember", kind="habit", line=line, rule=at("time", clock),
+                replaces=None, version=None, starts=bounds.get("starts"), ends=bounds.get("ends"))
 
 
-def test_of_two_equally_narrow_lines_the_later_one_counts():
-    """「周末」和「学习」谁也不比谁具体：照后写的，另一条说得出是为什么。以前留下两条管同一样、同一个范围的，也照后写的。"""
-    assert picked([WEEKENDS, STUDY], 5, {"h2": rules.YES}) == ("h2", {"h1": "later"}, None)
-    assert picked([STUDY, WEEKENDS], 5, {"h1": rules.YES}) == ("h2", {"h1": "later"}, None)
-    assert picked([EIGHT, EIGHT.replace("8", "7")], 5) == ("h2", {"h1": "later"}, None)
+def remembered(lh, *preferences):
+    device = lh.client().device_id
+    result = commit(lh, accepted(lh, device), plan(*preferences))
+    turn = accepted(lh, device, "下一批")
+    ids = {item["id"] for item in result.evidence["effects"]}
+    visible = [m for m in turn[1].context["memory"] if m["id"] in ids]
+    assert [m["rule"] for m in visible] == [p["rule"] for p in preferences]
+    return turn, visible
 
 
-def test_a_line_with_an_exclusion():
-    """「出差的时候除外」：是出差的不照它；看不出的照它（当不是），说得出没看准。"""
+def scheduled(lh, turn, *actions):
+    result = commit(lh, turn, plan(*actions))
+    assert result.code == "ok" and not result.evidence["question"]
+    payloads = [head(lh, effect["id"])["payload"] for effect in result.evidence["effects"]]
+    expected = [int(datetime.fromisoformat(a["schedule"]["at"]+"+08:00").timestamp()*1000) for a in actions]
+    assert [p["due_ms"] for p in payloads] == expected
+    return payloads
+
+
+def test_model_sees_general_and_specific_preferences_together(lh):
+    """平日、周末和具体事项的偏好都交给规划器。执行器原样保留它为各项选出的时刻。"""
+    lines = [EIGHT, WEEKENDS, STUDY, MINE]
+    turn, visible = remembered(lh, *(preference(x, t) for x, t in zip(lines, ["08:00", "11:00", "10:00", "12:00"])))
+    assert [m["line"] for m in visible] == lines
+    scheduled(lh, turn, create("一般事项", at="2040-06-01T08:00"), create("周末事项", at="2040-06-02T11:00"),
+              create("学习", at="2040-06-01T10:00"), create("周末学习", at="2040-06-02T12:00"))
+
+
+def test_conflicting_preferences_preserve_order_and_explicit_selection(lh):
+    turn, entries = remembered(lh, preference(WEEKENDS, "11:00"), preference(STUDY, "10:00"))
+    assert entries[0]["version"] < entries[1]["version"]
+    scheduled(lh, turn, create("周六学习", at="2040-06-02T10:00"), create("周六另有约定", at="2040-06-02T13:35"))
+
+
+def test_exclusion_stays_in_the_local_context(lh):
     out = f"{EIGHT}，出差的时候除外"
-    assert picked([out], 2, {"h1": rules.YES}) == (None, {"h1": "but"}, None)
-    assert picked([out], 2, {"h1": rules.NO}) == ("h1", {}, None)
-    assert picked([out], 2, {"h1": rules.UNSURE}) == ("h1", {}, "unsure")
-    assert picked([out], 2) == ("h1", {}, "unasked")
+    turn, entries = remembered(lh, preference(out, "08:00"))
+    assert entries[0]["line"] == out
+    scheduled(lh, turn, create("出差", at="2040-06-01T09:05"), create("在家", at="2040-06-02T08:00"))
 
 
-def test_a_repeating_reminder_follows_only_what_fits_every_time():
-    ways = rules.clocks(lines(EIGHT, WEEKENDS))
-    assert ways("time", frozenset({5, 6})).habit["id"] == "h2" and ways("time", frozenset({5})).habit["id"] == "h2"
-    w = ways("time", frozenset({4, 5}))
-    assert w.habit["id"] == "h1" and [(e["id"], why) for e, why in w.lost] == [("h2", "some")]
+def test_weekend_and_mixed_day_series_keep_their_respective_times(lh):
+    turn, _ = remembered(lh, preference(EIGHT, "08:00"), preference(WEEKENDS, "11:00"))
+    weekend, mixed = scheduled(lh, turn, create("周末", at="2040-06-02T11:00", repeat="weekly:6,7"),
+                               create("跨工作日", at="2040-06-01T08:00", repeat="weekly:5,6"))
+    assert "BYDAY=SA,SU" in weekend["repeat"]["rule"]
+    assert "BYDAY=FR,SA" in mixed["repeat"]["rule"]
 
 
 def test_a_line_replaces_another_only_with_the_same_scope():
@@ -276,22 +286,18 @@ def test_a_day_of_its_own_in_the_hours_never_loosens_what_he_forbade():
     assert [(x, w.habit["id"]) for x, w in n] == [(1, "h2"), (3, "h1")]
 
 
-def test_a_line_with_dates_counts_on_the_days_it_names():
-    """末尾写着从哪天起、到哪天的（period.py）：看这件事在哪天，不看今天。同一个范围的，有期限的那几天先照它，过了照平常的；谁也不换谁。重复的一直都有，不照会到期的、还没开始的；
-    说好了哪天由别的一条接着的（replaced_by），那天以前的照旧，重复的也照它。"""
-    def way(hs: list[dict], day: date | frozenset[int]) -> tuple:
-        w = rules.clocks(hs)("time", day)
-        return w.habit and w.habit["id"], {e["id"]: why for e, why in w.lost}
-    until, since = f"{EIGHT.replace('8', '10')}（{NEW_YEAR}起不是了）", f"{EIGHT.replace('8', '7')}（{NEW_YEAR}起）"
-    hs, eve, day, each = lines(EIGHT, until), date(2098, 12, 31), date(2099, 1, 1), frozenset({2})
-    assert way(hs, eve) == way(hs[::-1], eve) == ("h2", {"h1": "dated"}) and way(hs, day) == ("h1", {"h2": "day"}) and way(hs, each) == ("h1", {"h2": "until"})
-    assert not rules.over(*hs) and not rules.over(*hs[::-1])
-    a, b = lines(until, f"{EIGHT}（2098 年 6 月 1 日起不是了）")
-    assert rules.over(a, b) and not rules.over(b, a)                                # 后写的把那几天都盖住了才换
-    hs = lines(f"{EIGHT}（{NEW_YEAR}起不是了）", since)
-    hs[0]["replaced_by"] = "h2"
-    assert way(hs, eve) == ("h1", {"h2": "day"}) and way(hs, day) == ("h2", {"h1": "day"}) and way(hs, each) == ("h1", {"h2": "soon"})
-    assert way(lines(WEEKENDS, until), date(2026, 12, 12)) == ("h1", {"h2": "narrower"})             # 说得更具体的还是在前
+def test_dated_preferences_keep_boundaries_and_scheduled_instants(lh):
+    from local_helper.secretary import period
+    turn, entries = remembered(lh, preference(EIGHT, "08:00"),
+                               preference("过年前的安排", "10:00", ends="2099-01-01"),
+                               preference("新年安排", "07:00", starts="2099-01-01"))
+    assert [period.spans(e["line"]) for e in entries] == [
+        (None, None), (None, date(2099, 1, 1)), (date(2099, 1, 1), None)]
+    scheduled(lh, turn, create("前一天", at="2098-12-31T10:00"), create("当天", at="2099-01-01T07:00"),
+              create("不跨用临时偏好", at="2098-12-31T08:00", repeat="daily"))
+    # 已有账本中有期限的记录只能在完整覆盖原期限时替换。
+    a, b = lines(f"{EIGHT}（{NEW_YEAR}起不是了）", f"{EIGHT}（2098 年 6 月 1 日起不是了）")
+    assert rules.over(a, b) and not rules.over(b, a)
 
 
 def test_not_to_be_contacted_comes_before_any_number():

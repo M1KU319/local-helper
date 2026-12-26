@@ -5,6 +5,8 @@ description = "个人数据记录系统：一个入口，一条只增不改的�
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.110",
+  "pydantic>=2.11",
+  "python-dateutil>=2.9",
   "uvicorn[standard]",
   "psycopg[binary,pool]>=3.2",
   "httpx",
@@ -19,7 +21,7 @@ dependencies = [
   "httpx[http2]",        # 入口：直连 APNs 要 HTTP/2
   "PyJWT>=2.8",          # 入口：APNs 的 ES256 令牌
   "segno",               # 入口：终端里画配对二维码
-  "jionlp==1.5.33",      # 入口：中文的时间说法 → 时刻（明天上午 9 点、下周三、10 分钟后）；带 numpy、jiojio
+  "jionlp==1.5.33",      # 入口：地名、词频词典和手写设置的节日日期
   "sherpa-onnx==2.0.3",  # 语音转文字（transcribe.py）：它钉着 sherpa-onnx-core==2.0.3；模型另装，见 docs/语音转文字.md
 ]
 
@@ -37,7 +39,7 @@ build-backend = "setuptools.build_meta"
 packages = ["local_helper", "local_helper.projections", "local_helper.secretary", "collectors"]
 
 [tool.setuptools.package-data]
-local_helper = ["sql/*.sql", "rules/*"]
+local_helper = ["sql/*.sql", "rules/*", "profiles/*/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -11,7 +11,6 @@ from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
 from . import phrase
-from .plain import agrees
 
 _MARK = re.compile(r"(?<!\s)\s*+（\s*([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日起(不是了)?\s*）\s*$")
 
@@ -151,29 +150,3 @@ def lasts(line: str, base: date) -> tuple[date | None, date, str] | None:
     said, rest = s[:ws[m.end() - 1].b], r"[\s，,：:的里]*"
     left = re.sub(r"\A\s*" + r"\s*".join(map(re.escape, said)) + rest, "", line, count=1, flags=re.I)
     return None if m[1] or m[3] or m[4] or first <= base else first, last + timedelta(days=1), left if left != line else re.sub(r"\A" + rest, "", s[len(said):])
-
-
-def alone(clause: str, base: date) -> bool:
-    """这一小句只说了从哪天起（「从九月起，」）：说的是挨着的那一小句。"""
-    return begins(clause, base) is not None and re.fullmatch(r"(?:\W|的|就|呢|啊|吧)*", cut(phrase.norm(clause) + "。x", base).removesuffix("x")) is not None
-
-
-_ANSWER = re.compile(r"[\W从自起开始以后就是的对嗯哦说我指吧啊呢了那这个算今去前明后下年已经早改换搬过到在]*")
-
-
-def answered(text: str, guess: date | None, base: date) -> date | None:
-    """问了他从哪天起，他答的（「明年」「二月十五号」「已经改了」）是哪天；已经改了的是 base。整句不是在答这个：None。guess：多半指的那天。"""
-    s = re.sub("不是[^，,。.;；]*[，,。.;；]*", "", phrase.norm(text))
-    days = [w for w in phrase.words(s, base) if w.kind in "DS"]
-    if guess and agrees(text):
-        return guess
-    rest = s
-    for w in days:
-        rest = rest.replace(w.said, "", 1)
-    if not s or not _ANSWER.fullmatch(rest):
-        return None
-    if _DONE.search(s):
-        return base
-    if guess and _NEXT.search(s) and all(w.kind == "S" and _NEXT.fullmatch(w.said) for w in days):        # 只说了「明年」
-        return guess
-    return max(day, base) if days and (day := _day(days[0], base)[0]) else None

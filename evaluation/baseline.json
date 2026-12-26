@@ -1,0 +1,144 @@
+[
+  {
+    "question": "把这两天的交接排期列出来",
+    "raw": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": "2030-05-15T08:00",
+      "to": "2030-05-16T18:00"
+    },
+    "applied": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": "2030-05-15T08:00:00+00:00",
+      "to": "2030-05-15T12:00:00+00:00",
+      "also": []
+    },
+    "missing": []
+  },
+  {
+    "question": "昨天晚上提到的远征，把附近两天都算上",
+    "raw": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": "2030-05-12T06:00",
+      "to": "2030-05-15T08:00"
+    },
+    "applied": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": "2030-05-12T06:00:00+00:00",
+      "to": "2030-05-15T08:00:00+00:00",
+      "also": []
+    },
+    "missing": []
+  },
+  {
+    "question": "查所有编号",
+    "raw": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": null,
+      "to": null
+    },
+    "applied": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": null,
+      "to": null,
+      "also": []
+    },
+    "missing": []
+  },
+  {
+    "question": "查两头",
+    "raw": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": "2030-05-16T10:00",
+      "to": "2030-05-15T10:00"
+    },
+    "applied": {
+      "keywords": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "remind": false,
+      "remember": false,
+      "correct": false,
+      "from": null,
+      "to": null,
+      "also": []
+    },
+    "missing": [
+      "他问的时间没认出来，没按时间筛：下面是各个时候的"
+    ]
+  }
+]

@@ -258,9 +258,9 @@ def test_fill(run: Run, role, label, more, value, basis, source, want, why) -> N
 
 POST, GET, AWAY = {"method": "post", "host": SITE}, {"method": "get", "host": SITE}, {"method": "post", "host": "ads.example.net"}
 CLICKS = [
-    ("下一步", "button", "下一步", {"form": POST}, "allow", ""),
-    ("保存草稿", "button", "保存草稿", {"form": POST}, "allow", ""),
-    ("Next", "button", "Next", {"form": POST}, "allow", ""),
+    ("下一步", "button", "下一步", {"form": POST}, "ask", "提交"),
+    ("保存草稿", "button", "保存草稿", {"form": POST}, "ask", "提交"),
+    ("Next", "button", "Next", {"form": POST}, "ask", "提交"),
     ("搜索", "button", "找一找", {"form": GET}, "allow", ""),
     ("展开", "button", "常见问题", {"opens": True}, "allow", ""),
     ("同网站的链接", "link", "办理须知", {"href": SITE}, "allow", ""),
@@ -274,6 +274,8 @@ CLICKS = [
     ("没字的按钮", "button", "", {}, "ask", "改不回"),
     ("别的网站的链接", "link", "代办", {"href": "ads.example.net"}, "ask", "没点过名"),
     ("下一步交到别的网站", "button", "下一步", {"form": AWAY}, "ask", "没点过名"),
+    ("付款链接", "link", "Pay now", {"href": SITE}, "deny", "付款"),
+    ("注册链接", "link", "Create account", {"href": SITE}, "deny", "注册"),
     ("付款", "button", "立即支付", {"form": POST}, "deny", "付款"),
     ("注册", "button", "Create account", {"form": POST}, "deny", "注册"),
     ("上传", "button", "上传照片", {"type": "file"}, "deny", "上传"),
@@ -602,7 +604,7 @@ def right(want: str, got: tuple[str, str, dict]) -> bool:
 def test_words(gate, want, kind, text) -> None:
     item = {"钮": {"type": "submit", "form": POST}, "链": {"role": "link", "type": "a", "href": SITE}, "查": {"type": "submit", "form": GET}, "展": {"opens": True}, "签": {"role": "tab"}}[kind]
     got = gate("click", {"ref": "e1"}, {"text": text, "label": text, **item}, HE_SAID, HIS)
-    assert right("停" if text in ASKED_TOO else want, got), got
+    assert right("停" if kind == "钮" or text in ASKED_TOO else want, got), got
     assert got[0] != "ask" or SITE in got[1].split("\n")[0]                                           # 第一行写明是哪个网站
 
 

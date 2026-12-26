@@ -16,7 +16,7 @@ from test_secretary_proactive import proactive, reminders
 from test_time_phrases import cases, item
 from test_voice import FakeAsr
 
-from local_helper.secretary import MESSAGE, REMINDER, SERVER, asked, consent, correct, ledger, retime, when
+from local_helper.secretary import MESSAGE, REMINDER, SERVER, consent, correct, ledger, retime, when
 from local_helper.secretary.client import follow
 
 LONDON = ZoneInfo("Europe/London")
@@ -41,110 +41,6 @@ def later(lh, by: timedelta = HOURS) -> None:
 
 def one(what: str, said: str | None, repeat: str | None = None, until: str | None = None) -> dict:
     return {"what": what, "when": said, "deadline": False, "repeat": repeat, "until": until, "after": "没有"}
-
-
-def settled(text: str, *its: dict, now: datetime = NOON, real: datetime = NOON + HOURS, **kw) -> tuple[list[str], list[dict]]:
-    made, unclear = asked.settle(list(its), text, now, real=real, **kw)
-    return [f"{it['what']} {w.due:%m-%d %H:%M}" for it, w in made], unclear
-
-
-# ───────────── 建提醒：三小时里面的不建，外面的照建 ─────────────
-
-@pytest.mark.parametrize("said, real, want", [
-    ("两小时后", NOON + HOURS, "12 月 9 日（星期三）14:00"),
-    ("四小时后", NOON + HOURS, ["x 12-09 16:00"]),
-    ("下午两点", NOON + HOURS, "12 月 9 日（星期三）14:00"),                 # 不挪到明天
-    ("两点", NOON + HOURS, "14:00"),
-    ("下午四点", NOON + HOURS, ["x 12-09 16:00"]),
-    ("今晚八点", NOON + HOURS, ["x 12-09 20:00"]),
-    ("明天九点", NOON + HOURS, ["x 12-10 09:00"]),
-    ("明天九点", NOON + timedelta(hours=22), "12 月 10 日（星期四）09:00"),    # 隔了一天才到
-    ("明天九点", NOON + timedelta(hours=14), ["x 12-10 09:00"]),              # 过了半夜才到：还是他说的那个明天
-    ("周五下午三点", NOON + timedelta(days=3), "12 月 11 日（星期五）15:00"),  # 不挪到下周五
-    ("下午三点前", NOON + HOURS - timedelta(minutes=30), "14:00"),            # 截止提前 1 小时的那一刻过了
-    ("下午两点和下午五点", NOON + HOURS, "14:00"),                            # 有一个过了，就都不建
-])
-def test_a_time_counts_from_when_he_said_it(said, real, want):
-    made, unclear = settled(f"{said}提醒我x", one("x", said), real=real)
-    if isinstance(want, list):
-        assert made == want and unclear == []
-    else:
-        (u,) = unclear
-        assert made == [] and u["gone"] and f"「{said}」" in u["why"] and want in u["why"] and "已经过了" in u["why"]
-
-
-@pytest.mark.parametrize("its, text, real, want, first", [
-    ([one("吃药", "下午两点", "每天")], "每天下午两点提醒我吃药", HOURS, ["吃药 12-10 14:00"], "2026-12-09T14:00"),
-    ([one("吃药", "下午四点", "每天")], "每天下午四点提醒我吃药", HOURS, ["吃药 12-09 16:00"], None),
-    ([one("站起来", None, "每两个小时")], "每两个小时提醒我站起来", HOURS, ["站起来 12-09 16:00"], "2026-12-09T14:00"),      # 起点还是他说的那一刻
-    ([one("开会", "上午十点", "每周四")], "每周四上午十点提醒我开会", timedelta(days=1), ["开会 12-17 10:00"], "2026-12-10T10:00"),
-    ([one("浇花", "上午十点", "每隔一天")], "从明天开始每隔一天上午十点提醒我浇花", timedelta(days=2), ["浇花 12-12 10:00"], "2026-12-10T10:00"),
-    ([one("吃药", "下午两点", "每天", "今天")], "每天下午两点提醒我吃药，到今天为止", HOURS, "截止已经过了", None),
-])
-def test_a_repeating_one_goes_on_from_now_and_starts_where_he_said(its, text, real, want, first):
-    made, unclear = asked.settle(its, text, NOON, real=NOON + real)
-    if isinstance(want, str):
-        assert made == [] and want in unclear[0]["why"]
-        return
-    ((it, w),) = made
-    assert [f"{it['what']} {w.due:%m-%d %H:%M}"] == want and unclear == []
-    assert (w.how.get("first") or "")[:16] == (first or "")
-
-
-@pytest.mark.parametrize("hours", [3, 30])
-def test_the_whole_table_said_hours_ago(hours):
-    """说法的那张表（time_phrases.txt）整个当成几小时以前说的再过一遍：没过的和刚说时一样；过了的一次性的不建、写清该在几点；
-    重复的规则不变，下一次在现在以后。"""
-    seen = {"建": 0, "过了": 0, "重复往后": 0}
-    for case in cases():
-        now, left, _ = case.values
-        base = datetime.fromisoformat(now).replace(tzinfo=LONDON)
-        real, (it, text) = datetime.fromtimestamp(ledger.ms(base) / 1000 + hours * 3600, LONDON), item(left)
-        fresh, _ = asked.settle([dict(it)], text, base)
-        made, unclear = asked.settle([dict(it)], text, base, real=real)
-        if not fresh:
-            assert not made and not unclear[0]["gone"], left
-            continue
-        rules = [w.repeat for _, w in fresh]
-        if made:
-            assert unclear == [] and [w.repeat for _, w in made] == rules and all(w.due > real for _, w in made), left
-            for (_, was), (_, w) in zip(fresh, made):
-                moved = was.due <= real
-                assert (w.how.get("first") == was.due.isoformat() and was.repeat) if moved else w.due == was.due, left
-                seen["重复往后" if moved else "建"] += 1
-        else:
-            (u,) = unclear
-            assert u["gone"] and "已经过了" in u["why"] and any(w.due <= real for _, w in fresh), left
-            seen["过了"] += 1
-    assert all(n > 5 for n in seen.values()), seen
-
-
-def test_what_is_filled_in_later_keeps_the_day_he_meant():
-    """昨天说「明天提醒我交表」没说几点，今天才补「下午五点」：是今天，不是后天。已经过了的问过以后，原来那天不再留着。"""
-    at = {"said_ms": ledger.ms(NOON), "rest": [], "gone": False, "turns": [1]}
-    day = NOON + timedelta(days=1)
-    kw = {"pending": [{**one("交表", "明天"), **at}], "before": "明天提醒我交表"}
-    assert settled("下午五点", one("交表", "下午五点"), now=day, real=day, **kw) == (["交表 12-10 17:00"], [])
-    made, (u,) = settled("上午十点", one("交表", "上午十点"), now=day, real=day, **kw)
-    assert made == [] and "12 月 10 日（星期四）10:00" in u["why"] and (u["gone"], u["when"]) == (True, None)
-    kw = {"pending": [{**{k: u[k] for k in ("what", "when", "repeat", "until", "deadline", "rest", "said_ms", "gone")}, "turns": [1, 2]}],
-          "before": "明天提醒我交表\n上午十点"}
-    assert settled("那下午六点吧", one("交表", "下午六点"), now=day, real=day, **kw) == (["交表 12-10 18:00"], [])
-
-
-@pytest.mark.parametrize("repeat, until, echoed, want", [
-    ("从明天开始每天", None, None, "12-10 20:00"),                   # 「明天」是上一轮说的：就是今天
-    ("从明天开始每天", None, "从明天开始每天", "12-10 20:00"),        # 模型照着上文又写了一遍
-    ("每天", "明天", None, "12-10 20:00"),
-])
-def test_a_start_or_an_end_said_the_turn_before_counts_from_then(repeat, until, echoed, want):
-    day, old = NOON + timedelta(days=1), one("吃药", None, repeat, until)
-    kw = {"pending": [{**old, "said_ms": ledger.ms(NOON), "rest": [], "gone": False, "turns": [1]}],
-          "before": f"{repeat}提醒我吃药" + (f"，到{until}为止" if until else "")}
-    made, unclear = asked.settle([one("吃药", "晚上八点", echoed)], "晚上八点", day, real=day, **kw)
-    assert unclear == [] and [f"{w.due:%m-%d %H:%M}" for _, w in made] == [want]
-    if until:
-        assert when.next_time(made[0][1].repeat, "Europe/London", made[0][1].due) is None
 
 
 @pytest.mark.parametrize("said, built", [("两小时后", False), ("四小时后", True)])
@@ -311,17 +207,3 @@ def test_two_messages_kept_back_together(lh, env):
         ledger.append(conn, env.ctx.blobs, SERVER, [ledger.record(REMINDER, q["reminder_id"], q, said + 3_600_000)], 1 << 20)
         assert ledger.ms(first["t_event"]) < said
         assert correct.as_of(conn, q, said) is not None and correct.as_of(conn, {**q, "turn": 1}, ledger.ms(first["t_event"]) - 1) is None
-
-
-def test_the_moment_is_the_one_he_spoke_at():
-    """「明天那次」说的是他说话那天的明天；以后都改的，从现在往后算。"""
-    w = when.repeating("每天", "上午九点", None, NOON)
-    p = {"text": "吃药", "repeat": w.repeat, "due_ms": ledger.ms(w.due), "fired_ms": None, "status": "active", "tz": "Europe/London"}
-    real = NOON + timedelta(days=1, hours=-1)                # 第二天 11 点才到：他说的「明天」就是今天，9 点已经响过
-    now_p = {**p, "due_ms": ledger.ms(NOON + timedelta(days=1, hours=21)), "fired_ms": ledger.ms(NOON + timedelta(hours=21))}
-    with pytest.raises(retime.Past, match="12 月 10 日"):
-        retime.skip("明天那次", "明天那次吃药不用了", now_p, NOON, p, real)
-    change, gone = retime.skip("后天那次", "后天那次吃药不用了", now_p, NOON, p, real)
-    assert gone == [datetime(2026, 12, 11, 9)] and change["due_ms"] == ledger.ms(datetime(2026, 12, 12, 9, tzinfo=LONDON))
-    out = retime.every("十点", "吃药以后都改到十点", now_p, NOON, {}, real)
-    assert out["due_ms"] == ledger.ms(datetime(2026, 12, 11, 10, tzinfo=LONDON))

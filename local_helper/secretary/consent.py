@@ -613,7 +613,7 @@ def rounds(conn: Connection, which: set[Round], here: Round | None = None, click
       · 他在那一轮里说了别往外发的（stay），没认过他说没说的（heeded：出错了、按了停），没走到认私事那一步的，彻底删了的
       · 后来有一轮说了别往外发，它是那一轮的本机模型看得到的（HISTORY）：他指的是前面哪一轮不去猜。后来的一轮还没认过说没说的，当他说了
     here：正在办的那一轮，不算后来的。clicked：他在哪个对话里点了“这次发”、那一下在总账里的编号：那以前后来的几轮说的，这个对话里不再算（点的在后）。"""
-    from ..gateway import HISTORY
+    from ..contracts import HISTORY
     turns: dict[str, dict[int, dict]] = {c: {} for c, _ in which}
     for r in conn.execute(
             "SELECT DISTINCT ON (ext_id) ext_id, min(seq) OVER (PARTITION BY ext_id) AS seq, payload->>'status' AS status, payload->>'stay' AS stay,"
@@ -884,7 +884,7 @@ def secrets(conn: Connection, here: Round | None = None, clicked: tuple[str, int
 
 
 def _spoken(conn: Connection, here: Round | None, clicked: tuple[str, int] | None) -> list[Secret]:
-    from ..gateway import HISTORY
+    from ..contracts import HISTORY
     out: list[Secret] = []
     talks: dict[str, dict[int, dict]] = {}
     for r in conn.execute(

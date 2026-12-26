@@ -23,7 +23,7 @@ from local_helper.secretary import correct, decisions, errands, heartbeat, memor
 from local_helper.vision import BadAnswer
 
 CALL = "别给房东打电话"
-NOT_CHECKED = f"- {remember.NOT_CHECKED}"                 # 备注里的那一行
+NOT_CHECKED = "- 本机没能检查这句话里有没有要记住的事（出错了），不要说记住了。"
 
 
 @pytest.mark.parametrize("line", [

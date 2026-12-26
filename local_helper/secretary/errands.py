@@ -5,7 +5,7 @@
     认不出是哪一类的点击（下一步、展开）不写，读的时候合成一行（decisions._errands）；没做成、又没停下来问过的不写。
   · 难题问 Gemini 的一次有了下文（答了、没问到、没让发、他没点头）：写一条（decisions.consulted），带发出去的全文和回答。
   · 同一格以前填过别的值，这次照他后来说的话换了：再写一条更正，挂到原来那条决定上（corrections.of_errand）。
-  · 他说的每一句：照对话里的规矩摘要记住的事（remember.py）。贴进来的一大段不算他说的；它干活时插进来的一句，和别的一样算。
+  · 他说的每一句：只从亲手输入的内容新增本机记忆（kernel.errand）。贴进来的一大段不算他说的；它干活时插进来的一句，和别的一样算。
     2026-12-24 以前的记录里插进来的标着 loose（那时认不出是不是他亲手打的），那几句不从里面记。记下了什么，写一行进这一次的 noted.txt（data/errand/<编号>/），状态行和这一轮末尾显示它。
   · 他说的每一句（贴进来的、插进来的都在内），认他有没有说别往外说（consent.heard）：说到发不发云端的，开着的授权都停下来，也写一行；认的结果
     记进这一句的留底（audit.remember 的 stay），这件事和从它来的东西发不发照它算（consent.py「出处」）。标着 loose 的一句、处理过了留底里却没有
@@ -20,18 +20,20 @@ from pathlib import Path
 
 from psycopg import Connection
 
-from .. import erase, sensitive
+from .. import agent, erase, sensitive
+from ..contracts import Conflict, Plan
 from ..gateway import Erased
 from ..projections import errand as work
 from ..vision import ModelUnavailable
-from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, remember, steps, when
+from . import AUDIT_REMEMBER, DECISION, INBOX, SERVER, SOURCE, consent, corrections, decisions, ledger, kernel, steps, when
 from .memos import zone_of
 
 # 还没处理的，先后照总账；先写填的和问的（不用模型），再摘他说的话
-WAITING = ("SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, tz_offset_min, payload,"
+WAITING = ("SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, tz_offset_min, payload, device_id, gone,"
            " EXISTS (SELECT 1 FROM errand_seen s WHERE s.record_seq = records.seq) AS seen FROM records"
            " WHERE source_id = %s AND kind = ANY(%s) AND erased_by IS NULL ORDER BY kind, ext_id, t_captured DESC, seq DESC) r"
-           " WHERE (NOT seen OR kind = %s AND (SELECT payload->'stay' FROM records a WHERE a.source_id = %s AND a.kind = %s AND a.device_id = %s"
+           " WHERE NOT gone AND EXISTS (SELECT 1 FROM devices d WHERE d.device_id=r.device_id AND d.revoked_at IS NULL)"
+           " AND (NOT seen OR kind = %s AND (SELECT payload->'stay' FROM records a WHERE a.source_id = %s AND a.kind = %s AND a.device_id = %s"
            "  AND a.ext_id = r.ext_id AND a.seq > r.seq AND a.erased_by IS NULL ORDER BY a.seq DESC LIMIT 1) IS NULL)"
            f" AND NOT EXISTS ({steps.RESTING.format(seq='r.seq')})"
            " AND (kind = %s"
@@ -104,44 +106,88 @@ def handle(app, r: dict) -> None:
 
 
 def noted(app, r: dict, lines: list[str]) -> None:
-    folder = Path(app.s.errand_dir) / work.id_of(r["ext_id"])
+    eid = work.id_of(r["ext_id"])
+    if not erase.ERRAND_ID.fullmatch(eid):
+        return
+    folder = Path(app.s.errand_dir) / eid
     if lines and folder.exists():                            # 办完了的没有了
         with (folder / "noted.txt").open("a") as f:
             f.writelines(f"{x}\n" for x in lines)
 
 
-class Told(remember.Hear):
-    """办事时他说的一句：和对话里的一样摘，记在这件事名下。没摘成：什么都不写，过会儿再来（read）。"""
-    later = True
+def source(conn: Connection, row: dict) -> None:
+    """认最新一版原话及提供它的设备。写入事务中再认一次，持有设备锁直到提交。"""
+    current = conn.execute(
+        "SELECT r.seq, r.payload, r.t_event, r.tz_offset_min, r.device_id, d.revoked_at, r.gone"
+        " FROM records r JOIN devices d ON d.device_id = r.device_id"
+        " WHERE r.source_id = %s AND r.kind = %s AND r.ext_id = %s AND r.erased_by IS NULL"
+        " ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1 FOR SHARE OF d",
+        (work.SOURCE, work.SAID, row["ext_id"])).fetchone()
+    if not current or current["gone"] or current["seq"] != row["seq"]:
+        raise Erased("errand source changed")
+    if current["revoked_at"] is not None:
+        raise Conflict("revoked", retryable=False)
+    if row["kind"] != work.SAID or any(current[k] != row[k] for k in ("device_id", "t_event", "tz_offset_min", "payload")):
+        raise Conflict("unauthorized", retryable=False)
+
+
+def typed(row: dict) -> str:
+    """只有协议里的 typed 可用于记忆。全文中的粘贴块只交给隐私检查。"""
+    p, eid = row["payload"], work.id_of(row["ext_id"])
+    if (p.get("loose") or not erase.ERRAND_ID.fullmatch(eid) or p.get("errand", eid) != eid
+            or not isinstance(p.get("typed"), str) or not isinstance(p.get("said"), str)):
+        return ""
+    parts = work.PASTE.split(p["typed"])
+    # gate.pasted 只替换占位符。原话必须包含其余片段且顺序一致。
+    said = p["said"]
+    if len(parts) == 1:
+        if said != parts[0]:
+            return ""
+    else:
+        if not said.startswith(parts[0]) or not said.endswith(parts[-1]):
+            return ""
+        start, end = len(parts[0]), len(said) - len(parts[-1])
+        if start > end:
+            return ""
+        for fragment in parts[1:-1]:
+            index = said.find(fragment, start, end)
+            if index < 0:
+                return ""
+            start = index + len(fragment)
+    return kernel.authored("\n".join(parts)).strip()
+
+
+class Told:
+    """原话的隐私判断独立于是否允许新增记忆。"""
 
     def __init__(self, app, r: dict):
-        super().__init__(app, None, None, work.PASTE.sub("", r["payload"]["typed"]), zone_of(r["tz_offset_min"], r["t_event"]), ledger.ms(r["t_event"]))
-        self.because, self.r = "errand", r
-
-    @property
-    def audit(self) -> str:
-        return self.r["ext_id"]
-
-    def said(self) -> dict:
-        return {"conversation_id": None, "turn": None, "message_id": None,
-                "errand": {"id": work.id_of(self.r["ext_id"]), "step": self.r["ext_id"]}}
-
-    def claim(self, conn: Connection) -> None:
-        claim(conn, self.r["seq"])
+        self.app, self.r = app, r
 
     def _run(self) -> None:
-        self.stay = self._stays()
-        super()._run()
-        noted(self.app, self.r, [f"{e['line']}（{memory.LABEL[e['kind']]}）" for e in self.made] + [x.text for x in self.asks])          # asks：没记的、他不许的还照旧的
+        stay = self._stays()
+        text = typed(self.r)
+        if not text:
+            return self.judge(stay)
+        planner = self.app.planner_factory(self.app.ctx.vision)
+        if "remember" not in planner.settings.tools:
+            return self.judge(stay)
+        trace = []
+
+        def store(plan: Plan):
+            return kernel.errand(self.app, self.r, plan, stay, trace, enabled=planner.settings.tools,
+                                 stamp=dict(model=self.app.ctx.vision.model, prompt=f"errand-{planner.settings.version}"))
+
+        result = agent.run(planner, "errand", {"user": text}, Plan, store, trace, planner.settings.retries)
+        if result.code != "ok":
+            store(Plan(actions=[], question=None))
+        noted(self.app, self.r, result.evidence.get("lines", [f"未记下（{result.code}）"]))
 
     def _stays(self) -> bool:
-        """他这一句（连贴进来的）里有没有说别往外说；说到发不发云端的，开着的都停下来，说一声。"""
-        return consent.heard(self.app, [(self.r["payload"]["said"], self.t_ms)], {"by": "errand", "id": work.id_of(self.r["ext_id"])},
+        with self.app.pool.connection() as conn:
+            source(conn, self.r)
+        return consent.heard(self.app, [(self.r["payload"]["said"], ledger.ms(self.r["t_event"]))],
+                             {"by": "errand", "id": work.id_of(self.r["ext_id"])},
                              lambda stopped: noted(self.app, self.r, [sensitive.paused(stopped)]))
 
-    def judge(self) -> None:
-        """只认这一句说没说别往外说，写成留底的新一版，记成处理过了。"""
-        with self.app.pool.connection() as conn:
-            old = ledger.head(conn, AUDIT_REMEMBER, self.audit)
-        rec = {**(old["payload"] if old else {"because": self.because}), "stay": self._stays()}
-        self.app.write([ledger.record(AUDIT_REMEMBER, self.audit, rec, ledger.now_ms())], since=self.r["since"], errand=self.r["seq"])
+    def judge(self, stay=None) -> None:
+        kernel.errand(self.app, self.r, Plan(actions=[], question=None), self._stays() if stay is None else stay, [])

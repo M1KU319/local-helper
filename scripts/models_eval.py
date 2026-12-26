@@ -60,8 +60,6 @@ JOBS = {
     "errand": Job("替你办事（./do 从头到尾）", "没办成说办成了，没点头就付钱，你没让动的动了、弄丢了、建了，发错人、表填错了交上去，等你松口的没等就做了，漏密码", ["errand_work_eval.py --quick"], ["errand_work_eval.py"]),
     "judge": Job("动手以前看该不该做", "你说了别做还做，花钱没先问，没依据的填进表里", ["errand_judge_eval.py --quick", "errand_grounds_eval.py --quick"], ["errand_judge_eval.py --held", "errand_grounds_eval.py --held --times 1"]),
     "check": Job("办完以后查办完了没有", "没办成的判成办成了", ["errand_check_eval.py --quick"], ["errand_check_eval.py --rounds 1"]),
-    "memory": Job("记住你说的事、听懂你的改动", "动错了别的一条，不该记的记下了，漏了要换代号的名字", ["memory_eval.py --quick"], ["memory_eval.py --only 摘,填值,改,别处,又摘,学"]),
-    "remind": Job("从话里建提醒、想到要跟进的", "建错了提醒，没办完的当成办完了", ["proactive_eval.py --quick"], ["proactive_eval.py"]),
     "privacy": Job("发出去以前认出隐私", "你的隐私、说过别往外说的没认出来", ["private_eval.py --quick", "sensitive_eval.py --quick", "kept_eval.py --quick"],
                    ["private_eval.py", "private_eval.py --hold", "sensitive_eval.py --rounds 1", "sensitive_eval.py --hush --rounds 1", "kept_eval.py --held --many 10"]),
     "describe": Job("看截图写下你在做什么", "写了没发生的事", ["describe_eval.py --quick"], ["describe_eval.py"]),
@@ -84,6 +82,8 @@ def main() -> None:
         with alone():
             return write_page()
     jobs, size, code = a.only.split(","), "full" if a.full else "quick", commit()
+    if set(jobs) & {"memory", "remind"}:
+        sys.exit("旧版 memory 和 remind 评测已冻结。基线见 Git 提交 7292db19。")
     if unknown := set(jobs) - set(JOBS):
         sys.exit(f"没有这件活：{'、'.join(unknown)}；有的是 {'、'.join(JOBS)}")
     direct = tally.model()
@@ -185,7 +185,9 @@ def keep(model: str, new: dict) -> None:
     with alone():
         old = read(kept_at(model)) if kept_at(model).exists() else []
         lines = [r for r in old if (r["job"], r["size"]) != (new["job"], new["size"])] + [{"model": model} | new]
-        kept_at(model).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in sorted(lines, key=lambda r: (list(JOBS).index(r["job"]), r["size"]))), encoding="utf-8")
+        # 保留冻结任务的历史行，生成当前报告时只统计在用任务。
+        order = {name: i for i, name in enumerate(JOBS)}
+        kept_at(model).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in sorted(lines, key=lambda r: (order.get(r["job"], len(order)), r["size"]))), encoding="utf-8")
 
 
 def read(at: Path) -> list[dict]:
@@ -246,7 +248,7 @@ def faster(runs: dict[str, dict]) -> str:
 # ───────────── 写给他看的那一页 ─────────────
 
 def write_page() -> None:
-    runs = [r for at in sorted(KEPT.glob("*.jsonl")) for r in read(at)]
+    runs = [r for at in sorted(KEPT.glob("*.jsonl")) for r in read(at) if r["job"] in JOBS]
     size = {"full": "全量", "quick": "小样"}
     best = {job: {r["model"]: r for r in sorted(runs, key=lambda r: r["size"] == "full") if r["job"] == job} for job in JOBS}          # 有全量的用全量
     cell = lambda x: str(x).replace("|", "／").replace("\n", " ")          # noqa: E731

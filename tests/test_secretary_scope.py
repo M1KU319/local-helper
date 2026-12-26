@@ -15,7 +15,7 @@ from test_secretary_period import days  # noqa: F401
 from test_secretary_proactive import inferred, proactive
 
 from local_helper import erase
-from local_helper.secretary import asked, followups, ledger, memory, memos, period, rules, when
+from local_helper.secretary import followups, ledger, memory, memos, period, rules, when
 from local_helper.secretary.client import follow
 
 GEN = "没说几点的提醒定在早上 8 点"
@@ -107,48 +107,6 @@ def test_a_default_and_its_exception_are_both_in_force(lh, env):
     assert t["detail"]["lost"] == [{"id": "h1", "why": "narrower"}]
     t = timed(c, wed)
     assert cited(t) == ["h1"] and t["why"] == f"你说“{on(2)}”，没说几点，按你的习惯「{GEN}」定了 08:00"             # 周末的那条写着周末，不用解释
-
-
-def test_prompts_are_the_same_byte_for_byte_without_topic_lines(lh, env):
-    """没有只管哪一类事的习惯（没有习惯、只有平常的、只有管哪几天的）：摘提醒、找跟进、口述备忘的提示词、schema、版本一字不差，一次也不多问。"""
-    for forms, plain in ((asked.FORMS, (asked.PROMPT, asked.SCHEMA, asked.PROMPT_H, asked.SCHEMA_H)), (followups.FORMS, (followups.INFER, followups.INFER_SCHEMA, followups.INFER_H, followups.INFER_SCHEMA_H)),
-                         (memos.FORMS, (memos.PROMPT, memos.SCHEMA, memos.PROMPT_H, memos.SCHEMA_H)), (memos.INFER_FORMS, (memos.MEMO_INFER, memos.MEMO_INFER_SCHEMA, memos.MEMO_INFER_H, memos.MEMO_INFER_SCHEMA_H))):
-        assert (*forms[False, False], *forms[True, False]) == plain and all("topics" not in str(x) for x in plain)
-        for h in (False, True):
-            assert forms[h, True][0].count("{topics}") == 1 and "topics" in str(forms[h, True][1])
-    c = lh.client()
-
-    def sent() -> list[str]:
-        """同一句话在一个新对话里说一遍，什么都没摘出来：摘提醒、找跟进各收到什么（几点几分不比）。"""
-        n, lh.local.remind = len(lh.local.prompts), True
-        before = lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'")
-        lh.cloud.answers.append(["好的。"])
-        follow(c.send(uid(), uid(), f"{on(5)}提醒我洗车，下周面试"))
-        lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'") > before)
-        return [re.sub(r"\d\d:\d\d", "几点", next(p for p in lh.local.prompts[n:] if k in p)) for k in (ASKED, INFERRED)]
-    none = sent()
-    keep(lh, c, GEN, WEEKEND, "周三跟进的事晚上问我")
-    assert sent() == none
-    for kind, version in (("asked", asked.PROMPT_VERSION), ("inferred", followups.INFER_VERSION)):
-        assert lh.scalar(f"SELECT json_agg(DISTINCT payload->>'prompt') FROM records WHERE kind = 'audit.{kind}'") == [version]
-
-
-def test_a_line_about_one_kind_of_thing(lh, env):
-    """「周末学习的……12 点」：是不是学习，摘提醒的那一次调用顺带答，不另问。周六的日语 12 点，周六的洗车 11 点，周三的日语 8 点；依据说得出没照的那条为什么没照。"""
-    c = lh.client()
-    keep(lh, c, GEN, WEEKEND, STUDY)
-    (jp,) = remind(lh, c, "复习日语", on(5), {"学习": "是"})
-    (p,) = lh.local.asked(ASKED)
-    assert p.count("h3：学习\n") == 1 and STUDY not in p and WEEKEND not in p             # 只给编号和那几个字，几点不给它看
-    assert lh.scalar("SELECT payload->>'prompt' FROM records WHERE kind = 'audit.asked'") == f"{asked.PROMPT_VERSION}+{memory.TOPICS_VERSION}"
-    (car,), (wed,) = remind(lh, c, "洗车", on(5), {"学习": "不是"}), remind(lh, c, "复习统计", on(2), {"学习": "是"})
-    assert [at(env, x) for x in (jp, car, wed)] == ["12:00", "11:00", "08:00"] and len(lh.local.asked(ASKED)) == 3
-    assert [head(env, x)["how"]["fits"] for x in (jp, car, wed)] == [{"h3": "yes"}, {"h3": "no"}, {"h3": "yes"}]
-    t = timed(c, jp)
-    assert f"按你的习惯「{STUDY}」定了 12:00" in t["why"] and cited(t) == ["h3", "h1", "h2"]
-    t = timed(c, car)
-    assert t["why"].endswith(f"按你的习惯「{WEEKEND}」定了 11:00；不是「学习」，没照「{STUDY}」；照的这条比「{GEN}」说得更具体") and t["detail"]["fits"] == {"h3": "no"}
-    assert cited(timed(c, wed)) == ["h1"]
 
 
 def test_cannot_tell_means_the_default_and_he_is_told(lh, env):
@@ -445,20 +403,6 @@ def test_a_followup_by_kind_of_thing_and_by_day(lh, env):
 
 
 HOLDS_STUDY = "SELECT json_agg(json_build_array(kind, payload)) FROM records WHERE payload::text LIKE '%%学习%%'"      # 总账里还有这个词的
-
-
-def test_the_day_of_a_followup_is_decided_before_the_hour():
-    """先定哪一天，再定几点：只管周末的一条，平日的跟进照模型挑的时候；那天的钟点已经过了的，挪到第二天，照第二天的。"""
-    now = datetime(2026, 12, 10, 14, 20, tzinfo=when.zone("Europe/London"))                  # 周四
-    def ways(*lines: str) -> rules.Ways:
-        return rules.clocks([{"id": f"h{n}", "line": x, "rule": rules.read(x)} for n, x in enumerate(lines, 1)])
-    def due(name: str, *lines: str) -> str:
-        return f"{when.bucket(name, now, ways(*lines)).due:%m-%d %H:%M}"
-    evening, noon = "周末跟进的事晚上问我", "跟进的事中午十二点问我"
-    assert due("明天上午", evening) == "12-11 09:00" and due("后天上午", evening) == "12-12 20:00"
-    assert due("明天晚上", noon) == "12-12 12:00" and due("明天晚上", noon, evening) == "12-12 20:00"       # 周五晚上过了中午：到周六，照周末的
-    w = when.bucket("明天晚上", now, ways(noon, evening))
-    assert w.how["followup_habit"]["id"] == "h2" and {"id": "h1", "why": "narrower"} in w.how["lost"]
 
 
 def test_a_voice_memo_uses_the_same_field(lh, env):

@@ -73,11 +73,13 @@ def item(kind: str, line: str) -> dict:
 
 
 def tell(lh, c, line: str, items: list[dict]) -> None:
-    lh.local.remember, lh.local.answers[REMEMBER] = True, {"items": items}
+    lh.local.plan = {"actions": [
+        dict(tool="remember", kind=x["type"], line=x["line"], section=x.get("section"), values=x.get("values"),
+             starts=None, ends=None, replaces=x.get("replaces"), version=x.get("version")) for x in items], "question": None}
     lh.local.prepare = {"materials": [], "question": "好", "entities": []}
     lh.cloud.answers = [["好的。"]]
     assert follow(c.send(uid(), uid(), line))["end"]["type"] == "done"
-    lh.local.remember, lh.cloud.answers = False, []
+    lh.local.plan, lh.cloud.answers = {"actions": [], "question": None}, []
 
 
 def files(lh) -> tuple[Path, Path]:
@@ -127,10 +129,12 @@ def told_errand(lh, c, line: str) -> None:
     from local_helper.projections import errand
     from local_helper.secretary import errands
     now, step = ledger.now_ms(), f"2026-12-20-153012/s{uuid.uuid4().hex}"
-    lh.local.answers[REMEMBER] = {"items": [item("habit", line)]}
+    lh.local.plan = {"actions":[dict(tool="remember", kind="habit", line=line, starts=None, ends=None,
+                                    replaces=None, version=None, values=[])], "question":None}
     lh.env.w.upload([{"source": errand.SOURCE, "kind": errand.SAID, "ext_id": step, "t_event_ms": now, "t_captured_ms": now,
                       "tz_offset_min": 0, "payload": {"session": "s", "turn": 0, "said": line, "typed": line}}])
     lh.wait(lambda: errands.next_waiting(lh.app) is None)
+    lh.local.plan = {"actions":[], "question":None}
 
 
 PATHS = {

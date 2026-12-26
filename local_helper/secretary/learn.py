@@ -19,11 +19,10 @@
 你答过“不是”的不再问：说的是一件事的，哪一天、几点都不再问，也不拿它去凑一类；说的是一类的，那一类不再问，里面单独的一件不算。要改主意，在对话里说。
 同一样的一次还在问（没到一周）：这一处先不看，等它答了、过期了再看。问了一周没答，当没答，不当“不是”：卡片还能点，后来的改动照常看。
 这条路上不放开他不许的（memory.banned、rules.barring_line）：那几样只认他自己说清楚的话。
-在“秘书”对话里发“〈因为哪几次改动〉以后都这样吗：〈习惯〉（〈别的照旧〉）”（reason learn），App 给三个按钮：是 / 只这一次（问在用的一条还照不照着办的：不是）/ 改一下再记；你紧接着打字答一声“对”“不用”也算（typed），
-一连问了几次、只答了一声的，不猜是哪一次，问你。发以前再看一眼（stale）：那几处改动撤销了的、这时已经记着的，不发。
+在“秘书”对话里发“〈因为哪几次改动〉以后都这样吗：〈习惯〉（〈别的照旧〉）”（reason learn），App 给三个按钮：是 / 只这一次（问在用的一条还照不照着办的：不是）/ 改一下再记。发以前再看一眼（stale）：那几处改动撤销了的、这时已经记着的，不发。
 这条消息、问的那次（chat.learn，里面也存着这一句）跟着它引的那几条更正、那几条推后的提醒（of）和引着的习惯（cites）删（erase.py）。和跟进、清单的消息一样守时段和每天的条数（heartbeat.left）。
 
-答（answer，PATCH /v1/learn/{id}，或者打字）：是 → 记一条习惯（origin learned，指到这次问和那条更正）进「我的习惯.md」，写一条决定记录（remember），
+答（answer，PATCH /v1/learn/{id}）：是 → 记一条习惯（origin learned，指到这次问和那条更正）进「我的习惯.md」，写一条决定记录（remember），
 程序读得出的当场就管着程序，它要换掉的几条（over：编号和那时的那一句，后来改过的不换）标成被它换掉；改一下再记 → 照你改的字记；只这一次 → 记下你不要，以后照旧。答完说一句以后有什么不一样（effect）。
 留底：每看完一条更正写一条 audit.learn（ext_id 是更正的编号），每看完一组推后的写一条（ext_id 是 周号/哪一样）：给模型看了哪几处（shown）、它答的（drafted）、
 是哪一种（kind）、程序写的一句（line）、为什么没问（skipped）、提示词版本、用时。
@@ -52,8 +51,7 @@ from ..gateway import Erased
 from ..projections import errand as work
 from ..pseudonym import luhn_ok
 from ..vision import BadAnswer, ModelUnavailable, schema
-from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, period, phrase, plain, rules, when
-from .plain import agrees, declines
+from . import AUDIT_LEARN, AUDIT_WEEKLY, DECISION, HABIT, INBOX, LEARN, REMINDER, SERVER, SOURCE, consent, corrections, decisions, ledger, memory, period, phrase, plain, rules, when
 from .remember import known_people
 
 AGAIN = timedelta(days=90)          # 这么久以内的改动拿来一起看
@@ -691,34 +689,6 @@ def send(app, now: datetime, room) -> int:
 
 # ───────────── 答 ─────────────
 
-_SO = re.compile("^(?:对|是|嗯|好|行|可以)*(?:的|啊|呀)?[,，]?(?:以后)?(?:都|就)?(?:照?这样|这么办|这么来|照办|照着办)(?:吧|办|来|就行|好了)?[。.!！~]*")
-_ONCE = re.compile("(?:不是|不|没有?)?(?:的|啊|呀)?[,，]?(?:就|只|只是|仅仅?)(?:这一?次|这一?回|那一?次|今天)(?:这样)?(?:而已|吧|啦|的)?[。.!！~]*")
-_KEEP = re.compile("(?:先|还是|就)?(?:留着|留下|保留|继续)(?:吧|照办|照着办)?[。.!！~]*|(?:还是?)?照(?:着|它|旧)?办(?:吧)?[。.!！~]*")
-_DROP = re.compile("(?:那就|就|把它)?(?:去掉|删掉|删了|取消|不要了|不用照着?办了?)(?:它|这条|吧|了)*[。.!！~]*")
-
-
-def typed(conn, conversation: str, message_id: str, t_ms: int, text: str) -> tuple[list[dict], str] | None:
-    """他在“秘书”对话里紧接着“以后都这样吗”打的一句，整句只是答应、只是说不：（在问的那几次，yes / no）。他上一句以后一连问了几次的，几次都在里面：不知道答的是哪一次。
-    中间又说过别的、最后一条不是这样问的、问了过一周（LAPSE）、整句还有别的字的：不是在答它。"""
-    if conversation != INBOX:
-        return None
-    ids: list[str] = []
-    for r in conn.execute("SELECT kind, payload FROM records WHERE source_id = %s AND kind = ANY(%s) AND payload->>'conversation_id' = %s AND erased_by IS NULL"
-                          " AND ext_id <> %s AND t_event < to_timestamp(%s / 1000.0) AND t_event > to_timestamp(%s / 1000.0) ORDER BY t_event DESC, seq DESC",
-                          (SOURCE, [MESSAGE, PROACTIVE], INBOX, message_id, t_ms, t_ms - LAPSE.total_seconds() * 1000)):
-        if r["kind"] != PROACTIVE or r["payload"]["reason"] != "learn" or not r["payload"].get("learn_id"):
-            break
-        ids.append(r["payload"]["learn_id"])
-    cards = [x["payload"] for x in heads(conn, " AND r.ext_id = ANY(%s)", (ids,)) if x["payload"]["status"] == "asked"] if ids else []
-    if not cards:
-        return None
-    keep, text = all(x["about"].startswith(KEEP) for x in cards), text.strip()
-    if agrees(text) or _SO.fullmatch(text) or keep and _KEEP.fullmatch(text):
-        return cards, "yes"
-    # 「算了」：要去掉那条习惯，还是不想答这一问，说不准：问要不要留着的时候不算
-    return (cards, "no") if (declines(text) and not (keep and "算了" in text)) or _ONCE.fullmatch(text) or keep and _DROP.fullmatch(text) else None
-
-
 def _usual(line: str, hs: list[dict]) -> str:
     """没记那一句，它管的那些以后照什么：照在用的哪一条（hs），还是程序的默认。有只管哪一类事的几条，看不出归不归它们的，只说照旧。"""
     rule = rules.read(line)
@@ -752,15 +722,14 @@ def _stays(old: dict, line: str, rule: dict | None) -> bool:
 
 
 def _dated(line: str) -> str:
-    """他改的一句打头说了只到哪天的（「到一月十号为止，……」）：写成末尾带日子的，和在对话里说的一样（remember.py）。整句就是一条规矩的（「周末……」是每个周末）、去掉日子也读不成的不动。"""
+    """他改的一句打头说了只到哪天的（「到一月十号为止，……」）：写成末尾带日子的，保留文件里的有效期格式。整句就是一条规矩的（「周末……」是每个周末）、去掉日子也读不成的不动。"""
     got = rules.lasts(line, period.today())
     return period.mark(got[2], got[0], got[1]) if got and rules.read(got[2]) else line
 
 
-def answer(app, lid: str, how: str, line: str | None, device_id: str | None, said: dict | None = None) -> dict:
+def answer(app, lid: str, how: str, line: str | None, device_id: str) -> dict:
     """答一次“以后都这样吗”。是、改一下再记：记一条习惯，已经有一字不差、在用的就指到那一条，出处加上他改的那一处；程序读得出的，当场管着程序。不是：记下不要。
     问的是在用的一条还照不照着办：是，留着；不是，去掉；改一下，改成他写的。答过一样的原样返回；答法不一样：Answered。
-    said：他打字答的（{conversation_id, turn, message_id}），App 里点的是 device_id。
     彻底删了：memory.Gone；没有：memory.NotFound。"""
     files, t, line = app.memory_files(), ledger.now_ms(), line and _dated(line)
     with memory.locked(files.pool) as conn:
@@ -779,12 +748,12 @@ def answer(app, lid: str, how: str, line: str | None, device_id: str | None, sai
                     raise Answered(lid)
                 return ledger.learn_obj(r)
             text = line if how == "edit" else p["line"]
-            rule, by = rules.read(text), {"by": "learned", "learn_id": lid, **(said or {"device_id": device_id})}
+            rule, by = rules.read(text), {"by": "learned", "learn_id": lid, "device_id": device_id}
             now, recs = memory.as_now(conn, (HABIT,)), []
             using = [e for e in now.values() if e["status"] == "active"]
             keep = p["about"].startswith(KEEP)
             old = next((e for e in using if keep and (e["id"], e["line"]) == (p["habit_id"], p["line"])), None)          # 问完他自己改过的：答的不是现在这一句
-            done = {**p, "status": STATUS[how], "answered": {**(said or {"device_id": device_id}), "t_ms": t}, "effect": _effect(p, how, text, rule, old, using)}
+            done = {**p, "status": STATUS[how], "answered": {"device_id": device_id, "t_ms": t}, "effect": _effect(p, how, text, rule, old, using)}
             if keep and old is None and how != "edit":
                 done["effect"] = "那条习惯你后来改过了，没动它" if any(e["id"] == p["habit_id"] for e in using) else "那条习惯已经不在用了"
             elif how != "no" and period.past(text):

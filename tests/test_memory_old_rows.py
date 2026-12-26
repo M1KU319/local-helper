@@ -3,13 +3,16 @@ about 的那些行。换上新版以后，记着的一条不少、照旧管着�
 
 from __future__ import annotations
 
-from datetime import datetime
+import json
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from test_installed_rows import start, was  # noqa: F401
 from test_secretary import FILL, LEARN, uid
-from test_secretary_learn import corrs, fill_rules, head, learns, read, remind, talk
+from test_secretary_learn import corrs, fill_rules, head, learns, read
+from local_helper.secretary.client import follow
+from local_helper.secretary import when
 from test_secretary_memory import fact, heads, say
 from test_secretary_proactive import proactive
 
@@ -34,6 +37,32 @@ def old(lh, was):  # noqa: F811
     return lh.client(), was
 
 
+def act(lh, c, conv, text, action):
+    def decide(prompt):
+        seen = json.loads("{" + prompt.split("\n{")[-1])["input"]["memory"]
+        return {"actions": [action({x["id"]: x for x in seen})], "question": None}
+    lh.local.plan = decide
+    lh.cloud.answers.append(["好的。"])
+    try:
+        assert follow(c.send(conv, uid(), text))["end"]["type"] == "done"
+    finally:
+        lh.local.plan = {"actions": [], "question": None}
+
+
+def scheduled(lh, c, text, hour, days=1):
+    def decide(memory):
+        if days == 1:
+            if hour == 9:
+                assert "h1" not in memory
+            else:
+                assert memory["h1"]["rule"]["at"] == f"{hour:02}:00"
+        day = datetime.now().date() + timedelta(days=days)
+        schedule = dict(zone=when.local_zone(), at=f"{day}T{hour:02}:00:00", repeat=None, until=None)
+        return dict(tool="remind", text=text, schedule=schedule)
+    act(lh, c, uid(), text, decide)
+    return lh.scalar("SELECT reminder_id FROM chat_reminders WHERE text=%s ORDER BY record_seq DESC LIMIT 1", text)
+
+
 def rows(env) -> int:
     return env.scalar("SELECT count(*) FROM records WHERE kind IN ('chat.fact', 'chat.habit')")
 
@@ -41,6 +70,8 @@ def rows(env) -> int:
 def test_everything_remembered_before_is_still_there_and_governs(lh, env, old):
     """那一页一条不少、一字不差、次序一样；读回文件不多写一版。管着程序的几样和以前一样；他不许的还是不许的。"""
     c, was = old
+    # Let background provenance and private-value backfills finish before measuring a read.
+    lh.app.fill_memory()
     n = rows(env)
     now = c.memory()
     assert [{k: m[k] for k in ("id", "kind", "line", "section", "status", "origin")} for m in now] == [
@@ -51,11 +82,10 @@ def test_everything_remembered_before_is_still_there_and_governs(lh, env, old):
     with env.pool.connection() as conn:
         hs, day = memory.governing(conn), datetime.now().date()
         assert {e["id"] for e in hs if memory.banned(e)} >= {"h3"}
-        ways = rules.clocks(hs)
-        assert ways.about is not None
+        assert any(e.get("rule", {}) and e["rule"]["kind"] == "time" for e in hs)
         assert rules.window(hs, (9, 21), day)[0] == (8, 22) and rules.daily(hs, 5, day)[0] == 6
     assert {i: e["rule"]["kind"] for i, e in h.items() if e["rule"]} == {"h1": "time", "h6": "hours", "h7": "daily", "h9": "lead"}
-    rid = remind(lh, c, uid(), "明天提醒我寄快递", "寄快递", "明天")
+    rid = scheduled(lh, c, "寄快递", 8)
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 8
     c.sync("0")
 
@@ -66,10 +96,10 @@ def test_he_can_edit_and_drop_what_was_remembered_before(lh, env, old):
     lh.local.answers[FILL] = fill_rules({"没说几点的提醒都定在早上 7 点": {**rules.NONE, "kind": "time", "at": "07:00"}})
     c.rewrite("h1", "没说几点的提醒都定在早上 7 点")
     read(lh)
-    rid = remind(lh, c, uid(), "明天提醒我寄快递", "寄快递", "明天")
+    rid = scheduled(lh, c, "寄快递", 7)
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 7
     c.rewrite("h1", None)
-    rid = remind(lh, c, uid(), "明天提醒我洗车", "洗车", "明天")
+    rid = scheduled(lh, c, "洗车", 9)
     assert datetime.fromtimestamp(head(env, rid)["due_ms"] / 1000).hour == 9
     c.rewrite("h3", None)
     assert "h3" not in {m["id"] for m in c.memory()} and "别给房东打电话" not in Path(lh.settings.habits).read_text()
@@ -96,7 +126,7 @@ def test_the_card_asked_before_can_still_be_answered(lh, env, old):
     assert not proactive(env, "job_failed") and [m["text"].split("以后都这样吗：")[-1].split("（是：")[0] for m in proactive(env, "learn")[n:]] == ["修东西的事晚上再问我"]
     assert [x["status"] for x in learns(env) if x["line"] == "修东西的事晚上再问我"] == ["asked"]
     # 装上以后他又改一处，照样看
-    rid = remind(lh, c, uid(), "后天提醒我修门铃", "修门铃", "后天")
+    rid = scheduled(lh, c, "修门铃", 8, days=2)
     c.rewrite("f3", "住在约克")
     seen = env.scalar("SELECT count(*) FROM records WHERE kind = 'audit.learn'")
     c.reminder(rid, due_ms=head(env, rid)["due_ms"] + 7_200_000)
@@ -111,7 +141,9 @@ def test_changes_from_before_count_with_new_ones(lh, env, old):
     before = {k["correction_id"] for k in corrs(env)}
     assert len(before) == len({r["ext_id"] for r in was["tables"]["records"] if r["kind"] == "chat.correction"})
     conv = was["conversation"]
-    talk(lh, c, conv, "妹妹那条不对", [{"target": "f1", "action": "undo"}])
+    def forget(memory):
+        return dict(tool="forget", target="f1", version=memory["f1"]["version"])
+    act(lh, c, conv, "妹妹那条不对", forget)
     assert heads(env)["f1"]["status"] == "removed" and len(corrs(env)) == len(before) + 1
     (k,) = [k for k in corrs(env) if k["correction_id"] not in before]
     c.correction(k["correction_id"], status="undone")

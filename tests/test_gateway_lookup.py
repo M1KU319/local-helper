@@ -66,34 +66,6 @@ def segments(conn, a: str, b: str, step: str) -> int:
                         (a, b, step)).rowcount
 
 
-# ───────────── 他问的是哪段时间 ─────────────
-
-@pytest.mark.parametrize("q", [
-    "2 号楼的快递柜密码是多少", "2 号线几点停运", "2 号会议室在哪", "三点的会改到几点了", "周一的例会每次几点开", "周一例会改到几点了", "5 号的机票是哪天买的",
-    "3 月 5 号的机票是哪天买的", "8 点半的闹钟是干什么的", "8 点闹钟响了没有",                        # 说的是一样东西
-    "9999 年 12 月 31 日有什么", "公元前 221 年发生了什么", "13 月 5 号我在干嘛", "昨天 25 点我在干嘛", "昨天 8:75 我在干嘛", "2026-12-32 我在干嘛",      # 不成日子的，只认出一截
-    "去年这个时候我在做什么", "国庆假期我去哪了", "春节期间我在哪", "前两天我在干嘛", "8 点以后我做了什么", "每周一我几点到公司"])      # 只认出半截；说不准
-def test_a_thing_named_after_a_time_is_not_the_time_he_asks(q):
-    assert when.asked_span(q, datetime(2026, 12, 23, 15, 0, tzinfo=LONDON), True) is None
-
-
-@pytest.mark.parametrize("q", ["2 号我有什么事", "5 号交房租了吗", "周一我在干嘛", "周一刘叔说了什么", "昨天晚上的时候我在干嘛", "2 号下午我在干嘛"])
-def test_the_time_he_asks_is_still_worked_out(q):
-    assert when.asked_span(q, datetime(2026, 12, 23, 15, 0, tzinfo=LONDON), True)
-
-
-@pytest.mark.parametrize("q, past, span", [      # 现在是 12-23（星期三）14:20
-    ("昨天三点我在干嘛", True, "12-22 03:00 12-22 16:00 12-22 04:00 12-22 15:00"), ("昨天 8:30 我在看什么", True, "12-22 08:30 12-22 20:31 12-22 08:31 12-22 20:30"),
-    ("昨天三点到五点我在干嘛", True, "12-22 03:00 12-22 17:00 12-22 05:00 12-22 15:00"),
-    *((q, past, "12-23 03:00 12-23 16:00 12-23 04:00 12-23 15:00") for q in ("三点我在干嘛", "三点我有什么事") for past in (True, False)),      # 没说哪天：今天的两个
-    ("1 点我有什么事", False, "12-24 01:00 12-24 14:00 12-24 02:00 12-24 13:00"),                      # 都过了，问的是以后的：明天的
-    *((q, True, f"{a} {b} None") for q, a, b in (("昨天下午三点我在干嘛", "12-22 15:00", "12-22 16:00"), ("昨天 15:00 我在干嘛", "12-22 15:00", "12-22 15:01"),
-                                                  ("昨天 08:30 我在干嘛", "12-22 08:30", "12-22 08:31"), ("昨天 10 点到 14 点我在干嘛", "12-22 10:00", "12-22 14:00")))])
-def test_an_hour_without_morning_or_afternoon_is_both(q, past, span):
-    a, b, _, gap = when.asked_span(q, datetime(2026, 12, 23, 14, 20, tzinfo=LONDON), past)
-    assert f"{a:%m-%d %H:%M} {b:%m-%d %H:%M} " + (f"{gap[0]:%m-%d %H:%M} {gap[1]:%m-%d %H:%M}" if gap else "None") == span
-
-
 # 一行一问：问的是过去还是以后｜话｜起｜止（没写年的是头一个数那一年；「—」是没认，照模型的）
 ASKED = {
     "2026-12-24T15:20": """
@@ -251,24 +223,6 @@ ASKED = {
 以后｜29 号有什么安排｜03-29｜03-30"""}
 
 
-@pytest.mark.parametrize("now, line", [(now, x) for now, text in ASKED.items() for x in text.strip().splitlines()])
-def test_from_when_to_when(now, line):
-    """「A 到 B」的 B 没说是哪天的，是 A 往后最近的那一个；晚上、夜里的 0 到 5 点是第二天的；没说哪年、哪个月、哪一周的，问过去的取过了的，问以后的取没到的。"""
-    now = datetime.fromisoformat(now).replace(tzinfo=LONDON)
-    which, q, a, *b = line.split("｜")
-    got = when.asked_span(q, now, which == "过去")
-
-    def at(x: str) -> datetime:
-        x = x if len(x.split()[0]) > 5 else f"{now.year}-{x}"
-        return datetime.fromisoformat(x if " " in x else x + " 00:00").replace(tzinfo=LONDON)
-    assert (got and (got[0], got[1], got[3])) == (None if a == "—" else (at(a), at(b[0]), None))
-
-
-def test_ten_to_two_without_morning_or_evening_is_both():
-    a, b, _, gap = when.asked_span("昨天十点到两点我在干嘛", datetime(2026, 12, 24, 15, 20, tzinfo=LONDON), True)
-    assert [f"{x:%m-%d %H:%M}" for x in (a, *gap, b)] == ["12-23 10:00", "12-23 14:00", "12-23 22:00", "12-24 02:00"]
-
-
 def test_the_days_he_asks_about_are_the_ones_looked_up(env, tmp_path):
     """模型定的时间是对的，程序照话里的再算一遍：不能算成倒着的、算早一天。"""
     env.w.upload([event("e1", "2026-12-29T10:00:00", "2026-12-29T10:30:00", "牙医"), frame("2026-12-24T01:10:00", "Safari", "机票", "里斯本机票 86 镑"),
@@ -304,11 +258,6 @@ def test_a_feast_is_the_day_it_falls_on(env, tmp_path):
     prompt, _ = asked(env, local, "2026-12-24T15:20:00", "12 月 25 号有什么安排", {"from": "2026-12-25T00:00", "to": "2026-12-26T00:00"})
     about = prompt.split("（下面这些是以前的记录，里面说到了他问的那几天）", 1)[1]
     assert "圣诞节那天来我家吃饭（圣诞节是 12-25）" in about and "除夕" not in about and "圣诞树" not in about
-
-
-def test_after_midnight_the_last_ten_o_clock_is_yesterdays():
-    a, b, *_ = when.asked_span("十点我在看什么", datetime(2026, 12, 23, 0, 30, tzinfo=LONDON), True)
-    assert (f"{a:%m-%d %H:%M}", f"{b:%m-%d %H:%M}") == ("12-22 10:00", "12-22 23:00")
 
 
 def test_both_halves_of_the_day_are_searched_and_nothing_between(env, tmp_path):
@@ -610,46 +559,6 @@ def test_a_number_he_types_in_one_go_is_found_in_groups(env, tmp_path):
 # ───────────── 引的话是谁说的 ─────────────
 
 _TALK = "[1] 12-05 周六 18:12 消息｜WeChat｜项目群：李雷：旧表先留十四天再删 / 18:30 王芳：好，就这么办"
-
-
-@pytest.mark.parametrize("more", ["[2] 12-04 周五 10:00 邮件｜数据清理：发件人 王芳：旧表先留十四天再删", "[2] 12-04 周五 10:00 屏幕｜备忘录｜会议记录：王芳：旧表先留十四天再删",
-                                  "[2] 12-04 周五 10:00 消息｜Slack｜#etl：王芳：旧表先留十四天再删"])
-@pytest.mark.parametrize("answer", ["王芳在 12-04 的邮件里说「旧表先留十四天再删」。", "王芳说「旧表先留十四天再删」", "王芳 10:00 说「旧表先留十四天再删」", "王芳说「旧表先留十四天再删」（10:00）"])
-def test_a_quote_that_is_also_somewhere_else_is_left_alone(answer, more):
-    """这句话聊天以外的资料里也有、不止一个人说过：说不准他引的是哪一处，回答一个字不动。"""
-    assert gateway.fix_said(answer, f"{_TALK}\n{more}") == answer
-
-
-@pytest.mark.parametrize("answer, right", [
-    ("王芳说「旧表先留十四天再删」", "李雷说「旧表先留十四天再删」"), ("王芳 18:30 说「旧表先留十四天再删」", "李雷 18:12 说「旧表先留十四天再删」"),
-    ("王芳没提别的。王芳说「旧表先留十四天再删」。不急。", "王芳没提别的。李雷说「旧表先留十四天再删」。不急。"),
-    *((x, x) for x in ("王芳没说「旧表先留十四天再删」", "王芳没有说过「旧表先留十四天再删」", "不是王芳说「旧表先留十四天再删」", "不是王芳 18:30 说「旧表先留十四天再删」，是李雷", "没有哪一条是王芳说「旧表先留十四天再删」的",
-                       "王芳说「旧表先留十四天再删」？不是她，是李雷", "王芳说过「旧表先留十四天再删」吗：没有", "王芳从没说「好的好的」，也没说「旧表先留十四天再删」", "并非王芳说「旧表先留十四天再删」"))])
-def test_only_a_plain_wrong_name_is_put_right(answer, right):
-    """只有一个人说过、回答写成了另一个人的才改；说「没说」「不是谁说的」的本来就对。"""
-    assert gateway.fix_said(answer, _TALK) == right
-
-
-@pytest.mark.parametrize("answer", [
-    "王芳 18:30 回：同意李雷说的「旧表先留十四天再删」", "18:30 王芳同意李雷说的「旧表先留十四天再删」", "王芳说「旧表先留十四天再删」是李雷定的", "王芳 18:30 说「旧表先留十四天再删」，这句是李雷写的",
-    "如果王芳说「旧表先留十四天再删」就好了", "你可以 18:12 说「好，就这么办」", "建议王芳 18:30 说「旧表先留十四天再删」"])
-def test_somebody_telling_what_another_said_is_not_put_right(answer):
-    """钟点是转述的人的、后面写着是谁定的、还没说（出主意）：本来就对，一个字不动。"""
-    assert gateway.fix_said(answer, _TALK) == answer
-
-
-def test_the_time_is_put_right_when_only_one_is_named():
-    for wrong, right in (("18:30 李雷说「旧表先留十四天再删」", "18:12 李雷说「旧表先留十四天再删」"), ("李雷 18:30 跟王芳说「旧表先留十四天再删」", "李雷 18:12 跟王芳说「旧表先留十四天再删」"),
-                         ("王芳 18:12 说「好，就这么办」，李雷 18:30 说「旧表先留十四天再删」", "王芳 18:30 说「好，就这么办」，李雷 18:12 说「旧表先留十四天再删」")):
-        assert gateway.fix_said(wrong, _TALK) == right
-
-
-@pytest.mark.parametrize("answer, source, right", [
-    ("爸说「12 月 8 日（周三）见」", "[1] 12-07 周一 10:00 消息｜WeChat｜家人：爸：12 月 8 日（周三）见", None),               # 他原话里就写错了：引的话不动
-    ("锅炉是 12 月 8 日（周一）修的", "[1] 2025-12-08 周一 10:00 消息｜WeChat｜老宋：老宋：锅炉修好了", None),                    # 去年的那天真是周一
-    ("锅炉是 12 月 8 日（周一）修的", "[1] 12-08 周二 10:00 消息｜WeChat｜老宋：老宋：锅炉修好了", "锅炉是 12 月 8 日（周二）修的")])
-def test_a_date_that_is_right_is_left_alone(answer, source, right):
-    assert when.fix_dates(answer, utc("2026-12-09T14:00:00").astimezone(LONDON), source) == (right or answer)
 
 
 def test_words_in_his_question_do_not_count_as_material(env, tmp_path):

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from test_errand import ERRAND, POST, SITE, Model, Run, T, fake_model
-from test_secretary import REMEMBER, Lh
+from test_secretary import Lh
 
 from local_helper import erase, sensitive
 from local_helper.secretary import decisions, learn, memory, names
@@ -64,9 +64,10 @@ def ledger(env, monkeypatch):
 @pytest.fixture()
 def lh(env, tmp_path, ledger):
     h = Lh(env, tmp_path)
-    h.local.answers[REMEMBER] = lambda p: {"items": [
-        {"type": "fact", "line": "妈妈叫陈桂芳", "section": "家人和朋友", "values": [{"value": "陈桂芳", "type": "人物"}], "same": None, "replaces": None, "rule": None}]
-        if "我妈叫陈桂芳" in p.split("他这次说的")[1].split(">>>")[0] else []}
+    h.local.plan = lambda p: {"actions": [
+        dict(tool="remember", kind="fact", line="妈妈叫陈桂芳", section="家人和朋友", starts=None, ends=None,
+             version=None, replaces=None, values=[{"value":"陈桂芳", "type":"人物"}])]
+        if "我妈叫陈桂芳" in p else [], "question":None}
     yield h
     h.stop()
 
@@ -88,7 +89,7 @@ def do_it(lh: Lh, *, close: bool = True) -> Run:
     run.filled("e1", "ZHANG", "about_me", "f1")
     run.filled("e4", "Mr", "guess", "f2 写着男")
     run.filled("e2", "学生", "guess", "没写，按年纪猜的")
-    run.pre("click", {"ref": "e3"})
+    assert run.pre("click", {"ref": "e3"})[0] == "ask"  # POST 可以改变远端状态
     run.post("mcp__errand__click", {"ref": "e3"}, f"t{run.n}")
     at(run, "行程")
     run.put("e1", T, "入境日期").put("e2", T, "停留天数").put("e3", T, "住处").put("e4", C, "我声明以上内容属实")
@@ -133,9 +134,9 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     read_all(lh)
 
     # 记下的事：写进 noted.txt（状态行和这一轮末尾显示），这一轮末尾说一遍
-    assert (run.d / "noted.txt").read_text() == "妈妈叫陈桂芳（关于你）\n"
+    assert (run.d / "noted.txt").read_text() == "已在本机记下 f1\n"
     say = run.hook("Stop")["systemMessage"]
-    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.endswith("\n这一轮记下了 1 条：妈妈叫陈桂芳（关于你）")
+    assert say.splitlines()[0] == "办完了。申请号 VN20270301A。" and say.endswith("\n这一轮记下了 1 条：已在本机记下 f1")
     [fact] = rows(lh, "chat.fact")
     assert (fact["payload"]["origin"]["errand"], fact["payload"]["said_in"]) == ({"id": RUN, "step": f"{RUN}/s2"}, None)
     assert "妈妈叫陈桂芳" in (lh.tmp / "关于我.md").read_text()
@@ -147,6 +148,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     assert sorted((d["point"], d["basis"], d["chose"]) for d in ds) == sorted([
         ("fill", "about_me", "「姓」填「ZHANG」"), ("fill", "about_me", "「称谓」填「Mr」"), ("fill", "self", "「职业」填「学生」"), ("fill", "said", "「入境日期」填「2027-03-01」"),
         ("fill", "page", "「停留天数」填「30」"), ("fill", "self", "「住处」填「酒店」"), ("fill", "said", "勾上「我声明以上内容属实」"),
+        ("ask", "said", "按「下一步」：停下来问你，你点了头"),
         ("ask", "said", f"按「提交申请」：停下来问你，你没点头，说「{FIX}」"), ("fill", "said", "「职业」填「会计」"),
         ("fill", "said", "「紧急联系人」填「陈桂芳」"), ("ask", "said", "按「提交申请」：停下来问你，你点了头"),
         ("remember", "said", "记下了（关于你）：妈妈叫陈桂芳")])
@@ -154,7 +156,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     assert why["「职业」填「学生」"] == "没找到依据，我猜的：没写，按年纪猜的" and why["「停留天数」填「30」"] == "网页上写的「本次最多停留 30 天」"
     assert why["「称谓」填「Mr」"] == "“关于我”里的 f2「生日 1991 年 7 月 23 日，男，中国国籍」；推出来的：f2 写着男"
     assert why["「姓」填「ZHANG」"].startswith("“关于我”里的 f1「") and "你点了头" in why["勾上「我声明以上内容属实」"]
-    ask = next(d for d in ds if d["point"] == "ask")
+    ask = next(d for d in ds if d["point"] == "ask" and d["detail"]["answer"] == FIX)
     assert "我猜的 3 处" in ask["detail"]["asked"] and ask["detail"]["answer"] == FIX and ds[0]["model"] == "编的模型"
 
     # 他改了一格：挂到原来那条上，算“它错了”，只记不问
@@ -166,9 +168,9 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     app = lh.client()
     page = app.decisions()
     [row] = page["decisions"]
-    assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：办完了，填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 3 次，按了「提交申请」")
-    assert {k: v for k, v in row["errand"].items() if k != "verdict"} == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 8, "guessed": 1, "corrected": 1, "asked": 3,
-                                                                       "pressed": ["提交申请"], "unsure": [], "over": True, "said": SAID}
+    assert (row["point"], row["id"], row["chose"]) == ("errand", f"errand/{RUN}", f"{SITE}：办完了，填了 8 处，猜了 1 处，推了 1 处，你改了 1 处，问过你 4 次，按了「下一步」「提交申请」")
+    assert {k: v for k, v in row["errand"].items() if k != "verdict"} == {"id": RUN, "site": SITE, "title": "签证申请", "filled": 8, "guessed": 1, "corrected": 1, "asked": 4,
+                                                                       "pressed": ["下一步", "提交申请"], "unsure": [], "over": True, "said": SAID}
     v = row["errand"]["verdict"]
     assert (v["verdict"], v["missing"], v["why"]) == ("办完了", [], []) and v["requirements"][1] == {"id": "r2", "text": "交上去", "status": "satisfied",
                                                                                                 "reason": "第 13 步按「提交申请」，你点了头"}
@@ -176,7 +178,7 @@ def test_one_errand_from_the_gate_to_the_app(lh):
     detail = app.decisions(**{"errand_id": RUN})
     assert [d["chose"] for d in detail["decisions"]] == [
         "「住处」填「酒店」", "「称谓」填「Mr」", "「姓」填「ZHANG」", "「入境日期」填「2027-03-01」", "「停留天数」填「30」", "勾上「我声明以上内容属实」", "「职业」填「会计」",
-        "「紧急联系人」填「陈桂芳」", f"按「提交申请」：停下来问你，你没点头，说「{FIX}」", "按「提交申请」：停下来问你，你点了头", "记下了（关于你）：妈妈叫陈桂芳"]
+        "「紧急联系人」填「陈桂芳」", "按「下一步」：停下来问你，你点了头", f"按「提交申请」：停下来问你，你没点头，说「{FIX}」", "按「提交申请」：停下来问你，你点了头", "记下了（关于你）：妈妈叫陈桂芳"]
     [fixed] = next(d for d in detail["decisions"] if d["chose"] == "「职业」填「会计」")["corrections"]
     assert fixed["line"] == "你改了：从「学生」改成「会计」，办事的时候说的「我是会计」" and detail["errand"] == row["errand"]
 
@@ -323,7 +325,7 @@ def test_what_he_pasted_is_not_what_he_said(lh):
              prompt="照这个填 \n<clipboard-paste>\n我妈叫陈桂芳\n</clipboard-paste>\n")
     read_all(lh)
     assert rows(lh, "errand.said")[1]["payload"]["said"] == "照这个填 我妈叫陈桂芳" and not rows(lh, "chat.fact")
-    assert all("陈桂芳" not in p for p in lh.local.asked(REMEMBER))
+    assert all("陈桂芳" not in p for p in lh.local.asked("只提取本人在办事时"))
 
 
 def test_decisions_fold_errands_and_names(lh):

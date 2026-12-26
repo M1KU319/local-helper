@@ -526,6 +526,26 @@ def _heads(cur: Cursor, where: str, args: list) -> list[dict]:
                        " ORDER BY r.source_id, r.kind, r.ext_id, r.t_captured DESC, r.seq DESC", args).fetchall()
 
 
+def _redact_observation(payload: dict, words: set[str]) -> dict:
+    """Clear raw attempts and copied labels. Keep independent effects and step completion."""
+    def copied(text):
+        return isinstance(text, str) and any(word and word in text for word in words)
+
+    clean = {k: v for k, v in payload.items() if k not in ("raw", "outcome", "result")}
+    for field in ("found", "inferred"):
+        if field in clean:
+            clean[field] = []
+    if "error" in clean:
+        clean["error"] = None
+    if "lines" in clean:
+        clean["lines"] = [s for s in clean["lines"] if not copied(s)]
+    for field in ("unclear", "made"):
+        if field in clean:
+            clean[field] = [{k: "（已删除）" if k in ("what", "line") and copied(v) else v for k, v in item.items()}
+                            if isinstance(item, dict) else item for item in clean[field]]
+    return clean
+
+
 def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
     """改过、问过被删的提醒、记住的事的（_touched），备注里写着被删的记住的事的（_noted），带着它的，问为什么时依据里引着它的（gateway.quoting），自己留着的那几轮：本机写进去的那几行
     擦掉，每条记录写一个擦掉以后的新版本，旧版本清空。返回 [(写它的设备, 新版本)]。
@@ -544,9 +564,18 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
             out.append((h["device_id"], _again(h, payload)))
     lines = _forgotten(cur, rows)
     touched = _touched(cur, ids, lines)
+    # Clarifications can quote a candidate without writing it. This is a scrub
+    # dependency only, never the basis for deleting another conversation.
+    observed = list(lines) + [x for s, k, x in ids if s == CHAT_SOURCE and k == REMINDER]
+    if observed:
+        touched |= {(h["payload"]["conversation"], h["payload"]["turn"])
+                    for h in _heads(cur, "r.source_id=%s AND r.kind=%s AND r.payload->'observed' ?| %s "
+                                   "AND r.payload->'outcome'->>'question' IS NOT NULL",
+                                   [CHAT_SOURCE, AUDIT_CORRECT, observed])
+                    if (CHAT_SOURCE, AUDIT_CORRECT, h["ext_id"]) not in ids}
     texts = {r["t"] for r in cur.execute(
         "SELECT DISTINCT payload->>'text' AS t FROM records WHERE erased_by IS NULL AND source_id = %s AND kind = %s AND ext_id = ANY(%s)",
-        (CHAT_SOURCE, REMINDER, [i[2] for i in ids if i[:2] == (CHAT_SOURCE, REMINDER)]))} if touched else set()
+        (CHAT_SOURCE, REMINDER, [i[2] for i in ids if i[:2] == (CHAT_SOURCE, REMINDER)]))} if observed else set()
     noted = touched | (_noted(cur, ids, lines) if lines else set())
     carried = {(r["c"], r["n"]) for r in cur.execute(
         f"SELECT DISTINCT split_part(r.ext_id, '/', 1) AS c, {_TURN_NO} AS n FROM records r WHERE r.erased_by IS NULL AND r.source_id = %s AND r.kind = %s"
@@ -556,6 +585,16 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
     carried |= {(h["ext_id"].rsplit("/", 1)[0], h["payload"]["turn"]) for h in _heads(
         cur, "r.source_id = %s AND r.kind = %s AND jsonb_array_length(coalesce(r.payload->'why', '[]')) > 0", [GW_SOURCE, TURN])
         if (GW_SOURCE, TURN, h["ext_id"]) not in ids and quoting(h["payload"], said, gone)}
+    # Seeing a candidate requires redaction, never ownership of the source or a --turns cascade.
+    if observed:
+        kinds = [AUDIT_CORRECT, AUDIT_REMEMBER, AUDIT_INFERRED, AUDIT_FOLLOWUP, AUDIT_MEMO]
+        for h in _heads(cur, "r.source_id = %s AND r.kind = ANY(%s) AND r.payload->'observed' ?| %s",
+                        [CHAT_SOURCE, kinds, observed]):
+            if (CHAT_SOURCE, h["kind"], h["ext_id"]) in ids:
+                continue
+            if h["kind"] == AUDIT_CORRECT and h["ext_id"] in {f"{c}/{n}" for c, n in touched}:
+                continue
+            again(h, _redact_observation(h["payload"], texts | said))
     for conv in sorted({c for c, _ in noted | carried}):
         ns = {n for c, n in noted if c == conv}
         turns = sorted((h for h in _heads(cur, f"r.source_id = %s AND r.kind = %s AND split_part(r.ext_id, '/', 1) = %s AND {_TURN_NO} >= %s",
@@ -563,10 +602,10 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
                        key=lambda h: h["payload"]["turn"])
         clean = scrub([h["payload"] for h in turns], ns, texts, lines, gone)
         for h, q in zip(turns, clean):
-            again(h, q)
+            again(h, {k: v for k, v in q.items() if k not in ("retrieval", "local_raw")})
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
                         [CHAT_SOURCE, AUDIT_CORRECT, [f"{c}/{n}" for c, n in touched if c == conv]]):
-            again(h, {**h["payload"], "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "local_note": None,
+            again(h, {**{k: v for k, v in h["payload"].items() if k not in ("outcome", "result")}, "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "local_note": None,
                       "erased": True})
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)", [CHAT_SOURCE, AUDIT_REMEMBER, [f"{conv}/{n}" for n in ns]]):
             again(h, {**h["payload"], "open": []} if h["payload"].get("open") else h["payload"])
@@ -1486,6 +1525,16 @@ def _write(conn: Connection, store: BlobStore, p: Plan, rep: dict, encoder: Enco
     cur.execute("INSERT INTO erase_lists (erase_seq, segment_starts, reindex) VALUES (%s, %s, %s)", (seq, p.segments, p.reindex))
 
     erased = [r["seq"] for r in p.rows]
+    # Use the original labels while still inside the erase transaction. Never modify a preview.
+    dependencies = [r for r in p.rows if r["source_id"] == CHAT_SOURCE and r["kind"] in (REMINDER, HABIT, FACT)]
+    if dependencies:
+        jobs = cur.execute("SELECT record_seq, step, result FROM job_steps WHERE result->'observed' ?| %s FOR UPDATE",
+                           ([r["ext_id"] for r in dependencies],)).fetchall()
+        if jobs:
+            words = {r["word"] for r in cur.execute("SELECT coalesce(payload->>'line',payload->>'text') AS word"
+                     " FROM records WHERE seq = ANY(%s)", ([r["seq"] for r in dependencies],))}
+            cur.executemany("UPDATE job_steps SET result=%s WHERE record_seq=%s AND step=%s",
+                            [(Jsonb(_redact_observation(j["result"], words)), j["record_seq"], j["step"]) for j in jobs])
     cur.execute("UPDATE records SET payload = '{}', gone = true, content_sha256 = 'erased:' || seq, erased_by = %s"
                 " WHERE seq = ANY(%s)", (seq, erased))
     cur.execute("UPDATE records SET image_erased_by = %s WHERE seq = ANY(%s) AND image_erased_by IS NULL", (seq, p.image_rows))      # 以前删过图的那几版，记着的是那一次

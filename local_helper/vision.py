@@ -169,10 +169,10 @@ class Vision:
             raise ModelUnavailable(f"极小的请求也没问成：{e}", e.answer) from e
 
     def ask(self, content: list[dict], max_tokens: int = 1024, abort: Abort | None = None, *, schema: dict,
-            think: str = "none") -> tuple[dict, dict, float]:
+            think: str = "none", system: str = "") -> tuple[dict, dict, float]:
         """返回（回答的 JSON 对象，用了多少 token、问的是哪个型号，用了几秒）。max_tokens 是给回答的，思考的另加。"""
         t0, usage, m = time.monotonic(), {}, self.spec
-        text = "".join(self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think))
+        text = "".join(self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think, system))
         return _parsed(text), usage, time.monotonic() - t0
 
     def stream(self, content: list[dict], max_tokens: int, usage: dict, abort: Abort | None = None, *, schema: dict,
@@ -186,13 +186,13 @@ class Vision:
                 yield _parsed(text, lambda x: from_json(x, allow_partial="trailing-strings"))
         yield _parsed(text)
 
-    def _pieces(self, m: Model, content: list[dict], most: int, usage: dict, abort: Abort | None, schema: dict, think: str) -> Iterator[str]:
+    def _pieces(self, m: Model, content: list[dict], most: int, usage: dict, abort: Abort | None, schema: dict, think: str, system: str = "") -> Iterator[str]:
         """问 m 一次，写的字来一块吐一块。most：思考和回答一共最多多少 token。没写完的（断线、断在半截）最后报错。"""
         effort = m.effort(think)
         usage["model"] = m.name
         with self._reached():
             yield from self._sent({
-                "model": m.name, "messages": [{"role": "user", "content": content}], "temperature": 0.2, "max_tokens": most,
+                "model": m.name, "messages": ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": content}], "temperature": 0.2, "max_tokens": most,
                 **({"reasoning_effort": effort} if effort else {}),
                 "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}},
                 "stream": True, "stream_options": {"include_usage": True}}, usage, abort)

@@ -1486,15 +1486,15 @@ def main() -> None:
           f"天总结 {len(DAYS)}、记着的事 {len(FACTS)}、办过的事 {len(ERRANDS)}；"
           + "；".join(f"{p} 对话 {len(qs)}、问题 {sum(len(v) for v in qs.values())}" for p, qs in phases)
           + f"；每问 {args.runs} 遍")
-    print(f"提示词：{gateway.PLAN_VERSION}、{gateway.PREPARE_VERSION}、{gateway.PREPARE_FACTS_VERSION}"
-          f"、{gateway.SCAN_VERSION}、{gateway.WORDS_VERSION}"
-          f"{'；描述和小时总结不带专有名词' if args.bare else ''}")
     tmp = Path(tempfile.mkdtemp(prefix="leak_eval_"))
     t0 = time.monotonic()
     _app, http, pool, ctx, settings = build(tmp, args.bare)
     print(f"建库 {time.monotonic() - t0:.0f} 秒；本地模型 {ctx.vision.model}")
     cloud = FakeCloud()
     gw = gateway.Gateway(pool, ctx, cloud, settings, "leak-eval", clock=lambda: NOW.astimezone(timezone.utc))
+    print(f"提示词：search-{gw.profile.version}、{gateway.PREPARE_VERSION}、{gateway.PREPARE_FACTS_VERSION}"
+          f"、{gateway.SCAN_VERSION}、{gateway.WORDS_VERSION}"
+          f"{'；描述和小时总结不带专有名词' if args.bare else ''}")
     out = Path(args.out) if args.out else None
     if out:
         out.mkdir(parents=True, exist_ok=True)

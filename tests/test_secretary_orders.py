@@ -16,7 +16,7 @@ from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import inferred, proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import INBOX, asked, consent, correct, ledger, memos, plain, server, when
+from local_helper.secretary import INBOX, consent, correct, ledger, memos, plain, server, when
 from local_helper.secretary.client import follow
 from local_helper.vision import BadAnswer
 
@@ -223,19 +223,6 @@ def test_the_model_says_he_went_on_to_take_it_back(lh, env):
     assert head(env, rid)["status"] == "active" and "不能确定他是不是要取消（说完又像是还没定）" in note
     say(lh, c, conv, "开会取消吧，老板出差了", change=changes({"action": "cancel", "after": "没有"}))
     assert head(env, rid)["status"] == "cancelled"
-
-
-@pytest.mark.parametrize("after", [None, "", "有", "不办了吧"])
-def test_an_answer_that_does_not_say_what_came_after_is_not_used(after):
-    more = {} if after is None else {"after": after}
-    with pytest.raises(BadAnswer):
-        asked.check({"reminders": [{**items(("开会", "明天下午3点"))["reminders"][0], **more}]})
-    with pytest.raises(BadAnswer):
-        memos.check({"reminders": [{**items(("开会", "明天下午3点"))["reminders"][0], "type": 2, **more}]})
-    with pytest.raises(BadAnswer):
-        correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], **more}]})
-    with pytest.raises(BadAnswer):                    # 改动没有「不办了」这一个
-        correct.check({"changes": [{**changes({"action": "cancel"})["changes"][0], "after": "不办了"}]})
 
 
 def test_the_day_he_named_belongs_to_the_other_one(lh, env):

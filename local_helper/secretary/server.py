@@ -57,6 +57,7 @@ from ..client import storable
 from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
+from .. import agent, sensitive
 from ..embedder import make_embedder
 from ..errors import where
 from ..projections import Ctx, run_all
@@ -65,8 +66,8 @@ from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..vision import BadAnswer, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking, make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, asked, checklist, consent, correct, corrections, decisions, errands,
-               followups, heartbeat, kept, learn, ledger, memory, memos, names, pairing, remember, retime, steps, told, uploads, when, wire)
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, checklist, consent, correct, corrections, decisions, errands,
+               followups, heartbeat, kept, kernel, learn, ledger, memory, memos, names, pairing, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
 
@@ -355,7 +356,8 @@ class Entrance:
                  wait_429: float = 60.0, wait_5xx: float = 900.0,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone(), beat: float = heartbeat.BEAT,
                  working: Callable[[str], bool] = heartbeat.working, die: Callable[[], None] = _exit,
-                 judging: bool = True):
+                 judging: bool = True, planner_factory=agent.LocalPlanner):
+        self.planner_factory = planner_factory
         self.s, self.ctx, self.cloud, self.apns, self.clock = settings, ctx, cloud, apns, clock
         self.now, self.beat, self.working, self.die, self.judging_on = now, beat, working, die, judging
         self.waits = (wait_429, wait_5xx)
@@ -790,7 +792,7 @@ class Entrance:
                 raise Api(429, "busy", f"已经有 {MAX_RUNNING} 轮在跑，等一轮答完再发")
             self.taking += 1
             try:
-                gw = gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, device_id)
+                gw = gateway.Gateway(self.pool, self.ctx, self.cloud, self.s, device_id, planner_factory=self.planner_factory)
                 run = await asyncio.to_thread(self._again, old) if old else await asyncio.to_thread(
                     self._accept, device_id, conv, mid, text, tz, written)
                 if isinstance(run, int):                 # 查过以后、写以前，同一句已经写进去了
@@ -864,41 +866,27 @@ class Entrance:
             accepted["conversation"] = ledger.conversation_obj(rows[CONVERSATION])
         return Run(conv, turn, device_id, mid, text, accepted, tz, t)
 
+    def private_memory(self, line, abort):
+        return memory.hushed(line, lambda: sensitive.hush(self.ctx.vision, line, abort))
+
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
-        先读回记忆的两个文件（memory.sync）；同时筛明说的提醒（asked.Screen）、摘要记住的事（remember.Hear）、认你改了什么
-        （correct.Fix），都挂在网关的两个钩子上；答完（done）再认没认出他本人的私事、要不要问他发不发云端（consent.after）、
-        问一个拿不准的名字（names.ask）、找推断的跟进（followups.infer）。"""
+        本机规划器只读已认证的消息和本地快照。执行结果作为备注交给回答流程。"""
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
-        def on_plan(plan: dict) -> dict:
-            fix.planned(plan)
-            ran = {**screen.planned(plan), "correct": fix.because}
-            hear.planned(plan)                       # 它要等前面两步：最后起
-            return {**ran, "remember": hear.because}
-
         def note() -> gateway.Noted:
-            mine = hear.note()                       # 先等它：筛提醒的要问他的一件，它看出来是在定以后怎么办的，就不问了（asked.Screen.ruled）
-            text = "\n".join(x for x in (fix.note(), screen.note(), mine) if x) or None
-            whole = text is None and hear.whole      # 程序自己说的就是全部要答的：不再问模型
-            if hear.put and not whole:
-                text = "\n".join(x for x in (text, remember.QUIET) if x)
-            with self.pool.connection() as conn:     # 原话和这一轮一样、没答完的那几轮：说的就是这一句，这一轮自己会认，不算以前的
-                same = {(run.conversation, n) for n in again.before(conn, run.conversation, run.turn, run.text,
-                                                                    _at(run.t_ms).astimezone(when.zone(run.tz)), self.now())}
-            return gateway.Noted(text, (fix.told_in() | screen.told_in() | hear.kept_in) - same, {"said": hear.put, **({"whole": True} if whole else {})} if hear.put else None)
-        jobs: list = []                              # 认改动、筛提醒、记住的：这一轮没答完，也要等它们停下，把做了的、没做的告诉他
+            planner = self.planner_factory(self.ctx.vision, run.abort, gw.profile)
+            outcome, sources = agent.actions(self, run, planner, planner.settings)
+            question = outcome.get("question")
+            return gateway.Noted("\n".join(outcome.get("lines", ())) or None, sources,
+                                 {"said": question} if question else None)
+
         try:
             self.sync_memory()
             self.loop.call_soon_threadsafe(self.unfilled.set)
-            fix = correct.Fix(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort)
-            screen = asked.Screen(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, fix, run.abort)
-            jobs += [fix, screen]
-            hear = remember.Hear(self, run.conversation, run.turn, run.text, run.tz, run.t_ms, run.message_id, run.abort, fix, screen)
-            jobs.append(hear)
-            for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort, on_plan=on_plan,
-                             note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id) or fix.erased(conn)):
+            for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort,
+                             note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
                 if ev["type"] == "done":
                     post(self._done(run, ev))
                 elif ev["type"] == "stage":
@@ -906,7 +894,7 @@ class Entrance:
                 elif ev["type"] == "delta":
                     post({"type": "delta", "text": ev["text"]})
         except Cancelled:
-            self.unanswered(run.conversation, run.turn, jobs)
+            self.unanswered(run.conversation, run.turn)
             post({"type": "error", "error": "cancelled", "detail": "cancelled"})
             return
         except gateway.Erased:   # 回答到一半，有东西被彻底删了，停下：是这个对话、这一句、这一轮，还是这一轮用到的资料，拿着锁看
@@ -914,7 +902,7 @@ class Entrance:
             try:
                 code = self._erased_midway(run)
                 log.info("对话 %s 第 %d 轮：回答到一半，%s，停下", run.conversation, run.turn, ERASED[code])
-                self.unanswered(run.conversation, run.turn, jobs)
+                self.unanswered(run.conversation, run.turn)
             finally:                                  # 记不进去：不知道这一轮还在不在，不说它删了（App 会把他那句删掉）
                 post({"type": "error", "error": code, "detail": ERASED[code]})
             return
@@ -924,7 +912,7 @@ class Entrance:
                 self.model_failed(e)
             try:
                 self._interrupt(run.conversation, run.turn, run.message_id, gateway.error_text(e), gateway.error_code(e))
-                self.unanswered(run.conversation, run.turn, jobs)
+                self.unanswered(run.conversation, run.turn)
             finally:                                  # 记不进去（数据库断了，入口会重启、补写中断）：这一轮也要有结尾
                 post({"type": "error", "error": gateway.error_code(e), "detail": gateway.error_text(e)})
             if isinstance(e, Rejected):               # 是这一句的事，还是换了参数什么都不收：问一句最短的
@@ -990,12 +978,10 @@ class Entrance:
                 r["did"] = ["cloud", "names"]
                 await asyncio.sleep(LEFT_WAIT)
 
-    def unanswered(self, conv: str, turn: int, jobs: list = ()) -> None:
-        """这一轮没答完（出错、点了停止、入口重启断了）：等认改动、筛提醒、记住的（jobs）停下，建了的提醒、做了的改动，和还没办的，在这个对话里
+    def unanswered(self, conv: str, turn: int) -> None:
+        """这一轮没答完（出错、点了停止、入口重启断了）：建了的提醒、做了的改动，和还没办的，在这个对话里
         说一句（told.made），不然他只看到“没答出来”，会再说一遍（again.py）。等完才算这一轮结束：他马上重发，看得到上一轮做了什么。
         这一轮没答完会另外告诉他（_tell，写的是这一条的摘要）的，这一句自己不弹；他点了停止的那一轮没有别的会弹，照常。"""
-        for j in jobs:
-            j.note()
 
         def tell() -> None:
             with self.pool.connection() as conn:
@@ -1701,7 +1687,7 @@ class Entrance:
                 errands.claim(conn, errand)
             if since is not None and erase.wiped(conn, since):
                 raise gateway.Stale("读过以后有记录被彻底删了")
-            seqs = ledger.append(conn, self.ctx.blobs, SERVER, recs, self.s.max_batch_bytes)
+            seqs = kernel.background(conn, self.ctx.blobs, recs, self.s.max_batch_bytes, message_id=message_id)
             if typed is not None:
                 consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, *typed)
         self.catch_up()

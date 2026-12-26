@@ -5,7 +5,7 @@
   程序管的是事实：
     candidates  可能是哪几件，都是总账里真有的，带着编号。先是这个对话最近几轮说到的（那几轮的记录里写着编号的），再是和他这句话最像的，再是最近
                 替他定的，再是别的，近的在前；一共最多 SHOWN 件。像不像只用来排先后，不用来定是哪一件
-    lines       挑中的几件（一次最多 MOST 件）各为什么
+    lines       挑中的几件各为什么
     Opening     是哪一件、各是谁定的（分不出的：是哪几件，请他挑）：程序照记录写在回答最前面，模型只接着往下说。模型读对了记录，写的时候还是会把
                 「你」「我」写反（他问「还是你自己建的」，它答「是你自己建的」），这一句就不让它写
 没问这些的：什么也不加，本机答的提示词里写明这一轮没有拿到当时的依据（网关的 WHY_NOT），不许说成没有留下。
@@ -21,12 +21,11 @@ from psycopg import Connection
 
 from ..projections import errand
 from ..projections.gateway_codes import TURN
-from ..vision import schema
+from ..vision import BadAnswer, schema
 from . import AUDIT_CHECK, AUDIT_CORRECT, CORRECTION, DECISION, FACT, HABIT, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, corrections, decisions, ledger, plain, when
 from .decisions import short
 
 ONE, SEVERAL, NONE = "认准了", "分不出", "没问这些"      # 他是不是在问秘书自己为什么，问的是哪一件（WHICH）
-MOST = 3                                             # 一次说几件
 TURNS = 3                                            # 这个对话里往回看几轮
 SHOWN = 24                                           # 一共给它看几件
 APART = "当时有没有比过别的时间、别的办法：记录里没写，比过还是没比过都不知道"       # 决定记录里没有这一样，每件都照实写上，不留给模型去填：只写「没有留下」，它会接着说成没比过
@@ -34,7 +33,7 @@ ME = "我（秘书）"                                      # 依据里秘书自
 COMPARED = "当时有没有比过别的时间、别的办法，记录里没写。"
 SECTIONS = ("remind", "remember", "correct", "cloud")        # 一轮的过程（decisions.explain）里说得出为什么的几节
 
-WHICH_VERSION, THINK = "which-4", "low"             # which-3：是不是在问秘书自己、问的是哪一件，一个回答；和定查什么同时问，只看他的话和总账。which-4：问的是那件事本身（「交车险定在什么时候」）的，写明不算：它以前看到说的是列着的一件，就答认准了
+WHICH_VERSION = "which-4"             # which-3：是不是在问秘书自己、问的是哪一件，一个回答；和定查什么同时问，只看他的话和总账。which-4：问的是那件事本身（「交车险定在什么时候」）的，写明不算：它以前看到说的是列着的一件，就答认准了
 WHICH = """一个人在跟他的助手说话。下面是助手替他定过、记下、说过、办过的事。看他这次是不是在问助手自己：里面的哪一件是怎么来的（为什么、凭什么、谁定的），怎么没做，或者怎样它才会换个做法。在问的，看他问的是哪一件。
 {history}他这次说的：
 <<<
@@ -87,7 +86,7 @@ class Matter:
 
 # ───────────── 他问的可能是哪几件 ─────────────
 
-def candidates(conn: Connection, question: str, conversation: str, turn: int) -> list[tuple[Matter, str]]:
+def candidates(conn: Connection, question: str, conversation: str, turn: int, limit: int = SHOWN) -> list[tuple[Matter, str]]:
     """可能是哪几件：（哪一件，这个对话里说到的写一句）。只看总账和他这句话：和定查什么同时问，那一步想出来的词还没有。"""
     things = {(m.kind, m.id): m for m in _things(conn)}
     said = plain.pairs(plain.core(question))
@@ -97,12 +96,12 @@ def candidates(conn: Connection, question: str, conversation: str, turn: int) ->
         out.setdefault((m.kind, m.id), (things.get((m.kind, m.id), m), note))
     for k in sorted(like, key=lambda k: (-like[k], -things[k].at)):
         out.setdefault(k, (things[k], ""))
-    lately = [k for d in decisions.listing(conn, limit=4 * SHOWN)["decisions"] for k in _of(d)]           # 一件常有几条决定
+    lately = [k for d in decisions.listing(conn, limit=4 * limit)["decisions"] for k in _of(d)]           # 一件常有几条决定
     for k in (*lately, *sorted(things, key=lambda k: -things[k].at)):
         if k in things:
             out.setdefault(k, (things[k], ""))
     out.pop((TURN, f"{conversation}/{turn}"), None)              # 他这会儿问的这一句
-    return [(m, note) for m, note in out.values() if m.line][:SHOWN]
+    return [(m, note) for m, note in out.values() if m.line][:limit]
 
 
 def _of(d: dict) -> list[tuple[str, str]]:
@@ -202,9 +201,13 @@ def which_schema(n: int) -> dict:
 
 
 def picked(ans: dict, given: list[Matter]) -> tuple[str, list[Matter]]:
-    """它挑的：（认准了、分不出、没问这些，哪几件）。说认准了、分不出，可一件都没写的，是没认出来。"""
-    ms = [given[n - 1] for n in dict.fromkeys(ans["n"])] if ans["is"] != NONE else []
-    return ans["is"] if ms else NONE, ms
+    if not isinstance(ans, dict) or ans.get("is") not in (NONE, ONE, SEVERAL):
+        raise BadAnswer("invalid_reference_choice")
+    ids = ans.get("n")
+    if (not isinstance(ids, list) or any(type(i) is not int or not 1 <= i <= len(given) for i in ids)
+            or bool(ids) != (ans["is"] != NONE)):
+        raise BadAnswer("invalid_reference")
+    return ans["is"], [given[i-1] for i in dict.fromkeys(ids)]
 
 
 def told_in(conn: Connection, ms: list[Matter]) -> list[Matter]:
@@ -214,17 +217,16 @@ def told_in(conn: Connection, ms: list[Matter]) -> list[Matter]:
 
 
 def lines(conn: Connection, question: str, how: str, ms: list[Matter], now: datetime) -> tuple[list[Line], Opening]:
-    """他问的几件各为什么，和程序写在回答最前面的；分不出是哪一件的，写出是哪几件（其实只有一件的，就是认准了）；挑中了、可记录里什么都没留下的，写没有留下。"""
+    """他问的几件各为什么，和程序写在回答最前面的；分不出是哪一件的，写出是哪几件；挑中了、可记录里什么都没留下的，写没有留下。"""
     same = told_in(conn, ms)
     apart = [m for m in ms if m not in same]
-    if how == SEVERAL and len(apart) > 1:
+    if how == SEVERAL:
         out = [Line(f"问的是哪一件，分不出：像是{'，或者'.join(show(conn, m, '', now) for m in apart)}。各为什么还没去拿（不是没有留下），等你说了是哪一件再说", [_head(conn, m) for m in apart],
                     f"分不出你问的是哪一件，像的有：{'；'.join(show(conn, m, '', now, '你', '我') for m in apart)}。你说的是哪一件？", [m.id for m in apart if m.kind == REMINDER])]
         return out, Opening(SEVERAL, out[0].said, out[0].reminders)
-    out = [_line(conn, m, question, now) for m in apart[:MOST]]
-    more = [f"你问的一共 {len(apart)} 件，一次先说 {MOST} 件。"] if len(apart) > MOST else []
+    out = [_line(conn, m, question, now) for m in apart]
     return ([*out, *(x for m in same if (x := _line(conn, m, question, now, False)).why)],                 # 他那句原话在那一轮里，也给它看；那一轮没答完、没留底的，不算这一件没留下
-            Opening(ONE, "\n".join([*(x.said for x in out), *more]), list(dict.fromkeys(i for x in out for i in x.reminders))))
+            Opening(ONE, "\n".join(x.said for x in out), list(dict.fromkeys(i for x in out for i in x.reminders))))
 
 
 def _head(conn: Connection, m: Matter) -> dict:

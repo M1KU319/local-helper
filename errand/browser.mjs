@@ -49,9 +49,21 @@ function describe(el) {
     : type === 'radio' || a('role') === 'radio' ? (on ? own : '')
     : tag === 'select' ? (!opt || opt.value === '' ? '' : picked(opt.label))
     : 'value' in t && tag !== 'button' ? t.value : a('role') === 'combobox' ? picked(t.innerText) : clean(t.innerText);
-  const to = (u) => new URL(u || '', win.location.href);
-  const form = t.form && (type === 'submit' || type === 'image')
-    ? { method: (a('formmethod') || t.form.getAttribute('method') || 'get').toLowerCase(), host: to(a('formaction') || t.form.getAttribute('action')).hostname } : null;
+  let form = null, destination = null;
+  if (t.form && (type === 'submit' || type === 'image')) {
+    // DOM 已按文档的 base 和当前提交按钮的覆盖属性解析地址，空覆盖值也有自己的语义。
+    const action = a('formaction') === null ? t.form.action : t.formAction;
+    const method = a('formmethod') === null ? t.form.method : t.formMethod;
+    form = { method: typeof method === 'string' ? method.toLowerCase() : '', host: null, path: null };
+    try {
+      const url = typeof action === 'string' && new URL(action);
+      if (url && /^https?:$/.test(url.protocol) && !url.username && !url.password && form.method) {
+        destination = url.href;
+        form.host = url.hostname;
+        form.path = url.pathname;
+      }
+    } catch { /* 无法核验的提交只展示，点击时拒绝。 */ }
+  }
   const r = t.getBoundingClientRect(), w = win, typed = tag === 'textarea' || (tag === 'input' && /^(text|search|email|tel|url|number|date|month|time|week|datetime-local)$/.test(type) && a('role') !== 'combobox');
   let clear = 1, small = r.width < 3 || r.height < 3;
   for (let e = t; e; e = e.parentElement) { const c = w.getComputedStyle(e), b = e.getBoundingClientRect(); clear *= c.opacity; small ||= e !== t && c.overflow !== 'visible' && (b.width < 3 || b.height < 3); }
@@ -62,7 +74,7 @@ function describe(el) {
     text: [...new Set([clean(t.innerText), tag === 'input' && !('checked' in t && /checkbox|radio/.test(type)) && /submit|button|reset|image/.test(type) ? clean(t.value) : '', clean(a('aria-label')), clean(a('title')), clean(a('alt')), ...[...t.querySelectorAll('img[alt]')].map((i) => clean(i.alt))])].filter(Boolean).join(' / ').slice(0, 200),
     veiled, required: t.required === true || a('aria-required') === 'true', readonly: t.readOnly === true,
     options: tag === 'select' ? [...t.options].map((o) => clean(o.label)) : null,
-    form, href, path: href && t.pathname + t.search, opens: tag === 'summary' || a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', host: win.location.hostname };
+    form, destination, href, path: form?.path ?? (href && t.pathname + t.search), opens: tag === 'summary' || a('aria-expanded') !== null || (a('aria-haspopup') ?? 'false') !== 'false', host: win.location.hostname };
 }
 
 // 在网页里跑：项数多过 long 的下拉，选项先从快照里藏起来；long 是 0：放回来
@@ -112,6 +124,9 @@ const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
 const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
 const star = /[*＊]/, bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
+// 完整提交地址可能带令牌。Symbol 属性不进入 state.json 或清单。
+const destination = Symbol('form destination');
+
 // 一行快照里的东西 → 关卡要看的样子
 function item(role, name, d) {
   const pick = role === 'radio' || CHOICE.includes(role);
@@ -121,7 +136,7 @@ function item(role, name, d) {
     : INPUT.includes(role) && !['checkbox', 'switch'].includes(role) ? SECRET.find(([, re]) => re.test(words))?.[0] ?? null : null;
   return { role, label, choice: pick ? bare(name || d.own || d.text) : null, type: d.type, group: bare(d.group) === label ? '' : bare(d.group), name: d.name, host: d.host, secret,
     value: secret ? (d.value ? '（已填）' : '') : role === 'radio' && d.value ? bare(name || d.own) : d.value, required: d.required || star.test(name || d.label) || star.test(role === 'radio' ? d.group || d.row : ''),
-    readonly: d.readonly, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, href: d.href, path: d.path, opens: d.opens };
+    readonly: d.readonly, veiled: d.veiled, some: star.test(d.group), options: d.options, text: [...new Set([name, ...d.text.split(' / ')])].filter(Boolean).join(' / '), form: d.form, [destination]: d.destination, href: d.href, path: d.path, opens: d.opens };
 }
 const keyOf = (i) => [state.page, i.host, i.group, i.label, i.role === 'radio' || !i.label ? '' : i.name].join('|');
 
@@ -181,10 +196,11 @@ function passed(tool, args) {
 }
 
 // 动手以前再看一眼这个东西，和关卡看见的不一样就不动
-async function still(ref) {
-  const was = state.items[ref], loc = at(ref);
+async function still(ref, was = state.items[ref]) {
+  const loc = at(ref);
   const now = (await loc.count()) === 1 ? item(was.role, was.role === 'radio' || CHOICE.includes(was.role) ? was.choice : '', await loc.evaluate(describe)) : null;
-  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i.href, i.group]);
+  if (now?.form && !now[destination]) throw new Error('无法核验表单提交地址，请用户自己操作。');
+  const gist = (i) => JSON.stringify([i.type, i.name, i.host, i.form, i[destination], i.href, i.path, i.opens, i.group]);
   if (!now || gist(now) !== gist(was) || (CLICK.includes(was.role) && !was.text.endsWith(now.text))) { await look(); throw new Error('页面变了，先 look 再来。'); }
   return now;
 }
@@ -218,7 +234,7 @@ async function fill(args) {
 
 async function click(args) {
   const g = passed('click', args), { ref } = args, i = state.items[ref];
-  await still(ref);
+  if (!i) throw new Error('页面变了，先 look 再来。');
   if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
   if (g.decision === 'ask' || g.leaves) {      // 用户点头的是那张清单，页面上的值变了要重新问；要离开这一页的，关卡看过以后又空了的也要再过一遍关卡
     const was = { ...state.seen }; await look();
@@ -228,6 +244,7 @@ async function click(args) {
     if (g.decision === 'ask' && all(was) !== all(state.seen)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   }
   const before = await browser.tabs.list(), name = i.text || i.label;
+  await still(ref, i);   // 清单复查中的 look 会替换 state.items，仍须与获批时的原始快照核对。
   if (i.role === 'combobox' || i.role === 'textbox') state.opened = { label: i.label, key: keyOf(i) };
   const went = (async () => {                                       // 点下去、等网页加载完；一共最多 LOAD 毫秒，到了就如实说，不等了
     await at(ref).click();

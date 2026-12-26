@@ -51,7 +51,7 @@ VECTORS = Path(__file__).resolve().parent / "vectors"
 
 ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提醒的事", "你在帮一个人留意以后该回头跟进的事",
                                     "你当时记下，到", "替他定时留意一件事")
-MEMO = "你在帮一个人从他的口述备忘里记下要到点提醒他的事"
+MEMO = "从用户口述中提取"
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 JOTS = "他这次有没有叫助手把什么记下来"
@@ -142,6 +142,7 @@ class FakeLocal:
 
     def __init__(self):
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
+        self.plan = {"actions": [], "question": None}
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
@@ -172,15 +173,16 @@ class FakeLocal:
         if body["max_tokens"] == 1:                          # ping
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
-        text = body["messages"][0]["content"][-1]["text"]
+        text = body["messages"][-1]["content"][-1]["text"]
         thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, WHICH, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING, SETTING, LASTING))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
         if self.hold and self.hold[0] in text:
             self.hold[1].wait(5)
-        if "定下怎么查" in text:
-            ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "remind": self.remind,
-                   "remember": self.remember, "correct": self.correct}
+        if "actions" in body["response_format"]["json_schema"]["schema"]["properties"]:
+            ans = self.plan(text) if callable(self.plan) else self.plan
+        elif "定下怎么查" in text:
+            ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1]}
         elif "多半会印着的词写出来" in text:
             ans = {"words": self.also}
         else:
@@ -193,7 +195,7 @@ class FakeLocal:
             if LOCAL_ANSWER in text and isinstance(ans, dict) and "other" in body["response_format"]["json_schema"]["schema"]["properties"]:       # 问秘书自己为什么的：没问为什么不是别的
                 ans = {"other": False, **ans}
             for k in ("reminders", "changes"):           # 摘提醒、认改动都要说他接着又说了什么（after）：没写的是没再说什么
-                if isinstance(ans, dict) and k in ans:
+                if isinstance(ans, dict) and k in ans and all("schedule" not in x for x in ans[k]):
                     ans = {**ans, k: [{"after": "没有", **x} for x in ans[k]]}
             if isinstance(ans, dict) and "changes" in ans and "JSON 里先写 reply" in text:      # 上一轮问了他一条提醒：没写是不是在答的，指了哪条就是在答
                 ans = {"reply": "在答，要改" if ans["changes"] else "不是在答", **ans}
@@ -718,7 +720,7 @@ def test_message_stream(lh):
     # 总账：chat.conversation、chat.message（记在发的设备名下），gateway.turn（秘书网关写的）
     lh.wait(lambda: lh.scalar("SELECT count(*) FROM records WHERE kind = 'audit.inferred'"))        # 答完以后那几样都跑过了
     assert lh.scalar("SELECT json_agg(kind ORDER BY seq) FROM records WHERE source_id = 'secretary' AND kind <> 'audit.told'") == [
-        "chat.conversation", "chat.message", "audit.inferred"]          # 平常的问答：不摘提醒，答完找一次跟进（没找到）
+        "chat.conversation", "chat.message", "audit.correct", "audit.asked", "audit.remember", "audit.inferred"]          # 平常的问答：不摘提醒，答完找一次跟进（没找到）
     assert lh.local.asked(ASKED) == [] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     assert lh.scalar("SELECT device_id FROM records WHERE kind = 'chat.message'") == c.device_id
     assert lh.scalar("SELECT json_agg(payload->>'status' ORDER BY seq) FROM records WHERE kind = 'gateway.turn'") == [
