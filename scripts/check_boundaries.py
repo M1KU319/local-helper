@@ -116,6 +116,22 @@ def words(node):
     return any(c.isalpha() for c in literal(node))
 
 
+def text_patterns(pattern, free):
+    """Inspect the selected field, never unrelated literals in a sibling pattern."""
+    if isinstance(pattern, ast.MatchMapping):
+        for field, sub in zip(pattern.keys, pattern.patterns):
+            yield from text_patterns(sub, literal(field) in TEXT)
+    elif isinstance(pattern, ast.MatchClass):
+        for attr, sub in zip(pattern.kwd_attrs, pattern.kwd_patterns):
+            yield from text_patterns(sub, attr in TEXT)
+    else:
+        if free and isinstance(pattern, (ast.MatchValue, ast.MatchAs)):
+            yield pattern
+        for sub in ast.iter_child_nodes(pattern):
+            if isinstance(sub, ast.pattern):
+                yield from text_patterns(sub, free)
+
+
 class Scope:
     def __init__(self, path, full, tree):
         self.path, self.full, self.mod = path, full, module(path)
@@ -130,7 +146,7 @@ class Scope:
         self.matches = set()
         self.fields, self.returned = set(), set()
         self.returns = [n.value for n in self.nodes if isinstance(n, ast.Return) and n.value]
-        self.calls = []
+        self.calls, self.cases = [], []
         for n in self.nodes:
             if isinstance(n, (ast.Import, ast.ImportFrom)):
                 prefix = ""
@@ -160,6 +176,8 @@ class Scope:
                             self.bindings.append((var.id, value))
             elif isinstance(n, ast.Call):
                 self.calls.append(n)
+            elif isinstance(n, ast.Match):
+                self.cases.extend((n.subject, case.pattern) for case in n.cases)
 
     def captured_field(self, node):
         """Only a named group read from an annotated re.Match, with no text fallback."""
@@ -188,6 +206,8 @@ class Scope:
 
     def carries(self, node):
         """Track values through assignment and helper calls, not every use of a string (e.g. len)."""
+        if isinstance(node, ast.Attribute) and node.attr in self.enums.get(name(node.value), ()):
+            return False
         if self.text_field(node) or isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and key(node) in self.sources:
             return True
         if isinstance(node, ast.Call):
@@ -394,6 +414,11 @@ def analyze(sources):
                     s.sources.update(captured)
                     s.enums.update({x: parent.enums[x] for x in captured if x in parent.enums})
                     changed = True
+            for subject, case in s.cases:
+                for part in text_patterns(case, s.carries(subject)):
+                    if isinstance(part, ast.MatchAs) and part.name and part.name not in s.sources:
+                        s.sources.add(part.name)
+                        changed = True
             for alias, val in s.bindings:
                 if alias not in s.fields and s.field_value(val):
                     s.fields.add(alias)
@@ -427,7 +452,37 @@ def analyze(sources):
             return (words(node) or isinstance(node, ast.Name) and (
                     node.id.isupper() or words(s.assignments.get(node.id)) or words(scopes[s.mod].assignments.get(node.id))))
 
+        def constant(value):
+            # Resolve local and imported literal containers. Naming alone proves nothing.
+            if isinstance(value, (ast.Name, ast.Attribute)):
+                ref = resolve(s.full, name(value))
+                owner, _, var = ref.rpartition(".")
+                if owner in scopes:
+                    return scopes[owner].assignments.get(var, value)
+                if not owner:
+                    return s.assignments.get(var, s.top.assignments.get(var, value))
+            return value
+
+        def selection(site, choices):
+            fixed = constant(choices)
+            hard = words(fixed)
+            if isinstance(fixed, ast.Dict):
+                hard = any(words(constant(k)) for k in fixed.keys if k)
+            elif isinstance(fixed, ast.Call) and name(fixed.func) in {"dict", "builtins.dict"}:
+                hard = any(k.arg for k in fixed.keywords)
+            found.add(s.find(site, "TEXT_GATE" if hard else "REVIEW"))
+
+        for subject, case in s.cases:
+            for part in text_patterns(case, s.carries(subject)):
+                if isinstance(part, ast.MatchValue):
+                    selection(case, part.value)
+
         for n in s.nodes:
+            selector = field_key(n)
+            if selector is not None and s.carries(selector) and (
+                    isinstance(n, ast.Call) or isinstance(n.ctx, ast.Load)):
+                # The selector is user text. A plain read of payload["text"] is not a lookup by text.
+                selection(n, n.value if isinstance(n, ast.Subscript) else n.func.value)
             if isinstance(n, (ast.Import, ast.ImportFrom)):
                 for item in n.names:
                     dest = n.module or item.name if isinstance(n, ast.ImportFrom) else item.name
@@ -446,6 +501,11 @@ def analyze(sources):
             if isinstance(n, ast.Call):
                 dependencies = []
                 target = resolve(s.full, name(n.func), dependencies)
+                if target in {"map", "builtins.map"} and len(n.args) >= 2:
+                    method = constant(n.args[0])
+                    if (isinstance(method, ast.Attribute) and method.attr in {"startswith", "endswith"}
+                            and s.carries(method.value)):
+                        selection(n, n.args[1])
                 regex = target.split(".")[0] in REGEX or name(n) in REGEX
                 if isinstance(n.func, ast.Attribute) and n.func.attr not in {"match","search","findall","finditer","fullmatch","sub","subn","split"} and isinstance(n.func.value, ast.Call):
                     regex = False

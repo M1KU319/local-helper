@@ -311,3 +311,87 @@ def test_nested_pattern_review_depends_on_whole_unchanged_function(tmp_path):
     assert {f.rule for f in inspect(tmp_path)[0]} == {"LEGACY_FILTER", "BOUNDARY_REGEX"}
     module.write_text(source.replace("'X'", "'changed'"))
     assert {f.rule for f in inspect(tmp_path)[0]} == {"LEGACY_FILTER", "BOUNDARY_REGEX"}
+
+
+LOOKUPS = [
+    'return {"同意": True, "拒绝": False}.get(payload["text"], False)',
+    'return {"同意": True, "拒绝": False}[payload["text"]]',
+    'match payload.get("text", ""):\n  case "允许" | "同意": return True',
+    'match payload:\n  case {"text": "同意"}: return True',
+    'return any(map(payload["text"].startswith, ("同意", "允许")))',
+]
+
+
+def probe(statement):
+    return "def choose(payload):\n " + statement
+
+
+@pytest.mark.parametrize("statement", LOOKUPS + [
+    'return dict(release=True, block=False).get(payload["text"])',
+    'token = "admit"\n return {token: True}.get(payload.get("user_input"))',
+    'terms = {"oui": True}\n phrase = payload.get("question", "").strip()\n return terms[phrase]',
+    'keys = ("撤回", "改期")\n return list(map(payload.get("utterance").lower().endswith, keys))',
+    'match payload:\n  case {"wrap": {"user_text": "ja" | "oui"}}: return True',
+    'match payload:\n  case {"message": phrase} if phrase.startswith("选择"): return True',
+    'match payload:\n  case Row(text="allow"): return True',
+])
+def test_static_text_selection_gates(statement):
+    assert "TEXT_GATE" in hard({KERNEL: probe(statement)})
+
+
+@pytest.mark.parametrize("statement", [
+    'return lookup.get(payload["text"], False)',
+    'return lookup[payload.get("utterance")]',
+    'match payload.get("text"):\n  case external.accept: return True',
+    'return any(map(payload["text"].startswith, candidates))',
+])
+def test_ambiguous_text_selection_needs_review(statement):
+    assert {f.rule for f in analyze({KERNEL: probe(statement)})} == {"REVIEW"}
+
+
+@pytest.mark.parametrize("statement", [
+    'return {"active": True}.get(payload["status"], False)',
+    'return {"active": True}[payload.get("status")]',
+    'match payload:\n  case {"status": "active", "text": body}: return body',
+    'match payload.get("operation"):\n  case "read" | "list": return payload["text"]',
+    'return {"body": payload["text"]}.get("body")',
+    'return any(map(payload["status"].startswith, ("active", "new")))',
+    'return list(map(str.strip, [payload["text"]]))',
+    'return payload["text"][1:5]',
+    'index = {"name": 0}\n index[payload["text"]] = 1\n return index',
+])
+def test_structured_selection_and_text_transport(statement):
+    assert not hard({KERNEL: probe(statement)})
+
+
+def test_text_selection_cli(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    folder = tmp_path / "scripts"
+    folder.mkdir()
+    script = folder / "check_boundaries.py"
+    script.write_bytes((Path(__file__).parents[1] / "scripts" / script.name).read_bytes())
+    (folder / "boundary_guards.tsv").write_text("")
+    source = tmp_path / "kernel.py"
+    for statements, status in [(LOOKUPS, 1), (['return {"active": True}.get(payload["status"])'], 0)]:
+        source.write_text("\n".join(probe(s).replace("choose", f"choose{i}") for i, s in enumerate(statements)))
+        proc = subprocess.run([sys.executable, "-I", script], capture_output=True, text=True, timeout=10)
+        assert proc.returncode == status, proc.stderr or proc.stdout
+        assert proc.stdout.count("[TEXT_GATE]") == len(statements) * status
+
+
+def test_imported_selection_constants_distinguish_keys_from_values():
+    base = "from reference import POLICY as lookup, STEMS as options\n"
+    cases = {"reference.py": 'POLICY = {"Oui": True}\nSTEMS = ("Any", "All")'}
+    for statement in ('return lookup.get(payload["question"])', 'return all(map(payload["prompt"].startswith, options))'):
+        assert "TEXT_GATE" in hard({**cases, KERNEL: base + probe(statement)})
+    opaque = {"reference.py": 'POLICY = {code: "label"}'}
+    assert not hard({**opaque, KERNEL: base + probe('return lookup.get(payload["question"])')})
+
+
+def test_selection_on_declared_enum_is_a_structured_protocol():
+    record = "from typing import Literal\nclass Packet:\n message: Literal['read', 'write']\n"
+    dispatch = "def choose(request: Packet):\n return {'read': True}.get(request.message)"
+    assert not hard({KERNEL: record + dispatch})
+    assert "TEXT_GATE" in hard({KERNEL: record.replace("Literal['read', 'write']", "str") + dispatch})
