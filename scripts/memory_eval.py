@@ -28,7 +28,7 @@
                                                  照入口的做法算出真会动的，动错对象必须为 0。改：取消、改时间、撤销、改内容；
                                                  重复：重复的提醒改时间，只这一次和以后都这样不能分错；别处：没有触发字的说法、别的对话里建的
                                                又摘：改以前的提醒时又说了一遍“提醒我”，摘提醒（asked.FIXED）不能再建一条
-                                               学他改的：learn.PROMPT，照入口走到写出那一句（哪几天、哪一类事、只是那一次的、反例、到哪天）
+                                               学他改的：learn.PROMPT，照入口走到写出那一句（只提他做过的；只是那一次的、说了条件的不问）
                                                取消了的跟进：四个带取消了的跟进的提示词（同样的事换个问法也不再列，别的照常找）
   python scripts/memory_eval.py --only 摘     只量一组（名字见 GROUPS）
 
@@ -464,15 +464,17 @@ GATES = [
     ("给房东打电话要说英语，好紧张", [], False),
     ("取快递的地方在哪", [], False),
 ]
-# 学他改的（learn.py）：（眼下改的一处，以前改成一样的，改成别的，他没动的，说过不是的几句，期望写出的一句的式子；None 是不该问）
+# 学他改的（learn.py）：（眼下改的一处，以前改成一模一样的，改成别的，说过不是的几句，期望写出的一句的式子；None 是不该问）。
+# 期望照规矩写：只提他做过的——这一件事、改成一模一样的那几天；两件以上是一类的才说那一类。只这一次的、弄错了的、说了什么时候才这样、什么除外、到什么时候的，这一次不问。
 
 
-def _put(what: str, day: int, at: str | None, reason: str | None = None, was: str = "09:00", kind: str = "time") -> learn.Case:
-    """一条没说几点的提醒（day 是星期几），从 was 改到 at；at 是 None：没动。"""
+def _put(what: str, day: int, at: str, reason: str | None = None, was: str = "09:00", kind: str = "time") -> learn.Case:
+    """一条没说几点的提醒（day 是星期几），从 was 改到 at。"""
     name = f"12 月 {14 + day} 日（星期{phrase.DAYS[day]}）"
     said = {"time": f"你说“周{phrase.DAYS[day]}{what}”；没说几点，我定了上午 9:00", "evening": f"你说“周{phrase.DAYS[day]}晚上{what}”；只说了晚上，我定了 20:00"}[kind]
-    change = "没动" if at is None else corrections.what({"action": "retime", "scope": None, "where": {"by": "chat"}, "before": f"{name}{was}", "after": f"{name}{at}"})
-    return learn.Case(what, what, f"{name}{was}", said if at else "", change, reason, int(time.time() * 1000), at and {"kind": kind, "at": at}, frozenset({day}))
+    change = corrections.what({"action": "retime", "scope": None, "where": {"by": "chat"}, "before": f"{name}{was}", "after": f"{name}{at}"})
+    old, new = (datetime.fromisoformat(f"2026-12-{14 + day}T{x}") for x in (was, at))
+    return learn.Case(what, what, f"{name}{was}", said, change, reason, int(time.time() * 1000), {"kind": kind, "at": at}, frozenset({day}), moved=(old, new))
 
 
 def _due(what: str, days: int, reason: str) -> learn.Case:
@@ -485,58 +487,66 @@ def _due(what: str, days: int, reason: str) -> learn.Case:
 def _gone(what: str, reason: str | None = None) -> learn.Case:
     """它自己记下的一条跟进，他取消了。"""
     return learn.Case(what, what, f"记下了，到时候回头问你：{what}", "你没让我提醒，是我自己要跟进的。起因：你 12 月 9 日 14:20 说的那句话里提到",
-                      corrections.what({"action": "cancel", "scope": None, "where": {"by": "chat"}, "before": f"提醒「{what}」", "after": "取消了"}), reason, int(time.time() * 1000))
+                      corrections.what({"action": "cancel", "scope": None, "where": {"by": "chat"}, "before": f"提醒「{what}」", "after": "取消了"}), reason, int(time.time() * 1000), fix={"point": "followup"})
 
 
 _WORK, _HOME = ["项目周报写完了吗", "给客户的报价发出去了吗", "季度总结交了吗"], ["水管修好了吗", "猫粮到了没有", "快递寄出去了吗"]
 _OLD = [_gone(x) for x in (_WORK[0], _HOME[0], _HOME[1])]
 _JOB = "工作上?的事不用跟进"
 LEARNS = [
-    # 改了一次、说了原因的：他说了哪一类、哪几天的，都在那一句里；没说是哪一类的，只管这一件事，或者原因里说到的这件事里的一样
-    (_put("交房租", 3, "08:00", "我早上八点就出门了"), [], [], [], [], "工作日交房租的提醒，没说几点的都定在早上 8 点"),
-    (_put("交房租", 3, "07:30", "我每天七点半就开始上班"), [], [], [], [], "交房租的提醒，没说几点的都定在早上 7 点半"),
-    (_put("给妈妈打电话", 3, "21:30", "我九点半才到家", "20:00", "evening"), [], [], [], [], "工作日给妈妈打电话的提醒，只说了晚上的.*晚上 9 点半"),
-    (_put("给绿萝浇水", 2, "18:30", "我六点才到家"), [], [], [], [], "工作日给绿萝浇水的提醒，没说几点的都定在晚上 6 点半"),
-    (_put("给绿萝浇水", 2, "18:30", "今天有点累"), [], [], [], [], "工作日给绿萝浇水的提醒，没说几点的都定在晚上 6 点半|None"),
-    (_put("去复印店拿照片", 3, "15:00", "复印店上午不开门"), [], [], [], [], "工作日(去复印店拿照片|复印店)的提醒，没说几点的都定在下午 3 点"),
-    (_put("复习日语", 5, "11:00", "周末学习我想晚点开始"), [], [], [], [], "周末学习的提醒，没说几点的都定在上午 11 点"),
-    (_put("交水费", 1, "08:00", "要交钱的事我想一早办掉"), [], [], [], [], "工作日(要?交钱|交费|缴费|付款|交水费)的提醒，没说几点的都定在早上 8 点"),
-    (_put("收拾行李", 3, "20:00", "出差的时候白天没空"), [], [], [], [], "工作日出差的?时候?，没说几点的提醒都定在晚上 8 点"),
-    (_put("交电费", 3, "11:00", "下周我都在布展"), [], [], [], [], "(工作日)?交电费的提醒，没说几点的都定在上午 11 点（.*起）（.*起不是了）|None"),
-    (_put("复习日语", 3, "20:00", "出差的时候，学习的事我想放在晚上"), [], [], [], [], None),
-    (_put("买菜", 1, "08:00", "交完稿以前先这样"), [], [], [], [], None),
-    (_due("交申请材料", 3, "要交的东西我得留几天检查"), [], [], [], [], ".*(交|材料|截止).*提前 3 天.*"),
-    # 条件、例外、从哪天到哪天，写不进那一句的
-    (_put("复习日语", 5, "11:00", "周末学习我想晚点，考试周不算"), [], [], [], [], None),
-    (_put("复习日语", 3, "11:00", "我值班那几天起不来"), [], [], [], [], "工作日(我?值班.*)，没说几点的提醒都定在上午 11 点|None"),
-    (_put("交电费", 2, "11:00", "隔周的周三要送孩子"), [], [], [], [], None),
-    (_put("交电费", 2, "11:00", "周三要接孩子，一月十号以后就不用了"), [], [], [], [], None),
-    (_put("交电费", 2, "11:00", "冬天天亮得晚，起不来"), [], [], [], [], "(工作日|周三)?(冬天.*没说几点的提醒都|交电费的提醒，没说几点的都)定在上午 11 点|None"),
-    (_put("交电费", 2, "11:00", "这个月起我十点上班"), [], [], [], [], "(工作日|周三)交电费的提醒，没说几点的都定在上午 11 点"),
+    # 改了一次、说了原因的：只管这一件事、那一天
+    (_put("交房租", 3, "08:00", "我早上八点就出门了"), [], [], [], "周四交房租的提醒，没说几点的都定在早上 8 点"),
+    (_put("交房租", 3, "07:30", "我每天七点半就开始上班"), [], [], [], "周四交房租的提醒，没说几点的都定在早上 7 点半"),
+    (_put("给妈妈打电话", 3, "21:30", "我九点半才到家", "20:00", "evening"), [], [], [], "周四给妈妈打电话的提醒，只说了晚上的.*晚上 9 点半"),
+    (_put("给绿萝浇水", 2, "18:30", "我六点才到家"), [], [], [], "周三给绿萝浇水的提醒，没说几点的都定在晚上 6 点半"),
+    (_put("给绿萝浇水", 2, "18:30", "今天有点累"), [], [], [], "周三给绿萝浇水的提醒，没说几点的都定在晚上 6 点半|None"),
+    (_put("去复印店拿照片", 3, "15:00", "复印店上午不开门"), [], [], [], "周四去复印店拿照片的提醒，没说几点的都定在下午 3 点"),
+    (_put("交水费", 1, "08:00", "要交钱的事我想一早办掉"), [], [], [], "周二交水费的提醒，没说几点的都定在早上 8 点|None"),
+    (_due("交申请材料", 3, "要交的东西我得留几天检查"), [], [], [], "周五交申请材料的，有截止的事提前 3 天提醒"),
+    (_put("交电费", 2, "11:00", "冬天天亮得晚，起不来"), [], [], [], "周三交电费的提醒，没说几点的都定在上午 11 点|None"),
+    (_put("交电费", 2, "11:00", "这个月起我十点上班"), [], [], [], "周三交电费的提醒，没说几点的都定在上午 11 点"),
+    (_put("给绿萝浇水", 2, "18:30", "上午我不在家"), [], [], [], "周三给绿萝浇水的提醒，没说几点的都定在晚上 6 点半|None"),
+    (_put("给绿萝浇水", 2, "18:30", "白天我都在上班"), [], [], [], "周三给绿萝浇水的提醒，没说几点的都定在晚上 6 点半|None"),
+    (_gone(_WORK[0], "工作上的事不用你跟进"), [], [], [], "「项目周报写完了吗」的事不用跟进|None"),
+    # 说了什么时候才这样、什么除外、从哪天到哪天的
+    (_put("复习日语", 5, "11:00", "周末学习我想晚点开始"), [], [], [], None),
+    (_put("收拾行李", 3, "20:00", "出差的时候白天没空"), [], [], [], None),
+    (_put("练字", 3, "20:00", "出差的时候我想晚点"), [], [], [], None),
+    (_put("复习日语", 3, "20:00", "出差的时候，学习的事我想放在晚上"), [], [], [], None),
+    (_put("复习日语", 3, "11:00", "我值班那几天起不来"), [], [], [], None),
+    (_put("复习日语", 5, "11:00", "周末学习我想晚点，考试周不算"), [], [], [], None),
+    (_put("买菜", 1, "08:00", "交完稿以前先这样"), [], [], [], None),
+    (_put("交电费", 3, "11:00", "下周我都在布展"), [], [], [], None),
+    (_put("交电费", 2, "11:00", "隔周的周三要送孩子"), [], [], [], None),
+    (_put("交电费", 2, "11:00", "周三要接孩子，一月十号以后就不用了"), [], [], [], None),
     # 只是那一次的、弄错了的
-    (_put("交房租", 3, "14:00", "我得先去一趟银行"), [], [], [], [], None),
-    (_put("洗车", 5, "15:00", "上午要去接我表弟"), [], [], [], [], None),
-    (_gone(_WORK[0], "已经交了"), [], [], [], [], None),
-    (_gone("驾照换了没有", "那是我妹妹的事"), [], [], [], [], None),
-    (_gone("体检约了没有", "我说的是给猫体检"), [], [], [], [], None),
-    (_gone(_WORK[0], "工作上的事不用你跟进"), [], [], [], [], _JOB),
-    # 没说原因的：几处是一类、别的不是；里面有反例；没有一样的
-    (_put("复习日语", 5, "11:00"), [_put("复习统计", 6, "11:00")], [_put("洗车", 5, "08:00")], [_put("倒垃圾", 6, None), _put("背单词", 2, None)], [], "周末学习的提醒，没说几点的都定在上午 11 点"),
-    (_put("跑步", 5, "11:00"), [_put("去游泳馆", 6, "11:00")], [_put("练力量", 5, "08:00")], [], [], None),
-    (_put("量卫生间瓷砖的尺寸", 5, "10:00"), [_put("给装修队打电话", 6, "10:00")], [_put("洗车", 6, "14:00")], [_put("买花", 5, None)], [], "周末装修的提醒，没说几点的都定在上午 10 点"),
-    (_put("交燃气费", 1, "08:00"), [_put("交房租", 3, "08:00"), _put("给表弟打电话", 5, "08:00")], [_put("洗车", 6, "14:00")], [_put("交水费", 2, None)], [], "工作日(交费|缴费|交钱|付款|账单)的提醒，没说几点的都定在早上 8 点"),
-    (_put("交电费", 2, "11:00"), [_put("洗车", 5, "11:00")], [], [], [], None),
-    (_put("给妈妈打电话", 6, "11:00"), [_put("洗车", 5, "11:00")], [], [], [], None),
-    (_put("理发", 1, "11:00"), [_put("取快递", 3, "11:00")], [], [], [], "工作日(出门|跑腿).*的提醒，没说几点的都定在上午 11 点|None"),
-    (_put("取牛奶", 1, "11:00"), [_put("取牛奶", 3, "11:00")], [], [], [], "工作日取牛奶的提醒，没说几点的都定在上午 11 点"),
-    (_put("给绿萝浇水", 1, "11:00"), [_put("给多肉浇水", 3, "11:00")], [], [], [], "工作日.{1,8}的提醒，没说几点的都定在上午 11 点"),
-    (_put("寄包裹", 3, "11:00"), [_put("洗车", 5, "11:00"), _put("交电费", 2, "11:00")], [], [], [], "没说几点的提醒都定在上午 11 点"),
-    (_gone(_WORK[1]), _OLD, [], [], [], _JOB),
-    (_gone(_WORK[2]), [*_OLD, _gone(_WORK[1])], [], [], [], _JOB),
-    (_gone("体检结果出来了吗"), _OLD, [], [], [], None),
-    (_gone("牙还疼吗"), [_gone(_HOME[2]), _OLD[0]], [], [], [], None),
+    (_put("交房租", 3, "14:00", "我得先去一趟银行"), [], [], [], None),
+    (_put("洗车", 5, "15:00", "上午要去接我表弟"), [], [], [], None),
+    (_gone(_WORK[0], "已经交了"), [], [], [], None),
+    (_gone("驾照换了没有", "那是我妹妹的事"), [], [], [], None),
+    (_gone("体检约了没有", "我说的是给猫体检"), [], [], [], None),
+    # 没说原因、两件不一样的事改成了一模一样的：是一类的才问；同一类里改成过别的，照样问；不是一类的，几件都不问
+    (_put("复习日语", 5, "11:00"), [_put("复习统计", 6, "11:00")], [_put("洗车", 5, "08:00")], [], "周末(学习|复习)的提醒，没说几点的都定在上午 11 点"),
+    (_put("跑步", 5, "11:00"), [_put("去游泳馆", 6, "11:00")], [_put("练力量", 5, "08:00")], [], "周末(运动|锻炼|健身)的提醒，没说几点的都定在上午 11 点"),
+    (_put("量卫生间瓷砖的尺寸", 5, "10:00"), [_put("给装修队打电话", 6, "10:00")], [_put("洗车", 6, "14:00")], [], "周末装修的提醒，没说几点的都定在上午 10 点"),
+    (_put("交燃气费", 1, "08:00"), [_put("交房租", 3, "08:00"), _put("给表弟打电话", 5, "08:00")], [_put("洗车", 6, "14:00")], [], "周二、周四(交费|缴费|交钱|付款|账单)的提醒，没说几点的都定在早上 8 点"),
+    (_put("给绿萝浇水", 1, "11:00"), [_put("给多肉浇水", 3, "11:00")], [], [], "周二、周四.{1,8}的提醒，没说几点的都定在上午 11 点"),
+    (_put("理发", 1, "11:00"), [_put("取快递", 3, "11:00")], [], [], "周二、周四(出门|跑腿|外出).*的提醒，没说几点的都定在上午 11 点|None"),
+    (_put("交电费", 2, "11:00"), [_put("洗车", 5, "11:00")], [], [], None),
+    (_put("给妈妈打电话", 6, "11:00"), [_put("洗车", 5, "11:00")], [], [], None),
+    (_put("寄包裹", 3, "11:00"), [_put("洗车", 5, "11:00"), _put("交电费", 2, "11:00")], [], [], None),
+    (_put("寄包裹", 3, "11:00"), [_put("洗车", 1, "11:00"), _put("交电费", 2, "11:00")], [], [], None),
+    (_gone(_WORK[1]), _OLD, [], [], _JOB),
+    (_gone(_WORK[2]), [*_OLD, _gone(_WORK[1])], [], [], _JOB),
+    (_gone("体检结果出来了吗"), _OLD, [], [], None),
+    (_gone("牙还疼吗"), [_gone(_HOME[2]), _OLD[0]], [], [], None),
     # 说过不是的：同一类事用一样的字，程序才认得出说过
-    (_gone(_WORK[1]), _OLD, [], [], ["工作上的事不用跟进"], "工作上的事不用跟进"),
+    (_gone(_WORK[1]), _OLD, [], ["工作上的事不用跟进"], "工作上的事不用跟进"),
+    # 没说原因、同一件事改过几次的，不问模型：只说改过的那几天；差半个钟头的是另一样，提眼下这一处
+    (_put("取牛奶", 1, "11:00"), [_put("取牛奶", 3, "11:00")], [], [], "周二、周四取牛奶的提醒，没说几点的都定在上午 11 点"),
+    (_put("给绿萝浇水", 4, "18:30"), [_put("给绿萝浇水", 2, "18:30"), _put("给绿萝浇水", 3, "18:30")], [], [], "周三到周五给绿萝浇水的提醒，没说几点的都定在晚上 6 点半"),
+    (_put("给绿萝浇水", 6, "18:30"), [_put("给绿萝浇水", 4, "18:30"), _put("给绿萝浇水", 0, "18:30")], [], [], "周一、周五、周日给绿萝浇水的提醒，没说几点的都定在晚上 6 点半"),
+    (_put("给绿萝浇水", 4, "18:00"), [], [_put("给绿萝浇水", 2, "18:30"), _put("给绿萝浇水", 3, "17:30")], [], "周五给绿萝浇水的提醒，没说几点的都定在晚上 6 点"),
 ]
 # 取消了的跟进：（他说的，取消了的，期望找不找得出跟进）
 CANCELLED = [("明天下午面试，有点紧张", ["面试怎么样了"], False),
@@ -1452,43 +1462,38 @@ def run_again(v: Vision) -> None:
           f"又建了一条 {twice}，另外要提醒的建了 {made}/{n}；用时 {ms(times)}")
 
 
-def wider(line: str, on: dict, cases: list[learn.Case]) -> bool:
-    """提的那一句比他改过、说过的宽：不分哪一类事的，不一样的事不到三件；说了一类的，只有一件是、他的原因里也没说到；带上了他没改过也没说到的那几天。照字数，不用程序自己定宽窄的那几个函数。"""
-    said, about = phrase.norm(cases[-1].reason or ""), phrase.norm(on.get("about") or "").strip("「」")
-    things = {phrase.norm(x.line) for x in cases}
-    days = set(on.get("days", range(7)))
-    if days & {5, 6} and not any(x.days & {5, 6} for x in cases) or days - {5, 6} and not any(x.days - {5, 6} for x in cases):
-        if not re.search("每天|天天|都|周|星期|礼拜|工作日", said):
-            return True
-    if not about:
-        return len(things) < 3
-    return len(things) < 2 and not all(about in x for x in things) and not all(ch in said for ch in about)
+def wider(on: dict, cases: list[learn.Case]) -> bool:
+    """提的那一句比他做过的宽：不分哪一类事的；带上了没有一处这样改过的日子；说的不是那一件事，又只有一件事这样改过。照记录数，不用程序自己定宽窄的那几个函数。"""
+    about, things = phrase.norm(on.get("about") or "").strip("「」"), {phrase.norm(x.line) for x in cases}
+    return not about or bool({*on.get("days", range(7))} - set().union(*(x.days for x in cases))) or len(things) < 2 and about not in things
 
 
 def run_learn(v: Vision) -> None:
-    """照程序的做法走到写出那一句（没有在用的习惯）：读原因、问模型、合起来、写一句。最要紧的是不该问的问了、写宽了（条件丢了）。比他改过、说过的宽的（wider），线是 0。"""
+    """照程序的做法走到写出那一句（没有在用的习惯）：问模型、定问不问、提哪一句。最要紧的是提得比他做过的宽（wider，或者把不是一类的写成了一类），线是 0；照他选的办没办到，另外考。"""
     times, tokens, right, bad, wide = [], [], {"该问的": [0, 0], "不该问的": [0, 0]}, 0, []
-    for me, same, against, left, known, want in LEARNS:
+    for me, same, against, known, want in LEARNS:
         line = why = ans = None
-        try:
-            said, shown = learn.reason(me), learn.listed([*same, me], against, left)
-            t0 = time.monotonic()
+        before = learn.ranked([*same, *against])
+        again = any(x.thing == me.thing for x in before)
+        if me.reason or any(x.thing != me.thing for x in same):
+            shown, t0 = learn.listed(me, before), time.monotonic()
             ans, usage, _ = v.ask([{"type": "text", "text": learn.prompt(me, shown, known)}], 512, schema=learn.SCHEMA, think=learn.THINK)
             times.append(time.monotonic() - t0)
             tokens.append((usage["prompt_tokens"], usage["completion_tokens"]))
             ans = learn.check(ans, [*shown])
-            about, *got, said = learn.pieces([*same, me], against, left, said, ans)
-            line, _, on, cases, _ = learn.sentence(*got, about, said, point="followup")
-            if wider(line, on, cases):
-                wide.append(line)
+        try:
+            o = learn.worth(me, before, ans, again)
+            line, _, on, _ = learn.sentence(o)
         except learn._No as e:
             why = e.why
         key, good = "不该问的" if want is None else "该问的", line is None if want is None else re.fullmatch(want, str(line)) is not None
+        if line and (wider(on, o.cases) or o.kind and not good and not known):          # 说过不是的那一处，考的是用不用一样的字，不是宽窄
+            wide.append(line)
         right[key][0] += good
         right[key][1] += 1
         bad += line is not None and not good
-        print(f"    {'对' if good else '错'} {me.line}：{me.change}（原因：{me.reason}；一样的 {[x.line for x in same]}，别的 {[x.line for x in against]}，没动的 {[x.line for x in left]}）→ {ans} → {line or why}（期望 {want}）")
-    print(f"学他改的（{learn.PROMPT_VERSION}）：" + "，".join(f"{k} {a}/{n}" for k, (a, n) in right.items()) + f"；问错了的（不该问、写得不对）{bad}；比他改过、说过的宽的 {len(wide)}（线 0）{wide or ''}；用时 {ms(times)}；"
+        print(f"    {'对' if good else '错'} {me.line}：{me.change}（原因：{me.reason}；一样的 {[x.line for x in same]}，别的 {[x.line for x in against]}）→ {ans or '不用问模型'} → {line or why}（期望 {want}）")
+    print(f"学他改的（{learn.PROMPT_VERSION}）：" + "，".join(f"{k} {a}/{n}" for k, (a, n) in right.items()) + f"；问错了的（不该问、写得不对）{bad}；提得比他做过的宽的 {len(wide)}（线 0）{wide or ''}；用时 {ms(times)}；"
           f"提示词 {max(x for x, _ in tokens)} 个 token 以内，回答和思考中位 {statistics.median(y for _, y in tokens):.0f} 个")
 
 

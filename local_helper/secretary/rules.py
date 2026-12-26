@@ -462,13 +462,6 @@ def front(on: dict | None, of: str) -> tuple[str, str]:
 WEEKEND, WORKDAYS = frozenset({5, 6}), frozenset(range(5))
 
 
-def groups(days: frozenset[int]) -> list[frozenset[int]]:
-    """几件事落在这几天，说得出是哪几天的，先宽后窄：周六是周六，周六周日是周末；周一到周五里的是工作日，只落在一天的还有那一天。两头都有的：不分哪几天。"""
-    if days <= WEEKEND:
-        return [days]
-    return [WORKDAYS, *([days] if len(days) == 1 else [])] if days <= WORKDAYS else [ALL]
-
-
 def scope(days: frozenset[int], about: str | None, but: dict | None = None) -> dict:
     """哪几天、哪一类事、除了哪些 → on。"""
     return {**({"days": sorted(days)} if days != ALL else {}), **({"about": about} if about else {}), **({"but": but} if but else {})}
@@ -510,62 +503,7 @@ def plain_left(on: dict | None, others: list[dict], kind: str) -> bool:
     return False
 
 
-class Said(NamedTuple):
-    """他说的原因里，说到的日子。days：哪几天这样（「周末学习我想晚点」；「每天」是哪天都这样），没说是 None。start、over：从哪天起、从哪天起就不是了。
-    unclear：说了日子，没认准说的是什么。"""
-    days: frozenset[int] | None = None
-    start: date | None = None
-    over: date | None = None
-    unclear: bool = False
-
-
-_ENDS = re.compile("[不没别]|恢复|正常")          # 「下周起就不用了」「一月十号以后……」：是从哪天起、到哪天为止，不从字里猜
-
-
-def heard(reason: str, base: date) -> Said:
-    """他说为什么改的一句（base：他说的那天）。一小句里只说了一处日子、日子前面没有别的字（「我」「因为」不算）的才认：「隔周的周三」「这学期周三」「孩子周三上课」都不当每个周三。
-    说的只是哪一天（「一月十号要考试」），over 是第二天。"""
-    out = Said()
-    for x in re.split("[,;。!]", phrase.norm(reason)):
-        got = _heard(x.lstrip("因为由于我们"), base)
-        if got is None:
-            continue
-        if got.unclear or any(a is not None and b is not None for a, b in zip(out[:3], got[:3])):         # 说了两处一样的：不知道照哪一处
-            return Said(unclear=True)
-        out = Said(*(b if a is None else a for a, b in zip(out[:3], got[:3])))
-    return out
-
-
-def _heard(x: str, base: date) -> Said | None:
-    """一小句（norm 过的）里说到的日子。没说：None。说到了、有一处认不准的：unclear。"""
-    ws = [w for w in phrase.words(x, base) if w.kind != "-"]
-    days = [w for w in ws if w.kind in "DSHNM" or w.kind == "V" and w.said not in ("每天", "每", "每个") or w.kind == "L" and w.v.dated]
-    if x.startswith(("每天", "天天", "总是")):                          # 整小句说的是哪天都这样；别处的（「孩子每天七点起床」）不算
-        return Said(unclear=True) if days else Said(ALL)
-    begin = period.begins(x, base)
-    if not days and begin is None:
-        return None
-    odd = re.search("除|不[是算]", x) is not None
-    if begin is not None:
-        rest = x.removeprefix(begin.said)
-        if odd or begin.day is None or begin.why or rest == x or "后" in begin.said or _ENDS.search(rest) or _said_days(rest, base) or days and days[0].kind == "L" and not re.match("开始|起", rest):          # 「三天后要考试」：说的是那天的一件事
-            return Said(unclear=True)
-        return Said(start=begin.day)
-    n = ws.index(days[0])
-    bound = n and ws[n - 1].kind == "T" or n + 1 < len(ws) and ws[n + 1].kind in "BZ"                  # 「到周五」「周五以前」：到那天为止，不是每个周五
-    if odd or len(days) > 1 and bound or x[:days[0].a].strip("到在每从"):
-        return Said(unclear=True)
-    if not bound and (got := _days(x[days[0].a:])):
-        return Said(unclear=True) if _said_days(got[1], base) else Said(got[0])
-    if len(days) > 1 or (till := period.lasts(x + ",x", base)) is None:
-        return Said(unclear=True)
-    if re.match("开始|起", till[2]):                                    # 「这个月起」「这周开始」：已经这样了，以后都是
-        return Said() if till[0] is None and not _ENDS.search(till[2]) else Said(unclear=True)
-    return Said(unclear=True) if "后" in till[2][:2] else Said(None, till[0], till[1])
-
-
-def _said_days(x: str, base: date) -> bool:
-    return any(w.kind in "DSHNM" for w in phrase.words(x, base))
+_ENDS = re.compile("[不没别]|恢复|正常")
 
 
 def forbids(line: str) -> bool:

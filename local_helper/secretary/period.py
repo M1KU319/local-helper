@@ -48,12 +48,6 @@ def mark(line: str, start: date | None, over: date | None = None) -> str:
     return unmarked(line) + (f"（{day_text(start)}起）" if start else "") + (f"（{day_text(over)}起不是了）" if over else "")
 
 
-def within(a: str, b: str) -> bool:
-    """a 那一句管的日子都在 b 那一句的里面，还没过完。"""
-    (start, end), (first, last) = spans(a), spans(b)
-    return (first or date.min) <= (start or date.min) and (end or date.max) <= (last or date.max) and (end is None or end > today())
-
-
 def past(line: str) -> bool:
     """说了只到哪天的，那天已经过了。"""
     over = spans(line)[1]

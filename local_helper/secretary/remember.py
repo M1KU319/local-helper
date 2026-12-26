@@ -63,7 +63,7 @@ from ..abort import Abort, Cancelled
 from ..gateway import Erased, Stale, error_text, plain
 from ..pseudonym import PERSONS
 from ..vision import BadAnswer, schema
-from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, PROACTIVE, REMINDER, SOURCE, again, consent, corrections, decisions, ledger, memory, people, period, phrase, rules, standing, when
+from . import AUDIT_ASKED, AUDIT_CORRECT, AUDIT_REMEMBER, FACT, HABIT, PROACTIVE, REMINDER, SOURCE, again, consent, corrections, decisions, ledger, memory, people, period, phrase, rules, standing, when
 from .plain import (JOT, PEOPLE, SOMEONE, STRONG, WHO, Part, affirms, agrees, alone, always, as_written, bare_value, before_handed, between, borrowed, clauses_at, clauses_of, codes, copied, core, dated, declines, denied, disown, drops, himself,
                     inside, is_reminder, joined, kin, lent, mentions, missed, myself, near, nearest, only_always, opened, others, owner, parts, persons, picks, refs, sentence, tells, that_day, there, to_note, to_remind, undated)
 from .plain import his as in_his
@@ -296,12 +296,13 @@ def check(ans: dict, known: dict[str, dict], text: str, day: date | None = None)
 @dataclass(frozen=True)
 class Had:
     """这一轮已经有了的一件：摘出来的一句，或者说到的一条提醒。line：是什么事；times：提醒的，他说时间的那几个字；how：提醒现在怎么样（几点，正在问他什么），
-    写给本机模型看；on：算不算已经有了（取消了的不算）；ref：是哪一条（提醒的编号；摘出来的第几件）。"""
+    写给本机模型看；on：算不算已经有了（取消了的不算）；ref：是哪一条（提醒的编号；摘出来的第几件）；by：这一轮对它做了什么：改了（changed）、只问了他（wait）、建了或者早就有了（空的）。"""
     line: str
     times: list[str] = field(default_factory=list)
     how: str = ""
     on: bool = True
     ref: str = ""
+    by: str = ""
 
     def __str__(self) -> str:
         return f"{'提醒：' if self.how else ''}{self.line}{f'（{self.how}）' if self.how else ''}"
@@ -464,11 +465,12 @@ QUIET = "- 他这句话里还有一样要记的事，程序自己会在回答的
 
 
 class Owners(NamedTuple):
-    """他这段话的每一小句归哪一步（Hear._owners，编号照 clauses_at，从 1 数）。rule：程序自己读得准是在定以后怎么办的，归记忆；made：这一轮新建的、正在问他要不要建的一条提醒是从这一句来的，不从这里记习惯；
-    changed：改了、取消了、正在问他要不要改的一条是从这一句来的，习惯和事实都不记；dropped：说的是记着的哪一条不要了（撤了，或者正在问他要不要撤），也都不记；when：只说了新建的那条什么时候；别的归记忆。placed：这一轮的每一条提醒都找到了是从哪一句来的。"""
+    """他这段话的每一小句归哪一步（Hear._owners，编号照 clauses_at，从 1 数）。rule：程序自己读得准是在定以后怎么办的，归记忆；made：这一轮新建的、早就有了的一条提醒是从这一句来的，不从这里记习惯；
+    changed：这一轮真的改了、取消了的一条是从这一句来的，习惯和事实都不记；wait：只引出了一问、一条都没建没动的（「我最近不上夜班了」被当成在取消提醒，「交水电费的事，没说几点以后就中午十二点提醒我」被当成要建一条、问他哪天），照平常记，摘成了习惯的再问一次是不是就是那条提醒；dropped：说的是记着的哪一条不要了（撤了，或者正在问他要不要撤），也都不记；when：只说了新建的那条什么时候；别的归记忆。placed：这一轮的每一条提醒都找到了是从哪一句来的。"""
     rule: set[int] = set()
     made: set[int] = set()
     changed: set[int] = set()
+    wait: set[int] = set()
     dropped: set[int] = set()
     when: set[int] = set()
     placed: bool = True
@@ -1010,22 +1012,28 @@ class Hear:
         """他这段话（text）的每一小句归哪一步，记以前定一次，别处只读它。在定以后怎么办的（rules.settled）归记忆，筛提醒的、认改动的照同一份，不看这几句；别的几句，看这一轮的每一条提醒（_reminders）
         是从哪一句来的。"""
         cs = [text[slice(*k)] for k in clauses_at(text)]
-        rule, made, changed, times, placed = rules.settled(text, self.day)[0], set(), set(), set(), True
+        rule, made, changed, wait, times, about, placed = rules.settled(text, self.day)[0], set(), set(), set(), set(), set(), True
         for h in self._reminders()[0]:
             named = {n for n in standing.where(h.line, text) if mentions(cs[n - 1], h.line)}
             timed = {n for n, c in enumerate(cs, 1) if any(t in c for t in h.times)}
-            if h.ref in self.fix.touched:            # 改的、取消的：说到它、又说了改到什么时候的那一句；「那条改到周六」没说它的名字
+            about |= named
+            when_ = set()
+            if h.ref in self.fix.touched:            # 改的、取消的、问他要不要改的：说到它、又说了改到什么时候的那一句；「那条改到周六」没说它的名字
                 acts = {n for n, c in enumerate(cs, 1) if STRONG["retime"].search(c) or STRONG["cancel"].search(c)}
-                changed |= (here := named & timed or named & acts or timed or acts or named)
+                here = named & timed or named & acts or timed or acts or named
             else:
-                made |= (here := named & timed or named)
-                times |= {n for t in h.times if not any(t in cs[k - 1] for k in named) for n, c in enumerate(cs, 1) if t in c}
+                here, when_ = named & timed or named, {n for t in h.times if not any(t in cs[k - 1] for k in named) for n, c in enumerate(cs, 1) if t in c}
+            if h.by == "wait":
+                wait |= here | when_
+            else:
+                made, changed, times = (made, changed | here, times) if h.by else (made | here, changed, times | when_)
             placed = placed and bool(here)
-        if any(to_remind(c, self.day) for n, c in enumerate(cs, 1) if n not in rule | made | changed | times):          # 「签证 3 月 1 号截止，截止前一天提醒我」：叫它提醒的那一句，看不出是哪一条的
+        # 「签证 3 月 1 号截止，截止前一天提醒我」：叫它提醒的那一句，看不出是哪一条的。说到了哪一条的看得出，说不许怎么提醒的不是叫它提醒
+        if any(to_remind(c, self.day) and not rules.bans(c) for n, c in enumerate(cs, 1) if n not in rule | made | changed | wait | times | about):
             placed = False
         gone = self.fix is not None and (self.fix.gone or any(not x["more"] for x in self.left))          # 记着的一条撤了，或者正在问他要不要撤（correct.Fix）
         dropped = {n for n, c in enumerate(cs, 1) if drops(c)} - changed - rule if gone else set()
-        return Owners(rule, made - changed - dropped - rule, changed - rule, dropped, times - made - changed - dropped - rule, placed)
+        return Owners(rule, made - changed - dropped - rule, changed - rule, wait - made - changed - dropped - rule, dropped, times - made - changed - dropped - rule, placed)
 
     def _memorys(self, items: list[dict], text: str, rec: dict) -> list[dict]:
         """摘出的几件（items）里，照 _owners 归记忆的。
@@ -1055,7 +1063,7 @@ class Hear:
     def _spoken(self) -> set[int]:
         """他这段话里归提醒的几段（_owners），和模型说不相干、另有着落的。它们不是同一句里那条吩咐的条件、例外，不跟着它记（「明天下午三点提醒我看牙，以后周末都别给我排事」）。"""
         r, touched = self.reading, self.fix is not None and self.fix.touched
-        return r.rest & (self.owners.made | self.owners.changed | self.owners.dropped | self.owners.when | {n for n in r.rest if touched and rules.lifts(r.cs[n - 1])})
+        return r.rest & (self.owners.made | self.owners.changed | self.owners.wait | self.owners.dropped | self.owners.when | {n for n in r.rest if touched and rules.lifts(r.cs[n - 1])})
 
     def _standing(self, items: list[dict]) -> list[dict]:
         """摘出的几件，照问过的（reading）定记不记、记哪几个字：
@@ -1146,10 +1154,11 @@ class Hear:
                 else:
                     no(line, how)
         mine = spoken | {x for xs in where for x in xs}
+        picked = {x for it in out for x in standing.where(it["line"], r.text, True)}          # 已经要记的几件说到了的几段
         for o in r.orders:
             no_ = o.kind not in (standing.MAY, standing.GONE) and rules.bans(r.words({*o.what}))
             if o in used or {*o.what} <= self.owners.made | self.owners.changed | self.owners.dropped or o.kind == standing.GONE or not o.all & r.marked or not (
-                    o.kind == standing.TELL and o.on or o.kind == standing.DO and o.on and not r.how(o) or no_ or r.run(o)):
+                    o.kind == standing.TELL and o.on or o.kind == standing.DO and o.on and not r.how(o) and not o.all <= picked or no_ or r.run(o)):
                 continue
             how, line = r.how(o), line_of(o, taken := mine - o.all)
             if self._about_it({*o.what}, line):
@@ -2052,7 +2061,7 @@ class Hear:
         own, every = self.owners, {*range(1, len(self.reading.cs) + 1)}
         at = [(x, standing.where(x["line"], self.reading.text, True) or every) for x in habits]
         at = [(x, ns) for x, ns in at if not ns <= own.rule]          # 整条都是在定以后怎么办的：记，不用再看
-        habits, open_ = [x for x, _ in at], [n for n, (_, ns) in enumerate(at) if not own.placed or ns & (own.made | own.changed | own.when)]
+        habits, open_ = [x for x, _ in at], [n for n, (_, ns) in enumerate(at) if not own.placed or ns & (own.made | own.changed | own.wait | own.when)]
         same = [False] * len(habits)
         if reminders and open_:
             ask = order_prompt(self._heard(self.open).text, reminders, [habits[n]["line"] for n in open_])
@@ -2101,7 +2110,7 @@ class Hear:
             p = h or {"found": [], "made": [], "asked_again": [], "unclear": [], "again": []}
             said = {when.flat(x["what"]): _once([x[k] for k in ("repeat", "when", "until")]) for x in p["found"] or []}          # 他这次说的
             moved = [c["when"] for c in f and f["found"] or [] if c["action"] == "retime" and c["when"]]
-            fixed = {c["payload"]["target"]["id"]: c["payload"] for x in f and f["made"] or [] if (c := ledger.head(conn, CORRECTION, x["id"])) is not None}
+            fixed = {c["target"]["id"]: c for c in again.changes(conn, self.conv, [self.turn, *(f["again"] if f else ())])}
             out = []
             for rid in dict.fromkeys([*(x["reminder_id"] for x in [*p["made"], *p["asked_again"], *again.built(conn, self.conv, p["again"])]), *self.fix.touched]):
                 if (r := ledger.head(conn, REMINDER, rid)) is None:              # 这一会儿刚彻底删了
@@ -2118,10 +2127,10 @@ class Hear:
                 else:
                     times = said.get(when.flat(r["text"])) or [at]
                     how = whole if (whole := "".join(times)) in self.text else "，".join(times)
-                out.append(Had(r["text"], times, how, r["status"] == "active", rid))
+                out.append(Had(r["text"], times, how, r["status"] == "active", rid, "changed" if change else "wait" if rid in self.fix.touched else ""))
             for n, x in enumerate(p["unclear"]):
                 times = _once([x[k] for k in ("repeat", "when", "until")])
-                out.append(Had(x["what"], times, "，".join([*times, "没说清，正在问他"]), ref=f"unclear/{n}"))
+                out.append(Had(x["what"], times, "，".join([*times, "没说清，正在问他"]), ref=f"unclear/{n}", by="wait"))
             return out, all(s.thread is None or r is not None and not r["error"] for s, r in ((self.screen, h), (self.fix, f)))
 
     def _records(self, conn, items: list[dict], said: dict, rec: dict, since: int) -> list[dict]:

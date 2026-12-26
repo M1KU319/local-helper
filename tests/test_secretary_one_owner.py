@@ -35,7 +35,7 @@ def test_a_rule_about_reminders_is_his_rule_not_a_reminder(lh, env, found):  # n
     说了几点的、别的事、平日的，都不照它。"""
     note = turn(lh, uid(), 1, GUITAR, remember=True, heard=[habit(GUITAR)], remind=found, same=[GUITAR])
     assert governs(env) == {GUITAR: ELEVEN} and not live(env) and "没另记" not in note and lh.local.asked(ORDERS) == [], note
-    assert kept(env)["owners"] == {"rule": [1, 2], "made": [], "changed": [], "dropped": [], "when": [], "placed": True}
+    assert kept(env)["owners"] == {"rule": [1, 2], "made": [], "changed": [], "wait": [], "dropped": [], "when": [], "placed": True}
     c, sunday = lh.client(), f"{day(6).month}月{day(6).day}号"
     (rid,) = remind(lh, c, "练吉他", sunday, {rules.topic(ELEVEN["on"]): "是"})
     assert at(env, rid) == "11:00" and GUITAR in str(timed(c, rid))
@@ -99,6 +99,30 @@ def test_a_lasting_change_of_a_repeating_reminder_is_not_a_second_habit(lh, env,
     turn(lh, uid(), 1, "每周日上午十点提醒我练吉他", remind=[{"what": "练吉他", "when": None, "repeat": "每周日上午十点"}])
     turn(lh, uid(), 1, text, remember=True, points=[{"target": "r1", "action": "retime", "when": when}], heard=[habit(text), fact(text.replace("以后", ""), "日程")])
     assert active(heads(env)) == [] and [x["why"] for x in kept(env)["theirs"]] == ["changed", "changed"], kept(env)
+
+
+@pytest.mark.parametrize("text,heard,want,left,why", [
+    ("我最近不上夜班了", "最近不上夜班", ["最近不上夜班"], 1, "wait"),
+    ("上夜班的提醒取消吧", "上夜班的提醒取消", [], 0, "changed"),
+    ("上夜班的提醒取消吧，我换到白班了", "换到白班了", ["换到白班了"], 0, "changed")])
+def test_a_clause_is_the_change_only_if_it_changed_something(lh, env, text, heard, want, left, why):  # noqa: F811
+    """模型都当成取消提醒：只是一件事实的，程序不动那条提醒、只问他，那件事照记；真取消了的，不另记；一句里两样都有的，提醒取消，那件事也记。"""
+    conv = uid()
+    turn(lh, conv, 1, "每周一晚上八点提醒我上夜班", remind=[{"what": "上夜班", "when": None, "repeat": "每周一晚上八点"}])
+    note = turn(lh, conv, 2, text, remember=True, points=[{"target": "r1", "action": "cancel"}], heard=[fact(heard, "日程")])
+    assert len(live(env)) == left and [plain.undated(x) for x in active(heads(env))] == want, (note, kept(env))
+    assert kept(env)["owners"][why] == [1] and ("「上夜班」没动" in note) == bool(left), note
+
+
+@pytest.mark.parametrize("text,when,habit,same,want", [
+    ("交水电费的事，没说几点以后就中午十二点提醒我", "中午十二点", "交水电费的事没说几点的提醒定在中午十二点", False, 1),
+    ("以后有空的时候提醒我交水电费", "有空的时候", "以后有空的时候提醒交水电费", True, 0)])
+def test_a_clause_that_only_led_to_a_question_about_a_new_reminder_is_still_read(lh, env, text, when, habit, same, want):  # noqa: F811
+    """摘成了一条提醒、没说哪一天，只问了他：那一句里定以后怎么办的照记；本机模型说就是那条提醒的，不另记。提醒那一问照旧。"""
+    line = text if not same else habit
+    note = turn(lh, uid(), 1, text, remember=True, remind=[{"what": "交水电费", "when": when}], heard=sets(line), same=(line,) if same else ())
+    assert live(env) == [] and len(active(heads(env))) == want and "「交水电费」" in note, (note, kept(env))
+    assert kept(env)["owners"]["made"] == [] and kept(env)["owners"]["wait"], kept(env)["owners"]
 
 
 # --- 备注是什么，在写它的地方定，不从字里认

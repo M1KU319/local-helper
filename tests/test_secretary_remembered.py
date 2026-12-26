@@ -1300,7 +1300,7 @@ def test_two_habits_one_of_them_the_reminder(lh, env):  # noqa: F811
                                 remind=[{"what": "量血压", "when": None, "repeat": "每天早上八点"}], same=["每天早上八点量血压"])
     assert sorted(lines) == ["周末别提醒量血压", "血压偏高"] and "「每天早上八点量血压」就是那条提醒，没另记成习惯" in note
     rec = env.scalar("SELECT payload FROM records WHERE kind = 'audit.remember' ORDER BY seq DESC LIMIT 1")
-    assert lh.local.asked(ORDERS) == [] and rec["owners"] == {"rule": [], "made": [1], "changed": [], "dropped": [], "when": [], "placed": True}
+    assert lh.local.asked(ORDERS) == [] and rec["owners"] == {"rule": [], "made": [1], "changed": [], "wait": [], "dropped": [], "when": [], "placed": True}
     assert rec["theirs"] == [{"kind": "chat.habit", "clauses": [1], "why": "made", "kept": []}]
     lines, note = remember_note(lh, text, [habit("BP check at breakfast"), fact("血压偏高", "健康"), habit("no BP alarms at weekends")], remember=True,
                                 remind=[{"what": "量血压", "when": None, "repeat": "每天早上八点"}], same=["BP check at breakfast"])
@@ -1364,9 +1364,10 @@ def test_a_reminder_set_changed_and_cancelled_leaves_no_habit(lh, env):  # noqa:
     heard("周末改成十一点")
     talk(lh, c, conv, "周末改成十一点", [{"target": None, "action": "retime", "when": "十一点", "which": "周末"}])
     assert heads(env) == {} and "记下了" not in noted(env, conv)
+    assert len(lh.local.asked(ORDERS)) == 2 and told() == ["吃降压药（每天 21:30，要不要改正在问他）"]                   # 只问了他、没改的一句不归那条提醒：是不是就是它，另问一次
     heard("周末别排事", same=False)
     talk(lh, c, conv, "吃药那条取消吧，以后周末都别给我排事", [{"target": "r1", "action": "cancel"}])
-    assert len(lh.local.asked(ORDERS)) == 1 and kept(env)["owners"]["changed"] == [1]
+    assert len(lh.local.asked(ORDERS)) == 2 and kept(env)["owners"]["changed"] == [1]
     assert active(heads(env)) == ["周末别排事"]
     c.memory()
     assert [x for x in Path(lh.settings.habits).read_text().splitlines() if x.startswith("- ")] == ["- 周末别排事 ^h1"]

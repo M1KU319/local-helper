@@ -56,7 +56,7 @@ from .. import sensitive
 from ..projections import errand as work
 from ..projections.gateway_codes import TURN
 from . import AUDIT_CHECK, CHECKLIST, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
-    VOICE_MEMO, corrections, ledger, phrase, rules, when
+    VOICE_MEMO, corrections, ledger, rules, when
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
@@ -77,23 +77,17 @@ KINDS = {"screen.segment": "屏幕片段", "screen.description": "屏幕片段",
          "note": "笔记", "calendar.event": "日历", "health.sample": "健康数据", "health.workout": "锻炼",
          "location.visit": "到访的地方", "screen.message": "屏幕上的消息", MESSAGE: "你在秘书里说的话",
          PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯", CONSENT: "发不发云端"}
-# 时间是程序补的（when.py 用的规则里有这几句）→ 补了什么
-DEFAULTED = (("说的是截止时间：提前 1 小时", "我定在提前 1 小时"),
-             ("定在现在和截止的正中间", "离截止已经很近，我定在现在和截止的正中间"),
-             ("说的是截止的那天：定在前一天", "我定在前一天"),
-             ("只说了哪天：取上午 9 点", "没说几点，我定了上午 9:00"),
-             ("只说了时段：取这个时段的常用钟点", "没说几点，我按这个时段常用的钟点定了 {hm}"),
-             ("挪到晚上", "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}"),
-             (phrase.AFTERNOON, "没说上午还是下午，我当成下午"),
-             (phrase.EARLY, "没说上午还是下午，这是要早起、熬夜的事，我当成凌晨"),
-             ("约数：取小的那个", "说的是个约数，我取了小的那个"),
-             ("半个月按 15 天", "半个月我按 15 天算"),
-             ("说的是一段时间：取开始", "说的是一段时间，我定在开始的时候"),
-             ("没有这一天的月份在最后一天", "没有这一天的月份，我定在最后一天"),
-             ("没有第五个", "没有第五个的月份不提醒"),
-             ("偏向未来", "最近的那一次已经过了，我定成了下一次"))
-CUT = (("截止只说了时段", "（只说了时段，取开始的时刻）"), ("截止是一段日子：取第一天", "（说的是一段日子，取第一天）"),
-       ("截止是一段日子：取最后一天", "（说的是一段日子，取最后一天）"), ("截止是一段时长", "（从现在算）"))   # 截止怎么读出来的
+# 时间是程序补的哪一样（when.Rule 的 filled：定时间的那一处写下的）→ 补了什么；照你的习惯补的是 FOLLOWED 里的那一句
+DEFAULTED = {"lead": "我定在提前 {by}", "middle": "离截止已经很近，我定在现在和截止的正中间", "lead_day": "我定在前一天",
+             "time": "没说几点，我定了上午 9:00", "part": "没说几点，我按这个时段常用的钟点定了 {hm}",
+             "to_night": "没说上午还是晚上，那时上午的已经过了，我定成了晚上 {hm}", "afternoon": "没说上午还是下午，我当成下午",
+             "dawn": "没说上午还是下午，这是要早起、熬夜的事，我当成凌晨", "about": "说的是个约数，我取了小的那个", "half_month": "半个月我按 15 天算",
+             "range": "说的是一段时间，我定在开始的时候", "month_end": "没有这一天的月份，我定在最后一天", "no_fifth": "没有第五个的月份不提醒",
+             "next": "最近的那一次已经过了，我定成了下一次"}
+FOLLOWED = {"lead": "按你的习惯「{line}」提前 {by}", "lead_day": "按你的习惯「{line}」提前 {by}", "time": "没说几点，按你的习惯「{line}」定了 {hm}",
+            "part": "没说几点，按你的习惯「{line}」定了 {hm}"}
+CUT = {"part_begins": "（只说了时段，取开始的时刻）", "first_day": "（说的是一段日子，取第一天）", "last_day": "（说的是一段日子，取最后一天）",
+       "from_now": "（从现在算）"}                                                      # 截止怎么读出来的
 BECAUSE = {"plan": "本地模型判断你要我到点提醒你", "words": "话里有“提醒我”这类字",
            "pending": "上一句要提醒的事没说清时间，这一句可能补上了", "kept": "上一句要提醒的事没说清时间；这一句只在定以后怎么办，不是在答，接着等"}
 BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得上的事（关于你，或者要我以后都照着办的）",
@@ -199,14 +193,14 @@ def _time(p: dict, cause: dict, habits: dict[str, dict]) -> dict:
     habits：在用的习惯，编号 → 那一条（提醒里只记着编号）：引照着的那一句，也说也管这一样、没照的几条各是为什么（how.lost，rules.aside）。"""
     zone = when.zone(p["tz"])
     due, made, how = _local(p["due_ms"], zone), _local(p["created_ms"], zone), p.get("how") or {}
-    rule, lines = how.get("rule") or "", {i: e["line"] for i, e in habits.items()}
+    got, lines = {x["what"]: x for x in how.get("filled", ())}, {i: e["line"] for i, e in habits.items()}
     less, quoted_too = rules.aside((habits[x["id"]], x["why"]) for x in how.get("lost", []))
     used = [how[k] for k in ("lead_habit", "habit", "followup_habit", "part_habit") if how.get(k)]
     less += [rules.DOUBT[h["doubt"]].format(topic=rules.topic(habits[h["id"]]["rule"]["on"])) for h in used if h.get("doubt")]
     refs = [cause, *({"kind": HABIT_KIND, "id": i} for i in dict.fromkeys([*(h["id"] for h in used), *(e["id"] for e in quoted_too)]))]
-    detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": rule, **{k: how[k] for k in ("lost", "fits") if k in how}}
+    detail = {"due_ms": p["due_ms"], "repeat": p["repeat"] and p["repeat"]["text"], "rule": how.get("rule") or "", **{k: how[k] for k in ("filled", "lost", "fits") if k in how}}
     if p["origin"] == "inferred":
-        why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "换成明天上午" in rule else "")
+        why = f"你没说什么时候问，我挑了“{p['when']}”" + ("；离那时不到 30 分钟，改成了明天上午" if "soon" in got else "")
         if fh := how.get("followup_habit"):          # 跟进在一天里什么时候问照你的习惯（rules.Ways.followup、when.bucket）
             part = how.get("part_habit")
             why += (f"（{day_time(datetime.fromisoformat(how['bucket_due']).astimezone(zone), made)}）；按你的习惯「{lines[fh['id']]}」"
@@ -221,18 +215,17 @@ def _time(p: dict, cause: dict, habits: dict[str, dict]) -> dict:
     else:
         said, until, chose = how.get("whole") or how.get("said") or p["when"], None, f"定成 {day_time(due, made)}"
     quoted = f"你说“{said}”" + (f"，日子接着前面说的“{how['day']}”" if how.get("day") else "") + (f"，到“{until}”为止" if until else "") + (f"，“{how['ahead']}”提醒" if how.get("ahead") else "")
-    note = "".join(text for key, text in CUT if key in rule)
+    note = "".join(text for key, text in CUT.items() if key in got)
     if cut := how.get("deadline"):                   # 截止读成了什么（when.py 的 _deadline）：带钟点的写到几点，只说哪天的写到日子
         c = datetime.fromisoformat(cut)
         quoted += "，截止是 " + (day_time if "T" in cut else when.day_name)(c, made) + note
     if every := how.get("deadline_every"):           # 重复的截止：每次的截止（when.repeating）
         quoted += f"，截止是{every}" + note
-    filled = [text.format(hm=f"{due:%H:%M}") for key, text in DEFAULTED if key in rule]
+    filled = [text.format_map(got[key]) for key, text in DEFAULTED.items() if key in got and "habit" not in got[key]]
     own = bool(filled or note)
     habit, lead = how.get("habit"), how.get("lead_habit")   # 钟点、截止提前多久照的是你的习惯（rules.py）
     if habit or lead:
-        followed = ([f"按你的习惯「{lines[lead['id']]}」{rule.split('按你的习惯', 1)[1].split('；', 1)[0]}"] if lead else []) + (
-            [f"没说几点，按你的习惯「{lines[habit['id']]}」定了 {due:%H:%M}"] if habit else [])
+        followed = [text.format(line=lines[got[key]["habit"]], **got[key]) for key, text in FOLLOWED.items() if "habit" in got.get(key, ())]
         return record(TIME, chose, SELF if own else HABIT, "，".join([quoted, "；".join([*followed, *filled, *less])]), by=CODE,
                       model=how.get("parser"), refs=refs, detail=detail, **_on(p))
     return record(TIME, chose, SELF if own else SAID, "，".join([quoted, *(["；".join([*filled, *less])] if filled or less else [])]),
