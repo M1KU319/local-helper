@@ -621,17 +621,18 @@ def test_chat_retime_and_skip_only_this_time(lh, env):
 
 
 def test_the_clear_part_is_done_now_and_the_rest_waits_for_his_word(lh, env):
-    """没说是只这一次还是以后都这样：说到的那一次当场改，备注请云端告诉他改了哪一次、别的照旧、要都这样怎么说，不问他。他照着那一整句说：
+    """没说是只这一次还是以后都这样：说到的那一次当场改，告诉他改了哪一次，程序接着说别的照旧、要都这样怎么说，不问他。他照着那一整句说：
     以后每一次都改，挪过的那一次不再挪。他不接这个话：以后的都不动，也不再提。不用提醒的也一样。"""
     c = lh.client()
     conv = uid()
     rid = remind(lh, c, conv, "每天晚上8点提醒我练琴", "练琴", "晚上8点", repeat="每天")
-    talk(lh, c, conv, "明天的练琴改到九点", [retimed("r1", "九点")])
+    said = talk(lh, c, conv, "明天的练琴改到九点", [retimed("r1", "九点")])["end"]["message"]["text"]
+    assert said == "好的。\n\n别的几次照旧。以后每次都要这样，就说：练琴的提醒以后改到每天 21:00"          # 程序照原样说的，不靠回答的模型转述
     h, tomorrow = head(env, rid), datetime.now().astimezone() + timedelta(days=1)
     at = lambda h, n: [t.strftime("%d %H:%M") for t in ringing(h, n)]          # noqa: E731
     want = f"{tomorrow:%d} 21:00"
     assert h["repeat"]["text"] == "每天 20:00" and want in at(h, 3) and f"{tomorrow:%d} 20:00" not in at(h, 3)
-    assert found(cloud_user(lh), "没说到的几次都照旧（每天 20:00），没替他改以后的") and found(cloud_user(lh), "说一声「练琴的提醒以后改到每天 21:00」就改") and found(cloud_user(lh), "不要问他")
+    assert found(cloud_user(lh), "没说到的几次都照旧，没替他改以后的") and found(cloud_user(lh), "不要问他")
     a = env.scalar("SELECT payload FROM records WHERE kind = 'audit.correct' ORDER BY seq DESC LIMIT 1")
     assert a["unclear"] == [] and [m["rest"] for m in a["made"]] == [True]
     k = corrs(env)[-1]
@@ -641,10 +642,10 @@ def test_the_clear_part_is_done_now_and_the_rest_waits_for_his_word(lh, env):
     talk(lh, c, conv, "练琴的提醒以后改到每天 21:00", [retimed("r1", "每天 21:00")])
     h = head(env, rid)
     assert h["repeat"]["text"] == "每天 21:00" and len(corrs(env)) == 2 and at(h, 3).count(want) == 1
-    talk(lh, c, conv, "后天的练琴不用提醒了", [{"target": "r1", "action": "cancel", "when": None}])
+    said = talk(lh, c, conv, "后天的练琴不用提醒了", [{"target": "r1", "action": "cancel", "when": None}])["end"]["message"]["text"]
     h, after = head(env, rid), tomorrow + timedelta(days=1)
     assert h["status"] == "active" and want in at(h, 3) and f"{after:%d} 21:00" not in at(h, 3)
-    assert found(cloud_user(lh), "说一声「以后不用提醒我练琴了」就改")
+    assert said.endswith("别的几次照旧。以后都不用了，就说：以后不用提醒我练琴了")
     talk(lh, c, conv, "以后不用提醒我了", [{"target": "r1", "action": "cancel", "when": None}])
     assert head(env, rid)["status"] == "cancelled"
 

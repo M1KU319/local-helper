@@ -616,7 +616,7 @@ class Fix:
         self.lines: list[str] = []
         self.made: list[str] = []                    # 改了的几处，一处一句（corrections.said）
         self.touched: list[str] = []                 # 他说的是哪几条提醒（改了的、没动问他的）
-        self.waits: dict[str, list[str]] = {}        # 上一轮问了他怎么改、他这一整句只在定以后怎么办（不是在答）：接着等的几处，要跟他说的一句 → 说的是哪几条提醒（_keep）
+        self.waits: dict[str, list[str]] = {}        # 由程序接在回答后面照原样跟他说的几句（remember.Hear._tell）→ 说的是哪几条提醒：上一轮问的还等着他答（_keep），只改了一次的、以后每次都要这样怎么说
         self.undone: list[str] = []                  # 他说的是哪几条记住的事（撤销了的、没动问他的）
         self.gone: list[str] = []                    # 这一轮撤销了的几条
         self.left: list[dict] = []                   # 没撤的几条，等 remember.Hear 摘完再说（_leave）
@@ -1054,10 +1054,11 @@ class Fix:
         line = corrections.said(c["payload"])
         rec["made"].append({"id": c["ext_id"], "line": line, **({} if rest is None else {"rest": True})})
         self.lines.append(f"- 改了：{line}。" + (f"下一次：{day_time(datetime.fromtimestamp(change['due_ms'] / 1000, now.tzinfo), now)}。"
-                                              if "repeat" in change else "") + ("他没说几点，照他那天的习惯定的，请告诉他。" if retime.rehoured(text, cur, change, now) else "") + self._quiet(cur, change, now))
+                                              if "repeat" in change else "") + ("他没说几点，照他那天的习惯定的，请告诉他。" if retime.rehoured(text, cur, change, now) else "") + self._quiet(cur, change, now)
+                          + ("他没说到的几次都照旧，没替他改以后的。以后每次都要这样他怎么说，程序接在回答后面告诉他，你不用提，也不要问他。" if rest is not None else ""))
         if rest is not None:
-            self.lines.append(f"- 「{p['text']}」没说到的几次都照旧（{p['repeat']['text']}），没替他改以后的：请告诉他改的是哪一次、别的照旧，"
-                              + (f"以后都要这样，说一声「{rest}」就改，这一句照抄。" if rest else "以后都要这样，说一声以后每次怎么改。") + "不要问他。")
+            self.waits["别的几次照旧。" + (f"以后{'都不用了' if ch['action'] == 'cancel' else '每次都要这样'}，就说：{rest}" if rest
+                                   else f"以后每次都要这样的话，说一声「{p['text']}」以后每次改到哪天几点。")] = [p["reminder_id"]]
         self.made.append(line)
 
     def _quiet(self, p: dict, change: dict, now: datetime) -> str:
