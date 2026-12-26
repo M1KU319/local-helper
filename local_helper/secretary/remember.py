@@ -462,7 +462,7 @@ def check_said(ans: dict, count: int) -> list[str]:
     return [ans[str(n)] for n in range(1, count + 1)]
 
 
-QUIET = "- 他这句话里还有一样要记的、要改的，程序自己会在回答的末尾跟他说：你不要提。"
+QUIET = "- 他这句话里还有一样，由程序自己在回答的末尾跟他说，可能还没办成、正要问他：你不要提，也不要先答应他。这份备注里没写着办成了的，别说已经记下、改了、取消了、放开了，也别说现在可以了。"
 
 
 class Owners(NamedTuple):
