@@ -307,3 +307,98 @@ def test_memo_extraction_grants_no_extra_resources_or_mixed_operations(desk, res
     with pytest.raises(BadAnswer, match=code):
         memos._asked(desk.app, job, job["segments"], job["t_event"].astimezone(when.zone(ZONE)))
     assert not desk.scalar("SELECT count(*) FROM records WHERE kind=%s", REMINDER)
+
+
+def changing_habit(h, c, monkeypatch, mode, change, at):
+    policy(h, context_mode=mode)
+    h.app.cloud = None
+    seqs = habits(h, c, 2)
+    changed = []
+    original = h.app.write
+
+    def revise():
+        if changed or change == "none":
+            return
+        selected = 2 if change == "other" else 1
+        changed.append(selected)
+        c.rewrite(f"h{selected}", "已改写的习惯" if change == "rewrite" else None, line(selected))
+
+    def answer(prompt):
+        view = context(prompt)
+        if mode == "catalog" and not view.get("page"):
+            return read(ids=["h1"])
+        assert line(1) in prompt
+        if at == "inference":
+            revise()
+        # A stale dependency invalidates the whole batch, including its independent sibling.
+        return dict(followups=[dict(use(None)["followups"][0], what="一同提交"), *use("h1")["followups"]])
+
+    def write(records, **kw):
+        if at == "commit" and any(r["kind"] == REMINDER and r["payload"]["origin"] == "inferred" for r in records):
+            revise()
+        return original(records, **kw)
+
+    h.local.answers[INFERRED] = answer
+    monkeypatch.setattr(h.app, "write", write)
+    return seqs, changed
+
+
+def assert_dependency(h, audit_row, trace, versions, change, changed):
+    stale = change in {"remove", "rewrite"}
+    assert changed == ([] if change == "none" else [2 if change == "other" else 1])
+    assert h.scalar("SELECT count(*) FROM records WHERE kind=%s AND payload->>'origin'='inferred'", REMINDER) == (0 if stale else 2)
+    assert audit_row["error"] is None and trace[-1]["result"]["code"] == "validated"
+    assert len(trace[-1]["raw"]["followups"]) == 2
+    check, = audit_row["dependencies"]
+    assert check["versions"] == {"h1": versions["h1"]}
+    if stale:
+        with h.env.pool.connection() as conn:
+            actual = memory.head(conn, HABIT, "h1")
+        assert actual["seq"] != versions["h1"]
+        # A later privacy fill can append another version of the same edit.
+        assert check["skipped"] == "stale" and check["target"] == "h1"
+        assert versions["h1"] < check["current"] <= actual["seq"]
+        entry = h.scalar("SELECT payload FROM records WHERE seq=%s AND kind=%s AND ext_id='h1'", check["current"], HABIT)
+        assert entry["status"] == actual["status"] and entry["line"] == actual["line"]
+    else:
+        assert "skipped" not in check
+
+
+@pytest.mark.parametrize("mode,change,at", [
+    ("catalog", "remove", "inference"), ("full", "rewrite", "inference"),
+    ("adaptive", "remove", "commit"), ("catalog", "rewrite", "commit"),
+    ("catalog", "none", "inference"), ("catalog", "other", "inference"), ("full", "other", "commit"),
+])
+def test_habit_version_at_signed_commit(lh, monkeypatch, mode, change, at):
+    c, conv, mid = lh.client(), uid(), uid()
+    versions, changed = changing_habit(lh, c, monkeypatch, mode, change, at)
+
+    def send():
+        return follow(c.send(conv, mid, "核对档案的交接情况", ZONE))
+
+    assert send()["end"]["type"] == "done"
+    rec = lh.wait(lambda: lh.scalar("SELECT payload FROM records WHERE kind=%s AND ext_id=%s", AUDIT_INFERRED, conv+"/1"))
+    assert send()["end"]["type"] == "done"
+    assert_dependency(lh, rec, rec["found"], versions, change, changed)
+    assert lh.scalar("SELECT count(*) FROM records WHERE kind=%s", AUDIT_INFERRED) == 1
+    assert len(rec["made"]) == len(rec["effects"]) == len(rec["items"]) == (0 if change in {"remove", "rewrite"} else 2)
+    assert rec.get("skipped") == ("stale" if not rec["made"] else None)
+
+
+@pytest.mark.parametrize("mode,change,at", [
+    ("catalog", "remove", "inference"), ("full", "rewrite", "commit"),
+    ("adaptive", "none", "inference"), ("catalog", "other", "commit"),
+])
+def test_habit_version_at_signed_memo_commit(desk, monkeypatch, mode, change, at):
+    c = desk.client()
+    versions, changed = changing_habit(desk, c, monkeypatch, mode, change, at)
+    queue(desk, c)
+    desk.drain()
+    desk.drain()
+    assert desk.scalar("SELECT count(*) FROM records WHERE kind='audit.memo'") == 1
+    rec = desk.scalar("SELECT payload FROM records WHERE kind='audit.memo'")
+    assert_dependency(desk, rec, rec["inferred"], versions, change, changed)
+    assert len(rec["made"]) == (1 if change in {"remove", "rewrite"} else 3)
+    assert rec["made"][0]["origin"] == "heard"
+    notice = desk.scalar("SELECT payload->>'text' FROM records WHERE payload->>'reason'='memo' AND payload ? 'text' LIMIT 1")
+    assert notice and "合成提醒" in notice and ("核对档案" in notice) == (change in {"none", "other"})

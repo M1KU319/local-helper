@@ -312,6 +312,17 @@ def verify(conn, records, seqs):
             raise Conflict("verification_failed", retryable=False)
 
 
+def _check_dependencies(conn, result):
+    # Only the host populates this field, from a validated reference and its delivered version.
+    for check in result.get("dependencies", ()):
+        for key, version in check["versions"].items():
+            current = memory.head(conn, HABIT, key)
+            if (not current or current["seq"] != version or current["status"] != "active"
+                    or consent.closed(conn, [current], ledger.max_seq(conn))):
+                raise Conflict("stale", retryable=False, resource="habit", target=key,
+                               current=current and current["seq"])
+
+
 def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, step=None):
     """Inside Entrance.write's locked transaction, after checking deletion."""
     from . import AUDIT_MEMO, PROACTIVE, memos
@@ -363,6 +374,10 @@ def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, s
             if tool == "followup" or creating:
                 required.add(tool)
         authority.require(conn, *sorted(required))
+        for audit in audits:
+            _check_dependencies(conn, audit["payload"])
+        if step:
+            _check_dependencies(conn, step[1])
     seqs = ledger.append(conn, blobs, SERVER, records, max_bytes)
     if effects or audits or memo is not None:
         verify(conn, records, seqs)

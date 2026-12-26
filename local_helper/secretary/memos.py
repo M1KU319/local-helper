@@ -20,7 +20,7 @@ from ..inference import ModelUnavailable
 from . import AUDIT_MEMO, INBOX, PROACTIVE, REMINDER, authority, consent, decisions, ledger, steps, when
 from . import kernel, tools
 from .when import day_time
-from .followups import plan_background, propose
+from .followups import dependencies, plan_background, propose, skip_changed
 
 log = logging.getLogger("local_helper.secretary")
 
@@ -184,7 +184,11 @@ def _screen(app, job: dict) -> None:
                 with app.reminder_lock:          # 与对话操作串行，claim 和写入在同一事务
                     recs = build()
                     out["took_ms"] = round((time.monotonic() - t0) * 1000)
-                    app.write(recs, since=read, memo=job, step=(name, out))
+                    try:
+                        app.write(recs, since=read, memo=job, step=(name, out))
+                    except Conflict as exc:
+                        skip_changed(out, exc)
+                        app.write([], since=read, memo=job, step=(name, out))
                 done[name] = {"done": True, "tries": 0, "result": out}
             except (Erased, ModelUnavailable):
                 raise
@@ -201,7 +205,7 @@ def _finish(app, job: dict, start: datetime, names: list[tuple], done: dict[str,
     since：读各步的结果以前总账的最大编号。"""
     got = [done[n]["result"] for _, *two in names for n in two if done[n]["done"]]
     rec = {"memo": link(job), "audio": job["audio_sha256"], "stay": stay, "chunks": len(names),
-           **{k: [x for r in got for x in r.get(k, [])] for k in ("observed", "found", "inferred", "made", "asked_again", "unclear")},
+           **{k: [x for r in got for x in r.get(k, [])] for k in ("observed", "found", "inferred", "made", "asked_again", "unclear", "dependencies")},
            "known": sum(r.get("known", 0) for r in got), "model": "、".join(dict.fromkeys(r["model"] for r in got)),
            "prompts": list(dict.fromkeys(r["prompt"] for r in got)), "usage": [r["usage"] for r in got],
            "took_ms": sum(r["took_ms"] for r in got), "error": None}
@@ -297,7 +301,8 @@ def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callab
                 for i, s in enumerate(part)]
     ready, sources = propose(app, assistant, segments, start.tzinfo, [], since, trace, observed, names=job["names"],
                              source_check=lambda conn: source(conn, job))
-    out = dict(inferred=trace, observed=observed, made=[], lines=[], model=assistant.name, prompt=f"infer-{assistant.policy.version}",
+    out = dict(inferred=trace, observed=observed, dependencies=dependencies(ready), made=[], lines=[],
+               model=assistant.name, prompt=f"infer-{assistant.policy.version}",
                usage=trace[-1]["usage"], seen=consent.pack(sources | {_memo(job)}), noted=consent.pack(set()))
 
     def build():

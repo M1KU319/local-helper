@@ -223,6 +223,24 @@ def propose(app, assistant, segments, zone, history, since, trace, observed, *, 
     return ready, shown
 
 
+def dependencies(items):
+    """Bind the cited ids to versions delivered by the host. Other context is provenance only."""
+    versions = {habit["id"]: habit["seq"] for _, _, habit in items if habit is not None}
+    return [{"versions": versions}] if versions else []
+
+
+def skip_changed(out, exc):
+    """The original transaction, including any memo claim, was rolled back."""
+    if exc.result.code != "stale" or exc.result.evidence.get("resource") != "habit":
+        raise exc
+    check, = out["dependencies"]
+    check.update(skipped="stale", **exc.result.evidence)
+    out.update(skipped="stale", made=[])
+    for k in ("items", "effects", "lines"):
+        if k in out:
+            out[k] = []
+
+
 def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, message_id: str | None = None) -> None:
     assistant = app.assistant
     t0, zone = time.monotonic(), when.zone(tz)
@@ -253,6 +271,7 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
                   conv=conversation, message_id=message_id)
         return
     failure = skipped = None
+    items = []
     try:
         message = inputs.stored(source["payload"])
         current = message.view(message_id, current=True)
@@ -295,8 +314,13 @@ def infer(app, conversation: str, turn: int, text: str, tz: str, t_ms: int, mess
                error=str(failure) if failure else None, took_ms=round((time.monotonic()-t0)*1000), **stamp)
     if skipped:
         rec["skipped"] = skipped
-    app.write([*recs, ledger.record(AUDIT_INFERRED, key, rec, ledger.now_ms())], since=since,
-              conv=conversation, message_id=message_id)
+    rec["dependencies"] = dependencies(items)
+    audit = ledger.record(AUDIT_INFERRED, key, rec, ledger.now_ms())
+    try:
+        app.write([*recs, audit], since=since, conv=conversation, message_id=message_id)
+    except Conflict as exc:
+        skip_changed(rec, exc)
+        app.write([audit], since=since, conv=conversation, message_id=message_id)
     if failure:
         raise failure
 
