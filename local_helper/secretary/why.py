@@ -48,20 +48,23 @@ _QUOTED = re.compile("“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^�
 
 @dataclass(frozen=True)
 class Line:
-    """给本机模型看的一条：一件事各为什么。refs：出自总账的哪几行（{kind, seq, t}），写着理由的在前；没有留下的那一行是空的。asked：他在问的那条提醒。"""
+    """给本机模型看的一条：一件事各为什么。refs：出自总账的哪几行（{kind, seq, t}），写着理由的在前；没有留下的那一行是空的。asked：他在问的那条提醒。
+    like：他没说全名字、说的几个字它都有的那条提醒（「打气那条」是「给自行车打气」，「体检」也可能不是「把体检报告发给李医生」）：只够拿来问他一句，不够照着动它。"""
     text: str
     refs: list[dict]
     asked: str | None = None
+    like: str | None = None
 
 
 @dataclass(frozen=True)
 class Matter:
     """他问的一件。kind、id：总账里的哪一样；对话里的一轮，id 是（对话，第几轮）。at：哪时候的（毫秒），新的先说。sure：他问的就是它，不是像它的、顺带给的。
-    text：他问的那一句，办的事照它认是哪一格。"""
+    like：他说的几个字它都有，它的名字他没说全。text：他问的那一句，办的事照它认是哪一格。"""
     kind: str
     id: str | tuple[str, int]
     at: int = field(compare=False)
     sure: bool = field(default=False, compare=False)
+    like: bool = field(default=False, compare=False)
     text: str = field(default="", compare=False)
 
 
@@ -84,7 +87,23 @@ def heard(conn: Connection, text: str, conversation: str, turn: int) -> tuple[bo
     if not (a and o) and (a or _HOW.search(_his(text))) and not topic(text):
         if _asked(conn, conversation, turn):
             return True, True
+    if not a and _HOW.search(_his(text)) and _stands(conn, text, conversation, turn):
+        return True, True
     return a, o
+
+
+def _stands(conn: Connection, text: str, conversation: str, turn: int) -> bool:
+    """「灯泡那条怎么定在九点」「怎么是九点」：他说的就是总账里一条提醒现在的样子，问的是它怎么来的，不是怎么做。说了是哪一条的，除了它没说别的（「灯泡的提醒怎么取消」
+    不算）；没说是哪一条的，上一轮定的、刚响的那一条就在他说的这个钟点。"""
+    if said := topic(text):
+        return own(text) and any(m.like for m in named(conn, text, said, True, conversation, turn))
+    for m in before(conn, conversation, turn, False):
+        if m.kind == REMINDER and m.sure:
+            p = ledger.head(conn, REMINDER, m.id)["payload"]
+            due = datetime.fromtimestamp(p["due_ms"] / 1000, when.zone(p["tz"]))
+            if any(w.kind == "C" and (w.v.h % 12, w.v.m) == (due.hour % 12, due.minute) for w in phrase.words(phrase.norm(text), due.date())):
+                return True
+    return False
 
 
 def topic(text: str) -> set[str]:
@@ -107,7 +126,7 @@ def lines(conn: Connection, question: str, words: list[str], conversation: str, 
     什么都没留下的，也有一行：没有留下。问别的「为什么」、没说到哪一件的：空的。"""
     got = matters(conn, question, words, conversation, turn, his)
     sure = {m.id for m in got if m.sure and m.kind == REMINDER}
-    out = [*islice((replace(x, asked=m.id if m.id in sure else None) for m in dict.fromkeys(got) if (x := _line(conn, m, now))), MOST)]
+    out = [*islice((replace(x, asked=m.id if m.id in sure else None, like=m.id if m.like and m.id not in sure else None) for m in dict.fromkeys(got) if (x := _line(conn, m, now))), MOST)]
     if out or not his:
         return out
     about = short("…".join(plain.core(_REST.sub(" ", question)))) if topic(question) else ""
@@ -144,7 +163,8 @@ def named(conn: Connection, question: str, said: set[str], his: bool, conversati
     well = any(f >= 0.5 for _, f in fits)
     asked = topic(question) if own(question) else set()       # 问的是秘书自己做的事，那条提醒自己的字又都在他这一句里的，才是他在问的那一条（sure）：问体检的，不是「把体检报告发给李医生」
     full = {m for m, text in things if (mine := _pairs(text)) and mine <= asked}
-    got = [replace(m, sure=m in full) for m, f in fits if f >= 0.5 or f and his and not well]
+    part = {m for m, text in things if m.kind == REMINDER and asked and asked <= _pairs(text)}
+    got = [replace(m, sure=m in full, like=m in part) for m, f in fits if f >= 0.5 or f and his and not well]
     whole = {m for m, text in things if text and phrase.norm(text) in phrase.norm(question)}      # 他一字不差说出来的在前：里面的几个名字别把它挤掉
     here = {x for m in got for x in _within(conn, m)}
     turns = [x for x in _turns(conn, said, conversation, turn) if x[0].id not in here] if his else []
@@ -190,7 +210,7 @@ def _turns(conn: Connection, said: set[str], conversation: str, turn: int) -> li
     for r in rows:
         p = r["payload"]
         if (p["conversation_id"] != conversation or p["turn"] < turn) and not asks(p["text"]) and _fit(said, p["text"]) >= 0.5 and (
-                h := ledger.turn_head(conn, p["conversation_id"], p["turn"])):
+                h := ledger.turn_head(conn, p["conversation_id"], p["turn"])) and not h["payload"].get("why"):
             out.append((Matter(TURN, (p["conversation_id"], p["turn"]), ledger.ms(r["t_event"])), bool((h["payload"].get("remind_check") or {}).get("ran"))))
     return out
 

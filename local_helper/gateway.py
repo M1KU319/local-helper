@@ -1875,7 +1875,7 @@ class Gateway:
         n = max((x["n"] for x in rec["found"]), default=0) + 1
         rec["why"] = [n + i for i in range(len(whys))]
         rows = [f"[{i}] {decisions.label(DECISION)}｜{plain(x.text)}" for i, x in zip(rec["why"], whys)]
-        rec["asked"] = [x.asked for x in whys if x.asked]
+        rec["asked"], rec["like"] = [x.asked for x in whys if x.asked], [x.like for x in whys if x.like]
         if rec["found"] and whys and not any(x.refs for x in whys):
             rec["local_materials"] += f"\n{rows[0]}。这只是说我自己定的、做的；他问的要是别人、别处的事，看上面的资料"
         else:

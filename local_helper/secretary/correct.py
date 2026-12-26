@@ -126,6 +126,7 @@ class Near:
     asked: list[dict] = field(default_factory=list)      # just 里的哪几条，上一轮他在问为什么这样定，或者问完以后正问着他要不要改
     drop: bool = False   # 正问着他的是「不想问了，还是这一条不要了」（plain.ASIDE）
     fresh: bool = False  # 上一句就是在问为什么（不是问完以后又问了他一句的）
+    like: list[dict] = field(default_factory=list)       # 上一句问为什么、没说全名字的那几条（why.Line.like）：只拿来问他，不照着动
 
 
 # 「改成前一天」：它原来那天的前一天、后一天
@@ -142,12 +143,13 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
                  and (not late or ledger.ms(q["t_event"]) <= said_ms)), None)
     since, n = (ledger.ms(last["t_event"]), last["payload"]["turn"]) if last else (0, None)
     ids: set[str] = set()
-    answer, asked, drop, fresh = "", set(), False, False
+    answer, asked, like, drop, fresh = "", set(), set(), False, False
     if last:
         if (h := ledger.turn_head(conn, conversation, n)) and h["payload"]["status"] == "done":
             answer = when.flat(h["payload"]["answer"])
             fresh = bool(h["payload"].get("why"))
             asked = set(h["payload"].get("asked", ()))                              # 他问的就是它（why.py 定的）；依据里还有的别的几条、回答里说到的别的几条不算
+            like = set(h["payload"].get("like", ()))
         ids = {c["payload"]["target"]["id"] for c in corrections.heads(
             conn, " AND r.payload->'where'->>'conversation_id' = %s AND (r.payload->'where'->>'turn')::int = %s", (conversation, n))
             if c["payload"]["target"]["kind"] == REMINDER}
@@ -169,7 +171,7 @@ def near(conn, conversation: str, turn: int, skip: list[int], said_ms: int, now_
                 or p["conversation_id"] == conversation and (p["turn"] == n if p.get("turn") else since < p["created_ms"] <= until))
     just = [p for p in rows if talked(p)]
     return Near(just, bool(ids) and not just, [p for p in rows if p["conversation_id"] == conversation],
-                [p for p in just if p["reminder_id"] in asked], drop, fresh)
+                [p for p in just if p["reminder_id"] in asked], drop, fresh, [p for p in rows if p["reminder_id"] in like])
 
 
 def ordered(text: str, asked: list[dict], now: datetime) -> bool:
@@ -194,6 +196,12 @@ def asked_one(text: str, found: list[dict], shown: dict[str, dict], asked: list[
 def clear(drop: bool) -> str:
     """问过为什么以后，有哪几个字的，说的是不要这条提醒，不是不想问了（plain.aside）。正问着他是哪一样的，「不要」是在答。"""
     return "取消|删|提醒|不要" if drop else "取消|删|提醒"
+
+
+def never_mind(text: str, by: Near, base: date) -> dict | None:
+    """上一句问为什么，这一整句就是「算了」「不用管了」（plain.aside）：不用问模型，问他是不想问了，还是哪一条不要了。他问的、没说全名字的只有一条的才问得出是哪一条。"""
+    one = by.asked or by.like
+    return one[0] if by.fresh and len(one) == 1 and plain.ACT["cancel"].search(text) and "问" not in text and plain.aside(text, one[0]["text"], base, clear(by.drop)) else None
 
 
 def aside(text: str, ch: dict, t: dict | None, by: Near, base: date) -> dict | None:
@@ -552,7 +560,8 @@ class Fix:
 
     def _asked_why(self, text: str) -> bool:
         with self.app.pool.connection() as conn:
-            return not why.asks(text) and bool(self._near(conn).asked)
+            by = self._near(conn)
+        return not why.asks(text) and bool(by.asked or never_mind(text, by, datetime.fromtimestamp(self.t_ms / 1000, when.zone(self.tz)).date()))
 
     def _lines(self) -> list[str]:
         self.app.catch_up()
@@ -612,22 +621,22 @@ class Fix:
             by = self._near(conn)
             if plain.LEFT.search(text):
                 by = Near(left_over(conn, self.conv, self.turn, again.before(conn, self.conv, self.turn, self.text, now, self.got), text), False, [])
-            asked = [] if why.asks(text) else by.asked
+            asked, never = [] if why.asks(text) else by.asked, never_mind(text, by, now.date())
             fit = asked[0] if by.fresh and len(asked) == 1 and not ordered(text, asked, now) else None
             reason = "；".join(dict.fromkeys(d["why"] for d in decisions.listing(conn, reminder_id=fit["reminder_id"])["decisions"])) or "没有留下" if fit else ""
-            shown = {} if turns else targets(conn, self.conv, text, self.t_ms, late, [p["reminder_id"] for p in by.just])
+            shown = {} if turns else targets(conn, self.conv, text, self.t_ms, late, [p["reminder_id"] for p in by.just + ([never] if never else [])])
             clocks = rules.clocks(memory.habits(conn))
             self.ways = {k: consent.recalled([x["e"]], self.since) if "e" in x else consent.given(conn, [h], self.since)
                          if (h := ledger.head(conn, REMINDER, x["p"]["reminder_id"])) else {consent.LOST} for k, x in shown.items()}
             self.held = consent.held(conn, self.ways, (self.conv, self.turn))
         rec = {"conversation": self.conv, "turn": self.turn, "because": self.because, "again": [n for n in turns if n != self.turn],
                "targets": len(shown), "found": None, "made": mine, "unclear": [], "reminder_ids": [], "about": [], "memory_ids": [], "model": vision.model, "prompt": PROMPT_VERSION, "usage": None, "took_ms": None,
-               "error": None, "asked_why": bool(asked), "fit": None}
+               "error": None, "asked_why": bool(asked or never), "fit": None}
         failed = words = None
-        key = next((k for k, x in shown.items() if fit and x["kind"] == REMINDER and x["p"]["reminder_id"] == fit["reminder_id"]), None)
-        bare = {"target": key, "action": "cancel", **dict.fromkeys(("what", "when", "which", "reason")), "once": False, "after": plain.NOTHING}
-        if key and plain.ACT["cancel"].search(text) and "问" not in text and aside(text, bare, shown[key], by, now.date()):
-            rec |= {"found": [bare], "model": None, "prompt": None}          # 整句就是「算了」「不用管了」：不用问模型，问他是哪一样
+        key = next((k for k, x in shown.items() if (one := never or fit) and x["kind"] == REMINDER and x["p"]["reminder_id"] == one["reminder_id"]), None)
+        if never and key:
+            rec |= {"found": [{"target": key, "action": "cancel", **dict.fromkeys(("what", "when", "which", "reason")), "once": False, "after": plain.NOTHING}],
+                    "model": None, "prompt": None}
         elif shown:
             try:
                 if self.gated or not fit:

@@ -467,6 +467,62 @@ def test_a_reminder_like_the_one_he_names_is_not_the_one(lh, env, target):
     assert lh.local.asked(FIT) == []
 
 
+def test_never_mind_after_a_shortened_name_asks_about_it_by_name(lh, env):
+    """平常说的是「打气那条」，不是「给自行车打气那条」：光说「算了」，照样写明是哪一条、问他一句，不用模型认；不动它。答了「不要了」才取消。没说全的名字只够问，
+    不够照着改。他说的几个字它没有的（鹦鹉）、问世上的事的，不问。"""
+    c, rid = lh.client(), None
+    lh.app.cloud = None
+    for question, what, said in (("打气那条你为什么定在九点", "给自行车打气", "算了"), ("灯泡那条为啥是九点", "买灯泡", "那算了")):
+        conv, rid = uid(), remind(lh, c, uid(), f"后天提醒我{what}", what, "后天")
+        _, rec = ask(lh, c, question, conv)
+        assert (rec["asked"], rec["like"]) == ([], [rid])
+        n = len(lh.local.asked(CORRECT))
+        talk(lh, c, conv, said, [], plan=False)
+        fix = last_fix(env)
+        assert head(env, rid)["status"] == "active" and len(lh.local.asked(CORRECT)) == n
+        assert [u["why"] for u in fix["unclear"]] == [plain.ASIDE] and fix["reminder_ids"] == [rid] and fix["local_note"].startswith(f"- 「{what}」没动：")
+        talk(lh, c, conv, "不要了", [{"target": None, "action": "cancel"}])
+        assert head(env, rid)["status"] == "cancelled"
+    rid = remind(lh, c, uid(), "后天提醒我给自行车打气", "给自行车打气", "后天")
+    conv = uid()
+    ask(lh, c, "打气那条你为什么定在九点", conv)
+    talk(lh, c, conv, "改到下午两点", [{"target": None, "action": "retime", "when": "下午两点"}])
+    assert last_fix(env)["made"] == [] and head(env, rid)["due_ms"] == [p for p in reminders(env) if p["reminder_id"] == rid][0]["due_ms"]
+    c.reminder(rid, status="cancelled")
+    for made, what, question in (("后天提醒我给猫剪指甲", "给猫剪指甲", "你怎么没提醒我给鹦鹉剪指甲"), ("后天提醒我看牙", "看牙", "为什么看牙要空腹")):
+        conv, rid = uid(), remind(lh, c, uid(), made, what, "后天")
+        _, rec = ask(lh, c, question, conv)
+        talk(lh, c, conv, "算了", [], plan=False)
+        fix = last_fix(env)
+        assert (rec["asked"], rec["like"]) == ([], []) and head(env, rid)["status"] == "active"
+        assert fix["conversation"] != conv or (fix["made"], fix["unclear"]) == ([], [])
+        c.reminder(rid, status="cancelled")
+
+
+def test_how_come_it_is_as_it_is_is_a_why(lh, env):
+    """「灯泡那条怎么定在九点」「怎么是九点啊」说的就是总账里那条现在的样子：问的是它怎么来的，给依据。问怎么做的（怎么取消）、说的钟点不是它的、
+    说的是别的事的，不算。"""
+    c, conv = lh.client(), uid()
+    lh.app.cloud = None
+    rid = remind(lh, c, conv, "后天提醒我买灯泡", "买灯泡", "后天")
+    for text in ("怎么是九点啊", "怎么是上午 9:00"):                       # 刚建好就问，没说是哪一条
+        got = uid()
+        rid2 = remind(lh, c, got, "后天提醒我交水费", "交水费", "后天")
+        lines, rec = ask(lh, c, text, got)
+        assert any(x.startswith("提醒「交水费」。") and "没说几点" in x for x in lines) and rec["asked"] == [rid2], text
+        c.reminder(rid2, status="cancelled")
+    for text in ("怎么是十点啊", "怎么是九点半", "怎么办"):
+        got = uid()
+        rid2 = remind(lh, c, got, "后天提醒我交水费", "交水费", "后天")
+        assert ask(lh, c, text, got)[0] == [], text
+        c.reminder(rid2, status="cancelled")
+    for text in ("灯泡那条怎么定在九点？", "你怎么把灯泡定在九点的？", "灯泡那条怎么这么早"):
+        lines, rec = ask(lh, c, text)
+        assert [x.split("。")[0] for x in lines] == ["提醒「买灯泡」"] and rec["like"] == [rid], text
+    for text in ("灯泡的提醒怎么取消？", "灯泡怎么换", "九点的会怎么去"):
+        assert ask(lh, c, text)[0] == [], text
+
+
 def test_two_with_the_same_word_are_both_said(lh, env):
     c = lh.client()
     remind(lh, c, uid(), "明天上午 9 点提醒我给房东打电话", "给房东打电话", "明天上午 9 点")
