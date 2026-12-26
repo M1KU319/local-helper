@@ -144,7 +144,7 @@ KEPT = {        # 他说的话、资料的原文、两边的回答：不动，�
 NO_WORDS = {    # 编号、类的名字、数字、写死的几句
     "conversation", "turn", "status", "error_code", "asked_by", "cloud_called", "answered_by", "models", "prompts", "usage", "took_ms", "remind_check",
     "found", "found_total", "opened", "missing", "freshness", "copied", "unknown_codes", "codes_in_links", "no_cloud", "removed", "refused",
-    "stay", "paused", "heeded", "history", "shown", "from", "note_from", "unread", "withheld", "kept", "why", "asked"}
+    "stay", "paused", "heeded", "history", "shown", "from", "note_from", "unread", "withheld", "kept", "why", "asked", "like"}
 
 
 def test_every_kind_is_accounted_for():
