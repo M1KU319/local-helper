@@ -76,9 +76,38 @@ ORIGIN = {"asked": "你明说要提醒的", "heard": "我从口述备忘里听�
 ENDED = timedelta(days=14)      # 响过的、办完的、取消的，这么久以内动过的还列
 
 
+# 给本机答的清单（reminders）里谁要的：秘书自己写成「秘书」，不写「我」。写「我」，它答的时候当成过是他自己定的。correct.py 给它挑编号的那几行用 ORIGIN
+WHOSE = {"asked": "他明说要提醒的", "heard": "他没叫提醒，是秘书自己从他的口述备忘里听出来的", "inferred": "他没叫提醒，是秘书自己要回头问他的跟进"}
+STATES = WAITING, UNSAID, RANG, DONE, PUT_AWAY, CANCELLED = (
+    "还没到点", "到点了还没说", "到点提醒过", "办完了", "秘书自己收起来的，他没说办完", "取消了")
+
+
+def ref(r: dict) -> dict:
+    """总账的一行 → 用到的资料里的一项（网关的 found）。"""
+    return {"kind": r["kind"], "seq": r["seq"], "t": r["t_event"].isoformat()}
+
+
 def coming(p: dict) -> bool:
-    """还没到点的。"""
+    """还没说的。"""
     return p["status"] == "active" and (p["fired_ms"] is None or p["fired_ms"] < p["due_ms"])
+
+
+def state(p: dict, now: datetime, he: str = "他") -> tuple[str, str]:
+    """一条提醒现在怎么样：（状态，后面跟的那一句）。he：给模型看的写「他」，对他说的写「你」。
+    它自己收起来的不是「办完了」：他没说过。到点了还压着的不是「还没到点」。重复的响完最后一次的，办没办他没说。"""
+    at = lambda ms: _day(ms, p, now)                          # noqa: E731
+    rang = p["fired_ms"] and at(p["fired_ms"])
+    if coming(p):
+        if p["due_ms"] <= ledger.ms(now):
+            return UNSAID, f"该在 {at(p['due_ms'])} 说"
+        return WAITING, ((f"{p['repeat']['text']}提醒，下一次 " if p.get("repeat") else "定在 ") + at(p["due_ms"])
+                         + (f"，上一次提醒是 {rang}" if rang else "" if p.get("repeat") else " 提醒"))
+    if p["status"] == "active":
+        return RANG, f"{rang}，办没办{he}没说"
+    if p.get("done_by") == "repeat_end":
+        return RANG, f"最后一次是 {rang}，后面没有了，办没办{he}没说"
+    said = f"{rang} 提醒过" if rang else f"本来定在 {at(p['due_ms'])}"
+    return (CANCELLED if p["status"] == "cancelled" else PUT_AWAY if p.get("done_by") else DONE), said
 
 
 def shown(p: dict, now: datetime) -> str:
@@ -86,31 +115,22 @@ def shown(p: dict, now: datetime) -> str:
     due, rang = _day(p["due_ms"], p, now), p["fired_ms"] and f"{_day(p['fired_ms'], p, now)} 提醒过"
     if coming(p):
         return f"{p['text']}：{p['repeat']['text'] + '，下一次 ' if p.get('repeat') else ''}{due}"
-    return f"{p['text']}：" + (rang if p["status"] == "active" else f"{'办完了' if p['status'] == 'done' else '取消了'}，{rang or f'本来定在 {due}'}")
+    ended = "取消了" if p["status"] == "cancelled" else "办完了" if not p.get("done_by") else "后面没有了" if p["done_by"] == "repeat_end" else "我自己收起来的，你没说办完"
+    return f"{p['text']}：" + (rang if p["status"] == "active" else f"{ended}，{rang or f'本来定在 {due}'}")
 
 
 def reminders(conn: Connection, now: datetime) -> list[tuple[str, str, dict, str]]:
-    """他的提醒清单，给本地模型看：[(编号, 一行, 是哪条记录 {kind, seq, t}, 写给他看的一行（shown）)]。还没到点的全部，再加最近响过、办完、取消的，每样按到点的先后。
-    状态写在最前面，时间带星期。"""
-    rows = conn.execute("SELECT c.reminder_id AS id, r.seq, r.t_event, r.payload, r.t_captured FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
+    """他的提醒清单，给本地模型看：[(编号, 一行, 是哪条记录 {kind, seq, t}, 写给他看的一行（shown）)]。还没说的全部，再加最近响过、办完、取消的，每样按到点的先后。
+    状态写在最前面，时间带星期。为什么这样不在这里写：他问了才拿（why.py）。"""
+    rows = conn.execute("SELECT c.reminder_id AS id, r.seq, r.kind, r.t_event, r.payload, r.t_captured FROM chat_reminders c JOIN records r ON r.seq = c.record_seq"
                         " WHERE r.erased_by IS NULL ORDER BY c.due_ms").fetchall()
-    groups: dict[str, list[tuple[str, str, dict, str]]] = {"还没到点": [], "到点提醒过": [], "办完了": [], "取消了": []}
+    groups: dict[str, list[tuple[str, str, dict, str]]] = {x: [] for x in STATES}
     for r in rows:
         p = r["payload"]
-        at = lambda ms: _day(ms, p, now)                      # noqa: E731
-        rang = p["fired_ms"] and at(p["fired_ms"])
-        if coming(p):
-            state, said = "还没到点", ((f"{p['repeat']['text']}提醒，下一次 " if p.get("repeat") else "定在 ") + at(p["due_ms"])
-                                   + (f"，上一次提醒是 {rang}" if rang else "" if p.get("repeat") else " 提醒"))
-        elif r["t_captured"] < now - ENDED:
+        now_, said = state(p, now)
+        if now_ not in (WAITING, UNSAID) and r["t_captured"] < now - ENDED:
             continue
-        elif p["status"] == "active":
-            state, said = "到点提醒过", f"{rang}，办没办他没说"
-        else:
-            state = "办完了" if p["status"] == "done" else "取消了"
-            said = f"{rang} 提醒过" if rang else f"本来定在 {at(p['due_ms'])}"
-        groups[state].append((r["id"], f"{state}：{p['text']}（{said}；{ORIGIN[p['origin']]}）",
-                              {"kind": REMINDER, "seq": r["seq"], "t": r["t_event"].isoformat()}, shown(p, now)))
+        groups[now_].append((r["id"], f"{now_}：{p['text']}（{said}；{WHOSE[p['origin']]}）", ref(r), shown(p, now)))
     return [x for g in groups.values() for x in g]
 
 

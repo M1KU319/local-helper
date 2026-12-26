@@ -138,13 +138,13 @@ BY_KIND = {
 
 # 一轮问答（gateway.turn）里的每一样，这一轮删了整条清空。这一轮留着的时候：
 SCRUBBED = {"local_note", "outgoing", "held", "memory", "points", "codes", "caught", "guessed", "scan", "sensitive", "entities",
-            "error", "resent"}     # 删的提醒、记住的事，写在里面的那几行擦掉（gateway.scrub）；出错的原因只留类型
+            "error", "resent", "ask"}     # 删的提醒、记住的事，写在里面的那几行擦掉（gateway.scrub）；出错的原因只留类型
 KEPT = {        # 他说的话、资料的原文、两边的回答：不动，预演里说有几轮，加 --turns 或者删对话才跟着删
     "question", "plan", "local_materials", "seen", "rewritten", "picked", "copied_question", "answer_raw", "answer", "local_answer", "local_raw"}
 NO_WORDS = {    # 编号、类的名字、数字、写死的几句
     "conversation", "turn", "status", "error_code", "asked_by", "cloud_called", "answered_by", "models", "prompts", "usage", "took_ms", "remind_check",
     "found", "found_total", "opened", "missing", "freshness", "copied", "unknown_codes", "codes_in_links", "no_cloud", "removed", "refused",
-    "stay", "paused", "heeded", "history", "shown", "from", "note_from", "unread", "withheld", "kept"}
+    "stay", "paused", "heeded", "history", "shown", "from", "note_from", "unread", "withheld", "kept", "why", "why_of", "listed", "displayed"}
 
 
 def test_every_kind_is_accounted_for():

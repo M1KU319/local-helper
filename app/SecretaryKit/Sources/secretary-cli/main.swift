@@ -209,7 +209,7 @@ do {
         let page = try await client.decisions(query)
         print("这一周：它自己定了 \(page.week.mineTotal) 处，你改了 \(page.week.corrected) 处")
         for d in page.decisions {
-            print("\(d.seq) \(d.point) [\(d.basis.label)\(d.count > 1 ? " ×\(d.count)" : "")] \(d.chose) —— \(d.why)")
+            print("\(d.seq) \(d.point) [\(d.basis.label)\(d.count > 1 ? " ×\(d.count)" : "")] \(d.chose) —— \(d.why)" + (d.change.map { "（怎样能改：\($0)）" } ?? ""))
             for k in d.corrections { print("    \(k.line)") }
         }
         if page.more { print("（还有更早的：--before \(page.decisions.last!.seq)）") }

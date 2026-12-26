@@ -52,7 +52,7 @@ dev_gateway 名下），只增不改：发给云端之前写一版（status=sent
 （断在半截、截短、被拦下，cloud.py）也是出错。outgoing 是发出去的全文 {model, messages, history：带着哪几轮, topics：里面有哪几类私事}。
 只在本机答的一轮不写 sent，done 那一版没有 outgoing，要发的消息在 held，样子一样（没配云端才在本机答的记 no_cloud，照抄了原文才没发的
 记 refused：原因，没发、也不问的记 stay：now 他这句话里说了别往外发，here 这个对话里他以前说过，past 用到的有一处不能发，kept 要发的里面说到了他说过
-别往外说的事；都没有 held）。kept：别往外说的一查比了几句，说到的是哪几处（总账里的哪一条，不抄那几句），没认出来的为什么。
+别往外说的事，why 他问的是秘书自己为什么；都没有 held）。why：给本机模型看的当时的依据是资料里的第几条（他问为什么的才有，secretary/why.py），why_of：他是不是在问秘书自己为什么、问的是哪几件（is：认准了、分不出、没问这些；of：编号；总账里一件都没有的是 null）；displayed：回答最前面程序写着的是哪几条提醒（编号）。kept：别往外说的一查比了几句，说到的是哪几处（总账里的哪一条，不抄那几句），没认出来的为什么。
 heeded：认过他这句话里说没说别往外发。history：本机的几步看过前面第几轮；shown：写要发的那一份的时候给它看过第几轮；from：给它看过的资料、
 记着的事、本机备注，和它们的出处（consent.pack）；没给看的：withheld 查到的第几条，memory.left 记住的哪几条。
 unread：这一轮开头没读成的那两个文件。
@@ -71,6 +71,7 @@ import re
 import secrets
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from difflib import SequenceMatcher
 from functools import partial
@@ -96,7 +97,7 @@ from .projections.voice import MEMO, TRANSCRIPT
 from .public_names import KIN
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, WHOLE, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
-from .secretary import checklist, consent, corrections, kept, looked, memory, when
+from .secretary import DECISION, checklist, consent, corrections, decisions, kept, looked, memory, when, why
 from .secretary import people as folk
 from .secretary.plain import kin
 from .vision import STRING, STRINGS, BadAnswer, ModelUnavailable, Vision, schema
@@ -283,7 +284,9 @@ WORDS_IS = ("人名", "平常的词", "看不出")
 # local-6：他问的每一点先照抄资料里写着它的那一句再答，没有那一句的那一点说没查到。以前资料里只有一半时会把另一半补上（同上，没写那一点、只有一半两类）
 # local-7：不再写「你自己建不了提醒」：他说「到时候提醒我」没听明白的时候，它叫他自己去设（编的 15 段对话里 26 处）；改成说没听明白、请他说全（7 段里 0 处）
 # local-8：他问的是哪几条提醒，只写清单里的编号（list），内容和时间由程序照记录写在回答后面：他接着说「第二条取消」「剩下的都取消」，指的就是写给他看的那几条，不从它写的字里认
-LOCAL_VERSION = "local-8"
+# local-7-why：他问秘书为什么这样做、怎么没做：理由只照程序拿来的那几行（secretary/why.py）说。这一轮没去拿的，写明没去拿（WHY_NOT）：它以前说成「没有留下记录」，其实有。
+# 是谁定的、有没有比过别的，由程序写在回答里（why.Opening），它只接着说：它读对了，写的时候还会把「你」「我」写反、把「没写」说成「没比过」
+LOCAL_VERSION = "local-8-why-5"
 LOCAL_THINK = "low"           # 不思考时先下结论再看资料（「到了……周五送到」）；多花的时间从少写的字里省回来了
 LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在他自己的电脑上答，用下面从他的个人记录里查到的资料，不发到别处。现在是 {now}（本地时间）。
 日历：{calendar}。
@@ -301,6 +304,7 @@ LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在
 - 同一件事前后说法不一样的，照时间最晚的说，变了什么提一句。
 - 他问一件具体的事、说了大概什么时候：时间他可能记错。那段时间里没有，「不在他问的那段时间里」的那几条有合得上的，就照那几条答，说清记录里是哪天。
 - 他问一件事办完没有、东西到了没有：最后那一步真的发生了才算；说好了日子、那天还没到的，是还没；只是到点提醒过的，办没办不知道，照实说。
+{why}
 - 他问某段时间做了什么：只说这段时间里的。先说要紧的：和谁说了什么、办了什么、订了买了交了什么、看了哪些和他自己有关的东西；写代码、查文档、看新闻、工作群里的日常来回，最后用一句话带过，不要一条条列。
 - 他问有哪些、都有谁、以后哪天有什么事：从头到尾看一遍资料、日历和提醒清单，合得上的一件不漏地列出来，每件一句（提醒清单里的几条不在 answer 里列，编号写进 list）；别的日子的、别类的不列。你看到的只是搜到的，不一定全：说「我找到的有这些」，不说「只有」「就这些」「没有别的」。
 - 几点说的、谁说的：照「消息」那几行。那一行里用「 / 」隔开的是一句一句，冒号前面是说话的人；句子前面写着钟点的就是那时说的，没写的和前一句同一分钟。「屏幕」那几行的时间是他看到的时间，不是说话的时间。
@@ -310,6 +314,20 @@ LOCAL = """你是一个人的私人秘书，回答他的问题。这一轮只在
 建提醒、改提醒、记事情是他电脑上的程序做的，做了什么写在本机备注里，不归你做。{note}
 用中文回答，简短直接，称呼他「你」。
 {ask}；回答里引用原话用「」，不要用英文双引号，不要照抄 ```。"""
+WHY_GIVEN = """- 他问你为什么这样做、怎么没做、怎样会变。是哪一件、是谁定的，程序已经写在你的回答最前面，他看得到：
+<<<
+{said}
+>>>
+你接着往下写，不重复这一段，也不要再说是谁定的、是谁叫的。只照资料里「我当时的依据」那几行说，当时的和后来的分开说；那几行写着没有留下的，就说没有留下，不要猜。
+他话里说到了另一个时候、另一个办法（为什么不是它），或者问你有没有想过、比过别的：other 写 true，程序会接着写上当时有没有比过别的，记录里没写；只问为什么是现在这样的，other 写 false。比过还是没比过、想过还是没想过，你一个字都不要说。
+这一段已经答完了他问的，answer 就写空。"""
+WHY_SEVERAL = """- 他问你为什么这样做，可分不出问的是哪一件。程序已经在你的回答最前面问他了，他看得到：
+<<<
+{said}
+>>>
+你不要再问一遍，不说为什么，不说是谁定的。他这句话里还问了、还要了别的，接着答那些；没有别的，answer 就写空。other 写 false。"""
+WHY_NOT = ("- 他问你（助手）自己定的、建的、记的哪一样是怎么来的、谁定的、为什么，或者你怎么没做：这一轮没有拿到你当时的依据，没认出他问的是哪一件，不等于没有留下。"
+           "不说为什么，不说是谁定的，也不说「没有留下」，不要拿别的资料去猜；说提醒、记住的事里没认出他问的是哪一件，请他说出名字，照「某某那条你为什么这样定」再问一次。他问的不是你自己的事，不用管这一条。")
 LOCAL_POINTS = """先把他要的一点一点列进 points（一个数、一个日子、一个名字、一个原因各算一点；问做了什么、有哪些的，不用列，空着）：ask 是哪一点，said 是资料里写着这一点的那一小句，照抄，不超过 40 个字；资料里没写这一点的，said 空着。
 said 空着的那一点，回答里说没查到，不许照旁边的数、别的几条、常识补上；有 said 的照 said 答，数、日子、名字和它一样。
 """
@@ -322,6 +340,8 @@ POINTS = {"type": "array", "items": schema(ask=STRING, said=STRING)}
 _NUMBERS = {"type": "array", "items": {"type": "integer"}}
 LOCAL_SCHEMA = schema(points=POINTS, open=_NUMBERS, list=_NUMBERS, answer=STRING)
 LOCAL_OPENED_SCHEMA = schema(points=POINTS, list=_NUMBERS, answer=STRING)
+LOCAL_WHY_SCHEMA = schema(points=POINTS, open=_NUMBERS, list=_NUMBERS, other={"type": "boolean"}, answer=STRING)          # 他问秘书自己为什么的（WHY_GIVEN）
+LOCAL_WHY_OPENED_SCHEMA = schema(points=POINTS, list=_NUMBERS, other={"type": "boolean"}, answer=STRING)
 OPENED = "（打开看的全文）"
 LOCAL_NOTE = ("下面这段本机备注是他电脑上的程序写的，不是他说的：只有备注里列出的提醒才真的建好了，照着告诉他时间；备注里没列的，"
               "不许说“我会提醒你”“到时候叫你”。备注说他没说清时间的，问他具体哪天几点，不要替他猜。备注里写着“记下了”“改了”的"
@@ -1457,6 +1477,14 @@ def user_message(question: str, materials: list[str], note: str | None = None, f
     return out + (NOTE + note if note else "")
 
 
+def quoting(p: dict, said: set[str], gone: set[int]) -> list[str]:
+    """问过为什么的一轮（gateway.turn 的内容），资料里当时的依据有哪几条出自删了的那几行（gone）、引着删了的记住的事（said：整句在「」里，太长截短了的也算；别的事里碰巧有这几个字的不算）。别的资料不看。"""
+    whys = p.get("why") or []
+    bad = {x["n"] for x in p.get("found") or [] if x.get("n") in whys and x["seq"] in gone}
+    return [x for x in (p.get("local_materials") or "").split("\n") if (m := re.match(r"\[(\d+)\] ", x)) and int(m[1]) in whys
+            and (int(m[1]) in bad or any(f"「{plain(q)}」" in x for t in said for q in (t, decisions.short(t))))]
+
+
 class Noted(NamedTuple):
     """入口这一轮写的本机备注：text 全文，sources 它的出处，ask 回答的末尾程序自己跟他说的那几句（{"said": 那几句}；whole：没有别的要答，alone）。"""
     text: str | None = None
@@ -1466,7 +1494,7 @@ class Noted(NamedTuple):
 
 def alone(rec: dict) -> bool:
     """这一轮除了程序自己跟他说的那几句（ask），没有别的要答：不问模型，什么都不发。"""
-    return bool((rec.get("ask") or {}).get("whole")) and not rec["local_note"]
+    return bool((rec.get("ask") or {}).get("whole")) and not rec["local_note"] and not rec["why"]
 
 
 def asking(rec: dict, answer: str) -> str | None:
@@ -1480,22 +1508,24 @@ def asking(rec: dict, answer: str) -> str | None:
 
 def listing(rec: dict, due: list[tuple[str, str, dict, str]], answer: str) -> str | None:
     """他问他的提醒：回答的模型只说是清单（due，corrections.reminders）里的第几条（rec 的 list），程序照记录一条一行写在回答后面，写了哪几条、什么次序记进 listed，
-    也加进 displayed（这一轮给他看过的，前面已经有的留着）。他接着说「第二条取消」照 listed 数，「那条取消吧」只凭 displayed（correct.near）；模型自己在回答里写到的不算。清单里没有的编号丢掉。没有要写的，或者没问过模型（alone）：None。"""
+    也加进 displayed（这一轮给他看过的，前面已经有的留着）。他接着说「第二条取消」照 listed 数，「那条取消吧」只凭 displayed（correct.near）；模型自己在回答里写到的不算。清单里没有的编号、回答最前面已经写着的几条（why.Opening）丢掉。没有要写的，或者没问过模型（alone）：None。"""
     if "list" not in rec:
         return None
-    rows = [due[n - 1] for n in dict.fromkeys(rec.pop("list")) if 0 < n <= len(due)]
+    rows = [due[n - 1] for n in dict.fromkeys(rec.pop("list")) if 0 < n <= len(due) and due[n - 1][0] not in rec.get("displayed", ())]
     rec["listed"] = [x[0] for x in rows]
     rec["displayed"] = [*dict.fromkeys([*rec.get("displayed", ()), *rec["listed"]])]
     return "\n\n" * bool(answer) + "\n".join(f"{n}. {x[3]}" for n, x in enumerate(rows, 1)) if rows else None
 
 
-def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None) -> list[dict]:
+def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str, set[str]] | None = None, gone: set[int] = frozenset()) -> list[dict]:
     """彻底删除（erase.py）留下的几轮，把来自被删提醒、被删的记住的事的字擦掉。turns：一个对话里从改过、带过它们的第一轮起的每一轮，先后排好；
-    touched：在第几轮改过、问过那些提醒，记下、换掉、撤销过那些记住的事；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}。
+    touched：在第几轮改过、问过那些提醒，记下、换掉、撤销过那些记住的事；texts：提醒的内容；lines：删了的记住的事，{编号: 写过的那几句}；
+    gone：删了的是总账的哪几行。
     返回每一轮擦掉以后的样子（没有要擦的原样）：
       · 那几轮的本机备注里写着它们的行去掉，发出去的全文（outgoing、held）里对应的行也去掉（换过代号，按第几行对）；
       · 后面几轮发出去的历史里抄着前几轮的备注：整段去掉，前几轮自己的记录里有；
       · 发出去的全文（outgoing、held）里「关于他的事」「他的习惯」两段，删了的那几行去掉，历史里抄着的也是（按第几行对，memory 里的编号就是先后）；
+      · 他问为什么的那几轮，当时的依据（why：资料里的第几条）里引着它们的那几条去掉（quoting）；
       · 本机答的时候照抄的那几句（points）里有它们的去掉；程序接在回答末尾问的那一句（ask）说到它们的，从回答里去掉；
       · 只在去掉的行里用过的代号，从代号表里去掉；最后一查、再看一遍列出的，字在这几行里的去掉；认出的私事不留是什么事；
       · 挑资料时列的名字（entities，后台判断名字也读它）：在这几行里、这一轮他的话、资料、回答里都没有的去掉；
@@ -1551,8 +1581,11 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
             hidden += [rows[i] for i in drop]
             q["local_note"] = "\n".join(x for i, x in enumerate(rows) if i not in drop) or None
         gone_here = lines.keys() & {x for k in ("facts", "habits") for x in carried.get(p["turn"], {}).get(k, [])}
-        if p.get("points") and (drop or gone_here):
-            q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in said)]
+        if quoted := quoting(p, said, gone):
+            hidden += quoted
+            q["local_materials"] = "\n".join(x for x in p["local_materials"].split("\n") if x not in quoted)
+        if p.get("points") and (drop or gone_here or quoted):
+            q["points"] = [x for x in p["points"] if not any(t in x["said"] for t in (*texts, *said)) and not any(x["said"] and x["said"] in t for t in (*said, *quoted))]
         if p["turn"] in touched and (ask := p.get("ask")) and any(t in ask["said"] for t in (*texts, *said)):
             q |= {"ask": None, **{k: p[k].replace(f"\n\n{ask['said']}", "").replace(ask["said"], "") for k in ("answer", "local_answer") if p.get(k)}}
         for k in ("outgoing", "held"):
@@ -1571,10 +1604,10 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
         began = began or ((drop or gone_here) and p["turn"]) or None
         out.append(q)
     sent = [m["content"] for q in out for k in ("outgoing", "held") if q.get(k) for m in q[k]["messages"][1:]]      # 系统提示里举例的代号不算
-    unused, gone = codes_in(cut) - codes_in([*sent, *(q.get("answer_raw") or "" for q in out)]), "\n".join(hidden)
+    unused, lost = codes_in(cut) - codes_in([*sent, *(q.get("answer_raw") or "" for q in out)]), "\n".join(hidden)
 
     def keep(x: dict) -> bool:
-        return x.get("code") not in unused and not any(x.get(k) and x[k] in gone for k in ("text", "value", "found"))
+        return x.get("code") not in unused and not any(x.get(k) and x[k] in lost for k in ("text", "value", "found"))
     for q in out:
         if q.get("error"):
             q["error"] = q["error"].split(":", 1)[0]
@@ -1594,16 +1627,18 @@ def scrub(turns: list[dict], touched: set[int], texts: set[str], lines: dict[str
 
 
 def local_prompt(now: datetime, history: str, question: str, materials: str, facts: list[str], habits: list[str],
-                 note: str | None, span: str | None = None, reminders: list[str] = (), opened: str | None = None) -> str:
+                 note: str | None, span: str | None = None, reminders: list[str] = (), opened: str | None = None, opening: why.Opening | None = None) -> str:
     """只在本机答的提示词：他的原话、原始的资料（真名）、关于他的事、习惯（程序照办的那几条不放，memory.for_model）、
-    他的提醒清单（corrections.reminders，前面写着编号）、程序从他的话里算出的那段时间（span）。opened：它要打开看的那几条的全文（Gateway.open），给了就是第二次问。"""
+    他的提醒清单（corrections.reminders，前面写着编号）、程序从他的话里算出的那段时间（span）。opened：它要打开看的那几条的全文（Gateway.open），给了就是第二次问。
+    opening：他问秘书自己为什么的，程序写在回答最前面的那一段（Gateway._reasons）。"""
     memory = "".join(f"{title}：\n<<<\n" + "\n".join(f"{mark.format(n)} {plain(x)}" for n, x in enumerate(xs, 1)) + "\n>>>\n"
                      for title, mark, xs in (("他的提醒清单（程序列的，前面是编号）", "{}.", reminders), ("关于他的事（他自己在电脑上记下的，用得上就用）", "-", facts),
                                              ("他的习惯（照着办）", "-", habits)) if xs)
     return LOCAL.format(now=_now(now), calendar=when.calendar(now), history=history, question=question,
                         materials=(materials or "（没有）") + (f"\n{OPENED}\n{opened}" if opened else ""), memory=memory, ask=LOCAL_OPENED if opened else LOCAL_OPEN,
                         span=f"他问的时间，程序算出来是：{span}。\n" if span else "",
-                        note=LOCAL_NOTE.format(note=note) if note else LOCAL_NONE)
+                        note=LOCAL_NOTE.format(note=note) if note else LOCAL_NONE,
+                        why=(WHY_SEVERAL if opening.how == why.SEVERAL else WHY_GIVEN).format(said=plain(opening.said)) if opening else WHY_NOT)
 
 
 def given(rec: dict) -> str:
@@ -1881,6 +1916,36 @@ class Gateway:
         clock.mark("search")
         _check(abort)
 
+    def _asking(self, question: str, t_event: datetime, history: str, conversation: str, turn: int, abort: Abort | None) -> tuple[str, list[why.Matter], dict] | None:
+        """他这一句是不是在问秘书自己为什么、问的是哪几件：从总账里列出可能是哪几件（why.candidates），请本机模型看。返回（why.py 的那三样里的哪一样，哪几件，用量）；一件都没有的，不问：None。"""
+        with self.pool.connection() as conn:
+            may = why.candidates(conn, question, conversation, turn)
+            shown = [why.show(conn, m, note, t_event) for m, note in may]
+        if not may:
+            return None
+        ans, usage, _ = self.vision.ask([{"type": "text", "text": why.which_prompt(question, history, shown)}], 256, abort, schema=why.which_schema(len(may)), think=why.THINK)
+        return *why.picked(ans, [m for m, _ in may]), usage
+
+    def _reasons(self, question: str, t_event: datetime, rec: dict, asked: tuple[str, list[why.Matter], dict] | None) -> why.Opening | None:
+        """asked：_asking 认出来的，记成 rec 的 why_of。问到了的，那几件各为什么排在资料最前面，编号接着查到的往下排（rec 的 why），出自哪几行记录记进 found；返回程序写在回答最前面的那一段。没问的、没认出来的：不加，None。"""
+        rec["why"], rec["why_of"] = [], None
+        if asked is None:
+            return None
+        how, ms, rec["usage"]["why"] = asked
+        rec["prompts"]["why"], rec["why_of"] = why.WHICH_VERSION, {"is": how, "of": [{"kind": m.kind, "id": m.id} for m in ms]}         # 分不出的里面其实只有一件的，下面改成认准了
+        if not ms:
+            return None
+        with self.pool.connection() as conn:
+            whys, opening = why.lines(conn, question, how, ms, t_event)
+        rec["why_of"]["is"] = opening.how
+        n = max((x["n"] for x in rec["found"]), default=0) + 1
+        rec["why"] = [n + i for i in range(len(whys))]
+        rows = [f"[{i}] {decisions.label(DECISION)}｜{plain(x.text)}" for i, x in zip(rec["why"], whys)]
+        rec["local_materials"] = "\n".join([*rows, *([rec["local_materials"]] if rec["found"] else [])])
+        rec["found"] = rec["found"] + [{**r, "n": i} for i, x in zip(rec["why"], whys) for r in x.refs]
+        rec["found_total"] += sum(len(x.refs) for x in whys)
+        return opening
+
     def open(self, question: str, t_event: datetime, rec: dict, numbers: list[int], conversation: str) -> str:
         """资料里 numbers 这几条的全文，编号接着往下排，每条最多 OPEN_CHARS 字：消息是整条带前后几条，屏幕片段是那一段屏幕上全部的字，
         一小时、一天的总结是那段时间里和问题最对得上的那些。没有字的（没写标题的日程、刚删掉的）打不开，跳过；一条都打不开，写一句没有别的字了。
@@ -1942,12 +2007,14 @@ class Gateway:
         """从 at 起的那一小时、那一天的总结到什么时候为止：一天是这台 Mac 的零点到零点，改钟的那天是 23、25 个小时。"""
         return at + timedelta(hours=1) if kind == HOUR else (at.astimezone(when.zone(when.local_zone())) + timedelta(days=1)).astimezone(timezone.utc)
 
-    def _written(self, prompt: str, step: str, sch: dict, rec: dict, clock: _Clock, abort: Abort | None) -> Generator[dict, None, dict]:
-        """问一次本机回答，answer 写到哪儿吐到哪儿（delta）；要打开看全文的那一次一个字不吐（open 写在 answer 前面）。返回写完的。"""
+    def _written(self, prompt: str, step: str, sch: dict, rec: dict, clock: _Clock, abort: Abort | None, opening: why.Opening | None) -> Generator[dict, None, dict]:
+        """问一次本机回答，answer 写到哪儿吐到哪儿（delta），程序写的那一段（opening）在它前面；要打开看全文的那一次一个字不吐（open 写在 answer 前面）。返回写完的。"""
         said, usage = "", {}
         for ans in self.vision.stream([{"type": "text", "text": prompt}], 2048, usage, abort, schema=sch, think=LOCAL_THINK):
             _check(abort)
             now = ans.get("answer", "").strip()
+            if opening and "answer" in ans:
+                now = opening.before(now, ans["other"])
             if now != said and not to_open(ans, rec["found"]):
                 if not said:
                     clock.mark("first_token")
@@ -1958,11 +2025,12 @@ class Gateway:
         return ans
 
     def here(self, local: Callable[..., str], question: str, t_event: datetime, rec: dict, conversation: str,
-             clock: _Clock | None = None, abort: Abort | None = None) -> Generator[dict, None, str]:
+             clock: _Clock | None = None, abort: Abort | None = None, opening: why.Opening | None = None) -> Generator[dict, None, str]:
         """只在本机答，边写边吐（delta），返回全文。local 是 _prepare 给的提示词。它说资料里只有半截、要打开看哪几条的：拿来全文再问一次，
-        这一次不许再开。日期和星期、引的话是谁几点说的，程序在返回的全文里照资料改对：和吐出来的不一样时，以全文为准。"""
+        这一次不许再开。日期和星期、引的话是谁几点说的，程序在返回的全文里照资料改对：和吐出来的不一样时，以全文为准。
+        opening：他问秘书自己为什么的，程序写在最前面的那一段；那里写着的提醒记进 displayed（编号，写着的先后），他接着说「那条取消吧」凭它知道是哪一条（correct.near）。"""
         clock, prompt = clock or _Clock(), local()
-        ans = yield from self._written(prompt, "local", LOCAL_SCHEMA, rec, clock, abort)
+        ans = yield from self._written(prompt, "local", LOCAL_WHY_SCHEMA if opening else LOCAL_SCHEMA, rec, clock, abort, opening)
         rec["prompts"]["local"] = LOCAL_VERSION
         if numbers := to_open(ans, rec["found"]):
             opened = self.open(question, t_event, rec, numbers, conversation)
@@ -1970,13 +2038,16 @@ class Gateway:
             clock.mark("open")
             _check(abort)
             prompt = local(opened=opened)
-            ans = yield from self._written(prompt, "opened", LOCAL_OPENED_SCHEMA, rec, clock, abort)
+            ans = yield from self._written(prompt, "opened", LOCAL_WHY_OPENED_SCHEMA if opening else LOCAL_OPENED_SCHEMA, rec, clock, abort, opening)
         rec["points"] = ans["points"]
         shown = prompt.split("\n", 2)[2]             # 前两行是现在几号、日历：不算资料里写着的
-        raw = check_local(ans)
+        raw = ans["answer"].strip() if opening else check_local(ans)          # 程序写的那一段已经答完了的，它可以什么都不加
         if (answer := fix_said(when.fix_dates(raw, t_event, shown), rec["local_materials"])) != raw:
             rec["local_raw"] = raw
         rec["list"] = ans["list"]
+        if opening:
+            rec["displayed"] = opening.reminders
+            return opening.before(answer, ans["other"])
         return answer
 
     def look(self, question: str, t_event: datetime, rec: dict, clock: _Clock | None = None, *,
@@ -2104,10 +2175,10 @@ class Gateway:
 
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime, since: int,
                  last: kept.Look, abort: Abort | None = None, on_plan: Callable[[dict], dict] | None = None,
-                 note: Callable[[], Noted] | None = None) -> Generator[dict, None, tuple[Callable[..., str], Dictionary | None]]:
+                 note: Callable[[], Noted] | None = None) -> Generator[dict, None, tuple[Callable[..., str], why.Opening | None, Dictionary | None]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec，要发的那一份是 rec["outgoing"]；吐出阶段事件，
-        最后返回（只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的；换代号用的词典）。没配云端、
-        没认就不发的（rec["stay"]）、挑资料时照抄了原文的（rec["refused"]）：没有要发的，也没有词典。since：这一轮开始时总账写到哪一行。last：别往外说的一查（kept.py）。"""
+        最后返回（只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的；他问秘书自己为什么的，程序写在回答最前面的那一段；换代号用的词典）。没配云端、
+        没认就不发的（rec["stay"]，问秘书自己为什么的也是）、挑资料时照抄了原文的（rec["refused"]）：没有要发的，也没有词典。since：这一轮开始时总账写到哪一行。last：别往外说的一查（kept.py）。"""
         # 1. 这个对话前几轮的历史和代号对照（从总账读，不等投影器）。代号对照取前几轮的并集：没跑到那一步的（入口补写的中断记录）是空的
         with self.pool.connection() as conn:
             before = [p for p in turns(conn, conversation) if p["turn"] < turn]
@@ -2122,15 +2193,20 @@ class Gateway:
         rec["codes"], rec["history"] = book.codes, [p["turn"] for p in done[-HISTORY:]]
         clock.mark("history")
         yield {"type": "stage", "stage": "search", "t_ms": _ms()}
-        look = {"abort": abort, "on_plan": on_plan, "conversation": conversation}
-        if sends:
-            self.search(question, t_event, rec, clock, done=asked, facts=[e for e in facts if said[e["id"]] is not None], **look)
-            try:
-                prep, seen = self._rewrite(question, t_event, rec, clock, done, facts, here, since, abort)
-            except Copied as e:
-                rec["refused"] = str(e)
-        else:                                       # 什么都不发：不用挑资料、改写、列实体
-            self.search(question, t_event, rec, clock, done=done, **look)
+        look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
+        with ThreadPoolExecutor(1, thread_name_prefix="why") as beside:         # 他是不是在问秘书自己为什么：和定查什么同时问，谁也不看谁的
+            asking = beside.submit(self._asking, question, t_event, _history(done, True), conversation, turn, abort)
+            self.search(question, t_event, rec, clock, abort=abort, on_plan=on_plan, conversation=conversation, **look)
+            opening = self._reasons(question, t_event, rec, asking.result())
+        clock.mark("why")
+        if sends:           # 什么都不发的：不用挑资料、改写、列实体
+            if rec["why"]:
+                rec["stay"] = "why"
+            else:
+                try:
+                    prep, seen = self._rewrite(question, t_event, rec, clock, done, facts, here, since, abort)
+                except Copied as e:
+                    rec["refused"] = str(e)
         # 本机备注：入口这一轮建了哪些提醒、记下了什么（等它筛完），和回答的末尾程序要问他什么（ask）；他这句话停了哪几类授权
         noted, noted_in, asks = note() if note else Noted()
         if asks:
@@ -2146,7 +2222,7 @@ class Gateway:
             known = [*memory.facts(conn), *memory.habits(conn)]
             mine, his = ([e for e in known if e["kind"] == k] for k in (memory.FACT, memory.HABIT))
             due = corrections.reminders(conn, t_event)
-            if sends and "refused" not in rec:
+            if sends and "refused" not in rec and "stay" not in rec:
                 grants = consent.sendable(conn, rec["unread"])
                 ways = consent.carried(conn, {e["id"]: consent.told_in(e) for e in habits}, here)
                 if consent.carried(conn, {"note": noted_in}, here)["note"] is None:      # 备注里引着的话根本不能发：这一轮也只在本机答
@@ -2154,12 +2230,12 @@ class Gateway:
         his = memory.for_model(his)
         rec["reminders"], read = due, {e["id"]: e["seq"] for e in [*mine, *his]}
         local = partial(local_prompt, t_event, _history(done, True), question, given(rec), [e["line"] for e in mine],
-                        [memory.told(e) for e in his], rec["local_note"], _span(rec["plan"], t_event), [line for _, line, *_ in due])
+                        [memory.told(e) for e in his], rec["local_note"], _span(rec["plan"], t_event), [line for _, line, *_ in due], opening=opening)
         if not sends or "refused" in rec or "stay" in rec or alone(rec):
             rec["memory"] = {"facts": [e["id"] for e in mine], "habits": [e["id"] for e in his], "read": read}
             if not self.sends:
                 rec["no_cloud"] = True
-            return local, None
+            return local, opening, None
         picked = [e for e in facts if e["id"] in prep["facts"]]
         held_ways = [e for e in habits if consent.shut(ways[e["id"]], grants)]           # 出自扣下的那几处的习惯：不带
         habits = [e for e in habits if e not in held_ways]
@@ -2220,7 +2296,7 @@ class Gateway:
             _check(abort)
             self._looked(rec, last, last.at(rec["outgoing"]["messages"], rec["codes"]))
             clock.mark("kept")
-        return local, words
+        return local, opening, words
 
     def _looked(self, rec: dict, last: kept.Look, clear: bool) -> bool:
         """别往外说的一查的结果（clear：没说到）记进 rec。说到了：这一轮只在本机答（stay kept），要发的那一份丢掉。返回能不能发。"""
@@ -2347,7 +2423,7 @@ class Gateway:
             self._heed(question, rec, clock, partial(self._pause, rec), abort)
             self._catch_up(conversation, turn, abort)
             with unsent():
-                local, words = yield from self._prepare(conversation, turn, question, rec, clock, t_event, since, last, abort, on_plan, note)
+                local, opening, words = yield from self._prepare(conversation, turn, question, rec, clock, t_event, since, last, abort, on_plan, note)
                 due = rec.pop("reminders")
                 off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since, last)
             if off:
@@ -2359,7 +2435,7 @@ class Gateway:
                 if "outgoing" in rec:
                     rec["held"] = rec.pop("outgoing")
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
-                text = "" if alone(rec) else (yield from self.here(local, question, t_event, rec, conversation, clock, abort))
+                text = "" if alone(rec) else (yield from self.here(local, question, t_event, rec, conversation, clock, abort, opening))
                 if lines := listing(rec, due, text):
                     text += lines
                     yield {"type": "delta", "text": lines}

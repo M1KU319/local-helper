@@ -211,7 +211,7 @@ def test_public_places_judged_under_the_old_rules_are_judged_again(lh, env):
     assert {(s, v[0]) for s, v in d.entries} == {("人物", "张三"), ("人物", "Didsbury"), ("地点", "昆山"), ("地点", "Hackney"),
                                                  ("机构", "桐庐县农业农村局")}
     x = judged(env, "昆山")[-1]
-    assert x["prompt"] == f"{names.JUDGE_VERSION}+{names.LEVEL_VERSION}" and x["why"] == "一个地方。见过 3 次（12 月 8 日）；以前判成了公开，又看了一遍"
+    assert x["prompt"] == f"{names.JUDGE_VERSION}+{names.LEVEL_VERSION}" and x["why"] == "县级的地名里有它：市以下的地方和单位，再有名也算隐私。见过 3 次（12 月 8 日）；以前判成了公开，又看了一遍"
     x = judged(env, "桐庐县农业农村局")[-1]
     assert (x["by"], x["model"], x["chose"]) == ("code", None, "「桐庐县农业农村局」当成你的隐私（机构），发出去以前换成代号")
     assert len(lh.local.asked(JUDGE)) == n + 3 and lh.judge()["judged"] == 0

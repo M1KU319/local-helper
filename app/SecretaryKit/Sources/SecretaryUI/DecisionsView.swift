@@ -273,6 +273,9 @@ struct DecisionRow: View {
             }
             Text(decision.chose)
             Text(decision.why).font(.caption).foregroundStyle(.secondary)
+            if let change = decision.change {
+                Text("\(Image(systemName: "arrow.turn.down.right")) \(change)").font(.caption).foregroundStyle(.secondary)
+            }
             if let memo = decision.memo {
                 Text("\(Image(systemName: "waveform")) \(memo.label())")
                     .font(.caption2)
@@ -328,9 +331,8 @@ struct WhySheet: View {
         NavigationStack {
             Group {
                 if let rows, rows.isEmpty {
-                    ContentUnavailableView("没有记下替你定的事", systemImage: "list.bullet.clipboard",
-                                           description: Text(query.memoryID == nil ? "这条不是秘书定的，比如在 Mac 上用命令建的提醒。"
-                                                             : "这条是你自己写的，不是秘书定的。"))
+                    let (title, text) = model.cache.unexplained(query)
+                    ContentUnavailableView(title, systemImage: "list.bullet.clipboard", description: Text(text))
                 } else if let rows {
                     List(rows.reversed()) { d in
                         DecisionRow(decision: d)

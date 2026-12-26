@@ -33,6 +33,19 @@ struct CacheTests {
         #expect(c.messages["c1"]!.last!.text == "新")
     }
 
+    /// “为什么”一条都没有：从你的话、备忘、跟进来的提醒，说没有留下（没记，或者删了）；命令行建的，本来就没有。
+    @Test func whyThereIsNoReason() {
+        var c = Cache()
+        func reminder(_ id: String, origin: String, turn: Int?) -> Reminder {
+            Reminder(id: id, conversationID: "c1", text: "交报告", dueMs: 1, tz: "Europe/London", status: .active, createdMs: 1, origin: origin, turn: turn)
+        }
+        c.put(reminder("said", origin: "asked", turn: 2), asOf: nil)
+        c.put(reminder("typed", origin: "asked", turn: nil), asOf: nil)
+        c.put(reminder("mine", origin: "inferred", turn: nil), asOf: nil)
+        #expect(["said", "mine", "typed"].map { c.unexplained(DecisionQuery(reminderID: $0)).title } == ["没有留下为什么的记录", "没有留下为什么的记录", "没有记下替你定的事"])
+        #expect(c.unexplained(DecisionQuery(memoryID: "f1")).text == "这条是你自己写的，不是秘书定的。")
+    }
+
     @Test func derivedFromSync() {
         var c = Cache()
         let page = SyncPage(items: [

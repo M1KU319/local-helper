@@ -1185,12 +1185,7 @@ class Entrance:
             record = dict(h["payload"])
             if not ledger.cloud_called(record):
                 record["outgoing"] = None
-            a, i, k, c = (ledger.head(conn, x, f"{conv}/{turn}")
-                          for x in (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT))
-            entries = {e["id"]: e for e in memory.heads(conn)}
-            return {"turn": ledger.turn_obj(h, q["ext_id"]), "seq": h["seq"], "record": record,
-                    "explain": decisions.explain(record, a and a["payload"], i and i["payload"], k and k["payload"], entries,
-                                                 c and c["payload"]),
+            return {"turn": ledger.turn_obj(h, q["ext_id"]), "seq": h["seq"], "record": record, "explain": decisions.turn_lines(conn, conv, turn),
                     "freshness": self._freshness(conn)}
 
     # 通知上写什么（第 3.14 节）

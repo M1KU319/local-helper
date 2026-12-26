@@ -55,8 +55,8 @@ from psycopg import Connection
 from .. import sensitive
 from ..projections import errand as work
 from ..projections.gateway_codes import TURN
-from . import AUDIT_CHECK, CHECKLIST, CONSENT, DECISION, FACT as FACT_KIND, HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, \
-    VOICE_MEMO, corrections, ledger, rules, when
+from . import AUDIT_ASKED, AUDIT_CHECK, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CHECKLIST, CONSENT, CORRECTION, DECISION, FACT as FACT_KIND, \
+    HABIT as HABIT_KIND, INBOX, MESSAGE, PROACTIVE, SERVER, SOURCE, VOICE_MEMO, corrections, ledger, rules, when
 from .when import day_time
 
 SAID, ABOUT_ME, HABIT, FOUND, PAGE, SELF = "said", "about_me", "habit", "found", "page", "self"
@@ -76,7 +76,8 @@ KINDS = {"screen.segment": "屏幕片段", "screen.description": "屏幕片段",
          "screen.day": "每天的总结", "voice.transcript": "口述备忘", "voice.memo": "口述备忘", "email": "邮件",
          "note": "笔记", "calendar.event": "日历", "health.sample": "健康数据", "health.workout": "锻炼",
          "location.visit": "到访的地方", "screen.message": "屏幕上的消息", MESSAGE: "你在秘书里说的话",
-         PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯", CONSENT: "发不发云端"}
+         PROACTIVE: "秘书发的消息", FACT_KIND: "关于你", HABIT_KIND: "你的习惯", CONSENT: "发不发云端",
+         **dict.fromkeys((DECISION, TURN, AUDIT_CHECK, work.STEP), "我当时的依据"), CORRECTION: "你改过的"}
 # 时间是程序补的哪一样（when.Rule 的 filled：定时间的那一处写下的）→ 补了什么；照你的习惯补的是 FOLLOWED 里的那一句
 DEFAULTED = {"lead": "我定在提前 {by}", "middle": "离截止已经很近，我定在现在和截止的正中间", "lead_day": "我定在前一天",
              "time": "没说几点，我定了上午 9:00", "part": "没说几点，我按这个时段常用的钟点定了 {hm}",
@@ -95,7 +96,7 @@ BECAUSE_REMEMBER = {"plan": "本地模型判断你说了一件以后一直用得
                     "mention": "话里说到了记着的一件事，或者接着上一轮说着的那件说", "answer": "上一轮有没记清的问了你，这句话接着答",
                     "ban": "话里像是在说，不许我做的哪一条不用守了", "worth": "本地模型单独看了一次，说这句话里有以后还用得上的事"}
 BECAUSE_CORRECT = {"plan": "本地模型判断你在改我之前替你定的、建的、记下的东西", "words": "话里有“不用了”“改成”这类字",
-                   "mention": "话里提到了还在等的提醒", "kept": "上一轮问了你怎么改；这一句只在定以后怎么办，不是在答，接着等",
+                   "mention": "话里提到了还在等的提醒", "why": "刚在说我为什么这样定", "kept": "上一轮问了你怎么改；这一句只在定以后怎么办，不是在答，接着等",
                    "asked": "上一轮问了你一条提醒怎么改，这一句可能在答"}
 
 
@@ -111,6 +112,12 @@ def _at(ms: int, zone, ref_ms: int) -> str:
 
 def label(kind: str) -> str:
     return KINDS.get(kind, kind)
+
+
+def short(text: str) -> str:
+    """引他的原话、秘书说过的话：写成一行，太长的截短。"""
+    text = " ".join(text.split())
+    return text if len(text) <= 60 else text[:60] + "……"
 
 
 def materials(found: list[dict] | None) -> str:
@@ -135,6 +142,26 @@ def record(point: str, chose: str, basis: str, why: str, *, by: str, conversatio
         "decision_id": did, "point": point, "conversation_id": conversation_id, "turn": turn, "reminder_id": reminder_id,
         "message_id": message_id, "memo": memo, "check_id": check_id, "memory_id": memory_id, "errand": errand, "chose": chose,
         "detail": detail or {}, "basis": basis, "refs": list(refs), "why": why, "by": by, "model": model, "prompt": prompt}, t)
+
+
+# 谁定的，照记录里写着的几样：point（有几处不是谁一个人定的）、时间是不是程序补的（detail.filled）、basis，“我自己定的”再照 by。{me}：秘书怎么称自己（who）
+WHO_AT = {UNCLEAR: "你没说清，{me}没替你定", ASK: "{me}先停下来问的，做不做是你定的",
+          **dict.fromkeys((TOLD, QUIET), "要看这一条是你写在检查清单上的，看了说不说是{me}自己判断的")}
+WHO = {SAID: "你说的，{me}照做", ABOUT_ME: "{me}，照记着的关于你的事", HABIT: "{me}，照你的习惯",
+       FOUND: "{me}自己，照查到的资料，不是你叫我这样的", PAGE: "{me}自己，照网页上写的，不是你叫我这样的",
+       (SELF, MODEL): "{me}自己判断的，不是你叫我这样的", (SELF, CODE): "{me}自己，照程序里的默认规矩，不是你叫我这样的"}
+WHO_FILLED = "你说了一部分，没说的那一样是{me}自己照程序里的默认规矩补的，不是你叫我补成这样的"
+
+
+def who(d: dict, me: str = "我") -> str:
+    """一处是谁定的，秘书对他说的话。d：决定记录的 payload，或 decision_obj。me：给模型看的写「我（秘书）」，不会当成是他。"""
+    if d["point"] in WHO_AT:
+        said = WHO_AT[d["point"]]
+    elif d["basis"] == SELF:
+        said = WHO_FILLED if d["point"] == TIME and d["by"] == CODE else WHO[SELF, d["by"]]
+    else:
+        said = WHO[d["basis"]]
+    return said.format(me=me)
 
 
 def follow(d: dict, e: dict | None) -> dict:
@@ -386,6 +413,100 @@ def has_held(conn: Connection, reminder_id: str) -> bool:
 
 # ───────────── 读（GET /v1/decisions）─────────────
 
+# 怎样会变：读的时候加上的一句，不存。定的时候看了哪几样、缺了哪一样，决定记录里都有（detail、依据），照它写：有了那一样就照它，当时没有，才这么定。
+# 写的每一条都是真改得动的；举的例子程序都读得成规矩（rules.read）
+EXAMPLE = {"time": "没说几点的提醒都定在早上 8 点", "morning": "只说了上午的提醒都定在 10 点", "afternoon": "只说了下午的提醒都定在 4 点",
+           "evening": "只说了晚上的提醒都定在 9 点", "lead": "截止的事都提前 2 小时提醒", "lead_day": "截止的事都提前 2 天提醒",
+           "followup": "跟进的事都放在下午问", "hours": "只在早上 8 点到晚上 10 点找我", "daily": "每天最多找我 5 次"}
+# 补上去的哪一样（DEFAULTED、CUT）是因为他没说哪一样，哪一种习惯管得着（只说了时段的：那个时段的，写在 filled 的 part 里）；
+# 不在这里的：没说准哪天几点，没有习惯管得着
+MISSING = {"lead": ("说了提前多久", "lead"), "lead_day": ("说了提前多久", "lead_day"), "time": ("说了几点", "time"), "part": ("说了几点", None),
+           **dict.fromkeys(("to_night", "afternoon", "dawn"), ("说了上午、下午还是晚上", None))}
+CHANGE = {HABIT: "跟我说新的做法，或者在「记住的事」里改掉那一条，以后就不这样", ABOUT_ME: "记着的那一条不对，说一声就改"}
+CHANGE_AT = {REMIND: "说错了说一声就改，不要了说一声就取消", HEARD: "不要的，说一声就取消；录的时候没说什么时候的，不会建",
+             FOLLOWUP: "不用问的，说一声就取消；你自己说了什么时候提醒的，照你说的；你说过已经办了的，到时候不再问", LATE: "告诉我另外哪天几点，就改",
+             CLOSED: "还没办完的，跟我说哪天再提醒", TOLD: "这样的不用告诉你，说一声",
+             UNCLEAR: "告诉我哪天几点，就建", REMEMBER: "不对的，说一声，或者在「记住的事」里改", FILL: "填得不对，办的时候告诉我该填什么",
+             CLOUD: "要改，在 App「发不发云端」那一页改：说的话只会让我停，不会让我发", NAME: "不对的，在词典里改"}
+CHANGE_ONLY = (CLOUD, NAME, ASK, GEMINI, QUIET, ACT)                           # 不看依据
+# 只在本机答的一轮（网关的 stay）：怎样才会发云端。只是说给他听，发不发照旧只认那几样
+CHANGE_STAY = {**dict.fromkeys(("now", "here"), "说了别往外发，这个对话就一直留在本机；另开一个对话，没说过的才会发"),
+               **dict.fromkeys(("past", "kept"), "不用到那几处的才会发；你说过别往外发的，一直只在本机"), "why": "问的不是我自己怎么定的，才会发"}
+NO_CLOUD = "配上云端的 key 以后才会发"
+
+
+def change(p: dict) -> str | None:
+    """这一处怎样会变。p：决定记录。"""
+    at, d = p["point"], p["detail"]
+    if at == CLOUD:
+        return _change_cloud(d)
+    if at not in CHANGE_ONLY and p["basis"] in (HABIT, ABOUT_ME):
+        return ("这一条告诉我哪天几点就改；往后的，" if at == TIME else "") + CHANGE[p["basis"]]
+    if at == REMEMBER and d.get("unread"):
+        return f"这一句像是要改我自己定的几点、几条，可我没读准，定的时候没照它：单独说一句「{EXAMPLE['time']}」这样的，往后就照它"
+    return _change_time(p) if at == TIME else _change_held(d) if at == HELD else CHANGE_AT.get(at)
+
+
+def _missing(said: str, kinds: list[str]) -> str:
+    """当时看过、照不上的：他没说的那一样（said），和管得着的习惯。"""
+    if not kinds:
+        return f"以后你{said}，就照你说的。定这条的时候你没说，才由我自己定"
+    return f"以后你{said}，就照你说的；跟我说一句{'、'.join(f'「{EXAMPLE[k]}」' for k in kinds)}这样的，我记着，往后就照它。定这条的时候这两样都没有用得上的，才由我自己定"
+
+
+def _change_time(p: dict) -> str:
+    if p["basis"] == SAID:
+        return "说错了，告诉我哪天几点就改"
+    if p["by"] == MODEL:                                    # 跟进：哪天问是模型挑的档
+        return f"告诉我哪天几点问，就改这一条。{_missing('说了什么时候问', ['followup'])}"
+    filled = p["detail"].get("filled")
+    if filled is None:
+        return "告诉我哪天几点，就改这一条。那时补了哪一样没记下，往后怎样会变说不出"
+    lost = {x: k or part for x, k, part in ((*MISSING.get(f["what"], ("说准了哪天几点", None)), f.get("part")) for f in filled if "habit" not in f)}
+    if not lost:
+        return "告诉我哪天几点，就改这一条"
+    return f"告诉我哪天几点，就改这一条。{_missing('、'.join(lost), [k for k in lost.values() if k])}"
+
+
+def _change_held(d: dict) -> str | None:
+    """跟进到点没马上说，照的是默认的规矩（held）。没记下是哪一样规矩的，不说。"""
+    if not d:
+        return None
+    if d["kind"] == "window":
+        return f"以后你跟我说一句「{EXAMPLE['hours']}」这样的，我记着，往后就照那个时段。那时没有，才照默认的 {rules.window_text(d['hours'])}。你说了几点的提醒，到点就说"
+    return f"以后你跟我说一句「{EXAMPLE['daily']}」这样的，我记着，往后就照那个数。那时没有，才照默认的 {d['daily']} 条。你说了几点的提醒，到点就说，不占这几条"
+
+
+def _change_cloud(d: dict) -> str | None:
+    if d.get("stay"):
+        return CHANGE_STAY.get(d["stay"])
+    if d.get("ask"):
+        return f"在 App「发不发云端」那一页给{sensitive.names(d['ask'])}点了发，才会发：当时你还没定过。说的话只会让我停，不会让我发"
+    if d.get("action") == "cloud":
+        return "不想发的，说一声就停，或者在 App「发不发云端」那一页关掉"
+    return CHANGE_AT[CLOUD] if d else None                  # 以前的记录没写是为什么留在本机的：不说
+
+
+def past(conn: Connection, ds: list[dict]) -> None:
+    """提醒已经取消、办完了的，怎样能改那一句不写了：没有可改的。它自己收起来的那一条（CLOSED）照写：没办完可以再提醒。"""
+    ids = [d["reminder_id"] for d in ds if d["reminder_id"]]
+    on = {r["id"] for r in conn.execute("SELECT reminder_id AS id FROM chat_reminders WHERE status = 'active' AND reminder_id = ANY(%s)", (ids,))} if ids else set()
+    for d in ds:
+        if d["reminder_id"] and d["reminder_id"] not in on and d["point"] != CLOSED:
+            d["change"] = None
+
+
+def his_words(conn: Connection, ds: list[dict]) -> None:
+    """依据是你说的几条（decision_obj），怎样能改那一句前面写上你的原话；那句话删了的、在口述备忘里和办事时说的，不写。"""
+    mine = {d["id"]: r["id"] for d in ds if d["basis"] == SAID and d["point"] in (REMIND, TIME) for r in d["refs"] if r["kind"] == MESSAGE}
+    text = {r["ext_id"]: r["text"] for r in conn.execute(
+        "SELECT ext_id, payload->>'text' AS text FROM records WHERE source_id = %s AND kind = %s AND ext_id = ANY(%s) AND erased_by IS NULL ORDER BY seq",
+        (SOURCE, MESSAGE, [*mine.values()]))} if mine else {}
+    for d in ds:
+        if d["change"] and (said := text.get(mine.get(d["id"]))):
+            d["change"] = f"你的原话是「{short(said)}」，{d['change']}"
+
+
 def decision_obj(r: dict) -> dict:
     p = r["payload"]
     return {"id": r["ext_id"], "seq": r["seq"], "created_ms": ledger.ms(r["t_event"]), "point": p["point"],
@@ -393,7 +514,34 @@ def decision_obj(r: dict) -> dict:
             "prompt": p["prompt"], "conversation_id": p["conversation_id"], "turn": p["turn"],
             "reminder_id": p["reminder_id"], "message_id": p["message_id"], "memo": ledger.memo_obj(p),
             "check_id": p["check_id"], "memory_id": p.get("memory_id"), "errand_id": (p.get("errand") or {}).get("id"),
-            "refs": p["refs"], "detail": p["detail"], "count": 1, "corrections": [], "errand": None}
+            "refs": p["refs"], "detail": p["detail"], "change": change(p), "count": 1, "corrections": [], "errand": None}
+
+
+def wording(conn: Connection, mid: str, at: datetime) -> dict | None:
+    """记住的一条（mid）在 at 那一刻（写进去的时刻，t_captured）是什么样；那一版彻底删了，或者那时还没有它：None。"""
+    r = conn.execute("SELECT seq, kind, ext_id, t_event, payload, erased_by FROM records WHERE source_id = %s AND kind = ANY(%s) AND ext_id = %s AND device_id = %s AND t_captured <= %s"
+                     " ORDER BY t_captured DESC, seq DESC LIMIT 1", (SOURCE, [FACT_KIND, HABIT_KIND], mid, SERVER, at)).fetchone()
+    return ledger.memory_entry(r) if r and r["erased_by"] is None else None
+
+
+def since_then(conn: Connection, e: dict, zone) -> tuple[str, dict | None]:
+    """记住的一条那时候是 e 这样（wording），后来怎么了：（「12 月 9 日 10:00 你改成了「…」」，写着它的那一行）；没变：空的。"""
+    rows = [(r, ledger.memory_entry(r)) for r in ledger.versions(conn, e["kind"], e["id"])]
+    if not rows:
+        return "那一条后来彻底删了", None
+    now = lambda x: (x["line"], x["status"], x["replaced_by"])         # noqa: E731
+    last = now(rows[-1][1])
+    if last == now(e):
+        return "", None
+    i = len(rows) - 1
+    while i and now(rows[i - 1][1]) == last:                    # 填值、挪到别的节也写一版：从变成这样的那一版算
+        i -= 1
+    r, x = rows[i]
+    at = _at(ledger.ms(r["t_event"]), zone, ledger.now_ms())
+    if x["status"] == "active":
+        return f"{at} 你改成了「{x['line']}」", r
+    new = x["replaced_by"] and ledger.head(conn, e["kind"], x["replaced_by"])
+    return (f"{at} 你去掉了这一条" if x["status"] == "removed" else f"{at} 换成了「{new['payload']['line']}」" if new else f"{at} 起不算了"), r
 
 
 def over(conn: Connection, decisions: list[dict]) -> list[dict]:
@@ -412,19 +560,31 @@ def _row_obj(id: str, seq: int, t: datetime, point: str, chose: str, basis: str,
     """读的时候合成的一行（办的一件事、名字）：和一条决定一样的样子。"""
     return {"id": id, "seq": seq, "created_ms": ledger.ms(t), "point": point, "chose": chose, "basis": basis, "why": why, "by": MODEL,
             "model": None, "prompt": None, "conversation_id": None, "turn": None, "reminder_id": None, "message_id": None, "memo": None,
-            "check_id": None, "memory_id": None, "errand_id": None, "refs": [], "detail": {}, "count": 1, "corrections": [], "errand": None,
+            "check_id": None, "memory_id": None, "errand_id": None, "refs": [], "detail": {}, "change": None, "count": 1, "corrections": [], "errand": None,
             **more}
 
 
 def _quiet_obj(r: dict) -> dict:
     day, n = r["day"], r["n"]
     looks = f"{n} 次" if n > 1 else ""
-    return {"id": f"quiet/{r['item_id']}/{day.isoformat()}", "seq": r["seq"], "created_ms": ledger.ms(r["t"]),
-            "point": QUIET, "chose": f"{day.month} 月 {day.day} 日看了「{r['item']}」{looks}，没什么要说", "basis": FOUND,
-            "why": f"每次都从你的资料里查了（一共用到 {r['used']} 条），没有你还不知道的新情况", "by": MODEL,
-            "model": r["model"], "prompt": r["prompt"], "conversation_id": INBOX, "turn": None, "reminder_id": None,
-            "message_id": None, "memo": None, "check_id": r["item_id"], "memory_id": None, "errand_id": None, "refs": [],
-            "detail": {"day": day.isoformat(), "looks": n}, "count": n, "corrections": [], "errand": None}
+    return _row_obj(f"quiet/{r['item_id']}/{day.isoformat()}", r["seq"], r["t"], QUIET, f"{day.month} 月 {day.day} 日看了「{r['item']}」{looks}，没什么要说", FOUND,
+                    f"每次都从你的资料里查了（一共用到 {r['used']} 条），没有你还不知道的新情况", model=r["model"], prompt=r["prompt"], conversation_id=INBOX,
+                    check_id=r["item_id"], detail={"day": day.isoformat(), "looks": n}, count=n)
+
+
+def quiets(conn: Connection, before: int = 1 << 62, limit: int = 1, item: str | None = None) -> list[dict]:
+    """看清单的一条没什么要说的（总账里 before 那一行以前的，新的在前），一天一条。item：只要这一条的。"""
+    return [_quiet_obj(r) for r in conn.execute(
+        "SELECT * FROM (SELECT payload->>'item_id' AS item_id, (t_event AT TIME ZONE %s)::date AS day, max(seq) AS seq,"
+        " max(t_event) AS t, count(*) AS n, (array_agg(payload->>'item' ORDER BY seq DESC))[1] AS item,"
+        " (array_agg(payload->>'model' ORDER BY seq DESC))[1] AS model,"
+        " (array_agg(payload->>'prompt' ORDER BY seq DESC))[1] AS prompt,"
+        " sum(CASE WHEN jsonb_typeof(payload->'found') = 'array' THEN jsonb_array_length(payload->'found') ELSE 0 END)"
+        "   AS used"
+        " FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
+        " AND payload->>'error' IS NULL AND payload->>'tell' = 'false' AND (%s::text IS NULL OR payload->>'item_id' = %s) GROUP BY 1, 2) q"
+        " WHERE q.seq < %s ORDER BY q.seq DESC LIMIT %s",
+        (when.local_zone(), SOURCE, AUDIT_CHECK, SERVER, item, item, before, limit)).fetchall()]
 
 
 _WRITTEN = "r.source_id = 'secretary' AND r.kind = 'chat.decision' AND r.device_id = 'dev_secretary' AND r.erased_by IS NULL"
@@ -557,6 +717,8 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         " ORDER BY r.seq DESC LIMIT %s", [*args, limit + 1]).fetchall()
     out = over(conn, [decision_obj(r) for r in rows])
     corrections.attach(conn, out)
+    past(conn, out)
+    his_words(conn, out)
     if not (reminder_id or message_id or conversation_id or memory_id or point):
         top = before or (1 << 62)
         groups = conn.execute(
@@ -566,17 +728,7 @@ def listing(conn: Connection, *, limit: int = 50, before: int | None = None, min
         done = _errands(conn, [g["id"] for g in groups])
         out += [_errand_obj(done[g["id"]], g["seq"], g["t"]) for g in groups]
         out += _names_row(conn, top, list(MINE if mine else BASES))
-        out += [_quiet_obj(r) for r in conn.execute(
-            "SELECT * FROM (SELECT payload->>'item_id' AS item_id, (t_event AT TIME ZONE %s)::date AS day, max(seq) AS seq,"
-            " max(t_event) AS t, count(*) AS n, (array_agg(payload->>'item' ORDER BY seq DESC))[1] AS item,"
-            " (array_agg(payload->>'model' ORDER BY seq DESC))[1] AS model,"
-            " (array_agg(payload->>'prompt' ORDER BY seq DESC))[1] AS prompt,"
-            " sum(CASE WHEN jsonb_typeof(payload->'found') = 'array' THEN jsonb_array_length(payload->'found') ELSE 0 END)"
-            "   AS used"
-            " FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
-            " AND payload->>'error' IS NULL AND payload->>'tell' = 'false' GROUP BY 1, 2) q"
-            " WHERE q.seq < %s ORDER BY q.seq DESC LIMIT %s",
-            (when.local_zone(), SOURCE, AUDIT_CHECK, SERVER, top, limit + 1))]
+        out += quiets(conn, top, limit + 1)
         out.sort(key=lambda d: d["seq"], reverse=True)
     return {"decisions": out[:limit], "more": len(out) > limit, "week": _this_week(conn), "errand": None}
 
@@ -625,10 +777,24 @@ def _due(iso: str) -> str:
     return day_time(datetime.fromisoformat(iso).astimezone(), datetime.now())
 
 
+def turn_lines(conn: Connection, conv: str, turn: int) -> list[dict]:
+    """一轮回答的过程（explain）：这一轮的当前版本和它的几份留底从总账读齐，记住的事照这一轮那时候的字，后来改了的写在后面。这一轮还没写进留底：空的。"""
+    h = ledger.turn_head(conn, conv, turn)
+    if h is None:
+        return []
+    asked, inferred, kept, fixed = (ledger.head(conn, x, f"{conv}/{turn}") for x in (AUDIT_ASKED, AUDIT_INFERRED, AUDIT_REMEMBER, AUDIT_CORRECT))
+    k, zone = kept and kept["payload"], when.zone(when.local_zone())
+    old = {m["replaced"] for m in k["made"]} | {*k.get("dropped", [])} if k else set()          # 换掉了的、不用守了的：后来怎么了，那一行自己写着
+    at = {i: h["t_captured"] for i in (h["payload"].get("memory") or {}).get("left", ())} | (
+        {i: kept["t_captured"] for i in [*(m["id"] for m in k["made"]), *old, *k["same"]] if i} if k else {})
+    entries = {i: (e := wording(conn, i, t)) and {**e, "later": "" if i in old else since_then(conn, e, zone)[0]} for i, t in at.items()}
+    return explain(h["payload"], asked and asked["payload"], inferred and inferred["payload"], k, entries, fixed and fixed["payload"])
+
+
 def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | None = None,
             entries: dict[str, dict] | None = None, fixed: dict | None = None) -> list[dict]:
-    """gateway.turn 的当前版本（和这一轮筛提醒、找跟进、记住的事、认你改了什么的留底；entries：记忆的当前版本，编号 → 一条）
-    → 给人看的几节：[{"title", "lines"}]。走到哪一步就写到哪一步（没走到的那一节没有）。不写密钥本身，只写种类和处数。"""
+    """gateway.turn 的当前版本（和这一轮筛提醒、找跟进、记住的事、认你改了什么的留底；entries：说到的记忆那时候的样子，编号 → 一条，彻底删了的是 None，
+    later 是后来怎么了，见 turn_lines；没去查的编号不在里面，用到了就报错，不写成删了）→ 给人看的几节：[{"key": 哪一节, "title", "lines"}]。走到哪一步就写到哪一步（没走到的那一节没有）。不写密钥本身，只写种类和处数。"""
     out = []
     plan = r.get("plan")
     if plan:
@@ -648,12 +814,12 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
             lines += [f"{k} {len(v)} 条：{'、'.join(v)}" for k, v in groups.items()]
             if r.get("opened"):
                 lines.append(f"资料里只有半截，又打开 {len(r['opened'])} 条看了全文再答")
-        out.append({"title": "查资料", "lines": lines})
+        out.append({"key": "search", "title": "查资料", "lines": lines})
     if "rewritten" in r:
         picked = r.get("picked") or []
         lines = [f"问题改写成：{r['rewritten']}", f"留下 {len(picked)} 条资料" + ("：" if r.get("refused") else "，用本地模型自己的话压缩过：") if picked
                  else "一条资料也没留：查到的都用不上"]
-        out.append({"title": "整理", "lines": lines + [f"· {m}" for m in picked]})
+        out.append({"key": "tidy", "title": "整理", "lines": lines + [f"· {m}" for m in picked]})
     if "removed" in r or (r.get("error") or "").startswith("Refused: "):
         lines = []
         if "removed" in r:
@@ -670,7 +836,7 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
                 lines.append(f"发出前本地模型再看了一遍，又换了 {n} 处" if n else "发出前本地模型再看了一遍，没找到还剩的名字、号码")
         if (r.get("error") or "").startswith("Refused: "):
             lines.append("没发出去：" + r["error"].removeprefix("Refused: "))
-        out.append({"title": "换代号", "lines": lines})
+        out.append({"key": "codes", "title": "换代号", "lines": lines})
     check = r.get("remind_check")
     if check is not None:
         if not check["ran"]:
@@ -689,22 +855,23 @@ def explain(r: dict, asked: dict | None, inferred: dict | None, kept: dict | Non
                     lines += [f"还没建，等你说清：{p['what']}" for p in asked["pending_out"]]
                 elif not asked["made"] and not asked["unclear"]:
                     lines.append("看了一遍，没有要建的提醒")
+        lines += [f"没再记跟进「{x}」：你取消过同一件" for x in ((inferred or {}).get("same") or {}).get("dropped", ())]
         if inferred and inferred["made"]:
             lines += [f"另外记下了跟进：{_due(m['due'])} 来问你“{m['what']}”（你没让我提醒，是我自己要跟进的）"
                       for m in inferred["made"]]
-        out.append({"title": "提醒", "lines": lines})
+        out.append({"key": "remind", "title": "提醒", "lines": lines})
     if check is not None or "memory" in r:
-        out.append({"title": "记住", "lines": _kept(r, kept, entries or {})})
+        out.append({"key": "remember", "title": "记住", "lines": _kept(r, kept, entries or {})})
     if r.get("no_cloud"):
-        out.append({"title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": ["没配云端的 key：这一轮只在本机答，什么都没发出去，也就没换代号、没认有没有你的私事"]})
     elif r.get("stay"):
-        out.append({"title": "发不发云端", "lines": [sensitive.STAY[r["stay"]], *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": [sensitive.STAY.get(r["stay"], "没发云端"), *(_compared(r["kept"]) if r["stay"] == "kept" else []), "这一轮只在本机答，什么都没发出去"]})
     elif r.get("refused"):
-        out.append({"title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": ["整理出来的资料照抄了原文一大段，没发云端，在本机答的"]})
     elif "sensitive" in r:
-        out.append({"title": "发不发云端", "lines": _sent(r)})
+        out.append({"key": "cloud", "title": "发不发云端", "lines": _sent(r)})
     if fixed is not None:
-        out.append({"title": "改", "lines": _fixed(fixed, kept)})
+        out.append({"key": "correct", "title": "改", "lines": _fixed(fixed, kept)})
     return out
 
 
@@ -725,7 +892,7 @@ def _fixed(f: dict, kept: dict | None) -> list[str]:
     lines += [f"改了：{m['line']}" for m in f["made"]]
     swapped = {m["replaced"] for m in kept["made"]} if kept else set()
     lines += ["你说记着的一条不对：照你说的换掉了（见“记住”）" if swapped & set((u.get("left") or {}).get("ids", [])) else
-              f"上一轮问你的还没动，等你说{u['needs']}" if "from" in u else f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
+              f"上一轮问你的还没动，等你说{u['needs']}" if "from" in u else f"{u['why']}，没动，先问你" if u["action"] == "unclear" else f"你要改之前定的，但{u['why']}，没动，先问你" for u in f["unclear"]]
     return lines if f["made"] or f["unclear"] else lines + ["看了一遍，你没在改哪一条"]
 
 
@@ -734,11 +901,11 @@ NOT_NOW = "出自这会儿不能发的地方：你说过别往外发，那一类
 
 def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
     def line(mid: str) -> str:
-        e = entries.get(mid)
-        return f"（{label(e['kind'])}）：{e['line']}" if e else "一条（已经彻底删了）"
+        e = entries[mid]
+        return f"（{label(e['kind'])}）：{e['line']}" + (f"（{e['later']}）" if e["later"] else "") if e else "一条（已经彻底删了）"
 
     def old(mid: str) -> str:
-        e = entries.get(mid)
+        e = entries[mid]
         return f"「{e['line']}」" if e else "一条（已经彻底删了）"
     if kept is None:          # 没另外摘（入口以外问的没有这一步：remind_check 也没有）
         lines = ["没有当成要记住的事：本地模型判断你这句话里没有以后一直用得上的事，话里也没有“记住”“以后都”这类字"
@@ -770,7 +937,7 @@ def _kept(r: dict, kept: dict | None, entries: dict[str, dict]) -> list[str]:
         lines.append(f"{who}：关于你 {len(used['facts'])} 条" + ("" if here else "（只挑和这句话有关的）")
                      + f"、你的习惯 {len(used['habits'])} 条")
         if used.get("left"):
-            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if i in entries) + f"，{NOT_NOW}")
+            lines.append("没带的：" + "、".join(f"「{entries[i]['line']}」" for i in used["left"] if entries.get(i)) + f"，{NOT_NOW}")
     return lines
 
 

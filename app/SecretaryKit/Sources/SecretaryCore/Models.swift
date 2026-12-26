@@ -374,6 +374,8 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     public var point: String
     public var chose: String
     public var why: String
+    /// 怎样以后就不这样（入口照依据写好的一句）；没什么可改的为 nil。
+    public var change: String?
     public var basis: Basis
     /// `code`（程序）或 `model`（本地模型）。
     public var by: String
@@ -400,7 +402,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     /// 它自己定的：从你的资料里找到的、我自己定的。
     public var isMine: Bool { basis == .found || basis == .own }
 
-    public init(id: String, seq: Int, createdMs: Int, point: String, chose: String, why: String, basis: Basis,
+    public init(id: String, seq: Int, createdMs: Int, point: String, chose: String, why: String, change: String? = nil, basis: Basis,
                 by: String = "code", model: String? = nil, prompt: String? = nil, conversationID: String? = nil,
                 turn: Int? = nil, reminderID: String? = nil, messageID: String? = nil, memo: MemoOrigin? = nil,
                 checkID: String? = nil, memoryID: String? = nil, errandID: String? = nil, errand: Errand? = nil,
@@ -411,6 +413,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
         self.point = point
         self.chose = chose
         self.why = why
+        self.change = change
         self.basis = basis
         self.by = by
         self.model = model
@@ -443,7 +446,7 @@ public struct Decision: Codable, Sendable, Hashable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, point, chose, why, basis, by, model, prompt, turn, memo, count, corrections, errand, detail
+        case id, seq, point, chose, why, change, basis, by, model, prompt, turn, memo, count, corrections, errand, detail
         case errandID = "errand_id"
         case createdMs = "created_ms"
         case conversationID = "conversation_id"

@@ -26,7 +26,7 @@ from local_helper import erase, ingest, projections
 from local_helper import video as video_tools
 from local_helper.blobstore import BlobStore, blob_key
 from local_helper.client import Client, UploadError
-from local_helper.config import PATHS, ROOT, Settings
+from local_helper.config import PATHS, ROOT, Settings, home
 from local_helper.erase import RulesJob, Scope
 from local_helper.projections import describe, run_all, summary
 from local_helper.projections.registry import REGISTRY
@@ -601,14 +601,14 @@ def test_relative_paths_are_under_the_project_wherever_it_runs(tmp_path, monkeyp
     assert all(Path(v).is_absolute() for f in fields if (v := getattr(s, f)))
     for name in PATHS:
         monkeypatch.setenv(name, "./somewhere/x")
-    assert {getattr(Settings.from_env(), f) for f in fields} == {str(ROOT / "somewhere/x")}
+    assert {f: getattr(Settings.from_env(), f) for f in fields} == {f: str((home() if f == "model_choice" else ROOT) / "somewhere/x") for f in fields}          # 在用哪个型号只记在主目录（config.home）
     monkeypatch.setenv("LOCAL_HELPER_BLOB_DIR", str(tmp_path / "archive"))
     assert Settings.from_env().blob_dir == str(tmp_path / "archive")
     monkeypatch.setenv("LOCAL_HELPER_BLOB_DIR", "")
     assert Settings.from_env().blob_dir == str(ROOT / "data/archive")
-    # 每一项路径都在 config.PATHS 里：以后加的也要按项目目录算，测试自己建的 Settings 里也是空的
+    # 每一项路径都在 config.PATHS 里：以后加的也要按项目目录算，测试自己建的 Settings 里也是空的。只有 model_env 不在：它总是主目录的 .env，有意不看环境变量（config.py 开头），没有相对的写法
     assert {f.name for f in dataclasses.fields(Settings) if f.name.endswith(("_dir", "_socket", "_file_sandbox", "_file_production"))
-            or str(getattr(s, f.name)).startswith("/")} == fields
+            or str(getattr(s, f.name)).startswith("/")} - {"model_env"} == fields and Path(s.model_env).is_absolute()
 
 
 def test_no_library_no_erase(env, tmp_path):

@@ -11,12 +11,12 @@ from datetime import time as dtime
 import pytest
 from test_secretary import ASKED, CORRECT, LOCAL_ANSWER, MEMO, Lh, uid
 from test_secretary_again import changes, cloud_down, items, outgoing_user, put  # noqa: F401 —— 夹具
-from test_secretary_learn import head
+from test_secretary_learn import head, remind
 from test_secretary_memos import screened, transcribe_all, upload
 from test_secretary_proactive import inferred, proactive, reminders
 from test_voice import FakeAsr
 
-from local_helper.secretary import INBOX, asked, consent, correct, ledger, memos, server, when
+from local_helper.secretary import INBOX, asked, consent, correct, ledger, memos, plain, server, when
 from local_helper.secretary.client import follow
 from local_helper.vision import BadAnswer
 
@@ -581,6 +581,136 @@ def test_what_the_record_leaves_when_the_model_names_none(lh, env):
     assert {x[0] for x in every(env).values()} == {"active"}
     say(lh, c, conv, "都取消", change=none)
     assert {x[0] for x in every(env).values()} == {"cancelled"}
+
+
+OTHER_NAMED = [("看牙取消", {"action": "cancel"}), ("看牙不用提醒了", {"action": "cancel"}), ("看牙改到下午两点", {"action": "retime", "when": "下午两点"}),
+               ("把看牙挪到下午两点吧", {"action": "retime", "when": "下午两点"}), ("看牙那条改到下午两点", {"action": "retime", "when": "下午两点"}),
+               ("看牙往后推一个小时", {"action": "retime", "when": "往后推一个小时"}), ("看牙改成洗牙", {"action": "reword", "what": "洗牙"})]
+
+
+@pytest.mark.parametrize("text, change", OTHER_NAMED)
+def test_another_one_he_names_is_not_the_one_just_spoken_of(lh, env, text, change):
+    """他说了名字的是另外一条，模型指的是刚说到的这一条：两条都不动，问的就是他说到的那一条；他说对，动的是那一条。"""
+    c, conv, blank = lh.client(), uid(), {"what": None, "when": None, "once": False, "which": None, "reason": None, "after": "没有"}
+    remind(lh, c, uid(), "大后天下午三点提醒我看牙", "看牙", "大后天下午三点")
+    remind(lh, c, conv, "后天提醒我交水费", "交水费", "后天")
+    was = {p["text"]: p for p in reminders(env)}
+    note = say(lh, c, conv, text, change={"changes": [{**blank, "target": "r1", **change}]})
+    assert which(env, note) == ["看牙"] and {p["text"]: p for p in reminders(env)} == was
+    say(lh, c, conv, "对", change={"reply": correct.YES, "changes": []})
+    now = {p["reminder_id"]: p for p in reminders(env)}
+    assert now[was["看牙"]["reminder_id"]] != was["看牙"] and now[was["交水费"]["reminder_id"]] == was["交水费"]
+
+
+def keyed_as(lh, monkeypatch, names: list[str | None], action: str = "cancel", **more) -> None:
+    """下一次认改动，模型指的是这几条（内容；None：没指），编号照那一次给它看的。"""
+    real = correct.prompt
+
+    def shown_to_it(now, text, shown, *a, **k):
+        key = {x["p"]["text"]: i for i, x in shown.items() if "p" in x}
+        lh.local.answers[CORRECT] = {**({"reply": correct.OTHER} if a and a[0] else {}), "changes": [
+            {"target": n and key[n], "action": action, "what": None, "when": None, "once": False, "which": None, "reason": None, "after": "没有", **more} for n in names]}
+        return real(now, text, shown, *a, **k)
+    monkeypatch.setattr(correct, "prompt", shown_to_it)
+
+
+@pytest.mark.parametrize("last", [True, False, None])
+@pytest.mark.parametrize("text", ["看牙留着，剩下的都取消", "除了看牙都取消", "那两条取消，看牙不动"])
+def test_one_he_names_to_keep_is_not_asked_about(lh, env, monkeypatch, text, last):
+    """说「剩下的」「都」「那两条」，说到名字、模型没指的那一条是要留着的：不动它，问的里面也没有它；他说一声对，动的只有别的。last：看牙是最后建的、最先建的、在别的对话里建的。"""
+    c, conv = lh.client(), uid()
+    tooth = ("大后天下午三点提醒我看牙", "看牙", "大后天下午三点")
+    if last is not True:
+        remind(lh, c, uid() if last is None else conv, *tooth)
+    remind(lh, c, conv, "后天提醒我交水费", "交水费", "后天")
+    remind(lh, c, conv, "后天提醒我交报告", "交报告", "后天")
+    if last:
+        remind(lh, c, conv, *tooth)
+    with monkeypatch.context() as m:
+        keyed_as(lh, m, ["交水费", "交报告"])
+        note = say(lh, c, conv, text, change={"changes": []})
+    assert "看牙" not in which(env, note)
+    left = {p["text"] for p in reminders(env) if p["status"] == "active"}
+    assert left == ({"看牙"} if text.startswith("那两条") else {"看牙", "交水费", "交报告"})
+    if left != {"看牙"}:
+        say(lh, c, conv, "对", change={"reply": correct.YES, "changes": []})
+        assert "看牙" in {p["text"] for p in reminders(env) if p["status"] == "active"}
+
+
+def three(lh, c, *names: str) -> tuple[str, dict[str, str]]:  # noqa: F811
+    """一个对话里先后建的几条：（对话，内容 → 编号）。"""
+    conv = uid()
+    return conv, {x: remind(lh, c, conv, f"后天提醒我{x}", x, "后天") for x in names}
+
+
+@pytest.mark.parametrize("name", ["看牙", "还书", "叫车", "还钱"])
+@pytest.mark.parametrize("pointed", [True, False])
+@pytest.mark.parametrize("reason", [False, True])
+def test_the_rest_never_holds_the_one_he_names(lh, env, monkeypatch, name, pointed, reason):
+    """「还书留着，剩下的都取消」：模型连要留着的那一条也指了（2026-12-26 真的 Qwen 答的）、把那几个字写成了原因，列给他的里面也没有它，说什么都动不到它。
+    内容去掉常用字只剩一个字的（还书、叫车），整个写在他话里就是说到了它。模型连它也指了的，另外还问一句它是不是要取消：光一声「对」不知道答的是哪一问，都不动；说了名字的照办。"""
+    c = lh.client()
+    conv, ids = three(lh, c, name, "寄快递", "买鱼食")
+    with monkeypatch.context() as m:
+        keyed_as(lh, m, [*([name] if pointed else []), "寄快递", "买鱼食"], reason=f"{name}留着" if reason else None)
+        note = say(lh, c, conv, f"{name}留着，剩下的都取消", change={"changes": []})
+    assert set(which(env, note)) == {"寄快递", "买鱼食"} and all(head(env, i)["status"] == "active" for i in ids.values())
+    say(lh, c, conv, "对", change={"reply": correct.YES, "changes": []})
+    assert {x for x, i in ids.items() if head(env, i)["status"] == "active"} == (set(ids) if pointed else {name})
+    if pointed:
+        with monkeypatch.context() as m:
+            keyed_as(lh, m, ["寄快递", "买鱼食"])
+            say(lh, c, conv, "寄快递和买鱼食取消", change={"changes": []})
+        assert {x for x, i in ids.items() if head(env, i)["status"] == "active"} == {name}
+
+
+@pytest.mark.parametrize("name", ["还书", "叫车"])
+@pytest.mark.parametrize("text, also, gone, asks", [("那两条取消，{}不动", False, {"寄快递", "买鱼食"}, set()), ("{}取消，剩下的也都取消", True, set(), {"寄快递", "买鱼食"})])
+def test_a_short_name_beside_an_order_for_two(lh, env, monkeypatch, name, text, also, gone, asks):
+    """「那两条取消，还书不动」：取消的是那两条，不问「还书不动」是什么。「还书取消，剩下的也都取消」：还书取消了，问的是剩下的两条。"""
+    c = lh.client()
+    conv, ids = three(lh, c, name, "寄快递", "买鱼食")
+    with monkeypatch.context() as m:
+        keyed_as(lh, m, [*([name] if also else []), "寄快递", "买鱼食"])
+        note = say(lh, c, conv, text.format(name), change={"changes": []})
+    assert {x for x, i in ids.items() if head(env, i)["status"] == "cancelled"} == (gone or {name}) and set(which(env, note)) == asks
+
+
+def test_a_filler_character_alone_is_no_name():
+    """「还是取消吧」没说到还书，「把车叫来」没说到叫车：要整个写着才算。光是一个字的内容，照旧不算（「别忘了」没说到「别」）。"""
+    for text, line in (("还是取消吧", "还书"), ("还是买书吧", "还书"), ("把车叫来", "叫车"), ("叫他来", "叫车"), ("我要还，书不买了", "还书"), ("还没定", "还"), ("别忘了交表", "别")):
+        assert not plain.mentions(text, line), (text, line)
+    for text, line in (("还书留着", "还书"), ("把还书那条取消", "还书"), ("不叫车了", "叫车"), ("还钱改到十点", "还钱")):
+        assert plain.mentions(text, line), (text, line)
+
+
+def test_a_name_the_model_wrote_down_as_the_reason_still_counts(lh, env):
+    """他说的是「看牙取消」，模型指错了一条，还把「看牙」写成原因：照样不动，问的是看牙。"""
+    c, conv = lh.client(), uid()
+    remind(lh, c, uid(), "大后天下午三点提醒我看牙", "看牙", "大后天下午三点")
+    remind(lh, c, conv, "后天提醒我交水费", "交水费", "后天")
+    was = reminders(env)
+    for reason in ("看牙", "看牙取消"):
+        note = say(lh, c, conv, "看牙取消", change=changes({"action": "cancel", "reason": reason}))
+        assert which(env, note) == ["看牙"] and reminders(env) == was
+        lh.local.answers[CORRECT] = {"reply": correct.NO, "changes": []}
+        say(lh, c, conv, "都不用改", change={"reply": correct.NO, "changes": []})
+
+
+@pytest.mark.parametrize("text, change, moved", [
+    ("那条取消吧，我要去看牙", [{"target": "r1", "action": "cancel", "reason": "我要去看牙"}], ["交水费"]),
+    ("改成看牙", [{"target": "r1", "action": "reword", "what": "看牙"}], ["交水费"]),
+    ("看牙取消，刚才那条改到下午两点", [{"target": "r2", "action": "cancel"}, {"target": "r1", "action": "retime", "when": "下午两点"}], ["交水费", "看牙"]),
+    ("那条取消吧", [{"target": "r1", "action": "cancel"}], ["交水费"])])
+def test_the_name_of_another_one_beside_an_order_does_not_stop_it(lh, env, text, change, moved):
+    """别的一条的名字出现在原因里、是改成的内容、那一条这次也改了：照着改，不问。"""
+    c, conv, blank = lh.client(), uid(), {"what": None, "when": None, "once": False, "which": None, "reason": None, "after": "没有"}
+    remind(lh, c, uid(), "大后天下午三点提醒我看牙", "看牙", "大后天下午三点")
+    remind(lh, c, conv, "后天提醒我交水费", "交水费", "后天")
+    was = {p["reminder_id"]: p for p in reminders(env)}
+    note = say(lh, c, conv, text, change={"changes": [{**blank, **x} for x in change]})
+    now = {p["reminder_id"]: p for p in reminders(env)}
+    assert which(env, note) == [] and sorted(was[i]["text"] for i in was if now[i] != was[i]) == sorted(moved)
 
 
 @pytest.mark.parametrize("said", ["给绿萝浇水那条取消", "绿萝浇水不用提醒了", "明天那条取消吧"])

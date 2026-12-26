@@ -366,6 +366,9 @@ class Local(BaseHTTPRequestHandler):
             text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
             ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
+        elif "看他问的是哪一件" in prompt:                            # 是不是在问秘书自己为什么（secretary/why.py）：在问的，是最前面的那一件
+            text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+            ans = {"is": "认准了", "n": [1]} if re.search(r"你.*为什么|为什么.*你|怎么没提醒", text) else {"is": "没问这些", "n": []}
         elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 他为什么改、是哪一类事（secretary/learn.py）：原因里说到工作的是工作，那一句由程序写
             ans = {"kind": "pattern", "about": "工作" if "工作" in prompt.split("他说的原因：", 1)[1].split("\n", 1)[0] else None, "same": [], "until": None, "on": None, "but": None}
         elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
@@ -383,7 +386,7 @@ class Local(BaseHTTPRequestHandler):
             ans = private({"血压|降压药|体检": "健康", "工资|存款": "钱", "签证": "身份和居留"})(prompt)
         elif "这一轮只在他自己的电脑上答" in prompt:                    # 只在本机答（gateway.py）
             question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"points": [], "open": [], "list": [], "answer": f"（这一轮只在这台电脑上答）你电脑上没查到「{question}」的记录。要更详细的回答，可以让我发给云端。"}
+            ans = {"points": [], "open": [], "list": [], "other": "为什么不" in question, "answer": f"（这一轮只在这台电脑上答）你电脑上没查到「{question}」的记录。要更详细的回答，可以让我发给云端。"}
         elif "一个名字是不是他的隐私" in prompt:                       # 判断名字（secretary/names.py）
             name = re.search(r"「(.+?)」", prompt).group(1)
             kind, verdict = {"白鹭": ("项目", "隐私"), "Raycast": ("软件", "公开")}.get(name, ("机构", "拿不准"))

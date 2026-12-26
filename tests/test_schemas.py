@@ -10,7 +10,7 @@ import pytest
 
 from local_helper import gateway, sensitive
 from local_helper.projections import describe, summary
-from local_helper.secretary import asked, correct, followups, memory, memos, remember, standing
+from local_helper.secretary import asked, correct, followups, memory, memos, remember, standing, why
 
 
 def demo(prompt: str) -> dict:
@@ -36,10 +36,10 @@ def written(s: dict) -> object:
     (gateway.LOCAL_OPEN, gateway.LOCAL_SCHEMA), (gateway.LOCAL_OPENED, gateway.LOCAL_OPENED_SCHEMA), (describe.PROMPT, describe.SCHEMA),
     (summary.HOUR_PROMPT, summary.SCHEMA["hour"]), (summary.HOUR_MEMO_PROMPT, summary.SCHEMA["hour"]),
     (summary.DAY_PROMPT, summary.SCHEMA["day"]),
-    (asked.PROMPT, asked.SCHEMA), (asked.PROMPT_H, asked.SCHEMA_H), (correct.PROMPT, correct.SCHEMA),
+    (asked.PROMPT, asked.SCHEMA), (asked.PROMPT_H, asked.SCHEMA_H), (correct.PROMPT, correct.SCHEMA), (why.WHICH, why.which_schema(1)),
     (memos.PROMPT, memos.SCHEMA), (memos.PROMPT_H, memos.SCHEMA_H),
     (remember.PROMPT, remember.SCHEMA), (memory.FILL, memory.FILL_SCHEMA), (standing.PROMPT, standing.SCHEMA), (standing.ASIDE, standing.ASIDE_SCHEMA),
-], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "本机打开看以后", "看图描述", "小时", "小时带备忘", "天", "摘提醒", "摘提醒带习惯", "认改动", "口述备忘", "口述备忘带习惯", "记住的事", "填名字", "叫助手以后照办的", "旁边的话"])
+], ids=["定查什么", "挑资料", "挑资料带关于你", "再看一遍", "本机回答", "本机打开看以后", "看图描述", "小时", "小时带备忘", "天", "摘提醒", "摘提醒带习惯", "认改动", "问的是哪一件", "口述备忘", "口述备忘带习惯", "记住的事", "填名字", "叫助手以后照办的", "旁边的话"])
 def test_schema_matches_the_example_in_the_prompt(prompt, schema):
     assert shape(demo(prompt)) == written(schema)
 
