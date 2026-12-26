@@ -39,3 +39,13 @@
 `runtime.configured` 把本地模板和计量设为宿主预检。通过预检并检查取消后，才在派发推理前一次性登记可见 ID、可写版本、游标及来源。轨迹保留存储读取的大小和 `delivered`，未交付不存返回 ID。仅有 `decide` 的外部 Agent 一收到数据就计入，不能用自报超限取消来源。实际网络层是否消费了每个 token 不可知，所以派发后保守计入。计量适配器是受信的本地组件，不能借计量外发。
 
 `pytest -q tests/test_stage4_delivery.py` 验证直接猜中 ID 与版本、缩页、之前已取、完整交付、宿主拒绝以及虚报超限。对照实际模拟推理输入、版本、持久化审计、动作数量和终态。
+
+## 协议输出预算复核
+
+生成请求的协议开销也消耗上下文。隔离模拟底层 /models 后，在 17 个同题对照中原逻辑 11 项失败、6 项通过。回答的 2048 个输出 token 实际预留 10240，原因说明的 256 实际 8448，跟进推断的 1024 实际 9216。支持关闭思考时，动作请求仍预留 2048。适配器按请求共享一次能力快照，提供 `output_reserve(request)`。无此接口的适配器使用约定输出，不能把预留报得比请求还小。主机未提高任何限额。输入可由适配器精确计量，否则沿用文本和 schema 的 UTF-8 字节保守估计加 32 单位封装开销，不宣称为真实 token。
+
+校验模型生成次数及 HTTP 正文。裸输入已超限时元数据与生成均 0 次，差一个推理 token 时分别为 1 次与 0 次，足额为 1 次与 1 次。两个交错流使用各自准备时的档位。另明确区分旧协议原始输出与计划补齐的 `supplement=false`。`reserve-end-qa` 同版隔离 107 项全部通过，边界 0 错误、795 待审、134 登记、0 未用。新增待审来自适配器读取静态接口名，均不能签发权限。未接入真实服务。
+
+```sh
+python -m pytest -q tests/test_stage4_output_reserve.py tests/test_stage4_budget.py::test_request_budget_includes_system_schema_history_feedback_and_output tests/test_agent_profiles.py tests/test_vision.py tests/test_stage4_boundary_inputs.py tests/test_every_pattern.py::test_execution_boundaries
+```

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import tomllib
+from copy import copy
 from pathlib import Path
 from typing import Callable, Literal, Protocol, TypeVar
 
@@ -154,10 +155,26 @@ class VisionModel:
 
     def __init__(self, backend):
         self.backend = backend
+        self._bound = False
+        self._spec = None
+
+    def for_request(self):
+        """Use one capability snapshot for metering and generation, including delayed streams."""
+        model = copy(self)
+        model._bound = True
+        return model
+
+    def output_reserve(self, request: Request) -> int:
+        spec = self._spec or getattr(self.backend, "spec", None)
+        if self._bound:
+            self._spec = spec
+        return request.tokens + (spec.thinking(request.effort) if spec else 0)
 
     def infer(self, request: Request, abort=None) -> Reply:
         content = [*request.media, {"type": "text", "text": request.prompt}]
         options = dict(schema=request.schema, think=request.effort)
+        if self._spec is not None:
+            options["spec"] = self._spec
         if request.system:
             options["system"] = request.system
         if request.stream:

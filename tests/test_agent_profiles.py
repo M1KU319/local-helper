@@ -54,7 +54,10 @@ actions = "high"
     trace = []
     session = runtime.configured(inference.VisionModel(Backend()), "sample", settings)
     result = session.run("actions", {}, Plan, lambda p: Result("ok", p.model_dump()), trace)
-    assert trace[0]["raw"] == {"result": result.evidence}
+    sent = {"actions": [], "question": None}
+    assert trace[0]["raw"] == {"result": sent}
+    assert trace[0]["decision"] == sent
+    assert result.evidence == {**sent, "supplement": False}
     assert inference.profile(None).system != "alternate"
 
 

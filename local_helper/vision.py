@@ -124,17 +124,17 @@ class Vision:
             raise ModelUnavailable(f"极小的请求也没问成：{e}", e.answer) from e
 
     def ask(self, content: list[dict], max_tokens: int = 1024, abort: Abort | None = None, *, schema: dict,
-            think: str = "none", system: str = "") -> tuple[dict, dict, float]:
+            think: str = "none", system: str = "", spec: Model | None = None) -> tuple[dict, dict, float]:
         """返回（回答的 JSON 对象，用了多少 token、问的是哪个型号，用了几秒）。max_tokens 是给回答的，思考的另加。"""
-        t0, usage, m = time.monotonic(), {}, self.spec
+        t0, usage, m = time.monotonic(), {}, spec or self.spec
         text = "".join(self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think, system))
         return _parsed(text), usage, time.monotonic() - t0
 
     def stream(self, content: list[dict], max_tokens: int, usage: dict, abort: Abort | None = None, *, schema: dict,
-               think: str = "none", system: str = "") -> Iterator[dict]:
+               think: str = "none", system: str = "", spec: Model | None = None) -> Iterator[dict]:
         """和 ask 一样问，边写边出：每来一块，吐一次写到这里的对象（最后那个字符串可以是半截；转义切在中间的，那一个字先不算）；
         最后吐的是写完的，和 ask 返回的一样。用了多少 token、问的是哪个型号写进 usage。中途断线、断在半截：照 ask 那样报错。"""
-        text, m = "", self.spec
+        text, m = "", spec or self.spec
         for piece in self._pieces(m, content, max_tokens + m.thinking(think), usage, abort, schema, think, system):
             text += piece
             if text.strip():                         # 开头可以先来几个空白

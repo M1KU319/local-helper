@@ -45,12 +45,14 @@ class LocalAgent:
         tokens, effort = p.budget(name, task.schema)
         request = Request(task.name, prompt, form, p.task_system.get(name, p.system), tokens, effort,
                           task.stream, tuple(task.context.get("media", ())))
+        bind = getattr(self.model, "for_request", None)
+        model = bind() if callable(bind) else self.model
         budget = measure(request, limit, p.token_limits.get(name, p.context_tokens),
-                         getattr(self.model, "count_tokens", None))
-        return partial(self._infer, request, budget)
+                         getattr(model, "count_tokens", None), getattr(model, "output_reserve", None))
+        return partial(self._infer, model, request, budget)
 
-    def _infer(self, request: Request, budget: dict, abort) -> Reply:
-        answer = self.model.infer(request, abort)
+    def _infer(self, model: Model, request: Request, budget: dict, abort) -> Reply:
+        answer = model.infer(request, abort)
         # A streaming adapter fills this dict only when its iterator ends.
         usage = answer.usage if request.stream else dict(answer.usage)
         usage["budget"] = budget
@@ -61,8 +63,8 @@ class LocalAgent:
         return Reply((_unwrap(part) for part in answer.value if part), usage)
 
 
-def measure(request: Request, limit: int, token_limit: int, count=None):
-    """Adapters may count the complete request with their own chat framing.
+def measure(request: Request, limit: int, token_limit: int, count=None, output_reserve=None):
+    """Adapters may count the framed input and reserve the full output, including reasoning.
 
     Fallback is a conservative text estimate, one unit per serialized UTF-8
     byte plus framing. It is not an observation of provider token usage.
@@ -76,8 +78,16 @@ def measure(request: Request, limit: int, token_limit: int, count=None):
     else:
         estimate = sum(len(x.encode("utf-8")) for x in (request.prompt, request.system, schema)) + 32
         info.update(input_tokens=estimate, meter="utf8_estimate")
+    # An impossible request needs no provider metadata.
     if info["size"] > limit or info["input_tokens"] + request.tokens > token_limit:
         raise Conflict("context_limit", **info, retryable=False)
+    if callable(output_reserve):
+        reserve = output_reserve(request)
+        if type(reserve) is not int or reserve < request.tokens:
+            raise ValueError("invalid output reserve")
+        info["reserve"] = reserve
+        if info["input_tokens"] + reserve > token_limit:
+            raise Conflict("context_limit", **info, retryable=False)
     return info
 
 

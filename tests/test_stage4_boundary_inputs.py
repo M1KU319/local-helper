@@ -46,7 +46,7 @@ def test_signed_inputs(lh, request, monkeypatch, remote, action):
         if request.task in {"search", "actions", "prepare", "answer", "supplement"}:
             schema = json.dumps(request.schema, ensure_ascii=False, separators=(",", ":"))
             calls.append((request.prompt, dict(task=request.task, **lengths(request.system, request.prompt, schema),
-                                           reserve=request.tokens)))
+                                           requested=request.tokens, reserve=self.output_reserve(request))))
         return infer(self, request, *args, **kwargs)
 
     def transfer(self, request, *args, **kwargs):
@@ -64,6 +64,7 @@ def test_signed_inputs(lh, request, monkeypatch, remote, action):
         for i, (data, size) in enumerate(wire):
             content = data["messages"][-1]["content"]
             if isinstance(content, list) and content[-1]["text"] == prompt:
+                assert data["max_tokens"] == metrics["reserve"] >= metrics["requested"]
                 observed.append(dict(**metrics, wire_bytes=size))
                 wire.pop(i)
                 break
