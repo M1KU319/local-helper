@@ -11,9 +11,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ANCHORS = ("local_helper/secretary/kernel.py", "local_helper/secretary/authority.py", "local_helper/runtime.py")
-CORE = {"kernel", "authority", "runtime", "contracts", "executor", "permissions", "submission"}
-SECRETARY_CORE = {"batches", "catalog", "dependencies", "inputs", "receipts", "reminders", "session", "watches"}
+ANCHORS = ("local_helper/secretary/kernel.py", "local_helper/secretary/authority.py", "local_helper/runtime.py",
+           "local_helper/execution.py", "local_helper/operations.py")
+CORE = {"kernel", "authority", "runtime", "contracts", "executor", "execution", "operations", "permissions", "submission"}
+SECRETARY_CORE = {"batches", "catalog", "changes", "dependencies", "inputs", "memory_actions", "receipts", "reminders", "session", "watches"}
 REGEX = {"re", "regex", "re2", "google_re2", "_sre", "sre_compile"}
 INTENT = {"intent", "intents", "intent_classifier", "intent_detector", "semantic_gate", "user_intent",
           "infer_intent", "classify_intent", "detect_intent", "intent_judge"}

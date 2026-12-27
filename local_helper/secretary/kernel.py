@@ -15,7 +15,7 @@ from .. import erase
 from . import authority
 from .authority import blocked
 from ..projections import errand as work
-from ..contracts import Conflict, MailQuery, Plan, Query, Remember, Result, Target
+from ..contracts import Conflict, MailQuery, MailSources, MailThreads, Plan, Query, Remember, Result, Target
 from . import (AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
                again, batches, catalog, changes, consent, corrections, inputs, ledger, memory, memory_actions, receipts, watches, when)
 from .catalog import Snapshot
@@ -122,7 +122,7 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
     return _consistent_read(app, run, read)
 
 
-def query(app, run, snapshot: Snapshot, request: Query | MailQuery):
+def query(app, run, snapshot: Snapshot, request: Query | MailSources | MailThreads):
     """A cursor and the authenticated read cannot be transferred across turns."""
     snapshot.check(run)
 
@@ -130,7 +130,7 @@ def query(app, run, snapshot: Snapshot, request: Query | MailQuery):
         authorize(app, conn, run, snapshot.since, snapshot.mail_reads)
         if isinstance(request, MailQuery):
             data, observe = catalog.mail_page(conn, run, snapshot, request, app.s)
-            if request.resource == "mail_sources":
+            if isinstance(request, MailSources):
                 access = {(x["source"], x["device"]): set() for x in data["items"]}
             else:
                 access = {(request.source, request.device): {x["seq"] for x in data["items"]}}

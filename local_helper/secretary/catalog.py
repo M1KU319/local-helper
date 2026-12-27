@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import uuid
 
-from ..contracts import Conflict, MailQuery, Query
+from ..contracts import Conflict, MailQuery, MailSources, Query
 from . import FACT, HABIT, MESSAGE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, consent, inputs, ledger, memory
 
 
@@ -204,7 +204,7 @@ def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings):
         if not old or old[0] != selection:
             raise Conflict("invalid_cursor")
         after = old[2]
-    if req.resource == "mail_sources":
+    if isinstance(req, MailSources):
         sources = watches.sources(conn, run, settings)
         # Offsets apply only to this exact ordered inventory. Cursors are private to one snapshot.
         stamp = hash(tuple((s["source"], s["device"]) for s in sources))

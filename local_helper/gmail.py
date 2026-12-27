@@ -14,6 +14,13 @@ from .contracts import Conflict
 HEADERS = ("Message-ID", "From", "To", "Cc", "Subject")
 
 
+class HttpRequest(Protocol):
+    method: str
+    uri: str
+
+    def execute(self, *, http, num_retries: int): ...
+
+
 class Resource(Protocol):
     def users(self): ...
 
@@ -78,16 +85,16 @@ class Gmail:
         if self.address.count("@") != 1 or not all(self.address.split("@")):
             raise ValueError("host must pin a Gmail address")
 
-    def _get(self, before, request):
-        require(request.method == "GET" and request.uri.startswith("https://gmail.googleapis.com/gmail/v1/users/"))
+    def _get(self, before, sdk_call: HttpRequest):
+        require(sdk_call.method == "GET" and sdk_call.uri.startswith("https://gmail.googleapis.com/gmail/v1/users/"))
         # HttpRequest.execute can otherwise convert a long GET into a POST with an override.
-        if len(request.uri) > 2048:
+        if len(sdk_call.uri) > 2048:
             raise Conflict("mail_request_too_long", retryable=False)
         timeout = before()  # Live account, outbound grant, cancellation and remaining time.
         if timeout <= 0:
             raise Conflict("mail_timeout")
         try:
-            obj = request.execute(http=self.http(min(15.0, timeout)), num_retries=0)
+            obj = sdk_call.execute(http=self.http(min(15.0, timeout)), num_retries=0)
         except TimeoutError:
             raise Conflict("mail_timeout") from None
         except ValueError:

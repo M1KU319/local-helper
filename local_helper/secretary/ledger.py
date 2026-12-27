@@ -139,7 +139,8 @@ def answer_obj(r: dict) -> dict:
     """一轮答完（gateway.turn 的 done 版）时的回答消息，编号 <对话>/<轮次>。"""
     p = r["payload"]
     return {"id": r["ext_id"], "conversation_id": p["conversation"], "seq": r["seq"], "place": r["place"], "role": "assistant",
-            "proactive": False, "text": p["answer"], "created_ms": ms(r["t_captured"]), "device_id": None,
+            "proactive": False, "text": p["answer"], "parts": receipts.parts(p),
+            "created_ms": ms(r["t_captured"]), "device_id": None,
             "turn": p["turn"], "reason": None, "reminder_id": None}
 
 

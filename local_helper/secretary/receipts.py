@@ -1,6 +1,7 @@
 """User-facing consequences of structured denial and commit evidence."""
 
 from datetime import datetime
+from typing import Literal
 
 from ..contracts import Move, Target
 
@@ -135,6 +136,29 @@ def rejected(proposal, failure, versions):
         items.append(item)
         lines.append(f"{operation(a) if a else '操作'}{label}。{reason}")
     return items, lines
+
+
+Part = Literal["answer", "clarification", "receipt", "incomplete"]
+
+
+def parts(turn: dict) -> list[Part]:
+    """Expose the host's known channels without another copy or classification of the text."""
+    result: list[Part] = []
+    if turn.get("receipt") or turn.get("itemized"):
+        steps = [item["result"] for item in turn.get("workflow", ())
+                 if item.get("decision", {}).get("step") == "actions"]
+        refused = any(step["code"] not in ("ok", "replayed") for step in steps)
+        if not refused or any(step.get("effects") for step in steps):
+            result.append("receipt")
+        if refused:
+            result.append("incomplete")
+    else:
+        result.append("answer")
+    if turn.get("receipt_first"):
+        result.append("answer" if turn.get("supplement_review", {}).get("published") else "incomplete")
+    if (turn.get("ask") or {}).get("agent"):
+        result.append("clarification")
+    return result
 
 
 def heading(outcome):

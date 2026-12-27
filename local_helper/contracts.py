@@ -158,7 +158,7 @@ Action = Create | Move | Change | Rename | Remember
 class Plan(Contract):
     actions: list[Action]
     question: str | None = Field(description="仅在缺少执行所需信息时向用户追问。无需补充填 null。普通回答和摘要交给回答步骤，执行回执由宿主生成。")
-    supplement: bool = False  # Independent answer requested alongside the verified receipt.
+    supplement: bool = Field(default=False, description="有执行回执且另需普通答复时为 true。普通问答与摘要使用空 actions、空 question，由回答步骤生成。")
 
 
 class Supplement(Contract):
