@@ -230,7 +230,7 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         raise Conflict("invalid_rule")
     if a.section is not None and (kind != FACT or a.section not in memory.SECTIONS):
         raise Conflict("invalid_section", sections=memory.SECTIONS)
-    vals = memory.check_values([v.model_dump() for v in a.values], a.line) if a.values is not None else None
+    vals = memory.submitted_values(a.values, a.line)
     value = period.mark(a.line, start, end)
     line(value)
     old = entries.get(a.replaces)

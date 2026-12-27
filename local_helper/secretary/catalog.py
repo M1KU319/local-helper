@@ -198,21 +198,22 @@ def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings):
     from . import watches
 
     selection = req.model_dump(exclude={"limit", "cursor"})
-    after = 0
+    after = stamp = 0
     if req.cursor is not None:
         old = snapshot.cursors.get(req.cursor)
         if not old or old[0] != selection:
             raise Conflict("invalid_cursor")
         after = old[2]
     if req.resource == "mail_sources":
-        if req.source is not None or req.device is not None or req.cursor:
-            raise Conflict("invalid_query")
-        items = watches.sources(conn, run, settings)
-        marker = None
+        sources = watches.sources(conn, run, settings)
+        # Offsets apply only to this exact ordered inventory. Cursors are private to one snapshot.
+        stamp = hash(tuple((s["source"], s["device"]) for s in sources))
+        if req.cursor is not None and old[1] != stamp:
+            raise Conflict("stale_cursor", start_again=True)
+        end = after + req.limit
+        items, marker = sources[after:end], end if end < len(sources) else None
         seen = set()
     else:
-        if not req.source or not req.device:
-            raise Conflict("missing_mail_source")
         result = watches.threads(conn, run, settings, source=req.source, device=req.device,
                                  after=after, limit=req.limit)
         items, marker = result["threads"], result["next"]
@@ -221,7 +222,7 @@ def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings):
 
     def observe():
         if cursor:
-            snapshot.cursors[cursor] = (selection, 0, marker)
+            snapshot.cursors[cursor] = (selection, stamp, marker)
         if items:
             snapshot.sources.update({consent.UNCLEAR, *seen})
 

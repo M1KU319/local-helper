@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
+from typing import Callable, Iterable, Iterator, get_args
 
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
@@ -74,7 +74,7 @@ from ..blobstore import BlobStore
 from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
-from ..contracts import Privacy
+from ..contracts import Conflict, Privacy, ValueType
 from ..inference import BadAnswer, ContextLimit, ModelUnavailable, asking, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, authority, consent, corrections, decisions, inputs, ledger, people, period, rules, standing
 from .plain import undated
@@ -88,7 +88,7 @@ PREFIX = {FACT: "f", HABIT: "h"}
 SECTIONS = ("身份", "家人和朋友", "住处和联系方式", "健康", "工作和学习", "其他")
 REST = SECTIONS[-1]             # 关于你、没说在哪一节的，记在这一节
 MAX_LINE = 200                  # App 里写的一句最多多少字
-VALUE_TYPES = ("人物", "地点", "地址", "机构", "公司", "证件", "电话", "银行卡", "日期", "号码")
+VALUE_TYPES = get_args(ValueType)
 ORIGINS = {"said": "你说的", "edited": "你亲手改的", "written": "你亲手写的", "learned": "学来的"}
 LABEL = {FACT: "关于你", HABIT: "你的习惯"}
 HEAD = {
@@ -1136,6 +1136,23 @@ def _part(value: str, line: str) -> str | None:
             if not splits(a) and not splits(b):
                 return line[a:b]
     return None
+
+
+def submitted_values(values, line: str):
+    """A caller-provided mask is part of the write contract, never optional once provided."""
+    if values is None:
+        return None
+    result = []
+    for i, v in enumerate(values):
+        checked = check_values([v.model_dump()], line)
+        if not checked or checked[0]["value"] != v.value:
+            raise Conflict("invalid_private_value", field=["values", i, "value"], reason="literal_span_required")
+        if v.who is not None and checked[0].get("who") != v.who:
+            raise Conflict("invalid_private_value", field=["values", i, "who"], reason="person_span_required")
+        if checked[0] in result:
+            raise Conflict("invalid_private_value", field=["values", i], reason="duplicate")
+        result.extend(checked)
+    return result
 
 
 def check_values(raw, line: str) -> list[dict] | None:

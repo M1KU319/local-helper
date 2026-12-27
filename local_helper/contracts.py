@@ -84,9 +84,13 @@ class Rename(Target):
     text: str
 
 
+ValueType = Literal["人物", "地点", "地址", "机构", "公司", "证件", "电话", "银行卡", "日期", "号码"]
+
+
 class PrivateValue(Contract):
-    value: str
-    type: str
+    """用于脱敏的原文片段。value 必须出现在 line 中。只有人物可标注同句中的称呼 who。"""
+    value: str = Field(min_length=1)
+    type: ValueType
     who: str | None = None
 
 
@@ -142,7 +146,7 @@ class Remember(Contract):
     ends: str | None
     rule: TimePreference | Quota | Window | None = None
     section: str | None = None
-    values: list[PrivateValue] | None = None
+    values: list[PrivateValue] | None = Field(default=None, description="脱敏片段。省略或 null 为待核验，空列表表示未提供需替换的片段。")
     deny: list[DeniedTool] | None = None
     enforcement: Enforcement | None = None
     watch: MailWatch | TaskWatch | None = None
@@ -153,7 +157,7 @@ Action = Create | Move | Change | Rename | Remember
 
 class Plan(Contract):
     actions: list[Action]
-    question: str | None
+    question: str | None = Field(description="仅在缺少执行所需信息时向用户追问。无需补充填 null。普通回答和摘要交给回答步骤，执行回执由宿主生成。")
     supplement: bool = False  # Independent answer requested alongside the verified receipt.
 
 
@@ -177,13 +181,23 @@ class Query(Contract):
     cursor: str | None = Field(default=None, max_length=60)
 
 
-class MailQuery(Contract):
-    """Only header candidates from an explicitly authorized local collection."""
-    resource: Literal["mail_sources", "mail_threads"]
-    source: str | None = None
-    device: str | None = None
+class MailSources(Contract):
+    """列出已授权的本机邮件来源和采集设备。续页只使用本轮同一查询交付的 next。"""
+    resource: Literal["mail_sources"]
     limit: int = Field(default=20, ge=1, le=100)
-    cursor: str | None = None
+    cursor: str | None = Field(default=None, min_length=1, max_length=60)
+
+
+class MailThreads(Contract):
+    """在 mail_sources 返回的一对来源与设备下查询信头。续页使用同一查询的 next。"""
+    resource: Literal["mail_threads"]
+    source: str = Field(min_length=1, description="mail_sources 返回的 source")
+    device: str = Field(min_length=1, description="同一行的 device")
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str | None = Field(default=None, min_length=1, max_length=60)
+
+
+MailQuery = MailSources | MailThreads
 
 
 class Choice(Plan):

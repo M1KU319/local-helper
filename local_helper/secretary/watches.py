@@ -24,7 +24,7 @@ ALERT = "你在等的条件已经满足"
 
 # Only use records from the granted collector with an actual original attached. A
 # matching source_id on a different device, or a tombstoned version, is insufficient.
-_MAIL = """SELECT r.seq,r.kind,r.t_event,r.ext_id,r.payload
+MAIL_ROWS = """SELECT r.seq,r.kind,r.t_event,r.ext_id,r.payload
     FROM records r
     WHERE r.source_id=%s AND r.device_id=%s AND r.kind='email' AND NOT r.gone AND r.erased_by IS NULL
     AND EXISTS (SELECT 1 FROM record_blobs b WHERE b.record_seq=r.seq AND b.role='original' AND b.sha256=r.ext_id)
@@ -36,6 +36,11 @@ def _access(conn, settings, owner, source, device):
     if (source, device, owner) not in settings.mail_watch_grants:
         raise Conflict("mail_unauthorized", retryable=False)
     authority.device(conn, owner)
+    bound_source(conn, source, device)
+
+
+def bound_source(conn, source, device):
+    """Verify the live collection binding after an independent grant check by the caller."""
     authority.collector(conn, device)
     if not conn.execute("SELECT 1 FROM sources WHERE source_id=%s AND device_id=%s", (source, device)).fetchone():
         raise Conflict("mail_unavailable")
@@ -49,7 +54,7 @@ def recheck(conn, settings, owner, reads):
         except Conflict:
             raise Conflict("mail_unauthorized", retryable=False) from None
         if seqs:
-            count = conn.execute("SELECT count(*) AS n FROM (" + _MAIL + " AND r.seq=ANY(%s)) active",
+            count = conn.execute("SELECT count(*) AS n FROM (" + MAIL_ROWS + " AND r.seq=ANY(%s)) active",
                                  (source, device, list(seqs))).fetchone()["n"]
             if count != len(seqs):
                 raise Conflict("mail_unavailable", retryable=False)
@@ -65,7 +70,7 @@ def sources(conn, run, settings) -> list[dict]:
             _access(conn, settings, owner, source, device)
         except Conflict:
             continue
-        if conn.execute(_MAIL + " LIMIT 1", (source, device)).fetchone():
+        if conn.execute(MAIL_ROWS + " LIMIT 1", (source, device)).fetchone():
             rows.append(dict(source=source, device=device))
     return rows
 
@@ -75,7 +80,7 @@ def threads(conn, run, settings, *, source, device, after=0, limit=20) -> dict:
     _access(conn, settings, run.device_id, source, device)
     if type(limit) is not int or not 1 <= limit <= 100 or type(after) is not int or not 0 <= after < 2**63:
         raise Conflict("invalid_page")
-    rows = conn.execute(_MAIL + " AND r.payload ? 'message_id' AND (%s::bigint=0 OR r.seq<%s)"
+    rows = conn.execute(MAIL_ROWS + " AND r.payload ? 'message_id' AND (%s::bigint=0 OR r.seq<%s)"
                         " ORDER BY r.seq DESC LIMIT %s", (source, device, after, after, limit + 1)).fetchall()
     page = [{**consent.ref(r), "message_id": r["payload"]["message_id"], "sender": r["payload"].get("from"),
              "to": r["payload"].get("to"), "subject": r["payload"].get("subject")} for r in rows[:limit]]
@@ -122,7 +127,7 @@ def _anchor(conn, settings, owner, spec):
             or "@" not in spec.reply_to or any(c.isspace() for c in spec.reply_to)):
         raise Conflict("invalid_watch")
     _access(conn, settings, owner, spec.source, spec.device)
-    matches = conn.execute(_MAIL + " AND r.payload->>'message_id'=%s LIMIT 2",
+    matches = conn.execute(MAIL_ROWS + " AND r.payload->>'message_id'=%s LIMIT 2",
                            (spec.source, spec.device, spec.reply_to)).fetchall()
     if not matches:
         raise Conflict("mail_unavailable")
@@ -149,7 +154,7 @@ def _live(conn, entry, now, settings):
         authority.device(conn, item["owner"])
         return item
     _access(conn, settings, item["owner"], item["source"], item["device"])
-    if not conn.execute(_MAIL + " AND r.seq=%s", (item["source"], item["device"], item["anchor"])).fetchone():
+    if not conn.execute(MAIL_ROWS + " AND r.seq=%s", (item["source"], item["device"], item["anchor"])).fetchone():
         raise Conflict("mail_unavailable")
     return item
 
@@ -281,7 +286,7 @@ def _observe(app, entry, now):
         # Only one page resident. Deferred records are ordered by receipt, not by a
         # possibly older Date header that would silently lose late arrivals.
         while after < top:
-            batch = conn.execute(_MAIL + " AND r.seq>%s AND r.seq<=%s ORDER BY r.seq LIMIT 100",
+            batch = conn.execute(MAIL_ROWS + " AND r.seq>%s AND r.seq<=%s ORDER BY r.seq LIMIT 100",
                                  (w["source"], w["device"], after, top)).fetchall()
             for r in batch:
                 if ledger.ms(r["t_event"]) < w["created_ms"] or start and r["t_event"].astimezone(now.tzinfo).date() < start:
@@ -338,7 +343,7 @@ def claim(conn, check, records, since, now, settings, blobs) -> None:
         if ledger.ms(now) < due:
             raise invalid
     else:
-        row = conn.execute(_MAIL + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()
+        row = conn.execute(MAIL_ROWS + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()
         if not row or check.found != [consent.ref(row)]:
             raise invalid
     if "task_ids" not in w and check.phase == "triggered":
@@ -399,7 +404,7 @@ def still(app, check: Check, message_id: str) -> bool:
             if "task_ids" in w:
                 current = _evidence(conn, w, now, app.s) == (check.found, check.due_ms)
             else:
-                current = conn.execute(_MAIL + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()
+                current = conn.execute(MAIL_ROWS + " AND r.seq=%s", (w["source"], w["device"], check.cursor)).fetchone()
         except Conflict:
             return False
         limits = heartbeat._limits(conn, heartbeat.hours(app.s), now.date())
