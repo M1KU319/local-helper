@@ -14,6 +14,7 @@ import secrets
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 if __package__:
     from . import submission
@@ -45,10 +46,46 @@ def digest(data) -> str:
 
 def target(st: dict, ref: str) -> str:
     action = st["items"][ref]
+    view = [st["url"], st["look"], st.get("content"), action]
     if action.get("plan"):
         # Bind the visible checklist as well as the per-control commitments on the submitter.
-        return digest([st["url"], st["look"], action, st["items"], st["seen"], st["filled"]])
-    return digest([st["url"], st["look"], action])
+        view.extend((st["items"], st["seen"], st["filled"]))
+    return digest(view)
+
+
+def resource(st: dict, ref: str) -> str:
+    """Host-visible endpoint, independent of session, DOM ref and private query parameters."""
+    item = st["items"][ref]
+    path = (item.get("form") or {}).get("path") or item.get("path") or st["url"]
+    return digest([item["targetOrigin"], urlsplit(path).path or "/"])
+
+
+def pending(run: Path, st: dict, ref: str) -> Path:
+    # ./do and the injected host share an account-private directory. Standalone
+    # single-task drivers without an account root still retain their own guard.
+    directory = run.parent / ".submissions"
+    root = directory if directory.is_dir() else run
+    return root / (resource(st, ref) + ".unresolved")
+
+
+def reserve(run: Path, view: dict, row: dict) -> None:
+    """Both entry points use this same exclusive guard, including on transport loss."""
+    if row["tool"] != "click":
+        return
+    ref = row["input"]["ref"]
+    marker = pending(run, view, ref)
+    if not row.get("risk"):
+        if not view["items"][ref].get("href") and marker.exists():
+            raise ValueError
+        return
+    try:
+        with marker.open("x") as f:
+            f.write(row["dispatch"])
+            f.flush()
+            os.fsync(f.fileno())
+    except FileExistsError:
+        if marker.read_text() != row["dispatch"]:
+            raise
 
 
 def issue(row: dict, source: str, st: dict) -> dict:
@@ -98,6 +135,9 @@ def claim(run: Path, tool: str, args: dict, view: dict) -> dict:
             navigation = not item.get("form") and row.get("submits") is False
             if not live(run, row) or not navigation and submission.held(run):
                 raise ValueError
+            # Reserve before the browser acts. A click receipt or a page change
+            # cannot establish whether a server committed this change.
+            reserve(run, view, row)
             used.touch(mode=0o600, exist_ok=False)
     else:
         used.touch(mode=0o600, exist_ok=False)

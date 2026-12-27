@@ -36,9 +36,10 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["local_helper", "local_helper.projections", "local_helper.secretary", "collectors"]
+packages = ["local_helper", "local_helper.projections", "local_helper.secretary", "collectors", "errand"]
 
 [tool.setuptools.package-data]
+errand = ["*.mjs", "mcp.json"]
 local_helper = ["sql/*.sql", "rules/*", "profiles/*/*.toml"]
 
 [tool.pytest.ini_options]

@@ -16,7 +16,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import os from 'node:os';
 import { reference, serve } from './destination.mjs';
 
-const M = os.homedir() + '/.qwen/browser-use/node_modules/';
+const M = (process.env.ERRAND_BROWSER_MODULES || os.homedir() + '/.qwen/browser-use/node_modules') + '/';
 const { setupBrowserRuntime, closeBrowserRuntime } = await import(M + '@qwen-code/browser-use/dist/index.js');
 const { McpServer } = await import(M + '@modelcontextprotocol/sdk/dist/esm/server/mcp.js');
 const { StdioServerTransport } = await import(M + '@modelcontextprotocol/sdk/dist/esm/server/stdio.js');
@@ -159,10 +159,17 @@ function veil(on) {
 }
 
 const LONG = 40;
-const LOAD = 15000, LATE = Symbol('late');                          // 点一下最多等网页多久；gate.py 认「过了 N 秒网页还没加载完」这句
+const LOAD = 15000, LATE = Symbol('late');                          // 传输层给出 loading 回执，不能把超时当已提交。
 let agent, browser, tab;
 const state = { url: null, host: null, title: '', page: '', text: '', items: {}, seen: {}, filled: [], opened: null };
 const save = () => fs.writeFileSync(RUN + '/state.json', JSON.stringify(state));
+function receipt(g, status, text) {
+  // The transport acknowledges local browser behavior only. Neither a click nor
+  // a new page establishes that a remote business transaction succeeded.
+  state.receipt = { id: g.id, tool: g.tool, status, look: state.look, content: state.content };
+  save();
+  return text;
+}
 const at = (ref) => tab.playwright.locator(`aria-ref=${ref}`);
 const bare = (s) => s.replace(/[*＊]/g, '').replace(/[\s:：]+$/, '').trim();
 
@@ -214,12 +221,21 @@ function remember(i) {        // 把这一格现在的样子记进 seen；单选
     since: old && old.look >= state.look - 1 ? old.since : state.look, ...((f?.read === null || (!f && i.unverified)) && { blind: true }) };
 }
 
+// A host commitment to readable page content and all controls, including masked
+// fields' entry digests. It intentionally excludes the changing observation counter.
+const version = () => seal([state.body, state.items]);
+
 async function look() {
   state.url = await tab.url(); state.host = new URL(state.url).hostname; state.look = (state.look ?? 0) + 1; state.at = Date.now();
   await tab.playwright.evaluate(hush, LONG);                       // 快照最多 2 万字，几张国家表就占满了：长的下拉先不让它列
-  await tab.playwright.evaluate(veil, true);
-  const lines = (await tab.playwright.domSnapshot()).split('\n');
-  await tab.playwright.evaluate(veil, false); await tab.playwright.evaluate(hush, 0);
+  let lines;
+  try {
+    await tab.playwright.evaluate(veil, true);
+    lines = (await tab.playwright.domSnapshot()).split('\n');
+  } finally {
+    try { await tab.playwright.evaluate(veil, false); }
+    finally { await tab.playwright.evaluate(hush, 0); }
+  }
   const heads = lines.flatMap((l) => /^\s*- '?heading "((?:[^"\\]|\\.)*)"/.exec(l)?.[1] ?? []);
   state.title = (await tab.title()) ?? ''; state.page = heads[0] ?? state.title;
   const found = lines.map((l) => {
@@ -277,6 +293,8 @@ async function look() {
   });
   state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
   for (const i of Object.values(state.items)) if (INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options)) remember(i);   // 弹出来的列表不是一格
+  state.body = seal([tab.id, state.url, state.title, state.page, plain]);
+  state.content = version();
   save();
   return `网址：${state.url}\n标题：${state.title}\n${shown.join('\n')}`;
 }
@@ -292,10 +310,10 @@ function pending(tool, args) {
   const g = rows.findLast(x => x.tool === tool && Object.keys(x.input).length === Object.keys(input).length &&
     Object.entries(input).every(([k, v]) => x.input[k] === v));
   if (!g?.dispatch || g.decision === 'deny') throw new Error(missing);
-  const view = input.ref ? { url: state.url, look: state.look, items: state.items, seen: state.seen, filled: state.filled } : {};
+  const view = input.ref ? { url: state.url, look: state.look, content: state.content, items: state.items, seen: state.seen, filled: state.filled } : {};
   const request = JSON.stringify({ tool, args, view });
   const claim = () => {
-    const result = spawnSync(import.meta.dirname + '/../.venv/bin/python', [import.meta.dirname + '/dispatch.py'],
+    const result = spawnSync(process.env.ERRAND_PYTHON || import.meta.dirname + '/../.venv/bin/python', [import.meta.dirname + '/dispatch.py'],
       { input: request, encoding: 'utf8', timeout: 5000, maxBuffer: 2 ** 26 });
     if (result.status !== 0 || result.stdout.trim() !== g.dispatch) throw new Error(missing);
   };
@@ -315,6 +333,9 @@ async function still(ref, was = state.items[ref]) {
 
 async function fill(args) {
   const {g, input, claim} = pending('fill', args);
+  const approved = state.content;
+  await look();
+  if (state.content !== approved) throw new Error('页面变了，先 look 再来。');
   const { ref, value } = args, i = state.items[ref], loc = at(ref);
   const now = await still(ref);
   if (now.secret || now.disabled || now.veiled || now.type === 'file' || i.secret) throw new Error('这一格不可填写。');
@@ -346,17 +367,22 @@ async function fill(args) {
   }
   state.filled.push({ step: g.id, key, page: state.page, url: state.url, group: i.group, label: i.label, value: got || value, was, read: pick ? null : got, call: input, t: Date.now() });
   if (!pick) remember(i);
+  state.content = version();
   save();
-  if (pick) return `「${i.label}」选了「${value}」。现在的页面：\n` + await look();
-  return `「${i.label}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : '');
+  if (pick) return receipt(g, 'selected', `「${i.label}」选了「${value}」。现在的页面：\n` + await look());
+  return receipt(g, 'readback', `「${i.label}」现在是「${got || value}」` + (got && got !== value && !['radio', 'checkbox', 'switch'].includes(i.role) && !i.options ? `（网页把「${value}」改成了这样）` : ''));
 }
 
 async function click(args) {
   const {g, claim} = pending('click', args), { ref } = args, i = state.items[ref];
   if (!i) throw new Error('页面变了，先 look 再来。');
   if (g.decision === 'ask' && g.filled !== state.filled.length) throw new Error('清单给用户看过以后又填了东西，再点一次。');
-  if (g.decision === 'ask' || g.leaves) {      // 用户点头的是那张清单，页面上的值变了要重新问；要离开这一页的，关卡看过以后又空了的也要再过一遍关卡
-    const was = { ...state.seen }; await look();
+  // For a native form, still() verifies its exact ordered payload. Do not
+  // invalidate it on a value change in an unrelated form on the same page.
+  const scope = () => i.plan ? state.body : state.content;
+  const was = { ...state.seen }, approved = scope();
+  await look();
+  if (g.decision === 'ask' || g.leaves) {
     if (CLICK.includes(i.role) && state.items[ref]?.text !== i.text) throw new Error('页面变了，先 look 再来。');
     const gone = Object.entries(state.seen).filter(([k, s]) => (!i.form || !s.scope || s.scope === i.scope) && was[k]?.value && !s.value).map(([, s]) => `「${s.label}」`);
     if (gone.length) throw new Error(`${gone.join('')}刚才还有值，现在空了。网页清掉的先补上，再点。`);
@@ -364,6 +390,7 @@ async function click(args) {
     const all = (seen, look) => JSON.stringify(Object.entries(seen).filter(([, s]) => s.look === look).map(([k, s]) => [k, s.value]));
     if (!i.form && g.decision === 'ask' && all(was, state.look - 1) !== all(state.seen, state.look)) throw new Error('页面上的内容和刚才给用户看的清单不一样了（用户自己改过，或者网页改的），再点一次。');
   }
+  if (scope() !== approved) throw new Error('页面变了，先 look 再来。');
   const before = await browser.tabs.list(), name = i.text || i.label;
   if ((await still(ref, i)).disabled) throw new Error('这个按钮不能点。');
   claim();   // 清单复查中的 look 会替换 state.items，仍须与获批时的原始快照核对。
@@ -381,9 +408,9 @@ async function click(args) {
   })();
   went.catch(() => {});                                             // 到点以后不再等它：它后来才出的错没人要，别让进程因此退出
   const asks = await Promise.race([went, new Promise((ok) => setTimeout(() => ok(LATE), LOAD))]);
-  if (asks === LATE) return `点了「${name}」，过了 ${LOAD / 1000} 秒网页还没加载完，不知道点上没有。过一会儿用 look 看现在的页面，不要直接再点一次。`;
-  if (asks) return `点了「${name}」，网页弹出一个框：「${mask(asks.message)}」。告诉用户：请自己在浏览器里点，点完说一声。`;
-  return `点了「${name}」。现在的页面（还没变就过一会儿再 look）：\n` + await look();
+  if (asks === LATE) return receipt(g, 'loading', `点了「${name}」，过了 ${LOAD / 1000} 秒网页还没加载完，不知道点上没有。过一会儿用 look 看现在的页面，不要直接再点一次。`);
+  if (asks) return receipt(g, 'dialog', `点了「${name}」，网页弹出一个框：「${mask(asks.message)}」。告诉用户：请自己在浏览器里点，点完说一声。`);
+  return receipt(g, 'clicked', `点了「${name}」。现在的页面（还没变就过一会儿再 look）：\n` + await look());
 }
 
 // 难题问 Gemini：只交编号，问话由 expert.py 照关卡记下的那份换代号、查过再发。他按了停（signal）就把它停掉
@@ -395,12 +422,13 @@ function ask(args, { signal }) {
 }
 
 async function open(args) {
-  pending('open', args).claim();
+  const {g, claim} = pending('open', args);
+  claim();
   agent ??= await setupBrowserRuntime(); browser ??= await agent.browsers.get('chrome');
   tab ??= await browser.tabs.new();
   const there = (await browser.tabs.list()).find((t) => t.id !== tab.id && t.url === args.url);
   if (there) tab = await browser.tabs.get(there.id); else await tab.goto(args.url);
-  return await look();
+  return receipt(g, 'opened', await look());
 }
 
 const server = new McpServer({ name: 'errand', version: '1' });

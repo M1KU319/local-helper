@@ -9,7 +9,10 @@ ours 是 gate.done：每一格最后一次填的。was 是填以前的值，read
 
 from __future__ import annotations
 
-import check
+if __package__:
+    from . import check
+else:
+    import check
 
 
 def turned(ours: list[dict], seen: dict[str, dict], empty: set[str]) -> tuple[dict[str, dict], dict[str, dict]]:
