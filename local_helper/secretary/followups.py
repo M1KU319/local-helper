@@ -80,19 +80,21 @@ def plan_background(app, assistant, context, since, trace, observed, *, source_c
     """Share the read boundary between follow-up planning and the earlier memo extraction step."""
     infer = followup_at is not None
 
-    def check(conn):
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        source_check(conn)
-        if erase.wiped(conn, since):
-            raise Stale("跟进依据有删除")
+    def checked(read):
+        def load(conn):
+            source_check(conn)
+            if erase.wiped(conn, since):
+                raise Stale("跟进依据有删除")
+            return read(conn)
+        return kernel.consistent_read(app, load)
 
-    with app.pool.connection() as conn:
-        check(conn)
+    def inventory(conn):
         habits = memory.governing(conn)
-        forbidden = kernel.blocked(habits)
         listing = consent.offer(conn, active(conn), since) if infer else []
         stopped = consent.offer(conn, cancelled(conn, followup_at), since) if infer else []
-        permitted = consent.offer(conn, habits, since)
+        return kernel.blocked(habits), listing, stopped, consent.offer(conn, habits, since)
+
+    forbidden, listing, stopped, permitted = checked(inventory)
     candidates = {"memory": {e["id"]: e["seq"] for e in permitted}}
     if infer:
         candidates["reminders"] = {r["ext_id"]: r["seq"] for r in listing}
@@ -120,34 +122,39 @@ def plan_background(app, assistant, context, since, trace, observed, *, source_c
     initial_ids = {"memory": {e["id"] for e in permitted}, "reminders": {r["ext_id"] for r in listing}}
     first = True
 
-    def admit():
-        # Re-check previously delivered data as retry feedback may repeat any of it.
-        nonlocal first
-        with app.pool.connection() as conn:
-            check(conn)
-            for resource, versions in candidates.items():
-                exposed = initial_ids[resource] | (snapshot.versions.keys() & versions.keys())
-                if exposed and not exposed <= eligible(conn, resource).keys():
-                    raise Conflict("stale", retryable=False)
-            if stopped and consent.closed(conn, stopped, since):
+    def recheck(conn):
+        # Previously delivered data can reappear in retry feedback.
+        for resource, versions in candidates.items():
+            exposed = initial_ids[resource] | (snapshot.versions.keys() & versions.keys())
+            if exposed and not exposed <= eligible(conn, resource).keys():
                 raise Conflict("stale", retryable=False)
-            if first:
-                first = False
-                snapshot.sources.update(consent.given(conn, listing + stopped + permitted, since))
-                offered.update(memory.offered(permitted))
-                observed.extend([r["ext_id"] for r in listing + stopped] + list(offered))
-                snapshot.observed.update(observed)
+        if stopped and consent.closed(conn, stopped, since):
+            raise Conflict("stale", retryable=False)
+        if first:
+            return consent.given(conn, listing + stopped + permitted, since)
+
+    def admit():
+        nonlocal first
+        sources = checked(recheck)
+        # Only update observation state after the read transaction has succeeded.
+        if first:
+            first = False
+            snapshot.sources.update(sources)
+            offered.update(memory.offered(permitted))
+            observed.extend([r["ext_id"] for r in listing + stopped] + list(offered))
+            snapshot.observed.update(observed)
 
     def query(request: FollowupQuery):
         # This background task may read only the shareable pending versions it started with.
-        with app.pool.connection() as conn:
-            check(conn)
+        def fetch(conn):
             available = eligible(conn, request.resource)
             ids = set(available)
             if request.ids is not None:
                 ids.intersection_update(request.ids)
             scope = request.model_copy(update={"ids": sorted(ids)})
-            page, deliver = catalog.page(conn, None, snapshot, scope)
+            return available, catalog.page(conn, None, snapshot, scope)
+
+        available, (page, deliver) = checked(fetch)
         selected = {x["id"]: available[x["id"]] for x in page["items"]}
         if any(selected[x["id"]]["seq"] != x["version"] for x in page["items"]):
             raise Conflict("stale", retryable=False)
@@ -164,20 +171,18 @@ def plan_background(app, assistant, context, since, trace, observed, *, source_c
                 page["missing"] = sorted(set(request.ids) - {x["id"] for x in page["items"]})
 
         def observe():
-            with app.pool.connection() as conn:
-                check(conn)
-                if not selected.keys() <= eligible(conn, request.resource).keys():
-                    raise Conflict("stale", retryable=False)
-                offered.update(selected_habits)
-                observed.extend(key for key in selected if key not in snapshot.observed)
-                deliver()
+            if not checked(lambda conn: selected.keys() <= eligible(conn, request.resource).keys()):
+                raise Conflict("stale", retryable=False)
+            offered.update(selected_habits)
+            observed.extend(key for key in selected if key not in snapshot.observed)
+            deliver()
         return page, observe
 
     name, contract = ("infer", Followups) if infer else ("memo", Memo)
     outcome = assistant.run(name, context, contract, lambda plan: validate(plan, forbidden, offered),
                             trace, before_dispatch=admit, query=query)
-    if outcome.code in {"revoked", "stale", "context_limit"}:
-        raise Conflict(outcome.code, retryable=False)
+    if outcome.code in {"revoked", "stale", "context_limit", "concurrent_update"}:
+        raise Conflict(outcome.code, retryable=False, **outcome.evidence)
     if outcome.code != "validated":
         raise BadAnswer(outcome.code)
     return snapshot.sources

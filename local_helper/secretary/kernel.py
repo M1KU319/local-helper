@@ -42,14 +42,15 @@ def authorize(app, conn, run, since, mail_reads=None):
         watches.recheck(conn, app.s, run.device_id, mail_reads)
 
 
-def _consistent_read(app, run, read):
+def consistent_read(app, read, *, abort=None):
     """Reacquire the entire view if a concurrent device update invalidates its lock.
 
-    Only for reads before delivery. No callbacks, model calls or writes have
-    run at this point. Each fresh transaction rechecks the live pairing.
+    The read callback can run repeatedly. Each attempt checks its live source
+    and returns data only. Delivery, inference and writes stay outside.
     """
     for _ in range(3):
-        run.abort.check()
+        if abort is not None:
+            abort.check()
         try:
             with app.pool.connection() as conn:
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -118,7 +119,7 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
             context["catalog"] = hint
         return Snapshot(since, versions, sources, context, observed)
 
-    return _consistent_read(app, run, read)
+    return consistent_read(app, read, abort=run.abort)
 
 
 def query(app, run, snapshot: Snapshot, request: Query | MailSources | MailThreads):
@@ -152,7 +153,7 @@ def query(app, run, snapshot: Snapshot, request: Query | MailSources | MailThrea
                     item["condition"] = watches.state(conn, entry, app.now(), app.s)
         return data, observe
 
-    return _consistent_read(app, run, read)
+    return consistent_read(app, read, abort=run.abort)
 
 
 def _check_dependencies(conn, result):
