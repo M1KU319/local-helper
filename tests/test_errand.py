@@ -1108,8 +1108,14 @@ def test_do_finishes_what_was_left(tmp_path: Path) -> None:
     a, b = pty.openpty()
     subprocess.run([tmp_path / "do", "填表"], stdin=b, stdout=b, env={**os.environ, "LOCAL_HELPER_VISION_MODEL": "终端里留着的旧型号", "LOCAL_HELPER_MODEL_CHOICE": "", "PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True, timeout=20)
     os.close(a), os.close(b)
-    left = {d.name for d in (tmp_path / "data/errand").iterdir()} - {"开着没关的"}
-    run = tmp_path / "data/errand" / left.pop()
+    root = tmp_path / "data/errand"
+    # The private, account-wide dispatch lock survives runs. It is never a stale task.
+    locks = root / ".submissions"
+    assert locks.is_dir() and not locks.is_symlink() and not any(locks.iterdir())
+    assert locks.stat().st_mode & 0o777 == 0o700
+    assert (root / "开着没关的" / "ledger.jsonl").is_file()
+    left = {d.name for d in root.iterdir()} - {"开着没关的", ".submissions"}
+    run = root / left.pop()
     assert not left and (run / "opening.txt").read_text() == "填表"
     asked, told = (run / "asked.txt").read_text(), json.loads((run / "qwen-code.json").read_text())      # 用哪个型号、它多长的上下文，照服务说的
     assert asked.startswith(f"{LOCAL} --mcp-config") and f"-m {LOCAL} " in asked and told["model"]["name"] == LOCAL
