@@ -179,7 +179,7 @@ def close_interrupted(pool: ConnectionPool, store: BlobStore, max_bytes: int) ->
 
 
 def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
-               blobs: BlobStore | None = None) -> FastAPI:
+               blobs: BlobStore | None = None, *, adapters=()) -> FastAPI:
     settings = settings or Settings.from_env()
     pool = make_pool(settings.dsn)
     store = blobs or BlobStore(settings.blob_dir)
@@ -207,6 +207,9 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
     app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
 
+    from .tool_api import install
+    install(app, pool, settings, store, adapters)
+
     def need(scope: str):
         def dep(request: Request) -> Caller:
             header = request.headers.get("authorization", "")
@@ -217,6 +220,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             if not row:
                 raise HTTPException(401, "令牌无效或已作废")
             scopes = set(row["scopes"])
+            if not scopes.intersection({"read", "write", "admin", "chat"}):
+                raise HTTPException(403, "仅限受托工具")
             if scope != "any" and scope not in scopes and "admin" not in scopes:
                 raise HTTPException(403, f"这个令牌没有 {scope} 权限")
             return Caller(row["device_id"], scopes)

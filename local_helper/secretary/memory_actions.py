@@ -30,6 +30,8 @@ def check_bans(conn, actions):
     for a in actions:
         if not isinstance(a, Remember):
             continue
+        if (a.replaces is None) != (a.version is None):
+            raise Conflict("missing_version")
         if a.kind != "ban":
             if a.deny or a.enforcement is not None:
                 raise Conflict("invalid_ban")
@@ -63,8 +65,6 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
     start, end = dates(a)
     if a.kind == "ban" and a.replaces is not None:
         raise Conflict("invalid_ban", retryable=False)
-    if (a.replaces is None) != (a.version is None):
-        raise Conflict("missing_version")
     kind = FACT if a.kind == "fact" else HABIT
     if a.rule and (kind != HABIT or isinstance(a.rule, (Quota, Window)) != (a.kind == "ban")):
         raise Conflict("invalid_rule")
@@ -141,7 +141,6 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         rows.append(decisions.remembered(entry, old, message_id=origin["message_id"], said_ms=origin["t_ms"],
                                          tz=origin["tz"], unread=False, **stamp))
     return mid, rows, True
-
 
 
 def _target(batch, action, key):

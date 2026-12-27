@@ -89,7 +89,7 @@ SECTIONS = ("身份", "家人和朋友", "住处和联系方式", "健康", "工
 REST = SECTIONS[-1]             # 关于你、没说在哪一节的，记在这一节
 MAX_LINE = 200                  # App 里写的一句最多多少字
 VALUE_TYPES = get_args(ValueType)
-ORIGINS = {"said": "你说的", "edited": "你亲手改的", "written": "你亲手写的", "learned": "学来的"}
+ORIGINS = {"said": "你说的", "edited": "你亲手改的", "written": "你亲手写的", "learned": "学来的", "tool": "本机授权工具记录的"}
 LABEL = {FACT: "关于你", HABIT: "你的习惯"}
 HEAD = {
     FACT: "> 秘书记着的关于你的事，一行一条。直接改字、删行、加行都行（加在哪一节都行，也可以自己加标题），秘书下次用之前会读回去；"

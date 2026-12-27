@@ -36,7 +36,7 @@ POINTS = {CANCEL: ("remind", "heard", "followup"), RETIME: ("time",), SKIP: ("ti
           UNDO: ("remember",), EDIT: ("remember",), REMOVE: ("remember",)}
 MINE = ("found", "self")
 HIS = "habit"                          # 照你的习惯定的：你又改了，是那条习惯不对了
-WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里", "errand": "办事的时候说的"}
+WHERE = {"app": "在 App 里", "chat": "在对话里说的", "file": "在文件里", "errand": "办事的时候说的", "tool": "由本机授权工具修改"}
 DROPPED = {"file": "在文件里删掉了", "app": "在 App 里去掉了"}      # 记住的一条没了（action remove）的 after
 
 
