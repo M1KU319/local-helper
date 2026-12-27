@@ -215,3 +215,21 @@ def test_forged_grant_and_denied_discovery_exhaust_only_the_callers_budget(env):
     assert Runner(client, decide, checkpoint=run.checkpoint()).run()["state"] == "limit"
     timed = Runner(client, decide, timeout=0)
     assert timed.run()["state"] == "timeout" and len(seen) == 3
+
+
+def test_resume_cannot_lose_original_wait_by_changing_arguments(env):
+    venue = Venue()
+    _, token = issue(env)
+    c = register(env, venue).client(token)
+    original = Runner(c, lambda _: call(FIRST, ORDER))
+    waiting = original.run()
+    key = waiting["receipts"][-1]["operation_id"]
+    review(env, token, key)
+    steps = iter([call(FIRST, dict(ORDER, seats=1)), call(FIRST, ORDER), {"action": "finish"}])
+    resumed = Runner(c, lambda _: next(steps), checkpoint=original.checkpoint())
+    out = resumed.run()
+    assert out["state"] == "waiting" and out["text"] == "operation_conflict"
+    assert resumed.checkpoint()["pending"] == key and not venue.requests
+    done = resumed.run()
+    assert done["state"] == "finished" and venue.requests == [("alpha", key, ORDER)]
+    assert done["receipts"][-1]["data"]["reserved"] == 2 and c.result(key).state == "confirmed"

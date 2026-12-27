@@ -97,13 +97,21 @@ class Runner:
             if action == "call":
                 name, args = step["name"], step["args"]
                 # Assign an operation number before the transport can lose its response.
-                self.active_name = name
-                self.pending = self.pending or str(uuid4())
+                resuming = self.pending is not None
+                if resuming and name != self.active_name:
+                    return self._result("waiting", "operation_conflict")
+                if not resuming:
+                    self.active_name = name
+                    self.pending = str(uuid4())
                 self.args = args
                 try:
                     receipt = self.client.call(name, args, self.pending, timeout=min(1800, self.deadline - time()))
                 except (OSError, TimeoutError):
                     receipt = self.client.status(self.pending)
+                if resuming and receipt.code == "operation_conflict":
+                    # A resumed proposal differs from the one under review. Keep the original handle.
+                    self.args = None
+                    return self._result("waiting", receipt.code)
                 result = self._observe(name, receipt)
                 if result:
                     return result
