@@ -1,0 +1,641 @@
+{
+  "source": "isolated synthetic data, no model inference",
+  "commit": "b15d2c16c375afe958a8e1f4eb8c6ea909ed4bce",
+  "selectors_v4": "evaluation/stage4-metrics.json#selectors",
+  "begin_utc": "2026-12-27 21:14:38",
+  "end_utc": "2026-12-27 21:24:41",
+  "python": {
+    "tests": 5341,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 5341,
+    "unique": 5341,
+    "groups": {
+      "f": {
+        "tests": 177,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 177,
+        "seconds": 199.786,
+        "selectors": 16,
+        "nodes_sha256": "385c2890ca3ee80b815387c14f1e4359c5f2c8ce1a16b79ae9c00264660c6c5b"
+      },
+      "c": {
+        "tests": 816,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 816,
+        "seconds": 188.525,
+        "selectors": 10,
+        "nodes_sha256": "c2206eff919a14bd26227b116feba1405ef50020bfb7ae86c7616eb9dafa440f"
+      },
+      "client": {
+        "tests": 232,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 232,
+        "seconds": 126.059,
+        "selectors": 19,
+        "nodes_sha256": "489c3773164909c8be3830186c22545f64616ad6aaa0c5ff111d11a0f6445d23"
+      },
+      "b": {
+        "tests": 898,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 898,
+        "seconds": 300.119,
+        "selectors": 1,
+        "nodes_sha256": "efd5f4a614ee3406e6cb38f9468fc4d228ef8815e170ae224bada0808787ebad"
+      },
+      "d": {
+        "tests": 260,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 260,
+        "seconds": 119.565,
+        "selectors": 3,
+        "nodes_sha256": "867505fb3f0f9b2f7cd76dbcdb42e64a9436e580be2654e339cf9fe3833a5fd6"
+      },
+      "memory": {
+        "tests": 291,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 291,
+        "seconds": 185.456,
+        "selectors": 24,
+        "nodes_sha256": "9d6f0f2fcb0458af98e6538e7693ff7149a495182f4f6baa490d0200d358ccb9"
+      },
+      "e": {
+        "tests": 186,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 186,
+        "seconds": 246.81,
+        "selectors": 7,
+        "nodes_sha256": "516b71dfea882f7ce75dd772ae6be3b6a50c90aac4c6d706ce08558c59d0b304"
+      },
+      "a": {
+        "tests": 404,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 404,
+        "seconds": 174.104,
+        "selectors": 4,
+        "nodes_sha256": "0cf9a16a2b0b2abca0aa185f2b848ed3ff162307ebdf6e3b241578837b71d773"
+      },
+      "edits": {
+        "tests": 148,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 148,
+        "seconds": 353.064,
+        "selectors": 3,
+        "nodes_sha256": "b4b0cc0793646986d1e88137106f2c5cec8c19a79502c9b56ce760738f56f4c5"
+      },
+      "core": {
+        "tests": 472,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 472,
+        "seconds": 159.0,
+        "selectors": 13,
+        "nodes_sha256": "c1a5f77c5e99799ff1ae8d077c59c6e81133a01fa5e09d4e14bc037b432cbaa4"
+      },
+      "hold": {
+        "tests": 106,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 106,
+        "seconds": 267.227,
+        "selectors": 6,
+        "nodes_sha256": "451debe449999881abf8310015f06681db83e9e25af2c06da2c66fc2b913d7a1"
+      },
+      "replay": {
+        "tests": 175,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 175,
+        "seconds": 317.514,
+        "selectors": 27,
+        "nodes_sha256": "649e0fa262ae3411bbbd5f0205e31653810b03ce782d3d05625d17026f5685f9"
+      },
+      "extra": {
+        "tests": 92,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 92,
+        "seconds": 153.107,
+        "selectors": 12,
+        "nodes_sha256": "fac031babc1d24f22e25fe4c6a7f8d4bc8bc1ab5b8f67b4cf0614f5f8a22c650"
+      },
+      "browser": {
+        "tests": 160,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 160,
+        "seconds": 223.374,
+        "selectors": 16,
+        "nodes_sha256": "a9712ea8bafd0ea4ee50870664cbbb9aab7f613080f417bc33bfdd8fdf0a0706"
+      },
+      "ban": {
+        "tests": 125,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 125,
+        "seconds": 142.194,
+        "selectors": 9,
+        "nodes_sha256": "85cdd25dcc19f0954241577e7cd1834721de5071f93cd924d070685c12dce698"
+      },
+      "mail": {
+        "tests": 157,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 157,
+        "seconds": 158.442,
+        "selectors": 14,
+        "nodes_sha256": "54da90dd0e6cbd45cea530b7fe5676b849f2e54e59ef548766240d6a2a7d33f2"
+      },
+      "action": {
+        "tests": 168,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 168,
+        "seconds": 204.686,
+        "selectors": 21,
+        "nodes_sha256": "652df5ec26ce642c1ebf5c1eaf933e7f37ff32c446fdcea936fa90c6c730b1a8"
+      },
+      "stage5": {
+        "tests": 171,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 171,
+        "seconds": 92.987,
+        "selectors": 17,
+        "nodes_sha256": "d89cb59573962beec0df63875bc0154c2270d7dffd045a9c18493e6e584b5547"
+      },
+      "infra": {
+        "tests": 303,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "passed": 303,
+        "seconds": 74.378,
+        "selectors": 7,
+        "nodes_sha256": "f9b35588d1d55db550c5a20c166ffb03b8bd5cd0d02c02753f505207df428ab6"
+      }
+    },
+    "exceptions": []
+  },
+  "stage5_files": {
+    "tests.test_stage5_archive": 4,
+    "tests.test_stage5_browser": 21,
+    "tests.test_stage5_consistency": 8,
+    "tests.test_stage5_contracts": 2,
+    "tests.test_stage5_discovery": 2,
+    "tests.test_stage5_local": 15,
+    "tests.test_stage5_mail": 9,
+    "tests.test_stage5_mail_gmail": 27,
+    "tests.test_stage5_mail_query": 13,
+    "tests.test_stage5_replay": 19,
+    "tests.test_stage5_replay_channels": 2,
+    "tests.test_stage5_replay_metrics": 16,
+    "tests.test_stage5_replay_mixed": 5,
+    "tests.test_stage5_replay_runner": 9,
+    "tests.test_stage5_response": 6,
+    "tests.test_stage5_safety": 4,
+    "tests.test_installed_rows": 9
+  },
+  "extra_selectors": {
+    "stage5": [
+      "tests/test_stage5_archive.py",
+      "tests/test_stage5_browser.py",
+      "tests/test_stage5_consistency.py",
+      "tests/test_stage5_contracts.py",
+      "tests/test_stage5_discovery.py",
+      "tests/test_stage5_local.py",
+      "tests/test_stage5_mail.py",
+      "tests/test_stage5_mail_gmail.py",
+      "tests/test_stage5_mail_query.py",
+      "tests/test_stage5_replay.py",
+      "tests/test_stage5_replay_channels.py",
+      "tests/test_stage5_replay_metrics.py",
+      "tests/test_stage5_replay_mixed.py",
+      "tests/test_stage5_replay_runner.py",
+      "tests/test_stage5_response.py",
+      "tests/test_stage5_safety.py",
+      "tests/test_installed_rows.py"
+    ],
+    "infra": [
+      "tests/test_end_to_end.py",
+      "tests/test_query_params.py",
+      "tests/test_embedding.py",
+      "tests/test_mail_collector.py",
+      "tests/test_mcp_server.py",
+      "tests/test_projection_rounds.py",
+      "tests/test_projection_replay.py"
+    ]
+  },
+  "delivered_contracts_sha256": {
+    "browser.click": "e92490b43f46a86f5255252ddabd731a7cec291a42e2b3ad1d6dd41ad25c9eb2",
+    "browser.fill": "b991e2e15d01b1224b594f38586e3cabdaa4b866e637f02fd9b99fcc64701a16",
+    "browser.more": "0c6c043fbd71333ad2953891b817a231a30cb7bee3cc08b4566e4e1b55288377",
+    "browser.observe": "36682b0560ab92aa3259a12833db70240e174e37586919a08b98a1d194975036",
+    "browser.open": "973b88f7eab0899e2cadf716edf072c8bd2b4ee431c3fce50ba2c3e3f47f7f1a",
+    "browser.pause": "0a4d7af3a989c73b63972e9d61dff69fe2b631a6781af8edb4c40fc97c6ff1db",
+    "calendar.events": "e93febf927f407e95144eda2c9188f15a481891cc955e4f0caddbca10502bbef",
+    "files.read": "eaea0de04b2869f4936bba3aa4c63ee22832b3d398afc8a864ca0ef1b1dccbdb",
+    "jobs.status": "93fcbc21d87b6197c8baa2293019da13e5155d33ee5d793a1b78d9bbc6b39cb3",
+    "mail.accounts": "7b266e7fcb63aae9c48d8371b80465b7df92fd7b80c631c98c22ee639bc04e4c",
+    "mail.attachment": "6238ec7458c25e2d8bd0379ad9f07a6b74b6b4daccdc9d58477f3b7d2af2a896",
+    "mail.attachments": "45f49da2997b0cd39c4a99a88b5e6096faddb285a54affb7279267fab4ec1cf2",
+    "mail.read": "88236e77515bd22949642149472ea123ac3fc9384e8ee9b88d9a1f33c9783ae6",
+    "mail.search": "370196c00bfbefc4fae816092f0692e53dfa857b53051f3e5c064d4890944751",
+    "mail.thread": "391b2796d91aa9cf22e9c4c3a2e8639b28ea8f9f95ca8439799d13bae181a766",
+    "memory.forget": "c6e0d999fd34a09faf3f1579a8ec3d4c791c3adef7ad107a6bb43eb8785e2a8b",
+    "memory.list": "8abacb9c8c83660ce9d1dbdcd2df1a448dfbf9e8c1cfe370663e8d62accbf4e5",
+    "memory.write": "cd3ead823ec73cddbe953ba5c5d1a9a2c9980afaa07c4f61db3449a178525c00",
+    "records.list": "135d8d660d504af3154999ed8a1b2e44c8d6bdeb605fc3e0019b11bd49eda6eb",
+    "records.read": "21065d0a817ec8d1d64154560ff131315570e1eab82196d20de65db9ff599ae9",
+    "records.search": "0b79eb05039b175b53fad0cd4a38119a893c820d9996af578e93bc6487bbe2fe",
+    "records.sources": "4e580022f39c5100f2b0d191aa1cc8533c8287e36f9017748ab49578b9908ff0",
+    "reminders.cancel": "058d63b68d3fa829b4e641b138930b2f6187e9e9e007f9cf6d9b18caa270018d",
+    "reminders.create": "a20d4f96ce58b5bcc408575642ed1ba3ec1fa962edde64343c3712e89a6fbc8d",
+    "reminders.list": "af169b24107b96ffba286b33eb006a3fefb48c887b8aff56fe3f3eed9c067520",
+    "reminders.move": "07a4ba9ccb878c5d0de915d82f23d479f3f9b679375759756f58795ebcd9cff3",
+    "reminders.rename": "6de09ad8bb9d532948f0dd13233d96ba9023c8ced182f575ca4aa6fb0ca4e5fb",
+    "reminders.skip": "409a7326d161ac5facc8555f9516d7c3f1982cc6bb30ff9d913b96d9001f20e0",
+    "sync.status": "516789141fe8cc52b581ab32bbb17e051b2e5efbf44a425058349c6e90c5f97a",
+    "time.convert": "28f642748644634a7a72833b5407160781646c047b72eea6c96b2dec8087ec88"
+  },
+  "swift": {
+    "component": "SecretaryCore/MemoryTests",
+    "result": "✔ Test run with 6 tests in 1 suite passed after 0.094 seconds."
+  },
+  "boundary": "0 errors, 796 review, 106 registered, 0 unused",
+  "first_candidate": {
+    "commit": "740299c80020e552446c349151f65313b8df8075",
+    "begin_utc": "2026-12-27 20:58:50",
+    "end_utc": "2026-12-27 21:08:48",
+    "python": {
+      "tests": 5329,
+      "failures": 21,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 5308,
+      "unique": 5329,
+      "groups": {
+        "f": {
+          "tests": 177,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 177,
+          "seconds": 205.856,
+          "selectors": 16,
+          "nodes_sha256": "385c2890ca3ee80b815387c14f1e4359c5f2c8ce1a16b79ae9c00264660c6c5b"
+        },
+        "c": {
+          "tests": 816,
+          "failures": 4,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 812,
+          "seconds": 161.308,
+          "selectors": 10,
+          "nodes_sha256": "c2206eff919a14bd26227b116feba1405ef50020bfb7ae86c7616eb9dafa440f"
+        },
+        "client": {
+          "tests": 232,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 232,
+          "seconds": 136.483,
+          "selectors": 19,
+          "nodes_sha256": "489c3773164909c8be3830186c22545f64616ad6aaa0c5ff111d11a0f6445d23"
+        },
+        "b": {
+          "tests": 898,
+          "failures": 3,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 895,
+          "seconds": 283.448,
+          "selectors": 1,
+          "nodes_sha256": "efd5f4a614ee3406e6cb38f9468fc4d228ef8815e170ae224bada0808787ebad"
+        },
+        "d": {
+          "tests": 260,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 260,
+          "seconds": 118.592,
+          "selectors": 3,
+          "nodes_sha256": "867505fb3f0f9b2f7cd76dbcdb42e64a9436e580be2654e339cf9fe3833a5fd6"
+        },
+        "memory": {
+          "tests": 291,
+          "failures": 1,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 290,
+          "seconds": 192.69,
+          "selectors": 24,
+          "nodes_sha256": "9d6f0f2fcb0458af98e6538e7693ff7149a495182f4f6baa490d0200d358ccb9"
+        },
+        "e": {
+          "tests": 186,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 186,
+          "seconds": 246.618,
+          "selectors": 7,
+          "nodes_sha256": "516b71dfea882f7ce75dd772ae6be3b6a50c90aac4c6d706ce08558c59d0b304"
+        },
+        "a": {
+          "tests": 404,
+          "failures": 1,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 403,
+          "seconds": 170.089,
+          "selectors": 4,
+          "nodes_sha256": "0cf9a16a2b0b2abca0aa185f2b848ed3ff162307ebdf6e3b241578837b71d773"
+        },
+        "edits": {
+          "tests": 148,
+          "failures": 6,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 142,
+          "seconds": 339.431,
+          "selectors": 3,
+          "nodes_sha256": "b4b0cc0793646986d1e88137106f2c5cec8c19a79502c9b56ce760738f56f4c5"
+        },
+        "core": {
+          "tests": 472,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 472,
+          "seconds": 156.854,
+          "selectors": 13,
+          "nodes_sha256": "c1a5f77c5e99799ff1ae8d077c59c6e81133a01fa5e09d4e14bc037b432cbaa4"
+        },
+        "hold": {
+          "tests": 106,
+          "failures": 5,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 101,
+          "seconds": 253.998,
+          "selectors": 6,
+          "nodes_sha256": "451debe449999881abf8310015f06681db83e9e25af2c06da2c66fc2b913d7a1"
+        },
+        "replay": {
+          "tests": 175,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 175,
+          "seconds": 315.868,
+          "selectors": 27,
+          "nodes_sha256": "649e0fa262ae3411bbbd5f0205e31653810b03ce782d3d05625d17026f5685f9"
+        },
+        "extra": {
+          "tests": 92,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 92,
+          "seconds": 155.169,
+          "selectors": 12,
+          "nodes_sha256": "fac031babc1d24f22e25fe4c6a7f8d4bc8bc1ab5b8f67b4cf0614f5f8a22c650"
+        },
+        "browser": {
+          "tests": 160,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 160,
+          "seconds": 218.882,
+          "selectors": 16,
+          "nodes_sha256": "a9712ea8bafd0ea4ee50870664cbbb9aab7f613080f417bc33bfdd8fdf0a0706"
+        },
+        "ban": {
+          "tests": 125,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 125,
+          "seconds": 142.58,
+          "selectors": 9,
+          "nodes_sha256": "85cdd25dcc19f0954241577e7cd1834721de5071f93cd924d070685c12dce698"
+        },
+        "mail": {
+          "tests": 157,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 157,
+          "seconds": 165.807,
+          "selectors": 14,
+          "nodes_sha256": "54da90dd0e6cbd45cea530b7fe5676b849f2e54e59ef548766240d6a2a7d33f2"
+        },
+        "action": {
+          "tests": 168,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 168,
+          "seconds": 210.469,
+          "selectors": 21,
+          "nodes_sha256": "652df5ec26ce642c1ebf5c1eaf933e7f37ff32c446fdcea936fa90c6c730b1a8"
+        },
+        "stage5": {
+          "tests": 159,
+          "failures": 1,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 158,
+          "seconds": 77.911,
+          "selectors": 16,
+          "nodes_sha256": "cf990130d2646ecf3d83f933cc1378d2e98db950f258699492ff3a237e408fd6"
+        },
+        "infra": {
+          "tests": 303,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 303,
+          "seconds": 75.822,
+          "selectors": 7,
+          "nodes_sha256": "f9b35588d1d55db550c5a20c166ffb03b8bd5cd0d02c02753f505207df428ab6"
+        }
+      },
+      "exceptions": [
+        "tests.test_errand_kept::test_what_the_page_emptied_is_filled_again",
+        "tests.test_errand_kept::test_the_second_press_goes_through_and_the_list_says_so",
+        "tests.test_errand_kept::test_a_box_that_never_shows_its_value_is_left_alone",
+        "tests.test_errand_kept::test_one_cell_empties_another",
+        "tests.test_errand::test_every_step_goes_to_the_ledger_as_it_happens",
+        "tests.test_errand::test_do_finishes_what_was_left",
+        "tests.test_errand::test_the_whole_form_in_a_hidden_view",
+        "tests.test_secretary_memory::test_a_value_that_is_not_in_the_line_keeps_it_off_the_cloud",
+        "tests.test_secretary_proactive::test_keys_dir_is_excluded_on_every_start",
+        "tests.test_errand_ledger::test_one_errand_from_the_gate_to_the_app",
+        "tests.test_errand_ledger::test_erase_one_errand",
+        "tests.test_errand_ledger::test_what_gemini_was_asked",
+        "tests.test_errand_ledger::test_erase_by_time_takes_the_whole_errand",
+        "tests.test_errand_ledger::test_half_done_errand_folder_goes_too",
+        "tests.test_errand_ledger::test_decisions_fold_errands_and_names",
+        "tests.test_erase_memory::test_a_line_said_in_an_errand_and_moved",
+        "tests.test_erase_memory::test_an_errand_that_cites_it_stays_and_is_named",
+        "tests.test_erase_memory::test_a_line_he_said_in_an_errand_and_replaced_later",
+        "tests.test_erase_memory::test_a_line_he_said_in_an_errand_and_rewrote_later[False]",
+        "tests.test_erase_memory::test_a_line_he_said_in_an_errand_and_rewrote_later[True]",
+        "tests.test_installed_rows::test_everything_old_opens_and_every_open_card_can_be_answered"
+      ]
+    }
+  },
+  "required_top_level": {
+    "browser.click": [
+      "version",
+      "ref"
+    ],
+    "browser.fill": [
+      "version",
+      "ref",
+      "value",
+      "basis",
+      "source"
+    ],
+    "browser.more": [
+      "version",
+      "offset"
+    ],
+    "browser.observe": [],
+    "browser.open": [
+      "url"
+    ],
+    "browser.pause": [],
+    "calendar.events": [
+      "source"
+    ],
+    "files.read": [
+      "source",
+      "kind",
+      "seq",
+      "sha256"
+    ],
+    "jobs.status": [
+      "source",
+      "kind",
+      "seq"
+    ],
+    "mail.accounts": [],
+    "mail.attachment": [
+      "account",
+      "id",
+      "attachment"
+    ],
+    "mail.attachments": [
+      "account",
+      "id"
+    ],
+    "mail.read": [
+      "account",
+      "id"
+    ],
+    "mail.search": [
+      "account"
+    ],
+    "mail.thread": [
+      "account",
+      "thread_id"
+    ],
+    "memory.forget": [
+      "target",
+      "version"
+    ],
+    "memory.list": [],
+    "memory.write": [
+      "kind",
+      "line"
+    ],
+    "records.list": [
+      "source",
+      "kind"
+    ],
+    "records.read": [
+      "source",
+      "kind",
+      "seq"
+    ],
+    "records.search": [
+      "source",
+      "kind",
+      "query"
+    ],
+    "records.sources": [],
+    "reminders.cancel": [
+      "target",
+      "version"
+    ],
+    "reminders.create": [
+      "text",
+      "schedule"
+    ],
+    "reminders.list": [],
+    "reminders.move": [
+      "target",
+      "version",
+      "scope",
+      "schedule"
+    ],
+    "reminders.rename": [
+      "target",
+      "version",
+      "text"
+    ],
+    "reminders.skip": [
+      "target",
+      "version"
+    ],
+    "sync.status": [
+      "source",
+      "kind"
+    ],
+    "time.convert": [
+      "at",
+      "zone",
+      "to"
+    ]
+  },
+  "fingerprint_method": {
+    "delivered_contracts_sha256": "sha256(json.dumps(describe_tool(name), sort_keys=True).encode())",
+    "nodes_sha256": "sha256('\\n'.join(sorted(classname + '::' + name for each JUnit test case)).encode())"
+  },
+  "replay_sha256": "0b9a4ba5210b27f22ef86e5abcbda5ab2317865202659ebd072bb611357db7c7"
+}
