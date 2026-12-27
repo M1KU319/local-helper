@@ -5,10 +5,36 @@ import os
 from pathlib import Path
 import sys
 
-from assess import assess
+from assess import _raw, _recall, assess
 from cases import CASES
 from experiment import collect, coverage
 from wire import ActiveOnly, MODELS, URL, capture
+
+
+def rejected_reads(row):
+    """Supplement the frozen task score when retrieval ended before a final action plan."""
+    calls = [q for q in row["transport"] if "actions" in q["fields"]]
+    if not calls or row["group"] not in ("B", "D"):
+        return None
+    raw = [_raw(q) for q in calls]
+    if not all(r and isinstance(r.get("read"), dict) and r["read"] and not r.get("actions") for r in raw):
+        return None
+    audits = [e["payload"] for e in row["after"]["events"] if e["kind"] == "audit.correct" and e["head"]]
+    if len(audits) != 1:
+        return None
+    audit = audits[0]
+    steps = [s for s in audit.get("found", []) if s.get("task") == "actions"]
+    if [s.get("raw") for s in steps] != raw:
+        return None
+    codes = [(s.get("result") or {}).get("code") for s in steps]
+    outcome = audit.get("outcome") or {}
+    if (not all(codes) or codes[-1] in ("read", "ok") or codes[-1] != outcome.get("error")
+            or codes[-1] != (audit.get("result") or {}).get("code") or outcome.get("effects") != []):
+        return None
+    seed = next(iter(row["before"]["current"].values()), None)
+    return dict(recall=_recall(row["case"], calls, True, seed, row["input"]),
+                steps=[dict(index=q["index"], resource=r["read"].get("resource"), code=c)
+                       for q, r, c in zip(calls, raw, codes)])
 
 
 def requested(row):
@@ -16,10 +42,13 @@ def requested(row):
     if row["mode"] != "native" or row["input"] != CASES[row["case"]][0]:
         raise ValueError("native synthetic input required")
     score = assess(row)
-    if score["success"] is not False and score["first_error"] is None:
-        return None
     index = score["decision_call"]
     if index is None:
+        reads = rejected_reads(row)
+        if not reads:
+            return None
+        index = next(step["index"] for step in reads["steps"] if step["code"] not in ("read", "ok"))
+    elif score["success"] is not False and score["first_error"] is None:
         return None
     call = row["transport"][index]
     if call["index"] != index or call.get("blocked") or call.get("error"):

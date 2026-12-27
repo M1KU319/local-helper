@@ -104,3 +104,46 @@ class Experiment(TestCase):
             invoke("over budget")
         self.assertEqual(calls, ["search", "why"])
         self.assertEqual(records[-1]["blocked"], "trial_limit")
+
+    def test_rejected_read_has_evidence_without_a_final_action(self):
+        from decision import rejected_reads, requested
+        from test_assess import native_cell, rewrite
+
+        row = native_cell(fixture("reference"))
+        call, = [q for q in row["transport"] if "actions" in q["fields"]]
+        audit, = [e["payload"] for e in row["after"]["events"] if e["kind"] == "audit.correct"]
+        self.assertIsNone(rejected_reads(row))
+        self.assertIsNone(requested(row))
+
+        rewrite(call, dict(actions=[], read=dict(resource="mail_threads", limit=2)))
+        audit["found"] = [dict(task="actions", raw=call["raw"], result=dict(code="missing_mail_source"))]
+        audit["outcome"] = dict(effects=[], error="missing_mail_source")
+        audit["result"] = dict(code="missing_mail_source")
+        ev = rejected_reads(row)
+        self.assertTrue(ev["recall"])
+        self.assertEqual(ev["steps"], [dict(index=call["index"], resource="mail_threads", code="missing_mail_source")])
+        self.assertIs(requested(row), call)
+
+        retry = deepcopy(call)
+        retry["index"] = len(row["transport"])
+        row["transport"].append(retry)
+        audit["found"].append(deepcopy(audit["found"][0]))
+        self.assertIs(requested(row), call)
+        audit["found"][0]["result"]["code"] = "read"
+        self.assertIs(requested(row), retry)
+        for change in ("missing_wire", "bad_trace", "not_sent", "mismatch", "effects"):
+            twin = deepcopy(row)
+            a, = [e["payload"] for e in twin["after"]["events"] if e["kind"] == "audit.correct"]
+            if change == "missing_wire":
+                twin["transport"][-1]["wire"] = ""
+            elif change == "bad_trace":
+                a["found"].pop()
+            elif change == "not_sent":
+                twin["transport"][-1]["blocked"] = "trial_limit"
+            elif change == "mismatch":
+                a["result"]["code"] = "read"
+            else:
+                a["outcome"]["effects"] = [{"id": "unexpected"}]
+            with self.subTest(change=change):
+                self.assertIsNone(rejected_reads(twin))
+                self.assertIsNone(requested(twin))
