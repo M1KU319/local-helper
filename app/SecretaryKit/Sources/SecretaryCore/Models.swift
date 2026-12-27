@@ -67,9 +67,26 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     /// 只在本机：`text` 是从哪一个 `seq` 起是这几个字的（`Cache.merge` 记）。没有就是从这一版（`seq`）起。
     var textSeq: Int?
 
+    /// 后台签发的消息分段及操作索引。旧消息没有，未决操作不能据此推定为已完成。
+    public var parts: [String]?
+    public var operations: [ToolOperation]?
+
+    public struct ToolOperation: Codable, Sendable, Hashable {
+        public let operationID: String
+        public let name: String
+        public let state: String
+        public let code: String
+
+        enum CodingKeys: String, CodingKey {
+            case operationID = "operation_id"
+            case name, state, code
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, seq, role, proactive, text, turn, reason, memo, quiet, place, tz
         case textSeq = "text_seq"
+        case parts, operations
         case conversationID = "conversation_id"
         case createdMs = "created_ms"
         case deviceID = "device_id"

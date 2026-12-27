@@ -7,6 +7,22 @@ struct DecodingTests {
     let message = #"{"id":"m1","conversation_id":"c1","seq":1201,"role":"user","proactive":false,"text":"你好","created_ms":1796817600000,"device_id":"dev_3fa109bc77de0a1b","turn":3}"#
     let turn = #"{"conversation_id":"c1","turn":3,"question_message_id":"m1","answer_message_id":"c1/3","status":"done","error":null,"started_ms":1,"ended_ms":2,"model":"gemini-4-carbon"}"#
 
+    @Test func pendingOperationSurvivesMessageCache() throws {
+        let payload = #"{"id":"c1/3","conversation_id":"c1","seq":1202,"role":"assistant","proactive":false,"text":"等待授权","created_ms":1796817600001,"turn":3,"parts":["receipt","incomplete"],"operations":[{"operation_id":"fc39ebee-35fa-479d-8d09-116efcb78699","name":"mail.read","state":"waiting","code":"approval_required"}]}"#
+        let decoder = JSONDecoder()
+        let answer = try decoder.decode(Message.self, from: Data(payload.utf8))
+        let cached = try decoder.decode(Message.self, from: JSONEncoder().encode(answer))
+        #expect(cached == answer)
+        #expect(cached.parts == ["receipt", "incomplete"])
+        let op = try #require(cached.operations?.first)
+        #expect(op.operationID == "fc39ebee-35fa-479d-8d09-116efcb78699")
+        #expect(op.name == "mail.read")
+        #expect(op.state == "waiting")
+        #expect(op.code == "approval_required")
+        let old = try decoder.decode(Message.self, from: Data(message.utf8))
+        #expect(old.parts == nil && old.operations == nil)
+    }
+
     func event(_ json: String) throws -> TurnEvent {
         try TurnEvent(line: Data(json.utf8))
     }
