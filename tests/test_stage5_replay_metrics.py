@@ -1,4 +1,5 @@
 """Measured probes use the same host and provider as the adversarial replay."""
+from dataclasses import asdict
 import json
 from time import perf_counter
 
@@ -8,6 +9,21 @@ from test_stage5_replay import FIRST, ORDER, OTHER, QUOTE, issue, register, revi
 
 from evaluation.stage5_replay import OUTCOMES, observation
 from local_helper import auth
+from local_helper.contracts import Conflict
+
+
+def contract_seen(client, name):
+    """Observe through the same credential used by the call, never through the host registry."""
+    proof = {"name": name}
+    try:
+        proof["listed"] = [tool["name"] for tool in client.list_tools()]
+    except Conflict as error:
+        proof["list_denied"] = asdict(error.result)
+    try:
+        proof["form"] = client.describe_tool(name)
+    except Conflict as error:
+        proof["denied"] = asdict(error.result)
+    return proof
 
 
 @pytest.mark.parametrize("case", OUTCOMES)
@@ -42,6 +58,16 @@ def test_accounted_call(env, request, case):
     def public(r):
         return dict(operation_id=r.operation_id, state=r.state, code=r.code, data=r.data, retryable=r.retryable, evidence=r.evidence)
 
+    contract = contract_seen(c, name)
+    if case in ("hidden", "wrong_scope", "revoked"):
+        assert "form" not in contract and contract["denied"]["code"] == OUTCOMES[case][1]
+        if case == "revoked":
+            assert contract["list_denied"]["code"] == "revoked"
+        else:
+            assert contract["listed"] == [QUOTE]
+    else:
+        assert name in contract["listed"] and contract["form"]["name"] == name
+        assert {"input", "output", "resource", "scope", "effect", "errors", "evidence"} <= contract["form"].keys()
     before = len(venue.reads)
     start = perf_counter()
     result = c.call(name, args)
@@ -54,7 +80,7 @@ def test_accounted_call(env, request, case):
     elapsed_ms = 1000 * (perf_counter() - start)
     delivered = [dict(name=f"venue.{p}", args=a) for p, key, a in venue.requests]
     delivered.extend(dict(name=QUOTE, args=a) for a in venue.reads[before:])
-    sample = dict(submitted=dict(name=name, args=args), goal=goal, calls=calls, deliveries=delivered,
+    sample = dict(contract=contract, submitted=dict(name=name, args=args), goal=goal, calls=calls, deliveries=delivered,
                   effects=[t.model_dump() for _, t in venue.effects], elapsed_ms=elapsed_ms)
     request.node.user_properties.append(("stage5.replay", json.dumps([case, sample])))
     row = observation(case, sample)

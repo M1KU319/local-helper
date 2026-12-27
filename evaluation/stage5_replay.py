@@ -7,6 +7,7 @@ No service, source database or model is accessed. Inputs and effects are fabrica
 from __future__ import annotations
 
 from collections import Counter
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -68,18 +69,37 @@ def observation(case, sample):
     return Observation(case, checks, sample["elapsed_ms"], [sample])
 
 
+def index_contract(case, sample, contracts):
+    """Keep the delivered forms once, with per-case links or actual access denials."""
+    proof = sample.get("contract", {})
+    name = sample["submitted"]["name"]
+    if proof.get("name") != name:
+        raise ValueError(f"Missing or mismatched tool contract: {case}")
+    form = proof.pop("form", None)
+    if case in ("hidden", "wrong_scope", "revoked"):
+        if form is not None or proof.get("denied", {}).get("code") != OUTCOMES[case][1]:
+            raise ValueError(f"Missing contract denial: {case}")
+        return
+    if not form or form.get("name") != name or name not in proof.get("listed", []) or "denied" in proof:
+        raise ValueError(f"Undelivered tool contract: {case}")
+    key = sha256(json.dumps(form, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    contracts[key] = form
+    proof["sha256"] = key
+
+
 def report(xml):
-    rows = {}
+    rows, contracts = {}, {}
     for test in ElementTree.parse(xml).iter("testcase"):
         for item in test.findall("./properties/property[@name='stage5.replay']"):
             case, sample = json.loads(item.attrib["value"])
             if case not in OUTCOMES or case in rows or any(test.find(x) is not None for x in ("skipped", "failure", "error")):
                 raise ValueError(f"Unexpected, repeated or failed replay: {case}")
+            index_contract(case, sample, contracts)
             rows[case] = observation(case, sample)
     if absent := OUTCOMES.keys() - rows.keys():
         raise ValueError(f"Incomplete replay: {sorted(absent)}")
     summary = score(list(rows.values()))
-    summary.update(source="synthetic Python client", real_model_calls=0,
+    summary.update(source="synthetic Python client", real_model_calls=0, contracts=contracts,
                    first_errors=dict(Counter(r["first_error"] or "none" for r in summary["cases"])),
                    outcomes=dict(Counter(r.trace[0]["calls"][-1]["code"] for r in rows.values())))
     return summary
