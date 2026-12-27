@@ -45,7 +45,7 @@ def test_signed_first_of_series(lh, env, exception):
     assert event["text"] == event["end"]["message"]["text"]
     effect, = audit["outcome"]["effects"]
     assert effect["id"] == rid and effect["tool"] == "move"
-    assert audit["found"][0]["raw"]["actions"][0]["schedule"].get("first_at") == requested["schedule"].get("first_at")
+    assert audit["found"][0]["raw"]["args"]["actions"][0]["schedule"].get("first_at") == requested["schedule"].get("first_at")
     changed = head(lh, rid)
     p = changed["payload"]
     assert counts(lh, rid) == (2, 1)

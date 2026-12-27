@@ -10,24 +10,30 @@ from test_secretary import Lh, lh
 from local_helper import erase
 from local_helper.secretary import AUDIT_ASKED, AUDIT_CORRECT, FACT, PROACTIVE, REMINDER, consent, ledger, told
 from local_helper.secretary.client import follow
+from local_helper.secretary.turn import Turn
 
 SECRET = "蓝柜保管码 604183"
 TEXT = "请完成刚才交代的操作"
 
 
 def cut(h, c, monkeypatch, *actions, question=None, scope=None):
-    original = h.app.actions
+    # Lose the signed turn's response after real calls, including a separately chosen
+    # clarification, but before the gateway has delivered anything to the caller.
+    original = Turn.execute
     h.local.plan = plan(*actions, question=question).model_dump()
     conv, mid = uid(), uid()
+    lost_after = []
 
     def lost(*args, **kwargs):
-        original(*args, **kwargs)
+        lost_after.append(original(*args, **kwargs))
         raise ConnectionError("offline fixture")
 
     with monkeypatch.context() as m:
-        m.setattr(h.app, "actions", lost)
+        m.setattr(Turn, "execute", lost)
         end = follow(c.send(conv, mid, TEXT, scope=scope))["end"]
-    assert end["type"] == "error"
+    assert end["type"] == "error" and len(lost_after) == 1
+    if question:
+        assert lost_after[0][0].ask["said"] == question
     return conv, mid, end
 
 
@@ -224,10 +230,15 @@ def test_interruption_after_forget_never_copies_memory_text(lh, monkeypatch):
 
 def test_pending_question_does_not_report_all_done_or_repeat_it(lh, monkeypatch):
     c = lh.client()
-    conv, _, end = cut(lh, c, monkeypatch, remember(SECRET), question="还要记录 " + SECRET + " 吗")
+    question = "还要记录 " + SECRET + " 吗"
+    conv, _, end = cut(lh, c, monkeypatch, remember(SECRET), question=question)
+    assert audit(lh, conv)["outcome"]["question"] == question
     made, = persisted(lh, conv)
     assert "待补充" in made["text"] and "已执行" in made["text"] and made["text"] in end["detail"]
     assert "已经办了" not in made["summary"] and SECRET not in made["text"] + made["summary"]
+    replay = follow(c.events(conv, 1))["end"]
+    assert replay["type"] == "error" and made["text"] in replay["detail"] and SECRET not in replay["detail"]
+    assert len(persisted(lh, conv)) == lh.scalar("SELECT count(*) FROM records WHERE kind=%s", FACT) == 1
 
 
 def test_mixed_failed_batch_reports_conflict_without_an_extra_write(lh, monkeypatch):

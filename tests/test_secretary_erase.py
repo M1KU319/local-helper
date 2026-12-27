@@ -952,7 +952,10 @@ def test_erasing_a_memo_wipes_its_words_from_the_turns_that_changed_its_reminder
     assert gone["turns"] == [] and gone["messages"] == [m for m in gone["messages"] if "/" not in m] and gone["reminders"] == [rid]
     assert {i["turn"]["turn"] for i in items if i["type"] == "turn"} == {1, 2, 3, 4, 5, 6}
     # 接着问：发出去的历史里没有
+    count = len(lh.cloud.bodies)
     talk(lh, c, INBOX, "明天呢")
+    current = turn(env, INBOX, 7)
+    assert len(lh.cloud.bodies) == count + 1, {k: current.get(k) for k in ("stay", "note_from", "why", "sensitive", "refused", "steps")}
     assert "看牙" not in json.dumps(lh.cloud.bodies[-1], ensure_ascii=False) and turn(env, INBOX, 6)["codes"] == []
     # 再跑一遍同一个窗：没有要擦的了
     assert preview(env, the_memo(t))["scrubbed"] == []

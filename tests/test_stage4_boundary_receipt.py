@@ -1,5 +1,6 @@
 """User-visible, duplicate-safe mixed receipts at a real signed client."""
 import pytest
+from decision_fixture import apply, terminal
 
 from test_agent_kernel import head, lh, plan, uid
 from test_secretary import CUT, SUPPLEMENT
@@ -22,7 +23,10 @@ def test_wrong_deletion_then_answer_disconnect(lh, env, supplement):
     lh.local.plan = dict(plan(rename(lh, a, "甲"), rename(lh, b, "巡桥")).model_dump(), supplement=supplement)
     lh.cloud.answers.append([WRONG, CUT])
     first = follow(c.send(conv, mid, QUESTION))
+    moves = list(lh.local.moves)
     replay = follow(c.send(conv, mid, QUESTION))
+    assert lh.local.moves == moves and moves[0] == apply(lh.local.plan)
+    assert moves[-1] == terminal("answer" if supplement else "finish")
     assert len(lh.cloud.bodies) == int(supplement)
     assert counts(lh, a) == (1, 0) and head(lh, a) == original
     assert counts(lh, b) == (2, 1)
@@ -87,6 +91,7 @@ def test_erasure_keeps_only_the_framed_reference_after_a_combined_question(lh):
     text = follow(c.send(conv, uid(), "建提醒，另问纸张。"))["end"]["message"]["text"]
     with lh.env.pool.connection() as conn:
         p = ledger.answered(conn, conv, 1)["payload"]
+    assert lh.local.moves[0] == apply(lh.local.plan) and lh.local.moves[-1] == terminal(clarification=question)
     assert text == p["answer"] and text.endswith(
         "附加答复（仅供参考）\n\n> 请带纸张。\n> 另带铅笔。\n\n待补充\n> 版次？\n> 本机操作结果\n> 1. 旧档案")
     clean, = gateway.scrub([p], {1}, {"旧档案", "验收观察"}, removed=set(p["receipt_targets"]))

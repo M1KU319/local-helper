@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 
 import pytest
+from decision_fixture import apply, packet, terminal
 from test_agent_kernel import ZONE, accepted, commit, create, head, lh, plan, uid
 from test_authority import remember
 from test_secretary_memory import ask, heads, picks_all_facts
@@ -32,10 +33,14 @@ def test_query_provenance_reaches_the_sender(lh, monkeypatch, trial):
     policy(lh, context_mode="full" if expose else "adaptive")
     offered = []
     def choose(prompt):
-        context = json.loads(prompt.splitlines()[-1])["input"]
+        context = packet(prompt)["input"]
+        if context["steps"]:
+            done, = context["steps"]
+            assert done["name"] == "changes.apply" and done["code"] == "ok"
+            return terminal()
         offered.extend(context["memory"])
-        return dict(plan(create(SECRET if trial == "derived" else "带上图纸")).model_dump(), supplement=True)
-    lh.local.plan = choose
+        return apply(plan(create(SECRET if trial == "derived" else "带上图纸")).model_dump())
+    lh.local.decision = choose
     lh.local.prepare = picks_all_facts
     before = len(lh.cloud.bodies)
     conv, final = ask(lh, c, "设个带图纸的提醒，说明注意事项")

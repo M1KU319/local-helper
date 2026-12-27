@@ -3,6 +3,7 @@ from datetime import timedelta
 import json
 
 import pytest
+from decision_fixture import apply
 from test_agent_kernel import head, plan
 from test_authority import issue, remember
 from test_secretary import lh, uid
@@ -49,7 +50,7 @@ def test_signed_compatible_changes_and_independent_undo(lh, env, scope, reverse)
         changes.reverse()
     text, audit, conv, mid = ask(lh, c, *changes)
     assert audit["result"]["code"] == "ok"
-    assert audit["found"][0]["raw"] == plan(*changes).model_dump()
+    assert audit["found"][0]["raw"] == apply(plan(*changes).model_dump())
     assert counts(lh, rid) == (2, 2)
     assert head(lh, other) == untouched
     updated = head(lh, rid)
@@ -94,7 +95,7 @@ def test_no_partial_effects_and_customer_receipt(lh, env, case, reverse):
     code = audit["result"]["code"]
     assert code == {"duplicate": "duplicate_action", "two_names": "conflicting_edits",
                     "cancel": "conflicting_edits", "wrong_version": "invalid_version", "denied": "forbidden"}[case]
-    assert audit["found"][0]["raw"] == plan(*actions).model_dump()
+    assert audit["found"][0]["raw"] == apply(plan(*actions).model_dump())
     assert not audit["outcome"]["effects"] and not audit["made"]
     assert code not in text and text.count("未执行") == 2 and "改名" in text
     if case == "denied":

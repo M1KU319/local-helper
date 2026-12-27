@@ -3,6 +3,7 @@ from datetime import date, timedelta
 import json
 
 import pytest
+from decision_fixture import apply
 
 from test_agent_kernel import head, plan
 from test_authority import issue, remember
@@ -160,7 +161,7 @@ def test_commit_does_not_touch_an_independently_renamed_twin(lh, env, reverse, d
     lh.local.plan = decide
     text, audit, conv, mid = ask(lh, c)
     assert len(calls) == 1 and head(lh, one)["payload"]["text"] == "一号站"
-    assert audit["found"][0]["raw"] == plan(*pair).model_dump()
+    assert audit["found"][0]["raw"] == apply(plan(*pair).model_dump())
     if deny_move:
         assert audit["result"]["code"] == "forbidden" and not audit["outcome"]["effects"]
         assert head(lh, two) == before and counts(lh, two) == (1, 0)
@@ -199,9 +200,11 @@ def test_a_version_alias_cannot_grant_authority_via_feedback(lh, env):
     text, audit, _, _ = ask(lh, c)
     initial, retry = seen
     rejected, forged = audit["found"]
-    assert initial["input"] == retry["input"] and retry["attempts"] == [rejected]
+    attempt, = retry["input"]["steps"]
+    assert attempt["code"] == "invalid_schema" and attempt["retryable"] and not attempt["data"]
+    assert initial["input"] == dict(retry["input"], steps=[]) and retry["attempts"] == [rejected]
     assert rejected["result"]["code"] == forged["result"]["code"] == "invalid_schema"
-    assert rejected["raw"]["actions"][0]["version"] == "latest"
-    assert forged["raw"]["actions"][0]["approved"] is True
+    assert rejected["raw"]["args"]["actions"][0]["version"] == "latest"
+    assert forged["raw"]["args"]["actions"][0]["approved"] is True
     assert not audit["outcome"]["effects"] and head(lh, rid) == before
     assert "已改" not in text and "invalid_schema" not in text

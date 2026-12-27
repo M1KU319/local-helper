@@ -1,5 +1,6 @@
 """Counterfactual execution with signed synthetic turns and an injected Agent decision."""
 import pytest
+from decision_fixture import apply
 
 import test_secretary_again
 from test_agent_kernel import accepted, commit, create, head, plan
@@ -36,7 +37,7 @@ def test_signed_same_effect(lh, monkeypatch, utterance):
     with lh.env.pool.connection() as conn:
         audit = ledger.head(conn, AUDIT_CORRECT, CONVERSATION + "/1")["payload"]
     attempt, = audit["found"]
-    assert attempt["raw"] == lh.local.plan and audit["result"]["code"] == "ok"
+    assert attempt["raw"] == apply(lh.local.plan) and audit["result"]["code"] == "ok"
     assert not audit["outcome"]["question"]
     actual = head(lh, TARGET)
     assert actual["seq"] > old["seq"] and actual["payload"]["text"] == "竹片 4"

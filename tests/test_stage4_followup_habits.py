@@ -105,16 +105,16 @@ def test_full_overflow_never_reports_an_undispatched_inventory(lh):
 
 
 def test_signed_memo_stages_read_only_their_own_authorized_habits(desk, monkeypatch, request):
-    from local_helper import agent
+    from local_helper import rendering
     sizes = []
-    measure = agent.measure
+    measure = rendering.measure
 
     def meter(req, *args, **kw):
         if req.task in ("memo", "infer"):
             sizes.append((req.task, len(req.prompt)))
         return measure(req, *args, **kw)
 
-    monkeypatch.setattr(agent, "measure", meter)
+    monkeypatch.setattr(rendering, "measure", meter)
     client = desk.client()
     seqs = habits(desk, client, 300)
     queue(desk, client)

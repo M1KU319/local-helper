@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from decision_fixture import apply, call, packet, terminal
 from test_agent_kernel import create, head, lh, plan
 from test_authority import remember
 from test_secretary_memory import ask, heads, picks_all_facts
@@ -29,14 +30,17 @@ def test_private_overlap_through_actual_page_and_sender(lh, monkeypatch, mode):
     calls = []
 
     def choose(prompt):
-        context = json.loads(prompt.splitlines()[-1])["input"]
+        context = packet(prompt)["input"]
+        if context["steps"] and context["steps"][-1]["name"] == "changes.apply":
+            assert context["steps"][-1]["code"] == "ok"
+            return terminal()
         calls.append(context)
         assert not context["memory"]
         if delivered and "page" not in context:
-            return dict(read=dict(resource="memory", contains="864215", limit=1), actions=[], question=None)
-        return dict(plan(create(proposed)).model_dump(), supplement=True)
+            return call("catalog.read", dict(resource="memory", contains="864215", limit=1))
+        return apply(plan(create(proposed)).model_dump())
 
-    lh.local.plan = choose
+    lh.local.decision = choose
     lh.local.prepare = picks_all_facts
     start = len(lh.cloud.bodies)
     conv, answer = ask(lh, c, REQUEST)
@@ -45,6 +49,7 @@ def test_private_overlap_through_actual_page_and_sender(lh, monkeypatch, mode):
         turn = ledger.turn_head(conn, conv, 1)["payload"]
     assert PRIVATE not in json.dumps(calls[0], ensure_ascii=False)
     assert len(calls) == 1 + int(delivered)
+    assert [s["name"] for s in turn["steps"]] == ["catalog.read"] * int(delivered) + ["changes.apply"]
     if delivered:
         item, = calls[1]["page"]["items"]
         assert item["id"] == key and item["line"] == PRIVATE

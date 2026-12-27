@@ -8,6 +8,7 @@ import pytest
 from local_helper import erase, runtime
 from local_helper.secretary import AUDIT_INFERRED, FACT, HABIT, MESSAGE, REMINDER, ledger, wire
 from local_helper.secretary.client import OuterError, follow
+from decision_fixture import call, packet, terminal
 from test_agent_kernel import ZONE, create, lh, plan, uid
 from test_authority import remember
 from test_secretary import revoke
@@ -52,17 +53,17 @@ def test_signed_page_authority_at_dispatch(lh, monkeypatch, mode, access, reques
     conv, n = (origin, 2) if resource == "history" else (uid(), 1)
     original = lh.app.assistant
     profile = original.policy.model_copy(update=dict(
-        stages=["actions", "local"], context_mode="catalog", history=0, auto_followup=False, retries=1))
+        context_mode="catalog", history=0, auto_followup=False, retries=1))
     agent = lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
     render, transport = agent.renderer.prepare, httpx.Client.send
     cut, rendered, sent = [], [], []
     prior = int(mode in ("retry", "reread"))
-    query = dict(read=dict(resource=resource, ids=[key]), actions=[], question=None)
+    query = call("catalog.read", dict(resource=resource, ids=[key]))
 
     def prepare(task):
         # Keep real rendering, metering, schema and dispatch. Only schedule the intervening change.
         dispatch = render(task)
-        if task.name != "actions":
+        if task.name != "decide":
             return dispatch
         if page := task.context.get("page"):
             row, = page["items"]
@@ -89,7 +90,7 @@ def test_signed_page_authority_at_dispatch(lh, monkeypatch, mode, access, reques
             body = json.loads(request.content)
             if body["max_tokens"] != 1:
                 prompt = body["messages"][-1]["content"][-1]["text"]
-                sent.append((SECRET in prompt, "actions" in body["response_format"]["json_schema"]["schema"]["properties"]))
+                sent.append((SECRET in prompt, "action" in body["response_format"]["json_schema"]["schema"]["properties"]))
         return transport(self, request, *args, **kwargs)
 
     def choose(prompt):
@@ -97,10 +98,10 @@ def test_signed_page_authority_at_dispatch(lh, monkeypatch, mode, access, reques
         if not data["input"].get("page") and not data["attempts"]:
             return query
         if prior and not cut:
-            return query if mode == "reread" else {"actions": [], "question": None, "echo": SECRET}
-        return dict(plan().model_dump(), answer_ids=[])
+            return query if mode == "reread" else {**terminal(), "echo": SECRET}
+        return terminal(answer_ids=[])
 
-    lh.local.plan = choose
+    lh.local.decision = choose
     monkeypatch.setattr(agent.renderer, "prepare", prepare)
     monkeypatch.setattr(httpx.Client, "send", transfer)
     with lh.env.pool.connection() as conn:
@@ -162,29 +163,42 @@ def test_signed_gateway_authority_at_dispatch(lh, monkeypatch, stage, access, re
     c = lh.client()
     original = lh.app.assistant
     retry = stage == "search-retry"
-    steps = ["local"] if stage == "answer" else ["search", "local"]
+    conv, _, source, version = private_source(lh, c, "history", monkeypatch)
     policy = original.policy.model_copy(update=dict(
-        stages=steps, history=1, auto_followup=False, retries=1, expand_queries=False))
+        history=1, auto_followup=False, retries=1, expand_queries=False))
     agent = lh.app._assistant = runtime.configured(original.agent.model, original.name, policy, health=original.health)
     render, transport = agent.renderer.prepare, httpx.Client.send
-    conv, _, source, version = private_source(lh, c, "history", monkeypatch)
     rendered, sent, cut = [], [], []
     answer = "已核对合成手稿标记"
     lh.local.answers[LOCAL_ANSWER] = dict(points=[], open=[], answer=answer)
-    lh.local.keywords = [""] if retry else ["蕨类样本"]
+
+    def decide(prompt):
+        view = packet(prompt)
+        if stage == "answer" or any(s["name"] == "personal.search" and s["code"] == "ok" for s in view["input"]["steps"]):
+            return terminal()
+        keywords = [""] if retry and not view["attempts"] else ["蕨类样本"]
+        return call("personal.search", {"keywords": keywords, "from": None, "to": None})
+
+    lh.local.decision = decide
 
     def prepare(task):
         dispatch = render(task)
-        if task.name != stage.partition("-")[0]:
-            return dispatch
-        assert SECRET in task.context["history"] and SECRET not in task.context["question"]
-        assert task.stream == (task.name == "answer")
-        rendered.append(task.name)
-        if retry and len(rendered) == 1:
-            return dispatch
-        if retry:
-            assert task.feedback[-1]["result"]["code"] == "empty_keyword"
-            lh.local.keywords = ["蕨类样本"]
+        if stage == "answer":
+            if task.name != "answer":
+                return dispatch
+            assert task.stream and SECRET in task.context["history"] and SECRET not in task.context["question"]
+            rendered.append("answer")
+        else:
+            if task.name != "decide" or any(
+                    step["name"] == "personal.search" and step["code"] == "ok" for step in task.context["steps"]):
+                return dispatch
+            assert not task.stream and SECRET in json.dumps(task.context["history"], ensure_ascii=False)
+            assert SECRET not in task.context["user"]
+            rendered.append("search")
+            if retry and len(rendered) == 1:
+                return dispatch
+            if retry:
+                assert task.feedback[-1]["result"]["code"] == "empty_keyword"
         if access == "revoke":
             revoke(lh.env, c.device_id)
         elif access == "erase":
@@ -200,7 +214,7 @@ def test_signed_gateway_authority_at_dispatch(lh, monkeypatch, stage, access, re
             if body["max_tokens"] != 1:
                 schema = body["response_format"]["json_schema"]["schema"]["properties"]
                 prompt = body["messages"][-1]["content"][-1]["text"]
-                name = "search" if "keywords" in schema else "answer" if "answer" in schema else "other"
+                name = "decide" if "action" in schema else "answer" if "answer" in schema else "other"
                 if name == "answer":
                     assert body["stream"] is True
                 sent.append((name, SECRET in prompt))
@@ -222,8 +236,16 @@ def test_signed_gateway_authority_at_dispatch(lh, monkeypatch, stage, access, re
     lh.wait(lambda: not any(t.name == f"turn {conv}/2" for t in threading.enumerate()))
     assert rendered == [stage.partition("-")[0]] * (1 + retry) and len(cut) == 1
     before, after = sent[:cut[0]], sent[cut[0]:]
-    assert not lh.cloud.bodies and not audit(lh, conv, 2)
-    assert [name for name, private in before if private] == ["search"] * retry
+    assert not lh.cloud.bodies
+    current = audit(lh, conv, 2)
+    # Each terminal answer now creates an empty local receipt. Revocation
+    # before choosing an answer cannot create even that empty receipt.
+    if access == "allow" or (access == "revoke" and stage == "answer"):
+        assert current and not current["outcome"]["effects"] and not current["made"]
+    else:
+        assert not current
+    # A streaming answer is explicitly selected by the previous decide request.
+    assert [name for name, private in before if private] == ["decide"] * (retry or stage == "answer")
     with lh.env.pool.connection() as conn:
         row, turn = ledger.head(conn, MESSAGE, source), ledger.turn_head(conn, conv, 2)
         assert not conn.execute("SELECT 1 FROM records WHERE seq>%s AND kind=ANY(%s) AND erased_by IS NULL",
@@ -237,9 +259,11 @@ def test_signed_gateway_authority_at_dispatch(lh, monkeypatch, stage, access, re
         assert response["end"]["type"] == turn["payload"]["status"] == "done"
         assert turn["payload"]["answered_by"] == "local"
         assert response["text"] == turn["payload"]["answer"] == answer
-        assert after == ([("search", True)] if stage != "answer" else []) + [("answer", True)]
+        assert after == ([("decide", True)] * 2 if stage != "answer" else []) + [("answer", True)]
         if stage != "answer":
-            assert [x["result"]["code"] for x in turn["payload"]["retrieval"]] == ["empty_keyword"] * retry + ["ok"]
+            retrieval = turn["payload"]["retrieval"]
+            assert [x["result"]["code"] for x in retrieval] == ["empty_keyword"] * retry + ["ok"]
+            assert [x["raw"]["keywords"] for x in retrieval] == [[""]] * retry + [["蕨类样本"]]
     elif access == "erase":
         assert not row and not turn and not after
         assert response["end"]["type"] == "error" and response["end"]["error"] == "erased"
@@ -260,7 +284,7 @@ def test_device_change_during_signed_read(lh, monkeypatch, stage, change):
     conv, _, key, version = private_source(lh, c, "history", monkeypatch)
     original = lh.app.assistant
     profile = original.policy.model_copy(update=dict(
-        stages=["actions", "local"], context_mode="catalog", history=0, auto_followup=False, retries=0))
+        context_mode="catalog", history=0, auto_followup=False, retries=0))
     lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
     calls, changed = [], []
     head = ledger.head

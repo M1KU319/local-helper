@@ -2,19 +2,21 @@
 import json
 
 import pytest
+from decision_fixture import apply, call, packet, terminal
 from privacy_decision import LOCAL
 
 from test_agent_kernel import accepted, commit, create, head, lh, plan, uid
 from test_stage3_actions import counts
-from test_stage4_budget import read, rename
+from test_stage4_budget import rename
 from test_stage4_followup_budget import seed
 from test_stage4_sources import audit, send
 from test_stage4_workflow import saved
-from test_stage4_workflow_holdout import install
+from test_stage4_retrieval import policy
 
 from local_helper import inference, runtime
 from local_helper.contracts import Reply
 from local_helper.secretary import AUDIT_ASKED, REMINDER, consent
+from local_helper.secretary.client import follow
 
 
 def exposed(sources):
@@ -30,34 +32,36 @@ def test_catalog_read_is_evidence_across_batches_of_one_signed_message(lh, chang
     rid = audit(lh, origin)["outcome"]["effects"][0]["id"]
     start = head(lh, rid)
     assert saved(lh, origin)["stay"] and not lh.cloud.bodies
-    pages, writes = [], []
-
-    def between(context):
-        if changed and context["completed"] == ["actions"]:
-            # Only after the first batch has been committed and before the next snapshot.
-            other = dict(tool="rename", target=rid, version=start["seq"], text=concurrent)
-            commit(lh, accepted(lh, c.device_id), plan(other))
-
-    flow = install(lh, "actions", "actions", "answer", alter=between,
-                   context_mode="catalog", retries=1, auto_followup=False)
+    pages, writes, decisions = [], [], []
+    policy(lh, context_mode="catalog", retries=1, auto_followup=False)
 
     def choose(prompt):
-        data = json.loads(prompt.splitlines()[-1])
+        data = packet(prompt)
         context = data["input"]
         assert not context["reminders"]
+        steps = context["steps"]
+        decisions.append(steps)
+        if not steps or steps[-1]["code"] == "stale":
+            return call("catalog.read", dict(resource="reminders", ids=[rid]))
         if page := context.get("page"):
             row, = page["items"]
             assert row["id"] == rid
             pages.append(row)
-        if not context.get("completed"):
-            return plan().model_dump() if pages else read(ids=[rid])
-        if not context.get("page") and data["attempts"] and data["attempts"][-1]["result"]["code"] == "stale":
-            return read(ids=[rid])
+        if len(steps) == 1:
+            # Deliberately commit an empty first transaction. It cannot modify the
+            # source or obtain additional permission for the second transaction.
+            return apply(plan().model_dump())
+        if steps[-1]["code"] == "ok":
+            if steps[-1]["evidence"]["batch"] == 2:
+                return terminal()
+            if changed:
+                other = dict(tool="rename", target=rid, version=start["seq"], text=concurrent)
+                commit(lh, accepted(lh, c.device_id), plan(other))
         item = pages[-1]
         writes.append(item["version"])
-        return dict(rename(item, item["text"]+"（已核实）"), supplement=True)
+        return apply(rename(item, item["text"]+"（已核实）"))
 
-    lh.local.plan = choose
+    lh.local.decision = choose
     lh.local.prepare = dict(materials=[], question="说明核对方式", entities=[])
     lh.cloud.answers.append(["不应外发"])
     scope = dict(tools=["rename"], targets=[rid])
@@ -68,7 +72,8 @@ def test_catalog_read_is_evidence_across_batches_of_one_signed_message(lh, chang
     codes = [x["result"]["code"] for x in record["found"]]
     request.node.user_properties.append(("codes", json.dumps(codes)))
     assert codes == (["read", "ok", "stale", "read", "ok"] if changed else ["read", "ok", "ok"])
-    assert len(flow.calls) == 3 and record["observed"] == [rid]
+    assert len(decisions) == len(codes) + 1 and record["observed"] == [rid]
+    assert [s["code"] for s in decisions[-1]] == codes
     assert [p["version"] for p in pages] == writes and writes[0] == start["seq"]
     assert [p["text"] for p in pages] == ([original, concurrent] if changed else [original])
     if changed:
@@ -82,8 +87,8 @@ def test_catalog_read_is_evidence_across_batches_of_one_signed_message(lh, chang
         assert (origin, 1) in consent.unpack(sources) and set(writes) <= exposed(sources)
 
 
-@pytest.mark.parametrize("workflow", ["direct", "outline"])
-def test_initial_adaptive_view_is_counted_only_when_dispatched(lh, workflow, request):
+@pytest.mark.parametrize("describe", [False, True], ids=["before-first-call", "after-description"])
+def test_initial_adaptive_view_is_counted_only_when_dispatched(lh, describe, request):
     c, conv, ids = lh.client(), uid(), seed(lh, 17)
     rows = {i: head(lh, i)["seq"] for i in ids}
     sent = []
@@ -92,25 +97,33 @@ def test_initial_adaptive_view_is_counted_only_when_dispatched(lh, workflow, req
         def infer(self, req, abort):
             if req.task == "hush":
                 return Reply(LOCAL)
-            if req.task in ("actions", "outline"):
-                data = json.loads(req.prompt.splitlines()[-1])["input"]
+            if req.task == "decide":
+                data = packet(req.prompt)["input"]
+                assert "description" not in data and "changes.apply" in data["tools"]
                 sent.append((req.task, {r["id"]: r["version"] for r in data["reminders"]}))
-                return Reply(dict(steps=["核对"], checks=["版本"]) if req.task == "outline" else plan().model_dump())
+                return Reply(terminal("describe", name="changes.apply"))
             pytest.fail(f"unexpected task {req.task}")
 
     profile = inference.profile(None)
-    policy = profile.model_copy(update=dict(
-        workflow=workflow, context_mode="adaptive", initial_chars=48000, auto_followup=False,
-        context_limits={**profile.context_limits, "actions": 2000, "outline": 24000}))
-    lh.app._assistant = runtime.configured(Local(), "local-test", policy)
-    event = send(c, conv, uid(), "核对筛选结果", dict(tools=["rename"], local_only=True))
+    # The initial snapshot fits only in the second case. Adding the real tool
+    # description then exceeds that same cap with no further model dispatch.
+    limit = 6500 if describe else 2000
+    settings = profile.model_copy(update=dict(
+        context_mode="adaptive", initial_chars=48000, auto_followup=False,
+        context_limits={**profile.context_limits, "decide": limit}))
+    lh.app._assistant = runtime.configured(Local(), "local-test", settings)
+    mid, scope = uid(), dict(tools=["rename"], local_only=True)
+    event = follow(c.send(conv, mid, "核对筛选结果", scope=scope))
+    replay = follow(c.send(conv, mid, "核对筛选结果", scope=scope))
     record = audit(lh, conv)
-    assert record["result"]["code"] == "context_limit" and "未执行" in event["text"]
+    assert event["end"]["type"] == replay["end"]["type"] == "error"
+    assert event["end"]["error"] == replay["end"]["error"] == record["result"]["code"] == "context_limit"
+    assert "未执行" in event["end"]["detail"] and "未执行" in replay["end"]["detail"]
     assert not record["outcome"]["effects"] and not lh.cloud.bodies
-    assert sent == ([("outline", rows)] if workflow == "outline" else [])
+    assert sent == ([("decide", rows)] if describe else [])
     blocked = record["found"][-1]
-    assert blocked["task"] == "actions" and blocked["raw"] is None
-    assert blocked["result"]["evidence"]["size"] > 2000
+    assert blocked["task"] == "decide" and blocked["raw"] is None
+    assert blocked["result"]["evidence"]["size"] > limit
     assert lh.scalar("SELECT count(*) FROM records WHERE kind=%s", REMINDER) == len(ids)
     delivered = sent[0][1] if sent else {}
     sources = exposed(audit(lh, conv, kind=AUDIT_ASKED)["seen"])

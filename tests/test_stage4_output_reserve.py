@@ -6,7 +6,7 @@ import pytest
 from conftest import reply
 
 from local_helper import inference
-from local_helper.agent import LocalAgent
+from local_helper.rendering import Renderer
 from local_helper.contracts import Conflict, Reply, Task
 from local_helper.models import THINK_TOKENS
 from local_helper.vision import Vision
@@ -36,7 +36,7 @@ def limited(settings, name, tokens):
 
 @pytest.mark.parametrize("name,efforts,actual", [
     ("answer", ["none", "low"], "low"), ("why", ["none", "low"], "low"), ("infer", ["none", "low"], "low"),
-    ("actions", ["none", "low"], "none"), ("actions", ["low"], "low"), ("answer", ["none"], "none"),
+    ("decide", ["none", "low"], "none"), ("decide", ["low"], "low"), ("answer", ["none"], "none"),
 ])
 @pytest.mark.parametrize("short", [0, 1])
 def test_http_reserve_matches_reasoning_at_the_limit(name, efforts, actual, short):
@@ -44,7 +44,7 @@ def test_http_reserve_matches_reasoning_at_the_limit(name, efforts, actual, shor
     model = adapter(efforts, calls)
     model.count_tokens = lambda request: 173
     reserve = settings.budget(name, job.schema)[0] + (THINK_TOKENS if actual != "none" else 0)
-    agent = LocalAgent(model, limited(settings, name, 173 + reserve - short))
+    agent = Renderer(model, limited(settings, name, 173 + reserve - short))
     if short:
         with pytest.raises(Conflict) as e:
             agent.decide(job)
@@ -64,7 +64,7 @@ def test_http_reserve_matches_reasoning_at_the_limit(name, efforts, actual, shor
 
 def test_interleaved_requests_share_no_reasoning_snapshot():
     efforts, calls = ["none"], []
-    agent = LocalAgent(adapter(efforts, calls), inference.profile(None))
+    agent = Renderer(adapter(efforts, calls), inference.profile(None))
     first = agent.prepare(task("answer"))
     efforts[:] = ["low"]
     second = agent.prepare(task("answer"))
@@ -90,16 +90,16 @@ def test_replacement_adapter_can_report_a_different_reserve(custom):
     model = Model()
     if custom:
         model.output_reserve = lambda request: request.tokens + 317
-    info = LocalAgent(model, settings).decide(job).usage["budget"]
+    info = Renderer(model, settings).decide(job).usage["budget"]
     assert info["meter"] == "utf8_estimate" and info["reserve"] == sent[0].tokens + (317 if custom else 0)
     with pytest.raises(Conflict, match="context_limit"):
-        LocalAgent(model, limited(settings, job.name, info["input_tokens"] + info["reserve"] - 1)).decide(job)
+        Renderer(model, limited(settings, job.name, info["input_tokens"] + info["reserve"] - 1)).decide(job)
     assert len(sent) == 1
 
 
 def test_no_metadata_call_when_the_prompt_alone_is_too_long():
     calls = []
-    agent = LocalAgent(adapter(["low"], calls), limited(inference.profile(None), "why", 1))
+    agent = Renderer(adapter(["low"], calls), limited(inference.profile(None), "why", 1))
     with pytest.raises(Conflict, match="context_limit"):
         agent.decide(task("why"))
     assert calls == []
@@ -114,7 +114,7 @@ def test_adapter_may_not_reduce_the_requested_output():
             pytest.fail("invalid reserve must never reach generation")
 
     with pytest.raises(ValueError, match="invalid output reserve"):
-        LocalAgent(Model(), inference.profile(None)).decide(task("why"))
+        Renderer(Model(), inference.profile(None)).decide(task("why"))
 
 
 def invoke(assistant, job):

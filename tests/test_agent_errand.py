@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_helper import runtime, erase
-from local_helper.contracts import Conflict, Plan, Policy, Reply
+from local_helper.contracts import Conflict, LocalBatch, Policy, Reply
 from local_helper.projections import errand as work
 from local_helper.secretary import AUDIT_REMEMBER, FACT, consent, errands, kernel, ledger, memory
 
@@ -13,7 +13,7 @@ from local_helper.secretary import AUDIT_REMEMBER, FACT, consent, errands, kerne
 EID = "2026-12-20-153012"
 KEY = EID + "/s1"
 RAW = {"actions": [dict(tool="remember", kind="fact", line="离线样本甲", starts=None, ends=None,
-                        replaces=None, version=None, values=[])], "question": None}
+                        replaces=None, version=None, values=[])]}
 
 
 @pytest.mark.parametrize("payload,expected", [
@@ -35,6 +35,7 @@ def job(env, tmp_path, monkeypatch):
     calls, privacy = [], []
 
     def decide(task, abort):
+        assert task.name == "errand" and set(task.schema["properties"]) == {"actions"}
         calls.append(task.context)
         return Reply(RAW, {"model": "fixture"})
 
@@ -66,21 +67,21 @@ def test_memory_stays_local_and_source_erasure_removes_trace(job, env):
         assert p["said_in"] is None
         assert p["hush"] is True and p["origin"]["errand"] == {"id": EID, "step": KEY}
         assert consent.Errand(EID) in consent.unpack(p["seen"])
-    kernel.errand(app, row, Plan.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
+    kernel.errand(app, row, LocalBatch.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
     assert env.scalar("SELECT count(*) FROM records WHERE kind = %s", FACT) == 1
     erase.execute(env.pool, env.ctx.blobs, erase.Scope(errand=EID), by="测试", screenpipe=None, memory_files=app.memory_files())
     with env.pool.connection() as conn:
         assert not ledger.head(conn, AUDIT_REMEMBER, KEY)
         assert not ledger.head(conn, FACT, mid)
     with pytest.raises(errands.Erased):
-        kernel.errand(app, row, Plan.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
+        kernel.errand(app, row, LocalBatch.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
 
 
 def test_profile_cannot_enable_an_unavailable_tool(job, env):
     app, row, settings, calls, privacy = job
     settings.tools.remove("remember")
     with pytest.raises(Conflict, match="tool_unavailable"):
-        kernel.errand(app, row, Plan.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
+        kernel.errand(app, row, LocalBatch.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
     errands.handle(app, row)
     assert not calls and privacy
     with env.pool.connection() as conn:
@@ -92,11 +93,11 @@ def test_forgery_and_revocation_before_commit_reject_the_entire_batch(job, env):
     app, row, settings, *_ = job
     forged = {**row, "payload": dict(said="其他来源", typed="其他来源")}
     with pytest.raises(Conflict, match="unauthorized"):
-        kernel.errand(app, forged, Plan.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
+        kernel.errand(app, forged, LocalBatch.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
     with env.pool.connection() as conn:
         conn.execute("UPDATE devices SET revoked_at=now() WHERE device_id=%s", (row["device_id"],))
     with pytest.raises(Conflict, match="revoked"):
-        kernel.errand(app, row, Plan.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
+        kernel.errand(app, row, LocalBatch.model_validate(RAW), True, [], enabled=settings.tools, stamp={"model":"fixture", "prompt":"fixture"})
     assert not env.scalar("SELECT count(*) FROM errand_seen")
     assert not env.scalar("SELECT count(*) FROM records WHERE kind=ANY(%s)", [AUDIT_REMEMBER, FACT])
 
@@ -106,7 +107,7 @@ def test_forgery_and_revocation_before_commit_reject_the_entire_batch(job, env):
     {**RAW["actions"][0], "replaces": "f1", "version": 1},
 ])
 def test_errand_cannot_replace_existing_state_or_operate_other_tools(change):
-    plan = Plan.model_validate({"actions": [change], "question": None})
+    plan = LocalBatch.model_validate({"actions": [change]})
     with pytest.raises(Conflict, match="unauthorized_errand_tool"):
         kernel.errand(None, {}, plan, False, [], enabled=Policy().tools)
 
@@ -118,7 +119,7 @@ def test_errand_ban_notice_matches_enforcement(job, env, status):
     folder.mkdir()
     action = dict(RAW["actions"][0], kind="ban", enforcement=status, deny=None)
     app.assistant = runtime.Assistant(SimpleNamespace(
-        decide=lambda task, abort: Reply(dict(actions=[action], question=None))), "fixture")
+        decide=lambda task, abort: Reply(dict(actions=[action]))), "fixture")
     errands.handle(app, row)
     notice = (folder / "noted.txt").read_text()
     with env.pool.connection() as conn:

@@ -3,6 +3,7 @@ import json
 from unicodedata import normalize
 
 import pytest
+from decision_fixture import apply, terminal
 
 from test_agent_kernel import create, head, lh, plan, uid
 from test_secretary import LOCAL_ANSWER, SUPPLEMENT
@@ -23,7 +24,14 @@ def receipt(h, c, conv, *, question=None, supplement=False):
     text = "请创建验收观察提醒。" + ("另请说明用纸。" if supplement else "")
     h.local.plan = dict(plan(create(TITLE), question=question).model_dump(), supplement=supplement)
     first = send(c, conv, mid, text)
+    moves = list(h.local.moves)
     replay = send(c, conv, mid, text)
+    assert h.local.moves == moves
+    assert moves[0] == apply(h.local.plan) and set(moves[0]["args"]) == {"actions"}
+    if supplement:
+        assert moves[-1] == terminal()
+    else:
+        assert moves == [moves[0], terminal("question", text=question)]
     message = first["end"]["message"]["text"]
     synced, = [i["message"]["text"] for i in c.sync("0")["items"]
                if i.get("message", {}).get("id") == conv + "/1"]
@@ -32,7 +40,9 @@ def receipt(h, c, conv, *, question=None, supplement=False):
         turn = ledger.answered(conn, conv, 1)["payload"]
     assert message == first["text"] == replay["text"] == replay["end"]["message"]["text"]
     assert message == synced == turn["answer"] == chunks
-    effect, = audit(h, conv)["outcome"]["effects"]
+    outcome = audit(h, conv)["outcome"]
+    assert outcome["question"] == question
+    effect, = outcome["effects"]
     rid = effect["id"]
     p = head(h, rid)["payload"]
     assert p["text"] == TITLE and p["status"] == "active" and counts(h, rid) == (1, 0)

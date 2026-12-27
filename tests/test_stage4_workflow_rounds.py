@@ -3,21 +3,22 @@ from copy import deepcopy
 import json
 
 import pytest
+from decision_fixture import apply, terminal
 
 from test_agent_kernel import ZONE, accepted, commit, create, head, lh, plan, uid
 from test_agent_replacement import Tape, audit
 from test_authority import remember
 from test_secretary import Lh
 from test_stage3_actions import counts
-from test_stage4_workflow import names, saved
+from test_stage4_workflow import consistent, delivered, names, saved, search
 
 from local_helper import query, runtime
-from local_helper.contracts import Policy, Reply
+from local_helper.contracts import Policy
 from local_helper.secretary import kernel
 from local_helper.secretary.client import follow
 
 
-ROUTE = ["search", "actions", "search", "actions", "local"]
+TOOLS = ["personal.search", "changes.apply", "personal.search", "changes.apply"]
 FIRST, SECOND = "档案甲", "档案乙"
 TEXT = "查过资料后建第一项，再按结果复查，另建第二项。"
 SCOPE = dict(tools=["remind"], local_only=True)
@@ -25,34 +26,27 @@ SCOPE = dict(tools=["remind"], local_only=True)
 
 class Rounds(Tape):
     def __init__(self, supplement, second=None, deny_first=False):
-        super().__init__(self.batch)
+        super().__init__(self.propose)
         self.supplement, self.second = supplement, second
         self.deny_first = deny_first
-        self.routes = []
 
-    def route(self, task, abort):
-        self.routes.append(deepcopy(task))
-        return Reply(dict(step=ROUTE[len(task.context["completed"])]))
-
-    def decide(self, task, abort):
-        if task.name == "search":
-            self.calls.append(task)
-            completed = task.context.get("completed", [])
-            if completed and self.deny_first:
-                assert completed[-1]["code"] == "scope_denied" and not completed[-1]["effects"]
-                keyword = SECOND
-            else:
-                keyword = completed[-1]["effects"][0]["id"] if completed else FIRST
-            return Reply({"keywords": [keyword], "from": None, "to": None})
-        return super().decide(task, abort)
-
-    def batch(self, task):
-        first = sum(t.name == "actions" for t in self.calls) == 1
-        if first:
-            actions = [remember("不可写的私密备注") if self.deny_first else create(FIRST)]
-        else:
+    def propose(self, task):
+        steps = task.context["steps"]
+        if not steps:
+            return search(FIRST)
+        if len(steps) == 1:
+            command = remember("不可写的私密备注") if self.deny_first else create(FIRST)
+            return apply(plan(command).model_dump())
+        if len(steps) == 2:
+            first = steps[-1]
+            if self.deny_first:
+                assert first["code"] == "scope_denied" and not first["data"].get("effects")
+                return search(SECOND)
+            return search(first["data"]["effects"][0]["id"])
+        if len(steps) == 3 or steps[-1]["code"] == "stale":
             actions = self.second(task) if self.second else [create(SECOND)]
-        return dict(plan(*actions).model_dump(), supplement=self.supplement)
+            return apply(plan(*actions).model_dump())
+        return terminal("answer" if self.supplement else "finish")
 
 
 def send(c, conv, mid, scope=SCOPE):
@@ -73,18 +67,21 @@ def test_signed_search_write_search_write_then_replay(lh, monkeypatch, supplemen
 
     monkeypatch.setattr(query, "search", lookup)
     response = send(c, conv, mid)
-    before = (names(agent), len(agent.routes), searched.copy())
+    before = (names(agent), len(delivered(agent)), searched.copy())
     replay = send(c, conv, mid)
-    assert before == (names(agent), len(agent.routes), searched)
+    assert before == (names(agent), len(delivered(agent)), searched)
     assert not lh.cloud.bodies and not lh.local.prompts
-    actual = [(e["decision"]["step"], e["result"]["code"]) for e in saved(lh, conv)["workflow"]]
+    turn = saved(lh, conv)
+    actual = [(e["name"], e["code"]) for e in turn["steps"]]
     request.node.user_properties.append(("rounds", json.dumps(dict(route=actual,
         calls=names(agent), written=lh.scalar("SELECT count(*) FROM chat_reminders"),
         status=response["end"]["type"], replay=replay["end"]["type"]))))
-    assert actual == [(name, "ok") for name in ROUTE]
+    assert actual == [(name, "ok") for name in TOOLS]
     assert response["end"]["type"] == replay["end"]["type"] == "done"
     assert response["text"] == replay["text"] == saved(lh, conv)["answer"]
-    assert names(agent) == ROUTE[:-1] + (["answer", "supplement"] if supplement else [])
+    assert names(agent) == TOOLS + ["answer" if supplement else "finish"]
+    assert [t.name for t in agent.calls if t.name in ("answer", "supplement")] == (
+        ["answer", "supplement"] if supplement else [])
     assert ("本地响应" in response["text"]) == supplement
     assert lh.scalar("SELECT count(*) FROM chat_reminders") == 2
     first, second = audit(lh, conv)["outcome"]["effects"]
@@ -93,16 +90,15 @@ def test_signed_search_write_search_write_then_replay(lh, monkeypatch, supplemen
         rid = effect["id"]
         assert counts(lh, rid) == (1, 0) and head(lh, rid)["payload"]["text"] == label
         assert response["text"].count(rid) == 1 and label in response["text"]
-    feedback = agent.routes[-1].feedback
-    assert [e["step"] for e in feedback] == ROUTE[:-1]
+    consistent(agent, turn)
+    feedback = delivered(agent)[-1].context["steps"]
+    assert [e["name"] for e in feedback] == TOOLS
     for batch, result, event in ((1, first, feedback[1]), (2, second, feedback[3])):
-        assert event["batch"] == batch and event["code"] == "ok" and event["effects"] == [result]
-    for i, request in enumerate(agent.routes):
-        assert request.context["input"]["permissions"]["tools"] == ["remind"]
-        assert request.context["completed"] == ROUTE[:i] and request.feedback == feedback[:i]
-    tasks = [t for t in agent.calls if t.name in ("search", "actions")]
-    for i, request in enumerate(tasks):
-        assert request.context.get("completed", []) == list(feedback[:i])
+        assert event["evidence"]["batch"] == batch and event["code"] == "ok"
+        assert event["data"]["effects"] == [result]
+    for i, task in enumerate(delivered(agent)):
+        assert task.context["permissions"]["tools"] == ["remind"]
+        assert task.context["steps"] == feedback[:i]
 
 
 @pytest.mark.parametrize("case, code", [
@@ -116,12 +112,12 @@ def test_second_batch_is_atomic_and_cannot_reuse_a_committed_action(lh, case, co
     def second(task):
         row, = task.context["reminders"]
         assert row["text"] == FIRST
-        assert row["id"] == task.context["completed"][1]["effects"][0]["id"]
+        assert row["id"] == task.context["steps"][1]["data"]["effects"][0]["id"]
         assert task.context["permissions"]["tools"] == scope["tools"]
         if case == "scope":
             # No change to the offered protocol can change the signed scope.
             task.context["permissions"]["tools"].append("cancel")
-            task.context["completed"][1]["effects"][0]["id"] = "forged"
+            task.context["steps"][1]["data"]["effects"][0]["id"] = "forged"
             invalid = dict(tool="cancel", target=row["id"], version=row["version"])
         elif case == "version":
             invalid = dict(tool="rename", target=row["id"], version=row["version"]+1, text="越过版本")
@@ -132,15 +128,16 @@ def test_second_batch_is_atomic_and_cannot_reuse_a_committed_action(lh, case, co
     agent = Rounds(False, second)
     lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="full", retries=0, auto_followup=False))
     response = send(c, conv, mid, scope)
-    before = names(agent), len(agent.routes)
+    before = names(agent), len(delivered(agent))
     replay = send(c, conv, mid, scope)
-    assert before == (names(agent), len(agent.routes))
+    assert before == (names(agent), len(delivered(agent)))
     assert response["end"]["type"] == replay["end"]["type"] == "done" and not lh.cloud.bodies
-    assert names(agent) == ROUTE[:-1] and len(agent.routes) == len(ROUTE)
-    stages = agent.routes[-1].feedback
-    assert [s["code"] for s in stages] == ["ok", "ok", "ok", code]
-    assert stages[-1]["batch"] == 2 and not stages[-1].get("effects")
-    first, = stages[1]["effects"]
+    assert names(agent) == TOOLS + ["finish"]
+    consistent(agent, saved(lh, conv))
+    steps = delivered(agent)[-1].context["steps"]
+    assert [s["code"] for s in steps] == ["ok", "ok", "ok", code]
+    assert steps[-1]["evidence"]["batch"] == 2 and not steps[-1]["data"].get("effects")
+    first, = steps[1]["data"]["effects"]
     rid = first["id"]
     assert head(lh, rid)["payload"]["text"] == FIRST and counts(lh, rid) == (1, 0)
     assert lh.scalar("SELECT count(*) FROM chat_reminders") == 1
@@ -151,7 +148,7 @@ def test_second_batch_is_atomic_and_cannot_reuse_a_committed_action(lh, case, co
     text = response["text"]
     assert text == replay["text"] == saved(lh, conv)["answer"]
     assert FIRST in text and rid in text and "未执行" in text and SECOND not in text
-    assert "forged" not in json.dumps(saved(lh, conv)["workflow"])
+    assert "forged" not in json.dumps(saved(lh, conv)["steps"])
 
 
 def test_second_batch_stale_refresh_cannot_reexecute_first(lh):
@@ -163,7 +160,7 @@ def test_second_batch_stale_refresh_cannot_reexecute_first(lh):
         row, = task.context["reminders"]
         rid = row["id"]
         versions.append(row["version"])
-        assert task.context["completed"][1]["effects"][0]["id"] == rid
+        assert task.context["steps"][1]["data"]["effects"][0]["id"] == rid
         if len(versions) == 1:
             changed = dict(tool="rename", target=rid, version=row["version"], text="另端刚改的档案")
             commit(lh, accepted(lh, c.device_id), plan(changed))
@@ -178,7 +175,8 @@ def test_second_batch_stale_refresh_cannot_reexecute_first(lh):
     assert response["end"]["type"] == "done", response["end"]
     assert send(c, conv, mid, scope)["text"] == response["text"]
     assert not lh.cloud.bodies and len(versions) == 2 and versions[0] < versions[1]
-    assert names(agent) == ROUTE[:-1] + ["actions"]
+    assert names(agent) == TOOLS + ["changes.apply", "finish"]
+    consistent(agent, saved(lh, conv))
     a, b = audit(lh, conv)["outcome"]["effects"]
     assert a["id"] == b["id"] and counts(lh, a["id"]) == (3, 2)
     assert lh.scalar("SELECT count(*) FROM chat_reminders") == 1
@@ -212,8 +210,8 @@ def test_lost_second_reply_replays_verified_results_after_restart(env, tmp_path,
         c.url = restarted.url
         c.hello()
         replay = send(c, conv, mid)
-        assert executed == ["scope_denied" if deny_first else "ok", "ok"] and len(agent.routes) == 4
-        assert names(agent) == ROUTE[:-1] and not restarted.cloud.bodies
+        assert executed == ["scope_denied" if deny_first else "ok", "ok"] and len(delivered(agent)) == 4
+        assert names(agent) == TOOLS and not restarted.cloud.bodies
         outcome = audit(restarted, conv)["outcome"]
         assert [i["status"] for i in outcome["items"]] == [
             "needs_authorization" if deny_first else "executed", "executed"]

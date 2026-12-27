@@ -2,6 +2,7 @@
 import json
 
 import pytest
+from decision_fixture import call, packet, terminal
 from test_secretary import WHICH, lh, revoke, uid
 from test_secretary_again import put
 from test_secretary_why import given
@@ -13,6 +14,16 @@ from local_helper.secretary.client import follow
 
 def submit(h, client, answer, question="照明演示为什么排在傍晚？"):
     conv = uid()
+    def choose(prompt):
+        view = packet(prompt)["input"]
+        if not view["steps"]:
+            assert "history.explain" in view["tools"]
+            return call("history.explain", {})
+        step, = view["steps"]
+        assert step["name"] == "history.explain" and step["code"] == "ok"
+        return terminal()
+
+    h.local.decision = choose
     h.local.answers[WHICH] = answer
     h.cloud.answers.append(["模拟回答"])
     reply = follow(client.send(conv, uid(), question))

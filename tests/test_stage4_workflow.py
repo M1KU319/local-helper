@@ -1,7 +1,6 @@
 """Different turn strategies through the same signed entrance. No service or model."""
-from dataclasses import replace
-
 import pytest
+from decision_fixture import apply, call, terminal
 
 from test_agent_kernel import ZONE, commit, create, head, lh, plan, uid
 from test_agent_replacement import Tape, audit
@@ -12,15 +11,8 @@ from local_helper.secretary import ledger
 from local_helper.secretary.client import follow
 
 
-class Route(Tape):
-    def __init__(self, steps, decide):
-        super().__init__(decide)
-        self.steps, self.routes = steps, []
-
-    def route(self, task, abort):
-        self.routes.append(task)
-        done = task.context["completed"]
-        return Reply({"step": self.steps[len(done)]})
+def search(*keywords):
+    return call("personal.search", {"keywords": list(keywords), "from": None, "to": None})
 
 
 def saved(h, conv):
@@ -29,7 +21,25 @@ def saved(h, conv):
 
 
 def names(agent):
-    return [x.name for x in agent.calls if x.name in ("search", "actions", "why", "answer", "supplement")]
+    return [m["name"] if m["action"] == "call" else m["action"] for m in agent.moves]
+
+
+def delivered(agent):
+    return [task for task in agent.calls if task.name == "decide"]
+
+
+def consistent(agent, turn):
+    """The next decision must see the preceding calls, including their real outcomes."""
+    history = turn["steps"]
+    assert len(history) == len({r["operation_id"] for r in history})
+    assert [r["name"] for r in history] == names(agent)[:-1]
+    assert len(delivered(agent)) == len(history) + 1
+    for i, task in enumerate(delivered(agent)):
+        observed = task.context["steps"]
+        assert len(observed) == i
+        for actual, stored in zip(observed, history):
+            assert {k: actual[k] for k in ("name", "state", "code")} == {
+                k: stored[k] for k in ("name", "state", "code")}
 
 
 @pytest.mark.parametrize("mode", ["single", "read", "after", "before", "local"])
@@ -37,35 +47,43 @@ def test_signed_order_and_observations(lh, mode):
     c, conv, mid = lh.client(), uid(), uid()
     a, b = [x["id"] for x in commit(lh, small(lh, c.device_id), plan(create("春"), create("秋"))).evidence["effects"]]
     start = head(lh, b)
-    steps = {"single": ["actions", "local"], "read": ["actions", "local"], "after": ["actions", "search", "local"],
-             "before": ["search", "actions", "local"], "local": ["local"]}[mode]
 
     def decide(task):
+        done = [r["name"] for r in task.context["steps"]]
+        if mode == "local":
+            return terminal()
+        if mode == "before" and not done:
+            return search()
+        if "changes.apply" in done:
+            if mode == "after" and "personal.search" not in done:
+                return search()
+            return terminal("answer" if mode in ("before", "after") else "finish")
         if mode == "read":
             page = task.context.get("page")
             if not page or page["next"]:
-                return dict(read=dict(resource="reminders", order="created", direction="asc", limit=1,
-                                      cursor=page["next"] if page else None), actions=[], question=None)
+                return call("catalog.read", dict(resource="reminders", order="created", direction="asc", limit=1,
+                                                 cursor=page["next"] if page else None))
             row, = page["items"]
             assert row["id"] == b
-            return plan(dict(tool="rename", target=b, version=row["version"], text="金秋")).model_dump()
-        return dict(plan(create("新年")).model_dump(), supplement=mode != "single")
+            return apply(plan(dict(tool="rename", target=b, version=row["version"], text="金秋")).model_dump())
+        return apply(plan(create("新年")).model_dump())
 
-    agent = Route(steps, decide)
+    agent = Tape(decide)
     lh.app._assistant = runtime.Assistant(agent, "script", Policy(context_mode="catalog"))
     reply = follow(c.send(conv, mid, "按核对结果办理", ZONE))
-    expected = {"single": ["actions"], "read": ["actions"] * 3, "local": ["answer"],
-                "after": ["actions", "search", "answer", "supplement"],
-                "before": ["search", "actions", "answer", "supplement"]}[mode]
+    expected = {"single": ["changes.apply", "finish"],
+                "read": ["catalog.read", "catalog.read", "changes.apply", "finish"], "local": ["answer"],
+                "after": ["changes.apply", "personal.search", "answer"],
+                "before": ["personal.search", "changes.apply", "answer"]}[mode]
     assert reply["end"]["type"] == "done", reply["end"]
     assert names(agent) == expected
     assert not lh.cloud.bodies
     again = follow(c.send(conv, mid, "按核对结果办理", ZONE))
     assert reply["text"] == again["text"] == saved(lh, conv)["answer"]
     assert names(agent) == expected
-    assert len(agent.routes) == len(steps)
-    assert [t.context["completed"] for t in agent.routes] == [steps[:i] for i in range(len(steps))]
-    assert [e["raw"]["step"] for e in saved(lh, conv)["workflow"]] == steps
+    consistent(agent, saved(lh, conv))
+    assert [t.name for t in agent.calls if t.name in ("answer", "supplement")] == (
+        ["answer", "supplement"] if mode in ("before", "after") else ["answer"] if mode == "local" else [])
     if mode == "local":
         assert reply["text"] == "本地响应" and lh.scalar("SELECT count(*) FROM chat_reminders") == 2
     else:
@@ -81,28 +99,30 @@ def test_signed_order_and_observations(lh, mode):
         assert lh.scalar("SELECT count(*) FROM chat_reminders") == 2 + int(mode != "local")
 
 
-
 def test_default_receipt_survives_an_unavailable_search(lh, monkeypatch):
-    from local_helper.gateway import Gateway
+    from local_helper import gateway
 
     def broken(*args, **kwargs):
         pytest.fail("a direct receipt attempted unrelated search")
 
-    monkeypatch.setattr(Gateway, "search", broken)
+    monkeypatch.setattr(gateway.Gateway, "search", broken)
+    monkeypatch.setattr(gateway, "gather", broken)
     conv = uid()
     lh.local.plan = plan(create("晨间演练")).model_dump()
     event = follow(lh.client().send(conv, uid(), "请提醒我晨间演练"))
     assert event["end"]["type"] == "done"
     effect, = audit(lh, conv)["outcome"]["effects"]
     assert effect["id"] in event["text"] and head(lh, effect["id"])["payload"]["text"] == "晨间演练"
-    assert saved(lh, conv)["workflow"][0]["result"] == dict(step="actions", code="ok", items=1)
+    step, = saved(lh, conv)["steps"]
+    assert step["name"] == "changes.apply" and step["code"] == "ok" and step["operation_id"]
+    assert lh.local.moves == [apply(lh.local.plan), terminal("finish")]
 
 
 def test_profile_choice_survives_restart_before_background_inference(env, tmp_path, monkeypatch):
     from test_secretary import Lh
 
-    first = Tape(lambda task: plan(create("不跟进")).model_dump())
-    h = Lh(env, tmp_path, assistant=runtime.Assistant(first, policy=Policy(stages=["local"], auto_followup=False)))
+    first = Tape(lambda task: terminal())
+    h = Lh(env, tmp_path, assistant=runtime.Assistant(first, policy=Policy(auto_followup=False)))
     try:
         conv = uid()
         c = h.client()
@@ -114,7 +134,7 @@ def test_profile_choice_survives_restart_before_background_inference(env, tmp_pa
     finally:
         h.stop()
 
-    next_agent = Tape(lambda task: plan().model_dump())
+    next_agent = Tape(lambda task: pytest.fail("restart repeated a completed decision"))
     h = Lh(env, tmp_path, assistant=runtime.Assistant(next_agent))
     try:
         h.wait(lambda: h.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred'") > 0)
@@ -126,15 +146,15 @@ def test_profile_choice_survives_restart_before_background_inference(env, tmp_pa
         h.stop()
 
 
-def test_route_timeout_cannot_dispatch_a_late_action(lh):
-    class Slow:
-        def route(self, task, abort):
-            assert abort.event.wait(timeout=3)
-            return Reply({"step": "actions"})
+def test_decision_timeout_cannot_dispatch_a_late_action(lh):
+    class Slow(Tape):
+        def decide(self, task, abort):
+            if task.name == "decide":
+                assert abort.event.wait(timeout=3)
+                return Reply(apply(plan(create("不应到达")).model_dump()))
+            return super().decide(task, abort)
 
-    original = lh.app.assistant
-    lh.app._assistant = replace(original, workflow=Slow(), policy=original.policy.model_copy(update={"turn_timeout": 1}))
-    lh.local.plan = plan(create("不应到达")).model_dump()
+    lh.app._assistant = runtime.Assistant(Slow(None), policy=Policy(turn_timeout=1))
     c, conv, mid = lh.client(), uid(), uid()
     event = follow(c.send(conv, mid, "延迟请求"))
     assert event["end"]["type"] == "error" and event["end"]["error"] == "cancelled"
@@ -148,6 +168,6 @@ def test_declined_action_is_not_reported_as_workflow_success(lh):
     c, conv, mid = lh.client(), uid(), uid()
     event = follow(c.send(conv, mid, "查看记录", scope={"tools": []}))
     assert event["end"]["type"] == "done" and "未执行" in event["text"]
-    stage, = saved(lh, conv)["workflow"]
-    assert stage["result"]["code"] == audit(lh, conv)["result"]["code"] == "scope_denied"
+    step, = saved(lh, conv)["steps"]
+    assert step["code"] == audit(lh, conv)["result"]["code"] == "scope_denied"
     assert not lh.scalar("SELECT count(*) FROM chat_reminders")

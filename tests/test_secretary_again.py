@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 
 import httpx
 import pytest
+from decision_fixture import apply
 from privacy_decision import ORDINARY, LOCAL
 from test_secretary import HUSH, Lh, uid
 from test_agent_kernel import head, plan
@@ -266,7 +267,7 @@ def test_two_changes_to_one_reminder_in_a_sentence(lh, env):
         audit = ledger.head(conn, AUDIT_CORRECT, conv + "/1")["payload"]
         assert ledger.answered(conn, conv, 1)["payload"]["answer"] == text
     assert audit["result"]["code"] == "conflicting_edits"
-    assert audit["found"][0]["raw"] == requested.model_dump() and audit["found"][0]["refresh"]["target"] == rid
+    assert audit["found"][0]["raw"] == apply(requested.model_dump()) and audit["found"][0]["refresh"]["target"] == rid
     assert audit["outcome"]["effects"] == [] and audit["made"] == []
 
 

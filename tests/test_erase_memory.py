@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from decision_fixture import apply as propose
 from late import Job, everywhere
 from test_errand_ledger import RUN, do_it, ledger, read_all  # noqa: F401 —— fixture（ledger：errand_lh 用它）
 from test_errand_ledger import lh as errand_lh  # noqa: F401 —— fixture
@@ -243,7 +244,7 @@ def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path, monkeypatch):    
     c = lh.client()
     conv, action = undo_address(lh, c)
     text, mid = "刚才那条记错了，撤掉", uid()
-    apply = lh.app.actions
+    apply = lh.app.commit_actions
 
     def disconnect(*args, **kwargs):
         apply(*args, **kwargs)
@@ -251,7 +252,7 @@ def test_the_undo_said_again_forgets_it_too(lh, env, tmp_path, monkeypatch):    
 
     lh.local.plan = dict(actions=[action], question=None)
     with monkeypatch.context() as patch:
-        patch.setattr(lh.app, "actions", disconnect)
+        patch.setattr(lh.app, "commit_actions", disconnect)
         first = follow(c.send(conv, mid, text))["end"]
     repeated = follow(c.send(conv, mid, text))["end"]
     assert first["type"] == repeated["type"] == "error"
@@ -302,7 +303,10 @@ def test_the_turn_where_he_was_told_it_still_holds_forgets_it_too(lh, env, tmp_p
     _, result = ask(lh, c, text, conv)
     assert question in result["end"]["message"]["text"] and WORD in told(turn(env, conv, 2))
     audit = env.scalar("SELECT payload FROM records WHERE kind='audit.correct' AND ext_id=%s", f"{conv}/2")
-    assert audit["found"][0]["raw"] == lh.local.plan and key in audit["observed"]
+    assert key in audit["observed"] and audit["outcome"]["question"] == question
+    assert [event["raw"] for event in audit["found"]] == ([propose(lh.local.plan)] if how == "没另记" else [])
+    assert lh.local.moves[-1] == ({"action": "question", "text": question} if how == "没另记"
+                                  else {"action": "answer", "clarification": question})
     assert audit["outcome"]["effects"] == ([dict(tool="remember", id=key, created=False, unchanged=True, enforcement="enforced")]
                                            if how == "没另记" else [])
     lh.local.plan = dict(actions=[], question=None)
@@ -361,19 +365,21 @@ def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_p
     """同一签名请求。第一批已撤销，第二批拟建提醒时彻底删除，不能重试或写入。"""
     from late import Gate
     from test_agent_kernel import create, plan
-    from test_stage4_workflow import Route, names
+    from test_agent_replacement import Tape
+    from test_stage4_workflow import names
     from local_helper import runtime
     c = lh.client()
     conv, action = undo_address(lh, c)
     gate = Gate()
 
     def decide(task):
-        if not task.context.get("completed"):
-            return plan(action).model_dump()
+        if not task.context["steps"]:
+            return propose(plan(action).model_dump())
+        assert task.context["steps"][-1]["data"]["effects"][0]["tool"] == "forget"
         gate()
-        return plan(create("交房租")).model_dump()
+        return propose(plan(create("交房租")).model_dump())
 
-    agent = Route(["actions", "actions", "local"], decide)
+    agent = Tape(decide)
     lh.app._assistant = runtime.Assistant(agent, "fixture", runtime.Policy(context_mode="full", auto_followup=False))
     job = Job(lambda: follow(c.send(conv, uid(), "刚才那条记错了，撤掉。另外明天提醒我交房租")))
     try:
@@ -383,7 +389,7 @@ def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_p
     finally:
         gate.go.set()
     assert job.done()["end"]["error"] == "material_erased"
-    assert names(agent) == ["actions", "actions"] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
+    assert names(agent) == ["changes.apply", "changes.apply"] and lh.scalar("SELECT count(*) FROM chat_reminders") == 0
     nowhere(lh, tmp_path)
 
 

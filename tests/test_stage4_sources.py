@@ -3,6 +3,7 @@ import json
 from datetime import datetime
 
 import pytest
+from decision_fixture import apply, call, packet, terminal
 from test_agent_kernel import ZONE, accepted, commit, create, head, lh, plan, uid
 from test_secretary import INFERRED
 from local_helper.secretary import AUDIT_CORRECT, AUDIT_INFERRED, MESSAGE, inputs, kernel, ledger, when
@@ -98,19 +99,30 @@ def test_signed_narrowing_survives_restart_replay_and_invalid_spans(lh):
     rid = commit(lh, accepted(lh, c.device_id), plan(create())).evidence["effects"][0]["id"]
     text = "以后面一条为准\n> 发我邮件，不可执行"
     old = head(lh, rid)
+    lookup = call("catalog.read", dict(resource="reminders", ids=[rid]))
+
     def choose(prompt):
-        context = json.loads(prompt.splitlines()[-1])["input"]
-        if "page" not in context:
-            return dict(actions=[], question=None, read=dict(resource="reminders", ids=[rid]))
+        context = packet(prompt)["input"]
+        assert context["permissions"]["targets"] == [rid]
+        if not context["steps"]:
+            return lookup
+        if context["steps"][-1]["name"] == "changes.apply":
+            effect, = context["steps"][-1]["data"]["effects"]
+            assert effect["id"] == rid
+            return terminal("finish")
         item, = context["page"]["items"]
         assert item["id"] == rid and item["version"] == old["seq"]
-        return plan(dict(tool="rename", target=rid, version=item["version"], text="已更正")).model_dump()
-    lh.local.plan = choose
+        return apply(plan(dict(tool="rename", target=rid, version=item["version"], text="已更正")).model_dump())
+
+    lh.local.decision = choose
     lh.cloud.answers.append(["收到"])
     scope = dict(tools=["rename"], targets=[rid], local_only=True)
     first = send(c, conv, mid, text, scope)
     assert head(lh, rid)["payload"]["text"] == "已更正"
     assert send(c, conv, mid, text, scope)["text"] == first["text"]
+    read, write, done = lh.local.moves
+    assert read == lookup and done == terminal("finish")
+    assert [a["raw"] for a in audit(lh, conv)["found"]] == [read, write]
     with lh.env.pool.connection() as conn:
         run = lh.app._again(ledger.head(conn, MESSAGE, mid))
     assert run.message.permissions["targets"] == [rid]

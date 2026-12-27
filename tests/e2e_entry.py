@@ -9,14 +9,14 @@
 让四种主动消息一分钟之内出来（另开一个终端；入口一直开着）：
   1. 提醒到点（reason reminder）：
        python tests/e2e_entry.py remind --in 10s 交房租              10 秒后发在“秘书”对话；-c 对话编号 就发在那个对话
-     或者在 App 里说“10 分钟后提醒我……”，再用 due 提醒编号 把它改成马上到点。
-  2. 跟进到点（reason followup）：在 App 里说一句带“面试”的话（如“明天下午面试，有点紧张”），秘书记下一条跟进
+     或者在 App 里说“10 分钟后提醒我交房租”，再用 due 提醒编号 把它改成马上到点。
+  2. 跟进到点（reason followup）：在 App 里说“明天下午面试，有点紧张”，秘书记下一条跟进
      （提醒列表里 origin 是 inferred，文字“面试怎么样了”），然后：
        python tests/e2e_entry.py due                    把最新一条秘书记下的跟进改成马上到点，打出它的编号
                                                         （due 提醒编号：改指定的那条，明说的提醒也行）
        python tests/e2e_entry.py beat                   让入口马上跑一次心跳：跟进到点了，发一条消息
   3. 看清单发现了事（reason heartbeat）：
-       python tests/e2e_entry.py check 每小时：快递到了没有    往联调用的检查清单里加一条（带“快递”的，假模型说“快递到了”）
+       python tests/e2e_entry.py check 每小时：快递到了没有    往联调用的检查清单里加一条（演示条目，假模型说“快递到了”）
        python tests/e2e_entry.py beat
   4. 后台出问题（reason job_failed）：
        python tests/e2e_entry.py check --bad            往清单里加一行认不出的
@@ -48,9 +48,7 @@
                                                     入口每小时清一次（起的时候也清）。
                                                     口述备忘用真的模型（data/models，docs/语音转文字.md）当场转成文字，
                                                     转完再跑一遍检索、向量（本机 Ollama）；打出转了几条、没转成几条、每条的秒数、段数、字数、用时。
-                                                    转好的备忘由联调入口照常筛（假本地模型：一句里有“明天下午三点”这类时间的
-                                                    就是一件，那段话里没有“提醒我”就是听出来的；“面试”记一条跟进），在“秘书”
-                                                    对话里说一句记下了什么；打出筛过几条、建了几条提醒（明说的、听出来的）和跟进。
+                                                    转好的备忘用下方的合成台词回放；不做自由口述识别。
                                                     手机取文字：POST /v1/memos（3.8）
 彻底删除（docs/删除.md；App 看同步后本机那一份没了、往已删的对话里发消息回 410 erased，见 docs/秘书接口.md 3.2、3.5）：
   python tests/e2e_entry.py erase                   列出联调库里的对话：编号、建的时间、几轮（不打标题）
@@ -72,27 +70,13 @@
 - Mac 版 App 配对连的套接字在 ~/Library/Application Support/bid.smarttally.secretary.test/pair.sock：测试构建的那份 App
   （`make -C app mac` 编的，bundle id 就是这个）找到的就是这个入口，编出来叫 local-helper-test.app：里面全是编的，
   屏幕记录的搬运器照这个名字丢掉它的窗口。`-LHPair YES` 启动它就自己配上，不问通知的权限；`open -g -j` 起不露窗口。
-- 假本地模型：定查什么 → 什么都不查，问题里有“提醒”“叫我”就判断为要提醒；挑资料改写 → 问题原样、认出编的几个名字；
-  摘提醒 → 用正则摘“提醒我”后面的事、“明天上午 9 点”“10 分钟后”“早晚8点”“早上7点和晚上10点”这类时间、“每天”“每周一”
-  “工作日”这类重复和“这周”“月底”这类截止；找跟进 → 话里有“面试”就记一条明天上午的；
-  到点的跟进 → 没办，问一句；看检查清单 → 条目里有“快递”、以前没说过就说“快递到驿站了”，别的不说。
-  检查清单在临时目录里（check 改它）。
-  记住的事（docs/秘书后台.md「它记住什么」）：话里有“记住”“我妈叫”“过敏”“以后都”就摘：「我妈叫某某」「我对某某过敏」
-  记成关于你，「以后……」记成习惯；那一轮下面出“记下了”，同步里有 type 是 memory 的条目，PATCH /v1/memory/编号 撤销。
-  关于我.md、我的习惯.md 在临时目录里，改了下一轮读回；亲手写的行，假模型说没有要换代号的值；
-  「没说几点的提醒都定在（早上/上午）N 点」认成管着默认钟点的习惯。
-  学你改的（docs/秘书后台.md「它怎么学」）：同一个对话里「明天提醒我交房租」→「交房租那个不用了，因为已经交了」取消（那一轮
-  下面出“改了”，同步里有 type 是 correction 的条目，secretary-cli unfix 编号 改回去）；「后天提醒我交水费」→
-  「交水费那个改到后天 10 点，因为 9 点在开会」改时间（算它定错了、带了原因）→ beat 在“秘书”对话里问“你把周六的“交水费”从 09:00 改到 10:00，
-  说“9 点在开会”。以后都这样吗：周六没说几点的提醒都定在上午 10 点（别的日子的还照上午 9 点）”（照后天是星期几）→ secretary-cli learn 编号 yes|no|edit 一句 → 之后那个星期几的「提醒我…」定在 10:00（按你的习惯）。
-  哪些名字是隐私（docs/秘书后台.md「哪些名字是隐私」）：说一句“蓝湖诊所几点开门，白鹭呢，Raycast 呢”→ 一分钟内（入口模型空着就判）：白鹭当隐私、
-  Raycast 公开、蓝湖诊所拿不准（看临时目录里的词典，“它替你定的”里各一条）→ 再说一句带“蓝湖诊所”的：答完在同一个对话里
-  问一句（reason name，带那张“以后都这样吗”的卡）→ 是 / 不是 当场改词典；改一下再记（话里有“开源”“谁都”就当公开）→ 一分钟内归类。
-  「交水费那个改成交电费」改内容（不问以后都这样吗）。「不是这个意思」撤销这个对话里最新记下的一条。只说哪天（「明天」「后天」）的入口补 9 点。
-  他本人的私事发不发云端（docs/秘书后台.md「他本人的私事」）：问一句带“血压”“降压药”“体检”的（认成你的健康），带“工资”“存款”的
-  （钱），带“签证”的（身份和居留），如“我的降压药该什么时候吃”→ 这一轮不发云端，假模型在本机答一句；答完在同一个对话里来一张
-  卡片（reason cloud）：这次发 / 这类以后都发 / 这类不发。点了发的，假云端重答，那一轮的回答换成云端的；以后都发、不发的
-  存成这一类的授权，下一次照它办、不再问。看、改授权：python tests/e2e_entry.py consent [health on|off|ask]。
+- 假本地模型使用结构化演示台词。逐字输入前面的提醒、跟进，或以下几组，每句一轮。
+  时间由演示夹具给出，改动使用真实交付的唯一目标编号和版本。重复目标不代选。未列入的输入走模拟问答。
+  「明天提醒我交房租」→「交房租那个不用了，因为已经交了」
+  「后天提醒我交水费」→「交水费那个改到后天 10 点，因为 9 点在开会」或「交水费那个改成交电费」
+  「我妈叫林晓雨」「我对花生过敏」「以后没说几点的提醒都定在上午 10 点」。只记了一条时「不是这个意思」撤销它。
+  「蓝湖诊所几点开门，白鹭呢，Raycast 呢」演示名字判断。「我的降压药该什么时候吃」演示隐私询问。
+  口述备忘示例「明天下午三点去看牙」。跟进示例「明天下午面试，有点紧张」。
 - 假云端：OpenAI 格式的流式接口，把发来的问题里的代号写进一段编好的回答，每 0.15 秒吐 5 个字；
   问题里有“慢”字就每 0.8 秒吐一段（测断线、停止）。假本地模型只在本机答的那一步也这样吐。
 """
@@ -107,20 +91,19 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import basalt
+from decision_fixture import call, packet, terminal
+from privacy_decision import LOCAL as LOCAL_ONLY, ORDINARY
+from private import private
 
 DSN = "postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_e2e"
-os.environ["LOCAL_HELPER_TEST_DSN"] = DSN       # 联调只用这一个库，不看终端里设的
-
-import basalt  # noqa: E402
-import testdb  # noqa: E402
-from private import private  # noqa: E402
-
 ENTRY, CLOUD, LOCAL = 8092, 8094, 8095
-TMP = Path(tempfile.gettempdir()) / "local-helper-e2e"
 URL = f"http://127.0.0.1:{ENTRY}/lh"
-PAIR_SOCKET = Path.home() / "Library" / "Application Support" / "bid.smarttally.secretary.test" / "pair.sock"
 DICTIONARY = """# 词典（联调用，全是编的）
 
 ## 你
@@ -143,7 +126,10 @@ NAMES = [("林晓雨", "人物"), ("Lin Xiaoyu", "人物"), ("周明", "人物")
 def embed_settings() -> dict[str, str]:
     """.env 里只读向量模型的两行。"""
     out = {}
-    for line in (testdb.home() / ".env").read_text().splitlines():
+    config = testdb.home() / ".env"
+    if not config.exists():
+        return out
+    for line in config.read_text().splitlines():
         key, _, value = line.partition("=")
         if key.strip() in ("LOCAL_HELPER_EMBED_URL", "LOCAL_HELPER_EMBED_MODEL"):
             out[key.strip()] = value.strip().strip('"').strip("'")
@@ -176,17 +162,6 @@ def env() -> dict[str, str]:
     }
 
 
-testdb.forget_env()             # 这个终端里要是读进过 .env：正式的推送钥匙、文件库那些都不带进来
-os.environ.update(env())
-if sys.argv[1:] == ["--no-cloud"]:
-    del os.environ["LOCAL_HELPER_CLOUD_KEY"]
-
-from local_helper.config import Settings  # noqa: E402
-from local_helper.db import make_pool, migrate  # noqa: E402
-from local_helper.secretary import cli, pairing  # noqa: E402
-from local_helper.secretary.keys import Keys  # noqa: E402
-
-
 # ───────────── 库和临时目录 ─────────────
 
 def reset() -> None:
@@ -212,51 +187,90 @@ def pair_line() -> str:
 
 # ───────────── 假的本地模型（8095）─────────────
 
-def remember(text: str) -> list[dict]:
-    """假的本地模型摘要记住的事：「我妈叫某某」「我爸叫某某」「我对某某过敏」是关于你的事，「以后……」是习惯；
-    「以后没说几点的提醒都定在 N 点」管着没说几点的提醒（rule time）。"""
-    out = []
-    for m in re.finditer(r"我(妈|爸)叫([\u4e00-\u9fff]{2,3})", text):
-        out.append({"type": "fact", "line": f"{'妈妈' if m.group(1) == '妈' else '爸爸'}叫{m.group(2)}", "section": "家人和朋友",
-                    "values": [{"value": m.group(2), "type": "人物", "who": "妈妈" if m.group(1) == "妈" else "爸爸"}], "same": None, "replaces": None})
-    for m in re.finditer(r"我对([\u4e00-\u9fff]{1,6})过敏", text):
-        out.append({"type": "fact", "line": f"对{m.group(1)}过敏", "section": "健康", "values": [], "same": None,
-                    "replaces": None})
-    for m in re.finditer(r"以后([^，。,.\n]+)", text):
-        at = re.search(r"没说几点.*?([0-9]{1,2}) ?点", m.group(1))
-        out.append({"type": "habit", "line": m.group(1).strip(), "section": None, "values": [], "same": None,
-                    "replaces": None, "rule": {"kind": "time", "at": f"{int(at.group(1)):02d}:00", "start": None,
-                                               "end": None, "n": None} if at else {"kind": "none"}})
-    return out
+def at_hour(start: datetime, days: int, hour: int) -> datetime:
+    return (start + timedelta(days=days)).replace(hour=hour, minute=0, second=0, microsecond=0)
 
 
-def fill_rule(line: str) -> dict:
-    """假的本地模型认习惯管着什么：「没说几点的提醒都定在（早上/上午）N 点」→ time；别的不管。"""
-    m = re.search(r"没说几点的提醒都定在(?:早上|上午)?\s*([0-9]{1,2})\s*点", line)
-    return {"kind": "time" if m else "none", "at": m and f"{int(m.group(1)):02d}:00", "start": None, "end": None, "n": None}
+def schedule(at: datetime, repeat=None, until=None) -> dict:
+    return dict(at=at.isoformat(), zone=at.tzinfo.key, repeat=repeat, until=until and until.isoformat())
 
 
-def corrections(text: str, targets: list[str]) -> list[dict]:
-    """假的本地模型认改动：「不用了」「取消」→ 取消最新的那条提醒；「改成/改到 X」→ X 里有钟点、日子就改时间，
-    没有就是改内容；「不是这个意思」→ 撤销最新记下的。「因为……」是原因；重复的提醒，话里有“这次”“明天”“今天”“这周”就是只这一次。"""
-    return [{"what": None, "when": None, "reason": None, "once": bool(re.search("这次|明天|今天|这周", text)), **x}
-            for x in changed(text, targets)]
+def replay(view: dict) -> dict:
+    """Exact sample turns only. The signed host still checks permission, version and actual receipts."""
+    steps = view["steps"]
+    if steps:
+        if steps[-1]["name"] == "changes.apply" or steps[-1]["state"] == "failed":
+            return terminal("finish")
+        if steps[-1]["name"] != "catalog.read":
+            return call("history.explain", {}) if steps[-1]["name"] == "personal.search" else terminal()
+
+    now = datetime.fromisoformat(view["now"]).astimezone(ZoneInfo(view["zone"]))
+    sample = view["user"]
+    singles = {
+        "10 分钟后提醒我交房租": ("交房租", now + timedelta(minutes=10)),
+        "明天提醒我交房租": ("交房租", at_hour(now, 1, 9)),
+        "后天提醒我交水费": ("交水费", at_hour(now, 2, 9)),
+    }
+    weekly_end = at_hour(now, 6 - now.weekday(), 23).replace(minute=59)
+    series = {
+        "每天早上 8 点提醒我吃药": ("吃药", (8,), "daily", None),
+        "工作日 18 点提醒我打卡": ("打卡", (18,), "weekdays", None),
+        "这周每天晚上 10 点提醒我背单词": ("背单词", (22,), "daily", weekly_end),
+        "每天早晚8点提醒我量血压": ("量血压", (8, 20), "daily", None),
+    }
+    facts = {
+        "我妈叫林晓雨": dict(kind="fact", line="妈妈叫林晓雨", section="家人和朋友",
+                         values=[dict(value="林晓雨", type="人物", who="妈妈")]),
+        "我对花生过敏": dict(kind="fact", line="对花生过敏", section="健康", values=[]),
+        "以后没说几点的提醒都定在上午 10 点": dict(kind="habit", line="没说几点的提醒都定在上午 10 点",
+                                            values=[], rule={"kind": "time", "at": "10:00"}),
+    }
+    edits = {
+        "交房租那个不用了，因为已经交了": ("交房租", dict(tool="cancel")),
+        "交水费那个改到后天 10 点，因为 9 点在开会": ("交水费", dict(tool="move", scope="every",
+                                                     schedule=schedule(at_hour(now, 2, 10)))),
+        "交水费那个改成交电费": ("交水费", dict(tool="rename", text="交电费")),
+        "不是这个意思": (None, dict(tool="forget")),
+    }
+    if sample in singles:
+        text, first = singles[sample]
+        actions = [dict(tool="remind", text=text, schedule=schedule(first))]
+    elif sample in series:
+        text, hours, repeat, end = series[sample]
+        actions = []
+        for hour in hours:
+            first = at_hour(now, 0, hour)
+            while first <= now or (repeat == "weekdays" and first.weekday() >= 5):
+                first += timedelta(days=1)
+            if end and first > end:
+                return terminal("question", text="本周的演示时刻已过。需要改到下周吗？")
+            actions.append(dict(tool="remind", text=text, schedule=schedule(first, repeat, end)))
+    elif sample in facts:
+        actions = [dict(tool="remember", replaces=None, version=None, starts=None, ends=None, **facts[sample])]
+    elif sample in edits:
+        name, change = edits[sample]
+        if not steps:
+            return call("catalog.read", dict(resource="memory" if name is None else "reminders", contains=name))
+        rows = [x for x in view["page"]["items"] if name is None or x["text"] == name]
+        if len(rows) != 1 or view["page"]["next"]:
+            return terminal("question", text="演示需要一条可操作的记录。请在列表里选择。")
+        actions = [dict(change, target=rows[0]["id"], version=rows[0]["version"])]
+    else:
+        return call("personal.search", {"keywords": [], "from": None, "to": None, "delivery": "answer"})
+    return call("changes.apply", {"actions": actions})
 
 
-def changed(text: str, targets: list[str]) -> list[dict]:
-    reason = (m.group(1) if (m := re.search(r"因为([^，。,.\n]+)", text)) else None)
-    reminders = [t for t in targets if t.startswith("r")]
-    memory = [t for t in targets if not t.startswith("r")]
-    if re.search(r"不用了|取消|别跟进", text) and reminders:
-        return [{"target": reminders[0], "action": "cancel", "reason": reason}]
-    if (m := re.search(r"(?:改成|改到)([^，。,.\n]+)", text)) and reminders:
-        x = m.group(1).strip()
-        if re.search(r"[点号天早晚]|周[一二三四五六日天]|上午|下午", x):
-            return [{"target": reminders[0], "action": "retime", "when": x, "reason": reason}]
-        return [{"target": reminders[0], "action": "reword", "what": x, "reason": reason}]
-    if re.search(r"不是这个意思|别记", text) and memory:
-        return [{"target": memory[-1], "action": "undo", "reason": reason}]
-    return []
+def background(view: dict, kind: str) -> dict:
+    zone = ZoneInfo(view["zone"])
+    items = []
+    for i, segment in enumerate(view["segments"]):
+        if kind == "followups" and segment["text"] == "明天下午面试，有点紧张":
+            now = datetime.fromisoformat(view["now"]).astimezone(zone)
+            items.append(dict(segment=i, what="面试怎么样了", when=at_hour(now, 2, 9).isoformat()))
+        if kind == "reminders" and segment["text"] == "明天下午三点去看牙":
+            start = datetime.fromisoformat(segment["at"]).astimezone(zone)
+            items.append(dict(segment=i, origin="heard", text="去看牙", schedule=schedule(at_hour(start, 1, 15))))
+    return {kind: items}
 
 
 def cut(text: str) -> list[str]:
@@ -282,12 +296,87 @@ def stream(h: BaseHTTPRequestHandler, pieces: list[str], pace: float, usage: dic
         pass
 
 
+def fake_answer(prompt: str, form: dict) -> dict:
+    """Replay default-profile responses against the actual request schema."""
+    if "action" in form and "name" in form:
+        return replay(packet(prompt)["input"])
+    if "actions" in form:
+        return {"actions": []}
+    for key in ("reminders", "followups"):
+        if key in form:
+            return background(packet(prompt)["input"], key)
+    if "topics" in form:
+        source = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        return LOCAL_ONLY if source == "就咱俩晓得" else ORDINARY
+    if "publish" in form:
+        return {"publish": True}
+    if "keywords" in form:
+        return {"keywords": [], "from": None, "to": None}
+    if "words" in form:
+        return {"words": []}
+    if "done" in form:
+        return {"done": False, "message": "上次你说的面试怎么样了？", "alert": "面试怎么样了"}
+    if "tell" in form:
+        item = prompt.split("「", 1)[1].split("」", 1)[0]
+        said = prompt.split("这件事以前发给他的消息", 1)[1]
+        tell = item == "快递到了没有" and "快递到驿站了" not in said
+        return {"tell": tell, "message": "快递到驿站了，取件码 8-3-1022。" if tell else "",
+                "alert": "快递到了" if tell else ""}
+    if "is" in form:
+        return {"is": "没问这些", "n": []}
+    if "about" in form:
+        return {"kind": "pattern", "about": None, "same": [], "until": None, "on": None, "but": None}
+    if "names" in form:
+        return {"names": []}
+    if "told" in form:
+        told, text = [x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:]]
+        rows = (line.split("：", 1) for line in told.splitlines())
+        return {"told": [n for n, x in rows if x in text or any(x[i:i + 4] in text for i in range(len(x) - 3))]}
+    if "points" in form:
+        question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+        return {k: v for k, v in dict(points=[], open=[], list=[], other=False,
+                                      answer=f"（模拟本机回答）你的问题是「{question}」。").items() if k in form}
+    if "verdict" in form:
+        if "what" not in form:
+            return {"kind": "项目", "verdict": "隐私"}
+        name = re.search(r"「(.+?)」", prompt).group(1)
+        kind, verdict = {"白鹭": ("项目", "隐私"), "Raycast": ("软件", "公开")}.get(name, ("机构", "拿不准"))
+        return {"what": "编的理由", "kind": kind, "verdict": verdict}
+    if "tied" in form:
+        return {"what": "大家都用的", "open": "知道", "tied": False}
+    if "know" in form:
+        return {"what": "大家都用的", "know": "知道"}
+    if "level" in form:
+        return {"what": "软件", "level": "不是地方"}
+    if "use" in form:
+        return {"what": "编的理由", "use": "看不出"}
+    if "lines" in form:
+        from local_helper.secretary import rules, standing
+
+        body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        extra = {"rule": rules.NONE, "terms": standing.NONE} if "- terms" in prompt else {}
+        return {"lines": [{"id": x.split("：", 1)[0], "values": [], **extra} for x in body.splitlines()]}
+    if "materials" in form:
+        question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
+        ans = {"materials": [], "question": question,
+               "entities": [{"text": n, "type": t} for n, t in NAMES if n in question]}
+        if "facts" in form:
+            ans["facts"] = []
+        return ans
+    if form and all(n.isdecimal() for n in form):
+        if next(iter(form.values()))["type"] == "array":
+            return private({"血压|降压药|体检": "健康", "工资|存款": "钱", "签证": "身份和居留"})(prompt)
+        return {n: "平常的词" for n in form}
+    raise ValueError("未配置的联调响应格式")
+
+
 class Local(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/v1/status":
             self.reply(basalt.status("fake-local"))
         elif self.path == "/v1/models":
-            self.reply({"data": [{"id": "fake-local"}]})
+            models = basalt.listing("fake-local", "fake-local")
+            self.reply({"data": [x for x in models["data"] if x["id"] == "fake-local"]})
         else:
             self.send_error(404)
 
@@ -295,138 +384,13 @@ class Local(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/tokenize":
             return self.reply({"tokens": list(range(len(body["content"])))})
-        prompt = body["messages"][0]["content"][-1]["text"]
-        if "你在帮一个人记下他要你到点提醒的事" in prompt:          # 摘提醒（secretary/asked.py）
-            text = prompt.split("他这条消息：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            r = re.search(r"(每天|每晚|每周[一二三四五六日天]+|每个月|每月|工作日|经常|时不时"
-                          r"|每(?:隔)?[0-9一二两三四五六七八九十]+(?:个)?(?:天|小时|分钟))", text)
-            clock = r"(?:早晚各?|上午|下午|晚上|早上|中午)?\s*[0-9一二三四五六七八九十]+\s*点(?:半)?"
-            m = re.search(rf"((?:今天|明天|后天|今晚|明早|下周.)?{clock}(?:\s*[和、]\s*{clock})*"
-                          r"|[0-9]+\s*分钟后|[0-9]+号|今天|明天|后天)", text[r.end():] if r else text)   # 只说了哪天：入口取 9 点
-            u = re.search(r"(这周|本周|月底|[0-9]+月[0-9]+日)(?:为止|之前)?", text) if r else None
-            what = re.split(r"提醒我|叫我", text, maxsplit=1)[-1].strip(" ，。,.") or "到点了"
-            ans = {"reminders": [{"what": what, "when": m and m.group(1), "repeat": r and r.group(1), "until": u and u.group(1)}]
-                   if re.search(r"提醒|叫我", text) else []}
-        elif "你在帮一个人从他的口述备忘里记下要到点提醒他的事" in prompt:   # 筛口述备忘（secretary/memos.py）
-            text = prompt.split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            clock = r"(?:上午|下午|晚上|早上|中午)?\s*[0-9一二三四五六七八九十]+\s*点(?:半)?"
-            items = []
-            for part in re.split(r"[，。,.\n]", text):     # 一句一件：有“明天下午三点”这类时间的才算
-                r = re.search(r"(每天|每晚|每周[一二三四五六日天]+|每个月|工作日)", part)
-                m = re.search(rf"((?:今天|明天|后天|今晚|明早|下周.)?{clock}|[0-9]+\s*分钟后)", part)
-                if m:
-                    what = part.replace(m.group(1), "").replace(r.group(1) if r else "", "").strip(" 要去得记得") or "到点了"
-                    items.append({"type": 1 if "提醒" in part else 2, "what": what, "when": m.group(1),
-                                  "repeat": r and r.group(1), "until": None})
-            ans = {"reminders": items}
-        elif "你在帮一个人留意以后该回头跟进的事" in prompt:        # 找跟进（secretary/followups.py）
-            text = prompt.split("他刚说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"followups": [{"what": "面试怎么样了", "when": "明天上午", "said": "面试"}] if "面试" in text else []}
-        elif "你在帮一个人看新找出的跟进是不是他取消过的事" in prompt:   # 新找出的跟进是不是取消过的（secretary/followups.py）
-            gone, found = (x.split("\n>>>", 1)[0].splitlines() for x in prompt.split("<<<\n")[1:3])
-            ans = {"same": [f.split("：", 1)[0] for f in found if f"- {f.split('：', 1)[1]}" in gone]}
-        elif "你当时记下，到" in prompt:                             # 到点的跟进
-            ans = {"done": False, "message": "上次你说的面试怎么样了？", "alert": "面试怎么样了"}
-        elif "替他定时留意一件事" in prompt:                         # 看检查清单（secretary/heartbeat.py）
-            item = prompt.split("「", 1)[1].split("」", 1)[0]
-            said = prompt.split("这件事以前发给他的消息", 1)[1]
-            tell = "快递" in item and "快递到驿站了" not in said
-            ans = {"tell": tell, "message": "快递到驿站了，取件码 8-3-1022。" if tell else "",
-                   "alert": "快递到了" if tell else ""}
-        elif "你在帮一个人记住他亲口告诉你的" in prompt:              # 摘要记住的事（secretary/remember.py）
-            ans = {"items": remember(prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0])}
-        elif "他这次有没有叫助手把什么记下来" in prompt:             # 明说「记一下……」的，还有哪几件没记（secretary/remember.py）
-            _, text, *done = (x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:])
-            m = re.search(r"^[0-9]+ [^\n]*记一下[^\n]*\n([0-9]+) ", text, re.M)          # 记它后面的那一段
-            ans = {"items": [{"parts": [int(m[1])], "already": []}] if m and not done else []}
-        elif "一个人叫他的助手记下了几句话" in prompt:                # 那几句是不是说了一件事（secretary/remember.py）：都算
-            ans = {n: "说事" for n in re.findall(r"^([0-9]+) ", prompt.split("<<<\n")[1].split("\n>>>", 1)[0], re.M)}
-        elif "助手问了一个人几件事，他回了一句" in prompt:              # 问了他内容的，他说出来了没有（secretary/remember.py）
-            asked, own = prompt.split("每件前面是编号：\n")[1].split("\n>>>", 1)[0].split("\n他回的：\n")
-            ans = {n: "还没说" if re.search("等一下|忘了|不知道|回头", own) else "说了" for n in re.findall(r"^([0-9]+) ", asked, re.M)}
-        elif "助手从里面写出了一句，要替他长期记着" in prompt:        # 换不换掉记着的一条（secretary/remember.py）：换
-            ans = {"same": "是", "one": "是", "old": "不对了"}
-        elif "是只有这一次不一样，还是从此就变了" in prompt:          # 该换的，再问是不是从此就变了：是
-            ans = {"how": "变了"}
-        elif "从里面找出说「以后怎么办」的" in prompt:                # 叫助手以后照办的几处（secretary/standing.py）：都算他自己叫助手的
-            cs = re.findall(r"^(\*?)([0-9]+) (.*)$", prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0], re.M)
-            marked = [(int(n), c) for star, n, c in cs if star]
-            on, but = [n for n, c in marked if re.search("要是|如果", c)], [n for n, c in marked if "除" in c]
-            what = [n for n, _ in marked if n not in on + but] or on
-            said = "".join(c for n, c in marked if n in what)
-            ans = {"items": [{"what": what, "on": on, "but": but, "kind": "告诉他" if "告诉我" in said and "别" not in said else "别做" if re.search("别|不", said) else "可以做了" if "可以" in said else "要做",
-                              "who": "他叫助手的", "now": "算数", "long": "以后都算"}] if marked else [], "rest": [int(n) for star, n, _ in cs if not star]}
-            ans["bans"] = [{"no": int(n), **({"how": "不用守了", "by": what} if ans["items"] and ans["items"][0]["kind"] == "可以做了" else {"how": "还照旧", "by": []})} for n in re.findall(r"^第 (\d+) 条：", prompt, re.M)]
-        elif "逐段看它和那句做法是什么关系" in prompt:                 # 定几点的一句旁边还有别的话（secretary/standing.py）：说到哪几天、什么时候的是条件，别的是在说为什么
-            ans = {"parts": [{"no": int(n), "is": "只管这些" if re.search("那几|时候|的事", c) else "在说为什么"} for n, c in re.findall(r"^([0-9]+) (.*)$", prompt.split("<<<\n")[3].split("\n>>>", 1)[0], re.M)]}
-        elif "从他的话里还摘出了几条" in prompt:                      # 说到了提醒、又摘出了习惯的，是不是就是那条提醒（secretary/remember.py）
-            lines = prompt.split("<<<\n")[3].split("\n>>>", 1)[0].splitlines()
-            ans = {x.split("：", 1)[0]: "就是提醒" if "提醒" in x else "另外的做法" for x in lines}
-        elif "你在帮一个人改你之前替他定的" in prompt:                # 认改动（secretary/correct.py）
-            text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            listed = prompt.split("\n还能改的（", 1)[1].split("\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"changes": corrections(text, [x.split("：", 1)[0] for x in listed.splitlines()])}
-        elif "看他问的是哪一件" in prompt:                            # 是不是在问秘书自己为什么（secretary/why.py）：在问的，是最前面的那一件
-            text = prompt.split("他这次说的：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"is": "认准了", "n": [1]} if re.search(r"你.*为什么|为什么.*你|怎么没提醒", text) else {"is": "没问这些", "n": []}
-        elif "你在帮一个人的私人秘书学他的习惯" in prompt:            # 他为什么改、是哪一类事（secretary/learn.py）：原因里说到工作的是工作，那一句由程序写
-            ans = {"kind": "pattern", "about": "工作" if "工作" in prompt.split("他说的原因：", 1)[1].split("\n", 1)[0] else None, "same": [], "until": None, "on": None, "but": None}
-        elif "马上要发给云端的大模型" in prompt:                       # 发出前再看一遍（gateway.py）：没有剩下的
-            ans = {"names": []}
-        elif "每一处都标了编号" in prompt:                             # 一处一处认英文名（gateway.worded）
-            ans = {n: "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", prompt.split("<<<\n", 1)[1])}
-        elif "他这句话说的是哪一种" in prompt:                         # sensitive.hush 的第二问：说有的都是真的
-            ans = {"says": "别往外说"}
-        elif "不想让外面的公司、外面的模型或者别人知道" in prompt:        # 他这句话里有没有别往外说的意思（sensitive.hush）
-            ans = {"says": "有" if "就咱俩晓得" in prompt else "没有"}
-        elif "他说过不想让外人知道的几句话" in prompt:                 # 别往外说的一查（secretary/kept.py）：一样的四个字，就是说到了
-            told, text = [x.split("\n>>>", 1)[0] for x in prompt.split("<<<\n")[1:]]
-            ans = {"told": [n for n, x in (line.split("：", 1) for line in told.split("\n")) if any(x[i:i + 4] in text for i in range(len(x) - 3))]}
-        elif "几类私事" in prompt:                                    # 认他本人的私事（sensitive.py）
-            ans = private({"血压|降压药|体检": "健康", "工资|存款": "钱", "签证": "身份和居留"})(prompt)
-        elif "这一轮只在他自己的电脑上答" in prompt:                    # 只在本机答（gateway.py）
-            question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"points": [], "open": [], "list": [], "other": "为什么不" in question, "answer": f"（这一轮只在这台电脑上答）你电脑上没查到「{question}」的记录。要更详细的回答，可以让我发给云端。"}
-        elif "一个名字是不是他的隐私" in prompt:                       # 判断名字（secretary/names.py）
-            name = re.search(r"「(.+?)」", prompt).group(1)
-            kind, verdict = {"白鹭": ("项目", "隐私"), "Raycast": ("软件", "公开")}.get(name, ("机构", "拿不准"))
-            ans = {"what": "编的理由", "kind": kind, "verdict": verdict}
-        elif "你来挑错：它是外面公开的东西，还是他这边的东西" in prompt:             # 判成公开的再看一遍
-            ans = {"what": "大家都用的", "open": "知道", "tied": False}
-        elif "只凭你本来就知道的答" in prompt:                          # 光给名字，问认不认识
-            ans = {"what": "大家都用的", "know": "知道"}
-        elif "是哪一级的地方？" in prompt:                            # 要写成公开的再看是哪一级的地方
-            ans = {"what": "软件", "level": "不是地方"}
-        elif "他自己写了一句它是什么" in prompt:                        # 照他写的一句归类
-            line = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"kind": "项目", "verdict": "公开" if re.search(r"开源|谁都", line) else "隐私"}
-        elif "亲手写进自己的" in prompt:                              # 填 values（memory.py）：都说没有要换的；习惯认 rule
-            body = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"lines": [{"id": x.split("：", 1)[0], "values": []} | ({"rule": fill_rule(x)} if "- rule：" in prompt else {})
-                             for x in body.splitlines()]}
-        elif "多半会印着的词写出来" in prompt:
-            ans = {"words": []}
-        elif "定下怎么查" in prompt:
-            question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            ans = {"keywords": [], "from": None, "to": None, "remind": bool(re.search(r"提醒我|叫我", question)),
-                   "remember": bool(re.search(r"记住|我妈叫|我爸叫|过敏|以后都|以后没说几点", question)),
-                   "correct": bool(re.search(r"不用了|取消|改成|改到|不是这个意思|别跟进", question))}
-        else:
-            question = prompt.split("他这次的问题：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-            materials = ["12 月 9 日 15 点，在邮件里，林晓雨问青石科技的预算表里的人力成本"] if "预算" in question else []
-            text = question + "".join(materials)
-            ans = {"materials": materials, "question": question,
-                   "entities": [{"text": n, "type": t} for n, t in NAMES if n in text]}
-            if "他让你记着的关于他的事" in prompt:                       # 记着的关于他的事：全挑上
-                facts = prompt.split("他让你记着的关于他的事（编号：一句）：\n<<<\n", 1)[1].split("\n>>>", 1)[0]
-                ans["facts"] = [x.split("：", 1)[0] for x in facts.splitlines()]
-        for k in ("reminders", "changes"):                            # 摘提醒、认改动：他没再说什么
-            if k in ans:
-                ans[k] = [{**x, "after": "没有"} for x in ans[k]]
+        prompt = body["messages"][-1]["content"][-1]["text"]
+        ans = ({"answer": "1"} if body["max_tokens"] == 1 else
+               fake_answer(prompt, body["response_format"]["json_schema"]["schema"]["properties"]))
         text, usage = json.dumps(ans, ensure_ascii=False), {"prompt_tokens": len(prompt), "completion_tokens": 40}
         if '"answer": "' in text:                                    # 只在本机答：回答以前的几项一块给，回答和云端一样慢慢写
             head, tail = text.split('"answer": "', 1)
-            stream(self, [head + '"answer": "', *cut(tail)], 0.8 if "慢" in question else 0.15, usage)
+            stream(self, [head + '"answer": "', *cut(tail)], 0.8 if "慢" in prompt else 0.15, usage)
         else:
             stream(self, [text], 0, usage)
 
@@ -502,7 +466,7 @@ def due(rid: str | None) -> None:
                                " AND (reminder_id = %s OR (%s::text IS NULL AND origin = 'inferred'))"
                                " ORDER BY record_seq DESC LIMIT 1", (rid, rid)).fetchone()
             if row is None:
-                print("没有这样的提醒（还没发、还没完成的）：先在 App 里说一句带“面试”的话，秘书会记下一条跟进")
+                print("没有这样的提醒（还没发、还没完成的）：先在 App 里说“明天下午面试，有点紧张”，秘书会记下一条跟进")
                 sys.exit(1)
             p, t = ledger.head(conn, REMINDER, row["reminder_id"])["payload"], ledger.now_ms()
             ledger.append(conn, BlobStore(s.blob_dir), SERVER, [ledger.record(REMINDER, p["reminder_id"], {**p, "due_ms": t}, t)],
@@ -600,30 +564,20 @@ def collected() -> None:
         pool.close()
 
 
-def decisions_demo() -> None:
-    """每种替你定的事至少写一条：编的提醒（在“秘书”对话里）和决定记录，用入口自己的写法（decisions.py），记在入口名下。
-    看清单的两种（告诉了你、没什么要说）走真的心跳。"""
+def sample_decisions(now: datetime) -> list[dict]:
+    """Construct the synthetic ledger rows without opening a connection or interpreting prose."""
     import uuid
-    from datetime import datetime, timedelta
 
-    from local_helper.blobstore import BlobStore
-    from local_helper.secretary import INBOX, REMINDER, SERVER, consent, decisions, ledger, when
-    from local_helper.secretary.asked import PROMPT_VERSION
-    from local_helper.secretary.followups import FOLLOWUP_VERSION, INFER_VERSION
-    from local_helper.secretary.memos import PROMPT_VERSION as MEMO_VERSION
+    from local_helper.secretary import INBOX, REMINDER, consent, decisions, ledger, when
 
-    s = Settings.from_env()
-    tz = when.local_zone()
-    t = ledger.now_ms()
-    now = datetime.fromtimestamp(t / 1000, when.zone(tz))
+    tz, t = now.tzinfo.key, ledger.ms(now)
     said_ms = t - 60_000                                        # “你那句话”：一分钟前（编的，没有这条消息）
     memo = {"ext_id": str(uuid.uuid4()), "t_ms": t - 2 * 3_600_000, "at_s": 3.5, "seq": 0}   # 编的口述备忘
     recs: list[dict] = []
 
-    def reminder(text: str, said: str, origin: str, w: when.When | None = None, **over) -> dict:
-        w = w or (when.bucket(said, now) if origin == "inferred" else when.parse(said, now))
+    def reminder(text: str, said: str, origin: str, w: when.When, **over) -> dict:
         rid = str(uuid.uuid4())
-        prompt = INFER_VERSION if origin == "inferred" else MEMO_VERSION if over.get("memo") else PROMPT_VERSION
+        prompt = "demo-infer" if origin == "inferred" else "demo-memo" if over.get("memo") else "demo-decide"
         p = {"reminder_id": rid, "conversation_id": INBOX, "text": text, "due_ms": int(w.due.timestamp() * 1000), "tz": tz,
              "status": "active", "fired_ms": None, "turn": None, "created_ms": t, "origin": origin, "when": said,
              "how": w.how, "repeat": w.repeat, "model": "fake-local", "prompt": prompt, "seen": consent.pack(set()), **over}
@@ -633,15 +587,18 @@ def decisions_demo() -> None:
     def made(p: dict) -> None:
         recs.extend(decisions.of_reminder(p, said_ms=None if p.get("memo") else said_ms))
 
-    made(reminder("交房租", "下周三下午三点", "asked"))                       # 明说的，时间照说的
-    made(reminder("给周明回电话", "明天", "asked"))                           # 没说几点：补上午 9:00
-    made(reminder("去看牙，带上次拍的片子", "后天下午三点", "heard", memo=memo))  # 备忘里没说“提醒我”
-    made(reminder("面试怎么样了", "明天上午", "inferred"))                    # 秘书自己记下的跟进
-    recs.append(decisions.unclear({"what": "交物业费", "why": "只说了“过几天”", "gone": False, "doubt": False}, conversation_id=INBOX,
-                                  tz=tz, model="fake-local", prompt=PROMPT_VERSION, said_ms=said_ms))
-    first = datetime.fromtimestamp((memo["t_ms"] + 3500) / 1000, when.zone(tz)) + timedelta(hours=1)   # 备忘里说的第一次，看到的时候已经过了
-    w = when.repeating("每天", f"{first:%H:%M}", None, first - timedelta(hours=1))
-    first, w.due = w.due, when.next_time(w.repeat, tz, now)
+    def scheduled(days, hour):
+        return when.When(at_hour(now, days, hour), {"planner": True})
+
+    made(reminder("交房租", "下周三下午三点", "asked", scheduled(9 - now.weekday(), 15)))
+    made(reminder("给周明回电话", "明天", "asked", scheduled(1, 9)))
+    made(reminder("去看牙，带上次拍的片子", "后天下午三点", "heard", scheduled(2, 15), memo=memo))
+    made(reminder("面试怎么样了", "明天上午", "inferred", scheduled(1, 9)))
+    recs.append(decisions.record(decisions.UNCLEAR, "交物业费时间待确认", decisions.SELF, "只说了“过几天”",
+                                 by=decisions.MODEL, conversation_id=INBOX, t_ms=t, model="fake-local", prompt="demo-decide"))
+    first = (now - timedelta(hours=1)).replace(second=0, microsecond=0)
+    repeat = when.cli_repeat("daily", first, None)
+    w = when.When(when.next_time(repeat, tz, now), {"planner": True}, repeat)
     p = reminder("给阳台的花浇水", f"{first:%H:%M}", "asked", w, memo=memo)
     recs += [*decisions.of_reminder(p), decisions.late(p, first, now)]
     at9 = now.replace(hour=9, minute=0, second=0, microsecond=0)          # 22:10 到点，等到 9:00 才说
@@ -651,8 +608,17 @@ def decisions_demo() -> None:
     recs += [decisions.held(p, "window", at9, (9, 21))]
     p = reminder("水电费交了没有", "今天上午", "inferred", when.When(now - timedelta(minutes=30), {"said": "今天上午"}))
     recs += [decisions.held(p, "quota", now, 3)]                           # 今天说满了；下一次 beat 发出来
-    p = reminder("体检报告拿了没有", "明天上午", "inferred", status="done")
-    recs += [decisions.closed(p, [], "fake-local", FOLLOWUP_VERSION, t)]   # 后来认为办了：悄悄标完成
+    p = reminder("体检报告拿了没有", "明天上午", "inferred", scheduled(1, 9), status="done")
+    recs += [decisions.closed(p, [], "fake-local", "demo-followup", t)]   # 后来认为办了：悄悄标完成
+    return recs
+
+
+def decisions_demo() -> None:
+    from local_helper.blobstore import BlobStore
+    from local_helper.secretary import SERVER, decisions, ledger, when
+
+    recs = sample_decisions(datetime.now(when.zone(when.local_zone())))
+    s = Settings.from_env()
     pool = make_pool(s.dsn, max_size=1)
     try:
         with pool.connection() as conn:
@@ -717,8 +683,86 @@ def erase_conversation(conv: str | None) -> None:
         print("没有这个对话（或已经删过了）")
 
 
+def test_demo_records_and_contracts():
+    from local_helper.contracts import FollowupChoice, LocalBatch, MemoChoice
+    from local_helper.secretary import REMINDER, decisions
+
+    now = datetime(2031, 4, 18, 19, tzinfo=ZoneInfo("Asia/Shanghai"))
+    records = sample_decisions(now)
+    points = {r["payload"]["point"] for r in records if r["kind"] == decisions.DECISION}
+    assert points == {"remind", "heard", "time", "followup", "late", "held", "closed", "unclear"}
+    assert sum(r["kind"] == REMINDER for r in records) == 8
+    view = dict(now=now.isoformat(), zone=now.tzinfo.key, steps=[], segments=[
+        {"text": "明天下午三点去看牙", "at": now.isoformat()}, {"text": "明天下午面试，有点紧张"}])
+    memo = MemoChoice.model_validate(background(view, "reminders"))
+    assert memo.reminders[0].segment == 0 and memo.reminders[0].schedule.at == at_hour(now, 1, 15).isoformat()
+    inferred = FollowupChoice.model_validate(background(view, "followups"))
+    assert inferred.followups[0].segment == 1 and inferred.followups[0].when == at_hour(now, 2, 9).isoformat()
+    move = replay(dict(view, user="工作日 18 点提醒我打卡"))
+    assert LocalBatch.model_validate(move["args"]).actions[0].schedule.at == at_hour(now, 3, 18).isoformat()
+    assert replay(dict(view, user="引文：工作日 18 点提醒我打卡"))["name"] == "personal.search"
+
+
+def test_demo_signed_replay(env, tmp_path):
+    # Exercise the real prompt renderer and signed host, never start the interactive demo.
+    from local_helper import runtime
+    from local_helper.contracts import Reply
+    from test_agent_kernel import head, uid
+    from test_secretary import Lh
+    from test_stage4_sources import audit, send
+
+    class Model:
+        def infer(self, request, abort=None):
+            return Reply(fake_answer(request.prompt, request.schema["properties"]))
+
+    h = Lh(env, tmp_path, assistant=runtime.configured(Model(), "fake-local"))
+    try:
+        c, conv = h.client(), uid()
+        send(c, conv, uid(), "后天提醒我交水费", dict(tools=["remind"], local_only=True))
+        rid = audit(h, conv)["outcome"]["effects"][0]["id"]
+        initial = head(h, rid)
+        assert initial["payload"]["text"] == "交水费"
+        edit = "交水费那个改成交电费"
+        send(c, conv, uid(), edit, dict(tools=[], local_only=True))
+        assert audit(h, conv, 2)["result"]["code"] == "scope_denied", audit(h, conv, 2)["found"]
+        assert head(h, rid)["seq"] == initial["seq"]
+        send(c, conv, uid(), edit, dict(tools=["rename"], targets=[rid], local_only=True))
+        assert head(h, rid)["payload"]["text"] == "交电费"
+        read, write = audit(h, conv, 3)["found"]
+        assert read["raw"]["name"] == "catalog.read"
+        assert write["raw"]["args"]["actions"] == [
+            dict(tool="rename", target=rid, version=initial["seq"], text="交电费")]
+        send(c, conv, uid(), "每天早晚8点提醒我量血压", dict(tools=["remind"], local_only=True))
+        assert len(audit(h, conv, 4)["outcome"]["effects"]) == 2
+        send(c, conv, uid(), "我妈叫林晓雨", dict(tools=["remember"], local_only=True))
+        assert len(audit(h, conv, 5)["outcome"]["effects"]) == 1
+        got = send(c, conv, uid(), "明天下午面试，有点紧张", dict(tools=["followup"], local_only=True))
+        assert "模拟本机回答" in got["text"]
+        assert h.wait_inferred(conv, 6)["made"][0]["what"] == "面试怎么样了"
+        got = send(c, uid(), uid(), "我的降压药该什么时候吃")
+        assert "模拟本机回答" in got["text"]
+        assert not h.cloud.calls
+    finally:
+        h.stop()
+
+
 if __name__ == "__main__":
+    # 联调环境只在显式启动时建立。导入合成夹具不会读个人设置或改变测试库。
+    os.environ["LOCAL_HELPER_TEST_DSN"] = DSN
+    import testdb
+
+    from local_helper.config import Settings
+    from local_helper.db import make_pool, migrate
+    from local_helper.secretary import cli, pairing
+    from local_helper.secretary.keys import Keys
+
+    TMP = Path(tempfile.gettempdir()) / "local-helper-e2e"
+    PAIR_SOCKET = Path.home() / "Library" / "Application Support" / "bid.smarttally.secretary.test" / "pair.sock"
+    testdb.forget_env()
+    os.environ.update(env())
     args = sys.argv[1:]
+    if args == ["--no-cloud"]:
+        del os.environ["LOCAL_HELPER_CLOUD_KEY"]
     if args not in ([], ["--no-cloud"]):
         testdb.verify(DSN)
     if args in ([], ["--no-cloud"]):

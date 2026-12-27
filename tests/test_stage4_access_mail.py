@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from decision_fixture import apply, call, terminal
 from test_agent_kernel import ZONE, lh, uid
 from test_authority import remember
 from test_secretary import revoke
@@ -12,7 +13,7 @@ from test_stage4_mail import REQUEST, SOURCE, THREAD, setup
 from test_stage4_retrieval import policy
 from test_stage4_sources import audit
 
-from local_helper import runtime
+from local_helper.secretary.turn import Turn
 from local_helper.secretary import HABIT, consent, kernel, wire
 from local_helper.secretary.client import OuterError, follow
 
@@ -26,12 +27,17 @@ def test_signed_mail_page_requires_live_grants_at_dispatch(lh, monkeypatch, requ
     policy(lh, context_mode="catalog", retries=3, auto_followup=False)
     rendered, dispatched, received, snapshots, traces = [], [], [], {}, []
     renderer = lh.app.assistant.renderer
-    prepare, query, run = renderer.prepare, kernel.query, runtime.Assistant.run
+    prepare, query, run = renderer.prepare, kernel.query, Turn.execute
 
-    def stage(page, feedback):
+    def stage(page, feedback, steps):
+        if steps and steps[-1]["name"] == "changes.apply" and steps[-1]["code"] == "ok":
+            return "finish"
         if page:
             return page["resource"]
         if feedback and feedback[-1]["result"]["code"] == "invalid_schema":
+            if cut == "mail_threads":
+                assert feedback[-1]["raw"] == call("catalog.read", {"resource": "mail_sources"}, text="合成歧义")
+                return "initial"
             assert feedback[-1]["raw"]["echo"] == "合成的同名邮件"
             return "feedback"
         return "initial"
@@ -41,19 +47,18 @@ def test_signed_mail_page_requires_live_grants_at_dispatch(lh, monkeypatch, requ
         snapshots[selection.resource] = snapshot
         return page, observe
 
-    def record(self, name, context, contract, execute, trace, *args, **kw):
+    def record(self):
         try:
-            return run(self, name, context, contract, execute, trace, *args, **kw)
+            return run(self)
         finally:
-            if name == "actions":
-                traces.append(deepcopy(trace))
+            traces.append(deepcopy(self.trace))
 
     def at_boundary(task):
         send = prepare(task)
-        if task.name != "actions":
+        if task.name != "decide":
             return send
         page = task.context.get("page")
-        step = stage(page, task.feedback)
+        step = stage(page, task.feedback, task.context["steps"])
         rendered.append(step)
         if step == cut and rendered.count(step) == 1:
             if page:
@@ -74,32 +79,34 @@ def test_signed_mail_page_requires_live_grants_at_dispatch(lh, monkeypatch, requ
         data = json.loads(prompt.splitlines()[-1])
         view = data["input"]
         page = view.get("page")
-        received.append(stage(page, data["attempts"]))
+        received.append(stage(page, data["attempts"], view["steps"]))
         assert view["permissions"]["local_only"] and not view["reminders"] and not view["memory"]
         assert "支付一笔款" not in prompt
+        if received[-1] == "finish":
+            return terminal("finish")
         if cut == "mail_threads" and len(received) == 1:
             # Exercise the recovery path before a successful read. A later
             # revocation must terminate this path even with retries left.
-            return dict(read={"resource": "mail_sources"}, actions=[], question="合成歧义")
+            return call("catalog.read", {"resource": "mail_sources"}, text="合成歧义")
         if received[-1] == "feedback":
-            return dict(actions=[remember(REQUEST, "habit", watch=spec)], question=None)
+            return apply(dict(actions=[remember(REQUEST, "habit", watch=spec)]))
         if not page:
-            return dict(read={"resource": "mail_sources"}, actions=[], question=None)
+            return call("catalog.read", {"resource": "mail_sources"})
         row, = page["items"]
         if page["resource"] == "mail_sources":
             assert row == dict(source=SOURCE, device=spec["device"])
-            return dict(read=dict(resource="mail_threads", **row), actions=[], question=None)
+            return call("catalog.read", dict(resource="mail_threads", **row))
         assert row["message_id"] == THREAD
         if cut == "feedback":
             # This invalid response echoes a header. The next request carries
             # private data even though it contains no new page.
-            return dict(actions=[], question=None, echo=row["subject"])
-        return dict(actions=[remember(REQUEST, "habit", watch={**spec, "reply_to": row["message_id"]})], question=None)
+            return {**terminal(), "echo": row["subject"]}
+        return apply(dict(actions=[remember(REQUEST, "habit", watch={**spec, "reply_to": row["message_id"]})]))
 
     monkeypatch.setattr(kernel, "query", capture)
-    monkeypatch.setattr(runtime.Assistant, "run", record)
+    monkeypatch.setattr(Turn, "execute", record)
     monkeypatch.setattr(renderer, "prepare", at_boundary)
-    lh.local.plan = decide
+    lh.local.decision = decide
     stream = c.send(conv, mid, REQUEST, ZONE, scope=scope)
     if withdraw == "owner":
         with pytest.raises(wire.Incomplete):
@@ -120,7 +127,7 @@ def test_signed_mail_page_requires_live_grants_at_dispatch(lh, monkeypatch, requ
     flow = ["initial"] * (2 if cut == "mail_threads" else 1) + ["mail_sources", "mail_threads"]
     if cut == "feedback":
         flow.append("feedback")
-    expected = flow[:flow.index(cut)] if withdraw else flow
+    expected = flow[:flow.index(cut)] if withdraw else flow + ["finish"]
     assert rendered == (expected + [cut] if withdraw else expected)
     assert dispatched == received == expected
     trace, = traces
@@ -132,7 +139,7 @@ def test_signed_mail_page_requires_live_grants_at_dispatch(lh, monkeypatch, requ
         if withdraw:
             assert "items" not in reads[cut]
     if cut == "mail_threads":
-        assert trace[0]["result"]["code"] == "separate_read_and_write"
+        assert trace[0]["result"]["code"] == "invalid_schema"
         assert reads["mail_sources"]["delivered"]
     sources = snapshots["mail_threads" if cut == "feedback" else cut].sources
     assert any(isinstance(s, consent.Used) and s.kind == "email" for s in sources) is (withdraw is None or cut == "feedback")

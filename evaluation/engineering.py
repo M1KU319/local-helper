@@ -45,7 +45,7 @@ SCENARIOS = {
         "客户端备忘向量与当前执行证据": "secretary_memos.memo_vector",
         "模型输出契约": "agent_profiles.schemas",
         "配置只可收窄工具范围": "agent_errand.profile_cannot_enable_an_unavailable_tool",
-        "规划输出不具执行能力": "agent_profiles.optional_planning_cannot_issue_an_action",
+        "规划输出不具执行能力": "agent_profiles.tool_description_cannot_issue_an_action",
         "未确认写入结果不重试": "agent_profiles.unknown_write_error_never_retries",
     },
     "回归反例": {

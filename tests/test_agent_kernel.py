@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from decision_fixture import apply, call, packet, terminal
 from test_secretary import lh, uid, revoke
-from local_helper import agent
-from local_helper.contracts import Conflict, Plan, Schedule, Search
-from local_helper.secretary import AUDIT_CORRECT, REMINDER, correct, kernel, ledger, tools, when
+from local_helper.contracts import Conflict, LocalBatch
+from local_helper.secretary import AUDIT_CORRECT, REMINDER, correct, kernel, ledger, when
 from local_helper.secretary.client import follow
 
 STAMP = {"model": "fixture", "prompt": "fixture-1"}
@@ -25,8 +26,23 @@ def create(text="海图校对", **kwargs):
     return dict(tool="remind", text=text, schedule=schedule(**kwargs))
 
 
+@dataclass
+class WithQuestion:
+    """Two separate fixture inputs. Only the batch can enter the local write tool."""
+    batch: LocalBatch
+    question: str
+
+    @property
+    def actions(self):
+        return self.batch.actions
+
+    def model_dump(self):
+        return dict(self.batch.model_dump(), question=self.question)
+
+
 def plan(*actions, question=None):
-    return Plan.model_validate(dict(actions=list(actions), question=question))
+    batch = LocalBatch.model_validate({"actions": list(actions)})
+    return batch if question is None else WithQuestion(batch, question)
 
 
 def accepted(h, device, text="◈ ∿ 🪶", conv=None):
@@ -35,6 +51,9 @@ def accepted(h, device, text="◈ ∿ 🪶", conv=None):
 
 
 def commit(h, turn, decision):
+    if isinstance(decision, WithQuestion):
+        return h.app.commit_actions(*turn, decision.batch, [{"raw": terminal("question", text=decision.question)}],
+                                    STAMP, question=decision.question)
     return h.app.commit_actions(*turn, decision, [{"raw": decision.model_dump()}], STAMP)
 
 
@@ -51,7 +70,8 @@ def test_signed_turn_and_evidence(lh):
     assert result["end"]["type"] == "done", result["end"]
     with lh.env.pool.connection() as conn:
         audit = ledger.head(conn, AUDIT_CORRECT, conv+"/1")["payload"]
-    assert audit["found"][0]["raw"] == lh.local.plan
+    assert audit["found"][0]["raw"] == lh.local.moves[0] == apply(lh.local.plan)
+    assert lh.local.moves == [apply(lh.local.plan), terminal("finish")]
     assert audit["result"]["code"] == "ok"
     effect, = audit["outcome"]["effects"]
     assert effect["due_ms"] == ledger.ms(datetime.fromisoformat(DUE).replace(tzinfo=when.zone(ZONE)))
@@ -212,13 +232,19 @@ def test_bans_only_tighten_background_limits(lh):
 def test_observation_redacts_trace_without_deleting_an_unrelated_turn(lh):
     from local_helper import erase
     c, first, second = lh.client(), uid(), uid()
-    for conv, action, text in [(first, plan(create()), "甲"), (second, plan(), "乙")]:
-        lh.local.plan = action.model_dump()
-        lh.cloud.answers.append(["收到"])
-        assert follow(c.send(conv, uid(), text))["end"]["type"] == "done"
+    lh.local.plan = plan(create()).model_dump()
+    assert follow(c.send(first, uid(), "甲"))["end"]["type"] == "done"
+    with lh.env.pool.connection() as conn:
+        rid, = ledger.head(conn, AUDIT_CORRECT, first + "/1")["payload"]["reminder_ids"]
+    lookup = call("catalog.read", dict(resource="reminders", ids=[rid]))
+    lh.local.decision = lambda p: terminal() if packet(p)["input"].get("page") else lookup
+    lh.cloud.answers.append(["收到"])
+    assert follow(c.send(second, uid(), "乙"))["end"]["type"] == "done"
     with lh.env.pool.connection() as conn:
         row = ledger.head(conn, AUDIT_CORRECT, second + "/1")["payload"]
-        assert row["observed"] and row["found"] and not row["reminder_ids"]
+        event, = row["found"]
+        assert event["raw"] == lookup and event["result"]["evidence"]["delivered"]
+        assert row["observed"] == [rid] and not row["reminder_ids"]
     erase.execute(lh.env.pool, lh.env.ctx.blobs, erase.Scope(conversation=first, turns=True),
                   by="测试", screenpipe=None, memory_files=lh.app.memory_files())
     with lh.env.pool.connection() as conn:

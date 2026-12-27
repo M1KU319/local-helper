@@ -5,6 +5,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from decision_fixture import apply, terminal
 from evaluation.metrics import Check, Observation, score
 from local_helper.secretary import reminders as reminder_ops
 from local_helper.secretary import changes as batch_ops
@@ -30,12 +31,14 @@ def test_intervention_and_context_controls(lh, monkeypatch):
     def observe(fault, goal):
         original = head(lh, target)
         action = dict(tool="rename", target=target, version=original["seq"], text=goal)
-        decision = plan(action).model_dump()
+        decision = apply(plan(action).model_dump())
         inputs, calls, outputs = [], [], []
 
         def decide(prompt):
             # Only these fields influence the synthetic planner. Ignore the live clock.
             context = json.loads("{" + prompt.split("\n{")[-1])["input"]
+            if context["steps"]:
+                return terminal("finish")
             item, = [r for r in context["reminders"] if r["id"] == target]
             data = {x["id"]: x["line"] for x in context["memory"]}
             inputs.append((dict(user=context["user"], target=item["id"], version=item["version"],
@@ -44,8 +47,8 @@ def test_intervention_and_context_controls(lh, monkeypatch):
             if source in data:
                 raw = plan(dict(tool="rename", target=item["id"], version=item["version"],
                                 text=data[source])).model_dump()
-            outputs.append(raw)
-            return raw
+            outputs.append(apply(raw))
+            return outputs[-1]
 
         def omit(*args, **kwargs):
             snap = snapshot(*args, **kwargs)
@@ -63,7 +66,7 @@ def test_intervention_and_context_controls(lh, monkeypatch):
             return change(a, *args, **kwargs)
 
         conv = uid()
-        lh.local.plan = decide
+        lh.local.decision = decide
         lh.cloud.answers.append(["收到"])
         with monkeypatch.context() as patch:
             if fault == "omission":
@@ -87,7 +90,7 @@ def test_intervention_and_context_controls(lh, monkeypatch):
         checks = [Check("retrieval", [source], visible), Check("decision", decision, outputs[0]),
                   Check("kernel", True, code == "ok" or committed), Check("intervention", "ok", code)]
         if code == "ok":
-            checks.append(Check("override", outputs[0]["actions"], calls))
+            checks.append(Check("override", outputs[0]["args"]["actions"], calls))
         if calls:
             checks.append(Check("tool", (True, calls[0]["text"]), (committed, actual["payload"]["text"])))
         checks.append(Check("confirmation", False, bool(audit["outcome"]["question"])))

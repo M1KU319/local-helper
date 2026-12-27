@@ -45,9 +45,11 @@ import httpx
 import pytest
 import testdb
 from basalt import MODELS, Basalt, text_of
+from decision_fixture import call, packet, terminal
 from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
+from privacy_decision import ORDINARY
 
 from local_helper import inference, auth
 from local_helper.api import create_app
@@ -98,7 +100,7 @@ TEMPLATES = inference.profile(None).templates
 MARKS = {name: (job, mark(TEMPLATES[name] if name in TEMPLATES else getattr(importlib.import_module("local_helper." + name.split(":")[0]), name.split(":")[1])))
          for job, names in JOBS.items() for name in names.split()}
 MARKS |= {task: (job, inference.profile(None).prompt[task]) for task, job in
-          [("search", "对话"), ("actions", "提醒、跟进"), ("memo", "口述备忘"), ("infer", "提醒、跟进")]}
+          [("search", "对话"), ("decide", "对话"), ("memo", "口述备忘"), ("infer", "提醒、跟进"), ("errand", "记住的事、学你改的")]}
 MARKS |= {n: (DONE, mark(TEMPLATES[n])) for n in ("verify_needs", "verify_item", "verify_report")}
 
 
@@ -125,20 +127,50 @@ def answer(model: str, body: dict):
     if "response_format" not in body:
         return "编的回答：都看过了"
     schema = body["response_format"]["json_schema"]["schema"]
-    if schema.get("title") == "Plan":
-        return {"actions": [], "question": None}
-    if schema.get("title") == "Followups":
+    title = schema.get("title")
+    if title == "Decision":
+        view = packet(text_of(body))["input"]
+        if not view["steps"] and "personal.search" in view["tools"]:
+            return call("personal.search", {"keywords": [], "from": None, "to": None})
+        return terminal()
+    if title == "LocalBatch":
+        return {"actions": []}
+    if title == "Privacy":
+        return ORDINARY
+    if title in ("Followups", "FollowupChoice"):
         return {"followups": []}
-    if schema.get("title") == "Memo":
+    if title in ("Memo", "MemoChoice"):
         return {"reminders": []}
-    if schema.get("title") == "Search":
+    if title == "Search":
         return {"keywords": [], "from": None, "to": None}
     ans = filled(schema)
-    if (over := {"sensitive:PROMPT": dict.fromkeys(ans, []), "sensitive:HUSH": {"says": "没有"}, "secretary.kept:PROMPT": {"told": []},
-                 "gateway:PREPARE": {"question": "最近忙什么？", "entities": []}, "gateway:PREPARE_FACTS": {"question": "最近忙什么？", "entities": [], "facts": []},
-                 "gateway:LOCAL": {"open": []}, "secretary.why:WHICH": {"is": "没问这些", "n": []}, "secretary.heartbeat:CHECK": {"tell": False}, "secretary.heartbeat:CHECK_H": {"tell": False}}.get(asked(body)[1])):
+    if (over := {"privacy": dict.fromkeys(ans, []), "kept": {"told": []},
+                 "prepare": {"question": "最近忙什么？", "entities": []}, "prepare:facts": {"question": "最近忙什么？", "entities": [], "facts": []},
+                 "answer": {"open": []}, "why": {"is": "没问这些", "n": []}, "check": {"tell": False}, "check:habits": {"tell": False}}.get(asked(body)[1])):
         ans |= over
     return ans
+
+
+def test_fake_provider_accepts_the_current_request_forms():
+    """只用合成的协议包，单独检查模拟服务，不启动 World、模型或终端。"""
+    from local_helper.agent import Decision
+    from local_helper.contracts import FollowupChoice, LocalBatch, MemoChoice, Privacy, Search
+
+    def respond(contract, steps=()):
+        data = dict(input=dict(tools=["personal.search"], steps=steps), attempts=[])
+        text = inference.profile(None).prompt["decide"] + "\n" + json.dumps(data)
+        form = dict(json_schema=dict(schema=contract.model_json_schema()))
+        body = dict(messages=[dict(content=text)], response_format=form)
+        if contract is Decision:
+            assert asked(body) == ("对话", "decide")
+        return contract.model_validate(answer(IN_USE, body))
+
+    search = respond(Decision)
+    assert search.name == "personal.search" and Search.model_validate(search.args) == respond(Search)
+    assert respond(Decision, [dict(name=search.name, code="ok")]).action == "answer"
+    assert respond(LocalBatch).actions == []
+    assert respond(MemoChoice).reminders == [] and respond(FollowupChoice).followups == []
+    assert not respond(Privacy).private
 
 
 class Outside(BaseHTTPRequestHandler):

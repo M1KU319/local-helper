@@ -13,13 +13,14 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 from conftest import note
+from decision_fixture import apply, call, terminal
 from test_gateway import ask as gw_ask, chat, fakes
 from test_secretary import ASKED, CORRECT, FILL, FOLLOWUP, INFERRED, LEARN, REMEMBER, SAME, Lh, uid
 from test_secretary_memory import explain, fact, found, habit, heads, say
 from test_secretary_proactive import inferred, proactive, reminders
 
 from local_helper import erase
-from local_helper.contracts import Choice
+from local_helper.contracts import LocalBatch
 from local_helper.secretary import (CORRECTION, DECISION, INBOX, REMINDER, SERVER, consent, correct, corrections, decisions, followups, heartbeat, learn, ledger,
                                     memory, memos, rules, standing, when)
 from local_helper.secretary.client import ApiError, follow
@@ -1876,7 +1877,11 @@ def test_correct_prompt_and_checks(lh, env):
     assert follow(lh.client().send(uid(), mid, text, scope=scope))["end"]["type"] == "done"
     assert head(env, rid)["text"] == " 买牛奶 " and len(pages) == 1 and not lh.cloud.bodies
     one = dict(tool="rename", target=rid, version=pages[0]["version"], text=" 买牛奶 ")
+    batch = LocalBatch.model_validate(dict(actions=[one]))
+    assert batch.actions[0].text == " 买牛奶 "
+    assert lh.local.moves[-3:] == [call("catalog.read", dict(resource="reminders", ids=[rid])),
+                                  apply(dict(actions=[one])), terminal("finish")]
     for bad in ({**one, "tool": "delete"}, {**one, "version": None}, {**one, "once": None}):
         with pytest.raises(ValidationError):
-            Choice.model_validate(dict(actions=[bad], question=None))
+            LocalBatch.model_validate(dict(actions=[bad]))
     assert memory.FILL_HABITS_SCHEMA != memory.FILL_SCHEMA

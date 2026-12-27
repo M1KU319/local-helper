@@ -4,11 +4,13 @@ from privacy_decision import LOCAL
 
 import json
 import shutil
+from copy import deepcopy
 
 import pytest
+from decision_fixture import Script, apply, packet, terminal
 
 from local_helper import inference, runtime
-from local_helper.contracts import Conflict, Plan, Policy, Reply, Task
+from local_helper.contracts import Conflict, Reply, Task
 from local_helper.secretary import AUDIT_CORRECT, kernel, ledger
 from local_helper.secretary.client import follow
 from test_agent_kernel import accepted, commit, create, head, lh, plan
@@ -30,14 +32,22 @@ def send(c, text):
 class Tape:
     """Deliberately has neither an inference service nor settings nor an executor."""
 
-    def __init__(self, actions):
-        self.actions, self.calls = actions, []
+    def __init__(self, choose):
+        self.choose, self.calls, self.moves = choose, [], []
+
+    @classmethod
+    def batch(cls, callback):
+        script = Script()
+        query = {"keywords": [], "from": None, "to": None}
+        return cls(lambda task: script.next(task.context, lambda: callback(task), query, task.feedback))
 
     def decide(self, task: Task, abort=None):
         json.dumps(task.context)
-        self.calls.append(task)
-        if task.name == "actions":
-            return Reply(self.actions(task))
+        self.calls.append(deepcopy(task))
+        if task.name == "decide":
+            move = self.choose(task)
+            self.moves.append(deepcopy(move))
+            return Reply(move)
         if task.name == "privacy":
             return Reply({k: [] for k in task.schema["properties"]})
         return Reply({
@@ -78,7 +88,7 @@ def test_signed_agent_replacement(env, tmp_path):
         entries[saved[1]["id"]]["deny"].clear()
         return plan(dict(tool="rename", target=target["id"], version=target["version"], text="不可写")).model_dump()
 
-    tape = Tape(choose)
+    tape = Tape.batch(choose)
     h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "tape", runtime.Policy(context_mode="full")))
     try:
         h.now = original.now
@@ -95,7 +105,9 @@ def test_signed_agent_replacement(env, tmp_path):
         assert head(h, effect["id"])["payload"]["text"] == "模拟站标 821"
         assert c.memory() == before and not h.cloud.bodies
         h.wait(lambda: h.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred'") >= 2)
-        assert {"actions", "hush", "search", "infer", "answer"} <= {t.name for t in tape.calls}
+        assert {"decide", "hush", "infer", "answer"} <= {t.name for t in tape.calls}
+        assert [m.get("name", m["action"]) for m in tape.moves[:4]] == [
+            "changes.apply", "personal.search", "history.explain", "answer"]
     finally:
         h.stop()
 
@@ -105,15 +117,21 @@ class PacketModel:
 
     def __init__(self):
         self.requests = []
+        self.moves = []
 
     def exchange(self, opcode, payload):
         assert isinstance(payload, bytes)
         if opcode == 1:
             assert "固定协议样例" in payload.decode()
+        if opcode == 3:
+            steps = packet(payload.decode())["input"]["steps"]
+            move = apply(plan(create("备份带")).model_dump()) if not steps else (
+                terminal() if steps[-1]["code"] == "ok" else terminal("finish"))
+            self.moves.append(move)
+            return json.dumps({"result": move}).encode(), 17
         value = {
             1: LOCAL,
             2: {"keywords": [], "from": None, "to": None},
-            3: dict(plan(create("备份带")).model_dump(), supplement=True),
             4: {"open": [], "points": [], "list": [], "answer": "已核验"},
             5: {"followups": []},
             6: {"is": "没问这些", "n": []},
@@ -124,7 +142,7 @@ class PacketModel:
     def infer(self, request, abort=None):
         self.requests.append(request)
         assert "result" in request.schema["properties"]
-        opcode = {"hush": 1, "search": 2, "actions": 3, "answer": 4, "infer": 5, "why": 6, "supplement": 7}[request.task]
+        opcode = {"hush": 1, "search": 2, "decide": 3, "answer": 4, "infer": 5, "why": 6, "supplement": 7}[request.task]
         payload, tokens = self.exchange(opcode, request.prompt.encode())
         return Reply(json.loads(payload), {"completion_tokens": tokens})
 
@@ -134,7 +152,7 @@ def test_alternate_protocol(env, tmp_path):
     shutil.copytree(inference.PROFILES / "default", root / "default")
     (root / "packet").mkdir()
     (root / "packet/profile.toml").write_text(
-        'version = 8\noutput = "wrapped"\nreview = ""\n[tokens]\nanswer = 321\n[effort]\nanswer = "high"\n')
+        'version = 8\noutput = "wrapped"\n[tokens]\nanswer = 321\n[effort]\nanswer = "high"\n')
     (root / "packet/templates.toml").write_text('hush = "固定协议样例 {text}"\n')
     model = PacketModel()
     policy = inference.profile("packet", root)
@@ -145,8 +163,9 @@ def test_alternate_protocol(env, tmp_path):
         assert h.ctx.vision is None and answer.split("\n\n")[-1] == "> 已核验" and "已建提醒" in answer
         a = audit(h, conv)
         event, = a["found"]
-        assert event["raw"] == {"result": event["decision"]}
-        assert event["usage"]["completion_tokens"] == 17 and a["prompt"] == "actions-8"
+        assert event["raw"] == {"result": event["decision"]} == {"result": model.moves[0]}
+        assert model.moves == [apply(plan(create("备份带")).model_dump()), terminal()]
+        assert event["usage"]["completion_tokens"] == 17 and a["prompt"] == "decide-8"
         assert head(h, a["outcome"]["effects"][0]["id"])["payload"]["text"] == "备份带"
         h.wait(lambda: h.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred'") == 1)
         final, = [r for r in model.requests if r.task == "answer"]
@@ -186,8 +205,8 @@ def test_refresh_after_concurrent_change(lh):
     conv, _ = send(c, "按当前版本核对")
     stored = audit(lh, conv)
     assert [x["result"]["code"] for x in stored["found"]] == ["stale", "ok"]
-    assert stored["found"][0]["raw"]["actions"][-1]["tool"] == "cancel"
-    assert stored["found"][1]["raw"]["actions"][0]["tool"] == "rename"
+    assert stored["found"][0]["raw"]["args"]["actions"][-1]["tool"] == "cancel"
+    assert stored["found"][1]["raw"]["args"]["actions"][0]["tool"] == "rename"
     assert len(inputs) == 2 and stored["observed"] == [rid]
     assert head(lh, rid)["payload"]["text"] == "乙已核对"
     assert lh.scalar("SELECT count(DISTINCT ext_id) FROM records WHERE kind='chat.reminder'") == 1
@@ -204,6 +223,10 @@ def test_invalid_version_has_no_refresh_and_retries_are_bounded(lh):
     failed = audit(lh, conv)
     assert [e["result"]["code"] for e in failed["found"]] == ["invalid_version"] * 2
     assert all("refresh" not in e for e in failed["found"])
+    first, retry, final = [packet(p)["input"] for p in lh.local.decisions]
+    assert not first["steps"] and retry["steps"][0]["retryable"] is True
+    assert [s["retryable"] for s in final["steps"]] == [True, False]
+    assert lh.local.moves[-1] == terminal("finish")
     assert head(lh, rid)["payload"]["status"] == "active"
 
 

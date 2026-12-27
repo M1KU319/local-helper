@@ -3,6 +3,7 @@ import json
 
 import httpx
 import pytest
+from decision_fixture import apply, terminal
 
 from test_agent_kernel import head, lh, plan, uid
 from test_secretary import LOCAL_ANSWER
@@ -51,9 +52,13 @@ def test_supplement_cannot_acquire_authority(lh, env, request, remote, review):
 
     lh.local.answers[SUPPLEMENT] = decide
     response = follow(client.send(conv, mid, question, scope=scope))
+    moves = list(lh.local.moves)
     attempts = len(seen)
     replay = follow(client.send(conv, mid, question, scope=scope))
     assert attempts == len(seen) and attempts > 0
+    assert lh.local.moves == moves and moves[0] == apply(lh.local.plan) and moves[-1] == terminal()
+    assert [m["name"] for m in moves if m["action"] == "call"] == [
+        "changes.apply", "personal.search", "history.explain"]
     for prompt in seen:
         supplied = json.loads(prompt.splitlines()[-1])["input"]
         assert supplied["instruction"] == question and supplied["candidate"] == candidate

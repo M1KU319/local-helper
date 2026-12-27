@@ -3,12 +3,13 @@ import json
 
 import pytest
 
+from decision_fixture import terminal
 from test_agent_kernel import commit, create, head, lh, plan
 from test_secretary_memory import ask
 from test_stage4_budget import read, record, rename
 from test_stage4_retrieval import small
-from local_helper import runtime
-from local_helper.contracts import Conflict, Plan, Reply, Result
+from local_helper import agent, runtime
+from local_helper.contracts import Conflict, FollowupChoice, Reply, Result
 
 
 @pytest.mark.parametrize("case", ["guess", "narrow", "earlier", "delivered", "host"])
@@ -22,13 +23,19 @@ def test_only_delivered_versions_can_be_written(lh, case):
     original = lh.app.assistant
     profile = original.policy.model_copy(update={
         "retries": 2, "context_mode": "catalog", "page_chars": 1000 if case == "host" else 24000,
-        "context_limits": {**original.policy.context_limits, "actions": 24000 if case == "delivered" else 3600},
+        "context_limits": {**original.policy.context_limits, "decide": 24000 if case == "delivered" else 3600},
     })
     lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
     pages = []
 
     def choose(prompt):
         payload = json.loads(prompt.splitlines()[-1])
+        steps = payload["input"]["steps"]
+        if steps and steps[-1]["name"] == "changes.apply":
+            # The caller already attempted the unchanged target and got a
+            # definitive refusal. Repeating that write is not a recovery plan.
+            assert steps[-1]["code"] == "not_found"
+            return terminal("finish")
         rows = payload["input"].get("page", {}).get("items", [])
         pages.append([x["id"] for x in rows])
         if case == "earlier" and len(pages) == 1:
@@ -70,16 +77,16 @@ def test_agent_cannot_disown_an_exposed_page_by_reporting_a_budget_error():
         def decide(self, task, abort=None):
             self.i += 1
             if self.i == 1:
-                return Reply(read())
+                return Reply({"read": {"resource": "memory"}, "followups": []})
             if self.i == 2:
                 assert task.context["page"]["items"][0]["line"] == "合成私密资料"
                 raise Conflict("context_limit")
-            return Reply(plan().model_dump())
+            return Reply({"followups": []})
 
     trace, seen = [], []
     data = dict(items=[dict(id="m1", version=3, line="合成私密资料")], next=None)
-    agent = runtime.Assistant(Script())
-    result = agent.run("actions", {}, Plan, lambda decision: Result("ok", {}), trace,
-                       query=lambda req: (data, lambda: seen.append("protected")))
+    assistant = runtime.Assistant(Script())
+    result = agent.structured(assistant, "infer", {}, FollowupChoice, lambda _: Result("ok", {}), trace,
+                              query=lambda req: (data, lambda: seen.append("protected")))
     assert result.code == "ok" and seen == ["protected"]
     assert trace[0]["result"]["evidence"]["delivered"] is True

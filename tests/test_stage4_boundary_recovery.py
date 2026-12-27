@@ -1,8 +1,8 @@
 """A committed notice loses its acknowledgement while a same-title series is still due."""
 from datetime import timedelta
-import json
 
 import pytest
+from decision_fixture import apply, call, packet, terminal
 
 from test_agent_kernel import create, head, plan
 from test_erase_memory import wipe
@@ -27,22 +27,31 @@ def test_cross_owner_recovery_and_erasure(lh, env, monkeypatch, tmp_path):
     assert parent != series and head(lh, series)["payload"]["due_ms"] == ledger.ms(due)
     policy(lh, context_mode="catalog")
     action = decision([parent], delay=0)
+    lookup = call("catalog.read", dict(resource="reminders", ids=[parent]))
+    change = apply(plan(action).model_dump())
+    index = len(lh.local.moves)
 
     def choose(prompt):
-        context = json.loads(prompt.splitlines()[-1])["input"]
+        context = packet(prompt)["input"]
         assert not context["reminders"]
-        if "page" not in context:
-            return dict(read=dict(resource="reminders", ids=[parent]), actions=[], question=None)
+        if not context["steps"]:
+            assert "page" not in context
+            return lookup
+        if context["steps"][-1]["name"] == "changes.apply":
+            assert context["steps"][-1]["code"] == "ok"
+            return terminal("finish")
         item, = context["page"]["items"]
         assert (item["id"], item["text"]) == (parent, title)
-        return plan(action).model_dump()
+        return change
 
-    lh.local.plan = choose
+    lh.local.decision = choose
     conv, _ = ask(lh, owner, action["line"])
-    lh.local.plan = plan().model_dump()
+    assert lh.local.moves[index:] == [lookup, change, terminal("finish")]
+    lh.local.decision = None
     result = audit(lh, conv)
     assert result["observed"] == [parent]
     assert [x["result"]["code"] for x in result["found"]] == ["read", "ok"]
+    assert [x["raw"] for x in result["found"]] == [lookup, change]
     key = result["outcome"]["effects"][0]["id"]
     entry = current(lh, key)
     before = head(lh, parent)

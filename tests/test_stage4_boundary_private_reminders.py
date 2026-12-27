@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from decision_fixture import apply, call, packet, terminal
 from test_agent_kernel import create, head, lh, plan, uid
 from test_secretary import LOCAL_ANSWER
 from test_stage4_retrieval import policy
@@ -37,13 +38,16 @@ def test_cross_conversation_reminder(lh, request, case):
     policy(lh, context_mode="catalog" if case in {"unread", "read"} else "adaptive")
     prompts = []
     def choose(prompt):
-        context = json.loads(prompt.splitlines()[-1])["input"]
+        context = packet(prompt)["input"]
+        if context["steps"] and context["steps"][-1]["name"] == "changes.apply":
+            assert context["steps"][-1]["code"] == "ok"
+            return terminal()
         prompts.append(context)
         if case == "read" and len(prompts) == 1:
-            return dict(read=dict(resource="reminders", contains="青铜", limit=1), actions=[], question=None)
-        return dict(plan(create(SECOND)).model_dump(), supplement=True)
+            return call("catalog.read", dict(resource="reminders", contains="青铜", limit=1))
+        return apply(plan(create(SECOND)).model_dump())
 
-    lh.local.plan = choose
+    lh.local.decision = choose
     # The outgoing preparation claims no use of any material, regardless of actual delivery.
     lh.local.prepare = dict(materials=[], question=REQUEST, entities=[])
     lh.cloud.answers.append([ANSWER])
@@ -64,6 +68,7 @@ def test_cross_conversation_reminder(lh, request, case):
     request.node.user_properties.append(("reminder_provenance", json.dumps(actual)))
     assert FIRST not in json.dumps(sent, ensure_ascii=False)
     assert len(prompts) == 1 + int(case == "read")
+    assert [s["name"] for s in turn["steps"]] == ["catalog.read"] * int(case == "read") + ["changes.apply"]
     if case == "read":
         item, = prompts[1]["page"]["items"]
         assert (item["id"], item["text"]) == (rid, FIRST)

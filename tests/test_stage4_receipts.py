@@ -1,5 +1,6 @@
 """Authenticated UI receipts. No model text is accepted as proof of a write."""
 import pytest
+from decision_fixture import apply, terminal
 
 from test_agent_kernel import create, head, lh, plan, uid
 from test_authority import remember
@@ -19,7 +20,11 @@ def submit(h, c, actions, *, scope=None, question=None, wrong="我没有创建�
     with h.env.pool.connection() as conn:
         audit = ledger.head(conn, AUDIT_CORRECT, conv + "/1")["payload"]
         turn = ledger.answered(conn, conv, 1)["payload"]
-    assert audit["found"][0]["raw"] == h.local.plan
+    assert audit["found"][0]["raw"] == apply(h.local.plan)
+    if question and not audit["outcome"].get("error"):
+        assert h.local.moves[-1] == terminal("question", text=question)
+    else:
+        assert h.local.moves[-1] == terminal("finish")
     chunks = "".join(x["text"] for x in event["events"] if x["type"] == "delta")
     assert chunks == text == turn["answer"]
     assert text and wrong not in text and not h.cloud.bodies
@@ -81,3 +86,29 @@ def test_mixed_items_and_clarification_or_whole_rollback(lh, env, bad):
         assert "收好原稿" in text and "待补充" in text and question in text
         assert [x["status"] for x in outcome["items"]] == ["executed", "executed", "unchanged"]
         assert all(e["id"] in text for e in outcome["effects"])
+
+
+def test_malformed_retry_does_not_relabel_a_prior_target(lh, env):
+    """A later schema refusal has no validated target. Keep the real earlier refusal in the trace."""
+    c, conv, mid = lh.client(), uid(), uid()
+    first, _ = put(lh, env, "木桥", 52)
+    second, _ = put(lh, env, "石桥", 53)
+    before = [head(lh, i) for i in (first, second)]
+    old = dict(tool="cancel", target=first, version=0)
+    incomplete = dict(tool="rename", target=second, text="桥面")
+    moves = [apply(dict(actions=[item])) for item in (old, incomplete)] + [terminal("finish")]
+    proposals = iter(moves)
+    lh.local.decision = lambda _: next(proposals)
+    text = "请核对两处记录"
+    result = follow(c.send(conv, mid, text))
+    replay = follow(c.send(conv, mid, text))
+    assert result["end"]["type"] == "done" and result["text"] == replay["text"]
+    assert lh.local.moves == moves and not lh.cloud.bodies
+    with lh.env.pool.connection() as conn:
+        record = ledger.head(conn, AUDIT_CORRECT, conv + "/1")["payload"]
+    assert [e["raw"] for e in record["found"]] == moves[:2]
+    assert [e["result"]["code"] for e in record["found"]] == ["invalid_version", "invalid_schema"]
+    assert not record["outcome"]["effects"] and [head(lh, i) for i in (first, second)] == before
+    item, = [i for i in record["outcome"]["items"] if i["status"] == "needs_input"]
+    assert item.get("id") is None and item.get("tool") is None
+    assert "待补充" in result["text"] and second not in result["text"]

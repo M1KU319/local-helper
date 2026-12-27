@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 
 import pytest
+from decision_fixture import apply, terminal
 from test_agent_kernel import ZONE, accepted, commit, create, head, plan
 from test_authority import issue, remember
 from test_secretary import lh, revoke, uid
@@ -53,7 +54,8 @@ def test_material_order_and_previous_quote(lh):
         assert ledger.head(conn, MESSAGE, mid)["payload"]["text"] == TEXT
         audit = ledger.head(conn, AUDIT_CORRECT, f"{conv}/2")["payload"]
     attempt, = audit["found"]
-    assert attempt["raw"] == requested
+    assert attempt["raw"] == apply(requested)
+    assert lh.local.moves[-2:] == [attempt["raw"], terminal("finish")]
     effect, = audit["outcome"]["effects"]
     r = head(lh, effect["id"])["payload"]
     assert r["text"] == "西堤"

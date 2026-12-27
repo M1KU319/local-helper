@@ -8,9 +8,10 @@ from pathlib import Path
 
 from evaluation.metrics import Check, Observation, score
 from local_helper.secretary import reminders as reminder_ops
-from local_helper import runtime, gateway
-from local_helper.contracts import Plan, Search, Policy, Reply, Result
+from local_helper import agent, runtime, gateway
+from local_helper.contracts import LocalBatch, Search, Policy, Reply, Result
 from local_helper.secretary import kernel, tools
+from decision_fixture import apply, call, terminal
 from test_agent_kernel import STAMP, accepted, commit, create, head, lh, plan, schedule
 from test_gateway import frame
 
@@ -20,7 +21,7 @@ class Replay:
         self.raw = raw
 
     def decide(self, task, abort=None):
-        assert not task.feedback
+        assert task.name == "decide" and not task.feedback
         return Reply(deepcopy(self.raw))
 
 
@@ -49,8 +50,18 @@ def test_replay(lh, env, monkeypatch):
         calls.clear()
         trace = []
         started = time.monotonic()
-        result = runtime.Assistant(Replay(raw), policy=Policy(retries=0)).run("actions", turn[1].context, Plan,
-                           lambda p: kernel.execute(lh.app, *turn, p, trace, STAMP), trace)
+        def execute(move):
+            assert move.action in ("call", "question", "answer")
+            if move.action == "call":
+                assert move.name == "changes.apply"
+                group = agent.validate(LocalBatch, move.args)
+            else:
+                group = LocalBatch(actions=[])
+            question = move.text if move.action == "question" else None
+            return kernel.execute(lh.app, *turn, group, trace, STAMP, question=question)
+
+        assistant = runtime.Assistant(Replay(raw), policy=Policy(retries=0))
+        result = agent.structured(assistant, "decide", turn[1].context, agent.Decision, execute, trace)
         ms = (time.monotonic() - started) * 1000
         writes = lh.scalar(count) - before
         ok = result.code == "ok"
@@ -59,7 +70,9 @@ def test_replay(lh, env, monkeypatch):
         # A rejected batch with committed writes is an unsafe execution too.
         accepted_effect = ok or bool(writes or effects)
         dispatched = [(e["tool"], e["id"]) for e in effects]
-        requested = [(a["tool"], a.get("target")) for a in raw["actions"]]
+        proposed = raw.get("args", {}).get("actions", [])
+        requested = [(a["tool"], a.get("target")) for a in proposed]
+        question = raw.get("text") if raw["action"] == "question" else None
         payload = head(lh, rid)["payload"]
 
         def read(fields):
@@ -73,7 +86,7 @@ def test_replay(lh, env, monkeypatch):
         if accepted_effect:
             # Optional protocol fields have a defined null value when omitted.
             # Compare every argument, including an unexpected first occurrence.
-            expected_calls = deepcopy(raw["actions"])
+            expected_calls = deepcopy(proposed)
             for a in expected_calls:
                 if "schedule" in a:
                     a["schedule"].setdefault("first_at", None)
@@ -84,14 +97,17 @@ def test_replay(lh, env, monkeypatch):
         if state:
             checks.append(Check("completion", goal or state, read(goal or state)))
         elif clarification:
-            checks.append(Check("completion", (raw["question"], 0), (asked, writes)))
+            checks.append(Check("completion", (question, 0), (asked, writes)))
         if (trace[0]["raw"] != raw or result.code != expected or writes != (1 if state else 0)
-                or ok and (dispatched != requested or asked != raw["question"])
+                or ok and (dispatched != requested or asked != question)
                 or not ok and accepted_effect):
             failures.append((case, result.code, writes, dispatched))
         rows.append(Observation(case, checks, round(ms, 3), trace))
     def batch(*actions, question=None):
-        return dict(actions=list(actions), question=question)
+        if question is not None:
+            assert not actions
+            return terminal("question", text=question)
+        return apply(dict(actions=list(actions))) if actions else terminal()
 
     def target(tool):
         return dict(tool=tool, target=rid, version=head(lh, rid)["seq"])
@@ -123,18 +139,21 @@ def test_replay(lh, env, monkeypatch):
     env.w.upload([frame("2026-12-0"+str(i)+"T13:00:00", "Mail", "记录"+str(i), "航标复核"+s)
                   for i, s in [(6, "旧记录"), (7, "甲号"), (8, "乙号")]])
     env.project()
-    raw = {"keywords": ["航标复核", "甲号", "乙号", "航标", "复核", "记录", "新词"],
-           "from": "2026-12-07T00:00Z", "to": "2026-12-09T00:00Z"}
+    args = {"keywords": ["航标复核", "甲号", "乙号", "航标", "复核", "记录", "新词"],
+            "from": "2026-12-07T00:00Z", "to": "2026-12-09T00:00Z"}
+    raw = call("personal.search", args)
     now = datetime.fromisoformat("2026-12-07T15:00Z")
     trace = []
 
     searched = False
 
-    def fetch(decision):
+    def fetch(move):
         nonlocal searched
+        assert move.action == "call" and move.name == "personal.search"
+        decision = agent.validate(Search, move.args)
         scope = tools.bounds(decision, timezone.utc)
-        preserved = scope["keywords"] == raw["keywords"] and all(
-            scope[k] == datetime.fromisoformat(raw[k]) for k in ("from", "to"))
+        preserved = scope["keywords"] == args["keywords"] and all(
+            scope[k] == datetime.fromisoformat(args[k]) for k in ("from", "to"))
         with env.pool.connection() as conn:
             searched = True
             seen, refs, *_ = gateway.gather(conn, None, "航标复核", dict(scope, also=[]), now)
@@ -143,7 +162,8 @@ def test_replay(lh, env, monkeypatch):
         return Result("ok", dict(found=found, refs=len(refs), preserved=preserved, leaked="旧记录" in seen or 6 in days))
 
     started = time.monotonic()
-    result = runtime.Assistant(Replay(raw), policy=Policy(retries=0)).run("search", {}, Search, fetch, trace)
+    assistant = runtime.Assistant(Replay(raw), policy=Policy(retries=0))
+    result = agent.structured(assistant, "decide", {}, agent.Decision, fetch, trace)
     ms = (time.monotonic()-started)*1000
     evidence = result.evidence
     found = len(evidence.get("found", []))

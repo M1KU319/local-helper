@@ -7,19 +7,20 @@ from threading import Event
 import httpx
 import pytest
 
+from decision_fixture import call, terminal
 from test_agent_kernel import ZONE, commit, create, head, plan, uid
 from test_secretary import LOCAL_ANSWER, lh
 from test_stage4_budget import read, record, rename
 from test_stage4_retrieval import policy, small
 from local_helper.secretary import reminders as reminder_ops
-from local_helper import agent, query
+from local_helper import query, rendering
 from local_helper.secretary import REMINDER, corrections, kernel, ledger
 from local_helper.secretary.client import follow
 
 
 def probe(monkeypatch):
     calls, pending, reads, writes, searches, expanded = [], {}, [], [], [], []
-    meter, send = agent.measure, httpx.Client.send
+    meter, send = rendering.measure, httpx.Client.send
     select, edit, search, reminders = kernel.query, reminder_ops.change, query.search, corrections.reminders
 
     def measure(request, *args, **kwargs):
@@ -36,7 +37,7 @@ def probe(monkeypatch):
             if prompt in pending:
                 req, call = pending.pop(prompt)
                 call["wire_reserve"] = data["max_tokens"]
-                assert call["wire_reserve"] >= req.tokens
+                assert call["wire_reserve"] == call["reserve"] >= req.tokens
                 assert data["response_format"]["json_schema"]["schema"] == req.schema
                 assert data["messages"][0]["content"] == req.system
                 call["wire_bytes"] = len(request.content)
@@ -61,7 +62,7 @@ def probe(monkeypatch):
         return rows
 
     monkeypatch.setattr(corrections, "reminders", fetch)
-    monkeypatch.setattr(agent, "measure", measure)
+    monkeypatch.setattr(rendering, "measure", measure)
     monkeypatch.setattr(httpx.Client, "send", transfer)
     monkeypatch.setattr(kernel, "query", page)
     monkeypatch.setattr(reminder_ops, "change", change)
@@ -131,6 +132,7 @@ def test_signed_supplement_scale(lh, monkeypatch):
         lh.local.plan, lh.local.answers[LOCAL_ANSWER] = choose, answer
         question = ("核对最初叫合成日程第0000项的那条" if mode == "history" else f"核对按创建顺序第{pos+1}项")
         conv = uid()
+        start = len(lh.local.moves)
         finished.clear()
         result = follow(c.send(conv, uid(), question+"，改名加核对标记，另请列出这一项。", ZONE))
         assert result["end"]["type"] == "done", result["end"]
@@ -140,15 +142,24 @@ def test_signed_supplement_scale(lh, monkeypatch):
             turn = ledger.answered(conn, conv, 1)["payload"]
         sequence = [m["task"] for m in calls]
         assert len(sequence) == len(lh.local.prompts)
-        assert sequence.count("actions") == len(reads) + 1 == len(audit["found"])
-        assert sequence.count("search") == sequence.count("answer") == sequence.count("supplement") == 1
+        # Each capability, including search, is now independently chosen by
+        # the caller. The final answer is requested after the local commit.
+        moves = lh.local.moves[start:]
+        assert sequence.count("decide") == len(moves) == len(reads) + 4
+        assert [e["raw"] for e in audit["found"]] == moves[:-3]
+        assert moves[-3:] == [
+            call("personal.search", {"keywords": ["冰原回廊"], "from": None, "to": None, "delivery": "answer"}),
+            call("history.explain", {}), terminal()]
+        assert [s["name"] for s in turn["steps"]] == [m["name"] for m in moves[:-1]]
+        assert [e["result"]["code"] for e in turn["retrieval"]] == ["ok"]
+        assert sequence.count("answer") == sequence.count("supplement") == 1
         assert all(m["size"] <= m["limit"] and m["input_tokens"] + m["wire_reserve"] <= m["token_limit"]
                    and m["wire_bytes"] > m["size"] for m in calls)
         assert "冰原回廊" in searches and not lh.cloud.bodies and turn["answered_by"] == "local"
         assert writes == [target] and saved["seq"] > before["seq"] and saved["payload"]["text"] == title
-        assert audit["found"][-1]["raw"]["actions"][0]["target"] == target
+        assert audit["found"][-1]["raw"]["args"]["actions"][0]["target"] == target
         assert audit["outcome"]["items"] == [dict(tool="rename", id=target, status="executed")]
-        assert audit["result"]["code"] == "ok" and audit["outcome"]["supplement"]
+        assert audit["result"]["code"] == "ok"
         assert mode != "history" or reads == [1, 1]
         assert turn["supplement_review"]["published"] and len(numbered) == 1 and turn["listed"] == [target]
         text = result["text"]

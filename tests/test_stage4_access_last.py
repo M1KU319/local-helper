@@ -3,6 +3,7 @@ import json
 import threading
 
 import pytest
+from decision_fixture import terminal
 from privacy_decision import ORDINARY, PAUSE
 
 from local_helper import gateway, runtime
@@ -38,7 +39,7 @@ def test_memory_privacy_inference_needs_current_authority(lh, monkeypatch, revok
     lh.local.plan = plan(remember(line)).model_dump()
     lh.local.answers[HUSH] = lambda prompt: PAUSE if line in prompt else ORDINARY
     base = lh.app.assistant
-    profile = base.policy.model_copy(update=dict(stages=["actions", "local"], auto_followup=False))
+    profile = base.policy.model_copy(update=dict(auto_followup=False))
     agent = lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health)
     render, ready = agent.renderer.prepare, []
 
@@ -73,7 +74,8 @@ def test_cloud_stream_needs_current_authority_after_preparation(lh, monkeypatch,
     lh.local.prepare = dict(materials=[], question=text, entities=[])
     lh.cloud.answers.append([answer])
     base = lh.app.assistant
-    profile = base.policy.model_copy(update=dict(stages=["answer"], auto_followup=False))
+    lh.local.decision = lambda _: terminal()
+    profile = base.policy.model_copy(update=dict(auto_followup=False))
     lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health)
     stream, ready = gateway.Gateway._stream, []
 
@@ -109,7 +111,8 @@ def test_only_current_topics_can_be_dispatched(lh, monkeypatch, withdraw):
     lh.local.prepare = dict(materials=[], question=text, entities=[])
     lh.cloud.answers.append(["模拟答复"])
     base = lh.app.assistant
-    profile = base.policy.model_copy(update=dict(stages=["answer"], auto_followup=False))
+    lh.local.decision = lambda _: terminal()
+    profile = base.policy.model_copy(update=dict(auto_followup=False))
     lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health)
     stream, ready = gateway.Gateway._stream, []
 

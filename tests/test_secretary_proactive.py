@@ -23,6 +23,7 @@ import psycopg
 import pytest
 from basalt import MISTRAL, QWEN, Basalt, listing
 from conftest import VISION_MODEL
+from decision_fixture import apply, terminal
 from psycopg.types.json import Jsonb
 from test_agent_kernel import plan
 from test_secretary import CHECK, FOLLOWUP, INFERRED, LOCAL_ANSWER, Lh, uid
@@ -121,7 +122,7 @@ def test_asked_reminder_is_made_with_the_time_computed_here(lh, env):
     a = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_ASKED)
     assert a["made"][0]["what"] == "给张三打电话"
     fixed = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_CORRECT)
-    assert fixed["found"][0]["raw"] == lh.local.plan
+    assert fixed["found"][0]["raw"] == lh.local.moves[0] == apply(lh.local.plan)
     assert fixed["result"]["evidence"]["effects"][0]["id"] == p["reminder_id"]
     assert all(i["type"] in ("conversation", "message", "turn", "reminder") for i in c.sync("0")["items"])
     gw = env.scalar("SELECT payload FROM records WHERE kind = 'gateway.turn' ORDER BY seq DESC LIMIT 1")
@@ -189,15 +190,16 @@ def test_made_up_time_and_repeats(lh, env):
 
 def test_invalid_plan_is_told_and_never_claims_a_write(lh, env):
     c = lh.client()
-    lh.local.plan = {"actions": [], "forged": True}
+    forged = terminal(forged=True)
+    lh.local.decision = lambda _: forged
     lh.cloud.answers.append(["提醒未创建。"])
     end = follow(c.send(uid(), uid(), "提醒我一下"))["end"]
-    assert reminders(env) == [] and "未执行" in end["message"]["text"]
-    assert "待补充" in end["message"]["text"] and "invalid_schema" not in end["message"]["text"]
+    assert end["type"] == "error" and reminders(env) == []
+    assert "未执行" in end["detail"] and "待补充" in end["detail"] and "invalid_schema" not in end["detail"]
     assert not lh.cloud.bodies
     audit = env.scalar("SELECT payload FROM records WHERE kind = %s", AUDIT_CORRECT)
     assert audit["result"]["code"] == "invalid_schema" and audit["outcome"]["effects"] == []
-    assert audit["found"][0]["raw"] == lh.local.plan
+    assert audit["found"][0]["raw"] == forged
 
 
 def test_screening_failure_is_told_once_a_day(lh, env):
@@ -1513,10 +1515,12 @@ def test_long_messages_still_fit_the_model(lh, env):
     assert len(p) <= 48_000
 
 
-@pytest.mark.parametrize("name", ["actions", "infer", "search"])
+@pytest.mark.parametrize("name", ["decide", "errand", "infer", "search"])
 def test_context_limit_is_explicit_without_inference_or_write(name):
-    from local_helper import runtime
-    from local_helper.contracts import Followups, Plan, Search
+    from types import SimpleNamespace
+    from local_helper import agent, gateway, runtime
+    from local_helper.contracts import Followups, LocalBatch, Search
+    from local_helper.secretary.turn import Turn
 
     class Never:
         def infer(self, request, abort):
@@ -1525,12 +1529,24 @@ def test_context_limit_is_explicit_without_inference_or_write(name):
     def execute(decision):
         pytest.fail("预算超限时不得执行工具")
 
-    agent, trace = runtime.configured(Never(), None), []
-    forms = {"actions": Plan, "infer": Followups, "search": Search}
-    output = agent.run(name, {"text": "甲" * 48_001}, forms[name], execute, trace)
-    assert output.code == "context_limit" and not output.retryable
-    assert output.evidence["size"] > output.evidence["limit"] == 48_000
-    assert len(trace) == 1 and trace[0]["raw"] is None and trace[0]["result"]["code"] == output.code
+    assistant, trace = runtime.configured(Never(), None), []
+    context = {"text": "甲" * 48_001}
+    if name == "decide":
+        gw = SimpleNamespace(assistant=assistant, history_limit=6)
+        turn = Turn(gw, dict(question=context["text"]), datetime.now(SHANGHAI), gateway._Clock(),
+                    None, {"done": []}, None)
+        with pytest.raises(gateway.ContextLimit) as exc:
+            turn.execute()
+        trace = turn.trace
+        assert not turn.steps and exc.value.evidence["size"] > 48_000
+    else:
+        forms = {"errand": LocalBatch, "infer": Followups, "search": Search}
+        output = agent.structured(assistant, name, context, forms[name], execute, trace)
+        assert trace[0]["result"]["code"] == output.code
+    assert len(trace) == 1 and trace[0]["raw"] is None and trace[0]["usage"] == {}
+    result = trace[0]["result"]
+    assert result["code"] == "context_limit" and not result["retryable"]
+    assert result["evidence"]["size"] > result["evidence"]["limit"] == 48_000
     assert "甲" not in json.dumps(trace, ensure_ascii=False)
 
 
