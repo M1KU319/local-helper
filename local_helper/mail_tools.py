@@ -175,6 +175,20 @@ def _snapshot(conn, account, key):
     return row["revision"], ledger.ms(last) if last else None
 
 
+def observed(conn, account, request, value) -> set[int]:
+    """Resolve only this page's actual local originals, including attachment and header reads."""
+    if account.gmail or isinstance(value, Directory):
+        return set()
+    ids = {item.id for item in value.messages} if isinstance(value, Listing) else {request.id}
+    if not ids:
+        return set()
+    rows = conn.execute("SELECT seq FROM (" + watches.MAIL_ROWS + " AND r.ext_id=ANY(%s)) AS returned",
+                        (account.source, account.collector, list(ids))).fetchall()
+    if len(rows) != len(ids):
+        raise Conflict("mail_changed")
+    return {r["seq"] for r in rows}
+
+
 def _header(row, anchor=None):
     p, key = row["payload"], row["ext_id"]
     return Header(id=key, thread_id=anchor or key, date_ms=ledger.ms(row["t_event"]), message_id=p.get("message_id"),

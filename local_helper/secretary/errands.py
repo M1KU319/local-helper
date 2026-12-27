@@ -21,7 +21,8 @@ from pathlib import Path
 from psycopg import Connection
 
 from .. import erase, sensitive
-from ..contracts import Conflict, Plan, Remember
+from .. import agent
+from ..contracts import Conflict, LocalBatch, Remember
 from ..gateway import Erased
 from ..projections import errand as work
 from ..inference import ModelUnavailable
@@ -173,7 +174,7 @@ class Told:
             return self.judge(stay)
         trace = []
 
-        def store(plan: Plan):
+        def store(plan: LocalBatch):
             private = {}
             for action in plan.actions:
                 if isinstance(action, Remember) and not action.replaces and not action.watch and action.line not in private:
@@ -181,9 +182,9 @@ class Told:
             return kernel.errand(self.app, self.r, plan, stay, trace, enabled=assistant.policy.tools, private=private,
                                  stamp=dict(model=assistant.name, prompt=f"errand-{assistant.policy.version}"))
 
-        result = assistant.run("errand", {"user": text}, Plan, store, trace)
+        result = agent.structured(assistant, "errand", {"user": text}, LocalBatch, store, trace)
         if result.code != "ok":
-            store(Plan(actions=[], question=None))
+            store(LocalBatch(actions=[]))
         notice = memory.ban_notice(result.code, result.evidence.get("effects", []))
         lines = result.evidence.get("lines") if result.code == "ok" else [receipts.REASONS.get(result.code, "本批记录未执行。")]
         noted(self.app, self.r, [notice] if notice else lines)
@@ -203,4 +204,4 @@ class Told:
         return stay or instruction != self.r["payload"]["said"].strip()
 
     def judge(self, stay=None) -> None:
-        kernel.errand(self.app, self.r, Plan(actions=[], question=None), self._stays() if stay is None else stay, [])
+        kernel.errand(self.app, self.r, LocalBatch(actions=[]), self._stays() if stay is None else stay, [])

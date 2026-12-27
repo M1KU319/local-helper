@@ -140,6 +140,7 @@ def answer_obj(r: dict) -> dict:
     p = r["payload"]
     return {"id": r["ext_id"], "conversation_id": p["conversation"], "seq": r["seq"], "place": r["place"], "role": "assistant",
             "proactive": False, "text": p["answer"], "parts": receipts.parts(p),
+            **({"operations": p["operations"]} if p.get("operations") else {}),
             "created_ms": ms(r["t_captured"]), "device_id": None,
             "turn": p["turn"], "reason": None, "reminder_id": None}
 

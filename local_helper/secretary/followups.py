@@ -9,8 +9,8 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from .. import erase
-from ..contracts import HISTORY, Conflict, FollowupQuery, Followups, Memo, Result, Schedule
+from .. import agent, erase
+from ..contracts import HISTORY, Conflict, FollowupChoice, FollowupQuery, Followups, Memo, MemoChoice, Result, Schedule
 from ..gateway import HISTORY_CHARS, Erased, Stale, error_text
 from ..inference import BadAnswer, ContextLimit, ModelUnavailable, schema
 from . import (AUDIT_FOLLOWUP, AUDIT_INFERRED, MESSAGE, PROACTIVE, REMINDER, SOURCE, TRUSTED_SQL, again, authority, catalog, consent, decisions, inputs, ledger, memory,
@@ -179,8 +179,10 @@ def plan_background(app, assistant, context, since, trace, observed, *, source_c
         return page, observe
 
     name, contract = ("infer", Followups) if infer else ("memo", Memo)
-    outcome = assistant.run(name, context, contract, lambda plan: validate(plan, forbidden, offered),
-                            trace, before_dispatch=admit, query=query)
+    if assistant.policy.read_steps:
+        contract = FollowupChoice if infer else MemoChoice
+    outcome = agent.structured(assistant, name, context, contract, lambda plan: validate(plan, forbidden, offered),
+                            trace, before_dispatch=admit, query=query if assistant.policy.read_steps else None)
     if outcome.code in {"revoked", "stale", "context_limit", "concurrent_update"}:
         raise Conflict(outcome.code, retryable=False, **outcome.evidence)
     if outcome.code != "validated":

@@ -41,7 +41,7 @@ import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -58,7 +58,7 @@ from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
 from .. import runtime, sensitive
-from ..contracts import HISTORY, Choice, Conflict, Plan, Remember
+from ..contracts import Conflict, Remember
 from ..embedder import make_embedder
 from ..errors import where
 from ..projections import Ctx, run_all
@@ -68,7 +68,7 @@ from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..inference import BadAnswer, ContextLimit, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking
 from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, batches, changes, checklist, consent, correct, corrections, decisions, errands,
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, changes, checklist, consent, correct, corrections, decisions, errands,
                followups, heartbeat, inputs, kept, kernel, learn, ledger, memory, memos, names, pairing, receipts, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
@@ -97,6 +97,7 @@ ROUTES = [(m, re.compile(p), name) for m, p, name in (
     ("POST", r"/v1/hello", "hello"),
     ("GET", r"/v1/sync", "sync"),
     ("POST", r"/v1/messages", "messages"),
+    ("POST", rf"/v1/tool-operations/({UUID})/(status|result|cancel|resume)", "operation"),
     ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/events", "events"),
     ("POST", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})/cancel", "cancel"),
     ("GET", rf"/v1/conversations/({UUID})/turns/([1-9][0-9]{{0,8}})", "turn"),
@@ -359,7 +360,8 @@ class Entrance:
                  wait_429: float = 60.0, wait_5xx: float = 900.0,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone(), beat: float = heartbeat.BEAT,
                  working: Callable[[str], bool] = heartbeat.working, die: Callable[[], None] = _exit,
-                 judging: bool = True, assistant: runtime.Assistant | None = None):
+                 judging: bool = True, assistant: runtime.Assistant | None = None, services=None):
+        self.services = services
         self._assistant = assistant
         self.s, self.ctx, self.cloud, self.apns, self.clock = settings, ctx, cloud, apns, clock
         self.now, self.beat, self.working, self.die, self.judging_on = now, beat, working, die, judging
@@ -467,6 +469,8 @@ class Entrance:
         await asyncio.to_thread(self.listen_thread.join)
         if self.apns is not None:
             await self.apns.close()
+        if self.services:
+            await asyncio.to_thread(self.services.close)
         self.quick.shutdown(wait=False)
         self.quick_pool.close()
         self.pool.close()
@@ -907,7 +911,7 @@ class Entrance:
             assistant = replace(assistant, guard=lambda: self._authorize_dispatch(run, snap.since, snap))
         return memory.hushed(lambda: sensitive.assess(assistant, line, run and run.abort).private)
 
-    def commit_actions(self, turn, snap, plan, trace, stamp, *, chain=None):
+    def commit_actions(self, turn, snap, plan, trace, stamp, *, chain=None, question=None):
         """Only this signed chat adapter may use its local privacy assessor before a write."""
         from .tools import line
 
@@ -917,80 +921,7 @@ class Entrance:
                 turn.message.require(action.tool, action.replaces, kind=action.kind)
                 line(action.line)
                 private[action.line] = bool(action.watch) or self.private_memory(action.line, turn, snap)
-        return kernel.execute(self, turn, snap, plan, trace, stamp, chain=chain, private=private)
-
-    def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None,
-                chain=None, completed=()):
-        """Only this host binds a signed message and snapshot to the execution capability."""
-        policy = assistant.policy
-        history = min(policy.history, HISTORY)
-        options = dict(mode=policy.context_mode, initial_chars=policy.initial_chars)
-        chain = chain or batches.Chain()
-        delivered = chain.snapshot
-        stamp = dict(model=assistant.name, prompt=f"actions-{policy.version}")
-        trace = []
-
-        def prepare(previous):
-            view = kernel.snapshot(self, turn, history, policy.memory, previous=previous, **options)
-            if previous:
-                # Already dispatched in this signed turn. Current rows still
-                # require a matching version in the write transaction.
-                view.versions = previous.versions | view.versions
-                view.pages = dict(previous.pages)
-                view.mail_reads = {k: v.copy() for k, v in previous.mail_reads.items()}
-            if completed:
-                view.context["completed"] = completed
-            if materials is not None:
-                with self.pool.connection() as conn:
-                    if erase.wiped(conn, since):
-                        raise gateway.Erased(turn.message_id)
-                    view.sources |= consent.drawn(conn, found, since)
-                view.since = since
-                view.context["materials"] = materials
-            return view
-
-        snap = prepare(delivered)
-
-        def admit():
-            nonlocal delivered
-            with self.pool.connection() as conn:
-                kernel.authorize(self, conn, turn, snap.since, snap.mail_reads)
-            delivered = snap
-
-        def refresh(failure):
-            nonlocal snap
-            snap = prepare(delivered)
-            key = failure.evidence["target"]
-            current = next((r["version"] for k in ("reminders", "memory") for r in snap.context[k] if r["id"] == key), None)
-            return snap.context, {"target": key, "version": current}
-
-        proposed, selection = None, set()
-
-        def commit(plan: Plan):
-            nonlocal proposed, selection
-            proposed = plan
-            if disabled := sorted({a.tool for a in plan.actions} - set(policy.tools)):
-                raise Conflict("tool_unavailable", tools=disabled)
-            selection = snap.selection(plan.answer_ids if isinstance(plan, Choice) else None, policy.context_mode)
-            return self.commit_actions(turn, snap, plan, trace, stamp, chain=chain)
-
-        result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh, before_dispatch=admit,
-                               query=lambda req: kernel.query(self, turn, snap, req))
-        if result.code == "erased":
-            raise gateway.Erased(turn.message_id)
-        if result.code not in ("ok", "replayed"):
-            # Failed preflight records neither observations nor versions from the rejected input.
-            snap = delivered or kernel.Snapshot(snap.since, {}, set(), {"source": turn.message_id}, set())
-            result = kernel.execute(self, turn, snap, Plan(actions=[], question=None), trace, stamp, chain=chain, failure=result,
-                                    rejected=proposed if result.code != "invalid_schema" else None)
-            if result.code != "replayed":
-                return result.evidence, snap.sources, set()
-        sources = snap.sources
-        if result.code == "replayed":
-            sources = sources | consent.unpack(result.evidence.pop("seen", None))
-        if selection is not None:
-            selection.update(e["id"] for e in result.evidence.get("effects", ()))
-        return result.evidence, sources, selection
+        return kernel.execute(self, turn, snap, plan, trace, stamp, chain=chain, private=private, question=question)
 
     def work(self, run: Run, gw: gateway.Gateway) -> None:
         """后台线程：跑秘书网关，事件交回事件循环。点了停止：abort 断开正在等的请求，网关记一版 failed / cancelled。
@@ -998,24 +929,8 @@ class Entrance:
         def post(ev: dict) -> None:
             self.loop.call_soon_threadsafe(self.event, run, ev)
 
-        chain = batches.Chain()
-
-        def note(**references) -> gateway.Noted:
-            step, sources, selection = self.actions(run, gw.assistant, chain=chain, **references)
-            outcome = chain.outcome or step
-            question = outcome.get("question")
-            receipt = memory.ban_notice(outcome.get("error"), outcome.get("effects", [])) or receipts.heading(outcome)
-            lines = outcome.get("lines", ())
-            return gateway.Noted(text="\n".join(lines) or None, sources=sources,
-                                 ask={"said": question, "agent": True} if question else None, receipt=receipt,
-                                 external=receipts.external(outcome),
-                                 itemized=len(lines) if outcome.get("itemized") else 0,
-                                 targets=[x.get("id") for x in outcome.get("items", ())],
-                                 selection=selection, code=step.get("error") or "ok",
-                                 effects=step.get("effects", []), batch=chain.count, batch_size=len(step.get("items", ())))
-
         def guard():
-            self._authorize_dispatch(run, since, chain.snapshot)
+            self._authorize_dispatch(run, since, None)
 
         deadline = threading.Timer(min(gw.assistant.policy.turn_timeout, 1800), run.abort.fire)
         deadline.daemon = True
@@ -1027,7 +942,7 @@ class Entrance:
             gw.assistant = replace(gw.assistant, guard=guard)
             self.loop.call_soon_threadsafe(self.unfilled.set)
             for ev in gw.ask(run.conversation, run.turn, run.text, tz=run.tz, at=_at(run.t_ms), abort=run.abort,
-                             message=run.message, note=note, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
+                             message=run.message, app=self, run=run, gone=lambda conn: self._gone(conn, run.conversation, run.message_id)):
                 if ev["type"] == "done":
                     post(self._done(run, ev))
                 elif ev["type"] == "stage":
@@ -1314,6 +1229,32 @@ class Entrance:
             run.abort.fire()
             await run.ended.wait()
         await reply.answer(200, {"turn": (await asyncio.to_thread(self._turn, conv, int(turn)))["turn"]})
+
+    def _delegated_recheck(self, conn, message, since, outbound, operation_id):
+        """An operation handle never substitutes for its originating signed message."""
+        p = message["payload"]
+        here = conv, turn = p["conversation_id"], p["turn"]
+        authority.device(conn, message["device_id"])
+        if self._gone(conn, conv, message["ext_id"], turn) or erase.wiped(conn, since):
+            raise Conflict("erased", retryable=False)
+        if not outbound:
+            return
+        saved = ledger.turn_head(conn, *here)
+        record = saved["payload"] if saved else {}
+        if (inputs.stored(p).permissions["local_only"] or record.get("status") != "done"
+                or not any(item["operation_id"] == operation_id for item in record.get("operations", ()))
+                or record.get("tools_local") or record.get("unread")
+                or consent.held(conn, {0: consent.unpack(record.get("note_from"))}, here)):
+            raise Conflict("local_only", retryable=False)
+
+    async def do_operation(self, caller, reply, body, receive, operation_id, action):
+        if not self.services:
+            raise Api(404, "not_found", "未配置受托服务")
+        if set(body) != ({"args"} if action == "resume" else set()):
+            raise Api(400, "invalid_schema", "只有继续操作时需要提交原参数")
+        receipt = await asyncio.to_thread(self.services.operation, self, caller.keyid,
+                                          operation_id, action, body.get("args"))
+        await reply.answer(200, asdict(receipt))
 
     async def do_turn(self, caller: Caller, reply: Reply, body: dict, receive, conv: str, turn: str) -> None:
         await asyncio.to_thread(self._check, conv, int(turn))
@@ -2200,9 +2141,9 @@ class Entrance:
             task.cancel()
 
 
-def create_app() -> Entrance:
+def create_app(*, services=None) -> Entrance:
     """uvicorn --factory 用：照 .env 起。"""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     threading.excepthook = lambda a: log.error("后台线程 %s 出错：%s", a.thread and a.thread.name, where(a.exc_value))
-    return Entrance(Settings.from_env())
+    return Entrance(Settings.from_env(), services=services)

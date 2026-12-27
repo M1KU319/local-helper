@@ -1,4 +1,4 @@
-"""Local, signed read port. Page data and write eligibility never come from a Plan."""
+"""Local, signed read port. Page data and write eligibility never come from a caller."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

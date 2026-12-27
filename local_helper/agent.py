@@ -1,130 +1,169 @@
-"""Default local strategy. It only sees the supplied task and an inference port."""
+"""Model-facing decisions. No credentials, resources or application handles enter a Task."""
 from __future__ import annotations
 
-from functools import partial
+from copy import deepcopy
+from dataclasses import asdict
 import json
+from time import monotonic
+from typing import Literal
 
-from .contracts import Conflict, Model, Reply, Request, Task
-from .inference import BadAnswer, Profile
+from pydantic import Field, ValidationError, model_validator
+
+from .contracts import Conflict, Contract, Result, Task
+from .model_types import BadAnswer
 
 
-class LocalAgent:
-    def __init__(self, model: Model, profile: Profile):
-        self.model, self.profile = model, profile
+class Decision(Contract):
+    """Choose a capability from this turn, inspect one, or address the user."""
+    action: Literal["call", "describe", "question", "answer", "finish", "cancel"]
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    args: dict | None = None
+    text: str | None = Field(default=None, min_length=1)
+    answer_ids: list[str] | None = Field(default=None, max_length=100)
+    clarification: str | None = Field(default=None, min_length=1)
+    local_only: bool = False
 
-    def decide(self, task: Task, abort=None) -> Reply:
-        return self.prepare(task)(abort)
+    @model_validator(mode="after")
+    def fields_for_action(self):
+        if (self.action in ("call", "describe")) != (self.name is not None):
+            raise ValueError("name is required only for tool requests")
+        if (self.action == "call") != (self.args is not None):
+            raise ValueError("only a call has arguments")
+        if self.action == "question" and self.text is None:
+            raise ValueError("missing question")
+        if self.action not in ("question", "answer") and self.text is not None:
+            raise ValueError("only answers and questions can carry text")
+        if self.action != "answer" and self.clarification is not None:
+            raise ValueError("clarification requires an answer")
+        if self.action not in ("answer", "call") and self.answer_ids is not None:
+            raise ValueError("unexpected selection")
+        if any(x is not None and not x.strip() for x in (self.text, self.clarification)):
+            raise ValueError("empty text")
+        return self
 
-    def prepare(self, task: Task):
-        """Finish host-side rendering and metering before dispatch to inference."""
-        p, name = self.profile, task.name.partition(":")[0]
-        parts = [p.guidance.get(name, "")]
-        if name in p.prompt:
-            parts.append(p.prompt[name])
-            if name == "outline":
-                parts.append(p.planning)
-            if name in ("actions", "memo"):
-                parts.append(p.prompt["schedule"])
-            if name in ("actions", "errand"):
-                names = p.tools if name == "actions" else ["remember"]
-                parts.extend(f"{k} — {p.descriptions[k]}" for k in names)
-                parts.extend([p.planning, *p.examples, p.review])
-            if task.feedback:
-                parts.append(p.recovery)
-            parts.append(json.dumps({"input": task.context, "attempts": task.feedback}, ensure_ascii=False))
+
+def validate(contract, value):
+    try:
+        return contract.model_validate(value)
+    except ValidationError as error:
+        raise Conflict("invalid_schema", fields=[dict(path=list(e["loc"]), error=e["type"])
+                       for e in error.errors(include_url=False, include_input=False)]) from None
+
+
+def propose(assistant, name, context, contract, trace, abort=None, *, admit=None, feedback=(), form=None):
+    """One metered dispatch. Only the trusted host can acknowledge delivery."""
+    event = dict(task=name, raw=None, usage={})
+    started = monotonic()
+    task = Task(name, deepcopy(context), deepcopy(form or contract.model_json_schema()), tuple(deepcopy(feedback)))
+    trace.append(event)
+    try:
+        dispatch = assistant._admit(task, abort, admit)
+        reply = dispatch(abort)
+        event.update(raw=deepcopy(reply.value if reply.raw is None else reply.raw), usage=dict(reply.usage))
+        if reply.raw is not None:
+            event["decision"] = deepcopy(reply.value)
+        if abort:
+            abort.check()
+        return validate(contract, reply.value)
+    except BadAnswer as error:
+        event["raw"] = error.answer
+        raise Conflict("bad_output", type=type(error).__name__) from None
+    except Conflict:
+        raise
+    except Exception as error:
+        event["result"] = dict(code="interrupted", evidence=dict(type=type(error).__name__))
+        raise
+    finally:
+        event["ms"] = event["model_ms"] = round((monotonic() - started) * 1000, 3)
+
+
+class Decisions:
+    """Default Runner callback. A caller may replace the whole callback, including context selection."""
+    def __init__(self, assistant, context, *, abort=None, admit=None, trace=None):
+        self.assistant = assistant
+        self.context, self.abort, self.admit = context, abort, admit
+        self.trace = [] if trace is None else trace
+        self.last = None
+
+    def __call__(self, view):
+        if callable(self.context):
+            data = self.context(view)
         else:
-            parts.append(render(p.templates, task))
-        prompt = "\n".join(filter(None, parts))
-        limit = p.context_limits.get(name, p.context_chars)
-        form = task.schema
-        if p.output == "wrapped":
-            form = dict(form)
-            defs = form.pop("$defs", {})
-            form = {"type": "object", "properties": {"result": form}, "required": ["result"],
-                    "additionalProperties": False, "$defs": defs}
-        tokens, effort = p.budget(name, task.schema)
-        request = Request(task.name, prompt, form, p.task_system.get(name, p.system), tokens, effort,
-                          task.stream, tuple(task.context.get("media", ())))
-        bind = getattr(self.model, "for_request", None)
-        model = bind() if callable(bind) else self.model
-        budget = measure(request, limit, p.token_limits.get(name, p.context_tokens),
-                         getattr(model, "count_tokens", None), getattr(model, "output_reserve", None))
-        return partial(self._infer, model, request, budget)
-
-    def _infer(self, model: Model, request: Request, budget: dict, abort) -> Reply:
-        answer = model.infer(request, abort)
-        # A streaming adapter fills this dict only when its iterator ends.
-        usage = answer.usage if request.stream else dict(answer.usage)
-        usage["budget"] = budget
-        if self.profile.output == "schema":
-            return Reply(answer.value, usage, answer.raw)
-        if isinstance(answer.value, dict):
-            return Reply(_unwrap(answer.value), usage, answer.value if answer.raw is None else answer.raw)
-        return Reply((_unwrap(part) for part in answer.value if part), usage)
+            data = dict(self.context, steps=view["history"], tools=[t["name"] for t in view["tools"]])
+            if view.get("reply") is not None:
+                data["description"] = view["reply"]
+            if view.get("pending"):
+                data["pending"] = view["pending"]
+        feedback = []
+        for event in reversed(self.trace):
+            if not (event.get("result") or {}).get("retryable"):
+                break
+            feedback.insert(0, event)
+        self.last = propose(self.assistant, "decide", data, Decision, self.trace, self.abort,
+                            admit=self.admit, feedback=feedback)
+        return self.last.model_dump(exclude_none=True)
 
 
-def measure(request: Request, limit: int, token_limit: int, count=None, output_reserve=None):
-    """Adapters may count the framed input and reserve the full output, including reasoning.
+def page(request, data, observe, limit, event):
+    """A fetch alone never makes a version eligible for edits."""
+    size = len(json.dumps(data, ensure_ascii=False))
+    if size > limit:
+        raise Conflict("page_too_large", size=size, limit=limit, requested=request.limit, narrow=True)
 
-    Fallback is a conservative text estimate, one unit per serialized UTF-8
-    byte plus framing. It is not an observation of provider token usage.
+    def deliver():
+        observe()
+        event["result"]["evidence"].update(delivered=True, items=[
+            [x["id"], x["version"]] for x in data["items"] if "version" in x])
+
+    return deliver, Result("read", dict(resource=request.resource, size=size, more=bool(data["next"]), delivered=False))
+
+
+def structured(assistant, name, context, contract, execute, trace, abort=None, *,
+               before_dispatch=None, query=None, form=None):
+    """A constrained extraction job has one typed output and, optionally, a read-only page capability.
+
+    All model calls use the same dispatch and delivery boundary. Only explicit, uncommitted
+    validation failures can be retried. Never retry exceptions from an execution callback.
     """
-    schema = json.dumps(request.schema, ensure_ascii=False, separators=(",", ":"))
-    info = dict(size=len(request.prompt), limit=limit, system_chars=len(request.system), schema_chars=len(schema),
-                reserve=request.tokens, token_limit=token_limit)
-    exact = count(request) if callable(count) else None
-    if type(exact) is int and exact >= 0:
-        info.update(input_tokens=exact, meter="adapter")
-    else:
-        estimate = sum(len(x.encode("utf-8")) for x in (request.prompt, request.system, schema)) + 32
-        info.update(input_tokens=estimate, meter="utf8_estimate")
-    # An impossible request needs no provider metadata.
-    if info["size"] > limit or info["input_tokens"] + request.tokens > token_limit:
-        raise Conflict("context_limit", **info, retryable=False)
-    if callable(output_reserve):
-        reserve = output_reserve(request)
-        if type(reserve) is not int or reserve < request.tokens:
-            raise ValueError("invalid output reserve")
-        info["reserve"] = reserve
-        if info["input_tokens"] + reserve > token_limit:
-            raise Conflict("context_limit", **info, retryable=False)
-    return info
+    policy = assistant.policy
+    pending = current = None
+    failures = reads = 0
 
+    def admit():
+        nonlocal pending
+        if before_dispatch:
+            before_dispatch()
+        elif assistant.guard:
+            assistant.guard()
+        if pending:
+            pending()
+            pending = None
 
-def _unwrap(value):
-    if not isinstance(value, dict) or set(value) != {"result"} or not isinstance(value["result"], dict):
-        raise BadAnswer("invalid_wrapper", json.dumps(value, ensure_ascii=False))
-    return value["result"]
-
-
-def render(templates: dict[str, str], task: Task) -> str:
-    """Turn task data into prompt text only inside the default strategy."""
-    data = dict(task.context)
-    if task.name == "answer":
-        data["memory"] = "".join(
-            f"{title}：\n<<<\n" + "\n".join(f"{mark.format(i)} {x}" for i, x in enumerate(data[key], 1)) + "\n>>>\n"
-            for title, mark, key in (("他的提醒清单（程序列的，前面是编号）", "{}.", "reminders"),
-                                     ("关于他的事（他自己在电脑上记下的，用得上就用）", "-", "facts"),
-                                     ("他的习惯（照着办）", "-", "habits")) if data[key])
-        data["ask"] = templates["answer:opened" if data["opened"] else "answer:open"]
-        data["note"] = templates["answer:note"].format(note=data["note"]) if data["note"] else templates["answer:none"]
-        data["why"] = templates["answer:" + data["opening"]].format(said=data["said"])
-        data["span"] = f"检索范围和关键词：{data['span']}。\n" if data["span"] else ""
-        if data["opened"]:
-            data["materials"] += "\n（打开看的全文）\n" + data["opened"]
-    elif task.name == "verify_needs":
-        changes = data["changed"]
-        data["changed"] = templates["verify_needs:changed"].format(lines="\n".join(changes)) if changes else ""
-    elif task.name == "verify_item":
-        feedback = data["feedback"]
-        data["feedback"] = templates["verify_item:retry"].format(
-            answer=json.dumps(feedback["answer"], ensure_ascii=False) if feedback["answer"] is not None else "（不是 JSON）",
-            errors="\n".join(f"- {x}" for x in feedback["errors"])) if feedback else ""
-    elif task.name == "listing":
-        data["data"] = json.dumps(data.pop("selection"), ensure_ascii=False)
-    elif task.name == "learn":
-        others = [templates["learn:other"].format(**item) for item in data["others"]]
-        known = [f"- {x}" for x in data["known"]]
-        data["others"] = templates["learn:others"].format(lines="\n".join(others)) if others else ""
-        data["known"] = templates["learn:known"].format(lines="\n".join(known)) if known else ""
-    return templates[task.name].format_map(data)
+    while True:
+        feedback = [e for e in trace if e["task"] == name and e["result"]["code"] != "read"]
+        try:
+            value = propose(assistant, name, context if current is None else dict(context, page=current),
+                            contract, trace, abort, admit=admit, feedback=feedback, form=form)
+            if query and (req := value.read):
+                if any(v for k, v in value if k != "read"):
+                    raise Conflict("separate_read_and_write")
+                if reads >= policy.read_steps:
+                    raise Conflict("read_limit", retryable=False, limit=reads)
+                reads += 1
+                current, observe = query(req)
+                pending, result = page(req, current, observe, policy.page_chars, trace[-1])
+                trace[-1]["result"] = asdict(result)
+                continue
+            result = execute(value)
+        except Conflict as problem:
+            result = problem.result
+            if pending and result.code == "context_limit":
+                result = Result("context_limit", dict(**result.evidence, narrow=True), True)
+        except Exception as problem:
+            trace[-1]["result"] = dict(code="interrupted", evidence=dict(type=type(problem).__name__))
+            raise
+        trace[-1]["result"] = asdict(result)
+        if not result.retryable or failures >= policy.retries:
+            return result
+        failures += 1
+        pending = current = None

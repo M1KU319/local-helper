@@ -1,7 +1,7 @@
 """One ledger transaction for each atomic batch of an authenticated turn.
 
 Only local, reversible tools are exposed. A message id, a device and a target
-snapshot come from the entrance. Nothing in a Plan can issue or extend a grant.
+snapshot come from the entrance. Nothing in a local batch can issue or extend a grant.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .. import erase
 from . import authority
 from .authority import blocked
 from ..projections import errand as work
-from ..contracts import Conflict, MailQuery, MailSources, MailThreads, Plan, Query, Remember, Result, Target
+from ..contracts import Conflict, MailQuery, MailSources, MailThreads, LocalBatch, Query, Remember, Result, Target
 from . import (AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
                again, batches, catalog, changes, consent, corrections, inputs, ledger, memory, memory_actions, receipts, watches, when)
 from .catalog import Snapshot
@@ -228,9 +228,9 @@ def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, s
     return seqs
 
 
-def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, failure: Result | None = None,
-            rejected: Plan | None = None, chain: batches.Chain | None = None,
-            private: dict[str, bool] | None = None) -> Result:
+def execute(app, run, snap: Snapshot, plan: LocalBatch, trace: list, stamp: dict, *, failure: Result | None = None,
+            rejected: LocalBatch | None = None, chain: batches.Chain | None = None,
+            private: dict[str, bool] | None = None, question: str | None = None) -> Result:
     """The outcome and all effects commit together. Never call a model under a lock."""
     snap.check(run)
     chain = chain or batches.Chain()
@@ -255,7 +255,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             seen = snap.sources | {(run.conversation, run.turn)}
             where = dict(by="chat", conversation_id=run.conversation, turn=run.turn, message_id=run.message_id)
             origin = {**where, "by": "said", "tz": run.tz, "t_ms": run.t_ms}
-            if plan.question is not None and not plan.question.strip():
+            if question is not None and not question.strip():
                 raise Conflict("empty_question")
             batch = changes.Batch(conn, run.device_id, app.s, now, t, where, origin, seen, snap.versions,
                                   run.message.require, stamp, private or {}, run.message, set(chain.destinations))
@@ -266,15 +266,13 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
                 items, lines = receipts.rejected(rejected, failure, snap.versions)
             else:
                 items, lines = receipts.confirmed(plan, effects, added, changes_made, batch.conditions)
-            outcome = {"effects": effects, "lines": lines, "question": plan.question}
+            outcome = {"effects": effects, "lines": lines, "question": question}
             if items:
                 outcome.update(items=items, itemized=True)
-                if plan.supplement:
-                    outcome["supplement"] = True
             if failure:
                 outcome["error"] = failure.code
             result = failure or Result("ok", outcome)
-            if trace:
+            if trace and "result" not in trace[-1]:
                 trace[-1]["result"] = asdict(result)
             audits = dict(conversation=run.conversation, turn=run.turn, because="agent", batch=chain.count + 1,
                           error=failure and failure.code, **stamp)
@@ -301,7 +299,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
     return Result(failure.code, outcome) if failure else result
 
 
-def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=None, private=None):
+def errand(app, row, plan: LocalBatch, stay: bool, trace: list, *, enabled=(), stamp=None, private=None):
     """A trusted errand transcript can only add local memories, never change an existing one."""
     from . import errands
 
@@ -350,8 +348,6 @@ def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=N
                     effect["unchanged"] = not rows
                     lines.append(f"已有相同记忆 {mid}" + ("，无变化" if not rows else "，已更新保护"))
                 recs += rows
-            if plan.question:
-                lines.append(plan.question)
             outcome = Result("ok", {"lines": lines, "effects": effects, "items": receipts.committed(effects)})
             if trace:
                 trace[-1].setdefault("result", asdict(outcome))

@@ -10,7 +10,7 @@ from typing import Callable, Literal, Protocol, TypeVar
 
 from pydantic import PositiveInt
 
-from .contracts import Plan, Policy, Reply, Request
+from .contracts import Policy, Reply, Request
 from .model_types import (STRING, STRINGS, BadAnswer, ContextLimit, CutOff, Interrupted, ModelChoiceUnreadable,
                           ModelError, ModelUnavailable, Rejected, Silent, TooLong, schema)
 
@@ -50,8 +50,6 @@ class Profile(Policy):
     task_system: dict[str, str] = {}
     examples: list[str]
     descriptions: dict[str, str]
-    planning: str
-    review: str
     recovery: str
     context_chars: PositiveInt
     context_limits: dict[str, PositiveInt] = {}
@@ -83,22 +81,14 @@ def profile(name: str | None, root: Path = PROFILES) -> Profile:
             for key, value in read(path).items():
                 config[key] = config[key] | value if isinstance(config.get(key), dict) else value
     p = Profile.model_validate(config)
-    required = {"outline", "actions", "errand", "memo", "infer", "search", "expand", "supplement"}
+    required = {"decide", "errand", "memo", "infer", "search", "expand", "supplement"}
     tasks = {name.partition(":")[0] for name in p.templates}
     if (not required <= p.prompt.keys() or "schedule" not in p.prompt or
             not (required | tasks) <= p.tokens.keys() & p.effort.keys()):
         raise ValueError("incomplete task configuration")
-    if len(p.stages) > p.turn_steps or p.stages.count("why") > 1 or p.stages[-1] not in ("answer", "local") or {"answer", "local"}.intersection(p.stages[:-1]):
-        raise ValueError("invalid turn stages")
-    if set(p.tools) - p.descriptions.keys() or set(p.tools) - config_tools():
-        raise ValueError("unknown tool description")
+    if set(p.tools) - p.descriptions.keys():
+        raise ValueError("unknown local tool description")
     return p
-
-
-def config_tools():
-    definitions = Plan.model_json_schema()["$defs"].values()
-    return {name for d in definitions if (t := d["properties"].get("tool"))
-            for name in t.get("enum", [t.get("const")])}
 
 
 class VisionModel:

@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Literal, get_args
+from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ..contracts import Conflict, Contract, DeniedTool, Topic
 
@@ -23,10 +24,18 @@ class Span(Contract):
 class Scope(Contract):
     tools: list[DeniedTool]
     capabilities: list[str] = []  # Can only narrow an existing host delegation.
+    receipts: list[str] = Field(default_factory=list, max_length=12)
     targets: list[str] | None = None
     spans: list[Span] = []
     local_only: bool = False
     suspend: list[Topic] = []  # Signed, restrictive only. Never accepted on an Agent action.
+
+    @field_validator("receipts")
+    @classmethod
+    def valid_handles(cls, keys):
+        if len(set(keys)) != len(keys) or any(str(UUID(k)) != k for k in keys):
+            raise ValueError("invalid receipt reference")
+        return keys
 
 
 @dataclass(frozen=True)

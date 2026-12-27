@@ -51,7 +51,8 @@ def _report(outcome):
             done += int(status == "executed")
         elif item.get("id") in outcome["observed"]:
             label += " " + item["id"]
-        lines.append(f"{label} {receipts.STATUS.get(status, '结果未知')}")
+        state = receipts.STATUS.get(status, "结果未知")
+        lines.append(f"{label} 未执行（{state}）" if status == "needs_input" else f"{label} {state}")
     if outcome.get("question") and not any(i.get("status") == "needs_input" for i in outcome.get("items", [])):
         lines.append("还有事项待补充")
     if not lines and outcome.get("error"):

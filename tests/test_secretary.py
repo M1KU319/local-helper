@@ -27,6 +27,7 @@ import pytest
 import uvicorn
 from basalt import status
 from conftest import DSN, VISION_MODEL, reply, serving, sse
+from decision_fixture import Decisions
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 from private import nothing
@@ -54,6 +55,7 @@ ASKED, INFERRED, FOLLOWUP, CHECK = ("你在帮一个人记下他要你到点提�
                                     "你当时记下，到", "替他定时留意一件事")
 MEMO = "从用户口述中提取"
 CUT = object()                        # 假云端：流断在这里（没有结束标记，也没有 [DONE]）
+DECIDE = object()                     # 通过实际传输的通用决策 schema 标记，和后台检索分开
 REMEMBER, FILL = "你在帮一个人记住他亲口告诉你的", "亲手写进自己的"
 JOTS = "他这次有没有叫助手把什么记下来"
 WORTH = "他有没有告诉助手一件以后还用得上的事"
@@ -135,8 +137,9 @@ def plain_words(prompt: str) -> dict:
     return {n: "平常的词" for n in re.findall(r"【([0-9]+) [A-Za-z]+】", prompt.split("<<<\n", 1)[1])}
 
 
-class FakeLocal:
-    """本地模型：定查什么 → 什么都不查（remind、remember、correct 照 self 上的同名几项）；挑资料改写 → 原样的问题，
+class FakeLocal(Decisions):
+    """本地模型。decision 用真实提示逐次生成一个动作。plan 可提供测试批次和追问数据。
+    挑资料改写 → 原样的问题，
     没有实体；主动这部分的几种（摘提醒、找跟进、到点的跟进、看清单、筛口述备忘、摘要记住的事、他叫助手记的、填 values、认改动、
     归纳习惯、判断名字）和网关的认私事（默认什么都没认出）、他说没说别往外说（默认没有）、只在本机答回 self.answers
     里的（是函数就拿提示词调它）；
@@ -145,8 +148,9 @@ class FakeLocal:
     down：/v1/status 和聊天都回 503（连不上）；broken：/v1/status 是好的，一问就回 500；refusing：一问就回 400（换了参数，什么都不收）；in_flight：/v1/status 说别人有几个请求在跑。"""
 
     def __init__(self):
+        super().__init__()
         self.remind, self.remember, self.correct, self.down, self.broken, self.refusing, self.prompts = False, False, False, False, False, False, []
-        self.plan = {"actions": [], "question": None}
+        self.plan = {"actions": []}
         self.in_flight = 0                  # /v1/status 说有几个请求在跑
         self.status: dict | None = None     # /v1/status 回这个（正在换程序：200，里面缺东西）
         self.answers = {SUPPLEMENT: {"publish": True}, ASKED: {"reminders": []}, INFERRED: {"followups": []}, MEMO: {"reminders": []},
@@ -162,7 +166,7 @@ class FakeLocal:
         self.keywords: list[str] = []       # “定下怎么查”时给的关键词
         self.also: list[str] = []           # 同样的东西别的说法
         self.span: tuple[str | None, str | None] = (None, None)   # “定下怎么查”时给的时间段（ISO 写法）
-        self.hold: tuple[str, object] | None = None   # （提示词里的一句，threading.Event）：问到它时先等这个 Event
+        self.hold: tuple[object, threading.Event] | None = None
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -178,13 +182,28 @@ class FakeLocal:
             return reply(body, {"answer": "1"})
         assert body["response_format"]["type"] == "json_schema"
         text = body["messages"][-1]["content"][-1]["text"]
-        thinks = any(k in text for k in (REMEMBER, FILL, CORRECT, WHICH, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING, SETTING, LASTING))
+        form = body["response_format"]["json_schema"]["schema"]["properties"]
+        choosing = "action" in form and "name" in form
+        thinks = not choosing and any(k in text for k in (REMEMBER, FILL, CORRECT, WHICH, LEARN, INFERRED, MEMO, FOLLOWUP, NAME_SAID, SENSITIVE, LOCAL_ANSWER, WORDS, KEPT, SWAP, STANDING, SETTING, LASTING))
         assert (body["reasoning_effort"], body["max_tokens"] > THINK_TOKENS) == (("low", True) if thinks else ("none", False))
         self.prompts.append(text)
-        if self.hold and self.hold[0] in text:
-            self.hold[1].wait(5)
-        if "actions" in body["response_format"]["json_schema"]["schema"]["properties"]:
+        if choosing:
+            self.decisions.append(text)
+        if self.hold:
+            marker, release = self.hold
+            matches = choosing if marker is DECIDE else marker in text
+            if matches:
+                release.wait(5)
+        if choosing:
+            query = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1], "delivery": "answer"}
+            ans = self.propose(text, lambda: self.plan(text) if callable(self.plan) else self.plan, query)
+            if isinstance(ans, httpx.Response):
+                return ans
+        elif "actions" in form:
+            # The background errand extractor only proposes local changes.
             ans = self.plan(text) if callable(self.plan) else self.plan
+            if isinstance(ans, dict) and set(ans) == {"question", "actions"} and ans["question"] is None:
+                ans = {"actions": ans["actions"]}
         elif "定下怎么查" in text:
             ans = {"keywords": self.keywords, "from": self.span[0], "to": self.span[1]}
         elif "多半会印着的词写出来" in text:
@@ -208,7 +227,9 @@ class FakeLocal:
         text = ans if isinstance(ans, str) else json.dumps(ans, ensure_ascii=False)      # 字符串：断在半截的回答，原样给
         return httpx.Response(200, content=b"".join(sse(text, {"prompt_tokens": 10, "completion_tokens": 5})))
 
-    def asked(self, marker: str) -> list[str]:
+    def asked(self, marker) -> list[str]:
+        if marker is DECIDE:
+            return list(self.decisions)
         return [t for t in self.prompts if marker in t]
 
 
@@ -293,7 +314,7 @@ class Lh:
     （down 里的除外）；后台循环坏了不退出进程，只记下（died）。"""
 
     def __init__(self, env, tmp_path: Path, *, clock=time.time, keys_dir: Path | None = None,
-                 local_url: str | None = None, cloud_url: str | None = None, assistant=None, **settings):
+                 local_url: str | None = None, cloud_url: str | None = None, assistant=None, services=None, **settings):
         """local_url、cloud_url：本地模型、云端换成真的 HTTP 服务（测停止时断开连接）。"""
         self.env, self.tmp = env, tmp_path
         self.local, self.cloud = FakeLocal(), FakeCloud()
@@ -314,7 +335,7 @@ class Lh:
         self.ctx = Ctx(blobs=env.ctx.blobs, embedder=env.embedder,
                        vision=None if assistant is not None else Vision(local_url or "http://192.168.1.169:8080/v1", VISION_MODEL,
                                      transport=None if local_url else serving(self.local.handle)))
-        self.app = Entrance(self.settings, ctx=self.ctx, assistant=assistant,
+        self.app = Entrance(self.settings, ctx=self.ctx, assistant=assistant, services=services,
                             cloud=Cloud(cloud_url or Settings().cloud_url, CLOUD_MODEL, CLOUD_KEY,
                                         transport=None if cloud_url else httpx.MockTransport(self.cloud.handle)),
                             apns=Apns(TEAM, TOPIC, {"sandbox": (KEY_ID, str(tmp_path / "AuthKey_TEST.p8"))},

@@ -607,7 +607,7 @@ def _scrub(cur: Cursor, ids: set, rows: list[dict]) -> list[tuple[str, dict]]:
                        key=lambda h: h["payload"]["turn"])
         clean = scrub([h["payload"] for h in turns], ns, texts, lines, gone, set(observed))
         for h, q in zip(turns, clean):
-            again(h, {k: v for k, v in q.items() if k not in ("retrieval", "local_raw", "workflow")})
+            again(h, {k: v for k, v in q.items() if k not in ("retrieval", "local_raw", "workflow", "steps", "operations")})
         for h in _heads(cur, "r.source_id = %s AND r.kind = %s AND r.ext_id = ANY(%s)",
                         [CHAT_SOURCE, AUDIT_CORRECT, [f"{c}/{n}" for c, n in touched if c == conv]]):
             again(h, {**{k: v for k, v in h["payload"].items() if k not in ("outcome", "result")}, "found": [], "made": [{"id": m["id"]} for m in h["payload"]["made"]], "unclear": [], "local_note": None,
@@ -911,7 +911,8 @@ def _references(cur: Cursor, erased: list[dict]) -> tuple[list[tuple[str, int]],
     """引用过被删内容的（erased：被删的行，带 seq、source_id、kind、t_event）：秘书网关的每一轮、看清单的每一次
     （当前版本的 found；判据见 _hit）。返回（[(对话, 第几轮)], [看清单的 ext_id]）。"""
     rows = cur.execute(
-        "SELECT r.source_id, r.kind, r.ext_id, r.payload->'found' AS found FROM records r WHERE r.erased_by IS NULL"
+        "SELECT r.source_id, r.kind, r.ext_id, (r.payload->'found') || coalesce(r.payload->'read_refs','[]'::jsonb)"
+        " AS found FROM records r WHERE r.erased_by IS NULL"
         " AND ((r.source_id = %s AND r.kind = %s) OR (r.source_id = %s AND r.kind = %s)) AND r.payload ? 'found'"
         " AND jsonb_typeof(r.payload->'found') = 'array' AND NOT EXISTS (SELECT 1 FROM records n"
         " WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"

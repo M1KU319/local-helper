@@ -367,6 +367,15 @@ def _local(read):
     return protected
 
 
+def observed(value) -> set[int]:
+    """Only records in the returned page or exact-version result, never a stream watermark."""
+    if isinstance(value, Page):
+        return {item.record_seq if isinstance(item, Event) else item.seq for item in value.items}
+    if isinstance(value, Reference):
+        return {value.seq}
+    return set()
+
+
 def tools(blobs):
     scope = {"unknown_source": "Select a source and kind from records.sources.", "erased": "Request a fresh view."}
     stale = {**scope, "not_found": "Read the current record and attachment list.", "stale": "Request the new version."}

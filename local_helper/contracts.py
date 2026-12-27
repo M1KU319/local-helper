@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
@@ -155,10 +155,9 @@ class Remember(Contract):
 Action = Create | Move | Change | Rename | Remember
 
 
-class Plan(Contract):
+class LocalBatch(Contract):
+    """One atomic group of reversible ledger changes. No answer or workflow instructions."""
     actions: list[Action]
-    question: str | None = Field(description="仅在缺少执行所需信息时向用户追问。无需补充填 null。普通回答和摘要交给回答步骤，执行回执由宿主生成。")
-    supplement: bool = Field(default=False, description="有执行回执且另需普通答复时为 true。普通问答与摘要使用空 actions、空 question，由回答步骤生成。")
 
 
 class Supplement(Contract):
@@ -200,10 +199,9 @@ class MailThreads(Contract):
 MailQuery = MailSources | MailThreads
 
 
-class Choice(Plan):
-    """A read or a final decision, never both in a single step."""
-    read: Query | MailQuery | None = None
-    answer_ids: list[str] | None = Field(default=None, max_length=100)
+class CatalogRead(Contract):
+    """One explicitly selected page. Ids and cursors are scoped by the signed host."""
+    read: Query | MailQuery
 
 
 class Followup(Contract):
@@ -264,25 +262,10 @@ class Alternatives(Contract):
     words: list[str]
 
 
-class Outline(Contract):
-    steps: list[str]
-    checks: list[str]
-
-
-Step = Literal["search", "why", "actions", "answer", "local"]
-
-
-class Stage(Contract):
-    step: Step
-    use_search: bool = False
-
-
 class Policy(Contract):
     """What to offer, never what is authorized. The kernel applies its own upper bounds."""
     version: PositiveInt = 1
-    tools: list[str] = ["remind", "move", "rename", "skip", "cancel", "remember", "forget"]
-    workflow: Literal["direct", "outline"] = "direct"
-    stages: list[Step] = Field(default=["actions", "search", "why", "answer"], min_length=1, max_length=32)
+    tools: list[DeniedTool] = ["remind", "move", "rename", "skip", "cancel", "remember", "forget"]
     turn_steps: int = Field(default=8, ge=1, le=32)
     turn_timeout: int = Field(default=600, ge=1, le=1800)
     auto_followup: bool = True
@@ -330,12 +313,6 @@ class Reply:
 
 class Agent(Protocol):
     def decide(self, task: Task, abort: Abort | None = None) -> Reply: ...
-
-
-@runtime_checkable
-class Workflow(Protocol):
-    """Chooses the next step from data. A route never receives host callbacks."""
-    def route(self, task: Task, abort: Abort | None = None) -> Reply: ...
 
 
 class ExternalModel(Protocol):

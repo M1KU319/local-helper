@@ -12,3 +12,11 @@ CREATE TABLE tool_mail_evidence (
     revision text,
     PRIMARY KEY (operation_id, binding)
 );
+
+-- Exact local versions returned by a signed read. Internal deletion evidence,
+-- separate from public receipts, queries, cursor lookahead and provider identifiers.
+CREATE TABLE tool_deliveries (
+    operation_id uuid NOT NULL REFERENCES tool_operations(operation_id) ON DELETE CASCADE,
+    record_seq bigint NOT NULL REFERENCES records(seq),
+    PRIMARY KEY (operation_id, record_seq)
+);

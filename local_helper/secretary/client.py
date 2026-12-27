@@ -173,6 +173,11 @@ class Client:
     def cancel(self, conversation_id: str, turn: int) -> dict:
         return self.call("POST", f"/v1/conversations/{conversation_id}/turns/{turn}/cancel")
 
+    def operation(self, operation_id: str, action="status", *, args=None) -> dict:
+        """Observe, cancel, or continue the same approved operation, never grant it."""
+        return self.call("POST", f"/v1/tool-operations/{operation_id}/{action}",
+                         {} if args is None else {"args": args})
+
     def turn(self, conversation_id: str, turn: int) -> dict:
         return self.call("GET", f"/v1/conversations/{conversation_id}/turns/{turn}")
 

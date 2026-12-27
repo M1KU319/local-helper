@@ -15,7 +15,13 @@ class Runner:
     for a waiting operation. Its original identifier and the host's argument hash still apply.
     """
 
-    def __init__(self, client, decide, *, steps=8, timeout=600, checkpoint=None):
+    def __init__(self, client, decide=None, *, steps=8, timeout=600, checkpoint=None,
+                 assistant=None, context=None):
+        if decide is None:
+            from .agent import Decisions
+            if assistant is None or context is None:
+                raise ValueError("A model-backed caller needs an assistant and task context")
+            decide = Decisions(assistant, context)
         self.client, self.decide = client, decide
         saved = checkpoint or {}
         self.remaining = min(steps, saved.get("remaining", steps))

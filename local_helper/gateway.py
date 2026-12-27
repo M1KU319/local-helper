@@ -20,10 +20,9 @@
 做法见 docs/秘书网关.md。换代号、最后一查、换回在 pseudonym.py；云端在 cloud.py；本地模型是 vision.py 的那台。
 
 Gateway.ask(对话编号, 第几轮, 这句话)：对话编号和轮次都由调用方给（App 的入口收到消息时定，见 docs/秘书接口.md 第 3.3 节；
-本机的 /v1/gateway/ask 和 local-helper ask 用 next_turn() 数）。入口另给三样（docs/秘书后台.md「主动」）：
-  abort       点停止时马上断开正在等的本地模型、云端请求（abort.py），这一轮记 failed / cancelled
-  note        发给云端之前调它，拿到 Noted：“本机备注”（这一轮本机建了哪些提醒、记下了什么、改了什么）和里面的话出自以前哪几轮，备注接在这一轮的
-              用户消息后面，和别的一样换代号、最后一查；要问他一句是不是的，那一句由程序接在回答的末尾，记在留底的 ask（said 那一句，t_ms 写出来的时刻）
+本机的 /v1/gateway/ask 和 local-helper ask 用 next_turn() 数）。abort 可以中止正在等待的请求。
+签名入口注入本轮的 app 和 run，供 Turn 绑定授权。通用调用循环按需检索、使用工具、直接作答、追问或请求流式答复。
+本机写入由总账出具回执。仅在授权与来源允许时，另行准备脱敏后的流式答复。
 记住的事（secretary/memory.py）：每一轮挑和这句话有关的几条关于你（挑资料时本地模型一起挑），和习惯，接在用户消息后面；
 values 没填的、说到“发不发出去”的不发。发之前和别的一样换代号：它们的 values 先交给 Pseudonymizer（换的时候最先认，最后一查也认）。
 一步步吐出事件：
@@ -80,12 +79,12 @@ from psycopg import Connection
 from psycopg_pool import ConnectionPool
 from pypinyin import lazy_pinyin
 
-from . import runtime, cjk, dictionary, erase, homophones, ingest, query, sensitive
+from . import agent, runtime, cjk, dictionary, erase, homophones, ingest, query, sensitive
 from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
 from .contracts import HISTORY, Alternatives, Conflict, ExternalModel, Privacy, Result, Search, Supplement
-from .secretary import authority, inputs, ledger, receipts, session, tools
+from .secretary import authority, inputs, ledger, receipts, tools
 from .embedder import Embedder
 from .projections import Ctx, errand
 from .projections.describe import DESCRIPTION
@@ -239,8 +238,6 @@ def error_code(e: BaseException) -> str:
         return "erased"
     if isinstance(e, AccessDenied):
         return "access_denied"
-    if isinstance(e, session.InvalidStage):
-        return "workflow"
     if isinstance(e, ContextLimit):
         return "context_limit"
     if isinstance(e, (ModelUnavailable, BadAnswer)):
@@ -1230,11 +1227,8 @@ class Noted:
     itemized: int = 0  # First N lines of the verified note, appended to either answer.
     targets: list[str | None] | None = None  # Display locally, never include in the model note.
     selection: set[str] | None = None  # Host-verified current IDs for the answer.
-    code: str = "ok"
     external: str | None = None  # Display IDs stay in the local note.
-    effects: list[dict] | None = None  # Verified evidence from the latest batch only.
-    batch: int = 0
-    batch_size: int = 0
+    effects: list[dict] | None = None  # Verified local effects for this turn.
 
 
 def alone(rec: dict) -> bool:
@@ -1509,7 +1503,8 @@ class Gateway:
     def _lost(conn: Connection, ext_id: str, payload: dict, since: int) -> bool:
         """这一轮（payload）用到的（_write 的 since 说的那几样），有没有在 since 以后彻底删了的。调用方拿着收件的锁。"""
         conversation, turn = ext_id.rsplit("/", 1)
-        found = [x for p in [payload, *consent.behind(turns(conn, conversation), payload)] for x in p.get("found") or []]
+        found = [x for p in [payload, *consent.behind(turns(conn, conversation), payload)]
+                 for key in ("found", "read_refs") for x in p.get(key) or []]
         return erase.touches_erased(conn, found, since) or erase.scrubbed(conn, conversation, turn, since) or conn.execute(
             "SELECT 1 FROM records WHERE erased_by > %s AND kind = ANY(%s) LIMIT 1", (since, [memory.FACT, memory.HABIT])).fetchone() is not None or conn.execute(
             "SELECT 1 FROM tombstones WHERE source_id = %s AND kind = %s AND split_part(ext_id, '/', 1) = %s"
@@ -1553,12 +1548,11 @@ class Gateway:
 
     def search(self, question: str, t_event: datetime, rec: dict, clock: _Clock, *, done: list[dict] = (), abort: Abort | None = None,
                conversation: str | None = None, facts: list[dict] | None = None,
-               fresh: looked.Fresh | None = None, completed=()) -> None:
+               fresh: looked.Fresh | None = None, selection: Search | None = None) -> None:
         """Plan on local context. Never substitute a different range for an invalid one."""
-        rec["prompts"] = {**rec.get("prompts", {}), "plan": f"search-{self.profile.version}"}
+        if selection is None:
+            rec["prompts"] = {**rec.get("prompts", {}), "plan": f"search-{self.profile.version}"}
         context = dict(now=t_event.isoformat(), history=_history(done, True, self.history_limit), question=question)
-        if completed:
-            context["completed"] = completed
         if fresh:
             context["checkpoint"] = {"since": fresh.since.isoformat(), "at": fresh.at.isoformat()}
         trace = []
@@ -1569,10 +1563,21 @@ class Gateway:
             return Result("ok", {"bounds": [x and x.isoformat() for x in (plan["from"], plan["to"])]})
 
         try:
-            result = self.assistant.run("search", context, Search, validate, trace, abort)
+            if selection is None:
+                result = agent.structured(self.assistant, "search", context, Search, validate, trace, abort)
+            else:
+                entry = dict(task="search", raw=selection.model_dump(by_alias=True), usage={})
+                trace.append(entry)
+                try:
+                    result = validate(selection)
+                    entry["result"] = asdict(result)
+                except Conflict as error:
+                    entry["result"] = asdict(error.result)
+                    raise
         finally:
             rec.setdefault("retrieval", []).extend(trace)
-        rec["usage"]["plan"] = trace[-1]["usage"]
+        if selection is None:
+            rec["usage"]["plan"] = trace[-1]["usage"]
         if result.code != "ok":
             raise BadAnswer(f"检索计划无效 ({result.code})")
         clock.mark("plan")
@@ -1584,7 +1589,7 @@ class Gateway:
                 return Result("ok", {})
             trace = []
             try:
-                expanded = self.assistant.run("expand", context, Alternatives, expand, trace, abort)
+                expanded = agent.structured(self.assistant, "expand", context, Alternatives, expand, trace, abort)
             finally:
                 rec["retrieval"].extend(trace)
             if expanded.code != "ok":
@@ -1970,63 +1975,9 @@ class Gateway:
         held = consent.held(conn, {p["turn"]: consent.answered(conn, rows, p) for p in last if p.get("answered_by") == "local"}, here)
         return [{**p, "answered_by": None} if p["turn"] in held else p for p in last]
 
-    def _route(self, question, t_event, rec, clock, since, message, note, look, abort):
-        """Expose completed steps as data. Only the host has access to the signed action port."""
-        conversation, turn = rec["conversation"], rec["turn"]
-        view = dict(user=question) if message is None else dict(user=message.user, references=message.references,
-                                                               permissions=message.permissions)
-        rec.update(workflow=[], plan={}, found=[], found_total=0, local_materials="", seen=[], why=[], why_of=None)
-        if note and not self.profile.auto_followup:
-            rec["auto_followup"] = False
-        result, explanation = Noted(selection=set() if note else None), None
-        dynamic = session.strategy(self.assistant) is not None
-        staged = dynamic or self.profile.stages.count("actions") > 1 or self.profile.stages.count("search") > 1
-
-        def authorized():
-            _check(abort)
-            if self.assistant.guard:
-                self.assistant.guard()
-            elif message is not None:
-                with self.pool.connection() as conn:
-                    authority.device(conn, self.device_id)
-                    if erase.wiped(conn, since):
-                        raise Erased(f"{conversation}/{turn}")
-
-        while True:
-            authorized()
-            trace = rec["workflow"]
-            completed = [e["result"] for e in trace] if staged else []
-            choice = session.advance(self.assistant, view, trace, abort, actions=note is not None)
-            if dynamic:
-                authorized()
-            progress = trace[-1]["result"]
-            if choice.step == "search":
-                yield {"type": "stage", "stage": "search", "t_ms": _ms()}
-                self.search(question, t_event, rec, clock, abort=abort, conversation=conversation, completed=completed, **look)
-                progress["found"] = len(rec["found"])
-                if staged:
-                    progress["bounds"] = [rec["plan"][k] for k in ("from", "to")]
-            elif choice.step == "why":
-                explanation = self._asking(question, t_event, _history(look["done"], True, self.history_limit), rec, abort, authorized)
-                clock.mark("why")
-            elif choice.step == "actions":
-                args = dict(completed=completed) if completed else {}
-                if choice.use_search:
-                    args.update(materials=given(rec), found=rec["found"], since=since)
-                result = note(**args)
-                progress["items"] = result.itemized
-                if staged:
-                    progress.update(batch=result.batch, items=result.batch_size, effects=result.effects or [])
-                rec["remind_check"] = dict(ran=True, correct=True, remember=True, because="agent")
-            elif choice.step == "local":
-                rec.setdefault("stay", "strategy")
-            progress["code"] = result.code if choice.step == "actions" else "ok"
-            if choice.step in ("answer", "local") or result.receipt and not staged:
-                return result, explanation
-
     def _prepare(self, conversation: str, turn: int, question: str, rec: dict, clock: _Clock, t_event: datetime, since: int,
                  last: kept.Look, abort: Abort | None = None,
-                 note: Callable[..., Noted] | None = None, message: inputs.Message | None = None) -> Generator[dict, None, tuple[Callable[..., str], why.Opening | None, Dictionary | None]]:
+                 app=None, run=None, message: inputs.Message | None = None) -> Generator[dict, None, tuple[Callable[..., str], why.Opening | None, Dictionary | None]]:
         """查资料、本地模型、换代号、最后一查、认他本人的私事（rec["sensitive"]），一路把结果记进 rec，要发的那一份是 rec["outgoing"]；吐出阶段事件，
         最后返回（只在本机答时给本地模型的提示词：一个函数，给它打开看的全文 opened 就是第二次问的；他问秘书自己为什么的，程序写在回答最前面的那一段；换代号用的词典）。没配云端、
         没认就不发的（rec["stay"]，问秘书自己为什么的也是）、挑资料时照抄了原文的（rec["refused"]）：没有要发的，也没有词典。since：这一轮开始时总账写到哪一行。last：别往外说的一查（kept.py）。"""
@@ -2044,7 +1995,11 @@ class Gateway:
         rec["codes"], rec["history"] = book.codes, [p["turn"] for p in done[-self.history_limit:]] if self.history_limit else []
         clock.mark("history")
         look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
-        result, explanation = yield from self._route(question, t_event, rec, clock, since, message, note, look, abort)
+        from .secretary.turn import Turn
+        caller = Turn(self, rec, t_event, clock, since, look, abort, app=app, run=run)
+        result, explanation = caller.execute()
+        if rec.get("retrieval"):
+            yield {"type": "stage", "stage": "search", "t_ms": _ms()}
         sends = sends and "stay" not in rec
         opening = self._reasons(t_event, rec, explanation)
         receipt, selection, noted_in = result.receipt, result.selection, result.sources
@@ -2276,7 +2231,7 @@ class Gateway:
         trace = []
         data = dict(instruction=inputs.prior(rec).user, receipt=rec["local_note"], candidate=candidate)
         try:
-            result = self.assistant.run("supplement", data, Supplement,
+            result = agent.structured(self.assistant, "supplement", data, Supplement,
                                         lambda choice: Result("selected" if choice.publish else "rejected", {}),
                                         trace, abort)
             published, reason = result.code == "selected", result.code
@@ -2333,7 +2288,7 @@ class Gateway:
                    unknown_codes=back.unknown, codes_in_links=back.in_links)
 
     def ask(self, conversation: str, turn: int, question: str, *, abort: Abort | None = None,
-            note: Callable[..., Noted] | None = None,
+            app=None, run=None,
             gone: Callable | None = None, tz: str | None = None, at: datetime | None = None,
             message: inputs.Message | None = None) -> Iterator[dict]:
         """tz、at：这条消息带来的时区、他说这句话的时刻（见 now）。gone(conn)：入口给的，这个对话或这一轮你发的那句是不是已经彻底删了（见 _write）。删了：抛 Erased，什么都不再写。
@@ -2361,7 +2316,7 @@ class Gateway:
             with unsent():
                 # The turn keeps the signed text. Data is not an instruction to revoke consent.
                 prompt = message.prompt() if message else question
-                local, opening, words = yield from self._prepare(conversation, turn, prompt, rec, clock, t_event, since, last, abort, note, message)
+                local, opening, words = yield from self._prepare(conversation, turn, prompt, rec, clock, t_event, since, last, abort, app, run, message)
                 due = rec.pop("reminders")
                 off = "outgoing" in rec and rec["sensitive"]["action"] == "cloud" and self._send_off((conversation, turn), ext_id, t_event, rec, words, gone, since, last)
             prefix = _items(rec) + "\n\n" if rec.get("receipt_first") else ""
@@ -2376,9 +2331,14 @@ class Gateway:
                 yield {"type": "stage", "stage": "local", "t_ms": _ms()}
                 if prefix:
                     yield {"type": "delta", "text": prefix}
+                direct = rec.pop("_direct", None)
                 if rec.get("receipt"):
                     text = rec["receipt"]
                     yield {"type": "delta", "text": text}
+                elif direct:
+                    text = direct
+                    if not prefix:
+                        yield {"type": "delta", "text": text}
                 else:
                     text = "" if alone(rec) else (yield from self.here(local, question, t_event, rec, conversation, clock, abort, opening))
                 if prefix:

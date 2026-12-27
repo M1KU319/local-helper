@@ -33,6 +33,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from threading import Lock
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from .. import archive_tools, execution, local_tools, mail_tools, operations as ops
@@ -66,6 +67,21 @@ class _Host:
         return boxes
 
 
+def _delivered(call, seqs):
+    if seqs:
+        call.conn.execute("INSERT INTO tool_deliveries(operation_id,record_seq)"
+                          " SELECT %s, unnest(%s::bigint[])", (call.operation_id, sorted(seqs)))
+
+
+def _record_archive(tool):
+    def execute(call, request):
+        value = tool.execute(call, request)
+        _delivered(call, archive_tools.observed(value))
+        return value
+
+    return replace(tool, execute=execute)
+
+
 def _record_mail(host, tool):
     """Bind evidence in the same transaction as the read receipt, before delivery."""
     def execute(call, request):
@@ -77,13 +93,10 @@ def _record_mail(host, tool):
             box = before.get(alias)
             if not box or box != after.get(alias) or tool.name not in box.scopes:
                 raise Conflict("mail_unauthorized", retryable=False)
-            seq = None
-            if not box.gmail and hasattr(request, "id"):
-                row = call.conn.execute(watches.MAIL_ROWS + " AND r.ext_id=%s",
-                                        (box.source, box.collector, request.id)).fetchone()
-                if not row:
-                    raise Conflict("mail_changed")
-                seq = row["seq"]
+            seqs = mail_tools.observed(call.conn, box, request, value)
+            _delivered(call, seqs)
+            # A listing retains the aggregate revision even for a single-item page.
+            seq = next(iter(seqs)) if seqs and not isinstance(value, mail_tools.Listing) else None
             revision = ops.digest(value.revision) if hasattr(value, "revision") else None
             call.conn.execute("INSERT INTO tool_mail_evidence(operation_id,binding,record_seq,revision)"
                               " VALUES (%s,%s,%s,%s)",
@@ -140,7 +153,11 @@ class Client(execution.Client):
         self._services, self._registration, self._revision = services, host, revision
         self._gate, self._outbound = gate, outbound
         self._local = message.permissions["local_only"]
-        tools = list(host.tools)
+        # Reads use the same grant-filtered implementation as /v1/tools.
+        # Reminder and memory edits stay on the signed atomic ledger port.
+        self._linked = ()
+        tools = [_record_archive(t) for t in archive_tools.tools(app.ctx.blobs)]
+        tools.extend(host.tools)
         if host.accounts:
             tools.extend(_record_mail(host, t) for t in mail_tools.tools(app.ctx.blobs, host.accounts))
         if host.browser:
@@ -164,6 +181,41 @@ class Client(execution.Client):
         """Recheck previously supplied observations at the next Agent delivery boundary."""
         self._check_host(conn, ops.access(conn, self._owner, lock=True))
 
+    def linked(self, app, conn, run, keys, *, include=False):
+        """Resolve explicit references from the same device and conversation, never by a supplied grant."""
+        self.recheck(conn)
+        items = []
+        for key in keys:
+            row = ops.find(conn, self._owner, key)
+            context = tuple(row["context_refs"])
+            if len(context) != 2 or row["revision"] != self._revision:
+                raise Conflict("not_found", retryable=False)
+            name = row["tool"]
+            tool = self._tool(name)
+            ops.access(conn, self._owner, name, tool.scope)
+            original = _message(conn, context[0], run.device_id)
+            p = original["payload"]
+            if p["conversation_id"] != run.conversation or p["turn"] >= run.turn:
+                raise Conflict("not_found", retryable=False)
+            app._delegated_recheck(conn, original, context[1], False, key)
+            _check_mail(conn, self._registration, list(context))
+            if include:
+                data = self._services.peek(self._registration, key) if row["state"] == "confirmed" else None
+                items.append(dict(name=name, operation_id=key, state=row["state"], code=row["code"], data=data,
+                                  evidence={} if data is not None else {"content": "not_retained"}))
+        self._linked = tuple(keys)
+        return items
+
+    def observed(self, conn) -> set[int]:
+        """Exact returned versions for this signed entrance and validated earlier receipts."""
+        self.recheck(conn)
+        rows = conn.execute(
+            "SELECT d.record_seq FROM tool_operations o JOIN tool_deliveries d USING(operation_id)"
+            " WHERE o.owner=%s AND o.revision=%s AND o.context_refs <> '{}' AND o.state='confirmed'"
+            " AND (o.context_refs=%s::bigint[] OR o.operation_id=ANY(%s::uuid[]))",
+            (self._owner, self._revision, list(self._host.context), list(self._linked)))
+        return {r["record_seq"] for r in rows}
+
     def _check(self, conn, rule):
         self._check_host(conn, rule)
         self._gate(conn)
@@ -179,6 +231,34 @@ class Services:
     def __init__(self):
         self._lock = Lock()
         self._devices = {}
+        self._recent = {}
+
+    def peek(self, host, key):
+        with self._lock:
+            item = self._recent.get((host.device, key))
+            if self._devices.get(host.device) is host and item and item[0] > monotonic():
+                return item[1]
+        return None
+
+    def consume(self, device, items):
+        """Consume only as a group, after all grants and actual dispatch budgets pass."""
+        with self._lock:
+            bodies = {(device, i["operation_id"]): i["data"] for i in items if i["data"] is not None}
+            now = monotonic()
+            if any(k not in self._recent or self._recent[k][0] <= now or self._recent[k][1] is not data
+                   for k, data in bodies.items()):
+                raise Conflict("grant_changed", retryable=False)
+            for k in bodies:
+                del self._recent[k]
+
+    def _keep(self, host, receipt):
+        with self._lock:
+            if self._devices.get(host.device) is host:
+                now = monotonic()
+                self._recent = {k: v for k, v in self._recent.items() if v[0] > now}
+                if len(self._recent) >= 16:
+                    self._recent.pop(next(iter(self._recent)))
+                self._recent[host.device, receipt.operation_id] = now + 300, receipt.data
 
     def current(self, device_id):
         with self._lock:
@@ -187,6 +267,7 @@ class Services:
     def bind(self, device_id, token, *, accounts=None, browser=None, tools=()):
         extras = tuple(tools)
         reserved = {t.name for t in [*local_tools.tools(None), *archive_tools.tools(None)]}
+        reserved.update({"changes.apply", "catalog.read", "personal.search", "history.explain"})
         if any(t.name in reserved or t.name.startswith(("mail.", "browser.")) for t in extras):
             raise ValueError("cannot replace host tools")
         if browser is not None and browser.device_id != device_id:
@@ -195,19 +276,21 @@ class Services:
         with self._lock:
             old = self._devices.get(device_id)
             self._devices[device_id] = host
+            self._recent = {k: v for k, v in self._recent.items() if k[0] != device_id}
         if old and old.browser and old.browser is not browser:
             old.browser.close()
 
     def close(self):
         with self._lock:
             old, self._devices = self._devices, {}
+            self._recent.clear()
         for host in old.values():
             if host.browser:
                 host.browser.close()
 
     def client(self, app, run, *, gate, outbound, since):
         host = self.current(run.device_id)
-        if not host or not (host.tools or host.browser or host.accounts):
+        if not host:
             return None
         with app.pool.connection() as conn:
             gate(conn)
@@ -250,6 +333,10 @@ class Services:
                 raise Conflict("operation_conflict", retryable=False)
             if row["state"] != "waiting":
                 return client.result(key)
-            return client.call(row["tool"], args, key)
+            result = client.call(row["tool"], args, key)
+            if (result.state == "confirmed" and result.data is not None
+                    and client.describe_tool(row["tool"])["effect"] == "read"):
+                self._keep(host, result)
+            return result
         except Conflict as exc:
             return Receipt(key, "failed", exc.result.code, retryable=exc.result.retryable)
