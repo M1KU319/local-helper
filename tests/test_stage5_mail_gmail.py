@@ -296,3 +296,14 @@ def test_restricted_delivery_stops_later_remote_reads(env, provider):
     prev = list(h.sdk.calls)
     assert h.call("search", q=SECRET).code == "local_only"
     assert h.sdk.calls == prev
+
+
+@pytest.mark.parametrize("operation", ["draft", "send", "delete"])
+def test_read_only_account_never_provides_mail_writes(env, operation):
+    host = Remote(env)
+    assert "mail." + operation not in {item["name"] for item in host.client.list_tools()}
+    attempt = host.call(operation, id="one")
+    assert (attempt.state, attempt.code) == ("failed", "tool_unavailable")
+    assert not host.sdk.calls
+    assert host.data("read", id="one")["body"] == SECRET
+    assert {method for method, _ in host.sdk.calls} == {"profile", "messages"}
