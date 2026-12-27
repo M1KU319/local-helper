@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import KW_ONLY, dataclass, field
-import math
+from dataclasses import KW_ONLY, dataclass
 from time import monotonic
 from typing import Literal
 
@@ -13,6 +12,7 @@ from pydantic import ValidationError
 from . import operations as ops
 from .contracts import Conflict, Contract
 from .operations import Binding, approve, grant
+from .tool_protocol import Receipt, check_name, prepare
 
 __all__ = ["Binding", "Call", "Kernel", "Receipt", "Tool", "Verified", "approve", "grant"]
 
@@ -79,17 +79,6 @@ class Tool:
         return dict(name=self.name, description=self.description, resource=self.resource, effect=self.effect,
                     scope=self.scope, input=self.params.model_json_schema(), output=self.output.model_json_schema(),
                     errors={**COMMON, **self.errors}, evidence=list(self.evidence))
-
-
-@dataclass(frozen=True)
-class Receipt:
-    operation_id: str
-    state: str
-    code: str
-    data: dict | None = None
-    evidence: dict = field(default_factory=dict)
-    retryable: bool = False
-    replayed: bool = False
 
 
 def _failure(key, error):
@@ -231,17 +220,18 @@ class Client:
         return self._host.tools[name]
 
     def describe_tool(self, name):
+        check_name(name)
         with self._host.pool.connection() as conn:
             tool = self._tool(name)
             ops.access(conn, self._owner, name, tool.scope)
             return tool.describe()
 
     def call(self, name: str, args: dict, operation_id: str | None = None, timeout: float = 60) -> Receipt:
-        key = ""
+        req = prepare(operation_id, name=name, args=args, timeout=timeout)
+        if isinstance(req, Receipt):
+            return req
+        key, args, timeout = req.operation_id, req.args, req.timeout
         try:
-            key = ops.identifier(operation_id)
-            if type(timeout) not in (int, float) or not 0 < timeout <= 1800 or not math.isfinite(timeout):
-                raise Conflict("invalid_timeout")
             deadline = monotonic() + timeout
             tool = self._tool(name)
             with self._host.pool.connection() as conn:
@@ -318,9 +308,11 @@ class Client:
         return rule, ops.expire(conn, row), tool
 
     def _lookup(self, operation_id, *, cancel=False, result=False):
-        key = ""
+        req = prepare(operation_id)
+        if isinstance(req, Receipt):
+            return req
+        key = req.operation_id
         try:
-            key = ops.identifier(operation_id)
             with self._host.pool.connection() as conn:
                 rule, row, tool = self._owned(conn, key)
                 if cancel and row["state"] in ("running", "waiting"):

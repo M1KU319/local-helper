@@ -6,12 +6,15 @@ from dataclasses import asdict
 import json
 import os
 import sys
-from uuid import uuid4
 
 import httpx
+from pydantic import TypeAdapter
 
 from .contracts import Conflict
-from .execution import Receipt
+from .tool_protocol import Receipt, check_name, prepare
+
+
+_RECEIPT = TypeAdapter(Receipt)
 
 
 class Client:
@@ -35,36 +38,59 @@ class Client:
         try:
             response = self.http.request("POST" if action else "GET", path, headers=self.headers,
                                          json=params or None, follow_redirects=False, **options)
-        except httpx.TransportError:
+            status = response.status_code
+            if status in (401, 403):
+                body = response.json()
+                code = body.get("detail") if isinstance(body, dict) else None
+                if code in ("scope_denied", "revoked", "tool_unavailable"):
+                    raise Conflict(code, retryable=False)
+            rejected = status == 422 and response.headers.get("X-Tool-Rejection") == "envelope"
+            if status != 200 and not rejected:
+                raise OSError(f"tool host HTTP {status}")
+            if action in ("", "describe") and not rejected:
+                return response.json()
+            receipt = _RECEIPT.validate_json(response.content, strict=True)
+            if rejected:
+                if receipt.state != "failed" or receipt.evidence.get("dispatched") is not False:
+                    raise OSError("invalid rejection")
+                if action == "describe":
+                    raise Conflict(receipt.code, **receipt.evidence)
+            if receipt.operation_id != params["operation_id"]:
+                raise OSError("mismatched operation")
+            return receipt
+        except (httpx.HTTPError, ValueError):
             raise OSError("transport_error") from None
-        if response.status_code in (401, 403):
-            raise Conflict(response.json()["detail"], retryable=False)
-        if response.status_code != 200:
-            raise OSError(f"tool host HTTP {response.status_code}")
-        return response.json()
 
     def list_tools(self):
         return self._request()
 
     def describe_tool(self, name):
+        check_name(name)
         return self._request("describe", name=name)
 
-    def call(self, name, args, operation_id=None, timeout=60):
-        key = str(uuid4()) if operation_id is None else operation_id
+    def _operation(self, action, operation_id, **call):
+        req = prepare(operation_id, **call)
+        if isinstance(req, Receipt):
+            return req
         try:
-            return Receipt(**self._request("call", name=name, args=args, operation_id=key, timeout=timeout))
+            return self._request(action, **req.model_dump())
+        except Conflict as error:
+            return Receipt(req.operation_id, "failed", error.result.code, retryable=error.result.retryable)
         except OSError:
-            # A transport failure does not imply failure of the effect. Do not resubmit.
-            return Receipt(key, "unknown", "transport_error")
+            # A missing or unrecognizable receipt is not evidence that dispatch failed.
+            return Receipt(req.operation_id, "unknown", "transport_error")
+
+    def call(self, name, args, operation_id=None, timeout=60):
+        return self._operation("call", operation_id, name=name, args=args, timeout=timeout)
 
     def status(self, operation_id):
-        return Receipt(**self._request("status", operation_id=operation_id))
+        return self._operation("status", operation_id)
 
     def result(self, operation_id):
-        return Receipt(**self._request("result", operation_id=operation_id))
+        return self._operation("result", operation_id)
 
     def cancel(self, operation_id):
-        return Receipt(**self._request("cancel", operation_id=operation_id))
+        return self._operation("cancel", operation_id)
 
 
 def main():
@@ -75,6 +101,7 @@ def main():
     invoke = commands.add_parser("call", help="Read one JSON object of tool arguments from stdin.")
     invoke.add_argument("name")
     invoke.add_argument("--id", default=None)
+    invoke.add_argument("--timeout", default=60, help="Seconds, greater than zero and at most 1800.")
     for cmd in ("status", "result", "cancel"):
         commands.add_parser(cmd).add_argument("id")
     args = parser.parse_args()
@@ -86,7 +113,15 @@ def main():
             elif args.command == "describe":
                 result = client.describe_tool(args.name)
             elif args.command == "call":
-                result = asdict(client.call(args.name, json.load(sys.stdin), args.id))
+                try:
+                    params = json.load(sys.stdin)
+                except json.JSONDecodeError:
+                    params = None  # Rejected by the same envelope check as non-object input.
+                try:
+                    timeout = float(args.timeout)
+                except ValueError:
+                    timeout = args.timeout
+                result = asdict(client.call(args.name, params, args.id, timeout))
             else:
                 result = asdict(getattr(client, args.command)(args.id))
         finally:
