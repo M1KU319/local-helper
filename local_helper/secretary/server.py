@@ -68,7 +68,7 @@ from ..projections.errand import SOURCE as ERRAND_SOURCE
 from ..inference import BadAnswer, ContextLimit, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking
 from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
-               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, batches, checklist, consent, correct, corrections, decisions, errands,
+               LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, batches, changes, checklist, consent, correct, corrections, decisions, errands,
                followups, heartbeat, inputs, kept, kernel, learn, ledger, memory, memos, names, pairing, receipts, retime, steps, told, uploads, when, wire)
 from .keys import Keys
 from .push import Pusher, make_apns
@@ -1862,7 +1862,7 @@ class Entrance:
                                         default_hours=heartbeat.hours(self.s) if watch is not None else None)
             seqs = kernel.background(conn, self.ctx.blobs, recs, self.s.max_batch_bytes, message_id=message_id, memo=memo, step=step)
             if watch is not None:
-                kernel.verify(conn, recs, seqs)
+                changes.verify(conn, recs, seqs)
             if typed is not None:
                 consent.typed(conn, self.ctx.blobs, self.s.max_batch_bytes, typed)
         self.catch_up()

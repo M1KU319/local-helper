@@ -5,6 +5,7 @@ import pytest
 from test_agent_kernel import accepted, commit, create, head, plan
 from test_secretary import lh, revoke
 
+from local_helper.secretary import memory_actions as memory_ops
 from local_helper.contracts import Conflict
 from local_helper.secretary import CORRECTION, FACT, HABIT, INBOX, PROACTIVE, REMINDER, cli, consent, correct, kernel, ledger, memory, standing
 from local_helper.secretary.client import ApiError
@@ -79,7 +80,7 @@ def test_recorded_ban_requires_explicit_state_and_cannot_override(lh):
     key = issue(lh, device, action)[0]["id"]
     with lh.env.pool.connection() as conn:
         rule = memory.head(conn, HABIT, key)
-        assert memory.enforcement(rule) == "recorded" and kernel.protected(rule)
+        assert memory.enforcement(rule) == "recorded" and memory_ops.protected(rule)
         assert not kernel.blocked([rule])
     with pytest.raises(Conflict, match="ban_scope_required"):
         issue(lh, device, action, create())
@@ -92,7 +93,7 @@ def test_recorded_ban_requires_explicit_state_and_cannot_override(lh):
 def test_legacy_unscoped_policy_never_claims_enforcement():
     old = dict(kind=HABIT, id="h1", line="样本", terms={"kind": standing.BAN, "deny": None})
     assert memory.enforcement(old) == "clarify"
-    assert kernel.protected(old) and not kernel.blocked([old])
+    assert memory_ops.protected(old) and not kernel.blocked([old])
     legacy_limit = {**old, "rule": {"kind": "daily", "n": 0}}
     assert memory.enforcement(legacy_limit) == "enforced"
 

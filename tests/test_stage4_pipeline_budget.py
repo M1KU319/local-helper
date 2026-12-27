@@ -11,6 +11,7 @@ from test_agent_kernel import ZONE, commit, create, head, plan, uid
 from test_secretary import LOCAL_ANSWER, lh
 from test_stage4_budget import read, record, rename
 from test_stage4_retrieval import policy, small
+from local_helper.secretary import reminders as reminder_ops
 from local_helper import agent, query
 from local_helper.secretary import REMINDER, corrections, kernel, ledger
 from local_helper.secretary.client import follow
@@ -19,7 +20,7 @@ from local_helper.secretary.client import follow
 def probe(monkeypatch):
     calls, pending, reads, writes, searches, expanded = [], {}, [], [], [], []
     meter, send = agent.measure, httpx.Client.send
-    select, edit, search, reminders = kernel.query, kernel.change, query.search, corrections.reminders
+    select, edit, search, reminders = kernel.query, reminder_ops.change, query.search, corrections.reminders
 
     def measure(request, *args, **kwargs):
         budget = meter(request, *args, **kwargs)
@@ -63,7 +64,7 @@ def probe(monkeypatch):
     monkeypatch.setattr(agent, "measure", measure)
     monkeypatch.setattr(httpx.Client, "send", transfer)
     monkeypatch.setattr(kernel, "query", page)
-    monkeypatch.setattr(kernel, "change", change)
+    monkeypatch.setattr(reminder_ops, "change", change)
     monkeypatch.setattr(query, "search", lookup)
     return calls, reads, writes, searches, expanded
 

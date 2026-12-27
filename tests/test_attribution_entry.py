@@ -6,6 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from evaluation.metrics import Check, Observation, score
+from local_helper.secretary import reminders as reminder_ops
+from local_helper.secretary import changes as batch_ops
 from local_helper.contracts import Conflict
 from local_helper.secretary import AUDIT_CORRECT, kernel, ledger
 from local_helper.secretary.client import follow
@@ -21,7 +23,7 @@ def test_intervention_and_context_controls(lh, monkeypatch):
     title = "霜蓝"
     source = client.remember("fact", title)["id"]
     target = commit(lh, accepted(lh, client.device_id), plan(create("待定颜色"))).evidence["effects"][0]["id"]
-    snapshot, current, change = kernel.snapshot, kernel.current, kernel.change
+    snapshot, current, change = kernel.snapshot, batch_ops.current, reminder_ops.change
     request = "按色卡上的记录更新名称"
     rows = []
 
@@ -67,8 +69,8 @@ def test_intervention_and_context_controls(lh, monkeypatch):
             if fault == "omission":
                 patch.setattr(kernel, "snapshot", omit)
             elif fault == "block":
-                patch.setattr(kernel, "current", block)
-            patch.setattr(kernel, "change", dispatch)
+                patch.setattr(batch_ops, "current", block)
+            patch.setattr(reminder_ops, "change", dispatch)
             start = time.monotonic()
             end = follow(client.send(conv, uid(), request))["end"]
             duration = (time.monotonic() - start) * 1000

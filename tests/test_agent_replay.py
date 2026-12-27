@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from evaluation.metrics import Check, Observation, score
+from local_helper.secretary import reminders as reminder_ops
 from local_helper import runtime, gateway
 from local_helper.contracts import Plan, Search, Policy, Reply, Result
 from local_helper.secretary import kernel, tools
@@ -25,14 +26,14 @@ class Replay:
 
 def test_replay(lh, env, monkeypatch):
     # Observe arguments entering the real edit tool even if it fails before producing an effect.
-    change = kernel.change
+    change = reminder_ops.change
     calls = []
 
     def observed(action, *args, **kwargs):
         calls.append(action.model_dump())
         return change(action, *args, **kwargs)
 
-    monkeypatch.setattr(kernel, "change", observed)
+    monkeypatch.setattr(reminder_ops, "change", observed)
     rows, failures = [], []
     device = lh.client().device_id
     original = commit(lh, accepted(lh, device), plan(create("观察潮汐")))

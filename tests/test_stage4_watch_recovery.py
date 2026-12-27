@@ -5,6 +5,7 @@ import pytest
 from test_agent_kernel import accepted, uid
 from test_secretary import Lh, lh, revoke
 
+from local_helper.secretary import changes as batch_ops
 from local_helper.secretary import AUDIT_CHECK, HABIT, heartbeat, ledger, memory, period
 
 
@@ -46,7 +47,7 @@ def test_transaction_boundary_reconciliation(lh, env, monkeypatch, tmp_path, pha
     lh.now += timedelta(minutes=30)
     c.reminder(ids[0], status="done")
     entry = current(lh, key)
-    original_verify, original_write = kernel.verify, lh.app.write
+    original_verify, original_write = batch_ops.verify, lh.app.write
 
     def transaction(conn, records, *args, **kwargs):
         original_verify(conn, records, *args, **kwargs)
@@ -64,7 +65,7 @@ def test_transaction_boundary_reconciliation(lh, env, monkeypatch, tmp_path, pha
                         " AND payload->>'phase'=%s AND erased_by IS NULL", AUDIT_CHECK, key, state)
 
     with monkeypatch.context() as m:
-        m.setattr(kernel, "verify", transaction)
+        m.setattr(batch_ops, "verify", transaction)
         m.setattr(lh.app, "write", response)
         with pytest.raises(RuntimeError, match="simulated " + failure):
             watches.poll(lh.app, entry, lh.now)

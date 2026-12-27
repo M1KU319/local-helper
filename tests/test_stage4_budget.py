@@ -8,6 +8,7 @@ import pytest
 from test_agent_kernel import ZONE, accepted, commit, create, head, lh, plan, uid
 from test_secretary_memory import ask
 from test_stage4_retrieval import small
+from local_helper.secretary import reminders as reminder_ops
 from local_helper import inference, runtime
 from local_helper.contracts import Plan, Reply, Result
 from local_helper.secretary import AUDIT_CORRECT, kernel, ledger
@@ -103,11 +104,11 @@ def test_default_signed_paged_budget(lh, monkeypatch):
     c = lh.client()
     device = c.device_id
     sizes, ids, calls = [], [], []
-    dispatch = kernel.change
+    dispatch = reminder_ops.change
     def measure(a, *args):
         calls.append(a.target)
         return dispatch(a, *args)
-    monkeypatch.setattr(kernel, "change", measure)
+    monkeypatch.setattr(reminder_ops, "change", measure)
     for count in (1, 200, 300, 640):
         for first in range(len(ids),count,100):
             result = commit(lh, small(lh, device), plan(*(create(f"合成日程第{i:04d}项")

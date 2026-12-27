@@ -7,6 +7,7 @@ from pathlib import Path
 
 from test_agent_kernel import ZONE, accepted, commit, create, head, lh, plan, uid
 
+from local_helper.secretary import reminders as reminder_ops
 from local_helper import runtime
 from local_helper.contracts import Reply
 from local_helper.secretary import AUDIT_CORRECT, kernel, ledger
@@ -18,7 +19,7 @@ def test_default_snapshot_budget(lh, monkeypatch):
     lh.now = datetime.fromisoformat("2030-01-03T09:17:00+00:00")
     samples, ids = [], set()
     snapshots, calls, edits = [], [], []
-    snapshot, change = kernel.snapshot, kernel.change
+    snapshot, change = kernel.snapshot, reminder_ops.change
 
     def measure(*args, **kwargs):
         result = snapshot(*args, **kwargs)
@@ -55,7 +56,7 @@ def test_default_snapshot_budget(lh, monkeypatch):
         snapshots.clear()
         with monkeypatch.context() as patch:
             patch.setattr(kernel, "snapshot", measure)
-            patch.setattr(kernel, "change", dispatch)
+            patch.setattr(reminder_ops, "change", dispatch)
             lh.app.actions(run, assistant)
         with lh.env.pool.connection() as conn:
             audit = ledger.head(conn, AUDIT_CORRECT, run.conversation+"/1")["payload"]

@@ -71,3 +71,41 @@ def merge(action, delta, patch, requests):
                        scopes=[getattr(x, "scope", None) for x in [*requests, action]])
     requests.append(action)
     patch.update(delta)
+
+
+def add(batch, action):
+    from . import REMINDER, decisions
+
+    dest, payload, detail = create(action, batch.now, batch.where, batch.seen, batch.stamp, batch.t)
+    batch.unique(dest)
+    rid = payload["reminder_id"]
+    batch.records.append(ledger.record(REMINDER, rid, payload, batch.t))
+    if batch.message is not None:
+        batch.records.extend(decisions.of_reminder(
+            payload, message_id=batch.where["message_id"], said_ms=batch.origin["t_ms"]))
+    batch.added.append(detail)
+    batch.effects.append(dict(tool=action.tool, id=rid, due_ms=payload["due_ms"], created=True))
+
+
+def edit(batch, action):
+    from . import REMINDER, corrections
+
+    # All edits of one object start from the same delivered version and commit as one new version.
+    target = action.target
+    if target not in batch.edits:
+        batch.edits[target] = (ledger.head(batch.conn, REMINDER, target), {}, [])
+    row, patch, requests = batch.edits[target]
+    batch.observed(row, target, action.version)
+    batch.unique(action.model_dump_json(), target=target, retryable=False)
+    payload = row["payload"]
+    delta, opts = change(action, payload, batch.now)
+    merge(action, delta, patch, requests)
+    if all(payload.get(k) == v for k, v in delta.items()):
+        batch.effects.append(dict(tool=action.tool, id=target, unchanged=True))
+        return
+    c = corrections.of_reminder(batch.conn, payload, delta, batch.where, None, batch.t, **opts)
+    if not c:
+        raise Conflict("invalid_change", target=target)
+    batch.records.append(c)
+    batch.corrections.append(dict(id=c["ext_id"], line=corrections.said(c["payload"])))
+    batch.effects.append(dict(tool=action.tool, id=target, correction=c["ext_id"]))

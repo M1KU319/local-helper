@@ -9,6 +9,7 @@ import pytest
 from test_agent_kernel import accepted, commit, lh, plan
 from test_secretary_memory import heads
 from test_secretary_remembered import active
+from local_helper.secretary import memory_actions as memory_ops
 from local_helper import erase
 from local_helper.contracts import Conflict
 from local_helper.secretary import kernel, memory, period, rules
@@ -41,7 +42,7 @@ def save(lh, line, *, change=None, delay=0, text=None):
 ])
 def test_from_which_day(said, day, rest):
     decision = plan(record(rest or said, starts=day)).actions[0]
-    assert kernel.dates(decision) == (day, None)
+    assert memory_ops.dates(decision) == (day, None)
     assert period.unmarked(period.mark(decision.line, day)) == (rest or said)
 
 
@@ -51,7 +52,7 @@ def test_from_which_day(said, day, rest):
     "周末的提醒以后推迟到十点", "周三的课以后改到晚上"])
 def test_what_is_not_a_day_it_starts(said):
     """就是今天、是过去的、日子是改成的那个值、只是打算：不算从以后哪天起。"""
-    assert kernel.dates(plan(record(said)).actions[0]) == (None, None) and period.unmarked(said) == said
+    assert memory_ops.dates(plan(record(said)).actions[0]) == (None, None) and period.unmarked(said) == said
 
 
 @pytest.mark.parametrize("said,guess", [
@@ -70,7 +71,7 @@ def test_the_answer_about_the_day(said, guess, want):
     """整句是在答从哪天起的才算；说别的事提到一个日子，不算。"""
     decision = plan(record("原有习惯", starts=want)) if want else plan()
     if want:
-        assert kernel.dates(decision.actions[0]) == (want, None)
+        assert memory_ops.dates(decision.actions[0]) == (want, None)
     else:
         assert not decision.actions
 
