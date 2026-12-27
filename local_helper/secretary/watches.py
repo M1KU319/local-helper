@@ -209,6 +209,15 @@ def state(conn, entry, now, settings) -> dict | None:
     return result
 
 
+def reply_to(headers):
+    """Use one explicit parent ID, or the final reference if no parent was supplied."""
+    parents = headers.get_all("In-Reply-To", [])
+    if not parents:
+        refs = headers.get_all("References", [])
+        parents = str(refs[0]).split()[-1:] if len(refs) == 1 else []
+    return str(parents[0]).strip() if len(parents) == 1 else None
+
+
 def _reply(blobs, row, watch):
     """Use the immutable RFC822 original, never a subject similarity or body match."""
     if _addresses(row["payload"].get("from")) != [watch["sender"]]:
@@ -220,11 +229,7 @@ def _reply(blobs, row, watch):
     headers = BytesHeaderParser(policy=MAIL).parsebytes(raw)
     if _addresses(*headers.get_all("From", [])) != [watch["sender"]]:
         return None
-    parents = headers.get_all("In-Reply-To", [])
-    if not parents:
-        refs = headers.get_all("References", [])
-        parents = str(refs[0]).split()[-1:] if len(refs) == 1 else []
-    if len(parents) != 1 or str(parents[0]).strip() != watch["reply_to"]:
+    if reply_to(headers) != watch["reply_to"]:
         return None
     # Re-deliveries can differ in transport headers. Within one thread and
     # sender the immutable Message-ID is the event key, otherwise use the blob.
