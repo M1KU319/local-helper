@@ -102,6 +102,7 @@ class Call:
         self.device_id, self.revision, self.targets = rule["device_id"], rule["revision"], rule["targets"]
         self.operation_id, self._owner, self._deadline = key, rule["owner"], deadline
         self._tool, self._params, self._guard = tool, params, kernel.guard
+        self._access = kernel._access
         self._sent = False
         self.binding = None
         self.refs = []
@@ -118,7 +119,7 @@ class Call:
         self.conn.execute("UPDATE tool_access SET restricted=true WHERE revision=%s AND NOT restricted", (self.revision,))
 
     def _live(self, *, lock=False):
-        rule = ops.access(self.conn, self._owner, self._tool.name, self._tool.scope, lock=lock)
+        rule = self._access(self.conn, self._owner, self._tool.name, self._tool.scope, lock=lock)
         if rule["revision"] != self.revision:
             raise Conflict("grant_changed", retryable=False)
         row = ops.find(self.conn, self._owner, self.operation_id, lock=lock)
@@ -187,8 +188,9 @@ class Call:
 
 
 class Kernel:
-    def __init__(self, pool, settings, tools, *, guard=None):
+    def __init__(self, pool, settings, tools, *, guard=None, gate=None, context=()):
         self.pool, self.settings, self.guard = pool, settings, guard
+        self.gate, self.context = gate, tuple(context)
         self.tools = {}
         for t in tools:
             if (not t.name or t.name in self.tools or not t.description or not t.resource
@@ -198,6 +200,12 @@ class Kernel:
                     or t.effect != "read" and t.scope != "write"):
                 raise ValueError(f"invalid tool registration: {t.name}")
             self.tools[t.name] = t
+
+    def _access(self, conn, owner, name=None, scope=None, *, lock=False):
+        rule = ops.access(conn, owner, name, scope, lock=lock)
+        if self.gate:
+            self.gate(conn, rule)
+        return rule
 
     def client(self, token: str) -> Client:
         return Client(self, ops.owner(token))
@@ -210,7 +218,7 @@ class Client:
 
     def list_tools(self):
         with self._host.pool.connection() as conn:
-            rule = ops.access(conn, self._owner)
+            rule = self._host._access(conn, self._owner)
             return [dict(name=t.name, description=t.description, effect=t.effect, resource=t.resource)
                     for t in self._host.tools.values() if t.name in rule["tools"] and t.scope in rule["scopes"]]
 
@@ -223,7 +231,7 @@ class Client:
         check_name(name)
         with self._host.pool.connection() as conn:
             tool = self._tool(name)
-            ops.access(conn, self._owner, name, tool.scope)
+            self._host._access(conn, self._owner, name, tool.scope)
             return tool.describe()
 
     def call(self, name: str, args: dict, operation_id: str | None = None, timeout: float = 60) -> Receipt:
@@ -235,8 +243,8 @@ class Client:
             deadline = monotonic() + timeout
             tool = self._tool(name)
             with self._host.pool.connection() as conn:
-                rule = ops.access(conn, self._owner, name, tool.scope, lock=True)
-                previous = ops.reserve(conn, rule, key, name, ops.digest(args), timeout)
+                rule = self._host._access(conn, self._owner, name, tool.scope, lock=True)
+                previous = ops.reserve(conn, rule, key, name, ops.digest(args), timeout, context=self._host.context)
             if previous:
                 return self.result(key)
         except Conflict as error:
@@ -299,8 +307,10 @@ class Client:
         return self.result(key)
 
     def _owned(self, conn, key):
-        rule = ops.access(conn, self._owner, lock=True)
+        rule = self._host._access(conn, self._owner, lock=True)
         row = ops.find(conn, self._owner, key, lock=True)
+        if tuple(row["context_refs"]) != self._host.context:
+            raise Conflict("not_found", retryable=False)
         tool = self._tool(row["tool"])
         if (rule["revision"] != row["revision"] or tool.scope not in rule["scopes"]
                 or tool.name not in rule["tools"]):

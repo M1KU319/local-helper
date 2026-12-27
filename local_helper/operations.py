@@ -110,16 +110,18 @@ def find(conn, who, key, *, lock=False):
     return row
 
 
-def reserve(conn, rule, key, name, fingerprint, timeout):
+def reserve(conn, rule, key, name, fingerprint, timeout, *, context=()):
     """Commit a claim before invoking any adapter. Concurrent duplicates see that claim."""
     who = rule["owner"]
     inserted = conn.execute(
-        "INSERT INTO tool_operations(operation_id,owner,revision,tool,request_hash,state,code,deadline)"
-        " VALUES (%s,%s,%s,%s,%s,'running','running',clock_timestamp()+%s * interval '1 second')"
-        " ON CONFLICT DO NOTHING", (key, who, rule["revision"], name, fingerprint, timeout))
+        "INSERT INTO tool_operations(operation_id,owner,revision,tool,request_hash,state,code,context_refs,deadline)"
+        " VALUES (%s,%s,%s,%s,%s,'running','running',%s,clock_timestamp()+%s * interval '1 second')"
+        " ON CONFLICT DO NOTHING", (key, who, rule["revision"], name, fingerprint, list(context), timeout))
     if inserted.rowcount:
         return None
     row = find(conn, who, key, lock=True)
+    if tuple(row["context_refs"]) != context:
+        raise Conflict("not_found", retryable=False)
     if row["tool"] != name or row["request_hash"] != fingerprint:
         raise Conflict("operation_conflict", retryable=False)
     if row["revision"] != rule["revision"]:

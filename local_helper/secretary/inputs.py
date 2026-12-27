@@ -22,6 +22,7 @@ class Span(Contract):
 
 class Scope(Contract):
     tools: list[DeniedTool]
+    capabilities: list[str] = []  # Can only narrow an existing host delegation.
     targets: list[str] | None = None
     spans: list[Span] = []
     local_only: bool = False
