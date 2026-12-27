@@ -18,9 +18,23 @@ __all__ = ["Binding", "Call", "Kernel", "Receipt", "Tool", "Verified", "approve"
 
 COMMON = {
     "invalid_schema": "Correct the fields in evidence and submit a new operation.",
+    "invalid_operation_id": "Supply a UUID, or let the client generate one.",
+    "invalid_timeout": "Specify a timeout in seconds greater than zero and at most 1800.",
+    "tool_unavailable": "Discover the currently installed tools again.",
+    "not_found": "Check the operation identifier and owner.",
+    "invalid_output": "The adapter returned invalid evidence. Check operation status before retrying.",
+    "adapter_failed": "Check the operation status and service availability.",
+    "privacy_unavailable": "The host must recheck the privacy policy for previously delivered sources.",
+    "erased": "The underlying evidence was erased. It cannot be recovered.",
+    "forbidden": "An active user policy forbids this effect.",
     "scope_denied": "The host must authorize this resource and effect.",
     "revoked": "The device or token is no longer active.",
     "grant_changed": "Obtain the current host grant and read the target again.",
+    "binding_changed": "Reobserve the resource. The earlier approval cannot cover the change.",
+    "unbound_effect": "The adapter could not identify the resource, effect and version.",
+    "wrong_effect": "The adapter attempted an operation outside its declared effect.",
+    "not_dispatched": "No dispatch was recorded. Check the adapter.",
+    "unverified": "Dispatch alone does not prove the outcome. Reconcile before retrying.",
     "approval_required": "Resume the same operation only after trusted review of its exact parameters.",
     "operation_conflict": "The operation number already identifies another request.",
     "unresolved_effect": "Reconcile the prior operation before resubmitting this effect.",
@@ -138,6 +152,8 @@ class Call:
             raise Conflict("local_only", retryable=False)
         if self._guard:
             self._guard(self, binding)
+        elif self.conn.execute("SELECT 1 FROM tool_observations WHERE owner=%s LIMIT 1", (self._owner,)).fetchone():
+            raise Conflict("privacy_unavailable", retryable=False)
         if row["binding_hash"] and row["binding_hash"] != binding.fingerprint:
             raise Conflict("binding_changed", retryable=False)
         if self._tool.effect == "external" and self.conn.execute(
@@ -279,13 +295,18 @@ class Client:
     def _interrupted(self, key, error, call):
         with self._host.pool.connection() as conn:
             row = ops.find(conn, self._owner, key, lock=True)
-            if row["state"] not in ("running", "dispatched"):
+            if row["state"] == "confirmed" and call and call._tool.effect == "local":
+                # An adapter failed during publication after committing the authoritative records.
+                ops.finish(conn, row, "partial", error.code, refs=row["refs"])
+            elif row["state"] not in ("running", "dispatched"):
                 return _receipt(row)
-            pending = error.code == "approval_required" and call is not None and call.binding is not None
-            state = "unknown" if row["dispatched"] else "waiting" if pending else "failed"
-            row = ops.finish(conn, row, state, error.code, retryable=error.retryable and not row["dispatched"],
-                             binding=call.binding if pending else None)
-            return _receipt(row, evidence=error.evidence)
+            else:
+                pending = error.code == "approval_required" and call is not None and call.binding is not None
+                state = "unknown" if row["dispatched"] else "waiting" if pending else "failed"
+                row = ops.finish(conn, row, state, error.code, retryable=error.retryable and not row["dispatched"],
+                                 binding=call.binding if pending else None)
+                return _receipt(row, evidence=error.evidence)
+        return self.result(key)
 
     def _owned(self, conn, key):
         rule = ops.access(conn, self._owner, lock=True)

@@ -5,6 +5,19 @@ import Testing
 /// 秘书记下的事（接口 3.10）：同步里的 `memory` 条目、撤销、跟着删除通知删。编的数据。
 @MainActor
 struct MemoryTests {
+    @Test func delegatedMemoryKeepsItsAttribution() throws {
+        let bytes = Data(#"""
+            {"seq":3,"type":"memory","memory":{"id":"f1","kind":"fact","line":"合成样例",
+              "status":"active","origin":"tool","conversation_id":null,"turn":null,
+              "created_ms":5,"changed_ms":5}}
+            """#.utf8)
+        let item = try JSONDecoder().decode(SyncItem.self, from: bytes)
+        var cache = Cache()
+        cache.apply(item)
+        #expect(cache.memory["f1"]?.originText == "本机授权工具记录的")
+        #expect(cache.memory["f1"]?.turn == nil)
+    }
+
     @Test func decodesMergesAndErases() throws {
         let json = #"""
             {"seq":40,"type":"memory","memory":{"id":"f12","kind":"fact","line":"妈妈叫王芳","status":"active",

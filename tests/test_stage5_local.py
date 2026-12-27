@@ -181,3 +181,93 @@ def test_transport_cannot_redirect_or_reissue_loss():
         result = c.call("reminders.create", CREATE)
         assert result.state == "unknown" and result.operation_id and "private-detail" not in repr(result)
     assert len(calls) == 1
+
+
+def test_direct_mutation_in_signed_sync_then_erasure(lh):
+    from local_helper import erase
+
+    c, _ = scoped(lh.env)
+    signed_client = lh.client()
+    fact = dict(kind="fact", line="测试室的蓝色档案在门边", values=[])
+    f = c.call("memory.write", fact)
+    r = c.call("reminders.create", CREATE)
+    assert f.state == r.state == "confirmed"
+    lh.env.project()
+    page = signed_client.sync("0")
+    # Like manual notes, these entries have no chat turn. Only the signed memory view lists them.
+    assert not any(i["type"] == "memory" for i in page["items"])
+    entry, = signed_client.memory()
+    reminder, = [i["reminder"] for i in page["items"] if i["type"] == "reminder"]
+    assert (entry["id"], entry["origin"], entry["turn"]) == (f.data["id"], "tool", None)
+    assert (reminder["id"], reminder["text"], reminder["turn"]) == (r.data["id"], CREATE["text"], None)
+    assert selected(c, entry["id"], "memory")[0]["line"] == fact["line"]
+    report = erase.execute(lh.env.pool, lh.env.ctx.blobs, erase.Scope(memory=f.data["id"]),
+                           by="合成测试", screenpipe=None, memory_files=lh.app.memory_files())
+    assert report["memory"]["gone"] == 1
+    assert c.result(f.operation_id).code == c.call("memory.write", fact, f.operation_id).code == "erased"
+    assert not c.call("memory.list", {}).data["items"]
+    assert fact["line"] not in Path(lh.env.http.app.state.settings.about_me).read_text()
+    assert c.result(r.operation_id).data == r.data
+    assert any(i["type"] == "erased" and i["erased"]["memory"] == [entry["id"]]
+               for i in signed_client.sync(page["cursor"])["items"])
+
+
+def test_publish_failure_keeps_mutation_evidence_without_duplicate(lh, monkeypatch):
+    c, _ = scoped(lh.env)
+    fact = dict(kind="fact", line="这份文件的纸张是浅蓝色", values=[])
+
+    def fail(*_):
+        raise OSError("synthetic failure with private details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "publish", fail)
+        receipt = c.call("memory.write", fact)
+    assert (receipt.state, receipt.code) == ("partial", "publication_pending")
+    assert "private details" not in repr(receipt)
+    assert receipt.data["version"] == receipt.evidence["records"][0]
+    assert c.status(receipt.operation_id).state == "partial"
+    assert c.call("memory.write", fact, receipt.operation_id).data == receipt.data
+    memory.sync(lh.app.memory_files())
+    assert fact["line"] in Path(lh.env.http.app.state.settings.about_me).read_text()
+    item, = c.call("memory.list", dict(versions=True)).data["items"]
+    assert (item["id"], item["version"], item["line"]) == (receipt.data["id"], receipt.data["version"], fact["line"])
+
+
+def test_cannot_skip_source_recheck_by_switching_hosts(lh, monkeypatch):
+    from stage5_service import Venue
+    from test_stage5_replay import FIRST, ORDER, issue, proposed, register
+    from test_stage5_replay_channels import installed
+
+    from test_secretary_memory import fact, say
+
+    monkeypatch.setattr(lh.app, "private_memory", lambda *args: False)
+    device = lh.client()
+    say(lh, device, "合成公开资料", [fact("合成公开资料", "其他")])
+    public, = device.memory()
+    venue = Venue()
+    _, token = issue(lh.env, [FIRST, "memory.list"])
+    guarded = installed(lh.env, venue).client(token)
+    result = guarded.call("memory.list", {"ids": [public["id"]]})
+    assert result.state == "confirmed" and len(result.data["items"]) == 1
+    key = proposed(lh.env, guarded, token)
+    unguarded = register(lh.env, venue).client(token)
+    assert unguarded.call(FIRST, ORDER, key).code == "privacy_unavailable"
+    assert not venue.requests
+    second = proposed(lh.env, guarded, token)
+    assert guarded.call(FIRST, ORDER, second).state == "confirmed" and len(venue.requests) == 1
+
+
+@pytest.mark.parametrize("tool,params,code", [
+    ("reminders.create", dict(text="纸样", schedule=dict(AT, until=AT["at"])), "until_without_recurrence"),
+    ("reminders.create", dict(text="纸样", schedule=dict(AT, at="2041-01-01")), "invalid_precision"),
+    ("reminders.create", dict(text="\n", schedule=AT), "invalid_line"),
+    ("memory.write", dict(kind="habit", line="整理样本", section="其他"), "invalid_section"),
+    ("memory.write", dict(kind="fact", line="已入库", ends="2020-01-01"), "invalid_period"),
+    ("memory.write", dict(kind="fact", line="已入库", rule=dict(kind="morning", at="06:30")), "invalid_rule"),
+])
+def test_errors_delivered_before_attempt(env, tool, params, code):
+    c, _ = scoped(env)
+    assert c.describe_tool(tool)["errors"][code]
+    assert c.call(tool, params).code == code
+    assert not c.call("memory.list", {}).data["items"]
+    assert not c.call("reminders.list", {}).data["items"]

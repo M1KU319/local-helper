@@ -110,8 +110,8 @@ class Write(Remember):
     enforcement: None = None
     replaces: str | None = None
     version: int | None = None
-    starts: str | None = None
-    ends: str | None = None
+    starts: str | None = Field(default=None, description="Inclusive ISO date, supplied separately from line.")
+    ends: str | None = Field(default=None, description="Exclusive ISO date after both starts and today.")
 
 
 class Forget(Change):
@@ -125,16 +125,35 @@ class Mutation(Contract):
     status: str
 
 
-READ_ERRORS = {"invalid_cursor": "Use the opaque next cursor with the original selection and grant.",
+READ_ERRORS = {"target_required": "Supply the authorized ids for a target-limited grant.",
+               "invalid_query": "Remove NUL characters from ids and contains.",
+               "invalid_cursor": "Use the opaque next cursor with the original selection and grant.",
                "stale_cursor": "The selection changed. Start a new read.",
                "invalid_interval": "The end is exclusive and must be greater than the start."}
-EDIT_ERRORS = {"stale": "Read the new version and select the target again.",
+FILE_ERRORS = {"memory_unavailable": "The host must configure both local memory files."}
+EDIT_ERRORS = {**FILE_ERRORS,
+               "write_rejected": "The ledger rejected the batch. No change was committed.",
+               "verification_failed": "The committed result could not be verified.",
+               "invalid_line": "Use one nonblank line without NUL, within the length limit.",
+               "invalid_change": "Read the target and check the requested change.",
+               "missing_evidence": "The operation record is incomplete. Check the ledger before retrying.",
+               "stale": "Read the new version and select the target again.",
                "not_found": "Read the current object with this grant first.",
                "invalid_version": "Supply the exact delivered version.",
-               "inactive": "The resource is no longer active.",
-               "forbidden": "An active user policy forbids this effect."}
+               "inactive": "The resource is no longer active."}
+MEMORY_ERRORS = {"protected_memory": "Use the trusted memory editor.",
+                 "publication_pending": "The ledger was updated. Sync the local files without repeating the write."}
 TIME_ERRORS = {"past": "Choose a future instant.", "invalid_zone": "Use an IANA time zone.",
+               "invalid_time": "Use an ISO date and time.",
+               "ambiguous_time": "Supply an explicit UTC offset for this instant.",
+               "nonexistent_time": "Choose an instant that exists in the selected zone.",
+               "invalid_precision": "Include T. At most millisecond precision is supported.",
                "invalid_repeat": "Use the declared recurrence syntax.",
+               "invalid_recurrence_start": "Choose a whole second outside the second daylight-saving fold.",
+               "off_schedule": "The regular start must be on a selected weekday.",
+               "occurrence_exists": "Select a time distinct from the other occurrences.",
+               "invalid_until": "Use a whole second outside the second fold, at or after both starts.",
+               "until_without_recurrence": "until requires a repeating schedule.",
                "invalid_first": "The first occurrence must precede the next regular one.",
                "first_without_recurrence": "first_at requires a repeating schedule."}
 
@@ -154,7 +173,10 @@ def _synchronized(blobs, publish):
             yield conn
             conn.commit()
             if publish:
-                memory.publish(files, conn)
+                try:
+                    memory.publish(files, conn)
+                except OSError:
+                    raise Conflict("publication_pending", retryable=False) from None
     return connection
 
 
@@ -271,21 +293,33 @@ def tools(blobs):
         Tool("reminders.list", "List reminder versions and due dates, including recurrence exceptions.",
              Reminders, Page, _read, resource="reminders", errors=READ_ERRORS, evidence=("items", "as_of_seq")),
         Tool("memory.list", "Read local facts, preferences and enforceable bans.", Memories, Page, _read,
-             resource="memory", errors=READ_ERRORS, evidence=("items", "as_of_seq"), connection=read),
+             resource="memory", errors={**READ_ERRORS, **FILE_ERRORS}, evidence=("items", "as_of_seq"), connection=read),
     ]
     for name, model, description, errors in (
         ("reminders.create", NewReminder, "Create one reminder, optionally with a first-occurrence exception.", TIME_ERRORS),
-        ("reminders.move", Reschedule, "Move a single occurrence or the entire series, keeping its time zone.", TIME_ERRORS),
+        ("reminders.move", Reschedule, "Move a single occurrence or the entire series, keeping its time zone.",
+         {**TIME_ERRORS, "zone_mismatch": "Keep the current zone.",
+          "invalid_once": "Omit repeat for one occurrence.", "invalid_series": "Both schedules must repeat."}),
         ("reminders.rename", Retitle, "Change only the title on a delivered reminder.", {}),
         ("reminders.cancel", Cancel, "Cancel the delivered reminder or series.", {}),
-        ("reminders.skip", Skip, "Skip the next occurrence of a series.", {"not_recurring": "A series is required."}),
+        ("reminders.skip", Skip, "Skip the next occurrence of a series.",
+         {"not_recurring": "A series is required.", "last_occurrence": "There is no subsequent occurrence."}),
         ("memory.write", Write, "Store a local fact or preference. To replace one, supply both replaces and version.",
-         {"invalid_private_value": "Use exact spans in line. Only a person may have a who span.",
+         {**MEMORY_ERRORS,
+          "invalid_date": "Use ISO dates for starts and ends.",
+          "invalid_period": "Keep date markers out of line. ends must be after starts and today.",
+          "invalid_rule": "Only habits accept a time preference.",
+          "invalid_section": "Only facts have a section.",
+          "kind_conflict": "Replacement must keep the existing kind.",
+          "duplicate_destination": "Read the existing entry before replacing another one.",
+          "conflicting_section": "The stored entry belongs to a different section.",
+          "conflicting_preference": "Read the current preference before requesting a replacement.",
+          "invalid_private_value": "Use exact spans in line. Only a person may have a who span.",
           "mask_review_required": "An earlier privacy review is pending. Use the trusted memory editor.",
           "conflicting_mask": "A required existing mask conflicts with the proposed change.",
-          "protected_memory": "Use the trusted memory editor.", "missing_version": "Use replaces and version together."}),
+          "missing_version": "Use replaces and version together."}),
         ("memory.forget", Forget, "Withdraw a delivered unprotected assistant memory.",
-         {"protected_memory": "Use the trusted memory editor."}),
+         MEMORY_ERRORS),
     ):
         resource = name.partition(".")[0]
         result.append(Tool(name, description, model, Mutation, lambda c, a: _apply(c, a, blobs),

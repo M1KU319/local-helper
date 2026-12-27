@@ -1189,7 +1189,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
     public var status: Status
     public var replacedBy: String?
     public var removedBy: String?
-    /// 这一句现在是谁写的：`said`（你说的）、`edited`（你亲手改过）、`written`（你亲手写的）、`learned`（你答了“以后都这样”）。
+    /// 这一句现在是谁写的：`said`（你说的）、`edited`（你亲手改过）、`written`（你亲手写的）、`learned`（你答了“以后都这样”）、`tool`（本机授权工具记录的）。
     public var origin: String
     public var conversationID: String?
     public var turn: Int?
@@ -1245,6 +1245,7 @@ public struct MemoryEntry: Codable, Sendable, Hashable, Identifiable {
         case "written": "你写的"
         case "edited": "你改的"
         case "learned": "学来的"
+        case "tool": "本机授权工具记录的"
         default: "你说的"
         }
     }
