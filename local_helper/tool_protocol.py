@@ -60,7 +60,11 @@ def rejected(body, errors):
     code = ("invalid_operation_id" if "operation_id" in invalid else
             "invalid_timeout" if "timeout" in invalid else "invalid_schema")
     key = body.get("operation_id") if isinstance(body, dict) else None
-    key = str(UUID(key)) if key and code != "invalid_operation_id" else ""
+    try:
+        key = str(UUID(key)) if isinstance(key, str) and code != "invalid_operation_id" else ""
+    except ValueError:
+        # An unrelated envelope error may have short-circuited ID validation.
+        key = ""
     return Receipt(key, "failed", code, evidence=dict(fields=fields, dispatched=False), retryable=True)
 
 

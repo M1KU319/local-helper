@@ -215,3 +215,15 @@ def test_unserializable_arguments_are_rejected_before_network(channels, env, mon
     assert result == local.call(**params) and result.state == "failed" and result.retryable
     assert result.code == ("invalid_timeout" if "timeout" in payload else "invalid_schema")
     assert not venue.reads and not env.scalar("SELECT count(*) FROM tool_operations")
+
+
+def test_non_operation_errors_never_echo_or_parse_an_unchecked_identifier(channels):
+    from local_helper.tool_protocol import rejected
+
+    _, remote, _, _ = channels
+    for value in ("invalid-id", 9, ["extra"]):
+        body = {"operation_id": value, "name": ""}
+        reply = remote.http.post("/v1/tools/describe", headers=remote.headers, json=body)
+        assert reply.status_code == 422 and reply.json()["operation_id"] == ""
+        error = rejected(body, [{"loc": ("body", "name"), "type": "string_too_short"}])
+        assert error.code == "invalid_schema" and error.operation_id == ""
