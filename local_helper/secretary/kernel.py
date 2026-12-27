@@ -19,7 +19,6 @@ from ..contracts import Conflict, MailQuery, MailSources, MailThreads, Plan, Que
 from . import (AUDIT_INFERRED, AUDIT_REMEMBER, CORRECTION, FACT, HABIT, LEARN, MESSAGE, REMINDER, SERVER,
                again, batches, catalog, changes, consent, corrections, inputs, ledger, memory, memory_actions, receipts, watches, when)
 from .catalog import Snapshot
-from .tools import line
 
 
 def authenticate(conn, run):
@@ -229,7 +228,8 @@ def background(conn, blobs, records, max_bytes, *, message_id=None, memo=None, s
 
 
 def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, failure: Result | None = None,
-            rejected: Plan | None = None, chain: batches.Chain | None = None) -> Result:
+            rejected: Plan | None = None, chain: batches.Chain | None = None,
+            private: dict[str, bool] | None = None) -> Result:
     """The outcome and all effects commit together. Never call a model under a lock."""
     snap.check(run)
     chain = chain or batches.Chain()
@@ -237,13 +237,8 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
     for action in plan.actions:
         run.message.require(action.tool, action.target if isinstance(action, Target) else getattr(action, "replaces", None),
                             kind=action.kind if isinstance(action, Remember) else None)
-    private = {}
-    for action in plan.actions:
-        if isinstance(action, Remember) and action.line not in private:
-            line(action.line)
-            if action.watch:
-                snap.sources.add(consent.UNCLEAR)  # Mail grants never include permission to transmit.
-            private[action.line] = bool(action.watch) or app.private_memory(action.line, run, snap)
+        if isinstance(action, Remember) and action.watch:
+            snap.sources.add(consent.UNCLEAR)  # Mail grants never include permission to transmit.
     files = app.memory_files()
     with app.reminder_lock, memory.locked(files.pool) as conn:
         writes_memory = any(isinstance(a, Remember) or a.tool == "forget" for a in plan.actions)
@@ -262,7 +257,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
             if plan.question is not None and not plan.question.strip():
                 raise Conflict("empty_question")
             batch = changes.Batch(conn, run.device_id, app.s, now, t, where, origin, seen, snap.versions,
-                                  run.message.require, stamp, private, run.message, set(chain.destinations))
+                                  run.message.require, stamp, private or {}, run.message, set(chain.destinations))
             batch.apply(plan.actions, files)
             effects, changes_made = batch.effects, batch.corrections
             memories, added = batch.memories, batch.added
@@ -305,7 +300,7 @@ def execute(app, run, snap: Snapshot, plan: Plan, trace: list, stamp: dict, *, f
     return Result(failure.code, outcome) if failure else result
 
 
-def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=None):
+def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=None, private=None):
     """A trusted errand transcript can only add local memories, never change an existing one."""
     from . import errands
 
@@ -316,7 +311,6 @@ def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=N
             raise Conflict("unauthorized_errand_tool", retryable=False)
         if not errands.typed(row):
             raise Conflict("no_instruction", retryable=False)
-    private = {a.line: stay or app.private_memory(a.line, None) for a in plan.actions}
     files, recs, lines, made = app.memory_files(), [], [], []
     with memory.locked(files.pool) as conn:
         if plan.actions:
@@ -343,7 +337,8 @@ def errand(app, row, plan: Plan, stay: bool, trace: list, *, enabled=(), stamp=N
                 if dest in destinations:
                     raise Conflict("duplicate_action")
                 destinations.add(dest)
-                mid, rows, created = memory_actions.memorize(before, a, entries, ids, origin, consent.born(origin), t, stamp, private[a.line])
+                mid, rows, created = memory_actions.memorize(before, a, entries, ids, origin, consent.born(origin), t, stamp,
+                                                            stay or (private or {}).get(a.line, True))
                 observed.append(mid)
                 effect = memory_actions.memory_effect(a, mid, created)
                 effects.append(effect)

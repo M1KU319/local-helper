@@ -37,3 +37,39 @@ def test_create_only_grant_does_not_disclose_hidden_conflict_id(env):
     other = create.call("memory.write", dict(fact, section="其他"))
     assert other.state == "failed" and saved["id"] not in str(other.evidence), other
     assert owner.call("memory.list", {"ids": [saved["id"]]}).data["items"][0]["version"] == saved["version"]
+
+def test_same_text_cannot_silently_drop_requested_mask(env):
+    client, _ = scoped(env)
+    args = dict(line="纸样标签为白帆七", kind="fact")
+    saved = client.call("memory.write", args)
+    mask = {"type": "号码", "value": "白帆七"}
+    repeat = client.call("memory.write", dict(args, values=[mask]))
+    item, = client.call("memory.list", {"ids": [saved.data["id"]]}).data["items"]
+    assert saved.state == "confirmed"
+    # Adding a mask must not falsely certify a pending review.
+    assert repeat.state == "failed" and repeat.code == "mask_review_required"
+    assert item["values"] is None and item["version"] == saved.data["version"]
+
+
+def test_invalid_provider_evidence_cannot_confirm_or_disclose_extras(env):
+    from stage5_service import Ticket, Venue
+    from test_stage5_replay import FIRST, ORDER, OTHER, issue, proposed, register
+    from local_helper.execution import Verified
+
+    class Internal(Ticket):
+        confidential: str
+
+    venue = Venue()
+    _, token = issue(env)
+    original = register(env, venue).client(token)
+    key = proposed(env, original, token)
+    venue.mode = "lost"
+    assert original.call(FIRST, ORDER, key).state == "unknown"
+    for payload in (Internal(hall="loft", provider="alpha", reserved=2, confidential="withheld"),
+                    Ticket.model_construct(hall="loft")):
+        venue.reconcile = lambda *a: Verified(payload)
+        c = register(env, venue).client(token)
+        receipt = c.result(key)
+        assert receipt.state == "unknown" and receipt.data is None and "withheld" not in repr(receipt)
+        assert c.call(OTHER, ORDER).code == "unresolved_effect"
+    assert len(venue.requests) == 1

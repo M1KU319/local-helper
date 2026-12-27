@@ -21,7 +21,7 @@ from pathlib import Path
 from psycopg import Connection
 
 from .. import erase, sensitive
-from ..contracts import Conflict, Plan
+from ..contracts import Conflict, Plan, Remember
 from ..gateway import Erased
 from ..projections import errand as work
 from ..inference import ModelUnavailable
@@ -174,7 +174,11 @@ class Told:
         trace = []
 
         def store(plan: Plan):
-            return kernel.errand(self.app, self.r, plan, stay, trace, enabled=assistant.policy.tools,
+            private = {}
+            for action in plan.actions:
+                if isinstance(action, Remember) and not action.replaces and not action.watch and action.line not in private:
+                    private[action.line] = stay or self.app.private_memory(action.line, None)
+            return kernel.errand(self.app, self.r, plan, stay, trace, enabled=assistant.policy.tools, private=private,
                                  stamp=dict(model=assistant.name, prompt=f"errand-{assistant.policy.version}"))
 
         result = assistant.run("errand", {"user": text}, Plan, store, trace)

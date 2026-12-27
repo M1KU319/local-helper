@@ -60,6 +60,15 @@ def memory_effect(action: Remember, key: str, created: bool) -> dict:
     return effect
 
 
+def verify_masks(requested, stored):
+    """Do not claim a write if an earlier privacy review prevents storing a supplied mask."""
+    for i, mask in enumerate(requested or ()):
+        if stored is None:
+            raise Conflict("mask_review_required", field=["values", i], retryable=False)
+        if not any(all(entry.get(k) == v for k, v in mask.items() if v is not None) for entry in stored):
+            raise Conflict("conflicting_mask", field=["values", i])
+
+
 def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, stamp, hush=None, *,
              watch=None, message: inputs.Message | None = None, require=None):
     start, end = dates(a)
@@ -70,7 +79,7 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         raise Conflict("invalid_rule")
     if a.section is not None and (kind != FACT or a.section not in memory.SECTIONS):
         raise Conflict("invalid_section", sections=memory.SECTIONS)
-    vals = memory.submitted_values(a.values, a.line)
+    requested = memory.submitted_values(a.values, a.line)
     value = period.mark(a.line, start, end)
     line(value)
     old = entries.get(a.replaces)
@@ -81,7 +90,8 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
         require("remember", twin["id"], kind=a.kind)
     prior = before(value, but=twin and twin["id"])
     hush = prior.hush or hush
-    vals = prior.masked(value, vals)
+    vals = prior.masked(value, requested)
+    verify_masks(requested, vals)
     seen = seen | prior.seen
     if watch is not None:
         if a.kind != "habit" or a.rule is not None or not a.watch or (twin is not None and twin != old):
@@ -108,6 +118,7 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
             raise Conflict("conflicting_ban", target=twin["id"], retryable=False)
         # A repeated decision alone establishes no new ownership. Keep every privacy source.
         changes = memory.tighten(twin, hush, vals)
+        verify_masks(requested, changes.get("values", twin.get("values")))
         if not (origin.get("operation") or origin.get("errand") or protected(twin) or twin["origin"]["by"] != "said"
                 or twin["origin"].get("errand")):
             changes["said_in"] = origin
@@ -171,7 +182,8 @@ def save(batch, action):
             raise Conflict("invalid_watch")
         spec = watches.register(batch.conn, batch, action.watch, batch.now, batch.settings, old=previous)
     mid, rows, created = memorize(batch.before, action, batch.entries, batch.ids, batch.origin, batch.seen,
-                                  batch.t, batch.stamp, batch.private[action.line], watch=spec, message=batch.message,
+                                  batch.t, batch.stamp, bool(spec) or batch.private.get(action.line, True), watch=spec,
+                                  message=batch.message,
                                   require=batch.require)
     if created:
         batch.saved.append(dict(id=mid, replaced=target))

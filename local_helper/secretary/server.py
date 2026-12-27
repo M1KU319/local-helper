@@ -58,7 +58,7 @@ from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
 from .. import runtime, sensitive
-from ..contracts import HISTORY, Choice, Conflict, Plan
+from ..contracts import HISTORY, Choice, Conflict, Plan, Remember
 from ..embedder import make_embedder
 from ..errors import where
 from ..projections import Ctx, run_all
@@ -907,6 +907,18 @@ class Entrance:
             assistant = replace(assistant, guard=lambda: self._authorize_dispatch(run, snap.since, snap))
         return memory.hushed(lambda: sensitive.assess(assistant, line, run and run.abort).private)
 
+    def commit_actions(self, turn, snap, plan, trace, stamp, *, chain=None):
+        """Only this signed chat adapter may use its local privacy assessor before a write."""
+        from .tools import line
+
+        private = {}
+        for action in plan.actions:
+            if isinstance(action, Remember) and action.line not in private:
+                turn.message.require(action.tool, action.replaces, kind=action.kind)
+                line(action.line)
+                private[action.line] = bool(action.watch) or self.private_memory(action.line, turn, snap)
+        return kernel.execute(self, turn, snap, plan, trace, stamp, chain=chain, private=private)
+
     def actions(self, turn: Run, assistant: runtime.Assistant, *, materials=None, found=(), since=None,
                 chain=None, completed=()):
         """Only this host binds a signed message and snapshot to the execution capability."""
@@ -960,7 +972,7 @@ class Entrance:
             if disabled := sorted({a.tool for a in plan.actions} - set(policy.tools)):
                 raise Conflict("tool_unavailable", tools=disabled)
             selection = snap.selection(plan.answer_ids if isinstance(plan, Choice) else None, policy.context_mode)
-            return kernel.execute(self, turn, snap, plan, trace, stamp, chain=chain)
+            return self.commit_actions(turn, snap, plan, trace, stamp, chain=chain)
 
         result = assistant.run("actions", snap.context, Plan, commit, trace, turn.abort, refresh=refresh, before_dispatch=admit,
                                query=lambda req: kernel.query(self, turn, snap, req))

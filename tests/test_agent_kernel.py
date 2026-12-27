@@ -35,7 +35,7 @@ def accepted(h, device, text="◈ ∿ 🪶", conv=None):
 
 
 def commit(h, turn, decision):
-    return kernel.execute(h.app, *turn, decision, [{"raw": decision.model_dump()}], STAMP)
+    return h.app.commit_actions(*turn, decision, [{"raw": decision.model_dump()}], STAMP)
 
 
 def head(h, rid):

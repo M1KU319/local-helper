@@ -1149,7 +1149,7 @@ def submitted_values(values, line: str):
             raise Conflict("invalid_private_value", field=["values", i, "value"], reason="literal_span_required")
         if v.who is not None and checked[0].get("who") != v.who:
             raise Conflict("invalid_private_value", field=["values", i, "who"], reason="person_span_required")
-        if checked[0] in result:
+        if any(x["type"] == v.type and x["value"] == v.value for x in result):
             raise Conflict("invalid_private_value", field=["values", i], reason="duplicate")
         result.extend(checked)
     return result

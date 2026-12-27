@@ -281,6 +281,8 @@ def tools(blobs):
         ("reminders.skip", Skip, "Skip the next occurrence of a series.", {"not_recurring": "A series is required."}),
         ("memory.write", Write, "Store a local fact or preference. To replace one, supply both replaces and version.",
          {"invalid_private_value": "Use exact spans in line. Only a person may have a who span.",
+          "mask_review_required": "An earlier privacy review is pending. Use the trusted memory editor.",
+          "conflicting_mask": "A required existing mask conflicts with the proposed change.",
           "protected_memory": "Use the trusted memory editor.", "missing_version": "Use replaces and version together."}),
         ("memory.forget", Forget, "Withdraw a delivered unprotected assistant memory.",
          {"protected_memory": "Use the trusted memory editor."}),
