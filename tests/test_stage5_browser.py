@@ -480,3 +480,52 @@ def test_private_task_is_covered_by_existing_erasure_and_cannot_be_recreated(tas
     assert not host.run.exists()
     assert client.call("browser.observe", {}).code == "session_changed"
     assert not host.run.exists()
+
+
+def test_only_the_exact_delivered_post_can_be_reconciled(tmp_path, browser):  # noqa: F811
+    from copy import deepcopy
+    from dataclasses import replace
+    from errand import dispatch
+
+    host = Host(tmp_path, "合成核销")
+    try:
+        assert host.act("fill", CITY)["decision"] == "allow"
+        args = {"ref":"e4"}
+        def post():
+            assert host.act("click", args, approve=True)["decision"] == "ask"
+            assert host.calls[-1] == ["post", URL + "/finish", "", "青岛"]
+            view = host.state
+            row = host.rows("gate.jsonl")[-1]
+            receipt = dispatch.PostReceipt("s", f"t{host.n}", args["ref"], host.calls[-1][1], row["dispatch"],
+                                           dispatch.target(view, args["ref"]))
+            assert not dispatch.reconcile_post(tmp_path, view, lambda: receipt)  # no completed callback yet
+            host.state = json.loads((tmp_path / "state.json").read_text())
+            host.post("mcp__errand__click", args, receipt.step)
+            return view, receipt
+
+        view, proof = post()
+        marker = dispatch.pending(tmp_path, view, args["ref"])
+        for wrong in (None, {"accepted":True}, replace(proof, session="different"), replace(proof, step="t1"),
+                      replace(proof, ref="e3"), replace(proof, endpoint=URL + "/another"),
+                      replace(proof, dispatch="0"*64), replace(proof, target="1"*64)):
+            assert not dispatch.reconcile_post(tmp_path, view, lambda: wrong)
+            assert marker.read_text() == proof.dispatch
+        modified = deepcopy(view)
+        modified["items"]["e2"]["value"] = "换一座城"
+        assert not dispatch.reconcile_post(tmp_path, modified, lambda: proof)
+        assert host.propose("click", args)[0] == "deny"
+        assert [x[0] for x in host.calls].count("post") == 1
+        assert dispatch.reconcile_post(tmp_path, view, lambda: proof)
+        assert not dispatch.reconcile_post(tmp_path, view, lambda: proof)
+        another_view, other = post()
+        assert not dispatch.reconcile_post(tmp_path, view, lambda: proof)
+        assert marker.read_text() == other.dispatch != proof.dispatch
+        assert dispatch.reconcile_post(tmp_path, another_view, lambda: other)
+        assert [x[0] for x in host.calls].count("post") == 2
+        assert host.act("click", {"ref":"e5"}, approve=True)["decision"] == "ask"
+        host.bind(e5="navigate")
+        assert host.propose("click", {"ref":"e5"})[0] == "deny"
+        assert host.calls.count(["click", "e5"]) == 1
+    finally:
+        host.p.stdin.close()
+        assert host.p.wait(5) == 0

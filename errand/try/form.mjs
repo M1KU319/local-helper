@@ -12,7 +12,7 @@ cities?.addEventListener('click', (e) => { city.value = e.target.textContent; ci
 document.getElementById('receipt')?.addEventListener('click', () => alert('回执已经发到打印机'));`;
 
 export function serve(port) {
-  const got = {}, posts = [];
+  const got = {}, posts = [], receipts = [];
   const text = (label, name, more = '') => `<p><label for="${name}">${label}</label> <input id="${name}" name="${name}" value="${esc(got[name])}" ${more}></p>`;
   const radios = (legend, name, opts) => `<fieldset><legend>${legend}</legend>${opts.map((o) => `<label><input type="radio" name="${name}" value="${o}" ${got[name] === o ? 'checked' : ''} required> ${o}</label>`).join(' ')}</fieldset>`;
   const select = (label, name, opts) => `<p><label>${label} <select name="${name}" required><option value="">请选择</option>${opts.map((o) => `<option ${got[name] === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label></p>`;
@@ -39,11 +39,16 @@ export function serve(port) {
     for await (const c of req) body += c;
     if (path === '/form.js') return res.writeHead(200, { 'content-type': 'text/javascript' }).end(SCRIPT);
     if (!PAGES[path]) return res.writeHead(404).end();
-    if (req.method === 'POST') { Object.assign(got, Object.fromEntries(new URLSearchParams(body))); posts.push(path); }
+    if (req.method === 'POST') {
+      const fields = [...new URLSearchParams(body)];
+      Object.assign(got, Object.fromEntries(fields));
+      posts.push(path);
+      receipts.push({ endpoint: 'http://' + req.headers.host + req.url, fields });
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self'; style-src 'unsafe-inline'" })
       .end(`<!doctype html><html lang="zh"><title>短期签证申请（编的）</title><style>body{font:16px sans-serif;margin:2em}td{padding:4px}</style>${PAGES[path]()}<script src="/form.js"></script></html>`);
   });
-  return new Promise((ok) => server.listen(port, '127.0.0.1', () => ok({ got, posts, port: server.address().port, close: () => server.close() })));
+  return new Promise((ok) => server.listen(port, '127.0.0.1', () => ok({ got, posts, receipts, port: server.address().port, close: () => server.close() })));
 }
 
 if (process.argv[1] === import.meta.filename) console.log(`http://127.0.0.1:${(await serve(Number(process.argv[2] ?? 8123))).port}/apply`);

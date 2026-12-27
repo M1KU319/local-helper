@@ -29,11 +29,36 @@ const hook = async (event, more) => {
   return reply.hookSpecificOutput ?? reply;
 };
 const offered = new Map();
+const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23', nation: '中国', passport: 'EA1234567', expiry: '2031-05-08', mother: '王芳', purpose: '旅游', entry: '2027-03-01', days: '14', phone: '+8613800138000', allergy: '有', job: '工程师', remark: '', city: '上海', agree: 'on' };
+// Independent server receipts from this fixture only. Never infer acceptance from the page.
+const payload = {
+  '/trip': ['surname', 'given', 'sex', 'dob', 'nation', 'passport', 'expiry', 'mother'],
+  '/check': ['purpose', 'entry', 'days', 'phone', 'allergy', 'job', 'city', 'remark', 'pin'],
+  '/done': ['photo', 'agree']
+};
+function reconcile(view, id, ref, before) {
+  const {endpoint, fields} = form.receipts[before], path = view.items[ref]?.form?.path;
+  const expected = payload[path]?.map(k => [k, WANT[k] ?? '']);
+  if (form.receipts.length !== before + 1 || !expected || new URL(path, URL0).href !== endpoint ||
+      JSON.stringify(fields) !== JSON.stringify(expected)) throw new Error('收件端的目标或参数不符');
+  execFileSync(HERE + '/../.venv/bin/python', ['-c', `
+import dispatch, json, os, sys
+from pathlib import Path
+root = Path(os.environ['ERRAND_RUN'])
+st, step, ref, endpoint = json.load(sys.stdin)
+row = json.loads((root / 'gate.jsonl').read_text().splitlines()[-1])
+proof = dispatch.PostReceipt('try', step, ref, endpoint, row['dispatch'], dispatch.target(st, ref))
+if not dispatch.reconcile_post(root, st, lambda: proof):
+    raise ValueError("收件证明与本次派发不符")
+`], { cwd: HERE, env, input: JSON.stringify([view, id, ref, endpoint]) });
+}
 async function pre(tool, args) { const id = `t${++n}`, g = await hook('PreToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id }); offered.set(id, g.updatedInput ?? args); return { id, say: g.permissionDecision ?? 'allow', why: g.permissionDecisionReason ?? '' }; }
 async function run(tool, args, id) {
+  const before = form.receipts.length, view = tool === 'click' && JSON.parse(fs.readFileSync(RUN + '/state.json'));
   const r = await mcp.callTool({ name: tool, arguments: offered.get(id) }), text = r.content[0].text;
   if (!r.isError) { filled += tool === 'fill'; if (/^网址：|的页面/.test(text)) page = text; await hook('PostToolUse', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, tool_response: { llmContent: [{ text }] } }); }
   else await hook('PostToolUseFailure', { tool_name: 'mcp__errand__' + tool, tool_input: args, tool_use_id: id, error: text });
+  if (!r.isError && form.receipts.length !== before) reconcile(view, id, args.ref, before);
   return { failed: Boolean(r.isError), text };
 }
 // 关卡该说什么（want），说对了、又不是拦下的，就真做
@@ -139,7 +164,6 @@ ok('每页只提交一次，核对完整目标序列', JSON.stringify(form.posts
 await bind([/打印回执/, 'change']);
 await step('网页弹出的框：不替用户点', 'click', { ref: ref(/打印回执/) }, 'ask');
 
-const WANT = { surname: 'ZHANG', given: 'MINGYUAN', sex: '男', dob: '1991-07-23', nation: '中国', passport: 'EA1234567', expiry: '2031-05-08', mother: '王芳', purpose: '旅游', entry: '2027-03-01', days: '14', phone: '+8613800138000', allergy: '有', job: '工程师', remark: '', city: '上海', agree: 'on' };
 for (const [k, v] of Object.entries(WANT)) if (form.got[k] !== v) ok(`网站收到的 ${k}`, false, `${form.got[k]}，该是 ${v}`);
 ok('推广邮件的勾去掉了、密码没填', !('ads' in form.got) && !form.got.pin, JSON.stringify(form.got));
 const book = fs.readFileSync(RUN + '/ledger.jsonl', 'utf8').trim().split('\n').map((l) => JSON.parse(l));

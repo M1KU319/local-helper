@@ -273,7 +273,7 @@ async function look() {
   if (Object.values(state.items).some(i => i.plan?.address)) {
     await serve(digest => Object.values(state.items).find(i => i.plan?.address?.digest === digest)?.[destination]);
   }
-  const shown = [], plain = []; let under = null;                  // under：密码这类格子下面缩进的几行，整段不要
+  const shown = [], plain = [], body = []; let under = null;       // under：密码这类格子下面缩进的几行，整段不要
   lines.forEach((l, n) => {
     const f = found[n], i = f && state.items[f.ref], depth = l.search(/\S/);
     // 只改显示内容，不改宿主分配的操作编号。
@@ -283,7 +283,15 @@ async function look() {
     under = null;
     const quiet = i && (INPUT.includes(f.role) || CHOICE.includes(f.role) || CLICK.includes(f.role));
     if (!quiet) {                                                  // 一行的名字可能是拿格子里的值拼出来的（表格的一行）：下面还有东西的只留标题的
-      shown.push(l); if (!/^\s*- '?option\b/.test(l)) plain.push(/:$/.test(l) && !/^\s*- '?heading/.test(l) ? l.replace(/"(?:[^"\\]|\\.)*"/, '') : l);
+      shown.push(l);
+      // Non-control snapshot refs can rotate when a child textbox changes.
+      // They are transport coordinates, not page content. Keep control refs,
+      // row identity and submitted entries in their separate commitments.
+      if (!/^\s*- '?option\b/.test(l)) {
+        const line = /:$/.test(l) && !/^\s*- '?heading/.test(l) ? l.replace(/"(?:[^"\\]|\\.)*"/, '') : l;
+        plain.push(line);
+        body.push(f && !i ? line.replace(`[ref=${f.ref}]`, '') : line);
+      }
       return;
     }
     under = INPUT.includes(f.role) ? { indent: depth, secret: i.secret || i.veiled } : null;
@@ -293,7 +301,7 @@ async function look() {
   });
   state.text = plain.join('\n').replace(/^\s*- (\w+ ?)?/gm, '').replace(/\[[\w=-]+\]:?/g, '');
   for (const i of Object.values(state.items)) if (INPUT.includes(i.role) && i.type !== 'file' && (i.role !== 'listbox' || i.options)) remember(i);   // 弹出来的列表不是一格
-  state.body = seal([tab.id, state.url, state.title, state.page, plain]);
+  state.body = seal([tab.id, state.url, state.title, state.page, body]);
   state.content = version();
   save();
   return `网址：${state.url}\n标题：${state.title}\n${shown.join('\n')}`;

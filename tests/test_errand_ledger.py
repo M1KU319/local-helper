@@ -95,7 +95,7 @@ def do_it(lh: Lh, *, close: bool = True) -> Run:
     run.filled("e4", "Mr", "guess", "f2 写着男")
     run.filled("e2", "学生", "guess", "没写，按年纪猜的")
     assert run.pre("click", {"ref": "e3"})[0] == "ask"  # POST 可以改变远端状态
-    run.post("mcp__errand__click", {"ref": "e3"}, f"t{run.n}")
+    run.progress("e3", {"姓": "ZHANG", "称谓": "Mr", "职业": "学生"})
     at(run, "行程")
     run.put("e1", T, "入境日期", "entry").put("e2", T, "停留天数", "delegate").put("e3", T, "住处", "delegate").put("e4", C, "我声明以上内容属实", "review")
     run.filled("e1", "2027-03-01", "said", "2027-03-01 出发")

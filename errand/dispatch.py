@@ -13,12 +13,15 @@ import os
 import secrets
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
 if __package__:
-    from . import submission
+    from . import sites, submission
 else:
+    import sites
     import submission
 
 INPUTS = {"open": {"url"}, "fill": {"ref", "value", "basis", "source"}, "click": {"ref"}, "ask_expert": {"question"}, "pause_submission": set(), "keep_empty": {"ref"}}
@@ -47,7 +50,7 @@ def digest(data) -> str:
 def target(st: dict, ref: str) -> str:
     action = st["items"][ref]
     view = [st["url"], st["look"], st.get("content"), action]
-    if action.get("plan"):
+    if action.get("plan") or action.get("form"):
         # Bind the visible checklist as well as the per-control commitments on the submitter.
         view.extend((st["items"], st["seen"], st["filled"]))
     return digest(view)
@@ -86,6 +89,57 @@ def reserve(run: Path, view: dict, row: dict) -> None:
     except FileExistsError:
         if marker.read_text() != row["dispatch"]:
             raise
+
+
+@dataclass(frozen=True)
+class PostReceipt:
+    """Private host evidence from the provider, never a tool argument or a page verdict."""
+    session: str
+    step: str
+    ref: str
+    endpoint: str
+    dispatch: str
+    target: str
+
+
+def reconcile_post(run: Path, view: dict, read: Callable[[], PostReceipt | None]) -> bool:
+    """Release only a consumed native POST backed by an independent exact receipt.
+
+    The host adapter authenticates the provider, matches the delivered parameters
+    and returns a receipt for this operation. Never expose this method to MCP.
+    """
+    try:
+        proof = read()
+        if not isinstance(proof, PostReceipt) or json.loads((run / "turn.json").read_text())["session"] != proof.session:
+            return False
+
+        def matching(name):
+            return [r for line in (run / name).read_text().splitlines()
+                    if (r := json.loads(line))["id"] == proof.step]
+
+        row, = matching("gate.jsonl")
+        done, = matching("after.jsonl")
+        if (row["session"] != proof.session or row["tool"] != "click" or row["input"] != {"ref": proof.ref}
+                or row["decision"] != "ask" or not row["form_post"] or not row["risk"]
+                or row["dispatch"] != proof.dispatch or row["target"] != proof.target
+                or target(view, proof.ref) != proof.target or not (run / (proof.dispatch + ".used")).is_file()
+                or any(key in done for key in ("failed", "refused", "unverified"))):
+            return False
+        item = view["items"][proof.ref]
+        endpoint = item["targetOrigin"] + (item["form"].get("path") or urlsplit(view["url"]).path or "/")
+        if (item.get("plan") or {}).get("address"):
+            endpoint = sites.destination(item)
+        if proof.endpoint != endpoint or item["form"]["method"] != "post":
+            return False
+        marker = pending(run, view, proof.ref)
+        with marker.open() as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX)
+            if locked.read() != proof.dispatch or not os.path.samefile(locked.fileno(), marker):
+                return False
+            marker.unlink()
+        return True
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
 
 
 def issue(row: dict, source: str, st: dict) -> dict:

@@ -203,6 +203,19 @@ class Run:
                 assert dispatch.claim(self.d, name, self.updated, view)["id"] == id
         self.hook("PostToolUse", tool_name=tool, tool_input=args, tool_use_id=id, tool_response={"llmContent": [{"text": text}]})
 
+    def progress(self, ref: str, expected: dict) -> None:
+        """Synthetic provider accepts exactly this intermediate form, independent of page text."""
+        from errand import dispatch
+        view = json.loads((self.d / "state.json").read_text())
+        row = dispatch.claim(self.d, "click", self.updated, view)
+        assert row["id"] == f"t{self.n}" and row["input"] == {"ref": ref}
+        received = {cell["label"]: cell["value"] for cell in view["seen"].values()}
+        assert received == expected and view["items"][ref]["form"] == POST
+        proof = dispatch.PostReceipt("s", row["id"], ref, f"https://{SITE}/apply", row["dispatch"],
+                                     dispatch.target(view, ref))
+        self.post("mcp__errand__click", {"ref": ref}, row["id"])
+        assert dispatch.reconcile_post(self.d, view, lambda: proof)
+
     def filled(self, ref: str, value: str, basis: str, source: str) -> tuple[str, str]:
         """关卡放行就当真填上了。"""
         i, args = self.items[ref], {"ref": ref, "value": value, "basis": basis, "source": source}
@@ -977,7 +990,7 @@ def test_every_step_goes_to_the_ledger_as_it_happens(run: Run) -> None:
     run.pre("click", {"ref": "e4"})
     approval = last("t4")
     assert approval["state"] == "asking" and "提交" in approval["why"] and SITE in approval["why"]
-    run.post("mcp__errand__click", {"ref": "e4"}, "t4")
+    run.progress("e4", {"姓": "ZHANG"})
     assert (last("t4")["do"], last("t4")["on"], last("t4")["state"], last("t4")["why"]) == ("click", "下一步", "done", approval["why"])
     run.pre("click", {"ref": "e3"})                                                                  # 问了，他没点头，说了句别的
     assert last("t5")["state"] == "asking" and "我猜的" not in last("t5")["why"] and "按你说的、记着的填的 1 处" in last("t5")["why"]

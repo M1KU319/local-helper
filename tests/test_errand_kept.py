@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
+from errand import dispatch
 from test_errand import C, ERRAND, NODE, POST, S, SITE, T, Run, empty, home, inbox, run  # noqa: F401
 
 COMBO = "combobox"
@@ -28,6 +29,7 @@ class Clinic(BaseHTTPRequestHandler):
     """三步都在一个网址、一个标题下。forgets：退回第二步，自己画的下拉就空了，原生的格子还在；mute：选了什么写在下拉旁边，
     下拉自己读出来一直是空的（react-select 那种）。"""
     got: dict = {}
+    progress: list = []
     mode = "forgets"
 
     def page(self, step: str) -> str:
@@ -52,9 +54,12 @@ class Clinic(BaseHTTPRequestHandler):
         sent = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True).items()}
         step = sent.pop("step")
         Clinic.got = {**Clinic.got, **sent}
+        if step in ("1", "2", "3"):
+            Clinic.progress.append(("http://" + self.headers["Host"] + self.path, Clinic.phase, step, sent))
         self.reply(step)
 
     def reply(self, step: str) -> None:
+        Clinic.phase = step
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
@@ -118,7 +123,7 @@ class Live(Run):
 def clinic():
     site = ThreadingHTTPServer(("127.0.0.1", 0), Clinic)
     threading.Thread(target=site.serve_forever, daemon=True).start()
-    Clinic.got, Clinic.mode = {}, "forgets"
+    Clinic.got, Clinic.progress, Clinic.mode = {}, [], "forgets"
     yield f"http://127.0.0.1:{site.server_port}/"
     site.shutdown()
 
@@ -137,7 +142,22 @@ def authorized_clinic(live, monkeypatch):
     perform = live.do
 
     def execute(tool, **args):
+        before = len(Clinic.progress)
+        if tool == "click":
+            view = json.loads((live.d / "state.json").read_text())
         result = perform(tool, **args)
+        if len(Clinic.progress) != before:
+            # Only the private receiver can attest to a transition. Neither
+            # browser text nor the final registration creates a progress receipt.
+            (endpoint, phase, step, sent), = Clinic.progress[before:]
+            ref, ident = args["ref"], f"t{live.n}"
+            button = view["items"][ref]
+            buttons = [i["ref"] for i in view["items"].values() if i["name"] == "step" and i["scope"] == button["scope"]]
+            assert step == {"1": ["2"], "2": ["1", "3"], "3": ["2", "4"]}[phase][buttons.index(ref)]
+            assert all(sent[i["name"]] == i["value"] for i in view["items"].values() if i["name"] in sent)
+            row = live.rows("gate.jsonl")[-1]
+            proof = dispatch.PostReceipt("s", ident, ref, endpoint, row["dispatch"], dispatch.target(view, ref))
+            assert dispatch.reconcile_post(live.d, view, lambda: proof)
         if result[0] in ("allow", "ask") and tool in ("open", "click"):
             roles = {}
             for ref, item in live.state["items"].items():
