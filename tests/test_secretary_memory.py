@@ -434,7 +434,8 @@ def test_listed_values_must_be_in_the_line(line, listed, want):
 
 def test_a_value_that_is_not_in_the_line_keeps_it_off_the_cloud(lh, env):
     """本机模型列的名字在这一句里找不到：这一条不算填好，不发；三次都这样，告诉他是哪一条，还是不发。写法差个空格的找得到，换掉。
-    在对话里说的也一样：照样记下，里面的名字等后台再填。"""
+    对话显式提交不存在的脱敏片段时，整批拒绝并指出字段。明确留空待核验的记录才由后台补填。"""
+    from test_stage4_sources import audit
     c = lh.client()
     wrong = {"女儿叫林 小满": "林小满", "住在晨曦花园": "晨光花园"}
     lh.local.answers[FILL] = lambda p: {"lines": [
@@ -452,7 +453,14 @@ def test_a_value_that_is_not_in_the_line_keeps_it_off_the_cloud(lh, env):
     assert [t for t in env.scalar("SELECT json_agg(payload->>'text') FROM records WHERE kind = 'chat.proactive'") if "住在晨曦花园" in t]
     lh.local.answers[FILL] = {"lines": []}
     count = len(lh.cloud.bodies)
-    say(lh, c, "记住我妈叫王芳", [fact("妈妈叫王芳", "家人和朋友", ("王芬", "人物"))])
+    conv, reply = say(lh, c, "记住我妈叫王芳", [fact("妈妈叫王芳", "家人和朋友", ("王芬", "人物"))])
+    refused = audit(lh, conv)
+    assert refused["result"]["code"] == "invalid_private_value"
+    assert refused["result"]["evidence"]["field"] == ["values", 0, "value"]
+    assert not refused["outcome"]["effects"] and "incomplete" in reply["end"]["message"]["parts"]
+    assert set(heads(env)) == {"f1", "f2"}
+    assert len(lh.cloud.bodies) == count and "王芳" not in sent(lh)
+    say(lh, c, "记住我妈叫王芳", [dict(fact("妈妈叫王芳", "家人和朋友"), values=None)])
     e = heads(env)["f3"]
     assert (e["line"], e["origin"]["by"], e["status"], e["values"]) == ("妈妈叫王芳", "said", "active", None)
     assert len(lh.cloud.bodies) == count and "王芳" not in sent(lh)
