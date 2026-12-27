@@ -7,17 +7,17 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
-from test_secretary import CHECK, FOLLOWUP, LEARN, Lh, uid
-from test_secretary_why import ask
+from test_secretary import CHECK, FOLLOWUP, LEARN, LOCAL_ANSWER, WHICH, Lh, uid
+from test_secretary_why import ask, given
 
 from local_helper.projections import request_replay
-from local_helper.secretary import consent, decisions, ledger
+from local_helper.secretary import client, consent, decisions, ledger, period, why
 from local_helper.secretary.client import follow
 
 DAY = 86_400_000
@@ -36,9 +36,25 @@ FIRST = ("devices", "sources", "batches", "records")          # 别的表指着�
 
 
 @pytest.fixture()
-def raw() -> str:
-    """那一版留下的一份（test_memory_old_rows.py 换成它自己的）。"""
-    return (Path(__file__).parent / "vectors" / "installed-before.json").read_text()
+def raw(request, monkeypatch) -> str:
+    """录制当周的周六，或周日刚过午夜。旧记录不用随跑测日期漂移。
+    只在本向量同步签名双方及业务钟。配对、签名、额度和到期检查照常执行。
+    test_memory_old_rows.py 自带 raw，不改它的钟。
+    """
+    raw = (Path(__file__).parent / "vectors" / "installed-before.json").read_text()
+    at = datetime.fromtimestamp(json.loads(raw)["now_ms"] / 1000, timezone.utc) + getattr(request, "param", timedelta(hours=1))
+    start = Lh.start
+
+    def start_at(lh):
+        lh.now = at
+        lh.app.clock = at.timestamp
+        start(lh)
+
+    monkeypatch.setattr(Lh, "start", start_at)
+    monkeypatch.setattr(ledger, "now_ms", lambda: int(at.timestamp() * 1000))
+    monkeypatch.setattr(client, "now_ms", ledger.now_ms)
+    monkeypatch.setattr(period, "today", at.date)
+    return raw
 
 
 @pytest.fixture()
@@ -112,13 +128,24 @@ def test_nothing_he_had_changes_when_it_starts(env, was, start):
     # 授权、他说过别往外说的在哪儿、记着的
     with env.pool.connection() as conn:
         assert {k: {x: v[x] for x in ("send", "seq", "changed_ms")} for k, v in consent.now(conn).items()} == was["grants"]
-        assert set(consent.ever(conn, "").split("、")) == set(was["ever"].split("、"))
+        # 旧版 hush=False 没有结构化复核凭据。保留所有旧保护，旧记忆的每一版只在本机使用。
+        memories = [r for r in was["tables"]["records"] if r["kind"] in ("chat.fact", "chat.habit")]
+        assert memories and all("privacy_version" not in r["payload"] for r in memories)
+        assert set(consent.ever(conn, "").split("、")) == set(was["ever"].split("、")) | {"记住的事"}
+        assert sorted((n, kind, mid, line, stay) for (kind, mid), versions in consent.written(conn).items() for n, line, stay in versions) == [
+            (r["seq"], r["kind"], r["ext_id"], r["payload"]["line"], True) for r in memories]
         assert {x.line for x in consent.secrets(conn) if x.kind == "checklist"} == {"合同签了没有，这件事别告诉别人", "体检报告出了没有，这件事别告诉别人"}
         old = next(r["payload"] for r in rows(env) if r["kind"] == "chat.proactive" and r["payload"].get("check_id"))
         assert old["seen"]["checks"] and consent.UNCLEAR not in consent.unpack(old["seen"])          # 看清单说的一句，认得出是照哪一行说的
         assert consent.pack(consent.unpack(old["seen"])) == old["seen"]
     c = lh.client()
-    assert {m["id"]: m["line"] for m in c.memory()} == was["memory"]
+    # App 额外展示撤销的结构化策略，不能混入在用清单或恢复每天 15 次。
+    entries = c.memory()
+    assert {m["id"]: m["line"] for m in entries if m["status"] == "active"} == was["memory"]
+    revoked, = [m for m in entries if m["status"] != "active"]
+    assert (revoked["id"], revoked["line"], revoked["status"], revoked["removed_by"]) == ("h5", "每天最多找我 15 次", "removed", "app")
+    assert (revoked["ban"]["daily"], revoked["ban"]["applicability"]) == (15, "revoked")
+    assert revoked["ban_state"]["daily"] == 3 and not revoked["ban_state"]["today"] and not revoked["ban_state"]["limit_today"]
     # App 里看到的：对话、每一轮、提醒，以前有的几项一个字不差
     now = [x for x in c.sync("0")["items"]]
     assert len(now) == len(was["synced"]["items"])
@@ -158,6 +185,24 @@ def test_what_was_done_before_is_not_told_after_a_second_start(env, tmp_path, wa
     assert not rows(env, top) and not again.apns.got and not again.local.prompts
 
 
+def explain(lh, c, text: str, of: str, *, prefix: bool = False):
+    """假 Agent 只从实际收到的页里选号。查不到就翻页，不能让程序按问句重排。"""
+    def select(prompt):
+        hits = [n for n, label in given(prompt).items() if (label.startswith(of) if prefix else of in label)]
+        return {"is": why.ONE, "n": hits[:1]} if hits else {"is": why.NEXT, "n": []}
+
+    lh.local.answers[WHICH] = select
+    conv = uid()
+    answer = follow(c.send(conv, uid(), text))
+    assert answer["end"]["type"] == "done", answer["end"]
+    rec = c.turn(conv, 1)["record"]
+    assert rec["stay"] == "why" and rec["answer"] == answer["text"] and not lh.cloud.calls
+    assert rec["why_pages"][-1]["raw"]["is"] == why.ONE
+    assert all(p["raw"] == {"is": why.NEXT, "n": []} for p in rec["why_pages"][:-1])
+    lines = re.findall(r"(?m)^\[\d+\] 我当时的依据｜(.*)$", lh.local.asked(LOCAL_ANSWER)[-1])
+    return lines, rec
+
+
 def test_what_it_decided_before_can_be_explained(env, was, start):
     """那一版写下的决定，问为什么，说的就是那时写下的依据；没写过依据的（命令行建的提醒），说没有留下。App 里每一条都带着怎样能改，或者没有这一句。"""
     lh = start()
@@ -165,9 +210,12 @@ def test_what_it_decided_before_can_be_explained(env, was, start):
     c, old = lh.client(), {r["seq"]: r["payload"] for r in was["tables"]["records"] if r["kind"] == "chat.decision"}
     last = {r["payload"]["reminder_id"]: r["payload"] for r in was["tables"]["records"] if r["kind"] == "chat.reminder"}
     texts = {i: p["text"] for i, p in last.items()}
+    paged = False
     for rid, text in texts.items():
         whys = [old[k]["why"] for k in sorted(old) if old[k]["reminder_id"] == rid]
-        lines, rec = ask(lh, c, f"{text}那条你为什么这样定", of=f"提醒「{text}」")
+        lines, rec = explain(lh, c, f"{text}那条你为什么这样定", of=f"提醒「{text}」", prefix=True)
+        assert rec["why_of"]["of"] == [{"kind": "chat.reminder", "id": rid}]
+        paged |= len(rec["why_pages"]) > 1
         if whys:
             (line,) = [x for x in lines if x.startswith(f"提醒「{text}」。")]
             at = [line.index(f"（当时的依据：{w}）") for w in whys]
@@ -175,11 +223,26 @@ def test_what_it_decided_before_can_be_explained(env, was, start):
             assert ("现在：取消了" in line) == (last[rid]["status"] == "cancelled")
         else:
             assert text == "关火" and (lines, rec["stay"]) == (["提醒「关火」：这件事没有留下为什么的记录"], "why")
-    for question, of_, words in (("你为什么记着我妈妈叫陈桂芳", "陈桂芳」", ["那句话里告诉我的"]), ("你为什么告诉我大提琴修好了没有", "主动跟他说的「", ["从你的资料里找到的："]),
-                                 ("帮我填签证那次，你职业那一格为什么这样填", "替他办的「", ["说的「我是会计」", "你改了："])):
-        lines, _ = ask(lh, c, question, of=of_)
+    assert paged
+    for question, of_, words in (("你为什么记着我妈妈叫陈桂芳", "记着的关于他的事「妈妈叫陈桂芳」", ["那句话里告诉我的"]),
+                                 ("你为什么告诉我大提琴修好了没有", "主动跟他说的「大提琴可以去取了。」", ["从你的资料里找到的："])):
+        lines, _ = explain(lh, c, question, of_)
         assert all(any(w in x for x in lines) for w in words), (question, lines)
-    assert lines[0].startswith("你让我办的那件事。") and lines[0].index("「职业」填「会计」") < lines[0].index("「住处」填")          # 他问的那一格在前
+
+    # 清单保留原顺序，改动紧随对应决定。聚焦提问字段由看到真实依据的 Agent 完成。
+    focused = "职业填会计，因为你把学生改成了会计。"
+
+    def describe(prompt):
+        assert "「职业」填「会计」" in prompt and "说的「我是会计」" in prompt and "你改了：从「学生」改成「会计」" in prompt
+        return {"points": [], "open": [], "answer": focused}
+
+    lh.local.answers[LOCAL_ANSWER] = describe
+    lines, rec = explain(lh, c, "帮我填签证那次，你职业那一格为什么这样填", "替他办的「")
+    assert rec["why_of"]["of"] == [{"kind": "errand.doc", "id": "2026-12-20-153012"}]
+    line = lines[0]
+    assert line.startswith("你让我办的那件事。")
+    assert line.index("「住处」填") < line.index("「职业」填「会计」") < line.index("你改了：") < line.index("「紧急联系人」填")
+    assert "说的「我是会计」" in line and rec["answer"].endswith(focused)
     got = c.decisions(limit=200)["decisions"]
     assert got and all(d["change"] is None or d["change"] for d in got) and any(d["change"] for d in got)
 
@@ -273,6 +336,7 @@ def moment(day: datetime, hour: int, minute: int = 0) -> datetime:
 
 
 @pytest.mark.weekly
+@pytest.mark.parametrize("raw", [timedelta(hours=1), timedelta(hours=8, minutes=30, seconds=1)], indirect=True, ids=["saturday", "sunday"])
 def test_every_step_of_the_beat_runs_on_the_old_rows(env, was, start, caplog):
     """明天一天的心跳和下星期一的那一次：到点的跟进、毛病断了和好了、清单、“以后都这样吗”（问新的、发压着的）、每周的数，每一步都真的做了，哪里都没出错。"""
     top = env.scalar("SELECT max(seq) FROM records")
@@ -285,8 +349,8 @@ def test_every_step_of_the_beat_runs_on_the_old_rows(env, was, start, caplog):
     for x in cards(env):                                # 那一版问了还没答的，答“不是”：新的一处才问得出来，问的时候这几句也给模型看
         if x["status"] == "asked" and x["point"] == "followup":
             lh.client().learn(x["learn_id"], answer="no")
-    now = datetime.now().astimezone()
-    day = now + timedelta(days=1)
+    pending, = [x["learn_id"] for x in cards(env) if x["status"] == "pending"]
+    day = lh.now + timedelta(days=1)
     lh.app.started = moment(day, 9)
     lh.beat(moment(day, 10))
     lh.down = {"local-helper.api"}
@@ -305,8 +369,23 @@ def test_every_step_of_the_beat_runs_on_the_old_rows(env, was, start, caplog):
     done = {"跟进": sum(b["followups"]["sent"] for b in beats), "清单": sum(b["checklist"]["checked"] for b in beats), "清单说了": sum(b["checklist"]["told"] for b in beats),
             "学着问": sum(b["learn"]["asked"] for b in beats), "发压着的": sum(b["learn"]["sent"] for b in beats), "每周的数": sum(b["learn"]["weekly"] for b in beats),
             "断了": sum(len(b["health"]["told"]) for b in beats), "好了": sum(len(b["health"]["fixed"]) for b in beats)}
+    assert all(b["limits"]["daily"] == 3 for b in beats)
+    if day.weekday() == 0:
+        # 两个周一各三条名额都已用完，不能挤掉跟进或清单。待发卡仍在，次日轮到它。
+        assert all(b["left"] == 0 for b in beats) and done["发压着的"] == 0
+        assert any(x["learn_id"] == pending and x["status"] == "pending" for x in cards(env))
+        for hour in (10, 11):
+            lh.beat(moment(monday + timedelta(days=1), hour))
+        assert went_wrong(env, top, caplog) == []
+        new = rows(env, top)
+        more = [r["payload"] for r in new if r["kind"] == "audit.beat"][6:]
+        assert [b["learn"]["sent"] for b in more] == [1, 0]
+        done["发压着的"] += more[0]["learn"]["sent"]
     assert all(done.values()), done
     said = [r["payload"] for r in new if r["kind"] == "chat.proactive"]
+    message, = [p for p in said if p.get("learn_id") == pending]
+    card, = [x for x in cards(env) if x["learn_id"] == pending]
+    assert (message["reason"], message["message_id"]) == ("learn", card["message_id"]) and card["status"] == "asked"
     assert {"followup", "heartbeat", "learn", "weekly", "job_failed"} <= {p["reason"] for p in said}
     week = [r["payload"] for r in new if r["kind"] == "audit.weekly"]
     assert any(w["mine_total"] and w["corrected"] for w in week)
