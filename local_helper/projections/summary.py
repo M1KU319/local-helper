@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import TYPE_CHECKING, Iterable, Iterator
 
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
@@ -51,9 +51,11 @@ from psycopg.types.json import Jsonb
 from ..blobstore import sync
 from ..errors import where
 from ..ingest import LEDGER_LOCK
-from ..inference import STRING, STRINGS, schema
-from ..vision import Vision
+from ..model_types import STRING, STRINGS, schema
 from . import Ctx, Projector, describe, screen, touch, voice
+
+if TYPE_CHECKING:
+    from ..vision import Vision
 
 log = logging.getLogger("local_helper.summary")
 

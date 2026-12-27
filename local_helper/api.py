@@ -28,6 +28,7 @@
   GET  /v1/gateway/turns            留底（需要 read 权限）：每一轮发给云端的全文、代号对照、回答、用时
 
 启动（launchd/local-helper.api.plist）：uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 8090
+独立工具入口：local_helper.api:create_tools_app。只注册 /v1/tools，不加载推理或接管聊天轮次。
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, AsyncIterator, Literal
+from typing import TYPE_CHECKING, Annotated, AsyncIterator, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -52,22 +53,21 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, auth, gateway, ingest, query, video
+from . import __version__, auth, ingest, query, video
 from .blobstore import BlobStore, HashMismatch, blob_key, keep, present
 from .client import storable
-from .cloud import make_cloud
 from .config import Settings
 from .db import make_pool
-from .embedder import Embedder, make_embedder
 from .errors import where
 from .projections import Ctx, errand, summary
-from .projections.registry import REGISTRY
 from .projections.screen import MESSAGE, SEGMENT
 from .projections.search import BUCKET_DOCS
 from .projections.summary import HOUR
 from .secretary import CONVERSATION, SOURCE as SECRETARY, ledger, memory
 from .textview import text_of
-from .vision import make_vision
+
+if TYPE_CHECKING:
+    from .embedder import Embedder
 
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 CONVERSATION_ID = r"^[A-Za-z0-9_-]{1,64}$"
@@ -167,6 +167,8 @@ def _kinds(kind: str | None = None) -> list[str] | None:
 def close_interrupted(pool: ConnectionPool, store: BlobStore, max_bytes: int) -> None:
     """启动时：上次经这里问、发给了云端没等到回答就断了的轮次（停在 sent），补写一版 failed，error 写 interrupted。
     App 的对话（总账里有 chat.conversation）不管：它们由 8091 的入口补写，这会儿可能正在答。"""
+    from . import gateway
+
     with pool.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
         for r in conn.execute(gateway._turns_sql(True) + " AND r.payload->>'status' = 'sent' AND NOT EXISTS (SELECT 1 FROM records c"
@@ -178,23 +180,29 @@ def close_interrupted(pool: ConnectionPool, store: BlobStore, max_bytes: int) ->
             log.warning("接口重启前没答完：%s 第 %d 轮，补写了 interrupted", p["conversation"], p["turn"])
 
 
-def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
-               blobs: BlobStore | None = None, *, adapters=()) -> FastAPI:
+def create_tools_app(settings: Settings | None = None, blobs: BlobStore | None = None, *, adapters=()) -> FastAPI:
+    """Standalone tool host. Only the full API owns interrupted chat recovery."""
     settings = settings or Settings.from_env()
+    return _host(settings, blobs or BlobStore(settings.blob_dir), adapters, recover_chat=False)
+
+
+def _host(settings: Settings, store: BlobStore, adapters, *, recover_chat: bool) -> FastAPI:
+    from .tool_api import install
+
     pool = make_pool(settings.dsn)
-    store = blobs or BlobStore(settings.blob_dir)
-    emb: Embedder | None = make_embedder(settings) if embedder is _UNSET else embedder  # type: ignore[assignment]
-    ctx = Ctx(blobs=store, embedder=emb, vision=make_vision(settings), diary=Path(settings.diary_dir), sends_out=settings.sends_out)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
-            await run_in_threadpool(close_interrupted, pool, store, settings.max_batch_bytes)
-        except Exception as e:  # noqa: BLE001
-            log.error("接口起不来：%s", where(e))
-            raise RuntimeError("接口起不来，原因在上一行") from None      # uvicorn 会把它整段写进日志，不带原来的那个
-        yield
-        pool.close()
+            if recover_chat:
+                try:
+                    await run_in_threadpool(close_interrupted, pool, store, settings.max_batch_bytes)
+                except Exception as e:  # noqa: BLE001
+                    log.error("接口起不来：%s", where(e))
+                    raise RuntimeError("接口起不来，原因在上一行") from None
+            yield
+        finally:
+            pool.close()
 
     app = FastAPI(title="local-helper", version=__version__, lifespan=lifespan)
     app.add_middleware(Quiet)
@@ -204,11 +212,27 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         """哪一处不对、为什么；不带回原文：里面有落单的代理项时写不出来。"""
         return JSONResponse({"detail": [{k: x[k] for k in ("type", "loc", "msg")} for x in e.errors()]}, 422)
 
-    app.state.pool, app.state.blobs, app.state.ctx, app.state.settings = pool, store, ctx, settings
-    app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
-
-    from .tool_api import install
+    app.state.pool, app.state.blobs, app.state.settings = pool, store, settings
     install(app, pool, settings, store, adapters)
+    return app
+
+
+def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
+               blobs: BlobStore | None = None, *, adapters=()) -> FastAPI:
+    from . import gateway
+    from .cloud import make_cloud
+    from .embedder import make_embedder
+    from .projections.registry import REGISTRY
+    from .vision import make_vision
+
+    settings = settings or Settings.from_env()
+    store = blobs or BlobStore(settings.blob_dir)
+    emb: Embedder | None = make_embedder(settings) if embedder is _UNSET else embedder  # type: ignore[assignment]
+    ctx = Ctx(blobs=store, embedder=emb, vision=make_vision(settings), diary=Path(settings.diary_dir), sends_out=settings.sends_out)
+    app = _host(settings, store, adapters, recover_chat=True)
+    pool = app.state.pool
+    app.state.ctx = ctx
+    app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
 
     def need(scope: str):
         def dep(request: Request) -> Caller:

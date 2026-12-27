@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 import httpx
 import psycopg
@@ -38,10 +38,13 @@ from psycopg_pool import ConnectionPool
 
 from ..blobstore import BlobStore, blob_key
 from ..client import storable
-from ..embedder import Embedder
 from ..errors import where
 from ..ingest import ERASE
-from ..vision import ModelUnavailable, Vision
+from ..model_types import ModelUnavailable
+
+if TYPE_CHECKING:
+    from ..embedder import Embedder
+    from ..vision import Vision
 
 log = logging.getLogger("local_helper.projections")
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 
-from local_helper.inference import BadAnswer, ContextLimit, ModelUnavailable, Rejected, schema
+from local_helper.model_types import BadAnswer, ContextLimit, ModelUnavailable, Rejected, schema
 
 DONE, UNDONE, LOOK = "办完了", "没办完", "要你看"
 SAT, UNMET, UNKNOWN = "satisfied", "unmet", "unknown"

@@ -33,7 +33,7 @@ from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .. import homophones, transcribe
+from .. import homophones
 from ..pseudonym import DictionaryError
 from ..blobstore import blob_key
 from ..ingest import LEDGER_LOCK
@@ -102,6 +102,7 @@ class VoiceTranscriptsProjector(Projector):
     tables = ("voice_transcripts",)
 
     def fingerprint(self, ctx: Ctx) -> str:
+        from .. import transcribe
         return transcribe.VERSION
 
     def wants(self, rec: dict) -> bool:
@@ -139,6 +140,7 @@ class VoiceWorker:
 
     def __init__(self, pool: ConnectionPool, ctx: Ctx, projector: Projector,
                  run: Callable[[Path], dict] | None = None):
+        from .. import transcribe
         from .registry import REGISTRY
 
         self.pool, self.ctx, self.p = pool, ctx, projector
@@ -213,6 +215,7 @@ class VoiceWorker:
     def _transcribe(self, job: dict, names: homophones.Names | None) -> bool:
         """转一条，存下来（没转成也存，带着原因），转成了连同听着像词典里名字的地方（词典读不了：不带，留给 _rename 补）。
         返回转成了没有。模型没装、没转完又不怪录音的：直接报错，什么都不存，这一条照样等着。"""
+        from .. import transcribe
         row = {"record_seq": job["record_seq"], "audio_sha256": job["audio_sha256"], "model": transcribe.VERSION,
                "segments": None, "text": None, "error": None, "audio_s": None, "names": None, "names_dict": None}
         t0 = time.monotonic()

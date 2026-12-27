@@ -30,7 +30,7 @@ from pydantic import ValidationError
 from .contracts import Privacy
 
 from .pseudonym import CODE_RE, _ID, _PASSPORT, normalize
-from .inference import BadAnswer, schema
+from .model_types import BadAnswer, schema
 
 TOPICS = {"health": "健康", "money": "钱", "status": "身份和居留", "legal": "官司和案底", "belief": "宗教、政治、性取向"}
 KEYS = {"健康": "health", "钱": "money", "身份和居留": "status", "官司和案底": "legal", "宗教政治性取向": "belief"}        # 提示词里、回答里的写法 → 哪一类

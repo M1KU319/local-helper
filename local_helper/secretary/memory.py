@@ -75,7 +75,7 @@ from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
 from ..contracts import Conflict, Privacy, ValueType
-from ..inference import BadAnswer, ContextLimit, ModelUnavailable, asking, schema
+from ..model_types import BadAnswer, ContextLimit, ModelUnavailable, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, authority, consent, corrections, decisions, inputs, ledger, people, period, rules, standing
 from .plain import undated
 
@@ -1074,6 +1074,8 @@ def heed(files: Files, assistant) -> None:
     改掉了的、去掉了的也看：照着它写的提醒、答的几轮还在，没看过就一直发不出去（consent.written）。改掉了的记在 heard 上。
     连不上就抛出去（没看过的照旧不发）；别的都问得成、只有问这一句才出错的（asking）当有，不挡着别的。
     问的时候不拿着锁；问完拿着锁再看，还没人记过就写（这一会儿填上了 values 不要紧）。"""
+    from ..inference import asking
+
     with files.pool.connection() as conn:
         todo = {(e["kind"], e["id"], e["line"]): e["seq"] for e in active(conn) if e.get("hush") is None}
         old = {(*k, line): seq for k, vs in consent.written(conn).items() for seq, line, said in vs if said is None}
@@ -1186,6 +1188,8 @@ def fill(files: Files, assistant) -> list[tuple[dict, str]]:
 
 def _fill(files: Files, assistant, kind: str, mine: dict[str, dict]) -> list[dict]:
     """问一次（mine：编号 → 条目），填上的、没填上的都写一版。返回不再填的。"""
+    from ..inference import asking
+
     task, version_, sch = (("fill", FILL_VERSION, FILL_SCHEMA) if kind == FACT
                            else ("fill:habits", FILL_HABITS_VERSION, FILL_HABITS_SCHEMA))
     model = assistant.name

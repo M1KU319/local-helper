@@ -11,6 +11,11 @@ from psycopg_pool import ConnectionPool
 SQL_DIR = Path(__file__).resolve().parent / "sql"
 
 
+def vector_literal(vec: list[float]) -> str:
+    """Bind an already computed pgvector value without loading an embedding client."""
+    return "[" + ",".join(f"{v:.7g}" for v in vec) + "]"
+
+
 def make_pool(dsn: str, max_size: int = 10) -> ConnectionPool:
     pool = ConnectionPool(
         dsn,

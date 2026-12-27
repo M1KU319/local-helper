@@ -34,9 +34,7 @@ else:
     import check, controls, dispatch, kept, orders, sites, submission
 from local_helper.client import Client, UploadError
 from local_helper.config import Settings
-from local_helper.inference import BadAnswer, ContextLimit, ModelUnavailable, Rejected
-from local_helper.runtime import local
-from local_helper.vision import make_vision
+from local_helper.model_types import BadAnswer, ContextLimit, ModelUnavailable, Rejected
 
 RUN = Path(os.environ["ERRAND_RUN"]) if "ERRAND_RUN" in os.environ else None
 _host: ContextVar[tuple[Path, Callable[[list[dict]], None]] | None] = ContextVar("browser_host", default=None)
@@ -841,6 +839,9 @@ def steps() -> tuple[list[dict], dict[str, dict]]:
 
 def model() -> tuple[check.Ask, Callable[[], str | None]]:
     """本机模型：拆要求、逐条判，不带工具。（怎么问，最后真答了的是哪个型号：还没答成过就是在用的那个。）"""
+    from local_helper.runtime import local
+    from local_helper.vision import make_vision
+
     assistant = local(make_vision(conf()))
     last = {}
 

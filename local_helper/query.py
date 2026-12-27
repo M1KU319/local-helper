@@ -8,19 +8,22 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import psycopg
 from psycopg import Connection
 
 from . import cjk
 from .client import storable
-from .embedder import Embedder, EmbedderError, vector_literal
+from .db import vector_literal
 from .projections import errand
 from .projections.describe import DESCRIPTION
 from .projections.screen import BUCKET, FRAME, SEGMENT
 from .projections.summary import DAY, HOUR, label
 from .projections.voice import MEMO, TRANSCRIPT, transcript
+
+if TYPE_CHECKING:
+    from .embedder import Embedder
 
 RRF_K = 60
 LOOK = 2000                   # search 的 only：最多看几行
@@ -362,14 +365,16 @@ def _top(fetch: Callable[[int], list[dict]], limit: int) -> tuple[list[dict], bo
 def _vector_rows(conn: Connection, embedder: Embedder | None, q: str, f_sql: str, f_args: list,
                  limit: int, vector_input=None) -> tuple[list, dict]:
     """按意思找，最像的 limit 篇以上。模型连不上、向量库还是按别的模型建的：都不报错，只是这部分跳过，并说明原因。"""
-    try:
-        if vector_input is None:
+    if vector_input is None:
+        from .embedder import EmbedderError
+
+        try:
             qvec = embedder.embed_query(q)
             space = embedder.space
-        else:
-            space, qvec = vector_input
-    except EmbedderError as e:
-        return [], {"status": "unavailable", "detail": f"向量模型暂时用不了，这次只按关键词找：{e}"}
+        except EmbedderError as e:
+            return [], {"status": "unavailable", "detail": f"向量模型暂时用不了，这次只按关键词找：{e}"}
+    else:
+        space, qvec = vector_input
 
     p = conn.execute("SELECT fingerprint, cursor_seq FROM projections WHERE name = 'vectors'").fetchone()
     built_for = (p["fingerprint"] if p else "").split("|")[0]

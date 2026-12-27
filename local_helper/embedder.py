@@ -21,6 +21,7 @@ from collections.abc import Iterator
 import httpx
 
 from .config import Settings
+from .db import vector_literal as vector_literal
 
 # pgvector 的 HNSW 索引最多支持 2000 维的 vector
 MAX_INDEX_DIM = 2000
@@ -298,10 +299,6 @@ def fake_vector(text: str, dim: int) -> list[float]:
     vals = [x / 2**32 - 0.5 for x in struct.unpack(f">{dim}I", buf[: dim * 4])]
     norm = math.sqrt(sum(v * v for v in vals)) or 1.0
     return [v / norm for v in vals]
-
-
-def vector_literal(vec: list[float]) -> str:
-    return "[" + ",".join(f"{v:.7g}" for v in vec) + "]"
 
 
 def make_embedder(s: Settings) -> Embedder:

@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from datetime import date
 from typing import NamedTuple
 
-from ..inference import schema
+from ..model_types import schema
 from . import period, phrase
 from .when import span
 

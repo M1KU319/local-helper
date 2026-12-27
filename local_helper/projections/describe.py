@@ -37,7 +37,7 @@ from psycopg_pool import ConnectionPool
 
 from .. import video
 from ..ingest import LEDGER_LOCK
-from ..inference import STRING, STRINGS, schema
+from ..model_types import STRING, STRINGS, schema
 from . import Ctx, Projector, note_error, screen
 
 DESCRIPTION = "screen.description"

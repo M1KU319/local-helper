@@ -1,6 +1,6 @@
 """手写习惯随填值一次返回条款与适用范围。无权授予许可或解除禁令。"""
 
-from ..inference import schema
+from ..model_types import schema
 from . import rules
 
 BAN, TELL, DO, NEITHER = "别做", "告诉他", "要做", "都不是"
