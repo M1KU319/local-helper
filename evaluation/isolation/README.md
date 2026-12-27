@@ -42,6 +42,11 @@ python -B experiment.py schedule
 - `test_omission.py` 在两套独立导出分别执行 `python -B -m pytest -q -p conftest "$LAB/test_omission.py"`。旧版路由明确否决、未触发提取时不要求存在动作审计。已经提取而缺少应有审计仍记待审。计分保留实际交付的引用、第一次决策和按原文对齐的各次尝试。
 - `assess._instant` 只校验结构化 ISO 时间、IANA 时区和偏移。时刻、目标和重复例外逐项核对。`effects_verified` 是审计 ID 对应数据库实写的个数。`tool_success` 另核对实际请求参数，`state_ok` 对照预设目标，`receipt_ids` 计用户可见编号。避免把写入错误计划当成没有执行，也不把错误计划的真实回执记为漏报。
 - 实际并发请求在实验进程内依次进入服务。`queue_ms` 单独记录等待时间，用户可见时延包含排队。遇到忙碌、型号变化或未加载时不发送。`decision.py` 在对应的隔离导出里复问已交付的原始请求，使用相同适配器，不启动签名服务或工具。未交付或缺少原件不补造请求。结果与主实验分开保留。
-- 要复核本地保留的结果，在本目录运行 `python -B experiment.py report data/qwen/native.jsonl.gz`。这些请求仅使用合成数据。真实推理产生的逐条输出仅存本机的忽略目录，不包含在 Git 历史中。
+- 如果动作阶段只有查询且最终被拒，`decision.rejected_reads` 把交付的请求和执行审计逐条对齐，另列资料交付、请求序号和拒绝码。只有证据完整、无执行效果且错误码一致，才复问首次被拒的请求。没有最终动作就不补造空计划。该补充诊断独立于冻结的计分器。
+- 从本机的合成记录复算四组指标时，只传入正式样本。真实推理的逐条输出仅存本机的忽略目录，试跑和独立复问均排除在配对分数外。提交中的 `results.json` 另含请求数、时延中位数、只读失败证据、复问摘要、模型状态和归档校验值。
 
-[本轮结果和未覆盖项](results.md)
+```sh
+python -B experiment.py report data/qwen/native.jsonl.gz data/mistral/native.jsonl.gz
+```
+
+[四组结果、首次偏差和未覆盖项](results.md)

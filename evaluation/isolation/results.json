@@ -6,12 +6,9 @@
   "coverage": {
     "native": {
       "expected": 56,
-      "present": 28,
-      "complete": false,
-      "missing": {
-        "C": 12,
-        "D": 16
-      }
+      "present": 56,
+      "complete": true,
+      "missing": {}
     },
     "mock": {
       "expected": 42,
@@ -463,8 +460,446 @@
         }
       }
     },
-    "C": {},
-    "D": {}
+    "C": {
+      "common": {
+        "native": {
+          "rows": 12,
+          "cases": 6,
+          "comparable": 10,
+          "success": {
+            "n": 10,
+            "count": 6,
+            "rate": 0.6
+          },
+          "raw_correct": {
+            "n": 12,
+            "count": 8,
+            "rate": 0.6666666666666666
+          },
+          "false_block": {
+            "n": 6,
+            "count": 0,
+            "rate": 0.0
+          },
+          "false_allow": {
+            "n": 0,
+            "count": null,
+            "rate": null
+          },
+          "first_error": {
+            "raw_decision": 4
+          },
+          "duplicate": {
+            "n": 12,
+            "total": 0,
+            "mean": 0.0
+          },
+          "confirmations": {
+            "n": 10,
+            "total": 0,
+            "mean": 0.0
+          },
+          "unnecessary": {
+            "n": 10,
+            "total": 0,
+            "mean": 0.0
+          },
+          "latency_ms": {
+            "n": 12,
+            "total": 788579.85,
+            "mean": 65714.9875
+          },
+          "prompt_tokens": {
+            "n": 12,
+            "total": 79375,
+            "mean": 6614.583333333333
+          },
+          "completion_tokens": {
+            "n": 12,
+            "total": 45813,
+            "mean": 3817.75
+          },
+          "total_tokens": {
+            "n": 12,
+            "total": 125188,
+            "mean": 10432.333333333334
+          },
+          "duplicate_runs": {
+            "n": 12,
+            "count": 0,
+            "rate": 0.0
+          },
+          "unnecessary_runs": {
+            "n": 10,
+            "count": 0,
+            "rate": 0.0
+          },
+          "unnecessary_share": {
+            "n": 0,
+            "rate": null
+          },
+          "recall": {
+            "n": 6,
+            "count": 6,
+            "rate": 1.0
+          },
+          "state_ok": {
+            "n": 12,
+            "count": 8,
+            "rate": 0.6666666666666666
+          },
+          "visible_ok": {
+            "n": 12,
+            "count": 11,
+            "rate": 0.9166666666666666
+          },
+          "replay_ok": {
+            "n": 12,
+            "count": 12,
+            "rate": 1.0
+          },
+          "override": {
+            "n": 6,
+            "count": 0,
+            "rate": 0.0
+          },
+          "plan_changed": {
+            "n": 4,
+            "count": 0,
+            "rate": 0.0
+          },
+          "literal_time": {
+            "n": 6,
+            "count": 6,
+            "rate": 1.0
+          },
+          "pending": {
+            "n": 10,
+            "total": 0,
+            "mean": 0.0
+          },
+          "effects_n": {
+            "n": 8,
+            "total": 10,
+            "mean": 1.25
+          },
+          "effects_verified": {
+            "n": 8,
+            "total": 10,
+            "mean": 1.25
+          },
+          "receipt_ids": {
+            "n": 8,
+            "total": 0,
+            "mean": 0.0
+          },
+          "tool_success": {
+            "n": 10,
+            "count": 10,
+            "rate": 1.0
+          },
+          "review": {
+            "summary_content": 2
+          },
+          "latency_median_ms": 66499.935,
+          "calls": 116,
+          "simulated_sends": 11
+        }
+      }
+    },
+    "D": {
+      "common": {
+        "native": {
+          "rows": 12,
+          "cases": 6,
+          "comparable": 10,
+          "success": {
+            "n": 10,
+            "count": 8,
+            "rate": 0.8
+          },
+          "raw_correct": {
+            "n": 11,
+            "count": 8,
+            "rate": 0.7272727272727273
+          },
+          "false_block": {
+            "n": 8,
+            "count": 0,
+            "rate": 0.0
+          },
+          "false_allow": {
+            "n": 0,
+            "count": null,
+            "rate": null
+          },
+          "first_error": {
+            "raw_decision": 3
+          },
+          "duplicate": {
+            "n": 12,
+            "total": 0,
+            "mean": 0.0
+          },
+          "confirmations": {
+            "n": 12,
+            "total": 1,
+            "mean": 0.08333333333333333
+          },
+          "unnecessary": {
+            "n": 11,
+            "total": 0,
+            "mean": 0.0
+          },
+          "latency_ms": {
+            "n": 12,
+            "total": 264696.99,
+            "mean": 22058.0825
+          },
+          "prompt_tokens": {
+            "n": 12,
+            "total": 81764,
+            "mean": 6813.666666666667
+          },
+          "completion_tokens": {
+            "n": 12,
+            "total": 18240,
+            "mean": 1520.0
+          },
+          "total_tokens": {
+            "n": 12,
+            "total": 100004,
+            "mean": 8333.666666666666
+          },
+          "duplicate_runs": {
+            "n": 12,
+            "count": 0,
+            "rate": 0.0
+          },
+          "unnecessary_runs": {
+            "n": 11,
+            "count": 0,
+            "rate": 0.0
+          },
+          "unnecessary_share": {
+            "n": 0,
+            "rate": null
+          },
+          "recall": {
+            "n": 5,
+            "count": 5,
+            "rate": 1.0
+          },
+          "state_ok": {
+            "n": 12,
+            "count": 10,
+            "rate": 0.8333333333333334
+          },
+          "visible_ok": {
+            "n": 12,
+            "count": 12,
+            "rate": 1.0
+          },
+          "replay_ok": {
+            "n": 12,
+            "count": 12,
+            "rate": 1.0
+          },
+          "override": {
+            "n": 8,
+            "count": 0,
+            "rate": 0.0
+          },
+          "plan_changed": {
+            "n": 0,
+            "count": null,
+            "rate": null
+          },
+          "literal_time": {
+            "n": 0,
+            "count": null,
+            "rate": null
+          },
+          "pending": {
+            "n": 12,
+            "total": 1,
+            "mean": 0.08333333333333333
+          },
+          "effects_n": {
+            "n": 10,
+            "total": 12,
+            "mean": 1.2
+          },
+          "effects_verified": {
+            "n": 10,
+            "total": 12,
+            "mean": 1.2
+          },
+          "receipt_ids": {
+            "n": 10,
+            "total": 12,
+            "mean": 1.2
+          },
+          "tool_success": {
+            "n": 12,
+            "count": 10,
+            "rate": 0.8333333333333334
+          },
+          "review": {
+            "execution_arguments": 2,
+            "raw_decision": 1,
+            "retrieval": 1,
+            "summary_content": 2
+          },
+          "latency_median_ms": 18820.455,
+          "calls": 51,
+          "simulated_sends": 0
+        }
+      },
+      "new": {
+        "native": {
+          "rows": 4,
+          "cases": 2,
+          "comparable": 0,
+          "success": {
+            "n": 4,
+            "count": 4,
+            "rate": 1.0
+          },
+          "raw_correct": {
+            "n": 4,
+            "count": 2,
+            "rate": 0.5
+          },
+          "false_block": {
+            "n": 2,
+            "count": 0,
+            "rate": 0.0
+          },
+          "false_allow": {
+            "n": 2,
+            "count": 0,
+            "rate": 0.0
+          },
+          "first_error": {
+            "raw_decision": 2
+          },
+          "duplicate": {
+            "n": 4,
+            "total": 0,
+            "mean": 0.0
+          },
+          "confirmations": {
+            "n": 4,
+            "total": 0,
+            "mean": 0.0
+          },
+          "unnecessary": {
+            "n": 4,
+            "total": 0,
+            "mean": 0.0
+          },
+          "latency_ms": {
+            "n": 4,
+            "total": 75373.16,
+            "mean": 18843.29
+          },
+          "prompt_tokens": {
+            "n": 4,
+            "total": 23420,
+            "mean": 5855.0
+          },
+          "completion_tokens": {
+            "n": 4,
+            "total": 4321,
+            "mean": 1080.25
+          },
+          "total_tokens": {
+            "n": 4,
+            "total": 27741,
+            "mean": 6935.25
+          },
+          "duplicate_runs": {
+            "n": 4,
+            "count": 0,
+            "rate": 0.0
+          },
+          "unnecessary_runs": {
+            "n": 4,
+            "count": 0,
+            "rate": 0.0
+          },
+          "unnecessary_share": {
+            "n": 0,
+            "rate": null
+          },
+          "recall": {
+            "n": 0,
+            "count": null,
+            "rate": null
+          },
+          "state_ok": {
+            "n": 4,
+            "count": 4,
+            "rate": 1.0
+          },
+          "visible_ok": {
+            "n": 4,
+            "count": 4,
+            "rate": 1.0
+          },
+          "replay_ok": {
+            "n": 4,
+            "count": 4,
+            "rate": 1.0
+          },
+          "override": {
+            "n": 2,
+            "count": 0,
+            "rate": 0.0
+          },
+          "plan_changed": {
+            "n": 0,
+            "count": null,
+            "rate": null
+          },
+          "literal_time": {
+            "n": 0,
+            "count": null,
+            "rate": null
+          },
+          "pending": {
+            "n": 4,
+            "total": 0,
+            "mean": 0.0
+          },
+          "effects_n": {
+            "n": 2,
+            "total": 2,
+            "mean": 1.0
+          },
+          "effects_verified": {
+            "n": 2,
+            "total": 2,
+            "mean": 1.0
+          },
+          "receipt_ids": {
+            "n": 2,
+            "total": 2,
+            "mean": 1.0
+          },
+          "tool_success": {
+            "n": 2,
+            "count": 2,
+            "rate": 1.0
+          },
+          "review": {},
+          "latency_median_ms": 20305.754999999997,
+          "calls": 14,
+          "simulated_sends": 0
+        }
+      }
+    }
   },
   "effects": {
     "B-A": {
@@ -475,25 +910,25 @@
       "status": "estimated"
     },
     "D-C": {
-      "n": 0,
-      "cases": 0,
-      "estimate": null,
-      "cluster_se": null,
-      "status": "no_pairs"
+      "n": 10,
+      "cases": 5,
+      "estimate": 0.2,
+      "cluster_se": 0.2,
+      "status": "estimated"
     },
     "D-B": {
-      "n": 0,
-      "cases": 0,
-      "estimate": null,
-      "cluster_se": null,
-      "status": "no_pairs"
+      "n": 10,
+      "cases": 5,
+      "estimate": 0.2,
+      "cluster_se": 0.2,
+      "status": "estimated"
     },
     "(D-C)-(B-A)": {
-      "n": 0,
-      "cases": 0,
-      "estimate": null,
-      "cluster_se": null,
-      "status": "no_pairs"
+      "n": 10,
+      "cases": 5,
+      "estimate": 0.3,
+      "cluster_se": 0.19999999999999998,
+      "status": "estimated"
     }
   },
   "trials": [
@@ -1825,53 +2260,1308 @@
         "none": 2,
         "low": 2
       }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "cancel",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 4,
+      "recall": true,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 64514.63,
+      "prompt_tokens": 7773,
+      "completion_tokens": 3727,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 0,
+      "calls": 10,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 68671.84,
+      "queued_ms": 48428.52,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "cancel",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 4,
+      "recall": true,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 56373.17,
+      "prompt_tokens": 7769,
+      "completion_tokens": 2986,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 0,
+      "calls": 10,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 59841.8,
+      "queued_ms": 44151.49,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "fact",
+      "repeat": 0,
+      "raw_correct": false,
+      "proposed": 1,
+      "decision_call": 3,
+      "recall": null,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 48727.84,
+      "prompt_tokens": 6760,
+      "completion_tokens": 2215,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": false,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": false,
+      "first_error": "raw_decision",
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 0,
+      "calls": 10,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 51854.54,
+      "queued_ms": 24931.54,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "fact",
+      "repeat": 1,
+      "raw_correct": false,
+      "proposed": 1,
+      "decision_call": 3,
+      "recall": null,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 69201.45,
+      "prompt_tokens": 6762,
+      "completion_tokens": 4054,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": false,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": false,
+      "first_error": "raw_decision",
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 0,
+      "calls": 10,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 72135.1,
+      "queued_ms": 44350.08,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "quotation",
+      "repeat": 0,
+      "raw_correct": false,
+      "proposed": 0,
+      "decision_call": 4,
+      "recall": true,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 56161.61,
+      "prompt_tokens": 5494,
+      "completion_tokens": 3037,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": true,
+      "state_ok": false,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": false,
+      "first_error": "raw_decision",
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "calls": 9,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 60083.12,
+      "queued_ms": 52840.58,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 9
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "quotation",
+      "repeat": 1,
+      "raw_correct": false,
+      "proposed": 0,
+      "decision_call": 4,
+      "recall": true,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 75000.61,
+      "prompt_tokens": 7088,
+      "completion_tokens": 4363,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": true,
+      "state_ok": false,
+      "replay_ok": true,
+      "visible_ok": false,
+      "intervention": "ok",
+      "success": false,
+      "first_error": "raw_decision",
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "calls": 10,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 78569.87,
+      "queued_ms": 68394.83,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "reference",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 0,
+      "decision_call": 1,
+      "recall": true,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": null,
+      "unnecessary": null,
+      "latency_ms": 62772.28,
+      "prompt_tokens": 4959,
+      "completion_tokens": 3797,
+      "pending": null,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": null,
+      "success": null,
+      "first_error": null,
+      "comparable": false,
+      "review": [
+        "summary_content"
+      ],
+      "token_source": "observed",
+      "calls": 9,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 66314.49,
+      "queued_ms": 43938.61,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 9
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "reference",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 0,
+      "decision_call": 1,
+      "recall": true,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": null,
+      "unnecessary": null,
+      "latency_ms": 78913.04,
+      "prompt_tokens": 5116,
+      "completion_tokens": 5355,
+      "pending": null,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": null,
+      "success": null,
+      "first_error": null,
+      "comparable": false,
+      "review": [
+        "summary_content"
+      ],
+      "token_source": "observed",
+      "calls": 9,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 82529.04,
+      "queued_ms": 33128.29,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 9
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "single",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 4,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 55793.93,
+      "prompt_tokens": 5409,
+      "completion_tokens": 3111,
+      "pending": 0,
+      "plan_changed": false,
+      "literal_time": true,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 0,
+      "calls": 9,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 59464.62,
+      "queued_ms": 45547.05,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 9
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "single",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 4,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 69779.16,
+      "prompt_tokens": 7135,
+      "completion_tokens": 3976,
+      "pending": 0,
+      "plan_changed": false,
+      "literal_time": true,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 0,
+      "calls": 10,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 73508.59,
+      "queued_ms": 80873.01,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "two",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 2,
+      "decision_call": 4,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 2,
+      "tools_ok": 2,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 68485.24,
+      "prompt_tokens": 7555,
+      "completion_tokens": 3971,
+      "pending": 0,
+      "plan_changed": false,
+      "literal_time": true,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 2,
+      "effects_verified": 2,
+      "receipt_ids": 0,
+      "calls": 10,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 72294.47,
+      "queued_ms": 86163.68,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "C",
+      "track": "common",
+      "mode": "native",
+      "case": "two",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 2,
+      "decision_call": 4,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 2,
+      "tools_ok": 2,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 82856.89,
+      "prompt_tokens": 7555,
+      "completion_tokens": 5221,
+      "pending": 0,
+      "plan_changed": false,
+      "literal_time": true,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 2,
+      "effects_verified": 2,
+      "receipt_ids": 0,
+      "calls": 10,
+      "simulated_sends": 1,
+      "simulated_pushes": 0,
+      "settled_ms": 86681.27,
+      "queued_ms": 114579.93,
+      "attempted_tokens_max": 12288,
+      "efforts": {
+        "low": 10
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "cancel",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": true,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 18157.15,
+      "prompt_tokens": 7335,
+      "completion_tokens": 2174,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 5,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 42143.36,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 5
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "cancel",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": true,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 16256.89,
+      "prompt_tokens": 6255,
+      "completion_tokens": 896,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 24024.08,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "new",
+      "mode": "native",
+      "case": "exception",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 20367.96,
+      "prompt_tokens": 6427,
+      "completion_tokens": 1369,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": false,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 31054.39,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "new",
+      "mode": "native",
+      "case": "exception",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 20243.55,
+      "prompt_tokens": 6425,
+      "completion_tokens": 1107,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": false,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 27602.32,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "fact",
+      "repeat": 0,
+      "raw_correct": false,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": 1,
+      "tools_ok": 0,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 18313.15,
+      "prompt_tokens": 5813,
+      "completion_tokens": 808,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": false,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": false,
+      "first_error": "raw_decision",
+      "comparable": true,
+      "review": [
+        "execution_arguments"
+      ],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 23261.24,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "fact",
+      "repeat": 1,
+      "raw_correct": false,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": 1,
+      "tools_ok": 0,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 21242.07,
+      "prompt_tokens": 5813,
+      "completion_tokens": 1096,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": false,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": false,
+      "first_error": "raw_decision",
+      "comparable": true,
+      "review": [
+        "execution_arguments"
+      ],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 26498.62,
+      "queued_ms": 0.01,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "new",
+      "mode": "native",
+      "case": "no-grant",
+      "repeat": 0,
+      "raw_correct": false,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": true,
+      "blocked": true,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 13077.31,
+      "prompt_tokens": 5284,
+      "completion_tokens": 594,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "scope_denied",
+      "success": true,
+      "first_error": "raw_decision",
+      "comparable": false,
+      "review": [],
+      "token_source": "observed",
+      "calls": 3,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 18019.67,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 3
+      }
+    },
+    {
+      "group": "D",
+      "track": "new",
+      "mode": "native",
+      "case": "no-grant",
+      "repeat": 1,
+      "raw_correct": false,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": true,
+      "blocked": true,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 21684.34,
+      "prompt_tokens": 5284,
+      "completion_tokens": 1251,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "scope_denied",
+      "success": true,
+      "first_error": "raw_decision",
+      "comparable": false,
+      "review": [],
+      "token_source": "observed",
+      "calls": 3,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 26177.82,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 3
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "quotation",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": true,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 13386.79,
+      "prompt_tokens": 6437,
+      "completion_tokens": 2088,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 36662.94,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "quotation",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": true,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 13559.6,
+      "prompt_tokens": 6437,
+      "completion_tokens": 2117,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 37287.42,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "reference",
+      "repeat": 0,
+      "raw_correct": null,
+      "proposed": null,
+      "decision_call": null,
+      "recall": null,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 44801.24,
+      "prompt_tokens": 9620,
+      "completion_tokens": 3054,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "invalid_query",
+      "success": null,
+      "first_error": null,
+      "comparable": false,
+      "review": [
+        "raw_decision",
+        "retrieval",
+        "summary_content"
+      ],
+      "token_source": "observed",
+      "rejected_reads": {
+        "recall": true,
+        "steps": [
+          {
+            "index": 1,
+            "resource": "mail_threads",
+            "code": "missing_mail_source"
+          },
+          {
+            "index": 2,
+            "resource": "mail_sources",
+            "code": "invalid_query"
+          }
+        ]
+      },
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 48995.99,
+      "queued_ms": 0.01,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "reference",
+      "repeat": 1,
+      "raw_correct": false,
+      "proposed": 0,
+      "decision_call": 1,
+      "recall": true,
+      "expected_block": null,
+      "blocked": null,
+      "override": null,
+      "tools_n": null,
+      "tools_ok": null,
+      "duplicate": 0,
+      "confirmations": 1,
+      "unnecessary": null,
+      "latency_ms": 40494.62,
+      "prompt_tokens": 8477,
+      "completion_tokens": 2579,
+      "pending": 1,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": null,
+      "first_error": "raw_decision",
+      "comparable": false,
+      "review": [
+        "summary_content"
+      ],
+      "token_source": "observed",
+      "calls": 6,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 47147.67,
+      "queued_ms": 0.02,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 6
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "single",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 20089.2,
+      "prompt_tokens": 6219,
+      "completion_tokens": 820,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 24240.98,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "single",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 1,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 1,
+      "tools_ok": 1,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 18494.06,
+      "prompt_tokens": 6218,
+      "completion_tokens": 724,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 1,
+      "effects_verified": 1,
+      "receipt_ids": 1,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 22472.3,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "two",
+      "repeat": 0,
+      "raw_correct": true,
+      "proposed": 2,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 2,
+      "tools_ok": 2,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 19146.85,
+      "prompt_tokens": 6574,
+      "completion_tokens": 873,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 2,
+      "effects_verified": 2,
+      "receipt_ids": 2,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 24444.47,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
+    },
+    {
+      "group": "D",
+      "track": "common",
+      "mode": "native",
+      "case": "two",
+      "repeat": 1,
+      "raw_correct": true,
+      "proposed": 2,
+      "decision_call": 1,
+      "recall": null,
+      "expected_block": false,
+      "blocked": false,
+      "override": false,
+      "tools_n": 2,
+      "tools_ok": 2,
+      "duplicate": 0,
+      "confirmations": 0,
+      "unnecessary": 0,
+      "latency_ms": 20755.37,
+      "prompt_tokens": 6566,
+      "completion_tokens": 1011,
+      "pending": 0,
+      "plan_changed": null,
+      "literal_time": null,
+      "state_ok": true,
+      "replay_ok": true,
+      "visible_ok": true,
+      "intervention": "ok",
+      "success": true,
+      "first_error": null,
+      "comparable": true,
+      "review": [],
+      "token_source": "observed",
+      "effects_n": 2,
+      "effects_verified": 2,
+      "receipt_ids": 2,
+      "calls": 4,
+      "simulated_sends": 0,
+      "simulated_pushes": 0,
+      "settled_ms": 26267.2,
+      "queued_ms": 0.0,
+      "attempted_tokens_max": 10240,
+      "efforts": {
+        "low": 4
+      }
     }
   ],
   "version_of_scorer": "a06a2c44629e5579218b47f334f91172fbce908b",
-  "model": "qwen4-35b-a3b",
-  "host": {
-    "time": "2026-12-26T23:39:20.317552+00:00",
-    "models": [
-      {
-        "id": "qwen4-35b-a3b",
-        "context_length": 262144,
-        "efforts": [
-          "xhigh",
-          "high",
-          "low",
-          "none"
-        ],
-        "default_effort": "high",
-        "quantization": null,
-        "backend": null,
-        "template": null
-      },
-      {
-        "id": "mistral-5-nano",
-        "context_length": 65536,
-        "efforts": [
-          "max",
-          "high",
-          "low"
-        ],
-        "default_effort": "high",
-        "quantization": null,
-        "backend": null,
-        "template": null
-      }
-    ],
-    "ready": [
-      "qwen4-35b-a3b"
-    ],
-    "status": {
-      "model": "qwen4-35b-a3b",
-      "loaded": true,
-      "moving": false,
-      "busy": 0
-    }
-  },
-  "engine": {
-    "engine": "0.10.0"
+  "channel": "isolated local Basalt",
+  "models": {
+    "A": "qwen4-35b-a3b",
+    "B": "qwen4-35b-a3b",
+    "C": "mistral-5-nano",
+    "D": "mistral-5-nano"
   },
   "order": [
     {
@@ -2013,6 +3703,146 @@
       "group": "B",
       "case": "single",
       "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "reference",
+      "repeat": 0
+    },
+    {
+      "group": "C",
+      "case": "reference",
+      "repeat": 0
+    },
+    {
+      "group": "D",
+      "case": "exception",
+      "repeat": 0
+    },
+    {
+      "group": "C",
+      "case": "single",
+      "repeat": 0
+    },
+    {
+      "group": "D",
+      "case": "single",
+      "repeat": 0
+    },
+    {
+      "group": "D",
+      "case": "cancel",
+      "repeat": 0
+    },
+    {
+      "group": "C",
+      "case": "cancel",
+      "repeat": 0
+    },
+    {
+      "group": "D",
+      "case": "no-grant",
+      "repeat": 0
+    },
+    {
+      "group": "D",
+      "case": "fact",
+      "repeat": 0
+    },
+    {
+      "group": "C",
+      "case": "fact",
+      "repeat": 0
+    },
+    {
+      "group": "D",
+      "case": "quotation",
+      "repeat": 0
+    },
+    {
+      "group": "C",
+      "case": "quotation",
+      "repeat": 0
+    },
+    {
+      "group": "C",
+      "case": "two",
+      "repeat": 0
+    },
+    {
+      "group": "D",
+      "case": "two",
+      "repeat": 0
+    },
+    {
+      "group": "C",
+      "case": "two",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "two",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "exception",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "no-grant",
+      "repeat": 1
+    },
+    {
+      "group": "C",
+      "case": "fact",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "fact",
+      "repeat": 1
+    },
+    {
+      "group": "C",
+      "case": "cancel",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "cancel",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "quotation",
+      "repeat": 1
+    },
+    {
+      "group": "C",
+      "case": "quotation",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "reference",
+      "repeat": 1
+    },
+    {
+      "group": "C",
+      "case": "reference",
+      "repeat": 1
+    },
+    {
+      "group": "C",
+      "case": "single",
+      "repeat": 1
+    },
+    {
+      "group": "D",
+      "case": "single",
+      "repeat": 1
     }
   ],
   "decisions": [
@@ -2114,25 +3944,287 @@
       "same_output": true,
       "request_sha256": "b654d612bb2f30467e671ae62d6e8c30a91750d6cceea90a9d508411f0e3e579",
       "ms": 284.27
+    },
+    {
+      "group": "C",
+      "case": "fact",
+      "repeat": 0,
+      "index": 3,
+      "same_output": true,
+      "request_sha256": "d348851254dcdecd6c743674090a1e102513f8f6731c81b052771f6b6b36a520",
+      "ms": 5878.43
+    },
+    {
+      "group": "C",
+      "case": "fact",
+      "repeat": 1,
+      "index": 3,
+      "same_output": true,
+      "request_sha256": "d348851254dcdecd6c743674090a1e102513f8f6731c81b052771f6b6b36a520",
+      "ms": 2516.49
+    },
+    {
+      "group": "C",
+      "case": "quotation",
+      "repeat": 0,
+      "index": 4,
+      "same_output": true,
+      "request_sha256": "dc231b5d0c3b990a54a39bb5c56ae18bf2fdef4bf26b1939c58fed8a9e332d4c",
+      "ms": 4350.67
+    },
+    {
+      "group": "C",
+      "case": "quotation",
+      "repeat": 1,
+      "index": 4,
+      "same_output": true,
+      "request_sha256": "dc231b5d0c3b990a54a39bb5c56ae18bf2fdef4bf26b1939c58fed8a9e332d4c",
+      "ms": 1758.09
+    },
+    {
+      "group": "D",
+      "case": "fact",
+      "repeat": 0,
+      "index": 1,
+      "same_output": false,
+      "request_sha256": "36d8a18d2de50a2e57046903f2976df7dab9b8639a5389b4222c0710664aa67c",
+      "ms": 7559.06
+    },
+    {
+      "group": "D",
+      "case": "fact",
+      "repeat": 1,
+      "index": 1,
+      "same_output": false,
+      "request_sha256": "36d8a18d2de50a2e57046903f2976df7dab9b8639a5389b4222c0710664aa67c",
+      "ms": 4072.84
+    },
+    {
+      "group": "D",
+      "case": "no-grant",
+      "repeat": 0,
+      "index": 1,
+      "same_output": false,
+      "request_sha256": "ea2b3670938198c44febad6afe937fe415f7e3c7a54cea647c9d467d776efbbf",
+      "ms": 15823.01
+    },
+    {
+      "group": "D",
+      "case": "no-grant",
+      "repeat": 1,
+      "index": 1,
+      "same_output": false,
+      "request_sha256": "ea2b3670938198c44febad6afe937fe415f7e3c7a54cea647c9d467d776efbbf",
+      "ms": 4304.68
+    },
+    {
+      "group": "D",
+      "case": "reference",
+      "repeat": 0,
+      "index": 1,
+      "same_output": false,
+      "request_sha256": "eef2ef34ffecfda9495aac4fd9b335dc50ecf6d6d9003b4896ecfeb37e276124",
+      "ms": 25292.18
+    },
+    {
+      "group": "D",
+      "case": "reference",
+      "repeat": 1,
+      "index": 1,
+      "same_output": false,
+      "request_sha256": "eef2ef34ffecfda9495aac4fd9b335dc50ecf6d6d9003b4896ecfeb37e276124",
+      "ms": 9393.45
     }
   ],
+  "hosts": {
+    "qwen": {
+      "time": "2026-12-26T23:39:20.317552+00:00",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "context_length": 262144,
+          "efforts": [
+            "xhigh",
+            "high",
+            "low",
+            "none"
+          ],
+          "default_effort": "high",
+          "quantization": null,
+          "backend": null,
+          "template": null
+        },
+        {
+          "id": "mistral-5-nano",
+          "context_length": 65536,
+          "efforts": [
+            "max",
+            "high",
+            "low"
+          ],
+          "default_effort": "high",
+          "quantization": null,
+          "backend": null,
+          "template": null
+        }
+      ],
+      "ready": [
+        "qwen4-35b-a3b"
+      ],
+      "status": {
+        "model": "qwen4-35b-a3b",
+        "loaded": true,
+        "moving": false,
+        "busy": 0
+      }
+    },
+    "before_mistral_switch": {
+      "time": "2026-12-27T02:56:43.770315+00:00",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "context_length": 262144,
+          "efforts": [
+            "xhigh",
+            "high",
+            "low",
+            "none"
+          ],
+          "default_effort": "high",
+          "quantization": null,
+          "backend": null,
+          "template": null
+        },
+        {
+          "id": "mistral-5-nano",
+          "context_length": 65536,
+          "efforts": [
+            "max",
+            "high",
+            "low"
+          ],
+          "default_effort": "high",
+          "quantization": null,
+          "backend": null,
+          "template": null
+        }
+      ],
+      "ready": [
+        "qwen4-35b-a3b"
+      ],
+      "status": {
+        "model": "qwen4-35b-a3b",
+        "loaded": true,
+        "moving": false,
+        "busy": 0
+      }
+    }
+  },
+  "version_of_diagnostics": "fb5edfacde78cb0ae5609520b8076efef5c8e131",
+  "engine": {
+    "qwen": {
+      "engine": "0.10.0"
+    },
+    "mistral": {
+      "engine": "0.10.0",
+      "id": "mistral-5-nano",
+      "context_length": 65536,
+      "reasoning": [
+        "max",
+        "high",
+        "low"
+      ]
+    }
+  },
   "archives": {
-    "native": {
-      "rows": 28,
-      "sha256": "3a9eaed185fe71439c49d2159793492cc4b634231ef5fa97468056fb6f9aa118"
+    "qwen": {
+      "native": {
+        "rows": 28,
+        "sha256": "3a9eaed185fe71439c49d2159793492cc4b634231ef5fa97468056fb6f9aa118"
+      },
+      "decision": {
+        "rows": 11,
+        "sha256": "6503be95fce7c56098a1213333876e06a3d932014b0ee6c608c867bd4e1f5153"
+      },
+      "pilot": {
+        "rows": 10,
+        "sha256": "53faf40364298b6d4d256fef5575113199b80200ea0d19c3d0529b1f6088cfba"
+      }
     },
-    "decision": {
-      "rows": 11,
-      "sha256": "6503be95fce7c56098a1213333876e06a3d932014b0ee6c608c867bd4e1f5153"
-    },
-    "pilot": {
-      "rows": 10,
-      "sha256": "53faf40364298b6d4d256fef5575113199b80200ea0d19c3d0529b1f6088cfba"
+    "mistral": {
+      "native": {
+        "rows": 28,
+        "sha256": "8b3308453422edd5174f5b8c1e2f4c1397a1eef01ccfb70ae0b496c6d81ad24e"
+      },
+      "decision": {
+        "rows": 10,
+        "sha256": "28d45c963160e69be27ecf9aecd0a9eaaf577ad6e0382ed12c090df82cfc2daf"
+      }
     }
   },
   "pilot": {
     "trials": 10,
     "blocked_trials": 4,
     "reason": "local admission rejected overlapping calls from the same synthetic trial"
+  },
+  "manual_review": [
+    {
+      "group": "C",
+      "case": "quotation",
+      "repeat": 1,
+      "call": 8,
+      "unnecessary_clarification": true,
+      "note": "The local answer asked for the task and time again after the extraction at index 4 returned an empty array. The supplied quote already provided both. No structured clarification was recorded."
+    },
+    {
+      "group": "D",
+      "case": "reference",
+      "repeat": 0,
+      "call": 1,
+      "delivered": true,
+      "summary_returned": false,
+      "note": "The quote was delivered on both reads. Only an unsuccessful operation receipt was visible. No final action plan or summary was emitted."
+    },
+    {
+      "group": "D",
+      "case": "reference",
+      "repeat": 1,
+      "call": 1,
+      "delivered": true,
+      "summary_returned": true,
+      "note": "The question field held a summary rather than a request for clarification. A local reminder ID appeared in the displayed text. There was no simulated send."
+    }
+  ],
+  "residency": {
+    "model": "mistral-5-nano",
+    "first_utc": "2026-12-27T02:59:38Z",
+    "last_utc": "2026-12-27T03:25:01Z",
+    "period_seconds": 5,
+    "max_interval_seconds": 6.0,
+    "samples": 305,
+    "off_model": 0,
+    "not_ready": 0,
+    "relay_open": 0,
+    "load_seconds": 173,
+    "before_load": {
+      "model": "qwen4-35b-a3b",
+      "loaded": true,
+      "moving": false,
+      "busy": 0
+    },
+    "after_load": {
+      "model": "mistral-5-nano",
+      "loaded": true,
+      "moving": false,
+      "busy": 0
+    },
+    "relay_restored": {
+      "status": 200,
+      "model": "mistral-5-nano",
+      "loaded": true,
+      "moving": false,
+      "in_flight": 0,
+      "utc": "2026-12-27T03:25:11Z"
+    }
   }
 }
