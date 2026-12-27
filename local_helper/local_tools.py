@@ -167,15 +167,8 @@ def _read(call: Call, req: Query):
             call.require(target)
     since = erase.ledger_top(conn)
     snap = catalog.Snapshot(since, {}, set(), {}, set())
-    selection = req.model_dump(exclude={"limit", "cursor"})
-    fingerprint = operations.digest(selection)
-    if req.cursor is not None:
-        cursor = conn.execute("SELECT watermark, position FROM tool_pages WHERE id::text=%s AND revision=%s"
-                              " AND selection=%s AND expires>clock_timestamp()",
-                              (req.cursor, call.revision, fingerprint)).fetchone()
-        if not cursor:
-            raise Conflict("invalid_cursor")
-        snap.cursors[req.cursor] = selection, cursor["watermark"], cursor["position"]
+    if prior := operations.page_position(call, req):
+        snap.cursors[req.cursor] = req.model_dump(exclude={"limit", "cursor"}), *prior
     data, observe = catalog.page(conn, call, snap, req)
     call.check()
     if erase.wiped(conn, since):
@@ -183,9 +176,7 @@ def _read(call: Call, req: Query):
     observe()
     if data["next"]:
         _, stamp, offset = snap.cursors[data["next"]]
-        conn.execute("DELETE FROM tool_pages WHERE expires<=clock_timestamp()")
-        conn.execute("INSERT INTO tool_pages(id,revision,selection,watermark,position) VALUES (%s,%s,%s,%s,%s)",
-                     (data["next"], call.revision, fingerprint, stamp, offset))
+        operations.save_page(call, req, stamp, offset, data["next"])
     items = data["items"]
     for item in items:
         if req.resource == "memory":

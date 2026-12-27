@@ -144,3 +144,26 @@ def finish(conn, row, state, code, *, retryable=False, refs=(), binding=None):
         "UPDATE tool_operations SET state=%s,code=%s,retryable=%s,finished=clock_timestamp(),"
         " refs=%s, approved_until=NULL, binding_hash=coalesce(%s,binding_hash) WHERE operation_id=%s RETURNING *",
         (state, code, retryable, list(refs), binding and binding.fingerprint, row["operation_id"])).fetchone()
+
+def page_position(call, request):
+    """Keep paging authority and selection on the server. A cursor grants no additional scope."""
+    if request.cursor is None:
+        return None
+    row = call.conn.execute("SELECT watermark, position FROM tool_pages WHERE id::text=%s AND revision=%s"
+                            " AND selection=%s AND expires>clock_timestamp()",
+                            (request.cursor, call.revision, _selection(call, request))).fetchone()
+    if not row:
+        raise Conflict("invalid_cursor")
+    return row["watermark"], row["position"]
+
+
+def save_page(call, request, stamp, offset, key=None):
+    key = key or str(uuid.uuid4())
+    call.conn.execute("DELETE FROM tool_pages WHERE expires<=clock_timestamp()")
+    call.conn.execute("INSERT INTO tool_pages(id,revision,selection,watermark,position) VALUES (%s,%s,%s,%s,%s)",
+                      (key, call.revision, _selection(call, request), stamp, offset))
+    return key
+
+
+def _selection(call, request):
+    return digest([call._tool.name, request.model_dump(exclude={"limit", "cursor"})])

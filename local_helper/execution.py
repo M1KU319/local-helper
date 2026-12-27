@@ -55,6 +55,12 @@ class Tool:
     reconcile: Callable | None = None  # trusted, non-mutating provider status check
     connection: Callable | None = None  # resource-specific lock or synchronization, outside the write
 
+    def serialize(self, value):
+        """Do not trust preconstructed instances or any extra fields on adapter subclasses."""
+        if not isinstance(value, self.output):
+            raise Conflict("invalid_output", retryable=False)
+        return self.output.model_validate_json(value.model_dump_json(by_alias=True)).model_dump(mode="json", by_alias=True)
+
     def describe(self):
         return dict(name=self.name, description=self.description, resource=self.resource, effect=self.effect,
                     scope=self.scope, input=self.params.model_json_schema(), output=self.output.model_json_schema(),
@@ -261,7 +267,7 @@ class Client:
             value = Verified(value, "unknown", "unverified") if call._sent else Verified(value)
         if not isinstance(value.data, tool.output) or value.state not in ("confirmed", "partial", "unknown", "dispatched", "failed"):
             raise Conflict("invalid_output", retryable=False)
-        data = tool.output.model_validate(value.data.model_dump(mode="json", by_alias=True)).model_dump(mode="json", by_alias=True)
+        data = tool.serialize(value.data)
         _, row = call._live(lock=True)
         state = value.state
         code = state if state != "confirmed" and value.code == "ok" else value.code
@@ -305,7 +311,7 @@ class Client:
                     try:
                         value = tool.recover(ctx, row["refs"])
                         if value is not None:
-                            data = tool.output.model_validate(value).model_dump(mode="json", by_alias=True)
+                            data = tool.serialize(value)
                             return _receipt(row, data, replayed=True)
                     except Conflict:
                         raise
@@ -321,7 +327,7 @@ class Client:
                     if (not isinstance(value, Verified) or not isinstance(value.data, tool.output)
                             or value.state not in ("confirmed", "failed", "partial", "unknown")):
                         raise ValueError("invalid evidence")
-                    data = tool.output.model_validate(value.data).model_dump(mode="json", by_alias=True)
+                    data = tool.serialize(value.data)
                 proof = {}
             except Exception:
                 value, proof = None, {"reconciliation": "unavailable"}

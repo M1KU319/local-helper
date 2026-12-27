@@ -61,7 +61,7 @@ def memory_effect(action: Remember, key: str, created: bool) -> dict:
 
 
 def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, stamp, hush=None, *,
-             watch=None, message: inputs.Message | None = None):
+             watch=None, message: inputs.Message | None = None, require=None):
     start, end = dates(a)
     if a.kind == "ban" and a.replaces is not None:
         raise Conflict("invalid_ban", retryable=False)
@@ -77,6 +77,8 @@ def memorize(before: memory.Before, a: Remember, entries, ids, origin, seen, t, 
     if old and old["kind"] != kind:
         raise Conflict("kind_conflict", target=a.replaces)
     twin = next((x for x in entries.values() if x["status"] == "active" and x["kind"] == kind and x["line"] == value), None)
+    if twin and require:
+        require("remember", twin["id"], kind=a.kind)
     prior = before(value, but=twin and twin["id"])
     hush = prior.hush or hush
     vals = prior.masked(value, vals)
@@ -169,12 +171,11 @@ def save(batch, action):
             raise Conflict("invalid_watch")
         spec = watches.register(batch.conn, batch, action.watch, batch.now, batch.settings, old=previous)
     mid, rows, created = memorize(batch.before, action, batch.entries, batch.ids, batch.origin, batch.seen,
-                                  batch.t, batch.stamp, batch.private[action.line], watch=spec, message=batch.message)
+                                  batch.t, batch.stamp, batch.private[action.line], watch=spec, message=batch.message,
+                                  require=batch.require)
     if created:
         batch.saved.append(dict(id=mid, replaced=target))
     else:
-        if rows or batch.message is None:
-            batch.require("remember", mid, kind=action.kind)
         batch.repeated.append(mid)
     effect = memory_effect(action, mid, created)
     if not rows:

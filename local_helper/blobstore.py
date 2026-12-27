@@ -141,6 +141,11 @@ class BlobStore:
             self._only_this()
             raise
 
+    def read_range(self, key: str, offset: int, size: int) -> bytes:
+        with open(self.root / key, "rb") as f:
+            f.seek(offset)
+            return f.read(size)
+
     def iter_bytes(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]:
         with open(self.root / key, "rb") as f:
             while chunk := f.read(chunk_size):

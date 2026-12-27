@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import HTTPException, Request
 from pydantic import Field
 
-from . import local_tools
+from . import archive_tools, local_tools
 from .contracts import Conflict, Contract
 from .execution import Kernel
 
@@ -24,7 +24,7 @@ class Operation(Contract):
 
 
 def install(app, pool, settings, blobs, adapters):
-    kernel = Kernel(pool, settings, [*local_tools.tools(blobs), *adapters], guard=local_tools.guard)
+    kernel = Kernel(pool, settings, [*local_tools.tools(blobs), *archive_tools.tools(blobs), *adapters], guard=local_tools.guard)
 
     def client(request):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")

@@ -176,7 +176,8 @@ def rarity(conn: Connection, terms: dict[str, float]) -> dict[str, float]:
 def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, source=None,
            t_from=None, t_to=None, limit: int = 20, mode: str = "auto", expand: bool = True, width: int | None = 90,
            only: Callable[[dict], str | None] | None = None, weights: dict[str, float] | None = None, but=(),
-           not_kinds=(), not_seqs=(), docs: list[tuple[str, str, str]] | None = None) -> dict:
+           not_kinds=(), not_seqs=(), docs: list[tuple[str, str, str]] | None = None,
+           vector_input: tuple[str, list[float]] | None = None) -> dict:
     """先按种类、来源、时间硬筛，再关键词和向量各找各的，最后把两份排名合成一份。
 
     屏幕上的字按片段找（kind = screen.segment），片段的看图描述另成一条（kind = screen.description）：
@@ -230,7 +231,7 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
                 " ts_rank_cd(d.tokens, x.q) AS score"
                 " FROM search_docs d, (SELECT %s::tsquery AS q) x"
                 " WHERE d.tokens @@ x.q" + f_sql +
-                f" ORDER BY {'' if only else 'score DESC, '}d.t_event DESC LIMIT %s", [tsq, *f_args, n]).fetchall()
+                f" ORDER BY {'' if only else 'score DESC, '}d.t_event DESC, d.record_seq DESC, d.seg LIMIT %s", [tsq, *f_args, n]).fetchall()
 
         if only:
             rows = fetch(LOOK)
@@ -248,13 +249,13 @@ def search(conn: Connection, embedder: Embedder | None, q: str, *, kinds=None, s
                 hits[key]["about"] = about
     matched = len(hits)
 
-    if embedder is None:
+    if embedder is None and vector_input is None:
         vector = {"status": "off", "detail": "没配向量模型，只按关键词找"}
-    elif mode == "keyword" or not q.strip():
+    elif mode == "keyword" or (not q.strip() and vector_input is None):
         vector = {"status": "off", "detail": "这次只按关键词找"}
     else:
         f_sql, f_args = _filters("c", kinds, source, t_from, t_to, **drop)
-        near, vector = _vector_rows(conn, embedder, q, f_sql, f_args, limit)
+        near, vector = _vector_rows(conn, embedder, q, f_sql, f_args, limit, vector_input)
         seen, rank = set(), 0
         for r in near:
             key = (r["source_id"], r["kind"], r["ext_id"])
@@ -358,12 +359,15 @@ def _top(fetch: Callable[[int], list[dict]], limit: int) -> tuple[list[dict], bo
     return rows, len(rows) == n
 
 
-def _vector_rows(conn: Connection, embedder: Embedder, q: str, f_sql: str, f_args: list,
-                 limit: int) -> tuple[list, dict]:
+def _vector_rows(conn: Connection, embedder: Embedder | None, q: str, f_sql: str, f_args: list,
+                 limit: int, vector_input=None) -> tuple[list, dict]:
     """按意思找，最像的 limit 篇以上。模型连不上、向量库还是按别的模型建的：都不报错，只是这部分跳过，并说明原因。"""
     try:
-        qvec = embedder.embed_query(q)
-        space = embedder.space
+        if vector_input is None:
+            qvec = embedder.embed_query(q)
+            space = embedder.space
+        else:
+            space, qvec = vector_input
     except EmbedderError as e:
         return [], {"status": "unavailable", "detail": f"向量模型暂时用不了，这次只按关键词找：{e}"}
 
@@ -441,7 +445,7 @@ def series_kinds(series: str) -> list[str]:
 
 
 def list_records(conn: Connection, *, kinds=None, source=None, t_from=None, t_to=None,
-                 limit: int = 100, newest_first: bool = True) -> list[dict]:
+                 limit: int = 100, newest_first: bool = True, offset: int = 0) -> list[dict]:
     """时间线：每条记录的当前版本（已声明删除的不列）。"""
     f_sql, f_args = _filters("r", kinds, source, t_from, t_to)
     order = "DESC" if newest_first else "ASC"
@@ -451,8 +455,8 @@ def list_records(conn: Connection, *, kinds=None, source=None, t_from=None, t_to
         " FROM records r WHERE NOT r.gone" + f_sql +
         " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind"
         "   AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))"
-        f" ORDER BY r.t_event {order}, r.seq {order} LIMIT %s",
-        [*f_args, limit],
+        f" ORDER BY r.t_event {order}, r.seq {order} LIMIT %s OFFSET %s",
+        [*f_args, limit, offset],
     ).fetchall()
 
 
@@ -639,7 +643,8 @@ ALL_DAY = ("(" + " AND ".join(rf"data->>'{k}' ~ '^\d{{4}}-\d\d-\d\d$' AND pg_inp
 
 
 def list_events(conn: Connection, *, type_: str | None = None, identifier: str | None = None,
-                t_from=None, t_to=None, limit: int = 50, but=(), evenly: bool = False, tz: tzinfo | None = None) -> list[dict]:
+                t_from=None, t_to=None, limit: int = 50, but=(), evenly: bool = False, tz: tzinfo | None = None,
+                source: str | None = None, offset: int = 0) -> list[dict]:
     """事件表：和 [t_from, t_to) 有重叠的（没写到什么时候为止的，看开始那一刻）。全天的日程按日期比：t_from、t_to 在 tz（没给就是它们自己带的时区）是哪天。
     but 同 search（全天的不去掉：but 是一天里的一段），evenly 见 _evenly。"""
     def day(t: datetime) -> str:
@@ -647,6 +652,9 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
 
     sql, args = _but(but, "t_start", "COALESCE(t_end, t_start)")
     where = f"({ALL_DAY} IS TRUE OR (TRUE{sql}))"
+    if source is not None:
+        where += " AND source_id = %s"
+        args.append(source)
     if type_:
         where += " AND type = %s"
         args.append(storable(type_))
@@ -663,7 +671,7 @@ def list_events(conn: Connection, *, type_: str | None = None, identifier: str |
            f" record_seq, extractor, extractor_version FROM events WHERE {where}")
     if evenly:
         return _evenly(conn, sql, args, limit)
-    return conn.execute(sql + " ORDER BY t_start DESC NULLS LAST LIMIT %s", [*args, limit]).fetchall()
+    return conn.execute(sql + " ORDER BY t_start DESC NULLS LAST, event_id LIMIT %s OFFSET %s", [*args, limit, offset]).fetchall()
 
 
 def event_types(conn: Connection) -> list[str]:
