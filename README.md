@@ -1,26 +1,20 @@
-# local-helper
+# Local Helper
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
 
-## Sleep Is All You Need\*
+**Models are replaceable. Your history is irreplaceable.** Local Helper keeps an archive of the screen activity, email, voice notes and phone records you choose to collect. A different agent can search the same evidence and use preferences you have confirmed.
 
-\*Just hit record first.
+> Why did I set that idea aside six months ago? Which of the obstacles can we solve today?
 
-[Some engineers](https://arxiv.org/pdf/2612.38354#page=2) are putting off features for a month or two, betting the next AI model can build them faster.
+To answer that question, an agent needs access to the original material, the opinions people expressed at the time and the outcomes that can be verified. The setup instructions below describe the Stage 5 interfaces tested offline.
 
-Fair enough. You can wait for a better model. **You can’t go back and record today.**
+## Stage 5.5 plan · Multi-source personal memory
 
-**local-helper gives you a personal memory that outlasts any one AI model.** It saves your screen history, conversations, emails, and voice notes on your Mac. Switch models and the new one can search the same archive, use your saved preferences, and revisit the original records with fresh eyes.
+[Milestone](https://github.com/shabi640/local-helper/milestone/1) · [Design](docs/5.5.md) · [Epic index](docs/待办.md) · [Architecture decision](docs/adr/0001-memory-boundary.md) · [Acceptance criteria](docs/5.5-验收.md)
 
-So when you wake up, ask your new model a question.
+The plan covers Codex sessions, local Git history, one primary browser and Apple Notes. It adds coverage reporting, authorized historical reads, restore drills, cross-source event linking and evidence-backed journals to the roadmap. Check each issue for delivery and verification status.
 
-> “Which ideas did I shelve six months ago because AI couldn’t handle them yet? What can we build now?”
-
-Today’s model can find the idea. **Tomorrow’s might build it.**
-
-**Models are replaceable. Your history is irreplaceable.**
-
----
+Collectors read and resume sources. The core stores original records, versions and permissions and serves queries. Optional background components organize events and propose derived memories. Agents decide how to respond and follow up. [GitHub Issues](https://github.com/shabi640/local-helper/issues) tracks development work.
 
 ## What runs where
 

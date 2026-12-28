@@ -1,10 +1,8 @@
-# 在 Mac 上跑起来
+# 在 Mac 上运行采集与投影
 
-全部直接跑在 Mac 上：Homebrew 装数据库和 Ollama，项目用 Python 虚拟环境。
+首次安装或只使用本地 MCP，先看[当前上手指南](../README.zh-CN.md#在-macos-上快速上手)。下面补充完整采集环境的配置及早期部署记录。示例中的机器、服务状态和版本仅对应记录当时的环境。请按实际安装核对路径和权限。5.5 的新来源仍在[计划中](5.5.md)。
 
-> 2026-12-08 在这台 Mac（M4，16 GB）上照着跑通了：
-> PostgreSQL 18.7 + pgvector 1.0.0 + Python 3.13.18，39 项测试全部通过，建表、接口、投影器都真跑过。
-> 接口、投影器、秘书 App 的入口、连本地模型的转发、Screenpipe 和它的搬运器都由 launchd 常驻（第 6、7 步），Ollama 由 `brew services` 常驻（第 8 步），关掉终端也不停。
+测试需要隔离且可清空的 PostgreSQL 实例及专用角色。切勿复用保存个人记录的实例进行验证。
 
 **1. 装 Python 和数据库**
 
@@ -39,7 +37,7 @@ python tests/testdb.py create local_helper_test      # 跑测试用的角色和�
 python -m pytest -q                 # 全部通过才算装好（测试要用 ffmpeg，第 7 步装）
 ```
 
-跑测试用的库：正式库和测试库在同一个 PostgreSQL 里，测试和会写库的评测脚本每次都清空自己那个库。隔开它们的有两层：
+下文说明早期共用实例的角色设计。测试和会写库的评测脚本每次都会清空目标库。新环境按[离线验证](../README.zh-CN.md#离线验证)建立独立实例。
 
 测试用自己的角色 `local_helper_test`（密码同名）：不是超级用户，没有权限连正式库。拿着测试的 DSN、把库名写成正式的，数据库不让进。
 这台 Mac 的 PostgreSQL 不核对密码（Homebrew 的默认，`pg_hba.conf` 里本机都是 `trust`），隔开靠的是 DSN 里写的用户，所以测试的 DSN 里不写 `local_helper`。

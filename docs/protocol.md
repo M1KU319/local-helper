@@ -1,5 +1,7 @@
 # 上传协议（给 iPhone App 和其他采集端）
 
+> 本文说明当前收件格式。5.5 的[多流契约](https://github.com/shabi640/local-helper/issues/26)、[库代次](https://github.com/shabi640/local-helper/issues/27)和[覆盖报告](https://github.com/shabi640/local-helper/issues/30)正在规划。现有提交仍须遵守下方字段白名单，新设计须先通过对应验收。
+
 采集端只做三件事：读出数据、原样打包、送到服务器。不做汇总，不做解释。
 
 ## 1. 配对
