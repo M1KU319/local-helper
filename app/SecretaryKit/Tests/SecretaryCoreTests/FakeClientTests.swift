@@ -138,7 +138,11 @@ struct FakeClientTests {
         #expect(its.errand == errand.errand && its.decisions.filter { $0.point == "fill" }.count == errand.errand?.filled)
         #expect(its.decisions.prefix(2).allSatisfy { $0.basis == .own } && its.decisions.dropFirst(2).allSatisfy { $0.basis != .own })
         #expect(try await f.decisions(DecisionQuery(point: "name")).decisions.count == 5)
-        #expect(all.week.mine["fill"] == 2)
+        // 演示办事从十二分钟前开始，周一刚过零点时可能属于上周。
+        let fills = its.decisions.filter { $0.point == "fill" && $0.isMine }
+        #expect(fills.count == 2)
+        let thisWeek = fills.filter { $0.createdMs >= all.week.fromMs }
+        #expect(all.week.mine["fill", default: 0] == thisWeek.count)
         let first = try await f.decisions(DecisionQuery(limit: 3))
         let next = try await f.decisions(DecisionQuery(limit: 3, before: first.decisions.last!.seq))
         #expect(first.more && first.decisions.count == 3 && next.decisions.first!.seq < first.decisions.last!.seq)
@@ -148,6 +152,20 @@ struct FakeClientTests {
         #expect(try await f.decisions(DecisionQuery(reminderID: "rem-call")).decisions.isEmpty)
         await f.erase(memo: "5d0f8c2e-3b7a-4f1e-9c6d-8a2b4e6f1a3c")
         #expect(try await f.decisions(DecisionQuery(reminderID: "rem-memo")).decisions.isEmpty)
+    }
+
+    @Test func fillCountsAtWeekBoundary() throws {
+        var cal = Calendar(identifier: .iso8601)
+        cal.timeZone = .current
+        let monday = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 28)))
+        let before = monday.addingTimeInterval(-1)
+        let pastMidnight = monday.addingTimeInterval(180)
+        let sameWeek = monday.addingTimeInterval(3600)
+        let early = FakeWorld.demo(now: Int(pastMidnight.timeIntervalSince1970 * 1000), me: nil)
+        #expect(early.week(now: before).mine["fill"] == 2)
+        #expect(early.week(now: pastMidnight).mine["fill"] == nil)
+        let later = FakeWorld.demo(now: Int(sameWeek.timeIntervalSince1970 * 1000), me: nil)
+        #expect(later.week(now: sameWeek).mine["fill"] == 2)
     }
 
     @Test func turnDecisionsAndExplain() async throws {
