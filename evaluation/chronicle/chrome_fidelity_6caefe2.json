@@ -1,0 +1,684 @@
+{
+  "upstream": {
+    "repo": "https://github.com/chronicle-app/chronicle",
+    "pinned_commit": "6caefe2734d561217a746235a9d395fad7429a33",
+    "license": "MIT",
+    "min_node_version": "22.16.0",
+    "verified_node_version": "v26.14.0"
+  },
+  "selection": {
+    "evaluated_primary_browser": "chrome",
+    "evaluated_plugin": "@chronicle.app/chrome",
+    "unverified_browser": "safari",
+    "unverified_plugin": "@chronicle.app/safari",
+    "unverified_note": "Safari was NOT empirically tested on synthetic fixtures in #39; cited only from static source audit in #38 for selection rationale."
+  },
+  "primary_19_row_comparison": {
+    "determine_count": 11,
+    "survey": {
+      "views": {
+        "count": 11,
+        "earliest": "2025-03-01T12:00:01.000Z",
+        "latest": "2025-03-01T12:00:07.000Z",
+        "byMonth": {
+          "2025-03": 11
+        },
+        "measures": [
+          {
+            "key": "pages",
+            "label": "pages",
+            "value": 7
+          }
+        ]
+      }
+    },
+    "comparison": {
+      "counts": {
+        "raw_total": 19,
+        "extracted": 11,
+        "dropped_at_extractor": 8,
+        "transformed_source_rows": 11,
+        "transformed_actions_total": 16,
+        "transformed_actions_by_type": {
+          "NavigateAction": 5,
+          "ViewAction": 11
+        },
+        "dropped_at_transformer": 0,
+        "transformer_key_collisions": 1
+      },
+      "dropped_at_extractor": [
+        {
+          "id": "6",
+          "url": "https://example.test/go",
+          "reason": "filtered_at_extractor:redirect_hop_without_chain_end"
+        },
+        {
+          "id": "7",
+          "url": "https://example.test/hop2",
+          "reason": "filtered_at_extractor:redirect_hop_without_chain_end"
+        },
+        {
+          "id": "13",
+          "url": "https://example.test/subframe-auto",
+          "reason": "filtered_at_extractor:skipped_core_type_3"
+        },
+        {
+          "id": "14",
+          "url": "https://example.test/subframe-manual",
+          "reason": "filtered_at_extractor:skipped_core_type_4"
+        },
+        {
+          "id": "15",
+          "url": "https://example.test/keyword-gen",
+          "reason": "filtered_at_extractor:skipped_core_type_10"
+        },
+        {
+          "id": "17",
+          "url": "file:///synthetic/local-note.html",
+          "reason": "filtered_at_extractor:non_http_scheme_file"
+        },
+        {
+          "id": "18",
+          "url": "https://example.test/ext-added",
+          "reason": "filtered_at_extractor:non_browsed_visit_source_2"
+        },
+        {
+          "id": "19",
+          "url": "https://example.test/safari-imported",
+          "reason": "filtered_at_extractor:non_browsed_visit_source_5"
+        }
+      ],
+      "dropped_at_transformer": [],
+      "transformer_key_collisions": [
+        {
+          "transformer_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/page-b",
+            "2025-03-01T12:00:02.650Z"
+          ],
+          "colliding_raw_ids": [
+            "4",
+            "5"
+          ]
+        }
+      ],
+      "per_row": [
+        {
+          "id": "1",
+          "status": "kept",
+          "raw_url": "https://example.test/home",
+          "raw_title": "Home",
+          "extracted": true,
+          "extracted_unix_ms": 1740830401000,
+          "extracted_title": "Home",
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/home",
+            "2025-03-01T12:00:01.000Z"
+          ],
+          "losses": [
+            "precision_truncated:sub_ms_us_123_dropped_to_ms",
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "2",
+          "status": "kept",
+          "raw_url": "https://example.test/page-a",
+          "raw_title": "Page A (v2 New Title)",
+          "extracted": true,
+          "extracted_unix_ms": 1740830402100,
+          "extracted_title": "Page A (v2 New Title)",
+          "extracted_navigation": {
+            "from_url": "https://example.test/home",
+            "followed_url": "https://example.test/page-a",
+            "form_submit": false
+          },
+          "transformed_actions": 2,
+          "transformed_types": [
+            "ViewAction",
+            "NavigateAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/page-a",
+            "2025-03-01T12:00:02.100Z"
+          ],
+          "losses": [
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "3",
+          "status": "kept",
+          "raw_url": "https://example.test/page-b",
+          "raw_title": "Page B",
+          "extracted": true,
+          "extracted_unix_ms": 1740830402100,
+          "extracted_title": "Page B",
+          "extracted_navigation": {
+            "from_url": "https://example.test/home",
+            "followed_url": "https://example.test/page-b",
+            "form_submit": false
+          },
+          "transformed_actions": 2,
+          "transformed_types": [
+            "ViewAction",
+            "NavigateAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/page-b",
+            "2025-03-01T12:00:02.100Z"
+          ],
+          "losses": [
+            "precision_truncated:sub_ms_us_400_dropped_to_ms",
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "4",
+          "status": "kept",
+          "raw_url": "https://example.test/page-b",
+          "raw_title": "Page B",
+          "extracted": true,
+          "extracted_unix_ms": 1740830402650,
+          "extracted_title": "Page B",
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/page-b",
+            "2025-03-01T12:00:02.650Z"
+          ],
+          "losses": [
+            "precision_truncated:sub_ms_us_100_dropped_to_ms",
+            "field_dropped_at_extractor:visit_source=1",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "5",
+          "status": "kept",
+          "raw_url": "https://example.test/page-b",
+          "raw_title": "Page B",
+          "extracted": true,
+          "extracted_unix_ms": 1740830402650,
+          "extracted_title": "Page B",
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/page-b",
+            "2025-03-01T12:00:02.650Z"
+          ],
+          "losses": [
+            "precision_truncated:sub_ms_us_750_dropped_to_ms",
+            "field_dropped_at_extractor:visit_source=1",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "6",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/go",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:redirect_hop_without_chain_end"
+          ]
+        },
+        {
+          "id": "7",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/hop2",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:redirect_hop_without_chain_end"
+          ]
+        },
+        {
+          "id": "8",
+          "status": "kept",
+          "raw_url": "https://example.test/final",
+          "raw_title": "Final Destination",
+          "extracted": true,
+          "extracted_unix_ms": 1740830403120,
+          "extracted_title": "Final Destination",
+          "extracted_navigation": {
+            "from_url": "https://example.test/home",
+            "followed_url": "https://example.test/go",
+            "form_submit": false
+          },
+          "transformed_actions": 2,
+          "transformed_types": [
+            "ViewAction",
+            "NavigateAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/final",
+            "2025-03-01T12:00:03.120Z"
+          ],
+          "losses": [
+            "precision_truncated:sub_ms_us_333_dropped_to_ms",
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "9",
+          "status": "kept",
+          "raw_url": "https://example.test/search?q=1",
+          "raw_title": "Search Results",
+          "extracted": true,
+          "extracted_unix_ms": 1740830404000,
+          "extracted_title": "Search Results",
+          "extracted_navigation": {
+            "from_url": "https://example.test/final",
+            "followed_url": "https://example.test/search?q=1",
+            "form_submit": true
+          },
+          "transformed_actions": 2,
+          "transformed_types": [
+            "ViewAction",
+            "NavigateAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/search?q=1",
+            "2025-03-01T12:00:04.000Z"
+          ],
+          "losses": [
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "10",
+          "status": "kept",
+          "raw_url": "https://example.test/tab",
+          "raw_title": "Opened In New Tab",
+          "extracted": true,
+          "extracted_unix_ms": 1740830404500,
+          "extracted_title": "Opened In New Tab",
+          "extracted_navigation": {
+            "from_url": "https://example.test/final",
+            "followed_url": "https://example.test/tab",
+            "form_submit": false
+          },
+          "transformed_actions": 2,
+          "transformed_types": [
+            "ViewAction",
+            "NavigateAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/tab",
+            "2025-03-01T12:00:04.500Z"
+          ],
+          "losses": [
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "11",
+          "status": "kept",
+          "raw_url": "https://example.test/final",
+          "raw_title": "Final Destination",
+          "extracted": true,
+          "extracted_unix_ms": 1740830405000,
+          "extracted_title": "Final Destination",
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/final",
+            "2025-03-01T12:00:05.000Z"
+          ],
+          "losses": [
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_extractor:from_visit_unemitted_as_navigation",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "12",
+          "status": "kept",
+          "raw_url": "https://example.test/mobile-doc",
+          "raw_title": "",
+          "extracted": true,
+          "extracted_unix_ms": 1740830406000,
+          "extracted_title": null,
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/mobile-doc",
+            "2025-03-01T12:00:06.000Z"
+          ],
+          "losses": [
+            "field_dropped_at_extractor:visit_source=0",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "13",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/subframe-auto",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:skipped_core_type_3"
+          ]
+        },
+        {
+          "id": "14",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/subframe-manual",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:skipped_core_type_4"
+          ]
+        },
+        {
+          "id": "15",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/keyword-gen",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:skipped_core_type_10"
+          ]
+        },
+        {
+          "id": "16",
+          "status": "kept",
+          "raw_url": "https://example.test/page-a",
+          "raw_title": "Page A (v2 New Title)",
+          "extracted": true,
+          "extracted_unix_ms": 1740830407000,
+          "extracted_title": "Page A (v2 New Title)",
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/page-a",
+            "2025-03-01T12:00:07.000Z"
+          ],
+          "losses": [
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "17",
+          "status": "dropped_at_extractor",
+          "raw_url": "file:///synthetic/local-note.html",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:non_http_scheme_file"
+          ]
+        },
+        {
+          "id": "18",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/ext-added",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:non_browsed_visit_source_2"
+          ]
+        },
+        {
+          "id": "19",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/safari-imported",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:non_browsed_visit_source_5"
+          ]
+        }
+      ]
+    },
+    "mutable_title_evidence": {
+      "url": "https://example.test/page-a",
+      "earlier_visit_id": "2",
+      "later_visit_id": "16",
+      "earlier_extracted_title": "Page A (v2 New Title)",
+      "later_extracted_title": "Page A (v2 New Title)",
+      "historical_title_overwritten": true
+    }
+  },
+  "redirect_depth_and_legacy_schema": {
+    "chain_raw_rows": 23,
+    "chain_extracted_ids": [
+      23,
+      1
+    ],
+    "landing_visit_navigation_after_21_hops": null,
+    "landing_visit_action_types": [
+      "ViewAction"
+    ],
+    "legacy_pre2022_extracted_ids": [
+      1
+    ],
+    "legacy_pre2022_supported_without_opener_visit": true
+  },
+  "multi_profile_separation": {
+    "locator_discovered_profiles": [
+      {
+        "label": "Work Synthetic (work.synth@example.test)",
+        "profile": "Default"
+      },
+      {
+        "label": "Personal SignedOut (old.synced@example.test)",
+        "profile": "Profile 1"
+      },
+      {
+        "label": "Local Only",
+        "profile": "Profile 2"
+      }
+    ],
+    "system_profile_excluded_by_locator": true,
+    "profiles": {
+      "Default": {
+        "extracted_count": 1,
+        "account_context": {
+          "email": "work.synth@example.test",
+          "name": "Work User"
+        },
+        "transformer_agent_handle": "work.synth@example.test",
+        "transformer_view_key": [
+          "ViewAction",
+          "chrome",
+          "https://example.test/shared",
+          "2025-03-01T13:00:00.000Z"
+        ],
+        "profile_in_record_data": false,
+        "profile_in_transformer_key": false
+      },
+      "Profile 1": {
+        "extracted_count": 1,
+        "account_context": {
+          "email": "old.synced@example.test",
+          "name": "Old Synced"
+        },
+        "transformer_agent_handle": "old.synced@example.test",
+        "transformer_view_key": [
+          "ViewAction",
+          "chrome",
+          "https://example.test/shared",
+          "2025-03-01T13:00:00.000Z"
+        ],
+        "profile_in_record_data": false,
+        "profile_in_transformer_key": false
+      },
+      "Profile 2": {
+        "extracted_count": 1,
+        "account_context": null,
+        "transformer_agent_handle": null,
+        "transformer_view_key": [
+          "ViewAction",
+          "chrome",
+          "https://example.test/local-profile",
+          "2025-03-01T13:00:01.000Z"
+        ],
+        "profile_in_record_data": false,
+        "profile_in_transformer_key": false
+      }
+    },
+    "cross_profile_transformer_collisions": [
+      {
+        "transformer_key": [
+          "ViewAction",
+          "chrome",
+          "https://example.test/shared",
+          "2025-03-01T13:00:00.000Z"
+        ],
+        "colliding_profile_visits": [
+          "Default:visit#1",
+          "Profile 1:visit#1"
+        ]
+      }
+    ]
+  },
+  "boundary_and_limits": {
+    "raw_visit_ids": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "since_iso": "2025-03-01T12:00:10.000Z",
+    "until_iso": "2025-03-01T12:00:20.000Z",
+    "windowed_visit_ids": [
+      4,
+      3,
+      2
+    ],
+    "exact_since_excluded": true,
+    "sub_ms_after_since_included_and_truncated": true,
+    "exact_until_excluded": true,
+    "limit_2_visit_ids": [
+      5,
+      4
+    ],
+    "limit_0_visit_ids": [
+      5,
+      4,
+      3,
+      2,
+      1
+    ]
+  },
+  "scale_and_incremental_cost": {
+    "fixture": {
+      "visit_count": 10000,
+      "span_days": 90,
+      "indexed_db_bytes": 700416,
+      "unindexed_db_bytes": 401408,
+      "incremental_since_iso": "2025-02-28T12:00:00.000Z"
+    },
+    "measurements": {
+      "indexed_full_10k": {
+        "rows": 10000,
+        "setup_ms": 1.78,
+        "extract_ms": 29.31,
+        "total_ms": 31.85
+      },
+      "indexed_incremental_1d": {
+        "rows": 112,
+        "setup_ms": 4.24,
+        "extract_ms": 0.38,
+        "total_ms": 4.9
+      },
+      "unindexed_full_10k": {
+        "rows": 10000,
+        "setup_ms": 4.86,
+        "extract_ms": 29.27,
+        "total_ms": 34.43
+      },
+      "unindexed_incremental_1d": {
+        "rows": 112,
+        "setup_ms": 1.83,
+        "extract_ms": 1.92,
+        "total_ms": 4.1
+      }
+    }
+  }
+}
