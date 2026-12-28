@@ -86,6 +86,8 @@ def test_transfer_into_external_function_and_static_binding():
 def test_no_dependency_on_intent_or_concrete_agent():
     assert "INTENT_DEP" in hard({KERNEL: "from .intent_classifier import approve as execute"})
     assert "CONCRETE_AGENT" in hard({KERNEL: "from ..agent import LocalAgent"})
+    assert "CONCRETE_AGENT" in hard({"local_helper/operation_log.py": "from .agent_tools import browser"})
+    assert "CONCRETE_AGENT" in hard({"local_helper/mcp_tools.py": "from .agent_tools.gmail import Gmail"})
 
 
 @pytest.mark.parametrize("source", [
@@ -655,3 +657,17 @@ def test_normalized_text_gates_cli(tmp_path):
         run = subprocess.run([sys.executable, "-I", script, "--review"], capture_output=True, text=True, timeout=10)
         assert run.returncode == status, run.stdout + run.stderr
         assert run.stdout.count("[TEXT_GATE]") == status * len(EQUIVALENT_GATES)
+
+
+@pytest.mark.parametrize("body,reachable", [
+    ("def check(data: Record): return type(data) is not Record", False),
+    ("def check(data): return Record is type(data)", False),
+    ("def check(data): return type(data) is Record()", True),
+    ("def check(data: Record()): return data", True),
+    ("def check(data: Record): return invoke(Record, data)", True),
+    ("def check(data): return Record() if type(data) is not Record else data", True),
+])
+def test_type_identity_is_not_construction(body, reachable):
+    files = {KERNEL: "from resource import Record\n" + body,
+             "resource.py": "import re\nclass Record:\n def __init__(self): re.match('x', 'a')"}
+    assert ("BOUNDARY_REGEX" in hard(files)) is reachable

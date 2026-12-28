@@ -17,10 +17,15 @@ about_me、my_habits 读秘书记住的事（/v1/memory/facts、/v1/memory/habit
 
 环境变量：LOCAL_HELPER_URL（接口地址）、LOCAL_HELPER_READ_TOKEN（只读令牌，
 `local-helper token --name secretary --scopes read` 发的）。
+
+显式运行 python -m local_helper.mcp_server --tools 另起本机专用 stdio 入口。
+仅使用宿主设置的 LOCAL_HELPER_TOOL_URL（回环地址）、LOCAL_HELPER_TOOL_TOKEN
+和本机 /v1/tools 的授权。不复用只读令牌，不接受工具参数指定凭据或地址。
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
@@ -244,11 +249,31 @@ def build(http: httpx.Client) -> MCPServer:
 
 
 def main() -> None:
-    http = httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=60, trust_env=False,      # 直连，不走系统的代理
-                        headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_READ_TOKEN']}"})
-    server = build(http)              # 它把日志级别开到 INFO
-    logging.getLogger("httpx").setLevel(logging.WARNING)     # 不然每次查都把整条网址写到标准错误，里面有检索的词
-    server.run()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--tools", action="store_true", help="Use the dedicated loopback tool host and its own grant.")
+    if parser.parse_args().tools:
+        from .mcp_tools import LocalTools
+        from .tool_client import Client
+
+        try:
+            token = os.environ["LOCAL_HELPER_TOOL_TOKEN"]
+            if not token or not token.isascii() or not token.isprintable() or token.strip() != token:
+                raise ValueError
+            client = Client(os.environ["LOCAL_HELPER_TOOL_URL"], token)
+        except (KeyError, ValueError, httpx.InvalidURL):
+            parser.error("Set LOCAL_HELPER_TOOL_URL to the loopback host and LOCAL_HELPER_TOOL_TOKEN to its credential.")
+        try:
+            server = LocalTools(client)
+            logging.getLogger("httpx").setLevel(logging.WARNING)
+            server.run()
+        finally:
+            client.close()
+        return
+    with httpx.Client(base_url=os.environ["LOCAL_HELPER_URL"], timeout=60, trust_env=False,
+                      headers={"Authorization": f"Bearer {os.environ['LOCAL_HELPER_READ_TOKEN']}"}) as http:
+        server = build(http)
+        logging.getLogger("httpx").setLevel(logging.WARNING)  # 只读查询的 URL 里有检索词
+        server.run()
 
 
 if __name__ == "__main__":

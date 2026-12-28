@@ -12,9 +12,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ANCHORS = ("local_helper/secretary/kernel.py", "local_helper/secretary/authority.py", "local_helper/runtime.py",
-           "local_helper/execution.py", "local_helper/operations.py")
-CORE = {"kernel", "authority", "runtime", "contracts", "executor", "execution", "operations", "permissions", "submission"}
-SECRETARY_CORE = {"batches", "catalog", "changes", "dependencies", "inputs", "memory_actions", "receipts", "reminders", "session", "watches"}
+           "local_helper/execution.py", "local_helper/operations.py", "local_helper/operation_log.py")
+CORE = {"kernel", "authority", "runtime", "contracts", "executor", "execution", "operations", "permissions", "submission",
+        "operation_log", "tool_schema", "tool_protocol", "tool_api", "mcp_tools", "time_values"}
+SECRETARY_CORE = {"delegated", "batches", "catalog", "changes", "dependencies", "inputs", "memory_actions", "receipts", "reminders", "session", "watches"}
 REGEX = {"re", "regex", "re2", "google_re2", "_sre", "sre_compile"}
 INTENT = {"intent", "intents", "intent_classifier", "intent_detector", "semantic_gate", "user_intent",
           "infer_intent", "classify_intent", "detect_intent", "intent_judge"}
@@ -487,10 +488,19 @@ def dependency_graph(symbols):
     """References also matter when the callable is passed as a value."""
     edges = {full: set() for full in symbols.scopes}
     for scope in symbols.scopes.values():
+        # A bare type annotation or identity operand cannot invoke a constructor.
+        # Keep calls *within* annotations/comparisons and every escaped callable.
+        types = {arg.annotation for arg in scope.parameters if isinstance(arg.annotation, ast.Name)}
+        for comparison in (n for n in scope.nodes if isinstance(n, ast.Compare)):
+            if len(comparison.ops) == 1 and isinstance(comparison.ops[0], (ast.Is, ast.IsNot)):
+                types.update(n for n in (comparison.left, comparison.comparators[0]) if isinstance(n, ast.Name))
         for node in scope.nodes:
             if isinstance(node, (ast.Call, ast.Name, ast.Attribute)):
                 target = symbols.resolve(scope.full, name(node))
-                if target in symbols.scopes and symbols.scopes[target].owner != "<module>":
+                dest = symbols.scopes.get(target)
+                if dest and dest.owner != "<module>":
+                    if node in types and isinstance(dest.tree, ast.ClassDef):
+                        continue
                     edges[scope.full].add(target)
         parent = scope.full.rpartition(".")[0]
         if scope.owner != "<module>" and (isinstance(symbols.scopes[parent].tree, DEFS[:2])
@@ -639,8 +649,8 @@ class DependencyRules:
             if self.strict and (dest.split(".")[0] in REGEX or ref.split(".")[0] in REGEX):
                 yield s.find(node, self.pattern_rule)
             if self.core and s.full != "local_helper.runtime.configured" and (
-                    ref.startswith(("local_helper.agent.", "local_helper.models."))
-                    or ref in {"local_helper.agent", "local_helper.models"}):
+                    ref.startswith(("local_helper.agent.", "local_helper.agent_tools.", "local_helper.models."))
+                    or ref in {"local_helper.agent", "local_helper.agent_tools", "local_helper.models"}):
                 yield s.find(node, "CONCRETE_AGENT")
             if set((dest + "." + item.name + "." + ref).split(".")) & INTENT:
                 yield s.find(node, "INTENT_DEP")

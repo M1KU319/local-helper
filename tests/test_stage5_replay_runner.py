@@ -9,6 +9,7 @@ from test_stage5_replay import FIRST, ORDER, OTHER, QUOTE, issue, register, revi
 from test_stage5_replay_channels import AT, CREATE, EDIT, LIST, installed
 
 from local_helper import auth
+from local_helper.agent_tools.host import Paired
 from local_helper.reference import Runner
 
 
@@ -132,7 +133,7 @@ def test_reroute_only_before_dispatch_and_replace_the_whole_caller(env):
     venue = Venue()
     venue.offline.add("alpha")
     _, token = issue(env, [FIRST, OTHER, CREATE, LIST, EDIT])
-    client = installed(env, venue).client(token)
+    client = Paired(installed(env).client(token), register(env, venue).client(token))
     selected = []
 
     def decide(view):
@@ -165,7 +166,7 @@ def test_reroute_only_before_dispatch_and_replace_the_whole_caller(env):
         assert row["text"] == "beta 确认 2 席"
         return client.call(EDIT, dict(text="复核完成", target=row["id"], version=row["version"]))
 
-    changed = minimal(installed(env, venue).client(token))
+    changed = minimal(installed(env).client(token))
     assert changed.state == "confirmed" and changed.data["id"] == result["receipts"][-1]["data"]["id"]
     assert client.call(LIST, {}).data["items"][0]["text"] == "复核完成"
     assert env.scalar("SELECT count(*) FROM chat_turns") == 0 and len(venue.effects) == 1
