@@ -28,8 +28,22 @@ docs/我的习惯.md
 # 只删图的规则：用户用 Obsidian 改
 docs/删除规则.md
 
-# 子代理临时用的 git worktree
-.claude/worktrees/
+# Claude Code 本地指令、设置和工作目录
+CLAUDE.md
+CLAUDE.*.md
+.claude/
+.claude.json
+.mcp.json
+
+# Codex 本地指令、项目配置和技能
+AGENTS.md
+AGENTS.*.md
+CODEX.md
+CODEX.*.md
+.codex/
+.codex.json
+.codex.toml
+.agents/
 
 # macOS 自己放的
 .DS_Store
