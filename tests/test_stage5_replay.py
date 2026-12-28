@@ -8,14 +8,16 @@ from stage5_service import Booking, Offer, Venue, binding
 
 from local_helper import auth
 from local_helper.contracts import Conflict
-from local_helper.execution import Binding, Kernel, Verified, approve, grant
+from local_helper.agent_tools.host import Host
+from local_helper.operations import approve, grant
+from local_helper.tool_schema import Binding, Verified
 
 ORDER = dict(hall="loft", version="spring", seats=2)
 FIRST, OTHER, QUOTE = "venue.alpha", "venue.beta", "venue.quote"
 
 
 def register(env, venue, providers=("alpha", "beta")):
-    return Kernel(env.pool, env.http.app.state.settings, venue.tools(*providers))
+    return Host(env.pool, venue.tools(*providers))
 
 
 def issue(env, tools=(FIRST, OTHER, QUOTE), *, scopes=("read", "write"), targets=None, local_only=False, device=None):

@@ -12,18 +12,21 @@ from test_stage5_mail import NAMES, SOURCE, put
 from test_stage5_mail_gmail import ADDRESS, SECRET, Service
 from test_stage5_replay import FIRST, ORDER, QUOTE, issue, register, review
 
-from local_helper import auth, execution, operations
+from local_helper import auth, operations
+from local_helper.agent_tools import remote_mail
+from local_helper.agent_tools.host import Host
+from local_helper.tool_schema import Binding
 from local_helper.contracts import Conflict
-from local_helper.gmail import Gmail
+from local_helper.agent_tools.gmail import Gmail
 from local_helper.mail_tools import Account
 from local_helper.secretary import kernel, ledger
-from local_helper.secretary.delegated import Services
+from local_helper.agent_tools.signed import Services
 
 
 @pytest.fixture
 def host(lh, monkeypatch):
     app, env = lh.app, lh.env
-    device, token = issue(env, tools=[FIRST, QUOTE, *NAMES], device=lh.client().device_id)
+    device, token = issue(env, tools=[FIRST, QUOTE, *NAMES, "gmail.read", "gmail.accounts"], device=lh.client().device_id)
     venue, services = Venue(), Services()
     services.bind(device, token, tools=venue.tools("alpha"))
 
@@ -130,7 +133,7 @@ def test_approval_cannot_escape_its_source_or_grant(host, env, change, code):
     else:
         with env.pool.connection() as conn:
             if change == "grant":
-                execution.grant(conn, token, tools=[FIRST], local_only=False)
+                operations.grant(conn, token, tools=[FIRST], local_only=False)
             else:
                 auth.revoke_device(conn, device)
     for action in ("status", "resume", "result", "cancel"):
@@ -170,18 +173,18 @@ def test_unknown_dispatched_operation_is_reconciled_never_resent(host, env):
     assert len(venue.requests) == len(venue.effects) == 1
 
 
-@pytest.mark.parametrize("command", ["mail.accounts", "mail.read"])
+@pytest.mark.parametrize("command", ["gmail.accounts", "gmail.read"])
 def test_delivery_rechecks_live_account_and_version_without_a_second_get(host, env, command):
     app, device, token, venue, services, accept = host
     sdk = Service()
-    account = Account("box", device, NAMES, gmail=Gmail(ADDRESS, sdk, sdk.http), restricted=False)
+    account = remote_mail.Account("box", device, frozenset({"gmail.accounts", "gmail.read"}), gmail=Gmail(ADDRESS, sdk, sdk.http), restricted=False)
     current = [account]
-    services.bind(device, token, accounts=lambda: tuple(current), tools=venue.tools("alpha"))
+    services.bind(device, token, remote_accounts=lambda: tuple(current), tools=venue.tools("alpha"))
     run, gates = accept()
     client = services.client(app, run, **gates)
-    args = {} if command == "mail.accounts" else {"account": "box", "id": "one"}
+    args = {} if command == "gmail.accounts" else {"account": "box", "id": "one"}
     result = client.call(command, args)
-    if command == "mail.read":
+    if command == "gmail.read":
         assert result.state == "waiting" and sdk.calls == []
         review(env, token, result.operation_id, command, args, bound=account.binding(command))
         result = client.call(command, args, result.operation_id)
@@ -252,12 +255,12 @@ def test_signed_ban_stops_both_paths_after_approval(lh, host, env):
     app, device, token, venue, services, accept = host
 
     def binding(order):
-        return execution.Binding(order.hall, "remind", order.version)
+        return Binding(order.hall, "remind", order.version)
 
     first = replace(list(venue.tools("alpha"))[1], bind=binding)
     services.bind(device, token, tools=[first])
     run, gates = accept()
-    direct = execution.Kernel(env.pool, app.s, [first], guard=local_tools.guard).client(token)
+    direct = Host(env.pool, [first], guard=local_tools.guard).client(token)
     chat = services.client(app, run, **gates)
     pending = [client.call(FIRST, ORDER) for client in (direct, chat)]
     for request in pending:
@@ -298,7 +301,7 @@ def test_previously_delivered_mail_rechecks_exact_version_at_dispatch(host, env)
 
 def test_signed_browser_disclosure_rechecked_after_preview(host, task, env):
     from errand.driver import BrowserUse
-    from local_helper import browser_tools
+    from local_helper.agent_tools import browser as browser_tools
 
     app, device, token, _, services, accept = host
     synthetic, *_ = task()
@@ -317,7 +320,7 @@ def test_signed_browser_disclosure_rechecked_after_preview(host, task, env):
     session.start("青岛。靠窗。", target=URL)
     names = [t.name for t in browser_tools.tools(session)]
     with env.pool.connection() as conn:
-        execution.grant(conn, token, tools=names, local_only=False)
+        operations.grant(conn, token, tools=names, local_only=False)
 
     def outbound(conn):
         if prompts:
@@ -350,20 +353,25 @@ def test_ordinary_api_and_signed_restarts_need_no_plaintext_credentials_in_stora
     services.close()
 
     def api():
-        return create_tools_app(app.s, env.ctx.blobs, adapters=venue.tools("alpha"))
+        return create_tools_app(app.s, env.ctx.blobs)
 
     with TestClient(api()) as http:
         ordinary = Script("", token, http=http)
         assert ordinary.status(signed_id).code == "not_found"
-        pending = ordinary.call(FIRST, ORDER)
-        assert pending.state == "waiting"
+        assert ordinary.call(FIRST, ORDER).code == "tool_unavailable"
+    independent = register(env, venue).client(token)
+    pending = independent.call(FIRST, ORDER)
+    assert pending.state == "waiting"
     for key in (pending.operation_id, signed_id):
         review(env, token, key)
     with TestClient(api()) as http:
         ordinary = Script("", token, http=http)
-        assert ordinary.call(FIRST, ORDER, signed_id).code == "not_found"
-        assert ordinary.call(FIRST, ORDER, pending.operation_id).state == "confirmed"
-        assert ordinary.status(pending.operation_id).state == "confirmed"
+        assert ordinary.call(FIRST, ORDER, signed_id).code == "tool_unavailable"
+        assert ordinary.status(pending.operation_id).code == "tool_unavailable"
+    again = register(env, venue).client(token)
+    assert again.call(FIRST, ORDER, signed_id).code == "not_found"
+    assert again.call(FIRST, ORDER, pending.operation_id).state == "confirmed"
+    assert again.status(pending.operation_id).state == "confirmed"
     restarted = Services()
     restarted.bind(device, token, tools=venue.tools("alpha"))
     assert restarted.operation(app, device, signed_id, "resume", ORDER).state == "confirmed"

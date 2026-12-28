@@ -15,8 +15,9 @@ from test_errand_form import browser  # noqa: F401
 from errand import submission
 from errand.driver import BrowserUse
 from local_helper import auth
-from local_helper.browser_tools import BrowserSession, tools
-from local_helper.execution import Kernel, grant
+from local_helper.agent_tools.browser import BrowserSession, tools
+from local_helper.agent_tools.host import Host as AgentHost
+from local_helper.operations import grant
 
 
 # Only replace the environment outside this project. The JS handler still has
@@ -91,7 +92,7 @@ export function closeBrowserRuntime() {}
         registered = tools(host)
         with env.pool.connection() as conn:
             grant(conn, token, tools=[t.name for t in registered], local_only=local_only)
-        client = Kernel(env.pool, None, registered).client(token)
+        client = AgentHost(env.pool, registered).client(token)
         return host, client, ledger, token
 
     yield start
@@ -147,8 +148,8 @@ def prepared(host, client):
 
 
 def test_approval_does_not_mean_completed(task, env):
-    from local_helper.browser_tools import Control
-    from local_helper.execution import approve
+    from local_helper.agent_tools.browser import Control
+    from local_helper.operations import approve
 
     host, client, ledger, token = task()
     submit = prepared(host, client)
@@ -268,8 +269,8 @@ def test_no_second_submission_through_other_entry(tmp_path, task, legacy_first):
 
 @pytest.mark.parametrize("change", ["page", "roles"])
 def test_approval_bound_to_content_and_grant(task, env, change):
-    from local_helper.browser_tools import Control
-    from local_helper.execution import approve
+    from local_helper.agent_tools.browser import Control
+    from local_helper.operations import approve
 
     host, client, _, token = task()
     submit = prepared(host, client)
@@ -372,7 +373,7 @@ def test_unknown_operation_cannot_cross_device_and_audit_must_be_durable(task, e
         device = auth.create_device(conn, "other", "server")
         token = auth.create_token(conn, device, ["read", "write"])
         grant(conn, token, tools=[t.name for t in registered], local_only=False)
-    other = Kernel(env.pool, None, registered).client(token)
+    other = AgentHost(env.pool, registered).client(token)
     assert other.call("browser.observe", {}).code == "scope_denied"
     assert other.call("browser.pause", {}).code == "scope_denied"
     assert not submission.held(host.run)
@@ -383,14 +384,16 @@ def test_unknown_operation_cannot_cross_device_and_audit_must_be_durable(task, e
     assert actions(host) == [["open", URL]]
 
 
-def test_do_tools_uses_the_same_host_and_operation_receipts(task, env):
+def test_do_tools_is_local_and_cannot_reach_the_browser_or_its_receipts(task, env):
     from fastapi import FastAPI
     from test_direct import serving
-    from local_helper import tool_api
+    from local_helper import local_tools, tool_api
 
-    host, _, _, token = task()
+    host, caller, _, token = task()
+    with env.pool.connection() as conn:
+        grant(conn, token, tools=["reminders.list", *[t.name for t in tools(host)]], local_only=False)
     app = FastAPI()
-    tool_api.install(app, env.pool, None, env.ctx.blobs, tools(host))
+    tool_api.install(app, local_tools.LocalData(env.pool, env.http.app.state.settings, env.ctx.blobs))
     script = Path(__file__).resolve().parents[1] / "do"
     with serving(app) as url:
         def cli(*argv, body=None):
@@ -401,25 +404,36 @@ def test_do_tools_uses_the_same_host_and_operation_receipts(task, env):
             assert token not in result.stdout + result.stderr
             return result.stdout if "--help" in argv else json.loads(result.stdout)
         assert "describe" in cli("--help")
-        assert {t["name"] for t in cli("list")} == {t.name for t in tools(host)}
-        assert cli("describe", "browser.open")["effect"] == "external"
-        result = cli("call", "browser.open", body={"url":URL})
-        assert result["state"] == "confirmed", result
-        ident = result["operation_id"]
-        assert cli("status", ident)["state"] == "confirmed"
-        assert cli("result", ident)["replayed"]
-        assert cli("call", "browser.open", "--id", ident, body={"url":URL})["replayed"]
-        assert cli("call", "browser.observe", body={})["data"]["version"] == result["data"]["version"]
-        pending = cli("call", "browser.open", body={"url":"https://other.test/"})
-        assert pending["state"] == "waiting"
-        assert cli("cancel", pending["operation_id"])["state"] == "cancelled"
+        assert {t["name"] for t in cli("list")} == {"reminders.list"}
+        assert cli("describe", "reminders.list")["effect"] == "read"
+        ready = cli("call", "reminders.list", body={})
+        assert ready["state"] == "confirmed"
+        local_key = ready["operation_id"]
+        assert cli("status", local_key)["state"] == "confirmed"
+        assert cli("result", local_key)["replayed"]
+        assert cli("call", "reminders.list", "--id", local_key, body={})["replayed"]
+        assert cli("call", "browser.open", body={"url":URL})["code"] == "tool_unavailable"
+        assert not actions(host)
+        assert caller.describe_tool("browser.open")["effect"] == "external"
+        result = caller.call("browser.open", {"url":URL})
+        assert result.state == "confirmed"
+        ident = result.operation_id
+        assert caller.status(ident).state == "confirmed"
+        assert caller.result(ident).replayed
+        assert caller.call("browser.open", {"url":URL}, ident).replayed
+        assert caller.call("browser.observe", {}).data["version"] == result.data["version"]
+        pending = caller.call("browser.open", {"url":"https://other.test/"})
+        assert pending.state == "waiting"
+        for cmd in ("status", "cancel", "result"):
+            assert cli(cmd, pending.operation_id)["code"] == "tool_unavailable"
+        assert caller.cancel(pending.operation_id).state == "cancelled"
         assert actions(host) == [["open", URL]]
 
 
 @pytest.mark.parametrize("api_first", [False, True])
 def test_same_provider_effect_across_api_and_browser(task, env, api_first):
-    from local_helper.browser_tools import Empty, address
-    from local_helper.execution import Binding, Tool, Verified
+    from local_helper.agent_tools.browser import Empty, address
+    from local_helper.tool_schema import Binding, Tool, Verified
 
     prompts, provider = [], []
     host, _, _, token = task(approve=lambda review: prompts.append(review) is None)
@@ -436,7 +450,7 @@ def test_same_provider_effect_across_api_and_browser(task, env, api_first):
     registered = (*tools(host), api)
     with env.pool.connection() as conn:
         grant(conn, token, tools=[t.name for t in registered], local_only=False)
-    client = Kernel(env.pool, None, registered).client(token)
+    client = AgentHost(env.pool, registered).client(token)
     proposal = prepared(host, client)
     if api_first:
         assert client.call("provider.submit", {}).state == "unknown"

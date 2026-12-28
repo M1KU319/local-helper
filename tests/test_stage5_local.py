@@ -10,7 +10,7 @@ import pytest
 
 from local_helper import auth, local_tools
 from local_helper.contracts import Conflict
-from local_helper.execution import grant
+from local_helper.operations import grant
 from local_helper.secretary import FACT, memory
 from local_helper.tool_client import Client
 from test_agent_kernel import lh
@@ -237,6 +237,7 @@ def test_cannot_skip_source_recheck_by_switching_hosts(lh, monkeypatch):
     from stage5_service import Venue
     from test_stage5_replay import FIRST, ORDER, issue, proposed, register
     from test_stage5_replay_channels import installed
+    from local_helper.agent_tools.host import Host
 
     from test_secretary_memory import fact, say
 
@@ -246,8 +247,8 @@ def test_cannot_skip_source_recheck_by_switching_hosts(lh, monkeypatch):
     public, = device.memory()
     venue = Venue()
     _, token = issue(lh.env, [FIRST, "memory.list"])
-    guarded = installed(lh.env, venue).client(token)
-    result = guarded.call("memory.list", {"ids": [public["id"]]})
+    guarded = Host(lh.env.pool, venue.tools("alpha"), guard=local_tools.guard).client(token)
+    result = installed(lh.env).client(token).call("memory.list", {"ids": [public["id"]]})
     assert result.state == "confirmed" and len(result.data["items"]) == 1
     key = proposed(lh.env, guarded, token)
     unguarded = register(lh.env, venue).client(token)

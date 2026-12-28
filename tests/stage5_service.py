@@ -6,7 +6,8 @@ from threading import Lock
 from pydantic import Field
 
 from local_helper.contracts import Conflict, Contract
-from local_helper.execution import Binding, Call, Tool, Verified
+from local_helper.agent_tools.host import Permission
+from local_helper.tool_schema import Binding, Tool, Verified
 
 
 class Hall(Contract):
@@ -51,7 +52,7 @@ class Venue:
         self.before = self.after = None
         self.mode = "confirmed"
 
-    def quote(self, call: Call, args: Hall) -> Offer:
+    def quote(self, call: Permission, args: Hall) -> Offer:
         call.require(args.hall)
         if args.hall not in self.offers:
             raise Conflict("no_hall", retryable=False)
@@ -64,7 +65,7 @@ class Venue:
         self.reads.append(args.model_dump())
         return offer
 
-    def book(self, provider, call: Call, args: Booking):
+    def book(self, provider, call: Permission, args: Booking):
         offer = self.quote(call, args)
         if offer.version != args.version:
             raise Conflict("stale_offer", version=offer.version)

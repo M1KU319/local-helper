@@ -16,9 +16,9 @@ from pydantic import Field
 from errand import controls, dispatch, gate, sites, submission
 from errand.driver import BrowserUse, Rejected
 
-from .contracts import Conflict, Contract
-from .erase import ERRAND_ID
-from .execution import Binding, Call, Tool, Verified
+from ..contracts import Conflict, Contract
+from ..erase import ERRAND_ID
+from ..tool_schema import Binding, Tool, Verified
 
 
 class Empty(Contract):
@@ -282,7 +282,7 @@ class BrowserSession:
         call.require(address(st["url"]))
         return st, self._version(st, expected)
 
-    def execute(self, call: Call, args):
+    def execute(self, call, args):
         with self.lock, gate.host(self.run, self.append):
             if call.device_id != self.device_id:
                 raise Conflict("scope_denied", retryable=False)

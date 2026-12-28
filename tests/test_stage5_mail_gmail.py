@@ -1,14 +1,20 @@
 """Official Google client Resource/HttpRequest surface with synthetic responses only."""
 import base64
 from dataclasses import replace
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
-from local_helper import execution
+from local_helper import auth, local_tools, mail_tools, operations
 from local_helper.contracts import Conflict
-from local_helper.gmail import Gmail
-from local_helper.mail_tools import Account
-from test_stage5_mail import Host, NAMES, RAW, put
+from local_helper.agent_tools.gmail import Gmail
+from local_helper.agent_tools.host import Host
+from local_helper.agent_tools.remote_mail import Account, tools
+from test_stage5_mail import NAMES as LOCAL_NAMES, RAW, SOURCE, put
+
+NAMES = frozenset("gmail." + s for s in ("accounts", "search", "read", "thread", "attachments", "attachment"))
 
 
 ADDRESS = "pinned@example.org"
@@ -101,14 +107,30 @@ class Service:
         return Endpoint(self, "messages")
 
 
-class Remote(Host):
+class Remote:
     def __init__(self, env, *, restricted=False):
-        super().__init__(env)
+        self.env = env
+        with env.pool.connection() as conn:
+            self.owner = auth.create_device(conn, "synthetic", "server")
+            self.token = auth.create_token(conn, self.owner, ["read"])
         self.sdk = Service()
         self.account = Account("box", self.owner, NAMES, restricted=restricted,
                                gmail=Gmail(ADDRESS, self.sdk, self.sdk.http))
-        self.current.append(self.account)
-        self.grant(local_only=False, targets=["mail:box"])
+        self.current = [self.account]
+        self.client = Host(env.pool, tools(lambda: tuple(self.current))).client(self.token)
+        self.grant(local_only=False, targets=["gmail:box"])
+
+    def grant(self, **options):
+        with self.env.pool.connection() as conn:
+            operations.grant(conn, self.token, tools=NAMES, **options)
+
+    def call(self, op, **args):
+        return self.client.call("gmail." + op, {"account": "box", **args} if op != "accounts" else args)
+
+    def ok(self, op, **args):
+        receipt = self.call(op, **args)
+        assert receipt.state == "confirmed" and receipt.code == "ok", receipt
+        return receipt.data
 
     def start(self, op, **kwargs):
         prev = list(self.sdk.calls)
@@ -119,13 +141,13 @@ class Remote(Host):
 
     def allow(self, op, key, **kwargs):
         with self.env.pool.connection() as conn:
-            name = "mail." + op
-            execution.approve(conn, self.token, key, name, dict(account="box", **kwargs), self.account.binding(name))
+            name = "gmail." + op
+            operations.approve(conn, self.token, key, name, dict(account="box", **kwargs), self.account.binding(name))
 
     def run(self, op, **kwargs):
         key = self.start(op, **kwargs)
         self.allow(op, key, **kwargs)
-        return self.client.call("mail." + op, dict(account="box", **kwargs), key, timeout=4)
+        return self.client.call("gmail." + op, dict(account="box", **kwargs), key, timeout=4)
 
     def data(self, op, **kwargs):
         receipt = self.run(op, **kwargs)
@@ -144,7 +166,7 @@ def test_sdk_query_approval_pagination_and_replay(env):
     assert not h.sdk.calls
     h.allow("search", key, q=QUERY, limit=1)
     args = dict(account="box", q=QUERY, limit=1)
-    first = h.client.call("mail.search", args, key, timeout=4)
+    first = h.client.call("gmail.search", args, key, timeout=4)
     assert first.state == "confirmed", first
     data = first.data
     assert data["revision"] == "12345" and data["provider"] == "gmail" and data["last_received_ms"] is None
@@ -156,7 +178,7 @@ def test_sdk_query_approval_pagination_and_replay(env):
     assert h.sdk.calls[1][1] == dict(userId=ADDRESS, maxResults=1, q=QUERY)
     assert h.sdk.calls[2][1]["format"] == "metadata" and h.sdk.calls[2][1]["id"] == "one"
     assert len(h.sdk.timeouts) == 4 and all(0 < t <= 4 for t in h.sdk.timeouts)
-    assert h.client.call("mail.search", args, key).data is None
+    assert h.client.call("gmail.search", args, key).data is None
     cursor = data["next_cursor"]
     assert h.call("search", q="not approved", cursor=cursor).code == "invalid_cursor"
     assert len(h.sdk.calls) == 4
@@ -256,7 +278,7 @@ def test_sdk_denies_mismatches_and_sanitizes_errors(env, change, code):
 def test_before_get_enforce_target_rebinding_and_local_only(env):
     h = Remote(env)
     assert h.call("read", id="../../different").code == "mail_invalid_id"
-    h.grant(local_only=False, targets=["mail:other"])
+    h.grant(local_only=False, targets=["gmail:other"])
     assert h.call("search", q=QUERY).code == "scope_denied"
     assert h.ok("accounts")["accounts"] == []
     h.grant()
@@ -265,7 +287,7 @@ def test_before_get_enforce_target_rebinding_and_local_only(env):
     key = h.start("search", q=QUERY)
     h.allow("search", key, q=QUERY)
     h.current[:] = [replace(h.account, gmail=replace(h.account.gmail, address="another@example.org"))]
-    receipt = h.client.call("mail.search", dict(account="box", q=QUERY), key)
+    receipt = h.client.call("gmail.search", dict(account="box", q=QUERY), key)
     assert receipt.code == "binding_changed" and not h.sdk.calls
     h.current.clear()
     assert h.call("search", q=QUERY).code == "mail_unauthorized" and not h.sdk.calls
@@ -288,9 +310,13 @@ def test_restricted_delivery_stops_later_remote_reads(env, provider):
     h = Remote(env, restricted=True)
     if provider == "local":
         key = put(env, "secret")
-        h.local("private")
-        h.grant(local_only=False)
-        assert h.ok("read", account="private", id=key)["body"]
+        collector = env.scalar("SELECT device_id FROM sources WHERE source_id=%s", SOURCE)
+        box = mail_tools.Account("private", h.owner, LOCAL_NAMES, SOURCE, collector)
+        with env.pool.connection() as conn:
+            operations.grant(conn, h.token, tools=NAMES | LOCAL_NAMES, local_only=False)
+        local = local_tools.LocalData(env.pool, None, env.ctx.blobs, accounts=lambda: (box,)).client(h.token)
+        receipt = local.call("mail.read", {"account": "private", "id": key})
+        assert receipt.state == "confirmed" and receipt.code == "ok" and receipt.data["body"]
     else:
         assert h.data("read", id="one")["body"] == SECRET
     prev = list(h.sdk.calls)
@@ -301,9 +327,54 @@ def test_restricted_delivery_stops_later_remote_reads(env, provider):
 @pytest.mark.parametrize("operation", ["draft", "send", "delete"])
 def test_read_only_account_never_provides_mail_writes(env, operation):
     host = Remote(env)
-    assert "mail." + operation not in {item["name"] for item in host.client.list_tools()}
+    assert "gmail." + operation not in {item["name"] for item in host.client.list_tools()}
     attempt = host.call(operation, id="one")
     assert (attempt.state, attempt.code) == ("failed", "tool_unavailable")
     assert not host.sdk.calls
     assert host.data("read", id="one")["body"] == SECRET
     assert {method for method, _ in host.sdk.calls} == {"profile", "messages"}
+
+
+def test_alias_does_not_share_grants_or_install_providers_across_hosts(env):
+    h = Remote(env)
+    key = put(env, "separate")
+    collector = env.scalar("SELECT device_id FROM sources WHERE source_id=%s", SOURCE)
+    box = mail_tools.Account("box", h.owner, LOCAL_NAMES, SOURCE, collector, restricted=False)
+    accounts = [box]
+    local = local_tools.LocalData(env.pool, None, env.ctx.blobs, accounts=lambda: accounts).client(h.token)
+    with env.pool.connection() as conn:
+        operations.grant(conn, h.token, tools=NAMES | LOCAL_NAMES, local_only=False, targets=["mail:box"])
+    assert {t["name"] for t in local.list_tools()} == LOCAL_NAMES
+    assert {t["name"] for t in h.client.list_tools()} == NAMES
+    assert local.call("mail.read", dict(account="box", id=key)).data["body"]
+    assert h.ok("accounts")["accounts"] == []
+    assert h.call("read", id="one").code == "scope_denied"
+    with env.pool.connection() as conn:
+        operations.grant(conn, h.token, tools=NAMES | LOCAL_NAMES, local_only=False, targets=["gmail:box"])
+    assert local.call("mail.read", dict(account="box", id=key)).code == "scope_denied"
+    assert h.call("read", id="one").code == "approval_required"
+    accounts[:] = [h.account]
+    h.current[:] = [box]
+    assert local.call("mail.accounts", {}).code == "mail_unauthorized"
+    assert h.call("accounts").code == "mail_unauthorized"
+    assert not h.sdk.calls
+
+
+@pytest.mark.parametrize("module,forbidden", [
+    ("local_helper.mail_tools", ("local_helper.agent", "local_helper.gmail", "local_helper.browser",
+                                  "local_helper.gateway", "local_helper.runtime", "errand.")),
+    ("local_helper.agent_tools.remote_mail", ("local_helper.mail_tools", "local_helper.execution",
+                                              "local_helper.operations", "local_helper.agent_tools.host",
+                                              "local_helper.secretary", "local_helper.db", "psycopg")),
+])
+def test_mail_providers_import_independently(module, forbidden):
+    # pytest has already imported both. Exercise an empty interpreter against this copy.
+    probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+__import__(sys.argv[2])
+unexpected = [name for name in sys.modules if name.startswith(tuple(sys.argv[3:]))]
+assert not unexpected, unexpected
+"""
+    subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(Path(__file__).resolve().parents[1]),
+                    module, *forbidden], check=True)

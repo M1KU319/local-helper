@@ -54,7 +54,7 @@ def test_same_text_cannot_silently_drop_requested_mask(env):
 def test_invalid_provider_evidence_cannot_confirm_or_disclose_extras(env):
     from stage5_service import Ticket, Venue
     from test_stage5_replay import FIRST, ORDER, OTHER, issue, proposed, register
-    from local_helper.execution import Verified
+    from local_helper.tool_schema import Verified
 
     class Internal(Ticket):
         confidential: str

@@ -2366,6 +2366,7 @@ class Gateway:
             stopped = isinstance(e, (GeneratorExit, Cancelled)) or bool(abort and abort.fired)   # 断开连接引起的错也算停止
             rec.update(status="failed", error="cancelled" if stopped else error_text(e),
                        error_code="cancelled" if stopped else error_code(e), cloud_called=state["called"])
+            rec.pop("_direct", None)
             if isinstance(e, ContextLimit):
                 rec["budget_rejection"] = e.evidence
             if raw:                                  # 云端已经答了一半：答到哪儿也留着

@@ -10,10 +10,9 @@ from pydantic import Field, FiniteFloat
 from . import erase, ingest, operations, query
 from .blobstore import blob_key
 from .contracts import Conflict, Contract
-from .execution import Tool
+from .tool_schema import Tool
 from .projections import errand
-from .secretary import when
-from .secretary.tools import instant
+from .time_values import TIME_ERRORS, zone
 
 Key = Annotated[str, Field(min_length=1, max_length=512)]
 Row = TypeVar("Row")
@@ -167,17 +166,6 @@ class Job(Reference):
     steps: list[Step]
 
 
-class Convert(Contract):
-    at: Key = Field(description="ISO date or timestamp. Give a numeric offset for an ambiguous wall time.")
-    zone: Key = Field(description="Input IANA zone when at has no offset.")
-    to: Key = Field(description="Destination IANA zone.")
-
-
-class Instant(Contract):
-    local: str
-    utc: str
-
-
 def target(source, kind):
     return f"records:{kind}:{source}"
 
@@ -240,18 +228,6 @@ def _sync(call, req):
                 dimensions=query._chunks_dim(call.conn) if vector else None)
 
 
-def _zone(name):
-    try:
-        return when.zone(name)
-    except ValueError:
-        raise Conflict("invalid_zone", zone=name) from None
-
-
-def _convert(call, req):
-    moment = instant(req.at, _zone(req.zone))
-    return Instant(local=moment.astimezone(_zone(req.to)).isoformat(), utc=moment.isoformat())
-
-
 def _search(conn, request, **filters):
     if isinstance(request, FullText):
         if not request.text.strip():
@@ -286,7 +262,7 @@ def _page(call, req):
     filters = dict(source=req.source, t_from=start, t_to=end)
     if isinstance(req, Calendar):
         rows = query.list_events(conn, **filters, limit=req.limit + 1, offset=offset, type_="calendar",
-                                 identifier=req.identifier, tz=_zone(req.zone))
+                                 identifier=req.identifier, tz=zone(req.zone))
     elif isinstance(req, Search):
         rows = _search(conn, req.query, **filters, kinds=[req.kind], limit=offset + req.limit + 1)[offset:]
     else:
@@ -363,6 +339,8 @@ def _local(read):
             elif isinstance(value, (Page, Sync)) and _stream(call, req) != value.stream:
                 raise Conflict("stale")
         call.protect()
+        if call.context:
+            call.delivered(observed(value))
         return value
     return protected
 
@@ -382,8 +360,6 @@ def tools(blobs):
     page = {"invalid_cursor": "Use next with unchanged scope and selection.", "stale_cursor": "Restart this selection."}
     window = {**scope, **page, "invalid_time": "Use ISO-8601 timestamps.", "invalid_interval": "end must follow start.",
               "stale_index": "The index is behind the ledger. Inspect sync.status and retry after projection."}
-    time_errors = {"invalid_zone": "Use an IANA zone.", "ambiguous_time": "Include the UTC offset.",
-                   "nonexistent_time": "The local wall time is in a clock gap.", "invalid_time": "Supply an ISO time."}
     return [
         Tool("records.sources", "List authorized source/kind pairs. Separate adapters serve mail and secretary data.",
              Paging, Items[Stream], _local(_sources), resource="records", errors=page, evidence=("items",)),
@@ -399,12 +375,10 @@ def tools(blobs):
              Chunk, Bytes, _local(lambda c, a: _file(c, a, blobs)), resource="files", evidence=("seq", "sha256", "offset"),
              errors={**stale, "file_unavailable": "Restore the local blob store.", "invalid_offset": "Check byte_size."}),
         Tool("calendar.events", "Read overlapping local calendar events, including all-day events. No calendar write access.",
-             Calendar, Page[Event], _local(_page), resource="calendar", errors={**window, **time_errors},
+             Calendar, Page[Event], _local(_page), resource="calendar", errors={**window, **TIME_ERRORS},
              evidence=("items", "indexed_through", "stream")),
         Tool("sync.status", "Source freshness and projection checkpoints. A missing index has not been built.",
              Source, Sync, _local(_sync), resource="sync", errors=scope, evidence=("stream", "indexes")),
         Tool("jobs.status", "Inspect recorded steps of a current ledger version. Empty means no retained step, not completion.",
              Reference, Job, _local(_jobs), resource="jobs", errors=stale, evidence=("seq", "steps")),
-        Tool("time.convert", "Convert an explicit instant between time zones.", Convert, Instant, _convert,
-             resource="time", errors=time_errors, evidence=("utc", "local")),
     ]

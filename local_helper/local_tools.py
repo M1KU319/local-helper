@@ -4,15 +4,20 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
 from . import erase, operations
 from .contracts import Change, Conflict, Contract, Create, Move, Query, Remember, Rename, Schedule, TimePreference
-from .execution import Call, Tool
+from .operation_log import Grants
+from .tool_schema import Tool
 from .secretary import (FACT, HABIT, INBOX, REMINDER, SOURCE, authority, catalog, changes, consent,
                         ledger, memory)
+
+
+if TYPE_CHECKING:
+    from .execution import Call
 
 
 class Reminders(Query):
@@ -327,3 +332,23 @@ def tools(blobs):
                            errors={**EDIT_ERRORS, **errors}, connection=write if resource == "memory" else read,
                            recover=_recover))
     return result
+
+
+class LocalData(Grants):
+    """The closed set of local-helper resources installed at application startup."""
+
+    def __init__(self, pool, settings, blobs, *, accounts=None, gate=None, context=(), allowed=None):
+        from . import archive_tools
+
+        self.settings = settings
+        entries = [*tools(blobs), *archive_tools.tools(blobs)]
+        if accounts is not None:
+            from .mail_tools import tools as local_mail
+            entries.extend(local_mail(blobs, accounts))
+        if allowed is not None:
+            entries = [t for t in entries if t.name in allowed]
+        super().__init__(pool, entries, gate, context)
+
+    def client(self, token: str):
+        from .execution import Client
+        return Client(self, operations.owner(token))

@@ -180,13 +180,14 @@ def close_interrupted(pool: ConnectionPool, store: BlobStore, max_bytes: int) ->
             log.warning("接口重启前没答完：%s 第 %d 轮，补写了 interrupted", p["conversation"], p["turn"])
 
 
-def create_tools_app(settings: Settings | None = None, blobs: BlobStore | None = None, *, adapters=()) -> FastAPI:
+def create_tools_app(settings: Settings | None = None, blobs: BlobStore | None = None, *, accounts=None) -> FastAPI:
     """Standalone tool host. Only the full API owns interrupted chat recovery."""
     settings = settings or Settings.from_env()
-    return _host(settings, blobs or BlobStore(settings.blob_dir), adapters, recover_chat=False)
+    return _host(settings, blobs or BlobStore(settings.blob_dir), accounts, recover_chat=False)
 
 
-def _host(settings: Settings, store: BlobStore, adapters, *, recover_chat: bool) -> FastAPI:
+def _host(settings: Settings, store: BlobStore, accounts, *, recover_chat: bool) -> FastAPI:
+    from .local_tools import LocalData
     from .tool_api import install
 
     pool = make_pool(settings.dsn)
@@ -213,12 +214,12 @@ def _host(settings: Settings, store: BlobStore, adapters, *, recover_chat: bool)
         return JSONResponse({"detail": [{k: x[k] for k in ("type", "loc", "msg")} for x in e.errors()]}, 422)
 
     app.state.pool, app.state.blobs, app.state.settings = pool, store, settings
-    install(app, pool, settings, store, adapters)
+    install(app, LocalData(pool, settings, store, accounts=accounts))
     return app
 
 
 def create_app(settings: Settings | None = None, embedder: Embedder | None | object = _UNSET,
-               blobs: BlobStore | None = None, *, adapters=()) -> FastAPI:
+               blobs: BlobStore | None = None, *, accounts=None) -> FastAPI:
     from . import gateway
     from .cloud import make_cloud
     from .embedder import make_embedder
@@ -229,7 +230,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     store = blobs or BlobStore(settings.blob_dir)
     emb: Embedder | None = make_embedder(settings) if embedder is _UNSET else embedder  # type: ignore[assignment]
     ctx = Ctx(blobs=store, embedder=emb, vision=make_vision(settings), diary=Path(settings.diary_dir), sends_out=settings.sends_out)
-    app = _host(settings, store, adapters, recover_chat=True)
+    app = _host(settings, store, accounts, recover_chat=True)
     pool = app.state.pool
     app.state.ctx = ctx
     app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None

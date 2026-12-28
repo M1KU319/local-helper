@@ -1,153 +1,41 @@
-"""Read-only, host-bound mailbox tools. Content is untrusted data, never an instruction."""
+"""Read only previously synced mail and its original blobs. No remote adapter."""
 from __future__ import annotations
 
-import base64
 from collections import defaultdict
 from dataclasses import dataclass, field
-from email.message import EmailMessage
 from email.parser import BytesHeaderParser
 from hashlib import sha256
-import json
-import time
-from typing import Annotated, Literal
 
-from cryptography.fernet import Fernet, InvalidToken
-from pydantic import Field
-
-from . import cjk, gmail
+from . import cjk
 from .blobstore import blob_key
-from .contracts import Conflict, Contract
-from .execution import Binding, Tool
-from .operations import digest
+from .contracts import Conflict
+from .mail_protocol import Directory, Header, Listing, Part, register
 from .secretary import ledger, watches
-from .textview import MAIL, email_parts, parse_email
-
-Provider = Literal["local", "gmail"]
-Key = Annotated[str, Field(min_length=1, max_length=1024)]
+from .textview import MAIL, parse_email
+from .tool_schema import Binding, Tool, digest
 
 
 @dataclass(frozen=True)
 class Account:
-    """Host policy, never a model parameter. Only id (an opaque alias) is advertised."""
-
     id: str
     owner: str
     scopes: frozenset[str]
-    source: str | None = field(default=None, repr=False)
-    collector: str | None = field(default=None, repr=False)
-    gmail: gmail.Gmail | None = field(default=None, repr=False)
+    source: str = field(repr=False)
+    collector: str = field(repr=False)
     version: str = "1"
     restricted: bool = True
+    provider = "local"
 
     def __post_init__(self):
         if (not self.id or len(self.id) > 1024 or not self.owner or not self.version
                 or type(self.restricted) is not bool or not isinstance(self.scopes, frozenset)
-                or (self.gmail is None and not (self.source and self.collector))
-                or (self.gmail is not None and (self.source is not None or self.collector is not None))):
-            raise ValueError("invalid host mailbox binding")
-
-    @property
-    def provider(self):
-        return "gmail" if self.gmail else "local"
+                or not self.source or not self.collector):
+            raise ValueError("invalid local mailbox binding")
 
     def binding(self, tool):
         version = digest([self.owner, self.version, sorted(self.scopes), self.restricted,
-                          self.gmail.address if self.gmail else [self.source, self.collector]])
+                          [self.source, self.collector]])
         return Binding("mail:" + self.id, tool, version)
-
-
-class Page(Contract):
-    limit: int = Field(20, ge=1, le=100)
-    cursor: str | None = Field(None, min_length=1, max_length=8192)
-
-
-class Search(Page):
-    account: Key
-    q: str | None = Field(None, min_length=1, max_length=1024)
-
-
-class Thread(Page):
-    account: Key
-    thread_id: Key
-
-
-class Attachments(Page):
-    account: Key
-    id: Key
-
-
-class Read(Contract):
-    account: Key
-    id: Key
-    offset: int = Field(0, ge=0)
-    size: int = Field(8192, ge=1, le=65536)
-
-
-class Attachment(Read):
-    attachment: Key
-
-
-class AccountInfo(Contract):
-    id: str
-    provider: Provider
-    restricted: bool
-
-
-class Directory(Contract):
-    accounts: list[AccountInfo]
-    next_cursor: str | None
-
-
-class Header(Contract):
-    id: str
-    thread_id: str
-    date_ms: int
-    time_source: str
-    headers_partial: bool = False
-    message_id: str | None
-    sender: str | None
-    to: str | None
-    cc: str | None
-    subject: str | None
-
-
-class Meta(Contract):
-    provider: Provider
-    account: str
-    checked_ms: int
-    last_received_ms: int | None
-    revision: str
-
-
-class Listing(Meta):
-    messages: list[Header]
-    next_cursor: str | None
-
-
-class Document(Meta):
-    header: Header
-    body: str
-    total: int
-    next_offset: int | None
-
-
-class File(Contract):
-    id: str
-    filename: str | None
-    mime: str
-    size: int | None
-
-
-class Files(Meta):
-    attachments: list[File]
-    next_cursor: str | None
-
-
-class Chunk(Meta):
-    attachment: File
-    data_base64: str
-    total: int
-    next_offset: int | None
 
 
 def _raw(blobs, key):
@@ -177,7 +65,7 @@ def _snapshot(conn, account, key):
 
 def observed(conn, account, request, value) -> set[int]:
     """Resolve only this page's actual local originals, including attachment and header reads."""
-    if account.gmail or isinstance(value, Directory):
+    if isinstance(value, Directory):
         return set()
     ids = {item.id for item in value.messages} if isinstance(value, Listing) else {request.id}
     if not ids:
@@ -248,250 +136,69 @@ def _thread(call, account, blobs, anchor):
     return [_header(row, anchor) for row in rows if row["ext_id"] in included]
 
 
-def _parts(part, want_text, depth=0):
-    """Yield body leaves separately from attachments, including unnamed and nested messages."""
-    if depth > 40:
-        raise Conflict("mail_unsupported_part", retryable=False)
-    if isinstance(part, EmailMessage):
-        meta, value = part, part
-        mime = meta.get_content_type()
-        children = part.iter_parts() if part.is_multipart() else None
-    else:
-        gmail.require(isinstance(part, dict) and isinstance(part.get("mimeType"), str))
-        headers, mime = gmail.headers(part), part["mimeType"].lower()
-        meta = EmailMessage(policy=MAIL)
-        try:
-            meta["Content-Type"] = headers.get("content-type", mime)
-            if "content-disposition" in headers:
-                meta["Content-Disposition"] = headers["content-disposition"]
-        except ValueError:
-            raise Conflict("mail_bad_response", retryable=False) from None
-        gmail.require(meta.get_content_type() == mime and isinstance(part.get("filename", ""), str))
-        if part.get("filename"):
-            meta.set_param("name", part["filename"])
-        children, value = part.get("parts"), part.get("body")
-        gmail.require(children is None or isinstance(children, list))
-        gmail.require(isinstance(value, dict) and type(value.get("size")) is int and value["size"] >= 0)
+class _Local:
+    def __init__(self, call, account, blobs):
+        self.call, self.account, self.blobs = call, account, blobs
 
-    if not meta.get_filename() and meta.get_content_disposition() in (None, "inline"):
-        if mime.startswith("multipart/") and children is not None:
-            for child in children:
-                yield from _parts(child, want_text, depth + 1)
-            return
-        if mime in ("text/plain", "text/html") and (not isinstance(value, dict) or "attachmentId" not in value):
-            if want_text:
-                if isinstance(value, dict):
-                    meta.set_payload(gmail.decode(value))
-                yield meta, None
-            return
-    yield meta, value
+    def snapshot(self, request):
+        key = getattr(request, "id", None)
+        identifier = key or getattr(request, "thread_id", None)
+        if identifier and (len(identifier) != 64 or any(ch not in "0123456789abcdef" for ch in identifier)):
+            raise Conflict("mail_invalid_id", retryable=False)
+        return _snapshot(self.call.conn, self.account, key)
 
+    def search(self, request, marker):
+        return _search(self.call.conn, self.account, request, marker or 0)
 
-def _chunk(whole, request):
-    if request.offset > len(whole):
-        raise Conflict("mail_invalid_offset", retryable=False)
-    end = min(request.offset + request.size, len(whole))
-    return whole[request.offset:end], len(whole), end if end < len(whole) else None
+    def thread(self, anchor):
+        return _thread(self.call, self.account, self.blobs, anchor)
 
-
-def _content(account, request, header, root, before):
-    message = EmailMessage(policy=MAIL)
-    message.make_mixed()
-    files = []
-    for meta, value in _parts(root, type(request) is Read):
-        if value is None:
-            message.attach(meta)
-            continue
-        name, mime = meta.get_filename(), meta.get_content_type()
-        size = value["size"] if account.gmail else None
-        remote_id = value.get("attachmentId") if account.gmail else None
-        key = digest([account.binding("mail.attachment").fingerprint, request.id, len(files), name, mime, size, remote_id])
-        item = File(id=key, filename=name, mime=mime, size=size)
-        if isinstance(request, Attachment) and request.attachment == key:
-            if account.gmail:
-                if "data" not in value and "attachmentId" not in value:
-                    raise Conflict("mail_unsupported_part", retryable=False)
-                raw = account.gmail.attachment(before, request.id, value)
-            else:
-                raw = value.get_payload(decode=True)
-                if raw is None or value.defects:
-                    raise Conflict("mail_unsupported_part", retryable=False)
-            data, total, end = _chunk(raw, request)
-            return dict(attachment=item, data_base64=base64.b64encode(data).decode(), total=total, next_offset=end)
-        files.append(item)
-    if isinstance(request, Attachment):
-        raise Conflict("mail_not_found", retryable=False)
-    if isinstance(request, Attachments):
-        return files
-    text, total, end = _chunk(email_parts(message)[0], request)
-    return dict(header=header, body=text, total=total, next_offset=end)
-
-
-def _page(rows, request, start):
-    end = start + request.limit
-    return rows[start:end], end if end < len(rows) else None
-
-
-def _read(call, account, request, blobs, before, marker):
-    remote = account.gmail
-    if isinstance(request, Search):
-        if remote:
-            messages, more = remote.search(before, request.q, request.limit, marker)
-        else:
-            messages, more = _search(call.conn, account, request, marker or 0)
-        return dict(messages=messages), more
-    if isinstance(request, Thread):
-        rows = (remote.thread(before, request.thread_id) if remote
-                else _thread(call, account, blobs, request.thread_id))
-        messages, more = _page(rows, request, marker or 0)
-        return dict(messages=messages), more
-    if remote:
-        header, root = remote.message(before, request.id)
-    else:
-        row = call.conn.execute(watches.MAIL_ROWS + " AND r.ext_id=%s",
-                                (account.source, account.collector, request.id)).fetchone()
+    def message(self, key):
+        row = self.call.conn.execute(watches.MAIL_ROWS + " AND r.ext_id=%s",
+                                     (self.account.source, self.account.collector, key)).fetchone()
         if not row:
             raise Conflict("mail_not_found", retryable=False)
-        header, root = _header(row), parse_email(_raw(blobs, request.id))
-    data = _content(account, request, header, root, before)
-    if isinstance(request, Attachments):
-        files, more = _page(data, request, marker or 0)
-        return dict(attachments=files), more
-    return data, None
+        return _header(row), parse_email(_raw(self.blobs, key))
+
+    @staticmethod
+    def part(_message_id, node):
+        def raw():
+            data = node.get_payload(decode=True)
+            if data is None or node.defects:
+                raise Conflict("mail_unsupported_part", retryable=False)
+            return data
+        return Part(node, node.iter_parts() if node.is_multipart() else None, raw)
 
 
 ERRORS = {
-    "mail_unauthorized": "A matching host mailbox grant is required.",
-    "mail_not_found": "Read the current message or attachment list.",
-    "mail_unavailable": "Check availability of the bound provider or local source.",
-    "mail_timeout": "The provider timed out.",
     "mail_index_pending": "Wait for the local full-text projection.",
     "mail_integrity": "The local original failed verification.",
-    "mail_unsupported_part": "This MIME attachment cannot be returned losslessly.",
-    "mail_bad_response": "The provider's identity, content or attachment evidence was inconsistent.",
     "mail_ambiguous": "Multiple local originals share a parent Message-ID.",
     "mail_invalid_query": "Provide a query containing searchable terms.",
-    "mail_request_too_long": "The SDK cannot send this request as a GET. Review the query.",
-    "mail_invalid_offset": "Use a nonnegative offset within the material.",
-    "mail_invalid_id": "Use the exact provider ID returned by this account.",
-    "invalid_cursor": "Use a recent cursor for this account, operation and selection.",
-    "stale_cursor": "The mailbox changed. Start again on the first page.",
-    "mail_changed": "The mailbox changed during the read. Refresh.",
 }
 
 
-def tools(blobs, accounts=lambda: ()):
-    # Only the ephemeral registry holds this key. Cursors carry opaque provider tokens,
-    # never messages or queries, and are checked against current host bindings on use.
-    codec = Fernet(Fernet.generate_key())
+def _record(call, name, request, value, accounts):
+    """Bind only the validated page to a signed turn, in the same transaction."""
+    if not call.context:
+        return
+    for account in accounts:
+        seqs = observed(call.conn, account, request, value)
+        call.delivered(seqs)
+        # Even a one-item listing has a mailbox revision, not a per-message one.
+        seq = next(iter(seqs)) if seqs and not isinstance(value, Listing) else None
+        revision = digest(value.revision) if hasattr(value, "revision") else None
+        call.conn.execute("INSERT INTO tool_mail_evidence(operation_id,binding,record_seq,revision)"
+                          " VALUES (%s,%s,%s,%s)",
+                          (call.operation_id, account.binding(name).fingerprint, seq, revision))
 
-    def permitted(call, name):
-        own = {}
-        for account in accounts():
-            if account.owner != call.device_id:
-                continue
-            if account.id in own:
-                raise Conflict("mail_unauthorized", retryable=False)
-            own[account.id] = account
-        return {k: a for k, a in own.items() if name in a.scopes and
-                (call.targets is None or "mail:" + k in call.targets)}
 
-    def listing(call, name):
-        live = []
-        for account in permitted(call, name).values():
-            if not account.gmail:
-                try:
-                    watches.bound_source(call.conn, account.source, account.collector)
-                except Conflict:
-                    continue
-            live.append(AccountInfo(id=account.id, provider=account.provider, restricted=account.restricted))
-        return sorted(live, key=lambda item: item.id)
+def tools(blobs, accounts=None) -> list[Tool]:
+    def source(call, account):
+        watches.bound_source(call.conn, account.source, account.collector)
 
-    def run(call, request, name, output):
-        call.check()
-        account = None
-        if type(request) is not Page:
-            call.require("mail:" + request.account)
-            account = permitted(call, name).get(request.account)
-            if not account:
-                raise Conflict("mail_unauthorized", retryable=False)
-            binding = account.binding(name)
-            if identifier := getattr(request, "id", None) or getattr(request, "thread_id", None):
-                if account.gmail:
-                    gmail.identifier(identifier, request=True)
-                elif len(identifier) != 64 or any(ch not in "0123456789abcdef" for ch in identifier):
-                    raise Conflict("mail_invalid_id", retryable=False)
+    def connect(call, account, binding, check):
+        return _Local(call, account, blobs)
 
-        def check():
-            call.check()
-            if permitted(call, name).get(account.id) != account:
-                raise Conflict("mail_unauthorized", retryable=False)
-            if not account.gmail:
-                watches.bound_source(call.conn, account.source, account.collector)
-
-        def before():
-            check()
-            call.outbound(binding)
-            check()
-            return call.remaining()
-
-        condition = digest([call.device_id, call.revision, name, binding.fingerprint if account else None,
-                            request.model_dump(exclude={"limit", "cursor"})])
-        prior = marker = None
-        if isinstance(request, Page) and request.cursor:
-            try:
-                key, prior, marker = json.loads(codec.decrypt(request.cursor, ttl=600))
-            except (InvalidToken, ValueError):
-                raise Conflict("invalid_cursor", retryable=False) from None
-            if key != condition:
-                raise Conflict("invalid_cursor", retryable=False)
-
-        def snapshot():
-            check()
-            if account.gmail:
-                return account.gmail.profile(before), None
-            return _snapshot(call.conn, account, getattr(request, "id", None))
-
-        if account:
-            revision, last_received = snapshot()
-        else:
-            rows = listing(call, name)
-            revision = digest([item.model_dump() for item in rows])
-        if prior is not None and prior != revision:
-            raise Conflict("stale_cursor", retryable=False)
-        if account:
-            data, more = _read(call, account, request, blobs, before, marker)
-            if snapshot()[0] != revision:
-                raise Conflict("mail_changed")
-            check()
-            data.update(provider=account.provider, account=account.id, checked_ms=time.time_ns() // 1_000_000,
-                        last_received_ms=last_received, revision=revision)
-            if account.restricted:
-                call.protect()
-        else:
-            items, more = _page(rows, request, marker or 0)
-            if listing(call, name) != rows:
-                raise Conflict("mail_changed")
-            data = dict(accounts=items)
-        if isinstance(request, Page):
-            page = json.dumps([condition, revision, more]).encode()
-            data["next_cursor"] = codec.encrypt(page).decode() if more is not None else None
-        return output(**data)
-
-    def tool(name, about, params, output):
-        return Tool(name, about, params, output, lambda call, request: run(call, request, name, output),
-                    resource="mail", errors=ERRORS, evidence=("accounts",) if output is Directory else
-                    ("provider", "revision", "checked_ms", "last_received_ms"))
-
-    return [
-        tool("mail.accounts", "List host-authorized aliases. No provider request.", Page, Directory),
-        tool("mail.search", "Headers only. Omit q to browse. Local full text uses the synced index. Gmail uses q.",
-             Search, Listing),
-        tool("mail.read", "Read untrusted message text, excluding attachments. Offsets count characters.",
-             Read, Document),
-        tool("mail.thread", "Header page for an explicit local reply chain or a Gmail thread.", Thread, Listing),
-        tool("mail.attachments", "List untrusted attachment names and IDs without retrieving external files.",
-             Attachments, Files),
-        tool("mail.attachment", "Fetch one verified attachment as base64. Offsets and sizes count original bytes.",
-             Attachment, Chunk),
-    ]
+    return register("mail", accounts if accounts is not None else lambda: (),
+                    Account, connect, check_source=source, errors=ERRORS, delivered=_record)

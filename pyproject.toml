@@ -36,7 +36,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["local_helper", "local_helper.projections", "local_helper.secretary", "collectors", "errand"]
+packages = ["local_helper", "local_helper.agent_tools", "local_helper.projections", "local_helper.secretary", "collectors", "errand"]
 
 [tool.setuptools.package-data]
 errand = ["*.mjs", "mcp.json"]

@@ -114,6 +114,12 @@ def test_calendar_overlap_and_local_time_only(env):
     assert checked(c, "calendar.events", dict(spec, end="2026-12-22T09:00Z", start=None))["items"] == []
     assert checked(c, "calendar.events", dict(spec, identifier="missing"))["items"] == []
     args = dict(at="2026-11-01T01:30", zone="America/New_York", to="Asia/Shanghai")
+    assert c.call("time.convert", args).code == "tool_unavailable"
+    from local_helper.agent_tools import timezone
+    from local_helper.agent_tools.host import Host
+    from test_stage5_replay import issue
+    _, token = issue(env, tools=["time.convert"], local_only=True)
+    c = Host(env.pool, timezone.tools()).client(token)
     assert c.call("time.convert", args).code == "ambiguous_time"
     assert c.call("time.convert", dict(args, zone="No/SuchZone")).code == "invalid_zone"
     assert checked(c, "time.convert", dict(args, at="2026-11-01T01:30-04:00"))["local"] == "2026-11-01T13:30:00+08:00"

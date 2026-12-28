@@ -61,6 +61,7 @@ class Turn:
         self.policy = p = gw.assistant.policy
         self.chain = batches.Chain()
         self.trace, self.steps = [], []
+        self.offered = set()
         self.references = {}
         self.reads = self.calls = self.failures = self.flushed = 0
         self.page = self.pending = self.delivered = self.extra = None
@@ -184,6 +185,7 @@ class Turn:
         tools = [dict(name=k, description=v[0]) for k, v in self.tools.items()]
         if self.extra:
             tools.extend(t for t in self.extra.list_tools() if t["name"] not in self.tools)
+        self.offered = {t["name"] for t in tools}
         return tools
 
     def describe_tool(self, name):
@@ -370,8 +372,10 @@ class Turn:
             receipt = Receipt(operation_id, "failed", result.code, {}, evidence, retry)
             if self.run and not retry:
                 self._save(result)
-        summary = dict(name=name, state=receipt.state, code=receipt.code, operation_id=operation_id)
-        item = dict(summary, data=receipt.data or {}, evidence=receipt.evidence, retryable=receipt.retryable)
+        # Only names from the host catalog may be copied into an operation index.
+        summary = dict(name=name if name in self.offered else "unavailable",
+                       state=receipt.state, code=receipt.code, operation_id=operation_id)
+        item = dict(summary, name=name, data=receipt.data or {}, evidence=receipt.evidence, retryable=receipt.retryable)
         if name == "changes.apply":
             summary.update(batch=receipt.evidence["batch"], effects=item["data"].get("effects", []))
             self.snap = self._snapshot() if receipt.state == "confirmed" else self.snap
@@ -380,7 +384,7 @@ class Turn:
         self.rec["steps"].append(summary)
         self.steps.append(item)
         self.problem = None
-        if receipt.state == "failed" and self.flushed < len(self.trace):
+        if local and receipt.state == "failed" and self.flushed < len(self.trace):
             self.problem = Result(receipt.code, receipt.evidence, receipt.retryable)
         return receipt
 
@@ -398,7 +402,9 @@ class Turn:
             if final["text"]:
                 self.rec.setdefault("stay", "strategy")
                 self.rec["_direct"] = final["text"]
-        if self.run and (self.problem or question or not self.chain.outcome or self._audit()):
+        # The provider's receipt already records the attempt. A provider refusal must
+        # never manufacture a rejected reminder or an empty local write transaction.
+        if self.run and (self.problem or question or self._audit() or (not self.delegated and not self.chain.outcome)):
             self._save(self.problem, question)
         outcome = self.chain.outcome
         effects = outcome.get("effects", [])

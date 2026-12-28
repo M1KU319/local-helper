@@ -1,4 +1,4 @@
-"""Host wiring for local capabilities and optional, already configured adapters."""
+"""Private HTTP surface for local-helper data and explicitly bound local mail archives."""
 from dataclasses import asdict
 from typing import Literal
 
@@ -7,9 +7,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
-from . import archive_tools, local_tools
 from .contracts import Conflict
-from .execution import Kernel
+from .local_tools import LocalData
 from .tool_protocol import Describe, Operation, RequestArgs, rejected
 
 
@@ -29,15 +28,16 @@ class _ToolRoute(APIRoute):
         return checked
 
 
-def install(app, pool, settings, blobs, adapters):
+def install(app, data: LocalData):
+    if type(data) is not LocalData:
+        raise TypeError("only local data can be exposed via this API")
     router = APIRouter(route_class=_ToolRoute)
-    kernel = Kernel(pool, settings, [*local_tools.tools(blobs), *archive_tools.tools(blobs), *adapters], guard=local_tools.guard)
 
     def client(request):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not token.strip():
             raise HTTPException(401, "revoked")
-        return kernel.client(token.strip())
+        return data.client(token.strip())
 
     @router.get("/v1/tools")
     def available(request: Request):

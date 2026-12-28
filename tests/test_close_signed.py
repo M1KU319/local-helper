@@ -8,12 +8,14 @@ from test_agent_kernel import create
 from test_secretary import Lh, uid
 from test_stage5_replay import FIRST, ORDER, QUOTE, issue, review
 
-from local_helper import execution, runtime
+from local_helper import operations, runtime
+from local_helper.agent_tools.host import Host
+from local_helper.tool_schema import Tool
 from local_helper.contracts import Contract, Reply
 from local_helper.reference import Runner
 from local_helper.secretary import ledger
 from local_helper.secretary.client import follow
-from local_helper.secretary.delegated import Services
+from local_helper.agent_tools.signed import Services
 
 
 class Tile(Contract):
@@ -40,7 +42,7 @@ def fixture(env, tmp_path, *, venue=None):
         seen.append(item.index)
         return Reading(pigment=MARK)
 
-    tile = execution.Tool(SAMPLE, "Read a test tile", Tile, Reading, lookup,
+    tile = Tool(SAMPLE, "Read a test tile", Tile, Reading, lookup,
                           resource="synthetic", errors={}, evidence=("pigment",))
     device, token = issue(env, tools=[SAMPLE, FIRST, QUOTE], device=phone.device_id)
     services.bind(device, token, tools=[tile, *venue.tools("alpha")])
@@ -194,7 +196,7 @@ def test_signed_approval_restart_and_reconciliation(env, tmp_path, outcome):
         phone.hello()
         if outcome == "revoke":
             with env.pool.connection() as conn:
-                execution.grant(conn, token, tools=[QUOTE], local_only=False)
+                operations.grant(conn, token, tools=[QUOTE], local_only=False)
             assert phone.operation(key, "resume", args=ORDER)["state"] == "failed"
             assert not venue.requests
             return
@@ -220,7 +222,7 @@ def test_signed_approval_restart_and_reconciliation(env, tmp_path, outcome):
 def test_default_model_callback_uses_the_same_runner(env):
     venue = Venue()
     _, token = issue(env)
-    client = execution.Kernel(env.pool, env.http.app.state.settings, venue.tools()).client(token)
+    client = Host(env.pool, venue.tools()).client(token)
 
     class Transport:
         def __init__(self):
@@ -241,11 +243,11 @@ def test_default_model_callback_uses_the_same_runner(env):
     assert model.calls == ["decide"] * 2 and venue.reads == [{"hall": "loft"}]
 
 
-def test_existing_service_grant_can_offer_archive_tools_without_mail_or_browser(desk, env):
+def test_existing_service_grant_can_offer_agent_time_tool_without_mail_or_browser(desk, env):
     h, c, token, *_ = desk
     h.app.services.bind(c.device_id, token)
     with env.pool.connection() as conn:
-        execution.grant(conn, token, tools=["time.convert"], local_only=True)
+        operations.grant(conn, token, tools=["time.convert"], local_only=True)
     moves = [
         call("time.convert", dict(at="2040-01-15T15:05:00", zone="Asia/Shanghai", to="UTC")),
         terminal("answer", text="本机换算完成。"),

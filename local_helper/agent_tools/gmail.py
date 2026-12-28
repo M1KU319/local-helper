@@ -9,7 +9,7 @@ import base64
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
-from .contracts import Conflict
+from ..contracts import Conflict
 
 HEADERS = ("Message-ID", "From", "To", "Cc", "Subject")
 

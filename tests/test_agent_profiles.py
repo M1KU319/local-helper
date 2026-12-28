@@ -8,7 +8,7 @@ import jsonschema
 import pytest
 from local_helper import agent, inference, runtime
 from local_helper.contracts import Policy, Reply, Conflict, Followups, LocalBatch, Memo, Search
-from local_helper.execution import Receipt
+from local_helper.tool_protocol import Receipt
 from local_helper.reference import Runner
 from local_helper.secretary import tools
 

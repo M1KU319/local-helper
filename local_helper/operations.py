@@ -1,19 +1,11 @@
 """Host-owned grants and recovery records. Arguments and response bodies stay out of this store."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from hashlib import sha256
-import json
 import uuid
 
 from .contracts import Conflict
-
-
-def digest(value) -> str:
-    try:
-        return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-    except (ValueError, TypeError):
-        raise Conflict("invalid_schema", reason="json_required") from None
+from .tool_schema import Binding, digest
 
 
 def owner(token: str) -> str:
@@ -27,26 +19,6 @@ def identifier(value: str | None = None) -> str:
         return str(uuid.UUID(value))
     except (ValueError, TypeError, AttributeError):
         raise Conflict("invalid_operation_id") from None
-
-
-@dataclass(frozen=True)
-class Binding:
-    """Stable effect identity from a trusted adapter, including the reviewed version."""
-    resource: str
-    effect: str
-    version: str
-
-    def __post_init__(self):
-        if not all(isinstance(k, str) and k.strip() for k in (self.resource, self.effect, self.version)):
-            raise Conflict("unbound_effect", retryable=False)
-
-    @property
-    def key(self):
-        return digest([self.resource, self.effect])
-
-    @property
-    def fingerprint(self):
-        return digest([self.key, self.version])
 
 
 def grant(conn, token, *, tools, targets=None, local_only=True, seconds=None):

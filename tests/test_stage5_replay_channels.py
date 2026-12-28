@@ -7,24 +7,24 @@ from stage5_service import Venue
 from test_stage5_replay import FIRST, ORDER, issue, proposed
 
 from local_helper import local_tools
-from local_helper.execution import Kernel
+from local_helper.agent_tools.host import Host
+from local_helper.local_tools import LocalData
 
 CREATE, LIST, EDIT = "reminders.create", "reminders.list", "reminders.rename"
 AT = dict(at="2041-09-18T12:35:00", zone="UTC", repeat=None, until=None)
 
 
-def installed(env, venue):
-    tools = [*local_tools.tools(env.ctx.blobs), *venue.tools("alpha", "beta")]
-    return Kernel(env.pool, env.http.app.state.settings, tools, guard=local_tools.guard)
+def installed(env):
+    return LocalData(env.pool, env.http.app.state.settings, env.ctx.blobs)
 
 
 def test_discovered_private_memory_blocks_an_already_approved_provider(env):
     venue = Venue()
     _, token = issue(env, [FIRST, "memory.write", "memory.list"])
-    c = installed(env, venue).client(token)
+    c = Host(env.pool, venue.tools("alpha", "beta"), guard=local_tools.guard).client(token)
     key = proposed(env, c, token)
     # The private fact did not exist at approval. A different client receives it before dispatch.
-    second = installed(env, venue).client(token)
+    second = installed(env).client(token)
     line = "模拟入场代号 澄水-74"
     made = second.call("memory.write", {"kind": "fact", "line": line, "section": "其他"})
     assert made.state == "confirmed", made
@@ -36,15 +36,14 @@ def test_discovered_private_memory_blocks_an_already_approved_provider(env):
 
 
 def test_same_local_operation_concurrently_then_edit_from_another_credential(env):
-    venue = Venue()
-    kernel = installed(env, venue)
+    kernel = installed(env)
     _, token = issue(env, [CREATE, LIST, EDIT])
     _, alternate = issue(env, [LIST, EDIT])
     number, start = str(uuid4()), Barrier(2, timeout=5)
     request = dict(text="预留后跟场地核实", schedule=AT)
 
     def create():
-        client = installed(env, venue).client(token)
+        client = installed(env).client(token)
         start.wait()
         return client.call(CREATE, request, number)
 
@@ -68,7 +67,7 @@ def test_same_local_operation_concurrently_then_edit_from_another_credential(env
     assert peer.call(EDIT, rename).state == "confirmed"
     old = original.call(EDIT, {**rename, "text": "不应覆盖"})
     assert old.code == "stale" and old.retryable
-    last, = installed(env, venue).client(token).call(LIST, {}).data["items"]
+    last, = installed(env).client(token).call(LIST, {}).data["items"]
     assert last["text"] == rename["text"] and last["version"] != version and last["id"] == target
     # The client reads the committed ledger. A separate projection worker serves the reminder scheduler.
     assert env.scalar("SELECT count(*) FROM records WHERE kind = 'chat.reminder' AND ext_id = %s", target) == 2

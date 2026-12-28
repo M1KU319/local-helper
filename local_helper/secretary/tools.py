@@ -1,30 +1,17 @@
 """Timezone and recurrence tools accept explicit values only."""
-from datetime import datetime, timezone
+from datetime import datetime
 import re
 
 from dateutil.rrule import WEEKLY, rrule
 
 from ..contracts import Conflict, Schedule, Search
+from ..time_values import instant
 from . import memory, retime, when
 
 
 def line(value: str):
     if not value.strip() or len(value) > memory.MAX_LINE or value.splitlines() != [value] or "\x00" in value:
         raise Conflict("invalid_line", limit=memory.MAX_LINE)
-
-
-def instant(value: str, zone) -> datetime:
-    try:
-        stamp = datetime.fromisoformat(value)
-        if stamp.tzinfo:
-            return stamp.astimezone(timezone.utc)
-        options = {stamp.replace(tzinfo=zone, fold=i).astimezone(timezone.utc) for i in (0, 1)}
-        valid = [t for t in options if t.astimezone(zone).replace(tzinfo=None) == stamp]
-        if len(valid) != 1:
-            raise Conflict("ambiguous_time" if valid else "nonexistent_time", at=value, timezone=str(zone))
-        return valid[0]
-    except (ValueError, OverflowError):
-        raise Conflict("invalid_time", at=value) from None
 
 
 def bounds(plan: Search, zone) -> dict:

@@ -13,7 +13,7 @@ from test_stage5_replay import issue
 from local_helper import archive_tools, erase, mail_tools
 from local_helper.secretary import kernel, ledger
 from local_helper.secretary.client import follow
-from local_helper.secretary.delegated import Services
+from local_helper.agent_tools.signed import Services
 
 MARK = "合成核验蓝图戊辛密小样"
 

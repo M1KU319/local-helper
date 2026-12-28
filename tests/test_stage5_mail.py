@@ -7,8 +7,8 @@ import jsonschema
 import pytest
 
 from collectors.imap_mail import email_to_record
-from local_helper import auth, execution
-from local_helper.mail_tools import Account, tools
+from local_helper import auth, local_tools, operations
+from local_helper.mail_tools import Account
 from test_secretary import lh
 from test_stage4_mail import setup
 
@@ -43,13 +43,13 @@ class Host:
         with env.pool.connection() as conn:
             self.owner = owner or auth.create_device(conn, "synthetic", "server")
             self.token = auth.create_token(conn, self.owner, ["read"])
-        self.kernel = execution.Kernel(env.pool, settings, tools(env.ctx.blobs, lambda: tuple(self.current)))
+        self.kernel = local_tools.LocalData(env.pool, settings, env.ctx.blobs, accounts=lambda: tuple(self.current))
         self.client = self.kernel.client(self.token)
         self.grant()
 
     def grant(self, **options):
         with self.env.pool.connection() as conn:
-            execution.grant(conn, self.token, tools=NAMES, **options)
+            operations.grant(conn, self.token, tools=NAMES, **options)
 
     def local(self, name="box", source=SOURCE):
         device = self.env.scalar("SELECT device_id FROM sources WHERE source_id=%s", source)
@@ -197,6 +197,9 @@ def test_live_binding_collector_and_account_limits(env):
     host.grant()
     first = host.ok("accounts", limit=1)
     assert first["next_cursor"] and SOURCE not in str(first) and account.collector not in str(first)
+    host.current[0] = replace(account, version="2")
+    assert host.call("accounts", cursor=first["next_cursor"]).code == "stale_cursor"
+    host.current[0] = account
     host.current.pop()
     assert host.call("accounts", cursor=first["next_cursor"]).code == "stale_cursor"
     host.current[:] = [replace(account, owner="not_this_device")]
@@ -230,3 +233,12 @@ def test_local_original_and_last_delivery_recheck(env, monkeypatch, failure, exp
     result = host.call("read", id=a)
     assert (result.code, result.data) == (expected, None)
     assert "path" not in str(result)
+
+
+def test_standalone_local_reads_leave_no_signed_turn_evidence(env):
+    key = put(env, "independent")
+    host = Host(env)
+    host.local()
+    assert host.ok("read", id=key)["body"]
+    assert env.scalar("SELECT count(*) FROM tool_mail_evidence") == 0
+    assert env.scalar("SELECT count(*) FROM tool_deliveries") == 0
