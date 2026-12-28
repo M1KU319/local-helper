@@ -1,0 +1,293 @@
+{
+  "upstream": {
+    "repo": "https://github.com/chronicle-app/chronicle",
+    "pinned_commit": "6caefe2734d561217a746235a9d395fad7429a33",
+    "license": "MIT",
+    "min_node_version": "22.16.0",
+    "verified_node_version": "v26.14.0"
+  },
+  "smoke_three_layer": {
+    "scope_note": "Minimal 7-row synthetic Chrome smoke fixture validating the 3-layer diff method (#38). Full primary browser fidelity evaluation is tracked in #39.",
+    "determine_count": 3,
+    "survey": {
+      "views": {
+        "count": 3,
+        "earliest": "2025-02-01T10:00:01.000Z",
+        "latest": "2025-02-01T10:00:06.000Z",
+        "byMonth": {
+          "2025-02": 3
+        },
+        "measures": [
+          {
+            "key": "pages",
+            "label": "pages",
+            "value": 3
+          }
+        ]
+      }
+    },
+    "comparison": {
+      "counts": {
+        "raw_total": 7,
+        "extracted": 3,
+        "dropped_at_extractor": 4,
+        "transformed_source_rows": 3,
+        "transformed_actions_total": 4,
+        "transformed_actions_by_type": {
+          "NavigateAction": 1,
+          "ViewAction": 3
+        },
+        "dropped_at_transformer": 0,
+        "transformer_key_collisions": 0
+      },
+      "dropped_at_extractor": [
+        {
+          "id": "2",
+          "url": "https://example.test/redir",
+          "reason": "filtered_at_extractor:redirect_hop_without_chain_end"
+        },
+        {
+          "id": "4",
+          "url": "https://example.test/embed",
+          "reason": "filtered_at_extractor:skipped_core_type_3"
+        },
+        {
+          "id": "5",
+          "url": "chrome://settings",
+          "reason": "filtered_at_extractor:non_http_scheme_chrome"
+        },
+        {
+          "id": "6",
+          "url": "https://example.test/imported",
+          "reason": "filtered_at_extractor:non_browsed_visit_source_3"
+        }
+      ],
+      "dropped_at_transformer": [],
+      "transformer_key_collisions": [],
+      "per_row": [
+        {
+          "id": "1",
+          "status": "kept",
+          "raw_url": "https://example.test/start",
+          "raw_title": "Start Page",
+          "extracted": true,
+          "extracted_unix_ms": 1738404001000,
+          "extracted_title": "Start Page",
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/start",
+            "2025-02-01T10:00:01.000Z"
+          ],
+          "losses": [
+            "precision_truncated:sub_ms_us_789_dropped_to_ms",
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "2",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/redir",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:redirect_hop_without_chain_end"
+          ]
+        },
+        {
+          "id": "3",
+          "status": "kept",
+          "raw_url": "https://example.test/dest",
+          "raw_title": "Destination Page",
+          "extracted": true,
+          "extracted_unix_ms": 1738404002250,
+          "extracted_title": "Destination Page",
+          "extracted_navigation": {
+            "from_url": "https://example.test/start",
+            "followed_url": "https://example.test/redir",
+            "form_submit": false
+          },
+          "transformed_actions": 2,
+          "transformed_types": [
+            "ViewAction",
+            "NavigateAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/dest",
+            "2025-02-01T10:00:02.250Z"
+          ],
+          "losses": [
+            "precision_truncated:sub_ms_us_450_dropped_to_ms",
+            "field_dropped_at_extractor:visit_source=0",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "4",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/embed",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:skipped_core_type_3"
+          ]
+        },
+        {
+          "id": "5",
+          "status": "dropped_at_extractor",
+          "raw_url": "chrome://settings",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:non_http_scheme_chrome"
+          ]
+        },
+        {
+          "id": "6",
+          "status": "dropped_at_extractor",
+          "raw_url": "https://example.test/imported",
+          "extracted": false,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:non_browsed_visit_source_3"
+          ]
+        },
+        {
+          "id": "7",
+          "status": "kept",
+          "raw_url": "https://example.test/untitled",
+          "raw_title": "",
+          "extracted": true,
+          "extracted_unix_ms": 1738404006000,
+          "extracted_title": null,
+          "extracted_navigation": null,
+          "transformed_actions": 1,
+          "transformed_types": [
+            "ViewAction"
+          ],
+          "transformer_primary_key": [
+            "ViewAction",
+            "chrome",
+            "https://example.test/untitled",
+            "2025-02-01T10:00:06.000Z"
+          ],
+          "losses": [
+            "field_dropped_at_extractor:visit_source=None",
+            "field_dropped_at_extractor:visit_duration",
+            "field_dropped_at_transformer:visit_id",
+            "field_dropped_at_transformer:transition",
+            "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        }
+      ]
+    }
+  },
+  "wal_and_snapshot_probe": {
+    "raw_wal_probe_expected_ids": [
+      1,
+      2,
+      3
+    ],
+    "sqlite_extractor_snapshot_ids": [
+      1,
+      2,
+      3
+    ],
+    "sqlite_extractor_copied_wal": true,
+    "main_file_only_copy_ids": [
+      1
+    ],
+    "source_dir_unchanged": true,
+    "chrome_wal_expected_ids": [
+      1,
+      2
+    ],
+    "chrome_extractor_wal_observed_ids": [
+      1
+    ],
+    "chrome_extractor_missed_uncheckpointed_wal": true
+  },
+  "schema_drift_probe": [
+    {
+      "case": "full_schema",
+      "accepted": true,
+      "tables": {
+        "events": [
+          "at",
+          "id",
+          "note"
+        ]
+      }
+    },
+    {
+      "case": "optional_column_omitted",
+      "accepted": true,
+      "tables": {
+        "events": [
+          "at",
+          "id"
+        ]
+      }
+    },
+    {
+      "case": "required_column_missing",
+      "accepted": false,
+      "error_code": "input-not-found",
+      "message": "That’s a version of the database this can’t read",
+      "missing": [
+        "events.at"
+      ]
+    },
+    {
+      "case": "unsupported_schema_version",
+      "accepted": false,
+      "error_code": "input-not-found",
+      "message": "That’s a version of the database this can’t read",
+      "missing": []
+    },
+    {
+      "case": "unknown_database",
+      "accepted": false,
+      "error_code": "input-not-found",
+      "message": "That isn’t the database",
+      "missing": null
+    }
+  ],
+  "time_range_probe": {
+    "raw_ids": [
+      1,
+      2,
+      3
+    ],
+    "default_strict_where": [
+      "ts > ?",
+      "ts < ?"
+    ],
+    "default_strict_ids": [
+      2
+    ],
+    "inclusive_where": [
+      "ts >= ?",
+      "ts <= ?"
+    ],
+    "inclusive_ids": [
+      1,
+      2,
+      3
+    ]
+  }
+}
