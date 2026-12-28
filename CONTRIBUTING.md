@@ -1,34 +1,42 @@
 # 用 GitHub Issue 协作
 
-[5.5 里程碑](https://github.com/shabi640/local-helper/milestone/1) · [任务索引](docs/待办.md) · [新建 Issue](https://github.com/shabi640/local-helper/issues/new/choose) · [架构边界](docs/adr/0001-memory-boundary.md) · [验收方法](docs/5.5-验收.md)
+[5.5 里程碑](https://github.com/shabi640/local-helper/milestone/1) · [任务入口](docs/待办.md) · [新建 Issue](https://github.com/shabi640/local-helper/issues/new/choose) · [职责边界](docs/adr/0001-memory-boundary.md) · [审查规范](docs/代码审查规范.md) · [验收方法](docs/5.5-验收.md)
 
-## 先确认范围
+## 从哪里开始
 
-所有正式开发任务从 Issue 开始。创建、标记优先级和解除依赖只说明计划。是否启动以负责人安排为准。公开 Issue、PR、提交和验证材料只用合成数据或脱敏统计。不要上传真实对话、屏幕、日记、路径中的个人信息、凭据或尚未公开的审查材料。私人配置和授权决定留在受信环境。
+所有正式开发任务从 GitHub Issue 开始。领取前先查已有实现、测试和开放 PR。所有贡献者遵守同一套规则。公开内容只用合成样例或脱敏统计。真实对话、截图、日记、个人路径、凭据和未公开的审查材料留在受信环境。
 
-| 层级 | GitHub 载体 | 完成依据 |
+| 层级 | 在哪里维护 | 需要回答的问题 |
 |---|---|---|
-| 版本 | Milestone | 复核交付条件，写明未测项和移出理由 |
-| 方向 | 带 `epic` 的父 Issue | 汇总子项证据，复核跨项验收 |
-| 独立需求 | 带 `story` 的原生子 Issue | 可复现的行为和验收结果 |
-| 步骤 | Story 正文的 Markdown 清单 | 在同一条 Issue 勾选，能独立交付时再拆分 |
+| 版本 | Milestone | 本轮要交付什么，哪些风险尚未解决？ |
+| 方向 | 标为 `epic` 的父 Issue | 谁负责共享设计，复用哪些能力，如何验证上下游？ |
+| 需求 | 标为 `story` 的原生子 Issue | 在什么边界内，哪些输入应产生什么可观察结果？ |
+| 步骤 | Story 内的清单 | 为完成需求还要做什么？能独立验收时再拆单。 |
 
-为 Epic 和 Story 分别选择里程碑。编号前缀便于阅读，真实归属使用 GitHub 的父子关系。`Blocked by` 指向必须先完成的项，`Blocking` 表示反向影响。父项依赖描述整组交付条件，子项标记自身实际前置。开工前复核两处，避免循环和纯排序依赖。可独立完成的调研可以提前安排。
+Epic 和 Story 分别选里程碑，用 GitHub 原生父子关系确定归属。改变长期职责或架构取舍时补充 [ADR](docs/adr/)。实际验证结果在交付 PR 记录一次，Story 链接到对应证据，Epic 只补跨项结论。无 PR 的调研或后续实机验证把结果记在原 Issue，其他地方引用即可。
 
-## 标签
+## 排期和领取
 
-- 层级二选一，`epic` 或 `story`。
-- 优先级选一个。`P0` 为版本必达或关键风险，`P1` 为高价值工作，`P2` 为候选。`backlog` 表示尚未排入当前版本，即使优先级高也不能自动加入。
-- 至少一个职责标签。`kernel` 内核，`collector` 采集，`intelligence` 可替换记忆加工，`agent` 判断与行动，`host` 受信宿主，`app` 界面，`ops` 运维，`evaluation` 评测。跨层改动说明每层责任，能分开验收时拆单。
-- 主类型选 `feature`、`bug`、`research`、`refactor`、`test` 或 `docs`。调研交付对照、未知项和结论。修复要有根因、原失败样例、同类反例与正例。
+- **优先级**。每项只选一个优先级。`P0` 是版本必达项或必须处理的关键风险，`P1` 是高价值计划项，`P2` 是候选。`backlog` 尚未排入本版。调整范围要说明取舍，保留原有重要性。
+- **批次**。每条已排期 Story 在本里程碑内使用一个 `batch-N` 标签。批次表达建议顺序，可按依赖和审查容量调整。跨批次可以并行。建单、打标签、解除阻塞都不自动授权开工。
+- **责任**。按功能领域安排连续任务。每项公共能力由一名设计负责人协调，可由多人实现。负责设计的 Epic 用 Assignee 或正文指明负责人，其他 Epic 链接该设计。Story 用 Assignee 或正文记录领取人，在正文注明基线和工作范围。
+- **归属与类型**。按职责选择 `kernel`、`collector`、`intelligence`、`agent`、`host`、`app`、`ops` 或 `evaluation`，跨层时分别说明责任。主类型选 `feature`、`bug`、`research`、`refactor`、`test` 或 `docs`。
 
-## 从领取到关闭
+| 关系 | 维护位置 | 何时可以继续 |
+|---|---|---|
+| 开发依赖 | Story 的 `Blocked by` 指向必需的上游成果 | 缺少该成果就无法正确实施。上游已提供可复现、经验证的版本时，记录基线后可在独立分支试做 |
+| 验收依赖 | Story 正文列出验收条件和证据来源。整组交付条件用 Epic 的 `Blocked by` | 可以提前实现和自测。验收前核实条件，父项依赖不自动阻塞每个子项 |
+| 推荐顺序 | 批次或任务清单 | 根据风险和可用人力调整，避免添加纯排序依赖 |
 
-1. 确认范围、依赖、已有代码和验收标准。先读父项和关联 ADR。遇到已交付的旧待办，先复核证据，避免重复实现。
-2. 领取时记录负责人和基线。原则上一条 Story 一个独立分支或 worktree、一个 PR，例如 `fix/24-message-history`。多人或多个 Agent 并行前检查共享文件、数据库及任务边界。
-3. 先审修改逻辑，再在隔离环境验证。按需覆盖正常、异常、中断、重试、乱序、权限、删除和重建。涉及内核时验证纯工具进程不依赖推理。参照[离线验证](README.zh-CN.md#离线验证)，测试会清空指定测试库。
-4. PR 关联 Story，列明验收项、实测结果、未测项、影响范围和恢复方法。交由独立审查者复核。只有合并即满足全部验收条件时，才在指向默认分支的 PR 正文写 `Closes #编号`。
-5. 还需真机、部署、人工确认或其他 PR 时，使用普通引用 `Refs #编号`，在最终证据齐备后关闭。代码合并、测试通过和实际部署分别登记。合并不自动授权上线。
-6. 在 Issue 中保留决策、反证和结论。在仓库维护长期设计、接口、使用与验收方法。改变职责时补 ADR。无需在本地待办、日志和父项再复制一份实时进度。
+例如 [#39](https://github.com/shabi640/local-helper/issues/39) 需要 [#38](https://github.com/shabi640/local-helper/issues/38) 的对照工具。可基于自测通过的上游提交开草稿 PR，只展示增量。上游合入后对齐 `main`、复查差异并重跑受影响的对照，再申请最终验收。
 
-[GitHub 子 Issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues) · [依赖关系](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-issue-dependencies) · [PR 关联规则](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
+## 从实施到合并
+
+1. **确认复用和分工**。读父项、关联 ADR 和同领域在途改动。共享接口、表、迁移、样本或文档入口有重叠时，先约定归属、兼容范围和合入顺序。调研先验证假设，公共能力按[职责与维护成本](docs/adr/0002-maintenance-cost.md)归类。
+2. **独立交付**。每条 Story 默认使用独立分支和 PR，并行时隔离工作区。同一 Epic 下高度耦合、无法独立验收或回退的小项可共用 PR，说明原因并逐项关联。可独立发布、验证或回退的改动保持分开。
+3. **验证改动**。先审逻辑，再按[离线验证](README.zh-CN.md#离线验证)在隔离环境测试。测试会清空指定测试库。按风险覆盖正常、失败、中断、乱序、重试、权限、删除和恢复。改内核时验证无推理依赖。调研列依据和未知项，修复保留原失败样例、同类反例和正例。
+4. **提交证据**。PR 用 `Refs #编号` 关联需求，写明实际结果、未测项、长期成本和回退方法。只有目标为默认分支且合入即满足该项全部验收条件时，才可对该项写 `Closes #编号`。依赖其他 PR、真机或人工确认的项保持开放。
+5. **独立审查**。由未参与实现的审查者复核。合入前对照关联 PR 检查接口、重复实现和组合行为。只有仓库所有者可以通过 PR 合入 `main`。出现冲突或验证失败时先修复并复核，保留原分支及证据。
+6. **交付复核**。在原 Issue 留下决策、反证、结果链接和遗留条件。代码合并、离线验证、实机验收和部署分别确认。合并不授权采集真实数据或上线。
+
+[GitHub 子 Issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues) · [依赖关系](https://docs.github.com/en/issues/tracking-your-work-with-issues/creating-issue-dependencies) · [PR 关联规则](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
