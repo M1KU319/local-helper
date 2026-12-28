@@ -5,6 +5,7 @@
 | 了解个人档案的用途 | [项目简介](项目简介.md) |
 | 安装和使用当前代码 | [中文上手指南](../README.zh-CN.md) · [English](../README.md) · [独立本地 MCP](../README.zh-CN.md#接入-mcp-客户端) |
 | 查看 5.5 的交付范围 | [设计](5.5.md) · [职责决策](adr/0001-memory-boundary.md) · [验收方法](5.5-验收.md) |
+| Review the 5.5 memory questions | [Memory evaluation set](../evaluation/memory/README.md) |
 | 追踪需求、阻塞和证据 | [版本里程碑](https://github.com/shabi640/local-helper/milestone/1) · [Issue 索引](待办.md) · [协作流程](../CONTRIBUTING.md) |
 | 接入采集器 | [上传协议](protocol.md) · [Mac 配置](mac.md) · [屏幕记录](screen-capture.md) |
 | 管理原件和派生资料 | [删除与预演](删除.md) · [本地向量](local-embedding.md) · [语音转写](语音转文字.md) |
