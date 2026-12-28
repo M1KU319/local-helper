@@ -1,5 +1,7 @@
 # 第五阶段浏览器接入与隔离验证
 
+> 本文保留收尾前的验证口径。当前默认 Agent、本地 MCP 与外部工具的边界见[第五阶段收尾](../docs/秘书五阶段收尾.md)。
+
 ## 入口与复用范围
 
 旧入口沿用 `./do → qwen-host.sh / 自选宿主 → qwen_hooks.py / gate.handle → browser.mjs → dispatch.claim`。启动时独立 URL 才设定目标。任务原话、页面文字和模型返回的编号都不授予权限。旧宿主保留终端审批。

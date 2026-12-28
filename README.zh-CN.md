@@ -22,169 +22,230 @@
 
 ---
 
-## 个人数据记录系统
+## 先了解各部分怎么配合
 
-一个入口，一条只增不改的日志，多种专用存储。
+从[只读查询提醒](#在-macos-上快速上手)开始。第一次调用会经过数据库、本地服务和客户端，无须加载模型、配对手机或登录外部账户。设计初衷见[项目简介](docs/项目简介.md)。
 
+```text
+Collectors → ingestion API → records + archived bytes → projections
+                                  ↑                       ↓
+Script / App ──────────→ local-helper services ← search, events, sync
+                                  ↑
+Agent ─┬─ local-helper MCP ───────┘
+       ├─ external MCP / SDK ── remote services
+       └─ host tools ────────── browser, other native tools
 ```
-iPhone App ─┐                           ┌─ 文件库         原始文件；每批上传的原样封存
-邮件采集器 ─┼─► 收件接口 ─► 日志 ───────┤
-Mac 屏幕 ───┤   (HTTP)      (records)   │   投影器：按日志顺序喂数据，可随时从头重放
-其他采集端 ─┘                           ├─► 时间序列存储  每个采样点一行
-                                        ├─► 全文检索存储  中文按单字和两字词切
-                                        ├─► 向量存储      按意思找
-                                        └─► 事件存储      航班预订、订单这类结构化记录
-```
 
-## 六种存储
+| 组件 | 负责什么 |
+|---|---|
+| 个人档案 | 采集器通过[收件协议](docs/protocol.md)提交带版本的记录。PostgreSQL 总账保留设备、来源、时间和内容指纹。上传原包和媒体按内容指纹归档。备份时两者都要保留。 |
+| 投影 | 后台按总账顺序建立时序数据、全文索引、可选向量和结构化事件。查不到资料时，先看投影处理到了哪一条。 |
+| 本地服务 | 维护授权、隐私限制、版本、事务、回执和恢复。Python 脚本、MCP 客户端和 App 复用相同的本地操作。 |
+| 内置小 Agent | 签名 App 默认使用这个可替换的循环。它可以回答、追问、申请操作、核对证据、等待或结束。独立客户端也可以直接使用本地服务。 |
+| 其他工具 | Agent 或宿主直接接入外部 MCP、SDK 或浏览器，分别授权。本地工具令牌不授予 Gmail、桌面、终端或任意文件访问权。 |
 
-| 存储 | 放什么 | 用什么实现 |
-|---|---|---|
-| 文件库 | 邮件原文、照片、截图（Mac 屏幕存 MP4 段）、录音；每批上传的原始字节 | 这台 Mac 上的一个目录，文件按内容指纹命名 |
-| 日志（账本） | 每条记录的每个版本，带三个时间、来源、设备、内容指纹 | PostgreSQL |
-| 时间序列 | 心率、步数、定位点、每小时每个 App 的使用时长 | PostgreSQL + TimescaleDB（按周分块，30 天后压缩） |
-| 全文检索 | 所有带文字的记录，屏幕片段的看图描述，每小时、每天的总结，口述备忘转出的文字 | PostgreSQL 的 GIN 索引，词由程序切好 |
-| 向量 | 文字切成小段后的向量 | PostgreSQL + pgvector（HNSW 索引）；向量由这台 Mac 上的 Ollama（`qwen3-embedding:0.6b`）算 |
-| 事件 | 字段固定的结构化记录 | PostgreSQL |
+除了用户明确要求的[删除](docs/删除.md)，总账只追加。核对投影名称和所需输入后，可用 `local-helper replay NAME` 重建相应派生数据。全文检索使用 PostgreSQL GIN 索引。通过纯工具服务查向量时，调用方提供匹配的查询向量。[向量生成](docs/local-embedding.md)、[屏幕采集](docs/screen-capture.md)和[语音转文字](docs/语音转文字.md)可单独配置，各自有运行条件。
 
-日志和文件库是唯一的事实来源。其余四种都是从日志“投影”出来的，可以随时清空重建。
-日志只增不改；唯一的例外是本人下令彻底删除（`local-helper erase`，见 [docs/删除.md](docs/删除.md)），那也只是清空内容，行还在：别的改法、删行、清表，数据库自己就拒绝。
+## 在 macOS 上快速上手
 
-## 为什么这样能一直加东西
+以下示例使用干净的代码目录和新数据库。项目要求 Python 3.11 或更高版本。本轮离线验证使用 Python 3.13、PostgreSQL 18 和 pgvector。即使不计算向量，建表也需要 `vector` 扩展。TimescaleDB 可选。如果服务端已安装它，请让管理员一并准备好该扩展。
 
-- **加一种数据**：App 用一个新的 `kind` 直接上传，服务器不用改。带数值的自动进时间序列，带文字的自动进检索。
-- **加一种存储**：在 `local_helper/projections/` 里写一个投影器，登记进 `registry.py`。它会从日志开头把以前的全部记录补齐。
-- **换向量模型、改维度**：改 `.env` 重启就行。向量投影器发现设置变了，会自己清空、改表结构、从头补齐。
-- **改解析方式、换存储的实现**：把投影器的版本号加一，或执行 `local-helper replay 名字`。它清空自己的存储，从头重放。
+### 1. 准备空数据库
 
-因为采集端送来的东西原样留着，以后任何时候想多建一种库，数据都在。
-
-## 启动
-
-直接跑在 Mac 上：Homebrew 装 PostgreSQL + pgvector 和 Ollama，接口、投影器、搬运器由 launchd 常驻。
-完整步骤见 [docs/mac.md](docs/mac.md)。装好以后：
+在新装的 Homebrew 环境中，用本机数据库管理员身份执行一次。已有 PostgreSQL 时请使用相匹配的 pgvector 版本和端口。旧版升级请跳过建库步骤。
 
 ```bash
+brew install python@3.13 postgresql@18 pgvector
+brew services start postgresql@18
+export PATH="$(brew --prefix postgresql@18)/bin:$PATH"
+createuser -P --no-superuser --no-createdb --no-createrole local_helper
+createdb -O local_helper local_helper
+psql -d local_helper -v ON_ERROR_STOP=1 \
+  -c 'REVOKE CONNECT ON DATABASE local_helper FROM PUBLIC' \
+  -c 'CREATE EXTENSION IF NOT EXISTS vector'
+```
+
+密码放在仓库外。例如使用权限为 `0600` 的 libpq 密码文件 `~/.pgpass`，主机、端口、库名和角色与下文一致。迁移和服务使用新建的专用数据库所有者。
+
+### 2. 单独启动本地工具服务
+
+在仓库根目录打开一个终端。最后一条命令会保持在前台运行。
+
+```bash
+python3.13 -m venv .venv
 . .venv/bin/activate
-set -a; . ./.env; set +a
-mkdir -p data/archive       # 文件库，只在第一次
+python -m pip install -e .
+export LOCAL_HELPER_DSN='postgresql://local_helper@127.0.0.1:5432/local_helper'
+export LOCAL_HELPER_BLOB_DIR="$PWD/data/archive"
+mkdir -p "$LOCAL_HELPER_BLOB_DIR"
 local-helper migrate
-local-helper pair-code      # 生成配对码，给 iPhone App 用
-local-helper status
+python -m uvicorn --factory local_helper.api:create_tools_app --host 127.0.0.1 --port 8097
 ```
 
-可选部分：
+这样只启动回环地址上的 `/v1/tools` 服务，采集、后台投影、聊天和推理均未启动。示例直接导出环境变量。使用私有 `.env` 时，可让进程管理器或 `python -m dotenv -f .env run -- …` 加载。归档、记忆和密钥路径只供受信主机使用。切换工作树时建议指定绝对路径。
 
-- 邮件采集器：在 `.env` 里填邮箱和令牌，运行 `python -m collectors.imap_mail imap`。
+### 3. 在受信主机授权并调用一次
 
-### 按意思找：接一个向量模型
-
-不接也能用，只是检索只按关键词。这台 Mac 用 Ollama 跑 `qwen3-embedding:0.6b`，`.env` 里写两行：
+在相同目录打开第二个终端，激活 `.venv` 并导出相同的 `LOCAL_HELPER_DSN`。下面的**管理员示例**新建设备，只授权查询 `reminders.list`，有效期十分钟。令牌直接存入当前 shell 变量，不会打印到终端。
 
 ```bash
-LOCAL_HELPER_EMBED_URL=http://127.0.0.1:11434/v1
-LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
+LOCAL_HELPER_TOOL_TOKEN="$(python - <<'PY'
+import os
+import psycopg
+from psycopg.rows import dict_row
+from local_helper import auth, operations
+
+with psycopg.connect(os.environ["LOCAL_HELPER_DSN"], row_factory=dict_row) as conn:
+    device = auth.create_device(conn, "reminder-reader", "server")
+    token = auth.create_token(conn, device, ["tools:read"])
+    operations.grant(conn, token, tools=["reminders.list"], local_only=True, seconds=600)
+print(token)
+PY
+)"
+export LOCAL_HELPER_TOOL_TOKEN
+export LOCAL_HELPER_TOOL_URL=http://127.0.0.1:8097
+./do --tools list
+printf '%s\n' '{}' | ./do --tools call reminders.list
 ```
 
-然后 `local-helper embed-check` 试一下。装法、实测数字、换模型和 Ollama 停了会怎样，见 [docs/local-embedding.md](docs/local-embedding.md)。
+清单应包含 `reminders.list`，调用应返回 `state=confirmed`，新库的结果页为空。CLI 从标准输入直接读取工具参数。运行 `./do --tools describe reminders.list` 查看字段说明。受信客户端只需自己的工具地址和短期令牌。不要把数据库凭据或发放授权的脚本交给 Agent。
 
-### 秘书 App 的入口
+<details>
+<summary>用 Python 客户端完成相同的查询</summary>
 
-秘书 App（iPhone、Mac）连的是另一个入口：只听 127.0.0.1:8091，只有 `POST /lh`；请求加密给这台 Mac 的公钥、带设备签名，回答分块加密传回。
-iPhone 经 Cloudflare 隧道进来，Mac 版 App 直接连。配对码只从一个本用户才连得上的 Unix 套接字给（`pair.sock`）。协议见 [docs/秘书接口.md](docs/秘书接口.md)，怎么起、命令、配置、钥匙见 [docs/秘书后台.md](docs/秘书后台.md)。
+```python
+import os
+from local_helper.tool_client import Client
+
+c = Client(os.environ["LOCAL_HELPER_TOOL_URL"], os.environ["LOCAL_HELPER_TOOL_TOKEN"])
+try:
+    print([t["name"] for t in c.list_tools()])
+    result = c.call("reminders.list", {})
+    print(result.state, result.code, result.operation_id)
+finally:
+    c.close()
+```
+
+</details>
+
+## 接入 MCP 客户端
+
+让客户端通过标准输入输出启动虚拟环境里的 Python，命令如下。单独安全传入 `LOCAL_HELPER_TOOL_URL` 和 `LOCAL_HELPER_TOOL_TOKEN`。HTTP 服务需要保持运行。
 
 ```bash
-local-helper secretary pair        # 终端里画给 iPhone 扫的配对二维码；Mac 版 App 不用它，点“配对”就行
-local-helper secretary devices     # 配对过的设备；revoke dev_… 吊销
+python -m local_helper.mcp_server --tools
 ```
 
-收件接口（8090）只监听本机，不进隧道，不要暴露到公网。
+下面的完整示例使用随项目安装的 MCP SDK，输出可用名称和回执状态。
 
-## 常用命令
+```python
+import os
+import sys
+import anyio
+from mcp.client import Client
+from mcp.client.stdio import StdioServerParameters
 
-| 命令 | 作用 |
+async def main():
+    spec = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "local_helper.mcp_server", "--tools"],
+        env={k: os.environ[k] for k in ("LOCAL_HELPER_TOOL_URL", "LOCAL_HELPER_TOOL_TOKEN")},
+    )
+    async with Client(spec) as peer:
+        print([t.name for t in (await peer.list_tools()).tools])
+        reply = await peer.call_tool("reminders.list", {"args": {}})
+        print(reply.structured_content["state"])
+
+anyio.run(main)
+```
+
+### 调用方能发现什么
+
+服务提供 **17 个内置工具**，可选 **6 个本地邮件工具**。实际清单取决于宿主配置和授权。对已授权工具，可用 `tool.describe` 传入 `{"name":"reminders.create"}` 获取完整契约。MCP 另提供 `operation.status`、`operation.result` 和 `operation.cancel`，用于调用方自己的操作。
+
+| 范围 | 本地工具 |
 |---|---|
-| `local-helper migrate` | 建表、升级表结构 |
-| `local-helper pair-code` | 生成一次性配对码 |
-| `local-helper token --name 名字 --scopes read` | 直接发一个令牌（给秘书、给服务器上的采集器） |
-| `local-helper project --watch` | 常驻运行投影器 |
-| `local-helper replay 名字` | 让某个投影器清空并从头重放 |
-| `local-helper retry screen_descriptions` / `screen_summaries` | 看图描述 / 每小时、每天的总结里没做成的重做一遍（调模型，每条最多问 3 次）：做成的删掉那行错，那一小时、那一天的总结和检索跟着重算；没成的留着 |
-| `local-helper retry voice_transcripts` | 口述备忘里没转成文字的重转一遍（在这台 Mac 上跑，见 [docs/语音转文字.md](docs/语音转文字.md)） |
-| `python scripts/names_stats.py` | 在真数据上量“像词典里名字”的误认：读词典和检索里屏幕片段、看图描述的正文，只打数字（[docs/语音转文字.md](docs/语音转文字.md)） |
-| `local-helper status` | 每个来源最后一次收到数据的时间；各存储追到日志的哪儿了；卡住的原因 |
-| `local-helper embed-check` | 试一下配好的向量模型：通不通、几维、找得准不准、多快、补齐要多久 |
-| `local-helper revoke 设备编号` | 吊销一台设备（采集端、秘书 App 都行）；编号不对就报错，列出现有的 |
-| `local-helper ask [-c 对话] 问题` | 问秘书一句：本机换成代号后问云端大模型，回答边生成边打出来；没配云端的 key 就只在本机答（令牌要 `chat` 权限），见 [docs/秘书网关.md](docs/秘书网关.md) |
-| `local-helper preview [-c 对话] 问题` | 只看不发：打出将要发给云端的全文，不发、不留底 |
-| `local-helper turns [-c 对话]` | 秘书网关的留底：每一轮发给云端的全文、拦下的、回答、用时 |
-| `local-helper secretary pair` | 给 iPhone 扫的配对二维码（15 分钟、一次性），下面是同样内容的一行；Mac 版“秘书”的设置里也能出 |
-| `local-helper secretary devices` / `revoke dev_…` | 秘书 App 的设备列表 / 吊销一台 |
-| `local-helper secretary reset-keys` | 入口的钥匙全换（所有设备重新配对） |
-| `local-helper secretary push-test` | 给所有 iPhone 发一条测试推送 |
-| `local-helper secretary remind --in 10m 文字` | 手工建一条提醒，到点入口发主动消息、推送 |
-| `local-helper erase range --from … --to … [--source 来源] [--app App]` | 彻底删除一段时间里的（可再限定来源、App）：总账里的内容、文件、MP4 里的帧、检索、总结，按时间段删时连同 Screenpipe 那边；这个窗一直有效，以后送来的也补删。默认只预演，加 `--execute` 才删，见 [docs/删除.md](docs/删除.md) |
-| `local-helper erase conversation --app App --title 标题` / `--id 编号` | 彻底删除屏幕上的一个对话 / 秘书的一个对话（“秘书”那个固定的对话是清空，对话本身留着）；`--turns`：引用过被删内容的问答（和这个对话后面的轮次）一并删 |
-| `local-helper erase rules [--execute]` | 只删图的规则（`docs/删除规则.md`，常驻的投影器每天跑一次）现在跑一遍 |
-| `python -m collectors.imap_mail dir 文件夹` | 导入一批 .eml 文件 |
+| 档案和索引 | `records.sources`、`records.list`、`records.search`、`records.read`、`files.read`，后者只读记录关联的字节 |
+| 日历和进度 | 本地事件 `calendar.events`、`sync.status`、`jobs.status` |
+| 提醒 | `reminders.list`、`reminders.create`、`reminders.move`、`reminders.rename`、`reminders.skip`、`reminders.cancel` |
+| 记忆和偏好 | `memory.list`、`memory.write`、`memory.forget`，受保护条目和隐私规则继续生效 |
+| 已采集邮件 | `mail.accounts`、`mail.search`、`mail.read`、`mail.thread`、`mail.attachments`、`mail.attachment`，需宿主提供账户映射 |
 
-上传协议和各类数据的填法见 [docs/protocol.md](docs/protocol.md)。
+翻页时沿用原筛选条件和返回的游标。修改前读取目标当前编号和版本。记忆与 `LOCAL_HELPER_ABOUT_ME`、`LOCAL_HELPER_HABITS` 指定的文件同步。本地邮件读取已归档的原件。独立的 `gmail.*` 提供方需要另行配置和授权才能查询实时邮箱。
 
-## 本机开发和测试
+### 显式写入与结果未知
 
-需要一个带 pgvector 的 PostgreSQL。
+受信管理员可把示例中的两项改为 `["tools:read", "tools:write"]` 和 `tools=["reminders.list", "reminders.create"]`，签发**另一枚**令牌。需要限制对象时一并绑定目标。下面是 `reminders.create` 的 MCP 参数，会**实际新建提醒**，请在可丢弃的测试库试用。每个新的操作使用新的 UUID 和未来时间。
 
-```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-export LOCAL_HELPER_TEST_DSN=postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_test
-python tests/testdb.py create local_helper_test      # 连测试用的角色一起建；测试会清空它，见 docs/mac.md 第 3 步
-python -m pytest -q
+```json
+{"args":{"text":"Check the draft","schedule":{"at":"2042-05-10T09:00:00","zone":"UTC"}},"operation_id":"9dfde05b-9fd6-4b91-89da-786ed500bdce"}
 ```
 
-## 验证情况
+调用 `operation.status` 或 `operation.result` 时传回同一编号。
 
-在一台 4 核 Linux 机器上，用 PostgreSQL 16.15 和 pgvector 0.6.0：
+```json
+{"operation_id":"9dfde05b-9fd6-4b91-89da-786ed500bdce"}
+```
 
-- 31 项测试全部通过，都经过真实的 HTTP 接口和真实的数据库。
-- 接口、投影器、邮件采集器作为三个独立进程一起运行过。
-- 向量部分用一个仿 Ollama 的服务（独立进程，同样的 `/v1/embeddings` 格式，4096 维）走过一遍：
-  旧库升级、按 1024 维建库、检索、模型服务关掉后检索退回关键词、常驻投影器隔 5/10/20 秒重试、服务开回来后自动补齐。
-- 压力测试（`scripts/bench.py`）：
+超时须大于零且不超过 1,800 秒。请求被拒时，能定位的错误会指出相应字段。若收到 `unknown` 或 `dispatched`，先查原操作。点击成功只能证明发生了点击。回执丢失时不可直接重提，取消也不能撤销已提交的操作。试用后可执行 `unset LOCAL_HELPER_TOOL_TOKEN` 清除临时环境变量。
 
-| 项目 | 结果 |
-|---|---|
-| 写入 535,408 条记录（其中位置数据 604,800 个点装在 1,008 条记录里） | 32.5 秒 |
-| 三个投影器处理全部记录，产出 1,148,000 个采样点和 20,000 篇可检索文字 | 47.1 秒 |
-| 50 万个心率点按小时求平均 | 76 毫秒 |
-| 取某一天的原始心率点（17,280 个） | 21 毫秒 |
-| 取某一小时的每秒定位点（3,600 个） | 28 毫秒 |
-| 在 20,000 篇文字里检索两个词 | 22 毫秒 |
-| 按编号精确检索 | 3 毫秒 |
+## 采集资料、使用现有只读入口或配对 App
 
-在 Mac（M4，16 GB）上，用 PostgreSQL 18.7、pgvector 1.0.0、Python 3.13.18（2026-12-08）：
+**采集和投影。** 在配置好的环境中，分别用两个进程运行以下命令。完整 API 也提供本地工具，可以把 `LOCAL_HELPER_TOOL_URL` 指向它，无须重复启动工具服务。投影可能使用已配置的模型。采集器及相应权限请按需开启。
 
-- 453 项测试全部通过（2026-12-09）。
-- 接口、投影器用 launchd 常驻。
-- 屏幕记录在真跑：Screenpipe 录屏，搬运器每 30 秒把 Screenpipe 库里用户的数据搬进总账：帧、压好的 MP4 段、界面元素、界面事件、它从 Claude 窗口里解析出的对话消息。屏幕上出现过的字和对话消息能搜到，每一帧的图能从 MP4 里取回（`/v1/frames/{seq}/image`）。Screenpipe 那边只留 7 天，`python -m collectors.screenpipe check` 逐表对账。
-- 看图描述在真跑：每个屏幕片段一条，Windows 上的 Qwen 看截图写；这台模型优先给 local-helper 用，没加载或加载着别的型号就加载我们的，做完不卸载。2026-12-08 上线时 41 段用了 5 分 13 秒（含加载 68 秒），见 [docs/screen-capture.md](docs/screen-capture.md)。
-- 每小时、每天的总结在真跑（2026-12-09 起）：同一台模型、同一个后台线程，按本地时间切，`/v1/summaries`、检索、秘书工具、每天一个日记文件 `docs/总结/YYYY-MM-DD.md`。
-  口述备忘转出的文字也进总结：只有备忘的小时也总结，从备忘来的句子用「口述：」开头，日记里列出几点录了多长。
-  改了总结的提示词就跑 `scripts/summary_eval.py`（真 Qwen，例子是编的：屏幕加备忘、只有备忘、没有备忘），见 [docs/screen-capture.md](docs/screen-capture.md)。
-- 秘书在真跑：Qwen Code 通过 5 个只读工具（`local_helper/mcp_server.py`，登记在 `qwen-mcp.json`，只给 Qwen Code，Claude Code 不带）回答“我最近一小时在电脑上看了什么”，见 [docs/秘书.md](docs/秘书.md)。
-- 秘书网关：代码和测试做完了（本机查资料 → Qwen 挑资料、改写、列实体 → 换成代号、发出前最后一查 → 云端大模型回答 → 边收边换回真名，每一轮留底在总账；`POST /v1/gateway/ask`、`GET /v1/gateway/turns`、`local-helper ask`、`local-helper preview`）。2026-12-09 按复查补了规范化、折叠匹配、正则、密钥规则表（gitleaks）、网址、换回只在链接外；本机的 Qwen 已在真数据上跑到发出前一步；云端还没接（等 key），见 [docs/秘书网关.md](docs/秘书网关.md)。
-- 秘书 App 的入口：常驻在 127.0.0.1:8091（launchd `local-helper.secretary`）。加密层过了 RFC 9458 附录 A、分块 OHTTP 草案 08 附录 A 的例子和两份测试向量（Python 生成的、Swift 生成的）；参考客户端对着常驻的入口走过配对、hello、同步。没配云端的 key，每一轮只在本机答。推送只对着假的 APNs 走过（等 `.p8`），隧道还没接，见 [docs/秘书后台.md](docs/秘书后台.md)。
-- 语音转文字：2026-12-09 装到正式环境，模型装好了（sherpa-onnx 2.0.3 + Qwen3-ASR-0.6B int8 + Silero VAD，全在这台 Mac 上跑）。编的音频一分钟 6–7 秒转完、内存峰值 2–3 GB、中文字错率 1.1%；正式库里还没有口述备忘（等 App 装到真机），见 [docs/语音转文字.md](docs/语音转文字.md)。
-- 向量模型：Ollama 0.40.21 + `qwen3-embedding:0.6b`（1024 维）。`embed-check` 小测验 4/4，每秒约 4,700 字，见 [docs/local-embedding.md](docs/local-embedding.md)。
+```bash
+python -m uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 8090
+local-helper project --watch
+```
 
-还没有真跑过的部分（Linux 和 Mac 上都没跑过；下面的“那里”指 Linux 那台机器）：
+**原有只读 MCP。** 这个入口依赖完整 API。需要新令牌时，在受信主机执行一次以下命令。
 
-- 建表脚本里把时间序列表交给 TimescaleDB 分块和压缩的那一段（那里装不了 TimescaleDB；函数签名对照过 2.32.1 的源码）。没有 TimescaleDB 时它是一张普通表，上面的数字就是普通表的成绩。
-- 连接真实邮箱的 IMAP 取信（用一个假邮箱对象测过取信和续传的逻辑）。
-- OpenAI 的向量接口。
+```bash
+local-helper token --name local-reader --scopes read
+```
 
-## 接下来
+仅把输出中的令牌值存到客户端私有环境变量 `LOCAL_HELPER_READ_TOKEN`，再通过标准输入输出启动只读入口。
 
-1. 屏幕记录（Mac）：Screenpipe + 搬运器已常驻，按片段建索引，截图长期只存 MP4 段，每段有一条看图描述，每小时、每天有总结。下一步是删除规则，见 [docs/screen-capture.md](docs/screen-capture.md)。
-2. iPhone App：按 `docs/protocol.md` 实现发件箱和上传。
-3. 提取器：把 kitinerary 和模型抽取各写成一个投影器，往 `events` 表里写。
+```bash
+export LOCAL_HELPER_URL=http://127.0.0.1:8090
+python -m local_helper.mcp_server
+```
+
+该模式保留检索、记录回读、屏幕摘要等 7 个只读工具，不会获得写权限。需要更窄的访问范围时，可使用上文的显式授权入口。
+
+**签名 App。** 参照 [App 设置](docs/秘书App.md)、[签名协议](docs/秘书接口.md)、[后台说明](docs/秘书后台.md)和[模型接口](docs/模型接口.md)配置手机能访问的 `LOCAL_HELPER_SECRETARY_URL`、私有密钥目录和聊天所需的本地推理服务。一个库只能由一个签名入口接管。第一条命令在独立终端运行，其余配对及设备命令在受信主机执行。
+
+```bash
+python -m uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091
+local-helper secretary pair
+local-helper secretary devices
+```
+
+App 使用签名的 `/lh` 请求。配对身份和工具令牌各有用途。默认入口保留本地秘书操作。需要附加能力时，受信宿主通过 `Services.bind` 绑定设备、已有授权和提供方。Agent 可以组合本地读取和单独授权的 SDK 或浏览器。`./do URL …` 使用另行配置浏览器的交互式宿主。`./do --tools` 只访问本地工具 API。项目不提供通用桌面控制服务。详见[接线示例和限制](docs/秘书五阶段收尾.md)。
+
+## 从旧版升级
+
+1. 记录当前提交和设置。一起备份 PostgreSQL、归档原件、记忆文件、密钥和配置，保留本地修改。先在隔离副本上演练。
+2. 在维护窗口停写，更新到 `main`，激活目标虚拟环境并执行 `python -m pip install -e .`。保留原数据库和存储绝对路径，加载相应环境后运行一次 `local-helper migrate`。从 `f95a2a87` 演练升级时执行了迁移 034 和 035，原合成记录保持不变。
+3. 按需启动服务。检查投影进度、设备配对、现有提醒和授权，再恢复采集。外部提供方由 Agent 宿主配置。本地 API 已取消通用适配器列表。更新 Git 源码不会自动迁移数据库、重装 App 或重启进程。
+
+## 常见问题
+
+- **找不到工具或返回 `scope_denied`。** 检查 MCP 启动模式、设备、权限范围、工具清单、目标和有效期。未配置的提供方不会自动可用。
+- **检索为空。** 先检查来源和时间范围，再看 `sync.status`。核对相应采集器和投影是否运行。实时邮箱和本地快照可能不同。
+- **版本或游标过期。** 重新读取变化的对象。游标失效时沿用原条件从头分页。
+- **没有模型。** 确定性调用可使用独立工具服务。聊天和依赖推理的后台任务需单独配置。
+
+## 离线验证
+
+使用干净导出、独立 HOME 和装有 pgvector 的专用本地 PostgreSQL 测试集群。以下命令假定本机管理员能创建带标记的测试库和专用角色。请为该隔离集群配置 libpq。**测试会清空测试库**，不要指向存有个人记录的环境。
+
+```bash
+python -m pip install -e '.[dev]'
+export LOCAL_HELPER_TEST_DSN='postgresql://local_helper_test@127.0.0.1:5432/local_helper_test_docs'
+python tests/testdb.py create local_helper_test_docs
+python -m pytest -q tests/test_close_mcp.py tests/test_close_pure.py tests/test_close_independent.py
+python scripts/check_boundaries.py --review --guards
+```
+
+[收尾报告](docs/秘书五阶段收尾.md)和[测试清单](evaluation/stage5-close.json)记录了版本与验证范围。实际运行了 MCP 客户端和服务端、HTTP、签名请求及 PostgreSQL。数据为合成资料，推理、Gmail 和浏览器交互使用受控替身。本轮没有评估模型能力，也没有生产联调。历史结果保留在[既往评测说明](evaluation/README.md)。

@@ -22,167 +22,230 @@ Today’s model can find the idea. **Tomorrow’s might build it.**
 
 ---
 
-## How local-helper stores your data
+## What runs where
 
-One ingestion API, one append-only log, and six stores.
+Start with [one read-only reminder query](#quick-start-on-macos). It exercises the database, the local service and a client without a model, a paired phone or an external account. For the original motivation, see [the project introduction](docs/项目简介.md).
 
 ```text
-iPhone app ─┐                                      ┌─ File archive
-Email ──────┼─► Ingestion API ─► Log (records) ────┤
-Mac screen ─┤       HTTP                           └─ Projectors ┬─ Time series
-Other apps ─┘                                                    ├─ Full-text search
-                                                                 ├─ Vector search
-                                                                 └─ Events
+Collectors → ingestion API → records + archived bytes → projections
+                                  ↑                       ↓
+Script / App ──────────→ local-helper services ← search, events, sync
+                                  ↑
+Agent ─┬─ local-helper MCP ───────┘
+       ├─ external MCP / SDK ── remote services
+       └─ host tools ────────── browser, other native tools
 ```
 
-Projectors read the log in order. They can replay it from the beginning to rebuild a store.
+| Component | What it does |
+|---|---|
+| Personal archive | Collectors submit versioned data through the [ingestion protocol](docs/protocol.md). PostgreSQL holds the journal, device, source, times and hashes. Content-addressed storage holds original batches and media. Keep both when backing up. |
+| Projections | Workers read the journal in sequence. They build time series, full-text indexes, optional vectors and structured events. Check the projection checkpoint before interpreting an empty result. |
+| Local service | Preserves grants, privacy restrictions, versions, transactions, receipts and recovery. A Python script, an MCP client and the App can use the same local operations. |
+| Built-in Agent | A small replaceable loop can answer, clarify, request an authorized operation, inspect evidence, wait or finish. The signed App uses it by default. An independent client can skip it entirely. |
+| Other providers | The Agent or host connects directly to external MCP services, an SDK or a browser. Those providers have separate permissions. A local tool token gives no access to Gmail, the desktop, a terminal or an arbitrary file. |
 
-## The six stores
+The journal is append-only except for explicit [erasure](docs/删除.md). Rebuild a derived store with `local-helper replay NAME` after checking the projector and its inputs. Full-text search uses a PostgreSQL GIN index. Vector queries on the tool service require a compatible vector supplied by the caller. [Embedding](docs/local-embedding.md), [screen capture](docs/screen-capture.md) and [transcription](docs/语音转文字.md) are optional and have their own setup and resource requirements.
 
-| Store | Contents | Implementation |
-|---|---|---|
-| File archive | Original emails, photos, screenshots, MP4 segments of Mac screen recordings, audio, and the raw bytes of each upload batch | A directory on the Mac, with files named by content hash |
-| Log | Every version of each record, with three timestamps, source, device, and content hash | PostgreSQL |
-| Time series | Heart rate, steps, location samples, and hourly usage per app | PostgreSQL with optional TimescaleDB, using weekly chunks and compression after 30 days |
-| Full-text search | Text records, screen descriptions, hourly and daily summaries, and voice transcripts | PostgreSQL GIN index. The application tokenizes Chinese into single characters and adjacent pairs. |
-| Vector search | Embeddings of short text passages for semantic search | PostgreSQL and pgvector with an HNSW index. Ollama runs `qwen3-embedding:0.6b` on the Mac. |
-| Events | Structured records with fixed fields, such as flight reservations and orders | PostgreSQL |
+## Quick start on macOS
 
-The log and the file archive are the sources of truth. You can discard and rebuild the other four stores from the log.
+Use a fresh checkout and a new database for this walkthrough. The package requires Python 3.11 or newer. The offline check used Python 3.13, PostgreSQL 18 and pgvector. The database needs the `vector` extension even if you never compute an embedding. TimescaleDB is optional. If it is installed on the server, have the administrator prepare that extension too.
 
-The log is append-only. When you explicitly request [erasure](docs/删除.md) with `local-helper erase`, the system clears the contents of the affected rows and retains the rows themselves. The database rejects other updates, row deletions, and truncation.
+### 1. Prepare an empty database
 
-## Extending the system
-
-- **Add a data type.** Upload records with a new `kind` without changing the server. Numeric samples enter the time series automatically, and text becomes searchable.
-- **Add a store.** Write a projector in `local_helper/projections/` and register it in `registry.py`. It will process existing records from the start of the log.
-- **Change the embedding model or vector dimensions.** Update `.env` and restart. The vector projector detects the change, adjusts the schema, and regenerates the embeddings.
-- **Change how records are parsed or stored.** Increment the projector version or run `local-helper replay NAME`. The projector clears its own store and replays the log.
-
-Keeping the original uploads lets future tools make use of data you already have.
-
-## Getting started on macOS
-
-Install PostgreSQL, pgvector, and Ollama with Homebrew. The API, projectors, and Screenpipe importer run as launchd services. Follow the [Mac setup guide](docs/mac.md) first. The linked technical guides are in Chinese.
+On a new Homebrew installation, run these **once** as the local database administrator. If PostgreSQL is already running, use its matching pgvector build and port. Skip database creation for upgrades.
 
 ```bash
+brew install python@3.13 postgresql@18 pgvector
+brew services start postgresql@18
+export PATH="$(brew --prefix postgresql@18)/bin:$PATH"
+createuser -P --no-superuser --no-createdb --no-createrole local_helper
+createdb -O local_helper local_helper
+psql -d local_helper -v ON_ERROR_STOP=1 \
+  -c 'REVOKE CONNECT ON DATABASE local_helper FROM PUBLIC' \
+  -c 'CREATE EXTENSION IF NOT EXISTS vector'
+```
+
+Keep the password outside the repository. For example, use a private libpq passfile (`~/.pgpass`, mode `0600`) with a matching host, port, database and role. Use the dedicated owner for migrations and the service.
+
+### 2. Start just the local tools
+
+From the checkout root, run the following in one terminal. The last process stays in the foreground.
+
+```bash
+python3.13 -m venv .venv
 . .venv/bin/activate
-set -a; . ./.env; set +a
-mkdir -p data/archive       # Create the file archive on first use
+python -m pip install -e .
+export LOCAL_HELPER_DSN='postgresql://local_helper@127.0.0.1:5432/local_helper'
+export LOCAL_HELPER_BLOB_DIR="$PWD/data/archive"
+mkdir -p "$LOCAL_HELPER_BLOB_DIR"
 local-helper migrate
-local-helper pair-code      # Generate a pairing code for the iPhone collector
-local-helper status
+python -m uvicorn --factory local_helper.api:create_tools_app --host 127.0.0.1 --port 8097
 ```
 
-To collect email, configure your mailbox and token in `.env`, then run `python -m collectors.imap_mail imap`.
+This starts the loopback `/v1/tools` service. It does not run collectors, background projections, chat or inference. Use explicit environment variables for these commands. If using a private `.env`, load it through your process manager or `python -m dotenv -f .env run -- …`. Keep archive, memory and key paths private. Use absolute paths when switching worktrees.
 
-### Optional semantic search
+### 3. Grant access on the trusted host and make a call
 
-Keyword search works without an embedding model. To enable semantic search with Ollama and `qwen3-embedding:0.6b`, add these lines to `.env`.
+In a second terminal at the same root, activate `.venv` and export the same `LOCAL_HELPER_DSN`. The following **administrator** example creates a device and gives its token access to `reminders.list` for ten minutes. It stores the token in the shell without printing it to the terminal.
 
 ```bash
-LOCAL_HELPER_EMBED_URL=http://127.0.0.1:11434/v1
-LOCAL_HELPER_EMBED_MODEL=qwen3-embedding:0.6b
+LOCAL_HELPER_TOOL_TOKEN="$(python - <<'PY'
+import os
+import psycopg
+from psycopg.rows import dict_row
+from local_helper import auth, operations
+
+with psycopg.connect(os.environ["LOCAL_HELPER_DSN"], row_factory=dict_row) as conn:
+    device = auth.create_device(conn, "reminder-reader", "server")
+    token = auth.create_token(conn, device, ["tools:read"])
+    operations.grant(conn, token, tools=["reminders.list"], local_only=True, seconds=600)
+print(token)
+PY
+)"
+export LOCAL_HELPER_TOOL_TOKEN
+export LOCAL_HELPER_TOOL_URL=http://127.0.0.1:8097
+./do --tools list
+printf '%s\n' '{}' | ./do --tools call reminders.list
 ```
 
-Run `local-helper embed-check` to test the configuration. The [local embeddings guide](docs/local-embedding.md) covers installation, benchmarks, switching models, and what happens if Ollama stops.
+Expect the list to include `reminders.list` and the call to return `state=confirmed` with an empty page on a new database. The CLI uses the tool arguments directly on stdin. To inspect fields, run `./do --tools describe reminders.list`. Give a trusted client only its tool URL and short-lived token. Never give an Agent database credentials or the grant script.
 
-### Connecting the Secretary app
+<details>
+<summary>Use a Python client in place of the CLI</summary>
 
-The iPhone and Mac apps use a separate service at `127.0.0.1:8091` with one endpoint, `POST /lh`. Each device signs its requests and encrypts them with the Mac’s public key. The service streams encrypted response chunks back to the device.
+```python
+import os
+from local_helper.tool_client import Client
 
-The iPhone connects through a Cloudflare Tunnel. The Mac app connects directly. Pairing codes are available through `pair.sock`, a Unix socket restricted to the local user. See the [app protocol](docs/秘书接口.md) and [service guide](docs/秘书后台.md) for startup, commands, configuration, and keys.
+c = Client(os.environ["LOCAL_HELPER_TOOL_URL"], os.environ["LOCAL_HELPER_TOOL_TOKEN"])
+try:
+    print([t["name"] for t in c.list_tools()])
+    result = c.call("reminders.list", {})
+    print(result.state, result.code, result.operation_id)
+finally:
+    c.close()
+```
+
+</details>
+
+## Connect an MCP client
+
+Configure the client to start the virtual environment’s Python over stdio with the following command. Pass `LOCAL_HELPER_TOOL_URL` and `LOCAL_HELPER_TOOL_TOKEN` privately. The HTTP service must be running.
 
 ```bash
-local-helper secretary pair        # Show a QR code for iPhone. On Mac, click Pair in the app.
-local-helper secretary devices     # List paired devices. Use revoke dev_… to revoke one.
+python -m local_helper.mcp_server --tools
 ```
 
-Keep the ingestion API on port `8090` bound to localhost. Leave it out of the tunnel and off the public internet.
+Here is a complete example using the installed MCP SDK. It prints the available names and the receipt state.
 
-## Common commands
+```python
+import os
+import sys
+import anyio
+from mcp.client import Client
+from mcp.client.stdio import StdioServerParameters
 
-| Command | What it does |
+async def main():
+    spec = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "local_helper.mcp_server", "--tools"],
+        env={k: os.environ[k] for k in ("LOCAL_HELPER_TOOL_URL", "LOCAL_HELPER_TOOL_TOKEN")},
+    )
+    async with Client(spec) as peer:
+        print([t.name for t in (await peer.list_tools()).tools])
+        reply = await peer.call_tool("reminders.list", {"args": {}})
+        print(reply.structured_content["state"])
+
+anyio.run(main)
+```
+
+### What can a caller discover?
+
+The service offers up to **17 built-in tools** and **6 optional local mail tools**. Discovery reflects the host configuration and grant. Use `tool.describe` with `{"name":"reminders.create"}` for a granted tool’s full contract. The MCP server also publishes `operation.status`, `operation.result` and `operation.cancel` for the caller’s own operations.
+
+| Domain | Local tools |
 |---|---|
-| `local-helper migrate` | Create or upgrade the database schema. |
-| `local-helper pair-code` | Generate a single-use pairing code. |
-| `local-helper token --name NAME --scopes read` | Issue a read token for the assistant or a server-side collector. |
-| `local-helper project --watch` | Run the projectors continuously. |
-| `local-helper replay NAME` | Clear one projector’s store and rebuild it from the beginning of the log. |
-| `local-helper retry screen_descriptions` / `local-helper retry screen_summaries` | Retry failed screen descriptions or hourly and daily summaries up to three times per item. A successful retry clears the error and updates affected summaries and search results. Unresolved errors remain on record. |
-| `local-helper retry voice_transcripts` | Retry failed [voice transcriptions](docs/语音转文字.md) on the Mac. |
-| `python scripts/names_stats.py` | Estimate false positives in [name matching](docs/语音转文字.md) using the local dictionary and indexed screen text and descriptions. Prints counts only. |
-| `local-helper status` | Show when each source last sent data, how far each store has progressed through the log, and what is blocking it. |
-| `local-helper embed-check` | Check connectivity, vector dimensions, retrieval accuracy, speed, and estimated backfill time. |
-| `local-helper revoke DEVICE_ID` | Revoke a collector or Secretary device. An unknown ID produces an error and lists available devices. |
-| `local-helper ask [-c CONVERSATION] QUESTION` | Stream an answer from the [assistant gateway](docs/秘书网关.md). With a cloud key, the gateway pseudonymizes the request locally before sending it. Without a key, a local model answers. Requires the `chat` scope. |
-| `local-helper preview [-c CONVERSATION] QUESTION` | Show the full outgoing cloud request without sending or logging it. |
-| `local-helper turns [-c CONVERSATION]` | Review gateway history, including outgoing requests, blocked content, answers, and timings. |
-| `local-helper secretary pair` | Display a single-use iPhone pairing QR code and its text equivalent. It expires in 15 minutes. The Mac app can also display it in Settings. |
-| `local-helper secretary devices` / `local-helper secretary revoke dev_…` | List or revoke paired Secretary devices. |
-| `local-helper secretary reset-keys` | Rotate all service keys. Every device must pair again. |
-| `local-helper secretary push-test` | Send a test push notification to all paired iPhones. |
-| `local-helper secretary remind --in 10m TEXT` | Schedule a reminder in ten minutes. The service sends a message and a push notification when it is due. |
-| `local-helper erase range --from … --to … [--source SOURCE] [--app APP]` | Erase a time range, optionally filtered by source or app. This covers log contents, files, MP4 frames, search results, summaries, and Screenpipe data. The rule also applies to records that arrive later. The default is a dry run. Add `--execute` to [erase data](docs/删除.md). |
-| `local-helper erase conversation --app APP --title TITLE` / `--id ID` | Erase a conversation captured on screen or a Secretary conversation by ID. The permanent Secretary thread is cleared in place. Add `--turns` to erase exchanges that cited the deleted material and subsequent turns in those conversations. |
-| `local-helper erase rules [--execute]` | Run the image-only deletion rules in `docs/删除规则.md` on demand. The background projector also runs them daily. |
-| `python -m collectors.imap_mail dir DIRECTORY` | Import a directory of `.eml` files. |
+| Archive and indexes | `records.sources`, `records.list`, `records.search`, `records.read`, `files.read` for attached bytes only |
+| Calendar and progress | `calendar.events` for local events, `sync.status`, `jobs.status` |
+| Reminders | `reminders.list`, `reminders.create`, `reminders.move`, `reminders.rename`, `reminders.skip`, `reminders.cancel` |
+| Memory and preferences | `memory.list`, `memory.write`, `memory.forget` subject to protected entries and privacy rules |
+| Already collected mail | `mail.accounts`, `mail.search`, `mail.read`, `mail.thread`, `mail.attachments`, `mail.attachment` require a host-provided account mapping |
 
-See the [upload protocol](docs/protocol.md) for record formats and fields for each data type.
+Use a returned cursor with the original filters. Read current IDs and versions before edits. Memory operations use `LOCAL_HELPER_ABOUT_ME` and `LOCAL_HELPER_HABITS` for file synchronization. Local mail reads archived originals. An independent `gmail.*` provider can query a live account only when separately configured and authorized.
 
-## Local development and testing
+### Explicit writes and uncertain results
 
-Use PostgreSQL with pgvector. The tests clear the test database, so use a dedicated database and role as described in step 3 of the [Mac setup guide](docs/mac.md).
+A trusted administrator can issue a **different** token by changing the example above to `["tools:read", "tools:write"]` and `tools=["reminders.list", "reminders.create"]`. Restrict targets where applicable. Use a disposable database to try the following MCP arguments for `reminders.create`. It **creates a reminder**. Use a fresh UUID for each new effect and a future time.
 
-```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-export LOCAL_HELPER_TEST_DSN=postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_test
-python tests/testdb.py create local_helper_test      # Also creates the test role
-python -m pytest -q
+```json
+{"args":{"text":"Check the draft","schedule":{"at":"2042-05-10T09:00:00","zone":"UTC"}},"operation_id":"9dfde05b-9fd6-4b91-89da-786ed500bdce"}
 ```
 
-## Validation results
+For `operation.status` or `operation.result`, pass the same identifier.
 
-### Linux
+```json
+{"operation_id":"9dfde05b-9fd6-4b91-89da-786ed500bdce"}
+```
 
-On a four-core Linux host running PostgreSQL 16.15 and pgvector 0.6.0, all 31 tests passed against the actual HTTP API and database. The API, projectors, and email collector also ran together as three separate processes.
+A timeout must be greater than zero and at most 1,800 seconds. A rejected request includes the offending fields when available. For `unknown` or `dispatched`, check that same operation before deciding what to do. An observed click does not establish business acceptance. A lost response never justifies a new submission on its own. Cancellation cannot undo an already committed change. Clear the temporary token with `unset LOCAL_HELPER_TOOL_TOKEN` when done.
 
-An Ollama-compatible test service ran in a separate process with a 4,096-dimensional `/v1/embeddings` endpoint. Tests covered upgrading an existing database, creating a 1,024-dimensional store, searching, and falling back to keyword search when the service stopped. The projector retried after 5, 10, and 20 seconds and caught up automatically once the service returned.
+## Collect data, use the existing reader or pair the App
 
-Benchmarks from `scripts/bench.py` used a regular PostgreSQL table for time series.
+**Ingestion and projections.** In a configured environment, run these in separate processes. The full API also hosts local tools, so you can point `LOCAL_HELPER_TOOL_URL` at it instead of starting a second tool service. Projections may use configured models. Enable only the collectors and permissions you intend to use.
 
-| Operation | Time |
-|---|---|
-| Ingest 535,408 records, including 604,800 location samples in 1,008 records | 32.5 s |
-| Process all records with three projectors, producing 1,148,000 samples and 20,000 searchable documents | 47.1 s |
-| Compute hourly averages across 500,000 heart rate samples | 76 ms |
-| Retrieve one day of raw heart rate data (17,280 samples) | 21 ms |
-| Retrieve one hour of location data at one sample per second (3,600 samples) | 28 ms |
-| Search 20,000 documents for two terms | 22 ms |
-| Look up a record by exact ID | 3 ms |
+```bash
+python -m uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 8090
+local-helper project --watch
+```
 
-### macOS
+**Existing read-only MCP.** The original reader uses the full API. If needed, run this once on the trusted host.
 
-The December 8, 2026 setup used an M4 Mac with 16 GB of RAM, PostgreSQL 18.7, pgvector 1.0.0, and Python 3.13.18. All 453 tests passed on December 9. The API and projectors ran under launchd.
+```bash
+local-helper token --name local-reader --scopes read
+```
 
-- **Screen capture.** Every 30 seconds, the importer copied Screenpipe frames, compressed MP4 segments, UI elements, UI events, and messages parsed from Claude windows into the log. Screen text and messages were searchable. The endpoint `/v1/frames/{seq}/image` retrieved individual frames from MP4 segments. Screenpipe retained seven days of data. Run `python -m collectors.screenpipe check` to reconcile each table.
-- **Screen descriptions.** Qwen ran on a Windows host and generated one description per screen segment. The host prioritized local-helper, loaded the configured model when necessary, and kept it loaded afterward. On December 8, processing 41 segments took 5 minutes and 13 seconds, including 68 seconds of model loading. See [screen capture](docs/screen-capture.md).
-- **Hourly and daily summaries.** Starting December 9, the same model and worker thread generated summaries using local time. Results appeared in `/v1/summaries`, search, assistant tools, and daily journals at `docs/总结/YYYY-MM-DD.md`. Summaries also covered hours with only voice memos. They labeled dictated text, and the journal listed recording times and durations. After changing a summary prompt, run `scripts/summary_eval.py` with Qwen. It tests synthetic examples with screen activity, voice memos, and both together. See [screen summaries](docs/screen-capture.md).
-- **Personal assistant.** Qwen Code answered “What did I look at on my computer in the last hour?” using five read-only tools from `local_helper/mcp_server.py`. Only Qwen Code used the configuration in `qwen-mcp.json`. See the [assistant guide](docs/秘书.md).
-- **Assistant gateway.** The gateway retrieves records locally. Qwen selects and rewrites relevant material and identifies entities. The gateway replaces names with aliases, checks the outgoing request, restores names as the cloud response streams in, and logs each turn. The API exposes `POST /v1/gateway/ask` and `GET /v1/gateway/turns`. The CLI offers `local-helper ask` and `local-helper preview`. The December 9 review added normalization, folded matching, regular expressions, Gitleaks rules, URL handling, and name restoration outside links only. Tests covered the implementation. A local run with real data stopped before sending because a cloud key was still pending. See the [gateway guide](docs/秘书网关.md).
-- **Secretary app service.** The launchd service `local-helper.secretary` ran at `127.0.0.1:8091`. The encryption layer passed the Appendix A examples from RFC 9458 and draft 08 of Chunked OHTTP, plus test vectors generated in Python and Swift. The reference client completed pairing, the hello exchange, and synchronization. Responses stayed local without a cloud key. Push tests used a mock APNs service pending a `.p8` key. The tunnel was still unconfigured. See the [service guide](docs/秘书后台.md).
-- **Speech recognition.** On December 9, the Mac ran sherpa-onnx 2.0.3, Qwen3-ASR-0.6B int8, and Silero VAD locally. One minute of synthetic audio took 6–7 seconds to transcribe, with 2–3 GB peak memory and a 1.1% Chinese character error rate. The production database had no voice memos yet because installation on a physical device was pending. See [speech recognition](docs/语音转文字.md).
-- **Embeddings.** Ollama 0.40.21 ran `qwen3-embedding:0.6b` with 1,024 dimensions. It passed all four `embed-check` cases and processed about 4,700 characters per second. See [local embeddings](docs/local-embedding.md).
+Save just the displayed token as `LOCAL_HELPER_READ_TOKEN` in the client’s private environment. Then launch the reader over stdio.
 
-### What these runs did not cover
+```bash
+export LOCAL_HELPER_URL=http://127.0.0.1:8090
+python -m local_helper.mcp_server
+```
 
-- TimescaleDB chunking and compression on either host. TimescaleDB was unavailable on the Linux machine. Function signatures were checked against the 2.32.1 source.
-- IMAP collection from a real mailbox. Tests used a simulated mailbox to check retrieval and resumption.
-- The OpenAI embeddings API.
+This mode exposes seven reads including search, record lookup and screen summaries. It acquires no write permissions. To give a client a narrower list, use the explicit grants above.
 
-## Next steps
+**Signed App.** Follow the [App setup](docs/秘书App.md), [signed protocol](docs/秘书接口.md), [backend guide](docs/秘书后台.md) and [model interface](docs/模型接口.md). Configure the reachable `LOCAL_HELPER_SECRETARY_URL`, private keys directory and a compatible local inference service for chat. Only one signed entrance can own a database. Start the first command in its own terminal and run the pairing and device commands on the trusted host.
 
-1. Add image deletion rules to the [Mac screen capture pipeline](docs/screen-capture.md). Screenpipe and the importer already run continuously, index screen segments, retain images as MP4 segments, and produce descriptions and hourly and daily summaries.
-2. Implement the iPhone outbox and uploads following the [upload protocol](docs/protocol.md).
-3. Add separate projectors for KItinerary and model-based extraction to write structured records to the `events` table.
+```bash
+python -m uvicorn --factory local_helper.secretary.server:create_app --host 127.0.0.1 --port 8091
+local-helper secretary pair
+local-helper secretary devices
+```
+
+The App uses signed `/lh` requests. A paired device is distinct from a tool token. The default entrance retains local secretary actions. For additional capabilities a trusted host binds the device, scoped grant and configured providers through `Services.bind`. The Agent can combine local reads with a separately authorized SDK or browser. `./do URL …` uses an interactive host with its own browser setup. `./do --tools` talks only to the local tool API. There is no desktop control service. See [wiring and limitations](docs/秘书五阶段收尾.md).
+
+## Upgrading an existing installation
+
+1. Identify the current commit and settings. Back up PostgreSQL, archived bytes, memory files, keys and settings together. Preserve local edits. Test the upgrade against an isolated copy first.
+2. In a maintenance window, stop writers, update to `main`, activate the intended virtual environment and run `python -m pip install -e .`. Keep the original database and absolute storage paths. Run `local-helper migrate` once with those settings. The upgrade check from `f95a2a87` applied migrations 034 and 035 and preserved the synthetic record.
+3. Start only the services you need. Check projection progress, device pairing, existing reminders and grants before resuming collection. Register external providers with the Agent host. The local API no longer accepts a general adapter list. A Git update alone does not migrate the database, reinstall the App or restart processes.
+
+## Troubleshooting
+
+- **No tool or `scope_denied`.** Check the selected MCP mode, device, scope, tool list, target and expiry. An unconfigured provider stays unavailable.
+- **No search results.** Check the source and time window, then `sync.status`. Run the appropriate collector and projector. A live mailbox and a local snapshot can differ.
+- **Stale version or page.** Read the changed object again. Restart pagination with the same filters if its cursor expired.
+- **No model configured.** Use the standalone tool service for deterministic calls. Chat and model-backed jobs need separate configuration.
+
+## Offline verification
+
+Use a clean export, isolated home and a dedicated local PostgreSQL test cluster with pgvector. The example assumes a local administrator can create the marked database and a test-only role. Configure libpq for this isolated cluster. **Tests clear their test database.** Never point them at an installation with personal records.
+
+```bash
+python -m pip install -e '.[dev]'
+export LOCAL_HELPER_TEST_DSN='postgresql://local_helper_test@127.0.0.1:5432/local_helper_test_docs'
+python tests/testdb.py create local_helper_test_docs
+python -m pytest -q tests/test_close_mcp.py tests/test_close_pure.py tests/test_close_independent.py
+python scripts/check_boundaries.py --review --guards
+```
+
+The [closing report](docs/秘书五阶段收尾.md) and [test inventory](evaluation/stage5-close.json) record the exact scope and versions. The tests ran a real MCP client and server, HTTP, signed requests and PostgreSQL with synthetic data. They used controlled substitutes for inference, Gmail and browser interactions. They do not measure model quality or demonstrate a production rollout. Earlier measurements remain in [the historical evaluation notes](evaluation/README.md).

@@ -1,0 +1,262 @@
+{
+  "candidate": "d17d15c2782ecc58c17d3f051bf03553263f96b1",
+  "python_and_boundaries_export": "6fb6926c14396a8ce9a1b167f9c4b158c2028162",
+  "only_delta": [
+    "app/SecretaryKit/Tests/SecretaryCoreTests/FakeClientTests.swift"
+  ],
+  "identical_export_files": 712,
+  "comparison": "SHA-256 of each file, identical path set; only the Swift test changed. Python IDs hash sorted JUnit classname::name UTF-8 lines with trailing LF.",
+  "baseline": "5d134f5b4460c5eae988c198516b2bdc08164945",
+  "environment": {
+    "python": "3.13.18",
+    "pytest": "9.2.0",
+    "mcp": "2.3.0",
+    "pydantic": "2.14.4",
+    "psycopg": "3.3.10"
+  },
+  "first_suite_start": "2026-12-28T00:02:22.167241+00:00",
+  "last_suite_end": "2026-12-28T00:13:08.221620+00:00",
+  "python": {
+    "tests": 5478,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 5478,
+    "unique": 5478,
+    "baseline": 5341,
+    "groups": {
+      "a": {
+        "tests": 405,
+        "passed": 405,
+        "delta": 1,
+        "selectors": 4,
+        "seconds": 204.298,
+        "ids_sha256": "1e2790e038216b3d6291ac745f75d7451f2aeb196730609e728a48f83b8e3c62"
+      },
+      "action": {
+        "tests": 169,
+        "passed": 169,
+        "delta": 1,
+        "selectors": 21,
+        "seconds": 249.692,
+        "ids_sha256": "f377cad1cd4c36b5132ddfd3352612452d27268d61c4be6b0b174ac0ac0a29c2"
+      },
+      "b": {
+        "tests": 898,
+        "passed": 898,
+        "delta": 0,
+        "selectors": 1,
+        "seconds": 340.548,
+        "ids_sha256": "c01213035b6bb1896efe981fd217ff78f6639108eb4222d43c32e319b423818b"
+      },
+      "ban": {
+        "tests": 125,
+        "passed": 125,
+        "delta": 0,
+        "selectors": 9,
+        "seconds": 171.923,
+        "ids_sha256": "cdab49eba4ff787b7deb253445f222599240e28fd961e5b2e39a478db23c5d40"
+      },
+      "browser": {
+        "tests": 160,
+        "passed": 160,
+        "delta": 0,
+        "selectors": 16,
+        "seconds": 194.909,
+        "ids_sha256": "18b0c820210b252762811b2ec91adcd9bf91fbc65cb59b9c11c57c05944395bd"
+      },
+      "c": {
+        "tests": 816,
+        "passed": 816,
+        "delta": 0,
+        "selectors": 10,
+        "seconds": 220.7,
+        "ids_sha256": "c5ca9e5a8680726fe83a1995466cfa546a99bf8b1322fc4dceebf83c4bede1e0"
+      },
+      "client": {
+        "tests": 232,
+        "passed": 232,
+        "delta": 0,
+        "selectors": 19,
+        "seconds": 185.649,
+        "ids_sha256": "8021ece59f128ca2edf200ceef7535c6e6b32bd3eb1d809c61dc320d1090d084"
+      },
+      "close": {
+        "tests": 103,
+        "passed": 103,
+        "delta": 103,
+        "selectors": 10,
+        "seconds": 114.437,
+        "ids_sha256": "defcf8c41ebc30ed2a0ea9964a0cc4f50df1785855c1c00f9c0ef2b68117779f"
+      },
+      "core": {
+        "tests": 492,
+        "passed": 492,
+        "delta": 20,
+        "selectors": 13,
+        "seconds": 176.46,
+        "ids_sha256": "18d6b6c071985952fdeb8f9ccb1d6611937a7571ecbe37efc8ac496760c9729d"
+      },
+      "d": {
+        "tests": 260,
+        "passed": 260,
+        "delta": 0,
+        "selectors": 3,
+        "seconds": 155.353,
+        "ids_sha256": "476ce47a3a7300dc6316cea14d30555412d8387d54812902e5004c2478e39e07"
+      },
+      "e": {
+        "tests": 186,
+        "passed": 186,
+        "delta": 0,
+        "selectors": 7,
+        "seconds": 294.397,
+        "ids_sha256": "9d3d7f04429e68e7b767190eec48575a058518d73542a6273bad9e78861e85a3"
+      },
+      "edits": {
+        "tests": 148,
+        "passed": 148,
+        "delta": 0,
+        "selectors": 3,
+        "seconds": 404.633,
+        "ids_sha256": "6e09ba69764c63d032b7dd297354d036b415bbb2fc6c8efda94d8eef2bcbe543"
+      },
+      "extra": {
+        "tests": 92,
+        "passed": 92,
+        "delta": 0,
+        "selectors": 12,
+        "seconds": 205.708,
+        "ids_sha256": "ea96f0ce7ad3bba378afec2599882b994433816751156bff664cae563857a1e3"
+      },
+      "f": {
+        "tests": 178,
+        "passed": 178,
+        "delta": 1,
+        "selectors": 16,
+        "seconds": 241.293,
+        "ids_sha256": "4d8602008a429464162a005b39724686cc763383927db377816115a72834a10f"
+      },
+      "hold": {
+        "tests": 106,
+        "passed": 106,
+        "delta": 0,
+        "selectors": 6,
+        "seconds": 322.041,
+        "ids_sha256": "9c8fc5b4bc65ee217fa0155c1d022a720f5bec9d34ce1081cb999a17c38e4df7"
+      },
+      "infra": {
+        "tests": 303,
+        "passed": 303,
+        "delta": 0,
+        "selectors": 7,
+        "seconds": 130.617,
+        "ids_sha256": "18c3f1d9ec42f4629e9312daabe6fde301e3477530ea04307d2db6bc0288d323"
+      },
+      "mail": {
+        "tests": 159,
+        "passed": 159,
+        "delta": 2,
+        "selectors": 14,
+        "seconds": 193.068,
+        "ids_sha256": "f2dcd2f5462af7712f5d618ab5f15fb4113bfb83204ada7364926da6afbc3417"
+      },
+      "memory": {
+        "tests": 291,
+        "passed": 291,
+        "delta": 0,
+        "selectors": 24,
+        "seconds": 230.227,
+        "ids_sha256": "c0cb9dc3b220579e4c9c53fbfef9f82785d78c1622b084aff2dfbc29baafb344"
+      },
+      "replay": {
+        "tests": 175,
+        "passed": 175,
+        "delta": 0,
+        "selectors": 27,
+        "seconds": 371.414,
+        "ids_sha256": "12a8e1940c4e04a31043b81dcc512666870176a6e9e90b46da74ab1329c0446d"
+      },
+      "stage5": {
+        "tests": 180,
+        "passed": 180,
+        "delta": 9,
+        "selectors": 17,
+        "seconds": 127.432,
+        "ids_sha256": "d9b321923af79087c882201aa78b02ed445a7dfcc87b46d68c1413512220bb44"
+      }
+    },
+    "close_by_module": {
+      "tests.e2e_entry": 2,
+      "tests.test_close_delegated": 23,
+      "tests.test_close_erase_audit": 6,
+      "tests.test_close_independent": 1,
+      "tests.test_close_mcp": 2,
+      "tests.test_close_pure": 1,
+      "tests.test_close_signed": 13,
+      "tests.test_close_signed_browser": 17,
+      "tests.test_close_transport": 37,
+      "tests.test_one_model": 1
+    }
+  },
+  "selector_sources": [
+    "evaluation/stage4-metrics.json#selectors",
+    "evaluation/stage5-results.json#extra_selectors"
+  ],
+  "added_selectors": {
+    "close": [
+      "tests/test_close_delegated.py",
+      "tests/test_close_erase_audit.py",
+      "tests/test_close_independent.py",
+      "tests/test_close_mcp.py",
+      "tests/test_close_pure.py",
+      "tests/test_close_signed.py",
+      "tests/test_close_signed_browser.py",
+      "tests/test_close_transport.py",
+      "tests/e2e_entry.py",
+      "tests/test_one_model.py::test_fake_provider_accepts_the_current_request_forms"
+    ]
+  },
+  "swift": {
+    "target": "SecretaryCoreTests",
+    "suites": 23,
+    "passed": 188,
+    "failed": 0,
+    "ui": false
+  },
+  "boundaries": {
+    "errors": 0,
+    "review": 803,
+    "registered": 106,
+    "unused": 0
+  },
+  "catalog": {
+    "local": 17,
+    "local_archive_mail": 6,
+    "mcp_controls": 4,
+    "original_read_only": 7,
+    "optional_agent": {
+      "gmail": 6,
+      "browser": 6,
+      "time": 1
+    }
+  },
+  "readme_stdio_and_http": {
+    "reader": {
+      "advertised": 5,
+      "create": "scope_denied",
+      "delta": 0
+    },
+    "writer": {
+      "advertised": 6,
+      "create": "confirmed",
+      "reconnect_replay": true,
+      "delta": 1
+    }
+  },
+  "real_model_calls": 0,
+  "model_accuracy": null,
+  "real_model_tokens": null,
+  "real_account_calls": 0,
+  "production_tested": false
+}

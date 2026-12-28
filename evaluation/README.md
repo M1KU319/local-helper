@@ -1,5 +1,7 @@
 # 秘书离线回放
 
+> 当前离线选集与接入说明见[第五阶段收尾](../docs/秘书五阶段收尾.md)。
+
 [baseline.json](baseline.json) 冻结旧版检索干预，[baseline.py](baseline.py) 仅供旧提交复现。[inventory.json](inventory.json) 保存主线、未合并分支和旧报告所属的 Git 对象。[report.json](report.json) 保留第一阶段结果。不同题集或不同统计口径不能直接比较总分。
 
 ## 复现
