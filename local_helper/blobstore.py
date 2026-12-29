@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -22,6 +23,10 @@ def blob_key(sha256: str) -> str:
 
 class Offline(OSError):
     """整个文件库读不了（盘没挂上、目录挪走了），不是少了哪一个文件：什么都不能当成“没有”。"""
+
+
+class NotAFile(ValueError):
+    """那个位置上的不是放在这个库里的普通文件：是链接、文件夹，或者上面哪一级目录通到库外面去了。"""
 
 
 class HashMismatch(ValueError):
@@ -74,13 +79,17 @@ def sync(path: str | Path) -> None:
 
 class BlobStore:
     """写入是“先写临时文件并落盘，再改名”，断电不会留下半个文件。
-    目录要先建好（docs/mac.md）。不在就报错，不建一个空的：路径写错了、盘没挂上时，空的文件库会让收件写到别处、让删除以为没东西可删。"""
+    目录要先建好（docs/mac.md）。不在就报错，不建一个空的：路径写错了、盘没挂上时，空的文件库会让收件写到别处、让删除以为没东西可删。
+    create=False：只看的用，什么都不建，没有 tmp/ 也算文件库读不了。"""
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, *, create: bool = True):
         self.root = Path(root)
         if not self.root.is_dir():
             raise FileNotFoundError(f"没有文件库这个目录：{root}（LOCAL_HELPER_BLOB_DIR）")
-        (self.root / "tmp").mkdir(exist_ok=True)
+        if create:
+            (self.root / "tmp").mkdir(exist_ok=True)
+        else:
+            self._only_this()
 
     def _only_this(self) -> None:
         """要的那个文件不在：少的只是它一个（tmp/ 还在，它是建好文件库时就有的）；不是就抛 Offline。"""
@@ -95,16 +104,25 @@ class BlobStore:
 
     def size(self, key: str) -> int | None:
         """这个文件多少字节；没有是 None。整个文件库读不了、没有权限：抛错，不说没有。"""
-        found = self.stat(key)
-        return None if found is None else found.st_size
-
-    def stat(self, key: str) -> os.stat_result | None:
-        """同上，另有实际占了磁盘几块（retention.py）。"""
         try:
-            return (self.root / key).stat()
+            return (self.root / key).stat().st_size
         except FileNotFoundError:
             self._only_this()
             return None
+
+    def stat(self, key: str) -> os.stat_result | None:
+        """同上，但是不跟着链接走，只认放在这个库里的普通文件，别的抛 NotAFile（备份、retention.py）。只看名字、类型、大小，不读内容。"""
+        path = self.root / key
+        if not Path(os.path.realpath(path)).is_relative_to(os.path.realpath(self.root)):
+            raise NotAFile(key)
+        try:
+            found = path.lstat()
+        except FileNotFoundError:
+            self._only_this()
+            return None
+        if not stat.S_ISREG(found.st_mode):
+            raise NotAFile(key)
+        return found
 
     def put_file(self, key: str, path: str) -> None:
         """把 tmp/ 里写好、落了盘的一个文件放进来（只改名）。"""

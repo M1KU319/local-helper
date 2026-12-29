@@ -12,15 +12,15 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from datetime import datetime
-from pathlib import Path
 from typing import Literal
 
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
 from . import authorization, coverage, erase, ingest
-from .blobstore import BlobStore, blob_key
+from .blobstore import BlobStore, NotAFile, blob_key
 from .config import Settings
 from .contracts import Contract
 
@@ -38,11 +38,12 @@ BY_MODEL = ("chunks", "screen_descriptions", "screen_summaries", "voice_transcri
 NOTES = [      # the same words in every preview: none of them says that something was left out of this one
     "Nothing was changed. Every original stays unless the user erases it.",
     "A file counts once in each number, whatever uses it. Pairs and groups can share files, so their numbers do not add up.",
+    "A file is looked up by its name, type and length, and not read. One whose content changed at the same length counts as there. A backup checks the content.",
     "stored is what the file system allocated. Blocks it shares with copies or snapshots are not recognized.",
     "A sealed batch is one compressed file and can hold lines of several sources, so its size is not told. lines is their text before compression.",
     "derived is about the whole sources, whatever kind or time was asked for. Indexes, free space and the cache of vectors are not in it.",
     "What a scenario leaves out is an upper bound. A file stays while anything uses it, also something this device may not read.",
-    "again is what the collectors stated about a whole source. Whether it still has one item, version or file is unknown, so no number says what could be fetched again.",
+    "again is what the collectors stated about the streams of this source and this kind, not about other kinds or the whole source. Whether the source still has one item, version or file is unknown, so no number says what could be fetched again.",
 ]
 CHANGED = "a permission or a record changed during the preview, so nothing is told: run it again"
 
@@ -59,11 +60,11 @@ class Files(Contract):
     recorded_bytes: int                      # their length, as the ledger has it
     stored: Size                             # allocated for those that are there
     sparse: int                              # of these, with less allocated than their length
-    lacking: int                             # not there, or of another length. Not in stored
+    lacking: int                             # not there, no regular file of the store, or of another length. Not in stored
 
 
 class Originals(Contract):
-    """Current items by what is held of their current version. Says nothing about whether the source can give it again.
+    """Current items by what is held of their current version. Says nothing about whether the source can give it again, or about the content of a file.
     The original is the entry, for FILE_ONLY the file. An entry that never named that file has no original either."""
     present: int = 0                         # the original, and every file the entry names
     partial: int = 0                         # the original, but not all of these files, or its image was erased
@@ -72,13 +73,15 @@ class Originals(Contract):
 
 
 class Again(Contract):
-    """How far back the source goes, from the collectors' statements only (docs/collector-contract.md section 6). They are about streams and times.
-    None is about one item, version or file, so nothing is concluded for these."""
+    """How far back the source goes for this kind, from the collectors' statements only (docs/collector-contract.md section 6). They are about streams
+    and times: here the streams that state this source and this kind. None is about one item, version or file, so nothing is concluded for these."""
     state: Literal["stated", "not_now", "unknown"]
-    since: datetime | None                   # stated: the oldest event time that every stream says it reaches
+    since: datetime | None                   # stated: the oldest event time that each of these streams says it reaches
     stated_at: datetime | None               # when the oldest of these statements was made
     fidelity: Literal["full", "partial"] | None
-    loss_stated: bool                        # a stream also states that something can no longer be read. False: none does, which proves nothing
+    # True: one of them states a lost gap in this part of the time, or a number of lost items. None: at most a loss of which no number holds, not even 1
+    # (coverage.Scan.lost_items). False: none is stated, which proves nothing
+    loss_stated: bool | None
 
 
 class Usage(Contract):
@@ -163,12 +166,13 @@ def group(kind: str) -> GroupName:
 
 
 def again(item: coverage.Coverage) -> Again:
-    """One stream that says nothing leaves the kind unknown: which stream an item came from is not known."""
+    """From the streams of this pair alone (coverage.report). One that does not say how far back leaves it unknown: which stream an item came from is not known."""
     scans = item.scans
     grades = {s.fidelity for s in scans}
+    lost = any(s.lost_items or any(g.state == "lost" for g in s.gaps or ()) for s in scans)
     known = dict(stated_at=min((s.tried_at for s in scans if s.tried_at), default=None),
                  fidelity="partial" if "partial" in grades else "full" if grades == {"full"} else None,
-                 loss_stated=any(s.lost_items != 0 or any(g.state == "lost" for g in s.gaps or ()) for s in scans))
+                 loss_stated=lost or (None if any(s.lost_items is None for s in scans) else False))
     if item.collecting is False or any(s.stopped or s.result in UNREADABLE for s in scans):
         return Again(state="not_now", since=None, **known)
     if scans and all(s.result and s.reach for s in scans):
@@ -181,7 +185,11 @@ class _Disk:
 
     def __init__(self, store: BlobStore, sizes: dict[str, int]):
         self.sizes = sizes
-        self.held = {sha: st for sha, size in sizes.items() if (st := store.stat(blob_key(sha))) is not None and st.st_size == size}
+        self.held = {}
+        for sha, size in sizes.items():
+            with suppress(NotAFile):         # what is in its place is not the file
+                if (st := store.stat(blob_key(sha))) is not None and st.st_size == size:
+                    self.held[sha] = st
 
     def of(self, shas: Iterable[str]) -> dict:
         shas = set(shas)
@@ -306,10 +314,7 @@ def cli(args, s: Settings, pool: ConnectionPool) -> str:
     start, end = (None if t is None else erase.local_time(t) for t in (args.t_from, args.t_to))
     if start and end and end <= start:
         raise ValueError("--to has to be after --from")
-    # BlobStore creates tmp/ where it is missing. A preview does not, and a store without it is not there (blobstore.py)
-    if not s.blob_dir or not (Path(s.blob_dir) / "tmp").is_dir():
-        raise ValueError("the file store is not there (LOCAL_HELPER_BLOB_DIR): nothing was measured")
     try:
-        return run(pool, BlobStore(s.blob_dir), args.device, args.source, args.kind, start, end, map(erase.local_time, args.keep_since)).model_dump_json(indent=2)
+        return run(pool, BlobStore(s.blob_dir, create=False), args.device, args.source, args.kind, start, end, map(erase.local_time, args.keep_since)).model_dump_json(indent=2)
     except OSError as e:
-        raise ValueError(f"the file store could not be read ({type(e).__name__}): nothing was measured") from None
+        raise ValueError(f"the file store is not there or could not be read (LOCAL_HELPER_BLOB_DIR, {type(e).__name__}): nothing was measured") from None

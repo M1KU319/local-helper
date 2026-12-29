@@ -247,6 +247,53 @@ def test_sparse_short_and_missing_files(archive):
     assert usage(ask(a), NOTE).originals == retention.Originals(present=2, partial=2)
 
 
+def in_place_of(a: Archive, kind: str, raw: bytes, outside: Path) -> None:
+    """Something else stands where the file was. The folder has its length, and some of the links lead to its very bytes."""
+    path, aside = a.file(raw), outside / "aside.bin"
+    outside.mkdir()
+    if kind == "folder above leads out":
+        path.parent.rename(outside / "moved")
+        path.parent.symlink_to(outside / "moved")
+        return
+    path.rename(a.store.root / "tmp/aside.bin" if kind == "link inside" else aside)
+    if kind == "folder":
+        path.mkdir()
+    else:
+        path.symlink_to({"link inside": a.store.root / "tmp/aside.bin", "link out": aside, "link to nothing": outside / "none", "link to itself": path}[kind])
+
+
+@pytest.mark.parametrize("kind", ["folder", "link out", "link inside", "link to nothing", "link to itself", "folder above leads out"])
+def test_what_stands_in_place_of_a_file_is_not_the_file(archive, tmp_path, kind):
+    """The length alone does not make it the original. A backup refuses the same (backup._archived_size)."""
+    (tmp_path / "empty").mkdir()
+    raw, whole, mail = b"m" * (tmp_path / "empty").stat().st_size, b"another letter", ("mail:me", "email")      # as long as an empty folder is here
+    a = archive(item(mail, "a", -1, raw), item(mail, "b", -1, whole), item(NOTE, "n", -1, raw, role="attachment"))
+    assert usage(ask(a), mail).originals == retention.Originals(present=2) and group(ask(a), "all").lacking == 0      # the control
+    in_place_of(a, kind, raw, tmp_path / "outside")
+    if kind == "folder":
+        assert a.file(raw).stat().st_size == len(raw)
+    p = ask(a, keep=[at(0)])
+    assert usage(p, mail).originals == retention.Originals(present=1, missing=1) and usage(p, NOTE).originals == retention.Originals(partial=1)
+    for told in (group(p, "all"), p.scenarios[-1].left_out):
+        assert (told.files, told.recorded_bytes, told.stored.bytes, told.lacking) == (2, len(raw + whole), allocated(a, whole), 1)
+
+
+def test_a_store_that_is_reached_through_a_link_holds_its_files(archive, tmp_path):
+    a = archive(item(("mail:me", "email"), "a", -1, b"letter"))
+    (tmp_path / "volume").symlink_to(a.store.root)
+    a.store = BlobStore(str(tmp_path / "volume"), create=False)
+    assert group(ask(a), "all").lacking == 0 and usage(ask(a), ("mail:me", "email")).originals.present == 1
+
+
+def test_a_change_of_the_content_at_the_same_length_is_not_seen(archive):
+    """The limit of a preview that reads no file. Every preview says so, and so does the page."""
+    a = archive(item(("mail:me", "email"), "a", -1, b"letter"))
+    a.file(b"letter").write_bytes(b"LETTER")
+    p = ask(a)
+    assert usage(p, ("mail:me", "email")).originals.present == 1 and any("not read" in n and "same length" in n for n in p.notes)
+    assert "looked up, not read" in (ROOT / "docs/retention.md").read_text(encoding="utf-8")
+
+
 def test_a_store_that_cannot_be_read_is_not_an_empty_one(archive):
     a = archive(item(NOTE, "n1", -1, b"x"))
     (a.store.root / "tmp").rmdir()
@@ -335,17 +382,39 @@ def test_only_a_statement_is_evidence_that_the_source_has_it(archive, cursor, st
 GAP = {"from_ms": T - 4 * H, "to_ms": T - 2 * H}
 
 
-@pytest.mark.parametrize("entry,loss", [
-    (said(), False), (said(gaps=[]), False), (said(gaps=[{**GAP, "state": "pending", "n": 1}]), False), ({**said(), "lost": {}}, False),
-    (said(gaps=[{**GAP, "state": "lost", "n": 1}]), True), (said(gaps=[{**GAP, "state": "lost"}]), True),
-    ({**said(), "lost": {"n": 3}}, True), ({**said(), "lost": {"n": 3, "unknown": True}}, True), ({**said(), "lost": "broken"}, True),
+LOST = said(gaps=[{**GAP, "state": "lost"}])
+
+
+@pytest.mark.parametrize("entry,loss,after", [
+    (said(), False, False), (said(gaps=[]), False, False), (said(gaps=[{**GAP, "state": "pending", "n": 1}]), False, False),
+    *(({**said(), "lost": x}, False, False) for x in (None, {})),
+    (LOST, True, False), (said(gaps=[{**GAP, "state": "lost", "n": 1}]), True, False), ({**said(), "lost": {"n": 3}}, True, True), ({**said(), "lost": {"n": 3, "unproven": 0}}, True, True),
+    # no number holds, so perhaps nothing was lost
+    *(({**said(), "lost": x}, None, None) for x in ({"n": 0, "unknown": True}, {"n": 3, "unknown": True}, {"n": 1, "unproven": 1}, {"n": 0}, {"n": True}, {"why": "purged"}, "broken", [], 0)),
+    ({**LOST, "lost": {"n": 0, "unknown": True}}, True, None), ({**LOST, "lost": "broken"}, True, None),      # the gap holds all the same, where it lies
 ])
-def test_a_loss_that_is_stated_stands_beside_how_far_the_source_goes(archive, entry, loss):
+def test_a_loss_that_is_stated_stands_beside_how_far_the_source_goes(archive, entry, loss, after):
+    """after: in a later part of the time. A gap counts in the part it lies in, a number of items in every part."""
     a = archive(item(FRAME, "f1", -1), cursors={SCREEN: {"a": entry, "b": said()}})
     got = usage(ask(a), FRAME).again
     assert (got.state, got.since, got.loss_stated) == ("stated", at(-5), loss)
-    after = usage(ask(a, start=at(-1.5)), FRAME).again             # a gap counts in the part of the time it lies in, a number of items in every part
-    assert after.loss_stated is (loss and "lost" in entry)
+    assert usage(ask(a, start=at(-1.5)), FRAME).again.loss_stated is after
+    a.cursors[SCREEN]["b"] = {**said(), "lost": {"n": 2}}          # what one stream leaves open does not take back what another one states
+    assert usage(ask(a), FRAME).again.loss_stated is True
+
+
+@pytest.mark.parametrize("lost,loss", [({"n": 2}, True), ({"n": 2, "unknown": True}, None), (None, False)])
+def test_what_is_stated_is_about_the_streams_of_one_kind(archive, lost, loss):
+    """Two streams under one source: the frames can be read, the recordings cannot. Neither says anything about the other, or about a kind without a statement."""
+    video, layout = (SCREEN, "screen.video"), (SCREEN, "screen.layout")
+    failed = {**said(kind="screen.video", result="failed", read_ms=None, fidelity="partial"), "lost": lost}
+    a = archive(item(FRAME, "f1", -1), item(video, "v1", -1, b"video"), item(layout, "l1", -1))
+    for cursor in ({"a": said(), "b": failed}, {"observed": {"a": said()["observed"], "b": failed["observed"]}, "lost": {"b": lost or {}}}):      # an entry each, or one for both
+        a.cursors = {SCREEN: cursor}
+        p = ask(a)
+        told = {u.kind: (u.again.state, u.again.since, u.again.fidelity, u.again.loss_stated) for u in p.usage}
+        assert told == {"screen.frame": ("stated", at(-5), "full", False), "screen.video": ("not_now", None, "partial", loss), "screen.layout": ("unknown", None, None, False)}
+    assert not any("about a whole source" in n for n in p.notes) and any("this source and this kind" in n for n in p.notes)
 
 
 def test_a_source_that_may_not_be_collected_gives_nothing_again(archive):
@@ -641,6 +710,35 @@ def test_the_command_does_not_make_a_store(command):
     (a.store.root / "tmp").rmdir()
     code, out, err = run("--device", DEVICE)
     assert (code, out) == (1, "") and "nothing was measured" in err and not (a.store.root / "tmp").exists()
+
+
+@pytest.mark.parametrize("when", ["before it is opened", "after it was opened"])
+def test_the_command_makes_nothing_if_the_store_goes_away_meanwhile(command, monkeypatch, tmp_path, when):
+    """Its empty tmp/ is moved at the last moment. It is not made again, and what cannot be found then is not missing."""
+    a, run = command(item(FRAME, "f1", -1, b"x"))
+    a.file(b"x").unlink()
+    assert run("--device", DEVICE)[0] == 0                        # the control: the store is there, and one file is lacking
+    where, name = (BlobStore, "__init__") if when.startswith("before") else (retention, "run")
+    real, tmp = getattr(where, name), a.store.root / "tmp"
+
+    def late(*args, **kw):
+        tmp.rename(tmp_path / "moved")
+        return real(*args, **kw)
+    monkeypatch.setattr(where, name, late)
+    before = sorted(a.store.root.rglob("*"))
+    code, out, err = run("--device", DEVICE)
+    assert (code, out) == (1, "") and "nothing was measured" in err and str(tmp_path) not in err
+    assert sorted(a.store.root.rglob("*")) == [p for p in before if p != tmp]
+
+
+def test_only_a_store_that_is_opened_to_write_is_completed(tmp_path):
+    with pytest.raises(OSError):
+        BlobStore(str(tmp_path / "none"), create=False)
+    with pytest.raises(OSError):
+        BlobStore(str(tmp_path), create=False)
+    assert not list(tmp_path.iterdir())
+    BlobStore(str(tmp_path))                                      # as every other caller opens it
+    assert [p.name for p in tmp_path.iterdir()] == ["tmp"] and BlobStore(str(tmp_path), create=False).size(blob_key("0" * 64)) is None
 
 
 def test_a_device_has_to_be_named(command, capsys):

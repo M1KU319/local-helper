@@ -154,6 +154,31 @@ def test_an_item_that_need_not_have_a_file_is_present_without_one(env):
     assert {u.kind: u.originals for u in ask(env).usage} == dict.fromkeys(kinds, retention.Originals(present=2, partial=1))
 
 
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_what_stands_in_place_of_a_file_is_not_the_file(env, tmp_path, kind):
+    """It has the length that the ledger has. The link even leads to the same bytes, outside of the store."""
+    (tmp_path / "empty").mkdir()
+    raw, whole = b"m" * max(1, (tmp_path / "empty").stat().st_size), b"another letter"
+    deliver(env, item("email", "a", (raw, "original")), item("email", "b", (whole, "original")), files=(raw, whole))
+    assert usage(ask(env), SOURCE, "email").originals == retention.Originals(present=2)
+    path(env, raw).rename(tmp_path / "aside.bin")
+    path(env, raw).mkdir() if kind == "folder" else path(env, raw).symlink_to(tmp_path / "aside.bin")
+    p = ask(env)
+    assert usage(p, SOURCE, "email").originals == retention.Originals(present=1, missing=1)
+    assert (p.groups[-1].files, p.groups[-1].lacking, p.groups[-1].stored.bytes) == (2, 1, path(env, whole).stat().st_blocks * 512)
+
+
+@pytest.mark.parametrize("lost,loss", [({"n": 2}, True), ({"n": 0, "unknown": True}, None), ({"n": 1, "unproven": 1}, None), ("broken", None), (None, False)])
+def test_what_is_stated_is_about_the_streams_of_one_kind(env, lost, loss):
+    """One source, two streams: the frames can be read, the recordings cannot. A loss without a number that holds is not a loss that was stated."""
+    source, reach = "mac:screen", dict(reach_ms=T - 5 * H)
+    env.w.upload([of_kind("screen.frame", "f", source), of_kind("screen.layout", "l", source)], None, cursors={source: {
+        "frames": {"id": 1, "observed": said(kind="screen.frame", **reach)},
+        "videos": {"id": 1, "observed": said(kind="screen.video", result="failed", read_ms=None, **reach), "lost": lost}}})
+    got = {u.kind: (u.again.state, u.again.since, u.again.loss_stated) for u in ask(env, source=source).usage}
+    assert got == {"screen.frame": ("stated", at(-5), False), "screen.video": ("not_now", None, loss), "screen.layout": ("unknown", None, False)}
+
+
 def test_text_that_may_not_be_read_is_not_told(env):
     """A model wrote the transcript. Once none may work on the source, the memo is told like one that never had any text."""
     deliver(env, item("voice.memo", "m"))

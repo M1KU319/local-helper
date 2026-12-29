@@ -23,11 +23,13 @@ It prints JSON and changes nothing: no file, record, rule, or permission. Every 
 | `files`, `recorded_bytes` | counted in the ledger | each file once, at its recorded length |
 | `stored` | measured on disk | what the file system allocated for these files |
 | `sparse` | measured on disk | files with less allocated than their length: with holes, or compressed by the file system |
-| `lacking` | measured on disk | files that are not there or have another length. They are not in `stored` |
+| `lacking` | measured on disk | files that are not there, have another length, or are no regular file of the store: a folder, a link, or anything behind a folder that leads out of it. They are not in `stored` |
 | `lines` | estimated | the text of the entries, before compression. The ledger and the sealed batches each hold it |
 | `batches.stored` | unknown | a sealed batch is one compressed file and can hold several sources. No part of its size is told, whoever asks, also if all its lines are from one source ([below](#how-large-the-sealed-batches-are)) |
 | `derived` | estimated | rows made from these whole sources, whatever kind or time was asked for |
 | `derived` with `rows: null` | unknown | what models wrote, if one of these sources may be analyzed at no destination ([below](#what-is-refused)) |
+
+**Files are looked up, not read.** The preview goes by name, type, and length. It does not see that the content of a file changed while its length stayed: such a file counts in `stored`, and its item as `present`. A [backup](backup-inventory.md) reads every file and checks its fingerprint.
 
 Not in any number: indexes, free space in the database, the cache of vectors, and blocks that the file system shares with copies or snapshots.
 
@@ -63,15 +65,21 @@ These are two questions, and neither answers the other.
 - The text can be from the file or from the entry, such as the subject of a letter. Which of the two is not told. A recording has no text of its own, because words and descriptions belong to its frames. So it is never `derived_only`.
 - Any other kind counts as `present` if its entry names no file: the ledger cannot know that a file is missing. This applies to a frame whose picture is in a recording, a shared item, a `git.commit` without its raw object, and any new kind. The five are `FILE_ONLY` in `retention.py`.
 
-`again` is what the collectors stated about the whole source ([collector contract](collector-contract.md#state-what-was-read)):
+`again` is what the collectors stated about the streams of this source and this kind ([collector contract](collector-contract.md#state-what-was-read)). It says nothing about the whole source: under one source, `screen.frame` can be `stated` while `screen.video` is `not_now`. A stream that states no kind is not in it, because nobody knows what it delivers.
 
 | State | Meaning |
 |---|---|
-| `stated` | the last try could read every stream, and each stated how far back the source goes. `since` is the time that all of them reach |
-| `not_now` | the last try could not read a stream, a stream stands still, or you do not let the source be collected |
-| `unknown` | a stream said nothing about it, or no collector said anything |
+| `stated` | the last try could read each of these streams, and each stated how far back the source goes. `since` is the time that all of them reach |
+| `not_now` | the last try could not read one of them, one stands still, or you do not let the source be collected |
+| `unknown` | one of them did not state how far back, or no collector stated anything about this kind |
 
-`loss_stated` is true if a stream also states that something can no longer be read: a `lost` gap in the part of the time that was asked for, or a number of lost items, whenever they were. `coverage` shows the gaps. False means that none is stated, not that nothing was lost.
+`loss_stated` is about the same streams:
+
+| Value | Meaning |
+|---|---|
+| `true` | one of them states a `lost` gap in the part of the time that was asked for, or a number of lost items, whenever they were. Uncertainty beside it does not change that |
+| `null` | none does, but the `lost` of one proves no number: it is marked `unknown` or `unproven`, or cannot be read. Perhaps nothing was lost. `lost_items` in `coverage` is null, too |
+| `false` | no loss is stated. That does not prove that nothing was lost |
 
 **Whether the source can still give one item, version, or file is unknown.** It may have changed or deleted the item since, and no statement is about certain bytes. So the preview never counts what could be fetched again, however far back the source goes. Before you rely on a source instead of the copy here, look there.
 
@@ -90,7 +98,7 @@ The preview is not shown at all, with the reason in one sentence and without a n
 
 - the device is not known or was revoked
 - the source is not there, or this device may not read it: one answer for both
-- the file store is not there or cannot be read. Its files are not counted as lacking
+- the file store, or its `tmp/`, is not there or cannot be read. Its files are not counted as lacking, and nothing is created in its place
 - while it was made, something was erased, or a permission it rests on changed or ran out. Run it again
 
 It rests on:
