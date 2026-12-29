@@ -94,6 +94,8 @@ class Client(provider.Paired):
             allowed.intersection_update(message.scope.capabilities)
         # Keep the signed atomic reminder/memory port as the only writer for this conversation.
         allowed.difference_update(t.name for t in local_tools.tools(None))
+        # A report tells about sources without returning a record of them, so sources() would not name them to the check before a model request.
+        allowed.discard("sync.coverage")
         local = local_tools.LocalData(app.pool, app.s, app.ctx.blobs, accounts=host.accounts,
                                  gate=self._check, context=context, allowed=allowed)
         tools = [*host.tools, *timezone.tools()]

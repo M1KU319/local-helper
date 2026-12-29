@@ -35,6 +35,7 @@ A collector **may**:
 | Read several streams | one entry per stream in the bookmark |
 | Backfill | section 8 |
 | Set items aside and report losses | `stuck`, `down`, and `lost` in the bookmark |
+| State what was read | `observed` in the bookmark (section 6) |
 
 A collector **must not**:
 
@@ -110,7 +111,7 @@ This does not apply if every `ext_id` also names the library, such as `<library>
 | the source cannot be read, before or after its library was recognized | pending: the reason, which the collector gives to `open_stream` as `unreadable`. The entry stays as it was saved last, with its library and an unused answer from the owner. `down` is added if the entry is this device's own and holds no answer that may be for another run. Another library counts from the first batch of a scan that was read |
 | an answer from the owner that is not for this run | pending: the same question. The owner has let another writer continue this stream, or the facts have changed since |
 
-**When a library returns, end one page exactly at each position in `stream.unreached`.** These are the positions the library was left at that the new reading has not reached. The first pages say nothing about the rows after them, so `streams.py` keeps checking the old positions as well. It cannot tell which of two positions lies further. The only proof it accepts is a saved position equal to the old one, compared as JSON without `stuck`, `down`, and `lost`. That save removes the old position from the list. A collector that skips past it stays safe, but the old position is then checked for good, and the stream stops if the source later drops that row. If the library is left again too early, the old and the new position are both kept: at most one more for each return the owner confirmed. `ids_hold` is asked once for each position when the stream is opened, not between the pages of one run.
+**When a library returns, end one page exactly at each position in `stream.unreached`.** These are the positions the library was left at that the new reading has not reached. The first pages say nothing about the rows after them, so `streams.py` keeps checking the old positions as well. It cannot tell which of two positions lies further. The only proof it accepts is a saved position equal to the old one, compared as JSON without `stuck`, `down`, `lost`, and a valid `observed` (section 6). That save removes the old position from the list. A collector that skips past it stays safe, but the old position is then checked for good, and the stream stops if the source later drops that row. If the library is left again too early, the old and the new position are both kept: at most one more for each return the owner confirmed. `ids_hold` is asked once for each position when the stream is opened, not between the pages of one run.
 
 A new device or a new installation proves neither the same source nor another one, so the owner decides. The message ends with the command to run on the Mac:
 
@@ -181,7 +182,7 @@ The bookmark is the value under `cursors.<source>` in the batch header.
 - The server stores it in the same transaction as the records. After any answer other than 200, it is unchanged.
 - There is one per source. A new value replaces the whole old value, so send every stream's entry each time. Without a condition the last writer wins, whichever token or device it uses. Run one process per source, or replace the bookmark conditionally (below).
 - A batch with a bookmark and no records is valid. A batch without `cursors` leaves the bookmark as it is. `null` clears it.
-- The contents belong to the collector, except for the three names below, `conditional` (below), and `confirmed_by_owner` (section 3).
+- The contents belong to the collector, except for the three names below, `observed` (below), `conditional` (below), and `confirmed_by_owner` (section 3).
 
 Read it back at the start of each run:
 
@@ -253,9 +254,69 @@ Three names have a fixed meaning in every bookmark. Put them inside the entry of
 |---|---|---|
 | `stuck` | items the source still has that were not accepted: `{id: reason}` | try them again while the source can still change them |
 | `down` | the stream stands still: since `day`, because of `why` | keep the position; remove it after the next good scan |
-| `lost` | items that can no longer be read: how many in total, the last one, why, and the day | keep it. `n` must be an integer and `day` a date |
+| `lost` | items that can no longer be read: how many in total, the last one, why, and the day | keep it. `n` must be an integer and `day` a date. If the total is not known, say so with `unknown` or `unproven` (below) |
 
 `GET /v1/status` shows them as `stuck` and `lost` for the source, and the secretary's health check reports them. Reasons must not quote content.
+
+### State what was read
+
+A collector may add `observed` to the entry of a stream. It is the only input for the coverage a reader sees (`GET /v1/coverage` and the tool `sync.coverage`). It is stored with the bookmark, so it takes effect together with the records of the batch.
+
+<!-- example: observed -->
+```json
+{"history":{"id":57,"stuck":{"42":"no usable time (since 2026-12-08)"},"observed":{"kind":"example.visit","tried_ms":1796810400000,"result":"read","read_ms":1796810400000,"ranges":[{"from_ms":1796724000000,"to_ms":1796810400000},{"from_ms":1796378400000,"to_ms":1796551200000}],"gaps":[{"from_ms":1796551200000,"to_ms":1796724000000,"state":"pending"},{"from_ms":1796464800000,"to_ms":1796468400000,"state":"lost"}],"reach_ms":1796378400000,"available":120,"fidelity":"partial"}}}
+```
+
+| Name | Meaning |
+|---|---|
+| `kind` | required. The one `kind` this stream delivers |
+| `tried_ms` | required. When the last try ended, whether it succeeded or not |
+| `result` | required. How it ended: `read` (everything), `partial`, `not_enabled` (switched off at the source), `no_access` (the system or the app refuses), `failed` |
+| `read_ms` | when a try last ended with everything read. With `read` it equals `tried_ms`. After a failed try, keep the old value |
+| `ranges` | the event times that were read completely, `from_ms` included, `to_ms` excluded. A backfill adds a range |
+| `gaps` | event times that are missing: `pending` if the source still has them, `lost` if not. `n` is how many items. Leave it out if that is not known, also if only ids were counted |
+| `reach_ms` | the oldest event time the source can still give |
+| `available` | how many items the source itself says it has |
+| `fidelity` | `full` if every declared field could be read, otherwise `partial` |
+
+- **State only what was seen.** Leave out what the source cannot tell. It is then shown as unknown. Never derive a range from the time of the newest item, and give no `ranges` if the source is not read by event time.
+- The last try may be good while an old gap is still open. Keep the gap until it is filled.
+- A time in both `ranges` and `gaps` counts as missing.
+- Join ranges that touch. An entry holds at most 64 ranges and 64 gaps, and only the names above. Times are integers. The batch is accepted in any case, but an `observed` that breaks these rules is shown as unknown.
+- Put it directly in the entry of the stream, next to its `stuck`, `down`, and `lost`. If several streams deliver one kind, each of them states its own `observed`. A bookmark that keeps all streams in one entry states them by name (below).
+- **It is not part of the position.** `streams.py` leaves a valid `observed` out when it compares positions, so a later reading at the same place is the same position. An `observed` that breaks these rules, or lies deeper in the state, still counts as part of the position: it may be the collector's own value. A collector that already uses this name for something else keeps working, and its coverage is unknown. What decides who may write is not affected: a changed `observed` is a changed entry.
+- It describes the library that is read now. `streams.py` starts a new or returning library without it, and what was stated about an earlier library is not reported. Unless that library returns, a gap that was open there can no longer be filled. Only `lost` still shows it, and its times are gone.
+- An entry without `observed` works as before. Its coverage is unknown.
+
+**If the total of a loss is not known, say so:** put `"unknown": true` into `lost`, next to `n`. `n` stays an integer, because older readers need one, but it proves nothing then, not even a smallest number: it may count a whole episode as one, or ids that were never items. `streams.py` sets the mark at every change of library.
+
+**If some of `n` may never have been items,** such as ids without a row, count them in `"unproven"` as well: an integer, 0 if every one is known to be lost. `n` is then only an upper bound. When the library changes, `streams.py` carries `unproven` over unchanged, but no key that the collector added to `lost` itself.
+
+**Keep `unknown` and `unproven` whenever you write `lost` again.** Adding to an unknown total does not make it known.
+
+| `lost` in the entry | Reported `lost_items` |
+|---|---|
+| absent, `null`, or `{}` | 0: no loss is stated here. A `lost` gap in `observed` is reported on its own |
+| `n` above 0, `unknown` absent or `false`, `unproven` absent or 0 | `n`, as the collector stated it |
+| `"unknown": true` or `unproven` above 0, whatever `n` is | null: nobody knows how many |
+| anything else: `n` is not an integer above 0, `unknown` is not a boolean, `unproven` is not an integer from 0, `lost` is not an object | null: the statement proves no number |
+
+**A number is what the collector stated, not a proof.** A `lost` without `unknown` and `unproven` may be older than they are, or its writer does not know them, and nothing in the entry shows that. `why` is never interpreted, even if it says that more is missing.
+
+**If all streams share one entry**, as in the bookmark of `collectors/screenpipe.py`, `observed` holds one statement for each stream, by the same name as in `late` and `lost`:
+
+<!-- example: observed-shared -->
+```json
+{"visit_id":57,"mark_id":20,"observed":{"visit_id":{"kind":"example.visit","tried_ms":1796810400000,"result":"read","read_ms":1796810400000,"ranges":[{"from_ms":1796724000000,"to_ms":1796810400000}],"gaps":[{"from_ms":1796731200000,"to_ms":1796734800000,"state":"lost"}]},"mark_id":{"kind":"example.mark","tried_ms":1796810400000,"result":"partial"}},"late":{"mark_id":{"ahead":30,"stuck":{"21":"no usable time (since 2026-12-08)"}}},"lost":{"visit_id":{"n":2,"unknown":true,"last":41,"why":"purged by the app before they were read","day":"2026-12-09"}}}
+```
+
+- Each statement is read as if its stream had an entry of its own, with the `stuck` and `down` under its name in `late` and its own `lost`. Write nothing twice. New collectors use one entry per stream.
+- `observed` counts as such a map only if it holds nothing but objects and at least one is a valid statement. A broken one next to it is shown as unknown. Otherwise the coverage is unknown.
+- A name in `late` or `lost` without a statement is not reported, because its `kind` is not known. If the whole source cannot be read, set `result` in every statement. A `lost` that is not a map by name makes the number unknown for every stream it does not name.
+- No stream here can be called `observed`, `late`, or `lost`. Avoid `stuck` and `down`, which `GET /v1/status` reads as problems.
+- An entry of `streams.py` is one stream. A map by name in it is the collector's own value: part of the position, and not reported.
+
+The report never shows stream names, positions, item ids, or reasons.
 
 ## 7. Authorization
 
@@ -404,6 +465,7 @@ Tests without a file name are in `tests/test_collector_contract.py`.
 | Versions (5) | `tests/test_versions.py::test_rules`, `test_backfill_keeps_the_live_position_and_the_current_version` |
 | A position in changed data (6) | `test_append_a_changed_file_is_read_again_although_the_last_line_is_where_it_was`, `test_append_replaced_during_a_run`, `test_append_the_fingerprint_needs_the_token`, `test_snapshot_a_change_that_keeps_size_and_time`, `test_snapshot_the_fingerprint_needs_the_token` |
 | Bookmark (6) | `test_bookmark`, `test_reported_problems_are_shown`, `test_lost_needs_a_number_and_a_day` |
+| What was read (6) | `test_observed`, `test_observed_in_a_shared_entry`, `tests/test_coverage.py::test_streams_that_share_one_entry`, `tests/test_coverage.py::test_what_is_no_group_states_nothing`, `tests/test_coverage.py::test_an_entry_of_streams_py_is_one_stream`, `tests/test_coverage.py::test_the_example_on_the_page`, `tests/test_coverage.py::test_what_breaks_the_rules_is_unknown`, `tests/test_coverage.py::test_a_loss_that_is_not_counted_is_unknown`, `tests/test_coverage.py::test_a_mark_that_is_no_boolean_proves_no_number`, `tests/test_coverage.py::test_an_unproven_count_that_is_not_zero_proves_no_number`, `tests/test_coverage.py::test_a_new_library_keeps_what_was_unproven`, `tests/test_coverage.py::test_an_unknown_total_stays_unknown_only_while_the_mark_is_kept`, `tests/test_coverage.py::test_a_library_that_was_left_says_nothing`, `tests/test_coverage.py::test_a_stream_or_a_mailbox_may_have_any_name`, `tests/test_coverage.py::test_a_statement_is_not_part_of_the_position`, `tests/test_coverage.py::test_what_a_collector_keeps_under_that_name_stays_a_position`, `tests/test_coverage.py::test_a_heartbeat_of_another_writer_is_still_noticed` |
 | Conditional bookmark (6) | `test_a_conditional_bookmark`, `tests/test_stream_identity.py::test_two_streams_of_one_token_interleave`, `tests/test_stream_identity.py::test_a_change_of_type_is_a_change`, `tests/test_stream_identity.py::test_an_entry_that_is_null_is_not_one_that_is_absent`, `tests/test_stream_identity.py::test_an_older_server_stops_only_these_streams`, `tests/test_stream_identity_ledger.py::test_a_refused_batch_leaves_nothing`, `tests/test_stream_identity_ledger.py::test_writers_that_wait_for_the_ledger_together`, `tests/test_stream_identity_ledger.py::test_a_failed_transaction_can_be_repeated`, `tests/test_stream_identity_ledger.py::test_the_condition_does_not_replace_the_permission` |
 | Protected entry and reset (6) | `test_a_conditional_bookmark`, `tests/test_stream_identity.py::test_a_protected_stream_is_not_replaced_without_a_condition`, `tests/test_stream_identity.py::test_an_unused_answer_is_not_replaced_without_a_condition`, `tests/test_stream_identity_ledger.py::test_a_protected_stream_is_not_replaced_without_a_condition` |
 | Withheld bookmark (6, 7) | `test_a_withheld_bookmark`, `test_every_example_stops_at_a_withheld_bookmark_and_continues_there`, `test_every_example_stops_when_the_source_is_closed_during_a_run`, `tests/test_authorization.py::test_explicit_revocation_stops_source_delivery`, `tests/test_authorization.py::test_one_withheld_bookmark_among_others`, `tests/test_authorization.py::test_when_a_source_is_closed_to_its_collector`, `tests/test_authorization.py::test_lifting_a_general_refusal_lets_collectors_continue` |
@@ -422,8 +484,9 @@ Tests without a file name are in `tests/test_collector_contract.py`.
 
 | Limit | Story |
 |---|---|
-| A report with `down` updates `last_received` like a good scan does, so freshness does not show when the source was last read successfully. The scanned range exists only inside the bookmark, and no read interface shows it | [#30](https://github.com/shabi640/local-helper/issues/30) |
-| `lost` needs a number. An unknown amount can only be described in `why` | [#30](https://github.com/shabi640/local-helper/issues/30) |
+| A report with `down` updates `last_received` like a good scan does. Only `observed` (section 6) shows when the source was last read successfully and which times were read. No collector in this repository states it yet, so their coverage is unknown | [#29](https://github.com/shabi640/local-helper/issues/29) |
+| `GET /v1/status` and the health check show only the `n` of a `lost`, not `unknown` or `unproven` (section 6), so there it reads like the whole number. The health check does not announce a loss with `n` 0 | none yet |
+| A `lost` without `unknown` and `unproven` cannot show whether its `n` is exact, and coverage reports that `n` (section 6). In this repository `streams.py` sets `unknown` at a change of library. `append_only.py` sets it when a file was replaced, where it counts everything unknown as one, and keeps it when it counts another loss. The other collectors and examples do not keep it then. Only `evaluation/chronicle/adapter.py` counts `unproven`, and it keeps that count. `collectors/drain.py` and `monotonic_ids.py` count the ids of rows that were removed unread, including ids that were never used | [#29](https://github.com/shabi640/local-helper/issues/29) |
 | No field names the library an id belongs to. Unless `ext_id` names it (section 3), a replacement goes unnoticed if its ids continue past the bookmark and the row at the bookmark looks the same or is missing. Its rows up to the bookmark are then never read | [#27](https://github.com/shabi640/local-helper/issues/27) |
 | The protection is written in the bookmark. An entry without `conditional`, or one that was reset, can be overwritten by any writer without a condition. A writer that does send the condition can replace every entry of the source, so it has to follow section 6 itself | [#27](https://github.com/shabi640/local-helper/issues/27) |
 | After a reset, or if a library mark is not unique, ids that were used again cannot be noticed: the earlier position is gone, and the server does not compare content | [#27](https://github.com/shabi640/local-helper/issues/27) |

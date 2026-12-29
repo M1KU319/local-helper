@@ -56,10 +56,11 @@ def redeem_pair_code(conn: Connection, code: str, name: str, platform: str) -> d
         return {"device_id": device_id, "token": token, "scopes": row["scopes"]}
 
 
-def lookup_token(conn: Connection, token: str) -> dict | None:
+def lookup_token(conn: Connection, token: str, *, lock: bool = False) -> dict | None:
+    """lock：查到的，到这次事务结束都作数，正好这时来的吊销等它结束。先锁设备、再锁令牌，和 revoke_device 一样：反着会互相等死。"""
     return conn.execute(
         "SELECT t.device_id, t.scopes FROM tokens t JOIN devices d USING (device_id)"
-        " WHERE t.token_sha256 = %s AND t.revoked_at IS NULL AND d.revoked_at IS NULL",
+        " WHERE t.token_sha256 = %s AND t.revoked_at IS NULL AND d.revoked_at IS NULL" + (" FOR SHARE OF d, t" if lock else ""),
         (sha256_hex(token.encode()),)).fetchone()
 
 

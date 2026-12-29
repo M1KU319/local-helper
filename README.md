@@ -156,12 +156,12 @@ anyio.run(main)
 
 ### What can a caller discover?
 
-The service offers up to **17 built-in tools** and **6 optional local mail tools**. Discovery reflects the host configuration and grant. Use `tool.describe` with `{"name":"reminders.create"}` for a granted tool’s full contract. The MCP server also publishes `operation.status`, `operation.result` and `operation.cancel` for the caller’s own operations.
+The service offers up to **18 built-in tools** and **6 optional local mail tools**. Discovery reflects the host configuration and grant. Use `tool.describe` with `{"name":"reminders.create"}` for a granted tool’s full contract. The MCP server also publishes `operation.status`, `operation.result` and `operation.cancel` for the caller’s own operations.
 
 | Domain | Local tools |
 |---|---|
 | Archive and indexes | `records.sources`, `records.list`, `records.search`, `records.read`, `files.read` for attached bytes only |
-| Calendar and progress | `calendar.events` for local events, `sync.status`, `jobs.status` |
+| Calendar and progress | `calendar.events` for local events, `sync.status`, `sync.coverage` for what was read and what is missing, `jobs.status` |
 | Reminders | `reminders.list`, `reminders.create`, `reminders.move`, `reminders.rename`, `reminders.skip`, `reminders.cancel` |
 | Memory and preferences | `memory.list`, `memory.write`, `memory.forget` subject to protected entries and privacy rules |
 | Already collected mail | `mail.accounts`, `mail.search`, `mail.read`, `mail.thread`, `mail.attachments`, `mail.attachment` require a host-provided account mapping |
