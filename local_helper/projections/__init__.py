@@ -122,7 +122,8 @@ class Projector:
         return ""
 
     def policy(self, conn: Connection, ctx: Ctx) -> str:
-        """接在 fingerprint 后面的一段：照用户此刻的授权（authorization.py）能做哪些来源。一变就清空重放。conn 空着，用完还空着。"""
+        """接在 fingerprint 后面的一段：照用户此刻的授权（authorization.py）能做哪些来源。一变就清空重放。conn 空着，用完还空着。
+        先调它、再调 fingerprint：要联网的投影器看过授权才去问。"""
         return ""
 
     def wants(self, rec: dict) -> bool:
@@ -298,7 +299,10 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
     所以这一批差向量的话整个回滚，在事务外面问来，再从头做一遍：这之间删了的、变了的，照新的样子，还差就再问。"""
     limit = limit or p.batch_size
     while True:
-        fp = p.fingerprint(ctx) + p.policy(conn, ctx)  # 可能要问一下外部服务，所以放在事务外面
+        may = p.policy(conn, ctx)
+        fp = p.fingerprint(ctx) + may  # 可能要问一下外部服务，所以放在事务外面
+        if p.policy(conn, ctx) != may:  # 问的时候授权变了：照新的从头来
+            continue
         _reset_if_changed(conn, ctx, p, fp)
         n, lacking = _batch(conn, ctx, p, fp, limit)
         if not lacking:
