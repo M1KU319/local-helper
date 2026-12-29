@@ -8,7 +8,7 @@ A collector is an ordinary program. There is no base class, no registration, and
 |---|---|---|
 | Rows with increasing ids | [monotonic_ids.py](../examples/collectors/monotonic_ids.py) | the highest id read |
 | An API queried by time | [time_window.py](../examples/collectors/time_window.py) | the newest item time, read again with an overlap |
-| A folder or list that shows only the current state | [snapshot.py](../examples/collectors/snapshot.py) | the list of items present at the last scan |
+| A folder or list that shows only the current state | [snapshot.py](../examples/collectors/snapshot.py) | the list of items present at the last scan, with a fingerprint of each |
 | A file that only grows | [append_only.py](../examples/collectors/append_only.py) | a byte offset and a fingerprint of everything before it |
 
 `tests/test_collector_contract.py` runs every JSON block, every row of the failure table, and all four examples against the real service and a test database. [Section 12](#12-where-each-rule-is-checked) lists the test for each rule.
@@ -74,7 +74,7 @@ An item is identified by `source`, `kind`, and `ext_id`. The same `ext_id` under
 | longer than 500 characters | replaced by its SHA-256 |
 | missing, `null`, or empty | computed from `payload`, `gone`, files, and event times |
 
-Without an `ext_id`, two identical items become one record, an edited item becomes a second item, and a deletion cannot be matched to the original. The computed id is a hash of the content and stays after an erasure. Use this only for events that never change.
+Without an `ext_id`, two identical items become one record, an edited item becomes a second item, and a deletion cannot be matched to the original. The computed id is a hash of the content and stays after an erasure. Use this only for events that never change. If items can change and one has no id, do not send it: `snapshot.py` stops with `down` when a file directly in its folder is named only `.json`.
 
 A position is not an identity. Byte offsets, row positions, and list indexes change when the source is rewritten.
 
@@ -152,6 +152,10 @@ The server's copy is the reliable one. If a collector also keeps a local copy, i
 **A position is valid only in the data it was made in.** Before continuing, check that the part already read is unchanged. The same id at the same place does not prove that: another item before it may be new, or the item itself may have a newer version. If the part changed, or the collector cannot tell, read from the start again. The ids keep unchanged items from being stored twice. Count what may be gone in `lost`.
 
 `append_only.py` keeps a fingerprint of the bytes it has read and compares it on every run. The key is the device token. The server keeps only a hash of the token, so the bookmark cannot be used to test guesses about an erased text. An item that was added and removed between two runs was never seen, and nothing can report it.
+
+`snapshot.py` keeps such a fingerprint for each card. The card's id is part of it, so an erased card does not show that it was equal to one that is still readable. **The size and modification time of a file do not prove that its content is unchanged.** A program can edit or replace a file and keep both.
+
+Both examples therefore read their whole source on every run, including everything that did not change. They still send only what changed. A collector may skip reading an item only if the source guarantees a mark that changes with every edit, such as a revision number.
 
 Three names have a fixed meaning in every bookmark. Put them inside the entry of the stream they describe:
 
@@ -234,6 +238,8 @@ If only one item could not be read, the others are delivered and `stuck` names i
 {"source":"mac:example-contacts","kind":"contact","ext_id":"c-3","t_event_ms":1796823000000,"tz_offset_min":0,"t_captured_ms":1796824800000,"payload":{"name":"Cleo Example","phone":"555-0103"}}
 ```
 
+Name the item even if its size and modification time are the ones from the last scan. It may have been edited before it became unreadable. The time of the last status change does not settle this either, because taking away the read permission changes it too. Whether the content changed is unknown until it can be read. If its content then turns out to be the same, it leaves `stuck` and nothing is sent.
+
 **Erased by the user.** After an erasure that covers `c-3`, the source still has the card and the collector sends it again:
 
 <!-- example: erased-resend -->
@@ -290,20 +296,20 @@ Tests without a file name are in `tests/test_collector_contract.py`.
 | The JSON on this page | `test_every_json_block_is_run`, `test_four_situations`, `test_reported_problems_are_shown` |
 | Declaration (2) | `test_examples_declare_their_source` |
 | Source names (2) | `test_identity` |
-| Identity (3) | `test_identity` |
+| Identity (3) | `test_identity`, `test_snapshot_a_file_without_an_identity_stops_the_run` |
 | Time (4) | `test_time`, `test_window_offsets_and_the_repeated_hour` |
 | Fields and limits (5) | `tests/test_batch_checks.py::test_one_bad_record_stores_nothing_and_is_named`, `tests/test_batch_checks.py::test_unpacked_at_most_four_times_the_limit`, `tests/test_batch_checks.py::test_as_many_lines_as_allowed` |
 | Versions (5) | `tests/test_versions.py::test_rules`, `test_backfill_keeps_the_live_position_and_the_current_version` |
-| A position in changed data (6) | `test_append_a_changed_file_is_read_again_although_the_last_line_is_where_it_was`, `test_append_replaced_during_a_run`, `test_append_the_fingerprint_needs_the_token` |
+| A position in changed data (6) | `test_append_a_changed_file_is_read_again_although_the_last_line_is_where_it_was`, `test_append_replaced_during_a_run`, `test_append_the_fingerprint_needs_the_token`, `test_snapshot_a_change_that_keeps_size_and_time`, `test_snapshot_the_fingerprint_needs_the_token` |
 | Bookmark (6) | `test_bookmark`, `test_reported_problems_are_shown`, `test_lost_needs_a_number_and_a_day` |
 | Authorization (7) | `test_what_a_write_token_can_do` |
 | Backfill (8) | `test_backfill_keeps_the_live_position_and_the_current_version`, `test_window_backfill` |
-| Four situations (9) | `test_four_situations`, `test_snapshot_failed_scan_is_not_a_deletion` |
+| Four situations (9) | `test_four_situations`, `test_snapshot_failed_scan_is_not_a_deletion`, `test_snapshot_a_locked_card_may_have_changed` |
 | Failures (10) | `test_failure_table`, `test_every_example_sets_one_refused_item_aside`, `test_every_example_stops_when_the_whole_batch_is_refused`, `test_no_answer_at_all`, `test_interrupted_at_every_batch`, `test_killed_before_the_answer` |
 | Erasure (11) | `test_erased_items_stay_erased`, `tests/test_erase.py::test_only_versions_inside_the_window` |
 | Increasing ids | `test_ids_gaps_a_bad_row_and_a_purge`, `test_ids_too_large_is_set_aside`, `test_ids_started_again_stops`, `test_ids_unreadable_library` |
 | Time window | `test_window_overlap_edits_and_late_items`, `test_window_a_bad_item_and_a_bad_answer` |
-| Snapshot | `test_snapshot_add_change_delete_return`, `test_snapshot_interrupted_before_a_repaired_card` |
+| Snapshot | `test_snapshot_add_change_delete_return`, `test_snapshot_sends_only_other_content`, `test_snapshot_interrupted_before_a_repaired_card`, `test_snapshot_interrupted_between_changed_cards` |
 | Growing file | `test_append_sends_only_the_added_lines`, `test_append_half_a_line_and_a_line_that_cannot_be_read`, `test_append_a_file_without_one_readable_line`, `test_append_rotation_truncation_and_replacement`, `test_append_rotated_by_copying`, `test_append_interrupted_after_a_change`, `test_append_an_error_after_a_rotation_counts_nothing_twice`, `test_append_two_files_and_a_missing_one`, `test_append_read_error_in_the_middle_keeps_the_position` |
 | Limits (13) | `test_four_situations`, `test_lost_needs_a_number_and_a_day`, `test_ids_a_library_that_looks_the_same`, `test_bookmark`, `test_what_a_write_token_can_do`, `test_erased_items_stay_erased` |
 

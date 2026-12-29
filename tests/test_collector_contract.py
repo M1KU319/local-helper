@@ -644,13 +644,37 @@ def test_window_a_bad_item_and_a_bad_answer(env, tmp_path):
     assert window.sync(env.w, answer(f), now + 2 * H, DAY) == {"new": 0, "same": 0, "refused": 0, "stuck": 0, "lost": 1}
 
 
+def atomically(f: Path, data: bytes) -> None:
+    """As programs save a file: written next to it, then moved over it."""
+    new = f.with_name("new")
+    new.write_bytes(data)
+    os.replace(new, f)
+
+
+def card_bytes(name: str, updated: str = "2026-12-09T09:00:00+00:00") -> bytes:
+    return json.dumps({"name": name, "phone": "555-0100", "updated_at": updated}).encode()
+
+
 def card(folder: Path, i: str, name: str = "", updated: str = "2026-12-09T09:00:00+00:00", mtime: int | None = None) -> Path:
     p = folder / f"{i}.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"name": name or f"card {i}", "phone": "555-0100", "updated_at": updated}))
+    p.write_bytes(card_bytes(name or f"card {i}", updated))
     if mtime is not None:
         os.utime(p, (mtime, mtime))
     return p
+
+
+ALFA, BETA = card_bytes("ALFA"), card_bytes("BETA", "2026-12-09T10:00:00+00:00")
+BROKEN = ALFA[:-1] + b"]"
+
+
+def quietly(f: Path, data: bytes, write=Path.write_bytes) -> None:
+    """Other content, while size and modification time stay as they were."""
+    st = f.stat()
+    assert data != f.read_bytes()
+    write(f, data)
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert (f.stat().st_size, f.stat().st_mtime_ns) == (st.st_size, st.st_mtime_ns)
 
 
 def test_snapshot_add_change_delete_return(env, tmp_path):
@@ -722,14 +746,14 @@ def test_snapshot_failed_scan_is_not_a_deletion(env, tmp_path):
     (d / "family/c-2.json").write_text('{"name": "ca')
     card(d, "c-3")
     try:
-        assert cards.sync(env.w, str(d), now + 3 * H, DAY) == {"new": 1, "same": 0, "refused": 0, "stuck": 1, "lost": 0}
-        os.utime(d / "c-1.json", (5, 5))                                    # c-1 had not changed; now it looks changed
+        assert cards.sync(env.w, str(d), now + 3 * H, DAY) == {"new": 1, "same": 0, "refused": 0, "stuck": 2, "lost": 0}
+        os.utime(d / "c-1.json", (5, 5))                                    # its time says nothing about its content, before or after
         assert cards.sync(env.w, str(d), now + 4 * H, DAY)["stuck"] == 2
     finally:
         (d / "c-1.json").chmod(0o644)
     assert set(current(env, s)) == {"c-1", "family/c-2", "c-3"} and not any(r["gone"] for r in rows(env, s))
-    card(d, "family/c-2", "finished")
-    assert cards.sync(env.w, str(d), now + 5 * H, DAY) == {"new": 1, "same": 1, "refused": 0, "stuck": 0, "lost": 0}
+    card(d, "family/c-2", "finished")                                       # and c-1, read again, is what the ledger holds: not sent
+    assert cards.sync(env.w, str(d), now + 5 * H, DAY) == {"new": 1, "same": 0, "refused": 0, "stuck": 0, "lost": 0}
 
     # a new card that was never readable and is then removed: lost, and no deletion for something never delivered
     (d / "c-4.json").write_text("{")
@@ -762,6 +786,155 @@ def test_snapshot_interrupted_before_a_repaired_card(env, tmp_path, monkeypatch)
     assert set(current(env, s)) == {"c-1"} and set(bookmark(env, s)["cards"]["stuck"]) == {"c-9"}
     (d / "c-9.json").unlink()
     assert cards.sync(env.w, str(d), now + 2 * H, DAY) == {"new": 0, "same": 0, "refused": 0, "stuck": 0, "lost": 1}
+
+
+NOTHING = {"new": 0, "same": 0, "refused": 0, "stuck": 0, "lost": 0}
+
+
+@pytest.mark.parametrize("write", [atomically, Path.write_bytes], ids=["replaced", "rewritten in place"])
+def test_snapshot_a_change_that_keeps_size_and_time(env, tmp_path, write):
+    """Size and modification time are no proof: a changed card is sent, a broken one is named and keeps its last version, and
+    a repaired one is found."""
+    d, s = tmp_path / "cards", cards.SOURCE
+    now = iter(range(ms("2026-12-09T12:00:00"), ms("2026-12-10T12:00:00"), H))
+    run = lambda day=DAY: cards.sync(env.w, str(d), next(now), day)
+    f = card(d, "c-1", "ALFA", mtime=1_000_000)
+    card(d, "c-2")
+    assert run() == {**NOTHING, "new": 2} and run() == NOTHING
+
+    quietly(f, BETA, write)
+    assert run() == {**NOTHING, "new": 1} and run() == NOTHING
+    assert [(r["payload"]["name"], r["t_event"]) for r in rows(env, s) if r["ext_id"] == "c-1"] == [("ALFA", T), ("BETA", T + H)]
+    assert {i: p["name"] for i, p in current(env, s).items()} == {"c-1": "BETA", "c-2": "card c-2"}
+
+    # broken: named since the first day, on every run; not deleted
+    before = said(env, s)
+    quietly(f, BROKEN, write)
+    for day in (DAY, "2026-12-10"):
+        assert run(day) == {**NOTHING, "stuck": 1} and said(env, s) == before
+        assert of_status(env, s)["stuck"] == [f"cards c-1：JSONDecodeError (since {DAY})"]
+
+    # repaired: what the ledger already holds is not sent, anything else is one more version
+    quietly(f, BETA, write)
+    assert run() == NOTHING and said(env, s) == before and of_status(env, s)["stuck"] == []
+    quietly(f, BROKEN, write)
+    assert run() == {**NOTHING, "stuck": 1}
+    quietly(f, ALFA, write)
+    assert run() == {**NOTHING, "new": 1} and current(env, s)["c-1"]["name"] == "ALFA"
+
+    # broken, then removed: the ledger had it, so this is a deletion and not a loss
+    quietly(f, BROKEN, write)
+    assert run() == {**NOTHING, "stuck": 1}
+    f.unlink()
+    assert run() == {**NOTHING, "new": 1} and set(current(env, s)) == {"c-2"} and rows(env, s)[-2]["gone"]
+
+
+def test_snapshot_a_locked_card_may_have_changed(env, tmp_path):
+    """One card is edited and locked, the other only locked. Size and times do not tell which is which, so both are named, and
+    the edit is found when they can be read."""
+    d, s, now = tmp_path / "cards", cards.SOURCE, ms("2026-12-09T12:00:00")
+    edited, kept = card(d, "c-1", "ALFA", mtime=1_000_000), card(d, "c-2", mtime=1_000_000)
+    cards.sync(env.w, str(d), now, DAY)
+    before = said(env, s)
+    quietly(edited, BETA)
+    edited.chmod(0)
+    kept.chmod(0)
+    try:
+        for n, day in ((1, DAY), (2, "2026-12-10")):
+            assert cards.sync(env.w, str(d), now + n * H, day) == {**NOTHING, "stuck": 2} and said(env, s) == before
+            assert bookmark(env, s)["cards"]["stuck"] == dict.fromkeys(("c-1", "c-2"), f"PermissionError (since {DAY})")
+    finally:
+        edited.chmod(0o644)
+        kept.chmod(0o644)
+    assert cards.sync(env.w, str(d), now + 3 * H, DAY) == {**NOTHING, "new": 1}
+    assert {i: p["name"] for i, p in current(env, s).items()} == {"c-1": "BETA", "c-2": "card c-2"}
+
+
+def test_snapshot_a_file_without_an_identity_stops_the_run(env, tmp_path):
+    """A file named only `.json` leaves an empty id, and the server would make up another one for each content. Nothing is sent and
+    nothing is deleted until the listing is valid; then every change made in between is found."""
+    d, s, now = tmp_path / "cards", cards.SOURCE, ms("2026-12-09T12:00:00")
+    card(d, "c-1", "ALFA")
+    removed = card(d, "c-2")
+    cards.sync(env.w, str(d), now, DAY)
+    before, at = said(env, s), bookmark(env, s)["cards"]
+    removed.unlink()
+    card(d, "c-1", "BETA")
+    why = "a file is named only .json, so its card has no identity"
+    for n, (name, day) in enumerate((("first", DAY), ("edited", "2026-12-10")), 1):
+        nameless = card(d, "", name)
+        assert nameless.name == ".json"
+        with pytest.raises(SystemExit) as e:
+            cards.sync(env.w, str(d), now + n * H, day)
+        assert str(e.value) == f"cards: {why}" and said(env, s) == before
+        assert bookmark(env, s)["cards"] == {**at, "down": {"day": DAY, "why": why}}
+
+    nameless.rename(d / "c-3.json")
+    assert cards.sync(env.w, str(d), now + 3 * H, DAY) == {**NOTHING, "new": 3}             # c-1 changed, c-2 is gone, c-3 is new
+    assert {i: p["name"] for i, p in current(env, s).items()} == {"c-1": "BETA", "c-3": "edited"}
+    assert {r["ext_id"] for r in rows(env, s)} == {"c-1", "c-2", "c-3"} and "down" not in bookmark(env, s)["cards"]
+
+    # a bookmark written before this check may still list the empty id: it is dropped, and no deletion is sent for it
+    held, at = said(env, s), bookmark(env, s)["cards"]
+    env.w.upload([], cursors={s: {"cards": {**at, "cards": {**at["cards"], "": ["0", T]}}}})
+    assert cards.sync(env.w, str(d), now + 4 * H, DAY) == NOTHING and said(env, s) == held
+    assert bookmark(env, s)["cards"]["cards"] == at["cards"]
+
+
+def test_snapshot_sends_only_other_content(env, tmp_path, monkeypatch):
+    """Every card is read, but a new file time or a copy with the same content is no change."""
+    d, sent, now = tmp_path / "cards", [], ms("2026-12-09T12:00:00")
+    real = env.w.upload
+    monkeypatch.setattr(env.w, "upload", lambda records, **more: sent.append([r["ext_id"] for r in records]) or real(records, **more))
+    a, b, c = (card(d, f"c-{i}", "ALFA", mtime=1_000_000) for i in (1, 2, 3))
+    cards.sync(env.w, str(d), now, DAY)
+    assert cards.sync(env.w, str(d), now + H, DAY) == NOTHING
+    os.utime(a, (5, 5))
+    atomically(b, ALFA)
+    assert cards.sync(env.w, str(d), now + 2 * H, DAY) == NOTHING
+    quietly(c, BETA)
+    assert cards.sync(env.w, str(d), now + 3 * H, DAY) == {**NOTHING, "new": 1}
+    assert sent == [["c-1", "c-2", "c-3"], [], [], ["c-3"]]
+
+
+@pytest.mark.parametrize("accepted", [False, True], ids=["before the second batch", "after it"])
+def test_snapshot_interrupted_between_changed_cards(env, tmp_path, monkeypatch, accepted):
+    """A fingerprint moves with the batch that delivers its card, so the next run finds the change that was not delivered."""
+    monkeypatch.setattr(cards, "PAGE", 1)
+    d, s, now = tmp_path / "cards", cards.SOURCE, ms("2026-12-09T12:00:00")
+    files = [card(d, i, "ALFA", mtime=1_000_000) for i in ("c-1", "c-2")]
+    cards.sync(env.w, str(d), now, DAY)
+    first = bookmark(env, s)["cards"]["cards"]
+    for f in files:
+        quietly(f, BETA)
+    with pytest.raises(Killed):
+        cards.sync(Dying(env.w, 2, accepted), str(d), now + H, DAY)
+    assert {i: p["name"] for i, p in current(env, s).items()} == {"c-1": "BETA", "c-2": "BETA" if accepted else "ALFA"}
+    at = bookmark(env, s)["cards"]["cards"]
+    assert at["c-1"] != first["c-1"] and (at["c-2"] != first["c-2"]) == accepted
+    assert cards.sync(env.w, str(d), now + 2 * H, DAY) == {**NOTHING, "new": 0 if accepted else 1}
+    assert {p["name"] for p in current(env, s).values()} == {"BETA"} and len(rows(env, s)) == 4
+
+
+def test_snapshot_the_fingerprint_needs_the_token(env, tmp_path):
+    """The bookmark outlives an erasure: it holds no content, nothing a guess could be tested with, and no sign that two cards are
+    equal. A new token costs one more delivery and stores nothing twice."""
+    d, s, now = tmp_path / "cards", cards.SOURCE, ms("2026-12-09T12:00:00")
+    card(d, "c-1", "ALFA")
+    card(d, "c-2", "ALFA")
+    cards.sync(env.w, str(d), now, DAY)
+    at, key = bookmark(env, s)["cards"]["cards"], env.w.headers["Authorization"].encode()
+    assert at == {i: [hmac.new(key, i.encode() + b"\0" + ALFA, "sha256").hexdigest(), T] for i in ("c-1", "c-2")}
+    assert at["c-1"][0] != at["c-2"][0]
+    text = json.dumps(bookmark(env, s))
+    for guess in (b"ALFA", b"555-0100", ALFA, b"c-1\0" + ALFA):
+        assert guess.decode() not in text and hashlib.sha256(guess).hexdigest() not in text
+
+    with env.pool.connection() as conn, conn.transaction():
+        again = Client(token=auth.create_token(conn, auth.create_device(conn, "paired again", "test"), ["write"]), http=env.w.http)
+    assert cards.sync(again, str(d), now + H, DAY) == {**NOTHING, "same": 2} and len(rows(env, s)) == 2
+    assert all(bookmark(env, s)["cards"]["cards"][i][0] != at[i][0] for i in at)
+    assert cards.sync(again, str(d), now + 2 * H, DAY) == NOTHING
 
 
 def message(i: int, text: str = "", at: str = "") -> bytes:
@@ -820,13 +993,6 @@ def test_append_rotation_truncation_and_replacement(env, tmp_path):
     f.write_bytes(whole + message(20))
     assert run() == {"new": 1, "same": 10, "refused": 0, "stuck": 0, "lost": 4}
     assert not any(r["gone"] for r in rows(env, s))
-
-
-def atomically(f: Path, data: bytes) -> None:
-    """As programs save a file: written next to it, then moved over it."""
-    new = f.with_name("new")
-    new.write_bytes(data)
-    os.replace(new, f)
 
 
 X, Y, Q = message(1), message(2), message(3)

@@ -8,21 +8,28 @@ Declaration
   Permission    read access to the folder (macOS may ask for Files and Folders access)
   Backfill      the cards that exist now; earlier states and earlier deletions cannot be recovered
   Identity      the path inside the folder without `.json`, made of the address book's own ids. It outlives an erasure,
-                so a folder named after people would need another identity. A moved card is a deletion and a new card
-  Modification  a changed file is a new version; changes between two scans are seen once, in their last state
+                so a folder named after people would need another identity. A moved card is a deletion and a new card.
+                A file directly in the folder that is named only `.json` has no identity: the run stops until it is renamed
+  Modification  a card with other content is a new version. The content itself is compared: a file can change and keep its
+                size and modification time. Changes between two scans are seen once, in their last state
   Deletion      a card missing from a complete listing was deleted
   Time          `updated_at` in the card is the event time; the time of the scan orders the versions
-  Cost          one listing per run, plus the files whose size or modification time changed
+  Cost          one listing and every card in full on every run, changed or not; only cards with other content are sent
   Upstream      Example Contacts export 3 (invented)
 
-Bookmark  {"cards": {"root": 123, "scan_ms": 1796810400000, "cards": {"c-1": [mtime_ns, size, t_event_ms]},
+Bookmark  {"cards": {"root": 123, "scan_ms": 1796810400000, "cards": {"c-1": ["5e0c…", t_event_ms]},
                      "stuck": {}, "lost": {…}, "down": {…}}}
-  `cards` lists what the ledger holds as present. `root` is the folder's inode: an unmounted disk leaves an empty folder
-  behind, and that is another folder, not an empty address book.
+  `cards` lists what the ledger holds as present, each with a fingerprint of its file. The key is the device token, of which
+  the server keeps only a hash, so nobody can use the bookmark to test guesses about an erased card. With a new token, every
+  card is sent once more, and nothing is stored twice.
+  `stuck` names every card that could not be read, also one whose size and time are the same: it may have been edited first.
+  `root` is the folder's inode: an unmounted disk leaves an empty folder behind, and that is another folder, not an empty
+  address book.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import sys
@@ -44,6 +51,11 @@ def scan(folder: str) -> dict[str, Path]:
         raise e
     files = [Path(root) / name for root, _, names in os.walk(folder, onerror=fail) for name in names if name.endswith(".json")]
     return {path.relative_to(folder).as_posix().removesuffix(".json"): path for path in files}
+
+
+def fingerprint(card_id: str, raw: bytes, key: bytes) -> str:
+    """The id is part of it, so an erased card does not show that it was equal to one that can still be read."""
+    return hmac.new(key, os.fsencode(card_id) + b"\0" + raw, "sha256").hexdigest()
 
 
 def record(card_id: str, raw: bytes, scan_ms: int) -> dict:
@@ -91,25 +103,30 @@ def sync(client: Client, folder: str, now_ms: int, today: str, replaced: bool = 
         stop(client, state, f"cannot list the folder: {type(e).__name__}", today)
     if root != after or state.get("root", root) != root and not replaced:
         stop(client, state, "this is not the folder read before: a disk is not mounted, or the folder was replaced", today)
-    known, cards = state.get("stuck", {}), state.get("cards", {})
+    if "" in found:                                         # the server would make up another identity for each content
+        stop(client, state, "a file is named only .json, so its card has no identity", today)
+    known = state.get("stuck", {})
+    cards = {i: entry for i, entry in state.get("cards", {}).items() if i}      # "" from an older bookmark: no deletion can reach it
     scan_ms = max(now_ms, state.get("scan_ms", 0) + 1)      # a clock set back must not put this scan before the last one
     state = {k: v for k, v in state.items() if k != "down"} | {"root": root, "scan_ms": scan_ms, "cards": cards,
                                                                 "stuck": {i: why for i, why in known.items() if i in found or i in cards}}
 
     changes: list[tuple[dict, list | None]] = []
+    key = client.headers["Authorization"].encode()
     for card_id, path in sorted(found.items()):
         try:
-            st = path.stat()                                # before reading: a write in between is seen by the next scan
-            if cards.get(card_id, [])[:2] == [st.st_mtime_ns, st.st_size]:        # the ledger has this one
+            raw = path.read_bytes()                         # compared and sent: a later write is seen by the next scan
+            mark = fingerprint(card_id, raw, key)
+            if cards.get(card_id, [None])[0] == mark:       # read, and the ledger has this one
                 state["stuck"].pop(card_id, None)
                 continue
-            rec = record(card_id, path.read_bytes(), scan_ms)
+            rec = record(card_id, raw, scan_ms)
         except (OSError, ValueError, KeyError, TypeError) as e:       # listed, so it exists: this one is unreadable, not gone
             state["stuck"][card_id] = known.get(card_id, f"{type(e).__name__} (since {today})")
         else:
-            changes.append((rec, [st.st_mtime_ns, st.st_size, rec["t_event_ms"]]))
+            changes.append((rec, [mark, rec["t_event_ms"]]))
     for card_id in sorted(cards.keys() - found.keys()):
-        changes.append(({"source": SOURCE, "kind": KIND, "ext_id": card_id, "t_event_ms": cards[card_id][2],
+        changes.append(({"source": SOURCE, "kind": KIND, "ext_id": card_id, "t_event_ms": cards[card_id][-1],
                          "t_captured_ms": scan_ms, "gone": True, "payload": {}}, None))
     for card_id in sorted(known.keys() - found.keys() - cards.keys()):          # never delivered, and now it is gone
         state["lost"] = {"n": state.get("lost", {}).get("n", 0) + 1, "last": card_id, "why": known[card_id], "day": today}
