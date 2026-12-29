@@ -13,15 +13,15 @@
 
 ---
 
-## 1. 12 条主合成库三层对照（Raw SQLite → Extractor → Transformer）
+## 1. 15 条主合成库三层对照（Raw SQLite → Extractor → Transformer）
 
 合成库构造、独立 Python CRDT/SQLite 解码器与三层比对位于 [`evaluation/chronicle/notes_fidelity.py`](../evaluation/chronicle/notes_fidelity.py)，实测脱敏证据保存于 [`evaluation/chronicle/apple_notes_fidelity_6caefe2.json`](../evaluation/chronicle/apple_notes_fidelity_6caefe2.json)（在真实编译的 `6caefe2` 上运行获得，验证环境 Node `v26.14.0`）。
 
-- **独立原库基准**：先无关联直接对 `ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ICNote` 计数并读取全部 12 条 `Z_PK`，再独立解压并解析每条记录的 `ZICNOTEDATA.ZDATA`（同时统计存活字符数、CRDT 删除墓碑条数/字符长度、带时间戳与无时间戳片段数）以及全部 7 条 `ICAttachment` 与磁盘实际字节/SHA-256。
+- **独立原库基准**：先无关联直接对 `ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ICNote` 计数并读取全部 15 条 `Z_PK`，再独立解压并严格校验每条记录的 `ZICNOTEDATA.ZDATA`（要求正向结构证据——非空合法 gzip → Protobuf `document` 字段 2 → `note` 字段 3 → 显式 UTF-8 `text` 字段 2——才可判为有效正文或显式空正文，同时统计存活字符数、CRDT 删除墓碑条数/字符长度、带时间戳与无时间戳片段数）以及全部 7 条 `ICAttachment` 与磁盘实际字节/SHA-256。
 - **条数汇总**：
-  - 原库 `ICNote` 独立计数 **12 条**；
-  - `AppleNotesExtractor`（`notes`）输出 **10 条**（`survey.notes.count = 10`，跳过 **2 条**：`NOTE-MARKED-DELETED`、`NOTE-MISSING-CREATED`；0 重复 ID、0 意外 ID）；
-  - `AppleNotesTransformer` 对 `notes` 输出 **20 条 Action**（`transformed_actions_matched = 20`、`transformed_actions_unexpected = 0`、`transformed_actions_total = 20`：10 条 `UpdateAction` + 10 条 `CreateAction`）；
+  - 原库 `ICNote` 独立计数 **15 条**；
+  - `AppleNotesExtractor`（`notes`）输出 **13 条**（`survey.notes.count = 13`，跳过 **2 条**：`NOTE-MARKED-DELETED`、`NOTE-MISSING-CREATED`；0 重复 ID、0 意外 ID）；
+  - `AppleNotesTransformer` 对 `notes` 输出 **26 条 Action**（`transformed_actions_matched = 26`、`transformed_actions_unexpected = 0`、`transformed_actions_total = 26`：13 条 `UpdateAction` + 13 条 `CreateAction`）；
   - `AppleNotesEditsExtractor`（`edits`，默认 `sessionGap = 20` 分钟）仅输出 **9 条存活写作片段**（缩短为 `sessionGap = 0.5` 分钟 / 30 秒时拆分为 **11 条**）。
   - 另：`AppleNotesBaseExtractor` **未实现 `keyOf()`**，也**未声明 `static databases`**（详见第 4 节）。
 
@@ -39,6 +39,9 @@
 | `NOTE-MARKED-DELETED` | `ZMARKEDFORDELETION=1`（标记待清理） | **Extractor 跳过** | 0 | `filtered_at_extractor:marked_for_deletion` |
 | `NOTE-MISSING-CREATED` | `ZCREATIONDATE3 IS NULL` 的残缺行 | **Extractor 跳过** | 0 | `filtered_at_extractor:null_creation_date` |
 | `NOTE-UNMAPPED-COLLISION` | 两台不同的未映射设备（`REPLICA_UNKNOWN_A`、`REPLICA_UNKNOWN_B`）在**同一秒**写入 | `notes` `lastEdit.author=null`；**`edits` 将两台未知设备合并为 1 条 `author=null` 记录**（`replicas` 保留两 UUID） | `edits` `UpdateAction`（`agent` 省略，**丢弃 `replicas` UUID 列表**） | 多台未知设备在 `edits` 中按 `author=null` 折叠；Transformer 丢弃 `replicas` 且 `@key` 中 `agent.sourceId` 为 `null` |
+| `NOTE-ZERO-LEN-ZDATA` | 未锁定，但 `ZDATA` 为零长度字节串（`b""`） | `locked=false, body=null`（Node `gunzipSync` 抛错被吞，无错误字段） | `UpdateAction`（无 `body`，`@asserts=["contains","*"]`） | 绝不可算作有效空正文；原库归 `corrupt_decode_error`（`EmptyBlobError`），提取层静默压成 `null`（`corrupt_zdata_emitted_null`） |
+| `NOTE-EMPTY-GZIP-ZDATA` | 未锁定，`ZDATA` 为解压后为空的合法 gzip 流（`gzip(b"")`） | **`locked=false, body=""`**（**误报为有效空正文**，无错误字段） | `UpdateAction`（无 `body`，**误声明 `@asserts=["body","tags","contains","*"]`**） | **严重假空正文缺陷**：缺 Protobuf `document`/`note`/`text` 结构，Chronicle `6caefe2` 将不可读载荷静默压成 `""`（`unreadable_structure_coerced_to_empty_string`） |
+| `NOTE-UNREADABLE-NO-DOC` | 未锁定，`ZDATA` 为 `gzip(08 00)`（仅含 varint，缺字段 2 `document` / `note` / `text`） | **`locked=false, body=""`**（**误报为有效空正文**，无错误字段） | `UpdateAction`（无 `body`，**误声明 `@asserts=["body","tags","contains","*"]`**） | 同上：`decodeNoteBody()` 对缺失字段回退空数组与 `?? ''`，使缺失文档结构被伪装为已核实空笔记并触发快照清空旧正文断言 |
 
 ---
 
@@ -54,21 +57,26 @@
    - 任何归档设计都**不得把残留片段或当前快照标成“完整历史编辑过程”或“已恢复旧文字”**。历史版本的唯一可靠来源是采集器在变更发生前已按时间归档入总账的先前快照（对应 [5.5 设计](5.5.md) 与 [上传协议](protocol.md)）。
 3. **回收站与软删分离**：`ZFOLDERTYPE=1`（最近删除）仍被读取但 Transformer 丢弃 `folder.trash`；`ZMARKEDFORDELETION=1` 被 Extractor 静默过滤。上游笔记进入回收站或被删均属于上游状态变化，不得自动触发 Local Helper 主动擦除。
 
-### 2.2 空正文 vs 锁定 vs 损坏 vs 缺失（Empty vs Failure）
+### 2.2 显式空正文 vs 锁定 vs 缺失 vs 损坏 vs 结构不可读（Empty vs Failure）
 
-实测 4 条对照笔记在三层的精确表现：
+独立原库解码器（`decode_raw_note_zdata_independently`）要求**正向结构证据**（非空合法 gzip 流 → Protobuf 字段 2 `document` → 字段 3 `note` → 显式存在的 UTF-8 字段 2 `text`）才可将 `""` 判定为已核实空正文（`empty_body`）；零长度字节串、非 gzip 载荷、解压为空的 gzip 流，以及缺失 `document` / `note` / `text` 字段的 Protobuf 一律判为 `corrupt_decode_error` 或 `unreadable_structure`，且损失标签严格依据 Extractor **实际吐出的值**（`emitted_null` vs `coerced_to_empty_string`）记录。
 
-| 笔记 ID | 独立原库状态（`body_state`） | Extractor `locked` | Extractor `body` | Extractor 有错误字段？ | Transformer 有 `body`？ | Transformer 有 `locked`？ | Transformer `@asserts` |
-|---|---|---:|---|---:|---:|---:|---|
-| `NOTE-EMPTY-VALID` | `empty_body`（有效 61B gzip） | `false` | `""` | 否 | **否** | 否 | `["body","tags","contains","*"]` |
-| `NOTE-LOCKED` | `locked_encrypted`（29B 密文） | `true` | `null` | 否 | 否 | **否（丢失）** | `["contains","*"]` |
-| `NOTE-CORRUPT-ZDATA` | `corrupt_decode_error`（`BadGzipFile`） | `false` | `null` | **否（静默吞错）** | 否 | 否 | `["contains","*"]` |
-| `NOTE-MISSING-DATA` | `missing_notedata`（无 `ZICNOTEDATA` 行） | `false` | `null` | 否 | 否 | 否 | `["contains","*"]` |
+实测 7 条对照笔记在三层的精确表现：
+
+| 笔记 ID | 独立原库状态（`body_state`） | Extractor `locked` | Extractor `body` | Extractor 有错误字段？ | Transformer `body` / `locked` | Transformer `@asserts` | 实际损失分类 |
+|---|---|---:|---|---:|---|---|---|
+| `NOTE-EMPTY-VALID` | `empty_body`（61B，含显式 `document→note→text=""`） | `false` | `""` | 否 | 无 / 无 | `["body","tags","contains","*"]` | `empty_body_omitted_at_transformer`（无解码失败） |
+| `NOTE-LOCKED` | `locked_encrypted`（29B 密文） | `true` | `null` | 否 | 无 / **丢弃** | `["contains","*"]` | `password_protected_emitted_null` + `field_dropped_at_transformer:locked` |
+| `NOTE-MISSING-DATA` | `missing_notedata`（无 `ZICNOTEDATA` 行） | `false` | `null` | 否 | 无 / 无 | `["contains","*"]` | `missing_notedata_row_emitted_null` |
+| `NOTE-CORRUPT-ZDATA` | `corrupt_decode_error`（24B 非 gzip，`BadGzipFile`） | `false` | `null` | **否（静默吞错）** | 无 / 无 | `["contains","*"]` | `corrupt_zdata_emitted_null` |
+| `NOTE-ZERO-LEN-ZDATA` | `corrupt_decode_error`（0B，`EmptyBlobError`） | `false` | `null` | **否（静默吞错）** | 无 / 无 | `["contains","*"]` | `corrupt_zdata_emitted_null` |
+| `NOTE-EMPTY-GZIP-ZDATA` | `unreadable_structure`（20B `gzip(b"")`，`EmptyGzipPayload`） | `false` | **`""`（假空正文）** | **否** | 无 / 无 | **`["body","tags","contains","*"]`** | `unreadable_structure_coerced_to_empty_string` + `unreadable_blob_asserted_as_empty_body_at_transformer` |
+| `NOTE-UNREADABLE-NO-DOC` | `unreadable_structure`（22B `gzip(08 00)`，`MissingDocumentMessage`） | `false` | **`""`（假空正文）** | **否** | 无 / 无 | **`["body","tags","contains","*"]`** | `unreadable_structure_coerced_to_empty_string` + `unreadable_blob_asserted_as_empty_body_at_transformer` |
 
 **关键结论**：
-- `AppleNotesExtractor` 将 `corrupt_decode_error` 仅记日志告警后返回 `body: null`，与 `missing_notedata` **完全不可区分**；
-- `AppleNotesTransformer` 既丢弃 `locked` 标志，又因 `""` 为 falsy 而省略真实空笔记的 `body`，导致 **锁定、损坏、缺失三者在 Transformer 侧完全等价**；
-- Local Helper 采集器必须显式输出结构化枚举状态：`body_state ∈ {"readable", "empty", "locked_unreadable", "missing_notedata", "decode_error"}` 与 `decode_error` 详情，严禁把失败或锁定记成空正文或成功。
+- `AppleNotesExtractor`（`6caefe2`）不仅把非 gzip / 零长度 `ZDATA` 静默吞错返回 `body: null`（与 `missing_notedata` 无法区分），还会因 `noteBody.ts` 对缺失 `document`/`note`/`text` 字段回退 `?? ''` 而将 **`gzip(b"")`、`gzip(08 00)`、缺 `note` 或缺 `text` 字段的不可读结构误报为 `body: ""`**；
+- 更严重的是，由于 `AppleNotesTransformer` 依据 `note.body === null` 决定 `@asserts`，这些被误报为 `""` 的不可读载荷会在 Transformer 侧发出 **`@asserts: ["body", "tags", "contains", "*"]`**（在快照语义中错误宣告“该笔记正文已清空”），而真正的 `locked`、`corrupt`、`missing` 三者在 Transformer 侧又完全不可区分；
+- Local Helper 采集器必须校验完整正向结构（`gzip` → `document` → `note` → 显式 `text` 字段），显式输出结构化状态枚举 `body_state ∈ {"readable", "empty", "locked_unreadable", "missing_notedata", "corrupt_decode_error", "unreadable_structure"}` 与 `decode_error` 详情，严禁把失败、缺结构或锁定记成空正文或成功。
 
 ### 2.3 附件路径 vs 真实字节 vs 云端未下载附件
 
@@ -157,15 +165,15 @@
 
 | 模式 | 返回条数 | `setup` | `extract` | 总耗时 | 相对 1 天元数据 SQL 扫描 |
 |---|---:|---:|---:|---:|---:|
-| `AppleNotesExtractor` 全量（`limit: 0`） | 2,000 | 0.06 ms | 38.49 ms | **38.61 ms** | 193× |
-| `AppleNotesExtractor` 近 1 天增量（`since`） | **6** | 0.16 ms | 24.48 ms | **24.68 ms** | **123×** |
-| `AppleNotesExtractor` 小限量（`limit: 10`） | **10** | 0.13 ms | 27.35 ms | **27.52 ms** | 138× |
-| `AppleNotesEditsExtractor` 全量（`limit: 0`） | 2,000 | 0.15 ms | 31.93 ms | **32.14 ms** | 161× |
-| `AppleNotesEditsExtractor` 近 1 天增量（`since`） | **6** | 0.19 ms | 25.26 ms | **25.51 ms** | 128× |
+| `AppleNotesExtractor` 全量（`limit: 0`） | 2,000 | 0.05 ms | 38.01 ms | **38.13 ms** | 191× |
+| `AppleNotesExtractor` 近 1 天增量（`since`） | **6** | 0.17 ms | 30.73 ms | **30.94 ms** | **155×** |
+| `AppleNotesExtractor` 小限量（`limit: 10`） | **10** | 0.17 ms | 25.94 ms | **26.15 ms** | 131× |
+| `AppleNotesEditsExtractor` 全量（`limit: 0`） | 2,000 | 0.17 ms | 33.65 ms | **33.94 ms** | 170× |
+| `AppleNotesEditsExtractor` 近 1 天增量（`since`） | **6** | 0.25 ms | 28.31 ms | **28.63 ms** | 143× |
 | 独立 SQLite 仅查近 1 天 `ZMODIFICATIONDATE1` 元数据（不解压未变正文） | 6 | — | — | **0.20 ms** | 1× |
 
 **扫描代价结论**：
-- Chronicle `6caefe2` 的 `--since` 与 `--limit` **几乎不节省解码开销**（仅取 6 条近 1 天笔记仍耗时全量的 ~64%，随总笔记数与正文体积线性 `O(N)` 增长）；
+- Chronicle `6caefe2` 的 `--since` 与 `--limit` **几乎不节省解码开销**（仅取 6 条近 1 天笔记仍耗时全量的 ~81%，随总笔记数与正文体积线性 `O(N)` 增长）；
 - 生产采集器应对每条笔记记录轻量指纹（`ZMODIFICATIONDATE1` + `length(ZDATA)` + `sha256(ZDATA)` 或 `ZDATA` 摘要对比，并配合周期性全量核对捕捉仅改附件或云端迟到同步），只对内容真正变化的笔记执行 CRDT 解析与新版本上传，把常规增量扫描成本压低 1–2 个数量级。
 
 ---

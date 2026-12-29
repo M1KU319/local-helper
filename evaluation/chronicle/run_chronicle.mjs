@@ -1079,6 +1079,30 @@ async function main() {
     return;
   }
 
+  if (suite === 'apple-notes-db') {
+    const noteStorePath = args['note-store-path'];
+    if (!noteStorePath) {
+      console.error('--suite apple-notes-db requires --note-store-path <path>');
+      process.exit(2);
+    }
+    const result = await runAppleNotesThreeLayer(chronicleDir, resolve(noteStorePath), {
+      includeEdits: true,
+    });
+    console.log(
+      JSON.stringify(
+        {
+          suite: 'apple-notes-db',
+          upstream_commit: actualCommit,
+          node_version: process.version,
+          ...result,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   if (suite === 'apple-notes-fidelity') {
     const fixtureRoot = resolve(args['fixture-root'] || workDir);
     const result = await runAppleNotesFidelitySuite(chronicleDir, fixtureRoot, workDir, args);

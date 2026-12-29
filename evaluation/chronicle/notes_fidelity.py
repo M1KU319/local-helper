@@ -64,8 +64,8 @@ DECOY_CONTACT_PHONE_E164 = "+14155559999"
 NOTES_LOSS_CATEGORIES: dict[str, str] = {
     "deleted_text_unrecoverable_tombstone": "CRDT tombstone records deleted char length only; deleted characters are absent from raw ZDATA",
     "encrypted_or_locked_unreadable": "Password-protected note body cannot be decrypted offline; Transformer drops locked flag",
-    "decode_or_parse_error_silenced": "Corrupt ZDATA/protobuf/plist error logged and coerced to null without structured error status",
-    "empty_vs_unreadable_collapsed": "Transformer omits body for both empty '' and unreadable null notes (only @asserts differs)",
+    "decode_or_parse_error_silenced": "Corrupt or structurally unreadable ZDATA/protobuf/plist coerced to null or empty string without structured error status",
+    "empty_vs_unreadable_collapsed": "Transformer omits body for verified empty '' or falsely asserts '@asserts: body' on unreadable blobs coerced to ''",
     "attachment_path_only_no_bytes": "Extractor/Transformer emit local file path only without reading bytes, size, or SHA-256",
     "attachment_undownloaded_missing_file": "Cloud attachment row exists in DB but local file is absent (file=null; contentPath omitted)",
     "unauthorized_contacts_lookup_risk": "AppleNotesTransformer calls host AddressBook lookupContact() by default unless explicitly disabled",
@@ -348,40 +348,69 @@ def _pb_all_bytes(fs: list[tuple[int, int | bytes]], n: int) -> list[bytes]:
 
 
 def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) -> dict[str, Any]:
-    """Independently inspect ZICNOTEDATA.ZDATA to separate empty, locked, corrupt, missing,
-    surviving live text, and unrecoverable CRDT tombstones.
+    """Independently inspect ZICNOTEDATA.ZDATA with positive structural proof for empty bodies.
+
+    Separates:
+      - locked_encrypted: password-protected note (ciphertext unreadable offline)
+      - missing_notedata: no ZICNOTEDATA.ZDATA value (NULL)
+      - corrupt_decode_error: zero-length blob, non-gzip bytes, truncated/invalid protobuf, or invalid UTF-8
+      - unreadable_structure: valid gzip stream that lacks required Apple Notes structure
+        (empty decompressed payload, missing field 2 document, missing field 3 note, or
+        missing explicit field 2 text)
+      - empty_body: verified explicit empty note (valid gzip -> document -> note -> explicit text == "")
+      - readable_text: verified non-empty UTF-8 note text
     """
+    def _unreadable(state: str, error: str | None) -> dict[str, Any]:
+        return {
+            "body_state": state,
+            "live_text": None,
+            "live_chars": 0,
+            "tombstone_count": 0,
+            "tombstone_deleted_chars": 0,
+            "timed_run_count": 0,
+            "undated_run_count": 0,
+            "replica_count": 0,
+            "decode_error": error,
+        }
+
     if locked:
-        return {
-            "body_state": "locked_encrypted",
-            "live_text": None,
-            "live_chars": 0,
-            "tombstone_count": 0,
-            "tombstone_deleted_chars": 0,
-            "timed_run_count": 0,
-            "undated_run_count": 0,
-            "replica_count": 0,
-            "decode_error": None,
-        }
+        return _unreadable("locked_encrypted", None)
     if zdata is None:
-        return {
-            "body_state": "missing_notedata",
-            "live_text": None,
-            "live_chars": 0,
-            "tombstone_count": 0,
-            "tombstone_deleted_chars": 0,
-            "timed_run_count": 0,
-            "undated_run_count": 0,
-            "replica_count": 0,
-            "decode_error": None,
-        }
+        return _unreadable("missing_notedata", None)
+    if len(zdata) == 0:
+        return _unreadable(
+            "corrupt_decode_error",
+            "EmptyBlobError: zero-length ZDATA blob (not a valid gzip stream)",
+        )
     try:
         raw = gzip.decompress(zdata)
+        if len(raw) == 0:
+            return _unreadable(
+                "unreadable_structure",
+                "EmptyGzipPayload: decompressed ZDATA is empty (missing protobuf document)",
+            )
         top = _decode_pb_fields(raw)
-        doc = _decode_pb_fields(_pb_first_bytes(top, 2) or b"")
-        note = _decode_pb_fields(_pb_first_bytes(doc, 3) or b"")
+        doc_bytes = _pb_first_bytes(top, 2)
+        if doc_bytes is None:
+            return _unreadable(
+                "unreadable_structure",
+                "MissingDocumentMessage: protobuf field 2 (document) absent",
+            )
+        doc = _decode_pb_fields(doc_bytes)
+        note_bytes = _pb_first_bytes(doc, 3)
+        if note_bytes is None:
+            return _unreadable(
+                "unreadable_structure",
+                "MissingNoteMessage: protobuf field 3 (note) absent",
+            )
+        note = _decode_pb_fields(note_bytes)
         text_bytes = _pb_first_bytes(note, 2)
-        live_text = text_bytes.decode("utf-8") if text_bytes is not None else ""
+        if text_bytes is None:
+            return _unreadable(
+                "unreadable_structure",
+                "MissingTextField: protobuf field 2 (text) absent; cannot verify empty body",
+            )
+        live_text = text_bytes.decode("utf-8")
         clock = _decode_pb_fields(_pb_first_bytes(note, 4) or b"")
         replica_count = len(_pb_all_bytes(clock, 1))
 
@@ -419,17 +448,7 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
             "decode_error": None,
         }
     except Exception as exc:  # noqa: BLE001
-        return {
-            "body_state": "corrupt_decode_error",
-            "live_text": None,
-            "live_chars": 0,
-            "tombstone_count": 0,
-            "tombstone_deleted_chars": 0,
-            "timed_run_count": 0,
-            "undated_run_count": 0,
-            "replica_count": 0,
-            "decode_error": f"{type(exc).__name__}: {exc}",
-        }
+        return _unreadable("corrupt_decode_error", f"{type(exc).__name__}: {exc}")
 
 
 def read_raw_apple_notes(db_path: Path) -> dict[str, Any]:
@@ -609,13 +628,29 @@ def analyze_apple_notes_row_losses(
             f"{body_info['tombstone_deleted_chars']}_chars"
         )
 
-    # 2. Empty vs locked vs corrupt vs missing distinctions
+    # 2. Empty vs locked vs corrupt vs unreadable_structure vs missing distinctions,
+    #    keyed off the ACTUAL value emitted by the Extractor (null vs empty_string vs non_empty_string).
+    ext_body = ext_data.get("body")
+    if ext_body is None:
+        emitted_kind = "null"
+    elif ext_body == "":
+        emitted_kind = "empty_string"
+    else:
+        emitted_kind = "non_empty_string"
+
     if bstate == "locked_encrypted":
-        losses.append("encrypted_or_locked_unreadable:password_protected_body_null")
+        losses.append(f"encrypted_or_locked_unreadable:password_protected_emitted_{emitted_kind}")
     elif bstate == "corrupt_decode_error":
-        losses.append("decode_or_parse_error_silenced:corrupt_zdata_coerced_to_null")
+        losses.append(f"decode_or_parse_error_silenced:corrupt_zdata_emitted_{emitted_kind}")
+    elif bstate == "unreadable_structure":
+        if ext_body == "":
+            losses.append("decode_or_parse_error_silenced:unreadable_structure_coerced_to_empty_string")
+        else:
+            losses.append(f"decode_or_parse_error_silenced:unreadable_structure_emitted_{emitted_kind}")
     elif bstate == "missing_notedata":
-        losses.append("field_dropped_at_extractor:missing_notedata_row_coerced_to_null")
+        losses.append(f"field_dropped_at_extractor:missing_notedata_row_emitted_{emitted_kind}")
+    elif bstate == "empty_body" and ext_body is None:
+        losses.append("empty_vs_unreadable_collapsed:verified_empty_body_coerced_to_null")
 
     update_act = next((a for a in actions if a.get("@type") == "UpdateAction"), None)
     if update_act is not None:
@@ -630,6 +665,10 @@ def analyze_apple_notes_row_losses(
                 losses.append("field_dropped_at_transformer:folder_trash")
         if bstate == "empty_body" and "body" not in work:
             losses.append("empty_vs_unreadable_collapsed:empty_body_omitted_at_transformer")
+        if bstate in ("unreadable_structure", "corrupt_decode_error", "locked_encrypted", "missing_notedata"):
+            asserts = work.get("@asserts") or []
+            if "body" in asserts:
+                losses.append("empty_vs_unreadable_collapsed:unreadable_blob_asserted_as_empty_body_at_transformer")
 
     # 3. Author hints vs inferred local self
     if not raw.get("has_server_record") and (ext_data.get("creator") or {}).get("self"):
@@ -719,7 +758,7 @@ def _insert_obj(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
 
 
 def build_primary_notes_fixture(root_dir: Path) -> dict[str, Any]:
-    """Build the 12-note synthetic NoteStore.sqlite + Accounts/ tree covering all #40 dimensions."""
+    """Build the 15-note synthetic NoteStore.sqlite + Accounts/ tree covering all #40 dimensions."""
     root_dir.mkdir(parents=True, exist_ok=True)
     db_path = root_dir / "NoteStore.sqlite"
     if db_path.exists():
@@ -1020,6 +1059,50 @@ def build_primary_notes_fixture(root_dir: Path) -> dict[str, Any]:
                     {"text": "Beta device line", "replica": 2, "at": NOON + 18_050},
                 ],
             ),
+        )
+
+        # 13. NOTE-ZERO-LEN-ZDATA: zero-length ZDATA blob (b"") — must NOT be counted as verified empty
+        add_note(
+            22,
+            {
+                "ZIDENTIFIER": "NOTE-ZERO-LEN-ZDATA",
+                "ZTITLE1": "Zero Length Blob Note",
+                "ZCREATIONDATE3": unix_to_apple(NOON + 18_100),
+                "ZMODIFICATIONDATE1": unix_to_apple(NOON + 18_150),
+                "ZFOLDER": 2,
+                "ZSERVERRECORDDATA": encode_cloud_record("__defaultOwner__"),
+            },
+            b"",
+        )
+
+        # 14. NOTE-EMPTY-GZIP-ZDATA: valid gzip stream decompressing to b"" (no protobuf document)
+        #     -> Chronicle 6caefe2 silently coerces this to body="" and @asserts:["body",...]
+        add_note(
+            23,
+            {
+                "ZIDENTIFIER": "NOTE-EMPTY-GZIP-ZDATA",
+                "ZTITLE1": "Empty Gzip Payload Note",
+                "ZCREATIONDATE3": unix_to_apple(NOON + 18_200),
+                "ZMODIFICATIONDATE1": unix_to_apple(NOON + 18_250),
+                "ZFOLDER": 2,
+                "ZSERVERRECORDDATA": encode_cloud_record("__defaultOwner__"),
+            },
+            gzip.compress(b"", mtime=0),
+        )
+
+        # 15. NOTE-UNREADABLE-NO-DOC: valid gzip of protobuf 08 00 (no field 2 document / no note / no text)
+        #     -> Chronicle 6caefe2 silently coerces this to body="" and @asserts:["body",...]
+        add_note(
+            24,
+            {
+                "ZIDENTIFIER": "NOTE-UNREADABLE-NO-DOC",
+                "ZTITLE1": "Missing Document Protobuf Note",
+                "ZCREATIONDATE3": unix_to_apple(NOON + 18_300),
+                "ZMODIFICATIONDATE1": unix_to_apple(NOON + 18_350),
+                "ZFOLDER": 2,
+                "ZSERVERRECORDDATA": encode_cloud_record("__defaultOwner__"),
+            },
+            gzip.compress(bytes.fromhex("08 00"), mtime=0),
         )
 
         # Attachments & inline hashtags
@@ -1547,7 +1630,7 @@ def run_apple_notes_fidelity_evaluation(
         )
         live = _sanitize_paths(live, path_replacements)
 
-    # 1. Three-layer reconciliation of the 12-note primary fixture via #38 shared compare_three_layers
+    # 1. Three-layer reconciliation of the 15-note primary fixture via #38 shared compare_three_layers
     notes_ext_clean = strip_volatile_extraction_fields(live["primary"]["notes"]["extracted"])
     notes_trans_clean = _normalize_transformer_asserted_at(live["primary"]["notes"]["transformed_by_id"])
     primary_cmp = compare_three_layers(
@@ -1565,10 +1648,19 @@ def run_apple_notes_fidelity_evaluation(
     # 2. Explicit distinction summaries built directly from independent raw reference vs live outputs
     ext_by_id = {r["data"]["id"]: r["data"] for r in notes_ext_clean}
     raw_by_id = {n["id"]: n for n in primary_fx["raw"]["notes"]}
+    cmp_row_by_id = {r["id"]: r for r in primary_cmp["per_row"]}
 
-    # 2a. Empty vs locked vs corrupt vs missing comparison table
+    # 2a. Explicit-empty vs locked vs missing vs corrupt vs zero-len vs empty-gzip vs missing-document table
     empty_vs_failure: dict[str, Any] = {}
-    for nid in ("NOTE-EMPTY-VALID", "NOTE-LOCKED", "NOTE-CORRUPT-ZDATA", "NOTE-MISSING-DATA"):
+    for nid in (
+        "NOTE-EMPTY-VALID",
+        "NOTE-LOCKED",
+        "NOTE-MISSING-DATA",
+        "NOTE-CORRUPT-ZDATA",
+        "NOTE-ZERO-LEN-ZDATA",
+        "NOTE-EMPTY-GZIP-ZDATA",
+        "NOTE-UNREADABLE-NO-DOC",
+    ):
         raw_n = raw_by_id[nid]
         ext_n = ext_by_id[nid]
         upd = next(a for a in notes_trans_clean[nid] if a["@type"] == "UpdateAction")
@@ -1584,6 +1676,7 @@ def run_apple_notes_fidelity_evaluation(
             "transformer_has_body": "body" in work,
             "transformer_has_locked_flag": "locked" in work,
             "transformer_asserts": work.get("@asserts"),
+            "reconciled_losses": cmp_row_by_id[nid]["losses"],
         }
 
     # 2b. Current body vs surviving edits vs unrecoverable CRDT tombstones
@@ -1761,7 +1854,7 @@ def run_apple_notes_fidelity_evaluation(
                 "Real older macOS NoteStore.sqlite databases across historical OS releases",
             ],
         },
-        "primary_12_note_comparison": {
+        "primary_15_note_comparison": {
             "independent_raw_note_ids": [n["id"] for n in primary_fx["raw"]["notes"]],
             "static_databases_declared": live["primary"]["static_databases_declared"],
             "survey": live["primary"]["survey"],
@@ -1782,6 +1875,44 @@ def run_apple_notes_fidelity_evaluation(
             "fixture": scale_meta,
             "measurements": live["scale_benchmark"],
         },
+    }
+
+
+def evaluate_single_notes_db(
+    chronicle_dir: Path,
+    note_store_path: Path,
+    *,
+    allow_unpinned: bool = False,
+) -> dict[str, Any]:
+    """Run all three layers (independent raw DB -> Extractor -> Transformer) on one synthetic NoteStore.sqlite."""
+    raw = read_raw_apple_notes(note_store_path)
+    with tempfile.TemporaryDirectory(prefix="lh-chronicle-40-single-") as tmp:
+        live = run_live_chronicle(
+            chronicle_dir,
+            "apple-notes-db",
+            Path(tmp),
+            allow_unpinned=allow_unpinned,
+            extra_args=["--note-store-path", str(note_store_path)],
+        )
+    notes_ext_clean = strip_volatile_extraction_fields(live["notes"]["extracted"])
+    notes_trans_clean = _normalize_transformer_asserted_at(live["notes"]["transformed_by_id"])
+    comparison = compare_three_layers(
+        raw["notes"],
+        notes_ext_clean,
+        notes_trans_clean,
+        raw_id_key="id",
+        extracted_id_key="id",
+        skip_classifier=classify_apple_notes_skip_reason,
+        primary_action_type="UpdateAction",
+        flag_agent_as_inferred=False,
+        extra_loss_analyzer=analyze_apple_notes_row_losses,
+    )
+    return {
+        "upstream_commit": live["upstream_commit"],
+        "raw": raw,
+        "extracted_by_id": {r["data"]["id"]: r["data"] for r in notes_ext_clean},
+        "transformed_by_id": notes_trans_clean,
+        "comparison": comparison,
     }
 
 
