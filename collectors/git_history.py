@@ -5,7 +5,8 @@
 环境变量 LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN：服务器地址和一个有 write 权限的令牌。这个来源要先准了 collect 和 retain（docs/authorization.md）。
 
 声明（docs/collector-contract.md 第 2 节）
-  读什么    写明的那个仓库的 HEAD、refs、reftable、packed-refs、shallow、对象库，和 config 里的 extensions（对象、引用是哪种格式）。
+  读什么    写明的那个仓库的 HEAD、refs、reftable、packed-refs、shallow、对象库，和 config 里的 extensions（对象、引用是哪种格式；
+            由 git 挑出这一节，别的项不交给采集器）。
             不读 reflog、暂存区、工作区、远端地址、别的工作区的 HEAD。不往上找仓库，也不跟到别处：.git 不是文件夹的（另开的工作区、子模块）、
             借用别的仓库的对象的（alternates）、里面有符号链接的、缺着对象等着去远端取的（partial clone），都不读，停在 down
   权限      仓库文件夹的读权限。先问服务器再碰仓库：collect、retain 没准，或者还等本人确认的，不看仓库里有什么，不抄引用，也不跑 git
@@ -36,7 +37,10 @@
                 removed          不见了的引用原来指着哪个提交。名字在上一版里
                 compared: false  没有上次可比：第一次，或者换了令牌
                 shallow          现在的边界
-                unreachable      收过、对象还在、没有引用够得着的。有边界的时候说不准，写在 undetermined
+                unreachable      从书签里的提交（上次的引用、上次的 unreachable、断在半路时走到的）往回走得到、对象还在、现在没有引用够得着的。
+                                 按编号排，不是先后。说的是仓库里的提交图，不是收过哪些：浅克隆补了历史又马上改写的，里面有从没收过的，
+                                 收没收过看 git.commit。
+                                 有边界的时候说不准够不够得着，写在 undetermined
                 disappeared      上次还在、现在对象没了的。只查得了上次的引用和 unreachable 里的，它们后面还没了哪些说不出
 只写 Git 里有的，不猜发布、测试和用意。字不是 UTF-8 的换成 �，路径、引用名另有 _hex。
 一条放不下（512 KiB）：files、text、removed、unreachable、undetermined、disappeared 只留前面一截，cut 写原来有多长，没留下的是哪些，这一条里没有。
@@ -141,12 +145,13 @@ class Repository:
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
         config = "[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tcommitGraph = false\n\twarnAmbiguousRefs = false\n[extensions]\n"
         for f in _files(at / "config"):
-            for item in self.git("config", "--file", str(f), "--no-includes", "-z", "--list").decode("utf-8", "replace").split("\0"):
-                key, _, value = item.partition("\n")
-                name = key.removeprefix("extensions.")
+            # 一项没有，退出码是 1。文件打不开也是 1，但 git 会说一句，照样停
+            found = self.git("config", "--file", str(f), "--no-includes", "-z", "--get-regexp", r"^extensions\.", ok=(0, 1))
+            for item in found.decode("utf-8", "replace").split("\0")[:-1]:
+                name, _, value = item.removeprefix("extensions.").partition("\n")
                 if (name, value) in (("objectformat", "sha1"), ("objectformat", "sha256"), ("refstorage", "files"), ("refstorage", "reftable")):
                     config += f"\t{name} = {value}\n"
-                elif name != key and name not in HARMLESS:
+                elif name not in HARMLESS:
                     raise Unreadable("它用了这里不认得的仓库格式（config 的 extensions）")
         (self.own / "config").write_text(config)
         self.shallow = sorted((self.own / "shallow").read_text().split()) if (self.own / "shallow").exists() else []
@@ -377,7 +382,7 @@ def _collect(repo: Repository, stream: Stream, now_ms: int, today: str) -> dict:
         deliver(page, got)
 
     # 走完了：这一刻的引用，和上一次比
-    loose = repo.commits(here & held, tips)
+    loose = sorted(repo.commits(here & held, tips))                     # 是一个集合：git 给的次序每次可能不同，不排就成了新的一版
     seen = {"refs": refs, "shallow": repo.shallow, "undetermined" if repo.shallow else "unreachable": loose}
     gone, was, now = sorted(held - here), state["refs"], {}
     comparable = state.get("key") == mark("key")

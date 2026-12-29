@@ -389,6 +389,38 @@ def test_packing_the_repository_changes_nothing(ledger, repo):
     assert counts(run(ledger, repo)) == (0, 0, 0)
 
 
+@pytest.mark.parametrize("field", ["unreachable", "undetermined"])
+def test_the_order_in_which_git_walks_is_no_change(ledger, repo, monkeypatch, field):
+    """Five children of one commit with the same time: git may list them in any order. The same members are one observation, also when it is cut."""
+    base, children = repo.commit("base"), []
+    for i in range(5):
+        repo.git("checkout", "-q", "-b", f"b{i}", base)
+        repo.clock = T + 60
+        children.append(repo.commit(f"child {i}"))
+    if field == "undetermined":
+        (repo.dir / "shallow").write_text(base + "\n")
+    run(ledger, repo)
+    before = json.dumps(ledger.cursors)
+    for i in range(5):
+        repo.git("update-ref", f"refs/heads/b{i}", base)
+    real, turn = git_history.Repository.commits, 0
+
+    def turned(*args):
+        got = real(*args)
+        return got[turn:] + got[:turn]
+    monkeypatch.setattr(git_history.Repository, "commits", turned)
+    for turn in range(5):
+        assert counts(run(ledger, repo)) == (int(turn == 0), 0, 0)
+    assert seen(ledger)[field] == sorted(children) and set(commits(ledger)) == {base, *children}
+
+    monkeypatch.setattr(git_history, "KEEP", 2)
+    monkeypatch.setattr(git_history, "MAX_PAYLOAD_BYTES", git_history.payload_bytes(versions(ledger, "git.refs")["refs"][-1]) - 1)
+    for turn in range(5):
+        ledger.cursors = json.loads(before)
+        assert counts(run(ledger, repo)) == ((1, 0, 0) if turn == 0 else (0, 1, 0))
+        assert seen(ledger)[field] == sorted(children)[:2] and seen(ledger)["cut"] == {field: 5}
+
+
 def test_a_replay_from_the_start_adds_no_commit(ledger, repo):
     for i in range(5):
         repo.commit(f"c{i}", {"a": str(i)})
@@ -555,6 +587,25 @@ def test_a_shallow_boundary_and_the_history_behind_it(ledger, tmp_path):
     assert counts(run(ledger, repo)) == (0, 0, 0)
 
 
+def test_unreachable_is_about_the_repository_not_about_what_was_received(ledger, tmp_path):
+    """b is received at a boundary. Its parent a arrives, and both lose their last reference before the next run: a is unreachable and was never received."""
+    full = Repo(tmp_path / "full")
+    a, b = full.commit("a"), full.commit("b")
+    repo = Repo(tmp_path / "repo", "--depth", "1", clone=f"file://{full.path}")
+    run(ledger, repo)
+    repo.git("fetch", "-q", "--unshallow")
+    repo.git("checkout", "-q", "--orphan", "other")
+    c = repo.commit("c")
+    for name in ("refs/heads/main", "refs/remotes/origin/main"):
+        repo.git("update-ref", name, c)
+    run(ledger, repo)
+    assert set(seen(ledger)["unreachable"]) == {a, b} and set(versions(ledger, "git.commit")) == {b, c}
+
+    repo.git("branch", "again", b)
+    run(ledger, repo)
+    assert seen(ledger)["unreachable"] == [] and set(versions(ledger, "git.commit")) == {a, b, c}
+
+
 # ───────────── asked first, then read ─────────────
 
 ASK, SEND = "POST /v1/exchange", "PUT /v1/batches"
@@ -688,6 +739,26 @@ def test_nothing_in_the_repository_is_run_and_nothing_is_changed(ledger, tmp_pat
     assert (marks / "ran").exists()
 
 
+@pytest.mark.parametrize("init, handed_over", [
+    ([], set()), (["--object-format=sha256", "--ref-format=reftable"], {b"extensions.objectformat\nsha256", b"extensions.refstorage\nreftable"})],
+    ids=["no extensions", "two extensions"])
+def test_git_hands_over_nothing_of_the_config_but_the_extensions(ledger, tmp_path, monkeypatch, init, handed_over):
+    """The declaration leaves out the addresses of remotes. They do not reach the collector at all, not even to be dropped there."""
+    repo = Repo(tmp_path / "repo", *init)
+    repo.git("config", "remote.origin.url", "https://ada:word@remote.invalid/invented.git")
+    a = repo.commit("a")
+    real, got = subprocess.run, []
+
+    def watched(command, *args, **more):
+        done = real(command, *args, **more)
+        if command[1] == "config":
+            got.append(done.stdout)
+        return done
+    monkeypatch.setattr(subprocess, "run", watched)
+    run(ledger, repo)
+    assert [set(out.split(b"\0")) - {b""} for out in got] == [handed_over] and set(commits(ledger)) == {a}
+
+
 def test_a_read_only_repository_can_be_read(ledger, repo):
     repo.commit("one", {"a": "1"})
     folders = [repo.path, *(p for p in repo.path.rglob("*") if p.is_dir())]
@@ -799,8 +870,14 @@ def _locked(repo: Repo) -> None:
     (repo.dir / "refs").chmod(0)
 
 
+def _locked_config(repo: Repo) -> None:
+    """Git ends as if there were no extensions (1) and only warns."""
+    (repo.dir / "config").chmod(0)
+
+
 @pytest.mark.parametrize("damage, why", [(_empty_reference, "没读成"), (_reference_to_nothing, "对象不在"), (_no_folder, "不是 Git 仓库"),
-                                         (_an_empty_folder, "不是 Git 仓库"), (_a_missing_commit, "没读成"), (_locked, "PermissionError")])
+                                         (_an_empty_folder, "不是 Git 仓库"), (_a_missing_commit, "没读成"), (_locked, "PermissionError"),
+                                         (_locked_config, "没读成")])
 def test_a_repository_that_cannot_be_read_completely_keeps_its_position(ledger, repo, tmp_path, damage, why):
     repo.commit("one")
     repo.git("checkout", "-q", "-b", "side")
