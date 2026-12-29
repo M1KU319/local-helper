@@ -65,7 +65,7 @@ Decisions are read again at every check, so a change applies to the next request
 
 ## Commands
 
-Only these commands record decisions. No HTTP route, tool, record, or model answer can.
+Only these commands record decisions. No HTTP route, tool, record, or model answer can. A recovery rehearsal (`local-helper rehearse`) refuses everything in the separate database it restores into. It cannot approve anything, and it does not touch the decisions of your archive.
 
 The assistant also reads your words for a wish to keep something on this Mac. That is its interpretation, not a decision:
 

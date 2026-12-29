@@ -15,7 +15,8 @@ is behind it. A model on another machine needs analyze and disclose for that des
 Without a decision the answer is no. A decision names a source or *, and a party or *. Any decision in force that says deny wins.
 Otherwise the most specific one governs, so a revoked or expired approval for one source is not replaced by a general one.
 
-Decisions are read from the database at each check, never cached. Only the user's own command records them (cli.py).
+Decisions are read from the database at each check, never cached. Only the user's own command records them (cli.py). A recovery rehearsal
+refuses everything in its scratch database (close_all), and can record nothing else.
 Nothing here knows about models or agents: callers pass the address they are about to use.
 """
 
@@ -175,7 +176,7 @@ def load(conn: Connection) -> Rules:
     return Rules(conn.execute("SELECT clock_timestamp() AS at").fetchone()["at"], decisions, endpoints)
 
 
-# ───────────── Recording (the user's command only) ─────────────
+# ───────────── Recording (the user's command only, except close_all) ─────────────
 
 def decide(conn: Connection, source: str, activity: str, party: str, effect: str, expires: datetime | None = None) -> None:
     """Record one decision. Taken under the ledger lock: once a refusal is recorded, no batch checked before it can still be stored."""
@@ -201,6 +202,13 @@ def decide(conn: Connection, source: str, activity: str, party: str, effect: str
             conn.execute("NOTIFY local_helper_records")
     except CheckViolation as e:
         raise ValueError(f"not a source or not a destination: {source!r}, {party!r}. {NAMES}") from e
+
+
+def close_all(conn: Connection) -> None:
+    """Refuse every activity for every source and every party. For the scratch database of a recovery rehearsal (rehearsal.py), nothing else.
+    It takes no choice from its caller, so it can approve, withdraw or declare nothing. The decisions that are there stay, overruled."""
+    for activity in ACTIVITIES:
+        decide(conn, ANY, activity, HERE if activity in (COLLECT, RETAIN) else ANY, DENY)
 
 
 def declare(conn: Connection, url: str, destination: str) -> str:
