@@ -534,11 +534,93 @@ def test_a_store_that_cannot_be_read_is_not_an_empty_one(ledger, store, tmp_path
     note = store.note(10, "Plan", "A")
     store.start()
     waits(store, "哪一个库", path=tmp_path / "nowhere" / "NoteStore.sqlite")
-    assert store.mark["down"]["day"] == DAY
+    assert store.mark["down"]["day"] == DAY and "FileNotFoundError" in store.mark["down"]["why"]
     store.sql(f"ALTER TABLE {OBJ} RENAME COLUMN ZTITLE1 TO ZTITLE9")            # another version of the app
     waits(store, "ZTITLE1", NotNow)
     store.sql(f"ALTER TABLE {OBJ} RENAME COLUMN ZTITLE9 TO ZTITLE1")
     assert store.scan() == counts() and "down" not in store.mark and texts(ledger, note) == ["A"]
+
+
+# ───────────── the library was recognized, and then the store cannot be read ─────────────
+
+BROKEN = pytest.mark.parametrize("breaks, repairs, why", [
+    ("ALTER TABLE ZICNOTEDATA RENAME COLUMN ZDATA TO ZDATA9", "ALTER TABLE ZICNOTEDATA RENAME COLUMN ZDATA9 TO ZDATA", "ZICNOTEDATA has no ZDATA"),
+    ("INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (52, 'ICNote')", "DELETE FROM Z_PRIMARYKEY WHERE Z_ENT = 52", "one number of its own to ICNote"),
+    (f"UPDATE {OBJ} SET ZIDENTIFIER = 'NOTE-10' WHERE Z_PK = 11", f"UPDATE {OBJ} SET ZIDENTIFIER = 'NOTE-11' WHERE Z_PK = 11", "same ZIDENTIFIER"),
+], ids=["another schema", "two numbers for notes", "one id twice"])
+NO_TIME = {"ZCREATIONDATE3": None, "ZMODIFICATIONDATE1": None}
+
+
+def dated(store: Store, pk: int) -> None:
+    store.sql(f"UPDATE {OBJ} SET ZCREATIONDATE3 = ?, ZMODIFICATIONDATE1 = ? WHERE Z_PK = ?", unix_to_apple(NOON), unix_to_apple(NOON + pk), pk)
+
+
+@BROKEN
+@pytest.mark.parametrize("library", [A, B], ids=["same library", "another library"])
+def test_a_store_that_cannot_be_read_takes_over_no_library(ledger, store, library, breaks, repairs, why):
+    """One note is delivered and one waits. If the failed scan counted, the one that waits would be lost, and the owner would be asked about the first library."""
+    note, waiting = store.note(10, "Plan", "A"), store.note(11, "New", "x", **NO_TIME)
+    assert store.start() == counts(new=1, stuck=1)
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", library)
+    store.sql(breaks)
+    for _ in range(2):
+        assert waits(store, why).ask is None and why in store.mark["down"]["why"]
+        assert any(why in line for line in query.bookmark(ledger.cursors[SOURCE])[0])           # /v1/status shows it
+    store.sql(repairs)
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", A)
+    dated(store, 11)
+    assert [store.scan() for _ in range(2)] == [counts(new=1), counts()] and not {"down", "lost"} & store.mark.keys() and store.mark["past"] == {}
+    assert (texts(ledger, note), texts(ledger, waiting)) == (["A"], ["x"])
+
+
+@BROKEN
+def test_a_library_that_was_read_counts_although_its_notes_wait(ledger, store, breaks, repairs, why):
+    """The control: not one note of the new library can be sent, but all of it was read. What waited in the first one cannot be read any more."""
+    note, waiting = store.note(10, "Plan", "A"), store.note(11, "New", "x", **NO_TIME)
+    store.start()
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", B)
+    store.sql(f"UPDATE {OBJ} SET ZCREATIONDATE3 = NULL, ZMODIFICATIONDATE1 = NULL WHERE Z_PK = 10")
+    store.sql(breaks)
+    waits(store, why)
+    store.sql(repairs)
+    assert store.scan() == counts(stuck=2, lost=1) and store.mark["stuck"].keys() == {note, waiting} and "down" not in store.mark
+    assert [p["notes"].keys() for p in store.mark["past"].values()] == [{note}] and store.mark["lost"]["last"] == waiting
+    dated(store, 10), dated(store, 11)
+    assert store.scan() == counts(new=2, lost=1) and [texts(ledger, i, library=B) for i in (note, waiting)] == [["A"], ["x"]]
+    assert texts(ledger, note) == ["A"] and store.scan() == counts(lost=1)
+
+
+@BROKEN
+def test_a_first_scan_that_cannot_be_read_leaves_no_library_behind(ledger, store, breaks, repairs, why):
+    note, _ = store.note(10, "Plan", "A"), store.note(11, "New", "x")
+    ledger.confirm(*waits(store, "没有收过").ask)
+    store.sql(breaks)
+    waits(store, why)
+    assert store.mark.keys() == {"confirmed_by_owner"}
+    store.sql(repairs)
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", B)
+    assert waits(store, "没有收过").ask[2] == "new-source"                     # the answer was about the first library
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", A)
+    assert store.scan() == counts(new=2) and texts(ledger, note) == ["A"] and store.mark["past"] == {}
+
+
+@pytest.mark.parametrize("at", [2, 3, 4], ids=["before the stream is opened", "before the failure is reported", "before it is written"])
+def test_a_copy_that_cannot_be_read_says_nothing_about_a_store_that_another_run_read(ledger, store, at):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", B)
+    store.sql("ALTER TABLE ZICNOTEDATA RENAME COLUMN ZDATA TO ZDATA9")
+    after = []
+
+    def meanwhile() -> None:
+        store.sql("ALTER TABLE ZICNOTEDATA RENAME COLUMN ZDATA9 TO ZDATA")
+        store.sql("UPDATE Z_METADATA SET Z_UUID = ?", A)
+        store.write(10, "B")
+        assert store.scan() == counts(new=1)
+        after.append(json.dumps(ledger.cursors))
+    with pytest.raises(Pending, match="别的进程") as e:
+        store.scan(client=Overtaken(ledger, at, meanwhile))
+    assert e.value.ask is None and [json.dumps(ledger.cursors)] == after and store.scan() == counts() and texts(ledger, note) == ["A", "B"]
 
 
 # ───────────── locked, corrupt, missing ─────────────
@@ -963,6 +1045,23 @@ def test_a_library_that_is_back_keeps_what_it_was_left_with(ledger, store, elsew
     assert but_lost(store.scan()) == counts(new=1) and texts(ledger, note) == ["A", "B"]
 
 
+@BROKEN
+def test_a_library_that_is_back_but_cannot_be_read_keeps_the_owners_answer(ledger, store, elsewhere, tmp_path, breaks, repairs, why):
+    """The bookmark stays with the library that was read last. Once the first one can be read, the owner is not asked again."""
+    note, _ = store.note(10, "Plan", "A"), store.note(11, "New", "x")
+    store.start()
+    away(store, elsewhere)
+    answer, current = store.mark["confirmed_by_owner"], store.mark["library"]
+    store.sql(breaks)
+    waits(store, "FileNotFoundError", path=tmp_path / "nowhere" / "NoteStore.sqlite")
+    for _ in range(2):
+        waits(store, why)
+        assert (store.mark["confirmed_by_owner"], store.mark["library"]) == (answer, current) and why in store.mark["down"]["why"]
+    store.sql(repairs)
+    assert [store.scan() for _ in range(2)] == [counts(same=2), counts()] and not {"confirmed_by_owner", "down"} & store.mark.keys()
+    assert store.mark["library"] != current and (texts(ledger, note), texts(ledger, note, library=B)) == (["A"], ["from elsewhere"])
+
+
 def test_a_text_that_is_corrected_after_the_return_is_a_version(ledger, store, elsewhere):
     note = store.note(10, "Plan", "A")
     store.start()
@@ -1064,7 +1163,8 @@ def test_a_kind_of_row_without_one_number_of_its_own_stops_the_scan(ledger, prim
         now = dict(ledger.cursors.get(SOURCE, {}).get("notes", {}))
         down = now.pop("down", None)
         assert held(ledger) == before and (now == mark if known else not {"scan_ms", "notes", "missing", "stuck", "lost"} & now.keys())
-        assert down is None if role == "ICAccount" else role in down["why"]     # whose bookmark it is could not be said, so nothing is written into it
+        # whose bookmark it is could not be said, or there is no position yet that could stand still: only the error says it
+        assert down is None if role == "ICAccount" or not known else role in down["why"]
     register(primary, *HEALTHY)
     assert (primary.start() if role == "ICAccount" and not known else primary.scan()) == counts(new=1 if known else 15, stuck=5)
     assert "down" not in primary.mark and primary.scan() == counts(stuck=5)

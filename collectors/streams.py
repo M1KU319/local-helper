@@ -23,6 +23,7 @@
 流 1 和流 "1" 写进 JSON 是同一项，会盖掉对方的位置；编号 False 和 "False" 会成为同一条的两个版本。
 
 待定（Pending）什么都不送，位置不动。这一项是自己的，原因写进 down，`local-helper status` 看得见；是别人的、正要交给别人的、还没有的，只报错，不碰书签。
+打开以后才发现整个来源读不了，也是待定（open_stream 的 unreadable）：换了库、本人确认过的，读成了的那一轮第一次 save 才算数，在那以前书签里还是上次那个库。
 有的待定本人确认得了：原因后面带着要跑的那一行。确认只管那一件：编号照那一刻的事实算（令牌、账户、流、库、位置），换一样就不算数。
 同一件事只有本人最后一次的确认算数。书签里有一条不是给自己的，就是本人让别的来写：原来在写的先停，要还是它写，本人再确认一次。
 确认不能代替证明：账户、库说不出来，编号重新用过，确认什么都不接着走。采集器自己、模型、来源里的内容都不能确认。
@@ -217,9 +218,10 @@ def before_reading(client: Client, source: str, name: str) -> str:
     return _entry(_read(client, source)[0], name)
 
 
-def open_stream(client: Client, source: str, name: str, found: Found, today: str, *, before: str | None = None) -> Stream:
+def open_stream(client: Client, source: str, name: str, found: Found, today: str, *, before: str | None = None, unreadable: str | None = None) -> Stream:
     """认出这条流，接着上次的位置，或者从头。证明不了的抛 Pending，不是文字的抛 ValueError：那时还什么都没问过服务器。
-    before：found 是从来源的一份拷贝里查的，给拷贝以前 before_reading 答的。打开以后才读来源的不用给。"""
+    before：found 是从来源的一份拷贝里查的，给拷贝以前 before_reading 答的。打开以后才读来源的不用给。
+    unreadable：整个来源读不了的原因。给了就一定抛 Pending，不问本人；已经打开的那个 Stream 不要再 save，它的库、位置还没算数。"""
     _text("来源", source), _text("流", name)
     for what, fact in (("账户", found.account), ("库", found.library)):
         if fact not in (None, ""):                                              # 说不出来的，下面停在待定
@@ -271,7 +273,9 @@ def open_stream(client: Client, source: str, name: str, found: Found, today: str
             confirmed("new-stream", f"{source} 收过，书签里没有这条流，也没有别的流能说明它是这个账户、这个令牌的。是这个来源的，从头收才确认；是另一个账户，用它自己的来源编号")
 
     if not library:
-        raise stop("说不出现在是哪一个库")
+        raise stop("说不出现在是哪一个库" + (f"：{unreadable}" if unreadable else ""))
+    if unreadable is not None:
+        raise stop(unreadable)
     identity = {"device": device, "account": account, "library": library, CONDITIONAL: True}
     if entry is None:
         admit(cursor, received)

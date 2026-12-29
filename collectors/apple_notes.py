@@ -28,7 +28,9 @@ Declaration
                 is unknown. It is not filled in from the version before, which keeps it in the history. If nothing else is new, nothing is sent and
                 the version with the hint stays the last one. All of these are named in `stuck` and tried again on every run. A hint that the last
                 version does not have and that can be read again is a new version. If `Z_PRIMARYKEY` does not give each kind of row that is read one
-                number of its own, nothing is read: the rows of a wrong number look like a store without notes or folders
+                number of its own, nothing is read: the rows of a wrong number look like a store without notes or folders. A store that cannot be
+                read as a whole moves nothing, also when its library was recognized before that: the bookmark stays with the library of the last
+                good scan and only `down` says why. A scan that was read counts, however many of its notes are in `stuck`
   Deletion      not decided here (#53). A note that a complete listing does not mention stays as it is in the ledger and is named in `missing`
   Time          `t_event_ms`: when the source says the note was modified, or created (`time_source`). `last_written_at`: the newest time inside the
                 body. `t_captured_ms`: the scan, which orders the versions. A date that the text mentions is text
@@ -54,7 +56,6 @@ from typing import Any
 
 from collectors.apple_notes_format import MALFORMED, decode_raw_note_zdata_independently, record_creator, replica_users
 from collectors.delivery import INT, NUMBER, PAGE, TEXT, Item, Unknown, deliver, lose, typed, unchanged
-from collectors.drain import NotNow, said
 from collectors.sqlite_snapshot import UNREADABLE, IdentityAmbiguityError, SchemaDriftError, columns, snapshot
 from collectors.streams import Found, before_reading, open_stream
 from local_helper.client import Client, storable
@@ -292,9 +293,9 @@ def _attachment(row: dict) -> dict:
 
 
 def sync(client: Client, note_store: str | Path, *, source: str, account_id: str, now_ms: int, today: str, page: int = PAGE) -> dict:
-    """One scan. Raises NotNow (Pending) when the stream has to wait, UploadError when the ledger refuses."""
+    """One scan. Raises Pending when the stream has to wait or the store cannot be read, UploadError when the ledger refuses."""
     before = before_reading(client, source, STREAM)         # raises if the source may not be collected, kept or continued: then nothing is opened
-    stream = None
+    found = Found(account_id, None, lambda _: None)         # all that is known until the store is read
     try:
         with snapshot(Path(note_store)) as db:
             found = _found(db, account_id)
@@ -304,13 +305,9 @@ def sync(client: Client, note_store: str | Path, *, source: str, account_id: str
             done, stuck = stream.state.get("notes", {}), dict(stream.state.get("stuck", {}))
             known = {i: entry for p in scans for i, entry in p["notes"].items()}
             notes, unplaced, mentioned = read_notes(db, account_id, known, stuck)
-    except UNREADABLE as e:
-        why = f"cannot read the note store: {type(e).__name__}: {getattr(e, 'strerror', None) or e}"
-        if stream is None:          # which library this is cannot be said either: streams.py writes `down` and raises Pending
-            log.warning("cannot read the note store: %s", said(e))
-            stream = open_stream(client, source, STREAM, Found(account_id, None, lambda _: None), today, before=before)
-        stream.save([], {**stream.state, "down": {"day": today, **stream.state.get("down", {}), "why": why}})
-        raise NotNow(f"{STREAM}: {why}") from None
+    except UNREADABLE as e:         # raises Pending, whether the stream was open or not. What was found is not saved: nothing of it was read
+        open_stream(client, source, STREAM, found, today, before=before,
+                    unreadable=f"cannot read the note store: {type(e).__name__}: {getattr(e, 'strerror', None) or e}")
 
     # a clock set back must not put this scan before the last one, also not before the last one of a library that is back
     scan_ms = max([now_ms, *(p["scan_ms"] + 1 for p in scans)])
