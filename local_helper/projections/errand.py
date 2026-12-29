@@ -208,7 +208,8 @@ def _docs(cur: Cursor | Connection, ids: list[str]) -> tuple[list[tuple[dict, st
             bad.append((r["seq"], f"{type(e).__name__}: {e}"))
         else:
             by.setdefault(id_of(r["ext_id"]), []).append(r)
-    return [({"source_id": SOURCE, "kind": DOC, "ext_id": i, "seq": max(r["seq"] for r in rs), "t_event": rs[0]["t_event"]}, *_write(rs))
+    return [({"source_id": SOURCE, "kind": DOC, "ext_id": i, "seq": max(r["seq"] for r in rs), "t_event": rs[0]["t_event"],
+              "seqs": sorted(r["seq"] for r in rs)}, *_write(rs))      # seqs：写进这一篇的每一条（lineage.py）
             for i, rs in sorted(by.items())], bad
 
 
