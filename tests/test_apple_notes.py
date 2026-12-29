@@ -947,6 +947,27 @@ def test_a_damaged_author_hint_names_nobody_and_replaces_nobody(ledger, store, p
     assert versions(ledger, note)[-1][1]["creator"]["user_id"] == USER_SAM
 
 
+@pytest.mark.parametrize("edited", [False, True], ids=["the hint alone", "with an edit"])
+@pytest.mark.parametrize("header", [b"notplist", b"bplist01"])
+def test_a_creator_without_the_signature_of_the_format_names_nobody(ledger, store, header, edited):
+    """All that follows the first 8 bytes is a healthy archive that names someone else."""
+    note, column, someone_else = store.note(10, "Plan", "A", **dict(HINTS.values())), HINTS["creator"][0], encode_cloud_record(USER_YOU)
+    store.start()
+    entry = store.mark["notes"][note]
+    store.sql(f"UPDATE {OBJ} SET {column} = ? WHERE Z_PK = 10", header + someone_else[8:])
+    if edited:
+        store.write(10, "B")
+    assert [store.scan() for _ in range(2)] == [counts(new=int(edited), stuck=1), counts(stuck=1)]
+    expected = [("A", set()), *[("B", {"creator"})] * edited]
+    assert hinted(ledger, note) == expected and store.mark["stuck"] == {note: f"creator: parse_error_unknown (since {DAY})"}
+    assert USER_YOU not in held(ledger) and (store.mark["notes"][note] == entry) is not edited
+    repair(store, {"creator"})
+    assert [store.scan() for _ in range(2)] == [counts(new=int(edited)), counts()] and store.mark["stuck"] == {}
+    assert hinted(ledger, note) == expected + [("B", set())] * edited
+    store.sql(f"UPDATE {OBJ} SET {column} = ? WHERE Z_PK = 10", someone_else)     # the control: with its signature it is believed
+    assert store.scan() == counts(new=1) and versions(ledger, note)[-1][1]["creator"] == {"user_id": USER_YOU, "source": "cloudkit_creator_hint"}
+
+
 @pytest.mark.parametrize("unsaid", [[], ["RecordType"], ["$class"], ["RecordType", "$class"]], ids=lambda names: " and ".join(names) or "all is said")
 def test_a_record_that_does_not_say_its_types_contradicts_nothing(unsaid):
     archive = plistlib.loads(encode_cloud_record(USER_SAM))
@@ -1369,6 +1390,17 @@ def test_a_wrong_number_for_attachments_removes_none(ledger, primary):
         assert primary.scan() == counts(stuck=stuck) and held(ledger) == before
 
 
+@pytest.mark.parametrize("one, two, stuck", [("ICNote", "ICFolder", 15), ("ICAttachment", "ICMedia", 8)])
+def test_two_kinds_whose_numbers_changed_places_take_nothing_away(ledger, primary, one, two, stuck):
+    """Every row says it is of another known kind, but it still has the link that only its own kind has."""
+    primary.start()
+    before, swapped = held(ledger), KINDS | {one: KINDS[two], two: KINDS[one]}
+    register(primary, *((number, name) for name, number in swapped.items()))
+    assert [primary.scan() for _ in range(2)] == [counts(stuck=stuck)] * 2 and held(ledger) == before
+    register(primary, *HEALTHY)
+    assert primary.scan() == counts(stuck=5) and held(ledger) == before
+
+
 def test_kinds_of_rows_that_are_not_read_may_be_registered_in_any_way(ledger, primary):
     register(primary, *HEALTHY, (9, "ICInlineAttachment"), (52, "ICInlineAttachment"), (60, "ICOther"), (60, "ICAnother"), (None, "ICUnset"), (61, None))
     assert primary.start() == counts(new=15, stuck=5) and primary.scan() == counts(stuck=5)
@@ -1386,7 +1418,8 @@ def test_kinds_of_rows_that_are_not_read_may_be_registered_in_any_way(ledger, pr
     (f"UPDATE {OBJ} SET ZISPINNED = -1 WHERE Z_PK = 10", "pinned: not 0, 1 or unset"),
     (f"UPDATE {OBJ} SET ZMODIFICATIONDATE1 = 9e999 WHERE Z_PK = 10", "modified_apple: unexpected float"),
     *((f"UPDATE {OBJ} SET ZACCOUNT1 = {owner} WHERE Z_PK = 30", "an attachment does not belong to the account") for owner in ("NULL", "90")),
-    (f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (981, 12, '{SHARED}')", "its ZIDENTIFIER is not unique"),
+    *((f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZACCOUNT7) VALUES (981, {kind}, '{SHARED}', {owner})", "its ZIDENTIFIER is not unique")
+      for kind, owner in ((12, "NULL"), ("NULL", "NULL"), (99, "NULL"), (15, 1))),          # a note, two of no known kind, a folder with the link of a note
     ("INSERT INTO ZICNOTEDATA (ZNOTE, ZDATA) VALUES (10, x'00')", "it has two bodies"),
     *((f"UPDATE {OBJ} SET ZFOLDER = {row} WHERE Z_PK = 10", "its link to the folder does not resolve") for row in ("9999", "0", "1", "'gone'")),     # 1 is an account
 ])
@@ -1434,7 +1467,7 @@ def test_a_damaged_hint_does_not_let_a_worse_problem_through(ledger, primary, tm
     assert primary.scan() == counts(new=1, stuck=6) and versions(ledger, SHARED)[-1][1]["title"] == "Good news"
 
 
-@pytest.mark.parametrize("change", ["ZACCOUNT7 = NULL", "ZACCOUNT7 = 999", "ZACCOUNT7 = 90", "Z_ENT = NULL"])
+@pytest.mark.parametrize("change", ["ZACCOUNT7 = NULL", "ZACCOUNT7 = 999", "ZACCOUNT7 = 90", "Z_ENT = NULL", "Z_ENT = 99", "Z_ENT = 15"])
 def test_a_note_whose_owner_is_not_certain_is_neither_missing_nor_new(ledger, primary, change):
     primary.start()
     before = held(ledger)
@@ -1444,7 +1477,7 @@ def test_a_note_whose_owner_is_not_certain_is_neither_missing_nor_new(ledger, pr
     assert primary.scan() == counts(stuck=5) and held(ledger) == before
 
 
-@pytest.mark.parametrize("change", ["ZNOTE = NULL", "ZNOTE = 999", "ZNOTE = NULL, ZACCOUNT1 = NULL", "Z_ENT = NULL"])
+@pytest.mark.parametrize("change", ["ZNOTE = NULL", "ZNOTE = 999", "ZNOTE = NULL, ZACCOUNT1 = NULL", "Z_ENT = NULL", "Z_ENT = 99, ZNOTE = NULL", "Z_ENT = 11"])
 def test_an_attachment_that_lost_its_note_is_not_a_removal(ledger, primary, change):
     primary.start()
     before = held(ledger)
@@ -1534,6 +1567,48 @@ def test_an_attachment_row_that_got_another_number_while_the_library_was_away_is
     away(primary, elsewhere)
     here = held(ledger)
     assert [but_lost(primary.scan()) for _ in range(2)] == [counts(same=15, stuck=5), counts(stuck=5)] and held(ledger) == here != before
+
+
+def take_id(store, pk: int, of: int) -> str:
+    """This row now has the id of the other one. Returns it."""
+    db = sqlite3.connect(store.path)
+    (name,), = db.execute(f"SELECT ZIDENTIFIER FROM {OBJ} WHERE Z_PK = ?", (of,))
+    db.close()
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ? WHERE Z_PK = ?", name, pk)
+    return name
+
+
+# Rows of the #40 fixture that are no note. 40 is of a kind that is registered and never read. With itself nothing is shared: the control
+OTHER_KIND = pytest.mark.parametrize("of", [1, 2, 30, 31, 40, 10], ids=["account", "folder", "attachment", "media", "hashtag", "control"])
+
+
+@OTHER_KIND
+def test_a_row_of_another_kind_with_the_id_of_a_note_says_nothing_about_it(ledger, primary, of):
+    note = take_id(primary, 10, of)
+    assert [primary.start(), primary.scan()] == [counts(new=15, stuck=5), counts(stuck=5)]
+    primary.mark["stuck"][note] = f"its ZIDENTIFIER is not unique (since {DAY})"         # what a run before this rule left
+    for title in "BC":
+        primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = ? WHERE Z_PK = 10", title)
+        assert [primary.scan() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)] and primary.mark["stuck"].keys() == UNREADABLE
+    assert [p["title"] for _, p in versions(ledger, note)] == ["Shared Architecture Note", "B", "C"]
+    primary.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 10")                          # the other row is no trace of it either
+    assert primary.scan() == counts(stuck=5, missing=1) and primary.mark["missing"].keys() == {note}
+
+
+@pytest.mark.parametrize("change, new", [(f"DELETE FROM {OBJ} WHERE Z_PK = 30", 1), (f"UPDATE {OBJ} SET ZNOTE = 11 WHERE Z_PK = 30", 2)], ids=["removed", "moved"])
+@pytest.mark.parametrize("of", [2, 10, 31, 40], ids=["folder", "its own note", "media", "hashtag"])
+def test_a_row_of_another_kind_with_the_id_of_an_attachment_is_not_where_it_went(ledger, primary, of, change, new):
+    """If it was, the note would wait for an attachment that is gone, and every later edit with it."""
+    name = take_id(primary, 30, of)
+    note = name if of == 10 else SHARED
+    assert [primary.start(), primary.scan()] == [counts(new=15, stuck=5), counts(stuck=5)]
+    primary.sql(change)
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'B' WHERE Z_PK = 10")
+    assert [primary.scan() for _ in range(2)] == [counts(new=new, stuck=5), counts(stuck=5)]
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'C' WHERE Z_PK = 10")
+    assert primary.scan() == counts(new=1, stuck=5)
+    assert [(p["title"], name in [a["id"] for a in p["attachments"]]) for _, p in versions(ledger, note)] == [
+        ("Shared Architecture Note", True), ("B", False), ("C", False)]
 
 
 def test_one_attachment_id_in_two_notes_is_healthy(ledger, primary):

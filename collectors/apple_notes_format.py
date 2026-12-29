@@ -250,6 +250,8 @@ def _id(value: object) -> str:
 def record_creator(blob: bytes) -> str:
     """The CloudKit user id in ZSERVERRECORDDATA. An archive of another shape raises one of MALFORMED, and so does one that says it is the record
     of something else than a note, or that its creator is no record id. One that does not say it contradicts nothing."""
+    if not blob.startswith(b"bplist00"):            # plistlib does not look at it when it is told the format
+        raise ValueError("not a binary property list")
     archive = plistlib.loads(blob, fmt=plistlib.FMT_BINARY)
     objects, top = archive["$objects"], archive["$top"]
     creator = objects[top["CreatorUserRecordID"].data]

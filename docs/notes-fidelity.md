@@ -107,7 +107,7 @@
    - `NOTE-UNMAPPED-COLLISION` 中两台不同的未映射设备（`REPLICA_UNKNOWN_A`、`REPLICA_UNKNOWN_B`）在同一秒写入，`writingSessions()` 因两者均映射为 `null` 而**合并成同一条 `Edit`**，`AppleNotesTransformer` 进一步**丢弃 `replicas` UUID 列表**，使两台未知设备的区分信息在转换层彻底消失；
    - `schema_corrupt_meta` 实测证实 `ZREPLICAIDTOUSERIDDICTDATA` 损坏时静默回退为 `lastEdit.author = null`（无错误标记）。
 4. **工程约束**：归档层必须把 `author_source`（`cloudkit_creator_hint` / `replica_map_hint` / `inferred_local_self` / `unknown_unmapped_replica` / `parse_error_unknown`）与 `replica_uuids` 一并保存，**绝不把共享提示或本机推断冒充为经核实的作者身份**。
-5. **创建者提示的类型要对得上**（[`record_creator`](../collectors/apple_notes_format.py)，#52）：归档写了 `RecordType`，就必须是 `Note`；创建者对象写了类，就必须是 `CKRecordID`。写成别的（例如 `Folder`、`cloudkit.share`、`NSPersonNameComponents`），即使里面的 `RecordName` 可用，也记 `parse_error_unknown`，不当成创建者。正文和副本映射照常保存，修好后补上。没写类型不算矛盾。这两个名称只在合成样本上核对过；真实库里的笔记若还有别的 `RecordType`，创建者会显示为读不出，不会认错人。
+5. **创建者提示的类型要对得上**（[`record_creator`](../collectors/apple_notes_format.py)，#52）：归档要以 `bplist00` 开头，别的签名即使后面完整可读也记 `parse_error_unknown`；归档写了 `RecordType`，就必须是 `Note`；创建者对象写了类，就必须是 `CKRecordID`。写成别的（例如 `Folder`、`cloudkit.share`、`NSPersonNameComponents`），即使里面的 `RecordName` 可用，也记 `parse_error_unknown`，不当成创建者。正文和副本映射照常保存，修好后补上。没写类型不算矛盾。这两个名称只在合成样本上核对过；真实库里的笔记若还有别的 `RecordType`，创建者会显示为读不出，不会认错人。
 
 ---
 
