@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_apple_notes import KINDS, LINKS, NO_KEY, compare_ids_by, redeclare
+from test_apple_notes import KINDS, LINKS, NO_KEY, compare_ids_by, rebuild, redeclare
 from test_sqlite_snapshot import ALIASES, REFUSED, alone, half_written
 
 from collectors import apple_notes
@@ -205,7 +205,8 @@ def same_notes(s: Source) -> None:
         got, body = s.current[i]["payload"], dict(r["raw_body_analysis"])
         assert {k: got[k] for k in RAW_NOTE} == {k: r[k] for k in RAW_NOTE}, i
         assert got["body"] == body.pop("live_text") and {k: got[k] for k in body} == body, i
-        assert [{k: a[k] for k in RAW_FILE} for a in got["attachments"]] == [{k: a[k] for k in RAW_FILE} for a in r["raw_attachments"]], i
+        by_id = sorted(r["raw_attachments"], key=lambda a: a["id"])         # the raw reader has them by row, which says nothing
+        assert [{k: a[k] for k in RAW_FILE} for a in got["attachments"]] == [{k: a[k] for k in RAW_FILE} for a in by_id], i
 
 
 def test_visits_keep_every_raw_field_and_are_repeated_exactly(chrome, tmp_path):
@@ -932,6 +933,8 @@ def test_a_replica_without_a_readable_id_is_unknown_and_keeps_its_place(notes):
       for value, how in (("1e307", "out of range"), ("-1e307", "out of range"), ("1e12", "out of range"), ("9e999", "unexpected float"), ("x'00'", "unexpected bytes"))),
     *((f"UPDATE {OBJ} SET {column} = {value} WHERE Z_PK = {pk}", f"{name}: text that cannot be stored unchanged")
       for pk, column, name in ((10, "ZTITLE1", "title"), (30, "ZTITLE", "attachments")) for value in ("'a' || char(0) || 'b'", "CAST(x'61ff' AS TEXT)")),
+    *((f"UPDATE {OBJ} SET ZMEDIA = {value} WHERE Z_PK = 30", f"media_pk: unexpected {kind}")
+      for value, kind in (("'31a'", "str"), ("31.5", "float"), ("x'31'", "bytes"))),
     (f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG' || char(0), ZMEDIA = NULL WHERE Z_PK = 30", "attachment: no usable id"),
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = {value} WHERE Z_PK = 30", "attachment: no usable id") for value in ("''", "' '", "NULL", "x'494d47'")),
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG-CLOUD-MISSING', ZMARKEDFORDELETION = {flag} WHERE Z_PK = 30", "attachment: two have the same id") for flag in (0, 1)),
@@ -1094,7 +1097,12 @@ def test_a_missing_reference_or_file_stays_unknown(notes):
     notes.sql(f"UPDATE {OBJ} SET ZMEDIA = NULL WHERE Z_PK = 30")
     assert notes.run() == counts(new=15, stuck=6)                           # nothing better is known, so the note is sent with what is
     got = files_of(notes.current[SHARED])["IMG-DOWNLOADED"]
-    assert (got["state"], got["media_pk"], got["uti"]) == ("reference_missing", None, "public.jpeg") and "IMG-DOWNLOADED" in notes.mark["stuck"][SHARED]
+    assert (got["state"], got["media_id"], got["uti"]) == ("reference_missing", None, "public.jpeg")
+    assert notes.mark["stuck"][SHARED] == f"attachment IMG-DOWNLOADED: reference_missing (since {DAY})"
+    assert '_pk"' not in json.dumps(notes.wire.records)                     # where the store put a row is not said
+    for nowhere in (None, 999):                                             # a number that leads to no media says as little as none
+        notes.sql(f"UPDATE {OBJ} SET ZMEDIA = ? WHERE Z_PK = 30", nowhere)
+        assert notes.run() == counts(stuck=6)
     notes.sql(f"UPDATE {OBJ} SET ZMEDIA = 31 WHERE Z_PK = 30")
     assert notes.run() == counts(new=1, stuck=5)
     same_notes(notes)
@@ -1115,6 +1123,31 @@ def test_a_missing_reference_or_file_stays_unknown(notes):
     assert notes.run() == counts(new=1, stuck=5) and b"LATE" in notes.wire.files.values()
     same_notes(notes)
     assert "placeholder" not in json.dumps(notes.wire.records)
+
+
+@pytest.mark.parametrize("damaged", [None, "ZSERVERRECORDDATA", "ZREPLICAIDTOUSERIDDICTDATA"])
+def test_an_attachment_row_with_another_number_is_no_change(notes, damaged):
+    """Rows 30 and 34 have files, so the list of files has two that could change places. Rows 31 and 33 are the media of 30 and 32."""
+    notes.run()
+    was, entry = notes.current[SHARED], notes.mark["notes"][SHARED]
+    assert [b["name"] for b in was["blobs"]] == ["FallbackImage.png", "diagram.jpeg"]      # DRAW-RENDERED, IMG-DOWNLOADED
+    if damaged:
+        notes.sql(f"UPDATE {OBJ} SET {damaged} = x'00' WHERE Z_PK = 10")
+    for pk in (31, 33, 30, 32, 34):
+        row = rebuild(notes, pk)
+        assert [notes.run() for _ in range(2)] == [counts(stuck=5)] * 2 and notes.mark["notes"][SHARED] == entry and len(notes.wire.records) == 15
+    del notes.wire.cursors[NOTES]                                           # sent again from the start: the same record, but for the time of the scan
+    assert notes.run() == counts(new=15, stuck=5) and notes.current[SHARED] == {**was, "t_captured_ms": notes.mark["scan_ms"]}
+    same_notes(notes)
+
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE = 'Renamed' WHERE Z_PK = ?", row)     # the controls: what is said about one, its media, and its bytes
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)] and files_of(notes.current[SHARED])["DRAW-RENDERED"]["title"] == "Renamed"
+    notes.sql(f"UPDATE {OBJ} SET ZGENERATION1 = 'GEN-2' WHERE ZIDENTIFIER = 'MEDIA-CLOUD-MISSING'")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)]
+    assert files_of(notes.current[SHARED])["IMG-CLOUD-MISSING"]["generation"] == "GEN-2"
+    (notes.path.parent / JPEG_PATH).write_bytes(b"OTHER")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)] and b"OTHER" in notes.wire.files.values()
+    same_notes(notes)
 
 
 def test_only_what_the_ledger_has_holds_a_note_back(notes):

@@ -150,6 +150,22 @@ def redeclare(store, table: str = OBJ, order: str = "Z_PK", **declared: str) -> 
     db.close()
 
 
+def rebuild(store, pk: int) -> int:
+    """The store writes this row again: the same in every column but Z_PK, which SQLite gives out, and what links to it follows. Returns the new one."""
+    db = sqlite3.connect(store.path)
+    with db:
+        names = ", ".join(name for _, name, *_ in db.execute(f"PRAGMA table_info({OBJ})") if name != "Z_PK")
+        row = db.execute(f"SELECT {names} FROM {OBJ} WHERE Z_PK = ?", (pk,)).fetchone()
+        db.execute(f"DELETE FROM {OBJ} WHERE Z_PK = ?", (pk,))
+        now = db.execute(f"INSERT INTO {OBJ} ({names}) VALUES ({', '.join('?' * len(row))})", row).lastrowid
+        for table, link in LINKS:
+            if link != "Z_ENT":                                                 # the number of a kind, not of a row
+                db.execute(f"UPDATE {table} SET {link} = ? WHERE {link} = ?", (now, pk))
+    db.close()
+    assert now != pk
+    return now
+
+
 def waits(store: Store, why: str, error: type = Pending, **over) -> Exception:
     """The run ends with an error. No version is stored and no position moves."""
     rows, cursors = held(store.ledger), json.loads(json.dumps(store.ledger.cursors))
@@ -175,7 +191,7 @@ def test_the_first_scan_keeps_every_note_and_claims_no_earlier_text(ledger, tmp_
         said = expected["raw_body_analysis"]
         assert (got["body"], got["body_state"], got["tombstone_deleted_chars"]) == (said["live_text"], said["body_state"], said["tombstone_deleted_chars"])
         assert (got["account_id"], got["library_id"], got["note_id"], seen) == (ACCOUNT, A, note_id, s.mark["scan_ms"])
-        assert [a["id"] for a in got["attachments"]] == [a["id"] for a in expected["raw_attachments"]]
+        assert [a["id"] for a in got["attachments"]] == sorted(a["id"] for a in expected["raw_attachments"])     # the reader has them by row
         assert {a["state"] for a in got["attachments"]} <= {"not_collected"}
 
     # written out here, because the reader above has the same decoder
@@ -1459,6 +1475,65 @@ def test_an_attachment_that_was_removed_is_a_new_version(ledger, primary, change
     primary.sql(change)
     assert primary.scan() == counts(new=1, stuck=5)
     assert {a["id"]: a["marked_for_deletion"] for a in versions(ledger, SHARED)[-1][1]["attachments"]} == left
+
+
+@pytest.mark.parametrize("parts", [set(), {"creator"}, {"replica_users"}, {"creator", "replica_users"}], ids=["healthy", "creator", "replica_users", "both"])
+def test_an_attachment_row_with_another_number_is_no_change(ledger, primary, parts):
+    """If it was one, the note would be sent, and the hints that cannot be read now would replace those the ledger has."""
+    assert primary.start() == counts(new=15, stuck=5)
+    before, entry, waiting = versions(ledger, SHARED), primary.mark["notes"][SHARED], 5 + bool(parts)
+    db = sqlite3.connect(primary.path)
+    good = {part: db.execute(f"SELECT {HINTS[part][0]} FROM {OBJ} WHERE Z_PK = 10").fetchone()[0] for part in parts}
+    db.close()
+
+    def repaired() -> None:
+        for part, value in good.items():
+            primary.sql(f"UPDATE {OBJ} SET {HINTS[part][0]} = ? WHERE Z_PK = 10", value)
+
+    damage(primary, parts)
+    assert primary.scan() == counts(stuck=waiting)
+    row = rebuild(primary, 30)                                                  # it was the first of three rows and is the last one now
+    assert row > 34 and [primary.scan() for _ in range(2)] == [counts(stuck=waiting)] * 2
+    for pk in (31, 32, 33, 34):                                                 # 31 and 33 are the media of 30 and 32
+        rebuild(primary, pk)
+    assert [primary.scan() for _ in range(2)] == [counts(stuck=waiting)] * 2
+    repaired()
+    assert primary.scan() == counts(stuck=5) and versions(ledger, SHARED) == before and primary.mark["notes"][SHARED] == entry
+
+    damage(primary, parts)                                                      # the control: something else is new, so it is sent with what is unknown
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE = 'Renamed' WHERE Z_PK = ?", row)
+    assert [primary.scan() for _ in range(2)] == [counts(new=1, stuck=waiting), counts(stuck=waiting)]
+    repaired()                                                                  # and a hint that this version does not have is one more
+    assert [primary.scan() for _ in range(2)] == [counts(new=len(parts) and 1, stuck=5), counts(stuck=5)]
+    (_, first), *later = versions(ledger, SHARED)
+    said = lambda p: (p["creator"], p["replica_map_state"], p["possible_authors"])
+    assert said(later[-1][1]) == said(first) and (said(later[0][1]) == said(first)) is not parts
+    assert all({a["id"]: a["title"] for a in p["attachments"]}["IMG-DOWNLOADED"] == "Renamed" for _, p in later)
+
+
+@pytest.mark.parametrize("collation, ids", [
+    ("BINARY", ("b", "a", "\u00e9")), ("NOCASE", ("img", "IMG", "Img")), ("RTRIM", ("IMG  ", "IMG", "IMG "))])
+def test_attachment_ids_that_only_the_column_calls_equal_keep_their_order(ledger, primary, collation, ids):
+    """An id is only compared, never read. Where SQL calls two equal, the rows would decide which one is first."""
+    compare_ids_by(primary, collation)
+    for pk, name in zip((30, 32, 34), ids):
+        primary.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ? WHERE Z_PK = ?", name, pk)
+    assert primary.start() == counts(new=15, stuck=5)
+    for pk in (30, 32, 34):
+        rebuild(primary, pk)
+        assert primary.scan() == counts(stuck=5)
+    (_, p), = versions(ledger, SHARED)
+    assert [a["id"] for a in p["attachments"]] == sorted(ids)
+
+
+def test_an_attachment_row_that_got_another_number_while_the_library_was_away_is_no_change(ledger, primary, elsewhere):
+    """Every note is sent again then, so the record itself has to be the same, not only what the bookmark compares."""
+    primary.start()
+    before = held(ledger)
+    rebuild(primary, 30)
+    away(primary, elsewhere)
+    here = held(ledger)
+    assert [but_lost(primary.scan()) for _ in range(2)] == [counts(same=15, stuck=5), counts(stuck=5)] and held(ledger) == here != before
 
 
 def test_one_attachment_id_in_two_notes_is_healthy(ledger, primary):

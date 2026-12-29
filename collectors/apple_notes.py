@@ -15,7 +15,8 @@ Declaration
                 The account is the one whose `ZIDENTIFIER` is the declared text, character for character
   Modification  the content is compared on every run, so a move, a rename and a return to an earlier text are versions too. Several edits between
                 two scans are seen once, in their last state. If another run changed the bookmark while the store was copied, this copy may be the
-                older one: nothing is sent, and the next run copies again
+                older one: nothing is sent, and the next run copies again. The attachments of a note are a set, listed by their ids: a row that
+                the store wrote again under another `Z_PK` is no change
   Folder        a note is in no folder only if its `ZFOLDER` is unset. If that leads to no folder, to one without a usable id, or to one whose id
                 another folder has too, where the note is cannot be said: it is set aside like any note that cannot be placed. Folders of two accounts may
                 have the same id, but only the notes in them show whose they are. So it is accepted only if one has notes of this account alone, and
@@ -183,12 +184,14 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
         elif r["in_folder"] and len(same := whose[r["folder_id"]]) > 1 and (None in same or sum(same) != 1):
             unplaced[r["id"]] = "the ZIDENTIFIER of its folder is not unique"
         notes[r["pk"]] = dict(r) | {"attachments": []}
+    # The rows of the attachments have no order: Z_PK is only where the store put them. They are read in the order of their ids, which `described`
+    # checks to be unique. By their bytes, because the column can call two ids equal
     for r in db.execute(
             "SELECT a.ZNOTE AS note_pk, a.ZIDENTIFIER AS id, a.ZTYPEUTI AS uti, a.ZTITLE AS title, a.ZMARKEDFORDELETION AS marked_for_deletion,"
             " a.ZMEDIA AS media_pk, m.ZIDENTIFIER AS media_id, m.ZGENERATION1 AS generation, m.ZFILENAME AS filename,"
             f" a.ZFALLBACKIMAGEGENERATION AS fallback_image_gen, a.ZFALLBACKPDFGENERATION AS fallback_pdf_gen FROM {OBJECTS} a"
             f" LEFT JOIN {OBJECTS} m ON m.Z_PK = a.ZMEDIA AND m.Z_ENT = :ICMedia"
-            f" WHERE a.Z_ENT = :ICAttachment AND a.ZACCOUNT1 = :account AND a.ZNOTE IN ({mine}) ORDER BY a.Z_PK", ask):
+            f" WHERE a.Z_ENT = :ICAttachment AND a.ZACCOUNT1 = :account AND a.ZNOTE IN ({mine}) ORDER BY CAST(a.ZIDENTIFIER AS BLOB)", ask):
         notes[r["note_pk"]]["attachments"].append(dict(r))
     # An attachment has moved only if it and its note name the same account, this one or another. Anything else is a conflict, not a removal,
     # unless the row is an attachment and says that it is deleted, which only 1 does (`flag`).

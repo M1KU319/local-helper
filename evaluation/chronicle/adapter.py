@@ -222,7 +222,7 @@ def _read_inside(base: Path, *parts: str) -> bytes | None:
 
 
 def _attachment(base: Path, account_id: str, row: dict) -> tuple[dict, dict | None, bytes]:
-    """What the store says about an attachment, its state, and its file if there is one."""
+    """What the store says about an attachment, its state, and its file if there is one. Not the numbers of rows: another one is no change."""
     typed(row, TEXT, "uti", "title", "media_id", "generation", "filename", "fallback_image_gen", "fallback_pdf_gen")
     typed(row, INT, "media_pk")
     uti, rendered, mime = row["uti"] or "", True, None
@@ -232,8 +232,8 @@ def _attachment(base: Path, account_id: str, row: dict) -> tuple[dict, dict | No
         parts, mime = ("FallbackPDFs", row["id"], row["fallback_pdf_gen"], "FallbackPDF.pdf"), "application/pdf"
     else:
         parts, rendered, mime = ("Media", row["media_id"], row["generation"], row["filename"]), False, MIME.get(uti)
-    told = {k: v for k, v in row.items() if k != "note_pk"} | {"marked_for_deletion": flag(row, "marked_for_deletion"), "expected_relative_path": None,
-                                                               "sha256": None, "byte_size": None}
+    told = {k: v for k, v in row.items() if k not in ("note_pk", "media_pk")} | {
+        "marked_for_deletion": flag(row, "marked_for_deletion"), "expected_relative_path": None, "sha256": None, "byte_size": None}
     if uti not in NOT_FILES and all(parts):
         told["expected_relative_path"] = "/".join(("Accounts", account_id, *parts))
     if told["marked_for_deletion"]:

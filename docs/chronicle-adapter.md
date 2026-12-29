@@ -39,7 +39,9 @@
 | Notes 的行连不起来：`Z_PRIMARYKEY` 没有给要读的每种行一个自己的编号，有一行没有自己的整数 `Z_PK`，或指向别的行的列没有声明为整数 | 整个停住，写 `down`，书签位置、总账的版本和 `stuck` 都不动，也不转换。库恢复后接着读 |
 | 这个账号里的标识不可用或重复、账号不唯一、库代次或配置对不上 | 整个停住，写 `down`，书签位置不动，等 [#27](https://github.com/shabi640/local-helper/issues/27) 的身份决定。不建议换来源名，那会断开删除历史 |
 
-附件状态：`local_bytes_archived`、`rendered_fallback_archived`（只有渲染图，不是原件）、`local_file_missing`（库里有路径，本机没有文件，不推断是否在云端）、`reference_missing`（缺媒体引用，保留原始字段）、`non_file_inline_object`、`marked_for_deletion`。
+附件状态：`local_bytes_archived`、`rendered_fallback_archived`（只有渲染图，不是原件）、`local_file_missing`（库里有路径，本机没有文件，不推断是否在云端）、`reference_missing`（缺媒体引用，保留其余原始字段）、`non_file_inline_object`、`marked_for_deletion`。
+
+附件记录里不写库里的行号（`ZNOTE`、`ZMEDIA` 的值）：行号换了、内容没变，不是新版本。`ZMEDIA` 为空和指向不存在的媒体行因此记得一样，都是 `reference_missing`，`media_id` 为空。
 
 ## 3. 与 Chronicle 的差别
 
@@ -83,6 +85,7 @@
 - 归档过的附件标识丢了，同时又不再指向原笔记，和这一行已删掉分不清：原笔记会发一个没有它的新版本。
 - 单个附件超过服务的大小上限，整条笔记进 `stuck`。
 - 每次运行都读账号里的全部笔记和本机附件，变化的内容先放在内存里再分批发。
+- 以前的演示把 `ZMEDIA` 的行号写进了附件记录，附件也按行号排列。用那时的书签接着跑，每条有附件的笔记会多发一个版本，只有一次，除了这两点内容都一样；归档过的正文或附件这时读不出的，修好后才发。演示只用合成数据，不迁移书签，总账里已有的版本不改。
 - 没有 `accepted_id` 的旧书签记的是最后一行的时间，不管收没收下。那一行没收下、后来又改了，分不清是改好了还是换了库，会停住，等 #27 的身份决定。
 - 库被替换、编号又恰好接得上时认不出来；两个进程写同一个来源会互相覆盖书签（#27）。分来源授权由 [#32](https://github.com/shabi640/local-helper/issues/32) 负责，这里只遵守它的回答。
 - 真机的磁盘权限、iCloud 同步和各版本 macOS 的真实库都没有验证。
