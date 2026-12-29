@@ -26,7 +26,7 @@ from psycopg.rows import dict_row
 from test_erase_sealed import put, wipe
 from testdb import DSN
 
-from local_helper import authorization, backup, handfile, ingest
+from local_helper import authorization, backup, erase, handfile, ingest
 
 STOP = "CREATE TRIGGER permissions_append_only BEFORE {when} ON permissions FOR EACH STATEMENT {only} EXECUTE FUNCTION decisions_append_only()"
 DROP = "DROP TRIGGER permissions_append_only ON permissions"
@@ -156,8 +156,13 @@ def test_the_dictionary_is_compared_with_the_mark_of_its_copy(desk):
 
 
 @pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.zst", ".jsonl.gz"])
-def test_a_rewritten_batch_is_matched_version_by_version(env, suffix):
-    """The queries on real rows, written by ingest and emptied by an erase. test_backup.py has more cases, on a ledger in memory."""
+def test_a_rewritten_batch_is_matched_version_by_version(env, monkeypatch, suffix):
+    """The queries on real rows, written by ingest and emptied by an erase. test_backup.py has more cases, on a ledger in memory.
+
+    Frames go black by the real rules too. Only the encoder is replaced: every file is said to have two frames, and a new one is named by its content.
+    """
+    monkeypatch.setattr(erase.video, "count", lambda mp4: 2)
+    monkeypatch.setattr(erase.video, "black_frames", lambda mp4, black: repr(sorted(black)).encode() + mp4)
     at = ms("2026-12-01T08:00:00")
 
     def line(ext_id: str, text: str, captured: int = 0, event: int = at) -> bytes:
@@ -167,25 +172,68 @@ def test_a_rewritten_batch_is_matched_version_by_version(env, suffix):
     def pack(*lines: bytes) -> bytes:
         return ingest._compress(b'{"local_helper_batch":1}\n' + b"".join(lines), suffix)
 
+    files: dict[str, bytes] = {}
+
+    def uploaded(data: bytes) -> str:
+        """Its fingerprint. Every such file is uploaded before each batch."""
+        files[ingest.sha256_hex(data)] = data
+        return ingest.sha256_hex(data)
+
+    def video(ext_id: str, *frames: tuple[str, int], file: str = "", captured: int = 0, name: str = "", beside: bool = False) -> bytes:
+        """A video that lists these frames: the time of each, and at which index it is.
+
+        Its file is named by its own fingerprint, or as given. beside: another file comes before it, and that name has the fingerprint too.
+        """
+        sha = uploaded(f"synthetic video {ext_id} {file}".encode())
+        blobs = [{"sha256": sha, "role": "original", "mime": "video/mp4", "name": name or f"{sha}.mp4"}]
+        if beside:
+            blobs.insert(0, {"sha256": uploaded(f"synthetic index {ext_id}".encode()), "role": "index", "mime": "application/octet-stream", "name": f"{sha}.json"})
+        times = [ms(f"2026-12-01T{t}:00") for t, _ in frames]
+        return ingest.canonical({"source": "mac:screen", "kind": "screen.video", "ext_id": ext_id, "t_event_ms": times[0], "t_event_end_ms": times[-1],
+                                 "t_captured_ms": times[0] + captured, "blobs": blobs,
+                                 "payload": {"frames": [{"ext_id": f"monitor_3-{when}", "timestamp": f"2026-12-01T{t}:00+00:00", "offset_index": n}
+                                                        for when, (t, n) in zip(times, frames)]}}) + b"\n"
+
     foo, f_o, y, y_other, y_bar = line("x", "foo"), line("x", "fOo", 2), line("y", "fOo"), line("y", "foO"), line("y", "bar", 3)
     again = line("x", "foo", 5)
-    gone = line("z", "erased", event=at + 3_600_000)      # an hour later: the only line in the erased window
+    gone = line("z", "erased", event=at + 3_600_000)      # an hour later: the only note in the erased window
+    dark, light = ("09:30", 0), ("10:30", 1)              # one frame inside the erased window, and one after it
+    clip, clip_1, film = video("clips", ("12:00", 0)), video("clips", ("12:00", 1)), video("film", dark, light)
     batches = {      # what arrives, in this order: its lines, and by what else its archive could be replaced
         "earlier": ([y], [], []),
         "versions": ([foo, f_o, gone], [[f_o, foo]], [[foo, foo], [f_o, f_o], [foo], [foo, y], []]),
         "repeat": ([foo, y, y_bar, gone], [[y_bar]], [[foo, y_other, y_bar], [foo, y], [foo, y, f_o]]),
         "again": ([again, line("w", "synthetic"), gone], [], [[again], [y, line("w", "synthetic")], [f_o, line("w", "synthetic")]]),
+        # This video came before the erase, which wrote a new version of it and left the one that came. The others came after it.
+        "cut": ([video("cut", dark, light), gone], [], [[video("cut", dark, ("10:30", 2))], []]),
+        "video": ([video("clip", ("12:00", 0)), gone], [], [[video("clip", ("12:00", 1))], []]),
+        "videos": ([clip, clip_1, gone], [[clip_1, clip]], [[clip, clip], [clip], [clip, video("clips", ("12:00", 2))]]),
+        "blackened": ([film, gone], [], [[video("film", dark, ("10:30", 2))], [video("film", dark, light, file="other")],
+                                         [video("film", dark, light, name="other.mp4")], [video("film", dark)], []]),
+        "no longer listed": ([video("film", light, captured=5), gone], [], [[film], [video("film", ("10:30", 2), captured=5)]]),
+        "unlisted": ([video("hidden", ("10:05", 1)), gone], [], [[video("hidden", ("10:05", 0))], []]),
+        "beside": ([video("pair", dark, light, beside=True), gone], [], [[video("pair", dark, ("10:30", 2), beside=True)], [video("pair", dark, light)], []]),
     }
     raws = {name: pack(*lines) for name, (lines, _, _) in batches.items()}
     # Each later copy of the erased line is an exact repeat, so it has no row of its own either.
-    for raw in raws.values():
+    for name, raw in raws.items():
+        for data in files.values():
+            env.w.put_blob(data, "video/mp4")      # the file of a blackened video is dropped on arrival, and the next batch may need it again
         assert put(env, raw)["refused"] == 0
+        if name == "cut":
+            wipe(env, "2026-12-01T09:00:00", "2026-12-01T10:00:00", source="mac:screen")
     wipe(env, "2026-12-01T09:00:00", "2026-12-01T10:00:00", source="iphone:notes")
+
+    marks = {name: env.scalar("SELECT payload->'frames' FROM records WHERE batch_sha256 = %s AND kind = 'screen.video'", ingest.sha256_hex(raws[name]))
+             for name in ("blackened", "no longer listed", "unlisted", "beside")}
+    assert {name: [(f["offset_index"], f.get("erased", False)) for f in frames] for name, frames in marks.items()} == {
+        "blackened": [(0, True), (1, False)], "no longer listed": [(1, False), (0, True)], "unlisted": [(1, False)], "beside": [(0, True), (1, False)]}
+    assert env.scalar("SELECT count(*) FROM erase_files WHERE from_key IS NOT NULL") == 4      # cut, film (twice the same file), hidden and pair
 
     with psycopg.connect(DSN, row_factory=dict_row) as conn:
         rows = {r["batch_sha256"]: backup.BatchRecord(r["batch_sha256"], r["object_key"], r["byte_size"], r["received"], r["required"])
                 for r in conn.execute(backup._BATCHES_SQL).fetchall()}
-        archived = {sha: env.ctx.blobs.get_bytes(rows[sha].object_key) for sha in map(ingest.sha256_hex, raws.values())}
+        archived = {sha: env.ctx.blobs.get_bytes(row.object_key) for sha, row in rows.items()}      # with what the erases wrote themselves
 
         def problems(changed: dict[str, bytes]) -> dict[str, str | None]:
             now = {**archived, **changed}

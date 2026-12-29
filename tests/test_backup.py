@@ -22,6 +22,7 @@ from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from itertools import zip_longest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -51,6 +52,12 @@ def _record_line(ext_id: str, body: str = "synthetic", **more) -> bytes:
     return ingest.canonical({"source": "synthetic", "kind": "note", "ext_id": ext_id, "t_event_ms": 1, "t_captured_ms": 1, "payload": {"body": body}, **more}) + b"\n"
 
 
+def _video_line(frames: dict[str, int], file: str = "1", name: str = "", **more) -> bytes:
+    """A video in this file that lists these frames: which one is at which index. The file is named by its own fingerprint, or as given."""
+    return _record_line("f", kind="screen.video", payload={"frames": [{"ext_id": x, "offset_index": n} for x, n in frames.items()]},
+                        blobs=[{"sha256": file * 64, "role": "original", "name": name or f"{file * 64}.mp4"}], **more)
+
+
 class _Ledger:
     """What check_batches and erase._without_erased ask the database, answered from memory for synthetic batches.
 
@@ -64,17 +71,45 @@ class _Ledger:
         self.tombstones: set[tuple[str, str, str]] = set()
         self.batches: dict[str, tuple[str, int, int]] = {}
         self.files: dict[str, bytes] = {}
+        self.made: list[tuple[str, str]] = []      # erase_files: the file of a blackened video, and the file it was made from
 
     @staticmethod
     def _content(r: dict) -> str:
         return _sha256_bytes(repr([r["payload"], r["gone"], r["t_event"], r["t_event_end"], r["tz_offset_min"], sorted(map(repr, r["blobs"]))]).encode())
 
-    def receive(self, raw: bytes, stored=lambda r: r) -> str:
-        """Take in one batch. stored: what ingest keeps of a line when that is not the line itself (a video with blackened frames)."""
+    def _stored(self, r: dict, dark: tuple[str, ...]) -> dict:
+        """What ingest keeps of a line: the line itself, or a video whose erased frames erase.black_incoming made black.
+
+        dark: the erased frames, and the files with an erased frame that no version lists. The new file is only a fingerprint here.
+        """
+        if r["kind"] != "screen.video" or r["gone"]:
+            return r
+        listing = erase._listing([r, *(o for o in self.rows if not o["erased"] and (o["source_id"], o["kind"], o["ext_id"]) == ingest.identity(r))])
+        hit, old = {spot for spot in listing if spot[0] in dark}, self._original(r)["sha256"]
+        if not hit and old not in dark:
+            return r
+        frames = erase._blackened(r["payload"]["frames"], listing, hit)
+        assert not all(f.get("erased") for f in frames), "ingest refuses a video that has no other frame"
+        self.made.append((_sha256_bytes(repr((old, sorted(hit))).encode()), old))
+        return self._redone(r, frames, self.made[-1][0])
+
+    @staticmethod
+    def _original(r: dict) -> dict | None:
+        """The one file that erase.black_incoming replaces: the first original. A video that is gone has none."""
+        return next((b for b in r["blobs"] if b["role"] == "original"), None)
+
+    def _redone(self, r: dict, frames: list[dict], new: str) -> dict:
+        """The video with these frames, and the fingerprint of a new file on its original. Nothing else about its files changes."""
+        old = self._original(r)
+        return {**r, "payload": {**r["payload"], "frames": frames}, "blobs": [{**b, "sha256": new} if b is old else b for b in r["blobs"]]}
+
+    def receive(self, raw: bytes, dark: tuple[str, ...] = ()) -> str:
+        """Take in one batch. dark: see _stored."""
         batch, sha = ingest.parse_batch(raw, 1 << 20), _sha256_bytes(raw)
-        for r in map(stored, batch.records):
+        for r in batch.records:
+            r = self._stored(r, dark)
             row = {"source_id": r["source"], "kind": r["kind"], "ext_id": r["ext_id"], "t_event": r["t_event"], "t_captured": r["t_captured"],
-                   "content": self._content(r), "batch": sha, "erased": False}
+                   "gone": r["gone"], "payload": r["payload"], "content": self._content(r), "batch": sha, "erased": False}
             same = [o for o in self.rows if not o["erased"] and all(o[k] == row[k] for k in ("source_id", "kind", "ext_id", "content"))]
             if any(o["t_captured"] == row["t_captured"] for o in same):
                 continue
@@ -89,7 +124,7 @@ class _Ledger:
     def erase(self, which, *, tombstone: bool = False) -> None:
         """Empty the chosen versions and rewrite every archive with the erase's own function."""
         for row in [r for r in self.rows if which(r)]:
-            row.update(erased=True, content="erased")
+            row.update(erased=True, gone=True, payload={}, content="erased")
             if tombstone:
                 self.tombstones.add((row["source_id"], row["kind"], row["ext_id"]))
         self.files = {sha: erase._without_erased(self, raw) for sha, raw in self.files.items()}
@@ -120,7 +155,7 @@ class _Ledger:
         return _Answer([r for r in rows if r["erased"]])
 
     def _version(self, line: dict, batch: str) -> str | None:
-        """The live version that a line is: the one with its content, or for a video stored blackened the one of its capture time."""
+        """The live version that a line is: the one with its content, or for a video stored blackened the one that _is_blackened proves."""
         same = [r for r in self.rows if (r["source_id"], r["kind"], r["ext_id"], r["t_event"]) == (line["source"], line["kind"], line["ext_id"], line["t_event"])]
         live, content = [r for r in same if not r["erased"]], self._content(line)
         if any(r["content"] == content for r in live):
@@ -128,7 +163,15 @@ class _Ledger:
         if line["kind"] != "screen.video" or any(r["erased"] and r["batch"] == batch and r["t_captured"] == line["t_captured"] for r in same):
             return None
         times = lambda r: {r["t_captured"]} | {t for _, seen, t in self.seen if seen is r}      # noqa: E731
-        return next((r["content"] for r in sorted(live, key=lambda r: r["batch"] != batch) if line["t_captured"] in times(r)), None)
+        return next((r["content"] for r in sorted(live, key=lambda r: r["batch"] != batch) if line["t_captured"] in times(r) and self._is_blackened(line, r)), None)
+
+    def _is_blackened(self, line: dict, version: dict) -> bool:
+        """The line has the version's content once it gets the version's marks and a file that was made from its original."""
+        frames = [{**(own or kept), "erased": True} if kept and kept.get("erased") else own
+                  for own, kept in zip_longest(line["payload"].get("frames", []), version["payload"].get("frames", []))]
+        original = self._original(line)
+        return original is not None and any(self._content(self._redone(line, frames, new)) == version["content"]
+                                            for new, old in self.made if old == original["sha256"])
 
     def cursor(self, name: str) -> "_Answer":
         return _Answer([], self)
@@ -2512,9 +2555,7 @@ class ProtectedBackupTests(unittest.TestCase):
         seen_later = _record_line("a", t_captured_ms=2)
         old, new = _record_line("v", "old"), _record_line("v", "new", t_captured_ms=2)
         moved = _record_line("v", "old", t_event_ms=2)
-        film, film_2 = (_record_line("f", kind="screen.video", t_captured_ms=ms, payload={"frames": [{"ext_id": str(ms), "offset_index": 0}]},
-                                     blobs=[{"sha256": str(ms) * 64, "role": "original"}]) for ms in (1, 2))
-        blackened = lambda r: {**r, "payload": {**r["payload"], "blackened": 1}} if r["kind"] == "screen.video" else r      # noqa: E731
+        film, film_2 = (_video_line({"dark": 0, f"light-{ms}": 1}, str(ms), t_captured_ms=ms) for ms in (1, 2))
         # label, batches before it, its lines, what is erased, other lawful remains, remains that are not
         cases = [
             ("one of two", [], [a, y], named("y"), [], [[y], [], [b], [a, a], [a, b], [_record_line("a", "changed")], [_record_line("a", t_event_ms=2)]]),
@@ -2526,7 +2567,8 @@ class ProtectedBackupTests(unittest.TestCase):
             ("two versions of one moment", [], [a, old, new], at(1), [[new]], [[old], [a], [a, new]]),
             ("the old version, elsewhere", [[old]], [new, a, y], lambda r: named("y")(r) or named("v")(r) and at(1)(r), [[a, new]], [[a, old], [new]]),
             ("another moment", [], [old, moved], lambda r: r["t_event"] == backup._EPOCH + timedelta(milliseconds=1), [], [[old], []]),
-            ("video stored blackened", [], [film, y], named("y"), [], [[y], []]),
+            ("video stored blackened", [], [film, y], named("y"), [], [[y], [], [_video_line({"dark": 0, "light-1": 2})]]),
+            ("video", [], [_video_line({"light": 0}), y], named("y"), [], [[y], [], [_video_line({"light": 1})]]),
             ("one of two such videos", [], [film, film_2, a], at(1), [], [[film], [film, a]]),
         ]
         for suffix in (".jsonl", ".jsonl.zst", ".jsonl.gz"):
@@ -2537,7 +2579,7 @@ class ProtectedBackupTests(unittest.TestCase):
                         for earlier in before:
                             ledger.receive(BATCH_HEADER + b"".join(earlier))
                         pack = lambda keep, head=BATCH_HEADER: ingest._compress(head + b"".join(keep), suffix)      # noqa: E731
-                        sha = ledger.receive(pack(lines), blackened)
+                        sha = ledger.receive(pack(lines), ("dark",))
                         ledger.erase(gone, tombstone=tombstone)
                         record = ledger.record(sha)
                         self.assertLess(record.required_lines, record.received_lines)
@@ -3249,10 +3291,14 @@ class ProtectedBackupTests(unittest.TestCase):
         again = _record_line("x", "foo", t_captured_ms=4)
         y, y_other, y_bar = _record_line("y", "fOo"), _record_line("y", "foO"), _record_line("y", "bar", t_captured_ms=2)
         z, w = _record_line("z"), _record_line("w")
-        film, film_later = (_record_line("f", kind="screen.video", t_captured_ms=ms, payload={"frames": [{"ext_id": "1", "offset_index": 0}]},
-                                         blobs=[{"sha256": "1" * 64, "role": "original"}]) for ms in (1, 2))
-        blackened = lambda r: {**r, "payload": {**r["payload"], "blackened": 1}} if r["kind"] == "screen.video" else r      # noqa: E731
-        named = lambda *ids: lambda r: r["ext_id"] in ids      # noqa: E731
+        # Videos of one moment. The capture time is the same too, except where one is given.
+        clip, clip_1, clip_2 = (_video_line({"light": n}) for n in range(3))
+        film, film_1, film_2 = (_video_line({"dark": 0, "light": n}) for n in (1, 2, 3))
+        film_later, film_short = _video_line({"dark": 0, "light": 1}, t_captured_ms=2), _video_line({"light": 1}, t_captured_ms=2)
+        film_file, film_note = _video_line({"dark": 0, "light": 1}, "2"), _video_line({"dark": 0, "light": 1}, tz_offset_min=60)
+        film_name = _video_line({"dark": 0, "light": 1}, name="other.mp4")
+        hidden, hidden_1 = (_video_line({"light": n}, "d") for n in (1, 2))      # its file has an erased frame that it does not list
+        named, dark = lambda *ids: lambda r: r["ext_id"] in ids, ("dark", "d" * 64)      # noqa: E731
         # label, batches before it, its lines, what is erased, other lawful remains, remains that are not
         cases = [
             ("two versions of one moment, both required", [], [foo, f_o, z], named("z"), [[f_o, foo]], [[foo, foo], [f_o, f_o], [foo], [foo, bar], [foo, y]]),
@@ -3264,7 +3310,15 @@ class ProtectedBackupTests(unittest.TestCase):
             ("an extra line that never arrived", [], [foo, y, z, w], named("z", "w"), [], [[foo, foo, y], [foo, y, y]]),
             ("every other line erased", [], [foo, z, w], named("z", "w"), [], [[z], [f_o], []]),
             ("the same moment partly erased", [], [foo, f_o, y, z], lambda r: r["ext_id"] == "z" or r["t_captured"] == backup._EPOCH + timedelta(milliseconds=2), [[foo, y]], [[f_o, y], [foo]]),
-            ("a blackened video that was sent twice", [[film]], [film_later, y, z], named("z"), [], [[y], [film_later], [film_later, y_other]]),
+            ("a note", [], [y, z], named("z"), [], [[y_other], []]),
+            ("a video", [], [clip, z], named("z"), [], [[clip_1], [film], []]),
+            ("two videos", [], [clip, clip_1, z], named("z"), [[clip_1, clip]], [[clip, clip], [clip_1, clip_1], [clip], [clip, clip_2], [clip_2, clip_1]]),
+            ("a blackened video", [], [film, z], named("z"), [], [[film_1], [film_file], [film_name], [film_note], [_video_line({"light": 1})], [_video_line({"dark": 0})], []]),
+            ("two blackened videos", [], [film, film_1, z], named("z"), [[film_1, film]], [[film, film], [film_1, film_1], [film], [film, film_2]]),
+            ("a blackened video beside a whole one", [], [film, clip_1, z], named("z"), [], [[film, film], [clip_1, clip_1], [film, clip_2], [film_1, clip_1]]),
+            ("a blackened video that was sent twice", [[film]], [film_later, y, z], named("z"), [], [[y], [film_later], [film_later, y_other], [film_1, y]]),
+            ("a blackened video that no longer lists the frame", [[film]], [film_short, z], named("z"), [], [[film], [_video_line({"light": 2}, t_captured_ms=2)]]),
+            ("a video with an unlisted black frame", [], [hidden, z], named("z"), [], [[hidden_1], []]),
         ]
         for suffix in (".jsonl", ".jsonl.zst", ".jsonl.gz"):
             pack = lambda keep: ingest._compress(BATCH_HEADER + b"".join(keep), suffix)      # noqa: E731
@@ -3273,8 +3327,8 @@ class ProtectedBackupTests(unittest.TestCase):
                     with self.subTest(label, suffix=suffix, tombstone=tombstone):
                         ledger = _Ledger()
                         for earlier in before:
-                            ledger.receive(BATCH_HEADER + b"".join(earlier), blackened)
-                        sha = ledger.receive(pack(lines), blackened)
+                            ledger.receive(BATCH_HEADER + b"".join(earlier), dark)
+                        sha = ledger.receive(pack(lines), dark)
                         untouched = [ledger.receive(BATCH_HEADER + _record_line("other"))]
                         ledger.erase(gone, tombstone=tombstone)
                         record = ledger.record(sha)
@@ -3290,6 +3344,17 @@ class ProtectedBackupTests(unittest.TestCase):
                             self.assertIsNone(_judge(pack(keep)), keep)
                         for keep in unlawful:
                             self.assertIsNotNone(_judge(pack(keep)), keep)
+
+        # A video that was erased and then sent again is no proof for the line that was erased.
+        for name, again in (("sent again", film), ("sent again later", film_later)):
+            with self.subTest(name):
+                ledger = _Ledger()
+                sha = ledger.receive(BATCH_HEADER + film + y)
+                ledger.erase(named("f"))
+                later = ledger.receive(BATCH_HEADER + again + w, dark)
+                for judged, raw, sound in ((sha, ledger.files[sha], True), (sha, BATCH_HEADER + film + y, False), (later, ledger.files[later], True)):
+                    (_, _, problem, _), = backup.check_batches(ledger, [ledger.record(judged)], lambda _, raw=raw: raw)
+                    self.assertIs(problem is None, sound, problem)
 
         # The same through a whole backup, which keeps the good one.
         self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")

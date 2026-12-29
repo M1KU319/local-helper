@@ -801,15 +801,23 @@ _LIVE_SQL = (
     "SELECT DISTINCT source_id, kind, ext_id, t_event FROM records WHERE erased_by IS NULL AND (source_id, kind, ext_id) IN"
     " (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))"
 )
-# The live version that each line is, or NULL, in the order of the lines. A video that arrived with erased frames is stored blackened,
-# so its line differs from the ledger's version. Such a line is known by its capture time instead, unless this very batch once held
-# an erased version of that same time.
+# The live version that each line is, or NULL, in the order of the lines: the one with its content. Only a video that arrived with erased
+# frames is stored otherwise. erase.black_incoming marks those frames and gives the line's first original the fingerprint of a new file, and
+# erase_files keeps which file was made from which. Such a line is the version of its capture time whose content it has once it gets that
+# fingerprint and the version's marks, unless this very batch once held an erased version of that same time. Without that evidence it is no version.
 _LINE_VERSIONS_SQL = (
     "SELECT (SELECT r.content_sha256 FROM records r WHERE (r.source_id, r.kind, r.ext_id, r.t_event) = (l.source_id, l.kind, l.ext_id, l.t_event)"
     " AND r.erased_by IS NULL AND (r.content_sha256 = l.content OR r.kind = 'screen.video'"
     " AND (r.t_captured = l.t_captured OR EXISTS (SELECT 1 FROM record_seen s WHERE s.seq = r.seq AND s.t_captured = l.t_captured))"
     " AND NOT EXISTS (SELECT 1 FROM records e WHERE e.batch_sha256 = %s AND e.erased_by IS NOT NULL"
-    " AND (e.source_id, e.kind, e.ext_id, e.t_event, e.t_captured) = (l.source_id, l.kind, l.ext_id, l.t_event, l.t_captured)))"
+    " AND (e.source_id, e.kind, e.ext_id, e.t_event, e.t_captured) = (l.source_id, l.kind, l.ext_id, l.t_event, l.t_captured))"
+    " AND EXISTS (SELECT 1 FROM erase_files f JOIN (SELECT b->>'sha256' AS sha256, (i - 1)::text AS place"
+    " FROM jsonb_array_elements(l.blobs) WITH ORDINALITY AS e(b, i) WHERE b->>'role' = 'original' ORDER BY i LIMIT 1) o ON right(f.from_key, 64) = o.sha256"
+    " WHERE r.content_sha256 = record_content(jsonb_set(l.payload, '{frames}', (SELECT jsonb_agg("
+    "CASE WHEN r.payload->'frames'->i @> '{\"erased\": true}'"
+    " THEN coalesce(l.payload->'frames'->i, r.payload->'frames'->i) || '{\"erased\": true}' ELSE l.payload->'frames'->i END ORDER BY i)"
+    " FROM generate_series(0, greatest(jsonb_array_length(l.payload->'frames'), jsonb_array_length(r.payload->'frames')) - 1) AS i)),"
+    " l.gone, l.t_event, l.t_event_end, l.tz_offset_min, jsonb_set(l.blobs, ARRAY[o.place, 'sha256'], to_jsonb(right(f.key, 64))))))"
     " ORDER BY r.content_sha256 = l.content DESC, r.batch_sha256 = %s DESC LIMIT 1) AS version"
     " FROM (SELECT u.*, record_content(u.payload, u.gone, u.t_event, u.t_event_end, u.tz_offset_min, u.blobs) AS content"
     " FROM unnest(%s::text[], %s::text[], %s::text[], %s::timestamptz[], %s::timestamptz[], %s::int[], %s::timestamptz[], %s::boolean[], %s::jsonb[], %s::jsonb[])"
@@ -866,7 +874,7 @@ def _live_versions(conn: Any, batch_sha: str, head: bytes, lines: list[bytes]) -
     columns += [[Jsonb(r[name]) for r in records] for name in ("payload", "blobs")]
     versions = [row["version"] for row in conn.execute(_LINE_VERSIONS_SQL, [batch_sha, batch_sha, *columns]).fetchall()]
     if None in versions or len(versions) != len(lines):
-        raise ValueError("holds erased content, or a line that no longer matches the ledger")
+        raise ValueError("holds erased content, or a line that cannot be shown to match the ledger")
     return versions
 
 
