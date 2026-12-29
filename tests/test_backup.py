@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from local_helper import authorization, backup, cli, erase, handfile, ingest
-from local_helper.blobstore import blob_key
+from local_helper.blobstore import BlobStore, Offline, blob_key
 from local_helper.config import PATHS
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
@@ -2622,17 +2622,20 @@ class ProtectedBackupTests(unittest.TestCase):
 
     _PUBLISHING = ("before_promote", "after_promote_move", "before_current_replace", "after_current_replace")
 
-    def _run_with(self, stage: str, act, backup_id: str = "bk-b") -> backup.BackupReport:
-        return self._run_backup(backup_id=backup_id, on_stage=lambda name, d: act(d) if name == stage else None)
+    def _run_with(self, stage: str, act, backup_id: str = "bk-b", **more) -> backup.BackupReport:
+        return self._run_backup(backup_id=backup_id, on_stage=lambda name, d: act(d) if name == stage else None, **more)
 
-    def _cut_power(self, stage: str, act=lambda run: None) -> None:
+    def _cut_power(self, stage: str, act=lambda run: None, **more) -> None:
         """bk-b stops dead at this stage, right after act."""
         def _stop(run: Path) -> None:
             act(run)
             raise _PowerCut
 
         with self.assertRaises(_PowerCut):
-            self._run_with(stage, _stop)
+            self._run_with(stage, _stop, **more)
+
+    def _filed(self, backup_id: str) -> dict:
+        return json.loads((self.dest_dir / "failed" / backup_id / "failure_report.json").read_text("utf-8"))
 
     def _reconcile(self) -> tuple[str, ...]:
         return backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root)
@@ -2798,6 +2801,59 @@ class ProtectedBackupTests(unittest.TestCase):
                     if prior != "damaged owner":
                         self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
                         self.assertEqual("failed/bk-b/payload/db/snapshot.pgdump" in _tree(self.dest_dir), kept)
+
+    def test_an_interrupted_run_is_reported_with_its_own_mode_and_scope(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        head = _tree(self.dest_dir)
+        for mode, db_scope in (("quiet", "authoritative"), ("quiet", "full"), ("online", "authoritative"), ("online", "full")):
+            def _kind() -> dict:       # a guard serves one run
+                return {"mode": mode, "db_scope": db_scope, "deletion_freeze": _StrictFreezeGuard() if mode == "online" else None}
+
+            for stage, error_stage, files in (("preflight", "preflight", 0), ("write_blobs", "write_blobs", 1), ("before_verify", "verifying", 11)):
+                for previous in (head, {}):
+                    with self.subTest(mode=mode, db_scope=db_scope, stage=stage, previous=bool(previous)):
+                        self._restore_media(previous)
+                        self._cut_power(stage, **_kind())
+                        left = self._in_run("writing/bk-b")
+                        self.assertEqual(len(left), files)
+                        if stage == "before_verify":
+                            manifest = json.loads((self.dest_dir / "writing/bk-b/manifest.json").read_text("utf-8"))
+                            self.assertEqual((manifest["mode"], manifest["db_scope"]), (mode, db_scope))
+                        self.assertEqual(self._reconcile(), ("bk-b",))
+                        report = self._filed("bk-b")
+                        self.assertEqual((report["mode"], report["db_scope"], report["error_code"], report["error_stage"]), (mode, db_scope, "INTERRUPTED", error_stage))
+                        # What goes is decided as before: only a complete run, and only next to a whole backup.
+                        self.assertEqual(self._in_run("failed/bk-b"), {} if previous and stage == "before_verify" else left)
+                        self.assertEqual({k: v for k, v in _tree(self.dest_dir).items() if not k.startswith("failed/")}, previous)
+                        self.assertEqual(self._verify().ok, bool(previous))
+
+            # The next backup files it too, and is itself of another kind.
+            with self.subTest("filed by the next backup", mode=mode, db_scope=db_scope):
+                self._restore_media(head)
+                self._cut_power("write_blobs", **_kind())
+                other = "full" if db_scope == "authoritative" else "authoritative"
+                rep = self._run_backup(backup_id="bk-c", db_scope=other)
+                self.assertEqual((rep.state, rep.mode, rep.db_scope, rep.reconciled_interrupted), ("verified", "quiet", other, ("bk-b",)))
+                self.assertEqual((self._filed("bk-b")["mode"], self._filed("bk-b")["db_scope"]), (mode, db_scope))
+
+    def test_an_interrupted_run_that_does_not_say_its_mode_or_scope_is_reported_unknown(self) -> None:
+        self._cut_power("before_verify", db_scope="full")
+        media = _tree(self.dest_dir)
+        state = json.loads(media["writing/bk-b/state.json"])
+        before = {k: v for k, v in state.items() if k not in ("mode", "db_scope")}       # what earlier versions wrote
+        for label, doc, expected in (
+            ("an earlier version", before, ("unknown", "unknown")), ("only the mode", {**before, "mode": "quiet"}, ("quiet", "unknown")),
+            ("other words", {**state, "mode": CANARY_TEXT, "db_scope": "everything"}, ("unknown", "unknown")),
+            ("other types", {**state, "mode": ["quiet"], "db_scope": {"full": CANARY_TEXT}}, ("unknown", "unknown")),
+            ("swapped", {**state, "mode": "full", "db_scope": "quiet"}, ("unknown", "unknown")), ("control", state, ("quiet", "full")),
+        ):
+            with self.subTest(label):
+                self._restore_media({**media, "writing/bk-b/state.json": json.dumps(doc).encode()})
+                left = self._in_run("writing/bk-b")
+                self.assertEqual((len(left), self._reconcile()), (11, ("bk-b",)))
+                self.assertEqual((self._filed("bk-b")["mode"], self._filed("bk-b")["db_scope"]), expected)
+                self.assertNotIn(CANARY_TEXT, json.dumps(self._filed("bk-b"), ensure_ascii=False))
+                self.assertEqual(self._in_run("failed/bk-b"), left)       # it is the only copy, whatever its state.json says
 
     def test_a_second_interruption_leaves_the_decision_to_the_next_backup(self) -> None:
         self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
@@ -3448,6 +3504,168 @@ class ProtectedBackupTests(unittest.TestCase):
                 self.assertEqual((rep.error_code, rep.error_details["slot"], rep.known_good_preserved), ("HANDFILE_UNREADABLE", "checklist", True))
                 self.assertNotIn(CANARY_PRIVATE_SEG, json.dumps(rep.to_dict()))
         self.assertEqual(self._run_backup(sources=sources).state, "verified")
+
+    def test_a_source_that_cannot_be_read_is_not_reported_as_the_destination(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        head, real_open = _tree(self.dest_dir), Path.open
+        blob_rel, batch_rel = blob_key(self.snapshot.blobs[1].sha256), self.snapshot.batches[0].object_key
+        blob, batch = self.archive_dir / blob_rel, self.archive_dir / batch_rel
+
+        def _failing_on(call: int, method: str, exc: OSError, base: type):
+            """A file of this kind whose nth read or write fails."""
+            calls = iter(range(1, call + 1))
+
+            def _call(fp, *args):
+                if next(calls, None) == call:
+                    raise exc
+                return getattr(base, method)(fp, *args)
+
+            return type("_Failing", (base,), {method: _call})
+
+        def _source(path: Path, error: int, read: int = 0):
+            """Opening this file fails, or its nth read."""
+            exc = OSError(error, "synthetic", str(path))
+
+            def _open(p: Path, *args, **kwargs):
+                if p != path:
+                    return real_open(p, *args, **kwargs)
+                if not read:
+                    raise exc
+                return _failing_on(read, "read", exc, io.BufferedReader)(io.FileIO(p))
+
+            return mock.patch.object(Path, "open", _open)
+
+        def _error(error: int, when=lambda *args, **kwargs: True, real=None):
+            """Fails in place of real for what `when` picks."""
+            def _call(*args, **kwargs):
+                if when(*args, **kwargs):
+                    raise OSError(error, "synthetic", str(self.root))
+                return real(*args, **kwargs)
+
+            return _call
+
+        def _is_copying(path: Path):
+            """Whether it is this path, once the dump is there: only the copy still comes to it."""
+            return lambda p, **kwargs: str(p) == str(path) and (self.dest_dir / "writing/bk-b" / backup.DB_RELPATH).exists()
+
+        def _provider(stream=None, *, before=None, after=None):
+            """A database whose dump, or which itself, fails."""
+            def _capture(provider, prepare, consume_dump):
+                before and before()
+                prepare(provider.snapshot)
+                consume_dump(stream() if stream else io.BytesIO(provider.dump_bytes))
+                after and after()
+                return provider.snapshot
+
+            return mock.patch.object(_SyntheticSnapshotProvider, "capture", _capture)
+
+        def _dump(read: int, error: int):
+            return lambda: _failing_on(read, "read", OSError(error, "synthetic", str(self.root)), io.BytesIO)(self.dump_bytes)
+
+        @contextmanager
+        def _destination(folder: str, error: int, write: int):
+            """The nth write of the first new file in this folder of the payload fails."""
+            real_os_open, real_fdopen, new = os.open, os.fdopen, []
+
+            def _open(path, flags, *args, **kwargs):
+                fd = real_os_open(path, flags, *args, **kwargs)
+                if flags & os.O_CREAT and str(path).startswith(f"writing/bk-b/payload/{folder}/"):
+                    new.append(fd)
+                return fd
+
+            def _fdopen(fd: int, *args, **kwargs):
+                if fd not in new:
+                    return real_fdopen(fd, *args, **kwargs)
+                new[:] = [-1]
+                return _failing_on(write, "write", OSError(error, "synthetic", str(self.dest_dir)), io.BufferedWriter)(io.FileIO(fd, "wb"))
+
+            with mock.patch.object(os, "open", _open), mock.patch.object(os, "fdopen", _fdopen):
+                yield
+
+        @contextmanager
+        def _locked(path: Path):
+            before = path.stat().st_mode
+            path.chmod(0)
+            try:
+                yield
+            finally:
+                path.chmod(before)
+
+        source, database, destination = "SOURCE_FILE_UNREADABLE", "DB_DUMP_FAILED", "DESTINATION_UNAVAILABLE"
+        blob_folder, real_size, real_stat, real_lstat, real_state = blob_rel.rpartition("/")[0], BlobStore.size, Path.stat, os.lstat, backup._replace_state
+        blob_id, batch_id = f"blob:{self.snapshot.blobs[1].sha256[:16]}", f"batch:{self.snapshot.batches[0].batch_sha256[:16]}"
+        cases = [
+            ("blob open", lambda: _source(blob, errno.EACCES), source, errno.EACCES, blob_id),
+            ("blob gone", lambda: _source(blob, errno.ENOENT), source, errno.ENOENT, blob_id),
+            ("blob first read", lambda: _source(blob, errno.EIO, 1), source, errno.EIO, blob_id),
+            ("blob later read", lambda: _source(blob, errno.EIO, 3), source, errno.EIO, blob_id),
+            ("source volume replaced", lambda: _source(blob, errno.ESTALE, 3), source, errno.ESTALE, blob_id),       # would be DESTINATION_REPLACED
+            ("batch open", lambda: _source(batch, errno.EACCES), source, errno.EACCES, batch_id),
+            ("batch later read", lambda: _source(batch, errno.EIO, 2), source, errno.EIO, batch_id),
+            # Looked up, at the consistent point and again for the copy.
+            ("blob size", lambda: mock.patch.object(BlobStore, "size", _error(errno.EACCES, lambda _, key: key == blob_rel, real_size)), source, errno.EACCES, blob_id),
+            ("batch lookup", lambda: mock.patch.object(Path, "stat", _error(errno.EACCES, lambda p, **kwargs: p == batch, real_stat)), source, errno.EACCES, batch_id),
+            ("archive offline", lambda: mock.patch.object(BlobStore, "size", side_effect=Offline("synthetic")), source, None, f"blob:{self.snapshot.blobs[0].sha256[:16]}"),
+            ("blob lookup at the copy", lambda: mock.patch.object(os, "lstat", _error(errno.EACCES, _is_copying(blob), real_lstat)), source, errno.EACCES, blob_id),
+            ("batch lookup at the copy", lambda: mock.patch.object(os, "lstat", _error(errno.EIO, _is_copying(batch), real_lstat)), source, errno.EIO, batch_id),
+            ("migration scripts", lambda: mock.patch.object(backup, "_sql_dir_tables", _error(errno.EACCES)), "INVENTORY_CONTRACT_ERROR", errno.EACCES, None),
+            # The database: its dump, which a write reads, and the provider itself.
+            ("dump first read", lambda: _provider(_dump(1, errno.EACCES)), database, errno.EACCES, None),
+            ("dump later read", lambda: _provider(_dump(3, errno.ESTALE)), database, errno.ESTALE, None),
+            ("provider before the dump", lambda: _provider(before=_error(errno.EACCES)), database, errno.EACCES, None),
+            ("provider after the dump", lambda: _provider(after=_error(errno.ENOSPC)), database, errno.ENOSPC, None),       # would be INSUFFICIENT_SPACE
+            # Controls. The destination takes each chunk while the source is still open and being read, and all of the dump inside the provider's own call.
+            ("destination first write", lambda: _destination(blob_folder, errno.EACCES, 1), destination, errno.EACCES, None),
+            ("destination later write", lambda: _destination(blob_folder, errno.EIO, 3), destination, errno.EIO, None),
+            ("destination full", lambda: _destination(blob_folder, errno.ENOSPC, 3), "INSUFFICIENT_SPACE", errno.ENOSPC, None),
+            ("destination first write of the dump", lambda: _destination("db", errno.EACCES, 1), destination, errno.EACCES, None),
+            ("destination full at the dump", lambda: _destination("db", errno.ENOSPC, 3), "INSUFFICIENT_SPACE", errno.ENOSPC, None),
+            ("destination space", lambda: mock.patch.object(shutil, "disk_usage", _error(errno.EACCES)), destination, errno.EACCES, None),
+            *((f"destination state at {stage}", lambda stage=stage: mock.patch.object(
+                backup, "_replace_state", _error(errno.EACCES, lambda *_, **state: state.get("stage") == stage, real_state)), destination, errno.EACCES, None)
+              for stage in ("consistent_point", "write_db")),
+        ]
+        if os.geteuid():       # root may open anything
+            cases += [("blob really locked", lambda: _locked(blob), source, errno.EACCES, blob_id),
+                      ("folder really locked", lambda: _locked(blob.parent), source, errno.EACCES, blob_id)]
+        for label, broken, code, error, artifact_id in cases:
+            with self.subTest(label):
+                self._restore_media(head)
+                with mock.patch.object(backup, "HASH_CHUNK_BYTES", 16), broken():
+                    rep = self._run_backup(backup_id="bk-b")
+                self.assertEqual((rep.state, rep.error_code, rep.retryable, rep.error_details["errno"], rep.error_details.get("artifact_id")), ("failed", code, True, error, artifact_id))
+                self.assertEqual((rep.known_good_backup_id, rep.known_good_preserved, rep.recovery_required), ("bk-a", True, False))
+                filed = self._filed("bk-b")
+                self.assertEqual(filed, json.loads(json.dumps(rep.to_dict())))
+                for private in (CANARY_PRIVATE_SEG, str(self.root), "synthetic"):
+                    self.assertNotIn(private, json.dumps(filed, ensure_ascii=False) + backup.format_report(rep))
+                self.assertEqual(self._in_run("failed/bk-b"), {})
+                self.assertEqual({k: v for k, v in _tree(self.dest_dir).items() if not k.startswith("failed/")}, head)
+                self.assertTrue(self._verify("bk-a").ok)
+                self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+
+        # Before there is a run: whether the destination overlaps a source is not known if the source cannot be looked up.
+        self._restore_media(head)
+        with mock.patch.object(Path, "stat", _error(errno.EACCES, lambda p, **kwargs: p == self.secretary_dir, real_stat)):
+            rep = self._run_backup(backup_id="bk-b")
+        self.assertEqual((rep.error_code, rep.error_stage, rep.retryable, rep.error_details["errno"]), (source, "preflight", True, errno.EACCES))
+        self.assertNotIn(CANARY_PRIVATE_SEG, json.dumps(rep.to_dict(), ensure_ascii=False))
+        self.assertEqual(_tree(self.dest_dir), head)
+        self.assertEqual(self._run_backup(backup_id="bk-b").state, "verified")
+
+    def test_both_space_checks_count_the_files_as_they_are_in_the_archive(self) -> None:
+        archived = {bt.batch_sha256: (self.archive_dir / bt.object_key).stat().st_size for bt in self.snapshot.batches}
+        self.assertNotEqual(sum(archived.values()), sum(bt.byte_size for bt in self.snapshot.batches))       # an erase made one of them smaller
+        files = sum(archived.values()) + sum(b.byte_size for b in self.snapshot.blobs) + sum(p.stat().st_size for p in self.sources.handfiles.values())
+        for label, enough_before, payload in (("before the dump", 0, len(self.dump_bytes) + files), ("after the dump", 1, files)):
+            for missing in (1, 0):
+                with self.subTest(label, missing=missing):
+                    answers = [1 << 40] * enough_before + [payload + 4096 - missing]
+                    rep = self._run_backup(backup_id=f"bk-{enough_before}-{missing}", safety_margin=1.0, space_probe=lambda _: answers.pop(0) if answers else 1 << 40)
+                    if missing:
+                        self.assertEqual((rep.error_code, rep.error_details["required_bytes"], rep.error_details["shortfall_bytes"]), ("INSUFFICIENT_SPACE", payload + 4096, 1))
+                    else:
+                        self.assertEqual(rep.state, "verified", rep.error_summary)
 
     def test_a_report_says_which_optional_files_are_not_in_the_backup(self) -> None:
         def _said(report) -> list[str]:

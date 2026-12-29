@@ -88,7 +88,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import cache, partial
@@ -102,7 +102,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from . import handfile, ingest
-from .blobstore import BlobStore, Offline, blob_key, sync
+from .blobstore import BlobStore, blob_key, sync
 from .config import PATHS, ROOT, Settings
 from .db import SQL_DIR as DEFAULT_SQL_DIR
 from .errors import where
@@ -493,7 +493,8 @@ def resolve_db_inventory(
         _fail("SCHEMA_INVENTORY_MISMATCH", "schema_version disagrees with max applied migration.", "consistent_point",
               schema_version=schema_version, max_applied=max(applied, default=0))
 
-    max_sql, sql_tables = _sql_dir_tables(sql_dir)
+    with _source_io("INVENTORY_CONTRACT_ERROR", "A local migration script could not be read.", "consistent_point"):
+        max_sql, sql_tables = _sql_dir_tables(sql_dir)
     if max_sql not in SUPPORTED_SCHEMA_VERSIONS:
         _fail("UNSUPPORTED_SCHEMA_VERSION", "Local SQL migrations contain unsupported schema version.", "consistent_point", sql_max_version=max_sql)
     skipped = {v for v in _sql_scripts(sql_dir) if v <= schema_version} - applied
@@ -1071,6 +1072,16 @@ def _sanitized_io(stage: str):
         raise _classify_os_error(exc, stage) from None
 
 
+@contextmanager
+def _source_io(code: str, summary: str, stage: str, **details: Any):
+    """The same around work on a source alone. An OSError that nothing names counts as the destination's, so the source's are named here,
+    where nothing but the source is touched. Never put it around a write: for reads that a write drives, see ``_chunks``."""
+    try:
+        yield
+    except OSError as exc:
+        _fail(code, summary, stage, retryable=True, cause=exc, **details, errno=exc.errno, where=where(exc))
+
+
 def validate_destination(
     destination: str | Path | None, *, sources: BackupSources | None = None,
     repo_root: Path = ROOT, media_probe: Callable[[Path], bool] | None = None,
@@ -1100,12 +1111,13 @@ def validate_destination(
     if _paths_overlap(resolved, repo_root.resolve()):
         _fail("REPO_DESTINATION_FORBIDDEN", "Backup destination must be outside the project working tree.")
     if sources is not None:
-        for item in (p for p in (sources.blob_dir, sources.secretary_dir, sources.errand_dir) if p is not None):
-            if _paths_overlap(resolved, item.resolve() if item.exists() else item.absolute()):
-                _fail("SOURCE_DESTINATION_OVERLAP", "Destination must not overlap source archive or secret dirs.")
-        for hf in sources.handfiles.values():
-            if hf is not None and (hf.resolve() if hf.exists() else hf.absolute()).is_relative_to(resolved):
-                _fail("SOURCE_DESTINATION_OVERLAP", "Destination must not contain source handfile paths.")
+        with _source_io("SOURCE_FILE_UNREADABLE", "A configured source path could not be looked up, so it is not known whether the destination overlaps it.", "preflight"):
+            for item in (p for p in (sources.blob_dir, sources.secretary_dir, sources.errand_dir) if p is not None):
+                if _paths_overlap(resolved, item.resolve() if item.exists() else item.absolute()):
+                    _fail("SOURCE_DESTINATION_OVERLAP", "Destination must not overlap source archive or secret dirs.")
+            for hf in sources.handfiles.values():
+                if hf is not None and (hf.resolve() if hf.exists() else hf.absolute()).is_relative_to(resolved):
+                    _fail("SOURCE_DESTINATION_OVERLAP", "Destination must not contain source handfile paths.")
     return resolved, _destination_fingerprint(resolved)
 
 
@@ -1119,8 +1131,10 @@ def _encode_json(payload: Mapping[str, Any]) -> bytes:
     return json.dumps(payload, sort_keys=True, indent=2, ensure_ascii=False).encode("utf-8") + b"\n"
 
 
-def _chunks(stream: BinaryIO) -> Iterator[bytes]:
-    return iter(lambda: stream.read(HASH_CHUNK_BYTES), b"")
+def _chunks(stream: BinaryIO, reading: AbstractContextManager[Any] = nullcontext()) -> Iterator[bytes]:
+    """A generator runs only while its next chunk is fetched and never sees what its consumer raises, so ``reading`` covers the reads alone."""
+    with reading:
+        yield from iter(lambda: stream.read(HASH_CHUNK_BYTES), b"")
 
 
 def _mark(st: os.stat_result) -> tuple[int, int, int]:
@@ -1365,8 +1379,8 @@ class BackupReport:
     backup_id: str
     state: BackupState
     destination_fingerprint: str | None
-    mode: BackupMode
-    db_scope: DbScope
+    mode: BackupMode | Literal["unknown"]
+    db_scope: DbScope | Literal["unknown"]
     protection_mode: str
     started_at_utc: str
     finished_at_utc: str
@@ -1389,6 +1403,12 @@ class BackupReport:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _reportable_scope(claimed: Mapping[str, Any]) -> dict[str, Any]:
+    """The mode and db_scope that a caller or a state.json names, "unknown" for anything else. Only reports repeat them; they permit nothing."""
+    mode, db_scope = claimed.get("mode"), claimed.get("db_scope")
+    return {"mode": mode if mode in ("quiet", "online") else "unknown", "db_scope": db_scope if db_scope in ("authoritative", "full") else "unknown"}
 
 
 def _state_doc(dest_fp: str, backup_id: str, state: BackupState, **extra: Any) -> dict[str, Any]:
@@ -1475,7 +1495,7 @@ def _absent_handfiles(slots: Iterable[str]) -> list[str]:
 def _read_stable_handfile_bytes(path: Path, slot: str) -> tuple[bytes, str]:
     """Read a handfile byte-for-byte (preserving UTF-8 BOM & line endings) with settle check."""
     for _ in range(HANDFILE_STABLE_RETRIES):
-        try:
+        with _source_io("HANDFILE_UNREADABLE", f"Handfile '{slot}' could not be read.", "consistent_point", slot=slot):
             st_a = os.lstat(path)
             if stat.S_ISLNK(st_a.st_mode):
                 _fail("SECRET_MATERIAL_FORBIDDEN", f"Refusing symlinked handfile '{slot}'.", "consistent_point", slot=slot)
@@ -1483,10 +1503,6 @@ def _read_stable_handfile_bytes(path: Path, slot: str) -> tuple[bytes, str]:
                 _fail("HANDFILE_UNREADABLE", f"Handfile '{slot}' is not a regular file.", "consistent_point", slot=slot)
             raw = path.read_bytes()
             st_b = os.lstat(path)
-        except BackupFailure:
-            raise
-        except OSError as exc:
-            _fail("HANDFILE_UNREADABLE", f"Handfile '{slot}' could not be read.", "consistent_point", retryable=True, cause=exc, slot=slot, where=where(exc))
         same = (st_a.st_ino, st_a.st_size, st_a.st_mtime_ns) == (st_b.st_ino, st_b.st_size, st_b.st_mtime_ns)
         if same and not (0 <= time.time() - st_b.st_mtime < handfile.SETTLE):
             if raw.count(0):
@@ -1851,8 +1867,8 @@ def _reconcile_interrupted_locked(media: _Media, contract: InventoryContract, *,
     for name, state in proven.items():
         now_utc, started, stage = _format_utc(_now_utc(clock)), state.get("started_at_utc"), state.get("stage")
         orphan_report = BackupReport(
-            name, "failed", media.fp, "quiet", "authoritative", SUPPORTED_PROTECTION_MODE,
-            _format_utc(_parse_utc(started)) if _is_utc(started) else now_utc, now_utc,
+            name, "failed", media.fp, **_reportable_scope(state), protection_mode=SUPPORTED_PROTECTION_MODE,
+            started_at_utc=_format_utc(_parse_utc(started)) if _is_utc(started) else now_utc, finished_at_utc=now_utc,
             error_code="INTERRUPTED", error_stage=stage if stage in _RUN_STAGES else "unknown",
             error_summary="Previous backup run was interrupted while in writing state and quarantined.",
             retryable=True, known_good_preserved=False,
@@ -2559,24 +2575,31 @@ def _check_space(media: _Media, payload_bytes: int, safety_margin: float, min_ov
               available_bytes=available, required_bytes=required, shortfall_bytes=required - available, safety_margin=safety_margin)
 
 
-def _validate_source_inventory(sources: BackupSources, store: BlobStore, snap: DatabaseSnapshot, prepared_hfs: tuple[_PreparedHandfile, ...]) -> int:
-    est, root_resolved = max(0, int(snap.estimated_dump_bytes)), sources.blob_dir.resolve()
+def _archived_size(store: BlobStore, root: Path, key: str, artifact_id: str) -> int | None:
+    """How large a file of the archive really is, None if it is not there. root: the archive, resolved."""
+    with _source_io("SOURCE_FILE_UNREADABLE", f"Source file for {artifact_id} could not be looked up.", "consistent_point", artifact_id=artifact_id):
+        src = store.root / key
+        if src.is_symlink() or (src.exists() and not src.resolve().is_relative_to(root)):
+            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing symlink or out-of-archive source path.", "consistent_point", artifact_id=artifact_id)
+        return store.size(key)
+
+
+def _validate_source_inventory(store: BlobStore, snap: DatabaseSnapshot, prepared_hfs: tuple[_PreparedHandfile, ...]) -> int:
+    """Require every file that the database lists. Returns the bytes that all files of the backup take beside the dump, by their real sizes."""
+    total, root = 0, store.root.resolve()
     seen_blobs: set[str] = set()
     for b in snap.blobs:
         if not _is_sha(b.sha256) or b.sha256 in seen_blobs or not _is_count(b.byte_size) or not _BLOB_KEY_RE.fullmatch(blob_key(b.sha256)):
             _fail("INVALID_BLOB_RECORD", "Invalid or duplicate blob entry in DB inventory.", "consistent_point")
         seen_blobs.add(b.sha256)
-        bkey = blob_key(b.sha256)
-        src = sources.blob_dir / bkey
-        if src.is_symlink() or (src.exists() and not src.resolve().is_relative_to(root_resolved)):
-            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing symlink or out-of-archive blob path.", "consistent_point", artifact_id=f"blob:{b.sha256[:16]}")
-        actual_sz = store.size(bkey)
+        artifact_id = f"blob:{b.sha256[:16]}"
+        actual_sz = _archived_size(store, root, blob_key(b.sha256), artifact_id)
         if actual_sz is None:
-            _fail("SOURCE_BLOB_MISSING", "Authoritative blob missing from archive.", "consistent_point", artifact_id=f"blob:{b.sha256[:16]}")
+            _fail("SOURCE_BLOB_MISSING", "Authoritative blob missing from archive.", "consistent_point", artifact_id=artifact_id)
         if actual_sz != b.byte_size:
             _fail("SOURCE_BLOB_SIZE_MISMATCH", "Authoritative blob size disagrees with DB.", "consistent_point",
-                  artifact_id=f"blob:{b.sha256[:16]}", expected_bytes=b.byte_size, actual_bytes=actual_sz)
-        est += actual_sz
+                  artifact_id=artifact_id, expected_bytes=b.byte_size, actual_bytes=actual_sz)
+        total += actual_sz
 
     seen_batches: set[str] = set()
     for bt in snap.batches:
@@ -2586,32 +2609,35 @@ def _validate_source_inventory(sources: BackupSources, store: BlobStore, snap: D
         ):
             _fail("INVALID_BATCH_RECORD", "Invalid or duplicate batch entry in DB inventory.", "consistent_point")      # what is no digest can say anything
         seen_batches.add(bt.batch_sha256)
-        src = sources.blob_dir / bt.object_key
-        if src.is_symlink() or (src.exists() and not src.resolve().is_relative_to(root_resolved)):
-            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing symlink or out-of-archive batch path.", "consistent_point", artifact_id=f"batch:{bt.batch_sha256[:16]}")
-        actual_sz = store.size(bt.object_key)
+        artifact_id = f"batch:{bt.batch_sha256[:16]}"
+        actual_sz = _archived_size(store, root, bt.object_key, artifact_id)
         if actual_sz is None:
-            _fail("SOURCE_BATCH_MISSING", "Authoritative batch missing from archive.", "consistent_point", artifact_id=f"batch:{bt.batch_sha256[:16]}")
-        est += actual_sz
-    return est + sum(len(hf.raw_bytes) for hf in prepared_hfs if hf.present and hf.raw_bytes is not None)
+            _fail("SOURCE_BATCH_MISSING", "Authoritative batch missing from archive.", "consistent_point", artifact_id=artifact_id)
+        total += actual_sz
+    return total + sum(len(hf.raw_bytes) for hf in prepared_hfs if hf.present and hf.raw_bytes is not None)
 
 
 def _stream_verified_source_file(
-    path: Path, store: Callable[[Iterable[bytes]], _WrittenArtifact], artifact_id: str, *,
+    sources: BackupSources, key: str, store: Callable[[Iterable[bytes]], _WrittenArtifact], artifact_id: str, *,
     expected_sha256: str, expected_size: int | None = None, mismatch_code: str = "SOURCE_HASH_MISMATCH",
 ) -> _WrittenArtifact:
-    opaque = _opaque_label(artifact_id)
-    try:
-        st_before = os.lstat(path)
-    except OSError as exc:
-        _fail("SOURCE_FILE_MISSING", f"Required source file for {opaque} is missing.", "write_artifacts", retryable=True, cause=exc, artifact_id=opaque, errno=exc.errno)
+    path, opaque = sources.blob_dir / key, _opaque_label(artifact_id)
+    reading = partial(_source_io, "SOURCE_FILE_UNREADABLE", f"Source file for {opaque} could not be read.", "write_artifacts", artifact_id=opaque)
+    with reading():
+        _assert_not_secret_path(path, sources, opaque)
+        try:
+            st_before = os.lstat(path)
+        except FileNotFoundError as exc:
+            _fail("SOURCE_FILE_MISSING", f"Required source file for {opaque} is missing.", "write_artifacts", retryable=True, cause=exc, artifact_id=opaque, errno=exc.errno)
     if stat.S_ISLNK(st_before.st_mode) or not stat.S_ISREG(st_before.st_mode):
         _fail("SECRET_MATERIAL_FORBIDDEN", f"Refusing symlink or non-regular source file for {opaque}.", "write_artifacts", artifact_id=opaque)
     if expected_size is not None and st_before.st_size != expected_size:
         _fail("SOURCE_SIZE_MISMATCH", f"Source file size mismatch for {opaque}.", "write_artifacts", artifact_id=opaque, expected_bytes=expected_size, actual_bytes=st_before.st_size)
 
-    with path.open("rb") as fp:
-        stats = store(_chunks(fp))
+    with reading():
+        fp = path.open("rb")
+    with fp:
+        stats = store(_chunks(fp, reading()))
 
     try:
         st_after = os.lstat(path)
@@ -2638,10 +2664,8 @@ def _judge_batches(sources: BackupSources, snap: DatabaseSnapshot, notices: list
         _fail("BATCH_EVIDENCE_MISSING", "The snapshot cannot say which lines of an erased batch may survive.", "consistent_point", batches=len(doubtful))
 
     def read(bt: BatchRecord) -> bytes:
-        try:
+        with _source_io("SOURCE_BATCH_MISSING", "Authoritative batch could not be read.", "consistent_point"):
             return (sources.blob_dir / bt.object_key).read_bytes()
-        except OSError as exc:
-            _fail("SOURCE_BATCH_MISSING", "Authoritative batch could not be read.", "consistent_point", retryable=True, cause=exc, where=where(exc))
 
     uncertain = 0
     for bt, sha, problem, unrecorded in snap.check_batches(doubtful, read) if doubtful and snap.check_batches else ():
@@ -2711,13 +2735,13 @@ def create_backup(
     notices: list[str] = []
     stage = "preflight"
     facts: dict[str, Any] = {}       # what every report of this run can already say, filled in as it is learned
+    begun = {"started_at_utc": started_at, **_reportable_scope({"mode": mode, "db_scope": db_scope})}       # in every report, and in state.json for whoever finds the run interrupted
 
     def _report(state: BackupState, **more: Any) -> BackupReport:
         return BackupReport(**{
             "backup_id": run_id if _is_id(run_id) else "invalid", "state": state, "destination_fingerprint": None,
-            "mode": mode if mode in ("quiet", "online") else "unknown", "db_scope": db_scope if db_scope in ("authoritative", "full") else "unknown",
             "protection_mode": SUPPORTED_PROTECTION_MODE if isinstance(protection, ProtectionConfig) and protection.mode == SUPPORTED_PROTECTION_MODE else "unknown",
-            "started_at_utc": started_at, "finished_at_utc": _format_utc(_now_utc(clock)), "notices": tuple(notices), **facts, **more,
+            "finished_at_utc": _format_utc(_now_utc(clock)), "notices": tuple(notices), **begun, **facts, **more,
         })
 
     def _failed(exc: BaseException, **more: Any) -> BackupReport:
@@ -2770,7 +2794,7 @@ def create_backup(
 
                     def _step(name: str, *, state_stage: str | None = None) -> None:
                         _assert_freeze(state_stage or name)
-                        _replace_state(media, run, ("writing",), stage, "writing", stage=state_stage or name, started_at_utc=started_at, updated_at_utc=_format_utc(_now_utc(clock)))
+                        _replace_state(media, run, ("writing",), stage, "writing", stage=state_stage or name, **begun, updated_at_utc=_format_utc(_now_utc(clock)))
                         _emit(name, run)
 
                     read_head = partial(_verify_head, media, contract=contract, protection=protection, clock=clock)
@@ -2794,13 +2818,11 @@ def create_backup(
                     with media.new_folder(run):
                         owned = True
                         media.write_json(f"{run}/state.json", _state_doc(
-                            media.fp, run_id, "writing", stage="preflight", started_at_utc=started_at, updated_at_utc=_format_utc(_now_utc(clock))))
+                            media.fp, run_id, "writing", stage="preflight", **begun, updated_at_utc=_format_utc(_now_utc(clock))))
                     _emit("preflight", run)
                     media.mkdir(f"{run}/payload")
-                    try:
+                    with _source_io("SOURCE_ARCHIVE_UNAVAILABLE", "Source archive directory is missing or offline.", "consistent_point"):
                         store = BlobStore(str(sources.blob_dir))
-                    except (FileNotFoundError, Offline, OSError) as exc:
-                        _fail("SOURCE_ARCHIVE_UNAVAILABLE", "Source archive directory is missing or offline.", "consistent_point", retryable=True, cause=exc, where=where(exc))
 
                     point: dict[str, Any] = {}       # what is learned while the snapshot's transaction is open
 
@@ -2809,7 +2831,10 @@ def create_backup(
                         if mode == "online" and not deletion_freeze.active:
                             _fail("DELETION_FREEZE_REQUIRED", "Deletion-freeze guard is not active upon entering online consistent point.")
                         guard_entered_dt = _now_utc(clock)
+                        from_db = partial(_source_io, "DB_DUMP_FAILED", "The database snapshot or its dump could not be read.", "write_db")
 
+                        # The provider calls these two, and all that they do at the destination is named as such before it could pass for the provider's.
+                        @_sanitized_io("consistent_point")
                         def _prepare_point(snap: DatabaseSnapshot) -> DbDumpPlan:
                             _step("consistent_point")
                             facts["schema_version"] = snap.schema_version
@@ -2821,10 +2846,8 @@ def create_backup(
                             _check_synonym_seed(contract, snap)
                             if unscripted := sorted(set(snap.applied_migrations) - _sql_scripts(sql_dir).keys()):
                                 notices.append(f"applied_migrations_without_local_script={unscripted}: recorded in manifest.")
-                            try:
+                            with _source_io("SOURCE_ARCHIVE_UNAVAILABLE", "Failed to inspect archive tmp dir.", "consistent_point"):
                                 tmp_marks = sum(name.startswith(ingest.PENDING) for name in os.listdir(store.tmp_dir()))      # glob hides a folder it may not list
-                            except OSError as exc:
-                                _fail("SOURCE_ARCHIVE_UNAVAILABLE", "Failed to inspect archive tmp dir.", "consistent_point", retryable=True, cause=exc, errno=exc.errno, where=where(exc))
                             pending = {**asdict(snap.pending), "tmp_batch_marks": tmp_marks}
                             if mode == "quiet" and any(n for queue, n in pending.items() if queue != "screenpipe_ranges"):
                                 _fail("PENDING_QUEUE_NOT_CLEAN", "Quiet consistent point requires zero pending queues.", "consistent_point", retryable=True, **pending)
@@ -2835,40 +2858,36 @@ def create_backup(
 
                             hfs = _prepare_handfiles(sources, snap)
                             notices.extend(_absent_handfiles(hf.slot for hf in hfs if not hf.present))
-                            _check_space(media, _validate_source_inventory(sources, store, snap, hfs), safety_margin, min_overhead_bytes, space_probe, "space_check")
-                            point.update(snapshot=snap, resolved=resolved, pending=pending, handfiles=hfs, batches=_judge_batches(sources, snap, notices))
+                            files_bytes = _validate_source_inventory(store, snap, hfs)
+                            _check_space(media, max(0, int(snap.estimated_dump_bytes)) + files_bytes, safety_margin, min_overhead_bytes, space_probe, "space_check")
+                            point.update(snapshot=snap, resolved=resolved, pending=pending, handfiles=hfs, files_bytes=files_bytes, batches=_judge_batches(sources, snap, notices))
                             return resolved.dump_plan()
 
+                        @_sanitized_io("write_db")
                         def _consume_dump(dump_stream: BinaryIO) -> None:
                             _step("write_db")
-                            if _store("db:snapshot", "db", DB_RELPATH, _chunks(dump_stream)).byte_size <= 0:
+                            if _store("db:snapshot", "db", DB_RELPATH, _chunks(dump_stream, from_db())).byte_size <= 0:
                                 _fail("EMPTY_DB_DUMP", "Database snapshot dump is zero bytes; refusing to proceed.", "write_db", retryable=True)
 
-                        snapshot_provider.capture(_prepare_point, _consume_dump)
+                        with from_db():
+                            snapshot_provider.capture(_prepare_point, _consume_dump)
                         if not point or not artifacts:
                             _fail("SNAPSHOT_INCOMPLETE", "Snapshot provider returned without a complete dump.", "write_db")
 
                         snapshot, resolved, prepared_hfs = point["snapshot"], point["resolved"], point["handfiles"]       # the one that was checked
-                        remaining = (
-                            sum(b.byte_size for b in snapshot.blobs)
-                            + sum(store.size(bt.object_key) or 0 for bt in snapshot.batches)
-                            + sum(len(hf.raw_bytes or b"") for hf in prepared_hfs if hf.present)
-                        )
-                        _check_space(media, remaining, safety_margin, min_overhead_bytes, space_probe, "space_check")
+                        _check_space(media, point["files_bytes"], safety_margin, min_overhead_bytes, space_probe, "space_check")
 
                         _step("write_blobs")
                         for b in snapshot.blobs:
                             bkey = blob_key(b.sha256)
-                            _assert_not_secret_path(sources.blob_dir / bkey, sources, f"blob:{b.sha256[:16]}")
-                            _stream_verified_source_file(sources.blob_dir / bkey, partial(_store, f"blob:{b.sha256}", "blob", f"payload/{bkey}"),
+                            _stream_verified_source_file(sources, bkey, partial(_store, f"blob:{b.sha256}", "blob", f"payload/{bkey}"),
                                                          f"blob:{b.sha256}", expected_sha256=b.sha256, expected_size=b.byte_size)
 
                         _step("write_batches")
                         inv_batches = []
                         for bt in snapshot.batches:
-                            _assert_not_secret_path(sources.blob_dir / bt.object_key, sources, f"batch:{bt.batch_sha256[:16]}")
                             bt_stats = _stream_verified_source_file(
-                                sources.blob_dir / bt.object_key, partial(_store, f"batch:{bt.batch_sha256}", "batch", f"payload/{bt.object_key}"),
+                                sources, bt.object_key, partial(_store, f"batch:{bt.batch_sha256}", "batch", f"payload/{bt.object_key}"),
                                 f"batch:{bt.batch_sha256}", expected_sha256=point["batches"][bt.batch_sha256], mismatch_code="SOURCE_BATCH_DAMAGED")
                             inv_batches.append({
                                 "batch_sha256": bt.batch_sha256, "object_key": bt.object_key,
