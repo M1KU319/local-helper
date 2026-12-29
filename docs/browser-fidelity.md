@@ -2,7 +2,7 @@
 
 [5.5 设计](5.5.md) · [Chronicle 基线与对照](chronicle-baseline.md) · [上传协议](protocol.md) · [Epic #6](https://github.com/shabi640/local-helper/issues/6) · [Story #39](https://github.com/shabi640/local-helper/issues/39)
 
-本文在 [#38 固定基线](chronicle-baseline.md)（Chronicle `6caefe2734d561217a746235a9d395fad7429a33`；仓库基线提交 `98fb4893b797036e37817b50efde3a3f30d286ee`，对应 PR #103 修订版）基础上，完成主力浏览器选型，并使用 `#38` 共享的**原库（Raw SQLite）→ Extractor → Transformer**三层对照方法与共享辅助函数（`resolve_action_key`、`find_action_key_collisions`、`strip_volatile_extraction_fields`）对拟先接入的 **Google Chrome（`@chronicle.app/chrome`）** 进行全面合成库验证，覆盖同秒访问、重定向、旧标题前后变更对照、多配置全动作主键解析、全量限制、边界时刻、增量代价、跨设备与补采策略。
+本文在 [#38 固定基线](chronicle-baseline.md)（Chronicle `6caefe2734d561217a746235a9d395fad7429a33`；仓库基线提交 `55f23871c0baf4e29d7df04e698dcaf7057825a1`，对应 PR #103 修订版）基础上，完成主力浏览器选型，并使用 `#38` 共享的**原库（Raw SQLite）→ Extractor → Transformer**三层对照方法与共享辅助函数（`resolve_action_key`、`find_action_key_collisions`、`group_action_key_collisions`、`strip_volatile_extraction_fields`）对拟先接入的 **Google Chrome（`@chronicle.app/chrome`）** 进行全面合成库验证，覆盖同秒访问、重定向、旧标题前后变更对照、多配置结构化身份与全动作主键碰撞区分、全量限制、边界时刻、增量代价、跨设备与补采策略。
 
 > **明确未验证范围**：本 Story 仅对 **Chrome** 执行了合成库与三层实测验证。**Safari（`@chronicle.app/safari`）未在本轮执行任何合成库、WAL、`Bookmarks.plist` 或三层实测验证**，下节对 Safari 的对照仅源自 `#38` 对 `6caefe2` 源码的静态核查，作为选型依据；若后续需要接入 Safari，必须另行按 `#38` 方法补齐独立实测。真实用户浏览器配置、登录状态、云端同步历史及生产采集器实现（[#49](https://github.com/shabi640/local-helper/issues/49)–[#51](https://github.com/shabi640/local-helper/issues/51)）亦不在本轮实测范围内。
 
@@ -73,14 +73,14 @@
 
 构造合成 `User Data` 目录，内含 `Local State`、`Default`（当前已登录，3 条访问、4 个 Action）、`Profile 1`（已登出，仅留 `google.services.last_gaia_id`，且 `account_info` 中另混有网页登录账号，3 条访问、4 个 Action）、`Profile 2`（从未登录，无 `Preferences`，1 条访问、1 个 Action）和未在 `Local State` 注册的 `System Profile`。
 
-其中 `Default` 与 `Profile 1` 按最新优先提取顺序为 `[3, 2, 1]`：**首条提取记录 `v3` 在两配置中为不同 URL（互不碰撞）**，而**第二条提取记录 `v2`（首行之后）**在两配置中均从 `v1` 点击跳转至同一 URL 且落在同一毫秒（`2025-03-01T13:00:20.000Z`），各产生 `ViewAction` 与 `NavigateAction`。本节复用 `#38` 共享解析器 `resolve_action_key()` 与 `find_action_key_collisions()` 对全部 3 个配置的**全部 9 个 Action** 按其各自声明的 `@key` 逐一解析（不硬编码字段清单，也不只看首行）：
+其中 `Default` 与 `Profile 1` 按最新优先提取顺序为 `[3, 2, 1]`：**首条提取记录 `v3` 在两配置中为不同 URL（互不碰撞）**，而**第二条提取记录 `v2`（首行之后）**在两配置中均从 `v1` 点击跳转至同一 URL 且落在同一毫秒（`2025-03-01T13:00:20.000Z`），各产生 `ViewAction` 与 `NavigateAction`。本节为每个 Action 保留结构化身份（`profile`、`visit_id`、`action_index`、`label`），并复用 `#38` 共享解析器 `resolve_action_key()` 与 `group_action_key_collisions(..., scope_field="profile")` 对全部 3 个配置的**全部 9 个 Action** 按各自声明的 `@key` 逐一分组：**仅当同一主键组包含至少 2 个不同 `profile` 时才计入 `cross_profile_transformer_collisions`**，纯同配置内重复独立记入 `same_profile_transformer_collisions`，混合组（如 Profile A 内 2 条 + Profile B 内 1 条共享同一主键）同时以结构化 `counts_by_profile` 与 `within_profile_duplicate_groups` 清晰呈现：
 
 | 检查项 | 实测结果 | 工程结论 |
 |---|---|---|
 | `ChromeLocator` 配置发现 | 仅发现 `Default`、`Profile 1`、`Profile 2`，自动排除 `System Profile` | 依赖上级 `Local State` 的 `profile.info_cache`；若 Local Helper 按 `#49` 由用户显式指定单个配置路径，无需扫描其他配置 |
 | 已登出配置账号归因（`Profile 1`） | `sync.gaia_id=""` 时回退 `google.services.last_gaia_id`，将全部访问标为 `old.synced@example.test`（正确忽略仅网页登录的 `guest.web@example.test`） | **账号归因不可证明历史访问者**：登出后或换号后的本地访问仍会被归给 `last_gaia_id`；不能把 `Preferences` 当作每条历史访问的权威账号证据 |
 | 未登录配置（`Profile 2`） | `account = null`，Transformer 省略 `agent` | 符合“未知即不猜”原则 |
-| **首行之后的全动作跨配置主键碰撞** | 首行 `v3` 键互不冲突；但在第 2 条记录 `v2` 处，`Default` 与 `Profile 1` 均不含 `profile` 字段，导致 **`ViewAction` 与 `NavigateAction` 共 2 处真实主键碰撞**（`["ViewAction","chrome","https://example.test/shared-after-first","2025-03-01T13:00:20.000Z"]` 与 `["NavigateAction","chrome","https://example.test/shared-after-first","2025-03-01T13:00:20.000Z"]`） | 在合成升级对照测试中，向每个 Action 声明的 `@key` 加入 `profile` 后，共享解析器判定碰撞数归零（0 次碰撞），证明冲突确由 `6caefe2` 缺少配置维度引起；Local Helper 必须按用户选定配置隔离 `source`（如 `mac:chrome:<profile_id>`） |
+| **首行之后的全动作跨配置主键碰撞** | 首行 `v3` 键互不冲突；第 2 条记录 `v2` 处，`Default` 与 `Profile 1` 均不含 `profile` 字段，产生 **`ViewAction` 与 `NavigateAction` 共 2 组跨配置主键碰撞**（`distinct_profiles = ["Default", "Profile 1"]`、`counts_by_profile = {"Default": 1, "Profile 1": 1}`，纯同配置重复 `same_profile_transformer_collisions = 0`） | 回归测试同时验证：(1) 仅单配置内重复（A 含 `x,x`、B 含 `y,z`）报 `0` 组跨配置碰撞与 `1` 组同配置碰撞；(2) 混合组（A 含 2 条 + B 含 1 条同键）报 `1` 组跨配置碰撞且 `counts_by_profile = {"Profile A": 2, "Profile B": 1}`、`has_within_profile_duplicates = true`；(3) 在声明 `@key` 加入 `profile` 后碰撞归零。Local Helper 必须按用户选定配置隔离 `source`（如 `mac:chrome:<profile_id>`） |
 | 凭据与无关文件隔离 | 仅读取 `History`、`Preferences`（及定位器读 `Local State`），未触碰 `Cookies`、`Login Data`、`Web Data` | Local Helper 采集器应默认**不读取 `Preferences` 或 `Local State`**（除非用户显式在配置选择阶段授权），更严禁读取密码或登录态 |
 
 ---
@@ -106,17 +106,17 @@
 
 在 `6caefe2` 中，`ChromeExtractor.newestFirst = true` 与 `keyOf()` 仅作声明，**尚无停止分页游标**；每次运行都先执行全文件复制（`copyHistory()` 使用 `COPYFILE_FICLONE`），再按 `WHERE ... ORDER BY visits.visit_time DESC` 扫描。
 
-本机（APFS，Node `v26.14.0`，基于修正后的 `#103` 基线 `98fb4893` 复跑）对 10,000 条合成库实测结果（单次合成基准，随磁盘与真实库体积变化）：
+本机（APFS，Node `v26.14.0`，基于修正后的 `#103` 基线 `55f23871` 复跑）对 10,000 条合成库实测结果（单次合成基准，随磁盘与真实库体积变化）：
 
 | 模式 | 数据库大小 | 扫描行数 | `setup`（含复制） | `extract` 查询 | 总耗时 |
 |---|---:|---:|---:|---:|---:|
-| 有 `visits_time_index` 全量（`limit: 0`） | 700 KB | 10,000 | 1.57 ms | 21.15 ms | 22.99 ms |
-| 有 `visits_time_index` 近 1 天增量（`since`） | 700 KB | 112 | 1.74 ms | 0.32 ms | 2.22 ms |
-| 无 `visits_time_index` 全量（`limit: 0`） | 401 KB | 10,000 | 2.19 ms | 20.67 ms | 23.35 ms |
-| 无 `visits_time_index` 近 1 天增量（`since`） | 401 KB | 112 | 2.28 ms | 0.91 ms | 3.55 ms |
+| 有 `visits_time_index` 全量（`limit: 0`） | 700 KB | 10,000 | 1.37 ms | 29.39 ms | 31.16 ms |
+| 有 `visits_time_index` 近 1 天增量（`since`） | 700 KB | 112 | 1.88 ms | 0.35 ms | 2.42 ms |
+| 无 `visits_time_index` 全量（`limit: 0`） | 401 KB | 10,000 | 1.58 ms | 22.16 ms | 24.00 ms |
+| 无 `visits_time_index` 近 1 天增量（`since`） | 401 KB | 112 | 1.13 ms | 1.30 ms | 2.65 ms |
 
 结论：
-- 在 APFS 上 `COPYFILE_FICLONE` 为写时复制几乎零拷贝代价，配合 Chrome 原生 `visits_time_index` 时 1 天增量查询耗时 `< 1 ms`（较全量快约 66 倍）；
+- 在 APFS 上 `COPYFILE_FICLONE` 为写时复制几乎零拷贝代价，配合 Chrome 原生 `visits_time_index` 时 1 天增量查询耗时 `< 1 ms`（较全量快约 84 倍）；
 - 但在非 CoW 文件系统上每次复制整份 `History` 随文件体积线性增长（例如 50 MB 历史库每次全量复制约数十毫秒至百毫秒级），因此轮询间隔应保持合理（如分钟级）而非秒级，且每次仅对用户显式授权的单个配置执行。
 
 ---

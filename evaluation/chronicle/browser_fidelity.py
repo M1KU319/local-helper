@@ -49,7 +49,7 @@ from .harness import (
     UPSTREAM_REPO,
     classify_chrome_skip_reason,
     compare_three_layers,
-    find_action_key_collisions,
+    group_action_key_collisions,
     init_chrome_history_schema,
     read_raw_chrome_visits,
     resolve_action_key,
@@ -58,8 +58,8 @@ from .harness import (
     unix_ms_to_chrome_us,
 )
 
-# Pinned #38 harness revision in this repository (PR #103 corrected head)
-HARNESS_BASELINE_COMMIT = "98fb4893b797036e37817b50efde3a3f30d286ee"
+# Pinned #38 harness revision in this repository (PR #103 revised head)
+HARNESS_BASELINE_COMMIT = "55f23871c0baf4e29d7df04e698dcaf7057825a1"
 
 # 2025-03-01T12:00:00.000Z
 BASE_MS = 1_740_830_400_000
@@ -378,9 +378,15 @@ def build_multi_profile_fixture(user_data_dir: Path) -> dict[str, Any]:
 
 
 def analyze_cross_profile_actions(profiles_live: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Resolve EVERY relevant action's own declared '@key' across ALL profiles using #38's helpers."""
+    """Resolve EVERY relevant action's own declared '@key' across ALL profiles using #38's helpers.
+
+    Retains structured profile identity on each action and delegates collision partitioning to
+    #38's shared group_action_key_collisions(..., scope_field='profile') so cross-profile
+    collisions require >= 2 distinct profiles while same-profile duplicates remain separately
+    observable.
+    """
     profile_summaries: dict[str, Any] = {}
-    all_labeled_actions: list[tuple[str, dict[str, Any]]] = []
+    all_action_entries: list[dict[str, Any]] = []
 
     for pname in sorted(profiles_live):
         pdata = profiles_live[pname]
@@ -390,17 +396,46 @@ def analyze_cross_profile_actions(profiles_live: dict[str, dict[str, Any]]) -> d
         any_profile_in_data = any("profile" in r["data"] for r in recs)
         any_profile_in_key = False
 
-        for rec in recs:
-            vid = str(rec["data"]["visit_id"])
-            for idx, act in enumerate(pdata["transformed_by_id"].get(vid, [])):
+        # Prefer per-occurrence outputs when available; otherwise walk each visit ID once in
+        # extracted order (plus any transformed-only IDs) so duplicate visit_ids never double-count.
+        action_streams: list[tuple[Any, list[dict[str, Any]]]] = []
+        if isinstance(pdata.get("transformed_occurrences"), list):
+            for occ in pdata["transformed_occurrences"]:
+                raw_vid = occ.get("id")
+                vid_val: Any = int(raw_vid) if isinstance(raw_vid, str) and raw_vid.isdigit() else raw_vid
+                action_streams.append((vid_val, occ.get("actions", [])))
+        else:
+            seen_vids: set[str] = set()
+            for rec in recs:
+                vid_raw = rec["data"]["visit_id"]
+                vid_str = str(vid_raw)
+                if vid_str in seen_vids:
+                    continue
+                seen_vids.add(vid_str)
+                action_streams.append((vid_raw, pdata["transformed_by_id"].get(vid_str, [])))
+            for vid_str in sorted(set(pdata["transformed_by_id"].keys()) - seen_vids):
+                vid_val = int(vid_str) if vid_str.isdigit() else vid_str
+                action_streams.append((vid_val, pdata["transformed_by_id"].get(vid_str, [])))
+
+        for vid_val, actions in action_streams:
+            vid_str = str(vid_val)
+            for idx, act in enumerate(actions):
                 kfields, kvalues = resolve_action_key(act)
                 if any("profile" in f for f in kfields):
                     any_profile_in_key = True
-                label = f"{pname}:visit#{vid}#{idx}:{act.get('@type')}"
-                all_labeled_actions.append((label, act))
+                label = f"{pname}:visit#{vid_str}#{idx}:{act.get('@type')}"
+                all_action_entries.append(
+                    {
+                        "label": label,
+                        "profile": pname,
+                        "visit_id": vid_val,
+                        "action_index": idx,
+                        "action": act,
+                    }
+                )
                 actions_summary.append(
                     {
-                        "visit_id": rec["data"]["visit_id"],
+                        "visit_id": vid_val,
                         "action_type": act.get("@type"),
                         "key_fields": kfields,
                         "resolved_key": kvalues,
@@ -418,11 +453,13 @@ def analyze_cross_profile_actions(profiles_live: dict[str, dict[str, Any]]) -> d
             "actions": actions_summary,
         }
 
-    collisions = find_action_key_collisions(all_labeled_actions)
+    grouped = group_action_key_collisions(all_action_entries, scope_field="profile")
     return {
         "profiles": profile_summaries,
-        "total_actions_checked": len(all_labeled_actions),
-        "cross_profile_transformer_collisions": collisions,
+        "total_actions_checked": len(all_action_entries),
+        "cross_profile_transformer_collisions": grouped["cross_profile_collisions"],
+        "same_profile_transformer_collisions": grouped["same_profile_collisions"],
+        "within_profile_duplicate_groups": grouped["within_profile_duplicate_groups"],
     }
 
 

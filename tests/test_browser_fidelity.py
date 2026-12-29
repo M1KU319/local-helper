@@ -65,82 +65,195 @@ def test_synthetic_chrome_fixtures_ground_truth(tmp_path):
     assert [r["visit_id"] for r in bnd["raw_rows"]] == [1, 2, 3, 4, 5]
 
 
-def test_cross_profile_resolver_handles_true_collisions_distinct_profile_keys_and_after_first_row():
-    """Verify #39 cross-profile key analysis resolves declared @key across ALL actions using #38's helper."""
-    def make_profile_payload(profile: str, include_profile_in_key: bool) -> dict:
-        key_view = ["@type", "source", *(["profile"] if include_profile_in_key else []), "object.url", "timestamp"]
-        key_nav = ["@type", "source", *(["profile"] if include_profile_in_key else []), "target.url", "timestamp"]
-        extra = {"profile": profile} if include_profile_in_key else {}
-        newest_url = f"https://example.test/{profile.lower().replace(' ', '')}-newest"
-        return {
-            "extracted": [
-                # Row 1 (newest): DISTINCT across profiles
-                {"data": {"visit_id": 3, "url": newest_url, **extra}, "context": {"account": None}, "extraction": {}},
-                # Row 2 (AFTER first row): SAME url & timestamp across Default and Profile 1
-                {"data": {"visit_id": 2, "url": "https://example.test/shared-after-first", **extra}, "context": {"account": None}, "extraction": {}},
-            ],
-            "transformed_by_id": {
-                "3": [
-                    {
-                        "@type": "ViewAction",
-                        "@key": key_view,
-                        "source": "chrome",
-                        **extra,
-                        "object": {"url": newest_url},
-                        "timestamp": "2025-03-01T13:00:30.000Z",
-                    }
-                ],
-                "2": [
-                    {
-                        "@type": "ViewAction",
-                        "@key": key_view,
-                        "source": "chrome",
-                        **extra,
-                        "object": {"url": "https://example.test/shared-after-first"},
-                        "timestamp": "2025-03-01T13:00:20.000Z",
-                    },
-                    {
-                        "@type": "NavigateAction",
-                        "@key": key_nav,
-                        "source": "chrome",
-                        **extra,
-                        "target": {"url": "https://example.test/shared-after-first"},
-                        "timestamp": "2025-03-01T13:00:20.000Z",
-                    },
-                ],
-            },
-        }
+def _make_profile_visits(
+    profile: str,
+    visits: list[tuple[int, str, str, bool]],
+    *,
+    include_profile_in_key: bool = False,
+) -> dict:
+    """Build synthetic extracted/transformed profile payloads with controlled URLs & timestamps.
 
-    # 1. Without profile in declared @key -> detects BOTH collisions AFTER the first row (ViewAction + NavigateAction)
+    Each tuple in `visits` is (visit_id, url, timestamp_iso, include_navigate_action).
+    """
+    key_view = ["@type", "source", *(["profile"] if include_profile_in_key else []), "object.url", "timestamp"]
+    key_nav = ["@type", "source", *(["profile"] if include_profile_in_key else []), "target.url", "timestamp"]
+    extra = {"profile": profile} if include_profile_in_key else {}
+    extracted = []
+    transformed_by_id: dict[str, list[dict]] = {}
+    for vid, url, ts, add_nav in visits:
+        extracted.append(
+            {"data": {"visit_id": vid, "url": url, **extra}, "context": {"account": None}, "extraction": {}}
+        )
+        actions = [
+            {
+                "@type": "ViewAction",
+                "@key": key_view,
+                "source": "chrome",
+                **extra,
+                "object": {"url": url},
+                "timestamp": ts,
+            }
+        ]
+        if add_nav:
+            actions.append(
+                {
+                    "@type": "NavigateAction",
+                    "@key": key_nav,
+                    "source": "chrome",
+                    **extra,
+                    "target": {"url": url},
+                    "timestamp": ts,
+                }
+            )
+        transformed_by_id[str(vid)] = actions
+    return {"extracted": extracted, "transformed_by_id": transformed_by_id}
+
+
+def test_cross_profile_resolver_distinguishes_same_profile_cross_profile_mixed_and_distinct_keys():
+    """Verify structured profile identity distinguishes same-profile duplicates from cross-profile & mixed groups."""
+    ts = "2025-03-01T13:00:20.000Z"
+    ts_newest = "2025-03-01T13:00:30.000Z"
+
+    # 1. Same-profile duplicates ONLY: Profile A has (x, x), Profile B has (y, z) at identical timestamp
+    #    -> 0 cross-profile groups, 1 same-profile group (both members in Profile A)
+    same_profile_only = analyze_cross_profile_actions(
+        {
+            "Profile A": _make_profile_visits(
+                "Profile A",
+                [
+                    (1, "https://example.test/x", ts, False),
+                    (2, "https://example.test/x", ts, False),
+                ],
+            ),
+            "Profile B": _make_profile_visits(
+                "Profile B",
+                [
+                    (1, "https://example.test/y", ts, False),
+                    (2, "https://example.test/z", ts, False),
+                ],
+            ),
+        }
+    )
+    assert same_profile_only["total_actions_checked"] == 4
+    assert same_profile_only["cross_profile_transformer_collisions"] == []
+    assert len(same_profile_only["same_profile_transformer_collisions"]) == 1
+    sp_group = same_profile_only["same_profile_transformer_collisions"][0]
+    assert sp_group["profile"] == "Profile A"
+    assert sp_group["distinct_profiles"] == ["Profile A"]
+    assert sp_group["counts_by_profile"] == {"Profile A": 2}
+    assert sp_group["has_within_profile_duplicates"] is True
+    assert [(m["profile"], m["visit_id"], m["action_index"]) for m in sp_group["members"]] == [
+        ("Profile A", 1, 0),
+        ("Profile A", 2, 0),
+    ]
+    assert len(same_profile_only["within_profile_duplicate_groups"]) == 1
+    assert same_profile_only["within_profile_duplicate_groups"][0]["also_cross_profile"] is False
+
+    # 2. True cross-profile collision AFTER first extracted row (A: newest_a, shared; B: newest_b, shared)
+    #    with both ViewAction & NavigateAction -> 2 cross-profile groups, 0 same-profile groups
     colliding = analyze_cross_profile_actions(
         {
-            "Default": make_profile_payload("Default", include_profile_in_key=False),
-            "Profile 1": make_profile_payload("Profile 1", include_profile_in_key=False),
+            "Default": _make_profile_visits(
+                "Default",
+                [
+                    (3, "https://example.test/default-newest", ts_newest, False),
+                    (2, "https://example.test/shared-after-first", ts, True),
+                ],
+            ),
+            "Profile 1": _make_profile_visits(
+                "Profile 1",
+                [
+                    (3, "https://example.test/profile1-newest", ts_newest, False),
+                    (2, "https://example.test/shared-after-first", ts, True),
+                ],
+            ),
         }
     )
     assert colliding["total_actions_checked"] == 6
+    assert colliding["same_profile_transformer_collisions"] == []
+    assert colliding["within_profile_duplicate_groups"] == []
     assert len(colliding["cross_profile_transformer_collisions"]) == 2
     by_type = {c["action_type"]: c for c in colliding["cross_profile_transformer_collisions"]}
-    assert by_type["ViewAction"]["colliding_labels"] == [
-        "Default:visit#2#0:ViewAction",
-        "Profile 1:visit#2#0:ViewAction",
-    ]
-    assert by_type["NavigateAction"]["colliding_labels"] == [
-        "Default:visit#2#1:NavigateAction",
-        "Profile 1:visit#2#1:NavigateAction",
-    ]
+    for act_type, a_idx in (("ViewAction", 0), ("NavigateAction", 1)):
+        grp = by_type[act_type]
+        assert grp["distinct_profiles"] == ["Default", "Profile 1"]
+        assert grp["counts_by_profile"] == {"Default": 1, "Profile 1": 1}
+        assert grp["has_within_profile_duplicates"] is False
+        assert [(m["profile"], m["visit_id"], m["action_index"]) for m in grp["members"]] == [
+            ("Default", 2, a_idx),
+            ("Profile 1", 2, a_idx),
+        ]
 
-    # 2. Synthetic upgrade probe: adding profile to every declared @key yields DISTINCT keys (0 collisions)
+    # 3. Profile included in both declared @keys -> 0 cross-profile and 0 same-profile collisions
     distinct = analyze_cross_profile_actions(
         {
-            "Default": make_profile_payload("Default", include_profile_in_key=True),
-            "Profile 1": make_profile_payload("Profile 1", include_profile_in_key=True),
+            "Default": _make_profile_visits(
+                "Default",
+                [
+                    (3, "https://example.test/default-newest", ts_newest, False),
+                    (2, "https://example.test/shared-after-first", ts, True),
+                ],
+                include_profile_in_key=True,
+            ),
+            "Profile 1": _make_profile_visits(
+                "Profile 1",
+                [
+                    (3, "https://example.test/profile1-newest", ts_newest, False),
+                    (2, "https://example.test/shared-after-first", ts, True),
+                ],
+                include_profile_in_key=True,
+            ),
         }
     )
     assert distinct["total_actions_checked"] == 6
     assert distinct["cross_profile_transformer_collisions"] == []
+    assert distinct["same_profile_transformer_collisions"] == []
+    assert distinct["within_profile_duplicate_groups"] == []
     assert distinct["profiles"]["Default"]["profile_in_declared_transformer_key"] is True
     assert distinct["profiles"]["Profile 1"]["profile_in_declared_transformer_key"] is True
+
+    # 4. Mixed group regression: 2 members in Profile A + 1 member in Profile B sharing the same key,
+    #    plus an independent pure same-profile duplicate in Profile B on a separate URL.
+    mixed = analyze_cross_profile_actions(
+        {
+            "Profile A": _make_profile_visits(
+                "Profile A",
+                [
+                    (10, "https://example.test/shared", ts, False),
+                    (11, "https://example.test/shared", ts, False),
+                    (12, "https://example.test/only-a", ts, False),
+                ],
+            ),
+            "Profile B": _make_profile_visits(
+                "Profile B",
+                [
+                    (20, "https://example.test/shared", ts, False),
+                    (21, "https://example.test/b-dup", ts, False),
+                    (22, "https://example.test/b-dup", ts, False),
+                ],
+            ),
+        }
+    )
+    assert mixed["total_actions_checked"] == 6
+    assert len(mixed["cross_profile_transformer_collisions"]) == 1
+    mgrp = mixed["cross_profile_transformer_collisions"][0]
+    assert mgrp["distinct_profiles"] == ["Profile A", "Profile B"]
+    assert mgrp["counts_by_profile"] == {"Profile A": 2, "Profile B": 1}
+    assert mgrp["has_within_profile_duplicates"] is True
+    assert [(m["profile"], m["visit_id"], m["action_index"]) for m in mgrp["members"]] == [
+        ("Profile A", 10, 0),
+        ("Profile A", 11, 0),
+        ("Profile B", 20, 0),
+    ]
+    # Pure same-profile duplicate in Profile B is separately observable
+    assert len(mixed["same_profile_transformer_collisions"]) == 1
+    assert mixed["same_profile_transformer_collisions"][0]["profile"] == "Profile B"
+    assert mixed["same_profile_transformer_collisions"][0]["counts_by_profile"] == {"Profile B": 2}
+    # Both within-profile duplicate subsets (A inside the mixed group, B standalone) are observable
+    by_wp = {g["profile"]: g for g in mixed["within_profile_duplicate_groups"]}
+    assert set(by_wp.keys()) == {"Profile A", "Profile B"}
+    assert by_wp["Profile A"]["count"] == 2 and by_wp["Profile A"]["also_cross_profile"] is True
+    assert by_wp["Profile B"]["count"] == 2 and by_wp["Profile B"]["also_cross_profile"] is False
 
 
 def test_committed_chrome_fidelity_evidence_and_sanitization():
@@ -162,6 +275,8 @@ def test_committed_chrome_fidelity_evidence_and_sanitization():
     assert counts["duplicate_extracted_ids"] == 0
     assert counts["unexpected_extracted_ids"] == 0
     assert counts["transformed_source_rows"] == 11
+    assert counts["transformed_actions_matched"] == 16
+    assert counts["transformed_actions_unexpected"] == 0
     assert counts["transformed_actions_total"] == 16
     assert counts["transformed_actions_by_type"] == {"NavigateAction": 5, "ViewAction": 11}
     assert counts["dropped_at_transformer"] == 0
@@ -200,12 +315,20 @@ def test_committed_chrome_fidelity_evidence_and_sanitization():
     assert mp["profiles"]["Profile 1"]["transformer_agent_handle"] == "old.synced@example.test"
     assert mp["profiles"]["Profile 2"]["transformer_agent_handle"] is None
     assert mp["profiles"]["Default"]["profile_in_declared_transformer_key"] is False
+    assert mp["same_profile_transformer_collisions"] == []
+    assert mp["within_profile_duplicate_groups"] == []
     assert len(mp["cross_profile_transformer_collisions"]) == 2
     by_type = {c["action_type"]: c for c in mp["cross_profile_transformer_collisions"]}
+    assert by_type["ViewAction"]["distinct_profiles"] == ["Default", "Profile 1"]
+    assert by_type["ViewAction"]["counts_by_profile"] == {"Default": 1, "Profile 1": 1}
+    assert by_type["ViewAction"]["has_within_profile_duplicates"] is False
     assert by_type["ViewAction"]["colliding_labels"] == [
         "Default:visit#2#0:ViewAction",
         "Profile 1:visit#2#0:ViewAction",
     ]
+    assert by_type["NavigateAction"]["distinct_profiles"] == ["Default", "Profile 1"]
+    assert by_type["NavigateAction"]["counts_by_profile"] == {"Default": 1, "Profile 1": 1}
+    assert by_type["NavigateAction"]["has_within_profile_duplicates"] is False
     assert by_type["NavigateAction"]["colliding_labels"] == [
         "Default:visit#2#1:NavigateAction",
         "Profile 1:visit#2#1:NavigateAction",
@@ -243,6 +366,10 @@ def test_browser_fidelity_doc_covers_acceptance_and_marks_safari_unverified():
         "Stable Control Title",
         "resolve_action_key",
         "find_action_key_collisions",
+        "group_action_key_collisions",
+        "cross_profile_transformer_collisions",
+        "same_profile_transformer_collisions",
+        "within_profile_duplicate_groups",
         "key_collision_at_transformer",
         "urls.title",
         "MAX_REDIRECTS",
@@ -285,7 +412,12 @@ def test_live_pinned_chronicle_chrome_fidelity_matches_independent_expectations(
     assert live["title_history_before_after"]["control_visit_2_before_title"] == "Stable Control Title"
     assert live["title_history_before_after"]["control_visit_2_after_title"] == "Stable Control Title"
     assert live["multi_profile_separation"]["total_actions_checked"] == 9
+    assert live["multi_profile_separation"]["same_profile_transformer_collisions"] == []
+    assert live["multi_profile_separation"]["within_profile_duplicate_groups"] == []
     assert len(live["multi_profile_separation"]["cross_profile_transformer_collisions"]) == 2
+    for grp in live["multi_profile_separation"]["cross_profile_transformer_collisions"]:
+        assert grp["distinct_profiles"] == ["Default", "Profile 1"]
+        assert grp["counts_by_profile"] == {"Default": 1, "Profile 1": 1}
 
     # Also verify deterministic agreement against committed chrome_fidelity_6caefe2.json
     committed = json.loads(EVIDENCE_PATH.read_text(encoding="utf-8"))
