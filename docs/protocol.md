@@ -1,6 +1,8 @@
 # 上传协议（给 iPhone App 和其他采集端）
 
-> 本文说明当前收件格式。5.5 的[多流契约](https://github.com/shabi640/local-helper/issues/26)、[库代次](https://github.com/shabi640/local-helper/issues/27)和[覆盖报告](https://github.com/shabi640/local-helper/issues/30)正在规划。现有提交仍须遵守下方字段白名单，新设计须先通过对应验收。
+> Rules for collectors, worked examples, and failure handling: [collector contract](collector-contract.md).
+>
+> 本文说明当前收件格式。5.5 的[库代次](https://github.com/shabi640/local-helper/issues/27)和[覆盖报告](https://github.com/shabi640/local-helper/issues/30)正在规划。现有提交仍须遵守下方字段白名单，新设计须先通过对应验收。
 
 采集端只做三件事：读出数据、原样打包、送到服务器。不做汇总，不做解释。
 
@@ -65,7 +67,7 @@ POST /v1/pair
 | 409 `missing_blobs` | 记录引用的文件还没传 | 传完 `missing` 里的文件，原样重发这批 |
 | 413 | 这批太大 | 拆小再发 |
 | 422 | 有几行不对、压缩坏了，或指纹对不上。什么都没收 | 原样重试没用；把不对的那几条挪到隔离区等人看，别的再送 |
-| 401 / 403 | 令牌失效 | 停止上传，提示重新配对 |
+| 401 / 403 | 401：没有令牌，或者令牌作废了。403：令牌有效，但没有 `write` 权限 | 停止上传，提示重新配对 |
 | 5xx、超时、连不上 | 服务器暂时不可用 | 留在发件箱，稍后重试 |
 
 ### App 必须守的四条规矩
