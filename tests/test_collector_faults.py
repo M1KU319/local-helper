@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -621,6 +622,92 @@ def test_a_source_that_cannot_be_read_deletes_nothing(world, collector, name, un
             assert now.pop("down")["day"] == DAY and (c.items(), now) == (items, at)
     c.run(4)
     assert c.outcome() == want(c)
+
+
+class Listing:
+    """What os.scandir returns, with other entries."""
+
+    def __init__(self, entries: list) -> None:
+        self.entries = iter(entries)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_) -> None:
+        pass
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.entries)
+
+
+@contextmanager
+def untyped(mode):
+    """The folder lists `sub`, and every question what it is fails. Only the answer of the system is faked: `sub` is a folder as before, and its cards can be read."""
+    scandir, lstat, sub = os.scandir, os.lstat, str(mode.path / "sub")
+
+    def denied(*_, **__):
+        raise PermissionError(13, "Permission denied")
+    unsure = SimpleNamespace(name="sub", path=sub, is_dir=denied, is_file=denied, is_symlink=denied, stat=denied)
+
+    def listing(path="."):
+        with scandir(path) as entries:
+            return Listing([unsure if e.path == sub else e for e in entries])
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(os, "scandir", listing)
+        m.setattr(os, "lstat", lambda path, **more: denied() if path == sub or str(path) == sub else lstat(path, **more))
+        yield
+
+
+@contextmanager
+def linked(mode, name: str, to: str = "aside"):
+    """`name` was moved out of the folder, and a link stands in its place: to what was moved, or to nothing."""
+    place = mode.path / name
+    aside = place.rename(mode.path.with_name("aside"))
+    place.symlink_to(mode.path.with_name(to))
+    yield
+    place.unlink()
+    aside.rename(place)
+
+
+@both_ways
+@pytest.mark.parametrize("hidden", [untyped, lambda m: linked(m, "sub"), lambda m: linked(m, "sub", "nothing"), lambda m: linked(m, "sub/3.json")],
+                         ids=["a type that cannot be read", "a link to the subfolder", "a link to nothing", "a link to a card"])
+def test_a_listing_that_may_hide_cards_deletes_nothing(collector, hidden, guarded):
+    """`sub` is not known to be a folder, or it is a link, and links are not followed: its cards 3 and 5 may still exist. Nothing is sent, also not for the cards
+    beside it, and only `down` is added to the bookmark. When `sub` is back, 3 and 5 are the versions they were, and what did change is found, once."""
+    c = collector("snapshot", guarded)
+    for i, text in enumerate(("one", "two", "three", "four", "five"), 1):
+        c.mode.put(i, text)
+    (c.mode.path / ".DS_Store").write_bytes(b"no card")                            # other files and empty folders hide nothing
+    (c.mode.path / "sub" / "empty").mkdir()
+    assert c.run(0)["new"] == 5
+    items, at = c.state()
+    c.mode.leave(1)
+    c.mode.leave(4)
+    c.mode.put(2, "two again")
+    c.mode.put(6, "six")
+    with hidden(c.mode):
+        downs = []
+        for hour in (1, 2):
+            with pytest.raises(SystemExit):
+                c.run(hour)
+            now = c.bookmark()
+            downs.append(now.pop("down"))
+            assert (c.items(), now) == (items, at)
+        assert downs[0] == downs[1] == {"day": DAY, "why": downs[0]["why"]}
+    assert c.run(3) == {"new": 4, "same": 0, "refused": 0, "stuck": 0, "lost": 0}
+    done = {"1": ["one", None], "2": ["two", "two again"], "3": ["three"], "4": ["four", None], "5": ["five"], "6": ["six"]}
+    assert c.outcome() == (done, set(), 0, False) and c.run(4)["new"] == 0
+
+    # the whole subfolder is really gone
+    c.mode.leave(3)
+    c.mode.leave(5)
+    (c.mode.path / "sub" / "empty").rmdir()
+    (c.mode.path / "sub").rmdir()
+    assert c.run(5)["new"] == 2 and c.outcome() == (done | {"3": ["three", None], "5": ["five", None]}, set(), 0, False)
 
 
 def test_a_library_replaced_between_two_pages(collector, monkeypatch):
