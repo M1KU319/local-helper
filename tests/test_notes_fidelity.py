@@ -29,6 +29,7 @@ from evaluation.chronicle.notes_fidelity import (
     decode_raw_note_zdata_independently,
     encode_note_zdata,
     evaluate_single_notes_db,
+    read_raw_apple_notes,
     run_apple_notes_fidelity_evaluation,
 )
 
@@ -103,6 +104,189 @@ def test_raw_decoder_requires_positive_structure_for_empty_body_and_rejects_malf
     assert r_explicit_full["body_state"] == "empty_body"
     assert r_explicit_full["live_text"] == ""
     assert r_explicit_full["decode_error"] is None
+
+
+# Hand-written wire bytes, independent of the module's own encoder. Tag = field number * 8 + wire type
+# (0 varint, 1 fixed64, 2 length-delimited, 5 fixed32). All lengths used here stay below 128.
+def _ld(field: int, payload: bytes) -> bytes:
+    return bytes([field * 8 + 2, len(payload)]) + payload
+
+
+def _fixed(field: int, payload: bytes) -> bytes:
+    return bytes([field * 8 + {4: 5, 8: 1}[len(payload)]]) + payload
+
+
+def _note_zdata(note: bytes) -> bytes:
+    return gzip.compress(_ld(2, _ld(3, note)), mtime=0)
+
+
+def _param_id(value: object) -> str:
+    return value if isinstance(value, str) and value else type(value).__name__
+
+
+_KEPT = _ld(2, b"Kept")
+_EMPTY = _ld(2, b"")
+# Length-delimited tags just outside and at the top of protobuf's field number range
+_FIELD_2_POW_29 = b"\x82\x80\x80\x80\x10"
+_FIELD_MAX = b"\xfa\xff\xff\xff\x0f"
+
+
+@pytest.mark.parametrize(
+    ("zdata", "field", "found", "expected"),
+    [
+        # A fixed-width payload that happens to be printable is not text
+        (_note_zdata(_fixed(2, b"abcd")), "2 (text)", "fixed32", "length-delimited"),
+        (_note_zdata(_fixed(2, b"abcdefgh")), "2 (text)", "fixed64", "length-delimited"),
+        (_note_zdata(b"\x10\x07"), "2 (text)", "varint", "length-delimited"),
+        (_note_zdata(_KEPT + _fixed(2, b"abcd")), "2 (text)", "fixed32", "length-delimited"),
+        # Wrappers: the fixed-width payloads below are themselves well-formed inner messages
+        (gzip.compress(b"\x10\x05", mtime=0), "2 (document)", "varint", "length-delimited"),
+        (gzip.compress(_fixed(2, _ld(3, _ld(2, b"ab")) + b"\x08\x00"), mtime=0), "2 (document)", "fixed64", "length-delimited"),
+        (gzip.compress(_ld(2, _fixed(3, _ld(2, b"hi"))), mtime=0), "3 (note)", "fixed32", "length-delimited"),
+        (gzip.compress(_ld(2, b"\x18\x01"), mtime=0), "3 (note)", "varint", "length-delimited"),
+        # Repeated fields and their integers, next to sound text and a sound first occurrence
+        (_note_zdata(_KEPT + _ld(3, b"\x10\x04") + _fixed(3, b"\x10\x09\x20\x01")), "3 (substring)", "fixed32", "length-delimited"),
+        (_note_zdata(_KEPT + _ld(3, _fixed(2, b"abcd") + b"\x20\x01")), "2 (substring length)", "fixed32", "varint"),
+        (_note_zdata(_KEPT + _ld(3, b"\x10\x04" + _ld(4, b"\x01"))), "4 (substring tombstone)", "length-delimited", "varint"),
+        (_note_zdata(_KEPT + b"\x20\x01"), "4 (clock)", "varint", "length-delimited"),
+        (_note_zdata(_KEPT + _ld(4, _ld(1, b"") + b"\x08\x01")), "1 (clock replica)", "varint", "length-delimited"),
+        (_note_zdata(_KEPT + _ld(5, b"\x08\x04") + _fixed(5, b"\x08\x04\x18\x00")), "5 (run)", "fixed32", "length-delimited"),
+        (_note_zdata(_KEPT + _ld(5, _fixed(1, b"abcd"))), "1 (run length)", "fixed32", "varint"),
+        (_note_zdata(_KEPT + _ld(5, b"\x08\x04" + _fixed(13, b"abcdefgh"))), "13 (run written-at)", "fixed64", "varint"),
+    ],
+    ids=_param_id,
+)
+def test_raw_decoder_reports_wrong_wire_type_instead_of_text_or_absence(zdata, field, found, expected):
+    """A known field with the wrong wire type is neither readable text nor 'absent', and yields no partial counts."""
+    dec = decode_raw_note_zdata_independently(zdata, locked=False)
+    assert dec["body_state"] == "unreadable_structure"
+    assert dec["decode_error"] == f"WireTypeMismatch: protobuf field {field} is {found}, expected {expected}"
+    assert dec["live_text"] is None
+    counts = ("live_chars", "tombstone_count", "tombstone_deleted_chars", "timed_run_count", "undated_run_count", "replica_count")
+    assert [dec[k] for k in counts] == [0] * 6
+
+
+@pytest.mark.parametrize(
+    ("zdata", "field"),
+    [
+        # Text: neither the empty nor the non-empty value is proven, whichever comes last
+        (_note_zdata(_EMPTY + _KEPT), "2 (text)"),
+        (_note_zdata(_KEPT + _EMPTY), "2 (text)"),
+        (_note_zdata(_EMPTY + _EMPTY), "2 (text)"),
+        # Enclosing messages: an empty first one must not hide live text in the second
+        (gzip.compress(_ld(2, _ld(3, _EMPTY)) + _ld(2, _ld(3, _KEPT)), mtime=0), "2 (document)"),
+        (gzip.compress(_ld(2, _ld(3, _EMPTY) + _ld(3, _KEPT)), mtime=0), "3 (note)"),
+        (gzip.compress(_ld(2, _ld(3, b"") + _ld(3, _KEPT)), mtime=0), "3 (note)"),
+        # Singular fields behind the counts
+        (_note_zdata(_KEPT + _ld(4, _ld(1, b"")) + _ld(4, _ld(1, b""))), "4 (clock)"),
+        (_note_zdata(_KEPT + _ld(3, b"\x10\x04\x10\x09\x20\x01")), "2 (substring length)"),
+        (_note_zdata(_KEPT + _ld(3, b"\x10\x04\x20\x00\x20\x01")), "4 (substring tombstone)"),
+        (_note_zdata(_KEPT + _ld(5, b"\x08\x00\x08\x04")), "1 (run length)"),
+        (_note_zdata(_KEPT + _ld(5, b"\x08\x04\x68\x01\x68\x02")), "13 (run written-at)"),
+    ],
+    ids=_param_id,
+)
+def test_raw_decoder_reports_repeated_singular_fields_as_ambiguous(zdata, field):
+    dec = decode_raw_note_zdata_independently(zdata, locked=False)
+    assert (dec["body_state"], dec["live_text"], dec["live_chars"]) == ("unreadable_structure", None, 0)
+    assert dec["decode_error"] == f"RepeatedSingularField: protobuf field {field} occurs 2 times, expected at most once"
+
+
+def test_raw_decoder_counts_every_occurrence_of_repeated_fields_up_to_varint_limits():
+    """Substrings, runs and clock replicas may repeat; the largest 64-bit varint and a padded zero are valid."""
+    note = (
+        _KEPT
+        + _ld(3, b"\x10\x04")
+        + _ld(3, b"\x10\x05\x20\x01")
+        + _ld(3, b"\x10" + b"\xff" * 9 + b"\x01" + b"\x20\x01")
+        + _ld(3, b"\x10\x06\x20" + b"\x80" * 9 + b"\x00")
+        + _ld(4, _ld(1, b"") * 3)
+        + _ld(5, b"\x08\x02\x68\x01") * 2
+        + _ld(5, b"\x08\x02")
+    )
+    dec = decode_raw_note_zdata_independently(_note_zdata(note), locked=False)
+    assert (dec["body_state"], dec["live_text"], dec["decode_error"]) == ("readable_text", "Kept", None)
+    assert (dec["tombstone_count"], dec["tombstone_deleted_chars"]) == (2, 5 + 2**64 - 1)
+    assert (dec["replica_count"], dec["timed_run_count"], dec["undated_run_count"]) == (3, 2, 1)
+
+
+def test_raw_decoder_keeps_unknown_fields_plain_and_empty_text():
+    """Unknown fields are legitimate in all four wire types, repeated, and up to the highest field number."""
+    unknown = _fixed(9, b"abcd") + _fixed(10, b"abcdefgh") + _ld(11, b"extra") + b"\x60\x07" + _FIELD_MAX + b"\x01x"
+    for text, state in ((b"Kept", "readable_text"), (b"", "empty_body")):
+        zdata = gzip.compress(unknown + _ld(2, unknown + _ld(3, unknown + _ld(2, text) + unknown)), mtime=0)
+        dec = decode_raw_note_zdata_independently(zdata, locked=False)
+        assert (dec["body_state"], dec["live_text"], dec["decode_error"]) == (state, text.decode(), None)
+
+
+@pytest.mark.parametrize(
+    ("zdata", "error"),
+    [
+        (_note_zdata(_KEPT)[:-9], "EOFError"),  # gzip stream cut short
+        (gzip.compress(_ld(2, _ld(3, _KEPT))[:-1], mtime=0), "truncated length-delimited protobuf field"),
+        (_note_zdata(b"\x15abc"), "truncated fixed-width protobuf field"),
+        (_note_zdata(_KEPT + b"\x08\x80"), "truncated protobuf varint"),
+        # 64-bit varints: an 11th byte, and a 10th byte above 1 (here a tombstone length and a tag)
+        (_note_zdata(_KEPT + b"\x08" + b"\x80" * 10 + b"\x01"), "protobuf varint exceeds 64 bits"),
+        (_note_zdata(_KEPT + _ld(3, b"\x10" + b"\xff" * 9 + b"\x02" + b"\x20\x01")), "protobuf varint exceeds 64 bits"),
+        (_note_zdata(_KEPT + b"\x8a" + b"\x80" * 8 + b"\x02\x00"), "protobuf varint exceeds 64 bits"),
+        (_note_zdata(_KEPT + b"\x00\x00"), "invalid protobuf field number 0"),
+        (_note_zdata(_KEPT + _FIELD_2_POW_29 + b"\x01x"), "invalid protobuf field number 536870912"),
+        (_note_zdata(_KEPT + b"\x0b"), "unsupported protobuf wire type 3"),
+        (_note_zdata(_ld(2, b"\xff")), "UnicodeDecodeError"),
+        (42, "NonBlobZdataError: ZDATA is int"),
+        (0, "NonBlobZdataError: ZDATA is int"),
+        (1.5, "NonBlobZdataError: ZDATA is float"),
+        ("", "NonBlobZdataError: ZDATA is str"),
+    ],
+    ids=_param_id,
+)
+def test_raw_decoder_reports_malformed_and_non_blob_payloads_without_raising(zdata, error):
+    dec = decode_raw_note_zdata_independently(zdata, locked=False)
+    assert dec["body_state"] == "corrupt_decode_error"
+    assert dec["live_text"] is None
+    assert error in dec["decode_error"]
+    # The lock flag still wins: whatever a locked row holds is not judged as corrupt
+    assert decode_raw_note_zdata_independently(zdata, locked=True)["body_state"] == "locked_encrypted"
+
+
+def test_unusable_zdata_rows_do_not_stop_the_scan_or_change_adjacent_notes(tmp_path):
+    """INTEGER/REAL/TEXT/NULL/wrong-wire ZDATA is reported on its own row; the other rows stay identical."""
+    fx = build_primary_notes_fixture(tmp_path / "primary")
+    before = {n["id"]: n for n in fx["raw"]["notes"]}
+    assert before["NOTE-MISSING-DATA"]["raw_zdata_storage"] == "absent"
+    assert before["NOTE-ZERO-LEN-ZDATA"]["raw_zdata_storage"] == "blob"
+
+    # note id -> (pk, SQL value, storage, byte size, body state, start of decode_error)
+    wrong_wire = _note_zdata(_fixed(2, b"abcd"))
+    changed = {
+        "NOTE-SHARED-EDITS": (10, "42", "integer", None, "corrupt_decode_error", "NonBlobZdataError: ZDATA is int"),
+        "NOTE-ALL-DELETED-SESSION": (12, "1.5", "real", None, "corrupt_decode_error", "NonBlobZdataError: ZDATA is float"),
+        "NOTE-LOCKED": (14, "7", "integer", None, "locked_encrypted", None),
+        "NOTE-CORRUPT-ZDATA": (15, "CAST(x'ff' AS TEXT)", "text", None, "corrupt_decode_error", "NonBlobZdataError: ZDATA is str"),
+        "NOTE-TRASH-FOLDER": (18, "NULL", "null", None, "missing_notedata", None),
+        "NOTE-UNMAPPED-COLLISION": (21, f"x'{wrong_wire.hex()}'", "blob", len(wrong_wire), "unreadable_structure", "WireTypeMismatch"),
+    }
+    conn = sqlite3.connect(fx["note_store_path"])
+    try:
+        for pk, value, *_ in changed.values():
+            assert conn.execute(f"UPDATE ZICNOTEDATA SET ZDATA = {value} WHERE ZNOTE = ?", (pk,)).rowcount == 1
+        conn.commit()
+    finally:
+        conn.close()
+
+    raw = read_raw_apple_notes(Path(fx["note_store_path"]))
+    assert raw["direct_note_count"] == len(raw["notes"]) == 15
+    assert raw["attachments"] == fx["raw"]["attachments"]
+    after = {n["id"]: n for n in raw["notes"]}
+    for nid, (_pk, _value, storage, size, state, error) in changed.items():
+        body = after[nid]["raw_body_analysis"]
+        assert (after[nid]["raw_zdata_storage"], after[nid]["raw_zdata_bytes"], body["body_state"]) == (storage, size, state)
+        assert body["live_text"] is None
+        assert body["decode_error"] is None if error is None else body["decode_error"].startswith(error)
+    untouched = before.keys() - changed.keys()
+    assert len(untouched) == 9
+    assert {nid: after[nid] for nid in untouched} == {nid: before[nid] for nid in untouched}
 
 
 def test_independent_raw_notes_fixture_distinguishes_body_tombstones_empty_failure_and_attachments(tmp_path):
