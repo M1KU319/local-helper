@@ -47,7 +47,7 @@ from psycopg.rows import dict_row
 
 from collectors.drain import Mark, Moved, NotNow, drain, said, tell
 from local_helper import video
-from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
+from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, saved_bookmark, storable, temporary
 from local_helper.config import Settings
 from local_helper.secretary import OWN_TITLES, own_window
 
@@ -678,8 +678,7 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
 def run(sp: httpx.Client, client: Client) -> None:
     while True:
         try:
-            saved = (client.exchange([SOURCE])["sources"][SOURCE] or {}).get("cursor") or {}
-            sync(sp, client, saved)
+            sync(sp, client, saved_bookmark(client.exchange([SOURCE]), SOURCE))
         except Exception as e:  # noqa: BLE001
             if not (temporary(e) or isinstance(e, NotNow)):
                 raise

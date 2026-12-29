@@ -28,7 +28,7 @@ import sys
 import time
 from datetime import date, datetime, timedelta, timezone
 
-from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
+from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, saved_bookmark, storable
 
 SOURCE, KIND, STREAM = "api:example-visits:me@example.com", "visit", "visits"
 OVERLAP = timedelta(hours=1)
@@ -79,7 +79,7 @@ def deliver(client: Client, records: list[dict], state: dict, known: dict, today
 
 
 def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | None = None) -> dict:
-    saved = (client.exchange([SOURCE])["sources"][SOURCE] or {}).get("cursor") or {}
+    saved = saved_bookmark(client.exchange([SOURCE]), SOURCE)       # raises if the source is withheld: that is not a first run
     state = saved.get(STREAM, {})
     live = state["newest_ms"] - OVERLAP // timedelta(milliseconds=1) if "newest_ms" in state else 0
     since_ms = live if since_ms is None else min(since_ms, live)          # a later start would leave a gap behind the bookmark

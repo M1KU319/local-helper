@@ -449,8 +449,11 @@ def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, 
     from . import erase
 
     cur = conn.cursor()
-    if not local and (refusals := authorization.load(conn).storing({r["source"] for r in batch.records} | set(batch.header.get("cursors") or {}))):
-        raise authorization.NotAuthorized(refusals)
+    if not local:
+        rules, cursors = authorization.load(conn), set(batch.header.get("cursors") or {})
+        # 看不到书签的设备也不能换掉它：没认出“不给看”的采集端会当成从没收到过，拿从头开始的书签盖住存着的那个
+        if refusals := rules.storing({r["source"] for r in batch.records} | cursors) + rules.closed(cursors, device_id):
+            raise authorization.NotAuthorized(refusals)
     shas = sorted({b["sha256"] for r in batch.records for b in r["blobs"]})
     recs = _allowed(cur, [dict(r) for r in batch.records])        # 下面会改：可能要从头再来
     wanted = {b["sha256"] for r in recs for b in r["blobs"]}

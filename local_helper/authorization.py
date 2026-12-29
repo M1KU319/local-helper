@@ -124,6 +124,14 @@ class Rules:
         """Why data from these sources may not be taken in. This archive has nowhere to put data it may not keep, so both are needed."""
         return [r for s in sorted(set(sources)) for a in (COLLECT, RETAIN) if (r := self.refusal(s, a, HERE))]
 
+    def closed(self, sources: Iterable[str], device_id: str) -> list[Refusal]:
+        """Which of these sources the user closed to this device: it may neither be told their bookmark nor replace it, even if it may deliver.
+        A collector needs no approval for access, so having no decision closes nothing. Neither does a decision for every source and every device
+        that was withdrawn or ran out: it names neither, and withdrawing it is also how a general refusal is lifted (docs/authorization.md)."""
+        def named(source: str) -> bool:
+            return any((s, ACCESS, p) in self.decisions for s, p in ((source, device_id), (source, ANY), (ANY, device_id)))
+        return [r for s in sorted(set(sources)) if (r := self.refusal(s, ACCESS, device_id)) and (r.reason == "denied" or named(s))]
+
     def leaving(self, source: str, destination: str) -> Refusal | None:
         """Why data from this source may not go to destination. On this machine it has not left."""
         return None if destination == HERE else self.refusal(source, DISCLOSE, destination)

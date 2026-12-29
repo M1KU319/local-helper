@@ -64,6 +64,14 @@ def lines(r: httpx.Response) -> Iterator[str]:
         yield rest.decode("utf-8", "replace")
 
 
+def saved_bookmark(answer: dict, source: str) -> dict:
+    """exchange 的回答里这个来源的书签；从没收到过是空的。
+    不给看的（denied）不是空的：抛错，和这时送一批带书签的会得到的一样（403 not_authorized）。当成空的就会从头再来，还会盖住存着的书签。"""
+    if denied := [d for d in answer.get("denied") or [] if d["source"] == source]:
+        raise UploadError(403, {"error": "not_authorized", "denied": denied})
+    return (answer["sources"][source] or {}).get("cursor") or {}
+
+
 def payload_bytes(payload: dict) -> int:
     return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
@@ -93,6 +101,7 @@ class Client:
         return cls(token=out["token"], http=http), out
 
     def exchange(self, sources: list[str]) -> dict:
+        """接着送以前问书签：回答交给 saved_bookmark 读，不要自己把 null 当成空的。"""
         return self._check(self.http.post("/v1/exchange", json={"sources": sources}, headers=self.headers))
 
     def status(self) -> dict:

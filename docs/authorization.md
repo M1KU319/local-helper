@@ -36,10 +36,18 @@ What a request needs, by where the data goes:
 | Request | This machine | Approved LAN machine | External service |
 |---|---|---|---|
 | Accept an upload | `collect` + `retain` | – | – |
+| Tell a collector its bookmark, or accept a new one | `collect` + `retain`, and the source is not closed to the device (see below) | – | – |
 | Embeddings, screen descriptions, summaries, transcripts, name scan | `analyze` | `analyze` + `disclose` for that machine | `analyze` + `disclose` for that host |
 | Answer with a model | `analyze` | `analyze` + `disclose` for that machine | `analyze` + `disclose` for that host |
 | Call an external tool, such as Gmail or a website, after reading a source | – | `disclose` for that machine | `disclose` for that host |
 | Read through `/v1/*` or `/v1/tools` | `access` for the device | `access` for the device | `access` for the device |
+
+A collector continues at the bookmark the server keeps, so it is told the bookmark, count, and last times of a source it may deliver. It needs no `access` for that. The source is closed to its device, and the bookmark withheld, when one of these applies:
+
+- a `deny` for `access` covers the source and the device, also one for `*`
+- the `access` decision that applies was withdrawn or has expired, and it names the source or the device
+
+So `deny` or `revoke` for `access` with `*` as the device also stops the collector of that source. To hide a source from readers while it is still collected, decide `access` for each reading device, or allow the collector's device by name after a `revoke`. A `deny` for `*` cannot be excepted. Withdrawing a decision for `*` and `*` closes nothing by itself, because that is also how a general `deny` is lifted.
 
 An external tool states the address it sends to. In the App, every source used so far in that turn needs `disclose` there, including the assistant's own two (see Upgrading). A tool that states no address cannot be called once something personal was read. The user still confirms each action as before.
 
@@ -141,7 +149,7 @@ Upgrade the App, the collectors, and the server together. A file must now name i
 
 | Older side | What happens until it is upgraded |
 |---|---|
-| Collector | uploading a file gives `422`. The bookmark stays before it, and the upgraded collector continues there |
+| Collector | uploading a file gives `422`. The bookmark stays before it, and the upgraded collector continues there. A collector that does not know `denied` takes a withheld bookmark for a first run, but its batch with a new bookmark is refused, so the saved one is not lost |
 | App | uploading a recording gives `426`. The recording waits on the phone |
 | Server | it answers `400` to the new App. The recording waits on the phone |
 
@@ -190,7 +198,8 @@ Decisions that name a source or a party apply again as listed. These steps repla
 | Where | Result |
 |---|---|
 | Batch or file upload | `403`, `{"error":"not_authorized","denied":[{"source","activity","party","reason"}]}`. Nothing is stored and the bookmark stays |
-| Collectors | the round stops at the refusal, without trying item by item. After you approve the source, the next round continues at the same bookmark |
+| Asking for a bookmark (`/v1/exchange`) | `200`. The source is `null` and listed in `denied` with the reason, whether or not it has data. The other sources are answered. The saved bookmark stays as it is |
+| Collectors | the round stops at the refusal or the withheld bookmark, without trying item by item and without starting over. After you approve the source, the next round continues at the same bookmark |
 | App | only the refused category waits on the phone, and the App names it. The others are sent |
 | File upload, other reasons | no source named: `422`. File too large: `413`. The token may not write: `403` with `detail` instead of `error` |
 | `/v1/*` reads | the source is missing from results, counts, and freshness. A single record or file: `404` |
@@ -205,7 +214,9 @@ Decisions that name a source or a party apply again as listed. These steps repla
 - A declaration is your statement. The program cannot see what a local port does with the data it receives.
 - Refusing `retain` stops new data. It does not delete what is stored. See [erasure](删除.md).
 - Changing what may be embedded rebuilds the vector index.
-- A collector's `write` token can still ask for a source's bookmark, count, and last times, and whether a file with a known fingerprint is stored. It needs them to continue where it stopped.
+- A collector's `write` token can ask for the bookmark, count, and last times of every source that may be collected and is not closed to its device, also of one that another device delivers. After an approval for `*` and `*` is withdrawn, close a source to a collector by naming the source or the device.
+- A `write` token can ask whether a file with a known fingerprint is stored, whatever its source. The question names no source.
+- A collector already running keeps the position it was told before the decision. Its next batch with a bookmark is refused.
 - The App on port 8091 shows its own conversations, reminders, and memos to every paired device. `access` does not cover that.
 - Push notifications are encrypted for the paired iPhone. Apple receives only ciphertext, so no decision covers them.
 - Results from external tools connected by the agent host have no source in the ledger, so no decision covers them.

@@ -2,7 +2,8 @@
 
 写（采集端用，需要 write 权限）：
   POST /v1/pair                     用配对码换令牌（秘书 App 的码带 chat 权限，只能在 8091 的入口上用，这里拒收）
-  POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
+  POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了。没被允许采集、保留，或者不许这台设备看的来源：不给，
+                                    sources 里是 null，为什么写在 denied 里；存着的书签不动，也不收这台设备送来的
   POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
   PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）。请求头 Local-Helper-Source 写它是哪个来源的
                                     来源没被允许采集、保留（authorization.py）：文件和批次都回 403 not_authorized，什么都不存
@@ -42,7 +43,7 @@ import re
 import tempfile
 import threading
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, AsyncIterator, Literal
@@ -302,15 +303,19 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     # ───────────── 写 ─────────────
 
     @app.post("/v1/exchange")
-    def exchange(body: ExchangeIn, _c: Caller = Depends(need("write"))):
+    def exchange(body: ExchangeIn, c: Caller = Depends(need("write"))):
+        """null 有两种：denied 里有它，是不给看（收没收到过都这么答）；没有它，是从没收到过。采集端靠 denied 分清，不当成从头开始。"""
         with pool.connection() as conn:
+            rules = authorization.load(conn)
+            refusals = rules.storing(body.sources) + rules.closed(body.sources, c.device_id)
             rows = {r["source_id"]: r for r in conn.execute(
                 "SELECT source_id, cursor, last_received, last_event, record_count FROM sources"
-                " WHERE source_id = ANY(%s)", (body.sources,))}
+                " WHERE source_id = ANY(%s)", (sorted(set(body.sources) - {r.source for r in refusals}),))}
         return {
             "server_time_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
             "sources": {s: ({k: v for k, v in rows[s].items() if k != "source_id"} if s in rows else None)
                         for s in body.sources},
+            "denied": [asdict(r) for r in refusals],
         }
 
     @app.post("/v1/blobs/held")

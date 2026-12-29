@@ -37,7 +37,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
+from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, saved_bookmark, storable
 
 SOURCE, KIND, STREAM = "mac:example-contacts", "contact", "cards"
 PAGE = 100          # 100 payloads of at most 512 KiB fit in one 64 MiB batch
@@ -95,7 +95,7 @@ def deliver(client: Client, changes: list[tuple[dict, list | None]], state: dict
 
 
 def sync(client: Client, folder: str, now_ms: int, today: str, replaced: bool = False) -> dict:
-    saved = (client.exchange([SOURCE])["sources"][SOURCE] or {}).get("cursor") or {}
+    saved = saved_bookmark(client.exchange([SOURCE]), SOURCE)       # raises if the source is withheld: that is not a first run
     state = saved.get(STREAM, {})
     try:
         root, found, after = os.stat(folder).st_ino, scan(folder), os.stat(folder).st_ino

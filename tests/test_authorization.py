@@ -41,7 +41,7 @@ from collectors.imap_mail import import_dir, sync_mailbox
 from local_helper import archive_tools, authorization, auth, cli, local_tools, mail_tools, tool_api
 from local_helper.agent_tools.host import Host
 from local_helper.authorization import ACCESS, ALLOW, ANALYZE, ANY, COLLECT, DENY, DISCLOSE, HERE, RETAIN, REVOKE, NotAuthorized, Rules
-from local_helper.client import UploadError
+from local_helper.client import Client, UploadError, saved_bookmark
 from local_helper.config import Settings
 from local_helper.gateway import SOURCE as GATEWAY
 from local_helper.secretary import SOURCE as SECRETARY
@@ -74,6 +74,13 @@ def keep(env, *sources: str) -> None:
 
 def device(env, client) -> str:
     return env.scalar("SELECT device_id FROM tokens WHERE token_sha256 = %s", sha256(client.headers["Authorization"].removeprefix("Bearer ").encode()).hexdigest())
+
+
+def standing(env, source: str) -> tuple | None:
+    """The bookmark, the count and the times the server keeps for a source, read from the table itself: the answers may withhold them."""
+    with env.pool.connection() as conn:
+        row = conn.execute("SELECT cursor, record_count, last_received, last_event FROM sources WHERE source_id = %s", (source,)).fetchone()
+    return row and tuple(row.values())
 
 
 def files(env) -> list[str]:
@@ -137,6 +144,41 @@ def test_a_model_elsewhere_needs_both_analysis_and_disclosure(party, given, allo
 def test_a_refusal_for_every_destination_covers_each_one():
     rules = Rules(NOW, {("s", DISCLOSE, ANY): (DENY, None), ("s", DISCLOSE, LAN): (ALLOW, None), ("s", ANALYZE, LAN): (ALLOW, None)}, {})
     assert rules.refusal("s", DISCLOSE, LAN).reason == rules.analyzing("s", LAN).reason == "denied"
+
+
+@pytest.mark.parametrize("given,reason", [      # access decisions by (source, party) -> why the bookmark is withheld, None: it is not
+    ({}, None),                                                             # a collector needs no approval for access
+    ({("s", "dev_a"): (ALLOW, None)}, None),
+    ({("s", "dev_a"): (ALLOW, FUTURE)}, None),
+    ({("s", "dev_a"): (DENY, None)}, "denied"),
+    ({("s", "dev_a"): (REVOKE, None)}, "revoked"),
+    ({("s", "dev_a"): (ALLOW, PAST)}, "expired"),
+    ({("s", ANY): (REVOKE, None)}, "revoked"),
+    ({("s", ANY): (ALLOW, PAST)}, "expired"),
+    ({(ANY, "dev_a"): (REVOKE, None)}, "revoked"),
+    ({(ANY, ANY): (DENY, None)}, "denied"),
+    ({(ANY, ANY): (DENY, None), ("s", "dev_a"): (ALLOW, None)}, "denied"),
+    ({(ANY, ANY): (ALLOW, None), ("s", "dev_a"): (REVOKE, None)}, "revoked"),
+    ({("s", ANY): (REVOKE, None), ("s", "dev_a"): (ALLOW, None)}, None),     # taken from every device, given back to this one
+    ({(ANY, ANY): (REVOKE, None)}, None),                                   # names neither: also how a general refusal is lifted
+    ({(ANY, ANY): (ALLOW, PAST)}, None),
+    ({("s", "dev_b"): (DENY, None), ("t", ANY): (DENY, None)}, None),       # another device, another source
+])
+def test_when_a_source_is_closed_to_its_collector(given, reason):
+    rules = Rules(NOW, {(s, ACCESS, p): d for (s, p), d in given.items()}, {})
+    assert [(r.source, r.activity, r.party, r.reason) for r in rules.closed(["s", "s"], "dev_a")] == ([("s", ACCESS, "dev_a", reason)] if reason else [])
+    if not given:                                       # not closed is not an approval: reading and delivering are still refused
+        assert rules.refusal("s", ACCESS, "dev_a").reason == "not_authorized" and len(rules.storing(["s"])) == 2
+
+
+def test_a_withheld_bookmark_is_not_an_empty_one():
+    held = {"source": "s", "activity": RETAIN, "party": HERE, "reason": "revoked"}
+    answer = {"sources": {"s": None, "new": None, "cleared": {"cursor": None}, "t": {"cursor": {"at": 1}}}, "denied": [held]}
+    with pytest.raises(UploadError) as e:
+        saved_bookmark(answer, "s")
+    assert (e.value.status, e.value.body, e.value.retryable) == (403, {"error": "not_authorized", "denied": [held]}, False)
+    assert [saved_bookmark(answer, s) for s in ("new", "cleared", "t")] == [{}, {}, {"at": 1}]
+    assert saved_bookmark({"sources": {"s": None}}, "s") == {}               # a server from before this answer had `denied`
 
 
 @pytest.mark.parametrize("url,destination", [
@@ -292,7 +334,7 @@ def test_a_refused_collector_stops_at_once_and_continues_later(env, monkeypatch)
     sp = FakeScreenpipe()
     sp.add(1, "2026-12-08T21:01:00+00:00", "Preview", "Plan", "page 1")
     sync(sp.client(), env.w, {})
-    cursor = env.w.exchange([SCREEN])["sources"][SCREEN]["cursor"]
+    cursor, stood = saved_bookmark(env.w.exchange([SCREEN]), SCREEN), standing(env, SCREEN)
     for i in range(2, 60):
         sp.add(i, f"2026-12-08T21:{i:02}:00+00:00", "Preview", "Plan", f"page {i}")
     decide(env, SCREEN, RETAIN, effect=DENY)
@@ -308,8 +350,9 @@ def test_a_refused_collector_stops_at_once_and_continues_later(env, monkeypatch)
     with pytest.raises(UploadError, match="not_authorized"):
         sync(sp.client(), env.w, cursor)
     assert answers == [403, 403]                    # the page, and the note that this table stands still
-    assert env.w.exchange([SCREEN])["sources"][SCREEN]["cursor"] == cursor
+    assert standing(env, SCREEN) == stood and env.w.exchange([SCREEN])["sources"][SCREEN] is None
     keep(env, SCREEN)
+    assert saved_bookmark(env.w.exchange([SCREEN]), SCREEN) == cursor
     after = sync(sp.client(), env.w, cursor)
     assert "late" not in after and "lost" not in after
     assert env.scalar("SELECT count(DISTINCT ext_id) FROM records WHERE kind = 'screen.frame'") == 59
@@ -326,6 +369,98 @@ def test_refused_mail_stays_in_the_mailbox_and_the_folder(env, tmp_path):
     keep(env, source)
     assert sync_mailbox(imap, env.w, source, "INBOX", boxes) == 2 and boxes["INBOX"]["last_uid"] == 2 and "stuck" not in boxes["INBOX"]
     assert import_dir(env.w, str(tmp_path), source) == 0                      # the same two letters
+
+
+# ───────────── The bookmark ─────────────
+
+POSITION = {"book": {"last_id": "synthetic-card-351", "lost": {"n": 2, "last": "synthetic-card-7", "why": "purged", "day": "2026-12-08"}}}
+
+
+def test_explicit_revocation_stops_source_delivery(env):
+    keep(env, NOTES)
+    writer = device(env, env.w)
+    decide(env, NOTES, ACCESS, writer)
+    env.w.upload([note("n1", "synthetic")], cursors={NOTES: POSITION})
+    assert env.w.exchange([NOTES])["sources"][NOTES]["cursor"] == POSITION
+    stood = standing(env, NOTES)
+    decide(env, NOTES, ACCESS, writer, effect=REVOKE)
+    for a in (COLLECT, RETAIN):
+        decide(env, NOTES, a, effect=REVOKE)
+    assert not any(s["source_id"] == NOTES for s in env.w.status()["sources"])
+    answer = env.w.exchange([NOTES])
+    assert answer["sources"] == {NOTES: None} and "synthetic-card" not in json.dumps(answer)
+    assert {(r["source"], r["activity"], r["reason"]) for r in answer["denied"]} == {(NOTES, a, "revoked") for a in (COLLECT, RETAIN, ACCESS)}
+    assert standing(env, NOTES) == stood
+
+
+@pytest.mark.parametrize("activity", [COLLECT, RETAIN, ACCESS])
+@pytest.mark.parametrize("effect,reason", [(DENY, "denied"), (REVOKE, "revoked"), ("expired", "expired")])
+def test_one_withheld_bookmark_among_others(env, activity, effect, reason):
+    """One source is taken back: nothing about it is told, nothing about it changes, and the others go on. Approved again, it stands where it stood."""
+    new, asked = "mac:new", [NOTES, SCREEN, "mac:new"]
+    keep(env, *asked)
+    party = device(env, env.w) if activity == ACCESS else HERE
+    decide(env, NOTES, ACCESS, device(env, env.w))
+    env.w.upload([note("n1", "x")], cursors={NOTES: POSITION})
+    env.w.upload([{**note("s1", "y"), "source": SCREEN}], cursors={SCREEN: {"at": 5}})
+    before, stood = env.w.exchange(asked), (standing(env, NOTES), standing(env, SCREEN))
+    assert before["denied"] == [] and before["sources"][NOTES]["cursor"] == POSITION and before["sources"][new] is None
+
+    if effect == "expired":
+        decide(env, NOTES, activity, party, expires=datetime.now(timezone.utc) - timedelta(seconds=1))
+    else:
+        decide(env, NOTES, activity, party, effect)
+    denied, answer = [{"source": NOTES, "activity": activity, "party": party, "reason": reason}], env.w.exchange(asked)
+    assert answer["denied"] == denied and answer["sources"] == {**before["sources"], NOTES: None}
+    with pytest.raises(UploadError, match="not_authorized"):
+        saved_bookmark(answer, NOTES)
+    assert saved_bookmark(answer, SCREEN) == {"at": 5} and saved_bookmark(answer, new) == {}
+
+    # a collector that takes the null for a first run cannot put an empty position over the saved one, alone or beside another source
+    for records, cursors in (([note("n2", "z")], {NOTES: {}}), ([], {NOTES: {"book": {}}}), ([], {NOTES: None}), ([], {NOTES: {}, SCREEN: {"at": 6}})):
+        assert refused(lambda: env.w.upload(records, cursors=cursors)) == denied
+    assert (standing(env, NOTES), standing(env, SCREEN)) == stood
+
+    decide(env, NOTES, activity, party)
+    again = env.w.exchange(asked)
+    assert (again["sources"], again["denied"]) == (before["sources"], [])
+    assert env.w.upload([note("n2", "z")], cursors={NOTES: {"book": {"last_id": "synthetic-card-352"}}})["new"] == 1
+
+
+def test_a_withheld_source_does_not_say_whether_it_has_data(env):
+    keep(env, NOTES)
+    env.w.upload([note("n1", "x")], cursors={NOTES: POSITION})
+    for s in (NOTES, SCREEN):                                               # nothing ever came from the second one
+        decide(env, s, RETAIN, effect=DENY)
+        decide(env, s, COLLECT)
+    one, other = (json.dumps({k: v for k, v in env.w.exchange([s]).items() if k != "server_time_ms"}).replace(s, "s") for s in (NOTES, SCREEN))
+    assert one == other
+
+
+def test_a_bookmark_is_withheld_from_the_device_it_is_closed_to(env):
+    """Delivery is decided by collect and retain. Access decides only who is told the position and may move it."""
+    keep(env, NOTES)
+    env.w.upload([note("n1", "x")], cursors={NOTES: POSITION})
+    with env.pool.connection() as conn, conn.transaction():
+        other = Client(token=auth.create_token(conn, auth.create_device(conn, "another collector", "server"), ["write"]), http=env.http)
+    told = lambda c: c.exchange([NOTES])["sources"][NOTES] is not None
+    assert told(env.w) and told(other)                                      # neither was ever given access, and both may deliver
+    decide(env, NOTES, ACCESS, device(env, env.w), DENY)
+    assert not told(env.w) and told(other)
+    assert env.w.upload([note("n2", "without a bookmark")])["new"] == 1 and standing(env, NOTES)[0] == POSITION
+    decide(env, NOTES, ACCESS, ANY, DENY)
+    assert not told(env.w) and not told(other)
+
+
+def test_lifting_a_general_refusal_lets_collectors_continue(env):
+    """The steps after a restore end with a withdrawn general decision, and an upgraded collector was never given access. It must not need it now."""
+    keep(env, NOTES)
+    env.w.upload([note("n1", "x")], cursors={NOTES: POSITION})
+    decide(env, ANY, ACCESS, ANY, DENY)
+    assert env.w.exchange([NOTES])["sources"][NOTES] is None
+    decide(env, ANY, ACCESS, ANY, REVOKE)
+    assert saved_bookmark(env.w.exchange([NOTES]), NOTES) == POSITION
+    assert env.w.status()["sources"] == env.r.status()["sources"] == []     # and it gave nobody access
 
 
 # ───────────── Collection alone: no analysis, no access, no disclosure ─────────────

@@ -14,6 +14,7 @@ from conftest import make_eml, ms
 
 from collectors import imap_mail
 from collectors.imap_mail import email_to_record, import_dir, parse_fetch, run_imap, sync_mailbox
+from local_helper import authorization
 from local_helper.client import Client, UploadError
 
 A = make_eml("出票成功通知", "您预订的航班 CA1234 已出票。", message_id="<a@example.com>")
@@ -643,6 +644,32 @@ def test_loop_survives_the_mail_server_going_away(env, mail_env):
            lambda: server.fail.update(login=imaplib.IMAP4.error("[UNAVAILABLE] Temporary authentication failure")),
            lambda: None)
     assert saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 2}} and len(subjects(env)) == 2
+
+
+@pytest.mark.parametrize("activity,effect", [("retain", "deny"), ("access", "revoke")])
+def test_loop_stops_at_a_withheld_bookmark_and_continues_there(env, mail_env, monkeypatch, activity, effect):
+    """书签不给看不是从没收到过：不登录邮箱、不从头取、不送，说出来、退出。准了以后从存着的 UID 接着取。"""
+    server, rounds = mail_env
+    rounds(env.w)
+    server.box.messages[3] = C
+    kept = lambda: env.scalar("SELECT to_jsonb(s) FROM sources s WHERE source_id = %s", SOURCE)
+    before, logins, party = kept(), server.logins, "this-machine" if activity == "retain" else env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+
+    def decide(what: str) -> None:
+        with env.pool.connection() as conn:
+            authorization.decide(conn, SOURCE, activity, party, what)
+    decide(effect)
+    with monkeypatch.context() as m:
+        m.setattr(imap_mail.time, "sleep", lambda s: pytest.fail("还在等"))
+        m.setattr(env.w, "upload", lambda *a, **kw: pytest.fail("还在送"))
+        with pytest.raises(UploadError, match="not_authorized"):
+            run_imap(env.w, SOURCE)
+    assert kept() == before and server.logins == logins
+    decide("allow")
+    assert saved(env) == before["cursor"]["mailboxes"] == {"INBOX": {"uidvalidity": 7, "last_uid": 2}}
+    server.box.asked.clear()
+    rounds(env.w)
+    assert server.box.asked[0] == ("search", "3:*") and saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 3}} and len(subjects(env)) == 3
 
 
 def test_wrong_password_says_so_and_stops(env, mail_env):
