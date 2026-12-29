@@ -14,7 +14,8 @@ Declaration
   Identity      `ZIDENTIFIER` within the account and the library (`Z_METADATA.Z_UUID`), see streams.py. Title, folder and account name are content.
                 The account is the one whose `ZIDENTIFIER` is the declared text, character for character. Each kind of row has ids of its own: a
                 folder, a media row or an attachment with the id of a note says nothing about the note, and none of them about an attachment that is
-                gone. A row whose kind is not known, or that has the link only a note or only an attachment has, can still be the one with that id
+                gone. A row whose kind is not known, or that has the link only a note or only an attachment has, can still be the one with that id.
+                If it has no usable id, it can be any that is not listed: each of those waits, because nothing says which one it is
   Modification  the content is compared on every run, so a move, a rename and a return to an earlier text are versions too. Several edits between
                 two scans are seen once, in their last state. If another run changed the bookmark while the store was copied, this copy may be the
                 older one: nothing is sent, and the next run copies again. The attachments of a note are a set, listed by their ids: a row that
@@ -69,6 +70,7 @@ from collectors.streams import Found, before_reading, open_stream
 from local_helper.client import Client, storable
 
 KIND, STREAM = "apple_notes.note", "notes"
+INCOMPLETE = "it is not listed, but the listing may not be complete"
 OBJECTS = "ZICCLOUDSYNCINGOBJECT"
 # table → its columns that name a row of OBJECTS by its Z_PK, or a kind of row by its number
 LINKS = {"ZICNOTEDATA": ("ZNOTE",), OBJECTS: ("Z_ENT", "ZACCOUNT7", "ZFOLDER", "ZNOTE", "ZACCOUNT1", "ZMEDIA")}
@@ -143,17 +145,15 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
     accounts = _accounts(db, entity["ICAccount"], account_id)
     if len(accounts) != 1:
         raise IdentityAmbiguityError(f"{len(accounts)} accounts have the declared account_id")
-    ask = {**entity, "kinds": json.dumps(sorted(entity.values())), "account": accounts[0], "seen": json.dumps(sorted(seen)),
-           "parts": json.dumps(sorted({part for entry in known.values() for part in entry[2]}))}
+    ask = {**entity, "kinds": json.dumps(sorted(entity.values())), "account": accounts[0]}
 
-    # Who owns what comes first. Content is read only for what belongs to the account, and only its ids can reach the bookmark. What has the id of a
-    # note is looked for whether or not the note was delivered before: the same store gets the same answer on every scan.
+    # Who owns what comes first. Content is read only for what belongs to the account, and only its ids can reach the bookmark. Every row that can be
+    # a note is listed here, and what its id says is decided below: a query for certain ids would not show that a row has none.
     mine = f"SELECT Z_PK FROM {OBJECTS} WHERE Z_ENT = :ICNote AND ZACCOUNT7 = :account"
     ours, unowned, elsewhere = [], [], []
     for r in db.execute(f"SELECT n.ZIDENTIFIER AS id, n.Z_ENT = :ICNote AS is_note, a.Z_PK AS account FROM {OBJECTS} n"
                         f" LEFT JOIN {OBJECTS} a ON a.Z_PK = n.ZACCOUNT7 AND a.Z_ENT = :ICAccount"
-                        f" WHERE {_can_be('ICNote', 'n', 'ZACCOUNT7')} AND (n.Z_ENT = :ICNote OR n.ZIDENTIFIER IN"
-                        f" (SELECT value FROM json_each(:seen) UNION ALL SELECT ZIDENTIFIER FROM {OBJECTS} WHERE Z_PK IN ({mine})))", ask):
+                        f" WHERE {_can_be('ICNote', 'n', 'ZACCOUNT7')}", ask):
         (unowned if not r["is_note"] or r["account"] is None else ours if r["account"] == ask["account"] else elsewhere).append(r["id"])
     if not all(usable(i) for i in ours):
         raise IdentityAmbiguityError("a note has no usable ZIDENTIFIER, so the listing is not complete")
@@ -164,8 +164,8 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
     unplaced |= {i: "its ZIDENTIFIER is not unique" if i in ours else "it cannot be placed in an account" for i in unowned if i in its_own}
     mentioned = {i for i in ours + unowned + elsewhere if isinstance(i, str)}
     if not all(usable(i) for i in unowned):        # such a row can be any note that is missing, so none of them is known to be gone
-        unplaced |= {i: "it is not listed, but the listing may not be complete" for i in seen - mentioned}
-    if strangers := sum(i not in its_own for i in unowned):         # nothing shows that they are the account's, so only this machine is told
+        unplaced |= {i: INCOMPLETE for i in seen - mentioned}
+    if strangers := sum(i not in its_own for i in unowned):         # or rows that can be one: nothing shows whose they are, so only this machine is told
         log.warning("%d notes without a known account were left out", strangers)
 
     foreign = {r["ZNOTE"] for r in db.execute(
@@ -205,17 +205,19 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
             f" WHERE a.Z_ENT = :ICAttachment AND a.ZACCOUNT1 = :account AND a.ZNOTE IN ({mine}) ORDER BY CAST(a.ZIDENTIFIER AS BLOB)", ask):
         notes[r["note_pk"]]["attachments"].append(dict(r))
     # An attachment has moved only if it and its note name the same account, this one or another. Anything else is a conflict, not a removal,
-    # unless the row is an attachment and says that it is deleted, which only 1 does (`flag`).
-    adrift = {r["part"]: "its link to the note does not resolve" if r["unlinked"] else "it and its note do not share a known account" for r in db.execute(
-        f"SELECT 'attachment ' || a.ZIDENTIFIER AS part, n.Z_PK IS NULL OR a.Z_ENT IS NOT :ICAttachment AS unlinked FROM {OBJECTS} a"
+    # unless the row is an attachment and says that it is deleted, which only 1 does (`flag`). As with the notes, the ids are looked at afterwards.
+    conflicts = {r["id"]: "its link to the note does not resolve" if r["unlinked"] else "it and its note do not share a known account" for r in db.execute(
+        f"SELECT a.ZIDENTIFIER AS id, n.Z_PK IS NULL OR a.Z_ENT IS NOT :ICAttachment AS unlinked FROM {OBJECTS} a"
         f" LEFT JOIN {OBJECTS} n ON n.Z_PK = a.ZNOTE AND n.Z_ENT = :ICNote LEFT JOIN {OBJECTS} o ON o.Z_PK = n.ZACCOUNT7 AND o.Z_ENT = :ICAccount"
-        f" WHERE part IN (SELECT value FROM json_each(:parts)) AND {_can_be('ICAttachment', 'a', 'ZNOTE')}"
-        " AND (unlinked OR o.Z_PK IS NULL OR a.ZACCOUNT1 IS NOT o.Z_PK)"
+        f" WHERE {_can_be('ICAttachment', 'a', 'ZNOTE')} AND (unlinked OR o.Z_PK IS NULL OR a.ZACCOUNT1 IS NOT o.Z_PK)"
         " AND (a.Z_ENT IS NOT :ICAttachment OR a.ZMARKEDFORDELETION IS NOT 1)", ask)}
+    adrift = {f"attachment {i}": why for i, why in conflicts.items() if usable(i)}
+    nameless = not all(usable(i) for i in conflicts)        # such a row can be any attachment that a note misses
     # An id can be in several notes. If this note has a row with it, that row answers for its part, and an unresolved one elsewhere does not
     for note in notes.values():
         own = {f"attachment {a['id']}" for a in note["attachments"]}
-        note["adrift"] = {part: adrift[part] for part in known.get(note["id"], (None, None, ()))[2] if part in adrift and part not in own}
+        misses = [part for part in known.get(note["id"], (None, None, ()))[2] if part.startswith("attachment ") and part not in own]
+        note["adrift"] = {part: adrift.get(part, INCOMPLETE) for part in misses if nameless or part in adrift}
     return [n for n in notes.values() if n["id"] not in unplaced], unplaced, mentioned | unplaced.keys()
 
 

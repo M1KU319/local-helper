@@ -21,7 +21,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_apple_notes import KINDS, LINKS, NO_KEY, OTHER_KIND, compare_ids_by, rebuild, redeclare, take_id
+from test_apple_notes import (ATTACHMENT_WITHOUT_ID, KINDS, LINKS, NO_ID, NO_KEY, NOT_LISTED, NOTE_WITHOUT_ID, OTHER_KIND, compare_ids_by, rebuild, redeclare,
+                              take_id)
 from test_sqlite_snapshot import ALIASES, REFUSED, alone, half_written
 
 from collectors import apple_notes
@@ -661,6 +662,28 @@ def test_an_unowned_note_without_an_id_holds_back_only_deletions(notes, value):
     assert notes.run() == counts(stuck=5)
 
 
+@pytest.mark.parametrize("delivered", [True, False], ids=["delivered", "never delivered"])
+@NOTE_WITHOUT_ID
+@NO_ID
+def test_a_row_without_an_id_that_can_be_a_note_deletes_and_loses_none(notes, kind, value, delivered):
+    """Here a note that is missing from a complete listing is sent as gone. This listing has a row that it cannot account for."""
+    if not delivered:
+        notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = x'30' WHERE Z_PK = 10")
+    assert notes.run() == counts(new=14 + delivered, stuck=6 - delivered)
+    was, entry = notes.current.get(SHARED), notes.mark["notes"].get(SHARED)
+    notes.sql(f"UPDATE {OBJ} SET Z_ENT = {kind}, ZIDENTIFIER = {value} WHERE Z_PK = 10")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=6), counts(stuck=6)] and notes.mark["stuck"][SHARED] == NOT_LISTED
+    assert notes.current.get(SHARED) == was and notes.mark["notes"].get(SHARED) == entry and "lost" not in notes.mark
+
+    notes.sql(f"UPDATE {OBJ} SET Z_ENT = 12, ZIDENTIFIER = '{SHARED}', ZTITLE1 = 'Shared Architecture Note' WHERE Z_PK = 10")
+    assert [notes.run() for _ in range(2)] == [counts(new=not delivered, stuck=5), counts(stuck=5)] and "lost" not in notes.mark
+    assert [r.get("gone") for r in notes.wire.records if r["ext_id"] == SHARED] == [None]                     # sent once, never as gone
+    same_notes(notes)
+    notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 10")                          # the control: no row is left that could be it
+    assert notes.run() == counts(new=1, stuck=5) and notes.current[SHARED]["gone"] is True
+
+
 @pytest.mark.parametrize("kind, owner", [(12, None), (None, None), (99, None), (15, 1)], ids=["note", "no kind", "no such kind", "folder with the link of a note"])
 def test_an_unowned_copy_of_an_id_sets_only_that_note_aside(notes, kind, owner):
     """Every row that could be the note, on the first scan as on every other."""
@@ -1022,6 +1045,23 @@ def test_an_unresolved_attachment_holds_only_the_note_that_misses_it(notes, chan
     assert files_of(notes.current[SHARED])["PDF-MARKUP"]["state"] == "local_bytes_archived"
     notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 92")
     same_notes(notes)
+
+
+@ATTACHMENT_WITHOUT_ID
+@NO_ID
+def test_an_attachment_that_lost_its_id_too_is_not_a_removal(notes, change, value):
+    notes.run()
+    was, entry = notes.current[SHARED], notes.mark["notes"][SHARED]
+    notes.sql(f"UPDATE {OBJ} SET {change}, ZIDENTIFIER = {value} WHERE Z_PK = 30")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=6), counts(stuck=6)]                       # note 11 misses none of its own
+    assert notes.mark["stuck"][SHARED] == f"attachment IMG-DOWNLOADED: {NOT_LISTED}" and "NOTE-PARTNER-SHARED" not in notes.mark["stuck"]
+    assert notes.current[SHARED] == was and notes.mark["notes"][SHARED] == entry
+    notes.sql(f"UPDATE {OBJ} SET Z_ENT = 5, ZNOTE = 10, ZIDENTIFIER = 'IMG-DOWNLOADED' WHERE Z_PK = 30")
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 16
+    same_notes(notes)
+    notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 30")                          # the control
+    assert notes.run() == counts(new=1, stuck=5) and "IMG-DOWNLOADED" not in files_of(notes.current[SHARED])
 
 
 @pytest.mark.parametrize("change, state", [

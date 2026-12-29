@@ -1499,6 +1499,78 @@ def test_an_attachment_that_lost_its_note_while_the_library_was_away_is_not_a_re
     assert but_lost(primary.scan()) == counts(same=1, stuck=5) and versions(ledger, SHARED) == before
 
 
+# A row that lost its id together with what says of which kind it is, or where it belongs. 15 is a folder and 11 a media row
+NO_ID = pytest.mark.parametrize("value", ["NULL", "' '"], ids=["no id", "blank id"])
+NOTE_WITHOUT_ID = pytest.mark.parametrize("kind", ["NULL", "99", "15"], ids=["no kind", "no such kind", "folder"])
+ATTACHMENT_WITHOUT_ID = pytest.mark.parametrize("change", ["Z_ENT = NULL", "Z_ENT = 99", "Z_ENT = 11", "ZNOTE = NULL", "Z_ENT = 99, ZNOTE = NULL"])
+NOT_LISTED = f"it is not listed, but the listing may not be complete (since {DAY})"
+
+
+@pytest.mark.parametrize("delivered", [True, False], ids=["delivered", "never delivered"])
+@NOTE_WITHOUT_ID
+@NO_ID
+def test_a_row_without_an_id_that_can_be_a_note_is_no_proof_that_one_is_gone(ledger, primary, kind, value, delivered):
+    """It still has the body, the folder and the account of note 10. That is no name, but it is a row that the listing cannot account for."""
+    if not delivered:
+        primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = x'30' WHERE Z_PK = 10")
+    assert primary.start() == counts(new=14 + delivered, stuck=6 - delivered)
+    before, entry = versions(ledger, SHARED), primary.mark["notes"].get(SHARED)
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = {kind}, ZIDENTIFIER = {value} WHERE Z_PK = 10")
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert [primary.scan() for _ in range(2)] == [counts(new=1, stuck=6), counts(stuck=6)]                    # the others go on
+    assert primary.mark["stuck"].keys() == UNREADABLE | {SHARED} and primary.mark["stuck"][SHARED] == NOT_LISTED
+    assert versions(ledger, SHARED) == before and primary.mark["notes"].get(SHARED) == entry and primary.mark["missing"] == {} and "lost" not in primary.mark
+
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = 12, ZIDENTIFIER = '{SHARED}', ZTITLE1 = 'Shared Architecture Note' WHERE Z_PK = 10")
+    assert [primary.scan() for _ in range(2)] == [counts(new=not delivered, stuck=5), counts(stuck=5)]
+    assert len(versions(ledger, SHARED)) == 1 and "lost" not in primary.mark
+    primary.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 10")                          # the control: no row is left that could be it
+    assert primary.scan() == counts(stuck=5, missing=1) and primary.mark["missing"].keys() == {SHARED}
+
+
+def test_a_note_that_is_gone_waits_only_for_a_row_that_can_be_it(ledger, primary):
+    """Rows 40, 91 and 92 have no id either, but one is of another known kind and the others are a note and an attachment of another account."""
+    primary.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = NULL WHERE Z_PK = 40")
+    primary.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZACCOUNT7) VALUES (91, 12, 90)")
+    primary.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZNOTE, ZACCOUNT1) VALUES (92, 5, 91, 90)")
+    primary.start()
+    primary.sql(f"DELETE FROM {OBJ} WHERE Z_PK IN (12, 30)")
+    assert primary.scan() == counts(new=1, stuck=5, missing=1) and primary.mark["missing"].keys() == {"NOTE-ALL-DELETED-SESSION"}
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = NULL, ZIDENTIFIER = NULL WHERE Z_PK = 10")
+    primary.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 13")                          # one row, three notes that it can be: nothing says which
+    assert primary.scan() == counts(stuck=8) and primary.mark["stuck"].keys() == UNREADABLE | {SHARED, "NOTE-ALL-DELETED-SESSION", "NOTE-EMPTY-VALID"}
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = 12, ZIDENTIFIER = '{SHARED}' WHERE Z_PK = 10")
+    assert primary.scan() == counts(stuck=5, missing=2) and primary.mark["missing"].keys() == {"NOTE-ALL-DELETED-SESSION", "NOTE-EMPTY-VALID"}
+
+
+@NOTE_WITHOUT_ID
+def test_a_row_without_an_id_on_the_first_scan_is_named_nowhere(ledger, primary, caplog, kind):
+    """No bookmark can name it. Row 981 has an id, but nothing says whose it is. The machine that runs the scan is told how many were left out."""
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = {kind}, ZIDENTIFIER = NULL WHERE Z_PK = 10")
+    primary.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZACCOUNT7) VALUES (981, {kind}, 'STRANGER', 'Private title', 90)")
+    assert primary.start() == counts(new=14, stuck=5) and primary.mark["stuck"].keys() == UNREADABLE and "lost" not in primary.mark
+    assert [r.getMessage() for r in caplog.records] == ["2 notes without a known account were left out"]
+    assert not any(word in held(ledger) + json.dumps(ledger.cursors) for word in ("STRANGER", "Private title"))
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = 12, ZIDENTIFIER = '{SHARED}' WHERE Z_PK = 10")
+    assert primary.scan() == counts(new=1, stuck=5)
+
+
+@ATTACHMENT_WITHOUT_ID
+@NO_ID
+def test_an_attachment_that_lost_its_id_too_is_not_a_removal(ledger, primary, change, value):
+    primary.start()
+    before, entry = versions(ledger, SHARED), primary.mark["notes"][SHARED]
+    primary.sql(f"UPDATE {OBJ} SET {change}, ZIDENTIFIER = {value} WHERE Z_PK = 30")
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert [primary.scan() for _ in range(2)] == [counts(new=1, stuck=6), counts(stuck=6)]                    # note 11 misses none of its own
+    assert primary.mark["stuck"][SHARED] == f"attachment IMG-DOWNLOADED: {NOT_LISTED}" and PARTNER not in primary.mark["stuck"]
+    assert versions(ledger, SHARED) == before and primary.mark["notes"][SHARED] == entry
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = 5, ZNOTE = 10, ZIDENTIFIER = 'IMG-DOWNLOADED' WHERE Z_PK = 30")
+    assert primary.scan() == counts(stuck=5) and versions(ledger, SHARED) == before
+    primary.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 30")                          # the control
+    assert primary.scan() == counts(new=1, stuck=5) and "IMG-DOWNLOADED" not in [a["id"] for a in versions(ledger, SHARED)[-1][1]["attachments"]]
+
+
 @pytest.mark.parametrize("change, left", [
     (f"DELETE FROM {OBJ} WHERE Z_PK = 30", {"IMG-CLOUD-MISSING": False, "DRAW-RENDERED": False}),
     (f"UPDATE {OBJ} SET ZMARKEDFORDELETION = 1 WHERE Z_PK = 30", {"IMG-DOWNLOADED": True, "IMG-CLOUD-MISSING": False, "DRAW-RENDERED": False}),
