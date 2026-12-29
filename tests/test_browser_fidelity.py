@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
+from test_chronicle_baseline import _run_real_runner, _view
 
 from evaluation.chronicle.browser_fidelity import (
     HARNESS_BASELINE_COMMIT,
@@ -254,6 +255,94 @@ def test_cross_profile_resolver_distinguishes_same_profile_cross_profile_mixed_a
     assert set(by_wp.keys()) == {"Profile A", "Profile B"}
     assert by_wp["Profile A"]["count"] == 2 and by_wp["Profile A"]["also_cross_profile"] is True
     assert by_wp["Profile B"]["count"] == 2 and by_wp["Profile B"]["also_cross_profile"] is False
+
+
+def _analyze_run(result: dict) -> tuple[dict, list[dict]]:
+    """Analyze one runner result as a profile and check that every emitted action is reported once."""
+    analysis = analyze_cross_profile_actions({"x": result})
+    actions = analysis["profiles"]["x"]["actions"]
+    assert analysis["total_actions_checked"] == len(actions) == sum(map(len, result["transformed_by_id"].values()))
+    return analysis, actions
+
+
+def test_cross_profile_actions_keep_the_extracted_id_and_never_borrow_a_visit():
+    # Each extraction shares its text group with another one or has an ID that int() would rewrite.
+    visit_ids = [7, [7], "7", "07", True, None, 7.5]
+    result = _run_real_runner(*(({"visit_id": vid}, [_view(sourceId=str(i))]) for i, vid in enumerate(visit_ids)), ({}, [_view()]))
+    analysis, actions = _analyze_run(result)
+    assert analysis["profiles"]["x"]["extracted_order_visit_ids"] == [*visit_ids, None]
+
+    # repr() tells 7 from "7"; an invalid ID is reported as unknown together with its extraction.
+    assert [repr(a["visit_id"]) for a in actions] == ["7", "None", "'7'", "'07'", "None", "None", "None", "None"]
+    unknown = {i: a for i, a in enumerate(actions) if a["visit_id"] is None}
+    assert [a["extraction_index"] for a in unknown.values()] == list(unknown) == [1, 4, 5, 6, 7]
+    assert {a["identity_gap"] for a in unknown.values()} == {"extracted_id_invalid"}
+    assert all("identity_gap" not in a for i, a in enumerate(actions) if i not in unknown)
+
+    # All eight share one @key, so the collision group still lists every action exactly once.
+    (group,) = analysis["same_profile_transformer_collisions"]
+    assert group["counts_by_profile"] == {"x": 8}
+    assert group["colliding_labels"][:4] == [
+        "x:visit#7#0:ViewAction", "x:extraction#1#0:ViewAction", "x:visit#7#0:ViewAction", "x:visit#07#0:ViewAction",
+    ]
+    assert [m["visit_id"] for m in group["members"]] == [a["visit_id"] for a in actions]
+    assert group["members"][1]["identity_gap"] == "extracted_id_invalid"
+
+
+@pytest.mark.parametrize("invalid_first", [False, True])
+@pytest.mark.parametrize(("invalid", "valid_id"), [([7], 7), (1e-7, "1e-7"), ([1e-7], "1e-7")])
+def test_cross_profile_actions_without_usable_occurrences_are_unverified(invalid, valid_id, invalid_first):
+    records = [({"visit_id": valid_id}, []), ({"visit_id": invalid}, [_view(sourceId=str(valid_id))])]
+    result = _run_real_runner(*(reversed(records) if invalid_first else records))
+    index = 0 if invalid_first else 1
+    _, (action,) = _analyze_run(result)
+    assert (action["visit_id"], action["extraction_index"]) == (None, index)
+
+    grouped_only = {k: v for k, v in result.items() if k != "transformed_occurrences"}
+    altered = json.loads(json.dumps(result))
+    altered["transformed_occurrences"][index]["actions"][0]["sourceId"] = True
+    for run, gap in (
+        (grouped_only, "actions_may_belong_to_1_invalid_id_extractions"),
+        (altered, "transformed_occurrences_inconsistent"),
+    ):
+        _, (action,) = _analyze_run(run)
+        assert (action["visit_id"], action["transformed_group"], action["identity_gap"]) == (None, str(valid_id), gap)
+
+
+def test_cross_profile_grouped_actions_keep_valid_ids_and_do_not_invent_visits():
+    result = _run_real_runner(*(({"visit_id": vid}, [_view()]) for vid in (7, 7, "07")))
+    del result["transformed_occurrences"]
+    result["transformed_by_id"]["8"] = [_view()]
+    _, actions = _analyze_run(result)
+    assert [a["visit_id"] for a in actions] == [7, 7, "07", None]
+    assert [a.get("identity_gap") for a in actions] == [None, None, None, "transformed_without_extracted"]
+    assert actions[3]["transformed_group"] == "8"
+
+
+@pytest.mark.parametrize("occurrences", [True, False])
+def test_committed_multi_profile_report_is_reproduced_from_its_recorded_actions(occurrences):
+    committed = json.loads(EVIDENCE_PATH.read_text(encoding="utf-8"))["multi_profile_separation"]
+    profiles: dict[str, dict] = {}
+    for name, stored in committed["profiles"].items():
+        groups: dict[str, list[dict]] = {}
+        for item in stored["actions"]:
+            action: dict = {"@key": item["key_fields"], "agent": {"handle": item["agent_handle"]}}
+            for path, value in zip(item["key_fields"], item["resolved_key"], strict=True):
+                parent, _, leaf = path.rpartition(".")
+                (action.setdefault(parent, {}) if parent else action)[leaf] = value
+            groups.setdefault(str(item["visit_id"]), []).append(action)
+        ids = stored["extracted_order_visit_ids"]
+        profiles[name] = {
+            "extracted": [{"data": {"visit_id": vid}, "context": {"account": stored["account_context"]}} for vid in ids],
+            "transformed_by_id": groups,
+        }
+        if occurrences:
+            profiles[name]["transformed_occurrences"] = [
+                {"index": i, "id": str(vid), "actions": groups[str(vid)]} for i, vid in enumerate(ids)
+            ]
+    analysis = analyze_cross_profile_actions(profiles)
+    assert analysis["total_actions_checked"] == 9
+    assert analysis == {key: committed[key] for key in analysis}
 
 
 def test_committed_chrome_fidelity_evidence_and_sanitization():

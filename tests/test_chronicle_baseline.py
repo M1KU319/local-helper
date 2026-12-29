@@ -650,20 +650,243 @@ def test_raw_rows_sharing_an_id_are_never_verified_and_their_actions_count_once(
     assert cmp["counts"]["transformer_key_collisions"] == extractions - 1
 
 
+def _raw_rows(*visit_ids) -> list[dict]:
+    return [{"visit_id": vid, "url": "https://example.test/p", "title": "P"} for vid in visit_ids]
+
+
+def _run_real_runner(*records: tuple[dict, list[dict]]) -> dict:
+    """Pass (Record.data, actions its Transformer emits) pairs through the real transformExtractedRecords."""
+    script = """
+import { pathToFileURL } from 'node:url';
+const mod = await import(pathToFileURL(process.env.RUNNER_PATH).href);
+const records = JSON.parse(process.env.RECORDS).map(([data, emits]) => ({ data, emits, context: {}, extraction: {} }));
+const transformer = { performTransform: async rec => rec.emits.map(data => ({ data })) };
+console.log(JSON.stringify(await mod.transformExtractedRecords(records, { keyOf: () => 'k' }, transformer)));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RUNNER_PATH": str(RUNNER_SCRIPT), "RECORDS": json.dumps(records)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def _compare_run(raw: list[dict], run: dict, *, occurrences: bool = True) -> dict:
+    """Compare a runner result and check that every emitted action is counted and listed exactly once."""
+    kwargs = {"transformed_occurrences": run["transformed_occurrences"]} if occurrences else {}
+    cmp = compare_three_layers(raw, run["extracted"], run["transformed_by_id"], **kwargs)
+    listed = sum(r["transformed_actions"] for r in cmp["per_row"])
+    unexpected = sum(u["transformed_actions"] for u in cmp["unexpected_extracted_ids"])
+    emitted = sum(len(o["actions"]) for o in run["transformed_occurrences"])
+    assert listed == cmp["counts"]["transformed_actions_matched"]
+    assert unexpected == cmp["counts"]["transformed_actions_unexpected"]
+    assert listed + unexpected == cmp["counts"]["transformed_actions_total"] == emitted
+    assert sum(cmp["counts"]["transformed_actions_by_type"].values()) == emitted
+    return cmp
+
+
+# Record.data with an invalid ID, and the valid ID whose text group it lands in inside the JS runner.
+INVALID_EXTRACTIONS = [
+    pytest.param({"visit_id": [7]}, 7, id="list"),
+    pytest.param({"visit_id": [[7]]}, "7", id="nested-list"),
+    pytest.param({"visit_id": True}, "true", id="bool"),
+    pytest.param({"visit_id": 7.5}, "7.5", id="float"),
+    # Python writes this float as 1e-07, so only the runner's own output shows where it was grouped.
+    pytest.param({"visit_id": 1e-7}, "1e-7", id="small-float"),
+    pytest.param({"visit_id": [1e-7]}, "1e-7", id="small-float-list"),
+    pytest.param({"visit_id": None}, "null", id="null"),
+    pytest.param({}, "undefined", id="missing"),
+    pytest.param({"visit_id": {"id": 7}}, "[object Object]", id="object"),
+]
+
+
+@pytest.mark.parametrize("invalid_first", [False, True])
+@pytest.mark.parametrize(("invalid", "valid_id"), INVALID_EXTRACTIONS)
+def test_runner_actions_of_an_invalid_id_extraction_are_never_credited_to_the_valid_one(invalid, valid_id, invalid_first):
+    own = _view(sourceId=str(valid_id))
+    control = ({"visit_id": 8}, [_view(sourceId="8", obj={"url": "https://example.test/q"})])
+
+    def run(valid_emits, invalid_emits):
+        pair = [({"visit_id": valid_id}, valid_emits), (invalid, invalid_emits)]
+        return _run_real_runner(*(reversed(pair) if invalid_first else pair), control)
+
+    raw = _raw_rows(valid_id, 8)
+    stray = {
+        "id": None,
+        "extraction_index": 0 if invalid_first else 1,
+        "extracted_count": 1,
+        "transformed_actions": 1,
+        "transformed_types": ["ViewAction"],
+    }
+    for valid_emits, invalid_emits in (([], [own]), ([own], []), ([own], [own])):
+        result = run(valid_emits, invalid_emits)
+        assert result["transformed_by_id"][str(valid_id)] == valid_emits + invalid_emits
+
+        # The runner's occurrences say which extraction emitted what.
+        cmp = _compare_run(raw, result)
+        row, unrelated = cmp["per_row"]
+        assert cmp["counts"]["missing_extracted_ids"] == 1
+        assert row["transformed_actions"] == len(valid_emits)
+        assert row["losses"] == ([] if valid_emits else ["filtered_at_transformer:empty_output"])
+        assert cmp["counts"]["dropped_at_transformer"] == (0 if valid_emits else 1)
+        assert cmp["unexpected_extracted_ids"] == ([stray] if invalid_emits else [])
+        assert unrelated["losses"] == []
+
+        # Without them the invalid extraction's group is unknown, so no row with actions is verified.
+        for row in _compare_run(raw, result, occurrences=False)["per_row"]:
+            assert row["losses"] == [ID_LOSS]
+            assert row["transformer_identity_gaps"] == ["actions_may_belong_to_1_invalid_id_extractions"]
+
+
+def test_runner_actions_are_not_credited_to_a_raw_row_that_only_an_invalid_id_resembles():
+    result = _run_real_runner(({"visit_id": [7]}, [_view(sourceId="7")]))
+    cmp = _compare_run(_raw_rows(7), result)
+    assert cmp["per_row"][0]["status"] == "dropped_at_extractor"
+    assert cmp["per_row"][0]["losses"] == ["filtered_at_extractor:unknown"]
+    assert cmp["counts"]["transformed_actions_unexpected"] == 1
+
+    # Grouped data alone marks the association, whether or not a raw row has that text as its ID.
+    gap = ["actions_may_belong_to_1_invalid_id_extractions"]
+    assert _compare_run(_raw_rows(7), result, occurrences=False)["per_row"][0]["transformer_identity_gaps"] == gap
+    unexpected = _compare_run(_raw_rows(8), result, occurrences=False)["unexpected_extracted_ids"]
+    assert [(u["id"], u["transformer_identity_gaps"]) for u in unexpected] == [("7", gap)]
+
+
+def test_grouped_data_is_enough_when_every_extracted_id_is_valid():
+    result = _run_real_runner(({"visit_id": "1e-7"}, []), ({"visit_id": 7}, [_view(sourceId="7")]))
+    raw = _raw_rows("1e-7", 7)
+    grouped_only = _compare_run(raw, result, occurrences=False)
+    assert grouped_only == _compare_run(raw, result)
+    assert [r["losses"] for r in grouped_only["per_row"]] == [["filtered_at_transformer:empty_output"], []]
+
+
+@pytest.mark.parametrize("occurrences", [True, False])
 @pytest.mark.parametrize(
-    ("filename", "section", "id_field", "declared_path", "kept"),
+    ("raw_id", "text"),
+    [(True, "True"), (None, "None"), (7.0, "7.0"), ([7], "[7]"), ({"id": 7}, "{'id': 7}"), ("", "7")],
+    ids=["bool", "null", "float", "list", "object", "empty"],
+)
+def test_invalid_raw_id_is_unverified_and_does_not_affect_the_row_with_that_text(raw_id, text, occurrences):
+    result = _run_real_runner(({"visit_id": text}, [_view(sourceId=text)]))
+    for raw_ids in ((raw_id, text), (text, raw_id)):
+        cmp = _compare_run(_raw_rows(*raw_ids), result, occurrences=occurrences)
+        invalid, legitimate = cmp["per_row"] if raw_ids[1] == text else reversed(cmp["per_row"])
+        assert (invalid["id"], invalid["status"], invalid["transformed_actions"]) == (None, "unverified", 0)
+        assert invalid["losses"] == [ID_LOSS]
+        assert len(invalid["transformer_identity_gaps"]) == 1
+        assert (legitimate["id"], legitimate["status"], legitimate["transformed_actions"]) == (text, "kept", 1)
+        assert legitimate["losses"] == []
+        assert cmp["counts"]["raw_total"] == 2
+        assert cmp["counts"]["raw_ids_unique"] == cmp["counts"]["unique_extracted_matched"] == 1
+
+    # On its own the invalid raw ID matches nothing, so the extraction is unexpected.
+    alone = _compare_run(_raw_rows(raw_id), result, occurrences=occurrences)
+    assert alone["per_row"][0]["status"] == "unverified"
+    assert alone["counts"]["unique_extracted_matched"] == alone["counts"]["raw_ids_unique"] == 0
+    assert [(u["id"], u["extracted_count"], u["transformed_actions"]) for u in alone["unexpected_extracted_ids"]] == [(text, 1, 1)]
+
+
+@pytest.mark.parametrize("occurrences", [True, False])
+@pytest.mark.parametrize("value", [True, None, "", [7], 7.5])
+def test_equal_invalid_ids_in_every_layer_are_still_not_an_identity(value, occurrences):
+    result = _run_real_runner(({"visit_id": value}, [_view(sourceId=value)]))
+    cmp = _compare_run(_raw_rows(value), result, occurrences=occurrences)
+    assert cmp["per_row"][0]["status"] == "unverified"
+    assert cmp["counts"]["missing_extracted_ids"] == 1
+    assert cmp["counts"]["transformed_actions_unexpected"] == 1
+
+
+@pytest.mark.parametrize(
+    ("emits", "gap", "gap_without_occurrences"),
     [
-        ("baseline_6caefe2.json", "smoke_three_layer", "visit_id", None, 3),
-        ("chrome_fidelity_6caefe2.json", "primary_19_row_comparison", "visit_id", None, 11),
-        ("apple_notes_fidelity_6caefe2.json", "primary_15_note_comparison", "id", "object.sourceId", 13),
+        ([1, 1], None, None),
+        ([2, 0], "primary_actions_split_2_0_across_extractions", None),
+        ([0, 2], "primary_actions_split_0_2_across_extractions", None),
+        ([1, 0], "primary_actions_1_for_extractions_2", "primary_actions_1_for_extractions_2"),
+    ],
+)
+def test_runner_occurrences_show_which_repeated_extraction_lacks_its_action(emits, gap, gap_without_occurrences):
+    result = _run_real_runner(*(({"visit_id": 7}, [_view(sourceId="7")] * n) for n in emits))
+    for occurrences, expected in ((True, gap), (False, gap_without_occurrences)):
+        cmp = _compare_run(_raw_rows(7), result, occurrences=occurrences)
+        row = cmp["per_row"][0]
+        assert cmp["duplicate_extracted_ids"] == [{"id": "7", "count": 2}]
+        assert row.get("transformer_identity_gaps") == ([expected] if expected else None)
+        assert row["losses"].count(ID_LOSS) == (1 if expected else 0)
+
+    # Raw rows sharing the ID stay unverified whatever the occurrences say.
+    shared = _compare_run(_raw_rows(7, "7"), result)
+    assert [r["transformed_actions"] for r in shared["per_row"]] == [sum(emits), 0]
+    assert all("raw_id_shared_by_2_rows" in r["transformer_identity_gaps"] for r in shared["per_row"])
+
+
+def test_occurrences_that_contradict_the_other_inputs_verify_nothing():
+    result = _run_real_runner(({"visit_id": 7}, [_view(sourceId="7")]), ({"visit_id": 8}, [_view(sourceId="8")]))
+    first, second = result["transformed_occurrences"]
+    raw = _raw_rows(7, 8)
+
+    def compare(occurrences, extracted=result["extracted"]):
+        return compare_three_layers(raw, extracted, result["transformed_by_id"], transformed_occurrences=occurrences)
+
+    # The list order is irrelevant, because each entry names its extraction.
+    assert [r["losses"] for r in compare([second, first])["per_row"]] == [[], []]
+
+    for broken in (
+        compare([]),
+        compare([first]),
+        compare([first, second, second]),
+        compare([first, {**second, "index": 0}]),
+        compare([first, {**second, "index": 2}]),
+        *(compare([first, {**second, "index": index}]) for index in (True, 1.0, "1", None)),
+        *(compare([first, {**second, "id": occ_id}]) for occ_id in ("9", 8, True, None)),
+        compare([first, {**second, "actions": []}]),
+        *(compare([first, {k: v for k, v in second.items() if k != missing}]) for missing in ("index", "id", "actions")),
+        compare([first, second], extracted=result["extracted"][::-1]),
+    ):
+        for row in broken["per_row"]:
+            assert row["losses"] == [ID_LOSS]
+            assert row["transformer_identity_gaps"] == ["transformed_occurrences_inconsistent"]
+        assert broken["counts"]["transformed_actions_matched"] == broken["counts"]["transformed_actions_total"] == 2
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(("emitted", "altered"), [(True, 1), (1, True), (1, 1.0), (1, "1")])
+def test_occurrences_that_differ_from_the_groups_only_in_type_are_contradictory(emitted, altered, nested):
+    def identity(value):
+        return {"object": {"url": "https://example.test/p", "sourceId": value}} if nested else {"sourceId": value}
+
+    # The [1] extraction shares the group "1": its action must not be moved on contradictory evidence.
+    result = _run_real_runner(({"visit_id": 1}, [_view(**identity(emitted))]), ({"visit_id": [1]}, [_navigate()]))
+    before = _compare_run(_raw_rows(1), result)
+    assert before["per_row"][0]["losses"] == ([ID_LOSS] if emitted is True else [])
+    assert before["counts"]["transformed_actions_unexpected"] == 1
+
+    result["transformed_occurrences"][0]["actions"][0].update(identity(altered))
+    cmp = _compare_run(_raw_rows(1), result)
+    row = cmp["per_row"][0]
+    assert row["losses"] == [ID_LOSS]
+    assert row["transformer_identity_gaps"] == ["transformed_occurrences_inconsistent"]
+    assert (row["transformed_actions"], cmp["unexpected_extracted_ids"]) == (2, [])
+
+
+@pytest.mark.parametrize(
+    ("filename", "section", "id_field", "declared_path", "raw_total", "kept", "actions"),
+    [
+        ("baseline_6caefe2.json", "smoke_three_layer", "visit_id", None, 8, 3, 4),
+        ("chrome_fidelity_6caefe2.json", "primary_19_row_comparison", "visit_id", None, 19, 11, 16),
+        ("apple_notes_fidelity_6caefe2.json", "primary_15_note_comparison", "id", "object.sourceId", 15, 13, 26),
     ],
 )
 def test_committed_identity_losses_are_reproduced_from_the_keys_recorded_beside_them(
-    filename, section, id_field, declared_path, kept
+    filename, section, id_field, declared_path, raw_total, kept, actions
 ):
     """Rebuild each kept row's actions from its stored '@key' values and compare the ID verdict again."""
     evidence = json.loads((EVIDENCE_PATH.parent / filename).read_text(encoding="utf-8"))
-    rows = [r for r in evidence[section]["comparison"]["per_row"] if r["status"] == "kept"]
+    committed = evidence[section]["comparison"]
+    rows = [r for r in committed["per_row"] if r["status"] == "kept"]
     assert len(rows) == kept
     transformed: dict[str, list[dict]] = {}
     for row in rows:
@@ -677,16 +900,28 @@ def test_committed_identity_losses_are_reproduced_from_the_keys_recorded_beside_
                 node[leaf] = value
             transformed.setdefault(row["id"], []).append(action)
 
-    replayed = compare_three_layers(
-        [{id_field: r["id"]} for r in rows],
-        [{"data": {id_field: r["id"]}} for r in rows],
-        transformed,
-        raw_id_key=id_field,
-        extracted_id_key=id_field,
-        primary_action_type="ViewAction" if declared_path is None else "UpdateAction",
+    replayed, grouped_only = (
+        compare_three_layers(
+            [{id_field: r["id"]} for r in committed["per_row"]],
+            [{"data": {id_field: r["id"]}} for r in rows],
+            transformed,
+            transformed_occurrences=occurrences,
+            raw_id_key=id_field,
+            extracted_id_key=id_field,
+            primary_action_type="ViewAction" if declared_path is None else "UpdateAction",
+        )
+        for occurrences in (
+            [{"index": i, "id": r["id"], "actions": transformed[r["id"]]} for i, r in enumerate(rows)],
+            None,
+        )
     )
+    assert replayed == grouped_only
+    assert replayed["counts"] == committed["counts"]
+    counts = replayed["counts"]
+    assert (counts["raw_total"], counts["extracted"], counts["transformed_actions_total"]) == (raw_total, kept, actions)
     label = f"field_dropped_at_transformer:{id_field}"
-    for stored, row in zip(rows, replayed["per_row"], strict=True):
+    replayed_rows = [r for r in replayed["per_row"] if r["status"] == "kept"]
+    for stored, row in zip(rows, replayed_rows, strict=True):
         assert row["losses"].count(label) == stored["losses"].count(label) == (1 if declared_path is None else 0)
         assert row["transformer_action_keys"] == stored["transformer_action_keys"]
         for optional in ("transformer_identity_mismatches", "transformer_identity_gaps"):
@@ -835,6 +1070,7 @@ def test_live_pinned_chronicle_matches_independent_expectations_and_enforces_pin
         dup_fixture["raw_rows"],
         strip_volatile_extraction_fields(dup_live["extracted"]),
         dup_live["transformed_by_id"],
+        transformed_occurrences=dup_live["transformed_occurrences"],
         raw_id_key="visit_id",
         extracted_id_key="visit_id",
         skip_classifier=classify_chrome_skip_reason,
