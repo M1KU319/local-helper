@@ -24,6 +24,8 @@ from fastapi.testclient import TestClient
 from conftest import DSN, ms, note
 from decision_fixture import call, terminal
 from stage5_service import Venue
+from privacy_decision import ORDINARY, PAUSE
+from test_backup_inventory_doc import DOC_PATH, validate_inventory_against_sql
 from test_close_signed import desk, propose, record  # noqa: F401
 from test_gateway import ask, chat, fakes
 from test_mail_collector import A, B, FakeImap
@@ -594,6 +596,14 @@ def test_every_table_with_a_source_is_scoped_or_listed(env):
     assert not views & set(UNSCOPED) and views == set(authorization.SCOPED)
 
 
+def test_the_backup_inventory_lists_every_table_of_the_database(env):
+    """Counted in the migrated database itself. The inventory's own test reads the migration files."""
+    authoritative, derived, transient = validate_inventory_against_sql(DOC_PATH.read_text())
+    with env.pool.connection() as conn:
+        tables = {r["t"] for r in conn.execute("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")}
+    assert tables == authoritative | derived | transient and {"permissions", "destinations"} <= authoritative
+
+
 # ───────────── Disclosure ─────────────
 
 def talkative(env, tmp_path, *, cloud_too: bool) -> tuple:
@@ -859,6 +869,23 @@ def test_records_answers_and_tools_cannot_widen_permission(env, tmp_path):
     assert not [t["name"] for t in tools.list_tools() if "permission" in t["name"] or "destination" in t["name"]]
     assert not [p for p in env.http.app.openapi()["paths"] if re.search("permission|destination|authoriz", p)]
     assert (env.scalar("SELECT count(*) FROM permissions"), env.scalar("SELECT count(*) FROM destinations")) == before
+
+
+def test_a_wish_the_model_reads_is_not_a_decision(env, tmp_path):
+    """It holds back its own conversation and is never stored as a decision. The user's refusal holds in every conversation, whatever the model reads."""
+    local, cloud = talkative(env, tmp_path, cloud_too=True)
+    count = lambda: env.scalar("SELECT count(*) FROM permissions")
+    before, question = count(), "where is the blue folder"
+    local.hush = PAUSE
+    held = ask(env, chat(env), question)[-1]
+    assert (held["answered_by"], held["stay"], cloud.bodies, count()) == ("local", "now", [], before)
+    local.hush = ORDINARY
+    assert ask(env, chat(env), question, held["conversation"])[-1]["stay"] == "here" and cloud.bodies == []
+    assert ask(env, chat(env), question)[-1]["stay"] is None and len(cloud.bodies) == 1
+    decide(env, ANY, DISCLOSE, CLOUD, effect=DENY)
+    assert ask(env, chat(env), question)[-1]["stay"] == "disclosure" and len(cloud.bodies) == 1
+    decide(env, ANY, DISCLOSE, CLOUD, effect=REVOKE)
+    assert ask(env, chat(env), question)[-1]["stay"] is None and len(cloud.bodies) == 2
 
 
 def test_only_the_command_line_records_decisions():

@@ -19,16 +19,16 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 
 ---
 
-## 2. 数据库表完整清单（PostgreSQL，共 53 张表）
+## 2. 数据库表完整清单（PostgreSQL，共 55 张表）
 
-以当前 `local_helper/sql/001`–`035` 及 `local_helper/db.py` 建表脚本为基线，数据库内全部 53 张表按四类逐一归口，不留未分类表。
+以当前 `local_helper/sql/001`–`036` 及 `local_helper/db.py` 建表脚本为基线，数据库内全部 55 张表按四类逐一归口，不留未分类表。
 
-### 2.1 A 类：不可替代的权威账本、授权、擦除、同义词种子与幂等表（29 张）
+### 2.1 A 类：不可替代的权威账本、授权、擦除、同义词种子与幂等表（31 张）
 
 | 表名 | 来源迁移 | 职责与不可替代原因 |
 |---|---|---|
 | `schema_migrations` | `db.py` | 已执行的迁移版本，决定恢复时表结构与代码版本是否匹配 |
-| `synonyms` | `001` | 全文检索同义词表（`001_schema.sql` 一次性写入 28 条种子记录，如 `酒店 → hotel`）。保留 `schema_migrations` 恢复时，`local_helper/db.py:migrate()` 会跳过已记录的 `001`（见 `db.py:43-58`），省略 `synonyms` 数据会使恢复库清零（0 条）并改变同义词扩展检索结果；且严禁重跑整份 `001_schema.sql`。因此当前版本（迁移 `001`–`035`）**必须随 A 类权威备份保留 `synonyms` 种子数据**，除非后续实现并实测验证等价的、不重跑整份 `001` 的版本感知种子恢复路径 |
+| `synonyms` | `001` | 全文检索同义词表（`001_schema.sql` 一次性写入 28 条种子记录，如 `酒店 → hotel`）。保留 `schema_migrations` 恢复时，`local_helper/db.py:migrate()` 会跳过已记录的 `001`（见 `db.py:43-58`），省略 `synonyms` 数据会使恢复库清零（0 条）并改变同义词扩展检索结果；且严禁重跑整份 `001_schema.sql`。因此当前版本（迁移 `001`–`036`）**必须随 A 类权威备份保留 `synonyms` 种子数据**，除非后续实现并实测验证等价的、不重跑整份 `001` 的版本感知种子恢复路径 |
 | `devices` | `001`, `009` | 已配对设备身份、公钥（`sign_pub`/`push_pub`）、推送钥匙号及吊销时间（`revoked_at`） |
 | `tokens` | `001` | 令牌 SHA-256 哈希、权限范围（`scopes`）和吊销时间；**不存明文令牌** |
 | `sources` | `001` | 各来源采集书签（`cursor`）、首次/最近收件时刻与计数，是续传与防重起点 |
@@ -52,6 +52,8 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 | `memory_exports` | `026`, `032` | `关于我.md`、`我的习惯.md` 各导出版的条目摘要与文档属性基线，防止读回时误判删除 |
 | `dictionary_copy` | `026` | `词典.md` 最近一次完整副本，用于文件残缺或丢失时恢复用户手写条目 |
 | `tool_access` | `034` | 受信宿主授予本地工具令牌的能力矩阵（`tools`/`targets`/`local_only`/`expires`） |
+| `permissions` | `036` | 每个来源的采集、保留、分析、访问、披露决定（允许、拒绝、撤回、到期），只增不改；一致点记录 `max(seq)` |
+| `destinations` | `036` | 本机、局域网 `host:port` 背后真实目的地的声明，只增不改；一致点记录 `max(seq)`，换机或恢复后逐条复核 |
 | `tool_operations` | `034`, `035` | 显式写操作的幂等账本、状态机与唯一业务效果键（`effect_key`），防止恢复后重复执行 |
 | `tool_observations` | `034` | 某次授权版本实际读到过的记录版本，约束修改前必须先读当前版本 |
 | `tool_mail_evidence` | `035` | 已披露本地邮件绑定证据，用于跨轮复核且不额外留存邮件正文 |
@@ -81,7 +83,7 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 | `chunks` | `vectors` | 依赖本地向量模型 | `local-helper replay vectors` |
 | `embed_cache` | `vectors`（缓存） | 可重算缓存 | 缺失时由 `vectors` 重新调用向量模型计算 |
 
-> **说明**：`local_helper/projections/registry.py` 中全部 14 个投影器为：`timeseries`、`screen_segments`、`screen_video`、`screen_descriptions`、`screen_summaries`、`voice_transcripts`、`search`、`name_scan`、`events_jsonld`、`events_calendar`、`gateway_codes`、`chat`、`vectors`、`erase_rules`。其中 `erase_rules` 不产生派生表，仅运行文件/擦除收尾和每日只删图任务（依赖 `docs/删除规则.md` 与 A 类擦除队列表）。另：`synonyms` 虽为迁移 `001` 写入的静态种子，但因保留 `schema_migrations` 恢复时 `migrate()` 不会重跑 `001`，故归入第 2.1 节 A 类随主数据保留（当前迁移 `035` 基线合计：29 张 A 类 + 19 张 B 类 + 5 张 D 类 = 53 张表）。
+> **说明**：`local_helper/projections/registry.py` 中全部 14 个投影器为：`timeseries`、`screen_segments`、`screen_video`、`screen_descriptions`、`screen_summaries`、`voice_transcripts`、`search`、`name_scan`、`events_jsonld`、`events_calendar`、`gateway_codes`、`chat`、`vectors`、`erase_rules`。其中 `erase_rules` 不产生派生表，仅运行文件/擦除收尾和每日只删图任务（依赖 `docs/删除规则.md` 与 A 类擦除队列表）。另：`synonyms` 虽为迁移 `001` 写入的静态种子，但因保留 `schema_migrations` 恢复时 `migrate()` 不会重跑 `001`，故归入第 2.1 节 A 类随主数据保留（迁移 `036` 合计：31 张 A 类 + 19 张 B 类 + 5 张 D 类 = 55 张表）。
 
 ### 2.3 D 类：瞬态运行表（5 张，不纳入权威备份）
 
@@ -93,23 +95,20 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 | `uploaded` | `016` | 刚传完尚未被记录引用的短生命期登记；恢复后清空，未引用原件由采集端重传或 `sweep_unused` 清理 |
 | `tool_pages` | `034` | 1 小时服务端分页游标；恢复后清空，调用方使用原筛选条件重新分页 |
 
-### 2.4 与 #32（PR #107，迁移 036）的兼容分工与并行适配约定
+### 2.4 与 #32（PR #107，迁移 036）的衔接
 
-当前 `main` 基线为迁移 `035`（共 53 张表，见第 2.1–2.3 节）。为避免在主线基线写入尚不存在的表，**第 2.1 节不预先加入迁移 `036` 的表**，独立逐表完整性测试 [`tests/test_backup_inventory_doc.py`](../tests/test_backup_inventory_doc.py) 保持严格比对当前仓库实际 `local_helper/sql/*.sql`。
+[#32](https://github.com/shabi640/local-helper/issues/32)（PR #107）的 `local_helper/sql/036_authorizations.sql` 新增两张表、一组视图和几个函数，归类和恢复要求如下：
 
-对照并行开放的 [#32](https://github.com/shabi640/local-helper/issues/32)（PR #107，审查基线 `635903b7`）拟新增的 `local_helper/sql/036_authorizations.sql`，提前约定两类新增对象的归属与合入适配责任：
-
-| #32 拟新增对象（迁移 `036`） | 语义与约束 | 落地后的备份归类 |
+| 迁移 `036` 的对象 | 语义与约束 | 备份与恢复 |
 |---|---|---|
-| `permissions`（表，append-only） | 按来源记录五维（`collect` / `retain` / `analyze` / `access` / `disclose`）授权、拒绝、到期与撤权的只增不改历史，带 `decisions_append_only` 触发器，仅由 `local-helper permission` 写入 | **A 类（不可替代权威状态）** — 随主库备份并在一致点记录 `max(permissions.seq)` |
-| `destinations`（表，append-only） | 记录本机/局域网 `host:port` 背后真实目的地（`this-machine` / `lan:<name>` / `external:<host>`）的只增不改声明历史，仅由 `local-helper destination` 写入 | **A 类（不可替代权威状态）** — 随主库备份并在一致点记录 `max(destinations.seq)`，但**换机或恢复后必须重新核实真实落点** |
-| `public_visible` 视图集、`summary_sources()`、`scope_chunks()` | 按当前事务授权过滤可见记录与派生结果的只读视图及辅助函数 | **迁移 DDL 产物** — 由 `local-helper migrate`（及向量维度变更时 `scope_chunks()`）重建，不作为独立用户数据表备份 |
+| `permissions`（表，只增不改） | 每个来源的五项决定（`collect` / `retain` / `analyze` / `access` / `disclose`）：允许、拒绝、撤回、到期。只由 `local-helper permission` 写入 | **A 类**。随主库备份，一致点记录 `max(permissions.seq)` |
+| `destinations`（表，只增不改） | 本机、局域网 `host:port` 背后的真实目的地（`this-machine` / `lan:<name>` / `external:<host>`）。只由 `local-helper destination` 写入 | **A 类**。随主库备份，一致点记录 `max(destinations.seq)`。换机或恢复后逐条重新核实 |
+| `public_visible` 里的 19 个视图、`summary_sources()`、`scope_chunks()`、`decisions_append_only()` 和两个触发器 | 按授权过滤读取结果；拦住对两张表的修改和删除 | 不是数据表，不计入 55 张。**必须随转储一起备份和恢复**：`schema_migrations` 已记 `036`，`local-helper migrate` 不会重建它们。向量维度变更时，`scope_chunks()` 只重建 `chunks` 一个视图 |
 
-**最终适配责任（按 [代码审查规范](代码审查规范.md) 遵循“后合入 `main` 的 PR 完成最终适配”）**：
-
-- **若本 PR（#21）先于 PR #107（#32）合入 `main`**：由后合入的 **PR #107（#32）** 在合入前将 `permissions`、`destinations` 补入本文第 2.1 节 A 类清单（总表数由 53 更新为 55，A 类由 29 更新为 31；若误归入 B 类或 D 类，`tests/test_backup_inventory_doc.py` 会直接报错），同步通过独立逐表检查并在 PR #107 记录一次组合验证结果（注明双方提交并互链 #21）。
-- **若 PR #107（#32）先于本 PR（#21）合入 `main`**：由后合入的 **本 PR（#21）** 在合入前对齐 `main` 的实际迁移 `036`，补齐第 2.1 节与表数、跑通独立逐表检查并在本 PR 记录组合验证结果（互链 #32 / PR #107）。
-- **文档导航重叠处理（`docs/README.md`）**：本 PR（#21）在 `docs/README.md` 的「管理原件和派生资料」行增加 `[备份清单与恢复目标](backup-inventory.md)`，PR #107（#32）在紧邻其下方新增 `[Authorization](authorization.md)` 行。后合入 `main` 的一方解决相邻行合并时，**必须同时保留两条链接，不得丢失任一方入口**（本 PR 不在 `docs/authorization.md` 未入主线前预先添加悬空链接）。
+- **转储范围**：转储整个数据库。只留 A 类数据时，用 `pg_dump --exclude-table-data` 排除 B、D 类表的数据，表结构、视图、函数和触发器照样保留。不能用 `-t` 或 `-n public` 只取一部分。
+- **缺视图的恢复库**：19 个视图缺任何一个，按授权的读取都会报错停止，不会改读原表。
+- **明确的限制和模型的理解**：`permissions` 只存用户用命令下的决定。本机模型从一句话里读出的“别往外发”不写进这张表，它随对话和授权类别记在总账（`records`）里，与总账一起备份。恢复后两者各自生效；核对限制时看 `permissions`，不能拿模型的理解代替。
+- **适配责任**：#21 先合入，按 [代码审查规范](代码审查规范.md) 由后合入 `main` 的 PR 完成最终适配，即 PR #107。它在本文加入两张 A 类表并更新合计。误归入 B 类或 D 类时，[`tests/test_backup_inventory_doc.py`](../tests/test_backup_inventory_doc.py) 会报错。`docs/README.md` 同时保留本文和 [Authorization](authorization.md) 两个入口。
 
 ---
 
@@ -190,7 +189,7 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
    - 若 `screenpipe_ranges > 0`（如上游 Screenpipe 暂时不可达），不得静默忽略，须在备份元数据记录 `pending_screenpipe_ranges` 计数并在恢复清单中提示人工核对上游。
 3. 核对 5 个手工/规则文件无残缺（`关于我.md`、`我的习惯.md`、`词典.md` 均能被 `handfile.read()` 稳定读取且末尾存在合法的单一 `%% 第 N 版 %%`）。
 4. 在同一静默点完成抓取并登记一致点坐标：
-   - **一致点坐标**：`backup_id`、`snapshot_at_utc`、`schema_version`（`max(schema_migrations.version)`）、`ledger_max_seq`（`max(records.seq)`）、`ledger_record_count`、`latest_erase_seq`（最新 `ledger.erase` 的 `seq`）、`tombstones_count`、`erase_scopes_count`、`erased_blobs_count`、`sources_cursors` 摘要，以及授权/目的地基线坐标（当前基线记 `devices`/`tokens`/`tool_access` 摘要；迁移 `036` 落地后另记 `max(permissions.seq)` 与 `max(destinations.seq)`）。
+   - **一致点坐标**：`backup_id`、`snapshot_at_utc`、`schema_version`（`max(schema_migrations.version)`）、`ledger_max_seq`（`max(records.seq)`）、`ledger_record_count`、`latest_erase_seq`（最新 `ledger.erase` 的 `seq`）、`tombstones_count`、`erase_scopes_count`、`erased_blobs_count`、`sources_cursors` 摘要，以及授权/目的地基线坐标（`devices`/`tokens`/`tool_access` 摘要、`max(permissions.seq)`、`max(destinations.seq)`）。
    - 导出 PostgreSQL 一致快照（`pg_dump --format=custom`，单 `REPEATABLE READ` 事务）；
    - 按该快照内的 `blobs` 表和 `batches` 表清单复制 `blobs/`、`inbox/`，逐文件验证存在性、字节数与 SHA-256；
    - 复制 5 个 A 类手工/规则文件并记录 SHA-256 与版次。
@@ -243,7 +242,7 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
 |---|---|---|---|
 | **L1 清单完备校验** | 备份生成后 | DB 快照中 `blobs` 每行均存在于 `blobs/` 且字节数一致；`batches` 每行均存在于 `inbox/`；5 个手工文件存在性及版次已记录；`_pending` 队列状态已记录 | 规格在本文件，实现在 `#22` |
 | **L2 字节指纹校验** | 备份写入目标后、恢复读取前 | 对目标介质上每个备份文件（PostgreSQL 转储、全部 `blobs/`、全部 `inbox/`、5 个手工文件）逐字节重算 SHA-256 并比对清单，能检出任意单字节损坏或截断 | 实现与演练在 `#22` |
-| **L3 语义与授权校验** | 空白隔离恢复后 | 核对 `records` 行数/最大 `seq`/版本数、`sources.cursor`、`synonyms` 种子行数（迁移 `001`–`035` 保留 28 行）、抽样 `record_content` 指纹、擦除防复活（`tombstones`/`erase_scopes`/`erased_blobs`）、撤权生效，以及**检索等价对照（Search-Equivalence Control）**（同义词扩展 `"酒店"` 命中 `"hotel"`、中文字面正对照、无关词负对照均与备份前一致） | 演练在 `#23` 与 `#37` |
+| **L3 语义与授权校验** | 空白隔离恢复后 | 核对 `records` 行数/最大 `seq`/版本数、`sources.cursor`、`synonyms` 种子行数（迁移 `001`–`036` 保留 28 行）、抽样 `record_content` 指纹、擦除防复活（`tombstones`/`erase_scopes`/`erased_blobs`）、撤权生效、`permissions` 与 `destinations` 的最大 `seq` 与一致点相同（在第 7 节第 5 步追加新决定以前核对），以及**检索等价对照（Search-Equivalence Control）**（同义词扩展 `"酒店"` 命中 `"hotel"`、中文字面正对照、无关词负对照均与备份前一致） | 演练在 `#23` 与 `#37` |
 
 ---
 
@@ -300,10 +299,11 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
 
 1. **停服与隔离检查**：确认目标实例上所有对外接口、采集器、投影器、秘书心跳、提醒派发、APNs 推送与外部工具全部关闭；目标 PostgreSQL 实例为独立空白库，不连接真实邮箱或外部服务。
 2. **准备空库与扩展**：按 [上手指南](../README.zh-CN.md#在-macos-上快速上手) 创建专用非超级用户角色、空白数据库与 `vector` 扩展（如有需要准备 `timescaledb`），撤销 `PUBLIC` 连接权限。
-3. **还原数据库并校验迁移版本与同义词种子**：导入备份的 PostgreSQL 转储；确认 `schema_migrations` 不高于当前代码版本（遵循“仅支持最新版本、单向迁移”原则）；如有必要执行一次 `local-helper migrate`。由于恢复库已保留 `schema_migrations` 中的迁移 `001` 记录，`migrate` 会跳过 `001_schema.sql`（且**严禁重跑整份 `001_schema.sql`**），因此 `public.synonyms` 必须随 A 类权威数据完整保留（当前基线核验 `SELECT count(*) FROM synonyms` 保留 28 条种子记录，不得清零；除非后续提供并验证等价的、不重跑整份 `001` 的版本感知种子恢复路径）。
+3. **还原数据库并校验迁移版本与同义词种子**：导入备份的 PostgreSQL 转储；确认 `schema_migrations` 不高于当前代码版本（遵循“仅支持最新版本、单向迁移”原则）；如有必要执行一次 `local-helper migrate`；确认 `public_visible` 的 19 个视图齐全（第 2.4 节）。由于恢复库已保留 `schema_migrations` 中的迁移 `001` 记录，`migrate` 会跳过 `001_schema.sql`（且**严禁重跑整份 `001_schema.sql`**），因此 `public.synonyms` 必须随 A 类权威数据完整保留（当前基线核验 `SELECT count(*) FROM synonyms` 保留 28 条种子记录，不得清零；除非后续提供并验证等价的、不重跑整份 `001` 的版本感知种子恢复路径）。
 4. **还原 A 类文件并完成 L2 指纹校验**：将 `blobs/`、`inbox/` 恢复到新的 `LOCAL_HELPER_BLOB_DIR` 并建立空 `tmp/`；恢复 5 个手工/规则文件到目标 `docs/` 路径；按清单逐一核对 SHA-256、字节数及 `%% 第 N 版 %%`，任何缺失或单字节损坏立即中止恢复。
 5. **【强制门禁 · 对应 #37 与 #32 兼容】对齐备份之后发生的删除、撤权与目的地复核**：
-   - **后续删除与撤权对齐**：在任何查询接口、检索索引、模型分析或外发通道开放之前，核查自该备份 `snapshot_at_utc` 之后是否存在更新的彻底删除（`tombstones`、`erase_scopes`、`erased_blobs`、`ledger.erase`）、设备/令牌撤权（`devices.revoked_at`、`tokens.revoked_at`、`tool_access` 变更），以及（迁移 `036` 落地后的）来源授权历史变更（`permissions` 后续追加的 `deny`/`revoke` 或已到期 `expires`）。
+   - **先全部关闭**：启动任何服务以前，按 [Authorization](authorization.md#after-restoring-a-backup) 的步骤关闭访问、分析和披露，核对完再打开；
+   - **后续删除与撤权对齐**：在任何查询接口、检索索引、模型分析或外发通道开放之前，核查自该备份 `snapshot_at_utc` 之后是否存在更新的彻底删除（`tombstones`、`erase_scopes`、`erased_blobs`、`ledger.erase`）、设备/令牌撤权（`devices.revoked_at`、`tokens.revoked_at`、`tool_access` 变更），以及来源授权历史变更（`permissions` 后续追加的 `deny`/`revoke` 或已到期 `expires`）。
    - 若存在更新记录，先在隔离态把更新的擦除、撤权与拒权施加到当前恢复实例，并完成 `finish_files` / `write_diaries` / `memory.push`；
    - **备份后目的地变化与换机复核（Destination Revalidation）**：历史备份中的 `destinations` 声明绑定的是旧主机或旧网络拓扑下的 `host:port`（例如 `127.0.0.1:18080` 回环转发或 `lan:<name>` 局域网机器）。换机、重装隧道或端口变更后，同一本地端口可能指向完全不同的目标甚至外部服务。因此恢复后：
      - 涉及模型分析（`analyze`）、外发披露（`disclose`）和外部工具的通道必须保持**关闭**，严禁沿用旧副本的 `destinations` 隐式放行；
@@ -317,7 +317,7 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
    - 如为全库备份且代码/模型版本未变，核对 `projections` 表游标与指纹一致，并确认经过第 5 步后无已删内容残留在 `search_docs`/`chunks`/`screen_summaries` 中（必要时强制 `replay`）；
    - 如启用本地模型，再按需在后台追赶 `screen_descriptions`、`screen_summaries`、`voice_transcripts`、`name_scan`、`vectors`。
 9. **分层验收后再恢复业务（含 `#23` 检索等价对照）**：
-   - 先用只读模式抽样核对 `records` 旧版/现版、`record_content` 指纹、`blobs/` 清单、`sources.cursor` 与 `synonyms` 种子行数（迁移 `001`–`035` 应为 28 行）；
+   - 先用只读模式抽样核对 `records` 旧版/现版、`record_content` 指纹、`blobs/` 清单、`sources.cursor` 与 `synonyms` 种子行数（迁移 `001`–`036` 应为 28 行）；
    - 执行 **#23 检索等价对照（Search-Equivalence Control）**：在恢复库上经 `local_helper/cjk.py` 查询扩展与 PostgreSQL 全文匹配核对三组用例与备份前完全一致——(a) **同义词扩展正对照**：查询 `"酒店"` 必须命中仅含英文 `"hotel"` 的记录（验证 `synonyms` 种子在保留 `schema_migrations` 恢复后仍有效）；(b) **中文字面正对照**：查询 `"酒店"` 命中含字面 `"酒店"` 的记录；(c) **无关负对照**：查询 `"酒店"` 不得命中无关内容（如 `"天气预报"`）；
    - 确认上述检查未触发任何提醒、派发或外部请求；验收通过后，再按“本地只读工具服务 → 完整 API 与投影器 → 采集器（先 `exchange` 取回书签再增量续传）→ 秘书入口”顺序逐项启用。
 
@@ -353,14 +353,14 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
 
 ## 9. 验证方式与未覆盖项
 
-- **本 Story（#21）已验证内容**：
-  - 通过静态一致性测试 [`tests/test_backup_inventory_doc.py`](../tests/test_backup_inventory_doc.py)（`PYTHONPATH=. python -m pytest --noconftest -v tests/test_backup_inventory_doc.py`）独立核对本文第 2.1–2.3 节对当前 `main`（迁移 `035`）全部 53 张数据库表（29 张 A 类含 `synonyms` + 19 张 B 类 + 5 张 D 类，对应 `schema_migrations` + `local_helper/sql/001`–`035`）、`local_helper/config.py:PATHS` 全部 14 个配置路径、`local_helper/projections/registry.py` 全部 14 个投影器的覆盖完整且互不重复，并确认未向 `main` 基线写入尚不存在的迁移 `036` 表；
+- **已验证内容（#21，迁移 `036` 部分由 PR #107 完成）**：
+  - 通过静态一致性测试 [`tests/test_backup_inventory_doc.py`](../tests/test_backup_inventory_doc.py)（`PYTHONPATH=. python -m pytest --noconftest -v tests/test_backup_inventory_doc.py`）独立核对本文第 2.1–2.3 节对迁移 `001`–`036` 全部 55 张数据库表（31 张 A 类含 `synonyms`、`permissions`、`destinations` + 19 张 B 类 + 5 张 D 类，对应 `schema_migrations` + `local_helper/sql/001`–`036`）、`local_helper/config.py:PATHS` 全部 14 个配置路径、`local_helper/projections/registry.py` 全部 14 个投影器的覆盖完整且互不重复；
+  - 在隔离的 PostgreSQL 上迁移到 `036`，按数据库系统目录里的实际表再核对一次（PR #107，`tests/test_authorization.py::test_the_backup_inventory_lists_every_table_of_the_database`）；
   - 通过离线同义词种子与检索等价对照测试，核验 `001_schema.sql` 含 28 条同义词种子（含 `酒店 → hotel`），并对照验证 `local_helper/cjk.py:build_tsquery()` 仅在保留 `synonyms` 种子时把 `"酒店"` 扩展到 `"hotel"`（而中文字面命中与无关负对照保持一致）；
-  - 通过错类对照测试与隔离只读 `#32` 迁移 `036` 兼容测试（`PROPOSED_32_SQL=/path/to/036_authorizations.sql PYTHONPATH=. python -m pytest --noconftest -v tests/test_backup_inventory_doc.py`），在不改动 `#32` 工作区的前提下验证：(a) 迁移 `036` 引入 `permissions` 与 `destinations` 后若误归入 B 类或 D 类将被检查拦截，归入 A 类才通过；(b) 同套兼容测试在 `#107` 合入前核验 2 表增量与第 2.4 节预留，在 `#107` 合入后自动过渡到 55 表基线与 A 类归属校验，不会因增量为零误报失败；
+  - 通过错类对照测试：`permissions`、`destinations` 都归入 B 类、只有一张归入 B 类，或 `synonyms` 归入 B 类，检查都会报错；两张授权表都归入 A 类才通过；
   - 核对所有 C 类密钥均明确与普通备份和校验报告隔离，不含真实路径、真实样本或凭据；
   - 通过仓库边界检查 `scripts/check_boundaries.py --review --guards`。
-- **明确未覆盖项（留待后续 Story 与最终适配 PR）**：
-  - `#21` 与 `#32` 合并后的正式 55 表清单适配与实时迁移组合验证：按第 2.4 节分工由后合入 `main` 的一方完成并记录一次组合结果；
+- **明确未覆盖项（留待后续 Story）**：
   - 实际受保护备份打包、清单生成、目标端指纹校验与损坏/中断/空间不足演练：归 [#22](https://github.com/shabi640/local-helper/issues/22)；
   - 空白 PostgreSQL 实例真实恢复、确定性索引重建及实测 `RTO-Core` 计时：归 [#23](https://github.com/shabi640/local-helper/issues/23)；
   - 旧备份叠加后续擦除、撤权与目的地变化后的防复活与正常对照组实测：归 [#37](https://github.com/shabi640/local-helper/issues/37)；

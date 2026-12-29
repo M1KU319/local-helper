@@ -59,6 +59,18 @@ Decisions are read again at every check, so a change applies to the next request
 
 Only these commands record decisions. No HTTP route, tool, record, or model answer can.
 
+The assistant also reads your words for a wish to keep something on this Mac. That is its interpretation, not a decision:
+
+| | Your decision | The assistant's interpretation |
+|---|---|---|
+| Made by | the commands below | the local model, from what you write or say |
+| Stored in | `permissions` | the ledger, in the assistant's own records |
+| Applies to | the source, in every conversation | what you said there, that turn or conversation, and the private topics it names |
+| Can allow something | yes | no, it can only hold back |
+| Shown in a turn as | `stay: disclosure` | another reason, such as `stay: now` or `stay: scope` |
+
+If the assistant misses such a wish, your decisions still apply. To be certain that a source is never sent to a model or service elsewhere, use `deny` for `disclose`.
+
 Show the decisions, and where the configured models are:
 
 ```bash
@@ -139,7 +151,7 @@ Older code does not know these tables. On an upgraded database it runs without c
 
 ### After restoring a backup
 
-Restore the complete dump of the database. A dump of the schema `public` alone lacks the views that apply the decisions, in `public_visible`, and every read then fails.
+Restore the complete dump of the database. A dump of the schema `public` alone lacks the views that apply the decisions, in `public_visible`, and every read then fails. The [backup inventory](backup-inventory.md) lists what a backup must hold.
 
 The backup holds the decisions as they were when it was made. A permission you withdrew later is open again, and an address may now lead somewhere else, above all on another Mac. A backup from before this version has no decisions: `local-helper migrate` then keeps every source readable where it was readable before.
 
