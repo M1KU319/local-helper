@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from test_sqlite_snapshot import ALIASES, REFUSED, alone, half_written
 from test_stream_identity import Ledger
 
 from collectors import apple_notes
@@ -553,6 +554,32 @@ def test_a_store_that_cannot_be_read_is_not_an_empty_one(ledger, store, tmp_path
     waits(store, "ZTITLE1", NotNow)
     store.sql(f"ALTER TABLE {OBJ} RENAME COLUMN ZTITLE9 TO ZTITLE1")
     assert store.scan() == counts() and "down" not in store.mark and texts(ledger, note) == ["A"]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@pytest.mark.parametrize("mode", ["wal", "journal"])
+@pytest.mark.parametrize("link", ALIASES)
+def test_a_store_under_another_name_is_not_read(ledger, store, tmp_path, link, mode, known):
+    """The file alone says that nothing changed, or shows a change that is undone later. Neither may become history."""
+    note, other = store.note(10, "Plan", "A"), store.note(11, "List", "B")
+    if known:
+        assert store.start() == counts(new=2)
+    else:
+        ledger.confirm(*waits(store, "没有收过").ask)
+    alias = tmp_path / "elsewhere" / "NoteStore.sqlite"
+    alias.parent.mkdir()
+    with half_written(store.path, mode, f"UPDATE {OBJ} SET ZTITLE1 = 'Changed' WHERE Z_PK = 10", "DELETE FROM ZICNOTEDATA WHERE ZNOTE = 11",
+                      f"DELETE FROM {OBJ} WHERE Z_PK = 11", "SELECT count(*) FROM Z_METADATA"):
+        assert alone(store.path, f"SELECT ZTITLE1 FROM {OBJ} WHERE Z_ENT = 12") == (["Plan", "List"] if mode == "wal" else ["Changed"])
+        ALIASES[link](store.path, alias)
+        for _ in range(2):
+            assert waits(store, REFUSED, path=alias).ask is None
+            assert not known or REFUSED in store.mark["down"]["why"] and str(tmp_path) not in store.mark["down"]["why"]
+        alias.unlink()
+        assert store.scan() == (counts(new=1, missing=int(known)) if mode == "wal" else counts(new=0 if known else 2))
+    assert store.scan() == counts(missing=int(known and mode == "wal")) and not {"down", "lost"} & store.mark.keys() and store.mark["stuck"] == {}
+    titles = {i: [p["title"] for _, p in versions(ledger, i)] for i in (note, other)}
+    assert titles == ({note: ["Plan"] * known + ["Changed"], other: ["List"] * known} if mode == "wal" else {note: ["Plan"], other: ["List"]})
 
 
 # ───────────── the library was recognized, and then the store cannot be read ─────────────

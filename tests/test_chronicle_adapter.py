@@ -22,6 +22,7 @@ from pathlib import Path
 import httpx
 import pytest
 from test_apple_notes import KINDS, LINKS, NO_KEY, compare_ids_by, redeclare
+from test_sqlite_snapshot import ALIASES, REFUSED, alone, half_written
 
 from collectors import apple_notes
 from evaluation.chronicle import adapter
@@ -314,6 +315,45 @@ def test_a_locked_database_with_a_wal_is_read_from_a_copy(chrome, tmp_path):
         assert sorted(p.name for p in s.path.parent.iterdir()) == before
         db.close()
     assert "g1:20" in chrome.current and "NOTE-IN-WAL" in notes.current
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known"])
+@pytest.mark.parametrize("mode", ["wal", "journal"])
+@pytest.mark.parametrize("link", ALIASES)
+@pytest.mark.parametrize("which", ["chrome", "notes"])
+def test_a_database_under_another_name_pauses(chrome, notes, tmp_path, which, link, mode, known):
+    """The file alone misses what was committed last, or has a change that is undone later: here a new visit, or a new title and a removed note."""
+    s, total = (chrome, 19) if which == "chrome" else (notes, 15)
+    changes, query, before, after = (
+        ["INSERT INTO visits (id, url, visit_time, transition) VALUES (20, 1, 13385304000000000, 0)", "SELECT count(*) FROM urls"],
+        "SELECT max(id) FROM visits", [19], [20]) if s is chrome else (
+        [f"UPDATE {OBJ} SET ZTITLE1 = 'Changed' WHERE Z_PK = 10", "DELETE FROM ZICNOTEDATA WHERE ZNOTE = 11", f"DELETE FROM {OBJ} WHERE Z_PK = 11",
+         "SELECT count(*) FROM Z_PRIMARYKEY"],
+        f"SELECT ZTITLE1 = 'Changed' FROM {OBJ} WHERE Z_PK IN (10, 11)", [0, 0], [1])
+    if known:
+        s.run()
+    was, path = dict(s.current), s.path
+    with half_written(path, mode, *changes):
+        assert alone(path, query) == (before if mode == "wal" else after)
+        s.path = tmp_path / "elsewhere" / path.name
+        s.path.parent.mkdir()
+        ALIASES[link](path, s.path)
+        for _ in range(2):
+            paused(s, REFUSED)
+        s.path.unlink()
+        s.path = path
+        got = s.run()
+    now, sent = s.current, len(s.wire.records)
+    assert s.run()["new"] == 0 and len(s.wire.records) == sent and not {"down", "lost"} & s.mark.keys()
+    if mode == "journal":
+        assert got["new"] == (0 if known else total) and len(now) == total and not any(r.get("gone") for r in now.values())
+        assert "g1:20" not in now if s is chrome else now[SHARED]["payload"]["title"] != "Changed"
+        assert now == was or not known
+    elif s is chrome:
+        assert got["new"] == (1 if known else 20) and "g1:20" in now
+    else:
+        assert got["new"] == (2 if known else 14) and now[SHARED]["payload"]["title"] == "Changed"
+        assert [i for i, r in now.items() if r.get("gone")] == ["NOTE-PARTNER-SHARED"] * known         # row 11: this removal was committed
 
 
 # ───────────── Chrome: bad rows, format changes, gaps, identity ─────────────

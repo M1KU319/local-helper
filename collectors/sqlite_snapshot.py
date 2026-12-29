@@ -2,12 +2,18 @@
 
   with snapshot(path) as db: ...
 
-The caller asks the ledger first if the source may be collected (client.saved_bookmark): the copy holds everything the database holds."""
+The caller asks the ledger first if the source may be collected (client.saved_bookmark): the copy holds everything the database holds.
+
+What is read: a regular file by its only name, with its -wal or -journal, if there is one, beside it under that name. The folder may be reached through
+a link. A link to the file or a second name (hard link) is refused: what was committed last, or what undoes an unfinished change, is beside the name
+the other program uses, and which name that is cannot be told. A file that was copied or moved away without them cannot be noticed: name the original."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,11 +35,14 @@ UNREADABLE = (OSError, sqlite3.Error, SchemaDriftError, IdentityAmbiguityError) 
 def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
     """A private copy of the database with its -wal or -journal: readable under an exclusive lock, and nothing is written beside the original.
     Everything read inside one `with` is of one moment. The copy is gone after it."""
-    path.open("rb").close()         # missing, a folder, not permitted
     files = [path, Path(f"{path}-wal"), Path(f"{path}-journal")]
 
     def stamps() -> list:
-        return [(s.st_ino, s.st_size, s.st_mtime_ns) for f in files if f.exists() for s in [f.stat()]]
+        """Of the files that are there. Refuses what `snapshot` does not read, before a byte of it is copied."""
+        found = [(f, f.lstat()) for f in files if f == path or os.path.lexists(f)]         # no database: FileNotFoundError
+        if not all(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 for _, s in found):
+            raise OSError("the database, or the -wal or -journal beside it, is a link, has a second name (hard link) or is not a regular file")
+        return [(s.st_ino, s.st_size, s.st_mtime_ns) for _, s in found]
 
     with tempfile.TemporaryDirectory(prefix="lh-snapshot-") as tmp:
         for _ in range(3):

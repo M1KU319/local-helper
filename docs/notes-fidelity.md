@@ -141,6 +141,8 @@
 | 写入器持有 `PRAGMA locking_mode=EXCLUSIVE` 时直接运行 `AppleNotesExtractor` | `[CHECKPOINTED, UNCHECKPOINTED]` | **报错 `"database is locked"`** | 因未先做快照拷贝，遇到排他锁直接失败 |
 | 排他锁下使用 `snapshot()`（同拷主库 + `-wal`）再读取 | `[CHECKPOINTED, UNCHECKPOINTED]` | **`[CHECKPOINTED, UNCHECKPOINTED]`** | 先同拷 `NoteStore.sqlite` + `-wal`（必要时含 `-shm` 忽略/重建于临时目录）可在排他锁下无损读取且零改动源目录 |
 
+**#41 和 #52 共用的副本只读什么**（[`collectors/sqlite_snapshot.py`](../collectors/sqlite_snapshot.py)）：只有一个名字的普通文件，连同它旁边的 `-wal` 或 `-journal`。符号链接、硬链接和不是普通文件的，复制以前就拒绝，按整库读不了处理，原因和限制见[读不准的怎么办](chronicle-adapter.md#2-读不准的怎么办)。
+
 ### 4.2 结构变化（Schema Drift）与损坏元数据兼容实测
 
 | 场景 | `setup()` 是否通过（无预检） | `extract()` 行为 |
