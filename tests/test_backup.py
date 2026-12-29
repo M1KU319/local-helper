@@ -16,6 +16,7 @@ import plistlib
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import unicodedata
 import unittest
@@ -1895,6 +1896,7 @@ class ProtectedBackupTests(unittest.TestCase):
             "previous id equals new id": _edit(previous_current__backup_id="bk-b"),
             "both previous ids equal new id": _edit(previous_current__backup_id="bk-b", new_current__previous_backup_id="bk-b"),
             "claimed predecessor": _edit(new_current__previous_backup_id="bk-x"),
+            "each head names the other as the one before": _edit(previous_current__previous_backup_id="bk-b"),
             "previous head dropped": _edit(previous_current=None),
             "previous head dropped twice": _edit(previous_current=None, new_current__previous_backup_id=None),
             "old and new swapped": swapped,
@@ -1908,9 +1910,11 @@ class ProtectedBackupTests(unittest.TestCase):
             "path as id": _edit(backup_id="../verified/bk-a"),
             "id of another type": _edit(backup_id=["bk-b"]),
         }
-        for label, doc in cases.items():
-            (self.dest_dir / "publish.json").write_text(json.dumps(doc), encoding="utf-8")
-            self._assert_refused_untouched(label)
+        for head in ("new_current", "previous_current"):       # both can be there after a cut, and neither makes up for the journal
+            (self.dest_dir / "current.json").write_text(json.dumps(journal[head]), encoding="utf-8")
+            for label, doc in cases.items():
+                (self.dest_dir / "publish.json").write_text(json.dumps(doc), encoding="utf-8")
+                self._assert_refused_untouched(f"{label}, {head}")
         (self.dest_dir / "publish.json").write_bytes(b'{"backup_id":"bk-b","backup_id":"bk-a"}')
         self._assert_refused_untouched("repeated key")
 
@@ -2019,6 +2023,49 @@ class ProtectedBackupTests(unittest.TestCase):
                 self.assertEqual(self._recover("complete")["active_backup_id"], "bk-b")
                 self.assertEqual((self._verify().ok, self._verify().backup_id), (True, "bk-b"))
                 self._assert_reported("verified", previous)
+
+    def test_an_id_that_the_head_still_names_is_not_given_again(self) -> None:
+        for backup_id in ("bk-a", "bk-b"):
+            self.assertEqual(self._run_backup(backup_id=backup_id).state, "verified")
+        retired = self.root / "retired"
+        (self.dest_dir / "verified/bk-a").rename(retired)       # the operator keeps it somewhere else; current.json still names it
+        self.assertTrue(self._verify().ok)
+        saved, before, kept, stages = _tree(self.dest_dir), _tree(self.dest_dir, folders=True), _tree(retired), []
+
+        def _assert_refused(backup_id: str, head: str) -> None:
+            now = _tree(self.dest_dir, folders=True)
+            rep = self._run_backup(backup_id=backup_id, on_stage=lambda name, _: stages.append(name))
+            self.assertEqual((rep.state, rep.error_code, rep.error_stage, rep.retryable), ("failed", "BACKUP_ID_CONFLICT", "preflight", False))
+            self.assertEqual((rep.known_good_backup_id, rep.known_good_preserved, rep.recovery_required), (head, True, False))
+            self.assertEqual((_tree(self.dest_dir, folders=True), stages), (now, []))
+
+        _assert_refused("bk-a", "bk-b")
+        _assert_refused("bk-b", "bk-b")
+        out = io.StringIO()
+        with redirect_stdout(out):       # refused before the database is asked for anything
+            code = backup.cli_main(["create", "--destination", str(self.dest_dir), "--backup-id", "bk-a", "--json"], repo_root=self.repo_root, volume_probe=_verified_volume_probe)
+        self.assertEqual((code, json.loads(out.getvalue())["error_code"]), (1, "BACKUP_ID_CONFLICT"))
+        self.assertEqual((_tree(self.dest_dir, folders=True), _tree(retired)), (before, kept))
+
+        # Every ID that is accepted gives a journal that recovery accepts, wherever the power goes: a fresh one, and bk-a once no head names it.
+        for stage in ("after_promote_move", "after_current_replace"):
+            for action in ("rollback", "complete"):
+                with self.subTest(stage, action=action):
+                    self._restore_media(saved)
+                    head = "bk-b"
+                    for backup_id in ("bk-c", "bk-a" if action == "complete" else "bk-d"):
+                        self._cut_power(stage, backup_id=backup_id)
+                        self.assertEqual(self._overview()["publication_pending"]["backup_id"], backup_id)
+                        self.assertTrue(self._verify(head).ok)
+                        self.assertEqual(self._verify().error_code, "PUBLICATION_AMBIGUOUS")
+                        done = self._recover(action)
+                        previous, head = head, backup_id if action == "complete" else head
+                        self.assertEqual((done["active_backup_id"], self._verify().ok, self._verify().backup_id, self._verify(previous).ok), (head, True, head, True))
+                        if action == "rollback":
+                            _assert_refused("bk-a", "bk-b")       # it leads back to the head that names bk-a
+                    self.assertEqual(self._run_backup(backup_id="bk-next").state, "verified")
+                    self.assertTrue(self._verify().ok and self._verify("bk-b").ok)
+        self.assertEqual(_tree(retired), kept)
 
     def test_foreign_current_json_is_never_replaced_or_echoed(self) -> None:
         cur = self.dest_dir / "current.json"
@@ -4055,6 +4102,72 @@ class ProtectedBackupTests(unittest.TestCase):
         self.assertNotIn(CANARY_PRIVATE_SEG, json.dumps(rep.to_dict(), ensure_ascii=False))
         self.assertEqual(_tree(self.dest_dir), head)
         self.assertEqual(self._run_backup(backup_id="bk-b").state, "verified")
+
+    @contextmanager
+    def _pipes_stay_closed(self):
+        """Opening a pipe waits for a writer that never comes. In here it fails at once, so that a regression cannot hang the suite."""
+        real_os_open, real_open = os.open, Path.open
+
+        def _os_open(path, flags, *args, dir_fd=None):
+            if not flags & os.O_CREAT:
+                self.assertFalse(stat.S_ISFIFO(os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_mode), "a pipe was opened")
+            return real_os_open(path, flags, *args, dir_fd=dir_fd)
+
+        def _open(path: Path, *args, **kwargs):
+            self.assertFalse(path.is_fifo(), "a pipe was opened")
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(os, "open", _os_open), mock.patch.object(Path, "open", _open):
+            yield
+
+    @contextmanager
+    def _replaced_by(self, kind: str, path: Path):
+        """A pipe, a folder, or a link to the file itself, in the place of this file."""
+        aside = self.root / "aside.bin"
+        path.rename(aside)
+        {"pipe": os.mkfifo, "folder": os.mkdir, "link": partial(os.symlink, aside)}[kind](path)
+        try:
+            with self._pipes_stay_closed():
+                yield
+        finally:
+            (os.rmdir if kind == "folder" else os.unlink)(path)
+            aside.rename(path)
+
+    def test_a_record_that_is_no_regular_file_is_refused_unread(self) -> None:
+        for backup_id in ("bk-a", "bk-b"):
+            self.assertEqual(self._run_backup(backup_id=backup_id).state, "verified")
+        run, saved = self.dest_dir / "verified/bk-b", _tree(self.dest_dir, folders=True)
+        for name, code, listed in (("manifest.sha256", "MANIFEST_CORRUPTED", False), ("manifest.json", "MANIFEST_UNREADABLE", True), ("state.json", "STATE_CORRUPTED", False)):
+            for kind in ("pipe", "folder", "link"):
+                with self.subTest(name, kind=kind), self._replaced_by(kind, run / name):
+                    overview = self._overview()       # it only looks whether there is a manifest.json
+                    self.assertEqual((overview["verified"], overview["unknown_verified_entries"]), (["bk-a", "bk-b"], 0) if listed else (["bk-a"], 1))
+                    for report in (self._verify(), self._verify("bk-b")):
+                        self.assertEqual((report.ok, report.error_code, report.issues[0].artifact_id), (False, code, name))
+                    self.assertTrue(self._verify("bk-a").ok)
+                    rep = self._run_backup(backup_id="bk-c")
+                    self.assertEqual((rep.state, rep.error_stage, rep.known_good_preserved), ("failed", "preflight", False))
+            self.assertEqual(_tree(self.dest_dir, folders=True), saved)
+            self.assertTrue(self._verify().ok)
+        self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+
+    def test_a_source_that_is_no_regular_file_is_refused_unread(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        whole, erased = self.snapshot.batches
+        self.assertEqual([b.received_lines != b.required_lines for b in (whole, erased)], [False, True])       # only the second is read to be judged
+        head = _tree(self.dest_dir)
+        keys = {f"batch:{b.batch_sha256[:16]}": b.object_key for b in (erased, whole)} | {f"blob:{b.sha256[:16]}": blob_key(b.sha256) for b in self.snapshot.blobs[1:]}
+        for artifact_id, key in keys.items():
+            for kind in ("pipe", "folder", "link"):
+                with self.subTest(artifact_id, kind=kind), self._replaced_by(kind, self.archive_dir / key):
+                    self._restore_media(head)
+                    rep = self._run_backup(backup_id="bk-b")
+                    self.assertEqual((rep.error_code, rep.error_stage, rep.error_details), ("SECRET_MATERIAL_FORBIDDEN", "consistent_point", {"artifact_id": artifact_id}))
+                    self.assertEqual((rep.retryable, rep.known_good_backup_id, rep.known_good_preserved, rep.recovery_required), (False, "bk-a", True, False))
+                    self.assertEqual((self._filed("bk-b"), self._in_run("failed/bk-b")), (json.loads(json.dumps(rep.to_dict())), {}))
+                    self.assertNotIn(CANARY_PRIVATE_SEG, json.dumps(rep.to_dict(), ensure_ascii=False))
+                    self.assertTrue(self._verify().ok)
+        self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
 
     def test_a_lost_database_is_named_and_not_an_internal_error(self) -> None:
         """The real provider on a connection that is only played. Whatever a server says may quote private text, so none of it is repeated."""

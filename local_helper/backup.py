@@ -1217,13 +1217,19 @@ class _Media:
             _fail("UNSAFE_DESTINATION_ENTRY", f"Refusing destination {name}/: not a plain directory on the chosen medium.")
         return True
 
+    def _reader(self, rel: str) -> BinaryIO:
+        """Only a regular file is ever opened for its content. Opening a pipe would wait for whoever writes to it."""
+        if not stat.S_ISREG(self.lstat(rel).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        return os.fdopen(self.open(rel), "rb")
+
     def read(self, rel: str) -> bytes:
-        with os.fdopen(self.open(rel), "rb") as fp:
+        with self._reader(rel) as fp:
             return fp.read()
 
     def hash(self, rel: str) -> _WrittenArtifact:
         hasher, total = hashlib.sha256(), 0
-        with os.fdopen(self.open(rel), "rb") as fp:
+        with self._reader(rel) as fp:
             for chunk in _chunks(fp):
                 hasher.update(chunk)
                 total += len(chunk)
@@ -1634,6 +1640,15 @@ def _is_pointer(doc: Any) -> bool:
     )
 
 
+def _may_follow(backup_id: str, head: Mapping[str, Any] | None) -> bool:
+    """Whether a backup of this ID may replace this head: it is neither the head itself nor the one that the head replaced.
+
+    The head names that one for as long as it is the head, even if its folder was moved away since. Asked before a run begins and again
+    of every journal, so that no publication is begun whose journal recovery would refuse.
+    """
+    return head is None or backup_id not in (head["backup_id"], head["previous_backup_id"])
+
+
 def _is_journal(doc: Any, dest_fp: str) -> bool:
     """Whether every identifier in publish.json agrees with every other one: one new run, and one different old head or none."""
     if not (
@@ -1648,8 +1663,8 @@ def _is_journal(doc: Any, dest_fp: str) -> bool:
     if prev is None:
         return new["previous_backup_id"] is None
     return (
-        _is_pointer(prev) and new["previous_backup_id"] == prev["backup_id"] != new["backup_id"]
-        and prev["previous_backup_id"] != new["backup_id"] and prev["manifest_sha256"] != new["manifest_sha256"]
+        _is_pointer(prev) and new["previous_backup_id"] == prev["backup_id"] and _may_follow(new["backup_id"], prev)
+        and prev["manifest_sha256"] != new["manifest_sha256"]
     )
 
 
@@ -1939,7 +1954,10 @@ def reconcile_interrupted(
 def inspect_destination(
     destination: str | Path, *, repo_root: Path = ROOT, media_probe: Callable[[Path], bool] | None = None
 ) -> dict[str, Any]:
-    """Return a sanitized overview of head status, publication state, verified, writing, and failed runs."""
+    """A sanitized list of what the small records at the destination say: the head, a pending publication, and the runs by folder.
+
+    No payload is read, so a run under "verified" is one that was published as verified, not one that is whole today. Only verify_backup says that.
+    """
     dest, _ = validate_destination(destination, repo_root=repo_root, media_probe=media_probe)
     with _Media(dest) as media:
         pub_exists, pub_doc = _read_publish_journal(media)
@@ -1951,7 +1969,7 @@ def inspect_destination(
             current, head_status = None, "untrusted"
 
         def _is_run(bucket: str, name: str) -> bool:
-            """Whose run this is and in which state, from its small records alone. Whether it is whole, only verification says."""
+            """Whose run this is and in which state, from its small records alone."""
             run, states = f"{bucket}/{name}", ("verified",) if bucket == "verified" else ("writing", "verified", "failed")
             try:
                 if bucket == "writing":
@@ -2402,13 +2420,11 @@ def _verify_backup_dir(
 
     # 2. manifest.json + manifest.sha256 check.
     try:
-        if not stat.S_ISREG(media.lstat(f"{run}/manifest.json").st_mode):
-            return stop("MANIFEST_UNREADABLE", "manifest.json", "Manifest is symlinked or non-regular.")
         manifest_bytes = media.read(f"{run}/manifest.json")
     except FileNotFoundError:
         return stop("MANIFEST_MISSING", "manifest.json", "Manifest file is missing.")
     except OSError:
-        return stop("MANIFEST_UNREADABLE", "manifest.json", "Manifest unreadable.")
+        return stop("MANIFEST_UNREADABLE", "manifest.json", "Manifest is unreadable or not a regular file.")
 
     actual_sha = hashlib.sha256(manifest_bytes).hexdigest()
     try:
@@ -2417,7 +2433,7 @@ def _verify_backup_dir(
     except FileNotFoundError:
         err("MANIFEST_SHA_MISSING", "manifest.sha256", "Manifest checksum file is missing.")
     except OSError:
-        err("MANIFEST_CORRUPTED", "manifest.sha256", "Manifest checksum file unreadable.")
+        err("MANIFEST_CORRUPTED", "manifest.sha256", "Manifest checksum file is unreadable or not a regular file.")
 
     try:
         manifest = _loads_strict(manifest_bytes)
@@ -2626,12 +2642,15 @@ def _check_space(media: _Media, payload_bytes: int, safety_margin: float, min_ov
 
 
 def _archived_size(store: BlobStore, key: str, artifact_id: str) -> int | None:
-    """How large a file of the archive really is, None if it is not there."""
+    """How large a file of the archive really is, None if it is not there. Asked of every one before any is read, so what is no file is refused here."""
     with _source_io("SOURCE_FILE_UNREADABLE", f"Source file for {artifact_id} could not be looked up.", "consistent_point", artifact_id=artifact_id):
         src = store.root / key
         if src.is_symlink() or not _is_inside(src, store.root):
             _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing symlink or out-of-archive source path.", "consistent_point", artifact_id=artifact_id)
-        return store.size(key)
+        size = store.size(key)
+        if size is not None and not stat.S_ISREG(os.lstat(src).st_mode):
+            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing non-regular source file.", "consistent_point", artifact_id=artifact_id)
+        return size
 
 
 def _validate_source_inventory(store: BlobStore, snap: DatabaseSnapshot, prepared_hfs: tuple[_PreparedHandfile, ...]) -> int:
@@ -2829,8 +2848,8 @@ def create_backup(
                         notices.append(f"reconciled_interrupted_runs={len(facts['reconciled_interrupted'])}")
                         if kept := sum(media.exists(f"failed/{name}/payload") for name in facts["reconciled_interrupted"]):
                             notices.append(f"interrupted_payloads_kept={kept}: they take up space in failed/ until you have looked at them and removed them.")
-                    if any(media.bucket(bucket) and media.exists(f"{bucket}/{run_id}") for bucket in ("verified", "writing", "failed")):
-                        _fail("BACKUP_ID_CONFLICT", "Backup ID already exists at destination.")
+                    if not _may_follow(run_id, previous) or any(media.bucket(bucket) and media.exists(f"{bucket}/{run_id}") for bucket in ("verified", "writing", "failed")):
+                        _fail("BACKUP_ID_CONFLICT", "Backup ID is taken: a run at the destination has it, or current.json names it as the previous backup.")
                     if not os.access(".", os.W_OK | os.X_OK, dir_fd=media.fd):       # say so now, not after everything has been copied
                         _fail("DESTINATION_UNAVAILABLE", "Chosen destination is not writable.", retryable=True)
                     def _emit(name: str, target: str) -> None:
@@ -3062,7 +3081,10 @@ def cli_main(
     p_verify.add_argument("--protection")
     p_verify.add_argument("--json", action="store_true", dest="as_json")
 
-    p_inspect = sub.add_parser("inspect", help="Show head status, verified, writing, and failed runs.")
+    p_inspect = sub.add_parser(
+        "inspect", help="List head status, verified, writing, and failed runs, as recorded.",
+        description="List head status, verified, writing, and failed runs, as their small records say. The list reads no payload: a run in "
+                    "it as verified was verified when it was published. Whether it is whole now, only verify says.")
     p_inspect.add_argument("--reconcile-interrupted", action="store_true",
                            help="First move interrupted runs from writing/ to failed/. Files that cannot be proven to be the run's own, or that may be the "
                                 "only whole copy, are kept there: see failed_with_payload.")
