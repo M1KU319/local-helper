@@ -107,7 +107,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from . import handfile, ingest
-from .blobstore import BlobStore, blob_key, sync
+from .blobstore import BlobStore, NotAFile, blob_key, sync
 from .config import PATHS, ROOT, Settings
 from .db import SQL_DIR as DEFAULT_SQL_DIR
 from .errors import where
@@ -2646,13 +2646,11 @@ def _check_space(media: _Media, payload_bytes: int, safety_margin: float, min_ov
 def _archived_size(store: BlobStore, key: str, artifact_id: str) -> int | None:
     """How large a file of the archive really is, None if it is not there. Asked of every one before any is read, so what is no file is refused here."""
     with _source_io("SOURCE_FILE_UNREADABLE", f"Source file for {artifact_id} could not be looked up.", "consistent_point", artifact_id=artifact_id):
-        src = store.root / key
-        if src.is_symlink() or not _is_inside(src, store.root):
-            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing symlink or out-of-archive source path.", "consistent_point", artifact_id=artifact_id)
-        size = store.size(key)
-        if size is not None and not stat.S_ISREG(os.lstat(src).st_mode):
-            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing non-regular source file.", "consistent_point", artifact_id=artifact_id)
-        return size
+        try:
+            store.stat(key)
+        except NotAFile:
+            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing a source that is no regular file of the archive.", "consistent_point", artifact_id=artifact_id)
+        return store.size(key)
 
 
 def _validate_source_inventory(store: BlobStore, snap: DatabaseSnapshot, prepared_hfs: tuple[_PreparedHandfile, ...]) -> int:
