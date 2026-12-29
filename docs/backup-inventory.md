@@ -23,11 +23,12 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 
 以当前 `local_helper/sql/001`–`035` 及 `local_helper/db.py` 建表脚本为基线，数据库内全部 53 张表按四类逐一归口，不留未分类表。
 
-### 2.1 A 类：不可替代的权威账本、授权、擦除与幂等表（28 张）
+### 2.1 A 类：不可替代的权威账本、授权、擦除、同义词种子与幂等表（29 张）
 
 | 表名 | 来源迁移 | 职责与不可替代原因 |
 |---|---|---|
 | `schema_migrations` | `db.py` | 已执行的迁移版本，决定恢复时表结构与代码版本是否匹配 |
+| `synonyms` | `001` | 全文检索同义词表（`001_schema.sql` 一次性写入 28 条种子记录，如 `酒店 → hotel`）。保留 `schema_migrations` 恢复时，`local_helper/db.py:migrate()` 会跳过已记录的 `001`（见 `db.py:43-58`），省略 `synonyms` 数据会使恢复库清零（0 条）并改变同义词扩展检索结果；且严禁重跑整份 `001_schema.sql`。因此当前版本（迁移 `001`–`035`）**必须随 A 类权威备份保留 `synonyms` 种子数据**，除非后续实现并实测验证等价的、不重跑整份 `001` 的版本感知种子恢复路径 |
 | `devices` | `001`, `009` | 已配对设备身份、公钥（`sign_pub`/`push_pub`）、推送钥匙号及吊销时间（`revoked_at`） |
 | `tokens` | `001` | 令牌 SHA-256 哈希、权限范围（`scopes`）和吊销时间；**不存明文令牌** |
 | `sources` | `001` | 各来源采集书签（`cursor`）、首次/最近收件时刻与计数，是续传与防重起点 |
@@ -56,14 +57,13 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 | `tool_mail_evidence` | `035` | 已披露本地邮件绑定证据，用于跨轮复核且不额外留存邮件正文 |
 | `tool_deliveries` | `035` | 签名读取实际返回给调用方的记录版本集合，用于删除追溯 |
 
-### 2.2 B 类：可从总账与原件重建的派生表与种子表（20 张）
+### 2.2 B 类：可从总账与原件重建的派生表（19 张）
 
 | 表名 | 所属投影器 / 来源 | 重建成本 | 重建方式 |
 |---|---|---|---|
 | `projections` | 投影框架（`001`, `002`） | 确定性、极快 | 随重放重建；全库备份时保留可跳过全量重放 |
 | `projection_errors` | 投影框架（`001`） | 确定性、极快 | 重放时自动清空重算 |
 | `projection_touches` | 投影框架（`005`） | 确定性、极快 | 重放时自动清空重算 |
-| `synonyms` | 迁移种子（`001`） | 确定性、极快 | `local-helper migrate` 自动写入固定同义词种子 |
 | `ts_points` | `timeseries` | 确定性、无模型 | `local-helper replay timeseries` |
 | `screen_segments` | `screen_segments` | 确定性、无模型 | `local-helper replay screen_segments` |
 | `screen_frame_video` | `screen_video` | 确定性、无模型 | `local-helper replay screen_video` |
@@ -81,7 +81,7 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 | `chunks` | `vectors` | 依赖本地向量模型 | `local-helper replay vectors` |
 | `embed_cache` | `vectors`（缓存） | 可重算缓存 | 缺失时由 `vectors` 重新调用向量模型计算 |
 
-> **说明**：`local_helper/projections/registry.py` 中全部 14 个投影器为：`timeseries`、`screen_segments`、`screen_video`、`screen_descriptions`、`screen_summaries`、`voice_transcripts`、`search`、`name_scan`、`events_jsonld`、`events_calendar`、`gateway_codes`、`chat`、`vectors`、`erase_rules`。其中 `erase_rules` 不产生派生表，仅运行文件/擦除收尾和每日只删图任务（依赖 `docs/删除规则.md` 与 A 类擦除队列表）。
+> **说明**：`local_helper/projections/registry.py` 中全部 14 个投影器为：`timeseries`、`screen_segments`、`screen_video`、`screen_descriptions`、`screen_summaries`、`voice_transcripts`、`search`、`name_scan`、`events_jsonld`、`events_calendar`、`gateway_codes`、`chat`、`vectors`、`erase_rules`。其中 `erase_rules` 不产生派生表，仅运行文件/擦除收尾和每日只删图任务（依赖 `docs/删除规则.md` 与 A 类擦除队列表）。另：`synonyms` 虽为迁移 `001` 写入的静态种子，但因保留 `schema_migrations` 恢复时 `migrate()` 不会重跑 `001`，故归入第 2.1 节 A 类随主数据保留（当前迁移 `035` 基线合计：29 张 A 类 + 19 张 B 类 + 5 张 D 类 = 53 张表）。
 
 ### 2.3 D 类：瞬态运行表（5 张，不纳入权威备份）
 
@@ -107,8 +107,9 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 
 **最终适配责任（按 [代码审查规范](代码审查规范.md) 遵循“后合入 `main` 的 PR 完成最终适配”）**：
 
-- **若本 PR（#21）先于 PR #107（#32）合入 `main`**：由后合入的 **PR #107（#32）** 在合入前将 `permissions`、`destinations` 补入本文第 2.1 节 A 类清单（总表数由 53 更新为 55，A 类由 28 更新为 30），同步通过 `tests/test_backup_inventory_doc.py` 的独立逐表检查，并在 PR #107 记录一次组合验证结果（注明双方提交并互链 #21）。
+- **若本 PR（#21）先于 PR #107（#32）合入 `main`**：由后合入的 **PR #107（#32）** 在合入前将 `permissions`、`destinations` 补入本文第 2.1 节 A 类清单（总表数由 53 更新为 55，A 类由 29 更新为 31；若误归入 B 类或 D 类，`tests/test_backup_inventory_doc.py` 会直接报错），同步通过独立逐表检查并在 PR #107 记录一次组合验证结果（注明双方提交并互链 #21）。
 - **若 PR #107（#32）先于本 PR（#21）合入 `main`**：由后合入的 **本 PR（#21）** 在合入前对齐 `main` 的实际迁移 `036`，补齐第 2.1 节与表数、跑通独立逐表检查并在本 PR 记录组合验证结果（互链 #32 / PR #107）。
+- **文档导航重叠处理（`docs/README.md`）**：本 PR（#21）在 `docs/README.md` 的「管理原件和派生资料」行增加 `[备份清单与恢复目标](backup-inventory.md)`，PR #107（#32）在紧邻其下方新增 `[Authorization](authorization.md)` 行。后合入 `main` 的一方解决相邻行合并时，**必须同时保留两条链接，不得丢失任一方入口**（本 PR 不在 `docs/authorization.md` 未入主线前预先添加悬空链接）。
 
 ---
 
@@ -218,7 +219,7 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\text{hand}}$$
 
 其中：
-- $S_{\text{pg}}$：PostgreSQL 转储大小。选择**全库备份**（A + B 类）时包含全文索引与向量表，体积较大但恢复后无需重跑昂贵模型投影；选择**仅权威表备份**（仅 A 类）时排除 20 张 B 类派生表，体积显著下降但恢复后需重放投影。
+- $S_{\text{pg}}$：PostgreSQL 转储大小。选择**全库备份**（A + B 类）时包含全文索引与向量表，体积较大但恢复后无需重跑昂贵模型投影；选择**仅权威表备份**（仅 A 类，含 `synonyms` 种子数据）时排除 19 张 B 类派生表，体积显著下降但恢复后需重放投影。
 - $S_{\text{blobs}}$：`data/archive/blobs/` 总字节（屏幕 HEVC MP4、截图、邮件原件、语音录音等占大头）。
 - $S_{\text{inbox}}$：`data/archive/inbox/` 总字节（已 zstd 压缩的 JSONL 批次）。
 - $S_{\text{hand}}$：5 个手工/规则 Markdown 文件（通常 < 1 MB）。
@@ -242,7 +243,7 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
 |---|---|---|---|
 | **L1 清单完备校验** | 备份生成后 | DB 快照中 `blobs` 每行均存在于 `blobs/` 且字节数一致；`batches` 每行均存在于 `inbox/`；5 个手工文件存在性及版次已记录；`_pending` 队列状态已记录 | 规格在本文件，实现在 `#22` |
 | **L2 字节指纹校验** | 备份写入目标后、恢复读取前 | 对目标介质上每个备份文件（PostgreSQL 转储、全部 `blobs/`、全部 `inbox/`、5 个手工文件）逐字节重算 SHA-256 并比对清单，能检出任意单字节损坏或截断 | 实现与演练在 `#22` |
-| **L3 语义与授权校验** | 空白隔离恢复后 | 核对 `records` 行数/最大 `seq`/版本数、`sources.cursor`、抽样 `record_content` 指纹、擦除防复活（`tombstones`/`erase_scopes`/`erased_blobs`）、撤权生效及无模型检索命中一致 | 演练在 `#23` 与 `#37` |
+| **L3 语义与授权校验** | 空白隔离恢复后 | 核对 `records` 行数/最大 `seq`/版本数、`sources.cursor`、`synonyms` 种子行数（迁移 `001`–`035` 保留 28 行）、抽样 `record_content` 指纹、擦除防复活（`tombstones`/`erase_scopes`/`erased_blobs`）、撤权生效，以及**检索等价对照（Search-Equivalence Control）**（同义词扩展 `"酒店"` 命中 `"hotel"`、中文字面正对照、无关词负对照均与备份前一致） | 演练在 `#23` 与 `#37` |
 
 ---
 
@@ -299,7 +300,7 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
 
 1. **停服与隔离检查**：确认目标实例上所有对外接口、采集器、投影器、秘书心跳、提醒派发、APNs 推送与外部工具全部关闭；目标 PostgreSQL 实例为独立空白库，不连接真实邮箱或外部服务。
 2. **准备空库与扩展**：按 [上手指南](../README.zh-CN.md#在-macos-上快速上手) 创建专用非超级用户角色、空白数据库与 `vector` 扩展（如有需要准备 `timescaledb`），撤销 `PUBLIC` 连接权限。
-3. **还原数据库并校验迁移版本**：导入备份的 PostgreSQL 转储；确认 `schema_migrations` 不高于当前代码版本（遵循“仅支持最新版本、单向迁移”原则）；如有必要执行一次 `local-helper migrate`。
+3. **还原数据库并校验迁移版本与同义词种子**：导入备份的 PostgreSQL 转储；确认 `schema_migrations` 不高于当前代码版本（遵循“仅支持最新版本、单向迁移”原则）；如有必要执行一次 `local-helper migrate`。由于恢复库已保留 `schema_migrations` 中的迁移 `001` 记录，`migrate` 会跳过 `001_schema.sql`（且**严禁重跑整份 `001_schema.sql`**），因此 `public.synonyms` 必须随 A 类权威数据完整保留（当前基线核验 `SELECT count(*) FROM synonyms` 保留 28 条种子记录，不得清零；除非后续提供并验证等价的、不重跑整份 `001` 的版本感知种子恢复路径）。
 4. **还原 A 类文件并完成 L2 指纹校验**：将 `blobs/`、`inbox/` 恢复到新的 `LOCAL_HELPER_BLOB_DIR` 并建立空 `tmp/`；恢复 5 个手工/规则文件到目标 `docs/` 路径；按清单逐一核对 SHA-256、字节数及 `%% 第 N 版 %%`，任何缺失或单字节损坏立即中止恢复。
 5. **【强制门禁 · 对应 #37 与 #32 兼容】对齐备份之后发生的删除、撤权与目的地复核**：
    - **后续删除与撤权对齐**：在任何查询接口、检索索引、模型分析或外发通道开放之前，核查自该备份 `snapshot_at_utc` 之后是否存在更新的彻底删除（`tombstones`、`erase_scopes`、`erased_blobs`、`ledger.erase`）、设备/令牌撤权（`devices.revoked_at`、`tokens.revoked_at`、`tool_access` 变更），以及（迁移 `036` 落地后的）来源授权历史变更（`permissions` 后续追加的 `deny`/`revoke` 或已到期 `expires`）。
@@ -315,9 +316,10 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
    - 按 `REGISTRY` 依赖顺序执行无模型确定性投影（`timeseries`、`screen_segments`、`screen_video`、`search`、`events_jsonld`、`events_calendar`、`gateway_codes`、`chat`）；
    - 如为全库备份且代码/模型版本未变，核对 `projections` 表游标与指纹一致，并确认经过第 5 步后无已删内容残留在 `search_docs`/`chunks`/`screen_summaries` 中（必要时强制 `replay`）；
    - 如启用本地模型，再按需在后台追赶 `screen_descriptions`、`screen_summaries`、`voice_transcripts`、`name_scan`、`vectors`。
-9. **分层验收后再恢复业务**：
-   - 先用只读模式抽样核对 `records` 旧版/现版、`record_content` 指纹、`blobs/` 清单、`sources.cursor` 与关键词/时间范围检索，确认未触发任何提醒、派发或外部请求；
-   - 验收通过后，再按“本地只读工具服务 → 完整 API 与投影器 → 采集器（先 `exchange` 取回书签再增量续传）→ 秘书入口”顺序逐项启用。
+9. **分层验收后再恢复业务（含 `#23` 检索等价对照）**：
+   - 先用只读模式抽样核对 `records` 旧版/现版、`record_content` 指纹、`blobs/` 清单、`sources.cursor` 与 `synonyms` 种子行数（迁移 `001`–`035` 应为 28 行）；
+   - 执行 **#23 检索等价对照（Search-Equivalence Control）**：在恢复库上经 `local_helper/cjk.py` 查询扩展与 PostgreSQL 全文匹配核对三组用例与备份前完全一致——(a) **同义词扩展正对照**：查询 `"酒店"` 必须命中仅含英文 `"hotel"` 的记录（验证 `synonyms` 种子在保留 `schema_migrations` 恢复后仍有效）；(b) **中文字面正对照**：查询 `"酒店"` 命中含字面 `"酒店"` 的记录；(c) **无关负对照**：查询 `"酒店"` 不得命中无关内容（如 `"天气预报"`）；
+   - 确认上述检查未触发任何提醒、派发或外部请求；验收通过后，再按“本地只读工具服务 → 完整 API 与投影器 → 采集器（先 `exchange` 取回书签再增量续传）→ 秘书入口”顺序逐项启用。
 
 ---
 
@@ -352,8 +354,9 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
 ## 9. 验证方式与未覆盖项
 
 - **本 Story（#21）已验证内容**：
-  - 通过静态一致性测试 [`tests/test_backup_inventory_doc.py`](../tests/test_backup_inventory_doc.py)（`PYTHONPATH=. python -m pytest --noconftest -v tests/test_backup_inventory_doc.py`）独立核对本文第 2.1–2.3 节对当前 `main`（迁移 `035`）全部 53 张数据库表（`schema_migrations` + `local_helper/sql/001`–`035`）、`local_helper/config.py:PATHS` 全部 14 个配置路径、`local_helper/projections/registry.py` 全部 14 个投影器的覆盖完整且互不重复，并确认未向 `main` 基线写入尚不存在的迁移 `036` 表；
-  - 通过隔离只读增量测试（`PROPOSED_32_SQL=/path/to/036_authorizations.sql PYTHONPATH=. python -m pytest --noconftest -v tests/test_backup_inventory_doc.py`）在不改动 `#32` 工作区的前提下，验证当前独立逐表检查能够捕获 PR #107（`635903b7`）拟新增的 `permissions` 与 `destinations` 2 张表，且与第 2.4 节预约定分类（共 55 张表）精确匹配；
+  - 通过静态一致性测试 [`tests/test_backup_inventory_doc.py`](../tests/test_backup_inventory_doc.py)（`PYTHONPATH=. python -m pytest --noconftest -v tests/test_backup_inventory_doc.py`）独立核对本文第 2.1–2.3 节对当前 `main`（迁移 `035`）全部 53 张数据库表（29 张 A 类含 `synonyms` + 19 张 B 类 + 5 张 D 类，对应 `schema_migrations` + `local_helper/sql/001`–`035`）、`local_helper/config.py:PATHS` 全部 14 个配置路径、`local_helper/projections/registry.py` 全部 14 个投影器的覆盖完整且互不重复，并确认未向 `main` 基线写入尚不存在的迁移 `036` 表；
+  - 通过离线同义词种子与检索等价对照测试，核验 `001_schema.sql` 含 28 条同义词种子（含 `酒店 → hotel`），并对照验证 `local_helper/cjk.py:build_tsquery()` 仅在保留 `synonyms` 种子时把 `"酒店"` 扩展到 `"hotel"`（而中文字面命中与无关负对照保持一致）；
+  - 通过错类对照测试与隔离只读 `#32` 迁移 `036` 兼容测试（`PROPOSED_32_SQL=/path/to/036_authorizations.sql PYTHONPATH=. python -m pytest --noconftest -v tests/test_backup_inventory_doc.py`），在不改动 `#32` 工作区的前提下验证：(a) 迁移 `036` 引入 `permissions` 与 `destinations` 后若误归入 B 类或 D 类将被检查拦截，归入 A 类才通过；(b) 同套兼容测试在 `#107` 合入前核验 2 表增量与第 2.4 节预留，在 `#107` 合入后自动过渡到 55 表基线与 A 类归属校验，不会因增量为零误报失败；
   - 核对所有 C 类密钥均明确与普通备份和校验报告隔离，不含真实路径、真实样本或凭据；
   - 通过仓库边界检查 `scripts/check_boundaries.py --review --guards`。
 - **明确未覆盖项（留待后续 Story 与最终适配 PR）**：
