@@ -31,8 +31,10 @@ Apple Notes declaration
   Upstream      Apple Notes Core Data store. Compared with Chronicle 6caefe2
 
 Bookmarks
-  {"visits": {"generation", "profile_id", "id", "visit_time_chrome_us", "stuck", "lost", "down"}}
+  {"visits": {"generation", "profile_id", "id", "accepted_id", "visit_time_chrome_us", "stuck", "lost", "down"}}
   {"notes": {"account_id", "scan_ms", "notes": {id: [fingerprint, t_event_ms, [parts the ledger has]]}, "stuck", "lost", "down"}}
+  `id` is how far the rows were looked at. `visit_time_chrome_us` is the time of `accepted_id`, the last visit the ledger took: only that shows
+  that the library is still the same one. A refused row shows nothing, because it can still be corrected.
   `lost.unproven` says how many of `lost.n` are only visit ids without a row: purged before they were read, or never used.
 """
 
@@ -105,14 +107,6 @@ def _named(source: str, **names: str) -> None:
             raise IdentityAmbiguityError(f"{what} is missing or not a plain name")
 
 
-def _text(raw: bytes) -> str | bytes:
-    """Text that is not UTF-8 stays bytes. With replacement characters one id could turn into another."""
-    try:
-        return raw.decode()
-    except UnicodeDecodeError:
-        return raw
-
-
 @contextmanager
 def _snapshot(path: Path) -> Iterator[sqlite3.Connection]:
     """A private copy of the database with its -wal or -journal: readable under an exclusive lock, and nothing is written beside the original."""
@@ -135,7 +129,8 @@ def _snapshot(path: Path) -> Iterator[sqlite3.Connection]:
             raise OSError("the database changed while it was copied")
         db = sqlite3.connect(Path(tmp) / path.name)
         try:
-            db.row_factory, db.text_factory = sqlite3.Row, _text
+            # TEXT is always str and only a BLOB is bytes. Bytes that are not UTF-8 become lone surrogates: distinct, and refused by `_unchanged`
+            db.row_factory, db.text_factory = sqlite3.Row, lambda raw: raw.decode("utf-8", "surrogateescape")
             yield db
         finally:
             db.close()
@@ -153,6 +148,14 @@ def _typed(row: dict, kinds: tuple, *names: str) -> None:
     for name in names:
         if not isinstance(row[name], kinds) or isinstance(row[name], float) and not math.isfinite(row[name]):
             raise Unknown(f"{name}: unexpected {type(row[name]).__name__}")
+
+
+def _unchanged(record: dict) -> dict:
+    """The record, if the ledger can keep all of it as it is. `storable` shows what it cannot keep (NUL, text that is not UTF-8). Nothing is
+    cleaned here: the rest would be another text, and it would count as delivered."""
+    if storable(record) != record:
+        raise Unknown(f"{', '.join(k for k, v in record['payload'].items() if storable(v) != v)}: text that cannot be stored unchanged")
+    return record
 
 
 def _lose(state: dict, n: int, last: int | str, why: str, today: str, unproven: int = 0) -> dict:
@@ -235,7 +238,7 @@ def _read_visits(path: Path, state: dict) -> tuple[int, list[dict], list[str]]:
             issued = max(issued, db.execute("SELECT max(seq) FROM sqlite_sequence WHERE name = 'visits'").fetchone()[0] or 0)
         at, then = state.get("id"), state.get("visit_time_chrome_us")
         if at is not None:
-            here = db.execute("SELECT visit_time FROM visits WHERE id = ?", (at,)).fetchone()
+            here = db.execute("SELECT visit_time FROM visits WHERE id = ?", (state["accepted_id"],)).fetchone()
             if issued < at or then is not None and here is not None and here[0] != then:
                 raise IdentityAmbiguityError("visit ids started again, so this may be another library: paused until its identity is decided (#27)")
         optional = [f"v.{c}" if c not in gaps else f"NULL AS {c}" for c in ("opener_visit", "visit_duration")]
@@ -250,26 +253,23 @@ def _read_visits(path: Path, state: dict) -> tuple[int, list[dict], list[str]]:
         return issued, rows, gaps
 
 
-def _visit(row: dict, gaps: list[str], source: str, profile_id: str, generation: str) -> Item:
-    key = str(row["id"])
-    try:
-        _typed(row, (int,), "url_id", "visit_time", "transition")
-        _typed(row, INT, "from_visit", "opener_visit", "visit_duration", "visit_source")
-        _typed(row, TEXT, "title")
-        _typed(row, TEXT if row["known_url_id"] is None else (str,), "url")
-    except Unknown as e:
-        return Item(key, None, str(e))
+def _visit(row: dict, gaps: list[str], source: str, profile_id: str, generation: str) -> dict:
+    """The record. Raises Unknown when no honest record is possible."""
+    _typed(row, (int,), "url_id", "visit_time", "transition")
+    _typed(row, INT, "from_visit", "opener_visit", "visit_duration", "visit_source")
+    _typed(row, TEXT, "title")
+    _typed(row, TEXT if row["known_url_id"] is None else (str,), "url")
     if "visit_source" in gaps or row["origin_id"] is not None and row["visit_source"] not in ORIGINS:
         origin = "unknown"
     else:                           # Chromium writes no `visit_source` row for a page opened on this machine
         origin = "local" if row["origin_id"] is None else ORIGINS[row["visit_source"]]
     t = row["visit_time"] // 1000 - CHROME_EPOCH_OFFSET_MS
-    return Item(key, storable({"source": source, "kind": CHROME_KIND, "ext_id": f"{generation}:{key}", "t_event_ms": t, "t_captured_ms": t, "payload": {
+    return _unchanged({"source": source, "kind": CHROME_KIND, "ext_id": f"{generation}:{row['id']}", "t_event_ms": t, "t_captured_ms": t, "payload": {
         "profile_id": profile_id, "db_generation": generation, "visit_id": row["id"], "url_id": row["url_id"], "url": row["url"],
         "url_row_missing": row["known_url_id"] is None, "title": row["title"], "title_scope": "url_current_mutable",
         "visit_time_chrome_us": row["visit_time"], "sub_ms_us": row["visit_time"] % 1000, "visit_duration_us": row["visit_duration"],
         "from_visit": row["from_visit"], "opener_visit": row["opener_visit"], "transition": row["transition"],
-        "visit_source": row["visit_source"], "visit_source_label": origin, "schema_gaps": gaps}}))
+        "visit_source": row["visit_source"], "visit_source_label": origin, "schema_gaps": gaps}})
 
 
 def sync_chrome(client: Client, history_path: str | Path, *, source: str, profile_id: str, db_generation: str, today: str, page_size: int = PAGE) -> dict:
@@ -277,6 +277,7 @@ def sync_chrome(client: Client, history_path: str | Path, *, source: str, profil
     _named(source, profile_id=profile_id, db_generation=db_generation)
     saved = saved_bookmark(client.exchange([source]), source)           # raises if the source is withheld: that is not a first run
     state = {"stuck": {}, **saved.get(CHROME_STREAM, {})}
+    state.setdefault("accepted_id", state.get("id"))        # an older bookmark has the time of its last row, accepted or not: a mismatch still pauses
     for what, name in (("generation", db_generation), ("profile_id", profile_id)):
         if state.get(what, name) != name:
             _stop(client, source, saved, CHROME_STREAM, f"{what} mismatch with the bookmark: paused until the identity is decided (#27)", today)
@@ -285,27 +286,34 @@ def sync_chrome(client: Client, history_path: str | Path, *, source: str, profil
     except (OSError, sqlite3.Error, SchemaDriftError, IdentityAmbiguityError) as e:         # unreadable, not empty
         _stop(client, source, saved, CHROME_STREAM, f"cannot read the History file: {type(e).__name__}: {getattr(e, 'strerror', None) or e}", today)
 
-    resumed, times = "id" in state, {r["id"]: r["visit_time"] for r in rows}
+    resumed, listed = "id" in state, {r["id"] for r in rows}
     if not resumed:                 # rows that were purged before the first run were never within reach
-        state |= {"id": rows[0]["id"] - 1 if rows else issued, "visit_time_chrome_us": None}
+        state |= {"id": rows[0]["id"] - 1 if rows else issued, "accepted_id": 0, "visit_time_chrome_us": None}
     state = {k: v for k, v in state.items() if k != "down"} | {"generation": db_generation, "profile_id": profile_id}
-    for key in sorted(state["stuck"].keys() - {str(i) for i in times}, key=int):            # was seen, never accepted, and is purged now
+    for key in sorted(state["stuck"].keys() - {str(i) for i in listed}, key=int):            # was seen, never accepted, and is purged now
         state = _lose(state, 1, int(key), state["stuck"][key], today)
         state["stuck"] = {k: v for k, v in state["stuck"].items() if k != key}
 
-    def settle(state: dict, items: list[Item], _sent: list[Item]) -> dict:
-        """The position moves over these items and over the ids between them that have no row. After the first run those are counted."""
+    def settle(state: dict, items: list[Item], sent: list[Item]) -> dict:
+        """The position moves over these items and over the ids between them that have no row. After the first run those are counted.
+        The proof of the library moves only to what is accepted with this bookmark."""
+        if sent and int(sent[-1].key) >= state["accepted_id"]:
+            state = {**state, "accepted_id": int(sent[-1].key), "visit_time_chrome_us": sent[-1].record["payload"]["visit_time_chrome_us"]}
         new = [int(i.key) for i in items if int(i.key) > state["id"]]
         if not new:
             return state
         absent = new[-1] - state["id"] - len(new)
         if resumed and absent:
-            last = next(n for n in range(new[-1], state["id"], -1) if n not in times)
+            last = next(n for n in range(new[-1], state["id"], -1) if n not in listed)
             state = _lose(state, absent, last, "ids without a row: purged before they were read, or never used; an upper bound", today, unproven=absent)
-        then = times[new[-1]]
-        return {**state, "id": new[-1], "visit_time_chrome_us": then if isinstance(then, int) else None}
+        return {**state, "id": new[-1]}
 
-    items = [_visit(r, gaps, source, profile_id, db_generation) for r in rows]
+    items = []
+    for row in rows:
+        try:
+            items.append(Item(str(row["id"]), _visit(row, gaps, source, profile_id, db_generation)))
+        except Unknown as e:
+            items.append(Item(str(row["id"]), None, str(e)))
     return _run(client, source, saved, CHROME_STREAM, state, items, settle, today, page_size)
 
 
@@ -479,7 +487,7 @@ def _note(row: dict, attachments: list[dict], base: Path, source: str, account_i
     unknown = {f"attachment {told['id']}": told["state"] for told, _, _ in read if told["state"] in ("reference_missing", "local_file_missing")}
     if body["body_state"] not in ("readable_text", "empty_body", "locked_encrypted"):
         unknown["body"] = body["body_state"]
-    record = storable({
+    record = _unchanged({
         "source": source, "kind": NOTES_KIND, "ext_id": row["id"], "t_event_ms": created if modified is None else modified, "t_captured_ms": scan_ms,
         "payload": {
             "account_id": account_id, "note_id": row["id"], "title": row["title"], "body": body.pop("live_text"), **body,

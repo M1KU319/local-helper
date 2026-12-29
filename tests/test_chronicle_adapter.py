@@ -308,9 +308,13 @@ def test_a_locked_database_with_a_wal_is_read_from_a_copy(chrome, tmp_path):
     ("UPDATE urls SET title = ? WHERE id = 1", b"bad", "Home", {"1"}),
     ("UPDATE urls SET title = ? WHERE id = 2", b"bad", "Page A (Current Title)", {"2", "16"}),
     ("UPDATE urls SET title = CAST(? AS TEXT) WHERE id = 1", b"caf\xe9", "Home", {"1"}),           # text, but not UTF-8
+    ("UPDATE urls SET title = ? WHERE id = 1", "\0", "Home", {"1"}),                               # without the NUL it would be an empty title
+    ("UPDATE urls SET title = ? WHERE id = 1", "Ho\0me", "Home", {"1"}),
+    ("UPDATE urls SET url = ? WHERE id = 1", "https://example.test/\0home", "https://example.test/home", {"1"}),
     ("UPDATE urls SET title = ? WHERE id = 1", "x" * 600_000, "Home", {"1"}),
     ("UPDATE visits SET visit_time = ? WHERE id = 19", "yesterday", unix_ms_to_chrome_us(BASE_MS + 7_300), {"19"}),
     ("UPDATE visits SET visit_time = ? WHERE id = 3", 2**62, unix_ms_to_chrome_us(BASE_MS + 2_100, 400), {"3"}),     # refused by the service's parser
+    ("UPDATE visits SET visit_time = ? WHERE id = 19", 2**62, unix_ms_to_chrome_us(BASE_MS + 7_300), {"19"}),
     ("UPDATE visit_source SET source = ? WHERE id = 12", "phone", 0, {"12"}),
 ])
 def test_a_bad_visit_waits_and_the_others_go_on(chrome, change, value, repair, bad):
@@ -385,6 +389,97 @@ def test_what_reading_by_rising_ids_does_not_see(chrome):
     chrome.visit(21)
     assert chrome.run() == counts(new=1, lost=1) and chrome.mark["lost"]["unproven"] == 1      # a gap now, and no proof that a visit was there
     assert chrome.current["g1:5"] == was and (was["payload"]["visit_duration_us"], was["payload"]["visit_source"]) != (987654321, 0)
+
+
+def last_time(chrome: Source, value: int | None = None) -> None:
+    """Row 19 is the highest. Without a value its real time comes back."""
+    chrome.sql("UPDATE visits SET visit_time = ? WHERE id = 19", unix_ms_to_chrome_us(BASE_MS + 7_300) if value is None else value)
+
+
+@pytest.mark.parametrize("page, answers", [
+    (4, []), (1, []), (4, [cut(accepted=False)]), (4, [cut(accepted=True)]), (1, [None, cut(accepted=False)]), (1, [None, cut(accepted=True)]),
+    (4, [says(413, {"detail": "x"}), None, cut(accepted=False)]), (4, [says(413, {"detail": "x"}), cut(accepted=True)]),
+], ids=["whole", "one by one", "lost", "no answer", "second page lost", "second page no answer", "second half lost", "first half no answer"])
+def test_a_refused_last_time_can_be_corrected(chrome, page, answers):
+    """The time of a refused row is no proof of the library: only what the ledger took is."""
+    last_time(chrome, 2**62)
+    assert chrome.run(page_size=page) == counts(new=18, stuck=1)
+    assert (chrome.mark["id"], chrome.mark["accepted_id"], chrome.mark["visit_time_chrome_us"]) == (19, 18, chrome.current["g1:18"]["payload"]["visit_time_chrome_us"])
+    last_time(chrome)
+    chrome.visit(20)
+    chrome.visit(21)
+    chrome.wire.next_batches = list(answers)
+    if answers:
+        with pytest.raises(httpx.ConnectError):
+            chrome.run(page_size=page)
+        # the bookmark covers exactly what arrived
+        assert {r["payload"]["visit_id"] for r in chrome.wire.records} == set(range(1, chrome.mark["id"] + 1)) - {int(i) for i in chrome.mark["stuck"]}
+    chrome.run(page_size=page)
+    assert chrome.run() == counts() and (chrome.mark["id"], chrome.mark["accepted_id"], chrome.mark["stuck"]) == (21, 21, {})
+    assert sorted(r["payload"]["visit_id"] for r in chrome.wire.records) == list(range(1, 22))      # each of them once
+    same_visits(chrome)
+    chrome.sql("UPDATE visits SET visit_time = visit_time + 1 WHERE id = 21")
+    paused(chrome, "ids started again")
+
+
+def test_a_refused_last_time_does_not_hide_another_library(chrome):
+    last_time(chrome, 2**62)
+    chrome.run()
+    chrome.sql("UPDATE visits SET visit_time = visit_time + 1 WHERE id = 18")       # the last one the ledger has
+    paused(chrome, "ids started again")
+    last_time(chrome)
+    chrome.visit(20)
+    paused(chrome, "ids started again")
+    chrome.sql("UPDATE visits SET visit_time = visit_time - 1 WHERE id = 18")
+    assert chrome.run() == counts(new=2) and "down" not in chrome.mark
+    same_visits(chrome)
+
+
+def test_a_later_visit_is_the_proof_while_an_earlier_one_still_waits(chrome):
+    last_time(chrome, 2**62)
+    chrome.run()
+    chrome.visit(20)
+    assert chrome.run() == counts(new=1, stuck=1) and chrome.mark["accepted_id"] == 20
+    last_time(chrome)
+    assert chrome.run() == counts(new=1) and chrome.mark["accepted_id"] == 20       # an older visit does not take its place
+    chrome.sql("UPDATE visits SET visit_time = visit_time + 1 WHERE id = 20")
+    paused(chrome, "ids started again")
+
+
+def older(chrome: Source, time_of_19: int) -> None:
+    """The bookmark as it was before `accepted_id`: the time of the last row, accepted or not."""
+    del chrome.mark["accepted_id"]
+    chrome.mark["visit_time_chrome_us"] = time_of_19
+
+
+def test_an_older_bookmark_with_an_accepted_time(chrome):
+    chrome.run()
+    older(chrome, chrome.mark["visit_time_chrome_us"])
+    chrome.sql("UPDATE visits SET visit_time = visit_time + 1 WHERE id = 19")
+    paused(chrome, "ids started again")
+    last_time(chrome)
+    assert chrome.run() == counts() and chrome.mark["accepted_id"] == 19
+
+
+def test_an_older_bookmark_with_a_refused_time(chrome):
+    """While the row still has that time, it is the same library. Once it has another, nothing says if the row was corrected or the library replaced."""
+    last_time(chrome, 2**62)
+    chrome.run()
+    older(chrome, 2**62)
+    last_time(chrome)
+    paused(chrome, "ids started again")
+    last_time(chrome, 2**62)
+    chrome.visit(20)
+    assert chrome.run() == counts(new=1, stuck=1) and chrome.mark["accepted_id"] == 20 and "down" not in chrome.mark
+    last_time(chrome)
+    assert chrome.run() == counts(new=1)
+    same_visits(chrome)
+
+
+def test_an_empty_title_is_a_title(chrome):
+    chrome.sql("UPDATE urls SET title = '' WHERE id = 1")
+    assert chrome.run() == counts(new=19) and chrome.current["g1:1"]["payload"]["title"] == ""
+    same_visits(chrome)
 
 
 def test_an_ambiguous_library_pauses(chrome, tmp_path):
@@ -627,6 +722,35 @@ def test_a_body_that_the_decoder_refuses_sets_only_its_note_aside(notes, tmp_pat
     same_notes(notes)
 
 
+NEW_TEXT, NO_TEXT = (encode_note_zdata([REPLICA_YOU_MAC], runs).hex() for runs in ([{"text": "New text", "replica": 1, "at": NOON}], []))
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
+@pytest.mark.parametrize("broken, why, repaired, body", [
+    (f"x'{zdata(_pb_str(2, chr(0))).hex()}'", "body: text that cannot be stored unchanged", NEW_TEXT, "New text"),      # without the NUL it would be empty
+    (f"x'{zdata(_pb_str(2, 'New' + chr(0) + 'text')).hex()}'", "body: text that cannot be stored unchanged", NEW_TEXT, "New text"),
+    (f"CAST(x'{NEW_TEXT}' AS TEXT)", "zdata: unexpected str", NEW_TEXT, "New text"),            # the same bytes, first as TEXT and then as BLOB
+    (f"CAST(x'{NO_TEXT}' AS TEXT)", "zdata: unexpected str", NO_TEXT, ""),
+], ids=["only NUL", "NUL inside", "TEXT", "TEXT of an empty note"])
+def test_a_new_body_waits_until_it_can_be_kept_as_it_is(notes, broken, why, repaired, body, known):
+    if known:
+        notes.run()
+    was, entry, sent = notes.current.get(SHARED), notes.mark["notes"][SHARED] if known else None, len(notes.wire.records)
+    notes.sql(f"UPDATE ZICNOTEDATA SET ZDATA = {broken} WHERE ZNOTE = 10")
+    assert notes.run() == counts(new=0 if known else 14, stuck=6) and notes.run(today=NEXT_DAY) == counts(stuck=6)
+    assert notes.mark["stuck"][SHARED] == f"{why} (since {DAY})" and notes.mark["notes"].get(SHARED) == entry
+    assert notes.current.get(SHARED) == was and len(notes.wire.records) == (sent or 14)
+
+    notes.sql(f"UPDATE ZICNOTEDATA SET ZDATA = x'{repaired}' WHERE ZNOTE = 10")
+    notes.wire.next_batches = [cut(accepted=False)]
+    with pytest.raises(httpx.ConnectError):
+        notes.run()
+    assert notes.run() == counts(new=1, stuck=5) and notes.run() == counts(stuck=5)
+    got = notes.current[SHARED]["payload"]
+    assert (got["body"], got["body_state"]) == (body, "readable_text" if body else "empty_body")
+    same_notes(notes)
+
+
 def test_a_replica_without_a_readable_id_is_unknown_and_keeps_its_place(notes):
     """The id is inside the clock entry. The text can be read without it, so only the id is missing."""
     entries = [_pb_msg(1, _pb_int(1, 7)), _pb_msg(1), _pb_msg(1, _pb_bytes(1, uuid.UUID(REPLICA_YOU_MAC).bytes))]
@@ -645,6 +769,8 @@ def test_a_replica_without_a_readable_id_is_unknown_and_keeps_its_place(notes):
     *((f"UPDATE {OBJ} SET {column} = {value} WHERE Z_PK = 10", f"{name}: {how}")
       for column, name in (("ZMODIFICATIONDATE1", "modified_apple"), ("ZCREATIONDATE3", "created_apple"))
       for value, how in (("1e307", "out of range"), ("-1e307", "out of range"), ("1e12", "out of range"), ("9e999", "unexpected float"), ("x'00'", "unexpected bytes"))),
+    *((f"UPDATE {OBJ} SET {column} = {value} WHERE Z_PK = {pk}", f"{name}: text that cannot be stored unchanged")
+      for pk, column, name in ((10, "ZTITLE1", "title"), (30, "ZTITLE", "attachments")) for value in ("'a' || char(0) || 'b'", "CAST(x'61ff' AS TEXT)")),
     (f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG' || char(0), ZMEDIA = NULL WHERE Z_PK = 30", "attachment: no usable id"),
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = {value} WHERE Z_PK = 30", "attachment: no usable id") for value in ("''", "' '", "NULL", "x'494d47'")),
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG-CLOUD-MISSING', ZMARKEDFORDELETION = {flag} WHERE Z_PK = 30", "attachment: two have the same id") for flag in (0, 1)),
