@@ -12,7 +12,8 @@ Declaration
                 with an error
   Modification  an edit keeps `id` and raises `updated_at`. An answer has one row for a visit, the current one. If an id is on
                 more than one row of an answer, also on two equal ones, nothing says which is current: none of them is used,
-                nor their times, and the visit waits in `stuck` until an answer has one row for it. The others are delivered
+                nor their times, and the visit waits in `stuck` until an answer has one row for it. The others are delivered.
+                A row with `id` written more than once counts for every id it gives, but none of them goes into `stuck` for it
   Deletion      a deleted visit stays in the answer with `deleted: true`; a missing one proves nothing. `false` or no
                 `deleted` means it was not deleted. Any other value, also null, says neither, nor does one written more
                 than once: the visit waits in `stuck`
@@ -207,6 +208,9 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
         visits = fetch(path, since_ms, now_ms, set(known))
     except (OSError, ValueError, TypeError, RecursionError) as e:       # no answer, half of one, an error: not an empty list
         stop(client, state, f"cannot read the visits: {type(e).__name__}", today)
+    # counted in the whole answer, before anything is taken out of it or put on a page: a row that names no visit for sure can still
+    # be a newer version of one it gives the id of
+    rows = Counter(i for v in visits for i in names(v))
     nameless = [v for v in visits if id_fault(v.get("id"))]
     visits = [v for v in visits if not id_fault(v.get("id"))]
     times = [when(v) for v in nameless]
@@ -226,10 +230,9 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
         down = {"day": today, **down, "why": why, "last_ms": max(last_ms, held[-1])}
     settled = down if ahead else down | {"last_ms": held[-1]} if held else {}          # `down` once everything is delivered
     pending = min((b for b in (after, before) if b), key=lambda b: b["at"], default={})
-    # settled for the whole answer before the first batch: from here on an id has one row, so no page can undo what another one did
-    rows = Counter(v["id"] for v in visits)
+    # only an id that has a row of its own is new in `stuck`. From here on an id has one row: no page can undo what another one did
+    state = {**state, "stuck": {v["id"]: f"id is on more than one row (since {today})" for v in visits if rows[v["id"]] > 1} | known}
     visits = [v for v in visits if rows[v["id"]] == 1]
-    state = {**state, "stuck": {i: f"id is on more than one row (since {today})" for i, n in rows.items() if n > 1} | known}
     unseen = set() if nameless or after or ahead else set(known) - set(rows)        # a nameless one may be one of these
     for i in sorted(unseen):
         lost = {"n": state.get("lost", {}).get("n", 0) + 1, "last": i, "why": known[i], "day": today}

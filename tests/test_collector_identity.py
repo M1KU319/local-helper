@@ -508,6 +508,7 @@ def test_window_an_id_written_twice_names_nothing(visits, name, first, then):
     assert why == f"visits: 1 without a usable id, the first at {ms(20)}: id is written more than once"
     assert set(visits.server.items) == {"x", "z", "after"} and not visits.server.gone() and visits.at["newest_ms"] == ms(20)
     at = visits.at
+    assert at["stuck"] == {i: REPEATED for i in ("x", "z") if i in (first, then)}        # it may be a newer version of either
     assert visits.stops(x, z, odd, after, day=NEXT) == why and visits.at == at and b"SECRET" not in b"".join(visits.server.sent)
 
     fixed = [x, z | deleted, after]
@@ -743,6 +744,73 @@ def test_window_a_waiting_id_on_two_rows_keeps_waiting(visits):
     for other in (visit("w", 1, 1), twice(json.dumps(visit("w", 1, 1)), "at", EARLIER)):
         assert visits.run(visit("w", 1, 1, deleted=True), other, a, day=NEXT) == SAME | {"stuck": 1} and visits.at == {"newest_ms": ms(30), "stuck": stuck}
     assert visits.run(a, day=NEXT)["lost"] == 1 and visits.at["lost"]["last"] == "w" and set(visits.server.items) == {"a"}
+
+
+@pytest.mark.parametrize("page", [1, 100], ids=["a page each", "same page"])
+@pytest.mark.parametrize("newer_first", [True, False], ids=["newer first", "older first"])
+@pytest.mark.parametrize("ids", [("x", "x"), ("x", "z"), ("z", "x"), ("x",)], ids="/".join)
+def test_window_a_deletion_beside_a_newer_row_that_also_names_the_visit_is_not_sent(visits, monkeypatch, ids, newer_first, page):
+    """`x` waits, far behind the position. The older row says deleted, the newer one that it is alive, with `id` written twice. The last
+    pair is the control: the same two rows with `id` written once."""
+    monkeypatch.setattr(window, "PAGE", page)
+    x, late = visit("x", 0, 1), visit("late", 10, 11)
+    visits.run(x)
+    fixed = x | {"updated_at": "2026-12-09T03:00:00+00:00", "title": "edited", "deleted": False}
+    assert visits.run(fixed | {"deleted": "false"}, late)["stuck"] == 1
+    at = visits.at
+    assert at == {"newest_ms": ms(10, 11), "stuck": {"x": f"deleted is str, not true or false (since {DAY})"}}
+
+    newer = json.dumps(fixed | {"id": ids[-1]})
+    rows = [twice(newer, "id", ids[0]) if len(ids) > 1 else newer, x | {"updated_at": "2026-12-09T02:00:00+00:00", "deleted": True}]
+    for day in (DAY, NEXT):
+        if len(ids) > 1:
+            assert visits.stops(*(rows if newer_first else rows[::-1]), late, day=day).endswith(": id is written more than once")
+        else:
+            assert visits.run(*(rows if newer_first else rows[::-1]), late, day=day) == SAME | {"stuck": 1}
+        assert visits.at == at and len(visits.server.items["x"]) == 1 and not visits.server.gone()
+
+    # corrected: an ordinary run asks for it by its id and sends it once, and reading everything again finds nothing more
+    for new in (1, 0):
+        assert visits.run(fixed, late, day=NEXT) == SAME | {"new": new}
+    assert visits.run(fixed, late, since=0)["new"] == 0 and visits.at == {"newest_ms": ms(10, 11), "stuck": {}}
+    assert [v[0].hour for v in visits.server.items["x"]] == [1, 3] and not visits.server.gone() and set(visits.server.items) == {"x", "late"}
+
+
+@no_answer
+@pytest.mark.parametrize("k", range(2))
+@pytest.mark.parametrize("other", ["SECRET", "x\0y", "x\ud800y", "", None, ["SECRET"]], ids=["any text", "NUL inside", "half a pair", "empty", "null", "list"])
+def test_window_only_an_id_with_a_row_of_its_own_is_kept_from_one_written_twice(visits, monkeypatch, other, k, how):
+    """`x` is new, and only `--since` reaches it. No answer to the kth of two batches: it is named in the first one. The other text is in
+    none, and `xy` is another visit."""
+    monkeypatch.setattr(window, "PAGE", 2)
+    good, a = [visit(i, n, 1) for i, n in (("xy", 1), ("o2", 2), ("o5", 5))], visit("a", 30)
+    visits.run(a)
+    fixed = visit("x", 3, 1, updated_at="2026-12-09T11:00:00+00:00", title="edited")
+    rows = [visit("x", 3, 1, deleted=True), twice(json.dumps(fixed), "id", other)]
+    visits.breaks(how, k, *good, *rows, a, since=0)
+    assert visits.at["stuck"] == ({"x": REPEATED} if k or how == "lost_at" else {})
+    visits.stops(*good, *rows, a, since=0)
+    assert visits.at["stuck"] == {"x": REPEATED} and visits.at["backfill"]["at"] == ms(3, 1) and visits.at["newest_ms"] == ms(30)
+    assert set(visits.server.items) == {"a", "xy", "o2", "o5"} and not visits.server.gone()
+    sent = b"".join(visits.server.sent)
+    assert not any(text in sent for text in (b"SECRET", b"u0000", b"ud800"))
+
+    for new in (1, 0):                                      # an ordinary run is enough for x. The report needs its own range read again
+        assert visits.run(*good, fixed, a, day=NEXT) == SAME | {"new": new}
+    assert visits.run(*good, fixed, a, since=ms(3, 1))["new"] == 0 and visits.at == {"newest_ms": ms(30), "stuck": {}}
+    assert not visits.server.gone() and all(len(v) == 1 for v in visits.server.items.values())
+
+
+def test_window_an_id_written_twice_holds_up_no_visit_that_it_does_not_name(visits):
+    """The waiting `x` has one row and is sent. Of `p` and `q` nothing is known, so neither is asked for: the position waits for them."""
+    x, late = visit("x", 0, 1), visit("late", 10, 11)
+    visits.run(x | {"deleted": "false"}, late)
+    odd = twice(json.dumps(visit("p", 20, 11, deleted=True)), "id", "q")
+    assert visits.stops(x | {"deleted": True}, odd, late, visit("after", 30, 11)).startswith(f"visits: 1 without a usable id, the first at {ms(20, 11)}: ")
+    assert visits.server.gone() == {"x"} and set(visits.server.items) == {"x", "late", "after"}
+    assert visits.at["stuck"] == {} and visits.at["newest_ms"] == ms(20, 11)
+    assert visits.run(x | {"deleted": True}, visit("p", 20, 11, deleted=True), late, visit("after", 30, 11))["new"] == 1
+    assert visits.server.gone() == {"x", "p"} and visits.at == {"newest_ms": ms(30, 11), "stuck": {}}
 
 
 BAD_TIMES = {"missing": MISSING, "null": None, "empty": "", "no time": "SECRET", "no offset": "2026-12-09T10:02:00", "only a day": "2026-12-09",
