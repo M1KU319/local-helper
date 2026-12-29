@@ -47,7 +47,14 @@
         "unexpected_extracted_ids": 0,
         "missing_extracted_ids": 0,
         "transformed_source_rows": 3,
+        "transformed_actions_matched": 4,
+        "transformed_actions_unexpected": 0,
         "transformed_actions_total": 4,
+        "transformed_actions_matched_by_type": {
+          "NavigateAction": 1,
+          "ViewAction": 3
+        },
+        "transformed_actions_unexpected_by_type": {},
         "transformed_actions_by_type": {
           "NavigateAction": 1,
           "ViewAction": 3
@@ -147,6 +154,7 @@
           "extracted": false,
           "extracted_count": 0,
           "transformed_actions": 0,
+          "transformed_types": [],
           "losses": [
             "filtered_at_extractor:redirect_hop_without_chain_end"
           ]
@@ -226,6 +234,7 @@
           "extracted": false,
           "extracted_count": 0,
           "transformed_actions": 0,
+          "transformed_types": [],
           "losses": [
             "filtered_at_extractor:skipped_core_type_3"
           ]
@@ -239,6 +248,7 @@
           "extracted": false,
           "extracted_count": 0,
           "transformed_actions": 0,
+          "transformed_types": [],
           "losses": [
             "filtered_at_extractor:non_http_scheme_chrome"
           ]
@@ -252,6 +262,7 @@
           "extracted": false,
           "extracted_count": 0,
           "transformed_actions": 0,
+          "transformed_types": [],
           "losses": [
             "filtered_at_extractor:non_browsed_visit_source_3"
           ]
@@ -310,6 +321,7 @@
           "extracted": false,
           "extracted_count": 0,
           "transformed_actions": 0,
+          "transformed_types": [],
           "losses": [
             "filtered_at_extractor:unmatched_url_reference"
           ]

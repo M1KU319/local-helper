@@ -37,8 +37,8 @@ Chronicle 采用 `Extractor → Transformer → Loader` 三段 ETL 架构，并�
 
 对照工具位于 `evaluation/chronicle/`：
 
-- [`evaluation/chronicle/harness.py`](../evaluation/chronicle/harness.py)：合成库构造器、独立原库 SQLite 直读（先从 `visits` 表独立核算总数与 ID 集合，再 `LEFT JOIN urls` 保留缺失外键行）、逐条与逐字段三层比对器 `compare_three_layers()`（含重复/意外提取 ID 检测、实际时间字段精度留存与截断比对）、共享辅助函数 `resolve_action_key()` / `find_action_key_collisions()` / `strip_volatile_extraction_fields()`，以及统一信息损失分类表 `LOSS_REASONS`。
-- [`evaluation/chronicle/run_chronicle.mjs`](../evaluation/chronicle/run_chronicle.mjs)：Node.js ESM 桥接脚本，强制校验目标 Chronicle 检出的 `git rev-parse HEAD == 6caefe2734d561217a746235a9d395fad7429a33`（未传 `--allow-unpinned` 时失配直接以退出码 3 中止），并运行真实编译的 `6caefe2` 插件与核心 SQLite 模块。
+- [`evaluation/chronicle/harness.py`](../evaluation/chronicle/harness.py)：合成库构造器、独立原库 SQLite 直读（先从 `visits` 表独立核算总数与 ID 集合，再 `LEFT JOIN urls` 保留缺失外键行）、逐条与逐字段三层比对器 `compare_three_layers()`（含重复/意外提取 ID 检测、将匹配原库行的转换动作 `transformed_actions_matched` 与意外 ID 转换动作 `transformed_actions_unexpected` 分项汇总并核平至全部产出 `transformed_actions_total`、实际时间字段精度留存与截断比对）、共享辅助函数 `resolve_action_key()` / `find_action_key_collisions()` / `group_action_key_collisions()` / `strip_volatile_extraction_fields()`，以及统一信息损失分类表 `LOSS_REASONS`。
+- [`evaluation/chronicle/run_chronicle.mjs`](../evaluation/chronicle/run_chronicle.mjs)：Node.js ESM 桥接脚本，强制校验目标 Chronicle 检出的 `git rev-parse HEAD == 6caefe2734d561217a746235a9d395fad7429a33`（未传 `--allow-unpinned` 时失配直接以退出码 3 中止），运行真实编译的 `6caefe2` 插件与核心 SQLite 模块；遇到重复提取 ID 时对 `transformed_by_id[id]` 追加保留全部产出并额外记录逐次转换序列 `transformed_occurrences`，绝不覆写丢弃前次转换结果。
 - [`evaluation/chronicle/baseline.py`](../evaluation/chronicle/baseline.py) 与实测基线产物 [`evaluation/chronicle/baseline_6caefe2.json`](../evaluation/chronicle/baseline_6caefe2.json)：产出完全脱敏、确定性的 JSON 证据。
 
 ### 2.1 三层定义与损失原因分类
@@ -72,7 +72,7 @@ Chronicle 采用 `Extractor → Transformer → Loader` 三段 ETL 架构，并�
 
 为避免提前替代 `#39` 的完整主力浏览器评测，本基线构造 8 条合成 Chromium `History` + `Preferences` 记录验证三层对照流水线（其中 **`visit_id=99` 刻意引用不存在的 `url_id=999`**，用于验证独立原库基线不会与 `ChromeExtractor` 的 `INNER JOIN urls` 一同静默漏行；完整浏览器保真度、同秒碰撞、标题改写、多配置与回填评测留在 `#39`）：
 
-- **条数汇总**：原库 `visits` 表独立计数 **8 条**（`[1, 2, 3, 4, 5, 6, 7, 99]`）→ Extractor 输出 **3 条**（`determineCount = 3`，跳过 **5 条**，0 重复 ID，0 意外 ID）→ Transformer 输出 **4 条 Action**（3 条 `ViewAction` + 1 条 `NavigateAction`，0 条 Transformer 过滤，0 次键碰撞）。
+- **条数汇总**：原库 `visits` 表独立计数 **8 条**（`[1, 2, 3, 4, 5, 6, 7, 99]`）→ Extractor 输出 **3 条**（`determineCount = 3`，跳过 **5 条**，0 重复 ID，0 意外 ID）→ Transformer 共输出 **4 条 Action**（`transformed_actions_matched = 4`、`transformed_actions_unexpected = 0`、`transformed_actions_total = 4`，含 3 条 `ViewAction` + 1 条 `NavigateAction`，0 条 Transformer 过滤，0 次键碰撞）。
 
 | 原库 `visit_id` | 原库场景 | Extractor 结果 | Transformer 结果 | 实测信息损失与原因 |
 |---|---|---|---|---|
@@ -171,7 +171,7 @@ PYTHONPATH=. .venv/bin/python -m evaluation.chronicle.baseline \
 
 ### 5.2 下游兼容说明与未覆盖项
 
-- **对 `#39`（PR #104）及 `#40` 的共享契约**：`#38` 统一维护独立原库读取（`read_raw_chrome_visits`）、三层比对（`compare_three_layers`）、实际声明 `@key` 解析与碰撞检测（`resolve_action_key`、`find_action_key_collisions`）、易变字段规范化（`strip_volatile_extraction_fields`）及时间精度留存核验（`check_timestamp_precision`）。`#39`（PR #104）须直接复用上述共享辅助函数，并基于本修订后的 `#103` 基线重跑并核对全部下游证据。
+- **对 `#39`（PR #104）及 `#40` 的共享契约**：`#38` 统一维护独立原库读取（`read_raw_chrome_visits`）、三层比对（`compare_three_layers`，区分匹配与意外转换动作计数并与逐行及异常清单对账）、实际声明 `@key` 解析与按结构化作用域（如 `profile`）区分的碰撞检测（`resolve_action_key`、`find_action_key_collisions`、`group_action_key_collisions`）、易变字段规范化（`strip_volatile_extraction_fields`）及时间精度留存核验（`check_timestamp_precision`）。`#39`（PR #104）须直接复用上述共享辅助函数，并基于本修订后的 `#103` 基线重跑并核对全部下游证据。
 - 主力浏览器完整选型与保真度验证（同秒多页、重定向长链、旧标题前后对照、多配置隔离、回填与增量代价）：归 [#39](https://github.com/shabi640/local-helper/issues/39)；
 - Apple Notes 快照、共享作者、锁定笔记与云端附件边界：归 [#40](https://github.com/shabi640/local-helper/issues/40)；
 - 最小适配器向 Local Helper 现有采集协议交付：归 [#41](https://github.com/shabi640/local-helper/issues/41)；
