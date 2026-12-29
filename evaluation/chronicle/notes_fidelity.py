@@ -22,6 +22,7 @@ import plistlib
 import sqlite3
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -391,6 +392,15 @@ def _pb_all_bytes(fs: list[tuple[int, _PbValue]], n: int, name: str = "") -> lis
     return _pb_values(fs, n, bytes, name)
 
 
+def _replica_uuid(clock_entry: bytes) -> str | None:
+    """The replica id in one clock entry, None if the entry has another shape: the text is readable without it."""
+    try:
+        raw = _pb_first_bytes(_decode_pb_fields(clock_entry), 1) or b""
+    except ValueError:
+        return None
+    return str(uuid.UUID(bytes=raw)).upper() if len(raw) == 16 else None
+
+
 def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) -> dict[str, Any]:
     """Independently inspect ZICNOTEDATA.ZDATA with positive structural proof for empty bodies.
 
@@ -416,6 +426,8 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
             "timed_run_count": 0,
             "undated_run_count": 0,
             "replica_count": 0,
+            "replica_uuids": [],
+            "last_written_at": None,
             "decode_error": error,
         }
 
@@ -463,7 +475,7 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
             )
         live_text = text_bytes.decode("utf-8")
         clock = _decode_pb_fields(_pb_first_bytes(note, 4, "clock") or b"")
-        replica_count = len(_pb_all_bytes(clock, 1, "clock replica"))
+        replica_uuids = [_replica_uuid(entry) for entry in _pb_all_bytes(clock, 1, "clock replica")]
 
         tombstone_count = 0
         tombstone_deleted_chars = 0
@@ -474,7 +486,7 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
                 tombstone_count += 1
                 tombstone_deleted_chars += length
 
-        timed_runs = 0
+        written_at: list[int] = []
         undated_runs = 0
         for run_raw in _pb_all_bytes(note, 5, "run"):
             run = _decode_pb_fields(run_raw)
@@ -482,7 +494,7 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
                 continue
             ts = _pb_first_int(run, 13, "run written-at")
             if ts is not None and ts <= 8.64e12:
-                timed_runs += 1
+                written_at.append(ts)
             else:
                 undated_runs += 1
 
@@ -493,9 +505,11 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
             "live_chars": len(live_text),
             "tombstone_count": tombstone_count,
             "tombstone_deleted_chars": tombstone_deleted_chars,
-            "timed_run_count": timed_runs,
+            "timed_run_count": len(written_at),
             "undated_run_count": undated_runs,
-            "replica_count": replica_count,
+            "replica_count": len(replica_uuids),
+            "replica_uuids": replica_uuids,
+            "last_written_at": max(written_at, default=None),
             "decode_error": None,
         }
     except _PbWireTypeError as exc:
