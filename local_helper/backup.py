@@ -46,6 +46,9 @@ Who may touch a run, and when its payload may go:
 - Whose a payload file is, only two things prove (``_owns_payload``): this very process wrote that file and it has not changed since, or
   it reads back byte for byte as the run's own manifest says. A name proves nothing, whatever its form. Unless all of the payload is
   proven, none of it is removed.
+- Whose a report beside the payload is, state.json says too (``_has_report``): it records the report's SHA-256 before the report is
+  written, over nothing (``_file_report``). A retry keeps the report that is recorded and writes one that is missing. Any other file of
+  that name stops it with nothing changed, like every unknown file beside a payload, until somebody has looked at it.
 - A payload that is proven goes only if it can be done without: another backup was just read back whole and current.json leads to it
   (``_check_head``), or the process that wrote the run is still here and knows that it never came to its manifest.
 - After a restart a missing manifest does not make a run disposable, because a complete run that lost its manifest looks the same.
@@ -201,7 +204,7 @@ _DISK_RE = re.compile(r"^disk[0-9]+(?:s[0-9]+)*$")
 _SEED_PAIR = r"\(\s*'([^']+)'\s*,\s*'([^']+)'\s*\)"
 _SEED_INSERT_RE = re.compile(r"\bINSERT\s+INTO\s+synonyms\b", re.IGNORECASE)
 _SEED_VALUES_RE = re.compile(rf"\A\s*\(\s*term\s*,\s*alt\s*\)\s*VALUES\s*({_SEED_PAIR}(?:\s*,\s*{_SEED_PAIR})*)\s*;", re.IGNORECASE)
-_ALLOWED_RUN_TOP_FILES = frozenset({"state.json", "manifest.json", "manifest.sha256", "verify_report.json"})
+_ALLOWED_RUN_TOP_FILES = frozenset({"state.json", "manifest.json", "manifest.sha256"})       # besides verify_report.json, see _has_report
 
 _RUN_STAGES = ("preflight", "consistent_point", "write_db", "write_blobs", "write_batches", "write_handfiles", "write_manifest", "verifying")
 
@@ -1675,6 +1678,31 @@ def _replace_state(media: _Media, run: str, states: Iterable[str], at: str, stat
     media.write_json(f"{run}/state.json", _state_doc(media.fp, run.rpartition("/")[2], state, **extra))
 
 
+def _has_report(media: _Media, run: str, kind: str, state: Mapping[str, Any], stage: str) -> bool:
+    """Whether the run's report of this kind is there. Any file of its name that state.json does not record is somebody else's, and refused."""
+    rel = f"{run}/{kind}.json"
+    try:
+        mode = media.lstat(rel).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode) or media.hash(rel).sha256 != state.get(f"{kind}_sha256"):
+        _fail("BACKUP_IDENTITY_MISMATCH", f"{kind}.json is not the report that this run's state.json records; it was left unchanged.", stage)
+    return True
+
+
+def _file_report(
+    media: _Media, run: str, kind: str, report: BackupReport | VerifyReport, states: Iterable[str], at: str, state: BackupState, /, **extra: Any,
+) -> None:
+    """Record a report in state.json together with the run's new state, then write it. Safe to repeat after a cut anywhere: a report that
+    is there already was filed by an earlier attempt and stays as it is."""
+    if _has_report(media, run, kind, _prove_state(media, run, states, at, media.fp), at):
+        media.sync(run)       # that attempt may have been cut before this
+        return
+    raw = _encode_json(report.to_dict())
+    _replace_state(media, run, states, at, state, **extra, **{f"{kind}_sha256": hashlib.sha256(raw).hexdigest()})
+    media.write(f"{run}/{kind}.json", [raw], new=True)
+
+
 def _prove_run_identity(media: _Media, run: str, pointer: Mapping[str, Any], states: Iterable[str], stage: str) -> None:
     """Prove, read-only, that run is exactly the one a pointer names. Says nothing about its payload."""
 
@@ -1748,6 +1776,8 @@ def _prove_managed_run(media: _Media, run: str, states: Iterable[str]) -> _Manag
     for name, mode in media.children(run).items():
         if name == "payload" and stat.S_ISDIR(mode):
             payload = [*media.walk(f"{run}/payload"), (f"{run}/payload", mode)]
+        elif name == "verify_report.json":
+            _has_report(media, run, "verify_report", state, "preflight")
         elif not stat.S_ISREG(mode) or (name not in _ALLOWED_RUN_TOP_FILES and not name.startswith(".tmp-")):
             _fail("BACKUP_IDENTITY_MISMATCH", "Backup run on media holds a foreign top-level entry.")
     return _ManagedRun(state, payload, _manifest_files(media, run))
@@ -1786,9 +1816,8 @@ def _quarantine_run(media: _Media, run: str, report: BackupReport, *, states: It
 def _mark_failed(media: _Media, failed: str, report: BackupReport) -> BackupReport:
     if media.exists(f"{failed}/payload"):
         report = replace(report, notices=(*report.notices, PAYLOAD_KEPT))
-    _replace_state(media, failed, ("writing", "verified", "failed"), "recover", "failed",
-                   failed_at_utc=report.finished_at_utc, error_code=report.error_code, error_stage=report.error_stage)
-    media.write_json(f"{failed}/failure_report.json", report.to_dict())
+    _file_report(media, failed, "failure_report", report, ("writing", "verified", "failed"), "recover", "failed",
+                 failed_at_utc=report.finished_at_utc, error_code=report.error_code, error_stage=report.error_stage)
     return report
 
 
@@ -1992,9 +2021,8 @@ def _roll_forward(
     final = f"verified/{pub.new['backup_id']}"
     if pub.bucket == "writing":
         verified_at = pub.new["verified_at_utc"]
-        _replace_state(media, pub.run, ("writing", "verified"), "publish", "verified", started_at_utc=pub.started_at_utc, verified_at_utc=verified_at,
-                       manifest_sha256=pub.new["manifest_sha256"], schema_version=pub.new["schema_version"])
-        media.write_json(f"{pub.run}/verify_report.json", replace(checked, state="verified", verified_at_utc=verified_at).to_dict())
+        _file_report(media, pub.run, "verify_report", replace(checked, state="verified", verified_at_utc=verified_at), ("writing", "verified"), "publish", "verified",
+                     started_at_utc=pub.started_at_utc, verified_at_utc=verified_at, manifest_sha256=pub.new["manifest_sha256"], schema_version=pub.new["schema_version"])
         media.bucket("verified", create=True)
         media.replace(pub.run, final)
         media.sync("verified")
@@ -2046,11 +2074,10 @@ def _roll_back(
                   previous_backup_id=pub.new["previous_backup_id"], error_code=head.report.error_code if head.report else None)
         if switched and not head.in_place:
             _fail("CURRENT_POINTER_MISMATCH", "current.json does not read back as the previous head, which publish.json records; the interrupted run was not removed.", "recover")
-        filed, failed = report(head), f"failed/{pub.new['backup_id']}"
-        if pub.bucket != "failed":
-            filed = _quarantine_run(media, pub.run, filed, states=("writing", "verified"), may_remove=head.is_other_copy)
-        elif _prove_state(media, failed, ("writing", "verified", "failed"), "recover", media.fp)["state"] != "failed":       # an earlier rollback got this far
-            filed = _mark_failed(media, failed, filed)
+        if pub.bucket == "failed":       # an earlier rollback got this far; a report that it filed stays
+            filed = _mark_failed(media, pub.run, report(head))
+        else:
+            filed = _quarantine_run(media, pub.run, report(head), states=("writing", "verified"), may_remove=head.is_other_copy)
         media.unlink("publish.json")
         media.sync("")
         return head, filed

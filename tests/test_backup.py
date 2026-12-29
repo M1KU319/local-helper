@@ -1907,6 +1907,7 @@ class ProtectedBackupTests(unittest.TestCase):
                 self.assertFalse([k for k in now if k.startswith("writing/")])
                 self.assertEqual("failed/bk-b/payload/db/snapshot.pgdump" in now, previous is None)       # the only copy is never removed
                 self.assertEqual(self._verify().error_code, None if previous else "NO_VERIFIED_BACKUP")
+                self._assert_reported("failed", previous)
 
         # The journal exists only once the run was verified, so complete can finish from each of these points.
         for n, state in enumerate(publishing):
@@ -1914,6 +1915,7 @@ class ProtectedBackupTests(unittest.TestCase):
                 self._restore_media(state)
                 self.assertEqual(self._recover("complete")["active_backup_id"], "bk-b")
                 self.assertEqual((self._verify().ok, self._verify().backup_id), (True, "bk-b"))
+                self._assert_reported("verified", previous)
 
     def test_foreign_current_json_is_never_replaced_or_echoed(self) -> None:
         cur = self.dest_dir / "current.json"
@@ -3251,6 +3253,157 @@ class ProtectedBackupTests(unittest.TestCase):
         self.assertEqual((self._reconcile(), self._reconcile()), (("bk-b",), ()))       # what is left still is what the manifest lists
         self.assertEqual((self._overview()["failed"], self._overview()["failed_with_payload"]), (["bk-b"], []))
         self.assertEqual({k: v for k, v in _tree(self.dest_dir).items() if not k.startswith("failed/")}, good)
+
+    # ───────────── Whose a report is ─────────────
+
+    def _assert_reported(self, bucket: str, previous: str | None, error_code: str = "INTERRUPTED_PUBLICATION") -> bytes:
+        """The publication of bk-b is over: its report says how it ended, state.json records exactly that report, and asking again changes nothing."""
+        kind, now = {"verified": "verify_report", "failed": "failure_report"}[bucket], _tree(self.dest_dir)
+        raw, state = now[f"{bucket}/bk-b/{kind}.json"], json.loads(now[f"{bucket}/bk-b/state.json"])
+        self.assertEqual((state["state"], state[f"{kind}_sha256"]), (bucket, _sha256_bytes(raw)))
+        report = json.loads(raw)
+        self.assertEqual((report["backup_id"], report["state"]), ("bk-b", bucket))
+        if bucket == "verified":
+            self.assertEqual((report["ok"], report["verified_at_utc"], report["files_checked"]), (True, state["verified_at_utc"], 11))
+        else:
+            self.assertEqual((report["error_code"], report["finished_at_utc"]), (state["error_code"], state["failed_at_utc"]))
+            self.assertEqual((report["error_code"], report["known_good_backup_id"], report["known_good_preserved"]), (error_code, previous, True))
+            self.assertEqual(any(n.startswith("payload_kept") for n in report["notices"]), previous is None)
+        self.assertNotIn("publish.json", now)
+        for action in ("rollback", "complete"):
+            self.assertEqual(self._recover(action)["status"], "no_pending_publication")
+        self.assertEqual(_tree(self.dest_dir), now)
+        return raw
+
+    def _cut_after(self, method: str, rel: str, run) -> None:
+        """run() stops dead right after the media's method has done its work on rel."""
+        with self.assertRaises(_PowerCut), self._right_after(method, rel, mock.Mock(side_effect=_PowerCut)):
+            run()
+
+    def test_a_report_is_replaced_or_trusted_only_as_state_json_records_it(self) -> None:
+        def _publish() -> None:
+            self._run_backup(backup_id="bk-b")
+
+        def _complete() -> None:
+            self._recover("complete")
+
+        def _roll_back() -> None:
+            self._recover("rollback")
+
+        journaled, promoted = ("write_json", "publish.json", _publish), ("replace", "writing/bk-b", _publish)
+        verify_report, failure_report = "writing/bk-b/verify_report.json", "failed/bk-b/failure_report.json"
+        cuts = {      # each write of a publication and of its way back that stands next to a report, and the report in question
+            "the journal": ([journaled], verify_report),
+            "state.json says verified": ([journaled, ("write_json", "writing/bk-b/state.json", _complete)], verify_report),
+            "the verify report": ([("write", verify_report, _publish)], verify_report),
+            "the promotion": ([promoted], "verified/bk-b/verify_report.json"),
+            "the move to failed/": ([promoted, ("replace", "verified/bk-b", _roll_back)], failure_report),
+            "the move to failed/ from writing/": ([journaled, ("replace", "writing/bk-b", _roll_back)], failure_report),
+            "state.json says failed": ([promoted, ("write_json", "failed/bk-b/state.json", _roll_back)], failure_report),
+            "the failure report": ([promoted, ("write", failure_report, _roll_back)], failure_report),
+        }
+        for previous in ("bk-a", None):
+            self._restore_media({})
+            if previous:
+                self.assertEqual(self._run_backup(backup_id=previous).state, "verified")
+            start = _tree(self.dest_dir)
+            payload = None
+            for label, (steps, rel) in cuts.items():
+                self._restore_media(start)
+                for step in steps:
+                    self._cut_after(*step)
+                left = _tree(self.dest_dir)
+                own, path = left.get(rel), self.dest_dir / rel
+                payload = payload or self._in_run("writing/bk-b")
+                self.assertEqual(own is not None, label in ("the verify report", "the promotion", "the failure report"))
+
+                foreign = {"unrelated": json.dumps({"unrelated": CANARY_TEXT}).encode(), "empty": b""}
+                if own:
+                    foreign["one byte changed"] = own.replace(b"T10:", b"T11:", 1)
+                if rel == failure_report:       # recorded in state.json until the run has failed, but not as this report
+                    foreign["the run's verify report"] = left.get("failed/bk-b/verify_report.json", b"{}")
+                elif previous:
+                    foreign["another run's report"] = start["verified/bk-a/verify_report.json"]
+                for what, data in foreign.items():
+                    self.assertNotEqual(data, own)
+                    path.write_bytes(data)
+                    before = _tree(self.dest_dir)
+                    for action in ("rollback", "complete"):
+                        with self.subTest(after=label, previous=previous, found=what, action=action):
+                            with self.assertRaises(backup.BackupFailure) as cm:
+                                self._recover(action)
+                            self.assertEqual(_tree(self.dest_dir), before, "nothing is overwritten, and the journal stays")
+                            for text in (str(cm.exception) + json.dumps(cm.exception.details), json.dumps(self._overview())):
+                                self.assertNotIn(CANARY_TEXT, text)
+                            self.assertEqual(self._run_backup(backup_id="bk-c").error_code, "PUBLICATION_AMBIGUOUS")
+                with self.subTest(after=label, previous=previous, found="a link"):
+                    self._restore_media({k: v for k, v in left.items() if k != rel})
+                    path.symlink_to(self.docs_dir / "检查清单.md")
+                    for action in ("rollback", "complete"):
+                        with self.assertRaises(backup.BackupFailure):
+                            self._recover(action)
+                    self.assertTrue(path.is_symlink() and (self.dest_dir / "publish.json").exists())
+
+                # Without it, or with the report that this very publication wrote, both ways are open as far as the run got.
+                for action, bucket in (("rollback", "failed"), ("complete", "verified")):
+                    if action == "complete" and rel == failure_report:
+                        continue
+                    with self.subTest(after=label, previous=previous, action=action):
+                        self._restore_media(left)
+                        self.assertEqual(self._recover(action)["active_backup_id"], previous if action == "rollback" else "bk-b")
+                        raw = self._assert_reported(bucket, previous)
+                        if own and (rel == failure_report or action == "complete"):
+                            self.assertEqual(raw, own)       # written once, and kept
+                        now = _tree(self.dest_dir)
+                        self.assertEqual({k: v for k, v in now.items() if k.startswith("verified/bk-a/")}, {k: v for k, v in start.items() if k.startswith("verified/")})
+                        self.assertEqual(self._in_run(f"{bucket}/bk-b"), {} if action == "rollback" and previous else payload)
+                        self.assertEqual(self._verify().backup_id, previous if action == "rollback" else "bk-b")
+                        self.assertEqual(self._verify().ok, action == "complete" or previous is not None)
+                        self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+
+    def test_the_process_that_publishes_treats_reports_the_same_way(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved, data = _tree(self.dest_dir), b'{"unrelated":"synthetic"}'
+
+        def _eio(_: Path) -> None:
+            raise OSError(errno.EIO, "synthetic")
+
+        # Its own way back is cut short: a report that was filed keeps the cause, and one that was not is filed by the retry.
+        for method, name, code in (("write", "failure_report.json", "DESTINATION_UNAVAILABLE"), ("write_json", "state.json", "INTERRUPTED_PUBLICATION")):
+            with self.subTest(cut_after=name):
+                self._restore_media(saved)
+                self._cut_after(method, f"failed/bk-b/{name}", lambda: self._run_with("after_current_replace", _eio))
+                filed = _tree(self.dest_dir).get("failed/bk-b/failure_report.json")
+                done: list[str] = []
+                real_sync, real_unlink = backup.sync, os.unlink
+                with mock.patch.object(backup, "sync", lambda path: (real_sync(path), done.append(Path(path).name))), \
+                        mock.patch.object(os, "unlink", lambda path, **kwargs: (done.append(path), real_unlink(path, **kwargs))):
+                    self.assertEqual(self._recover("rollback")["active_backup_id"], "bk-a")
+                self.assertIn("bk-b", done[:done.index("publish.json")])       # also a report that was there already is flushed before the journal goes
+                self.assertIn(filed, (None, self._assert_reported("failed", "bk-a", code)))
+
+        # A report that turns up while the run is still its own to publish stays, and the previous backup stays the head.
+        self._restore_media(saved)
+        found = self.dest_dir / "writing/bk-b/verify_report.json"
+        rep = self._run_with("before_promote", lambda _: found.write_bytes(data))
+        self.assertEqual((rep.state, rep.error_code, rep.recovery_required, rep.known_good_backup_id), ("failed", "PUBLICATION_AMBIGUOUS", True, "bk-a"))
+        self.assertEqual((found.read_bytes(), (self.dest_dir / "current.json").read_bytes()), (data, saved["current.json"]))
+        self._assert_refused_untouched("a report found while publishing")
+        found.unlink()
+        self.assertEqual(self._recover("complete")["active_backup_id"], "bk-b")
+        self._assert_reported("verified", "bk-a")
+
+        # A run that was never published has no verify report, so one that lies there is as foreign as any other file.
+        self._restore_media(saved)
+        self._cut_power("before_verify", lambda run: (run / "verify_report.json").write_bytes(data))
+        before = _tree(self.dest_dir)
+        with self.assertRaises(backup.BackupFailure) as cm:
+            self._reconcile()
+        self.assertEqual((cm.exception.code, self._overview()["unknown_writing_entries"]), ("FOREIGN_WRITING_ENTRY", 1))
+        self.assertEqual((self._run_backup(backup_id="bk-c").error_code, _tree(self.dest_dir)), ("FOREIGN_WRITING_ENTRY", before))
+        found.unlink()
+        self.assertEqual((self._reconcile(), self._reconcile()), (("bk-b",), ()))
+        self._assert_reported("failed", "bk-a", "INTERRUPTED")
 
     # ───────────── Whose a run is ─────────────
 
