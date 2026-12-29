@@ -349,7 +349,7 @@ def test_a_refused_collector_stops_at_once_and_continues_later(env, monkeypatch)
     monkeypatch.setattr(env.w, "put_batch", put_batch)
     with pytest.raises(UploadError, match="not_authorized"):
         sync(sp.client(), env.w, cursor)
-    assert answers == [403, 403]                    # the page, and the note that this table stands still
+    assert answers == [403]                         # the page. A note that this table stands still is a bookmark too, and not tried
     assert standing(env, SCREEN) == stood and env.w.exchange([SCREEN])["sources"][SCREEN] is None
     keep(env, SCREEN)
     assert saved_bookmark(env.w.exchange([SCREEN]), SCREEN) == cursor

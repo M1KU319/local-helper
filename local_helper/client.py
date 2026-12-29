@@ -33,6 +33,11 @@ class UploadError(Exception):
         """网络问题、服务器忙：等会儿再试。其余：这批有问题，隔离。"""
         return self.status >= 500 or self.status in (408, 429)
 
+    @property
+    def bookmark_changed(self) -> bool:
+        """带条件的一批没收：问过书签以后，别的写的换过它。重新问，看清换的是哪一项，再决定接着送还是停；不能不看就拿新的版本再送。"""
+        return self.status == 409 and isinstance(self.body, dict) and self.body.get("error") == "bookmark_changed"
+
 
 def temporary(e: Exception) -> bool:
     """等一会儿、从原来的书签再来就好的：连不上、断在半路、超时，那头 5xx、太忙。
@@ -70,6 +75,13 @@ def saved_bookmark(answer: dict, source: str) -> dict:
     if denied := [d for d in answer.get("denied") or [] if d["source"] == source]:
         raise UploadError(403, {"error": "not_authorized", "denied": denied})
     return (answer["sources"][source] or {}).get("cursor") or {}
+
+
+def bookmark_version(answer: dict, source: str) -> str | None:
+    """同一个回答里，这个来源的书签是哪一版：原样交给 upload 的 if_cursors。没收到过、清空过的也有版本。
+    None：这台服务器不会按条件换书签，要靠它的流先停着。不给看的和 saved_bookmark 一样抛错。"""
+    saved_bookmark(answer, source)
+    return (answer.get("if_cursors") or {}).get(source)
 
 
 def payload_bytes(payload: dict) -> int:
@@ -117,9 +129,12 @@ class Client:
         return sha
 
     def upload(self, records: list[dict], blobs: dict[str, tuple[bytes, str | None]] | None = None,
-               cursors: dict | None = None, compress: bool = True) -> dict:
+               cursors: dict | None = None, compress: bool = True, *, if_cursors: dict[str, str] | None = None) -> dict:
         """records：每条是一个字典（字段见 docs/protocol.md）。
-        blobs：{指纹: (内容, 类型)}，是这批记录引用到的文件。"""
+        blobs：{指纹: (内容, 类型)}，是这批记录引用到的文件。
+        if_cursors：{来源: bookmark_version}，cursors 里的每个来源都要有。书签还是那一版才收；不是就整批不收，抛 UploadError（bookmark_changed）。
+        这一批的文件跟着删，再送要从问缺哪些文件开始：再调一次 upload。
+        不写就和以前一样，谁后写算谁的；只有书签里写着只能带条件换的（conditional）换不掉，整批不收（409 bookmark_protected）。"""
         blobs = blobs or {}
         if blobs:
             source = {b["sha256"]: r["source"] for r in records for b in r.get("blobs", [])}
@@ -132,6 +147,8 @@ class Client:
         header = {"local_helper_batch": 1, "created_ms": int(time.time() * 1000)}
         if cursors:
             header["cursors"] = cursors
+        if if_cursors is not None:
+            header |= {"local_helper_batch": 2, "if_cursors": if_cursors}      # 2：不会按条件换的服务器整批不收，不会当没看见
         lines = [json.dumps(header, ensure_ascii=False, separators=(",", ":"))]
         lines += [json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in records]
         return self.put_batch(("\n".join(lines) + "\n").encode("utf-8"), compress)

@@ -7,6 +7,7 @@ import imaplib
 import json
 import os
 import ssl
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -14,8 +15,9 @@ from conftest import make_eml, ms
 
 from collectors import imap_mail
 from collectors.imap_mail import email_to_record, import_dir, parse_fetch, run_imap, sync_mailbox
-from local_helper import authorization
+from local_helper import authorization, erase
 from local_helper.client import Client, UploadError
+from local_helper.erase import Scope
 
 A = make_eml("出票成功通知", "您预订的航班 CA1234 已出票。", message_id="<a@example.com>")
 B = make_eml("Your receipt", "Order 5512 total 23.50 GBP", message_id="<b@example.com>")
@@ -670,6 +672,48 @@ def test_loop_stops_at_a_withheld_bookmark_and_continues_there(env, mail_env, mo
     server.box.asked.clear()
     rounds(env.w)
     assert server.box.asked[0] == ("search", "3:*") and saved(env) == {"INBOX": {"uidvalidity": 7, "last_uid": 3}} and len(subjects(env)) == 3
+
+
+def test_a_renamed_account_keeps_its_source(env, mail_env, monkeypatch):
+    """没写 MAIL_SOURCE 就停，不照登录名拼一个来源从头收，删掉的那封就回不来：新登录名的来源有空书签、收过，都不算数。来源编号写原来的：接着收，删过的还管得到。"""
+    server, _ = mail_env
+    secret = server.box.messages[1] = make_eml("secret", "to be erased", date="Thu, 03 Dec 2026 20:00:00 +0000", message_id="<s@example.com>")
+    monkeypatch.setattr(imap_mail, "Client", lambda _url, _token: env.w)
+    for k in ("LOCAL_HELPER_URL", "LOCAL_HELPER_TOKEN"):
+        monkeypatch.setenv(k, "test")
+
+    def asleep(_s):
+        raise Stop
+    monkeypatch.setattr(imap_mail.time, "sleep", asleep)
+
+    def once(user: str, source: str) -> None:
+        monkeypatch.setenv("IMAP_USER", user)
+        monkeypatch.setenv("MAIL_SOURCE", source)
+        with pytest.raises(Stop):
+            imap_mail.main(["imap"])
+    ledger = lambda: env.scalar("SELECT jsonb_agg(jsonb_build_array(source_id, ext_id, erased_by IS NULL) ORDER BY seq) FROM records WHERE kind = 'email'")
+    once("me@example.com", SOURCE)
+    assert ledger() == [[SOURCE, hashlib.sha256(x).hexdigest(), True] for x in (secret, B)]
+    t = env.scalar("SELECT t_event FROM records WHERE ext_id = %s", hashlib.sha256(secret).hexdigest())
+    erase.execute(env.pool, env.ctx.blobs, Scope(t, t + timedelta(seconds=1), source=SOURCE), by="test", screenpipe=None)
+    before, logins = ledger(), server.logins
+    assert [x[2] for x in before] == [False, True]
+    new = "mail:me.new@example.com"
+    kept = lambda: env.scalar("SELECT to_jsonb(s) FROM sources s WHERE source_id = %s", new)
+    for known in (False, True):
+        if known:
+            env.w.upload([], cursors={new: {"mailboxes": {}}})
+        row = kept()
+        for user in ("me.new@example.com", "me@example.com"):      # 换没换过，从这里看是一样的
+            for how in (["imap"], ["dir", os.path.dirname(__file__)]):
+                monkeypatch.setenv("IMAP_USER", user)
+                monkeypatch.delenv("MAIL_SOURCE", raising=False)
+                with pytest.raises(SystemExit, match="没有写 MAIL_SOURCE"):
+                    imap_mail.main(how)
+        assert ledger() == before and server.logins == logins and kept() == row and (row is not None) == known
+    server.box.validity += 1                               # 编号重排过，每一封都再取一遍
+    once("me.new@example.com", SOURCE)
+    assert {tuple(x[:2]) for x in ledger() if x[2]} == {(SOURCE, hashlib.sha256(B).hexdigest())}
 
 
 def test_wrong_password_says_so_and_stops(env, mail_env):

@@ -30,7 +30,7 @@ from test_secretary import Lh
 
 from local_helper import auth, authorization, erase, ingest
 from local_helper.authorization import ACCESS, ALLOW, ANY, DENY, HERE, RETAIN, REVOKE
-from local_helper.client import Client, UploadError
+from local_helper.client import Client, UploadError, bookmark_version
 from local_helper.erase import Scope
 
 ROOT = Path(__file__).parents[1]
@@ -109,7 +109,7 @@ def rec(source: str = "mac:example", kind: str = "item", ext_id: object = "a", t
 def test_every_json_block_is_run():
     """Every fenced JSON block has a name, parses with the server's own parser, and is used by a test below."""
     assert PAGE.count("```json") == len(BLOCKS)
-    assert set(BLOCKS) == {"batch", "receipt", "exchange", "withheld", "bookmark", "empty-scan", "source-deletion", "unreadable", "unreadable-item",
+    assert set(BLOCKS) == {"batch", "receipt", "exchange", "withheld", "conditional", "bookmark", "empty-scan", "source-deletion", "unreadable", "unreadable-item",
                            "erased-resend", "erased-receipt"}
     used = Path(__file__).read_text(encoding="utf-8").split("\ndef test_four_situations(")[1]
     for name, text in BLOCKS.items():
@@ -117,6 +117,7 @@ def test_every_json_block_is_run():
         if "local_helper_batch" in text:
             batch = ingest.parse_batch(text.encode(), 1 << 20)
             assert batch.header["cursors"] and all(r["ext_id"] and r["t_captured"] for r in batch.records)
+            assert (set(batch.header["if_cursors"]) == set(batch.header["cursors"])) == (name == "conditional")
         else:
             json.loads(text)
 
@@ -217,6 +218,32 @@ def test_a_withheld_bookmark(env):
 
     decide(env, CONTACTS, ACCESS, me, ALLOW)
     assert env.w.exchange(question)["sources"] == before["sources"]
+
+
+def test_a_conditional_bookmark(env):
+    """The batch of the page starts a source. The same version again, in another batch, is refused as a whole. Without a condition the last writer wins only
+    where no entry says `conditional`."""
+    s, raw = "mac:example-tasks", (BLOCKS["conditional"] + "\n").encode()
+    assert env.w.exchange([s])["if_cursors"] == json.loads(BLOCKS["conditional"])["if_cursors"]
+    assert env.w.put_batch(raw)["status"] == "stored" and bookmark(env, s) == {"tasks": {"id": 57, "conditional": True}}
+    row = kept(env, s)
+    with pytest.raises(UploadError) as e:
+        env.w.put_batch(raw.replace(b'"id":57', b'"id":60'))
+    assert e.value.status == 409 and e.value.body == {"error": "bookmark_changed", "sources": [s]} and kept(env, s) == row
+
+    def replace(entry: dict | None) -> None:
+        env.w.upload([], cursors={s: entry}, if_cursors={s: bookmark_version(env.w.exchange([s]), s)})
+    replace({"tasks": {"id": 60, "conditional": True}})
+    for given in ({"tasks": {"id": 1}}, None):
+        with pytest.raises(UploadError) as e:
+            env.w.upload([], cursors={s: given})
+        assert e.value.body == {"error": "bookmark_protected", "sources": [s]} and bookmark(env, s) == {"tasks": {"id": 60, "conditional": True}}
+    env.w.upload([], cursors={s: {**bookmark(env, s), "notes": {"id": 1}}})         # carried along unchanged
+    replace(None)                                                                  # a reset on purpose
+    assert entry(env, s)["cursor"] is None
+    for n in (9, 1):
+        env.w.upload([], cursors={s: {"tasks": {"id": n}}})
+        assert bookmark(env, s) == {"tasks": {"id": n}}
 
 
 def test_reported_problems_are_shown(env):
@@ -398,7 +425,7 @@ def test_failure_table(env):
     table = {name: (status, body.strip("`")) for name, status, body in
              re.findall(r"^\| ([a-z-]+) \| (\w+) \| (.+?) \| ", PAGE.split("## 10.")[1].split("## 11.")[0], re.M)}
     http, settings, blobs = env.http, env.http.app.state.settings, env.ctx.blobs.root
-    env.w.upload([rec(ext_id="first")], cursors={"mac:example": {"at": 1}})
+    env.w.upload([rec(ext_id="first")], cursors={"mac:example": {"at": 1}, "mac:example-guarded": {"tasks": {"id": 1, "conditional": True}}})
     header = {"local_helper_batch": 1, "created_ms": 2, "cursors": {"mac:example": {"at": 2}}}
 
     def body(*lines: dict) -> bytes:
@@ -454,6 +481,8 @@ def test_failure_table(env):
         "revoked-token": revoked,
         "wrong-scope": lambda: put(good, token=env.r.headers),
         "not-authorized": not_allowed,
+        "bookmark-changed": lambda: put(body({**header, "local_helper_batch": 2, "if_cursors": {"mac:example": "new"}}, rec(ext_id="good"))),
+        "bookmark-protected": lambda: put(body({**header, "cursors": {**header["cursors"], "mac:example-guarded": {"tasks": {"id": 0}}}}, rec(ext_id="good"))),
         "missing-file": lambda: put(body(header, rec(ext_id="photo", blobs=[{"sha256": sha, "role": "original"}]))),
         "batch-too-large": lambda: limited("max_batch_bytes", 100, lambda: put(good)),
         "no-source": lambda: limited("max_blob_bytes", 3, lambda: put_file(None)),      # too large as well: the missing name comes first

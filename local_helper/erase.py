@@ -1932,7 +1932,8 @@ def sweep_unused(conn: Connection) -> list[str]:
 
 
 def drop_unused(conn: Connection, store: BlobStore, shas: list[str]) -> None:
-    """一批因为没被允许保留而不收（authorization.py）：它的文件里没有任何记录在用的，登记和文件现在就删。conn 是空着的连接。"""
+    """一批因为没被允许保留（authorization.py）、书签换过了（ingest.BookmarkChanged）而不收：它的文件里没有任何记录在用的，登记和文件现在就删。
+    conn 是空着的连接。"""
     with conn.transaction():
         cur = conn.cursor()
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
