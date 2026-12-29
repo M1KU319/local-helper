@@ -1,0 +1,1666 @@
+{
+  "upstream": {
+    "repo": "https://github.com/chronicle-app/chronicle",
+    "pinned_commit": "6caefe2734d561217a746235a9d395fad7429a33",
+    "license": "MIT",
+    "min_node_version": "22.16.0",
+    "verified_node_version": "v26.14.0",
+    "harness_baseline_commit": "b80f220afbf955b696db1355d9252970dbdd44ba"
+  },
+  "scope": {
+    "evaluated_source": "apple-notes",
+    "evaluated_plugin": "@chronicle.app/apple-notes",
+    "synthetic_fixtures_only": true,
+    "unverified_real_device_scope": [
+      "macOS TCC / Full Disk Access prompt behavior on real ~/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite",
+      "Real iCloud CloudKit sync races and live Notes.app WAL checkpoint contention",
+      "Real macOS Contacts TCC authorization prompts",
+      "Real locked-note password decryption (Apple CryptoKit / PBKDF2 / AES-GCM)",
+      "Real older macOS NoteStore.sqlite databases across historical OS releases"
+    ]
+  },
+  "primary_15_note_comparison": {
+    "independent_raw_note_ids": [
+      "NOTE-SHARED-EDITS",
+      "NOTE-PARTNER-SHARED",
+      "NOTE-ALL-DELETED-SESSION",
+      "NOTE-EMPTY-VALID",
+      "NOTE-LOCKED",
+      "NOTE-CORRUPT-ZDATA",
+      "NOTE-MISSING-DATA",
+      "NOTE-PRE2021-UNDATED",
+      "NOTE-TRASH-FOLDER",
+      "NOTE-MARKED-DELETED",
+      "NOTE-MISSING-CREATED",
+      "NOTE-UNMAPPED-COLLISION",
+      "NOTE-ZERO-LEN-ZDATA",
+      "NOTE-EMPTY-GZIP-ZDATA",
+      "NOTE-UNREADABLE-NO-DOC"
+    ],
+    "static_databases_declared": false,
+    "survey": {
+      "notes": {
+        "count": 13,
+        "earliest": "2020-01-01T00:00:00.000Z",
+        "latest": "2025-04-02T12:00:00.000Z",
+        "byMonth": {
+          "2020-01": 1,
+          "2025-04": 12
+        }
+      }
+    },
+    "comparison": {
+      "counts": {
+        "raw_total": 15,
+        "raw_ids_unique": 15,
+        "extracted": 13,
+        "unique_extracted_matched": 13,
+        "dropped_at_extractor": 2,
+        "duplicate_extracted_ids": 0,
+        "unexpected_extracted_ids": 0,
+        "missing_extracted_ids": 0,
+        "transformed_source_rows": 13,
+        "transformed_actions_matched": 26,
+        "transformed_actions_unexpected": 0,
+        "transformed_actions_total": 26,
+        "transformed_actions_matched_by_type": {
+          "CreateAction": 13,
+          "UpdateAction": 13
+        },
+        "transformed_actions_unexpected_by_type": {},
+        "transformed_actions_by_type": {
+          "CreateAction": 13,
+          "UpdateAction": 13
+        },
+        "dropped_at_transformer": 0,
+        "transformer_key_collisions": 0
+      },
+      "dropped_at_extractor": [
+        {
+          "id": "NOTE-MARKED-DELETED",
+          "url": null,
+          "url_id": null,
+          "reason": "filtered_at_extractor:marked_for_deletion"
+        },
+        {
+          "id": "NOTE-MISSING-CREATED",
+          "url": null,
+          "url_id": null,
+          "reason": "filtered_at_extractor:null_creation_date"
+        }
+      ],
+      "dropped_at_transformer": [],
+      "duplicate_extracted_ids": [],
+      "unexpected_extracted_ids": [],
+      "transformer_key_collisions": [],
+      "per_row": [
+        {
+          "id": "NOTE-SHARED-EDITS",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Shared Architecture Note",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Shared Architecture Note",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-SHARED-EDITS",
+            "2025-04-01T13:00:30.375Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-SHARED-EDITS",
+                "2025-04-01T13:00:30.375Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-SHARED-EDITS"
+              ]
+            }
+          ],
+          "losses": [
+            "deleted_text_unrecoverable_tombstone:2_spans_18_chars",
+            "field_dropped_at_transformer:pinned",
+            "attachment_path_only_no_bytes:IMG-DOWNLOADED",
+            "attachment_undownloaded_missing_file:IMG-CLOUD-MISSING",
+            "attachment_path_only_no_bytes:DRAW-RENDERED"
+          ]
+        },
+        {
+          "id": "NOTE-PARTNER-SHARED",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Partner Review",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Partner Review",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-PARTNER-SHARED",
+            "2025-04-02T12:08:20.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-PARTNER-SHARED",
+                "2025-04-02T12:08:20.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-PARTNER-SHARED"
+              ]
+            }
+          ],
+          "losses": [
+            "field_dropped_at_transformer:non_file_attachment_TBL-1",
+            "attachment_path_only_no_bytes:PDF-MARKUP",
+            "attachment_undownloaded_missing_file:PDF-CLOUD-MISSING"
+          ]
+        },
+        {
+          "id": "NOTE-ALL-DELETED-SESSION",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Rewritten Draft",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Rewritten Draft",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-ALL-DELETED-SESSION",
+            "2025-04-01T17:33:20.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-ALL-DELETED-SESSION",
+                "2025-04-01T17:33:20.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-ALL-DELETED-SESSION"
+              ]
+            }
+          ],
+          "losses": [
+            "deleted_text_unrecoverable_tombstone:1_spans_24_chars"
+          ]
+        },
+        {
+          "id": "NOTE-EMPTY-VALID",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": null,
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": null,
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-EMPTY-VALID",
+            "2025-04-01T15:03:20.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-EMPTY-VALID",
+                "2025-04-01T15:03:20.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-EMPTY-VALID"
+              ]
+            }
+          ],
+          "losses": [
+            "empty_vs_unreadable_collapsed:empty_body_omitted_at_transformer",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-LOCKED",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Locked Credentials Note",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Locked Credentials Note",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-LOCKED",
+            "2025-04-01T16:00:00.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-LOCKED",
+                "2025-04-01T16:00:00.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-LOCKED"
+              ]
+            }
+          ],
+          "losses": [
+            "encrypted_or_locked_unreadable:password_protected_emitted_null",
+            "field_dropped_at_transformer:locked",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-CORRUPT-ZDATA",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Corrupt Payload Note",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Corrupt Payload Note",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-CORRUPT-ZDATA",
+            "2025-04-01T15:28:20.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-CORRUPT-ZDATA",
+                "2025-04-01T15:28:20.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-CORRUPT-ZDATA"
+              ]
+            }
+          ],
+          "losses": [
+            "decode_or_parse_error_silenced:corrupt_zdata_emitted_null",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-MISSING-DATA",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Cloud Stub Without Body",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Cloud Stub Without Body",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-MISSING-DATA",
+            "2025-04-01T15:45:00.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-MISSING-DATA",
+                "2025-04-01T15:45:00.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-MISSING-DATA"
+              ]
+            }
+          ],
+          "losses": [
+            "field_dropped_at_extractor:missing_notedata_row_emitted_null",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-PRE2021-UNDATED",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Legacy Undated Checklist",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Legacy Undated Checklist",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-PRE2021-UNDATED",
+            "2020-01-01T00:00:00.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-PRE2021-UNDATED",
+                "2020-01-01T00:00:00.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-PRE2021-UNDATED"
+              ]
+            }
+          ],
+          "losses": [
+            "hardcoded_or_inferred_metadata:unsynced_creator_inferred_as_self",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-TRASH-FOLDER",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Recently Deleted Note",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Recently Deleted Note",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-TRASH-FOLDER",
+            "2025-04-01T16:18:20.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-TRASH-FOLDER",
+                "2025-04-01T16:18:20.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-TRASH-FOLDER"
+              ]
+            }
+          ],
+          "losses": [
+            "field_dropped_at_transformer:folder_trash",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-MARKED-DELETED",
+          "status": "dropped_at_extractor",
+          "raw_url": null,
+          "url_id": null,
+          "url_row_missing": false,
+          "extracted": false,
+          "extracted_count": 0,
+          "transformed_actions": 0,
+          "transformed_types": [],
+          "losses": [
+            "filtered_at_extractor:marked_for_deletion"
+          ]
+        },
+        {
+          "id": "NOTE-MISSING-CREATED",
+          "status": "dropped_at_extractor",
+          "raw_url": null,
+          "url_id": null,
+          "url_row_missing": false,
+          "extracted": false,
+          "extracted_count": 0,
+          "transformed_actions": 0,
+          "transformed_types": [],
+          "losses": [
+            "filtered_at_extractor:null_creation_date"
+          ]
+        },
+        {
+          "id": "NOTE-UNMAPPED-COLLISION",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Two Unknown Devices",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Two Unknown Devices",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-UNMAPPED-COLLISION",
+            "2025-04-01T17:00:50.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-UNMAPPED-COLLISION",
+                "2025-04-01T17:00:50.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-UNMAPPED-COLLISION"
+              ]
+            }
+          ],
+          "losses": []
+        },
+        {
+          "id": "NOTE-ZERO-LEN-ZDATA",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Zero Length Blob Note",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Zero Length Blob Note",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-ZERO-LEN-ZDATA",
+            "2025-04-01T17:02:30.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-ZERO-LEN-ZDATA",
+                "2025-04-01T17:02:30.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-ZERO-LEN-ZDATA"
+              ]
+            }
+          ],
+          "losses": [
+            "decode_or_parse_error_silenced:corrupt_zdata_emitted_null",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-EMPTY-GZIP-ZDATA",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Empty Gzip Payload Note",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Empty Gzip Payload Note",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-EMPTY-GZIP-ZDATA",
+            "2025-04-01T17:04:10.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-EMPTY-GZIP-ZDATA",
+                "2025-04-01T17:04:10.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-EMPTY-GZIP-ZDATA"
+              ]
+            }
+          ],
+          "losses": [
+            "decode_or_parse_error_silenced:unreadable_structure_coerced_to_empty_string",
+            "empty_vs_unreadable_collapsed:unreadable_blob_asserted_as_empty_body_at_transformer",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        },
+        {
+          "id": "NOTE-UNREADABLE-NO-DOC",
+          "status": "kept",
+          "raw_url": null,
+          "raw_title": "Missing Document Protobuf Note",
+          "extracted": true,
+          "extracted_count": 1,
+          "extracted_unix_ms": null,
+          "extracted_title": "Missing Document Protobuf Note",
+          "extracted_navigation": null,
+          "transformed_actions": 2,
+          "transformed_types": [
+            "UpdateAction",
+            "CreateAction"
+          ],
+          "transformer_primary_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-UNREADABLE-NO-DOC",
+            "2025-04-01T17:05:50.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "UpdateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.sourceId",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "UpdateAction",
+                "apple-notes",
+                "NOTE-UNREADABLE-NO-DOC",
+                "2025-04-01T17:05:50.000Z"
+              ]
+            },
+            {
+              "action_type": "CreateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "result.sourceId"
+              ],
+              "resolved_key": [
+                "CreateAction",
+                "apple-notes",
+                "NOTE-UNREADABLE-NO-DOC"
+              ]
+            }
+          ],
+          "losses": [
+            "decode_or_parse_error_silenced:unreadable_structure_coerced_to_empty_string",
+            "empty_vs_unreadable_collapsed:unreadable_blob_asserted_as_empty_body_at_transformer",
+            "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+          ]
+        }
+      ]
+    }
+  },
+  "empty_vs_failure_distinction": {
+    "NOTE-EMPTY-VALID": {
+      "raw_body_state": "empty_body",
+      "raw_locked": false,
+      "raw_zdata_bytes": 61,
+      "raw_decode_error": null,
+      "extractor_locked": false,
+      "extractor_body": "",
+      "extractor_has_error_field": false,
+      "transformer_has_body": false,
+      "transformer_has_locked_flag": false,
+      "transformer_asserts": [
+        "body",
+        "tags",
+        "contains",
+        "*"
+      ],
+      "reconciled_losses": [
+        "empty_vs_unreadable_collapsed:empty_body_omitted_at_transformer",
+        "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+      ]
+    },
+    "NOTE-LOCKED": {
+      "raw_body_state": "locked_encrypted",
+      "raw_locked": true,
+      "raw_zdata_bytes": 29,
+      "raw_decode_error": null,
+      "extractor_locked": true,
+      "extractor_body": null,
+      "extractor_has_error_field": false,
+      "transformer_has_body": false,
+      "transformer_has_locked_flag": false,
+      "transformer_asserts": [
+        "contains",
+        "*"
+      ],
+      "reconciled_losses": [
+        "encrypted_or_locked_unreadable:password_protected_emitted_null",
+        "field_dropped_at_transformer:locked",
+        "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+      ]
+    },
+    "NOTE-MISSING-DATA": {
+      "raw_body_state": "missing_notedata",
+      "raw_locked": false,
+      "raw_zdata_bytes": null,
+      "raw_decode_error": null,
+      "extractor_locked": false,
+      "extractor_body": null,
+      "extractor_has_error_field": false,
+      "transformer_has_body": false,
+      "transformer_has_locked_flag": false,
+      "transformer_asserts": [
+        "contains",
+        "*"
+      ],
+      "reconciled_losses": [
+        "field_dropped_at_extractor:missing_notedata_row_emitted_null",
+        "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+      ]
+    },
+    "NOTE-CORRUPT-ZDATA": {
+      "raw_body_state": "corrupt_decode_error",
+      "raw_locked": false,
+      "raw_zdata_bytes": 24,
+      "raw_decode_error": "BadGzipFile: Not a gzipped file (b'co')",
+      "extractor_locked": false,
+      "extractor_body": null,
+      "extractor_has_error_field": false,
+      "transformer_has_body": false,
+      "transformer_has_locked_flag": false,
+      "transformer_asserts": [
+        "contains",
+        "*"
+      ],
+      "reconciled_losses": [
+        "decode_or_parse_error_silenced:corrupt_zdata_emitted_null",
+        "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+      ]
+    },
+    "NOTE-ZERO-LEN-ZDATA": {
+      "raw_body_state": "corrupt_decode_error",
+      "raw_locked": false,
+      "raw_zdata_bytes": 0,
+      "raw_decode_error": "EmptyBlobError: zero-length ZDATA blob (not a valid gzip stream)",
+      "extractor_locked": false,
+      "extractor_body": null,
+      "extractor_has_error_field": false,
+      "transformer_has_body": false,
+      "transformer_has_locked_flag": false,
+      "transformer_asserts": [
+        "contains",
+        "*"
+      ],
+      "reconciled_losses": [
+        "decode_or_parse_error_silenced:corrupt_zdata_emitted_null",
+        "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+      ]
+    },
+    "NOTE-EMPTY-GZIP-ZDATA": {
+      "raw_body_state": "unreadable_structure",
+      "raw_locked": false,
+      "raw_zdata_bytes": 20,
+      "raw_decode_error": "EmptyGzipPayload: decompressed ZDATA is empty (missing protobuf document)",
+      "extractor_locked": false,
+      "extractor_body": "",
+      "extractor_has_error_field": false,
+      "transformer_has_body": false,
+      "transformer_has_locked_flag": false,
+      "transformer_asserts": [
+        "body",
+        "tags",
+        "contains",
+        "*"
+      ],
+      "reconciled_losses": [
+        "decode_or_parse_error_silenced:unreadable_structure_coerced_to_empty_string",
+        "empty_vs_unreadable_collapsed:unreadable_blob_asserted_as_empty_body_at_transformer",
+        "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+      ]
+    },
+    "NOTE-UNREADABLE-NO-DOC": {
+      "raw_body_state": "unreadable_structure",
+      "raw_locked": false,
+      "raw_zdata_bytes": 22,
+      "raw_decode_error": "MissingDocumentMessage: protobuf field 2 (document) absent",
+      "extractor_locked": false,
+      "extractor_body": "",
+      "extractor_has_error_field": false,
+      "transformer_has_body": false,
+      "transformer_has_locked_flag": false,
+      "transformer_asserts": [
+        "body",
+        "tags",
+        "contains",
+        "*"
+      ],
+      "reconciled_losses": [
+        "decode_or_parse_error_silenced:unreadable_structure_coerced_to_empty_string",
+        "empty_vs_unreadable_collapsed:unreadable_blob_asserted_as_empty_body_at_transformer",
+        "hardcoded_or_inferred_metadata:unmapped_local_edits_inferred_as_self"
+      ]
+    }
+  },
+  "body_vs_history_and_deleted_fragments": {
+    "NOTE-SHARED-EDITS": {
+      "raw_live_chars": 102,
+      "raw_tombstone_count": 2,
+      "raw_tombstone_deleted_chars": 18,
+      "deleted_text_recoverable_from_raw_db": false,
+      "extractor_current_body": "# Shared Architecture Note\nKeep **originals** in ledger.\n- [x] Verify snapshot + WAL\n- [ ] Check cloud files\n![diagram.jpeg](cid:o23yeezgd7a2dwtzsptdv5ov4ky36j3fzt7hmsc63zgr35acx27a)\n![CloudOnlyPhoto.jpeg](cid:kttd6naf2owdqbelbbph24opkunlljahhbbdvlxcv6odvusj6xfa)\n![drawing](cid:gr4eal4rufbxyfdvi7doewnbw6dgouqnrtrll2ptlwq7vzqhu5iq)\nTag #project",
+      "surviving_edits": [
+        {
+          "author_id": "_synth_you",
+          "author_self": true,
+          "start": "2025-04-01T13:00:00.000Z",
+          "end": "2025-04-01T13:00:20.000Z",
+          "text": "![diagram.jpeg](cid:o23yeezgd7a2dwtzsptdv5ov4ky36j3fzt7hmsc63zgr35acx27a)\n![CloudOnlyPhoto.jpeg](cid:kttd6naf2owdqbelbbph24opkunlljahhbbdvlxcv6odvusj6xfa)\n![drawing](cid:gr4eal4rufbxyfdvi7doewnbw6dgouqnrtrll2ptlwq7vzqhu5iq)\nTag #project",
+          "characters": 11,
+          "replicas": [
+            "AAAAAAAA-0000-4000-8000-000000000001"
+          ],
+          "transformer_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-SHARED-EDITS",
+            "_synth_you",
+            "2025-04-01T13:00:00.000Z"
+          ],
+          "transformer_agent_source_id": "_synth_you",
+          "transformer_preserves_replicas": false
+        },
+        {
+          "author_id": "_synth_sam",
+          "author_self": false,
+          "start": "2025-04-01T12:04:00.000Z",
+          "end": "2025-04-01T12:04:00.000Z",
+          "text": "+ WAL\n…\n- [ ] Check cloud files",
+          "characters": 24,
+          "replicas": [
+            "BBBBBBBB-0000-4000-8000-000000000002"
+          ],
+          "transformer_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-SHARED-EDITS",
+            "_synth_sam",
+            "2025-04-01T12:04:00.000Z"
+          ],
+          "transformer_agent_source_id": "_synth_sam",
+          "transformer_preserves_replicas": false
+        },
+        {
+          "author_id": "_synth_you",
+          "author_self": true,
+          "start": "2025-04-01T12:00:00.000Z",
+          "end": "2025-04-01T12:02:00.000Z",
+          "text": "# Shared Architecture Note\nKeep **originals** in ledger.\n- [x] Verify snapshot",
+          "characters": 67,
+          "replicas": [
+            "AAAAAAAA-0000-4000-8000-000000000001"
+          ],
+          "transformer_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-SHARED-EDITS",
+            "_synth_you",
+            "2025-04-01T12:00:00.000Z"
+          ],
+          "transformer_agent_source_id": "_synth_you",
+          "transformer_preserves_replicas": false
+        }
+      ]
+    },
+    "NOTE-ALL-DELETED-SESSION": {
+      "raw_tombstone_count": 1,
+      "raw_tombstone_deleted_chars": 24,
+      "deleted_session_recovered": false,
+      "extractor_current_body": "Rewritten Draft\nOnly surviving paragraph",
+      "surviving_edits": [
+        {
+          "author_id": "_synth_you",
+          "author_self": true,
+          "start": "2025-04-01T17:33:20.000Z",
+          "end": "2025-04-01T17:33:20.000Z",
+          "text": "Rewritten Draft\nOnly surviving paragraph",
+          "characters": 40,
+          "replicas": [
+            "AAAAAAAA-0000-4000-8000-000000000001"
+          ],
+          "transformer_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-ALL-DELETED-SESSION",
+            "_synth_you",
+            "2025-04-01T17:33:20.000Z"
+          ],
+          "transformer_agent_source_id": "_synth_you",
+          "transformer_preserves_replicas": false
+        }
+      ]
+    },
+    "NOTE-PRE2021-UNDATED": {
+      "raw_timed_runs": 0,
+      "raw_undated_runs": 2,
+      "extractor_current_body": "# Legacy Undated Checklist\n- Old item without timestamp",
+      "surviving_edits": []
+    },
+    "NOTE-UNMAPPED-COLLISION": {
+      "raw_replica_count": 2,
+      "surviving_edits": [
+        {
+          "author_id": null,
+          "author_self": null,
+          "start": "2025-04-01T17:00:50.000Z",
+          "end": "2025-04-01T17:00:50.000Z",
+          "text": "Alpha device line\nBeta device line",
+          "characters": 34,
+          "replicas": [
+            "CCCCCCCC-0000-4000-8000-000000000003",
+            "DDDDDDDD-0000-4000-8000-000000000004"
+          ],
+          "transformer_key": [
+            "UpdateAction",
+            "apple-notes",
+            "NOTE-UNMAPPED-COLLISION",
+            null,
+            "2025-04-01T17:00:50.000Z"
+          ],
+          "transformer_agent_source_id": null,
+          "transformer_preserves_replicas": false
+        }
+      ]
+    },
+    "NOTE-TRASH-FOLDER": {
+      "raw_folder_trash": true,
+      "extractor_folder": {
+        "id": "FOLDER-TRASH",
+        "title": "Recently Deleted",
+        "trash": true,
+        "owner": {
+          "id": "_synth_you",
+          "self": true,
+          "name": "Synth Owner",
+          "emails": [
+            "owner.synth@example.test"
+          ],
+          "phones": [
+            "14155550100"
+          ]
+        }
+      },
+      "transformer_folder": [
+        {
+          "@type": "Collection",
+          "@key": [
+            "@type",
+            "source",
+            "inAccount[*].sourceId",
+            "sourceId"
+          ],
+          "source": "apple-notes",
+          "sourceId": "FOLDER-TRASH",
+          "name": "Recently Deleted",
+          "inAccount": [
+            {
+              "@type": "Person",
+              "source": "apple-notes",
+              "sourceId": "_synth_you",
+              "name": "Synth Owner",
+              "@key": [
+                "@type",
+                "source",
+                "sourceId"
+              ],
+              "sameAs": [
+                "@me"
+              ],
+              "@asserts": [
+                "*"
+              ]
+            }
+          ],
+          "@asserts": [
+            "*"
+          ]
+        }
+      ]
+    },
+    "total_edits_default_20m_gap": 9,
+    "total_edits_fine_30s_gap": 11,
+    "edit_key_collisions": []
+  },
+  "attachments_path_vs_bytes_and_cloud": [
+    {
+      "id": "IMG-DOWNLOADED",
+      "uti": "public.jpeg",
+      "raw_marked_for_deletion": false,
+      "raw_expected_relative_path": "Accounts/ACCOUNT-SYNTH-1/Media/MEDIA-DOWNLOADED/GEN-2/diagram.jpeg",
+      "raw_file_exists_on_disk": true,
+      "raw_byte_size": 12,
+      "raw_sha256": "5b045dc382136e59c376575c4c50110df2ad9c0d513fd3617ed5142773e5cc17",
+      "raw_undownloaded_cloud_placeholder": false,
+      "extractor_present": true,
+      "extractor_file_path": "<fixture_primary>/Accounts/ACCOUNT-SYNTH-1/Media/MEDIA-DOWNLOADED/GEN-2/diagram.jpeg",
+      "extractor_includes_bytes_or_hash": false,
+      "transformer_present_in_contains": true,
+      "transformer_type": "ImageObject",
+      "transformer_content_path": "<fixture_primary>/Accounts/ACCOUNT-SYNTH-1/Media/MEDIA-DOWNLOADED/GEN-2/diagram.jpeg"
+    },
+    {
+      "id": "IMG-CLOUD-MISSING",
+      "uti": "public.jpeg",
+      "raw_marked_for_deletion": false,
+      "raw_expected_relative_path": "Accounts/ACCOUNT-SYNTH-1/Media/MEDIA-CLOUD-MISSING/GEN-1/cloud-only.jpeg",
+      "raw_file_exists_on_disk": false,
+      "raw_byte_size": null,
+      "raw_sha256": null,
+      "raw_undownloaded_cloud_placeholder": true,
+      "extractor_present": true,
+      "extractor_file_path": null,
+      "extractor_includes_bytes_or_hash": false,
+      "transformer_present_in_contains": true,
+      "transformer_type": "ImageObject",
+      "transformer_content_path": null
+    },
+    {
+      "id": "DRAW-RENDERED",
+      "uti": "com.apple.paper",
+      "raw_marked_for_deletion": false,
+      "raw_expected_relative_path": "Accounts/ACCOUNT-SYNTH-1/FallbackImages/DRAW-RENDERED/GEN-1/FallbackImage.png",
+      "raw_file_exists_on_disk": true,
+      "raw_byte_size": 17,
+      "raw_sha256": "5f67831f908993147652ea300b132235c7b3cc35d0ab49694c59dc04eb3a5f15",
+      "raw_undownloaded_cloud_placeholder": false,
+      "extractor_present": true,
+      "extractor_file_path": "<fixture_primary>/Accounts/ACCOUNT-SYNTH-1/FallbackImages/DRAW-RENDERED/GEN-1/FallbackImage.png",
+      "extractor_includes_bytes_or_hash": false,
+      "transformer_present_in_contains": true,
+      "transformer_type": "ImageObject",
+      "transformer_content_path": "<fixture_primary>/Accounts/ACCOUNT-SYNTH-1/FallbackImages/DRAW-RENDERED/GEN-1/FallbackImage.png"
+    },
+    {
+      "id": "TBL-1",
+      "uti": "com.apple.notes.table",
+      "raw_marked_for_deletion": false,
+      "raw_expected_relative_path": null,
+      "raw_file_exists_on_disk": false,
+      "raw_byte_size": null,
+      "raw_sha256": null,
+      "raw_undownloaded_cloud_placeholder": false,
+      "extractor_present": true,
+      "extractor_file_path": null,
+      "extractor_includes_bytes_or_hash": false,
+      "transformer_present_in_contains": false,
+      "transformer_type": null,
+      "transformer_content_path": null
+    },
+    {
+      "id": "PDF-MARKUP",
+      "uti": "com.apple.paper.doc.pdf",
+      "raw_marked_for_deletion": false,
+      "raw_expected_relative_path": "Accounts/ACCOUNT-SYNTH-1/FallbackPDFs/PDF-MARKUP/GEN-1/FallbackPDF.pdf",
+      "raw_file_exists_on_disk": true,
+      "raw_byte_size": 30,
+      "raw_sha256": "d68b97eb51b86ae90fea5eb16f9c2c7e900b94b0bea6d30144f56ce149f92d24",
+      "raw_undownloaded_cloud_placeholder": false,
+      "extractor_present": true,
+      "extractor_file_path": "<fixture_primary>/Accounts/ACCOUNT-SYNTH-1/FallbackPDFs/PDF-MARKUP/GEN-1/FallbackPDF.pdf",
+      "extractor_includes_bytes_or_hash": false,
+      "transformer_present_in_contains": true,
+      "transformer_type": "DocumentObject",
+      "transformer_content_path": "<fixture_primary>/Accounts/ACCOUNT-SYNTH-1/FallbackPDFs/PDF-MARKUP/GEN-1/FallbackPDF.pdf"
+    },
+    {
+      "id": "PDF-CLOUD-MISSING",
+      "uti": "com.apple.paper.doc.pdf",
+      "raw_marked_for_deletion": false,
+      "raw_expected_relative_path": "Accounts/ACCOUNT-SYNTH-1/FallbackPDFs/PDF-CLOUD-MISSING/GEN-1/FallbackPDF.pdf",
+      "raw_file_exists_on_disk": false,
+      "raw_byte_size": null,
+      "raw_sha256": null,
+      "raw_undownloaded_cloud_placeholder": true,
+      "extractor_present": true,
+      "extractor_file_path": null,
+      "extractor_includes_bytes_or_hash": false,
+      "transformer_present_in_contains": true,
+      "transformer_type": "DocumentObject",
+      "transformer_content_path": null
+    },
+    {
+      "id": "ATT-DELETED-SOFT",
+      "uti": "public.png",
+      "raw_marked_for_deletion": true,
+      "raw_expected_relative_path": null,
+      "raw_file_exists_on_disk": false,
+      "raw_byte_size": null,
+      "raw_sha256": null,
+      "raw_undownloaded_cloud_placeholder": false,
+      "extractor_present": false,
+      "extractor_file_path": null,
+      "extractor_includes_bytes_or_hash": false,
+      "transformer_present_in_contains": false,
+      "transformer_type": null,
+      "transformer_content_path": null
+    }
+  ],
+  "sharing_and_author_attribution": {
+    "shared_note_creator_hint": {
+      "id": "_synth_you",
+      "self": true,
+      "name": "Synth Owner",
+      "emails": [
+        "owner.synth@example.test"
+      ],
+      "phones": [
+        "14155550100"
+      ]
+    },
+    "partner_note_creator_hint_cross_share_pooled": {
+      "id": "_synth_sam",
+      "self": false,
+      "name": "Sam Collaborator",
+      "emails": [
+        "sam.personal@example.test",
+        "sam.work@example.test"
+      ],
+      "phones": [
+        "14155550199"
+      ]
+    },
+    "partner_note_last_edit_unmapped_replica": {
+      "at": "2025-04-02T12:08:20.000Z",
+      "author": null
+    },
+    "unaccepted_invitee_email_dropped": true,
+    "unsynced_local_note_inferred_self": {
+      "raw_has_server_record": false,
+      "raw_has_replica_map": false,
+      "extractor_creator": {
+        "id": "_synth_you",
+        "self": true,
+        "name": "Synth Owner",
+        "emails": [
+          "owner.synth@example.test"
+        ],
+        "phones": [
+          "14155550100"
+        ]
+      },
+      "extractor_last_edit_author": {
+        "id": "_synth_you",
+        "self": true,
+        "name": "Synth Owner",
+        "emails": [
+          "owner.synth@example.test"
+        ],
+        "phones": [
+          "14155550100"
+        ]
+      }
+    },
+    "two_unmapped_replicas_collapsed_in_edits": [
+      {
+        "author_id": null,
+        "author_self": null,
+        "start": "2025-04-01T17:00:50.000Z",
+        "end": "2025-04-01T17:00:50.000Z",
+        "text": "Alpha device line\nBeta device line",
+        "characters": 34,
+        "replicas": [
+          "CCCCCCCC-0000-4000-8000-000000000003",
+          "DDDDDDDD-0000-4000-8000-000000000004"
+        ],
+        "transformer_key": [
+          "UpdateAction",
+          "apple-notes",
+          "NOTE-UNMAPPED-COLLISION",
+          null,
+          "2025-04-01T17:00:50.000Z"
+        ],
+        "transformer_agent_source_id": null,
+        "transformer_preserves_replicas": false
+      }
+    ]
+  },
+  "contacts_offline_negative_control": {
+    "extractor_only_homedir_isolated": true,
+    "extractor_only_leaked_decoy_contact": false,
+    "transformer_default_homedir_isolated": true,
+    "transformer_default_silently_read_decoy_contacts": true,
+    "transformer_default_apple_contacts_nodes": [
+      {
+        "@type": "Person",
+        "@key": [
+          "source",
+          "sourceId"
+        ],
+        "source": "apple-contacts",
+        "sourceId": "DECOY-CONTACT-999",
+        "name": "Sam DecoyCard",
+        "@asserts": [
+          "*"
+        ]
+      },
+      {
+        "@type": "Person",
+        "@key": [
+          "source",
+          "sourceId"
+        ],
+        "source": "apple-contacts",
+        "sourceId": "DECOY-CONTACT-999",
+        "name": "Sam DecoyCard",
+        "@asserts": [
+          "*"
+        ]
+      },
+      {
+        "@type": "Person",
+        "@key": [
+          "source",
+          "sourceId"
+        ],
+        "source": "apple-contacts",
+        "sourceId": "DECOY-CONTACT-999",
+        "name": "Sam DecoyCard",
+        "@asserts": [
+          "*"
+        ]
+      },
+      {
+        "@type": "Person",
+        "@key": [
+          "source",
+          "sourceId"
+        ],
+        "source": "apple-contacts",
+        "sourceId": "DECOY-CONTACT-999",
+        "name": "Sam DecoyCard",
+        "@asserts": [
+          "*"
+        ]
+      }
+    ],
+    "no_auth_control_homedir_isolated": true,
+    "no_auth_control_leaked_decoy_contact": false,
+    "no_auth_control_attempted_lookup_handles": [
+      "+14155550199",
+      "sam.personal@example.test",
+      "sam.work@example.test"
+    ],
+    "no_auth_control_partner_creator_agent": {
+      "@type": "Person",
+      "@key": [
+        "@type",
+        "source",
+        "sourceId"
+      ],
+      "source": "apple-notes",
+      "sourceId": "_synth_sam",
+      "name": "Sam Collaborator",
+      "sameAs": [
+        {
+          "@type": "Agent",
+          "@key": [
+            "@type",
+            "source",
+            "handle"
+          ],
+          "source": "email",
+          "handle": "sam.personal@example.test",
+          "@asserts": [
+            "*"
+          ]
+        },
+        {
+          "@type": "Agent",
+          "@key": [
+            "@type",
+            "source",
+            "handle"
+          ],
+          "source": "email",
+          "handle": "sam.work@example.test",
+          "@asserts": [
+            "*"
+          ]
+        },
+        {
+          "@type": "Agent",
+          "@key": [
+            "@type",
+            "source",
+            "handle"
+          ],
+          "source": "phone",
+          "handle": "+14155550199",
+          "@asserts": [
+            "*"
+          ]
+        }
+      ],
+      "@asserts": [
+        "*"
+      ]
+    }
+  },
+  "wal_and_snapshot_probe": {
+    "static_databases_declared": false,
+    "expected_ids": [
+      "NOTE-WAL-UNCHECKPOINTED",
+      "NOTE-WAL-CHECKPOINTED"
+    ],
+    "direct_wal_observed_ids": [
+      "NOTE-WAL-CHECKPOINTED",
+      "NOTE-WAL-UNCHECKPOINTED"
+    ],
+    "source_dir_unchanged_after_direct": true,
+    "main_file_only_copy_ids": [
+      "NOTE-WAL-CHECKPOINTED"
+    ],
+    "main_file_only_missed_wal": true,
+    "wal_begin_exclusive_direct_error": null,
+    "wal_begin_exclusive_direct_ids": [
+      "NOTE-WAL-CHECKPOINTED",
+      "NOTE-WAL-UNCHECKPOINTED"
+    ],
+    "locking_mode_exclusive_direct_error": "database is locked",
+    "locking_mode_exclusive_snapshot_ids": [
+      "NOTE-WAL-CHECKPOINTED",
+      "NOTE-WAL-UNCHECKPOINTED"
+    ],
+    "snapshot_copied_wal": true,
+    "snapshot_under_exclusive_lock_ids": [
+      "NOTE-WAL-CHECKPOINTED",
+      "NOTE-WAL-UNCHECKPOINTED"
+    ]
+  },
+  "schema_drift_probe": [
+    {
+      "case": "legacy_column_suffix_drift",
+      "setup_succeeded_without_schema_preflight": true,
+      "extract_error": "no such column: n.ZCREATIONDATE3",
+      "extracted_count": 0,
+      "extracted_summary": []
+    },
+    {
+      "case": "missing_icnote_entity",
+      "setup_succeeded_without_schema_preflight": true,
+      "extract_error": "This Notes database has no ICNote entity",
+      "extracted_count": 0,
+      "extracted_summary": []
+    },
+    {
+      "case": "corrupt_metadata_blobs",
+      "setup_succeeded_without_schema_preflight": true,
+      "extract_error": null,
+      "extracted_count": 1,
+      "extracted_summary": [
+        {
+          "id": "NOTE-CORRUPT-META",
+          "body": "# Corrupt Metadata Note\nReadable body despite corrupt metadata",
+          "creator": {
+            "id": "_synth_you",
+            "self": true,
+            "name": null,
+            "emails": [],
+            "phones": []
+          },
+          "lastEdit": {
+            "at": "2025-04-01T12:00:50.000Z",
+            "author": null
+          }
+        }
+      ]
+    }
+  ],
+  "boundary_and_survey": {
+    "raw_note_ids": [
+      "B1-EXACT-SINCE",
+      "B2-SINCE-HALF-SEC",
+      "B3-CRDT-LATER-THAN-MODIFIED",
+      "B4-BEFORE-UNTIL",
+      "B5-EXACT-UNTIL"
+    ],
+    "since_iso": "2025-04-01T12:01:40.000Z",
+    "until_iso": "2025-04-01T12:03:20.000Z",
+    "survey_without_since": {
+      "notes": {
+        "count": 5,
+        "earliest": "2025-04-01T12:00:40.000Z",
+        "latest": "2025-04-01T12:01:40.000Z",
+        "byMonth": {
+          "2025-04": 5
+        }
+      }
+    },
+    "survey_with_since": null,
+    "all_note_ids": [
+      "B5-EXACT-UNTIL",
+      "B4-BEFORE-UNTIL",
+      "B3-CRDT-LATER-THAN-MODIFIED",
+      "B2-SINCE-HALF-SEC",
+      "B1-EXACT-SINCE"
+    ],
+    "windowed_note_ids": [
+      "B4-BEFORE-UNTIL",
+      "B3-CRDT-LATER-THAN-MODIFIED",
+      "B2-SINCE-HALF-SEC",
+      "B1-EXACT-SINCE"
+    ],
+    "windowed_last_edits": {
+      "B4-BEFORE-UNTIL": "2025-04-01T12:03:19.000Z",
+      "B3-CRDT-LATER-THAN-MODIFIED": "2025-04-01T12:02:20.000Z",
+      "B2-SINCE-HALF-SEC": "2025-04-01T12:01:40.500Z",
+      "B1-EXACT-SINCE": "2025-04-01T12:01:40.000Z"
+    },
+    "limit_2_note_ids": [
+      "B5-EXACT-UNTIL",
+      "B4-BEFORE-UNTIL"
+    ]
+  },
+  "scale_and_scan_cost": {
+    "fixture": {
+      "note_count": 2000,
+      "span_days": 365,
+      "db_bytes": 573440,
+      "incremental_since_iso": "2025-03-31T12:00:00.000Z"
+    },
+    "measurements": {
+      "notes_full_2000": {
+        "rows": 2000,
+        "setup_ms": 0.05,
+        "extract_ms": 38.01,
+        "total_ms": 38.13
+      },
+      "notes_incremental_1d": {
+        "rows": 6,
+        "setup_ms": 0.17,
+        "extract_ms": 30.73,
+        "total_ms": 30.94
+      },
+      "notes_limit_10": {
+        "rows": 10,
+        "setup_ms": 0.17,
+        "extract_ms": 25.94,
+        "total_ms": 26.15
+      },
+      "edits_full_2000": {
+        "rows": 2000,
+        "setup_ms": 0.17,
+        "extract_ms": 33.65,
+        "total_ms": 33.94
+      },
+      "edits_incremental_1d": {
+        "rows": 6,
+        "setup_ms": 0.25,
+        "extract_ms": 28.31,
+        "total_ms": 28.63
+      },
+      "raw_sqlite_metadata_only_1d": {
+        "rows": 6,
+        "total_ms": 0.2
+      }
+    }
+  }
+}

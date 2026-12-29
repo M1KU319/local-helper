@@ -1,0 +1,325 @@
+# Collector contract
+
+A collector reads one kind of source and delivers what it read to the ledger. This page defines what a collector must do, what it may do, and what it must not do, as the contract stands today. The server checks the format, keeps the versions, and answers failures as described here. It cannot see the source, so honest scanning is up to the collector. The [upload protocol](protocol.md) defines the wire format and the payload shape for each kind of data.
+
+A collector is an ordinary program. There is no base class, no registration, and no plugin runtime. Four runnable examples show the four ways to sync:
+
+| Source | Example | Position |
+|---|---|---|
+| Rows with increasing ids | [monotonic_ids.py](../examples/collectors/monotonic_ids.py) | the highest id read |
+| An API queried by time | [time_window.py](../examples/collectors/time_window.py) | the newest item time, read again with an overlap |
+| A folder or list that shows only the current state | [snapshot.py](../examples/collectors/snapshot.py) | the list of items present at the last scan, with a fingerprint of each |
+| A file that only grows | [append_only.py](../examples/collectors/append_only.py) | a byte offset and a fingerprint of everything before it |
+
+`tests/test_collector_contract.py` runs every JSON block, every row of the failure table, and all four examples against the real service and a test database. [Section 12](#12-where-each-rule-is-checked) lists the test for each rule.
+
+## 1. The rules
+
+A collector **must**:
+
+1. Declare its source before collecting (section 2).
+2. Give each item the same `source`, `kind`, and `ext_id` every time it is read (section 3).
+3. Send the original content with the time it happened (section 4).
+4. Send the bookmark in the same batch as the records it covers, and move on only after a 200 (section 6).
+5. Account for every item before the bookmark: accepted, named in `stuck`, or counted in `lost` (section 6).
+6. Treat a source it cannot read as unreadable, never as empty (section 9).
+7. End with an error when it cannot go on (section 10).
+
+A collector **may**:
+
+| Capability | How |
+|---|---|
+| Send files | upload them first, then reference them in `blobs`. Needed for content over 512 KiB, the limit for one `payload` |
+| Report a deletion at the source | `"gone": true` |
+| Give an end time or a local time zone | `t_event_end_ms`, `tz_offset_min` |
+| Read several streams | one entry per stream in the bookmark |
+| Backfill | section 8 |
+| Set items aside and report losses | `stuck`, `down`, and `lost` in the bookmark |
+
+A collector **must not**:
+
+- turn a failed or partial scan into deletions
+- skip an item without recording it
+- summarize, judge, or filter content beyond its declared scope
+- put readable content, or a hash of a short text that could be guessed, in `ext_id` or in the bookmark; both survive an erasure. Section 6 shows a fingerprint that is safe
+- send an item again under a new identity because it was refused
+- write under a source name that another collector uses
+
+## 2. Declare the source
+
+Write these facts at the top of the collector. Each example starts with them.
+
+| Item | What to state |
+|---|---|
+| Reads | the exact tables, folders, accounts, and fields |
+| Permission | what the operating system or the app must allow |
+| Backfill | how far back the source can still be read |
+| Identity | which id is used, who assigns it, and when it could be reused |
+| Modification | whether items change, and how a change is noticed |
+| Deletion | what a missing item means |
+| Time | which clock and time zone the source uses |
+| Cost | what one run reads |
+| Upstream | the app or API version it was written for |
+
+`source` is the only place for the device, app, and account: `mac:example-tasks`, `mail:me@example.com`. It allows 1 to 200 characters: ASCII letters, digits, and `_.:@+-/`. Different kinds in one source use different `kind` values. Streams that one process reads can share a source and have separate entries in its bookmark. Two processes, two accounts, or two copies of a library need separate sources.
+
+## 3. Identity
+
+An item is identified by `source`, `kind`, and `ext_id`. The same `ext_id` under another kind or source is another item.
+
+| `ext_id` | Result |
+|---|---|
+| the source's own stable id | recommended |
+| an integer | the same as its decimal string: `12` and `"12"` are one item |
+| longer than 500 characters | replaced by its SHA-256 |
+| missing, `null`, or empty | computed from `payload`, `gone`, files, and event times |
+
+Without an `ext_id`, two identical items become one record, an edited item becomes a second item, and a deletion cannot be matched to the original. The computed id is a hash of the content and stays after an erasure. Use this only for events that never change. If items can change and one has no id, do not send it: `snapshot.py` stops with `down` when a file directly in its folder is named only `.json`.
+
+A position is not an identity. Byte offsets, row positions, and list indexes change when the source is rewritten.
+
+If the source starts reusing ids, the new items become versions of the old ones. Stop when this is detected, and deliver the new library under another source name.
+
+This does not apply if every `ext_id` also names the library, such as `<library>:<id>`. The ids of a new library are then new items in the same source. [Browser history](browser-fidelity.md) is planned this way.
+
+## 4. Time
+
+| Field | Meaning |
+|---|---|
+| `t_event_ms` | when it happened, UTC milliseconds. Required, also for a deletion |
+| `t_event_end_ms` | when it ended |
+| `tz_offset_min` | the local offset from UTC **at that moment**, not at collection time |
+| `t_captured_ms` | when the source said it. This orders the versions of an item |
+| `created_ms` | in the batch header. Used when a record has no `t_captured_ms`; if both are missing, the server uses its own time |
+
+Choose `t_captured_ms` by the kind of source:
+
+- If items carry their own modification time, use it. Reading an item again then stores nothing.
+- If only the current state is visible, use the scan time, and make it later than the previous scan even if the clock was set back.
+
+Local clocks repeat an hour when daylight saving ends. Convert with the offset the source gives; two readings of 01:30 are two different instants. For an all-day item, put the dates in `payload` as `start_day` and `end_day`. If the time is unknown, send `t_event_ms: 0` and write `"time_from": "unknown"` in `payload`, as the mail collector does.
+
+A `t_captured_ms` in the future outranks every correction until one with a later time arrives.
+
+## 5. Versions and repeated delivery
+
+The version with the latest `t_captured_ms` is current. If two are equal, the one that arrived last is current. The order of arrival does not matter otherwise.
+
+- Sending an unchanged item again stores nothing and is counted as `same`.
+- A change, a deletion, and a return each add a version. Nothing is overwritten.
+- An old version that arrives late takes its place in the history and does not replace the current one.
+
+The [version rules](protocol.md#同一条记录的版本) in the protocol are complete.
+
+A batch is one header line and any number of records:
+
+<!-- example: batch -->
+```jsonl
+{"local_helper_batch":1,"created_ms":1796810400000,"cursors":{"mac:example-contacts":{"cards":{"scan_ms":1796810400000,"present":{"c-1":1796806800000,"c-2":1796808600000}}}}}
+{"source":"mac:example-contacts","kind":"contact","ext_id":"c-1","t_event_ms":1796806800000,"tz_offset_min":0,"t_captured_ms":1796810400000,"payload":{"name":"Ada Example","phone":"555-0101"}}
+{"source":"mac:example-contacts","kind":"contact","ext_id":"c-2","t_event_ms":1796808600000,"tz_offset_min":0,"t_captured_ms":1796810400000,"payload":{"name":"Ben Example","phone":"555-0102"}}
+```
+
+<!-- example: receipt -->
+```json
+{"status":"stored","records":2,"new":2,"same":0,"refused":0}
+```
+
+A record has only the fields in the [protocol](protocol.md#3-一批记录的格式). An unknown field is refused, so a typing error cannot pass unnoticed. A batch holds at most 64 MiB as sent, 256 MiB unpacked, and 200,000 lines.
+
+A batch takes effect completely or not at all. The same bytes sent again return the first receipt with `"status":"duplicate"` and change nothing, including the bookmark.
+
+## 6. The bookmark
+
+The bookmark is the value under `cursors.<source>` in the batch header.
+
+- The server stores it in the same transaction as the records. After any answer other than 200, it is unchanged.
+- There is one per source. A new value replaces the whole old value, so send every stream's entry each time. The last writer wins, whichever token or device it uses. Run one process per source.
+- A batch with a bookmark and no records is valid. A batch without `cursors` leaves the bookmark as it is. `null` clears it.
+- The contents belong to the collector, except for the three names below.
+
+Read it back at the start of each run:
+
+<!-- example: exchange -->
+```json
+{"sources":["mac:example-contacts","mac:never-seen"]}
+```
+
+The answer to `POST /v1/exchange` holds `cursor`, `last_received`, `last_event`, and `record_count` for each source, or `null` for a source the server has never seen.
+
+The server's copy is the reliable one. If a collector also keeps a local copy, it writes that copy after the 200. When the program stops in between, the next run reads the server's bookmark. Continuing from an older bookmark is also safe: the items are sent again and stored once.
+
+**A position is valid only in the data it was made in.** Before continuing, check that the part already read is unchanged. The same id at the same place does not prove that: another item before it may be new, or the item itself may have a newer version. If the part changed, or the collector cannot tell, read from the start again. The ids keep unchanged items from being stored twice. Count what may be gone in `lost`.
+
+`append_only.py` keeps a fingerprint of the bytes it has read and compares it on every run. The key is the device token. The server keeps only a hash of the token, so the bookmark cannot be used to test guesses about an erased text. An item that was added and removed between two runs was never seen, and nothing can report it.
+
+`snapshot.py` keeps such a fingerprint for each card. The card's id is part of it, so an erased card does not show that it was equal to one that is still readable. **The size and modification time of a file do not prove that its content is unchanged.** A program can edit or replace a file and keep both.
+
+Both examples therefore read their whole source on every run, including everything that did not change. They still send only what changed. A collector may skip reading an item only if the source guarantees a mark that changes with every edit, such as a revision number.
+
+Three names have a fixed meaning in every bookmark. Put them inside the entry of the stream they describe:
+
+<!-- example: bookmark -->
+```json
+{"tasks":{"id":57,"stuck":{"42":"no usable time (since 2026-12-08)"},"down":{"day":"2026-12-09","why":"cannot read the library"},"lost":{"n":3,"last":41,"why":"purged by the app before they were read","day":"2026-12-09"}}}
+```
+
+| Name | Meaning | Rule |
+|---|---|---|
+| `stuck` | items the source still has that were not accepted: `{id: reason}` | try them again while the source can still change them |
+| `down` | the stream stands still: since `day`, because of `why` | keep the position; remove it after the next good scan |
+| `lost` | items that can no longer be read: how many in total, the last one, why, and the day | keep it. `n` must be an integer and `day` a date |
+
+`GET /v1/status` shows them as `stuck` and `lost` for the source, and the secretary's health check reports them. Reasons must not quote content.
+
+## 7. Authorization
+
+- Each request carries a device token. Delivery needs the `write` scope.
+- A `write` token can deliver records for every source and kind, except those that only this Mac's own programs write: the sources `secretary`, `mac:gateway`, and `local-helper`, and the kinds `gateway.turn`, `push.sent`, `ledger.erase`, and `chat.*`.
+- A `write` token cannot read records, files, events, or search. It can read bookmarks (`/v1/exchange`) and source names, counters, and reported problems (`/v1/status`).
+- A device token has no expiry date. It works until its device is revoked.
+
+Permission to collect covers reading the source and delivering it. It does not include permission to analyze the data, show it, or send it anywhere ([ADR 0001](adr/0001-memory-boundary.md)). The current code does not enforce this separation per source: accepted records are indexed, and any token with the `read` scope can read them. Story [#32](https://github.com/shabi640/local-helper/issues/32) covers the authorization matrix.
+
+## 8. Live sync and backfill
+
+Live sync continues from the bookmark. A backfill reads an older range again. Both send the same `source`, `kind`, `ext_id`, and `t_captured_ms` for an item, so an overlap stores nothing twice.
+
+A backfill must not move the live position. There are two ways to do this with one bookmark per source:
+
+- Send the batch without `cursors`, or with the live entry unchanged.
+- If the backfill needs a position of its own, keep it as a second entry in the same bookmark, written by the same process.
+
+A time window cannot notice an item that is synced, edited, or deleted after the overlap has passed. State the overlap in the declaration, and read the older range again when this can happen.
+
+On the first run, items that the source had already removed are not lost. They were never within reach. State the range in the declaration.
+
+## 9. Four situations that look alike
+
+| | Empty scan | Deleted at the source | Unreadable | Erased by the user |
+|---|---|---|---|---|
+| What happened | the scan finished and found nothing new | the scan finished and an item is missing, or the source says it was deleted | the source, a part of it, or an item could not be read | the user removed it from the ledger with `local-helper erase` |
+| How to tell | every read succeeded | every read succeeded, and the source declares that missing means deleted | a read failed, the listing is partial, or the source is not the one read before | the receipt counts it in `refused` |
+| Send | the bookmark, no records | the item with `"gone": true` | the old position with `down`, or `stuck` for one item | the item as usual; the collector cannot know in advance |
+| Bookmark | moves on | moves on | keeps its position. If only one item is unreadable, it moves on and names the item | moves on |
+| Ledger | unchanged | one more version; older versions stay | unchanged | a row without content |
+| Reading | unchanged | the item leaves search; its history stays readable | `/v1/status` lists the problem under `stuck` | the item is not found; its row shows `erased_by` |
+| Typical mistake | sending nothing, so an idle source looks stopped | sending `gone` for items that only left the query window | sending `gone` for everything in a folder that was not mounted | sending it again under a new id |
+
+**Empty scan.** The new `scan_ms` is the only trace of the scan:
+
+<!-- example: empty-scan -->
+```jsonl
+{"local_helper_batch":1,"created_ms":1796814000000,"cursors":{"mac:example-contacts":{"cards":{"scan_ms":1796814000000,"present":{"c-1":1796806800000,"c-2":1796808600000}}}}}
+```
+
+If a complete listing has no items at all, every item in the bookmark was deleted. That is the next case, not this one.
+
+**Deleted at the source.** `t_event_ms` is the last known event time. `payload` can be empty:
+
+<!-- example: source-deletion -->
+```jsonl
+{"local_helper_batch":1,"created_ms":1796817600000,"cursors":{"mac:example-contacts":{"cards":{"scan_ms":1796817600000,"present":{"c-1":1796806800000}}}}}
+{"source":"mac:example-contacts","kind":"contact","ext_id":"c-2","t_event_ms":1796808600000,"t_captured_ms":1796817600000,"gone":true,"payload":{}}
+```
+
+**Unreadable.** The whole stream could not be read, so the position stays and `down` says why:
+
+<!-- example: unreadable -->
+```jsonl
+{"local_helper_batch":1,"created_ms":1796821200000,"cursors":{"mac:example-contacts":{"cards":{"scan_ms":1796817600000,"present":{"c-1":1796806800000},"down":{"day":"2026-12-09","why":"cannot list the folder: PermissionError"}}}}}
+```
+
+If only one item could not be read, the others are delivered and `stuck` names it. It stays in `present`, because it was listed and therefore exists:
+
+<!-- example: unreadable-item -->
+```jsonl
+{"local_helper_batch":1,"created_ms":1796824800000,"cursors":{"mac:example-contacts":{"cards":{"scan_ms":1796824800000,"present":{"c-1":1796806800000,"c-3":1796823000000},"stuck":{"c-1":"PermissionError (since 2026-12-09)"}}}}}
+{"source":"mac:example-contacts","kind":"contact","ext_id":"c-3","t_event_ms":1796823000000,"tz_offset_min":0,"t_captured_ms":1796824800000,"payload":{"name":"Cleo Example","phone":"555-0103"}}
+```
+
+Name the item even if its size and modification time are the ones from the last scan. It may have been edited before it became unreadable. The time of the last status change does not settle this either, because taking away the read permission changes it too. Whether the content changed is unknown until it can be read. If its content then turns out to be the same, it leaves `stuck` and nothing is sent.
+
+**Erased by the user.** After an erasure that covers `c-3`, the source still has the card and the collector sends it again:
+
+<!-- example: erased-resend -->
+```jsonl
+{"local_helper_batch":1,"created_ms":1796828400000,"cursors":{"mac:example-contacts":{"cards":{"scan_ms":1796828400000,"present":{"c-1":1796806800000,"c-3":1796823000000}}}}}
+{"source":"mac:example-contacts","kind":"contact","ext_id":"c-3","t_event_ms":1796823000000,"tz_offset_min":0,"t_captured_ms":1796828400000,"payload":{"name":"Cleo Example","phone":"555-0103"}}
+```
+
+<!-- example: erased-receipt -->
+```json
+{"status":"stored","records":1,"new":0,"same":0,"refused":1}
+```
+
+## 10. Failures
+
+After every answer below, nothing from that request is stored and the bookmark is unchanged. Decide by status and `error`; the `detail` text is for people.
+
+| Case | Status | Body | What the collector does |
+|---|---|---|---|
+| no-answer | none | none | The batch may or may not have been accepted. End with an error. The next run reads the bookmark and continues. Sending the same bytes again is also safe |
+| no-token | 401 | `{"detail":"缺少令牌"}` | Stop. A person has to fix the configuration |
+| revoked-token | 401 | `{"detail":"令牌无效或已作废"}` | Stop. A person has to pair the device again |
+| wrong-scope | 403 | `{"detail":"这个令牌没有 write 权限"}` | Stop. The token is valid but may not deliver |
+| missing-file | 409 | `{"error":"missing_blobs","missing":["<sha256>"]}` | Upload the listed files, then send the same batch again |
+| batch-too-large | 413 | `{"detail":"这批太大，请拆小"}` | Send fewer records per batch |
+| file-too-large | 413 | `{"detail":"文件太大"}` | Name the item in `stuck` |
+| bad-records | 422 | `{"error":"bad_batch","detail":"第 3 行：缺少 t_event_ms","bad":[{"line":3,"error":"缺少 t_event_ms"}]}` | Move the listed records to `stuck` and send the others. Line 1 is the header, so the first record is line 2 |
+| bad-header | 422 | `{"error":"bad_batch","detail":"第 1 行：批次头：cursors 必须是一个对象","bad":[{"line":1,"error":"批次头：cursors 必须是一个对象"}]}` | Stop. The collector has a defect; no record is at fault |
+| unreadable-batch | 422 | `{"error":"bad_batch","detail":"压缩数据不完整：最后一帧没有读到结尾","bad":[]}` | The list is empty, so no single record is at fault. If the batch unpacks to more than the limits in section 5, send fewer records. Otherwise stop: the collector has a defect |
+| wrong-fingerprint | 422 | `{"error":"hash_mismatch","expected":"<sha256>","actual":"<sha256>"}` | The bytes changed on the way. Send the request again |
+| malformed-address | 422 | `{"detail":"指纹必须是 64 位小写十六进制"}` | Stop. The collector has a defect |
+| server-error | 500 | `{"detail":"接口出错，原因在 data/logs/api.log"}` | End with an error. The next run continues from the bookmark |
+
+`bad` lists at most 100 lines. After removing them, send the rest and repeat until the batch is accepted. One bad item never blocks the others, and never disappears: it stays in `stuck` until it is accepted, or moves to `lost` when the source no longer has it.
+
+Never skip these silently: a refused record, an unreadable item, a line that cannot be parsed, a gap in the ids after a purge, a source that was replaced, and an item too large to send.
+
+## 11. Erasure
+
+Only the user erases data ([erasure guide](删除.md)). A collector neither triggers an erasure nor works around one.
+
+- An erased row keeps its number, times, `source`, `kind`, and `ext_id`. Its content is gone. The bookmark is not changed by an erasure. This is why neither `ext_id` nor the bookmark may hold content.
+- An erasure of a time range stays in force. An item that matches its conditions and whose `t_event_ms` lies in the range is erased again on arrival, whatever its `ext_id`, and counted in `refused`.
+- An erasure of a whole errand is by identity. Every later record under that identity is refused, whatever its time.
+- `refused` is a success. The batch was accepted and the bookmark moved on. Do not put the item in `stuck` and do not retry it. An overlapping window may contain it again; it stays erased.
+- A version whose `t_event_ms` lies outside the range is accepted. If the source changes an item's time, its new version can be readable again.
+
+## 12. Where each rule is checked
+
+Tests without a file name are in `tests/test_collector_contract.py`.
+
+| Rule | Test |
+|---|---|
+| The JSON on this page | `test_every_json_block_is_run`, `test_four_situations`, `test_reported_problems_are_shown` |
+| Declaration (2) | `test_examples_declare_their_source` |
+| Source names (2) | `test_identity` |
+| Identity (3) | `test_identity`, `test_snapshot_a_file_without_an_identity_stops_the_run` |
+| Time (4) | `test_time`, `test_window_offsets_and_the_repeated_hour` |
+| Fields and limits (5) | `tests/test_batch_checks.py::test_one_bad_record_stores_nothing_and_is_named`, `tests/test_batch_checks.py::test_unpacked_at_most_four_times_the_limit`, `tests/test_batch_checks.py::test_as_many_lines_as_allowed` |
+| Versions (5) | `tests/test_versions.py::test_rules`, `test_backfill_keeps_the_live_position_and_the_current_version` |
+| A position in changed data (6) | `test_append_a_changed_file_is_read_again_although_the_last_line_is_where_it_was`, `test_append_replaced_during_a_run`, `test_append_the_fingerprint_needs_the_token`, `test_snapshot_a_change_that_keeps_size_and_time`, `test_snapshot_the_fingerprint_needs_the_token` |
+| Bookmark (6) | `test_bookmark`, `test_reported_problems_are_shown`, `test_lost_needs_a_number_and_a_day` |
+| Authorization (7) | `test_what_a_write_token_can_do` |
+| Backfill (8) | `test_backfill_keeps_the_live_position_and_the_current_version`, `test_window_backfill` |
+| Four situations (9) | `test_four_situations`, `test_snapshot_failed_scan_is_not_a_deletion`, `test_snapshot_a_locked_card_may_have_changed` |
+| Failures (10) | `test_failure_table`, `test_every_example_sets_one_refused_item_aside`, `test_every_example_stops_when_the_whole_batch_is_refused`, `test_no_answer_at_all`, `test_interrupted_at_every_batch`, `test_killed_before_the_answer` |
+| Erasure (11) | `test_erased_items_stay_erased`, `tests/test_erase.py::test_only_versions_inside_the_window` |
+| Increasing ids | `test_ids_gaps_a_bad_row_and_a_purge`, `test_ids_too_large_is_set_aside`, `test_ids_started_again_stops`, `test_ids_unreadable_library` |
+| Time window | `test_window_overlap_edits_and_late_items`, `test_window_a_bad_item_and_a_bad_answer` |
+| Snapshot | `test_snapshot_add_change_delete_return`, `test_snapshot_sends_only_other_content`, `test_snapshot_interrupted_before_a_repaired_card`, `test_snapshot_interrupted_between_changed_cards` |
+| Growing file | `test_append_sends_only_the_added_lines`, `test_append_half_a_line_and_a_line_that_cannot_be_read`, `test_append_a_file_without_one_readable_line`, `test_append_rotation_truncation_and_replacement`, `test_append_rotated_by_copying`, `test_append_interrupted_after_a_change`, `test_append_an_error_after_a_rotation_counts_nothing_twice`, `test_append_two_files_and_a_missing_one`, `test_append_read_error_in_the_middle_keeps_the_position` |
+| Limits (13) | `test_four_situations`, `test_lost_needs_a_number_and_a_day`, `test_ids_a_library_that_looks_the_same`, `test_bookmark`, `test_what_a_write_token_can_do`, `test_erased_items_stay_erased` |
+
+## 13. What the current contract cannot express
+
+| Limit | Story |
+|---|---|
+| A report with `down` updates `last_received` like a good scan does, so freshness does not show when the source was last read successfully. The scanned range exists only inside the bookmark, and no read interface shows it | [#30](https://github.com/shabi640/local-helper/issues/30) |
+| `lost` needs a number. An unknown amount can only be described in `why` | [#30](https://github.com/shabi640/local-helper/issues/30) |
+| No field names the library an id belongs to. Unless `ext_id` names it, a replaced library needs another source name, chosen by a person. The replacement goes unnoticed if its ids continue past the bookmark and the row at the bookmark looks the same or is missing. Its rows up to the bookmark are then never read | [#27](https://github.com/shabi640/local-helper/issues/27) |
+| The device is not part of the identity, and streams share one bookmark per source. Two writers overwrite each other's bookmark | [#27](https://github.com/shabi640/local-helper/issues/27) |
+| Permission belongs to the token, not to a source. A batch header can set the bookmark of any source, including the three that belong to this Mac's own programs | [#32](https://github.com/shabi640/local-helper/issues/32) |
+| `refused` is a count and does not name the records. Each new delivery of an item in an erased range adds an erased row and an erasure entry to the ledger, so an overlapping window repeats this on every run | [#35](https://github.com/shabi640/local-helper/issues/35) |

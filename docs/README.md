@@ -6,7 +6,7 @@
 | 安装和使用当前代码 | [中文上手指南](../README.zh-CN.md) · [English](../README.md) · [独立本地 MCP](../README.zh-CN.md#接入-mcp-客户端) |
 | 查看 5.5 的交付范围 | [设计](5.5.md) · [职责决策](adr/0001-memory-boundary.md) · [验收方法](5.5-验收.md) |
 | 追踪需求、阻塞和证据 | [版本里程碑](https://github.com/shabi640/local-helper/milestone/1) · [Issue 索引](待办.md) · [协作流程](../CONTRIBUTING.md) |
-| 接入采集器 | [上传协议](protocol.md) · [Chronicle 基线与对照](chronicle-baseline.md) · [主力浏览器保真度](browser-fidelity.md) · [Mac 配置](mac.md) · [屏幕记录](screen-capture.md) |
+| 接入采集器 | [Collector contract](collector-contract.md) · [上传协议](protocol.md) · [Chronicle 基线与对照](chronicle-baseline.md) · [主力浏览器保真度](browser-fidelity.md) · [Apple Notes 保真度](notes-fidelity.md) · [Mac 配置](mac.md) · [屏幕记录](screen-capture.md) |
 | 管理原件和派生资料 | [备份清单与恢复目标](backup-inventory.md) · [删除与预演](删除.md) · [本地向量](local-embedding.md) · [语音转写](语音转文字.md) |
 | Decide what each source may be used for | [Authorization](authorization.md) |
 | 使用默认秘书 | [客户端入口](秘书.md) · [App](秘书App.md) · [签名接口](秘书接口.md) · [后台](秘书后台.md) · [网关](秘书网关.md) · [模型接线](模型接口.md) |
