@@ -156,12 +156,12 @@ anyio.run(main)
 
 ### 调用方能发现什么
 
-服务提供 **17 个内置工具**，可选 **6 个本地邮件工具**。实际清单取决于宿主配置和授权。对已授权工具，可用 `tool.describe` 传入 `{"name":"reminders.create"}` 获取完整契约。MCP 另提供 `operation.status`、`operation.result` 和 `operation.cancel`，用于调用方自己的操作。
+服务提供 **18 个内置工具**，可选 **6 个本地邮件工具**。实际清单取决于宿主配置和授权。对已授权工具，可用 `tool.describe` 传入 `{"name":"reminders.create"}` 获取完整契约。MCP 另提供 `operation.status`、`operation.result` 和 `operation.cancel`，用于调用方自己的操作。
 
 | 范围 | 本地工具 |
 |---|---|
 | 档案和索引 | `records.sources`、`records.list`、`records.search`、`records.read`、`files.read`，后者只读记录关联的字节 |
-| 日历和进度 | 本地事件 `calendar.events`、`sync.status`、`jobs.status` |
+| 日历和进度 | 本地事件 `calendar.events`、`sync.status`、读过哪一段和还缺哪一段 `sync.coverage`、`jobs.status` |
 | 提醒 | `reminders.list`、`reminders.create`、`reminders.move`、`reminders.rename`、`reminders.skip`、`reminders.cancel` |
 | 记忆和偏好 | `memory.list`、`memory.write`、`memory.forget`，受保护条目和隐私规则继续生效 |
 | 已采集邮件 | `mail.accounts`、`mail.search`、`mail.read`、`mail.thread`、`mail.attachments`、`mail.attachment`，需宿主提供账户映射 |

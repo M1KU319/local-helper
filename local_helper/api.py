@@ -15,6 +15,7 @@
                                     只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
+  GET  /v1/coverage                 每个来源、种类：采集器说读过哪一段、还缺哪一段，存着几条，检索追到哪儿了；可以只问一段时间。没人说过的是 null，不是没有（coverage.py）
   GET  /v1/search                   检索
   GET  /v1/records  /v1/records/{seq}   时间线 / 单条记录
   GET  /v1/segments                 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧、看图描述
@@ -58,7 +59,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, auth, authorization, ingest, query, video
+from . import __version__, auth, authorization, coverage, ingest, query, video
 from .blobstore import BlobStore, HashMismatch, blob_key, keep, present
 from .client import storable
 from .config import Settings
@@ -411,6 +412,18 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             authorization.as_reader(conn, c.device_id)
             return query.status(conn, settings.stale_hours, REGISTRY, ctx)
+
+    @app.get("/v1/coverage")
+    def get_coverage(kinds: list[str] | None = Depends(_kinds), source: Given = None,
+                     t_from: str | None = Query(None, alias="from"),
+                     t_to: str | None = Query(None, alias="to"),
+                     c: Caller = Depends(need("read"))):
+        f, t = times(t_from, t_to)
+        with pool.connection() as conn:
+            rules = authorization.as_reader(conn, c.device_id)
+            known(conn, source=source)              # 不许这台设备看的和从没收到过的，回答一样
+            return coverage.report(conn, [(s, k) for s, k in coverage.known(conn)
+                                          if (source is None or s == storable(source)) and (kinds is None or k in kinds)], rules, f, t)
 
     @app.get("/v1/search")
     def get_search(q: str, kinds: list[str] | None = Depends(_kinds), source: Given = None,

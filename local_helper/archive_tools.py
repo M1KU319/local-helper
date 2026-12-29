@@ -7,7 +7,7 @@ from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import Field, FiniteFloat
 
-from . import authorization, erase, ingest, operations, query
+from . import authorization, coverage, erase, ingest, operations, query
 from .blobstore import blob_key
 from .contracts import Conflict, Contract
 from .tool_schema import Tool
@@ -155,6 +155,14 @@ class Sync(Contract):
     dimensions: int | None
 
 
+class Covered(Contract):
+    """Name the pairs, or leave streams out for every pair this grant may see.
+    start and end are event times: ISO-8601, inclusive start and exclusive end. No offset means UTC."""
+    streams: list[Source] | None = Field(default=None, min_length=1, max_length=coverage.PAIRS)
+    start: str | None = None
+    end: str | None = None
+
+
 class Step(Contract):
     step: str
     done: bool
@@ -176,12 +184,17 @@ def _allowed(source, kind):
             and not kind.startswith("errand."))
 
 
+def _permitted(call, source, kind):
+    """The answer is the same whether or not there is such a source."""
+    if not _allowed(source, kind):
+        raise Conflict("scope_denied", retryable=False)
+    call.require(target(source, kind))
+    if authorization.load(call.conn).refusal(source, authorization.ACCESS, call.device_id):
+        raise Conflict("scope_denied", retryable=False)
+
+
 def _stream(call, req):
-    if not _allowed(req.source, req.kind):
-        raise Conflict("scope_denied", retryable=False)
-    call.require(target(req.source, req.kind))
-    if authorization.load(call.conn).refusal(req.source, authorization.ACCESS, call.device_id):
-        raise Conflict("scope_denied", retryable=False)
+    _permitted(call, req.source, req.kind)
     row = call.conn.execute(
         "SELECT max(greatest(seq,erased_by,image_erased_by)) AS watermark,"
         " max(t_received) FILTER (WHERE NOT gone) AS received, max(t_event) FILTER (WHERE NOT gone) AS latest_event"
@@ -230,6 +243,28 @@ def _sync(call, req):
                 dimensions=query._chunks_dim(call.conn) if vector else None)
 
 
+def _interval(req):
+    try:
+        start, end = query.parse_time(req.start), query.parse_time(req.end)
+    except (ValueError, OverflowError, OSError):
+        raise Conflict("invalid_time") from None
+    if start and end and end <= start:
+        raise Conflict("invalid_interval")
+    return start, end
+
+
+def _coverage(call, req):
+    start, end = _interval(req)
+    if req.streams is None:
+        pairs = [(s, k) for s, k in coverage.known(call.conn)
+                 if _allowed(s, k) and (call.targets is None or target(s, k) in call.targets)]
+    else:
+        pairs = list(dict.fromkeys((s.source, s.kind) for s in req.streams))
+        for pair in pairs:
+            _permitted(call, *pair)
+    return coverage.report(call.conn, pairs, authorization.load(call.conn), start, end)
+
+
 def _search(conn, request, **filters):
     if isinstance(request, FullText):
         if not request.text.strip():
@@ -245,12 +280,7 @@ def _search(conn, request, **filters):
 
 
 def _page(call, req):
-    try:
-        start, end = query.parse_time(req.start), query.parse_time(req.end)
-    except (ValueError, OverflowError, OSError):
-        raise Conflict("invalid_time") from None
-    if start and end and end <= start:
-        raise Conflict("invalid_interval")
+    start, end = _interval(req)
     conn, stream = call.conn, _stream(call, req)
     index, result = None, Record
     if isinstance(req, Search):
@@ -364,8 +394,8 @@ def tools(blobs):
     scope = {"unknown_source": "Select a source and kind from records.sources.", "erased": "Request a fresh view."}
     stale = {**scope, "not_found": "Read the current record and attachment list.", "stale": "Request the new version."}
     page = {"invalid_cursor": "Use next with unchanged scope and selection.", "stale_cursor": "Restart this selection."}
-    window = {**scope, **page, "invalid_time": "Use ISO-8601 timestamps.", "invalid_interval": "end must follow start.",
-              "stale_index": "The index is behind the ledger. Inspect sync.status and retry after projection."}
+    interval = {"invalid_time": "Use ISO-8601 timestamps.", "invalid_interval": "end must follow start."}
+    window = {**scope, **page, **interval, "stale_index": "The index is behind the ledger. Inspect sync.status and retry after projection."}
     return [
         Tool("records.sources", "List authorized source/kind pairs. Separate adapters serve mail and secretary data.",
              Paging, Items[Stream], _local(_sources), resource="records", errors=page, evidence=("items",)),
@@ -385,6 +415,10 @@ def tools(blobs):
              evidence=("items", "indexed_through", "stream")),
         Tool("sync.status", "Source freshness and projection checkpoints. A missing index has not been built.",
              Source, Sync, _local(_sync), resource="sync", errors=scope, evidence=("stream", "indexes")),
+        Tool("sync.coverage", "What the collectors read, what is missing and what is held, per source and kind. Null and an empty"
+             " scans list mean unknown. A time is covered only if every scan lists it in observed. A lost_items number is what the collector stated, not proof."
+             " start and end cut observed and gaps, and select the items that records, files and file_bytes count. All else is not about that time.",
+             Covered, coverage.Report, _local(_coverage), resource="sync", errors=interval, evidence=("items", "as_of")),
         Tool("jobs.status", "Inspect recorded steps of a current ledger version. Empty means no retained step, not completion.",
              Reference, Job, _local(_jobs), resource="jobs", errors=stale, evidence=("seq", "steps")),
     ]
