@@ -996,6 +996,42 @@ def test_the_operator_says_which_repository_a_source_stands_for(ledger, repo, tm
     stops(ledger, other, "以前收过的提交一个都不在")
 
 
+@pytest.mark.parametrize("known", [False, True], ids=["new source", "known source"])
+def test_an_empty_path_is_refused_before_anything_is_asked_or_read(ledger, repo, steps, tmp_path, monkeypatch, capsys, known):
+    """A quoted variable that was never set. Path("") is the working directory, here a repository that nobody named."""
+    chosen = Repo(tmp_path / "chosen")
+    if known:
+        run(ledger, chosen)                                     # allowed and confirmed. No commit yet: nothing received that another repository could lack
+    repo.commit("not chosen")
+    monkeypatch.chdir(repo.path)
+    monkeypatch.setattr(git_history, "Client", lambda url, token: ledger.client(token))
+    monkeypatch.setenv("LOCAL_HELPER_URL", "http://ledger.invalid")
+    monkeypatch.setenv("LOCAL_HELPER_TOKEN", "device-a")
+    before = json.dumps([ledger.cursors, versions(ledger, "git.refs"), sorted(ledger.files)])
+    steps.clear()
+    with pytest.raises(NotNow, match="仓库的路径是空的") as e:
+        sync(ledger.client(), SOURCE, "", NOW, DAY)
+    assert git_history.main([SOURCE, ""]) == 1 and capsys.readouterr().err == f"{e.value}\n"
+    assert steps == [] and json.dumps([ledger.cursors, versions(ledger, "git.refs"), sorted(ledger.files)]) == before and commits(ledger) == {}
+
+    assert counts(run(ledger, chosen)) == (0 if known else 1, 0, 0)
+    monkeypatch.chdir(chosen.path)
+    assert git_history.main([SOURCE, "."]) == 0 and json.loads(capsys.readouterr().out)["new"] == 0
+    assert commits(ledger) == {} and not [s for s in steps if s.startswith(str(repo.path))]
+
+
+@pytest.mark.parametrize("path", [".", " ", "~", "''"])
+def test_a_path_means_what_is_written(ledger, tmp_path, monkeypatch, path):
+    """The working directory when it is named. A blank, a tilde and quotes are names of folders, and the repository around them is another one."""
+    here = Repo(tmp_path / "here")
+    here.commit("here")
+    named = here if path == "." else Repo(here.path / path)
+    a = named.commit("named")
+    monkeypatch.chdir(here.path)
+    run(ledger, Path(path))
+    assert a in commits(ledger) and set(commits(ledger)) == set(named.git("rev-list", "--all").split())
+
+
 def test_a_new_token_compares_nothing(ledger, repo):
     a = repo.commit("a")
     repo.git("branch", "side")

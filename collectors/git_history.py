@@ -404,7 +404,9 @@ def _collect(repo: Repository, stream: Stream, now_ms: int, today: str) -> dict:
 
 def sync(client: Client, source: str, path: str, now_ms: int, today: str) -> dict:
     """读一遍 path 这个仓库。返回新的、一样的、拒收的、没收成的、丢了的各几条。读不了：位置不动，原因写进 down，抛 NotNow。
-    没准的（UploadError 403）、待定的（Pending）在碰仓库以前就停。"""
+    没准的（UploadError 403）、待定的（Pending）在碰仓库以前就停。path 是空的，连服务器也不问，书签不动。"""
+    if not path:                                                        # Path("") 是当前文件夹：没写明的仓库。要读当前文件夹，写明 .
+        raise NotNow(f"{source}：仓库的路径是空的。要读当前文件夹，写 .")
     # 编号是内容的指纹，在哪个仓库都指同一个提交：哪一个库是固定的词，以前的编号永远算数，认这条流用不着看仓库。
     # 这不说明 path 还是那个仓库：那由写命令的人定，_collect 只挡以前的提交一个都不在的
     stream = open_stream(client, source, STREAM, Found("git", "git", lambda position: True), today)
