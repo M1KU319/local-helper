@@ -400,10 +400,11 @@ def test_a_name_that_cannot_be_stored_is_not_the_name_without_that_sign(env, wro
     (code, text), = {ask(source=source), ask(source=SOURCE, kind=kind), ask(kind=kind)}
     assert code == 422 and not [x for x in (SOURCE, KIND, "records", "\\u0000") if x in text]
     good = dict(source=SOURCE, kind=KIND)
-    for streams in ([{**good, "source": source}], [{**good, "kind": kind}], [good, {**good, "source": source}]):
+    named, no_kind = {"path": ["streams"], "error": "value_error"}, {"path": ["streams", 0, "kind"], "error": "string_pattern_mismatch"}
+    for streams, why in (([{**good, "source": source}], named), ([{**good, "kind": kind}], no_kind), ([good, {**good, "source": source}], named)):
         got = c.call(TOOL, {"streams": streams})
         assert (got.state, got.code, got.data) == ("failed", "invalid_schema", None)
-        assert got.evidence["fields"] == [{"path": ["streams"], "error": "value_error"}] and SOURCE not in repr(got) and KIND not in repr(got)
+        assert got.evidence["fields"] == [why] and SOURCE not in repr(got) and KIND not in repr(got)
     # the controls: the exact name on both, and one that is unknown
     assert one(env)["records"] == 1 and by_tool(c, (SOURCE, KIND)) == by_api(env, source=SOURCE, kind=KIND)
     unknown = ask(source="mac:never-seen")
@@ -688,6 +689,30 @@ def test_streams_that_share_an_entry_are_told_by_the_grant(env):
     assert c.call(TOOL, {"streams": [dict(source=SOURCE, kind="example.mark")]}).code == "scope_denied"
     decide(env, SOURCE, ACCESS, tools, REVOKE)
     assert by_tool(c)["items"] == []
+
+
+def test_a_grant_reaches_no_pair_that_only_shares_its_text(env):
+    """The text of a grant joins kind and source by a colon. With a colon in the kind another source would have the same text, and even an
+    empty report would say whether that one is collected."""
+    from local_helper.mcp_tools import LocalTools
+
+    short = SOURCE.partition(":")[2]
+    state(env), state(env, short)
+    c, _ = scoped(env, [TOOL], targets=[archive_tools.target(SOURCE, KIND)])
+    good, bad = dict(source=SOURCE, kind=KIND), dict(source=short, kind=KIND + ":mac")
+    assert archive_tools.target(**bad) == archive_tools.target(**good)
+    for streams, n in (([bad], 0), ([good, bad], 1)):
+        got = c.call(TOOL, {"streams": streams})
+        assert (got.state, got.code, got.data) == ("failed", "invalid_schema", None)
+        assert got.evidence["fields"] == [{"path": ["streams", n, "kind"], "error": "string_pattern_mismatch"}] and short not in repr(got)
+        assert anyio.run(LocalTools(c).call_tool, TOOL, {"args": {"streams": streams}}).is_error
+    for streams in ([{**good, "source": short}], [good, {**good, "source": short}]):       # a pair that is there, and is not granted
+        assert c.call(TOOL, {"streams": streams}).code == "scope_denied"
+    never = ("mac:never-seen:a", KIND)                             # the controls: the pair of the grant, and one that was never seen
+    assert [i["source"] for i in by_tool(c, (SOURCE, KIND))["items"]] == [SOURCE]
+    c, _ = scoped(env, [TOOL], targets=[archive_tools.target(*never)])
+    item, = by_tool(c, never)["items"]
+    assert {k: item[k] for k in UNKNOWN} == UNKNOWN
 
 
 def test_through_mcp_with_an_explicit_grant(env):

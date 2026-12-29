@@ -582,6 +582,53 @@ def test_a_pair_outside_the_grant_is_refused_although_the_device_may_read_it(ask
             ask([pair], decisions=ALL)
 
 
+def in_ledger(kind) -> bool:
+    """Whether the server's own parser takes a record of this kind."""
+    line = dict(source=SOURCE, kind=kind, ext_id="a", t_event_ms=T, payload={})
+    try:
+        ingest.parse_batch(json.dumps(line).encode(), 100_000)
+    except ingest.BatchError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("kind", [
+    KIND + ":mac", "email:x", "chat.fact:x", ":", KIND + ":", "k" * 101, "", " ", " " + KIND, KIND + " ", "example visit", KIND + "\n", KIND + "\t",
+    "Example.visit", "EMAIL", "example/visit", "example.visité", "example.visit\uff11", "*",
+], ids=ascii)
+def test_what_is_no_kind_names_no_pair(ask, kind):
+    """The rule is the one of the ledger, and it is asked before anything else: alone or next to a good pair, whatever may be read, the whole
+    request is refused as it came, and nothing is counted."""
+    assert not in_ledger(kind)
+    good, bad = (SOURCE, KIND), (SOURCE, kind)
+    for streams, n in (([bad], 0), ([good, bad], 1), ([bad, good], 0), ([("mac:never-seen", kind)], 0)):
+        for access in ({}, {"decisions": ALL}, {"decisions": {}}, {"decisions": ALL, "targets": [archive_tools.target(*bad)]}):
+            with pytest.raises(ValidationError) as e:
+                ask(streams, **access)
+            assert [(x["loc"], x["type"]) for x in e.value.errors()] == [(("streams", n, "kind"), "string_pattern_mismatch")]
+    assert ask.counted == [] and ask([good]) == [good]                # the control
+
+
+def test_a_grant_is_for_one_pair(ask):
+    """Its text joins kind and source by a colon. A source may have colons of its own and a kind has none, so no other pair has the same text."""
+    short, source = SOURCE.partition(":")[2], "mac:" + SOURCE
+    granted = [archive_tools.target(SOURCE, KIND)]
+    assert archive_tools.target(short, KIND + ":mac") in granted      # what a kind with a colon would reach
+    with pytest.raises(ValidationError):
+        ask([(short, KIND + ":mac")], targets=granted, decisions=ALL)
+    for pair in ((short, KIND), (source, KIND), (SOURCE, "example.mark")):       # the names it could be taken for: valid, and not granted
+        for streams in ([pair], [(SOURCE, KIND), pair]):
+            with pytest.raises(Conflict, match="scope_denied"):
+                ask(streams, targets=granted, decisions=ALL)
+    assert ask.counted == []
+    # the controls: every name exactly as it is, also one that was never seen, and the longest kind
+    pairs = [(s, k) for s in (short, SOURCE, source, "mac:a:b:", "mac:never-seen") for k in (KIND, "example", "a_b-c.9", "k" * 100)]
+    texts = [archive_tools.target(*p) for p in pairs]
+    assert len(set(texts)) == len(pairs) and all(in_ledger(k) for _, k in pairs)
+    assert ask(pairs, targets=texts, decisions=ALL) == pairs
+    assert [ask([p], targets=[t], decisions=ALL) for p, t in zip(pairs, texts)] == [[p] for p in pairs]
+
+
 def test_the_request_and_the_tool():
     tool, = [t for t in archive_tools.tools(None) if t.name == "sync.coverage"]
     assert (tool.scope, tool.effect, tool.output) == ("read", "read", coverage.Report)
@@ -891,10 +938,11 @@ def test_a_name_that_cannot_be_stored_is_not_the_name_without_that_sign(surfaces
     assert code == 422 and json.loads(text).keys() == {"detail"} and not [x for x in (SOURCE, OTHER, KIND, "\\u0000", "\x00") if x in text]
     tool, = [t for t in archive_tools.tools(None) if t.name == TOOL]
     good = dict(source=SOURCE, kind=KIND)
-    for streams in ([{**good, "source": source}], [{**good, "kind": kind}], [good, {**good, "source": source}]):
+    named, no_kind = (("streams",), "value_error"), (("streams", 0, "kind"), "string_pattern_mismatch")
+    for streams, why in (([{**good, "source": source}], named), ([{**good, "kind": kind}], no_kind), ([good, {**good, "source": source}], named)):
         with pytest.raises(ValidationError) as e:                  # the host tells the path and the type of these, as for every bad argument
             tool.params.model_validate({"streams": streams})
-        assert [(x["loc"], x["type"]) for x in e.value.errors()] == [(("streams",), "value_error")]
+        assert [(x["loc"], x["type"]) for x in e.value.errors()] == [why]
     # the controls: the exact name, one that is unknown, a kind that is unknown, and nothing given
     for code, given in s.ask(SOURCE, kind=KIND):
         assert code == 200 and [(i["source"], i["kind"]) for i in json.loads(given)["items"]] == [(SOURCE, KIND)]

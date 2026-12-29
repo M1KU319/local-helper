@@ -11,6 +11,7 @@ from . import authorization, coverage, erase, ingest, operations, query
 from .blobstore import blob_key
 from .client import storable
 from .contracts import Conflict, Contract
+from .observed import Kind
 from .tool_schema import Tool
 from .projections import errand
 from .time_values import TIME_ERRORS, zone
@@ -156,10 +157,15 @@ class Sync(Contract):
     dimensions: int | None
 
 
+class Pair(Source):
+    """A source and a kind by their exact names."""
+    kind: Kind          # as the ledger takes it, so without a colon: the target() of a pair is that of no other
+
+
 class Covered(Contract):
     """Name the pairs, or leave streams out for every pair this grant may see.
     start and end are event times: ISO-8601, inclusive start and exclusive end. No offset means UTC."""
-    streams: list[Source] | None = Field(default=None, min_length=1, max_length=coverage.PAIRS)
+    streams: list[Pair] | None = Field(default=None, min_length=1, max_length=coverage.PAIRS)
     start: str | None = None
     end: str | None = None
 
@@ -167,9 +173,9 @@ class Covered(Contract):
     @classmethod
     def as_named(cls, streams):
         """A name the ledger cannot hold is nobody's. It is refused as it is, never cleaned into another one."""
-        names = [name for s in streams or () for name in (s.source, s.kind)]
+        names = [s.source for s in streams or ()]
         if storable(names) != names:
-            raise ValueError("a source or kind cannot be stored")
+            raise ValueError("a source cannot be stored")
         return streams
 
 
