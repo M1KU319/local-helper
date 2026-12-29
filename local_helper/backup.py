@@ -46,6 +46,9 @@ Who may touch a run, and when its payload may go:
 - Whose a payload file is, only two things prove (``_owns_payload``): this very process wrote that file and it has not changed since, or
   it reads back byte for byte as the run's own manifest says. A name proves nothing, whatever its form. Unless all of the payload is
   proven, none of it is removed.
+- A new file takes a name only if nobody has it, in one step (``_Media.publish``), so somebody else's bytes stay, however late they came, and
+  the run fails. Only state.json, current.json and publish.json are ever written anew. Whose they are is asked first, and from then until the
+  rename only the destination lock protects them, which binds this tool and nobody else. No other program may write to the destination.
 - Whose a report beside the payload is, state.json says too (``_has_report``): it records the report's SHA-256 before the report is
   written, over nothing (``_file_report``). A retry keeps the report that is recorded and writes one that is missing. Any other file of
   that name stops it with nothing changed, like every unknown file beside a payload, until somebody has looked at it.
@@ -1063,6 +1066,7 @@ _OS_FAILURES: Mapping[int, tuple[str, str]] = {
     errno.EDQUOT: ("INSUFFICIENT_SPACE", "Destination media ran out of free space."),
     errno.ELOOP: ("UNSAFE_DESTINATION_ENTRY", "Refusing a symlinked destination entry."),
     errno.EEXIST: ("UNSAFE_DESTINATION_ENTRY", "Something else took the name of a new destination entry; it was left unchanged."),
+    errno.ENOTSUP: ("UNSUPPORTED_DESTINATION", "The destination's file system lacks what safe writing needs, such as hard links."),
     errno.ESTALE: ("DESTINATION_REPLACED", "The chosen destination's name now leads to another directory; nothing was written to it."),
 }
 
@@ -1252,7 +1256,7 @@ class _Media:
 
     # Changing.
     def write(self, rel: str, chunks: Iterable[bytes], *, tmp: str = ".tmp-", durable: bool = True, new: bool = False) -> _WrittenArtifact:
-        """Write one file whole: a flushed temporary sibling, then a rename. new: over nothing, whoever has taken the name."""
+        """Write one file whole: a flushed temporary sibling that then gets the name. new: over nothing, however late somebody takes the name."""
         self.check()
         parent = rel.rpartition("/")[0]
         part = f"{parent}/{tmp}{secrets.token_hex(8)}".lstrip("/")
@@ -1267,9 +1271,7 @@ class _Media:
                 fp.flush()
                 os.fsync(fp.fileno())
                 self.made.add(_mark(os.fstat(fp.fileno())))
-            if new and self.exists(rel):
-                raise FileExistsError(errno.EEXIST, "name taken")
-            self.replace(part, rel)
+            (self.publish if new else self.replace)(part, rel)
             if durable:
                 self.sync(parent)
         except BaseException:
@@ -1308,6 +1310,16 @@ class _Media:
             raise
         finally:
             os.close(made)
+
+    def publish(self, src: str, dst: str) -> None:
+        """Give a finished file a name that nobody has. A link never replaces anything: either the name leads to the whole file, or it is taken.
+
+        A medium without links is refused, because a look at the name and then a rename would leave a gap. Cut off before its first name
+        goes, the file has both. That one is a leftover temporary like any other.
+        """
+        self.check()
+        os.link(src, dst, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
+        self.unlink(src)
 
     def replace(self, src: str, dst: str) -> None:
         self.check()
@@ -2377,11 +2389,13 @@ def _check_manifest(manifest: dict[str, Any], contract: InventoryContract, err: 
 
 def _verify_backup_dir(
     media: _Media, run: str, *, contract: InventoryContract, protection: ProtectionConfig | None = None,
-    states: Iterable[str] = ("verified",), clock: Callable[[], datetime] | None = None,
+    states: Iterable[str] = ("verified",), clock: Callable[[], datetime] | None = None, proven: dict[str, Any] | None = None,
 ) -> VerifyReport:
     """Read one run completely and compare it with its manifest. The only verification there is: every caller uses this one.
 
     states: which ones the run may be in. Asked for a verified backup and nothing else, it also wants the report that state.json records.
+    proven: takes the manifest that all of this was held against, for a caller who goes on with the run. Read again, it could be another one.
+    It counts only together with a report that is ok, and it never enters the report, which is sanitized.
     """
     now_utc = _format_utc(_now_utc(clock))
     states = tuple(states)
@@ -2538,12 +2552,14 @@ def _verify_backup_dir(
             err(failure.code, "verify_report.json", failure.summary)
 
     ok = not issues
+    if ok and proven is not None:
+        proven.update(manifest)
     return VerifyReport(ok, backup_id, observed_state, now_utc, volume_verified, files_checked, bytes_checked, None if ok else issues[0].code, tuple(issues), tuple(notices))
 
 
 def _verify_head(
     media: _Media, head: Mapping[str, Any], *, contract: InventoryContract,
-    protection: ProtectionConfig | None = None, clock: Callable[[], datetime] | None = None,
+    protection: ProtectionConfig | None = None, clock: Callable[[], datetime] | None = None, proven: dict[str, Any] | None = None,
 ) -> VerifyReport:
     """The whole proof of a head: its run reads back completely, and then still is exactly the one that the pointer names.
 
@@ -2551,7 +2567,7 @@ def _verify_head(
     make a good backup look bad. _check_head adds that current.json is this pointer.
     """
     run = f"verified/{head['backup_id']}"
-    report = _verify_backup_dir(media, run, contract=contract, protection=protection, clock=clock)
+    report = _verify_backup_dir(media, run, contract=contract, protection=protection, clock=clock, proven=proven)
     if report.ok:
         try:
             _prove_run_identity(media, run, head, ("verified",), "verify")
@@ -2583,8 +2599,9 @@ def verify_backup(
 
 def _verify_target(
     media: _Media, contract: InventoryContract, backup_id: str | None,
-    protection: ProtectionConfig | None, clock: Callable[[], datetime] | None, now_utc: str,
+    protection: ProtectionConfig | None, clock: Callable[[], datetime] | None, now_utc: str, proven: dict[str, Any] | None = None,
 ) -> VerifyReport:
+    """proven: as in _verify_backup_dir."""
     pub_exists, pub_doc = _read_publish_journal(media)
     pending_id = pub_doc["backup_id"] if pub_doc is not None and _is_journal(pub_doc, media.fp) else None
     extra_notices: list[str] = []
@@ -2623,9 +2640,9 @@ def _verify_target(
                 return _fail_verify("INVALID_BACKUP_STATE", "state.json", f"Backup is in '{other}' state and is not verified.", backup_id=target_id, state=other, verified_at_utc=now_utc)  # type: ignore[arg-type]
 
     if head is not None:
-        report = _verify_head(media, head, contract=contract, protection=protection, clock=clock)
+        report = _verify_head(media, head, contract=contract, protection=protection, clock=clock, proven=proven)
     else:
-        report = _verify_backup_dir(media, run, contract=contract, protection=protection, clock=clock)
+        report = _verify_backup_dir(media, run, contract=contract, protection=protection, clock=clock, proven=proven)
     return replace(report, notices=(*report.notices, *extra_notices)) if extra_notices else report
 
 
@@ -2885,8 +2902,8 @@ def create_backup(
                     media.bucket("writing", create=True)
                     with media.new_folder(run):
                         owned = True
-                        media.write_json(f"{run}/state.json", _state_doc(
-                            media.fp, run_id, "writing", stage="preflight", **begun, updated_at_utc=_format_utc(_now_utc(clock))))
+                        media.write(f"{run}/state.json", [_encode_json(_state_doc(
+                            media.fp, run_id, "writing", stage="preflight", **begun, updated_at_utc=_format_utc(_now_utc(clock))))], new=True)
                     _emit("preflight", run)
                     media.mkdir(f"{run}/payload")
                     with _source_io("SOURCE_ARCHIVE_UNAVAILABLE", "Source archive directory is missing or offline.", "consistent_point"):

@@ -7,6 +7,7 @@ the synthetic source, so each test can spoil exactly one fact. The SQL and pg_re
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -53,6 +54,17 @@ def take(ledger, raw: bytes) -> str:
 def attempt(status: str, new: int, same: int, *lines: dict) -> dict:
     """An upload as the expectations describe it."""
     return {"device_id": "dev_1", "batch": list(lines), "answer": {"status": status, "records": len(lines), "new": new, "same": same, "refused": 0}}
+
+
+def refusal(status: str, *lines: dict) -> dict:
+    """An upload that is refused. It is expected by its status alone."""
+    return {"device_id": "dev_1", "batch": list(lines), "answer": {"status": status}}
+
+
+def resuming(header: dict, new: dict, known: dict) -> dict:
+    """An upload with a bookmark that brings one record and repeats another."""
+    upload = attempt("stored", 1, 1, new, known)
+    return {**upload, "batch": [header, *upload["batch"]]}
 
 
 class Scratch:
@@ -219,7 +231,7 @@ def found(report: rehearsal.RehearsalReport) -> set[tuple[str, str]]:
 
 def quarantined(desk: Desk, report: rehearsal.RehearsalReport) -> None:
     """What holds for every result that was written: it says that it is quarantined, it is kept beside the copy, and it names nothing private."""
-    kept = json.loads((desk.target / rehearsal.REPORT).read_text("utf-8"))
+    kept = json.loads((desk.target / rehearsal.RESULT).read_text("utf-8"))
     assert kept == json.loads(json.dumps(report.to_dict())) and kept["quarantined"] is True and rehearsal.QUARANTINE in kept["notices"]
     for text in (json.dumps(kept, ensure_ascii=False), rehearsal.format_report(report)):
         assert not [word for word in (*CANARIES, OLD, RAIN, str(desk.root)) if word in text]
@@ -420,6 +432,37 @@ def test_an_old_batch_that_is_expected_to_be_stored_is_noticed(desk):
     old_batch_in(desk)
     report = desk.rehearse(expected={**desk.expected(), "uploads": [attempt("stored", 1, 1, AGAIN, LABEL)]})
     assert report.state == "mismatched" and found(report) == {("UPLOAD_ANSWER_MISMATCH", "expectations.uploads[0]")}, report
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_an_upload_that_the_bookmark_refuses_is_an_answer_like_any_other(desk, monkeypatch, swapped):
+    """PostgresScratch asks the bookmark rule of ingest itself; only the rest of taking a batch in is a stand-in."""
+    desk.backup()
+    kept, known = {"synthetic": {"page": 3, "feed": {"conditional": True}}}, {bt.batch_sha256: {} for bt in desk.snapshot.batches}
+    resumed, seen = {"page": 4, "feed": {"conditional": True}}, ingest.bookmark_version(kept, "synthetic")
+    def append_batch(conn, store, device_id, name, raw, limit):
+        if name in known:
+            return {"status": "duplicate", **known[name]}
+        header = ingest.parse_batch(raw, limit).header
+        ingest.check_bookmarks(header, kept)
+        kept.update(header["cursors"])
+        known[name] = {"records": 2, "new": 1, "same": 1, "refused": 0}
+        return {"status": "stored", **known[name]}
+    monkeypatch.setattr(ingest, "append_batch", append_batch)
+    scratch = rehearsal.PostgresScratch(GOOD, live_dsn=LIVE)
+    monkeypatch.setattr(scratch, "_open", lambda: nullcontext(SimpleNamespace(transaction=lambda **_: nullcontext())))
+    desk.scratch.upload = scratch.upload
+
+    refusals = ["BookmarkChanged", "BookmarkProtected"]
+    first, second = reversed(refusals) if swapped else refusals
+    uploads = [refusal(first, {"local_helper_batch": 2, "cursors": {"synthetic": resumed}, "if_cursors": {"synthetic": "0" * 64}}, NEXT),
+               refusal(second, {"local_helper_batch": 1, "cursors": {"synthetic": {"page": 4}}}, NEXT),
+               resuming({"local_helper_batch": 2, "cursors": {"synthetic": resumed}, "if_cursors": {"synthetic": seen}}, NEXT, AGAIN)]
+    report = desk.rehearse(expected={**desk.expected(), "uploads": uploads})
+    assert report.error_code is None and report.decisions_closed, report
+    assert found(report) == ({("UPLOAD_ANSWER_MISMATCH", f"expectations.uploads[{i}]") for i in (0, 1)} if swapped else set())       # each by its own name
+    assert report.state == ("mismatched" if swapped else "matched")
+    quarantined(desk, report)
 
 
 def old_batch_in(desk: Desk) -> None:
@@ -627,6 +670,67 @@ def test_a_folder_that_fills_up_during_the_checks_is_left_as_it_is(desk):
     assert {p.name for p in desk.target.iterdir()} == {"theirs", ".lock"}
 
 
+@contextmanager
+def before_the_write(path):
+    """Somebody else makes this file after the folder was found empty, before the rehearsal turns to it."""
+    write = backup._Media.write
+    def raced(media, rel, chunks, **more):
+        if str(path) == f"{media.path}/{rel}":
+            path.write_bytes(b"theirs")
+        return write(media, rel, chunks, **more)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(backup._Media, "write", raced)
+        yield
+
+
+@pytest.mark.parametrize("moment", [before_the_write, tb.arriving])
+@pytest.mark.parametrize("name", ["handfiles/habits.md", rehearsal.REPORT])
+def test_a_name_that_somebody_takes_in_the_empty_folder_stays_theirs(desk, name, moment):
+    """The folder was empty when it was checked. That does not make what lies there later the rehearsal's own, however late it came."""
+    desk.backup()
+    theirs = desk.target / name
+    with moment(theirs):
+        report = desk.rehearse()
+    refused(desk, report, "UNSAFE_DESTINATION_ENTRY")       # the database was not touched
+    assert theirs.read_bytes() == b"theirs" and not report.decisions_closed and rehearsal.NOT_CLOSED not in report.notices
+    assert not list(desk.target.rglob(".tmp-*"))
+    if name == rehearsal.REPORT:
+        assert {p.name for p in desk.target.iterdir()} == {rehearsal.REPORT, ".lock"}
+    else:
+        quarantined(desk, report)
+
+
+@pytest.mark.parametrize("moment", [before_the_write, tb.arriving])
+def test_a_result_whose_name_somebody_took_is_no_result(desk, moment):
+    desk.backup()
+    theirs = desk.target / rehearsal.RESULT
+    with moment(theirs):
+        report = desk.rehearse()
+    left_open(report)
+    assert report.error_code == "UNSAFE_DESTINATION_ENTRY" and theirs.read_bytes() == b"theirs" and desk.scratch.calls.count("shut") == 1
+    cut_off(desk.target)
+
+
+@pytest.mark.parametrize("change", [lambda p: p.write_bytes(b"theirs"), lambda p: (p.unlink(), p.write_bytes(b"theirs"))], ids=["written over", "another file"])
+def test_the_first_report_is_never_written_again(desk, change):
+    """Whatever becomes of it during the run, the result does not go there."""
+    desk.backup()
+    first = desk.target / rehearsal.REPORT
+    desk.scratch.before["search"] = lambda: change(first)
+    report = desk.rehearse()
+    assert report.state == "matched" and first.read_bytes() == b"theirs"
+    quarantined(desk, report)
+
+
+def test_a_target_without_links_is_refused_before_the_database_is_touched(desk, monkeypatch):
+    desk.backup()
+    def link(*_, **__):
+        raise OSError(errno.ENOTSUP, "synthetic")
+    monkeypatch.setattr(os, "link", link)
+    refused(desk, desk.rehearse(), "UNSUPPORTED_DESTINATION")
+    assert {p.name for p in desk.target.iterdir()} == {".lock"}
+
+
 @pytest.mark.parametrize("damage, code", [
     (lambda run, dest: tb._flip_single_byte(run / backup.DB_RELPATH), "ARTIFACT_CORRUPTED"),
     (lambda run, dest: (run / "payload/handfiles/habits.md").unlink(), "ARTIFACT_MISSING"),
@@ -659,6 +763,30 @@ def test_a_backup_that_changes_after_its_verification_is_not_restored(desk):
     report = desk.rehearse()
     assert (report.error_code, report.stage, desk.scratch.calls) == ("BACKUP_CHANGED", "files", ["require_blank"])
     quarantined(desk, report)
+
+
+@pytest.mark.parametrize("backup_id", [None, "bk-a"], ids=["current", "named"])
+def test_the_manifest_that_was_verified_is_the_one_that_is_used(desk, monkeypatch, backup_id):
+    """Whatever stands in its place afterwards was not verified, so nothing of it may get into the result."""
+    desk.backup()
+    manifest, verify = desk.dest / "verified/bk-a/manifest.json", backup._verify_target
+    doc = json.loads(manifest.read_text("utf-8"))
+    proven, later = doc["consistent_point"]["snapshot_at_utc"], "2028-07-06T04:32:11Z"
+    doc["consistent_point"]["snapshot_at_utc"] = later
+    def then_changed(*args, **more):
+        checked = verify(*args, **more)
+        manifest.write_text(json.dumps(doc), "utf-8")
+        return checked
+    monkeypatch.setattr(backup, "_verify_target", then_changed)
+    report = desk.rehearse(backup_id=backup_id)
+    assert (report.state, report.mismatches, report.snapshot_at_utc) == ("matched", (), proven), report
+    assert later in manifest.read_text("utf-8") and later not in json.dumps(report.to_dict())
+    quarantined(desk, report)
+
+    monkeypatch.setattr(backup, "_verify_target", verify)       # and the next run finds the change
+    desk.scratch, other = Scratch(desk), desk.root / "target_2"
+    other.mkdir()
+    refused(desk, desk.rehearse(backup_id=backup_id, target_dir=other), "MANIFEST_CORRUPTED")
 
 
 # ───────────── Expectations ─────────────
@@ -788,7 +916,8 @@ def test_a_second_interruption_while_closing_claims_nothing(desk):
 def cut_off(folder) -> None:
     """What stays on disk of a run that could not write its result: it expects the worst."""
     kept = json.loads((folder / rehearsal.REPORT).read_text("utf-8"))
-    assert (kept["state"], kept["decisions_closed"], kept["quarantined"]) == ("restoring", False, True) and {rehearsal.QUARANTINE, rehearsal.NOT_CLOSED} <= set(kept["notices"])
+    assert (kept["state"], kept["decisions_closed"], kept["quarantined"]) == ("restoring", False, True)
+    assert {rehearsal.QUARANTINE, rehearsal.BEGUN, rehearsal.NOT_CLOSED} <= set(kept["notices"])
 
 
 def test_a_database_that_could_not_be_closed_is_said_to_be_open(desk):

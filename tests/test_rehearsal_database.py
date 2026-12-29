@@ -2,6 +2,8 @@
 
 Two disposable databases: the test database of testdb.py is the source, and a second one named after it, with _rehearsal at the end, is the target.
 testdb.create makes the second one once, which needs the local administrator like every new test database. All content is synthetic.
+Both belong to this process until it ends, and only testdb.py empties them. testdb.vacate leaves no connection to the target, because a
+rehearsal refuses a database that anybody else is connected to.
 test_rehearsal.py holds the rules that need no database.
 """
 
@@ -9,7 +11,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import time
 
 import psycopg
 import pytest
@@ -17,7 +18,7 @@ import testdb
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
-from test_rehearsal import SEEDED, attempt
+from test_rehearsal import SEEDED, attempt, refusal, resuming
 from testdb import DSN
 
 from local_helper import authorization, backup, blobstore, handfile, ingest, rehearsal
@@ -54,7 +55,6 @@ def build(version: int) -> None:
         return testdb.fresh(DSN)
     testdb.reset(DSN)
     with psycopg.connect(DSN) as conn:
-        conn.execute("DROP SCHEMA IF EXISTS public_visible CASCADE")
         conn.execute("CREATE TABLE schema_migrations (version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
         for number, script in SCRIPTS.items():
             if number <= version:
@@ -139,6 +139,7 @@ class Source:
             "cursors": {"synthetic": {"page": 2}},
             "grants": {"devices": [["dev_1", False], ["dev_2", True], *SEEDED], "tokens": [[LIVE, "dev_1", ["read"], False], [REVOKED, "dev_2", ["read"], True]],
                        "tool_access": [[LIVE, revision, ["search"], None, True, False, None]], **(decisions if self.decides else {})},
+            # One record that is new and two that the backup holds. Each is there once, so the two that count as the same can only be the restored ones.
             "uploads": [{"device_id": "dev_1", "answer": {"status": "stored", "records": 3, "new": 1, "same": 2, "refused": 0}, "batch": [
                 {"local_helper_batch": 1, "cursors": {"synthetic": {"page": 3}}}, line("next", "tomorrow", DAY_2 + 1), line("rain", "天气预报", DAY_1),
                 line("trip", "hotel new plan", DAY_2, blobs=[{"sha256": self.picture}])]}],
@@ -152,22 +153,12 @@ class Source:
                                   protection=self.protection, live=backup.BackupSources(self.root / "archive", self.hand), repo_root=self.root / "repo")
 
 
-def quiet() -> None:
-    """Wait until nobody is connected to the target. A closed connection stays listed for a moment, and a rehearsal refuses a database in use."""
-    with psycopg.connect(DSN, autocommit=True) as conn:
-        for _ in range(100):
-            if not conn.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = %s AND usesysid IS NOT NULL", (NAME,)).fetchone()[0]:
-                return
-            time.sleep(0.05)
-    raise AssertionError(f"somebody is still connected to {NAME}")
-
-
 def run(*statements: str) -> None:
     """Change the target database."""
     with psycopg.connect(TARGET, autocommit=True) as conn:
         for statement in statements:
             conn.execute(statement)
-    quiet()
+    testdb.quiet(TARGET)
 
 
 def content(dsn: str) -> dict[str, list]:
@@ -181,7 +172,8 @@ def content(dsn: str) -> dict[str, list]:
 @pytest.fixture()
 def blank():
     testdb.create(TARGET)
-    run("DROP SCHEMA IF EXISTS public_visible CASCADE", "DROP SCHEMA public CASCADE", "CREATE SCHEMA public", f"REVOKE CONNECT ON DATABASE {NAME} FROM PUBLIC")
+    testdb.vacate(TARGET)
+    run(f"REVOKE CONNECT ON DATABASE {NAME} FROM PUBLIC")
     return rehearsal.PostgresScratch(TARGET, live_dsn=DSN)
 
 
@@ -241,6 +233,24 @@ def test_the_receipt_of_an_old_batch_is_no_proof_that_uploads_go_on(source, blan
         assert not list(source.target.iterdir()) and content(TARGET) == {}
     else:
         assert report.decisions_closed and content(TARGET)["records"] == content(DSN)["records"] and content(TARGET)["batches"] == content(DSN)["batches"]
+
+
+def test_uploads_go_on_from_the_restored_bookmark_and_no_other(source, blank):
+    """A collector that saw another version of the bookmark, or does not know that it has a condition, is refused as ingest refuses it.
+    The same transaction then still takes in the one that goes on properly, with a record that the backup holds and one that is new."""
+    kept, moved = {"page": 3, "feed": {"conditional": True, "at": 3}}, {"page": 4, "feed": {"conditional": True, "at": 4}}
+    source.take([{"local_helper_batch": 1, "cursors": {"synthetic": kept}}, AGAIN])
+    source.backup()
+    before = content(DSN)
+    def seen(cursor: dict) -> dict:
+        return {"synthetic": ingest.sha256_hex(ingest.canonical(cursor))}
+    report = source.rehearse(blank, cursors={"synthetic": kept}, uploads=[
+        refusal("BookmarkChanged", {"local_helper_batch": 2, "cursors": {"synthetic": moved}, "if_cursors": seen({"page": 2})}, NEXT),
+        refusal("BookmarkProtected", {"local_helper_batch": 1, "cursors": {"synthetic": {"page": 4}}}, NEXT),
+        resuming({"local_helper_batch": 2, "cursors": {"synthetic": moved}, "if_cursors": seen(kept)}, NEXT, AGAIN)])
+    assert (report.state, report.mismatches, report.error_code, report.decisions_closed) == ("matched", (), None, True), report
+    assert rehearsal.QUARANTINE in report.notices and not list((source.target / "archive/tmp").iterdir())
+    assert all(content(TARGET)[t] == before[t] for t in ("records", "batches", "sources")) and content(DSN) == before
 
 
 def projected(dsn: str) -> dict[str, list]:
@@ -326,37 +336,44 @@ def test_what_is_wrong_in_the_restored_database_is_found_there(source, blank, mo
     assert not any(i.code in ("RESTORED_FILE_MISMATCH", "EXPECTED_FILE_MISMATCH") for i in report.mismatches), report       # only the database was damaged
 
 
-def test_a_restored_database_without_a_guard_or_a_synonym_or_of_an_unknown_version_is_refused(source, blank, monkeypatch):
+@pytest.mark.parametrize("damage, code", [
+    ("DROP TRIGGER permissions_append_only ON permissions", "AUTHORIZATION_GUARD_MISMATCH"),
+    ("DELETE FROM synonyms WHERE alt = 'hotel'", "MISSING_SYNONYM_SEEDS"),
+    (f"INSERT INTO schema_migrations (version) VALUES ({LATEST + 1})", "UNSUPPORTED_SCHEMA_VERSION"),
+    (f"DELETE FROM schema_migrations WHERE version >= {SUPPORTED[0]}", "UNSUPPORTED_SCHEMA_VERSION"),
+])
+def test_a_restored_database_without_a_guard_or_a_synonym_or_of_an_unknown_version_is_refused(source, blank, monkeypatch, damage, code):
     source.backup()
     restore = blank.restore
-    for i, (damage, code) in enumerate((("DROP TRIGGER permissions_append_only ON permissions", "AUTHORIZATION_GUARD_MISMATCH"),
-                                        ("DELETE FROM synonyms WHERE alt = 'hotel'", "MISSING_SYNONYM_SEEDS"),
-                                        (f"INSERT INTO schema_migrations (version) VALUES ({LATEST + 1})", "UNSUPPORTED_SCHEMA_VERSION"),
-                                        (f"DELETE FROM schema_migrations WHERE version >= {SUPPORTED[0]}", "UNSUPPORTED_SCHEMA_VERSION"))):
-        run("DROP SCHEMA IF EXISTS public_visible CASCADE", "DROP SCHEMA public CASCADE", "CREATE SCHEMA public")
-        monkeypatch.setattr(blank, "restore", lambda dump, damage=damage: (restore(dump), run(damage)))
-        source.target = source.root / f"target_{i}"
-        source.target.mkdir()
-        report = source.rehearse(blank)
-        assert (report.state, report.error_code, report.decisions_closed) == ("failed", code, True)
+    monkeypatch.setattr(blank, "restore", lambda dump: (restore(dump), run(damage)))
+    report = source.rehearse(blank)
+    assert (report.state, report.error_code, report.decisions_closed) == ("failed", code, True)
 
 
-@pytest.mark.parametrize("change, undo, code", [
-    ("CREATE TABLE x (y int)", "DROP TABLE x", "OCCUPIED"), ("CREATE FUNCTION x() RETURNS int LANGUAGE sql AS 'SELECT 1'", "DROP FUNCTION x()", "OCCUPIED"),
-    ("CREATE SCHEMA x", "DROP SCHEMA x", "OCCUPIED"), (f"GRANT CONNECT ON DATABASE {NAME} TO PUBLIC", f"REVOKE CONNECT ON DATABASE {NAME} FROM PUBLIC", "NOT_ISOLATED"),
+def refused(scratch: rehearsal.PostgresScratch, code: str) -> None:
+    with pytest.raises(backup.BackupFailure) as failure:
+        scratch.require_blank()
+    assert failure.value.code == f"TARGET_DATABASE_{code}"
+
+
+@pytest.mark.parametrize("change, code", [
+    ("CREATE TABLE x (y int)", "OCCUPIED"), ("CREATE FUNCTION x() RETURNS int LANGUAGE sql AS 'SELECT 1'", "OCCUPIED"), (f"GRANT CONNECT ON DATABASE {NAME} TO PUBLIC", "NOT_ISOLATED"),
 ])
-def test_a_database_that_is_not_blank_or_not_isolated_is_refused(blank, change, undo, code):
+def test_a_database_that_is_not_blank_or_not_isolated_is_refused(blank, change, code):
     blank.require_blank()
     run(change)
-    try:
-        with pytest.raises(backup.BackupFailure) as failure:
-            blank.require_blank()
-        assert failure.value.code == f"TARGET_DATABASE_{code}"
-    finally:
-        run(undo)
-    with psycopg.connect(TARGET), pytest.raises(backup.BackupFailure) as failure:
-        blank.require_blank()
-    assert failure.value.code == "TARGET_DATABASE_IN_USE"
+    refused(blank, code)
+
+
+def test_a_database_with_an_empty_schema_or_with_somebody_connected_is_refused(blank):
+    with testdb.one_more_schema(TARGET):
+        testdb.quiet(TARGET)
+        refused(blank, "OCCUPIED")
+    testdb.quiet(TARGET)
+    blank.require_blank()
+    testdb.quiet(TARGET)
+    with psycopg.connect(TARGET):
+        refused(blank, "IN_USE")
 
 
 def test_a_restore_that_was_committed_before_it_failed_is_not_called_closed(source, blank, monkeypatch):
@@ -364,7 +381,7 @@ def test_a_restore_that_was_committed_before_it_failed_is_not_called_closed(sour
     restore = blank.restore
     def cut_off(dump):
         restore(dump)
-        quiet()
+        testdb.quiet(TARGET)
         raise KeyboardInterrupt
     monkeypatch.setattr(blank, "restore", cut_off)
     report = source.rehearse(blank)
@@ -379,7 +396,7 @@ def test_a_dump_that_cannot_be_restored_leaves_the_database_blank(source, blank,
     with pytest.raises(backup.BackupFailure) as failure:
         blank.restore(broken)
     assert failure.value.code == "DB_RESTORE_FAILED"
-    quiet()
+    testdb.quiet(TARGET)
     blank.require_blank()
 
     restore = blank.restore
@@ -387,7 +404,7 @@ def test_a_dump_that_cannot_be_restored_leaves_the_database_blank(source, blank,
         try:
             restore(broken)
         finally:
-            quiet()
+            testdb.quiet(TARGET)
     monkeypatch.setattr(blank, "restore", refuse)
     report = source.rehearse(blank)
     assert (report.error_code, report.decisions_closed) == ("DB_RESTORE_FAILED", False) and rehearsal.NOT_CLOSED not in report.notices

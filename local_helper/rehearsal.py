@@ -27,14 +27,19 @@ What it is compared with:
 
   files is complete. versions are all versions of the record, the newest first. grants has the rows of every table in their key's order, the last
   two tables only from schema 36 on, and devices includes the ones that the migrations register themselves (dev_erase, dev_gateway, dev_secretary).
-  uploads are sent in this order; the answer to a refused one is only its status. Something new and something repeated have to be in uploads that
-  are answered stored, in one or in two. A batch from before the backup may be there too, but it only gets its old answer again, as a duplicate.
+  uploads are sent in this order; the answer to a refused one is only its status, such as BatchError or BookmarkChanged. Then all of them are
+  sent once more, and one that was refused has to be refused again. Something new and something repeated have to be in uploads that are answered
+  stored, in one or in two. A batch from before the backup may be there too, but it only gets its old answer again, as a duplicate.
   A search without q lists the records of that time.
   Values are compared as JSON with their types: true is not 1, and 100 is not 100.0. A number is written the way the database gives it back,
   so 100 and not 1e2.
 
 Order of a run, and why:
 - Everything is proven before anything is written: the expectations, the backup, the empty target folder and the empty target database.
+  The manifest that was proven is the one that is used, whatever stands in its place by then.
+- In the target folder nothing is ever written over. A name that somebody else has taken ends the run, however late they took it. The two
+  reports therefore have names of their own: rehearsal.json says that a run began and expects the worst, rehearsal-result.json how it ended.
+  Without the second the run was cut off, or its result could not be kept.
 - Uploads are tried in a transaction that is always rolled back, under the restored decisions. Then those decisions are closed, also when the
   run fails after the restore. The remaining steps only read or rebuild derived tables. Only the projectors that need no model run.
 - A restore that fails can still have been committed. Only a database that is blank again shows that it left nothing. Otherwise nothing more is
@@ -43,11 +48,13 @@ Order of a run, and why:
 - At the end the database and all files are read once more, which shows that the rehearsal itself left nothing behind.
 
 Limits:
-- An upload also counts as the same what it says twice itself or what an upload before it said. That it repeats something from the backup is for the
-  author of the expectations to see to.
+- An upload also counts as the same what it says twice itself or what an upload before it said. One new record sent twice therefore gives new 1
+  and same 1, without anything from the backup in it. That a record of the backup is repeated, once, is for the author of the expectations to see to.
 - It cannot see what was deleted or withdrawn after the backup. Its times do not include that step, so they are not the RTO of the inventory's §6.2.
 - The target database has to be empty, local, closed to PUBLIC and owned by an ordinary role, with the extension ``vector`` installed. That an
   address on this machine is not a tunnel to another one is for the operator to know.
+- No other program may write to the target folder. None can lose a file to the rehearsal, but one that changes a restored file is only noticed
+  if it does so before the last reading.
 - Restored files are readable text. The target volume must therefore be encrypted like the backup's. Where PostgreSQL keeps its data is not checked.
 """
 
@@ -83,12 +90,13 @@ from .errors import where
 from .projections import Ctx, request_replay, run_all
 from .projections.registry import REGISTRY
 
-REPORT = "rehearsal.json"
+REPORT, RESULT = "rehearsal.json", "rehearsal-result.json"       # that a run began, and how it ended
 # The projectors that need no model (docs/backup-inventory.md §6.2). The others would call one, so they never run here.
 DETERMINISTIC = ("timeseries", "screen_segments", "screen_video", "search", "events_jsonld", "events_calendar", "gateway_codes", "chat")
 QUARANTINE = ("quarantined: do not start any service on this copy. It does not know what was deleted or withdrawn after the backup; "
               "that comparison is #37, and it is still to be done.")
 NOT_RTO = "elapsed_seconds covers this rehearsal only. The step of #37 is missing, so it is not the RTO of docs/backup-inventory.md §6.2."
+BEGUN = f"begun: how this run ended is in {RESULT}. Without that file it was cut off, or its result could not be kept."
 NOT_CLOSED = "decisions_not_closed: the scratch database may hold restored data with open permissions. Do not use it; drop that database."
 
 Identity = tuple[str, str, str]
@@ -248,7 +256,7 @@ _DSN_REQUIRED = frozenset({"host", "port", "user", "dbname"})
 _DSN_ALLOWED = _DSN_REQUIRED | {"password", "passfile"}
 _REDIRECTS = ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS")      # libpq would follow these although the DSN says something else
 _DBNAME_RE = re.compile(r"[A-Za-z0-9_]{1,63}")
-_TOC_SCHEMA_RE = re.compile(r"\d+; \d+ \d+ SCHEMA - (\S+)(?: .*)?")
+_TOC_SCHEMA_RE = re.compile(r"\A\d+; \d+ \d+ SCHEMA - (\S+)(?: .*)?")
 
 # Everything somebody could have put there, except what belongs to an extension. 16384 is the first number that PostgreSQL gives to users' objects.
 _BLANK_SQL = (
@@ -411,7 +419,8 @@ class PostgresScratch:
                 for device_id, sha, raw in batches:
                     try:
                         answers.append(ingest.append_batch(conn, store, device_id, sha, raw, Settings().max_batch_bytes))
-                    except (authorization.NotAuthorized, ingest.MissingBlobs, ingest.BatchError, psycopg.IntegrityError) as exc:       # the last: a number was used before
+                    except (authorization.NotAuthorized, ingest.MissingBlobs, ingest.BatchError, ingest.BookmarkChanged, psycopg.IntegrityError) as exc:
+                        # BookmarkProtected is a BookmarkChanged. An IntegrityError: a number was used before.
                         answers.append({"status": type(exc).__name__})
         finally:       # ingest seals each batch before the commit that never came, and this is what clears such files away
             with self._open() as conn:
@@ -587,15 +596,6 @@ def _choose_target(target_dir: str | Path | None, source: Path, live: BackupSour
     return resolved
 
 
-def _open_backup(
-    media: backup._Media, contract: backup.InventoryContract, backup_id: str | None, protection: ProtectionConfig, clock: Callable[[], datetime] | None,
-) -> tuple[backup.VerifyReport, dict[str, Any]]:
-    """The backup's verification and its manifest."""
-    checked = backup._verify_target(media, contract, backup_id, protection, clock, backup._format_utc(backup._now_utc(clock)))
-    backup._require_verified(checked, "The backup did not verify, so nothing was restored.")
-    return checked, backup._loads_strict(media.read(f"verified/{checked.backup_id}/manifest.json"))
-
-
 def _restored_path(relative_path: str) -> str:
     """Where a file of the backup's payload goes: blobs/ and inbox/ make up a new archive."""
     inside = relative_path.removeprefix("payload/")
@@ -609,9 +609,13 @@ def _copy(source: backup._Media, run: str, artifact: Mapping[str, Any], target: 
         folder = f"{folder}/{part}".lstrip("/")
         target.mkdir(folder)
     with os.fdopen(source.open(f"{run}/{artifact['relative_path']}"), "rb") as fp:
-        got = target.write(rel, backup._chunks(fp))
+        got = target.write(rel, backup._chunks(fp), new=True)
     if (got.sha256, got.byte_size) != (artifact["stored_sha256"], artifact["stored_bytes"]):
         _fail("BACKUP_CHANGED", "A file of the backup changed after it had been verified.", "files", artifact_id=backup._opaque_label(artifact["artifact_id"]))
+
+
+def _keep(target: backup._Media, name: str, report: RehearsalReport) -> None:
+    target.write(name, [backup._encode_json(report.to_dict())], new=True)
 
 
 def _restored_files(target: backup._Media) -> dict[str, str | None]:
@@ -641,9 +645,9 @@ def rehearse(
             elapsed[name] = round(timer() - begun, 3)
 
     def report(state: RehearsalState, **more: Any) -> RehearsalReport:
-        # "restoring" is all that stays on disk of a run that was cut off, so it has to expect the worst.
-        may_be_open = state == "restoring" or held != "nothing" and not facts["decisions_closed"]
-        notices = (*facts["notices"], *([NOT_CLOSED] if may_be_open else []))
+        begun = state == "restoring"       # all that stays on disk of a run that was cut off, so it has to expect the worst
+        may_be_open = begun or held != "nothing" and not facts["decisions_closed"]
+        notices = (*facts["notices"], *([BEGUN] if begun else []), *([NOT_CLOSED] if may_be_open else []))
         return RehearsalReport(state, finished_at_utc=now(), mismatches=tuple(issues), elapsed_seconds=dict(elapsed), **{**facts, "notices": notices}, **more)
 
     def failed(exc: BaseException) -> RehearsalReport:
@@ -724,7 +728,9 @@ def rehearse(
             target_path = _choose_target(target_dir, source_path, live, repo_root)
         with backup._Media(source_path) as source, backup._Media(target_path) as target:
             with step("verify"):
-                checked, manifest = _open_backup(source, contract, backup_id, protection, clock)
+                manifest: dict[str, Any] = {}
+                checked = backup._verify_target(source, contract, backup_id, protection, clock, now(), proven=manifest)
+                backup._require_verified(checked, "The backup did not verify, so nothing was restored.")
                 point = manifest["consistent_point"]
                 facts.update(backup_id=checked.backup_id, snapshot_at_utc=point["snapshot_at_utc"], schema_version=point["schema_version"],
                              notices=(*facts["notices"], *checked.notices))
@@ -739,7 +745,7 @@ def rehearse(
             with backup._destination_lock(target):
                 if target.children(".").keys() != {".lock"}:       # somebody else was quicker
                     _fail("TARGET_NOT_EMPTY", "The target folder is not empty any more; nothing was changed in it.", "verify")
-                target.write_json(REPORT, report("restoring").to_dict())
+                _keep(target, REPORT, report("restoring"))
                 try:
                     fill(target, source, want, contract, manifest)
                     done = report("mismatched" if issues else "matched")
@@ -751,7 +757,7 @@ def rehearse(
                         elif held == "backup" and not facts["decisions_closed"]:
                             facts["decisions_closed"] = database.shut() == 0
                     done = failed(exc)
-                target.write_json(REPORT, done.to_dict())
+                _keep(target, RESULT, done)
                 return done
     except (Exception, KeyboardInterrupt) as exc:
         facts["decisions_closed"] = False       # a result that could not be kept is no result

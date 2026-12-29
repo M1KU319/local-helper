@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
@@ -48,6 +49,7 @@ SERVICES = ("external:venue.example", "external:gmail.googleapis.com", "external
 MODEL = "http://192.168.1.169:8080/v1"                       # the model address most tests give
 LAN, CLOUD = "lan:model", "external:generativelanguage.googleapis.com"      # where the tests' models are (approve)
 LOCK = 727277       # 占库的咨询锁，两个键的那一种：（这个号，占着的进程号）。和总账、入口、记忆那三把（727274 到 727276，一个键）不在一个空间里
+AWAY = 727278       # 占着、可没有连着的另一个测试库：（这个号，那个库的 oid），锁在占着 DSN 的那条连接上（vacate）
 
 
 class NotATestDatabase(Exception):
@@ -153,9 +155,11 @@ def hold(dsn: str) -> psycopg.Connection:
         try:
             with conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s, 0)", (LOCK,))         # 看和占之间不许别人插进来
-                pids = {r[0] for r in conn.execute(
-                    "SELECT objid::int FROM pg_locks WHERE locktype = 'advisory' AND classid = %s AND objsubid = 2 AND objid <> 0"
-                    " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", (LOCK,))}
+                pids = {r[0] for r in conn.execute(                                  # 在这个库里占着的，和占着别的库、把这个库记在那边的（vacate）
+                    "WITH here AS (SELECT oid FROM pg_database WHERE datname = current_database()),"
+                    " taken AS (SELECT database, classid, objid, pid FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2)"
+                    " SELECT objid::int FROM taken WHERE classid = %s AND objid <> 0 AND (database = (SELECT oid FROM here)"
+                    "  OR pid IN (SELECT pid FROM taken WHERE classid = %s AND objid = (SELECT oid FROM here)))", (LOCK, AWAY))}
                 if others := pids - {os.getpid()} - (_above() if pids else set()):
                     who = "、".join(f"{p}（{_command(p)}）" for p in sorted(others))
                     raise InUse(f"库 {conn.info.dbname} 正有人在用：进程 {who}。什么都没动。等它跑完，或者把 LOCAL_HELPER_TEST_DSN 换成另一个测试库。")
@@ -172,11 +176,50 @@ def _command(pid: int) -> str:
 
 
 def reset(dsn: str) -> None:
-    """清空测试库。占、核对、清空在同一个连接上：连接断了，占就没了，清空也跟着报错。"""
+    """清空测试库：public，和升级脚本 036 在它旁边放视图的那个。占、核对、清空在同一个连接上：连接断了，占就没了，清空也跟着报错。"""
     conn = hold(dsn)
     check(conn)
+    conn.execute("DROP SCHEMA IF EXISTS public_visible CASCADE")
     conn.execute("DROP SCHEMA public CASCADE")
     conn.execute("CREATE SCHEMA public")
+
+
+def vacate(dsn: str) -> None:
+    """清空 DSN 以外的另一个测试库，清完自己也不连着它：恢复演练只收没有别人连着的空库。有人占着、连着就报错，什么都不动。
+    占还占着，到这个进程结束：改记在占着 DSN 的那条连接上，hold 一样认。先记上再断开，中间没有空当。
+    DSN 自己不行：占就记在它的连接上，断不得。连都不连就报错。"""
+    if conninfo_to_dict(dsn).get("dbname") == conninfo_to_dict(DSN).get("dbname"):
+        raise InUse(f"库 {conninfo_to_dict(DSN).get('dbname')} 是 LOCAL_HELPER_TEST_DSN 自己，这个进程一直连着它，不能这样清（用 reset）。什么都没动。")
+    own, conn = hold(DSN), hold(dsn)
+    try:
+        quiet(dsn, conn.info.backend_pid)
+        reset(dsn)
+        own.execute("SELECT pg_advisory_lock_shared(%s, oid::int) FROM pg_database WHERE datname = %s", (AWAY, conn.info.dbname))
+    finally:
+        _held.pop(dsn).close()
+    quiet(dsn)
+
+
+def quiet(dsn: str, mine: int = 0) -> None:
+    """等到没有别人连着这个库：断开的连接还要挂一会儿。mine：自己的那一条，不算。"""
+    name = conninfo_to_dict(dsn)["dbname"]
+    for _ in range(100):
+        if hold(DSN).execute("SELECT count(*) FROM pg_stat_activity WHERE datname = %s AND usesysid IS NOT NULL AND pid <> %s", (name, mine)).fetchone() == (0,):
+            return
+        time.sleep(0.05)
+    raise InUse(f"库 {name} 上有别的连接，等了 5 秒还没断开。")
+
+
+@contextmanager
+def one_more_schema(dsn: str) -> Iterator[None]:
+    """库里多一个空的 schema，出来就没了：给要认得出它的测试用。"""
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("CREATE SCHEMA one_more")
+    try:
+        yield
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute("DROP SCHEMA one_more")
 
 
 SHAPE = """SELECT md5(string_agg(x, ' ' ORDER BY x)) FROM (
