@@ -2,7 +2,7 @@
 
 > Rules for collectors, worked examples, and failure handling: [collector contract](collector-contract.md).
 >
-> 本文说明当前收件格式。5.5 的[库代次](https://github.com/shabi640/local-helper/issues/27)和[覆盖报告](https://github.com/shabi640/local-helper/issues/30)正在规划。现有提交仍须遵守下方字段白名单，新设计须先通过对应验收。
+> 本文说明当前收件格式。库代次、换设备、换账户怎么认见[采集约定第 3 节](collector-contract.md#3-identity)。5.5 的[覆盖报告](https://github.com/shabi640/local-helper/issues/30)正在规划。现有提交仍须遵守下方字段白名单，新设计须先通过对应验收。
 
 采集端只做三件事：读出数据、原样打包、送到服务器。不做汇总，不做解释。
 
@@ -65,6 +65,8 @@ POST /v1/pair
 |---|---|---|
 | 200 / 201 | 每一条都有着落（重复的批次也回 200） | 删掉发件箱里这一批，书签照常往前走 |
 | 409 `missing_blobs` | 记录引用的文件还没传 | 传完 `missing` 里的文件，原样重发这批 |
+| 409 `bookmark_changed` | 只有带着 `if_cursors` 的批次会有：问过书签以后，别的写的换过它，`sources` 写哪几个来源。记录、文件、书签都没存 | 重新问书签。换的是别的流的那一项：带上它再送；换的是自己这一项：停 |
+| 409 `bookmark_protected` | 只有没带 `if_cursors` 的批次会有：要改掉、去掉的书签里有只能带着条件换的一项，`sources` 写哪几个来源。记录、文件、书签都没存 | 停。原样重发没用：来源编号不变，换成会带条件的采集器（[采集约定第 6 节](collector-contract.md#6-the-bookmark)）。不要为了绕过它换一个编号；真是另一个来源，才另外选定，由本人单独确认（[第 3 节](collector-contract.md#3-identity)） |
 | 403 `not_authorized` | 用户没有允许采集或保留这一批里的某个来源，或者不许这台设备看它、这一批却带着它的书签（[authorization.md](authorization.md)），`denied` 写哪个来源、哪一项、为什么。记录、文件、书签都没存 | 书签留在原处，等用户允许后再发 |
 | 413 | 这批太大 | 拆小再发 |
 | 422 | 有几行不对、压缩坏了，或指纹对不上。什么都没收 | 原样重试没用；把不对的那几条挪到隔离区等人看，别的再送 |
@@ -112,6 +114,13 @@ POST /v1/pair
 `cursors` 是采集端的书签。它和这批记录在服务器上同时生效。
 采集端每次开始前调用 `POST /v1/exchange {"sources": ["mac:screen"]}` 取回书签，接着往下读。来源是 `null` 有两种：回答的 `denied` 里没有它，是从没收到过，从头开始；
 `denied` 里有它，是没被允许采集、保留，或者不许这台设备看，书签不给（存着的不动）：不是空的，停下来报错，准了以后从原来的地方接着来（[authorization.md](authorization.md)）。
+
+几个写的共用一个来源时，书签要带着条件换：对表的回答里 `if_cursors` 是每个来源的书签现在的版本（没收到过、清空过的也有），批次头写 `"local_helper_batch": 2`，把它原样放进 `if_cursors`。
+`cursors` 里的每个来源都要有。书签还是那一版才收，比对和存记录、换书签在同一个事务里；不是就整批不收，回 409 `bookmark_changed`。
+回答里没有 `if_cursors` 的服务器不会这样换，也不收写着 2 的批次头，所以不会收下了、却没看条件。写 1 的照旧，谁后写算谁的，只有一样例外：一条流的那一项里写着 `"conditional": true`，或者有还没用掉的 `confirmed_by_owner`，
+没带条件的批次就要原样带着它，改了、去掉了整批不收，回 409 `bookmark_protected`。要清空它，也带着条件清（[采集约定第 6 节](collector-contract.md#6-the-bookmark)）。
+书签里一条流的 `confirmed_by_owner` 只有本人的 `local-helper confirm` 能写，采集端只能原样带着或者去掉，写别的值整批不收（422）。
+
 iPhone App 不用这个接口：它的书签在手机上，秘书入口（8091）不收批次头。
 
 只有上面这几个字段。写了别的（比如把 `payload` 拼错了），这一行不对：不当成没写，不然存下来的是一条空的。来源自己的东西都放在 `payload` 里，里面叫什么都行。
@@ -217,6 +226,7 @@ payload 里有 `title`、`subject`、`name`、`text`、`body`、`ocr_text`、`co
 
 邮件（`mail:<地址>`，`email`，`collectors/imap_mail.py`）：
 
+- `source`：`MAIL_SOURCE` 写的那个，必须写，定下来就不改。`<地址>` 是定它那时的地址，以后换了邮箱地址、登录名也还是原来的（[采集约定第 2 节](collector-contract.md#2-declare-the-source)）。
 - `ext_id`：原信的 SHA-256。同一封从两个文件夹取到、字节一样的是一条；字节不一样的各是一条，Message-ID 相同也一样（那是写信的人填的）。
 - `payload`：`subject`、`from`、`to`、`cc`、`date`、`message_id`（信里的头，有的才有）、`size`。几个头加起来放不下的，每个头只留前 16,000 个字，`headers_cut` 是 `true`；整封信在文件里。
 - `t_event_ms`：信自己的 Date。没有、读不懂的，`time_from` 写明从哪儿来：`received`（它自己最上面那个 Received）、`server`（邮箱记的收到时间）、`file`（导入的那个文件的时间）、`unknown`（都没有，时间记成 0）。照 Date 来的没有 `time_from`。

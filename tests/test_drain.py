@@ -9,6 +9,7 @@ import pytest
 
 from collectors import drain
 from collectors.drain import Mark, NotNow, last_page
+from local_helper.client import UploadError
 
 
 def test_last_page_is_the_end_of_the_table():
@@ -161,3 +162,71 @@ def test_rows_deleted_before_anyone_saw_them_are_counted(seed):
     missing = {i for i, kind in ever.items() if i not in w.ledger and kind != "skip"} - before
     assert m.more() == {} and set(w.rows) <= w.ledger | {i for i in ever if ever[i] == "skip"}
     assert len(missing) <= m.lost.get("n", 0) <= max(w.rows) - len(w.ledger)
+
+
+# ───────────── 总账整批不收 ─────────────
+
+WHOLE = {"来源不让收": (403, {"error": "not_authorized", "denied": []}), "令牌不能写": (403, {"detail": "这个令牌没有 write 权限"}),
+         "书签换过了": (409, {"error": "bookmark_changed", "sources": ["s"]}), "书签只能带条件换": (409, {"error": "bookmark_protected", "sources": ["s"]}),
+         "批次头不对": (422, {"error": "bad_batch", "detail": "第 1 行", "bad": [{"line": 1, "error": "批次头"}, {"line": 3, "error": "这一条也不对"}]})}
+ONE_BY_ONE = {"一条不对": (422, {"error": "bad_batch", "detail": "第 2 行", "bad": [{"line": 2, "error": "缺少 t_event_ms"}]}),
+              "解开以后太大": (422, {"error": "bad_batch", "detail": "太大", "bad": []}), "这批太大": (413, {"detail": "这批太大，请拆小"}),
+              "缺文件": (409, {"error": "missing_blobs", "missing": ["0" * 64]}), "总账出错": (500, "出错了")}
+
+
+def answering(w: World, *errors: UploadError | None) -> list[tuple[list, Mark]]:
+    """总账依次这样回答，None 是收下；说完了就一直是最后那一个。返回每一次送的（记录，书签）。"""
+    sent, left, write = [], list(errors), w.upload
+
+    def upload(recs: list, blobs: dict, mark: Mark) -> int:
+        sent.append((recs, mark))
+        if e := left.pop(0) if len(left) > 1 else left[0]:
+            raise e
+        return write(recs, blobs, mark)
+    w.upload = upload
+    return sent
+
+
+@pytest.mark.parametrize("answer", WHOLE.values(), ids=WHOLE)
+@pytest.mark.parametrize("where, saved, rows, before, sent", [
+    ("一页", Mark(3), {4: "ok", 5: "ok"}, [], [[4, 5]]),
+    ("拆开的头一条", Mark(3), {4: "ok", 5: "ok"}, [UploadError(413, None)], [[4, 5], [4]]),
+    ("拆开的后一条", Mark(3), {4: "ok", 5: "ok"}, [UploadError(413, None), UploadError(500, None)], [[4, 5], [4], [5]]),
+    ("一直坏着，看最后一页", Mark(3), {**{i: "bad" for i in range(4, 60)}, 60: "ok"}, [], [[60]]),
+    ("以前没搬成的", Mark(5, {4: "坏的"}), {4: "ok"}, [], [[4]]),
+    ("只换书签", Mark(5, {4: "坏的"}), {}, [], [[]]),
+    ("停住了", Mark(3), {4: "bad"}, [], [[]])])
+def test_a_batch_refused_as_a_whole_ends_the_round(answer, where, saved, rows, before, sent):
+    """在哪一步说的都一样：原样抛出去，后面什么都不送。不去掉书签再送，也不再试着写停住了。"""
+    w = World(random.Random(0))
+    w.rows, w.saved = rows, saved
+    tried = answering(w, *before, UploadError(*answer))
+    with pytest.raises(UploadError) as e:
+        drain.drain(saved, what="表", after=w.after, again=w.again, take=w.take, upload=w.upload, alive=w.ask, ledger=lambda: None)
+    assert (e.value.status, e.value.body) == answer
+    assert [recs for recs, _ in tried] == sent and w.ledger == set() and w.saved == saved
+    assert all(m is not None for _, m in tried)                    # 每一次都带着书签，总账才看得出该不该收
+
+
+@pytest.mark.parametrize("answer", ONE_BY_ONE.values(), ids=ONE_BY_ONE)
+def test_any_other_refusal_is_settled_one_by_one(answer):
+    """一页不收、不是整批的事：一条一条送，带着还没动的书签；没收的那一条记下来，别的都收，书签停在它前面。"""
+    w = World(random.Random(0))
+    w.rows = {4: "ok", 5: "refused", 6: "ok"}
+    tried = answering(w, UploadError(*answer), None)
+    assert drain.drain(Mark(3), what="表", after=w.after, again=w.again, take=w.take, upload=w.upload, alive=w.ask, ledger=lambda: None) == 2
+    assert [(recs, m.done) for recs, m in tried] == [([4, 5, 6], 6), ([4], 3), ([5], 3), ([6], 3), ([], 4)]
+    assert w.ledger == {4, 6} and (w.saved.done, w.saved.ahead, set(w.saved.stuck), w.saved.down) == (4, 6, {5}, {})
+
+
+@pytest.mark.parametrize("answer", WHOLE.values(), ids=WHOLE)
+def test_a_folder_import_stops_at_a_batch_refused_as_a_whole(answer):
+    """each 也用在没有书签的导入上：整批不收就停，不算在哪一封头上。"""
+    asked = []
+
+    def put(rows: dict) -> dict:
+        asked.append(list(rows))
+        raise UploadError(*answer)
+    with pytest.raises(UploadError):
+        drain.each({1: "a", 2: "b"}, put, lambda: pytest.fail("还在问"))
+    assert asked == [[1, 2]]

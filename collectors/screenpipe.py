@@ -652,9 +652,7 @@ def sync(sp: httpx.Client, client: Client, cursor: dict) -> dict:
             rows = t.page(sp, f"id > {int(n)}")
             return {r["id"]: r for r in (settled(rows, t.wait()) if t.wait else rows)}
 
-        def upload(recs: list[dict], blobs: dict, mark: Mark | None) -> int:
-            if mark is None:
-                return client.upload(recs, blobs)["new"]
+        def upload(recs: list[dict], blobs: dict, mark: Mark) -> int:
             new = save(with_mark(cursor, t.key, mark), recs, blobs)
             if recs:
                 log.info("搬了 %d 条%s，到第 %d 行", len(recs), t.what, mark.ahead)
