@@ -2,6 +2,7 @@
 
 一批数据 = 若干行 JSON（JSONL），可以用 zstd 或 gzip 压缩。
 第一行可以是批次头：{"local_helper_batch": 1, "created_ms": …, "cursors": {来源: 书签}}
+写 2 的另带 "if_cursors": {来源: 版本}：书签还是问到时的那一版才收，不是就整批不收（BookmarkChanged）。
 其余每行一条记录，字段见 docs/protocol.md。
 
 一批要么每一条都有着落，要么什么都没变：有一行不对，整批不收（BatchError，写明每一行为什么），书签也不动。检查在 parse_batch，两个入口都用它。
@@ -24,7 +25,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import zstandard
 from psycopg import Connection, Cursor, pq
@@ -47,6 +48,12 @@ ERASE = "ledger.erase"        # 删除记录（erase.py）：谁、什么时候�
 # 删除（erase.py）。8090 的收件接口拒收：拿采集端的写令牌写一版这些记录，就能删掉提醒、改掉轮次的状态（投影器按采集时间挑当前版本）。
 LOCAL_SOURCES = ("secretary", "mac:gateway", "local-helper")
 LOCAL_KINDS = ("gateway.turn", "push.sent", ERASE)
+HEADER = {"local_helper_batch", "created_ms", "cursors", "if_cursors"}      # 批次头 2 只有这几个键
+# 书签里一条流的这一项归本人：{确认哪一样: 编号}，只有 local-helper confirm（confirm）写得进去，采集端用过就去掉（collectors/streams.py）
+CONFIRMED = "confirmed_by_owner"
+# 书签里一条流写着 true：这一项只能带着条件换（批次头 2）。采集端自己写上的；没写的照旧，谁后写算谁的
+CONDITIONAL = "conditional"
+CLAIMS = ("new-source", "new-stream", "device", "account", "library")
 log = logging.getLogger("local_helper.ingest")
 MAX_LINES = 200_000
 MAX_PAYLOAD_BYTES = 512 * 1024
@@ -76,6 +83,20 @@ class MissingBlobs(Exception):
     def __init__(self, missing: list[str]):
         super().__init__("missing blobs")
         self.missing = missing
+
+
+class BookmarkChanged(Exception):
+    """带条件的一批（if_cursors）：这几个来源的书签不是采集端问到时的那一版了。整批没收；采集端重新问，再决定接着送还是停。"""
+    error = "bookmark_changed"
+
+    def __init__(self, sources: list[str]):
+        super().__init__(f"{self.error}: " + ", ".join(sources))
+        self.sources = sources
+
+
+class BookmarkProtected(BookmarkChanged):
+    """不带条件的一批，要改掉、去掉的里面有只能带着条件换的一项（CONDITIONAL、CONFIRMED）。整批没收；再送一遍也一样，要换成会带条件的采集器。"""
+    error = "bookmark_protected"
 
 
 def sha256_hex(data: bytes) -> str:
@@ -225,10 +246,10 @@ def _time(obj: dict, key: str) -> datetime | None:
 
 
 def _header(obj: dict) -> dict:
-    """批次头 → {created, cursors}。"""
+    """批次头 → {created, cursors, if_cursors}。1 里不认得的键照旧不管；条件只能写在 2 里：只认 1 的服务器整批不收，不会当没看见。"""
     try:
-        if isinstance(obj["local_helper_batch"], bool) or obj["local_helper_batch"] != 1:
-            raise _Bad("local_helper_batch 只认 1")
+        if isinstance(obj["local_helper_batch"], bool) or obj["local_helper_batch"] not in (1, 2):
+            raise _Bad("local_helper_batch 只认 1、2")
         cursors = obj.get("cursors")
         if cursors is not None and not isinstance(cursors, dict):
             raise _Bad("cursors 必须是一个对象")
@@ -236,7 +257,15 @@ def _header(obj: dict) -> dict:
             if not _SOURCE_RE.fullmatch(s):
                 raise _Bad("cursors 里的来源名不合法")
         _storable(cursors, "cursors")
-        return {"created": _time(obj, "created_ms"), "cursors": cursors or {}}
+        expected = obj.get("if_cursors")
+        if obj["local_helper_batch"] == 1:
+            if "if_cursors" in obj:
+                raise _Bad("if_cursors 要和 local_helper_batch 2 一起写")
+        elif odd := sorted(set(obj) - HEADER):
+            raise _Bad("local_helper_batch 2 里不认得的键：" + "、".join(k[:40].encode("utf-8", "replace").decode() for k in odd[:3]))
+        elif not cursors or not isinstance(expected, dict) or set(expected) != set(cursors) or not all(isinstance(v, str) for v in expected.values()):
+            raise _Bad("local_helper_batch 2 要有 cursors，if_cursors 里同样的每个来源写一个版本")
+        return {"created": _time(obj, "created_ms"), "cursors": cursors or {}, "if_cursors": expected or {}}
     except _Bad as e:
         raise _Bad(f"批次头：{e}") from None
 
@@ -367,12 +396,87 @@ def _from_outside(source: str, kind: str) -> str | None:
     return None
 
 
+# ───────────── 书签：换的条件、本人的确认（docs/collector-contract.md 第 3、6 节）─────────────
+
+def bookmark_version(kept: Mapping[str, Any], source: str) -> str:
+    """这个来源的书签现在是哪一版。kept：{来源: 书签}，没见过的来源不在里面，是 new；没有书签、清空过的是 null 那一版。采集端原样还回来，不用懂。"""
+    return sha256_hex(canonical(kept[source])) if source in kept else "new"
+
+
+def check_bookmarks(header: dict, kept: Mapping[str, Any], local: bool = False) -> None:
+    """这一批能不能换掉书签。拿着收件的锁看，和换是同一个事务。kept：要换的来源现在的书签。
+    不是带来的那一版：BookmarkChanged。外面送来的（local 不是真）书签里，本人的确认只能原样带着或者去掉，写一个新的：BatchError；
+    没带条件，只能带着条件换的那几项又不是原样：BookmarkProtected。"""
+    expected, cursors = header.get("if_cursors", {}), {} if local else header.get("cursors", {})
+    if changed := sorted(s for s, v in expected.items() if bookmark_version(kept, s) != v):
+        raise BookmarkChanged(changed)
+    for s, cursor in cursors.items():
+        had = _confirmations(kept.get(s))
+        if any(k not in had or had[k] != v for k, v in _confirmations(cursor).items()):
+            why = f"批次头：{CONFIRMED} 只有 local-helper confirm 能写，采集端只能原样带着，或者去掉"
+            raise BatchError(f"第 1 行：{why}", [{"line": 1, "error": why}])
+    if bare := sorted(s for s, cursor in cursors.items() if s not in expected and not _carried(kept.get(s), cursor)):
+        raise BookmarkProtected(bare)
+
+
+def _carried(before: Any, after: Any) -> bool:
+    """只能带着条件换的那几项，after 里是不是都原样带着。还没用掉的确认也算：旧采集器盖掉它，本人的话就丢了。"""
+    guarded = {k: e for k, e in before.items() if isinstance(e, dict) and (e.get(CONDITIONAL) is True or CONFIRMED in e)} if isinstance(before, dict) else {}
+    return not guarded or isinstance(after, dict) and all(k in after and canonical(after[k]) == canonical(e) for k, e in guarded.items())
+
+
+def _confirmations(cursor: Any) -> dict[str, Any]:
+    return {k: e[CONFIRMED] for k, e in cursor.items() if isinstance(e, dict) and CONFIRMED in e} if isinstance(cursor, dict) else {}
+
+
+def confirmed(cursor: Any, stream: str, claim: str, code: str) -> dict:
+    """书签里这条流记上本人的一次确认，别的都不动。"""
+    cursor = {} if cursor is None else cursor
+    entry = cursor.get(stream) if isinstance(cursor, dict) else cursor
+    if not isinstance(entry, dict | None):
+        raise ValueError("这个来源的书签不是一条流一项的样子，记不上")
+    entry = entry or {}
+    return {**cursor, stream: {**entry, CONFIRMED: {**entry.get(CONFIRMED, {}), claim: code}}}
+
+
+def unbound(source: str, erased: Iterable[str], rules: authorization.Rules) -> list[str]:
+    """哪些别的来源上有管不到 source 的限制：只限那个来源的删除（erased）；写明了不准它（拒绝、收回、过期）、source 却准的一项；
+    对某台设备关着（Rules.closed：书签不给看、不让换）、source 却没关的。只照名字列，不猜谁和谁是同一个。"""
+    asked = {(a, p) for _, a, p in rules.decisions}
+
+    def open_here(s: str, activity: str, party: str) -> bool:
+        said_no = (r := rules.refusal(s, activity, party)) and r.reason != "not_authorized" and not rules.refusal(source, activity, party)
+        return bool(said_no or activity == authorization.ACCESS and rules.closed([s], party) and not rules.closed([source], party))
+    return sorted(({s for s, _, _ in rules.decisions if s != authorization.ANY and any(open_here(s, a, p) for a, p in asked)} | set(erased)) - {source})
+
+
+def confirm(conn: Connection, source: str, stream: str, claim: str, code: str, outside: Iterable[str] = ()) -> None:
+    """本人确认采集器停下来问的那一件（local-helper confirm，只有 cli.py 调）。编号是采集器照那一刻的事实算的，事实变了就不算数。
+    new-source 是说“这是另一个来源，不是哪一个改了名”：别的来源上的删除和不准管不到它，所以那几个要另外一个一个写在 outside 里。"""
+    if claim not in CLAIMS or not _SOURCE_RE.fullmatch(source) or not re.fullmatch(r"[0-9a-f]{16}", code):
+        raise ValueError(f"照采集器说的那一行原样写：来源、流、{' | '.join(CLAIMS)}、16 位的编号")
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        row = conn.execute("SELECT cursor, last_received FROM sources WHERE source_id = %s", (source,)).fetchone()
+        if (claim == "new-source") == bool(row and row["last_received"]):
+            raise ValueError(f"{source} " + ("收过，不是新的来源" if claim == "new-source" else "还没收过，要确认的是 new-source"))
+        if claim == "new-source":
+            erased = [r["source"] for r in conn.execute("SELECT DISTINCT source FROM erase_scopes WHERE source IS NOT NULL")]
+            if left := [s for s in unbound(source, erased, authorization.load(conn)) if s not in set(outside)]:
+                raise ValueError(f"没有确认。这几个来源上有只管它们自己的删除或者不准，管不到 {source}：{'、'.join(left)}。\n"
+                                 "是其中一个改了名：不要确认，让采集器接着用原来的来源编号，那些限制就都还在。\n"
+                                 "真是另一个来源，里面的东西不受那些限制：加上 " + " ".join(f"--outside {s}" for s in left))
+        conn.execute("INSERT INTO sources (source_id, cursor) VALUES (%s, %s) ON CONFLICT (source_id) DO UPDATE SET cursor = EXCLUDED.cursor",
+                     (source, Jsonb(confirmed(row and row["cursor"], stream, claim, code))))
+
+
 def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, raw: bytes, max_bytes: int, *,
                  local: bool = False, admit: Callable[[str, str], str | None] = _from_outside, header: bool = True) -> dict:
     """把一批记录追加进日志。回答：records 这批几条，new 新存的几条，same 和总账里已有的一样、没存的几条，refused 本人删过所以
     不留的几条；三样加起来就是 records，每一条都有着落。同一批再来：什么都不改，status 写 duplicate，别的和第一次一样
     （第一次的回答可能没送到）。有一行不对的抛 BatchError，缺文件的抛 MissingBlobs，有一个来源没被允许采集或保留的抛
-    authorization.NotAuthorized：什么都没存，书签没动。
+    authorization.NotAuthorized，带着条件、书签却换过了的抛 BookmarkChanged，没带条件、要换只能带着条件换的抛 BookmarkProtected：
+    什么都没存，书签没动。
 
     admit、header：这个入口收什么（parse_batch）。
     local：本机进程直接写的（入口、秘书网关），什么来源和种类都能写；写在最后的就是当前版（_store）。
@@ -419,7 +523,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
                 if mine := [r for r in batch.records if any(blob_key(b["sha256"]) == e.src for b in r["blobs"])]:
                     raise _refused(mine, e) from e
                 # 总账里早就有的一段：记在 encoder.broken 里了，再算一遍，整段删
-    except authorization.NotAuthorized:
+    except (authorization.NotAuthorized, BookmarkChanged):
         if not nested:           # 这一批的文件可能先传上来了：没有别的记录在用的，这时就删，不等那一天
             erase.drop_unused(conn, blobs, sorted({b["sha256"] for r in batch.records for b in r["blobs"]}))
         raise
@@ -449,11 +553,15 @@ def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, 
     from . import erase
 
     cur = conn.cursor()
+    cursors = set(batch.header.get("cursors") or {})
     if not local:
-        rules, cursors = authorization.load(conn), set(batch.header.get("cursors") or {})
+        rules = authorization.load(conn)
         # 看不到书签的设备也不能换掉它：没认出“不给看”的采集端会当成从没收到过，拿从头开始的书签盖住存着的那个
         if refusals := rules.storing({r["source"] for r in batch.records} | cursors) + rules.closed(cursors, device_id):
             raise authorization.NotAuthorized(refusals)
+    if cursors:        # 先看准不准，再看条件：不给看书签的，也不说它换没换过
+        check_bookmarks(batch.header, {r["source_id"]: r["cursor"] for r in cur.execute(
+            "SELECT source_id, cursor FROM sources WHERE source_id = ANY(%s)", (sorted(cursors),))}, local)
     shas = sorted({b["sha256"] for r in batch.records for b in r["blobs"]})
     recs = _allowed(cur, [dict(r) for r in batch.records])        # 下面会改：可能要从头再来
     wanted = {b["sha256"] for r in recs for b in r["blobs"]}

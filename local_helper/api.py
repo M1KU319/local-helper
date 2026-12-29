@@ -3,12 +3,15 @@
 写（采集端用，需要 write 权限）：
   POST /v1/pair                     用配对码换令牌（秘书 App 的码带 chat 权限，只能在 8091 的入口上用，这里拒收）
   POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了。没被允许采集、保留，或者不许这台设备看的来源：不给，
-                                    sources 里是 null，为什么写在 denied 里；存着的书签不动，也不收这台设备送来的
+                                    sources 里是 null，为什么写在 denied 里；存着的书签不动，也不收这台设备送来的。
+                                    if_cursors 是给看的那几个的书签现在是哪一版：有这一项，就是会按条件换书签（批次头 2）
   POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
   PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）。请求头 Local-Helper-Source 写它是哪个来源的
                                     来源没被允许采集、保留（authorization.py）：文件和批次都回 403 not_authorized，什么都不存
   PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：什么都不改，回答和第一次一样）。有一条不对的整批不收，回 422，
-                                    bad 里写第几行、为什么。来源 secretary、mac:gateway 和 chat.*、gateway.turn、push.sent 不收：
+                                    bad 里写第几行、为什么。带着条件（if_cursors）、书签却换过了的也整批不收，回 409 bookmark_changed；
+                                    没带条件、要换的书签只能带着条件换（那条流写着 conditional）的，回 409 bookmark_protected。
+                                    来源 secretary、mac:gateway 和 chat.*、gateway.turn、push.sent 不收：
                                     只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
@@ -308,14 +311,17 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             rules = authorization.load(conn)
             refusals = rules.storing(body.sources) + rules.closed(body.sources, c.device_id)
+            told = sorted(set(body.sources) - {r.source for r in refusals})
             rows = {r["source_id"]: r for r in conn.execute(
                 "SELECT source_id, cursor, last_received, last_event, record_count FROM sources"
-                " WHERE source_id = ANY(%s)", (sorted(set(body.sources) - {r.source for r in refusals}),))}
+                " WHERE source_id = ANY(%s)", (told,))}
+        kept = {s: r["cursor"] for s, r in rows.items()}
         return {
             "server_time_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
             "sources": {s: ({k: v for k, v in rows[s].items() if k != "source_id"} if s in rows else None)
                         for s in body.sources},
             "denied": [asdict(r) for r in refusals],
+            "if_cursors": {s: ingest.bookmark_version(kept, s) for s in told},
         }
 
     @app.post("/v1/blobs/held")
@@ -392,6 +398,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             return await run_in_threadpool(_append, c.device_id, sha, raw)
         except ingest.MissingBlobs as e:
             return JSONResponse(status_code=409, content={"error": "missing_blobs", "missing": e.missing})
+        except ingest.BookmarkChanged as e:
+            return JSONResponse(status_code=409, content={"error": e.error, "sources": e.sources})
         except ingest.BatchError as e:
             return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e), "bad": e.bad})
 
