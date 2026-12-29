@@ -323,11 +323,11 @@ def _usable(item_id: Any) -> bool:
     return isinstance(item_id, str) and bool(item_id.strip()) and storable(item_id) == item_id and len(item_id) <= 500
 
 
-def _marked(row: dict) -> bool:
-    """Unset is not marked, and only 1 is. Any other value does not say that something was deleted."""
-    if row["marked_for_deletion"] not in (None, 0, 1):
-        raise Unknown("marked_for_deletion: not 0, 1 or unset")
-    return bool(row["marked_for_deletion"])
+def _flag(row: dict, name: str) -> bool:
+    """Unset is no, and only 1 is yes. Any other value does not say that something was deleted or locked."""
+    if row[name] not in (None, 0, 1):
+        raise Unknown(f"{name}: not 0, 1 or unset")
+    return bool(row[name])
 
 
 def _read_notes(path: Path, account_id: str, known: dict[str, list], stuck: dict[str, str],
@@ -396,7 +396,7 @@ def _read_notes(path: Path, account_id: str, known: dict[str, list], stuck: dict
                 f" WHERE a.Z_ENT = :ICAttachment AND a.ZACCOUNT1 = :account AND a.ZNOTE IN ({mine}) ORDER BY a.Z_PK", ask):
             attachments.setdefault(r["note_pk"], []).append(dict(r))
         # An attachment has moved only if it and its note name the same account, this one or another. Anything else is a conflict, not a removal,
-        # unless the row says that it is deleted, which only 1 does (`_marked`).
+        # unless the row says that it is deleted, which only 1 does (`_flag`).
         adrift = {r["part"]: "its link to the note does not resolve" if r["unlinked"] else "it and its note do not share a known account" for r in db.execute(
             f"SELECT 'attachment ' || a.ZIDENTIFIER AS part, n.Z_PK IS NULL OR a.Z_ENT IS NOT :ICAttachment AS unlinked FROM {OBJECTS} a"
             f" LEFT JOIN {OBJECTS} n ON n.Z_PK = a.ZNOTE AND n.Z_ENT = :ICNote LEFT JOIN {OBJECTS} o ON o.Z_PK = n.ZACCOUNT7 AND o.Z_ENT = :ICAccount"
@@ -439,7 +439,7 @@ def _attachment(base: Path, account_id: str, row: dict) -> tuple[dict, dict | No
         parts, mime = ("FallbackPDFs", row["id"], row["fallback_pdf_gen"], "FallbackPDF.pdf"), "application/pdf"
     else:
         parts, rendered, mime = ("Media", row["media_id"], row["generation"], row["filename"]), False, MIME.get(uti)
-    told = {k: v for k, v in row.items() if k != "note_pk"} | {"marked_for_deletion": _marked(row), "expected_relative_path": None,
+    told = {k: v for k, v in row.items() if k != "note_pk"} | {"marked_for_deletion": _flag(row, "marked_for_deletion"), "expected_relative_path": None,
                                                                "sha256": None, "byte_size": None}
     if uti not in NOT_FILES and all(parts):
         told["expected_relative_path"] = "/".join(("Accounts", account_id, *parts))
@@ -469,13 +469,14 @@ def _apple_ms(row: dict, name: str) -> int | None:
 def _note(row: dict, attachments: list[dict], base: Path, source: str, account_id: str, scan_ms: int) -> tuple[dict, dict, dict[str, str]]:
     """The record, its files, and the parts that are unknown (part → state). Raises Unknown when no honest record is possible."""
     _typed(row, TEXT, "title", "folder_id", "folder_title", "folder_owner")
-    _typed(row, INT, "locked", "pinned", "folder_type")
+    _typed(row, INT, "folder_type")
     _typed(row, NUMBER, "created_apple", "modified_apple")
     _typed(row, BLOB, "zdata")
-    marked, created, modified = _marked(row), _apple_ms(row, "created_apple"), _apple_ms(row, "modified_apple")
+    row = row | {k: _flag(row, k) for k in ("locked", "pinned", "marked_for_deletion")}
+    created, modified = _apple_ms(row, "created_apple"), _apple_ms(row, "modified_apple")
     if created is None and modified is None:
         raise Unknown("no usable time")
-    body = decode_raw_note_zdata_independently(row["zdata"], locked=bool(row["locked"]))
+    body = decode_raw_note_zdata_independently(row["zdata"], locked=row["locked"])
     if any(isinstance(v, int) and v >= 1 << 63 for v in body.values()):         # 64 bits are valid for the decoder, but no text is that long
         raise Unknown("body: a number is out of range")
     ids = [a["id"] for a in attachments]        # each names one part of the record and of the bookmark, where a bad character would stop every note
@@ -493,7 +494,8 @@ def _note(row: dict, attachments: list[dict], base: Path, source: str, account_i
             "account_id": account_id, "note_id": row["id"], "title": row["title"], "body": body.pop("live_text"), **body,
             "raw_zdata_bytes": None if row["zdata"] is None else len(row["zdata"]), "deleted_text_recoverable": False,
             "created_apple": row["created_apple"], "modified_apple": row["modified_apple"], "time_source": "created_apple" if modified is None else "modified_apple",
-            **{k: bool(row[k]) for k in ("locked", "pinned", "has_server_record", "has_server_share", "has_replica_map")}, "marked_for_deletion": marked,
+            **{k: bool(row[k]) for k in ("locked", "pinned", "has_server_record", "has_server_share", "has_replica_map")},
+            "marked_for_deletion": row["marked_for_deletion"],
             "folder_id": row["folder_id"], "folder_title": row["folder_title"], "folder_owner": row["folder_owner"],
             "folder_trash": None if row["folder_id"] is None else row["folder_type"] == 1,
             "attachments": [told for told, _, _ in read]},
@@ -532,9 +534,11 @@ def sync_apple_notes(client: Client, note_store_path: str | Path, *, source: str
             continue
         mark, before = _fingerprint(record, token), known.get(note_id)
         has = {f"attachment {a['id']}" for a in record["payload"]["attachments"] if a["sha256"]} | {"body"} - unknown.keys()
-        worse = (unknown.keys() | adrift.keys()) & set(before[2]) if before else set()     # the ledger has this part: the version it has stays current
-        named = {part: how for part, how in unknown.items() if how != "local_file_missing"}
-        named |= {part: unknown.get(part) or adrift[part] for part in worse}
+        # An id can be in several notes. If this note has a row with it, that row answers for its part, and an unresolved one elsewhere does not
+        own = {f"attachment {a['id']}" for a in record["payload"]["attachments"]}
+        unresolved = {part: how for part, how in adrift.items() if part not in own} | unknown
+        worse = unresolved.keys() & set(before[2]) if before else set()     # the ledger has this part: the version it has stays current
+        named = {part: how for part, how in unknown.items() if how != "local_file_missing"} | {part: unresolved[part] for part in worse}
         why = ", ".join(f"{part}: {how}" for part, how in sorted(named.items())) or None
         if worse or before and before[0] == mark:
             if why:

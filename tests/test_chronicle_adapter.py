@@ -775,6 +775,8 @@ def test_a_replica_without_a_readable_id_is_unknown_and_keeps_its_place(notes):
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = {value} WHERE Z_PK = 30", "attachment: no usable id") for value in ("''", "' '", "NULL", "x'494d47'")),
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG-CLOUD-MISSING', ZMARKEDFORDELETION = {flag} WHERE Z_PK = 30", "attachment: two have the same id") for flag in (0, 1)),
     *((f"UPDATE {OBJ} SET ZMARKEDFORDELETION = {flag} WHERE Z_PK = {pk}", "marked_for_deletion: not 0, 1 or unset") for pk in (30, 10) for flag in ("2", "-1", "'yes'")),
+    *((f"UPDATE {OBJ} SET {column} = {flag} WHERE Z_PK = 10", f"{name}: not 0, 1 or unset")
+      for column, name in (("ZISPASSWORDPROTECTED", "locked"), ("ZISPINNED", "pinned")) for flag in ("2", "-1", "0.5", "'yes'", "x'01'")),
 ])
 def test_a_malformed_value_sets_only_its_note_aside(notes, tmp_path, change, why, known):
     good, entry = shutil.copy(notes.path, tmp_path / "good"), None
@@ -800,12 +802,112 @@ def test_the_same_attachment_id_in_two_notes_is_no_conflict_inside_either(notes)
     assert notes.run() == counts(stuck=5)
 
 
+@pytest.mark.parametrize("change", ["ZNOTE = NULL", "ZNOTE = 999", "ZNOTE = 92", "ZNOTE = 92, ZACCOUNT1 = NULL", "ZACCOUNT1 = 90", "Z_ENT = NULL"])
+def test_an_unresolved_attachment_holds_only_the_note_that_misses_it(notes, change):
+    """Rows 30 and 36 have the same id in two notes. Row 36 stays where it is, so what happens to row 30 says nothing about its note."""
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'PDF-MARKUP' WHERE Z_PK = 30")
+    notes.run()
+    note_92(notes, 90)
+    was, entry, sent = notes.current[SHARED], notes.mark["notes"][SHARED], len(notes.wire.records)
+    notes.sql(f"UPDATE {OBJ} SET {change} WHERE Z_PK = 30")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    notes.wire.next_batches = [cut(accepted=False)]
+    with pytest.raises(httpx.ConnectError):
+        notes.run()
+    assert notes.run() == counts(new=1, stuck=6) and notes.run(today=NEXT_DAY) == counts(stuck=6)
+    assert notes.mark["stuck"].keys() == UNREADABLE | {SHARED} and "attachment" in notes.mark["stuck"][SHARED] and DAY in notes.mark["stuck"][SHARED]
+    assert notes.current[SHARED] == was and notes.mark["notes"][SHARED] == entry
+    got = notes.current["NOTE-PARTNER-SHARED"]
+    assert got["payload"]["title"] == "Good news" and files_of(got)["PDF-MARKUP"]["state"] == "rendered_fallback_archived"
+
+    notes.sql(f"UPDATE {OBJ} SET Z_ENT = 5, ZNOTE = 10, ZACCOUNT1 = 1 WHERE Z_PK = 30")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Repaired' WHERE Z_PK = 10")
+    notes.wire.next_batches = [cut(accepted=True)]
+    with pytest.raises(httpx.ConnectError):
+        notes.run()
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == sent + 2      # each note once
+    assert files_of(notes.current[SHARED])["PDF-MARKUP"]["state"] == "local_bytes_archived"
+    notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 92")
+    same_notes(notes)
+
+
+@pytest.mark.parametrize("change, state", [
+    ("SET ZMARKEDFORDELETION = 1", "marked_for_deletion"),                  # its own row says so: a removal, whatever another row does
+    ("SET ZMARKEDFORDELETION = 2", None), ("SET ZFALLBACKPDFGENERATION = NULL", None), ("SET ZFALLBACKPDFGENERATION = 'GEN-9'", None),
+    ("SET ZNOTE = NULL", None), ("SET ZACCOUNT1 = 90", None),
+    (None, None),                                                           # no row of its own is left, so the unlinked one can be either
+], ids=["deleted", "unsupported flag", "no reference", "no file", "no note", "another account", "no row"])
+def test_the_other_note_waits_too_when_it_misses_its_own_attachment(notes, change, state):
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'PDF-MARKUP' WHERE Z_PK = 30")
+    notes.run()
+    partner, held = "NOTE-PARTNER-SHARED", {SHARED} if state else {SHARED, "NOTE-PARTNER-SHARED"}
+    before, entries = dict(notes.current), dict(notes.mark["notes"])
+    notes.sql(f"UPDATE {OBJ} SET ZNOTE = NULL WHERE Z_PK = 30")
+    notes.sql(f"UPDATE {OBJ} {change} WHERE Z_PK = 36" if change else f"DELETE FROM {OBJ} WHERE Z_PK = 36")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert notes.run() == counts(new=1 if state else 0, stuck=5 + len(held)) and notes.run() == counts(stuck=5 + len(held))
+    assert notes.mark["stuck"].keys() == UNREADABLE | held
+    assert all(notes.current[i] == before[i] and notes.mark["notes"][i] == entries[i] for i in held)
+    if state:
+        assert files_of(notes.current[partner])["PDF-MARKUP"]["state"] == state
+
+    notes.sql(f"UPDATE {OBJ} SET ZNOTE = 10 WHERE Z_PK = 30")
+    if change:
+        notes.sql(f"UPDATE {OBJ} SET ZNOTE = 11, ZACCOUNT1 = 1, ZMARKEDFORDELETION = 0, ZFALLBACKPDFGENERATION = 'GEN-1' WHERE Z_PK = 36")
+    assert notes.run() == counts(new=1, stuck=5) and notes.run() == counts(stuck=5)
+    assert notes.current[SHARED] == before[SHARED] and notes.current[partner]["payload"]["title"] == "Good news"
+    assert ("PDF-MARKUP" in files_of(notes.current[partner])) is bool(change)
+    same_notes(notes)
+
+
 def test_an_unset_deletion_flag_is_not_a_deletion(notes):
     notes.sql(f"UPDATE {OBJ} SET ZMARKEDFORDELETION = NULL WHERE ZMARKEDFORDELETION = 0")
     assert notes.run() == counts(new=15, stuck=5)
     same_notes(notes)
     notes.sql(f"UPDATE {OBJ} SET ZMARKEDFORDELETION = 0 WHERE ZMARKEDFORDELETION IS NULL")
     assert notes.run() == counts(stuck=5)                                   # it says the same, so it is no new version
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
+@pytest.mark.parametrize("flag", [None, 0, 1, 2, -1])
+def test_only_a_lock_of_1_takes_a_readable_text_away(notes, flag, known):
+    if known:
+        notes.run()
+    was, entry = notes.current.get(SHARED), notes.mark["notes"][SHARED] if known else None
+    notes.sql(f"UPDATE {OBJ} SET ZISPASSWORDPROTECTED = ? WHERE Z_PK = 10", flag)
+    notes.sql("UPDATE ZICNOTEDATA SET ZDATA = x'" + NEW_TEXT + "' WHERE ZNOTE = 10")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    sure = flag in (None, 0, 1)
+    assert notes.run() == counts(new=(2 if known else 15) - (not sure), stuck=5 if sure else 6) and notes.run()["new"] == 0
+    assert notes.current["NOTE-PARTNER-SHARED"]["payload"]["title"] == "Good news"
+    if sure:
+        got = notes.current[SHARED]["payload"]
+        assert (got["locked"], got["body_state"], got["body"]) == ((True, "locked_encrypted", None) if flag else (False, "readable_text", "New text"))
+        same_notes(notes)
+    else:
+        assert notes.mark["stuck"][SHARED] == f"locked: not 0, 1 or unset (since {DAY})"
+        assert notes.current.get(SHARED) == was and notes.mark["notes"].get(SHARED) == entry
+
+    sent = len(notes.wire.records)
+    notes.sql(f"UPDATE {OBJ} SET ZISPASSWORDPROTECTED = 0 WHERE Z_PK = 10")
+    if flag not in (None, 0):
+        for accepted in (False, True):                                      # the text arrives once, although the answer is lost twice
+            notes.wire.next_batches = [cut(accepted)]
+            with pytest.raises(httpx.ConnectError):
+                notes.run()
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == sent + (flag not in (None, 0))
+    assert notes.current[SHARED]["payload"]["body"] == "New text"
+    same_notes(notes)
+
+
+def test_a_locked_note_with_an_unreliable_lock_waits_too(notes):
+    notes.run()
+    was = notes.current["NOTE-LOCKED"]
+    for flag in (2, -1):
+        notes.sql(f"UPDATE {OBJ} SET ZISPASSWORDPROTECTED = ? WHERE Z_PK = 14", flag)
+        assert notes.run() == counts(stuck=6) and notes.current["NOTE-LOCKED"] == was
+    notes.sql(f"UPDATE {OBJ} SET ZISPASSWORDPROTECTED = 1 WHERE Z_PK = 14")
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15
 
 
 def test_a_locked_note_with_a_malformed_body_waits_too(notes):
