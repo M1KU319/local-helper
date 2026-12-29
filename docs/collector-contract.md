@@ -80,6 +80,8 @@ A position is not an identity. Byte offsets, row positions, and list indexes cha
 
 If the source starts reusing ids, the new items become versions of the old ones. Stop when this is detected, and deliver the new library under another source name.
 
+This does not apply if every `ext_id` also names the library, such as `<library>:<id>`. The ids of a new library are then new items in the same source. [Browser history](browser-fidelity.md) is planned this way.
+
 ## 4. Time
 
 | Field | Meaning |
@@ -311,7 +313,7 @@ Tests without a file name are in `tests/test_collector_contract.py`.
 |---|---|
 | A report with `down` updates `last_received` like a good scan does, so freshness does not show when the source was last read successfully. The scanned range exists only inside the bookmark, and no read interface shows it | [#30](https://github.com/shabi640/local-helper/issues/30) |
 | `lost` needs a number. An unknown amount can only be described in `why` | [#30](https://github.com/shabi640/local-helper/issues/30) |
-| No field names the library an id belongs to. A replaced library needs another source name, chosen by a person. The replacement goes unnoticed if its ids continue past the bookmark and the row at the bookmark looks the same or is missing. Its rows up to the bookmark are then never read | [#27](https://github.com/shabi640/local-helper/issues/27) |
+| No field names the library an id belongs to. Unless `ext_id` names it, a replaced library needs another source name, chosen by a person. The replacement goes unnoticed if its ids continue past the bookmark and the row at the bookmark looks the same or is missing. Its rows up to the bookmark are then never read | [#27](https://github.com/shabi640/local-helper/issues/27) |
 | The device is not part of the identity, and streams share one bookmark per source. Two writers overwrite each other's bookmark | [#27](https://github.com/shabi640/local-helper/issues/27) |
 | Permission belongs to the token, not to a source. A batch header can set the bookmark of any source, including the three that belong to this Mac's own programs | [#32](https://github.com/shabi640/local-helper/issues/32) |
 | `refused` is a count and does not name the records. Each new delivery of an item in an erased range adds an erased row and an erasure entry to the ledger, so an overlapping window repeats this on every run | [#35](https://github.com/shabi640/local-helper/issues/35) |
