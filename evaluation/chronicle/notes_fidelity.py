@@ -23,7 +23,7 @@ import sqlite3
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .harness import (
     MIN_NODE_VERSION,
@@ -290,13 +290,39 @@ def encode_cloud_share(people: list[dict[str, Any]]) -> bytes:
 # ───────────────────────── Independent Raw Decoders (Python) ─────────────────────────
 
 
-def _decode_pb_fields(buf: bytes) -> list[tuple[int, int | bytes]]:
-    out: list[tuple[int, int | bytes]] = []
+class _PbFixed(NamedTuple):
+    """fixed32/fixed64 payload, typed apart from length-delimited bytes so it can never pass as text or a message."""
+
+    wire: int
+    payload: bytes
+
+
+class _PbWireTypeError(ValueError):
+    """A field the decoder relies on is present but encoded with a different wire type."""
+
+
+class _PbRepeatedFieldError(ValueError):
+    """A singular field occurs more than once, so which value is current cannot be proven."""
+
+
+_PB_MAX_FIELD_NUMBER = (1 << 29) - 1
+
+_PbValue = int | bytes | _PbFixed
+
+
+def _decode_pb_fields(buf: bytes) -> list[tuple[int, _PbValue]]:
+    """Split one message into (field number, value); the value's Python type records its wire type.
+
+    varint -> int, length-delimited -> bytes, fixed32/fixed64 -> _PbFixed. Unknown fields are kept.
+    """
+    out: list[tuple[int, _PbValue]] = []
     i = 0
     n = len(buf)
     while i < n:
         key, i = _read_varint(buf, i)
         field_num, wire = key >> 3, key & 7
+        if not 1 <= field_num <= _PB_MAX_FIELD_NUMBER:
+            raise ValueError(f"invalid protobuf field number {field_num}")
         if wire == 0:
             val, i = _read_varint(buf, i)
             out.append((field_num, val))
@@ -310,7 +336,7 @@ def _decode_pb_fields(buf: bytes) -> list[tuple[int, int | bytes]]:
             size = 8 if wire == 1 else 4
             if i + size > n:
                 raise ValueError("truncated fixed-width protobuf field")
-            out.append((field_num, buf[i : i + size]))
+            out.append((field_num, _PbFixed(wire, buf[i : i + size])))
             i += size
         else:
             raise ValueError(f"unsupported protobuf wire type {wire}")
@@ -322,6 +348,8 @@ def _read_varint(buf: bytes, at: int) -> tuple[int, int]:
     shift = 0
     for i in range(at, len(buf)):
         b = buf[i]
+        if shift == 63 and b > 1:  # the 10th byte carries only bit 63 and must be the last
+            raise ValueError("protobuf varint exceeds 64 bits")
         val |= (b & 0x7F) << shift
         if b < 0x80:
             return val, i + 1
@@ -329,22 +357,38 @@ def _read_varint(buf: bytes, at: int) -> tuple[int, int]:
     raise ValueError("truncated protobuf varint")
 
 
-def _pb_first_bytes(fs: list[tuple[int, int | bytes]], n: int) -> bytes | None:
-    for fn, val in fs:
-        if fn == n and isinstance(val, bytes):
-            return val
-    return None
+def _pb_values(
+    fs: list[tuple[int, _PbValue]], n: int, expected: type, name: str, *, singular: bool = False
+) -> list[Any]:
+    """Every value of field n; any occurrence with another wire type is an error, not an absent field.
+
+    A repeated singular field is an error too. The Notes schema is reverse-engineered, so neither
+    protobuf's last-value rule nor its message merge can be shown to match what Notes would display.
+    """
+    names = {int: "varint", bytes: "length-delimited"}
+    label = f"protobuf field {n}" + (f" ({name})" if name else "")
+    values = [val for fn, val in fs if fn == n]
+    for val in values:
+        if not isinstance(val, expected):
+            found = names.get(type(val)) or ("fixed64" if val.wire == 1 else "fixed32")
+            raise _PbWireTypeError(f"{label} is {found}, expected {names[expected]}")
+    if singular and len(values) > 1:
+        raise _PbRepeatedFieldError(f"{label} occurs {len(values)} times, expected at most once")
+    return values
 
 
-def _pb_first_int(fs: list[tuple[int, int | bytes]], n: int) -> int | None:
-    for fn, val in fs:
-        if fn == n and isinstance(val, int):
-            return val
-    return None
+def _pb_first_bytes(fs: list[tuple[int, _PbValue]], n: int, name: str = "") -> bytes | None:
+    """Value of a singular length-delimited field, or None when absent; repeated fields use _pb_all_bytes."""
+    return next(iter(_pb_values(fs, n, bytes, name, singular=True)), None)
 
 
-def _pb_all_bytes(fs: list[tuple[int, int | bytes]], n: int) -> list[bytes]:
-    return [val for fn, val in fs if fn == n and isinstance(val, bytes)]
+def _pb_first_int(fs: list[tuple[int, _PbValue]], n: int, name: str = "") -> int | None:
+    """Value of a singular varint field, or None when absent."""
+    return next(iter(_pb_values(fs, n, int, name, singular=True)), None)
+
+
+def _pb_all_bytes(fs: list[tuple[int, _PbValue]], n: int, name: str = "") -> list[bytes]:
+    return _pb_values(fs, n, bytes, name)
 
 
 def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) -> dict[str, Any]:
@@ -352,11 +396,13 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
 
     Separates:
       - locked_encrypted: password-protected note (ciphertext unreadable offline)
-      - missing_notedata: no ZICNOTEDATA.ZDATA value (NULL)
-      - corrupt_decode_error: zero-length blob, non-gzip bytes, truncated/invalid protobuf, or invalid UTF-8
+      - missing_notedata: no ZICNOTEDATA.ZDATA value (NULL, or no row; read_raw_apple_notes tells them apart)
+      - corrupt_decode_error: non-BLOB value, zero-length blob, non-gzip bytes, truncated/invalid
+        protobuf, or invalid UTF-8
       - unreadable_structure: valid gzip stream that lacks required Apple Notes structure
-        (empty decompressed payload, missing field 2 document, missing field 3 note, or
-        missing explicit field 2 text)
+        (empty decompressed payload, missing field 2 document, missing field 3 note,
+        missing explicit field 2 text, any field read here carrying the wrong wire type, or a
+        singular field read here occurring more than once, whichever values it holds)
       - empty_body: verified explicit empty note (valid gzip -> document -> note -> explicit text == "")
       - readable_text: verified non-empty UTF-8 note text
     """
@@ -377,6 +423,11 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
         return _unreadable("locked_encrypted", None)
     if zdata is None:
         return _unreadable("missing_notedata", None)
+    if not isinstance(zdata, (bytes, bytearray, memoryview)):
+        return _unreadable(
+            "corrupt_decode_error",
+            f"NonBlobZdataError: ZDATA is {type(zdata).__name__}, expected BLOB bytes",
+        )
     if len(zdata) == 0:
         return _unreadable(
             "corrupt_decode_error",
@@ -390,46 +441,46 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
                 "EmptyGzipPayload: decompressed ZDATA is empty (missing protobuf document)",
             )
         top = _decode_pb_fields(raw)
-        doc_bytes = _pb_first_bytes(top, 2)
+        doc_bytes = _pb_first_bytes(top, 2, "document")
         if doc_bytes is None:
             return _unreadable(
                 "unreadable_structure",
                 "MissingDocumentMessage: protobuf field 2 (document) absent",
             )
         doc = _decode_pb_fields(doc_bytes)
-        note_bytes = _pb_first_bytes(doc, 3)
+        note_bytes = _pb_first_bytes(doc, 3, "note")
         if note_bytes is None:
             return _unreadable(
                 "unreadable_structure",
                 "MissingNoteMessage: protobuf field 3 (note) absent",
             )
         note = _decode_pb_fields(note_bytes)
-        text_bytes = _pb_first_bytes(note, 2)
+        text_bytes = _pb_first_bytes(note, 2, "text")
         if text_bytes is None:
             return _unreadable(
                 "unreadable_structure",
                 "MissingTextField: protobuf field 2 (text) absent; cannot verify empty body",
             )
         live_text = text_bytes.decode("utf-8")
-        clock = _decode_pb_fields(_pb_first_bytes(note, 4) or b"")
-        replica_count = len(_pb_all_bytes(clock, 1))
+        clock = _decode_pb_fields(_pb_first_bytes(note, 4, "clock") or b"")
+        replica_count = len(_pb_all_bytes(clock, 1, "clock replica"))
 
         tombstone_count = 0
         tombstone_deleted_chars = 0
-        for sub_raw in _pb_all_bytes(note, 3):
+        for sub_raw in _pb_all_bytes(note, 3, "substring"):
             sub = _decode_pb_fields(sub_raw)
-            length = _pb_first_int(sub, 2) or 0
-            if _pb_first_int(sub, 4):
+            length = _pb_first_int(sub, 2, "substring length") or 0
+            if _pb_first_int(sub, 4, "substring tombstone"):
                 tombstone_count += 1
                 tombstone_deleted_chars += length
 
         timed_runs = 0
         undated_runs = 0
-        for run_raw in _pb_all_bytes(note, 5):
+        for run_raw in _pb_all_bytes(note, 5, "run"):
             run = _decode_pb_fields(run_raw)
-            if (_pb_first_int(run, 1) or 0) == 0:
+            if (_pb_first_int(run, 1, "run length") or 0) == 0:
                 continue
-            ts = _pb_first_int(run, 13)
+            ts = _pb_first_int(run, 13, "run written-at")
             if ts is not None and ts <= 8.64e12:
                 timed_runs += 1
             else:
@@ -447,6 +498,10 @@ def decode_raw_note_zdata_independently(zdata: bytes | None, *, locked: bool) ->
             "replica_count": replica_count,
             "decode_error": None,
         }
+    except _PbWireTypeError as exc:
+        return _unreadable("unreadable_structure", f"WireTypeMismatch: {exc}")
+    except _PbRepeatedFieldError as exc:
+        return _unreadable("unreadable_structure", f"RepeatedSingularField: {exc}")
     except Exception as exc:  # noqa: BLE001
         return _unreadable("corrupt_decode_error", f"{type(exc).__name__}: {exc}")
 
@@ -490,7 +545,9 @@ def read_raw_apple_notes(db_path: Path) -> dict[str, Any]:
                    n.ZISPINNED AS pinned, f.ZIDENTIFIER AS folder_id, f.ZTITLE2 AS folder_title,
                    f.ZFOLDERTYPE AS folder_type, f.ZZONEOWNERNAME AS folder_owner,
                    a.ZIDENTIFIER AS account_id, a.ZUSERRECORDNAME AS account_user,
-                   d.ZDATA AS zdata,
+                   CASE WHEN d.ZNOTE IS NULL THEN 'absent' ELSE typeof(d.ZDATA) END AS zdata_storage,
+                   -- TEXT is never a valid body; reading it could raise on non-UTF-8 and abort the whole scan
+                   CASE typeof(d.ZDATA) WHEN 'text' THEN '' ELSE d.ZDATA END AS zdata,
                    n.ZREPLICAIDTOUSERIDDICTDATA AS replica_users_blob,
                    n.ZSERVERRECORDDATA AS server_record_blob,
                    n.ZSERVERSHAREDATA AS server_share_blob
@@ -588,7 +645,9 @@ def read_raw_apple_notes(db_path: Path) -> dict[str, Any]:
                     "has_server_record": nr["server_record_blob"] is not None,
                     "has_server_share": nr["server_share_blob"] is not None,
                     "has_replica_map": nr["replica_users_blob"] is not None,
-                    "raw_zdata_bytes": len(nr["zdata"]) if nr["zdata"] is not None else None,
+                    # absent (no ZICNOTEDATA row) | null | blob | integer | real | text
+                    "raw_zdata_storage": nr["zdata_storage"],
+                    "raw_zdata_bytes": len(nr["zdata"]) if nr["zdata_storage"] == "blob" else None,
                     "raw_body_analysis": decoded,
                     "raw_attachments": attachments_by_note.get(nr["pk"], []),
                 }
