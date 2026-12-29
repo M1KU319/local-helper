@@ -1107,6 +1107,170 @@ def test_append_cut_short_between_two_files_ends_the_same(tmp_path, monkeypatch,
     assert ends[0][1]["lost"].get("unknown", False) is (case == "rotated twice")
 
 
+def ledger(session: Log) -> dict[str, list[str]]:
+    return {i: [v[2]["text"] for v in versions] for i, versions in session.server.items.items()}
+
+
+@pytest.mark.parametrize("now, again", [
+    ([line("c", 4)], []),
+    ([line("a", 1), line("c", 4)], ["a"]),                                                  # the same bytes as before the bookmark
+    ([line("a", 1), line("b", 2), line("c", 4)], ["a", "b"]),                               # all of `.1`
+    ([line("a", 3, text="edited"), line("c", 4)], ["a"]),                                   # a newer version of the last line read
+], ids=["other lines", "begins the same", "repeats all of it", "newer version"])
+def test_append_the_rotated_file_is_read_whatever_the_new_one_begins_with(session, now, again):
+    session.run(line("a", 1))
+    session.rotate(line("b", 2))
+    assert session.run(*now)["lost"] == 0 and session.sent == ["a", "b", *again, "c"] and "lost" not in session.at
+    assert ledger(session) == {"a": ["message 1"] + ["edited"] * (b"edited" in now[0]), "b": ["message 2"], "c": ["message 4"]}
+
+    # `.1` is still that one: only what is added is sent. Then it is another one, and its unread line comes first
+    at, sent = session.at, len(session.sent)
+    assert session.run(*now, day=NEXT) == NONE and session.at == at
+    assert session.run(*now, line("d", 5)) == NONE | {"new": 1} and session.sent[sent:] == ["d"]
+    session.rotate(line("e", 6))
+    assert session.run(*now, line("f", 7)) == NONE | {"new": 2, "same": len(now)} and session.sent[sent:sent + 2] == ["d", "e"]
+    assert set(session.server.items) == set("abcdef") and "lost" not in session.at
+
+
+@no_answer
+@pytest.mark.parametrize("k", range(5))
+def test_append_cut_short_between_two_files_that_begin_with_the_same_page(tmp_path, k, how):
+    """The first page of `.1` is also the first page of the file. What was delivered is not sent again, and the rest of `.1` is not skipped."""
+    page, ends = [line(f"p{n}", n % 60) for n in range(log.PAGE)], []
+    now = [*page, line("live", 2)]
+    for broken in (False, True):
+        folder = tmp_path / str(broken)
+        folder.mkdir()
+        session = Log(folder / "a.jsonl")
+        session.rotate(*page, BROKEN, line("tail", 1))
+        if broken:
+            setattr(session.server, how, k)
+            for _ in range(2):                              # the second one gets every answer
+                try:
+                    session.run(*now)
+                except httpx.TransportError:
+                    pass
+            session.server.fail_at = session.server.lost_at = None
+        assert session.run(*now)["lost"] == 1
+        ends.append((session.server.items, session.at))
+        assert len(session.server.items) == log.PAGE + 2 and all(len(v) == 1 for v in session.server.items.values())
+        batches = [[json.loads(x)["ext_id"] for x in body.splitlines()[1:]] for body in session.server.sent]
+        assert [b for b in batches if b] == [[f"p{n}" for n in range(log.PAGE)], ["tail"], [f"p{n}" for n in range(log.PAGE)], ["live"]]
+    assert ends[0] == ends[1] and ends[0][1]["lost"] == {"n": 1, "last": f"byte {sum(map(len, page))}", "why": f"KeyError (since {DAY})", "day": DAY}
+
+
+@pytest.mark.parametrize("old, now", [
+    ([line("a", 3, text="edited")], [line("d", 4)]),
+    ([line("d", 4)], [line("a", 3, text="edited")]),
+    ([line("d", 4)], [line("a", 1), line("e", 5)]),
+    ([line("d", 4)], [line("e", 5)]),
+], ids=["its id in .1", "its id in the file", "the file begins the same", "another id"])
+def test_append_after_two_rotations_no_line_proves_that_the_first_file_was_read(session, monkeypatch, old, now):
+    """`missed` is gone with its file. The last id that was read turns up again, which says nothing about that file."""
+    monkeypatch.setattr(log, "PAGE", 1)
+    session.run(line("a", 1))
+    session.rotate(line("missed", 2))
+    session.rotate(*old)
+    session.server.lost_at = len(session.server.sent)       # the loss is in the bookmark now, and is not counted again
+    with pytest.raises(httpx.ReadError):
+        session.run(*now)
+    for _ in range(2):
+        assert session.run(*now)["lost"] == 1 and session.at["lost"]["unknown"] is True
+    assert set(session.server.items) == {"a"} | {json.loads(x)["id"] for x in (*old, *now)}
+
+
+def test_append_a_correction_beside_a_rotated_file_that_was_read(session):
+    """No other `.1`, so the file was not rotated: it still has the last id, in a newer version, and nothing is counted."""
+    session.run(line("z", 1))
+    session.rotate()
+    session.run(line("a", 2), line("b", 3))
+    assert session.run(line("a", 2), line("b", 4, text="edited"), line("c", 5)) == NONE | {"new": 2, "same": 1}
+    assert ledger(session)["b"] == ["message 3", "edited"] and session.sent.count("z") == 1 and "lost" not in session.at
+
+
+@pytest.mark.parametrize("then", ["still there", "rotated again", "deleted"])
+def test_append_the_rest_of_a_rotated_file_that_was_being_read(session, monkeypatch, then):
+    """The position is in `.1`, and the file begins with the same bytes. They do not make it, or the next `.1`, the one that was being read."""
+    monkeypatch.setattr(log, "PAGE", 1)
+    now = [line("a", 1), line("c", 3)]
+    session.rotate(line("a", 1), line("tail", 2))
+    session.server.fail_at = 1
+    with pytest.raises(httpx.ConnectError):
+        session.run(*now)
+    if then == "rotated again":
+        session.rotate()
+        now = [line("a", 1), line("d", 4)]
+    elif then == "deleted":
+        session.path.with_name("a.jsonl.1").unlink()
+    gone = then != "still there"
+    for _ in range(2):
+        assert session.run(*now)["lost"] == gone and session.at.get("lost", {}).get("unknown", False) is gone
+    assert set(session.server.items) == {"a", "c"} | ({"d"} if then == "rotated again" else set()) | (set() if gone else {"tail"})
+
+
+def test_append_a_new_token_beside_a_rotated_file(session):
+    """Nothing can be compared, so nothing shows that the file was not rotated twice: that is said once, and nothing is stored twice."""
+    session.run(line("a", 1))
+    session.rotate(line("b", 2))
+    session.run(line("c", 3))
+    session.server.client.headers["Authorization"] = "Bearer another"
+    assert session.run(line("c", 3), line("d", 4)) == NONE | {"new": 1, "same": 3, "lost": 1} and session.at["lost"]["unknown"] is True
+    assert session.run(line("c", 3), line("d", 4)) == NONE | {"lost": 1} and all(len(v) == 1 for v in session.server.items.values())
+
+
+def test_append_a_bookmark_from_before_there_was_old(session):
+    """It does not say whether `.1` was read, and `.1` is no sign of a rotation: both files are read, and nothing counts as lost."""
+    session.path.with_name("a.jsonl.1").write_bytes(line("z", 1) + line("y", 2))
+    session.path.write_bytes(line("a", 3) + BROKEN)
+    before = {"offset": len(line("a", 3) + BROKEN), "last": "a", "stuck": {f"byte {len(line('a', 3))}": f"KeyError (since {DAY})"}}
+    key = session.server.client.headers["Authorization"].encode()
+    before["before"] = log.hmac.new(key, line("a", 3) + BROKEN, "sha256").hexdigest()
+    session.server.cursors[log.SOURCE] = {"a.jsonl": before}
+    assert session.run(line("a", 3), BROKEN, line("b", 4)) == NONE | {"new": 4, "stuck": 1} and session.sent == ["z", "y", "a", "b"]
+
+    # without a `.1` there is nothing to ask: it goes on from there
+    session.path.with_name("a.jsonl.1").unlink()
+    session.server.cursors[log.SOURCE] = {"a.jsonl": before}
+    assert session.run(line("a", 3), BROKEN, line("b", 4)) == NONE | {"same": 1, "stuck": 1} and session.sent[4:] == ["b"]
+
+
+CHANGES = {"added": (0, False), "rotated": (1, False), "rotated, begins the same": (1, True), "rotated twice": (2, False)}
+
+
+@pytest.mark.parametrize("first", CHANGES.values(), ids=CHANGES.keys())
+@pytest.mark.parametrize("second", CHANGES.values(), ids=CHANGES.keys())
+def test_append_every_line_that_is_still_there_was_delivered(tmp_path, monkeypatch, first, second):
+    """Two changes, each followed by a run that ends well, is cut short somewhere, or does not take place. Then one that ends well."""
+    monkeypatch.setattr(log, "PAGE", 1)
+    ends = [None, ("run", 0), *((how, k) for how in ("fail_at", "lost_at") for k in range(3))]
+    for n, (one, two) in enumerate((x, y) for x in ends for y in ends):
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        session, now, ids = Log(folder / "a.jsonl"), [line("a", 1)], iter("bcdefghijk")
+        session.run(*now)
+        for (rotations, begins_the_same), end in ((first, one), (second, two)):
+            now.append(line(next(ids), 2))
+            for _ in range(rotations):
+                session.path.write_bytes(b"".join(now))
+                session.rotate()
+                now = [line("a", 1)] * begins_the_same + [line(next(ids), 3)]
+            session.path.write_bytes(b"".join(now))
+            if end:
+                setattr(session.server, end[0], len(session.server.sent) + end[1])
+                try:
+                    session.run(*now)
+                except httpx.TransportError:
+                    pass
+                session.server.fail_at = session.server.lost_at = None
+        session.run(*now)
+        rotated = session.path.with_name("a.jsonl.1")
+        there = (rotated.read_bytes() if rotated.exists() else b"").splitlines() + b"".join(now).splitlines()
+        missing = {json.loads(x)["id"] for x in there} - set(session.server.items)
+        assert not missing and "reading" not in session.at, (one, two)
+        at, sent = session.at, len(session.sent)
+        assert session.run(*now, day=NEXT)["new"] == 0 and session.at == at and len(session.sent) == sent, (one, two)
+
+
 # ───────────── folder ─────────────
 
 BAD_PATHS = {"a byte that is not UTF-8": "x\udce1y", "half a pair": "x\ud800y", "in a folder": "x\udce1y/c-9", "only that byte": "\udce1", "NUL": "x\0y"}

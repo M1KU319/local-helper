@@ -11,11 +11,12 @@ Declaration
                 written more than once waits in `stuck` under its position
   Modification  a second line with the same `id` and a later `at` is a new version
   Deletion      none: lines that leave with a rotated file were not deleted, so nothing is sent.
-                A line that was added and removed between two runs was never seen. If a run found no readable line in the file
-                and it was rotated twice before the next run, that is all of its lines, and nothing shows that they were there
+                A line that was added and removed between two runs was never seen. If its file is gone, `lost` counts that,
+                unless another file begins with the same bytes: then nothing shows it. After a run that found the file empty,
+                every file does
   Time          `at` carries its own offset. If it is written more than once, none of the times is used: the line waits in `stuck`
-  Cost          reads the whole file on every run, and `<file>.1` too if the file may be another one. Sends only the added
-                lines; a changed file is sent again from the start
+  Cost          reads the whole file and the whole `<file>.1` on every run. Sends only the added lines; a file that was changed,
+                or that is new after a rotation, is sent from the start
   Upstream      Example Assistant session log 1 (invented)
 
 Bookmark  {"a.jsonl": {"offset": 812, "before": "5e0c…", "last": "m-9", "old": "77a1…", "stuck": {}, "lost": {…}, "down": {…}}}
@@ -24,13 +25,18 @@ Bookmark  {"a.jsonl": {"offset": 812, "before": "5e0c…", "last": "m-9", "old":
   anything, and only that error tells of it, not the status. Rename the file.
   `before` is a fingerprint of all bytes before `offset`. The position counts only while they are unchanged. The same id at
   the same place is no proof: other lines may be new. The key is the device token, of which the server keeps only a hash, so
-  nobody can use the bookmark to test guesses about an erased text. With a new token, every file is sent again from the start,
-  and what was already counted in `lost` and is still there is counted once more.
-  `last` is the id of the last readable line. Without one, the bytes before `offset` are none, or could begin any other file
-  too: that they are there does not prove that this is the file that was read. Only `<file>.1` tells then.
-  `old` is the same fingerprint of the whole `<file>.1` that was read to its end. As long as `<file>.1` is that one, the file
-  was not rotated, and nothing in `<file>.1` is sent or counted again. Any other `<file>.1` is read before the file.
-  `n` in `lost` must be a number. If the file at the bookmark is gone, how much was added to it is not known: `n` grows by one,
+  nobody can use the bookmark to test guesses about an erased text. With a new token nothing can be compared: every file is sent
+  again from the start, what was already counted in `lost` and is still there is counted once more, and if there is a
+  `<file>.1`, the file that was read counts as gone.
+  `old` is the same fingerprint of the whole `<file>.1` that was read to its end, null if there was none. Only a rotation makes
+  another one. As long as `<file>.1` is that one, nothing in it is sent or counted again. Any other one is read before the file,
+  whatever the file begins with. If it begins with the bytes before `offset`, it is the file that was read and goes on from
+  there. If not, that file is gone. After a rotation the file itself is a new one and is read from its start.
+  `reading` is there only while the position is in `<file>.1`, and is the fingerprint of that whole `<file>.1`. If the next run
+  does not find that one, the rest of it is gone.
+  `last` is the id of the last readable line. It is asked only if the file was changed and not rotated: if the id is still there,
+  the file counts as corrected and nothing as gone. After a rotation it proves nothing: a newer version of a line has the same id.
+  `n` in `lost` must be a number. If the file at the bookmark is gone, how much more it held is not known: `n` grows by one,
   and `unknown: true` stands beside it from then on, also after later losses. Then neither `n` nor the `lost` that a run prints
   is the whole amount. `why` says the same in words, for people: a program asks `unknown`, and the words may change. Only an
   entry from before there was `unknown` is told by its words, and the next run that reads the file sets `unknown` in it.
@@ -42,6 +48,7 @@ import hmac
 import json
 import os
 import sys
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO, Iterator
@@ -149,16 +156,16 @@ def restart(state: dict, finished: bool, today: str) -> dict:
     `stuck`: it had no id, so nothing shows whether it is still there. If it is, the new scan names it again."""
     state = dict(state)
     if not finished:
-        why = f"the file was replaced; what was added to the old one after this is {UNKNOWN}"
+        why = f"the file was replaced; what the old one held after this is {UNKNOWN}"
         lose(state, f"after byte {state['offset']}", why, today, unknown=True)
     for place, why in state["stuck"].items():
         lose(state, place, why, today)
     return {"offset": 0, "stuck": {}, **{k: state[k] for k in ("old", "lost") if k in state}}
 
 
-def has_last(state: dict, *files: BinaryIO) -> bool:
-    """Whether the last readable line is in one of these files: the old one was rewritten, with everything after that line."""
-    return "last" in state and any(line_id(line) == state["last"] for f in files for _, line in lines(f, 0, False))
+def has_last(f: BinaryIO, state: dict) -> bool:
+    """Whether the last readable line is still in the file, in any version: it was corrected in place, not replaced."""
+    return "last" in state and any(line_id(line) == state["last"] for _, line in lines(f, 0, False))
 
 
 Page = tuple[list[tuple[int, dict]], dict]
@@ -169,32 +176,37 @@ def pages(path: str, state: dict, key: bytes, today: str) -> Iterator[Page]:
     state = {"offset": 0, "stuck": {}, **{k: v for k, v in state.items() if k != "down"}}
     if UNKNOWN in state.get("lost", {}).get("why", ""):     # perhaps from before there was `unknown`; one that is there is kept
         state["lost"] = {"unknown": True, **state["lost"]}
-    with open(path, "rb") as f:
-        mark = resume(f, state, key)
-        if (mark is None or "last" not in state) and os.path.exists(path + ".1"):       # perhaps rotated since the last run
-            with open(path + ".1", "rb") as old:
-                if fingerprint(old, sys.maxsize, key).hexdigest() != state.get("old"):  # its unread lines come first
-                    mark = resume(old, state, key)
-                    if mark is None:
-                        state, mark = restart(state, has_last(state, old, f), today), fingerprint(old, 0, key)
-                    for found, state in take(old, state, mark, True, today):
-                        yield found, state
-                    state, mark = restart(state, True, today) | {"old": mark.hexdigest()}, fingerprint(f, 0, key)
-        if mark is None:                                    # not the file that was read, or no longer the same
-            state, mark = restart(state, has_last(state, f), today), fingerprint(f, 0, key)
-        yield from take(f, state, mark, False, today)
+    with open(path, "rb") as f, open(path + ".1", "rb") if os.path.exists(path + ".1") else nullcontext() as old:
+        whole = fingerprint(old, sys.maxsize, key).hexdigest() if old else None
+        if "old" not in state:                              # the first run, or a bookmark from before there was `old`
+            if old and resume(f, state, key):               # `.1` may be unread, and all that was read is still here: start over
+                state = restart({**state, "stuck": {}}, True, today)
+            state["old"] = None
+        if old and whole != state["old"]:                   # rotated since, or not read to its end: its lines come first
+            mark = resume(old, state, key) if state.get("reading", whole) == whole else None
+            if mark is None:                                # neither the file that was read nor the `.1` that was being read
+                state, mark = restart(state, False, today), fingerprint(old, 0, key)
+            for found, state in take(old, state, mark, whole, today):
+                yield found, state
+            state, mark = restart(state, True, today) | {"old": mark.hexdigest()}, fingerprint(f, 0, key)
+        else:
+            mark = None if "reading" in state else resume(f, state, key)
+            if mark is None:                                # changed, or the position was in a `.1` that is gone
+                state, mark = restart(state, "reading" not in state and has_last(f, state), today), fingerprint(f, 0, key)
+        yield from take(f, state, mark, None, today)
 
 
-def take(f: BinaryIO, state: dict, mark: hmac.HMAC, closed: bool, today: str) -> Iterator[Page]:
-    """`mark` is the fingerprint of the bytes before the bookmark. It is continued with each line, so no page reads them again."""
+def take(f: BinaryIO, state: dict, mark: hmac.HMAC, whole: str | None, today: str) -> Iterator[Page]:
+    """`mark` is the fingerprint of the bytes before the bookmark. It is continued with each line, so no page reads them again.
+    `whole` is that of all of `<file>.1`, if this is the one: it is closed, and the bookmark says that the position is in it."""
     found: list[tuple[int, dict]] = []
     state = {**state, "stuck": dict(state["stuck"])}
-    for at, line in lines(f, state["offset"], closed):
+    for at, line in lines(f, state["offset"], whole is not None):
         if len(found) == PAGE:
             yield found, state
             found, state = [], {**state, "stuck": dict(state["stuck"])}     # the delivered bookmark stays as it is
         mark.update(line)
-        state |= {"offset": at + len(line), "before": mark.hexdigest()}
+        state |= {"offset": at + len(line), "before": mark.hexdigest(), **({"reading": whole} if whole else {})}
         if line.strip():
             try:
                 found.append((at, record(line)))
