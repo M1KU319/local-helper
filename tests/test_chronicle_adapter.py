@@ -46,6 +46,7 @@ from evaluation.chronicle.notes_fidelity import (
     build_schema_drift_fixtures,
     build_wal_probe_fixture,
     encode_note_zdata,
+    encode_replica_users,
     read_raw_apple_notes,
     run_apple_notes_fidelity_evaluation,
 )
@@ -244,6 +245,17 @@ def test_notes_keep_every_raw_field_and_are_sent_once(notes):
     assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15
     assert notes.run(now_ms=SCAN_MS - 10**9) == counts(stuck=5)            # the clock was set back
     assert notes.mark["scan_ms"] == SCAN_MS + 3
+
+
+def test_who_may_have_written_is_not_part_of_this_demonstration(notes):
+    """Only that the store has a hint is said here. What is in it, in which order, or that it cannot be read adds no version and holds back nothing."""
+    notes.run()
+    before = notes.mark["notes"]
+    assert not {"creator", "possible_authors", "replica_map_state"} & notes.current[SHARED]["payload"].keys() and {len(entry) for entry in before.values()} == {3}
+    for damaged in (b"\x08\x80", encode_replica_users([]), encode_replica_users([(REPLICA_UNKNOWN_B, "_synth_b"), (REPLICA_UNKNOWN_A, "_synth_a")])):
+        notes.sql(f"UPDATE {OBJ} SET ZREPLICAIDTOUSERIDDICTDATA = ? WHERE Z_PK = 10", damaged)
+        assert notes.run() == counts(stuck=5) and notes.mark["notes"] == before
+    same_notes(notes)
 
 
 def test_a_written_time_of_zero_counts_as_in_40(notes):

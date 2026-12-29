@@ -35,7 +35,8 @@ Declaration
   Time          `t_event_ms`: when the source says the note was modified, or created (`time_source`). `last_written_at`: the newest time inside the
                 body. `t_captured_ms`: the scan, which orders the versions. A date that the text mentions is text
   Authors       hints of the last sync, not verified. Who may have written (`possible_authors`) says nothing about who wrote last: the store was
-                not shown to name that person, so `last_editor` is unknown
+                not shown to name that person, so `last_editor` is unknown. `replica_map_state` says of the map as a whole that it was `readable`, is
+                `absent` or cannot be read: a body can list no device that this could be said of. The map has no order, the clock in the body has one
   Cost          one copy of the database and every note of the account on every run
   Upstream      the columns verified in docs/notes-fidelity.md. `Z_METADATA.Z_UUID` is how Core Data marks a store; not yet checked on a real one
 
@@ -64,7 +65,8 @@ KIND, STREAM = "apple_notes.note", "notes"
 OBJECTS = "ZICCLOUDSYNCINGOBJECT"
 EPOCH = 978_307_200                             # 2001-01-01 UTC in Unix seconds
 YEARS = (-62_104_060_800, 253_370_764_800)      # 0002-01-01 to 9999-01-01 in Unix seconds: the times a record can have
-HINTS = {"creator": "creator", "replica_users": "possible_authors"}     # part → the field of the payload that it fills. The bookmark has this order
+# part → the fields of the payload that it fills. The bookmark has this order
+HINTS = {"creator": ("creator",), "replica_users": ("replica_map_state", "possible_authors")}
 
 log = logging.getLogger("collectors.apple_notes")
 
@@ -241,12 +243,12 @@ def judge(note_id: str, record: dict, parts: set[str], unknown: dict[str, str], 
 
 
 def _fingerprints(record: dict, key: bytes) -> list[str]:
-    """Of everything but the scan time: the record without the fields of HINTS, then each of these that it has (#41 has none). The id is part of
+    """Of everything but the scan time: the record without the fields of HINTS, then what each hint says (#41 has none). The id is part of
     every one and the key is the device token, so the bookmark cannot be used to test guesses or to see that two notes have the same author."""
-    payload, fields = record["payload"], HINTS.values()
-    rest = {k: v for k, v in record.items() if k != "t_captured_ms"} | {"payload": {k: v for k, v in payload.items() if k not in fields}}
+    rest = {k: v for k, v in record.items() if k != "t_captured_ms"} | {"payload": dict(record["payload"])}
+    hints = [[rest["payload"].pop(field) for field in fields if field in rest["payload"]] for fields in HINTS.values()]
     return [hmac.new(key, json.dumps(content, sort_keys=True, ensure_ascii=False).encode(), "sha256").hexdigest()
-            for content in (rest, *([record["ext_id"], payload[field]] for field in fields if field in payload))]
+            for content in (rest, *([record["ext_id"], *said] for said in hints if said))]
 
 
 # ───────────── the collector ─────────────
@@ -265,8 +267,9 @@ def _found(db: sqlite3.Connection, account_id: str) -> Found:
 
 def _authors(row: dict, payload: dict) -> tuple[dict, dict[str, str | None]]:
     """Who made the note and who may have written in it, and the hints that are there (part → None, or why it cannot be read). `source` says where
-    a user id comes from, or why there is none (docs/notes-fidelity.md 2.4). `in_clock`: the body lists this device, None if the body was not read."""
-    creator, said_by, users, unmapped = None, "unknown", {}, "unknown_unmapped_replica"
+    a user id comes from, or why there is none (docs/notes-fidelity.md 2.4). `in_clock`: the body lists this device, None if the body was not read.
+    Devices are in the order of the clock. The others are only in the map, which is a dictionary, so they are sorted."""
+    creator, said_by, users, unmapped, state = None, "unknown", {}, "unknown_unmapped_replica", "absent"
     hints: dict[str, str | None] = {}
     if row["server_record"] is not None:
         try:
@@ -275,12 +278,12 @@ def _authors(row: dict, payload: dict) -> tuple[dict, dict[str, str | None]]:
             said_by = hints["creator"] = "parse_error_unknown"
     if row["replica_users"] is not None:
         try:
-            users, hints["replica_users"] = replica_users(row["replica_users"]), None
+            users, state, hints["replica_users"] = replica_users(row["replica_users"]), "readable", None
         except MALFORMED:
-            unmapped = hints["replica_users"] = "parse_error_unknown"
+            unmapped = state = hints["replica_users"] = "parse_error_unknown"
     replicas, absent = payload["replica_uuids"], False if payload["body_state"] in ("readable_text", "empty_body") else None
-    devices = [(r, True) for r in replicas] + [(r, absent) for r in users if r not in replicas]
-    return {"creator": {"user_id": creator, "source": said_by},
+    devices = [(r, True) for r in replicas] + [(r, absent) for r in sorted(users.keys() - set(replicas))]
+    return {"creator": {"user_id": creator, "source": said_by}, "replica_map_state": state,
             "possible_authors": [{"replica": r, "user_id": users.get(r), "source": "replica_map_hint" if r in users else unmapped, "in_clock": listed}
                                  for r, listed in devices],
             "last_editor": {"user_id": None, "source": "unknown"}}, hints

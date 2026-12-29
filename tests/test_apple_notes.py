@@ -842,6 +842,7 @@ def hinted(ledger: Ledger, note_id: str) -> list[tuple[str | None, set[str]]]:
         unread = {part for part, (field, _, unknown) in SAID.items() if p[field] == unknown}
         assert all(p[field] == good for part, (field, good, _) in SAID.items() if part not in unread)
         assert p["last_editor"] == {"user_id": None, "source": "unknown"}
+        assert p["replica_map_state"] == ("parse_error_unknown" if "replica_users" in unread else "readable")
         out.append((p["body"], unread))
     return out
 
@@ -974,6 +975,47 @@ def test_a_hint_that_is_gone_is_said_as_such_and_a_locked_body_lists_no_device(l
     assert store.scan() == counts(new=1) and devices(1) == [(USER_SAM, None)]     # the body was not read, so it is not known if the device is in it
     store.sql(f"UPDATE {OBJ} SET ZSERVERRECORDDATA = NULL WHERE Z_PK = 10")
     assert store.scan() == counts(new=1) and versions(ledger, note)[2][1]["creator"] == {"user_id": None, "source": "unknown"}
+
+
+@pytest.mark.parametrize("locked, zdata, devices", [
+    (1, body("A"), []), (0, encode_note_zdata([], [{"text": "new", "replica": 1, "at": NOON}]), []), (0, encode_note_zdata([], []), []),
+    (0, body("A"), [REPLICA_YOU_MAC]),
+], ids=["locked", "no clock", "empty", "clock"])
+def test_a_map_that_cannot_be_read_is_not_an_empty_one(ledger, store, locked, zdata, devices):
+    """Also when the body lists no device that it could be said of. An empty map was read, and a note without a map is a third thing."""
+    note = store.note(10, "Plan", "", ZISPASSWORDPROTECTED=locked, **dict(HINTS.values()))
+    store.write(10, zdata)
+    store.start()
+    entry, column = store.mark["notes"][note], HINTS["replica_users"][0]
+    change = lambda name, value: store.sql(f"UPDATE {OBJ} SET {name} = ? WHERE Z_PK = 10", value)
+    change(column, b"\x08\x80")
+    assert store.scan() == counts(stuck=1) and store.mark["notes"][note] == entry            # nothing else is new: the version with the map stays the last
+    change("ZTITLE1", "Renamed")
+    assert [store.scan() for _ in range(2)] == [counts(new=1, stuck=1), counts(stuck=1)]
+    assert store.mark["notes"][note][2] == ["body", "creator"] and store.mark["stuck"] == {note: f"replica_users: parse_error_unknown (since {DAY})"}
+    change(column, encode_replica_users([]))
+    assert [store.scan() for _ in range(2)] == [counts(new=1), counts()]
+    assert store.mark["notes"][note][2] == ["body", "creator", "replica_users"] and store.mark["stuck"] == {}
+    change(column, None)
+    assert [store.scan() for _ in range(2)] == [counts(new=1), counts()]
+    seen = [p for _, p in versions(ledger, note)]
+    assert [(p["title"], p["replica_map_state"]) for p in seen] == [("Plan", "readable"), ("Renamed", "parse_error_unknown"), ("Renamed", "readable"), ("Renamed", "absent")]
+    assert [[(a["replica"], a["user_id"], a["source"]) for a in p["possible_authors"]] for p in seen[1:]] == [
+        [(device, None, source) for device in devices] for source in ("parse_error_unknown", "unknown_unmapped_replica", "unknown_unmapped_replica")]
+
+
+def test_the_order_of_the_map_says_nothing_and_the_order_of_the_clock_is_kept(ledger, store):
+    pairs = [(REPLICA_SAM_PHONE, USER_SAM), (REPLICA_YOU_MAC, USER_YOU), (REPLICA_UNKNOWN_A, USER_YOU)]
+    column = HINTS["replica_users"][0]
+    locked, note = (store.note(pk, "Plan", "A", ZISPASSWORDPROTECTED=lock, **{column: encode_replica_users(pairs)}) for pk, lock in ((10, 1), (11, 0)))
+    devices = lambda note_id: [a["replica"] for a in versions(ledger, note_id)[-1][1]["possible_authors"]]
+    store.start()
+    store.sql(f"UPDATE {OBJ} SET {column} = ? WHERE Z_ENT = 12", encode_replica_users(pairs[::-1]))
+    assert store.scan() == counts()
+    assert devices(locked) == sorted(d for d, _ in pairs) and devices(note) == [REPLICA_YOU_MAC, *sorted([REPLICA_SAM_PHONE, REPLICA_UNKNOWN_A])]
+    for clock in ([REPLICA_SAM_PHONE, REPLICA_YOU_MAC], [REPLICA_YOU_MAC, REPLICA_SAM_PHONE]):
+        store.write(11, encode_note_zdata(clock, [{"text": "A", "replica": 1, "at": NOON}]))
+        assert [store.scan() for _ in range(2)] == [counts(new=1), counts()] and devices(note) == [*clock, REPLICA_UNKNOWN_A]
 
 
 # ───────────── a library that is back ─────────────
