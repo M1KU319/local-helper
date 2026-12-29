@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+import testdb
 from conftest import frame, ms, note
 from psycopg.types.json import Jsonb
 from test_gateway import fakes, said, utc, versions
@@ -54,6 +55,7 @@ def told(env, *texts: str, at: str = "2026-12-01T10:00:00") -> None:
 
 def summed(conn, level: str, a: str, b: str, text: str, blocks: list[dict] | None = None, offset_min: int = 0) -> None:
     """写好了的一条总结。"""
+    testdb.known(conn, "mac:screen")
     conn.execute("INSERT INTO screen_summaries (source_id, level, t_start, t_end, day, tz_offset_min, seq, basis, summary, blocks, entities, done, open, model, prompt, took_ms)"
                  " VALUES ('mac:screen', %s, %s::timestamptz, %s::timestamptz, (%s::timestamptz AT TIME ZONE 'UTC' + make_interval(mins => %s))::date, %s, 1, 'x', %s, %s, '{}', '{}', '{}', 'm', 'p', 1)",
                  (level, a, b, a, offset_min, offset_min, text, Jsonb(blocks or [])))
@@ -61,6 +63,7 @@ def summed(conn, level: str, a: str, b: str, text: str, blocks: list[dict] | Non
 
 def segments(conn, a: str, b: str, step: str) -> int:
     """从 a 到 b 每隔 step 一段屏幕片段（直接写进片段表），返回几段。"""
+    testdb.known(conn, "mac:screen")
     return conn.execute("INSERT INTO screen_segments (source_id, ext_id, t_start, t_end, app, window_name, frame_seqs, text) SELECT 'mac:screen', 's-' || extract(epoch FROM t), t, t,"
                         " 'Code', 'w-' || to_char(t AT TIME ZONE 'UTC', 'MMDD-HH24MI'), ARRAY[1::bigint], 'x' FROM generate_series(%s::timestamptz, %s::timestamptz, %s::interval) t",
                         (a, b, step)).rowcount

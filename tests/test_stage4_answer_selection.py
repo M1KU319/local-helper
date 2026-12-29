@@ -86,7 +86,7 @@ def test_unknown_answer_id_must_be_read_before_commit(lh, case):
         "context_mode": "catalog", "page_chars": 1024 if case == "undelivered" else 24000,
         "context_limits": {**original.policy.context_limits, "decide": 3600},
     })
-    lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
+    lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health, url=original.url)
     effects = commit(lh, small(lh, c.device_id), plan(*(create("热带植物" + str(i)) for i in range(8)))).evidence["effects"]
     rid = effects[2]["id"]
     before = head(lh, rid)

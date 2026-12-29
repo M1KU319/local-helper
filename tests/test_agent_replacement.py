@@ -89,7 +89,7 @@ def test_signed_agent_replacement(env, tmp_path):
         return plan(dict(tool="rename", target=target["id"], version=target["version"], text="不可写")).model_dump()
 
     tape = Tape.batch(choose)
-    h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "tape", runtime.Policy(context_mode="full")))
+    h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "tape", runtime.Policy(context_mode="full"), url=None))
     try:
         h.now = original.now
         c.url = h.url
@@ -156,7 +156,7 @@ def test_alternate_protocol(env, tmp_path):
     (root / "packet/templates.toml").write_text('hush = "固定协议样例 {text}"\n')
     model = PacketModel()
     policy = inference.profile("packet", root)
-    h = Lh(env, tmp_path, assistant=runtime.configured(model, "packet", policy))
+    h = Lh(env, tmp_path, assistant=runtime.configured(model, "packet", policy, url=None))
     try:
         c = h.client()
         conv, answer = send(c, "存个提醒")

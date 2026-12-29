@@ -64,6 +64,14 @@ def lines(r: httpx.Response) -> Iterator[str]:
         yield rest.decode("utf-8", "replace")
 
 
+def saved_bookmark(answer: dict, source: str) -> dict:
+    """exchange 的回答里这个来源的书签；从没收到过是空的。
+    不给看的（denied）不是空的：抛错，和这时送一批带书签的会得到的一样（403 not_authorized）。当成空的就会从头再来，还会盖住存着的书签。"""
+    if denied := [d for d in answer.get("denied") or [] if d["source"] == source]:
+        raise UploadError(403, {"error": "not_authorized", "denied": denied})
+    return (answer["sources"][source] or {}).get("cursor") or {}
+
+
 def payload_bytes(payload: dict) -> int:
     return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
@@ -93,14 +101,16 @@ class Client:
         return cls(token=out["token"], http=http), out
 
     def exchange(self, sources: list[str]) -> dict:
+        """接着送以前问书签：回答交给 saved_bookmark 读，不要自己把 null 当成空的。"""
         return self._check(self.http.post("/v1/exchange", json={"sources": sources}, headers=self.headers))
 
     def status(self) -> dict:
         return self._check(self.http.get("/v1/status", headers=self.headers))
 
-    def put_blob(self, data: bytes, mime: str | None = None) -> str:
+    def put_blob(self, data: bytes, mime: str | None = None, *, source: str) -> str:
+        """source：这个文件是哪个来源的。它没被允许采集、保留时，服务器一个字节都不存（403）。"""
         sha = hashlib.sha256(data).hexdigest()
-        headers = dict(self.headers)
+        headers = {**self.headers, "Local-Helper-Source": source}
         if mime:
             headers["Content-Type"] = mime
         self._check(self.http.put(f"/v1/blobs/sha256:{sha}", content=data, headers=headers))
@@ -112,11 +122,12 @@ class Client:
         blobs：{指纹: (内容, 类型)}，是这批记录引用到的文件。"""
         blobs = blobs or {}
         if blobs:
+            source = {b["sha256"]: r["source"] for r in records for b in r.get("blobs", [])}
             held = self._check(self.http.post("/v1/blobs/held", json={"sha256": sorted(blobs)},
                                               headers=self.headers))
             for sha in held["missing"]:
                 data, mime = blobs[sha]
-                self.put_blob(data, mime)
+                self.put_blob(data, mime, source=source[sha])
 
         header = {"local_helper_batch": 1, "created_ms": int(time.time() * 1000)}
         if cursors:

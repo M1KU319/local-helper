@@ -12,7 +12,7 @@ from pydantic import PositiveInt
 
 from .contracts import Policy, Reply, Request
 from .model_types import (STRING, STRINGS, BadAnswer, ContextLimit, CutOff, Interrupted, ModelChoiceUnreadable,
-                          ModelError, ModelUnavailable, Rejected, Silent, TooLong, schema)
+                          ModelError, ModelUnavailable, NotPermitted, Rejected, Silent, TooLong, schema)
 
 T = TypeVar("T")
 log = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ def asking(backend: Probe, call: Callable[[], T], tries: int = 1) -> T:
     for i in range(1, tries + 1):
         try:
             return call()
+        except NotPermitted:                 # 没获准发给它：什么都没发，和模型好不好无关
+            raise
         except Rejected:
             backend.ping()
             raise

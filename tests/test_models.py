@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import testdb
 from basalt import MISTRAL, MODELS, QWEN, Basalt, status
 from conftest import DSN, note, serving
 from test_screen_descriptions import Clock, shot
@@ -399,6 +400,7 @@ def test_another_server_with_only_the_openai_endpoints():
 
 def working(env, v: Vision) -> Worker:
     env.ctx.vision = v
+    testdb.declare(DSN, v.url, testdb.LAN)
     return Worker(env.pool, env.ctx, next(p for p in REGISTRY if p.name == "screen_descriptions"), clock=Clock("2026-12-08T13:30:00"))
 
 

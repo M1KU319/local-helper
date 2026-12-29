@@ -27,6 +27,7 @@ from itertools import accumulate
 from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 
+from .. import authorization
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import ENTITY_TYPES, Codebook, Dictionary, Pseudonymizer, key, normalize
 from ..textview import text_of
@@ -184,15 +185,28 @@ def forget(cur: Cursor, seqs: list[int]) -> None:
 
 # ───────────── 后台活：一次扫一段 ─────────────
 
-def todo(conn: Connection) -> list[dict]:
-    """下一段要扫的行（最新见到的在前，同一条记录里的按原来的次序），凑够 CHARS 个字；没有要扫的是空列表。"""
+def todo(conn: Connection, sources: list[str]) -> list[dict]:
+    """下一段要扫的行（最新见到的在前，同一条记录里的按原来的次序），凑够 CHARS 个字；没有要扫的是空列表。只要这些来源里见过的。"""
     out, n = [], 0
-    for r in conn.execute("SELECT hash, line FROM name_lines WHERE scanned_at IS NULL ORDER BY first_seq DESC, pos LIMIT 400"):
+    for r in conn.execute("SELECT hash, line FROM name_lines l WHERE scanned_at IS NULL AND EXISTS (SELECT 1 FROM name_texts t"
+                          " WHERE t.lines @> ARRAY[l.hash] AND t.source_id = ANY(%s)) ORDER BY first_seq DESC, pos LIMIT 400", (sources,)):
         if out and n + len(r["line"]) > CHARS:
             break
         out.append(r)
         n += len(r["line"]) + 1
     return out
+
+
+def require(conn: Connection, lines: list[dict], url: str | None) -> None:
+    """发以前再看一遍：每一行还在一个获准给这个模型的来源里见过；不是：抛 NotAuthorized。"""
+    rows = conn.execute("SELECT x.hash, coalesce(array_agg(DISTINCT t.source_id) FILTER (WHERE t.source_id IS NOT NULL), '{}') AS sources"
+                        " FROM unnest(%s::bigint[]) x(hash) LEFT JOIN name_texts t ON t.lines @> ARRAY[x.hash] GROUP BY x.hash",
+                        ([x["hash"] for x in lines],)).fetchall()
+    may = set(authorization.analyzable(conn, url))
+    if any(not may & set(r["sources"]) for r in rows):
+        rules = authorization.load(conn)
+        at = rules.destination(url)
+        raise authorization.NotAuthorized(x for s in sorted({s for r in rows for s in r["sources"]}) if (x := rules.analyzing(s, at)))
 
 
 def again(conn: Connection) -> int:

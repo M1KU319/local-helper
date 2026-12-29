@@ -30,6 +30,7 @@ import zstandard
 from psycopg import Connection, Cursor, pq
 from psycopg.types.json import Jsonb
 
+from . import authorization
 from .blobstore import BlobStore, batch_key, blob_key, present, sync
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
@@ -370,7 +371,8 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
                  local: bool = False, admit: Callable[[str, str], str | None] = _from_outside, header: bool = True) -> dict:
     """把一批记录追加进日志。回答：records 这批几条，new 新存的几条，same 和总账里已有的一样、没存的几条，refused 本人删过所以
     不留的几条；三样加起来就是 records，每一条都有着落。同一批再来：什么都不改，status 写 duplicate，别的和第一次一样
-    （第一次的回答可能没送到）。有一行不对的抛 BatchError，缺文件的抛 MissingBlobs：什么都没存，书签没动。
+    （第一次的回答可能没送到）。有一行不对的抛 BatchError，缺文件的抛 MissingBlobs，有一个来源没被允许采集或保留的抛
+    authorization.NotAuthorized：什么都没存，书签没动。
 
     admit、header：这个入口收什么（parse_batch）。
     local：本机进程直接写的（入口、秘书网关），什么来源和种类都能写；写在最后的就是当前版（_store）。
@@ -417,6 +419,10 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
                 if mine := [r for r in batch.records if any(blob_key(b["sha256"]) == e.src for b in r["blobs"])]:
                     raise _refused(mine, e) from e
                 # 总账里早就有的一段：记在 encoder.broken 里了，再算一遍，整段删
+    except authorization.NotAuthorized:
+        if not nested:           # 这一批的文件可能先传上来了：没有别的记录在用的，这时就删，不等那一天
+            erase.drop_unused(conn, blobs, sorted({b["sha256"] for r in batch.records for b in r["blobs"]}))
+        raise
     except erase.Undone as e:
         # 这一批带来的一段；没有，就是总账里早就有的一段，这一批的帧要它换黑
         rows = [r for r in batch.records if any(blob_key(b["sha256"]) == e.src for b in r["blobs"])] or [r for r in batch.records if r["kind"] == erase.FRAME]
@@ -443,6 +449,11 @@ def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, 
     from . import erase
 
     cur = conn.cursor()
+    if not local:
+        rules, cursors = authorization.load(conn), set(batch.header.get("cursors") or {})
+        # 看不到书签的设备也不能换掉它：没认出“不给看”的采集端会当成从没收到过，拿从头开始的书签盖住存着的那个
+        if refusals := rules.storing({r["source"] for r in batch.records} | cursors) + rules.closed(cursors, device_id):
+            raise authorization.NotAuthorized(refusals)
     shas = sorted({b["sha256"] for r in batch.records for b in r["blobs"]})
     recs = _allowed(cur, [dict(r) for r in batch.records])        # 下面会改：可能要从头再来
     wanted = {b["sha256"] for r in recs for b in r["blobs"]}

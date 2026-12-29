@@ -29,7 +29,7 @@ A collector **may**:
 
 | Capability | How |
 |---|---|
-| Send files | upload them first, then reference them in `blobs`. Needed for content over 512 KiB, the limit for one `payload` |
+| Send files | upload them first, each with the name of its source (section 7), then reference them in `blobs`. Needed for content over 512 KiB, the limit for one `payload` |
 | Report a deletion at the source | `"gone": true` |
 | Give an end time or a local time zone | `t_event_end_ms`, `tz_offset_min` |
 | Read several streams | one entry per stream in the bookmark |
@@ -145,7 +145,19 @@ Read it back at the start of each run:
 {"sources":["mac:example-contacts","mac:never-seen"]}
 ```
 
-The answer to `POST /v1/exchange` holds `cursor`, `last_received`, `last_event`, and `record_count` for each source, or `null` for a source the server has never seen.
+The answer to `POST /v1/exchange` holds `cursor`, `last_received`, `last_event`, and `record_count` for each source, or `null`. `null` has two meanings, and `denied` tells them apart:
+
+- The source is not in `denied`: the server has never seen it. Start from the beginning.
+- The source is in `denied`: its bookmark is **withheld** (section 7), and the answer does not say whether there is one. **Do not treat this as an empty bookmark.** End with an error and send nothing. The server keeps the bookmark, and after approval the next run continues exactly there.
+
+If the user closes `mac:example-contacts` to this device, the answer to the question above is this, with the server's time in `server_time_ms`:
+
+<!-- example: withheld -->
+```json
+{"sources":{"mac:example-contacts":null,"mac:never-seen":null},"denied":[{"source":"mac:example-contacts","activity":"access","party":"dev_example","reason":"revoked"}]}
+```
+
+In Python, `saved_bookmark(client.exchange([SOURCE]), SOURCE)` from `local_helper.client` returns the bookmark, `{}` on the first run, and raises for a withheld one. All four examples use it.
 
 The server's copy is the reliable one. If a collector also keeps a local copy, it writes that copy after the 200. When the program stops in between, the next run reads the server's bookmark. Continuing from an older bookmark is also safe: the items are sent again and stored once.
 
@@ -175,11 +187,16 @@ Three names have a fixed meaning in every bookmark. Put them inside the entry of
 ## 7. Authorization
 
 - Each request carries a device token. Delivery needs the `write` scope.
-- A `write` token can deliver records for every source and kind, except those that only this Mac's own programs write: the sources `secretary`, `mac:gateway`, and `local-helper`, and the kinds `gateway.turn`, `push.sent`, `ledger.erase`, and `chat.*`.
-- A `write` token cannot read records, files, events, or search. It can read bookmarks (`/v1/exchange`) and source names, counters, and reported problems (`/v1/status`).
+- Each source also needs the user's `collect` and `retain` decisions. This applies to every source that a record or `cursors` names. If one of them is refused, the whole batch is refused.
+- A file upload names its source in the header `Local-Helper-Source` and needs the same two decisions.
+- A `write` token can deliver records for every source the user allows and for every kind, except those that only this Mac's own programs write: the sources `secretary`, `mac:gateway`, and `local-helper`, and the kinds `gateway.turn`, `push.sent`, `ledger.erase`, and `chat.*`.
+- A `write` token cannot read records, files, events, or search. It can read source names, counters, and reported problems (`/v1/status`), but only for sources its device has `access` to.
+- It can read the bookmark, count, and last times of a source (`/v1/exchange`) while the source has both `collect` and `retain` and is not closed to its device. Other sources in the same request are answered as usual.
+- A source is closed to a device by a `deny` for `access` that covers it, or by a withdrawn or expired `access` decision that names the source or the device. A collector does not need `access`, so having no decision closes nothing.
+- A device that a source is closed to cannot replace its bookmark either: a batch with that bookmark is refused as a whole. A batch without `cursors` needs only `collect` and `retain`.
 - A device token has no expiry date. It works until its device is revoked.
 
-Permission to collect covers reading the source and delivering it. It does not include permission to analyze the data, show it, or send it anywhere ([ADR 0001](adr/0001-memory-boundary.md)). The current code does not enforce this separation per source: accepted records are indexed, and any token with the `read` scope can read them. Story [#32](https://github.com/shabi640/local-helper/issues/32) covers the authorization matrix.
+Permission to collect covers reading the source and delivering it. It does not include permission to analyze the data, show it, or send it anywhere ([ADR 0001](adr/0001-memory-boundary.md)). The user decides each of these separately for each source ([authorization](authorization.md)).
 
 ## 8. Live sync and backfill
 
@@ -263,8 +280,10 @@ After every answer below, nothing from that request is stored and the bookmark i
 | no-token | 401 | `{"detail":"缺少令牌"}` | Stop. A person has to fix the configuration |
 | revoked-token | 401 | `{"detail":"令牌无效或已作废"}` | Stop. A person has to pair the device again |
 | wrong-scope | 403 | `{"detail":"这个令牌没有 write 权限"}` | Stop. The token is valid but may not deliver |
+| not-authorized | 403 | `{"error":"not_authorized","denied":[{"source":"mac:example","activity":"retain","party":"this-machine","reason":"denied"}]}` | End with an error. The token is valid, but the user has not allowed this source. Do not put items in `stuck`. A bookmark with `down` would be refused too. Until approval the next run finds the bookmark withheld (section 6); after it, the run continues from there |
 | missing-file | 409 | `{"error":"missing_blobs","missing":["<sha256>"]}` | Upload the listed files, then send the same batch again |
 | batch-too-large | 413 | `{"detail":"这批太大，请拆小"}` | Send fewer records per batch |
+| no-source | 422 | `{"detail":[{"type":"missing","loc":["header","Local-Helper-Source"],"msg":"Field required"}]}` | Stop. The file upload does not name its source, whatever the size of the file. The collector has a defect or is older than the server |
 | file-too-large | 413 | `{"detail":"文件太大"}` | Name the item in `stuck` |
 | bad-records | 422 | `{"error":"bad_batch","detail":"第 3 行：缺少 t_event_ms","bad":[{"line":3,"error":"缺少 t_event_ms"}]}` | Move the listed records to `stuck` and send the others. Line 1 is the header, so the first record is line 2 |
 | bad-header | 422 | `{"error":"bad_batch","detail":"第 1 行：批次头：cursors 必须是一个对象","bad":[{"line":1,"error":"批次头：cursors 必须是一个对象"}]}` | Stop. The collector has a defect; no record is at fault |
@@ -272,6 +291,8 @@ After every answer below, nothing from that request is stored and the bookmark i
 | wrong-fingerprint | 422 | `{"error":"hash_mismatch","expected":"<sha256>","actual":"<sha256>"}` | The bytes changed on the way. Send the request again |
 | malformed-address | 422 | `{"detail":"指纹必须是 64 位小写十六进制"}` | Stop. The collector has a defect |
 | server-error | 500 | `{"detail":"接口出错，原因在 data/logs/api.log"}` | End with an error. The next run continues from the bookmark |
+
+Two answers have the status 403. With `error`, the user has not allowed the source. With only `detail`, the token may not write. When a batch is refused as `not_authorized`, the files it references are removed too, unless a stored record uses them. Before the next delivery, ask again which files are missing.
 
 `bad` lists at most 100 lines. After removing them, send the rest and repeat until the batch is accepted. One bad item never blocks the others, and never disappears: it stays in `stuck` until it is accepted, or moves to `lost` when the source no longer has it.
 
@@ -302,10 +323,11 @@ Tests without a file name are in `tests/test_collector_contract.py`.
 | Versions (5) | `tests/test_versions.py::test_rules`, `test_backfill_keeps_the_live_position_and_the_current_version` |
 | A position in changed data (6) | `test_append_a_changed_file_is_read_again_although_the_last_line_is_where_it_was`, `test_append_replaced_during_a_run`, `test_append_the_fingerprint_needs_the_token`, `test_snapshot_a_change_that_keeps_size_and_time`, `test_snapshot_the_fingerprint_needs_the_token` |
 | Bookmark (6) | `test_bookmark`, `test_reported_problems_are_shown`, `test_lost_needs_a_number_and_a_day` |
-| Authorization (7) | `test_what_a_write_token_can_do` |
+| Withheld bookmark (6, 7) | `test_a_withheld_bookmark`, `test_every_example_stops_at_a_withheld_bookmark_and_continues_there`, `test_every_example_stops_when_the_source_is_closed_during_a_run`, `tests/test_authorization.py::test_explicit_revocation_stops_source_delivery`, `tests/test_authorization.py::test_one_withheld_bookmark_among_others`, `tests/test_authorization.py::test_when_a_source_is_closed_to_its_collector`, `tests/test_authorization.py::test_lifting_a_general_refusal_lets_collectors_continue` |
+| Authorization (7) | `test_what_a_write_token_can_do`, `tests/test_authorization.py::test_no_durable_copy_when_collection_or_retention_is_withdrawn`, `tests/test_authorization.py::test_one_refused_source_refuses_the_whole_batch`, `tests/test_authorization.py::test_a_file_must_say_whose_it_is` |
 | Backfill (8) | `test_backfill_keeps_the_live_position_and_the_current_version`, `test_window_backfill` |
 | Four situations (9) | `test_four_situations`, `test_snapshot_failed_scan_is_not_a_deletion`, `test_snapshot_a_locked_card_may_have_changed` |
-| Failures (10) | `test_failure_table`, `test_every_example_sets_one_refused_item_aside`, `test_every_example_stops_when_the_whole_batch_is_refused`, `test_no_answer_at_all`, `test_interrupted_at_every_batch`, `test_killed_before_the_answer` |
+| Failures (10) | `test_failure_table`, `test_every_example_sets_one_refused_item_aside`, `test_every_example_stops_when_the_whole_batch_is_refused`, `test_no_answer_at_all`, `test_interrupted_at_every_batch`, `test_killed_before_the_answer`, `tests/test_authorization.py::test_a_file_uploaded_before_the_refusal_goes_with_it` |
 | Erasure (11) | `test_erased_items_stay_erased`, `tests/test_erase.py::test_only_versions_inside_the_window` |
 | Increasing ids | `test_ids_gaps_a_bad_row_and_a_purge`, `test_ids_too_large_is_set_aside`, `test_ids_started_again_stops`, `test_ids_unreadable_library` |
 | Time window | `test_window_overlap_edits_and_late_items`, `test_window_a_bad_item_and_a_bad_answer` |
@@ -321,5 +343,5 @@ Tests without a file name are in `tests/test_collector_contract.py`.
 | `lost` needs a number. An unknown amount can only be described in `why` | [#30](https://github.com/shabi640/local-helper/issues/30) |
 | No field names the library an id belongs to. Unless `ext_id` names it, a replaced library needs another source name, chosen by a person. The replacement goes unnoticed if its ids continue past the bookmark and the row at the bookmark looks the same or is missing. Its rows up to the bookmark are then never read | [#27](https://github.com/shabi640/local-helper/issues/27) |
 | The device is not part of the identity, and streams share one bookmark per source. Two writers overwrite each other's bookmark | [#27](https://github.com/shabi640/local-helper/issues/27) |
-| Permission belongs to the token, not to a source. A batch header can set the bookmark of any source, including the three that belong to this Mac's own programs | [#32](https://github.com/shabi640/local-helper/issues/32) |
+| A token is not tied to a source. Any `write` token can deliver for every source the user allows, and can read and set its bookmark unless the source is closed to its device, whichever device wrote it. If the user allows `*`, that includes the bookmarks of the three sources that belong to this Mac's own programs ([limits](authorization.md#limits)) | none yet |
 | `refused` is a count and does not name the records. Each new delivery of an item in an erased range adds an erased row and an erasure entry to the ledger, so an overlapping window repeats this on every run | [#35](https://github.com/shabi640/local-helper/issues/35) |

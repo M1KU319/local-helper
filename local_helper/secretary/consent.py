@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Callable, Iterator, get_args
+from typing import Callable, Iterable, Iterator, get_args
 
 from psycopg import Connection
 
@@ -61,7 +61,7 @@ from ..projections import errand
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.screen import FRAME
 from ..sensitive import TOPICS
-from ..model_types import BadAnswer, ContextLimit, ModelUnavailable
+from ..model_types import BadAnswer, ContextLimit, ModelUnavailable, NotPermitted
 from . import (AUDIT_CHECK, AUDIT_MEMO, AUDIT_REMEMBER, AUDIT_TYPED, CHECKLIST, CONSENT, CORRECTION, FACT, GATEWAY, HABIT, LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, VOICE_MEMO,
                authority, decisions, inputs, ledger, own_window, title_parts)
 
@@ -185,8 +185,9 @@ def pause(conn: Connection, blobs: BlobStore, max_bytes: int, by: dict, said_ms:
 
 
 def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str]], None],
-          *, verify: Callable[[Connection], None] | None = None) -> bool:
-    """Screen trusted input once. An unreadable response cannot release a pending disclosure."""
+          *, verify: Callable[[Connection], None] | None = None, sources: Iterable[str] = ()) -> bool:
+    """Screen trusted input once. An unreadable response cannot release a pending disclosure.
+    sources: where the text comes from, besides the assistant's own records. The model must be allowed to read them."""
     def restrict(t, decision):
         with app.pool.connection() as conn, conn.transaction():
             if verify:
@@ -204,10 +205,12 @@ def heard(app, said: list[tuple[str, int]], by: dict, paused: Callable[[list[str
         if not source.user.strip():
             continue
         try:
-            decision = app.asking(lambda: sensitive.assess(app.assistant, source.user), TRIES)
+            decision = app.asking(lambda: sensitive.assess(app.using(*sources), source.user), TRIES)
         except (BadAnswer, ContextLimit) as e:
             log.warning("%s：%s", SPOKEN[by["by"]], where(e))
             decision = Privacy.unresolved()
+        except NotPermitted:                 # 没问：还算没认过，出自它的不发；开着的授权不动
+            raise
         except ModelUnavailable:
             restrict(t, Privacy.unresolved())
             raise
@@ -898,6 +901,7 @@ class Secret:
     line: str | None                # 他的原话。备忘还没转成字，是 None
     around: tuple[str, ...] = ()    # 同一次谈话、同一件事里他另外说的：「刚才说的别告诉别人」自己没说是什么事
     lost: bool = False              # 没有字，也不会再有了：手机上删了的备忘；没转成字、也没认过的
+    source: str = SOURCE            # 出自哪个来源：要给本机模型比的，它得获准
 
 
 def secrets(conn: Connection, here: Round | None = None, clicked: tuple[str, int] | None = None) -> list[Secret]:
@@ -941,7 +945,7 @@ def _errand_lines(conn: Connection, stays: dict[Errand, bool | None]) -> list[Se
     for r in conn.execute(f"SELECT s.ext_id, a.stay, r.payload->>'said' AS line, r.payload->>'asked' AS asked FROM {_SAID} JOIN records r ON r.seq = s.seq ORDER BY s.seq",
                           {**_DID, "ids": [x.id for x in stays]}):
         said.setdefault(errand.id_of(r["ext_id"]), []).append(r)
-    return [Secret(errand.SAID, r["ext_id"], r["line"], tuple(x for q in rows for x in (q["asked"], q["line"] if q is not r else None) if x))
+    return [Secret(errand.SAID, r["ext_id"], r["line"], tuple(x for q in rows for x in (q["asked"], q["line"] if q is not r else None) if x), source=errand.SOURCE)
             for rows in said.values() for r in rows if r["stay"] is not False]
 
 
@@ -953,7 +957,7 @@ def _memo_lines(conn: Connection, stays: dict[Memo, bool | None]) -> list[Secret
                           (VOICE_MEMO, [x.ext_id for x in stays])):
         if (x := Memo(r["source_id"], r["ext_id"])) in stays:
             out.append(Secret(VOICE_MEMO, x.ext_id, _spelled(r["text"], r["names"]) if r["text"] and not r["gone"] else None,
-                              lost=r["gone"] or r["error"] is not None and stays[x] is not True))
+                              lost=r["gone"] or r["error"] is not None and stays[x] is not True, source=x.source))
     return out
 
 
@@ -1017,7 +1021,7 @@ def after(app, conversation: str, turn: int) -> str | None:
     if p.get("stay"):
         if p.get("no_cloud"):               # 没配云端：本来就只在本机答
             return None
-        app.write([decisions.record(decisions.CLOUD, "这一轮只在本机答，没发给云端", decisions.SELF if p["stay"] in ("past", "kept", "why", "strategy") else decisions.SAID,
+        app.write([decisions.record(decisions.CLOUD, "这一轮只在本机答，没发给云端", decisions.SELF if p["stay"] in ("past", "kept", "why", "strategy", "disclosure") else decisions.SAID,
                                     sensitive.STAY[p["stay"]], by=decisions.CODE,
                                     conversation_id=conversation, turn=turn, refs=[{"kind": "gateway.turn", "id": f"{conversation}/{turn}"}], detail={"stay": p["stay"]}, t_ms=t)],
                   since=since, conv=conversation)

@@ -765,7 +765,7 @@ def test_background_agent_receives_media_and_budget_but_cannot_write_metadata(en
     conf = profile(None)
     conf.tokens.update(describe=1377, summarize=1589)
     conf.effort.update(describe="low")
-    reader = Assistant(Reader(), "离线测试", conf)
+    reader = Assistant(Reader(), "离线测试", conf, url=base.vision.url)
     job = Worker(env.pool, env.ctx, base.p, clock, assistant=reader)
     env.w.upload([shot(env, "2026-12-08T13:00:00", "测试工具", "信箱", "合成信件", "blue")])
     env.project()

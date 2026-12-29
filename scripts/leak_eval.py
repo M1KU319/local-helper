@@ -1109,7 +1109,7 @@ def unmarked() -> list[str]:
 
 class FakeCloud:
     """不连网：记下要发出去的全文，回答一句带代号的话（像云端那样照原样写代号）。"""
-    model = "fake-cloud"
+    model, url = "fake-cloud", Settings().cloud_url
 
     def __init__(self) -> None:
         self.sent: list[list[dict]] = []
@@ -1162,6 +1162,8 @@ def build(tmp: Path, bare: bool = False):
     bare：看图描述、小时总结不带专有名词（像看图模型一个都没认出），发出前最后一查就少了这一路。"""
     testdb.reset(DSN)
     migrate(DSN)
+    at = Settings.from_env()
+    testdb.approve(DSN, *filter(None, (at.vision_url, at.embed_url, FakeCloud.url)))
     (tmp / "词典.md").write_text(DICTIONARY)
     app, http, pool, ctx, settings = open_app(tmp)
     with pool.connection() as conn, conn.transaction():
@@ -1186,7 +1188,7 @@ def build(tmp: Path, bare: bool = False):
     said = {}
     for k, (t, lines) in enumerate(memos):
         data = f"编的录音 {k}".encode() * 50
-        sha = w.put_blob(data, "audio/mp4")
+        sha = w.put_blob(data, "audio/mp4", source="iphone:voice")
         said[sha] = lines
         recs.append({"source": "iphone:voice", "kind": "voice.memo", "ext_id": f"memo-{k}", "t_event_ms": ms(at(t)),
                      "t_event_end_ms": ms(at(t)) + 60_000, "t_captured_ms": ms(at(t)) + 61_000, "payload": {"duration_s": 60},

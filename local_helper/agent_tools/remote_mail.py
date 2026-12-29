@@ -29,7 +29,7 @@ class Account:
 
     def binding(self, tool):
         version = digest([self.owner, self.version, sorted(self.scopes), self.restricted, self.gmail.address])
-        return Binding("gmail:" + self.id, tool, version)
+        return Binding("gmail:" + self.id, tool, version, to=gmail.API)
 
 
 class _Remote:

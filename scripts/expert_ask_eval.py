@@ -143,6 +143,7 @@ def stage(tmp: Path) -> dict:
     (home / ".qwen/settings.json").write_text(json.dumps({"security": {"folderTrust": {"enabled": True}}}))
     (home / ".qwen/trustedFolders.json").write_text(json.dumps({str(ROOT / "errand"): "TRUST_FOLDER"}))
     vision = make_vision(Settings.from_env())
+    testdb.approve(testdb.DSN, vision.url, "https://cloudcode-pa.googleapis.com")
     (tmp / "qwen-code.json").write_text(json.dumps(qwen_code(vision.spec, vision.url, None)))
     (tmp / "mcp.json").write_text(json.dumps({"mcpServers": {
         "errand": {"command": NODE, "args": ["browser.mjs"]},

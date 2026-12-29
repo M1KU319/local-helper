@@ -380,7 +380,7 @@ def test_a_turn_in_flight_that_undid_an_erased_line_stops_working(lh, env, tmp_p
         return propose(plan(create("交房租")).model_dump())
 
     agent = Tape(decide)
-    lh.app._assistant = runtime.Assistant(agent, "fixture", runtime.Policy(context_mode="full", auto_followup=False))
+    lh.app._assistant = runtime.Assistant(agent, "fixture", runtime.Policy(context_mode="full", auto_followup=False), url=None)
     job = Job(lambda: follow(c.send(conv, uid(), "刚才那条记错了，撤掉。另外明天提醒我交房租")))
     try:
         gate.reached()

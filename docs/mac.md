@@ -180,6 +180,14 @@ LOCAL_HELPER_TOKEN=lh_...
 SCREENPIPE_TOKEN=...
 ```
 
+屏幕记录要先获准才收得进来（每个来源都一样，见 [authorization.md](authorization.md)）：
+
+```bash
+local-helper permission allow mac:screen collect
+local-helper permission allow mac:screen retain
+local-helper permission allow mac:screen access '*'
+```
+
 启停：
 
 - 停：`launchctl bootout gui/$(id -u)/com.screenpipe.agent`
@@ -245,6 +253,14 @@ Mac 睡眠时，服务器也跟着停。
 ## 常驻任务怎么连 Windows 那台
 
 常驻任务（launchd 起的 Python）不直接连局域网，连本机的转发：`.env` 里 `LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080/v1`。
+
+地址是本机的，资料其实到了 Windows 那台，所以要先说明，再按来源批准（分析和外发都要，见 [authorization.md](authorization.md)）：
+
+```bash
+local-helper destination declare http://127.0.0.1:18080 lan:windows
+local-helper permission allow mac:screen analyze lan:windows
+local-helper permission allow mac:screen disclose lan:windows
+```
 
 转发是 `local-helper.model-relay`（`launchd/local-helper.model-relay.plist`，2026-12-20 装上，和第 6 步的任务一起装）：launchd 在 127.0.0.1:18080 听着，每来一个连接起一个系统自带的 `/usr/bin/nc`，接到 Windows 那台的 8080。
 

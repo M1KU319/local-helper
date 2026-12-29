@@ -193,7 +193,7 @@ def test_switching_model_rebuilds_the_vector_store(env):
     assert stored_dim(env) == 1536
     st = env.r.status()
     assert st["embedder"]["model"] == "fake-embedder" and st["embedder"]["space"] == "fake-embedder@1536"
-    assert vectors_status(env)["fingerprint"] == "fake-embedder@1536|chunks=800/100/v2|screen=v1"
+    assert vectors_status(env)["fingerprint"].startswith("fake-embedder@1536|chunks=800/100/v2|screen=v1|may=")
 
     # 换成一个 64 维的模型：清空、改列的维度、重建索引、从头补齐
     small = FakeEmbedder("fake-small", native_dim=64)
@@ -586,6 +586,7 @@ def test_upgrade_keeps_vectors_already_paid_for(tmp_path):
         pool = app.state.pool
         with pool.connection() as conn, conn.transaction():
             token = auth.create_token(conn, auth.create_device(conn, "测试", "server"), ["write"])
+        testdb.approve(DSN)
         Client(token=token, http=http).upload([note("n1", text)])
         run_all(pool, app.state.ctx)
         with pool.connection() as conn:

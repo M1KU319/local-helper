@@ -329,9 +329,10 @@ def test_nothing_else_clears_or_drops_a_database():
     found = [(name, m[0]) for name, text in [*sources("tests", "scripts", "collectors", "errand", "app", "launchd", "local_helper"),
                                              *((n, (ROOT / n).read_text()) for n in ("ask", "do"))]
              for m in re.finditer(r"(?i)\b(?:(?:drop|create|alter)\s+(?:schema|database)|dropdb|createdb|truncate\s+\S+|delete\s+from\s+records|testdb\.admin)\b", text)
-             # 投影器清自己从总账算出来的表；028 里的是拦它的触发器
+             # 投影器清自己从总账算出来的表；028、036 里的是拦它的触发器，036 另外建放视图的 schema；test_authorization 试授权的两张表拦不拦得住
              if not (m[0].startswith("TRUNCATE ") and name.startswith("local_helper/projections/"))
-             and not (name == "local_helper/sql/028_append_only.sql" and m[0] == "TRUNCATE ON")
+             and (name, m[0]) not in {("local_helper/sql/028_append_only.sql", "TRUNCATE ON"), ("local_helper/sql/036_authorizations.sql", "TRUNCATE ON"),
+                                      ("local_helper/sql/036_authorizations.sql", "CREATE SCHEMA"), ("tests/test_authorization.py", "TRUNCATE {table")}
              # 编的三个星期（life_clock.py）只动自己的那个 schema：拨过的钟
              and not (m[0] == "TRUNCATE life.clock" or re.match(r" IF (?:NOT )?EXISTS life\b", text[m.end():]))
              and not name == "tests/test_end_to_end.py"]                            # 那里试的是触发器拦不拦得住
@@ -394,6 +395,8 @@ def test_an_emptied_database_is_the_same_as_a_new_one(env):
         c.execute("INSERT INTO records (source_id, kind, ext_id, device_id, t_event, t_captured, payload, content_sha256, batch_sha256)"
                   " SELECT 's', 'k', g::text, 'dev_x', now(), now(), '{}', g::text, 'b' FROM generate_series(1, 50) g")
         c.execute("UPDATE devices SET name = 'y' WHERE device_id = 'dev_secretary'")
+        c.execute("INSERT INTO permissions (source, activity, party, effect) VALUES ('s', 'collect', 'this-machine', 'allow')")
+        c.execute("INSERT INTO destinations (endpoint, destination) VALUES ('127.0.0.1:1', 'this-machine')")
         c.execute("DELETE FROM synonyms")
         c.execute("DELETE FROM schema_migrations WHERE version = 1")
         with c.transaction(force_rollback=True):         # 没写成的也占掉编号
@@ -405,9 +408,12 @@ def test_an_emptied_database_is_the_same_as_a_new_one(env):
         for q in ("DELETE FROM records", "TRUNCATE records CASCADE"):
             with pytest.raises(psycopg.errors.RaiseException, match="不许删"):
                 c.execute(q)
+        for t in ("permissions", "destinations"):
+            with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
+                c.execute(f"DELETE FROM {t}")
     with raw() as c:
         for (t,) in c.execute("SELECT oid::regclass::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'").fetchall():
-            if t != "records":
+            if t not in ("records", "permissions", "destinations"):
                 c.execute(f"DELETE FROM {t}")            # 一行都不剩
     testdb.fresh(DSN)
     with raw() as c:

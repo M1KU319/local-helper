@@ -69,7 +69,7 @@ def test_signed_order_and_observations(lh, mode):
         return apply(plan(create("新年")).model_dump())
 
     agent = Tape(decide)
-    lh.app._assistant = runtime.Assistant(agent, "script", Policy(context_mode="catalog"))
+    lh.app._assistant = runtime.Assistant(agent, "script", Policy(context_mode="catalog"), url=None)
     reply = follow(c.send(conv, mid, "按核对结果办理", ZONE))
     expected = {"single": ["changes.apply", "finish"],
                 "read": ["catalog.read", "catalog.read", "changes.apply", "finish"], "local": ["answer"],
@@ -122,7 +122,7 @@ def test_profile_choice_survives_restart_before_background_inference(env, tmp_pa
     from test_secretary import Lh
 
     first = Tape(lambda task: terminal())
-    h = Lh(env, tmp_path, assistant=runtime.Assistant(first, policy=Policy(auto_followup=False)))
+    h = Lh(env, tmp_path, assistant=runtime.Assistant(first, policy=Policy(auto_followup=False), url=None))
     try:
         conv = uid()
         c = h.client()
@@ -135,7 +135,7 @@ def test_profile_choice_survives_restart_before_background_inference(env, tmp_pa
         h.stop()
 
     next_agent = Tape(lambda task: pytest.fail("restart repeated a completed decision"))
-    h = Lh(env, tmp_path, assistant=runtime.Assistant(next_agent))
+    h = Lh(env, tmp_path, assistant=runtime.Assistant(next_agent, url=None))
     try:
         h.wait(lambda: h.scalar("SELECT count(*) FROM records WHERE kind='audit.inferred'") > 0)
         assert h.scalar("SELECT payload->>'skipped' FROM records WHERE kind='audit.inferred'") == "profile"
@@ -154,7 +154,7 @@ def test_decision_timeout_cannot_dispatch_a_late_action(lh):
                 return Reply(apply(plan(create("不应到达")).model_dump()))
             return super().decide(task, abort)
 
-    lh.app._assistant = runtime.Assistant(Slow(None), policy=Policy(turn_timeout=1))
+    lh.app._assistant = runtime.Assistant(Slow(None), policy=Policy(turn_timeout=1), url=None)
     c, conv, mid = lh.client(), uid(), uid()
     event = follow(c.send(conv, mid, "延迟请求"))
     assert event["end"]["type"] == "error" and event["end"]["error"] == "cancelled"

@@ -53,7 +53,7 @@ def test_default_snapshot_budget(lh, monkeypatch):
             return Reply(apply(plan(rename).model_dump()))
 
     profile = original.policy.model_copy(update={"context_mode": "full", "auto_followup": False})
-    lh.app._assistant = runtime.configured(Model(), original.name, profile, health=original.health)
+    lh.app._assistant = runtime.configured(Model(), original.name, profile, health=original.health, url=None)
     limit = profile.context_limits.get("decide", profile.context_chars)
     assert limit == 48_000
     for count in [1, 100, 200, 240, 260, 300, 400]:

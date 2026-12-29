@@ -236,6 +236,46 @@ struct QueueTests {
         #expect(kept == [String(t0 - 7 * 60_000)])
     }
 
+    /// 有一类没获准采集（403）：它留在手机上，不进隔离区，别的类照送。哪一类先写进发件箱都一样。允许以后接着送，一条不少、不重。
+    @Test(arguments: [CollectCategory.motion, .calendar]) func oneRefusedSourceDoesNotBlockTheOthers(denied: CollectCategory) async throws {
+        let mac = FakeMac()
+        let c = try collector(mac, .init(motion: FakeMotion(activities: runs(40)), calendar: await dentist()))
+        await c.collect(.motion)
+        await c.collect(.calendar)
+        await mac.deny(denied)
+        await c.upload()
+        let allowed: CollectCategory = denied == .motion ? .calendar : .motion
+        #expect(Set(await mac.current.keys.map(\.source)) == [allowed.source])
+        var s = await c.status()
+        #expect(s.categories[allowed]?.pending == 0 && s.categories[denied]?.pending == (denied == .motion ? 40 : 1))
+        #expect(s.quarantined == 0 && s.refused == nil && s.uploadError?.contains(denied.title) == true)
+
+        await mac.deny(denied, false)
+        await c.upload()
+        s = await c.status()
+        let received = await mac.received.count, current = await mac.current.count
+        #expect(received == 41 && current == 41)
+        #expect(s.pending == 0 && s.uploadError == nil)
+    }
+
+    /// 没获准的那一类攒了很多个文件：一轮只问一次，不一个文件一个文件地试。
+    @Test func aRefusedSourceIsAskedOncePerRound() async throws {
+        let mac = FakeMac()
+        let motion = FakeMotion()
+        let c = try collector(mac, .init(motion: motion, calendar: await dentist()))
+        for i in 0..<20 {
+            await motion.add(runs(1, from: i))
+            await c.collect(.motion)
+        }
+        await c.collect(.calendar)
+        #expect(try c.outbox.entries().count == 21)
+        await mac.deny(.motion)
+        await c.upload()
+        let current = await mac.current.count, uploads = await mac.uploads
+        #expect(current == 1 && uploads <= 3)
+        #expect(try pending(c) == 20)
+    }
+
     /// 一条让 Mac 出错（500）的：它留着下次再试，别的都送到；好了以后它也送到。
     @Test func oneThatBreaksTheMac() async throws {
         let mac = FakeMac()

@@ -219,7 +219,7 @@ class BrowserSession:
             self._current()
             context = dispatch.context(self.run)
             if isinstance(args, Open):
-                return Binding(address(args.url), "open", dispatch.digest([context, args.url]))
+                return Binding(address(args.url), "open", dispatch.digest([context, args.url]), to=args.url)
             st = gate.load("state.json")
             version = self._version(st, args.version)
             item = st["items"].get(args.ref)
@@ -229,11 +229,11 @@ class BrowserSession:
             if not role or role == "manual":
                 raise Conflict("control_denied", retryable=False)
             if isinstance(args, Fill):
-                effect = dispatch.digest(["fill", item["slot"], item["name"], item["role"]])
+                effect, to = dispatch.digest(["fill", item["slot"], item["name"], item["role"]]), st["url"]     # the page can read it at once
             else:
-                effect = "navigate" if role == "navigate" else "submit"
+                effect, to = "navigate" if role == "navigate" else "submit", item.get("targetOrigin") or st["url"]
             return Binding(dispatch.resource(st, args.ref), effect,
-                           dispatch.digest([context, version, item["control"], role]))
+                           dispatch.digest([context, version, item["control"], role]), to=to)
 
     def preview(self, args: Open | Control) -> Preview:
         """Reconstruct a deferred decision from the authorized host view. Do not issue a capability."""

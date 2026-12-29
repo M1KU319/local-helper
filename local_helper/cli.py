@@ -11,6 +11,8 @@
   local-helper model                        本地模型：服务上有哪几个、能做什么、加载着哪个，在用哪个（docs/模型接口.md）
   local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启；开着 ./ask、./do 的时候不换
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
+  local-helper permission …                 每个来源准做什么、准给谁：list、allow、deny、revoke（docs/authorization.md）
+  local-helper destination …                本机、局域网的一个地址背后是哪里：list、declare（docs/authorization.md）
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
   local-helper preview [-c 对话] 问题       只看不发：走到发出前，打出将要发给云端的全文、认出的他本人的私事和这一轮发不发；
@@ -28,13 +30,14 @@ import json
 import logging
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 
 from dotenv import dotenv_values
 
-from . import auth, embedcheck, erase, gateway, models, query
+from . import auth, authorization, embedcheck, erase, gateway, models, query
 from .blobstore import BlobStore
 from .client import lines
 from .config import ROOT, Settings, home
@@ -148,6 +151,34 @@ def model(args: argparse.Namespace, v: Vision) -> int:
     return 0
 
 
+def permission(args: argparse.Namespace, conn, s: Settings) -> int:
+    """local-helper permission …, destination …: record or show the user's decisions (authorization.py). Nothing else in this project records them."""
+    if args.cmd == "destination" and args.do == "declare":
+        print(f"{authorization.declare(conn, args.address, args.destination)} is {args.destination}")
+    elif args.cmd == "permission" and args.do != "list":
+        party = args.party or (authorization.HERE if args.activity in (authorization.COLLECT, authorization.RETAIN) else None)
+        if party is None:
+            raise ValueError(f"{args.activity} needs a party: a destination for analyze and disclose, a device_id or * for access")
+        until = getattr(args, "until", None)
+        if until and until.tzinfo is None:
+            until = until.astimezone()
+        authorization.decide(conn, args.source, args.activity, party, args.do, until)
+        print(f"{args.do} {args.source} {args.activity} {party}" + (f" until {until.isoformat()}" if until else ""))
+    rules = authorization.load(conn)
+    if args.do == "list":
+        if args.cmd == "permission":
+            for (source, activity, party), (effect, expires) in sorted(rules.decisions.items()):
+                state = "expired" if expires is not None and expires <= rules.at else effect
+                print(f"{source}\t{activity}\t{party}\t{state}" + (f"\t{expires.isoformat()}" if expires else ""))
+        else:
+            for at, destination in sorted(rules.endpoints.items()):
+                print(f"{at}\t{destination}")
+        for name, url in (("local model", s.vision_url), ("embeddings", s.embed_url), ("cloud", s.cloud_url if s.sends_out else None)):
+            if url:
+                print(f"in use: {name}, {authorization.endpoint(url)}, {rules.destination(url)}")
+    return 0
+
+
 def _brief(t: dict) -> dict:
     """留底的一轮，只留要看的：发出去的这一条（历史在前几轮里）、拦下的、回答、用时。2026-12-23 以前补写的中断轮次没有
     took_ms、models；没有要发的消息时 outgoing 没有、是空的。"""
@@ -192,6 +223,22 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--hold", type=int, metavar="9", help="脚本开着 data/model-choice.open 的那个描述符：占着它，窗口关掉以前换不了型号（models.windows）")
     p = sub.add_parser("embed-check")
     p.add_argument("--samples", type=int, default=64, help="测速度用多少段文字")
+    p = sub.add_parser("permission", help="what each source may be used for (docs/authorization.md)")
+    ps = p.add_subparsers(dest="do", required=True)
+    ps.add_parser("list", help="the decisions in force, and where the configured models are")
+    for effect, what in ((authorization.ALLOW, "approve"), (authorization.DENY, "refuse, over any approval"), (authorization.REVOKE, "withdraw an approval or a refusal")):
+        q = ps.add_parser(effect, help=what)
+        q.add_argument("source", help="a source_id, or * for every source")
+        q.add_argument("activity", choices=authorization.ACTIVITIES)
+        q.add_argument("party", nargs="?", help="analyze, disclose: this-machine, lan:<name> or external:<host>. access: a device_id, or *. Not needed for collect and retain")
+        if effect == authorization.ALLOW:
+            q.add_argument("--until", type=datetime.fromisoformat, help="when the approval ends, e.g. 2027-01-31T18:00; local time without a zone")
+    p = sub.add_parser("destination", help="what is behind an address on this machine or the local network (docs/authorization.md)")
+    ds = p.add_subparsers(dest="do", required=True)
+    ds.add_parser("list")
+    q = ds.add_parser("declare")
+    q.add_argument("address", help="the address as configured, e.g. http://127.0.0.1:8080")
+    q.add_argument("destination", help="where data sent there ends up: this-machine, lan:<name> or external:<host>")
     p = sub.add_parser("revoke")
     p.add_argument("device_id")
     p = sub.add_parser("ask")
@@ -299,12 +346,16 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 out = Worker(pool, ctx, next(p for p in REGISTRY if p.name == "screen_descriptions")).retry(args.name)
             print(f"{args.name}：重做 {out['retried']} 条，做成 {out['done']} 条，还是不行 {out['failed']} 条"
-                  + (f"；过时的错删掉 {out['stale']} 行" if "stale" in out else ""))
+                  + (f"；过时的错删掉 {out['stale']} 行" if "stale" in out else "")
+                  + (f"；没获准给模型、没做的 {out['refused']} 条（local-helper permission list）" if "refused" in out else ""))
         elif args.cmd == "status":
             ctx = Ctx(blobs=BlobStore(s.blob_dir), embedder=make_embedder(s), vision=make_vision(s), diary=Path(s.diary_dir), sends_out=s.sends_out)
             with pool.connection() as conn:
                 out = query.status(conn, s.stale_hours, REGISTRY, ctx)
             print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
+        elif args.cmd in ("permission", "destination"):
+            with pool.connection() as conn:
+                return permission(args, conn, s)
         elif args.cmd == "revoke":
             with pool.connection() as conn:
                 print(auth.revoke_device(conn, args.device_id))
@@ -324,6 +375,11 @@ def main(argv: list[str] | None = None) -> int:
             print(erase.text(rep))
             return 1 if rep.get("errors") else 0
     except auth.NoDevice as e:
+        print(e, file=sys.stderr)
+        return 1
+    except ValueError as e:
+        if args.cmd not in ("permission", "destination"):
+            raise
         print(e, file=sys.stderr)
         return 1
     finally:

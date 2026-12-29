@@ -78,15 +78,19 @@ def test_blob_fingerprint_is_checked(env):
     data = "你好，世界。".encode() * 5000
     sha = hashlib.sha256(data).hexdigest()
 
-    bad = env.http.put(f"/v1/blobs/sha256:{'0' * 64}", content=data, headers=env.w.headers)
+    headers = {**env.w.headers, "Local-Helper-Source": "mac:files"}
+    bad = env.http.put(f"/v1/blobs/sha256:{'0' * 64}", content=data, headers=headers)
     assert bad.status_code == 422 and bad.json()["error"] == "hash_mismatch"
     assert env.scalar("SELECT count(*) FROM blobs") == 0
 
-    assert env.http.put(f"/v1/blobs/sha256:{sha}", content=data, headers=env.w.headers).status_code == 201
-    again = env.http.put(f"/v1/blobs/sha256:{sha}", content=data, headers=env.w.headers)
+    assert env.http.put(f"/v1/blobs/sha256:{sha}", content=data, headers=headers).status_code == 201
+    again = env.http.put(f"/v1/blobs/sha256:{sha}", content=data, headers=headers)
     assert again.status_code == 200 and again.json()["status"] == "exists"
     assert env.scalar("SELECT count(*) FROM blobs") == 1
 
+    # A file that no record uses yet has no source to check, so nobody can read it.
+    assert env.http.get(f"/v1/blobs/sha256:{sha}", headers=env.r.headers).status_code == 404
+    env.w.upload([note("n1", "原件", blobs=[{"sha256": sha, "role": "original", "mime": "text/plain"}])])
     got = env.http.get(f"/v1/blobs/sha256:{sha}", headers=env.r.headers)
     assert got.status_code == 200 and got.content == data
     assert env.http.get(f"/v1/blobs/sha256:{sha}", headers=env.w.headers).status_code == 403
@@ -373,6 +377,7 @@ def test_a_time_without_a_zone_is_not_guessed(env, departs, lands, t_start, t_en
 def test_events_without_a_time_are_counted_when_asked_by_time(env):
     """说不准在不在那段里的才算：对得上种类、编号，没写清几点开始，也不是早就结束了的。没按时间查的，它们都在结果里。"""
     with env.pool.connection() as conn:
+        conn.execute("INSERT INTO sources (source_id, device_id) SELECT 'mail:x', min(device_id) FROM devices")
         for i, (typ, a, b) in enumerate([("Flight", None, None), ("Flight", None, "2026-12-26T17:30:00Z"), ("Hotel", None, None), ("Flight", "2026-12-26T01:00:00Z", None)]):
             conn.execute("INSERT INTO events (type, t_start, t_end, title, identifiers, data, source_id, kind, ext_id, record_seq, extractor, extractor_version)"
                          " VALUES (%s, %s, %s, 'x', %s, '{}', 'mail:x', 'email', %s, 1, 'x', 1)", (typ, a, b, [f"N{i}"], str(i)))

@@ -4,8 +4,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import testdb
 from conftest import DSN
 
+from local_helper import authorization, runtime
 from local_helper.config import Settings
 from local_helper.pseudonym import TEMPLATE
 from local_helper.secretary import AUDIT_REMEMBER, SERVER, consent, ledger, memory
@@ -34,8 +36,9 @@ def task(env, tmp_path, monkeypatch):
     s.checklist.write_text("")
     monkeypatch.setattr(expert, "Settings", SimpleNamespace(from_env=lambda: s))
     monkeypatch.setattr(gate, "conf", lambda: s)
-    monkeypatch.setattr(expert, "make_vision", lambda s: object())
-    monkeypatch.setattr(expert, "local", lambda v: v)
+    testdb.approve(DSN, *(f"https://{h}" for h in expert.HOSTS - expert.SIGN_IN))
+    monkeypatch.setattr(expert, "make_vision", lambda s: None)
+    monkeypatch.setattr(expert, "local", lambda v: runtime.Assistant(None, url=None))
     monkeypatch.setattr(expert, "list_names", lambda *a: ([], [], {}))
     monkeypatch.setattr(expert, "rescanned", lambda v, p, m, o: (m, {"words": []}, {}))
 
@@ -43,7 +46,8 @@ def task(env, tmp_path, monkeypatch):
         assert originals == [QUESTION] and errand is True
         return items, []
 
-    def deliver(agy, text, work):
+    def deliver(agy, text, work, hosts):
+        assert hosts == expert.HOSTS
         calls.append(text)
         return SimpleNamespace(stdout='{"status":"SUCCESS","response":"示例答复"}', returncode=0), {}
 
@@ -145,7 +149,7 @@ def test_consult_uses_current_host_receipts_and_rechecks_disclosure(task, env, m
         assert stage == "kept" and QUESTION in context["text"]
         return {"told": []}, {}  # A missed match cannot override actual exposure.
 
-    monkeypatch.setattr(x, "local", lambda v: SimpleNamespace(read=review))
+    monkeypatch.setattr(runtime.Assistant, "read", lambda self, *a: review(*a))
     t = gate.now()
     with env.pool.connection() as conn, memory.writing(conn):
         row = memory.new(memory.FACT, "f1", "北窗色卡", "其他", [], {"by": "written"}, None, {"by": "cli"}, t,
@@ -176,3 +180,33 @@ def test_consult_uses_current_host_receipts_and_rechecks_disclosure(task, env, m
         with pytest.raises(x.Unasked):
             x.ask(task.hook(QUESTION))
     assert task.calls == [] and not (x.RUN / "g1.sent").exists()
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_an_expert_host_needs_disclosure_from_every_source(task, env, monkeypatch, when):
+    """The question comes from the errand and may repeat remembered facts: both sources must be approved for the host, before the check and again right before sending."""
+    x = task.module
+    hosts = x.HOSTS - x.SIGN_IN
+    one = sorted(hosts)[0]
+
+    def approved():
+        with env.pool.connection() as conn:
+            return x.approved(conn)
+
+    def refuse(source, party):
+        with env.pool.connection() as conn:
+            authorization.decide(conn, source, authorization.DISCLOSE, party, authorization.DENY)
+
+    def judged(*_, **__):
+        refuse(x.work.SOURCE, authorization.ANY)
+        return [], []
+
+    refuse(x.SOURCE, f"external:{one}")
+    assert approved() == hosts - {one}
+    if when == "before":
+        refuse(x.work.SOURCE, authorization.ANY)
+    else:
+        monkeypatch.setattr(x.sensitive, "classify", judged)
+    with pytest.raises((x.Refused, x.Unasked)):                 # without the refusal this request is sent: test_masked_expert_request_is_sent_once
+        x.ask(task.hook(QUESTION))
+    assert approved() == set() and not task.calls

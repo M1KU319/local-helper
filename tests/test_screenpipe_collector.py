@@ -20,7 +20,7 @@ import zstandard
 
 from collectors import drain, screenpipe
 from collectors.screenpipe import CURSOR, SOURCE, check, print_check, sync
-from local_helper import ingest
+from local_helper import authorization, ingest
 from local_helper.blobstore import blob_key
 from local_helper.client import Client, UploadError
 from local_helper.projections import request_replay
@@ -611,6 +611,7 @@ def test_upgrade_then_moving_again(env):
         order = "SELECT DISTINCT ON (kind, ext_id) kind, ext_id, seq FROM records ORDER BY kind, ext_id, t_captured DESC, seq DESC"
         heads = {(r["kind"], r["ext_id"]): r["seq"] for r in conn.execute(order)}
         n = len(conn.execute("SELECT 1 FROM records").fetchall())
+        testdb.known(conn, "mac:screen")
         upgrade()
         now = lambda: {(r["kind"], r["ext_id"]): r["seq"] for r in conn.execute(order)}      # noqa: E731
         assert now() == heads
@@ -1543,6 +1544,32 @@ def test_loop_stops_when_a_token_is_wrong(env, monkeypatch):
     sp.refuse = True
     with pytest.raises(httpx.HTTPStatusError, match="401"):
         screenpipe.run(sp.client(), env.w)
+
+
+@pytest.mark.parametrize("activity,effect", [("retain", "deny"), ("access", "revoke")])
+def test_loop_stops_at_a_withheld_bookmark_and_continues_there(env, no_jpeg_copies, monkeypatch, activity, effect):
+    """书签不给看不是从没收到过：不从头搬，一批都不送，说出来、退出。准了以后从存着的那一行接着搬。"""
+    sp = FakeScreenpipe()
+    sp.add(1, "2026-12-08T20:01:00+00:00", "Code", "a.py", "x")
+    loop(monkeypatch, sp.client(), env.w)
+    sp.add(2, "2026-12-08T20:02:00+00:00", "Code", "a.py", "y")
+    kept = lambda: env.scalar("SELECT to_jsonb(s) FROM sources s WHERE source_id = %s", SOURCE)
+    before, party = kept(), "this-machine" if activity == "retain" else env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+
+    def decide(what: str) -> None:
+        with env.pool.connection() as conn:
+            authorization.decide(conn, SOURCE, activity, party, what)
+    decide(effect)
+    with monkeypatch.context() as m:
+        m.setattr(screenpipe.time, "sleep", lambda s: pytest.fail("还在等"))
+        m.setattr(env.w, "upload", lambda *a, **kw: pytest.fail("还在送"))
+        with pytest.raises(UploadError, match="not_authorized"):
+            screenpipe.run(sp.client(), env.w)
+    assert kept() == before
+    decide("allow")
+    assert saved_cursor(env) == before["cursor"]
+    loop(monkeypatch, sp.client(), env.w)
+    assert at(saved_cursor(env), frame_id=2, elements_frame_id=2) and len(records(env, "screen.frame")) == 2
 
 
 # ───────────── 测试窗口 ─────────────

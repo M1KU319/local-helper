@@ -15,6 +15,7 @@ from typing import get_args
 
 import httpx
 import pytest
+import testdb
 from conftest import frame, note
 from test_secretary import CHECK, CORRECT, FILL, FOLLOWUP, HUSH, INFERRED, LEARN, LOCAL_ANSWER, MEMO, REMEMBER, uid
 from test_secretary_learn import sees
@@ -1130,6 +1131,7 @@ def hour(env, text: str, at: datetime) -> None:
     start = at.replace(minute=0, second=0, microsecond=0)
     env.project()                    # 投影器重写完了这一小时的，再放进去
     with env.pool.connection() as conn:
+        testdb.known(conn, "iphone:voice")
         conn.execute("DELETE FROM screen_summaries")
         conn.execute("INSERT INTO screen_summaries (source_id, level, t_start, t_end, day, tz_offset_min, seq, basis, summary, blocks, entities, model, prompt, took_ms)"
                      " VALUES ('iphone:voice', 'hour', %s, %s, %s, 0, (SELECT max(seq) FROM records), 'b', %s, '[]', '{}', 'm', 'p', 0)",

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from psycopg import Connection
 
-from .. import erase, sensitive
+from .. import authorization, erase, sensitive
 from .. import agent
 from ..contracts import Conflict, LocalBatch, Remember
 from ..gateway import Erased
@@ -46,10 +46,12 @@ WAITING = ("SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, 
 
 
 def next_waiting(app) -> dict | None:
-    """下一条没处理的，带上读它以前总账的最大编号（since，写的时候用）。seen：处理过了，只差认他说没说别往外说。"""
+    """下一条没处理的，带上读它以前总账的最大编号（since，写的时候用）。seen：处理过了，只差认他说没说别往外说。
+    他说的话要问本地模型：办的事没获准给它的，那几句先等着，不用模型的照样处理。"""
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-        r = conn.execute(WAITING, (work.SOURCE, [work.SAID, work.STEP, work.CONSULT], work.SAID, SOURCE, AUDIT_REMEMBER, SERVER,
+        ask = work.SOURCE in authorization.analyzable(conn, app.assistant.url)
+        r = conn.execute(WAITING, (work.SOURCE, [*([work.SAID] if ask else []), work.STEP, work.CONSULT], work.SAID, SOURCE, AUDIT_REMEMBER, SERVER,
                                    steps.AGAIN, work.SAID, work.CONSULT, [*work.USUAL], work.SAID)).fetchone()
     return r and {**r, "since": since}
 
@@ -169,7 +171,7 @@ class Told:
         text = typed(self.r)
         if not text:
             return self.judge(stay)
-        assistant = self.app.assistant
+        assistant = self.app.using(work.SOURCE)
         if "remember" not in assistant.policy.tools:
             return self.judge(stay)
         trace = []
@@ -178,7 +180,7 @@ class Told:
             private = {}
             for action in plan.actions:
                 if isinstance(action, Remember) and not action.replaces and not action.watch and action.line not in private:
-                    private[action.line] = stay or self.app.private_memory(action.line, None)
+                    private[action.line] = stay or self.app.private_memory(action.line, None, sources=(work.SOURCE,))
             return kernel.errand(self.app, self.r, plan, stay, trace, enabled=assistant.policy.tools, private=private,
                                  stamp=dict(model=assistant.name, prompt=f"errand-{assistant.policy.version}"))
 
@@ -198,7 +200,7 @@ class Told:
         stay = consent.heard(self.app, [(instruction, ledger.ms(self.r["t_event"]))],
                              {"by": "errand", "id": work.id_of(self.r["ext_id"])},
                              lambda stopped: noted(self.app, self.r, [sensitive.paused(stopped)]),
-                             verify=lambda conn: source(conn, self.r))
+                             verify=lambda conn: source(conn, self.r), sources=(work.SOURCE,))
         # The record also contains untrusted material. It cannot change any
         # permission, and the whole source remains unavailable for disclosure.
         return stay or instruction != self.r["payload"]["said"].strip()

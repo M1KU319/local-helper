@@ -215,7 +215,7 @@ def test_a_token_revoked_while_a_body_is_being_sent_stores_nothing(env, path, ta
     with env.pool.connection() as conn, conn.transaction():
         dev = auth.create_device(conn, "编的采集端", "server")
         token = auth.create_token(conn, dev, ["write"])
-    h = {"Authorization": f"Bearer {token}"}
+    h = {"Authorization": f"Bearer {token}", "Local-Helper-Source": "iphone:notes"}
 
     data = json.dumps(note("n1", "编的一条")).encode()
 

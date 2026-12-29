@@ -63,10 +63,10 @@ extension CollectHub {
         ])
         _ = next
         try await collector.fetchTexts(opening: true)
-        await mac.refuseChunks(true)
+        await mac.limitFiles(to: 1)
         try await add(9_000, minutesAgo: 90, seconds: 1.2)
         await collector.upload()
-        await mac.refuseChunks(false)
+        await mac.limitFiles(to: 268_435_456)
         await mac.goOffline(afterPuts: 2)
         try await add(2_400_000, minutesAgo: 40, seconds: 300)
         try await add(52_000, minutesAgo: 3, seconds: 6.4, stop: .recovered)

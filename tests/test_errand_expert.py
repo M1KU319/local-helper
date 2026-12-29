@@ -68,7 +68,7 @@ def started(expert, text: str) -> tuple[dict, dict]:
     work = expert.RUN / "g1.work"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
-    r, net = expert.run(os.environ["LOCAL_HELPER_AGY"], text, work)
+    r, net = expert.run(os.environ["LOCAL_HELPER_AGY"], text, work, expert.HOSTS)
     assert r.returncode == 0, r.stderr
     return json.loads(json.loads(r.stdout)["response"]), net
 
@@ -112,7 +112,7 @@ def test_sandbox_cannot_reach_this_mac_or_the_lan(expert, box) -> None:
 def test_a_listed_name_that_points_home_is_refused(expert, monkeypatch, ip: str) -> None:
     """名单上的域名查出来却是本机、局域网：不转。"""
     monkeypatch.setattr(expert.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (ip, 443))])
-    with expert.relay() as (port, net), socket.socket() as c:
+    with expert.relay(expert.HOSTS) as (port, net), socket.socket() as c:
         c.connect(("127.0.0.1", port))
         c.sendall(b"CONNECT cloudcode-pa.googleapis.com:443 HTTP/1.1\r\n\r\n")
         assert c.recv(100).startswith(b"HTTP/1.1 403")
@@ -130,7 +130,7 @@ def test_relay_carries_both_ways(expert, monkeypatch) -> None:
         monkeypatch.setattr(expert, "public", lambda host: {"aicode.googleapis.com": "8.8.8.8"}.get(host))
         dial = socket.create_connection
         monkeypatch.setattr(expert.socket, "create_connection", lambda a, *r: dial(far.getsockname() if a == ("8.8.8.8", 443) else a, *r))
-        with expert.relay() as (port, net), dial(("127.0.0.1", port)) as c:
+        with expert.relay(expert.HOSTS) as (port, net), dial(("127.0.0.1", port)) as c:
             c.sendall(b"CONNECT aicode.googleapis.com:443 HTTP/1.1\r\nHost: x\r\n\r\n")
             assert c.recv(100) == b"HTTP/1.1 200 Connection established\r\n\r\n"
             c.sendall(b"abc")
@@ -139,7 +139,7 @@ def test_relay_carries_both_ways(expert, monkeypatch) -> None:
         def offline(host: str) -> None:
             raise socket.gaierror(8, "nodename nor servname provided")
         monkeypatch.setattr(expert, "public", offline)
-        with expert.relay() as (port, net), dial(("127.0.0.1", port)) as c:
+        with expert.relay(expert.HOSTS) as (port, net), dial(("127.0.0.1", port)) as c:
             c.sendall(b"CONNECT oauth2.googleapis.com:443 HTTP/1.1\r\n\r\n")
             assert c.recv(100).startswith(b"HTTP/1.1 403") and net["failed"] == {"oauth2.googleapis.com": True}
 

@@ -27,6 +27,10 @@ class ModelChoiceUnreadable(ModelUnavailable):
     """在用哪个型号读不出来：一个请求都没发。"""
 
 
+class NotPermitted(ModelUnavailable):
+    """用户的授权不许把这些资料给这个模型（authorization.py）：一个请求都没发。模型本身没有坏。"""
+
+
 class ContextLimit(ModelError):
     """The trusted renderer could not admit this request. No inference took place."""
     def __init__(self, stage: str, budget: dict):

@@ -2,7 +2,7 @@
 
 书签说的是“编号不大于它的，每一个都有着落”：收进了总账，或者问过、那头已经没有了。编号中间有空号是正常的。
 一个没搬成，分三种：
-  · 断了（连不上、断在半路、令牌不对）：重新问那头一声就知道，这一轮到此为止，书签还在原处，等会儿从那儿再来。
+  · 断了（连不上、断在半路、令牌不对、这个来源不让收）：重新问那头一声就知道，这一轮到此为止，书签还在原处，等会儿从那儿再来。
   · 它自己坏了（那头还在，别的都成，就它不成）：记进 stuck，书签停在它前面，后面的照搬，看到哪儿了记在 ahead。
     每一轮再试它们，搬成了就划掉。那头先把它删了：划掉，说一声，记进 lost——它丢了，和搬成了不是一回事。
   · 一页里一个都没成，说不准是谁的毛病：先往后看，后面有成的，就是它们自己坏了。连着 PAGES 页都没有，看这张表现在最后的一页：
@@ -94,15 +94,22 @@ class Mark:
         return replace(self, lost={"n": self.lost.get("n", 0) + n, "last": last, "why": why, "day": str(date.today())})
 
 
+def withheld(e: Exception) -> bool:
+    """总账不许收这个来源（403，docs/authorization.md）：和哪一条没关系，一个一个来也一样。书签不动，这一轮到此为止。"""
+    return isinstance(e, UploadError) and e.status == 403
+
+
 def each(rows: dict[int, Any], do: Callable[[dict[int, Any]], dict], alive: Callable[[], object]) -> dict[int, Any]:
     """rows 一起做：do(rows) → {编号: 结果}，每一个都要有结果。不成就先问那头还在不在（不在由 alive 抛出去），
-    在就一个一个做，坏的那一个的结果是它的错（Exception）。它是什么错都可能，所以这里什么错都接。"""
+    在就一个一个做，坏的那一个的结果是它的错（Exception）。它是什么错都可能，所以这里什么错都接，只有整个来源不让收的（withheld）原样抛。"""
     if not rows:
         return {}
     try:
         got = do(rows)
         return {i: got[i] for i in rows}
     except Exception as e:  # noqa: BLE001
+        if withheld(e):
+            raise
         alive()
         if len(rows) == 1:
             return dict.fromkeys(rows, e)
@@ -175,13 +182,17 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
                               {sha: b for _, blobs in good.values() for sha, b in blobs.items()}, to)
                 mark = to or mark
                 return bad, gone, True
-            except Exception:  # noqa: BLE001  这一批太大，或者里面有一条总账不收：一个一个来
+            except Exception as e:  # noqa: BLE001  这一批太大，或者里面有一条总账不收：一个一个来
+                if withheld(e):
+                    raise
                 ledger()                            # 总账断了，由这一句抛出去
             for i, (recs, blobs) in good.items():
                 try:
                     new += upload(recs, blobs, None)
                     ok = True
                 except Exception as e:  # noqa: BLE001
+                    if withheld(e):
+                        raise
                     ledger()
                     bad[i] = said(e)
         if to := then(bad, gone, ok):

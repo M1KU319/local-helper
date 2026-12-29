@@ -242,8 +242,9 @@ class Client:
     def held(self, shas: list[str]) -> dict:
         return self.call("POST", "/v1/blobs/held", {"sha256": shas})
 
-    def put_chunk(self, sha: str, offset: int, size: int, data: bytes, mime: str | None = None) -> dict:
-        body = {"offset": offset, "size": size, "data": wire.b64(data)}
+    def put_chunk(self, sha: str, offset: int, size: int, data: bytes, mime: str | None = None, source: str = "iphone:voice") -> dict:
+        """source：这个文件是哪个来源的。App 只传口述备忘的录音。"""
+        body = {"offset": offset, "size": size, "data": wire.b64(data), "source": source}
         if mime is not None:
             body["mime"] = mime
         return self.call("PUT", f"/v1/blobs/sha256:{sha}", body)

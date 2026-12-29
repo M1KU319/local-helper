@@ -114,6 +114,7 @@ public enum TurnErrorText {
     public static func label(_ code: String) -> String {
         switch code {
         case "local_model": "本地模型出错"
+        case "access_denied": "没有获准用本地模型"
         case "cloud": "云端出错"
         case "cancelled": "已停止"
         case "interrupted": "Mac 上的入口中途重启了"

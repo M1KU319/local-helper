@@ -116,7 +116,7 @@ struct LinkTests {
         gateway.with { $0.redirect = URL(string: other.url) }
         await #expect(throws: SecretaryError.macUnreachable) { try await c.sync(after: "0", limit: 10, wait: 0) }
         await #expect(throws: SecretaryError.macUnreachable) {
-            try await c.put(String(repeating: "a", count: 64), BlobChunk(offset: 0, size: 3, mime: "audio/aac", data: Data("abc".utf8)))
+            try await c.put(String(repeating: "a", count: 64), BlobChunk(source: "iphone:voice", offset: 0, size: 3, mime: "audio/aac", data: Data("abc".utf8)))
         }
         await #expect(throws: SecretaryError.macUnreachable) {
             try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好")))

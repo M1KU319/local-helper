@@ -279,7 +279,7 @@ struct ClientTests {
                     let r = try await c.upload(records)
                     got = ["records": r.records, "new": r.new, "same": r.same, "refused": r.refused]
                 default:
-                    let chunk = BlobChunk(offset: body["offset"] as! Int, size: body["size"] as! Int, mime: body["mime"] as? String,
+                    let chunk = BlobChunk(source: body["source"] as! String, offset: body["offset"] as! Int, size: body["size"] as! Int, mime: body["mime"] as? String,
                                           data: Data(base64Encoded: body["data"] as! String)!)
                     switch try await c.put(String(path.dropFirst("/v1/blobs/sha256:".count)), chunk) {
                     case .partial(let received): got = ["status": "partial", "received": received, "size": chunk.size]

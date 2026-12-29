@@ -238,7 +238,7 @@ def test_default_model_callback_uses_the_same_runner(env):
             return Reply(terminal("answer", text="核对完成"))
 
     model = Transport()
-    out = Runner(client, assistant=runtime.configured(model, "isolated"), context={"user": "核对"}).run()
+    out = Runner(client, assistant=runtime.configured(model, "isolated", url=None), context={"user": "核对"}).run()
     assert out["state"] == "answer" and out["text"] == "核对完成"
     assert model.calls == ["decide"] * 2 and venue.reads == [{"hall": "loft"}]
 

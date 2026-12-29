@@ -180,6 +180,8 @@ public struct BlobsHeld: Codable, Sendable, Hashable {
 
 /// 一块：`data` 编成 JSON 时是标准 base64（JSONEncoder 默认就是）。
 public struct BlobChunk: Codable, Sendable, Hashable {
+    /// 这个文件是哪个来源的，和引用它的记录写的一样。没允许采集、保留这个来源时，Mac 回 `403 not_authorized`，什么都不存。
+    public var source: String
     /// 这一块从文件的第几字节起，要正好等于 Mac 已经收下的字节数。
     public var offset: Int
     /// 整个文件多少字节。
@@ -187,7 +189,8 @@ public struct BlobChunk: Codable, Sendable, Hashable {
     public var mime: String?
     public var data: Data
 
-    public init(offset: Int, size: Int, mime: String?, data: Data) {
+    public init(source: String, offset: Int, size: Int, mime: String?, data: Data) {
+        self.source = source
         self.offset = offset
         self.size = size
         self.mime = mime

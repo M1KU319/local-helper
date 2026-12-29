@@ -23,7 +23,7 @@ POST /v1/pair
 
 ```
 1. POST /v1/blobs/held            {"sha256": ["…", "…"]}  → {"held": […], "missing": […]}
-2. PUT  /v1/blobs/sha256:<指纹>    正文 = 文件原始字节      （只传 missing 里的）
+2. PUT  /v1/blobs/sha256:<指纹>    正文 = 文件原始字节      （只传 missing 里的；请求头 Local-Helper-Source 写它是哪个来源的）
 3. PUT  /v1/batches/sha256:<指纹>  正文 = 这批记录（JSONL，建议 zstd 压缩）
 ```
 
@@ -65,6 +65,7 @@ POST /v1/pair
 |---|---|---|
 | 200 / 201 | 每一条都有着落（重复的批次也回 200） | 删掉发件箱里这一批，书签照常往前走 |
 | 409 `missing_blobs` | 记录引用的文件还没传 | 传完 `missing` 里的文件，原样重发这批 |
+| 403 `not_authorized` | 用户没有允许采集或保留这一批里的某个来源，或者不许这台设备看它、这一批却带着它的书签（[authorization.md](authorization.md)），`denied` 写哪个来源、哪一项、为什么。记录、文件、书签都没存 | 书签留在原处，等用户允许后再发 |
 | 413 | 这批太大 | 拆小再发 |
 | 422 | 有几行不对、压缩坏了，或指纹对不上。什么都没收 | 原样重试没用；把不对的那几条挪到隔离区等人看，别的再送 |
 | 401 / 403 | 401：没有令牌，或者令牌作废了。403：令牌有效，但没有 `write` 权限 | 停止上传，提示重新配对 |
@@ -109,7 +110,9 @@ POST /v1/pair
 | `blobs` | 否 | 引用的文件：`[{"sha256": "…", "role": "original", "mime": "image/png", "name": "IMG_1.png"}]` |
 
 `cursors` 是采集端的书签。它和这批记录在服务器上同时生效。
-App 重装后调用 `POST /v1/exchange {"sources": ["iphone:health"]}` 取回书签，接着往下读。
+采集端每次开始前调用 `POST /v1/exchange {"sources": ["mac:screen"]}` 取回书签，接着往下读。来源是 `null` 有两种：回答的 `denied` 里没有它，是从没收到过，从头开始；
+`denied` 里有它，是没被允许采集、保留，或者不许这台设备看，书签不给（存着的不动）：不是空的，停下来报错，准了以后从原来的地方接着来（[authorization.md](authorization.md)）。
+iPhone App 不用这个接口：它的书签在手机上，秘书入口（8091）不收批次头。
 
 只有上面这几个字段。写了别的（比如把 `payload` 拼错了），这一行不对：不当成没写，不然存下来的是一条空的。来源自己的东西都放在 `payload` 里，里面叫什么都行。
 

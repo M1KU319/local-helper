@@ -18,6 +18,8 @@ def gateway(monkeypatch):
     g.pool, g.ctx = MagicMock(), SimpleNamespace(embedder=None)
     g.profile = SimpleNamespace(history=gw.HISTORY, retries=1, tokens={"prepare": 4096}, effort={"prepare":"none"}, answer_tokens=256, answer_effort="none")
     monkeypatch.setattr(gw.query, "rarity", lambda conn, weights: weights)
+    monkeypatch.setattr(g, "_scope", lambda conn: None)              # permissions: test_authorization.py
+    monkeypatch.setattr(g, "_uses", lambda found: None)
     return g
 
 
@@ -78,14 +80,15 @@ def test_planner_history_respects_consent_coverage(gateway, env, history, expect
 
     grant(env, "health", True)
     with env.pool.connection() as conn:
-        assert gateway._asked_before(conn, rows, here) == window
+        assert gateway._asked_before(conn, rows, rows, here) == window
         private = [*rows[:-1], dict(rows[-1], stay="now")]
-        assert gateway._asked_before(conn, private, here) == window[:-1]
+        assert gateway._asked_before(conn, private, private, here) == window[:-1]
+        assert gateway._asked_before(conn, rows, [], here) == []         # nothing that used a source the cloud may not have
 
     # Revocation excludes that turn without backfilling from outside the covered window.
     grant(env, "health", False)
     with env.pool.connection() as conn:
-        assert gateway._asked_before(conn, rows, here) == window[:-1]
+        assert gateway._asked_before(conn, rows, rows, here) == window[:-1]
 
 
 def test_cloud_memory_selection_does_not_grow_by_person(gateway, monkeypatch):

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Callable
 import psycopg
 from psycopg import Connection
 
-from . import cjk
+from . import authorization, cjk
 from .client import storable
 from .db import vector_literal
 from .projections import errand
@@ -368,6 +368,13 @@ def _vector_rows(conn: Connection, embedder: Embedder | None, q: str, f_sql: str
     if vector_input is None:
         from .embedder import EmbedderError
 
+        # 看得到的来源没有一个获准给这个向量模型：里面没有可找的，要找的话也不送过去
+        rules = authorization.load(conn)
+        at = rules.destination(embedder.url)
+        sources = [r["source_id"] for r in conn.execute("SELECT source_id FROM sources")]
+        if all(rules.analyzing(s, at) for s in sources):
+            return [], {"status": "not_authorized", "detail": f"没有来源获准在 {at} 上算向量，这次只按关键词找"} if sources else {
+                "status": "ok", **unread(conn, "vectors")}
         try:
             qvec = embedder.embed_query(q)
             space = embedder.space
@@ -735,6 +742,8 @@ def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
         s["stuck"], lost = bookmark(s.pop("cursor"))
         s["lost"] = [gone(where, x) for where, x in lost.items()]
 
+    # 投影器的状态、出错的原因里写着正在做哪一段、哪个来源：有来源不许这台设备看的，这两样不给
+    whole = conn.execute("SELECT (SELECT count(*) FROM sources) = (SELECT count(*) FROM public.sources) AS whole").fetchone()["whole"]
     head = conn.execute("SELECT COALESCE(max(seq), 0) AS head FROM records").fetchone()["head"]
     rows = {r["name"]: r for r in conn.execute("SELECT * FROM projections")}
     errors = {r["name"]: r["n"] for r in conn.execute(
@@ -750,11 +759,11 @@ def status(conn: Connection, stale_hours: int, projectors: list, ctx) -> dict:
             "cursor_seq": cursor, "lag": lag,
             "updated_at": r["updated_at"] if r else None, "errors": errors.get(p.name, 0),
             "fingerprint": (r["fingerprint"] or None) if r else None,
-            "last_error": r["last_error"] if r else None,          # 卡住的原因，比如连不上向量模型
+            "last_error": r["last_error"] if r and whole else None,          # 卡住的原因，比如连不上向量模型
             "last_error_at": r["last_error_at"] if r else None,
             "progress": p.progress(conn) if p.enabled(ctx) else None,   # 后台活的进度，比如描述了多少段
             "waits": p.waits(ctx) if p.enabled(ctx) else None,    # 照现在的配置先不做的，为什么：剩着的不是做完了，也不是卡住了
-            "state": r["state"] if r else None,                   # 后台活自己的状态：现在在干什么、等什么
+            "state": r["state"] if r and whole else None,                   # 后台活自己的状态：现在在干什么、等什么
         })
     blobs = conn.execute("SELECT count(*) AS n, COALESCE(sum(byte_size), 0) AS bytes FROM blobs").fetchone()
     return {

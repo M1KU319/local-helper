@@ -19,6 +19,8 @@
        它成了，模型好着：不收这一个请求的，再问也一样，马上记；别的算这一件没问成一次，当场再问，一共 3 次。
      · 再问以前换了型号：照新的那个的上下文重新放，不把给原来那个写的发给它。
      · 截图坏了（video.Unreadable：单独解一遍，说文件不对；或者里面没有这一帧；或者文件库里就少这一个文件）：再取也一样，马上记。
+  只做获准给这个模型的来源（authorization.py，看模型真正在哪台机器上）：挑活的时候看，每个请求以前（连数 token 的也是）、存以前各再看一遍。
+  一小时、一天的总结要它用到的每一个来源都获准；名字扫的一行，在一个获准的来源里见过就行。不获准的不发、不存，不算出错。
   准备材料时出的别的错（没有 ffmpeg、它被杀掉、出了错而文件是好的、过了时限、文件读不到、数据库断了）不算在这一段上，照框架的做法往上抛；这一段照样等着，
   先做别的，别的都做完了再做它（later）：不知道是这台 Mac 的毛病，还是这一段总是这样，两样都不挡着别的。
   记下错的，`local-helper retry 名字` 重做一遍（retry）。
@@ -35,9 +37,10 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .. import runtime, video
+from .. import authorization, runtime, video
 from ..models import Status
 from ..inference import BadAnswer, ContextLimit, Profile, asking
+from ..ingest import LEDGER_LOCK
 from . import Ctx, Projector, describe, errand, error_text, load_state, save_state, name_scan, screen, summary, touch
 
 log = logging.getLogger("local_helper.worker")
@@ -87,6 +90,16 @@ class Worker:
             raise BadAnswer("invalid_output_fields")
         return answer, usage, time.monotonic() - started
 
+    def _require(self, sources: list[str]) -> None:
+        """这几个来源此刻都获准给这个模型；不是：抛 NotAuthorized。"""
+        with self.pool.connection() as conn:
+            authorization.require(conn, sources, self.vision.url)
+
+    def _storing(self, conn: Connection, sources: list[str]) -> bool:
+        """在存的那个事务里：拿着收件的锁再看一遍（改授权也拿它），等回答的时候不再获准的不存。"""
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        return set(sources) <= set(authorization.analyzable(conn, self.vision.url))
+
     def _note(self, note: str) -> None:
         if note != self.note:
             self.note = note
@@ -115,6 +128,11 @@ class Worker:
             (WAITING, errand.SOURCE, errand.RUN, DOING)).fetchone())
 
     def step(self) -> float:
+        with self.pool.connection() as conn:
+            rules = authorization.load(conn)
+        if not rules.used(rules.destination(self.vision.url)):
+            self._note("没有一个来源获准给这个模型：不联系它")
+            return POLL
         now, st = self.clock(), self.vision.status()
         if st.moving:
             self._note("等模型：正在加载")
@@ -126,11 +144,21 @@ class Worker:
         if waited:
             self._note("他在等回答：先不做")
             return GIVE
+        try:
+            return self._next(now, st)
+        except authorization.NotAuthorized as e:          # 做到一半不再获准：没发的不发，也没存；下一轮照新的挑
+            log.info("后台活停下一件：%s", e)
+            return 0
+
+    def _next(self, now: datetime, st: Status) -> float:
         with self.pool.connection() as conn:
-            waiting = describe.todo(conn, now)
+            may = authorization.analyzable(conn, self.vision.url)
+            ready = describe.todo(conn, now)
+            waiting = [s for s in ready if s["source_id"] in may]
             segs = [s for s in waiting if (s["source_id"], s["ext_id"]) not in self.later]
-            periods = [] if segs else next(filter(None, summary.due(conn, now)), [])
-            lines = name_scan.todo(conn) if self.scan and not (segs or periods) else []
+            periods = [] if segs or not may else [p for due in summary.due(conn, now)
+                                                  if (p := next((x for x in due if set(summary.sources(conn, x)) <= set(may)), None))]
+            lines = name_scan.todo(conn, may) if self.scan and not (segs or periods) else []
         if waiting and not (segs or periods or lines):
             self.later.clear()
             segs = waiting
@@ -141,7 +169,8 @@ class Worker:
             self._note(f"总结 {periods[0].label}")
             self._summarize(periods[0])
         elif not lines:
-            self._note("没有要做的")
+            held = sorted({s["source_id"] for s in ready} - set(may))
+            self._note(f"没有要做的；没获准给这个模型的来源不做：{'、'.join(held)}" if held else "没有要做的")
             return POLL
         elif st.busy:                       # 扫名字只在模型空着时做：别人的请求（问答、判断名字）先跑
             self._note("扫名字：等模型空下来")
@@ -161,6 +190,7 @@ class Worker:
         key = (seg["source_id"], seg["ext_id"])
 
         def prepare():
+            self._require([seg["source_id"]])             # 量长短也要把字送给它
             assistant = self.assistant
             budget = assistant.policy.budget("describe", describe.SCHEMA) if isinstance(assistant.policy, Profile) else None
             with self.pool.connection() as conn:
@@ -174,6 +204,9 @@ class Worker:
             self.later.discard(key)
             self._store_description(seg, {**row, "error": error_text(f"取不出图：{e}")})
             return False
+        except authorization.NotAuthorized:
+            self.later.discard(key)
+            raise
         self.later.discard(key)
         row["image_seqs"] = job.image_seqs
 
@@ -182,6 +215,7 @@ class Worker:
             if (now := self.vision.model) != row["model"]:               # 断了再问的时候换了型号：照它的上下文重新放
                 assistant, job = prepare()
                 row.update(model=now, image_seqs=job.image_seqs)
+            self._require([seg["source_id"]])
             return self._read(assistant, "describe", {"text": job.content[-1]["text"], "media": tuple(job.content[:-1])}, describe.SCHEMA)
 
         try:
@@ -197,9 +231,9 @@ class Worker:
         return self._store_description(seg, row) and row["error"] is None
 
     def _store_description(self, seg: dict, row: dict) -> bool:
-        """存下来，返回存了没有（这段在描述的时候变了：不存）。"""
+        """存下来，返回存了没有（这段在描述的时候变了、不再获准了：不存）。"""
         with self.pool.connection() as conn, conn.transaction():
-            if not describe.store(conn, row):
+            if not self._storing(conn, [seg["source_id"]]) or not describe.store(conn, row):
                 return False
             touch(conn, self.after_describe, seg["source_id"], screen.bucket_of(seg["t_start"]))
             conn.execute("NOTIFY local_helper_records")
@@ -210,10 +244,12 @@ class Worker:
     def _summarize(self, period: summary.Hour | summary.Day) -> bool:
         """总结一小时或一天，存下来（没做成也存，带着原因），日记跟着重写。返回做成了没有。"""
         with self.pool.connection() as conn:
+            sources = summary.sources(conn, period)
             text, row = summary.request(conn, period, self.vision.model)
         schema = summary.SCHEMA[period.level]
 
         def prepare():
+            self._require(sources)
             assistant = self.assistant
             budget = assistant.policy.budget("summarize", schema) if isinstance(assistant.policy, Profile) else None
             return assistant, summary.fitted(period, text, row["apps"], self.vision, budget)
@@ -225,6 +261,7 @@ class Worker:
             if (now := self.vision.model) != row["model"]:               # 断了再问的时候换了型号：照它的上下文重新放
                 row["model"] = now
                 assistant, prompt = prepare()
+            self._require(sources)
             return self._read(assistant, "summarize", {"text": prompt}, schema)
 
         try:
@@ -237,8 +274,8 @@ class Worker:
             log.info("总结 %s（提示 %s token）：%.1f 秒", period.label, usage.get("prompt_tokens"), took)
         with self.pool.connection() as conn:
             with conn.transaction():
-                if not summary.store(conn, row):
-                    log.info("总结 %s 时资料变了，不存，下一轮重做", period.label)
+                if not self._storing(conn, sources) or not summary.store(conn, row):
+                    log.info("总结 %s 时资料或授权变了，不存，下一轮再看", period.label)
                     return False
                 touch(conn, self.after_summary, row["source_id"], screen.bucket_of(row["t_start"]))
                 conn.execute("NOTIFY local_helper_records")
@@ -252,6 +289,8 @@ class Worker:
         from ..gateway import SCAN_SCHEMA
 
         def once() -> tuple[list[list[dict]], dict, float]:
+            with self.pool.connection() as conn:
+                name_scan.require(conn, lines, self.vision.url)
             ans, usage, took = self._read(self.assistant, "scan_names", name_scan.context(lines), SCAN_SCHEMA)
             return name_scan.found(lines, ans), usage, took
 
@@ -270,21 +309,27 @@ class Worker:
     # ───────────── 重做记下错的（local-helper retry） ─────────────
 
     def retry(self, name: str) -> dict:
-        """把没做成的重做一遍，每条照样最多问 3 次。返回 {重做几条、做成几条、还是不行几条}，看图描述另有删掉几行过时的错。
+        """把没做成的重做一遍，每条照样最多问 3 次。返回 {重做几条、做成几条、还是不行几条、没获准给模型所以没做的几条}，看图描述另有删掉几行过时的错。
           · screen_descriptions：projection_errors 里它的每一行（见 describe.to_retry）。做成了删掉这行错，没成留着。
           · screen_summaries：表里没写成的总结（error 列），先小时、后天。
         做成以后的事和平时一样：检索、向量把那 10 分钟重算；一段的描述做成了，投影器 screen_summaries 发现那一小时、
         那一天的资料变了，删掉这两条总结，后台活重做（一小时的总结重做成了，那一天的也一样）。"""
-        out: dict = {"retried": 0, "done": 0}
+        out, refused = {"retried": 0, "done": 0}, 0
         if name == self.p.name:
             with self.pool.connection() as conn:
                 segs, out["stale"] = describe.to_retry(conn, name)
+                may = authorization.analyzable(conn, self.vision.url)
+            segs, all_ = [s for s in segs if s["source_id"] in may], len(segs)
+            refused = all_ - len(segs)
             out["retried"] = len(segs)
             out["done"] = sum(self._describe(s) for s in segs)
         else:
             for level in ("hour", "day"):    # 天的资料里有小时的总结：小时重做完再取要重做的天
                 with self.pool.connection() as conn:
-                    periods = summary.to_retry(conn, level)
+                    failed = summary.to_retry(conn, level)
+                    may = set(authorization.analyzable(conn, self.vision.url))
+                    periods = [p for p in failed if set(summary.sources(conn, p)) <= may]
+                refused += len(failed) - len(periods)
                 out["retried"] += len(periods)
                 out["done"] += sum(self._summarize(period) for period in periods)
-        return {**out, "failed": out["retried"] - out["done"]}
+        return {**out, "failed": out["retried"] - out["done"], **({"refused": refused} if refused else {})}

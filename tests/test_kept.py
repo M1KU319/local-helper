@@ -341,6 +341,7 @@ class Judge:
     """假的本机模型，直接给 kept.told 用：记下每一次问了哪几句。"""
 
     model = "fixture"
+    url = None
 
     def __init__(self, answer=same):
         self.answer, self.prompts = answer, []

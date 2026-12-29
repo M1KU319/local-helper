@@ -12,7 +12,7 @@
   doing 在换代号、在问 → done 有回答了 / failed 没问到；denied 程序没让发；asking 停下来问他了 → doing 他点了头 / refused 没点头。
 
 agy 是 Antigravity 官方的命令行（.env 的 LOCAL_HELPER_AGY），关在 agy.sb 那个沙箱里起：读不到用户的文件，起不了别的程序，
-网络只有 relay() 这一个口，只转去 HOSTS 那几台。登录放在 data/agy，不用他平时那份 ~/.gemini；每问一次拷一份当它的 HOME，
+网络只有 relay() 这一个口，只转去 HOSTS 里登录用的和用户准了的那几台（approved）。登录放在 data/agy，不用他平时那份 ~/.gemini；每问一次拷一份当它的 HOME，
 问完整个删掉：它会在原有的文件里接着写问过的话，data/agy 里不留。
 """
 
@@ -39,7 +39,7 @@ from dotenv import load_dotenv
 import dispatch
 import gate
 from gate import RUN
-from local_helper import dictionary, erase, ingest, sensitive
+from local_helper import authorization, dictionary, erase, ingest, sensitive
 from local_helper.blobstore import BlobStore
 from local_helper.config import ROOT, Settings
 from local_helper.db import make_pool
@@ -47,7 +47,7 @@ from local_helper.gateway import SCAN_VERSION, WORDS_VERSION, Refused, checked, 
 from local_helper.projections import errand as work
 from local_helper.pseudonym import Codebook, DictionaryError, Pseudonymizer, Restorer, codes_in
 from local_helper.runtime import local
-from local_helper.secretary import checklist, consent, kept, memory
+from local_helper.secretary import SOURCE, checklist, consent, kept, memory
 from local_helper.inference import BadAnswer, ContextLimit, ModelUnavailable
 from local_helper.vision import make_vision
 
@@ -64,7 +64,10 @@ SETTINGS = {"permissions": {"deny": [f"{x}(*)" for x in ("read_file", "write_fil
 
 
 # 转发口只转这几台，别的一律不转：型号走 cloudcode-pa，登录过期了走 oauth2。play.googleapis.com 不转：它每 5 秒往那儿发一次日志
-HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"}
+SIGN_IN = {"oauth2.googleapis.com", "www.googleapis.com"}
+HOSTS = SIGN_IN | {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com"}
+# 问话用得到的来源：这件事，和记住的事（./do 里的模型只读得到这一样，mcp.json）
+FROM = {work.SOURCE, SOURCE}
 
 
 class Unasked(Exception):
@@ -76,6 +79,12 @@ class Unasked(Exception):
 def unread(pool, s: Settings) -> list[str]:
     files = memory.Files(pool, BlobStore(s.blob_dir), s.max_batch_bytes, Path(s.about_me), Path(s.habits))
     return memory.unread(files) + checklist.unread(files, Path(s.checklist))
+
+
+def approved(conn) -> set[str]:
+    """HOSTS 里收问话的那几台，FROM 此刻都获准发过去的（authorization.py，analyze、disclose 都要）。"""
+    rules = authorization.load(conn)
+    return {h for h in HOSTS - SIGN_IN if not any(rules.analyzing(s, rules.destination(f"https://{h}")) for s in FROM)}
 
 
 def source_topics(conn, grants) -> list[str]:
@@ -92,20 +101,22 @@ def mask(a: dict) -> dict:
     if assistant is None:
         raise Refused("没有配置本机隐私检查")
     with closing(make_pool(s.dsn, max_size=2)) as pool:
-        missed = unread(pool, s)
+        assistant, missed = assistant.limited(pool, FROM), unread(pool, s)
         with pool.connection() as conn:
+            if not approved(conn):
+                raise Refused("这件事没有获准发给 Gemini（local-helper permission list）")
             since = erase.ledger_top(conn)
             others, cloud = known_codes(conn), consent.sendable(conn, missed)
             sources = source_topics(conn, cloud)
             names, values = dictionary.load(conn, Path(s.dictionary)), memory.values(conn)
-    listed, _, _ = list_names(assistant, text)
-    book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())
-    p = Pseudonymizer(book, names, turn, entities(listed), memory=values)
-    messages, scan, _ = rescanned(assistant, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
-    text = messages[-1]["content"]
-    if gate.exposes_number(text):
-        raise Refused("换过代号以后里面还有用户的号码。把号码从问话里拿掉再问")
-    items, _ = sensitive.classify(assistant, messages, originals=[a["question"]], errand=True)
+        listed, _, _ = list_names(assistant, text)
+        book = Codebook({c["code"]: c for x in gate.asks() for c in x.get("codes", [])}.values())
+        p = Pseudonymizer(book, names, turn, entities(listed), memory=values)
+        messages, scan, _ = rescanned(assistant, p, checked(p, [{"role": "user", "content": p.apply(text)}], others), others)
+        text = messages[-1]["content"]
+        if gate.exposes_number(text):
+            raise Refused("换过代号以后里面还有用户的号码。把号码从问话里拿掉再问")
+        items, _ = sensitive.classify(assistant, messages, originals=[a["question"]], errand=True)
     decision = sensitive.decide(items, cloud)
     return {"outgoing": {"model": MODEL, "text": PREFACE + text}, "codes": book.codes, "removed": p.removed, "caught": p.caught,
             "scan": {"first": listed, **scan}, "sensitive": {"items": items, **decision},
@@ -170,7 +181,7 @@ def pipe(a: socket.socket, b: socket.socket) -> None:
             pass
 
 
-def tunnel(c: socket.socket, net: dict) -> None:
+def tunnel(c: socket.socket, net: dict, hosts: set[str]) -> None:
     with c:
         head = b""
         while b"\r\n\r\n" not in head:
@@ -182,7 +193,7 @@ def tunnel(c: socket.socket, net: dict) -> None:
         to = m[1].decode().lower() if m else "看不懂的请求"
         host = to.removesuffix(":443")
         try:
-            ip = public(host) if head.startswith(b"CONNECT ") and to == f"{host}:443" and host in HOSTS else None
+            ip = public(host) if head.startswith(b"CONNECT ") and to == f"{host}:443" and host in hosts else None
             up = socket.create_connection((ip, 443)) if ip else None
             net["connected" if up else "refused"][host] = True
         except OSError:                                                      # 名单上的，网不通
@@ -197,8 +208,8 @@ def tunnel(c: socket.socket, net: dict) -> None:
 
 
 @contextmanager
-def relay():
-    """沙箱里唯一连得到的口：只收 CONNECT 名单上的某台:443，域名在这里查，是公网的才转。沙箱自己分不出局域网（只认 * 和 localhost），所以由它来分。
+def relay(hosts: set[str]):
+    """沙箱里唯一连得到的口：只收 CONNECT 名单（hosts）上的某台:443，域名在这里查，是公网的才转。沙箱自己分不出局域网（只认 * 和 localhost），所以由它来分。
     给（口，连了哪几台、拒了哪几台、名单上却没连通的哪几台）。"""
     net: dict = {"connected": {}, "refused": {}, "failed": {}}
     with socket.create_server(("127.0.0.1", 0)) as srv:
@@ -208,17 +219,17 @@ def relay():
                     c, _ = srv.accept()
                 except OSError:                                             # 问完了，口关了
                     return
-                threading.Thread(target=tunnel, args=(c, net), daemon=True).start()
+                threading.Thread(target=tunnel, args=(c, net, hosts), daemon=True).start()
         threading.Thread(target=serve, daemon=True).start()
         yield srv.getsockname()[1], net
 
 
-def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, dict]:
-    """在沙箱里起 agy 问一次。work 是这一次的空目录，它只写得了这里面：home 是登录的一份拷贝，cwd 是空的。返回（跑完的，连了哪几台）。"""
+def run(agy: str, text: str, work: Path, hosts: set[str]) -> tuple[subprocess.CompletedProcess, dict]:
+    """在沙箱里起 agy 问一次，只连得到 hosts。work 是这一次的空目录，它只写得了这里面：home 是登录的一份拷贝，cwd 是空的。返回（跑完的，连了哪几台）。"""
     agy, work = os.path.realpath(agy), work.resolve()
     shutil.copytree(home(), work / "home", symlinks=True)
     (work / "cwd").mkdir()
-    with relay() as (port, net):
+    with relay(hosts) as (port, net):
         via = f"http://127.0.0.1:{port}"
         r = subprocess.run(
             ["/usr/bin/sandbox-exec", *(x for k, v in {"AGY": agy, "WORK": work, "PORT": port}.items() for x in ("-D", f"{k}={v}")), "-f", Path(__file__).with_name("agy.sb"),
@@ -227,8 +238,8 @@ def run(agy: str, text: str, work: Path) -> tuple[subprocess.CompletedProcess, d
     return r, {k: list(v) for k, v in net.items()}
 
 
-def reserve(a: dict) -> None:
-    """核对钩子、总账及实时授权，再占用单次发送凭据。模型调用和网络请求都不持有总账锁。"""
+def reserve(a: dict) -> set[str]:
+    """核对钩子、总账及实时授权，再占用单次发送凭据。返回这一次连得到的几台。模型调用和网络请求都不持有总账锁。"""
     key = a["id"]
     if not gate.ASKED.fullmatch(key) or a.get("sent") or (RUN / f"{key}.sent").exists():
         raise Unasked("编号无效或已经发送过。")
@@ -251,7 +262,7 @@ def reserve(a: dict) -> None:
         messages = [{"role": "user", "content": body}]
         if not (assistant := local(make_vision(s))):
             raise Refused("没有配置本机隐私检查")
-        look = kept.Look(pool, assistant)
+        look = kept.Look(pool, assistant.limited(pool, FROM))
         if not look.at(messages, a["codes"]):
             raise Refused("内容受本地隐私约束")
         with pool.connection() as conn, conn.transaction():
@@ -263,6 +274,8 @@ def reserve(a: dict) -> None:
             payload = gate.ledger_payload(work.CONSULT, {k: v for k, v in a.items() if k not in ("id", "t_ms")})
             if not row or row["gone"] or row["revoked_at"] or row["payload"] != payload or erase.wiped(conn, a["since"]):
                 raise Unasked("总账记录发生变化或来源已撤销。")
+            if not (hosts := approved(conn)):
+                raise Refused("这件事没有获准发给 Gemini（local-helper permission list）")
             if look.later(conn):
                 raise Refused("这件事的来源不允许外发或尚未核实")
             grants = consent.sendable(conn, missed)
@@ -278,12 +291,13 @@ def reserve(a: dict) -> None:
             if not dispatch.dispatched(RUN, g):
                 raise Unasked("本次调用授权已失效。")
             (RUN / f"{key}.sent").touch(exist_ok=False)
+    return SIGN_IN | hosts
 
 
 def send(a: dict) -> str:
     """只发送通过核对的原件，核对失败不改正文、不重发。"""
     try:
-        reserve(a)
+        hosts = reserve(a)
     except (ModelUnavailable, BadAnswer, ContextLimit, DictionaryError, gate.Unsent) as e:
         why = str(e) if isinstance(e, Refused) else f"总账、隐私或授权检查未通过（{type(e).__name__}）"
         gate.asked(a, "denied", why=why)
@@ -294,7 +308,7 @@ def send(a: dict) -> str:
     a, work, t0 = {**a, "sent": True}, RUN / f"{a['id']}.work", time.monotonic()
     work.mkdir(mode=0o700)
     try:
-        r, a["net"] = run(gate.conf().agy, a["outgoing"]["text"], work)
+        r, a["net"] = run(gate.conf().agy, a["outgoing"]["text"], work, hosts)
     finally:
         shutil.rmtree(work)                                                # 里面有登录的拷贝、它记下的问话
     took = round((time.monotonic() - t0) * 1000)

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
-from . import erase, operations
+from . import authorization, erase, operations
 from .contracts import Change, Conflict, Contract, Create, Move, Query, Remember, Rename, Schedule, TimePreference
 from .operation_log import Grants
 from .tool_schema import Tool
@@ -185,8 +185,15 @@ def _synchronized(blobs, publish):
     return connection
 
 
+def _access(call):
+    """Reminders and memories are the assistant's own records. A device reads them only while it has access to that source."""
+    if authorization.load(call.conn).refusal(SOURCE, authorization.ACCESS, call.device_id):
+        raise Conflict("scope_denied", retryable=False)
+
+
 def _read(call: Call, req: Query):
     conn = call.conn
+    _access(call)
     if call.targets is not None:
         if req.ids is None:
             raise Conflict("target_required", field="ids")
@@ -200,6 +207,7 @@ def _read(call: Call, req: Query):
     call.check()
     if erase.wiped(conn, since):
         raise Conflict("erased", retryable=False)
+    _access(call)
     observe()
     if data["next"]:
         _, stamp, offset = snap.cursors[data["next"]]
@@ -223,6 +231,14 @@ def _read(call: Call, req: Query):
     return Page(**data, as_of_seq=since)
 
 
+def outgoing(conn, sources, to):
+    """Reading a source never approves passing it on: a call to an outside service needs `disclose` there for each source read before it."""
+    try:
+        authorization.outgoing(conn, sources, to)
+    except authorization.NotAuthorized:
+        raise Conflict("local_only", retryable=False) from None
+
+
 def guard(call, binding):
     """Recheck observed personal sources and effective policies at every delegated disclosure."""
     conn = call.conn
@@ -234,6 +250,7 @@ def guard(call, binding):
     if any(r["erased_by"] is not None for r in rows):
         raise Conflict("erased", retryable=False)
     if rows:
+        outgoing(conn, {r["source_id"] for r in rows}, binding.to)
         data = [ledger.memory_entry(r) if r["kind"] in memory.KINDS else r for r in rows]
         if consent.closed(conn, data, erase.ledger_top(conn)):
             raise Conflict("local_only", retryable=False)

@@ -28,7 +28,8 @@ import uvicorn
 from conftest import ms
 from test_secretary import Lh
 
-from local_helper import auth, erase, ingest
+from local_helper import auth, authorization, erase, ingest
+from local_helper.authorization import ACCESS, ALLOW, ANY, DENY, HERE, RETAIN, REVOKE
 from local_helper.client import Client, UploadError
 from local_helper.erase import Scope
 
@@ -74,12 +75,29 @@ def entry(env, source: str) -> dict | None:
     return env.w.exchange([source])["sources"][source]
 
 
+def kept(env, source: str) -> dict | None:
+    """The row the server keeps about a source, read from the table itself: the answer may withhold it."""
+    return env.scalar("SELECT to_jsonb(s) FROM sources s WHERE source_id = %s", source)
+
+
+def collector(env) -> str:
+    """The device that delivers in these tests."""
+    return env.scalar("SELECT device_id FROM tokens WHERE token_sha256 = %s",
+                      hashlib.sha256(env.w.headers["Authorization"].removeprefix("Bearer ").encode()).hexdigest())
+
+
 def bookmark(env, source: str):
     return (entry(env, source) or {}).get("cursor")
 
 
 def of_status(env, source: str) -> dict:
     return next(s for s in env.w.status()["sources"] if s["source_id"] == source)
+
+
+def decide(env, source: str, activity: str, party: str, effect: str) -> None:
+    """The user's decision about one source. The tests start with every source approved (conftest.py)."""
+    with env.pool.connection() as conn:
+        authorization.decide(conn, source, activity, party, effect)
 
 
 def rec(source: str = "mac:example", kind: str = "item", ext_id: object = "a", t: int = 1796810400000, **over) -> dict:
@@ -91,7 +109,7 @@ def rec(source: str = "mac:example", kind: str = "item", ext_id: object = "a", t
 def test_every_json_block_is_run():
     """Every fenced JSON block has a name, parses with the server's own parser, and is used by a test below."""
     assert PAGE.count("```json") == len(BLOCKS)
-    assert set(BLOCKS) == {"batch", "receipt", "exchange", "bookmark", "empty-scan", "source-deletion", "unreadable", "unreadable-item",
+    assert set(BLOCKS) == {"batch", "receipt", "exchange", "withheld", "bookmark", "empty-scan", "source-deletion", "unreadable", "unreadable-item",
                            "erased-resend", "erased-receipt"}
     used = Path(__file__).read_text(encoding="utf-8").split("\ndef test_four_situations(")[1]
     for name, text in BLOCKS.items():
@@ -180,6 +198,25 @@ def test_four_situations(env):
     assert set(current(env, CONTACTS)) == {"c-1"} and found("Cleo") == 0
     assert env.r.get(f"/v1/records/{erased[0]['seq']}")["erased_by"] == erased[0]["erased_by"]
     assert position()["scan_ms"] == 1796828400000 and of_status(env, CONTACTS)["stuck"] == []
+
+
+def test_a_withheld_bookmark(env):
+    """The two answers of the page to the same question: before and after the user closes one source to this device."""
+    env.w.put_batch((BLOCKS["batch"] + "\n").encode())
+    question = json.loads(BLOCKS["exchange"])["sources"]
+    before, row, me = env.w.exchange(question), kept(env, CONTACTS), collector(env)
+    assert before["denied"] == [] and before["sources"][CONTACTS]["cursor"] == row["cursor"] and before["sources"]["mac:never-seen"] is None
+
+    decide(env, CONTACTS, ACCESS, me, REVOKE)
+    answer = env.w.exchange(question)
+    assert answer.pop("server_time_ms") and json.loads(json.dumps(answer).replace(me, "dev_example")) == json.loads(BLOCKS["withheld"])
+    with pytest.raises(UploadError) as e:                                   # a position from the start does not replace the saved one
+        env.w.put_batch((BLOCKS["empty-scan"] + "\n").encode())
+    assert (e.value.status, e.value.body) == (403, {"error": "not_authorized", "denied": answer["denied"]})
+    assert kept(env, CONTACTS) == row
+
+    decide(env, CONTACTS, ACCESS, me, ALLOW)
+    assert env.w.exchange(question)["sources"] == before["sources"]
 
 
 def test_reported_problems_are_shown(env):
@@ -308,7 +345,7 @@ def test_what_a_write_token_can_do(env):
     for path in ("/v1/records", "/v1/records/1", "/v1/events", "/v1/search?q=one", f"/v1/blobs/sha256:{'0' * 64}"):
         assert env.http.get(path, headers=env.w.headers).status_code == 403, path
 
-    # a token that may read may not deliver, and reads what was collected: nothing separates the two per source
+    # a token that may read may not deliver. What it reads is decided per source and device (tests/test_authorization.py)
     with pytest.raises(UploadError) as e:
         env.r.upload([rec(ext_id="b")])
     assert e.value.status == 403 and current(env, "mac:example") == {"a": {"text": "one"}}
@@ -322,10 +359,26 @@ def test_what_a_write_token_can_do(env):
         assert e.value.status == 422 and [b["line"] for b in e.value.body["bad"]] == [2], r
     assert len(rows(env, "mac:example")) == 1
 
-    # section 13: a bookmark for the same sources is accepted
+    # section 13: a bookmark for the same sources is accepted, because `*` is allowed here
     for s in ingest.LOCAL_SOURCES:
         env.w.upload([], cursors={s: {"at": 1}})
         assert bookmark(env, s) == {"at": 1}
+
+    # section 13: another device reads the bookmark too, as long as the source may be delivered and is not closed to it
+    with env.pool.connection() as conn, conn.transaction():
+        other = Client(token=auth.create_token(conn, auth.create_device(conn, "another device", "server"), ["write"]), http=env.http)
+    assert other.exchange(["mac:example"])["sources"]["mac:example"]["cursor"] == {"at": 1}
+
+    # closed to every device: missing from the status, and its bookmark, count and times are withheld. The same if it may not be kept
+    row = kept(env, "mac:example")
+    decide(env, "mac:example", ACCESS, ANY, DENY)
+    assert {s["source_id"] for s in env.w.status()["sources"]} == set(ingest.LOCAL_SOURCES)
+    assert entry(env, "mac:example") is None and other.exchange(["mac:example"])["sources"]["mac:example"] is None
+    decide(env, "mac:example", ACCESS, ANY, ALLOW)
+    decide(env, "mac:example", RETAIN, HERE, DENY)
+    assert entry(env, "mac:example") is None and kept(env, "mac:example") == row
+    decide(env, "mac:example", RETAIN, HERE, ALLOW)
+    assert bookmark(env, "mac:example") == {"at": 1} and entry(env, "mac:example")["record_count"] == 1
 
 
 def test_backfill_keeps_the_live_position_and_the_current_version(env):
@@ -358,6 +411,19 @@ def test_failure_table(env):
         path = path or f"/v1/batches/sha256:{hashlib.sha256(raw).hexdigest()}"
         return http.put(path, content=raw, headers=env.w.headers if token is None else token)
 
+    def put_file(source: str | None = "mac:example") -> httpx.Response:
+        return put(photo, f"/v1/blobs/sha256:{sha}", {**env.w.headers, **({"Local-Helper-Source": source} if source else {})})
+
+    def not_allowed() -> httpx.Response:
+        """The token is the one that delivers everything else here. The file and the batch get the same answer."""
+        decide(env, "mac:example", RETAIN, HERE, DENY)
+        try:
+            file, batch = put_file(), put(good)
+        finally:
+            decide(env, "mac:example", RETAIN, HERE, ALLOW)
+        assert (file.status_code, file.json()) == (batch.status_code, batch.json())
+        return batch
+
     def revoked() -> httpx.Response:
         with env.pool.connection() as conn:
             device = auth.create_device(conn, "retired device", "server")
@@ -387,9 +453,11 @@ def test_failure_table(env):
         "no-token": lambda: put(good, token={}),
         "revoked-token": revoked,
         "wrong-scope": lambda: put(good, token=env.r.headers),
+        "not-authorized": not_allowed,
         "missing-file": lambda: put(body(header, rec(ext_id="photo", blobs=[{"sha256": sha, "role": "original"}]))),
         "batch-too-large": lambda: limited("max_batch_bytes", 100, lambda: put(good)),
-        "file-too-large": lambda: limited("max_blob_bytes", 3, lambda: put(photo, f"/v1/blobs/sha256:{sha}")),
+        "no-source": lambda: limited("max_blob_bytes", 3, lambda: put_file(None)),      # too large as well: the missing name comes first
+        "file-too-large": lambda: limited("max_blob_bytes", 3, put_file),
         "bad-records": lambda: put(body(header, rec(ext_id="good"), no_time)),
         "bad-header": lambda: put(body({**header, "cursors": []}, rec(ext_id="good"))),
         "unreadable-batch": lambda: put(gzip.compress(good)[:-1]),
@@ -406,10 +474,11 @@ def test_failure_table(env):
         assert (str(r.status_code), text) == table[name], name
         assert held() == before, name
 
-    # what the table tells the collector to do works: the file first, then the same bytes; after a 500, the same bytes
+    # what the table tells the collector to do works: the file first, then the same bytes; after a 500 or an approval, the same bytes.
+    # Only now does the bookmark move
     batch = body(header, rec(ext_id="photo", blobs=[{"sha256": sha, "role": "original"}]))
-    env.w.put_blob(photo)
-    assert put(batch).status_code == 200 and put(good).json()["new"] == 1
+    assert put_file().status_code == 201 and bookmark(env, "mac:example") == {"at": 1}
+    assert put(batch).status_code == 200 and put(good).json()["new"] == 1 and bookmark(env, "mac:example") == {"at": 2}
 
     # `bad` stops at 100 lines
     many = put(body(header, *[{**no_time, "ext_id": str(i)} for i in range(130)])).json()
@@ -1291,7 +1360,7 @@ def test_every_example_sets_one_refused_item_aside(env, tmp_path, monkeypatch, n
 
 
 @pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("why, status", [("the header", 422), ("the token", 403), ("the size", 413)])
+@pytest.mark.parametrize("why, status", [("the header", 422), ("the token", 403), ("the source", 403), ("the size", 413)])
 def test_every_example_stops_when_the_whole_batch_is_refused(env, tmp_path, monkeypatch, name, why, status):
     """No record is at fault, so none is set aside: the run ends, the bookmark stays, and the next run delivers everything."""
     module, sync = one_too_large(name, tmp_path)
@@ -1301,14 +1370,74 @@ def test_every_example_stops_when_the_whole_batch_is_refused(env, tmp_path, monk
         monkeypatch.setattr(env.w, "put_batch", lambda jsonl, *a, **k: real(re.sub(rb'"cursors": ?\{', b'"cursors":[],"x":{', jsonl, count=1), *a, **k))
     elif why == "the token":
         monkeypatch.setattr(env.w, "put_batch", lambda *a, **k: Client(token=env.r.headers["Authorization"].removeprefix("Bearer "), http=env.w.http).put_batch(*a, **k))
+    elif why == "the source":
+        decide(env, module.SOURCE, RETAIN, HERE, DENY)
     else:
         object.__setattr__(settings, "max_batch_bytes", 100)                # the settings are frozen; this instance belongs to this test
     with pytest.raises(UploadError) as e:
         sync(env.w)
-    assert e.value.status == status and rows(env, module.SOURCE) == [] and bookmark(env, module.SOURCE) == {"another": {"at": 1}}
+    assert e.value.status == status and rows(env, module.SOURCE) == [] and kept(env, module.SOURCE)["cursor"] == {"another": {"at": 1}}
+    assert (e.value.body.get("error") == "not_authorized") == (why == "the source")
     monkeypatch.setattr(env.w, "put_batch", real)
     object.__setattr__(settings, "max_batch_bytes", limit)
+    decide(env, module.SOURCE, RETAIN, HERE, ALLOW)
     assert sync(env.w)["new"] == 2
+
+
+def one_more(name: str, path: Path) -> None:
+    """One more item in the source of make_source."""
+    if name == "monotonic_ids":
+        tasks(path, task(9))
+    elif name == "time_window":
+        answer(path, *json.loads(path.read_text()), visit("5", "2026-12-09T10:05:00+00:00"))
+    elif name == "snapshot":
+        card(path, "c-5")
+    else:
+        with open(path, "ab") as out:
+            out.write(message(6))
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("activity, effect", [(RETAIN, DENY), (ACCESS, REVOKE)], ids=["not kept", "closed to the device"])
+def test_every_example_stops_at_a_withheld_bookmark_and_continues_there(env, tmp_path, monkeypatch, name, activity, effect):
+    """Withheld is not empty: the run sends nothing at all, and after the approval only what is new since the saved position."""
+    module, path, sync = make_source(name, tmp_path)
+    assert sync(env.w)["new"] == 5
+    row, held, party = kept(env, module.SOURCE), said(env, module.SOURCE), HERE if activity == RETAIN else collector(env)
+    one_more(name, path)
+    decide(env, module.SOURCE, activity, party, effect)
+    with monkeypatch.context() as m:
+        m.setattr(env.w, "put_batch", lambda *a, **k: pytest.fail("it sent a batch"))
+        with pytest.raises(UploadError) as e:
+            sync(env.w)
+    assert e.value.status == 403 and [(d["source"], d["activity"]) for d in e.value.body["denied"]] == [(module.SOURCE, activity)]
+    assert kept(env, module.SOURCE) == row and said(env, module.SOURCE) == held
+
+    decide(env, module.SOURCE, activity, party, ALLOW)
+    assert bookmark(env, module.SOURCE) == row["cursor"]
+    assert sync(env.w) == {"new": 1, "same": 5 if name == "time_window" else 0, "refused": 0, "stuck": 1, "lost": 0}     # its overlap
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_example_stops_when_the_source_is_closed_during_a_run(env, tmp_path, monkeypatch, name):
+    """The next batch is refused with its bookmark, so the saved position is the one of the last accepted batch, and the next run continues there."""
+    module, _, sync = make_source(name, tmp_path)
+    monkeypatch.setattr(module, "PAGE", 2)
+    real, me, rows_then = env.w.put_batch, collector(env), []
+
+    def put_batch(*args, **more):
+        receipt = real(*args, **more)
+        if not rows_then:
+            rows_then.append(kept(env, module.SOURCE))
+            decide(env, module.SOURCE, ACCESS, me, REVOKE)
+        return receipt
+    monkeypatch.setattr(env.w, "put_batch", put_batch)
+    with pytest.raises(UploadError, match="not_authorized"):
+        sync(env.w)
+    assert kept(env, module.SOURCE) == rows_then[0]
+    decide(env, module.SOURCE, ACCESS, me, ALLOW)
+    sync(env.w)
+    assert len(current(env, module.SOURCE)) == len(rows(env, module.SOURCE)) == 5
 
 
 class Gate:

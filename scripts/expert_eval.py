@@ -96,6 +96,7 @@ def main() -> None:
     (tmp / "run").mkdir()
     (tmp / "archive").mkdir()
     import expert                                                           # 读了上面的环境变量再装
+    testdb.approve(testdb.DSN, expert.Settings.from_env().vision_url, *(f"https://{h}" for h in expert.HOSTS - expert.SIGN_IN))
 
     seen, bad, private, unseen, stopped, took = Counter(), [], Counter(), [], [], []
     for run in range(a.runs):

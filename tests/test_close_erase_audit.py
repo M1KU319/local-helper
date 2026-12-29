@@ -114,7 +114,7 @@ def client(desk):
 
     def gate(conn):
         kernel.authorize(entrance, conn, run, since)
-    return entrance.services.client(entrance, run, gate=gate, outbound=gate, since=since)
+    return entrance.services.client(entrance, run, gate=gate, outbound=lambda conn, to: gate(conn), since=since)
 
 
 def delivered(env, api):

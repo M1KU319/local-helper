@@ -36,10 +36,10 @@ from pathlib import Path
 
 import httpx
 
-from .. import erase, query
+from .. import authorization, erase, query
 from ..contracts import Conflict
 from ..gateway import Erased, Gateway, error_text
-from ..inference import BadAnswer, ModelUnavailable, schema
+from ..inference import BadAnswer, ModelUnavailable, NotPermitted, schema
 from . import (AUDIT_BEAT, AUDIT_CHECK, INBOX, PROACTIVE, PUSH_SENT, SERVER, SOURCE, authority, checklist, consent, decisions, followups, learn, ledger,
                looked, memory, outages, rules, watches, when)
 from .checklist import TEMPLATE, ChecklistError, Item, line_ids
@@ -152,6 +152,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
     assistant, t0 = app.assistant, time.monotonic()
     with app.pool.connection() as conn:
         top = erase.ledger_top(conn)
+        authorization.as_model(conn, assistant.url)          # 没获准给本地模型的，不算“还没给它看过的”
         fresh = looked.fresh(conn, ids, now, last, item.every, app.ctx.embedder is not None)
     start = fresh.since
     rec = {"item_id": item.id, "was": ids[1:], "item": item.what, "every": item.every_said, "since": start.isoformat(), "plan": None,
@@ -177,7 +178,7 @@ def check(app, item: Item, ids: list[str], now: datetime, last: datetime | None,
                 said = consent.offer(conn, said, top)
             seen |= ({consent.Typed(consent.CHECKLIST, item.id)} if habit is None else consent.recalled([habit], top)) | consent.given(conn, said, top)
         rec["prompt"] = followups.version(CHECK_VERSION, hs)
-        ans, rec["usage"]["check"] = assistant.read("check:habits" if hs else "check", dict(
+        ans, rec["usage"]["check"] = gw.assistant.read("check:habits" if hs else "check", dict(
             what=item.what, every=item.every_said, now=day_time(now), last=day_time(start.astimezone()),
             materials="\n".join(f"- {m}" for m in prep["materials"]) or "（没有）",
             said="\n".join(f"- [{r['t_event'].astimezone():%m-%d %H:%M}] {r['text']}" for r in reversed(said)) or "（没有）",
@@ -424,6 +425,9 @@ def beat(app, now: datetime, *, force: bool = False, beat_id: str | None = None)
                 continue
             try:
                 f[app.asking(lambda: followups.handle(app, rid, now, lambda day: limits(app, day)))] += 1
+            except NotPermitted as e:                # 只是这一条要看的来源没获准：它留着，别的接着处理
+                app.model_failed(e)
+                f["errors"] += 1
             except ModelUnavailable as e:
                 app.model_failed(e)
                 f["errors"] += 1

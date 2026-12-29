@@ -51,7 +51,7 @@ def test_request_budget_includes_system_schema_history_feedback_and_output(trial
     def failed(decision):
         writes.append(decision)
         return Result("invalid_version", {"version":3}, True)
-    result = agent.structured(runtime.configured(Model(), None, p), "infer", {"history": ["历史资料"]},
+    result = agent.structured(runtime.configured(Model(), None, p, url=None), "infer", {"history": ["历史资料"]},
                               Followups, failed, trace)
     info = result.evidence
     assert info["reserve"] == 2048 and info["token_limit"] == 2148

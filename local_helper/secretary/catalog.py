@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import uuid
 
+from .. import authorization
 from ..contracts import Conflict, MailQuery, MailSources, Query
 from . import FACT, HABIT, MESSAGE, REMINDER, SERVER, SOURCE, TRUSTED_SQL, consent, inputs, ledger, memory
 
@@ -194,9 +195,12 @@ def page(conn, run, snapshot: Snapshot, req: Query):
     return body, observe
 
 
-def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings):
+def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings, url):
+    """url: the address of the model that reads this page. It sees only the sources that may be given to it."""
     from . import watches
 
+    rules = authorization.load(conn)
+    at = rules.destination(url)
     selection = req.model_dump(exclude={"limit", "cursor"})
     after = stamp = 0
     if req.cursor is not None:
@@ -205,7 +209,7 @@ def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings):
             raise Conflict("invalid_cursor")
         after = old[2]
     if isinstance(req, MailSources):
-        sources = watches.sources(conn, run, settings)
+        sources = [s for s in watches.sources(conn, run, settings) if rules.gives(s["source"], at)]
         # Offsets apply only to this exact ordered inventory. Cursors are private to one snapshot.
         stamp = hash(tuple((s["source"], s["device"]) for s in sources))
         if req.cursor is not None and old[1] != stamp:
@@ -213,6 +217,8 @@ def mail_page(conn, run, snapshot: Snapshot, req: MailQuery, settings):
         end = after + req.limit
         items, marker = sources[after:end], end if end < len(sources) else None
         seen = set()
+    elif not rules.gives(req.source, at):
+        raise Conflict("mail_unauthorized", retryable=False)
     else:
         result = watches.threads(conn, run, settings, source=req.source, device=req.device,
                                  after=after, limit=req.limit)

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from .. import erase, sensitive
+from .. import authorization, erase, sensitive
 from ..contracts import Conflict, Memo, Result
 from ..gateway import Erased, afresh
 from ..inference import ModelUnavailable
@@ -70,8 +70,9 @@ WAITING = (_READY + f" AND NOT EXISTS ({steps.RESTING.format(seq='v.record_seq')
 
 
 def next_waiting(app) -> dict | None:
-    """下一条要筛的。有一步刚试过没做成的，过几分钟才轮到它。"""
+    """下一条要筛的。有一步刚试过没做成的，过几分钟才轮到它。来源没获准给本地模型的先等着，不挡别的来源的。"""
     with app.pool.connection() as conn:
+        authorization.as_model(conn, app.assistant.url)
         return conn.execute(WAITING, (steps.AGAIN,)).fetchone()
 
 
@@ -170,7 +171,8 @@ def _screen(app, job: dict) -> None:
         # 一段一段看，连着它前面那一段（一句话可能断在两段里），算这一段说完的时刻说的：那以后他又亲手打开的不停。没认完就断了的再来一趟，停过的不变
         said = [("\n".join(filter(None, (a, s["text"]))), ledger.ms(job["t_event"]) + round(s["end"] * 1000)) for a, s in zip(["", *(s["text"] for s in segs)], segs)]
         stay = consent.heard(app, said, {"by": "memo", "ext_id": job["ext_id"]},
-                             lambda stopped: afresh(lambda: _paused(app, job, start, stopped)), verify=lambda conn: source(conn, job))
+                             lambda stopped: afresh(lambda: _paused(app, job, start, stopped)), verify=lambda conn: source(conn, job),
+                             sources=(job["source_id"],))
         done[judged] = {"done": True, "tries": 0, "result": {"stay": stay}}
         app.write([], since=None, memo=job, step=(judged, done[judged]["result"]))           # 只出自这条备忘自己：它删了 claim 会拦
     names = [(part, step_name(job, part, "asked"), step_name(job, part, "inferred")) for part in parts]
@@ -248,7 +250,7 @@ def _paused(app, job: dict, start: datetime, stopped: list[str]) -> None:
 def _asked(app, job: dict, part: list[dict], start: datetime):
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-    assistant = app.assistant
+    assistant = app.using(job["source_id"])
     segments = [{"id": i, "at": (start + timedelta(seconds=s["start"])).isoformat(), "text": s["text"]}
                 for i, s in enumerate(part)]
     context = dict(segments=segments, zone=start.tzinfo.key, names=job["names"])
@@ -295,7 +297,7 @@ def _asked(app, job: dict, part: list[dict], start: datetime):
 def _inferred(app, job: dict, part: list[dict], start: datetime) -> tuple[Callable[[], list[dict]], dict, int]:
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
-    assistant = app.assistant
+    assistant = app.using(job["source_id"])
     trace, observed = [], []
     segments = [{"id": i, "at": (start + timedelta(seconds=s["start"])).isoformat(), "text": s["text"]}
                 for i, s in enumerate(part)]

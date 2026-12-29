@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from collectors.drain import Mark, NotNow, drain, each, said
-from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, storable, temporary
+from local_helper.client import MAX_PAYLOAD_BYTES, Client, payload_bytes, saved_bookmark, storable, temporary
 from local_helper.textview import MAIL
 
 log = logging.getLogger("collectors.imap_mail")
@@ -282,8 +282,7 @@ def run_imap(client: Client, source: str) -> None:
 
     while True:
         try:
-            saved = (client.exchange([source])["sources"][source] or {}).get("cursor") or {}
-            before = saved.get("mailboxes") or {}
+            before = saved_bookmark(client.exchange([source]), source).get("mailboxes") or {}
             if (boxes := {k: v for k, v in before.items() if k in mailboxes}) != before:
                 client.upload([], {}, cursors={source: {"mailboxes": boxes}})       # 不收了的文件夹（名字写错的）不留：不然 status 一直说它停住了
             imap = Imap(connect)

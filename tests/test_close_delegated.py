@@ -36,11 +36,11 @@ def host(lh, monkeypatch):
             since = ledger.max_seq(conn)
         def gate(conn):
             kernel.authorize(app, conn, run, since)
-        return run, dict(gate=gate, outbound=gate, since=since)
+        return run, dict(gate=gate, outbound=lambda conn, to: gate(conn), since=since)
 
     # Use the real acceptance/erasure/identity checks but isolate restoration from the
     # separate Agent turn lifecycle. Full signed route tests exercise the turn callback.
-    def recheck(conn, row, since, outbound, operation_id):
+    def recheck(conn, row, since, outbound, operation_id, to=None):
         assert conn.execute("SELECT context_refs FROM tool_operations WHERE operation_id=%s",
                             (operation_id,)).fetchone()["context_refs"] == [row["seq"], since]
         p = row["payload"]
@@ -255,7 +255,7 @@ def test_signed_ban_stops_both_paths_after_approval(lh, host, env):
     app, device, token, venue, services, accept = host
 
     def binding(order):
-        return Binding(order.hall, "remind", order.version)
+        return Binding(order.hall, "remind", order.version, to="https://venue.example/remind")
 
     first = replace(list(venue.tools("alpha"))[1], bind=binding)
     services.bind(device, token, tools=[first])
@@ -322,7 +322,7 @@ def test_signed_browser_disclosure_rechecked_after_preview(host, task, env):
     with env.pool.connection() as conn:
         operations.grant(conn, token, tools=names, local_only=False)
 
-    def outbound(conn):
+    def outbound(conn, to):
         if prompts:
             raise Conflict("local_only", retryable=False)
 

@@ -17,7 +17,8 @@ from types import SimpleNamespace
 import httpx
 import judged
 import pytest
-from conftest import VISION_MODEL, frame, ms, note, reply, serving
+import testdb
+from conftest import DSN, VISION_MODEL, frame, ms, note, reply, serving
 from decision_fixture import Decisions, call, packet, terminal
 from fastapi.testclient import TestClient
 from private import nothing, private
@@ -838,7 +839,7 @@ def test_codes_in_the_system_prompt_were_never_sent():
     here = SimpleNamespace(assistant=SimpleNamespace(guard=None),
                            cloud=SimpleNamespace(stream=lambda *a: iter(["<人物1>在<公司", "2>。"])))
     rec, answer = {"usage": {}, "codes": codes, "outgoing": {"messages": messages}}, []
-    list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None, SimpleNamespace(covers=lambda *a: True)))
+    list(gateway.Gateway._stream(here, rec, [], answer, {}, gateway._Clock(), None, SimpleNamespace(covers=lambda *a: True), recheck=lambda: True))
     assert "".join(answer) == "张三在<公司2>。" and rec["unknown_codes"] == ["<公司2>"]
 
 
@@ -856,7 +857,7 @@ def test_many_places_are_asked_in_parts(env, tmp_path):
 def test_a_place_that_looks_like_a_name_needs_two_answers_to_stay():
     """写法像名字的，两次都说是平常的词才留着；小写的、像月份的只问一次。"""
     class Twice:
-        model = "simulator"
+        model, url = "simulator", None
         said = [{"1": "平常的词", "2": "平常的词", "3": "平常的词"}, {"1": "看不出"}]
 
         def ask(self, content, max_tokens, abort, *, schema, think, system):
@@ -925,7 +926,7 @@ def test_errors_are_reported_and_kept(env, tmp_path):
     assert "outgoing" not in versions(env, "c1/3")[0] and len(cloud.bodies) == 2
 
     # 云端连不上：请求没发出去
-    env.http.app.state.cloud = Cloud("http://127.0.0.1:9/v1", CLOUD_MODEL, CLOUD_KEY)
+    env.http.app.state.cloud = Cloud(testdb.declare(DSN, "http://127.0.0.1:9/v1", testdb.CLOUD), CLOUD_MODEL, CLOUD_KEY)
     local.prepare = {"materials": [], "question": "在吗？", "entities": []}
     events = ask(env, headers, "在吗？", "c1")
     assert events[-1]["error"] == "cloud"
@@ -1337,6 +1338,7 @@ HEALTH = private({"降压药|血压药": "健康"})
 
 class PrivacyReply:
     model = "simulator"
+    url = None
 
     def __init__(self, status=False):
         self.status, self.calls = status, []

@@ -37,12 +37,16 @@ from psycopg.rows import dict_row, tuple_row
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from local_helper import authorization  # noqa: E402
 from local_helper.config import PATHS, Settings, home  # noqa: E402
 from local_helper.db import SQL_DIR, migrate  # noqa: E402
 
 MARK = "local-helper test database"
 ROLE = "local_helper_test"         # 测试用的角色，密码同名：只在本机，只进得去测试库
 NAME = re.compile(r"local_helper_(test[a-z0-9_]*|e2e)")
+SERVICES = ("external:venue.example", "external:gmail.googleapis.com", "external:form.example.test", "external:forms.example.test")      # what the tests' external tools send to
+MODEL = "http://192.168.1.169:8080/v1"                       # the model address most tests give
+LAN, CLOUD = "lan:model", "external:generativelanguage.googleapis.com"      # where the tests' models are (approve)
 LOCK = 727277       # 占库的咨询锁，两个键的那一种：（这个号，占着的进程号）。和总账、入口、记忆那三把（727274 到 727276，一个键）不在一个空间里
 
 
@@ -246,6 +250,37 @@ def fresh(dsn: str) -> None:
     _built[dsn] = _Built(conn)
 
 
+def approve(dsn: str, *urls: str) -> None:
+    """Approve every source for every activity and device, at the model addresses most tests give and at urls.
+    For tests and evaluations that are about something else: tests/test_authorization.py starts without it."""
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        rows = [("collect", "this-machine"), ("retain", "this-machine"), ("access", "*"),
+                *((a, at) for a in ("analyze", "disclose") for at in (LAN, CLOUD)), ("analyze", "this-machine"),
+                *(("disclose", at) for at in SERVICES)]
+        conn.cursor().executemany("INSERT INTO permissions (source, activity, party, effect) VALUES ('*', %s, %s, 'allow')", rows)
+    declare(dsn, MODEL, LAN)
+    declare(dsn, "http://127.0.0.1:11434/v1", "this-machine")          # and the embedding address
+    for url in urls:
+        with psycopg.connect(dsn, row_factory=dict_row) as conn:
+            if (at := authorization.load(conn).destination(url)).startswith("external:"):
+                conn.cursor().executemany("INSERT INTO permissions (source, activity, party, effect) VALUES ('*', %s, %s, 'allow')",
+                                          [("analyze", at), ("disclose", at)])
+                continue
+        declare(dsn, url, LAN)
+
+
+def known(conn: psycopg.Connection, source: str) -> None:
+    """The archive has this source. For tests that write derived rows directly: an upload registers it otherwise, and reads return only known sources."""
+    conn.execute("INSERT INTO sources (source_id) VALUES (%s) ON CONFLICT DO NOTHING", (source,))
+
+
+def declare(dsn: str, url: str, destination: str) -> str:
+    """A fake server on this machine stands for destination (LAN or CLOUD). Returns url, to use in place."""
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        authorization.declare(conn, url, destination)
+    return url
+
+
 @contextmanager
 def upgrading(number: str) -> Iterator[tuple[psycopg.Connection, Callable[[], None]]]:
     """升级脚本 number（比如 024）的测试用。在另一个 schema 里从 001 跑到它前一个，带上 public 里的文件、设备，和登记过的一批 x；
@@ -261,8 +296,9 @@ def upgrading(number: str) -> Iterator[tuple[psycopg.Connection, Callable[[], No
         run([p for p in scripts if p.name < number])
         conn.execute("INSERT INTO blobs (sha256, byte_size) SELECT sha256, byte_size FROM public.blobs")
         conn.execute("INSERT INTO devices SELECT * FROM public.devices WHERE device_id NOT IN (SELECT device_id FROM devices)")
-        conn.execute("INSERT INTO batches (batch_sha256, device_id, record_count, new_records, byte_size, object_key)"
-                     " SELECT 'x', device_id, 5, 3, 1, 'inbox/x' FROM devices LIMIT 1")
+        if number <= "024":                                  # 024 起这一行还要写回执
+            conn.execute("INSERT INTO batches (batch_sha256, device_id, record_count, new_records, byte_size, object_key)"
+                         " SELECT 'x', device_id, 5, 3, 1, 'inbox/x' FROM devices LIMIT 1")
         yield conn, lambda: run([p for p in scripts if p.name >= number])
 
 

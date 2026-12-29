@@ -6,6 +6,7 @@
 最后一块到了：重算指纹，对上了进文件库（blobstore.keep，和 8090 的 PUT /v1/blobs/… 同一段代码），对不上整个作废。
 这时临时文件先换个名字（_whole），登记提交以后才删；没登记成的归 erase._clean_tmp，手机从头再传。
 传完的记在 uploaded 表（sql/016）：哪台设备、什么时候传完的。引用它的记录到了就不再管它。
+每一块都说它是哪个来源的（source）。那个来源没被允许采集、保留（authorization.py）：这一块不写，已经收下的一半也删掉。
 一台设备只能接着传自己传到一半的（主键里有设备）。
 gc：KEEP 没有新的一块的传到一半的删掉；吊销了的设备，传到一半的、传完还没有记录引用的马上删掉。
 传完一天还没有记录引用的，不管是谁传的，常驻的投影器删（erase.sweep_unused）。同一个文件有记录在用就不删。
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from psycopg_pool import ConnectionPool
 
-from .. import erase
+from .. import authorization, erase
 from ..blobstore import BlobStore, HashMismatch, keep, present
 from ..ingest import LEDGER_LOCK
 
@@ -78,13 +79,24 @@ def held(conn, store: BlobStore, device_id: str, shas: list[str]) -> dict:
     return {"held": sorted(have), "missing": sorted(set(shas) - have.keys()), "partial": partial}
 
 
+def _forbidden(refusals: list[authorization.Refusal]) -> Refused:
+    e = authorization.NotAuthorized(refusals)
+    return Refused(403, "not_authorized", "你没有允许采集、保留这个来源：什么都没存", denied=e.body()["denied"])
+
+
 def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, offset: int, size: int,
-          mime: str | None, data: bytes) -> tuple[int, dict]:
+          mime: str | None, data: bytes, source: str) -> tuple[int, dict]:
     """收一块，返回（状态码，回答）。不收的抛 Refused。在一个事务里、锁着这一行做：同一个文件同时来两块，一块一块来。
     不收的情形在事务提交以后才抛：退回的“收到多少”、作废的那一行要留下来。"""
     path = part_path(store, device_id, sha256)
     refused = None
     with pool.connection() as conn:
+        with conn.transaction():
+            if denied := authorization.load(conn).storing([source]):
+                conn.execute("DELETE FROM uploads WHERE device_id = %s AND sha256 = %s", (device_id, sha256))
+                path.unlink(missing_ok=True)
+        if denied:
+            raise _forbidden(denied)
         with conn.transaction():
             if present(conn, store, [sha256]):        # 已经有了（以前传过，或者别的设备刚传完）：不用再传
                 if conn.execute("DELETE FROM uploads WHERE device_id = %s AND sha256 = %s",
@@ -103,7 +115,7 @@ def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, o
                 refused = Refused(409, "offset_mismatch", f"这个文件收到第 {received} 字节，从那里接着传",
                                   received=received)
             else:
-                refused = _write(conn, store, path, device_id, sha256, offset, size, mime, data)
+                refused = _write(conn, store, path, device_id, sha256, offset, size, mime, data, source)
         if refused is not None:
             raise refused
     if offset + len(data) < size:
@@ -114,8 +126,8 @@ def chunk(pool: ConnectionPool, store: BlobStore, device_id: str, sha256: str, o
 
 
 def _write(conn, store: BlobStore, path: Path, device_id: str, sha256: str, offset: int, size: int, mime: str | None,
-           data: bytes) -> Refused | None:
-    """接上这一块；是最后一块就核对指纹、进文件库、记进 uploaded。指纹对不上：这一行和临时文件删掉，返回 Refused。"""
+           data: bytes, source: str) -> Refused | None:
+    """接上这一块；是最后一块就核对指纹、进文件库、记进 uploaded。指纹对不上、来源这时不再获准：这一行和临时文件删掉，返回 Refused。"""
     with open(path, "r+b" if offset else "wb") as f:
         f.truncate(offset)                            # 上次写进去了、没来得及记下的那一截不算
         f.seek(offset)
@@ -134,7 +146,10 @@ def _write(conn, store: BlobStore, path: Path, device_id: str, sha256: str, offs
             digest.update(b)
     path.rename(whole := _whole(store, device_id, sha256))
     try:
-        keep(conn, store, sha256, str(whole), size, mime, digest.hexdigest())
+        keep(conn, store, sha256, str(whole), size, mime, digest.hexdigest(), source)
+    except authorization.NotAuthorized as e:
+        whole.unlink()
+        return _forbidden(e.refusals)
     except HashMismatch as e:
         whole.unlink()
         log.warning("分块上传：%s 传完了指纹对不上，作废", sha256[:12])

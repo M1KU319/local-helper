@@ -26,6 +26,7 @@ import plists
 import pytest
 import uvicorn
 from basalt import status
+import testdb
 from conftest import DSN, VISION_MODEL, reply, serving, sse
 from decision_fixture import Decisions
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -317,6 +318,9 @@ class Lh:
                  local_url: str | None = None, cloud_url: str | None = None, assistant=None, services=None, **settings):
         """local_url、cloud_url：本地模型、云端换成真的 HTTP 服务（测停止时断开连接）。"""
         self.env, self.tmp = env, tmp_path
+        for url, at in ((local_url, testdb.LAN), (cloud_url, testdb.CLOUD)):
+            if url and url.startswith("http://127.0.0.1"):
+                testdb.declare(DSN, url, at)
         self.local, self.cloud = FakeLocal(), FakeCloud()
         p8 = ec.generate_private_key(ec.SECP256R1())                    # 假的 APNs 钥匙，测试里现生成
         (tmp_path / "AuthKey_TEST.p8").write_bytes(p8.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))

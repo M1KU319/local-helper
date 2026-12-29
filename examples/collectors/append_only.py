@@ -32,7 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
-from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
+from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, saved_bookmark, storable
 
 SOURCE, KIND = "mac:example-sessions", "session.message"
 PAGE = 100          # 100 payloads of at most 512 KiB fit in one 64 MiB batch
@@ -157,7 +157,7 @@ def deliver(client: Client, found: list[tuple[int, dict]], cursor: dict, state: 
 
 
 def sync(client: Client, path: str, today: str) -> dict:
-    cursor = (client.exchange([SOURCE])["sources"][SOURCE] or {}).get("cursor") or {}
+    cursor = saved_bookmark(client.exchange([SOURCE]), SOURCE)      # raises if the source is withheld: that is not a first run
     name, total = Path(path).name, {"new": 0, "same": 0, "refused": 0}
     unread = pages(path, cursor.get(name, {}), client.headers["Authorization"].encode(), today)
     while True:                                             # nothing added is still one batch: the bookmark, no records

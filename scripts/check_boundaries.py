@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANCHORS = ("local_helper/secretary/kernel.py", "local_helper/secretary/authority.py", "local_helper/runtime.py",
            "local_helper/execution.py", "local_helper/operations.py", "local_helper/operation_log.py")
 CORE = {"kernel", "authority", "runtime", "contracts", "executor", "execution", "operations", "permissions", "submission",
-        "operation_log", "tool_schema", "tool_protocol", "tool_api", "mcp_tools", "time_values"}
+        "operation_log", "tool_schema", "tool_protocol", "tool_api", "mcp_tools", "time_values", "authorization"}
 SECRETARY_CORE = {"delegated", "batches", "catalog", "changes", "dependencies", "inputs", "memory_actions", "receipts", "reminders", "session", "watches"}
 REGEX = {"re", "regex", "re2", "google_re2", "_sre", "sre_compile"}
 INTENT = {"intent", "intents", "intent_classifier", "intent_detector", "semantic_gate", "user_intent",

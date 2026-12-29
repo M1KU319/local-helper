@@ -168,6 +168,7 @@ def reset() -> None:
     testdb.create(DSN)
     testdb.reset(DSN)
     migrate(DSN)
+    testdb.approve(DSN, f"http://127.0.0.1:{LOCAL}/v1", f"http://127.0.0.1:{CLOUD}/v1")
     shutil.rmtree(TMP, ignore_errors=True)
     for d in ("archive", "总结"):
         (TMP / d).mkdir(parents=True)
@@ -715,7 +716,7 @@ def test_demo_signed_replay(env, tmp_path):
         def infer(self, request, abort=None):
             return Reply(fake_answer(request.prompt, request.schema["properties"]))
 
-    h = Lh(env, tmp_path, assistant=runtime.configured(Model(), "fake-local"))
+    h = Lh(env, tmp_path, assistant=runtime.configured(Model(), "fake-local", url=None))
     try:
         c, conv = h.client(), uid()
         send(c, conv, uid(), "后天提醒我交水费", dict(tools=["remind"], local_only=True))

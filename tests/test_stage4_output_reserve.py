@@ -128,7 +128,7 @@ def test_host_budget_rejection_is_not_an_answer_or_a_retry(name):
     from local_helper import gateway, runtime
 
     calls = []
-    assistant = runtime.configured(adapter(["none"], calls), "stub", limited(inference.profile(None), name, 1))
+    assistant = runtime.configured(adapter(["none"], calls), "stub", limited(inference.profile(None), name, 1), url=None)
     with pytest.raises(inference.ContextLimit) as exc:
         inference.asking(assistant, lambda: invoke(assistant, task(name)), tries=3)
     assert not calls and gateway.error_code(exc.value) == "context_limit"
@@ -157,5 +157,5 @@ def test_dispatched_agent_cannot_claim_host_preflight_failure(name, error):
             return Reply(parts(), {})
 
     with pytest.raises(inference.BadAnswer) as exc:
-        invoke(runtime.Assistant(Agent()), task(name))
+        invoke(runtime.Assistant(Agent(), url=None), task(name))
     assert received == [name] and gateway.error_code(exc.value) == "local_model"

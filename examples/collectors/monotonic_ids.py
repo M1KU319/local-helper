@@ -27,7 +27,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, storable
+from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_bytes, saved_bookmark, storable
 
 SOURCE, KIND, STREAM = "mac:example-tasks", "task.done", "tasks"
 PAGE = 100          # 100 payloads of at most 512 KiB fit in one 64 MiB batch
@@ -96,7 +96,7 @@ def deliver(client: Client, records: list[dict], state: dict, known: dict, today
 
 
 def sync(client: Client, path: str, today: str) -> dict:
-    saved = (client.exchange([SOURCE])["sources"][SOURCE] or {}).get("cursor") or {}
+    saved = saved_bookmark(client.exchange([SOURCE]), SOURCE)       # raises if the source is withheld: that is not a first run
     state = saved.get(STREAM, {})
     total = {"new": 0, "same": 0, "refused": 0}
     while True:

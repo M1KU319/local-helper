@@ -37,13 +37,15 @@ def present(conn, store: "BlobStore", shas: Iterable[str]) -> dict[str, dict]:
     return {r["sha256"]: r for r in rows if store.size(blob_key(r["sha256"])) == r["byte_size"]}
 
 
-def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str | None, actual: str) -> None:
+def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str | None, actual: str, source: str) -> None:
     """传完的一个文件进文件库。path 是 store.tmp_dir() 里的临时文件，actual 是收的时候算出的指纹；指纹对不上：抛 HashMismatch。
     先放进文件库再登记：顺序反了会出现“有记录、没文件”。临时文件留着（硬链接，不多占地方），调用方在事务提交以后删：
     没登记成（出错、断电）的，后台活照留下的它认出来，连放进去的那一份一起删（erase._clean_tmp）。
     登记着、文件没了的（present 说没有）：放回去，登记那一行照这一次的大小、时刻写（ingest.register_blob）。
     落盘慢，在拿锁以前做；锁里只改名、登记：清理的那一头（erase.finish_files）也拿这把锁，看到的要么是放进来以前，要么是登记以后。
-    彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep）。"""
+    彻底删过的文件（erased_blobs，erase.py）又传上来：照样放进来、登记；收件时那一批没有记录用它就扫掉（erase.sweep）。
+    source：它是哪个来源的。不许采集或保留的抛 authorization.NotAuthorized，在锁里看：传到一半时改了主意的也不留。"""
+    from . import authorization
     from .ingest import LEDGER_LOCK, register_blob     # ingest 引着这个模块
 
     if actual != sha256:
@@ -51,6 +53,8 @@ def keep(conn, store: "BlobStore", sha256: str, path: str, size: int, mime: str 
     sync(path)
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        if refusals := authorization.load(conn).storing([source]):
+            raise authorization.NotAuthorized(refusals)
         store.link_file(blob_key(sha256), path)
         register_blob(conn, sha256, size, mime)
 

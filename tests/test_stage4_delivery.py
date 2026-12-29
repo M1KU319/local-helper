@@ -25,7 +25,7 @@ def test_only_delivered_versions_can_be_written(lh, case):
         "retries": 2, "context_mode": "catalog", "page_chars": 1000 if case == "host" else 24000,
         "context_limits": {**original.policy.context_limits, "decide": 24000 if case == "delivered" else 3600},
     })
-    lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
+    lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health, url=original.url)
     pages = []
 
     def choose(prompt):
@@ -85,7 +85,7 @@ def test_agent_cannot_disown_an_exposed_page_by_reporting_a_budget_error():
 
     trace, seen = [], []
     data = dict(items=[dict(id="m1", version=3, line="合成私密资料")], next=None)
-    assistant = runtime.Assistant(Script())
+    assistant = runtime.Assistant(Script(), url=None)
     result = agent.structured(assistant, "infer", {}, FollowupChoice, lambda _: Result("ok", {}), trace,
                               query=lambda req: (data, lambda: seen.append("protected")))
     assert result.code == "ok" and seen == ["protected"]

@@ -368,7 +368,8 @@ CHANGE_AT = {REMIND: "说错了说一声就改，不要了说一声就取消", H
 CHANGE_ONLY = (CLOUD, NAME, ASK, GEMINI, QUIET, ACT)                           # 不看依据
 # 只在本机答的一轮（网关的 stay）：怎样才会发云端。只是说给他听，发不发照旧只认那几样
 CHANGE_STAY = {**dict.fromkeys(("now", "here"), "说了别往外发，这个对话就一直留在本机；另开一个对话，没说过的才会发"),
-               **dict.fromkeys(("past", "kept"), "不用到那几处的才会发；你说过别往外发的，一直只在本机"), "why": "问的不是我自己怎么定的，才会发"}
+               **dict.fromkeys(("past", "kept"), "不用到那几处的才会发；你说过别往外发的，一直只在本机"), "why": "问的不是我自己怎么定的，才会发",
+               "disclosure": "用 local-helper permission 准了那几个来源发给云端，以后的才会发"}
 NO_CLOUD = "配上云端的 key 以后才会发"
 
 

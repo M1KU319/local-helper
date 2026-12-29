@@ -44,7 +44,8 @@ def held(env, *shas: str) -> dict:
 
 
 def put(env, data: bytes = DATA):
-    return env.http.put(f"/v1/blobs/sha256:{hashlib.sha256(data).hexdigest()}", content=data, headers=env.w.headers)
+    return env.http.put(f"/v1/blobs/sha256:{hashlib.sha256(data).hexdigest()}", content=data,
+                        headers={**env.w.headers, "Local-Helper-Source": "mac:files"})
 
 
 BROKEN = {"没了": lambda env, p: p.unlink(), "短了": lambda env, p: os.truncate(p, 10), "空了": lambda env, p: os.truncate(p, 0),

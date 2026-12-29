@@ -19,10 +19,13 @@ def digest(value) -> str:
 
 @dataclass(frozen=True)
 class Binding:
-    """Stable effect identity from a trusted adapter, including the reviewed version."""
+    """Stable effect identity from a trusted adapter, including the reviewed version.
+
+    to is the http(s) address the call sends its data to. Without one, no personal data that was read may go along."""
     resource: str
     effect: str
     version: str
+    to: str | None = None
 
     def __post_init__(self):
         if not all(isinstance(k, str) and k.strip() for k in (self.resource, self.effect, self.version)):
