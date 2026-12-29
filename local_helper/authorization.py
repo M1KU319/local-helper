@@ -213,11 +213,18 @@ def declare(conn: Connection, url: str, destination: str) -> str:
 
 # ───────────── Scoped reads ─────────────
 
+SCOPED = ("blobs", "chat_conversations", "chat_reminders", "chat_turns", "chunks", "events", "name_lines", "name_texts", "projection_errors", "record_blobs",
+          "records", "screen_descriptions", "screen_frame_video", "screen_segments", "screen_summaries", "search_docs", "sources", "ts_points",
+          "voice_transcripts")      # the views in public_visible
+
 def enter(conn: Connection, sources: Iterable[str], analyzed: Iterable[str]) -> None:
     """From here to the end of the current transaction, queries see only these sources (sql/036: the views in public_visible).
     analyzed: the ones among them whose model output may be seen too."""
     if conn.autocommit and conn.info.transaction_status == pq.TransactionStatus.IDLE:
         raise RuntimeError("a scoped read needs a transaction: outside one the limits would end with this statement")
+    # A name without its view would mean the table itself, without limits.
+    if missing := [r["v"] for r in conn.execute("SELECT v FROM unnest(%s::text[]) v WHERE to_regclass('public_visible.' || v) IS NULL", (list(SCOPED),))]:
+        raise RuntimeError(f"public_visible lacks {', '.join(missing)}: the database was not restored completely (docs/authorization.md)")
     sources = set(sources)
     conn.execute("SELECT set_config('local_helper.sources', %s::text[]::text, true), set_config('local_helper.analyzed', %s::text[]::text, true),"
                  " set_config('search_path', 'public_visible, public, ' || current_setting('search_path'), true)",

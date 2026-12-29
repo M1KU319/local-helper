@@ -566,6 +566,17 @@ def test_scoped_reads_fail_without_a_scope(env):
         authorization.enter(conn, [], [])
 
 
+@pytest.mark.parametrize("lost", ["SCHEMA public_visible CASCADE", *(f"VIEW public_visible.{v} CASCADE" for v in authorization.SCOPED)])
+def test_scoped_reads_fail_when_a_view_is_missing(env, lost):
+    """A dump of the schema public alone restores the tables without the views. The names then mean the tables, so nothing may be read."""
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        authorization.enter(conn, [], [])
+        conn.execute("SET LOCAL search_path = public")
+        conn.execute(f"DROP {lost}")
+        with pytest.raises(RuntimeError, match="not restored completely"):
+            authorization.enter(conn, [], [])
+
+
 UNSCOPED = {      # tables that hold a source or a record number and are read only by the program itself, never returned by a read entry
     "permissions": "the decisions", "tombstones": "erasure", "erased_blobs": "erasure", "erase_scopes": "erasure", "projection_touches": "work list of the projectors",
     "uploads": "App uploads in progress", "uploaded": "App uploads in progress", "gateway_codes": "codes used to restore an answer", "memo_screens": "background judgement",
@@ -580,7 +591,7 @@ def test_every_table_with_a_source_is_scoped_or_listed(env):
         views = {r["t"] for r in conn.execute("SELECT table_name AS t FROM information_schema.views WHERE table_schema = 'public_visible'")}
     found = {r["t"] for r in rows}
     assert found - views == set(UNSCOPED), "a new table that holds a source's data needs a view in public_visible or a line here"
-    assert not views & set(UNSCOPED)
+    assert not views & set(UNSCOPED) and views == set(authorization.SCOPED)
 
 
 # ───────────── Disclosure ─────────────

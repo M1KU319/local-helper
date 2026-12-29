@@ -139,6 +139,8 @@ Older code does not know these tables. On an upgraded database it runs without c
 
 ### After restoring a backup
 
+Restore the complete dump of the database. A dump of the schema `public` alone lacks the views that apply the decisions, in `public_visible`, and every read then fails.
+
 The backup holds the decisions as they were when it was made. A permission you withdrew later is open again, and an address may now lead somewhere else, above all on another Mac. A backup from before this version has no decisions: `local-helper migrate` then keeps every source readable where it was readable before.
 
 Before you start any service, close everything:
