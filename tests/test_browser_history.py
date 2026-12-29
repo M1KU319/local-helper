@@ -433,14 +433,14 @@ def test_a_file_that_keeps_changing_is_not_read(chrome, monkeypatch):
     chrome.waits("changed while it was copied")
 
 
-def blank_page(path: Path) -> bytes:
-    """Visits 100 to 3099 are new, and a page of `urls` that some of them need is blank. Returns the file as it was before that."""
+def blank_page(path: Path, needed_by: int = 2000, *then: str) -> bytes:
+    """Visits 100 to 3099 are new, `then` is done to them, and the page of `urls` that this one needs is blank. Returns the file as it was before that."""
     many = f"json_each('{json.dumps(list(range(100, 3100)))}')"
     sql(path, f"INSERT INTO urls (id, url, title) SELECT value, 'https://example.test/u/' || value, '' FROM {many}",
-        f"INSERT INTO visits (id, url, visit_time, transition) SELECT value, value, 13385304000000000 + value, 0 FROM {many}")
+        f"INSERT INTO visits (id, url, visit_time, transition) SELECT value, value, 13385304000000000 + value, 0 FROM {many}", *then)
     whole = path.read_bytes()
     size = int.from_bytes(whole[16:18], "big")
-    at = whole.index(b"https://example.test/u/2000") // size * size
+    at = whole.index(b"https://example.test/u/%d" % needed_by) // size * size
     path.write_bytes(whole[:at] + b"\0" * size + whole[at + size:])
     return whole
 
@@ -481,6 +481,86 @@ def test_the_next_generation_begins_when_it_is_read(chrome):
     chrome.waits("读不了 History")
     chrome.path.write_bytes(whole)
     assert chrome.run() == 3099 - got and len(chrome.payloads) == 3003 and "down" not in chrome.mark
+
+
+@pytest.mark.parametrize("first, refused", [(2000, 0), (1700, 300)], ids=["the first page", "after a page that is refused"])
+def test_a_next_generation_does_not_count_before_a_batch_of_it_was_read(chrome, first, refused):
+    """The file opens and its ids can be read, but not the page the first batch needs. Nothing was seen of the new library, so the old one is not given
+    up: 20 still waits there. Both ways out are open."""
+    chrome.start()
+    goes_on(chrome)
+    old, good, puts = chrome.mark, chrome.path.read_bytes(), chrome.ledger.puts
+    chrome.generation = "2"
+    rebuilt(chrome.path, 3)
+    whole = blank_page(chrome.path, 2000, f"DELETE FROM visits WHERE id < {first}", "UPDATE visits SET visit_time = 'x' WHERE id < 2000")
+    with contextlib.closing(sqlite3.connect(chrome.path)) as db:
+        assert len(db.execute("SELECT id FROM visits").fetchall()) == 3100 - first
+        with contextlib.nullcontext() if refused else pytest.raises(sqlite3.DatabaseError):
+            assert len(db.execute("SELECT u.url FROM visits v JOIN urls u ON u.id = v.url WHERE v.id < ?", (first + 100,)).fetchall()) == 100
+    for _ in range(2):
+        chrome.waits("读不了 History.*DatabaseError")
+    assert {k: v for k, v in chrome.mark.items() if k != "down"} == old and chrome.ledger.puts == puts + 1       # said once
+    assert "DatabaseError" in chrome.mark["down"]["why"] and str(chrome.path) not in json.dumps(chrome.mark, ensure_ascii=False)
+    before, damaged = json.dumps(chrome.ledger.cursors), chrome.path.read_bytes()
+
+    chrome.path.write_bytes(good)                                       # the old library again, under its old name: no question, nothing is lost
+    sql(chrome.path, f"UPDATE visits SET visit_time = {unix_ms_to_chrome_us(BASE_MS + 20 * 60_000)} WHERE id = 20")
+    chrome.visit(22)
+    chrome.generation = "1"
+    assert chrome.run() == 2 and chrome.payloads.keys() == set(range(1, 23)) and not {"stuck", "down", "lost"} & chrome.mark.keys()
+    chrome.as_in_the_file()
+
+    chrome.ledger.cursors = json.loads(before)                          # or the new one is repaired: from now on it counts, and 20 is lost
+    chrome.path.write_bytes(damaged)
+    chrome.generation = "2"
+    chrome.waits("读不了 History")
+    chrome.path.write_bytes(whole)
+    assert chrome.run() == 1100 and len(chrome.mark.get("stuck", {})) == refused and chrome.mark["id"] == 3099 and "down" not in chrome.mark
+    assert left(chrome) == [21] and tally(chrome) == (1, 0, True) and chrome.mark["lost"]["last"] == "20"
+
+
+def test_a_known_library_says_from_where_it_cannot_be_read(chrome):
+    """The control: nobody doubts which library it is, so the place is said as well."""
+    chrome.start()
+    goes_on(chrome)
+    whole = blank_page(chrome.path, 2000, "DELETE FROM visits WHERE id BETWEEN 100 AND 1999")
+    chrome.waits("从第 22 个起停住了.*DatabaseError")
+    assert chrome.mark["down"]["from"] == 22
+    chrome.path.write_bytes(whole)
+    assert chrome.run() == 1100 and list(chrome.mark["stuck"]) == ["20"] and "down" not in chrome.mark
+
+
+def test_an_answer_of_the_owner_outlives_a_first_page_that_cannot_be_read(chrome, tmp_path):
+    """It is used up by a batch, not by a try. That the stream stands still is said as well, if it has a position."""
+    damaged = shutil.copy(chrome.path, tmp_path / "damaged")
+    whole = blank_page(Path(damaged), 150)
+
+    def tries() -> None:
+        with pytest.raises(Pending) as e:
+            chrome.run()
+        chrome.ledger.confirm(*e.value.ask)
+        shutil.copy(damaged, chrome.path)
+        answer = chrome.mark["confirmed_by_owner"]
+        for _ in range(2):
+            with pytest.raises(NotNow, match="读不了 History.*DatabaseError"):
+                chrome.run()
+            assert chrome.mark["confirmed_by_owner"] == answer
+    tries()                                                             # a new source
+    assert list(chrome.mark) == ["confirmed_by_owner"] and chrome.rows == {}
+    chrome.path.write_bytes(whole)
+    assert chrome.run() == 3019 and "confirmed_by_owner" not in chrome.mark
+
+    rebuilt(chrome.path, 3)                                             # a library that returns
+    chrome.generation = "2"
+    assert chrome.run() == 3
+    before = {k: v for k, v in chrome.mark.items()}
+    chrome.path.write_bytes(whole)
+    chrome.generation = "1"
+    tries()
+    assert {k: v for k, v in chrome.mark.items() if k not in ("down", "confirmed_by_owner")} == before
+    assert "读不了 History" in chrome.mark["down"]["why"]                 # and no longer the question that was answered
+    chrome.path.write_bytes(whole)
+    assert chrome.run() == 0 and len(chrome.payloads) == 3019 and not {"down", "confirmed_by_owner"} & chrome.mark.keys() and left(chrome) == [3]
 
 
 # ───────────── counts ─────────────
@@ -784,6 +864,114 @@ def test_a_library_that_returns_is_read_past_the_place_it_was_left_at(chrome, tm
     assert [p["id"] for p in chrome.mark["past"].values()] == [3]       # a page ended exactly at 19: that position is proven and gone
 
 
+def left(chrome: Browser) -> list[int]:
+    """Where the libraries of `past` were left."""
+    return sorted(p["id"] for at in chrome.mark["past"].values() for p in (at if isinstance(at, list) else [at]))
+
+
+def comes_back(chrome: Browser, *changed: str, other: str = "2") -> None:
+    """The library is left for another one, and then it is there again, changed. The owner is asked about that (`answered`)."""
+    first = chrome.path.read_bytes()
+    rebuilt(chrome.path, 3)
+    chrome.generation = other
+    assert chrome.run() == 3
+    chrome.path.write_bytes(first)
+    sql(chrome.path, *changed)
+    chrome.generation = "1"
+
+
+def answered(chrome: Browser) -> int:
+    with pytest.raises(Pending) as e:
+        chrome.run()
+    assert e.value.ask[2] == "library"
+    chrome.ledger.confirm(*e.value.ask)
+    return chrome.run()
+
+
+BEFORE = pytest.mark.parametrize("before", [True, False], ids=["new visits before it is confirmed", "new visits after that"])
+
+
+@BEFORE
+@pytest.mark.parametrize("page", [1, 7, 100])
+@pytest.mark.parametrize("gone", [(), (19,), (17, 18, 19), (5,)], ids=["whole", "without the last", "without the last three", "without another one"])
+def test_a_library_that_returns_goes_on_past_a_row_that_is_gone(chrome, monkeypatch, gone, page, before):
+    """It was left at 19. That nothing is left up to there does not mean that nothing follows. The old position cannot be reached as it was, so it is
+    still compared on every run, and says so when it cannot be told any more."""
+    monkeypatch.setattr(browser_history, "PAGE", page)
+    chrome.start()
+    comes_back(chrome, *(f"DELETE FROM visits WHERE id = {i}" for i in gone))
+    lost = tally(chrome)
+    if before:
+        chrome.visit(20, 21)
+    assert answered(chrome) == (2 if before else 0)
+    if not before:
+        chrome.visit(20, 21)
+        assert chrome.run() == 2
+    chrome.visit(22)
+    assert chrome.run() == 1 and chrome.mark["id"] == 22 and chrome.payloads.keys() == set(range(1, 23))
+    assert left(chrome) == ([3, 19] if gone else [3]) and tally(chrome) == lost and not {"stuck", "down"} & chrome.mark.keys()
+    mark = json.dumps(chrome.mark)
+    for _ in range(2):
+        assert chrome.run() == 0 and json.dumps(chrome.mark) == mark
+    if not gone:
+        return
+
+    good = chrome.path.read_bytes()
+    sql(chrome.path, "DELETE FROM visits WHERE id = 19")
+    chrome.visit(19, minutes=500)
+    chrome.waits("编号却重新用过", Pending)
+    chrome.path.write_bytes(good)
+    sql(chrome.path, "DELETE FROM visits WHERE id < 20")                # 20 to 22 are there, but nothing shows any more whose 19 it was
+    chrome.waits("看不出", Pending)
+    chrome.path.write_bytes(good)
+    chrome.visit(23)
+    assert chrome.run() == 1 and "down" not in chrome.mark and left(chrome) == [3, 19]
+
+
+@BEFORE
+@pytest.mark.parametrize("page", [1, 7, 100])
+def test_what_was_settled_before_the_library_returned_is_not_counted_again(chrome, monkeypatch, page, before):
+    """5 and 19 arrived before they were deleted: not lost. 20 and 22 never had a row that was seen, whichever run passes them."""
+    monkeypatch.setattr(browser_history, "PAGE", page)
+    chrome.start()
+    comes_back(chrome, "DELETE FROM visits WHERE id IN (5, 19)")
+    assert tally(chrome) == (0, 0, True)
+    if before:
+        chrome.visit(21, 23)
+    assert answered(chrome) == (2 if before else 0)
+    if not before:
+        assert tally(chrome) == (0, 0, True)
+        chrome.visit(21, 23)
+        assert chrome.run() == 2
+    for _ in range(2):
+        assert tally(chrome) == (2, 2, True) and chrome.mark["lost"]["last"] == 22 and chrome.run() == 0
+
+
+def test_a_library_that_returns_and_is_refused_was_read(chrome):
+    """Its rows were seen, so it counts from then on, unlike one that cannot be read. They arrive later, and only 20 may never have been a visit."""
+    chrome.start()
+    comes_back(chrome, "UPDATE visits SET transition = 'x' || transition")
+    with pytest.raises(NotNow, match="从第 1 个起停住了"):
+        answered(chrome)
+    assert left(chrome) == [3, 19] and chrome.mark["down"]["ids"] == [*range(1, 20)] and "id" not in chrome.mark
+    sql(chrome.path, "UPDATE visits SET transition = CAST(substr(transition, 2) AS INTEGER)")
+    chrome.visit(21)
+    assert chrome.run() == 1 and left(chrome) == [3] and "down" not in chrome.mark
+    assert tally(chrome) == (1, 1, True) and chrome.mark["lost"]["last"] == 20 and chrome.payloads.keys() == {*range(1, 20), 21}
+
+
+def test_a_library_that_is_left_again_beyond_the_old_position(chrome):
+    """Both positions are kept, and the second return passes the first one again and ends exactly at the second."""
+    chrome.start()
+    comes_back(chrome, "DELETE FROM visits WHERE id = 19")
+    chrome.visit(20, 21)
+    assert answered(chrome) == 2
+    comes_back(chrome, other="3")
+    assert left(chrome) == [3, 19, 21]
+    chrome.visit(22)
+    assert answered(chrome) == 1 and left(chrome) == [3, 3, 19] and chrome.payloads.keys() == set(range(1, 23)) and tally(chrome) == (0, 0, True)
+
+
 def test_another_profile_does_not_continue_this_one(chrome, tmp_path):
     chrome.start()
     chrome.path = Path(build_primary_chrome_fixture(tmp_path / "Profile 1")["history_path"])
@@ -968,6 +1156,24 @@ def test_a_next_generation_that_cannot_be_read_does_not_stop_a_faster_run(chrome
     assert [stored(chrome)] == after and "down" not in chrome.mark
 
 
+@pytest.mark.parametrize("at", [3, 4], ids=["before it is said", "under it"])
+def test_a_next_generation_without_a_first_page_does_not_stop_a_faster_run(chrome, tmp_path, at):
+    """The library was recognized. What the faster run wrote after that stays as it is."""
+    chrome.start()
+    damaged, after = Path(shutil.copy(chrome.path, chrome.path.with_name("damaged"))), []
+    rebuilt(damaged, 0)
+    blank_page(damaged, 150)
+    chrome.generation = "2"
+
+    def faster() -> None:
+        chrome.generation = "1"
+        goes_on(chrome)
+        after.append(stored(chrome))
+    with pytest.raises(NotNow, match="读不了 History.*DatabaseError"):
+        slower(chrome, at, faster, damaged)
+    assert [stored(chrome)] == after and "down" not in chrome.mark
+
+
 def test_a_run_that_ended_before_the_copy_overtakes_nothing(chrome):
     chrome.start()
     assert slower(chrome, 1, lambda: (goes_on(chrome), chrome.visit(22))) == 1
@@ -1026,6 +1232,14 @@ def test_an_answer_of_the_owner_during_the_copy_is_kept_for_the_next_run(chrome,
 
 # ───────────── the command ─────────────
 
+def named(chrome: Browser, monkeypatch, **other: str) -> None:
+    """What the owner wrote for the command."""
+    monkeypatch.setattr(browser_history, "Client", lambda *_: chrome.client)
+    for name, value in {"BROWSER_SOURCE": SOURCE, "BROWSER_HISTORY": str(chrome.path), "BROWSER_GENERATION": "1", "LOCAL_HELPER_URL": "x",
+                        "LOCAL_HELPER_TOKEN": "x", **other}.items():
+        monkeypatch.setenv(name, value)
+
+
 def test_the_command_reads_only_what_is_named(chrome, monkeypatch, caplog):
     for name in ("BROWSER_SOURCE", "BROWSER_HISTORY", "BROWSER_GENERATION"):
         monkeypatch.delenv(name, raising=False)
@@ -1035,14 +1249,55 @@ def test_the_command_reads_only_what_is_named(chrome, monkeypatch, caplog):
         browser_history.main()
     monkeypatch.undo()
 
-    monkeypatch.setattr(browser_history, "Client", lambda *_: chrome.client)
-    for name, value in (("BROWSER_SOURCE", SOURCE), ("BROWSER_HISTORY", str(chrome.path)), ("BROWSER_GENERATION", "1"), ("LOCAL_HELPER_URL", "x"), ("LOCAL_HELPER_TOKEN", "x")):
-        monkeypatch.setenv(name, value)
+    named(chrome, monkeypatch)
     assert browser_history.main() == 1 and "local-helper confirm" in caplog.text        # a new source waits for the owner
     with pytest.raises(Pending) as e:
         chrome.run()
     chrome.ledger.confirm(*e.value.ask)
     assert browser_history.main() == 0 and len(chrome.payloads) == 19
+
+
+@pytest.mark.parametrize("name", ["History ", "History\t", " History", "\u3000History\n"])
+def test_the_command_reads_the_file_with_exactly_that_name(chrome, monkeypatch, name):
+    """Two files whose names differ only in the blanks around them are two files. Whichever is named, the other one is not read."""
+    chrome.start()
+    plain, chosen = chrome.path, chrome.path.with_name(name)
+    shutil.copy(plain, chosen)
+    chrome.visit(21)
+    sql(chosen, f"INSERT INTO visits (id, url, visit_time, transition) VALUES (20, 1, {unix_ms_to_chrome_us(BASE_MS + 20 * 60_000)}, 0)")
+    before = json.loads(json.dumps(chrome.ledger.cursors))
+    monkeypatch.chdir(plain.parent)
+    named(chrome, monkeypatch, BROWSER_HISTORY=name)
+    assert browser_history.main() == 0 and chrome.payloads.keys() == set(range(1, 21)) and "lost" not in chrome.mark
+    chrome.path = chosen
+    chrome.as_in_the_file()
+
+    chrome.ledger.cursors = before
+    named(chrome, monkeypatch, BROWSER_HISTORY="History")               # the control: the ordinary name, with the other file beside it
+    assert browser_history.main() == 0 and chrome.mark["id"] == 21 and 21 in chrome.payloads
+    chosen.unlink()
+    named(chrome, monkeypatch, BROWSER_HISTORY=name)                    # not there: the other one does not stand in for it
+    assert browser_history.main() == 1 and chrome.mark["down"] and chrome.mark["id"] == 21
+
+
+@pytest.mark.parametrize("name, value", [
+    ("BROWSER_GENERATION", "1 "), ("BROWSER_GENERATION", "\t1"), ("BROWSER_GENERATION", "1\n"), ("BROWSER_GENERATION", "2 "), ("BROWSER_GENERATION", " "),
+    ("BROWSER_SOURCE", f"{SOURCE} "), ("BROWSER_SOURCE", f"\n{SOURCE}"), ("BROWSER_SOURCE", ""), ("BROWSER_HISTORY", " \t"), ("BROWSER_HISTORY", "")])
+def test_the_command_does_not_guess_which_source_or_library_was_meant(chrome, monkeypatch, name, value):
+    """`1 ` is neither read as `1` nor taken for the next library, which would give up what waits in this one."""
+    chrome.start()
+    goes_on(chrome)
+    chrome.visit(22)
+    before, puts = stored(chrome), chrome.ledger.puts
+    with monkeypatch.context() as m:
+        named(chrome, m, **{name: value})
+        m.setattr(browser_history, "snapshot", lambda path: pytest.fail("read without knowing what was meant"))
+        m.setattr(browser_history, "sync", lambda *_, **__: pytest.fail("the ledger was asked"))
+        with pytest.raises(SystemExit, match="什么都没读"):
+            browser_history.main()
+    assert stored(chrome) == before and chrome.ledger.puts == puts
+    named(chrome, monkeypatch)
+    assert browser_history.main() == 0 and chrome.mark["id"] == 22 and list(chrome.mark["stuck"]) == ["20"] and "lost" not in chrome.mark
 
 
 # ───────────── the real service ─────────────

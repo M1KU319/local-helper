@@ -2,7 +2,7 @@
 
   python -m collectors.browser_history      搬一遍就结束；搬不动的返回 1，下一次从原来的书签再来
 
-环境变量（前三样没有默认值，不找、不猜）：
+环境变量（前三样没有默认值，不找、不猜，照写的用。文件名前后的空白也是名字；来源、库的名字前后有空白的，不读就结束）：
   BROWSER_SOURCE       来源编号，例如 mac:chrome:default，定下来就不改。一份配置一个
   BROWSER_HISTORY      那一份配置的 History 文件本身，不是它的链接。文件夹可以是链接
   BROWSER_GENERATION   这是哪一个库，自己起的名字，例如 1。库重建过、编号从头数了才换一个（docs/browser-history.md）
@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import sys
@@ -145,30 +146,33 @@ def sync(client: Client, path: str | Path, *, source: str, generation: str) -> i
             earlier = (json.loads(before).get(STREAM) or {}).get("lost", {"unproven": 0})      # 书签里原来的：换了库，stream.state 里的不带 unproven、unknown
             return _move(client, library, stream, profile, generation, today, earlier)
     except (OSError, sqlite3.Error, Drift) as e:
-        # 读不了不是空的，也说不出现在是哪一个库：BROWSER_GENERATION 只是本人写的，打不开就不算换了库。由它在原来那一项里记下停住了。
+        # 读不了不是空的，也不算换了库：BROWSER_GENERATION 只是本人写的，读成了一批才算。由它在原来那一项里记下停住了，别的不动。
         # 不是自己的、还没有的、抄的时候变过的，不记
         with contextlib.suppress(Pending):
-            open_stream(client, source, STREAM, Found(profile, None, lambda _: None), today, before=before)
+            open_stream(client, source, STREAM, Found(profile, generation, lambda _: None), today, before=before,
+                        unreadable=f"读不了 History（{type(e).__name__}），具体原因在这一次的日志里")
         raise NotNow(f"读不了 History，没读到的都没送，书签没有越过它们：{said(e)}") from e
 
 
 def _move(client: Client, library: Library, stream: Stream, profile: str, generation: str, today: str, earlier: dict) -> int:
-    state, saved = stream.state, False
+    state, saved, broken = stream.state, False, None
     start, was = state.get("id"), state.get("lost", {})
     doubt = {k: earlier[k] for k in ("unproven", "unknown") if k in earlier}      # 以前没说几个证明不了的，不替它写 0
     if was and start is None:                                   # 有 lost、没有位置：刚换了库（streams.py），旧库里上次以后才有的数不出来
         doubt["unknown"] = True
     mark = Mark.load(start or 0, state, was)
-    # 书签以后有行的编号。上一轮试过、没搬成的也算：它们没有了由 drain 记，不数两遍
-    known = library.ids(start or 0) | set(mark.down.get("ids", ()))
+    # 这个库里走到过的最远：书签，和以前离开它的地方。到这里为止每一个都有过着落，后来空了的不是丢了。都没有：第一次
+    settled = max((p["id"] for p in (state, *stream.unreached) if "id" in p), default=None)
+    # 那以后有行的编号。上一轮试过、没搬成的也算：它们没有了由 drain 记，不数两遍
+    known = library.ids(settled or 0) | set(mark.down.get("ids", ()))
 
     def lost(mark: Mark) -> dict:
         """drain 记下的，加上书签走过去的空编号，第一次就没有的不算。空编号证明不了丢过：记进 unproven，总数也就一直不是确数。
         drain 再记的时候不带 unproven、unknown，在这里补上。每次都从这一轮开始的地方数起，送几次都是同一个数。"""
         counted = {"lost": {**mark.lost, **doubt}} if mark.lost else {}
-        empty = 0 if start is None else mark.ahead - start - sum(i <= mark.ahead for i in known)
+        empty = 0 if settled is None else max(0, mark.ahead - settled - sum(settled < i <= mark.ahead for i in known))
         if empty:
-            counted = lose(counted, empty, next(i for i in range(mark.ahead, start, -1) if i not in known),
+            counted = lose(counted, empty, next(i for i in range(mark.ahead, settled, -1) if i not in known),
                            "编号空着：没读到就删了，或者从没用过，按编号数是上限", today, unproven=empty)
         now = counted.get("lost", {})
         if not (empty or doubt.get("unknown")):
@@ -184,9 +188,17 @@ def _move(client: Client, library: Library, stream: Stream, profile: str, genera
         return new
 
     def after(n: int) -> dict[int, dict]:
-        """库换回来、从头再收的：一页正好停在以前离开的地方（streams.py 的 unreached）。"""
-        end = min((p["id"] for p in stream.unreached if p["id"] > n), default=None)
-        return library.visits("v.id > ?", n) if end is None else library.visits("v.id > ? AND v.id <= ?", n, end)
+        """空的只有一个意思：后面没有了。读不了的抛出去，不是空的。
+        库换回来、从头再收的：一页正好停在以前离开的地方（streams.py 的 unreached）。先读后面还有的，再截：离开时的那一行删掉了就越过去，
+        那个位置 streams.py 留着，以后每次照旧核对。"""
+        nonlocal broken
+        try:
+            rows = library.visits("v.id > ?", n)
+        except sqlite3.Error as e:
+            broken = e
+            raise
+        end = min((p["id"] for p in stream.unreached if rows and p["id"] >= min(rows)), default=math.inf)
+        return {i: row for i, row in rows.items() if i <= end}
 
     def take(rows: dict[int, dict]) -> dict:
         out: dict = {}
@@ -197,8 +209,17 @@ def _move(client: Client, library: Library, stream: Stream, profile: str, genera
                 out[i] = e
         return out
 
-    ledger = lambda: client.exchange([stream.source])           # 库是抄出来的，不会断
-    new = drain(mark, what=STREAM, after=after, again=lambda i: library.visits("v.id = ?", i), take=take, upload=upload, alive=ledger, ledger=ledger)
+    def ledger() -> None:
+        client.exchange([stream.source])
+
+    def alive() -> None:
+        """库是抄出来的，不会断。可是新的库（回来的也是）一批都没存就有一页读不了，它还不算数（docs/collector-contract.md 第 3 节）：
+        存下“停住了”就把原来的库换掉了，所以抛给 sync，记在原来那一项里。存过一批的，由 drain 记停在哪儿。"""
+        if broken and start is None and not saved:
+            raise broken
+        ledger()
+
+    new = drain(mark, what=STREAM, after=after, again=lambda i: library.visits("v.id = ?", i), take=take, upload=upload, alive=alive, ledger=ledger)
     if not saved:                               # 看过了、没有新的，也说一声：不说就和没在跑一样
         upload([], {}, mark)
     return new
@@ -207,9 +228,9 @@ def _move(client: Client, library: Library, stream: Stream, profile: str, genera
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     names = ("BROWSER_SOURCE", "BROWSER_HISTORY", "BROWSER_GENERATION")
-    source, path, generation = (os.environ.get(n, "").strip() for n in names)
-    if not (source and path and generation):
-        raise SystemExit(f"{'、'.join(names)} 三样都要写明，什么都没读（python -m collectors.browser_history 的说明在文件开头）")
+    source, path, generation = (os.environ.get(n, "") for n in names)
+    if not path.strip() or any(not x or x != x.strip() for x in (source, generation)):      # 不替它去掉：去掉了就是另一个文件、另一个库
+        raise SystemExit(f"{'、'.join(names)} 三样都要写明，来源和库的名字前后不能有空白。什么都没读（python -m collectors.browser_history 的说明在文件开头）")
     client = Client(os.environ["LOCAL_HELPER_URL"], os.environ["LOCAL_HELPER_TOKEN"])
     try:
         log.info("新增 %d 次访问", sync(client, path, source=source, generation=generation))
