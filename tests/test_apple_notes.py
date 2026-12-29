@@ -201,11 +201,90 @@ def test_a_move_and_a_renamed_folder_are_versions_of_the_same_note(ledger, store
     assert store.scan() == counts(new=1)
     store.sql(f"UPDATE {OBJ} SET ZTITLE2 = 'Travel' WHERE Z_PK = 4")
     assert store.scan() == counts(new=1)
-    store.sql(f"UPDATE {OBJ} SET ZFOLDER = NULL WHERE Z_PK = 10")              # not in a known folder: said as such, not kept in the last one
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = 9999 WHERE Z_PK = 10")              # it names a folder that is not there: this is not "no folder"
+    assert store.scan() == counts(stuck=1) and store.mark["stuck"] == {note: f"its link to the folder does not resolve (since {DAY})"}
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = 4 WHERE Z_PK = 10")
+    assert store.scan() == counts()
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = NULL WHERE Z_PK = 10")              # in no folder: said as such, not kept in the last one
     assert store.scan() == counts(new=1)
     seen = [p for _, p in versions(ledger, note)]
     assert [(p["folder_id"], p["folder_title"]) for p in seen] == [("FOLDER-1", "Ideas"), ("FOLDER-2", "Plans"), ("FOLDER-2", "Travel"), (None, None)]
     assert {p["body"] for p in seen} == {"pack"} and len({p["modified_apple"] for p in seen}) == 1
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
+@pytest.mark.parametrize("value, why", [
+    *((value, "its folder has no usable ZIDENTIFIER") for value in ("NULL", "''", "' '", "'FOLDER' || char(0)", "x'464f4c444552'")),
+    ("'FOLDER-1'", "the ZIDENTIFIER of its folder is not unique")])
+def test_a_move_between_folders_that_cannot_be_told_apart_is_named(ledger, store, value, why, known):
+    """Both have one title too, so a record would look the same wherever the note is."""
+    note, free = store.note(10, "Trip", "pack"), store.note(11, "Loose", "A", ZFOLDER=None)
+    store.sql(f"UPDATE {OBJ} SET ZTITLE2 = 'Same' WHERE Z_PK IN (3, 4)")
+    if known:
+        assert store.start() == counts(new=2)
+    before = versions(ledger, note)
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = {value} WHERE Z_PK IN (3, 4)")
+    for n, folder in enumerate((3, 4, 3, 4)):
+        store.sql(f"UPDATE {OBJ} SET ZFOLDER = {folder} WHERE Z_PK = 10")
+        store.write(11, f"text {n}")                                            # a note in no folder goes on
+        assert (store.scan() if known or n else store.start()) == counts(new=1, stuck=1)
+        assert store.mark["stuck"] == {note: f"{why} (since {DAY})"} and versions(ledger, note) == before
+    assert texts(ledger, free)[-4:] == [f"text {n}" for n in range(4)]
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'FOLDER-' || (Z_PK - 2) WHERE Z_PK IN (3, 4)")
+    assert store.scan() == counts(new=1) and store.scan() == counts()
+    assert [p["folder_id"] for _, p in versions(ledger, note)] == ["FOLDER-1"] * known + ["FOLDER-2"]
+
+
+def test_folders_of_two_accounts_may_have_the_same_id(ledger, store):
+    """Only the notes in a folder show whose it is."""
+    note, theirs = store.note(10, "Trip", "pack"), store.note(20, "Private", "theirs", account=2, ZFOLDER=5)
+    store.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE2, ZFOLDERTYPE) VALUES (5, 15, 'FOLDER-1', 'Their folder', 0)")
+    assert store.start() == counts(new=1) and store.scan() == counts()
+    for change in ("ZFOLDER = 4 WHERE Z_PK = 10", "ZFOLDER = 3 WHERE Z_PK = 10", "ZTITLE2 = 'Travel' WHERE Z_PK = 3"):
+        store.sql(f"UPDATE {OBJ} SET {change}")
+        assert store.scan() == counts(new=1)
+    assert [(p["folder_id"], p["folder_title"]) for _, p in versions(ledger, note)] == [
+        ("FOLDER-1", "Ideas"), ("FOLDER-2", "Plans"), ("FOLDER-1", "Ideas"), ("FOLDER-1", "Travel")]
+    store.write(10, "later")
+    for change, back in (("NULL WHERE Z_PK = 20", "5 WHERE Z_PK = 20"),         # now nothing shows that the other folder is not this account's
+                         ("5 WHERE Z_PK = 10", "3 WHERE Z_PK = 10")):           # the note itself is there
+        store.sql(f"UPDATE {OBJ} SET ZFOLDER = {change}")
+        assert store.scan() == counts(stuck=1) and store.mark["stuck"] == {note: f"the ZIDENTIFIER of its folder is not unique (since {DAY})"}
+        store.sql(f"UPDATE {OBJ} SET ZFOLDER = {back}")
+    assert store.scan() == counts(new=1) and texts(ledger, note)[-1] == "later"
+    assert not any(word in held(ledger) + json.dumps(ledger.cursors) for word in (theirs, "Their folder", "theirs"))
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
+@pytest.mark.parametrize("account", [2, None, 999], ids=["another account", "no account", "no such account"])
+def test_a_mixed_folder_does_not_tell_two_with_one_id_apart(ledger, store, account, known):
+    """Folder 5 differs from folder 3 only in its row. Which notes are in them cannot say whose they are once one has notes of two."""
+    note, free = store.note(10, "Trip", "pack"), store.note(11, "Loose", "A", ZFOLDER=4)
+    store.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE2, ZFOLDERTYPE) VALUES (5, 15, 'FOLDER-1', 'Ideas', 0)")
+    store.note(20, "Private", "theirs", account=2, ZFOLDER=5)
+    if known:
+        assert store.start() == counts(new=2)                                   # each folder has notes of one account
+    before = versions(ledger, note)
+    store.note(21, "Private", "theirs", account=account, ZFOLDER=3)
+    for n, folder in enumerate((3, 5, 3)):
+        store.sql(f"UPDATE {OBJ} SET ZFOLDER = {folder} WHERE Z_PK = 10")
+        store.write(11, f"text {n}")                                            # its folder is the only one with that id: it goes on
+        assert (store.scan() if known or n else store.start()) == counts(new=1, stuck=1)
+        assert store.mark["stuck"] == {note: f"the ZIDENTIFIER of its folder is not unique (since {DAY})"} and versions(ledger, note) == before
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = 4 WHERE Z_PK = 21")
+    assert store.scan() == counts(new=0 if known else 1) and store.scan() == counts()
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = 4 WHERE Z_PK = 10")                 # 4 is mixed now, but no other folder has its id
+    assert store.scan() == counts(new=1) and [p["folder_id"] for _, p in versions(ledger, note)] == ["FOLDER-1", "FOLDER-2"]
+    assert texts(ledger, free)[-3:] == [f"text {n}" for n in range(3)] and "Private" not in held(ledger)
+
+
+def test_folder_ids_that_only_the_column_calls_equal_are_two(ledger, store):
+    note = store.note(10, "Trip", "pack")
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'folder-1' WHERE Z_PK = 4")
+    compare_ids_by(store, "NOCASE")
+    assert store.start() == counts(new=1)
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = 4 WHERE Z_PK = 10")
+    assert store.scan() == counts(new=1) and [p["folder_id"] for _, p in versions(ledger, note)] == ["FOLDER-1", "folder-1"]
 
 
 def test_a_return_to_an_earlier_text_is_a_third_version(ledger, store):
@@ -992,6 +1071,31 @@ def test_a_kind_of_row_without_one_number_of_its_own_stops_the_scan(ledger, prim
     assert {p["folder_id"] for v in ledger.rows.values() for _, p in v} == {"FOLDER-NOTES", "FOLDER-SHARED-SAM", "FOLDER-TRASH"}
 
 
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+def test_a_wrong_number_for_folders_takes_no_note_out_of_its_folder(ledger, primary, known):
+    """52 is one number of its own, but no folder has it. Row 12 is in no folder, so the number says nothing about it."""
+    primary.sql(f"UPDATE {OBJ} SET ZFOLDER = NULL WHERE Z_PK = 12")
+    if known:
+        assert primary.start() == counts(new=15, stuck=5)
+    before = held(ledger)
+    primary.sql("UPDATE Z_PRIMARYKEY SET Z_ENT = 52 WHERE Z_NAME = 'ICFolder'")
+    assert (primary.scan() if known else primary.start()) == counts(new=0 if known else 1, stuck=14) and primary.scan() == counts(stuck=14)
+    assert set(primary.mark["stuck"].values()) == {f"its link to the folder does not resolve (since {DAY})"} and "NOTE-ALL-DELETED-SESSION" not in primary.mark["stuck"]
+    assert held(ledger) == before if known else len(ledger.rows) == 1
+    primary.sql("UPDATE Z_PRIMARYKEY SET Z_ENT = 15 WHERE Z_NAME = 'ICFolder'")
+    assert primary.scan() == counts(new=0 if known else 14, stuck=5) and primary.scan() == counts(stuck=5)
+    assert [p["folder_trash"] for _, p in versions(ledger, "NOTE-TRASH-FOLDER")] == [True] and all(len(v) == 1 for v in ledger.rows.values())
+
+
+def test_a_wrong_number_for_attachments_removes_none(ledger, primary):
+    """Also not the one that is marked as deleted (row 38): a row that is not known to be an attachment does not say that one was deleted."""
+    primary.start()
+    before = held(ledger)
+    for number, stuck in ((52, 8), (5, 5)):
+        primary.sql("UPDATE Z_PRIMARYKEY SET Z_ENT = ? WHERE Z_NAME = 'ICAttachment'", number)
+        assert primary.scan() == counts(stuck=stuck) and held(ledger) == before
+
+
 def test_kinds_of_rows_that_are_not_read_may_be_registered_in_any_way(ledger, primary):
     register(primary, *HEALTHY, (9, "ICInlineAttachment"), (52, "ICInlineAttachment"), (60, "ICOther"), (60, "ICAnother"), (None, "ICUnset"), (61, None))
     assert primary.start() == counts(new=15, stuck=5) and primary.scan() == counts(stuck=5)
@@ -1011,6 +1115,7 @@ def test_kinds_of_rows_that_are_not_read_may_be_registered_in_any_way(ledger, pr
     *((f"UPDATE {OBJ} SET ZACCOUNT1 = {owner} WHERE Z_PK = 30", "an attachment does not belong to the account") for owner in ("NULL", "90")),
     (f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (981, 12, '{SHARED}')", "its ZIDENTIFIER is not unique"),
     ("INSERT INTO ZICNOTEDATA (ZNOTE, ZDATA) VALUES (10, x'00')", "it has two bodies"),
+    *((f"UPDATE {OBJ} SET ZFOLDER = {row} WHERE Z_PK = 10", "its link to the folder does not resolve") for row in ("9999", "0", "1", "'gone'")),     # 1 is an account
 ])
 def test_a_bad_value_holds_its_note_and_the_last_good_version(ledger, primary, tmp_path, change, why, known):
     good = shutil.copy(primary.path, tmp_path / "good")

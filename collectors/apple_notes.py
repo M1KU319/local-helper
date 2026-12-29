@@ -6,7 +6,8 @@ synthetic stores. Its demonstration (evaluation/chronicle/adapter.py) imports th
 Declaration
   Reads         the notes and folders of the one account that is named, and the names of their attachments, in a private copy of
                 `NoteStore.sqlite`. No attachment file, not Contacts, not the iCloud account files. Who a note is shared with holds names, mail
-                addresses and phone numbers of other people: only that it is shared is kept
+                addresses and phone numbers of other people: only that it is shared is kept. Of other folders, only the id and whose notes are in
+                them, to see if an id is used twice. Neither leaves this machine
   Permission    read access to the folder of `NoteStore.sqlite`. The ledger is asked first: a source that may not be collected or kept is not opened
   Backfill      the notes that exist now. The first scan of a note is the oldest text there will ever be: of deleted text the store keeps only
                 the length (`tombstone_deleted_chars`), so `deleted_text_recoverable` is false
@@ -15,6 +16,11 @@ Declaration
   Modification  the content is compared on every run, so a move, a rename and a return to an earlier text are versions too. Several edits between
                 two scans are seen once, in their last state. If another run changed the bookmark while the store was copied, this copy may be the
                 older one: nothing is sent, and the next run copies again
+  Folder        a note is in no folder only if its `ZFOLDER` is unset. If that leads to no folder, to one without a usable id, or to one whose id
+                another folder has too, where the note is cannot be said: it is set aside like any note that cannot be placed. Folders of two accounts may
+                have the same id, but only the notes in them show whose they are. So it is accepted only if one has notes of this account alone, and
+                each of the others has notes, all of other known accounts. An empty or a mixed one proves nothing. If the notes of two such folders
+                have changed places since the last version, both look as before, and that is not seen
   Unreadable    a value that cannot be kept as it is sets its note aside, and the others go on. A text or an attachment that the ledger has and
                 this scan cannot read keeps the whole version the ledger has, also when something else in the note is new or another library was
                 used in between. If the ledger never had it, the note is sent and says what is unknown. An author hint holds back nothing that can
@@ -130,10 +136,18 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
     mine = f"SELECT Z_PK FROM {OBJECTS} WHERE Z_ENT = :ICNote AND ZACCOUNT7 = :account"
     foreign = {r["ZNOTE"] for r in db.execute(
         f"SELECT ZNOTE FROM {OBJECTS} WHERE Z_ENT = :ICAttachment AND ZACCOUNT1 IS NOT :account AND ZNOTE IN ({mine})", ask)}
+    # A folder names no account. For each one with an id: 1 if all notes in it are the account's, 0 if all are of other known accounts, else None
+    whose: dict[Any, list[int | None]] = {}
+    for r in db.execute(
+            "SELECT f.ZIDENTIFIER AS id, CASE COUNT(*) WHEN SUM(a.Z_PK = :account) THEN 1 WHEN SUM(a.Z_PK <> :account) THEN 0 END AS ours"
+            f" FROM {OBJECTS} f LEFT JOIN {OBJECTS} n ON n.ZFOLDER = f.Z_PK AND n.Z_ENT = :ICNote"
+            f" LEFT JOIN {OBJECTS} a ON a.Z_PK = n.ZACCOUNT7 AND a.Z_ENT = :ICAccount WHERE f.Z_ENT = :ICFolder GROUP BY f.Z_PK", ask):
+        whose.setdefault(r["id"], []).append(r["ours"])
     notes: dict[int, dict] = {}
     for r in db.execute(
             "SELECT n.Z_PK AS pk, n.ZIDENTIFIER AS id, n.ZTITLE1 AS title, n.ZMARKEDFORDELETION AS marked_for_deletion, n.ZCREATIONDATE3 AS created_apple,"
-            " n.ZMODIFICATIONDATE1 AS modified_apple, n.ZISPASSWORDPROTECTED AS locked, n.ZISPINNED AS pinned, f.ZIDENTIFIER AS folder_id,"
+            " n.ZMODIFICATIONDATE1 AS modified_apple, n.ZISPASSWORDPROTECTED AS locked, n.ZISPINNED AS pinned,"
+            " n.ZFOLDER IS NOT NULL AS in_folder, f.Z_PK AS folder_pk, f.ZIDENTIFIER AS folder_id,"
             " f.ZTITLE2 AS folder_title, f.ZFOLDERTYPE AS folder_type, f.ZZONEOWNERNAME AS folder_owner, d.ZDATA AS zdata,"
             " n.ZSERVERRECORDDATA AS server_record, n.ZREPLICAIDTOUSERIDDICTDATA AS replica_users, n.ZSERVERSHAREDATA IS NOT NULL AS has_server_share"
             f" FROM {OBJECTS} n LEFT JOIN ZICNOTEDATA d ON d.ZNOTE = n.Z_PK"
@@ -142,6 +156,10 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
             unplaced[r["id"]] = "an attachment does not belong to the account"
         elif r["pk"] in notes:
             unplaced[r["id"]] = "it has two bodies"
+        elif r["in_folder"] and not usable(r["folder_id"]):
+            unplaced[r["id"]] = "its link to the folder does not resolve" if r["folder_pk"] is None else "its folder has no usable ZIDENTIFIER"
+        elif r["in_folder"] and len(same := whose[r["folder_id"]]) > 1 and (None in same or sum(same) != 1):
+            unplaced[r["id"]] = "the ZIDENTIFIER of its folder is not unique"
         notes[r["pk"]] = dict(r) | {"attachments": []}
     for r in db.execute(
             "SELECT a.ZNOTE AS note_pk, a.ZIDENTIFIER AS id, a.ZTYPEUTI AS uti, a.ZTITLE AS title, a.ZMARKEDFORDELETION AS marked_for_deletion,"
@@ -151,12 +169,12 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
             f" WHERE a.Z_ENT = :ICAttachment AND a.ZACCOUNT1 = :account AND a.ZNOTE IN ({mine}) ORDER BY a.Z_PK", ask):
         notes[r["note_pk"]]["attachments"].append(dict(r))
     # An attachment has moved only if it and its note name the same account, this one or another. Anything else is a conflict, not a removal,
-    # unless the row says that it is deleted, which only 1 does (`flag`).
+    # unless the row is an attachment and says that it is deleted, which only 1 does (`flag`).
     adrift = {r["part"]: "its link to the note does not resolve" if r["unlinked"] else "it and its note do not share a known account" for r in db.execute(
         f"SELECT 'attachment ' || a.ZIDENTIFIER AS part, n.Z_PK IS NULL OR a.Z_ENT IS NOT :ICAttachment AS unlinked FROM {OBJECTS} a"
         f" LEFT JOIN {OBJECTS} n ON n.Z_PK = a.ZNOTE AND n.Z_ENT = :ICNote LEFT JOIN {OBJECTS} o ON o.Z_PK = n.ZACCOUNT7 AND o.Z_ENT = :ICAccount"
         " WHERE part IN (SELECT value FROM json_each(:parts)) AND (unlinked OR o.Z_PK IS NULL OR a.ZACCOUNT1 IS NOT o.Z_PK)"
-        " AND a.ZMARKEDFORDELETION IS NOT 1", ask)}
+        " AND (a.Z_ENT IS NOT :ICAttachment OR a.ZMARKEDFORDELETION IS NOT 1)", ask)}
     # An id can be in several notes. If this note has a row with it, that row answers for its part, and an unresolved one elsewhere does not
     for note in notes.values():
         own = {f"attachment {a['id']}" for a in note["attachments"]}
@@ -177,8 +195,9 @@ def _apple_ms(row: dict, name: str) -> int | None:
 
 def described(row: dict) -> tuple[int, dict, dict[str, str]]:
     """When it happened, what the store says about the note, and its body if that is unknown (part → state). Nothing is converted or cleaned:
-    raises Unknown when no honest record is possible. The ids of the attachments are checked here, what is said about each is up to the caller."""
-    typed(row, TEXT, "title", "folder_id", "folder_title", "folder_owner")
+    raises Unknown when no honest record is possible. The ids of the attachments are checked here, what is said about each is up to the caller.
+    The id of the folder was checked by `read_notes`: None is no folder."""
+    typed(row, TEXT, "title", "folder_title", "folder_owner")
     typed(row, INT, "folder_type")
     typed(row, NUMBER, "created_apple", "modified_apple")
     typed(row, (bytes, type(None)), "zdata")

@@ -691,6 +691,46 @@ def test_a_kind_of_row_with_two_numbers_pauses(notes, role, known):
     same_notes(notes)
 
 
+@pytest.mark.parametrize("change, repair, stuck, why", [
+    ("Z_PRIMARYKEY SET Z_ENT = 52 WHERE Z_NAME = 'ICFolder'", "Z_PRIMARYKEY SET Z_ENT = 15 WHERE Z_NAME = 'ICFolder'", 15, "its link to the folder does not resolve"),
+    (f"{OBJ} SET ZFOLDER = 9999 WHERE Z_PK = 18", f"{OBJ} SET ZFOLDER = 4 WHERE Z_PK = 18", 6, "its link to the folder does not resolve"),
+    (f"{OBJ} SET ZIDENTIFIER = ' ' WHERE Z_PK = 4", f"{OBJ} SET ZIDENTIFIER = 'FOLDER-TRASH' WHERE Z_PK = 4", 6, "its folder has no usable ZIDENTIFIER"),
+    (f"{OBJ} SET ZIDENTIFIER = 'FOLDER-SHARED-SAM' WHERE Z_PK = 4", f"{OBJ} SET ZIDENTIFIER = 'FOLDER-TRASH' WHERE Z_PK = 4", 8, "the ZIDENTIFIER of its folder is not unique"),
+], ids=["wrong number", "no such folder", "blank id", "id used twice"])
+def test_a_folder_that_cannot_be_told_is_not_no_folder(notes, change, repair, stuck, why):
+    trash = "NOTE-TRASH-FOLDER"                                            # row 18 in folder 4
+    notes.run()
+    sent, entry = len(notes.wire.records), notes.mark["notes"][trash]
+    notes.sql(f"UPDATE {change}")
+    assert [notes.run() for _ in range(2)] == [counts(stuck=stuck)] * 2 and len(notes.wire.records) == sent
+    assert notes.mark["stuck"][trash] == f"{why} (since {DAY})" and notes.mark["notes"][trash] == entry
+    notes.sql(f"UPDATE {repair}")
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == sent
+    same_notes(notes)
+    notes.sql(f"UPDATE {OBJ} SET ZFOLDER = NULL WHERE Z_PK = 18")           # the control: this one is in no folder
+    assert notes.run() == counts(new=1, stuck=5)
+    assert [r["payload"]["folder_trash"] for r in notes.wire.records if r["ext_id"] == trash] == [True, None]
+
+
+def test_a_mixed_folder_does_not_tell_two_with_one_id_apart(notes):
+    """Row 93 is a folder like row 4, and another account has a note in each. The note in row 18 goes from 4 to 93 and back."""
+    trash = "NOTE-TRASH-FOLDER"
+    notes.run()
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE2, ZFOLDERTYPE) SELECT 93, Z_ENT, ZIDENTIFIER, ZTITLE2, ZFOLDERTYPE FROM {OBJ} WHERE Z_PK = 4")
+    for pk, folder in ((91, 4), (92, 93)):
+        notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZACCOUNT7, ZFOLDER) VALUES (?, 12, ?, 'Private', 90, ?)", pk, f"NOTE-{pk}", folder)
+    for folder in (4, 93, 4):
+        notes.sql(f"UPDATE {OBJ} SET ZFOLDER = {folder} WHERE Z_PK = 18")
+        assert notes.run() == counts(stuck=6) and len(notes.wire.records) == 15
+        assert notes.mark["stuck"][trash] == f"the ZIDENTIFIER of its folder is not unique (since {DAY})"
+    notes.sql(f"UPDATE {OBJ} SET ZFOLDER = 2 WHERE Z_PK = 91")              # each of the two has notes of one account again
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15
+    notes.sql(f"UPDATE {OBJ} SET ZFOLDER = 2 WHERE Z_PK = 18")              # 2 is mixed now, but no other folder has its id
+    assert notes.run() == counts(new=1, stuck=5) and "Private" not in json.dumps([notes.wire.records, notes.mark])
+    assert [r["payload"]["folder_id"] for r in notes.wire.records if r["ext_id"] == trash] == ["FOLDER-TRASH", "FOLDER-NOTES"]
+
+
 @pytest.mark.parametrize("change", ["UPDATE ZICNOTEDATA SET ZDATA = x'00ff' WHERE ZNOTE = 10", "UPDATE ZICNOTEDATA SET ZDATA = x'' WHERE ZNOTE = 10",
                                     "UPDATE ZICNOTEDATA SET ZDATA = 'text' WHERE ZNOTE = 10", "UPDATE ZICNOTEDATA SET ZDATA = NULL WHERE ZNOTE = 10",
                                     "DELETE FROM ZICNOTEDATA WHERE ZNOTE = 10", f"INSERT INTO ZICNOTEDATA (ZNOTE, ZDATA) VALUES (10, x'{SECOND_BODY}')"])

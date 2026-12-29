@@ -20,9 +20,10 @@ Chrome declaration
 
 Apple Notes declaration
   Reads         the notes, attachments and folders of the one account that is named, and files below `Accounts/<account_id>`. Of other
-                notes, only the id and the account link, and neither leaves this machine. Not Contacts, not the iCloud account files.
+                notes, only the id and the links to account and folder, and none of it leaves this machine. Not Contacts, not the iCloud account files.
                 Folder and media rows have no account of their own in the synthetic schema: their names are what a selected note or
-                attachment refers to, not checked against the account. Bytes are held to it separately: no file outside that folder is opened
+                attachment refers to, not checked against the account. A note whose folder cannot be told waits (collectors/apple_notes.py).
+                Bytes are held to it separately: no file outside that folder is opened
   Permission    read access to the folder of `NoteStore.sqlite`
   Backfill      the notes that exist now. The text of deleted fragments is not in the store
   Identity      `ZIDENTIFIER` in the named account. Renamed folders and accounts change no identity
