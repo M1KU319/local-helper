@@ -16,7 +16,7 @@ import hashlib
 import math
 import struct
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx
 
@@ -148,23 +148,25 @@ class BaseEmbedder:
             return []
         return self._shape(self._raw_embed([self.doc_prefix + t for t in texts]))
 
-    def embed_each(self, texts: list[str]) -> Iterator[list[float] | EmbedderError]:
+    def embed_each(self, texts: list[str], check: Callable[[], None]) -> Iterator[list[float] | EmbedderError]:
         """一段一段地算账，算好一批给一批：每段字的向量，算不出来的那一段是它的错。整个接口用不了：抛 EmbedderError，不算在哪一段上，
         已经给出去的照样有用。等到头也没答完的一批也抛出去，不在这里接着等（别的投影器在排队）：下一次这一批一段一段地问；单独问也等到头的，
-        再下一次先送一段一样长的固定的话，那个答得完、它又等到头，才是它的错；那个也答不完，是服务慢，好了自己就补上。"""
+        再下一次先送一段一样长的固定的话，那个答得完、它又等到头，才是它的错；那个也答不完，是服务慢，好了自己就补上。
+        check：每一个请求发出以前都叫一次，分开再送的、固定的话也一样；它抛的错（不是 EmbedderError）照抛，后面的一个都不发。"""
         asked = set(texts)
         self._hung = {t: alone for t, alone in self._hung.items() if t in asked}
         for i in range(0, len(texts), self.batch):
             part = texts[i : i + self.batch]
             for some in [[t] for t in part] if any(t in self._hung for t in part) else [part]:
-                yield from self._each(some)
+                yield from self._each(some, check)
 
-    def _each(self, texts: list[str], again: bool = True) -> Iterator[list[float] | EmbedderError]:
+    def _each(self, texts: list[str], check: Callable[[], None], again: bool = True) -> Iterator[list[float] | EmbedderError]:
         """一批里有一段不收、出错，整批都没有向量：对半分开再送，直到剩它自己。每次都先送那段固定的短话：它也不行，是服务的事。"""
         alone = len(texts) == 1
         hung = alone and self._hung.get(texts[0], False)          # 单独问过它一次，等到头了
         if hung:
-            self._probe("和它一样长的固定的话", (PROBE * (len(texts[0]) // len(PROBE) + 1))[:len(texts[0])])
+            self._probe("和它一样长的固定的话", (PROBE * (len(texts[0]) // len(PROBE) + 1))[:len(texts[0])], check)
+        check()
         try:
             got: list = self.embed_documents(texts)
         except EmbedderError as e:
@@ -175,20 +177,21 @@ class BaseEmbedder:
             elif not (e.per_input or e.unsure):
                 raise
             else:
-                self._probe("固定的短话", PROBE)
+                self._probe("固定的短话", PROBE, check)
                 if not alone:
                     half = len(texts) // 2
-                    yield from self._each(texts[:half])
-                    yield from self._each(texts[half:])
+                    yield from self._each(texts[:half], check)
+                    yield from self._each(texts[half:], check)
                     return
                 if again:                               # 也可能是服务刚才没了、又起来了：再送一次
-                    yield from self._each(texts, False)
+                    yield from self._each(texts, check, False)
                     return
             got = [e]
         yield from got
 
-    def _probe(self, what: str, text: str) -> None:
+    def _probe(self, what: str, text: str, check: Callable[[], None]) -> None:
         """送一段算得出来的话（what：是什么样的）。它也不行，是服务的事，不算在哪一段上。"""
+        check()
         try:
             self.embed_documents([text])
         except EmbedderError as down:
