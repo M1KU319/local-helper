@@ -62,6 +62,20 @@ Chronicle 采用 `Extractor → Transformer → Loader` 三段 ETL 架构，并�
 - `schema_rejected`：结构变化缺必选表/列触发拒绝
 - `duplicate_or_unexpected_extracted_id`：Extractor 或 Transformer 产出重复 `visit_id` 或原库不存在的意外 ID（正常单条访问拆出多条 Action 如 `ViewAction + NavigateAction` 不判为重复）
 
+**原始编号按值核对**。每个主 Action 都携带与原库编号相等的值，才算保留编号，否则该原始行记一次 `field_dropped_at_transformer:<编号字段>`：
+
+- **编号类型**：只接受字符串和整数，整数 `7` 与字符串 `"7"` 相同，`"07"` 不等于 `7`。布尔、浮点、列表和对象都不是编号，不转成文本比较，因此 `true` 不等于 `"True"`，`[7]` 不等于 `"[7]"`。Extractor 给出这类值时计入 `missing_extracted_ids`。
+- **声明的位置**：调用方用 `transformed_id_paths` 写明的位置，未写明时取 Action 自身 `@key` 中的编号位置。声明的每个位置都必须等于原库编号，有一处为 `null` 或空串就算不完整，其他位置的值不参与判断。Apple Notes 的 `UpdateAction` 声明了 `object.sourceId`。
+- **候选位置**：没有任何声明时，查看同名字段、`sourceId`、`object.sourceId` 和 `result.sourceId`。空值视为未使用，非空值至少要有一个，并且全部等于原库编号。Chrome 的 `ViewAction` 不含编号，以 URL 与时间为 `@key`，因此记为丢失。
+- **主 Action**：由 `primary_action_type` 指定，有几个就核对几个，与先后顺序无关。其他类型的 Action 编号相符不能代为证明，编号不符也不影响结果。
+- **重复提取**：同一编号被提取 N 次时，主 Action 必须恰好 N 个。这里只核对数量，不能排除其中一次产出两个、另一次没有产出。逐次归属要看 runner 的 `transformed_occurrences`，该行也始终带有 `duplicate_count_N`。
+- **原库编号重复**：多个原始行共用一个编号时，无法判断 Action 属于哪一行，这些行都按未保留处理。Action 只在其中第一行列出并计数一次，这不表示它属于第一行。这些行的 `status` 和 `extracted_count` 描述的是该编号，不能证明每一行都被提取。
+
+未通过核对的行按需附加两个字段，没有对应情况时不输出，已有报告格式不变：
+
+- `transformer_identity_mismatches`：读到但不符的值，以及声明位置上的 `null`，附 Action 序号。
+- `transformer_identity_gaps`：证据不足的原因，取值为 `primary_actions_<M>_for_extractions_<N>` 或 `raw_id_shared_by_<N>_rows`。
+
 ---
 
 ## 3. 合成库实测证据（固定提交 `6caefe2`）

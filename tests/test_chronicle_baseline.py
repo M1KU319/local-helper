@@ -377,6 +377,322 @@ def test_shared_key_resolution_and_volatile_normalization():
     assert mixed["within_profile_duplicate_groups"][0]["also_cross_profile"] is True
 
 
+ID_LOSS = "field_dropped_at_transformer:visit_id"
+CHROME_KEY = ["@type", "source", "object.url", "timestamp"]
+
+
+def _view(*, key: list[str] = CHROME_KEY, obj: dict | None = None, **fields) -> dict:
+    return {
+        "@type": "ViewAction",
+        "@key": key,
+        "source": "chrome",
+        "object": {"url": "https://example.test/p", **(obj or {})},
+        "timestamp": "2025-02-01T10:00:06.000Z",
+        **fields,
+    }
+
+
+def _navigate(**fields) -> dict:
+    return {
+        "@type": "NavigateAction",
+        "@key": ["@type", "source", "target.url", "timestamp"],
+        "source": "chrome",
+        "target": {"url": "https://example.test/p"},
+        "timestamp": "2025-02-01T10:00:06.000Z",
+        **fields,
+    }
+
+
+def _compare_visit(actions: list[dict], *, visit_id=7, extractions: int = 1, **kwargs) -> dict:
+    raw = [{"visit_id": visit_id, "url": "https://example.test/p", "title": "P"}]
+    extracted = [{"data": {"visit_id": visit_id, "unix_ms": 1738404006000}} for _ in range(extractions)]
+    return compare_three_layers(raw, extracted, {str(visit_id): actions}, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        pytest.param(_view(sourceId="7"), id="direct-string"),
+        pytest.param(_view(sourceId=7), id="direct-integer"),
+        pytest.param(_view(visit_id=7), id="same-named-field"),
+        pytest.param(_view(obj={"sourceId": "7"}), id="object-nested"),
+        pytest.param(_view(result={"sourceId": 7}), id="result-nested"),
+        pytest.param(_view(sourceId="7", obj={"sourceId": 7}), id="direct-and-nested-agree"),
+        pytest.param(_view(sourceId=None, obj={"sourceId": "7"}), id="null-direct-is-no-conflict"),
+        pytest.param(_view(sourceId="", obj={"sourceId": "7"}), id="empty-direct-is-no-conflict"),
+        # The declared @key says object.sourceId is the identity, so the other ID is not a conflict.
+        pytest.param(
+            _view(key=["@type", "source", "object.sourceId", "timestamp"], sourceId="edit-1", obj={"sourceId": "7"}),
+            id="declared-key-settles-conflict",
+        ),
+        pytest.param(_view(key=["sourceId", "object.sourceId"], sourceId="7", obj={"sourceId": 7}), id="declared-key-complete"),
+    ],
+)
+def test_transformed_identity_is_retained_only_when_the_value_equals_the_raw_id(action):
+    row = _compare_visit([action])["per_row"][0]
+    assert ID_LOSS not in row["losses"]
+    assert "transformer_identity_mismatches" not in row
+
+
+@pytest.mark.parametrize(
+    ("action", "observed"),
+    [
+        pytest.param(_view(), None, id="missing"),
+        pytest.param(_view(sourceId=None), None, id="direct-null"),
+        pytest.param(_view(visit_id=None), None, id="same-named-null"),
+        pytest.param(_view(obj={"sourceId": None}, result={"sourceId": None}), None, id="nested-null"),
+        pytest.param(_view(object="7", result=["7"]), None, id="object-and-result-not-mappings"),
+        pytest.param(_view(sourceId=""), {"sourceId": ""}, id="direct-empty"),
+        pytest.param(_view(sourceId="9"), {"sourceId": "9"}, id="direct-mismatch"),
+        pytest.param(_view(visit_id=9), {"visit_id": 9}, id="same-named-mismatch"),
+        pytest.param(_view(sourceId="07"), {"sourceId": "07"}, id="different-string-not-equivalent"),
+        pytest.param(_view(sourceId=True), {"sourceId": True}, id="truthy-not-equal"),
+        pytest.param(_view(obj={"sourceId": "9"}), {"object.sourceId": "9"}, id="object-mismatch"),
+        pytest.param(_view(result={"sourceId": "9"}), {"result.sourceId": "9"}, id="result-mismatch"),
+        pytest.param(
+            _view(sourceId="9", obj={"sourceId": "7"}),
+            {"sourceId": "9", "object.sourceId": "7"},
+            id="direct-wrong-nested-right",
+        ),
+        pytest.param(
+            _view(sourceId="7", obj={"sourceId": "9"}),
+            {"sourceId": "7", "object.sourceId": "9"},
+            id="direct-right-nested-wrong",
+        ),
+        pytest.param(
+            _view(obj={"sourceId": "7"}, result={"sourceId": "9"}),
+            {"object.sourceId": "7", "result.sourceId": "9"},
+            id="object-and-result-conflict",
+        ),
+        pytest.param(
+            _view(key=["@type", "source", "object.sourceId"], sourceId="7", obj={"sourceId": "9"}),
+            {"sourceId": "7", "object.sourceId": "9"},
+            id="declared-key-mismatch-not-rescued",
+        ),
+        pytest.param(
+            _view(key=["@type", "source", "object.sourceId"], sourceId="7", obj={"sourceId": None}),
+            {"sourceId": "7", "object.sourceId": None},
+            id="declared-key-null-not-rescued",
+        ),
+        pytest.param(
+            _view(key=["sourceId", "object.sourceId"], sourceId="7", obj={"sourceId": None}),
+            {"sourceId": "7", "object.sourceId": None},
+            id="declared-key-partly-null",
+        ),
+        pytest.param(
+            _view(key=["sourceId", "object.sourceId"], sourceId="", obj={"sourceId": "7"}),
+            {"sourceId": "", "object.sourceId": "7"},
+            id="declared-key-partly-empty",
+        ),
+    ],
+)
+def test_unverified_transformed_identity_is_one_loss_and_keeps_the_observed_values(action, observed):
+    row = _compare_visit([action])["per_row"][0]
+    assert row["losses"].count(ID_LOSS) == 1
+    if observed is None:
+        assert "transformer_identity_mismatches" not in row
+    else:
+        assert row["transformer_identity_mismatches"] == [{"action_index": 0, "observed": observed}]
+
+
+def test_only_the_primary_action_can_vouch_for_the_row_identity():
+    # An unrelated action carrying the right ID cannot cover for the primary one, in any position.
+    for actions, primary_index in (
+        ([_view(sourceId="9"), _navigate(sourceId="7")], 0),
+        ([_navigate(sourceId="7"), _view(sourceId="9")], 1),
+    ):
+        row = _compare_visit(actions)["per_row"][0]
+        assert row["losses"].count(ID_LOSS) == 1
+        assert row["transformer_identity_mismatches"] == [
+            {"action_index": primary_index, "observed": {"sourceId": "9"}}
+        ]
+    # Nor can it stand in for a primary action that was never emitted.
+    orphan = _compare_visit([_navigate(sourceId="7")])["per_row"][0]
+    assert orphan["losses"].count(ID_LOSS) == 1
+    assert orphan["transformed_types"] == ["NavigateAction"]
+    assert orphan["transformer_identity_gaps"] == ["primary_actions_0_for_extractions_1"]
+
+    # Conversely, a wrong ID on an unrelated action does not taint a correct primary action.
+    for actions in ([_view(sourceId="7"), _navigate(sourceId="9")], [_navigate(sourceId="9"), _view(sourceId="7")]):
+        assert ID_LOSS not in _compare_visit(actions)["per_row"][0]["losses"]
+
+    # The caller's primary_action_type decides which action that is.
+    row = _compare_visit([_view(sourceId="9"), _navigate(sourceId="7")], primary_action_type="NavigateAction")["per_row"][0]
+    assert ID_LOSS not in row["losses"]
+
+
+def test_another_stable_key_counts_as_identity_only_when_mapped_explicitly():
+    # Chrome's real key is URL + timestamp: it is still reported, but it is not the visit ID.
+    chrome = _compare_visit([_view()])["per_row"][0]
+    assert ID_LOSS in chrome["losses"]
+    assert chrome["transformer_primary_key"] == [
+        "ViewAction", "chrome", "https://example.test/p", "2025-02-01T10:00:06.000Z",
+    ]
+
+    # A declared key field that merely happens to equal the visit ID proves nothing by itself.
+    coincidence = _view(key=["@type", "agent.sourceId", "object.position"], agent={"sourceId": "7"}, obj={"position": 7})
+    assert ID_LOSS in _compare_visit([coincidence])["per_row"][0]["losses"]
+
+    # With an explicit mapping the value is still compared, and only at the mapped path.
+    key = ["@type", "source", "object.externalId"]
+    mapping = {"transformed_id_paths": ["object.externalId"]}
+    mapped = _view(key=key, obj={"externalId": "7"})
+    assert ID_LOSS in _compare_visit([mapped])["per_row"][0]["losses"]
+    assert ID_LOSS not in _compare_visit([mapped], **mapping)["per_row"][0]["losses"]
+    wrong = _compare_visit([_view(key=key, sourceId="7", obj={"externalId": "9"})], **mapping)["per_row"][0]
+    assert wrong["losses"].count(ID_LOSS) == 1
+    assert wrong["transformer_identity_mismatches"] == [{"action_index": 0, "observed": {"object.externalId": "9"}}]
+    # Every mapped path is required, so a half-filled mapping is not an identity.
+    partial = _compare_visit([_view(sourceId="7")], transformed_id_paths=["sourceId", "object.externalId"])["per_row"][0]
+    assert partial["losses"].count(ID_LOSS) == 1
+
+
+def test_raw_and_extracted_ids_are_compared_by_value_and_never_double_counted():
+    def raw_row(vid):
+        return {"visit_id": vid, "url": "https://example.test/p", "title": "P"}
+
+    # Integer raw ID vs string extracted ID is the same visit; 0 is a valid ID, not an absent one.
+    same = compare_three_layers([raw_row(7)], [{"data": {"visit_id": "7"}}], {"7": [_view(sourceId=7)]})
+    assert same["counts"]["unique_extracted_matched"] == 1
+    assert ID_LOSS not in same["per_row"][0]["losses"]
+    assert ID_LOSS not in _compare_visit([_view(sourceId=0)], visit_id=0)["per_row"][0]["losses"]
+
+    # Extractor emits 9 for raw 7: raw 7 is dropped, 9 is unexpected, and equality between the
+    # extracted and transformed IDs does not turn 9 into raw 7.
+    moved = compare_three_layers([raw_row(7)], [{"data": {"visit_id": 9}}], {"9": [_view(sourceId="9")]})
+    assert moved["per_row"][0]["status"] == "dropped_at_extractor"
+    assert [u["id"] for u in moved["unexpected_extracted_ids"]] == ["9"]
+    assert moved["counts"]["transformed_actions_matched"] == 0
+    assert moved["counts"]["transformed_actions_unexpected"] == 1
+
+    # Missing or null extracted IDs are counted as missing, never matched to a raw row.
+    absent = compare_three_layers([raw_row(7)], [{"data": {}}, {"data": {"visit_id": None}}], {})
+    assert absent["counts"]["missing_extracted_ids"] == 2
+    assert absent["counts"]["unique_extracted_matched"] == 0
+    # Two empty IDs are not evidence of the same identity, nor is a null raw ID the text "None".
+    assert ID_LOSS in _compare_visit([_view(sourceId="")], visit_id="")["per_row"][0]["losses"]
+    null_raw = compare_three_layers([raw_row(None)], [{"data": {"visit_id": "None"}}], {"None": [_view(sourceId="None")]})
+    assert ID_LOSS in null_raw["per_row"][0]["losses"]
+
+
+@pytest.mark.parametrize(
+    ("primary_ids", "extractions", "bad_indexes", "gaps"),
+    [
+        (["7", "7"], 1, [], None),
+        (["7", "9"], 1, [1], None),
+        (["9", "7"], 1, [0], None),
+        (["7", "7"], 2, [], None),
+        (["7", "9"], 2, [1], None),
+        (["9", "7"], 2, [0], None),
+        (["9", "9"], 2, [0, 1], None),
+        (["7"], 2, [], ["primary_actions_1_for_extractions_2"]),
+        (["7", "7", "7"], 2, [], ["primary_actions_3_for_extractions_2"]),
+    ],
+)
+def test_every_primary_action_must_verify_and_repeats_need_one_each(primary_ids, extractions, bad_indexes, gaps):
+    # The trailing auxiliary action has the right ID but never makes up for a missing or wrong primary.
+    actions = [*(_view(sourceId=i) for i in primary_ids), _navigate(sourceId="7")]
+    cmp = _compare_visit(actions, extractions=extractions)
+    row = cmp["per_row"][0]
+    assert row["losses"].count(ID_LOSS) == (1 if bad_indexes or gaps else 0)
+    assert [m["action_index"] for m in row.get("transformer_identity_mismatches", [])] == bad_indexes
+    assert row.get("transformer_identity_gaps") == gaps
+    assert cmp["counts"]["transformed_actions_matched_by_type"] == {"NavigateAction": 1, "ViewAction": len(primary_ids)}
+    assert cmp["counts"]["transformed_actions_matched"] == cmp["counts"]["transformed_actions_total"] == len(actions)
+    assert cmp["duplicate_extracted_ids"] == ([{"id": "7", "count": 2}] if extractions == 2 else [])
+
+
+@pytest.mark.parametrize(
+    ("text", "lookalike"), [("True", True), ("[7]", [7]), ("7.0", 7.0), ("{'id': 7}", {"id": 7})], ids=lambda v: type(v).__name__
+)
+def test_values_that_only_look_equal_as_text_are_not_the_same_id(text, lookalike):
+    def compare(raw_id, extracted_id, source_id):
+        raw = [{"visit_id": raw_id, "url": "https://example.test/p", "title": "P"}]
+        return compare_three_layers(raw, [{"data": {"visit_id": extracted_id}}], {text: [_view(sourceId=source_id)]})
+
+    assert ID_LOSS not in compare(text, text, text)["per_row"][0]["losses"]
+
+    transformed = compare(text, text, lookalike)["per_row"][0]
+    assert transformed["losses"].count(ID_LOSS) == 1
+    assert transformed["transformer_identity_mismatches"] == [{"action_index": 0, "observed": {"sourceId": lookalike}}]
+    assert compare(lookalike, text, text)["per_row"][0]["losses"].count(ID_LOSS) == 1
+
+    # An extracted value of the wrong type is a missing ID, so it cannot be matched to the raw row.
+    extracted = compare(text, lookalike, text)
+    assert extracted["counts"]["missing_extracted_ids"] == 1
+    assert extracted["counts"]["unique_extracted_matched"] == 0
+    assert extracted["per_row"][0]["status"] == "dropped_at_extractor"
+
+
+@pytest.mark.parametrize("extractions", [1, 2])
+@pytest.mark.parametrize("raw_ids", [(7, 7), (7, "7"), ("7", 7)])
+def test_raw_rows_sharing_an_id_are_never_verified_and_their_actions_count_once(raw_ids, extractions):
+    raw = [{"visit_id": vid, "url": "https://example.test/p", "title": "P"} for vid in (*raw_ids, 8)]
+    extracted = [{"data": {"visit_id": vid}} for vid in (*[7] * extractions, 8)]
+    transformed = {"7": [_view(sourceId="7")] * extractions, "8": [_view(sourceId="8", obj={"url": "https://example.test/q"})]}
+    cmp = compare_three_layers(raw, extracted, transformed)
+
+    first, second, unrelated = cmp["per_row"]
+    for row in (first, second):
+        assert row["losses"].count(ID_LOSS) == 1
+        assert row["transformer_identity_gaps"] == ["raw_id_shared_by_2_rows"]
+    assert ID_LOSS not in unrelated["losses"]
+    assert "transformer_identity_gaps" not in unrelated
+
+    # Listed on the first row only, so per-row sums and totals equal what was actually emitted.
+    emitted = extractions + 1
+    assert [r["transformed_actions"] for r in cmp["per_row"]] == [extractions, 0, 1]
+    assert [len(r["transformer_action_keys"]) for r in cmp["per_row"]] == [extractions, 0, 1]
+    assert cmp["counts"]["transformed_actions_matched"] == cmp["counts"]["transformed_actions_total"] == emitted
+    assert cmp["counts"]["transformed_actions_by_type"] == {"ViewAction": emitted}
+    # The second row is unattributable, not filtered, and one action does not collide with itself.
+    assert cmp["counts"]["dropped_at_transformer"] == 0
+    assert cmp["counts"]["transformer_key_collisions"] == extractions - 1
+
+
+@pytest.mark.parametrize(
+    ("filename", "section", "id_field", "declared_path", "kept"),
+    [
+        ("baseline_6caefe2.json", "smoke_three_layer", "visit_id", None, 3),
+        ("chrome_fidelity_6caefe2.json", "primary_19_row_comparison", "visit_id", None, 11),
+        ("apple_notes_fidelity_6caefe2.json", "primary_15_note_comparison", "id", "object.sourceId", 13),
+    ],
+)
+def test_committed_identity_losses_are_reproduced_from_the_keys_recorded_beside_them(
+    filename, section, id_field, declared_path, kept
+):
+    """Rebuild each kept row's actions from its stored '@key' values and compare the ID verdict again."""
+    evidence = json.loads((EVIDENCE_PATH.parent / filename).read_text(encoding="utf-8"))
+    rows = [r for r in evidence[section]["comparison"]["per_row"] if r["status"] == "kept"]
+    assert len(rows) == kept
+    transformed: dict[str, list[dict]] = {}
+    for row in rows:
+        for stored in row["transformer_action_keys"]:
+            action: dict = {"@key": stored["key_fields"]}
+            for path, value in zip(stored["key_fields"], stored["resolved_key"], strict=True):
+                *parents, leaf = path.split(".")
+                node = action
+                for part in parents:
+                    node = node.setdefault(part, {})
+                node[leaf] = value
+            transformed.setdefault(row["id"], []).append(action)
+
+    replayed = compare_three_layers(
+        [{id_field: r["id"]} for r in rows],
+        [{"data": {id_field: r["id"]}} for r in rows],
+        transformed,
+        raw_id_key=id_field,
+        extracted_id_key=id_field,
+        primary_action_type="ViewAction" if declared_path is None else "UpdateAction",
+    )
+    label = f"field_dropped_at_transformer:{id_field}"
+    for stored, row in zip(rows, replayed["per_row"], strict=True):
+        assert row["losses"].count(label) == stored["losses"].count(label) == (1 if declared_path is None else 0)
+        assert row["transformer_action_keys"] == stored["transformer_action_keys"]
+        for optional in ("transformer_identity_mismatches", "transformer_identity_gaps"):
+            assert optional not in row and optional not in stored
+
+
 def test_committed_baseline_evidence_integrity_and_sanitization():
     raw_text = EVIDENCE_PATH.read_text(encoding="utf-8")
     assert "/Users/" not in raw_text
