@@ -95,8 +95,13 @@ class BlobStore:
 
     def size(self, key: str) -> int | None:
         """这个文件多少字节；没有是 None。整个文件库读不了、没有权限：抛错，不说没有。"""
+        found = self.stat(key)
+        return None if found is None else found.st_size
+
+    def stat(self, key: str) -> os.stat_result | None:
+        """同上，另有实际占了磁盘几块（retention.py）。"""
         try:
-            return (self.root / key).stat().st_size
+            return (self.root / key).stat()
         except FileNotFoundError:
             self._only_this()
             return None

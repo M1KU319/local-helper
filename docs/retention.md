@@ -1,0 +1,108 @@
+# Retention preview: what the archive takes, and what a shorter retention would leave out
+
+```bash
+local-helper retention --device dev_example --keep-since 2026-12-01
+```
+
+It prints JSON and changes nothing: no file, record, rule, or permission. Every original stays until you erase it yourself ([erasure](删除.md)).
+
+| Option | Meaning |
+|---|---|
+| `--device` | required. The preview tells what this device may read ([authorization](authorization.md)) |
+| `--source`, `--kind` | only this source, only this kind. `--kind` can be repeated |
+| `--from`, `--to` | event time, start included, end excluded. Local time without a zone |
+| `--keep-since` | a scenario. Can be repeated |
+
+`coverage` is the same report as [`GET /v1/coverage`](protocol.md#覆盖), so an item counts in the part of the time where its current version lies, and at most 100 pairs of source and kind are told (`truncated`).
+
+## Measured, estimated, or unknown
+
+| Number | Basis | What it is |
+|---|---|---|
+| `references`, `referenced_bytes` | counted in the ledger | links from records to files, older versions included. A file counts again with every link |
+| `files`, `recorded_bytes` | counted in the ledger | each file once, at its recorded length |
+| `stored` | measured on disk | what the file system allocated for these files |
+| `sparse` | measured on disk | files with less allocated than their length: with holes, or compressed by the file system |
+| `lacking` | measured on disk | files that are not there or have another length. They are not in `stored` |
+| `lines` | estimated | the text of the entries, before compression. The ledger and the sealed batches each hold it |
+| `batches.stored` | unknown | a sealed batch is one compressed file and can hold several sources. No part of its size is told, whoever asks, also if all its lines are from one source ([below](#how-large-the-sealed-batches-are)) |
+| `derived` | estimated | rows made from these whole sources, whatever kind or time was asked for |
+| `derived` with `rows: null` | unknown | what models wrote, if one of these sources may be analyzed at no destination ([below](#what-is-refused)) |
+
+Not in any number: indexes, free space in the database, the cache of vectors, and blocks that the file system shares with copies or snapshots.
+
+`groups` separates what arrives at a high rate: `screen` (every `screen.*` kind) and `tool` (`errand.step`, `errand.page`). A new kind of tool output counts as `other` until it is added to `TOOL` in `retention.py`. Two groups, pairs, or parts of the time can use one file, so their numbers do not add up.
+
+What `./do` writes is text and names no file. So `tool` shows in `records` and `lines`, and in a scenario only in `older_records`: how much disk space it takes is not told. The records of tool calls (`tool_operations` and the tables that belong to it) hold references and no content, and are in no number.
+
+### How large the sealed batches are
+
+One compressed file can hold lines that a device may read beside lines that it may not, so no part of its size belongs to one device. The preview therefore gives no size, and has no option that shows a total. A verified [backup](backup-inventory.md) already lists the size of every batch in the archive, under `inventory.batches` of its `manifest.json`:
+
+| Number | Basis | What it is |
+|---|---|---|
+| `snapshot_byte_size` | measured | the length of the compressed file, read to its end and checked by its fingerprint when the backup was made |
+| `recorded_byte_size` | recorded | the length when it arrived. After an erasure the file is written anew, usually shorter |
+
+These are lengths, not what the file system allocates as in `stored`, and they are as old as the backup. The list covers every source and names none. It is for whoever keeps the backup, who can add the lengths up: they cannot be split by source or by device, and the preview neither reads nor repeats them. `stored_bytes` in the backup's report is not the size of the batches: it is everything in the backup together.
+
+## Is the original here? Can the source give it again?
+
+These are two questions, and neither answers the other.
+
+`originals` counts the current items by what is held here:
+
+| State | Meaning |
+|---|---|
+| `present` | the entry and every file it names |
+| `partial` | the entry, but not all of its files or its image |
+| `derived_only` | a letter or a voice memo whose file is not there. Text made from it is |
+| `missing` | the same, without any such text that this device may read |
+
+`again` is what the collectors stated ([collector contract](collector-contract.md#state-what-was-read)):
+
+| State | Meaning |
+|---|---|
+| `stated` | the last try could read every stream, and each stated how far back the source goes. `since` is the time that all of them reach |
+| `not_now` | the last try could not read a stream, a stream stands still, or you do not let the source be collected |
+| `unknown` | a stream said nothing about it, or no collector said anything |
+
+`stated` is about the source, not about one item: the source may have changed or deleted it since. It gives an item as it is now, not its older versions.
+
+## Scenarios
+
+`keep_everything` is always there and leaves out nothing. Each `--keep-since` adds two: `screen_and_tool_since` is about those two groups only, `everything_since` about all that was asked for.
+
+- `left_out`: files that only older items use. A file that a newer item, another group, or any other record this device may read still uses is not in it.
+- `stated_again`: the part of `left_out` that some source states it can still give.
+- **`left_out` is an upper bound.** Something this device may not read can use the same file. The preview says so every time, and never whether it is the case.
+- It does not say how much smaller the batches, the ledger, or the index would get.
+
+## What is refused
+
+The preview is not shown at all, with the reason in one sentence and without a name:
+
+- the device is not known or was revoked
+- the source is not there, or this device may not read it: one answer for both
+- the file store is not there or cannot be read. Its files are not counted as lacking
+- while it was made, something was erased, or a permission it rests on changed or ran out. Run it again
+
+It rests on:
+
+- `access` for every source this device may read, because one you did not ask about can keep a file
+- whether each of these sources may still be analyzed at any destination, because it can be part of a summary. On another machine that needs `disclose`, too. If you withdraw `analyze` for one destination and another one is left, what models wrote stays readable and this preview is shown. If you withdraw the last one meanwhile, this preview is refused, and the next one has `rows: null`
+- `collect` and `retain` for the sources it tells about
+
+Any other change withholds nothing.
+
+All of this is compared once more in a final decision right before the preview is handed over. While that decision is made, the device cannot be revoked, and no permission or erasure can be recorded: `local-helper revoke` for this device waits until it is done, for other devices it does not. While the numbers are put together, nothing waits. What you withdraw after the final decision applies to the next preview and does not recall this one.
+
+While an erased part of a recording is being encoded again, that recording can count as `lacking` for about a minute.
+
+## Check it
+
+```bash
+PYTHONPATH=. python -m pytest --noconftest -q tests/test_retention.py
+```
+
+`tests/test_retention_ledger.py` needs the isolated database from the [offline verification guide](../README.md#offline-verification). Both use invented data only.
