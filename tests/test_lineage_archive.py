@@ -229,6 +229,54 @@ def test_the_part_of_a_memo_that_was_given_goes_on_to_the_day(env, two, spans):
         assert summaries(affected(conn, [memo]).made_from) == {FIRST, FIRST_DAY} and trace(conn, [OTHER, OTHER_DAY]) == other
 
 
+def rewritten(conn, hour: str) -> tuple[str, dict, dict]:
+    """This hour of 2026-12-08 and then its day, written again from what the tables say now, as the worker does. What the model is given for the hour, and the inputs of both."""
+    [period] = summary._hours(conn, [datetime.fromisoformat(hour)])
+    text, row = summary.request(conn, period, "m")
+    assert summary.store(conn, {**row, "summary": "…", "blocks": [], "entities": []})
+    _, day = summary.request(conn, summary._day(conn, date(2026, 12, 8)), "m")
+    assert summary.store(conn, {**day, "summary": "…", "done": [], "open": [], "timeline": []})
+    return text, row["inputs"], day["inputs"]
+
+
+@pytest.mark.parametrize(("changed", "phone"), [
+    ("source_id = 'ipad:voice'", VOICE), ("ext_id = 'b'", VOICE), ("source_id = 'ipad:voice', ext_id = 'b'", "ipad:voice"),
+    ("record_seq = (SELECT seq FROM records WHERE ext_id = 'b')", VOICE), ("record_seq = (SELECT seq FROM records WHERE ext_id = 'b')", "ipad:voice"),
+], ids=["another source", "another name", "the name of the other memo", "the number of another memo", "the number of a memo from another phone"])
+def test_an_hour_takes_only_the_transcript_of_the_memo_it_names(env, two, changed, phone):
+    """Another memo has the same time and the same recording, so neither tells whose words the row holds. The hour took them for those of the number alone, and was whole."""
+    f1, f2, memo, asr, *_ = two
+    twin = {**said(env, asr, "b", "2026-12-08T15:30:00", []), "source": phone}
+    twin["blobs"][0]["sha256"] = env.scalar("SELECT audio_sha256 FROM voice_transcripts WHERE ext_id = 'a'")
+    env.w.upload([twin])
+    env.project()
+    [other], docs, every = seqs(env, "b"), [FIRST, FIRST_DAY], {SCREEN, VOICE, phone}
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        rest = trace(conn, [OTHER, OTHER_DAY])
+        text, hour, day = rewritten(conn, FIRST[2])                       # the control: the same rows, undamaged
+        assert "周五交水电费" in text and hour["gaps"] == day["gaps"] == [] and hour["seqs"] == day["seqs"] == sorted([f1, memo])
+        assert all(x.within({SCREEN, VOICE}) for x in trace(conn, docs).values()) and set(docs) <= set(affected(conn, [memo]).made_from)
+
+        conn.execute("DELETE FROM voice_transcripts WHERE ext_id = 'b'")                  # one row for each record
+        row = conn.execute(f"UPDATE voice_transcripts SET {changed} WHERE ext_id = 'a' RETURNING source_id, ext_id").fetchone()
+        text, hour, day = rewritten(conn, FIRST[2])
+        assert "周五交水电费" not in text and "memo_prompt" not in hour and hour["seqs"] == day["seqs"] == [f1] and hour["gaps"] == day["gaps"] == [summary.SUMMED]
+        assert unknown(conn, (row["source_id"], TRANSCRIPT, row["ext_id"]))               # what the transcript says for itself is judged as before
+        for scope in ((), (every, every)):
+            with conn.transaction(force_rollback=True):
+                if scope:
+                    authorization.enter(conn, *scope)
+                got = trace(conn, [*docs, OTHER, OTHER_DAY])
+                assert all([i.seq for i in got[d].inputs] == [f1] and {g.why for g in got[d].gaps} == {lineage.NOT_RECORDED} and not got[d].within(every) for d in docs)
+                assert {d: got[d] for d in rest} == rest
+                for n in (memo, other):                               # either can be the one whose words these are
+                    hit = affected(conn, [n])
+                    assert set(docs) <= set(hit.unresolved) and not set(docs) & set(hit.made_from) and not hit.settled
+        authorization.enter(conn, {SCREEN}, {SCREEN})                 # who may not see the memos learns of neither
+        got = trace(conn, [*docs, OTHER])
+        assert all(got[d].gaps == (Gap(lineage.NO_OUTPUT, known=True),) for d in docs) and got[OTHER] == rest[OTHER] and affected(conn, [memo, other]) == Affected()
+
+
 def test_a_text_written_again_by_the_older_program_is_unknown(env, two):
     """After a return to the program before 037 it writes a text again, with the time, and leaves the column it does not know as it was."""
     f1, f2, memo, *_ = two
@@ -386,7 +434,9 @@ def test_every_row_in_the_indexes_can_be_traced(env, two):
     assert old["chunks"].complete and [g.why for g in old["search_docs"].gaps] == [lineage.STALE] and [i.seq for i in old["search_docs"].inputs] == [f1]
 
 
-def test_a_description_names_its_video_file(env):
+@pytest.fixture()
+def filmed(env):
+    """A frame whose picture is in a video file, its description, and its hour. Returns the two records, the two documents, and the file."""
     frame = bj(env, "2026-12-08T13:00:00", "Preview", "图", "一张图", None)
     env.w.upload([frame])
     mp4 = video(env, [("2026-12-08T13:00:00", "red")])
@@ -395,21 +445,41 @@ def test_a_description_names_its_video_file(env):
     clock = Clock("2026-12-08T14:30:00")
     run(env, worker(env, FakeModel(clock, loaded=QWEN), clock))
     [f], [v] = seqs(env, frame["ext_id"]), seqs(env, mp4["ext_id"])
-    doc = SCREEN, DESCRIPTION, frame["ext_id"]
-    hour = SCREEN, HOUR, key(2026, 12, 8, 13)
+    return f, v, (SCREEN, DESCRIPTION, frame["ext_id"]), (SCREEN, HOUR, key(2026, 12, 8, 13)), sha(mp4)
+
+
+def test_a_description_names_its_video_file(env, filmed):
+    f, v, doc, hour, file = filmed
     got = look(env, lambda c: trace(c, [doc, hour]))
     assert got[doc].complete and [i.seq for i in got[doc].inputs] == [f, v] == [i.seq for i in got[hour].inputs]
-    assert got[doc].images == ({"seq": f, "sha256": sha(mp4), "frame": 0, "video": v},)
+    assert got[doc].images == ({"seq": f, "sha256": file, "frame": 0, "video": v},)
     assert set(look(env, lambda c: affected(c, [v])).made_from) == {doc, hour}
-    # Without the video record, which files still names; with a picture that is none; and without any record
-    for damaged in ("jsonb_set(inputs, '{seqs}', to_jsonb(frame_seqs))", "jsonb_set(inputs, '{images}', '[{}]')", "NULL"):
+    # Without the video record, which files still names; with a picture that is none; without any record; and with a picture of the video record, or of no record, in both columns
+    for damaged in ("jsonb_set(inputs, '{seqs}', to_jsonb(frame_seqs))", "jsonb_set(inputs, '{images}', '[{}]')", "NULL",
+                    *(f"jsonb_set(inputs, '{{images,0,seq}}', '{n}'), image_seqs = '{{{n}}}'" for n in (v, 10**9))):
         with env.pool.connection() as conn, conn.transaction(force_rollback=True):
             conn.execute(f"UPDATE screen_descriptions SET inputs = {damaged}")
-            hit = affected(conn, [v])
-            [period] = summary._hours(conn, [datetime.fromisoformat(hour[2])])
-            _, row = summary.request(conn, period, "m")
-        assert hit.made_from == (hour,) and [g.why for g in hit.unresolved[doc]] == [lineage.NOT_RECORDED]
-        assert row["inputs"]["gaps"] == [summary.DESCRIBED] and v not in row["inputs"]["seqs"]      # the hour, if it were written again now
+            hit, x = affected(conn, [v]), trace(conn, [doc])[doc]
+            _, *written = rewritten(conn, hour[2])
+            parents = {hour, (SCREEN, DAY, key(2026, 12, 7, 16))}
+            assert parents <= set(affected(conn, [v]).unresolved) and not any(y.complete for y in trace(conn, parents).values())
+        assert hit.made_from == (hour,) and [g.why for g in hit.unresolved[doc]] == [lineage.NOT_RECORDED] and [i.seq for i in x.inputs] == [f] and x.images == ()
+        assert all(x["gaps"] == [summary.DESCRIBED] and x["seqs"] == [f] for x in written)          # the hour and the day, if they were written again now
+
+
+def test_what_is_left_in_a_failed_description_is_not_given_to_the_model(env, filmed):
+    """Details without a text, which the program never writes. The hour was given them and did not say so, and the video record they came from did not lead to it."""
+    f, v, doc, hour, _ = filmed
+    docs, marker = [hour, (SCREEN, DAY, key(2026, 12, 7, 16))], "details = '{from-image-3}'"
+    for damaged, given, inputs, gaps in ((f"what = NULL, {marker}", False, [f], [summary.DESCRIBED]), (f"what = NULL, {marker}, inputs = NULL", False, [f], [summary.DESCRIBED]),
+                                         ("what = NULL, details = NULL", False, [f], []), ("what = NULL, details = '{}'", False, [f], []), (marker, True, [f, v], [])):
+        with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+            assert conn.execute(f"UPDATE screen_descriptions SET {damaged} WHERE ext_id = %s", (doc[2],)).rowcount == 1
+            text, *written = rewritten(conn, hour[2])
+            assert ("from-image-3" in text) is given and all(x["seqs"] == inputs and x["gaps"] == gaps for x in written)
+            got, hit = trace(conn, docs), affected(conn, [v])
+            assert all(x.within({SCREEN}) is (not gaps) and [i.seq for i in x.inputs] == inputs for x in got.values())
+            assert set(docs) & set(hit.made_from) == (set(docs) if given else set()) and set(docs) & set(hit.unresolved) == (set(docs) if gaps else set())
 
 
 @pytest.mark.parametrize("back", [0, 200, 3000])
@@ -806,6 +876,25 @@ def test_a_box_that_does_not_quote_the_lines_it_lists_is_not_whole(env):
     x, rows, of_note, *_ = look(env, ask, both, both)                 # the note is out of sight
     assert [i for i, d in docs.items() if x[d].within(both)] == ["w3"] and all(x[d].gaps == unclear for d in short) and x[docs["w1"]].gaps == (Gap(lineage.HIDDEN, known=True),)
     assert all(p.lineage == x[p.lineage.doc] for p in rows) and NOTES not in repr((x, rows)) and of_note == Affected()
+
+
+def test_a_box_that_lists_no_line_is_not_borne_out_by_a_number(env):
+    """Two say that they rest on remembered lines, name none, and quote a note by its number. The third says that the note was found, and that is enough."""
+    env.w.upload([note("n1", "周五交报告"), note("n2", "买牛奶")])
+    [n1], [n2], docs = seqs(env, "n1"), seqs(env, "n2"), [E1, E2, E3]
+
+    def box(doc, basis: str, source: str) -> dict:
+        x = step_of(doc[2])
+        x["payload"].update(basis=basis, source=source, cites=[{"found": "mcp__local-helper__search", "seq": n1, "line": "synthetic"}])
+        return x
+    steps = remember(env, box(E1, "about_me", ""), box(E2, "habit", "、, "), box(E3, "found", ""))
+    env.project()
+    both = {errand.SOURCE, NOTES}
+    for scope in ((), (both, both)):
+        x, rows, hit, other = look(env, lambda c: (trace(c, docs), pieces(c, docs), affected(c, [n1]), affected(c, [n2])), *scope)
+        assert [[i.seq for i in x[d].inputs] for d in docs] == [[n1, s] for s in steps] and [x[d].within(both) for d in docs] == [False, False, True]
+        assert x[E1].gaps == x[E2].gaps == (Gap(lineage.UNCLEAR),) and set(docs) <= set(hit.made_from) and list(other.unresolved) == [E1, E2]
+        assert {(p.table, p.lineage.doc) for p in rows} == {(t, d) for t in ("search_docs", "chunks") for d in docs} and all(p.span and p.lineage == x[p.lineage.doc] for p in rows)
 
 
 def test_a_message_whose_sources_have_an_older_shape_is_unclear_and_the_others_are_not(env):

@@ -227,7 +227,7 @@ def recorded(x: dict | None, written: datetime, named: Iterable[int] = (), shown
       · 自己对得上：照 inputs() 再收一遍，一字不差。同一版的 cut 写了两项的，两项说的不一样，不挑一项信。几截叠着的不算对不上：
         合在一起的几条（summary._together）可以各用了一截。给了的每条备忘（memo_prompt）在 files 里正好有一份录音：字是从它转出来的（sql/017），
         少了就说不出转的是哪一份。named、shown 是这一行别的列说的：一定用了哪几版、看了哪几帧的图；那两列自己读不出来的（flat），也不能用。
-        有 shown 的是描述：直接照总账写的，没有说不全的（gaps）。没有的是总结：没看图。
+        有 shown 的是描述：看的图都是它自己那几帧（named）的，直接照总账写的，没有说不全的（gaps）。没有的是总结：没看图。
     对不上的不补，也不改：少了看得出来的这一个，就不知道还少了哪几个。哪一处都没提到的那一版少了，这里看不出来。"""
     try:
         got = Stored.model_validate_json(json.dumps(x))        # Contract 不转换类型：照 JSON 读，时间才能是字，一对才能是数组
@@ -236,7 +236,7 @@ def recorded(x: dict | None, written: datetime, named: Iterable[int] = (), shown
     if flat([*named, *(shown or [])]) is None:
         return None
     again = inputs([*got.seqs, *named, *got.left_out, *got.memo_prompt[1]], images=x["images"], files=x["files"], cut=dict(x["cut"]), gaps=x["gaps"])
-    pictures = [i.seq for i in got.images] == (shown or []) and all(i.video or i.frame == 0 for i in got.images)
+    pictures = [i.seq for i in got.images] == (shown or []) and {i.seq for i in got.images} <= {*named} and all(i.video or i.frame == 0 for i in got.images)
     heard = [n for n, _ in got.files if n in got.memo_prompt[1]] == sorted(got.memo_prompt[1])
     return x if got.at == written and again.items() <= x.items() and pictures and heard and (shown is None or not got.gaps) else None
 

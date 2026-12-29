@@ -50,12 +50,21 @@ If one number does not fit, none of the row's numbers is an input, and there is 
 
 Whoever sees such a row sees every record it can name, because they have the same source. So the answer is the same for every caller, and does not tell whether a wrong number belongs to a hidden record or to none.
 
+**What an hour is given.** A text goes into the prompt of an hour only if its row holds together, and the same check decides whether what it was made from counts:
+
+| Text | The hour is given it when | Otherwise |
+|---|---|---|
+| Description | it has a `what` (`summary._described`), as for the index and for its own lineage | none of its text is given. If `details` are left without a `what`, that is a gap like a description without usable `inputs`. One that only failed is no gap |
+| Transcript | its source, name, and time are those of the record that `record_seq` names, and that record is a memo (`voice.MATCH`). `secretary/memos.py` has the same rule | it is not given, and the gap can stand for any record of that hour. An hour with nothing else is not written |
+
+A description with a `what` and without usable `inputs` is still given, as before: most were written before `sql/037`. The hour then has the gap. A day takes over the gaps of its hours.
+
 **When `inputs` counts.** `describe.recorded()` checks the row by itself, then `describe.possible()` compares it with the ledger. Both are used by `trace()`, `pieces()`, and `affected()`, and when an hour or day is written from earlier texts. For the row by itself, all of these must hold:
 
 - It has the shape that `describe.Stored` declares: every field, no other field, and entries of the right types. A record number is from 1 to 2⁶³ − 1. A part of a text begins at 0 or later and has at least one character.
 - Its time is the time of the row's text.
 - It does not contradict itself. Every record named in `files`, `cut`, `left_out`, or `memo_prompt` is in `seqs`, and every image's file is in `files`. Every memo in `memo_prompt` has exactly one recording in `files`: its text is the transcript of that recording. `seqs`, `files`, `cut`, and `gaps` are exactly as `describe.inputs()` writes them: sorted, nothing twice, and at most one entry in `cut` for each record. Two entries for one record say different things, and neither is chosen. An image that is not from a video has position 0.
-- It does not contradict its row. The frames of a description and the first record of an hour are in `seqs`, and the images are those in `image_seqs`. A description has no `gaps`: it is written from records, not from another text. A summary has no images.
+- It does not contradict its row. The frames of a description and the first record of an hour are in `seqs`, and the images are those in `image_seqs`. Each image is of one of the description's own frames in `frame_seqs`. A description has no `gaps`: it is written from records, not from another text. A summary has no images.
 
 `inputs` holds only numbers. The place of a number says what the record has to be, and the ledger has to say the same:
 
@@ -91,7 +100,7 @@ An empty `seqs` can be right for a day. If all its hours failed and no frames we
 
 | `basis` | `cites` |
 |---|---|
-| `about_me`, `habit` | one remembered line for each id in `source`, and no other: `source` is a list of ids, and `numbered()` in `errand/gate.py` writes one citation for each |
+| `about_me`, `habit` | one remembered line for each id in `source`, and no other: `source` is a list of ids, at least one, and `numbered()` in `errand/gate.py` writes one citation for each. A record cited by its number does not stand in for a line |
 | `found`, in older steps | at least one, and each names a record |
 | `said`, `page`, `guess`, or none | no record has to be named. His words or the page can be quoted. A guess that mentions an id is not searched for it |
 
@@ -208,7 +217,7 @@ A number that is not older than the memory is the exception. It is wrong whether
 - What a memory lists is compared with the memories it used, not with an errand it used. If it leaves out a line that the errand was given, its `used` gap stands only for the records of the errand. It is not complete either way.
 - `consent.errand_sources` does not notice that a citation is missing. If a step lists `f1` in `source`, and neither `cites` nor `memory_reads` names it, the lineage has an `unclear` gap, and that function still returns the errand as one with known sources. The gate writes no such step.
 - A number in a citation does not say whether the frame itself or a text found by it was read. So an errand that cites a frame or a memo by number is never complete.
-- An hour written next to a damaged row in `screen_segments` keeps the first frame of that segment, by which it was found, and says that others of its time are missing.
+- An hour written next to a damaged row in `screen_segments` keeps the first frame of that segment, by which it was found, and says that others of its time are missing. It only notices a column that is no list of numbers. If the list can be read but has lost a frame, the segment's own lineage has a gap and the hour does not.
 - If a memory that was used has been erased, there is nothing left to compare. The one that used it has an `erased` gap, and what it lists is taken as it is.
 - A text from before `sql/037` is in `unresolved` for a video record that holds a frame of its time, also when its picture came from another file. For a video record that was erased, or has no list of frames, every such text of any time is listed: descriptions of the same source, and all hours and days.
 - A later version that adds a field to `inputs` has to add it to `describe.Stored`. Until then its rows count as unknown.

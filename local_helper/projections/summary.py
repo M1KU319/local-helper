@@ -211,9 +211,9 @@ _SEGMENTS = (
     " d.ext_id IS NOT NULL AS described, d.what, d.details, d.described_at"
     " FROM screen_segments s JOIN records r ON r.seq = s.frame_seqs[1]"
     " LEFT JOIN screen_descriptions d ON " + describe.MATCH)
-# 转好了的口述备忘：那条记录是当前版本、没删、手机上没删（gone），转出了字（没说话的、没转成的、还在等的不算）
+# 转好了的口述备忘：那条记录是当前版本、没删、手机上没删（gone），转出了字（没说话的、没转成的、还在等的不算）。matches 不成立的，字不给模型（_hours）
 _MEMOS = (
-    "SELECT v.record_seq, v.source_id, v.t_event, v.t_event AS t_start, v.audio_sha256, v.audio_s, v.text, v.names, r.tz_offset_min"
+    f"SELECT v.record_seq, v.source_id, v.t_event, v.t_event AS t_start, v.audio_sha256, v.audio_s, v.text, v.names, r.tz_offset_min, {voice.MATCH} AS matches"
     " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq"
     " WHERE v.text <> '' AND r.erased_by IS NULL AND NOT r.gone AND NOT EXISTS (SELECT 1 FROM records n"
     "   WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
@@ -276,6 +276,11 @@ def _frames(seg: dict) -> tuple[list[int], bool]:
     return (describe.flat(seg["frame_seqs"][:1]) or [], False) if frames is None else (frames, True)
 
 
+def _described(seg: dict) -> bool:
+    """这一段的描述写成了没有：有 what 的才是，和检索、lineage.py 认的一样。给不给模型它的字（Hour.lines）、算不算用到它（_given），都只看这里。"""
+    return seg["what"] is not None
+
+
 @dataclass
 class Hour:
     source_id: str        # 整点从这儿起的第一段屏幕记录的来源；没有段：第一条备忘的来源。时区也是它的
@@ -283,6 +288,7 @@ class Hour:
     tz: timezone
     segs: list[dict]      # 这一小时开始的段，按时间
     memos: list[dict] = field(default_factory=list)   # 这一小时开始录的、转好了的口述备忘，按时间
+    unmatched: bool = False                           # 另有转好了的，和它写着的那条记录对不上（voice.MATCH）：没给模型
 
     level = "hour"
 
@@ -308,11 +314,13 @@ class Hour:
 
     def inputs(self, given: list[dict | None]) -> dict:
         """这一小时的资料是总账里的哪几版（describe.inputs）：各段的帧、各条备忘和它的录音、写各段描述时用的（given）。有备忘的另记 memo_prompt（describe.Stored）。
-        有一段的帧读不全（_frames）：说得出来的照记，这一小时说不全，别的可以是这段时间里的任何一版（SUMMED）。"""
+        写坏了的，读得出来的照记，别的不给模型，记下说不全：一段的帧读不全（_frames）、一条备忘的字对不上记录（unmatched），可以是这段时间里的任何一版（SUMMED）；
+        没写成的描述里还留着细节，说不出是照什么写的（DESCRIBED）。"""
         memos, frames = [m["record_seq"] for m in self.memos], [_frames(s) for s in self.segs]
         out = _together(given, DESCRIBED, timed=[x for f, _ in frames for x in f], read=memos, files=[(m["record_seq"], m["audio_sha256"]) for m in self.memos],
                         cut={m["record_seq"]: _spans(m["text"]) for m in self.memos if len(m["text"]) > MEMO_CHARS})
-        return {**out, **({"gaps": sorted({*out["gaps"], SUMMED})} if not all(whole for _, whole in frames) else {}), **({"memo_prompt": [MEMO_VERSION, memos]} if memos else {})}
+        broken = {SUMMED: self.unmatched or not all(whole for _, whole in frames), DESCRIBED: any(s["details"] for s in self.segs if not _described(s))}
+        return {**out, "gaps": sorted({*out["gaps"], *(k for k, found in broken.items() if found)}), **({"memo_prompt": [MEMO_VERSION, memos]} if memos else {})}
 
     def lines(self, most: int | None = None) -> str:
         """每段一行：起止｜App｜窗口｜what｜details；没有记录满 5 分钟的空档单独一行。most：只列最长的几段，别的在末尾写一句有几段没列。"""
@@ -324,7 +332,7 @@ class Hour:
             if id(s) in long:
                 out.append("｜".join((f"{_clock(s['t_start'], self.tz)}–{_clock(s['t_end'], self.tz)}",
                                       s["app"] or "（无）", s["window_name"] or "（无）", s["what"] or "（没有描述）",
-                                      "；".join(s["details"] or []))))
+                                      "；".join(s["details"] or []) if _described(s) else "")))
             at = max(at, s["t_end"])
         if self.t_end - at >= EMPTY:
             out.append(f"{_clock(at, self.tz)}–{_clock(self.t_end, self.tz, True)}｜（没有记录）")
@@ -360,7 +368,8 @@ def _utc_hour(t: datetime) -> datetime:
 
 
 def _hours(conn: Connection | Cursor, starts: Iterable[datetime]) -> list[Hour]:
-    """从这些时刻起的各一小时，照现在的资料是什么样，按时间。没有这一小时的（没有资料是从这儿起的，或者都归了 UTC 整点的小时）不给。"""
+    """从这些时刻起的各一小时，照现在的资料是什么样，按时间。没有这一小时的（没有资料是从这儿起的，或者都归了 UTC 整点的小时）不给。
+    对不上记录的转写（voice.MATCH）不是资料：不给模型，也不会因为它有这一小时，只在 Hour.unmatched 里说有。"""
     starts = sorted(set(starts))
     # 不在 UTC 整点上的，连同它跨着的两个 UTC 整点小时一起看：里面有没有差整小时的资料
     spans = (starts, [_utc_hour(t) for t in starts], [_utc_hour(t) + (2 if t.minute else 1) * ONE_HOUR for t in starts])
@@ -368,12 +377,14 @@ def _hours(conn: Connection | Cursor, starts: Iterable[datetime]) -> list[Hour]:
                    for q in (_SEGMENTS_OF, _MEMOS_OF))
     out = []
     for at in starts:
-        near = [(r, *hour_of(r["t_start"], r["tz_offset_min"])) for r in segs.get(at, []) + memos.get(at, [])]
+        heard = [m for m in memos.get(at, []) if m["matches"]]
+        near = [(r, *hour_of(r["t_start"], r["tz_offset_min"])) for r in segs.get(at, []) + heard]
         taken = {start for _, start, _ in near if start.minute == 0} if at.minute else set()      # 有差整小时的资料的 UTC 整点小时
         first = next(((r, tz) for r, start, tz in near if start == at and _utc_hour(r["t_start"]) not in taken), None)
         if first:
-            inside = [[r for r in rows.get(at, []) if at <= r["t_start"] < at + ONE_HOUR] for rows in (segs, memos)]
-            out.append(Hour(first[0]["source_id"], at, first[1], *inside))
+            inside = [[r for r in rows if at <= r["t_start"] < at + ONE_HOUR] for rows in (segs.get(at, []), heard)]
+            unmatched = any(not m["matches"] and at <= m["t_start"] < at + ONE_HOUR for m in memos.get(at, []))
+            out.append(Hour(first[0]["source_id"], at, first[1], *inside, unmatched))
     return out
 
 
@@ -512,7 +523,7 @@ def _given(conn: Connection | Cursor, period: Hour | Day) -> list[dict | None]:
     """这一小时用到的各段描述、这一天用到的各小时总结，写它们时用了哪几版（inputs）。说不出来的是 None：037 以前写的，记的不能用（describe.recorded、possible），
     或者表里已经不是手上这一次写的了。"""
     if isinstance(period, Hour):
-        level, used = DESCRIBED, {(s["source_id"], s["ext_id"]): (s["described_at"], s) for s in period.segs if s["what"] is not None}
+        level, used = DESCRIBED, {(s["source_id"], s["ext_id"]): (s["described_at"], s) for s in period.segs if _described(s)}
         rows = conn.execute(_DESCRIBED_FROM, ([s for s, _ in used], [x for _, x in used])).fetchall() if used else []
     else:
         level, used = SUMMED, {(h["source_id"], h["t_start"]): (h["summarized_at"], h) for h in period.hours if h["summary"] is not None}

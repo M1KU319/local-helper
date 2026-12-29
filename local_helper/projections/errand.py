@@ -211,11 +211,11 @@ def _before(c: dict, n: int) -> int | None:
 
 def _borne_out(p: dict, cites: list[dict], quotes: list[Quote], seqs: list[int]) -> bool:
     """依据（basis）说这一格是照总账里的几条填的：cites 里是不是每一处都写明了是哪一条；照记住的事填的，是不是正好就是 source 单子上的那几条。
-    少一条、多一条、丢了编号、source 不是单子，都是写坏了：少的是哪一版说不出，不照 source 的字去找。别的依据（网页、他说的、猜的）不用引总账。"""
+    少一条、多一条、丢了编号、source 不是单子、单子是空的（关卡不收），都是写坏了：少的是哪一版说不出，不照 source 的字去找。别的依据（网页、他说的、猜的）不用引总账。"""
     if p.get("basis") not in (*LISTED, "found"):
         return True
     ids = p["source"].replace("、", " ").replace(",", " ").split() if isinstance(p.get("source"), str) else []
-    return 0 < len(cites) == len(quotes) + len(seqs) and (p["basis"] == "found" or sorted(q[0] for q in quotes) == sorted(set(ids)))
+    return 0 < len(cites) == len(quotes) + len(seqs) and (p["basis"] == "found" or bool(ids) and sorted(q[0] for q in quotes) == sorted(set(ids)))
 
 
 def recalled(r: dict) -> tuple[list[list], list[Quote], set[int], bool]:

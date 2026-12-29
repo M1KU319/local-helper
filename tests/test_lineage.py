@@ -531,6 +531,46 @@ def test_a_failed_description_leaves_no_gap(ledger):
     assert x.complete and [i.spans for i in x.inputs] == [(), ()]
 
 
+@pytest.mark.parametrize("given", [GIVEN, None], ids=["with inputs", "without them"])
+def test_what_is_left_in_a_failed_description_is_not_given_to_the_model(ledger, given):
+    """Details without a text. Nothing else takes such a row for a description, and the hour was given the details without saying what they came from. Now it is not, and says that
+    something is wrong. A description that only failed says nothing and leaves nothing open, and one with a text is given with its details."""
+    failed = seg([1, 2], 5, given, what=None)
+    torn = hour([{**failed, "details": ["from-image-3"]}])
+    docs = [ledger.summarize(torn), ledger.summarize(day_of(ledger))]
+    assert torn.prompt() == hour([failed]).prompt() and "from-image-3" not in torn.prompt()
+    assert all(numbers(x) == [1, 2] and {g.why for g in x.gaps} == {lineage.NOT_RECORDED} and not x.within({SCREEN}) for x in trace(ledger, docs).values())
+    assert affected(ledger, [3]).made_from == () and set(affected(ledger, [3]).unresolved) == set(docs)
+    for left, inputs in (({"details": None}, [1, 2]), ({"details": []}, [1, 2]), *([({"what": "写代码", "details": ["from-image-3"]}, [1, 2, 3])] if given else [])):
+        ledger.summaries.clear()
+        period = hour([{**failed, **left}])
+        docs = [ledger.summarize(period), ledger.summarize(day_of(ledger))]
+        assert all(x.within({SCREEN}) and numbers(x) == inputs for x in trace(ledger, docs).values()) and ("from-image-3" in period.prompt()) is (3 in inputs)
+        assert affected(ledger, [3]) == lineage.Affected(tuple(sorted(docs)) if 3 in inputs else ())
+
+
+def material(segs: list[dict], memos: list[dict], start: datetime = T, offset: int = 0) -> list[summary.Hour]:
+    """The hour from this time, as summary._hours makes it from the rows of the tables."""
+    rows = {q: [{**r, "at": start, "tz_offset_min": offset} for r in x] for q, x in ((summary._SEGMENTS_OF, segs), (summary._MEMOS_OF, memos))}
+    return summary._hours(SimpleNamespace(execute=lambda sql, args: Rows(rows[sql])), [start])
+
+
+def test_a_transcript_that_does_not_fit_its_memo_is_left_out_of_the_hour(ledger):
+    """matches is voice.MATCH, which the database decides (tests/test_lineage_archive.py). Without it nobody can tell whose words these are, so the hour and the day do not have
+    them and say so."""
+    screen_, memo = seg([1, 2], 5, GIVEN), said(5, 20)
+    for matches, inputs in ((True, [1, 2, 3, 5]), (False, [1, 2, 3])):
+        ledger.summaries.clear()
+        [period] = material([screen_], [{**memo, "matches": matches}])
+        docs = [ledger.summarize(period), ledger.summarize(day_of(ledger))]
+        assert ("周五交报告" in period.prompt()) is matches and ("memo_prompt" in ledger.summaries[0]["inputs"]) is matches
+        assert all(numbers(x) == inputs and x.within({SCREEN, PHONE}) is matches for x in trace(ledger, docs).values())
+        assert affected(ledger, [5]) == lineage.Affected(tuple(sorted(docs))) if matches else set(affected(ledger, [5]).unresolved) == set(docs)
+    assert material([], [{**memo, "matches": False}]) == []            # nothing to write from
+    [half] = material([seg([1, 2], 35, GIVEN)], [{**said(5, 10), "matches": False}], start=at(30), offset=330)
+    assert not half.unmatched                                         # it belongs to the hour before
+
+
 def test_the_older_program_cannot_leave_its_text_with_the_inputs_of_another(ledger):
     """It writes a text again, changes the time of the row, and leaves the column it does not know. The hour and day written from that row do not trust it either."""
     described = ledger.describe("f1", [1, 2], GIVEN, images=[1])
@@ -627,6 +667,19 @@ def test_a_description_whose_record_does_not_fit_keeps_the_frames_of_its_row(led
     x = trace(ledger, [first])[first]
     assert [i.seq for i in x.inputs] == [1, 2] and {g.why for g in x.gaps} == {lineage.NOT_RECORDED} and not x.within({SCREEN})
     assert set(affected(ledger, [3]).unresolved) == {doc, first}
+
+
+@pytest.mark.parametrize("wrong", [3, 6, 910], ids=["the video record", "a frame of another segment", "no record"])
+def test_a_picture_is_of_a_frame_that_was_described(ledger, wrong):
+    """The column and inputs name the same wrong number, and the video record is still there. The hour and the day written from it say so too."""
+    for n, inputs in ((1, [1, 2, 3]), (wrong, [1, 2])):
+        ledger.descriptions.clear()
+        ledger.summaries.clear()
+        given = {**GIVEN, "images": [{**GIVEN["images"][0], "seq": n}]}
+        docs = [ledger.describe("f1", [1, 2], given, images=[n]), ledger.summarize(hour([seg([1, 2], 5, given)])), ledger.summarize(day_of(ledger))]
+        got, hit = trace(ledger, docs), affected(ledger, [3])
+        assert all(numbers(x) == inputs and x.within({SCREEN}) is (n == 1) for x in got.values()) and [i["seq"] for i in got[docs[0]].images] == ([1] if n == 1 else [])
+        assert (hit.made_from, set(hit.unresolved)) == ((tuple(sorted(docs)), set()) if n == 1 else ((), set(docs)))
 
 
 def test_a_description_from_text_alone_needs_no_file(ledger):
@@ -1499,6 +1552,21 @@ def test_what_a_step_rests_on_is_named_and_its_citations_are_a_list(ledger, basi
     step(ledger, 41, "e2/t1", {"line": "姓"}, basis="page", state="doing")
     x = trace(ledger, [E1, E2])
     assert x[E1].gaps == (Gap(lineage.UNCLEAR),) and x[E2].within({errand.SOURCE}) and affected(ledger, [7]).unresolved == {E1: x[E1].gaps}
+
+
+@pytest.mark.parametrize("listed", ["", " ", "、, "], ids=["empty", "a space", "only what stands between ids"])
+@pytest.mark.parametrize("basis", errand.LISTED)
+def test_a_box_that_lists_no_line_is_not_borne_out_by_a_number(ledger, basis, listed):
+    """It says that it rests on remembered lines and names none, which the gate refuses. The record it quotes by its number still counts. As something found it is enough."""
+    with pytest.raises(gate.Stop):
+        gate.numbered(listed)
+    step(ledger, 40, "e1/t1", found(7), basis=basis, source=listed)
+    step(ledger, 41, "e2/t1", found(7), basis="found", source=listed)
+    indexed(ledger, E1, E2)
+    x = trace(ledger, [E1, E2])
+    assert numbers(x[E1]) == [7, 40] and x[E1].gaps == (Gap(lineage.UNCLEAR),) and numbers(x[E2]) == [7, 41] and x[E2].within({errand.SOURCE, MAIL})
+    assert [p.lineage for p in pieces(ledger, [E1, E2])] == [x[E1], x[E1], x[E2], x[E2]]
+    assert affected(ledger, [7]).made_from == (E1, E2) and affected(ledger, [6]) == lineage.Affected(unresolved={E1: x[E1].gaps})
 
 
 READ = ["f1", ms(at(30)), ms(at(30))]
