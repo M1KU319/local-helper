@@ -442,7 +442,8 @@ def confirmed(cursor: Any, stream: str, claim: str, code: str) -> dict:
 def unbound(source: str, erased: Iterable[str], rules: authorization.Rules) -> list[str]:
     """哪些别的来源上有管不到 source 的限制：只限那个来源的删除（erased）；写明了不准它（拒绝、收回、过期）、source 却准的一项；
     对某台设备关着（Rules.closed：书签不给看、不让换）、source 却没关的。只照名字列，不猜谁和谁是同一个。"""
-    asked = {(a, p) for _, a, p in rules.decisions}
+    # * 不是一台设备、一个去处的编号：换成谁都没点名的那一个来问（""，没有这样的编号）。原样拿去问，撤了、过期的 * access * 就成了点名关着它
+    asked = {(a, "" if p == authorization.ANY else p) for _, a, p in rules.decisions}
 
     def open_here(s: str, activity: str, party: str) -> bool:
         said_no = (r := rules.refusal(s, activity, party)) and r.reason != "not_authorized" and not rules.refusal(source, activity, party)

@@ -324,8 +324,11 @@ def test_two_streams_with_one_kind_and_the_same_numbers(env, owner, tmp_path):
 @pytest.mark.unapproved
 @pytest.mark.parametrize("effect, expires", [(DENY, None), (REVOKE, None), (ALLOW, datetime(2026, 1, 1, tzinfo=timezone.utc))], ids=["denied", "withdrawn", "expired"])
 @pytest.mark.parametrize("every", [False, True], ids=["this device", "every device"])
-def test_a_new_id_does_not_reopen_a_closed_source(env, owner, tmp_path, effect, expires, every):
-    """Only collecting and keeping are allowed, for every source. The old one is closed to the device. About the new one nothing was said, so it would be open."""
+@pytest.mark.parametrize("general", [None, (REVOKE, None), (ALLOW, datetime(2026, 1, 1, tzinfo=timezone.utc))],
+                         ids=["nothing general", "general withdrawn", "general expired"])
+def test_a_new_id_does_not_reopen_a_closed_source(env, owner, tmp_path, effect, expires, every, general):
+    """Only collecting and keeping are allowed, for every source. The old one is closed to the device. About the new one nothing was said, so it would be open.
+    general: what is left of a decision about access for every source and every device. It closes nothing by itself."""
     f, third = library(tmp_path / "f", "2026-01-01", "a1"), "mac-a:browser:account-3"
     for activity in (COLLECT, RETAIN):
         decide(env, ANY, activity, HERE, ALLOW)
@@ -333,6 +336,9 @@ def test_a_new_id_does_not_reopen_a_closed_source(env, owner, tmp_path, effect, 
     start(owner, env.w, f, third, account="account-3")
     with env.pool.connection() as conn:
         authorization.decide(conn, SOURCE, ACCESS, ANY if every else collector(env), effect, expires)
+        if general:
+            authorization.decide(conn, ANY, ACCESS, ANY, *general)
+    decided, before = env.scalar("SELECT count(*) FROM permissions"), kept(env, SOURCE)
     with pytest.raises(UploadError, match="not_authorized"):
         collect(env.w, f)
     with pytest.raises(Pending) as e:
@@ -342,6 +348,9 @@ def test_a_new_id_does_not_reopen_a_closed_source(env, owner, tmp_path, effect, 
     assert entry(env, OTHER) is None and counts(collect(env.w, f, third, account="account-3")) == (0, 0, 0)
     owner(*e.value.ask, outside=(SOURCE,))
     assert counts(collect(env.w, f, OTHER)) == (1, 0, 0)
+    with pytest.raises(UploadError, match="not_authorized"):                       # the acknowledgement opens nothing: the old one is as closed as before
+        collect(env.w, f)
+    assert (env.scalar("SELECT count(*) FROM permissions"), kept(env, SOURCE)) == (decided, before)
 
 
 # ───────────── what JSON would turn into something else ─────────────

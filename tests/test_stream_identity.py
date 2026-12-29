@@ -1294,43 +1294,56 @@ def test_a_key_that_is_not_text_is_not_saved(ledger):
 
 # ───────────── a new source id next to one that is closed ─────────────
 
-NOW = datetime.now(timezone.utc)
+NOW, PAST = datetime.now(timezone.utc), datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
-@pytest.mark.parametrize("effect", [(DENY, None), (REVOKE, None), (ALLOW, NOW)], ids=["denied", "withdrawn", "expired"])
+@pytest.mark.parametrize("general", [None, (REVOKE, None), (ALLOW, PAST)], ids=["nothing general", "general withdrawn", "general expired"])
+@pytest.mark.parametrize("effect", [(DENY, None), (REVOKE, None), (ALLOW, PAST)], ids=["denied", "withdrawn", "expired"])
 @pytest.mark.parametrize("party", ["device-a", ANY])
-def test_a_new_id_does_not_reopen_a_closed_source(ledger, tmp_path, effect, party):
-    """Collecting is allowed for every source. The old one is closed to the device; about the new one nothing was said, so it would be open."""
-    c, f = ledger.client(), library(tmp_path / "f", "2026-01-01", "a1")
+def test_a_new_id_does_not_reopen_a_closed_source(ledger, tmp_path, effect, party, general):
+    """Collecting is allowed for every source. The old one is closed to the device; about the new one nothing was said, so it would be open.
+    party *: no decision names the device. general: what is left of a decision for every source and every device. It closes nothing by itself."""
+    c, f, third = ledger.client(), library(tmp_path / "f", "2026-01-01", "a1"), "mac-a:browser:account-3"
     start(ledger.confirm, c, f)
-    ledger.decisions[(SOURCE, ACCESS, party)] = effect
-    with pytest.raises(UploadError):
+    start(ledger.confirm, c, f, third, account="account-3")
+    ledger.decisions |= {(SOURCE, ACCESS, party): effect} | ({(ANY, ACCESS, ANY): general} if general else {})
+    decided, kept = dict(ledger.decisions), json.dumps(ledger.cursors[SOURCE])
+    with pytest.raises(UploadError, match="not_authorized"):
         collect(c, f)
     ask = pending(ledger, c, f, "没有收过", source=OTHER, claim="new-source")
-    with pytest.raises(ValueError, match=SOURCE):
-        ledger.confirm(*ask)
-    pending(ledger, c, f, "没有收过", source=OTHER, claim="new-source")
-    assert OTHER not in ledger.cursors
+    for outside in ((), (third,)):                                                 # not acknowledged, or another one was
+        with pytest.raises(ValueError, match=SOURCE):
+            ledger.confirm(*ask, outside=outside)
+    assert pending(ledger, c, f, "没有收过", source=OTHER, claim="new-source") == ask and OTHER not in ledger.cursors
+    sql(f, f"INSERT INTO history (t, title) VALUES ({T + 60_000}, 'a2')")
+    assert counts(collect(c, f, third, account="account-3")) == (1, 0, 0)          # a source that has nothing to do with it goes on
+
     ledger.confirm(*ask, outside=(SOURCE,))
-    assert counts(collect(c, f, OTHER)) == (1, 0, 0)
+    assert counts(collect(c, f, OTHER)) == (2, 0, 0) and counts(collect(c, f, OTHER)) == (0, 0, 0)
+    with pytest.raises(UploadError, match="not_authorized"):                       # the acknowledgement opens nothing: the old one is as closed as before
+        collect(c, f)
+    assert (ledger.decisions, json.dumps(ledger.cursors[SOURCE])) == (decided, kept)
 
 
 def test_which_closed_sources_are_named():
-    """What `Rules.closed` says decides, for every device a decision names."""
-    old, new, a = "s:old", "s:new", "device-a"
+    """What `Rules.closed` says decides, for every device a decision names and for one that none names.
+    A decision for every source and every device that was withdrawn or ran out closes nothing, so with it every answer stays the same."""
+    old, new, a, every = "s:old", "s:new", "device-a", (ANY, ACCESS, ANY)
     base = {(ANY, x, HERE): (ALLOW, None) for x in (COLLECT, RETAIN)}
-    named = lambda more: ingest.unbound(new, [], Rules(NOW, base | more, {}))
     no = (DENY, None), (REVOKE, None), (ALLOW, NOW)
-    for effect in no:
-        for party in (a, ANY):
-            assert named({(old, ACCESS, party): effect}) == [old]
-            assert named({(old, ACCESS, party): effect, (new, ACCESS, party): (DENY, None)}) == []           # the new one is closed as well
-        assert named({(ANY, ACCESS, a): effect}) == []                                                      # for every source: it holds for the new one too
-        assert named({(old, ACCESS, ANY): effect, (new, ACCESS, a): (DENY, None)}) == [old]                  # closed to one device only
-    assert named({(old, ACCESS, ANY): (REVOKE, None), (old, ACCESS, a): (ALLOW, None)}) == [old]             # still closed to all the others
-    assert named({(ANY, ACCESS, ANY): (DENY, None), (old, ACCESS, a): (DENY, None)}) == []
-    assert named({(ANY, ACCESS, ANY): (REVOKE, None)}) == named({(old, ACCESS, a): (ALLOW, None)}) == named({}) == []
-    assert named({(old, ACCESS, a): (DENY, None), ("s:third", ACCESS, a): (ALLOW, None), ("s:fourth", RETAIN, HERE): (REVOKE, None)}) == ["s:fourth", old]
+    for general in ({}, {every: (REVOKE, None)}, {every: (ALLOW, NOW)}):
+        named = lambda more: ingest.unbound(new, [], Rules(NOW, base | general | more, {}))
+        for effect in no:
+            for party in (a, ANY):
+                assert named({(old, ACCESS, party): effect}) == [old]
+                assert named({(old, ACCESS, party): effect, (new, ACCESS, party): (DENY, None)}) == []       # the new one is closed as well
+                assert named({(old, ACCESS, party): effect, every: (DENY, None)}) == []                     # so is every source
+            assert named({(ANY, ACCESS, a): effect}) == []                                                  # for every source: it holds for the new one too
+            for source in (new, ANY):
+                assert named({(old, ACCESS, ANY): effect, (source, ACCESS, a): (DENY, None)}) == [old]       # the new one is closed to one device only
+        assert named({(old, ACCESS, ANY): (REVOKE, None), (old, ACCESS, a): (ALLOW, None)}) == [old]         # still closed to all the others
+        assert named({(old, ACCESS, a): (ALLOW, None)}) == named({}) == []
+        assert named({(old, ACCESS, a): (DENY, None), ("s:third", ACCESS, a): (ALLOW, None), ("s:fourth", RETAIN, HERE): (REVOKE, None)}) == ["s:fourth", old]
 
 
 # ───────────── the mail collector ─────────────
