@@ -2,7 +2,8 @@
 
 书签说的是“编号不大于它的，每一个都有着落”：收进了总账，或者问过、那头已经没有了。编号中间有空号是正常的。
 一个没搬成，分三种：
-  · 断了（连不上、断在半路、令牌不对、这个来源不让收）：重新问那头一声就知道，这一轮到此为止，书签还在原处，等会儿从那儿再来。
+  · 断了（连不上、断在半路、令牌不对）：重新问那头一声就知道，这一轮到此为止，书签还在原处，等会儿从那儿再来。
+    总账整批不收、和哪一条没关系的（refused_whole）也到此为止：什么都不再写，连停住了也不记。
   · 它自己坏了（那头还在，别的都成，就它不成）：记进 stuck，书签停在它前面，后面的照搬，看到哪儿了记在 ahead。
     每一轮再试它们，搬成了就划掉。那头先把它删了：划掉，说一声，记进 lost——它丢了，和搬成了不是一回事。
   · 一页里一个都没成，说不准是谁的毛病：先往后看，后面有成的，就是它们自己坏了。连着 PAGES 页都没有，看这张表现在最后的一页：
@@ -94,21 +95,27 @@ class Mark:
         return replace(self, lost={"n": self.lost.get("n", 0) + n, "last": last, "why": why, "day": str(date.today())})
 
 
-def withheld(e: Exception) -> bool:
-    """总账不许收这个来源（403，docs/authorization.md）：和哪一条没关系，一个一个来也一样。书签不动，这一轮到此为止。"""
-    return isinstance(e, UploadError) and e.status == 403
+def refused_whole(e: Exception) -> bool:
+    """总账整批不收，和里面哪一条没关系（docs/collector-contract.md 第 10 节）：这个来源不让收（403），书签不让这样换（409），
+    批次头不对（422，不对的是第 1 行：Client.upload 的第 1 行总是批次头）。拆开、换个样子再送就是绕过它：原样抛，这一轮到此为止。
+    某一条不对、缺文件、这批太大的不算：照旧一个一个来。"""
+    if not isinstance(e, UploadError):
+        return False
+    body = e.body if isinstance(e.body, dict) else {}
+    return (e.status == 403 or e.bookmark_changed or (e.status, body.get("error")) == (409, "bookmark_protected")
+            or (e.status, body.get("error")) == (422, "bad_batch") and any(b["line"] == 1 for b in body.get("bad", [])))
 
 
 def each(rows: dict[int, Any], do: Callable[[dict[int, Any]], dict], alive: Callable[[], object]) -> dict[int, Any]:
     """rows 一起做：do(rows) → {编号: 结果}，每一个都要有结果。不成就先问那头还在不在（不在由 alive 抛出去），
-    在就一个一个做，坏的那一个的结果是它的错（Exception）。它是什么错都可能，所以这里什么错都接，只有整个来源不让收的（withheld）原样抛。"""
+    在就一个一个做，坏的那一个的结果是它的错（Exception）。它是什么错都可能，所以这里什么错都接，只有总账整批不收的（refused_whole）原样抛。"""
     if not rows:
         return {}
     try:
         got = do(rows)
         return {i: got[i] for i in rows}
     except Exception as e:  # noqa: BLE001
-        if withheld(e):
+        if refused_whole(e):
             raise
         alive()
         if len(rows) == 1:
@@ -150,13 +157,14 @@ def last_page(after: Callable[[int], dict[int, Any]], at: int) -> dict[int, Any]
 
 def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], again: Callable[[int], dict[int, Any]],
           take: Callable[[dict[int, Any]], dict[int, Moved | Exception]],
-          upload: Callable[[list[dict], dict, Mark | None], int], alive: Callable[[], object], ledger: Callable[[], object],
+          upload: Callable[[list[dict], dict, Mark], int], alive: Callable[[], object], ledger: Callable[[], object],
           first: Callable[[], int | None] | None = None) -> int:
     """把 mark 之后的行一页一页搬完，返回新增几条。停住了：记进书签，抛 NotNow。
 
     after(编号)：编号大于它的一页，按编号从小到大，{编号: 行}，没有了是空的。again(编号)：这一行，那头没有了是空的。
     take(行)：→ {编号: Moved，或者为什么没成}。alive()：那头不在了就抛错；ledger()：总账不在了就抛错。
-    upload(记录, 文件, 书签)：书签和这批记录同时生效，返回新增几条；书签是 None 就只传记录。
+    upload(记录, 文件, 书签)：书签和这批记录同时生效，返回新增几条。每一次都带着书签，还不该动的带原来的：
+      总账不让换这个书签，就一条也收不进去，不会先收了几条、最后才说书签不行。
     first()：那头现在最早的编号，一个都没有是 None。只有从旧的删起、中间空着的编号就是删掉了的，才给。"""
     new = 0
     known = first is None or not mark.fresh         # 知不知道从第几个起归这里管
@@ -176,22 +184,22 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
         good = {i: r for i, r in got.items() if i not in bad and r and r[0]}
         ok = False
         if good:
-            to = then(bad, gone, True)
+            to = then(bad, gone, True) or mark
             try:
                 new += upload([r for recs, _ in good.values() for r in recs],
                               {sha: b for _, blobs in good.values() for sha, b in blobs.items()}, to)
-                mark = to or mark
+                mark = to
                 return bad, gone, True
             except Exception as e:  # noqa: BLE001  这一批太大，或者里面有一条总账不收：一个一个来
-                if withheld(e):
+                if refused_whole(e):
                     raise
                 ledger()                            # 总账断了，由这一句抛出去
             for i, (recs, blobs) in good.items():
                 try:
-                    new += upload(recs, blobs, None)
+                    new += upload(recs, blobs, mark)
                     ok = True
                 except Exception as e:  # noqa: BLE001
-                    if withheld(e):
+                    if refused_whole(e):
                         raise
                     ledger()
                     bad[i] = said(e)
@@ -268,6 +276,8 @@ def drain(mark: Mark, *, what: str, after: Callable[[int], dict[int, Any]], agai
         retry()
         halted = onward()
     except Exception as e:  # noqa: BLE001
+        if refused_whole(e):            # 停住了也是写在书签里的，一样不收
+            raise
         alive()                         # 那头断了、令牌不对：由这一句抛出去，这一轮到此为止
         halted = mark.halt(mark.ahead + 1, said(e), **({} if known else {"fresh": True}))
     save(halted or replace(mark, down={}))

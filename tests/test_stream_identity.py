@@ -22,12 +22,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from collectors import imap_mail, streams
+from collectors import imap_mail, screenpipe, streams
 from collectors.drain import NotNow
 from collectors.streams import Found, Pending, open_stream
 from local_helper import ingest, query
 from local_helper.authorization import ACCESS, ALLOW, ANY, COLLECT, DENY, DISCLOSE, HERE, RETAIN, REVOKE, Rules
-from local_helper.client import Client, UploadError, bookmark_version
+from local_helper.client import Client, UploadError, bookmark_version, saved_bookmark
 from local_helper.erase import Scope
 from local_helper.ingest import CLAIMS, CONDITIONAL, CONFIRMED
 
@@ -1202,9 +1202,9 @@ CONTEXTS = {**{f"precision {n}": decimal.Context(prec=n) for n in (1, 6, 60)},
             "every trap": decimal.Context(prec=6, Emin=0, Emax=0, traps=list(decimal.getcontext().traps))}
 
 
-def opened(confirm, client: Client, name: str = "history", born: str = A) -> streams.Stream:
+def opened(confirm, client: Client, name: str = "history", born: str = A, source: str = SOURCE) -> streams.Stream:
     """The stream of a library that can prove every position. The owner confirms what it asks."""
-    again = lambda: open_stream(client, SOURCE, name, Found("account-1", born, lambda _: True), DAY)
+    again = lambda: open_stream(client, source, name, Found("account-1", born, lambda _: True), DAY)
     try:
         return again()
     except Pending as e:
@@ -1498,6 +1498,194 @@ def test_limit_a_mail_source_changed_on_purpose(ledger, mail, monkeypatch):
     monkeypatch.setattr(Mailbox, "mails", {i: b"Subject: bob %d\r\nDate: Mon, 07 Dec 2026 10:00:00 +0000\r\n\r\nx\r\n" % i for i in (1, 2, 3)})
     mail("bob@example.test", "mail:one")                                           # another mailbox under a used id: read from the other one's position
     assert subjects(ledger)["mail:one"] == ["bob 3", "kept"]
+
+
+# ───────────── collectors from before the protection, on a source that has a protected stream ─────────────
+
+SHARED = "mail:synthetic"
+LATER = b"Subject: later\r\nDate: Tue, 08 Dec 2026 10:00:00 +0000\r\n\r\nlater\r\n"
+
+
+def stored(ledger: Ledger) -> dict:
+    """Everything a refused batch must leave as it was."""
+    return {"bookmarks": json.dumps(ledger.cursors), "records": sorted((*k, len(v)) for k, v in ledger.rows.items()),
+            "batches": len(ledger.receipts), "files": set(ledger.files)}
+
+
+def arriving(ledger: Ledger, monkeypatch) -> list[tuple[dict | None, int]]:
+    """Every batch that arrives from now on, also a refused one: its bookmarks and how many records it has."""
+    seen, accept = [], ledger.accept
+
+    def look(raw: bytes, device: str) -> httpx.Response:
+        head, *rest = ingest._decompress(raw, None)[0].strip().split(b"\n")
+        seen.append((json.loads(head).get("cursors"), len(rest)))
+        return accept(raw, device)
+    monkeypatch.setattr(ledger, "accept", look)
+    return seen
+
+
+def box(last: int, name: str = "INBOX", **more) -> dict:
+    return {"mailboxes": {name: {"uidvalidity": 7, "last_uid": last, **more}}}
+
+
+def test_the_mail_collector_stops_at_a_protected_bookmark(ledger, mail, monkeypatch):
+    """It knows only its own entry, so its bookmark drops the other one. The mail was sent again without a bookmark, and stored."""
+    c = ledger.client()
+    mail(ADA, SHARED)
+    opened(ledger.confirm, c, "inbound", source=SHARED).save([], {"id": 1})
+    monkeypatch.setattr(Mailbox, "mails", {**Mailbox.mails, 3: LATER})
+    before, sent = stored(ledger), arriving(ledger, monkeypatch)
+    for _ in range(2):                                                             # started again: the same
+        with pytest.raises(UploadError) as e:
+            mail(ADA, SHARED)
+        assert (e.value.status, e.value.body) == (409, {"error": "bookmark_protected", "sources": [SHARED]})
+        assert sent == [({SHARED: box(3)}, 1)] and stored(ledger) == before        # one batch: no second one without the bookmark, none with `down`
+        sent.clear()
+
+    mail("bob@example.test", "mail:bob")                                           # the same mailbox under a source without a protected stream
+    assert subjects(ledger) == {SHARED: ["kept", "secret"], "mail:bob": ["kept", "later", "secret"]} and ledger.cursors["mail:bob"] == box(3)
+
+    # the protection ends on purpose: the mail goes on where it stood, and nothing was skipped
+    c.upload([], cursors={SHARED: box(2)}, if_cursors={SHARED: bookmark_version(c.exchange([SHARED]), SHARED)})
+    mail(ADA, SHARED)
+    assert subjects(ledger)[SHARED] == ["kept", "later", "secret"] and ledger.cursors[SHARED] == box(3)
+
+
+def test_the_mail_collector_stops_at_a_refused_header(ledger, mail, monkeypatch):
+    """A folder with the name of the owner's answer. The header is refused, whatever mail is in it."""
+    folders = {'"INBOX"': Mailbox.mails, f'"{CONFIRMED}"': {1: LATER}, '"Confirmed"': {1: LATER}}
+
+    def select(self, mailbox, readonly):
+        self.mails = folders[mailbox]
+        return "OK", [b"1"]
+    monkeypatch.setattr(Mailbox, "select", select)
+    mail(ADA, SHARED)
+    before, sent = stored(ledger), arriving(ledger, monkeypatch)
+    monkeypatch.setenv("IMAP_MAILBOXES", f"INBOX,{CONFIRMED}")
+    with pytest.raises(UploadError) as e:
+        mail(ADA, SHARED)
+    assert (e.value.status, e.value.body["error"], [b["line"] for b in e.value.body["bad"]]) == (422, "bad_batch", [1])
+    assert sent == [({SHARED: {"mailboxes": {**box(2)["mailboxes"], **box(1, CONFIRMED)["mailboxes"]}}}, 1)]
+    # The file goes ahead of its batch, and only a 403 or a 409 takes it back. No record uses it, so it goes with the daily sweep (docs/删除.md)
+    after = stored(ledger)
+    assert after.pop("files") - before.pop("files") <= {hashlib.sha256(LATER).hexdigest()} and after == before
+
+    monkeypatch.setenv("IMAP_MAILBOXES", "INBOX,Confirmed")                        # the folder has another name now
+    mail(ADA, SHARED)
+    assert subjects(ledger) == {SHARED: ["kept", "later", "secret"]}
+    assert ledger.cursors[SHARED] == {"mailboxes": {**box(2)["mailboxes"], **box(1, "Confirmed")["mailboxes"]}}
+
+
+def test_another_refusal_does_not_hide_a_protected_bookmark(ledger, mail, monkeypatch):
+    """The server reads the records before it compares the bookmark. A mail it refuses made the page go one by one, without the bookmark."""
+    c = ledger.client()
+    mail(ADA, SHARED)
+    opened(ledger.confirm, c, "inbound", source=SHARED).save([], {"id": 1})
+    huge = b"Subject: huge\r\nTo: " + b"a@example.test, " * 40_000 + b"b@example.test\r\n\r\nx\r\n"
+    monkeypatch.setattr(Mailbox, "mails", {**Mailbox.mails, 3: LATER, 4: huge, 5: LATER.replace(b"later", b"last")})
+    before, sent = stored(ledger), arriving(ledger, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(imap_mail, "MAX_PAYLOAD_BYTES", 10**9)                           # the collector believes that it fits
+        with pytest.raises(UploadError, match="bookmark_protected"):
+            mail(ADA, SHARED)
+        assert sent == [({SHARED: box(5)}, 3), ({SHARED: box(2)}, 1)]              # the page, then the first mail with the bookmark as it stands
+        after = stored(ledger)
+        assert {k: after[k] for k in ("bookmarks", "records", "batches")} == {k: before[k] for k in ("bookmarks", "records", "batches")}
+
+        mail("bob@example.test", "mail:bob")                                       # without a protected stream only that one mail waits
+        assert subjects(ledger)["mail:bob"] == ["kept", "last", "later", "secret"]
+        entry = ledger.cursors["mail:bob"]["mailboxes"]["INBOX"]
+        assert (entry["last_uid"], entry["ahead"], list(entry["stuck"])) == (3, 5, ["4"]) and "payload 太大" in entry["stuck"]["4"]
+    mail("bob@example.test", "mail:bob")
+    assert "huge" in subjects(ledger)["mail:bob"] and ledger.cursors["mail:bob"] == box(5)
+
+
+@pytest.mark.parametrize("why", ["missing file", "too large"])
+def test_a_page_that_only_needs_another_delivery_is_not_stopped(ledger, mail, monkeypatch, why):
+    """The answers 409 and 422 also stand for these two. Every mail arrives, and none is called bad."""
+    if why == "too large":
+        to = b", ".join(b"a%d@example.test" % i for i in range(15_000))
+        monkeypatch.setattr(Mailbox, "mails", {i: b"Subject: %d\r\nTo: %s\r\n\r\nx\r\n" % (i, to) for i in range(1, 21)})
+    else:
+        ledger.before_put = lambda: ledger.files.clear()                           # after the server was asked which files it has
+    sent = arriving(ledger, monkeypatch)
+    mail(ADA, SHARED)
+    n = len(Mailbox.mails)
+    assert sent == [({SHARED: box(n)}, n), *[({SHARED: box(0)}, 1)] * n, ({SHARED: box(n)}, 0)]
+    assert len(subjects(ledger)[SHARED]) == n and len(ledger.files) == n and ledger.cursors[SHARED] == box(n)
+
+
+class Screen:
+    """What one round asks of Screenpipe. Only the table display_layout has rows."""
+
+    def __init__(self) -> None:
+        self.rows, self.off = [], False
+        self.http = httpx.Client(base_url="http://screenpipe.invalid", transport=httpx.MockTransport(self.answer))
+
+    def add(self) -> None:
+        self.rows.append({"id": len(self.rows) + 1, "timestamp": f"2026-12-09T10:0{len(self.rows)}:00+00:00", "reason": "invented", "layout_json": "[]"})
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if self.off:
+            return httpx.Response(503)
+        query = json.loads(request.content)["query"]
+        if "_sqlx_migrations" in query:
+            return httpx.Response(200, json=[{"born": "2026-12-08"}])
+        if "min(id)" in query:
+            return httpx.Response(200, json=[{"id": 1 if "display_layout" in query and self.rows else None}])
+        past = int(query.partition("id > ")[2].split()[0]) if "FROM display_layout" in query else len(self.rows)
+        return httpx.Response(200, json=self.rows[past:])
+
+
+def test_screenpipe_stops_when_a_protected_bookmark_moved_under_it(ledger, monkeypatch):
+    """It passes on the entries it does not know, so a protected stream next to it is no trouble, unless that stream moves while Screenpipe sends."""
+    c, sp, source = ledger.client(), Screen(), screenpipe.SOURCE
+
+    def slept(_seconds):
+        raise Slept
+    monkeypatch.setattr(screenpipe.time, "sleep", slept)
+
+    def inbound(n: int) -> None:
+        opened(ledger.confirm, c, "inbound", source=source).save([], {"id": n})
+
+    def delivered(rows: int, position: int) -> bool:
+        cursor = ledger.cursors[source]
+        return sum(k[0] == source for k in ledger.rows) == cursor["display_layout_id"] == rows and cursor["inbound"]["id"] == position
+
+    def one_round() -> None:
+        with pytest.raises(Slept):
+            screenpipe.run(sp.http, c)
+
+    def overtaken(n: int) -> None:
+        """The other stream moves to n while a batch is on its way. That batch is the last one, and leaves nothing."""
+        then, puts = [], ledger.puts
+        ledger.before_put = lambda: (inbound(n), then.append(stored(ledger)))
+        with pytest.raises(UploadError) as e:
+            screenpipe.run(sp.http, c)
+        assert e.value.body == {"error": "bookmark_protected", "sources": [source]}
+        assert stored(ledger) == then[0] and ledger.puts == puts + 2               # the other stream's batch, and one of Screenpipe
+
+    sp.add()
+    one_round()
+    inbound(1)
+    sp.add()
+    one_round()
+    assert delivered(2, 1)
+    sp.add()
+    overtaken(2)                                                                   # a page of a table
+    assert delivered(2, 2)
+    one_round()                                                                    # started again: reads the bookmark and goes on
+    assert delivered(3, 2) and "late" not in ledger.cursors[source]
+
+    sp.off = True
+    overtaken(3)                                                                   # the note that Screenpipe does not answer
+    one_round()
+    assert delivered(3, 3) and "503" in ledger.cursors[source]["late"][screenpipe.WHOLE]["down"]["why"]
+    sp.off = False
+    sp.add()
+    one_round()
+    assert delivered(4, 3) and "late" not in ledger.cursors[source]
+    assert saved_bookmark(c.exchange([source]), source)["inbound"]["conditional"] is True
 
 
 # ───────────── misuse ─────────────

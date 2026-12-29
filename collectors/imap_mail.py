@@ -235,9 +235,7 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
             if now != validity:
                 raise NotNow("文件夹刚被重建") from None
 
-    def upload(recs: list[dict], blobs: dict, mark: Mark | None) -> int:
-        if mark is None:
-            return client.upload(recs, blobs)["new"]
+    def upload(recs: list[dict], blobs: dict, mark: Mark) -> int:
         # 书签和这批记录在服务器上同时生效：要么都记下，要么都没记
         box = {"uidvalidity": validity, "last_uid": mark.done, **mark.more(), **({"lost": mark.lost} if mark.lost else {})}
         new = client.upload(recs, blobs, cursors={source: {"mailboxes": {**boxes, mailbox: box}}})["new"]

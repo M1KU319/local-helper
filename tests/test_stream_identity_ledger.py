@@ -17,9 +17,11 @@ from pathlib import Path
 import pytest
 from conftest import DSN
 from test_collector_contract import bookmark, collector, decide, entry, kept, of_status, rows
-from test_stream_identity import (CONTEXTS, DAY, LOSSY, NOT_TEXT, OTHER, SOURCE, A, B, T, clear, collect, counts, item, left, library, opened, reuse, sql,
-                                  start)
+from test_mail_collector import FakeImap
+from test_stream_identity import (CONTEXTS, DAY, LATER, LOSSY, NOT_TEXT, OTHER, SHARED, SOURCE, A, B, T, clear, collect, counts, item, left, library, opened,
+                                  reuse, sql, start)
 
+from collectors.imap_mail import sync_mailbox
 from collectors.streams import Found, Pending, open_stream
 from local_helper import auth, authorization, cli, erase, ingest
 from local_helper.authorization import ACCESS, ALLOW, ANY, COLLECT, DENY, DISCLOSE, HERE, RETAIN, REVOKE
@@ -75,10 +77,10 @@ def overtaken(env, hook) -> Overtaken:
     return c
 
 
-def held(env) -> tuple:
+def held(env, source: str = SOURCE) -> tuple:
     """Everything a refused batch must leave as it was."""
     root = Path(env.ctx.blobs.root)
-    return (rows(env, SOURCE), kept(env, SOURCE), env.scalar("SELECT count(*) FROM batches"), env.scalar("SELECT array_agg(sha256 ORDER BY sha256) FROM blobs"),
+    return (rows(env, source), kept(env, source), env.scalar("SELECT count(*) FROM batches"), env.scalar("SELECT array_agg(sha256 ORDER BY sha256) FROM blobs"),
             sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()))
 
 
@@ -500,6 +502,30 @@ def test_a_protected_stream_is_not_replaced_without_a_condition(env, owner, tmp_
     assert bookmark(env, "mac:legacy") == {"tasks": {"id": 3}} and positions(env) == {"history": 2, "tasks": 1}
     clear(env.w)                                                                   # on purpose
     assert entry(env, SOURCE)["cursor"] is None and counts(start(owner, env.w, f)) == (0, 2, 0)
+
+
+@pytest.mark.parametrize("folder, status, error", [("INBOX", 409, "bookmark_protected"), (ingest.CONFIRMED, 422, "bad_batch")])
+def test_the_mail_collector_stores_nothing_behind_a_refused_bookmark(env, owner, folder, status, error):
+    """A collector from before the protection. The mail was sent again without the bookmark, and stored."""
+    first, boxes = LATER.replace(b"later", b"first"), {}
+    assert sync_mailbox(FakeImap({1: first}), env.w, SHARED, "INBOX", boxes) == 1
+    if status == 409:
+        opened(owner, env.w, "inbound", source=SHARED).save([], {"id": 1})
+    before, was, imap = held(env, SHARED), json.dumps(boxes), FakeImap({1: first, 2: LATER})
+    with pytest.raises(UploadError) as e:
+        sync_mailbox(imap, env.w, SHARED, folder, boxes)
+    assert (e.value.status, e.value.body["error"]) == (status, error) and json.dumps(boxes) == was
+    after = held(env, SHARED)
+    if status == 409:
+        assert after == before
+    else:                                                                          # the file went ahead of its batch; no record uses it (sweep_unused)
+        assert after[:3] == before[:3] and set(after[3]) - set(before[3]) <= {hashlib.sha256(LATER).hexdigest()}
+
+    if status == 409:                                                              # the protection ends on purpose
+        env.w.upload([], cursors={SHARED: {"mailboxes": boxes}}, if_cursors={SHARED: bookmark_version(env.w.exchange([SHARED]), SHARED)})
+    name = "INBOX" if status == 409 else "Confirmed"                               # or the folder gets another name
+    assert sync_mailbox(imap, env.w, SHARED, name, boxes) == 1
+    assert len(rows(env, SHARED)) == 2 and bookmark(env, SHARED) == {"mailboxes": boxes} and boxes[name] == {"uidvalidity": 7, "last_uid": 2}
 
 
 def test_the_collector_may_change_nested_state_in_place(env, owner, tmp_path):
