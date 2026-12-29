@@ -20,7 +20,7 @@ from local_helper.lineage import Gap, affected, earlier, pieces, trace
 from local_helper.projections import describe, errand, screen, summary, vectors, voice
 from local_helper.projections.screen_video import VIDEO
 from local_helper.secretary import AUDIT_TYPED, CHECKLIST, FACT, HABIT, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE as SECRETARY, consent
-from local_helper.secretary.ledger import ms
+from local_helper.secretary.ledger import memory_entry, ms
 
 SCREEN, PHONE, MAIL = "mac:screen", "iphone:voice", "mail:me@example.com"
 T = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
@@ -144,7 +144,7 @@ class Ledger:
     # ── outputs ──
 
     def segment(self, ext_id: str, frames: list[int]) -> tuple:
-        self.segments.append({"source_id": SCREEN, "ext_id": ext_id, "frame_seqs": frames})
+        self.segments.append({"source_id": SCREEN, "ext_id": ext_id, "frame_seqs": frames, "t_start": self.records[frames[0]]["t_event"], "t_end": self.records[frames[-1]]["t_event"]})
         return SCREEN, screen.SEGMENT, ext_id
 
     def describe(self, ext_id: str, frames: list[int], inputs: dict | None, images=()) -> tuple:
@@ -167,6 +167,11 @@ class Ledger:
     def index(self, doc: tuple, seq: int, tab: str = "search_docs", part: int = 0, text: str | None = "x", made_by: str | None = None) -> None:
         self.rows.append({"tab": tab, "source_id": doc[0], "kind": doc[1], "ext_id": doc[2], "part": part, "record_seq": seq, "t_event": T, "text": text,
                           "text_sha256": sha256(text.encode()).hexdigest() if tab == "chunks" else None, "made_by": made_by})
+
+
+def holding(*names: str) -> dict:
+    """What a video record says of the frames in its file."""
+    return {"frames": [{"ext_id": x, "offset_index": i} for i, x in enumerate(names)]}
 
 
 def seg(frames: list[int], start: float, given: dict | None, what: str | None = "写代码") -> dict:
@@ -194,7 +199,7 @@ def ledger() -> Ledger:
     x = Ledger()
     x.add(1, SCREEN, screen.FRAME, "f1", at(5))
     x.add(2, SCREEN, screen.FRAME, "f2", at(5.5))
-    x.add(3, SCREEN, VIDEO, "v1", at(5), end=at(5.5), files=["mp4-1"])
+    x.add(3, SCREEN, VIDEO, "v1", at(5), end=at(5.5), payload=holding("f1", "f2"), files=["mp4-1"])
     x.add(4, PHONE, voice.MEMO, "m1", at(20), files=["audio-old"])
     x.add(5, PHONE, voice.MEMO, "m1", at(20), files=["audio"])
     x.add(6, SCREEN, screen.FRAME, "f6", at(65))
@@ -356,6 +361,37 @@ def test_the_time_of_a_video_record_is_not_held_against_it(ledger):
     ledger.records[3].update(t_event=at(-200), t_end=at(-200))
     described, first = ledger.describe("f1", [1, 2], GIVEN, images=[1]), ledger.summarize(hour([seg([1, 2], 5, GIVEN)], [said(5, 20)]))
     assert all(x.complete and 3 in numbers(x) for x in trace(ledger, [described, first, ledger.summarize(day_of(ledger))]).values())
+
+
+HELD = {"its frames": holding("f1", "f2"), "no list of them": {}, "a list that is none": {"frames": None}, "frames nobody has": holding("f99")}
+
+
+@pytest.mark.parametrize("held", HELD.values(), ids=HELD)
+@pytest.mark.parametrize("minutes", [5, -200, -3000, 65])
+def test_a_video_record_counts_at_the_time_of_its_frames(ledger, minutes, held):
+    """Texts from before 037 do not say which file their pictures came from. When the collector says the file was made rules nothing out. The frames it holds do, if they are known."""
+    ledger.records[3].update(t_event=at(minutes), t_end=at(minutes), payload=held)
+    ledger.add(8, SCREEN, VIDEO, "v8", at(5), end=at(5.5), payload=holding("f6"))                          # its time is that of the first two frames, and it holds another
+    ledger.add(9, "other:screen", VIDEO, "v9", at(5), end=at(5.5), payload=holding("f1", "f2"))
+    first = [ledger.describe("f1", [1, 2], None, images=[1]), ledger.summarize(hour([seg([1, 2], 5, None)]), inputs=None)]
+    second = [ledger.describe("f6", [6], None, images=[6]), ledger.summarize(hour([seg([6], 90, None)], start=at(90)), inputs=None)]      # the hour is not about f6
+    day = ledger.summarize(day_of(ledger), inputs=None)
+    used = ledger.remember(30, HABIT, "h", consent.pack({source(describe.DESCRIPTION, 1, at(5))}))          # it does not say which file either
+    text = ledger.describe("f2", [2], None)                           # written without a picture
+    hit = affected(ledger, [3])
+    assert hit.made_from == () and not hit.settled and set(hit.unresolved) == {*first, day, used, *([] if held == HELD["its frames"] else second)}
+    assert set(affected(ledger, [8]).unresolved) == {second[0], day, first[1]}         # f6 is within ten minutes of the first hour: its last segment can go on that long
+    assert text not in {*hit.unresolved, *affected(ledger, [9]).unresolved} and not {first[0], second[0], used} & set(affected(ledger, [9]).unresolved)
+    ledger.descriptions[0]["inputs"] = stored(GIVEN)                  # once it is known, it is known
+    assert affected(ledger, [3]).made_from == (first[0],)
+
+
+def test_the_time_of_an_erased_video_record_is_open(ledger):
+    """What it held went with its content. Only the screen it was from is left."""
+    doc, whole = ledger.describe("f1", [1, 2], None, images=[1]), ledger.describe("f6", [6], describe.inputs([6]))
+    ledger.records[3].update(t_event=at(-3000), t_end=at(-3000), payload={}, erased=True)
+    ledger.add(9, "other:screen", VIDEO, "v9", at(5), erased=True)
+    assert list(affected(ledger, [3]).unresolved) == [doc] and affected(ledger, [9]) == lineage.Affected() and trace(ledger, [whole])[whole].within({SCREEN})
 
 
 @pytest.mark.parametrize("seen", [False, True], ids=["no frame of that screen", "a frame of that screen"])
@@ -580,9 +616,10 @@ def test_a_description_whose_record_does_not_fit_keeps_the_frames_of_its_row(led
     x = trace(ledger, [doc])[doc]
     assert [i.seq for i in x.inputs] == [1, 2] and {g.why for g in x.gaps} == {lineage.NOT_RECORDED} and not x.within({SCREEN})
     assert list(affected(ledger, [3]).unresolved) == [doc]
-    ledger.add(9, SCREEN, VIDEO, "v9", at(40), end=at(41))
-    ledger.add(10, "other:screen", VIDEO, "v1", at(5), end=at(6))
-    assert affected(ledger, [9, 10]) == lineage.Affected()            # another time, another source: ruled out
+    ledger.add(9, SCREEN, VIDEO, "v9", at(5), end=at(6), payload=holding("f13"))
+    ledger.add(10, "other:screen", VIDEO, "v1", at(5), end=at(6), payload=holding("f1", "f2"))
+    ledger.add(13, SCREEN, screen.FRAME, "f13", at(40))
+    assert affected(ledger, [9, 10]) == lineage.Affected()            # it holds a frame of another time, or is from another source: ruled out
 
     first = ledger.summarize(hour([{**seg([1, 2], 5, inputs), "shown": [1]}]))           # an hour written from it judges it the same way
     x = trace(ledger, [first])[first]
@@ -731,6 +768,60 @@ def test_a_frame_that_text_was_left_out_for_is_an_input_without_text(ledger):
     assert [(i.seq, i.spans) for i in trace(ledger, [first])[first].inputs] == [(1, ((10, 19),)), (2, ()), (90, ())]
 
 
+FRAMES = {"none": [], "a memo besides": [1, 5], "a memo alone": [5], "the first is missing": [2], "one of another time": [1, 6], "one twice": [1, 1, 2],
+          "not in order": [2, 1], "one of another screen": [1, 11], "a number without a record": [1, 999]}
+
+
+@pytest.mark.parametrize("inputs", [None, GIVEN], ids=["before 037", "with inputs"])
+@pytest.mark.parametrize("name", FRAMES)
+def test_a_segment_is_cut_from_frames_of_its_screen_and_nothing_else(ledger, name, inputs):
+    """Its row says which: the first gives it its name and its start, the last its end. The same for the description of it, whatever its inputs say."""
+    ledger.add(11, "other:screen", screen.FRAME, "f2", at(5.5))
+    docs = [ledger.segment("f1", [1, 2]), ledger.describe("f1", [1, 2], inputs, images=[1])]
+    others = [ledger.segment("f6", [6]), ledger.describe("f6", [6], describe.inputs([6]))]
+    whole = trace(ledger, docs + others)
+    assert all(numbers(whole[d])[:2] == [1, 2] for d in docs) and whole[docs[0]].within({SCREEN}) and set(affected(ledger, [2]).made_from) == set(docs)
+    ledger.segments[0]["frame_seqs"] = ledger.descriptions[0]["frame_seqs"] = FRAMES[name]
+    for scope in (None, {SCREEN}):                                    # who sees the row sees every frame it can name, so the answer is the same, and tells nothing of the record
+        ledger.visible = scope
+        got = trace(ledger, docs + others)
+        assert all(got[d].inputs == () and {g.why for g in got[d].gaps} == {lineage.NOT_RECORDED} and not got[d].within({SCREEN, PHONE}) for d in docs)
+        assert all(got[d] == whole[d] and got[d].within({SCREEN}) for d in others)
+        for n in (1, 2):                                              # what it was cut from is not cleared
+            assert set(affected(ledger, [n]).unresolved) == set(docs) and not affected(ledger, [n]).made_from
+        assert affected(ledger, [5, 7, 11, 999]) == lineage.Affected() and affected(ledger, [6]) == lineage.Affected(tuple(sorted(others)))
+
+
+@pytest.mark.parametrize("inputs", [None, GIVEN], ids=["before 037", "with inputs"])
+@pytest.mark.parametrize("damage", [{"frame_seqs": [1]}, {"t_start": at(3)}, {"t_end": at(9)}, {"t_start": at(-3000), "t_end": at(-2999)}],
+                         ids=["the last is missing", "an earlier start", "a later end", "another day"])
+def test_a_segment_reaches_from_its_first_frame_to_its_last(ledger, damage, inputs):
+    """The frames it names can be its own. What is between them and its times is missing, or the times are wrong. So these count, and others may."""
+    docs = [ledger.segment("f1", [1, 2]), ledger.describe("f1", [1, 2], inputs, images=[1])]
+    ledger.segments[0].update(damage)
+    ledger.descriptions[0].update(damage)
+    ledger.add(8, SCREEN, screen.FRAME, "f8", ledger.segments[0]["t_end"])
+    got = trace(ledger, docs)
+    assert all(numbers(x) == ledger.segments[0]["frame_seqs"] and {g.why for g in x.gaps} == {lineage.NOT_RECORDED} and not x.within({SCREEN}) for x in got.values())
+    assert affected(ledger, [1]).made_from == tuple(sorted(docs)) and set(affected(ledger, [8]).unresolved) == set(docs)
+    hit = affected(ledger, [2])
+    assert {*hit.made_from, *hit.unresolved} == set(docs) and hit.settled is ("frame_seqs" not in damage)
+
+
+@pytest.mark.parametrize(("seq", "right"), [(5, True), (7, False), (1, False), (8, False), (999, False)], ids=["its memo", "a mail", "a frame", "another memo", "no record"])
+def test_a_transcript_is_of_the_memo_it_is_named_after(ledger, seq, right):
+    """Each of them has the same recording: the file does not tell whose words these are."""
+    ledger.records[7]["files"] = ledger.records[1]["files"] = ["audio"]
+    ledger.add(8, PHONE, voice.MEMO, "m2", at(20), files=["audio"])
+    ledger.transcripts += [{"source_id": PHONE, "ext_id": x, "record_seq": n, "audio_sha256": "audio", "model": "asr", "names_dict": "d"} for x, n in (("m1", seq), ("m2", 8))]
+    doc, other = (PHONE, voice.TRANSCRIPT, "m1"), (PHONE, voice.TRANSCRIPT, "m2")
+    got = trace(ledger, [doc, other])
+    assert got[other].within({PHONE}) and got[doc].within({PHONE}) is right and numbers(got[doc]) == ([5] if right else [])
+    assert right or got[doc].gaps == (Gap(lineage.NOT_RECORDED, (voice.MEMO,), PHONE, "m1"),)
+    assert affected(ledger, [5]) == lineage.Affected((doc,) if right else (), {} if right else {doc: got[doc].gaps})
+    assert affected(ledger, [1, 7]) == lineage.Affected() and affected(ledger, [8]) == lineage.Affected((other,))
+
+
 def test_a_transcript_comes_from_one_version_and_its_recording(ledger):
     ledger.transcripts.append({"source_id": PHONE, "ext_id": "m1", "record_seq": 5, "audio_sha256": "audio", "model": "asr", "names_dict": "d"})
     doc = PHONE, voice.TRANSCRIPT, "m1"
@@ -761,6 +852,47 @@ def test_pieces_say_which_characters_they_hold(ledger):
 
     ledger.projections[0]["fingerprint"] = "space-1"                  # the size of the pieces is not known: the source is, the characters are not
     assert [p.span for p in pieces(ledger, [doc]) if p.table == "chunks"] == [None] * vectors.split_chunks(text, 800, 100).__len__()
+
+
+@pytest.mark.parametrize("tab", ["search_docs", "chunks", "events"])
+@pytest.mark.parametrize("wrong", [1, 5, 8, 999], ids=["a frame", "a memo", "another mail", "no record"])
+def test_a_row_of_a_mail_names_that_mail(ledger, wrong, tab):
+    """The name of the row still says which record it holds, and the number no longer says which version."""
+    ledger.add(8, MAIL, "mail.message", "<b@example.com>", at(30))
+    doc, other = (MAIL, "mail.message", "<a@example.com>"), (MAIL, "mail.message", "<b@example.com>")
+    ledger.index(doc, wrong, tab)
+    ledger.index(other, 8, tab)
+    gap = Gap(lineage.NOT_RECORDED, ("mail.message",), *doc[::2])
+    x = trace(ledger, [doc, other])
+    assert x[doc].inputs == () and x[doc].gaps == (gap,) and not x[doc].within({MAIL, SCREEN, PHONE}) and x[other].within({MAIL})
+    assert [(p.lineage.inputs, p.lineage.gaps) for p in pieces(ledger, [doc])] == [((), (gap,))] and pieces(ledger, [other])[0].lineage.within({MAIL})
+    assert affected(ledger, [7]) == lineage.Affected(unresolved={doc: (gap,)}) and affected(ledger, [1, 5]) == lineage.Affected() and affected(ledger, [8]).made_from == (other,)
+    ledger.rows[0]["record_seq"] = 7
+    assert trace(ledger, [doc])[doc].within({MAIL}) and affected(ledger, [7]).made_from == (doc,)
+
+
+def test_a_message_of_the_screen_is_named_by_what_it_says(ledger):
+    """The control: here the name of the row is not that of the record, and still one record is all of it."""
+    ledger.add(8, SCREEN, screen.MESSAGE, "item-1", at(5))
+    doc = SCREEN, screen.MESSAGE, "the fingerprint of its words"
+    ledger.index(doc, 8)
+    assert trace(ledger, [doc])[doc].within({SCREEN}) and pieces(ledger, [doc])[0].lineage.complete and affected(ledger, [8]) == lineage.Affected((doc,))
+    ledger.rows[0]["record_seq"] = 1
+    assert trace(ledger, [doc])[doc].gaps == (Gap(lineage.NOT_RECORDED, (screen.MESSAGE,), SCREEN),) and affected(ledger, [1]) == lineage.Affected()
+
+
+@pytest.mark.parametrize("kind", [screen.SEGMENT, voice.TRANSCRIPT, errand.DOC, summary.HOUR])
+def test_an_old_row_brings_only_a_record_it_can_have_been_made_from(ledger, monkeypatch, kind):
+    """The text of the row is not that of the document now. What is left is the record it names, if that can be one of its own."""
+    monkeypatch.setattr(lineage, "_texts", lambda conn, rows: {})
+    ledger.add(11, errand.SOURCE, errand.SAID, "e1/1", at(20), payload={"said": "订票"})
+    source_, ext_id, right = {screen.SEGMENT: (SCREEN, "f1", 1), voice.TRANSCRIPT: (PHONE, "m1", 4), errand.DOC: (errand.SOURCE, "e1", 11), summary.HOUR: (SCREEN, summary.ext_id(T), 1)}[kind]
+    doc = source_, kind, ext_id
+    for n in (right, 7, 6, 999):
+        ledger.rows = []
+        ledger.index(doc, n)
+        [p] = pieces(ledger, [doc])
+        assert numbers(p.lineage) == ([n] if n == right else []) and p.lineage.gaps == (Gap(lineage.STALE),) and (doc in affected(ledger, [n]).made_from) is (n == right)
 
 
 def test_a_row_that_was_not_written_again_yet_names_its_own_version(ledger):
@@ -1239,6 +1371,83 @@ def test_an_older_fact_that_is_unclear_stays_unresolved(ledger):
     assert affected(ledger, [7]).unresolved == {fact: (Gap(lineage.UNCLEAR),)}
     ledger.records[30]["erased"] = True                               # nobody can tell any more what the text in the row came from
     assert list(affected(ledger, [7]).unresolved) == [fact] and not pieces(ledger, [fact])[0].lineage.complete
+
+
+@pytest.mark.parametrize("wrong", [7, 40, 999], ids=["a mail", "another fact", "no record"])
+def test_the_row_of_a_fact_that_names_another_record_is_unknown(ledger, wrong):
+    """It has the text of one version of this fact, and nothing says which, so not what that version came from either. The row of the other fact stays as it was."""
+    fact = ledger.remember(30, FACT, "fact-1", None, origin={"by": "written"})
+    other = ledger.remember(40, FACT, "fact-2", consent.pack({source("mail.message", 7, at(30))}))
+    ledger.index(fact, wrong)
+    ledger.index(other, 40)
+    got = {p.lineage.doc: p.lineage for p in pieces(ledger, [fact, other])}
+    assert got[fact].inputs == () and got[fact].gaps == (Gap(lineage.NOT_RECORDED),) and numbers(got[other]) == [7, 40] and got[other].complete
+    assert trace(ledger, [fact])[fact].within({SECRETARY}) and affected(ledger, [7]) == lineage.Affected((other,), {fact: (Gap(lineage.NOT_RECORDED),)})
+
+
+INHERITED = {"a mail": source("mail.message", 7, at(30)), "a memo by its name": consent.Memo(PHONE, "m9"), "an errand": consent.Errand("e1"), "a turn": ("c", 1), "unclear": consent.UNCLEAR, "lost": consent.LOST}
+
+
+def recalling(ledger: Ledger, *seqs: int) -> set:
+    """What the assistant writes down after it was given these remembered lines: them, and what they came from."""
+    return consent.recalled([memory_entry(ledger.records[n]) for n in seqs], 50)
+
+
+def alone(sources: set, n: int) -> set:
+    """The same, with everything left out but this one line."""
+    return {s for s in sources if isinstance(s, consent.Used) and s.seq == n}
+
+
+LINE = {"line": "周五交报告", "created_ms": 1, "status": "active", "origin": {"by": "written"}}
+
+
+@pytest.mark.parametrize("name", INHERITED)
+@pytest.mark.parametrize("kind", [FACT, HABIT, PROACTIVE, REMINDER])
+def test_a_memory_that_used_another_has_what_that_one_came_from(ledger, kind, name):
+    """The assistant writes both down (consent.recalled, consent.given). With the second left out it looked like something made from its own words alone."""
+    ledger.remember(30, kind, "m", consent.pack({INHERITED[name]}), **LINE)
+    both = recalling(ledger, 30) if kind in (FACT, HABIT) else {source(kind, 30, at(200)), INHERITED[name]}
+    whole, short = ledger.remember(31, PROACTIVE, "whole", consent.pack(both)), ledger.remember(32, PROACTIVE, "short", consent.pack(alone(both, 30)))
+    ledger.index(whole, 31)
+    ledger.index(short, 32)
+    for scope in (None, {SECRETARY}):
+        ledger.visible = scope
+        x = trace(ledger, [whole, short])
+        rows = {p.lineage.doc: p.lineage for p in pieces(ledger, [whole, short])}
+        assert numbers(x[short]) == [30] and x[short].gaps == rows[short].gaps == (Gap(lineage.UNCLEAR),)        # what it names is still what it used
+        assert not any(y.within({SECRETARY}) or y.within({SECRETARY, MAIL, PHONE, errand.SOURCE}) for y in (x[short], rows[short])) and MAIL not in repr(x[short])
+        assert set(affected(ledger, [30]).made_from) == {whole, short} and (lineage.UNCLEAR in {g.why for g in x[whole].gaps}) is (name == "unclear")
+    ledger.visible = None
+    hit = affected(ledger, [7])
+    assert short in hit.unresolved and not hit.settled and (whole in hit.made_from) is (name == "a mail")
+    assert (trace(ledger, [whole])[whole].within({SECRETARY, MAIL})) is (name == "a mail")
+
+
+@pytest.mark.parametrize("left_out", [(), (7,), (30,), (7, 30)], ids=["nothing", "the mail", "the first line", "both"])
+def test_a_chain_of_memories_is_as_whole_as_every_step_says(ledger, left_out):
+    """The third used the second, which used the first, which came from a mail. Each names all that came before, so every one is compared with those it names, and that is enough."""
+    docs = [ledger.remember(30, FACT, "a", consent.pack({INHERITED["a mail"]}), **LINE)]
+    docs.append(ledger.remember(31, HABIT, "b", consent.pack(recalling(ledger, 30)), **LINE))
+    docs.append(ledger.remember(32, FACT, "c", consent.pack({s for s in recalling(ledger, 31) if s.seq not in left_out}), **LINE))
+    docs.append(ledger.remember(33, PROACTIVE, "d", consent.pack(recalling(ledger, 32)), **LINE))                  # written faithfully, from whatever the third says
+    got = trace(ledger, docs)
+    assert [got[d].complete for d in docs] == [True, True, not left_out, not left_out] and numbers(got[docs[1]]) == [7, 30]
+    hit = affected(ledger, [7])
+    assert {*hit.made_from, *hit.unresolved} == set(docs) and set(docs[:2]) <= set(hit.made_from) and hit.settled is (7 not in left_out)
+
+
+def test_a_memory_can_say_more_than_the_one_it_used(ledger):
+    """The controls: it saw the mail itself as well, and earlier. It says that it cannot tell all. And an errand that was given a line with something missing passes that on."""
+    ledger.remember(30, FACT, "a", consent.pack({INHERITED["a mail"]}), **LINE)
+    early = ledger.remember(31, PROACTIVE, "p", consent.pack({*recalling(ledger, 30), consent.Used("mail.message", 7, at(30).isoformat(), 8), consent.Memo(PHONE, "m9")}))
+    x = trace(ledger, [early])[early]
+    assert numbers(x) == [7, 30] and x.gaps == (Gap(lineage.VERSION, (voice.MEMO,)),)
+    found = ledger.remember(32, PROACTIVE, "q", consent.pack({source(FACT, 30, at(200)), consent.UNCLEAR}))        # found in an index, not recalled (consent.found_in)
+    assert numbers(trace(ledger, [found])[found]) == [30] and trace(ledger, [found])[found].gaps == (Gap(lineage.UNCLEAR),)
+    short = line(ledger, 33, "ZHANG", id="f2")
+    ledger.records[33]["payload"]["seen"] = consent.pack(alone(recalling(ledger, 30), 30))
+    step(ledger, 40, "e1/t1", reads=[short])
+    assert numbers(trace(ledger, [E1])[E1]) == [30, 33, 40] and trace(ledger, [E1])[E1].gaps == (Gap(lineage.UNCLEAR),) and E1 in affected(ledger, [7]).unresolved
 
 
 PACKED = consent.pack({("c", 1), source("mail.message", 7, at(30)), source(screen.SEGMENT, 1, at(5))})

@@ -412,6 +412,37 @@ def test_a_description_names_its_video_file(env):
         assert row["inputs"]["gaps"] == [summary.DESCRIBED] and v not in row["inputs"]["seqs"]      # the hour, if it were written again now
 
 
+@pytest.mark.parametrize("back", [0, 200, 3000])
+def test_a_video_record_counts_at_the_time_of_its_frames(env, back):
+    """Two frames, each in a file of its own. The collector dates the file of the second some minutes back, and that of the first to the time of the second.
+    With inputs the files are known. Without them, as before 037, the frames each file holds still tell which texts it can have been used for."""
+    frames = [bj(env, f"2026-12-08T{h}:00:00", "Preview", "图", text, None) for h, text in (("10", "一张图"), ("13", "另一张图"))]
+    env.w.upload(frames)
+    films = [video(env, [(f"2026-12-08T{h}:00:00", color)]) for h, color in (("10", "red"), ("13", "blue"))]
+    assert [f["payload"]["frames"][0]["ext_id"] for f in films] == [f["ext_id"] for f in frames]
+    at = films[1]["t_event_ms"]
+    films[0].update(t_event_ms=at, t_event_end_ms=at)
+    films[1].update(t_event_ms=at - back * 60_000, t_event_end_ms=at - back * 60_000)
+    env.w.upload(films)
+    env.project()
+    clock = Clock("2026-12-08T16:05:00")
+    run(env, worker(env, FakeModel(clock, loaded=QWEN), clock))
+    day, made = (SCREEN, DAY, key(2026, 12, 7, 16)), {}
+    for frame, film, h in zip(frames, films, (10, 13)):
+        [f], [v] = seqs(env, frame["ext_id"]), seqs(env, film["ext_id"])
+        made[v] = (SCREEN, DESCRIPTION, frame["ext_id"]), (SCREEN, HOUR, key(2026, 12, 8, h)), day
+        assert [i.seq for i in look(env, lambda c: trace(c, made[v][:1]))[made[v][0]].inputs] == [f, v]
+        assert look(env, lambda c: affected(c, [v])).made_from == tuple(sorted(made[v]))
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        conn.execute("UPDATE screen_descriptions SET inputs = NULL")
+        conn.execute("UPDATE screen_summaries SET inputs = NULL")
+        for v, docs in made.items():
+            hit = affected(conn, [v])
+            assert set(hit.unresolved) == set(docs) and hit.made_from == () and not hit.settled
+            got = trace(conn, docs)
+            assert all({g.why for g in x.gaps} == {lineage.NOT_RECORDED} and v not in [i.seq for i in x.inputs] and not x.within({SCREEN}) for x in got.values())
+
+
 def test_an_earlier_frame_whose_text_was_left_out_is_an_input(env):
     """Two visits to one window. The second shows a line of the first again, and the model is only given the new one."""
     frames = [bj(env, "2026-12-08T13:00:00", "Mail", "收件箱", "账单到期"), bj(env, "2026-12-08T13:20:00", "Mail", "收件箱", "账单到期\n改签成功"),
@@ -425,6 +456,56 @@ def test_an_earlier_frame_whose_text_was_left_out_is_an_input(env):
     got = look(env, lambda conn: trace(conn, docs))
     assert [[(i.seq, i.spans) for i in got[d].inputs] for d in docs] == [[(a[0], None)], [(a[0], ()), (b[0], ((5, 9),))], [(c[0], None)]]
     assert all(x.complete for x in got.values()) and set(docs) & set(look(env, lambda conn: affected(conn, a)).made_from) == set(docs[:2])
+
+
+def unknown(conn, doc) -> bool:
+    x = trace(conn, [doc])[doc]
+    return x.inputs == () and {g.why for g in x.gaps} == {lineage.NOT_RECORDED} and not x.within({SCREEN, VOICE, NOTES, MAIL})
+
+
+def test_a_row_that_names_a_record_it_cannot_have_been_made_from_proves_nothing(env, two):
+    """A segment and its description are cut from the frames of one screen, a transcript is of the memo it is named after, a row of an index holds the record it is named after.
+    Without the rows of the indexes, which name the right record on their own, only the lineage of the document says what it can have been made from."""
+    f1, f2, memo, *_, frames = two
+    env.w.upload([note("n1", "买牛奶"), note("n2", "周五交报告")])
+    env.project()
+    [n1], [n2] = seqs(env, "n1"), seqs(env, "n2")
+    segment, described = ((SCREEN, kind, frames[0]) for kind in (SEGMENT, DESCRIPTION))
+    transcript, first, second = (VOICE, TRANSCRIPT, "a"), (NOTES, "note", "n1"), (NOTES, "note", "n2")
+    others = [(SCREEN, SEGMENT, frames[1]), (SCREEN, DESCRIPTION, frames[1]), OTHER, second]
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        whole = trace(conn, [segment, described, transcript, first, *others])
+        assert all(x.complete for x in whole.values()) and affected(conn, [memo]).settled
+        assert {segment, described} <= set(affected(conn, [f1]).made_from) and transcript in affected(conn, [memo]).made_from
+        for table, doc in (("screen_segments", segment), ("screen_descriptions", described)):
+            for wrong in ([], [f1, memo], [memo], [f1, f2], [f2], [f1, f1], [f1, 10**9]):
+                with conn.transaction(force_rollback=True):
+                    assert conn.execute(f"UPDATE {table} SET frame_seqs = %s::bigint[] WHERE ext_id = %s", (wrong, doc[2])).rowcount == 1
+                    assert unknown(conn, doc) and trace(conn, others) == {d: whole[d] for d in others}
+                    assert doc in affected(conn, [f1]).made_from      # its row in the index does name the first frame
+                    conn.execute("DELETE FROM search_docs WHERE kind = %s", (doc[1],))
+                    conn.execute("DELETE FROM chunks WHERE kind = %s", (doc[1],))
+                    of_frame, of_memo, of_other = (affected(conn, [n]) for n in (f1, memo, f2))
+                    assert doc in of_frame.unresolved and doc not in of_frame.made_from and not of_frame.settled
+                    assert doc not in {*of_memo.made_from, *of_memo.unresolved} and of_memo.settled
+                    assert doc not in {*of_other.made_from, *of_other.unresolved}         # a frame of another hour is none of its own, whatever the row says
+
+        with conn.transaction(force_rollback=True):                   # the recording is attached to the wrong record as well, so the file does not tell
+            conn.execute("INSERT INTO record_blobs (record_seq, sha256) SELECT %s, audio_sha256 FROM voice_transcripts WHERE ext_id = 'a'", (n1,))
+            assert conn.execute("UPDATE voice_transcripts SET record_seq = %s WHERE ext_id = 'a'", (n1,)).rowcount == 1
+            assert unknown(conn, transcript) and transcript not in {*affected(conn, [n1]).made_from, *affected(conn, [n1]).unresolved}
+            conn.execute("DELETE FROM search_docs WHERE kind = %s", (TRANSCRIPT,))
+            conn.execute("DELETE FROM chunks WHERE kind = %s", (TRANSCRIPT,))
+            assert transcript in affected(conn, [memo]).unresolved and trace(conn, [FIRST])[FIRST].complete
+
+        with conn.transaction(force_rollback=True):
+            conn.execute("UPDATE search_docs SET record_seq = %s WHERE ext_id = 'n1'", (memo,))
+            got = {p.table: p.lineage for p in pieces(conn, [first])}
+            assert got["search_docs"].inputs == () and [g.why for g in got["search_docs"].gaps] == [lineage.NOT_RECORDED] and got["chunks"].complete
+            assert first not in affected(conn, [memo]).made_from and first in affected(conn, [n1]).made_from
+            conn.execute("DELETE FROM chunks WHERE ext_id = 'n1'")
+            assert unknown(conn, first) and first in affected(conn, [n1]).unresolved and affected(conn, [n2]).made_from == (second,)
+        assert trace(conn, [segment, described, transcript, first, *others]) == whole
 
 
 def test_fragments_vectors_and_events_name_one_version(env):
@@ -646,6 +727,37 @@ def test_a_memory_that_contradicts_the_ledger_proves_nothing_and_stops_nothing(e
     segment, later = (SECRETARY, PROACTIVE, "a segment"), (SECRETARY, PROACTIVE, "a later number")
     assert x[later].gaps == (Gap(lineage.UNCLEAR),) and x[segment].gaps == x[missing].gaps == (Gap(lineage.HIDDEN, known=True),)
     assert NOTES not in repr(x) and str(n1) not in repr(x[segment].gaps)
+
+
+def test_a_memory_that_used_another_has_what_that_one_came_from(env):
+    """consent.recalled writes the line and what it came from. A message that names only the line leaves out the note, and one that used that message leaves it out as well."""
+    env.w.upload([note("n1", "周五交报告")])
+    [n1] = seqs(env, "n1")
+    with env.pool.connection() as conn:
+        t = conn.execute("SELECT t_event FROM records WHERE seq = %s", (n1,)).fetchone()["t_event"].isoformat()
+
+    def say(id: str, sources: set) -> dict:
+        return ledger.record(PROACTIVE, id, {"conversation_id": INBOX, "text": "周五交报告。", "alert": "报告", "reason": "check", "message_id": id, "seen": consent.pack(sources)}, ledger.now_ms())
+    line = line_of("f1", "周五交报告")
+    line["payload"]["seen"] = consent.pack({consent.Used("note", n1, t, n1)})
+    [f1] = remember(env, line)
+    with env.pool.connection() as conn:
+        both = consent.recalled([ledger.memory_entry(ledger.head(conn, FACT, "f1"))], f1)
+    only = {s for s in both if s.seq == f1}
+    assert len(both) == 2 and len(only) == 1
+    [_, p2] = remember(env, say("whole", both), say("short", only))
+    with env.pool.connection() as conn:
+        t2 = conn.execute("SELECT t_event FROM records WHERE seq = %s", (p2,)).fetchone()["t_event"].isoformat()
+    remember(env, say("after", {consent.Used(PROACTIVE, p2, t2, p2), *only}))
+    whole, short, after = docs = [(SECRETARY, PROACTIVE, i) for i in ("whole", "short", "after")]
+    for scope in ((), ({SECRETARY, NOTES}, {SECRETARY, NOTES})):
+        x, of_note, of_line = look(env, lambda c: (trace(c, docs), affected(c, [n1]), affected(c, [f1])), *scope)
+        assert x[whole].within({SECRETARY, NOTES}) and [i.seq for i in x[whole].inputs] == [n1, f1]
+        assert [i.seq for i in x[short].inputs] == [f1] and [i.seq for i in x[after].inputs] == [f1, p2]
+        assert all(x[d].gaps == (Gap(lineage.UNCLEAR),) and not x[d].within({SECRETARY, NOTES}) for d in (short, after))
+        assert whole in of_note.made_from and set(of_note.unresolved) == {short, after} and not of_note.settled and {whole, short, after} <= set(of_line.made_from)
+    x = look(env, lambda c: trace(c, docs), {SECRETARY}, {SECRETARY})
+    assert not any(y.within({SECRETARY}) for y in x.values()) and x[whole].gaps == (Gap(lineage.HIDDEN, known=True),) and NOTES not in repr(x)
 
 
 def step_of(id: str) -> dict:

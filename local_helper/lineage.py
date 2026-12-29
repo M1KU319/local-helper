@@ -22,7 +22,7 @@ source or time. This module decides no permission and changes nothing.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -51,7 +51,7 @@ INDEXED_BY = {"search_docs": "search", "chunks": "vectors"}      # table: the pr
 INDEXES = ("screen_segments", "screen_descriptions", "screen_summaries", "voice_transcripts", "search", "vectors", "events_jsonld", "events_calendar")
 
 # Why a lineage is not complete
-NOT_RECORDED = "not_recorded"      # the inputs were not recorded, or what was recorded cannot be used (describe.recorded, describe.possible)
+NOT_RECORDED = "not_recorded"      # the inputs were not recorded, or what was recorded cannot be used (describe.recorded, describe.possible, _framed, _names)
 FILE = "file"                      # a file that was read is no longer attached to the record it was read from
 USED = "used"                      # a memory names a segment, a summary or an errand it used, not every record behind it
 VERSION = "version"                # the record is known, but not which of its versions was read, or whether it was read at all
@@ -65,7 +65,7 @@ ERASED = "erased"                  # an input whose content was erased
 @dataclass(frozen=True)
 class Gap:
     """Something that is not known, and the records it can stand for. A limit left empty limits nothing. known: the input is identified
-    and only its content is out of reach, so it stands for no other record."""
+    and only its content is out of reach, so it stands for no other record. start, end: for a video record, the time of its frames (_shown_at)."""
 
     why: str
     kinds: tuple[str, ...] = ()
@@ -161,8 +161,7 @@ class _Found:
     left_out: tuple[int, ...] = ()
     before: int | None = None
     files: set[tuple[int, str]] = field(default_factory=set)       # files that were read, and the record each was attached to
-    recorded: tuple[dict, str, datetime, datetime] | None = None   # inputs as they were recorded, for describe.possible
-    unknown: _Found | None = None                                  # and what is left to say if the ledger shows that they are not possible (_lineage)
+    left: Callable[[dict[int, dict]], _Found | None] | None = None     # what is left to say if the ledger shows that this is not possible, None if it is (_lineage)
     maybe: set[int] = field(default_factory=set)                   # one of several versions was read, not known which: what only some of them bring with them
     # What a memory names. What the caller cannot see of it is taken out before anything is answered (_kept)
     records: set[Doc] = field(default_factory=set)                 # records known by name: the version is looked up
@@ -181,9 +180,9 @@ _RECORDS = ("SELECT r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.content_s
             "  AND (n.t_captured, n.seq) > (r.t_captured, r.seq)) AS superseded,"
             " ARRAY(SELECT DISTINCT b.sha256 FROM record_blobs b WHERE b.record_seq = r.seq ORDER BY b.sha256) AS files"
             " FROM records r WHERE r.seq = ANY(%s)")
-_VERSIONS = f"SELECT seq, source_id, kind, ext_id FROM records WHERE (source_id, kind, ext_id) IN {_DOCS}"
+_VERSIONS = f"SELECT seq, source_id, kind, ext_id, t_event FROM records WHERE (source_id, kind, ext_id) IN {_DOCS}"
 _BUILT = "SELECT name, version, fingerprint FROM projections"
-_SEGMENTS = f"SELECT source_id, ext_id, frame_seqs FROM screen_segments WHERE (source_id, ext_id) IN {_PAIRS}"
+_SEGMENTS = f"SELECT source_id, ext_id, frame_seqs, t_start, t_end FROM screen_segments WHERE (source_id, ext_id) IN {_PAIRS}"
 _DESCRIPTIONS = ("SELECT d.source_id, d.ext_id, d.frame_seqs, d.image_seqs, d.t_start, d.t_end, d.prompt, d.model, d.image_width, d.described_at, p.inputs"
                  " FROM screen_descriptions d JOIN public.screen_descriptions p ON p.source_id = d.source_id AND p.ext_id = d.ext_id"
                  f" WHERE d.what IS NOT NULL AND (d.source_id, d.ext_id) IN {_PAIRS}")
@@ -228,13 +227,15 @@ _UNREAD = ("SELECT v.name, v.source_id, v.bucket FROM unnest(%s::text[], %s::tex
            " OR EXISTS (SELECT 1 FROM records r JOIN records o ON o.source_id = r.source_id AND o.kind = r.kind AND o.ext_id = r.ext_id"
            "  WHERE r.source_id = v.source_id AND r.seq > COALESCE(p.cursor_seq, 0) AND o.t_event >= v.bucket AND o.t_event < v.bucket + %s)")
 # Candidates for affected(). Every one of them is traced afterwards, so these may find too much and must not find too little. A row whose inputs cannot
-# be used does not say so here: only describe.recorded and describe.possible decide that. So everything near in time is a candidate, whatever its inputs say.
-_SEGMENTS_FROM = "SELECT source_id, ext_id FROM screen_segments WHERE frame_seqs && %s::bigint[]"
+# be used does not say so here: only the records decide that (_lineage). So everything near in time, or of the same name, is a candidate, whatever its row says.
+_SEGMENTS_FROM = ("SELECT g.source_id, g.ext_id FROM screen_segments g WHERE g.frame_seqs && %s::bigint[]"
+                  " OR EXISTS (SELECT 1 FROM unnest(%s::text[], %s::timestamptz[], %s::timestamptz[]) v(s, a, b)"
+                  "  WHERE v.s = g.source_id AND g.t_end >= v.a AND g.t_start <= v.b)")
 _DESCRIPTIONS_FROM = ("SELECT d.source_id, d.ext_id FROM screen_descriptions d JOIN public.screen_descriptions p ON p.source_id = d.source_id AND p.ext_id = d.ext_id"
                       " WHERE d.what IS NOT NULL AND (d.frame_seqs && %s::bigint[] OR (p.inputs->'seqs') @> ANY(%s::text[]::jsonb[])"
                       " OR EXISTS (SELECT 1 FROM unnest(%s::text[], %s::timestamptz[], %s::timestamptz[]) v(s, a, b)"
                       "  WHERE v.s = d.source_id AND d.t_end >= v.a AND d.t_start - %s <= v.b))")
-_TRANSCRIPTS_FROM = "SELECT source_id, ext_id FROM voice_transcripts WHERE text IS NOT NULL AND record_seq = ANY(%s)"
+_TRANSCRIPTS_FROM = f"SELECT source_id, ext_id FROM voice_transcripts WHERE text IS NOT NULL AND (record_seq = ANY(%s) OR (source_id, ext_id) IN {_PAIRS})"
 _SUMMARIES_FROM = ("SELECT s.source_id, s.level, s.t_start FROM screen_summaries s"
                    " JOIN public.screen_summaries p ON p.source_id = s.source_id AND p.level = s.level AND p.t_start = s.t_start"
                    " WHERE s.summary IS NOT NULL AND ((p.inputs->'seqs') @> ANY(%s::text[]::jsonb[])"
@@ -261,26 +262,60 @@ def _is_made(kind: str) -> bool:
     return kind in BUCKET_DOCS or kind == errand.DOC
 
 
-def _is_evidence(kind: str) -> bool:
-    """Whether the record that a row of an index names is one its text was made from. The row of a day only says which record to open: it is the one its first
-    hour begins with, and when that hour failed, none of its text went into the day."""
-    return kind != summary.DAY
+def _start(ext_id: str) -> datetime | None:
+    """The time that a summary is named by. None: not the name of a summary."""
+    with suppress(ValueError):
+        if summary.ext_id(start := datetime.fromisoformat(ext_id)) == ext_id:
+            return start
+    return None
+
+
+def _names(doc: Doc, r: dict) -> bool:
+    """Whether a row of this document can name this record as one its text was made from. The record has the name of the document, or the one the document is named after.
+    An hour has a time for its name, a message of the screen what it says. The row of a day only says which record to open: it is the one its first hour begins
+    with, and when that hour failed, none of its text went into the day."""
+    source, kind, ext_id = doc
+    if kind == summary.DAY or r["kind"] not in NAMED_BY.get(kind, (kind,)):
+        return False
+    if kind == summary.HOUR:
+        return (start := _start(ext_id)) is not None and start <= r["t_event"] < _period(kind, start)[1]
+    return r["source_id"] == source and (kind == screen.MESSAGE or (errand.id_of(r["ext_id"]) if kind == errand.DOC else r["ext_id"]) == ext_id)
 
 
 # ───────────── What one row says ─────────────
+# A row can be damaged, and a number in it can be that of any record. It counts only if the program can have written it there: a row that names an impossible record names
+# none, and the gap says what it can have been. Only the records tell, so each _Found brings along what is left of it if they do not agree (left).
 
 def _earlier_frames(why: str, start: datetime, end: datetime | None = None, source: str | None = None) -> Gap:
     """A description leaves out text that the same window showed in the hour before it. The frames that showed it are inputs too, and only its record names them."""
     return Gap(why, (screen.FRAME,), source, start=start - describe.CONTEXT, end=(end or start) - timedelta.resolution)
 
 
+def _framed(r: dict, process: dict, besides: Iterable[Gap] = ()) -> _Found:
+    """The frames that the row of a segment, or of its description, names: of its source, within one ten minutes, in order of time, and the first gives the row its name
+    (screen.segments). If they are not that, none of them counts. A number without a record is wrong as well: whoever sees the row sees every frame of its source. If they
+    do not reach from its start to its end, others are missing. Either way it can be any frame of its time. besides: what the row leaves open about other records."""
+    source, seqs = r["source_id"], r["frame_seqs"]
+
+    def left(records: dict[int, dict]) -> _Found | None:
+        frames = [x for n in seqs if (x := records.get(n)) and x["kind"] == screen.FRAME and x["source_id"] == source]
+        order = [(x["t_event"], x["seq"]) for x in frames]
+        can = (bool(frames) and len(frames) == len(seqs) and order == sorted(set(order)) and frames[0]["ext_id"] == r["ext_id"]
+               and order[-1][0] < screen.bucket_of(order[0][0]) + screen.BUCKET)
+        if can and (order[0][0], order[-1][0]) == (r["t_start"], r["t_end"]):
+            return None
+        return _Found(set(seqs) if can else set(), [Gap(NOT_RECORDED, (screen.FRAME,), source, start=r["t_start"], end=r["t_end"]), *besides], process)
+    return _Found(set(seqs), list(besides), process, left=left)
+
+
 def _described(r: dict) -> _Found:
     """A description. Its own frames are named by the row, everything else only by inputs."""
-    process = {k: r[k] for k in ("prompt", "model", "image_width")}
+    process, source = {k: r[k] for k in ("prompt", "model", "image_width")}, r["source_id"]
+    frames = _framed(r, process, [_earlier_frames(NOT_RECORDED, r["t_start"], source=source), *(
+        [Gap(NOT_RECORDED, (VIDEO,), source, start=r["t_start"], end=r["t_end"])] if r["image_seqs"] else [])])
     x = describe.recorded(r["inputs"], r["described_at"], r["frame_seqs"], r["image_seqs"])
-    unknown = _Found(set(r["frame_seqs"]), [_earlier_frames(NOT_RECORDED, r["t_start"], source=r["source_id"]), *(
-        [Gap(NOT_RECORDED, (VIDEO,), r["source_id"], start=r["t_start"], end=r["t_end"])] if r["image_seqs"] else [])], process)
-    return unknown if x is None else _recorded((x, describe.DESCRIBED, r["t_start"], r["t_end"]), process, unknown)
+    return frames if x is None else _recorded(
+        x, process, lambda records: frames.left(records) or (None if describe.possible(x, describe.DESCRIBED, r["t_start"], r["t_end"], records) else frames))
 
 
 def _summarized(r: dict) -> _Found:
@@ -293,14 +328,23 @@ def _summarized(r: dict) -> _Found:
     unknown = _Found(gaps=open_[summary.SUMMED], process=process)
     if x is None:
         return unknown
-    return _recorded((x, r["level"], r["a"], r["b"]), process | ({"memo_prompt": x["memo_prompt"][0]} if "memo_prompt" in x else {}), unknown, [g for why in x["gaps"] for g in open_[why]])
+    return _recorded(x, process | ({"memo_prompt": x["memo_prompt"][0]} if "memo_prompt" in x else {}),
+                     lambda records: None if describe.possible(x, r["level"], r["a"], r["b"], records) else unknown, [g for why in x["gaps"] for g in open_[why]])
 
 
-def _recorded(recorded: tuple[dict, str, datetime, datetime], process: dict, unknown: _Found, gaps: Iterable[Gap] = ()) -> _Found:
+def _recorded(x: dict, process: dict, left: Callable[[dict[int, dict]], _Found | None], gaps: Iterable[Gap] = ()) -> _Found:
     """What was written down next to a text (describe.inputs)."""
-    x = recorded[0]
     return _Found(set(x["seqs"]), list(gaps), process, {n: tuple((a, b) for a, b in spans) for n, spans in x["cut"]}, tuple(x["images"]),
-                  tuple(x.get("left_out", ())), files={(n, sha) for n, sha in x["files"]}, recorded=recorded, unknown=unknown)
+                  tuple(x.get("left_out", ())), files={(n, sha) for n, sha in x["files"]}, left=left)
+
+
+def _named(doc: Doc, seqs: Iterable[int], gaps: Iterable[Gap] = (), **more) -> _Found:
+    """What rows of this document say that name a version of one record. One that names another record (_names), or one that whoever sees the row cannot see, is wrong:
+    then nothing says which version it holds."""
+    x, (source, kind, ext_id) = _Found(set(seqs), list(gaps), **more), doc
+    unknown = x.gaps or [Gap(NOT_RECORDED, NAMED_BY.get(kind, (kind,)), source, None if kind == screen.MESSAGE else ext_id)]
+    x.left = lambda records: None if all(n in records and _names(doc, records[n]) for n in x.seqs) else _Found(gaps=unknown, process=x.process)
+    return x
 
 
 # What the ledger and its queries can hold, and times that can be added to. A value outside of these was never written by the assistant.
@@ -370,13 +414,22 @@ def _fits(s: consent.Used, r: dict) -> bool:
     return a <= r["t_event"] <= b
 
 
-def _remembered(before: int, told: set[consent.Source], named: dict[int, dict]) -> _Found:
+def _whenever(told: Iterable[consent.Source]) -> set[consent.Source]:
+    """The same sources, without when each was used: of two times consent.pack keeps the first."""
+    return {replace(s, since=0) if isinstance(s, consent.Used) else s for s in told}
+
+
+def _remembered(before: int, told: set[consent.Source], named: dict[int, dict], came: dict[int, set[consent.Source]]) -> _Found:
     """One version of a remembered fact, a habit, a reminder, a message of the assistant, by its number: the sources it kept (consent.Source). named: the records that
     those name by number, as far as this caller sees them. If one is not what the assistant says it is, none of this can be relied on, and all of it is unclear.
+    came: the sources that those among them kept which the assistant remembered itself. It writes them down together with the one it used (consent.recalled), so with one of
+    them missing here, more can be: what is listed counts, and it is not all. That holds for every one that is listed, so a chain of them needs no walk.
     What it used is named as in the assistant's evidence: one number, which for a segment is only its first frame."""
-    out = _Found(before=before)
-    if any(isinstance(s, consent.Used) and s.seq in named and not _fits(s, named[s.seq]) for s in told):
+    out, used = _Found(before=before), [s for s in told if isinstance(s, consent.Used)]
+    if any(s.seq in named and not _fits(s, named[s.seq]) for s in used):
         told = {consent.UNCLEAR}
+    elif not _whenever(told) >= set().union(*(_whenever(came.get(s.seq, ())) for s in used)):
+        told = told | {consent.UNCLEAR}
     for s in told:
         match s:
             case consent.Used(kind=kind, seq=seq, t=t) if kind in LEVELS:
@@ -419,7 +472,9 @@ def _kept(conn: Connection, rows: Iterable[dict]) -> dict[int, _Found]:
     told = {r["seq"]: _told(r) for r in rows}
     used = {s.seq for x in told.values() for s in x if isinstance(s, consent.Used) and s.seq is not None}
     named = {r["seq"]: r for r in conn.execute(_NAMED, (sorted(used),)).fetchall()} if used else {}
-    found = {n: _remembered(n, x, named) for n, x in told.items()}
+    own = [n for n, r in named.items() if _is_own((r["source_id"], r["kind"], ""))]
+    came = {r["seq"]: _told(r) for r in conn.execute(_OWN_AT, (own,)).fetchall()} if own else {}
+    found = {n: _remembered(n, x, named, came) for n, x in told.items()}
     turns = sorted(set().union(*(x.turns for x in found.values())))
     said = {(r["conversation_id"], r["turn"]): r["message_id"] for r in conn.execute(_SAID, _columns(turns, 2)).fetchall()} if turns else {}
     for x in found.values():
@@ -490,13 +545,16 @@ def _errands(conn: Connection, ids: list[str]) -> dict[Doc, _Found]:
     return out
 
 
-def _written(conn: Connection, rows: dict[int, Doc]) -> dict[int, Lineage]:
+def _written(conn: Connection, rows: set[tuple[Doc, int]]) -> dict[tuple[Doc, int], Lineage]:
     """Index rows that hold one of the assistant's own records: that version of it, and what that version came from. The current version can have other sources."""
-    found = _kept(conn, conn.execute(_OWN_AT, (sorted(rows),)).fetchall()) if rows else {}
-    for n in rows:
-        found.setdefault(n, _Found(gaps=[Gap(ERASED)], before=n)).seqs.add(n)       # without its content nobody can tell what it came from
-    records = _versions(conn, set().union(*(x.seqs for x in found.values())))
-    return {n: _lineage(doc, found[n], records) for n, doc in rows.items()}
+    kept = _kept(conn, conn.execute(_OWN_AT, (sorted({n for _, n in rows}),)).fetchall()) if rows else {}
+    records = _versions(conn, {n for _, n in rows}.union(*(x.seqs for x in kept.values())))
+    out = {}
+    for doc, n in rows:
+        x = kept.get(n) or _Found(gaps=[Gap(ERASED)], before=n)       # without its content nobody can tell what it came from
+        own = n in records and _names(doc, records[n])                # otherwise nothing says which version the row holds, and so not what that came from either
+        out[doc, n] = _lineage(doc, replace(x, seqs=x.seqs | {n}) if own else _Found(gaps=[Gap(NOT_RECORDED)]), records)
+    return out
 
 
 def _found(conn: Connection, docs: list[Doc]) -> dict[Doc, _Found]:
@@ -509,18 +567,17 @@ def _found(conn: Connection, docs: list[Doc]) -> dict[Doc, _Found]:
     def pairs(kind: str, sql: str) -> list[dict]:
         return conn.execute(sql, _columns([(d[0], d[2]) for d in by[kind]], 2)).fetchall() if kind in by else []
     for r in pairs(screen.SEGMENT, _SEGMENTS):
-        out[r["source_id"], screen.SEGMENT, r["ext_id"]] = _Found(set(r["frame_seqs"]), process={"screen_segments": built.get("screen_segments")})
+        out[r["source_id"], screen.SEGMENT, r["ext_id"]] = _framed(r, {"screen_segments": built.get("screen_segments")})
     for r in pairs(describe.DESCRIPTION, _DESCRIPTIONS):
         out[r["source_id"], describe.DESCRIPTION, r["ext_id"]] = _described(r)
     for r in pairs(voice.TRANSCRIPT, _TRANSCRIPTS):
-        x = out.setdefault((r["source_id"], voice.TRANSCRIPT, r["ext_id"]), _Found(process={"model": r["model"], "names": r["names_dict"]}))
+        x = out.setdefault(d := (r["source_id"], voice.TRANSCRIPT, r["ext_id"]), _named(d, (), process={"model": r["model"], "names": r["names_dict"]}))
         x.seqs.add(r["record_seq"])
         x.files.add((r["record_seq"], r["audio_sha256"]))
     periods = {}
     for d in (d for kind in LEVELS for d in by.get(kind, [])):
-        with suppress(ValueError):                        # not the name of a summary: there is no such document
-            if summary.ext_id(start := datetime.fromisoformat(d[2])) == d[2]:
-                periods[d[0], LEVELS[d[1]], start] = d
+        if start := _start(d[2]):                         # otherwise there is no such document
+            periods[d[0], LEVELS[d[1]], start] = d
     if periods:
         for r in conn.execute(_SUMMARIES, _columns(list(periods), 3)).fetchall():
             out[periods[r["source_id"], r["level"], r["t_start"]]] = _summarized(r)
@@ -530,7 +587,7 @@ def _found(conn: Connection, docs: list[Doc]) -> dict[Doc, _Found]:
         out |= _own(conn, own)
     if plain := [d for d in docs if d not in out and not _is_made(d[1]) and not _is_own(d)]:      # read from one record: the row names it
         for r in conn.execute(_ROWS_OF, _columns(plain, 3) * 3).fetchall():
-            out.setdefault((r["source_id"], r["kind"], r["ext_id"]), _Found(process={n: built.get(n) for n in ("search", "vectors")})).seqs.add(r["record_seq"])
+            out.setdefault(d := (r["source_id"], r["kind"], r["ext_id"]), _named(d, (), process={n: built.get(n) for n in ("search", "vectors")})).seqs.add(r["record_seq"])
     return out
 
 
@@ -551,10 +608,10 @@ def _input(r: dict, spans: tuple[tuple[int, int], ...] | None = None) -> Input:
 
 
 def _lineage(doc: Doc, x: _Found, records: dict[int, dict]) -> Lineage:
-    """The answer for one document. What was recorded is compared with the ledger here, where the records are known. If one of them cannot have been an input
-    (describe.possible), none of it counts, like anything that describe.recorded refuses. A file that is named and no longer there is only a gap."""
-    if x.recorded and not describe.possible(*x.recorded, records):
-        x = x.unknown
+    """The answer for one document. What its row says is compared with the ledger here, where the records are known. If one of them cannot have been an input,
+    none of it counts, like anything that describe.recorded refuses, and what is left is compared in turn. A file that is named and no longer there is only a gap."""
+    while x.left and (left := x.left(records)):
+        x = left
     seen = {n: records[n] for n in sorted(x.seqs) if n in records}
     gaps = [*x.gaps, *([Gap(HIDDEN, known=True)] if len(seen) < len(x.seqs) else []), *([Gap(ERASED, known=True)] if any(r["erased"] for r in seen.values()) else []),
             *([Gap(FILE, known=True)] if any(n in seen and sha not in seen[n]["files"] for n, sha in x.files) else []),
@@ -613,7 +670,7 @@ def pieces(conn: Connection, docs: Iterable[Doc]) -> list[Piece]:
     rows = conn.execute(_PIECES, _columns(docs, 3) * 3).fetchall() if docs else []
     if not rows:
         return []
-    own = _written(conn, {r["record_seq"]: d for r in rows if _is_own(d := (r["source_id"], r["kind"], r["ext_id"]))})
+    own = _written(conn, {(d, r["record_seq"]) for r in rows if _is_own(d := (r["source_id"], r["kind"], r["ext_id"]))})
     traced, texts, unread = trace(conn, (d for d in docs if not _is_own(d))), _texts(conn, rows), _unread(conn, rows)
     named = _versions(conn, {r["record_seq"] for r in rows})
     fingerprint = next((r["fingerprint"] or "" for r in conn.execute(_BUILT).fetchall() if r["name"] == "vectors"), "")
@@ -623,16 +680,16 @@ def pieces(conn: Connection, docs: Iterable[Doc]) -> list[Piece]:
         step = _step(r["tab"], fingerprint) if r["text"] is not None else None
         span = None if step is None else (r["part"] * step, r["part"] * step + len(r["text"]))
         if _is_own(doc):
-            line = own[r["record_seq"]]
+            line = own[doc, r["record_seq"]]
         elif _is_made(doc[1]):
             line = traced[doc]
             first, whole, frames = texts.get((r["tab"], doc), (None, "", None))
             whole = whole.strip() if r["tab"] == "chunks" else whole        # split_chunks strips first
             if (first != r["record_seq"] or span is None or whole[slice(*span)] != r["text"] or frames is not None and set(frames) != {i.seq for i in line.inputs}
                     or (INDEXED_BY[r["tab"]], r["source_id"], screen.bucket_of(r["t_event"])) in unread):
-                line, span = _lineage(doc, _Found({r["record_seq"]} if _is_evidence(doc[1]) else set(), [Gap(STALE)]), named), None      # just the record this row names
+                line, span = _lineage(doc, _named(doc, [r["record_seq"]], [Gap(STALE)]), named), None      # just the record this row names
         else:
-            line = _lineage(doc, _Found({r["record_seq"]}, process=traced[doc].process), named)
+            line = _lineage(doc, _named(doc, [r["record_seq"]], process=traced[doc].process), named)
         out.append(Piece(r["tab"], r["part"], span, r["text_sha256"], r["made_by"], line))
     return out
 
@@ -648,12 +705,13 @@ def affected(conn: Connection, seqs: Iterable[int]) -> Affected:
     changed = conn.execute(describe.RECORDS, (sorted(set(seqs)),)).fetchall()
     if not changed:
         return Affected()
-    ids = [r["seq"] for r in changed]
-    rows = {(r["source_id"], r["kind"], r["ext_id"]) for r in conn.execute(_ROWS_FROM, [ids] * 3).fetchall()}
-    located = {d for d in rows if not _is_evidence(d[1])}             # what these rows hold decides, not the record they name: the document as it is now, or an older one
-    traced = trace(conn, rows | _candidates(conn, changed, ids))
-    lines = [*traced.values(), *_written(conn, _held(conn, traced)).values(), *(p.lineage for p in pieces(conn, located))]
-    hit = rows - located | {x.doc for x in lines if x.uses(ids)}
+    ids, by = [r["seq"] for r in changed], {r["seq"]: r for r in changed}
+    rows = {((r["source_id"], r["kind"], r["ext_id"]), r["record_seq"]) for r in conn.execute(_ROWS_FROM, [ids] * 3).fetchall()}
+    days = {d for d, _ in rows if d[1] == summary.DAY}                # what these rows hold decides, not the record they name: the document as it is now, or an older one
+    changed = _shown_at(conn, changed)
+    traced = trace(conn, {d for d, _ in rows} | _candidates(conn, changed, ids))
+    lines = [*traced.values(), *_written(conn, _held(conn, traced)).values(), *(p.lineage for p in pieces(conn, days))]
+    hit = {d for d, n in rows if _names(d, by[n])} | {x.doc for x in lines if x.uses(ids)}
     open_: dict[Doc, tuple[Gap, ...]] = {}
     for x in lines:
         if x.doc not in hit and any(map(x.may_use, changed)):
@@ -661,11 +719,25 @@ def affected(conn: Connection, seqs: Iterable[int]) -> Affected:
     return Affected(tuple(sorted(hit)), open_, tuple(r["name"] for r in conn.execute(_BEHIND, (list(INDEXES),)).fetchall()))
 
 
-def _held(conn: Connection, traced: dict[Doc, Lineage]) -> dict[int, Doc]:
+def _shown_at(conn: Connection, changed: list[dict]) -> list[dict]:
+    """The same records, each at the times it can have been used for. For a video record these are the times of the frames it holds: it is only read for a picture of one of
+    them (projections/screen_video.py). Its own time is written by its collector and need not cover them. Where they are not known, it can be any time."""
+    videos, held, times = [r["seq"] for r in changed if r["kind"] == VIDEO], {}, {}
+    for r in conn.execute(_OWN_AT, (videos,)).fetchall() if videos else []:
+        with suppress(AttributeError, KeyError, TypeError):           # no list of frames, which a record that says "deleted" need not have
+            held[r["seq"]] = {(r["source_id"], screen.FRAME, str(f["ext_id"])) for f in r["payload"]["frames"] if not f.get("erased")}
+    if names := sorted(set().union(*held.values())):
+        for r in conn.execute(_VERSIONS, _columns(names, 3)).fetchall():
+            times.setdefault((r["source_id"], r["kind"], r["ext_id"]), set()).add(r["t_event"])
+    return [{**r, "t_event": a, "t_end": b} for r in changed for a, b in (
+        [(r["t_event"], r["t_end"])] if r["kind"] != VIDEO else sorted({(t, t) for d in held.get(r["seq"], ()) for t in times.get(d, ())}) or [(FIRST, LAST)])]
+
+
+def _held(conn: Connection, traced: dict[Doc, Lineage]) -> set[tuple[Doc, int]]:
     """The versions of the assistant's own records that a row of an index holds, where it is not the current one."""
     own = [d for d in traced if _is_own(d)]
     rows = conn.execute(_ROWS_OF, _columns(own, 3) * 3).fetchall() if own else []
-    return {r["record_seq"]: d for r in rows if r["record_seq"] != traced[d := (r["source_id"], r["kind"], r["ext_id"])].before}
+    return {(d, r["record_seq"]) for r in rows if r["record_seq"] != traced[d := (r["source_id"], r["kind"], r["ext_id"])].before}
 
 
 def earlier(conn: Connection, seqs: Iterable[int]) -> list[int]:
@@ -674,11 +746,14 @@ def earlier(conn: Connection, seqs: Iterable[int]) -> list[int]:
 
 def _candidates(conn: Connection, changed: list[dict], ids: list[int]) -> set[Doc]:
     numbers = [str(n) for n in ids]
-    shown = _columns([(r["source_id"], r["t_event"], r["t_end"]) for r in changed if r["kind"] in (screen.FRAME, VIDEO)], 3)
-    times = _columns([(r["t_event"], r["t_end"]) for r in changed if r["kind"] in MATERIAL], 2)
-    out = {(r["source_id"], kind, r["ext_id"]) for kind, sql, args in (
-        (screen.SEGMENT, _SEGMENTS_FROM, (ids,)), (describe.DESCRIPTION, _DESCRIPTIONS_FROM, (ids, numbers, *shown, describe.CONTEXT)), (voice.TRANSCRIPT, _TRANSCRIPTS_FROM, (ids,)))
-        for r in conn.execute(sql, args).fetchall()}
+    # Whole buckets: the frames of a video record are many, and lie in one or two
+    near = sorted({(r["kind"], r["source_id"], screen.bucket_of(r["t_event"]), screen.bucket_of(r["t_end"]) + screen.BUCKET) for r in changed if r["kind"] in MATERIAL})
+    shown, times = _columns([x[1:] for x in near if x[0] != voice.MEMO], 3), _columns([x[2:] for x in near], 2)
+    memos = _columns([(r["source_id"], r["ext_id"]) for r in changed if r["kind"] == voice.MEMO], 2)
+    out = {(r["source_id"], r["kind"], r["ext_id"]) for r in changed}                     # a row of an index has the name of its record, whatever number it gives
+    out |= {(r["source_id"], kind, r["ext_id"]) for kind, sql, args in (
+        (screen.SEGMENT, _SEGMENTS_FROM, (ids, *shown)), (describe.DESCRIPTION, _DESCRIPTIONS_FROM, (ids, numbers, *shown, describe.CONTEXT)),
+        (voice.TRANSCRIPT, _TRANSCRIPTS_FROM, (ids, *memos))) for r in conn.execute(sql, args).fetchall()}
     kinds = {level: kind for kind, level in LEVELS.items()}
     out |= {(r["source_id"], kinds[r["level"]], summary.ext_id(r["t_start"])) for r in conn.execute(_SUMMARIES_FROM, (numbers, *times, ZONES, ZONES)).fetchall()}
     out |= {(errand.SOURCE, errand.DOC, errand.id_of(r["ext_id"])) for r in changed if r["source_id"] == errand.SOURCE}
