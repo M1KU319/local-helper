@@ -15,7 +15,7 @@
 
 ## 1. 15 条主合成库三层对照（Raw SQLite → Extractor → Transformer）
 
-合成库构造、独立 Python CRDT/SQLite 解码器与三层比对位于 [`evaluation/chronicle/notes_fidelity.py`](../evaluation/chronicle/notes_fidelity.py)，实测脱敏证据保存于 [`evaluation/chronicle/apple_notes_fidelity_6caefe2.json`](../evaluation/chronicle/apple_notes_fidelity_6caefe2.json)（在真实编译的 `6caefe2` 上运行获得，验证环境 Node `v26.14.0`）。
+合成库构造、独立的 SQLite 读取与三层比对位于 [`evaluation/chronicle/notes_fidelity.py`](../evaluation/chronicle/notes_fidelity.py)，正文解码器位于 [`collectors/apple_notes_format.py`](../collectors/apple_notes_format.py)（与 #52 采集器共用，不含 Chronicle 的代码；合成正文的编码器仍在前一个文件，两者不共用代码），实测脱敏证据保存于 [`evaluation/chronicle/apple_notes_fidelity_6caefe2.json`](../evaluation/chronicle/apple_notes_fidelity_6caefe2.json)（在真实编译的 `6caefe2` 上运行获得，验证环境 Node `v26.14.0`）。
 
 - **独立原库基准**：先无关联直接对 `ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ICNote` 计数并读取全部 15 条 `Z_PK`，再独立解压并严格校验每条记录的 `ZICNOTEDATA.ZDATA`（要求正向结构证据——非空合法 gzip → Protobuf `document` 字段 2 → `note` 字段 3 → 显式 UTF-8 `text` 字段 2——才可判为有效正文或显式空正文，同时统计存活字符数、CRDT 删除墓碑条数/字符长度、带时间戳与无时间戳片段数）以及全部 7 条 `ICAttachment` 与磁盘实际字节/SHA-256。
 - **条数汇总**：

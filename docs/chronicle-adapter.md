@@ -4,13 +4,15 @@
 
 [`evaluation/chronicle/adapter.py`](../evaluation/chronicle/adapter.py) 用 #38–#40 核实过的格式知识，把合成的 Chrome `History` 和 Apple Notes 库按 [#26 契约](collector-contract.md) 交给现有的 `local_helper.client`。读什么、身份、时间、删除的含义写在文件开头的声明里。它是演示，不是正式采集器：没有读过真实数据，不改内核、协议、客户端和表结构。
 
+和正式采集器共用的部分在 `collectors/`（[#52](https://github.com/shabi640/local-helper/issues/52)），这里只引用：数据库副本 [`sqlite_snapshot.py`](../collectors/sqlite_snapshot.py)，逐条核对和分批送 [`delivery.py`](../collectors/delivery.py)，笔记的读取和比较 [`apple_notes.py`](../collectors/apple_notes.py)，正文解码 [`apple_notes_format.py`](../collectors/apple_notes_format.py)。只留在演示里的是 Chrome（等 #49）、Notes 附件的字节（等 #53）和不带条件的书签。那两项做完，这个文件就可以删。
+
 ## 1. 固定版本
 
 | 项目 | 值 |
 |---|---|
 | Chronicle | `6caefe2734d561217a746235a9d395fad7429a33`，MIT，需要 Node.js `>=22.16.0`。只用来对照，适配器不依赖它 |
 | 采集契约 | #102，`f9131e82` |
-| 对照与正文解码 | #113、#115，`daaa17c7`：动作归属、按编码类型读取正文，适配器直接用这份解码 |
+| 对照与正文解码 | #113、#115，`daaa17c7`：动作归属、按编码类型读取正文，解码原样移到 `collectors/apple_notes_format.py` |
 | 客户端与授权 | #107，`46d36d9a`：`saved_bookmark`、按来源上传文件 |
 
 ## 2. 读不准的怎么办
@@ -51,7 +53,7 @@
 | | 包裹 Chronicle | 独立适配器 |
 |---|---|---|
 | 依赖 | Node.js、npm 依赖和跨语言子进程 | 标准库和现有客户端 |
-| 要补的 | 上表各项要改写提取和转换两层，还要拦住通讯录与 iCloud 账号读取 | 一个约 550 行的文件，两个来源可以分别删掉 |
+| 要补的 | 上表各项要改写提取和转换两层，还要拦住通讯录与 iCloud 账号读取 | 约 310 行的 `adapter.py` 加 `collectors/` 里共用的部分，两个来源可以分别删掉 |
 | 上游变化 | 跟版本、许可和补丁冲突 | 跟 Chromium 与 Notes 的表结构；必需的列变了会停住 |
 
 结论：不包裹 Chronicle，保留它作对照。#49–#51 可以参考这里的读取规则，不直接上线这个文件。

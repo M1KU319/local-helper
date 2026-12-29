@@ -1,0 +1,849 @@
+"""#52: Apple Notes snapshots through collectors/streams.py (collectors/apple_notes.py). Every note, name and address is invented.
+
+Real: the collector and what it uses of collectors/, the client, and through `Ledger` of tests/test_stream_identity.py the batch parser, the condition on
+the bookmark, the owner's confirmation, the permission rules and the version rules. Faked: storage, in memory. No real note store is opened.
+What only the real service and database can show is not covered here.
+
+  env -i HOME=… TMPDIR=… PATH=/usr/bin:/bin PYTHONPATH=. python -m pytest --noconftest tests/test_apple_notes.py"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import shutil
+import sqlite3
+from pathlib import Path
+
+import httpx
+import pytest
+from test_stream_identity import Ledger
+
+from collectors import apple_notes
+from collectors.delivery import Item, deliver, lose
+from collectors.drain import NotNow
+from collectors.streams import Pending
+from evaluation.chronicle.notes_fidelity import (NOON, REPLICA_SAM_PHONE, REPLICA_UNKNOWN_A, REPLICA_UNKNOWN_B, REPLICA_YOU_MAC, USER_SAM, USER_YOU,
+                                                 _init_notes_schema, _insert_obj, build_primary_notes_fixture, encode_cloud_record, encode_note_zdata,
+                                                 encode_replica_users, read_raw_apple_notes, unix_to_apple)
+from local_helper import query
+from local_helper.authorization import ACCESS, ANY, COLLECT, DENY, HERE, RETAIN, REVOKE
+from local_helper.client import Client, UploadError
+
+DAY, NEXT_DAY, SCAN = "2026-12-09", "2026-12-10", 1_796_810_400_000
+SOURCE, OTHER = "mac:apple-notes:one", "mac:apple-notes:two"
+ACCOUNT, SECOND = "ACCOUNT-SYNTH-1", "ACCOUNT-SYNTH-2"
+A, B = "11111111-0000-4000-8000-00000000000A", "22222222-0000-4000-8000-00000000000B"       # marks of two libraries
+OBJ = "ZICCLOUDSYNCINGOBJECT"
+UNREADABLE = {"NOTE-CORRUPT-ZDATA", "NOTE-ZERO-LEN-ZDATA", "NOTE-MISSING-DATA", "NOTE-EMPTY-GZIP-ZDATA", "NOTE-UNREADABLE-NO-DOC"}
+
+
+def body(text: str) -> bytes:
+    return encode_note_zdata([REPLICA_YOU_MAC], [{"text": text, "replica": 1, "at": NOON}] if text else [])
+
+
+class Store:
+    """A synthetic note store: two accounts, two folders, the notes the test adds. Each run is one second later."""
+
+    def __init__(self, path: Path, ledger: Ledger, born: str | None = A) -> None:
+        self.path, self.ledger, self.client, self.runs = path, ledger, ledger.client(), 0
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(path)
+            with db:
+                _init_notes_schema(db)
+                for pk, account in ((1, ACCOUNT), (2, SECOND)):
+                    _insert_obj(db, {"Z_PK": pk, "Z_ENT": 14, "ZIDENTIFIER": account})
+                for pk, folder, title in ((3, "FOLDER-1", "Ideas"), (4, "FOLDER-2", "Plans")):
+                    _insert_obj(db, {"Z_PK": pk, "Z_ENT": 15, "ZIDENTIFIER": folder, "ZTITLE2": title, "ZFOLDERTYPE": 0})
+            db.close()
+        self.sql("CREATE TABLE Z_METADATA (Z_VERSION INTEGER PRIMARY KEY, Z_UUID VARCHAR(255), Z_PLIST BLOB)")
+        if born:
+            self.sql("INSERT INTO Z_METADATA (Z_UUID) VALUES (?)", born)
+
+    def sql(self, statement: str, *values) -> None:
+        db = sqlite3.connect(self.path)
+        with db:
+            db.execute(statement, values)
+        db.close()
+
+    def note(self, pk: int, title: str, text: str, account: int = 1, **columns) -> str:
+        db = sqlite3.connect(self.path)
+        with db:
+            _insert_obj(db, {"Z_PK": pk, "Z_ENT": 12, "ZIDENTIFIER": f"NOTE-{pk}", "ZTITLE1": title, "ZACCOUNT7": account, "ZFOLDER": 3, "ZMARKEDFORDELETION": 0,
+                             "ZISPASSWORDPROTECTED": 0, "ZCREATIONDATE3": unix_to_apple(NOON), "ZMODIFICATIONDATE1": unix_to_apple(NOON + pk), **columns})
+            db.execute("INSERT INTO ZICNOTEDATA (ZNOTE, ZDATA) VALUES (?, ?)", (pk, body(text)))
+        db.close()
+        return f"NOTE-{pk}"
+
+    def write(self, pk: int, text: str | bytes, modified: int | None = None) -> None:
+        self.sql("UPDATE ZICNOTEDATA SET ZDATA = ? WHERE ZNOTE = ?", text if isinstance(text, bytes) else body(text), pk)
+        if modified is not None:
+            self.sql(f"UPDATE {OBJ} SET ZMODIFICATIONDATE1 = ? WHERE Z_PK = ?", unix_to_apple(modified), pk)
+
+    def scan(self, **over) -> dict:
+        self.runs += 1
+        return apple_notes.sync(over.pop("client", self.client), over.pop("path", self.path), **{
+            "source": SOURCE, "account_id": ACCOUNT, "now_ms": SCAN + self.runs * 1000, "today": DAY} | over)
+
+    def start(self, **over) -> dict:
+        """The first run of a source asks, the owner confirms, the next one delivers."""
+        with pytest.raises(Pending) as e:
+            self.scan(**over)
+        self.ledger.confirm(*e.value.ask)
+        return self.scan(**over)
+
+    @property
+    def mark(self) -> dict:
+        return self.ledger.cursors[SOURCE]["notes"]
+
+
+@pytest.fixture()
+def ledger() -> Ledger:
+    return Ledger()
+
+
+@pytest.fixture()
+def store(ledger, tmp_path) -> Store:
+    return Store(tmp_path / "notes" / "NoteStore.sqlite", ledger)
+
+
+def versions(ledger: Ledger, note_id: str, library: str = A, source: str = SOURCE) -> list[tuple[int, dict]]:
+    """Each stored version of a note: when it was observed and its payload, oldest first. The identity is computed here, not taken from the collector."""
+    digest = lambda text: hashlib.sha256(text.encode()).hexdigest()[:16]
+    held = ledger.rows.get((source, "apple_notes.note", f"{digest(json.dumps([digest(library), 'notes']))}:{note_id}"), [])
+    return [(round(said.t.timestamp() * 1000), payload) for said, payload in held]
+
+
+def texts(ledger: Ledger, note_id: str, **over) -> list[str | None]:
+    return [p["body"] for _, p in versions(ledger, note_id, **over)]
+
+
+def counts(new: int = 0, same: int = 0, refused: int = 0, stuck: int = 0, lost: int = 0, missing: int = 0) -> dict:
+    return {"new": new, "same": same, "refused": refused, "stuck": stuck, "lost": lost, "missing": missing}
+
+
+def held(ledger: Ledger) -> str:
+    return json.dumps([[*k, p] for k, v in ledger.rows.items() for _, p in v])
+
+
+def waits(store: Store, why: str, error: type = Pending, **over) -> Exception:
+    """The run ends with an error. No version is stored and no position moves."""
+    rows, cursors = held(store.ledger), json.loads(json.dumps(store.ledger.cursors))
+    with pytest.raises(error, match=why) as e:
+        store.scan(**over)
+    after = json.loads(json.dumps(store.ledger.cursors))
+    for state in (cursors, after):
+        state.get(SOURCE, {}).get("notes", {}).pop("down", None)
+    assert after == cursors and held(store.ledger) == rows
+    return e.value
+
+
+# ───────────── the first observation ─────────────
+
+def test_the_first_scan_keeps_every_note_and_claims_no_earlier_text(ledger, tmp_path):
+    s = Store(Path(build_primary_notes_fixture(tmp_path / "primary")["note_store_path"]), ledger)
+    assert s.start(page=4) == counts(new=15, stuck=5)
+    raw = {n["id"]: n for n in read_raw_apple_notes(s.path)["notes"]}
+    for note_id, expected in raw.items():
+        (seen, got), = versions(ledger, note_id)
+        for field in ("title", "created_apple", "modified_apple", "locked", "pinned", "marked_for_deletion", "folder_id", "folder_title", "folder_owner", "folder_trash"):
+            assert got[field] == expected[field], (note_id, field)
+        said = expected["raw_body_analysis"]
+        assert (got["body"], got["body_state"], got["tombstone_deleted_chars"]) == (said["live_text"], said["body_state"], said["tombstone_deleted_chars"])
+        assert (got["account_id"], got["library_id"], got["note_id"], seen) == (ACCOUNT, A, note_id, s.mark["scan_ms"])
+        assert [a["id"] for a in got["attachments"]] == [a["id"] for a in expected["raw_attachments"]]
+        assert {a["state"] for a in got["attachments"]} <= {"not_collected"}
+
+    # written out here, because the reader above has the same decoder
+    first = {i: versions(ledger, i)[0][1] for i in raw}
+    assert first["NOTE-SHARED-EDITS"]["body"] == ("Shared Architecture Note\nKeep originals in ledger.\nVerify snapshot + WAL\nCheck cloud files\n"
+                                                  "\ufffc\n\ufffc\n\ufffc\nTag \ufffc")
+    assert [first["NOTE-SHARED-EDITS"][k] for k in ("tombstone_count", "tombstone_deleted_chars", "last_written_at")] == [2, 18, NOON + 3620]
+    assert {i: p["body_state"] for i, p in first.items() if p["body_state"] != "readable_text"} == {
+        "NOTE-EMPTY-VALID": "empty_body", "NOTE-LOCKED": "locked_encrypted", "NOTE-MISSING-DATA": "missing_notedata", "NOTE-CORRUPT-ZDATA": "corrupt_decode_error",
+        "NOTE-ZERO-LEN-ZDATA": "corrupt_decode_error", "NOTE-EMPTY-GZIP-ZDATA": "unreadable_structure", "NOTE-UNREADABLE-NO-DOC": "unreadable_structure"}
+
+    # a whole earlier session was deleted: its length is known, its text is not and never will be
+    (_, rewritten), = versions(ledger, "NOTE-ALL-DELETED-SESSION")
+    assert (rewritten["tombstone_deleted_chars"], rewritten["deleted_text_recoverable"]) == (24, False)
+    # empty, locked and unreadable are three things
+    states = {i: versions(ledger, i)[0][1] for i in raw}
+    assert {i for i, p in states.items() if p["body"] == ""} == {"NOTE-EMPTY-VALID"}
+    assert (states["NOTE-LOCKED"]["body"], states["NOTE-LOCKED"]["body_state"]) == (None, "locked_encrypted")
+    assert s.mark["stuck"].keys() == UNREADABLE and not any("body" in s.mark["notes"][i][2] for i in UNREADABLE)
+    # no attachment file left, and the bookmark holds no content
+    assert ledger.sent == 0 and not any(word in json.dumps(ledger.cursors) for word in ("Shared Architecture", "Rewritten", "Ideas"))
+    assert s.scan() == counts(stuck=5)
+
+
+# ───────────── identity and versions ─────────────
+
+def test_two_notes_with_one_title_stay_two(ledger, store):
+    one, two = store.note(10, "Shopping", "milk"), store.note(11, "Shopping", "milk")
+    assert store.start() == counts(new=2) and texts(ledger, one) == texts(ledger, two) == ["milk"]
+    store.write(11, "bread")
+    assert store.scan() == counts(new=1) and (texts(ledger, one), texts(ledger, two)) == (["milk"], ["milk", "bread"])
+
+
+def test_a_move_and_a_renamed_folder_are_versions_of_the_same_note(ledger, store):
+    note = store.note(10, "Trip", "pack")
+    store.start()
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = 4 WHERE Z_PK = 10")                 # the modification time is still the old one
+    assert store.scan() == counts(new=1)
+    store.sql(f"UPDATE {OBJ} SET ZTITLE2 = 'Travel' WHERE Z_PK = 4")
+    assert store.scan() == counts(new=1)
+    store.sql(f"UPDATE {OBJ} SET ZFOLDER = NULL WHERE Z_PK = 10")              # not in a known folder: said as such, not kept in the last one
+    assert store.scan() == counts(new=1)
+    seen = [p for _, p in versions(ledger, note)]
+    assert [(p["folder_id"], p["folder_title"]) for p in seen] == [("FOLDER-1", "Ideas"), ("FOLDER-2", "Plans"), ("FOLDER-2", "Travel"), (None, None)]
+    assert {p["body"] for p in seen} == {"pack"} and len({p["modified_apple"] for p in seen}) == 1
+
+
+def test_a_return_to_an_earlier_text_is_a_third_version(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    first = store.mark["scan_ms"]
+    store.write(10, "B")
+    store.scan()
+    store.write(10, "A")                                                        # exactly the first content, also the modification time
+    assert store.scan() == counts(new=1)
+    assert [(t, p["body"]) for t, p in versions(ledger, note)] == [(first, "A"), (first + 1000, "B"), (first + 2000, "A")]
+
+
+def test_scanning_again_adds_nothing(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    assert [store.scan() for _ in range(2)] == [counts(), counts()] and len(versions(ledger, note)) == 1
+    last = store.mark["scan_ms"]
+    store.write(10, "B")
+    assert store.scan(now_ms=SCAN - 10**9) == counts(new=1)                     # the clock was set back: still after the last scan
+    assert [t for t, _ in versions(ledger, note)] == [SCAN + 2000, last + 1] and texts(ledger, note) == ["A", "B"]
+
+
+def test_three_times_are_kept_apart(ledger, store):
+    note = store.note(10, "Dentist", "On 2019-05-06 at 09:30, see the letter of 2031-01-01")
+    store.start()
+    (observed, p), = versions(ledger, note)
+    (said, _), = ledger.rows.popitem()[1]
+    assert observed == SCAN + 2000 and p["modified_apple"] == unix_to_apple(NOON + 10) and p["last_written_at"] == NOON and p["time_source"] == "modified_apple"
+    assert store.mark["notes"][note][1] == (NOON + 10) * 1000 and not {"2019", "2031"} & {str(said.t.year)}
+
+
+# ───────────── interruption ─────────────
+
+class Breaks(Client):
+    """The connection breaks at the given batch, before or after the ledger took it."""
+
+    def __init__(self, ledger: Ledger, at: int, taken: bool) -> None:
+        super().__init__(token="device-a", http=ledger.client().http)
+        self.at, self.taken = at, taken
+
+    def put_batch(self, jsonl: bytes, compress: bool = True) -> dict:
+        self.at -= 1
+        if self.at == 0:
+            if self.taken:
+                super().put_batch(jsonl, compress)
+            raise httpx.ReadError("no answer")
+        return super().put_batch(jsonl, compress)
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["before it was stored", "after it was stored"])
+@pytest.mark.parametrize("at", [1, 2, 3])
+def test_an_interrupted_save_is_continued_without_a_gap_or_a_second_copy(ledger, store, at, taken):
+    notes = [store.note(pk, f"Note {pk}", f"text {pk}") for pk in (10, 11, 12)]
+    store.start()
+    for pk in (10, 11, 12):
+        store.write(pk, f"new {pk}")
+    with pytest.raises(httpx.ReadError):
+        store.scan(client=Breaks(ledger, at, taken), page=1)
+    done = at if taken else at - 1
+    assert sum(len(versions(ledger, n)) == 2 for n in notes) == done
+    assert store.scan() == counts(new=3 - done) and store.scan() == counts()
+    assert [texts(ledger, n) for n in notes] == [[f"text {pk}", f"new {pk}"] for pk in (10, 11, 12)]
+
+
+def test_a_rolled_back_transaction_moves_nothing(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.write(10, "B")
+    ledger.fails = True
+    assert waits(store, "500", UploadError).status == 500
+    ledger.fails = False
+    assert store.scan() == counts(new=1) and texts(ledger, note) == ["A", "B"]
+
+
+def test_another_writer_stops_this_one(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.write(10, "B")
+    ledger.before_put = store.scan                                              # another run of the same collector is faster
+    with pytest.raises(Pending, match="别的进程"):
+        store.scan()
+    assert texts(ledger, note) == ["A", "B"] and store.scan() == counts()
+
+
+# ───────────── another library, an identity that is not known ─────────────
+
+def test_a_new_library_starts_over_and_overwrites_nothing(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", B)
+    store.write(10, "from the new library")
+    assert store.scan() == counts(new=1)
+    assert (texts(ledger, note), texts(ledger, note, library=B)) == (["A"], ["from the new library"])
+
+    store.sql("UPDATE Z_METADATA SET Z_UUID = ?", A)                            # a backup was restored: only the owner can say so
+    store.write(10, "A")
+    ask = waits(store, "以前用过的库").ask
+    assert ask[2] == "library"
+    ledger.confirm(*ask)
+    before = max(t for t, _ in versions(ledger, note))
+    assert store.scan(now_ms=0) == counts(same=1) and store.mark["scan_ms"] > before
+    assert (texts(ledger, note), texts(ledger, note, library=B)) == (["A"], ["from the new library"])
+
+
+@pytest.mark.parametrize("change", ["DROP TABLE Z_METADATA", "DELETE FROM Z_METADATA", "UPDATE Z_METADATA SET Z_UUID = ' '", "UPDATE Z_METADATA SET Z_UUID = x'4142'",
+                                    f"INSERT INTO Z_METADATA (Z_UUID) VALUES ('{B}')"], ids=["no table", "no row", "blank", "not text", "two marks"])
+def test_an_unknown_library_waits(ledger, store, change):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.write(10, "B")
+    store.sql(change)
+    assert waits(store, "哪一个库").ask is None
+    assert any("哪一个库" in line for line in query.bookmark(ledger.cursors[SOURCE])[0]) and texts(ledger, note) == ["A"]
+
+
+@pytest.mark.parametrize("change", ["ZIDENTIFIER = 'RENUMBERED' WHERE Z_PK = 1", f"ZIDENTIFIER = '{ACCOUNT}' WHERE Z_PK = 2"], ids=["not there", "twice"])
+def test_an_unknown_account_waits(ledger, store, change):
+    store.note(10, "Plan", "A")
+    store.start()
+    store.sql(f"UPDATE {OBJ} SET {change}")
+    assert waits(store, "哪个账户").ask is None
+
+
+@pytest.mark.parametrize("value", ["NULL", "'NOTE-10'"], ids=["none", "used twice"])
+def test_a_note_without_an_id_of_its_own_stops_the_scan(ledger, store, value):
+    store.note(10, "Plan", "A"), store.note(11, "Plan", "B")
+    store.start()
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = {value} WHERE Z_PK = 11")
+    waits(store, "ZIDENTIFIER", NotNow)
+    assert "ZIDENTIFIER" in store.mark["down"]["why"]
+
+
+def test_a_store_that_cannot_be_read_is_not_an_empty_one(ledger, store, tmp_path):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    waits(store, "哪一个库", path=tmp_path / "nowhere" / "NoteStore.sqlite")
+    assert store.mark["down"]["day"] == DAY
+    store.sql(f"ALTER TABLE {OBJ} RENAME COLUMN ZTITLE1 TO ZTITLE9")            # another version of the app
+    waits(store, "ZTITLE1", NotNow)
+    store.sql(f"ALTER TABLE {OBJ} RENAME COLUMN ZTITLE9 TO ZTITLE1")
+    assert store.scan() == counts() and "down" not in store.mark and texts(ledger, note) == ["A"]
+
+
+# ───────────── locked, corrupt, missing ─────────────
+
+def test_a_text_that_cannot_be_read_does_not_replace_the_known_one(ledger, store):
+    note, other = store.note(10, "Plan", "A"), store.note(11, "Other", "x")
+    store.start()
+    store.write(10, b"\x00\xff")
+    store.write(11, "y")
+    assert store.scan() == counts(new=1, stuck=1) and (texts(ledger, note), texts(ledger, other)) == (["A"], ["x", "y"])
+    assert store.mark["stuck"][note].startswith("body: corrupt_decode_error")
+    store.write(10, "B")
+    assert store.scan() == counts(new=1) and texts(ledger, note) == ["A", "B"] and store.mark["stuck"] == {}
+
+
+def test_a_corrupt_note_that_was_never_readable_says_so_and_is_repaired(ledger, store):
+    note = store.note(10, "Plan", "")
+    store.write(10, b"\x00\xff")
+    assert store.start() == counts(new=1, stuck=1)
+    store.write(10, "at last")
+    assert store.scan() == counts(new=1)
+    assert [(p["body"], p["body_state"]) for _, p in versions(ledger, note)] == [(None, "corrupt_decode_error"), ("at last", "readable_text")]
+
+
+def test_a_note_that_is_locked_later_keeps_its_earlier_text_as_a_version(ledger, store):
+    note = store.note(10, "Diary", "before the lock")
+    store.start()
+    store.sql(f"UPDATE {OBJ} SET ZISPASSWORDPROTECTED = 1 WHERE Z_PK = 10")
+    store.write(10, b"ciphertext")
+    assert store.scan() == counts(new=1)
+    assert [(p["body"], p["body_state"], p["locked"]) for _, p in versions(ledger, note)] == [
+        ("before the lock", "readable_text", False), (None, "locked_encrypted", True)]
+
+
+def test_a_missing_note_is_named_and_not_called_deleted(ledger, store):
+    """What it means is #53. Until then the ledger keeps the note, and the bookmark says since when it was not listed."""
+    note, broken = store.note(10, "Plan", "A"), store.note(11, "Broken", "")
+    store.sql(f"UPDATE {OBJ} SET ZCREATIONDATE3 = NULL, ZMODIFICATIONDATE1 = NULL WHERE Z_PK = 11")        # no time: never delivered
+    assert store.start() == counts(new=1, stuck=1)
+    store.sql(f"UPDATE {OBJ} SET Z_PK = Z_PK + 100, ZACCOUNT7 = 2, ZIDENTIFIER = 'ELSEWHERE-' || Z_PK WHERE Z_PK IN (10, 11)")
+    assert store.scan() == counts(lost=1, missing=1)
+    since = store.mark["missing"]
+    assert since == {note: store.mark["scan_ms"]} and store.mark["lost"]["last"] == broken
+    assert store.scan() == counts(lost=1, missing=1) and store.mark["missing"] == since and texts(ledger, note) == ["A"]
+    store.sql(f"UPDATE {OBJ} SET Z_PK = 10, ZACCOUNT7 = 1, ZIDENTIFIER = 'NOTE-10' WHERE Z_PK = 110")
+    assert store.scan() == counts(lost=1) and store.mark["missing"] == {} and texts(ledger, note) == ["A"]
+
+
+# ───────────── what `stuck` and `lost` say (collectors/delivery.py) ─────────────
+
+@pytest.mark.parametrize("taken", [False, True], ids=["before it was stored", "after it was stored"])
+@pytest.mark.parametrize("earlier, said", [
+    ({}, {"unproven": 0}), ({"n": 3}, {}), ({"n": 0, "unknown": True}, {"unknown": True}),
+    ({"n": 3, "unproven": 2, "unknown": True}, {"unproven": 2, "unknown": True}),
+], ids=["no loss", "a count", "unknown", "unknown and unproven"])
+def test_a_later_loss_does_not_make_an_earlier_one_certain(ledger, store, earlier, said, taken):
+    """`unknown`: `n` is only what was seen, as a library switch may leave it (#30). Written by hand here, nothing in this tree sets it."""
+    never_sent = [store.note(pk, "Broken", "x", ZCREATIONDATE3=None, ZMODIFICATIONDATE1=None) for pk in (11, 12)]
+    assert store.start() == counts(stuck=2)
+    if earlier:
+        store.mark["lost"] = {"last": 0, "why": "another library", "day": "2026-12-08", **earlier}
+    for n, note in enumerate(never_sent, 1):
+        store.sql(f"DELETE FROM {OBJ} WHERE ZIDENTIFIER = ?", note)
+        with pytest.raises(httpx.ReadError):
+            store.scan(client=Breaks(ledger, 1, taken))
+        total = earlier.get("n", 0) + n                                         # counted once, whether or not the answer arrived
+        assert store.scan() == counts(stuck=2 - n, lost=total)
+        assert store.mark["lost"] == {"n": total, "last": note, "why": f"no usable time (since {DAY})", "day": DAY, **said}
+
+
+def test_a_gap_in_the_ids_adds_to_the_upper_bound_and_ends_no_doubt():
+    """How #41 counts ids without a row. The state that was given stays as it is, because a batch that is sent again starts from it."""
+    state = {"id": 7, "stuck": {}, "lost": {"n": 4, "last": 5, "why": "purged", "day": DAY, "unproven": 3, "unknown": True}}
+    before = json.dumps(state)
+    assert lose(state, 2, 9, "a gap", NEXT_DAY, unproven=2) == {
+        "id": 7, "stuck": {}, "lost": {"n": 6, "last": 9, "why": "a gap", "day": NEXT_DAY, "unproven": 5, "unknown": True}}
+    assert json.dumps(state) == before
+
+
+def test_a_note_that_is_lost_is_counted_with_its_last_reason(ledger, store):
+    note = store.note(10, "Plan", "A", ZCREATIONDATE3=None, ZMODIFICATIONDATE1=None)
+    store.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'a' || char(0) || 'b' WHERE Z_PK = 10")
+    assert store.start() == counts(stuck=1) and store.mark["stuck"] == {note: f"no usable time (since {DAY})"}
+    store.sql(f"UPDATE {OBJ} SET ZMODIFICATIONDATE1 = ? WHERE Z_PK = 10", unix_to_apple(NOON))
+    assert store.scan(today=NEXT_DAY) == counts(stuck=1)
+    store.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 10")
+    assert store.scan(today="2026-12-11") == counts(lost=1) and store.mark["stuck"] == {}
+    assert (store.mark["lost"]["why"], store.mark["lost"]["day"]) == (f"title: text that cannot be stored unchanged (since {NEXT_DAY})", "2026-12-11")
+
+
+def test_a_reason_is_that_of_the_last_try_and_has_the_day_it_began():
+    """Through a batch that is halved, a refusal and the retry after it. What another run or page set aside is not touched."""
+    refuses, saved = {"b": "too odd"}, []
+
+    def save(records: list[dict], state: dict, files: dict) -> dict:
+        if len(records) > 2:
+            raise UploadError(413, {})
+        if bad := [{"line": n, "error": refuses[r["ext_id"]]} for n, r in enumerate(records, 2) if r["ext_id"] in refuses]:
+            raise UploadError(422, {"bad": bad})
+        saved.append(state)
+        return {"new": len(records), "same": 0, "refused": 0}
+
+    def run(stuck: dict, today: str, *items: Item) -> dict:
+        deliver(save, {"stuck": stuck}, list(items), lambda state, _items, _sent: state, today)
+        return saved[-1]["stuck"]
+
+    a, b, c = (Item(key, {"ext_id": key, "payload": {}}, why) for key, why in (("a", None), ("b", "half read"), ("c", None)))
+    d = Item("d", None, "no usable time")
+    old = {"a": "too odd (since 2026-12-08)", "b": "too odd (since 2026-12-08)", "z": "elsewhere (since 2026-12-08)"}
+    first = run(old, DAY, a, b, c, d)
+    assert saved[0]["stuck"] == {"b": old["b"], "z": old["z"]} and first == {"b": old["b"], "z": old["z"], "d": f"no usable time (since {DAY})"}
+    refuses.clear()                                                             # b is accepted now, and says itself what is unknown
+    second = run(first, NEXT_DAY, b, d)
+    assert second == {**first, "b": f"half read (since {NEXT_DAY})"}
+    assert run(second, "2026-12-11", b._replace(why=None), d._replace(record=c.record, why=None)) == {"z": old["z"]}
+
+
+# ───────────── accounts and permission ─────────────
+
+def test_two_accounts_of_one_store_and_only_one_is_allowed(ledger, store):
+    mine, theirs = store.note(10, "Plan", "mine"), store.note(20, "Plan", "theirs", account=2)
+    store.start()
+    assert "theirs" not in held(ledger) and theirs not in json.dumps(ledger.cursors)
+
+    ledger.decisions[(OTHER, COLLECT, HERE)] = (DENY, None)
+    rows = held(ledger)
+    with pytest.raises(UploadError) as e:
+        store.scan(source=OTHER, account_id=SECOND)
+    assert e.value.status == 403 and held(ledger) == rows and OTHER not in ledger.cursors
+    store.write(10, "still mine")
+    assert store.scan() == counts(new=1) and texts(ledger, mine) == ["mine", "still mine"]
+
+    del ledger.decisions[(OTHER, COLLECT, HERE)]
+    assert store.start(source=OTHER, account_id=SECOND) == counts(new=1)
+    assert texts(ledger, theirs, source=OTHER) == ["theirs"] and texts(ledger, mine, source=OTHER) == [] == texts(ledger, theirs)
+    waits(store, "另一个账户", account_id=SECOND)                                # the other account under this source: not taken over
+
+
+def test_a_source_that_is_closed_during_a_run_keeps_its_position(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.write(10, "B")
+    close = lambda: ledger.decisions.update({(SOURCE, ACCESS, ANY): (REVOKE, None)})
+    ledger.before_put = close
+    assert waits(store, "not_authorized", UploadError).status == 403
+    assert waits(store, "not_authorized", UploadError).status == 403            # the bookmark is withheld now: that is not a first run
+    del ledger.decisions[(SOURCE, ACCESS, ANY)]
+    assert store.scan() == counts(new=1) and texts(ledger, note) == ["A", "B"]
+
+
+# ───────────── who wrote it ─────────────
+
+def test_possible_authors_are_not_the_last_editor(ledger, tmp_path):
+    s = Store(Path(build_primary_notes_fixture(tmp_path / "primary")["note_store_path"]), ledger)
+    s.start()
+    who = lambda note_id: versions(ledger, note_id)[0][1]
+    shared, partner, collision, old = (who(i) for i in ("NOTE-SHARED-EDITS", "NOTE-PARTNER-SHARED", "NOTE-UNMAPPED-COLLISION", "NOTE-PRE2021-UNDATED"))
+    hint = lambda replica, user: {"replica": replica, "user_id": user, "source": "replica_map_hint" if user else "unknown_unmapped_replica", "in_clock": True}
+    assert shared["creator"] == {"user_id": "__defaultOwner__", "source": "cloudkit_creator_hint"} and partner["creator"]["user_id"] == USER_SAM
+    assert shared["possible_authors"] == [hint(REPLICA_YOU_MAC, USER_YOU), hint(REPLICA_SAM_PHONE, USER_SAM)]
+    assert partner["possible_authors"] == [hint(REPLICA_SAM_PHONE, USER_SAM), hint(REPLICA_YOU_MAC, USER_YOU), hint(REPLICA_UNKNOWN_A, None)]
+    assert collision["possible_authors"] == [hint(REPLICA_UNKNOWN_A, None), hint(REPLICA_UNKNOWN_B, None),          # two unknown devices stay two
+                                             {**hint(REPLICA_YOU_MAC, USER_YOU), "in_clock": False}]                # known to the note, not in its text
+    assert old["creator"] == {"user_id": None, "source": "unknown"}                                                 # not taken to be the owner of the Mac
+    assert all(p["last_editor"] == {"user_id": None, "source": "unknown"} for v in ledger.rows.values() for _, p in v)
+    assert shared["has_server_share"] and not any(word in held(ledger) for word in ("@example.test", "1415555", "Collaborator"))      # who it is shared with
+
+
+TWICE = encode_replica_users([(REPLICA_SAM_PHONE, USER_SAM), (REPLICA_SAM_PHONE, USER_YOU)])
+HINTS = {"creator": ("ZSERVERRECORDDATA", encode_cloud_record(USER_SAM)), "replica_users": ("ZREPLICAIDTOUSERIDDICTDATA", encode_replica_users([(REPLICA_SAM_PHONE, USER_SAM)]))}
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
+@pytest.mark.parametrize("part, damage", [
+    *((part, damage) for part in HINTS for damage in (b"\x1a\xff", b"", b"bplist00", "text", 7)),
+    ("creator", encode_cloud_record(USER_SAM + "\0")), ("creator", encode_cloud_record(" ")), ("creator", encode_cloud_record("$null")),
+    ("replica_users", encode_replica_users([(REPLICA_SAM_PHONE, "_synth\0_sam")])), ("replica_users", encode_replica_users([(REPLICA_SAM_PHONE, "")])),
+    ("replica_users", TWICE),
+])
+def test_a_damaged_author_hint_names_nobody_and_replaces_nobody(ledger, store, part, damage, known):
+    """Without its NUL an id would be another person. Of one device with two users, neither is the one."""
+    column, good = HINTS[part]
+    note, other = store.note(10, "Plan", "A", **dict(HINTS.values())), store.note(11, "Other", "x")
+    if known:
+        store.start()
+    before = versions(ledger, note)
+    store.sql(f"UPDATE {OBJ} SET {column} = ? WHERE Z_PK = 10", damage)
+    store.write(11, "y")
+    assert (store.scan() if known else store.start()) == counts(new=1 if known else 2, stuck=1) and store.scan() == counts(stuck=1)
+    assert store.mark["stuck"] == {note: f"{part}: parse_error_unknown (since {DAY})"} and texts(ledger, other)[-1] == "y"
+    if known:
+        assert versions(ledger, note) == before
+    else:                                                                       # nothing better is known: the text is kept, and the record says what is not known
+        (_, p), = versions(ledger, note)
+        by_device = {a["replica"]: a["user_id"] for a in p["possible_authors"]}
+        assert p["body"] == "A" and p["last_editor"] == {"user_id": None, "source": "unknown"}
+        if part == "creator":
+            assert p["creator"] == {"user_id": None, "source": "parse_error_unknown"} and by_device[REPLICA_SAM_PHONE] == USER_SAM
+        else:
+            assert p["creator"]["user_id"] == USER_SAM and by_device == {REPLICA_YOU_MAC: None} and p["possible_authors"][0]["source"] == "parse_error_unknown"
+    store.sql(f"UPDATE {OBJ} SET {column} = ? WHERE Z_PK = 10", good)
+    assert store.scan() == counts(new=0 if known else 1) and store.mark["stuck"] == {}
+    assert versions(ledger, note)[-1][1]["creator"]["user_id"] == USER_SAM
+
+
+# part → its field in the payload, what the hint in HINTS says there, and what is said when it cannot be read
+SAID = {
+    "creator": ("creator", {"user_id": USER_SAM, "source": "cloudkit_creator_hint"}, {"user_id": None, "source": "parse_error_unknown"}),
+    "replica_users": ("possible_authors", [{"replica": REPLICA_YOU_MAC, "user_id": None, "source": "unknown_unmapped_replica", "in_clock": True},
+                                           {"replica": REPLICA_SAM_PHONE, "user_id": USER_SAM, "source": "replica_map_hint", "in_clock": False}],
+                      [{"replica": REPLICA_YOU_MAC, "user_id": None, "source": "parse_error_unknown", "in_clock": True}])}
+ONE_OR_BOTH = pytest.mark.parametrize("parts", [{"creator"}, {"replica_users"}, {"creator", "replica_users"}], ids=["creator", "replica_users", "both"])
+
+
+def hinted(ledger: Ledger, note_id: str) -> list[tuple[str | None, set[str]]]:
+    """Each stored version: its text, and the hints it calls unreadable. Every other hint has to say exactly what the healthy one says."""
+    out = []
+    for _, p in versions(ledger, note_id):
+        unread = {part for part, (field, _, unknown) in SAID.items() if p[field] == unknown}
+        assert all(p[field] == good for part, (field, good, _) in SAID.items() if part not in unread)
+        assert p["last_editor"] == {"user_id": None, "source": "unknown"}
+        out.append((p["body"], unread))
+    return out
+
+
+def damage(store: Store, parts: set[str], pk: int = 10) -> None:
+    for part in parts:
+        store.sql(f"UPDATE {OBJ} SET {HINTS[part][0]} = x'00' WHERE Z_PK = ?", pk)
+
+
+def repair(store: Store, parts: set[str], pk: int = 10) -> None:
+    for part in parts:
+        store.sql(f"UPDATE {OBJ} SET {HINTS[part][0]} = ? WHERE Z_PK = ?", HINTS[part][1], pk)
+
+
+@ONE_OR_BOTH
+def test_a_text_that_was_seen_is_kept_although_a_hint_cannot_be_read(ledger, store, parts):
+    """If it waited for the hint, B would be lost with the next edit, and a hint that is never repaired would hide every later text."""
+    note, other = (store.note(pk, "Plan", text, **dict(HINTS.values())) for pk, text in ((10, "A"), (11, "x")))
+    store.start()
+    mine, theirs = store.mark["notes"][note], store.mark["notes"][other]
+    assert len({*mine[3:], *theirs[3:]}) == 4 and USER_SAM not in json.dumps(ledger.cursors)        # the bookmark does not show that the authors are the same
+    damage(store, parts)
+    store.write(10, "B")
+    assert [store.scan() for _ in range(3)] == [counts(new=1, stuck=1), counts(stuck=1), counts(stuck=1)]
+    assert hinted(ledger, note) == [("A", set()), ("B", parts)] and store.mark["notes"][note][2] == sorted({"body", *HINTS} - parts)
+    assert store.mark["stuck"] == {note: ", ".join(f"{part}: parse_error_unknown" for part in sorted(parts)) + f" (since {DAY})"}
+    repair(store, parts)
+    store.write(10, "C")
+    assert [store.scan() for _ in range(2)] == [counts(new=1), counts()] and store.mark["stuck"] == {}
+    assert hinted(ledger, note) == [("A", set()), ("B", parts), ("C", set())]
+    assert hinted(ledger, other) == [("x", set())] and store.mark["notes"][other] == theirs
+
+
+@ONE_OR_BOTH
+def test_a_repaired_hint_of_the_same_text_is_a_version_that_has_it(ledger, store, parts):
+    note = store.note(10, "Plan", "A", **dict(HINTS.values()))
+    store.start()
+    damage(store, parts)
+    store.write(10, "B")
+    store.scan()
+    expected = [("A", set()), ("B", parts)]
+    for left in ({"replica_users"}, set()) if len(parts) == 2 else (set(),):    # of two, one after the other: what is known again does not wait
+        repair(store, parts - left)
+        assert [store.scan() for _ in range(2)] == [counts(new=1, stuck=len(left)), counts(stuck=len(left))]
+        expected.append(("B", left))
+        assert hinted(ledger, note) == expected and store.mark["stuck"] == {note: f"{part}: parse_error_unknown (since {DAY})" for part in left}
+
+
+@pytest.mark.parametrize("repaired", [False, True], ids=["still damaged", "repaired with the return"])
+@ONE_OR_BOTH
+def test_a_return_to_the_first_text_is_seen_with_a_damaged_hint_too(ledger, store, parts, repaired):
+    note = store.note(10, "Plan", "A", **dict(HINTS.values()))
+    store.start()
+    damage(store, parts)
+    store.write(10, "B")
+    store.scan()
+    store.write(10, "A")
+    if not repaired:                                                            # the first version has the hint, and it is not copied into this one
+        assert [store.scan() for _ in range(2)] == [counts(new=1, stuck=1), counts(stuck=1)]
+        assert hinted(ledger, note) == [("A", set()), ("B", parts), ("A", parts)]
+    repair(store, parts)
+    assert [store.scan() for _ in range(2)] == [counts(new=1), counts()]
+    assert hinted(ledger, note) == [("A", set()), ("B", parts), *([] if repaired else [("A", parts)]), ("A", set())]
+
+
+def test_a_hint_that_fails_alone_keeps_the_version_that_has_it(ledger, store):
+    """In any order and together: the last version says more than this scan could."""
+    note = store.note(10, "Plan", "A", **dict(HINTS.values()))
+    store.start()
+    entry = store.mark["notes"][note]
+    for parts in ({"creator"}, {"replica_users"}, {"creator", "replica_users"}):
+        repair(store, HINTS.keys())
+        damage(store, parts)
+        assert [store.scan() for _ in range(2)] == [counts(stuck=1)] * 2
+        assert hinted(ledger, note) == [("A", set())] and store.mark["notes"][note] == entry
+    store.write(10, "B")                                                        # an edit that comes later than the damage is seen as well
+    assert store.scan() == counts(new=1, stuck=1) and hinted(ledger, note) == [("A", set()), ("B", set(HINTS))]
+
+
+@pytest.mark.parametrize("left", HINTS)
+def test_stuck_names_only_the_hint_that_cannot_be_read_now(ledger, store, left):
+    """One of two is repaired. Until that is delivered the bookmark says the old reason, and the note on the other page keeps its own."""
+    note, other = (store.note(pk, "Plan", "A", **dict(HINTS.values())) for pk in (10, 11))
+    store.start()
+    for pk in (10, 11):
+        damage(store, HINTS.keys(), pk)
+    both = f"creator: parse_error_unknown, replica_users: parse_error_unknown (since {DAY})"
+    assert store.scan(page=1) == counts(stuck=2) and store.mark["stuck"] == {note: both, other: both}
+    repair(store, HINTS.keys() - {left})
+    with pytest.raises(httpx.ReadError):
+        store.scan(client=Breaks(ledger, 1, taken=False), page=1, today=NEXT_DAY)
+    assert store.mark["stuck"] == {note: both, other: both}
+    for today in (NEXT_DAY, "2026-12-11"):
+        assert store.scan(page=1, today=today) == counts(stuck=2)
+        assert store.mark["stuck"] == {note: f"{left}: parse_error_unknown (since {NEXT_DAY})", other: both}
+    repair(store, {left})
+    assert store.scan(page=1) == counts(stuck=1) and store.mark["stuck"] == {other: both}
+    repair(store, HINTS.keys(), 11)
+    assert store.scan(page=1) == counts() and store.mark["stuck"] == {}
+    assert hinted(ledger, note) == hinted(ledger, other) == [("A", set())]
+
+
+@pytest.mark.parametrize("part, other, changed", [
+    ("creator", "replica_users", encode_replica_users([(REPLICA_SAM_PHONE, USER_SAM), (REPLICA_YOU_MAC, USER_YOU)])),
+    ("replica_users", "creator", encode_cloud_record(USER_YOU))])
+def test_a_damaged_hint_does_not_hide_a_change_of_the_other(ledger, store, part, other, changed):
+    note = store.note(10, "Plan", "A", **dict(HINTS.values()))
+    store.start()
+    damage(store, {part})
+    store.sql(f"UPDATE {OBJ} SET {HINTS[other][0]} = ? WHERE Z_PK = 10", changed)
+    assert [store.scan() for _ in range(2)] == [counts(new=1, stuck=1), counts(stuck=1)]
+    repair(store, {part})
+    assert store.scan() == counts(new=1) and store.mark["stuck"] == {}
+    first, blind, last = (p for _, p in versions(ledger, note))
+    (field, good, unknown), new = SAID[part], SAID[other][0]
+    assert [p[field] for p in (first, blind, last)] == [good, unknown, good]
+    assert first[new] == SAID[other][1] and blind[new] == last[new]
+    if other == "creator":
+        assert last["creator"] == {"user_id": USER_YOU, "source": "cloudkit_creator_hint"}
+    else:
+        assert {a["replica"]: a["user_id"] for a in last["possible_authors"]} == {REPLICA_YOU_MAC: USER_YOU, REPLICA_SAM_PHONE: USER_SAM}
+
+
+def test_a_hint_that_is_gone_is_said_as_such_and_a_locked_body_lists_no_device(ledger, store):
+    note = store.note(10, "Plan", "A", **dict(HINTS.values()))
+    store.start()
+    devices = lambda n: [(a["user_id"], a["in_clock"]) for a in versions(ledger, note)[n][1]["possible_authors"]]
+    assert devices(0) == [(None, True), (USER_SAM, False)]
+    store.sql(f"UPDATE {OBJ} SET ZISPASSWORDPROTECTED = 1 WHERE Z_PK = 10")
+    assert store.scan() == counts(new=1) and devices(1) == [(USER_SAM, None)]     # the body was not read, so it is not known if the device is in it
+    store.sql(f"UPDATE {OBJ} SET ZSERVERRECORDDATA = NULL WHERE Z_PK = 10")
+    assert store.scan() == counts(new=1) and versions(ledger, note)[2][1]["creator"] == {"user_id": None, "source": "unknown"}
+
+
+# ───────────── the #40 fixture: one bad value holds one note ─────────────
+
+SHARED, PARTNER = "NOTE-SHARED-EDITS", "NOTE-PARTNER-SHARED"        # row 10 with the attachments 30, 32, 34, and row 11 with 35 to 37
+
+
+@pytest.fixture()
+def primary(ledger, tmp_path) -> Store:
+    s = Store(Path(build_primary_notes_fixture(tmp_path / "primary")["note_store_path"]), ledger)
+    s.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, '{SECOND}')")
+    return s
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
+@pytest.mark.parametrize("change, why", [
+    *((f"UPDATE {OBJ} SET ZIDENTIFIER = {value} WHERE Z_PK = 30", "attachment: no usable id") for value in ("''", "' '", "NULL", "'IMG' || char(0)", "x'494d47'")),
+    (f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG-CLOUD-MISSING' WHERE Z_PK = 30", "attachment: two have the same id"),
+    *((f"UPDATE {OBJ} SET ZTITLE = {value} WHERE Z_PK = 30", "attachments: text that cannot be stored unchanged") for value in ("'a' || char(0) || 'b'", "CAST(x'61ff' AS TEXT)")),
+    (f"UPDATE {OBJ} SET ZTITLE = x'61' WHERE Z_PK = 30", "title: unexpected bytes"),
+    (f"UPDATE {OBJ} SET ZTITLE1 = 'a' || char(0) || 'b' WHERE Z_PK = 10", "title: text that cannot be stored unchanged"),
+    *((f"UPDATE {OBJ} SET ZMARKEDFORDELETION = {flag} WHERE Z_PK = {pk}", "marked_for_deletion: not 0, 1 or unset") for pk in (10, 30) for flag in ("2", "'yes'")),
+    (f"UPDATE {OBJ} SET ZISPASSWORDPROTECTED = 2 WHERE Z_PK = 10", "locked: not 0, 1 or unset"),
+    (f"UPDATE {OBJ} SET ZISPINNED = -1 WHERE Z_PK = 10", "pinned: not 0, 1 or unset"),
+    (f"UPDATE {OBJ} SET ZMODIFICATIONDATE1 = 9e999 WHERE Z_PK = 10", "modified_apple: unexpected float"),
+    *((f"UPDATE {OBJ} SET ZACCOUNT1 = {owner} WHERE Z_PK = 30", "an attachment does not belong to the account") for owner in ("NULL", "90")),
+    (f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (981, 12, '{SHARED}')", "its ZIDENTIFIER is not unique"),
+    ("INSERT INTO ZICNOTEDATA (ZNOTE, ZDATA) VALUES (10, x'00')", "it has two bodies"),
+])
+def test_a_bad_value_holds_its_note_and_the_last_good_version(ledger, primary, tmp_path, change, why, known):
+    good = shutil.copy(primary.path, tmp_path / "good")
+    if known:
+        assert primary.start() == counts(new=15, stuck=5)
+    before, entry = versions(ledger, SHARED), primary.mark["notes"][SHARED] if known else None
+    primary.sql(change)
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    if known:                                                                   # a save that breaks changes nothing about this
+        with pytest.raises(httpx.ReadError):
+            primary.scan(client=Breaks(ledger, 1, taken=False))
+    assert (primary.scan() if known else primary.start()) == counts(new=1 if known else 14, stuck=6)
+    assert primary.scan(today="2026-12-10") == counts(stuck=6)
+    assert primary.mark["stuck"].keys() == UNREADABLE | {SHARED} and primary.mark["stuck"][SHARED] == f"{why} (since {DAY})"
+    assert versions(ledger, SHARED) == before and primary.mark["notes"].get(SHARED) == entry and SHARED not in primary.mark["missing"]
+    assert versions(ledger, PARTNER)[-1][1]["title"] == "Good news"
+    shutil.copy(good, primary.path)
+    assert primary.scan() == counts(new=1 if known else 2, stuck=5) and len(versions(ledger, SHARED)) == 1      # row 11 has its old title again
+
+
+@pytest.mark.parametrize("part", HINTS)
+@pytest.mark.parametrize("change, why", [
+    ("UPDATE ZICNOTEDATA SET ZDATA = x'00ff' WHERE ZNOTE = 10", "body: corrupt_decode_error, {part}: parse_error_unknown"),
+    (f"UPDATE {OBJ} SET ZNOTE = NULL WHERE Z_PK = 30", "attachment IMG-DOWNLOADED: its link to the note does not resolve, {part}: parse_error_unknown"),
+    (f"UPDATE {OBJ} SET ZTITLE1 = 'a' || char(0) || 'b' WHERE Z_PK = 10", "title: text that cannot be stored unchanged"),
+    (f"UPDATE {OBJ} SET ZACCOUNT7 = NULL WHERE Z_PK = 10", "it cannot be placed in an account"),
+], ids=["body", "attachment", "title", "owner"])
+def test_a_damaged_hint_does_not_let_a_worse_problem_through(ledger, primary, tmp_path, change, why, part):
+    good = shutil.copy(primary.path, tmp_path / "good")
+    primary.start()
+    before, entry = versions(ledger, SHARED), primary.mark["notes"][SHARED]
+
+    def edit() -> None:
+        damage(primary, {part})
+        primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 10")
+
+    edit()
+    primary.sql(change)
+    assert [primary.scan() for _ in range(2)] == [counts(stuck=6)] * 2 and primary.mark["stuck"][SHARED] == f"{why.format(part=part)} (since {DAY})"
+    assert versions(ledger, SHARED) == before and primary.mark["notes"][SHARED] == entry
+    shutil.copy(good, primary.path)
+    edit()                                                                      # the same without the worse problem
+    assert primary.scan() == counts(new=1, stuck=6) and versions(ledger, SHARED)[-1][1]["title"] == "Good news"
+
+
+@pytest.mark.parametrize("change", ["ZACCOUNT7 = NULL", "ZACCOUNT7 = 999", "ZACCOUNT7 = 90", "Z_ENT = NULL"])
+def test_a_note_whose_owner_is_not_certain_is_neither_missing_nor_new(ledger, primary, change):
+    primary.start()
+    before = held(ledger)
+    primary.sql(f"UPDATE {OBJ} SET {change} WHERE Z_PK = 10")
+    assert primary.scan() == counts(stuck=6) and SHARED in primary.mark["stuck"] and primary.mark["missing"] == {} and held(ledger) == before
+    primary.sql(f"UPDATE {OBJ} SET ZACCOUNT7 = 1, Z_ENT = 12 WHERE Z_PK = 10")
+    assert primary.scan() == counts(stuck=5) and held(ledger) == before
+
+
+@pytest.mark.parametrize("change", ["ZNOTE = NULL", "ZNOTE = 999", "ZNOTE = NULL, ZACCOUNT1 = NULL", "Z_ENT = NULL"])
+def test_an_attachment_that_lost_its_note_is_not_a_removal(ledger, primary, change):
+    primary.start()
+    before = held(ledger)
+    primary.sql(f"UPDATE {OBJ} SET {change} WHERE Z_PK = 30")
+    assert primary.scan() == counts(stuck=6) and held(ledger) == before
+    assert primary.mark["stuck"][SHARED] == f"attachment IMG-DOWNLOADED: its link to the note does not resolve (since {DAY})"
+    primary.sql(f"UPDATE {OBJ} SET Z_ENT = 5, ZNOTE = 10, ZACCOUNT1 = 1 WHERE Z_PK = 30")
+    assert primary.scan() == counts(stuck=5) and held(ledger) == before
+
+
+@pytest.mark.parametrize("change, left", [
+    (f"DELETE FROM {OBJ} WHERE Z_PK = 30", {"IMG-CLOUD-MISSING": False, "DRAW-RENDERED": False}),
+    (f"UPDATE {OBJ} SET ZMARKEDFORDELETION = 1 WHERE Z_PK = 30", {"IMG-DOWNLOADED": True, "IMG-CLOUD-MISSING": False, "DRAW-RENDERED": False}),
+], ids=["no row", "declared"])
+def test_an_attachment_that_was_removed_is_a_new_version(ledger, primary, change, left):
+    primary.start()
+    primary.sql(change)
+    assert primary.scan() == counts(new=1, stuck=5)
+    assert {a["id"]: a["marked_for_deletion"] for a in versions(ledger, SHARED)[-1][1]["attachments"]} == left
+
+
+def test_one_attachment_id_in_two_notes_is_healthy(ledger, primary):
+    primary.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'PDF-MARKUP' WHERE Z_PK = 30")
+    assert primary.start() == counts(new=15, stuck=5) and primary.scan() == counts(stuck=5)
+    assert all("PDF-MARKUP" in [a["id"] for a in versions(ledger, i)[0][1]["attachments"]] for i in (SHARED, PARTNER))
+    primary.sql(f"UPDATE {OBJ} SET ZNOTE = NULL WHERE Z_PK = 30")               # only the note that misses it waits
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert primary.scan() == counts(new=1, stuck=6) and primary.mark["stuck"].keys() == UNREADABLE | {SHARED}
+
+
+# ───────────── what is opened ─────────────
+
+class Untouched:
+    """A path that ends the test when anything uses it."""
+
+    def __fspath__(self) -> str:
+        raise AssertionError("the source was used before the ledger allowed it")
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new source", "known source"])
+@pytest.mark.parametrize("activity, party, decision", [(COLLECT, HERE, DENY), (RETAIN, HERE, DENY), (COLLECT, HERE, REVOKE), (ACCESS, ANY, DENY)])
+def test_a_refused_source_is_not_opened(ledger, store, activity, party, decision, existing):
+    note = store.note(10, "Plan", "A")
+    if existing:
+        store.start()
+        store.write(10, "B")
+    ledger.decisions[(SOURCE, activity, party)] = (decision, None)
+    puts = ledger.puts
+    assert waits(store, "not_authorized", UploadError, path=Untouched()).status == 403 and ledger.puts == puts
+    del ledger.decisions[(SOURCE, activity, party)]
+    assert (store.scan() if existing else store.start()) == counts(new=1) and texts(ledger, note) == (["A", "B"] if existing else ["A"])
+
+
+def test_one_copy_per_run_and_no_attachment_file(ledger, primary, monkeypatch):
+    copied, copy = [], shutil.copyfile
+    monkeypatch.setattr(shutil, "copyfile", lambda a, b: (copied.append(Path(a).name), copy(a, b))[1])
+    media = primary.path.parent / "Accounts"
+    media.chmod(0)
+    try:
+        assert primary.start() == counts(new=15, stuck=5) and copied == ["NoteStore.sqlite"] * 2        # the run that asks, and the one that delivers
+    finally:
+        media.chmod(0o755)
+    assert ledger.files == set()
+
+
+def test_production_does_not_depend_on_the_evaluation():
+    for path in Path(apple_notes.__file__).parent.glob("*.py"):
+        named = [n.module or "" if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                 if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names]
+        assert not [m for m in named if m.split(".")[0] in ("evaluation", "tests", "examples")], path.name

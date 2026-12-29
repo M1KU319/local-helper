@@ -22,6 +22,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from collectors import apple_notes
 from evaluation.chronicle import adapter
 from evaluation.chronicle.adapter import CHROME_STREAM, NOTES_STREAM, IdentityAmbiguityError, sync_apple_notes, sync_chrome
 from evaluation.chronicle.browser_fidelity import (
@@ -614,16 +615,24 @@ def test_an_unowned_copy_of_an_id_sets_only_that_note_aside(notes):
     same_notes(notes)
 
 
-@pytest.mark.parametrize("change", ["ZACCOUNT7 = NULL", "ZACCOUNT7 = 90", "Z_ENT = NULL"])
-def test_a_note_that_was_set_aside_and_then_loses_its_account_stays_named(notes, change):
+@pytest.mark.parametrize("change, why", [
+    ("ZACCOUNT7 = NULL", "it cannot be placed in an account"),
+    ("ZACCOUNT7 = 90", "it is listed under another account"),
+    ("Z_ENT = NULL", "it cannot be placed in an account"),
+])
+def test_a_note_that_was_set_aside_and_then_loses_its_account_stays_named(notes, change, why):
+    """The entry says what is wrong now, since the day that began. The title is still bad, but it is not read without the account."""
     notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
     notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = x'ff' WHERE Z_PK = 10")
     assert notes.run() == counts(new=14, stuck=6)                           # the account's own row, never delivered
-    why = notes.mark["stuck"][SHARED]
+    assert notes.mark["stuck"][SHARED] == f"title: unexpected bytes (since {DAY})"
     notes.sql(f"UPDATE {OBJ} SET {change} WHERE Z_PK = 10")
-    assert notes.run() == counts(stuck=6) and notes.mark["stuck"][SHARED] == why and "lost" not in notes.mark
+    for today in (NEXT_DAY, "2026-12-11"):                                  # the second scan finds the same and keeps the day
+        assert notes.run(today=today) == counts(stuck=6) and notes.mark["stuck"][SHARED] == f"{why} (since {NEXT_DAY})"
+        assert SHARED not in notes.mark["notes"] and SHARED not in notes.current and "lost" not in notes.mark
     notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Shared Architecture Note', ZACCOUNT7 = 1, Z_ENT = 12 WHERE Z_PK = 10")
-    assert notes.run() == counts(new=1, stuck=5)
+    assert notes.run() == counts(new=1, stuck=5) and notes.run() == counts(stuck=5)
+    same_notes(notes)
 
 
 def test_notes_of_other_accounts_stay_out(notes):
@@ -922,7 +931,7 @@ def test_a_failure_that_is_not_about_a_note_ends_the_run(notes, monkeypatch):
         def fails(*_, **__):
             raise error("not about this note")
         with monkeypatch.context() as m:
-            m.setattr(adapter, "decode_raw_note_zdata_independently", fails)
+            m.setattr(apple_notes, "decode_raw_note_zdata_independently", fails)
             with pytest.raises(error):
                 notes.run()
         assert json.dumps(notes.mark) == kept
@@ -1130,12 +1139,13 @@ def test_an_answer_about_the_whole_batch_ends_the_run(chrome, notes, status, bod
         assert s.run()["new"] == (19 if s is chrome else 15)
 
 
-def test_a_withheld_bookmark_is_not_a_first_run(chrome, notes):
+def test_a_withheld_bookmark_is_not_a_first_run_and_opens_nothing(chrome, notes, monkeypatch):
     for s in (chrome, notes):
         s.run()
         kept, batches = json.dumps(s.wire.cursors), s.wire.batches
         s.wire.denied = [{"source": s.source, "activity": "access", "party": "dev", "reason": "revoked"}]
-        with pytest.raises(UploadError) as e:
+        with pytest.raises(UploadError) as e, monkeypatch.context() as m:
+            m.setattr(adapter, "snapshot", None)                            # calling it would be another error
             s.run()
         assert e.value.status == 403 and s.wire.batches == batches and json.dumps(s.wire.cursors) == kept
 
