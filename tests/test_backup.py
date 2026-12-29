@@ -2419,7 +2419,7 @@ class ProtectedBackupTests(unittest.TestCase):
         with patch:
             self.assertEqual(self._run_backup(backup_id="bk-b").state, "verified")
         self._restore_media(saved)
-        for n in range(2, calls[0] + 1, 5):
+        for n in (3, 4, 5, calls[0], *range(2, calls[0], 5)):       # 3 to 5: the run's folder and its first file. The last one: the journal goes
             patch = self._swap_at_change(n, ("empty", "lookalike")[n % 2])[1]
             with patch:
                 rep = self._run_backup(backup_id="bk-b")
@@ -2647,6 +2647,393 @@ class ProtectedBackupTests(unittest.TestCase):
                 self.assertEqual((self.dest_dir / "failed/bk-o/payload/db/snapshot.pgdump").exists(), kept)
                 report = json.loads((self.dest_dir / "failed/bk-o/failure_report.json").read_text("utf-8"))
                 self.assertEqual(report["known_good_preserved"], not damage)
+
+    # ───────────── Partial, complete, published: who may remove what ─────────────
+
+    def test_a_complete_payload_goes_only_when_another_backup_is_whole(self) -> None:
+        class PowerCut(BaseException):
+            """Nothing of the run gets to clean up after this."""
+
+        def _raise(exc: BaseException):
+            raise exc
+
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved = _tree(self.dest_dir)
+        payload = {k.partition("bk-a/")[2]: v for k, v in saved.items() if k.startswith("verified/bk-a/payload/")}
+        self.assertEqual(len(payload), 11)
+        owner = saved["verified/bk-a/state.json"].replace(backup.MANAGED_BY.encode(), b"lobal_helper.backup")
+        priors = {      # what is on the media before, which backup may be called good, whether anything good was lost
+            "none": ({}, None, True), "whole": (saved, "bk-a", True),
+            "damaged dump": ({**saved, "verified/bk-a/payload/db/snapshot.pgdump": b"damaged"}, None, False),
+            "damaged owner": ({**saved, "verified/bk-a/state.json": owner}, None, False),
+        }
+        real = backup._require_verified
+
+        def _after_verification(report, summary: str) -> None:
+            real(report, summary)
+            raise KeyboardInterrupt
+
+        def _live(stage: str, exc: BaseException) -> backup.BackupReport:
+            return self._run_with(stage, lambda _: _raise(exc))
+
+        def _verified_then_stopped() -> backup.BackupReport:
+            with mock.patch.object(backup, "_require_verified", _after_verification):
+                return self._run_backup(backup_id="bk-b")
+
+        def _freeze_lost() -> backup.BackupReport:
+            freeze = _StrictFreezeGuard()
+            return self._run_backup(backup_id="bk-b", mode="online", deletion_freeze=freeze, on_stage=lambda name, _: freeze.drop() if name == "before_verify" else None)
+
+        def _restart(stage: str) -> dict:
+            with self.assertRaises(PowerCut):
+                _live(stage, PowerCut())
+            self.assertEqual(backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root), ("bk-b",))
+            return json.loads((self.dest_dir / "failed/bk-b/failure_report.json").read_text("utf-8"))
+
+        stops = {      # how the run ends, and whether its manifest was there by then
+            "interrupted before verification": (lambda: _live("before_verify", KeyboardInterrupt()), True),
+            "disk error before verification": (lambda: _live("before_verify", OSError(errno.EIO, "synthetic")), True),
+            "interrupted right after verification": (_verified_then_stopped, True),
+            "deletion freeze lost": (_freeze_lost, True),
+            "interrupted before promotion": (lambda: _live("before_promote", KeyboardInterrupt()), True),
+            "power cut before verification": (lambda: _restart("before_verify"), True),
+            "interrupted before the manifest": (lambda: _live("write_manifest", KeyboardInterrupt()), False),
+            "power cut before the manifest": (lambda: _restart("write_manifest"), False),
+        }
+        for prior, (media, good, preserved) in priors.items():
+            for stop, (run, complete) in stops.items():
+                if prior == "damaged owner" and not stop.startswith("interrupted right"):
+                    continue
+                with self.subTest(prior=prior, stop=stop):
+                    self._restore_media(media)
+                    if prior == "damaged owner":       # a head like this blocks a backup from the start, so it is damaged while one runs
+                        self._restore_media(saved)
+                        with mock.patch.object(backup, "_require_verified", lambda *a: ((self.dest_dir / "verified/bk-a/state.json").write_bytes(owner), _after_verification(*a))):
+                            rep = self._run_backup(backup_id="bk-b")
+                    else:
+                        rep = run()
+                    doc = rep if isinstance(rep, dict) else json.loads(json.dumps(rep.to_dict()))
+                    now = _tree(self.dest_dir)
+                    kept = complete and good is None
+                    self.assertEqual({k.partition("bk-b/")[2]: v for k, v in now.items() if "bk-b/payload/" in k}, payload if kept else {})
+                    self.assertEqual({k: v for k, v in now.items() if not k.startswith("failed/")}, dict(sorted(media.items())), "the previous state is not touched")
+                    self.assertEqual(self._overview()["failed_with_payload"], ["bk-b"] if kept else [])
+                    said = {n.partition(":")[0] for n in doc["notices"]}
+                    self.assertEqual(("payload_kept" in said, "previous_backup_not_reread" in said), (kept, bool(media) and not complete))
+                    self.assertEqual((doc["state"], doc["recovery_required"]), ("failed", False))
+                    # A partial write needs no other copy, so nothing was read, and the notice says that.
+                    self.assertEqual((doc["known_good_backup_id"], doc["known_good_preserved"]), (good, preserved) if complete else ("bk-a" if media else None, True))
+                    self.assertEqual(doc, json.loads(now["failed/bk-b/failure_report.json"]))
+                    if kept:        # what was kept is whole, but no head was declared
+                        with backup._Media(self.dest_dir.resolve()) as held:
+                            self.assertTrue(backup._verify_backup_dir(held, "failed/bk-b", contract=self.contract_035, states=("failed",)).ok)
+                    if isinstance(rep, backup.BackupReport) and not preserved and complete:
+                        self.assertIn("preserved=False", backup.format_report(rep))
+                    if prior != "damaged owner":
+                        self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+                        self.assertEqual("failed/bk-b/payload/db/snapshot.pgdump" in _tree(self.dest_dir), kept)
+
+    def test_a_second_interruption_leaves_the_decision_to_the_next_backup(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        with mock.patch.object(backup, "_verify_head", side_effect=KeyboardInterrupt):       # while the previous backup is being read
+            rep = self._run_with("before_verify", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
+        self.assertEqual((rep.error_code, rep.known_good_preserved, rep.recovery_required), ("INTERRUPTED", False, False))
+        self.assertTrue((self.dest_dir / "writing/bk-b/payload/db/snapshot.pgdump").is_file())
+        rep = self._run_backup(backup_id="bk-c")
+        self.assertEqual((rep.state, rep.reconciled_interrupted), ("verified", ("bk-b",)))
+        self.assertEqual((self._overview()["writing"], self._overview()["failed_with_payload"]), ([], []))
+
+    # ───────────── A success is one that verification repeats ─────────────
+
+    def test_a_success_is_what_default_verification_says(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved = _tree(self.dest_dir)
+        good = {k: v for k, v in saved.items() if k.startswith("verified/bk-a/")}
+        current, state = self.dest_dir / "current.json", self.dest_dir / "verified/bk-b/state.json"
+
+        def _digest() -> None:
+            sha = json.loads(current.read_bytes())["manifest_sha256"]
+            current.write_bytes(current.read_bytes().replace(sha.encode(), (("0" if sha[0] != "0" else "1") + sha[1:]).encode()))
+
+        changes = {
+            "one digit of the digest in current.json": (current, _digest),
+            "one character of a key in current.json": (current, lambda: current.write_bytes(current.read_bytes().replace(b"backup_id", b"backup_ie", 1))),
+            "one character of the owner in state.json": (state, lambda: state.write_bytes(state.read_bytes().replace(b"local_helper", b"locbl_helper", 1))),
+        }
+
+        def _when(moment: str, change):
+            """The change happens right after current.json was replaced, or while the promoted run is being read back."""
+            real_replace, real_hash, fired = os.replace, backup._Media.hash, []
+
+            def _fire() -> None:
+                if not fired:
+                    fired.append(moment)
+                    change()
+
+            def _replace(src, dst, **kwargs) -> None:
+                real_replace(src, dst, **kwargs)
+                if dst == "current.json" and moment == "after the switch":
+                    _fire()
+
+            def _hash(media, rel: str):
+                if rel.startswith("verified/bk-b/") and moment == "during the read-back":
+                    _fire()
+                return real_hash(media, rel)
+
+            return mock.patch.multiple(os, replace=_replace), mock.patch.object(backup._Media, "hash", _hash)
+
+        def _conflict_is_kept(changed: Path, was: bytes) -> None:
+            """Nobody was told of a success, and both copies, the journal and the conflicting file are still there."""
+            now = _tree(self.dest_dir)
+            self.assertNotEqual(now[str(changed.relative_to(self.dest_dir))], was)
+            self.assertEqual({k: now.get(k) for k in good}, good)
+            self.assertIn("verified/bk-b/payload/db/snapshot.pgdump", now)
+            journal = json.loads(now["publish.json"])
+            self.assertEqual((journal["new_current"]["backup_id"], journal["previous_current"]["backup_id"]), ("bk-b", "bk-a"))
+            self.assertTrue(self._verify("bk-a").ok)
+            self.assertFalse(self._verify().ok)
+            blocked = self._run_backup(backup_id="bk-c")
+            self.assertEqual((blocked.error_code, blocked.recovery_required), ("PUBLICATION_AMBIGUOUS", True))
+            self._assert_refused_untouched("conflict")
+
+        for label, (changed, change) in changes.items():
+            for moment in ("after the switch", "during the read-back"):
+                with self.subTest(label, moment=moment):
+                    self._restore_media(saved)
+                    was: list[bytes] = []
+                    one, two = _when(moment, lambda: (was.append(changed.read_bytes()), change()))
+                    with one, two:
+                        rep = self._run_backup(backup_id="bk-b")
+                    self.assertEqual((rep.state, rep.error_code, rep.recovery_required), ("failed", "PUBLICATION_AMBIGUOUS", True))
+                    self.assertEqual((rep.known_good_backup_id, rep.known_good_preserved), ("bk-a", False))
+                    _conflict_is_kept(changed, was[0])
+                    # Whoever puts the character back can go either way.
+                    changed.write_bytes(was[0])
+                    conflict = _tree(self.dest_dir)
+                    for action, active in (("rollback", "bk-a"), ("complete", "bk-b")):
+                        self._restore_media(conflict)
+                        self.assertEqual(self._recover(action)["active_backup_id"], active)
+                        self.assertEqual((self._verify().ok, self._verify().backup_id), (True, active))
+
+                    # The same after a restart, when it is recovery that finishes the publication.
+                    self._restore_media(saved)
+                    self.assertTrue(self._run_losing_disk("bk-b").recovery_required)
+                    was.clear()
+                    one, two = _when(moment, lambda: (was.append(changed.read_bytes()), change()))
+                    with one, two, self.assertRaises(backup.BackupFailure):
+                        self._recover("complete")
+                    _conflict_is_kept(changed, was[0])
+                    changed.write_bytes(was[0])
+                    self.assertEqual(self._recover("complete")["active_backup_id"], "bk-b")
+                    self.assertTrue(self._verify().ok)
+
+    # ───────────── Known sync roots, and what only the operator can ensure ─────────────
+
+    def test_the_macos_cloud_storage_root_is_refused_under_any_provider_name(self) -> None:
+        plain = self.root / "plain"
+        plain.mkdir()
+        for n, inside in enumerate(("Library/CloudStorage/OneDrive-Personal/backup", "Library/CloudStorage/SyntheticDrive-x", "library/cloudstorage", "Library/CloudStorage/OneDrive-Personal")):
+            real, link = self.root / f"home{n}" / inside, plain / f"link{n}"
+            real.mkdir(parents=True)
+            link.symlink_to(real)
+            for dest in (real, link):
+                with self.subTest(inside, by="link" if dest == link else "path"):
+                    self.assertEqual(self._run_backup(destination=dest).error_code, "CLOUD_SYNC_DESTINATION_FORBIDDEN")
+                    self.assertEqual(backup.verify_backup(dest, repo_root=self.repo_root).error_code, "CLOUD_SYNC_DESTINATION_FORBIDDEN")
+                    self.assertEqual(list(real.iterdir()), [])
+        # Given through a sync root that leads out of it again: what was typed counts too.
+        way_out = self.root / "home0/Library/CloudStorage/out"
+        way_out.symlink_to(plain)
+        self.assertEqual(self._run_backup(destination=way_out).error_code, "CLOUD_SYNC_DESTINATION_FORBIDDEN")
+        # Controls: neither word alone says that a folder is synced.
+        for inside in ("Library/Backups", "CloudStorage/backup", "Library/other/CloudStorage"):
+            dest = self.root / "ordinary" / inside
+            dest.mkdir(parents=True)
+            self.assertEqual(self._run_backup(destination=dest).state, "verified", inside)
+        shown = io.StringIO()
+        with redirect_stdout(shown), self.assertRaises(SystemExit):
+            backup.cli_main(["create", "-h"])
+        for word in ("sync", "writer", "deletion worker"):
+            self.assertIn(word, " ".join(shown.getvalue().split()))
+
+    # ───────────── Not readable is not the same as not there ─────────────
+
+    def test_a_source_that_cannot_be_listed_or_looked_up_is_no_absence(self) -> None:
+        tmp, real_listdir, real_lstat = self.archive_dir / "tmp", os.listdir, os.lstat
+        mark = tmp / f"batch-2026-12-{'a' * 64}.jsonl"
+        mark.write_bytes(b"")
+
+        def _listdir(path="."):
+            if str(path) == str(tmp):
+                raise OSError(errno.EIO, "synthetic", str(path))
+            return real_listdir(path)
+
+        for mode, freeze in (("quiet", None), ("online", _StrictFreezeGuard())):
+            with self.subTest(mode), mock.patch.object(os, "listdir", _listdir):
+                rep = self._run_backup(mode=mode, deletion_freeze=freeze)
+                self.assertEqual((rep.error_code, rep.error_stage, rep.retryable), ("SOURCE_ARCHIVE_UNAVAILABLE", "consistent_point", True))
+        if os.geteuid():       # root may list anything
+            tmp.chmod(0o300)
+            try:
+                self.assertEqual(self._run_backup().error_code, "SOURCE_ARCHIVE_UNAVAILABLE")
+            finally:
+                tmp.chmod(0o700)
+        self.assertEqual(self._run_backup().error_code, "PENDING_QUEUE_NOT_CLEAN")
+        mark.unlink()
+        (tmp / "unrelated-upload").write_bytes(b"")
+        self.assertEqual(self._run_backup().state, "verified")
+
+        # An optional file: missing is fine, unknown is not.
+        locked = self.root / "locked"
+        self._write_stable_file(locked / "checklist.md", b"# synthetic\n")
+        for error in (errno.EACCES, errno.EIO, errno.ENOTDIR):
+            def _lstat(path, **kwargs):
+                if str(path) == str(locked / "checklist.md"):
+                    raise OSError(error, "synthetic", str(path))
+                return real_lstat(path, **kwargs)
+
+            sources = replace(self.sources, handfiles={**self.sources.handfiles, "checklist": locked / "checklist.md"})
+            with self.subTest(errno.errorcode[error]), mock.patch.object(os, "lstat", _lstat):
+                rep = self._run_backup(sources=sources)
+                self.assertEqual((rep.error_code, rep.error_details["slot"], rep.known_good_preserved), ("HANDFILE_UNREADABLE", "checklist", True))
+                self.assertNotIn(CANARY_PRIVATE_SEG, json.dumps(rep.to_dict()))
+        self.assertEqual(self._run_backup(sources=sources).state, "verified")
+
+    def test_a_report_says_which_optional_files_are_not_in_the_backup(self) -> None:
+        def _said(report) -> list[str]:
+            return [n.partition(":")[0] for n in report.notices if n.startswith("handfiles_not_present")]
+
+        self.assertEqual(_said(self._run_backup(backup_id="bk-all")), [])
+        (self.docs_dir / "检查清单.md").unlink()
+        no_rules = replace(self.sources, handfiles={k: v for k, v in self.sources.handfiles.items() if k != "erase_rules"})
+        for backup_id, sources, slots in (("bk-gone", self.sources, "checklist"), ("bk-never", no_rules, "checklist,erase_rules")):
+            rep = self._run_backup(backup_id=backup_id, sources=sources)       # an earlier backup that has the file changes nothing
+            self.assertEqual((rep.state, _said(rep), _said(self._verify())), ("verified", [f"handfiles_not_present={slots}"], [f"handfiles_not_present={slots}"]))
+            self.assertIn(f"handfiles_not_present={slots}", backup.format_report(rep))
+        self.assertEqual(_said(self._verify("bk-all")), [])
+        # A file that the database records a version of is still required.
+        (self.docs_dir / "词典.md").unlink()
+        self.assertEqual(self._run_backup(backup_id="bk-lost").error_code, "REQUIRED_HANDFILE_MISSING")
+
+    # ───────────── The first file of a run ─────────────
+
+    def test_a_run_that_never_got_its_first_file_blocks_nothing(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved, writing = _tree(self.dest_dir), self.dest_dir / "writing"
+
+        def _failing_once(where: str, exc: BaseException, meanwhile=lambda: None):
+            """One failure at the run's first file, or when its new folder is made durable. meanwhile: what somebody else does right then."""
+            real_open, real_sync, fired = os.open, backup.sync, []
+
+            def _fire() -> None:
+                fired.append(where)
+                meanwhile()
+                raise exc
+
+            def _open(path, flags, *args, **kwargs):
+                if where == "first file" and not fired and str(path).startswith("writing/bk-b/") and flags & os.O_CREAT:
+                    _fire()
+                return real_open(path, flags, *args, **kwargs)
+
+            def _sync(path) -> None:
+                if where == "new folder" and not fired and Path(path).name == "writing" and (writing / "bk-b").exists():
+                    _fire()
+                real_sync(path)
+
+            return mock.patch.object(os, "open", _open), mock.patch.object(backup, "sync", _sync)
+
+        for where in ("first file", "new folder"):
+            for exc, code in ((OSError(errno.ENOSPC, "synthetic"), "INSUFFICIENT_SPACE"), (OSError(errno.EIO, "synthetic"), "DESTINATION_UNAVAILABLE"), (KeyboardInterrupt(), "INTERRUPTED")):
+                with self.subTest(where, code=code):
+                    self._restore_media(saved)
+                    one, two = _failing_once(where, exc)
+                    with one, two:
+                        rep = self._run_backup(backup_id="bk-b")
+                    self.assertEqual((rep.error_code, rep.recovery_required, rep.known_good_backup_id, rep.known_good_preserved), (code, False, "bk-a", True))
+                    self.assertFalse([n for n in rep.notices if n.startswith("run_left")])
+                    self.assertEqual((list(writing.iterdir()), _tree(self.dest_dir)), ([], dict(sorted(saved.items()))))
+                    self.assertEqual(self._run_backup(backup_id="bk-b").state, "verified")       # the same id again
+
+        # Whatever is not exactly the empty folder of this run stays, and the report says that something is in the way.
+        def _file_inside() -> None:
+            (writing / "bk-b/notes.txt").write_bytes(b"KEEP")
+
+        def _another_folder() -> None:
+            (writing / "bk-b").rmdir()
+            (writing / "bk-b").mkdir()
+
+        def _link() -> None:
+            (writing / "bk-b").rmdir()
+            (writing / "bk-b").symlink_to(self.docs_dir)
+
+        for meanwhile in (_file_inside, _another_folder, _link):
+            with self.subTest(meanwhile.__name__):
+                self._restore_media(saved)
+                left: list[os.stat_result] = []
+                one, two = _failing_once("first file", OSError(errno.EIO, "synthetic"), lambda: (meanwhile(), left.append(os.lstat(writing / "bk-b"))))
+                with one, two:
+                    rep = self._run_backup(backup_id="bk-b")
+                self.assertTrue(os.path.samestat(left[0], os.lstat(writing / "bk-b")))
+                self.assertTrue([n for n in rep.notices if n.startswith("run_left_in_writing")])
+                before = _tree(self.dest_dir, folders=True)
+                self.assertEqual(self._run_backup(backup_id="bk-c").error_code, "FOREIGN_WRITING_ENTRY")
+                self.assertEqual(_tree(self.dest_dir, folders=True), before)
+                (writing / "bk-b").unlink() if (writing / "bk-b").is_symlink() else shutil.rmtree(writing / "bk-b")
+
+        # An empty folder that was there before is not ours, whether it is found at the start or takes the name at the last moment.
+        self._restore_media(saved)
+        (writing / "somebody").mkdir(parents=True)
+        self.assertEqual(self._run_backup(backup_id="bk-b").error_code, "FOREIGN_WRITING_ENTRY")
+        self.assertTrue((writing / "somebody").is_dir())
+        (writing / "somebody").rmdir()
+        real_mkdir = os.mkdir
+
+        def _mkdir(path, *args, **kwargs) -> None:
+            if path == "writing/bk-b":
+                real_mkdir(path, *args, **kwargs)
+            real_mkdir(path, *args, **kwargs)
+
+        with mock.patch.object(os, "mkdir", _mkdir):
+            self.assertEqual(self._run_backup(backup_id="bk-b").error_code, "UNSAFE_DESTINATION_ENTRY")
+        self.assertTrue((writing / "bk-b").is_dir())
+
+    # ───────────── Names from the database can say anything ─────────────
+
+    def test_unknown_names_are_counted_and_never_repeated(self) -> None:
+        name, other = "canary_alice_example_diagnosis", "Canary Bob, 555-0100"
+        _, snap_36, dump = self._build_synthetic_fixture(schema_version=36)
+        tables, views, guards = snap_36.base_tables, snap_36.views, snap_36.guards
+        cases = {
+            "table": ({"base_tables": (*tables, ("public", name), ("public", other))}, "UNKNOWN_INVENTORY_TABLE", {"unknown_tables": 2}),
+            "table elsewhere": ({"base_tables": (*tables, (name, other))}, "UNKNOWN_INVENTORY_TABLE", {"unknown_tables": 1}),
+            "view": ({"views": (*views, ("public", name), (other, name))}, "UNKNOWN_INVENTORY_VIEW", {"unknown_views": 2, "missing_views": []}),
+            "view instead of a known one": ({"views": (*views[1:], ("public_visible", name))}, "UNKNOWN_INVENTORY_VIEW", {"unknown_views": 1, "missing_views": [".".join(views[0])]}),
+            "guard": ({"guards": (*guards, f"trigger {name} on public.permissions: {other}")}, "AUTHORIZATION_GUARD_MISMATCH", {"unknown_guards": 1, "missing_guards": []}),
+            "known table missing": ({"base_tables": tuple(t for t in tables if t[1] != "records")}, "MISSING_INVENTORY_TABLE", {"missing_tables": ["records"]}),
+        }
+        for n, (label, (changed, code, details)) in enumerate(cases.items()):
+            with self.subTest(label):
+                rep = self._run_backup(backup_id=f"bk-{n}", inventory_doc=self.doc_036, sql_dir=self.sql_036, snapshot_provider=_SyntheticSnapshotProvider(replace(snap_36, **changed), dump))
+                self.assertEqual((rep.error_code, {k: rep.error_details.get(k) for k in details}), (code, details))
+                kept = _tree(self.dest_dir)
+                self.assertIn(f"failed/bk-{n}/failure_report.json", kept)
+                for text in (json.dumps(rep.to_dict(), ensure_ascii=False), backup.format_report(rep), *(v.decode("utf-8", "replace") for v in kept.values())):
+                    for private in (name, other):
+                        self.assertNotIn(private, text)
+
+        # The same for a manifest that claims anything it likes.
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        raw = (self.dest_dir / "verified/bk-a/manifest.json").read_text("utf-8")
+        for version in (35, 99):
+            doc = json.loads(raw)
+            doc["consistent_point"]["pending_queues"]["screenpipe_ranges"] = name
+            self.assertNotIn(name, json.dumps(self._reseal_version(json.dumps(doc), version).to_dict()))
+            self._reseal(json.loads(raw))
+        doc = json.loads(raw)
+        doc["inventory"]["handfiles"] += [{"slot": name, "present": False}, {"slot": "checklist"}]
+        self._reseal(doc)
+        report = self._verify("bk-a")
+        self.assertEqual((report.ok, name in json.dumps(report.to_dict())), (False, False))
 
     def test_cli_turns_any_exception_into_a_redacted_failure(self) -> None:
         for exc in (RuntimeError(CANARY_TEXT), OSError(errno.EIO, "synthetic", str(self.dest_dir)), KeyboardInterrupt(), ValueError(str(self.dest_dir))):
