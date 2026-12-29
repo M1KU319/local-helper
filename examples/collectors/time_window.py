@@ -10,13 +10,17 @@ Declaration
   Identity      `id`, given by the API, the same on every device. It is sent as it is or not at all: a visit whose id is
                 missing, null, empty, not text, not storable, or written more than once has no identity, and the run ends
                 with an error
-  Modification  an edit keeps `id` and raises `updated_at`
+  Modification  an edit keeps `id` and raises `updated_at`. An answer has one row for a visit, the current one. If an id is on
+                more than one row of an answer, also on two equal ones, nothing says which is current: none of them is used,
+                nor their times, and the visit waits in `stuck` until an answer has one row for it. The others are delivered
   Deletion      a deleted visit stays in the answer with `deleted: true`; a missing one proves nothing. `false` or no
                 `deleted` means it was not deleted. Any other value, also null, says neither, nor does one written more
                 than once: the visit waits in `stuck`
-  Time          `at` is to the second and carries its own offset, so the hour a clock is set back is not ambiguous. If `at` or
-                `updated_at` is written more than once, none of the times is used: the visit waits in `stuck`. If it has no
-                usable id either, nothing tells which range it belongs to: the run ends with an error before it sends anything
+  Time          `at` is to the second and carries its own offset, so the hour a clock is set back is not ambiguous. An `at` or
+                `updated_at` that is missing, not a time, without an offset, or written more than once says nothing: no time
+                zone is assumed and no value chosen, and the visit waits in `stuck`. Without a usable `at` nothing tells which
+                range a visit belongs to, so it comes with every answer and does not move the position. If it has no usable id
+                either, nothing could find it again: the run ends with an error before it sends anything
   Cost          one request per run
   Upstream      Example Visits API v2 (invented); a JSON file stands in for it here
 
@@ -31,8 +35,12 @@ Bookmark  {"visits": {"newest_ms": 1796810400000, "stuck": {}, "lost": {…}, "d
   and its `down` the reason and the `--since` to use after the correction. No other run removes it: only one that reads from
   that time or earlier up to where every run reads, delivers everything, and finds no such visit there.
   Both are written with the first batch and removed or moved on with the last one. After a run that was cut short, `backfill`
-  begins at the first visit that was not delivered, if that is older. An answer that is not a list of objects is unreadable, not
-  empty: it changes nothing but `down`, which then gives that reason and, after ALSO, the one about the visits.
+  begins no later than the first visit that was not delivered. If there is no `backfill`, before or now, a `--since` run that was
+  cut short ends with an error and leaves no note of the part it did not deliver: start the same command again. It reads the whole
+  range, and what was delivered is not stored twice.
+  An answer that is not a list of objects is unreadable, not empty: it changes nothing but `down`, which then gives that reason
+  and, after ALSO, the one about the visits. So does one with a visit that has neither a usable id nor a usable `at`. Anything
+  else that is wrong with a visit concerns that visit alone.
 """
 
 from __future__ import annotations
@@ -41,6 +49,7 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import TextIO
 
@@ -86,13 +95,17 @@ def names(v: dict) -> set[str]:
 
 
 def when(v: dict) -> int | None:
-    """`at`, or None if it is written more than once: no value is more right than another."""
-    return None if isinstance(v["at"], tuple) else ms(datetime.fromisoformat(v["at"]))
+    """`at`, or None if it does not name one moment. Without an offset it could be any of a whole day."""
+    try:
+        return ms(datetime.fromisoformat(v["at"]))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def fetch(path: str, since_ms: int, until_ms: int, ids: set[str]) -> list[dict]:
-    """Stands in for two requests: visits with since <= at < until, and visits by id. Oldest first. A visit without one time may
-    belong to any range. It comes with every answer and before the others, so it is in `stuck` before the position moves."""
+    """Stands in for two requests: visits with since <= at < until, and visits by id. A row that both find is given once. Oldest
+    first. A visit without one time may belong to any range. It comes with every answer and before the others, so it is in `stuck`
+    before the position moves."""
     with open(path, encoding="utf-8") as f:
         visits = [(when(v), v) for v in read(f)]
     visits.sort(key=lambda x: (x[0] is not None, x[0] or 0))
@@ -111,13 +124,19 @@ def id_fault(i: object) -> str | None:
     return "id has a NUL or half a surrogate pair" if storable(i) != i else None
 
 
+def at_fault(v: dict) -> str | None:
+    if isinstance(v.get("at"), tuple):
+        return "at is written more than once"
+    return "at is missing or not a time with an offset" if when(v) is None else None
+
+
 def fault(v: dict) -> str | None:
     """Why a visit with a usable id does not say when it was, which version it is, or whether it was deleted. The text "false"
     is true for Python."""
     if twice := [name for name in CONTROL if isinstance(v.get(name), tuple)]:
         return f"{twice[0]} is written more than once"
     gone = v.get("deleted", False)
-    return None if isinstance(gone, bool) else f"deleted is {type(gone).__name__}, not true or false"
+    return at_fault(v) or (None if isinstance(gone, bool) else f"deleted is {type(gone).__name__}, not true or false")
 
 
 def record(v: dict) -> dict:
@@ -186,13 +205,13 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
     known = state.get("stuck", {})
     try:
         visits = fetch(path, since_ms, now_ms, set(known))
-    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:     # no answer, half of one, an error: not an empty list
+    except (OSError, ValueError, TypeError, RecursionError) as e:       # no answer, half of one, an error: not an empty list
         stop(client, state, f"cannot read the visits: {type(e).__name__}", today)
     nameless = [v for v in visits if id_fault(v.get("id"))]
     visits = [v for v in visits if not id_fault(v.get("id"))]
     times = [when(v) for v in nameless]
     if None in times:                                       # no name to ask for and no time to go back to: no position is safe
-        stop(client, state, "cannot read the visits: one has no usable id, and its at is written more than once", today)
+        stop(client, state, f"cannot read the visits: one has no usable id, and its {at_fault(nameless[times.index(None)])}", today)
     held = [t for t in times if live <= t < now_ms]         # every run reads these again: the position never passes the first
     end = held[0] if held else now_ms
     down = state.get("down", {})
@@ -207,8 +226,11 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
         down = {"day": today, **down, "why": why, "last_ms": max(last_ms, held[-1])}
     settled = down if ahead else down | {"last_ms": held[-1]} if held else {}          # `down` once everything is delivered
     pending = min((b for b in (after, before) if b), key=lambda b: b["at"], default={})
-    state = {**state, "stuck": dict(known)}
-    unseen = set() if nameless or after or ahead else set(known) - {v["id"] for v in visits}        # a nameless one may be one of these
+    # settled for the whole answer before the first batch: from here on an id has one row, so no page can undo what another one did
+    rows = Counter(v["id"] for v in visits)
+    visits = [v for v in visits if rows[v["id"]] == 1]
+    state = {**state, "stuck": {i: f"id is on more than one row (since {today})" for i, n in rows.items() if n > 1} | known}
+    unseen = set() if nameless or after or ahead else set(known) - set(rows)        # a nameless one may be one of these
     for i in sorted(unseen):
         lost = {"n": state.get("lost", {}).get("n", 0) + 1, "last": i, "why": known[i], "day": today}
         state |= {"lost": lost, "stuck": {k: v for k, v in state["stuck"].items() if k != i}}
@@ -216,17 +238,17 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
     for n in range(0, len(visits) or 1, PAGE):              # nothing found is still one batch: the bookmark, no records
         page, records = visits[n:n + PAGE], []
         for v in page:
-            state["stuck"].pop(v["id"], None)
             try:
                 records.append(record(v))
+                state["stuck"].pop(v["id"], None)
             except (ValueError, KeyError, TypeError) as e:
-                state["stuck"][v["id"]] = known.get(v["id"], f"{fault(v) or type(e).__name__} (since {today})")
-            # oldest first, so a run that is cut short goes on from here; never past the end of the window that was read
-            if (t := when(v)) is not None:
-                state["newest_ms"] = max(state.get("newest_ms", 0), min(t, end))
+                state["stuck"].setdefault(v["id"], f"{fault(v) or type(e).__name__} (since {today})")
+        # oldest first, so a run that is cut short goes on from the last one; never past the end of the window that was read
+        if page and (t := when(page[-1])) is not None:
+            state["newest_ms"] = max(state.get("newest_ms", 0), min(t, end))
         # the reports go with every batch. Until the last one, the older ones stay, and what is not delivered yet is part of them
-        if rest := visits[n + PAGE:]:
-            t = next((t for v in rest if (t := when(v)) is not None and t >= since_ms), live)
+        if n + PAGE < len(visits):
+            t = max(since_ms, when(visits[n + PAGE]) or 0)          # one that was asked for by id can be older: `stuck` names it
             reports = {"down": down, "backfill": from_earlier(pending, t) if pending else {}}
         else:
             reports = {"down": settled, "backfill": after}

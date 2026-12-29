@@ -5,25 +5,35 @@
 Declaration
   Reads         JSONL files, one message per line: id, at, role, text; and `<file>.1` after a rotation
   Permission    read access to the folder that holds them
-  Backfill      every line still in the file
+  Backfill      every line still in the file and in `<file>.1`, also on the first run
   Identity      `id` in the line. The byte offset is a position, not an identity: it changes when the file is replaced.
                 The id is sent as it is or not at all: a line whose id is missing, null, empty, not text, not storable, or
                 written more than once waits in `stuck` under its position
   Modification  a second line with the same `id` and a later `at` is a new version
   Deletion      none: lines that leave with a rotated file were not deleted, so nothing is sent.
-                A line that was added and removed between two runs was never seen
+                A line that was added and removed between two runs was never seen. If a run found no readable line in the file
+                and it was rotated twice before the next run, that is all of its lines, and nothing shows that they were there
   Time          `at` carries its own offset. If it is written more than once, none of the times is used: the line waits in `stuck`
-  Cost          reads the whole file on every run and sends only the added lines; a changed file is sent again from the start
+  Cost          reads the whole file on every run, and `<file>.1` too if the file may be another one. Sends only the added
+                lines; a changed file is sent again from the start
   Upstream      Example Assistant session log 1 (invented)
 
-Bookmark  {"a.jsonl": {"offset": 812, "before": "5e0c…", "last": "m-9", "stuck": {}, "lost": {…}, "down": {…}}}
+Bookmark  {"a.jsonl": {"offset": 812, "before": "5e0c…", "last": "m-9", "old": "77a1…", "stuck": {}, "lost": {…}, "down": {…}}}
   One entry per file. Every complete line before `offset` was accepted, is named in `stuck`, or is counted in `lost`.
   The key is the file's name. One that is empty or not storable cannot be a key: the run ends with an error before it sends
   anything, and only that error tells of it, not the status. Rename the file.
   `before` is a fingerprint of all bytes before `offset`. The position counts only while they are unchanged. The same id at
   the same place is no proof: other lines may be new. The key is the device token, of which the server keeps only a hash, so
-  nobody can use the bookmark to test guesses about an erased text. With a new token, every file is sent again from the start.
-  `last` is the id of the last readable line.
+  nobody can use the bookmark to test guesses about an erased text. With a new token, every file is sent again from the start,
+  and what was already counted in `lost` and is still there is counted once more.
+  `last` is the id of the last readable line. Without one, the bytes before `offset` are none, or could begin any other file
+  too: that they are there does not prove that this is the file that was read. Only `<file>.1` tells then.
+  `old` is the same fingerprint of the whole `<file>.1` that was read to its end. As long as `<file>.1` is that one, the file
+  was not rotated, and nothing in `<file>.1` is sent or counted again. Any other `<file>.1` is read before the file.
+  `n` in `lost` must be a number. If the file at the bookmark is gone, how much was added to it is not known: `n` grows by one,
+  and `unknown: true` stands beside it from then on, also after later losses. Then neither `n` nor the `lost` that a run prints
+  is the whole amount. `why` says the same in words, for people: a program asks `unknown`, and the words may change. Only an
+  entry from before there was `unknown` is told by its words, and the next run that reads the file sets `unknown` in it.
 """
 
 from __future__ import annotations
@@ -41,6 +51,7 @@ from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_
 SOURCE, KIND = "mac:example-sessions", "session.message"
 PAGE = 100          # 100 payloads of at most 512 KiB fit in one 64 MiB batch
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+UNKNOWN = "unknown and counted as one"
 
 
 def lines(f: BinaryIO, offset: int, closed: bool) -> Iterator[tuple[int, bytes]]:
@@ -118,19 +129,36 @@ def fingerprint(f: BinaryIO, size: int, key: bytes) -> hmac.HMAC:
     return mark
 
 
-def lose(state: dict, last: str, why: str, today: str) -> None:
-    state["lost"] = {"n": state.get("lost", {}).get("n", 0) + 1, "last": last, "why": why, "day": today}
+def resume(f: BinaryIO, state: dict, key: bytes) -> hmac.HMAC | None:
+    """The fingerprint to go on with, if this file has the bytes before the bookmark. Every file has the first 0 bytes."""
+    mark = fingerprint(f, state["offset"], key)
+    return mark if not state["offset"] or mark.hexdigest() == state["before"] else None
 
 
-def restart(f: BinaryIO, state: dict, finished: bool, today: str) -> dict:
+def lose(state: dict, last: str, why: str, today: str, unknown: bool = False) -> None:
+    """Counts one. `unknown`: it stands for a number of lines that nobody knows, and `why` says so."""
+    before = state.get("lost", {})
+    if before.get("unknown") and not unknown:
+        unknown = True
+        why += f"; and before that the file was replaced, and what is missing from the old one is {UNKNOWN}"
+    state["lost"] = {"n": before.get("n", 0) + 1, "last": last, "why": why, "day": today, **({"unknown": True} if unknown else {})}
+
+
+def restart(state: dict, finished: bool, today: str) -> dict:
     """The bookmark for a file read from its start. Counts what the old file held and may be gone. That includes every line in
     `stuck`: it had no id, so nothing shows whether it is still there. If it is, the new scan names it again."""
     state = dict(state)
-    if not finished and ("last" not in state or all(line_id(line) != state["last"] for _, line in lines(f, 0, False))):
-        lose(state, f"after byte {state['offset']}", "the file was replaced; what was added to the old one after this is unknown and counted as one", today)
+    if not finished:
+        why = f"the file was replaced; what was added to the old one after this is {UNKNOWN}"
+        lose(state, f"after byte {state['offset']}", why, today, unknown=True)
     for place, why in state["stuck"].items():
         lose(state, place, why, today)
-    return {"offset": 0, "stuck": {}, **({"lost": state["lost"]} if "lost" in state else {})}
+    return {"offset": 0, "stuck": {}, **{k: state[k] for k in ("old", "lost") if k in state}}
+
+
+def has_last(state: dict, *files: BinaryIO) -> bool:
+    """Whether the last readable line is in one of these files: the old one was rewritten, with everything after that line."""
+    return "last" in state and any(line_id(line) == state["last"] for f in files for _, line in lines(f, 0, False))
 
 
 Page = tuple[list[tuple[int, dict]], dict]
@@ -139,18 +167,21 @@ Page = tuple[list[tuple[int, dict]], dict]
 def pages(path: str, state: dict, key: bytes, today: str) -> Iterator[Page]:
     """The next records with their offsets and the bookmark after them, page by page. The last page may be empty."""
     state = {"offset": 0, "stuck": {}, **{k: v for k, v in state.items() if k != "down"}}
-    state["stuck"] = dict(state["stuck"])
+    if UNKNOWN in state.get("lost", {}).get("why", ""):     # perhaps from before there was `unknown`; one that is there is kept
+        state["lost"] = {"unknown": True, **state["lost"]}
     with open(path, "rb") as f:
-        mark = fingerprint(f, state["offset"], key)
-        if state["offset"] and mark.hexdigest() != state["before"]:     # not the file that was read, or no longer the same
-            finished = False
-            if os.path.exists(path + ".1"):
-                with open(path + ".1", "rb") as old:
-                    mark = fingerprint(old, state["offset"], key)
-                    if finished := mark.hexdigest() == state["before"]:                 # rotated: its unread lines come first
-                        for found, state in take(old, state, mark, True, today):
-                            yield found, state
-            state, mark = restart(f, state, finished, today), fingerprint(f, 0, key)
+        mark = resume(f, state, key)
+        if (mark is None or "last" not in state) and os.path.exists(path + ".1"):       # perhaps rotated since the last run
+            with open(path + ".1", "rb") as old:
+                if fingerprint(old, sys.maxsize, key).hexdigest() != state.get("old"):  # its unread lines come first
+                    mark = resume(old, state, key)
+                    if mark is None:
+                        state, mark = restart(state, has_last(state, old, f), today), fingerprint(old, 0, key)
+                    for found, state in take(old, state, mark, True, today):
+                        yield found, state
+                    state, mark = restart(state, True, today) | {"old": mark.hexdigest()}, fingerprint(f, 0, key)
+        if mark is None:                                    # not the file that was read, or no longer the same
+            state, mark = restart(state, has_last(state, f), today), fingerprint(f, 0, key)
         yield from take(f, state, mark, False, today)
 
 

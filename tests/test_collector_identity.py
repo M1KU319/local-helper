@@ -141,9 +141,20 @@ class Log:
         self.path.write_bytes(b"".join(lines))
         return log.sync(self.server.client, str(self.path), day)
 
+    def rotate(self, *lines: bytes) -> None:
+        """These lines are added to the file, it becomes `.1`, and an empty one takes its place. No run sees it."""
+        self.path.write_bytes((self.path.read_bytes() if self.path.exists() else b"") + b"".join(lines))
+        self.path.replace(self.path.with_name(f"{self.path.name}.1"))
+        self.path.write_bytes(b"")
+
     @property
     def at(self) -> dict:
         return self.server.cursors[log.SOURCE][self.path.name]
+
+    @property
+    def sent(self) -> list[str]:
+        """Every id that was sent, as often as it was."""
+        return [json.loads(x)["ext_id"] for body in self.server.sent for x in body.splitlines()[1:]]
 
 
 @pytest.fixture
@@ -250,6 +261,8 @@ def test_window_one_that_turns_up_inside_the_overlap_does_not_move_the_position_
 
 
 SAME = {"new": 0, "same": 1, "refused": 0, "stuck": 0, "lost": 0}
+NO_TIME = "at is missing or not a time with an offset"
+NOBODY = f"cannot read the visits: one has no usable id, and its {NO_TIME}"
 
 
 def test_window_backfill_keeps_the_live_position_and_what_it_found(visits):
@@ -436,7 +449,7 @@ def test_window_an_answer_that_is_not_a_list_of_visits_is_not_an_empty_one(visit
     assert set(at) == {"newest_ms", "stuck", "backfill", "down"} and set(at["stuck"]) == {"b"}
     for day in (DAY, NEXT):                                 # the second one does not make the reason longer
         why = visits.stops(body=body, since=since, day=day)
-        assert re.fullmatch(r"visits: cannot read the visits: \w+", why)
+        assert why == f"visits: {NOBODY}" if body == "[{}]" else re.fullmatch(r"visits: cannot read the visits: \w+", why)
         assert visits.at == at | {"down": at["down"] | {"why": f"{why.removeprefix('visits: ')}; and before that {at['down']['why']}"}}
     assert set(visits.server.items) == {"a"} and b"SECRET" not in b"".join(visits.server.sent)
 
@@ -685,6 +698,151 @@ def test_window_a_first_backfill_cut_short_begins_where_it_stopped(visits, monke
     assert all(len(v) == 1 for v in visits.server.items.values()) and not visits.server.gone()
 
 
+REPEATED = f"id is on more than one row (since {DAY})"
+
+
+@pytest.mark.parametrize("newer_first", [True, False], ids=["newer first", "older first"])
+@pytest.mark.parametrize("before", [0, 99], ids=["same page", "split pages"])
+@pytest.mark.parametrize("damaged, older, corrected", [("false", True, False), ("true", False, True)], ids=["it is alive", "it is deleted"])
+def test_window_an_id_on_two_rows_waits_and_neither_is_chosen(visits, damaged, older, corrected, before, newer_first):
+    """With the real page size: 99 visits before them put the two rows on both sides of a page end. `x` was accepted before."""
+    x, recent = visit("x", 0, 1), visit("recent", 10, 11)
+    visits.run(x)
+    newer = x | {"updated_at": "2026-12-09T03:00:00+00:00", "title": "edited", "deleted": damaged}
+    rows = [newer, x | {"updated_at": "2026-12-09T02:00:00+00:00", "deleted": older}]
+    got = visits.run(*(visit(f"e{n}", 1, 0) for n in range(before)), *(rows if newer_first else rows[::-1]), recent)
+    assert got == {"new": before + 1, "same": 0, "refused": 0, "stuck": 1, "lost": 0} and "recent" in visits.server.items
+    assert visits.at == {"newest_ms": ms(10, 11), "stuck": {"x": REPEATED}} and len(visits.server.items["x"]) == 1
+
+    # an ordinary run, although the position is far past x: it is asked for by its id, and what is right now is sent
+    for new in (1, 0):
+        got = visits.run(newer | {"deleted": corrected}, recent, day=NEXT)
+        assert got == {"new": new, "same": 1, "refused": 0, "stuck": 0, "lost": 0}
+    assert visits.at == {"newest_ms": ms(10, 11), "stuck": {}} and visits.server.gone() == ({"x"} if corrected else set())
+    assert [v[0].hour for v in visits.server.items["x"]] == [1, 3] and visits.server.items["x"][-1][1] is corrected
+
+
+@pytest.mark.parametrize("rows", [[{}, {}], [{}, {"at": "2026-12-09T11:50:00+00:00"}], [{"title": MISSING}, {}], [{}, {"deleted": True}, {"deleted": None}]],
+                         ids=["the same twice", "two times", "one unreadable", "three"])
+def test_window_a_new_id_on_several_rows_is_named_before_the_position_moves(visits, monkeypatch, rows):
+    """None of their times is a position. The second of two batches gets no answer. One row, and the waiting visit is delivered."""
+    monkeypatch.setattr(window, "PAGE", 2)
+    good, odd = [visit(f"g{n}", n) for n in (1, 2, 3)], [visit("x", 30, **over) for over in rows]
+    visits.breaks("fail_at", 1, *good, *odd)
+    assert visits.at == {"newest_ms": ms(2), "stuck": {"x": REPEATED}} and set(visits.server.items) == {"g1", "g2"}
+    for day in (DAY, NEXT):
+        assert visits.run(*odd, *good, day=day)["stuck"] == 1 and visits.at == {"newest_ms": ms(3), "stuck": {"x": REPEATED}}
+    assert visits.run(*good, visit("x", 0, 1)) == {"new": 1, "same": 3, "refused": 0, "stuck": 0, "lost": 0} and visits.at == {"newest_ms": ms(3), "stuck": {}}
+
+
+def test_window_a_waiting_id_on_two_rows_keeps_waiting(visits):
+    """Its first reason and day stay, one of its two times may also be written twice, and it is lost only when no row has it."""
+    waiting, a = visit("w", 1, 1, title=MISSING), visit("a", 30)
+    visits.run(waiting, a)
+    stuck = {"w": f"KeyError (since {DAY})"}
+    for other in (visit("w", 1, 1), twice(json.dumps(visit("w", 1, 1)), "at", EARLIER)):
+        assert visits.run(visit("w", 1, 1, deleted=True), other, a, day=NEXT) == SAME | {"stuck": 1} and visits.at == {"newest_ms": ms(30), "stuck": stuck}
+    assert visits.run(a, day=NEXT)["lost"] == 1 and visits.at["lost"]["last"] == "w" and set(visits.server.items) == {"a"}
+
+
+BAD_TIMES = {"missing": MISSING, "null": None, "empty": "", "no time": "SECRET", "no offset": "2026-12-09T10:02:00", "only a day": "2026-12-09",
+             "number": 1796810520000, "true": True, "list": ["2026-12-09T10:02:00+00:00"], "object": {"was": "SECRET"}}
+bad_times = pytest.mark.parametrize("bad", BAD_TIMES.values(), ids=BAD_TIMES.keys())
+
+
+@bad_times
+@pytest.mark.parametrize("field", ["at", "updated_at"])
+def test_window_a_time_that_says_nothing_concerns_that_visit_alone(visits, field, bad):
+    """`x` was accepted before. It and a new one wait under their ids, the others are delivered, and the deletion that `x` had then is never sent."""
+    x, good, last = visit("x", 0, 1), visit("good", 1), visit("last", 30, 11)
+    visits.run(x)
+    broken = [visit("x", 0, 1, deleted=True) | {field: bad}, visit("new", 2) | {field: bad}]
+    broken = [{k: v for k, v in item.items() if v is not MISSING} for item in broken]
+    assert visits.run(good, *broken, last) == {"new": 2, "same": 0, "refused": 0, "stuck": 2, "lost": 0}
+    at = visits.at
+    assert at["newest_ms"] == ms(30, 11) and set(at["stuck"]) == {"x", "new"} and set(at) == {"newest_ms", "stuck"}
+    assert all(re.fullmatch(rf"({NO_TIME if field == 'at' else 'KeyError|TypeError|ValueError'}) \(since {DAY}\)", why) for why in at["stuck"].values())
+    assert visits.run(good, *broken, last, day=NEXT) == SAME | {"stuck": 2} and visits.at == at
+
+    # corrected, far outside the overlap: asked for by id
+    fixed = [visit("x", 0, 1, updated_at="2026-12-09T03:00:00+00:00", title="edited", deleted=False), visit("new", 2, 1)]
+    for new in (2, 0):
+        assert visits.run(good, *fixed, last) == SAME | {"new": new}
+    assert visits.at == {"newest_ms": ms(30, 11), "stuck": {}} and not visits.server.gone() and visits.server.items["x"][-1][2]["title"] == "edited"
+    assert {i: len(v) for i, v in visits.server.items.items()} == {"x": 2, "good": 1, "new": 1, "last": 1} and b"SECRET" not in b"".join(visits.server.sent)
+
+
+@no_answer
+@pytest.mark.parametrize("k", range(3))
+def test_window_visits_without_a_usable_time_are_named_before_the_position_moves(visits, monkeypatch, k, how):
+    """Three of them fill more than the first of three batches. The kth gets no answer: none is passed unnamed, and the retry ends the same."""
+    monkeypatch.setattr(window, "PAGE", 2)
+    good, odd = [visit(f"g{n}", n) for n in (1, 2, 3)], [visit(f"t{n}", 5, at=at) for n, at in enumerate(("2026-12-09T10:05:00", MISSING, 7))]
+    visits.breaks(how, k, *good, *odd)
+    stored = k + (how == "lost_at")
+    if stored:
+        assert set(visits.at["stuck"]) == {"t0", "t1", "t2"} if "newest_ms" in visits.at else set(visits.at["stuck"]) == {"t0", "t1"}
+        assert visits.at.get("newest_ms") == [None, ms(1), ms(3)][stored - 1]
+    assert visits.run(*good, *odd)["stuck"] == 3 and set(visits.server.items) == {"g1", "g2", "g3"}
+    assert visits.at == {"newest_ms": ms(3), "stuck": {f"t{n}": f"{NO_TIME} (since {DAY})" for n in range(3)}}
+    # one corrected, one gone, one as it was
+    assert visits.run(*good, visit("t0", 5, 1), odd[1], day=NEXT) == {"new": 1, "same": 3, "refused": 0, "stuck": 1, "lost": 1}
+    assert visits.at["lost"]["last"] == "t2" and all(len(v) == 1 for v in visits.server.items.values())
+
+
+@pytest.mark.parametrize("newer_first", [True, False])
+def test_window_an_id_on_two_rows_and_one_has_no_usable_time(visits, newer_first):
+    """The time does not decide between them. Whether the second row is in the answer or not, `x` waits until it has one good row."""
+    x, a = visit("x", 1, 1), visit("a", 30)
+    visits.run(x, a)
+    rows = [x, visit("x", 1, 1, at="2026-12-09T01:01:00", deleted=True)]
+    for day in (DAY, NEXT):                                 # in the first answer only the one without a time: the other is outside the overlap
+        assert visits.run(*(rows if newer_first else rows[::-1]), a, day=day) == SAME | {"stuck": 1}
+        assert visits.at == {"newest_ms": ms(30), "stuck": {"x": f"{NO_TIME} (since {DAY})"}}
+    assert visits.run(*rows, a, since=ms(0, 0))["stuck"] == 1 and len(visits.server.items["x"]) == 1
+    assert visits.run(x, a) == SAME | {"same": 2} and visits.at == {"newest_ms": ms(30), "stuck": {}} and not visits.server.gone()
+
+
+@bad_times
+def test_window_neither_an_id_nor_a_usable_time_stops_the_run(visits, bad):
+    """Nothing could find it again, so the position must not pass it. Beside an id or a time alone the others are delivered."""
+    waiting, a, new = visit("w", 5, at=bad), visit("a", 30), visit("new", 40)
+    visits.run(waiting, a)
+    at = visits.at
+    for day in (DAY, NEXT):
+        assert visits.stops(waiting, a, visit(None, 35, at=bad, deleted=True), new, day=day) == f"visits: {NOBODY}"
+        assert visits.at == at | {"down": {"day": DAY, "why": NOBODY}} and set(visits.server.items) == {"a"}
+    assert "1 without a usable id" in visits.stops(waiting, a, visit(None, 35), new) and set(visits.server.items) == {"a", "new"}
+    assert visits.run(visit("w", 5), a, visit("n", 35), new)["new"] == 2 and visits.at == {"newest_ms": ms(40), "stuck": {}}
+
+
+@no_answer
+@pytest.mark.parametrize("k", range(3))
+def test_window_a_since_run_cut_short_is_started_again(visits, monkeypatch, k, how):
+    """Every id is usable, so nothing in the bookmark says that a part is missing. The same command reads all of it again."""
+    monkeypatch.setattr(window, "PAGE", 2)
+    old, odd, a = [visit(f"o{n}", n, 1) for n in (1, 2, 3)], visit("odd", 4, 1, deleted="false"), visit("a", 30)
+    visits.run(a)
+    at = visits.at
+    visits.breaks(how, k, *old, odd, a, since=ms(0, 0))
+    assert "backfill" not in visits.at and visits.at["newest_ms"] == ms(30)
+    got = visits.run(*old, odd, a, since=ms(0, 0))
+    assert got["stuck"] == 1 and set(visits.server.items) == {"a", "o1", "o2", "o3"} and all(len(v) == 1 for v in visits.server.items.values())
+    assert visits.at == at | {"stuck": {"odd": f"deleted is str, not true or false (since {DAY})"}}
+
+
+def test_window_backfill_cut_short_among_visits_asked_for_by_id(visits, monkeypatch):
+    """Two waiting ones, older than `--since`, come first. No answer after the first of them: `backfill` still reaches back to `o`."""
+    monkeypatch.setattr(window, "PAGE", 1)
+    waiting, o, a = [visit(i, n, 1, title=MISSING) for n, i in enumerate("vw")], visit("o", 30, 2), visit("a", 30)
+    visits.run(*waiting, a)
+    visits.breaks("fail_at", 1, *waiting, o, visit(None, 0, 3), a, since=ms(0, 2))
+    at = visits.at["backfill"]
+    assert ms(0, 2) <= at["at"] <= ms(30, 2) and f"--since {window.utc(at['at'])} " in at["down"]["why"]
+    assert visits.run(*waiting, o, visit("n", 0, 3), a, since=at["at"])["new"] == 2
+    assert set(visits.at) == {"newest_ms", "stuck"} and set(visits.at["stuck"]) == {"v", "w"} and set(visits.server.items) == {"a", "n", "o"}
+
+
 # ───────────── growing file ─────────────
 
 @bad_ids
@@ -784,6 +942,169 @@ def test_append_rotated_with_an_unusable_id_at_the_end(session):
     old.write_bytes(line("a", 1) + line("b", 2) + line("b\0", 3))
     assert session.run(line("c", 4)) == {"new": 2, "same": 0, "refused": 0, "stuck": 0, "lost": 1}
     assert set(session.server.items) == {"a", "b", "c"} and session.at["lost"]["why"] == f"id has a NUL or half a surrogate pair (since {DAY})"
+
+
+BROKEN = b'{"log": "SECRET"}\n'                               # as the first line of every file it is no sign which file it is
+HALF = line("b", 2)[:20]
+NONE = {"new": 0, "same": 0, "refused": 0, "stuck": 0, "lost": 0}
+
+
+@pytest.mark.parametrize("start", [b"", b"\n", BROKEN, HALF], ids=["empty", "blank line", "the same broken line", "half a line"])
+def test_append_a_beginning_that_every_file_has_is_no_position(session, start):
+    """A run finds only `start` in the new file. Then a line is added to it, it is rotated, and the next file begins in the same way."""
+    session.run(line("a", 1))
+    session.rotate()
+    broken = int(start == BROKEN)
+    assert session.run(start) == NONE | {"stuck": broken}
+    session.rotate(line("b", 2).removeprefix(HALF if start == HALF else b""), line("a", 3, text="edited"))
+    now = [line("c", 4)] if start == HALF else [start, line("c", 4)]
+    assert session.run(*now) == NONE | {"new": 3, "stuck": broken, "lost": broken}
+    at = session.at
+    for day in (DAY, NEXT):
+        assert session.run(*now, day=day)["new"] == 0 and session.at == at
+    assert session.sent == ["a", "b", "a", "c"] and [v[2]["text"] for v in session.server.items["a"]] == ["message 1", "edited"]
+    assert "unknown" not in json.dumps(at) and b"SECRET" not in b"".join(session.server.sent)       # neither the flag nor the words
+
+
+def test_append_an_empty_file_sends_and_counts_nothing_twice(session):
+    """`.1` stays the same, then the empty file itself is rotated, again and again. The broken line is counted once."""
+    session.run(line("a", 1))
+    session.rotate(BROKEN, line("b", 2))
+    assert session.run() == NONE | {"new": 1, "lost": 1}
+    at = session.at
+    assert at["offset"] == 0 and session.run(day=NEXT) == session.run(day=NEXT) == NONE | {"lost": 1} and session.at == at
+    for _ in range(3):
+        session.rotate()
+        assert session.run(day=NEXT) == NONE | {"lost": 1} and session.at["lost"] == at["lost"]
+    session.rotate(line("c", 3))
+    assert session.run(line("d", 4)) == NONE | {"new": 2, "lost": 1} and session.sent == ["a", "b", "c", "d"]
+
+
+@pytest.mark.parametrize("now", [[], [line("c", 3)]], ids=["empty file", "a line"])
+def test_append_the_first_run_reads_the_rotated_file_too(session, now):
+    session.rotate(line("a", 1), BROKEN, line("b", 2))
+    assert session.run(*now) == NONE | {"new": 2 + len(now), "lost": 1} and session.sent == ["a", "b", "c"][:2 + len(now)]
+    at = session.at
+    assert session.run(*now, day=NEXT) == NONE | {"lost": 1} and session.at == at
+
+
+def test_append_a_replaced_file_beside_a_rotated_one_that_was_read(session):
+    """The file is replaced, not rotated: what is in `.1` was read, so it is not sent again."""
+    session.run(line("a", 1))
+    session.rotate(line("b", 2))
+    session.run(line("c", 3))
+    assert session.run(line("d", 4)) == NONE | {"new": 1, "lost": 1} and session.sent == ["a", "b", "c", "d"]
+    assert session.run() == NONE | {"lost": 2} and session.run() == NONE | {"lost": 2}
+    lost = session.at["lost"]                               # both are of unknown size: said once, not once for each
+    assert lost["unknown"] is True and lost["why"].count(log.UNKNOWN) == 1 and "before that" not in lost["why"]
+
+
+TOO_OLD = line("old", 2, at="0001-01-01T00:00:00+00:00")     # a time that only the server refuses
+
+
+def rotated_twice(session: Log) -> None:
+    """After the last run `x` was added and is gone with its file. `d` is in `.1` and `e` in the new file."""
+    assert session.run(line("a", 1), TOO_OLD) == NONE | {"new": 1, "stuck": 1}
+    session.rotate(line("x", 3))
+    session.rotate(line("d", 4), line("d2", 5))
+    session.path.write_bytes(line("e", 6))
+
+
+def test_append_an_unknown_amount_stays_unknown_after_later_losses(session):
+    """`n` is a number, so that nobody knows how much is missing is said beside it, for good: `unknown` for programs, words for people."""
+    rotated_twice(session)
+    assert session.run(line("e", 6)) == NONE | {"new": 3, "lost": 2} and session.sent.count("old") == 1
+    assert set(session.server.items) == {"a", "d", "d2", "e"}         # `.1` could be read although it was not the file at the bookmark
+    lost = session.at["lost"]
+    assert lost["last"].startswith("byte ") and lost["why"].startswith("t_event_ms") and lost["why"].count(log.UNKNOWN) == 1
+    assert lost["unknown"] is True and set(lost) == {"n", "last", "why", "day", "unknown"}
+    assert bookmark(session.at, "a.jsonl") == ([], {"a.jsonl": lost})
+
+    # known losses follow: the flag and the words stay, the words once, and the text does not grow
+    why = []
+    for n in (3, 4):
+        session.rotate(BROKEN)
+        assert session.run(day=NEXT) == NONE | {"lost": n} and session.at["lost"]["day"] == NEXT and session.at["lost"]["unknown"] is True
+        why.append(session.at["lost"]["why"].replace(DAY, NEXT))
+    assert why[0] == why[1].replace(DAY, NEXT) and why[0].startswith("KeyError") and why[0].count(log.UNKNOWN) == 1
+    assert session.run(day=NEXT) == NONE | {"lost": 4}
+
+
+REASONS = {"reworded": "nobody can say how many lines went with the old file", "another language": "文件被换掉了，丢了几行不清楚", "none": ""}
+
+
+@pytest.mark.parametrize("flag", [{"unknown": True}, {}], ids=["unknown", "known"])
+@pytest.mark.parametrize("why", REASONS.values(), ids=REASONS.keys())
+def test_append_a_later_known_loss_asks_the_flag_and_not_the_words(session, why, flag):
+    """However the earlier reason is worded, an unknown amount stays unknown, and a known one stays known."""
+    session.run(line("a", 1))
+    session.at["lost"] = {"n": 4, "last": "after byte 85", "why": why, "day": DAY, **flag}
+    at = session.at
+    assert session.run(line("a", 1), day=NEXT) == NONE | {"lost": 4} and session.at == at       # no new loss: the entry stays as it is
+
+    for n in (5, 6):
+        session.rotate(BROKEN)
+        assert session.run(day=NEXT) == NONE | {"lost": n}
+        lost = session.at["lost"]
+        assert {k: v for k, v in lost.items() if k not in ("last", "why")} == {"n": n, "day": NEXT, **flag}
+        assert lost["why"].startswith(f"KeyError (since {NEXT})") and lost["why"].count(log.UNKNOWN) == len(flag)
+        assert flag or lost["why"] == f"KeyError (since {NEXT})"
+        assert session.run(day=DAY) == NONE | {"lost": n} and session.at["lost"] == lost
+
+
+def test_append_a_loss_of_unknown_size_from_an_older_bookmark(session):
+    """It has only the words that were written before there was `unknown`. The next run sets it, also if nothing more is lost.
+    A known loss alone gets neither."""
+    session.run(line("a", 1), BROKEN)
+    session.rotate()
+    session.run()
+    assert session.at["lost"] == {"n": 1, "last": f"byte {len(line('a', 1))}", "why": f"KeyError (since {DAY})", "day": DAY}
+    old = {"n": 1, "last": "after byte 85", "day": DAY,
+           "why": "the file was replaced; what was added to the old one after this is unknown and counted as one"}
+    session.at["lost"] = old
+    for _ in range(2):
+        assert session.run(day=NEXT) == NONE | {"lost": 1} and session.at["lost"] == old | {"unknown": True}
+    session.at["lost"] = old
+    session.rotate(BROKEN)
+    assert session.run()["lost"] == 2 and session.at["lost"]["why"].startswith("KeyError") and log.UNKNOWN in session.at["lost"]["why"]
+    assert session.at["lost"]["unknown"] is True
+
+
+@no_answer
+@pytest.mark.parametrize("k", range(4))
+@pytest.mark.parametrize("case", ["found empty", "rotated twice", "first run"])
+def test_append_cut_short_between_two_files_ends_the_same(tmp_path, monkeypatch, case, k, how):
+    """No answer to the kth batch, then the same command again: the ledger, the losses and the bookmark are those of a run that was not cut short."""
+    monkeypatch.setattr(log, "PAGE", 1)
+    ends = []
+    for broken in (False, True):
+        folder = tmp_path / str(broken)
+        folder.mkdir()
+        session = Log(folder / "a.jsonl")
+        if case == "rotated twice":
+            rotated_twice(session)
+        else:
+            if case == "found empty":
+                session.run(line("a", 1))
+                session.rotate()
+                session.run()
+            session.rotate(line("b", 2), BROKEN, line("c", 3))
+            session.path.write_bytes(line("d", 4) + BROKEN)
+        now = session.path.read_bytes()
+        if broken:
+            setattr(session.server, how, len(session.server.sent) + k)
+            try:
+                session.run(now)
+            except httpx.TransportError:
+                pass
+            else:
+                assert k == 3                               # the shorter runs have three batches
+            session.server.fail_at = session.server.lost_at = None
+        session.run(now)
+        ends.append((session.server.items, session.at))
+        assert all(len(v) == 1 for v in session.server.items.values())
+    assert ends[0] == ends[1] and ends[0][1]["lost"]["n"] == (2 if case == "rotated twice" else 1)
+    assert ends[0][1]["lost"].get("unknown", False) is (case == "rotated twice")
 
 
 # ───────────── folder ─────────────
