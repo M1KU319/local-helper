@@ -411,6 +411,167 @@ async function main() {
     return;
   }
 
+  if (suite === 'chrome-fidelity') {
+    const fixtureRoot = resolve(args['fixture-root'] || workDir);
+    const { ChromeLocator } = await importFromChronicle(
+      chronicleDir,
+      'plugins/chrome/dist/index.js'
+    );
+
+    const primary = await runChromeThreeLayer(
+      chronicleDir,
+      join(fixtureRoot, 'primary', 'History')
+    );
+
+    // Before/after title history experiment on one SQLite DB + unchanged-title control
+    let titleHistory = null;
+    const titleHistoryPath = join(fixtureRoot, 'title_history', 'History');
+    if (existsSync(titleHistoryPath)) {
+      const before = await runChromeThreeLayer(chronicleDir, titleHistoryPath);
+      const tdb = new DatabaseSync(titleHistoryPath);
+      const BASE_MS = 1_740_830_400_000;
+      const CHROME_OFFSET_MS = 11_644_473_600_000;
+      const toChromeUs = ms => (ms + CHROME_OFFSET_MS) * 1000;
+      const NORMAL = 0x30_00_00_00; // LINK | CHAIN_START | CHAIN_END
+      tdb.exec(`
+        UPDATE urls SET title = 'Renamed Title v2', visit_count = 2, last_visit_time = ${toChromeUs(BASE_MS + 60_000)} WHERE id = 1;
+        UPDATE urls SET visit_count = 2, last_visit_time = ${toChromeUs(BASE_MS + 61_000)} WHERE id = 2;
+        INSERT INTO visits (id, url, visit_time, from_visit, opener_visit, transition, visit_duration)
+        VALUES
+          (3, 1, ${toChromeUs(BASE_MS + 60_000)}, 0, 0, ${NORMAL}, 6000000),
+          (4, 2, ${toChromeUs(BASE_MS + 61_000)}, 0, 0, ${NORMAL}, 4000000);
+      `);
+      tdb.close();
+      const after = await runChromeThreeLayer(chronicleDir, titleHistoryPath);
+      titleHistory = { before, after };
+    }
+
+    const redirectLimit = await runChromeThreeLayer(
+      chronicleDir,
+      join(fixtureRoot, 'redirect_limit', 'History')
+    );
+    const legacyPre2022 = await runChromeThreeLayer(
+      chronicleDir,
+      join(fixtureRoot, 'legacy_pre2022', 'History')
+    );
+
+    // Multi-profile discovery via ChromeLocator + per-profile extraction
+    const userDataDir = join(fixtureRoot, 'user_data');
+    const profileFolders = ['Default', 'Profile 1', 'Profile 2', 'System Profile'];
+    const locationMatches = profileFolders.map(profile => ({
+      path: join(userDataDir, profile, 'History'),
+      options: { profile },
+    }));
+    const locator = new ChromeLocator({
+      home: fixtureRoot,
+      platform: process.platform,
+      env: {},
+    });
+    const located = [];
+    for await (const cand of locator.locate(locationMatches)) {
+      located.push({
+        label: cand.label ?? null,
+        profile: cand.config.profile,
+      });
+    }
+
+    const profiles = {};
+    for (const profile of ['Default', 'Profile 1', 'Profile 2']) {
+      profiles[profile] = await runChromeThreeLayer(
+        chronicleDir,
+        join(userDataDir, profile, 'History')
+      );
+    }
+
+    // Boundary & limit scenarios
+    const boundaryHistory = join(fixtureRoot, 'boundary', 'History');
+    const sinceIso = args['boundary-since'];
+    const untilIso = args['boundary-until'];
+    const boundaryWindow = await runChromeThreeLayer(chronicleDir, boundaryHistory, {
+      since: sinceIso,
+      until: untilIso,
+    });
+    const boundaryLimit2 = await runChromeThreeLayer(chronicleDir, boundaryHistory, {
+      limit: 2,
+    });
+    const boundaryUnlimited = await runChromeThreeLayer(chronicleDir, boundaryHistory, {
+      limit: 0,
+    });
+
+    // Scale & incremental scan cost (optional when scale_10k exists)
+    let scaleBenchmark = null;
+    const scaleIndexed = join(fixtureRoot, 'scale_10k_indexed', 'History');
+    const scaleUnindexed = join(fixtureRoot, 'scale_10k_unindexed', 'History');
+    if (existsSync(scaleIndexed) && existsSync(scaleUnindexed) && args['scale-since']) {
+      const measure = async (historyPath, opts) => {
+        const { ChromeExtractor } = await importFromChronicle(
+          chronicleDir,
+          'plugins/chrome/dist/index.js'
+        );
+        const t0 = performance.now();
+        const cfg = { input: historyPath, ...opts };
+        const ext = new ChromeExtractor(cfg);
+        let rows = 0;
+        let setupMs = 0;
+        let extractMs = 0;
+        try {
+          await ext.setup();
+          setupMs = performance.now() - t0;
+          const t1 = performance.now();
+          for await (const _rec of ext.extract()) {
+            rows++;
+          }
+          extractMs = performance.now() - t1;
+        } finally {
+          await ext.teardown();
+        }
+        const totalMs = performance.now() - t0;
+        return {
+          rows,
+          setup_ms: Number(setupMs.toFixed(2)),
+          extract_ms: Number(extractMs.toFixed(2)),
+          total_ms: Number(totalMs.toFixed(2)),
+        };
+      };
+      const scaleSince = new Date(args['scale-since']);
+      scaleBenchmark = {
+        indexed_full_10k: await measure(scaleIndexed, { limit: 0 }),
+        indexed_incremental_1d: await measure(scaleIndexed, { limit: 0, since: scaleSince }),
+        unindexed_full_10k: await measure(scaleUnindexed, { limit: 0 }),
+        unindexed_incremental_1d: await measure(scaleUnindexed, { limit: 0, since: scaleSince }),
+      };
+    }
+
+    console.log(
+      JSON.stringify(
+        {
+          suite: 'chrome-fidelity',
+          upstream_commit: actualCommit,
+          node_version: process.version,
+          primary,
+          title_history: titleHistory,
+          redirect_limit: redirectLimit,
+          legacy_pre2022: legacyPre2022,
+          multi_profile: {
+            located,
+            profiles,
+          },
+          boundary_and_limits: {
+            since_iso: sinceIso,
+            until_iso: untilIso,
+            windowed: boundaryWindow,
+            limit_2: boundaryLimit2,
+            limit_0: boundaryUnlimited,
+          },
+          scale_benchmark: scaleBenchmark,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   console.error(`Unknown suite: ${suite}`);
   process.exit(2);
 }
