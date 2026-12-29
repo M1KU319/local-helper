@@ -47,11 +47,13 @@ from .harness import (
     QUAL_FROM_ADDRESS_BAR,
     QUAL_SERVER_REDIRECT,
     UPSTREAM_REPO,
+    attribute_actions,
     classify_chrome_skip_reason,
     compare_three_layers,
     group_action_key_collisions,
     init_chrome_history_schema,
     read_raw_chrome_visits,
+    record_id_text,
     resolve_action_key,
     run_live_chronicle,
     strip_volatile_extraction_fields,
@@ -384,6 +386,10 @@ def analyze_cross_profile_actions(profiles_live: dict[str, dict[str, Any]]) -> d
     #38's shared group_action_key_collisions(..., scope_field='profile') so cross-profile
     collisions require >= 2 distinct profiles while same-profile duplicates remain separately
     observable.
+
+    An action gets the visit ID, with its extracted type, only when #38's attribute_actions() shows
+    which extraction emitted it. Otherwise its `visit_id` is None, `identity_gap` says why, and
+    `extraction_index` or `transformed_group` (the runner's text key) says where it was found.
     """
     profile_summaries: dict[str, Any] = {}
     all_action_entries: list[dict[str, Any]] = []
@@ -391,51 +397,56 @@ def analyze_cross_profile_actions(profiles_live: dict[str, dict[str, Any]]) -> d
     for pname in sorted(profiles_live):
         pdata = profiles_live[pname]
         recs = strip_volatile_extraction_fields(pdata["extracted"])
-        extracted_order = [r["data"]["visit_id"] for r in recs]
+        extracted_order = [r["data"].get("visit_id") for r in recs]
         actions_summary: list[dict[str, Any]] = []
         any_profile_in_data = any("profile" in r["data"] for r in recs)
         any_profile_in_key = False
 
-        # Prefer per-occurrence outputs when available; otherwise walk each visit ID once in
-        # extracted order (plus any transformed-only IDs) so duplicate visit_ids never double-count.
-        action_streams: list[tuple[Any, list[dict[str, Any]]]] = []
-        if isinstance(pdata.get("transformed_occurrences"), list):
-            for occ in pdata["transformed_occurrences"]:
-                raw_vid = occ.get("id")
-                vid_val: Any = int(raw_vid) if isinstance(raw_vid, str) and raw_vid.isdigit() else raw_vid
-                action_streams.append((vid_val, occ.get("actions", [])))
+        groups = pdata["transformed_by_id"]
+        per_extraction, gaps = attribute_actions(extracted_order, groups, pdata.get("transformed_occurrences"))
+        # (visit ID, label part, where and why if that ID is unknown, actions)
+        action_streams: list[tuple[Any, str, dict[str, Any], list[dict[str, Any]]]] = []
+        if per_extraction is not None:
+            for ext_index, (vid, actions) in enumerate(zip(extracted_order, per_extraction, strict=True)):
+                if record_id_text(vid) is not None:
+                    action_streams.append((vid, f"visit#{vid}", {}, actions))
+                else:
+                    unknown = {"extraction_index": ext_index, "identity_gap": "extracted_id_invalid"}
+                    action_streams.append((None, f"extraction#{ext_index}", unknown, actions))
         else:
-            seen_vids: set[str] = set()
-            for rec in recs:
-                vid_raw = rec["data"]["visit_id"]
-                vid_str = str(vid_raw)
-                if vid_str in seen_vids:
-                    continue
-                seen_vids.add(vid_str)
-                action_streams.append((vid_raw, pdata["transformed_by_id"].get(vid_str, [])))
-            for vid_str in sorted(set(pdata["transformed_by_id"].keys()) - seen_vids):
-                vid_val = int(vid_str) if vid_str.isdigit() else vid_str
-                action_streams.append((vid_val, pdata["transformed_by_id"].get(vid_str, [])))
+            # Walk each text group once, extracted IDs first, so repeated visit IDs never double-count.
+            visits: dict[str, Any] = {}
+            for vid in extracted_order:
+                if (text := record_id_text(vid)) is not None:
+                    visits.setdefault(text, vid)
+            for text in [*visits, *sorted(set(groups) - set(visits))]:
+                gap = gaps.get(text) or (None if text in visits else "transformed_without_extracted")
+                if gap is None:
+                    action_streams.append((visits[text], f"visit#{text}", {}, groups.get(text, [])))
+                else:
+                    unknown = {"transformed_group": text, "identity_gap": gap}
+                    action_streams.append((None, f"group#{text}", unknown, groups.get(text, [])))
 
-        for vid_val, actions in action_streams:
-            vid_str = str(vid_val)
+        for vid, origin, unknown, actions in action_streams:
             for idx, act in enumerate(actions):
                 kfields, kvalues = resolve_action_key(act)
                 if any("profile" in f for f in kfields):
                     any_profile_in_key = True
-                label = f"{pname}:visit#{vid_str}#{idx}:{act.get('@type')}"
+                label = f"{pname}:{origin}#{idx}:{act.get('@type')}"
                 all_action_entries.append(
                     {
                         "label": label,
                         "profile": pname,
-                        "visit_id": vid_val,
+                        "visit_id": vid,
                         "action_index": idx,
+                        **unknown,
                         "action": act,
                     }
                 )
                 actions_summary.append(
                     {
-                        "visit_id": vid_val,
+                        "visit_id": vid,
+                        **unknown,
                         "action_type": act.get("@type"),
                         "key_fields": kfields,
                         "resolved_key": kvalues,
@@ -607,6 +618,7 @@ def run_chrome_fidelity_evaluation(
         primary_fx["raw_rows"],
         primary_ext,
         live["primary"]["transformed_by_id"],
+        transformed_occurrences=live["primary"]["transformed_occurrences"],
         raw_id_key="visit_id",
         extracted_id_key="visit_id",
         skip_classifier=classify_chrome_skip_reason,
