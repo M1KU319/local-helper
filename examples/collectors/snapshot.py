@@ -13,7 +13,8 @@ Declaration
                 storable, such as a name that is not UTF-8: the run stops until it is renamed
   Modification  a card with other content is a new version. The content itself is compared: a file can change and keep its
                 size and modification time. Changes between two scans are seen once, in their last state
-  Deletion      a card missing from a complete listing was deleted
+  Deletion      a card missing from a complete listing was deleted. A listing with a link in it, or with anything else that is
+                neither a file nor a folder, is not complete: cards may be behind it. Links are not followed: the run stops
   Time          `updated_at` in the card is the event time; the time of the scan orders the versions. If it is written more than
                 once, none of the times is used: the card waits in `stuck`, and a deletion carries the last time that was read
   Cost          one listing and every card in full on every run, changed or not; only cards with other content are sent
@@ -34,6 +35,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import stat
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -45,15 +47,26 @@ SOURCE, KIND, STREAM = "mac:example-contacts", "contact", "cards"
 PAGE = 100          # 100 payloads of at most 512 KiB fit in one 64 MiB batch
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 TWICE = "updated_at is written more than once"
+HIDDEN = "an entry is a link, or not the file or folder it was listed as: cards may be hidden behind it"
 
 
 def scan(folder: str) -> dict[str, Path]:
-    """Card id → file, from a complete listing. A subfolder that cannot be read raises OSError: without it the listing
-    is partial, and its cards would look deleted. os.walk skips such a folder in silence unless `onerror` raises."""
+    """Card id → file, from a complete listing. From any other one cards would look deleted, so it raises: OSError if a part cannot
+    be read, ValueError with the reason if a part cannot be used. os.walk alone does not tell. It skips a folder it cannot read
+    unless `onerror` raises, takes an entry whose type it cannot read for a file, and does not enter a link to a folder."""
     def fail(e: OSError) -> None:
         raise e
-    files = [Path(root) / name for root, _, names in os.walk(folder, onerror=fail) for name in names if name.endswith(".json")]
-    return {path.relative_to(folder).as_posix().removesuffix(".json"): path for path in files}
+    found: dict[str, Path] = {}
+    for root, folders, names in os.walk(folder, onerror=fail):
+        for path in (Path(root, name) for name in names if name.endswith(".json")):
+            card_id = path.relative_to(folder).as_posix().removesuffix(".json")
+            if why := id_fault(card_id):                    # one card is unknown, so a missing one may be this one
+                raise ValueError(why)
+            found[card_id] = path
+        for listed_as, entries in ((stat.S_ISDIR, folders), (stat.S_ISREG, names)):
+            if not all(listed_as(os.lstat(os.path.join(root, name)).st_mode) for name in entries):
+                raise ValueError(HIDDEN)
+    return found
 
 
 def fingerprint(card_id: str, raw: bytes, key: bytes) -> str:
@@ -129,10 +142,10 @@ def sync(client: Client, folder: str, now_ms: int, today: str, replaced: bool = 
         root, found, after = os.stat(folder).st_ino, scan(folder), os.stat(folder).st_ino
     except OSError as e:                                    # missing, locked, no permission: unreadable, not empty
         stop(client, state, f"cannot list the folder: {type(e).__name__}", today)
+    except ValueError as e:
+        stop(client, state, str(e), today)
     if root != after or state.get("root", root) != root and not replaced:
         stop(client, state, "this is not the folder read before: a disk is not mounted, or the folder was replaced", today)
-    if why := next(filter(None, map(id_fault, sorted(found))), None):       # one card is unknown, so a missing one may be this one
-        stop(client, state, why, today)
     known = state.get("stuck", {})
     cards = {i: entry for i, entry in state.get("cards", {}).items() if i}      # "" from an older bookmark: no deletion can reach it
     scan_ms = max(now_ms, state.get("scan_ms", 0) + 1)      # a clock set back must not put this scan before the last one
