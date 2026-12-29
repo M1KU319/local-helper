@@ -9,7 +9,7 @@ A collector is an ordinary program. There is no base class, no registration, and
 | Rows with increasing ids | [monotonic_ids.py](../examples/collectors/monotonic_ids.py) | the highest id read |
 | An API queried by time | [time_window.py](../examples/collectors/time_window.py) | the newest item time, read again with an overlap |
 | A folder or list that shows only the current state | [snapshot.py](../examples/collectors/snapshot.py) | the list of items present at the last scan |
-| A file that only grows | [append_only.py](../examples/collectors/append_only.py) | a byte offset and the last line read |
+| A file that only grows | [append_only.py](../examples/collectors/append_only.py) | a byte offset and a fingerprint of everything before it |
 
 `tests/test_collector_contract.py` runs every JSON block, every row of the failure table, and all four examples against the real service and a test database. [Section 12](#12-where-each-rule-is-checked) lists the test for each rule.
 
@@ -41,7 +41,7 @@ A collector **must not**:
 - turn a failed or partial scan into deletions
 - skip an item without recording it
 - summarize, judge, or filter content beyond its declared scope
-- put readable content, or a hash of a short text that could be guessed, in `ext_id` or in the bookmark; both survive an erasure
+- put readable content, or a hash of a short text that could be guessed, in `ext_id` or in the bookmark; both survive an erasure. Section 6 shows a fingerprint that is safe
 - send an item again under a new identity because it was refused
 - write under a source name that another collector uses
 
@@ -146,6 +146,10 @@ Read it back at the start of each run:
 The answer to `POST /v1/exchange` holds `cursor`, `last_received`, `last_event`, and `record_count` for each source, or `null` for a source the server has never seen.
 
 The server's copy is the reliable one. If a collector also keeps a local copy, it writes that copy after the 200. When the program stops in between, the next run reads the server's bookmark. Continuing from an older bookmark is also safe: the items are sent again and stored once.
+
+**A position is valid only in the data it was made in.** Before continuing, check that the part already read is unchanged. The same id at the same place does not prove that: another item before it may be new, or the item itself may have a newer version. If the part changed, or the collector cannot tell, read from the start again. The ids keep unchanged items from being stored twice. Count what may be gone in `lost`.
+
+`append_only.py` keeps a fingerprint of the bytes it has read and compares it on every run. The key is the device token. The server keeps only a hash of the token, so the bookmark cannot be used to test guesses about an erased text. An item that was added and removed between two runs was never seen, and nothing can report it.
 
 Three names have a fixed meaning in every bookmark. Put them inside the entry of the stream they describe:
 
@@ -288,16 +292,17 @@ Tests without a file name are in `tests/test_collector_contract.py`.
 | Time (4) | `test_time`, `test_window_offsets_and_the_repeated_hour` |
 | Fields and limits (5) | `tests/test_batch_checks.py::test_one_bad_record_stores_nothing_and_is_named`, `tests/test_batch_checks.py::test_unpacked_at_most_four_times_the_limit`, `tests/test_batch_checks.py::test_as_many_lines_as_allowed` |
 | Versions (5) | `tests/test_versions.py::test_rules`, `test_backfill_keeps_the_live_position_and_the_current_version` |
+| A position in changed data (6) | `test_append_a_changed_file_is_read_again_although_the_last_line_is_where_it_was`, `test_append_replaced_during_a_run`, `test_append_the_fingerprint_needs_the_token` |
 | Bookmark (6) | `test_bookmark`, `test_reported_problems_are_shown`, `test_lost_needs_a_number_and_a_day` |
 | Authorization (7) | `test_what_a_write_token_can_do` |
 | Backfill (8) | `test_backfill_keeps_the_live_position_and_the_current_version`, `test_window_backfill` |
 | Four situations (9) | `test_four_situations`, `test_snapshot_failed_scan_is_not_a_deletion` |
-| Failures (10) | `test_failure_table`, `test_no_answer_at_all`, `test_interrupted_at_every_batch`, `test_killed_before_the_answer` |
+| Failures (10) | `test_failure_table`, `test_every_example_sets_one_refused_item_aside`, `test_every_example_stops_when_the_whole_batch_is_refused`, `test_no_answer_at_all`, `test_interrupted_at_every_batch`, `test_killed_before_the_answer` |
 | Erasure (11) | `test_erased_items_stay_erased`, `tests/test_erase.py::test_only_versions_inside_the_window` |
 | Increasing ids | `test_ids_gaps_a_bad_row_and_a_purge`, `test_ids_too_large_is_set_aside`, `test_ids_started_again_stops`, `test_ids_unreadable_library` |
 | Time window | `test_window_overlap_edits_and_late_items`, `test_window_a_bad_item_and_a_bad_answer` |
 | Snapshot | `test_snapshot_add_change_delete_return`, `test_snapshot_interrupted_before_a_repaired_card` |
-| Growing file | `test_append_half_a_line_and_a_line_that_cannot_be_read`, `test_append_rotation_truncation_and_replacement`, `test_append_two_files_and_a_missing_one`, `test_append_read_error_in_the_middle_keeps_the_position` |
+| Growing file | `test_append_sends_only_the_added_lines`, `test_append_half_a_line_and_a_line_that_cannot_be_read`, `test_append_a_file_without_one_readable_line`, `test_append_rotation_truncation_and_replacement`, `test_append_rotated_by_copying`, `test_append_interrupted_after_a_change`, `test_append_an_error_after_a_rotation_counts_nothing_twice`, `test_append_two_files_and_a_missing_one`, `test_append_read_error_in_the_middle_keeps_the_position` |
 | Limits (13) | `test_four_situations`, `test_lost_needs_a_number_and_a_day`, `test_ids_a_library_that_looks_the_same`, `test_bookmark`, `test_what_a_write_token_can_do`, `test_erased_items_stay_erased` |
 
 ## 13. What the current contract cannot express

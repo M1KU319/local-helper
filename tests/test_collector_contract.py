@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -821,6 +822,162 @@ def test_append_rotation_truncation_and_replacement(env, tmp_path):
     assert not any(r["gone"] for r in rows(env, s))
 
 
+def atomically(f: Path, data: bytes) -> None:
+    """As programs save a file: written next to it, then moved over it."""
+    new = f.with_name("new")
+    new.write_bytes(data)
+    os.replace(new, f)
+
+
+X, Y, Q = message(1), message(2), message(3)
+EDITED_X, EDITED_Y = message(1, "MESSAGE 1", "2026-12-09T11:00:00+01:00"), message(2, "MESSAGE 2", "2026-12-09T11:00:00+01:00")
+
+
+@pytest.mark.parametrize("write", [atomically, Path.write_bytes], ids=["replaced", "rewritten in place"])
+@pytest.mark.parametrize("data, new, same", [
+    (message(0) + Y + Q, {"m-0": "message 0", "m-3": "message 3"}, 1),                     # another line before the last one read
+    (message(0) + Y, {"m-0": "message 0"}, 1),                                             # the same without growing
+    (X + EDITED_Y + Q, {"m-2": "MESSAGE 2", "m-3": "message 3"}, 1),                       # a newer version of the last one read, same place, same id
+    (X + EDITED_Y, {"m-2": "MESSAGE 2"}, 1),
+    (EDITED_X + Y + Q, {"m-1": "MESSAGE 1", "m-3": "message 3"}, 1),                       # a newer version of an earlier one
+    (X + message(2, "message !") + Q, {"m-2": "message !", "m-3": "message 3"}, 1),        # other text, although `at` says the version is the same
+], ids=["other line before", "other line, same size", "newer last line", "newer last line, same size", "newer earlier line", "same time, other text"])
+def test_append_a_changed_file_is_read_again_although_the_last_line_is_where_it_was(env, tmp_path, write, data, new, same):
+    f, s = tmp_path / "a.jsonl", log.SOURCE
+    assert len({len(line) for line in (X, Y, EDITED_X, EDITED_Y, message(0))}) == 1        # the last line stays at the same byte
+    f.write_bytes(X + Y)
+    log.sync(env.w, str(f), DAY)
+    before = rows(env, s)
+    write(f, data)
+    assert log.sync(env.w, str(f), DAY) == {"new": len(new), "same": same, "refused": 0, "stuck": 0, "lost": 0}
+    now = current(env, s)
+    assert {i: now[i]["text"] for i in new} == new and {"m-1", "m-2"} <= set(now)          # a line that left the file was not deleted
+    assert [r for r in rows(env, s) if r["seq"] <= before[-1]["seq"]] == before and len(rows(env, s)) == 2 + len(new)
+    assert log.sync(env.w, str(f), DAY) == {"new": 0, "same": 0, "refused": 0, "stuck": 0, "lost": 0}
+
+
+def test_append_sends_only_the_added_lines(env, tmp_path, monkeypatch):
+    f, s, sent = tmp_path / "a.jsonl", log.SOURCE, []
+    real = env.w.upload
+    monkeypatch.setattr(env.w, "upload", lambda records, **more: sent.append([r["ext_id"] for r in records]) or real(records, **more))
+    f.write_bytes(X + Y)
+    log.sync(env.w, str(f), DAY)
+    for i in (3, 4):
+        with open(f, "ab") as out:
+            out.write(message(i))
+        assert log.sync(env.w, str(f), DAY) == {"new": 1, "same": 0, "refused": 0, "stuck": 0, "lost": 0}
+    assert log.sync(env.w, str(f), DAY)["new"] == 0
+    assert sent == [["m-1", "m-2"], ["m-3"], ["m-4"], []] and [r["ext_id"] for r in rows(env, s)] == ["m-1", "m-2", "m-3", "m-4"]
+
+
+def test_append_replaced_during_a_run(env, tmp_path, monkeypatch):
+    """The run finishes the file it has open. The next run sees that the file is another one."""
+    monkeypatch.setattr(log, "PAGE", 2)
+    f, s, real = tmp_path / "a.jsonl", log.SOURCE, env.w.upload
+    f.write_bytes(X + Y + Q)
+
+    def upload(records, **more):
+        monkeypatch.setattr(env.w, "upload", real)
+        atomically(f, message(0) + Y + Q + message(4))
+        return real(records, **more)
+    monkeypatch.setattr(env.w, "upload", upload)
+    assert log.sync(env.w, str(f), DAY)["new"] == 3 and set(current(env, s)) == {"m-1", "m-2", "m-3"}
+    assert log.sync(env.w, str(f), DAY) == {"new": 2, "same": 2, "refused": 0, "stuck": 0, "lost": 0}
+    assert set(current(env, s)) == {f"m-{i}" for i in range(5)} and len(rows(env, s)) == 5
+
+
+def test_append_rotated_by_copying(env, tmp_path):
+    """The file is copied to `.1` and emptied in place, so it is still the same file for the operating system."""
+    f, s = tmp_path / "a.jsonl", log.SOURCE
+    f.write_bytes(X + Y)
+    log.sync(env.w, str(f), DAY)
+    shutil.copy(f, tmp_path / "a.jsonl.1")
+    with open(tmp_path / "a.jsonl.1", "ab") as out:
+        out.write(Q)
+    f.write_bytes(message(4) + message(5) + message(6))
+    assert log.sync(env.w, str(f), DAY) == {"new": 4, "same": 0, "refused": 0, "stuck": 0, "lost": 0}
+    assert set(current(env, s)) == {f"m-{i}" for i in range(1, 7)}
+
+
+def test_append_a_file_without_one_readable_line(env, tmp_path):
+    """There is no last id to look for: the position still holds while nothing changed, and a replacement is reported."""
+    f, s = tmp_path / "a.jsonl", log.SOURCE
+    f.write_bytes(b"{broken}\n")
+    assert log.sync(env.w, str(f), DAY)["stuck"] == 1
+    at = bookmark(env, s)
+    assert log.sync(env.w, str(f), "2026-12-10") == {"new": 0, "same": 0, "refused": 0, "stuck": 1, "lost": 0} and bookmark(env, s) == at
+    f.write_bytes(X)
+    assert log.sync(env.w, str(f), DAY) == {"new": 1, "same": 0, "refused": 0, "stuck": 0, "lost": 2}         # the broken line and the unknown rest
+
+
+def test_append_interrupted_after_a_change(env, tmp_path, monkeypatch):
+    """Rotated with an unread line, and the new file has a broken one: killed before or after each batch, the end is the same."""
+    monkeypatch.setattr(log, "PAGE", 2)
+    f, base, n = tmp_path / "a.jsonl", log.SOURCE, 0
+
+    def run(source: str, k: int, accepted: bool) -> bool:
+        monkeypatch.setattr(log, "SOURCE", source)
+        (tmp_path / "a.jsonl.1").unlink(missing_ok=True)
+        f.write_bytes(b"{broken}\n" + X + Y)
+        log.sync(env.w, str(f), DAY)
+        with open(f, "ab") as out:
+            out.write(Q)
+        f.rename(tmp_path / "a.jsonl.1")
+        f.write_bytes(message(4) + b"{broken}\n" + message(5) + message(6))
+        try:
+            log.sync(Dying(env.w, k, accepted), str(f), DAY)
+        except Killed:
+            log.sync(env.w, str(f), DAY)
+            return True
+        return False
+    assert not run(f"{base}/whole", 99, False)
+    want, at = said(env, f"{base}/whole"), bookmark(env, f"{base}/whole")
+    assert len(want) == 6 and at["a.jsonl"]["lost"]["n"] == 1 and len(at["a.jsonl"]["stuck"]) == 1
+    for accepted in (False, True):
+        k = 1
+        while run(source := f"{base}/{k}{accepted}", k, accepted):
+            assert said(env, source) == want and bookmark(env, source) == at, source
+            k, n = k + 1, n + 1
+    assert n >= 6
+
+
+def test_append_an_error_after_a_rotation_counts_nothing_twice(env, tmp_path, monkeypatch):
+    """The old file is finished, then the new one cannot be read: the bookmark still names the old file's broken line, once."""
+    f, s, real, calls = tmp_path / "a.jsonl", log.SOURCE, log.take, []
+    f.write_bytes(X + b"{broken}\n")
+    log.sync(env.w, str(f), DAY)
+    at = bookmark(env, s)["a.jsonl"]
+    f.rename(tmp_path / "a.jsonl.1")
+    f.write_bytes(Y)
+
+    def take(*args):
+        calls.append(args)
+        if len(calls) == 2:
+            raise OSError("the disk went away")
+        return real(*args)
+    monkeypatch.setattr(log, "take", take)
+    with pytest.raises(SystemExit):
+        log.sync(env.w, str(f), DAY)
+    assert bookmark(env, s)["a.jsonl"] == {**at, "down": {"day": DAY, "why": "cannot read the file: OSError"}}
+    assert log.sync(env.w, str(f), DAY) == {"new": 1, "same": 0, "refused": 0, "stuck": 0, "lost": 1}
+
+
+def test_append_the_fingerprint_needs_the_token(env, tmp_path):
+    """The bookmark outlives an erasure, so nobody may test guesses with it. A new token costs one more reading and stores nothing twice."""
+    f, s = tmp_path / "a.jsonl", log.SOURCE
+    f.write_bytes(X)
+    log.sync(env.w, str(f), DAY)
+    before = bookmark(env, s)["a.jsonl"]["before"]
+    assert before == hmac.new(env.w.headers["Authorization"].encode(), X, "sha256").hexdigest() != hashlib.sha256(X).hexdigest()
+    with env.pool.connection() as conn:
+        device = auth.create_device(conn, "paired again", "test")
+        token = auth.create_token(conn, device, ["write"])
+    again = Client(token=token, http=env.w.http)
+    assert log.sync(again, str(f), DAY) == {"new": 0, "same": 1, "refused": 0, "stuck": 0, "lost": 0}
+    assert bookmark(env, s)["a.jsonl"]["before"] != before and len(rows(env, s)) == 1
+    assert log.sync(again, str(f), DAY)["same"] == 0
+
+
 def test_append_two_files_and_a_missing_one(env, tmp_path):
     """Two files share one source: their entries stay apart, and a message in both is one record."""
     a, b, s = tmp_path / "a.jsonl", tmp_path / "b.jsonl", log.SOURCE
@@ -935,6 +1092,57 @@ def test_interrupted_at_every_batch(env, tmp_path, monkeypatch, name):
     env.w.upload([], cursors={f"{base}/whole": None})
     again = sync(env.w)
     assert (again["new"], again["same"]) == (0, 5) and said(env, f"{base}/whole", captured=name != "snapshot") == want
+
+
+def one_too_large(name: str, tmp_path: Path):
+    """(module, sync(client)) for a source of three items, the second one over 512 KiB."""
+    large, now = "x" * 600_000, ms("2026-12-09T12:00:00")
+    if name == "monotonic_ids":
+        f = tasks(tmp_path / "tasks.sqlite", task(1), task(2, large), task(3))
+        return ids, lambda c: ids.sync(c, str(f), DAY)
+    if name == "time_window":
+        f = answer(tmp_path / "visits.json", *(visit(str(i), f"2026-12-09T10:0{i}:00+00:00", **more) for i, more in ((1, {}), (2, {"title": large}), (3, {}))))
+        return window, lambda c: window.sync(c, f, now, DAY)
+    if name == "snapshot":
+        for i, title in ((1, ""), (2, large), (3, "")):
+            card(tmp_path / "cards", f"c-{i}", title)
+        return cards, lambda c: cards.sync(c, str(tmp_path / "cards"), now, DAY)
+    (tmp_path / "a.jsonl").write_bytes(message(1) + message(2, large) + message(3))
+    return log, lambda c: log.sync(c, str(tmp_path / "a.jsonl"), DAY)
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("found_by", ["collector", "server"])
+def test_every_example_sets_one_refused_item_aside(env, tmp_path, monkeypatch, name, found_by):
+    module, sync = one_too_large(name, tmp_path)
+    if found_by == "server":
+        monkeypatch.setattr(module, "MAX_PAYLOAD_BYTES", 1 << 30)
+    result = sync(env.w)
+    assert (result["new"], result["stuck"], result["lost"]) == (2, 1, 0) and len(current(env, module.SOURCE)) == 2
+    assert len(of_status(env, module.SOURCE)["stuck"]) == 1
+    result = sync(env.w)
+    assert (result["new"], result["stuck"], result["lost"]) == (0, 1, 0) and len(rows(env, module.SOURCE)) == 2
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("why, status", [("the header", 422), ("the token", 403), ("the size", 413)])
+def test_every_example_stops_when_the_whole_batch_is_refused(env, tmp_path, monkeypatch, name, why, status):
+    """No record is at fault, so none is set aside: the run ends, the bookmark stays, and the next run delivers everything."""
+    module, sync = one_too_large(name, tmp_path)
+    settings, real, limit = env.http.app.state.settings, env.w.put_batch, env.http.app.state.settings.max_batch_bytes
+    env.w.upload([], cursors={module.SOURCE: {"another": {"at": 1}}})
+    if why == "the header":
+        monkeypatch.setattr(env.w, "put_batch", lambda jsonl, *a, **k: real(re.sub(rb'"cursors": ?\{', b'"cursors":[],"x":{', jsonl, count=1), *a, **k))
+    elif why == "the token":
+        monkeypatch.setattr(env.w, "put_batch", lambda *a, **k: Client(token=env.r.headers["Authorization"].removeprefix("Bearer "), http=env.w.http).put_batch(*a, **k))
+    else:
+        object.__setattr__(settings, "max_batch_bytes", 100)                # the settings are frozen; this instance belongs to this test
+    with pytest.raises(UploadError) as e:
+        sync(env.w)
+    assert e.value.status == status and rows(env, module.SOURCE) == [] and bookmark(env, module.SOURCE) == {"another": {"at": 1}}
+    monkeypatch.setattr(env.w, "put_batch", real)
+    object.__setattr__(settings, "max_batch_bytes", limit)
+    assert sync(env.w)["new"] == 2
 
 
 class Gate:
