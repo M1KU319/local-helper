@@ -15,7 +15,7 @@
 
 ## 1. 15 条主合成库三层对照（Raw SQLite → Extractor → Transformer）
 
-合成库构造、独立 Python CRDT/SQLite 解码器与三层比对位于 [`evaluation/chronicle/notes_fidelity.py`](../evaluation/chronicle/notes_fidelity.py)，实测脱敏证据保存于 [`evaluation/chronicle/apple_notes_fidelity_6caefe2.json`](../evaluation/chronicle/apple_notes_fidelity_6caefe2.json)（在真实编译的 `6caefe2` 上运行获得，验证环境 Node `v26.14.0`）。
+合成库构造、独立的 SQLite 读取与三层比对位于 [`evaluation/chronicle/notes_fidelity.py`](../evaluation/chronicle/notes_fidelity.py)，正文解码器位于 [`collectors/apple_notes_format.py`](../collectors/apple_notes_format.py)（与 #52 采集器共用，不含 Chronicle 的代码；合成正文的编码器仍在前一个文件，两者不共用代码），实测脱敏证据保存于 [`evaluation/chronicle/apple_notes_fidelity_6caefe2.json`](../evaluation/chronicle/apple_notes_fidelity_6caefe2.json)（在真实编译的 `6caefe2` 上运行获得，验证环境 Node `v26.14.0`）。
 
 - **独立原库基准**：先无关联直接对 `ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ICNote` 计数并读取全部 15 条 `Z_PK`，再独立解压并严格校验每条记录的 `ZICNOTEDATA.ZDATA`（要求正向结构证据——非空合法 gzip → Protobuf `document` 字段 2 → `note` 字段 3 → 显式 UTF-8 `text` 字段 2——才可判为有效正文或显式空正文，同时统计存活字符数、CRDT 删除墓碑条数/字符长度、带时间戳与无时间戳片段数）以及全部 7 条 `ICAttachment` 与磁盘实际字节/SHA-256。
 - **条数汇总**：
@@ -107,6 +107,7 @@
    - `NOTE-UNMAPPED-COLLISION` 中两台不同的未映射设备（`REPLICA_UNKNOWN_A`、`REPLICA_UNKNOWN_B`）在同一秒写入，`writingSessions()` 因两者均映射为 `null` 而**合并成同一条 `Edit`**，`AppleNotesTransformer` 进一步**丢弃 `replicas` UUID 列表**，使两台未知设备的区分信息在转换层彻底消失；
    - `schema_corrupt_meta` 实测证实 `ZREPLICAIDTOUSERIDDICTDATA` 损坏时静默回退为 `lastEdit.author = null`（无错误标记）。
 4. **工程约束**：归档层必须把 `author_source`（`cloudkit_creator_hint` / `replica_map_hint` / `inferred_local_self` / `unknown_unmapped_replica` / `parse_error_unknown`）与 `replica_uuids` 一并保存，**绝不把共享提示或本机推断冒充为经核实的作者身份**。
+5. **创建者提示的类型要对得上**（[`record_creator`](../collectors/apple_notes_format.py)，#52）：归档要以 `bplist00` 开头，别的签名即使后面完整可读也记 `parse_error_unknown`；归档写了 `RecordType`，就必须是 `Note`；创建者对象写了类，就必须是 `CKRecordID`。写成别的（例如 `Folder`、`cloudkit.share`、`NSPersonNameComponents`），即使里面的 `RecordName` 可用，也记 `parse_error_unknown`，不当成创建者。正文和副本映射照常保存，修好后补上。没写类型不算矛盾。这两个名称只在合成样本上核对过；真实库里的笔记若还有别的 `RecordType`，创建者会显示为读不出，不会认错人。
 
 ---
 
@@ -140,6 +141,8 @@
 | 写入器持有 `PRAGMA locking_mode=EXCLUSIVE` 时直接运行 `AppleNotesExtractor` | `[CHECKPOINTED, UNCHECKPOINTED]` | **报错 `"database is locked"`** | 因未先做快照拷贝，遇到排他锁直接失败 |
 | 排他锁下使用 `snapshot()`（同拷主库 + `-wal`）再读取 | `[CHECKPOINTED, UNCHECKPOINTED]` | **`[CHECKPOINTED, UNCHECKPOINTED]`** | 先同拷 `NoteStore.sqlite` + `-wal`（必要时含 `-shm` 忽略/重建于临时目录）可在排他锁下无损读取且零改动源目录 |
 
+**#41 和 #52 共用的副本只读什么**（[`collectors/sqlite_snapshot.py`](../collectors/sqlite_snapshot.py)）：只有一个名字的普通文件，连同它旁边的 `-wal` 或 `-journal`。符号链接、硬链接和不是普通文件的，复制以前就拒绝，按整库读不了处理，原因和限制见[读不准的怎么办](chronicle-adapter.md#2-读不准的怎么办)。
+
 ### 4.2 结构变化（Schema Drift）与损坏元数据兼容实测
 
 | 场景 | `setup()` 是否通过（无预检） | `extract()` 行为 |
@@ -149,6 +152,8 @@
 | `corrupt_metadata_blobs`（截断 `ZREPLICAIDTOUSERIDDICTDATA`、坏 `ZSERVERSHAREDATA`、溢出 `writtenAt = 2**60`） | `true` | 不抛错、返回 1 条正文，但静默将 `lastEdit.author` 置 `null`、丢弃溢出时间且**无结构化异常字段** |
 
 **兼容性结论**：Apple Notes 的 Core Data 列后缀（`ZTITLE1`、`ZCREATIONDATE3`、`ZMODIFICATIONDATE1`、`ZACCOUNT7`、`ZGENERATION1`）会随 macOS 大版本递增。生产采集器必须在打开快照后先查 `PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)` 与 `Z_PRIMARYKEY` 做**显式结构校验与清晰版本拒绝**，不得把坏结构留到查询中途炸裂，也不得静默吞掉 `ZDATA` / 副本映射解码错误。
+
+**#41 和 #52 共用的读取器实际检查什么**（[`collectors/apple_notes.py`](../collectors/apple_notes.py)）：需要的列都在；`Z_PRIMARYKEY` 给要读的每种行一个自己的编号；`ZICCLOUDSYNCINGOBJECT` 的每一行有自己的整数 `Z_PK`；指向别的行或行类型的列（`Z_ENT`、`ZACCOUNT7`、`ZFOLDER`、`ZNOTE`、`ZACCOUNT1`、`ZMEDIA`，以及 `ZICNOTEDATA.ZNOTE`）声明为整数。有一项不满足就整库不读，书签里除了 `down` 什么都不动，不转换也不猜。`Z_PK` 看的是每一行的值，不看有没有声明主键：没有声明、但编号各不相同的表照常读。真实库的列声明没有核实。
 
 ### 4.3 时间窗边界（半开 `[since, until)`）与 `survey()` 限制
 

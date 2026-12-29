@@ -21,7 +21,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from test_apple_notes import (ATTACHMENT_WITHOUT_ID, KINDS, LINKS, NO_ID, NO_KEY, NOT_LISTED, NOTE_WITHOUT_ID, OTHER_KIND, compare_ids_by, rebuild, redeclare,
+                              take_id)
+from test_sqlite_snapshot import ALIASES, REFUSED, alone, half_written
 
+from collectors import apple_notes
 from evaluation.chronicle import adapter
 from evaluation.chronicle.adapter import CHROME_STREAM, NOTES_STREAM, IdentityAmbiguityError, sync_apple_notes, sync_chrome
 from evaluation.chronicle.browser_fidelity import (
@@ -44,6 +48,7 @@ from evaluation.chronicle.notes_fidelity import (
     build_schema_drift_fixtures,
     build_wal_probe_fixture,
     encode_note_zdata,
+    encode_replica_users,
     read_raw_apple_notes,
     run_apple_notes_fidelity_evaluation,
 )
@@ -201,7 +206,8 @@ def same_notes(s: Source) -> None:
         got, body = s.current[i]["payload"], dict(r["raw_body_analysis"])
         assert {k: got[k] for k in RAW_NOTE} == {k: r[k] for k in RAW_NOTE}, i
         assert got["body"] == body.pop("live_text") and {k: got[k] for k in body} == body, i
-        assert [{k: a[k] for k in RAW_FILE} for a in got["attachments"]] == [{k: a[k] for k in RAW_FILE} for a in r["raw_attachments"]], i
+        by_id = sorted(r["raw_attachments"], key=lambda a: a["id"])         # the raw reader has them by row, which says nothing
+        assert [{k: a[k] for k in RAW_FILE} for a in got["attachments"]] == [{k: a[k] for k in RAW_FILE} for a in by_id], i
 
 
 def test_visits_keep_every_raw_field_and_are_repeated_exactly(chrome, tmp_path):
@@ -242,6 +248,17 @@ def test_notes_keep_every_raw_field_and_are_sent_once(notes):
     assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15
     assert notes.run(now_ms=SCAN_MS - 10**9) == counts(stuck=5)            # the clock was set back
     assert notes.mark["scan_ms"] == SCAN_MS + 3
+
+
+def test_who_may_have_written_is_not_part_of_this_demonstration(notes):
+    """Only that the store has a hint is said here. What is in it, in which order, or that it cannot be read adds no version and holds back nothing."""
+    notes.run()
+    before = notes.mark["notes"]
+    assert not {"creator", "possible_authors", "replica_map_state"} & notes.current[SHARED]["payload"].keys() and {len(entry) for entry in before.values()} == {3}
+    for damaged in (b"\x08\x80", encode_replica_users([]), encode_replica_users([(REPLICA_UNKNOWN_B, "_synth_b"), (REPLICA_UNKNOWN_A, "_synth_a")])):
+        notes.sql(f"UPDATE {OBJ} SET ZREPLICAIDTOUSERIDDICTDATA = ? WHERE Z_PK = 10", damaged)
+        assert notes.run() == counts(stuck=5) and notes.mark["notes"] == before
+    same_notes(notes)
 
 
 def test_a_written_time_of_zero_counts_as_in_40(notes):
@@ -300,6 +317,45 @@ def test_a_locked_database_with_a_wal_is_read_from_a_copy(chrome, tmp_path):
         assert sorted(p.name for p in s.path.parent.iterdir()) == before
         db.close()
     assert "g1:20" in chrome.current and "NOTE-IN-WAL" in notes.current
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known"])
+@pytest.mark.parametrize("mode", ["wal", "journal"])
+@pytest.mark.parametrize("link", ALIASES)
+@pytest.mark.parametrize("which", ["chrome", "notes"])
+def test_a_database_under_another_name_pauses(chrome, notes, tmp_path, which, link, mode, known):
+    """The file alone misses what was committed last, or has a change that is undone later: here a new visit, or a new title and a removed note."""
+    s, total = (chrome, 19) if which == "chrome" else (notes, 15)
+    changes, query, before, after = (
+        ["INSERT INTO visits (id, url, visit_time, transition) VALUES (20, 1, 13385304000000000, 0)", "SELECT count(*) FROM urls"],
+        "SELECT max(id) FROM visits", [19], [20]) if s is chrome else (
+        [f"UPDATE {OBJ} SET ZTITLE1 = 'Changed' WHERE Z_PK = 10", "DELETE FROM ZICNOTEDATA WHERE ZNOTE = 11", f"DELETE FROM {OBJ} WHERE Z_PK = 11",
+         "SELECT count(*) FROM Z_PRIMARYKEY"],
+        f"SELECT ZTITLE1 = 'Changed' FROM {OBJ} WHERE Z_PK IN (10, 11)", [0, 0], [1])
+    if known:
+        s.run()
+    was, path = dict(s.current), s.path
+    with half_written(path, mode, *changes):
+        assert alone(path, query) == (before if mode == "wal" else after)
+        s.path = tmp_path / "elsewhere" / path.name
+        s.path.parent.mkdir()
+        ALIASES[link](path, s.path)
+        for _ in range(2):
+            paused(s, REFUSED)
+        s.path.unlink()
+        s.path = path
+        got = s.run()
+    now, sent = s.current, len(s.wire.records)
+    assert s.run()["new"] == 0 and len(s.wire.records) == sent and not {"down", "lost"} & s.mark.keys()
+    if mode == "journal":
+        assert got["new"] == (0 if known else total) and len(now) == total and not any(r.get("gone") for r in now.values())
+        assert "g1:20" not in now if s is chrome else now[SHARED]["payload"]["title"] != "Changed"
+        assert now == was or not known
+    elif s is chrome:
+        assert got["new"] == (1 if known else 20) and "g1:20" in now
+    else:
+        assert got["new"] == (2 if known else 14) and now[SHARED]["payload"]["title"] == "Changed"
+        assert [i for i, r in now.items() if r.get("gone")] == ["NOTE-PARTNER-SHARED"] * known         # row 11: this removal was committed
 
 
 # ───────────── Chrome: bad rows, format changes, gaps, identity ─────────────
@@ -559,7 +615,7 @@ def test_a_path_that_leaves_the_account_is_never_read(notes, tmp_path, how):
     same_notes(notes)
 
 
-@pytest.mark.parametrize("change", ["ZACCOUNT7 = NULL", "ZACCOUNT7 = 999", "ZACCOUNT7 = 2", "ZACCOUNT7 = 90", "Z_ENT = NULL"])
+@pytest.mark.parametrize("change", ["ZACCOUNT7 = NULL", "ZACCOUNT7 = 999", "ZACCOUNT7 = 2", "ZACCOUNT7 = 90", "Z_ENT = NULL", "Z_ENT = 99", "Z_ENT = 15"])
 def test_a_note_that_cannot_be_placed_is_not_deleted(notes, change):
     notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
     notes.run()
@@ -606,24 +662,82 @@ def test_an_unowned_note_without_an_id_holds_back_only_deletions(notes, value):
     assert notes.run() == counts(stuck=5)
 
 
-def test_an_unowned_copy_of_an_id_sets_only_that_note_aside(notes):
-    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (981, 12, '{SHARED}')")
-    assert notes.run() == counts(new=14, stuck=6) and "not unique" in notes.mark["stuck"][SHARED]
+@pytest.mark.parametrize("delivered", [True, False], ids=["delivered", "never delivered"])
+@NOTE_WITHOUT_ID
+@NO_ID
+def test_a_row_without_an_id_that_can_be_a_note_deletes_and_loses_none(notes, kind, value, delivered):
+    """Here a note that is missing from a complete listing is sent as gone. This listing has a row that it cannot account for."""
+    if not delivered:
+        notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = x'30' WHERE Z_PK = 10")
+    assert notes.run() == counts(new=14 + delivered, stuck=6 - delivered)
+    was, entry = notes.current.get(SHARED), notes.mark["notes"].get(SHARED)
+    notes.sql(f"UPDATE {OBJ} SET Z_ENT = {kind}, ZIDENTIFIER = {value} WHERE Z_PK = 10")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=6), counts(stuck=6)] and notes.mark["stuck"][SHARED] == NOT_LISTED
+    assert notes.current.get(SHARED) == was and notes.mark["notes"].get(SHARED) == entry and "lost" not in notes.mark
+
+    notes.sql(f"UPDATE {OBJ} SET Z_ENT = 12, ZIDENTIFIER = '{SHARED}', ZTITLE1 = 'Shared Architecture Note' WHERE Z_PK = 10")
+    assert [notes.run() for _ in range(2)] == [counts(new=not delivered, stuck=5), counts(stuck=5)] and "lost" not in notes.mark
+    assert [r.get("gone") for r in notes.wire.records if r["ext_id"] == SHARED] == [None]                     # sent once, never as gone
+    same_notes(notes)
+    notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 10")                          # the control: no row is left that could be it
+    assert notes.run() == counts(new=1, stuck=5) and notes.current[SHARED]["gone"] is True
+
+
+@pytest.mark.parametrize("kind, owner", [(12, None), (None, None), (99, None), (15, 1)], ids=["note", "no kind", "no such kind", "folder with the link of a note"])
+def test_an_unowned_copy_of_an_id_sets_only_that_note_aside(notes, kind, owner):
+    """Every row that could be the note, on the first scan as on every other."""
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZACCOUNT7) VALUES (981, ?, '{SHARED}', ?)", kind, owner)
+    assert [notes.run(), notes.run()] == [counts(new=14, stuck=6), counts(stuck=6)] and "not unique" in notes.mark["stuck"][SHARED]
     notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 981")
     assert notes.run() == counts(new=1, stuck=5)
     same_notes(notes)
 
 
-@pytest.mark.parametrize("change", ["ZACCOUNT7 = NULL", "ZACCOUNT7 = 90", "Z_ENT = NULL"])
-def test_a_note_that_was_set_aside_and_then_loses_its_account_stays_named(notes, change):
+@pytest.mark.parametrize("change, why", [
+    ("ZACCOUNT7 = NULL", "it cannot be placed in an account"),
+    ("ZACCOUNT7 = 90", "it is listed under another account"),
+    ("Z_ENT = NULL", "it cannot be placed in an account"),
+])
+def test_a_note_that_was_set_aside_and_then_loses_its_account_stays_named(notes, change, why):
+    """The entry says what is wrong now, since the day that began. The title is still bad, but it is not read without the account."""
     notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
     notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = x'ff' WHERE Z_PK = 10")
     assert notes.run() == counts(new=14, stuck=6)                           # the account's own row, never delivered
-    why = notes.mark["stuck"][SHARED]
+    assert notes.mark["stuck"][SHARED] == f"title: unexpected bytes (since {DAY})"
     notes.sql(f"UPDATE {OBJ} SET {change} WHERE Z_PK = 10")
-    assert notes.run() == counts(stuck=6) and notes.mark["stuck"][SHARED] == why and "lost" not in notes.mark
+    for today in (NEXT_DAY, "2026-12-11"):                                  # the second scan finds the same and keeps the day
+        assert notes.run(today=today) == counts(stuck=6) and notes.mark["stuck"][SHARED] == f"{why} (since {NEXT_DAY})"
+        assert SHARED not in notes.mark["notes"] and SHARED not in notes.current and "lost" not in notes.mark
     notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Shared Architecture Note', ZACCOUNT7 = 1, Z_ENT = 12 WHERE Z_PK = 10")
-    assert notes.run() == counts(new=1, stuck=5)
+    assert notes.run() == counts(new=1, stuck=5) and notes.run() == counts(stuck=5)
+    same_notes(notes)
+
+
+@OTHER_KIND
+def test_a_row_of_another_kind_with_the_id_of_a_note_says_nothing_about_it(notes, of):
+    note = take_id(notes, 10, of)
+    assert [notes.run(), notes.run()] == [counts(new=15, stuck=5), counts(stuck=5)]
+    notes.mark["stuck"][note] = f"its ZIDENTIFIER is not unique (since {DAY})"           # what a run before this rule left
+    for title in "BC":
+        notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = ? WHERE Z_PK = 10", title)
+        assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)] and notes.mark["stuck"].keys() == UNREADABLE
+        same_notes(notes)
+    assert [r["payload"]["title"] for r in notes.wire.records if r["ext_id"] == note] == ["Shared Architecture Note", "B", "C"]
+    notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 10")                          # the other row is no trace of it either
+    assert notes.run() == counts(new=1, stuck=5) and notes.current[note]["gone"] is True and note not in notes.mark["notes"]
+
+
+def test_notes_and_folders_whose_numbers_changed_places_delete_nothing(notes):
+    """Every note says it is a folder, but it still has the link that only a note has."""
+    notes.run()
+    for number, name in ((-1, "ICNote"), (12, "ICFolder"), (15, "ICNote")):
+        notes.sql("UPDATE Z_PRIMARYKEY SET Z_ENT = ? WHERE Z_NAME = ?", number, name)
+    assert [notes.run() for _ in range(2)] == [counts(stuck=15)] * 2 and len(notes.wire.records) == 15
+    for number, name in ((-1, "ICNote"), (15, "ICFolder"), (12, "ICNote")):
+        notes.sql("UPDATE Z_PRIMARYKEY SET Z_ENT = ? WHERE Z_NAME = ?", number, name)
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15
+    same_notes(notes)
 
 
 def test_notes_of_other_accounts_stay_out(notes):
@@ -653,6 +767,105 @@ def test_an_ambiguous_account_pauses(notes):
     paused(notes, "0 accounts")
     with pytest.raises(IdentityAmbiguityError):
         notes.run(account_id="../OTHER")
+
+
+@pytest.mark.parametrize("collation", ["BINARY", "NOCASE"])
+def test_an_account_in_another_case_is_another_account(notes, collation):
+    compare_ids_by(notes, collation)
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZCREATIONDATE3, ZACCOUNT7) VALUES (91, 12, '{SHARED}', 'Private', 1, 90)")
+    assert notes.run() == counts(new=15, stuck=5)
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'INACTIVE' WHERE Z_PK = 1")
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = '{ACCOUNT.lower()}' WHERE Z_PK = 90")
+    paused(notes, "0 accounts")
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = '{ACCOUNT}' WHERE Z_PK = 1")
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15 and "Private" not in json.dumps(notes.wire.records)
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@pytest.mark.parametrize("role", KINDS)
+def test_a_kind_of_row_with_two_numbers_pauses(notes, role, known):
+    """Read with the wrong one, notes, folders or files would be missing, and here a missing note is a deletion."""
+    if known:
+        notes.run()
+    notes.sql("INSERT INTO Z_PRIMARYKEY VALUES (52, ?)", role)
+    paused(notes, f"one number of its own to {role}$")
+    notes.sql("UPDATE Z_PRIMARYKEY SET Z_NAME = 'ICOther' WHERE Z_ENT = 52")
+    assert notes.run() == counts(new=0 if known else 15, stuck=5) and len(notes.wire.records) == 15 and "down" not in notes.mark
+    same_notes(notes)
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@NO_KEY
+def test_a_row_without_a_key_of_its_own_pauses(notes, tmp_path, order, change, known):
+    """Here a note that is not found is a deletion, and row 11 is made a note of another account."""
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'NOTE-OTHER', ZTITLE1 = 'Private', ZACCOUNT7 = 90 WHERE Z_PK = 11")
+    notes.sql(f"UPDATE {OBJ} SET ZACCOUNT1 = 90 WHERE ZNOTE = 11")
+    if known:
+        assert notes.run() == counts(new=14, stuck=5)
+    good = shutil.copy(notes.path, tmp_path / "good")
+    redeclare(notes, order=order, Z_PK="")
+    notes.sql(f"UPDATE {OBJ} SET {change}")
+    for _ in range(2):
+        paused(notes, "Z_PK of its own")
+    shutil.copy(good, notes.path)
+    assert [notes.run() for _ in range(2)] == [counts(new=0 if known else 14, stuck=5), counts(stuck=5)] and "down" not in notes.mark
+    assert notes.mark["stuck"].keys() == UNREADABLE and not any(word in json.dumps([notes.wire.cursors, notes.wire.records]) for word in ("NOTE-OTHER", "Private"))
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@pytest.mark.parametrize("table, link", LINKS)
+def test_a_link_that_is_not_declared_as_an_integer_pauses(notes, tmp_path, table, link, known):
+    if known:
+        notes.run()
+    good = shutil.copy(notes.path, tmp_path / "good")
+    redeclare(notes, table, **{"Z_PK": "INTEGER PRIMARY KEY", link: "TEXT"})
+    for _ in range(2):
+        paused(notes, f"{table} does not declare {link} as an integer$")
+    shutil.copy(good, notes.path)
+    assert notes.run() == counts(new=0 if known else 15, stuck=5) and len(notes.wire.records) == 15 and "down" not in notes.mark
+    same_notes(notes)
+
+
+@pytest.mark.parametrize("change, repair, stuck, why", [
+    ("Z_PRIMARYKEY SET Z_ENT = 52 WHERE Z_NAME = 'ICFolder'", "Z_PRIMARYKEY SET Z_ENT = 15 WHERE Z_NAME = 'ICFolder'", 15, "its link to the folder does not resolve"),
+    (f"{OBJ} SET ZFOLDER = 9999 WHERE Z_PK = 18", f"{OBJ} SET ZFOLDER = 4 WHERE Z_PK = 18", 6, "its link to the folder does not resolve"),
+    (f"{OBJ} SET ZIDENTIFIER = ' ' WHERE Z_PK = 4", f"{OBJ} SET ZIDENTIFIER = 'FOLDER-TRASH' WHERE Z_PK = 4", 6, "its folder has no usable ZIDENTIFIER"),
+    (f"{OBJ} SET ZIDENTIFIER = 'FOLDER-SHARED-SAM' WHERE Z_PK = 4", f"{OBJ} SET ZIDENTIFIER = 'FOLDER-TRASH' WHERE Z_PK = 4", 8, "the ZIDENTIFIER of its folder is not unique"),
+], ids=["wrong number", "no such folder", "blank id", "id used twice"])
+def test_a_folder_that_cannot_be_told_is_not_no_folder(notes, change, repair, stuck, why):
+    trash = "NOTE-TRASH-FOLDER"                                            # row 18 in folder 4
+    notes.run()
+    sent, entry = len(notes.wire.records), notes.mark["notes"][trash]
+    notes.sql(f"UPDATE {change}")
+    assert [notes.run() for _ in range(2)] == [counts(stuck=stuck)] * 2 and len(notes.wire.records) == sent
+    assert notes.mark["stuck"][trash] == f"{why} (since {DAY})" and notes.mark["notes"][trash] == entry
+    notes.sql(f"UPDATE {repair}")
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == sent
+    same_notes(notes)
+    notes.sql(f"UPDATE {OBJ} SET ZFOLDER = NULL WHERE Z_PK = 18")           # the control: this one is in no folder
+    assert notes.run() == counts(new=1, stuck=5)
+    assert [r["payload"]["folder_trash"] for r in notes.wire.records if r["ext_id"] == trash] == [True, None]
+
+
+def test_a_mixed_folder_does_not_tell_two_with_one_id_apart(notes):
+    """Row 93 is a folder like row 4, and another account has a note in each. The note in row 18 goes from 4 to 93 and back."""
+    trash = "NOTE-TRASH-FOLDER"
+    notes.run()
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE2, ZFOLDERTYPE) SELECT 93, Z_ENT, ZIDENTIFIER, ZTITLE2, ZFOLDERTYPE FROM {OBJ} WHERE Z_PK = 4")
+    for pk, folder in ((91, 4), (92, 93)):
+        notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZACCOUNT7, ZFOLDER) VALUES (?, 12, ?, 'Private', 90, ?)", pk, f"NOTE-{pk}", folder)
+    for folder in (4, 93, 4):
+        notes.sql(f"UPDATE {OBJ} SET ZFOLDER = {folder} WHERE Z_PK = 18")
+        assert notes.run() == counts(stuck=6) and len(notes.wire.records) == 15
+        assert notes.mark["stuck"][trash] == f"the ZIDENTIFIER of its folder is not unique (since {DAY})"
+    notes.sql(f"UPDATE {OBJ} SET ZFOLDER = 2 WHERE Z_PK = 91")              # each of the two has notes of one account again
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15
+    notes.sql(f"UPDATE {OBJ} SET ZFOLDER = 2 WHERE Z_PK = 18")              # 2 is mixed now, but no other folder has its id
+    assert notes.run() == counts(new=1, stuck=5) and "Private" not in json.dumps([notes.wire.records, notes.mark])
+    assert [r["payload"]["folder_id"] for r in notes.wire.records if r["ext_id"] == trash] == ["FOLDER-TRASH", "FOLDER-NOTES"]
 
 
 @pytest.mark.parametrize("change", ["UPDATE ZICNOTEDATA SET ZDATA = x'00ff' WHERE ZNOTE = 10", "UPDATE ZICNOTEDATA SET ZDATA = x'' WHERE ZNOTE = 10",
@@ -771,6 +984,8 @@ def test_a_replica_without_a_readable_id_is_unknown_and_keeps_its_place(notes):
       for value, how in (("1e307", "out of range"), ("-1e307", "out of range"), ("1e12", "out of range"), ("9e999", "unexpected float"), ("x'00'", "unexpected bytes"))),
     *((f"UPDATE {OBJ} SET {column} = {value} WHERE Z_PK = {pk}", f"{name}: text that cannot be stored unchanged")
       for pk, column, name in ((10, "ZTITLE1", "title"), (30, "ZTITLE", "attachments")) for value in ("'a' || char(0) || 'b'", "CAST(x'61ff' AS TEXT)")),
+    *((f"UPDATE {OBJ} SET ZMEDIA = {value} WHERE Z_PK = 30", f"media_pk: unexpected {kind}")
+      for value, kind in (("'31a'", "str"), ("31.5", "float"), ("x'31'", "bytes"))),
     (f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG' || char(0), ZMEDIA = NULL WHERE Z_PK = 30", "attachment: no usable id"),
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = {value} WHERE Z_PK = 30", "attachment: no usable id") for value in ("''", "' '", "NULL", "x'494d47'")),
     *((f"UPDATE {OBJ} SET ZIDENTIFIER = 'IMG-CLOUD-MISSING', ZMARKEDFORDELETION = {flag} WHERE Z_PK = 30", "attachment: two have the same id") for flag in (0, 1)),
@@ -802,7 +1017,8 @@ def test_the_same_attachment_id_in_two_notes_is_no_conflict_inside_either(notes)
     assert notes.run() == counts(stuck=5)
 
 
-@pytest.mark.parametrize("change", ["ZNOTE = NULL", "ZNOTE = 999", "ZNOTE = 92", "ZNOTE = 92, ZACCOUNT1 = NULL", "ZACCOUNT1 = 90", "Z_ENT = NULL"])
+@pytest.mark.parametrize("change", ["ZNOTE = NULL", "ZNOTE = 999", "ZNOTE = 92", "ZNOTE = 92, ZACCOUNT1 = NULL", "ZACCOUNT1 = 90", "Z_ENT = NULL",
+                                    "Z_ENT = 99, ZNOTE = NULL", "Z_ENT = 11"])
 def test_an_unresolved_attachment_holds_only_the_note_that_misses_it(notes, change):
     """Rows 30 and 36 have the same id in two notes. Row 36 stays where it is, so what happens to row 30 says nothing about its note."""
     notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'PDF-MARKUP' WHERE Z_PK = 30")
@@ -829,6 +1045,23 @@ def test_an_unresolved_attachment_holds_only_the_note_that_misses_it(notes, chan
     assert files_of(notes.current[SHARED])["PDF-MARKUP"]["state"] == "local_bytes_archived"
     notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 92")
     same_notes(notes)
+
+
+@ATTACHMENT_WITHOUT_ID
+@NO_ID
+def test_an_attachment_that_lost_its_id_too_is_not_a_removal(notes, change, value):
+    notes.run()
+    was, entry = notes.current[SHARED], notes.mark["notes"][SHARED]
+    notes.sql(f"UPDATE {OBJ} SET {change}, ZIDENTIFIER = {value} WHERE Z_PK = 30")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=6), counts(stuck=6)]                       # note 11 misses none of its own
+    assert notes.mark["stuck"][SHARED] == f"attachment IMG-DOWNLOADED: {NOT_LISTED}" and "NOTE-PARTNER-SHARED" not in notes.mark["stuck"]
+    assert notes.current[SHARED] == was and notes.mark["notes"][SHARED] == entry
+    notes.sql(f"UPDATE {OBJ} SET Z_ENT = 5, ZNOTE = 10, ZIDENTIFIER = 'IMG-DOWNLOADED' WHERE Z_PK = 30")
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 16
+    same_notes(notes)
+    notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 30")                          # the control
+    assert notes.run() == counts(new=1, stuck=5) and "IMG-DOWNLOADED" not in files_of(notes.current[SHARED])
 
 
 @pytest.mark.parametrize("change, state", [
@@ -922,7 +1155,7 @@ def test_a_failure_that_is_not_about_a_note_ends_the_run(notes, monkeypatch):
         def fails(*_, **__):
             raise error("not about this note")
         with monkeypatch.context() as m:
-            m.setattr(adapter, "decode_raw_note_zdata_independently", fails)
+            m.setattr(apple_notes, "decode_raw_note_zdata_independently", fails)
             with pytest.raises(error):
                 notes.run()
         assert json.dumps(notes.mark) == kept
@@ -933,7 +1166,12 @@ def test_a_missing_reference_or_file_stays_unknown(notes):
     notes.sql(f"UPDATE {OBJ} SET ZMEDIA = NULL WHERE Z_PK = 30")
     assert notes.run() == counts(new=15, stuck=6)                           # nothing better is known, so the note is sent with what is
     got = files_of(notes.current[SHARED])["IMG-DOWNLOADED"]
-    assert (got["state"], got["media_pk"], got["uti"]) == ("reference_missing", None, "public.jpeg") and "IMG-DOWNLOADED" in notes.mark["stuck"][SHARED]
+    assert (got["state"], got["media_id"], got["uti"]) == ("reference_missing", None, "public.jpeg")
+    assert notes.mark["stuck"][SHARED] == f"attachment IMG-DOWNLOADED: reference_missing (since {DAY})"
+    assert '_pk"' not in json.dumps(notes.wire.records)                     # where the store put a row is not said
+    for nowhere in (None, 999):                                             # a number that leads to no media says as little as none
+        notes.sql(f"UPDATE {OBJ} SET ZMEDIA = ? WHERE Z_PK = 30", nowhere)
+        assert notes.run() == counts(stuck=6)
     notes.sql(f"UPDATE {OBJ} SET ZMEDIA = 31 WHERE Z_PK = 30")
     assert notes.run() == counts(new=1, stuck=5)
     same_notes(notes)
@@ -954,6 +1192,31 @@ def test_a_missing_reference_or_file_stays_unknown(notes):
     assert notes.run() == counts(new=1, stuck=5) and b"LATE" in notes.wire.files.values()
     same_notes(notes)
     assert "placeholder" not in json.dumps(notes.wire.records)
+
+
+@pytest.mark.parametrize("damaged", [None, "ZSERVERRECORDDATA", "ZREPLICAIDTOUSERIDDICTDATA"])
+def test_an_attachment_row_with_another_number_is_no_change(notes, damaged):
+    """Rows 30 and 34 have files, so the list of files has two that could change places. Rows 31 and 33 are the media of 30 and 32."""
+    notes.run()
+    was, entry = notes.current[SHARED], notes.mark["notes"][SHARED]
+    assert [b["name"] for b in was["blobs"]] == ["FallbackImage.png", "diagram.jpeg"]      # DRAW-RENDERED, IMG-DOWNLOADED
+    if damaged:
+        notes.sql(f"UPDATE {OBJ} SET {damaged} = x'00' WHERE Z_PK = 10")
+    for pk in (31, 33, 30, 32, 34):
+        row = rebuild(notes, pk)
+        assert [notes.run() for _ in range(2)] == [counts(stuck=5)] * 2 and notes.mark["notes"][SHARED] == entry and len(notes.wire.records) == 15
+    del notes.wire.cursors[NOTES]                                           # sent again from the start: the same record, but for the time of the scan
+    assert notes.run() == counts(new=15, stuck=5) and notes.current[SHARED] == {**was, "t_captured_ms": notes.mark["scan_ms"]}
+    same_notes(notes)
+
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE = 'Renamed' WHERE Z_PK = ?", row)     # the controls: what is said about one, its media, and its bytes
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)] and files_of(notes.current[SHARED])["DRAW-RENDERED"]["title"] == "Renamed"
+    notes.sql(f"UPDATE {OBJ} SET ZGENERATION1 = 'GEN-2' WHERE ZIDENTIFIER = 'MEDIA-CLOUD-MISSING'")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)]
+    assert files_of(notes.current[SHARED])["IMG-CLOUD-MISSING"]["generation"] == "GEN-2"
+    (notes.path.parent / JPEG_PATH).write_bytes(b"OTHER")
+    assert [notes.run() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)] and b"OTHER" in notes.wire.files.values()
+    same_notes(notes)
 
 
 def test_only_what_the_ledger_has_holds_a_note_back(notes):
@@ -1036,6 +1299,24 @@ def test_an_attachment_that_surely_left_its_note_is_a_removal(notes, how, confli
     assert [i for i, r in notes.current.items() if "IMG-DOWNLOADED" in files_of(r)] == (["NOTE-PARTNER-SHARED"] if how == "other note" else [])
     assert not any(word in json.dumps([notes.wire.cursors, notes.wire.records]) for word in ("OTHER", "NOTE-92", "Private title"))
     assert notes.run() == counts(stuck=5)
+
+
+@pytest.mark.parametrize("how", ["row deleted", "other note"])
+@pytest.mark.parametrize("of", [2, 10, 31, 40], ids=["folder", "its own note", "media", "hashtag"])
+def test_a_row_of_another_kind_with_the_id_of_an_attachment_is_not_where_it_went(notes, of, how):
+    """If it was, the note would wait for an attachment that is gone, and every later edit with it."""
+    name = take_id(notes, 30, of)
+    note = name if of == 10 else SHARED
+    assert [notes.run(), notes.run()] == [counts(new=15, stuck=5), counts(stuck=5)]
+    assert files_of(notes.current[note])[name]["state"] == "local_bytes_archived"
+    if how == "other note":
+        move(notes, 11, 1)
+    else:
+        notes.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 30")
+    notes.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'B' WHERE Z_PK = 10")
+    assert [notes.run() for _ in range(2)] == [counts(new=2 if how == "other note" else 1, stuck=5), counts(stuck=5)]
+    assert notes.current[note]["payload"]["title"] == "B" and name not in files_of(notes.current[note])
+    same_notes(notes)
 
 
 @pytest.mark.parametrize("note", [10, None, 92], ids=["in place", "no note", "note of another account"])
@@ -1130,12 +1411,13 @@ def test_an_answer_about_the_whole_batch_ends_the_run(chrome, notes, status, bod
         assert s.run()["new"] == (19 if s is chrome else 15)
 
 
-def test_a_withheld_bookmark_is_not_a_first_run(chrome, notes):
+def test_a_withheld_bookmark_is_not_a_first_run_and_opens_nothing(chrome, notes, monkeypatch):
     for s in (chrome, notes):
         s.run()
         kept, batches = json.dumps(s.wire.cursors), s.wire.batches
         s.wire.denied = [{"source": s.source, "activity": "access", "party": "dev", "reason": "revoked"}]
-        with pytest.raises(UploadError) as e:
+        with pytest.raises(UploadError) as e, monkeypatch.context() as m:
+            m.setattr(adapter, "snapshot", None)                            # calling it would be another error
             s.run()
         assert e.value.status == 403 and s.wire.batches == batches and json.dumps(s.wire.cursors) == kept
 

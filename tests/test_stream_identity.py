@@ -24,7 +24,7 @@ import pytest
 
 from collectors import imap_mail, screenpipe, streams
 from collectors.drain import NotNow
-from collectors.streams import Found, Pending, open_stream
+from collectors.streams import Found, Pending, before_reading, open_stream
 from local_helper import ingest, query
 from local_helper.authorization import ACCESS, ALLOW, ANY, COLLECT, DENY, DISCLOSE, HERE, RETAIN, REVOKE, Rules
 from local_helper.client import Client, UploadError, bookmark_version, saved_bookmark
@@ -60,10 +60,10 @@ def sql(path: Path, *statements: str) -> None:
 
 
 def collect(client: Client, path: Path, source: str = SOURCE, stream: str = "history", *, account: str | None = "account-1",
-            meanwhile=lambda: None, page: int = -1, every: bool = False, land: bool = False) -> dict:
+            meanwhile=lambda: None, page: int = -1, every: bool = False, land: bool = False, before: str | None = None) -> dict:
     """A small collector: opens the stream, reads what follows the position, delivers it. `meanwhile` runs between the two.
     page: at most so many rows, as if the run was interrupted there. every: the position also proves every row before it, not only the one it stands on.
-    land: the page ends where the library was left before, if it would run past that."""
+    land: the page ends where the library was left before, if it would run past that. before: see `from_a_copy`."""
     db = sqlite3.connect(path)
     try:
         def seen(n: int) -> str:
@@ -78,7 +78,7 @@ def collect(client: Client, path: Path, source: str = SOURCE, stream: str = "his
             return None if row is None else row[0] == state["t"]
 
         born = db.execute("SELECT born FROM meta").fetchone()[0]
-        s = open_stream(client, source, stream, Found(account, born, ids_hold), DAY)
+        s = open_stream(client, source, stream, Found(account, born, ids_hold), DAY, before=before)
         done = s.state.get("id", 0)
         rows = db.execute(f"SELECT id, t, title FROM {stream} WHERE id > ? ORDER BY id LIMIT ?", (done, page)).fetchall()
         if land and (stops := [p["id"] for p in s.unreached if p["id"] > done]):
@@ -92,6 +92,14 @@ def collect(client: Client, path: Path, source: str = SOURCE, stream: str = "his
         return s.save(records, state)
     finally:
         db.close()
+
+
+def from_a_copy(client: Client, path: Path, copying=lambda: None, source: str = SOURCE, stream: str = "history") -> dict:
+    """A collector that copies its source before it opens the stream. `copying` runs when the copy has its last row, and the stream is not open yet."""
+    before = before_reading(client, source, stream)
+    copy = Path(shutil.copy(path, path.with_suffix(".copy")))
+    copying()
+    return collect(client, copy, source, stream, before=before)
 
 
 def start(confirm, client: Client, path: Path, *args, outside: tuple = (), **over) -> dict:
@@ -624,14 +632,22 @@ def test_a_change_of_type_is_a_change(ledger, tmp_path, mine, theirs, saved):
 
 
 @pytest.mark.parametrize("before, after", [({}, {"bookmarks": None}), ({"bookmarks": None}, {})], ids=["null written", "null removed"])
-def test_an_entry_that_is_null_is_not_one_that_is_absent(ledger, tmp_path, before, after):
+@pytest.mark.parametrize("run", [
+    lambda ledger, c, f, do: collect(c, f, stream="bookmarks", **before_the_batch(ledger, do)),
+    lambda ledger, c, f, do: from_a_copy(c, f, do, stream="bookmarks"),
+], ids=["before the batch", "before the stream is opened"])
+def test_an_entry_that_is_null_is_not_one_that_is_absent(ledger, tmp_path, before, after, run):
     c, f = ledger.client(), library(tmp_path / "f", "2026-01-01", "a1", marks=("m1",))
     start(ledger.confirm, c, f)
     history, rows = ledger.cursors[SOURCE]["history"], ledger.items()
-    put = lambda more: c.upload([], cursors={SOURCE: {"history": history, **more}}, if_cursors={SOURCE: bookmark_version(c.exchange([SOURCE]), SOURCE)})
+
+    def put(more: dict) -> None:
+        """Stored, not a duplicate: the same bytes again get the first answer and change nothing."""
+        asked = c.exchange([SOURCE])
+        assert c.upload([], cursors={SOURCE: {"history": history, **more}}, if_cursors={SOURCE: bookmark_version(asked, SOURCE)})["status"] == "stored"
     put(before)
     with pytest.raises(Pending, match="别的进程"):
-        collect(c, f, stream="bookmarks", **before_the_batch(ledger, lambda: put(after)))
+        run(ledger, c, f, lambda: put(after))
     assert ledger.cursors == {SOURCE: {"history": history, **after}} and ledger.items() == rows
     assert counts(collect(c, f, stream="bookmarks")) == (1, 0, 0) and at(ledger) == {SOURCE: {"history": 1, "bookmarks": 1}}      # the next run sees no position
 
@@ -769,6 +785,149 @@ def test_limit_a_reset_ends_the_protection(ledger, tmp_path):
     pending(ledger, c, f, "没写是哪一个库的")
     clear(c)
     assert counts(start(ledger.confirm, c, f)) == (0, 1, 0)
+
+
+# ───────────── a copy that is older than the bookmark ─────────────
+
+@pytest.mark.parametrize("change, misread, claim", [
+    (lambda f: sql(f, f"INSERT INTO history (t, title) VALUES ({T + 9}, 'a2')"), "看不出", None),
+    (lambda f: library(f, B, "b1"), "以前用过的库又回来了", "library"),
+], ids=["the other run went on", "the other run found a new library"])
+def test_a_copy_that_another_run_overtook_accuses_nobody(ledger, tmp_path, change, misread, claim):
+    """The rows it lacks are not gone, and the library it shows has not come back. The owner is asked nothing, and `down` says nothing."""
+    c, f, after = ledger.client(), library(tmp_path / "f", A, "a1"), []
+    start(ledger.confirm, c, f)
+    now = lambda: (json.dumps(ledger.cursors), ledger.puts, ledger.items())
+
+    def other_run() -> None:
+        change(f)
+        assert counts(collect(c, f)) == (1, 0, 0)
+        after.append(now())
+    with pytest.raises(Pending, match="别的进程") as e:
+        from_a_copy(c, f, other_run)
+    assert e.value.ask is None and [now()] == after
+    pending(ledger, c, f.with_suffix(".copy"), misread, told=True, claim=claim)     # what the same copy says if nobody asked before it was made
+    assert counts(from_a_copy(c, f)) == (0, 0, 0) and "down" not in ledger.cursors[SOURCE]["history"]       # a new copy is not older
+
+
+@pytest.mark.parametrize("mine, theirs", [
+    ({"id": 19}, {"id": 21, "stuck": {"20": "not ready"}}), ({"offset": 692, "size": 692}, {"offset": 812, "size": 812}), ({"id": 1}, {"id": True}),
+    ({"id": 1}, {"id": 1, "x": None}), ({"id": 1}, {"id": 1, "down": {"day": DAY, "why": "locked"}}),
+], ids=["an item set aside", "a file that grew", "true", "null added", "only down"])
+@pytest.mark.parametrize("born", ["2026-01-01", "2026-06-01", None], ids=["same library", "another library", "copy not readable"])
+@pytest.mark.parametrize("unreadable", [None, "disk error"])
+def test_nothing_is_concluded_when_the_entry_changed_under_the_copy(ledger, mine, theirs, born, unreadable):
+    """An item that waits in `stuck` and is not in the copy would be lost, a file that is shorter than the position would be read again."""
+    c = ledger.client()
+    opened(ledger.confirm, c).save([], mine)
+    before = before_reading(c, SOURCE, "history")
+    opened(ledger.confirm, c).save([], theirs)
+    text, puts = json.dumps(ledger.cursors), ledger.puts
+    with pytest.raises(Pending, match="别的进程") as e:
+        open_stream(c, SOURCE, "history", Found("account-1", born, lambda _: pytest.fail("the copy was compared with a newer position")), DAY, before=before,
+                    unreadable=unreadable)
+    assert e.value.ask is None and (json.dumps(ledger.cursors), ledger.puts) == (text, puts)
+    s = open_stream(c, SOURCE, "history", Found("account-1", A, lambda _: True), DAY, before=before_reading(c, SOURCE, "history"))
+    assert json.dumps(s.state) == json.dumps(theirs)
+
+
+def test_a_copy_stays_good_while_only_other_streams_move(ledger, tmp_path):
+    c, f = ledger.client(), library(tmp_path / "f", A, "a1", marks=("m1",))
+    start(ledger.confirm, c, f)
+    for n, (stream, other) in enumerate((("bookmarks", "history"), ("history", "bookmarks")), 2):      # the first time bookmarks has no position yet
+        def move() -> None:
+            sql(f, f"INSERT INTO {other} (t, title) VALUES ({T + 9}, 'x{n}')")
+            assert counts(collect(c, f, stream=other)) == (1, 0, 0)
+        if stream == "history":
+            sql(f, f"INSERT INTO history (t, title) VALUES ({T + 9}, 'y')")
+        assert counts(from_a_copy(c, f, move, stream=stream)) == (1, 0, 0)
+    assert at(ledger) == {SOURCE: {"history": 3, "bookmarks": 2}} and len(ledger.items()) == 5
+
+
+def test_an_answer_that_arrives_while_the_source_is_copied_waits_for_the_next_run(ledger, tmp_path):
+    c, f = ledger.client(), library(tmp_path / "f", A, "a1")
+    ask = pending(ledger, c, f, "没有收过", claim="new-source")
+    with pytest.raises(Pending, match="本人"):
+        from_a_copy(c, f, lambda: ledger.confirm(*ask))
+    assert ledger.cursors == {SOURCE: {"history": {CONFIRMED: {"new-source": ask[3]}}}} and ledger.items() == {}
+    assert counts(from_a_copy(c, f)) == (1, 0, 0) and CONFIRMED not in ledger.cursors[SOURCE]["history"]
+
+
+def test_a_source_that_cannot_go_on_is_not_copied(ledger, tmp_path):
+    """An older server, a bookmark of another kind, a missing permission: known before the source is opened. Also when it changes during the copy."""
+    c, f = ledger.client(), library(tmp_path / "f", A, "a1")
+    start(ledger.confirm, c, f)
+    sql(f, f"INSERT INTO history (t, title) VALUES ({T + 9}, 'a2')")
+    good, puts, key = ledger.cursors[SOURCE], ledger.puts, (SOURCE, COLLECT, HERE)
+    for spoil, repair, error, why in (
+            (lambda: setattr(ledger, "old", True), lambda: setattr(ledger, "old", False), Pending, "不会按条件换书签"),
+            (lambda: ledger.cursors.update({SOURCE: ["history"]}), lambda: ledger.cursors.update({SOURCE: good}), Pending, "一条流一项"),
+            (lambda: ledger.decisions.update({key: (DENY, None)}), lambda: ledger.decisions.pop(key), UploadError, "not_authorized")):
+        with pytest.raises(error, match=why):
+            from_a_copy(c, f, spoil)
+        with pytest.raises(error, match=why):
+            from_a_copy(c, tmp_path / "not there")                                 # looking for it would be another error
+        repair()
+        assert ledger.cursors == {SOURCE: good} and ledger.puts == puts and len(ledger.items()) == 1
+    assert counts(from_a_copy(c, f)) == (1, 0, 0) and at(ledger) == {SOURCE: {"history": 2}}
+
+
+# ───────────── a source that cannot be read ─────────────
+
+def unreadable(ledger: Ledger, client: Client, born: str | None, *, told: bool) -> None:
+    """The read failed after this library was recognized, None: before that. The owner is asked nothing, and the entry stays as it was saved last.
+    told: `down` is added, and the same reason is not written again."""
+    (cursors, rows), puts = snapshot(ledger), ledger.puts
+    for _ in range(2):
+        with pytest.raises(Pending, match="disk error") as e:
+            open_stream(client, SOURCE, "history", Found("account-1", born, lambda _: pytest.fail("nothing was read, so nothing can be compared")), DAY,
+                        before=before_reading(client, SOURCE, "history"), unreadable="disk error")
+        assert e.value.ask is None
+    after, held = snapshot(ledger)
+    if told:
+        down = after[SOURCE]["history"].pop("down")
+        cursors[SOURCE]["history"].pop("down", None)
+        assert down["day"] == DAY and "disk error" in down["why"] and any("disk error" in line for line in query.bookmark(ledger.cursors[SOURCE])[0])
+    assert (after, held) == (cursors, rows) and ledger.puts - puts <= told
+
+
+def test_a_library_counts_only_when_it_was_read(ledger):
+    c, old = ledger.client(), {"id": 3, "stuck": {"2": "not ready"}}
+    again = lambda born: open_stream(c, SOURCE, "history", Found("account-1", born, lambda _: True), DAY)
+    with pytest.raises(Pending) as e:
+        again(A)
+    ledger.confirm(*e.value.ask)
+    for born in (A, B, None):
+        unreadable(ledger, c, born, told=False)                                # nothing was ever saved: there is no position that could stand still
+    again(A).save([], old)                                                      # the answer was not used up
+    for born in (A, B, None):
+        unreadable(ledger, c, born, told=True)
+    assert {k: v for k, v in again(A).state.items() if k != "down"} == old
+
+    s = again(B)                                                                # read: what waited in the old library is lost, and its position is kept
+    assert s.state["lost"]["n"] == 1 and s.save([], {**s.state, "id": 1})["status"] == "stored"
+    assert list(ledger.cursors[SOURCE]["history"]["past"].values()) == [{"id": 3}]
+    with pytest.raises(Pending, match="以前用过的库又回来了") as e:
+        again(A)
+    ledger.confirm(*e.value.ask)
+    unreadable(ledger, c, A, told=True)
+    s = again(A)                                                                # the same answer still holds
+    assert s.unreached == [{"id": 3}] and s.save([], {"id": 3})["status"] == "stored" and CONFIRMED not in ledger.cursors[SOURCE]["history"]
+
+
+def test_an_unreadable_source_leaves_the_entry_of_another_device_alone(ledger):
+    """Also when the owner has let this device go on: until it has read something, the position is the other one's."""
+    a, b = ledger.client("device-a"), ledger.client("device-b")
+    opened(ledger.confirm, a).save([], {"id": 3})
+    unreadable(ledger, b, A, told=False)
+    with pytest.raises(Pending, match="另一台设备") as e:
+        open_stream(b, SOURCE, "history", Found("account-1", A, lambda _: True), DAY)
+    ledger.confirm(*e.value.ask)
+    for client in (a, b):                                                       # it is handed over: neither writes into it
+        unreadable(ledger, client, A, told=False)
+    s = open_stream(b, SOURCE, "history", Found("account-1", A, lambda _: True), DAY)
+    assert s.state == {"id": 3} and s.save([], {"id": 4})["status"] == "stored"
+    unreadable(ledger, b, B, told=True)
 
 
 REC = {"source": SOURCE, "kind": "k", "ext_id": "1", "t_event_ms": T, "payload": {}}
@@ -1243,6 +1402,9 @@ def test_only_text_names_a_source_a_stream_an_account_or_a_library(ledger, monke
                 source, name, account, born = *good[:i], wrong, *good[i + 1:]
                 with pytest.raises(ValueError, match=f"^{what}"):
                     open_stream(c, source, name, Found(account, born, lambda _: True), DAY)
+                if i < 2:
+                    with pytest.raises(ValueError, match=f"^{what}"):
+                        before_reading(c, source, name)
         for field, wrong in (("name", 1), ("source", [SOURCE])):                   # changed after it was opened
             with monkeypatch.context() as own, pytest.raises(ValueError, match="文字"):
                 own.setattr(late, field, wrong)
