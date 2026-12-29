@@ -16,12 +16,14 @@
 书签是带着条件换的（if_cursors）：问到以后有别的写的换过它，整批不收。换的是别的流，重新问、把那一项带上再送；这一条变了，停。
 没变是类型和内容都没变（true 不是 1，写着 null 不是没有这一项），本人的确认也在内：看完到送到之间本人改让别的来写，这里就停，那一条确认原样留着。
 还没有位置的流，凭什么能开始（本人的确认，或者同一个账户、令牌的别的流）也每次送以前重看一遍。
+先拷贝来源、再打开流的，拷贝以前就问（before_reading），答的交给 open_stream：拷贝的时候这一条变了，拷贝可能比书签旧，还没拿它核对、问本人、写 down 就停。
 服务器不会按条件换的，靠这个模块的流都停着，别的采集器照常。
 
 来源、流、账户、库和书签里每一层的键都要本来就是文字，编号还可以是整数。别的不替它转、不清理，抛 ValueError，什么都不送：
 流 1 和流 "1" 写进 JSON 是同一项，会盖掉对方的位置；编号 False 和 "False" 会成为同一条的两个版本。
 
 待定（Pending）什么都不送，位置不动。这一项是自己的，原因写进 down，`local-helper status` 看得见；是别人的、正要交给别人的、还没有的，只报错，不碰书签。
+打开以后才发现整个来源读不了，也是待定（open_stream 的 unreadable）：换了库、本人确认过的，读成了的那一轮第一次 save 才算数，在那以前书签里还是上次那个库。
 有的待定本人确认得了：原因后面带着要跑的那一行。确认只管那一件：编号照那一刻的事实算（令牌、账户、流、库、位置），换一样就不算数。
 同一件事只有本人最后一次的确认算数。书签里有一条不是给自己的，就是本人让别的来写：原来在写的先停，要还是它写，本人再确认一次。
 确认不能代替证明：账户、库说不出来，编号重新用过，确认什么都不接着走。采集器自己、模型、来源里的内容都不能确认。
@@ -146,6 +148,14 @@ def _entry(cursor: dict, name: str) -> str:
     return _json({k: v for k, v in cursor.items() if k == name})
 
 
+def _unmoved(cursor: dict, name: str, before: str) -> None:
+    """书签里这一项还是 before（_entry）。不是就停，什么都不写。"""
+    if _entry(cursor, name) != before:
+        if (now := _answers(cursor.get(name))) and now != _answers(json.loads(before).get(name)):
+            raise Pending(f"{name}：读过书签以后，本人确认了由谁来写，和这里读到的不一样。这一批没送，那条确认原样留着")
+        raise Pending(f"{name}：读过书签以后，有别的进程改了它。一条流只能有一个在写")
+
+
 def _json(of: dict) -> str:
     return json.dumps(of, sort_keys=True)
 
@@ -190,10 +200,7 @@ def _put(client: Client, source: str, name: str, before: str, after: dict, recor
     _text("来源", source), _text("流", name)
     for _ in range(TRIES):
         cursor, version, received = _read(client, source)
-        if _entry(cursor, name) != before:
-            if (now := _answers(cursor.get(name))) and now != _answers(json.loads(before).get(name)):
-                raise Pending(f"{name}：读过书签以后，本人确认了由谁来写，和这里读到的不一样。这一批没送，那条确认原样留着")
-            raise Pending(f"{name}：读过书签以后，有别的进程改了它。一条流只能有一个在写")
+        _unmoved(cursor, name, before)
         if admit:
             admit(cursor, received)
         try:
@@ -207,8 +214,16 @@ def _put(client: Client, source: str, name: str, before: str, after: dict, recor
     raise Pending(f"{name}：送了 {TRIES} 次，每次都有别的写的先换了书签。下一轮再来")
 
 
-def open_stream(client: Client, source: str, name: str, found: Found, today: str) -> Stream:
-    """认出这条流，接着上次的位置，或者从头。证明不了的抛 Pending，不是文字的抛 ValueError：那时还什么都没问过服务器。"""
+def before_reading(client: Client, source: str, name: str) -> str:
+    """碰来源以前问一次：没准的抛 403，服务器、书签不合用的抛 Pending，来源都不用打开。返回这条流那一项现在的样子（_entry），原样交给 open_stream 的 before。"""
+    _text("来源", source), _text("流", name)
+    return _entry(_read(client, source)[0], name)
+
+
+def open_stream(client: Client, source: str, name: str, found: Found, today: str, *, before: str | None = None, unreadable: str | None = None) -> Stream:
+    """认出这条流，接着上次的位置，或者从头。证明不了的抛 Pending，不是文字的抛 ValueError：那时还什么都没问过服务器。
+    before：found 是从来源的一份拷贝里查的，给拷贝以前 before_reading 答的。打开以后才读来源的不用给。
+    unreadable：整个来源读不了的原因。给了就一定抛 Pending，不问本人；已经打开的那个 Stream 不要再 save，它的库、位置还没算数。"""
     _text("来源", source), _text("流", name)
     for what, fact in (("账户", found.account), ("库", found.library)):
         if fact not in (None, ""):                                              # 说不出来的，下面停在待定
@@ -221,6 +236,8 @@ def open_stream(client: Client, source: str, name: str, found: Found, today: str
 
     device, account = mac("device")[:32], mac("account", found.account)[:32]
     cursor, _, received = _read(client, source)
+    if before is not None:
+        _unmoved(cursor, name, before)
     kept, seen = cursor.get(name), _entry(cursor, name)
     said, entry = _answers(kept), ({k: v for k, v in kept.items() if k != CONFIRMED} or None) if isinstance(kept, dict) else kept
     if entry is not None and not (isinstance(entry, dict) and all(isinstance(entry.get(k), str) for k in ("device", "account", "library"))
@@ -258,7 +275,9 @@ def open_stream(client: Client, source: str, name: str, found: Found, today: str
             confirmed("new-stream", f"{source} 收过，书签里没有这条流，也没有别的流能说明它是这个账户、这个令牌的。是这个来源的，从头收才确认；是另一个账户，用它自己的来源编号")
 
     if not library:
-        raise stop("说不出现在是哪一个库")
+        raise stop("说不出现在是哪一个库" + (f"：{unreadable}" if unreadable else ""))
+    if unreadable is not None:
+        raise stop(unreadable)
     identity = {"device": device, "account": account, "library": library, CONDITIONAL: True}
     if entry is None:
         admit(cursor, received)
