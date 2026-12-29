@@ -1,7 +1,7 @@
-"""Check, review and confirm the memory evaluation set in evaluation/memory. The format is described in its README.md.
+"""Check, review and confirm the memory evaluation set in evaluation/memory. Its README.md describes the format, docs/memory-evaluation.md the use.
 
     python -m evaluation.memory_set check [--confirmed]     every check on both splits, --confirmed also requires full confirmation
-    python -m evaluation.memory_set manifest                write manifest.json again after an edit
+    python -m evaluation.memory_set manifest                write manifest.json again after an edit, only when all other checks pass
     python -m evaluation.memory_set review [--holdout]      print the review sheet of the dev split, or of the holdout
     python -m evaluation.memory_set confirm SHEET           record the questions ticked in a review sheet, run by the user only
     python -m evaluation.memory_set private                 check the private set in data/exams/memory, print anonymous ids and counts only
@@ -23,8 +23,9 @@ import re
 import secrets
 import sys
 from typing import Annotated, Any, Literal, get_args
+from unicodedata import normalize
 
-from pydantic import AwareDatetime, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, Field, TypeAdapter, ValidationError, model_validator
 
 from local_helper.contracts import Contract
 from local_helper.ingest import BatchError, canonical, identity, local_only, parse_batch
@@ -38,11 +39,12 @@ SIZE = range(30, 51)
 Category = Literal["first_occurrence", "cross_source", "decision", "identity", "reversal", "execution", "gap", "permission"]
 CATEGORIES = get_args(Category)
 MAX_BYTES = 64 << 20
+PASSAGE = 16            # bytes of letters and digits from which a repeated sentence counts. "I have not sent it" has 14 and turns up in unrelated events.
 
 PROBLEMS = {
     "unreadable": "questions.json is missing or does not have the expected layout",
     "extra_file": "a file in the split folder is neither questions.json nor an event file",
-    "corpus": "the event file is not accepted by the ingestion check",
+    "corpus": "the event file cannot be read or is not accepted by the ingestion check",
     "unversioned": "every record needs its own ext_id and t_captured_ms",
     "repeated_version": "the same record version appears twice",
     "record_in_two_groups": "a record or the bookmark of a source appears in two event groups",
@@ -71,8 +73,10 @@ PROBLEMS = {
     "leak_visible": "a leak occurs in the question, its answer or a record the caller can read",
     "group_in_both_splits": "an event group is in both splits",
     "record_in_both_splits": "a record is in both splits",
+    "text_in_both_splits": "a record in each split holds the same text",
     "name_in_both_splits": "a name or number is in both splits",
-    "manifest": "manifest.json does not match the files",
+    "manifest": "manifest.json is missing or does not match the files",
+    "confirmations": "confirmations.json is missing or does not list question ids with a hash each",
     "confirmation_unknown": "a confirmation names a question that does not exist",
     "confirmation_stale": "the question or its records changed after it was confirmed",
     "unconfirmed": "the question has not been confirmed by the user",
@@ -82,6 +86,7 @@ PROBLEMS = {
 COMMON = set("Anything EUR Lovely Re Sat Thu Tue We Wed Write Yes".split())
 
 Text = Annotated[str, Field(pattern=r"\S")]
+CONFIRMATIONS = TypeAdapter(dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]])
 
 
 class Ref(Contract):
@@ -229,11 +234,11 @@ def read_split(root: Path, name: str) -> tuple[Split, list[Problem]]:
         if path.suffix != ".jsonl" or not path.is_file():
             bad.append(Problem("extra_file", name, "group", path.name))
             continue
-        group = split.groups[path.stem] = Group(path.read_bytes())
         try:
+            group = split.groups[path.stem] = Group(path.read_bytes())
             batch = parse_batch(group.raw, MAX_BYTES, lambda source, kind: "written by this Mac only" if local_only(source, kind) else None)
-        except BatchError as e:
-            bad.append(Problem("corpus", name, "group", path.stem, str(e)))
+        except (OSError, BatchError) as e:
+            bad.append(Problem("corpus", name, "group", path.stem, type(e).__name__ if isinstance(e, OSError) else str(e)))
             continue
         group.cursors = batch.header.get("cursors", {})
         for r in batch.records:
@@ -253,6 +258,8 @@ def read_split(root: Path, name: str) -> tuple[Split, list[Problem]]:
 
 def load(name: str = "dev", *, holdout: bool = False, root: Path = PUBLIC) -> Split:
     """The entry point for runs. The holdout needs holdout=True and is for final measurements, never for debugging."""
+    if name not in SPLITS:
+        raise ValueError("a split is named dev or holdout, exactly")
     if name == "holdout" and not holdout:
         raise ValueError("the holdout is only loaded with holdout=True")
     split, bad = read_split(root, name)
@@ -357,6 +364,18 @@ def names(split: Split) -> tuple[set[str], set[str]]:
     return {w for w in words if w[0].isupper()} | numbers | phones, {w for w in words if w.islower() and not re.search(r"\d", w)}
 
 
+def letters(text: str) -> str:
+    """What is left of a text without case, spaces, line breaks and punctuation, which differ between a message and a screenshot of it."""
+    return "".join(re.findall(r"[^\W_]", normalize("NFKC", text).casefold()))
+
+
+def texts(record: dict) -> tuple[list[str], set[str]]:
+    """The text of each field, whatever the field is called, and the sentences long enough to be compared."""
+    fields = strings([v for k, v in record["payload"].items() if k not in TECHNICAL])
+    sentences = {letters(x) for text in fields for x in re.split(r"[.!?。！？\n]", text)}
+    return [letters(text) for text in fields], {x for x in sentences if len(x.encode()) >= PASSAGE}
+
+
 def check_disjoint(dev: Split, holdout: Split) -> list[Problem]:
     bad = [Problem("group_in_both_splits", kind="group", name=n) for n in sorted(dev.groups.keys() & holdout.groups.keys())]
     records = [[r for g in s.groups.values() for r in g.records] for s in (dev, holdout)]
@@ -364,6 +383,9 @@ def check_disjoint(dev: Split, holdout: Split) -> list[Problem]:
     contents = [{canonical(r["payload"]): r["ext_id"] for r in rows if r["payload"]} for rows in records]
     bad += [Problem("record_in_both_splits", detail=x) for x in sorted(ids[0] & ids[1])]
     bad += [Problem("record_in_both_splits", detail=f"same content in {contents[0][x]} and {contents[1][x]}") for x in contents[0].keys() & contents[1].keys()]
+    a, b = ([(r["ext_id"], *texts(r)) for r in rows] for rows in records)
+    bad += [Problem("text_in_both_splits", detail=f"{x} and {y}") for x, fields, sentences in a for y, others, theirs in b
+            if any(s in text for s in sentences for text in others) or any(s in text for s in theirs for text in fields)]
     (a, small_a), (b, small_b) = names(dev), names(holdout)
     shared = {w for w in a & b if w.lower() not in small_a | small_b} - COMMON
     for split, other in ((dev, holdout), (holdout, dev)):
@@ -372,28 +394,42 @@ def check_disjoint(dev: Split, holdout: Split) -> list[Problem]:
     return bad + [Problem("name_in_both_splits", detail=w) for w in sorted(shared)]
 
 
-def confirmations(root: Path) -> dict[str, str]:
-    return json.loads((root / "confirmations.json").read_text())
+def confirmations(root: Path) -> dict[str, str] | None:
+    """None if the file cannot be read as question ids with a hash each."""
+    try:
+        return CONFIRMATIONS.validate_json((root / "confirmations.json").read_bytes())
+    except (OSError, ValidationError):
+        return None
 
 
 def examine(root: Path) -> tuple[dict[str, Split], list[Problem]]:
     """Every check on the public set except full confirmation."""
+    splits, done, bad = examine_content(root)
+    path = root / "manifest.json"
+    if not path.is_file() or path.read_bytes() != render(manifest(splits, done)).encode():
+        bad.append(Problem("manifest"))
+    return splits, bad
+
+
+def examine_content(root: Path) -> tuple[dict[str, Split], dict[str, str], list[Problem]]:
+    """The same without the manifest, which is derived from what is checked here."""
     splits, bad = examine_splits(root)
+    done = confirmations(root)
+    if done is None:
+        done = {}
+        bad.append(Problem("confirmations"))
     if any(p.code == "unreadable" for p in bad):
-        return splits, bad
+        return splits, done, bad
     questions = [q for s in splits.values() for q in s.questions]
     if sum(len(s.raw) for s in splits.values()) not in SIZE:
         bad.append(Problem("question_count"))
     for s in splits.values():
         if absent := [c for c in CATEGORIES if c not in {q.category for q in s.questions}]:
             bad.append(Problem("category_missing", s.name, detail=", ".join(absent)))
-    done = confirmations(root)
     bad += [Problem("confirmation_unknown", kind="question", name=i) for i in sorted(done.keys() - {q.id for q in questions})]
     bad += [Problem("confirmation_stale", s.name, "question", q.id) for s in splits.values() for q in s.questions
             if q.id in done and done[q.id] != s.digest(q)]
-    if (root / "manifest.json").read_text() != render(manifest(splits, done)):
-        bad.append(Problem("manifest"))
-    return splits, bad
+    return splits, done, bad
 
 
 def examine_splits(root: Path) -> tuple[dict[str, Split], list[Problem]]:
@@ -436,8 +472,11 @@ def render(data: dict) -> str:
 
 
 def write_manifest(root: Path) -> None:
-    splits = {name: read_split(root, name)[0] for name in SPLITS}
-    (root / "manifest.json").write_text(render(manifest(splits, confirmations(root))), encoding="utf-8")
+    """Replaces the manifest only when everything it is derived from holds. An outdated confirmation is no obstacle, its question counts as pending."""
+    splits, done, bad = examine_content(root)
+    if bad := [p for p in bad if p.code != "confirmation_stale"]:
+        raise ValueError("\n".join(map(str, bad)))
+    (root / "manifest.json").write_bytes(render(manifest(splits, done)).encode())
 
 
 # ───────────── review and confirmation
@@ -523,8 +562,8 @@ def confirm(text: str, root: Path, ask=input) -> list[str]:
 # ───────────── private sets
 
 def private(folder: Path) -> tuple[dict, bool]:
-    """What may leave this Mac about a private set: anonymous ids, problem codes and counts. The ids are keyed with a secret that stays in the
-    folder, so they cannot be guessed back. report.txt in the same folder links them to the real ids and details."""
+    """What may leave this Mac about a private set: counts, and anonymous ids in an order that says nothing. The ids are keyed with a secret
+    that stays in the folder, so they cannot be guessed back. Everything about a single question or event is in report.txt in the same folder."""
     key = folder / "key"
     if not key.exists():
         key.touch(0o600)
@@ -537,20 +576,21 @@ def private(folder: Path) -> tuple[dict, bool]:
     found: dict[tuple, list[str]] = {}
     for p in bad:
         found.setdefault((p.split, p.kind, p.name), []).append(p.code)
-    items, report = {"question": {}, "group": {}}, []
-    rows = [(s.name, "group", name, {"records": len(g.records)}) for s in splits.values() for name, g in s.groups.items()]
-    rows += [(s.name, "question", q.id, {"category": q.category, "group": anonymous("group", q.group)}) for s in splits.values() for q in s.questions]
+    rows = [(s.name, "group", name, f"{len(g.records)} records") for s in splits.values() for name, g in s.groups.items()]
+    rows += [(s.name, "question", q.id, f"{q.category}, {anonymous('group', q.group)}") for s in splits.values() for q in s.questions]
     known = {row[:3] for row in rows}
-    rows += [(split, kind, name, {}) for split, kind, name in found if kind and (split, kind, name) not in known]
+    rows += [(split, kind, name, "") for split, kind, name in found if kind and (split, kind, name) not in known]
+    ids, report = {"question": set(), "group": set()}, []
     for split, kind, name, facts in rows:
-        items[kind][anonymous(kind, name)] = {"split": split, **facts, "problems": sorted(found.get((split, kind, name), []))}
-        report.append(f"{anonymous(kind, name)} = {split}/{name}")
+        ids[kind].add(anonymous(kind, name))
+        report.append(" | ".join(filter(None, (anonymous(kind, name), f"{split}/{name}", facts, ", ".join(sorted(found.get((split, kind, name), [])))))))
     listing = folder / "report.txt"
     listing.touch(0o600)
     listing.write_text("\n".join([*report, "", *map(str, bad)]) + "\n", encoding="utf-8")
     return {"counts": {"questions": sum(len(s.raw) for s in splits.values()), "event_groups": sum(len(s.groups) for s in splits.values()),
                        "records": sum(len(g.records) for s in splits.values() for g in s.groups.values())},
-            "matrix": matrix(splits), "problems": dict(sorted(Counter(p.code for p in bad).items())), "questions": items["question"], "groups": items["group"]}, not bad
+            "matrix": matrix(splits), "problems": dict(sorted(Counter(p.code for p in bad).items())),
+            "questions": sorted(ids["question"]), "groups": sorted(ids["group"])}, not bad
 
 
 # ───────────── command line
@@ -579,7 +619,10 @@ def main(argv: list[str]) -> int:
         print(render(summary), end="")
         return 0 if good else 1
     if args.command == "manifest":
-        write_manifest(PUBLIC)
+        try:
+            write_manifest(PUBLIC)
+        except ValueError as e:
+            sys.exit(f"{e}\nmanifest.json was not changed")
     elif args.command == "review":
         print(sheet(load("holdout", holdout=True, root=PUBLIC) if args.holdout else load(root=PUBLIC)))
     elif args.command == "confirm":
@@ -596,14 +639,15 @@ def main(argv: list[str]) -> int:
 
 def check(root: Path, confirmed: bool) -> int:
     splits, bad = examine(root)
-    done = confirmations(root)
+    done = confirmations(root) or {}
     waiting = [Problem("unconfirmed", s.name, "question", q.id) for s in splits.values() for q in s.questions if done.get(q.id) != s.digest(q)]
     print(f"{'category':<18}{'dev':>5}{'holdout':>9}")
     for category, row in [*matrix(splits).items(), ("total", {name: len(s.questions) for name, s in splits.items()})]:
         print(f"{category:<18}{row['dev']:>5}{row['holdout']:>9}")
     print(f"{sum(len(s.groups) for s in splits.values())} event groups, {sum(len(g.records) for s in splits.values() for g in s.groups.values())} records, "
           f"{sum(bool(q.readings) for s in splits.values() for q in s.questions)} ambiguous questions")
-    print(f"candidate set, {len(waiting)} questions await the user's confirmation" if waiting else "every question is confirmed by the user")
+    print("the set has problems, so nothing is said about its confirmation" if bad else
+          f"candidate set, {len(waiting)} questions await the user's confirmation" if waiting else "every question is confirmed by the user")
     bad += waiting if confirmed else []
     for p in bad:
         print(p, file=sys.stderr)

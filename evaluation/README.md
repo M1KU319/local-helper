@@ -2,7 +2,7 @@
 
 [5.5 分层验收](../docs/5.5-验收.md)分别衡量资料、加工和回答。[基线任务](https://github.com/shabi640/local-helper/issues/1)与[最终验收](https://github.com/shabi640/local-helper/issues/16)登记实际证据。本目录已有报告均保留原有版本和统计范围。
 
-The [memory evaluation set](memory/README.md) for 5.5 holds the questions, their evidence and the holdout split. It is separate from the replay reports below.
+The [memory evaluation set](memory/README.md) for 5.5 holds the questions, their evidence and the holdout split. The [guide](../docs/memory-evaluation.md) covers checking, confirming and private questions. The set is separate from the replay reports below.
 
 > 当前离线选集与接入说明见[第五阶段收尾](../docs/秘书五阶段收尾.md)。
 

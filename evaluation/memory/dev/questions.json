@@ -166,6 +166,12 @@
             {
               "source": "mac:git",
               "kind": "git.commit",
+              "ext_id": "tidewater:b70e2d4",
+              "proves": "The sqlite-store branch replaced the CSV store with SQLite."
+            },
+            {
+              "source": "mac:git",
+              "kind": "git.commit",
               "ext_id": "tidewater:94d7f03",
               "proves": "The sqlite-store branch was merged into main on 6 March 2026."
             }
@@ -280,8 +286,14 @@
         {
           "source": "mac:git",
           "kind": "git.commit",
+          "ext_id": "tidewater:b70e2d4",
+          "proves": "SQLite replaced the CSV store on the sqlite-store branch on 4 March 2026."
+        },
+        {
+          "source": "mac:git",
+          "kind": "git.commit",
           "ext_id": "tidewater:94d7f03",
-          "proves": "SQLite reached the main branch on 6 March 2026, after the tag."
+          "proves": "That branch was merged into main on 6 March 2026, after the tag."
         }
       ],
       "conclusions": [
@@ -314,13 +326,19 @@
           "source": "mac:codex",
           "kind": "agent.message",
           "ext_id": "tw3/1",
-          "proves": "You reversed that on 2 March 2026."
+          "proves": "On 2 March 2026 Tidewater was loading from CSV files. You found that too slow and reversed the choice."
+        },
+        {
+          "source": "mac:git",
+          "kind": "git.commit",
+          "ext_id": "tidewater:b70e2d4",
+          "proves": "The sqlite-store branch replaced the CSV store with SQLite."
         },
         {
           "source": "mac:git",
           "kind": "git.commit",
           "ext_id": "tidewater:94d7f03",
-          "proves": "The SQLite version was merged into main on 6 March 2026."
+          "proves": "That branch was merged into main on 6 March 2026."
         }
       ],
       "conclusions": [
@@ -419,7 +437,7 @@
           "kind": "contact",
           "ext_id": "contact-0118",
           "t_captured_ms": 1768042800000,
-          "proves": "In March that number was on the contact card of Tamsin Arkwell from the climbing club."
+          "proves": "The contact card of Tamsin Arkwell from the climbing club had that number from 10 January 2026."
         }
       ],
       "conclusions": [
@@ -756,7 +774,13 @@
           "source": "iphone:health",
           "kind": "health.workout",
           "ext_id": "hk-2281",
-          "proves": "A run on 3 March 2026 from 07:00 to 07:31. The Stridely entry with the same times is the same run."
+          "proves": "The watch recorded a run on 3 March 2026 from 07:00 to 07:31, 5.9 km."
+        },
+        {
+          "source": "iphone:health",
+          "kind": "health.workout",
+          "ext_id": "hk-2282",
+          "proves": "Stridely recorded a run with the same start, end and distance. You cannot be on two runs at once, so the two entries are one run and count once."
         },
         {
           "source": "iphone:health",
@@ -804,7 +828,9 @@
         "3 March counts as two runs.",
         "You did not run between 9 and 16 March 2026."
       ],
-      "uncertainty": []
+      "uncertainty": [
+        "The run on 3 March 2026 was recorded by two apps."
+      ]
     },
     {
       "id": "d19",
@@ -1094,6 +1120,12 @@
           "kind": "email",
           "ext_id": "f07fff393361ce1e5cabcb149d5c63fb68d7ca73c7eb59b130108355e78325fc",
           "proves": "Ferrant had quoted 412.50 EUR."
+        },
+        {
+          "source": "mail:me@example.com",
+          "kind": "email",
+          "ext_id": "8d9ef41bfbdd5bd443a9fea14dc31e9d3282586816e8f6b78cb01d161662f5a7",
+          "proves": "Ferrant's engineer was booked for 28 January 2026 under that quote, so the payment that day belongs to the repair."
         }
       ],
       "conclusions": [
@@ -1104,7 +1136,8 @@
         "The repair was paid for twice."
       ],
       "uncertainty": [
-        "No record explains the extra 25.00 EUR."
+        "No record explains the extra 25.00 EUR.",
+        "The payment is matched by company and day."
       ]
     }
   ]

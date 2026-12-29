@@ -392,17 +392,17 @@
       ],
       "readings": [
         {
-          "meaning": "The date where you were, in Vantry",
+          "meaning": "The date where you were",
           "evidence": [
             {
               "source": "iphone:voice",
               "kind": "voice.memo",
               "ext_id": "5e0f7b32-91c6-4b7e-a0d4-1c2f6a83be10",
-              "proves": "The memo with the new ending was recorded on 9 September 2026 at 22:50 local time, five hours behind UTC."
+              "proves": "The memo with the new ending was recorded on 9 September 2026 at 22:50, in a time zone five hours behind UTC."
             }
           ],
           "conclusions": [
-            "9 September 2026, at 22:50 local time in Vantry."
+            "9 September 2026, at 22:50 local time."
           ]
         },
         {
@@ -415,10 +415,10 @@
               "proves": "The memo was recorded at 03:50 UTC on 10 September 2026."
             },
             {
-              "source": "mac:codex",
-              "kind": "agent.message",
-              "ext_id": "pw1/1",
-              "proves": "Records made at home a few days later are two hours ahead of UTC."
+              "source": "mac:notes",
+              "kind": "note",
+              "ext_id": "note-call-times",
+              "proves": "Home is on UTC+2 all summer, until 25 October 2026."
             }
           ],
           "conclusions": [

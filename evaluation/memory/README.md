@@ -4,6 +4,8 @@ Questions that ask what the archive really knows about a past event, with the re
 
 **This is a candidate set.** It becomes the fixed set for 5.5 once the user has confirmed every question. [manifest.json](manifest.json) holds the current status, the counts, the split and the SHA-256 of each file.
 
+The [guide](../../docs/memory-evaluation.md) explains how to check the set, confirm questions and use private ones. This page describes the files.
+
 ## Files
 
 | File | Content |
@@ -13,7 +15,9 @@ Questions that ask what the archive really knows about a past event, with the re
 | `manifest.json` | Generated from the files and the confirmations |
 | `confirmations.json` | The hash of each question the user has confirmed |
 
-Each event belongs to one split. The two splits share no event, record, content, invented name or reference number.
+Each event belongs to one split. The two splits share no event, record, text, invented name or reference number.
+
+The same files always give the same manifest. Raise `VERSION` in `memory_set.py` when a set that already has recorded results changes.
 
 ## Fields of a question
 
@@ -31,48 +35,11 @@ Each event belongs to one split. The two splits share no event, record, content,
 
 All records were captured before the first question of their split is asked, so a split is loaded once and then all its questions are asked.
 
-## Check
-
-From the project folder, in its Python environment:
-
-```sh
-python -m evaluation.memory_set check               # every check on both splits
-python -m evaluation.memory_set check --confirmed   # also fails while a question is unconfirmed
-python -m pytest -q tests/test_memory_set.py        # also loads the records into the test database
-```
-
-The tests need a [test database](../../README.md#offline-verification). After an edit, run `python -m evaluation.memory_set manifest` and check again. The same files always give the same manifest. Raise `VERSION` in `memory_set.py` when a set that already has recorded results changes.
-
 ## Use in a run
 
 `load()` in `memory_set.py` returns the dev split. Send `raw` of each event through the ingestion interface, one empty database per split.
 
-The holdout is for final measurements. `load("holdout", holdout=True)` and `review --holdout` are the only ways to read it, apart from the checks above. Do not use it to debug, tune or choose between variants. If its questions or answers were used that way, replace them.
-
-## Confirm
-
-Only the user confirms. Agents may print the sheet and must not tick it or run `confirm`.
-
-```sh
-mkdir -p data/exams
-python -m evaluation.memory_set review > data/exams/review-dev.md
-python -m evaluation.memory_set review --holdout > data/exams/review-holdout.md
-python -m evaluation.memory_set confirm data/exams/review-dev.md
-```
-
-The sheet shows all records of an event next to its questions. Tick the boxes of the questions that are right, then run `confirm` with that file. It runs in a terminal only, asks for the number of questions, and can be repeated for the rest.
-
-A confirmation belongs to the exact question, scope and records. If one of them changes, the check fails until the question is confirmed again or its line is removed from `confirmations.json`.
-
-## Private questions
-
-Questions about real records stay on this Mac in `data/exams/memory/`, which git ignores. The folder has the same `dev` and `holdout` layout as this one, each with a `questions.json` and event files. Names must be listed under `entities`, because only capitalised names are found automatically.
-
-```sh
-python -m evaluation.memory_set private
-```
-
-It applies the same checks, without the limits on size and categories, and prints only counts, problem codes and anonymous ids. The ids are made with a random key kept in the folder. `report.txt` in the same folder shows which question an id stands for and what is wrong. The key, the report and the questions must not leave this Mac. If the folder is missing or something unexpected happens, the command prints only the type of the error.
+The holdout is [for final measurements only](../../docs/memory-evaluation.md#keep-the-holdout-for-final-measurements). `load("holdout", holdout=True)` and `review --holdout` are the only ways to read it, apart from the checks. `load` accepts no other name for a split.
 
 ## Not covered
 
@@ -81,4 +48,3 @@ It applies the same checks, without the limits on size and categories, and print
 - Both splits have the same author, so the holdout tests new events and not a different way of asking.
 - Mail bodies, attachments and images are not included. Every fact is in the record fields.
 - The kinds for agent sessions, Git, browser and garden records are placeholders until their collectors are defined.
-- A private set is checked against its own event files, not against the live archive.

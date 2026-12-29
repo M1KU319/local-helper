@@ -1,5 +1,6 @@
 """The memory evaluation set in evaluation/memory: the shipped files hold, the corpus loads into the real ledger, every rejection is
 proven by a mutation, a confirmation only comes from the user, and a private set never shows its content."""
+from datetime import timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -67,8 +68,16 @@ def test_dev_never_opens_the_holdout(copy):
     for args in (("review",), ("review", "--holdout")):
         ran = command(*args, root=copy)
         assert (ran.returncode == 0) == (len(args) == 1)
+
+
+@pytest.mark.parametrize("name", ["holdout/", "./holdout", "dev/../holdout", "Holdout", str(PUBLIC / "holdout"), "", "dev/"])
+def test_the_holdout_needs_its_exact_name_and_the_flag(name):
+    for flag in (False, True):
+        with pytest.raises(ValueError, match="named dev or holdout"):
+            load(name, holdout=flag)
     with pytest.raises(ValueError, match="holdout=True"):
         load("holdout")
+    assert (load().name, load("holdout", holdout=True).name) == SPLITS
 
 
 @pytest.mark.parametrize("name", SPLITS)
@@ -101,6 +110,32 @@ def test_corpus_enters_the_ledger_and_every_reference_resolves(env, name):
                 assert query.get_record(conn, seq)["is_current"] == (r["captured_ms"] == max(x["captured_ms"] for x in versions))
     env.project()
     assert env.scalar("SELECT count(*) FROM projection_errors") == 0
+
+
+def cited(q):
+    return {e.ext_id for wanted in q.needed for e in wanted}
+
+
+def test_runs_are_counted_from_cited_records_and_a_run_in_two_apps_counts_once():
+    split = load()
+    q = next(q for q in split.questions if q.id == "d18")
+    runs = [r for r in split.groups["strides"].records if r["kind"] == "health.workout" and r["payload"]["type"] == "running" and r["t_event"].month == 3]
+    assert {r["ext_id"] for r in runs} <= cited(q)
+    same = {r["ext_id"]: (r["t_event"], r["t_event_end"], r["payload"]["distance_km"]) for r in runs}
+    assert same["hk-2281"] == same["hk-2282"] and len(runs) == 5 and len(set(same.values())) == 4
+    assert "four runs" in q.conclusions[0]
+
+
+def test_the_home_date_of_the_memo_rests_on_a_record_that_states_the_home_time():
+    split = load("holdout", holdout=True)
+    q = next(q for q in split.questions if q.id == "h09")
+    there, home = q.readings
+    records = {r["ext_id"]: r for r in split.groups["paperwing"].records}
+    memo, note = (records[e.ext_id] for e in home.evidence)
+    assert "Home is on UTC+2 all summer" in note["payload"]["text"]
+    for reading, offset in ((there, memo["tz_offset_min"]), (home, 120)):
+        at = memo["t_event"].astimezone(timezone(timedelta(minutes=offset)))
+        assert reading.conclusions[0].startswith(f"{at.day} September 2026, at {at:%H:%M} ")
 
 
 # ───────────── rejections
@@ -157,6 +192,8 @@ FORUM = {"source": "mac:browser", "kind": "browser.visit", "ext_id": "visit-1041
 BOILER = {"source": "mac:codex", "kind": "agent.message", "ext_id": "bo1/1", "proves": "x"}
 NOTE = {"source": "mac:notes", "kind": "note", "ext_id": "note-tidewater"}
 PLAIN = {"source": "iphone:messages", "kind": "message", "ext_id": "msg-1", "t_event_ms": 1772000000000, "t_captured_ms": 1772000000000, "payload": {"text": "see you soon"}}
+KEY = "The spare key is under the blue pot by the door."
+SHOT = {"source": "iphone:photos", "kind": "screenshot", "ext_id": "photo-9", "t_event_ms": 1772000000000, "t_captured_ms": 1772000000000}
 WALK = 8            # the line of a record in strides that no question uses
 
 CASES = [
@@ -215,10 +252,13 @@ CASES = [
      {"record_in_both_splits"}),
     ("copied record under a new id", both(lines("dev/boiler", lambda rows: rows.append(PLAIN)), lines("holdout/idris", lambda rows: rows.append({**PLAIN, "ext_id": "msg-2"}))),
      {"record_in_both_splits"}),
+    ("message in one split, a screenshot of it in the other", both(lines("dev/boiler", lambda rows: rows.append({**PLAIN, "payload": {"text": KEY}})),
+     lines("holdout/idris", lambda rows: rows.append({**SHOT, "payload": {"ocr_text": "14:02\nJo\nthe spare key is under the\nblue pot by the door\nDelivered"}}))), {"text_in_both_splits"}),
     ("declared name in the other split", add("dev", "d01", "uncertainty", "the friend called idris may know"), {"name_in_both_splits"}),
     ("undeclared name in both splits", both(add("dev", "d01", "uncertainty", "ask Zubrowka"), add("holdout", "h01", "uncertainty", "ask Zubrowka")), {"name_in_both_splits"}),
     ("reference number in both splits", both(add("dev", "d01", "uncertainty", "see zx-5519"), add("holdout", "h01", "uncertainty", "see zx-5519.")), {"name_in_both_splits"}),
     ("phone number in both splits", both(add("dev", "d01", "uncertainty", "+44 7700 900999"), add("holdout", "h01", "uncertainty", "+447700 900999")), {"name_in_both_splits"}),
+    ("confirmations that cannot be read", lambda root: (root / "confirmations.json").write_text('{"d01": true}'), {"confirmations"}),
     ("confirmation of nothing", lambda root: write(root / "confirmations.json", {"z99": "0" * 64}), {"confirmation_unknown"}),
     ("confirmation of other content", lambda root: write(root / "confirmations.json", {"d01": "0" * 64}), {"confirmation_stale"}),
 ]
@@ -235,13 +275,107 @@ def test_every_rejection_has_a_case():
     assert set().union(*(c[2] for c in CASES)) == set(PROBLEMS) - {"manifest", "unconfirmed"}
 
 
+@pytest.mark.parametrize("one, other", [
+    ({"text": KEY}, {"transcript": f"Before I forget. {KEY} Thanks"}),
+    ({"subject": f"Re: {KEY[:-1]}"}, {"title": "Keys", "text": KEY.upper()}),
+    ({"title": "Moving day", "text": "钥匙在门口蓝色花盆下面。"}, {"ocr_text": "周二\n钥匙在门口蓝色花盆下面\n已读"}),
+])
+def test_the_same_text_is_found_in_any_field_and_from_either_side(copy, one, other):
+    for left, right in ((one, other), (other, one)):
+        shutil.rmtree(copy)
+        shutil.copytree(PUBLIC, copy)
+        write(copy / "confirmations.json", {})
+        lines("dev/boiler", lambda rows: rows.append({**PLAIN, "payload": left}))(copy)
+        lines("holdout/idris", lambda rows: rows.append({**SHOT, "payload": right}))(copy)
+        assert codes(copy) - {"manifest"} == {"text_in_both_splits"}
+
+
+def test_unrelated_events_may_share_a_moment_a_kind_and_a_short_phrase(copy):
+    lines("dev/boiler", lambda rows: rows.append({**PLAIN, "payload": {"text": "The spare key is under the blue pot. I have not sent it."}}))(copy)
+    lines("holdout/idris", lambda rows: rows.append({**SHOT, "payload": {"ocr_text": "The spare tyre is in the boot\nI have not sent it"}}))(copy)
+    assert codes(copy) == {"manifest"}
+
+
 @pytest.mark.parametrize("name", ["dev/questions.json", "dev/boiler.jsonl", "holdout/idris.jsonl", "manifest.json"])
 def test_edited_file_no_longer_matches_the_manifest(copy, name):
     path = copy / name
     path.write_text(path.read_text() + "\n")
     assert codes(copy) == {"manifest"}
     ran = command("check", root=copy)
-    assert ran.returncode == 1 and "manifest.json does not match the files" in ran.stderr
+    assert ran.returncode == 1 and "manifest.json is missing or does not match the files" in ran.stderr
+
+
+# ───────────── broken input
+
+def confirm_all(root):
+    for name in SPLITS:
+        split = load(name, holdout=True, root=root)
+        ids = [q.id for q in split.questions]
+        confirm(ticked(sheet(split), *ids), root, ask=lambda _: str(len(ids)))
+
+
+BROKEN = [
+    ("both question files missing", lambda root: [(root / name / "questions.json").unlink() for name in SPLITS]),
+    ("one question file missing", lambda root: (root / "holdout/questions.json").unlink()),
+    ("cut-off questions", lambda root: (root / "dev/questions.json").write_text('{"callers": {')),
+    ("invalid question", edit("dev", lambda data, q: q["d10"].pop("forbidden"))),
+    ("event file missing", lambda root: (root / "holdout/idris.jsonl").unlink()),
+    ("cut-off event file", lambda root: (root / "holdout/idris.jsonl").write_text('{"source": ')),
+    ("confirmations missing", lambda root: (root / "confirmations.json").unlink()),
+    ("cut-off confirmations", lambda root: (root / "confirmations.json").write_text('{"d01": "')),
+]
+
+
+def inside(root, monkeypatch, capsys, *args):
+    """The same command line in this process: exit code, output, errors."""
+    monkeypatch.setattr(memory_set, "PUBLIC", root)
+    try:
+        code = memory_set.main([*args])
+    except SystemExit as e:
+        code = e.code
+    out, err = capsys.readouterr()
+    return (1, out, f"{err}{code}\n") if isinstance(code, str) else (code, out, err)
+
+
+@pytest.mark.parametrize("change", [c[1] for c in BROKEN], ids=[c[0] for c in BROKEN])
+def test_broken_input_fails_keeps_the_manifest_and_never_counts_as_confirmed(copy, change, monkeypatch, capsys):
+    confirm_all(copy)
+    before = (copy / "manifest.json").read_bytes()
+    code, out, err = inside(copy, monkeypatch, capsys, "check", "--confirmed")
+    assert (code, err) == (0, "") and "every question is confirmed by the user" in out and read(copy / "manifest.json")["status"] == "confirmed"
+    change(copy)
+    for args in (("manifest",), ("check",), ("check", "--confirmed")):
+        code, out, err = inside(copy, monkeypatch, capsys, *args)
+        assert code == 1 and err and "confirmed by the user" not in out and "OK" not in out
+        assert (copy / "manifest.json").read_bytes() == before
+
+
+def test_the_commands_fail_when_no_question_file_is_there(copy):
+    before = (copy / "manifest.json").read_bytes()
+    BROKEN[0][1](copy)
+    for args in (("manifest",), ("check", "--confirmed")):
+        ran = command(*args, root=copy)
+        assert ran.returncode == 1 and "questions.json is missing" in ran.stderr and "Traceback" not in ran.stderr and "confirmed by the user" not in ran.stdout
+    assert (copy / "manifest.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("old", ["missing", "cut off", "from before an edit"])
+def test_a_manifest_that_is_only_out_of_date_is_written_again(copy, old):
+    path = copy / "manifest.json"
+    wanted = path.read_bytes()
+    if old == "missing":
+        path.unlink()
+    elif old == "cut off":
+        path.write_bytes(wanted[:100])
+    else:
+        confirm(ticked(sheet(load(root=copy)), "d01"), copy, ask=lambda _: "1")
+        add("dev", "d01", "uncertainty", "One more remark.")(copy)
+    assert "manifest" in codes(copy) and command("check", root=copy).returncode == 1
+    assert command("manifest", root=copy).returncode == 0
+    if old == "from before an edit":                    # d01 was confirmed before the edit and is pending again
+        assert codes(copy) == {"confirmation_stale"} and read(path)["confirmation"] == {"confirmed": 0, "pending": 42}
+    else:
+        assert path.read_bytes() == wanted and codes(copy) == set()
 
 
 # ───────────── confirmation
@@ -321,15 +455,6 @@ def test_confirm_command_needs_a_terminal_and_a_typed_answer(copy, tmp_path):
 # ───────────── private sets
 
 CANARY = "kanari"
-NAMES = {*SPLITS, *CATEGORIES, *PROBLEMS, "counts", "matrix", "problems", "questions", "groups", "event_groups", "records", "split", "category", "group", "stopped"}
-
-
-def leaves(data):
-    if isinstance(data, dict):
-        return [*data, *(x for v in data.values() for x in leaves(v))]
-    return [x for v in data for x in leaves(v)] if isinstance(data, list) else [data]
-
-
 @pytest.fixture()
 def secret_set(tmp_path):
     """A made-up private set in which every free text, name, id, source and file name carries the canary."""
@@ -347,26 +472,42 @@ def secret_set(tmp_path):
 
 
 def only_anonymous(ran, root):
-    """Everything printed is a number, a fixed word of the format or a keyed id."""
+    """The output has exactly this shape: counts, and two sorted lists of keyed ids. Nothing in it is about one question or one event."""
     assert ran.stderr == "" and CANARY not in ran.stdout.casefold() and str(root) not in ran.stdout
     summary = json.loads(ran.stdout)
     if "stopped" in summary:
         assert re.fullmatch(r"[A-Za-z]+", summary["stopped"]) and len(summary) == 1
         return summary
-    assert [x for x in leaves(summary) if isinstance(x, str) and x not in NAMES and not re.fullmatch(r"[qg]-[0-9a-f]{12}", x)] == []
+    number = lambda x: type(x) is int      # noqa: E731
+    assert list(summary) == ["counts", "matrix", "problems", "questions", "groups"]
+    assert list(summary["counts"]) == ["questions", "event_groups", "records"] and all(map(number, summary["counts"].values()))
+    assert tuple(summary["matrix"]) == CATEGORIES and all(tuple(row) == SPLITS and all(map(number, row.values())) for row in summary["matrix"].values())
+    assert summary["problems"].keys() <= PROBLEMS.keys() and all(map(number, summary["problems"].values()))
+    for kind in ("questions", "groups"):
+        ids = summary[kind]
+        assert ids == sorted(set(ids)) and all(re.fullmatch(rf"{kind[0]}-[0-9a-f]{{12}}", x) for x in ids)
     return summary
+
+
+def report(root):
+    """The lines about single questions and events in the local report, by anonymous id."""
+    head, _ = (root / "report.txt").read_text().split("\n\n", 1)
+    return {line.split(" | ")[0]: line.split(" | ")[1:] for line in head.splitlines()}
 
 
 def test_private_set_prints_only_anonymous_ids_and_counts(secret_set):
     ran = command("private", private_root=secret_set)
-    summary = only_anonymous(ran, secret_set)
-    assert ran.returncode == 0 and summary["counts"] == {"questions": 2, "event_groups": 2, "records": 2} and summary["problems"] == {}
-    assert summary["matrix"]["decision"] == {"dev": 1, "holdout": 1} and len(summary["questions"]) == 2
+    summary, local = only_anonymous(ran, secret_set), report(secret_set)
+    assert ran.returncode == 0 and local.keys() == {*summary["questions"], *summary["groups"]}
+    assert {k: v for k, v in summary.items() if k not in ("questions", "groups")} == {
+        "counts": {"questions": 2, "event_groups": 2, "records": 2}, "problems": {}, "matrix": {c: {name: int(c == "decision") for name in SPLITS} for c in CATEGORIES}}
+    groups = {local[x][0]: x for x in summary["groups"]}
+    assert sorted(local[x] for x in summary["questions"]) == [[f"{name}/{CANARY}-{name}", f"decision, {groups[f'{name}/{CANARY}-event-{name}']}"] for name in SPLITS]
     assert command("private", private_root=secret_set).stdout == ran.stdout
     plain = sha256(f"{CANARY}-dev".encode()).hexdigest()[:12]
     (secret_set / "key").unlink()
     again = only_anonymous(command("private", private_root=secret_set), secret_set)
-    assert not again["questions"].keys() & summary["questions"].keys() and f"q-{plain}" not in summary["questions"]
+    assert not {*again["questions"]} & {*summary["questions"]} and f"q-{plain}" not in summary["questions"]
     assert (secret_set / "key").stat().st_mode & 0o077 == (secret_set / "report.txt").stat().st_mode & 0o077 == 0
 
 
@@ -398,7 +539,8 @@ def test_private_errors_never_show_content(secret_set, change, code):
     ran = command("private", private_root=secret_set)
     summary = only_anonymous(ran, secret_set)
     assert ran.returncode == 1 and code in summary["problems"]
-    assert CANARY in (secret_set / "report.txt").read_text() and PROBLEMS[code] in (secret_set / "report.txt").read_text()
+    text = (secret_set / "report.txt").read_text()
+    assert CANARY in text and PROBLEMS[code] in text and len(text.split("\n\n", 1)[1].splitlines()) == sum(summary["problems"].values())
 
 
 def test_private_command_stops_without_content_when_it_cannot_work(secret_set, monkeypatch, capsys):
