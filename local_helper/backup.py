@@ -49,6 +49,8 @@ Who may touch a run, and when its payload may go:
 - Whose a report beside the payload is, state.json says too (``_has_report``): it records the report's SHA-256 before the report is
   written, over nothing (``_file_report``). A retry keeps the report that is recorded and writes one that is missing. Any other file of
   that name stops it with nothing changed, like every unknown file beside a payload, until somebody has looked at it.
+- A published backup has its verify report. Whoever asks for a verified one asks for that too (``_verify_backup_dir``), and so does the
+  read-back that ends every publication. Only what has yet to be published is verified without: its report is what comes of it.
 - A payload that is proven goes only if it can be done without: another backup was just read back whole and current.json leads to it
   (``_check_head``), or the process that wrote the run is still here and knows that it never came to its manifest.
 - After a restart a missing manifest does not make a run disposable, because a complete run that lost its manifest looks the same.
@@ -91,7 +93,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import cache, partial
@@ -715,10 +717,11 @@ class PostgresSnapshotProvider:
         except Exception as exc:
             _fail("DB_CONNECTION_FAILED", "Failed to connect to PostgreSQL for snapshot.", "consistent_point", retryable=True, cause=exc, where=where(exc))
 
-        try:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            snap_row = conn.execute("SELECT pg_export_snapshot() AS sid, transaction_timestamp() AS tx_ts").fetchone()
-            snapshot = self._read_snapshot(conn, snap_row["tx_ts"])
+        with closing(conn):       # which ends the transaction too. A rollback says nothing more, but fails on a lost connection and hides why
+            with _from_db("consistent_point"):
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                snap_row = conn.execute("SELECT pg_export_snapshot() AS sid, transaction_timestamp() AS tx_ts").fetchone()
+                snapshot = self._read_snapshot(conn, snap_row["tx_ts"])
             plan = prepare(snapshot)
             params = conninfo_to_dict(self._dsn)
             dump_env = dict(os.environ)
@@ -736,11 +739,6 @@ class PostgresSnapshotProvider:
             if rc != 0:
                 _fail("DB_DUMP_FAILED", "PostgreSQL consistent snapshot dump exited non-zero.", "write_db", retryable=True, returncode=rc)
             return snapshot
-        finally:
-            try:
-                conn.rollback()
-            finally:
-                conn.close()
 
     def _read_snapshot(self, conn: Any, tx_ts: datetime) -> DatabaseSnapshot:
         migs = tuple(sorted(int(r["version"]) for r in conn.execute("SELECT version FROM schema_migrations").fetchall()))
@@ -1037,8 +1035,27 @@ def _in_sync_root(path: Path) -> bool:
     return not CLOUD_SYNC_PATH_MARKERS.isdisjoint(parts) or MACOS_SYNC_ROOT in zip(parts, parts[1:])
 
 
+def _is_inside(path: Path, folder: Path) -> bool:
+    """Whether path is this very file or folder, or anything below it, there already or not. The one rule for where a path is.
+
+    The filesystem says which names lead to one place, whatever their case, Unicode form or links. Nothing that exists is inside a folder
+    that does not, so only then are the names compared. A lookup that fails for any reason but absence is raised: then nobody knows.
+    """
+    def look_up(p: Path) -> os.stat_result | None:
+        try:
+            return p.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    path, folder = Path(os.path.realpath(path)), Path(os.path.realpath(folder))
+    place = look_up(folder)
+    if place is None:
+        return path.is_relative_to(folder)
+    return any((st := look_up(p)) is not None and os.path.samestat(st, place) for p in (path, *path.parents))
+
+
 def _paths_overlap(a: Path, b: Path) -> bool:
-    return a.is_relative_to(b) or b.is_relative_to(a)
+    return _is_inside(a, b) or _is_inside(b, a)
 
 
 _OS_FAILURES: Mapping[int, tuple[str, str]] = {
@@ -1078,11 +1095,16 @@ def _sanitized_io(stage: str):
 @contextmanager
 def _source_io(code: str, summary: str, stage: str, **details: Any):
     """The same around work on a source alone. An OSError that nothing names counts as the destination's, so the source's are named here,
-    where nothing but the source is touched. Never put it around a write: for reads that a write drives, see ``_chunks``."""
+    where nothing but the source is touched. Never put it around a write: for reads that a write drives, see ``_chunks``.
+
+    An OperationalError is what a database has instead: the server or the connection failed, not a statement of ours."""
     try:
         yield
-    except OSError as exc:
-        _fail(code, summary, stage, retryable=True, cause=exc, **details, errno=exc.errno, where=where(exc))
+    except (OSError, psycopg.OperationalError) as exc:
+        _fail(code, summary, stage, retryable=True, cause=exc, **details, errno=getattr(exc, "errno", None), where=where(exc))
+
+
+_from_db = partial(_source_io, "DB_DUMP_FAILED", "The database snapshot or its dump could not be read.")
 
 
 def validate_destination(
@@ -1111,16 +1133,12 @@ def validate_destination(
         _fail("DESTINATION_UNAVAILABLE", "Chosen backup destination is not a directory.")
     if _in_sync_root(resolved):
         _fail("CLOUD_SYNC_DESTINATION_FORBIDDEN", "Resolved destination points into a cloud-synced directory.")
-    if _paths_overlap(resolved, repo_root.resolve()):
+    if _paths_overlap(resolved, repo_root):
         _fail("REPO_DESTINATION_FORBIDDEN", "Backup destination must be outside the project working tree.")
     if sources is not None:
         with _source_io("SOURCE_FILE_UNREADABLE", "A configured source path could not be looked up, so it is not known whether the destination overlaps it.", "preflight"):
-            for item in (p for p in (sources.blob_dir, sources.secretary_dir, sources.errand_dir) if p is not None):
-                if _paths_overlap(resolved, item.resolve() if item.exists() else item.absolute()):
-                    _fail("SOURCE_DESTINATION_OVERLAP", "Destination must not overlap source archive or secret dirs.")
-            for hf in sources.handfiles.values():
-                if hf is not None and (hf.resolve() if hf.exists() else hf.absolute()).is_relative_to(resolved):
-                    _fail("SOURCE_DESTINATION_OVERLAP", "Destination must not contain source handfile paths.")
+            if any(p is not None and _paths_overlap(resolved, p) for p in (sources.blob_dir, sources.secretary_dir, sources.errand_dir, *sources.handfiles.values())):
+                _fail("SOURCE_DESTINATION_OVERLAP", "Destination must not overlap the source archive, secret dirs or handfiles.")
     return resolved, _destination_fingerprint(resolved)
 
 
@@ -1325,17 +1343,13 @@ def _assert_not_secret_path(candidate: Path, sources: BackupSources, slot: str) 
             _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing symlinked source path.", "consistent_point", slot=slot)
     except FileNotFoundError:
         pass
-    resolved = candidate.resolve() if candidate.exists() else candidate.absolute()
-    lower = resolved.name.lower()
+    lower = candidate.name.lower()
     if lower in FORBIDDEN_SECRET_NAMES or lower.startswith(".env.") or any(lower.endswith(s) for s in FORBIDDEN_SECRET_SUFFIXES):
         _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing Class C secret key or credential file.", "consistent_point", slot=slot)
-    if sources.secretary_dir is not None:
-        sec_root = sources.secretary_dir.resolve() if sources.secretary_dir.exists() else sources.secretary_dir.absolute()
-        if resolved.is_relative_to(sec_root):
-            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing files from Class C secretary directory.", "consistent_point", slot=slot)
-    for apns in sources.apns_key_files:
-        if resolved == (apns.resolve() if apns.exists() else apns.absolute()):
-            _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing Class C APNs private key file.", "consistent_point", slot=slot)
+    if sources.secretary_dir is not None and _is_inside(candidate, sources.secretary_dir):
+        _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing files from Class C secretary directory.", "consistent_point", slot=slot)
+    if any(_is_inside(candidate, apns) for apns in sources.apns_key_files):
+        _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing Class C APNs private key file.", "consistent_point", slot=slot)
 
 
 # ─────────────────────── Sanitized Reports ───────────────────────
@@ -2013,16 +2027,15 @@ def _roll_forward(
     media: _Media, pub: _Publication, checked: VerifyReport, read_head: Callable[[dict[str, Any]], VerifyReport],
     emit: Callable[[str, str], None] = lambda *_: None,
 ) -> VerifyReport:
-    """Finish a journaled promotion from wherever its run is: move it, switch the head, read it back, then drop the journal.
+    """Finish a journaled promotion from wherever its run is: file its report, move it, switch the head, read it back, then drop the journal.
 
     The read-back comes last, so whatever changed after the first verification fails here, while the journal is still there. It asks
     what default verification will ask, of current.json too, so that a success reported here is one that verification repeats.
     """
-    final = f"verified/{pub.new['backup_id']}"
+    final, verified_at = f"verified/{pub.new['backup_id']}", pub.new["verified_at_utc"]
+    _file_report(media, pub.run, "verify_report", replace(checked, state="verified", verified_at_utc=verified_at), ("writing", "verified"), "publish", "verified",
+                 started_at_utc=pub.started_at_utc, verified_at_utc=verified_at, manifest_sha256=pub.new["manifest_sha256"], schema_version=pub.new["schema_version"])
     if pub.bucket == "writing":
-        verified_at = pub.new["verified_at_utc"]
-        _file_report(media, pub.run, "verify_report", replace(checked, state="verified", verified_at_utc=verified_at), ("writing", "verified"), "publish", "verified",
-                     started_at_utc=pub.started_at_utc, verified_at_utc=verified_at, manifest_sha256=pub.new["manifest_sha256"], schema_version=pub.new["schema_version"])
         media.bucket("verified", create=True)
         media.replace(pub.run, final)
         media.sync("verified")
@@ -2348,7 +2361,10 @@ def _verify_backup_dir(
     media: _Media, run: str, *, contract: InventoryContract, protection: ProtectionConfig | None = None,
     states: Iterable[str] = ("verified",), clock: Callable[[], datetime] | None = None,
 ) -> VerifyReport:
-    """Read one run completely and compare it with its manifest. The only verification there is: every caller uses this one."""
+    """Read one run completely and compare it with its manifest. The only verification there is: every caller uses this one.
+
+    states: which ones the run may be in. Asked for a verified backup and nothing else, it also wants the report that state.json records.
+    """
     now_utc = _format_utc(_now_utc(clock))
     states = tuple(states)
     issues: list[VerifyIssue] = []
@@ -2490,13 +2506,20 @@ def _verify_backup_dir(
                 err("L1_HANDFILE_VERSION_MISMATCH", label, "Handfile does not carry the version mark that the manifest records.")
         elif raw is not None:
             bt = rewrites[aid]
-            if problem := _batch_rewrite_problem(raw, bt["object_key"], bt["received_lines"], bt["required_lines"]):
-                err("L1_BATCH_REWRITE_INVALID", label, f"Batch is neither the original nor a valid erase rewrite: {problem}.")
+            if damage := _batch_rewrite_problem(raw, bt["object_key"], bt["received_lines"], bt["required_lines"]):
+                err("L1_BATCH_REWRITE_INVALID", label, f"Batch is neither the original nor a valid erase rewrite: {damage}.")
 
     if state_doc is not None and observed_state == "verified" and (
         state_doc.get("manifest_sha256") != actual_sha or (by_id and state_doc.get("schema_version") != manifest["consistent_point"]["schema_version"])
     ):
         err("STATE_CORRUPTED", "state.json", "Backup state describes a different manifest.")
+    if states == ("verified",) and not problem:       # last, and by state.json as it is now: the payload took its time
+        try:
+            if not _has_report(media, run, "verify_report", _prove_state(media, run, states, "verify"), "verify"):
+                err("VERIFY_REPORT_MISSING", "verify_report.json", "The report that this backup was published with is missing.")
+        except (OSError, BackupFailure) as exc:
+            failure = _as_failure(exc, "verify")
+            err(failure.code, "verify_report.json", failure.summary)
 
     ok = not issues
     return VerifyReport(ok, backup_id, observed_state, now_utc, volume_verified, files_checked, bytes_checked, None if ok else issues[0].code, tuple(issues), tuple(notices))
@@ -2602,25 +2625,25 @@ def _check_space(media: _Media, payload_bytes: int, safety_margin: float, min_ov
               available_bytes=available, required_bytes=required, shortfall_bytes=required - available, safety_margin=safety_margin)
 
 
-def _archived_size(store: BlobStore, root: Path, key: str, artifact_id: str) -> int | None:
-    """How large a file of the archive really is, None if it is not there. root: the archive, resolved."""
+def _archived_size(store: BlobStore, key: str, artifact_id: str) -> int | None:
+    """How large a file of the archive really is, None if it is not there."""
     with _source_io("SOURCE_FILE_UNREADABLE", f"Source file for {artifact_id} could not be looked up.", "consistent_point", artifact_id=artifact_id):
         src = store.root / key
-        if src.is_symlink() or (src.exists() and not src.resolve().is_relative_to(root)):
+        if src.is_symlink() or not _is_inside(src, store.root):
             _fail("SECRET_MATERIAL_FORBIDDEN", "Refusing symlink or out-of-archive source path.", "consistent_point", artifact_id=artifact_id)
         return store.size(key)
 
 
 def _validate_source_inventory(store: BlobStore, snap: DatabaseSnapshot, prepared_hfs: tuple[_PreparedHandfile, ...]) -> int:
     """Require every file that the database lists. Returns the bytes that all files of the backup take beside the dump, by their real sizes."""
-    total, root = 0, store.root.resolve()
+    total = 0
     seen_blobs: set[str] = set()
     for b in snap.blobs:
         if not _is_sha(b.sha256) or b.sha256 in seen_blobs or not _is_count(b.byte_size) or not _BLOB_KEY_RE.fullmatch(blob_key(b.sha256)):
             _fail("INVALID_BLOB_RECORD", "Invalid or duplicate blob entry in DB inventory.", "consistent_point")
         seen_blobs.add(b.sha256)
         artifact_id = f"blob:{b.sha256[:16]}"
-        actual_sz = _archived_size(store, root, blob_key(b.sha256), artifact_id)
+        actual_sz = _archived_size(store, blob_key(b.sha256), artifact_id)
         if actual_sz is None:
             _fail("SOURCE_BLOB_MISSING", "Authoritative blob missing from archive.", "consistent_point", artifact_id=artifact_id)
         if actual_sz != b.byte_size:
@@ -2637,7 +2660,7 @@ def _validate_source_inventory(store: BlobStore, snap: DatabaseSnapshot, prepare
             _fail("INVALID_BATCH_RECORD", "Invalid or duplicate batch entry in DB inventory.", "consistent_point")      # what is no digest can say anything
         seen_batches.add(bt.batch_sha256)
         artifact_id = f"batch:{bt.batch_sha256[:16]}"
-        actual_sz = _archived_size(store, root, bt.object_key, artifact_id)
+        actual_sz = _archived_size(store, bt.object_key, artifact_id)
         if actual_sz is None:
             _fail("SOURCE_BATCH_MISSING", "Authoritative batch missing from archive.", "consistent_point", artifact_id=artifact_id)
         total += actual_sz
@@ -2695,12 +2718,13 @@ def _judge_batches(sources: BackupSources, snap: DatabaseSnapshot, notices: list
             return (sources.blob_dir / bt.object_key).read_bytes()
 
     uncertain = 0
-    for bt, sha, problem, unrecorded in snap.check_batches(doubtful, read) if doubtful and snap.check_batches else ():
-        if problem:
-            _fail("SOURCE_BATCH_DAMAGED", f"Sealed batch is neither the original nor what the ledger lets an erase leave: {problem}.", "consistent_point",
-                  artifact_id=f"batch:{bt.batch_sha256[:16]}")
-        expected[bt.batch_sha256] = sha
-        uncertain += unrecorded
+    with _from_db("consistent_point"):       # it asks the ledger about each batch
+        for bt, sha, problem, unrecorded in snap.check_batches(doubtful, read) if doubtful and snap.check_batches else ():
+            if problem:
+                _fail("SOURCE_BATCH_DAMAGED", f"Sealed batch is neither the original nor what the ledger lets an erase leave: {problem}.", "consistent_point",
+                      artifact_id=f"batch:{bt.batch_sha256[:16]}")
+            expected[bt.batch_sha256] = sha
+            uncertain += unrecorded
     if uncertain:
         notices.append(f"rewritten_batches_with_unrecorded_lines={uncertain}: lines refused on arrival or repeated exactly have no ledger row, so their absence was not checked.")
     return expected
@@ -2858,7 +2882,6 @@ def create_backup(
                         if mode == "online" and not deletion_freeze.active:
                             _fail("DELETION_FREEZE_REQUIRED", "Deletion-freeze guard is not active upon entering online consistent point.")
                         guard_entered_dt = _now_utc(clock)
-                        from_db = partial(_source_io, "DB_DUMP_FAILED", "The database snapshot or its dump could not be read.", "write_db")
 
                         # The provider calls these two, and all that they do at the destination is named as such before it could pass for the provider's.
                         @_sanitized_io("consistent_point")
@@ -2893,10 +2916,10 @@ def create_backup(
                         @_sanitized_io("write_db")
                         def _consume_dump(dump_stream: BinaryIO) -> None:
                             _step("write_db")
-                            if _store("db:snapshot", "db", DB_RELPATH, _chunks(dump_stream, from_db())).byte_size <= 0:
+                            if _store("db:snapshot", "db", DB_RELPATH, _chunks(dump_stream, _from_db("write_db"))).byte_size <= 0:
                                 _fail("EMPTY_DB_DUMP", "Database snapshot dump is zero bytes; refusing to proceed.", "write_db", retryable=True)
 
-                        with from_db():
+                        with _from_db("write_db"):
                             snapshot_provider.capture(_prepare_point, _consume_dump)
                         if not point or not artifacts:
                             _fail("SNAPSHOT_INCOMPLETE", "Snapshot provider returned without a complete dump.", "write_db")
