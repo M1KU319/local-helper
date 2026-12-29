@@ -35,7 +35,7 @@ from typing import Annotated, Callable, Iterable, Literal
 
 from psycopg import Connection, Cursor
 from psycopg_pool import ConnectionPool
-from pydantic import AfterValidator, Field, ValidationError
+from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, ValidationError
 
 from .. import video
 from ..contracts import Contract
@@ -175,6 +175,16 @@ def _some(span: tuple[int, int]) -> tuple[int, int]:
 
 Seq = Annotated[int, Field(ge=1, lt=2**63)]                      # 总账里的编号（records.seq）
 Span = Annotated[tuple[int, int], AfterValidator(_some)]         # 原文的第几个字到第几个字，至少一个字。一个字都没给的不写成一截，是一截都没有
+_FLAT = TypeAdapter(list[Seq], config=ConfigDict(strict=True))
+
+
+def flat(x: object) -> list[int] | None:
+    """一列 bigint[] 里的编号（frame_seqs、image_seqs）。里面有空的、一层套一层的，数据库照样收：那样的一列说不出是哪几版，是 None。
+    读这两列的（recorded、lineage.py、summary.py）都先过这里，再拿去排、去查。"""
+    try:
+        return _FLAT.validate_python(x)
+    except ValidationError:
+        return None
 
 
 class Picture(Contract):
@@ -216,12 +226,14 @@ def recorded(x: dict | None, written: datetime, named: Iterable[int] = (), shown
       · 和这一行的字是一次写的（at，存的时候写上）。037 以前的程序不认得这一列：它重写一行，留下的 inputs 是上一次的。
       · 自己对得上：照 inputs() 再收一遍，一字不差。同一版的 cut 写了两项的，两项说的不一样，不挑一项信。几截叠着的不算对不上：
         合在一起的几条（summary._together）可以各用了一截。给了的每条备忘（memo_prompt）在 files 里正好有一份录音：字是从它转出来的（sql/017），
-        少了就说不出转的是哪一份。named、shown 是这一行别的列说的：一定用了哪几版、看了哪几帧的图。
+        少了就说不出转的是哪一份。named、shown 是这一行别的列说的：一定用了哪几版、看了哪几帧的图；那两列自己读不出来的（flat），也不能用。
         有 shown 的是描述：直接照总账写的，没有说不全的（gaps）。没有的是总结：没看图。
     对不上的不补，也不改：少了看得出来的这一个，就不知道还少了哪几个。哪一处都没提到的那一版少了，这里看不出来。"""
     try:
         got = Stored.model_validate_json(json.dumps(x))        # Contract 不转换类型：照 JSON 读，时间才能是字，一对才能是数组
     except ValidationError:
+        return None
+    if flat([*named, *(shown or [])]) is None:
         return None
     again = inputs([*got.seqs, *named, *got.left_out, *got.memo_prompt[1]], images=x["images"], files=x["files"], cut=dict(x["cut"]), gaps=x["gaps"])
     pictures = [i.seq for i in got.images] == (shown or []) and all(i.video or i.frame == 0 for i in got.images)
@@ -468,15 +480,15 @@ class ScreenDescriptionsProjector(Projector):
 
     def flush(self, cur: Cursor, ctx: Ctx | None = None) -> None:
         for source_id, start in self._touched.take():
-            keep = {(s.ext_id, tuple(s.frames)) for s in screen.segments(cur, source_id, start)}
+            keep = {s.ext_id: s.frames for s in screen.segments(cur, source_id, start)}
             stale = [r for r in cur.execute(
-                "SELECT ext_id, frame_seqs FROM screen_descriptions WHERE source_id = %s AND t_start >= %s"
+                "SELECT ext_id, frame_seqs, frame_seqs[1] AS first FROM screen_descriptions WHERE source_id = %s AND t_start >= %s"
                 " AND t_start < %s", (source_id, start, start + screen.BUCKET))
-                if (r["ext_id"], tuple(r["frame_seqs"])) not in keep]
+                if r["frame_seqs"] != keep.get(r["ext_id"])]
             if stale:
                 cur.execute("DELETE FROM screen_descriptions WHERE source_id = %s AND ext_id = ANY(%s)",
                             (source_id, [r["ext_id"] for r in stale]))
-                _forget_errors(cur, [r["frame_seqs"][0] for r in stale])
+                _forget_errors(cur, [r["first"] for r in stale])
 
     def discard(self) -> None:
         self._touched.clear()

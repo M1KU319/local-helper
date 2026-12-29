@@ -30,6 +30,8 @@ USUAL = {"upload": "upload", "password": "login", "answer": None, "run": "comman
 FROM = {"chrome": "用的是 Chrome 存着的", "typed": "用的是你在对话里打的", "keychain": "用的是钥匙串里存着的", "asked": "你当场输的", "new": "新生成的，存进了钥匙串"}
 FOUND = {"run": "命令的输出里", "read_file": "文件里", "grep_search": "文件里"}      # 查到的原文在哪（cites 的 found：工具名）；别的几样查的都是总账
 STATUS = {"satisfied": "办到了", "unmet": "没办到", "unknown": "看不出"}
+Quote = tuple[str, str, list | None, int | None]           # 引着记住的一句（_quote）
+LISTED = ("about_me", "habit")      # 照记住的事填的：source 是编号的单子，关卡照单子一条引一处（errand/gate.py 的 numbered）
 PASTE = re.compile(r"\[Pasted Content \d+ chars\](?: #\d+)?")      # 他贴进来的一大段，在 typed 里只剩这个占位
 
 
@@ -187,11 +189,18 @@ def _version(k: object) -> bool:
     return isinstance(k, list) and [type(x) for x in k] == [str, int, int]
 
 
-def _quote(c: dict) -> tuple[str, str, list | None] | None:
-    """cites 里引着记住的一句：（编号，那一句，它自己写着的是哪一版）。两个时刻都没有的说不出哪一版，是 None。关卡把两个时刻一起记（errand/gate.py 的 numbered），
-    只有一个、不是整数的是写坏了：这一处整个读不出来，不照字去猜。"""
+def _quote(c: dict, n: int) -> Quote | None:
+    """cites 里引着记住的一句：（编号，那一句，它自己写着的是哪一版，它在总账里的编号）。两个时刻都没有的说不出哪一版，是 None；没写总账编号的也是。
+    关卡把两个时刻一起记（errand/gate.py 的 numbered），只有一个、不是整数的是写坏了，总账编号不可能的（_before）也是：这一处整个读不出来，不照字去猜。"""
     version = [c.get("id"), c.get("created_ms"), c.get("changed_ms")] if "created_ms" in c or "changed_ms" in c else None
-    return (c["id"], c["line"], version) if isinstance(c.get("id"), str) and isinstance(c.get("line"), str) and (version is None or _version(version)) else None
+    seq = _before(c, n) if _numbered(c) else None
+    whole = isinstance(c.get("id"), str) and isinstance(c.get("line"), str) and (version is None or _version(version)) and (seq is not None or not _numbered(c))
+    return (c["id"], c["line"], version, seq) if whole else None
+
+
+def _numbered(c: dict) -> bool:
+    """这一处是不是照总账里的编号引的。"""
+    return "found" in c or "seq" in c
 
 
 def _before(c: dict, n: int) -> int | None:
@@ -200,22 +209,32 @@ def _before(c: dict, n: int) -> int | None:
     return seq if type(seq) is int and 0 < seq < n else None
 
 
-def recalled(r: dict) -> tuple[list[list], list[tuple[str, str, list | None]], set[int], bool]:
+def _borne_out(p: dict, cites: list[dict], quotes: list[Quote], seqs: list[int]) -> bool:
+    """依据（basis）说这一格是照总账里的几条填的：cites 里是不是每一处都写明了是哪一条；照记住的事填的，是不是正好就是 source 单子上的那几条。
+    少一条、多一条、丢了编号、source 不是单子，都是写坏了：少的是哪一版说不出，不照 source 的字去找。别的依据（网页、他说的、猜的）不用引总账。"""
+    if p.get("basis") not in (*LISTED, "found"):
+        return True
+    ids = p["source"].replace("、", " ").replace(",", " ").split() if isinstance(p.get("source"), str) else []
+    return 0 < len(cites) == len(quotes) + len(seqs) and (p["basis"] == "found" or sorted(q[0] for q in quotes) == sorted(set(ids)))
+
+
+def recalled(r: dict) -> tuple[list[list], list[Quote], set[int], bool]:
     """这一条是照记住的哪几条写的，只看它自己记着的（lineage.py）：
       · 宿主给写它的模型看过哪几版（memory_reads：[编号, 建的时刻, 改的时刻]）
-      · 它引着哪几句（cites 里有编号 id 的，_quote）
-      · 它引着总账里的哪几版（cites 里的 seq，_before）
-      · 说全了没有。没记 memory_reads 的、有一项不是这个样子的、模型那时用得了不限范围的命令和读文件的（回话，带 kind 的一步，它停下来问的），都不全。
-    说不说得全，和 consent.py 的 _quoted 是同一条规则，两处一起改（tests/test_lineage.py 比着）。只差两样，那边都不看：cites 里的两个时刻（字一样的几版都算上），
-    和 cites 里的 seq（引编号的都是记 memory_reads 以前的，那边已经算说不清）。"""
+      · 它引着哪几句（cites 里有编号 id 的，_quote）。同一处又写着 seq 的，两样说的是同一版
+      · 它只照编号引着总账里的哪几版（cites 里没有 id、有 seq 的，_before）
+      · 说全了没有。没记 memory_reads 的、有一项不是这个样子的、引的和依据对不上的（_borne_out）、模型那时用得了不限范围的命令和读文件的（回话，带 kind 的一步，
+        它停下来问的），都不全。没有 cites 这一项的是没引（打开、点、拦下的），有这一项、不是一个列表的是写坏了。
+    说不说得全，和 consent.py 的 _quoted 是同一条规则，两处一起改（tests/test_lineage.py 比着）。只差三样，那边都不看：cites 里的两个时刻（字一样的几版都算上）、
+    cites 里的 seq（引编号的都是记 memory_reads 以前的，那边已经算说不清）、引的和依据对不对得上。"""
     kind, p = r["kind"], r["payload"]
-    reads, cites = p.get("memory_reads") if kind in (STEP, CONSULT, VERDICT) else [], p.get("cites") or []
+    reads, cites = p.get("memory_reads") if kind in (STEP, CONSULT, VERDICT) else [], p.get("cites", [])
     whole = isinstance(reads, list) and isinstance(cites, list) and not (kind == REPLY or kind == STEP and "kind" in p or kind == SAID and "asked" in p)
     reads, cites = (x if isinstance(x, list) else [] for x in (reads, cites))
     versions = [k for k in reads if _version(k)]
-    quotes = [_quote(c) for c in cites if isinstance(c, dict) and "id" in c]
-    seqs = [_before(c, r["seq"]) for c in cites if isinstance(c, dict) and ("found" in c or "seq" in c)]
-    named = None not in quotes and None not in seqs and all(isinstance(c, dict) for c in cites)
+    quotes = [_quote(c, r["seq"]) for c in cites if isinstance(c, dict) and "id" in c]
+    seqs = [_before(c, r["seq"]) for c in cites if isinstance(c, dict) and "id" not in c and _numbered(c)]
+    named = None not in quotes and None not in seqs and all(isinstance(c, dict) for c in cites) and _borne_out(p, cites, quotes, seqs)
     return versions, [q for q in quotes if q], {n for n in seqs if n}, whole and named and len(versions) == len(reads)
 
 

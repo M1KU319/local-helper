@@ -44,6 +44,8 @@ Nothing calls this module yet. No route, tool, or command returns a lineage.
 | Row in an index | a version of the record it is named after, or for a derived text, one it is named by: the first frame, the memo, a record of the errand, a frame or memo of the hour |
 | Segment, description | for each number in `frame_seqs`: a frame of the same source, all within one ten minutes and in order of time, and the first gives the row its name |
 
+A column that is not a flat list of positive numbers names no record at all, for example `{5,NULL}` or `{{5,6}}`, which `bigint[]` can hold. `describe.flat()` checks this before anything is sorted or looked up.
+
 If one number does not fit, none of the row's numbers is an input, and there is a `not_recorded` gap. It stands for what the row can have been made from: any version of the memo or record of that name, or any frame of the segment's time. If the frames fit but do not reach from the start of the row to its end, they are inputs, and the same gap says that others are missing.
 
 Whoever sees such a row sees every record it can name, because they have the same source. So the answer is the same for every caller, and does not tell whether a wrong number belongs to a hidden record or to none.
@@ -85,8 +87,30 @@ An empty `seqs` can be right for a day. If all its hours failed and no frames we
 - A citation with `created_ms` and `changed_ms` names one version. The line and both times have to fit it. If no earlier version fits, there is a `lost` gap. If a time is missing or is not a whole number, there is an `unclear` gap. Another version with the same line is not taken instead.
 - A citation without times stands for the version in `memory_reads` that has this line. If there is none and several earlier versions have the line, none of them is listed. There is a `version` gap for each record that only some of them would bring in. What they all share is listed.
 - A citation that does not fit takes nothing away from what `memory_reads` or another citation shows.
-- `cites` can also name a record by its number, as steps did before `memory_reads`. That record is an input if its number is lower than that of the step. A step cannot have found itself or a later record, even when another step of the errand is later still. Such a number, or one that is not a number, is not listed and leaves an `unclear` gap. A number without a record this caller can see leaves a `hidden` gap.
-- If a record of the errand does not note what was read, or had tools without limits, the document has an `unclear` gap. `consent.errand_sources` applies the same rule before anything is sent out. It does not look at the times in a citation: it counts every earlier version with the same line. It does not look at a record number in a citation either: steps that have one do not note what was read, so they are unclear there too.
+- `basis` says what a box was filled from, and so what `cites` has to hold:
+
+| `basis` | `cites` |
+|---|---|
+| `about_me`, `habit` | one remembered line for each id in `source`, and no other: `source` is a list of ids, and `numbered()` in `errand/gate.py` writes one citation for each |
+| `found`, in older steps | at least one, and each names a record |
+| `said`, `page`, `guess`, or none | no record has to be named. His words or the page can be quoted. A guess that mentions an id is not searched for it |
+
+- If `cites` does not hold that, there is an `unclear` gap. What is named still counts. The ids in `source` are only compared, never looked up: they do not say which version was used.
+- A record without the field `cites` cites nothing, as when a page was opened or a box was denied. If the field is there and is not a list, there is an `unclear` gap.
+- `cites` can also name a record by its number, as steps did before `memory_reads`. That record is an input if its number is lower than that of the step. A step cannot have found itself or a later record, even when another step of the errand is later still. Such a number, or one that is not a number, is not listed and leaves an `unclear` gap.
+- A citation with a line and a number names one version. If the version of that number does not have that line, neither counts, and there is a `lost` gap.
+- What a cited number brings with it depends on the record:
+
+| The number is that of | What else counts |
+|---|---|
+| a remembered fact, habit, reminder, or message from the assistant | everything that version came from, by the same proof as for a remembered line |
+| the same, but erased | an `erased` gap: what it came from is gone with it |
+| any other record the assistant wrote | an `unclear` gap: it does not say what it came from. `consent.found_in` has the same rule |
+| a record of an errand | a `used` gap: the number stands for the whole errand document, which is not followed further |
+| a frame or a memo | a `used` gap for frames, memos, and videos within about a day: segments, descriptions, transcripts, hours, and days are found by this number too |
+| anything else, such as a mail, a note, or something he said | nothing: the record is all there is |
+| no record this caller can see | a `hidden` gap that can stand for any earlier record. It is the same for a hidden record and for none |
+- If a record of the errand does not note what was read, or had tools without limits, the document has an `unclear` gap. `consent.errand_sources` applies the same rule before anything is sent out. It does not look at the times in a citation: it counts every earlier version with the same line. It does not look at a record number in a citation either: steps that have one do not note what was read, so they are unclear there too. And it does not compare `cites` with `basis` and `source`, see [Limits](#limits).
 
 **What the assistant kept.** All of `seen` counts, or none of it. It counts when:
 
@@ -96,7 +120,7 @@ An empty `seqs` can be right for a day. If all its hours failed and no frames we
 
 Otherwise the memory has one `unclear` gap and no inputs, so `affected()` lists it under `unresolved` for every earlier record. Other documents in the same call are not affected.
 
-A memory that used another memory also lists everything that one came from, with its marks: `consent.recalled()` and `consent.given()` write both. If something is missing, what is listed still counts, and the `unclear` gap says that it is not all. The missing source is not filled in, because more can be missing. Each memory is compared with those it names itself. In a chain, it names all of them, so this is enough and nothing is followed further. It does not matter when each source was used, and a memory can list more than the one it used.
+A memory that used another memory also lists everything that one came from, with its marks: `consent.recalled()` and `consent.given()` write both. If something is missing, what is listed still counts, and the `unclear` gap says that it is not all. The missing source is not filled in, because more can be missing. Each memory is compared with those it names itself, by number or by name. In a chain, it names all of them, so this is enough and nothing is followed further. It does not matter when each source was used, and a memory can list more than the one it used.
 
 A kind in `used` is often not the kind of the record. The number is the one that the index row has:
 
@@ -114,6 +138,15 @@ A name can also have no record: a memo, a turn, an errand, a line he typed. The 
 
 **Characters.** `spans` are positions in the frame's original text, or in a memo's transcript. No `spans` means all of the text was used. An empty `spans` means none of it was: only the time and window counted, or the frame is the reason a repeated line was left out. Parts can overlap: a day combines its hours, and two hours can have been given different parts of one memo.
 
+**Where a piece lies.** `Piece.span` counts characters of the text that the index was given: the title, a line break, and the body, or only the body if there is no title. The two indexes count from different places:
+
+| Row | Position in |
+|---|---|
+| `search_docs` | that text as it is |
+| `chunks` | that text without the white space at both ends. `vectors.split_chunks` strips it before it cuts |
+
+For a note with the text `"\n  abc"`, the row in `search_docs` has the span (0, 6). Its chunk is `abc` with the span (0, 3), which is `text.strip()[0:3]`, not `text[0:3]`. The offset is not stored, so to find a chunk in the original text, add the length of the white space that the text begins with.
+
 **Files.** A file counts as evidence only while the record it was read from still lists it. That is checked in the ledger, not on the disk.
 
 **Rows in an index.** A row of a remembered fact has the sources of the version it holds, even if a newer version came from somewhere else. A row of a segment, description, summary, transcript, or errand has the document's sources only when its text matches and its index has nothing left to read there. Otherwise it has a `stale` gap and lists only the record it names, or for a day, none.
@@ -129,9 +162,9 @@ The lineage then has a gap. It never just lists fewer inputs.
 |---|---|
 | `not_recorded` | the text, or a text it was written from, has no usable `inputs`: never recorded, left from an earlier text, incomplete, of another shape, or contradictory. Or its row names a record that it cannot have been made from |
 | `file` | a file that was read is no longer attached to the record it was read from |
-| `used` | a memory names a segment, a summary, or an errand, not every record behind it |
+| `used` | a memory names a segment, a summary, or an errand, not every record behind it. Or an errand cites a number that can stand for such a text |
 | `version` | the record is known, but not which version was read, or whether it was read at all. Without a record in the gap, only the kind is known |
-| `unclear` | the assistant noted that it could not tell, or what it noted cannot be read, contradicts the ledger, or leaves out what a memory it used came from |
+| `unclear` | the assistant noted that it could not tell, or what it noted cannot be read, contradicts the ledger, or leaves out what a memory it used came from. Or an errand does not cite the lines it says it used |
 | `lost` | a source was erased, or an errand names a version or a line that is not in the ledger, or a line together with the times of another version |
 | `stale` | an index row that is not known to hold the document as it is now |
 | `hidden` | an input this caller cannot see, or that does not exist. With a scope, the answer is the same for both |
@@ -173,6 +206,9 @@ A number that is not older than the memory is the exception. It is wrong whether
 - A day does not say which of its files are memos, so a memo there is only held to the time of the day.
 - The same holds for the other rows: another frame between the first and the last of a segment passes, and so does an older version of the right memo or record. A message from the screen is named by its words, so its row in an index is only held to the kind and the source, and if the number is wrong, `affected()` does not find it from the right message.
 - What a memory lists is compared with the memories it used, not with an errand it used. If it leaves out a line that the errand was given, its `used` gap stands only for the records of the errand. It is not complete either way.
+- `consent.errand_sources` does not notice that a citation is missing. If a step lists `f1` in `source`, and neither `cites` nor `memory_reads` names it, the lineage has an `unclear` gap, and that function still returns the errand as one with known sources. The gate writes no such step.
+- A number in a citation does not say whether the frame itself or a text found by it was read. So an errand that cites a frame or a memo by number is never complete.
+- An hour written next to a damaged row in `screen_segments` keeps the first frame of that segment, by which it was found, and says that others of its time are missing.
 - If a memory that was used has been erased, there is nothing left to compare. The one that used it has an `erased` gap, and what it lists is taken as it is.
 - A text from before `sql/037` is in `unresolved` for a video record that holds a frame of its time, also when its picture came from another file. For a video record that was erased, or has no list of frames, every such text of any time is listed: descriptions of the same source, and all hours and days.
 - A later version that adds a field to `inputs` has to add it to `describe.Stored`. Until then its rows count as unknown.

@@ -24,7 +24,7 @@ from local_helper.projections.registry import REGISTRY
 from local_helper.projections.screen import SEGMENT, bucket_of
 from local_helper.projections.summary import DAY, HOUR
 from local_helper.projections.voice import TRANSCRIPT
-from local_helper.secretary import FACT, INBOX, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE as SECRETARY, consent, ledger
+from local_helper.secretary import FACT, HABIT, INBOX, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE as SECRETARY, consent, ledger
 
 NOTES, MAIL = "iphone:notes", "mail:me@example.com"
 
@@ -508,6 +508,64 @@ def test_a_row_that_names_a_record_it_cannot_have_been_made_from_proves_nothing(
         assert trace(conn, [segment, described, transcript, first, *others]) == whole
 
 
+@pytest.mark.parametrize("table", ["screen_segments", "screen_descriptions"])
+@pytest.mark.parametrize("wrong", [lambda a, b: [a, None], lambda a, b: [[a, b]]], ids=["an empty place", "one list inside another"])
+def test_a_column_that_is_no_list_of_numbers_stops_nothing(env, two, table, wrong):
+    """bigint[] holds both. Either interrupted every answer that touched the row, and a list inside another also the projector that takes such a description away."""
+    f1, f2, memo, *_, frames = two
+    kind = {"screen_segments": SEGMENT, "screen_descriptions": DESCRIPTION}[table]
+    doc, others = (SCREEN, kind, frames[0]), [(SCREEN, SEGMENT, frames[1]), (SCREEN, DESCRIPTION, frames[1]), FIRST, FIRST_DAY, OTHER, OTHER_DAY]
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        whole = trace(conn, [doc, *others])
+        assert all(x.complete for x in whole.values())
+        assert conn.execute(f"UPDATE {table} SET frame_seqs = %s::bigint[] WHERE ext_id = %s", (wrong(f1, f2), frames[0])).rowcount == 1
+        for scope in ((), ({SCREEN, VOICE}, {SCREEN, VOICE})):
+            with conn.transaction(force_rollback=True):
+                if scope:
+                    authorization.enter(conn, *scope)
+                assert unknown(conn, doc) and trace(conn, others) == {d: whole[d] for d in others}
+                rows = pieces(conn, [doc, *others])
+                assert {doc, FIRST, OTHER} <= {p.lineage.doc for p in rows} and all(p.lineage.complete is (p.lineage.doc != doc) for p in rows)
+                hit = affected(conn, [f1])
+                assert {FIRST, FIRST_DAY, doc} <= set(hit.made_from) and doc not in {*(a := affected(conn, [f2])).made_from, *a.unresolved} and affected(conn, [memo]).settled
+        with conn.transaction(force_rollback=True):                   # without the rows of the indexes, which name the first frame on their own
+            for index in ("search_docs", "chunks"):
+                conn.execute(f"DELETE FROM {index} WHERE kind = %s", (kind,))
+            hit = affected(conn, [f1])
+            assert doc in hit.unresolved and doc not in hit.made_from and not hit.settled
+
+        with conn.cursor() as cur:                                    # the projectors put the segment right, and take the description away
+            for name in ("screen_segments", "screen_descriptions"):
+                [p] = [p for p in REGISTRY if p.name == name]
+                p._touched.add_bucket(SCREEN, bucket_of(datetime(2026, 12, 8, 15, 10, tzinfo=timezone.utc)))
+                p.flush(cur)
+        left = trace(conn, [(SCREEN, SEGMENT, frames[0]), (SCREEN, DESCRIPTION, frames[0]), *others])
+        assert left.pop((SCREEN, SEGMENT, frames[0])).complete and {d: left[d] for d in others} == {d: whole[d] for d in others}
+        assert left[SCREEN, DESCRIPTION, frames[0]].complete is (table == "screen_segments")
+
+
+@pytest.mark.parametrize(("wrong", "tables", "named", "gaps"), [
+    (lambda a, b: [a, None], ("screen_segments",), True, [summary.SUMMED]), (lambda a, b: [a, None], ("screen_descriptions",), True, []),
+    (lambda a, b: [a, None], ("screen_segments", "screen_descriptions"), True, [summary.DESCRIBED, summary.SUMMED]),
+    (lambda a, b: [[a, b]], ("screen_segments",), False, []), (lambda a, b: [[a, b]], ("screen_descriptions",), True, []),
+], ids=["the segment", "its description", "both, and they still belong together", "a segment nobody finds", "a description nobody finds"])
+def test_an_hour_written_again_next_to_a_row_that_cannot_be_read(env, two, wrong, tables, named, gaps):
+    """It stopped the hour. What is known goes in, with the first frame, by which the segment is found. The rest can be any record of its time. A description that no longer belongs to the segment, and a
+    segment without a first frame, are not in the text of the hour (summary._SEGMENTS), so nothing is missing from what it was written from."""
+    f1, f2, memo, *_, frames = two
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        for table in tables:
+            assert conn.execute(f"UPDATE {table} SET frame_seqs = %s::bigint[] WHERE ext_id = %s", (wrong(f1, f2), frames[0])).rowcount == 1
+        [period] = summary._hours(conn, [datetime.fromisoformat(FIRST[2])])
+        text, row = summary.request(conn, period, "m")
+        assert row["inputs"]["seqs"] == ([f1, memo] if named else [memo]) and row["inputs"]["gaps"] == gaps and ("｜Claude｜" in text) is named
+        if gaps:
+            assert summary.store(conn, {**row, "summary": "…", "blocks": [], "entities": []})
+            x = trace(conn, [FIRST, OTHER])
+            assert [i.seq for i in x[FIRST].inputs] == [f1, memo] and {g.why for g in x[FIRST].gaps} == {lineage.NOT_RECORDED} and x[OTHER].complete
+            assert all(FIRST in affected(conn, [n]).made_from for n in (f1, memo)) and FIRST in affected(conn, [f2]).unresolved      # a segment can go on into the next hour
+
+
 def test_fragments_vectors_and_events_name_one_version(env):
     text = "".join(chr(0x4E00 + i * 7 % 5000) for i in range(9000))
     ld = {"@context": "http://schema.org", "@type": "FlightReservation", "reservationNumber": "ABC123", "underName": {"@type": "Person", "name": "ZHANG SAN"},
@@ -531,6 +589,17 @@ def test_fragments_vectors_and_events_name_one_version(env):
     assert [i.seq for i in event.lineage.inputs] == [m] and event.lineage.inputs[0].files == (sha(mail),) and event.made_by.startswith("events_jsonld@")
     assert look(env, lambda c: affected(c, [n1])) == Affected(made_from=((NOTES, "note", "n1"),))
     assert look(env, lambda c: affected(c, [m])).made_from == ((MAIL, "email", mail["ext_id"]),)
+
+
+def test_the_characters_of_a_vector_are_counted_without_the_white_space_around_the_text(env):
+    """The projector strips the text before it cuts it for vectors, and not for full text. So the same three characters lie at another place."""
+    text = "\n  abc"
+    env.w.upload([note("n1", text)])
+    env.project()
+    rows = {"search_docs": env.scalar("SELECT body FROM search_docs WHERE ext_id = 'n1'"), "chunks": env.scalar("SELECT text FROM chunks WHERE ext_id = 'n1'")}
+    got = {p.table: p.span for p in look(env, lambda c: pieces(c, [(NOTES, "note", "n1")]))}
+    assert rows == {"search_docs": text, "chunks": "abc"} and got == {"search_docs": (0, 6), "chunks": (0, 3)}
+    assert text[slice(*got["search_docs"])] == rows["search_docs"] and text.strip()[slice(*got["chunks"])] == rows["chunks"] != text[slice(*got["chunks"])]
 
 
 def test_a_remembered_fact_names_the_versions_it_used(env):
@@ -664,6 +733,79 @@ def test_a_step_quotes_only_what_the_ledger_had_before_it(env):
         assert {p.lineage.doc for p in rows if p.table == "search_docs"} == {E1, E2} and all(p.lineage == x[p.lineage.doc] for p in rows)
         first, hit = (look(env, lambda c: affected(c, [n])) for n in (n1, late))
         assert E1 in first.made_from and E2 in first.unresolved and E2 not in {*first.made_from, *hit.made_from} and (E2 in hit.unresolved) is bool(more)
+
+
+@pytest.mark.parametrize("kind", [FACT, HABIT, REMINDER, PROACTIVE])
+def test_a_quoted_number_brings_what_that_record_came_from(env, kind):
+    """The assistant remembered it from a note. The first errand quotes it by its number, and was thought to be made without the note. The second quotes the note itself."""
+    env.w.upload([note("n1", "周五交报告"), note("n2", "买牛奶")])
+    [n1], [n2] = seqs(env, "n1"), seqs(env, "n2")
+    with env.pool.connection() as conn:
+        t = conn.execute("SELECT t_event FROM records WHERE seq = %s", (n1,)).fetchone()["t_event"].isoformat()
+    now, seen = ledger.now_ms(), consent.pack({consent.Used("note", n1, t, n1)})
+    said_ = {"conversation_id": INBOX, "text": "synthetic", "seen": seen}
+    payload = {REMINDER: {**said_, "due_ms": now, "tz": "Asia/Shanghai", "status": "active", "fired_ms": None, "origin": "asked"},
+               PROACTIVE: {**said_, "message_id": "f1", "alert": "synthetic", "reason": "check"}}.get(kind, {**line_of("f1", "synthetic")["payload"], "seen": seen})
+    [m] = remember(env, ledger.record(kind, "f1", payload, now))
+
+    def step(id: str, seq: int) -> dict:
+        x = step_of(id)
+        x["payload"].update(basis="found", source="f1", cites=[{"found": "mcp__local-helper__search", "seq": seq, "line": "synthetic"}])
+        return x
+    unused = env.scalar("SELECT nextval(pg_get_serial_sequence('records', 'seq'))")       # given out, and no record came of it
+    [s1, s2, s3] = remember(env, step("e1", m), step("e2", n1), step("e3", unused))
+    env.project()
+    both, every = {SECRETARY, errand.SOURCE}, {SECRETARY, errand.SOURCE, NOTES}
+    ask = lambda c: (trace(c, [E1, E2, E3]), pieces(c, [E1, E2, E3]), affected(c, [n1]), affected(c, [n2]))      # noqa: E731
+    for scope in ((), (every, every)):
+        x, rows, hit, other = look(env, ask, *scope)
+        assert [i.seq for i in x[E1].inputs] == [n1, m, s1] and x[E1].within(every) and not x[E1].within(both) and [i.seq for i in x[E2].inputs] == [n1, s2] and x[E2].within({errand.SOURCE, NOTES})
+        assert {(p.table, p.lineage.doc) for p in rows} == {(t, d) for t in ("search_docs", "chunks") for d in (E1, E2, E3)} and all(p.span and p.lineage == x[p.lineage.doc] for p in rows)
+        assert {E1, E2} <= set(hit.made_from) and list(hit.unresolved) == list(other.unresolved) == [E3] and E1 not in other.made_from and x[E3].gaps == (Gap(lineage.HIDDEN),)
+        assert set(look(env, lambda c: affected(c, [m]), *scope).made_from) - {(SECRETARY, kind, "f1")} == {E1}        # a reminder or a message has a row of its own in the index
+    x, rows, hit, _ = look(env, ask, both, both)                      # the note is out of sight
+    assert [i.seq for i in x[E1].inputs] == [m, s1] and x[E1].gaps == (Gap(lineage.HIDDEN, known=True),) and not x[E1].within(both) and NOTES not in repr((x, rows))
+    assert all(p.lineage == x[p.lineage.doc] for p in rows) and hit == Affected()
+    x, rows, hit, _ = look(env, ask, {errand.SOURCE, NOTES}, {errand.SOURCE, NOTES})       # the memory is: the answer is that for a number without a record, and the note is not ruled out
+    assert x[E1].gaps == x[E3].gaps == (Gap(lineage.HIDDEN),) and [i.seq for i in x[E1].inputs] == [s1] and SECRETARY not in repr((x, rows)) and kind not in repr((x, rows))
+    assert E2 in hit.made_from and set(hit.unresolved) == {E1, E3} and not hit.settled
+
+
+def test_a_box_that_does_not_quote_the_lines_it_lists_is_not_whole(env):
+    """The first line was taken from a note, the second from nothing. For about_me the gate writes one citation for each id in source (errand/gate.py, numbered). With a
+    citation or its id gone, the errand looked like one that used no such line, and the note was ruled out."""
+    env.w.upload([note("n1", "周五交报告"), note("n2", "买牛奶")])
+    [n1], [n2], now = seqs(env, "n1"), seqs(env, "n2"), ledger.now_ms()
+    with env.pool.connection() as conn:
+        t = conn.execute("SELECT t_event FROM records WHERE seq = %s", (n1,)).fetchone()["t_event"].isoformat()
+    [f1, f2] = remember(env, *(ledger.record(FACT, i, {**line_of(i, "synthetic")["payload"], "created_ms": now, "seen": consent.pack(seen)}, now)
+                               for i, seen in (("f1", {consent.Used("note", n1, t, n1)}), ("f2", set()))))
+    first, second, bare, read = {"id": "f1", "line": "synthetic"}, {"id": "f2", "line": "synthetic"}, {"line": "synthetic"}, ["f2", now, now]
+    boxes = {                                                         # basis, source, cites, memory_reads, and what is known besides the step
+        "w1": ("about_me", "f1", [first], [], [n1, f1]), "w2": ("about_me", "f1 f2", [first, second], [read], [n1, f1, f2]), "w3": ("page", "synthetic", [bare], [], []),
+        "s1": ("about_me", "f1", [bare], [], []), "s2": ("about_me", "f1", [], [], []), "s3": ("about_me", "f1", {}, [], []), "s4": ("about_me", "f1 f2", [second], [read], [f2])}
+
+    def box(id: str, basis: str, source: str, cites, reads: list) -> dict:
+        x = step_of(id)
+        x["payload"].update(value="synthetic", basis=basis, source=source, cites=cites, memory_reads=reads)
+        return x
+    steps = dict(zip(boxes, remember(env, *(box(i, *x[:4]) for i, x in boxes.items()))))
+    env.project()
+    docs = {i: (errand.SOURCE, errand.DOC, i) for i in boxes}
+    short, unclear = [docs[i] for i in boxes if i.startswith("s")], (Gap(lineage.UNCLEAR),)
+    both, every = {SECRETARY, errand.SOURCE}, {SECRETARY, errand.SOURCE, NOTES}
+    ask = lambda c: (trace(c, docs.values()), pieces(c, docs.values()), *(affected(c, [n]) for n in (n1, n2, f2)))      # noqa: E731
+    for scope in ((), (every, every)):
+        x, rows, of_note, of_other, of_second = look(env, ask, *scope)
+        assert {i: [y.seq for y in x[d].inputs] for i, d in docs.items()} == {i: [*boxes[i][4], steps[i]] for i in boxes}
+        assert {d: x[d].gaps for d in docs.values()} == {d: unclear if d in short else () for d in docs.values()}
+        assert [i for i, d in docs.items() if x[d].within(every)] == ["w1", "w2", "w3"] and [i for i, d in docs.items() if x[d].within(both)] == ["w3"]
+        assert {(p.table, p.lineage.doc) for p in rows} == {(t, d) for t in ("search_docs", "chunks") for d in docs.values()} and all(p.span and p.lineage == x[p.lineage.doc] for p in rows)
+        assert {docs["w1"], docs["w2"]} <= set(of_note.made_from) and docs["w3"] not in of_note.made_from and not of_note.settled
+        assert of_note.unresolved == of_other.unresolved == dict.fromkeys(short, unclear) and {docs["w2"], docs["s4"]} <= set(of_second.made_from)
+    x, rows, of_note, *_ = look(env, ask, both, both)                 # the note is out of sight
+    assert [i for i, d in docs.items() if x[d].within(both)] == ["w3"] and all(x[d].gaps == unclear for d in short) and x[docs["w1"]].gaps == (Gap(lineage.HIDDEN, known=True),)
+    assert all(p.lineage == x[p.lineage.doc] for p in rows) and NOTES not in repr((x, rows)) and of_note == Affected()
 
 
 def test_a_message_whose_sources_have_an_older_shape_is_unclear_and_the_others_are_not(env):

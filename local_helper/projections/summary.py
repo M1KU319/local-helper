@@ -270,6 +270,12 @@ def _together(given: list[dict | None], unknown: str, *, timed: Iterable[int], r
                            gaps=[*(x for g in known for x in g["gaps"]), *([] if whole else [unknown])])
 
 
+def _frames(seg: dict) -> tuple[list[int], bool]:
+    """（一段里说得出来的帧，是不是全部）。那一列读不出来的（describe.flat）只剩第一帧：这一段是照它在总账里找到的（_SEGMENTS），这一小时那一行也可能记着它（seq）。"""
+    frames = describe.flat(seg["frame_seqs"])
+    return (describe.flat(seg["frame_seqs"][:1]) or [], False) if frames is None else (frames, True)
+
+
 @dataclass
 class Hour:
     source_id: str        # 整点从这儿起的第一段屏幕记录的来源；没有段：第一条备忘的来源。时区也是它的
@@ -298,14 +304,15 @@ class Hour:
     def left_out(self, most: int | None) -> list[int]:
         """只列最长的 most 段时没列的那几段，各帧的编号：给模型的只有一共几段没列。"""
         long = self._longest(most)
-        return sorted({x for s in self.segs if id(s) not in long for x in s["frame_seqs"]})
+        return sorted({x for s in self.segs if id(s) not in long for x in _frames(s)[0]})
 
     def inputs(self, given: list[dict | None]) -> dict:
-        """这一小时的资料是总账里的哪几版（describe.inputs）：各段的帧、各条备忘和它的录音、写各段描述时用的（given）。有备忘的另记 memo_prompt（describe.Stored）。"""
-        memos = [m["record_seq"] for m in self.memos]
-        out = _together(given, DESCRIBED, timed=[x for s in self.segs for x in s["frame_seqs"]], read=memos, files=[(m["record_seq"], m["audio_sha256"]) for m in self.memos],
+        """这一小时的资料是总账里的哪几版（describe.inputs）：各段的帧、各条备忘和它的录音、写各段描述时用的（given）。有备忘的另记 memo_prompt（describe.Stored）。
+        有一段的帧读不全（_frames）：说得出来的照记，这一小时说不全，别的可以是这段时间里的任何一版（SUMMED）。"""
+        memos, frames = [m["record_seq"] for m in self.memos], [_frames(s) for s in self.segs]
+        out = _together(given, DESCRIBED, timed=[x for f, _ in frames for x in f], read=memos, files=[(m["record_seq"], m["audio_sha256"]) for m in self.memos],
                         cut={m["record_seq"]: _spans(m["text"]) for m in self.memos if len(m["text"]) > MEMO_CHARS})
-        return {**out, **({"memo_prompt": [MEMO_VERSION, memos]} if memos else {})}
+        return {**out, **({"gaps": sorted({*out["gaps"], SUMMED})} if not all(whole for _, whole in frames) else {}), **({"memo_prompt": [MEMO_VERSION, memos]} if memos else {})}
 
     def lines(self, most: int | None = None) -> str:
         """每段一行：起止｜App｜窗口｜what｜details；没有记录满 5 分钟的空档单独一行。most：只列最长的几段，别的在末尾写一句有几段没列。"""

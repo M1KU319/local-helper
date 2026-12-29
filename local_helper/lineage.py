@@ -53,7 +53,7 @@ INDEXES = ("screen_segments", "screen_descriptions", "screen_summaries", "voice_
 # Why a lineage is not complete
 NOT_RECORDED = "not_recorded"      # the inputs were not recorded, or what was recorded cannot be used (describe.recorded, describe.possible, _framed, _names)
 FILE = "file"                      # a file that was read is no longer attached to the record it was read from
-USED = "used"                      # a memory names a segment, a summary or an errand it used, not every record behind it
+USED = "used"                      # a memory names a segment, a summary or an errand it used, not every record behind it, or an errand a number that can stand for one (_left_open)
 VERSION = "version"                # the record is known, but not which of its versions was read, or whether it was read at all
 UNCLEAR, LOST = "unclear", "lost"  # the assistant itself noted that it could not tell, or that a source was erased
 STALE = "stale"                    # an index row that is not known to hold the document as it is now
@@ -127,11 +127,15 @@ class Lineage:
 
 @dataclass(frozen=True)
 class Piece:
-    """One row of an index."""
+    """One row of an index.
+
+    span: which characters of the text that this index was given it holds: the title, a line break, and the body, or the body alone where there is no title. For search_docs
+    these are positions in that text as it is. For chunks they are positions in the same text without the white space at both ends (vectors.split_chunks strips it before
+    it cuts): text.strip()[slice(*span)], not text[slice(*span)]. None: an event, a row that is stale, or an index whose steps are not known."""
 
     table: str
     part: int                                # search_docs.seg, chunks.ordinal, events.event_id
-    span: tuple[int, int] | None             # which characters of the document's text it holds
+    span: tuple[int, int] | None
     text_sha256: str | None                  # the key of its vector in embed_cache
     made_by: str | None
     lineage: Lineage
@@ -257,6 +261,12 @@ def _is_own(doc: Doc) -> bool:
     return doc[0] == SECRETARY and doc[1] in REMEMBERED
 
 
+def _is_silent(r: dict) -> bool:
+    """The assistant wrote this record, and it is not one of those that say what they came from (REMEMBERED). consent.found_in calls it unclear too.
+    What he said to it (MESSAGE) comes from nobody else."""
+    return r["source_id"] in (SECRETARY, consent.GW_SOURCE) and r["kind"] not in (*REMEMBERED, MESSAGE)
+
+
 def _is_made(kind: str) -> bool:
     """Made from several records: an index row names only one of them."""
     return kind in BUCKET_DOCS or kind == errand.DOC
@@ -294,8 +304,12 @@ def _earlier_frames(why: str, start: datetime, end: datetime | None = None, sour
 def _framed(r: dict, process: dict, besides: Iterable[Gap] = ()) -> _Found:
     """The frames that the row of a segment, or of its description, names: of its source, within one ten minutes, in order of time, and the first gives the row its name
     (screen.segments). If they are not that, none of them counts. A number without a record is wrong as well: whoever sees the row sees every frame of its source. If they
-    do not reach from its start to its end, others are missing. Either way it can be any frame of its time. besides: what the row leaves open about other records."""
-    source, seqs = r["source_id"], r["frame_seqs"]
+    do not reach from its start to its end, others are missing. Either way it can be any frame of its time. besides: what the row leaves open about other records.
+    A column that is no list of numbers (describe.flat) names none either, and is not looked up."""
+    source, seqs = r["source_id"], describe.flat(r["frame_seqs"])
+    unknown = [Gap(NOT_RECORDED, (screen.FRAME,), source, start=r["t_start"], end=r["t_end"]), *besides]
+    if seqs is None:
+        return _Found(gaps=unknown, process=process)
 
     def left(records: dict[int, dict]) -> _Found | None:
         frames = [x for n in seqs if (x := records.get(n)) and x["kind"] == screen.FRAME and x["source_id"] == source]
@@ -304,7 +318,7 @@ def _framed(r: dict, process: dict, besides: Iterable[Gap] = ()) -> _Found:
                and order[-1][0] < screen.bucket_of(order[0][0]) + screen.BUCKET)
         if can and (order[0][0], order[-1][0]) == (r["t_start"], r["t_end"]):
             return None
-        return _Found(set(seqs) if can else set(), [Gap(NOT_RECORDED, (screen.FRAME,), source, start=r["t_start"], end=r["t_end"]), *besides], process)
+        return _Found(set(seqs) if can else set(), unknown, process)
     return _Found(set(seqs), list(besides), process, left=left)
 
 
@@ -419,17 +433,13 @@ def _whenever(told: Iterable[consent.Source]) -> set[consent.Source]:
     return {replace(s, since=0) if isinstance(s, consent.Used) else s for s in told}
 
 
-def _remembered(before: int, told: set[consent.Source], named: dict[int, dict], came: dict[int, set[consent.Source]]) -> _Found:
+def _remembered(before: int, told: set[consent.Source], named: dict[int, dict]) -> _Found:
     """One version of a remembered fact, a habit, a reminder, a message of the assistant, by its number: the sources it kept (consent.Source). named: the records that
     those name by number, as far as this caller sees them. If one is not what the assistant says it is, none of this can be relied on, and all of it is unclear.
-    came: the sources that those among them kept which the assistant remembered itself. It writes them down together with the one it used (consent.recalled), so with one of
-    them missing here, more can be: what is listed counts, and it is not all. That holds for every one that is listed, so a chain of them needs no walk.
     What it used is named as in the assistant's evidence: one number, which for a segment is only its first frame."""
     out, used = _Found(before=before), [s for s in told if isinstance(s, consent.Used)]
     if any(s.seq in named and not _fits(s, named[s.seq]) for s in used):
         told = {consent.UNCLEAR}
-    elif not _whenever(told) >= set().union(*(_whenever(came.get(s.seq, ())) for s in used)):
-        told = told | {consent.UNCLEAR}
     for s in told:
         match s:
             case consent.Used(kind=kind, seq=seq, t=t) if kind in LEVELS:
@@ -447,8 +457,10 @@ def _remembered(before: int, told: set[consent.Source], named: dict[int, dict], 
                     out.gaps.append(Gap(USED, (screen.FRAME, VIDEO), source, start=start, end=screen.bucket_of(start) + screen.BUCKET))
                     if kind == describe.DESCRIPTION:
                         out.gaps.append(_earlier_frames(USED, start, source=source))
-                elif kind == errand.DOC:
+                elif kind == errand.DOC or kind in errand.PARTS:
                     out.errands.append(Gap(USED, source=errand.SOURCE))
+                elif seq in named and _is_silent(named[seq]):
+                    out.gaps.append(Gap(UNCLEAR))
             case consent.Errand(id=i):
                 out.errands.append(Gap(USED, source=errand.SOURCE, ext_id=i))
             case consent.Memo(source=source, ext_id=ext_id):
@@ -466,15 +478,22 @@ def _remembered(before: int, told: set[consent.Source], named: dict[int, dict], 
 
 # ───────────── Forward ─────────────
 
+def _telling(conn: Connection, records: dict[int, dict], seqs: Iterable[int]) -> list[dict]:
+    """Those of these records that say themselves what they came from, with their content. One that was erased says nothing, and is not among them."""
+    own = sorted(n for n in seqs if n in records and _is_own((records[n]["source_id"], records[n]["kind"], "")))
+    return conn.execute(_OWN_AT, (own,)).fetchall() if own else []
+
+
 def _kept(conn: Connection, rows: Iterable[dict]) -> dict[int, _Found]:
     """What these versions of the assistant's own records say they came from, by their numbers. Names are looked up here. One this caller cannot
-    see becomes a gap without the name. One that is not there, where the caller would see it, leaves only its kind known."""
+    see becomes a gap without the name. One that is not there, where the caller would see it, leaves only its kind known.
+    This is the one proof for such a record, whoever names it: a document of its own, a row of an index, a line or a number in an errand (_errands).
+    If one came from another of them, by number or by name, it has to list what that one came from as well: consent.recalled and consent.given write both. With something
+    missing here, more can be: what is listed counts, and it is not all. That holds for every one that is listed, so a chain of them needs no walk."""
     told = {r["seq"]: _told(r) for r in rows}
     used = {s.seq for x in told.values() for s in x if isinstance(s, consent.Used) and s.seq is not None}
     named = {r["seq"]: r for r in conn.execute(_NAMED, (sorted(used),)).fetchall()} if used else {}
-    own = [n for n, r in named.items() if _is_own((r["source_id"], r["kind"], ""))]
-    came = {r["seq"]: _told(r) for r in conn.execute(_OWN_AT, (own,)).fetchall()} if own else {}
-    found = {n: _remembered(n, x, named, came) for n, x in told.items()}
+    found = {n: _remembered(n, x, named) for n, x in told.items()}
     turns = sorted(set().union(*(x.turns for x in found.values())))
     said = {(r["conversation_id"], r["turn"]): r["message_id"] for r in conn.execute(_SAID, _columns(turns, 2)).fetchall()} if turns else {}
     for x in found.values():
@@ -484,6 +503,7 @@ def _kept(conn: Connection, rows: Iterable[dict]) -> dict[int, _Found]:
     if names := sorted(set().union(*(x.records for x in found.values()))):
         for r in conn.execute(_VERSIONS, _columns(names, 3)).fetchall():
             versions.setdefault((r["source_id"], r["kind"], r["ext_id"]), []).append(r["seq"])
+            named[r["seq"]] = r
     errands = {g.ext_id for x in found.values() for g in x.errands}                       # None: the document of one, known by a number
     sources = {source for source, *_ in names} | ({errand.SOURCE} if errands else set())
     sight = {r["source_id"] for r in conn.execute(_IN_SIGHT, (sorted(sources),)).fetchall()} if sources else set()
@@ -501,7 +521,34 @@ def _kept(conn: Connection, rows: Iterable[dict]) -> dict[int, _Found]:
         x.gaps += [replace(g, ext_id=g.ext_id if g.ext_id in there else None) if errand.SOURCE in sight else Gap(HIDDEN, known=True) for g in x.errands]
         for t, gaps in x.summaries:
             x.gaps += gaps if t in whole else [Gap(HIDDEN)]       # a summary out of sight can still be made from records in sight: it stands for any of them
+    came = {r["seq"]: _whenever(_told(r)) for r in _telling(conn, named, set().union(*(x.seqs for x in found.values())))}
+    for n, x in found.items():
+        if not _whenever(told[n]) >= set().union(*(came.get(s, ()) for s in x.seqs)):
+            x.gaps.append(Gap(UNCLEAR))
     return found
+
+
+def _cited(conn: Connection, seqs: set[int]) -> dict[int, _Found]:
+    """What comes with each of these records for one that gives only its number (errand.recalled). One that the assistant remembered brings what it came from (_kept).
+    For any other the number is all there is, and where it does not tell what was read, that is a gap. Nothing is followed further."""
+    records = _versions(conn, seqs)
+    kept = _kept(conn, _telling(conn, records, seqs))
+    return {n: kept.get(n) or _Found(gaps=_left_open(records.get(n))) for n in seqs}
+
+
+def _left_open(r: dict | None) -> list[Gap]:
+    """What a bare number leaves open. A record that only holds what its source sent, a mail or a note, leaves nothing open."""
+    if r is None:                                                      # out of sight, or not there. It can have been made from a record in sight
+        return [Gap(HIDDEN)]
+    if _is_own((r["source_id"], r["kind"], "")):                       # erased, and what it came from with it
+        return [Gap(ERASED)]
+    if _is_silent(r):
+        return [Gap(UNCLEAR)]
+    if r["source_id"] == errand.SOURCE:                                # stands for the document of the errand, and so for everything that was written from
+        return [Gap(USED)]
+    if r["kind"] in NAMED_BY[summary.DAY]:                             # as well as itself, a segment, a description, a transcript, an hour or a day is found by it
+        return [Gap(USED, MATERIAL, start=r["t_event"] - ZONES, end=r["t_event"] + ZONES)]       # a day, and the hour before it
+    return []
 
 
 def _own(conn: Connection, docs: list[Doc]) -> dict[Doc, _Found]:
@@ -513,12 +560,12 @@ def _own(conn: Connection, docs: list[Doc]) -> dict[Doc, _Found]:
 def _errands(conn: Connection, ids: list[str]) -> dict[Doc, _Found]:
     """The documents of these errands: the records written into each one, and the remembered lines those were written from, with what these came from in turn
     (errand.recalled). A step names the versions the model was given. A line that it quotes with its times is the version of these times, and has to read like that:
-    where none does, one of the two is wrong, and nobody can tell which. Without times it is the one that was given, and where that is not recorded, any version
-    with this line. What all of them share was used, the rest may have been."""
+    where none does, one of the two is wrong, and nobody can tell which. The same with a number next to the line. Without either it is the one that was given, and where
+    that is not recorded, any version with this line. What all of them share was used, the rest may have been. A number alone is that record (_cited)."""
     heads = {(h["source_id"], h["kind"], h["ext_id"]): (h["seq"], {r["seq"]: errand.recalled(r) for r in h["records"]}) for h, _, _ in errand.docs(conn, ids)}
     names = sorted({k[0] for _, steps in heads.values() for versions, quotes, *_ in steps.values() for k in (*versions, *quotes)})
     lines = conn.execute(_LINES, (SECRETARY, [FACT, HABIT], SERVER, names)).fetchall() if names else []
-    kept = _kept(conn, lines)
+    kept = _kept(conn, lines) | _cited(conn, {n for _, steps in heads.values() for _, _, seqs, _ in steps.values() for n in seqs})
     key = {r["seq"]: [r["ext_id"], r["payload"].get("created_ms"), ledger.ms(r["t_event"])] for r in lines}
     # No such version: gone, or never there. For a caller who may not see what the assistant remembers, out of sight: it can have been made from a record in sight
     missing = Gap(LOST) if names and conn.execute(_IN_SIGHT, ([SECRETARY],)).fetchall() else Gap(HIDDEN)
@@ -526,15 +573,14 @@ def _errands(conn: Connection, ids: list[str]) -> dict[Doc, _Found]:
     for doc, (last, steps) in heads.items():
         x = out[doc] = _Found(set(steps), before=last)
         for n, (versions, quotes, seqs, whole) in steps.items():
-            x.seqs |= seqs
             x.gaps += [] if whole else [Gap(UNCLEAR)]
             before = [r for r in lines if r["seq"] < n]
             given = [{r["seq"] for r in before if key[r["seq"]] == k} for k in versions]
             quoted = []
-            for i, text, version in quotes:
-                same = {r["seq"] for r in before if (r["ext_id"], r["payload"].get("line")) == (i, text)}
+            for i, text, version, seq in quotes:
+                same = {r["seq"] for r in before if (r["ext_id"], r["payload"].get("line")) == (i, text) and seq in (None, r["seq"])}
                 quoted.append({m for m in same if key[m] == version} if version else same.intersection(set().union(*given)) or same)
-            for one_of in (*given, *quoted):
+            for one_of in (*given, *quoted, *({m} for m in seqs)):
                 if one_of:
                     each = [kept[m].seqs | {m} for m in one_of]
                     x.seqs |= set.intersection(*each)
