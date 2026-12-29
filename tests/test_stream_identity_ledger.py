@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from conftest import DSN
 from test_collector_contract import bookmark, collector, decide, entry, kept, of_status, rows
-from test_stream_identity import DAY, OTHER, SOURCE, T, clear, collect, counts, item, library, sql, start
+from test_stream_identity import DAY, OTHER, SOURCE, A, B, T, clear, collect, counts, item, left, library, reuse, sql, start
 
 from collectors.streams import Found, Pending, open_stream
 from local_helper import auth, authorization, cli, erase, ingest
@@ -247,6 +247,66 @@ def test_a_library_that_returns_is_checked_at_the_position_it_was_left_at(env, o
         assert e.value.ask is None and items(env) == want and positions(env) == {"history": 1}
         assert counts(collect(env.w, b)) == (0, 0, 0)                              # the current library goes on
     assert counts(start(owner, env.w, library(a, old, "first"))) == (0, 1, 0) and items(env) == want
+
+
+@pytest.mark.parametrize("every, changed", [(False, 3), (True, 3), (True, 2)], ids=["the last row", "every row", "a row before the last"])
+def test_an_interrupted_replay_is_still_checked_at_the_old_position(env, owner, tmp_path, every, changed):
+    """A is back and one row of its replay is stored. Before, that page replaced the position A was left at, and the reused number became a version."""
+    a, b = library(tmp_path / "a", A, "a1", "a2", "a3", marks=("m1",)), library(tmp_path / "b", B, "b1")
+    start(owner, env.w, a, every=every)
+    collect(env.w, b)
+    assert counts(start(owner, env.w, a, page=1, every=every)) == (0, 1, 0) and positions(env) == {"history": 1}
+    good, before = a.read_bytes(), rows(env, SOURCE)
+    assert len(before) == 4 and left(bookmark(env, SOURCE)) == [3]
+    reuse(a, changed)
+    for _ in range(2):
+        with pytest.raises(Pending, match="编号却重新用过") as e:
+            collect(env.w, a, every=every)
+        assert e.value.ask is None and rows(env, SOURCE) == before and positions(env) == {"history": 1} and left(bookmark(env, SOURCE)) == [3]
+    assert [("history 整个停住了" in x, "编号却重新用过" in x) for x in of_status(env, SOURCE)["stuck"]] == [(True, True)]
+    assert counts(collect(env.w, a, stream="bookmarks")) == (1, 0, 0)              # the other stream goes on
+
+    a.write_bytes(good)
+    before = rows(env, SOURCE)
+    assert counts(collect(env.w, a, every=every)) == (0, 2, 0) and rows(env, SOURCE) == before and positions(env) == {"history": 3, "bookmarks": 1}
+    assert left(bookmark(env, SOURCE)) == [] and left(bookmark(env, SOURCE), B) == [1] and of_status(env, SOURCE)["stuck"] == []
+
+
+@pytest.mark.parametrize("changed", [1, 3, None], ids=["the replay's position", "the first position", "unchanged"])
+def test_a_library_that_is_left_again_before_its_replay_caught_up(env, owner, tmp_path, changed):
+    a, b = library(tmp_path / "a", A, "a1", "a2", "a3"), library(tmp_path / "b", B, "b1")
+    start(owner, env.w, a)
+    collect(env.w, b)
+    before = rows(env, SOURCE)
+    for _ in range(2):
+        assert counts(start(owner, env.w, a, page=1)) == (0, 1, 0) and left(bookmark(env, SOURCE)) == [3]
+        assert counts(start(owner, env.w, b)) == (0, 1, 0) and left(bookmark(env, SOURCE)) == [1, 3]
+    if changed:
+        reuse(a, changed)
+        with pytest.raises(Pending, match="编号却重新用过") as e:
+            collect(env.w, a)
+        assert e.value.ask is None and counts(collect(env.w, b)) == (0, 0, 0) and left(bookmark(env, SOURCE)) == [1, 3]
+    else:
+        sql(a, f"INSERT INTO history (t, title) VALUES ({T + 180_000}, 'a4')")
+        assert counts(start(owner, env.w, a, land=True)) == (0, 1, 0) and left(bookmark(env, SOURCE)) == [3]
+        assert counts(collect(env.w, a, land=True)) == (0, 2, 0) and left(bookmark(env, SOURCE)) == []
+        assert rows(env, SOURCE) == before and counts(collect(env.w, a, land=True)) == (1, 0, 0) and positions(env) == {"history": 4}
+        return
+    assert rows(env, SOURCE) == before
+
+
+def test_two_writers_during_a_replay(env, owner, tmp_path):
+    a, b = library(tmp_path / "a", A, "a1", "a2", "a3"), library(tmp_path / "b", B, "b1")
+    start(owner, env.w, a)
+    collect(env.w, b)
+    start(owner, env.w, a, page=1)
+    before = rows(env, SOURCE)
+    with pytest.raises(Pending, match="别的进程"):                                  # it would have caught up, the other one stored less
+        collect(overtaken(env, lambda: collect(env.w, a, page=1)), a)
+    assert positions(env) == {"history": 2} and left(bookmark(env, SOURCE)) == [3] and rows(env, SOURCE) == before
+    with pytest.raises(Pending, match="别的进程"):                                  # one that was opened in A before the library changed
+        collect(overtaken(env, lambda: start(owner, env.w, b)), a)
+    assert positions(env) == {"history": 1} and left(bookmark(env, SOURCE)) == [2, 3] and rows(env, SOURCE) == before
 
 
 def test_two_streams_with_one_kind_and_the_same_numbers(env, owner, tmp_path):

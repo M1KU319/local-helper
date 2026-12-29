@@ -8,7 +8,8 @@
              device   谁在写：令牌算出来的。换了设备、重新配对过都对不上
              account  哪个账户：令牌和账户一起算的，只有同一个令牌才比得出
              library  位置是哪一个库里的
-             past     以前用过的库，和离开时的位置：它再回来，先拿那个位置核对
+             past     以前用过的库，和离开时的位置：它再回来，先拿那个位置核对。回来以后从头收，这一份不跟着新的位置走：
+                      存的位置和它一模一样了才去掉，在那以前每次打开都再核对。没走到又换走，两个位置都留着（写成一列）
              conditional   true：这一项只能带着条件换。旧采集器不带条件，要改它、去掉它，服务器整批不收
              confirmed_by_owner   本人的确认，只有 local-helper confirm 写得进去，这里用过就去掉
 
@@ -57,20 +58,27 @@ class Found:
       account   上游给账户的固定编号，不是显示的名字、邮箱别名。没有账户这回事的来源写一个固定的词。
       library   建库时就定下、以后不变的东西（建库时间、库的 UUID）。重建一次就要不一样。
       ids_hold  给它这个库上次的位置，回答那个位置以前的编号现在指的还是不是原来那几行：True、False，None 是看不出来。还没有位置：True。
-                以前用过的库又回来了，给的是离开它时的位置，没有 stuck、down、lost。"""
+                以前用过的库又回来了，给的是离开它时的位置，没有 stuck、down、lost；从头收到那里以前，每次打开现在的、离开时的各问一次。"""
     account: str | None
     library: str | None
     ids_hold: Callable[[dict], bool | None]
 
 
 class Stream:
-    """认好了的一条流。state：采集器自己的位置，stuck、down、lost 也在里面，随便改；新的流、新的库是从头。这一轮读成了，由采集器去掉 down。"""
+    """认好了的一条流。state：采集器自己的位置，stuck、down、lost 也在里面，随便改；新的流、新的库是从头。这一轮读成了，由采集器去掉 down。
+    unreached：这个库回来以后从头收，以前离开它时的位置里还没走到的。哪个在前哪个在后，只有采集器知道。"""
 
     def __init__(self, client: Client, source: str, name: str, ours: dict, state: dict, kept: str, admit: Callable[[dict, bool], None] | None = None):
         self.client, self.source, self.name, self.state = client, source, name, copy.deepcopy(state)
         self._ours, self._scope = ours, _digest([ours["library"], name]) + ":"
         self._kept = kept                               # 服务器上这一项该是什么样（_entry），一个字都不能变。state 是另抄的一份
         self._admit = admit                             # 还没有位置：凭什么能开始，每次送以前照那时的书签重看
+        self._unreached = [p for p in _left_at(ours["past"], ours["library"]) if p]         # 空的位置什么都没收过，没有要核对的
+
+    @property
+    def unreached(self) -> list[dict]:
+        """采集器让一页正好停在这样一个位置上，save 就去掉它。越过去了的一直留着、一直核对：没有一样东西能证明它不用了。"""
+        return copy.deepcopy(self._unreached)
 
     def ext_id(self, native: str | int) -> str:
         """这一条在库里的编号 → ext_id。哪一个库、哪一条流都算在前一半里：两条流的 1 号，kind 一样也是两条。"""
@@ -84,9 +92,11 @@ class Stream:
             raise ValueError(f"这几个键归 streams.py 管：{sorted(clash)}")
         if any(r["source"] != self.source or not str(r.get("ext_id")).startswith(self._scope) for r in records):
             raise ValueError("记录的 source、ext_id 要用这条流的")
-        entry = _stored({**self._ours, **state})
+        here = _json(_stored(_position(state)))
+        unreached = [p for p in self._unreached if _json(p) != here]                        # 一模一样：以后核对现在的位置，就是核对它
+        entry = _stored({**self._ours, "past": _with_left(self._ours["past"], self._ours["library"], unreached), **state})
         receipt = _put(self.client, self.source, self.name, self._kept, entry, records, blobs, self._admit)
-        self._kept, self._admit, self.state = _entry({self.name: entry}, self.name), None, state
+        self._kept, self._admit, self._unreached, self.state = _entry({self.name: entry}, self.name), None, unreached, state
         return receipt
 
 
@@ -107,7 +117,27 @@ def _read(client: Client, source: str) -> tuple[dict, str, bool]:
 
 def _entry(cursor: dict, name: str) -> str:
     """书签里这条流的那一项，写成 JSON 来比：Python 的 == 把 true 当成 1，也分不出写着 null 和没有这一项。服务器的版本一变，这里也看得出变没变。"""
-    return json.dumps({k: v for k, v in cursor.items() if k == name}, sort_keys=True)
+    return _json({k: v for k, v in cursor.items() if k == name})
+
+
+def _json(of: dict) -> str:
+    return json.dumps(of, sort_keys=True)
+
+
+def _position(state: dict) -> dict:
+    """只留位置：stuck、down、lost 说的是那一刻，留在 past 里 status 会当成现在的。"""
+    return {k: v for k, v in state.items() if k not in ("stuck", "down", "lost")}
+
+
+def _left_at(past: dict, library: str) -> list[dict]:
+    """past 里离开这个库时的位置。一个的写成它自己，几个的写成一列。"""
+    at = past.get(library, [])
+    return at if isinstance(at, list) else [at]
+
+
+def _with_left(past: dict, library: str, at: list[dict]) -> dict:
+    """past 里这个库的位置换成 at，空的就去掉这个库。"""
+    return {k: v for k, v in past.items() if k != library} | ({library: at[0] if len(at) == 1 else at} if at else {})
 
 
 def _stored(entry: dict) -> dict:
@@ -207,8 +237,9 @@ def open_stream(client: Client, source: str, name: str, found: Found, today: str
 
     if library == old:
         proven(state, "库说是上次那一个")
-    elif library in past:
-        proven(past[library], "库说是以前用过的那一个")
+    for position in _left_at(past, library):                                    # 正从头再收的也在内：现在的位置只说得了收到这里的
+        proven(position, "库说是以前用过的那一个")
+    if library != old and library in past:
         confirmed("library", "以前用过的库又回来了：从备份恢复过，或者两个库在用同一个来源。就用它、从头再收一遍才确认")
     for claim in others:
         confirmed(claim, f"本人确认过一件（{claim}），不是给这里这一次的：多半是让别的来写这条流。让它写，这里停着就好；还是由这里写，才确认")
@@ -219,6 +250,7 @@ def open_stream(client: Client, source: str, name: str, found: Found, today: str
     lost = {"n": lost.get("n", 0) + len(stuck), "day": today,
             "last": max(stuck, key=lambda i: (len(i), i), default=lost.get("last", 0)),
             "why": "换了一个库：旧库里没搬成的都丢了，上次以后才有的有几个数不出来"}
-    left = {k: v for k, v in state.items() if k not in ("stuck", "down", "lost")}       # 只留位置：这三样 status 会当成现在的
-    past = {k: v for k, v in {**past, old: left}.items() if k != library}
+    # 离开的库：再上一次离开时的位置没走到，就和现在的一起留着。哪个包得住哪个，从这里比不出来
+    before, left = _left_at(past, old), _position(state)
+    past = _with_left(past, old, [*before, left] if left or not before else before)
     return Stream(client, source, name, {**identity, "past": past}, {"lost": lost}, seen)

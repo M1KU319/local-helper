@@ -59,23 +59,35 @@ def sql(path: Path, *statements: str) -> None:
 
 
 def collect(client: Client, path: Path, source: str = SOURCE, stream: str = "history", *, account: str | None = "account-1",
-            meanwhile=lambda: None) -> dict:
-    """A small collector: opens the stream, reads what follows the position, delivers it. `meanwhile` runs between the two."""
+            meanwhile=lambda: None, page: int = -1, every: bool = False, land: bool = False) -> dict:
+    """A small collector: opens the stream, reads what follows the position, delivers it. `meanwhile` runs between the two.
+    page: at most so many rows, as if the run was interrupted there. every: the position also proves every row before it, not only the one it stands on.
+    land: the page ends where the library was left before, if it would run past that."""
     db = sqlite3.connect(path)
     try:
+        def seen(n: int) -> str:
+            return hashlib.sha256(repr(db.execute(f"SELECT id, t FROM {stream} WHERE id <= ? ORDER BY id", (n,)).fetchall()).encode()).hexdigest()
+
         def ids_hold(state: dict) -> bool | None:
             if "id" not in state:
                 return True
+            if "seen" in state:
+                return seen(state["id"]) == state["seen"]
             row = db.execute(f"SELECT t FROM {stream} WHERE id = ?", (state["id"],)).fetchone()
             return None if row is None else row[0] == state["t"]
 
         born = db.execute("SELECT born FROM meta").fetchone()[0]
         s = open_stream(client, source, stream, Found(account, born, ids_hold), DAY)
-        rows = db.execute(f"SELECT id, t, title FROM {stream} WHERE id > ? ORDER BY id", (s.state.get("id", 0),)).fetchall()
+        done = s.state.get("id", 0)
+        rows = db.execute(f"SELECT id, t, title FROM {stream} WHERE id > ? ORDER BY id LIMIT ?", (done, page)).fetchall()
+        if land and (stops := [p["id"] for p in s.unreached if p["id"] > done]):
+            rows = [r for r in rows if r[0] <= min(stops)]
         meanwhile()
         records = [{"source": source, "kind": f"browser.{stream}", "ext_id": s.ext_id(i), "t_event_ms": t, "t_captured_ms": t,
                     "payload": {"title": title}} for i, t, title in rows]
         state = {k: v for k, v in s.state.items() if k != "down"} | ({"id": rows[-1][0], "t": rows[-1][1]} if rows else {})
+        if every and "id" in state:
+            state["seen"] = seen(state["id"])
         return s.save(records, state)
     finally:
         db.close()
@@ -965,6 +977,198 @@ def test_a_library_that_returns_is_checked_at_the_position_it_was_left_at(ledger
     pending(ledger, c, a, why, told=True)
     assert ledger.items() == want and counts(collect(c, b, stream="bookmarks")) == (1, 0, 0)
     assert counts(collect(c, b)) == (0, 0, 0) and "down" not in ledger.cursors[SOURCE]["history"]      # the current library goes on
+
+
+A, B = "2026-01-01", "2026-06-01"
+
+
+def left(cursor: dict, born: str = A) -> list[int]:
+    """The positions of this library that its replay has not reached yet, or where it was left if another one is in use."""
+    at = cursor["history"]["past"].get(hashlib.sha256(born.encode()).hexdigest()[:16], [])
+    return sorted(p["id"] for p in (at if isinstance(at, list) else [at]))
+
+
+def returned(ledger: Ledger, c: Client, tmp_path: Path, **first) -> tuple[Path, Path, dict]:
+    """A was read through row 3, then B. A is back, the owner confirmed it, and the first run of its replay is stored. `first`: how that run reads.
+    Returns both libraries and the items, which the replay must not change."""
+    a, b = library(tmp_path / "a", A, "a1", "a2", "a3", marks=("m1",)), library(tmp_path / "b", B, "b1")
+    start(ledger.confirm, c, a, every=first.get("every", False))
+    assert counts(collect(c, b)) == (1, 0, 0) and left(ledger.cursors[SOURCE]) == [3]
+    rows = ledger.items()
+    assert counts(start(ledger.confirm, c, a, **first)) == (0, first.get("page", 3), 0) and ledger.items() == rows
+    return a, b, rows
+
+
+REUSED = ("DELETE FROM history WHERE id = {0}", "INSERT INTO history VALUES ({0}, %d, 'another event')" % (T + 10**9))
+
+
+def reuse(path: Path, native: int) -> None:
+    sql(path, *(s.format(native) for s in REUSED))
+
+
+@pytest.mark.parametrize("page", [1, 2])
+@pytest.mark.parametrize("every, change, why", [
+    (False, 3, "编号却重新用过"),                                                   # the row the library was left at
+    (True, 3, "编号却重新用过"),
+    (True, 2, "编号却重新用过"),                                                    # only a collector that proves every row can see this one
+    (False, None, "看不出"),                                                       # the row is gone
+], ids=["the last row", "every row", "a row before the last", "cannot tell"])
+def test_an_interrupted_replay_is_still_checked_at_the_old_position(ledger, tmp_path, page, every, change, why):
+    """The first page says nothing about the rows after it. Before, it replaced the only position that did."""
+    c = ledger.client()
+    a, _, rows = returned(ledger, c, tmp_path, page=page, every=every)
+    assert at(ledger)[SOURCE]["history"] == page and left(ledger.cursors[SOURCE]) == [3]
+    good = a.read_bytes()
+    sql(a, "DELETE FROM history WHERE id = 3") if change is None else reuse(a, change)
+    sql(a, f"INSERT INTO history (id, t, title) VALUES (9, {T}, 'after')")
+    for _ in range(2):
+        pending(ledger, c, a, why, told=True, every=every)                         # not a question: no answer replaces the proof
+    assert ledger.items() == rows and left(ledger.cursors[SOURCE]) == [3]
+    assert counts(collect(c, a, stream="bookmarks")) == (1, 0, 0)                  # the other stream goes on
+
+    a.write_bytes(good)                                                            # the right copy is back: it goes on where it stood, and nothing is new
+    rows = ledger.items()
+    assert counts(collect(c, a, every=every)) == (0, 3 - page, 0) and ledger.items() == rows
+    assert at(ledger)[SOURCE]["history"] == 3 and left(ledger.cursors[SOURCE]) == [] and left(ledger.cursors[SOURCE], B) == [1] and "down" not in ledger.cursors[SOURCE]["history"]
+
+
+def test_a_replay_that_stored_nothing_yet_is_checked_as_well(ledger, tmp_path):
+    c = ledger.client()
+    a, b, rows = returned(ledger, c, tmp_path, page=0)
+    assert "id" not in ledger.cursors[SOURCE]["history"] and left(ledger.cursors[SOURCE]) == [3]
+    reuse(a, 3)
+    with pytest.raises(Pending, match="编号却重新用过"):
+        collect(c, a)
+    assert ledger.items() == rows
+    assert counts(start(ledger.confirm, c, b)) == (0, 1, 0) and left(ledger.cursors[SOURCE]) == [3]       # an empty position adds nothing to what A was left at
+
+
+@pytest.mark.parametrize("changed", [1, 3, None], ids=["the replay's position", "the first position", "unchanged"])
+def test_a_library_that_is_left_again_before_its_replay_caught_up(ledger, tmp_path, changed):
+    """Which position lies further cannot be seen from here, so both stay."""
+    c = ledger.client()
+    a, b, rows = returned(ledger, c, tmp_path, page=1)
+    for _ in range(3):                                                             # the same interruption again and again does not add up
+        assert counts(start(ledger.confirm, c, b)) == (0, 1, 0) and left(ledger.cursors[SOURCE]) == [1, 3]
+        assert counts(start(ledger.confirm, c, a, page=1)) == (0, 1, 0) and left(ledger.cursors[SOURCE]) == [3]
+    start(ledger.confirm, c, b)
+    if changed:
+        reuse(a, changed)
+        pending(ledger, c, a, "编号却重新用过", told=True)
+        assert ledger.items() == rows and counts(collect(c, b)) == (0, 0, 0)
+        return
+    ledger.confirm(*pending(ledger, c, a, "以前用过的库又回来了", told=True, claim="library"))
+    assert [counts(collect(c, a, land=True)) for _ in range(3)] == [(0, 1, 0), (0, 2, 0), (0, 0, 0)]
+    assert left(ledger.cursors[SOURCE]) == [] and ledger.items() == rows
+    start(ledger.confirm, c, b)
+    assert left(ledger.cursors[SOURCE]) == [3]                                                     # one complete replay: one position
+
+
+@pytest.mark.parametrize("changed", [3, 5])
+def test_a_replay_that_ran_past_the_old_position_keeps_both(ledger, tmp_path, changed):
+    """A was used in the meantime, and this collector does not end a page at row 3. Nothing proves that 5 covers 3, so 3 is checked as before."""
+    c, a, b = ledger.client(), library(tmp_path / "a", A, "a1", "a2", "a3"), library(tmp_path / "b", B, "b1")
+    start(ledger.confirm, c, a)
+    collect(c, b)
+    sql(a, *(f"INSERT INTO history (t, title) VALUES ({T + n * 60_000}, 'a{n}')" for n in (4, 5)))
+    assert counts(start(ledger.confirm, c, a)) == (2, 3, 0) and at(ledger) == {SOURCE: {"history": 5}} and left(ledger.cursors[SOURCE]) == [3]
+    good, rows = a.read_bytes(), ledger.items()
+    reuse(a, changed)
+    pending(ledger, c, a, "编号却重新用过", told=True)
+    a.write_bytes(good)
+    assert counts(collect(c, a)) == (0, 0, 0)
+    start(ledger.confirm, c, b)
+    assert left(ledger.cursors[SOURCE]) == [3, 5]
+    reuse(a, changed)
+    pending(ledger, c, a, "编号却重新用过", told=True)
+    assert ledger.items() == rows
+
+
+def test_a_page_that_ends_at_the_old_position_proves_that_the_replay_is_there(ledger, tmp_path):
+    """From then on the stream's own position is the check. The browser may drop old visits again, as before the change of libraries."""
+    c, a, b = ledger.client(), library(tmp_path / "a", A, "a1", "a2", "a3"), library(tmp_path / "b", B, "b1")
+    start(ledger.confirm, c, a)
+    collect(c, b)
+    sql(a, *(f"INSERT INTO history (t, title) VALUES ({T + n * 60_000}, 'a{n}')" for n in (4, 5)))
+    assert counts(start(ledger.confirm, c, a, land=True)) == (0, 3, 0) and at(ledger) == {SOURCE: {"history": 3}} and left(ledger.cursors[SOURCE]) == []
+    assert counts(collect(c, a, land=True)) == (2, 0, 0) and at(ledger) == {SOURCE: {"history": 5}}
+    sql(a, "DELETE FROM history WHERE id <= 3", f"INSERT INTO history (t, title) VALUES ({T + 360_000}, 'a6')")
+    assert counts(collect(c, a)) == (1, 0, 0) and ledger.items() == {**{item(A, n): [f"a{n}"] for n in range(1, 7)}, item(B, 1): ["b1"]}
+
+
+def test_an_edited_row_in_a_replay_is_a_version(ledger, tmp_path):
+    """The number still means the same visit, so the check does not stop it: only its title was corrected."""
+    c = ledger.client()
+    a, _, rows = returned(ledger, c, tmp_path, page=1)
+    sql(a, "UPDATE history SET title = 'a2, corrected' WHERE id = 2")
+    assert counts(collect(c, a)) == (1, 1, 0) and ledger.items() == {**rows, item(A, 2): ["a2", "a2, corrected"]} and left(ledger.cursors[SOURCE]) == []
+
+
+def test_two_writers_during_a_replay(ledger, tmp_path):
+    """The one that lost neither moves the position nor decides what is still to be checked."""
+    c, other = ledger.client(), ledger.client("device-b")
+    a, b, rows = returned(ledger, c, tmp_path, page=1)
+    with pytest.raises(Pending, match="别的进程"):                                  # it would have caught up, the other one stored less
+        collect(c, a, **before_the_batch(ledger, lambda: collect(c, a, page=1)))
+    assert at(ledger)[SOURCE]["history"] == 2 and left(ledger.cursors[SOURCE]) == [3]
+    ask = pending(ledger, other, a, "另一台设备", claim="device")
+    good = a.read_bytes()
+    reuse(a, 3)
+    ledger.confirm(*ask)
+    pending(ledger, other, a, "编号却重新用过")                                     # handed over: the other device gets the check as well
+    a.write_bytes(good)
+    assert counts(collect(other, a)) == (0, 1, 0) and left(ledger.cursors[SOURCE]) == [] and ledger.items() == rows
+    with pytest.raises(Pending, match="别的进程"):                                  # one that was opened in A before the library changed
+        collect(other, a, meanwhile=lambda: start(ledger.confirm, other, b))
+    assert at(ledger)[SOURCE]["history"] == 1 and left(ledger.cursors[SOURCE]) == [3] and ledger.items() == rows
+
+
+def test_a_position_is_given_up_only_when_the_batch_is_stored(ledger, tmp_path):
+    c = ledger.client()
+    returned(ledger, c, tmp_path, page=1)
+    s = open_stream(c, SOURCE, "history", Found("account-1", A, lambda _: True), DAY)
+    old = s.unreached
+    assert old == [{"id": 3, "t": T + 120_000}]
+    s.unreached.clear()                                                            # a copy
+    ledger.fails = True
+    with pytest.raises(UploadError):
+        s.save([], {**s.state, **old[0]})
+    ledger.fails = False
+    s.save([], {**s.state, "id": 2, "t": T + 60_000})
+    assert s.unreached == old and left(ledger.cursors[SOURCE]) == [3]
+    s.save([], {**s.state, **old[0], "stuck": {"2": "why"}})                       # what is stuck there is not part of the position
+    assert s.unreached == [] and left(ledger.cursors[SOURCE]) == []
+
+
+@pytest.mark.parametrize("old, near, same", [
+    ({"id": 1}, {"id": True}, {"id": 1}), ({"page": "c", "n": [1]}, {"page": "c", "n": [1.0]}, {"n": [1], "page": "c"}),
+    ({"at": 1e16}, {"at": 1e15}, {"at": 1e16}), ({"id": 1, "x": None}, {"id": 1}, {"id": 1, "x": None}), ({"page": "z9"}, {"page": "a1"}, {"page": "z9"}),
+], ids=["true", "nested", "exponent", "null", "no order"])
+def test_only_the_same_position_is_the_old_position(ledger, tmp_path, old, near, same):
+    """The position belongs to the collector. Nothing here knows which one is further, so nothing is compared but equality, as JSON."""
+    c, asked = ledger.client(), []
+    start(ledger.confirm, c, library(tmp_path / "f", "2025-01-01", "f1"))
+    opened = lambda born: open_stream(c, SOURCE, "history", Found("account-1", born, lambda p: asked.append(p) or True), DAY)
+    opened(A).save([], old)
+    opened(B).save([], {"id": 7})
+    with pytest.raises(Pending) as e:
+        opened(A)
+    ledger.confirm(*e.value.ask)
+    opened(A).save([], near)
+    asked.clear()
+    s = opened(A)
+    assert [json.dumps(p) for p in asked] == [json.dumps(p) for p in (near, streams._stored(old))] and len(s.unreached) == 1
+    s.save([], same)
+    asked.clear()
+    assert opened(A).unreached == [] and len(asked) == 1
+
+
+def test_an_empty_library_that_returns_has_nothing_to_catch_up_with(ledger, tmp_path):
+    c, a, b = ledger.client(), library(tmp_path / "a", A), library(tmp_path / "b", B, "b1")
+    start(ledger.confirm, c, a)
+    collect(c, b)
+    sql(a, f"INSERT INTO history (t, title) VALUES ({T}, 'a1')")
+    assert counts(start(ledger.confirm, c, a)) == (1, 0, 0) and list(ledger.cursors[SOURCE]["history"]["past"].values()) == [{"id": 1, "t": T}]
 
 
 def test_two_streams_with_one_kind_and_the_same_numbers(ledger, tmp_path):
