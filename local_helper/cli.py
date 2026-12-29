@@ -19,6 +19,7 @@
                                           不发、不留底
   local-helper turns [-c 对话]              看秘书网关的留底：每一轮发给云端的全文、拦下的、回答
   local-helper secretary …                  秘书 App 的入口：pair、devices、revoke、reset-keys、push-test、remind、consent（docs/秘书后台.md）
+  local-helper backup …                     受保护备份与校验：create、verify、inspect、recover（docs/backup-inventory.md；须显式指定目的地）
   local-helper erase …                      彻底删除一段时间、一个 App、一个对话、秘书记住的一条、办的一件事；只删图的规则（docs/删除.md）。默认只预演
 """
 
@@ -196,6 +197,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["secretary"]:                 # 自己的一套子命令和帮助：local-helper secretary -h
         from .secretary import cli as secretary_cli
         return secretary_cli.main(argv[1:])
+    if argv[:1] == ["backup"]:                    # 受保护备份与校验：local-helper backup -h
+        from . import backup as backup_cli
+        return backup_cli.cli_main(argv[1:], volume_probe=backup_cli.host_volume_probe())
     ap = argparse.ArgumentParser(prog="local-helper", description="个人数据记录系统")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate")
@@ -253,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--full", action="store_true", help="每一轮的全部字段（含外发全文、代号对照、给本地模型的资料）")
     sub.add_parser("secretary", help="秘书 App 的入口：local-helper secretary -h")
+    sub.add_parser("backup", help="受保护备份与校验：local-helper backup -h（须显式指定目的地）")
     p = sub.add_parser("erase", help="彻底删除、只删图（docs/删除.md）；不加 --execute 只预演")
     es = p.add_subparsers(dest="what", required=True)
     q = es.add_parser("range", help="删一段时间（可以再限定来源、App）")

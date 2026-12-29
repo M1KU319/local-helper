@@ -1,0 +1,169 @@
+"""What a backup reads from PostgreSQL itself (Refs #22): the views, functions and triggers of migration 036, and the dictionary's copy.
+
+Only on the disposable test database of testdb.py. Whatever a test changes there, tables and views included, happens in one transaction
+that is rolled back: testdb.fresh compares only the schema public, so a changed public_visible would stay for the tests after it.
+test_backup.py holds the same rules without a database.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+import psycopg
+import pytest
+import testdb
+from psycopg.rows import dict_row
+from testdb import DSN
+
+from local_helper import authorization, backup, handfile
+
+STOP = "CREATE TRIGGER permissions_append_only BEFORE {when} ON permissions FOR EACH STATEMENT {only} EXECUTE FUNCTION decisions_append_only()"
+DROP = "DROP TRIGGER permissions_append_only ON permissions"
+GONE, EXTRA, ALTERED = "MISSING_INVENTORY_VIEW", "UNKNOWN_INVENTORY_VIEW", "AUTHORIZATION_GUARD_MISMATCH"
+
+
+def captured(*changes: str) -> backup.DatabaseSnapshot:
+    """What the provider reads after these statements, which are then undone."""
+    with psycopg.connect(DSN, row_factory=dict_row) as conn, conn.transaction(force_rollback=True):
+        for statement in changes:
+            conn.execute(statement)
+        return backup.PostgresSnapshotProvider(DSN)._read_snapshot(conn, datetime.now(timezone.utc))
+
+
+class Desk:
+    """An empty archive, five hand-edited files and a destination. The database is the only real thing here."""
+
+    def __init__(self, root: Path):
+        self.root, self.dest = root, root / "destination"
+        for folder in ("archive", "docs", "repo", "destination"):
+            (root / folder).mkdir()
+        self.files = {slot: root / "docs" / f"{slot}.md" for slot, _, _ in backup.HANDFILE_SLOTS}
+        for slot in ("about_me", "habits", "dictionary"):
+            self.write(slot, 0)
+        self.common = dict(destination=self.dest, sources=backup.BackupSources(root / "archive", self.files), repo_root=root / "repo", min_overhead_bytes=4096,
+                           protection=backup.ProtectionConfig(volume_probe=lambda _: backup.VolumeEncryptionStatus(True, "synthetic")))
+
+    def write(self, slot: str, version: int) -> None:
+        self.files[slot].write_text(f"# synthetic\n\n{handfile.mark(version)}\n", encoding="utf-8")
+        os.utime(self.files[slot], (1, 1))
+
+    def run(self, backup_id: str, snapshot: backup.DatabaseSnapshot) -> backup.BackupReport:
+        """Everything a backup does with this snapshot, except that the dump is a stand-in."""
+        class Provider:
+            def capture(self, prepare, consume_dump):
+                prepare(snapshot)
+                consume_dump(io.BytesIO(b"synthetic dump"))
+                return snapshot
+        return backup.create_backup(backup_id=backup_id, snapshot_provider=Provider(), **self.common)
+
+    def current(self) -> tuple[bool, str | None]:
+        report = backup.verify_backup(self.dest, repo_root=self.root / "repo")
+        return report.ok, report.backup_id
+
+    def content(self) -> dict[str, bytes]:
+        return {str(p.relative_to(self.dest)): p.read_bytes() for p in sorted(self.dest.rglob("*")) if p.is_file() and p.name != ".lock" and "failed" not in p.parts}
+
+
+@pytest.fixture()
+def desk(tmp_path):
+    testdb.fresh(DSN)
+    return Desk(tmp_path)
+
+
+def test_a_migrated_database_has_exactly_the_listed_objects(desk):
+    snap = captured()
+    views, guards = backup._authorization_ddl(36)
+    assert [f"{s}.{v}" for s, v in snap.views] == views == [f"public_visible.{v}" for v in sorted(authorization.SCOPED)]
+    assert list(snap.guards) == guards
+    assert desk.run("bk-a", snap).state == "verified" and desk.current() == (True, "bk-a")
+
+
+@pytest.mark.parametrize("changes", [
+    ("DROP VIEW public_visible.chunks", "SELECT scope_chunks()"),       # the projector does this when the vectors change their size
+    ("ALTER TABLE permissions ENABLE ALWAYS TRIGGER permissions_append_only",),
+])
+def test_what_still_enforces_the_decisions_is_accepted(desk, changes):
+    assert desk.run("bk-a", captured(*changes)).state == "verified"
+
+
+@pytest.mark.parametrize("code, changes", [
+    *((GONE, (f"DROP VIEW public_visible.{v} CASCADE",)) for v in authorization.SCOPED),
+    (EXTRA, ("ALTER VIEW public_visible.chunks RENAME TO chunk",)),
+    (EXTRA, ("ALTER VIEW public_visible.chunks RENAME TO public_visible_chunks", "ALTER VIEW public_visible.public_visible_chunks SET SCHEMA public")),
+    (EXTRA, ("CREATE VIEW public_visible.extra AS SELECT 1 AS x",)),
+    (EXTRA, ("CREATE MATERIALIZED VIEW public_visible.extra AS SELECT 1 AS x",)),
+    (ALTERED, ("CREATE OR REPLACE VIEW public_visible.records AS SELECT * FROM public.records",)),
+    (ALTERED, (DROP,)),
+    (ALTERED, ("ALTER TABLE permissions DISABLE TRIGGER permissions_append_only",)),
+    (ALTERED, ("ALTER TABLE destinations DISABLE TRIGGER destinations_append_only",)),
+    (ALTERED, ("ALTER TABLE permissions ENABLE REPLICA TRIGGER permissions_append_only",)),
+    (ALTERED, ("ALTER TRIGGER permissions_append_only ON permissions RENAME TO other",)),
+    (ALTERED, (DROP, STOP.format(when="UPDATE", only=""))),
+    (ALTERED, (DROP, STOP.format(when="UPDATE OF party OR DELETE OR TRUNCATE", only=""))),
+    (ALTERED, (DROP, STOP.format(when="UPDATE OR DELETE OR TRUNCATE", only="WHEN (false)"))),
+    (ALTERED, ("CREATE OR REPLACE FUNCTION decisions_append_only() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",)),
+    (ALTERED, ("CREATE OR REPLACE FUNCTION summary_sources(level text, day date, t_start timestamptz, t_end timestamptz) RETURNS text[] LANGUAGE sql STABLE"
+               " AS $$SELECT '{}'::text[]$$",)),
+    (ALTERED, ("DROP FUNCTION scope_chunks()",)),
+    (ALTERED, ("ALTER FUNCTION scope_chunks() SET SCHEMA public_visible",)),
+    (ALTERED, ("CREATE FUNCTION scope_chunks(x integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'",)),
+])
+def test_a_missing_or_disabled_guard_never_becomes_a_verified_backup(desk, code, changes):
+    good = captured()
+    assert desk.run("bk-a", good).state == "verified"
+    before = desk.content()
+    rep = desk.run("bk-b", captured(*changes))
+    assert (rep.state, rep.error_code, rep.known_good_backup_id, rep.known_good_preserved) == ("failed", code, "bk-a", True)
+    assert desk.content() == before and desk.current() == (True, "bk-a")
+    assert captured().guards == good.guards                    # the change is undone, and the next attempt succeeds
+    assert desk.run("bk-c", good).state == "verified"
+
+
+def test_the_dictionary_is_compared_with_the_mark_of_its_copy(desk):
+    ledger = ("INSERT INTO devices (device_id, name, platform) VALUES ('dev_x', 'x', 'server')",
+              "INSERT INTO records (source_id, kind, ext_id, device_id, t_event, t_captured, payload, content_sha256, batch_sha256)"
+              " SELECT 's', 'k', g::text, 'dev_x', now(), now(), '{}', g::text, 'b' FROM generate_series(1, 90) g")
+
+    def copied(text: str) -> backup.DatabaseSnapshot:
+        return captured(*ledger, f"INSERT INTO dictionary_copy (text) VALUES ('{text}')")
+
+    top = copied("").ledger_max_seq
+    whole = f"SYNTHETIC_NAME\n{handfile.mark(top)}\n"
+    # Each capture takes new sequence numbers. The marks are judged against the first one's.
+    for n, (text, version, code) in enumerate((
+        (whole, top, None), (whole, 1, "HANDFILE_VERSION_REGRESSION"), (whole, top - 1, "HANDFILE_VERSION_REGRESSION"), (whole, top + 1, "HANDFILE_VERSION_MISMATCH"),
+        (f"SYNTHETIC_NAME\n{handfile.mark(1)}\n", top, None), ("SYNTHETIC_NAME", top, "DICTIONARY_COPY_INVALID"), (whole * 2, top, "DICTIONARY_COPY_INVALID"),
+        (f"{handfile.mark(top + 1)}", top, "DICTIONARY_COPY_INVALID"),
+    )):
+        desk.write("dictionary", version)
+        snap = replace(copied(text), ledger_max_seq=top)
+        assert "SYNTHETIC_NAME" not in repr(snap)
+        rep = desk.run(f"bk-{n}", snap)
+        assert (rep.state, rep.error_code) == ("failed" if code else "verified", code), (text, version)
+        assert "SYNTHETIC_NAME" not in json.dumps(rep.to_dict())
+        assert desk.current() == (True, "bk-4" if n >= 4 else "bk-0")
+
+
+@pytest.mark.skipif(not (shutil.which("pg_dump") and shutil.which("pg_restore")), reason="PostgreSQL's client programs are not on PATH")
+def test_the_dump_itself_holds_what_the_manifest_lists(desk):
+    """The whole path with the real pg_dump. The dump is read back as SQL text, so no second database is needed."""
+    rep = backup.create_backup(backup_id="bk-real", snapshot_provider=backup.PostgresSnapshotProvider(DSN), **desk.common)
+    assert (rep.state, rep.schema_version) == ("verified", 36), rep.error_summary
+    run = desk.dest / "verified/bk-real"
+    script = subprocess.run(["pg_restore", "--file=-", str(run / backup.DB_RELPATH)], capture_output=True, text=True, check=True).stdout
+    inventory = json.loads((run / "manifest.json").read_text())["inventory"]
+    assert len(inventory["ddl_views_noted"]) == 19 and len(inventory["ddl_guards"]) == 24
+    for view in inventory["ddl_views_noted"]:
+        assert f"CREATE VIEW {view} AS" in script
+    for name in ("decisions_append_only()", "scope_chunks()", "summary_sources("):
+        assert f"CREATE FUNCTION public.{name}" in script
+    for table in ("permissions", "destinations"):
+        assert f"CREATE TRIGGER {table}_append_only BEFORE" in script and f"DISABLE TRIGGER {table}_append_only" not in script
+    assert "COPY public.synonyms " in script and "COPY public.search_docs " not in script
