@@ -764,8 +764,8 @@ def surfaces(monkeypatch, tmp_path):
         s.now, s.counted = s.ends(s.now), True
         return out
 
-    def token(conn, raw):
-        s.looks.append(conn.locked)
+    def token(conn, raw, *, lock=False):
+        s.looks.append((conn.locked, lock))
         return None if happened("revoked") else {"device_id": "dev_a", "scopes": ["read"]}
 
     def check():
@@ -786,7 +786,7 @@ def surfaces(monkeypatch, tmp_path):
 
     def by_api(*source, **kind):
         got = get(*source, **kind)
-        assert s.looks == [0, 1]                                  # who asks: before, and again under the lock
+        assert s.looks == [(0, False), (1, True)]                 # who asks: before, and again under the ledger lock, held from then on
         return got
 
     def by_tool(*source, kind=KIND):
@@ -933,7 +933,7 @@ def test_a_name_that_cannot_be_stored_is_not_the_name_without_that_sign(surfaces
     for name, more in ((source, {}), (source, {"kind": KIND}), (SOURCE, {"kind": kind}), (SOURCE, {"kind": f"{KIND},{kind}"})):
         s.looks, s.loads = [], []
         answers.add(s.get(name, **more))
-        assert s.looks == [0] and not s.loads and not s.counted     # only who asks
+        assert s.looks == [(0, False)] and not s.loads and not s.counted     # only who asks
     (code, text), = answers
     assert code == 422 and json.loads(text).keys() == {"detail"} and not [x for x in (SOURCE, OTHER, KIND, "\\u0000", "\x00") if x in text]
     tool, = [t for t in archive_tools.tools(None) if t.name == TOOL]

@@ -12,6 +12,7 @@ from hashlib import sha256
 
 import anyio
 import pytest
+from late import Job, settled, stop
 from test_collector_contract import H, collector, decide, rec
 from test_coverage import KIND, OTHER, SOURCE, T, at, hours, said, span
 from test_stage5_local import checked, scoped
@@ -608,20 +609,69 @@ def test_an_erasure_of_an_image_only_withholds_the_report_too(env, once_counted,
     assert asked(env, c, surface)[1]["files"] == 0
 
 
+def revoke(env, device: str) -> None:
+    with env.pool.connection() as conn:
+        auth.revoke_device(conn, device)
+
+
 @pytest.mark.parametrize("surface, code", [("api", 401), ("tool", "revoked")])
 def test_a_device_revoked_during_the_read_gets_no_report(env, once_counted, surface, code):
     c, tools = scoped(env, [TOOL])
     state(env, records=[visit("a")])
     mine, another = (reader(env), tools) if surface == "api" else (tools, reader(env))
-
-    def revoke(device: str) -> None:
-        with env.pool.connection() as conn:
-            auth.revoke_device(conn, device)
-    once_counted(lambda: revoke(another))
+    once_counted(lambda: revoke(env, another))
     assert asked(env, c, surface)[1]["items"]                     # the control: another device
-    once_counted(lambda: revoke(mine))
+    once_counted(lambda: revoke(env, mine))
     assert refused(asked(env, c, surface), code)
     assert refused(asked(env, c, surface), code)                  # the next request
+
+
+@pytest.mark.parametrize("surface, mine, waits, code, after", [
+    ("api", True, True, 200, 401), ("api", False, False, 200, 200), ("tool", True, False, "revoked", "revoked"), ("tool", False, False, "ok", "ok")])
+def test_a_revocation_after_the_last_check(env, monkeypatch, surface, mine, waits, code, after):
+    """The report passed its last check, and the transaction is still open. The API locked the credential, so its revocation takes effect after the
+    report. A tool locks it only when it finishes, so the revocation comes first and is noticed there. Another device is revoked at once."""
+    c, tools = scoped(env, [TOOL])
+    state(env, records=[visit("a")])
+    device = reader(env) if (surface == "api") is mine else tools
+    last = stop(monkeypatch, coverage, "withheld", after=True)
+    asking = Job(asked, env, c, surface)
+    try:
+        last.reached()
+        revoking = Job(revoke, env, device)
+        assert settled(env, revoking) is not waits
+    finally:
+        last.go.set()
+    answer = asking.done()
+    revoking.done()
+    assert refused(answer, code) if code == "revoked" else answer[0] == code and answer[1]["items"]
+    assert asked(env, c, surface)[0] == after                     # the next request
+
+
+@pytest.mark.parametrize("mine, code", [(True, 401), (False, 200)])
+def test_a_revocation_under_way_at_the_last_check(env, monkeypatch, mine, code):
+    """It changed the device, not yet the token, and nothing is committed. The API waits for it, without a lock that it still needs: neither ends
+    in a deadlock. The first look at the token does not wait, and neither does a request of another device."""
+    _, tools = scoped(env, [TOOL])
+    state(env, records=[visit("a")])
+    device = reader(env) if mine else tools
+    counted = stop(monkeypatch, coverage, "report", after=True)
+    with env.pool.connection() as conn:
+        half = stop(monkeypatch, conn, "execute", after=True)     # after the first statement of revoke_device
+        revoking = Job(auth.revoke_device, conn, device)
+        try:
+            half.reached()
+            asking = Job(asked, env, None, "api")
+            counted.reached()
+            counted.go.set()
+            assert settled(env, asking) is not mine
+        finally:
+            counted.go.set()
+            half.go.set()
+            revoking.done()
+    answer = asking.done()
+    assert refused(answer, code) if mine else answer[0] == code and answer[1]["items"]
+    assert asked(env, None, "api")[0] == code                     # the next request
 
 
 def test_a_model_is_not_told_through_the_signed_entrance(env, tmp_path):

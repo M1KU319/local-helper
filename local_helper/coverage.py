@@ -5,7 +5,8 @@ of the stream if several share one entry (docs/collector-contract.md section 6).
 or of deliveries: what no collector stated is None, and None is unknown, never empty and never complete.
 
 The caller scopes the transaction first (authorization.as_reader), passes the pairs it may tell, and asks withheld() right before it
-hands the report over, with the ledger lock held and the caller's own credential checked again. Every number counts those pairs only, so
+hands the report over, with the ledger lock held. The caller's own credential must hold until that transaction ends: the API locks it
+before it asks (auth.lookup_token), a tool locks it when it finishes (operation_log.Lease.finish). Every number counts those pairs only, so
 none of them shows that something else exists. Stream names, positions, item ids and reasons are never returned.
 
 A report may be about a part of the event time, start included, end excluded. Then the ranges and gaps are cut to it, and an item

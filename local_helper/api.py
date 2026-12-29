@@ -251,8 +251,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             raise HTTPException(401, "缺少令牌")
         return header[7:].strip()
 
-    def caller(conn, token: str, scope: str) -> Caller:
-        row = auth.lookup_token(conn, token)
+    def caller(conn, token: str, scope: str, *, lock: bool = False) -> Caller:
+        row = auth.lookup_token(conn, token, lock=lock)
         if not row:
             raise HTTPException(401, "令牌无效或已作废")
         scopes = set(row["scopes"])
@@ -436,9 +436,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                 raise HTTPException(422, "没有这个来源（source），或者不许这台设备看")
             told = coverage.report(conn, [(s, k) for s, k in coverage.known(conn)
                                           if (source is None or s == source) and (kinds is None or k in kinds)], rules, f, t, source)
-            # 给出去以前：拿着收件的锁（撤权、删除都要拿它），令牌、授权、删除都照现在的再核对一次。不说是哪一个来源
+            # 给出去以前：令牌、授权、删除都照现在的再核对一次，不说是哪一个来源。核对完到事务结束谁也插不进来：撤权、删除要拿收件的锁，
+            # 吊销要改设备和令牌那两行。先拿收件的锁，再锁那两行（先后见 ingest.LEDGER_LOCK）：等收件的锁的时候不挡着吊销
             conn.execute("SELECT pg_advisory_xact_lock_shared(%s)", (ingest.LEDGER_LOCK,))
-            caller(conn, bearer(request), "read")   # 就用这个连接：拿着一个再等一个，连接池会互相等死
+            caller(conn, bearer(request), "read", lock=True)      # 就用这个连接：拿着一个再等一个，连接池会互相等死
             ended = coverage.withheld(conn, told, authorization.load(conn), c.device_id, since)
             if ended == "erased":
                 raise HTTPException(409, "读的时候删过东西：这一份不给，重新问")
