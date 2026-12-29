@@ -40,6 +40,7 @@ from typing import Callable
 
 from collectors.drain import NotNow
 from local_helper.client import Client, UploadError, bookmark_version, saved_bookmark, storable
+from local_helper.observed import stated
 
 CONFIRMED = "confirmed_by_owner"                                  # ingest.CONFIRMED
 CONDITIONAL = "conditional"                                       # ingest.CONDITIONAL
@@ -61,14 +62,14 @@ class Found:
       account   上游给账户的固定编号，不是显示的名字、邮箱别名。没有账户这回事的来源写一个固定的词。
       library   建库时就定下、以后不变的东西（建库时间、库的 UUID）。重建一次就要不一样。
       ids_hold  给它这个库上次的位置，回答那个位置以前的编号现在指的还是不是原来那几行：True、False，None 是看不出来。还没有位置：True。
-                以前用过的库又回来了，给的是离开它时的位置，没有 stuck、down、lost；从头收到那里以前，每次打开现在的、离开时的各问一次。"""
+                以前用过的库又回来了，给的是离开它时的位置，没有 stuck、down、lost、observed；从头收到那里以前，每次打开现在的、离开时的各问一次。"""
     account: str | None
     library: str | None
     ids_hold: Callable[[dict], bool | None]
 
 
 class Stream:
-    """认好了的一条流。state：采集器自己的位置，stuck、down、lost 也在里面，随便改；新的流、新的库是从头。这一轮读成了，由采集器去掉 down。
+    """认好了的一条流。state：采集器自己的位置，stuck、down、lost、observed 也在里面，随便改；新的流、新的库是从头。这一轮读成了，由采集器去掉 down。
     unreached：这个库回来以后从头收，以前离开它时的位置里还没走到的。哪个在前哪个在后，只有采集器知道。"""
 
     def __init__(self, client: Client, source: str, name: str, ours: dict, state: dict, kept: str, admit: Callable[[dict, bool], None] | None = None):
@@ -150,8 +151,9 @@ def _json(of: dict) -> str:
 
 
 def _position(state: dict) -> dict:
-    """只留位置：stuck、down、lost 说的是那一刻，留在 past 里 status 会当成现在的。"""
-    return {k: v for k, v in state.items() if k not in ("stuck", "down", "lost")}
+    """只留位置：stuck、down、lost 说的是那一刻，留在 past 里 status 会当成现在的。observed（采集约定第 6 节）也是，每次读都变，算进来就再也走不到原来的位置。
+    它要完全合约定才去掉：采集器自己叫这个名字的、写坏了的、写在更里面的，都还是位置，差一点就不是同一个。"""
+    return {k: v for k, v in state.items() if k not in ("stuck", "down", "lost") and not (k == "observed" and stated(v))}
 
 
 def _left_at(past: dict, library: str) -> list[dict]:
@@ -282,11 +284,13 @@ def open_stream(client: Client, source: str, name: str, found: Found, today: str
         confirmed(claim, f"本人确认过一件（{claim}），不是给这里这一次的：多半是让别的来写这条流。让它写，这里停着就好；还是由这里写，才确认")
     if library == old:
         return Stream(client, source, name, {**identity, "past": past}, state, seen)
-    # 换了库：从头。旧库里没搬成的、上次以后才有的，再也读不到了；后一样有几个数不出来，写在原因里
+    # 换了库：从头。旧库里没搬成的、上次以后才有的，再也读不到了；后一样有几个数不出来：一共几个就不知道了（unknown），n 只给以前的读者看。
+    # n 里有几个只是可能丢了（unproven），原来写着就照旧留着：以后再往上加的，从它加起。lost 里别的键不带过来
     stuck, lost = state.get("stuck", {}), state.get("lost", {})
-    lost = {"n": lost.get("n", 0) + len(stuck), "day": today,
+    lost = {"n": lost.get("n", 0) + len(stuck), "unknown": True, "day": today,
             "last": max(stuck, key=lambda i: (len(i), i), default=lost.get("last", 0)),
-            "why": "换了一个库：旧库里没搬成的都丢了，上次以后才有的有几个数不出来"}
+            "why": "换了一个库：旧库里没搬成的都丢了，上次以后才有的有几个数不出来",
+            **({"unproven": lost["unproven"]} if "unproven" in lost else {})}
     # 离开的库：再上一次离开时的位置没走到，就和现在的一起留着。哪个包得住哪个，从这里比不出来
     before, left = _left_at(past, old), _position(state)
     past = _with_left(past, old, [*before, left] if left or not before else before)

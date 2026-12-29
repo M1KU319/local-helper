@@ -109,7 +109,7 @@ def rec(source: str = "mac:example", kind: str = "item", ext_id: object = "a", t
 def test_every_json_block_is_run():
     """Every fenced JSON block has a name, parses with the server's own parser, and is used by a test below."""
     assert PAGE.count("```json") == len(BLOCKS)
-    assert set(BLOCKS) == {"batch", "receipt", "exchange", "withheld", "conditional", "bookmark", "empty-scan", "source-deletion", "unreadable", "unreadable-item",
+    assert set(BLOCKS) == {"batch", "receipt", "exchange", "withheld", "conditional", "bookmark", "observed", "observed-shared", "empty-scan", "source-deletion", "unreadable", "unreadable-item",
                            "erased-resend", "erased-receipt"}
     used = Path(__file__).read_text(encoding="utf-8").split("\ndef test_four_situations(")[1]
     for name, text in BLOCKS.items():
@@ -253,8 +253,40 @@ def test_reported_problems_are_shown(env):
     assert s["lost"] == ["tasks 丢了 3 个，最后一个是第 41 个（2026-12-09）：purged by the app before they were read"]
 
 
+def test_observed(env):
+    """Stored with the bookmark, shown as coverage, and never as a problem. The old names next to it keep their meaning."""
+    env.w.upload([], cursors={"mac:example-browser": json.loads(BLOCKS["observed"])})
+    item, = env.r.get("/v1/coverage", source="mac:example-browser")["items"]
+    scan, = item["scans"]
+    assert (item["kind"], item["records"], scan["result"], scan["available"], scan["stuck_items"]) == ("example.visit", 0, "read", 120, 1)
+    assert [g["state"] for g in scan["gaps"]] == ["lost", "pending"] and len(scan["observed"]) == 3
+    s = of_status(env, "mac:example-browser")
+    assert s["stuck"] == ["history 42：no usable time (since 2026-12-08)"] and s["lost"] == []
+
+
+def test_observed_in_a_shared_entry(env):
+    """One scan for each stream, also after the next heartbeat. The status shows `late` and `lost` as it did without `observed`."""
+    source, cursor = "mac:example-tables", json.loads(BLOCKS["observed-shared"])
+    env.w.upload([], cursors={source: {k: v for k, v in cursor.items() if k != "observed"}})
+    before = of_status(env, source)
+    assert env.r.get("/v1/coverage", source=source)["items"] == [] and len(before["stuck"]) == len(before["lost"]) == 1
+    for later in (0, H):
+        for said_ in cursor["observed"].values():
+            said_["tried_ms"] += later
+        cursor["observed"]["visit_id"]["read_ms"] += later
+        env.w.upload([], cursors={source: cursor})
+        mark, visit = env.r.get("/v1/coverage", source=source)["items"]
+        (m,), (v,) = mark["scans"], visit["scans"]
+        assert (mark["kind"], m["result"], m["stuck_items"], m["lost_items"], m["observed"]) == ("example.mark", "partial", 1, 0, None)
+        assert (visit["kind"], v["result"], v["stuck_items"], v["lost_items"], v["stopped"]) == ("example.visit", "read", 0, None, False)
+        assert len(v["observed"]) == 2 and [(g["state"], g["count"]) for g in v["gaps"]] == [("lost", None)]
+        assert not [x for x in ("visit_id", "mark_id", "purged", "no usable time") if x in repr([mark, visit])]
+        now = of_status(env, source)
+        assert (now["stuck"], now["lost"]) == (before["stuck"], before["lost"])
+
+
 def test_lost_needs_a_number_and_a_day(env, tmp_path):
-    """The secretary's health check compares the number and the day. Section 13: an unknown amount has no form of its own."""
+    """The secretary's health check compares the number and the day. Section 6: if the total is not known, a mark says so, and `n` stays a number."""
     lh = Lh(env, tmp_path)
     try:
         def told(lost: dict) -> list:
