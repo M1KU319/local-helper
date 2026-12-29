@@ -424,6 +424,25 @@ class _PowerCut(BaseException):
     """Nothing of the run gets to clean up after this."""
 
 
+@contextmanager
+def arriving(path: Path, data: bytes = b"theirs"):
+    """Somebody else makes this file at the very last moment: right before the call that gives a finished file its name, after every check."""
+    real, fired = {name: getattr(os, name) for name in ("link", "replace")}, []
+
+    def _wrap(name: str):
+        def _call(src, dst, **kwargs):
+            if not fired and f"{path}".endswith(f"/{dst}"):
+                fired.append(name)
+                with open(path, "xb") as fp:
+                    fp.write(data)
+            return real[name](src, dst, **kwargs)
+        return _call
+
+    with mock.patch.multiple(os, **{name: _wrap(name) for name in real}):
+        yield
+    assert fired, f"{path.name} was never written"
+
+
 class ProtectedBackupTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix=".tmp_test_backup_", dir=str(WORKSPACE_ROOT))
@@ -2578,7 +2597,7 @@ class ProtectedBackupTests(unittest.TestCase):
 
     def _swap_at_change(self, n: int, kind: str):
         """Patch os so that the swap happens right before the n-th change to the media. calls[0] counts the changes."""
-        calls, real = [0], {name: getattr(os, name) for name in ("open", "mkdir", "replace", "unlink", "rmdir")}
+        calls, real = [0], {name: getattr(os, name) for name in ("open", "mkdir", "link", "replace", "unlink", "rmdir")}
 
         def _wrap(name: str):
             def _call(*args, **kwargs):
@@ -3386,6 +3405,69 @@ class ProtectedBackupTests(unittest.TestCase):
                 rep = self._run_with(stage, act)
                 self.assertEqual((rep.state, rep.error_code, rep.recovery_required), ("failed", code, False))
                 _assert_kept(name)
+
+    def test_a_name_that_is_taken_at_the_very_last_moment_stays_theirs(self) -> None:
+        """No look at the name beforehand can see this one. Only the call that gives the name can refuse it."""
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved, data = _tree(self.dest_dir), b"SOMEBODY ELSE'S BYTES"
+        good, files = {k: v for k, v in saved.items() if not k.startswith("failed/")}, self._files_by_kind("bk-a")
+        for name in (*files.values(), "manifest.json", "manifest.sha256", "state.json", "verify_report.json"):
+            with self.subTest(name=name):
+                self._restore_media(saved)
+                with arriving(self.dest_dir / "writing/bk-b" / name, data):
+                    rep = self._run_backup(backup_id="bk-b")
+                now, pending = _tree(self.dest_dir), name == "verify_report.json"       # the run is journaled by then, so it takes recovery
+                self.assertEqual((rep.state, rep.error_code, rep.recovery_required), ("failed", "PUBLICATION_AMBIGUOUS" if pending else "UNSAFE_DESTINATION_ENTRY", pending))
+                self.assertEqual([k for k, v in now.items() if v == data], [f"{'writing' if name == 'state.json' or pending else 'failed'}/bk-b/{name}"])
+                self.assertEqual({k: now.get(k) for k in good}, good)
+                self.assertFalse([k for k in now if "/.tmp-" in k or "/.part-" in k])
+                self.assertTrue(self._verify("bk-a").ok)
+        self._restore_media(saved)
+        self.assertEqual(self._run_backup(backup_id="bk-b").state, "verified")
+
+    def test_a_cut_between_the_two_names_of_a_new_file_leaves_a_leftover_like_any_other(self) -> None:
+        """A new file has its name and still its temporary one for a moment. After a power cut right then nothing is lost and nothing is in the way."""
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved, real_link, real_unlink = _tree(self.dest_dir), os.link, os.unlink
+        for name in (backup.DB_RELPATH, "manifest.json", "manifest.sha256", "verify_report.json"):
+            for action in ("rollback", "complete") if name == "verify_report.json" else ("reconcile",):
+                with self.subTest(name=name, action=action):
+                    self._restore_media(saved)
+                    cut: list[str] = []
+
+                    def _link(src, dst, **kwargs) -> None:
+                        real_link(src, dst, **kwargs)
+                        if dst == f"writing/bk-b/{name}":
+                            cut.append(src)
+                            raise _PowerCut
+
+                    def _unlink(path, **kwargs) -> None:
+                        if cut:
+                            raise _PowerCut
+                        real_unlink(path, **kwargs)
+
+                    with mock.patch.multiple(os, link=_link, unlink=_unlink), self.assertRaises(_PowerCut):
+                        self._run_backup(backup_id="bk-b")
+                    self.assertTrue(os.path.samefile(self.dest_dir / cut[0], self.dest_dir / "writing/bk-b" / name))
+                    payload = self._in_run("writing/bk-b")
+                    if action == "reconcile":
+                        self.assertEqual(self._reconcile(), ("bk-b",))
+                        self.assertEqual(self._in_run("failed/bk-b"), payload if name == backup.DB_RELPATH else {})       # the manifest proves the payload, and bk-a is whole
+                    else:
+                        self._recover(action)
+                    active = "bk-b" if action == "complete" else "bk-a"
+                    self.assertEqual((self._verify().ok, self._verify().backup_id), (True, active))
+                    self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+
+    def test_a_medium_without_links_is_refused_before_anything_is_copied(self) -> None:
+        """Nothing else there could give a name without the chance of taking it from somebody, so there is no other way in."""
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        before = _tree(self.dest_dir, folders=True)
+        with mock.patch.object(os, "link", side_effect=OSError(errno.ENOTSUP, "synthetic")):
+            rep = self._run_backup(backup_id="bk-b")
+        self.assertEqual((rep.state, rep.error_code, rep.known_good_backup_id, rep.known_good_preserved), ("failed", "UNSUPPORTED_DESTINATION", "bk-a", True))
+        self.assertEqual(_tree(self.dest_dir, folders=True), before)
+        self.assertEqual(self._run_backup(backup_id="bk-b").state, "verified")
 
     def test_a_cleanup_that_was_cut_short_is_finished_the_next_time(self) -> None:
         self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")

@@ -63,6 +63,7 @@ def test_reset_clears_a_marked_test_database_and_the_mark_stays(env):
     testdb.reset(DSN)
     with psycopg.connect(DSN) as c:
         assert c.execute("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'").fetchone() == (0,)
+        assert c.execute("SELECT to_regnamespace('public_visible')").fetchone() == (None,)       # 036 放视图的那个也清掉
     testdb.reset(DSN)
 
 
@@ -209,10 +210,11 @@ def test_create_makes_a_database_the_tests_can_clear_and_build_again(his):
 
 
 @contextmanager
-def another_program() -> Iterator[subprocess.Popen]:
-    """占着这个库的另一个程序：这个进程先放开，它不是这个进程的上级。"""
+def another_program(take: str = "testdb.hold(testdb.DSN)") -> Iterator[subprocess.Popen]:
+    """占着这个库（或者 take 占的那个）的另一个程序：这个进程先放开，它不是这个进程的上级。"""
+    testdb.hold(DSN)
     testdb._held.pop(DSN).close()
-    p = subprocess.Popen([sys.executable, "-c", "import sys, testdb; testdb.hold(testdb.DSN); print('占着', flush=True); sys.stdin.read()"],
+    p = subprocess.Popen([sys.executable, "-c", f"import sys, testdb; {take}; print('占着', flush=True); sys.stdin.read()"],
                          cwd=ROOT / "tests", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert p.stdout.readline() == "占着\n"
@@ -220,6 +222,54 @@ def another_program() -> Iterator[subprocess.Popen]:
     finally:
         p.kill()
         p.communicate()
+
+
+def test_a_vacated_database_has_nobody_connected_and_is_still_taken(his):
+    """恢复演练的目标：清空以前先看有没有人占着，清空以后自己不连着，可别的程序还是占不到它，也清不掉。"""
+    revoke(his)
+    dsn, there = make_conninfo(DSN, dbname=SPARE), f"testdb.make_conninfo(testdb.DSN, dbname='{SPARE}')"
+
+    def connected() -> tuple:
+        return his.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = %s", (SPARE,)).fetchone()
+
+    def versions() -> int:
+        with psycopg.connect(dsn) as c:
+            return len(c.execute("SELECT version FROM schema_migrations").fetchall())
+    testdb.create(dsn)
+    built = len(migrate(dsn))
+    with raw(dbname=SPARE), pytest.raises(testdb.InUse, match=f"库 {SPARE} 上有别的连接"):      # 没占，可是连着：也不清
+        testdb.vacate(dsn)
+    assert dsn not in testdb._held and versions() == built
+    with another_program(f"testdb.hold({there})") as p:     # 别人正占着：不清
+        with pytest.raises(testdb.InUse, match=re.escape(f"库 {SPARE} 正有人在用：进程 {p.pid}（")):
+            testdb.vacate(dsn)
+        assert dsn not in testdb._held and versions() == built
+    with another_program(f"testdb.vacate({there}); testdb.migrate({there}); testdb.quiet({there})") as p:       # 别人清空过、没连着：一样占着
+        assert connected() == (0,)
+        for use in (testdb.reset, testdb.vacate):
+            with pytest.raises(testdb.InUse, match=re.escape(f"进程 {p.pid}（")):
+                use(dsn)
+        assert versions() == built
+    until = time.monotonic() + 10
+    while his.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = %s AND objid = (SELECT oid FROM pg_database WHERE datname = %s)",
+                      (testdb.AWAY, SPARE)).fetchone() != (0,):
+        assert time.monotonic() < until                     # 它没了，占也没了
+        time.sleep(0.01)
+    for _ in range(2):                                      # 自己占着的，再清一次也行
+        testdb.vacate(dsn)
+        assert connected() == (0,) and dsn not in testdb._held
+        with psycopg.connect(dsn) as c:
+            assert c.execute("SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace").fetchone() == (0,)
+            assert c.execute("SELECT to_regnamespace('public_visible')").fetchone() == (None,)
+        testdb.quiet(dsn)
+
+
+@pytest.mark.parametrize("same", [DSN, make_conninfo(DSN, application_name="another spelling")])
+def test_the_database_that_records_the_claims_is_never_vacated(monkeypatch, same):
+    """换个写法也认得出是同一个库；连都没连，所以什么都没动。"""
+    monkeypatch.setattr(testdb, "hold", lambda _: pytest.fail("connected"))
+    with pytest.raises(testdb.InUse, match=f"库 {NAME} 是 LOCAL_HELPER_TEST_DSN 自己"):
+        testdb.vacate(same)
 
 
 def run(*cmd: str) -> subprocess.CompletedProcess:
