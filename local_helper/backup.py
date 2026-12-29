@@ -311,9 +311,10 @@ def _is_utc(value: Any) -> bool:
 
 
 def _opaque_label(artifact_id: str) -> str:
+    """What a report calls an artifact. A restored database can hold anything where a digest belongs, so what is none is not quoted."""
     if artifact_id.startswith(("blob:", "batch:")):
         kind, digest = artifact_id.split(":", 1)
-        return f"{kind}:{digest[:16]}"
+        return f"{kind}:{digest[:16] if _is_sha(digest) else 'invalid'}"
     return artifact_id
 
 

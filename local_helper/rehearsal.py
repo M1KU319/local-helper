@@ -8,7 +8,7 @@ What is reused, so that no rule exists twice:
 - Reading and proving the backup, the destination checks, the held directory, the inventory of each schema version and the snapshot of a
   database are those of ``backup.py`` (#22) and docs/backup-inventory.md (#21). There is no second manifest or parser here.
 - Batches are judged by ``backup.check_batches``, files by ``blobstore.present``, uploads by ``ingest.append_batch``, indexes are rebuilt by the
-  projectors, searches run through ``query``, and the restored decisions are closed with ``authorization.decide``.
+  projectors, searches run through ``query``, and the restored decisions are closed with ``authorization.close_all``.
 
 What it is compared with:
 - The manifest: every file, every blob and batch row, and all coordinates of the consistent point.
@@ -40,12 +40,19 @@ Order of a run, and why:
 - In the target folder nothing is ever written over. A name that somebody else has taken ends the run, however late they took it. The two
   reports therefore have names of their own: rehearsal.json says that a run began and expects the worst, rehearsal-result.json how it ended.
   Without the second the run was cut off, or its result could not be kept.
+- The second alone proves nothing either. It has to be written before anybody can know that it was kept, and an error after it got its name
+  leaves a whole result, perhaps a matched one, of a run that failed. So it counts only if the command reported the same. Both say so: the
+  file itself, and the report of a run that could not confirm it. A published result is neither rewritten nor taken back.
 - Uploads are tried in a transaction that is always rolled back, under the restored decisions. Then those decisions are closed, also when the
   run fails after the restore. The remaining steps only read or rebuild derived tables. Only the projectors that need no model run.
+- ingest marks and seals each batch before its transaction ends. Here that goes into a folder that only this run knows, beside the restored
+  archive, which is only read. Nothing sweeps up afterwards: a sweep goes by names, and by then a name can be anybody's. What the uploads
+  left lies in replay-*, on the same encrypted volume and quarantined like the rest.
 - A restore that fails can still have been committed. Only a database that is blank again shows that it left nothing. Otherwise nothing more is
   written to it, and the report says that it may hold open permissions. The same is said when the report itself could not be kept.
 - A full backup also holds finished indexes, so finding the right things proves no rebuild. Each projector has to have started over in this run.
-- At the end the database and all files are read once more, which shows that the rehearsal itself left nothing behind.
+- At the end the database and all files of the copy are read once more, which shows that the rehearsal itself left nothing in them. What
+  somebody else has put there by then stays, and it is a mismatch.
 
 Limits:
 - An upload also counts as the same what it says twice itself or what an upload before it said. One new record sent twice therefore gives new 1
@@ -61,10 +68,12 @@ Limits:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -96,7 +105,10 @@ DETERMINISTIC = ("timeseries", "screen_segments", "screen_video", "search", "eve
 QUARANTINE = ("quarantined: do not start any service on this copy. It does not know what was deleted or withdrawn after the backup; "
               "that comparison is #37, and it is still to be done.")
 NOT_RTO = "elapsed_seconds covers this rehearsal only. The step of #37 is missing, so it is not the RTO of docs/backup-inventory.md §6.2."
-BEGUN = f"begun: how this run ended is in {RESULT}. Without that file it was cut off, or its result could not be kept."
+BEGUN = f"begun: how this run ended is in {RESULT}, if the command reported the same. Without that file it was cut off, or its result could not be kept."
+ALONE = f"result_file: {RESULT} alone proves nothing. It is written before the run can know that it was kept, so it counts only if the command reported the same."
+UNCONFIRMED = (f"result_unconfirmed: it is not known what {RESULT} holds now. There may be no such file, somebody else's, or a whole result of this run "
+               "that says matched or decisions_closed. Do not go by it: this report is the one that counts.")
 NOT_CLOSED = "decisions_not_closed: the scratch database may hold restored data with open permissions. Do not use it; drop that database."
 
 Identity = tuple[str, str, str]
@@ -243,7 +255,7 @@ class ScratchDatabase(Protocol):
     def migrate(self) -> list[int]: ...
     def observe(self, store: BlobStore, identities: Iterable[Identity], left_out: Iterable[str]) -> Observed: ...
     def upload(self, store: BlobStore, batches: Iterable[tuple[str, str, bytes]]) -> list[dict[str, Any]]:
-        """Send (device, sha256, batch) one after the other and undo all of it. Returns the answers."""
+        """Send (device, sha256, batch) one after the other and undo all of it in the database. Returns the answers. Files are for ``store`` to keep apart."""
     def shut(self) -> int:
         """Close every restored decision. Returns how many sources are open to anybody all the same."""
     def rebuild(self, store: BlobStore) -> dict[str, tuple[int, int, bool]]:
@@ -318,6 +330,27 @@ def _scratch_params(dsn: str, live_dsn: str) -> dict[str, Any]:
     if name == (live.get("dbname") or live.get("user")):
         _fail("TARGET_DATABASE_LIVE", "The target database has the name of the configured live database.")
     return params
+
+
+class _ReplayStore(BlobStore):
+    """The restored archive as ingest sees it while uploads are tried: read there, written to a folder of this run's own.
+
+    No batch is ever committed here, so nothing has to get its name in an archive, and nothing in one has to go. ``own`` has a name that only
+    this run knows: once the name of the target leads elsewhere, no such folder is there, and writing fails instead of reaching other files.
+    """
+
+    def __init__(self, archive: BlobStore, own: Path):
+        super().__init__(str(archive.root), create=False)
+        self._own = own
+
+    def tmp_dir(self) -> str:
+        return str(self._own)
+
+    def _place(self, key: str, path: str) -> None:
+        """Every way to store a file ends here. It stays in the folder under the name that it was written with."""
+
+    def delete(self, key: str) -> None:
+        raise PermissionError(errno.EPERM, "the restored archive is only read")
 
 
 class PostgresScratch:
@@ -414,24 +447,18 @@ class PostgresScratch:
 
     def upload(self, store: BlobStore, batches: Iterable[tuple[str, str, bytes]]) -> list[dict[str, Any]]:
         answers: list[dict[str, Any]] = []
-        try:
-            with self._open() as conn, conn.transaction(force_rollback=True):
-                for device_id, sha, raw in batches:
-                    try:
-                        answers.append(ingest.append_batch(conn, store, device_id, sha, raw, Settings().max_batch_bytes))
-                    except (authorization.NotAuthorized, ingest.MissingBlobs, ingest.BatchError, ingest.BookmarkChanged, psycopg.IntegrityError) as exc:
-                        # BookmarkProtected is a BookmarkChanged. An IntegrityError: a number was used before.
-                        answers.append({"status": type(exc).__name__})
-        finally:       # ingest seals each batch before the commit that never came, and this is what clears such files away
-            with self._open() as conn:
-                ingest.clean_pending(conn, store)
+        with self._open() as conn, conn.transaction(force_rollback=True):
+            for device_id, sha, raw in batches:
+                try:
+                    answers.append(ingest.append_batch(conn, store, device_id, sha, raw, Settings().max_batch_bytes))
+                except (authorization.NotAuthorized, ingest.MissingBlobs, ingest.BatchError, ingest.BookmarkChanged, psycopg.IntegrityError) as exc:
+                    # BookmarkProtected is a BookmarkChanged. An IntegrityError: a number was used before.
+                    answers.append({"status": type(exc).__name__})
         return answers
 
     def shut(self) -> int:
         with self._open() as conn:
-            for activity in authorization.ACTIVITIES:
-                kept_here = activity in (authorization.COLLECT, authorization.RETAIN)
-                authorization.decide(conn, authorization.ANY, activity, authorization.HERE if kept_here else authorization.ANY, authorization.DENY)
+            authorization.close_all(conn)
             rules = authorization.load(conn)
             sources = [r["source_id"] for r in conn.execute("SELECT source_id FROM sources")]
             still_open = {s for s in sources for _, activity, party in rules.decisions if rules.refusal(s, activity, party) is None}
@@ -658,11 +685,11 @@ def rehearse(
         nonlocal held
         point, inventory, artifacts = manifest["consistent_point"], manifest["inventory"], manifest["artifacts"]
         with step("files"):
-            for folder in ("archive", "handfiles"):
+            for folder in ("archive", "archive/tmp", "handfiles"):
                 target.mkdir(folder)
             for artifact in artifacts:
                 _copy(source, f"verified/{manifest['backup_id']}", artifact, target)
-            store = BlobStore(str(target.path / "archive"))
+            store = BlobStore(str(target.path / "archive"), create=False)       # it goes by name, so it makes nothing
 
         with step("database"):
             held = "unknown"
@@ -686,7 +713,9 @@ def rehearse(
             # A batch taken in before is known by its hash alone. What is sent with it is no batch, so one that is not known is refused and not stored.
             known = [(want.uploads[0].device_id, b["batch_sha256"], b"{") for b in inventory["batches"]]
             sent = [(u.device_id, hashlib.sha256(u.raw).hexdigest(), u.raw) for u in want.uploads]
-            answers = database.upload(store, [*known, *sent, *sent])
+            own = f"replay-{secrets.token_hex(8)}"
+            with target.new_folder(own):
+                answers = database.upload(_ReplayStore(store, target.path / own), [*known, *sent, *sent])
             again, first, second = answers[:len(known)], answers[len(known):len(known) + len(sent)], answers[len(known) + len(sent):]
             issues.extend(VerifyIssue("BATCH_TAKEN_AGAIN", backup._opaque_label(f"batch:{sha}"), "A batch that was taken in before is not recognised.")
                           for (_, sha, _), answer in zip(known, again, strict=True) if answer["status"] != "duplicate")
@@ -746,6 +775,7 @@ def rehearse(
                 if target.children(".").keys() != {".lock"}:       # somebody else was quicker
                     _fail("TARGET_NOT_EMPTY", "The target folder is not empty any more; nothing was changed in it.", "verify")
                 _keep(target, REPORT, report("restoring"))
+                facts["notices"] = (*facts["notices"], ALONE)
                 try:
                     fill(target, source, want, contract, manifest)
                     done = report("mismatched" if issues else "matched")
@@ -757,6 +787,7 @@ def rehearse(
                         elif held == "backup" and not facts["decisions_closed"]:
                             facts["decisions_closed"] = database.shut() == 0
                     done = failed(exc)
+                facts["notices"] = (*facts["notices"], UNCONFIRMED)       # for the only report that can still follow: that something failed from here on
                 _keep(target, RESULT, done)
                 return done
     except (Exception, KeyboardInterrupt) as exc:

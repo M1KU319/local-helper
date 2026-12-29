@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import ast
 import base64
+import inspect
 import json
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -44,6 +46,7 @@ from local_helper.authorization import ACCESS, ALLOW, ANALYZE, ANY, COLLECT, DEN
 from local_helper.client import Client, UploadError, saved_bookmark
 from local_helper.config import Settings
 from local_helper.gateway import SOURCE as GATEWAY
+from local_helper.ingest import LEDGER_LOCK
 from local_helper.secretary import SOURCE as SECRETARY
 from local_helper.secretary import consent
 from local_helper.secretary.client import ApiError as AppError
@@ -1033,6 +1036,44 @@ def test_only_the_command_line_records_decisions():
         if p.name != "authorization.py":
             assert not re.search(r"INSERT INTO (permissions|destinations)", p.read_text()), p
     assert calls == {"cli.py"}
+
+
+class Kept:
+    """A connection without a database: it keeps the statements of each transaction, and one outside a transaction fails."""
+
+    def __init__(self):
+        self.done, self.open = [], None
+
+    @contextmanager
+    def transaction(self):
+        self.open = []
+        yield
+        self.done.append(self.open)
+        self.open = None
+
+    def execute(self, sql: str, args: tuple = ()) -> None:
+        self.open.append((sql, args))
+
+
+def test_only_a_rehearsal_closes_everything_and_that_opens_nothing():
+    """The one other way to record a decision. Its caller has no choice to make, so it cannot stand in for the command."""
+    root = Path(authorization.__file__).parent
+    assert {p.relative_to(root).as_posix() for p in root.rglob("*.py") if "close_all" in p.read_text()} == {"authorization.py", "rehearsal.py"}
+    assert list(inspect.signature(authorization.close_all).parameters) == ["conn"]
+    conn = Kept()
+    authorization.close_all(conn)
+    for lock, insert, notify in conn.done:                                  # each one as decide records it, under the ledger lock
+        assert lock == ("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,)) and insert[0].startswith("INSERT INTO permissions ") and notify[0].startswith("NOTIFY ")
+    rows = [insert[1] for _, insert, _ in conn.done]
+    assert rows == [("*", "collect", "this-machine", "deny", None), ("*", "retain", "this-machine", "deny", None),
+                    ("*", "analyze", "*", "deny", None), ("*", "access", "*", "deny", None), ("*", "disclose", "*", "deny", None)]
+
+    approved = {(s, a, p): (ALLOW, None) for s in ("s", ANY) for a, p in PARTIES}
+    lifted = {(ANY, a, HERE if a in (COLLECT, RETAIN) else ANY): (REVOKE, None) for a in authorization.ACTIVITIES}      # an earlier general refusal, withdrawn
+    for before in ({}, approved, lifted, {**lifted, **approved}):
+        after = Rules(NOW, {**before, **{(s, a, p): (effect, expires) for s, a, p, effect, expires in rows}}, {})
+        assert {after.refusal(s, a, p).reason for s in ("s", "named nowhere") for a, p in PARTIES} == {"denied"}
+    assert not any(Rules(NOW, approved, {}).refusal(s, a, p) for s in ("s", "named nowhere") for a, p in PARTIES)      # the control: all of it was open
 
 
 def test_the_command(env, monkeypatch, capsys):

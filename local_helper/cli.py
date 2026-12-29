@@ -156,7 +156,8 @@ def model(args: argparse.Namespace, v: Vision) -> int:
 
 
 def permission(args: argparse.Namespace, conn, s: Settings) -> int:
-    """local-helper permission …, destination …: record or show the user's decisions (authorization.py). Nothing else in this project records them."""
+    """local-helper permission …, destination …: record or show the user's decisions (authorization.py). Nothing else in this project records them.
+    A recovery rehearsal only refuses everything, in its scratch database (rehearsal.py)."""
     if args.cmd == "destination" and args.do == "declare":
         print(f"{authorization.declare(conn, args.address, args.destination)} is {args.destination}")
     elif args.cmd == "permission" and args.do != "list":

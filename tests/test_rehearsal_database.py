@@ -203,6 +203,9 @@ def test_a_real_backup_comes_back_whole_and_closed(source, blank, scope):
     assert len(decided) == 5 + (len(before["permissions"]) if source.decides else 3)
     assert decided[:3] == CARRIED_OVER and sorted(decided[-5:]) == sorted(CLOSED)
     with psycopg.connect(TARGET, row_factory=dict_row) as conn:       # each device in a transaction of its own
+        with conn.transaction():
+            rules = authorization.load(conn)
+        assert {rules.refusal("synthetic", activity, party).reason for _, activity, party in rules.decisions} == {"denied"}
         for device in ("dev_1", "dev_2"):
             with conn.transaction():
                 authorization.as_reader(conn, device)
@@ -251,6 +254,27 @@ def test_uploads_go_on_from_the_restored_bookmark_and_no_other(source, blank):
     assert (report.state, report.mismatches, report.error_code, report.decisions_closed) == ("matched", (), None, True), report
     assert rehearsal.QUARANTINE in report.notices and not list((source.target / "archive/tmp").iterdir())
     assert all(content(TARGET)[t] == before[t] for t in ("records", "batches", "sources")) and content(DSN) == before
+
+
+def test_late_files_of_somebody_else_stay_where_they_are(source, blank, monkeypatch):
+    """The uploads are taken in and undone by PostgreSQL and sealed by ingest, all beside the copy. The control is every whole backup above."""
+    source.backup()
+    archive, upload, theirs = source.target / "archive", blank.upload, {}
+    def arrive(store, batches):
+        name = "e" * 64
+        for rel in (f"tmp/batch-2025-12-{name}.jsonl", "tmp/batch-theirs", blobstore.batch_key(name, 2025, 12, ".jsonl")):
+            (archive / rel).parent.mkdir(parents=True, exist_ok=True)
+            (archive / rel).write_bytes(b"theirs")
+            theirs[rel] = b"theirs"
+        return upload(store, batches)
+    monkeypatch.setattr(blank, "upload", arrive)
+    report = source.rehearse(blank)
+    assert {rel: (archive / rel).read_bytes() for rel in theirs} == theirs
+    assert {(i.code, i.artifact_id) for i in report.mismatches} == {("RESTORED_FILE_MISMATCH", "files"), ("EXPECTED_FILE_MISMATCH", "expectations.files")}, report
+    assert (report.state, report.error_code, report.decisions_closed) == ("mismatched", None, True)
+    own, = source.target.glob("replay-*")
+    assert [p.stat().st_size for p in own.glob("batch-*")] == [0] and len(list(own.iterdir())) == 2       # the mark, and the batch without a name of its own
+    assert all(content(TARGET)[t] == content(DSN)[t] for t in ("records", "batches", "sources"))
 
 
 def projected(dsn: str) -> dict[str, list]:

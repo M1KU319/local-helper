@@ -25,7 +25,7 @@ import test_backup as tb
 
 from local_helper import backup, cli, ingest, rehearsal
 from local_helper.backup import _fail
-from local_helper.blobstore import blob_key
+from local_helper.blobstore import BlobStore, batch_key, blob_key
 from local_helper.projections.registry import REGISTRY
 
 NOTE = ("synthetic", "note")
@@ -232,7 +232,8 @@ def found(report: rehearsal.RehearsalReport) -> set[tuple[str, str]]:
 def quarantined(desk: Desk, report: rehearsal.RehearsalReport) -> None:
     """What holds for every result that was written: it says that it is quarantined, it is kept beside the copy, and it names nothing private."""
     kept = json.loads((desk.target / rehearsal.RESULT).read_text("utf-8"))
-    assert kept == json.loads(json.dumps(report.to_dict())) and kept["quarantined"] is True and rehearsal.QUARANTINE in kept["notices"]
+    assert kept == json.loads(json.dumps(report.to_dict())) and kept["quarantined"] is True and {rehearsal.QUARANTINE, rehearsal.ALONE} <= set(kept["notices"])
+    assert rehearsal.UNCONFIRMED not in kept["notices"]
     for text in (json.dumps(kept, ensure_ascii=False), rehearsal.format_report(report)):
         assert not [word for word in (*CANARIES, OLD, RAIN, str(desk.root)) if word in text]
 
@@ -478,12 +479,29 @@ def test_the_devices_that_the_migrations_register_are_the_expected_ones():
     assert SEEDED == [[name, False] for name in sorted(re.findall(r"INSERT INTO devices \([^)]*\) VALUES \('(\w+)'", scripts))]
 
 
+@pytest.mark.parametrize("artifact_id, label", [
+    ("blob:" + "a" * 64, "blob:" + "a" * 16), ("batch:" + "0" * 64, "batch:" + "0" * 16), ("db:snapshot", "db:snapshot"), ("handfile:habits", "handfile:habits"),
+    *((f"{kind}:{digest}", f"{kind}:invalid") for kind in ("blob", "batch") for digest in ("CANARY_BLOB_BAD!", "", "a" * 63, "A" * 64, "a" * 64 + "\n", "a" * 16 + "CANARY", "a" * 64 + ":CANARY")),
+])
+def test_only_a_digest_is_shortened_into_a_label(artifact_id, label):
+    assert backup._opaque_label(artifact_id) == label
+
+
+def test_what_is_no_digest_is_reported_without_quoting_it(desk):
+    desk.backup()
+    good, observe = desk.snapshot.batches[0].batch_sha256, desk.scratch.observe
+    desk.scratch.observe = lambda *args: replace(observe(*args), unlinked_blobs=("CANARY_BLOB_BAD!", good), damaged_batches={"CANARY_BATCH_BAD!": "not a readable batch"})
+    report = desk.rehearse()
+    assert found(report) == {("RECORD_FILE_MISSING", "blob:invalid"), ("RECORD_FILE_MISSING", f"blob:{good[:16]}"), ("BATCH_LEDGER_MISMATCH", "batch:invalid")}
+    quarantined(desk, report)
+
+
 def test_a_missing_row_and_an_unknown_row_are_told_apart(desk):
     desk.backup()
     gone, unknown = desk.scratch.snap.blobs[0], backup.BlobRecord("CANARY", 1)
     desk.scratch.snap = replace(desk.scratch.snap, blobs=(*desk.scratch.snap.blobs[1:], unknown), batches=desk.scratch.snap.batches[1:])
     report = desk.rehearse()
-    assert {("BLOB_ROW_MISMATCH", f"blob:{gone.sha256[:16]}"), ("BLOB_ROW_MISMATCH", "blobs"), ("RECORD_FILE_MISSING", "blob:CANARY"),
+    assert {("BLOB_ROW_MISMATCH", f"blob:{gone.sha256[:16]}"), ("BLOB_ROW_MISMATCH", "blobs"), ("RECORD_FILE_MISSING", "blob:invalid"),
             ("BATCH_ROW_MISMATCH", f"batch:{desk.snapshot.batches[0].batch_sha256[:16]}")} <= found(report)
 
 
@@ -503,6 +521,114 @@ def test_a_replay_that_stores_twice_is_noticed(desk):
     assert {("BATCH_TAKEN_AGAIN", f"batch:{known[:16]}"), ("UPLOAD_ANSWER_MISMATCH", "expectations.uploads[0]")} <= found(report)
     with pytest.raises(ingest.BatchError):       # an empty batch would be stored, and sealed over the restored file
         ingest.parse_batch(next(raw for _, sha, raw in desk.scratch.sent if sha == known), 1 << 20)
+
+
+class Idle:
+    """A connection without a database: a transaction that does nothing, and statements that find nothing."""
+
+    def transaction(self, **_):
+        return nullcontext()
+
+    def execute(self, *_):
+        return []
+
+
+def through_ingest(desk: Desk, monkeypatch, connects: bool = True) -> list[str]:
+    """Send the uploads through PostgresScratch.upload and let ingest itself seal them. Only the database is a stand-in, which can refuse the first
+    connection. Returns the keys under which the batches would have been sealed."""
+    known, keys, refusals = {bt.batch_sha256 for bt in desk.snapshot.batches}, [], [] if connects else ["DB_CONNECTION_FAILED"]
+    def append_batch(conn, store, device_id, name, raw, limit):
+        status = "duplicate" if name in known else "stored"
+        if status == "stored":
+            known.add(name)
+            keys.append(batch_key(name, 2026, 12, ".jsonl"))
+            ingest._seal(store, keys[-1], raw)
+        return {"status": status, "records": 2, "new": 1, "same": 1, "refused": 0}
+    def connect():
+        if refusals:
+            _fail(refusals.pop(), "The first connection failed.")
+        return nullcontext(Idle())
+    scratch = rehearsal.PostgresScratch(GOOD, live_dsn=LIVE)
+    monkeypatch.setattr(ingest, "append_batch", append_batch)
+    monkeypatch.setattr(scratch, "_open", connect)
+    desk.scratch.upload = lambda store, batches: (desk.scratch._called("upload"), scratch.upload(store, batches))[1]
+    return keys
+
+
+def their_files(archive, upload: str) -> dict[str, bytes]:
+    """What somebody else has put into an archive, under names like those that ingest gives its own, also those of the batch that is being tried."""
+    other = "e" * 64
+    names = ["tmp/notes", "tmp/batch-theirs", *(f"tmp/batch-2026-12-{x}.jsonl" for x in (other, upload)), *(batch_key(x, 2026, 12, ".jsonl") for x in (other, upload))]
+    for name in names:
+        (archive / name).parent.mkdir(parents=True, exist_ok=True)
+        (archive / name).write_bytes(b"theirs: " + name.encode())
+    return {name: b"theirs: " + name.encode() for name in names}
+
+
+def test_a_normal_replay_writes_beside_the_copy_and_never_into_it(desk, monkeypatch):
+    desk.backup()
+    keys = through_ingest(desk, monkeypatch)
+    report = desk.rehearse()
+    assert (report.state, report.mismatches, report.decisions_closed) == ("matched", (), True) and len(keys) == 1, report
+    quarantined(desk, report)
+    assert tb._tree(desk.target / "archive") == tb._tree(desk.fx.archive_dir) and not list((desk.target / "archive/tmp").iterdir())
+    own, = desk.target.glob("replay-*")       # the mark and what was sealed. It stays, because nobody could tell later whose it is
+    batch = b"".join(ingest.canonical(x) + b"\n" for x in desk.expected()["uploads"][0]["batch"])
+    assert sorted(tb._tree(own).values()) == [b"", batch] and own.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["same folder", "folder replaced"])
+@pytest.mark.parametrize("moment, connects", [("before", True), ("before", False), ("during", True), ("during", False), ("while sealing", True)])
+def test_no_file_of_anybody_else_is_lost_to_the_uploads(desk, monkeypatch, moment, moved, connects):
+    """They came after the copy was compared, and any name can be theirs. In a folder that has taken over the target's name, everything is."""
+    desk.backup()
+    through_ingest(desk, monkeypatch, connects)
+    upload, theirs = sha(b"".join(ingest.canonical(x) + b"\n" for x in desk.expected()["uploads"][0]["batch"])), {}
+    def arrive():
+        if moved:
+            desk.target.rename(desk.root / "moved")
+            (desk.target / "archive/tmp").mkdir(parents=True)
+        theirs.update(their_files(desk.target / "archive", upload))
+        theirs["all"] = tb._tree(desk.target, folders=True)
+    if moment == "before":
+        observe = desk.scratch.observe
+        desk.scratch.observe = lambda *args: (observe(*args), arrive())[0]
+    elif moment == "during":
+        desk.scratch.before["upload"] = arrive
+    else:       # ingest has just made its mark and is about to write the batch
+        monkeypatch.setattr(ingest, "sync", lambda _: theirs or arrive())
+    report = desk.rehearse()
+
+    everything = theirs.pop("all")
+    after = tb._tree(desk.target, folders=True)
+    assert {name: after.get(f"archive/{name}") for name in theirs} == theirs
+    if moved:
+        assert after == everything and report.error_code == "DESTINATION_REPLACED"       # nothing was added there either
+        left_open(report)
+        return
+    assert report.decisions_closed and desk.scratch.calls.count("shut") == 1
+    if connects:       # what they left in the copy is not part of the backup, so it does not match
+        assert report.state == "mismatched" and found(report) == {("RESTORED_FILE_MISMATCH", "files"), ("EXPECTED_FILE_MISMATCH", "expectations.files")}, report
+    else:
+        assert (report.state, report.error_code, report.stage) == ("failed", "DB_CONNECTION_FAILED", "replay") and not list(desk.target.glob("replay-*"))
+    quarantined(desk, report)
+
+
+def test_the_store_of_a_replay_reads_the_archive_and_changes_nothing_in_it(tmp_path):
+    archive, own, made = tmp_path / "archive", tmp_path / "own", tmp_path / "own/made"
+    for folder in (archive / "tmp", own):
+        folder.mkdir(parents=True)
+    key = blob_key("a" * 64)
+    BlobStore(str(archive)).put_bytes(key, b"restored")
+    before, store = tb._tree(tmp_path / "archive", folders=True), rehearsal._ReplayStore(BlobStore(str(archive), create=False), own)
+    assert (store.get_bytes(key), store.size(key), store.has(blob_key("b" * 64))) == (b"restored", 8, False)
+    for change in (store.put_bytes, store.put_file, store.link_file):
+        made.write_bytes(b"new")
+        for name in (key, blob_key("b" * 64)):
+            change(name, b"new" if change == store.put_bytes else str(made))
+    with pytest.raises(PermissionError):
+        store.delete(key)
+    assert tb._tree(tmp_path / "archive", folders=True) == before and store.get_bytes(key) == b"restored"
 
 
 def test_a_new_batch_that_is_stored_again_when_it_is_resent_is_noticed(desk):
@@ -708,6 +834,26 @@ def test_a_result_whose_name_somebody_took_is_no_result(desk, moment):
         report = desk.rehearse()
     left_open(report)
     assert report.error_code == "UNSAFE_DESTINATION_ENTRY" and theirs.read_bytes() == b"theirs" and desk.scratch.calls.count("shut") == 1
+    assert rehearsal.UNCONFIRMED in report.notices
+    cut_off(desk.target)
+
+
+@pytest.mark.parametrize("call", ["unlink", "sync"])
+def test_a_result_that_is_there_but_was_never_confirmed_is_called_doubtful_on_both_sides(desk, monkeypatch, call):
+    """The disk fails after the result got its name: whole, but nobody knows whether it stays. It is neither rewritten nor taken back."""
+    desk.backup()
+    result, real = desk.target / rehearsal.RESULT, getattr(backup._Media, call)
+    def lost(media, rel):
+        if media.path == desk.target and result.exists():
+            raise OSError(errno.EIO, "synthetic")
+        return real(media, rel)
+    monkeypatch.setattr(backup._Media, call, lost)
+    report = desk.rehearse()
+    left_open(report)
+    assert report.error_code == "DESTINATION_UNAVAILABLE" and report.quarantined and desk.scratch.calls.count("shut") == 1
+    assert rehearsal.UNCONFIRMED in report.notices and rehearsal.UNCONFIRMED in rehearsal.format_report(report)
+    kept = json.loads(result.read_text("utf-8"))
+    assert (kept["state"], kept["decisions_closed"], kept["quarantined"]) == ("matched", True, True) and rehearsal.ALONE in kept["notices"]
     cut_off(desk.target)
 
 
@@ -942,6 +1088,7 @@ def test_a_result_that_cannot_be_kept_is_no_result(desk):
     report = desk.rehearse()
     assert desk.scratch.calls.count("shut") == 1 and not list(desk.target.iterdir())
     left_open(report)
+    assert rehearsal.UNCONFIRMED in report.notices
     cut_off(desk.root / "moved")
 
 
