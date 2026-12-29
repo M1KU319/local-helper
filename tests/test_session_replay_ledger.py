@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from test_collector_contract import rows
 from test_session_replay import *  # noqa: F403  the tests and what they need, except `world`
-from test_session_replay import ALONE, AURORA, BOREALIS, S, T, at, line, message, meta, raw, sent, turn
+from test_session_replay import ALONE, AURORA, BOREALIS, DAY, TWO, S, T, at, han, line, message, meta, raw, sent, turn
 
 import test_collector_faults_ledger as service
 from collectors.streams import Pending
+from local_helper.client import UploadError
 
 world = service.world       # after the import above, which brings the one in memory
 
@@ -62,6 +64,36 @@ def test_the_file_of_a_long_text_can_be_read_back(env, sessions):
     assert (blob["role"], blob["mime"], blob["byte_size"]) == ("text", "text/plain", len(text.encode()))
     assert env.http.get(f"/v1/blobs/sha256:{blob['sha256']}", headers=env.r.headers).content == text.encode()
     assert c.entry(S)["stuck"] == {}
+
+
+def test_the_service_refuses_a_batch_and_then_a_file(env, sessions):
+    """Both answers are 413 and come from the service itself, with its limits lowered for this test. The batch: its file was taken, and the line waits.
+    The file: the line is named, and the next one arrives."""
+    settings, c = env.http.app.state.settings, sessions()
+    usual = {name: getattr(settings, name) for name in ("max_batch_bytes", "max_blob_bytes")}
+    whole, other = han(200_000), "x" + han(200_000)
+    c.put(TWO)
+    c.run()
+    try:
+        object.__setattr__(settings, "max_batch_bytes", 131_072)                   # the settings are frozen; this instance belongs to the tests
+        data = TWO + raw(at(2, sent(whole)), at(3, sent("three")))
+        c.put(data)
+        for _ in range(2):
+            with pytest.raises(UploadError) as e:
+                c.run()
+            assert (e.value.status, e.value.blob, c.place()["offset"], c.entry()["stuck"], c.texts()) == (413, None, len(TWO), {}, [(2, "one")])
+        (sha,) = c.wire.files
+        assert c.wire.files[sha] == whole.encode() and env.w.exchange([c.source])["sources"][c.source]["cursor"][S]["offset"] == len(TWO)
+        object.__setattr__(settings, "max_batch_bytes", usual["max_batch_bytes"])
+        assert c.run() == {"new": 2, "same": 0, "refused": 0, "stuck": 0, "lost": 0} and c.run()["new"] == 0 and c.place()["offset"] == len(data)
+
+        object.__setattr__(settings, "max_blob_bytes", 600_000)                    # one byte less than the next file
+        c.put(data + raw(at(4, sent(other)), at(5, sent("five"))))
+        assert c.run() == {"new": 1, "same": 0, "refused": 0, "stuck": 1, "lost": 0}
+        assert c.entry()["stuck"] == {f"byte {len(data)}": f"a file is over the size limit (since {DAY})"} and [n for n, _ in c.texts()] == [2, 3, 4, 6]
+    finally:
+        for name, value in usual.items():
+            object.__setattr__(settings, name, value)
 
 
 def test_a_reader_sees_the_first_text_after_a_change_was_taken_back(env, sessions):

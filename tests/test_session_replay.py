@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import random
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -830,6 +831,77 @@ def test_what_is_too_large_for_the_server_holds_up_nothing_else(sessions, only, 
     assert (receipt["new"], receipt["stuck"]) == (4 - stuck, stuck)
     assert [(n, x[:3]) for n, x in c.texts()] == [(2, "one"), *[(3, "yyy")] * (not stuck), (4, "thr")]
     assert c.reasons() == ["a file is over the size limit"] * stuck and c.run()["new"] == 0
+
+
+def limits(c: Sessions, batch: float = float("inf"), file: float = float("inf")) -> dict[str, float]:
+    """The server takes no more bytes than this in one request. As in api.py: counted as they arrive, so a batch counts compressed, with its bookmark.
+    The returned limits can be changed."""
+    inner, most = c.wire.send, {"batches": batch, "blobs": file}
+
+    def limited(request):
+        too_large = request.method == "PUT" and len(request.content) > most[request.url.path.split("/")[2]]
+        return httpx.Response(413, json={"detail": "too large"}) if too_large else inner(request)
+    c.wire.send = limited
+    return most
+
+
+def han(n: int) -> str:
+    """Text that hardly gets smaller: the first 80,000 characters are about 175 KB in a batch."""
+    return "".join(random.Random(43).choices([chr(x) for x in range(0x4E00, 0x9FA5)], k=n))
+
+
+@pytest.mark.parametrize("before, after", [(0, 0), (1, 1), (2, 0), (0, 2), (3, 4)])
+def test_a_line_that_fits_in_no_batch_waits_for_the_server_and_is_not_passed(sessions, before, after):
+    """The file of its text is accepted, so only the batch is too large. The lines before it arrive. It is not called refused: the place stays before it,
+    each later run says so again, and as soon as the server takes more it arrives, once, with the lines behind it."""
+    c, clean = sessions(), sessions("clean")
+    whole, small = han(200_000), [at(2 + n, sent(f"small {n}")) for n in range(before + after)]
+    data = TWO + raw(*small[:before], at(20, sent(whole)), *small[before:])
+    c.put(TWO)
+    c.run()
+    c.put(data)
+    most, reached = limits(c, batch=131_072), len(TWO + raw(*small[:before]))
+    for _ in range(3):
+        with pytest.raises(UploadError) as e:
+            c.run()
+        assert (e.value.status, e.value.blob) == (413, None)
+        assert c.place()["offset"] == reached and c.entry()["stuck"] == {} and [t for _, t in c.texts()] == ["one", *[f"small {n}" for n in range(before)]]
+    assert c.wire.files == {hashlib.sha256(whole.encode()).hexdigest(): whole.encode()} and len(whole.encode()) == 600_000
+    most["batches"] = float("inf")
+    assert c.run() == {"new": 1 + after, "same": 0, "refused": 0, "stuck": 0, "lost": 0} and c.place()["offset"] == len(data)
+    clean.put(data)
+    clean.run()
+    assert c.texts() == clean.texts() and c.state()[1] == clean.state()[1] and c.run()["new"] == 0 and c.texts() == clean.texts()
+
+
+def test_a_file_that_is_too_large_is_named_and_a_batch_that_is_too_large_is_not(sessions):
+    """Both in one page. Whatever request the run breaks at, the end is the same: the line whose file was refused is named and the others arrive once."""
+    larger, smaller, broken = han(180_000), han(175_000), 0
+    for fault, error in ((never_sent, httpx.ConnectError), (answer_lost, httpx.ReadError)):
+        for k in range(99):
+            c, own, requests = sessions(f"{fault.__name__}-{k}"), chr(0x4E00 + broken), iter(range(99))      # files of its own: the ledger is the same for all
+            data = TWO + raw(at(2, sent(own + larger)), at(3, sent("three")), at(4, sent(own + smaller)), at(5, sent("five")))
+            ends = list(itertools.accumulate(map(len, data.splitlines(keepends=True))))
+            named = {f"byte {ends[1]}": f"a file is over the size limit (since {DAY})"}
+            c.put(TWO)
+            c.run()
+            c.put(data)
+            most = limits(c, batch=131_072, file=530_000)
+            c.wire.when, c.wire.fault = lambda _: next(requests) == k, fault(c.world, c)
+            with pytest.raises((error, UploadError)):
+                c.run()
+            assert c.place()["offset"] in ends[1:4], k
+            done, c.wire.when = c.wire.when, None                                  # still there: the run needs fewer requests
+            with pytest.raises(UploadError) as e:
+                c.run()
+            assert (e.value.status, e.value.blob, c.place()["offset"], c.entry()["stuck"]) == (413, None, ends[3], named), k      # behind "three"
+            most["batches"] = float("inf")
+            assert c.run()["new"] == 2 and c.run()["new"] == 0 and c.place()["offset"] == len(data) and c.entry()["stuck"] == named
+            assert [n for n, _ in c.texts()] == [2, 4, 5, 6], k
+            if done:
+                break
+            broken += 1
+    assert broken > 20
 
 
 def test_a_line_that_cannot_be_accepted_is_named_and_the_others_arrive(sessions):

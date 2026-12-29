@@ -35,7 +35,8 @@ Records     `session.<kind>`, one for each mapped line. Payload:
 Bookmark    {"aurora.jsonl": {"offset", "token", "before", "ids", "stuck", "lost", "down"}} and what streams.py adds
   Every complete line before `offset` was accepted, is named in `stuck` with its reason, or is counted in `lost`. None of them is
   sent again, and the place never goes back. The last line waits as long as it has no line break.
-  A batch that is refused: delivery.py. Only a size (413) or a list of records has a next step. Any other answer ends the run at the last place.
+  A refusal: delivery.py. A line is passed only if the server lists it or its file is too large. A batch that is too large goes in halves. If one
+  line alone fits in no batch, and at any other answer, the run ends at the last place. The next one tries that line again, and those behind it wait.
   before      fingerprint of all that was taken from these lines. The key is the token, as in examples/collectors/append_only.py
   token       fingerprint of the token alone: tells whether `before` can be compared
   ids         fingerprint of their kinds, times and reasons only. It has no key, so it can also be compared after a new pairing
