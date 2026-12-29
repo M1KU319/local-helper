@@ -1,7 +1,7 @@
 """What a collector states about its reading, and which pairs a caller is told about, without a database. All data is invented.
 
-Real: the statement and its rules, the ranges, the decisions (authorization.Rules), the tool's own checks, the grant, collectors/streams.py.
-Faked: the rows, and storage in memory (test_stream_identity.Ledger).
+Real: the statement and its rules, the ranges, the decisions (authorization.Rules), the tool's own checks, the grant, the last check of both
+surfaces, which tools a signed client has, collectors/streams.py. Faked: the rows, and storage in memory (test_stream_identity.Ledger).
 The numbers, the scoped views, the API and the tool host are shown in tests/test_coverage_ledger.py against a test database.
 
   env -i HOME=… TMPDIR=… PATH=/usr/bin:/bin PYTHONPATH=. python -m pytest --noconftest tests/test_coverage.py"""
@@ -12,16 +12,21 @@ import json
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
+from starlette.testclient import TestClient
 from test_stream_identity import DAY, Ledger
 
 from collectors.streams import Found, Pending, Stream, open_stream
-from local_helper import archive_tools, authorization, coverage, ingest, observed, query
+from local_helper import api, archive_tools, authorization, coverage, erase, execution, ingest, local_tools, observed, operations, query
+from local_helper.agent_tools import signed
 from local_helper.authorization import ACCESS, ALLOW, ANY, COLLECT, DENY, HERE, RETAIN, REVOKE, Rules
+from local_helper.config import Settings
 from local_helper.contracts import Conflict
 
 ROOT = Path(__file__).parents[1]
@@ -593,52 +598,61 @@ def test_the_request_and_the_tool():
 
 # ───────────── the report ─────────────
 
-class Rows:
-    """Answers the three questions of coverage.report in order."""
+TOOL = "sync.coverage"
 
-    def __init__(self, *answers):
-        self.answers, self.asked = list(answers), []
+
+class Rows:
+    """Answers the one question of coverage.report: a row for every pair, and one for the whole report."""
+
+    def __init__(self, *rows):
+        self.rows, self.asked = rows, []
 
     def execute(self, sql, args=()):
         self.asked.append((sql, args))
-        return iter(self.answers.pop(0))
+        return iter(self.rows)
+
+
+def row(source: str, kind: str, cursor=None, records: int = 0, files: int = 0, size: int = 0, **over) -> dict:
+    index = dict(name="search", built=True, indexed_through=7, waiting=1, failed=0)
+    return dict(source=source, kind=kind, cursor=cursor, records=records, received=NOW if records else None, latest_event=None, indexes=[index], files=files, bytes=size) | over
+
+
+def whole(files: int = 0, size: int = 0) -> dict:
+    return {**dict.fromkeys(row(SOURCE, KIND)), "files": files, "bytes": size}
 
 
 def test_the_report_is_put_together_per_pair():
     cursor = {"history": {"observed": said(ranges=[span(-5, 0)])}, "marks": {"observed": said(kind="example.mark", result="no_access", read_ms=None)}}
     pairs = [(SOURCE, KIND), (SOURCE, "example.mark"), ("secretary", "chat.fact")]
-    held = [dict(source=s, kind=k, cursor=c, records=n, received=NOW if n else None, latest_event=None) for (s, k), c, n in zip(pairs, (cursor, cursor, None), (2, 0, 1))]
-    index = [dict(source=s, kind=k, name="search", built=True, indexed_through=7, waiting=1, failed=0) for s, k in pairs]
-    files = [dict(source=SOURCE, kind=KIND, files=2, bytes=30), dict(source="secretary", kind="chat.fact", files=1, bytes=10), dict(source=None, kind=None, files=2, bytes=30)]
+    rows = [row(*pairs[0], cursor, 2, 2, 30), row(*pairs[1], cursor), row(*pairs[2], None, 1, 1, 10)]
     rules = Rules(NOW, {(SOURCE, COLLECT, HERE): (ALLOW, None), (SOURCE, RETAIN, HERE): (ALLOW, None)}, {})
-    conn = Rows(held, index, files)
+    conn = Rows(*rows, whole(2, 30))
     out = coverage.report(conn, pairs, rules)
     first, second, third = out.items
     assert [s.result for s in first.scans] == ["read"] and [s.result for s in second.scans] == ["no_access"] and third.scans == []
     assert (first.collecting, second.collecting, third.collecting) == (True, True, None)
     assert (first.files, first.file_bytes, second.files, out.files, out.file_bytes) == (2, 30, 0, 2, 30)          # the shared file once
     assert first.indexes[0].waiting == 1 and not out.truncated and out.as_of == NOW
-    assert [sql.count("%s") for sql, _ in conn.asked] == [len(args) for _, args in conn.asked]
-    assert all(sql.count("records r") == sql.count("r.erased_by IS NULL") > 0 for sql, _ in conn.asked)          # an erased record is not in any number
+    (sql, args), = conn.asked                                      # one question: a batch cannot arrive between two of its numbers
+    assert sql.count("%s") == len(args) and all(t in sql for t in ("records r", "record_blobs", "sources s", "projections j"))
+    assert sql.count("records r") == sql.count("r.erased_by IS NULL") > 0                                       # an erased record is not in any number
     assert archive_tools.tools(None)[-2].serialize(out)["items"][0]["scans"][0]["observed"]
 
     withdrawn = Rules(NOW, {(SOURCE, COLLECT, HERE): (REVOKE, None), (SOURCE, RETAIN, HERE): (ALLOW, None)}, {})
-    out = coverage.report(Rows(held[:1], index[:1], files[-1:]), pairs[:1], withdrawn)
+    out = coverage.report(Rows(rows[0], whole(2, 30)), pairs[:1], withdrawn)
     assert out.items[0].collecting is False and out.items[0].scans[0].result == "read"                          # what was read stays read
+    out = coverage.report(Rows(whole()), [], rules)
+    assert (out.items, out.files, out.file_bytes) == ([], 0, 0)
 
 
 def test_a_part_reaches_the_ranges_the_records_and_the_files_only():
     """The numbers themselves are shown in tests/test_coverage_ledger.py."""
-    held = [dict(source=SOURCE, kind=KIND, cursor={"history": STATED}, records=2, received=NOW, latest_event=at(-1))]
-    index = [dict(source=SOURCE, kind=KIND, name="search", built=True, indexed_through=7, waiting=1, failed=0)]
-    files = [dict(source=None, kind=None, files=0, bytes=0)]
     parts = {}
     for part in ((), (None, None), (at(-6), at(-4)), (at(0), None)):
-        conn = Rows(held, index, files)
+        conn = Rows(row(SOURCE, KIND, {"history": STATED}, 2, latest_event=at(-1)), whole())
         parts[part] = coverage.report(conn, [(SOURCE, KIND)], Rules(NOW, {}, {}), *part)
-        records, indexes, sizes = (args for _, args in conn.asked)
-        assert records[2:] == sizes[2:] == (part or (None, None)) and indexes[2:] == (list(coverage.INDEXES),)
-        assert [sql.count("%s") for sql, _ in conn.asked] == [len(args) for _, args in conn.asked]
+        (_, args), = conn.asked
+        assert args == ([SOURCE], [KIND], *(part or (None, None)), list(coverage.INDEXES))
         assert parts[part].items[0].scans == [coverage.within(told(STATED), *(part or (None, None)))]
         assert parts[part].items[0].model_dump(exclude={"scans"}) == parts[()].items[0].model_dump(exclude={"scans"})
     assert parts[()] == parts[None, None] != parts[at(0), None]
@@ -646,8 +660,276 @@ def test_a_part_reaches_the_ranges_the_records_and_the_files_only():
 
 def test_a_long_report_says_that_it_was_cut():
     pairs = [(SOURCE, f"k{i}") for i in range(coverage.PAIRS + 1)]
-    kept = pairs[:-1]
-    out = coverage.report(Rows([dict(source=s, kind=k, cursor=None, records=0, received=None, latest_event=None) for s, k in kept],
-                               [dict(source=s, kind=k, name="search", built=False, indexed_through=None, waiting=0, failed=0) for s, k in kept],
-                               [dict(source=None, kind=None, files=0, bytes=0)]), pairs, Rules(NOW, {}, {}))
+    out = coverage.report(Rows(*(row(*p) for p in pairs[:-1]), whole()), pairs, Rules(NOW, {}, {}))
     assert out.truncated and len(out.items) == coverage.PAIRS
+
+
+# ───────────── until it is handed over ─────────────
+
+class Answer(list):
+    fetchall = list.copy
+
+    def fetchone(self):
+        return self[0] if self else None
+
+
+class Quiet:
+    """A connection that finds nothing, except the sources it may see and the record of an erasure if there is one. It remembers how often
+    the ledger lock was taken."""
+
+    def __init__(self, erased=lambda: False, sources=lambda: ()):
+        self.locked, self.erased, self.sources = 0, erased, sources
+
+    def execute(self, sql, args=()):
+        self.locked += "pg_advisory_xact_lock_shared" in sql
+        if "FROM sources" in sql:
+            return Answer({"source_id": x} for x in self.sources() if not args or x in args)
+        return Answer([{"?column?": 1}] if ingest.ERASE in args and self.erased() else [])
+
+
+class Pool:
+    def __init__(self, *more):
+        self.more = more
+
+    @contextmanager
+    def connection(self):
+        yield Quiet(*self.more)
+
+
+@pytest.fixture()
+def surfaces(monkeypatch, tmp_path):
+    """The API and the tool with their real last steps. Two sources stated something and hold no records, and the approval of SOURCE ends in
+    an hour. Once the report is counted, surfaces.ends(rules) says what the decisions and the clock are, and surfaces.then is what else happened.
+    The connection of the API sees the sources that surfaces.start lets it see, as the scoped views do."""
+    s = SimpleNamespace(start=Rules(NOW, {(SOURCE, ACCESS, "dev_a"): (ALLOW, NOW + timedelta(hours=1)), (OTHER, ACCESS, "dev_a"): (ALLOW, None)}, {}),
+                        ends=lambda rules: rules, then=None, pairs=[(OTHER, KIND), (SOURCE, KIND)], now=None, counted=False, loads=[])
+    happened = lambda what: s.counted and s.then == what      # noqa: E731
+
+    def load(conn):
+        s.loads.append(conn.locked)
+        return s.now
+    count = coverage.report
+    readable = lambda: [x for x in (SOURCE, OTHER) if s.start.refusal(x, ACCESS, "dev_a") is None]      # noqa: E731
+
+    def counted(conn, pairs, *more):
+        rows = (row(*p, {"history": {"observed": said(available=7)}}) for p in pairs[:coverage.PAIRS])
+        out = count(Rows(*rows, whole()), pairs, *more)
+        s.now, s.counted = s.ends(s.now), True
+        return out
+
+    def token(conn, raw):
+        s.looks.append(conn.locked)
+        return None if happened("revoked") else {"device_id": "dev_a", "scopes": ["read"]}
+
+    def check():
+        if happened("revoked"):
+            raise Conflict("revoked", retryable=False)
+    for where, name, value in [
+        (coverage, "report", counted), (coverage, "known", lambda conn: sorted(s.pairs)), (authorization, "load", load),
+        (authorization, "as_reader", lambda conn, device_id: load(conn)), (erase, "ledger_top", lambda conn: 1),
+        (api, "make_pool", lambda dsn: Pool(lambda: happened("erased"), readable)), (api.auth, "lookup_token", token),
+    ]:
+        monkeypatch.setattr(where, name, value)
+    http = TestClient(api.create_app(Settings(dsn="postgresql://none.invalid/none", blob_dir=str(tmp_path), diary_dir=str(tmp_path)), embedder=None))
+    tool, = [t for t in archive_tools.tools(None) if t.name == TOOL]
+
+    def get(*source, **kind):
+        got = http.get("/v1/coverage", params={**({"source": source[0]} if source else {}), **kind}, headers={"Authorization": "Bearer synthetic"})
+        return got.status_code, got.text
+
+    def by_api(*source, **kind):
+        got = get(*source, **kind)
+        assert s.looks == [0, 1]                                  # who asks: before, and again under the lock
+        return got
+
+    def by_tool(*source, kind=KIND):
+        conn = Quiet(lambda: happened("erased"))
+        call = SimpleNamespace(conn=conn, device_id="dev_a", targets=None, context=(), require=lambda t: None, check=check, protect=lambda: None)
+        try:
+            return 200, tool.execute(call, tool.params.model_validate({"streams": [dict(source=x, kind=kind) for x in source]} if source else {})).model_dump_json()
+        except Conflict as e:
+            return e.result.code, json.dumps(e.result.evidence)
+
+    def ask(*source, **kind):
+        for surface in (by_api, by_tool):
+            s.now, s.counted, s.loads, s.looks = s.start, False, [], []
+            yield surface(*source, **kind)
+            under = [x for x in s.loads if x]                     # the last look at the decisions: one, under one lock, on both
+            assert not s.loads[0] and under == ([] if s.then == "revoked" else [1])
+    s.ask, s.get = ask, get
+    return s
+
+
+def decided(source: str, party: str, effect: str):
+    return lambda rules: Rules(rules.at, {**rules.decisions, (source, ACCESS, party): (effect, None)}, {})
+
+
+def later(**time):
+    return lambda rules: Rules(rules.at + timedelta(**time), rules.decisions, {})
+
+
+@pytest.mark.parametrize("ends", [later(hours=1), later(days=9), decided(SOURCE, "dev_a", REVOKE), decided(SOURCE, "dev_a", DENY), decided(SOURCE, ANY, DENY), decided(ANY, ANY, DENY)],
+                         ids=["runs out", "ran out", "revoked", "denied", "denied to all", "all denied"])
+def test_a_permission_that_ended_meanwhile_withholds_the_report(surfaces, ends):
+    """Asked for every pair or by name, and although there is only a bookmark. Nothing says which source it was, or what was counted."""
+    surfaces.ends = ends
+    for source in ((), (SOURCE,)):
+        (code, text), refused = surfaces.ask(*source)
+        assert code == 403 and json.loads(text).keys() == {"detail"} and refused == ("scope_denied", "{}")
+        assert not [x for x in (SOURCE, OTHER, KIND, "scans", "7") if x in text]
+    _, refused = surfaces.ask(OTHER, SOURCE)                       # the API takes one name. Here one of two refuses both
+    assert refused == ("scope_denied", "{}")
+
+
+def test_a_permission_that_still_holds_does_not(surfaces):
+    """The controls: time that passes, and an end that is about a source nobody asked for."""
+    surfaces.ends = later(minutes=59)
+    for (code, text), n in ((a, n) for source, n in (((), 2), ((SOURCE,), 1), ((OTHER,), 1)) for a in surfaces.ask(*source)):
+        items = json.loads(text)["items"]
+        assert code == 200 and len(items) == n and {i["scans"][0]["available"] for i in items} == {7} and {i["records"] for i in items} == {0}
+    surfaces.ends = later(days=9)
+    assert [(code, [i["source"] for i in json.loads(text)["items"]]) for code, text in surfaces.ask(OTHER)] == [(200, [OTHER])] * 2
+
+
+@pytest.mark.parametrize("ends", [later(hours=1), decided(SOURCE, "dev_a", REVOKE), decided(SOURCE, ANY, DENY)], ids=["runs out", "revoked", "denied to all"])
+@pytest.mark.parametrize("asked", [{"kind": "example.none"}, {}], ids=["no such kind", "nothing stated"])
+def test_an_empty_list_tells_that_the_named_source_is_there(surfaces, asked, ends):
+    """A name that is hidden or was never there is refused, so 200 without items is a fact about the source, although no pair names it.
+    The tool lists every pair it was asked about, as unknown."""
+    s = surfaces
+    s.pairs = [(x, k) for x, k in s.pairs if asked or x != SOURCE]
+    none = dict(items=[], files=0, file_bytes=0, truncated=False)
+    given = lambda answer: (answer[0], {k: v for k, v in json.loads(answer[1]).items() if k != "as_of"})      # noqa: E731
+    by_api, by_tool = s.ask(SOURCE, **asked)                       # the control: it may still be read
+    assert given(by_api) == (200, none) and by_tool[0] == 200 and [i["source"] for i in json.loads(by_tool[1])["items"]] == [SOURCE]
+    s.ends = ends
+    (code, text), refused = s.ask(SOURCE, **asked)
+    assert code == 403 and json.loads(text).keys() == {"detail"} and refused == ("scope_denied", "{}")
+    assert not [x for x in (SOURCE, OTHER, "example", "items") if x in text]
+    for source in ((OTHER,), ()):                                  # the controls: what does not depend on it, and is as empty
+        assert given(next(s.ask(*source, kind="example.none"))) == (200, none)
+    s.start = ends(s.start)
+    assert s.get(SOURCE, **asked) == s.get("mac:never-seen", **asked) and s.get(SOURCE, **asked)[0] == 422      # the next request
+
+
+def many(surfaces, n: int) -> None:
+    """n pairs of SOURCE, and one of OTHER that is last in the order. Here the approval of OTHER ends in an hour, and that of SOURCE does not."""
+    surfaces.pairs = [*((SOURCE, f"example.k{i:03}") for i in range(n)), (OTHER, KIND)]
+    surfaces.start = Rules(NOW, {(SOURCE, ACCESS, "dev_a"): (ALLOW, None), (OTHER, ACCESS, "dev_a"): (ALLOW, NOW + timedelta(hours=1))}, {})
+
+
+def was_cut(surfaces) -> list[bool]:
+    """`truncated` of both, each with the same full list and no word about OTHER."""
+    out = []
+    for code, text in surfaces.ask():
+        got = json.loads(text)
+        assert code == 200 and [i["source"] for i in got["items"]] == [SOURCE] * coverage.PAIRS and OTHER not in text
+        assert got.keys() == set(coverage.Report.model_fields)     # and nothing about what it stands on
+        out.append(got["truncated"])
+    return out
+
+
+@pytest.mark.parametrize("ends", [later(hours=1), decided(OTHER, "dev_a", REVOKE), decided(OTHER, ANY, DENY)], ids=["runs out", "revoked", "denied to all"])
+def test_that_a_report_was_cut_tells_about_the_pair_that_is_not_in_it(surfaces, ends):
+    """100 pairs fit, and `truncated` says that there is one more. Once that one may not be read, neither may the report."""
+    many(surfaces, coverage.PAIRS)
+    assert was_cut(surfaces) == [True, True]                           # the control: it may
+    surfaces.ends = ends
+    (code, text), refused = surfaces.ask()
+    assert code == 403 and json.loads(text).keys() == {"detail"} and refused == ("scope_denied", "{}")
+    surfaces.ends, surfaces.pairs = lambda rules: rules, surfaces.pairs[:-1]
+    assert was_cut(surfaces) == [False, False]                         # the next request
+
+
+def test_a_pair_that_shows_in_nothing_withholds_nothing(surfaces):
+    """The control: with 101 pairs before it, the one that ran out is neither listed nor what `truncated` stands on."""
+    many(surfaces, coverage.PAIRS + 1)
+    surfaces.ends = later(days=9)
+    assert was_cut(surfaces) == [True, True]
+
+
+@pytest.mark.parametrize("then, api_code, tool_code", [("erased", 409, "erased"), ("revoked", 401, "revoked")])
+def test_an_erasure_or_a_revoked_device_meanwhile_withholds_the_report(surfaces, then, api_code, tool_code):
+    surfaces.then = then
+    for source in ((), (SOURCE,), (OTHER,)):
+        (code, text), refused = surfaces.ask(*source)
+        assert code == api_code and json.loads(text).keys() == {"detail"} and refused == (tool_code, "{}")
+        assert not [x for x in (SOURCE, OTHER, KIND, "scans", "7", "synthetic") if x in text]
+    surfaces.then = None                                           # the control
+    assert [code for code, _ in surfaces.ask()] == [200, 200]
+
+
+def test_a_name_that_is_refused_tells_of_no_other_source(surfaces):
+    """Never there or closed to this device: one fixed answer, whatever else the device may read at that moment, so nothing in it can be out of
+    date when it arrives. It repeats no name either, and nothing is counted for it."""
+    s = surfaces
+    both = s.start.decisions
+    without = lambda source, effect, until=None: {**both, (source, ACCESS, "dev_a"): (effect, until)}      # noqa: E731
+    s.looks, answers = [], set()
+    for decisions, closed in [(both, ()), (without(OTHER, REVOKE), (OTHER,)), (without(OTHER, ALLOW, NOW), (OTHER,)), (without(SOURCE, DENY), (SOURCE,)), ({}, (SOURCE, OTHER))]:
+        s.start = Rules(NOW, decisions, {})
+        answers |= {s.get(x) for x in ("mac:never-seen", SOURCE + "-2", *closed)}
+    (code, text), = answers
+    assert code == 422 and json.loads(text).keys() == {"detail"} and not s.counted
+    assert not [x for x in (SOURCE, OTHER, "mac:", "example", "never-seen") if x in text]
+    s.start = Rules(NOW, both, {})                                 # the control: a name that may be told
+    code, text = next(s.ask(SOURCE))
+    assert code == 200 and [i["source"] for i in json.loads(text)["items"]] == [SOURCE]
+
+
+@pytest.mark.parametrize("wrong", ["{}\x00", "\x00{}", "\x00"], ids=["after", "before", "alone"])
+def test_a_name_that_cannot_be_stored_is_not_the_name_without_that_sign(surfaces, wrong):
+    """What the ledger cannot hold names nothing. It is refused as it came: not told as the source it resembles, not as one that is unknown,
+    and before anything is looked up."""
+    s = surfaces
+    source, kind, answers = wrong.format(SOURCE), wrong.format(KIND), set()
+    for name, more in ((source, {}), (source, {"kind": KIND}), (SOURCE, {"kind": kind}), (SOURCE, {"kind": f"{KIND},{kind}"})):
+        s.looks, s.loads = [], []
+        answers.add(s.get(name, **more))
+        assert s.looks == [0] and not s.loads and not s.counted     # only who asks
+    (code, text), = answers
+    assert code == 422 and json.loads(text).keys() == {"detail"} and not [x for x in (SOURCE, OTHER, KIND, "\\u0000", "\x00") if x in text]
+    tool, = [t for t in archive_tools.tools(None) if t.name == TOOL]
+    good = dict(source=SOURCE, kind=KIND)
+    for streams in ([{**good, "source": source}], [{**good, "kind": kind}], [good, {**good, "source": source}]):
+        with pytest.raises(ValidationError) as e:                  # the host tells the path and the type of these, as for every bad argument
+            tool.params.model_validate({"streams": streams})
+        assert [(x["loc"], x["type"]) for x in e.value.errors()] == [(("streams",), "value_error")]
+    # the controls: the exact name, one that is unknown, a kind that is unknown, and nothing given
+    for code, given in s.ask(SOURCE, kind=KIND):
+        assert code == 200 and [(i["source"], i["kind"]) for i in json.loads(given)["items"]] == [(SOURCE, KIND)]
+    unknown = s.get("mac:never-seen")
+    assert unknown[0] == 422 and unknown[1] != text
+    code, none = next(s.ask(SOURCE, kind="example.none"))
+    assert code == 200 and json.loads(none)["items"] == []
+    assert [s.get("")[0], s.get(SOURCE, kind="")[0], s.get(SOURCE, kind=" , ")[0]] == [422] * 3 and text not in (s.get("")[1], s.get(SOURCE, kind="")[1])
+
+
+# ───────────── not for a model ─────────────
+
+@pytest.mark.parametrize("scope", [None, [TOOL], [TOOL, "sync.status"]], ids=["whole grant", "only this", "both"])
+def test_a_signed_client_does_not_have_the_tool(monkeypatch, scope):
+    """What it returns goes to a model, and a report without records names no source to check that for. The same grant has it on this Mac."""
+    rule = dict(owner="o", device_id="dev_a", scopes=["read"], revision=3, tools=[TOOL, "sync.status"], targets=None)
+
+    def access(conn, who, name=None, scope=None, *, lock=False):
+        if name and name not in rule["tools"]:
+            raise Conflict("scope_denied", retryable=False)
+        return rule
+    monkeypatch.setattr(operations, "access", access)
+    host = signed._Host("dev_a", "o", None, None, None, ())
+    app = SimpleNamespace(pool=Pool(), s=None, ctx=SimpleNamespace(blobs=None))
+    message = SimpleNamespace(permissions={"local_only": False}, user="synthetic", scope=scope and SimpleNamespace(capabilities=scope))
+    client = signed.Client(app, SimpleNamespace(current=lambda device: host), host, rule, (1, 2), message, lambda conn: None, lambda conn, to: None)
+    assert {t["name"] for t in client.list_tools()} == ({"sync.status"} if scope != [TOOL] else set())
+    with pytest.raises(Conflict, match="tool_unavailable"):
+        client.describe_tool(TOOL)
+    for args in ({}, {"streams": [dict(source=SOURCE, kind=KIND)]}):
+        got = client.call(TOOL, args)
+        assert (got.state, got.code, got.data, got.evidence) == ("failed", "tool_unavailable", None, {})
+    tool, = [t for t in archive_tools.tools(None) if t.name == TOOL]
+    with pytest.raises(ValueError, match="cannot replace host tools"):
+        signed.Services().bind("dev_a", "synthetic", tools=[tool])
+
+    local = execution.Client(local_tools.LocalData(Pool(), None, None), "o")                                     # the control: what the tool API and MCP use
+    assert {t["name"] for t in local.list_tools()} == {TOOL, "sync.status"} and local.describe_tool(TOOL)["name"] == TOOL

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import replace
+from datetime import timedelta
 from hashlib import sha256
 
 import anyio
@@ -14,10 +16,11 @@ from test_collector_contract import H, collector, decide, rec
 from test_coverage import KIND, OTHER, SOURCE, T, at, hours, said, span
 from test_stage5_local import checked, scoped
 
-from local_helper import archive_tools, coverage, erase
-from local_helper.authorization import ACCESS, ALLOW, COLLECT, DENY, HERE, RETAIN, REVOKE
+from local_helper import archive_tools, auth, authorization, coverage, erase
+from local_helper.authorization import ACCESS, ALLOW, ANALYZE, ANY, COLLECT, DENY, HERE, RETAIN, REVOKE
 from local_helper.client import UploadError
 from local_helper.erase import Scope
+from local_helper.tool_client import Client
 
 TOOL = "sync.coverage"
 UNKNOWN = {"scans": [], "records": 0, "received": None, "latest_event": None, "files": 0, "file_bytes": 0}
@@ -153,6 +156,40 @@ def test_a_shared_file_counts_once_in_the_report(env):
     assert (whole["files"], whole["file_bytes"]) == (2, len(raw) + len(own))
     alone = by_api(env, source=OTHER)
     assert (alone["files"], alone["file_bytes"]) == (1, len(raw))
+
+
+def test_a_batch_that_arrives_during_the_count_is_in_every_number_or_in_none(env):
+    """It is stored as soon as the first question to the database is answered."""
+    raw = b"new"
+    sha = sha256(raw).hexdigest()
+    state(env, available=7)
+
+    class Arriving:
+        def __init__(self, conn):
+            self.conn, self.arrived = conn, False
+
+        def execute(self, sql, args=()):
+            rows = self.conn.execute(sql, args).fetchall()
+            if not self.arrived:
+                self.arrived = True
+                state(env, records=[attached("a", SOURCE, sha)], blobs={sha: (raw, "text/plain")}, available=8)
+            return iter(rows)
+
+    def numbers(report: coverage.Report) -> tuple:
+        item, = report.items
+        return (item.scans[0].available, item.records, item.received is not None, item.files, item.file_bytes, report.files, report.file_bytes,
+                [i.waiting for i in item.indexes])
+    device = reader(env)
+    with env.pool.connection() as conn:
+        rules = authorization.as_reader(conn, device)
+        pairs = coverage.known(conn)
+        assert numbers(coverage.report(Arriving(conn), pairs, rules)) == (7, 0, False, 0, 0, 0, 0, [0, 0])
+        since = erase.ledger_top(conn)
+        after = coverage.report(conn, pairs, rules)                                  # the control, and the transaction did not stay at that moment
+        assert numbers(after) == (8, 1, True, 1, 3, 1, 3, [1, 1])
+        assert coverage.withheld(conn, after, authorization.load(conn), device, since) is None
+        decide(env, SOURCE, ACCESS, device, REVOKE)
+        assert coverage.withheld(conn, after, authorization.load(conn), device, since) == "scope_denied"
 
 
 # ───────────── a part of the time ─────────────
@@ -314,9 +351,63 @@ def test_nothing_shows_that_another_source_exists(env):
     assert by_api(env) == by_tool(c) == before
     refused = lambda s: env.http.get("/v1/coverage", params={"source": s}, headers=env.r.headers)      # noqa: E731
     hidden, never = refused(OTHER), refused("mac:never-seen")
-    assert (hidden.status_code, hidden.text.replace(OTHER, "mac:never-seen")) == (never.status_code, never.text) and hidden.status_code == 422
+    assert (hidden.status_code, hidden.text) == (never.status_code, never.text) and hidden.status_code == 422
     answers = [c.call(TOOL, {"streams": [dict(source=s, kind=KIND) for s in pairs]}) for pairs in ((OTHER,), ("mac:never-seen",), (SOURCE, OTHER))]
     assert {(r.state, r.code, r.data, repr(r.evidence)) for r in answers} == {("failed", "scope_denied", None, "{}")}
+
+
+@pytest.mark.parametrize("ends", [None, "expires", REVOKE])
+def test_a_name_that_is_refused_tells_of_no_other_source(env, monkeypatch, ends):
+    """SOURCE may be read when the request begins, and its approval holds, runs out or is withdrawn before the answer. OTHER is closed."""
+    who, enter, load = reader(env), authorization.as_reader, authorization.load
+    state(env), state(env, OTHER, [visit("a", source=OTHER)])
+    decide(env, OTHER, ACCESS, who, REVOKE)
+    with env.pool.connection() as conn:
+        authorization.decide(conn, SOURCE, ACCESS, who, ALLOW, load(conn).at + timedelta(hours=1))
+
+    def ask(source: str) -> tuple[int, str]:
+        r = env.http.get("/v1/coverage", params={"source": source}, headers=env.r.headers)
+        return r.status_code, r.text
+
+    def entered(conn, device):
+        rules = enter(conn, device)
+        monkeypatch.setattr(authorization, "as_reader", enter)
+        if ends == "expires":
+            monkeypatch.setattr(authorization, "load", lambda conn: replace(now := load(conn), at=now.at + timedelta(hours=2)))
+        elif ends:
+            t = threading.Thread(target=decide, args=(env, SOURCE, ACCESS, who, ends))
+            t.start(), t.join()
+        return rules
+    assert ask(SOURCE)[0] == 200                                  # the control
+    monkeypatch.setattr(authorization, "as_reader", entered)
+    code, text = during = ask("mac:never-seen")
+    assert authorization.as_reader is enter                       # it did end during that request
+    assert code == 422 and not [x for x in (SOURCE, OTHER, "mac:", "never-seen") if x in text]
+    assert ask("mac:never-seen") == ask(OTHER) == during          # the next requests
+    assert ask(SOURCE)[0] == 200 if ends is None else ask(SOURCE) == during
+
+
+@pytest.mark.parametrize("wrong", ["{}\x00", "\x00{}", "\x00"], ids=["after", "before", "alone"])
+def test_a_name_that_cannot_be_stored_is_not_the_name_without_that_sign(env, wrong):
+    """The source holds one item and may be read. Under a name that is not its own nobody gets it, and the refusal is the one for a bad argument."""
+    c, _ = scoped(env, [TOOL])
+    state(env, records=[visit("a")], ranges=[span(-9, 0)])
+    source, kind = wrong.format(SOURCE), wrong.format(KIND)
+
+    def ask(**asked) -> tuple[int, str]:
+        r = env.http.get("/v1/coverage", params=asked, headers=env.r.headers)
+        return r.status_code, r.text
+    (code, text), = {ask(source=source), ask(source=SOURCE, kind=kind), ask(kind=kind)}
+    assert code == 422 and not [x for x in (SOURCE, KIND, "records", "\\u0000") if x in text]
+    good = dict(source=SOURCE, kind=KIND)
+    for streams in ([{**good, "source": source}], [{**good, "kind": kind}], [good, {**good, "source": source}]):
+        got = c.call(TOOL, {"streams": streams})
+        assert (got.state, got.code, got.data) == ("failed", "invalid_schema", None)
+        assert got.evidence["fields"] == [{"path": ["streams"], "error": "value_error"}] and SOURCE not in repr(got) and KIND not in repr(got)
+    # the controls: the exact name on both, and one that is unknown
+    assert one(env)["records"] == 1 and by_tool(c, (SOURCE, KIND)) == by_api(env, source=SOURCE, kind=KIND)
+    unknown = ask(source="mac:never-seen")
+    assert unknown[0] == 422 and unknown[1] != text
 
 
 @pytest.mark.parametrize("effect", [DENY, REVOKE])
@@ -347,6 +438,228 @@ def test_a_permission_withdrawn_during_the_read_withholds_the_report(env, monkey
     monkeypatch.setattr(coverage, "report", slow)
     got = c.call(TOOL, {})
     assert (got.state, got.code, got.data) == ("failed", "scope_denied", None)
+
+
+@pytest.mark.parametrize("ends", ["expires", REVOKE, DENY])
+def test_a_permission_that_ends_after_the_count_withholds_the_report(env, monkeypatch, ends):
+    """On both surfaces, for every pair and by name, and although the source holds no record. An approval that runs out is not a new decision."""
+    c, tools = scoped(env, [TOOL])
+    state(env, available=7), state(env, OTHER, available=7)
+    counted, load = coverage.report, authorization.load
+
+    def approve(who: str) -> None:
+        with env.pool.connection() as conn:
+            authorization.decide(conn, SOURCE, ACCESS, who, ALLOW, load(conn).at + timedelta(hours=1))
+
+    def answer(surface: str, *pair) -> tuple[bool, str]:
+        if surface == "api":
+            r = env.http.get("/v1/coverage", params=dict(zip(("source", "kind"), pair)), headers=env.r.headers)
+            assert r.status_code in (200, 403)
+            return r.status_code == 200, r.text
+        r = c.call(TOOL, {"streams": [dict(zip(("source", "kind"), pair))]} if pair else {})
+        assert (r.state, r.code) in (("confirmed", "ok"), ("failed", "scope_denied"))
+        return r.state == "confirmed", repr((r.data, r.evidence))
+
+    for surface, who in (("api", reader(env)), ("tool", tools)):
+        for pair in ((), (SOURCE, KIND), (OTHER, KIND)):
+            approve(who)
+            with monkeypatch.context() as during:
+                def ending(*args):
+                    out = counted(*args)
+                    if ends == "expires":
+                        during.setattr(authorization, "load", lambda conn: replace(now := load(conn), at=now.at + timedelta(hours=2)))
+                    else:
+                        t = threading.Thread(target=decide, args=(env, SOURCE, ACCESS, who, ends))
+                        t.start(), t.join()
+                    return out
+                during.setattr(coverage, "report", ending)
+                given, text = answer(surface, *pair)
+            if pair == (OTHER, KIND):                             # a control. The tool refuses after any new decision, as it does for records
+                assert given == (surface == "api" or ends == "expires")
+            else:
+                assert not given and not [x for x in (SOURCE, OTHER, "scans", "available") if x in text]
+            approve(who)
+            assert answer(surface, *pair)[0]                      # the control: the same request while the approval holds
+
+
+@pytest.fixture()
+def once_counted(monkeypatch):
+    """once_counted(what): what happens, on a connection of its own, when the next report is counted and not handed over yet."""
+    counted, waiting = coverage.report, []
+
+    def report(*args):
+        out = counted(*args)
+        while waiting:
+            t = threading.Thread(target=waiting.pop())
+            t.start(), t.join()
+        return out
+    monkeypatch.setattr(coverage, "report", report)
+    return waiting.append
+
+
+def asked(env, c, surface: str, *pair) -> tuple:
+    """(the code, the report or None, everything that was said). pair: only this source and kind."""
+    about = dict(zip(("source", "kind"), pair))
+    if surface == "api":
+        r = env.http.get("/v1/coverage", params=about, headers=env.r.headers)
+        return r.status_code, r.json() if r.status_code == 200 else None, r.text
+    r = c.call(TOOL, {"streams": [about]} if about else {})
+    return r.code, r.data, repr((r.data, r.evidence))
+
+
+def refused(answer: tuple, code) -> bool:
+    """With this code, and without a source, a kind, a number or a field of the report."""
+    got, report, text = answer
+    return got == code and report is None and not [x for x in (SOURCE, OTHER, "example.", *coverage.Report.model_fields) if x in text]
+
+
+@pytest.mark.parametrize("ends", ["expires", REVOKE])
+@pytest.mark.parametrize("surface, code", [("api", 403), ("tool", "scope_denied")])
+def test_a_cut_report_is_withheld_with_the_pair_that_shows_it_was_cut(env, monkeypatch, once_counted, surface, code, ends):
+    """100 pairs of one source, and a bookmark of another that is last in the order. It is not listed. `truncated` tells of it."""
+    c, tools = scoped(env, [TOOL])
+    who = reader(env) if surface == "api" else tools
+    env.w.upload([], cursors={SOURCE: {f"s{i}": {"id": 1, "observed": said(kind=f"example.k{i:03}")} for i in range(coverage.PAIRS)}})
+    state(env, OTHER, available=7)
+    load = authorization.load
+    with env.pool.connection() as conn:
+        authorization.decide(conn, OTHER, ACCESS, who, ALLOW, load(conn).at + timedelta(hours=1))
+
+    def was_cut() -> bool:
+        _, report, text = asked(env, c, surface)
+        assert [i["source"] for i in report["items"]] == [SOURCE] * coverage.PAIRS and OTHER not in text
+        return report["truncated"]
+    assert was_cut() is True                                      # the control
+    if ends == "expires":
+        once_counted(lambda: monkeypatch.setattr(authorization, "load", lambda conn: replace(now := load(conn), at=now.at + timedelta(hours=2))))
+    else:
+        once_counted(lambda: decide(env, OTHER, ACCESS, who, ends))
+    assert refused(asked(env, c, surface), code)
+    assert was_cut() is False                                     # the next request
+
+
+@pytest.mark.parametrize("ends", ["expires", REVOKE, DENY])
+@pytest.mark.parametrize("surface, code", [("api", 403), ("tool", "scope_denied")])
+@pytest.mark.parametrize("pair", [(SOURCE, "example.none"), ("mac:example-silent", KIND)], ids=["no such kind", "nothing stated"])
+def test_an_empty_list_is_withheld_once_the_named_source_is_closed(env, monkeypatch, once_counted, pair, surface, code, ends):
+    """No pair matches, and there is no record. The API answers 200 without items, which only a source that may be read gets.
+    The tool lists the pair as unknown."""
+    c, tools = scoped(env, [TOOL])
+    who, load = reader(env) if surface == "api" else tools, authorization.load
+    state(env, available=7), state(env, OTHER, available=7)
+    env.w.upload([], cursors={"mac:example-silent": {"history": {"id": 1}}})
+
+    def approve() -> None:
+        monkeypatch.setattr(authorization, "load", load)
+        with env.pool.connection() as conn:
+            authorization.decide(conn, pair[0], ACCESS, who, ALLOW, load(conn).at + timedelta(hours=1))
+
+    def end() -> None:
+        if ends == "expires":
+            monkeypatch.setattr(authorization, "load", lambda conn: replace(now := load(conn), at=now.at + timedelta(hours=2)))
+        else:
+            decide(env, pair[0], ACCESS, who, ends)
+
+    def nothing(*pair) -> bool:
+        _, report, _ = asked(env, c, surface, *pair)
+        items = [{k: i[k] for k in UNKNOWN} for i in report["items"]]
+        return items == ([] if surface == "api" else [UNKNOWN]) and (report["files"], report["file_bytes"], report["truncated"]) == (0, 0, False)
+    approve()
+    assert nothing(*pair)                                         # the control
+    once_counted(end)
+    assert refused(asked(env, c, surface, *pair), code)
+    after = asked(env, c, surface, *pair)                         # the next request
+    assert refused(after, 422 if surface == "api" else code)
+    assert surface == "tool" or after == asked(env, c, surface, "mac:never-seen", KIND)
+    approve()
+    if surface == "api" or ends == "expires":                     # a control. The tool refuses after any new decision, as it does for records
+        once_counted(end)
+        assert nothing(OTHER, "example.none")
+
+
+@pytest.mark.parametrize("surface, code", [("api", 409), ("tool", "erased")])
+def test_an_erasure_during_the_read_withholds_the_report(env, once_counted, surface, code):
+    c, _ = scoped(env, [TOOL])
+    state(env, records=[visit("a")])
+
+    def records() -> int:
+        return next(i["records"] for i in asked(env, c, surface)[1]["items"] if i["source"] == SOURCE)
+    once_counted(lambda: env.w.upload([visit("b", -5)]))
+    assert (records(), records()) == (1, 2)                       # the control: a record that only arrives withholds nothing
+    once_counted(lambda: erase.execute(env.pool, env.ctx.blobs, Scope(at(-9), at(0), source=SOURCE), by="test", screenpipe=None))
+    assert refused(asked(env, c, surface), code)
+    assert records() == 0
+
+
+@pytest.mark.parametrize("surface, code", [("api", 409), ("tool", "erased")])
+def test_an_erasure_of_an_image_only_withholds_the_report_too(env, once_counted, surface, code):
+    """A rule erases the image of a frame and keeps the record. Nothing is wiped, and still a file that was counted is gone."""
+    from test_erase import shot, utc
+
+    c, _ = scoped(env, [TOOL])
+    env.w.upload([shot(env, "2026-11-01T10:05:00", "WeChat", "example", "synthetic words", "blue")])
+    env.project()
+    assert asked(env, c, surface)[1]["files"] == 1                # the control
+    rules = Scope(rules=[erase.Rule("WeChat", 30)], now=utc("2026-12-09T12:00"))
+    once_counted(lambda: erase.execute(env.pool, env.ctx.blobs, rules, by="test", screenpipe=None))
+    assert refused(asked(env, c, surface), code)
+    assert env.scalar("SELECT count(*) FROM records WHERE erased_by IS NOT NULL") == 0
+    assert asked(env, c, surface)[1]["files"] == 0
+
+
+@pytest.mark.parametrize("surface, code", [("api", 401), ("tool", "revoked")])
+def test_a_device_revoked_during_the_read_gets_no_report(env, once_counted, surface, code):
+    c, tools = scoped(env, [TOOL])
+    state(env, records=[visit("a")])
+    mine, another = (reader(env), tools) if surface == "api" else (tools, reader(env))
+
+    def revoke(device: str) -> None:
+        with env.pool.connection() as conn:
+            auth.revoke_device(conn, device)
+    once_counted(lambda: revoke(another))
+    assert asked(env, c, surface)[1]["items"]                     # the control: another device
+    once_counted(lambda: revoke(mine))
+    assert refused(asked(env, c, surface), code)
+    assert refused(asked(env, c, surface), code)                  # the next request
+
+
+def test_a_model_is_not_told_through_the_signed_entrance(env, tmp_path):
+    """The device may read the source, no model may analyze it, and there is no record that would name it to the check before each model request.
+    So the tool is not offered in a signed conversation, whatever the grant says. The same grant reads it through the local tool API."""
+    from decision_fixture import call, terminal
+    from test_close_signed import propose
+    from test_secretary import Lh
+    from test_stage5_replay import issue
+
+    from local_helper.agent_tools.signed import Services
+
+    state(env, available=7)
+    decide(env, SOURCE, ANALYZE, ANY, DENY)
+    services = Services()
+    h = Lh(env, tmp_path, services=services)
+    try:
+        phone = h.client()
+        device, token = issue(env, tools=[TOOL, "sync.status"], device=phone.device_id)
+        services.bind(device, token)
+
+        def direct(data):
+            assert "sync.status" in data["tools"] and TOOL not in data["tools"]
+            return call(TOOL, {})
+
+        def look(data):
+            step, = data["steps"]
+            assert (step["state"], step["code"], step["data"]) == ("failed", "tool_unavailable", {})
+            return terminal("describe", name=TOOL)
+
+        def end(data):
+            assert data["description"] == {"code": "tool_unavailable"}
+            return terminal("finish")
+        _, _, seen, _ = propose((h, phone), [direct, look, end], scope=dict(tools=[], capabilities=[TOOL, "sync.status"]))
+        assert SOURCE not in repr(seen) and not h.cloud.bodies
+        item, = by_tool(Client("", token, http=env.http))["items"]
+        assert (item["source"], item["records"], item["scans"][0]["available"]) == (SOURCE, 0, 7)
+    finally:
+        h.stop()
 
 
 def test_the_grant_names_the_tool_and_the_pairs(env):

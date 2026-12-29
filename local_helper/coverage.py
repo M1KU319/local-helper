@@ -4,8 +4,9 @@ A collector states what it read in its own bookmark entry, under `observed`, nex
 of the stream if several share one entry (docs/collector-contract.md section 6). Nothing here is inferred from the times of records
 or of deliveries: what no collector stated is None, and None is unknown, never empty and never complete.
 
-The caller scopes the transaction first (authorization.as_reader) and passes the pairs it may tell. Every number counts those
-pairs only, so none of them shows that something else exists. Stream names, positions, item ids and reasons are never returned.
+The caller scopes the transaction first (authorization.as_reader), passes the pairs it may tell, and asks withheld() right before it
+hands the report over, with the ledger lock held and the caller's own credential checked again. Every number counts those pairs only, so
+none of them shows that something else exists. Stream names, positions, item ids and reasons are never returned.
 
 A report may be about a part of the event time, start included, end excluded. Then the ranges and gaps are cut to it, and an item
 counts, with its files, only if its current version lies in it. Everything else describes the whole stream, whatever the part is.
@@ -17,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from psycopg import Connection
-from pydantic import TypeAdapter, ValidationError
+from pydantic import PrivateAttr, TypeAdapter, ValidationError
 
 from . import authorization, ingest
 from .contracts import Contract
@@ -83,6 +84,9 @@ class Report(Contract):
     files: int                               # a file that several items use counts once
     file_bytes: int
     truncated: bool
+    # Every source that a fact in it is about: of the items, of the pair that shows it was cut, and the one that was asked for by name,
+    # which even an empty report says is there. withheld() asks about these. Never returned
+    _sources: frozenset[str] = PrivateAttr()
 
 
 # ───────────── The bookmark ─────────────
@@ -187,47 +191,62 @@ def known(conn: Connection) -> list[tuple[str, str]]:
     return sorted(pairs)
 
 
-_PAIRS = "unnest(%s::text[], %s::text[]) p(source, kind)"
 _THEIRS = "r.source_id = p.source AND r.kind = p.kind AND r.erased_by IS NULL"
-# The items whose current version lies in the part that was asked for. It is chosen first: an older one there does not count again. NULL is no bound.
-_ITEMS = ("(SELECT v.ext_id, v.gone FROM (SELECT DISTINCT ON (r.ext_id) r.ext_id, r.gone, r.t_event FROM records r"
-          f" WHERE {_THEIRS} ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC) v WHERE v.t_event <@ tstzrange(%s::timestamptz, %s::timestamptz))")
+# One statement, so one moment: a batch, with its bookmark and its files, is in every number of a report or in none. It does not hold the
+# transaction to that moment, so a permission that is withdrawn afterwards is still seen. The row without a source is the whole report.
+_COUNTED = (
+    "WITH p(source, kind) AS (SELECT * FROM unnest(%s::text[], %s::text[])),"
+    # The items whose current version lies in the part that was asked for. It is chosen first: an older one there does not count again. NULL is no bound.
+    " i AS (SELECT p.source, p.kind, v.ext_id, v.gone FROM p CROSS JOIN LATERAL (SELECT DISTINCT ON (r.ext_id) r.ext_id, r.gone, r.t_event"
+    f" FROM records r WHERE {_THEIRS} ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC) v"
+    " WHERE v.t_event <@ tstzrange(%s::timestamptz, %s::timestamptz)),"
+    f" f AS (SELECT DISTINCT p.source, p.kind, b.sha256, b.byte_size FROM i p JOIN records r ON {_THEIRS} AND r.ext_id = p.ext_id"
+    " JOIN record_blobs x ON x.record_seq = r.seq JOIN blobs b ON b.sha256 = x.sha256)"
+    " SELECT p.source, p.kind, s.cursor, coalesce(h.records, 0) AS records, t.received, t.latest_event,"
+    " (SELECT json_agg(x ORDER BY x.name) FROM (SELECT n.name, j.name IS NOT NULL AS built, w.indexed_through, w.waiting,"
+    f" (SELECT count(*) FROM projection_errors e JOIN records r ON r.seq = e.record_seq WHERE e.name = n.name AND {_THEIRS}) AS failed"
+    " FROM unnest(%s::text[]) n(name) LEFT JOIN projections j ON j.name = n.name"
+    " CROSS JOIN LATERAL (SELECT max(r.seq) FILTER (WHERE r.seq <= j.cursor_seq) AS indexed_through,"
+    f" count(*) FILTER (WHERE r.seq > coalesce(j.cursor_seq, 0)) AS waiting FROM records r WHERE {_THEIRS}) w) x) AS indexes,"
+    " coalesce(u.files, 0) AS files, coalesce(u.bytes, 0) AS bytes"
+    " FROM p LEFT JOIN sources s ON s.source_id = p.source"
+    " LEFT JOIN (SELECT source, kind, count(*) AS records FROM i WHERE NOT gone GROUP BY source, kind) h ON h.source = p.source AND h.kind = p.kind"
+    " LEFT JOIN (SELECT source, kind, count(*) AS files, sum(byte_size)::bigint AS bytes FROM f GROUP BY source, kind) u"
+    " ON u.source = p.source AND u.kind = p.kind"
+    " CROSS JOIN LATERAL (SELECT max(r.t_received) AS received, max(r.t_event) AS latest_event FROM records r"
+    f" WHERE {_THEIRS} AND NOT r.gone) t"
+    " UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, count(*), coalesce(sum(byte_size), 0)::bigint"
+    " FROM (SELECT DISTINCT sha256, byte_size FROM f) once")
 
 
 def report(conn: Connection, pairs: list[tuple[str, str]], rules: authorization.Rules,
-           start: datetime | None = None, end: datetime | None = None) -> Report:
-    """The first PAIRS of these. The caller has checked each one, or took them from known(), and start is before end."""
-    truncated, pairs = len(pairs) > PAIRS, pairs[:PAIRS]
-    these = [s for s, _ in pairs], [k for _, k in pairs]
-    # The bookmark and the records in one statement: a range stated later would claim records this one has not counted.
-    held = {(r["source"], r["kind"]): r for r in conn.execute(
-        "SELECT p.source, p.kind, s.cursor, h.records, t.received, t.latest_event"
-        f" FROM {_PAIRS} LEFT JOIN sources s ON s.source_id = p.source"
-        f" CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE NOT i.gone) AS records FROM {_ITEMS} i) h"
-        " CROSS JOIN LATERAL (SELECT max(r.t_received) AS received, max(r.t_event) AS latest_event FROM records r"
-        f" WHERE {_THEIRS} AND NOT r.gone) t", (*these, start, end))}
-    # The indexes afterwards: a record that arrives in between counts as waiting, not as indexed.
-    indexes: dict[tuple[str, str], list[Index]] = {}
-    for r in conn.execute(
-            "SELECT p.source, p.kind, n.name, j.name IS NOT NULL AS built, w.indexed_through, w.waiting,"
-            f" (SELECT count(*) FROM projection_errors e JOIN records r ON r.seq = e.record_seq WHERE e.name = n.name AND {_THEIRS}) AS failed"
-            f" FROM {_PAIRS} CROSS JOIN unnest(%s::text[]) n(name) LEFT JOIN projections j ON j.name = n.name"
-            " CROSS JOIN LATERAL (SELECT max(r.seq) FILTER (WHERE r.seq <= j.cursor_seq) AS indexed_through,"
-            f" count(*) FILTER (WHERE r.seq > coalesce(j.cursor_seq, 0)) AS waiting FROM records r WHERE {_THEIRS}) w ORDER BY n.name",
-            (*these, list(INDEXES))):
-        indexes.setdefault((r["source"], r["kind"]), []).append(Index(**{k: r[k] for k in Index.model_fields}))
-    files = {(r["source"], r["kind"]): (r["files"], r["bytes"]) for r in conn.execute(
-        f"WITH f AS (SELECT DISTINCT p.source, p.kind, b.sha256, b.byte_size FROM {_PAIRS} CROSS JOIN LATERAL {_ITEMS} i"
-        f" JOIN records r ON {_THEIRS} AND r.ext_id = i.ext_id"
-        " JOIN record_blobs x ON x.record_seq = r.seq JOIN blobs b ON b.sha256 = x.sha256)"
-        " SELECT source, kind, count(*) AS files, sum(byte_size)::bigint AS bytes FROM f GROUP BY source, kind"
-        " UNION ALL SELECT NULL, NULL, count(*), coalesce(sum(byte_size), 0)::bigint FROM (SELECT DISTINCT sha256, byte_size FROM f) once",
-        (*these, start, end))}
+           start: datetime | None = None, end: datetime | None = None, named: str | None = None) -> Report:
+    """The first PAIRS of these. The caller has checked each one, or took them from known(), and start is before end.
+    named: the source that was asked for, if the caller refuses one that is not there and so tells by this report that it is."""
+    about, pairs = pairs[:PAIRS + 1], pairs[:PAIRS]
+    counted = {(r["source"], r["kind"]): r for r in conn.execute(
+        _COUNTED, ([s for s, _ in pairs], [k for _, k in pairs], start, end, list(INDEXES)))}
 
     def item(source: str, kind: str) -> Coverage:
-        r, (count, size) = held[source, kind], files.get((source, kind), (0, 0))
+        r = counted[source, kind]
         return Coverage(source=source, kind=kind, collecting=None if ingest.local_only(source, kind) else not rules.storing([source]),
                         scans=[within(scan, start, end) for k, scan in scans(r["cursor"]) if k == kind], records=r["records"], received=r["received"],
-                        latest_event=r["latest_event"], indexes=indexes[source, kind], files=count, file_bytes=size)
-    count, size = files[None, None]
-    return Report(as_of=rules.at, items=[item(*p) for p in pairs], files=count, file_bytes=size, truncated=truncated)
+                        latest_event=r["latest_event"], indexes=[Index(**x) for x in r["indexes"]], files=r["files"], file_bytes=r["bytes"])
+    whole = counted[None, None]
+    told = Report(as_of=rules.at, items=[item(*p) for p in pairs], files=whole["files"], file_bytes=whole["bytes"], truncated=len(about) > PAIRS)
+    told._sources = frozenset({named, *(s for s, _ in about)} - {None})
+    return told
+
+
+def withheld(conn: Connection, told: Report, rules: authorization.Rules, device_id: str, since: int) -> Literal["scope_denied", "erased"] | None:
+    """Why nothing of a finished report may be handed to this device any more, or None if it may.
+
+    The caller holds the ledger lock and loaded the rules under it: decisions and erasures are recorded under that lock, so none comes between
+    this answer and the end of the transaction. An approval that ran out left no decision, so each source is asked about at the time it is now.
+    since: erase.ledger_top() before anything was read. erase.wiped() does not see an erasure that took only the files of a record, and these
+    are counted here. Every erasure leaves its own record."""
+    if any(rules.refusal(s, authorization.ACCESS, device_id) for s in told._sources):
+        return "scope_denied"
+    if conn.execute("SELECT 1 FROM public.records WHERE kind = %s AND seq > %s LIMIT 1", (ingest.ERASE, since)).fetchone():
+        return "erased"
+    return None

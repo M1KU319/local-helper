@@ -5,10 +5,11 @@ from base64 import b64encode
 from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeVar
 
-from pydantic import Field, FiniteFloat
+from pydantic import Field, FiniteFloat, field_validator
 
 from . import authorization, coverage, erase, ingest, operations, query
 from .blobstore import blob_key
+from .client import storable
 from .contracts import Conflict, Contract
 from .tool_schema import Tool
 from .projections import errand
@@ -161,6 +162,15 @@ class Covered(Contract):
     streams: list[Source] | None = Field(default=None, min_length=1, max_length=coverage.PAIRS)
     start: str | None = None
     end: str | None = None
+
+    @field_validator("streams")
+    @classmethod
+    def as_named(cls, streams):
+        """A name the ledger cannot hold is nobody's. It is refused as it is, never cleaned into another one."""
+        names = [name for s in streams or () for name in (s.source, s.kind)]
+        if storable(names) != names:
+            raise ValueError("a source or kind cannot be stored")
+        return streams
 
 
 class Step(Contract):
@@ -360,10 +370,15 @@ def _local(read):
         _lock(call)
         call.check()
         # Permissions change under the ledger lock. One changed during this read may have withdrawn what it is about to return.
-        if authorization.load(call.conn).decisions != before.decisions:
+        rules = authorization.load(call.conn)
+        if rules.decisions != before.decisions:
             raise Conflict("scope_denied", retryable=False)
-        if erase.wiped(call.conn, since):
-            raise Conflict("erased", retryable=False)
+        if isinstance(value, coverage.Report):
+            ended = coverage.withheld(call.conn, value, rules, call.device_id, since)
+        else:
+            ended = "erased" if erase.wiped(call.conn, since) else None
+        if ended:
+            raise Conflict(ended, retryable=False)
         # A tombstone or image erasure during filesystem I/O can invalidate the file
         # without erasing the record. Check the exact live version and attachment link.
         if isinstance(req, Chunk):
