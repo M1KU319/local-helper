@@ -21,6 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from test_apple_notes import KINDS, compare_ids_by
 
 from collectors import apple_notes
 from evaluation.chronicle import adapter
@@ -662,6 +663,32 @@ def test_an_ambiguous_account_pauses(notes):
     paused(notes, "0 accounts")
     with pytest.raises(IdentityAmbiguityError):
         notes.run(account_id="../OTHER")
+
+
+@pytest.mark.parametrize("collation", ["BINARY", "NOCASE"])
+def test_an_account_in_another_case_is_another_account(notes, collation):
+    compare_ids_by(notes, collation)
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZCREATIONDATE3, ZACCOUNT7) VALUES (91, 12, '{SHARED}', 'Private', 1, 90)")
+    assert notes.run() == counts(new=15, stuck=5)
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'INACTIVE' WHERE Z_PK = 1")
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = '{ACCOUNT.lower()}' WHERE Z_PK = 90")
+    paused(notes, "0 accounts")
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = '{ACCOUNT}' WHERE Z_PK = 1")
+    assert notes.run() == counts(stuck=5) and len(notes.wire.records) == 15 and "Private" not in json.dumps(notes.wire.records)
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@pytest.mark.parametrize("role", KINDS)
+def test_a_kind_of_row_with_two_numbers_pauses(notes, role, known):
+    """Read with the wrong one, notes, folders or files would be missing, and here a missing note is a deletion."""
+    if known:
+        notes.run()
+    notes.sql("INSERT INTO Z_PRIMARYKEY VALUES (52, ?)", role)
+    paused(notes, f"one number of its own to {role}$")
+    notes.sql("UPDATE Z_PRIMARYKEY SET Z_NAME = 'ICOther' WHERE Z_ENT = 52")
+    assert notes.run() == counts(new=0 if known else 15, stuck=5) and len(notes.wire.records) == 15 and "down" not in notes.mark
+    same_notes(notes)
 
 
 @pytest.mark.parametrize("change", ["UPDATE ZICNOTEDATA SET ZDATA = x'00ff' WHERE ZNOTE = 10", "UPDATE ZICNOTEDATA SET ZDATA = x'' WHERE ZNOTE = 10",

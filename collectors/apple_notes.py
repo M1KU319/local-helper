@@ -10,7 +10,8 @@ Declaration
   Permission    read access to the folder of `NoteStore.sqlite`. The ledger is asked first: a source that may not be collected or kept is not opened
   Backfill      the notes that exist now. The first scan of a note is the oldest text there will ever be: of deleted text the store keeps only
                 the length (`tombstone_deleted_chars`), so `deleted_text_recoverable` is false
-  Identity      `ZIDENTIFIER` within the account and the library (`Z_METADATA.Z_UUID`), see streams.py. Title, folder and account name are content
+  Identity      `ZIDENTIFIER` within the account and the library (`Z_METADATA.Z_UUID`), see streams.py. Title, folder and account name are content.
+                The account is the one whose `ZIDENTIFIER` is the declared text, character for character
   Modification  the content is compared on every run, so a move, a rename and a return to an earlier text are versions too. Several edits between
                 two scans are seen once, in their last state. If another run changed the bookmark while the store was copied, this copy may be the
                 older one: nothing is sent, and the next run copies again
@@ -20,7 +21,8 @@ Declaration
                 be read: it may never be readable again, and an edit that was seen would be lost with it. What is new is sent and says that the hint
                 is unknown. It is not filled in from the version before, which keeps it in the history. If nothing else is new, nothing is sent and
                 the version with the hint stays the last one. All of these are named in `stuck` and tried again on every run. A hint that the last
-                version does not have and that can be read again is a new version
+                version does not have and that can be read again is a new version. If `Z_PRIMARYKEY` does not give each kind of row that is read one
+                number of its own, nothing is read: the rows of a wrong number look like a store without notes or folders
   Deletion      not decided here (#53). A note that a complete listing does not mention stays as it is in the ledger and is named in `missing`
   Time          `t_event_ms`: when the source says the note was modified, or created (`time_source`). `last_written_at`: the newest time inside the
                 body. `t_captured_ms`: the scan, which orders the versions. A date that the text mentions is text
@@ -73,25 +75,38 @@ def flag(row: dict, name: str) -> bool:
     return bool(row[name])
 
 
+def _entities(db: sqlite3.Connection, *names: str) -> dict[str, int]:
+    """The number that marks the rows of each of these kinds. Other kinds may be registered in any way."""
+    columns(db, "Z_PRIMARYKEY", "Z_ENT", "Z_NAME")
+    rows = [(r["Z_NAME"], r["Z_ENT"]) for r in db.execute("SELECT Z_NAME, Z_ENT FROM Z_PRIMARYKEY")]
+    numbers = [number for _, number in rows]
+    found = {name: [number for kind, number in rows if kind == name] for name in names}
+    if bad := sorted(name for name, its in found.items() if len(its) != 1 or type(its[0]) is not int or numbers.count(its[0]) != 1):
+        raise SchemaDriftError(f"Z_PRIMARYKEY does not give one number of its own to {', '.join(bad)}")
+    return {name: its[0] for name, its in found.items()}
+
+
+def _accounts(db: sqlite3.Connection, entity: int, account_id: str) -> list[int]:
+    """The rows of the accounts with exactly this id. Compared here: in SQL the column decides what is equal, and that can be text in another case."""
+    rows = db.execute(f"SELECT Z_PK, ZIDENTIFIER FROM {OBJECTS} WHERE Z_ENT = ?", (entity,))
+    return [r["Z_PK"] for r in rows if r["ZIDENTIFIER"] == account_id] if usable(account_id) else []
+
+
 def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], stuck: dict[str, str]) -> tuple[list[dict], dict[str, str], set[str]]:
     """The notes of the account, its notes that cannot be placed now (id → why), and every note id that may still exist.
     With each note: `attachments`, and `adrift`, the attachments the ledger has with it that are in the store but not surely with any note (part → why)."""
     seen = known.keys() | stuck.keys()          # a row said that these belong to the account when they were delivered or set aside
-    columns(db, "Z_PRIMARYKEY", "Z_ENT", "Z_NAME")
     columns(db, "ZICNOTEDATA", "Z_PK", "ZNOTE", "ZDATA")
     columns(db, OBJECTS, "Z_PK", "Z_ENT", "ZIDENTIFIER", "ZMARKEDFORDELETION", "ZTITLE1", "ZCREATIONDATE3", "ZMODIFICATIONDATE1", "ZISPASSWORDPROTECTED",
              "ZISPINNED", "ZFOLDER", "ZACCOUNT7", "ZREPLICAIDTOUSERIDDICTDATA", "ZSERVERRECORDDATA", "ZSERVERSHAREDATA", "ZTITLE2", "ZFOLDERTYPE",
              "ZZONEOWNERNAME", "ZNOTE", "ZTYPEUTI", "ZTITLE", "ZMEDIA", "ZACCOUNT1", "ZFILENAME", "ZGENERATION1", "ZFALLBACKIMAGEGENERATION",
              "ZFALLBACKPDFGENERATION")
-    entity = {r["Z_NAME"]: r["Z_ENT"] for r in db.execute("SELECT Z_NAME, Z_ENT FROM Z_PRIMARYKEY")}
-    if missing := sorted({"ICNote", "ICAccount", "ICFolder", "ICAttachment", "ICMedia"} - entity.keys()):
-        raise SchemaDriftError(f"Z_PRIMARYKEY has no {', '.join(missing)}")
-    ask = {**entity, "account_id": account_id, "seen": json.dumps(sorted(seen)),
-           "parts": json.dumps(sorted({part for entry in known.values() for part in entry[2]}))}
-    accounts = db.execute(f"SELECT Z_PK FROM {OBJECTS} WHERE Z_ENT = :ICAccount AND ZIDENTIFIER = :account_id", ask).fetchall()
+    entity = _entities(db, "ICNote", "ICAccount", "ICFolder", "ICAttachment", "ICMedia")
+    accounts = _accounts(db, entity["ICAccount"], account_id)
     if len(accounts) != 1:
         raise IdentityAmbiguityError(f"{len(accounts)} accounts have the declared account_id")
-    ask["account"] = accounts[0]["Z_PK"]
+    ask = {**entity, "account": accounts[0], "seen": json.dumps(sorted(seen)),
+           "parts": json.dumps(sorted({part for entry in known.values() for part in entry[2]}))}
 
     # Who owns what comes first. Content is read only for what belongs to the account, and only its ids can reach the bookmark.
     ours, unowned, elsewhere = [], [], []
@@ -219,8 +234,11 @@ def _fingerprints(record: dict, key: bytes) -> list[str]:
 def _found(db: sqlite3.Connection, account_id: str) -> Found:
     """Both are read from the store. None is what it does not say, or says twice."""
     marks = [r["Z_UUID"] for r in db.execute("SELECT Z_UUID FROM Z_METADATA")] if "Z_UUID" in columns(db, "Z_METADATA") else []
-    accounts = db.execute(f"SELECT 1 FROM {OBJECTS} a JOIN Z_PRIMARYKEY e ON e.Z_ENT = a.Z_ENT AND e.Z_NAME = 'ICAccount'"
-                          " WHERE a.ZIDENTIFIER = ?", (account_id,)).fetchall()
+    try:
+        accounts = _accounts(db, _entities(db, "ICAccount")["ICAccount"], account_id)
+    except SchemaDriftError as e:           # which rows are accounts is not known. The library may well be, so this must not end as "unknown library"
+        log.warning("cannot tell the account: %s", e)
+        accounts = []
     # ids_hold: the position is a set of ids, not a point to go on from. Every note is read and compared on every run, so none can hide behind it
     return Found(account_id if len(accounts) == 1 else None, marks[0] if len(marks) == 1 and usable(marks[0]) else None, lambda _: True)
 

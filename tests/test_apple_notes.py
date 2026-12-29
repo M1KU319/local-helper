@@ -35,6 +35,7 @@ SOURCE, OTHER = "mac:apple-notes:one", "mac:apple-notes:two"
 ACCOUNT, SECOND = "ACCOUNT-SYNTH-1", "ACCOUNT-SYNTH-2"
 A, B = "11111111-0000-4000-8000-00000000000A", "22222222-0000-4000-8000-00000000000B"       # marks of two libraries
 OBJ = "ZICCLOUDSYNCINGOBJECT"
+KINDS = {"ICAttachment": 5, "ICMedia": 11, "ICNote": 12, "ICAccount": 14, "ICFolder": 15}           # the kinds of rows that are read, and their numbers
 UNREADABLE = {"NOTE-CORRUPT-ZDATA", "NOTE-ZERO-LEN-ZDATA", "NOTE-MISSING-DATA", "NOTE-EMPTY-GZIP-ZDATA", "NOTE-UNREADABLE-NO-DOC"}
 
 
@@ -125,6 +126,13 @@ def counts(new: int = 0, same: int = 0, refused: int = 0, stuck: int = 0, lost: 
 
 def held(ledger: Ledger) -> str:
     return json.dumps([[*k, p] for k, v in ledger.rows.items() for _, p in v])
+
+
+def compare_ids_by(store, collation: str) -> None:
+    """From now on SQL finds an id also by what this collation calls equal. The ids themselves stay as they are."""
+    for change in ("RENAME COLUMN ZIDENTIFIER TO ZWAS", f"ADD COLUMN ZIDENTIFIER VARCHAR COLLATE {collation}"):
+        store.sql(f"ALTER TABLE {OBJ} {change}")
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ZWAS")
 
 
 def waits(store: Store, why: str, error: type = Pending, **over) -> Exception:
@@ -403,6 +411,35 @@ def test_an_unknown_account_waits(ledger, store, change):
     store.start()
     store.sql(f"UPDATE {OBJ} SET {change}")
     assert waits(store, "哪个账户").ask is None
+
+
+@pytest.mark.parametrize("collation, alike", [("BINARY", ACCOUNT.lower()), ("NOCASE", ACCOUNT.lower()), ("RTRIM", f"{ACCOUNT} ")])
+def test_an_account_that_the_column_calls_equal_is_another_one(ledger, store, collation, alike):
+    """Both accounts have a note with the same id. The text of the other one must not become a version of this one."""
+    compare_ids_by(store, collation)
+    note = store.note(10, "Plan", "mine")
+    store.note(20, "Their plan", "theirs", account=2, ZIDENTIFIER=note)
+    assert store.start() == counts(new=1)
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'INACTIVE' WHERE Z_PK = 1")
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ? WHERE Z_PK = 2", alike)
+    assert [waits(store, "哪个账户").ask for _ in range(2)] == [None, None]
+    assert texts(ledger, note) == ["mine"] and "heir" not in held(ledger) + json.dumps(ledger.cursors)
+
+    store.write(10, "still mine")
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ? WHERE Z_PK = 1", ACCOUNT)         # the other one keeps its id: two accounts, and no doubt which is which
+    assert [store.scan() for _ in range(2)] == [counts(new=1), counts()] and texts(ledger, note) == ["mine", "still mine"]
+    assert store.start(source=OTHER, account_id=alike) == counts(new=1) and texts(ledger, note, source=OTHER) == ["theirs"]
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ? WHERE Z_PK = 2", ACCOUNT)         # now it is the same id twice
+    assert waits(store, "哪个账户").ask is None
+
+
+@pytest.mark.parametrize("value", ["", " ", "\t\n", "ACCOUNT\0"])
+def test_an_account_id_that_names_nothing_waits_although_the_store_has_it(ledger, store, value):
+    store.note(10, "Plan", "A")
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ? WHERE Z_PK = 1", value)
+    assert waits(store, "哪个账户", account_id=value).ask is None and ledger.cursors == {}
+    store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ? WHERE Z_PK = 1", ACCOUNT)
+    assert store.start() == counts(new=1)
 
 
 @pytest.mark.parametrize("value", ["NULL", "'NOTE-10'"], ids=["none", "used twice"])
@@ -912,6 +949,52 @@ def primary(ledger, tmp_path) -> Store:
     s = Store(Path(build_primary_notes_fixture(tmp_path / "primary")["note_store_path"]), ledger)
     s.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, '{SECOND}')")
     return s
+
+
+def register(store, *rows: tuple) -> None:
+    """Z_PRIMARYKEY says exactly this. It takes any value here, and any number twice."""
+    store.sql("DROP TABLE Z_PRIMARYKEY")
+    store.sql("CREATE TABLE Z_PRIMARYKEY (Z_ENT, Z_NAME)")
+    for row in rows:
+        store.sql("INSERT INTO Z_PRIMARYKEY VALUES (?, ?)", *row)
+
+
+HEALTHY = [(number, name) for name, number in KINDS.items()]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@pytest.mark.parametrize("role, rows", [
+    *((role, [*HEALTHY, (52, role)]) for role in KINDS), *((role, [(52, role), *HEALTHY]) for role in ("ICNote", "ICAccount")),
+    *((role, [row for row in HEALTHY if row[1] != role] + left) for role in ("ICNote", "ICAccount", "ICFolder")
+      for left in ([], [(None, role)], [(str(KINDS[role]), role)], [(KINDS[role], role), (KINDS[role], "ICOther")])),
+], ids=lambda v: v if isinstance(v, str) else None)
+def test_a_kind_of_row_without_one_number_of_its_own_stops_the_scan(ledger, primary, role, rows, known):
+    """With a wrong number the store looks as if it had no notes, or as if every note had left its folder."""
+    if known:
+        primary.start()
+        primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    elif role != "ICAccount":                                                   # the owner is asked first. Without an account there is nothing to ask
+        with pytest.raises(Pending) as e:
+            primary.scan()
+        ledger.confirm(*e.value.ask)
+    before, mark = held(ledger), dict(primary.mark) if known else {}
+    register(primary, *rows)
+    for _ in range(2):
+        with pytest.raises(NotNow, match="哪个账户" if role == "ICAccount" else f"Z_PRIMARYKEY does not give one number of its own to {role}$"):
+            primary.scan()
+        now = dict(ledger.cursors.get(SOURCE, {}).get("notes", {}))
+        down = now.pop("down", None)
+        assert held(ledger) == before and (now == mark if known else not {"scan_ms", "notes", "missing", "stuck", "lost"} & now.keys())
+        assert down is None if role == "ICAccount" else role in down["why"]     # whose bookmark it is could not be said, so nothing is written into it
+    register(primary, *HEALTHY)
+    assert (primary.start() if role == "ICAccount" and not known else primary.scan()) == counts(new=1 if known else 15, stuck=5)
+    assert "down" not in primary.mark and primary.scan() == counts(stuck=5)
+    assert {p["folder_id"] for v in ledger.rows.values() for _, p in v} == {"FOLDER-NOTES", "FOLDER-SHARED-SAM", "FOLDER-TRASH"}
+
+
+def test_kinds_of_rows_that_are_not_read_may_be_registered_in_any_way(ledger, primary):
+    register(primary, *HEALTHY, (9, "ICInlineAttachment"), (52, "ICInlineAttachment"), (60, "ICOther"), (60, "ICAnother"), (None, "ICUnset"), (61, None))
+    assert primary.start() == counts(new=15, stuck=5) and primary.scan() == counts(stuck=5)
 
 
 @pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
