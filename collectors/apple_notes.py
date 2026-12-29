@@ -28,15 +28,19 @@ Declaration
                 is unknown. It is not filled in from the version before, which keeps it in the history. If nothing else is new, nothing is sent and
                 the version with the hint stays the last one. All of these are named in `stuck` and tried again on every run. A hint that the last
                 version does not have and that can be read again is a new version. If `Z_PRIMARYKEY` does not give each kind of row that is read one
-                number of its own, nothing is read: the rows of a wrong number look like a store without notes or folders. A store that cannot be
-                read as a whole moves nothing, also when its library was recognized before that: the bookmark stays with the library of the last
-                good scan and only `down` says why. A scan that was read counts, however many of its notes are in `stuck`
+                number of its own, nothing is read: the rows of a wrong number look like a store without notes or folders. Nothing is read either
+                if a row has no integer `Z_PK` of its own, or a column that links rows is not declared as an integer: a row could be taken for
+                another one, also for one of another account. A store that cannot be read as a whole moves nothing, also when its library was
+                recognized before that: the bookmark stays with the library of the last good scan and only `down` says why. A scan that was read
+                counts, however many of its notes are in `stuck`
   Deletion      not decided here (#53). A note that a complete listing does not mention stays as it is in the ledger and is named in `missing`
   Time          `t_event_ms`: when the source says the note was modified, or created (`time_source`). `last_written_at`: the newest time inside the
                 body. `t_captured_ms`: the scan, which orders the versions. A date that the text mentions is text
-  Authors       hints of the last sync, not verified. Who may have written (`possible_authors`) says nothing about who wrote last: the store was
-                not shown to name that person, so `last_editor` is unknown. `replica_map_state` says of the map as a whole that it was `readable`, is
-                `absent` or cannot be read: a body can list no device that this could be said of. The map has no order, the clock in the body has one
+  Authors       hints of the last sync, not verified. A creator is not taken from a record that says it is of something else than a `Note`, or from
+                an object that says it is no `CKRecordID`: that hint cannot be read. Who may have written (`possible_authors`) says nothing about
+                who wrote last: the store was not shown to name that person, so `last_editor` is unknown. `replica_map_state` says of the map as a
+                whole that it was `readable`, is `absent` or cannot be read: a body can list no device that this could be said of. The map has no
+                order, the clock in the body has one
   Cost          one copy of the database and every note of the account on every run
   Upstream      the columns verified in docs/notes-fidelity.md. `Z_METADATA.Z_UUID` is how Core Data marks a store; not yet checked on a real one
 
@@ -63,6 +67,8 @@ from local_helper.client import Client, storable
 
 KIND, STREAM = "apple_notes.note", "notes"
 OBJECTS = "ZICCLOUDSYNCINGOBJECT"
+# table → its columns that name a row of OBJECTS by its Z_PK, or a kind of row by its number
+LINKS = {"ZICNOTEDATA": ("ZNOTE",), OBJECTS: ("Z_ENT", "ZACCOUNT7", "ZFOLDER", "ZNOTE", "ZACCOUNT1", "ZMEDIA")}
 EPOCH = 978_307_200                             # 2001-01-01 UTC in Unix seconds
 YEARS = (-62_104_060_800, 253_370_764_800)      # 0002-01-01 to 9999-01-01 in Unix seconds: the times a record can have
 # part → the fields of the payload that it fills. The bookmark has this order
@@ -82,6 +88,18 @@ def flag(row: dict, name: str) -> bool:
     if row[name] not in (None, 0, 1):
         raise Unknown(f"{name}: not 0, 1 or unset")
     return bool(row[name])
+
+
+def _joinable(db: sqlite3.Connection) -> None:
+    """What every join relies on: a row has an integer Z_PK that no other row has, and a link that equals it is that integer. Only a column that
+    is declared as an integer keeps no number as text. The keys are counted, because a declared primary key can still be unset or text."""
+    for table, links in LINKS.items():
+        kinds = {r["name"]: r["type"].upper() for r in db.execute(f"PRAGMA table_info({table})")}
+        if bad := [name for name in links if "INT" not in kinds[name]]:        # how SQLite itself tells an integer column
+            raise SchemaDriftError(f"{table} does not declare {', '.join(bad)} as an integer")
+    rows, keys = db.execute(f"SELECT COUNT(*), COUNT(DISTINCT CASE typeof(Z_PK) WHEN 'integer' THEN Z_PK END) FROM {OBJECTS}").fetchone()
+    if rows != keys:
+        raise IdentityAmbiguityError(f"{OBJECTS}: not every row has an integer Z_PK of its own")
 
 
 def _entities(db: sqlite3.Connection, *names: str) -> dict[str, int]:
@@ -110,6 +128,7 @@ def read_notes(db: sqlite3.Connection, account_id: str, known: dict[str, list], 
              "ZISPINNED", "ZFOLDER", "ZACCOUNT7", "ZREPLICAIDTOUSERIDDICTDATA", "ZSERVERRECORDDATA", "ZSERVERSHAREDATA", "ZTITLE2", "ZFOLDERTYPE",
              "ZZONEOWNERNAME", "ZNOTE", "ZTYPEUTI", "ZTITLE", "ZMEDIA", "ZACCOUNT1", "ZFILENAME", "ZGENERATION1", "ZFALLBACKIMAGEGENERATION",
              "ZFALLBACKPDFGENERATION")
+    _joinable(db)
     entity = _entities(db, "ICNote", "ICAccount", "ICFolder", "ICAttachment", "ICMedia")
     accounts = _accounts(db, entity["ICAccount"], account_id)
     if len(accounts) != 1:

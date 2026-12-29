@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import plistlib
 import shutil
 import sqlite3
 from pathlib import Path
@@ -20,12 +21,13 @@ import pytest
 from test_stream_identity import Ledger
 
 from collectors import apple_notes
+from collectors.apple_notes_format import record_creator
 from collectors.delivery import Item, deliver, lose
 from collectors.drain import NotNow
 from collectors.streams import Pending
 from evaluation.chronicle.notes_fidelity import (NOON, REPLICA_SAM_PHONE, REPLICA_UNKNOWN_A, REPLICA_UNKNOWN_B, REPLICA_YOU_MAC, USER_SAM, USER_YOU,
-                                                 _init_notes_schema, _insert_obj, build_primary_notes_fixture, encode_cloud_record, encode_note_zdata,
-                                                 encode_replica_users, read_raw_apple_notes, unix_to_apple)
+                                                 _init_notes_schema, _insert_obj, build_primary_notes_fixture, encode_cloud_record, encode_keyed_archive,
+                                                 encode_note_zdata, encode_replica_users, read_raw_apple_notes, unix_to_apple)
 from local_helper import query
 from local_helper.authorization import ACCESS, ANY, COLLECT, DENY, HERE, RETAIN, REVOKE
 from local_helper.client import Client, UploadError
@@ -133,6 +135,18 @@ def compare_ids_by(store, collation: str) -> None:
     for change in ("RENAME COLUMN ZIDENTIFIER TO ZWAS", f"ADD COLUMN ZIDENTIFIER VARCHAR COLLATE {collation}"):
         store.sql(f"ALTER TABLE {OBJ} {change}")
     store.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = ZWAS")
+
+
+def redeclare(store, table: str = OBJ, order: str = "Z_PK", **declared: str) -> None:
+    """The same rows, put in this order into a table that declares these columns in another way. Nothing makes Z_PK unique any more."""
+    db = sqlite3.connect(store.path)
+    with db:
+        kinds = {name: kind for _, name, kind, *_ in db.execute(f"PRAGMA table_info({table})")} | declared
+        db.execute(f"ALTER TABLE {table} RENAME TO WAS")
+        db.execute(f"CREATE TABLE {table} ({', '.join(f'{name} {kind}' for name, kind in kinds.items())})")
+        db.execute(f"INSERT INTO {table} SELECT * FROM WAS ORDER BY {order}")
+        db.execute("DROP TABLE WAS")
+    db.close()
 
 
 def waits(store: Store, why: str, error: type = Pending, **over) -> Exception:
@@ -604,6 +618,67 @@ def test_a_first_scan_that_cannot_be_read_leaves_no_library_behind(ledger, store
     assert store.scan() == counts(new=2) and texts(ledger, note) == ["A"] and store.mark["past"] == {}
 
 
+# ───────────── rows that cannot be joined ─────────────
+
+# What makes two rows one, or a row none, once nothing in the table prevents it: (the order of the rows, the change). Row 11 is a note of another account
+NO_KEY = pytest.mark.parametrize("order, change", [
+    ("Z_PK", "Z_PK = 10 WHERE Z_PK = 11"), ("Z_PK DESC", "Z_PK = 10 WHERE Z_PK = 11"),
+    *(("Z_PK", f"Z_PK = {value} WHERE Z_PK = 10") for value in ("NULL", "'10'", "10.0")),
+], ids=["used twice", "used twice, other order", "none", "text", "not an integer"])
+# Every column that names a row or a kind of row
+LINKS = [*((OBJ, name) for name in ("Z_ENT", "ZACCOUNT7", "ZFOLDER", "ZNOTE", "ZACCOUNT1", "ZMEDIA")), ("ZICNOTEDATA", "ZNOTE")]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known note"])
+@NO_KEY
+def test_a_row_without_a_key_of_its_own_stops_the_scan(ledger, store, tmp_path, order, change, known):
+    """Joined by the key of row 10, row 11 would be read as this account's, and its id would stay in the bookmark after the store is right again."""
+    note, theirs, waiting = store.note(10, "Plan", "A"), store.note(11, "Private", "theirs", account=2), store.note(12, "New", "x", **NO_TIME)
+    if known:
+        assert store.start() == counts(new=1, stuck=1)
+        store.write(10, "B")
+    else:
+        ledger.confirm(*waits(store, "没有收过").ask)
+    good = shutil.copy(store.path, tmp_path / "good")
+    redeclare(store, order=order, Z_PK="")
+    store.sql(f"UPDATE {OBJ} SET {change}")
+    for _ in range(2):
+        assert waits(store, "Z_PK of its own", NotNow).ask is None
+        assert theirs not in json.dumps(ledger.cursors) and ("Z_PK of its own" in store.mark["down"]["why"] if known else "down" not in store.mark)
+    shutil.copy(good, store.path)
+    assert [store.scan() for _ in range(2)] == [counts(new=1, stuck=1), counts(stuck=1)] and "down" not in store.mark
+    assert texts(ledger, note) == (["A", "B"] if known else ["A"])
+    assert store.mark["stuck"] == {waiting: f"no usable time (since {DAY})"} and "heirs" not in held(ledger) and theirs not in json.dumps(ledger.cursors)
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@pytest.mark.parametrize("table, link, kind", [*((*link, "TEXT") for link in LINKS), (OBJ, "ZNOTE", "")])
+def test_a_link_that_is_not_declared_as_an_integer_stops_the_scan(ledger, primary, tmp_path, table, link, kind, known):
+    """SQL finds row 10 for the text '10' too, but what it returns is not the key of that row."""
+    if known:
+        assert primary.start() == counts(new=15, stuck=5)
+        primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    else:
+        ledger.confirm(*waits(primary, "没有收过").ask)
+    good = shutil.copy(primary.path, tmp_path / "good")
+    redeclare(primary, table, **{"Z_PK": "INTEGER PRIMARY KEY", link: kind})
+    for _ in range(2):
+        assert waits(primary, f"{table} does not declare {link} as an integer$", NotNow).ask is None
+    shutil.copy(good, primary.path)
+    assert [primary.scan() for _ in range(2)] == [counts(new=1 if known else 15, stuck=5), counts(stuck=5)] and "down" not in primary.mark
+
+
+@pytest.mark.parametrize("order", ["Z_PK", "Z_PK DESC"])
+def test_a_table_in_which_every_row_has_its_key_is_read_whatever_it_declares(ledger, primary, order):
+    """The control: what counts is that the rows can be joined, not how the table came to be."""
+    assert primary.start() == counts(new=15, stuck=5)
+    before = held(ledger)
+    redeclare(primary, order=order, Z_PK="INT", ZNOTE="BIGINT")
+    assert primary.scan() == counts(stuck=5) and held(ledger) == before
+    primary.sql(f"UPDATE {OBJ} SET ZTITLE1 = 'Good news' WHERE Z_PK = 11")
+    assert [primary.scan() for _ in range(2)] == [counts(new=1, stuck=5), counts(stuck=5)]
+
+
 @pytest.mark.parametrize("at", [2, 3, 4], ids=["before the stream is opened", "before the failure is reported", "before it is written"])
 def test_a_copy_that_cannot_be_read_says_nothing_about_a_store_that_another_run_read(ledger, store, at):
     note = store.note(10, "Plan", "A")
@@ -790,6 +865,7 @@ def test_possible_authors_are_not_the_last_editor(ledger, tmp_path):
 
 
 TWICE = encode_replica_users([(REPLICA_SAM_PHONE, USER_SAM), (REPLICA_SAM_PHONE, USER_YOU)])
+RECORD_ID = {"$class": "CKRecordID", "RecordName": USER_SAM}
 HINTS = {"creator": ("ZSERVERRECORDDATA", encode_cloud_record(USER_SAM)), "replica_users": ("ZREPLICAIDTOUSERIDDICTDATA", encode_replica_users([(REPLICA_SAM_PHONE, USER_SAM)]))}
 
 
@@ -797,6 +873,8 @@ HINTS = {"creator": ("ZSERVERRECORDDATA", encode_cloud_record(USER_SAM)), "repli
 @pytest.mark.parametrize("part, damage", [
     *((part, damage) for part in HINTS for damage in (b"\x1a\xff", b"", b"bplist00", "text", 7)),
     ("creator", encode_cloud_record(USER_SAM + "\0")), ("creator", encode_cloud_record(" ")), ("creator", encode_cloud_record("$null")),
+    *(("creator", encode_keyed_archive({"RecordType": kind, "CreatorUserRecordID": RECORD_ID})) for kind in ("Folder", "cloudkit.share")),     # of something else
+    ("creator", encode_keyed_archive({"RecordType": "Note", "CreatorUserRecordID": {**RECORD_ID, "$class": "NSPersonNameComponents"}})),       # a name, not an id
     ("replica_users", encode_replica_users([(REPLICA_SAM_PHONE, "_synth\0_sam")])), ("replica_users", encode_replica_users([(REPLICA_SAM_PHONE, "")])),
     ("replica_users", TWICE),
 ])
@@ -824,6 +902,16 @@ def test_a_damaged_author_hint_names_nobody_and_replaces_nobody(ledger, store, p
     store.sql(f"UPDATE {OBJ} SET {column} = ? WHERE Z_PK = 10", good)
     assert store.scan() == counts(new=0 if known else 1) and store.mark["stuck"] == {}
     assert versions(ledger, note)[-1][1]["creator"]["user_id"] == USER_SAM
+
+
+@pytest.mark.parametrize("unsaid", [[], ["RecordType"], ["$class"], ["RecordType", "$class"]], ids=lambda names: " and ".join(names) or "all is said")
+def test_a_record_that_does_not_say_its_types_contradicts_nothing(unsaid):
+    archive = plistlib.loads(encode_cloud_record(USER_SAM))
+    top = archive["$top"]
+    for said in (top, archive["$objects"][top["CreatorUserRecordID"].data]):
+        for name in unsaid:
+            said.pop(name, None)
+    assert record_creator(plistlib.dumps(archive, fmt=plistlib.FMT_BINARY)) == USER_SAM
 
 
 # part → its field in the payload, what the hint in HINTS says there, and what is said when it cannot be read

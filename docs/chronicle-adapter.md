@@ -35,6 +35,7 @@
 | 从没属于过这个账号、账号又为空或查不到的笔记 | 不发，书签里不写它的标识，也不写有这样的行。只在本机日志里记条数。其余照常 |
 | 没有账号、标识也不可用的行 | 它可能是任何一条缺了的笔记：这次缺的进 `stuck`，不发 `gone`。其余照常 |
 | 没有账号的行和这个账号的笔记标识相同 | 只有这条笔记进 `stuck` |
+| Notes 的行连不起来：`Z_PRIMARYKEY` 没有给要读的每种行一个自己的编号，有一行没有自己的整数 `Z_PK`，或指向别的行的列没有声明为整数 | 整个停住，写 `down`，书签位置、总账的版本和 `stuck` 都不动，也不转换。库恢复后接着读 |
 | 这个账号里的标识不可用或重复、账号不唯一、库代次或配置对不上 | 整个停住，写 `down`，书签位置不动，等 [#27](https://github.com/shabi640/local-helper/issues/27) 的身份决定。不建议换来源名，那会断开删除历史 |
 
 附件状态：`local_bytes_archived`、`rendered_fallback_archived`（只有渲染图，不是原件）、`local_file_missing`（库里有路径，本机没有文件，不推断是否在云端）、`reference_missing`（缺媒体引用，保留原始字段）、`non_file_inline_object`、`marked_for_deletion`。

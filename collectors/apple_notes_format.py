@@ -248,10 +248,16 @@ def _id(value: object) -> str:
 
 
 def record_creator(blob: bytes) -> str:
-    """The CloudKit user id in ZSERVERRECORDDATA. An archive of another shape raises one of MALFORMED."""
+    """The CloudKit user id in ZSERVERRECORDDATA. An archive of another shape raises one of MALFORMED, and so does one that says it is the record
+    of something else than a note, or that its creator is no record id. One that does not say it contradicts nothing."""
     archive = plistlib.loads(blob, fmt=plistlib.FMT_BINARY)
-    objects = archive["$objects"]
-    return _id(objects[objects[archive["$top"]["CreatorUserRecordID"].data]["RecordName"].data])
+    objects, top = archive["$objects"], archive["$top"]
+    creator = objects[top["CreatorUserRecordID"].data]
+    if "RecordType" in top and objects[top["RecordType"].data] != "Note":
+        raise ValueError("not the record of a note")
+    if "$class" in creator and objects[creator["$class"].data]["$classname"] != "CKRecordID":
+        raise ValueError("the creator is not a record id")
+    return _id(objects[creator["RecordName"].data])
 
 
 def replica_users(blob: bytes) -> dict[str, str]:

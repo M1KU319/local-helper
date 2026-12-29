@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_apple_notes import KINDS, compare_ids_by
+from test_apple_notes import KINDS, LINKS, NO_KEY, compare_ids_by, redeclare
 
 from collectors import apple_notes
 from evaluation.chronicle import adapter
@@ -699,6 +699,39 @@ def test_a_kind_of_row_with_two_numbers_pauses(notes, role, known):
     notes.sql("INSERT INTO Z_PRIMARYKEY VALUES (52, ?)", role)
     paused(notes, f"one number of its own to {role}$")
     notes.sql("UPDATE Z_PRIMARYKEY SET Z_NAME = 'ICOther' WHERE Z_ENT = 52")
+    assert notes.run() == counts(new=0 if known else 15, stuck=5) and len(notes.wire.records) == 15 and "down" not in notes.mark
+    same_notes(notes)
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@NO_KEY
+def test_a_row_without_a_key_of_its_own_pauses(notes, tmp_path, order, change, known):
+    """Here a note that is not found is a deletion, and row 11 is made a note of another account."""
+    notes.sql(f"INSERT INTO {OBJ} (Z_PK, Z_ENT, ZIDENTIFIER) VALUES (90, 14, 'OTHER')")
+    notes.sql(f"UPDATE {OBJ} SET ZIDENTIFIER = 'NOTE-OTHER', ZTITLE1 = 'Private', ZACCOUNT7 = 90 WHERE Z_PK = 11")
+    notes.sql(f"UPDATE {OBJ} SET ZACCOUNT1 = 90 WHERE ZNOTE = 11")
+    if known:
+        assert notes.run() == counts(new=14, stuck=5)
+    good = shutil.copy(notes.path, tmp_path / "good")
+    redeclare(notes, order=order, Z_PK="")
+    notes.sql(f"UPDATE {OBJ} SET {change}")
+    for _ in range(2):
+        paused(notes, "Z_PK of its own")
+    shutil.copy(good, notes.path)
+    assert [notes.run() for _ in range(2)] == [counts(new=0 if known else 14, stuck=5), counts(stuck=5)] and "down" not in notes.mark
+    assert notes.mark["stuck"].keys() == UNREADABLE and not any(word in json.dumps([notes.wire.cursors, notes.wire.records]) for word in ("NOTE-OTHER", "Private"))
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["first scan", "known notes"])
+@pytest.mark.parametrize("table, link", LINKS)
+def test_a_link_that_is_not_declared_as_an_integer_pauses(notes, tmp_path, table, link, known):
+    if known:
+        notes.run()
+    good = shutil.copy(notes.path, tmp_path / "good")
+    redeclare(notes, table, **{"Z_PK": "INTEGER PRIMARY KEY", link: "TEXT"})
+    for _ in range(2):
+        paused(notes, f"{table} does not declare {link} as an integer$")
+    shutil.copy(good, notes.path)
     assert notes.run() == counts(new=0 if known else 15, stuck=5) and len(notes.wire.records) == 15 and "down" not in notes.mark
     same_notes(notes)
 

@@ -107,6 +107,7 @@
    - `NOTE-UNMAPPED-COLLISION` 中两台不同的未映射设备（`REPLICA_UNKNOWN_A`、`REPLICA_UNKNOWN_B`）在同一秒写入，`writingSessions()` 因两者均映射为 `null` 而**合并成同一条 `Edit`**，`AppleNotesTransformer` 进一步**丢弃 `replicas` UUID 列表**，使两台未知设备的区分信息在转换层彻底消失；
    - `schema_corrupt_meta` 实测证实 `ZREPLICAIDTOUSERIDDICTDATA` 损坏时静默回退为 `lastEdit.author = null`（无错误标记）。
 4. **工程约束**：归档层必须把 `author_source`（`cloudkit_creator_hint` / `replica_map_hint` / `inferred_local_self` / `unknown_unmapped_replica` / `parse_error_unknown`）与 `replica_uuids` 一并保存，**绝不把共享提示或本机推断冒充为经核实的作者身份**。
+5. **创建者提示的类型要对得上**（[`record_creator`](../collectors/apple_notes_format.py)，#52）：归档写了 `RecordType`，就必须是 `Note`；创建者对象写了类，就必须是 `CKRecordID`。写成别的（例如 `Folder`、`cloudkit.share`、`NSPersonNameComponents`），即使里面的 `RecordName` 可用，也记 `parse_error_unknown`，不当成创建者。正文和副本映射照常保存，修好后补上。没写类型不算矛盾。这两个名称只在合成样本上核对过；真实库里的笔记若还有别的 `RecordType`，创建者会显示为读不出，不会认错人。
 
 ---
 
@@ -149,6 +150,8 @@
 | `corrupt_metadata_blobs`（截断 `ZREPLICAIDTOUSERIDDICTDATA`、坏 `ZSERVERSHAREDATA`、溢出 `writtenAt = 2**60`） | `true` | 不抛错、返回 1 条正文，但静默将 `lastEdit.author` 置 `null`、丢弃溢出时间且**无结构化异常字段** |
 
 **兼容性结论**：Apple Notes 的 Core Data 列后缀（`ZTITLE1`、`ZCREATIONDATE3`、`ZMODIFICATIONDATE1`、`ZACCOUNT7`、`ZGENERATION1`）会随 macOS 大版本递增。生产采集器必须在打开快照后先查 `PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)` 与 `Z_PRIMARYKEY` 做**显式结构校验与清晰版本拒绝**，不得把坏结构留到查询中途炸裂，也不得静默吞掉 `ZDATA` / 副本映射解码错误。
+
+**#41 和 #52 共用的读取器实际检查什么**（[`collectors/apple_notes.py`](../collectors/apple_notes.py)）：需要的列都在；`Z_PRIMARYKEY` 给要读的每种行一个自己的编号；`ZICCLOUDSYNCINGOBJECT` 的每一行有自己的整数 `Z_PK`；指向别的行或行类型的列（`Z_ENT`、`ZACCOUNT7`、`ZFOLDER`、`ZNOTE`、`ZACCOUNT1`、`ZMEDIA`，以及 `ZICNOTEDATA.ZNOTE`）声明为整数。有一项不满足就整库不读，书签里除了 `down` 什么都不动，不转换也不猜。`Z_PK` 看的是每一行的值，不看有没有声明主键：没有声明、但编号各不相同的表照常读。真实库的列声明没有核实。
 
 ### 4.3 时间窗边界（半开 `[since, until)`）与 `survey()` 限制
 
