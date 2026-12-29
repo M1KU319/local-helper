@@ -192,30 +192,33 @@ def known(conn: Connection) -> list[tuple[str, str]]:
     return sorted(pairs)
 
 
-_THEIRS = "r.source_id = p.source AND r.kind = p.kind AND r.erased_by IS NULL"
-# One statement, so one moment: a batch, with its bookmark and its files, is in every number of a report or in none. It does not hold the
-# transaction to that moment, so a permission that is withdrawn afterwards is still seen. The row without a source is the whole report.
-_COUNTED = (
+# Which items and which files count, for this report and for the retention preview (retention.py): the pairs (p), their items (i), and each file
+# once per pair (f). A question about them comes after it. Its arguments: the sources, the kinds, start, end. THEIRS: a record r that is of the pair p
+THEIRS = "r.source_id = p.source AND r.kind = p.kind AND r.erased_by IS NULL"
+SELECTED = (
     "WITH p(source, kind) AS (SELECT * FROM unnest(%s::text[], %s::text[])),"
     # The items whose current version lies in the part that was asked for. It is chosen first: an older one there does not count again. NULL is no bound.
     " i AS (SELECT p.source, p.kind, v.ext_id, v.gone FROM p CROSS JOIN LATERAL (SELECT DISTINCT ON (r.ext_id) r.ext_id, r.gone, r.t_event"
-    f" FROM records r WHERE {_THEIRS} ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC) v"
+    f" FROM records r WHERE {THEIRS} ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC) v"
     " WHERE v.t_event <@ tstzrange(%s::timestamptz, %s::timestamptz)),"
-    f" f AS (SELECT DISTINCT p.source, p.kind, b.sha256, b.byte_size FROM i p JOIN records r ON {_THEIRS} AND r.ext_id = p.ext_id"
-    " JOIN record_blobs x ON x.record_seq = r.seq JOIN blobs b ON b.sha256 = x.sha256)"
+    f" f AS (SELECT DISTINCT p.source, p.kind, b.sha256, b.byte_size FROM i p JOIN records r ON {THEIRS} AND r.ext_id = p.ext_id"
+    " JOIN record_blobs x ON x.record_seq = r.seq JOIN blobs b ON b.sha256 = x.sha256)")
+# One statement, so one moment: a batch, with its bookmark and its files, is in every number of a report or in none. It does not hold the
+# transaction to that moment, so a permission that is withdrawn afterwards is still seen. The row without a source is the whole report.
+_COUNTED = SELECTED + (
     " SELECT p.source, p.kind, s.cursor, coalesce(h.records, 0) AS records, t.received, t.latest_event,"
     " (SELECT json_agg(x ORDER BY x.name) FROM (SELECT n.name, j.name IS NOT NULL AS built, w.indexed_through, w.waiting,"
-    f" (SELECT count(*) FROM projection_errors e JOIN records r ON r.seq = e.record_seq WHERE e.name = n.name AND {_THEIRS}) AS failed"
+    f" (SELECT count(*) FROM projection_errors e JOIN records r ON r.seq = e.record_seq WHERE e.name = n.name AND {THEIRS}) AS failed"
     " FROM unnest(%s::text[]) n(name) LEFT JOIN projections j ON j.name = n.name"
     " CROSS JOIN LATERAL (SELECT max(r.seq) FILTER (WHERE r.seq <= j.cursor_seq) AS indexed_through,"
-    f" count(*) FILTER (WHERE r.seq > coalesce(j.cursor_seq, 0)) AS waiting FROM records r WHERE {_THEIRS}) w) x) AS indexes,"
+    f" count(*) FILTER (WHERE r.seq > coalesce(j.cursor_seq, 0)) AS waiting FROM records r WHERE {THEIRS}) w) x) AS indexes,"
     " coalesce(u.files, 0) AS files, coalesce(u.bytes, 0) AS bytes"
     " FROM p LEFT JOIN sources s ON s.source_id = p.source"
     " LEFT JOIN (SELECT source, kind, count(*) AS records FROM i WHERE NOT gone GROUP BY source, kind) h ON h.source = p.source AND h.kind = p.kind"
     " LEFT JOIN (SELECT source, kind, count(*) AS files, sum(byte_size)::bigint AS bytes FROM f GROUP BY source, kind) u"
     " ON u.source = p.source AND u.kind = p.kind"
     " CROSS JOIN LATERAL (SELECT max(r.t_received) AS received, max(r.t_event) AS latest_event FROM records r"
-    f" WHERE {_THEIRS} AND NOT r.gone) t"
+    f" WHERE {THEIRS} AND NOT r.gone) t"
     " UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, count(*), coalesce(sum(byte_size), 0)::bigint"
     " FROM (SELECT DISTINCT sha256, byte_size FROM f) once")
 
