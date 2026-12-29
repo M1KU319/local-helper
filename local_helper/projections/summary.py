@@ -516,14 +516,19 @@ def _block_lines(blocks: list[dict]) -> list[str]:
     return [f"{b['start']}–{b['end']} {b['title']}" for b in blocks]
 
 
+def sources(conn: Connection | Cursor, period: Hour | Day) -> list[str]:
+    """这一小时、这一天的资料出自哪几个来源（summary_sources，sql/036）。"""
+    return conn.execute("SELECT summary_sources(%s, %s, %s, %s) AS s", (period.level, period.day, period.t_start, period.t_end)).fetchone()["s"]
+
+
 def docs(cur: Cursor, source_id: str, start: datetime) -> list[tuple[dict, str, str]]:
-    """起点在 [start, start + 10 分钟) 里的总结，给全文和向量用：（像一条记录的头，标题，正文）。"""
+    """起点在 [start, start + 10 分钟) 里的总结，给全文和向量用：（像一条记录的头，标题，正文）。头里的 sources 是写它用到的每一个来源。"""
     out = []
-    for r in cur.execute("SELECT * FROM screen_summaries WHERE source_id = %s AND t_start >= %s AND t_start < %s"
+    for r in cur.execute("SELECT *, summary_sources(level, day, t_start, t_end) AS sources FROM screen_summaries WHERE source_id = %s AND t_start >= %s AND t_start < %s"
                          " AND summary IS NOT NULL ORDER BY level, t_start",
                          (source_id, start, start + screen.BUCKET)).fetchall():
         head = {"source_id": source_id, "kind": HOUR if r["level"] == "hour" else DAY, "ext_id": ext_id(r["t_start"]),
-                "seq": r["seq"], "t_event": r["t_start"]}
+                "seq": r["seq"], "t_event": r["t_start"], "sources": r["sources"]}
         if r["level"] == "hour":
             body = [r["summary"], *_block_lines(r["blocks"]), "、".join(r["entities"])]
         else:

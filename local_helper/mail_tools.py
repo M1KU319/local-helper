@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from email.parser import BytesHeaderParser
 from hashlib import sha256
 
-from . import cjk
+from . import authorization, cjk
 from .blobstore import blob_key
 from .contracts import Conflict
 from .mail_protocol import Directory, Header, Listing, Part, register
@@ -195,6 +195,8 @@ def _record(call, name, request, value, accounts):
 
 def tools(blobs, accounts=None) -> list[Tool]:
     def source(call, account):
+        if authorization.load(call.conn).refusal(account.source, authorization.ACCESS, call.device_id):
+            raise Conflict("scope_denied", retryable=False)
         watches.bound_source(call.conn, account.source, account.collector)
 
     def connect(call, account, binding, check):

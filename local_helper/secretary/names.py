@@ -44,9 +44,9 @@ from pathlib import Path
 
 from psycopg import Connection
 
-from .. import cjk, dictionary, erase, query
+from .. import authorization, cjk, dictionary, erase, query
 from ..dictionary import PRIVATE, PUBLIC, SECTION, UNSURE, WORD, judged
-from ..gateway import Erased, Stale, candidates, turns
+from ..gateway import Erased, Stale, candidates, origins, turns
 from ..ingest import LEDGER_LOCK
 from ..open_names import below, office
 from ..projections import summary
@@ -341,15 +341,18 @@ def stale(conn: Connection, known: dict[str, dict], keep: set[str]) -> list[dict
 
 def _judge(app, c: dict, since: int) -> str:
     """判断一个候选（gateway.candidates、stale 的一项），写下来。返回隐私 / 公开 / 拿不准。since 见 _write。"""
-    with app.pool.connection() as conn:
-        lines, found = evidence(conn, c["name"])
+    with app.pool.connection() as conn:                                 # 在哪些地方见过，照全部的数；原文只取获准给本地模型的
         apps = [] if below_city(c["name"]) or _county(c["name"]) else media(conn, c["name"])
+        authorization.as_model(conn, app.assistant.url)
+        lines, found = evidence(conn, c["name"])
+    with app.pool.connection() as conn:
+        assistant = app.using(*origins(conn, [found])[0])
     if apps:
         got = {"verdict": PUBLIC, "kind": OTHER, "why": f"只在「{'」「'.join(apps)}」里见过", "line": None, "first": PUBLIC, "look": None, "know": None,
                "level": None, "prompt": None, "model": None}
     else:
         try:
-            got = app.asking(lambda: judge(app.assistant, c["name"], c["count"], c["days"], lines))
+            got = app.asking(lambda: judge(assistant, c["name"], c["count"], c["days"], lines))
         except (BadAnswer, ContextLimit) as e:                          # 答得不合格式、只有问它才出错：先当你的隐私，排到队尾（unsettled）
             app.job_error("names", "判断哪些名字是隐私", e)
             failed = c.get("failed", 0) + 1
@@ -435,13 +438,14 @@ def consider(app, out: dict, free=lambda: True) -> None:
     with app.pool.connection() as conn:
         since = erase.ledger_top(conn)
         mine, known, asked = told(conn), judged(conn), questions(conn)
-        seen = {key(c["name"]): c for c in candidates(conn, d, when.local_zone())}
-        todo = [c for k, c in seen.items() if k not in known]
         settled = {r["payload"]["detail"]["learn_id"] for r in conn.execute(
             "SELECT payload FROM records WHERE source_id = %s AND kind = %s AND device_id = %s AND erased_by IS NULL"
             " AND payload->>'point' = %s AND payload->'detail' ? 'learn_id'", (SOURCE, DECISION, SERVER, decisions.NAME))}
         kept, pending = set(map(key, d.keep)), set(map(key, d.counted))
-        todo = [*stale(conn, known, kept), *todo]
+        again_public = stale(conn, known, kept)
+        authorization.as_model(conn, assistant.url)          # 名字也要给它看：只列获准的来源里见过的
+        seen = {key(c["name"]): c for c in candidates(conn, d, when.local_zone())}
+        todo = [*again_public, *(c for k, c in seen.items() if k not in known)]
         again = unsettled(known, pending, {key(q["payload"]["word"]) for q in asked}, seen)
     back = [(p["detail"]["name"], p["detail"]["verdict"]) for k, p in known.items() if k in mine and p["basis"] != decisions.SAID
             and (p["detail"]["verdict"] == PUBLIC and k in kept or p["detail"]["verdict"] == UNSURE and k in pending)]

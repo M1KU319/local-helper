@@ -138,10 +138,12 @@ def test_bad_chunks(lh, env):
         ({"offset": 8, "size": 10, "data": "AAAA"}, 400, "bad_request"),           # 3 字节，超过 size
         ({"offset": 0, "size": 10, "data": "AAAA", "x": 1}, 400, "bad_request"),
         ({"offset": "0", "size": 10, "data": "AAAA"}, 400, "bad_request"),
+        ({"offset": 0, "size": 10, "data": "AAAA", "source": None}, 400, "bad_request"),
+        ({"offset": 0, "size": 10, "data": "AAAA", "source": "mac:screen"}, 400, "bad_request"),   # 只收手机的来源
     ]
     for body, status, error in cases:
         with pytest.raises(ApiError) as e:
-            c.call("PUT", f"/v1/blobs/sha256:{sha}", body)
+            c.call("PUT", f"/v1/blobs/sha256:{sha}", {"source": "iphone:voice", **body})
         assert (e.value.status, e.value.body["error"]) == (status, error), body
     c.put_chunk(sha, 0, 10, b"123", "audio/mp4")
     with pytest.raises(ApiError) as e:                # 同一个文件，size 和第一块说的不一样

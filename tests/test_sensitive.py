@@ -21,7 +21,7 @@ TITLES = {"查到的资料:": "资料", "关于他的事(他自己在电脑上�
 
 
 class Local:
-    model = "simulator"
+    model, url = "simulator", None
     """假的本机模型：照 answer 答，回答要过得了请求里带的 JSON Schema。asked 记下每一次的提示词，most 每一次最多多少 token。"""
 
     def __init__(self, answer):
@@ -180,7 +180,7 @@ def test_a_long_question_joined_in_the_second_batch():
 def test_a_long_question_is_listed_at_once():
     text = "我的降压药吃完了," * 3300
     began = time.process_time()
-    items, _ = sensitive.classify(runtime.local(SimpleNamespace(model="fixture", ask=lambda c, *a, **k: (dict.fromkeys(rows(c[0]["text"]), ["健康", "钱"]), None, 0.0))), [{"content": text}], originals=[])
+    items, _ = sensitive.classify(runtime.local(SimpleNamespace(model="fixture", url=None, ask=lambda c, *a, **k: (dict.fromkeys(rows(c[0]["text"]), ["健康", "钱"]), None, 0.0))), [{"content": text}], originals=[])
     assert time.process_time() - began < 3 and {x["what"] for x in items if x["topic"] == "health"} == {"我的降压药吃完了"}
 
 

@@ -6,6 +6,7 @@ snapshot come from the entrance. Nothing in a local batch can issue or extend a 
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from dataclasses import asdict
 from datetime import datetime
 
@@ -61,7 +62,8 @@ def consistent_read(app, read, *, abort=None):
 
 
 def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = None, *,
-             mode="full", initial_chars=12000) -> Snapshot:
+             mode="full", initial_chars=12000, answered: Collection[int] = ()) -> Snapshot:
+    """answered: the earlier turns whose answers may still be given to the model (Gateway._open_rounds). Of the others it sees only what the user said."""
     app.catch_up()
 
     def read(conn):
@@ -84,7 +86,7 @@ def snapshot(app, run, history: int, recall: str, previous: Snapshot | None = No
                     continue
                 past.append({**inputs.stored(row["payload"]).view(row["ext_id"]), "at": row["t_event"].isoformat(),
                              "listed": h.get("listed"), "displayed": h.get("displayed"),
-                             "question": (h.get("ask") or {}).get("said") if h.get("status") == "done" else None})
+                             "question": (h.get("ask") or {}).get("said") if number in answered else None})
                 sources.add((run.conversation, number))
                 if h.get("listed") or h.get("displayed") or past[-1]["question"]:
                     sources.update(consent.unpack(h.get("note_from")))
@@ -129,7 +131,7 @@ def query(app, run, snapshot: Snapshot, request: Query | MailSources | MailThrea
     def read(conn):
         authorize(app, conn, run, snapshot.since, snapshot.mail_reads)
         if isinstance(request, MailQuery):
-            data, observe = catalog.mail_page(conn, run, snapshot, request, app.s)
+            data, observe = catalog.mail_page(conn, run, snapshot, request, app.s, app.assistant.url)
             if isinstance(request, MailSources):
                 access = {(x["source"], x["device"]): set() for x in data["items"]}
             else:

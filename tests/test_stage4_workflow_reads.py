@@ -111,7 +111,7 @@ def test_initial_adaptive_view_is_counted_only_when_dispatched(lh, describe, req
     settings = profile.model_copy(update=dict(
         context_mode="adaptive", initial_chars=48000, auto_followup=False,
         context_limits={**profile.context_limits, "decide": limit}))
-    lh.app._assistant = runtime.configured(Local(), "local-test", settings)
+    lh.app._assistant = runtime.configured(Local(), "local-test", settings, url=None)
     mid, scope = uid(), dict(tools=["rename"], local_only=True)
     event = follow(c.send(conv, mid, "核对筛选结果", scope=scope))
     replay = follow(c.send(conv, mid, "核对筛选结果", scope=scope))

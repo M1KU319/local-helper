@@ -50,14 +50,14 @@ import psycopg
 from cryptography.exceptions import InvalidSignature
 from pyhpke import KEMKey
 
-from .. import __version__, erase, gateway, ingest, query
+from .. import __version__, authorization, erase, gateway, ingest, query
 from ..abort import Abort, Cancelled
 from ..blobstore import BlobStore
 from ..client import storable
 from ..cloud import make_cloud
 from ..config import Settings
 from ..db import make_pool
-from .. import runtime, sensitive
+from .. import local_tools, runtime, sensitive
 from ..contracts import Conflict, Remember
 from ..embedder import make_embedder
 from ..errors import where
@@ -65,7 +65,7 @@ from ..projections import Ctx, run_all
 from ..projections.chat import ChatProjector
 from ..projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from ..projections.errand import SOURCE as ERRAND_SOURCE
-from ..inference import BadAnswer, ContextLimit, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, Rejected, Silent, TooLong, asking
+from ..inference import BadAnswer, ContextLimit, CutOff, Interrupted, ModelChoiceUnreadable, ModelUnavailable, NotPermitted, Rejected, Silent, TooLong, asking
 from ..vision import make_vision
 from . import (AUDIT_ASKED, AUDIT_CORRECT, AUDIT_INFERRED, AUDIT_REMEMBER, CONVERSATION, DECISION, GATEWAY, INBOX, INBOX_TITLE,
                LEARN, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE, again, authority, changes, checklist, consent, correct, corrections, decisions, errands,
@@ -297,10 +297,13 @@ def _line(v) -> str | None:
     return s if len(s.splitlines()) == 1 and len(s) <= memory.MAX_LINE else None
 
 
+PHONE = "iphone:"        # 手机采集的来源都这样开头
+
+
 def from_phone(source: str, kind: str) -> str | None:
     """手机采集的一条（第 3.6 节）收不收这个来源、种类；不收：为什么。"""
-    if not source.startswith("iphone:"):
-        return f"来源 {source!r} 不收，这里只收 iphone: 开头的"
+    if not source.startswith(PHONE):
+        return f"来源 {source!r} 不收，这里只收 {PHONE} 开头的"
     if ingest.local_only(source, kind) or kind.startswith("audit."):
         return f"种类 {kind!r} 只能由这台 Mac 自己写"
     return None
@@ -894,7 +897,13 @@ class Entrance:
 
     @property
     def assistant(self) -> runtime.Assistant | None:
-        return self._assistant or runtime.local(self.ctx.vision)
+        """本地模型。每个请求以前都看：对话、提醒、记住的事此刻还获准给它（authorization.py）。没获准：抛 NotPermitted，什么都不发。"""
+        return self.using()
+
+    def using(self, *sources: str) -> runtime.Assistant | None:
+        """同上，这一件还要用到 sources 里的资料：它们也要获准。"""
+        assistant = self._assistant or runtime.local(self.ctx.vision)
+        return assistant and assistant.limited(self.pool, gateway.OWN | set(sources))
 
     def _authorize_dispatch(self, run, since, snap):
         try:
@@ -905,8 +914,8 @@ class Entrance:
                 raise gateway.Erased(run.message_id) from None
             raise gateway.AccessDenied(denied.result.code) from None
 
-    def private_memory(self, line, run, snap=None):
-        assistant = self.assistant
+    def private_memory(self, line, run, snap=None, *, sources=()):
+        assistant = self.using(*sources)
         if run is not None:
             assistant = replace(assistant, guard=lambda: self._authorize_dispatch(run, snap.since, snap))
         return memory.hushed(lambda: sensitive.assess(assistant, line, run and run.abort).private)
@@ -1230,7 +1239,7 @@ class Entrance:
             await run.ended.wait()
         await reply.answer(200, {"turn": (await asyncio.to_thread(self._turn, conv, int(turn)))["turn"]})
 
-    def _delegated_recheck(self, conn, message, since, outbound, operation_id):
+    def _delegated_recheck(self, conn, message, since, outbound, operation_id, to=None):
         """An operation handle never substitutes for its originating signed message."""
         p = message["payload"]
         here = conv, turn = p["conversation_id"], p["turn"]
@@ -1246,6 +1255,8 @@ class Entrance:
                 or record.get("tools_local") or record.get("unread")
                 or consent.held(conn, {0: consent.unpack(record.get("note_from"))}, here)):
             raise Conflict("local_only", retryable=False)
+        given, = gateway.origins(conn, [gateway.behind(gateway.turns(conn, conv), record)])
+        local_tools.outgoing(conn, gateway.OWN | given, to)
 
     async def do_operation(self, caller, reply, body, receive, operation_id, action):
         if not self.services:
@@ -1586,10 +1597,10 @@ class Entrance:
             return uploads.held(conn, self.ctx.blobs, device_id, shas)
 
     async def do_blob(self, caller: Caller, reply: Reply, body: dict, receive, sha: str) -> None:
-        offset, size, mime, data = body.get("offset"), body.get("size"), body.get("mime"), body.get("data")
-        if not (set(body) <= {"offset", "size", "mime", "data"} and _int(size, 1, 1 << 62) and _int(offset, 0, 1 << 62)
+        offset, size, mime, data, source = body.get("offset"), body.get("size"), body.get("mime"), body.get("data"), body.get("source")
+        if not (set(body) <= {"offset", "size", "mime", "data", "source"} and _str(source) and source.startswith(PHONE) and _int(size, 1, 1 << 62) and _int(offset, 0, 1 << 62)
                 and isinstance(data, str) and (mime is None or (_str(mime) and 0 < len(mime) <= 200))):
-            raise Api(400, "bad_request", "offset、size 是整数，data 是 base64 的字符串，mime 不写或是字符串")
+            raise Api(400, "bad_request", f"offset、size 是整数，data 是 base64 的字符串，source 是 {PHONE} 开头的来源，mime 不写或是字符串")
         if size > uploads.MAX_FILE:
             raise Api(413, "too_large", f"文件 {size} 字节，最多 {uploads.MAX_FILE} 字节")
         if len(data) > (uploads.CHUNK + 2) // 3 * 4:
@@ -1602,7 +1613,7 @@ class Entrance:
             raise Api(400, "bad_request", "data 是空的，或者 offset 加上这一块超过了 size")
         try:
             status, out = await asyncio.to_thread(uploads.chunk, self.pool, self.ctx.blobs, caller.keyid, sha, offset,
-                                                  size, mime, raw)
+                                                  size, mime, raw, source)
         except uploads.Refused as e:
             raise Api(e.status, e.error, e.detail, **e.extra) from None
         await reply.answer(status, out)
@@ -1643,6 +1654,8 @@ class Entrance:
             except ingest.MissingBlobs as e:
                 raise Api(409, "missing_blobs", f"引用的 {len(e.missing)} 个文件还没传全：传完再送这一批",
                           missing=e.missing) from None
+            except authorization.NotAuthorized as e:
+                raise Api(403, "not_authorized", "你没有允许采集、保留这一批里的来源：这一批什么都没存", denied=e.body()["denied"]) from None
             uploads.referenced(conn)
         log.info("收到一批采集：%d 条，新的 %d 条，拒收 %d 条", out["records"], out["new"], out["refused"])
         return {k: out[k] for k in ("records", "new", "same", "refused")}
@@ -1942,7 +1955,7 @@ class Entrance:
         """给他看的出错原因：哪一种错。不带异常的原文（里面可能有模型的回答、网址、堆栈）。"""
         if isinstance(e, ContextLimit) or isinstance(e, Conflict) and e.result.code == "context_limit":
             return "本次上下文超出配置的预算"
-        return ("不知道在用哪个本地模型" if isinstance(e, ModelChoiceUnreadable) else "本地模型没有动静了" if isinstance(e, Silent)
+        return ("没有获准用本地模型" if isinstance(e, NotPermitted) else "不知道在用哪个本地模型" if isinstance(e, ModelChoiceUnreadable) else "本地模型没有动静了" if isinstance(e, Silent)
                 else "本地模型连不上" if isinstance(e, ModelUnavailable) else "太长，本地模型不收" if isinstance(e, TooLong)
                 else "本地模型没答完这个请求" if isinstance(e, Interrupted) else "本地模型不收这个请求" if isinstance(e, Rejected) else "本地模型的回答断在半截" if isinstance(e, CutOff)
                 else "本地模型的回答格式不对" if isinstance(e, BadAnswer) else "数据库出错" if isinstance(e, psycopg.Error)
@@ -1966,6 +1979,9 @@ class Entrance:
         self.model_down = self.no_choice = None
 
     def model_failed(self, e: BaseException) -> None:
+        if isinstance(e, NotPermitted):                # 没问模型：它没有断。等着的留着，准了再做
+            log.info("%s", e)
+            return
         if isinstance(e, ModelChoiceUnreadable):
             self.no_choice = self.no_choice or self.now()
         else:                                          # 问到模型了：在用哪个型号读得出来

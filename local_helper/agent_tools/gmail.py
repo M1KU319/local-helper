@@ -11,6 +11,7 @@ from typing import Callable, Protocol
 
 from ..contracts import Conflict
 
+API = "https://gmail.googleapis.com/gmail/v1/users/"
 HEADERS = ("Message-ID", "From", "To", "Cc", "Subject")
 
 
@@ -86,7 +87,7 @@ class Gmail:
             raise ValueError("host must pin a Gmail address")
 
     def _get(self, before, sdk_call: HttpRequest):
-        require(sdk_call.method == "GET" and sdk_call.uri.startswith("https://gmail.googleapis.com/gmail/v1/users/"))
+        require(sdk_call.method == "GET" and sdk_call.uri.startswith(API))
         # HttpRequest.execute can otherwise convert a long GET into a POST with an override.
         if len(sdk_call.uri) > 2048:
             raise Conflict("mail_request_too_long", retryable=False)

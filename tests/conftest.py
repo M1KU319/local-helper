@@ -67,6 +67,13 @@ def no_model_calls(request: httpx.Request) -> httpx.Response:
     raise AssertionError(f"投影器不该调看图模型：{request.method} {request.url}")
 
 
+class Writer(Client):
+    """A collector. Tests that are not about permissions do not name the source of a file."""
+
+    def put_blob(self, data: bytes, mime: str | None = None, *, source: str = "mac:files") -> str:
+        return super().put_blob(data, mime, source=source)
+
+
 @dataclass
 class Env:
     http: TestClient
@@ -99,6 +106,8 @@ def no_weekly(request, monkeypatch):
 def env(tmp_path, request):
     try:
         testdb.fresh(DSN)
+        if "unapproved" not in request.keywords:
+            testdb.approve(DSN)
     except (testdb.NotATestDatabase, testdb.InUse) as e:
         request.session.shouldfail = str(e)                 # 后面的一项都不跑
         raise
@@ -112,7 +121,7 @@ def env(tmp_path, request):
                         secretary_dir=str(tmp_path / "secretary"), errand_dir=str(tmp_path / "errand"))
     app = create_app(settings, embedder=embedder)
     # 看图描述、总结的投影器开着；模型只在后台活里调（test_screen_descriptions.py 换成假的模型服务），投影器本身不调
-    app.state.ctx.vision = Vision("http://192.168.1.169:8080/v1", VISION_MODEL, transport=httpx.MockTransport(no_model_calls))
+    app.state.ctx.vision = Vision(testdb.MODEL, VISION_MODEL, transport=httpx.MockTransport(no_model_calls))
     app.state.ctx.dictionary = Path(settings.dictionary)   # 转写的后台活认备忘里的名字用（homophones.py）
     app.state.ctx.sends_out = True                         # 当作配了云端：后台找名字
     with TestClient(app) as http:
@@ -121,7 +130,7 @@ def env(tmp_path, request):
             dev = auth.create_device(conn, "测试设备", "server")
             wt = auth.create_token(conn, dev, ["write"])
             rt = auth.create_token(conn, dev, ["read"])
-        yield Env(http, Client(token=wt, http=http), Client(token=rt, http=http), pool,
+        yield Env(http, Writer(token=wt, http=http), Client(token=rt, http=http), pool,
                   app.state.ctx, embedder)
 
 

@@ -21,6 +21,9 @@
 口述备忘（voice.memo）转出的文字另成一条（kind 写 voice.transcript，见 voice.py），和全文一样按开始录的那 10 分钟重算。
 Screenpipe 解析出的消息（screen.message）同一句话只算一次（screen.message_doc）；屏幕来源的其余种类不算（screen.indexed）。
 办事（./do）的记录一件事一篇（kind 写 errand.doc，见 errand.py）。
+
+只做获准给这个向量模型的来源（authorization.py，看模型真正在哪台机器上）：别的来源没有 chunks，字也不送过去。总结看它用到的每一个来源。
+授权变了，指纹跟着变（policy）：清空重放，不再获准的那些连同缓存一起清掉；问的时候变的，下一个请求以前就停。
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from datetime import datetime
 
 from psycopg import Connection, Cursor
 
+from .. import authorization
 from ..embedder import EmbedderError, vector_literal
 from ..ingest import sha256_hex
 from ..textview import text_of
@@ -66,6 +70,7 @@ class VectorProjector(Projector):
         self._said = screen.Said()           # 要重新挑由哪条占着的那几句消息（同上）
         self._purge = False                  # 这一批里有删除记录：追上总账以后清掉没人用的缓存（committed）
         self._lacking: dict[str, str] = {}   # 缓存里没有、还没问的：文字指纹 → 字
+        self._rules: tuple[authorization.Rules, str] | None = None   # 这一轮照着的授权，和向量模型真正在哪儿（policy）
         self._got: dict[tuple[str, str], str | EmbedderError] = {}   # 问来还没写进库的：（向量空间，文字指纹）→ 向量，或算不出来的原因
 
     def enabled(self, ctx: Ctx) -> bool:
@@ -80,13 +85,23 @@ class VectorProjector(Projector):
             raise RetryLater(str(err)) from err
         return f"{space}|chunks={e.chunk_chars}/{e.chunk_overlap}/{CHUNKER}|screen={screen.SEGMENTER}"
 
+    def policy(self, conn: Connection, ctx: Ctx) -> str:
+        assert ctx.embedder is not None
+        with conn.transaction():
+            rules = authorization.load(conn)
+        self._rules = rules, rules.destination(ctx.embedder.url)
+        return f"|may={rules.policy(self._rules[1])}"
+
     def reset(self, cur: Cursor, ctx: Ctx) -> None:
         assert ctx.embedder is not None
         dim = int(ctx.embedder.dim)  # fingerprint() 刚问过，这里不再联网
         cur.execute("DROP INDEX IF EXISTS chunks_hnsw")
         cur.execute("TRUNCATE chunks")
+        cur.execute("DROP VIEW public_visible.chunks")         # 有视图读着这一列，改不了它的维度（sql/036）
         cur.execute(f"ALTER TABLE chunks ALTER COLUMN embedding TYPE vector({dim})")
+        cur.execute("SELECT scope_chunks()")
         cur.execute("CREATE INDEX chunks_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)")
+        cur.execute("UPDATE projections SET state = coalesce(state, '{}') || '{\"purge\": true}' WHERE name = %s", (self.name,))
 
     def wants(self, rec: dict) -> bool:
         return screen.indexed(rec)
@@ -132,7 +147,10 @@ class VectorProjector(Projector):
 
     def _add(self, ctx: Ctx, head: dict, title: str, body: str) -> None:
         e = ctx.embedder
-        assert e is not None
+        assert e is not None and self._rules is not None
+        rules, at = self._rules
+        if any(rules.analyzing(s, at) for s in head.get("sources") or [head["source_id"]]):
+            return
         texts = split_chunks(f"{title}\n{body}" if title else body, e.chunk_chars, e.chunk_overlap)
         if texts:
             self._pending[(head["source_id"], head["kind"], head["ext_id"])] = (head, texts)
@@ -169,10 +187,19 @@ class VectorProjector(Projector):
         out, self._lacking = self._lacking, {}
         return out
 
-    def fetch(self, ctx: Ctx, lacking: dict) -> None:
-        assert ctx.embedder is not None
+    def fetch(self, conn: Connection, ctx: Ctx, lacking: dict) -> None:
+        assert ctx.embedder is not None and self._rules is not None
+        rules, at = self._rules
+        started = rules.policy(at)
+        vectors = ctx.embedder.embed_each(list(lacking.values()))
         try:                         # 半路断了，问来的留在 _got 里，下一次只问还差的
-            for s, v in zip(lacking, ctx.embedder.embed_each(list(lacking.values()))):
+            for s in lacking:
+                with conn.transaction():
+                    now = authorization.load(conn)
+                if (now.destination(ctx.embedder.url), now.policy(at)) != (at, started):
+                    self._got = {}
+                    return
+                v = next(vectors)    # 要送下一批的时候在这里送
                 self._got[ctx.embedder.space, s] = v if isinstance(v, EmbedderError) else vector_literal(v)
         except EmbedderError as err:
             raise RetryLater(str(err)) from err

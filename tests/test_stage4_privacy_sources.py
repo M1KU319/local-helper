@@ -9,7 +9,7 @@ from test_secretary_consent import PATHS, got_by_cloud, grants, lh, listed_line,
 from test_stage4_privacy_pause import CAMERA, STOP, probe, snapshot
 from test_stage4_sources import send
 
-from local_helper.secretary import cli, consent, errands
+from local_helper.secretary import cli, consent, errands, steps
 
 
 def command(lh, c, text):
@@ -58,7 +58,8 @@ def test_only_a_real_stop_changes_later_consent(lh, request, write, text, expect
         assert snapshot(lh) == before
 
 
-def test_unjudged_errand_stays_local_during_outage(lh, request):  # noqa: F811
+def test_unjudged_errand_stays_local_during_outage(lh, request, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(steps, "AGAIN", 0.0)       # the background loop may be asking just as the model comes back, which counts as a failed try
     c = lh.client()
     c.set_consent("health", True)
     before = snapshot(lh)

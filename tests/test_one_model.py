@@ -239,6 +239,7 @@ class World:
     def _database(self) -> None:
         testdb.reset(testdb.DSN)
         migrate(testdb.DSN)
+        testdb.approve(testdb.DSN, self.basalt.url, f"http://127.0.0.1:{self.outside.server_port}/v1")
         self.pool = make_pool(testdb.DSN, max_size=4)
         with self.pool.connection() as conn, conn.transaction():
             dev = auth.create_device(conn, "编的设备", "server")

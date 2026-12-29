@@ -8,8 +8,8 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from typing import Literal
 
-from .. import agent, gateway
-from ..contracts import HISTORY, CatalogRead, Conflict, Contract, LocalBatch, Result, Search
+from .. import agent, gateway, local_tools
+from ..contracts import HISTORY, CatalogRead, Conflict, Contract, LocalBatch, MailThreads, Result, Search
 from ..model_types import BadAnswer
 from ..reference import Runner
 from ..tool_protocol import Receipt
@@ -114,7 +114,7 @@ class Turn:
     def _snapshot(self):
         p, previous = self.policy, self.delivered
         view = kernel.snapshot(self.app, self.run, min(self.gw.history_limit, HISTORY), p.memory,
-                               previous=previous, mode=p.context_mode, initial_chars=p.initial_chars)
+                               previous=previous, mode=p.context_mode, initial_chars=p.initial_chars, answered=self.gw.answered)
         view.since = self.since
         if previous:
             view.versions = previous.versions | view.versions
@@ -126,11 +126,12 @@ class Turn:
         self.run.abort.check()
         kernel.authorize(self.app, conn, self.run, self.since, self.snap.mail_reads)
 
-    def _outbound(self, conn):
+    def _outbound(self, conn, to):
         here = self.run.conversation, self.run.turn
         if (self.rec.get("stay") or self.rec["unread"] or self.run.message.permissions["local_only"]
                 or consent.held(conn, {0: self.snap.sources}, here)):
             raise Conflict("local_only", retryable=False)
+        local_tools.outgoing(conn, self.gw.sources, to)           # everything the model was given may be in what it sends
 
     def _references(self, refs):
         """Earlier reads remain erasable even when the next search replaces the answer page."""
@@ -197,6 +198,9 @@ class Turn:
         raise Conflict("tool_unavailable", name=name)
 
     def context(self, view):
+        if self.run and self.delegated:              # what the tools returned goes to the model with everything else
+            with self.app.pool.connection() as conn:
+                self.gw.sources |= self.extra.sources(conn)
         data = self.snap.context if self.run else dict(
             user=self.user, now=self.t_event.isoformat(),
             history=gateway._history(self.look["done"], True, self.gw.history_limit))
@@ -239,6 +243,8 @@ class Turn:
     def _read(self, args):
         request = agent.validate(CatalogRead, {"read": args}).read
         data, observe = kernel.query(self.app, self.run, self.snap, request)
+        if isinstance(request, MailThreads):
+            self.gw.sources.add(request.source)
         self.pending, result = agent.page(request, data, observe, self.policy.page_chars, self.trace[-1])
         self.page = data
         return result

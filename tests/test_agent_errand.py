@@ -39,10 +39,10 @@ def job(env, tmp_path, monkeypatch):
         calls.append(task.context)
         return Reply(RAW, {"model": "fixture"})
 
-    assistant = runtime.Assistant(SimpleNamespace(decide=decide), "fixture", settings)
+    assistant = runtime.Assistant(SimpleNamespace(decide=decide), "fixture", settings, url=None)
     app = SimpleNamespace(pool=env.pool, ctx=env.ctx, s=SimpleNamespace(errand_dir=tmp_path),
                           memory_files=lambda: files, catch_up=lambda: None, private_memory=lambda *a: False,
-                          assistant=assistant)
+                          assistant=assistant, using=lambda *sources: app.assistant)
     monkeypatch.setattr(consent, "heard", lambda app, said, *a, **kw: privacy.extend(said) or True)
     env.w.upload([dict(source=work.SOURCE, kind=work.SAID, ext_id=KEY, t_event_ms=ledger.now_ms(),
                        payload=dict(session="s", turn=0, errand=EID, typed="离线样本甲 [Pasted Content 4 chars]",
@@ -119,7 +119,7 @@ def test_errand_ban_notice_matches_enforcement(job, env, status):
     folder.mkdir()
     action = dict(RAW["actions"][0], kind="ban", enforcement=status, deny=None)
     app.assistant = runtime.Assistant(SimpleNamespace(
-        decide=lambda task, abort: Reply(dict(actions=[action]))), "fixture")
+        decide=lambda task, abort: Reply(dict(actions=[action]))), "fixture", url=None)
     errands.handle(app, row)
     notice = (folder / "noted.txt").read_text()
     with env.pool.connection() as conn:

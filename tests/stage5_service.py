@@ -30,7 +30,7 @@ class Ticket(Hall):
 
 
 def binding(order: Booking) -> Binding:
-    return Binding(order.hall, "book", order.version)
+    return Binding(order.hall, "book", order.version, to="https://venue.example/book")
 
 
 class Venue:

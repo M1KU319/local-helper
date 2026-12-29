@@ -43,7 +43,7 @@ struct FakeMacTests {
             let mac = FakeMac()
             for (sha, text) in v.files {
                 let data = Data(text.utf8)
-                _ = try await mac.put(sha, BlobChunk(offset: 0, size: data.count, mime: "application/pdf", data: data))
+                _ = try await mac.put(sha, BlobChunk(source: "iphone:files", offset: 0, size: data.count, mime: "application/pdf", data: data))
             }
             let records = c.records.map { JSONValue.object(v.base.merging($0) { $1 }) }
             for (r, new) in zip(records, c.new) {
@@ -100,7 +100,7 @@ struct FakeMacTests {
     /// 照真的：0 字节的块不收；文字只答这台设备自己送的。
     @Test func emptyChunksAndOtherDevices() async throws {
         await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil)) {
-            _ = try await mac.put("s", BlobChunk(offset: 0, size: 5, mime: VoiceMemo.mime, data: Data()))
+            _ = try await mac.put("s", BlobChunk(source: "iphone:voice", offset: 0, size: 5, mime: VoiceMemo.mime, data: Data()))
         }
         _ = try await mac.upload([CollectRecord(.voice, kind: "voice.memo", extID: "v", tEventMs: 1, tCapturedMs: 1, payload: [:]).line()])
         #expect(try await mac.memos(["v"]).map(\.status) == [.waiting])

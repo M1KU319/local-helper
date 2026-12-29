@@ -611,6 +611,7 @@ def test_upgrade_then_moving_again(env):
         order = "SELECT DISTINCT ON (kind, ext_id) kind, ext_id, seq FROM records ORDER BY kind, ext_id, t_captured DESC, seq DESC"
         heads = {(r["kind"], r["ext_id"]): r["seq"] for r in conn.execute(order)}
         n = len(conn.execute("SELECT 1 FROM records").fetchall())
+        testdb.known(conn, "mac:screen")
         upgrade()
         now = lambda: {(r["kind"], r["ext_id"]): r["seq"] for r in conn.execute(order)}      # noqa: E731
         assert now() == heads

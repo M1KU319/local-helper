@@ -7,7 +7,7 @@ from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import Field, FiniteFloat
 
-from . import erase, ingest, operations, query
+from . import authorization, erase, ingest, operations, query
 from .blobstore import blob_key
 from .contracts import Conflict, Contract
 from .tool_schema import Tool
@@ -180,6 +180,8 @@ def _stream(call, req):
     if not _allowed(req.source, req.kind):
         raise Conflict("scope_denied", retryable=False)
     call.require(target(req.source, req.kind))
+    if authorization.load(call.conn).refusal(req.source, authorization.ACCESS, call.device_id):
+        raise Conflict("scope_denied", retryable=False)
     row = call.conn.execute(
         "SELECT max(greatest(seq,erased_by,image_erased_by)) AS watermark,"
         " max(t_received) FILTER (WHERE NOT gone) AS received, max(t_event) FILTER (WHERE NOT gone) AS latest_event"
@@ -323,9 +325,13 @@ def _lock(call):
 def _local(read):
     def protected(call, req):
         since = erase.ledger_top(call.conn)
+        before = authorization.as_reader(call.conn, call.device_id)
         value = read(call, req)
         _lock(call)
         call.check()
+        # Permissions change under the ledger lock. One changed during this read may have withdrawn what it is about to return.
+        if authorization.load(call.conn).decisions != before.decisions:
+            raise Conflict("scope_denied", retryable=False)
         if erase.wiped(call.conn, since):
             raise Conflict("erased", retryable=False)
         # A tombstone or image erasure during filesystem I/O can invalidate the file

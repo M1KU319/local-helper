@@ -98,9 +98,10 @@ class Client:
     def status(self) -> dict:
         return self._check(self.http.get("/v1/status", headers=self.headers))
 
-    def put_blob(self, data: bytes, mime: str | None = None) -> str:
+    def put_blob(self, data: bytes, mime: str | None = None, *, source: str) -> str:
+        """source：这个文件是哪个来源的。它没被允许采集、保留时，服务器一个字节都不存（403）。"""
         sha = hashlib.sha256(data).hexdigest()
-        headers = dict(self.headers)
+        headers = {**self.headers, "Local-Helper-Source": source}
         if mime:
             headers["Content-Type"] = mime
         self._check(self.http.put(f"/v1/blobs/sha256:{sha}", content=data, headers=headers))
@@ -112,11 +113,12 @@ class Client:
         blobs：{指纹: (内容, 类型)}，是这批记录引用到的文件。"""
         blobs = blobs or {}
         if blobs:
+            source = {b["sha256"]: r["source"] for r in records for b in r.get("blobs", [])}
             held = self._check(self.http.post("/v1/blobs/held", json={"sha256": sorted(blobs)},
                                               headers=self.headers))
             for sha in held["missing"]:
                 data, mime = blobs[sha]
-                self.put_blob(data, mime)
+                self.put_blob(data, mime, source=source[sha])
 
         header = {"local_helper_batch": 1, "created_ms": int(time.time() * 1000)}
         if cursors:

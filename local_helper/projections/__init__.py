@@ -121,6 +121,10 @@ class Projector:
         """版本号以外、一变就得清空重放的配置（比如向量模型和维度）。可以联网；暂时失败就抛 RetryLater。"""
         return ""
 
+    def policy(self, conn: Connection, ctx: Ctx) -> str:
+        """接在 fingerprint 后面的一段：照用户此刻的授权（authorization.py）能做哪些来源。一变就清空重放。conn 空着，用完还空着。"""
+        return ""
+
     def wants(self, rec: dict) -> bool:
         return True
 
@@ -147,8 +151,8 @@ class Projector:
         """这一批照现在的样子做下来，还差哪些要问外部服务才有的东西（向量）；拿走就清掉。有差的，这一批整个不算（run_projector）。"""
         return {}
 
-    def fetch(self, ctx: Ctx, lacking: dict) -> None:
-        """在事务外面把差的问来，留着给重做的那一遍用。服务暂时用不了就抛 RetryLater。"""
+    def fetch(self, conn: Connection, ctx: Ctx, lacking: dict) -> None:
+        """在事务外面把差的问来，留着给重做的那一遍用。服务暂时用不了就抛 RetryLater。授权这时变了：停下，照新的从头来。"""
         raise NotImplementedError
 
     def discard(self) -> None:
@@ -293,13 +297,13 @@ def run_projector(conn: Connection, ctx: Ctx, p: Projector, limit: int | None = 
     问外部服务（算向量）不在事务里：事务开着就锁着 projections 里它那一行，删除（erase._quiet）要等它，收件和别的后台活又等着删除。
     所以这一批差向量的话整个回滚，在事务外面问来，再从头做一遍：这之间删了的、变了的，照新的样子，还差就再问。"""
     limit = limit or p.batch_size
-    fp = p.fingerprint(ctx)  # 可能要问一下外部服务，所以放在事务外面
-    _reset_if_changed(conn, ctx, p, fp)
     while True:
+        fp = p.fingerprint(ctx) + p.policy(conn, ctx)  # 可能要问一下外部服务，所以放在事务外面
+        _reset_if_changed(conn, ctx, p, fp)
         n, lacking = _batch(conn, ctx, p, fp, limit)
         if not lacking:
             return n
-        p.fetch(ctx, lacking)
+        p.fetch(conn, ctx, lacking)
 
 
 def _batch(conn: Connection, ctx: Ctx, p: Projector, fp: str, limit: int) -> tuple[int, dict]:

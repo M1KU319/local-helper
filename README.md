@@ -80,18 +80,19 @@ This starts the loopback `/v1/tools` service. It does not run collectors, backgr
 
 ### 3. Grant access on the trusted host and make a call
 
-In a second terminal at the same root, activate `.venv` and export the same `LOCAL_HELPER_DSN`. The following **administrator** example creates a device and gives its token access to `reminders.list` for ten minutes. It stores the token in the shell without printing it to the terminal.
+In a second terminal at the same root, activate `.venv` and export the same `LOCAL_HELPER_DSN`. The following **administrator** example creates a device and gives its token access to `reminders.list` for ten minutes. Reminders belong to the source `secretary`, so the device also needs `access` to that source. It stores the token in the shell without printing it to the terminal.
 
 ```bash
 LOCAL_HELPER_TOOL_TOKEN="$(python - <<'PY'
 import os
 import psycopg
 from psycopg.rows import dict_row
-from local_helper import auth, operations
+from local_helper import auth, authorization, operations
 
 with psycopg.connect(os.environ["LOCAL_HELPER_DSN"], row_factory=dict_row) as conn:
     device = auth.create_device(conn, "reminder-reader", "server")
     token = auth.create_token(conn, device, ["tools:read"])
+    authorization.decide(conn, "secretary", "access", device, "allow")
     operations.grant(conn, token, tools=["reminders.list"], local_only=True, seconds=600)
 print(token)
 PY
@@ -192,6 +193,14 @@ python -m uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 
 local-helper project --watch
 ```
 
+**Permissions.** Nothing is accepted, analyzed, shown or sent until you allow it per source. This accepts and keeps one source and lets every device read it. For models, declare their address first. See [authorization](docs/authorization.md).
+
+```bash
+local-helper permission allow iphone:notes collect
+local-helper permission allow iphone:notes retain
+local-helper permission allow iphone:notes access '*'
+```
+
 **Existing read-only MCP.** The original reader uses the full API. If needed, run this once on the trusted host.
 
 ```bash
@@ -220,12 +229,13 @@ The App uses signed `/lh` requests. A paired device is distinct from a tool toke
 ## Upgrading an existing installation
 
 1. Identify the current commit and settings. Back up PostgreSQL, archived bytes, memory files, keys and settings together. Preserve local edits. Test the upgrade against an isolated copy first.
-2. In a maintenance window, stop writers, update to `main`, activate the intended virtual environment and run `python -m pip install -e .`. Keep the original database and absolute storage paths. Run `local-helper migrate` once with those settings. The upgrade check from `f95a2a87` applied migrations 034 and 035 and preserved the synthetic record.
+2. In a maintenance window, stop writers, update to `main`, activate the intended virtual environment and run `python -m pip install -e .`. Keep the original database and absolute storage paths. Run `local-helper migrate` once with those settings. The upgrade check from `f95a2a87` applied migrations 034 and 035 and preserved the synthetic record. Migration 036 keeps existing sources collected, stored and readable. Models and the cloud stop until you [declare and approve them](docs/authorization.md#upgrading).
 3. Start only the services you need. Check projection progress, device pairing, existing reminders and grants before resuming collection. Register external providers with the Agent host. The local API no longer accepts a general adapter list. A Git update alone does not migrate the database, reinstall the App or restart processes.
 
 ## Troubleshooting
 
 - **No tool or `scope_denied`.** Check the selected MCP mode, device, scope, tool list, target and expiry. An unconfigured provider stays unavailable.
+- **`403 not_authorized`, or a source is missing.** Run `local-helper permission list`. See [authorization](docs/authorization.md).
 - **No search results.** Check the source and time window, then `sync.status`. Run the appropriate collector and projector. A live mailbox and a local snapshot can differ.
 - **Stale version or page.** Read the changed object again. Restart pagination with the same filters if its cursor expired.
 - **No model configured.** Use the standalone tool service for deterministic calls. Chat and model-backed jobs need separate configuration.

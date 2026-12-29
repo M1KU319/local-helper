@@ -75,7 +75,7 @@ from ..errors import where
 from ..ingest import LEDGER_LOCK
 from ..pseudonym import OTHER, fold, normalize
 from ..contracts import Conflict, Privacy, ValueType
-from ..model_types import BadAnswer, ContextLimit, ModelUnavailable, schema
+from ..model_types import BadAnswer, ContextLimit, ModelUnavailable, NotPermitted, schema
 from . import CORRECTION, FACT, HABIT, SERVER, SOURCE, authority, consent, corrections, decisions, inputs, ledger, people, period, rules, standing
 from .plain import undated
 
@@ -1087,6 +1087,8 @@ def heed(files: Files, assistant) -> None:
                         if source.user.strip() else Privacy(source=1, action="local", target="source", topics=[]))
         except (BadAnswer, ContextLimit):
             decision = Privacy.unresolved()
+        except NotPermitted:                 # 没问：照旧是没看过的，开着的授权都不算数
+            raise
         except ModelUnavailable as error:
             failure, decision = error, Privacy.unresolved()
         says = decision.private or bool(source.references)

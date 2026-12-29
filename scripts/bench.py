@@ -130,6 +130,7 @@ def main() -> None:
     args = ap.parse_args()
     testdb.reset(testdb.DSN)
     migrate(testdb.DSN)
+    testdb.approve(testdb.DSN)
     with tempfile.TemporaryDirectory(prefix="bench-") as tmp:
         Path(tmp, "archive").mkdir()
         app = create_app(Settings(dsn=testdb.DSN, blob_dir=f"{tmp}/archive", diary_dir=f"{tmp}/总结", dictionary=f"{tmp}/词典.md",

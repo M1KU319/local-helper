@@ -80,18 +80,19 @@ python -m uvicorn --factory local_helper.api:create_tools_app --host 127.0.0.1 -
 
 ### 3. 在受信主机授权并调用一次
 
-在相同目录打开第二个终端，激活 `.venv` 并导出相同的 `LOCAL_HELPER_DSN`。下面的**管理员示例**新建设备，只授权查询 `reminders.list`，有效期十分钟。令牌直接存入当前 shell 变量，不会打印到终端。
+在相同目录打开第二个终端，激活 `.venv` 并导出相同的 `LOCAL_HELPER_DSN`。下面的**管理员示例**新建设备，只授权查询 `reminders.list`，有效期十分钟。提醒属于来源 `secretary`，设备还要获准查看这个来源（`access`）。令牌直接存入当前 shell 变量，不会打印到终端。
 
 ```bash
 LOCAL_HELPER_TOOL_TOKEN="$(python - <<'PY'
 import os
 import psycopg
 from psycopg.rows import dict_row
-from local_helper import auth, operations
+from local_helper import auth, authorization, operations
 
 with psycopg.connect(os.environ["LOCAL_HELPER_DSN"], row_factory=dict_row) as conn:
     device = auth.create_device(conn, "reminder-reader", "server")
     token = auth.create_token(conn, device, ["tools:read"])
+    authorization.decide(conn, "secretary", "access", device, "allow")
     operations.grant(conn, token, tools=["reminders.list"], local_only=True, seconds=600)
 print(token)
 PY
@@ -192,6 +193,14 @@ python -m uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 
 local-helper project --watch
 ```
 
+**权限。** 每个来源要先获准，才会收、分析、给设备看或发出去。下面收下并保留一个来源，让所有设备都能看。要用模型，先声明它的地址在哪里。见 [authorization](docs/authorization.md)。
+
+```bash
+local-helper permission allow iphone:notes collect
+local-helper permission allow iphone:notes retain
+local-helper permission allow iphone:notes access '*'
+```
+
 **原有只读 MCP。** 这个入口依赖完整 API。需要新令牌时，在受信主机执行一次以下命令。
 
 ```bash
@@ -220,12 +229,13 @@ App 使用签名的 `/lh` 请求。配对身份和工具令牌各有用途。默
 ## 从旧版升级
 
 1. 记录当前提交和设置。一起备份 PostgreSQL、归档原件、记忆文件、密钥和配置，保留本地修改。先在隔离副本上演练。
-2. 在维护窗口停写，更新到 `main`，激活目标虚拟环境并执行 `python -m pip install -e .`。保留原数据库和存储绝对路径，加载相应环境后运行一次 `local-helper migrate`。从 `f95a2a87` 演练升级时执行了迁移 034 和 035，原合成记录保持不变。
+2. 在维护窗口停写，更新到 `main`，激活目标虚拟环境并执行 `python -m pip install -e .`。保留原数据库和存储绝对路径，加载相应环境后运行一次 `local-helper migrate`。从 `f95a2a87` 演练升级时执行了迁移 034 和 035，原合成记录保持不变。迁移 036 以后，已有的来源照常收、存、看；模型和云端先停下，[声明并批准](docs/authorization.md#upgrading)以后才继续。
 3. 按需启动服务。检查投影进度、设备配对、现有提醒和授权，再恢复采集。外部提供方由 Agent 宿主配置。本地 API 已取消通用适配器列表。更新 Git 源码不会自动迁移数据库、重装 App 或重启进程。
 
 ## 常见问题
 
 - **找不到工具或返回 `scope_denied`。** 检查 MCP 启动模式、设备、权限范围、工具清单、目标和有效期。未配置的提供方不会自动可用。
+- **`403 not_authorized`，或者少了一个来源。** 运行 `local-helper permission list`，见 [authorization](docs/authorization.md)。
 - **检索为空。** 先检查来源和时间范围，再看 `sync.status`。核对相应采集器和投影是否运行。实时邮箱和本地快照可能不同。
 - **版本或游标过期。** 重新读取变化的对象。游标失效时沿用原条件从头分页。
 - **没有模型。** 确定性调用可使用独立工具服务。聊天和依赖推理的后台任务需单独配置。

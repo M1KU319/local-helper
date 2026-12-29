@@ -502,7 +502,7 @@ def test_an_upload_between_the_check_and_the_delete(env, monkeypatch):
 
     def again() -> dict:
         w = Client(token=env.w.headers["Authorization"].removeprefix("Bearer "), http=env.http)
-        w.put_blob(data, "text/plain")
+        w.put_blob(data, "text/plain", source="iphone:notes")
         return w.upload([note("n2", "另一条也用它", D + "14:00:00", blobs=file)])
     second = Job(again)
     settled(env, second)

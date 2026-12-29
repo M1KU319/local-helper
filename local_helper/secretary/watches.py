@@ -12,7 +12,7 @@ from email.utils import getaddresses
 from hashlib import sha256
 import uuid
 
-from .. import erase
+from .. import authorization, erase
 from ..blobstore import blob_key
 from ..contracts import Conflict, MailWatch, TaskWatch
 from ..textview import MAIL
@@ -36,6 +36,8 @@ def _access(conn, settings, owner, source, device):
     if (source, device, owner) not in settings.mail_watch_grants:
         raise Conflict("mail_unauthorized", retryable=False)
     authority.device(conn, owner)
+    if authorization.load(conn).refusal(source, authorization.ACCESS, owner):
+        raise Conflict("mail_unauthorized", retryable=False)
     bound_source(conn, source, device)
 
 

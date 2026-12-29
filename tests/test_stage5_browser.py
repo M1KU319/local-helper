@@ -446,7 +446,7 @@ def test_same_provider_effect_across_api_and_browser(task, env, api_first):
 
     api = Tool("provider.submit", "Synthetic provider endpoint", Empty, Empty, submit, resource="provider",
                effect="external", scope="write", errors={}, evidence=(),
-               bind=lambda _: Binding(address(target), "submit", "provider-version-17"))
+               bind=lambda _: Binding(address(target), "submit", "provider-version-17", to=target))
     registered = (*tools(host), api)
     with env.pool.connection() as conn:
         grant(conn, token, tools=[t.name for t in registered], local_only=False)

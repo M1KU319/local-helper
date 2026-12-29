@@ -147,6 +147,11 @@ class Client(provider.Paired):
         self.recheck(conn)
         return delegated.observed(conn, self._owner, self._revision, self._context, self._linked)
 
+    def sources(self, conn) -> set[str]:
+        """The sources of every record these tools have returned to this turn, linked receipts included."""
+        seqs = delegated.observed(conn, self._owner, self._revision, self._context, self._linked)
+        return {r["source_id"] for r in conn.execute("SELECT DISTINCT source_id FROM records WHERE seq=ANY(%s::bigint[])", (list(seqs),))}
+
     def _check(self, conn, rule):
         self._check_host(conn, rule)
         self._gate(conn)
@@ -155,7 +160,8 @@ class Client(provider.Paired):
         if self._local:
             raise Conflict("local_only", retryable=False)
         local_tools.guard(call, binding)
-        self._outbound(call.conn)
+        local_tools.outgoing(call.conn, self.sources(call.conn), binding.to)
+        self._outbound(call.conn, binding.to)
 
 
 class Services:
@@ -244,12 +250,12 @@ class Services:
                 seq, since = context
                 message = inputs.stored(delegated.message(conn, seq, device_id)["payload"])
 
-            def check(conn, outbound=False):
-                app._delegated_recheck(conn, delegated.message(conn, seq, device_id), since, outbound, key)
+            def check(conn, outbound=False, to=None):
+                app._delegated_recheck(conn, delegated.message(conn, seq, device_id), since, outbound, key, to)
 
             if rule["revision"] != row["revision"]:
                 raise Conflict("grant_changed", retryable=False)
-            client = Client(app, self, host, rule, context, message, check, lambda c: check(c, True))
+            client = Client(app, self, host, rule, context, message, check, lambda c, to: check(c, True, to))
             if action in ("status", "result", "cancel"):
                 return getattr(client, action)(key)
             if action != "resume" or not isinstance(args, dict):

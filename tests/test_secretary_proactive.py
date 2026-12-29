@@ -1529,7 +1529,7 @@ def test_context_limit_is_explicit_without_inference_or_write(name):
     def execute(decision):
         pytest.fail("预算超限时不得执行工具")
 
-    assistant, trace = runtime.configured(Never(), None), []
+    assistant, trace = runtime.configured(Never(), None, url=None), []
     context = {"text": "甲" * 48_001}
     if name == "decide":
         gw = SimpleNamespace(assistant=assistant, history_limit=6)

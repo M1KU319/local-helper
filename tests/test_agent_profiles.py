@@ -75,7 +75,7 @@ decide = "high"
             return payload, {"completion_tokens": 12}, None
 
     trace = []
-    session = runtime.configured(inference.VisionModel(Backend()), "sample", settings)
+    session = runtime.configured(inference.VisionModel(Backend()), "sample", settings, url=None)
     result = Runner(Host(), agent.Decisions(session, {}, trace=trace)).run()
     assert [event["raw"] for event in trace] == [{"result": requested}, {"result": terminal}]
     assert [event["decision"] for event in trace] == [requested, terminal]
@@ -93,7 +93,7 @@ def test_unknown_write_error_never_retries():
 
     trace = []
     with pytest.raises(OSError):
-        agent.structured(runtime.Assistant(Backend(), policy=Policy(retries=3)), "infer", {}, Followups, fail, trace)
+        agent.structured(runtime.Assistant(Backend(), policy=Policy(retries=3), url=None), "infer", {}, Followups, fail, trace)
     assert len(trace) == 1 and trace[0]["result"]["code"] == "interrupted"
 
     writes = []
@@ -169,7 +169,7 @@ def test_tool_description_cannot_issue_an_action():
             return Reply({"action": "call", "name": "change", "args": {"time": 3}})
 
     trace = []
-    run = Runner(Host(), agent.Decisions(runtime.Assistant(Provider()), {}, trace=trace))
+    run = Runner(Host(), agent.Decisions(runtime.Assistant(Provider(), url=None), {}, trace=trace))
     assert run.run()["state"] == "finished"
     assert [event["raw"]["action"] for event in trace] == ["describe", "call", "finish"]
     assert calls == [("change", {"time": 3})]
@@ -179,5 +179,5 @@ def test_tool_description_cannot_issue_an_action():
             return Reply({"action": "describe", "name": "change", "granted": True})
 
     with pytest.raises(Conflict, match="invalid_schema"):
-        Runner(Host(), agent.Decisions(runtime.Assistant(Unauthorized()), {})).run()
+        Runner(Host(), agent.Decisions(runtime.Assistant(Unauthorized(), url=None), {})).run()
     assert calls == [("change", {"time": 3})]

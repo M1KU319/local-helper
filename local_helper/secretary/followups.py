@@ -372,6 +372,7 @@ def handle(app, rid: str, now: datetime, limits: Callable[[date], Limits]) -> st
         if p.get("memo"):                             # 从口述备忘筛出来的：原话是备忘里说那件事的几段
             from .memos import excerpt
             origin, said = excerpt(conn, p["memo"])
+            assistant = app.using(p["memo"]["source_id"])
             said_at = f"{day_time(said.astimezone(zone))} 在口述备忘里"
         else:
             q = ledger.question(conn, conv, p["turn"])

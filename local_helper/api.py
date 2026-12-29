@@ -4,7 +4,8 @@
   POST /v1/pair                     用配对码换令牌（秘书 App 的码带 chat 权限，只能在 8091 的入口上用，这里拒收）
   POST /v1/exchange                 对表：每个来源服务器已经收到哪儿了
   POST /v1/blobs/held               问：这些指纹的文件你是不是已经有了
-  PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）
+  PUT  /v1/blobs/sha256:<指纹>      上传一个文件（服务器重算指纹，对不上拒收）。请求头 Local-Helper-Source 写它是哪个来源的
+                                    来源没被允许采集、保留（authorization.py）：文件和批次都回 403 not_authorized，什么都不存
   PUT  /v1/batches/sha256:<指纹>    上传一批记录（同一批重发：什么都不改，回答和第一次一样）。有一条不对的整批不收，回 422，
                                     bad 里写第几行、为什么。来源 secretary、mac:gateway 和 chat.*、gateway.turn、push.sent 不收：
                                     只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
@@ -46,14 +47,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, AsyncIterator, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, auth, ingest, query, video
+from . import __version__, auth, authorization, ingest, query, video
 from .blobstore import BlobStore, HashMismatch, blob_key, keep, present
 from .client import storable
 from .config import Settings
@@ -213,6 +214,10 @@ def _host(settings: Settings, store: BlobStore, accounts, *, recover_chat: bool)
         """哪一处不对、为什么；不带回原文：里面有落单的代理项时写不出来。"""
         return JSONResponse({"detail": [{k: x[k] for k in ("type", "loc", "msg")} for x in e.errors()]}, 422)
 
+    @app.exception_handler(authorization.NotAuthorized)
+    async def refused(_request: Request, e: authorization.NotAuthorized):
+        return JSONResponse(e.body(), 403)
+
     app.state.pool, app.state.blobs, app.state.settings = pool, store, settings
     install(app, LocalData(pool, settings, store, accounts=accounts))
     return app
@@ -319,14 +324,20 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             return present(conn, store, [sha]).get(sha)
 
-    def _keep(sha: str, path: str, size: int, mime: str | None, actual: str) -> None:
+    def _storing(source: str) -> None:
         with pool.connection() as conn:
-            keep(conn, store, sha, path, size, mime, actual)
+            if refusals := authorization.load(conn).storing([source]):
+                raise authorization.NotAuthorized(refusals)
+
+    def _keep(sha: str, path: str, size: int, mime: str | None, actual: str, source: str) -> None:
+        with pool.connection() as conn:
+            keep(conn, store, sha, path, size, mime, actual, source)
 
     @app.put("/v1/blobs/sha256:{sha}")
-    async def put_blob(sha: str, request: Request, _c: Caller = Depends(need("write"))):
+    async def put_blob(sha: str, request: Request, source: Annotated[str, Header(alias="Local-Helper-Source")], _c: Caller = Depends(need("write"))):
         if not _SHA_RE.fullmatch(sha):
             raise HTTPException(422, "指纹必须是 64 位小写十六进制")
+        await run_in_threadpool(_storing, source)            # 没被允许的，一个字节都不写进临时文件
         if await run_in_threadpool(_blob, sha):
             async for _ in request.stream():
                 pass
@@ -347,7 +358,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             os.unlink(tmp)
             raise
         try:                 # 没登记成（别的错）：临时文件留着，后台活照它把放进去的那一份也删掉（blobstore.keep）
-            await run_in_threadpool(_keep, sha, tmp, size, request.headers.get("content-type"), digest.hexdigest())
+            await run_in_threadpool(_keep, sha, tmp, size, request.headers.get("content-type"), digest.hexdigest(), source)
+        except authorization.NotAuthorized:
+            os.unlink(tmp)
+            raise
         except HashMismatch as e:
             os.unlink(tmp)
             return JSONResponse(status_code=422, content={"error": "hash_mismatch", "expected": e.expected,
@@ -377,10 +391,12 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
             return JSONResponse(status_code=422, content={"error": "bad_batch", "detail": str(e), "bad": e.bad})
 
     # ───────────── 读 ─────────────
+    # 每个读接口先 as_reader：这一次事务里只看得到这台设备获准看的来源，条数、新鲜度也是（authorization.py）
 
     @app.get("/v1/status")
-    def get_status(_c: Caller = Depends(need("any"))):
+    def get_status(c: Caller = Depends(need("any"))):
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             return query.status(conn, settings.stale_hours, REGISTRY, ctx)
 
     @app.get("/v1/search")
@@ -388,11 +404,12 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                    t_from: str | None = Query(None, alias="from"),
                    t_to: str | None = Query(None, alias="to"),
                    limit: int = Query(20, ge=1, le=200), mode: str = "auto", expand: bool = True,
-                   _c: Caller = Depends(need("read"))):
+                   c: Caller = Depends(need("read"))):
         if mode not in ("auto", "keyword", "vector"):
             raise HTTPException(422, "mode 只能是 auto、keyword、vector")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             known(conn, kinds=kinds, source=source, made=(*BUCKET_DOCS, MESSAGE, errand.DOC))
             late = query.unread(conn, "search")         # 找以前先数：数完才收进来的，多算一条不要紧，不会漏说
             return {**query.search(conn, ctx.embedder, q, kinds=kinds, source=source, t_from=f, t_to=t,
@@ -403,9 +420,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                     t_from: str | None = Query(None, alias="from"),
                     t_to: str | None = Query(None, alias="to"),
                     limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
-                    _c: Caller = Depends(need("read"))):
+                    c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             known(conn, kinds=kinds, source=source)
             recs = query.list_records(conn, kinds=kinds, source=source, t_from=f,
                                       t_to=t, limit=limit, newest_first=order == "desc")
@@ -418,9 +436,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                      t_from: str | None = Query(None, alias="from"),
                      t_to: str | None = Query(None, alias="to"),
                      limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
-                     _c: Caller = Depends(need("read"))):
+                     c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             known(conn, source=source)
             late = query.unread(conn, "screen_segments")
             segs = query.list_segments(conn, source=source, t_from=f, t_to=t, limit=limit,
@@ -434,11 +453,12 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                       t_from: str | None = Query(None, alias="from"),
                       t_to: str | None = Query(None, alias="to"),
                       limit: int = Query(100, ge=1, le=1000), order: Order = "desc",
-                      _c: Caller = Depends(need("read"))):
+                      c: Caller = Depends(need("read"))):
         if level not in (None, "hour", "day"):
             raise HTTPException(422, "level 只能是 hour、day")
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             known(conn, source=source)
             late = query.unread(conn, "screen_segments", "screen_summaries")         # 总结是照片段写的
             waiting = summary.unwritten(conn, level, source, f, t)                     # 先数：数完才写出来的，多算一个不要紧，不会漏说
@@ -449,8 +469,9 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                                                      source=source, kinds=[HOUR])}
 
     @app.get("/v1/records/{seq}")
-    def get_record(seq: int, _c: Caller = Depends(need("read"))):
+    def get_record(seq: int, c: Caller = Depends(need("read"))):
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             rec = query.get_record(conn, seq)
         if not rec:
             raise HTTPException(404, "没有这条记录")
@@ -459,8 +480,9 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         return rec
 
     @app.get("/v1/frames/{seq}/image")
-    def get_frame_image(seq: int, _c: Caller = Depends(need("read"))):
+    def get_frame_image(seq: int, c: Caller = Depends(need("read"))):
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             where = query.frame_image(conn, seq)
             if where is not None and "video" in where:     # 删除刚编出来的新 MP4 还没放进文件库：读原文件（video.read）
                 try:
@@ -472,15 +494,17 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         if "erased" in where:
             raise HTTPException(404, f"这一帧的图已经删了（删除记录 {where['erased']}，见 docs/删除.md）")
         if "blob" in where:
-            return _send(where["blob"]["sha256"])
+            return _send(where["blob"]["sha256"], c.device_id)
         if "video" in where:
             return Response(video.frame_jpeg(mp4, where["video"]["offset_index"]), media_type="image/jpeg")
         raise HTTPException(404, "这一帧还没有图：Screenpipe 把截图放满 10 分钟才压进 MP4 段，搬运器随后上传；"
                                  "或者截图被 Screenpipe 扣下了（设了不录的窗口）")
 
-    def _send(sha: str) -> StreamingResponse:
-        """一个文件原样给出去；文件库里没有：404。"""
-        row = _blob(sha) if _SHA_RE.fullmatch(sha) else None
+    def _send(sha: str, device_id: str) -> StreamingResponse:
+        """一个文件原样给出去；文件库里没有、用它的来源都不许这台设备看：404。"""
+        with pool.connection() as conn:
+            authorization.as_reader(conn, device_id)
+            row = present(conn, store, [sha]).get(sha) if _SHA_RE.fullmatch(sha) else None
         if not row:
             raise HTTPException(404, GONE)
         return StreamingResponse(store.iter_bytes(blob_key(sha)),
@@ -488,12 +512,13 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                                  headers={"content-length": str(row["byte_size"])})
 
     @app.get("/v1/blobs/sha256:{sha}")
-    def get_blob(sha: str, _c: Caller = Depends(need("read"))):
-        return _send(sha)
+    def get_blob(sha: str, c: Caller = Depends(need("read"))):
+        return _send(sha, c.device_id)
 
     @app.get("/v1/series")
-    def get_series_list(_c: Caller = Depends(need("read"))):
+    def get_series_list(c: Caller = Depends(need("read"))):
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             late = query.unread(conn, "timeseries")
             return {"series": query.list_series(conn), **late, "freshness": query.freshness_for(conn)}
 
@@ -503,10 +528,11 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                    t_to: str | None = Query(None, alias="to"),
                    bucket: str | None = None, agg: str = "avg", tz_offset_min: int = 0,
                    limit: int = Query(10000, ge=1, le=200000),
-                   _c: Caller = Depends(need("read"))):
+                   c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         try:
             with pool.connection() as conn:
+                authorization.as_reader(conn, c.device_id)
                 late = query.unread(conn, "timeseries")
                 out = query.query_series(conn, series, key=key, t_from=f, t_to=t, bucket=bucket,
                                          agg=agg, tz_offset_min=tz_offset_min, limit=limit)
@@ -519,9 +545,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     def get_events(type: Given = None, id: Given = None,
                    t_from: str | None = Query(None, alias="from"),
                    t_to: str | None = Query(None, alias="to"),
-                   limit: int = Query(50, ge=1, le=500), _c: Caller = Depends(need("read"))):
+                   limit: int = Query(50, ge=1, le=500), c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             late, has = query.unread(conn, "events_calendar", "events_jsonld"), query.event_types(conn)
             if type and type not in has and not late["behind"]:          # 还没整理完的，说不准有没有这一种
                 raise HTTPException(422, f"没有 {type} 这一种（type），有的是：{'、'.join(has) or '还什么都没有'}")
@@ -571,17 +598,19 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         memory.sync(memory.Files(pool, ctx.blobs, settings.max_batch_bytes, Path(settings.about_me), Path(settings.habits)))
 
     @app.get("/v1/memory/facts")
-    def get_facts(q: str | None = None, values: bool = False, _c: Caller = Depends(need("read"))):
+    def get_facts(q: str | None = None, values: bool = False, c: Caller = Depends(need("read"))):
         read_back()
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             facts = memory.find_facts(conn, q)
             return {"facts": [x | ({"values": e["values"]} if values else {}) for x, e in zip(memory.local_objs(conn, facts), facts)],
                     "freshness": query.freshness(conn, [SECRETARY])}
 
     @app.get("/v1/memory/habits")
-    def get_habits(_c: Caller = Depends(need("read"))):
+    def get_habits(c: Caller = Depends(need("read"))):
         read_back()
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             return {"habits": memory.local_objs(conn, memory.habits(conn)),
                     "freshness": query.freshness(conn, [SECRETARY])}
 
@@ -590,9 +619,10 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
                       t_from: str | None = Query(None, alias="from"),
                       t_to: str | None = Query(None, alias="to"),
                       limit: int = Query(20, ge=1, le=500), order: Order = "desc",
-                      _c: Caller = Depends(need("read"))):
+                      c: Caller = Depends(need("read"))):
         f, t = times(t_from, t_to)
         with pool.connection() as conn:
+            authorization.as_reader(conn, c.device_id)
             return {"turns": gateway.list_turns(conn, conversation=conversation, t_from=f, t_to=t, limit=limit,
                                                 newest_first=order == "desc"),
                     "freshness": query.freshness(conn, [gateway.SOURCE])}

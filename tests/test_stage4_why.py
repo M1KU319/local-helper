@@ -167,7 +167,7 @@ def budget(lh, limit=BUDGET, *, steps=12):
         "context_limits": {**a.agent.profile.context_limits, "why": limit},
         "why_candidates": 24, "read_steps": steps,
     })
-    lh.app._assistant = runtime.configured(a.agent.model, a.name, profile, health=a.health)
+    lh.app._assistant = runtime.configured(a.agent.model, a.name, profile, health=a.health, url=a.url)
 
 
 def rejected(rec, first, count, limit):

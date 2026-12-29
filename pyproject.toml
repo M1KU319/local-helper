@@ -44,4 +44,4 @@ local_helper = ["sql/*.sql", "rules/*", "profiles/*/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["weekly: 测每周的数（心跳照常发每周的数）"]
+markers = ["weekly: 测每周的数（心跳照常发每周的数）", "unapproved: the archive starts without any permission (tests/test_authorization.py)"]

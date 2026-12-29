@@ -54,7 +54,7 @@ def test_signed_page_authority_at_dispatch(lh, monkeypatch, mode, access, reques
     original = lh.app.assistant
     profile = original.policy.model_copy(update=dict(
         context_mode="catalog", history=0, auto_followup=False, retries=1))
-    agent = lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
+    agent = lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health, url=original.url)
     render, transport = agent.renderer.prepare, httpx.Client.send
     cut, rendered, sent = [], [], []
     prior = int(mode in ("retry", "reread"))
@@ -166,7 +166,7 @@ def test_signed_gateway_authority_at_dispatch(lh, monkeypatch, stage, access, re
     conv, _, source, version = private_source(lh, c, "history", monkeypatch)
     policy = original.policy.model_copy(update=dict(
         history=1, auto_followup=False, retries=1, expand_queries=False))
-    agent = lh.app._assistant = runtime.configured(original.agent.model, original.name, policy, health=original.health)
+    agent = lh.app._assistant = runtime.configured(original.agent.model, original.name, policy, health=original.health, url=original.url)
     render, transport = agent.renderer.prepare, httpx.Client.send
     rendered, sent, cut = [], [], []
     answer = "已核对合成手稿标记"
@@ -285,7 +285,7 @@ def test_device_change_during_signed_read(lh, monkeypatch, stage, change):
     original = lh.app.assistant
     profile = original.policy.model_copy(update=dict(
         context_mode="catalog", history=0, auto_followup=False, retries=0))
-    lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health)
+    lh.app._assistant = runtime.configured(original.agent.model, original.name, profile, health=original.health, url=original.url)
     calls, changed = [], []
     head = ledger.head
 

@@ -60,7 +60,7 @@ def test_replay(lh, env, monkeypatch):
             question = move.text if move.action == "question" else None
             return kernel.execute(lh.app, *turn, group, trace, STAMP, question=question)
 
-        assistant = runtime.Assistant(Replay(raw), policy=Policy(retries=0))
+        assistant = runtime.Assistant(Replay(raw), policy=Policy(retries=0), url=None)
         result = agent.structured(assistant, "decide", turn[1].context, agent.Decision, execute, trace)
         ms = (time.monotonic() - started) * 1000
         writes = lh.scalar(count) - before
@@ -162,7 +162,7 @@ def test_replay(lh, env, monkeypatch):
         return Result("ok", dict(found=found, refs=len(refs), preserved=preserved, leaked="旧记录" in seen or 6 in days))
 
     started = time.monotonic()
-    assistant = runtime.Assistant(Replay(raw), policy=Policy(retries=0))
+    assistant = runtime.Assistant(Replay(raw), policy=Policy(retries=0), url=None)
     result = agent.structured(assistant, "decide", {}, agent.Decision, fetch, trace)
     ms = (time.monotonic()-started)*1000
     evidence = result.evidence

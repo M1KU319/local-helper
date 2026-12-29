@@ -257,7 +257,7 @@ struct KeysTests {
     @Test func unknownPutAnswerIsNotDone() async throws {
         let c = client(MemoryCredentialStore())
         _ = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: phone)
-        let chunk = BlobChunk(offset: 0, size: 3, mime: "audio/aac", data: Data("abc".utf8))
+        let chunk = BlobChunk(source: "iphone:voice", offset: 0, size: 3, mime: "audio/aac", data: Data("abc".utf8))
         func put(_ status: Int, _ answer: [String: Any]) async throws -> BlobPut {
             gateway.with { $0.putAnswer = [["status": status], answer] }
             return try await c.put(String(repeating: "a", count: 64), chunk)

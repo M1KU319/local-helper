@@ -40,7 +40,7 @@ def test_memory_privacy_inference_needs_current_authority(lh, monkeypatch, revok
     lh.local.answers[HUSH] = lambda prompt: PAUSE if line in prompt else ORDINARY
     base = lh.app.assistant
     profile = base.policy.model_copy(update=dict(auto_followup=False))
-    agent = lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health)
+    agent = lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health, url=base.url)
     render, ready = agent.renderer.prepare, []
 
     def prepare(task):
@@ -76,7 +76,7 @@ def test_cloud_stream_needs_current_authority_after_preparation(lh, monkeypatch,
     base = lh.app.assistant
     lh.local.decision = lambda _: terminal()
     profile = base.policy.model_copy(update=dict(auto_followup=False))
-    lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health)
+    lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health, url=base.url)
     stream, ready = gateway.Gateway._stream, []
 
     def at_stream(self, rec, *args, **kwargs):
@@ -113,7 +113,7 @@ def test_only_current_topics_can_be_dispatched(lh, monkeypatch, withdraw):
     base = lh.app.assistant
     lh.local.decision = lambda _: terminal()
     profile = base.policy.model_copy(update=dict(auto_followup=False))
-    lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health)
+    lh.app._assistant = runtime.configured(base.agent.model, base.name, profile, health=base.health, url=base.url)
     stream, ready = gateway.Gateway._stream, []
 
     def at_stream(self, rec, *args, **kwargs):

@@ -79,7 +79,7 @@ from psycopg import Connection
 from psycopg_pool import ConnectionPool
 from pypinyin import lazy_pinyin
 
-from . import agent, runtime, cjk, dictionary, erase, homophones, ingest, query, sensitive
+from . import agent, authorization, runtime, cjk, dictionary, erase, homophones, ingest, query, sensitive
 from .abort import Abort, Cancelled
 from .cloud import CloudError
 from .config import Settings
@@ -94,9 +94,10 @@ from .projections.summary import DAY, HOUR
 from .projections.voice import MEMO, TRANSCRIPT
 from .pseudonym import (CODE_RE, ENTITY_TYPES, GLOBAL, NUMBERS, OTHER, PASSWORD, PERSONS, SECRET, Codebook, Dictionary, DictionaryError, Pseudonymizer, Restorer,
                         canonical, codes_in, identity, key, name_parts, normalize, plain_name, tidy)
-from .secretary import DECISION, checklist, consent, corrections, decisions, kept, looked, memory, when, why
+from .secretary import DECISION, SERVER, checklist, consent, corrections, decisions, kept, looked, memory, when, why
+from .secretary import SOURCE as SECRETARY
 from .secretary import people as folk
-from .inference import STRING, STRINGS, BadAnswer, ContextLimit, ModelUnavailable, schema
+from .inference import STRING, STRINGS, BadAnswer, ContextLimit, ModelUnavailable, NotPermitted, schema
 
 MATERIALS = 20_000      # 查到的资料最多给本地模型多少字
 SAMPLE = 2000           # 问的那段时间里日历上的、总结、屏幕片段，每样最多均匀地取多少条来装
@@ -236,7 +237,7 @@ def error_code(e: BaseException) -> str:
         return "cancelled"
     if isinstance(e, Erased):
         return "erased"
-    if isinstance(e, AccessDenied):
+    if isinstance(e, (AccessDenied, NotPermitted)):
         return "access_denied"
     if isinstance(e, ContextLimit):
         return "context_limit"
@@ -829,8 +830,14 @@ def gather(conn: Connection, embedder: Embedder | None, question: str, plan: dic
 
     def like(found: list[list[dict]]) -> list[list[dict]]:
         """和最前面几件（总结不算）像的：问「看过哪些出租的房子」，搜到 Rightmove 那一处，Zoopla 那一处一个词都对不上，可是像它。"""
-        return turns_of([find(g[0]["part"], ALSO, **span, mode="vector") for g in [g for g in found if g[0]["kind"] not in (HOUR, DAY)][:WIDE]])
+        return turns_of([find(g[0]["part"], ALSO, **span, mode="vector") for g in [
+            g for g in found if g[0]["kind"] not in (HOUR, DAY) and rules.gives(g[0]["source"], meaning_at)][:WIDE]])
 
+    # 向量模型不一定和回答的模型在一处：他问的话、搜到的字要送给它，也得它那里获准
+    rules = authorization.load(conn)
+    meaning_at = rules.destination(embedder.url if embedder else None)
+    if not all(rules.gives(s, meaning_at) for s in OWN):
+        embedder = None
     said = {r["record_seq"] for r in conn.execute("SELECT record_seq FROM chat_turns WHERE conversation_id = %s", (conversation,))}
     missing = [] if missing is None else missing
     failed: list[dict] = []                     # 按意思搜没做成（query.search 的 vector）
@@ -1457,17 +1464,49 @@ class _Clock:
         self.took["total"] = round((time.monotonic() - self.start) * 1000)
 
 
+# ───────────── 这一轮用到哪些来源 ─────────────
+
+OWN = frozenset({SOURCE, SECRETARY})     # 对话、提醒、记住的事：每一次问模型都可能带着
+PREVIEW = "preview"
+
+
+def origins(conn: Connection, founds: list[list[dict]]) -> list[set[str]]:
+    """几份资料（一轮的 found、read_refs）各出自哪几个来源，照整本总账数。一小时、一天的总结：写它用到的每一个来源。"""
+    whole, seqs = set(), set()
+    for x in (x for found in founds for x in found):
+        if x["kind"] in erase.SUMMARY_SPAN:
+            whole.add((x["kind"], x["t"]))
+        elif x["seq"] is not None:
+            seqs.add(x["seq"])
+    of: dict = {r["seq"]: {r["source_id"]} for r in conn.execute("SELECT seq, source_id FROM public.records WHERE seq = ANY(%s)", (list(seqs),))}
+    for kind, t in whole:
+        start, end = consent.span(conn, {"kind": kind, "t": t})
+        of[kind, t] = set(conn.execute("SELECT public.summary_sources(%s, %s, %s, %s) AS s", (
+            erase.SUMMARY_SPAN[kind][0], start.astimezone(when.zone(when.local_zone())).date(), start, end)).fetchone()["s"])
+    return [set().union(*(of.get((x["kind"], x["t"]) if x["kind"] in erase.SUMMARY_SPAN else x["seq"], ()) for x in found)) for found in founds]
+
+
+def behind(rows: list[dict], p: dict, *keys: str) -> list[dict]:
+    """一轮（p）和写它的时候给模型看过的前几轮（consent.behind）用到的全部资料。"""
+    return [x for q in [p, *consent.behind(rows, p, *keys)] for k in ("found", "read_refs") for x in q.get(k) or []]
+
+
 # ───────────── 一问一答 ─────────────
 
 class Gateway:
     def __init__(self, pool: ConnectionPool, ctx: Ctx, cloud: ExternalModel | None, settings: Settings, device_id: str,
                  clock: Callable[[], datetime] | None = None, *, preview: bool = False, assistant: runtime.Assistant | None = None):
         """device_id：是谁问的（记进 asked_by）。cloud 是 None（没配 key）：每一轮只在本机答。preview：只看将要发出去的什么，不要云端。"""
-        self.assistant = assistant or runtime.local(ctx.vision)
-        if self.assistant is None:
+        assistant = assistant or runtime.local(ctx.vision)
+        if assistant is None:
             raise NotConfigured("没配本地模型：在 .env 里设 LOCAL_HELPER_VISION_URL 和 LOCAL_HELPER_VISION_MODEL"
                                 "（见 docs/模型接口.md）")
+        self.sources = set(OWN)                                  # 给模型看的出自哪几个来源：每个请求以前都要此刻还获准（authorization.py）
+        self.assistant = assistant.limited(pool, self.sources)
+        self.answered: set[int] = set()                          # 这个对话里哪几轮的回答还能给本地模型看（_open_rounds）
+        self.reader = None if device_id in (SERVER, PREVIEW) else device_id      # 只查这台设备看得了的来源；入口自己、命令行的预览不是设备
         self.pool, self.ctx, self.cloud = pool, ctx, cloud
+        self.cloud_url = cloud.url if cloud else settings.cloud_url if preview else None
         self.profile = self.assistant.policy
         self.sends = preview or cloud is not None
         self.dictionary, self.max_batch_bytes = Path(settings.dictionary), settings.max_batch_bytes
@@ -1480,6 +1519,35 @@ class Gateway:
     def history_limit(self) -> int:
         # consent.carried 只追溯前 HISTORY 个完成轮次。模型配置不能扩大这道隐私边界。
         return min(self.profile.history, HISTORY)
+
+    def _scope(self, conn: Connection) -> None:
+        """这个事务接下来只查得到获准给本地模型的、问的那台设备也看得了的来源。"""
+        authorization.as_model(conn, self.assistant.url, self.reader)
+
+    def _uses(self, found: list[dict]) -> None:
+        """这几条要给模型看：它们的来源也记进 sources。"""
+        with self.pool.connection() as conn:
+            self.sources |= origins(conn, [found])[0]
+
+    def _may_send(self, conn: Connection, found: list[dict]) -> bool:
+        """秘书自己的资料和 found 的来源，此刻都获准发给云端（analyze、disclose 都要）。没配云端的不会发，不用看。"""
+        if self.cloud_url is None:
+            return True
+        rules = authorization.load(conn)
+        at = rules.destination(self.cloud_url)
+        return not any(rules.analyzing(s, at) for s in OWN | origins(conn, [found])[0])
+
+    def _open_rounds(self, conn: Connection, rows: list[dict]) -> tuple[list[dict], list[dict]]:
+        """答完了的几轮（rows）里，用到的来源此刻都获准的：（能给本地模型看的，能发给云端的）。别的那几轮，回答里还有不再获准的来源的内容，不带进历史。"""
+        done = [p for p in rows if p["status"] == "done"]
+        rules, of = authorization.load(conn), origins(conn, [behind(rows, p) for p in done])
+        here, there = rules.destination(self.assistant.url), self.cloud_url and rules.destination(self.cloud_url)
+        ours = [(p, s) for p, s in zip(done, of) if all(rules.gives(x, here, self.reader) for x in s)]
+        theirs = [(p, s) for p, s in ours if there is None or not any(rules.analyzing(x, there) for x in s)]
+        for _, s in [*ours[-self.history_limit:], *theirs[-self.history_limit:]] if self.history_limit else []:      # 历史只从最后这几轮里取
+            self.sources |= s
+        self.answered = {p["turn"] for p, _ in ours}
+        return [p for p, _ in ours], [p for p, _ in theirs]
 
     def now(self, tz: str | None = None, at: datetime | None = None) -> datetime:
         """他问这一句的时刻，带着他那里的时区：tz 是这条消息带来的，没有就是这台 Mac 的；at 是入口给的（断网时写的、过后才到的，是写的那一刻），
@@ -1606,17 +1674,22 @@ class Gateway:
                                  memory.active(conn, (memory.FACT,)) if facts is None else facts)
                 plan["also"] = [*plan["also"], *known]
                 rec["plan"]["also"] = plan["also"]
+            self._scope(conn)
             rec["freshness"] = {s: x and {k: v and v.isoformat() for k, v in x.items()} for s, x in query.freshness_for(conn).items()}
             rec["missing"] = _lacking(conn, plan["from"], plan["to"], t_event, self.ctx.embedder is not None, self.stale)
             rec["local_materials"], rec["found"], rec["found_total"], rec["seen"] = gather(
                 conn, self.ctx.embedder, question, plan, t_event, conversation, missing=rec["missing"], fresh=fresh)
+        self._uses(rec["found"])
         clock.mark("search")
         _check(abort)
 
     def _asking(self, question: str, t_event: datetime, history: str, rec: dict, abort: Abort | None, authorized: Callable[[], None]) -> tuple[str, list[why.Matter]] | None:
         """Freeze the directory once. Only an explicit read delivers another page to the local Agent."""
         with self.pool.connection() as conn:
+            self._scope(conn)
             directory = why.candidates(conn, rec["conversation"], rec["turn"])
+        if any(m.kind == errand.DOC for m, _ in directory):
+            self.sources.add(errand.SOURCE)
         given, costs = [], []
         while len(given) < len(directory):
             start = len(given)
@@ -1669,6 +1742,7 @@ class Gateway:
         rec["local_materials"] = "\n".join([*rows, *([rec["local_materials"]] if rec["found"] else [])])
         rec["found"] = rec["found"] + [{**r, "n": i} for i, x in zip(rec["why"], whys) for r in x.refs]
         rec["found_total"] += sum(len(x.refs) for x in whys)
+        self._uses(rec["found"])
         return opening
 
     def open(self, question: str, t_event: datetime, rec: dict, numbers: list[int], conversation: str) -> str:
@@ -1679,6 +1753,7 @@ class Gateway:
         low, high = (datetime.fromisoformat(plan[k]) if plan[k] else None for k in ("from", "to"))
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")         # 投影器同时在重写这几条时，前后几次读到的也是一样的
+            self._scope(conn)
             weights = query.rarity(conn, word_weights(question, plan))
             for i in numbers:
                 refs = [x for x in rec["found"] if x["n"] == i]
@@ -1735,6 +1810,7 @@ class Gateway:
                 n += 1
                 opened.append(i)
         new = [x for x in new if (x["kind"], x["seq"], x["t"]) not in had]
+        self._uses(new)
         rec.update(found=rec["found"] + new, found_total=rec["found_total"] + len(new))
         if opened:
             rec["opened"] = opened
@@ -1893,6 +1969,8 @@ class Gateway:
         try:
             decision = (sensitive.assess(self.assistant, question, abort) if question.strip() else
                         Privacy(source=1, action="local", target="source", topics=[]))
+        except NotPermitted:             # 没问模型，不是没认出来：还算没认过（_unheeded），开着的授权不动
+            raise
         except (BadAnswer, ContextLimit, ModelUnavailable):
             # A later automatic retry can finish the turn audit but cannot undo the hold.
             decision = Privacy.unresolved()
@@ -1964,12 +2042,12 @@ class Gateway:
                     continue
                 self._append(conn, ext_id, now["t_event"], {**now["payload"], **{k: p[k] for k in ("stay", "paused", "prompts", "heeded", "privacy_check") if k in p}}, None, None)
 
-    def _asked_before(self, conn: Connection, rows: list[dict], here: consent.Round) -> list[dict]:
-        """要发云端的一轮，定查什么的那两步看的前几轮（rows：以前的每一轮）。搜到什么、问的是哪段时间都跟着它们走，所以只给看说得出去的：
+    def _asked_before(self, conn: Connection, rows: list[dict], sendable: list[dict], here: consent.Round) -> list[dict]:
+        """要发云端的一轮，定查什么的那两步看的前几轮（rows：以前的每一轮；sendable：里面来源都获准发给云端的，_open_rounds）。搜到什么、问的是哪段时间都跟着它们走，所以只给看说得出去的：
         本机的回答出处里有一处不能发的（consent.answered），只给看他问的，不给看回答；stay 的那几轮整个不给看。"""
         if not self.history_limit:
             return []
-        last = [p for p in rows if p["status"] == "done"][-self.history_limit:]
+        last = sendable[-self.history_limit:]
         grants = consent.sendable(conn, [])
         last = [p for p in last if not p.get("stay") and consent.preloadable(p, grants)]
         held = consent.held(conn, {p["turn"]: consent.answered(conn, rows, p) for p in last if p.get("answered_by") == "local"}, here)
@@ -1986,12 +2064,14 @@ class Gateway:
             before = [p for p in turns(conn, conversation) if p["turn"] < turn]
             if any(p.get("stay") == "now" for p in before):         # 他在这个对话里说过别往外发：后面说的是不是那件事，程序认不出
                 rec.setdefault("stay", "here")
+            done, sendable = self._open_rounds(conn, before)
+            if self.sends and not self._may_send(conn, []):
+                rec.setdefault("stay", "disclosure")
             sends, here = self.sends and "stay" not in rec, (conversation, turn)
             facts, _ = memory.for_turn(conn)
             if sends:
-                asked, said = self._asked_before(conn, before, here), consent.carried(conn, {e["id"]: consent.told_in(e) for e in facts}, here)
+                asked, said = self._asked_before(conn, before, sendable, here), consent.carried(conn, {e["id"]: consent.told_in(e) for e in facts}, here)
         book = codebook(before)
-        done = [p for p in before if p["status"] == "done"]
         rec["codes"], rec["history"] = book.codes, [p["turn"] for p in done[-self.history_limit:]] if self.history_limit else []
         clock.mark("history")
         look = {"done": asked, "facts": [e for e in facts if said[e["id"]] is not None]} if sends else {"done": done}
@@ -2008,11 +2088,15 @@ class Gateway:
             return entries if selection is None else [e for e in entries if e["id"] in selection]
 
         if sends and not receipt:           # 什么都不发的：不用挑资料、改写、列实体
+            with self.pool.connection() as conn:
+                may = self._may_send(conn, behind(before, rec, "shown"))
             if rec["why"]:
                 rec["stay"] = "why"
+            elif not may:
+                rec["stay"] = "disclosure"
             else:
                 try:
-                    prep, seen = self._rewrite(question, t_event, rec, clock, done, selected(facts), here, since, abort)
+                    prep, seen = self._rewrite(question, t_event, rec, clock, sendable, selected(facts), here, since, abort)
                 except Refused as e:
                     rec["refused"] = str(e)
         # 显示本轮的已核验结果、追问和已暂停的授权。
@@ -2085,13 +2169,13 @@ class Gateway:
         note_text = result.external if result.external is not None else result.text
         to_say = "\n".join(filter(None, (note_text, paused, rec["withheld"] and LEFT.format(n=len(rec["withheld"])))))
         try:
-            words = self._outbound(rec, clock, t_event, since, last, abort, book, before, question, prep, known, picked, habits, to_say)
+            words = self._outbound(rec, clock, t_event, since, last, abort, book, before, sendable, question, prep, known, picked, habits, to_say)
         except UnmaskedCredential:
             rec["stay"] = "credential"
             return local, opening, None
         return local, opening, words
 
-    def _outbound(self, rec, clock, t_event, since, last, abort, book, before, question, prep, known, picked, habits, to_say):
+    def _outbound(self, rec, clock, t_event, since, last, abort, book, before, sendable, question, prep, known, picked, habits, to_say):
         """Use only the selected evidence and authorized history for the candidate request."""
         turn, here = rec["turn"], (rec["conversation"], rec["turn"])
         rec["prompts"].update(scan=SCAN_VERSION, words=WORDS_VERSION)
@@ -2105,7 +2189,7 @@ class Gateway:
         hour = f"{t_event:%Y-%m-%d %H} 点"
         messages = [{"role": "system", "content": runtime.profile_for(self.cloud.model if self.cloud else None).cloud_system.format(now=hour)}]
         with self.pool.connection() as conn:
-            past = recent(conn, [p for p in before if p["status"] == "done"], consent.sendable(conn, rec["unread"]), CLOUD_HISTORY, here)
+            past = recent(conn, sendable, consent.sendable(conn, rec["unread"]), CLOUD_HISTORY, here)
         rec["shown"] = sorted({*rec["shown"], *(q["turn"] for q in past)})
         p.notice([*(x for q in past for x in (q["outgoing"]["messages"][-1]["content"], q["answer_raw"])), prep["question"], *prep["materials"], to_say,
                   *(e["line"] for e in [*picked, *habits])])
@@ -2164,13 +2248,14 @@ class Gateway:
     def _decide(self, conn: Connection, here: consent.Round, rec: dict, items: list[dict], since: int) -> bool:
         """照这一刻的授权定这一轮发不发（rec["sensitive"]），要发的那一份里的历史也照它筛（rec["outgoing"]）。返回发不发。
         认出的除了模型、程序在这一轮的话里认的，还有出处带着的、这一刻没开着的那几类（what 是 PAST）。出处里有一处写的时候还能发、这一会儿
-        不能了：彻底删了的，停下（Erased）；他说了别往外发的，这一轮也只在本机答（stay past），要发的那一份丢掉。"""
-        grants, sources = consent.sendable(conn, rec["unread"]), consent.origin(conn, turns(conn, here[0]), rec, since)
+        不能了：彻底删了的，停下（Erased）；他说了别往外发的（stay past）、用到的来源没获准发给云端的（stay disclosure），这一轮也只在本机答，要发的那一份丢掉。"""
+        rows = turns(conn, here[0])
+        grants, sources = consent.sendable(conn, rec["unread"]), consent.origin(conn, rows, rec, since)
         if consent.gone(conn, sources):
             raise Erased(f"{here[0]}/{here[1]}")
         past = consent.carried(conn, {0: sources}, here)[0]
-        if past is None:
-            rec["stay"] = "past"
+        if past is None or not self._may_send(conn, behind(rows, rec, "shown")):
+            rec["stay"] = "past" if past is None else "disclosure"
             del rec["outgoing"]
             rec.pop("sensitive", None)
             return False
@@ -2252,7 +2337,11 @@ class Gateway:
         if recheck:
             if not recheck():
                 return
-        elif self.assistant.guard:
+        else:
+            with self.pool.connection() as conn:
+                if not self._may_send(conn, behind(turns(conn, rec["conversation"]), rec, "shown")):
+                    raise AccessDenied("外发授权已变化，本次没有发送。")
+        if not recheck and self.assistant.guard:
             # The signed caller may have revoked a topic while the stage event
             # was being delivered. The outgoing topics include retained history.
             with self.pool.connection() as conn:
@@ -2519,6 +2608,8 @@ class Gateway:
                 if prepared:
                     topics = list(dict.fromkeys([*topics, *prepared[0]["outgoing"]["topics"]]))
                 denied = self._resend_denial(conn, why, grants, topics, past, unread, last)
+                if not denied and not self._may_send(conn, behind(turns(conn, conversation), current["payload"], "shown")):
+                    denied = {"state": "withdrawn", "back": [], "why": sensitive.STAY["disclosure"]}
                 if denied:
                     rec = {**old, "kept": last.note(), "resent": {**resent, **denied}}
                 elif prepared:

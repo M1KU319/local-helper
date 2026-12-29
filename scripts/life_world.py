@@ -208,7 +208,9 @@ class World:
             self.sent.append("\n\n".join(m["content"] for m in body["messages"]))
             return body | {"model": self.ctx.vision.model, "reasoning_effort": "none", "max_tokens": 4096}
         self.died: list[int] = []
-        self.app = Entrance(self.s, ctx=self.ctx, cloud=cloud_url and Cloud(relay(cloud_url, out), "made-up-cloud", "made-up"), apns=None, clock=time.time, beat=1e9, working=lambda label: True, die=lambda: self.died.append(1), judging=False)
+        cloud = cloud_url and Cloud(relay(cloud_url, out), "made-up-cloud", "made-up")
+        testdb.approve(testdb.DSN, *(x.url for x in (self.ctx.vision, self.ctx.embedder, cloud) if x))
+        self.app = Entrance(self.s, ctx=self.ctx, cloud=cloud, apns=None, clock=time.time, beat=1e9, working=lambda label: True, die=lambda: self.died.append(1), judging=False)
         for name in ("screen_memos", "read_errands", "hear_typed", "fire_due", "fill_memory"):      # 入口自己的循环也在调：同一时间只跑一个
             setattr(self.app, name, one_at_a_time(getattr(self.app, name)))
         self.url = f"http://127.0.0.1:{up(plists.config('secretary', self.app, port=0, log_level='warning'), 'life-entrance')}/lh"

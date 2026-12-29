@@ -323,6 +323,7 @@ def setup() -> object:
     (tmp / "run").mkdir()
     (tmp / "archive").mkdir()
     import expert                                                           # 读了上面的环境变量再装
+    testdb.approve(testdb.DSN, expert.Settings.from_env().vision_url, *(f"https://{h}" for h in expert.HOSTS - expert.SIGN_IN))
     return expert
 
 

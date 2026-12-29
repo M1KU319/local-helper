@@ -91,8 +91,8 @@ def test_the_mover_died_between_the_segment_and_its_batch(env, monkeypatch, no_j
     cursor = sync(sp.client(), env.w, {})
     sp.compact([1])
 
-    def dies(self, data, mime=None):
-        real(self, data, mime)
+    def dies(self, data, mime=None, *, source):
+        real(self, data, mime, source=source)
         if mime == "video/mp4":
             raise Died
     with monkeypatch.context() as m:
@@ -207,7 +207,7 @@ def test_power_cut_between_the_file_and_its_registration(env, monkeypatch):
         from local_helper import blobstore
         (tmp / "in1").write_bytes(data)
         with pytest.raises(Killed), env.pool.connection() as conn:
-            blobstore.keep(conn, store, sha, str(tmp / "in1"), len(data), "text/plain", sha)
+            blobstore.keep(conn, store, sha, str(tmp / "in1"), len(data), "text/plain", sha, "mac:files")
     assert store.has(blob_key(sha)) and registered(env) == 1
     (tmp / "in2").write_bytes("别的记录在用的".encode())
     waiting = hashlib.sha256(b"old mp4").hexdigest()

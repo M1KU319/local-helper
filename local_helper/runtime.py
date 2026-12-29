@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
-from typing import Callable, Protocol
+from typing import Callable, Collection, Protocol
 
+from . import authorization
 from .contracts import Agent, Conflict, Model, Policy, Task
-from .inference import BadAnswer, ContextLimit, Profile, VisionModel, profile
+from .inference import BadAnswer, ContextLimit, NotPermitted, Profile, VisionModel, profile
 
 
 class Renderer(Protocol):
@@ -30,6 +31,22 @@ class Assistant:
     # supplied data immediately, regardless of its eventual answer or error.
     renderer: Renderer | None = None
     guard: Callable[[], None] | None = None
+    url: str | None = field(kw_only=True)       # Where the data goes. None: the agent runs inside this process. Never assumed.
+    permit: Callable[[], None] | None = None    # The user's decisions on that destination. Always checked, also when a caller brings its own guard.
+
+    def limited(self, pool, sources: Collection[str]) -> Assistant:
+        """The same assistant, asked only while every source in `sources` may be given to it, on top of any limit it already has.
+        The collection is read at each check, so a caller adds a source to it as soon as data from that source is about to enter a request."""
+        def permit():
+            if self.permit:
+                self.permit()
+            try:
+                with pool.connection() as conn:
+                    authorization.require(conn, sources, self.url)
+            except authorization.NotAuthorized as e:
+                raise NotPermitted("没有获准给这个模型的来源：" + "、".join(sorted({r.source for r in e.refusals}))
+                                   + "。什么都没发给它（local-helper permission list）") from e
+        return replace(self, permit=permit)
 
     def ping(self):
         if self.health:
@@ -77,6 +94,9 @@ class Assistant:
     def _admit(self, task, abort, before_dispatch=None):
         # Only a trusted renderer may reject an input before dispatch. A
         # replacement Agent sees its input even when decide() later fails.
+        # Preparing may already send the text to the model server to count its tokens.
+        if self.permit:
+            self.permit()
         dispatch = self.renderer.prepare(task) if self.agent is self.renderer else partial(self.agent.decide, task)
         if abort:
             abort.check()
@@ -84,16 +104,18 @@ class Assistant:
         check = before_dispatch or self.guard
         if check:
             check()
+        if self.permit:
+            self.permit()
         return dispatch
 
 
-def configured(model: Model, name: str | None, settings: Profile | None = None, *, health=None) -> Assistant:
-    """Composition point for the built-in strategy with any local inference protocol."""
+def configured(model: Model, name: str | None, settings: Profile | None = None, *, url: str | None, health=None) -> Assistant:
+    """Composition point for the built-in strategy with any local inference protocol. url: where model sends its input, None for nowhere."""
     from .rendering import Renderer as PromptRenderer
 
     settings = settings or profile_for(name)
     agent = PromptRenderer(model, settings)
-    return Assistant(agent, name, settings, health, renderer=agent)
+    return Assistant(agent, name, settings, health, renderer=agent, url=url)
 
 
 profile_for = lru_cache(maxsize=16)(profile)
@@ -103,4 +125,4 @@ def local(vision) -> Assistant | None:
     if vision is None:
         return None
     adapter = VisionModel(vision)
-    return configured(adapter, vision.model, health=adapter)
+    return configured(adapter, vision.model, health=adapter, url=vision.url)

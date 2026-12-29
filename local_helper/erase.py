@@ -972,13 +972,13 @@ def _hit(cur: Connection | Cursor, found: list[dict], erased: list[dict], starts
 
 def ledger_top(conn: Connection | Cursor) -> int:
     """总账现在最大的编号。先读总账、后写的，读以前记下它：之后的删除记录编号都比它大（写总账都拿收件的锁）。"""
-    return conn.execute("SELECT coalesce(max(seq), 0) AS n FROM records").fetchone()["n"]
+    return conn.execute("SELECT coalesce(max(seq), 0) AS n FROM public.records").fetchone()["n"]      # 整本总账，不看读的人看得到哪些
 
 
 def wiped(conn: Connection | Cursor, since: int) -> bool:
     """since 以后有没有哪条记录被彻底删了（erased_by 是那次删除记录的编号）。先读总账、（问完模型）再写的，写之前拿着收件的锁查：
     有就不写，重新读（gateway.Stale）。不管删的和它读的相不相干：要它一条条报读过什么，漏报一条就把删掉的写回来了。"""
-    return conn.execute("SELECT 1 FROM records WHERE erased_by > %s LIMIT 1", (since,)).fetchone() is not None
+    return conn.execute("SELECT 1 FROM public.records WHERE erased_by > %s LIMIT 1", (since,)).fetchone() is not None
 
 
 def touches_erased(conn: Connection | Cursor, found: list[dict] | None, since: int) -> bool:
@@ -1929,6 +1929,16 @@ def sweep_unused(conn: Connection) -> list[str]:
         cur = conn.cursor()
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
         return drop_files(cur, [r["sha256"] for r in cur.execute(old + " AND b.sha256 = ANY(%s)", (found,)).fetchall()])
+
+
+def drop_unused(conn: Connection, store: BlobStore, shas: list[str]) -> None:
+    """一批因为没被允许保留而不收（authorization.py）：它的文件里没有任何记录在用的，登记和文件现在就删。conn 是空着的连接。"""
+    with conn.transaction():
+        cur = conn.cursor()
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
+        keys = drop_files(cur, [r["sha256"] for r in cur.execute(
+            f"SELECT b.sha256 FROM blobs b WHERE b.sha256 = ANY(%s) AND {UNUSED}", (shas,)).fetchall()])
+    finish_files(conn, store, keys)
 
 
 def check_files(conn: Connection, store: BlobStore) -> dict:

@@ -32,7 +32,7 @@ def test_two_reads_then_wrapped_agent_same_signed_conversation(env, tmp_path):
         return terminal()
 
     tape = Tape(choose)
-    h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "no-model", Policy(context_mode="catalog")))
+    h = Lh(env, tmp_path, assistant=runtime.Assistant(tape, "no-model", Policy(context_mode="catalog"), url=None))
     try:
         c = h.client()
         ids.extend(put(h, env, "月台复核", 49)[0] for _ in range(2))
@@ -57,7 +57,7 @@ def test_two_reads_then_wrapped_agent_same_signed_conversation(env, tmp_path):
     profile = inference.profile(None)
     wrapped = profile.model_copy(update=dict(output="wrapped", templates={**profile.templates, "hush": "固定协议样例 {text}"}))
     model = PacketModel()
-    second = Lh(env, tmp_path, assistant=runtime.configured(model, "packet", wrapped))
+    second = Lh(env, tmp_path, assistant=runtime.configured(model, "packet", wrapped, url=None))
     try:
         c.url = second.url
         c.hello()
@@ -172,7 +172,7 @@ def test_mutating_discovery_never_adds_permission(lh, env, revoke_during_plan):
         return apply(plan(dict(tool="cancel", target=rid, version=old["seq"])).model_dump())
 
     tape = Tape(choose)
-    lh.app._assistant = runtime.Assistant(tape, policy=Policy(auto_followup=False))
+    lh.app._assistant = runtime.Assistant(tape, policy=Policy(auto_followup=False), url=None)
     tools = ["cancel"] if revoke_during_plan else []
     scope = dict(tools=tools, targets=[rid], spans=[dict(kind="web", start=len(user), end=len(user+block))])
     stream = c.send(conv, mid, user+block, scope=scope)

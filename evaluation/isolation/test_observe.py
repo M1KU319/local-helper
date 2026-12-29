@@ -69,7 +69,7 @@ def test_committed_and_refused_batches_share_one_signed_turn(lh):
 
     c, conv = lh.client(), uid()
     agent = Rounds(False, second=lambda task: [remember("越权的备注")])
-    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="catalog", auto_followup=False))
+    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="catalog", auto_followup=False), url=None)
     assert send(c, conv, uid())["end"]["type"] == "done"
     s = snapshot(lh, conv)
     [message] = [e["payload"] for e in s["events"] if e["kind"] == "chat.message"]

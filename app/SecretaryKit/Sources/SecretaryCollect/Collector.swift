@@ -711,7 +711,7 @@ public actor Collector {
         while true {
             try Task.checkCancellation()
             let data = try voice.read(memo.id, offset: offset, count: min(uploader.maxChunkBytes, memo.size - offset))
-            let chunk = BlobChunk(offset: offset, size: memo.size, mime: VoiceMemo.mime, data: data)
+            let chunk = BlobChunk(source: CollectCategory.voice.source, offset: offset, size: memo.size, mime: VoiceMemo.mime, data: data)
             let result: BlobPut
             do {
                 do {

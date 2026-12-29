@@ -33,7 +33,7 @@ from psycopg import Connection, Cursor
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .. import homophones
+from .. import authorization, homophones
 from ..pseudonym import DictionaryError
 from ..blobstore import blob_key
 from ..ingest import LEDGER_LOCK
@@ -53,7 +53,7 @@ _CURRENT = ("r.erased_by IS NULL AND NOT r.gone AND NOT EXISTS (SELECT 1 FROM re
             " AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL AND (n.t_captured, n.seq) > (r.t_captured, r.seq))")
 _JOB = ("SELECT v.record_seq, v.source_id, v.ext_id, v.t_event, v.audio_sha256, r.payload->>'duration_s' AS duration_s"
         " FROM voice_transcripts v JOIN records r ON r.seq = v.record_seq")
-_WAITING = _JOB + (" WHERE v.transcribed_at IS NULL AND r.erased_by IS NULL AND NOT v.record_seq = ANY(%s)"
+_WAITING = _JOB + (" WHERE v.transcribed_at IS NULL AND r.erased_by IS NULL AND NOT v.record_seq = ANY(%s) AND v.source_id = ANY(%s)"
                    " ORDER BY v.t_event DESC, v.record_seq DESC LIMIT 1")
 
 _STORE = (
@@ -179,10 +179,11 @@ class VoiceWorker:
         if names and self._rename(names):
             return 0
         with self.pool.connection() as conn:
-            job = conn.execute(_WAITING, (list(self.later),)).fetchone()
+            may = authorization.analyzable(conn, None)           # 在这台 Mac 上转，也要获准分析
+            job = conn.execute(_WAITING, (list(self.later), may)).fetchone()
             if job is None and self.later:
                 self.later.clear()
-                job = conn.execute(_WAITING, ([],)).fetchone()
+                job = conn.execute(_WAITING, ([], may)).fetchone()
         if job is None:
             self._note("没有要转的")
             return POLL
@@ -216,6 +217,10 @@ class VoiceWorker:
         """转一条，存下来（没转成也存，带着原因），转成了连同听着像词典里名字的地方（词典读不了：不带，留给 _rename 补）。
         返回转成了没有。模型没装、没转完又不怪录音的：直接报错，什么都不存，这一条照样等着。"""
         from .. import transcribe
+        with self.pool.connection() as conn:
+            if job["source_id"] not in authorization.analyzable(conn, None):
+                log.info("转写 %s：不再获准分析，不转", job["ext_id"])
+                return False
         row = {"record_seq": job["record_seq"], "audio_sha256": job["audio_sha256"], "model": transcribe.VERSION,
                "segments": None, "text": None, "error": None, "audio_s": None, "names": None, "names_dict": None}
         t0 = time.monotonic()
@@ -232,7 +237,7 @@ class VoiceWorker:
                 row.update(names=Jsonb(names.pairs(out["text"])), names_dict=names.fingerprint)
         row["took_ms"] = round((time.monotonic() - t0) * 1000)
         if not self._store(job, row):
-            log.info("转写 %s 时这条换了版本或删了：不存", job["ext_id"])
+            log.info("转写 %s 时这条换了版本、删了，或者不再获准分析：不存", job["ext_id"])
             return False
         if row["error"] is None:
             log.info("转写 %s：%.0f 秒的录音，%d 段，%.1f 秒", job["ext_id"], out["audio_s"], len(out["segments"]),
@@ -240,11 +245,11 @@ class VoiceWorker:
         return row["error"] is None
 
     def _store(self, job: dict, row: dict) -> bool:
-        """一个事务里写进那一行（这一行还在、记录没删才写），记下或清掉出错，让全文、向量重算这 10 分钟。返回写了没有。
-        先拿收件的锁再看：看完、写以前不会有删除夹进来（erase.py）。"""
+        """一个事务里写进那一行（这一行还在、记录没删、来源还获准分析才写），记下或清掉出错，让全文、向量重算这 10 分钟。返回写了没有。
+        先拿收件的锁再看：看完、写以前不会有删除、改授权夹进来（erase.py、authorization.py）。"""
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LEDGER_LOCK,))
-            if conn.execute(_STORE, row).rowcount == 0:
+            if job["source_id"] not in authorization.analyzable(conn, None) or conn.execute(_STORE, row).rowcount == 0:
                 return False
             if row["error"]:
                 conn.execute("INSERT INTO projection_errors (name, record_seq, error) VALUES (%s, %s, %s)"
@@ -259,11 +264,14 @@ class VoiceWorker:
 
     def retry(self) -> dict:
         """local-helper retry voice_transcripts：没转成的重转一遍。projection_errors 里别的行（那一行已经删了、转成了）删掉。
-        返回 {重转几条 retried、转成几条 done、还是不行几条 failed、删掉几行过时的错 stale}。"""
+        返回 {重转几条 retried、转成几条 done、还是不行几条 failed、删掉几行过时的错 stale、没获准分析所以没转的几条 refused}。"""
         names = self._names()
         with self.pool.connection() as conn:
             with conn.transaction():
                 stale = conn.execute(_STALE, (self.p.name,)).rowcount
-            jobs = conn.execute(_FAILED, (self.p.name,)).fetchall()
+            failed = conn.execute(_FAILED, (self.p.name,)).fetchall()
+            may = authorization.analyzable(conn, None)
+        jobs = [j for j in failed if j["source_id"] in may]
         done = sum(self._transcribe(j, names) for j in jobs)
-        return {"retried": len(jobs), "done": done, "failed": len(jobs) - done, "stale": stale}
+        return {"retried": len(jobs), "done": done, "failed": len(jobs) - done, "stale": stale,
+                **({"refused": len(failed) - len(jobs)} if len(failed) > len(jobs) else {})}

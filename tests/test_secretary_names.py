@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import testdb
 from conftest import frame, ms, note
 from test_secretary import JUDGE, LEVEL, LOOK, NAME_SAID, SCAN, USE, Lh, uid
 from test_secretary_learn import learns
@@ -41,6 +42,7 @@ def seen(env, name: str, *texts: str, n: int = 2, day: int = 8) -> None:
     env.w.upload([note(f"{name}-{i}", t, f"2026-12-{day + i:02d}T08:00:00") for i, t in enumerate(texts)])
     env.project()
     with env.pool.connection() as conn:
+        testdb.known(conn, "mac:screen")
         for i in range(n):
             conn.execute("INSERT INTO screen_descriptions (source_id, ext_id, frame_seqs, t_start, t_end, entities, model,"
                          " prompt, image_width, image_seqs, took_ms) VALUES ('mac:screen', %s, '{1}', %s, now(), %s,"
@@ -87,6 +89,7 @@ from local_helper import runtime
 class FakeVision:
     """judge() 直接用的假模型：按次序回答，记下提示词。"""
     model = "fake"
+    url = None
 
     def __init__(self, *got):
         self.got, self.prompts = list(got), []
@@ -581,6 +584,7 @@ def test_evidence_erased_while_judging(lh, env):
 def test_model_unavailable_passes_through():
     class Down:
         model = "fake"
+        url = None
 
         def ask(self, *a, **k):
             raise ModelUnavailable("连不上")

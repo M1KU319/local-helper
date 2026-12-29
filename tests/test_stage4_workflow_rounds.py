@@ -57,7 +57,7 @@ def send(c, conv, mid, scope=SCOPE):
 def test_signed_search_write_search_write_then_replay(lh, monkeypatch, supplement, request):
     c, conv, mid = lh.client(), uid(), uid()
     agent = Rounds(supplement)
-    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="catalog", auto_followup=False))
+    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="catalog", auto_followup=False), url=None)
     searched = []
     search = query.search
 
@@ -126,7 +126,7 @@ def test_second_batch_is_atomic_and_cannot_reuse_a_committed_action(lh, case, co
         return [create(SECOND), invalid]
 
     agent = Rounds(False, second)
-    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="full", retries=0, auto_followup=False))
+    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="full", retries=0, auto_followup=False), url=None)
     response = send(c, conv, mid, scope)
     before = names(agent), len(delivered(agent))
     replay = send(c, conv, mid, scope)
@@ -170,7 +170,7 @@ def test_second_batch_stale_refresh_cannot_reexecute_first(lh):
         return [dict(tool="rename", target=rid, version=row["version"], text=row["text"]+"（已查）")]
 
     agent = Rounds(False, edit)
-    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="full", auto_followup=False))
+    lh.app._assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="full", auto_followup=False), url=None)
     response = send(c, conv, mid, scope)
     assert response["end"]["type"] == "done", response["end"]
     assert send(c, conv, mid, scope)["text"] == response["text"]
@@ -187,7 +187,7 @@ def test_second_batch_stale_refresh_cannot_reexecute_first(lh):
 @pytest.mark.parametrize("deny_first", [False, True], ids=["two-commits", "denied-then-committed"])
 def test_lost_second_reply_replays_verified_results_after_restart(env, tmp_path, monkeypatch, deny_first):
     conv, mid, agent = uid(), uid(), Rounds(True, deny_first=deny_first)
-    assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="catalog", auto_followup=False))
+    assistant = runtime.Assistant(agent, "synthetic", Policy(context_mode="catalog", auto_followup=False), url=None)
     executed, apply = [], kernel.execute
 
     def lose_reply(*args, **kwargs):
