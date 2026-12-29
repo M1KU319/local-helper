@@ -283,6 +283,89 @@ def test_another_writer_stops_this_one(ledger, store):
     assert texts(ledger, note) == ["A", "B"] and store.scan() == counts()
 
 
+class Overtaken(Client):
+    """Something happens right before this run asks for the bookmark for the given time. The first time is before the store is copied, all others are after it."""
+
+    def __init__(self, ledger: Ledger, at: int, meanwhile) -> None:
+        super().__init__(token="device-a", http=ledger.client().http)
+        self.at, self.meanwhile = at, meanwhile
+
+    def exchange(self, sources: list[str]) -> dict:
+        self.at -= 1
+        if self.at == 0:
+            self.meanwhile()
+        return super().exchange(sources)
+
+
+AFTER_THE_COPY = pytest.mark.parametrize("at", [2, 3], ids=["before the stream is opened", "before the batch"])
+
+
+@AFTER_THE_COPY
+def test_a_copy_that_another_run_overtook_is_not_a_newer_version(ledger, store, at):
+    """The copy says A. While it was made, another run delivered B. Sent now, A would count as what came after B."""
+    note = store.note(10, "Plan", "A")
+    store.start()
+
+    def meanwhile() -> None:
+        store.write(10, "B")
+        assert store.scan() == counts(new=1)
+    with pytest.raises(Pending, match="别的进程"):
+        store.scan(client=Overtaken(ledger, at, meanwhile))
+    assert [store.scan() for _ in range(2)] == [counts(), counts()] and texts(ledger, note) == ["A", "B"]
+    store.write(10, "A")                                                        # a return that really happened is still seen
+    assert store.scan() == counts(new=1) and texts(ledger, note) == ["A", "B", "A"]
+
+
+@AFTER_THE_COPY
+def test_a_note_that_only_the_other_run_could_see_is_not_lost(ledger, store, at):
+    """It is newer than the copy, has no time and waits in `stuck`. That the copy does not have it says nothing."""
+    store.note(10, "Plan", "A")
+    store.start()
+
+    def meanwhile() -> None:
+        store.note(11, "New", "x", ZCREATIONDATE3=None, ZMODIFICATIONDATE1=None)
+        assert store.scan() == counts(stuck=1)
+    with pytest.raises(Pending, match="别的进程"):
+        store.scan(client=Overtaken(ledger, at, meanwhile))
+    assert store.scan() == counts(stuck=1) and "lost" not in store.mark
+    store.sql(f"DELETE FROM {OBJ} WHERE Z_PK = 11")                             # now it is gone, and counted once
+    assert [store.scan() for _ in range(2)] == [counts(lost=1)] * 2
+
+
+@AFTER_THE_COPY
+def test_a_failed_copy_says_nothing_about_a_store_that_another_run_read(ledger, store, tmp_path, at):
+    note = store.note(10, "Plan", "A")
+    store.start()
+
+    def meanwhile() -> None:
+        store.write(10, "B")
+        assert store.scan() == counts(new=1)
+    with pytest.raises(Pending, match="别的进程"):
+        store.scan(client=Overtaken(ledger, at, meanwhile), path=tmp_path / "nowhere" / "NoteStore.sqlite")
+    assert "down" not in store.mark and store.scan() == counts() and texts(ledger, note) == ["A", "B"]
+
+
+def test_a_run_that_ended_before_the_first_question_overtakes_nothing(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+
+    def meanwhile() -> None:
+        store.write(10, "B")
+        assert store.scan() == counts(new=1)
+        store.write(10, "C")
+    assert store.scan(client=Overtaken(ledger, 1, meanwhile)) == counts(new=1) and texts(ledger, note) == ["A", "B", "C"]
+
+
+@AFTER_THE_COPY
+def test_another_stream_of_the_source_does_not_stop_this_one(ledger, store, at):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.write(10, "B")
+    other = lambda: ledger.client().upload([], cursors={SOURCE: {**ledger.cursors[SOURCE], "other": {"id": 1}}})
+    assert store.scan(client=Overtaken(ledger, at, other)) == counts(new=1)
+    assert texts(ledger, note) == ["A", "B"] and ledger.cursors[SOURCE]["other"] == {"id": 1}
+
+
 # ───────────── another library, an identity that is not known ─────────────
 
 def test_a_new_library_starts_over_and_overwrites_nothing(ledger, store):
@@ -695,6 +778,130 @@ def test_a_hint_that_is_gone_is_said_as_such_and_a_locked_body_lists_no_device(l
     assert store.scan() == counts(new=1) and versions(ledger, note)[2][1]["creator"] == {"user_id": None, "source": "unknown"}
 
 
+# ───────────── a library that is back ─────────────
+
+@pytest.fixture()
+def elsewhere(ledger, tmp_path) -> Store:
+    """Another library of the same account. Its note has the id of the first one in `store`."""
+    s = Store(tmp_path / "elsewhere" / "NoteStore.sqlite", ledger, born=B)
+    s.note(10, "Plan", "from elsewhere")
+    return s
+
+
+def away(store: Store, elsewhere: Store) -> None:
+    """The other library is used, then this one is there again. The owner confirms each that was used before. The next scan is the first after the return."""
+    try:
+        store.scan(path=elsewhere.path)
+    except Pending as e:
+        store.ledger.confirm(*e.ask)
+        store.scan(path=elsewhere.path)
+    ask = waits(store, "以前用过的库").ask
+    assert ask[2] == "library"
+    store.ledger.confirm(*ask)
+
+
+def but_lost(receipt: dict) -> dict:
+    """What a library had in `stuck` when it was left is counted by streams.py, not here."""
+    return receipt | {"lost": 0}
+
+
+@AFTER_THE_COPY
+def test_a_copy_of_the_library_that_another_run_left_is_not_a_return(ledger, store, elsewhere, at):
+    """The owner is not asked to confirm it, and the library that is used now goes on."""
+    note = store.note(10, "Plan", "A")
+    store.start()
+    with pytest.raises(Pending, match="别的进程") as e:
+        store.scan(client=Overtaken(ledger, at, lambda: store.scan(path=elsewhere.path)))
+    assert e.value.ask is None and "down" not in store.mark and store.scan(path=elsewhere.path) == counts()
+    assert (texts(ledger, note), texts(ledger, note, library=B)) == (["A"], ["from elsewhere"])
+
+
+def test_another_library_with_the_same_id_is_not_the_one_that_was_left(ledger, store, elsewhere):
+    """What the first library had says nothing about this note, and this note nothing about the first library."""
+    note = store.note(10, "Plan", "A")
+    store.start()
+    elsewhere.write(10, b"\x00\xff")
+    assert store.scan(path=elsewhere.path) == counts(new=1, stuck=1)
+    assert (texts(ledger, note), texts(ledger, note, library=B)) == (["A"], [None])
+
+
+@pytest.mark.parametrize("part", ["body", *HINTS])
+def test_a_library_that_is_back_keeps_what_it_was_left_with(ledger, store, elsewhere, part):
+    """It is sent from the start again. What cannot be read now does not replace what the ledger had when the library was left, however often that was."""
+    note, other = (store.note(pk, "Plan", "A", **dict(HINTS.values())) for pk in (10, 11))
+    store.start()
+    before = versions(ledger, note)
+    damage(store, {part} & HINTS.keys())
+    if part == "body":
+        store.write(10, b"\x00\xff")
+    for _ in range(2):
+        away(store, elsewhere)
+        assert [but_lost(store.scan()) for _ in range(2)] == [counts(same=1, stuck=1), counts(stuck=1)]
+        assert store.mark["stuck"].keys() == {note} and store.mark["stuck"][note].startswith(f"{part}: ")
+        assert versions(ledger, note) == before and len(versions(ledger, other)) == 1
+
+    repair(store, {part} & HINTS.keys())
+    store.write(10, "A")
+    assert [but_lost(store.scan()) for _ in range(2)] == [counts(same=1), counts()] and store.mark["stuck"] == {} and versions(ledger, note) == before
+    store.write(10, "B")
+    assert but_lost(store.scan()) == counts(new=1) and texts(ledger, note) == ["A", "B"]
+
+
+def test_a_text_that_is_corrected_after_the_return_is_a_version(ledger, store, elsewhere):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.write(10, b"\x00\xff")
+    away(store, elsewhere)
+    assert store.scan() == counts(stuck=1)
+    store.write(10, "A, corrected")
+    assert [store.scan() for _ in range(2)] == [counts(new=1), counts()] and texts(ledger, note) == ["A", "A, corrected"]
+    store.write(10, b"\x00\xff")                                               # from here on it is the corrected text that is kept
+    assert store.scan() == counts(stuck=1) and texts(ledger, note) == ["A", "A, corrected"]
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["before it was stored", "after it was stored"])
+@pytest.mark.parametrize("at", [1, 2, 3])
+def test_an_interrupted_return_forgets_nothing(ledger, store, elsewhere, at, taken):
+    """Some notes are sent again and some are not yet. Then none of them can be read."""
+    notes = [store.note(pk, f"Note {pk}", f"text {pk}") for pk in (10, 11, 12)]
+    store.start()
+    before = [versions(ledger, n) for n in notes]
+    away(store, elsewhere)
+    with pytest.raises(httpx.ReadError):
+        store.scan(client=Breaks(ledger, at, taken), page=1)
+    for pk in (10, 11, 12):
+        store.write(pk, b"\x00\xff")
+    assert store.scan() == counts(stuck=3) and [versions(ledger, n) for n in notes] == before
+    for pk in (10, 11, 12):
+        store.write(pk, f"text {pk}")
+    assert store.scan() == counts(same=3 - (at if taken else at - 1)) and [versions(ledger, n) for n in notes] == before
+    for pk in (10, 11, 12):
+        store.write(pk, f"new {pk}")
+    assert store.scan() == counts(new=3) and [texts(ledger, n) for n in notes] == [[f"text {pk}", f"new {pk}"] for pk in (10, 11, 12)]
+
+
+def test_a_note_that_the_library_does_not_have_when_it_is_back_is_missing(ledger, store, elsewhere):
+    """The ledger has them: not lost, not new. If one is listed again, what it said before still counts."""
+    early, late, broken = (store.note(pk, "Plan", f"text {pk}") for pk in (10, 11, 12))
+    store.start()
+    store.sql(f"UPDATE {OBJ} SET Z_ENT = 99, ZIDENTIFIER = 'HIDDEN-' || Z_PK WHERE Z_PK = 10")
+    assert store.scan() == counts(missing=1)
+    since = store.mark["missing"][early]
+    store.sql(f"UPDATE {OBJ} SET Z_ENT = 99, ZIDENTIFIER = 'HIDDEN-' || Z_PK WHERE Z_PK = 11")
+    store.write(12, b"\x00\xff")
+    away(store, elsewhere)
+    assert store.scan() == counts(stuck=1, missing=2)
+    first = store.mark["scan_ms"]
+    store.sql(f"UPDATE {OBJ} SET Z_ENT = 99, ZIDENTIFIER = 'HIDDEN-' || Z_PK WHERE Z_PK = 12")
+    assert store.scan() == counts(missing=3) and store.mark["missing"] == {early: since, late: first, broken: store.mark["scan_ms"]}
+
+    store.sql(f"UPDATE {OBJ} SET Z_ENT = 12, ZIDENTIFIER = 'NOTE-' || Z_PK WHERE Z_PK IN (10, 11)")
+    store.write(10, b"\x00\xff")
+    assert store.scan() == counts(same=1, stuck=1, missing=1) and [texts(ledger, i) for i in (early, late, broken)] == [["text 10"], ["text 11"], ["text 12"]]
+    store.write(10, "found")
+    assert store.scan() == counts(new=1, missing=1) and texts(ledger, early) == ["text 10", "found"]
+
+
 # ───────────── the #40 fixture: one bad value holds one note ─────────────
 
 SHARED, PARTNER = "NOTE-SHARED-EDITS", "NOTE-PARTNER-SHARED"        # row 10 with the attachments 30, 32, 34, and row 11 with 35 to 37
@@ -787,6 +994,17 @@ def test_an_attachment_that_lost_its_note_is_not_a_removal(ledger, primary, chan
     assert primary.scan() == counts(stuck=5) and held(ledger) == before
 
 
+def test_an_attachment_that_lost_its_note_while_the_library_was_away_is_not_a_removal(ledger, primary, elsewhere):
+    primary.start()
+    before = versions(ledger, SHARED)
+    primary.sql(f"UPDATE {OBJ} SET ZNOTE = NULL WHERE Z_PK = 30")
+    away(primary, elsewhere)
+    assert [but_lost(primary.scan()) for _ in range(2)] == [counts(same=14, stuck=6), counts(stuck=6)] and versions(ledger, SHARED) == before
+    assert primary.mark["stuck"][SHARED] == f"attachment IMG-DOWNLOADED: its link to the note does not resolve (since {DAY})"
+    primary.sql(f"UPDATE {OBJ} SET ZNOTE = 10 WHERE Z_PK = 30")
+    assert but_lost(primary.scan()) == counts(same=1, stuck=5) and versions(ledger, SHARED) == before
+
+
 @pytest.mark.parametrize("change, left", [
     (f"DELETE FROM {OBJ} WHERE Z_PK = 30", {"IMG-CLOUD-MISSING": False, "DRAW-RENDERED": False}),
     (f"UPDATE {OBJ} SET ZMARKEDFORDELETION = 1 WHERE Z_PK = 30", {"IMG-DOWNLOADED": True, "IMG-CLOUD-MISSING": False, "DRAW-RENDERED": False}),
@@ -828,6 +1046,16 @@ def test_a_refused_source_is_not_opened(ledger, store, activity, party, decision
     assert waits(store, "not_authorized", UploadError, path=Untouched()).status == 403 and ledger.puts == puts
     del ledger.decisions[(SOURCE, activity, party)]
     assert (store.scan() if existing else store.start()) == counts(new=1) and texts(ledger, note) == (["A", "B"] if existing else ["A"])
+
+
+def test_a_server_without_conditions_stops_the_run_before_the_store_is_opened(ledger, store):
+    note = store.note(10, "Plan", "A")
+    store.start()
+    store.write(10, "B")
+    ledger.old = True
+    waits(store, "不会按条件换书签", path=Untouched())
+    ledger.old = False
+    assert store.scan() == counts(new=1) and texts(ledger, note) == ["A", "B"]
 
 
 def test_one_copy_per_run_and_no_attachment_file(ledger, primary, monkeypatch):

@@ -12,14 +12,15 @@ Declaration
                 the length (`tombstone_deleted_chars`), so `deleted_text_recoverable` is false
   Identity      `ZIDENTIFIER` within the account and the library (`Z_METADATA.Z_UUID`), see streams.py. Title, folder and account name are content
   Modification  the content is compared on every run, so a move, a rename and a return to an earlier text are versions too. Several edits between
-                two scans are seen once, in their last state
+                two scans are seen once, in their last state. If another run changed the bookmark while the store was copied, this copy may be the
+                older one: nothing is sent, and the next run copies again
   Unreadable    a value that cannot be kept as it is sets its note aside, and the others go on. A text or an attachment that the ledger has and
-                this scan cannot read keeps the whole version the ledger has, also when something else in the note is new. If the ledger never had
-                it, the note is sent and says what is unknown. An author hint holds back nothing that can be read: it may never be readable again,
-                and an edit that was seen would be lost with it. What is new is sent and says that the hint is unknown. It is not filled in from
-                the version before, which keeps it in the history. If nothing else is new, nothing is sent and the version with the hint stays the
-                last one. All of these are named in `stuck` and tried again on every run. A hint that the last version does not have and that can be
-                read again is a new version
+                this scan cannot read keeps the whole version the ledger has, also when something else in the note is new or another library was
+                used in between. If the ledger never had it, the note is sent and says what is unknown. An author hint holds back nothing that can
+                be read: it may never be readable again, and an edit that was seen would be lost with it. What is new is sent and says that the hint
+                is unknown. It is not filled in from the version before, which keeps it in the history. If nothing else is new, nothing is sent and
+                the version with the hint stays the last one. All of these are named in `stuck` and tried again on every run. A hint that the last
+                version does not have and that can be read again is a new version
   Deletion      not decided here (#53). A note that a complete listing does not mention stays as it is in the ledger and is named in `missing`
   Time          `t_event_ms`: when the source says the note was modified, or created (`time_source`). `last_written_at`: the newest time inside the
                 body. `t_captured_ms`: the scan, which orders the versions. A date that the text mentions is text
@@ -30,7 +31,8 @@ Declaration
 
 Bookmark  {"notes": {"scan_ms", "notes": {id: [fingerprint without the hints, t_event_ms, [parts the ledger has], fingerprint of each of HINTS]},
           "missing": {id: scan_ms of the first scan without it}, "stuck", "lost", "down"}}, and what streams.py keeps. A part is `body`, `creator`,
-          `replica_users` or `attachment <id>`
+          `replica_users` or `attachment <id>`. A library that is back starts with no notes here. Those it was left with are in `past`, and the
+          ones that were not sent again since then are taken from there
 """
 
 from __future__ import annotations
@@ -46,8 +48,8 @@ from collectors.apple_notes_format import MALFORMED, decode_raw_note_zdata_indep
 from collectors.delivery import INT, NUMBER, PAGE, TEXT, Item, Unknown, deliver, lose, typed, unchanged
 from collectors.drain import NotNow, said
 from collectors.sqlite_snapshot import UNREADABLE, IdentityAmbiguityError, SchemaDriftError, columns, snapshot
-from collectors.streams import Found, open_stream
-from local_helper.client import Client, saved_bookmark, storable
+from collectors.streams import Found, before_reading, open_stream
+from local_helper.client import Client, storable
 
 KIND, STREAM = "apple_notes.note", "notes"
 OBJECTS = "ZICCLOUDSYNCINGOBJECT"
@@ -254,24 +256,27 @@ def _attachment(row: dict) -> dict:
 
 def sync(client: Client, note_store: str | Path, *, source: str, account_id: str, now_ms: int, today: str, page: int = PAGE) -> dict:
     """One scan. Raises NotNow (Pending) when the stream has to wait, UploadError when the ledger refuses."""
-    saved_bookmark(client.exchange([source]), source)       # raises if the source may not be collected, kept or continued: then nothing is opened
+    before = before_reading(client, source, STREAM)         # raises if the source may not be collected, kept or continued: then nothing is opened
     stream = None
     try:
         with snapshot(Path(note_store)) as db:
             found = _found(db, account_id)
-            stream = open_stream(client, source, STREAM, found, today)
-            known, stuck = stream.state.get("notes", {}), dict(stream.state.get("stuck", {}))
+            stream = open_stream(client, source, STREAM, found, today, before=before)
+            # A library that is back is sent from the start again. Until a note is, the ledger has what the library was left with. Oldest scan first
+            scans = sorted((p for p in (*stream.unreached, stream.state) if "scan_ms" in p), key=lambda p: p["scan_ms"])
+            done, stuck = stream.state.get("notes", {}), dict(stream.state.get("stuck", {}))
+            known = {i: entry for p in scans for i, entry in p["notes"].items()}
             notes, unplaced, mentioned = read_notes(db, account_id, known, stuck)
     except UNREADABLE as e:
         why = f"cannot read the note store: {type(e).__name__}: {getattr(e, 'strerror', None) or e}"
         if stream is None:          # which library this is cannot be said either: streams.py writes `down` and raises Pending
             log.warning("cannot read the note store: %s", said(e))
-            stream = open_stream(client, source, STREAM, Found(account_id, None, lambda _: None), today)
+            stream = open_stream(client, source, STREAM, Found(account_id, None, lambda _: None), today, before=before)
         stream.save([], {**stream.state, "down": {"day": today, **stream.state.get("down", {}), "why": why}})
         raise NotNow(f"{STREAM}: {why}") from None
 
     # a clock set back must not put this scan before the last one, also not before the last one of a library that is back
-    scan_ms = max([now_ms, *(p["scan_ms"] + 1 for p in (stream.state, *stream.unreached) if "scan_ms" in p)])
+    scan_ms = max([now_ms, *(p["scan_ms"] + 1 for p in scans)])
     key = client.headers["Authorization"].encode()
     items = [Item(i, None, why) for i, why in sorted(unplaced.items())]
     for row in notes:
@@ -287,14 +292,17 @@ def sync(client: Client, note_store: str | Path, *, source: str, account_id: str
             continue
         unknown |= {part: why for part, why in hints.items() if why}
         parts = {"body", *hints, *(f"attachment {a['id']}" for a in attachments)} - unknown.keys()
-        if item := judge(note_id, record, parts, unknown, row["adrift"], known.get(note_id), key):
+        last = known.get(note_id)
+        if last and note_id not in done and not {*unknown, *row["adrift"]} & set(last[2]):
+            last = None                                     # the library is back, and all that the ledger has of this note can be read: sent again
+        if item := judge(note_id, record, parts, unknown, row["adrift"], last, key):
             items.append(item)
         else:
             stuck.pop(note_id, None)                    # read, and the ledger has this one
 
-    since, tried = stream.state.get("missing", {}), {i.key for i in items}
+    since, tried = scans[-1]["missing"] if scans else {}, {i.key for i in items}
     state = {k: v for k, v in stream.state.items() if k != "down"} | {
-        "scan_ms": scan_ms, "notes": known, "missing": {i: since.get(i, scan_ms) for i in sorted(known.keys() - mentioned)}}
+        "scan_ms": scan_ms, "notes": done, "missing": {i: since.get(i, scan_ms) for i in sorted(known.keys() - mentioned)}}
     for note_id in sorted(stuck.keys() - mentioned - known.keys()):     # never delivered, and not listed any more
         state = lose(state, 1, note_id, stuck[note_id], today)
     state["stuck"] = {i: why for i, why in stuck.items() if i in tried}
