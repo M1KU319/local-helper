@@ -9,9 +9,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 UPSTREAM_REPO = "https://github.com/chronicle-app/chronicle"
 PINNED_COMMIT = "6caefe2734d561217a746235a9d395fad7429a33"
@@ -41,7 +41,7 @@ LOSS_REASONS: dict[str, str] = {
     "filtered_at_extractor": "Row dropped by Extractor SQL WHERE clause, inner join, or post-read filter",
     "filtered_at_transformer": "Record dropped by Transformer returning [] or failing schema validation",
     "field_dropped_at_extractor": "Raw database column not selected or discarded before emitting Record.data",
-    "field_dropped_at_transformer": "Extractor Record.data field omitted from Chronicle Schema Action output",
+    "field_dropped_at_transformer": "Extractor Record.data field omitted from Chronicle Schema Action output, or row ID not verifiably equal there",
     "precision_truncated": "Timestamp precision truncated (e.g. microseconds to ms or float seconds to integer seconds)",
     "mutable_field_overwrites_history": "Raw DB stores mutable latest attribute (e.g. urls.title) rather than per-event value",
     "key_collision_at_transformer": "Distinct raw rows map to identical Transformer @key identity tuple",
@@ -106,6 +106,87 @@ def resolve_action_key(action: dict[str, Any]) -> tuple[list[str], list[Any]]:
     return fields, values
 
 
+def record_id_text(value: Any) -> str | None:
+    """Text form of a record ID, or None if the value cannot be one.
+
+    Only non-empty strings and integers are IDs, so 7 and "7" are the same. Null, bools, floats and
+    containers are refused, because str() would make True equal the text "True" and [7] the text "[7]".
+    """
+    if isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool)):
+        return str(value) or None
+    return None
+
+
+def _actions_per_extraction(
+    ids: list[str | None], transformed_by_id: dict[str, list[dict[str, Any]]], occurrences: Sequence[dict[str, Any]]
+) -> list[list[dict[str, Any]]] | None:
+    """Actions of each extraction by index, or None if the runner's occurrences contradict the other inputs."""
+
+    def as_json(groups: dict[str, list[dict[str, Any]]]) -> str:
+        # JSON text keeps true, 1 and 1.0 apart, while == calls them equal.
+        return json.dumps({text: actions for text, actions in groups.items() if actions}, sort_keys=True)
+
+    if not all(
+        type(occ.get("index")) is int and isinstance(occ.get("id"), str) and isinstance(occ.get("actions"), list)
+        for occ in occurrences
+    ):
+        return None
+    ordered = sorted(occurrences, key=lambda occ: occ["index"])
+    if [occ["index"] for occ in ordered] != list(range(len(ids))):
+        return None
+    if any(rid not in (None, occ["id"]) for rid, occ in zip(ids, ordered, strict=True)):
+        return None
+    regrouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for occ in ordered:
+        regrouped[occ["id"]].extend(occ["actions"])
+    return [occ["actions"] for occ in ordered] if as_json(regrouped) == as_json(transformed_by_id) else None
+
+
+def attribute_actions(
+    extracted_ids: Sequence[Any],
+    transformed_by_id: dict[str, list[dict[str, Any]]],
+    occurrences: Sequence[dict[str, Any]] | None,
+) -> tuple[list[list[dict[str, Any]]] | None, dict[str, str]]:
+    """Say which extraction emitted which actions, as (actions per extraction index, gap per text group).
+
+    `transformed_by_id` groups by text, so extractions 7 and [7] share the group "7". Only `occurrences`
+    (the runner's `transformed_occurrences`) can separate them. If they are missing or contradictory the
+    first value is None, the groups stay as they are, and the gaps name those that cannot be attributed:
+    without occurrences that is every non-empty group as soon as one extraction has an invalid ID, since
+    the group its actions went to is unknown.
+    """
+    ids = [record_id_text(value) for value in extracted_ids]
+    if occurrences is None:
+        invalid = ids.count(None)
+        gap = f"actions_may_belong_to_{invalid}_invalid_id_extractions"
+        return None, {text: gap for text, actions in transformed_by_id.items() if actions and invalid}
+    per_extraction = _actions_per_extraction(ids, transformed_by_id, occurrences)
+    if per_extraction is None:
+        return None, dict.fromkeys({*transformed_by_id, *filter(None, ids)}, "transformed_occurrences_inconsistent")
+    return per_extraction, {}
+
+
+def _check_transformed_identity(
+    raw_id: Any, action: dict[str, Any], candidate_paths: Sequence[str], mapped_paths: Sequence[str] | None
+) -> tuple[bool, dict[str, Any]]:
+    """Compare the ID values an action carries with the raw row's ID.
+
+    Declared paths are the caller's `mapped_paths`, else the `candidate_paths` named in the action's
+    own '@key'. Every declared path must hold the ID, so a null or empty one is an incomplete identity
+    and other paths are ignored. With nothing declared, empty candidates are merely unused, and all
+    non-empty ones must agree, since nothing says which of two conflicting values is the identity.
+
+    Returns (retained, observed values). Null is kept in the latter only at a declared path.
+    """
+    key_fields, _ = resolve_action_key(action)
+    declared = mapped_paths or [path for path in candidate_paths if path in key_fields]
+    observed = {path: _resolve_path_value(action, path) for path in mapped_paths or candidate_paths}
+    values = [observed[path] for path in declared] or [v for v in observed.values() if v not in (None, "")]
+    expected = record_id_text(raw_id)
+    retained = bool(expected) and bool(values) and all(record_id_text(v) == expected for v in values)
+    return retained, {path: v for path, v in observed.items() if v is not None or path in declared}
+
+
 def find_action_key_collisions(
     labeled_actions: list[tuple[str, dict[str, Any]]],
 ) -> list[dict[str, Any]]:
@@ -145,7 +226,8 @@ def group_action_key_collisions(
       - 'action': transformed action dict (key fields resolved via resolve_action_key)
       - 'label': human-readable member identifier
       - optional `scope_field` (default 'profile'): structured scope string or None
-      - optional structured metadata such as 'visit_id' and 'action_index'
+      - optional structured metadata such as 'visit_id' and 'action_index', and for a member whose
+        visit is unknown 'extraction_index' or 'transformed_group' with its 'identity_gap'
 
     Distinguishes:
       - cross_profile_collisions: collision groups spanning >= 2 distinct non-null scopes
@@ -175,7 +257,7 @@ def group_action_key_collisions(
             "label": item["label"],
             scope_field: item.get(scope_field),
         }
-        for meta_key in ("visit_id", "action_index"):
+        for meta_key in ("visit_id", "action_index", "extraction_index", "transformed_group", "identity_gap"):
             if meta_key in item:
                 member[meta_key] = item[meta_key]
         bucket["members"].append(member)
@@ -572,8 +654,10 @@ def compare_three_layers(
     extracted_records: list[dict[str, Any]],
     transformed_by_id: dict[str, list[dict[str, Any]]],
     *,
+    transformed_occurrences: Sequence[dict[str, Any]] | None = None,
     raw_id_key: str = "visit_id",
     extracted_id_key: str = "visit_id",
+    transformed_id_paths: Sequence[str] | None = None,
     skip_classifier: Callable[[dict[str, Any]], str | None] | None = None,
     primary_action_type: str = "ViewAction",
     flag_agent_as_inferred: bool = True,
@@ -587,19 +671,42 @@ def compare_three_layers(
     - Preserves legitimate multiple transformed actions per single visit.
     - Checks actual emitted time fields before flagging precision truncation.
     - Resolves every transformed action's own declared '@key' via resolve_action_key().
+    - Reports the row ID as dropped at the Transformer (once per row) unless every primary action
+      carries an equal value and a repeated extraction has exactly one primary action per occurrence.
+      `transformed_id_paths` names where a source's Transformer puts that ID when it is not the
+      same-named field or a direct/object/result `sourceId`. Values that did not verify are kept in
+      the row's optional `transformer_identity_mismatches`, missing or unattributable evidence in
+      its optional `transformer_identity_gaps`.
+    - Never verifies rows that share one raw ID, and lists and counts their actions only once.
+    - Never matches a raw row or extraction whose ID is invalid (see record_id_text). Such a raw row
+      gets status `unverified`. `transformed_by_id` groups by text, so pass the runner's
+      `transformed_occurrences`, indexed like `extracted_records`, to tell the actions of extraction
+      [7] from those of 7. Without it, one invalid extraction leaves every row with actions unverified.
     """
-    raw_id_order = [str(r[raw_id_key]) for r in raw_rows]
-    raw_id_set = set(raw_id_order)
+    id_candidates = (extracted_id_key, "sourceId", "object.sourceId", "result.sourceId")
+    raw_id_counts = Counter(rid for r in raw_rows if (rid := record_id_text(r[raw_id_key])) is not None)
+    raw_id_set = set(raw_id_counts)
+    extracted_ids = [(rec.get("data") or {}).get(extracted_id_key) for rec in extracted_records]
+    per_extraction, attribution_gaps = attribute_actions(extracted_ids, transformed_by_id, transformed_occurrences)
+    actions_split: dict[str, list[list[dict[str, Any]]]] = defaultdict(list)
+    stray_actions: list[tuple[int, list[dict[str, Any]]]] = []
+    if per_extraction is not None:
+        for ext_index, (value, ext_actions) in enumerate(zip(extracted_ids, per_extraction, strict=True)):
+            if (rid := record_id_text(value)) is not None:
+                actions_split[rid].append(ext_actions)
+            elif ext_actions:
+                stray_actions.append((ext_index, ext_actions))
+        transformed_by_id = {rid: [a for acts in split for a in acts] for rid, split in actions_split.items()}
 
     extracted_by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
     missing_extracted_id_count = 0
     for rec in extracted_records:
         data = rec.get("data") or {}
-        raw_ext_id = data.get(extracted_id_key)
-        if raw_ext_id is None:
+        ext_id = record_id_text(data.get(extracted_id_key))
+        if ext_id is None:
             missing_extracted_id_count += 1
             continue
-        extracted_by_id[str(raw_ext_id)].append(rec)
+        extracted_by_id[ext_id].append(rec)
 
     duplicate_extracted_ids = [
         {"id": rid, "count": len(items)}
@@ -621,6 +728,20 @@ def compare_three_layers(
                 "extracted_count": len(extracted_by_id.get(rid, [])),
                 "transformed_actions": len(u_actions),
                 "transformed_types": [a.get("@type") for a in u_actions],
+                **({"transformer_identity_gaps": [attribution_gaps[rid]]} if rid in attribution_gaps else {}),
+            }
+        )
+    for ext_index, u_actions in stray_actions:
+        unexpected_actions_total += len(u_actions)
+        for act in u_actions:
+            unexpected_action_type_counts[act.get("@type", "unknown")] += 1
+        unexpected_extracted_ids.append(
+            {
+                "id": None,
+                "extraction_index": ext_index,
+                "extracted_count": 1,
+                "transformed_actions": len(u_actions),
+                "transformed_types": [a.get("@type") for a in u_actions],
             }
         )
 
@@ -631,20 +752,42 @@ def compare_three_layers(
 
     matched_actions_total = 0
     matched_action_type_counts: dict[str, int] = defaultdict(int)
+    listed_ids: set[str] = set()
 
     for raw in raw_rows:
-        rid = str(raw[raw_id_key])
+        rid = record_id_text(raw[raw_id_key])
+        if rid is None:
+            # Nothing can be matched to this row, which does not prove that it was dropped.
+            kind = "empty" if raw[raw_id_key] == "" else type(raw[raw_id_key]).__name__
+            per_row.append(
+                {
+                    "id": None,
+                    "status": "unverified",
+                    "raw_url": raw.get("url"),
+                    "extracted": False,
+                    "extracted_count": 0,
+                    "transformed_actions": 0,
+                    "transformed_types": [],
+                    "transformer_identity_gaps": [f"raw_id_invalid_{kind}"],
+                    "losses": [f"field_dropped_at_transformer:{extracted_id_key}"],
+                }
+            )
+            continue
         ext_list = extracted_by_id.get(rid, [])
-        actions = transformed_by_id.get(rid, [])
+        emitted = transformed_by_id.get(rid, [])
+        # Rows sharing one raw ID all face the same emitted actions: list and count those only once.
+        actions = [] if rid in listed_ids else emitted
+        listed_ids.add(rid)
         matched_actions_total += len(actions)
         for act in actions:
             matched_action_type_counts[act.get("@type", "unknown")] += 1
 
         losses: list[str] = []
+        identity_gaps = [attribution_gaps[rid]] if rid in attribution_gaps else []
         if not ext_list:
             reason = (skip_classifier(raw) if skip_classifier else None) or "filtered_at_extractor:unknown"
             losses.append(reason)
-            if actions:
+            if emitted:
                 losses.append("duplicate_or_unexpected_extracted_id:transformed_without_extracted")
             dropped_at_extractor.append(
                 {
@@ -665,6 +808,7 @@ def compare_three_layers(
                     "extracted_count": 0,
                     "transformed_actions": len(actions),
                     "transformed_types": [a.get("@type") for a in actions],
+                    **({"transformer_identity_gaps": identity_gaps} if identity_gaps else {}),
                     "losses": losses,
                 }
             )
@@ -690,33 +834,41 @@ def compare_three_layers(
 
         action_keys: list[dict[str, Any]] = []
         primary_resolved_key: list[Any] | None = None
-        if not actions:
+        identity_mismatches: list[dict[str, Any]] = []
+        if not emitted:
             losses.append("filtered_at_transformer:empty_output")
             dropped_at_transformer.append({"id": rid, "reason": "filtered_at_transformer:empty_output"})
         else:
-            primary = next((a for a in actions if a.get("@type") == primary_action_type), actions[0])
-            nested_source_ids = {
-                str(v)
-                for v in (
-                    primary.get("sourceId"),
-                    (primary.get("object") or {}).get("sourceId") if isinstance(primary.get("object"), dict) else None,
-                    (primary.get("result") or {}).get("sourceId") if isinstance(primary.get("result"), dict) else None,
+            # Other action types never vouch for the ID, even when no primary action was emitted.
+            primaries = [(idx, a) for idx, a in enumerate(emitted) if a.get("@type") == primary_action_type]
+            primary = primaries[0][1] if primaries else emitted[0]
+            if raw_id_counts[rid] > 1:
+                identity_gaps.append(f"raw_id_shared_by_{raw_id_counts[rid]}_rows")
+            # Repeated extractions need one primary action each. Without per-extraction evidence only the
+            # total can be checked; the row keeps its duplicate_count loss either way.
+            split = [sum(a.get("@type") == primary_action_type for a in acts) for acts in actions_split.get(rid, [])]
+            if not primaries or (len(ext_list) > 1 and len(primaries) != len(ext_list)):
+                identity_gaps.append(f"primary_actions_{len(primaries)}_for_extractions_{len(ext_list)}")
+            elif len(ext_list) > 1 and any(n != 1 for n in split):
+                identity_gaps.append(f"primary_actions_split_{'_'.join(map(str, split))}_across_extractions")
+            identity_retained = not identity_gaps
+            for idx, act in primaries if actions else []:
+                retained, observed_ids = _check_transformed_identity(
+                    raw[raw_id_key], act, id_candidates, transformed_id_paths
                 )
-                if v is not None
-            }
-            if (
-                extracted_id_key in ext_data
-                and extracted_id_key not in primary
-                and "sourceId" not in primary
-                and str(ext_data[extracted_id_key]) not in nested_source_ids
-            ):
+                if not retained:
+                    identity_retained = False
+                    if observed_ids:
+                        identity_mismatches.append({"action_index": idx, "observed": observed_ids})
+            if not identity_retained:
                 losses.append(f"field_dropped_at_transformer:{extracted_id_key}")
             if "transition" in ext_data and "transition" not in primary:
                 losses.append("field_dropped_at_transformer:transition")
             if flag_agent_as_inferred and primary.get("agent") is not None:
                 losses.append("hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent")
 
-            _, primary_resolved_key = resolve_action_key(primary)
+            if actions:
+                _, primary_resolved_key = resolve_action_key(primary)
             for idx, act in enumerate(actions):
                 kfields, kvalues = resolve_action_key(act)
                 action_keys.append(
@@ -729,7 +881,7 @@ def compare_three_layers(
                 labeled_actions_for_collision.append((f"{rid}#{idx}:{act.get('@type')}", act))
 
         if extra_loss_analyzer is not None:
-            for extra_loss in extra_loss_analyzer(raw, ext_data, actions):
+            for extra_loss in extra_loss_analyzer(raw, ext_data, emitted):
                 if extra_loss not in losses:
                     losses.append(extra_loss)
 
@@ -748,6 +900,8 @@ def compare_three_layers(
                 "transformed_types": [a.get("@type") for a in actions],
                 "transformer_primary_key": primary_resolved_key,
                 "transformer_action_keys": action_keys,
+                **({"transformer_identity_mismatches": identity_mismatches} if identity_mismatches else {}),
+                **({"transformer_identity_gaps": identity_gaps} if identity_gaps else {}),
                 "losses": losses,
             }
         )

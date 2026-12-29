@@ -46,6 +46,7 @@ def run_baseline_comparison(chronicle_dir: Path, *, allow_unpinned: bool = False
         fixture["raw_rows"],
         extracted_clean,
         smoke["transformed_by_id"],
+        transformed_occurrences=smoke["transformed_occurrences"],
         raw_id_key="visit_id",
         extracted_id_key="visit_id",
         skip_classifier=classify_chrome_skip_reason,
