@@ -576,6 +576,8 @@ def compare_three_layers(
     extracted_id_key: str = "visit_id",
     skip_classifier: Callable[[dict[str, Any]], str | None] | None = None,
     primary_action_type: str = "ViewAction",
+    flag_agent_as_inferred: bool = True,
+    extra_loss_analyzer: Callable[[dict[str, Any], dict[str, Any], list[dict[str, Any]]], list[str]] | None = None,
 ) -> dict[str, Any]:
     """Reconcile Raw DB vs Extractor vs Transformer outputs, row-by-row and field-by-field.
 
@@ -693,11 +695,25 @@ def compare_three_layers(
             dropped_at_transformer.append({"id": rid, "reason": "filtered_at_transformer:empty_output"})
         else:
             primary = next((a for a in actions if a.get("@type") == primary_action_type), actions[0])
-            if extracted_id_key in ext_data and extracted_id_key not in primary and "sourceId" not in primary:
+            nested_source_ids = {
+                str(v)
+                for v in (
+                    primary.get("sourceId"),
+                    (primary.get("object") or {}).get("sourceId") if isinstance(primary.get("object"), dict) else None,
+                    (primary.get("result") or {}).get("sourceId") if isinstance(primary.get("result"), dict) else None,
+                )
+                if v is not None
+            }
+            if (
+                extracted_id_key in ext_data
+                and extracted_id_key not in primary
+                and "sourceId" not in primary
+                and str(ext_data[extracted_id_key]) not in nested_source_ids
+            ):
                 losses.append(f"field_dropped_at_transformer:{extracted_id_key}")
             if "transition" in ext_data and "transition" not in primary:
                 losses.append("field_dropped_at_transformer:transition")
-            if primary.get("agent") is not None:
+            if flag_agent_as_inferred and primary.get("agent") is not None:
                 losses.append("hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent")
 
             _, primary_resolved_key = resolve_action_key(primary)
@@ -711,6 +727,11 @@ def compare_three_layers(
                     }
                 )
                 labeled_actions_for_collision.append((f"{rid}#{idx}:{act.get('@type')}", act))
+
+        if extra_loss_analyzer is not None:
+            for extra_loss in extra_loss_analyzer(raw, ext_data, actions):
+                if extra_loss not in losses:
+                    losses.append(extra_loss)
 
         per_row.append(
             {
