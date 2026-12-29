@@ -153,16 +153,26 @@ struct VoiceRecoveryTests {
         #expect(await c.voiceFile("q1") != nil)
     }
 
-    /// 传块回 400（比如 0 字节的块）：只隔离这一条，发件箱不卡住。
-    @Test func badChunkIsQuarantined() async throws {
+    /// 传块时 Mac 看不懂这个请求（400，App 和 Mac 的版本不一样）、说 App 太旧（426）、没获准采集（403）：都不是录音的毛病。
+    /// 录音留在手机上，不进隔离区，别的类照送；Mac 收得下以后接着传。
+    @Test(arguments: [400, 426, 403]) func aRecordingWaitsWhenTheRequestIsAtFault(status: Int) async throws {
+        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
         let mac = FakeMac(maxChunkBytes: 100_000)
-        await mac.refuseChunks(true)
-        let c = try collector(mac)
-        try adts(c.voice.recordingURL("b1"), seconds: 1)
-        try await c.addVoiceMemo(id: "b1", file: c.voice.recordingURL("b1"), startMs: t0, endMs: t0 + 1000)
+        await mac.refuseChunks(status)
+        let c = try collector(mac, sources: .init(health: health))
+        for id in ["b1", "b2"] {
+            try adts(c.voice.recordingURL(id), seconds: 1)
+            try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
+        }
+        await c.collect(.health)
         await c.upload()
-        #expect(await c.status().memos.first?.state == .quarantined)
-        #expect(try c.outbox.entries().isEmpty)
+        var s = await c.status()
+        #expect(s.memos.count == 2 && s.memos.allSatisfy(\.waiting) && s.quarantined == 0 && s.uploadError != nil)
+        #expect(s.categories[.health]?.pending == 0 && s.categories[.voice]?.pending == 2)
+        await mac.refuseChunks(nil)
+        await c.upload()
+        s = await c.status()
+        #expect(s.memos.allSatisfy { $0.state == .uploaded } && s.pending == 0 && s.uploadError == nil)
     }
 
     /// 正在传的时候删掉：记录不送出去；先记了“送出过”，补一条 gone，Mac 上最后是 gone。

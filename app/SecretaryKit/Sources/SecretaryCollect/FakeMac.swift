@@ -48,10 +48,12 @@ public actor FakeMac: BatchUploader {
     var poisoned: [String: Int] = [:]
     /// 外层正文最多装得下多少字节的记录、多大的一块文件：超过的回外层 413。
     var bodyLimit: Int
+    /// 没获准采集、保留的来源：带着它的一批、它的文件整个回 403，什么都不存。
+    var denied: Set<String> = []
     /// 来过几批（收没收下都算）。
     public private(set) var uploads = 0
-    /// 传块回 400（格式不对）。
-    var badChunks = false
+    /// 传块回这个状态（400：看不懂这个请求；426：App 太旧；403：没获准采集）。
+    var badChunks: Int?
     /// 传块回 500（Mac 那边出错，下次再试）。
     var brokenChunks = false
     /// 和这台“手机”配好对了没有。
@@ -120,9 +122,20 @@ public actor FakeMac: BatchUploader {
         bodyLimit = bytes
     }
 
-    /// 测试用：传块回 400。
-    public func refuseChunks(_ on: Bool) {
-        badChunks = on
+    /// 测试用：这一类不许采集了，或者又许了。
+    public func deny(_ category: CollectCategory, _ on: Bool = true) {
+        if on { denied.insert(category.source) } else { denied.remove(category.source) }
+    }
+
+    private func permitted(_ sources: some Sequence<String>) throws {
+        guard denied.isDisjoint(with: sources) else {
+            throw SecretaryError.api(status: 403, code: "not_authorized", detail: "你没有允许采集、保留这一批里的来源：这一批什么都没存", turn: nil)
+        }
+    }
+
+    /// 测试用：传块回这个状态；nil 是好了。
+    public func refuseChunks(_ status: Int?) {
+        badChunks = status
     }
 
     /// 测试用：没配对 / 配好对了。
@@ -156,12 +169,14 @@ public actor FakeMac: BatchUploader {
             throw SecretaryError.macUnreachable
         }
         puts += 1
+        try permitted([chunk.source])
         if files[sha256] != nil {
             partial[sha256] = nil
             return .exists
         }
         guard chunk.data.count <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
-        guard !badChunks, !chunk.data.isEmpty else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil) }
+        if let status = badChunks { throw SecretaryError.api(status: status, code: "refused", detail: "编的：这一块不收", turn: nil) }
+        guard !chunk.data.isEmpty else { throw SecretaryError.api(status: 400, code: "bad_request", detail: "data 是空的", turn: nil) }
         guard !brokenChunks else { throw SecretaryError.api(status: 500, code: "internal", detail: "编的：Mac 那边出错了", turn: nil) }
         guard chunk.size <= maxFileBytes, chunk.data.count <= maxChunkBytes else {
             throw SecretaryError.api(status: 413, code: "too_large", detail: "文件超过 256 MiB，或一块超过 512 KiB", turn: nil)
@@ -212,6 +227,7 @@ public actor FakeMac: BatchUploader {
         let bytes = records.reduce(records.count - 1) { $0 + $1.count }
         guard bytes <= bodyLimit else { throw SecretaryError.appBug(status: 413) }
         let decoded = try records.map { try JSONDecoder().decode(CollectRecord.self, from: $0) }
+        try permitted(decoded.map(\.source))
         for (i, r) in decoded.enumerated() {
             func refuse(_ why: String) -> SecretaryError { .api(status: 422, code: "bad_batch", detail: "第 \(i + 1) 行：\(why)", turn: nil) }
             if r.kind == rejectKind || poisoned[r.extID] == 422 { throw refuse("编的格式不对") }

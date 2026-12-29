@@ -5,6 +5,7 @@ Every test starts from an archive in which nothing is approved. All data is synt
 from __future__ import annotations
 
 import ast
+import base64
 import json
 import re
 import threading
@@ -25,6 +26,7 @@ from decision_fixture import call, terminal
 from stage5_service import Venue
 from test_close_signed import desk, propose, record  # noqa: F401
 from test_gateway import ask, chat, fakes
+from test_mail_collector import A, B, FakeImap
 from test_secretary import Lh, follow
 from test_screen_descriptions import Clock, FakeModel, run, shot, worker
 from test_screenpipe_collector import FakeScreenpipe, sync
@@ -33,6 +35,7 @@ from test_stage5_mail import NAMES as MAIL_TOOLS, SOURCE as MAIL, put as put_mai
 from test_stage5_replay import FIRST, ORDER, issue, review
 
 from collectors.drain import NotNow
+from collectors.imap_mail import import_dir, sync_mailbox
 from local_helper import archive_tools, authorization, auth, cli, local_tools, mail_tools, tool_api
 from local_helper.agent_tools.host import Host
 from local_helper.authorization import ACCESS, ALLOW, ANALYZE, ANY, COLLECT, DENY, DISCLOSE, HERE, RETAIN, REVOKE, NotAuthorized, Rules
@@ -260,10 +263,67 @@ def test_a_collector_loses_nothing_while_refused(env):
 
 
 def test_a_file_must_say_whose_it_is(env):
+    """A missing source, a token that may not write, a refused source and a file that is too large each have an answer of their own."""
     keep(env, NOTES)
-    raw = b"no source named"
-    assert env.http.put(f"/v1/blobs/sha256:{sha256(raw).hexdigest()}", content=raw, headers=env.w.headers).status_code == 422
+    raw, limit = b"no source named", env.http.app.state.settings.max_blob_bytes
+
+    def put(headers: dict) -> tuple[int, dict]:
+        r = env.http.put(f"/v1/blobs/sha256:{sha256(raw).hexdigest()}", content=raw, headers=headers)
+        return r.status_code, r.json()
+    named = {"Local-Helper-Source": NOTES}
+    try:
+        object.__setattr__(env.http.app.state.settings, "max_blob_bytes", 3)
+        assert put(env.w.headers) == (422, {"detail": [{"type": "missing", "loc": ["header", "Local-Helper-Source"], "msg": "Field required"}]})
+        assert put({**env.r.headers, **named}) == (403, {"detail": "这个令牌没有 write 权限"})
+        assert put({**env.w.headers, **named}) == (413, {"detail": "文件太大"})
+        decide(env, NOTES, RETAIN, effect=DENY)
+        status, body = put({**env.w.headers, **named})
+        assert status == 403 and body["error"] == "not_authorized" and "detail" not in body
+    finally:
+        object.__setattr__(env.http.app.state.settings, "max_blob_bytes", limit)
     assert files(env) == []
+
+
+def test_a_refused_collector_stops_at_once_and_continues_later(env, monkeypatch):
+    """The refusal is about the source, not about one item: it is not tried item by item, and nothing is set aside as broken."""
+    keep(env, SCREEN)
+    sp = FakeScreenpipe()
+    sp.add(1, "2026-12-08T21:01:00+00:00", "Preview", "Plan", "page 1")
+    sync(sp.client(), env.w, {})
+    cursor = env.w.exchange([SCREEN])["sources"][SCREEN]["cursor"]
+    for i in range(2, 60):
+        sp.add(i, f"2026-12-08T21:{i:02}:00+00:00", "Preview", "Plan", f"page {i}")
+    decide(env, SCREEN, RETAIN, effect=DENY)
+    real, answers = env.w.put_batch, []
+
+    def put_batch(*args, **more):
+        try:
+            return real(*args, **more)
+        except UploadError as e:
+            answers.append(e.status)
+            raise
+    monkeypatch.setattr(env.w, "put_batch", put_batch)
+    with pytest.raises(UploadError, match="not_authorized"):
+        sync(sp.client(), env.w, cursor)
+    assert answers == [403, 403]                    # the page, and the note that this table stands still
+    assert env.w.exchange([SCREEN])["sources"][SCREEN]["cursor"] == cursor
+    keep(env, SCREEN)
+    after = sync(sp.client(), env.w, cursor)
+    assert "late" not in after and "lost" not in after
+    assert env.scalar("SELECT count(DISTINCT ext_id) FROM records WHERE kind = 'screen.frame'") == 59
+
+
+def test_refused_mail_stays_in_the_mailbox_and_the_folder(env, tmp_path):
+    imap, boxes, source = FakeImap({1: A, 2: B}), {}, "mail:me@example.com"
+    for i, raw in enumerate((A, B)):
+        (tmp_path / f"{i}.eml").write_bytes(raw)
+    for run in (lambda: sync_mailbox(imap, env.w, source, "INBOX", boxes), lambda: import_dir(env.w, str(tmp_path), source)):
+        with pytest.raises(UploadError, match="not_authorized"):
+            run()
+    assert boxes == {} and files(env) == [] and env.w.exchange([source])["sources"][source] is None
+    keep(env, source)
+    assert sync_mailbox(imap, env.w, source, "INBOX", boxes) == 2 and boxes["INBOX"]["last_uid"] == 2 and "stuck" not in boxes["INBOX"]
+    assert import_dir(env.w, str(tmp_path), source) == 0                      # the same two letters
 
 
 # ───────────── Collection alone: no analysis, no access, no disclosure ─────────────
@@ -762,6 +822,9 @@ def test_the_app_uploads_nothing_from_a_refused_source(env, lh):
         with pytest.raises(AppError) as e:
             call()
         assert e.value.status == 403 and e.value.body["error"] == "not_authorized"
+    with pytest.raises(AppError) as e:            # an App from before the upgrade: not 400, 413 or 422, for which it would give the recording up
+        c.call("PUT", f"/v1/blobs/sha256:{sha256(raw).hexdigest()}", {"offset": 0, "size": len(raw), "mime": "audio/aac", "data": base64.b64encode(raw).decode()})
+    assert (e.value.status, e.value.body["error"]) == (426, "upgrade_required")
     held = b"".join((Path(env.ctx.blobs.root) / f).read_bytes() for f in files(env))      # the entry's own records are kept, nothing of this source is
     assert raw not in held and b"voice.memo" not in held and env.scalar("SELECT count(*) FROM records WHERE source_id = 'iphone:voice'") == 0
     assert env.scalar("SELECT count(*) FROM uploads") == 0
@@ -816,6 +879,41 @@ def test_the_command(env, monkeypatch, capsys):
     assert code == 0 and f"{NOTES}\t{COLLECT}\t{HERE}\tallow" in said and f"{NOTES}\t{RETAIN}\t{HERE}\texpired" in said
     assert f"127.0.0.1:9100, {CLOUD}" in said
     assert refused(lambda: env.w.upload([note("n1", "x")])) == [{"source": NOTES, "activity": RETAIN, "party": HERE, "reason": "expired"}]
+
+
+# ───────────── After a restore ─────────────
+
+def test_everything_stays_closed_until_the_restored_decisions_are_checked(env, monkeypatch, capsys):
+    """The steps in docs/authorization.md, "After restoring a backup": close, enter what changed after the backup, open again."""
+    monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: Settings(dsn=DSN)))
+
+    def command(*args: str) -> None:
+        assert cli.main(list(args)) == 0
+    keep(env, NOTES, SCREEN)
+    env.w.upload([note("n1", "blue folder")])
+    env.w.upload([{**note("s1", "green folder"), "source": SCREEN}])
+    reader = device(env, env.r)
+    for s in (NOTES, SCREEN):
+        decide(env, s, ACCESS, reader)
+        decide(env, s, ANALYZE, LAN)
+        decide(env, s, DISCLOSE, LAN)
+
+    def state() -> dict:
+        with env.pool.connection() as conn:
+            rules = authorization.load(conn)
+        return {s: (s in {r["source"] for r in env.r.get("/v1/records")["records"]}, rules.analyzing(s, LAN) is None, rules.leaving(s, LAN) is None, not rules.storing([s]))
+                for s in (NOTES, SCREEN)}
+    everything = (True, True, True, True)
+    assert state() == {NOTES: everything, SCREEN: everything}
+    for a in (ACCESS, ANALYZE, DISCLOSE):
+        command("permission", "deny", "*", a, "*")
+    closed = (False, False, False, True)                                    # collection goes on, nothing is shown, analysed or sent
+    assert state() == {NOTES: closed, SCREEN: closed}
+    command("permission", "revoke", NOTES, ACCESS, reader)                  # withdrawn after the backup was made
+    command("permission", "deny", NOTES, DISCLOSE, "*")
+    for a in (ACCESS, ANALYZE, DISCLOSE):
+        command("permission", "revoke", "*", a, "*")
+    assert state() == {NOTES: (False, False, False, True), SCREEN: everything}
 
 
 # ───────────── Upgrading ─────────────

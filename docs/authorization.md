@@ -125,13 +125,60 @@ The migration keeps what was already working on this Mac and approves nothing el
 
 The assistant's own records are two more sources: `mac:gateway` for conversations and `secretary` for reminders and remembered facts. A model needs `analyze` for both to answer in the App. If it runs on another machine, it also needs `disclose` for both.
 
-Uploading a file now requires the header `Local-Helper-Source`. Upgrade the App, the collectors, and the server together.
+Upgrade the App, the collectors, and the server together. A file must now name its source: the header `Local-Helper-Source` on port 8090, the field `source` from the App. If one side is older, records without files still arrive, and nothing is lost:
+
+| Older side | What happens until it is upgraded |
+|---|---|
+| Collector | uploading a file gives `422`. The bookmark stays before it, and the upgraded collector continues there |
+| App | uploading a recording gives `426`. The recording waits on the phone |
+| Server | it answers `400` to the new App. The recording waits on the phone |
+
+### Going back to the older version
+
+Older code does not know these tables. On an upgraded database it runs without checking any permission, so a source you have denied can be read again. To go back, restore the backup from before the upgrade together with the older version. Decisions and data recorded since then are not in that backup. The App has already deleted from its outbox what the Mac had accepted.
+
+### After restoring a backup
+
+The backup holds the decisions as they were when it was made. A permission you withdrew later is open again, and an address may now lead somewhere else, above all on another Mac. A backup from before this version has no decisions: `local-helper migrate` then keeps every source readable where it was readable before.
+
+Before you start any service, close everything:
+
+```bash
+local-helper permission deny '*' access '*'
+```
+
+```bash
+local-helper permission deny '*' analyze '*'
+```
+
+```bash
+local-helper permission deny '*' disclose '*'
+```
+
+Compare `local-helper permission list` with what you want today. Enter the changes made after the backup, and declare each address again after checking what is behind it. Then open what remains:
+
+```bash
+local-helper permission revoke '*' access '*'
+```
+
+```bash
+local-helper permission revoke '*' analyze '*'
+```
+
+```bash
+local-helper permission revoke '*' disclose '*'
+```
+
+Decisions that name a source or a party apply again as listed. These steps replace an earlier decision for every source and every party (`*` and `*`), so record it again if you want to keep it. If you cannot check something, leave it closed.
 
 ## What a refusal looks like
 
 | Where | Result |
 |---|---|
 | Batch or file upload | `403`, `{"error":"not_authorized","denied":[{"source","activity","party","reason"}]}`. Nothing is stored and the bookmark stays |
+| Collectors | the round stops at the refusal, without trying item by item. After you approve the source, the next round continues at the same bookmark |
+| App | only the refused category waits on the phone, and the App names it. The others are sent |
+| File upload, other reasons | no source named: `422`. File too large: `413`. The token may not write: `403` with `detail` instead of `error` |
 | `/v1/*` reads | the source is missing from results, counts, and freshness. A single record or file: `404` |
 | `/v1/tools` | the source is missing from lists. A direct request: `scope_denied` |
 | Background model work | the source is skipped. The worker's note in `/v1/status` says so |

@@ -99,7 +99,7 @@ struct FakeMacTests {
 
     /// 照真的：0 字节的块不收；文字只答这台设备自己送的。
     @Test func emptyChunksAndOtherDevices() async throws {
-        await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "编的：这个文件格式不对", turn: nil)) {
+        await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "data 是空的", turn: nil)) {
             _ = try await mac.put("s", BlobChunk(source: "iphone:voice", offset: 0, size: 5, mime: VoiceMemo.mime, data: Data()))
         }
         _ = try await mac.upload([CollectRecord(.voice, kind: "voice.memo", extID: "v", tEventMs: 1, tCapturedMs: 1, payload: [:]).line()])

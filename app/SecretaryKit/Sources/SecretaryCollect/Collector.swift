@@ -365,6 +365,8 @@ public actor Collector {
         defer { uploading = false }
         // 这一轮跳过的文件（名字），和第一个出的错。
         var skipped = Set<String>(), trouble: (any Error)?
+        // 没获准采集的类：这一轮不再问它。几类凑成的一批被拒，说不清是哪一类：从那时起一批只装一类。
+        var denied = Set<CollectCategory>(), apart = false
         do {
             // 没配对：不送，也不算“送出去过”（之后在手机上删掉的不补 gone，Mac 那边什么都没有）。配对以后照常送。
             guard try await uploader.paired else { return }
@@ -380,7 +382,7 @@ public actor Collector {
                 try Task.checkCancellation()
                 let all = try outbox.entries().filter { !skipped.contains($0.name) }
                 let voice = voiceOff ? [] : all.filter { $0.category == .voice }
-                let others = all.filter { $0.category != .voice }
+                let others = all.filter { $0.category != .voice && !denied.contains($0.category) }
                 guard !voice.isEmpty || !others.isEmpty else { break }
                 let isVoice = !voice.isEmpty && (voiceTurn || others.isEmpty)
                 voiceTurn = !isVoice
@@ -398,18 +400,26 @@ public actor Collector {
                     }
                 } else {
                     var batch: [Outbox.Entry] = [], bytes = 0
-                    for e in others {
+                    for e in others where !apart || e.category == others[0].category {
                         if !batch.isEmpty, bytes + e.bytes > uploader.maxBatchBytes { break }
                         batch.append(e)
                         bytes += e.bytes
                     }
-                    let kept = try await send(batch)
-                    skipped.formUnion(kept.names)
-                    trouble = trouble ?? kept.error
+                    do {
+                        let kept = try await send(batch)
+                        skipped.formUnion(kept.names)
+                        trouble = trouble ?? kept.error
+                    } catch let error where Self.isDenied(error) {
+                        if batch.contains(where: { $0.category != batch[0].category }) { apart = true } else { denied.insert(batch[0].category) }
+                    }
                 }
                 try save()
             }
             state.uploadError = trouble.map(Self.trouble)
+            if !denied.isEmpty {
+                let titles = CollectCategory.allCases.filter(denied.contains).map(\.title).joined(separator: "、")
+                state.uploadError = ["\(titles)没有获准采集、保留，留在手机上，允许以后接着送。", state.uploadError].compactMap(\.self).joined(separator: " ")
+            }
             try save()
         } catch is CancellationError {
         } catch {
@@ -497,10 +507,20 @@ public actor Collector {
         }
     }
 
-    /// 就是这一条录音的事：Mac 收它时出错、重传了还说没有它的文件、手机上读不出它的文件、清单里没有它。
+    /// 你没有允许采集、保留这个来源：整批什么都没存，和哪一条没关系。
+    private static func isDenied(_ error: any Error) -> Bool {
+        if case SecretaryError.api(status: 403, code: "not_authorized", detail: _, turn: _) = error { true } else { false }
+    }
+
+    /// 传一块时 Mac 看不懂这个请求：多半是 App 和 Mac 的版本不一样，不是录音的毛病。留着，这一轮跳过，下一轮再试。
+    private static func isMalformed(_ error: any Error) -> Bool {
+        if case SecretaryError.api(status: 400, code: _, detail: _, turn: _) = error { true } else { false }
+    }
+
+    /// 就是这一条录音的事：Mac 收它时出错、看不懂、重传了还说没有它的文件、手机上读不出它的文件、清单里没有它。
     private static func isAboutOneRecording(_ error: any Error) -> Bool {
         if case SecretaryError.missingBlobs = error { return true }
-        return isStuck(error) || !(error is SecretaryError)
+        return isStuck(error) || isMalformed(error) || !(error is SecretaryError)
     }
 
     /// 这一轮有没送成的，界面上怎么说。
@@ -731,8 +751,8 @@ public actor Collector {
                 update(memo.sha256) { $0.hashRetried = true }
                 offset = 0
                 continue
-            } catch let error where Self.refusal(error) != nil {
-                // 太大、格式不对：重试也没用，只隔离这一条。
+            } catch let error where Self.refusal(error) != nil && !Self.isMalformed(error) {
+                // 太大：重试也没用，只隔离这一条。
                 try quarantine(memo.id, Self.refusal(error)!)
                 return false
             }

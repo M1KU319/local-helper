@@ -1598,6 +1598,8 @@ class Entrance:
 
     async def do_blob(self, caller: Caller, reply: Reply, body: dict, receive, sha: str) -> None:
         offset, size, mime, data, source = body.get("offset"), body.get("size"), body.get("mime"), body.get("data"), body.get("source")
+        if "source" not in body:        # 不答 400：旧的 App 把 400 当成录音坏了，放进隔离区就不再传
+            raise Api(426, "upgrade_required", "这个 App 太旧，没说文件是哪个来源的：什么都没存，录音留在手机上，App 升级以后接着传")
         if not (set(body) <= {"offset", "size", "mime", "data", "source"} and _str(source) and source.startswith(PHONE) and _int(size, 1, 1 << 62) and _int(offset, 0, 1 << 62)
                 and isinstance(data, str) and (mime is None or (_str(mime) and 0 < len(mime) <= 200))):
             raise Api(400, "bad_request", f"offset、size 是整数，data 是 base64 的字符串，source 是 {PHONE} 开头的来源，mime 不写或是字符串")
