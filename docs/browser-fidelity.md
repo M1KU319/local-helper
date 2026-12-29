@@ -2,7 +2,7 @@
 
 [5.5 设计](5.5.md) · [Chronicle 基线与对照](chronicle-baseline.md) · [上传协议](protocol.md) · [Epic #6](https://github.com/shabi640/local-helper/issues/6) · [Story #39](https://github.com/shabi640/local-helper/issues/39)
 
-本文在 [#38 固定基线](chronicle-baseline.md)（Chronicle `6caefe2734d561217a746235a9d395fad7429a33`）基础上，完成主力浏览器选型，并使用同一套**原库（Raw SQLite）→ Extractor → Transformer**三层对照方法对拟先接入的 **Google Chrome（`@chronicle.app/chrome`）** 进行全面合成库验证，覆盖同秒访问、重定向、旧标题覆写、多配置分离、全量限制、边界时刻、增量代价、跨设备与补采策略。
+本文在 [#38 固定基线](chronicle-baseline.md)（Chronicle `6caefe2734d561217a746235a9d395fad7429a33`；仓库基线提交 `98fb4893b797036e37817b50efde3a3f30d286ee`，对应 PR #103 修订版）基础上，完成主力浏览器选型，并使用 `#38` 共享的**原库（Raw SQLite）→ Extractor → Transformer**三层对照方法与共享辅助函数（`resolve_action_key`、`find_action_key_collisions`、`strip_volatile_extraction_fields`）对拟先接入的 **Google Chrome（`@chronicle.app/chrome`）** 进行全面合成库验证，覆盖同秒访问、重定向、旧标题前后变更对照、多配置全动作主键解析、全量限制、边界时刻、增量代价、跨设备与补采策略。
 
 > **明确未验证范围**：本 Story 仅对 **Chrome** 执行了合成库与三层实测验证。**Safari（`@chronicle.app/safari`）未在本轮执行任何合成库、WAL、`Bookmarks.plist` 或三层实测验证**，下节对 Safari 的对照仅源自 `#38` 对 `6caefe2` 源码的静态核查，作为选型依据；若后续需要接入 Safari，必须另行按 `#38` 方法补齐独立实测。真实用户浏览器配置、登录状态、云端同步历史及生产采集器实现（[#49](https://github.com/shabi640/local-helper/issues/49)–[#51](https://github.com/shabi640/local-helper/issues/51)）亦不在本轮实测范围内。
 
@@ -32,7 +32,7 @@
 | `visit_id` | 合成场景（原库） | Extractor | Transformer | 逐条跳过原因与信息损失 |
 |---|---|---|---|---|
 | `v1` | 正常本地点击（`T+1.000s + 123µs`，`visit_source=NULL`） | 保留（`unix_ms=T+1000`） | `ViewAction` | `123µs` 截断；Extractor 丢 `visit_source`、`visit_duration`；Transformer 丢 `visit_id`、`transition` 并注入当前账号 |
-| `v2` | 同秒访问（`T+2.100s`，`page-a`，`from_visit=1`；其 `urls.title` 后被 `v16` 改为新标题） | 保留（读出新标题 `"Page A (v2 New Title)"`） | `ViewAction` + `NavigateAction` | **可变标题回溯覆写**：原库 `urls.title` 只有最新值，无法还原 `v2` 当时的旧标题；同上字段损失 |
+| `v2` | 同秒访问（`T+2.100s`，`page-a`，`from_visit=1`） | 保留（读出当前 `urls.title`） | `ViewAction` + `NavigateAction` | 仅返回 `urls.title` 当前值（前后改写实测见第 2.1 节）；同上字段损失 |
 | `v3` | 同秒且**同毫秒**不同 URL（`T+2.100s + 400µs`，`page-b`，`from_visit=1`） | 保留（`unix_ms=T+2100`） | `ViewAction` + `NavigateAction` | `400µs` 截断；因 `@key` 含 `object.url`，与 `v2` 不碰撞 |
 | `v4` | 同秒同 URL 不同毫秒（`T+2.650s + 100µs`，`page-b`，`visit_source=1`） | 保留（`unix_ms=T+2650`） | `ViewAction` | `100µs` 截断；`visit_source=1` 丢失；**与 `v5` 在 Transformer `@key` 碰撞** |
 | `v5` | **同 URL 且同毫秒**（`T+2.650s + 750µs`，`page-b`，`visit_source=1`） | 保留（独立 `visit_id=5`） | `ViewAction`（**主键碰撞**） | **`key_collision_at_transformer`**：`v4` 与 `v5` 在原库相差 `650µs` 且 `visit_id` 不同，但截断为同一毫秒后产生完全相同的 `@key = ["ViewAction","chrome","https://example.test/page-b","2025-03-01T12:00:02.650Z"]` |
@@ -46,28 +46,41 @@
 | `v13` | 自动子帧（`core_type=3`） | **跳过** | 0 | `filtered_at_extractor:skipped_core_type_3` |
 | `v14` | 手动子帧（`core_type=4`） | **跳过** | 0 | `filtered_at_extractor:skipped_core_type_4` |
 | `v15` | 地址栏关键字生成访问（`core_type=10`） | **跳过** | 0 | `filtered_at_extractor:skipped_core_type_10` |
-| `v16` | 稍后再次访问 `page-a`（`T+7.000s`） | 保留（`"Page A (v2 New Title)"`） | `ViewAction` | 与 `v2` 共同证实 `urls.title` 只保存最新标题 |
+| `v16` | 稍后再次访问 `page-a`（`T+7.000s`） | 保留（`"Page A (Current Title)"`） | `ViewAction` | 与 `v2` 共用同一 `urls` 行（真实前后变更对照见第 2.1 节） |
 | `v17` | 本地文件页 `file:///synthetic/local-note.html` | **跳过** | 0 | `filtered_at_extractor:non_http_scheme_file` |
 | `v18` | 扩展写入历史（`visit_source=2`） | **跳过** | 0 | `filtered_at_extractor:non_browsed_visit_source_2` |
 | `v19` | 从 Safari 导入的历史（`visit_source=5`） | **跳过** | 0 | `filtered_at_extractor:non_browsed_visit_source_5` |
 
-### 2.1 重定向深度上限与旧表结构实测
+### 2.1 旧标题前后变更实测与未变更对照组
+
+为避免“只看到最终标题”的静态样本局限，对同一合成 `History` 库执行两阶段实时提取：
+
+1. **变更前（Before）**：插入 `url 1`（`https://example.test/mutable-article`，标题 `"Original Title v1"`）与 `v1`，以及对照组 `url 2`（`https://example.test/stable-control`，标题 `"Stable Control Title"`）与 `v2`，执行真实 `6caefe2` `ChromeExtractor` + `ChromeTransformer`：
+   - `v1` 提取与转换结果均为 `"Original Title v1"`；
+   - 对照组 `v2` 提取与转换结果均为 `"Stable Control Title"`。
+2. **变更后（After）**：在同一 SQLite 库上将 `url 1` 的 `urls.title` 更新为 `"Renamed Title v2"` 并追加新访问 `v3`（同时向未修改标题的 `url 2` 追加新访问 `v4`），再次运行真实 `6caefe2` 提取与转换：
+   - **历史访问 `v1` 被回溯覆写**：同一条历史记录 `v1` 的提取与 `ViewAction.object.name` 从 `"Original Title v1"` 变为 `"Renamed Title v2"`（与新访问 `v3` 相同）；
+   - **未变更对照组保持不变**：`v2` 与 `v4` 均稳定返回 `"Stable Control Title"`，证实改写仅由 `urls.title` 可变存储造成，而非对照脚本副作用。
+
+### 2.2 重定向深度上限与旧表结构实测
 
 - **重定向超过 20 跳（`MAX_REDIRECTS = 20`）**：构造 1 条起点 + 22 跳重定向链（`v2..v23`，从落点 `v23` 回溯 21 跳）。实测 Extractor 跳过全部 21 个中间跳，输出 `[23, 1]`，但 `v23` 的 `navigation` 变为 **`null`**（Transformer 仅发 `ViewAction`，`from_url` 和 `followed_url` 全部丢失）。
 - **2022 年前旧版结构（缺少 `visits.opener_visit` 列）**：`ChromeExtractor.setup()` 通过 `PRAGMA table_info(visits)` 检测缺列并回退为 `0 AS opener_visit`，实测可正常读取 `[1]`（但因未声明 `static databases`，若其他必选列变化要到查询阶段才失败）。
 
 ---
 
-## 3. 多配置分离与额外读取边界实测
+## 3. 多配置分离与全动作声明 `@key` 碰撞实测
 
-构造合成 `User Data` 目录，内含 `Local State`、`Default`（当前已登录）、`Profile 1`（已登出，仅留 `google.services.last_gaia_id`，且 `account_info` 中另混有网页登录账号，并与 `Default` 在同一毫秒访问相同 URL）、`Profile 2`（从未登录，无 `Preferences`）和未在 `Local State` 注册的 `System Profile`：
+构造合成 `User Data` 目录，内含 `Local State`、`Default`（当前已登录，3 条访问、4 个 Action）、`Profile 1`（已登出，仅留 `google.services.last_gaia_id`，且 `account_info` 中另混有网页登录账号，3 条访问、4 个 Action）、`Profile 2`（从未登录，无 `Preferences`，1 条访问、1 个 Action）和未在 `Local State` 注册的 `System Profile`。
+
+其中 `Default` 与 `Profile 1` 按最新优先提取顺序为 `[3, 2, 1]`：**首条提取记录 `v3` 在两配置中为不同 URL（互不碰撞）**，而**第二条提取记录 `v2`（首行之后）**在两配置中均从 `v1` 点击跳转至同一 URL 且落在同一毫秒（`2025-03-01T13:00:20.000Z`），各产生 `ViewAction` 与 `NavigateAction`。本节复用 `#38` 共享解析器 `resolve_action_key()` 与 `find_action_key_collisions()` 对全部 3 个配置的**全部 9 个 Action** 按其各自声明的 `@key` 逐一解析（不硬编码字段清单，也不只看首行）：
 
 | 检查项 | 实测结果 | 工程结论 |
 |---|---|---|
 | `ChromeLocator` 配置发现 | 仅发现 `Default`、`Profile 1`、`Profile 2`，自动排除 `System Profile` | 依赖上级 `Local State` 的 `profile.info_cache`；若 Local Helper 按 `#49` 由用户显式指定单个配置路径，无需扫描其他配置 |
 | 已登出配置账号归因（`Profile 1`） | `sync.gaia_id=""` 时回退 `google.services.last_gaia_id`，将全部访问标为 `old.synced@example.test`（正确忽略仅网页登录的 `guest.web@example.test`） | **账号归因不可证明历史访问者**：登出后或换号后的本地访问仍会被归给 `last_gaia_id`；不能把 `Preferences` 当作每条历史访问的权威账号证据 |
 | 未登录配置（`Profile 2`） | `account = null`，Transformer 省略 `agent` | 符合“未知即不猜”原则 |
-| **跨配置主键碰撞** | `Default:visit#1` 与 `Profile 1:visit#1` 在 `Extractor.data` 和 `Transformer.@key` 中均**不含 `profile`**，两者折叠为同一主键 `["ViewAction","chrome","https://example.test/shared","2025-03-01T13:00:00.000Z"]` | Local Helper 必须按用户选定配置隔离 `source`（如 `mac:chrome:<profile_id>`），禁止跨配置混用主键 |
+| **首行之后的全动作跨配置主键碰撞** | 首行 `v3` 键互不冲突；但在第 2 条记录 `v2` 处，`Default` 与 `Profile 1` 均不含 `profile` 字段，导致 **`ViewAction` 与 `NavigateAction` 共 2 处真实主键碰撞**（`["ViewAction","chrome","https://example.test/shared-after-first","2025-03-01T13:00:20.000Z"]` 与 `["NavigateAction","chrome","https://example.test/shared-after-first","2025-03-01T13:00:20.000Z"]`） | 在合成升级对照测试中，向每个 Action 声明的 `@key` 加入 `profile` 后，共享解析器判定碰撞数归零（0 次碰撞），证明冲突确由 `6caefe2` 缺少配置维度引起；Local Helper 必须按用户选定配置隔离 `source`（如 `mac:chrome:<profile_id>`） |
 | 凭据与无关文件隔离 | 仅读取 `History`、`Preferences`（及定位器读 `Local State`），未触碰 `Cookies`、`Login Data`、`Web Data` | Local Helper 采集器应默认**不读取 `Preferences` 或 `Local State`**（除非用户显式在配置选择阶段授权），更严禁读取密码或登录态 |
 
 ---
@@ -93,17 +106,17 @@
 
 在 `6caefe2` 中，`ChromeExtractor.newestFirst = true` 与 `keyOf()` 仅作声明，**尚无停止分页游标**；每次运行都先执行全文件复制（`copyHistory()` 使用 `COPYFILE_FICLONE`），再按 `WHERE ... ORDER BY visits.visit_time DESC` 扫描。
 
-本机（APFS，Node `v26.14.0`）对 10,000 条合成库实测结果（单次合成基准，随磁盘与真实库体积变化）：
+本机（APFS，Node `v26.14.0`，基于修正后的 `#103` 基线 `98fb4893` 复跑）对 10,000 条合成库实测结果（单次合成基准，随磁盘与真实库体积变化）：
 
 | 模式 | 数据库大小 | 扫描行数 | `setup`（含复制） | `extract` 查询 | 总耗时 |
 |---|---:|---:|---:|---:|---:|
-| 有 `visits_time_index` 全量（`limit: 0`） | 700 KB | 10,000 | 1.78 ms | 29.31 ms | 31.85 ms |
-| 有 `visits_time_index` 近 1 天增量（`since`） | 700 KB | 112 | 4.24 ms | 0.38 ms | 4.90 ms |
-| 无 `visits_time_index` 全量（`limit: 0`） | 401 KB | 10,000 | 4.86 ms | 29.27 ms | 34.43 ms |
-| 无 `visits_time_index` 近 1 天增量（`since`） | 401 KB | 112 | 1.83 ms | 1.92 ms | 4.10 ms |
+| 有 `visits_time_index` 全量（`limit: 0`） | 700 KB | 10,000 | 1.57 ms | 21.15 ms | 22.99 ms |
+| 有 `visits_time_index` 近 1 天增量（`since`） | 700 KB | 112 | 1.74 ms | 0.32 ms | 2.22 ms |
+| 无 `visits_time_index` 全量（`limit: 0`） | 401 KB | 10,000 | 2.19 ms | 20.67 ms | 23.35 ms |
+| 无 `visits_time_index` 近 1 天增量（`since`） | 401 KB | 112 | 2.28 ms | 0.91 ms | 3.55 ms |
 
 结论：
-- 在 APFS 上 `COPYFILE_FICLONE` 为写时复制几乎零拷贝代价，配合 Chrome 原生 `visits_time_index` 时 1 天增量查询耗时 `< 1 ms`（较全量快约 77 倍）；
+- 在 APFS 上 `COPYFILE_FICLONE` 为写时复制几乎零拷贝代价，配合 Chrome 原生 `visits_time_index` 时 1 天增量查询耗时 `< 1 ms`（较全量快约 66 倍）；
 - 但在非 CoW 文件系统上每次复制整份 `History` 随文件体积线性增长（例如 50 MB 历史库每次全量复制约数十毫秒至百毫秒级），因此轮询间隔应保持合理（如分钟级）而非秒级，且每次仅对用户显式授权的单个配置执行。
 
 ---
@@ -140,10 +153,10 @@
 ### 7.1 可复现命令
 
 ```bash
-# 1. 纯离线验证（校验合成夹具、脱敏实测 JSON 与本文结论一致）
+# 1. 纯离线验证（未设置 CHRONICLE_DIR 时实时用例显式报 SKIPPED）
 PYTHONPATH=. .venv/bin/python -m pytest --noconftest -v tests/test_chronicle_baseline.py tests/test_browser_fidelity.py
 
-# 2. 连接已构建的 Chronicle 6caefe2 检出实时复现全部 Chrome 保真度用例
+# 2. 连接已构建的 Chronicle 6caefe2 检出实时复现全部 #38 与 #39 用例
 CHRONICLE_DIR=/path/to/chronicle-6caefe2 PYTHONPATH=. \
   .venv/bin/python -m pytest --noconftest -v tests/test_chronicle_baseline.py tests/test_browser_fidelity.py
 

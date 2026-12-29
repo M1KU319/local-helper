@@ -396,6 +396,30 @@ async function main() {
       chronicleDir,
       join(fixtureRoot, 'primary', 'History')
     );
+
+    // Before/after title history experiment on one SQLite DB + unchanged-title control
+    let titleHistory = null;
+    const titleHistoryPath = join(fixtureRoot, 'title_history', 'History');
+    if (existsSync(titleHistoryPath)) {
+      const before = await runChromeThreeLayer(chronicleDir, titleHistoryPath);
+      const tdb = new DatabaseSync(titleHistoryPath);
+      const BASE_MS = 1_740_830_400_000;
+      const CHROME_OFFSET_MS = 11_644_473_600_000;
+      const toChromeUs = ms => (ms + CHROME_OFFSET_MS) * 1000;
+      const NORMAL = 0x30_00_00_00; // LINK | CHAIN_START | CHAIN_END
+      tdb.exec(`
+        UPDATE urls SET title = 'Renamed Title v2', visit_count = 2, last_visit_time = ${toChromeUs(BASE_MS + 60_000)} WHERE id = 1;
+        UPDATE urls SET visit_count = 2, last_visit_time = ${toChromeUs(BASE_MS + 61_000)} WHERE id = 2;
+        INSERT INTO visits (id, url, visit_time, from_visit, opener_visit, transition, visit_duration)
+        VALUES
+          (3, 1, ${toChromeUs(BASE_MS + 60_000)}, 0, 0, ${NORMAL}, 6000000),
+          (4, 2, ${toChromeUs(BASE_MS + 61_000)}, 0, 0, ${NORMAL}, 4000000);
+      `);
+      tdb.close();
+      const after = await runChromeThreeLayer(chronicleDir, titleHistoryPath);
+      titleHistory = { before, after };
+    }
+
     const redirectLimit = await runChromeThreeLayer(
       chronicleDir,
       join(fixtureRoot, 'redirect_limit', 'History')
@@ -499,6 +523,7 @@ async function main() {
           upstream_commit: actualCommit,
           node_version: process.version,
           primary,
+          title_history: titleHistory,
           redirect_limit: redirectLimit,
           legacy_pre2022: legacyPre2022,
           multi_profile: {

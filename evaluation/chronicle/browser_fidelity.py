@@ -2,13 +2,16 @@
 
 Evaluates Chrome (@chronicle.app/chrome at 6caefe2) across:
   1. 19-row primary fidelity fixture (same-second/same-ms collisions, 3-hop redirect,
-     form submit, opener_visit, back/forward, synced visit_source=0, mutable urls.title,
-     untitled page, and all 8 Extractor skip filters)
-  2. Redirect depth cap (MAX_REDIRECTS=20) & pre-2022 legacy schema (no opener_visit)
-  3. Multi-profile separation (Default, signed-out Profile 1 with last_gaia_id,
-     never-signed-in Profile 2, System Profile exclusion, cross-profile @key collision)
-  4. Strict since/until boundary timestamps, sub-ms boundary asymmetry, and limit caps
-  5. 10,000-visit 90-day scale & incremental scan cost (indexed vs unindexed)
+     form submit, opener_visit, back/forward, synced visit_source=0, untitled page,
+     and all 8 Extractor skip filters)
+  2. Before/after mutable title history experiment (extract initial title -> update
+     urls.title & append later visit -> re-extract) plus unchanged-title control
+  3. Redirect depth cap (MAX_REDIRECTS=20) & pre-2022 legacy schema (no opener_visit)
+  4. Multi-profile separation (Default, signed-out Profile 1 with last_gaia_id,
+     never-signed-in Profile 2, System Profile exclusion, full-action declared @key
+     collision detection across all visits including collisions after the first row)
+  5. Strict since/until boundary timestamps, sub-ms boundary asymmetry, and limit caps
+  6. 10,000-visit 90-day scale & incremental scan cost (indexed vs unindexed)
 
 Safari (@chronicle.app/safari) is explicitly NOT verified by this module.
 
@@ -46,11 +49,17 @@ from .harness import (
     UPSTREAM_REPO,
     classify_chrome_skip_reason,
     compare_three_layers,
+    find_action_key_collisions,
     init_chrome_history_schema,
     read_raw_chrome_visits,
+    resolve_action_key,
     run_live_chronicle,
+    strip_volatile_extraction_fields,
     unix_ms_to_chrome_us,
 )
+
+# Pinned #38 harness revision in this repository (PR #103 corrected head)
+HARNESS_BASELINE_COMMIT = "98fb4893b797036e37817b50efde3a3f30d286ee"
 
 # 2025-03-01T12:00:00.000Z
 BASE_MS = 1_740_830_400_000
@@ -64,17 +73,8 @@ def _write_prefs(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-def _strip_volatile(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = []
-    for rec in records:
-        extraction = dict(rec.get("extraction", {}))
-        extraction.pop("assertedAt", None)
-        out.append({**rec, "extraction": extraction})
-    return out
-
-
 def build_primary_chrome_fixture(profile_dir: Path) -> dict[str, Any]:
-    """Construct the 19-row synthetic Chrome History DB exercising all fidelity edge cases."""
+    """Construct the 19-row synthetic Chrome History DB exercising fidelity & skip edge cases."""
     profile_dir.mkdir(parents=True, exist_ok=True)
     db_path = profile_dir / "History"
     if db_path.exists():
@@ -101,9 +101,7 @@ def build_primary_chrome_fixture(profile_dir: Path) -> dict[str, Any]:
 
     urls = [
         (1, "https://example.test/home", "Home", 1, 0),
-        # Mutable urls.title: v2 originally visited when title was "Page A (Old Title)",
-        # later v16 overwrote urls.title to "Page A (v2 New Title)".
-        (2, "https://example.test/page-a", "Page A (v2 New Title)", 2, 0),
+        (2, "https://example.test/page-a", "Page A (Current Title)", 2, 0),
         (3, "https://example.test/page-b", "Page B", 3, 0),
         (4, "https://example.test/go", "", 1, 0),
         (5, "https://example.test/hop2", "", 1, 0),
@@ -119,17 +117,16 @@ def build_primary_chrome_fixture(profile_dir: Path) -> dict[str, Any]:
         (15, "https://example.test/safari-imported", "Safari Import", 1, 0),
     ]
 
-    # (id, url_id, visit_time_us, from_visit, opener_visit, transition, duration_us, visit_source)
     visits = [
         # v1: normal local visit with sub-ms µs
         (1, 1, unix_ms_to_chrome_us(BASE_MS + 1_000, 123), 0, 0, CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END, 15_000_000, None),
-        # v2: same-second (T+2.100s) visit to page-a (title later overwritten by v16)
+        # v2: same-second (T+2.100s) visit to page-a
         (2, 2, unix_ms_to_chrome_us(BASE_MS + 2_100, 0), 1, 0, CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END, 8_000_000, None),
         # v3: same-second AND same-ms (T+2.100s + 400µs) visit to DIFFERENT url page-b
         (3, 3, unix_ms_to_chrome_us(BASE_MS + 2_100, 400), 1, 0, CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END, 4_000_000, None),
         # v4: same-second (T+2.650s + 100µs) second visit to page-b (different ms from v3)
         (4, 3, unix_ms_to_chrome_us(BASE_MS + 2_650, 100), 0, 0, CORE_TYPED | QUAL_CHAIN_START | QUAL_CHAIN_END | QUAL_FROM_ADDRESS_BAR, 2_000_000, 1),
-        # v5: SAME url (page-b) AND SAME ms (T+2.650s + 750µs) -> Transformer @key COLLISION with v4!
+        # v5: SAME url (page-b) AND SAME ms (T+2.650s + 750µs) -> Transformer @key COLLISION with v4
         (5, 3, unix_ms_to_chrome_us(BASE_MS + 2_650, 750), 0, 0, CORE_TYPED | QUAL_CHAIN_START | QUAL_CHAIN_END | QUAL_FROM_ADDRESS_BAR, 1_500_000, 1),
         # v6 -> v7 -> v8: 3-hop redirect chain from v1 (/home -> /go -> /hop2 -> /final)
         (6, 4, unix_ms_to_chrome_us(BASE_MS + 3_000, 0), 1, 0, CORE_LINK | QUAL_CHAIN_START, 0, None),
@@ -147,7 +144,7 @@ def build_primary_chrome_fixture(profile_dir: Path) -> dict[str, Any]:
         (13, 10, unix_ms_to_chrome_us(BASE_MS + 6_100, 0), 8, 0, CORE_AUTO_SUBFRAME | QUAL_CHAIN_START | QUAL_CHAIN_END, 0, None),
         (14, 11, unix_ms_to_chrome_us(BASE_MS + 6_200, 0), 8, 0, CORE_MANUAL_SUBFRAME | QUAL_CHAIN_START | QUAL_CHAIN_END, 0, None),
         (15, 12, unix_ms_to_chrome_us(BASE_MS + 6_300, 0), 0, 0, CORE_KEYWORD_GENERATED | QUAL_CHAIN_START | QUAL_CHAIN_END, 0, None),
-        # v16: later visit to url_id=2 (demonstrates urls.title mutation overwrites v2's historical title)
+        # v16: later visit to url_id=2
         (16, 2, unix_ms_to_chrome_us(BASE_MS + 7_000, 0), 0, 0, CORE_TYPED | QUAL_CHAIN_START | QUAL_CHAIN_END | QUAL_FROM_ADDRESS_BAR, 11_000_000, None),
         # v17: file:// scheme dropped
         (17, 13, unix_ms_to_chrome_us(BASE_MS + 7_100, 0), 0, 0, CORE_TYPED | QUAL_CHAIN_START | QUAL_CHAIN_END, 0, None),
@@ -180,6 +177,42 @@ def build_primary_chrome_fixture(profile_dir: Path) -> dict[str, Any]:
     return {"history_path": str(db_path), "raw_rows": read_raw_chrome_visits(db_path)}
 
 
+def build_title_history_fixture(profile_dir: Path) -> dict[str, Any]:
+    """Create initial 'before' DB for the before/after title mutation + unchanged control test.
+
+    Phase 1 (before):
+      - url 1 ('https://example.test/mutable-article'): title='Original Title v1', visit 1
+      - url 2 ('https://example.test/stable-control'):  title='Stable Control Title', visit 2
+    Phase 2 (mutated by run_chronicle.mjs on the exact same SQLite file after Phase 1 extract):
+      - url 1 title updated to 'Renamed Title v2', visit 3 appended
+      - url 2 title left untouched ('Stable Control Title'), visit 4 appended
+    """
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    db_path = profile_dir / "History"
+    if db_path.exists():
+        db_path.unlink()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        init_chrome_history_schema(conn, include_opener=True)
+        conn.execute(
+            "INSERT INTO urls (id, url, title, visit_count, typed_count, last_visit_time)"
+            " VALUES (1, 'https://example.test/mutable-article', 'Original Title v1', 1, 0, ?),"
+            "        (2, 'https://example.test/stable-control', 'Stable Control Title', 1, 0, ?)",
+            (unix_ms_to_chrome_us(BASE_MS + 1_000), unix_ms_to_chrome_us(BASE_MS + 2_000)),
+        )
+        trans = CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END
+        conn.execute(
+            "INSERT INTO visits (id, url, visit_time, from_visit, opener_visit, transition, visit_duration)"
+            " VALUES (1, 1, ?, 0, 0, ?, 5000000), (2, 2, ?, 0, 0, ?, 4000000)",
+            (unix_ms_to_chrome_us(BASE_MS + 1_000), trans, unix_ms_to_chrome_us(BASE_MS + 2_000), trans),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"history_path": str(db_path), "before_raw_rows": read_raw_chrome_visits(db_path)}
+
+
 def build_redirect_limit_fixture(profile_dir: Path) -> dict[str, Any]:
     """Construct a 22-hop redirect chain (exceeds ChromeExtractor MAX_REDIRECTS=20)."""
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -190,7 +223,6 @@ def build_redirect_limit_fixture(profile_dir: Path) -> dict[str, Any]:
     conn = sqlite3.connect(db_path)
     try:
         init_chrome_history_schema(conn, include_opener=True)
-        # Visit 1: origin page; Visits 2..23: 22-hop redirect chain (21 hops from v23 back to v2)
         conn.execute(
             "INSERT INTO urls (id, url, title, last_visit_time) VALUES (1, 'https://example.test/origin', 'Origin', ?)",
             (unix_ms_to_chrome_us(BASE_MS),),
@@ -247,7 +279,15 @@ def build_legacy_pre2022_fixture(profile_dir: Path) -> dict[str, Any]:
 
 
 def build_multi_profile_fixture(user_data_dir: Path) -> dict[str, Any]:
-    """Construct a synthetic Chrome User Data dir with Default, Profile 1, Profile 2, and System Profile."""
+    """Construct a synthetic Chrome User Data dir testing discovery, accounts, and all-row @key checks.
+
+    Each of Default and Profile 1 has 3 visits (extracted newest-first: v3, v2, v1):
+      - First extracted row (v3) is DISTINCT across profiles (no first-row collision).
+      - Second extracted row (v2, AFTER the first row) hits the exact same URL and millisecond
+        in both Default and Profile 1, linked from v1 so BOTH ViewAction AND NavigateAction collide.
+      - Third extracted row (v1) is distinct across profiles.
+    Profile 2 has no Preferences (omits agent). System Profile is absent from Local State (skipped).
+    """
     user_data_dir.mkdir(parents=True, exist_ok=True)
     _write_prefs(
         user_data_dir / "Local State",
@@ -262,9 +302,13 @@ def build_multi_profile_fixture(user_data_dir: Path) -> dict[str, Any]:
         },
     )
 
-    shared_ms = BASE_MS + 3_600_000  # 2025-03-01T13:00:00.000Z
+    t0 = BASE_MS + 3_600_000  # 2025-03-01T13:00:00.000Z
 
-    def write_profile_db(folder: str, rows: list[tuple[int, str, str, int]], prefs: dict[str, Any] | None) -> Path:
+    def write_profile_db(
+        folder: str,
+        rows: list[tuple[int, str, str, int, int]],
+        prefs: dict[str, Any] | None,
+    ) -> Path:
         pdir = user_data_dir / folder
         pdir.mkdir(parents=True, exist_ok=True)
         db = pdir / "History"
@@ -273,14 +317,15 @@ def build_multi_profile_fixture(user_data_dir: Path) -> dict[str, Any]:
         conn = sqlite3.connect(db)
         try:
             init_chrome_history_schema(conn, include_opener=True)
-            for idx, (vid, url, title, t_ms) in enumerate(rows, 1):
+            for idx, (vid, url, title, t_ms, from_vid) in enumerate(rows, 1):
                 conn.execute(
                     "INSERT INTO urls (id, url, title, last_visit_time) VALUES (?, ?, ?, ?)",
                     (idx, url, title, unix_ms_to_chrome_us(t_ms)),
                 )
                 conn.execute(
-                    "INSERT INTO visits (id, url, visit_time, from_visit, opener_visit, transition) VALUES (?, ?, ?, 0, 0, ?)",
-                    (vid, idx, unix_ms_to_chrome_us(t_ms), CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END),
+                    "INSERT INTO visits (id, url, visit_time, from_visit, opener_visit, transition)"
+                    " VALUES (?, ?, ?, ?, 0, ?)",
+                    (vid, idx, unix_ms_to_chrome_us(t_ms), from_vid, CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END),
                 )
             conn.commit()
         finally:
@@ -291,7 +336,11 @@ def build_multi_profile_fixture(user_data_dir: Path) -> dict[str, Any]:
 
     write_profile_db(
         "Default",
-        [(1, "https://example.test/shared", "Shared Doc", shared_ms)],
+        [
+            (1, "https://example.test/origin-default", "Default Origin", t0 + 10_000, 0),
+            (2, "https://example.test/shared-after-first", "Shared Doc", t0 + 20_000, 1),
+            (3, "https://example.test/default-newest", "Default Newest", t0 + 30_000, 0),
+        ],
         {
             "sync": {"gaia_id": "gaia-work-1"},
             "account_info": [
@@ -301,9 +350,12 @@ def build_multi_profile_fixture(user_data_dir: Path) -> dict[str, Any]:
     )
     write_profile_db(
         "Profile 1",
-        [(1, "https://example.test/shared", "Shared Doc", shared_ms)],
+        [
+            (1, "https://example.test/origin-profile1", "Profile 1 Origin", t0 + 11_000, 0),
+            (2, "https://example.test/shared-after-first", "Shared Doc", t0 + 20_000, 1),
+            (3, "https://example.test/profile1-newest", "Profile 1 Newest", t0 + 31_000, 0),
+        ],
         {
-            # Signed out now (sync.gaia_id empty), falls back to last_gaia_id!
             "sync": {"gaia_id": ""},
             "google": {"services": {"last_gaia_id": "gaia-old-synced"}},
             "account_info": [
@@ -314,16 +366,64 @@ def build_multi_profile_fixture(user_data_dir: Path) -> dict[str, Any]:
     )
     write_profile_db(
         "Profile 2",
-        [(1, "https://example.test/local-profile", "Local Profile Page", shared_ms + 1_000)],
+        [(1, "https://example.test/local-profile", "Local Profile Page", t0 + 25_000, 0)],
         None,
     )
-    # System Profile exists on disk but is absent from Local State info_cache -> ChromeLocator skips it
     write_profile_db(
         "System Profile",
-        [(1, "https://example.test/system", "System", shared_ms + 2_000)],
+        [(1, "https://example.test/system", "System", t0 + 26_000, 0)],
         None,
     )
     return {"user_data_dir": str(user_data_dir)}
+
+
+def analyze_cross_profile_actions(profiles_live: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Resolve EVERY relevant action's own declared '@key' across ALL profiles using #38's helpers."""
+    profile_summaries: dict[str, Any] = {}
+    all_labeled_actions: list[tuple[str, dict[str, Any]]] = []
+
+    for pname in sorted(profiles_live):
+        pdata = profiles_live[pname]
+        recs = strip_volatile_extraction_fields(pdata["extracted"])
+        extracted_order = [r["data"]["visit_id"] for r in recs]
+        actions_summary: list[dict[str, Any]] = []
+        any_profile_in_data = any("profile" in r["data"] for r in recs)
+        any_profile_in_key = False
+
+        for rec in recs:
+            vid = str(rec["data"]["visit_id"])
+            for idx, act in enumerate(pdata["transformed_by_id"].get(vid, [])):
+                kfields, kvalues = resolve_action_key(act)
+                if any("profile" in f for f in kfields):
+                    any_profile_in_key = True
+                label = f"{pname}:visit#{vid}#{idx}:{act.get('@type')}"
+                all_labeled_actions.append((label, act))
+                actions_summary.append(
+                    {
+                        "visit_id": rec["data"]["visit_id"],
+                        "action_type": act.get("@type"),
+                        "key_fields": kfields,
+                        "resolved_key": kvalues,
+                        "agent_handle": (act.get("agent") or {}).get("handle"),
+                    }
+                )
+
+        profile_summaries[pname] = {
+            "extracted_count": len(recs),
+            "extracted_order_visit_ids": extracted_order,
+            "account_context": recs[0]["context"].get("account") if recs else None,
+            "transformer_agent_handle": actions_summary[0]["agent_handle"] if actions_summary else None,
+            "profile_in_record_data": any_profile_in_data,
+            "profile_in_declared_transformer_key": any_profile_in_key,
+            "actions": actions_summary,
+        }
+
+    collisions = find_action_key_collisions(all_labeled_actions)
+    return {
+        "profiles": profile_summaries,
+        "total_actions_checked": len(all_labeled_actions),
+        "cross_profile_transformer_collisions": collisions,
+    }
 
 
 def build_boundary_fixture(profile_dir: Path) -> dict[str, Any]:
@@ -334,15 +434,10 @@ def build_boundary_fixture(profile_dir: Path) -> dict[str, Any]:
         db_path.unlink()
 
     visits = [
-        # b1: exact since (0µs) -> excluded by strict >
         (1, "https://example.test/b1-exact-since", unix_ms_to_chrome_us(BOUNDARY_SINCE_MS, 0)),
-        # b2: since + 500µs -> INCLUDED by SQL (> in µs), yet unix_ms truncates back to BOUNDARY_SINCE_MS!
         (2, "https://example.test/b2-since-plus-500us", unix_ms_to_chrome_us(BOUNDARY_SINCE_MS, 500)),
-        # b3: midpoint
         (3, "https://example.test/b3-midpoint", unix_ms_to_chrome_us(BOUNDARY_SINCE_MS + 5_000, 0)),
-        # b4: until - 1ms + 900µs -> included
         (4, "https://example.test/b4-before-until", unix_ms_to_chrome_us(BOUNDARY_UNTIL_MS - 1, 900)),
-        # b5: exact until (0µs) -> excluded by strict <
         (5, "https://example.test/b5-exact-until", unix_ms_to_chrome_us(BOUNDARY_UNTIL_MS, 0)),
     ]
 
@@ -373,7 +468,7 @@ def build_scale_fixture(profile_dir: Path, *, count: int = 10_000, create_index:
 
     ninety_days_ms = 90 * 86_400_000
     start_ms = BASE_MS - ninety_days_ms
-    step_ms = ninety_days_ms // count  # 777,600 ms (~12.96 min)
+    step_ms = ninety_days_ms // count
     trans = CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END
 
     conn = sqlite3.connect(db_path)
@@ -410,6 +505,20 @@ def build_scale_fixture(profile_dir: Path, *, count: int = 10_000, create_index:
     }
 
 
+def _summarize_title_phase(phase: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    recs = strip_volatile_extraction_fields(phase["extracted"])
+    out: dict[str, dict[str, Any]] = {}
+    for rec in recs:
+        vid = str(rec["data"]["visit_id"])
+        view = next(a for a in phase["transformed_by_id"][vid] if a.get("@type") == "ViewAction")
+        out[vid] = {
+            "url": rec["data"]["url"],
+            "extracted_title": rec["data"]["title"],
+            "transformer_object_name": view.get("object", {}).get("name"),
+        }
+    return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
+
+
 def run_chrome_fidelity_evaluation(
     chronicle_dir: Path,
     *,
@@ -420,6 +529,7 @@ def run_chrome_fidelity_evaluation(
     with tempfile.TemporaryDirectory(prefix="lh-chronicle-39-") as tmp:
         root = Path(tmp)
         primary_fx = build_primary_chrome_fixture(root / "primary")
+        build_title_history_fixture(root / "title_history")
         redirect_fx = build_redirect_limit_fixture(root / "redirect_limit")
         legacy_fx = build_legacy_pre2022_fixture(root / "legacy_pre2022")
         build_multi_profile_fixture(root / "user_data")
@@ -454,8 +564,8 @@ def run_chrome_fidelity_evaluation(
             extra_args=extra,
         )
 
-    # 1. Reconcile 19-row primary fixture
-    primary_ext = _strip_volatile(live["primary"]["extracted"])
+    # 1. Reconcile 19-row primary fixture using #38 shared helpers
+    primary_ext = strip_volatile_extraction_fields(live["primary"]["extracted"])
     primary_cmp = compare_three_layers(
         primary_fx["raw_rows"],
         primary_ext,
@@ -464,56 +574,42 @@ def run_chrome_fidelity_evaluation(
         extracted_id_key="visit_id",
         skip_classifier=classify_chrome_skip_reason,
     )
-    # Highlight mutable urls.title overwrite on v2 and v16
-    per_row_by_id = {r["id"]: r for r in primary_cmp["per_row"]}
-    mutable_title_evidence = {
-        "url": "https://example.test/page-a",
-        "earlier_visit_id": "2",
-        "later_visit_id": "16",
-        "earlier_extracted_title": per_row_by_id["2"]["extracted_title"],
-        "later_extracted_title": per_row_by_id["16"]["extracted_title"],
-        "historical_title_overwritten": (
-            per_row_by_id["2"]["extracted_title"] == per_row_by_id["16"]["extracted_title"]
+
+    # 2. Before/after title mutation + unchanged-title control
+    th_before = _summarize_title_phase(live["title_history"]["before"])
+    th_after = _summarize_title_phase(live["title_history"]["after"])
+    title_history_evidence = {
+        "before_mutation": th_before,
+        "after_mutation": th_after,
+        "mutable_visit_1_before_title": th_before["1"]["extracted_title"],
+        "mutable_visit_1_after_title": th_after["1"]["extracted_title"],
+        "mutable_visit_3_after_title": th_after["3"]["extracted_title"],
+        "mutable_visit_1_retroactively_overwritten": (
+            th_before["1"]["extracted_title"] == "Original Title v1"
+            and th_after["1"]["extracted_title"] == "Renamed Title v2"
+        ),
+        "control_visit_2_before_title": th_before["2"]["extracted_title"],
+        "control_visit_2_after_title": th_after["2"]["extracted_title"],
+        "control_visit_4_after_title": th_after["4"]["extracted_title"],
+        "unchanged_control_preserved": (
+            th_before["2"]["extracted_title"] == "Stable Control Title"
+            and th_after["2"]["extracted_title"] == "Stable Control Title"
+            and th_after["4"]["extracted_title"] == "Stable Control Title"
         ),
     }
 
-    # 2. Redirect depth cap (>20 hops) & legacy pre-2022 schema
-    redir_ext = _strip_volatile(live["redirect_limit"]["extracted"])
+    # 3. Redirect depth cap (>20 hops) & legacy pre-2022 schema
+    redir_ext = strip_volatile_extraction_fields(live["redirect_limit"]["extracted"])
     redir_landing = next(r for r in redir_ext if r["data"]["visit_id"] == 23)
-    legacy_ext = _strip_volatile(live["legacy_pre2022"]["extracted"])
+    legacy_ext = strip_volatile_extraction_fields(live["legacy_pre2022"]["extracted"])
 
-    # 3. Multi-profile separation & cross-profile Transformer @key collision
+    # 4. Multi-profile separation & full-action declared @key collision check via #38 helpers
     mp = live["multi_profile"]
-    profile_summaries = {}
-    cross_profile_keys: dict[str, list[str]] = {}
-    for pname, pdata in mp["profiles"].items():
-        recs = _strip_volatile(pdata["extracted"])
-        first_rec = recs[0]
-        first_act = pdata["transformed_by_id"][str(first_rec["data"]["visit_id"])][0]
-        key_tuple = [
-            first_act["@type"],
-            first_act["source"],
-            first_act["object"]["url"],
-            first_act["timestamp"],
-        ]
-        cross_profile_keys.setdefault(json.dumps(key_tuple), []).append(f"{pname}:visit#{first_rec['data']['visit_id']}")
-        profile_summaries[pname] = {
-            "extracted_count": len(recs),
-            "account_context": first_rec["context"].get("account"),
-            "transformer_agent_handle": (first_act.get("agent") or {}).get("handle"),
-            "transformer_view_key": key_tuple,
-            "profile_in_record_data": "profile" in first_rec["data"],
-            "profile_in_transformer_key": any("profile" in k for k in first_act.get("@key", [])),
-        }
-    cross_profile_collisions = [
-        {"transformer_key": json.loads(k), "colliding_profile_visits": v}
-        for k, v in cross_profile_keys.items()
-        if len(v) > 1
-    ]
+    cross_profile = analyze_cross_profile_actions(mp["profiles"])
 
-    # 4. Boundary & limit results
+    # 5. Boundary & limit results
     bl = live["boundary_and_limits"]
-    windowed_ext = _strip_volatile(bl["windowed"]["extracted"])
+    windowed_ext = strip_volatile_extraction_fields(bl["windowed"]["extracted"])
     boundary_summary = {
         "raw_visit_ids": [r["visit_id"] for r in boundary_fx["raw_rows"]],
         "since_iso": bl["since_iso"],
@@ -535,6 +631,7 @@ def run_chrome_fidelity_evaluation(
             "license": PINNED_LICENSE,
             "min_node_version": MIN_NODE_VERSION,
             "verified_node_version": live["node_version"],
+            "harness_baseline_commit": HARNESS_BASELINE_COMMIT,
         },
         "selection": {
             "evaluated_primary_browser": "chrome",
@@ -547,8 +644,8 @@ def run_chrome_fidelity_evaluation(
             "determine_count": live["primary"]["determine_count"],
             "survey": live["primary"]["survey"],
             "comparison": primary_cmp,
-            "mutable_title_evidence": mutable_title_evidence,
         },
+        "title_history_before_after": title_history_evidence,
         "redirect_depth_and_legacy_schema": {
             "chain_raw_rows": len(redirect_fx["raw_rows"]),
             "chain_extracted_ids": [r["data"]["visit_id"] for r in redir_ext],
@@ -564,8 +661,7 @@ def run_chrome_fidelity_evaluation(
             "system_profile_excluded_by_locator": all(
                 p["profile"] != "System Profile" for p in mp["located"]
             ),
-            "profiles": profile_summaries,
-            "cross_profile_transformer_collisions": cross_profile_collisions,
+            **cross_profile,
         },
         "boundary_and_limits": boundary_summary,
         "scale_and_incremental_cost": {
