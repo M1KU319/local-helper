@@ -9,11 +9,13 @@ Declaration
   Backfill      the cards that exist now; earlier states and earlier deletions cannot be recovered
   Identity      the path inside the folder without `.json`, made of the address book's own ids. It outlives an erasure,
                 so a folder named after people would need another identity. A moved card is a deletion and a new card.
-                A file directly in the folder that is named only `.json` has no identity: the run stops until it is renamed
+                A file directly in the folder that is named only `.json` has no identity, nor has one whose path is not
+                storable, such as a name that is not UTF-8: the run stops until it is renamed
   Modification  a card with other content is a new version. The content itself is compared: a file can change and keep its
                 size and modification time. Changes between two scans are seen once, in their last state
   Deletion      a card missing from a complete listing was deleted
-  Time          `updated_at` in the card is the event time; the time of the scan orders the versions
+  Time          `updated_at` in the card is the event time; the time of the scan orders the versions. If it is written more than
+                once, none of the times is used: the card waits in `stuck`, and a deletion carries the last time that was read
   Cost          one listing and every card in full on every run, changed or not; only cards with other content are sent
   Upstream      Example Contacts export 3 (invented)
 
@@ -42,6 +44,7 @@ from local_helper.client import MAX_PAYLOAD_BYTES, Client, UploadError, payload_
 SOURCE, KIND, STREAM = "mac:example-contacts", "contact", "cards"
 PAGE = 100          # 100 payloads of at most 512 KiB fit in one 64 MiB batch
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+TWICE = "updated_at is written more than once"
 
 
 def scan(folder: str) -> dict[str, Path]:
@@ -58,12 +61,37 @@ def fingerprint(card_id: str, raw: bytes, key: bytes) -> str:
     return hmac.new(key, os.fsencode(card_id) + b"\0" + raw, "sha256").hexdigest()
 
 
+def id_fault(card_id: str) -> str | None:
+    """Why this path cannot name a card, without quoting it. `storable` would give a name with a broken byte the id of another
+    card, whose name has a real \ufffd there, and the server makes up an id for a record that has none."""
+    if not card_id:
+        return "a file is named only .json, so its card has no identity"
+    return "the path of a file is not storable text, so its card has no identity" if storable(card_id) != card_id else None
+
+
+def fields(raw: bytes) -> dict:
+    """The card as it is written. Of a field written twice Python keeps the last value, but no time is more right than another.
+    Here `updated_at` holds all its values, as a tuple, which JSON itself never gives."""
+    written: list[tuple[str, object]] = []
+
+    def keep(pairs: list[tuple[str, object]]) -> dict:
+        written[:] = pairs                                  # the card itself is complete after every object in it
+        return dict(pairs)
+    card = json.loads(raw, object_pairs_hook=keep)
+    times = tuple(x for name, x in written if name == "updated_at")
+    return card | {"updated_at": times} if len(times) > 1 else card
+
+
 def record(card_id: str, raw: bytes, scan_ms: int) -> dict:
-    card = json.loads(raw)
+    if why := id_fault(card_id):
+        raise ValueError(why)
+    card = fields(raw)
+    if isinstance(card["updated_at"], tuple):
+        raise ValueError(TWICE)
     at = datetime.fromisoformat(card["updated_at"])
-    return storable({"source": SOURCE, "kind": KIND, "ext_id": card_id, "t_event_ms": (at - EPOCH) // timedelta(milliseconds=1),
-                     "tz_offset_min": at.utcoffset() // timedelta(minutes=1), "t_captured_ms": scan_ms,
-                     "payload": {"name": card["name"], "phone": card["phone"]}})
+    return {"source": SOURCE, "kind": KIND, "ext_id": card_id, "t_event_ms": (at - EPOCH) // timedelta(milliseconds=1),
+            "tz_offset_min": at.utcoffset() // timedelta(minutes=1), "t_captured_ms": scan_ms,
+            "payload": storable({"name": card["name"], "phone": card["phone"]})}
 
 
 def stop(client: Client, state: dict, why: str, today: str) -> None:
@@ -103,8 +131,8 @@ def sync(client: Client, folder: str, now_ms: int, today: str, replaced: bool = 
         stop(client, state, f"cannot list the folder: {type(e).__name__}", today)
     if root != after or state.get("root", root) != root and not replaced:
         stop(client, state, "this is not the folder read before: a disk is not mounted, or the folder was replaced", today)
-    if "" in found:                                         # the server would make up another identity for each content
-        stop(client, state, "a file is named only .json, so its card has no identity", today)
+    if why := next(filter(None, map(id_fault, sorted(found))), None):       # one card is unknown, so a missing one may be this one
+        stop(client, state, why, today)
     known = state.get("stuck", {})
     cards = {i: entry for i, entry in state.get("cards", {}).items() if i}      # "" from an older bookmark: no deletion can reach it
     scan_ms = max(now_ms, state.get("scan_ms", 0) + 1)      # a clock set back must not put this scan before the last one
@@ -122,7 +150,8 @@ def sync(client: Client, folder: str, now_ms: int, today: str, replaced: bool = 
                 continue
             rec = record(card_id, raw, scan_ms)
         except (OSError, ValueError, KeyError, TypeError) as e:       # listed, so it exists: this one is unreadable, not gone
-            state["stuck"][card_id] = known.get(card_id, f"{type(e).__name__} (since {today})")
+            why = TWICE if e.args == (TWICE,) else type(e).__name__         # another message could quote the card
+            state["stuck"][card_id] = known.get(card_id, f"{why} (since {today})")
         else:
             changes.append((rec, [mark, rec["t_event_ms"]]))
     for card_id in sorted(cards.keys() - found.keys()):

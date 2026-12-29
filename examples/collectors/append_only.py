@@ -6,16 +6,20 @@ Declaration
   Reads         JSONL files, one message per line: id, at, role, text; and `<file>.1` after a rotation
   Permission    read access to the folder that holds them
   Backfill      every line still in the file
-  Identity      `id` in the line. The byte offset is a position, not an identity: it changes when the file is replaced
+  Identity      `id` in the line. The byte offset is a position, not an identity: it changes when the file is replaced.
+                The id is sent as it is or not at all: a line whose id is missing, null, empty, not text, not storable, or
+                written more than once waits in `stuck` under its position
   Modification  a second line with the same `id` and a later `at` is a new version
   Deletion      none: lines that leave with a rotated file were not deleted, so nothing is sent.
                 A line that was added and removed between two runs was never seen
-  Time          `at` carries its own offset
+  Time          `at` carries its own offset. If it is written more than once, none of the times is used: the line waits in `stuck`
   Cost          reads the whole file on every run and sends only the added lines; a changed file is sent again from the start
   Upstream      Example Assistant session log 1 (invented)
 
 Bookmark  {"a.jsonl": {"offset": 812, "before": "5e0c…", "last": "m-9", "stuck": {}, "lost": {…}, "down": {…}}}
   One entry per file. Every complete line before `offset` was accepted, is named in `stuck`, or is counted in `lost`.
+  The key is the file's name. One that is empty or not storable cannot be a key: the run ends with an error before it sends
+  anything, and only that error tells of it, not the status. Rename the file.
   `before` is a fingerprint of all bytes before `offset`. The position counts only while they are unchanged. The same id at
   the same place is no proof: other lines may be new. The key is the device token, of which the server keeps only a hash, so
   nobody can use the bookmark to test guesses about an erased text. With a new token, every file is sent again from the start.
@@ -50,21 +54,58 @@ def lines(f: BinaryIO, offset: int, closed: bool) -> Iterator[tuple[int, bytes]]
         offset += len(line)
 
 
-def line_id(line: bytes) -> str | None:
+def fields(line: bytes) -> dict:
+    """The line as it is written. Of a field written twice Python keeps the last value: `id` a, then xy would be xy. Here `id`
+    and `at` hold all their values, as a tuple, which JSON itself never gives."""
+    written: list[tuple[str, object]] = []
+
+    def keep(pairs: list[tuple[str, object]]) -> dict:
+        written[:] = pairs                                  # the line itself is complete after every object in it
+        return dict(pairs)
+    m = json.loads(line, object_pairs_hook=keep)
+    values = {name: tuple(x for k, x in written if k == name) for name in ("id", "at")}
+    return m | {name: x for name, x in values.items() if len(x) > 1}
+
+
+def line_id(line: bytes) -> object:
     try:
-        return json.loads(line)["id"]
+        return fields(line)["id"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def id_fault(i: object) -> str | None:
+    """Why this cannot name a record, without quoting it. Asked about the id as it was read: `storable` would make x NUL y
+    the id of xy, and the server makes up an id for a record that has none."""
+    if i is None or i == "":
+        return "id is missing, null or empty"
+    if isinstance(i, tuple):
+        return "id is written more than once"
+    if not isinstance(i, str):
+        return f"id is {type(i).__name__}, not text"
+    return "id has a NUL or half a surrogate pair" if storable(i) != i else None
+
+
+def fault(m: dict) -> str | None:
+    return id_fault(m["id"]) or ("at is written more than once" if isinstance(m["at"], tuple) else None)
+
+
+def line_fault(line: bytes) -> str | None:
+    """What is wrong with the id or the time of a line that was refused; None if it is something else."""
+    try:
+        return fault(fields(line))
     except (ValueError, KeyError, TypeError):
         return None
 
 
 def record(line: bytes) -> dict:
-    m = json.loads(line)
-    if not isinstance(m["id"], str) or not m["id"]:
-        raise ValueError("no id")
+    m = fields(line)
+    if why := fault(m):
+        raise ValueError(why)
     at = datetime.fromisoformat(m["at"])
     t = (at - EPOCH) // timedelta(milliseconds=1)
-    return storable({"source": SOURCE, "kind": KIND, "ext_id": m["id"], "t_event_ms": t, "t_captured_ms": t,     # the same on every read
-                     "tz_offset_min": at.utcoffset() // timedelta(minutes=1), "payload": {"role": m["role"], "text": m["text"]}})
+    return {"source": SOURCE, "kind": KIND, "ext_id": m["id"], "t_event_ms": t, "t_captured_ms": t,     # the same on every read
+            "tz_offset_min": at.utcoffset() // timedelta(minutes=1), "payload": storable({"role": m["role"], "text": m["text"]})}
 
 
 def fingerprint(f: BinaryIO, size: int, key: bytes) -> hmac.HMAC:
@@ -126,9 +167,9 @@ def take(f: BinaryIO, state: dict, mark: hmac.HMAC, closed: bool, today: str) ->
         if line.strip():
             try:
                 found.append((at, record(line)))
-                state["last"] = line_id(line)
+                state["last"] = found[-1][1]["ext_id"]
             except (ValueError, KeyError, TypeError) as e:
-                state["stuck"][f"byte {at}"] = f"{type(e).__name__} (since {today})"
+                state["stuck"][f"byte {at}"] = f"{line_fault(line) or type(e).__name__} (since {today})"
     yield found, state
 
 
@@ -157,8 +198,10 @@ def deliver(client: Client, found: list[tuple[int, dict]], cursor: dict, state: 
 
 
 def sync(client: Client, path: str, today: str) -> dict:
-    cursor = saved_bookmark(client.exchange([SOURCE]), SOURCE)      # raises if the source is withheld: that is not a first run
     name, total = Path(path).name, {"new": 0, "same": 0, "refused": 0}
+    if not name or storable(name) != name:                  # not even `down` could be kept under it
+        raise SystemExit("the name of a log file is empty or not storable, so it cannot have a bookmark: rename the file")
+    cursor = saved_bookmark(client.exchange([SOURCE]), SOURCE)      # raises if the source is withheld: that is not a first run
     unread = pages(path, cursor.get(name, {}), client.headers["Authorization"].encode(), today)
     while True:                                             # nothing added is still one batch: the bookmark, no records
         try:
