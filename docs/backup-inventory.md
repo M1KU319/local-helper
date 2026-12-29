@@ -86,6 +86,7 @@ Local Helper 的所有本地状态划分为四类，边界互不重叠：
 > **说明**：`local_helper/projections/registry.py` 中全部 14 个投影器为：`timeseries`、`screen_segments`、`screen_video`、`screen_descriptions`、`screen_summaries`、`voice_transcripts`、`search`、`name_scan`、`events_jsonld`、`events_calendar`、`gateway_codes`、`chat`、`vectors`、`erase_rules`。其中 `erase_rules` 不产生派生表，仅运行文件/擦除收尾和每日只删图任务（依赖 `docs/删除规则.md` 与 A 类擦除队列表）。另：`synonyms` 虽为迁移 `001` 写入的静态种子，但因保留 `schema_migrations` 恢复时 `migrate()` 不会重跑 `001`，故归入第 2.1 节 A 类随主数据保留（迁移 `036` 合计：31 张 A 类 + 19 张 B 类 + 5 张 D 类 = 55 张表；`037` 后不变）。
 
 > **`inputs` 列（迁移 `037`）**：`screen_descriptions` 和 `screen_summaries` 的每一行用它记下写这段文字时用到的记录版本编号、文件指纹和文字位置，与文字同一次写入，不含原文，也不是权限依据（见 [Lineage](lineage.md)）。
+> - **备份的范围**：两种备份都保留这一列的结构，只有全库备份（A + B 类）含其中的内容。`public_visible` 里的视图不含这一列。
 > - **重建的限度**：重放由模型重新写文字，`inputs` 记的是这一次的依据。旧文字和它当时的确切依据无法靠重放找回：模型可能已换，晚到的记录、替换或擦除的文件也会改变输入。要保留它们，须在备份中保留这两张表的数据。
 > - **旧行**：`037` 以前写的行，`inputs` 为空，表示依据未知。恢复 `037` 以前的备份再执行 `local-helper migrate`，也不会补填。
 > - **旧程序**：`037` 以前的程序不能在已升级的库上运行，回退方法见 [Going back](lineage.md#going-back)。
@@ -366,7 +367,7 @@ $$S_{\text{full}} = S_{\text{pg}} + S_{\text{blobs}} + S_{\text{inbox}} + S_{\te
   - 核对所有 C 类密钥均明确与普通备份和校验报告隔离，不含真实路径、真实样本或凭据；
   - 通过仓库边界检查 `scripts/check_boundaries.py --review --guards`。
 - **明确未覆盖项（留待后续 Story）**：
-  - 含迁移 `037` 的备份与恢复尚未演练。本文列入 `037` 只说明归类，不表示 #22、#23 已支持它，须在各自集成时确认；
+  - 含迁移 `037` 的备份尚未在空白库上恢复演练，归 [#23](https://github.com/shabi640/local-helper/issues/23)。备份程序已支持 `037`，对表、视图、函数和触发器的要求与 `036` 相同；编号更高的迁移一律拒绝，须先在 `local_helper/backup.py` 的 `_SCHEMA_ADDITIONS` 登记；
   - 实际受保护备份打包、清单生成、目标端指纹校验与损坏/中断/空间不足演练：归 [#22](https://github.com/shabi640/local-helper/issues/22)；
   - 空白 PostgreSQL 实例真实恢复、确定性索引重建及实测 `RTO-Core` 计时：归 [#23](https://github.com/shabi640/local-helper/issues/23)；
   - 旧备份叠加后续擦除、撤权与目的地变化后的防复活与正常对照组实测：归 [#37](https://github.com/shabi640/local-helper/issues/37)；

@@ -22,6 +22,7 @@ from . import note_error
 
 SOURCE, SAID, STEP, RUN, DOC = "mac:errand", "errand.said", "errand.step", "errand.run", "errand.doc"
 PAGE, NEEDS, VERDICT, CONSULT, REPLY = "errand.page", "errand.needs", "errand.verdict", "errand.ask", "errand.reply"
+PARTS = (SAID, STEP, RUN, VERDICT, CONSULT, REPLY)      # 写进一篇（DOC）的几种
 # 做的这一下是哪一类（kind，关卡认的）。改不回的在前。只用来告诉他，看不出的是 null
 KINDS = {"pay": "付钱", "submit": "提交", "send": "发送", "delete": "删除", "agree": "同意条款", "sign": "签名", "register": "注册", "upload": "上传", "login": "登录", "command": "跑命令"}
 FINAL = ("pay", "submit", "send", "delete", "agree", "sign", "register")      # 做了就改不回的
@@ -181,6 +182,36 @@ def gist(v: dict) -> str:
     return {"办完了": "办完了", "没办完": "没办完，差：" + "；".join(v["missing"]), "等你说交": "填好了，等你说交（" + "；".join(v["why"]) + "）"}.get(v["verdict"], "要你看：" + "；".join(v["missing"] + v["why"]))
 
 
+def _version(k: object) -> bool:
+    """是不是写全了记住的事的一版：[编号, 建的时刻, 改的时刻]。"""
+    return isinstance(k, list) and [type(x) for x in k] == [str, int, int]
+
+
+def _quote(c: dict) -> tuple[str, str, list | None] | None:
+    """cites 里引着记住的一句：（编号，那一句，它自己写着的是哪一版）。两个时刻都没有的说不出哪一版，是 None。关卡把两个时刻一起记（errand/gate.py 的 numbered），
+    只有一个、不是整数的是写坏了：这一处整个读不出来，不照字去猜。"""
+    version = [c.get("id"), c.get("created_ms"), c.get("changed_ms")] if "created_ms" in c or "changed_ms" in c else None
+    return (c["id"], c["line"], version) if isinstance(c.get("id"), str) and isinstance(c.get("line"), str) and (version is None or _version(version)) else None
+
+
+def recalled(r: dict) -> tuple[list[list], list[tuple[str, str, list | None]], set[int], bool]:
+    """这一条是照记住的哪几条写的，只看它自己记着的（lineage.py）：
+      · 宿主给写它的模型看过哪几版（memory_reads：[编号, 建的时刻, 改的时刻]）
+      · 它引着哪几句（cites 里有编号 id 的，_quote）
+      · 它引着总账里的哪几版（cites 里的 seq）
+      · 说全了没有。没记 memory_reads 的、有一项不是这个样子的、模型那时用得了不限范围的命令和读文件的（回话，带 kind 的一步，它停下来问的），都不全。
+    说不说得全，和 consent.py 的 _quoted 是同一条规则，两处一起改（tests/test_lineage.py 比着）。只差一样：cites 里的两个时刻那边不看，字一样的几版都算上。"""
+    kind, p = r["kind"], r["payload"]
+    reads, cites = p.get("memory_reads") if kind in (STEP, CONSULT, VERDICT) else [], p.get("cites") or []
+    whole = isinstance(reads, list) and isinstance(cites, list) and not (kind == REPLY or kind == STEP and "kind" in p or kind == SAID and "asked" in p)
+    reads, cites = (x if isinstance(x, list) else [] for x in (reads, cites))
+    versions = [k for k in reads if _version(k)]
+    quotes = [_quote(c) for c in cites if isinstance(c, dict) and "id" in c]
+    seqs = {c["seq"] for c in cites if isinstance(c, dict) and type(c.get("seq")) is int}
+    named = None not in quotes and all(isinstance(c, dict) and ("found" not in c or type(c.get("seq")) is int) for c in cites)
+    return versions, [q for q in quotes if q], seqs, whole and named and len(versions) == len(reads)
+
+
 def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]]:
     """这几件事各写成一篇：（像一条记录的头，标题，正文）。记录全删了的没有；来源说删了的（gone）、写不出来的不写进去。"""
     return _docs(cur, ids)[0]
@@ -201,7 +232,7 @@ def _docs(cur: Cursor | Connection, ids: list[str]) -> tuple[list[tuple[dict, st
     for r in cur.execute(
             "SELECT * FROM (SELECT DISTINCT ON (kind, ext_id) seq, kind, ext_id, t_event, tz_offset_min, gone, payload FROM records WHERE source_id = %s"
             " AND kind = ANY(%s) AND split_part(ext_id, '/', 1) = ANY(%s) AND erased_by IS NULL ORDER BY kind, ext_id, t_captured DESC, seq DESC) r"
-            " WHERE NOT gone ORDER BY t_event, seq", (SOURCE, [SAID, STEP, RUN, VERDICT, CONSULT, REPLY], sorted(ids))):
+            " WHERE NOT gone ORDER BY t_event, seq", (SOURCE, list(PARTS), sorted(ids))):
         try:
             _write([r])
         except Exception as e:  # noqa: BLE001 —— 只算字，不碰别的：出什么错都是这条的内容不对
@@ -209,7 +240,7 @@ def _docs(cur: Cursor | Connection, ids: list[str]) -> tuple[list[tuple[dict, st
         else:
             by.setdefault(id_of(r["ext_id"]), []).append(r)
     return [({"source_id": SOURCE, "kind": DOC, "ext_id": i, "seq": max(r["seq"] for r in rs), "t_event": rs[0]["t_event"],
-              "seqs": sorted(r["seq"] for r in rs)}, *_write(rs))      # seqs：写进这一篇的每一条（lineage.py）
+              "records": rs}, *_write(rs))      # records：写进这一篇的每一条（lineage.py）
             for i, rs in sorted(by.items())], bad
 
 

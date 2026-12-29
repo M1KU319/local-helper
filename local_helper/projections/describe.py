@@ -35,7 +35,7 @@ from typing import Annotated, Callable, Iterable, Literal
 
 from psycopg import Connection, Cursor
 from psycopg_pool import ConnectionPool
-from pydantic import Field, ValidationError
+from pydantic import AfterValidator, Field, ValidationError
 
 from .. import video
 from ..contracts import Contract
@@ -162,52 +162,63 @@ class Job:
 DESCRIBED, SUMMED = "description", "hour"      # inputs 的 gaps：用到的一段描述、一小时的总结，写它时用了哪几版说不出来（recorded）
 
 
+def _some(span: tuple[int, int]) -> tuple[int, int]:
+    if not 0 <= span[0] < span[1]:
+        raise ValueError("no character lies there")
+    return span
+
+
+Seq = Annotated[int, Field(ge=1, lt=2**63)]                      # 总账里的编号（records.seq）
+Span = Annotated[tuple[int, int], AfterValidator(_some)]         # 原文的第几个字到第几个字，至少一个字。一个字都没给的不写成一截，是一截都没有
+
+
 class Picture(Contract):
-    seq: int
+    seq: Seq
     sha256: str
-    frame: int
-    video: int | None
+    frame: Annotated[int, Field(ge=0, lt=2**31)]                 # screen_frame_video.offset_index，自带的图是 0
+    video: Seq | None
 
 
 class Stored(Contract):
     """一行存着的 inputs 是什么样：inputs() 收的几项，存的时候加上的 at，和有才写的两项。不是这个样子的（少一项、多一项、类型不对）不能用（recorded）。
     memo_prompt：（写有备忘的小时用的是哪一份提示词，给了哪几条备忘）。用了备忘和用了哪几条写在一起，至少一条：说用了，就说得出是哪条。"""
     at: datetime
-    seqs: list[int]
+    seqs: list[Seq]
     images: list[Picture]
-    files: list[tuple[int, str]]
-    cut: list[tuple[int, list[tuple[int, int]]]]
+    files: list[tuple[Seq, str]]
+    cut: list[tuple[Seq, list[Span]]]
     gaps: list[Literal[DESCRIBED, SUMMED]]
-    left_out: list[int] = []                                                             # worker._summarize
-    memo_prompt: tuple[str, Annotated[list[int], Field(min_length=1)]] = ("", [])        # summary.Hour.inputs
+    left_out: list[Seq] = []                                                             # worker._summarize
+    memo_prompt: tuple[str, Annotated[list[Seq], Field(min_length=1)]] = ("", [])        # summary.Hour.inputs
 
 
-def inputs(seqs: Iterable[int], *, images: Iterable[dict] = (), files: Iterable[tuple[int, str]] = (), cut: Iterable[tuple[int, list]] = (),
+def inputs(seqs: Iterable[int], *, images: Iterable[dict] = (), files: Iterable[tuple[int, str]] = (), cut: dict[int, Iterable] | None = None,
            gaps: Iterable[str] = ()) -> dict:
     """模型写一条（描述、总结）是照总账里的哪几版，和写出来的字存在同一行（sql/037，lineage.py 读它）。
     seqs：每一版的编号；images：看了哪几张图（哪一帧、哪个文件、第几帧、在哪个 MP4 段）；files：读了哪几个文件，各挂在哪一条上（图的从 images 来）；
-    cut：没有整份给的，给的是原文的第几个字到第几个字，一个字都没给的是空的；gaps：说不全的是哪一样（DESCRIBED、SUMMED）。空的才是全的。
-    files、cut 里提到的每一版都在 seqs 里，images 的文件都在 files 里：读的时候照这个核对（recorded）。"""
-    images, cut = list(images), sorted(cut)
+    cut：没有整份给的，一版一项，给的是原文的第几个字到第几个字，一个字都没给的是空的；gaps：说不全的是哪一样（DESCRIBED、SUMMED）。空的才是全的。
+    files、cut 里提到的每一版都在 seqs 里，images 的文件都在 files 里，除了 images 都排好、不重复：读的时候照这个核对（recorded）。"""
+    images, cut = list(images), [[n, [list(x) for x in sorted({*map(tuple, spans)})]] for n, spans in sorted((cut or {}).items())]
     files = sorted({*map(tuple, files), *((i["video"] or i["seq"], i["sha256"]) for i in images)})
     return {"seqs": sorted({*seqs, *(n for n, _ in files), *(n for n, _ in cut)}), "images": images, "files": [list(x) for x in files],
-            "cut": [list(x) for x in cut], "gaps": sorted(set(gaps))}
+            "cut": cut, "gaps": sorted(set(gaps))}
 
 
 def recorded(x: dict | None, written: datetime, named: Iterable[int] = (), shown: list[int] | None = None) -> dict | None:
     """一行存着的 inputs（x），能当依据才给；不能的是 None，和没记过一样：说不出来。只在这里判断，lineage.py 和 summary.py 都照它。要都对：
-      · 是 Stored 的样子。
+      · 是 Stored 的样子：编号是总账里会有的，一截是原文里会有的。
       · 和这一行的字是一次写的（at，存的时候写上）。037 以前的程序不认得这一列：它重写一行，留下的 inputs 是上一次的。
-      · 自己对得上：照 inputs() 再收一遍，seqs、files 一个都不多。named、shown 是这一行别的列说的：一定用了哪几版、看了哪几帧的图。
-        有 shown 的是描述：直接照总账写的，没有说不全的（gaps）。
-    对不上的不补：少了看得出来的这一个，就不知道还少了哪几个。哪一处都没提到的那一版少了，这里看不出来。"""
+      · 自己对得上：照 inputs() 再收一遍，一字不差。同一版的 cut 写了两项的，两项说的不一样，不挑一项信。几截叠着的不算对不上：
+        合在一起的几条（summary._together）可以各用了一截。named、shown 是这一行别的列说的：一定用了哪几版、看了哪几帧的图。
+        有 shown 的是描述：直接照总账写的，没有说不全的（gaps）。没有的是总结：没看图。
+    对不上的不补，也不改：少了看得出来的这一个，就不知道还少了哪几个。哪一处都没提到的那一版少了，这里看不出来。"""
     try:
         got = Stored.model_validate_json(json.dumps(x))        # Contract 不转换类型：照 JSON 读，时间才能是字，一对才能是数组
     except ValidationError:
         return None
-    again = inputs([*got.seqs, *named, *got.left_out, *got.memo_prompt[1]], images=x["images"], files=x["files"], cut=x["cut"])
-    whole = again["seqs"] == x["seqs"] and again["files"] == x["files"] and (shown is None or shown == [i.seq for i in got.images] and not got.gaps)
-    return x if got.at == written and whole else None
+    again = inputs([*got.seqs, *named, *got.left_out, *got.memo_prompt[1]], images=x["images"], files=x["files"], cut=dict(x["cut"]), gaps=x["gaps"])
+    pictures = [i.seq for i in got.images] == (shown or []) and all(i.video or i.frame == 0 for i in got.images)
+    return x if got.at == written and again.items() <= x.items() and pictures and (shown is None or not got.gaps) else None
 
 
 _FRAMES = (
@@ -332,7 +343,7 @@ def build(conn: Connection, ctx: Ctx, seg: dict, budget: tuple[int, str] | None 
     given = {f.seq: _given(f.text, new, cap) for f, new in zip(frames, new_lines)}
     return Job(content, [f.seq for f in shown], sum(f.new_chars for f in frames), inputs(
         [*given, *before], images=[{"seq": f.seq, "sha256": f.image[0], "frame": f.image[1], "video": f.video} for f in shown],
-        cut=[*((n, []) for n in before), *((f.seq, given[f.seq]) for f in frames if f.text and given[f.seq] != [[0, len(f.text)]])]))
+        cut={**dict.fromkeys(before, ()), **{f.seq: given[f.seq] for f in frames if f.text and given[f.seq] != [[0, len(f.text)]]}}))
 
 
 # ───────────── 写进库 ─────────────

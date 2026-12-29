@@ -10,6 +10,16 @@
 
 A document is named as in search results: `(source_id, kind, ext_id)`. A record version is `records.seq`. A version never changes, so its number also fixes its content.
 
+Three things look alike and are not the same:
+
+| | What it says | Used as |
+|---|---|---|
+| A record version | this content was read | an input |
+| The record that an index row names | which record to open for this row | an input, except for a day |
+| A citation, such as `f1「ZHANG」` in an errand | this line was quoted, but not always from which version | the version it names, or the one that was given to the model, otherwise a gap |
+
+A day's rows name the record its first hour begins with. If that hour failed, none of its text went into the day. So the inputs of a day come from its `inputs` alone.
+
 Nothing calls this module yet. No route, tool, or command returns a lineage.
 
 ## Where the answer comes from
@@ -20,7 +30,7 @@ Nothing calls this module yet. No route, tool, or command returns a lineage.
 | Screen description | `screen_descriptions.inputs`: the frames, the image files, the video records they came from, and earlier frames that text was left out for |
 | Hour or day summary | `screen_summaries.inputs`: everything behind the text the model was given, down to frames, memos, recordings, and video records |
 | Transcript | `voice_transcripts.record_seq` and `audio_sha256` |
-| Errand document | written again from the ledger |
+| Errand document | the records it is written from again, and the remembered lines those records say they used: `memory_reads` and `cites` |
 | Remembered fact, habit, reminder, message from the assistant | the sources in its record (`seen`) |
 | Everything else in full text, vectors, or events | the record its row names |
 
@@ -28,9 +38,10 @@ Nothing calls this module yet. No route, tool, or command returns a lineage.
 
 **When `inputs` counts.** `describe.recorded()` decides this, for `trace()`, `pieces()`, and `affected()`, and when an hour or day is written from earlier texts. All of these must hold:
 
-- It has the shape that `describe.Stored` declares: every field, no other field, and entries of the right types.
+- It has the shape that `describe.Stored` declares: every field, no other field, and entries of the right types. A record number is from 1 to 2⁶³ − 1. A part of a text begins at 0 or later and has at least one character.
 - Its time is the time of the row's text.
-- It does not contradict itself or its row. Every record named in `files`, `cut`, `left_out`, or `memo_prompt` is in `seqs`, and every image's file is in `files`. The frames of a description and the first record of an hour are in `seqs`, and the images are those in `image_seqs`. A description has no `gaps`: it is written from records, not from another text.
+- It does not contradict itself. Every record named in `files`, `cut`, `left_out`, or `memo_prompt` is in `seqs`, and every image's file is in `files`. `seqs`, `files`, `cut`, and `gaps` are exactly as `describe.inputs()` writes them: sorted, nothing twice, and at most one entry in `cut` for each record. Two entries for one record say different things, and neither is chosen. An image that is not from a video has position 0.
+- It does not contradict its row. The frames of a description and the first record of an hour are in `seqs`, and the images are those in `image_seqs`. A description has no `gaps`: it is written from records, not from another text. A summary has no images.
 
 Otherwise all of `inputs` counts as unknown (`not_recorded`), and so does the part it played in an hour or day written from it later. Other documents in the same call are not affected. The missing record is not filled in: if one is missing, others can be too.
 
@@ -38,11 +49,42 @@ Otherwise all of `inputs` counts as unknown (`not_recorded`), and so does the pa
 
 An empty `seqs` can be right for a day. If all its hours failed and no frames were counted, no text of a record went in.
 
-**Characters.** `spans` are positions in the frame's original text, or in a memo's transcript. No `spans` means all of the text was used. An empty `spans` means none of it was: only the time and window counted, or the frame is the reason a repeated line was left out.
+**Errands.** A step notes which versions of a remembered line the model was given (`memory_reads`), and quotes the lines it used (`cites`). `errand.recalled()` reads both from the records that are in the document now.
+
+- A version that was given is an input, and so is everything that version came from.
+- A citation with `created_ms` and `changed_ms` names one version. The line and both times have to fit it. If no earlier version fits, there is a `lost` gap. If a time is missing or is not a whole number, there is an `unclear` gap. Another version with the same line is not taken instead.
+- A citation without times stands for the version in `memory_reads` that has this line. If there is none and several earlier versions have the line, none of them is listed. There is a `version` gap for each record that only some of them would bring in. What they all share is listed.
+- A citation that does not fit takes nothing away from what `memory_reads` or another citation shows.
+- `cites` can also name a record by its number. That record is an input.
+- If a record of the errand does not note what was read, or had tools without limits, the document has an `unclear` gap. `consent.errand_sources` applies the same rule before anything is sent out. It does not look at the times in a citation: it counts every earlier version with the same line.
+
+**What the assistant kept.** All of `seen` counts, or none of it. It counts when:
+
+- It has the shape that `consent.pack()` writes. Some old messages have `[]` there.
+- Its numbers and times can be looked up and added to: a record number of 64 bits, a turn of 32 bits, a time with a zone that is not within days of the year 1 or the end of 9999. This is checked before any query.
+- Everything in `used` fits the record it names. An entry gives a kind, a number, and a time, and the three have to describe one record that is older than the memory. If one is wrong, nobody can tell which.
+
+Otherwise the memory has one `unclear` gap and no inputs, so `affected()` lists it under `unresolved` for every earlier record. Other documents in the same call are not affected.
+
+A kind in `used` is often not the kind of the record. The number is the one that the index row has:
+
+| Used | Record it names | Time |
+|---|---|---|
+| Screen segment, description | its first frame | that of the frame |
+| Hour, day | a frame or a memo of that time, or no number | the start of the hour or the day |
+| Transcript | the memo | that of the memo |
+| Errand document | a record written into it | that of the errand's first record |
+| Calendar entry | the entry | its own, or midnight where the reader is |
+| Remembered line | the line | its own, also as milliseconds |
+| Anything else | a record of that kind | its own |
+
+A name can also have no record: a memo, a turn, an errand, a line he typed. The record can still be on its way, so this is not a contradiction. Any record of that kind is then possible.
+
+**Characters.** `spans` are positions in the frame's original text, or in a memo's transcript. No `spans` means all of the text was used. An empty `spans` means none of it was: only the time and window counted, or the frame is the reason a repeated line was left out. Parts can overlap: a day combines its hours, and two hours can have been given different parts of one memo.
 
 **Files.** A file counts as evidence only while the record it was read from still lists it. That is checked in the ledger, not on the disk.
 
-**Rows in an index.** A row of a remembered fact has the sources of the version it holds, even if a newer version came from somewhere else. A row of a segment, description, summary, transcript, or errand has the document's sources only when its text matches and its index has nothing left to read there.
+**Rows in an index.** A row of a remembered fact has the sources of the version it holds, even if a newer version came from somewhere else. A row of a segment, description, summary, transcript, or errand has the document's sources only when its text matches and its index has nothing left to read there. Otherwise it has a `stale` gap and lists only the record it names, or for a day, none.
 
 ## When something is not known
 
@@ -56,10 +98,11 @@ The lineage then has a gap. It never just lists fewer inputs.
 | `not_recorded` | the text, or a text it was written from, has no usable `inputs`: never recorded, left from an earlier text, incomplete, of another shape, or contradictory |
 | `file` | a file that was read is no longer attached to the record it was read from |
 | `used` | a memory names a segment, a summary, or an errand, not every record behind it |
-| `version` | the record is known, but not which version was read |
-| `unclear`, `lost` | the assistant noted that it could not tell, or that a source was erased |
+| `version` | the record is known, but not which version was read, or whether it was read at all. Without a record in the gap, only the kind is known |
+| `unclear` | the assistant noted that it could not tell, or what it noted cannot be read or contradicts the ledger |
+| `lost` | a source was erased, or an errand names a version or a line that is not in the ledger, or a line together with the times of another version |
 | `stale` | an index row that is not known to hold the document as it is now |
-| `hidden` | an input this caller cannot see, or that does not exist. The answer is the same for both |
+| `hidden` | an input this caller cannot see, or that does not exist. With a scope, the answer is the same for both |
 | `erased` | the content of an input was erased |
 | `no_output` | there is no such document for this caller |
 
@@ -70,7 +113,8 @@ old = lineage.earlier(conn, [new_seq])     # the versions the new one came after
 hit = lineage.affected(conn, old)
 ```
 
-- `made_from` is exact: each of these used one of the versions.
+- `made_from` is exact: each of these used one of the versions. That a day's row in an index names a version is not enough. If the row is stale, the day is in `unresolved`.
+- `made_from` lists outputs, not the record that changed. A mail is listed as well when an index has a row of that version, because the row is an output. A remembered line has no row, so only what used it is listed.
 - `unresolved` lists the others that could have, with the gaps that leave it open.
 - `behind` names projectors that still have something to process. Their rows can hold older text.
 - `settled` is true when `unresolved` and `behind` are both empty. Only then is `made_from` the whole answer.
@@ -81,13 +125,19 @@ Lineage decides no permission. Inside `authorization.enter` it sees only what th
 
 A `hidden` gap gives no number, name, source, time, or count. A memory that used an hour or a day names it only if the caller may see every source with a screen frame or memo in that time, the rule that already decides whether a summary is shown. Otherwise the gap can stand for any record, so `affected()` lists the memory under `unresolved` instead of dropping it.
 
+An errand that used a remembered line gets the same `hidden` gap for a caller who may not see what the assistant remembers. The line itself can have come from a record that caller does see.
+
+A contradiction is only reported to a caller who can see the record. For anyone else the memory has the same `hidden` gap as for any record out of sight, because more would tell that the record exists. It is not complete, but `affected()` does not list it for a record that this caller does see. Only a call without a scope finds every contradiction.
+
+A number that is not older than the memory is the exception. It is wrong whether or not there is such a record, so every caller gets `unclear`.
+
 `within()` compares names of sources. It does not say whether those sources are permitted now.
 
 ## Limits
 
 - Summaries and descriptions written before the upgrade stay unknown until they are written again. The upgrade rewrites none of them.
 - The check of `inputs` finds contradictions, not every omission. If a record or file is missing and no other field or column checked above names it, the lineage looks complete. A day has no `memo_prompt`, so a memo missing from its `seqs`, `files`, and `cut` alike is not noticed.
-- The check does not compare the content of `inputs` with the ledger. A wrong number of the right type passes. If there is no such record, the answer has a `hidden` gap.
+- The check does not compare the content of `inputs` with the ledger. A wrong number that a record could have passes, and so does a part beyond the end of the text. If there is no such record, the answer has a `hidden` gap.
 - A later version that adds a field to `inputs` has to add it to `describe.Stored`. Until then its rows count as unknown.
 - A day written before one of its hours was damaged keeps its own `inputs`, and they still count.
 - A record that arrives later is not an input of what was written before it. The projectors notice that a summary is out of date by its `basis`, as before.
@@ -95,7 +145,9 @@ A `hidden` gap gives no number, name, source, time, or count. A memory that used
 - A changed earlier frame makes `affected()` list a description, but no projector writes that description again because of it.
 - When a prompt was too long and only listed the longest segments, the frames of the others are still inputs. They are listed in `left_out`.
 - When Screenpipe's video file is replaced after an erase, descriptions of its other frames get a `file` gap: the file they were written from is gone.
-- `affected()` looks at everything the assistant remembered after the oldest version asked about, so asking about a very old record takes longer.
+- `affected()` looks at everything the assistant remembered, and at every errand, after the oldest version asked about, so asking about a very old record takes longer. Errands from before `memory_reads` are then all in `unresolved`.
+- An errand document does not list the web pages that were saved with the errand, only the quotes its steps took from them.
+- A stale row is looked for only where it can change the answer for a day. For other documents, `behind` says that a row can hold older text.
 - For each changed frame, memo, or video record, `affected()` traces every summary within about a day of it, usable `inputs` or not. Asking about records from many days at once reads many summaries.
 
 ## Going back

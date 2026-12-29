@@ -256,17 +256,17 @@ def _cut(text: str) -> str:
     return f"{text[:half]}\n……（中间省略 {len(text) - 2 * half} 字）……\n{text[-half:]}"
 
 
-def _together(given: list[dict | None], unknown: str, *, timed: Iterable[int], read: Iterable[int] = (), files: Iterable = (), cut: Iterable = ()) -> dict:
+def _together(given: list[dict | None], unknown: str, *, timed: Iterable[int], read: Iterable[int] = (), files: Iterable = (), cut: dict[int, list] | None = None) -> dict:
     """照几条写好的（描述、小时总结）再写一条，用的是总账里的哪几版：given 是写它们时用的，合在一起，有一条说不出来（None）就记下 unknown；另加这一条自己用的：
     timed 只用了时刻、App、窗口，字没用；read 用了字（cut 里的只用了那几截）。"""
     known = [g for g in given if g is not None]
     whole = len(known) == len(given)
     parts: dict[int, list | None] = {n: [] if whole else None for n in timed}        # 每一版用了哪几截，None 是整份；有说不出来的，不说哪一帧的字没用
-    for seqs, some in [(read, dict(cut)), *((g["seqs"], dict(g["cut"])) for g in known)]:
+    for seqs, some in [(read, cut or {}), *((g["seqs"], dict(g["cut"])) for g in known)]:
         for n in seqs:
             was = parts.get(n, [])
-            parts[n] = None if was is None or n not in some else was + [x for x in some[n] if x not in was]
-    return describe.inputs(parts, files=[*files, *(x for g in known for x in g["files"])], cut=[(n, sorted(x)) for n, x in parts.items() if x is not None],
+            parts[n] = None if was is None or n not in some else was + some[n]
+    return describe.inputs(parts, files=[*files, *(x for g in known for x in g["files"])], cut={n: x for n, x in parts.items() if x is not None},
                            gaps=[*(x for g in known for x in g["gaps"]), *([] if whole else [unknown])])
 
 
@@ -304,7 +304,7 @@ class Hour:
         """这一小时的资料是总账里的哪几版（describe.inputs）：各段的帧、各条备忘和它的录音、写各段描述时用的（given）。有备忘的另记 memo_prompt（describe.Stored）。"""
         memos = [m["record_seq"] for m in self.memos]
         out = _together(given, DESCRIBED, timed=[x for s in self.segs for x in s["frame_seqs"]], read=memos, files=[(m["record_seq"], m["audio_sha256"]) for m in self.memos],
-                        cut=[(m["record_seq"], _spans(m["text"])) for m in self.memos if len(m["text"]) > MEMO_CHARS])
+                        cut={m["record_seq"]: _spans(m["text"]) for m in self.memos if len(m["text"]) > MEMO_CHARS})
         return {**out, **({"memo_prompt": [MEMO_VERSION, memos]} if memos else {})}
 
     def lines(self, most: int | None = None) -> str:

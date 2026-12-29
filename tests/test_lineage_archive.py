@@ -18,13 +18,13 @@ from test_voice import FakeAsr, sha
 
 from local_helper import authorization, lineage, query
 from local_helper.lineage import Affected, Gap, affected, earlier, pieces, trace
-from local_helper.projections import summary, touch
+from local_helper.projections import errand, summary, touch
 from local_helper.projections.describe import DESCRIPTION
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.screen import SEGMENT, bucket_of
 from local_helper.projections.summary import DAY, HOUR
 from local_helper.projections.voice import TRANSCRIPT
-from local_helper.secretary import FACT, MESSAGE, REMINDER, SERVER, SOURCE as SECRETARY, consent, ledger
+from local_helper.secretary import FACT, INBOX, MESSAGE, PROACTIVE, REMINDER, SERVER, SOURCE as SECRETARY, consent, ledger
 
 NOTES, MAIL = "iphone:notes", "mail:me@example.com"
 
@@ -106,6 +106,14 @@ def test_a_summary_from_before_the_upgrade_is_unknown(env, two):
     assert set(hit.unresolved) == {FIRST, FIRST_DAY} and not summaries(hit.made_from) and not hit.settled
 
 
+def put(conn, inputs: dict) -> None:
+    assert conn.execute("UPDATE screen_summaries SET inputs = %s WHERE level = 'hour' AND t_start = %s", (Jsonb(inputs), FIRST[2])).rowcount == 1
+
+
+def recorded(conn) -> dict:
+    return conn.execute("SELECT inputs FROM screen_summaries WHERE level = 'hour' AND t_start = %s", (FIRST[2],)).fetchone()["inputs"]
+
+
 def without(x: dict, memo: int) -> dict:
     """The memo taken out of every field that lists records or files. What is left holds together, and memo_prompt still says that there was one."""
     return {**x, "seqs": [n for n in x["seqs"] if n != memo], **{k: [e for e in x[k] if e[0] != memo] for k in ("files", "cut")}}
@@ -123,23 +131,28 @@ def without(x: dict, memo: int) -> dict:
     lambda x, memo: {**x, "cut": [[memo]]},
     lambda x, memo: {**x, "images": [{}]},
     lambda x, memo: {**x, "gaps": ["unknown"]},
+    lambda x, memo: {**x, "cut": [[memo, [[-1, 1]]]]},
+    lambda x, memo: {**x, "cut": [[memo, [[2, 1]]]]},
+    lambda x, memo: {**x, "cut": [[memo, [[0, 1]]], [memo, []]]},
+    lambda x, memo: {**x, "seqs": [*x["seqs"], 2**63]},
 ], ids=["the memo is missing", "the memo is only named next to its prompt", "a prompt for memos and no memo", "no record at all", "empty", "only the time", "a time that is none",
-        "a file that is none", "a cut without its place", "an empty picture", "a gap of no kind"])
+        "a file that is none", "a cut without its place", "an empty picture", "a gap of no kind", "a part before the text", "a part that ends before it begins",
+        "a part and nothing of one memo", "a number no record has"])
 def test_a_summary_whose_inputs_do_not_hold_together_is_unknown(env, two, damage):
     """Damage to one stored hour, not something the program writes."""
     f1, f2, memo, *_ = two
     rest = [FIRST_DAY, OTHER, OTHER_DAY]
     with env.pool.connection() as conn, conn.transaction(force_rollback=True):
-        def put(inputs: dict) -> None:
-            assert conn.execute("UPDATE screen_summaries SET inputs = %s WHERE level = 'hour' AND t_start = %s", (Jsonb(inputs), FIRST[2])).rowcount == 1
         whole, hit, other = trace(conn, [FIRST, *rest]), affected(conn, [memo]), affected(conn, [f2])
         assert all(x.complete for x in whole.values()) and summaries(hit.made_from) == {FIRST, FIRST_DAY} and hit.settled        # the same rows, undamaged
-        written = conn.execute("SELECT inputs FROM screen_summaries WHERE level = 'hour' AND t_start = %s", (FIRST[2],)).fetchone()["inputs"]
-        put(written)                                                  # put back the same way as the damage below, and nothing changes
+        written = recorded(conn)
+        put(conn, written)                                            # put back the same way as the damage below, and nothing changes
         assert trace(conn, [FIRST, *rest]) == whole and affected(conn, [memo]) == hit and written["memo_prompt"] == [summary.MEMO_VERSION, [memo]]
+        assert {p.table: p.lineage for p in pieces(conn, [FIRST])} == {"search_docs": whole[FIRST], "chunks": whole[FIRST]}
 
-        put(damage(written, memo))
+        put(conn, damage(written, memo))
         got, now = trace(conn, [FIRST, *rest]), affected(conn, [memo])
+        assert {p.table: p.lineage for p in pieces(conn, [FIRST])} == {"search_docs": got[FIRST], "chunks": got[FIRST]}
         assert got[FIRST].inputs == () and {g.why for g in got[FIRST].gaps} == {lineage.NOT_RECORDED}
         assert not got[FIRST].within({SCREEN}) and not got[FIRST].within({SCREEN, VOICE})
         assert list(now.unresolved) == [FIRST] and set(now.made_from) == set(hit.made_from) - {FIRST} and not now.settled
@@ -153,6 +166,20 @@ def test_a_summary_whose_inputs_do_not_hold_together_is_unknown(env, two, damage
         authorization.enter(conn, {SCREEN}, {SCREEN})                 # who may not see the memo is not told of a damaged hour, nor that there is one
         assert trace(conn, [FIRST])[FIRST].gaps == (Gap(lineage.NO_OUTPUT, known=True),) and affected(conn, [memo]) == Affected()
         assert trace(conn, [OTHER])[OTHER] == whole[OTHER]
+
+
+@pytest.mark.parametrize("spans", [None, [], [[0, 1]], [[0, 2], [3, 6]]], ids=["all of it", "nothing of it", "its first character", "two parts"])
+def test_the_part_of_a_memo_that_was_given_goes_on_to_the_day(env, two, spans):
+    """The control for the damage above: the same hour with a part that its memo can have, and the day written again from it."""
+    f1, f2, memo, *_ = two
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        other = trace(conn, [OTHER, OTHER_DAY])
+        put(conn, {**recorded(conn), "cut": [] if spans is None else [[memo, spans]]})
+        _, row = summary.request(conn, summary._day(conn, date(2026, 12, 8)), "m")
+        assert row["inputs"]["gaps"] == [] and summary.store(conn, {**row, "summary": "…", "done": [], "open": [], "timeline": []})
+        want = [(f1, None), (memo, None if spans is None else tuple(map(tuple, spans)))]
+        assert all(x.complete and [(i.seq, i.spans) for i in x.inputs] == want for x in trace(conn, [FIRST, FIRST_DAY]).values())
+        assert summaries(affected(conn, [memo]).made_from) == {FIRST, FIRST_DAY} and trace(conn, [OTHER, OTHER_DAY]) == other
 
 
 def test_a_text_written_again_by_the_older_program_is_unknown(env, two):
@@ -209,6 +236,44 @@ def test_a_row_of_an_index_that_is_behind_does_not_get_the_sources_of_the_new_te
         got = {(p.table, p.lineage.doc): p.lineage for p in pieces(conn, [FIRST, OTHER])}
     assert got["search_docs", FIRST].gaps == (Gap(lineage.STALE),) and [i.seq for i in got["search_docs", FIRST].inputs] == [f1]
     assert got["chunks", FIRST].complete and got["search_docs", OTHER].complete
+
+
+def test_the_record_a_day_is_found_by_is_not_what_it_was_made_from(env):
+    """The first hour had only a memo, and its summary failed. The second was written from a frame. The rows of the day name the memo, because its first hour begins there."""
+    asr = FakeAsr()
+    frame = bj(env, "2026-12-08T09:05:00", "Mail", "收件箱", "账单")
+    env.w.upload([said(env, asr, "a", "2026-12-08T08:30:00", ["周五交水电费"]), frame])
+    env.project()
+    transcribe_all(env, asr)
+    clock = Clock("2026-12-08T16:05:00")
+    model = FakeModel(clock, loaded=QWEN)
+    model.answers["2026-12-08 16:00–17:00"] = '{"summary": "断在半截'
+    run(env, worker(env, model, clock))
+    [memo], [f] = seqs(env, "a"), seqs(env, frame["ext_id"])
+    day, hour, both = (VOICE, DAY, key(2026, 12, 7, 16)), (SCREEN, HOUR, key(2026, 12, 8, 9)), {SCREEN, VOICE}
+    assert env.scalar("SELECT count(*) FROM screen_summaries WHERE level = 'hour' AND seq = %s AND summary IS NULL", memo) == 1
+    assert {env.scalar(f"SELECT record_seq FROM {t} WHERE kind = %s", DAY) for t in ("search_docs", "chunks")} == {memo}
+    for scope in ((), (both, both)):
+        x = look(env, lambda c: trace(c, [day]), *scope)[day]
+        assert x.complete and [i.seq for i in x.inputs] == [f] and {p.table: p.lineage for p in look(env, lambda c: pieces(c, [day]), *scope)} == {"search_docs": x, "chunks": x}
+        hit = look(env, lambda c: affected(c, [memo]), *scope)
+        assert (VOICE, TRANSCRIPT, "a") in hit.made_from and not summaries(hit.made_from) and hit.settled
+        assert summaries(look(env, lambda c: affected(c, [f]), *scope).made_from) == {day, hour}
+    assert look(env, lambda c: affected(c, [memo]), {SCREEN}, {SCREEN}) == Affected()
+    assert summaries(look(env, lambda c: affected(c, [f]), {SCREEN}, {SCREEN}).made_from) == {hour}       # the day is out of sight
+
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):       # the index can still hold a day from when the first hour had not failed
+        touch(conn, ["search"], VOICE, bucket_of(datetime.fromisoformat(day[2])))
+        got = {p.table: p.lineage for p in pieces(conn, [day])}
+        assert got["chunks"].complete and got["search_docs"].inputs == () and got["search_docs"].gaps == (Gap(lineage.STALE),)
+        hit = affected(conn, [memo])
+        assert day not in hit.made_from and hit.unresolved == {day: (Gap(lineage.STALE),)} and not hit.settled
+        assert summaries(affected(conn, [f]).made_from) == {day, hour}
+
+    env.w.upload([said(env, asr, "a", "2026-12-08T08:30:00", ["改成去银行办卡"], captured="2026-12-08T08:40:00")])
+    old, new = seqs(env, "a")
+    hit = look(env, lambda c: affected(c, earlier(c, [new])))
+    assert old == memo and day not in hit.made_from and day not in hit.unresolved and "screen_summaries" in hit.behind
 
 
 def test_a_recording_that_is_gone_from_its_record_is_missed(env, two):
@@ -384,6 +449,176 @@ def test_a_fact_with_a_source_out_of_sight(env):
     known = SECRETARY, FACT, "known"
     hidden = look(env, lambda c: trace(c, [known]), {SECRETARY}, {SECRETARY})[known]
     assert hidden.inputs == () and [g.why for g in hidden.gaps] == [lineage.HIDDEN] and not hidden.within({SECRETARY}) and NOTES not in repr(hidden)
+
+
+E1, E2, E3, E4, E5 = ((errand.SOURCE, errand.DOC, f"e{i}") for i in range(1, 6))
+
+
+def test_an_errand_that_quotes_a_remembered_line_comes_from_that_line_too(env):
+    """The first errand quotes the line and notes which version was given. The second quotes a page. The third quotes the line, and nothing says which version."""
+    t, both = ledger.now_ms() - 60_000, {errand.SOURCE, SECRETARY}
+
+    def put(*recs: dict) -> list[int]:
+        with env.pool.connection() as conn, conn.transaction():
+            return ledger.append(conn, env.ctx.blobs, SERVER, list(recs), 1 << 20)
+
+    def fact(line: str, at: int) -> dict:
+        return ledger.record(FACT, "f1", {"line": line, "created_ms": t, "origin": {"by": "written"}, "status": "active", "seen": consent.pack(set())}, at)
+
+    def step(id: str, at: int, reads: list, cite: dict, basis: str = "about_me") -> dict:
+        return ledger.record(errand.STEP, id, {"state": "done", "do": "fill", "cell": "基本信息|姓", "on": "姓", "value": "ZHANG", "basis": basis, "exact": True, "source": "f1",
+                                               "cites": [cite], "why": None, "memory_reads": reads}, at, source=errand.SOURCE)
+    quoted = {"id": "f1", "line": "ZHANG"}
+    [f1] = put(fact("ZHANG", t))
+    [s1, s2] = put(step("e1/t1", t + 1000, [["f1", t, t]], quoted), step("e2/t1", t + 1000, [], {"line": "姓"}, "page"))
+    env.project()
+    assert "ZHANG" in env.scalar("SELECT body FROM search_docs WHERE kind = %s AND ext_id = 'e1'", errand.DOC)
+    with env.pool.connection() as conn:
+        assert f1 in {s.seq for s in consent.errand_sources(conn, "e1") if isinstance(s, consent.Used)}
+
+    def numbers(got: dict) -> dict:
+        return {d[2]: [i.seq for i in x.inputs] for d, x in got.items()}
+    for scope in ((), (both, both)):
+        x, rows = look(env, lambda c: trace(c, [E1, E2]), *scope), look(env, lambda c: pieces(c, [E1, E2]), *scope)
+        assert numbers(x) == {"e1": [f1, s1], "e2": [s2]} and x[E1].within(both) and not x[E1].within({errand.SOURCE}) and x[E2].within({errand.SOURCE})
+        assert {p.lineage.doc for p in rows if p.table == "search_docs"} == {E1, E2} and all(p.span and p.lineage == x[p.lineage.doc] for p in rows)
+        # The line itself is not in the answer: it is what changed, not something made from it. No index holds a remembered line (textview.text_of)
+        assert look(env, lambda c: affected(c, [f1]), *scope) == Affected(made_from=(E1,))
+    only = {errand.SOURCE}, {errand.SOURCE}
+    x, rows = look(env, lambda c: trace(c, [E1, E2]), *only), look(env, lambda c: pieces(c, [E1, E2]), *only)
+    assert x[E1].gaps == (Gap(lineage.HIDDEN),) and numbers(x) == {"e1": [s1], "e2": [s2]} and SECRETARY not in repr((x, rows)) and FACT not in repr((x, rows))
+    assert not x[E1].within(both) and x[E2].within({errand.SOURCE}) and all(p.lineage == x[p.lineage.doc] for p in rows)
+    assert look(env, lambda c: affected(c, [f1]), *only) == look(env, lambda c: affected(c, [10**9]), *only) == Affected()
+
+    [other] = put(fact("LI", t + 2000))
+    [again] = put(fact("ZHANG", t + 3000))
+    [s3] = put(step("e3/t1", t + 4000, [], quoted))
+    x = look(env, lambda c: trace(c, [E1, E3]))
+    assert x[E1].complete and [(i.seq, i.superseded) for i in x[E1].inputs] == [(f1, True), (s1, False)]       # what the errand had then, not what the line says now
+    assert numbers(x)["e3"] == [s3] and x[E3].gaps == (Gap(lineage.VERSION, (FACT,), SECRETARY, "f1"),) and not x[E3].within(both)
+    with env.pool.connection() as conn:
+        assert {s.seq for s in consent.errand_sources(conn, "e3") if isinstance(s, consent.Used)} == {f1, again}
+    first, second = (look(env, lambda c: affected(c, [n])) for n in (f1, again))
+    assert E1 in first.made_from and list(first.unresolved) == [E3] and E1 not in second.made_from and list(second.unresolved) == [E3] and E3 not in second.made_from
+    assert E1 not in {*(hit := look(env, lambda c: affected(c, [other]))).made_from, *hit.unresolved}
+
+    # The line of one version with the times of another names neither of them. The control has the line and the times of the last version
+    [s4, s5] = put(*(step(f"{id}/t1", t + 5000, [], {**quoted, "created_ms": t, "changed_ms": t + at}) for id, at in (("e4", 2000), ("e5", 3000))))
+    for scope in ((), (both, both)):
+        x = look(env, lambda c: trace(c, [E4, E5]), *scope)
+        assert numbers(x) == {"e4": [s4], "e5": [again, s5]} and x[E4].gaps == (Gap(lineage.LOST),) and not x[E4].within(both) and x[E5].within(both)
+        first, changed, last = (look(env, lambda c: affected(c, [n]), *scope) for n in (f1, other, again))
+        assert (first.made_from, changed.made_from, last.made_from) == ((E1,), (), (E5,))
+        assert [list(a.unresolved) for a in (first, changed, last)] == [[E3, E4]] * 3        # the gap of E3 stands for the line in any version, that of E4 for any record
+    assert [x.gaps for x in look(env, lambda c: trace(c, [E4, E5]), *only).values()] == [(Gap(lineage.HIDDEN),)] * 2
+
+
+def test_a_message_whose_sources_have_an_older_shape_is_unclear_and_the_others_are_not(env):
+    """tests/test_secretary_why.py stores a message with seen=[]. One such row stopped every answer."""
+    env.w.upload([note("n1", "周五交报告")])
+    [n1] = seqs(env, "n1")
+    old = {"conversation_id": INBOX, "text": "你的包裹到前台了。", "alert": "包裹", "reason": "check"}
+    with env.pool.connection() as conn, conn.transaction():
+        t = conn.execute("SELECT t_event FROM records WHERE seq = %s", (n1,)).fetchone()["t_event"].isoformat()
+        ledger.append(conn, env.ctx.blobs, SERVER, [
+            ledger.record(REMINDER, "good", {"text": "交报告", "seen": consent.pack({consent.Used("note", n1, t, n1)})}, ledger.now_ms()),
+            *(ledger.record(PROACTIVE, i, {**old, "message_id": i, "seen": seen}, ledger.now_ms()) for i, seen in (("p1", []), ("p2", {})))], 1 << 20)
+    good, *bad = docs = [(SECRETARY, REMINDER, "good"), (SECRETARY, PROACTIVE, "p1"), (SECRETARY, PROACTIVE, "p2")]
+    for scope in ((), ({SECRETARY, NOTES}, {SECRETARY, NOTES})):
+        x, hit = look(env, lambda c: (trace(c, docs), affected(c, [n1])), *scope)
+        assert x[good].complete and [i.seq for i in x[good].inputs] == [n1] and all(x[d].gaps == (Gap(lineage.UNCLEAR),) and not x[d].within({SECRETARY, NOTES}) for d in bad)
+        assert good in hit.made_from and hit.unresolved == dict.fromkeys(bad, (Gap(lineage.UNCLEAR),))
+
+
+def remember(env, *recs: dict) -> list[int]:
+    with env.pool.connection() as conn, conn.transaction():
+        return ledger.append(conn, env.ctx.blobs, SERVER, list(recs), 1 << 20)
+
+
+def line_of(id: str, text: str) -> dict:
+    return ledger.record(FACT, id, {"line": text, "created_ms": ledger.now_ms(), "origin": {"by": "written"}, "status": "active", "seen": consent.pack(set())}, ledger.now_ms())
+
+
+def test_a_memory_that_contradicts_the_ledger_proves_nothing_and_stops_nothing(env):
+    """Values that JSON can hold and the assistant never wrote, each in a message of its own, asked about together with a line and a reminder that are as they should be.
+    The first two passed for messages made from that line alone. The days and the turn stopped the whole answer, the turn inside PostgreSQL."""
+    env.w.upload([note("n1", "周五交报告")])
+    [n1], nothing = seqs(env, "n1"), consent.pack(set())
+    with env.pool.connection() as conn:
+        t = conn.execute("SELECT t_event FROM records WHERE seq = %s", (n1,)).fetchone()["t_event"].isoformat()
+    [a] = remember(env, line_of("alone", "ZHANG"))
+    unused = env.scalar("SELECT nextval(pg_get_serial_sequence('records', 'seq'))")        # given out, and no record came of it, as after a batch that was cut off
+
+    def using(kind: str, seq: int, at: str = "2026-12-08T12:05:00+00:00") -> dict:
+        return {**nothing, "used": [{"kind": kind, "seq": seq, "t": at, "since": 1796810404000}]}
+    seen = {"another kind": using("mail.message", a), "a kind nobody knows": using("mystery", a), "the first day": using(DAY, a, "0001-01-01T00:00:00+00:00"),
+            "the last day": using(DAY, a, "9999-12-31T23:59:59+00:00"), "a turn": {**nothing, "turns": [["main", 3333333333333333]]}, "the next turn": {**nothing, "turns": [["main", 2**31]]},
+            "a number": using("note", 2**63, t), "a segment": using(SEGMENT, n1, t), "another time": using("note", n1), "a later number": using("note", 10**9, t),
+            "an earlier number without a record": using("note", unused, t)}
+    own = remember(env, ledger.record(REMINDER, "good", {"text": "交报告", "seen": using("note", n1, t)}, ledger.now_ms()),
+                   *(ledger.record(PROACTIVE, i, {"conversation_id": INBOX, "text": "你的包裹到前台了。", "alert": "包裹", "reason": "check", "message_id": i, "seen": x}, ledger.now_ms())
+                     for i, x in seen.items()))
+    assert a < unused < min(own) and max(own) < 10**9
+    alone, good, *bad = docs = [(SECRETARY, FACT, "alone"), (SECRETARY, REMINDER, "good"), *((SECRETARY, PROACTIVE, i) for i in seen)]
+    *bad, missing = bad
+    for scope in ((), ({SECRETARY, NOTES}, {SECRETARY, NOTES})):
+        x, of_line, of_note = look(env, lambda c: (trace(c, docs), affected(c, [a]), affected(c, [n1])), *scope)
+        wrong = [*bad, *([] if scope else [missing])]                 # who has a scope cannot be told that there is no such record. A later number is wrong for everyone
+        assert x[alone].within({SECRETARY}) and x[good].complete and [i.seq for i in x[good].inputs] == [n1]
+        assert all(x[d].inputs == () and not x[d].within({SECRETARY, NOTES}) for d in (*bad, missing))
+        assert all(x[d].gaps == (Gap(lineage.UNCLEAR),) for d in wrong) and (not scope or x[missing].gaps == (Gap(lineage.HIDDEN, known=True),))
+        assert good not in of_line.made_from and good in of_note.made_from
+        for hit in (of_line, of_note):
+            assert not {*wrong} & {*hit.made_from} and hit.unresolved == dict.fromkeys(wrong, (Gap(lineage.UNCLEAR),)) and not hit.settled
+    x = look(env, lambda c: trace(c, docs), {SECRETARY}, {SECRETARY})
+    segment, later = (SECRETARY, PROACTIVE, "a segment"), (SECRETARY, PROACTIVE, "a later number")
+    assert x[later].gaps == (Gap(lineage.UNCLEAR),) and x[segment].gaps == x[missing].gaps == (Gap(lineage.HIDDEN, known=True),)
+    assert NOTES not in repr(x) and str(n1) not in repr(x[segment].gaps)
+
+
+def step_of(id: str) -> dict:
+    return ledger.record(errand.STEP, f"{id}/t1", {"state": "done", "do": "fill", "cell": "基本信息|姓", "on": "姓", "value": "ZHANG", "basis": "page", "exact": True, "source": "page",
+                                                   "cites": [{"line": "姓"}], "why": None, "memory_reads": []}, ledger.now_ms(), source=errand.SOURCE)
+
+
+def test_whatever_a_search_finds_can_be_named_by_a_memory(env, two):
+    """The control. Each row of the index is named as the gateway names what it found (consent.at): kind, number and time. For most the number is that of a record of another kind.
+    A remembered line is named by consent.recalled, with milliseconds."""
+    env.w.upload([note("n1", "周五交报告")])
+    [f1] = remember(env, line_of("f1", "ZHANG"))
+    remember(env, step_of("e1"))
+    env.project()
+    with env.pool.connection() as conn:
+        rows = conn.execute("SELECT DISTINCT kind, record_seq AS seq, t_event FROM search_docs ORDER BY kind, seq, t_event").fetchall()
+        top = conn.execute("SELECT max(seq) AS n FROM records").fetchone()["n"]
+        everything = {r["source_id"] for r in conn.execute("SELECT source_id FROM sources")}
+        named = [(r["kind"], r["seq"], {consent.Used(*consent.at({**r, "t": r["t_event"].isoformat()}), top)}) for r in rows]
+        named.append((FACT, f1, consent.recalled([ledger.memory_entry(ledger.head(conn, FACT, "f1"))], top)))
+    assert {SEGMENT, DESCRIPTION, HOUR, DAY, TRANSCRIPT, errand.DOC, "note", FACT} <= {kind for kind, *_ in named}
+    remember(env, *(ledger.record(REMINDER, f"r{i}", {"text": "x", "seen": consent.pack(used)}, ledger.now_ms()) for i, (*_, used) in enumerate(named)))
+    docs = [(SECRETARY, REMINDER, f"r{i}") for i in range(len(named))]
+    got = look(env, lambda c: trace(c, docs))
+    for doc, (kind, seq, _) in zip(docs, named):
+        x = got[doc]
+        assert [i.seq for i in x.inputs] == ([] if kind in (HOUR, DAY) else [seq]), kind
+        assert {g.why for g in x.gaps} == ({lineage.USED} if kind in (SEGMENT, DESCRIPTION, HOUR, DAY, errand.DOC) else set()), kind
+        assert x.inputs == () or doc in look(env, lambda c: affected(c, [seq])).made_from, kind
+    assert look(env, lambda c: trace(c, docs), everything, everything) == got
+
+
+def test_a_name_without_a_record_leaves_only_its_kind_known(env):
+    """No such memo, no such errand, and an errand that is there."""
+    [step] = remember(env, step_of("e1"))
+    sources = {"memo": consent.Memo(VOICE, "m9"), "wrong": consent.Errand("e9"), "right": consent.Errand("e1")}
+    remember(env, *(ledger.record(REMINDER, i, {"text": "x", "seen": consent.pack({s})}, ledger.now_ms()) for i, s in sources.items()))
+    memo, wrong, right = docs = [(SECRETARY, REMINDER, i) for i in sources]
+    of_memo, of_wrong, of_right = Gap(lineage.VERSION, ("voice.memo",)), Gap(lineage.USED, source=errand.SOURCE), Gap(lineage.USED, source=errand.SOURCE, ext_id="e1")
+    x, hit = look(env, lambda c: (trace(c, docs), affected(c, [step])))
+    assert [x[d].gaps for d in docs] == [(of_memo,), (of_wrong,), (of_right,)] and hit.unresolved == {wrong: (of_wrong,), right: (of_right,)}
+    hidden = Gap(lineage.HIDDEN, known=True)
+    x = look(env, lambda c: trace(c, docs), {SECRETARY, errand.SOURCE}, {SECRETARY})
+    assert [x[d].gaps for d in docs] == [(hidden,), (of_wrong,), (of_right,)]
+    assert [x.gaps for x in look(env, lambda c: trace(c, docs), {SECRETARY}, {SECRETARY}).values()] == [(hidden,)] * 3
 
 
 def test_the_upgrade_keeps_the_rows_and_says_nothing_about_them(env):
