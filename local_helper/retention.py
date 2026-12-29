@@ -28,7 +28,8 @@ Pair = tuple[str, str]                                   # source, kind
 GroupName = Literal["screen", "tool", "other"]
 FREQUENT: frozenset[GroupName] = frozenset({"screen", "tool"})
 TOOL = ("errand.step", "errand.page")                    # one per action of ./do, and the page it saw
-FILE_ONLY = ("email", "voice.memo")                      # their entry only describes the file with the role `original` (docs/protocol.md section 4)
+# The item is the file with the role `original`, and its entry only describes it: docs/protocol.md section 4 gives these a file without a condition
+FILE_ONLY = ("email", "photo", "screen.video", "screenshot", "voice.memo")
 UNREADABLE = ("not_enabled", "no_access", "failed")
 # The derived tables with a scoped view and a source (sql/036). What models wrote is only visible while a model may analyze the source.
 DERIVED = ("events", "name_texts", "screen_frame_video", "screen_segments", "search_docs", "ts_points")
@@ -41,7 +42,7 @@ NOTES = [      # the same words in every preview: none of them says that somethi
     "A sealed batch is one compressed file and can hold lines of several sources, so its size is not told. lines is their text before compression.",
     "derived is about the whole sources, whatever kind or time was asked for. Indexes, free space and the cache of vectors are not in it.",
     "What a scenario leaves out is an upper bound. A file stays while anything uses it, also something this device may not read.",
-    "again is what the collectors stated about a source, not about one item. The source may have changed or deleted it since.",
+    "again is what the collectors stated about a whole source. Whether it still has one item, version or file is unknown, so no number says what could be fetched again.",
 ]
 CHANGED = "a permission or a record changed during the preview, so nothing is told: run it again"
 
@@ -62,19 +63,22 @@ class Files(Contract):
 
 
 class Originals(Contract):
-    """Current items by what is held of the original. Says nothing about whether the source can give it again."""
-    present: int = 0                         # the entry, and every file it names
-    partial: int = 0                         # the entry, but not all of its files
-    derived_only: int = 0                    # the file that was the original is not there, text made from it is
-    missing: int = 0                         # nor any such text that this device may read
+    """Current items by what is held of their current version. Says nothing about whether the source can give it again.
+    The original is the entry, for FILE_ONLY the file. An entry that never named that file has no original either."""
+    present: int = 0                         # the original, and every file the entry names
+    partial: int = 0                         # the original, but not all of these files, or its image was erased
+    derived_only: int = 0                    # no original. Text of this item that this device may read is in the index
+    missing: int = 0                         # no original, and no such text
 
 
 class Again(Contract):
-    """Whether the source could give it again, from the collectors' statements only (docs/collector-contract.md section 6)."""
+    """How far back the source goes, from the collectors' statements only (docs/collector-contract.md section 6). They are about streams and times.
+    None is about one item, version or file, so nothing is concluded for these."""
     state: Literal["stated", "not_now", "unknown"]
-    since: datetime | None                   # stated: the oldest event time that every stream can still give
+    since: datetime | None                   # stated: the oldest event time that every stream says it reaches
     stated_at: datetime | None               # when the oldest of these statements was made
     fidelity: Literal["full", "partial"] | None
+    loss_stated: bool                        # a stream also states that something can no longer be read. False: none does, which proves nothing
 
 
 class Usage(Contract):
@@ -112,9 +116,8 @@ class Derived(Contract):
 class Scenario(Contract):
     name: Literal["keep_everything", "screen_and_tool_since", "everything_since"]
     since: datetime | None
-    older_records: int                       # current items before it, of the groups it is about
-    left_out: Files                          # files that only those use, as far as this device may read
-    stated_again: Files                      # of these, the ones some source states it can still give
+    older_records: int                       # current items before it, of the groups it is about. Without those deleted at the source
+    left_out: Files                          # files that only items before it use, in any version, as far as this device may read
 
 
 class Preview(Contract):
@@ -141,9 +144,10 @@ _USES = coverage.SELECTED + (
 _LINES = coverage.SELECTED + (
     " SELECT p.source, p.kind, count(DISTINCT r.batch_sha256) AS batches, coalesce(sum(octet_length(r.payload::text)), 0)::bigint AS bytes"
     f" FROM i p JOIN records r ON {coverage.THEIRS} AND r.ext_id = p.ext_id GROUP BY GROUPING SETS ((p.source, p.kind), ())")
+# original: that file is named and there. lacks: a file that is named is not there, or the image was erased
 _ORIGINALS = coverage.SELECTED + (
-    " SELECT s.source, s.kind, s.state, count(*) AS n FROM (SELECT p.source, p.kind, CASE WHEN NOT c.lacks THEN 'present'"
-    " WHEN c.original OR NOT p.kind = ANY(%s::text[]) THEN 'partial'"
+    " SELECT s.source, s.kind, s.state, count(*) AS n FROM (SELECT p.source, p.kind, CASE"
+    " WHEN c.original OR NOT p.kind = ANY(%s::text[]) THEN CASE WHEN c.lacks THEN 'partial' ELSE 'present' END"
     " WHEN EXISTS (SELECT 1 FROM search_docs d WHERE d.record_seq = v.seq) THEN 'derived_only' ELSE 'missing' END AS state"
     f" FROM i p CROSS JOIN LATERAL (SELECT r.seq, r.image_erased_by FROM records r WHERE {coverage.THEIRS} AND r.ext_id = p.ext_id"
     " ORDER BY r.t_captured DESC, r.seq DESC LIMIT 1) v"
@@ -163,7 +167,8 @@ def again(item: coverage.Coverage) -> Again:
     scans = item.scans
     grades = {s.fidelity for s in scans}
     known = dict(stated_at=min((s.tried_at for s in scans if s.tried_at), default=None),
-                 fidelity="partial" if "partial" in grades else "full" if grades == {"full"} else None)
+                 fidelity="partial" if "partial" in grades else "full" if grades == {"full"} else None,
+                 loss_stated=any(s.lost_items != 0 or any(g.state == "lost" for g in s.gaps or ()) for s in scans))
     if item.collecting is False or any(s.stopped or s.result in UNREADABLE for s in scans):
         return Again(state="not_now", since=None, **known)
     if scans and all(s.result and s.reach for s in scans):
@@ -240,26 +245,21 @@ def preview(conn: Connection, store: BlobStore, pairs: list[Pair], rules: author
                    batches=Batches(batches=lines[None, None]["batches"], lines=_guess(lines[None, None]["bytes"]), stored=UNKNOWN),
                    derived=[Derived(name=r["name"], rows=r["rows"], content=_guess(r["bytes"])) if analyzed or r["name"] in DERIVED
                             else Derived(name=r["name"], rows=None, content=UNKNOWN) for r in rows],
-                   scenarios=[Scenario(name="keep_everything", since=None, older_records=0, left_out=Files(**disk.of(())), stated_again=Files(**disk.of(()))),
-                              *(s for t in sorted(set(keep)) for s in _since(conn, disk, usage, uses, rules, start, end, t))], notes=NOTES)
+                   scenarios=[Scenario(name="keep_everything", since=None, older_records=0, left_out=Files(**disk.of(()))),
+                              *(s for t in sorted(set(keep)) for s in _since(conn, disk, pairs, uses, rules, start, end, t))], notes=NOTES)
 
 
-def _since(conn: Connection, disk: _Disk, usage: list[Usage], uses: list[dict], rules: authorization.Rules,
+def _since(conn: Connection, disk: _Disk, pairs: list[Pair], uses: list[dict], rules: authorization.Rules,
            start: datetime | None, end: datetime | None, since: datetime) -> Iterable[Scenario]:
     """If only what happened from then on were kept: of the screen and the tools, and of everything that was asked for."""
     cut = max(since, start or since)
     cut = min(cut, end or cut)
-    pairs = [(u.source, u.kind) for u in usage]
     older = {(c.source, c.kind): c.records for c in coverage.report(conn, pairs, rules, start, cut).items}
     newer = _uses(conn, pairs, cut, end)
-    reach = {(u.source, u.kind): max(u.again.since, start or u.again.since) for u in usage if u.again.since}
-    given = {p: {u["sha256"] for u in _uses(conn, [p], t, cut)} for p, t in reach.items() if t < cut}
     for name, groups in (("screen_and_tool_since", FREQUENT), ("everything_since", {*FREQUENT, "other"})):
         mine = {p for p in pairs if group(p[1]) in groups}
         stays = {u["sha256"] for u in uses if u["elsewhere"] or _pair(u) not in mine} | {u["sha256"] for u in newer if _pair(u) in mine}
-        out = disk.sizes.keys() - stays
-        yield Scenario(name=name, since=since, older_records=sum(older[p] for p in mine), left_out=Files(**disk.of(out)),
-                       stated_again=Files(**disk.of(out & {sha for p in mine for sha in given.get(p, ())})))
+        yield Scenario(name=name, since=since, older_records=sum(older[p] for p in mine), left_out=Files(**disk.of(disk.sizes.keys() - stays)))
 
 
 def _standing(rules: authorization.Rules, device_id: str, readable: list[str], collected: list[str]) -> tuple[list, list]:

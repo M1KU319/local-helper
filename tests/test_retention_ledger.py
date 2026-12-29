@@ -15,7 +15,7 @@ import pytest
 from conftest import email_record
 from late import Job, settled
 from test_collector_contract import decide
-from test_coverage import KIND, OTHER, SOURCE, at, said
+from test_coverage import KIND, OTHER, SOURCE, H, T, at, said, span
 from test_coverage_ledger import attached, reader, state, visit
 from testdb import CLOUD, DSN, LAN
 
@@ -113,6 +113,59 @@ def test_what_is_held_of_the_original(env):
     assert p.groups[-1].lacking == 3 and p.groups[-1].files == 5
 
 
+def item(kind: str, ext_id: str, *files: tuple[bytes, str], hour: int = -1, text: str | None = None, **over) -> dict:
+    """files: (bytes, role). Without text its entry holds no word that could be found."""
+    return {**visit(ext_id, hour, payload={"text": text} if text else {}, blobs=[{"sha256": sha(f), "role": role} for f, role in files], **over), "kind": kind}
+
+
+@pytest.mark.parametrize("kind", [k for k in retention.FILE_ONLY if k != "screen.video"])
+def test_an_item_that_is_a_file_needs_that_file(env, kind):
+    """The service accepts it without one, or with something else only. What an older version had is not the original of the current one."""
+    raw, other, lost = b"Subject: a\n\nsynthetic blue folder", b"other", b"lost"
+    here, beside, gone = (raw, "original"), (other, "attachment"), (lost, "attachment")
+    later = dict(t_captured_ms=visit("x")["t_captured_ms"] + 1)
+    deliver(env, item(kind, "none"), item(kind, "none, but text", text="synthetic"), item(kind, "only another", beside), item(kind, "only another, but text", beside, text="synthetic"),
+            item(kind, "earlier", here), item(kind, "here", here), item(kind, "here, once more"), item(kind, "here, without the other", here, gone),
+            item(kind, "deleted there", hour=-1, gone=True), files=(raw, other, lost))
+    deliver(env, item(kind, "earlier", **later), item(kind, "here, once more", here, **later), files=(raw,))
+    env.project()
+    path(env, lost).unlink()
+    p = ask(env)
+    assert usage(p, SOURCE, kind).originals == retention.Originals(present=2, partial=1, derived_only=2, missing=3)
+    assert [c.records for c in p.coverage.items] == [8]
+
+
+def test_a_recording_is_its_file(env):
+    """The service refuses one without its file (ingest.py), so only a file that was lost can be missing."""
+    raw = b"synthetic video"
+    deliver(env, {**item("screen.video", "v", (raw, "original")), "payload": {"frames": []}}, files=(raw,))
+    assert usage(ask(env), SOURCE, "screen.video").originals == retention.Originals(present=1)
+    path(env, raw).unlink()
+    assert usage(ask(env), SOURCE, "screen.video").originals == retention.Originals(missing=1)
+
+
+def test_an_item_that_need_not_have_a_file_is_present_without_one(env):
+    """Its entry is the original. A file of its current version has to be there all the same, one of an older version does not."""
+    lost, kept = b"lost", b"kept"
+    kinds = ("example.new", "note", "screen.elements", "screen.frame", "share")
+    deliver(env, *(r for k in kinds for r in (item(k, "words"), item(k, "without it", (lost, "original")), item(k, "older", (lost, "original")))), files=(lost,))
+    deliver(env, *(item(k, "older", (kept, "original"), t_captured_ms=visit("x")["t_captured_ms"] + 1) for k in kinds), files=(kept,))
+    path(env, lost).unlink()
+    assert {u.kind: u.originals for u in ask(env).usage} == dict.fromkeys(kinds, retention.Originals(present=2, partial=1))
+
+
+def test_text_that_may_not_be_read_is_not_told(env):
+    """A model wrote the transcript. Once none may work on the source, the memo is told like one that never had any text."""
+    deliver(env, item("voice.memo", "m"))
+    assert usage(ask(env), SOURCE, "voice.memo").originals == retention.Originals(missing=1)
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO search_docs (source_id, kind, ext_id, seg, record_seq, t_event, body, tokens)"
+                     " SELECT source_id, 'voice.transcript', ext_id, 0, seq, t_event, 'synthetic', 'synthetic'::tsvector FROM records WHERE kind = 'voice.memo'")
+    assert usage(ask(env), SOURCE, "voice.memo").originals == retention.Originals(derived_only=1)
+    withdraw_analysis(env)
+    assert usage(ask(env), SOURCE, "voice.memo").originals == retention.Originals(missing=1)
+
+
 def test_scenarios_and_filters(env):
     """Old, new, both, one that a note of another source keeps, and one that lies outside of the part that is asked for."""
     old, new, both, mixed = b"1", b"22", b"333", b"4444"
@@ -143,7 +196,39 @@ def test_what_the_source_states_is_not_what_is_held(env):
     p = ask(env, keep=[at(0)])
     u = usage(p, SOURCE)
     assert (u.originals.partial, u.again.state, u.again.since) == (2, "stated", at(-5))
-    assert (p.scenarios[-1].left_out.files, p.scenarios[-1].left_out.lacking, p.scenarios[-1].stated_again.files) == (1, 1, 1)
+    assert (p.scenarios[-1].left_out.files, p.scenarios[-1].left_out.lacking) == (1, 1)
+
+
+OLD, NEW = b"12345678", b"abc"
+
+
+@pytest.mark.parametrize("gaps", [[], [span(-4, -2, state="lost", n=1)]], ids=["no loss stated", "a loss stated"])
+@pytest.mark.parametrize("then,older,files", [("unchanged", 1, (OLD,)), ("changed", 1, (OLD, NEW)), ("deleted", 0, (OLD,)), ("in use", 1, ())])
+def test_what_a_source_states_is_about_no_file(env, then, older, files, gaps):
+    """The source goes back far enough for the item. It may have changed or deleted it, or lost it. No number depends on the statement, and none says
+    what could be fetched again. in use: a newer item has both files."""
+    first = attached("x", SOURCE, sha(OLD), hour=-3)
+    deliver(env, first, files=(OLD,))
+    later = dict(hour=-3, t_captured_ms=first["t_captured_ms"] + 1)
+    if then in ("changed", "in use"):
+        deliver(env, attached("x", SOURCE, sha(NEW), **later), files=(NEW,))
+    if then == "deleted":
+        deliver(env, attached("x", SOURCE, gone=True, **later))
+    if then == "in use":
+        deliver(env, attached("y", SOURCE, sha(OLD), sha(NEW), hour=1), files=(OLD, NEW))
+
+    def told() -> tuple[dict, retention.Again]:
+        p = ask(env, keep=[at(0)])
+        assert left_out(p)[-1] == ("everything_since", older, len(files), sum(map(len, files)))
+        out = plain(p)
+        out["coverage"]["items"][0].pop("scans")
+        out["usage"][0].pop("again")
+        return out, usage(p, SOURCE).again
+    silent, unknown = told()
+    assert (unknown.state, unknown.since, unknown.loss_stated) == ("unknown", None, False)
+    state(env, reach_ms=T - 8 * H, ranges=[span(-8, 0)], gaps=gaps)
+    numbers, again = told()
+    assert numbers == silent and (again.state, again.since, again.loss_stated) == ("stated", at(-8), bool(gaps))
 
 
 def test_nothing_shows_that_a_hidden_source_exists(env):

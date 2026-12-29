@@ -46,20 +46,24 @@ One compressed file can hold lines that a device may read beside lines that it m
 
 These are lengths, not what the file system allocates as in `stored`, and they are as old as the backup. The list covers every source and names none. It is for whoever keeps the backup, who can add the lengths up: they cannot be split by source or by device, and the preview neither reads nor repeats them. `stored_bytes` in the backup's report is not the size of the batches: it is everything in the backup together.
 
-## Is the original here? Can the source give it again?
+## Is the original here? How far back does the source go?
 
 These are two questions, and neither answers the other.
 
-`originals` counts the current items by what is held here:
+`originals` counts the current items by what is held here of their current version. The original of an item is its entry. For an `email`, `photo`, `screenshot`, `screen.video`, or `voice.memo` it is the file with the role `original`: the entry only describes it, and the [protocol](protocol.md) gives each of them such a file without a condition.
 
 | State | Meaning |
 |---|---|
-| `present` | the entry and every file it names |
-| `partial` | the entry, but not all of its files or its image |
-| `derived_only` | a letter or a voice memo whose file is not there. Text made from it is |
-| `missing` | the same, without any such text that this device may read |
+| `present` | the original, and every file the entry names |
+| `partial` | the original, but not all of these files, or its image was erased |
+| `derived_only` | the original is a file, and none is here. Text of this item that this device may read is in the index |
+| `missing` | the same, without any such text |
 
-`again` is what the collectors stated ([collector contract](collector-contract.md#state-what-was-read)):
+- An entry of these five kinds that never named its file, or names only an attachment, has no original here. A file of an older version is not the original of the current one. It still counts in `files`.
+- The text can be from the file or from the entry, such as the subject of a letter. Which of the two is not told. A recording has no text of its own, because words and descriptions belong to its frames. So it is never `derived_only`.
+- Any other kind counts as `present` if its entry names no file: the ledger cannot know that a file is missing. This applies to a frame whose picture is in a recording, a shared item, a `git.commit` without its raw object, and any new kind. The five are `FILE_ONLY` in `retention.py`.
+
+`again` is what the collectors stated about the whole source ([collector contract](collector-contract.md#state-what-was-read)):
 
 | State | Meaning |
 |---|---|
@@ -67,14 +71,16 @@ These are two questions, and neither answers the other.
 | `not_now` | the last try could not read a stream, a stream stands still, or you do not let the source be collected |
 | `unknown` | a stream said nothing about it, or no collector said anything |
 
-`stated` is about the source, not about one item: the source may have changed or deleted it since. It gives an item as it is now, not its older versions.
+`loss_stated` is true if a stream also states that something can no longer be read: a `lost` gap in the part of the time that was asked for, or a number of lost items, whenever they were. `coverage` shows the gaps. False means that none is stated, not that nothing was lost.
+
+**Whether the source can still give one item, version, or file is unknown.** It may have changed or deleted the item since, and no statement is about certain bytes. So the preview never counts what could be fetched again, however far back the source goes. Before you rely on a source instead of the copy here, look there.
 
 ## Scenarios
 
 `keep_everything` is always there and leaves out nothing. Each `--keep-since` adds two: `screen_and_tool_since` is about those two groups only, `everything_since` about all that was asked for.
 
-- `left_out`: files that only older items use. A file that a newer item, another group, or any other record this device may read still uses is not in it.
-- `stated_again`: the part of `left_out` that some source states it can still give.
+- `older_records`: the current items before that time. An item that was deleted at the source is not counted, but its files are in `left_out`.
+- `left_out`: files that only older items use, all their versions included. A file that a newer item, another group, or any other record this device may read still uses is not in it.
 - **`left_out` is an upper bound.** Something this device may not read can use the same file. The preview says so every time, and never whether it is the case.
 - It does not say how much smaller the batches, the ledger, or the index would get.
 
@@ -97,7 +103,7 @@ Any other change withholds nothing.
 
 All of this is compared once more in a final decision right before the preview is handed over. While that decision is made, the device cannot be revoked, and no permission or erasure can be recorded: `local-helper revoke` for this device waits until it is done, for other devices it does not. While the numbers are put together, nothing waits. What you withdraw after the final decision applies to the next preview and does not recall this one.
 
-While an erased part of a recording is being encoded again, that recording can count as `lacking` for about a minute.
+While an erased part of a recording is being encoded again, that recording can count as `lacking` and `missing` for about a minute.
 
 ## Check it
 

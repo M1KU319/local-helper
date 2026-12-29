@@ -125,8 +125,10 @@ class Archive:
             rows: dict = {}
             for i in self.chosen(args):
                 files = [(digest(f) in args[5], role) for f, role in i.versions[-1]]
-                state = ("present" if not i.image_erased and not any(lost for lost, _ in files)
-                         else "partial" if i.kind not in args[4] or (False, "original") in files else "derived_only" if i.derived else "missing")
+                if i.kind in args[4] and (False, "original") not in files:
+                    state = "derived_only" if i.derived else "missing"
+                else:
+                    state = "partial" if i.image_erased or any(lost for lost, _ in files) else "present"
                 if not i.gone:
                     rows[i.source, i.kind, state] = rows.get((i.source, i.kind, state), 0) + 1
             return Answer(dict(source=s, kind=k, state=x, n=n) for (s, k, x), n in rows.items())
@@ -275,6 +277,36 @@ def test_what_is_held_of_the_original(archive):
     assert {u.again.state for u in p.usage} == {"unknown"}                                                    # and nothing follows for the source
 
 
+@pytest.mark.parametrize("kind", retention.FILE_ONLY)
+def test_an_item_that_is_a_file_needs_that_file(archive, kind):
+    """Also if its entry never named one, or names only something else. What an older version had is not the original of the current one."""
+    pair, lost, other = (NOTES, kind), b"lost", b"other"
+    a = archive(item(pair, "none", -1), item(pair, "none, but text", -1, derived=True), item(pair, "only another", -1, other, role="attachment"),
+                item(pair, "only another, but text", -1, other, role="attachment", derived=True), item(pair, "earlier", -1, versions=[[(b"was", "original")], []]),
+                item(pair, "here", -2, b"file"), item(pair, "here, once more", -2, versions=[[], [(b"file", "original")]]),
+                item(pair, "here, without the other", -2, versions=[[(b"file", "original"), (lost, "attachment")]]), item(pair, "deleted there", -3, gone=True))
+    a.file(lost).unlink()
+    p = ask(a)
+    assert usage(p, pair).originals == retention.Originals(present=2, partial=1, derived_only=2, missing=3) and p.coverage.items[0].records == 8
+
+
+def test_an_item_that_need_not_have_a_file_is_present_without_one(archive):
+    """Its entry is the original. A file that it names has to be there all the same, whatever its role is."""
+    pairs = [(NOTES, k) for k in ("example.new", "note", "screen.elements", "screen.frame", "share")]
+    a = archive(*(item(p, "words", -1) for p in pairs), *(item(p, "with a file", -1, b"file", role="attachment") for p in pairs), *(item(p, "without it", -1, b"lost") for p in pairs))
+    a.file(b"lost").unlink()
+    assert [u.originals for u in ask(a).usage] == [retention.Originals(present=2, partial=1)] * len(pairs)
+
+
+def test_the_items_that_are_files_are_the_ones_of_the_protocol():
+    """docs/protocol.md section 4 gives each of them a file without a condition. A shared item, a frame and its elements may come without."""
+    page = (ROOT / "docs/protocol.md").read_text(encoding="utf-8")
+    rows = [[c.strip() for c in line.strip("|").split("|")] for line in page.split("\n## 4. ")[1].split("\n## 5. ")[0].splitlines() if line.startswith("| ")]
+    files = {k.strip("`"): row[-1] for row in rows for k in row[1:3] if k.strip("`") in {*retention.FILE_ONLY, "share", "screen.frame", "screen.elements"}}
+    assert {k: files[k] for k in retention.FILE_ONLY} == {"email": "整封邮件的原始字节", "photo": "原图", "screen.video": "MP4（`video/mp4`）", "screenshot": "原图", "voice.memo": "录音"}
+    assert files.keys() - {*retention.FILE_ONLY} == {"share", "screen.frame", "screen.elements"}
+
+
 def said(**over) -> dict:
     return {"observed": {"kind": FRAME[1], "tried_ms": T, "result": "read", "read_ms": T, "reach_ms": T - 5 * H, "fidelity": "full", **over}}
 
@@ -297,6 +329,23 @@ def test_only_a_statement_is_evidence_that_the_source_has_it(archive, cursor, st
     lost = usage(ask(a), FRAME)
     assert held.again == lost.again and (held.originals.present, lost.originals.partial) == (1, 1)
     assert (held.again.state, held.again.since) == (state, None if since is None else at(since)) and "secret" not in held.model_dump_json()
+    assert held.again.loss_stated is False
+
+
+GAP = {"from_ms": T - 4 * H, "to_ms": T - 2 * H}
+
+
+@pytest.mark.parametrize("entry,loss", [
+    (said(), False), (said(gaps=[]), False), (said(gaps=[{**GAP, "state": "pending", "n": 1}]), False), ({**said(), "lost": {}}, False),
+    (said(gaps=[{**GAP, "state": "lost", "n": 1}]), True), (said(gaps=[{**GAP, "state": "lost"}]), True),
+    ({**said(), "lost": {"n": 3}}, True), ({**said(), "lost": {"n": 3, "unknown": True}}, True), ({**said(), "lost": "broken"}, True),
+])
+def test_a_loss_that_is_stated_stands_beside_how_far_the_source_goes(archive, entry, loss):
+    a = archive(item(FRAME, "f1", -1), cursors={SCREEN: {"a": entry, "b": said()}})
+    got = usage(ask(a), FRAME).again
+    assert (got.state, got.since, got.loss_stated) == ("stated", at(-5), loss)
+    after = usage(ask(a, start=at(-1.5)), FRAME).again             # a gap counts in the part of the time it lies in, a number of items in every part
+    assert after.loss_stated is (loss and "lost" in entry)
 
 
 def test_a_source_that_may_not_be_collected_gives_nothing_again(archive):
@@ -346,15 +395,40 @@ def test_a_scenario_is_cut_to_the_part_that_was_asked_for(archive):
     assert left_out(ask(a, start=at(-40), end=at(-20), keep=[at(0)])) == left_out(ask(a, start=at(-40), end=at(-20), keep=[at(-20)]))
 
 
-def test_what_a_source_states_it_can_give_again_is_told_apart(archive):
-    """Only the part it reaches, and nothing about a source that states nothing."""
-    far, near, silent = b"1", b"22", b"333"
-    a = archive(item(FRAME, "f1", -30, far), item(FRAME, "f2", -4, near), item(NOTE, "n1", -4, silent, role="attachment"), cursors={SCREEN: {"a": said()}})
-    last = ask(a, keep=[at(0)]).scenarios[-1]
-    assert (last.left_out.recorded_bytes, last.stated_again.recorded_bytes, last.stated_again.files) == (6, 2, 1)
-    assert ask(a, keep=[at(-20)]).scenarios[-1].stated_again.files == 0
-    a.cursors = {SCREEN: {"a": said(result="no_access", read_ms=None)}}
-    assert ask(a, keep=[at(0)]).scenarios[-1].stated_again.files == 0
+OLD, NEW = b"12345678", b"abc"
+STATEMENTS = [said(reach_ms=T - 8 * H, ranges=[{"from_ms": T - 8 * H, "to_ms": T}], **more) for more in ({}, dict(gaps=[{**GAP, "state": "lost", "n": 1}]))]
+
+
+@pytest.mark.parametrize("current,older,files", [
+    (dict(versions=[[(OLD, "original")], [(NEW, "original")]]), 1, (OLD, NEW)),      # it changed: the source has the new bytes at most
+    (dict(versions=[[(OLD, "original")], []], gone=True), 0, (OLD,)),                # it was deleted there
+    (dict(versions=[[(OLD, "original")]]), 1, (OLD,)),                               # it may lie in what was lost, or not
+], ids=["changed", "deleted", "unchanged"])
+def test_what_a_source_states_is_about_no_file(archive, current, older, files):
+    """How far back a source goes proves nothing about certain bytes. So no number depends on it, and none says what could be fetched again."""
+    a = archive(item(FRAME, "f1", -3, **current))
+
+    def told(cursor) -> tuple[dict, retention.Again]:
+        a.cursors = {SCREEN: cursor}
+        p = ask(a, keep=[at(0)])
+        assert left_out(p)[-1] == ("everything_since", older, len(files), len(b"".join(files)))
+        assert p.scenarios[-1].left_out.stored.bytes == allocated(a, *files)
+        out = p.model_dump()
+        out["coverage"]["items"][0].pop("scans")
+        out["usage"][0].pop("again")
+        return out, usage(p, FRAME).again
+    silent, unknown = told(None)
+    assert (unknown.state, unknown.since) == ("unknown", None)
+    for entry, loss in zip(STATEMENTS, (False, True), strict=True):
+        numbers, again = told({"a": entry})
+        assert numbers == silent and (again.state, again.since, again.loss_stated) == ("stated", at(-8), loss)
+    assert silent["scenarios"][-1].keys() == {"name", "since", "older_records", "left_out"}
+
+
+def test_files_that_are_still_used_are_not_left_out(archive):
+    """The control: both versions of the older item are in use elsewhere."""
+    a = archive(item(FRAME, "f1", -3, versions=[[(OLD, "original")], [(NEW, "original")]]), item(FRAME, "f2", 1, OLD, NEW), cursors={SCREEN: {"a": STATEMENTS[0]}})
+    assert left_out(ask(a, keep=[at(0)]))[-1] == ("everything_since", 1, 0, 0)
 
 
 # ───────────── nothing about the rest ─────────────
