@@ -38,7 +38,7 @@ QUAL_CLIENT_REDIRECT = 0x40_00_00_00
 QUAL_SERVER_REDIRECT = 0x80_00_00_00
 
 LOSS_REASONS: dict[str, str] = {
-    "filtered_at_extractor": "Row dropped by Extractor SQL WHERE clause or post-read filter",
+    "filtered_at_extractor": "Row dropped by Extractor SQL WHERE clause, inner join, or post-read filter",
     "filtered_at_transformer": "Record dropped by Transformer returning [] or failing schema validation",
     "field_dropped_at_extractor": "Raw database column not selected or discarded before emitting Record.data",
     "field_dropped_at_transformer": "Extractor Record.data field omitted from Chronicle Schema Action output",
@@ -49,6 +49,7 @@ LOSS_REASONS: dict[str, str] = {
     "wal_not_copied_by_custom_snapshot": "Uncheckpointed -wal rows missed when copier only copies main DB file",
     "hardcoded_or_inferred_metadata": "Extractor/Transformer injects current account or hardcoded device metadata not proven per row",
     "schema_rejected": "Database refused due to missing required table or column",
+    "duplicate_or_unexpected_extracted_id": "Extractor or Transformer emitted duplicate visit IDs or IDs absent from the raw table",
 }
 
 RUNNER_SCRIPT = Path(__file__).resolve().parent / "run_chronicle.mjs"
@@ -59,6 +60,118 @@ def unix_ms_to_chrome_us(unix_ms: int, sub_ms_us: int = 0) -> int:
     if not 0 <= sub_ms_us < 1000:
         raise ValueError(f"sub_ms_us must be in 0..999, got {sub_ms_us}")
     return (unix_ms + CHROME_EPOCH_OFFSET_MS) * 1000 + sub_ms_us
+
+
+def strip_volatile_extraction_fields(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Shared volatile-field normalization: remove wall-clock extraction.assertedAt.
+
+    Deterministic event-derived timestamps such as Action['@assertedAt'] are preserved.
+    """
+    cleaned: list[dict[str, Any]] = []
+    for rec in records:
+        extraction = dict(rec.get("extraction", {}))
+        extraction.pop("assertedAt", None)
+        cleaned.append({**rec, "extraction": extraction})
+    return cleaned
+
+
+def _resolve_path_value(obj: Any, path: str) -> Any:
+    """Resolve one dotted key segment path (including '[*]' array projections) on an action."""
+    parts = path.split(".")
+
+    def walk(cur: Any, idx: int) -> Any:
+        if idx >= len(parts):
+            return cur
+        part = parts[idx]
+        if part.endswith("[*]"):
+            field = part[:-3]
+            items = cur.get(field) if isinstance(cur, dict) else None
+            if not isinstance(items, list):
+                return None
+            return [walk(item, idx + 1) for item in items]
+        if isinstance(cur, dict):
+            return walk(cur.get(part), idx + 1)
+        return None
+
+    return walk(obj, 0)
+
+
+def resolve_action_key(action: dict[str, Any]) -> tuple[list[str], list[Any]]:
+    """Resolve an action's own declared '@key' fields without hard-coding field lists."""
+    raw_fields = action.get("@key")
+    if not isinstance(raw_fields, list):
+        return [], []
+    fields = [str(f) for f in raw_fields]
+    values = [_resolve_path_value(action, field) for field in fields]
+    return fields, values
+
+
+def find_action_key_collisions(
+    labeled_actions: list[tuple[str, dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Detect collisions across any labeled actions using each action's own declared '@key'."""
+    buckets: dict[str, dict[str, Any]] = {}
+    for label, action in labeled_actions:
+        fields, values = resolve_action_key(action)
+        if not fields:
+            continue
+        bucket_id = json.dumps({"fields": fields, "values": values}, sort_keys=True, ensure_ascii=False)
+        entry = buckets.setdefault(
+            bucket_id,
+            {
+                "action_type": action.get("@type"),
+                "key_fields": fields,
+                "transformer_key": values,
+                "colliding_labels": [],
+            },
+        )
+        entry["colliding_labels"].append(label)
+
+    return [
+        entry
+        for _, entry in sorted(buckets.items())
+        if len(entry["colliding_labels"]) > 1
+    ]
+
+
+def check_timestamp_precision(raw: dict[str, Any], ext_data: dict[str, Any]) -> str | None:
+    """Compare raw sub-millisecond timestamp against actual extracted time fields.
+
+    Returns a precision_truncated loss tag only when the raw row carries a non-zero
+    sub-millisecond remainder AND the extracted record fails to retain it.
+    """
+    sub_ms = int(raw.get("sub_ms_us", 0) or 0)
+    if sub_ms == 0:
+        return None
+
+    raw_chrome_us = raw.get("visit_time_chrome_us")
+    raw_unix_ms = raw.get("unix_ms_floor")
+    expected_unix_us = (raw_unix_ms * 1000 + sub_ms) if isinstance(raw_unix_ms, int) else None
+
+    # 1. Exact integer microsecond column retained directly
+    for key in ("visit_time_chrome_us", "visit_time_us"):
+        if raw_chrome_us is not None and ext_data.get(key) == raw_chrome_us:
+            return None
+    if expected_unix_us is not None and ext_data.get("unix_us") == expected_unix_us:
+        return None
+
+    # 2. Explicit ms + sub-ms remainder retained together
+    if (
+        isinstance(ext_data.get("unix_ms"), int)
+        and (raw_unix_ms is None or ext_data.get("unix_ms") == raw_unix_ms)
+        and ext_data.get("sub_ms_us") == sub_ms
+    ):
+        return None
+
+    # 3. Fractional millisecond float retaining the microsecond remainder
+    ext_ms = ext_data.get("unix_ms")
+    if isinstance(ext_ms, float):
+        base_ms = int(ext_ms)
+        frac_us = round((ext_ms - base_ms) * 1000)
+        if (raw_unix_ms is None or base_ms == raw_unix_ms) and frac_us == sub_ms:
+            return None
+
+    return f"precision_truncated:sub_ms_us_{sub_ms}_dropped_to_ms"
 
 
 def init_chrome_history_schema(conn: sqlite3.Connection, *, include_opener: bool = True) -> None:
@@ -94,10 +207,11 @@ def init_chrome_history_schema(conn: sqlite3.Connection, *, include_opener: bool
 
 
 def build_baseline_smoke_fixture(profile_dir: Path) -> dict[str, Any]:
-    """Create the compact 7-row synthetic Chrome fixture used by #38 to prove the 3-layer method.
+    """Create the 8-row synthetic Chrome fixture used by #38 to prove the 3-layer method.
 
-    This smoke fixture validates raw DB -> Extractor -> Transformer reconciliation and loss
-    classification only; full browser fidelity scenarios live in #39.
+    Includes visit 99 referencing unmatched url_id=999 so the independent raw reference
+    explicitly preserves and classifies visits dropped by Extractor's INNER JOIN urls.
+    Full primary browser fidelity scenarios live in #39.
     """
     profile_dir.mkdir(parents=True, exist_ok=True)
     db_path = profile_dir / "History"
@@ -214,6 +328,17 @@ def build_baseline_smoke_fixture(profile_dir: Path) -> dict[str, Any]:
             None,
             "untitled_web_page_kept",
         ),
+        (
+            99,
+            999,
+            unix_ms_to_chrome_us(base_ms + 7_000, 0),
+            0,
+            0,
+            CORE_LINK | QUAL_CHAIN_START | QUAL_CHAIN_END,
+            1_000_000,
+            None,
+            "unmatched_url_reference_dropped_by_inner_join",
+        ),
     ]
 
     conn = sqlite3.connect(db_path)
@@ -236,22 +361,34 @@ def build_baseline_smoke_fixture(profile_dir: Path) -> dict[str, Any]:
     finally:
         conn.close()
 
+    raw_rows = read_raw_chrome_visits(db_path)
     return {
         "history_path": str(db_path),
         "preferences_path": str(prefs_path),
-        "raw_rows": read_raw_chrome_visits(db_path),
+        "raw_rows": raw_rows,
     }
 
 
 def read_raw_chrome_visits(db_path: Path) -> list[dict[str, Any]]:
-    """Read ground-truth raw visits joined with urls and visit_source directly from SQLite."""
+    """Independently read every row in visits, preserving rows with missing urls/visit_source.
+
+    Derives the authoritative count and ID set directly from `visits` without joins first,
+    then attaches optional `urls` and `visit_source` columns via LEFT JOIN so orphaned URL
+    references are retained and classified rather than silently omitted.
+    """
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        direct_count = conn.execute("SELECT COUNT(*) AS n FROM visits").fetchone()["n"]
+        direct_ids = [r["id"] for r in conn.execute("SELECT id FROM visits ORDER BY id ASC").fetchall()]
+        if len(direct_ids) != direct_count:
+            raise AssertionError(f"Direct visits count mismatch: count={direct_count}, ids={len(direct_ids)}")
+
         rows = conn.execute(
             """
             SELECT v.id AS visit_id,
                    v.url AS url_id,
+                   u.id AS matched_url_id,
                    u.url,
                    u.title,
                    v.visit_time AS visit_time_chrome_us,
@@ -265,13 +402,13 @@ def read_raw_chrome_visits(db_path: Path) -> list[dict[str, Any]]:
                    v.visit_duration AS visit_duration_us,
                    vs.source AS visit_source
             FROM visits v
-            JOIN urls u ON u.id = v.url
+            LEFT JOIN urls u ON u.id = v.url
             LEFT JOIN visit_source vs ON vs.id = v.id
             ORDER BY v.id ASC
             """,
             (CHROME_EPOCH_OFFSET_MS, QUAL_CHAIN_START, QUAL_CHAIN_END),
         ).fetchall()
-        # Check optional opener_visit column
+
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(visits)").fetchall()}
         opener_map: dict[int, int] = {}
         if "opener_visit" in cols:
@@ -279,13 +416,22 @@ def read_raw_chrome_visits(db_path: Path) -> list[dict[str, Any]]:
                 r["id"]: r["opener_visit"]
                 for r in conn.execute("SELECT id, opener_visit FROM visits").fetchall()
             }
-        out = []
+
+        out: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
+            matched_url = item.pop("matched_url_id")
+            item["url_row_missing"] = matched_url is None
             item["opener_visit"] = opener_map.get(item["visit_id"], 0)
             item["is_chain_start"] = bool(item["is_chain_start"])
             item["is_chain_end"] = bool(item["is_chain_end"])
             out.append(item)
+
+        joined_ids = [r["visit_id"] for r in out]
+        if len(out) != direct_count or joined_ids != direct_ids:
+            raise AssertionError(
+                f"LEFT JOIN visit set diverged from direct visits table: direct={direct_ids}, joined={joined_ids}"
+            )
         return out
     finally:
         conn.close()
@@ -293,6 +439,8 @@ def read_raw_chrome_visits(db_path: Path) -> list[dict[str, Any]]:
 
 def classify_chrome_skip_reason(raw_row: dict[str, Any]) -> str | None:
     """Explain deterministically why Chronicle 6caefe2 ChromeExtractor drops a raw visit."""
+    if raw_row.get("url_row_missing") or raw_row.get("url") is None:
+        return "filtered_at_extractor:unmatched_url_reference"
     if not raw_row["is_chain_end"]:
         return "filtered_at_extractor:redirect_hop_without_chain_end"
     if raw_row["core_type"] in (CORE_AUTO_SUBFRAME, CORE_MANUAL_SUBFRAME, CORE_KEYWORD_GENERATED):
@@ -315,54 +463,106 @@ def compare_three_layers(
     skip_classifier: Callable[[dict[str, Any]], str | None] | None = None,
     primary_action_type: str = "ViewAction",
 ) -> dict[str, Any]:
-    """Reconcile Raw DB vs Extractor vs Transformer outputs, row-by-row and field-by-field."""
-    extracted_map = {str(r["data"][extracted_id_key]): r for r in extracted_records}
+    """Reconcile Raw DB vs Extractor vs Transformer outputs, row-by-row and field-by-field.
+
+    - Preserves all raw rows (including rows with missing relation targets).
+    - Reports duplicate extracted IDs and unexpected extracted/transformed IDs instead of
+      silently overwriting or ignoring them.
+    - Preserves legitimate multiple transformed actions per single visit.
+    - Checks actual emitted time fields before flagging precision truncation.
+    - Resolves every transformed action's own declared '@key' via resolve_action_key().
+    """
+    raw_id_order = [str(r[raw_id_key]) for r in raw_rows]
+    raw_id_set = set(raw_id_order)
+
+    extracted_by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    missing_extracted_id_count = 0
+    for rec in extracted_records:
+        data = rec.get("data") or {}
+        raw_ext_id = data.get(extracted_id_key)
+        if raw_ext_id is None:
+            missing_extracted_id_count += 1
+            continue
+        extracted_by_id[str(raw_ext_id)].append(rec)
+
+    duplicate_extracted_ids = [
+        {"id": rid, "count": len(items)}
+        for rid, items in sorted(extracted_by_id.items())
+        if len(items) > 1
+    ]
+    unexpected_ids_set = (set(extracted_by_id.keys()) | set(transformed_by_id.keys())) - raw_id_set
+    unexpected_extracted_ids = [
+        {
+            "id": rid,
+            "extracted_count": len(extracted_by_id.get(rid, [])),
+            "transformed_actions": len(transformed_by_id.get(rid, [])),
+        }
+        for rid in sorted(unexpected_ids_set)
+    ]
 
     per_row: list[dict[str, Any]] = []
     dropped_at_extractor: list[dict[str, Any]] = []
     dropped_at_transformer: list[dict[str, Any]] = []
-    primary_keys: dict[str, list[str]] = defaultdict(list)
+    labeled_actions_for_collision: list[tuple[str, dict[str, Any]]] = []
 
     total_actions = 0
     action_type_counts: dict[str, int] = defaultdict(int)
 
     for raw in raw_rows:
         rid = str(raw[raw_id_key])
-        ext = extracted_map.get(rid)
+        ext_list = extracted_by_id.get(rid, [])
         actions = transformed_by_id.get(rid, [])
         total_actions += len(actions)
         for act in actions:
             action_type_counts[act.get("@type", "unknown")] += 1
 
         losses: list[str] = []
-        if ext is None:
+        if not ext_list:
             reason = (skip_classifier(raw) if skip_classifier else None) or "filtered_at_extractor:unknown"
             losses.append(reason)
-            dropped_at_extractor.append({"id": rid, "url": raw.get("url"), "reason": reason})
+            dropped_at_extractor.append(
+                {
+                    "id": rid,
+                    "url": raw.get("url"),
+                    "url_id": raw.get("url_id"),
+                    "reason": reason,
+                }
+            )
             per_row.append(
                 {
                     "id": rid,
                     "status": "dropped_at_extractor",
                     "raw_url": raw.get("url"),
+                    "url_id": raw.get("url_id"),
+                    "url_row_missing": bool(raw.get("url_row_missing", False)),
                     "extracted": False,
+                    "extracted_count": 0,
                     "transformed_actions": 0,
                     "losses": losses,
                 }
             )
             continue
 
-        # Field & precision losses at Extractor
+        if len(ext_list) > 1:
+            losses.append(f"duplicate_or_unexpected_extracted_id:duplicate_count_{len(ext_list)}")
+
+        ext = ext_list[0]
         ext_data = ext["data"]
-        if raw.get("sub_ms_us", 0) != 0:
-            losses.append(f"precision_truncated:sub_ms_us_{raw['sub_ms_us']}_dropped_to_ms")
+
+        # Actual timestamp precision check (only report when precision was genuinely lost)
+        precision_loss = check_timestamp_precision(raw, ext_data)
+        if precision_loss:
+            losses.append(precision_loss)
+
         if "visit_source" in raw and "visit_source" not in ext_data:
             losses.append(f"field_dropped_at_extractor:visit_source={raw['visit_source']}")
-        if "visit_duration_us" in raw and "visit_duration" not in ext_data:
+        if "visit_duration_us" in raw and "visit_duration" not in ext_data and "visit_duration_us" not in ext_data:
             losses.append("field_dropped_at_extractor:visit_duration")
         if raw.get("from_visit") and ext_data.get("navigation") is None:
             losses.append("field_dropped_at_extractor:from_visit_unemitted_as_navigation")
 
-        # Transformer checks
+        action_keys: list[dict[str, Any]] = []
+        primary_resolved_key: list[Any] | None = None
         if not actions:
             losses.append("filtered_at_transformer:empty_output")
             dropped_at_transformer.append({"id": rid, "reason": "filtered_at_transformer:empty_output"})
@@ -375,10 +575,17 @@ def compare_three_layers(
             if primary.get("agent") is not None:
                 losses.append("hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent")
 
-            # Compute Transformer @key collision key from @key fields
-            key_spec = primary.get("@key", [])
-            key_tuple = _resolve_key_tuple(primary, key_spec)
-            primary_keys[json.dumps(key_tuple, sort_keys=True)].append(rid)
+            _, primary_resolved_key = resolve_action_key(primary)
+            for idx, act in enumerate(actions):
+                kfields, kvalues = resolve_action_key(act)
+                action_keys.append(
+                    {
+                        "action_type": act.get("@type"),
+                        "key_fields": kfields,
+                        "resolved_key": kvalues,
+                    }
+                )
+                labeled_actions_for_collision.append((f"{rid}#{idx}:{act.get('@type')}", act))
 
         per_row.append(
             {
@@ -387,32 +594,40 @@ def compare_three_layers(
                 "raw_url": raw.get("url"),
                 "raw_title": raw.get("title"),
                 "extracted": True,
+                "extracted_count": len(ext_list),
                 "extracted_unix_ms": ext_data.get("unix_ms"),
                 "extracted_title": ext_data.get("title"),
                 "extracted_navigation": ext_data.get("navigation"),
                 "transformed_actions": len(actions),
                 "transformed_types": [a.get("@type") for a in actions],
-                "transformer_primary_key": _resolve_key_tuple(
-                    next((a for a in actions if a.get("@type") == primary_action_type), actions[0]),
-                    next((a for a in actions if a.get("@type") == primary_action_type), actions[0]).get("@key", []),
-                )
-                if actions
-                else None,
+                "transformer_primary_key": primary_resolved_key,
+                "transformer_action_keys": action_keys,
                 "losses": losses,
             }
         )
 
+    raw_collisions = find_action_key_collisions(labeled_actions_for_collision)
     collisions = [
-        {"transformer_key": json.loads(k), "colliding_raw_ids": ids}
-        for k, ids in sorted(primary_keys.items())
-        if len(ids) > 1
+        {
+            "action_type": c["action_type"],
+            "key_fields": c["key_fields"],
+            "transformer_key": c["transformer_key"],
+            "colliding_raw_ids": [lbl.split("#", 1)[0] for lbl in c["colliding_labels"]],
+            "colliding_labels": c["colliding_labels"],
+        }
+        for c in raw_collisions
     ]
 
     return {
         "counts": {
             "raw_total": len(raw_rows),
+            "raw_ids_unique": len(raw_id_set),
             "extracted": len(extracted_records),
+            "unique_extracted_matched": len(set(extracted_by_id.keys()) & raw_id_set),
             "dropped_at_extractor": len(dropped_at_extractor),
+            "duplicate_extracted_ids": len(duplicate_extracted_ids),
+            "unexpected_extracted_ids": len(unexpected_extracted_ids),
+            "missing_extracted_ids": missing_extracted_id_count,
             "transformed_source_rows": sum(1 for r in per_row if r["transformed_actions"] > 0),
             "transformed_actions_total": total_actions,
             "transformed_actions_by_type": dict(sorted(action_type_counts.items())),
@@ -421,23 +636,11 @@ def compare_three_layers(
         },
         "dropped_at_extractor": dropped_at_extractor,
         "dropped_at_transformer": dropped_at_transformer,
+        "duplicate_extracted_ids": duplicate_extracted_ids,
+        "unexpected_extracted_ids": unexpected_extracted_ids,
         "transformer_key_collisions": collisions,
         "per_row": per_row,
     }
-
-
-def _resolve_key_tuple(obj: dict[str, Any], key_fields: list[str]) -> list[Any]:
-    out = []
-    for path in key_fields:
-        cur: Any = obj
-        for part in path.split("."):
-            if isinstance(cur, dict):
-                cur = cur.get(part)
-            else:
-                cur = None
-                break
-        out.append(cur)
-    return out
 
 
 def run_live_chronicle(

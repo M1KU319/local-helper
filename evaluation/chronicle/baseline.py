@@ -16,24 +16,14 @@ from typing import Any
 
 from .harness import (
     MIN_NODE_VERSION,
-    PINNED_COMMIT,
     PINNED_LICENSE,
     UPSTREAM_REPO,
     build_baseline_smoke_fixture,
     classify_chrome_skip_reason,
     compare_three_layers,
     run_live_chronicle,
+    strip_volatile_extraction_fields,
 )
-
-
-def _strip_volatile_extraction_time(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Strip wall-clock extraction.assertedAt so repeated live runs compare deterministically."""
-    cleaned = []
-    for rec in records:
-        extraction = dict(rec.get("extraction", {}))
-        extraction.pop("assertedAt", None)
-        cleaned.append({**rec, "extraction": extraction})
-    return cleaned
 
 
 def run_baseline_comparison(chronicle_dir: Path, *, allow_unpinned: bool = False) -> dict[str, Any]:
@@ -51,7 +41,7 @@ def run_baseline_comparison(chronicle_dir: Path, *, allow_unpinned: bool = False
         )
 
     smoke = live["smoke_three_layer"]
-    extracted_clean = _strip_volatile_extraction_time(smoke["extracted"])
+    extracted_clean = strip_volatile_extraction_fields(smoke["extracted"])
     comparison = compare_three_layers(
         fixture["raw_rows"],
         extracted_clean,
@@ -70,7 +60,12 @@ def run_baseline_comparison(chronicle_dir: Path, *, allow_unpinned: bool = False
             "verified_node_version": live["node_version"],
         },
         "smoke_three_layer": {
-            "scope_note": "Minimal 7-row synthetic Chrome smoke fixture validating the 3-layer diff method (#38). Full primary browser fidelity evaluation is tracked in #39.",
+            "scope_note": (
+                "8-row synthetic Chrome smoke fixture validating the 3-layer diff method (#38), "
+                "including unmatched URL reference visit 99 (url_id=999). Full primary browser fidelity "
+                "evaluation is tracked in #39."
+            ),
+            "independent_raw_visit_ids": [r["visit_id"] for r in fixture["raw_rows"]],
             "determine_count": smoke["determine_count"],
             "survey": smoke["survey"],
             "comparison": comparison,

@@ -7,7 +7,17 @@
     "verified_node_version": "v26.14.0"
   },
   "smoke_three_layer": {
-    "scope_note": "Minimal 7-row synthetic Chrome smoke fixture validating the 3-layer diff method (#38). Full primary browser fidelity evaluation is tracked in #39.",
+    "scope_note": "8-row synthetic Chrome smoke fixture validating the 3-layer diff method (#38), including unmatched URL reference visit 99 (url_id=999). Full primary browser fidelity evaluation is tracked in #39.",
+    "independent_raw_visit_ids": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      99
+    ],
     "determine_count": 3,
     "survey": {
       "views": {
@@ -28,9 +38,14 @@
     },
     "comparison": {
       "counts": {
-        "raw_total": 7,
+        "raw_total": 8,
+        "raw_ids_unique": 8,
         "extracted": 3,
-        "dropped_at_extractor": 4,
+        "unique_extracted_matched": 3,
+        "dropped_at_extractor": 5,
+        "duplicate_extracted_ids": 0,
+        "unexpected_extracted_ids": 0,
+        "missing_extracted_ids": 0,
         "transformed_source_rows": 3,
         "transformed_actions_total": 4,
         "transformed_actions_by_type": {
@@ -44,25 +59,37 @@
         {
           "id": "2",
           "url": "https://example.test/redir",
+          "url_id": 2,
           "reason": "filtered_at_extractor:redirect_hop_without_chain_end"
         },
         {
           "id": "4",
           "url": "https://example.test/embed",
+          "url_id": 4,
           "reason": "filtered_at_extractor:skipped_core_type_3"
         },
         {
           "id": "5",
           "url": "chrome://settings",
+          "url_id": 5,
           "reason": "filtered_at_extractor:non_http_scheme_chrome"
         },
         {
           "id": "6",
           "url": "https://example.test/imported",
+          "url_id": 6,
           "reason": "filtered_at_extractor:non_browsed_visit_source_3"
+        },
+        {
+          "id": "99",
+          "url": null,
+          "url_id": 999,
+          "reason": "filtered_at_extractor:unmatched_url_reference"
         }
       ],
       "dropped_at_transformer": [],
+      "duplicate_extracted_ids": [],
+      "unexpected_extracted_ids": [],
       "transformer_key_collisions": [],
       "per_row": [
         {
@@ -71,6 +98,7 @@
           "raw_url": "https://example.test/start",
           "raw_title": "Start Page",
           "extracted": true,
+          "extracted_count": 1,
           "extracted_unix_ms": 1738404001000,
           "extracted_title": "Start Page",
           "extracted_navigation": null,
@@ -83,6 +111,23 @@
             "chrome",
             "https://example.test/start",
             "2025-02-01T10:00:01.000Z"
+          ],
+          "transformer_action_keys": [
+            {
+              "action_type": "ViewAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.url",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "ViewAction",
+                "chrome",
+                "https://example.test/start",
+                "2025-02-01T10:00:01.000Z"
+              ]
+            }
           ],
           "losses": [
             "precision_truncated:sub_ms_us_789_dropped_to_ms",
@@ -97,7 +142,10 @@
           "id": "2",
           "status": "dropped_at_extractor",
           "raw_url": "https://example.test/redir",
+          "url_id": 2,
+          "url_row_missing": false,
           "extracted": false,
+          "extracted_count": 0,
           "transformed_actions": 0,
           "losses": [
             "filtered_at_extractor:redirect_hop_without_chain_end"
@@ -109,6 +157,7 @@
           "raw_url": "https://example.test/dest",
           "raw_title": "Destination Page",
           "extracted": true,
+          "extracted_count": 1,
           "extracted_unix_ms": 1738404002250,
           "extracted_title": "Destination Page",
           "extracted_navigation": {
@@ -127,6 +176,38 @@
             "https://example.test/dest",
             "2025-02-01T10:00:02.250Z"
           ],
+          "transformer_action_keys": [
+            {
+              "action_type": "ViewAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.url",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "ViewAction",
+                "chrome",
+                "https://example.test/dest",
+                "2025-02-01T10:00:02.250Z"
+              ]
+            },
+            {
+              "action_type": "NavigateAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "target.url",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "NavigateAction",
+                "chrome",
+                "https://example.test/dest",
+                "2025-02-01T10:00:02.250Z"
+              ]
+            }
+          ],
           "losses": [
             "precision_truncated:sub_ms_us_450_dropped_to_ms",
             "field_dropped_at_extractor:visit_source=0",
@@ -140,7 +221,10 @@
           "id": "4",
           "status": "dropped_at_extractor",
           "raw_url": "https://example.test/embed",
+          "url_id": 4,
+          "url_row_missing": false,
           "extracted": false,
+          "extracted_count": 0,
           "transformed_actions": 0,
           "losses": [
             "filtered_at_extractor:skipped_core_type_3"
@@ -150,7 +234,10 @@
           "id": "5",
           "status": "dropped_at_extractor",
           "raw_url": "chrome://settings",
+          "url_id": 5,
+          "url_row_missing": false,
           "extracted": false,
+          "extracted_count": 0,
           "transformed_actions": 0,
           "losses": [
             "filtered_at_extractor:non_http_scheme_chrome"
@@ -160,7 +247,10 @@
           "id": "6",
           "status": "dropped_at_extractor",
           "raw_url": "https://example.test/imported",
+          "url_id": 6,
+          "url_row_missing": false,
           "extracted": false,
+          "extracted_count": 0,
           "transformed_actions": 0,
           "losses": [
             "filtered_at_extractor:non_browsed_visit_source_3"
@@ -172,6 +262,7 @@
           "raw_url": "https://example.test/untitled",
           "raw_title": "",
           "extracted": true,
+          "extracted_count": 1,
           "extracted_unix_ms": 1738404006000,
           "extracted_title": null,
           "extracted_navigation": null,
@@ -185,12 +276,42 @@
             "https://example.test/untitled",
             "2025-02-01T10:00:06.000Z"
           ],
+          "transformer_action_keys": [
+            {
+              "action_type": "ViewAction",
+              "key_fields": [
+                "@type",
+                "source",
+                "object.url",
+                "timestamp"
+              ],
+              "resolved_key": [
+                "ViewAction",
+                "chrome",
+                "https://example.test/untitled",
+                "2025-02-01T10:00:06.000Z"
+              ]
+            }
+          ],
           "losses": [
             "field_dropped_at_extractor:visit_source=None",
             "field_dropped_at_extractor:visit_duration",
             "field_dropped_at_transformer:visit_id",
             "field_dropped_at_transformer:transition",
             "hardcoded_or_inferred_metadata:current_profile_account_applied_as_agent"
+          ]
+        },
+        {
+          "id": "99",
+          "status": "dropped_at_extractor",
+          "raw_url": null,
+          "url_id": 999,
+          "url_row_missing": true,
+          "extracted": false,
+          "extracted_count": 0,
+          "transformed_actions": 0,
+          "losses": [
+            "filtered_at_extractor:unmatched_url_reference"
           ]
         }
       ]
