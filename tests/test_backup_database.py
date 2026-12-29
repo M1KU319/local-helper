@@ -1,7 +1,9 @@
-"""What a backup reads from PostgreSQL itself (Refs #22): the views, functions and triggers of migration 036, and the dictionary's copy.
+"""What a backup reads from PostgreSQL itself (Refs #22): the views, functions and triggers of migration 036, the dictionary's copy,
+and which lines of an erased batch may survive.
 
-Only on the disposable test database of testdb.py. Whatever a test changes there, tables and views included, happens in one transaction
-that is rolled back: testdb.fresh compares only the schema public, so a changed public_visible would stay for the tests after it.
+Only on the disposable test database of testdb.py. Whatever a test changes in tables and views happens in one transaction that is
+rolled back: testdb.fresh compares only the schema public, so a changed public_visible would stay for the tests after it.
+The rows of the batch test are made by the real ingest and the real erase, in the environment of conftest.py, which empties them.
 test_backup.py holds the same rules without a database.
 """
 
@@ -19,10 +21,12 @@ from pathlib import Path
 import psycopg
 import pytest
 import testdb
+from conftest import ms
 from psycopg.rows import dict_row
+from test_erase_sealed import put, wipe
 from testdb import DSN
 
-from local_helper import authorization, backup, handfile
+from local_helper import authorization, backup, handfile, ingest
 
 STOP = "CREATE TRIGGER permissions_append_only BEFORE {when} ON permissions FOR EACH STATEMENT {only} EXECUTE FUNCTION decisions_append_only()"
 DROP = "DROP TRIGGER permissions_append_only ON permissions"
@@ -149,6 +153,53 @@ def test_the_dictionary_is_compared_with_the_mark_of_its_copy(desk):
         assert (rep.state, rep.error_code) == ("failed" if code else "verified", code), (text, version)
         assert "SYNTHETIC_NAME" not in json.dumps(rep.to_dict())
         assert desk.current() == (True, "bk-4" if n >= 4 else "bk-0")
+
+
+@pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.zst", ".jsonl.gz"])
+def test_a_rewritten_batch_is_matched_version_by_version(env, suffix):
+    """The queries on real rows, written by ingest and emptied by an erase. test_backup.py has more cases, on a ledger in memory."""
+    at = ms("2026-12-01T08:00:00")
+
+    def line(ext_id: str, text: str, captured: int = 0, event: int = at) -> bytes:
+        return ingest.canonical({"source": "iphone:notes", "kind": "note", "ext_id": ext_id, "t_event_ms": event, "t_captured_ms": at + captured,
+                                 "payload": {"text": text}, "blobs": []}) + b"\n"
+
+    def pack(*lines: bytes) -> bytes:
+        return ingest._compress(b'{"local_helper_batch":1}\n' + b"".join(lines), suffix)
+
+    foo, f_o, y, y_other, y_bar = line("x", "foo"), line("x", "fOo", 2), line("y", "fOo"), line("y", "foO"), line("y", "bar", 3)
+    again = line("x", "foo", 5)
+    gone = line("z", "erased", event=at + 3_600_000)      # an hour later: the only line in the erased window
+    batches = {      # what arrives, in this order: its lines, and by what else its archive could be replaced
+        "earlier": ([y], [], []),
+        "versions": ([foo, f_o, gone], [[f_o, foo]], [[foo, foo], [f_o, f_o], [foo], [foo, y], []]),
+        "repeat": ([foo, y, y_bar, gone], [[y_bar]], [[foo, y_other, y_bar], [foo, y], [foo, y, f_o]]),
+        "again": ([again, line("w", "synthetic"), gone], [], [[again], [y, line("w", "synthetic")], [f_o, line("w", "synthetic")]]),
+    }
+    raws = {name: pack(*lines) for name, (lines, _, _) in batches.items()}
+    # Each later copy of the erased line is an exact repeat, so it has no row of its own either.
+    for raw in raws.values():
+        assert put(env, raw)["refused"] == 0
+    wipe(env, "2026-12-01T09:00:00", "2026-12-01T10:00:00", source="iphone:notes")
+
+    with psycopg.connect(DSN, row_factory=dict_row) as conn:
+        rows = {r["batch_sha256"]: backup.BatchRecord(r["batch_sha256"], r["object_key"], r["byte_size"], r["received"], r["required"])
+                for r in conn.execute(backup._BATCHES_SQL).fetchall()}
+        archived = {sha: env.ctx.blobs.get_bytes(rows[sha].object_key) for sha in map(ingest.sha256_hex, raws.values())}
+
+        def problems(changed: dict[str, bytes]) -> dict[str, str | None]:
+            now = {**archived, **changed}
+            return {b.batch_sha256: problem for b, _, problem, _ in backup.check_batches(conn, [rows[sha] for sha in now], lambda b: now[b.batch_sha256])}
+
+        assert set(problems({}).values()) == {None}
+        for name, (lines, lawful, unlawful) in batches.items():
+            sha = ingest.sha256_hex(raws[name])
+            survivors = [x for x in lines if x != gone]
+            assert ingest._decompress(archived[sha], None)[0] == ingest._decompress(pack(*survivors), None)[0]
+            for keep, sound in [*((k, True) for k in lawful), *((k, False) for k in unlawful), *([(lines, False)] if gone in lines else [])]:
+                found = problems({sha: pack(*keep)})
+                assert (found.pop(sha) is None) is sound, (name, keep)
+                assert set(found.values()) == {None}, (name, keep)       # the other batches are judged by their own rows
 
 
 @pytest.mark.skipif(not (shutil.which("pg_dump") and shutil.which("pg_restore")), reason="PostgreSQL's client programs are not on PATH")

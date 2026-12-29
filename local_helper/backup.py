@@ -42,10 +42,22 @@ What a report of "verified" rests on:
   loses acknowledged writes; run ``verify`` again after reconnecting it.
 
 Who may touch a run, and when its payload may go:
-- Without ``manifest.json`` it is a partial write. Its own run removes it, or the next one that proves it.
-- With ``manifest.json`` it is complete and may be the only whole copy, whether or not it has been verified. Its payload goes only
-  once the previous head has just passed ``_verify_head``. Otherwise it stays, in failed/, and never becomes a head (``_withdraw``).
-- With ``publish.json`` only that publication, or ``recover_publication``, may move it, under the same condition.
+- Whose a run is, its state.json says (``_state_problem``). Nothing overwrites, moves, lists or certifies a run without asking that.
+- Whose a payload file is, only two things prove (``_owns_payload``): this very process wrote that file and it has not changed since, or
+  it reads back byte for byte as the run's own manifest says. A name proves nothing, whatever its form. Unless all of the payload is
+  proven, none of it is removed.
+- A payload that is proven goes only if it can be done without: another backup was just read back whole and current.json leads to it
+  (``_check_head``), or the process that wrote the run is still here and knows that it never came to its manifest.
+- After a restart a missing manifest does not make a run disposable, because a complete run that lost its manifest looks the same.
+  The run moves to failed/ whole, its payload is neither read nor removed nor called good, and the next backup can go ahead. The same
+  happens if a listed file is there with other content. The report says ``payload_kept`` and ``inspect`` lists the run in
+  failed_with_payload. It takes up space until you have looked at it and removed it. If its manifest.json and manifest.sha256 turn up,
+  the files can be compared with them again, but nothing makes a run in failed/ the current backup.
+- What contradicts a manifest that is there (an unlisted file, a damaged manifest, a checksum without one), and any link or special
+  file, stops everything after a restart: the run stays in writing/ and backups are refused until somebody has looked at it. The
+  process that wrote the run can tell its own files apart, so it moves the run to failed/ with everything in it.
+- With ``publish.json`` only that publication, or ``recover_publication``, may move it. Both go back the same way (``_roll_back``):
+  the previous head, or none, is put back, read back, and only then does the run go, and after it the journal.
 - What is unknown in the database is counted and never named: names can say anything, and reports are kept on the destination.
 
 Scope boundaries:
@@ -106,7 +118,7 @@ HASH_CHUNK_BYTES = 1 << 20
 HANDFILE_STABLE_RETRIES = 25
 DB_RELPATH = "payload/db/snapshot.pgdump"
 DISKUTIL = "/usr/sbin/diskutil"
-PAYLOAD_KEPT = "payload_kept: no other copy was proven whole, so this run's files stay in failed/ until you remove them."
+PAYLOAD_KEPT = "payload_kept: no other copy was proven whole and current, or not every file could be proven to be this run's own. Everything stays in failed/ until you remove it."
 RUN_LEFT = "run_left_in_writing: this run's folder could not be moved to failed/. The next backup moves it if it can prove it, and otherwise refuses until you have looked at it."
 NOT_REREAD = "previous_backup_not_reread: this run left it untouched but did not read its files again."
 
@@ -190,19 +202,8 @@ _SEED_PAIR = r"\(\s*'([^']+)'\s*,\s*'([^']+)'\s*\)"
 _SEED_INSERT_RE = re.compile(r"\bINSERT\s+INTO\s+synonyms\b", re.IGNORECASE)
 _SEED_VALUES_RE = re.compile(rf"\A\s*\(\s*term\s*,\s*alt\s*\)\s*VALUES\s*({_SEED_PAIR}(?:\s*,\s*{_SEED_PAIR})*)\s*;", re.IGNORECASE)
 _ALLOWED_RUN_TOP_FILES = frozenset({"state.json", "manifest.json", "manifest.sha256", "verify_report.json"})
-_PAYLOAD_FILE_PATTERNS = (
-    re.compile(r"^db/(?:snapshot\.pgdump|\.part-[A-Za-z0-9._-]+)$"),
-    re.compile(r"^blobs/[0-9a-f]{2}/[0-9a-f]{2}/(?:[0-9a-f]{64}|\.part-[A-Za-z0-9._-]+)$"),
-    re.compile(r"^inbox/[0-9]{4}/[0-9]{2}/(?:[0-9a-f]{64}\.jsonl(?:\.zst|\.gz)?|\.part-[A-Za-z0-9._-]+)$"),
-    re.compile(r"^handfiles/(?:(?:" + "|".join(sorted(HANDFILE_SLOT_NAMES)) + r")\.md|\.part-[A-Za-z0-9._-]+)$"),
-)
-_PAYLOAD_DIR_PATTERNS = (
-    re.compile(r"^(?:db|blobs|inbox|handfiles)$"),
-    re.compile(r"^blobs/[0-9a-f]{2}$"),
-    re.compile(r"^blobs/[0-9a-f]{2}/[0-9a-f]{2}$"),
-    re.compile(r"^inbox/[0-9]{4}$"),
-    re.compile(r"^inbox/[0-9]{4}/[0-9]{2}$"),
-)
+
+_RUN_STAGES = ("preflight", "consistent_point", "write_db", "write_blobs", "write_batches", "write_handfiles", "write_manifest", "verifying")
 
 BackupState = Literal["writing", "verified", "failed"]
 BackupMode = Literal["quiet", "online"]
@@ -792,7 +793,7 @@ class PostgresSnapshotProvider:
 # ─────────────────────── Sealed Batches Against the Ledger ───────────────────────
 
 _ARCHIVED_SQL = (
-    "SELECT l.batch_sha256, r.source_id, r.kind, r.ext_id, r.t_event, r.erased_by IS NULL AS live"
+    "SELECT l.batch_sha256, r.source_id, r.kind, r.ext_id, r.t_event, r.content_sha256, r.erased_by IS NULL AS live"
     " FROM (SELECT batch_sha256, seq FROM records UNION ALL SELECT batch_sha256, seq FROM record_seen) l JOIN records r ON r.seq = l.seq"
     ' WHERE l.batch_sha256 = ANY(%s) ORDER BY l.batch_sha256 COLLATE "C"'
 )
@@ -800,15 +801,19 @@ _LIVE_SQL = (
     "SELECT DISTINCT source_id, kind, ext_id, t_event FROM records WHERE erased_by IS NULL AND (source_id, kind, ext_id) IN"
     " (SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))"
 )
-# A video that arrived with erased frames is stored blackened, so its line differs from the ledger's version. Such a line is known
-# by its capture time instead, unless this very batch once held an erased version of that same time.
-_NOT_A_LIVE_VERSION_SQL = (
-    "SELECT count(*) AS n FROM unnest(%s::text[], %s::text[], %s::text[], %s::timestamptz[], %s::timestamptz[], %s::int[], %s::timestamptz[],"
-    " %s::boolean[], %s::jsonb[], %s::jsonb[]) l(source_id, kind, ext_id, t_event, t_event_end, tz_offset_min, t_captured, gone, payload, blobs)"
-    " WHERE NOT EXISTS (SELECT 1 FROM records r WHERE (r.source_id, r.kind, r.ext_id, r.t_event) = (l.source_id, l.kind, l.ext_id, l.t_event)"
-    " AND r.erased_by IS NULL AND (r.content_sha256 = record_content(l.payload, l.gone, l.t_event, l.t_event_end, l.tz_offset_min, l.blobs)"
-    " OR r.kind = 'screen.video' AND r.t_captured = l.t_captured AND NOT EXISTS (SELECT 1 FROM records e WHERE e.batch_sha256 = %s"
-    " AND e.erased_by IS NOT NULL AND (e.source_id, e.kind, e.ext_id, e.t_event, e.t_captured) = (r.source_id, r.kind, r.ext_id, r.t_event, r.t_captured))))"
+# The live version that each line is, or NULL, in the order of the lines. A video that arrived with erased frames is stored blackened,
+# so its line differs from the ledger's version. Such a line is known by its capture time instead, unless this very batch once held
+# an erased version of that same time.
+_LINE_VERSIONS_SQL = (
+    "SELECT (SELECT r.content_sha256 FROM records r WHERE (r.source_id, r.kind, r.ext_id, r.t_event) = (l.source_id, l.kind, l.ext_id, l.t_event)"
+    " AND r.erased_by IS NULL AND (r.content_sha256 = l.content OR r.kind = 'screen.video'"
+    " AND (r.t_captured = l.t_captured OR EXISTS (SELECT 1 FROM record_seen s WHERE s.seq = r.seq AND s.t_captured = l.t_captured))"
+    " AND NOT EXISTS (SELECT 1 FROM records e WHERE e.batch_sha256 = %s AND e.erased_by IS NOT NULL"
+    " AND (e.source_id, e.kind, e.ext_id, e.t_event, e.t_captured) = (l.source_id, l.kind, l.ext_id, l.t_event, l.t_captured)))"
+    " ORDER BY r.content_sha256 = l.content DESC, r.batch_sha256 = %s DESC LIMIT 1) AS version"
+    " FROM (SELECT u.*, record_content(u.payload, u.gone, u.t_event, u.t_event_end, u.tz_offset_min, u.blobs) AS content"
+    " FROM unnest(%s::text[], %s::text[], %s::text[], %s::timestamptz[], %s::timestamptz[], %s::int[], %s::timestamptz[], %s::boolean[], %s::jsonb[], %s::jsonb[])"
+    " WITH ORDINALITY AS u(source_id, kind, ext_id, t_event, t_event_end, tz_offset_min, t_captured, gone, payload, blobs, n)) l ORDER BY l.n"
 )
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _Moment = tuple[str, str, str, datetime]      # what an erase picks archived lines by: identity and t_event
@@ -848,35 +853,56 @@ def _dropped_by_erase(conn: Any, moments: Iterable[_Moment]) -> set[_Moment]:
     return moments - {moment for _, moment in _open_batch(erase._without_erased(conn, raw), ".jsonl")[1]}
 
 
+def _live_versions(conn: Any, batch_sha: str, head: bytes, lines: list[bytes]) -> list[str]:
+    """The content fingerprint of the live version that each of these lines is, by the ledger's own function. ValueError if one is none."""
+    if not lines:
+        return []
+    try:
+        body = b"\n".join([head, *lines])
+        records = ingest.parse_batch(body, len(body)).records
+    except ingest.BatchError:
+        raise ValueError("a surviving line is no longer a valid record") from None
+    columns = [[r[name] for r in records] for name in ("source", "kind", "ext_id", "t_event", "t_event_end", "tz_offset_min", "t_captured", "gone")]
+    columns += [[Jsonb(r[name]) for r in records] for name in ("payload", "blobs")]
+    versions = [row["version"] for row in conn.execute(_LINE_VERSIONS_SQL, [batch_sha, batch_sha, *columns]).fetchall()]
+    if None in versions or len(versions) != len(lines):
+        raise ValueError("holds erased content, or a line that no longer matches the ledger")
+    return versions
+
+
 def _judge_batch(conn: Any, batch: BatchRecord, raw: bytes, own: list[Mapping[str, Any]]) -> None:
     """ValueError unless raw holds exactly what the ledger says may survive of this batch. own: the ledger's rows for its lines.
 
-    Every surviving row must have its line. A line whose identity and time an erase would drop must be a live version, told by the
-    ledger's content fingerprint. In a rewritten file, which has no recorded hash, every other surviving line is proven the same way.
+    Every line that an erase would drop by its identity and time must be a live version all the same. What an erase would leave must
+    be there. The upload itself needs no more than that, because its hash proves the content. A rewritten file has no recorded
+    hash, so there each line has to be a live version, each surviving row needs a line of its own version, and lines beyond the rows
+    can only be as many as arrived without getting one. Capture times are not compared: for what this Mac wrote itself, and for rows
+    older than migration 024, the ledger lawfully holds another one than the line.
     """
     head, lines = _open_batch(raw, batch.object_key)
+    received = batch.received_lines or 0
     rewritten = hashlib.sha256(raw).hexdigest() != batch.batch_sha256
-    if rewritten and len(lines) >= (batch.received_lines or 0):
+    if rewritten and len(lines) >= received:
         raise ValueError("content changed although no line was removed")
-    found = Counter(moment for _, moment in lines)
-    owed = Counter(_row_moment(row) for row in own if row["live"])
-    dropped = _dropped_by_erase(conn, found.keys() | owed.keys())
-    if any(found[moment] < n for moment, n in owed.items() if moment not in dropped):
+    live = [row for row in own if row["live"]]
+    dropped = _dropped_by_erase(conn, {moment for _, moment in lines} | {_row_moment(row) for row in live})
+    checked = [(line, moment) for line, moment in lines if rewritten or moment in dropped]
+    versions = _live_versions(conn, batch.batch_sha256, head, [line for line, _ in checked])
+    if rewritten:
+        found = Counter((moment, version) for (_, moment), version in zip(checked, versions))
+        rows = Counter((_row_moment(row), row["content_sha256"]) for row in live)
+    else:
+        found = Counter((moment, "") for _, moment in lines)
+        rows = Counter((_row_moment(row), "") for row in live)
+    if any(found[entry] < n for entry, n in rows.items() if entry[0] not in dropped):
         raise ValueError("lines the ledger still requires are gone")
-    if repeats := found.keys() - owed.keys() - dropped:        # said again exactly: no row of its own, but the version it repeats is there
+    if rewritten:
+        if (found - rows).total() > received - len(own):
+            raise ValueError("holds more lines than the batch had")
+    elif repeats := {moment for moment, _ in found.keys() - rows.keys()} - dropped:       # said again exactly: no row of its own, but the version it repeats is there
         ids = [list(column) for column in zip(*{moment[:3] for moment in repeats})]
         if repeats - {_row_moment(row) for row in conn.execute(_LIVE_SQL, ids)}:
             raise ValueError("holds a line the ledger does not know")
-    if exact := [line for line, moment in lines if moment in dropped or (rewritten and moment in owed)]:
-        try:
-            body = b"\n".join([head, *exact])
-            records = ingest.parse_batch(body, len(body)).records
-        except ingest.BatchError:
-            raise ValueError("a surviving line is no longer a valid record") from None
-        columns = [[r[name] for r in records] for name in ("source", "kind", "ext_id", "t_event", "t_event_end", "tz_offset_min", "t_captured", "gone")]
-        columns += [[Jsonb(r[name]) for r in records] for name in ("payload", "blobs")]
-        if conn.execute(_NOT_A_LIVE_VERSION_SQL, [*columns, batch.batch_sha256]).fetchone()["n"]:
-            raise ValueError("holds erased content, or a line that no longer matches the ledger")
 
 
 def check_batches(conn: Any, batches: Iterable[BatchRecord], read: Callable[[BatchRecord], bytes]) -> Iterator[tuple[BatchRecord, str, str | None, bool]]:
@@ -972,8 +998,7 @@ def _is_valid_mechanism(mechanism: Any) -> bool:
 
 def _verify_volume_protection(protection: ProtectionConfig | None, media: _Media, stage: str) -> dict[str, Any]:
     if not isinstance(protection, ProtectionConfig) or protection.mode != SUPPORTED_PROTECTION_MODE:
-        bad_mode = protection.mode if isinstance(protection, ProtectionConfig) else None
-        _fail("UNSUPPORTED_PROTECTION", "Only explicitly verified 'encrypted-volume' protection is supported.", stage, mode=bad_mode)
+        _fail("UNSUPPORTED_PROTECTION", "Only explicitly verified 'encrypted-volume' protection is supported.", stage)
     if protection.volume_probe is None:
         _fail("VOLUME_PROTECTION_UNVERIFIED", "An explicit volume_probe verifier is required for encrypted-volume protection.", stage, mode=protection.mode)
     try:
@@ -1090,6 +1115,11 @@ def _chunks(stream: BinaryIO) -> Iterator[bytes]:
     return iter(lambda: stream.read(HASH_CHUNK_BYTES), b"")
 
 
+def _mark(st: os.stat_result) -> tuple[int, int, int]:
+    """Tells one very file from any other, and from itself once somebody has changed it."""
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
 class _Media:
     """The chosen destination, held open as one directory for a whole operation. Entries are named relative to it.
 
@@ -1106,6 +1136,7 @@ class _Media:
             self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         st = os.fstat(self.fd)
         self.ident = (st.st_dev, st.st_ino)
+        self.made: set[tuple[int, int, int]] = set()       # every file that this very process wrote here
 
     def __enter__(self) -> "_Media":
         return self
@@ -1171,8 +1202,8 @@ class _Media:
             yield f"{rel}/{name}", mode
 
     # Changing.
-    def write(self, rel: str, chunks: Iterable[bytes], *, tmp: str = ".tmp-", durable: bool = True) -> _WrittenArtifact:
-        """Write one file whole: a flushed temporary sibling, then a rename."""
+    def write(self, rel: str, chunks: Iterable[bytes], *, tmp: str = ".tmp-", durable: bool = True, new: bool = False) -> _WrittenArtifact:
+        """Write one file whole: a flushed temporary sibling, then a rename. new: over nothing, whoever has taken the name."""
         self.check()
         parent = rel.rpartition("/")[0]
         part = f"{parent}/{tmp}{secrets.token_hex(8)}".lstrip("/")
@@ -1186,6 +1217,9 @@ class _Media:
                     total += len(chunk)
                 fp.flush()
                 os.fsync(fp.fileno())
+                self.made.add(_mark(os.fstat(fp.fileno())))
+            if new and self.exists(rel):
+                raise FileExistsError(errno.EEXIST, "name taken")
             self.replace(part, rel)
             if durable:
                 self.sync(parent)
@@ -1586,13 +1620,43 @@ def _load_current(media: _Media, stage: str = "preflight") -> dict[str, Any] | N
     return doc
 
 
-def _prove_run_identity(media: _Media, run: str, pointer: Mapping[str, Any], states: Iterable[str], stage: str) -> dict[str, Any]:
-    """Prove, read-only, that run is exactly the one a pointer names, and return its manifest. Says nothing about its payload."""
+def _state_problem(doc: Mapping[str, Any] | None, run_id: str, states: Iterable[str], dest_fp: str | None = None) -> tuple[str, str] | None:
+    """(code, what is wrong) unless doc is this tool's state.json of exactly this run in one of these states.
+
+    dest_fp: also written at this destination, which whoever moves, removes or overwrites something has to ask. The fingerprint is that
+    of the path, so reading does without it: a medium that is mounted elsewhere still verifies.
+    """
+    if doc is None:
+        return "STATE_MISSING", "Backup state metadata is missing."
+    if not _is_id(run_id) or [doc.get(k) for k in ("managed_by", "backup_format_version", "backup_id")] != [MANAGED_BY, BACKUP_FORMAT_VERSION, run_id]:
+        return "STATE_CORRUPTED", "state.json is not this tool's record of this run."
+    if dest_fp is not None and doc.get("destination_fingerprint") != dest_fp:
+        return "STATE_CORRUPTED", "state.json was written for another destination."
+    if doc.get("state") not in (states := tuple(states)):
+        return "INVALID_BACKUP_STATE", f"The state in state.json is not '{states[0]}'."
+    return None
+
+
+def _prove_state(media: _Media, run: str, states: Iterable[str], stage: str, dest_fp: str | None = None) -> dict[str, Any]:
+    doc = _read_json(media, f"{run}/state.json", stage)
+    if problem := _state_problem(doc, run.rpartition("/")[2], states, dest_fp):
+        _fail("BACKUP_IDENTITY_MISMATCH", f"Backup run on media is not provably this tool's: {problem[1]}", stage)
+    assert doc is not None
+    return doc
+
+
+def _replace_state(media: _Media, run: str, states: Iterable[str], at: str, state: BackupState, /, **extra: Any) -> None:
+    """Write state.json anew, over nothing but this run's own."""
+    _prove_state(media, run, states, at, media.fp)
+    media.write_json(f"{run}/state.json", _state_doc(media.fp, run.rpartition("/")[2], state, **extra))
+
+
+def _prove_run_identity(media: _Media, run: str, pointer: Mapping[str, Any], states: Iterable[str], stage: str) -> None:
+    """Prove, read-only, that run is exactly the one a pointer names. Says nothing about its payload."""
 
     def refuse(part: str) -> NoReturn:
         _fail("BACKUP_IDENTITY_MISMATCH", f"Backup run on media does not match its reference ({part}).", stage)
 
-    run_id, sha = pointer["backup_id"], pointer["manifest_sha256"]
     try:
         for rel, is_kind in ((run, stat.S_ISDIR), (f"{run}/manifest.json", stat.S_ISREG), (f"{run}/manifest.sha256", stat.S_ISREG)):
             if not is_kind(media.lstat(rel).st_mode):
@@ -1603,13 +1667,9 @@ def _prove_run_identity(media: _Media, run: str, pointer: Mapping[str, Any], sta
         refuse("manifest missing or unreadable")
     except OSError as exc:
         raise _classify_os_error(exc, stage) from None
-    if not hashlib.sha256(raw).hexdigest() == recorded == sha:
+    if not hashlib.sha256(raw).hexdigest() == recorded == pointer["manifest_sha256"]:
         refuse("manifest hash")
-    state = _read_json(media, f"{run}/state.json", stage) or {}
-    if (state.get("managed_by"), state.get("backup_format_version"), state.get("backup_id")) != (MANAGED_BY, BACKUP_FORMAT_VERSION, run_id):
-        refuse("state owner")
-    if state.get("state") not in tuple(states):
-        refuse("state")
+    state = _prove_state(media, run, states, stage)
     if state["state"] == "verified" and any(state.get(k) != pointer[k] for k in ("manifest_sha256", "verified_at_utc", "schema_version")):
         refuse("state details")
     point = manifest.get("consistent_point")
@@ -1618,92 +1678,150 @@ def _prove_run_identity(media: _Media, run: str, pointer: Mapping[str, Any], sta
         != [pointer[k] for k in ("backup_id", "mode", "db_scope", "snapshot_at_utc", "schema_version")]
     ):
         refuse("manifest details")
-    return manifest
 
 
-def _prove_managed_run(media: _Media, run: str, states: Iterable[str]) -> tuple[dict[str, Any], list[tuple[str, int]]]:
-    """Prove that run is this destination's own job without foreign or symlinked entries. Returns its state and everything in payload/."""
-    run_id = run.rpartition("/")[2]
-    state_doc = _read_json(media, f"{run}/state.json", "preflight") if _is_id(run_id) else None
-    if state_doc is None or state_doc.get("state") not in tuple(states) or (
-        [state_doc.get(k) for k in ("managed_by", "backup_format_version", "backup_id", "destination_fingerprint")]
-        != [MANAGED_BY, BACKUP_FORMAT_VERSION, run_id, media.fp]
-    ):
-        raise ValueError("state.json provenance mismatch")
+def _manifest_files(media: _Media, run: str) -> dict[str, _WrittenArtifact] | None:
+    """The payload files that the run's manifest lists, with their content. None if there is no manifest.
+
+    Empty if it cannot vouch for anything: it is damaged or another run's, or only its checksum is left.
+    """
+    try:
+        raw = media.read(f"{run}/manifest.json")
+    except FileNotFoundError:
+        return {} if media.exists(f"{run}/manifest.sha256") else None
+    try:
+        doc = _loads_strict(raw)
+        if doc["backup_id"] != run.rpartition("/")[2] or (
+            media.exists(f"{run}/manifest.sha256") and _read_checksum(media, run) != hashlib.sha256(raw).hexdigest()       # written after the manifest
+        ):
+            return {}
+        return {f"{run}/{a['relative_path']}": _WrittenArtifact(a["stored_sha256"], a["stored_bytes"]) for a in doc["artifacts"]}
+    except (KeyError, TypeError, ValueError):
+        return {}
+
+
+@dataclass(frozen=True)
+class _ManagedRun:
+    state: dict[str, Any]
+    payload: list[tuple[str, int]]                # everything in payload/, each folder after its content, itself last
+    listed: dict[str, _WrittenArtifact] | None    # see _manifest_files
+
+    @property
+    def files(self) -> list[tuple[str, int]]:
+        """What holds bytes, or leads to some. A folder holds none, and rmdir takes only an empty one."""
+        return [(rel, mode) for rel, mode in self.payload if not stat.S_ISDIR(mode)]
+
+    @property
+    def is_contradicted(self) -> bool:
+        """Whether something in payload/ certainly is not the run's. Asked after a restart, and by names alone, because a listing asks it too."""
+        return any(not stat.S_ISREG(mode) or (self.listed is not None and rel not in self.listed) for rel, mode in self.files)
+
+
+def _prove_managed_run(media: _Media, run: str, states: Iterable[str]) -> _ManagedRun:
+    """Prove that a run was made here and that nothing foreign lies beside its payload. Whose the payload is, _owns_payload says."""
+    state = _prove_state(media, run, states, "preflight", media.fp)
     payload: list[tuple[str, int]] = []
     for name, mode in media.children(run).items():
         if name == "payload" and stat.S_ISDIR(mode):
-            for rel, kind in media.walk(f"{run}/payload"):
-                patterns = _PAYLOAD_DIR_PATTERNS if stat.S_ISDIR(kind) else _PAYLOAD_FILE_PATTERNS if stat.S_ISREG(kind) else ()
-                if not any(p.fullmatch(rel.removeprefix(f"{run}/payload/")) for p in patterns):
-                    raise ValueError("foreign entry in payload")
-                payload.append((rel, kind))
-            payload.append((f"{run}/payload", mode))
+            payload = [*media.walk(f"{run}/payload"), (f"{run}/payload", mode)]
         elif not stat.S_ISREG(mode) or (name not in _ALLOWED_RUN_TOP_FILES and not name.startswith(".tmp-")):
-            raise ValueError("foreign top-level entry")
-    return state_doc, payload
+            _fail("BACKUP_IDENTITY_MISMATCH", "Backup run on media holds a foreign top-level entry.")
+    return _ManagedRun(state, payload, _manifest_files(media, run))
 
 
-def _quarantine_run(media: _Media, run: str, report: BackupReport, *, states: Iterable[str], keep_payload: bool) -> BackupReport | None:
-    """Move a proven run to failed/<id>, first removing its proven payload entries, unless they are to be kept, and nothing else.
+def _owns_payload(media: _Media, found: _ManagedRun) -> bool:
+    """The one rule for whose a payload is: this process wrote each file of it, or the file is exactly what the run's own manifest lists."""
 
-    Returns the report as it was filed there. None: refused or cut short; safe to repeat.
+    def is_own(rel: str) -> bool:
+        with suppress(OSError):       # what cannot be read is not proven
+            return _mark(media.lstat(rel)) in media.made or (found.listed is not None and rel in found.listed and media.hash(rel) == found.listed[rel])
+        return False
+
+    return all(stat.S_ISREG(mode) and is_own(rel) for rel, mode in found.files)
+
+
+def _quarantine_run(media: _Media, run: str, report: BackupReport, *, states: Iterable[str], may_remove: bool) -> BackupReport:
+    """The one way into failed/. Returns the report as filed there. Whatever it refuses or cannot finish is raised, and is safe to repeat.
+
+    The payload is removed first only if the caller may do without it and all of it is the run's own. Otherwise it goes along, whole.
     """
     failed = f"failed/{report.backup_id}"
-    try:
-        if media.bucket("failed") and media.exists(failed):
-            return None
-        payload = _prove_managed_run(media, run, states)[1]
-        media.bucket("failed", create=True)
-        for rel, mode in () if keep_payload else payload:
+    found = _prove_managed_run(media, run, states)
+    media.bucket("failed", create=True)
+    if media.exists(failed):
+        _fail("QUARANTINE_CONFLICT", "failed/ already has an entry of this name; nothing was moved.", "recover")
+    if not found.files or (may_remove and _owns_payload(media, found)):       # without a file there is nothing to keep
+        for rel, mode in found.payload:
             (media.rmdir if stat.S_ISDIR(mode) else media.unlink)(rel)
-        media.replace(run, failed)
-        media.sync("failed")
-        media.sync(run.rpartition("/")[0])
-        return _mark_failed(media, failed, report)
-    except (OSError, ValueError, BackupFailure):
-        return None
+    media.replace(run, failed)
+    media.sync("failed")
+    media.sync(run.rpartition("/")[0])
+    return _mark_failed(media, failed, report)
 
 
 def _mark_failed(media: _Media, failed: str, report: BackupReport) -> BackupReport:
     if media.exists(f"{failed}/payload"):
         report = replace(report, notices=(*report.notices, PAYLOAD_KEPT))
-    media.write_json(f"{failed}/state.json", _state_doc(
-        media.fp, report.backup_id, "failed", failed_at_utc=report.finished_at_utc, error_code=report.error_code, error_stage=report.error_stage))
+    _replace_state(media, failed, ("writing", "verified", "failed"), "recover", "failed",
+                   failed_at_utc=report.finished_at_utc, error_code=report.error_code, error_stage=report.error_stage)
     media.write_json(f"{failed}/failure_report.json", report.to_dict())
     return report
 
 
-def _known_good(media: _Media, previous: Mapping[str, Any] | None, whole: bool) -> dict[str, Any]:
-    """What a report may say of the previous head: which one it is, if it is whole, and whether current.json still leads to it.
+@dataclass(frozen=True)
+class _HeadCheck:
+    """One look at the backup that should be the current one: what reading it completely found, and after that what current.json says."""
 
-    Without a previous head there was nothing to lose, which counts as preserved.
-    """
+    expected: dict[str, Any] | None      # None: there should be no current.json
+    report: VerifyReport | None          # None: there was nothing to read, or the caller did without
+    current: Any                         # the pointer, None when absent, or the failure to read it as one, which equals neither
+
+    @property
+    def in_place(self) -> bool:
+        return self.current == self.expected
+
+    @property
+    def whole(self) -> bool:
+        """Nothing is known against it. Without a head there was nothing to lose."""
+        return self.report is None or self.report.ok
+
+    @property
+    def is_other_copy(self) -> bool:
+        """There is a whole backup and current.json leads to it. Only then may the payload of a complete run go."""
+        return self.in_place and self.report is not None and self.report.ok
+
+    @property
+    def facts(self) -> dict[str, Any]:
+        return {"known_good_backup_id": self.expected["backup_id"] if self.expected and self.whole else None, "known_good_preserved": self.in_place and self.whole}
+
+
+def _check_head(media: _Media, expected: dict[str, Any] | None, read_head: Callable[[dict[str, Any]], VerifyReport] | None) -> _HeadCheck:
+    """Asked before a publication is reported, before a payload goes because another backup is good, and before a journal goes."""
+    report = read_head(expected) if expected is not None and read_head is not None else None
     try:
-        in_place = _load_current(media, "publish") == previous
-    except BackupFailure:
-        in_place = False
-    return {"known_good_backup_id": previous["backup_id"] if previous and whole else None, "known_good_preserved": in_place and (whole or previous is None)}
+        return _HeadCheck(expected, report, _load_current(media, "publish"))
+    except BackupFailure as exc:
+        return _HeadCheck(expected, report, exc)
 
 
 def _withdraw(
-    media: _Media, run: str, report: BackupReport, previous: Mapping[str, Any] | None, head_whole: Callable[[], bool],
+    media: _Media, run: str, report: BackupReport, previous: dict[str, Any] | None, read_head: Callable[[dict[str, Any]], VerifyReport],
+    *, partial_write: bool = False,
 ) -> tuple[bool, BackupReport]:
     """Take a run that was never published out of writing/, right after its failure or after a restart. (whether failed/ has it, its report)
 
-    Until manifest.json is there the run is a partial write, and its payload goes. From then on it may be the only whole copy, so its
-    payload goes only if head_whole, which reads the previous head completely, says that there is another one.
+    partial_write: the process that wrote it is still here and knows that it never came to its manifest, so it needs no other copy.
+    Any other run may be the only whole copy. The previous head is read only if a manifest is there, without which nothing is removed.
     """
     try:
-        complete = media.exists(f"{run}/manifest.json")
-        whole = previous is not None and (not complete or head_whole())
-        report = replace(report, **_known_good(media, previous, whole), notices=(*report.notices, NOT_REREAD) if whole and not complete else report.notices)
-        if filed := _quarantine_run(media, run, report, states=("writing",), keep_payload=complete and not whole):
-            return True, filed
-        if not media.exists(run):       # its folder went again with the first file it never got, or it moved but its report could not follow
-            return False, report
+        ask_head = not partial_write and media.exists(f"{run}/manifest.json")
+        head = _check_head(media, previous, read_head if ask_head else None)
+        report = replace(report, **head.facts, notices=(*report.notices, NOT_REREAD) if previous and not ask_head else report.notices)
+        return True, _quarantine_run(media, run, report, states=("writing",), may_remove=partial_write or head.is_other_copy)
     except (OSError, BackupFailure):
-        pass
+        with suppress(OSError):
+            if not media.exists(run):       # its folder went again with the first file it never got, or it moved but its report could not follow
+                return False, report
     return False, replace(report, notices=(*report.notices, RUN_LEFT))
 
 
@@ -1714,23 +1832,24 @@ def _reconcile_interrupted_locked(media: _Media, contract: InventoryContract, *,
     proven: dict[str, dict[str, Any]] = {}
     entries = media.children("writing")
     for name in entries:
-        with suppress(OSError, ValueError, BackupFailure):
-            proven[name] = _prove_managed_run(media, f"writing/{name}", ("writing",))[0]
+        with suppress(OSError, BackupFailure):
+            if not (found := _prove_managed_run(media, f"writing/{name}", ("writing",))).is_contradicted:
+                proven[name] = found.state
     if foreign := len(entries) - len(proven):
         _fail("FOREIGN_WRITING_ENTRY", "Found foreign, unproven, or symlinked entry in writing/; refusing to modify or delete it.", unknown_entries=foreign)
 
     current = _load_current(media)
-    head_whole = cache(lambda: _verify_head(media, current, contract=contract, clock=clock).ok)       # read once, however many runs there are
-    for name, prev_state in proven.items():
-        now_utc = _format_utc(_now_utc(clock))
+    read_once = cache(lambda: _verify_head(media, current, contract=contract, clock=clock))       # however many runs there are
+    for name, state in proven.items():
+        now_utc, started, stage = _format_utc(_now_utc(clock)), state.get("started_at_utc"), state.get("stage")
         orphan_report = BackupReport(
             name, "failed", media.fp, "quiet", "authoritative", SUPPORTED_PROTECTION_MODE,
-            str(prev_state.get("started_at_utc", now_utc)), now_utc,
-            error_code="INTERRUPTED", error_stage=str(prev_state.get("stage", "unknown")),
+            _format_utc(_parse_utc(started)) if _is_utc(started) else now_utc, now_utc,
+            error_code="INTERRUPTED", error_stage=stage if stage in _RUN_STAGES else "unknown",
             error_summary="Previous backup run was interrupted while in writing state and quarantined.",
             retryable=True, known_good_preserved=False,
         )
-        if not _withdraw(media, f"writing/{name}", orphan_report, current, head_whole)[0]:
+        if not _withdraw(media, f"writing/{name}", orphan_report, current, lambda _: read_once())[0]:
             _fail("QUARANTINE_CONFLICT", "Unable to quarantine interrupted run without overwriting existing entries.")
     return tuple(proven)
 
@@ -1764,7 +1883,21 @@ def inspect_destination(
         except BackupFailure:
             current, head_status = None, "untrusted"
 
+        def _is_run(bucket: str, name: str) -> bool:
+            """Whose run this is and in which state, from its small records alone. Whether it is whole, only verification says."""
+            run, states = f"{bucket}/{name}", ("verified",) if bucket == "verified" else ("writing", "verified", "failed")
+            try:
+                if bucket == "writing":
+                    pending = pub_doc is not None and pub_doc["backup_id"] == name
+                    return not _prove_managed_run(media, run, ("writing", "verified") if pending else ("writing",)).is_contradicted
+                state = _prove_state(media, run, states, "inspect")
+                return bucket == "failed" or (
+                    _read_checksum(media, run) == state.get("manifest_sha256") and media.exists(f"{run}/manifest.json") and media.exists(f"{run}/payload"))
+            except (OSError, BackupFailure):
+                return False
+
         def _scan(bucket: str) -> tuple[list[str], int]:
+            """(the runs of this tool, how many entries are something else)"""
             try:
                 entries = media.children(bucket)
             except FileNotFoundError:
@@ -1773,17 +1906,10 @@ def inspect_destination(
                 if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
                     raise
                 return [], 1
-            names = [name for name, mode in entries.items() if stat.S_ISDIR(mode) and _is_id(name)]
-            for name in tuple(names) if bucket == "writing" else ():
-                try:
-                    _prove_managed_run(media, f"writing/{name}", ("writing", "verified") if pub_doc and pub_doc["backup_id"] == name else ("writing",))
-                except (OSError, ValueError, BackupFailure):
-                    names.remove(name)
+            names = [name for name, mode in entries.items() if stat.S_ISDIR(mode) and _is_id(name) and _is_run(bucket, name)]
             return names, len(entries) - len(names)
 
-        verified_ids, _ = _scan("verified")
-        writing_ids, unknown_writing = _scan("writing")
-        failed_ids, _ = _scan("failed")
+        (verified_ids, unknown_verified), (writing_ids, unknown_writing), (failed_ids, unknown_failed) = map(_scan, ("verified", "writing", "failed"))
         pub_summary = None
         if pub_exists:
             pub_summary = {"corrupted": True} if pub_doc is None else {
@@ -1795,7 +1921,8 @@ def inspect_destination(
         overview = {
             "destination_fingerprint": media.fp, "head_status": "ambiguous" if pub_exists else head_status,
             "recovery_required": pub_exists, "publication_pending": pub_summary, "current": current,
-            "verified": verified_ids, "writing": writing_ids, "unknown_writing_entries": unknown_writing, "failed": failed_ids,
+            "verified": verified_ids, "writing": writing_ids, "failed": failed_ids,
+            "unknown_verified_entries": unknown_verified, "unknown_writing_entries": unknown_writing, "unknown_failed_entries": unknown_failed,
             "failed_with_payload": [name for name in failed_ids if media.exists(f"failed/{name}/payload")],
         }
         media.check()
@@ -1830,7 +1957,7 @@ def _require_verified(report: VerifyReport, summary: str) -> None:
 
 
 def _roll_forward(
-    media: _Media, pub: _Publication, checked: VerifyReport, read_head: Callable[..., VerifyReport],
+    media: _Media, pub: _Publication, checked: VerifyReport, read_head: Callable[[dict[str, Any]], VerifyReport],
     emit: Callable[[str, str], None] = lambda *_: None,
 ) -> VerifyReport:
     """Finish a journaled promotion from wherever its run is: move it, switch the head, read it back, then drop the journal.
@@ -1838,13 +1965,12 @@ def _roll_forward(
     The read-back comes last, so whatever changed after the first verification fails here, while the journal is still there. It asks
     what default verification will ask, of current.json too, so that a success reported here is one that verification repeats.
     """
-    run_id, final = pub.new["backup_id"], f"verified/{pub.new['backup_id']}"
+    final = f"verified/{pub.new['backup_id']}"
     if pub.bucket == "writing":
         verified_at = pub.new["verified_at_utc"]
+        _replace_state(media, pub.run, ("writing", "verified"), "publish", "verified", started_at_utc=pub.started_at_utc, verified_at_utc=verified_at,
+                       manifest_sha256=pub.new["manifest_sha256"], schema_version=pub.new["schema_version"])
         media.write_json(f"{pub.run}/verify_report.json", replace(checked, state="verified", verified_at_utc=verified_at).to_dict())
-        media.write_json(f"{pub.run}/state.json", _state_doc(
-            media.fp, run_id, "verified", started_at_utc=pub.started_at_utc, verified_at_utc=verified_at,
-            manifest_sha256=pub.new["manifest_sha256"], schema_version=pub.new["schema_version"]))
         media.bucket("verified", create=True)
         media.replace(pub.run, final)
         media.sync("verified")
@@ -1856,57 +1982,56 @@ def _roll_forward(
     media.write("current.json", [_encode_json(pub.new)], durable=False)
     emit("after_current_replace", final)
     media.sync("")
-    done = read_head(pub.new)
-    _require_verified(done, "The promoted backup failed when it was read back; it is not the current backup.")
-    if _load_current(media, "publish") != pub.new:
+    head = _check_head(media, pub.new, read_head)
+    assert head.report is not None
+    _require_verified(head.report, "The promoted backup failed when it was read back; it is not the current backup.")
+    if not head.in_place:
         _fail("CURRENT_POINTER_MISMATCH", "current.json no longer names the backup that was just read back; it was left unchanged.", "publish")
     media.unlink("publish.json")
     media.sync("")
-    return done
+    return head.report
 
 
-def _restore_current_head(media: _Media, previous: dict[str, Any] | None, new: dict[str, Any], *, switched: bool) -> bool:
-    """Durably point current.json back at the previous head. Only the new head is replaced; any other content stays.
+def _restore_current_head(media: _Media, pub: _Publication, current: Any) -> None:
+    """Durably point current.json, as just read, back at the previous head. Only the new head is ever replaced; any other content stays."""
+    if current == pub.new and pub.previous is not None:
+        media.write_json("current.json", pub.previous)
+    elif current == pub.new:
+        media.unlink("current.json")
+    media.sync("")
 
-    switched: this publication had already written current.json. Other content now contradicts the journal, so the answer is False and
-    the journal keeps both heads for whoever resolves it. Before that point the content was never ours, and undoing the run can go on.
+
+def _roll_back(
+    media: _Media, pub: _Publication, read_head: Callable[[dict[str, Any]], VerifyReport], report: Callable[[_HeadCheck], BackupReport],
+    *, switched: bool = True,
+) -> tuple[_HeadCheck, BackupReport | BackupFailure]:
+    """Undo a journaled promotion, live or after a restart: the previous head back, confirmed, the run to failed/, then the journal.
+
+    Returns what is known of the previous head, and the report as filed or why the run and its journal had to stay.
+    switched: this publication may have replaced current.json, so content that is neither head contradicts the journal, which stays with both
+    heads for whoever resolves it. Only the publishing process itself can know that it had not: then that content was never its own.
     """
+    head = _check_head(media, pub.previous, read_head)
     try:
-        head: Any
-        try:
-            head = _load_current(media, "publish")
-        except BackupFailure as exc:
-            if isinstance(exc.cause, OSError):       # unreadable, as opposed to foreign
-                return False
-            head = exc       # equal to neither head
-        if switched and head not in (previous, new):
-            return False
-        if head == new and previous is not None:
-            media.write_json("current.json", previous)
-        elif head == new:
-            media.unlink("current.json")
-        media.sync("")
-        return True
-    except OSError:
-        return False
-
-
-def _retire_run(media: _Media, pub: _Publication, report: BackupReport, *, keep_payload: bool) -> BackupReport | None:
-    """After the head is back: move the run to failed/, then drop the journal. None leaves the journal for another try."""
-    failed = f"failed/{report.backup_id}"
-    if pub.bucket != "failed":
-        filed = _quarantine_run(media, pub.run, report, states=("writing", "verified"), keep_payload=keep_payload)
-        if filed is None:
-            return None
-        report = filed
-    try:
-        if (_read_json(media, f"{failed}/state.json", "recover") or {}).get("state") != "failed":
-            report = _mark_failed(media, failed, report)
+        if head.whole:       # never lead back to a backup that is not
+            _restore_current_head(media, pub, head.current)
+            if head.current == pub.new:       # it was changed just now, so what it leads to is read again before the other copy may go
+                switched, head = True, _check_head(media, pub.previous, read_head)
+        if not head.whole:
+            _fail("PREVIOUS_HEAD_UNVERIFIABLE", "The previous backup failed verification, so the interrupted run was not removed. Try complete instead.", "recover",
+                  previous_backup_id=pub.new["previous_backup_id"], error_code=head.report.error_code if head.report else None)
+        if switched and not head.in_place:
+            _fail("CURRENT_POINTER_MISMATCH", "current.json does not read back as the previous head, which publish.json records; the interrupted run was not removed.", "recover")
+        filed, failed = report(head), f"failed/{pub.new['backup_id']}"
+        if pub.bucket != "failed":
+            filed = _quarantine_run(media, pub.run, filed, states=("writing", "verified"), may_remove=head.is_other_copy)
+        elif _prove_state(media, failed, ("writing", "verified", "failed"), "recover", media.fp)["state"] != "failed":       # an earlier rollback got this far
+            filed = _mark_failed(media, failed, filed)
         media.unlink("publish.json")
         media.sync("")
-        return report
-    except (OSError, BackupFailure):
-        return None
+        return head, filed
+    except (OSError, BackupFailure) as exc:
+        return head, _as_failure(exc, "recover")
 
 
 def _prove_publication(media: _Media) -> _Publication:
@@ -1926,16 +2051,14 @@ def _prove_publication(media: _Media) -> _Publication:
     if len(found) != 1 or (head == new and found[0] != "verified"):
         _fail("PUBLICATION_AMBIGUOUS", "The interrupted run is missing, duplicated, or not where the head says; nothing was changed.", "recover")
     pub = _Publication(new, previous, doc["started_at_utc"], found[0])
-    manifest = _prove_run_identity(media, pub.run, new, states[pub.bucket], "recover")
+    _prove_run_identity(media, pub.run, new, states[pub.bucket], "recover")
 
-    if pub.bucket != "failed":       # everything a rollback would remove must be an artifact this run's own manifest lists
+    if pub.bucket != "failed":       # both ways out move the run, and one of them removes its payload
         try:
-            payload = _prove_managed_run(media, pub.run, states[pub.bucket])[1]
-            listed = {f"{pub.run}/{a['relative_path']}" for a in manifest["artifacts"]}
-            unproven = {rel for rel, mode in payload if stat.S_ISREG(mode)} - listed
-        except (OSError, ValueError, KeyError, TypeError, BackupFailure):
-            unproven = {"run"}
-        if unproven:
+            contradicted = _prove_managed_run(media, pub.run, states[pub.bucket]).is_contradicted
+        except (OSError, BackupFailure):
+            contradicted = True
+        if contradicted:
             _fail("QUARANTINE_CONFLICT", "The interrupted run holds entries it did not write; nothing was changed.", "recover")
 
     if previous is not None:
@@ -1952,7 +2075,7 @@ def recover_publication(
 ) -> dict[str, Any]:
     """Explicitly finish or undo an interrupted publication. All proof comes first; only then is anything changed."""
     if action not in ("rollback", "complete"):
-        _fail("INVALID_RECOVERY_ACTION", f"Unsupported recovery action: {action}.", "recover")
+        _fail("INVALID_RECOVERY_ACTION", "The recovery action must be rollback or complete.", "recover")
     dest, _ = validate_destination(destination, repo_root=repo_root, media_probe=media_probe)
     contract = load_inventory_contract(inventory_doc)
     with _Media(dest) as media:
@@ -1977,20 +2100,15 @@ def recover_publication(
                 _roll_forward(media, pub, vrep, read_head)
                 return {"ok": True, "status": "completed", "action": "complete", "active_backup_id": run_id, "recovery_required": False}
 
-            if pub.previous is not None and not (vprev := read_head(pub.previous)).ok:
-                _fail("PREVIOUS_HEAD_UNVERIFIABLE", "The previous backup failed verification, so the interrupted run was not removed. Try complete instead.",
-                      "recover", previous_backup_id=prev_id, error_code=vprev.error_code)
-            if not _restore_current_head(media, pub.previous, pub.new, switched=True):
-                _fail("DESTINATION_UNAVAILABLE", "Could not durably restore current.json; run recovery again.", "recover", retryable=True)
-            report = BackupReport(
+            undone = _roll_back(media, pub, read_head, lambda head: BackupReport(
                 run_id, "failed", media.fp, pub.new["mode"], pub.new["db_scope"], SUPPORTED_PROTECTION_MODE,
                 pub.started_at_utc, _format_utc(_now_utc(clock)),
                 error_code="INTERRUPTED_PUBLICATION", error_stage="publish",
                 error_summary="Interrupted publication was rolled back to the previous valid head.",
-                retryable=True, **_known_good(media, pub.previous, pub.previous is not None),
-            )
-            if _retire_run(media, pub, report, keep_payload=pub.previous is None) is None:
-                _fail("QUARANTINE_CONFLICT", "Unable to quarantine the interrupted run; run recovery again.", "recover", retryable=True)
+                retryable=True, **head.facts,
+            ))[1]
+            if isinstance(undone, BackupFailure):
+                raise undone
             return {"ok": True, "status": "rolled_back", "action": "rollback", "rolled_back_backup_id": run_id, "active_backup_id": prev_id,
                     "payload_kept": media.exists(f"failed/{run_id}/payload"), "recovery_required": False}
 
@@ -2186,7 +2304,8 @@ def _verify_backup_dir(
     notices: list[str] = []
     files_checked = bytes_checked = 0
     volume_verified = False
-    backup_id: str | None = None
+    run_id = run.rpartition("/")[2]
+    backup_id = run_id if _is_id(run_id) else None
     observed_state: BackupState | Literal["unknown"] = "unknown"
 
     def err(code: str, art: str, msg: str) -> None:
@@ -2203,19 +2322,16 @@ def _verify_backup_dir(
         return stop("BACKUP_DIR_MISSING", "backup", "Backup directory does not exist.")
 
     # 1. state.json check.
+    state_doc = None
     try:
         state_doc = _read_json(media, f"{run}/state.json", "verify")
+        problem = _state_problem(state_doc, run_id, states)
     except BackupFailure as exc:
-        state_doc = None
-        err("STATE_CORRUPTED", "state.json", exc.summary)
-    if state_doc is None and not issues:
-        err("STATE_MISSING", "state.json", "Backup state metadata is missing.")
-    elif state_doc is not None:
-        if state_doc.get("state") in ("writing", "verified", "failed"):
-            observed_state = state_doc["state"]
-        backup_id = state_doc.get("backup_id") if _is_id(state_doc.get("backup_id")) else None
-        if observed_state not in states:
-            err("INVALID_BACKUP_STATE", "state.json", f"Backup state is '{observed_state}', expected '{states[0]}'.")
+        problem = "STATE_CORRUPTED", exc.summary
+    if state_doc is not None and state_doc.get("state") in ("writing", "verified", "failed"):
+        observed_state = state_doc["state"]
+    if problem:
+        err(problem[0], "state.json", problem[1])
 
     # 2. manifest.json + manifest.sha256 check.
     try:
@@ -2243,15 +2359,8 @@ def _verify_backup_dir(
 
     if not _is_count(manifest.get("backup_format_version")) or manifest["backup_format_version"] != BACKUP_FORMAT_VERSION:
         err("UNSUPPORTED_FORMAT", "manifest.json", "Unsupported backup format version.")
-    m_id = manifest.get("backup_id")
-    if not _is_id(m_id):
-        err("MANIFEST_INVALID", "manifest.json", "Manifest backup_id is invalid.")
-    else:
-        if backup_id is not None and backup_id != m_id:
-            err("MANIFEST_INVALID", "manifest.json", "Manifest backup_id disagrees with state.json.")
-        if run.rpartition("/")[2] != m_id:
-            err("MANIFEST_INVALID", "manifest.json", "Backup directory name disagrees with backup_id.")
-        backup_id = m_id
+    if backup_id is None or manifest.get("backup_id") != backup_id:
+        err("MANIFEST_INVALID", "manifest.json", "Backup directory name disagrees with the manifest's backup_id.")
 
     # 3. Single verified encrypted-volume protection check.
     prot_meta = manifest.get("protection")
@@ -2333,8 +2442,10 @@ def _verify_backup_dir(
             if problem := _batch_rewrite_problem(raw, bt["object_key"], bt["received_lines"], bt["required_lines"]):
                 err("L1_BATCH_REWRITE_INVALID", label, f"Batch is neither the original nor a valid erase rewrite: {problem}.")
 
-    if state_doc is not None and observed_state == "verified" and state_doc.get("manifest_sha256") != actual_sha:
-        err("STATE_CORRUPTED", "state.json", "Backup state names a different manifest.")
+    if state_doc is not None and observed_state == "verified" and (
+        state_doc.get("manifest_sha256") != actual_sha or (by_id and state_doc.get("schema_version") != manifest["consistent_point"]["schema_version"])
+    ):
+        err("STATE_CORRUPTED", "state.json", "Backup state describes a different manifest.")
 
     ok = not issues
     return VerifyReport(ok, backup_id, observed_state, now_utc, volume_verified, files_checked, bytes_checked, None if ok else issues[0].code, tuple(issues), tuple(notices))
@@ -2346,8 +2457,8 @@ def _verify_head(
 ) -> VerifyReport:
     """The whole proof of a head: its run reads back completely, and then still is exactly the one that the pointer names.
 
-    Default verification asks this of current.json. So do the end of a publication, before it reports success, and everything that
-    removes a payload because another backup is good.
+    Default verification asks this of current.json. Verification by name asks only the first half, so that a damaged pointer does not
+    make a good backup look bad. _check_head adds that current.json is this pointer.
     """
     run = f"verified/{head['backup_id']}"
     report = _verify_backup_dir(media, run, contract=contract, protection=protection, clock=clock)
@@ -2444,7 +2555,7 @@ def _validate_source_inventory(sources: BackupSources, store: BlobStore, snap: D
     est, root_resolved = max(0, int(snap.estimated_dump_bytes)), sources.blob_dir.resolve()
     seen_blobs: set[str] = set()
     for b in snap.blobs:
-        if b.sha256 in seen_blobs or b.byte_size < 0 or not _SHA256_RE.fullmatch(b.sha256) or not _BLOB_KEY_RE.fullmatch(blob_key(b.sha256)):
+        if not _is_sha(b.sha256) or b.sha256 in seen_blobs or not _is_count(b.byte_size) or not _BLOB_KEY_RE.fullmatch(blob_key(b.sha256)):
             _fail("INVALID_BLOB_RECORD", "Invalid or duplicate blob entry in DB inventory.", "consistent_point")
         seen_blobs.add(b.sha256)
         bkey = blob_key(b.sha256)
@@ -2462,10 +2573,10 @@ def _validate_source_inventory(sources: BackupSources, store: BlobStore, snap: D
     seen_batches: set[str] = set()
     for bt in snap.batches:
         if (
-            bt.batch_sha256 in seen_batches or not _is_sha(bt.batch_sha256) or not _is_batch_key(bt.object_key, bt.batch_sha256)
+            not _is_sha(bt.batch_sha256) or bt.batch_sha256 in seen_batches or not _is_batch_key(bt.object_key, bt.batch_sha256)
             or not all(_is_count(n) for n in (bt.byte_size, bt.received_lines, bt.required_lines))
         ):
-            _fail("INVALID_BATCH_RECORD", "Invalid or duplicate batch entry in DB inventory.", "consistent_point", artifact_id=f"batch:{bt.batch_sha256[:16]}")
+            _fail("INVALID_BATCH_RECORD", "Invalid or duplicate batch entry in DB inventory.", "consistent_point")      # what is no digest can say anything
         seen_batches.add(bt.batch_sha256)
         src = sources.blob_dir / bt.object_key
         if src.is_symlink() or (src.exists() and not src.resolve().is_relative_to(root_resolved)):
@@ -2554,27 +2665,24 @@ def _publish(
     except (Exception, KeyboardInterrupt) as exc:
         cause = _as_failure(exc, "publish")
 
-    # Undoing may remove the new payload, so first read the previous backup. Its pointer and state do not show that it is whole.
-    whole = pub.previous is not None and read_head(pub.previous, protection=None).ok
-    if (whole or pub.previous is None) and _restore_current_head(media, pub.previous, pub.new, switched=switched):
-        with suppress(OSError):
-            if media.exists(f"verified/{run_id}"):
-                pub = replace(pub, bucket="verified")
-            report = failed(cause, **_known_good(media, pub.previous, whole), recovery_required=False)
-            if filed := _retire_run(media, pub, report, keep_payload=not whole):
-                return None, filed
-    known, pending = _known_good(media, pub.previous, whole), True
+    with suppress(OSError):
+        if media.exists(f"verified/{run_id}"):
+            pub = replace(pub, bucket="verified")
+    head, undone = _roll_back(media, pub, partial(read_head, protection=None), lambda known: failed(cause, **known.facts, recovery_required=False), switched=switched)
+    if isinstance(undone, BackupReport):
+        return None, undone
+    pending = True
     with suppress(OSError):       # recovery starts from the journal: put it back if only its removal had succeeded
         if media.exists(f"verified/{run_id}") and not media.exists("publish.json"):
             media.write_json("publish.json", pub.journal(media.fp))
     with suppress(OSError):
         pending = media.exists("publish.json")
     if not pending:       # it was never written, or cannot be put back: either way there is nothing that recovery could work from
-        return None, failed(cause, **known, recovery_required=False)
+        return None, failed(cause, **head.facts, recovery_required=False)
     return None, failed(BackupFailure(
         "PUBLICATION_AMBIGUOUS", "Publication failed and could not be undone completely. No copy was removed that might be the only whole one; run recover_publication.",
-        stage="publish", details={"underlying_code": cause.code, **cause.details}, retryable=True,
-    ), **{**known, "known_good_preserved": False}, recovery_required=True)
+        stage="publish", details={"underlying_code": cause.code, "not_undone_code": undone.code, **cause.details}, retryable=True,
+    ), **{**head.facts, "known_good_preserved": False}, recovery_required=True)
 
 
 def create_backup(
@@ -2598,8 +2706,9 @@ def create_backup(
 
     def _report(state: BackupState, **more: Any) -> BackupReport:
         return BackupReport(**{
-            "backup_id": run_id if _is_id(run_id) else "invalid", "state": state, "destination_fingerprint": None, "mode": mode, "db_scope": db_scope,
-            "protection_mode": protection.mode if isinstance(protection, ProtectionConfig) else "unknown",
+            "backup_id": run_id if _is_id(run_id) else "invalid", "state": state, "destination_fingerprint": None,
+            "mode": mode if mode in ("quiet", "online") else "unknown", "db_scope": db_scope if db_scope in ("authoritative", "full") else "unknown",
+            "protection_mode": SUPPORTED_PROTECTION_MODE if isinstance(protection, ProtectionConfig) and protection.mode == SUPPORTED_PROTECTION_MODE else "unknown",
             "started_at_utc": started_at, "finished_at_utc": _format_utc(_now_utc(clock)), "notices": tuple(notices), **facts, **more,
         })
 
@@ -2620,6 +2729,7 @@ def create_backup(
         with _Media(dest) as media:
             protection_meta = _verify_volume_protection(protection, media, "preflight")
             with _destination_lock(media):
+                complete = False    # whether the run may be a whole backup: from the moment that its manifest is begun
                 owned = False       # whether writing/<id> is this run's to withdraw: from its first file until its publication is journaled
                 try:
                     facts.update(recovery_required=_read_publish_journal(media)[0], known_good_preserved=False)      # until the head is proven
@@ -2634,6 +2744,8 @@ def create_backup(
                     facts["reconciled_interrupted"] = _reconcile_interrupted_locked(media, contract, clock=clock)
                     if facts["reconciled_interrupted"]:
                         notices.append(f"reconciled_interrupted_runs={len(facts['reconciled_interrupted'])}")
+                        if kept := sum(media.exists(f"failed/{name}/payload") for name in facts["reconciled_interrupted"]):
+                            notices.append(f"interrupted_payloads_kept={kept}: they take up space in failed/ until you have looked at them and removed them.")
                     if any(media.bucket(bucket) and media.exists(f"{bucket}/{run_id}") for bucket in ("verified", "writing", "failed")):
                         _fail("BACKUP_ID_CONFLICT", "Backup ID already exists at destination.")
                     if not os.access(".", os.W_OK | os.X_OK, dir_fd=media.fd):       # say so now, not after everything has been copied
@@ -2648,13 +2760,9 @@ def create_backup(
                         if mode == "online" and (deletion_freeze is None or not deletion_freeze.active):
                             _fail("DELETION_FREEZE_LOST", "Deletion-freeze guard did not remain active through verification.", cur_stage, retryable=True)
 
-                    def _write_state(name: str) -> None:
-                        media.write_json(f"{run}/state.json", _state_doc(
-                            media.fp, run_id, "writing", stage=name, started_at_utc=started_at, updated_at_utc=_format_utc(_now_utc(clock))))
-
                     def _step(name: str, *, state_stage: str | None = None) -> None:
                         _assert_freeze(state_stage or name)
-                        _write_state(state_stage or name)
+                        _replace_state(media, run, ("writing",), stage, "writing", stage=state_stage or name, started_at_utc=started_at, updated_at_utc=_format_utc(_now_utc(clock)))
                         _emit(name, run)
 
                     read_head = partial(_verify_head, media, contract=contract, protection=protection, clock=clock)
@@ -2666,7 +2774,7 @@ def create_backup(
                         for part in rel.split("/")[:-1]:
                             folder += f"/{part}"
                             media.mkdir(folder)
-                        stats = media.write(f"{run}/{rel}", chunks, tmp=".part-")
+                        stats = media.write(f"{run}/{rel}", chunks, tmp=".part-", new=True)
                         artifacts.append({
                             "artifact_id": artifact_id, "category": category, "relative_path": rel,
                             "plaintext_sha256": stats.sha256, "plaintext_bytes": stats.byte_size,
@@ -2677,7 +2785,8 @@ def create_backup(
                     media.bucket("writing", create=True)
                     with media.new_folder(run):
                         owned = True
-                        _write_state("preflight")
+                        media.write_json(f"{run}/state.json", _state_doc(
+                            media.fp, run_id, "writing", stage="preflight", started_at_utc=started_at, updated_at_utc=_format_utc(_now_utc(clock))))
                     _emit("preflight", run)
                     media.mkdir(f"{run}/payload")
                     try:
@@ -2719,7 +2828,7 @@ def create_backup(
                             hfs = _prepare_handfiles(sources, snap)
                             notices.extend(_absent_handfiles(hf.slot for hf in hfs if not hf.present))
                             _check_space(media, _validate_source_inventory(sources, store, snap, hfs), safety_margin, min_overhead_bytes, space_probe, "space_check")
-                            point.update(resolved=resolved, pending=pending, handfiles=hfs, batches=_judge_batches(sources, snap, notices))
+                            point.update(snapshot=snap, resolved=resolved, pending=pending, handfiles=hfs, batches=_judge_batches(sources, snap, notices))
                             return resolved.dump_plan()
 
                         def _consume_dump(dump_stream: BinaryIO) -> None:
@@ -2727,11 +2836,11 @@ def create_backup(
                             if _store("db:snapshot", "db", DB_RELPATH, _chunks(dump_stream)).byte_size <= 0:
                                 _fail("EMPTY_DB_DUMP", "Database snapshot dump is zero bytes; refusing to proceed.", "write_db", retryable=True)
 
-                        snapshot = snapshot_provider.capture(_prepare_point, _consume_dump)
+                        snapshot_provider.capture(_prepare_point, _consume_dump)
                         if not point or not artifacts:
                             _fail("SNAPSHOT_INCOMPLETE", "Snapshot provider returned without a complete dump.", "write_db")
 
-                        resolved, prepared_hfs = point["resolved"], point["handfiles"]
+                        snapshot, resolved, prepared_hfs = point["snapshot"], point["resolved"], point["handfiles"]       # the one that was checked
                         remaining = (
                             sum(b.byte_size for b in snapshot.blobs)
                             + sum(store.size(bt.object_key) or 0 for bt in snapshot.batches)
@@ -2808,8 +2917,9 @@ def create_backup(
                             "artifacts": artifacts,
                         }) + b"\n"
                         manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-                        media.write(f"{run}/manifest.json", [manifest_bytes])
-                        media.write(f"{run}/manifest.sha256", [f"{manifest_sha}\n".encode("ascii")])
+                        complete = True
+                        media.write(f"{run}/manifest.json", [manifest_bytes], new=True)
+                        media.write(f"{run}/manifest.sha256", [f"{manifest_sha}\n".encode("ascii")], new=True)
 
                         _step("before_verify", state_stage="verifying")
                         checked = _verify_backup_dir(media, run, contract=contract, protection=protection, states=("writing",), clock=clock)
@@ -2828,6 +2938,7 @@ def create_backup(
                         _fail("PUBLICATION_AMBIGUOUS", "A publication journal appeared during the backup; it was left unchanged.", "publish")
                     if _load_current(media, "publish") != previous:
                         _fail("CURRENT_POINTER_MISMATCH", "current.json changed during the backup; it was left unchanged.", "publish")
+                    _prove_state(media, run, ("writing",), "publish", media.fp)      # before a journal says that this run is about to be the head
                     owned = False       # from here on only this publication, or recovery, may move or remove it
                     facts.update(recovery_required=True, known_good_preserved=False)
                     done, failure = _publish(media, pub, checked, read_head, _emit, _failed)
@@ -2839,7 +2950,7 @@ def create_backup(
                 except (Exception, KeyboardInterrupt) as exc:
                     if owned:
                         facts["known_good_preserved"] = False       # until _withdraw has looked, should it be interrupted too
-                        return _withdraw(media, run, _failed(exc), previous, lambda: read_head(previous, protection=None).ok)[1]
+                        return _withdraw(media, run, _failed(exc), previous, partial(read_head, protection=None), partial_write=not complete)[1]
                     if facts.get("known_good_backup_id") and facts["known_good_preserved"]:
                         notices.append(NOT_REREAD)
                     return _failed(exc)
@@ -2875,7 +2986,9 @@ def cli_main(
     p_verify.add_argument("--json", action="store_true", dest="as_json")
 
     p_inspect = sub.add_parser("inspect", help="Show head status, verified, writing, and failed runs.")
-    p_inspect.add_argument("--reconcile-interrupted", action="store_true")
+    p_inspect.add_argument("--reconcile-interrupted", action="store_true",
+                           help="First move interrupted runs from writing/ to failed/. Files that cannot be proven to be the run's own, or that may be the "
+                                "only whole copy, are kept there: see failed_with_payload.")
 
     p_recover = sub.add_parser("recover", help="Explicitly recover an interrupted/ambiguous publication.")
     p_recover.add_argument("--action", dest="recovery_action", choices=("rollback", "complete"), default="rollback",

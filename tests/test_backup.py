@@ -18,7 +18,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -60,7 +60,7 @@ class _Ledger:
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
-        self.seen: list[tuple[str, dict]] = []
+        self.seen: list[tuple[str, dict, datetime | None]] = []
         self.tombstones: set[tuple[str, str, str]] = set()
         self.batches: dict[str, tuple[str, int, int]] = {}
         self.files: dict[str, bytes] = {}
@@ -79,7 +79,7 @@ class _Ledger:
             if any(o["t_captured"] == row["t_captured"] for o in same):
                 continue
             if same:
-                self.seen.append((sha, same[-1]))
+                self.seen.append((sha, same[-1], row["t_captured"]))
             else:
                 self.rows.append(row)
         self.batches[sha] = (f"inbox/2026/12/{sha}{batch.suffix}", len(raw), len(batch.records))
@@ -95,7 +95,7 @@ class _Ledger:
         self.files = {sha: erase._without_erased(self, raw) for sha, raw in self.files.items()}
 
     def _archived(self, sha: str) -> list[dict]:
-        return [r for r in self.rows if r["batch"] == sha] + [r for batch, r in self.seen if batch == sha]
+        return [r for r in self.rows if r["batch"] == sha] + [r for batch, r, _ in self.seen if batch == sha]
 
     def record(self, sha: str) -> backup.BatchRecord:
         """The batches row, with the counts that backup._BATCHES_SQL takes."""
@@ -106,12 +106,12 @@ class _Ledger:
         return backup.BatchRecord(sha, key, size, received, len(required))
 
     def execute(self, sql: str, params) -> "_Answer":
-        ids = set(zip(*params[:3]))
+        ids = set(zip(*params[2:5] if sql == backup._LINE_VERSIONS_SQL else params[:3]))
         rows = [r for r in self.rows if (r["source_id"], r["kind"], r["ext_id"]) in ids]
-        if sql == backup._NOT_A_LIVE_VERSION_SQL:
+        if sql == backup._LINE_VERSIONS_SQL:
             lines = [dict(zip(("source", "kind", "ext_id", "t_event", "t_event_end", "tz_offset_min", "t_captured", "gone", "payload", "blobs"), line))
-                     for line in zip(*params[:10])]
-            return _Answer([{"n": sum(not self._is_live({**x, "payload": x["payload"].obj, "blobs": x["blobs"].obj}, params[10]) for x in lines)}])
+                     for line in zip(*params[2:])]
+            return _Answer([{"version": self._version({**x, "payload": x["payload"].obj, "blobs": x["blobs"].obj}, params[0])} for x in lines])
         if "FROM tombstones" in sql:
             return _Answer([dict(zip(("source_id", "kind", "ext_id"), i)) for i in ids & self.tombstones])
         if sql == backup._LIVE_SQL:
@@ -119,11 +119,16 @@ class _Ledger:
         assert "erased_by IS NOT NULL" in sql, sql
         return _Answer([r for r in rows if r["erased"]])
 
-    def _is_live(self, line: dict, batch: str) -> bool:
+    def _version(self, line: dict, batch: str) -> str | None:
+        """The live version that a line is: the one with its content, or for a video stored blackened the one of its capture time."""
         same = [r for r in self.rows if (r["source_id"], r["kind"], r["ext_id"], r["t_event"]) == (line["source"], line["kind"], line["ext_id"], line["t_event"])]
-        was_here = any(r["erased"] and r["batch"] == batch and r["t_captured"] == line["t_captured"] for r in same)
-        return any(not r["erased"] and (r["content"] == self._content(line) or (
-            r["kind"] == "screen.video" and r["t_captured"] == line["t_captured"] and not was_here)) for r in same)
+        live, content = [r for r in same if not r["erased"]], self._content(line)
+        if any(r["content"] == content for r in live):
+            return content
+        if line["kind"] != "screen.video" or any(r["erased"] and r["batch"] == batch and r["t_captured"] == line["t_captured"] for r in same):
+            return None
+        times = lambda r: {r["t_captured"]} | {t for _, seen, t in self.seen if seen is r}      # noqa: E731
+        return next((r["content"] for r in sorted(live, key=lambda r: r["batch"] != batch) if line["t_captured"] in times(r)), None)
 
     def cursor(self, name: str) -> "_Answer":
         return _Answer([], self)
@@ -134,8 +139,8 @@ class _Answer(list):
         super().__init__(rows)
         self.ledger = ledger
 
-    def fetchone(self) -> dict:
-        return self[0]
+    def fetchall(self) -> list[dict]:
+        return list(self)
 
     def __enter__(self) -> "_Answer":
         return self
@@ -145,7 +150,7 @@ class _Answer(list):
 
     def execute(self, sql: str, params) -> None:
         assert sql == backup._ARCHIVED_SQL and self.ledger is not None
-        self[:] = [{**r, "batch_sha256": sha, "live": not r["erased"]} for sha in sorted(params[0]) for r in self.ledger._archived(sha)]
+        self[:] = [{**r, "batch_sha256": sha, "content_sha256": r["content"], "live": not r["erased"]} for sha in sorted(params[0]) for r in self.ledger._archived(sha)]
 
 
 def _applied(schema_version: int) -> tuple[int, ...]:
@@ -366,6 +371,10 @@ def _make_base_tables(contract: backup.InventoryContract, schema_version: int) -
     if schema_version == 36:
         tables |= backup.AUTH_TABLES_036
     return tuple(sorted(("public", t) for t in tables))
+
+
+class _PowerCut(BaseException):
+    """Nothing of the run gets to clean up after this."""
 
 
 class ProtectedBackupTests(unittest.TestCase):
@@ -1083,7 +1092,6 @@ class ProtectedBackupTests(unittest.TestCase):
 
         plants = {
             "a folder without state.json": lambda: (_job("not-a-job", {"unrelated.txt": b"KEEP"}) / "state.json").unlink(),
-            "a foreign file in a real job": lambda: _job("bk-dirty", {"unrelated.txt": b"KEEP"}),
             "a symlink to a folder elsewhere": lambda: (writing / "bk-link").symlink_to(outside),
             "a symlink inside a real job": lambda: (_job("bk-inner", {}) / "payload" / "db").symlink_to(outside),
             "a job of another destination": lambda: _job("bk-other", {"db/snapshot.pgdump": b"KEEP"}, destination_fingerprint="0" * 16),
@@ -1103,11 +1111,14 @@ class ProtectedBackupTests(unittest.TestCase):
                 self.assertEqual(self._overview()["unknown_writing_entries"], 1)
                 self.assertEqual((_tree(self.dest_dir, folders=True), _tree(outside, folders=True)), (before, outer))
 
-        # Control: a real orphan is moved to failed/ without its half-written payload.
+        # Control: a real orphan is moved to failed/. Without a manifest nobody can say whose its files are, whatever they are called, so all go along.
         shutil.rmtree(writing)
-        _job("bk-orphan", {"db/snapshot.pgdump": b"half-written", "db/.part-abc123": b"temp-part"}, stage="write_db", started_at_utc="2026-12-29T09:50:00Z")
-        self.assertEqual(backup.reconcile_interrupted(self.dest_dir, repo_root=self.repo_root), ("bk-orphan",))
-        self.assertFalse((writing / "bk-orphan").exists() or (self.dest_dir / "failed/bk-orphan/payload").exists())
+        files = {"db/snapshot.pgdump": b"half-written", "db/.part-abc123": b"temp-part", "unrelated.txt": b"KEEP"}
+        _job("bk-orphan", files, stage="write_db", started_at_utc="2026-12-29T09:50:00Z")
+        (_job("bk-empty", {}) / "payload/db").mkdir()
+        self.assertEqual(backup.reconcile_interrupted(self.dest_dir, repo_root=self.repo_root), ("bk-empty", "bk-orphan"))
+        self.assertEqual((list(writing.iterdir()), self._in_run("failed/bk-orphan")), ([], {f"payload/{rel}": data for rel, data in files.items()}))
+        self.assertEqual((self._overview()["failed"], self._overview()["failed_with_payload"]), (["bk-empty", "bk-orphan"], ["bk-orphan"]))       # folders alone are nothing to keep
         self.assertTrue((self.dest_dir / "failed/bk-orphan/failure_report.json").is_file())
 
     # ───────────── Conservative Snapshot Coordinate & Freeze Through Verification ─────────────
@@ -2572,6 +2583,21 @@ class ProtectedBackupTests(unittest.TestCase):
     def _run_with(self, stage: str, act, backup_id: str = "bk-b") -> backup.BackupReport:
         return self._run_backup(backup_id=backup_id, on_stage=lambda name, d: act(d) if name == stage else None)
 
+    def _cut_power(self, stage: str, act=lambda run: None) -> None:
+        """bk-b stops dead at this stage, right after act."""
+        def _stop(run: Path) -> None:
+            act(run)
+            raise _PowerCut
+
+        with self.assertRaises(_PowerCut):
+            self._run_with(stage, _stop)
+
+    def _reconcile(self) -> tuple[str, ...]:
+        return backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root)
+
+    def _in_run(self, run: str) -> dict[str, bytes]:
+        return {k.removeprefix(f"{run}/"): v for k, v in _tree(self.dest_dir).items() if k.startswith(f"{run}/payload/")}
+
     def _files_by_kind(self, backup_id: str) -> dict[str, str]:
         doc = json.loads((self.dest_dir / "verified" / backup_id / "manifest.json").read_text("utf-8"))
         return {a["category"]: a["relative_path"] for a in doc["artifacts"] if a["stored_bytes"]}
@@ -2637,7 +2663,8 @@ class ProtectedBackupTests(unittest.TestCase):
         head = _tree(self.dest_dir)
         run = {k.replace("verified/bk-a", "writing/bk-a"): v for k, v in head.items() if k.startswith("verified/bk-a/")}
         run["writing/bk-a/state.json"] = json.dumps({**json.loads(run["writing/bk-a/state.json"]), "state": "writing"}).encode()
-        orphan = {k.replace("bk-a", "bk-o"): v.replace(b"bk-a", b"bk-o") if k.endswith("state.json") else v for k, v in run.items()}
+        orphan = {k.replace("bk-a", "bk-o"): v.replace(b"bk-a", b"bk-o") if k.endswith(("state.json", "manifest.json")) else v for k, v in run.items()}
+        orphan["writing/bk-o/manifest.sha256"] = _sha256_bytes(orphan["writing/bk-o/manifest.json"]).encode()
         for label, media, damage, kept in (("whole head", head, False, False), ("damaged head", head, True, True), ("no head", {}, False, True)):
             with self.subTest(label):
                 self._restore_media({**media, **orphan})
@@ -2651,9 +2678,6 @@ class ProtectedBackupTests(unittest.TestCase):
     # ───────────── Partial, complete, published: who may remove what ─────────────
 
     def test_a_complete_payload_goes_only_when_another_backup_is_whole(self) -> None:
-        class PowerCut(BaseException):
-            """Nothing of the run gets to clean up after this."""
-
         def _raise(exc: BaseException):
             raise exc
 
@@ -2685,8 +2709,7 @@ class ProtectedBackupTests(unittest.TestCase):
             return self._run_backup(backup_id="bk-b", mode="online", deletion_freeze=freeze, on_stage=lambda name, _: freeze.drop() if name == "before_verify" else None)
 
         def _restart(stage: str) -> dict:
-            with self.assertRaises(PowerCut):
-                _live(stage, PowerCut())
+            self._cut_power(stage)
             self.assertEqual(backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root), ("bk-b",))
             return json.loads((self.dest_dir / "failed/bk-b/failure_report.json").read_text("utf-8"))
 
@@ -2714,7 +2737,8 @@ class ProtectedBackupTests(unittest.TestCase):
                         rep = run()
                     doc = rep if isinstance(rep, dict) else json.loads(json.dumps(rep.to_dict()))
                     now = _tree(self.dest_dir)
-                    kept = complete and good is None
+                    unprovable = stop == "power cut before the manifest"       # only the process that wrote it could have told whose it is
+                    kept = unprovable or (complete and good is None)
                     self.assertEqual({k.partition("bk-b/")[2]: v for k, v in now.items() if "bk-b/payload/" in k}, payload if kept else {})
                     self.assertEqual({k: v for k, v in now.items() if not k.startswith("failed/")}, dict(sorted(media.items())), "the previous state is not touched")
                     self.assertEqual(self._overview()["failed_with_payload"], ["bk-b"] if kept else [])
@@ -2724,7 +2748,7 @@ class ProtectedBackupTests(unittest.TestCase):
                     # A partial write needs no other copy, so nothing was read, and the notice says that.
                     self.assertEqual((doc["known_good_backup_id"], doc["known_good_preserved"]), (good, preserved) if complete else ("bk-a" if media else None, True))
                     self.assertEqual(doc, json.loads(now["failed/bk-b/failure_report.json"]))
-                    if kept:        # what was kept is whole, but no head was declared
+                    if kept and complete:        # what was kept is whole, but no head was declared
                         with backup._Media(self.dest_dir.resolve()) as held:
                             self.assertTrue(backup._verify_backup_dir(held, "failed/bk-b", contract=self.contract_035, states=("failed",)).ok)
                     if isinstance(rep, backup.BackupReport) and not preserved and complete:
@@ -2826,6 +2850,467 @@ class ProtectedBackupTests(unittest.TestCase):
                     changed.write_bytes(was[0])
                     self.assertEqual(self._recover("complete")["active_backup_id"], "bk-b")
                     self.assertTrue(self._verify().ok)
+
+    # ───────────── The way back is confirmed before another copy goes ─────────────
+
+    @contextmanager
+    def _right_after(self, method: str, rel: str, act):
+        """act() once, immediately after the media's method has done its work on rel."""
+        real, fired = getattr(backup._Media, method), []
+
+        def _call(media, name: str, *args, **kwargs):
+            out = real(media, name, *args, **kwargs)
+            if name == rel and not fired:
+                fired.append(name)
+                act()
+            return out
+
+        with mock.patch.object(backup._Media, method, _call):
+            yield
+        self.assertTrue(fired, f"{method} {rel} never happened")
+
+    def test_a_restored_head_is_read_back_before_the_other_copy_goes(self) -> None:
+        current, dump = self.dest_dir / "current.json", self.dest_dir / "verified/bk-a/payload/db/snapshot.pgdump"
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved, pointer = _tree(self.dest_dir), current.read_bytes()
+        sha = json.loads(pointer)["manifest_sha256"]
+        bad_digit = pointer.replace(sha.encode(), (("0" if sha[0] != "0" else "1") + sha[1:]).encode())
+        foreign = b'{"unrelated":"synthetic"}'
+        # what is on the media before, what happens right after the head is back, which file that changes, what recovery says of it
+        cases = {
+            "one digit of the pointer": (saved, lambda: current.write_bytes(bad_digit), current, "CURRENT_POINTER_MISMATCH"),
+            "a foreign pointer": (saved, lambda: current.write_bytes(foreign), current, "CURRENT_POINTER_MISMATCH"),
+            "one byte of the previous dump": (saved, lambda: _flip_single_byte(dump), dump, "PREVIOUS_HEAD_UNVERIFIABLE"),
+            "a pointer where there should be none": ({}, lambda: current.write_bytes(foreign), current, "CURRENT_POINTER_MISMATCH"),
+        }
+
+        def _nothing_was_given_up(changed: Path, was: bytes | None) -> None:
+            now = _tree(self.dest_dir)
+            self.assertNotEqual(now[str(changed.relative_to(self.dest_dir))], was)
+            self.assertEqual(json.loads(now["publish.json"])["new_current"]["backup_id"], "bk-b")
+            self.assertEqual(len([k for k in now if k.startswith("verified/bk-b/payload/")]), 11)
+            self.assertFalse([k for k in now if k.startswith("failed/")])
+            blocked = self._run_backup(backup_id="bk-c")
+            self.assertEqual((blocked.error_code, blocked.recovery_required), ("PUBLICATION_AMBIGUOUS", True))
+
+        for label, (media, change, changed, code) in cases.items():
+            back = ("write_json" if media else "unlink", "current.json")
+            was = media.get(str(changed.relative_to(self.dest_dir)))
+            for live in (True, False):
+                with self.subTest(label, live=live):
+                    self._restore_media(media)
+                    if live:
+                        with self._right_after(*back, change):
+                            rep = self._run_losing_disk("bk-b", once=True)
+                        self.assertEqual((rep.error_code, rep.recovery_required, rep.known_good_preserved), ("PUBLICATION_AMBIGUOUS", True, False))
+                        self.assertEqual(rep.error_details["not_undone_code"], code)
+                        self.assertEqual(rep.known_good_backup_id, "bk-a" if media and changed == current else None)
+                    else:
+                        self._run_losing_disk("bk-b", head_stuck=True)
+                        current.write_bytes(backup._encode_json(json.loads((self.dest_dir / "publish.json").read_bytes())["new_current"]))
+                        with self._right_after(*back, change), self.assertRaises(backup.BackupFailure) as cm:
+                            self._recover("rollback")
+                        self.assertEqual(cm.exception.code, code)
+                    _nothing_was_given_up(changed, was)
+                    # Nor by trying again. Whoever mends the one file can go back after all.
+                    before = _tree(self.dest_dir)
+                    with self.assertRaises(backup.BackupFailure) as cm:
+                        self._recover("rollback")
+                    self.assertIn(cm.exception.code, (code, "CURRENT_POINTER_UNTRUSTED"))
+                    self.assertEqual(_tree(self.dest_dir), before)
+                    changed.unlink() if was is None else changed.write_bytes(was)
+                    self.assertEqual(self._recover("rollback")["active_backup_id"], "bk-a" if media else None)
+                    self.assertEqual(self._verify().error_code, None if media else "NO_VERIFIED_BACKUP")
+                    self.assertEqual((self.dest_dir / "failed/bk-b/payload").exists(), not media)       # the only copy stays
+                    self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+
+    def test_a_head_that_nobody_can_confirm_costs_no_payload(self) -> None:
+        """The previous backup is whole, but current.json no longer leads to it: that is not another copy in use."""
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        current = self.dest_dir / "current.json"
+        head = current.read_bytes()
+        for stage in ("before_promote", "before_current_replace"):
+            with self.subTest(stage):
+                rep = self._run_with(stage, lambda _: current.write_bytes(b'{"unrelated":"synthetic"}'), f"bk-{stage}")
+                self.assertEqual((rep.error_code, rep.known_good_preserved, rep.recovery_required), ("CURRENT_POINTER_UNTRUSTED", False, False))
+                self.assertTrue([n for n in rep.notices if n.startswith("payload_kept")])
+                self.assertTrue((self.dest_dir / f"failed/bk-{stage}/payload/db/snapshot.pgdump").is_file())
+                self.assertEqual(current.read_bytes(), b'{"unrelated":"synthetic"}')
+                current.write_bytes(head)
+        self.assertEqual((self._verify().ok, self._verify().backup_id), (True, "bk-a"))
+
+    # ───────────── Whose a file is ─────────────
+
+    def test_a_file_that_only_looks_like_ours_is_never_removed(self) -> None:
+        stray, data = "payload/blobs/ab/cd/abcd" + "0" * 60, b"SOMEBODY ELSE'S BYTES"
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved = _tree(self.dest_dir)
+        good = {k: v for k, v in saved.items() if not k.startswith("failed/")}
+        payload = {k.partition("bk-a/")[2]: v for k, v in saved.items() if k.startswith("verified/bk-a/payload/")}
+
+        def _plant(run: Path, name: str = stray) -> None:
+            (run / name).parent.mkdir(parents=True, exist_ok=True)
+            (run / name).write_bytes(data)
+
+        def _plant_and_stop(run: Path) -> None:
+            _plant(run)
+            raise KeyboardInterrupt
+
+        # Live: the process knows what it wrote, so it can tell in every stage, with a manifest and without.
+        for stage, act in (("write_batches", _plant_and_stop), ("write_manifest", _plant_and_stop), ("before_verify", _plant), ("before_promote", _plant),
+                           ("after_promote_move", _plant), ("before_verify", lambda run: _plant(run, "payload/notes.txt"))):
+            with self.subTest(stage, live=True):
+                self._restore_media(saved)
+                rep = self._run_with(stage, act)
+                now = _tree(self.dest_dir)
+                self.assertEqual([k for k, v in now.items() if v == data], [f"failed/bk-b/{'payload/notes.txt' if act not in (_plant, _plant_and_stop) else stray}"])
+                self.assertEqual({k: v for k, v in now.items() if not k.startswith("failed/")}, good)
+                self.assertEqual((rep.state, rep.error_code, rep.recovery_required), ("failed", "INTERRUPTED" if act is _plant_and_stop else "L1_STRAY_PAYLOAD_FILES", False))
+                self.assertTrue([n for n in rep.notices if n.startswith("payload_kept")])
+                self.assertEqual(self._overview()["failed_with_payload"], ["bk-b"])
+                self.assertTrue(self._verify().ok)
+                self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+                self.assertEqual((self.dest_dir / [k for k, v in now.items() if v == data][0]).read_bytes(), data)
+
+        # After a restart the manifest is all there is to go by. What it does not cover, or a manifest that proves nothing, stops everything.
+        def _refused(label: str) -> None:
+            before = _tree(self.dest_dir, folders=True)
+            for attempt in (lambda: backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root),
+                            lambda: (_ for _ in ()).throw(backup.BackupFailure(self._run_backup(backup_id="bk-c").error_code, ""))):
+                with self.assertRaises(backup.BackupFailure) as cm:
+                    attempt()
+                self.assertEqual(cm.exception.code, "FOREIGN_WRITING_ENTRY", label)
+            overview = self._overview()
+            self.assertEqual((overview["writing"], overview["unknown_writing_entries"]), ([], 1), label)
+            self.assertEqual(_tree(self.dest_dir, folders=True), before, label)
+
+        self._restore_media(saved)
+        self._cut_power("before_verify")
+        run, orphan = self.dest_dir / "writing/bk-b", _tree(self.dest_dir)
+        for label, change, mend in (
+            ("unlisted file", lambda: _plant(run), lambda: (run / stray).unlink()),
+            ("damaged manifest", lambda: _flip_single_byte(run / "manifest.json", 40), lambda: _flip_single_byte(run / "manifest.json", 40)),
+            ("damaged checksum", lambda: _flip_single_byte(run / "manifest.sha256"), lambda: _flip_single_byte(run / "manifest.sha256")),
+            ("lost manifest", (run / "manifest.json").unlink, lambda: (run / "manifest.json").write_bytes(orphan["writing/bk-b/manifest.json"])),       # not a partial write
+        ):
+            with self.subTest(label):
+                self._restore_media(orphan)
+                change()
+                _refused(label)
+                mend()
+                self.assertEqual(backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root), ("bk-b",))
+                self.assertFalse((self.dest_dir / "failed/bk-b/payload/db").exists())
+                self.assertEqual({k: v for k, v in _tree(self.dest_dir).items() if not k.startswith("failed/")}, good)
+        # A cut between the manifest and its checksum is one of ours: the manifest is written whole or not at all.
+        self._restore_media({k: v for k, v in orphan.items() if k != "writing/bk-b/manifest.sha256"})
+        _flip_single_byte(self.dest_dir / "verified/bk-a/payload/db/snapshot.pgdump")
+        self.assertEqual(backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root), ("bk-b",))
+        self.assertEqual({k.partition("bk-b/")[2]: v for k, v in _tree(self.dest_dir).items() if k.startswith("failed/bk-b/payload/")}, payload)
+
+        # An interrupted publication: recovery refuses both ways and touches nothing.
+        self._restore_media(saved)
+        self._cut_power("after_promote_move", _plant)
+        self._assert_refused_untouched("unlisted file in a published run")
+        (self.dest_dir / "verified/bk-b" / stray).unlink()
+        self.assertEqual(self._recover("rollback")["active_backup_id"], "bk-a")
+
+    def test_a_lost_manifest_does_not_make_a_run_disposable(self) -> None:
+        pair = ("manifest.json", "manifest.sha256")
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved = _tree(self.dest_dir)
+        payload = self._in_run("verified/bk-a")
+        self.assertGreater(sum(map(len, payload.values())), 2000)
+
+        def _lose(run: Path) -> None:
+            for name in pair:
+                (run / name).rename(self.root / name)
+
+        def _put_back(run: Path) -> None:
+            for name in pair:
+                shutil.copyfile(self.root / name, run / name)
+
+        for media in ({}, saved):
+            head = "bk-a" if media else None
+            for live in (True, False):
+                with self.subTest(head=head, live=live):
+                    self._restore_media(media)
+                    if live:
+                        rep = self._run_with("before_verify", _lose)
+                        self.assertEqual((rep.state, rep.error_code, rep.recovery_required), ("failed", "MANIFEST_MISSING", False))
+                    else:
+                        self._cut_power("before_verify")
+                        _lose(self.dest_dir / "writing/bk-b")
+                        self.assertEqual((self._overview()["writing"], self._reconcile(), self._reconcile()), (["bk-b"], ("bk-b",), ()))
+                    # Every byte is still there, set aside, and nobody calls it a backup.
+                    self.assertEqual(self._in_run("failed/bk-b"), payload)
+                    filed = json.loads((self.dest_dir / "failed/bk-b/failure_report.json").read_text("utf-8"))
+                    self.assertTrue([n for n in filed["notices"] if n.startswith("payload_kept")])
+                    self.assertEqual((filed["state"], filed["known_good_backup_id"]), ("failed", head))
+                    overview = self._overview()
+                    self.assertEqual((overview["verified"], overview["writing"], overview["failed_with_payload"]), ([head] if head else [], [], ["bk-b"]))
+                    self.assertEqual((self._verify().ok, self._verify("bk-b").error_code), (bool(head), "INVALID_BACKUP_STATE"))
+                    self.assertEqual({k: v for k, v in _tree(self.dest_dir).items() if not k.startswith("failed/")}, dict(sorted(media.items())))
+                    # It is in nobody's way, and with its manifest back it proves to be whole.
+                    self.assertEqual(self._run_backup(backup_id="bk-c").state, "verified")
+                    self.assertEqual(self._in_run("failed/bk-b"), payload)
+                    _put_back(self.dest_dir / "failed/bk-b")
+                    with backup._Media(self.dest_dir.resolve()) as held:
+                        self.assertTrue(backup._verify_backup_dir(held, "failed/bk-b", contract=self.contract_035, states=("failed",)).ok)
+
+        # Control: the same cut with its manifest. Only then can the payload be proven, and it goes if the head is whole.
+        for media in ({}, saved):
+            with self.subTest("manifest there", head=bool(media)):
+                self._restore_media(media)
+                self._cut_power("before_verify")
+                self.assertEqual((self._reconcile(), self._in_run("failed/bk-b")), (("bk-b",), {} if media else payload))
+
+        # An interrupted publication without its manifest: recovery refuses both ways, until it is back.
+        self._restore_media(saved)
+        self._cut_power("after_promote_move")
+        _lose(self.dest_dir / "verified/bk-b")
+        self._assert_refused_untouched("no manifest in a published run")
+        _put_back(self.dest_dir / "verified/bk-b")
+        self.assertEqual(self._recover("rollback")["active_backup_id"], "bk-a")
+
+    def test_unknown_bytes_survive_whatever_they_are_called(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        saved, data = _tree(self.dest_dir), b"SOMEBODY ELSE'S BYTES"
+        good = {k: v for k, v in saved.items() if not k.startswith("failed/")}
+        dump, blob = backup.DB_RELPATH, self._files_by_kind("bk-a")["blob"]
+
+        def _put(name: str):
+            def _act(run: Path) -> None:
+                (run / name).parent.mkdir(parents=True, exist_ok=True)
+                (run / name).write_bytes(data)
+            return _act
+
+        def _assert_kept(name: str) -> None:
+            now = _tree(self.dest_dir)
+            self.assertEqual({k: v for k, v in now.items() if v == data}, {f"failed/bk-b/{name}": data})
+            self.assertEqual({k: v for k, v in now.items() if not k.startswith("failed/")}, good)
+            self.assertEqual((self._verify().ok, self._verify().backup_id), (True, "bk-a"))
+
+        # After a restart, in a run without a manifest: beside our files or in place of one, in our form or not.
+        for stage in ("write_blobs", "write_manifest"):
+            for name in ("payload/blobs/ab/cd/abcd" + "0" * 60, "payload/db/.part-0123456789abcdef", "payload/notes.txt", dump):
+                with self.subTest(stage, name=name):
+                    self._restore_media(saved)
+                    self._cut_power(stage, _put(name))
+                    before = self._in_run("writing/bk-b")
+                    self.assertEqual((self._overview()["writing"], self._reconcile()), (["bk-b"], ("bk-b",)))
+                    self.assertEqual(self._in_run("failed/bk-b"), before)
+                    _assert_kept(name)
+        # The next backup does the same by itself, goes ahead, and says what is left.
+        self._restore_media(saved)
+        self._cut_power("write_blobs", _put("payload/notes.txt"))
+        rep = self._run_backup(backup_id="bk-c")
+        self.assertEqual((rep.state, rep.reconciled_interrupted), ("verified", ("bk-b",)))
+        self.assertTrue([n for n in rep.notices if n.startswith("interrupted_payloads_kept=1")])
+        self.assertEqual((self.dest_dir / "failed/bk-b/payload/notes.txt").read_bytes(), data)
+
+        # In place of a file that the manifest lists: the name fits, the content does not.
+        for name in (dump, blob):
+            with self.subTest("listed", name=name):
+                self._restore_media(saved)
+                self._cut_power("before_verify", _put(name))
+                self.assertEqual(self._reconcile(), ("bk-b",))
+                _assert_kept(name)
+                self._restore_media(saved)
+                self._cut_power("after_promote_move", _put(name))
+                self.assertTrue(self._recover("rollback")["payload_kept"])
+                _assert_kept(name)
+
+        # While the run is being written, also where one of its own files is about to go.
+        def _put_and_stop(run: Path) -> None:
+            _put(dump)(run)
+            raise KeyboardInterrupt
+
+        for stage, act, name, code in (
+            ("write_batches", _put_and_stop, dump, "INTERRUPTED"), ("before_verify", _put(blob), blob, "ARTIFACT_SIZE_MISMATCH"),
+            ("write_blobs", _put(blob), blob, "UNSAFE_DESTINATION_ENTRY"), ("write_manifest", _put("manifest.json"), "manifest.json", "UNSAFE_DESTINATION_ENTRY"),
+        ):
+            with self.subTest(stage, live=True, name=name):
+                self._restore_media(saved)
+                rep = self._run_with(stage, act)
+                self.assertEqual((rep.state, rep.error_code, rep.recovery_required), ("failed", code, False))
+                _assert_kept(name)
+
+    def test_a_cleanup_that_was_cut_short_is_finished_the_next_time(self) -> None:
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        good, real = _tree(self.dest_dir), backup._Media.unlink
+        self._cut_power("before_verify")
+        gone: list[str] = []
+
+        def _unlink(media, rel: str) -> None:
+            if len(gone) == 3:
+                raise OSError(errno.EIO, "synthetic")
+            gone.append(rel)
+            real(media, rel)
+
+        with mock.patch.object(backup._Media, "unlink", _unlink), self.assertRaises(backup.BackupFailure):
+            self._reconcile()
+        self.assertEqual(len(self._in_run("writing/bk-b")), 8)
+        self.assertEqual((self._reconcile(), self._reconcile()), (("bk-b",), ()))       # what is left still is what the manifest lists
+        self.assertEqual((self._overview()["failed"], self._overview()["failed_with_payload"]), (["bk-b"], []))
+        self.assertEqual({k: v for k, v in _tree(self.dest_dir).items() if not k.startswith("failed/")}, good)
+
+    # ───────────── Whose a run is ─────────────
+
+    def test_a_run_whose_state_is_not_ours_is_neither_overwritten_nor_certified(self) -> None:
+        stages: list[str] = []
+        self.assertEqual(self._run_backup(backup_id="bk-a", on_stage=lambda name, _: stages.append(name)).state, "verified")
+        saved = _tree(self.dest_dir)
+        changes = {      # one character each
+            "owner": (b"local_helper.backup", b"local_helper.backuq"), "format": (b'"backup_format_version": 1', b'"backup_format_version": 2'),
+            "id": (b'"backup_id": "bk-', b'"backup_id": "bj-'),
+        }
+
+        def _change(run: Path, old: bytes, new: bytes) -> bytes:
+            raw = (run / "state.json").read_bytes()
+            self.assertEqual(raw.count(old), 1)
+            (run / "state.json").write_bytes(raw.replace(old, new))
+            return raw.replace(old, new)
+
+        # While the run is being written: from its first file to the moment before it becomes the head.
+        for stage in stages[:stages.index("before_promote") + 1]:
+            for label, (old, new) in changes.items() if stage in ("write_db", "before_promote") else [("owner", changes["owner"])]:
+                with self.subTest(label, stage=stage):
+                    self._restore_media(saved)
+                    left: list[bytes] = []
+                    rep = self._run_with(stage, lambda run: left.append(_change(run, old, new)))
+                    self.assertEqual((rep.state, rep.recovery_required, rep.known_good_preserved), ("failed", False, True))
+                    self.assertEqual(rep.error_code, "STATE_CORRUPTED" if stage == "before_verify" else "BACKUP_IDENTITY_MISMATCH")
+                    self.assertTrue([n for n in rep.notices if n.startswith("run_left_in_writing")])
+                    self.assertEqual((self.dest_dir / "writing/bk-b/state.json").read_bytes(), left[0])
+                    self.assertEqual({k: v for k, v in _tree(self.dest_dir).items() if not k.startswith("writing/")}, saved)
+                    self.assertEqual((self._verify().ok, self._verify().backup_id), (True, "bk-a"))
+                    self.assertEqual(self._run_backup(backup_id="bk-c").error_code, "FOREIGN_WRITING_ENTRY")
+
+        # Afterwards: whichever way one asks, it is not a verified backup, until the character is put back.
+        for label, (old, new) in changes.items():
+            with self.subTest(label, published=True):
+                self._restore_media(saved)
+                run = self.dest_dir / "verified/bk-a"
+                kept = (run / "state.json").read_bytes()
+                changed = _change(run, old, new)
+                self.assertEqual([(v.ok, v.error_code) for v in (self._verify(), self._verify("bk-a"))], [(False, "STATE_CORRUPTED")] * 2)
+                overview = self._overview()
+                self.assertEqual((overview["verified"], overview["unknown_verified_entries"]), ([], 1))
+                rep = self._run_backup(backup_id="bk-b")
+                self.assertEqual((rep.error_code, rep.known_good_preserved), ("BACKUP_IDENTITY_MISMATCH", False))
+                self.assertEqual((run / "state.json").read_bytes(), changed)
+                (run / "state.json").write_bytes(kept)
+                self.assertTrue(self._verify().ok and self._verify("bk-a").ok)
+
+        # A medium that is mounted at another path still verifies, but nothing on it is moved.
+        elsewhere = self.root / "mounted elsewhere"
+        shutil.copytree(self.dest_dir, elsewhere)
+        for backup_id in (None, "bk-a"):
+            self.assertTrue(backup.verify_backup(elsewhere, backup_id=backup_id, inventory_doc=self.doc_035, repo_root=self.repo_root).ok)
+        self.assertEqual(backup.inspect_destination(elsewhere, repo_root=self.repo_root)["verified"], ["bk-a"])
+
+    def test_a_listing_advertises_only_what_verification_would_look_at(self) -> None:
+        for backup_id in ("bk-a", "bk-b"):
+            self.assertEqual(self._run_backup(backup_id=backup_id).state, "verified")
+        self.assertEqual(self._run_with("write_blobs", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()), "bk-f").state, "failed")
+        verified, failed = self.dest_dir / "verified", self.dest_dir / "failed"
+        whole = _tree(self.dest_dir)
+        for bucket in (verified, failed):
+            (bucket / "empty").mkdir()
+            (bucket / "foreign").mkdir()
+            (bucket / "foreign/state.json").write_bytes(b'{"state":"verified","backup_id":"foreign"}')
+            (bucket / "notes.txt").write_bytes(b"KEEP")
+        shutil.copytree(verified / "bk-a", verified / "renamed")
+        (verified / "hollow").mkdir()
+        (verified / "hollow/state.json").write_bytes(whole["verified/bk-a/state.json"].replace(b'"bk-a"', b'"hollow"'))
+        before, read, real = _tree(self.dest_dir, folders=True), [], backup._Media.read
+
+        def _read(media, rel: str) -> bytes:
+            read.append(rel)
+            return real(media, rel)
+
+        with mock.patch.object(backup._Media, "read", _read), mock.patch.object(backup._Media, "hash", side_effect=AssertionError("a listing reads no payload")):
+            overview = self._overview()
+        self.assertEqual((overview["verified"], overview["unknown_verified_entries"]), (["bk-a", "bk-b"], 5))
+        self.assertEqual((overview["failed"], overview["unknown_failed_entries"], overview["failed_with_payload"]), (["bk-f"], 3, []))
+        self.assertFalse([rel for rel in read if "payload" in rel or rel.endswith("manifest.json")], "only the small records of each run are read")
+        self.assertEqual(_tree(self.dest_dir, folders=True), before)
+        self.assertEqual({name: self._verify(name).error_code for name in ("empty", "foreign", "renamed", "hollow", *overview["verified"])},
+                         {"empty": "STATE_MISSING", "foreign": "STATE_CORRUPTED", "renamed": "STATE_CORRUPTED", "hollow": "MANIFEST_MISSING", "bk-a": None, "bk-b": None})
+        for lost in ("state.json", "manifest.json", "manifest.sha256"):
+            (verified / "bk-a" / lost).unlink()
+            self.assertEqual((self._overview()["verified"], self._verify("bk-a").ok), (["bk-b"], False), lost)
+            (verified / "bk-a" / lost).write_bytes(whole[f"verified/bk-a/{lost}"])
+
+    # ───────────── Every surviving version has its own line ─────────────
+
+    def test_a_rewritten_batch_is_matched_version_by_version(self) -> None:
+        foo, f_o, bar = (_record_line("x", body, t_captured_ms=ms) for body, ms in (("foo", 1), ("fOo", 2), ("bar", 3)))
+        again = _record_line("x", "foo", t_captured_ms=4)
+        y, y_other, y_bar = _record_line("y", "fOo"), _record_line("y", "foO"), _record_line("y", "bar", t_captured_ms=2)
+        z, w = _record_line("z"), _record_line("w")
+        film, film_later = (_record_line("f", kind="screen.video", t_captured_ms=ms, payload={"frames": [{"ext_id": "1", "offset_index": 0}]},
+                                         blobs=[{"sha256": "1" * 64, "role": "original"}]) for ms in (1, 2))
+        blackened = lambda r: {**r, "payload": {**r["payload"], "blackened": 1}} if r["kind"] == "screen.video" else r      # noqa: E731
+        named = lambda *ids: lambda r: r["ext_id"] in ids      # noqa: E731
+        # label, batches before it, its lines, what is erased, other lawful remains, remains that are not
+        cases = [
+            ("two versions of one moment, both required", [], [foo, f_o, z], named("z"), [[f_o, foo]], [[foo, foo], [f_o, f_o], [foo], [foo, bar], [foo, y]]),
+            # The ledger does not say which line had no row, so its absence, or a live version in its place, is only counted in a notice.
+            ("an exact repeat without a row", [[y]], [foo, y, z], named("z"), [[foo], [foo, foo]], [[foo, y_other], [y], [y, y], [foo, z]]),
+            ("a repeat of what another batch replaced", [[y], [y_bar]], [foo, y, z], named("z"), [[foo]], [[foo, y_other], [y, y_bar]]),
+            ("said again later", [], [foo, again, z], named("z"), [], [[foo], [again], [foo, f_o]]),
+            ("back to what it was", [], [foo, f_o, again, z], named("z"), [], [[foo, f_o], [foo, f_o, f_o], [foo, foo, again]]),
+            ("an extra line that never arrived", [], [foo, y, z, w], named("z", "w"), [], [[foo, foo, y], [foo, y, y]]),
+            ("every other line erased", [], [foo, z, w], named("z", "w"), [], [[z], [f_o], []]),
+            ("the same moment partly erased", [], [foo, f_o, y, z], lambda r: r["ext_id"] == "z" or r["t_captured"] == backup._EPOCH + timedelta(milliseconds=2), [[foo, y]], [[f_o, y], [foo]]),
+            ("a blackened video that was sent twice", [[film]], [film_later, y, z], named("z"), [], [[y], [film_later], [film_later, y_other]]),
+        ]
+        for suffix in (".jsonl", ".jsonl.zst", ".jsonl.gz"):
+            pack = lambda keep: ingest._compress(BATCH_HEADER + b"".join(keep), suffix)      # noqa: E731
+            for label, before, lines, gone, lawful, unlawful in cases:
+                for tombstone in (False, True) if "partly" not in label else (False,):
+                    with self.subTest(label, suffix=suffix, tombstone=tombstone):
+                        ledger = _Ledger()
+                        for earlier in before:
+                            ledger.receive(BATCH_HEADER + b"".join(earlier), blackened)
+                        sha = ledger.receive(pack(lines), blackened)
+                        untouched = [ledger.receive(BATCH_HEADER + _record_line("other"))]
+                        ledger.erase(gone, tombstone=tombstone)
+                        record = ledger.record(sha)
+
+                        def _judge(raw: bytes) -> str | None:
+                            read = {**ledger.files, sha: raw}
+                            judged = {b.batch_sha256: problem for b, _, problem, _ in backup.check_batches(ledger, [record, *map(ledger.record, untouched)], lambda b: read[b.batch_sha256])}
+                            self.assertEqual({judged.pop(other) for other in untouched}, {None})       # its neighbours are judged by their own rows
+                            return judged[sha]
+
+                        self.assertIsNone(_judge(ledger.files[sha]))
+                        for keep in lawful:
+                            self.assertIsNone(_judge(pack(keep)), keep)
+                        for keep in unlawful:
+                            self.assertIsNotNone(_judge(pack(keep)), keep)
+
+        # The same through a whole backup, which keeps the good one.
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        ledger = self.ledger
+        shas = [ledger.receive(BATCH_HEADER + y), ledger.receive(BATCH_HEADER + foo + f_o + z), ledger.receive(ingest._compress(BATCH_HEADER + bar + y + w, ".jsonl.gz"))]
+        ledger.erase(named("z", "w"))
+        records = self._seal(*shas)
+        snap = replace(self.snapshot, batches=tuple(sorted((*self.snapshot.batches, *records), key=lambda b: b.batch_sha256)))
+        provider = _SyntheticSnapshotProvider(snap, self.dump_bytes)
+        for n, (record, old, new) in enumerate(((records[1], b"fOo", b"foo"), (records[2], b"fOo", b"foO"))):
+            source = self.archive_dir / record.object_key
+            lawful = source.read_bytes()
+            body, suffix = ingest._decompress(lawful, None)
+            self.assertEqual(body.count(old), 1)
+            self._write_stable_file(source, ingest._compress(body.replace(old, new), suffix))
+            rep = self._run_backup(backup_id=f"bk-bad-{n}", snapshot_provider=provider)
+            self.assertEqual((rep.error_code, rep.known_good_backup_id), ("SOURCE_BATCH_DAMAGED", "bk-a"))
+            for private in ("foo", "fOo", "foO", record.batch_sha256):
+                self.assertNotIn(private, json.dumps(rep.to_dict(), ensure_ascii=False))
+            self._write_stable_file(source, lawful)
+        self.assertEqual(self._run_backup(backup_id="bk-b", snapshot_provider=provider).state, "verified")
 
     # ───────────── Known sync roots, and what only the operator can ensure ─────────────
 
@@ -3034,6 +3519,53 @@ class ProtectedBackupTests(unittest.TestCase):
         self._reseal(doc)
         report = self._verify("bk-a")
         self.assertEqual((report.ok, name in json.dumps(report.to_dict())), (False, False))
+
+    def test_an_identifier_that_was_not_validated_is_never_repeated(self) -> None:
+        canary = "CANARY_ALICE"       # shorter than the 16 characters that a report shows of a digest
+        self.assertEqual(self._run_backup(backup_id="bk-a").state, "verified")
+        good = self.snapshot.batches[0]
+        odd = {
+            "batch id": {"batches": (replace(good, batch_sha256=canary),)}, "batch id of another type": {"batches": (replace(good, batch_sha256=[canary]),)},
+            "batch key": {"batches": (replace(good, object_key=canary),)}, "batch twice": {"batches": (good, good)}, "batch count": {"batches": (replace(good, received_lines=canary),)},
+            "blob id": {"blobs": (backup.BlobRecord(canary, 1),)}, "blob size": {"blobs": (replace(self.snapshot.blobs[0], byte_size=canary),)},
+            "time": {"snapshot_at_utc": canary},
+        }
+
+        def _nowhere(rep: backup.BackupReport | None) -> None:
+            for text in (json.dumps(rep.to_dict(), ensure_ascii=False) + backup.format_report(rep) if rep else "", json.dumps(self._overview()),
+                         *(v.decode("utf-8", "replace") for k, v in _tree(self.dest_dir).items() if not k.startswith("writing/"))):
+                self.assertNotIn(canary, text)
+
+        for n, (label, changed) in enumerate(odd.items()):
+            with self.subTest(label):
+                rep = self._run_backup(backup_id=f"bk-{n}", snapshot_provider=_SyntheticSnapshotProvider(replace(self.snapshot, **changed), self.dump_bytes))
+                self.assertEqual((rep.state, rep.known_good_backup_id, rep.known_good_preserved), ("failed", "bk-a", True))
+                self.assertIn(f"failed/bk-{n}/failure_report.json", _tree(self.dest_dir))
+                _nowhere(rep)
+        self.assertEqual(self._run_backup(backup_id="bk-x", snapshot_provider=_SyntheticSnapshotProvider(replace(self.snapshot, batches=odd["batch id"]["batches"]), self.dump_bytes)).error_code,
+                         "INVALID_BATCH_RECORD")
+
+        # A provider cannot swap in a snapshot that nobody checked.
+        class _Swapping(_SyntheticSnapshotProvider):
+            def capture(self, prepare, consume_dump):
+                return replace(super().capture(prepare, consume_dump), **odd["batch id"])
+
+        self.assertEqual(self._run_backup(backup_id="bk-b", snapshot_provider=_Swapping(self.snapshot, self.dump_bytes)).state, "verified")
+        _nowhere(None)
+
+        # What a caller says, and what the state.json of an interrupted run says.
+        for given in ({"mode": canary}, {"db_scope": canary}, {"protection": backup.ProtectionConfig(canary, _verified_volume_probe)}, {"backup_id": f"{canary} "}):
+            _nowhere(self._run_backup(**given))
+        with self.assertRaises(backup.BackupFailure) as cm:
+            self._recover(canary)
+        self.assertNotIn(canary, str(cm.exception) + json.dumps(cm.exception.details))
+        orphan = self.dest_dir / "writing/bk-o"
+        orphan.mkdir(parents=True)
+        (orphan / "state.json").write_text(json.dumps(backup._state_doc(
+            backup._destination_fingerprint(self.dest_dir.resolve()), "bk-o", "writing", stage=canary, started_at_utc=canary)), encoding="utf-8")
+        self.assertEqual(backup.reconcile_interrupted(self.dest_dir, inventory_doc=self.doc_035, repo_root=self.repo_root), ("bk-o",))
+        self.assertEqual(json.loads((self.dest_dir / "failed/bk-o/failure_report.json").read_text("utf-8"))["error_stage"], "unknown")
+        _nowhere(None)
 
     def test_cli_turns_any_exception_into_a_redacted_failure(self) -> None:
         for exc in (RuntimeError(CANARY_TEXT), OSError(errno.EIO, "synthetic", str(self.dest_dir)), KeyboardInterrupt(), ValueError(str(self.dest_dir))):
