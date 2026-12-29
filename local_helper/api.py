@@ -15,6 +15,7 @@
                                     只有本机的入口和秘书网关能写（ingest.LOCAL_SOURCES）
 读（秘书用，需要 read 权限）：
   GET  /v1/status                   每个来源新到什么时候、各个存储追到哪儿了
+  GET  /v1/coverage                 每个来源、种类：采集器说读过哪一段、还缺哪一段，存着几条，检索追到哪儿了；可以只问一段时间。没人说过的是 null，不是没有（coverage.py）
   GET  /v1/search                   检索
   GET  /v1/records  /v1/records/{seq}   时间线 / 单条记录
   GET  /v1/segments                 屏幕片段：从几点到几点、哪个 App 和窗口、哪些帧、看图描述
@@ -58,7 +59,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, auth, authorization, ingest, query, video
+from . import __version__, auth, authorization, coverage, erase, ingest, query, video
 from .blobstore import BlobStore, HashMismatch, blob_key, keep, present
 from .client import storable
 from .config import Settings
@@ -244,21 +245,28 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
     app.state.ctx = ctx
     app.state.cloud = make_cloud(settings)       # 秘书网关用的云端模型；没配 key 是 None
 
+    def bearer(request: Request) -> str:
+        header = request.headers.get("authorization", "")
+        if not header.lower().startswith("bearer "):
+            raise HTTPException(401, "缺少令牌")
+        return header[7:].strip()
+
+    def caller(conn, token: str, scope: str, *, lock: bool = False) -> Caller:
+        row = auth.lookup_token(conn, token, lock=lock)
+        if not row:
+            raise HTTPException(401, "令牌无效或已作废")
+        scopes = set(row["scopes"])
+        if not scopes.intersection({"read", "write", "admin", "chat"}):
+            raise HTTPException(403, "仅限受托工具")
+        if scope != "any" and scope not in scopes and "admin" not in scopes:
+            raise HTTPException(403, f"这个令牌没有 {scope} 权限")
+        return Caller(row["device_id"], scopes)
+
     def need(scope: str):
         def dep(request: Request) -> Caller:
-            header = request.headers.get("authorization", "")
-            if not header.lower().startswith("bearer "):
-                raise HTTPException(401, "缺少令牌")
+            token = bearer(request)
             with pool.connection() as conn:
-                row = auth.lookup_token(conn, header[7:].strip())
-            if not row:
-                raise HTTPException(401, "令牌无效或已作废")
-            scopes = set(row["scopes"])
-            if not scopes.intersection({"read", "write", "admin", "chat"}):
-                raise HTTPException(403, "仅限受托工具")
-            if scope != "any" and scope not in scopes and "admin" not in scopes:
-                raise HTTPException(403, f"这个令牌没有 {scope} 权限")
-            return Caller(row["device_id"], scopes)
+                return caller(conn, token, scope)
         return dep
 
     def times(t_from: str | None, t_to: str | None):
@@ -411,6 +419,33 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None | obj
         with pool.connection() as conn:
             authorization.as_reader(conn, c.device_id)
             return query.status(conn, settings.stale_hours, REGISTRY, ctx)
+
+    @app.get("/v1/coverage")
+    def get_coverage(request: Request, kinds: list[str] | None = Depends(_kinds), source: Given = None,
+                     t_from: str | None = Query(None, alias="from"),
+                     t_to: str | None = Query(None, alias="to"),
+                     c: Caller = Depends(need("read"))):
+        f, t = times(t_from, t_to)
+        if storable(asked := [source, *(kinds or ())]) != asked:      # 去掉存不下的字再查，答的就是另一个名字的
+            raise HTTPException(422, "source、kind 里有存不下的字：空字符或落单的代理项")
+        with pool.connection() as conn:
+            since = erase.ledger_top(conn)
+            rules = authorization.as_reader(conn, c.device_id)
+            # 不许这台设备看的和从没收到过的，回答一样。不列有哪些可用：列的时候准看的，送到时可能已经不准了
+            if source is not None and not conn.execute("SELECT 1 FROM sources WHERE source_id = %s", (source,)).fetchone():
+                raise HTTPException(422, "没有这个来源（source），或者不许这台设备看")
+            told = coverage.report(conn, [(s, k) for s, k in coverage.known(conn)
+                                          if (source is None or s == source) and (kinds is None or k in kinds)], rules, f, t, source)
+            # 给出去以前：令牌、授权、删除都照现在的再核对一次，不说是哪一个来源。核对完到事务结束谁也插不进来：撤权、删除要拿收件的锁，
+            # 吊销要改设备和令牌那两行。先拿收件的锁，再锁那两行（先后见 ingest.LEDGER_LOCK）：等收件的锁的时候不挡着吊销
+            conn.execute("SELECT pg_advisory_xact_lock_shared(%s)", (ingest.LEDGER_LOCK,))
+            caller(conn, bearer(request), "read", lock=True)      # 就用这个连接：拿着一个再等一个，连接池会互相等死
+            ended = coverage.withheld(conn, told, authorization.load(conn), c.device_id, since)
+            if ended == "erased":
+                raise HTTPException(409, "读的时候删过东西：这一份不给，重新问")
+            if ended:
+                raise HTTPException(403, "读的时候，里面有来源不再许这台设备看了：这一份不给，重新问")
+            return told
 
     @app.get("/v1/search")
     def get_search(q: str, kinds: list[str] | None = Depends(_kinds), source: Given = None,
