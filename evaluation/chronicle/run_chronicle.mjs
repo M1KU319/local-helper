@@ -56,6 +56,44 @@ function serializeValue(v) {
   return v;
 }
 
+export async function transformExtractedRecords(records, extractor, transformer, options = {}) {
+  // Optional synthetic duplicate-injection switch for regression testing the runner itself.
+  const repeatId = options.repeatVisitId !== undefined ? String(options.repeatVisitId) : null;
+  const inputRecords = [];
+  for (const rec of records) {
+    inputRecords.push(rec);
+    if (repeatId !== null && String(rec.data.visit_id) === repeatId) {
+      inputRecords.push(rec);
+    }
+  }
+
+  const extracted = [];
+  const transformedById = {};
+  const transformedOccurrences = [];
+  for (let idx = 0; idx < inputRecords.length; idx++) {
+    const rec = inputRecords[idx];
+    const id = String(rec.data.visit_id);
+    extracted.push({
+      key: extractor.keyOf(rec),
+      data: serializeValue(rec.data),
+      context: serializeValue(rec.context),
+      extraction: serializeValue(rec.extraction),
+    });
+    const out = await transformer.performTransform(rec);
+    const actions = out.map(o => serializeValue(o.data));
+    // Preserve every transformed occurrence for the same ID instead of overwriting earlier outputs.
+    if (!transformedById[id]) transformedById[id] = [];
+    transformedById[id].push(...actions);
+    transformedOccurrences.push({ index: idx, id, actions });
+  }
+
+  return {
+    extracted,
+    transformed_by_id: transformedById,
+    transformed_occurrences: transformedOccurrences,
+  };
+}
+
 async function runChromeThreeLayer(chronicleDir, historyPath, options = {}) {
   const { ChromeExtractor, ChromeTransformer } = await importFromChronicle(
     chronicleDir,
@@ -82,25 +120,12 @@ async function runChromeThreeLayer(chronicleDir, historyPath, options = {}) {
   }
 
   const transformer = new ChromeTransformer();
-  const extracted = [];
-  const transformedById = {};
-  for (const rec of records) {
-    const id = String(rec.data.visit_id);
-    extracted.push({
-      key: extractor.keyOf(rec),
-      data: serializeValue(rec.data),
-      context: serializeValue(rec.context),
-      extraction: serializeValue(rec.extraction),
-    });
-    const out = await transformer.performTransform(rec);
-    transformedById[id] = out.map(o => serializeValue(o.data));
-  }
+  const transformed = await transformExtractedRecords(records, extractor, transformer, options);
 
   return {
     determine_count: count,
     survey: serializeValue(survey),
-    extracted,
-    transformed_by_id: transformedById,
+    ...transformed,
   };
 }
 
@@ -369,6 +394,7 @@ async function main() {
     if (args.since) opts.since = args.since;
     if (args.until) opts.until = args.until;
     if (args.limit !== undefined) opts.limit = Number(args.limit);
+    if (args['repeat-visit-id'] !== undefined) opts.repeatVisitId = args['repeat-visit-id'];
     const result = await runChromeThreeLayer(chronicleDir, resolve(historyPath), opts);
     console.log(
       JSON.stringify(
@@ -389,7 +415,9 @@ async function main() {
   process.exit(2);
 }
 
-main().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -22,7 +22,9 @@ from evaluation.chronicle.harness import (
     classify_chrome_skip_reason,
     compare_three_layers,
     find_action_key_collisions,
+    group_action_key_collisions,
     resolve_action_key,
+    run_live_chronicle,
     strip_volatile_extraction_fields,
     unix_ms_to_chrome_us,
 )
@@ -119,19 +121,27 @@ def test_reconciliation_detects_duplicates_and_unexpected_ids_while_preserving_m
     clean = compare_three_layers(raw_rows, clean_ext, clean_trans)
     assert clean["counts"]["duplicate_extracted_ids"] == 0
     assert clean["counts"]["unexpected_extracted_ids"] == 0
+    assert clean["counts"]["transformed_actions_matched"] == 3
+    assert clean["counts"]["transformed_actions_unexpected"] == 0
     assert clean["counts"]["transformed_actions_total"] == 3
+    assert clean["counts"]["transformed_actions_matched_by_type"] == {"NavigateAction": 1, "ViewAction": 2}
+    assert clean["counts"]["transformed_actions_unexpected_by_type"] == {}
     assert clean["counts"]["transformed_actions_by_type"] == {"NavigateAction": 1, "ViewAction": 2}
+    assert sum(r["transformed_actions"] for r in clean["per_row"]) == clean["counts"]["transformed_actions_matched"]
+    assert sum(u["transformed_actions"] for u in clean["unexpected_extracted_ids"]) == clean["counts"]["transformed_actions_unexpected"]
 
-    # 2. Duplicate visit 1 + unexpected extracted visit 777 + unexpected transformed-only visit 888
+    # 2. Duplicate visit 1 (preserving BOTH occurrences -> 4 actions for visit 1) +
+    #    unexpected extracted+transformed visit 777 (1 action) +
+    #    unexpected transformed-only unknown visit 888 (1 action)
     bad_ext = [
         {"data": {"visit_id": 1, "url": "https://example.test/a", "title": "A", "unix_ms": base_ms, "transition": 0}},
         {"data": {"visit_id": 1, "url": "https://example.test/a", "title": "A", "unix_ms": base_ms, "transition": 0}},
         {"data": {"visit_id": 777, "url": "https://example.test/ghost", "title": "Ghost", "unix_ms": base_ms + 2000, "transition": 0}},
     ]
     bad_trans = {
-        "1": clean_trans["1"],
+        "1": clean_trans["1"] + clean_trans["1"],
         "777": [{"@type": "ViewAction", "@key": ["@type", "source", "object.url", "timestamp"], "source": "chrome", "object": {"url": "https://example.test/ghost"}, "timestamp": "2025-02-01T10:00:03.000Z"}],
-        "888": [{"@type": "ViewAction", "@key": ["@type", "source", "object.url", "timestamp"], "source": "chrome", "object": {"url": "https://example.test/phantom"}, "timestamp": "2025-02-01T10:00:04.000Z"}],
+        "888": [{"@type": "NavigateAction", "@key": ["@type", "source", "target.url", "timestamp"], "source": "chrome", "target": {"url": "https://example.test/phantom"}, "timestamp": "2025-02-01T10:00:04.000Z"}],
     }
     bad = compare_three_layers(raw_rows, bad_ext, bad_trans)
     assert bad["counts"]["raw_total"] == 2
@@ -142,11 +152,114 @@ def test_reconciliation_detects_duplicates_and_unexpected_ids_while_preserving_m
     assert bad["duplicate_extracted_ids"] == [{"id": "1", "count": 2}]
     assert bad["counts"]["unexpected_extracted_ids"] == 2
     assert bad["unexpected_extracted_ids"] == [
-        {"id": "777", "extracted_count": 1, "transformed_actions": 1},
-        {"id": "888", "extracted_count": 0, "transformed_actions": 1},
+        {"id": "777", "extracted_count": 1, "transformed_actions": 1, "transformed_types": ["ViewAction"]},
+        {"id": "888", "extracted_count": 0, "transformed_actions": 1, "transformed_types": ["NavigateAction"]},
     ]
+    # Matched actions (4 for duplicated visit 1) + unexpected actions (1 for 777 + 1 for 888) == 6 total emitted
+    assert bad["counts"]["transformed_actions_matched"] == 4
+    assert bad["counts"]["transformed_actions_unexpected"] == 2
+    assert bad["counts"]["transformed_actions_total"] == 6
+    assert bad["counts"]["transformed_actions_matched_by_type"] == {"NavigateAction": 2, "ViewAction": 2}
+    assert bad["counts"]["transformed_actions_unexpected_by_type"] == {"NavigateAction": 1, "ViewAction": 1}
+    assert bad["counts"]["transformed_actions_by_type"] == {"NavigateAction": 3, "ViewAction": 3}
+    assert sum(r["transformed_actions"] for r in bad["per_row"]) == bad["counts"]["transformed_actions_matched"]
+    assert sum(u["transformed_actions"] for u in bad["unexpected_extracted_ids"]) == bad["counts"]["transformed_actions_unexpected"]
+    assert (
+        bad["counts"]["transformed_actions_matched"] + bad["counts"]["transformed_actions_unexpected"]
+        == bad["counts"]["transformed_actions_total"]
+        == sum(len(v) for v in bad_trans.values())
+    )
     row1 = next(r for r in bad["per_row"] if r["id"] == "1")
+    assert row1["extracted_count"] == 2
+    assert row1["transformed_actions"] == 4
     assert "duplicate_or_unexpected_extracted_id:duplicate_count_2" in row1["losses"]
+
+    # 3. Transformed-only unknown ID with zero matched anomalies still reconciles into total
+    phantom_only_trans = {
+        **clean_trans,
+        "888": [{"@type": "ViewAction", "@key": ["@type", "source", "object.url", "timestamp"], "source": "chrome", "object": {"url": "https://example.test/phantom"}, "timestamp": "2025-02-01T10:00:04.000Z"}],
+    }
+    phantom = compare_three_layers(raw_rows, clean_ext, phantom_only_trans)
+    assert phantom["counts"]["transformed_actions_matched"] == 3
+    assert phantom["counts"]["transformed_actions_unexpected"] == 1
+    assert phantom["counts"]["transformed_actions_total"] == 4
+    assert phantom["unexpected_extracted_ids"] == [
+        {"id": "888", "extracted_count": 0, "transformed_actions": 1, "transformed_types": ["ViewAction"]}
+    ]
+    assert sum(r["transformed_actions"] for r in phantom["per_row"]) == 3
+    assert sum(u["transformed_actions"] for u in phantom["unexpected_extracted_ids"]) == 1
+
+
+def test_runner_preserves_repeated_extractions_and_multi_action_visits_offline():
+    """Directly exercise run_chronicle.mjs transformExtractedRecords without requiring CHRONICLE_DIR."""
+    script = """
+import { pathToFileURL } from 'node:url';
+const mod = await import(pathToFileURL(process.env.RUNNER_PATH).href);
+const records = [
+  { data: { visit_id: 7, url: 'https://example.test/untitled', title: null, unix_ms: 1738404006000, transition: 1 }, context: {}, extraction: {} },
+  { data: { visit_id: 3, url: 'https://example.test/dest', title: 'Dest', unix_ms: 1738404002250, transition: 0 }, context: {}, extraction: {} },
+  { data: { visit_id: 1, url: 'https://example.test/start', title: 'Start', unix_ms: 1738404001000, transition: 0 }, context: {}, extraction: {} },
+];
+const extractor = { keyOf: rec => `chrome:${rec.data.visit_id}` };
+const transformer = {
+  async performTransform(rec) {
+    if (rec.data.visit_id === 3) {
+      return [
+        { data: { '@type': 'ViewAction', '@key': ['@type', 'source', 'object.url', 'timestamp'], source: 'chrome', object: { url: rec.data.url }, timestamp: '2025-02-01T10:00:02.250Z' } },
+        { data: { '@type': 'NavigateAction', '@key': ['@type', 'source', 'target.url', 'timestamp'], source: 'chrome', target: { url: rec.data.url }, timestamp: '2025-02-01T10:00:02.250Z' } },
+      ];
+    }
+    return [
+      { data: { '@type': 'ViewAction', '@key': ['@type', 'source', 'object.url', 'timestamp'], source: 'chrome', object: { url: rec.data.url }, timestamp: new Date(rec.data.unix_ms).toISOString() } },
+    ];
+  },
+};
+const res = await mod.transformExtractedRecords(records, extractor, transformer, { repeatVisitId: '7' });
+console.log(JSON.stringify(res));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RUNNER_PATH": str(RUNNER_SCRIPT)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    res = json.loads(proc.stdout)
+
+    assert [r["data"]["visit_id"] for r in res["extracted"]] == [7, 7, 3, 1]
+    assert len(res["transformed_occurrences"]) == 4
+    assert sum(len(o["actions"]) for o in res["transformed_occurrences"]) == 5
+    assert len(res["transformed_by_id"]["7"]) == 2
+    assert [a["@type"] for a in res["transformed_by_id"]["3"]] == ["ViewAction", "NavigateAction"]
+    assert len(res["transformed_by_id"]["1"]) == 1
+
+    # Reconcile runner output + an additional unexpected transformed-only ID 888
+    raw_rows = [
+        {"visit_id": 1, "url": "https://example.test/start", "title": "Start", "unix_ms_floor": 1738404001000, "sub_ms_us": 0, "visit_time_chrome_us": unix_ms_to_chrome_us(1738404001000)},
+        {"visit_id": 3, "url": "https://example.test/dest", "title": "Dest", "unix_ms_floor": 1738404002250, "sub_ms_us": 0, "visit_time_chrome_us": unix_ms_to_chrome_us(1738404002250)},
+        {"visit_id": 7, "url": "https://example.test/untitled", "title": "", "unix_ms_floor": 1738404006000, "sub_ms_us": 0, "visit_time_chrome_us": unix_ms_to_chrome_us(1738404006000)},
+    ]
+    trans_with_unknown = {
+        **res["transformed_by_id"],
+        "888": [{"@type": "ViewAction", "@key": ["@type", "source", "object.url", "timestamp"], "source": "chrome", "object": {"url": "https://example.test/unknown"}, "timestamp": "2025-02-01T10:00:09.000Z"}],
+    }
+    cmp = compare_three_layers(raw_rows, res["extracted"], trans_with_unknown)
+    assert cmp["counts"]["duplicate_extracted_ids"] == 1
+    assert cmp["duplicate_extracted_ids"] == [{"id": "7", "count": 2}]
+    assert cmp["counts"]["unexpected_extracted_ids"] == 1
+    assert cmp["unexpected_extracted_ids"] == [
+        {"id": "888", "extracted_count": 0, "transformed_actions": 1, "transformed_types": ["ViewAction"]}
+    ]
+    assert cmp["counts"]["transformed_actions_matched"] == 5
+    assert cmp["counts"]["transformed_actions_unexpected"] == 1
+    assert cmp["counts"]["transformed_actions_total"] == 6
+    assert sum(r["transformed_actions"] for r in cmp["per_row"]) == 5
+    assert sum(u["transformed_actions"] for u in cmp["unexpected_extracted_ids"]) == 1
+    row3 = next(r for r in cmp["per_row"] if r["id"] == "3")
+    assert row3["extracted_count"] == 1
+    assert row3["transformed_actions"] == 2
+    assert not any(l.startswith("duplicate_or_unexpected_extracted_id:") for l in row3["losses"])
 
 
 def test_precision_check_distinguishes_actual_retention_from_truncation():
@@ -230,6 +343,39 @@ def test_shared_key_resolution_and_volatile_normalization():
     assert len(collisions) == 1
     assert collisions[0]["colliding_labels"] == ["Default:1", "Profile 1:1"]
 
+    # Structured scope grouping distinguishes same-profile duplicates from cross-profile & mixed collisions
+    act_y = {**act_coarse_a, "object": {"url": "https://example.test/y"}}
+    act_z = {**act_coarse_a, "object": {"url": "https://example.test/z"}}
+    same_only = group_action_key_collisions(
+        [
+            {"label": "A:1", "profile": "Profile A", "visit_id": 1, "action_index": 0, "action": act_coarse_a},
+            {"label": "A:2", "profile": "Profile A", "visit_id": 2, "action_index": 0, "action": act_coarse_b},
+            {"label": "B:1", "profile": "Profile B", "visit_id": 1, "action_index": 0, "action": act_y},
+            {"label": "B:2", "profile": "Profile B", "visit_id": 2, "action_index": 0, "action": act_z},
+        ]
+    )
+    assert same_only["cross_profile_collisions"] == []
+    assert len(same_only["same_profile_collisions"]) == 1
+    assert same_only["same_profile_collisions"][0]["profile"] == "Profile A"
+    assert same_only["same_profile_collisions"][0]["counts_by_profile"] == {"Profile A": 2}
+    assert len(same_only["within_profile_duplicate_groups"]) == 1
+
+    mixed = group_action_key_collisions(
+        [
+            {"label": "A:1", "profile": "Profile A", "visit_id": 1, "action_index": 0, "action": act_coarse_a},
+            {"label": "A:2", "profile": "Profile A", "visit_id": 2, "action_index": 0, "action": act_coarse_b},
+            {"label": "B:1", "profile": "Profile B", "visit_id": 1, "action_index": 0, "action": act_coarse_a},
+        ]
+    )
+    assert len(mixed["cross_profile_collisions"]) == 1
+    assert mixed["cross_profile_collisions"][0]["distinct_profiles"] == ["Profile A", "Profile B"]
+    assert mixed["cross_profile_collisions"][0]["counts_by_profile"] == {"Profile A": 2, "Profile B": 1}
+    assert mixed["cross_profile_collisions"][0]["has_within_profile_duplicates"] is True
+    assert mixed["same_profile_collisions"] == []
+    assert len(mixed["within_profile_duplicate_groups"]) == 1
+    assert mixed["within_profile_duplicate_groups"][0]["profile"] == "Profile A"
+    assert mixed["within_profile_duplicate_groups"][0]["also_cross_profile"] is True
+
 
 def test_committed_baseline_evidence_integrity_and_sanitization():
     raw_text = EVIDENCE_PATH.read_text(encoding="utf-8")
@@ -252,7 +398,11 @@ def test_committed_baseline_evidence_integrity_and_sanitization():
     assert counts["duplicate_extracted_ids"] == 0
     assert counts["unexpected_extracted_ids"] == 0
     assert counts["transformed_source_rows"] == 3
+    assert counts["transformed_actions_matched"] == 4
+    assert counts["transformed_actions_unexpected"] == 0
     assert counts["transformed_actions_total"] == 4
+    assert counts["transformed_actions_matched_by_type"] == {"NavigateAction": 1, "ViewAction": 3}
+    assert counts["transformed_actions_unexpected_by_type"] == {}
     assert counts["transformed_actions_by_type"] == {"NavigateAction": 1, "ViewAction": 3}
     assert counts["dropped_at_transformer"] == 0
 
@@ -304,7 +454,11 @@ def test_baseline_doc_covers_required_sections_and_sanitization():
         "Local State",
         "unmatched_url_reference",
         "resolve_action_key",
+        "group_action_key_collisions",
         "strip_volatile_extraction_fields",
+        "transformed_occurrences",
+        "transformed_actions_matched",
+        "transformed_actions_unexpected",
         "SKIPPED",
         "停止条件",
         "#39",
@@ -335,10 +489,57 @@ def test_live_pinned_chronicle_matches_independent_expectations_and_enforces_pin
     assert live_counts["dropped_at_extractor"] == 5
     assert live_counts["duplicate_extracted_ids"] == 0
     assert live_counts["unexpected_extracted_ids"] == 0
+    assert live_counts["transformed_actions_matched"] == 4
+    assert live_counts["transformed_actions_unexpected"] == 0
     assert live_counts["transformed_actions_total"] == 4
     live_dropped = {d["id"]: d["reason"] for d in live["smoke_three_layer"]["comparison"]["dropped_at_extractor"]}
     assert live_dropped["99"] == "filtered_at_extractor:unmatched_url_reference"
     assert live["wal_and_snapshot_probe"]["chrome_extractor_missed_uncheckpointed_wal"] is True
+
+    # Runner regression: pass visit 7 through the real Chronicle transformer twice and confirm
+    # every transformed action is preserved (5 total, not 4) while legitimate multi-action visit 3
+    # (ViewAction + NavigateAction) is preserved without being flagged as a duplicate extraction.
+    dup_fixture = build_baseline_smoke_fixture(tmp_path / "dup_runner")
+    dup_live = run_live_chronicle(
+        cdir,
+        "chrome-history",
+        tmp_path / "dup_work",
+        extra_args=["--history-path", dup_fixture["history_path"], "--repeat-visit-id", "7"],
+    )
+    assert len(dup_live["extracted"]) == 4
+    assert [r["data"]["visit_id"] for r in dup_live["extracted"]] == [7, 7, 3, 1]
+    assert len(dup_live["transformed_occurrences"]) == 4
+    independent_action_sum = sum(len(o["actions"]) for o in dup_live["transformed_occurrences"])
+    assert independent_action_sum == 5
+    assert len(dup_live["transformed_by_id"]["7"]) == 2
+    assert len(dup_live["transformed_by_id"]["3"]) == 2
+    assert len(dup_live["transformed_by_id"]["1"]) == 1
+
+    dup_cmp = compare_three_layers(
+        dup_fixture["raw_rows"],
+        strip_volatile_extraction_fields(dup_live["extracted"]),
+        dup_live["transformed_by_id"],
+        raw_id_key="visit_id",
+        extracted_id_key="visit_id",
+        skip_classifier=classify_chrome_skip_reason,
+    )
+    assert dup_cmp["counts"]["duplicate_extracted_ids"] == 1
+    assert dup_cmp["duplicate_extracted_ids"] == [{"id": "7", "count": 2}]
+    assert dup_cmp["counts"]["unexpected_extracted_ids"] == 0
+    assert dup_cmp["counts"]["transformed_actions_matched"] == 5
+    assert dup_cmp["counts"]["transformed_actions_unexpected"] == 0
+    assert dup_cmp["counts"]["transformed_actions_total"] == 5
+    assert dup_cmp["counts"]["transformed_actions_by_type"] == {"NavigateAction": 1, "ViewAction": 4}
+    assert sum(r["transformed_actions"] for r in dup_cmp["per_row"]) == 5
+    row7 = next(r for r in dup_cmp["per_row"] if r["id"] == "7")
+    assert row7["extracted_count"] == 2
+    assert row7["transformed_actions"] == 2
+    assert "duplicate_or_unexpected_extracted_id:duplicate_count_2" in row7["losses"]
+    row3 = next(r for r in dup_cmp["per_row"] if r["id"] == "3")
+    assert row3["extracted_count"] == 1
+    assert row3["transformed_actions"] == 2
+    assert row3["transformed_types"] == ["ViewAction", "NavigateAction"]
+    assert not any(l.startswith("duplicate_or_unexpected_extracted_id:") for l in row3["losses"])
 
     # Also confirm deterministic match against committed sanitized baseline_6caefe2.json
     committed = json.loads(EVIDENCE_PATH.read_text(encoding="utf-8"))

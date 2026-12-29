@@ -134,6 +134,120 @@ def find_action_key_collisions(
     ]
 
 
+def group_action_key_collisions(
+    entries: list[dict[str, Any]],
+    *,
+    scope_field: str = "profile",
+) -> dict[str, list[dict[str, Any]]]:
+    """Partition action '@key' collisions using structured scope identity (e.g. profile).
+
+    Each item in `entries` must carry:
+      - 'action': transformed action dict (key fields resolved via resolve_action_key)
+      - 'label': human-readable member identifier
+      - optional `scope_field` (default 'profile'): structured scope string or None
+      - optional structured metadata such as 'visit_id' and 'action_index'
+
+    Distinguishes:
+      - cross_profile_collisions: collision groups spanning >= 2 distinct non-null scopes
+      - same_profile_collisions: collision groups whose members all share exactly 1 scope
+      - unscoped_collisions: collision groups where no member carries a non-null scope
+      - within_profile_duplicate_groups: every (scope, key) pair appearing >= 2 times,
+        including within-profile duplicates inside a mixed cross-profile group
+      - all_collisions: all collision groups (disjoint union of cross/same/unscoped)
+    """
+    buckets: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        action = item["action"]
+        fields, values = resolve_action_key(action)
+        if not fields:
+            continue
+        bucket_id = json.dumps({"fields": fields, "values": values}, sort_keys=True, ensure_ascii=False)
+        bucket = buckets.setdefault(
+            bucket_id,
+            {
+                "action_type": action.get("@type"),
+                "key_fields": fields,
+                "transformer_key": values,
+                "members": [],
+            },
+        )
+        member: dict[str, Any] = {
+            "label": item["label"],
+            scope_field: item.get(scope_field),
+        }
+        for meta_key in ("visit_id", "action_index"):
+            if meta_key in item:
+                member[meta_key] = item[meta_key]
+        bucket["members"].append(member)
+
+    cross_profile: list[dict[str, Any]] = []
+    same_profile: list[dict[str, Any]] = []
+    unscoped: list[dict[str, Any]] = []
+    within_profile_duplicates: list[dict[str, Any]] = []
+    all_collisions: list[dict[str, Any]] = []
+
+    for _, bucket in sorted(buckets.items()):
+        members = bucket["members"]
+        if len(members) <= 1:
+            continue
+
+        counts_by_scope: dict[str, int] = defaultdict(int)
+        members_by_scope: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for member in members:
+            scope_val = member.get(scope_field)
+            if scope_val is not None:
+                counts_by_scope[str(scope_val)] += 1
+                members_by_scope[str(scope_val)].append(member)
+
+        distinct_scopes = sorted(counts_by_scope.keys())
+        sorted_counts = {s: counts_by_scope[s] for s in distinct_scopes}
+        has_within_dups = any(c > 1 for c in sorted_counts.values())
+
+        group: dict[str, Any] = {
+            "action_type": bucket["action_type"],
+            "key_fields": bucket["key_fields"],
+            "transformer_key": bucket["transformer_key"],
+            "distinct_profiles": distinct_scopes,
+            "counts_by_profile": sorted_counts,
+            "has_within_profile_duplicates": has_within_dups,
+            "members": members,
+            "colliding_labels": [m["label"] for m in members],
+        }
+        all_collisions.append(group)
+
+        is_cross = len(distinct_scopes) >= 2
+        if is_cross:
+            cross_profile.append(group)
+        elif len(distinct_scopes) == 1:
+            same_profile.append({**group, scope_field: distinct_scopes[0]})
+        else:
+            unscoped.append(group)
+
+        for scope_name in distinct_scopes:
+            scope_members = members_by_scope[scope_name]
+            if len(scope_members) > 1:
+                within_profile_duplicates.append(
+                    {
+                        "action_type": bucket["action_type"],
+                        "key_fields": bucket["key_fields"],
+                        "transformer_key": bucket["transformer_key"],
+                        scope_field: scope_name,
+                        "count": len(scope_members),
+                        "also_cross_profile": is_cross,
+                        "members": scope_members,
+                        "colliding_labels": [m["label"] for m in scope_members],
+                    }
+                )
+
+    return {
+        "cross_profile_collisions": cross_profile,
+        "same_profile_collisions": same_profile,
+        "unscoped_collisions": unscoped,
+        "within_profile_duplicate_groups": within_profile_duplicates,
+        "all_collisions": all_collisions,
+    }
+
+
 def check_timestamp_precision(raw: dict[str, Any], ext_data: dict[str, Any]) -> str | None:
     """Compare raw sub-millisecond timestamp against actual extracted time fields.
 
@@ -491,35 +605,45 @@ def compare_three_layers(
         if len(items) > 1
     ]
     unexpected_ids_set = (set(extracted_by_id.keys()) | set(transformed_by_id.keys())) - raw_id_set
-    unexpected_extracted_ids = [
-        {
-            "id": rid,
-            "extracted_count": len(extracted_by_id.get(rid, [])),
-            "transformed_actions": len(transformed_by_id.get(rid, [])),
-        }
-        for rid in sorted(unexpected_ids_set)
-    ]
+    unexpected_extracted_ids: list[dict[str, Any]] = []
+    unexpected_actions_total = 0
+    unexpected_action_type_counts: dict[str, int] = defaultdict(int)
+    for rid in sorted(unexpected_ids_set):
+        u_actions = transformed_by_id.get(rid, [])
+        unexpected_actions_total += len(u_actions)
+        for act in u_actions:
+            unexpected_action_type_counts[act.get("@type", "unknown")] += 1
+        unexpected_extracted_ids.append(
+            {
+                "id": rid,
+                "extracted_count": len(extracted_by_id.get(rid, [])),
+                "transformed_actions": len(u_actions),
+                "transformed_types": [a.get("@type") for a in u_actions],
+            }
+        )
 
     per_row: list[dict[str, Any]] = []
     dropped_at_extractor: list[dict[str, Any]] = []
     dropped_at_transformer: list[dict[str, Any]] = []
     labeled_actions_for_collision: list[tuple[str, dict[str, Any]]] = []
 
-    total_actions = 0
-    action_type_counts: dict[str, int] = defaultdict(int)
+    matched_actions_total = 0
+    matched_action_type_counts: dict[str, int] = defaultdict(int)
 
     for raw in raw_rows:
         rid = str(raw[raw_id_key])
         ext_list = extracted_by_id.get(rid, [])
         actions = transformed_by_id.get(rid, [])
-        total_actions += len(actions)
+        matched_actions_total += len(actions)
         for act in actions:
-            action_type_counts[act.get("@type", "unknown")] += 1
+            matched_action_type_counts[act.get("@type", "unknown")] += 1
 
         losses: list[str] = []
         if not ext_list:
             reason = (skip_classifier(raw) if skip_classifier else None) or "filtered_at_extractor:unknown"
             losses.append(reason)
+            if actions:
+                losses.append("duplicate_or_unexpected_extracted_id:transformed_without_extracted")
             dropped_at_extractor.append(
                 {
                     "id": rid,
@@ -537,7 +661,8 @@ def compare_three_layers(
                     "url_row_missing": bool(raw.get("url_row_missing", False)),
                     "extracted": False,
                     "extracted_count": 0,
-                    "transformed_actions": 0,
+                    "transformed_actions": len(actions),
+                    "transformed_types": [a.get("@type") for a in actions],
                     "losses": losses,
                 }
             )
@@ -606,6 +731,13 @@ def compare_three_layers(
             }
         )
 
+    all_action_type_counts: dict[str, int] = defaultdict(int)
+    for act_type, count in matched_action_type_counts.items():
+        all_action_type_counts[act_type] += count
+    for act_type, count in unexpected_action_type_counts.items():
+        all_action_type_counts[act_type] += count
+    total_actions = matched_actions_total + unexpected_actions_total
+
     raw_collisions = find_action_key_collisions(labeled_actions_for_collision)
     collisions = [
         {
@@ -629,8 +761,12 @@ def compare_three_layers(
             "unexpected_extracted_ids": len(unexpected_extracted_ids),
             "missing_extracted_ids": missing_extracted_id_count,
             "transformed_source_rows": sum(1 for r in per_row if r["transformed_actions"] > 0),
+            "transformed_actions_matched": matched_actions_total,
+            "transformed_actions_unexpected": unexpected_actions_total,
             "transformed_actions_total": total_actions,
-            "transformed_actions_by_type": dict(sorted(action_type_counts.items())),
+            "transformed_actions_matched_by_type": dict(sorted(matched_action_type_counts.items())),
+            "transformed_actions_unexpected_by_type": dict(sorted(unexpected_action_type_counts.items())),
+            "transformed_actions_by_type": dict(sorted(all_action_type_counts.items())),
             "dropped_at_transformer": len(dropped_at_transformer),
             "transformer_key_collisions": len(collisions),
         },
