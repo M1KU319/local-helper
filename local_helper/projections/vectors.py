@@ -23,7 +23,8 @@ Screenpipe 解析出的消息（screen.message）同一句话只算一次（scre
 办事（./do）的记录一件事一篇（kind 写 errand.doc，见 errand.py）。
 
 只做获准给这个向量模型的来源（authorization.py，看模型真正在哪台机器上）：别的来源没有 chunks，字也不送过去。总结看它用到的每一个来源。
-授权变了，指纹跟着变（policy）：清空重放，不再获准的那些连同缓存一起清掉；问的时候变的，下一个请求以前就停。
+授权变了，指纹跟着变（policy）：清空重放，不再获准的那些连同缓存一起清掉；问的时候变的，下一个请求以前就停，分开再送的、固定的话也一样（fetch）。
+没有一个来源获准给它（地址背后是哪里没声明的也是）：不联系它，连几维也不问（fingerprint）。chunks 空着，位置照样往前走，不算出错；获准了，指纹变，从头补齐。
 """
 
 from __future__ import annotations
@@ -57,6 +58,10 @@ def split_chunks(text: str, size: int = 800, overlap: int = 100) -> list[str]:
     return out
 
 
+class _Changed(Exception):
+    """问的时候授权变了，或者地址背后换了地方：停下，照新的从头来。"""
+
+
 class VectorProjector(Projector):
     name = "vectors"
     version = 9              # 6：办的事一件一篇（errand.py）；7：那一篇里加上办完了没有；8：加上问 Gemini 的；9：重建时总结不再丢（summary.starts）
@@ -79,10 +84,12 @@ class VectorProjector(Projector):
     def fingerprint(self, ctx: Ctx) -> str:
         e = ctx.embedder
         assert e is not None
-        try:
-            space = e.space  # 第一次会问一下模型有几维
-        except EmbedderError as err:
-            raise RetryLater(str(err)) from err
+        space = ""               # 没有获准的：还没有向量空间
+        if self._used():
+            try:
+                space = e.space  # 第一次会问一下模型有几维
+            except EmbedderError as err:
+                raise RetryLater(str(err)) from err
         return f"{space}|chunks={e.chunk_chars}/{e.chunk_overlap}/{CHUNKER}|screen={screen.SEGMENTER}"
 
     def policy(self, conn: Connection, ctx: Ctx) -> str:
@@ -92,15 +99,23 @@ class VectorProjector(Projector):
         self._rules = rules, rules.destination(ctx.embedder.url)
         return f"|may={rules.policy(self._rules[1])}"
 
+    def _used(self) -> bool:
+        """这一轮照着的授权里，有没有来源获准给这个向量模型。没有：一个请求都不发。"""
+        assert self._rules is not None
+        rules, at = self._rules
+        return rules.used(at)
+
     def reset(self, cur: Cursor, ctx: Ctx) -> None:
         assert ctx.embedder is not None
-        dim = int(ctx.embedder.dim)  # fingerprint() 刚问过，这里不再联网
-        cur.execute("DROP INDEX IF EXISTS chunks_hnsw")
+        self._got = {}           # 问到一半断了留着的，是照以前的授权问来的
         cur.execute("TRUNCATE chunks")
-        cur.execute("DROP VIEW public_visible.chunks")         # 有视图读着这一列，改不了它的维度（sql/036）
-        cur.execute(f"ALTER TABLE chunks ALTER COLUMN embedding TYPE vector({dim})")
-        cur.execute("SELECT scope_chunks()")
-        cur.execute("CREATE INDEX chunks_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)")
+        if self._used():         # 没有获准的，不知道几维：列和索引先不动，获准了指纹会变，再到这里改
+            dim = int(ctx.embedder.dim)  # fingerprint() 刚问过，这里不再联网
+            cur.execute("DROP INDEX IF EXISTS chunks_hnsw")
+            cur.execute("DROP VIEW public_visible.chunks")         # 有视图读着这一列，改不了它的维度（sql/036）
+            cur.execute(f"ALTER TABLE chunks ALTER COLUMN embedding TYPE vector({dim})")
+            cur.execute("SELECT scope_chunks()")
+            cur.execute("CREATE INDEX chunks_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)")
         cur.execute("UPDATE projections SET state = coalesce(state, '{}') || '{\"purge\": true}' WHERE name = %s", (self.name,))
 
     def wants(self, rec: dict) -> bool:
@@ -190,17 +205,19 @@ class VectorProjector(Projector):
     def fetch(self, conn: Connection, ctx: Ctx, lacking: dict) -> None:
         assert ctx.embedder is not None and self._rules is not None
         rules, at = self._rules
-        started = rules.policy(at)
-        vectors = ctx.embedder.embed_each(list(lacking.values()))
+        url, started = ctx.embedder.url, rules.policy(at)
+
+        def check() -> None:
+            with conn.transaction():
+                now = authorization.load(conn)
+            if (now.destination(url), now.policy(at)) != (at, started):
+                raise _Changed
         try:                         # 半路断了，问来的留在 _got 里，下一次只问还差的
-            for s in lacking:
-                with conn.transaction():
-                    now = authorization.load(conn)
-                if (now.destination(ctx.embedder.url), now.policy(at)) != (at, started):
-                    self._got = {}
-                    return
-                v = next(vectors)    # 要送下一批的时候在这里送
+            for s, v in zip(lacking, ctx.embedder.embed_each(list(lacking.values()), check)):
                 self._got[ctx.embedder.space, s] = v if isinstance(v, EmbedderError) else vector_literal(v)
+            check()                  # 最后一个请求途中变的
+        except _Changed:
+            self._got = {}
         except EmbedderError as err:
             raise RetryLater(str(err)) from err
 

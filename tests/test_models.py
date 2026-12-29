@@ -19,18 +19,20 @@ import pytest
 import testdb
 from basalt import MISTRAL, MODELS, QWEN, Basalt, status
 from conftest import DSN, note, serving
+from decision_fixture import terminal
 from test_screen_descriptions import Clock, shot
 
-from local_helper import cli, config, db, models, projections, vision
+from local_helper import authorization, cli, config, db, models, projections, vision
 from local_helper.config import ROOT, Settings
 from local_helper.gateway import Gateway, error_code
+from local_helper.inference import NotPermitted
 from local_helper.models import THINK_TOKENS, Choice, Model, qwen_code
 from local_helper.projections import describe, summary, worker
 from local_helper.projections.errand import SOURCE as ERRAND
 from local_helper.projections.gateway_codes import SOURCE as GW_SOURCE, TURN
 from local_helper.projections.registry import REGISTRY
 from local_helper.projections.worker import GIVE, POLL, Worker
-from local_helper.secretary import GATEWAY, MESSAGE, SERVER, ledger
+from local_helper.secretary import GATEWAY, MESSAGE, SERVER, SOURCE as SECRETARY, ledger
 from local_helper.vision import STRING, CutOff, ModelChoiceUnreadable, ModelUnavailable, Silent, TooLong, Vision, asking, make_vision, schema
 
 ASK = [{"type": "text", "text": "编的问话"}]
@@ -586,11 +588,18 @@ def test_the_projector_does_not_start_before_the_upgrade(env, monkeypatch, capsy
     db.migrate(DSN)
 
 
+def talking(env, tmp_path: Path, basalt: Basalt) -> tuple[Vision, Settings]:
+    """对话问的是 basalt，它背后是哪里没有声明：测试自己声明。定下一步的那一次（agent.Decision）说直接答：几个字段要对得上，照 Schema 随便填不出来。"""
+    env.ctx.vision = v = choosing(tmp_path, basalt)
+    basalt.answer = lambda model, body: terminal() if {"action", "name"} <= body["response_format"]["json_schema"]["schema"]["properties"].keys() else said(model, body)
+    return v, Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"), about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"),
+                       checklist=str(tmp_path / "检查清单.md"))
+
+
 def test_what_is_kept_with_an_answer_is_who_wrote_it(env, tmp_path, basalt):
     """对话：每一轮记的是真答了它的那个型号；换型号从下一轮起。"""
-    env.ctx.vision = v = choosing(tmp_path, basalt)
-    s = Settings(dsn=DSN, blob_dir=str(tmp_path / "archive"), dictionary=str(tmp_path / "词典.md"), about_me=str(tmp_path / "关于我.md"), habits=str(tmp_path / "我的习惯.md"),
-                 checklist=str(tmp_path / "检查清单.md"))
+    v, s = talking(env, tmp_path, basalt)
+    testdb.declare(DSN, v.url, testdb.LAN)
     for turn, name in ((1, MISTRAL), (2, QWEN)):
         v.choice.use(name)
         n = len(basalt.asked)
@@ -602,6 +611,34 @@ def test_what_is_kept_with_an_answer_is_who_wrote_it(env, tmp_path, basalt):
     with pytest.raises(ModelChoiceUnreadable, match="local-helper model use") as e:
         list(Gateway(env.pool, env.ctx, None, s, "x").ask("c", 3, "编的问题"))
     assert error_code(e.value) == "local_model" and len(basalt.asked) == n
+
+
+@pytest.mark.unapproved
+@pytest.mark.parametrize("declared, given, activity, reason", [
+    (False, ("analyze", "disclose"), "analyze", "undeclared_destination"),
+    (True, (), "analyze", "not_authorized"), (True, ("disclose",), "analyze", "not_authorized"), (True, ("analyze",), "disclose", "not_authorized")])
+def test_a_conversation_asks_no_model_that_is_undeclared_or_not_approved(env, tmp_path, basalt, declared, given, activity, reason):
+    """没声明地址背后是哪里，或者两样授权少一样：一个请求都没发，连有哪几个型号也没问。只补上少的，再问就答了：拦下它的就是少的那一样。"""
+    v, s = talking(env, tmp_path, basalt)
+
+    def allow(*activities: str) -> None:
+        with env.pool.connection() as conn:
+            for source in (GW_SOURCE, SECRETARY):                                    # 只准对话自己的两个来源，只准给这一台
+                for a in activities:
+                    authorization.decide(conn, source, a, testdb.LAN, authorization.ALLOW)
+    allow(*given)
+    if declared:
+        testdb.declare(DSN, v.url, testdb.LAN)
+    with pytest.raises(NotPermitted) as e:
+        list(Gateway(env.pool, env.ctx, None, s, "x").ask("c", 1, "编的问题"))
+    assert basalt.named == [] and error_code(e.value) == "access_denied"
+    assert {(r.source, r.activity, r.reason) for r in e.value.__cause__.refusals} == {(source, activity, reason) for source in (GW_SOURCE, SECRETARY)}
+    assert env.scalar("SELECT payload->>'status' FROM records WHERE ext_id = 'c/1'") == "failed"
+    allow(*{"analyze", "disclose"} - {*given})
+    if not declared:
+        testdb.declare(DSN, v.url, testdb.LAN)
+    *_, done = Gateway(env.pool, env.ctx, None, s, "x").ask("c", 2, "编的问题")
+    assert done["answer"] == "编的" and {b["model"] for b in basalt.asked} == {MISTRAL}
 
 
 # ───────────── 放得下 ─────────────

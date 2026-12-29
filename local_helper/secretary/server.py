@@ -2004,11 +2004,20 @@ class Entrance:
         await asyncio.to_thread(run)
 
     async def warm(self) -> None:
-        """让向量模型算一个很短的字符串：Ollama 闲 5 分钟就把它卸掉，重新加载要 5 秒。出错只记一行（系统检查会看向量投影器）。"""
+        """让向量模型算一个很短的字符串：Ollama 闲 5 分钟就把它卸掉，重新加载要 5 秒。出错只记一行（系统检查会看向量投影器）。
+        没有一个来源获准给它（authorization.py）：不联系它，这句固定的话也不送。"""
+        def heat() -> bool:
+            with self.pool.connection() as conn:
+                rules = authorization.load(conn)
+            if may := rules.used(rules.destination(self.ctx.embedder.url)):
+                self.ctx.embedder.embed_query("你好")
+            return may
         t0 = time.monotonic()
         try:
-            await asyncio.to_thread(self.ctx.embedder.embed_query, "你好")
-            log.info("向量模型热好了：%d 毫秒", (time.monotonic() - t0) * 1000)
+            if await asyncio.to_thread(heat):
+                log.info("向量模型热好了：%d 毫秒", (time.monotonic() - t0) * 1000)
+            else:
+                log.info("没有一个来源获准给向量模型：不热身")
         except Exception as e:  # noqa: BLE001
             log.warning("向量模型热身失败：%s", where(e))
         finally:
