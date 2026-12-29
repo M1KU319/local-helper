@@ -1,7 +1,0 @@
-{"timestamp":"2026-12-09T11:00:00.000+01:00","type":"session_meta","payload":{"id":"crossing-session-1","cwd":"/synthetic/aurora"}}
-{"timestamp":"2026-12-09T11:00:01.000+01:00","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}}
-{"timestamp":"2026-12-09T11:00:02.000+01:00","type":"turn_context","payload":{"cwd":"/synthetic/borealis","workspace_roots":["INVENTED-OTHER-ROOT"]}}
-{"timestamp":"2026-12-09T11:00:02.010+01:00","type":"event_msg","payload":{"type":"user_message","message":"go"}}
-{"timestamp":"2026-12-09T11:00:03.000+01:00","type":"turn_context","payload":{"cwd":"/synthetic/aurora/lamps"}}
-{"timestamp":"2026-12-09T11:00:03.010+01:00","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Invented log line 1: lamp on\nInvented log line 2: lamp off\nWhat does it mean?"}]}}
-{"timestamp":"2026-12-09T11:00:03.020+01:00","type":"event_msg","payload":{"type":"user_message","message":"Invented log line 1: lamp on\nInvented log line 2: lamp off\nWhat does it mean?"}}

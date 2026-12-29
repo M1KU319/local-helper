@@ -420,7 +420,7 @@ def test_a_new_library_keeps_what_was_unproven(lib, seed):
     assert b.state == {"lost": {"n": 6, "unknown": True, "last": "10", "day": DAY, "why": lost["why"], **kept}} and lost["why"] != "purged"      # the two set aside are known
     b.save([], {**b.state, "id": 7, "observed": heartbeat(2000)})
     assert lib.told()[0].lost_items is None and list(lib.entry()["past"].values()) == [{"id": 5}]
-    # a writer that counts one more possible item and does not know `unknown`, like evaluation/chronicle/adapter.py
+    # a writer that counts one more possible item and does not know `unknown`
     b = lib("B")
     was = b.state["lost"]
     b.save([], {**b.state, "id": 9, "lost": {"n": was["n"] + 1, "last": 8, "why": "no row", "day": DAY, "unproven": was.get("unproven", 0) + 1}})
