@@ -30,6 +30,9 @@ Bookmark  {"visits": {"newest_ms": 1796810400000, "stuck": {}, "lost": {…}, "d
   If only `--since` reached it, the bookmark is already past it and goes on. `backfill` then keeps the time of the oldest one,
   and its `down` the reason and the `--since` to use after the correction. No other run removes it: only one that reads from
   that time or earlier up to where every run reads, delivers everything, and finds no such visit there.
+  Both are written with the first batch and removed or moved on with the last one. After a run that was cut short, `backfill`
+  begins at the first visit that was not delivered, if that is older. An answer that is not a list of objects is unreadable, not
+  empty: it changes nothing but `down`, which then gives that reason and, after ALSO, the one about the visits.
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ SOURCE, KIND, STREAM = "api:example-visits:me@example.com", "visit", "visits"
 OVERLAP = timedelta(hours=1)
 PAGE = 100          # 100 payloads of at most 512 KiB fit in one 64 MiB batch
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+ALSO = "; and before that "
 CONTROL = ("id", "at", "updated_at", "deleted")     # these decide what a visit is, where it belongs, and which version counts
 
 
@@ -65,6 +69,8 @@ def read(f: TextIO) -> list[dict]:
             twice.append((v, pairs))
         return v
     visits = json.load(f, object_pairs_hook=keep)
+    if not isinstance(visits, list) or not all(isinstance(v, dict) for v in visits):      # {} and "" have nothing in them either
+        raise TypeError("not a list of visits")
     whole = {id(v) for v in visits}                         # an object inside a visit is content, whatever its fields are called
     for v, pairs in twice:
         for name in CONTROL if id(v) in whole else ():
@@ -125,6 +131,10 @@ def record(v: dict) -> dict:
                {"payload": storable({"title": v["title"], "minutes": v["minutes"]})})}
 
 
+def utc(t_ms: int) -> str:
+    return (EPOCH + timedelta(milliseconds=t_ms)).isoformat()
+
+
 def left_behind(before: dict, nameless: list[dict], since_ms: int, until_ms: int, live: int, today: str) -> dict:
     """`backfill` after this run: the oldest visit without a usable id that only `--since` finds again, because the live position is
     past it. The last one stands for every newer one up to `live`. Unless all of that was read now, it stays, or an older one
@@ -134,15 +144,22 @@ def left_behind(before: dict, nameless: list[dict], since_ms: int, until_ms: int
         return before
     if first is None:
         return {}
-    again = (EPOCH + timedelta(milliseconds=when(first))).isoformat()
-    why = f"without a usable id, use --since {again} after the correction: {id_fault(first.get('id'))}"
+    why = f"without a usable id, use --since {utc(when(first))} after the correction: {id_fault(first.get('id'))}"
     return {"at": when(first), "down": {"day": today, **before.get("down", {}), "why": why}}
 
 
-def stop(client: Client, state: dict, why: str, today: str, **more: int) -> None:
-    """The stream stands still: say so in the bookmark, keep the position, end with an error."""
-    down = {"day": today, **state.get("down", {}), "why": why, **more}
-    client.upload([], cursors={SOURCE: {STREAM: {**state, "down": down}}})
+def from_earlier(b: dict, t_ms: int) -> dict:
+    """`backfill` b, beginning at t_ms if that is older."""
+    if t_ms >= b["at"]:
+        return b
+    return {"at": t_ms, "down": {**b["down"], "why": b["down"]["why"].replace(utc(b["at"]), utc(t_ms))}}
+
+
+def stop(client: Client, state: dict, why: str, today: str) -> None:
+    """Nothing could be used: say so in the bookmark, keep all the rest of it, end with an error."""
+    down = state.get("down", {})
+    also = ALSO + down["why"].split(ALSO)[-1] if "last_ms" in down else ""         # about visits that still wait: not over
+    client.upload([], cursors={SOURCE: {STREAM: {**state, "down": {"day": today, **down, "why": why + also}}}})
     raise SystemExit(f"{STREAM}: {why}")
 
 
@@ -169,7 +186,7 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
     known = state.get("stuck", {})
     try:
         visits = fetch(path, since_ms, now_ms, set(known))
-    except (OSError, ValueError, KeyError, TypeError) as e: # no answer, half of one, or an error message: not an empty list
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:     # no answer, half of one, an error: not an empty list
         stop(client, state, f"cannot read the visits: {type(e).__name__}", today)
     nameless = [v for v in visits if id_fault(v.get("id"))]
     visits = [v for v in visits if not id_fault(v.get("id"))]
@@ -178,13 +195,19 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
         stop(client, state, "cannot read the visits: one has no usable id, and its at is written more than once", today)
     held = [t for t in times if live <= t < now_ms]         # every run reads these again: the position never passes the first
     end = held[0] if held else now_ms
-    last_ms = state.get("down", {}).get("last_ms", 0)
+    down = state.get("down", {})
+    last_ms = down.get("last_ms", 0)
     ahead = last_ms >= now_ms                               # the clock was set back: what `down` is about was not read now
     before = state.get("backfill", {})
     after = left_behind(before, nameless, since_ms, now_ms, live, today)
-    state = {k: v for k, v in state.items() if k != "down" or held or ahead} | {"stuck": dict(known)}
-    if both := [b for b in (after, before) if b]:           # until everything is delivered, the older one counts
-        state["backfill"] = min(both, key=lambda b: b["at"])
+    why = f"{len(nameless)} without a usable id, the first at {times[0]}: {id_fault(nameless[0].get('id'))}" if nameless else ""
+    if down:                                                # there is an answer again: the reason before that is left
+        down = {**down, "why": down["why"].split(ALSO)[-1]}
+    if held:
+        down = {"day": today, **down, "why": why, "last_ms": max(last_ms, held[-1])}
+    settled = down if ahead else down | {"last_ms": held[-1]} if held else {}          # `down` once everything is delivered
+    pending = min((b for b in (after, before) if b), key=lambda b: b["at"], default={})
+    state = {**state, "stuck": dict(known)}
     unseen = set() if nameless or after or ahead else set(known) - {v["id"] for v in visits}        # a nameless one may be one of these
     for i in sorted(unseen):
         lost = {"n": state.get("lost", {}).get("n", 0) + 1, "last": i, "why": known[i], "day": today}
@@ -201,15 +224,17 @@ def sync(client: Client, path: str, now_ms: int, today: str, since_ms: int | Non
             # oldest first, so a run that is cut short goes on from here; never past the end of the window that was read
             if (t := when(v)) is not None:
                 state["newest_ms"] = max(state.get("newest_ms", 0), min(t, end))
-        if n + PAGE >= len(visits):                         # true with the last batch, not before
-            state = {k: v for k, v in state.items() if k != "backfill"} | ({"backfill": after} if after else {})
+        # the reports go with every batch. Until the last one, the older ones stay, and what is not delivered yet is part of them
+        if rest := visits[n + PAGE:]:
+            t = next((t for v in rest if (t := when(v)) is not None and t >= since_ms), live)
+            reports = {"down": down, "backfill": from_earlier(pending, t) if pending else {}}
+        else:
+            reports = {"down": settled, "backfill": after}
+        state = {k: v for k, v in state.items() if k not in reports} | {k: v for k, v in reports.items() if v}
         receipt = deliver(client, records, state, known, today)
         total = {k: total[k] + receipt[k] for k in total}
     if nameless:
-        why = f"{len(nameless)} without a usable id, the first at {times[0]}: {id_fault(nameless[0].get('id'))}"
-        if held:
-            stop(client, state, why, today, last_ms=last_ms if ahead else held[-1])
-        raise SystemExit(f"{STREAM}: {why}")                # the live position goes on; `backfill` or `stuck` names what is left
+        raise SystemExit(f"{STREAM}: {why}")                # `down`, `backfill` or `stuck` names what is left
     return {**total, "stuck": len(state["stuck"]), "lost": state.get("lost", {}).get("n", 0)}
 
 

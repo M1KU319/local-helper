@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -45,10 +46,11 @@ def twice(item: str, name: str, first: object) -> str:
 
 
 class Server:
-    """Accepts or refuses a whole batch as the service does. `items`: id → its versions as (captured, gone, payload)."""
+    """Accepts or refuses a whole batch as the service does. `items`: id → its versions as (captured, gone, payload).
+    The batch number `fail_at` does not arrive. The one number `lost_at` is stored, and its answer does not arrive."""
 
     def __init__(self):
-        self.cursors, self.items, self.sent, self.fail_at = {}, {}, [], None
+        self.cursors, self.items, self.sent, self.fail_at, self.lost_at = {}, {}, [], None, None
         self.client = Client(token="synthetic", http=httpx.Client(base_url="http://test", transport=httpx.MockTransport(self.answer)))
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -69,6 +71,9 @@ class Server:
             new += version not in versions
             versions += [version] if version not in versions else []
         self.cursors |= json.loads(json.dumps(batch.header.get("cursors") or {}))
+        if self.lost_at == len(self.sent) - 1:
+            self.lost_at = None
+            raise httpx.ReadError("no answer")
         return httpx.Response(200, json={"status": "stored", "records": len(batch.records), "new": new, "same": len(batch.records) - new, "refused": 0})
 
     def gone(self) -> set[str]:
@@ -94,15 +99,21 @@ class Visits:
     def __init__(self, path: Path):
         self.path, self.server = path, Server()
 
-    def run(self, *visits: dict | str, day: str = DAY, now: int = NOW, since: int | None = None) -> dict:
-        """A visit given as text is written as it is."""
-        self.path.write_text(f"[{', '.join(v if isinstance(v, str) else json.dumps(v) for v in visits)}]")
+    def run(self, *visits: dict | str, day: str = DAY, now: int = NOW, since: int | None = None, body: str | None = None) -> dict:
+        """A visit given as text is written as it is, and so is `body`, instead of a list."""
+        self.path.write_text(body if body is not None else f"[{', '.join(v if isinstance(v, str) else json.dumps(v) for v in visits)}]")
         return window.sync(self.server.client, str(self.path), now, day, since)
 
     def stops(self, *visits: dict | str, **more) -> str:
         with pytest.raises(SystemExit) as e:
             self.run(*visits, **more)
         return str(e.value)
+
+    def breaks(self, how: str, k: int, *visits: dict | str, **more) -> None:
+        """The kth batch of this run gets no answer. `how`: `fail_at` or `lost_at`."""
+        setattr(self.server, how, len(self.server.sent) + k)
+        with pytest.raises(httpx.TransportError):
+            self.run(*visits, **more)
 
     @property
     def at(self) -> dict:
@@ -112,6 +123,9 @@ class Visits:
 @pytest.fixture
 def visits(tmp_path) -> Visits:
     return Visits(tmp_path / "visits.json")
+
+
+no_answer = pytest.mark.parametrize("how", ["fail_at", "lost_at"], ids=["not stored", "stored"])
 
 
 def line(i: object, n: int, **over) -> bytes:
@@ -389,7 +403,7 @@ def test_window_a_clock_set_back_does_not_clear_the_live_report(visits, first):
         assert visits.at["down"] == down and set(visits.at["stuck"]) == {"w"} and "lost" not in visits.at and "b" in visits.server.items
     visits.stops("{", now=ms(20))
     visits.run(*first, now=ms(20))
-    assert visits.at["down"]["last_ms"] == ms(40)
+    assert visits.at["down"] == down                                    # with its own reason again
     visits.run(*first, visit("w", 32), visit("c", 40), b)
     assert visits.at == {"newest_ms": ms(50), "stuck": {}} and set(visits.server.items) == {"b", "c", "w", *(v["id"] for v in first)}
 
@@ -408,6 +422,39 @@ def test_window_an_unreadable_answer_is_over_with_the_next_good_one(visits):
     """Also with the clock set back: that report is about no visit."""
     visits.stops("{")
     assert visits.run(now=ms(0, 0)) == SAME | {"same": 0} and visits.at == {"stuck": {}}
+
+
+@pytest.mark.parametrize("since", [None, ms(0, 0)], ids=["ordinary", "backfill"])
+@pytest.mark.parametrize("body", ['{}', '""', 'null', '0', 'false', '"SECRET"', '{"error": "SECRET"}', '{"visits": []}', '[null]', '[[]]', '["SECRET"]',
+                                  f'[{json.dumps(visit("SECRET", 50))}, null]', '[{}]', "[" * 100_000], ids=lambda body: body[:12])
+def test_window_an_answer_that_is_not_a_list_of_visits_is_not_an_empty_one(visits, body, since):
+    """It settles nothing: the visit in `stuck` still exists, and both reports stay, with their reasons and since the first day."""
+    b, a = visit("b", 2, 1, deleted="false"), visit("a", 30)
+    visits.run(b, a)
+    visits.stops(b, a, visit(None, 1, 1), visit("", 40), since=ms(0, 0))
+    at = visits.at
+    assert set(at) == {"newest_ms", "stuck", "backfill", "down"} and set(at["stuck"]) == {"b"}
+    for day in (DAY, NEXT):                                 # the second one does not make the reason longer
+        why = visits.stops(body=body, since=since, day=day)
+        assert re.fullmatch(r"visits: cannot read the visits: \w+", why)
+        assert visits.at == at | {"down": at["down"] | {"why": f"{why.removeprefix('visits: ')}; and before that {at['down']['why']}"}}
+    assert set(visits.server.items) == {"a"} and b"SECRET" not in b"".join(visits.server.sent)
+
+    # corrected: an ordinary run still asks for b by its id and sends the deletion. Only reading there settles the backfill
+    fixed = [visit("old", 1, 1), b | {"updated_at": "2026-12-09T11:00:00+00:00", "deleted": True}, a, visit("live", 40)]
+    assert visits.run(*fixed)["new"] == 2 and visits.server.gone() == {"b"}
+    assert visits.at == {"newest_ms": ms(40), "stuck": {}, "backfill": at["backfill"]}
+    assert visits.run(*fixed, since=ms(1, 1))["new"] == 1 and visits.at == {"newest_ms": ms(40), "stuck": {}}
+
+
+def test_window_an_empty_list_is_an_answer(visits):
+    """The other side: nothing is there any more, so the backfill is settled and the waiting visit is lost, not deleted."""
+    b, a = visit("b", 2, 1, deleted="false"), visit("a", 30)
+    visits.run(b, a)
+    visits.stops(b, a, visit(None, 1, 1), since=ms(0, 0))
+    assert visits.run(since=ms(0, 0)) == {"new": 0, "same": 0, "refused": 0, "stuck": 0, "lost": 1} and not visits.server.gone()
+    why = f"deleted is str, not true or false (since {DAY})"
+    assert visits.at == {"newest_ms": ms(30), "stuck": {}, "lost": {"n": 1, "last": "b", "why": why, "day": DAY}}
 
 
 def test_window_a_waiting_visit_is_not_lost_while_another_has_no_id(visits):
@@ -564,20 +611,78 @@ def test_window_only_the_visit_itself_is_asked(visits):
     assert visits.server.items["b"][0][1:] == (False, {"title": inner, "minutes": 30})
 
 
-@pytest.mark.parametrize("k", range(5))
-def test_window_a_failed_delivery_then_a_correction(visits, monkeypatch, k):
-    """No answer at the kth of three batches, or to the report after them (3), or none of this (4). The position never passes the visit without an id."""
+@no_answer
+@pytest.mark.parametrize("k", range(3))
+def test_window_a_failed_delivery_then_a_correction(visits, monkeypatch, k, how):
+    """No answer to the kth of three batches. The report is in the first one that is stored, and the position never passes the visit without an id."""
     monkeypatch.setattr(window, "PAGE", 2)
     good = [visit(f"g{n}", n) for n in (1, 2, 3, 5, 6, 7)]
-    visits.server.fail_at = k
-    with pytest.raises((httpx.ConnectError, SystemExit)) as e:
-        visits.run(*good, visit("g3\0", 4))
-    assert (e.type is httpx.ConnectError) == (k < 4)
-    assert window.SOURCE not in visits.server.cursors if k == 0 else visits.at["newest_ms"] <= ms(4)
-    visits.server.fail_at = None
+    visits.breaks(how, k, *good, visit("g3\0", 4))
+    stored = k + (how == "lost_at")
+    down = {"day": DAY, "why": f"1 without a usable id, the first at {ms(4)}: id has a NUL or half a surrogate pair", "last_ms": ms(4)}
+    if stored:
+        assert visits.at == {"newest_ms": ms([2, 4, 4][stored - 1]), "stuck": {}, "down": down} and len(visits.server.items) == 2 * stored
+    else:
+        assert visits.server.cursors == {} == visits.server.items
+    n = len(visits.server.sent)
+    visits.stops(*good, visit("g3\0", 4), day=DAY)
+    assert len(visits.server.sent) == n + 3 and visits.at["down"] == down       # three batches, and no other write that could fail
     visits.run(*good, visit("g4", 4), now=NOW + 72 * 3_600_000)
     assert set(visits.server.items) == {f"g{n}" for n in range(1, 8)} and visits.at == {"newest_ms": ms(7), "stuck": {}}
     assert all(len(v) == 1 for v in visits.server.items.values())
+
+
+@no_answer
+@pytest.mark.parametrize("pages", [1, 3])
+def test_window_a_report_stays_until_the_last_batch(visits, pages, how):
+    """With the real page size. The corrected visit is in the last batch. As long as that is not stored, a clock set back does not hide it."""
+    good, x = [visit(str(i), i % 30) for i in range(100 * pages)], visit("x", 40)
+    visits.stops(*good, visit(None, 40))
+    at = visits.at
+    for k in range(pages + 1):
+        visits.breaks(how, k, *good, x, day=NEXT)
+        if k == pages and how == "lost_at":
+            break
+        assert visits.at == at and "x" not in visits.server.items
+        assert visits.run(*good, x, now=ms(40), day=NEXT)["new"] == 0 and visits.at == at
+    assert visits.run(*good, x)["new"] == (how == "fail_at") and visits.at == {"newest_ms": ms(40), "stuck": {}}
+    assert len(visits.server.items) == 100 * pages + 1 and all(len(v) == 1 for v in visits.server.items.values())
+
+
+def test_window_cut_short_with_another_one_before_the_corrected_one(visits, monkeypatch):
+    """The report names the new one and still reaches to the corrected one, which was not delivered."""
+    monkeypatch.setattr(window, "PAGE", 1)
+    a, x = visit("a", 1), visit("x", 40)
+    visits.stops(a, visit(None, 40))
+    visits.breaks("fail_at", 1, a, visit("", 10), x, day=NEXT)
+    down = {"day": DAY, "why": f"1 without a usable id, the first at {ms(10)}: id is missing, null or empty", "last_ms": ms(40)}
+    assert visits.at == {"newest_ms": ms(1), "stuck": {}, "down": down}
+    assert visits.run(a, visit("y", 10), x, now=ms(40))["new"] == 1 and visits.at["down"] == down
+    assert visits.run(a, visit("y", 10), x)["new"] == 1 and visits.at == {"newest_ms": ms(40), "stuck": {}}
+
+
+@no_answer
+@pytest.mark.parametrize("k", range(4))
+def test_window_a_first_backfill_cut_short_begins_where_it_stopped(visits, monkeypatch, k, how):
+    """The visit without an id is the newest one there. Good ones before it were not delivered either, so `--since` begins at the first of them."""
+    monkeypatch.setattr(window, "PAGE", 2)
+    good, a = [visit(f"o{n}", n, 1) for n in range(1, 7)], visit("a", 30)
+    visits.run(a)
+    at, stored = visits.at, k + (how == "lost_at")
+    visits.breaks(how, k, *good, visit(None, 50, 1), a, since=ms(0, 0))
+    fixed, since = [*good, visit("o50", 50, 1), a], [ms(0, 0), ms(3, 1), ms(5, 1), ms(50, 1), ms(50, 1)][stored]
+    if stored:
+        again = datetime.fromisoformat(visits.at["backfill"]["down"]["why"].split("--since ")[1].split()[0])
+        assert visits.at == at | {"backfill": visits.at["backfill"]} and visits.at["backfill"]["at"] == window.ms(again) == since
+        # neither an ordinary run nor one with the clock set back settles it, nor one that is cut short again
+        at = visits.at
+        visits.run(*fixed, day=NEXT)
+        visits.run(*fixed, since=ms(0, 0), now=ms(2, 1), day=NEXT)
+        visits.breaks("fail_at", 0, *fixed, since=since)
+    assert visits.at == at
+    visits.run(*fixed, since=since)
+    assert visits.at == {"newest_ms": ms(30), "stuck": {}} and set(visits.server.items) == {v["id"] for v in fixed}
+    assert all(len(v) == 1 for v in visits.server.items.values()) and not visits.server.gone()
 
 
 # ───────────── growing file ─────────────
