@@ -51,7 +51,7 @@ INDEXED_BY = {"search_docs": "search", "chunks": "vectors"}      # table: the pr
 INDEXES = ("screen_segments", "screen_descriptions", "screen_summaries", "voice_transcripts", "search", "vectors", "events_jsonld", "events_calendar")
 
 # Why a lineage is not complete
-NOT_RECORDED = "not_recorded"      # the inputs were not recorded, or what was recorded cannot be used (describe.recorded)
+NOT_RECORDED = "not_recorded"      # the inputs were not recorded, or what was recorded cannot be used (describe.recorded, describe.possible)
 FILE = "file"                      # a file that was read is no longer attached to the record it was read from
 USED = "used"                      # a memory names a segment, a summary or an errand it used, not every record behind it
 VERSION = "version"                # the record is known, but not which of its versions was read, or whether it was read at all
@@ -161,6 +161,8 @@ class _Found:
     left_out: tuple[int, ...] = ()
     before: int | None = None
     files: set[tuple[int, str]] = field(default_factory=set)       # files that were read, and the record each was attached to
+    recorded: tuple[dict, str, datetime, datetime] | None = None   # inputs as they were recorded, for describe.possible
+    unknown: _Found | None = None                                  # and what is left to say if the ledger shows that they are not possible (_lineage)
     maybe: set[int] = field(default_factory=set)                   # one of several versions was read, not known which: what only some of them bring with them
     # What a memory names. What the caller cannot see of it is taken out before anything is answered (_kept)
     records: set[Doc] = field(default_factory=set)                 # records known by name: the version is looked up
@@ -174,13 +176,12 @@ class _Found:
 _PAIRS = "(SELECT * FROM unnest(%s::text[], %s::text[]))"
 _DOCS = "(SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]))"
 # The views in public_visible do not have the column inputs. The unqualified table decides which rows this caller sees, public adds the column.
-_RECORDS = ("SELECT r.seq, r.source_id, r.kind, r.ext_id, r.content_sha256, r.erased_by IS NOT NULL AS erased,"
+_RECORDS = ("SELECT r.seq, r.source_id, r.kind, r.ext_id, r.t_event, r.content_sha256, r.erased_by IS NOT NULL AS erased,"
             " EXISTS (SELECT 1 FROM records n WHERE n.source_id = r.source_id AND n.kind = r.kind AND n.ext_id = r.ext_id AND n.erased_by IS NULL"
             "  AND (n.t_captured, n.seq) > (r.t_captured, r.seq)) AS superseded,"
             " ARRAY(SELECT DISTINCT b.sha256 FROM record_blobs b WHERE b.record_seq = r.seq ORDER BY b.sha256) AS files"
             " FROM records r WHERE r.seq = ANY(%s)")
 _VERSIONS = f"SELECT seq, source_id, kind, ext_id FROM records WHERE (source_id, kind, ext_id) IN {_DOCS}"
-_CHANGED = "SELECT seq, source_id, kind, ext_id, t_event, COALESCE(t_event_end, t_event) AS t_end FROM records WHERE seq = ANY(%s)"
 _BUILT = "SELECT name, version, fingerprint FROM projections"
 _SEGMENTS = f"SELECT source_id, ext_id, frame_seqs FROM screen_segments WHERE (source_id, ext_id) IN {_PAIRS}"
 _DESCRIPTIONS = ("SELECT d.source_id, d.ext_id, d.frame_seqs, d.image_seqs, d.t_start, d.t_end, d.prompt, d.model, d.image_width, d.described_at, p.inputs"
@@ -227,7 +228,7 @@ _UNREAD = ("SELECT v.name, v.source_id, v.bucket FROM unnest(%s::text[], %s::tex
            " OR EXISTS (SELECT 1 FROM records r JOIN records o ON o.source_id = r.source_id AND o.kind = r.kind AND o.ext_id = r.ext_id"
            "  WHERE r.source_id = v.source_id AND r.seq > COALESCE(p.cursor_seq, 0) AND o.t_event >= v.bucket AND o.t_event < v.bucket + %s)")
 # Candidates for affected(). Every one of them is traced afterwards, so these may find too much and must not find too little. A row whose inputs cannot
-# be used does not say so here: only describe.recorded decides that. So everything near in time is a candidate, whatever its inputs say.
+# be used does not say so here: only describe.recorded and describe.possible decide that. So everything near in time is a candidate, whatever its inputs say.
 _SEGMENTS_FROM = "SELECT source_id, ext_id FROM screen_segments WHERE frame_seqs && %s::bigint[]"
 _DESCRIPTIONS_FROM = ("SELECT d.source_id, d.ext_id FROM screen_descriptions d JOIN public.screen_descriptions p ON p.source_id = d.source_id AND p.ext_id = d.ext_id"
                       " WHERE d.what IS NOT NULL AND (d.frame_seqs && %s::bigint[] OR (p.inputs->'seqs') @> ANY(%s::text[]::jsonb[])"
@@ -277,10 +278,9 @@ def _described(r: dict) -> _Found:
     """A description. Its own frames are named by the row, everything else only by inputs."""
     process = {k: r[k] for k in ("prompt", "model", "image_width")}
     x = describe.recorded(r["inputs"], r["described_at"], r["frame_seqs"], r["image_seqs"])
-    if x is None:
-        return _Found(set(r["frame_seqs"]), [_earlier_frames(NOT_RECORDED, r["t_start"], source=r["source_id"]), *(
-            [Gap(NOT_RECORDED, (VIDEO,), r["source_id"], start=r["t_start"], end=r["t_end"])] if r["image_seqs"] else [])], process)
-    return _recorded(x, process)
+    unknown = _Found(set(r["frame_seqs"]), [_earlier_frames(NOT_RECORDED, r["t_start"], source=r["source_id"]), *(
+        [Gap(NOT_RECORDED, (VIDEO,), r["source_id"], start=r["t_start"], end=r["t_end"])] if r["image_seqs"] else [])], process)
+    return unknown if x is None else _recorded((x, describe.DESCRIBED, r["t_start"], r["t_end"]), process, unknown)
 
 
 def _summarized(r: dict) -> _Found:
@@ -288,17 +288,19 @@ def _summarized(r: dict) -> _Found:
     The record an hour's row names is always one of its inputs. Not so for a day: when that hour failed, none of its text went in."""
     process = {k: r[k] for k in ("prompt", "model")}
     x, end = describe.recorded(r["inputs"], r["summarized_at"], [r["seq"]] if r["level"] == "hour" else ()), r["b"] + screen.BUCKET
-    unknown = {summary.SUMMED: [Gap(NOT_RECORDED, MATERIAL, start=r["a"], end=end), _earlier_frames(NOT_RECORDED, r["a"])],
-               summary.DESCRIBED: [Gap(NOT_RECORDED, (VIDEO,), start=r["a"], end=end), _earlier_frames(NOT_RECORDED, r["a"], r["b"])]}
+    open_ = {summary.SUMMED: [Gap(NOT_RECORDED, MATERIAL, start=r["a"], end=end), _earlier_frames(NOT_RECORDED, r["a"])],
+             summary.DESCRIBED: [Gap(NOT_RECORDED, (VIDEO,), start=r["a"], end=end), _earlier_frames(NOT_RECORDED, r["a"], r["b"])]}
+    unknown = _Found(gaps=open_[summary.SUMMED], process=process)
     if x is None:
-        return _Found(gaps=unknown[summary.SUMMED], process=process)
-    return _recorded(x, process | ({"memo_prompt": x["memo_prompt"][0]} if "memo_prompt" in x else {}), [g for why in x["gaps"] for g in unknown[why]])
+        return unknown
+    return _recorded((x, r["level"], r["a"], r["b"]), process | ({"memo_prompt": x["memo_prompt"][0]} if "memo_prompt" in x else {}), unknown, [g for why in x["gaps"] for g in open_[why]])
 
 
-def _recorded(x: dict, process: dict, gaps: Iterable[Gap] = ()) -> _Found:
+def _recorded(recorded: tuple[dict, str, datetime, datetime], process: dict, unknown: _Found, gaps: Iterable[Gap] = ()) -> _Found:
     """What was written down next to a text (describe.inputs)."""
+    x = recorded[0]
     return _Found(set(x["seqs"]), list(gaps), process, {n: tuple((a, b) for a, b in spans) for n, spans in x["cut"]}, tuple(x["images"]),
-                  tuple(x.get("left_out", ())), files={(n, sha) for n, sha in x["files"]})
+                  tuple(x.get("left_out", ())), files={(n, sha) for n, sha in x["files"]}, recorded=recorded, unknown=unknown)
 
 
 # What the ledger and its queries can hold, and times that can be added to. A value outside of these was never written by the assistant.
@@ -549,6 +551,10 @@ def _input(r: dict, spans: tuple[tuple[int, int], ...] | None = None) -> Input:
 
 
 def _lineage(doc: Doc, x: _Found, records: dict[int, dict]) -> Lineage:
+    """The answer for one document. What was recorded is compared with the ledger here, where the records are known. If one of them cannot have been an input
+    (describe.possible), none of it counts, like anything that describe.recorded refuses. A file that is named and no longer there is only a gap."""
+    if x.recorded and not describe.possible(*x.recorded, records):
+        x = x.unknown
     seen = {n: records[n] for n in sorted(x.seqs) if n in records}
     gaps = [*x.gaps, *([Gap(HIDDEN, known=True)] if len(seen) < len(x.seqs) else []), *([Gap(ERASED, known=True)] if any(r["erased"] for r in seen.values()) else []),
             *([Gap(FILE, known=True)] if any(n in seen and sha not in seen[n]["files"] for n, sha in x.files) else []),
@@ -639,7 +645,7 @@ def affected(conn: Connection, seqs: Iterable[int]) -> Affected:
     An output that would now also take in a new record is not in the answer: it was not made from it. The projectors find those themselves
     (summary.stands). Versions this caller may not see are left out as if they did not exist. A remembered fact counts in its current version, and
     in every older one that a row of an index still holds."""
-    changed = conn.execute(_CHANGED, (sorted(set(seqs)),)).fetchall()
+    changed = conn.execute(describe.RECORDS, (sorted(set(seqs)),)).fetchall()
     if not changed:
         return Affected()
     ids = [r["seq"] for r in changed]

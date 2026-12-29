@@ -194,22 +194,29 @@ def _quote(c: dict) -> tuple[str, str, list | None] | None:
     return (c["id"], c["line"], version) if isinstance(c.get("id"), str) and isinstance(c.get("line"), str) and (version is None or _version(version)) else None
 
 
+def _before(c: dict, n: int) -> int | None:
+    """cites 里引着总账里的一版：它的编号。引它的这一条（n）写下时已经有的才算：是这一条自己、比它晚、不是编号的，都不可能查到过，说不出引的是哪一版。"""
+    seq = c.get("seq")
+    return seq if type(seq) is int and 0 < seq < n else None
+
+
 def recalled(r: dict) -> tuple[list[list], list[tuple[str, str, list | None]], set[int], bool]:
     """这一条是照记住的哪几条写的，只看它自己记着的（lineage.py）：
       · 宿主给写它的模型看过哪几版（memory_reads：[编号, 建的时刻, 改的时刻]）
       · 它引着哪几句（cites 里有编号 id 的，_quote）
-      · 它引着总账里的哪几版（cites 里的 seq）
+      · 它引着总账里的哪几版（cites 里的 seq，_before）
       · 说全了没有。没记 memory_reads 的、有一项不是这个样子的、模型那时用得了不限范围的命令和读文件的（回话，带 kind 的一步，它停下来问的），都不全。
-    说不说得全，和 consent.py 的 _quoted 是同一条规则，两处一起改（tests/test_lineage.py 比着）。只差一样：cites 里的两个时刻那边不看，字一样的几版都算上。"""
+    说不说得全，和 consent.py 的 _quoted 是同一条规则，两处一起改（tests/test_lineage.py 比着）。只差两样，那边都不看：cites 里的两个时刻（字一样的几版都算上），
+    和 cites 里的 seq（引编号的都是记 memory_reads 以前的，那边已经算说不清）。"""
     kind, p = r["kind"], r["payload"]
     reads, cites = p.get("memory_reads") if kind in (STEP, CONSULT, VERDICT) else [], p.get("cites") or []
     whole = isinstance(reads, list) and isinstance(cites, list) and not (kind == REPLY or kind == STEP and "kind" in p or kind == SAID and "asked" in p)
     reads, cites = (x if isinstance(x, list) else [] for x in (reads, cites))
     versions = [k for k in reads if _version(k)]
     quotes = [_quote(c) for c in cites if isinstance(c, dict) and "id" in c]
-    seqs = {c["seq"] for c in cites if isinstance(c, dict) and type(c.get("seq")) is int}
-    named = None not in quotes and all(isinstance(c, dict) and ("found" not in c or type(c.get("seq")) is int) for c in cites)
-    return versions, [q for q in quotes if q], seqs, whole and named and len(versions) == len(reads)
+    seqs = [_before(c, r["seq"]) for c in cites if isinstance(c, dict) and ("found" in c or "seq" in c)]
+    named = None not in quotes and None not in seqs and all(isinstance(c, dict) for c in cites)
+    return versions, [q for q in quotes if q], {n for n in seqs if n}, whole and named and len(versions) == len(reads)
 
 
 def docs(cur: Cursor | Connection, ids: list[str]) -> list[tuple[dict, str, str]]:

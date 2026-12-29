@@ -119,28 +119,46 @@ def without(x: dict, memo: int) -> dict:
     return {**x, "seqs": [n for n in x["seqs"] if n != memo], **{k: [e for e in x[k] if e[0] != memo] for k in ("files", "cut")}}
 
 
+def instead(x: dict, memo: int, other: list) -> dict:
+    """Another record (its number, and a file that it has) in every place that names the memo. It has the right shape, does not contradict itself, and the file is there."""
+    n, _ = other
+    return {**x, "seqs": sorted(n if s == memo else s for s in x["seqs"]), "files": sorted(other if e[0] == memo else e for e in x["files"]), "memo_prompt": [x["memo_prompt"][0], [n]]}
+
+
+def with_file(conn, ext_id: str) -> list:
+    return list(conn.execute("SELECT r.seq, b.sha256 FROM records r JOIN record_blobs b ON b.record_seq = r.seq WHERE r.ext_id = %s", (ext_id,)).fetchone().values())
+
+
 @pytest.mark.parametrize("damage", [
-    lambda x, memo: {**x, "seqs": [n for n in x["seqs"] if n != memo]},              # files still names it
-    without,
-    lambda x, memo: {**without(x, memo), "memo_prompt": [x["memo_prompt"][0], []]},
-    lambda x, memo: {**x, "seqs": []},
-    lambda x, memo: {},
-    lambda x, memo: {"at": x["at"]},
-    lambda x, memo: {**x, "at": "then"},
-    lambda x, memo: {**x, "files": [None]},
-    lambda x, memo: {**x, "cut": [[memo]]},
-    lambda x, memo: {**x, "images": [{}]},
-    lambda x, memo: {**x, "gaps": ["unknown"]},
-    lambda x, memo: {**x, "cut": [[memo, [[-1, 1]]]]},
-    lambda x, memo: {**x, "cut": [[memo, [[2, 1]]]]},
-    lambda x, memo: {**x, "cut": [[memo, [[0, 1]]], [memo, []]]},
-    lambda x, memo: {**x, "seqs": [*x["seqs"], 2**63]},
+    lambda x, memo, _: {**x, "seqs": [n for n in x["seqs"] if n != memo]},              # files still names it
+    lambda x, memo, _: without(x, memo),
+    lambda x, memo, _: {**without(x, memo), "memo_prompt": [x["memo_prompt"][0], []]},
+    lambda x, memo, _: {**x, "seqs": []},
+    lambda x, memo, _: {},
+    lambda x, memo, _: {"at": x["at"]},
+    lambda x, memo, _: {**x, "at": "then"},
+    lambda x, memo, _: {**x, "files": [None]},
+    lambda x, memo, _: {**x, "cut": [[memo]]},
+    lambda x, memo, _: {**x, "images": [{}]},
+    lambda x, memo, _: {**x, "gaps": ["unknown"]},
+    lambda x, memo, _: {**x, "cut": [[memo, [[-1, 1]]]]},
+    lambda x, memo, _: {**x, "cut": [[memo, [[2, 1]]]]},
+    lambda x, memo, _: {**x, "cut": [[memo, [[0, 1]]], [memo, []]]},
+    lambda x, memo, _: {**x, "seqs": [*x["seqs"], 2**63]},
+    lambda x, memo, _: {**x, "files": [e for e in x["files"] if e[0] != memo]},
+    instead,
+    lambda x, memo, _: {k: v for k, v in x.items() if k != "memo_prompt"},
+    lambda x, memo, _: {**x, "memo_prompt": ["", [memo]]},
+    lambda x, memo, _: {**x, "left_out": [memo]},
+    lambda x, memo, other: {**instead(x, memo, other), "seqs": sorted([*x["seqs"], other[0]]), "files": sorted([*x["files"], other])},
 ], ids=["the memo is missing", "the memo is only named next to its prompt", "a prompt for memos and no memo", "no record at all", "empty", "only the time", "a time that is none",
         "a file that is none", "a cut without its place", "an empty picture", "a gap of no kind", "a part before the text", "a part that ends before it begins",
-        "a part and nothing of one memo", "a number no record has"])
+        "a part and nothing of one memo", "a number no record has", "the recording of the memo is missing",
+        "a frame in place of the memo", "a memo, and no prompt for memos", "a prompt for memos without its version", "a memo among the frames left out of the prompt",
+        "the prompt names a frame next to the memo"])
 def test_a_summary_whose_inputs_do_not_hold_together_is_unknown(env, two, damage):
     """Damage to one stored hour, not something the program writes."""
-    f1, f2, memo, *_ = two
+    f1, f2, memo, *_, frames = two
     rest = [FIRST_DAY, OTHER, OTHER_DAY]
     with env.pool.connection() as conn, conn.transaction(force_rollback=True):
         whole, hit, other = trace(conn, [FIRST, *rest]), affected(conn, [memo]), affected(conn, [f2])
@@ -150,7 +168,7 @@ def test_a_summary_whose_inputs_do_not_hold_together_is_unknown(env, two, damage
         assert trace(conn, [FIRST, *rest]) == whole and affected(conn, [memo]) == hit and written["memo_prompt"] == [summary.MEMO_VERSION, [memo]]
         assert {p.table: p.lineage for p in pieces(conn, [FIRST])} == {"search_docs": whole[FIRST], "chunks": whole[FIRST]}
 
-        put(conn, damage(written, memo))
+        put(conn, damage(written, memo, with_file(conn, frames[1])))
         got, now = trace(conn, [FIRST, *rest]), affected(conn, [memo])
         assert {p.table: p.lineage for p in pieces(conn, [FIRST])} == {"search_docs": got[FIRST], "chunks": got[FIRST]}
         assert got[FIRST].inputs == () and {g.why for g in got[FIRST].gaps} == {lineage.NOT_RECORDED}
@@ -166,6 +184,35 @@ def test_a_summary_whose_inputs_do_not_hold_together_is_unknown(env, two, damage
         authorization.enter(conn, {SCREEN}, {SCREEN})                 # who may not see the memo is not told of a damaged hour, nor that there is one
         assert trace(conn, [FIRST])[FIRST].gaps == (Gap(lineage.NO_OUTPUT, known=True),) and affected(conn, [memo]) == Affected()
         assert trace(conn, [OTHER])[OTHER] == whole[OTHER]
+
+
+def test_a_summary_names_only_what_it_can_have_been_written_from(env, two):
+    """Real records with their real files: a mail of that hour, and a memo that began in another. In place of the memo, or besides."""
+    f1, f2, memo, asr, *_ = two
+    mail, blobs = email_record(env.w, make_eml("账单", "周五交水电费"), source=MAIL, t="2026-12-08T15:20:00")
+    env.w.upload([mail], blobs)
+    env.w.upload([said(env, asr, "b", "2026-12-08T17:30:00", ["买牛奶"])])
+    env.project()
+    docs, every = [FIRST, OTHER], {SCREEN, VOICE, MAIL}
+    with env.pool.connection() as conn, conn.transaction(force_rollback=True):
+        whole, written = trace(conn, docs), recorded(conn)
+        assert all(x.complete for x in whole.values())
+        for other in (with_file(conn, mail["ext_id"]), with_file(conn, "b")):
+            for damaged in (instead(written, memo, other), {**written, "seqs": sorted([*written["seqs"], other[0]])},
+                            {**written, "seqs": sorted([*written["seqs"], other[0]]), "files": sorted([*written["files"], other])}):
+                put(conn, damaged)
+                got = trace(conn, docs)
+                assert got[FIRST].inputs == () and {g.why for g in got[FIRST].gaps} == {lineage.NOT_RECORDED} and not got[FIRST].within(every) and got[OTHER] == whole[OTHER]
+                assert FIRST in affected(conn, [memo]).unresolved and FIRST not in affected(conn, [other[0]]).made_from
+                _, row = summary.request(conn, summary._day(conn, date(2026, 12, 8)), "m")
+                assert row["inputs"]["gaps"] == [summary.SUMMED] and row["inputs"]["seqs"] == [f1]
+        put(conn, written)
+        _, row = summary.request(conn, summary._day(conn, date(2026, 12, 8)), "m")
+        assert trace(conn, docs) == whole and row["inputs"]["gaps"] == [] and row["inputs"]["seqs"] == sorted([f1, memo])
+        put(conn, instead(written, memo, with_file(conn, mail["ext_id"])))
+        authorization.enter(conn, {SCREEN, VOICE}, {SCREEN, VOICE})       # who sees the hour and not the mail learns that something is missing, not what
+        got = trace(conn, docs)
+        assert got[FIRST].gaps == (Gap(lineage.HIDDEN, known=True),) and MAIL not in repr(got) and not got[FIRST].within(every) and got[OTHER] == whole[OTHER]
 
 
 @pytest.mark.parametrize("spans", [None, [], [[0, 1]], [[0, 2], [3, 6]]], ids=["all of it", "nothing of it", "its first character", "two parts"])
@@ -511,6 +558,31 @@ def test_an_errand_that_quotes_a_remembered_line_comes_from_that_line_too(env):
         assert (first.made_from, changed.made_from, last.made_from) == ((E1,), (), (E5,))
         assert [list(a.unresolved) for a in (first, changed, last)] == [[E3, E4]] * 3        # the gap of E3 stands for the line in any version, that of E4 for any record
     assert [x.gaps for x in look(env, lambda c: trace(c, [E4, E5]), *only).values()] == [(Gap(lineage.HIDDEN),)] * 2
+
+
+def test_a_step_quotes_only_what_the_ledger_had_before_it(env):
+    """The second errand quotes the number of the record that is written next. A later step of the same errand does not make that possible."""
+    env.w.upload([note("n1", "周五交报告")])
+    [n1] = seqs(env, "n1")
+
+    def step(id: str, cite: dict, basis: str = "found") -> dict:
+        return ledger.record(errand.STEP, id, {"state": "done", "do": "fill", "cell": "基本信息|姓", "on": "姓", "value": "ZHANG", "basis": basis, "exact": True, "source": "f1",
+                                               "cites": [cite], "why": None, "memory_reads": []}, ledger.now_ms(), source=errand.SOURCE)
+
+    def found(seq: int) -> dict:
+        return {"found": "mcp__local-helper__search", "seq": seq, "line": "ZHANG"}
+    [s1] = remember(env, step("e1/t1", found(n1)))
+    [s2, late] = remember(env, step("e2/t1", found(s1 + 2)), line_of("f1", "ZHANG"))
+    assert late == s1 + 2                                             # the number that the step before it quotes
+    for more in ([], [step("e2/t2", {"line": "姓"}, "page")]):
+        s3 = remember(env, *more) if more else []
+        env.project()
+        x, rows = look(env, lambda c: trace(c, [E1, E2])), look(env, lambda c: pieces(c, [E1, E2]))
+        assert [i.seq for i in x[E1].inputs] == [n1, s1] and x[E1].within({errand.SOURCE, NOTES})
+        assert [i.seq for i in x[E2].inputs] == [s2, *s3] and x[E2].gaps == (Gap(lineage.UNCLEAR),) and not x[E2].within({errand.SOURCE, SECRETARY, NOTES})
+        assert {p.lineage.doc for p in rows if p.table == "search_docs"} == {E1, E2} and all(p.lineage == x[p.lineage.doc] for p in rows)
+        first, hit = (look(env, lambda c: affected(c, [n])) for n in (n1, late))
+        assert E1 in first.made_from and E2 in first.unresolved and E2 not in {*first.made_from, *hit.made_from} and (E2 in hit.unresolved) is bool(more)
 
 
 def test_a_message_whose_sources_have_an_older_shape_is_unclear_and_the_others_are_not(env):

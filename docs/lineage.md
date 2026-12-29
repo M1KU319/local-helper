@@ -36,12 +36,30 @@ Nothing calls this module yet. No route, tool, or command returns a lineage.
 
 `inputs` is new (`sql/037`). It is written in the same statement as the text.
 
-**When `inputs` counts.** `describe.recorded()` decides this, for `trace()`, `pieces()`, and `affected()`, and when an hour or day is written from earlier texts. All of these must hold:
+**When `inputs` counts.** `describe.recorded()` checks the row by itself, then `describe.possible()` compares it with the ledger. Both are used by `trace()`, `pieces()`, and `affected()`, and when an hour or day is written from earlier texts. For the row by itself, all of these must hold:
 
 - It has the shape that `describe.Stored` declares: every field, no other field, and entries of the right types. A record number is from 1 to 2⁶³ − 1. A part of a text begins at 0 or later and has at least one character.
 - Its time is the time of the row's text.
-- It does not contradict itself. Every record named in `files`, `cut`, `left_out`, or `memo_prompt` is in `seqs`, and every image's file is in `files`. `seqs`, `files`, `cut`, and `gaps` are exactly as `describe.inputs()` writes them: sorted, nothing twice, and at most one entry in `cut` for each record. Two entries for one record say different things, and neither is chosen. An image that is not from a video has position 0.
+- It does not contradict itself. Every record named in `files`, `cut`, `left_out`, or `memo_prompt` is in `seqs`, and every image's file is in `files`. Every memo in `memo_prompt` has exactly one recording in `files`: its text is the transcript of that recording. `seqs`, `files`, `cut`, and `gaps` are exactly as `describe.inputs()` writes them: sorted, nothing twice, and at most one entry in `cut` for each record. Two entries for one record say different things, and neither is chosen. An image that is not from a video has position 0.
 - It does not contradict its row. The frames of a description and the first record of an hour are in `seqs`, and the images are those in `image_seqs`. A description has no `gaps`: it is written from records, not from another text. A summary has no images.
+
+`inputs` holds only numbers. The place of a number says what the record has to be, and the ledger has to say the same:
+
+| Place | Description | Hour | Day |
+|---|---|---|---|
+| in `memo_prompt` | nothing | a memo | nothing |
+| the video of an image | a video record | no images | no images |
+| any other with a file in `files` | a frame | a frame or a video record | a frame, a video record, or a memo |
+| any other without one | a frame | a frame | a frame |
+| in `left_out` | nothing | a frame | nothing |
+| in `cut` | a frame | a frame or a memo | a frame or a memo |
+
+So a memo or a video record always comes with its file, an hour names every memo next to its prompt, and a mail is never an input. If `files` does not name the file, it makes no difference whether the ledger still has it. Two more things are compared:
+
+- **Time.** A memo began in the time the text is about. A frame is from that time, from the hour before it (its text was shown already), or from the ten minutes after it (its segment went on). The time of a video record is not compared: its collector writes it, and it need not cover every frame.
+- **Source.** All records of a description have one source. A video record is only used for the picture of a frame, so a frame of the same source is there as well.
+
+A record that this caller cannot see, or that does not exist, is not compared. It leaves a `hidden` gap, as everywhere else.
 
 Otherwise all of `inputs` counts as unknown (`not_recorded`), and so does the part it played in an hour or day written from it later. Other documents in the same call are not affected. The missing record is not filled in: if one is missing, others can be too.
 
@@ -55,8 +73,8 @@ An empty `seqs` can be right for a day. If all its hours failed and no frames we
 - A citation with `created_ms` and `changed_ms` names one version. The line and both times have to fit it. If no earlier version fits, there is a `lost` gap. If a time is missing or is not a whole number, there is an `unclear` gap. Another version with the same line is not taken instead.
 - A citation without times stands for the version in `memory_reads` that has this line. If there is none and several earlier versions have the line, none of them is listed. There is a `version` gap for each record that only some of them would bring in. What they all share is listed.
 - A citation that does not fit takes nothing away from what `memory_reads` or another citation shows.
-- `cites` can also name a record by its number. That record is an input.
-- If a record of the errand does not note what was read, or had tools without limits, the document has an `unclear` gap. `consent.errand_sources` applies the same rule before anything is sent out. It does not look at the times in a citation: it counts every earlier version with the same line.
+- `cites` can also name a record by its number, as steps did before `memory_reads`. That record is an input if its number is lower than that of the step. A step cannot have found itself or a later record, even when another step of the errand is later still. Such a number, or one that is not a number, is not listed and leaves an `unclear` gap. A number without a record this caller can see leaves a `hidden` gap.
+- If a record of the errand does not note what was read, or had tools without limits, the document has an `unclear` gap. `consent.errand_sources` applies the same rule before anything is sent out. It does not look at the times in a citation: it counts every earlier version with the same line. It does not look at a record number in a citation either: steps that have one do not note what was read, so they are unclear there too.
 
 **What the assistant kept.** All of `seen` counts, or none of it. It counts when:
 
@@ -137,9 +155,11 @@ A number that is not older than the memory is the exception. It is wrong whether
 
 - Summaries and descriptions written before the upgrade stay unknown until they are written again. The upgrade rewrites none of them.
 - The check of `inputs` finds contradictions, not every omission. If a record or file is missing and no other field or column checked above names it, the lineage looks complete. A day has no `memo_prompt`, so a memo missing from its `seqs`, `files`, and `cut` alike is not noticed.
-- The check does not compare the content of `inputs` with the ledger. A wrong number that a record could have passes, and so does a part beyond the end of the text. If there is no such record, the answer has a `hidden` gap.
+- A wrong number passes if that record could have been an input in the same place: another frame or memo of the same time, an older version of the same one, or another video record of the same source. So does a part beyond the end of the text. If there is no such record, the answer has a `hidden` gap.
+- A day does not say which of its files are memos, so a memo there is only held to the time of the day.
 - A later version that adds a field to `inputs` has to add it to `describe.Stored`. Until then its rows count as unknown.
 - A day written before one of its hours was damaged keeps its own `inputs`, and they still count.
+- A gap in one step of an errand can stand for any record before the errand's last one. `affected()` can then list the errand under `unresolved` for a record that is later than that step.
 - A record that arrives later is not an input of what was written before it. The projectors notice that a summary is out of date by its `basis`, as before.
 - `inputs` describes the run that wrote the text. A rebuild can record other inputs, for example an earlier frame that had not arrived the first time.
 - A changed earlier frame makes `affected()` list a description, but no projector writes that description again because of it.

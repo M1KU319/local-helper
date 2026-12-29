@@ -41,7 +41,8 @@ from .. import video
 from ..contracts import Contract
 from ..ingest import LEDGER_LOCK
 from ..model_types import STRING, STRINGS, schema
-from . import Ctx, Projector, note_error, screen
+from . import Ctx, Projector, note_error, screen, voice
+from .screen_video import VIDEO
 
 DESCRIPTION = "screen.description"
 WIDTH = 1920                                  # 图缩到这个宽（实测 1920 小字读对 44/46；1280 会编字）
@@ -159,7 +160,11 @@ class Job:
     inputs: dict
 
 
-DESCRIBED, SUMMED = "description", "hour"      # inputs 的 gaps：用到的一段描述、一小时的总结，写它时用了哪几版说不出来（recorded）
+DESCRIBED, SUMMED = "description", "hour"      # inputs 的 gaps：用到的一段描述、一小时的总结，写它时用了哪几版说不出来（recorded、possible）
+# files 里提到、没另外说是什么的一版，可以是哪几种（possible）。描述另外说得出哪几版是 MP4 段（images），小时说得出哪几条是备忘（memo_prompt），天都不说
+UNSAID = {DESCRIBED: (screen.FRAME,), SUMMED: (screen.FRAME, VIDEO), "day": (screen.FRAME, VIDEO, voice.MEMO)}
+# 总账里的这几版。按授权读的时候，看不见的不在里面
+RECORDS = "SELECT seq, source_id, kind, ext_id, t_event, COALESCE(t_event_end, t_event) AS t_end FROM records WHERE seq = ANY(%s)"
 
 
 def _some(span: tuple[int, int]) -> tuple[int, int]:
@@ -181,7 +186,7 @@ class Picture(Contract):
 
 class Stored(Contract):
     """一行存着的 inputs 是什么样：inputs() 收的几项，存的时候加上的 at，和有才写的两项。不是这个样子的（少一项、多一项、类型不对）不能用（recorded）。
-    memo_prompt：（写有备忘的小时用的是哪一份提示词，给了哪几条备忘）。用了备忘和用了哪几条写在一起，至少一条：说用了，就说得出是哪条。"""
+    memo_prompt：（写有备忘的小时用的是哪一份提示词，给了哪几条备忘）。用了备忘和用了哪几条写在一起，至少一条：说用了，就说得出是哪一份、哪条，和它的录音（files）。"""
     at: datetime
     seqs: list[Seq]
     images: list[Picture]
@@ -189,7 +194,7 @@ class Stored(Contract):
     cut: list[tuple[Seq, list[Span]]]
     gaps: list[Literal[DESCRIBED, SUMMED]]
     left_out: list[Seq] = []                                                             # worker._summarize
-    memo_prompt: tuple[str, Annotated[list[Seq], Field(min_length=1)]] = ("", [])        # summary.Hour.inputs
+    memo_prompt: tuple[Annotated[str, Field(min_length=1)], Annotated[list[Seq], Field(min_length=1)]] = ("", [])        # summary.Hour.inputs
 
 
 def inputs(seqs: Iterable[int], *, images: Iterable[dict] = (), files: Iterable[tuple[int, str]] = (), cut: dict[int, Iterable] | None = None,
@@ -205,11 +210,13 @@ def inputs(seqs: Iterable[int], *, images: Iterable[dict] = (), files: Iterable[
 
 
 def recorded(x: dict | None, written: datetime, named: Iterable[int] = (), shown: list[int] | None = None) -> dict | None:
-    """一行存着的 inputs（x），能当依据才给；不能的是 None，和没记过一样：说不出来。只在这里判断，lineage.py 和 summary.py 都照它。要都对：
+    """一行存着的 inputs（x），能当依据才给；不能的是 None，和没记过一样：说不出来。这里只看这一行，给了的还要和总账对一遍（possible）；
+    只在这两处判断，lineage.py 和 summary.py 都照它们。要都对：
       · 是 Stored 的样子：编号是总账里会有的，一截是原文里会有的。
       · 和这一行的字是一次写的（at，存的时候写上）。037 以前的程序不认得这一列：它重写一行，留下的 inputs 是上一次的。
       · 自己对得上：照 inputs() 再收一遍，一字不差。同一版的 cut 写了两项的，两项说的不一样，不挑一项信。几截叠着的不算对不上：
-        合在一起的几条（summary._together）可以各用了一截。named、shown 是这一行别的列说的：一定用了哪几版、看了哪几帧的图。
+        合在一起的几条（summary._together）可以各用了一截。给了的每条备忘（memo_prompt）在 files 里正好有一份录音：字是从它转出来的（sql/017），
+        少了就说不出转的是哪一份。named、shown 是这一行别的列说的：一定用了哪几版、看了哪几帧的图。
         有 shown 的是描述：直接照总账写的，没有说不全的（gaps）。没有的是总结：没看图。
     对不上的不补，也不改：少了看得出来的这一个，就不知道还少了哪几个。哪一处都没提到的那一版少了，这里看不出来。"""
     try:
@@ -218,7 +225,28 @@ def recorded(x: dict | None, written: datetime, named: Iterable[int] = (), shown
         return None
     again = inputs([*got.seqs, *named, *got.left_out, *got.memo_prompt[1]], images=x["images"], files=x["files"], cut=dict(x["cut"]), gaps=x["gaps"])
     pictures = [i.seq for i in got.images] == (shown or []) and all(i.video or i.frame == 0 for i in got.images)
-    return x if got.at == written and again.items() <= x.items() and pictures and (shown is None or not got.gaps) else None
+    heard = [n for n, _ in got.files if n in got.memo_prompt[1]] == sorted(got.memo_prompt[1])
+    return x if got.at == written and again.items() <= x.items() and pictures and heard and (shown is None or not got.gaps) else None
+
+
+def possible(x: dict, level: str, start: datetime, end: datetime, records: dict[int, dict]) -> bool:
+    """recorded 收下的（x），每一版都可能是写这一条时用的。inputs 里只有编号，编号是什么要看总账：它在 inputs 里的位置说它是什么，总账说的得一样。
+    有一版不可能，这一份就不是写的时候记的那样，整份不能用，和 recorded 不收的一样。level：这一条是描述（DESCRIBED）、小时的总结（SUMMED）还是天的（"day"）；
+    start、end：写的是哪一段时间。要都对：
+      · 种类：备忘、MP4 段只经它的文件用到，files 里没有的只能是一帧，有的看 UNSAID。MP4 段没有字（cut）。只有小时有 memo_prompt、left_out。
+      · 来源：一段描述只用一个来源的。MP4 段是给同一个来源的帧取图用的，不会只有它。
+      · 时刻：备忘是在这段时间里开始录的。帧最早在前 60 分钟（CONTEXT），最晚在最后一段断开以前（screen.BUCKET）。MP4 段的起止由采集端写，不一定盖着它的每一帧，不看。
+    records：总账里的这几版（RECORDS）。没有的那一版（看不见，或者总账里就没有）不在这里判断，也不在这里说：lineage.py 照它是缺口。"""
+    memos, videos, files = {*x.get("memo_prompt", ("", ()))[1]}, {i["video"] for i in x["images"]}, {n for n, _ in x["files"]}
+    rest = {*x["seqs"]} - memos - videos
+    places = ((memos, (voice.MEMO,) if level == SUMMED else ()), (videos, (VIDEO,)), (rest & files, UNSAID[level]), (rest - files, (screen.FRAME,)),
+              (x.get("left_out", ()), (screen.FRAME,) if level == SUMMED else ()), ([n for n, _ in x["cut"]], (screen.FRAME, voice.MEMO)))
+    read = [records[n] for n in x["seqs"] if n in records]
+    shot, filmed = ({r["source_id"] for r in read if r["kind"] == kind} for kind in (screen.FRAME, VIDEO))
+    return (all(records[n]["kind"] in kinds for seqs, kinds in places for n in seqs if n in records)
+            and filmed <= shot and (level != DESCRIBED or len(shot) <= 1)
+            and all(start <= r["t_event"] < end for r in read if r["kind"] == voice.MEMO)
+            and all(start - CONTEXT <= r["t_event"] <= end + screen.BUCKET for r in read if r["kind"] == screen.FRAME))
 
 
 _FRAMES = (

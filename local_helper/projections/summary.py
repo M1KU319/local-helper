@@ -502,16 +502,19 @@ _SUMMED_FROM = "SELECT source_id, t_start AS name, inputs, ARRAY[seq] AS named F
 
 
 def _given(conn: Connection | Cursor, period: Hour | Day) -> list[dict | None]:
-    """这一小时用到的各段描述、这一天用到的各小时总结，写它们时用了哪几版（inputs）。说不出来的是 None：037 以前写的，记的不能用（describe.recorded），
+    """这一小时用到的各段描述、这一天用到的各小时总结，写它们时用了哪几版（inputs）。说不出来的是 None：037 以前写的，记的不能用（describe.recorded、possible），
     或者表里已经不是手上这一次写的了。"""
     if isinstance(period, Hour):
-        used = {(s["source_id"], s["ext_id"]): s["described_at"] for s in period.segs if s["what"] is not None}
+        level, used = DESCRIBED, {(s["source_id"], s["ext_id"]): (s["described_at"], s) for s in period.segs if s["what"] is not None}
         rows = conn.execute(_DESCRIBED_FROM, ([s for s, _ in used], [x for _, x in used])).fetchall() if used else []
     else:
-        used = {(h["source_id"], h["t_start"]): h["summarized_at"] for h in period.hours if h["summary"] is not None}
+        level, used = SUMMED, {(h["source_id"], h["t_start"]): (h["summarized_at"], h) for h in period.hours if h["summary"] is not None}
         rows = conn.execute(_SUMMED_FROM, (period.day,)).fetchall() if used else []
     have = {(r["source_id"], r["name"]): r for r in rows}
-    return [describe.recorded(r["inputs"], written, r["named"], r.get("shown")) if (r := have.get(k)) else None for k, written in used.items()]
+    given = [describe.recorded(r["inputs"], written, r["named"], r.get("shown")) if (r := have.get(k)) else None for k, (written, _) in used.items()]
+    seqs = sorted({n for x in given if x for n in x["seqs"]})
+    records = {r["seq"]: r for r in conn.execute(describe.RECORDS, (seqs,)).fetchall()} if seqs else {}
+    return [x if x and describe.possible(x, level, u["t_start"], u["t_end"], records) else None for x, (_, u) in zip(given, used.values())]
 
 
 def request(conn: Connection | Cursor, period: Hour | Day, model: str) -> tuple[str, dict]:
