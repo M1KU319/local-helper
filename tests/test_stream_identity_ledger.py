@@ -6,6 +6,7 @@ Here: what the server stores or refuses as a whole. Items are compared by kind a
 
 from __future__ import annotations
 
+import decimal
 import hashlib
 import json
 import threading
@@ -16,7 +17,8 @@ from pathlib import Path
 import pytest
 from conftest import DSN
 from test_collector_contract import bookmark, collector, decide, entry, kept, of_status, rows
-from test_stream_identity import DAY, OTHER, SOURCE, A, B, T, clear, collect, counts, item, left, library, reuse, sql, start
+from test_stream_identity import (CONTEXTS, DAY, LOSSY, NOT_TEXT, OTHER, SOURCE, A, B, T, clear, collect, counts, item, left, library, opened, reuse, sql,
+                                  start)
 
 from collectors.streams import Found, Pending, open_stream
 from local_helper import auth, authorization, cli, erase, ingest
@@ -338,6 +340,64 @@ def test_a_new_id_does_not_reopen_a_closed_source(env, owner, tmp_path, effect, 
     assert entry(env, OTHER) is None and counts(collect(env.w, f, third, account="account-3")) == (0, 0, 0)
     owner(*e.value.ask, outside=(SOURCE,))
     assert counts(collect(env.w, f, OTHER)) == (1, 0, 0)
+
+
+# ───────────── what JSON would turn into something else ─────────────
+
+def test_only_text_or_an_integer_is_an_id(env, owner):
+    s = opened(owner, env.w)
+    s.save([], {"id": 0})
+    before = held(env)
+    for wrong in (*NOT_TEXT, None, ""):
+        with pytest.raises(ValueError, match="编号"):
+            s.save([visit(s.ext_id("False")), visit(s.ext_id(wrong))], {"id": 2})
+    assert held(env) == before
+    good = ("False", 12, 0, "0012", " 12 ")
+    assert s.save([visit(s.ext_id(n)) for n in good], {"id": 2})["new"] == len(good) and set(items(env)) == {item(A, n) for n in good}
+    assert s.save([visit(s.ext_id(n)) for n in ("12", "0")], {"id": 2})["same"] == 2 and positions(env) == {"history": 2}
+
+
+def test_only_text_names_a_source_a_stream_an_account_or_a_library(env, owner):
+    opened(owner, env.w, "1").save([], {"id": 9})
+    late, before, good = opened(owner, env.w, "2"), held(env), (SOURCE, "1", "account-1", A)
+    for i in range(4):
+        for wrong in (1, *NOT_TEXT):
+            source, name, account, born = *good[:i], wrong, *good[i + 1:]
+            with pytest.raises(ValueError, match="文字"):
+                open_stream(env.w, source, name, Found(account, born, lambda _: True), DAY)
+    late.name = 1                                                                  # changed after it was opened
+    with pytest.raises(ValueError, match="文字"):
+        late.save([], {"id": 2})
+    assert held(env) == before and opened(owner, env.w, "1").state == {"id": 9}
+
+
+@pytest.mark.parametrize("context", CONTEXTS.values(), ids=CONTEXTS)
+def test_the_callers_decimal_context_changes_no_position(env, owner, context):
+    for born, n in ((A, 123457000), (B, 1)):
+        opened(owner, env.w, born=born).save([], {"id": n})
+    s = opened(owner, env.w)
+    with decimal.localcontext(context):
+        s.save([], {"id": 123456789.25, "x": [1e16, -0.0, 5e-324]})
+        s.save([], {"id": 123456789.25, "x": [1e16, -0.0, 5e-324]})                # what came back is what it expects
+    assert json.dumps([bookmark(env, SOURCE)["history"][k] for k in ("id", "x")]) == "[123456789.25, [10000000000000000, 0.0, 5e-324]]"
+    assert s.unreached == [{"id": 123457000}] and left(bookmark(env, SOURCE)) == [123457000]
+    with decimal.localcontext(context):
+        s.save([], {"id": 123457000})
+    assert s.unreached == left(bookmark(env, SOURCE)) == [] and positions(env) == {"history": 123457000}
+
+
+def test_a_key_that_is_not_text_is_not_saved(env, owner):
+    s = opened(owner, env.w)
+    s.save([], {"id": 1})
+    before = held(env)
+    for lossy in LOSSY:
+        with pytest.raises(ValueError, match="每一层的键"):
+            s.save([], {"id": 2, **lossy})
+    assert held(env) == before
+    opened(owner, env.w, "bookmarks").save([], {"id": 5})
+    good = {"id": 2, "ids": {"1": 9, "2": [{"": 1}]}, "stuck": {"42": "why"}}
+    s.save([], good)
+    assert opened(owner, env.w).state == good and positions(env) == {"history": 2, "bookmarks": 5}
 
 
 # ───────────── the conditional bookmark ─────────────

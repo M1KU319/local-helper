@@ -18,6 +18,9 @@
 还没有位置的流，凭什么能开始（本人的确认，或者同一个账户、令牌的别的流）也每次送以前重看一遍。
 服务器不会按条件换的，靠这个模块的流都停着，别的采集器照常。
 
+来源、流、账户、库和书签里每一层的键都要本来就是文字，编号还可以是整数。别的不替它转、不清理，抛 ValueError，什么都不送：
+流 1 和流 "1" 写进 JSON 是同一项，会盖掉对方的位置；编号 False 和 "False" 会成为同一条的两个版本。
+
 待定（Pending）什么都不送，位置不动。这一项是自己的，原因写进 down，`local-helper status` 看得见；是别人的、正要交给别人的、还没有的，只报错，不碰书签。
 有的待定本人确认得了：原因后面带着要跑的那一行。确认只管那一件：编号照那一刻的事实算（令牌、账户、流、库、位置），换一样就不算数。
 同一件事只有本人最后一次的确认算数。书签里有一条不是给自己的，就是本人让别的来写：原来在写的先停，要还是它写，本人再确认一次。
@@ -36,7 +39,7 @@ from decimal import Decimal
 from typing import Callable
 
 from collectors.drain import NotNow
-from local_helper.client import Client, UploadError, bookmark_version, saved_bookmark
+from local_helper.client import Client, UploadError, bookmark_version, saved_bookmark, storable
 
 CONFIRMED = "confirmed_by_owner"                                  # ingest.CONFIRMED
 CONDITIONAL = "conditional"                                       # ingest.CONDITIONAL
@@ -54,7 +57,7 @@ class Pending(NotNow):
 
 @dataclass(frozen=True)
 class Found:
-    """采集器这一轮从来源那边查到的。证明不了的写 None，不写猜的。
+    """采集器这一轮从来源那边查到的。证明不了的写 None，不写猜的。account、library 是文字：来源给的是数，由采集器自己定怎么写成文字，以后不改。
       account   上游给账户的固定编号，不是显示的名字、邮箱别名。没有账户这回事的来源写一个固定的词。
       library   建库时就定下、以后不变的东西（建库时间、库的 UUID）。重建一次就要不一样。
       ids_hold  给它这个库上次的位置，回答那个位置以前的编号现在指的还是不是原来那几行：True、False，None 是看不出来。还没有位置：True。
@@ -81,16 +84,15 @@ class Stream:
         return copy.deepcopy(self._unreached)
 
     def ext_id(self, native: str | int) -> str:
-        """这一条在库里的编号 → ext_id。哪一个库、哪一条流都算在前一半里：两条流的 1 号，kind 一样也是两条。"""
-        if native is None or native == "":
-            raise ValueError("没有编号的不能送：几条没有编号的会当成同一条")
-        return f"{self._scope}{native}"
+        """这一条在库里的编号 → ext_id。哪一个库、哪一条流都算在前一半里：两条流的 1 号，kind 一样也是两条。
+        和服务器一样只认文字和整数，12 和 "12" 是同一条；True、1.0 这些转成文字会撞上别的编号，没有编号的几条会当成同一条，都不收。"""
+        return self._scope + _text("编号", str(native) if type(native) is int else native)
 
     def save(self, records: list[dict], state: dict, blobs: dict | None = None) -> dict:
         """记录和位置一起送，返回回执。别的流的那几项原样带上。书签里这一项和上次读到、写下的不一样：有别的进程在写，不送。"""
         if clash := set(state) & set(OURS):
             raise ValueError(f"这几个键归 streams.py 管：{sorted(clash)}")
-        if any(r["source"] != self.source or not str(r.get("ext_id")).startswith(self._scope) for r in records):
+        if any(r["source"] != self.source or not (isinstance(x := r.get("ext_id"), str) and x.startswith(self._scope) and x != self._scope) for r in records):
             raise ValueError("记录的 source、ext_id 要用这条流的")
         here = _json(_stored(_position(state)))
         unreached = [p for p in self._unreached if _json(p) != here]                        # 一模一样：以后核对现在的位置，就是核对它
@@ -98,6 +100,29 @@ class Stream:
         receipt = _put(self.client, self.source, self.name, self._kept, entry, records, blobs, self._admit)
         self._kept, self._admit, self._unreached, self.state = _entry({self.name: entry}, self.name), None, unreached, state
         return receipt
+
+
+def _plain(value: object) -> bool:
+    """本来就是文字，存进总账再读出来还是它。storable 会清掉的（NUL、落单的代理项）不算：清完可能是空的，也可能是另一个。"""
+    return type(value) is str and storable(value) == value
+
+
+def _text(what: str, value: object) -> str:
+    """原样还回来，不是非空的文字就报错。错误里只说类型，不抄内容。"""
+    if not value or not _plain(value):
+        raise ValueError(f"{what}要是非空的、总账原样存得下的文字，不替它转换。给的是 {type(value).__name__}")
+    return value
+
+
+def _text_keys(value: object) -> None:
+    """书签里每一层的键都要是文字：{"1": 9, 1: 2} 写成 JSON 是同一个键，9 就没了。"""
+    if isinstance(value, dict):
+        if odd := sorted({type(k).__name__ for k in value if not _plain(k)}):
+            raise ValueError(f"书签里每一层的键都要是总账原样存得下的文字，不替它转换。给的是 {'、'.join(odd)}")
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        for x in value:
+            _text_keys(x)
 
 
 def _digest(of: str | list[str]) -> str:
@@ -140,9 +165,16 @@ def _with_left(past: dict, library: str, at: list[dict]) -> dict:
     return {k: v for k, v in past.items() if k != library} | ({library: at[0] if len(at) == 1 else at} if at else {})
 
 
+def _number(x: str) -> int | float:
+    """服务器存的数没有指数、没有负零：1e16 读出来是 10000000000000000。只换写法，不做加减：Decimal 的加减照调用方设的精度舍入，位置就成了另一个。"""
+    number = Decimal(x)
+    return json.loads(format(number.copy_abs() if number.is_zero() else number, "f"))
+
+
 def _stored(entry: dict) -> dict:
-    """存进去再读出来的样子，下一次好比。服务器存的数没有指数、没有负零：1e16 读出来是 10000000000000000。"""
-    return json.loads(json.dumps(entry), parse_float=lambda x: json.loads(format(Decimal(x) + 0, "f")))
+    """存进去再读出来的样子，下一次好比。"""
+    _text_keys(entry)
+    return json.loads(json.dumps(entry), parse_float=_number)
 
 
 def _answers(entry: object) -> dict:
@@ -153,6 +185,7 @@ def _answers(entry: object) -> dict:
 def _put(client: Client, source: str, name: str, before: str, after: dict, records: list[dict], blobs: dict | None = None,
          admit: Callable[[dict, bool], None] | None = None) -> dict:
     """书签里这一项还是 before（_entry），才换成 after，和记录一起送。看完到收下之间书签换过了，服务器整批不收：重新看，这一项没动、admit 也还认，才再送。"""
+    _text("来源", source), _text("流", name)
     for _ in range(TRIES):
         cursor, version, received = _read(client, source)
         if _entry(cursor, name) != before:
@@ -173,7 +206,11 @@ def _put(client: Client, source: str, name: str, before: str, after: dict, recor
 
 
 def open_stream(client: Client, source: str, name: str, found: Found, today: str) -> Stream:
-    """认出这条流，接着上次的位置，或者从头。证明不了的抛 Pending。"""
+    """认出这条流，接着上次的位置，或者从头。证明不了的抛 Pending，不是文字的抛 ValueError：那时还什么都没问过服务器。"""
+    _text("来源", source), _text("流", name)
+    for what, fact in (("账户", found.account), ("库", found.library)):
+        if fact not in (None, ""):                                              # 说不出来的，下面停在待定
+            _text(what, fact)
     if not found.account:
         raise Pending(f"{name}：说不出是哪个账户的")
 

@@ -10,6 +10,7 @@ which runs the same browser against the real service and a test database.
 from __future__ import annotations
 
 import ast
+import decimal
 import hashlib
 import json
 import shutil
@@ -1185,6 +1186,110 @@ def test_two_streams_with_one_kind_and_the_same_numbers(ledger, tmp_path):
     for nothing in (None, ""):
         with pytest.raises(ValueError, match="编号"):
             one.ext_id(nothing)
+
+
+# ───────────── what JSON would turn into something else ─────────────
+
+class Text(str):
+    def __str__(self) -> str:
+        return "another text"
+
+
+NOT_TEXT = (False, True, 1.0, decimal.Decimal(1), b"1", ["1"], ("1",), {"id": 1}, "\0", "1\0", "\ud800", "\ud83d\ude00", Text("1"))     # nor an integer
+LOSSY = ({"ids": {"1": 9, 1: 2}}, {1: 1}, {"x": [{"y": ({None: 1},)}]}, {"x": {True: 1}}, {"x": {1.0: 1}}, {"stuck": {42: "why"}},
+         {"x": {"\ud83d\ude00": 9, "\U0001f600": 2}}, {"x": {Text("1"): 1}})
+CONTEXTS = {**{f"precision {n}": decimal.Context(prec=n) for n in (1, 6, 60)},
+            "every trap": decimal.Context(prec=6, Emin=0, Emax=0, traps=list(decimal.getcontext().traps))}
+
+
+def opened(confirm, client: Client, name: str = "history", born: str = A) -> streams.Stream:
+    """The stream of a library that can prove every position. The owner confirms what it asks."""
+    again = lambda: open_stream(client, SOURCE, name, Found("account-1", born, lambda _: True), DAY)
+    try:
+        return again()
+    except Pending as e:
+        confirm(*e.ask)
+        return again()
+
+
+def test_only_text_or_an_integer_is_an_id(ledger):
+    """False became "False": two versions of one item, and the position moved past both. NUL is removed before sending, and nothing would be left."""
+    c = ledger.client()
+    s = opened(ledger.confirm, c)
+    rec = lambda native: {"source": SOURCE, "kind": "browser.history", "ext_id": s.ext_id(native), "t_event_ms": T, "t_captured_ms": T, "payload": {"title": "x"}}
+    for wrong in (*NOT_TEXT, None, ""):
+        with pytest.raises(ValueError, match="编号"):
+            s.save([rec("False"), rec(wrong)], {"id": 2})
+    with pytest.raises(ValueError, match="ext_id"):
+        s.save([{**rec("1"), "ext_id": s.ext_id("1")[:-1]}], {"id": 1})
+    assert ledger.puts == 0 and ledger.items() == {}
+
+    good = ("False", 12, 0, -3, 10**30, "0012", " 12 ", " ", "1.0", "\U0001f600")
+    assert counts(s.save([rec(n) for n in good], {"id": 2})) == (len(good), 0, 0)
+    assert ledger.items() == {item(A, n): ["x"] for n in good}                     # as it is, nothing trimmed
+    assert counts(s.save([rec("12"), rec("0")], {"id": 2})) == (0, 2, 0)           # the same items as 12 and 0
+
+
+def test_only_text_names_a_source_a_stream_an_account_or_a_library(ledger, monkeypatch):
+    """Stream 1 found no position, started again, and was stored over the one of "1"."""
+    c = ledger.client()
+    opened(ledger.confirm, c, "1").save([], {"id": 9})
+    late, good = opened(ledger.confirm, c, "2"), (SOURCE, "1", "account-1", A)
+    before = json.dumps(ledger.cursors)
+    with monkeypatch.context() as m:
+        m.setattr(c, "exchange", lambda _: pytest.fail("the server was asked"))
+        for i, what in enumerate(("来源", "流", "账户", "库")):
+            for wrong in (1, 0, *NOT_TEXT, *((None, "") if i < 2 else ())):
+                source, name, account, born = *good[:i], wrong, *good[i + 1:]
+                with pytest.raises(ValueError, match=f"^{what}"):
+                    open_stream(c, source, name, Found(account, born, lambda _: True), DAY)
+        for field, wrong in (("name", 1), ("source", [SOURCE])):                   # changed after it was opened
+            with monkeypatch.context() as own, pytest.raises(ValueError, match="文字"):
+                own.setattr(late, field, wrong)
+                late.save([], {"id": 2})
+    assert json.dumps(ledger.cursors) == before and opened(ledger.confirm, c, "1").state == {"id": 9}
+    for account, born in ((None, A), ("", A), ("account-1", None), ("account-1", "")):                 # not known is still a reason to wait
+        with pytest.raises(Pending, match="说不出"):
+            open_stream(c, SOURCE, "1", Found(account, born, lambda _: True), DAY)
+    assert counts(late.save([], {"id": 2})) == (0, 0, 0) and at(ledger) == {SOURCE: {"1": 9, "2": 2}}
+
+
+@pytest.mark.parametrize("context", CONTEXTS.values(), ids=CONTEXTS)
+def test_the_callers_decimal_context_changes_no_position(ledger, context):
+    """With six digits 123456789.25 was stored as 123457000, where the library was left, and the row there was not checked any more."""
+    c = ledger.client()
+    for born, n in ((A, 123457000), (B, 1)):
+        opened(ledger.confirm, c, born=born).save([], {"id": n})
+    s, x = opened(ledger.confirm, c), [1e16, -1.5e+300, -0.0, 5e-324, 123456789.25]
+    with decimal.localcontext(context):
+        for n in (123456789.25, 123457000.0):                                      # the second one is written differently: no proof either
+            s.save([], {"id": n, "x": x})
+            entry = ledger.cursors[SOURCE]["history"]
+            assert json.dumps([entry["id"], entry["x"]]) == f"[{n}, [10000000000000000, -15{'0' * 299}, 0.0, 5e-324, 123456789.25]]"
+            assert s.unreached == [{"id": 123457000}] and left(ledger.cursors[SOURCE]) == [123457000]
+        ledger.fails = True
+        with pytest.raises(UploadError):
+            s.save([], {"id": 123457000})
+        assert s.unreached == [{"id": 123457000}] and left(ledger.cursors[SOURCE]) == [123457000]
+        ledger.fails = False
+        s.save([], {"id": 123457000})
+    assert s.unreached == left(ledger.cursors[SOURCE]) == [] and at(ledger) == {SOURCE: {"history": 123457000}}
+
+
+def test_a_key_that_is_not_text_is_not_saved(ledger):
+    """{"1": 9, 1: 2} is one key in JSON, and the 9 was gone."""
+    c = ledger.client()
+    s = opened(ledger.confirm, c)
+    s.save([], {"id": 1})
+    before, puts = json.dumps(ledger.cursors), ledger.puts
+    for lossy in LOSSY:
+        with pytest.raises(ValueError, match="每一层的键"):
+            s.save([], {"id": 2, **lossy})
+    assert (json.dumps(ledger.cursors), ledger.puts) == (before, puts)
+    opened(ledger.confirm, c, "bookmarks").save([], {"id": 5})
+    good = {"id": 2, "ids": {"1": 9, "2": [{"": 1}]}, "stuck": {"42": "why"}}
+    s.save([], good)
+    assert opened(ledger.confirm, c).state == good and at(ledger) == {SOURCE: {"history": 2, "bookmarks": 5}}
 
 
 # ───────────── a new source id next to one that is closed ─────────────
