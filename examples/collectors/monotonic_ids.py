@@ -105,7 +105,7 @@ def sync(client: Client, path: str, today: str) -> dict:
         except sqlite3.Error as e:                          # locked, missing, not a database: unreadable, not empty
             stop(client, state, f"cannot read the library: {e}", today)
         if "id" in state and restarted(state, issued, rows):
-            stop(client, state, "the ids started again: this is another library, deliver it under another source name", today)
+            stop(client, state, "the ids started again: this is another library, and a plain id does not say which", today)
         known = state.get("stuck", {})
         state = {**state, "stuck": {}}
         state.pop("down", None)

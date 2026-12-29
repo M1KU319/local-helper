@@ -7,7 +7,12 @@
   LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN        服务器地址和一个有 write 权限的令牌
   IMAP_HOST、IMAP_PORT（默认 993）、IMAP_USER、IMAP_PASSWORD
   IMAP_MAILBOXES（默认 INBOX，多个用逗号分隔，中文名照写）、IMAP_POLL_SECONDS（默认 300）
-  MAIL_SOURCE（默认 mail:<IMAP_USER>）
+  MAIL_SOURCE                                 必须写。来源编号，例如 mail:you@example.com，定下来就不改：换了邮箱地址、登录名也还写原来的，
+                                             按它删掉的、不准的才都还管得到。没写就停，什么都不收：登录名会换，不照它拼一个。
+                                             以前没写过的，编号是 mail:<那时的 IMAP_USER>；没有 IMAP_USER、只导入过文件夹的是 mail:import
+
+MAIL_SOURCE 写的是哪个邮箱，这里核对不了，照写的收。给收过的信换一个编号，按原来的编号删掉的、不准的管不到新的，会又收进来；
+两个邮箱写同一个编号，就当成同一个：共用书签，编号对得上的信会漏收。一个邮箱一个编号，换过来以前先想清楚。
 
 采集器只做一件事：整封邮件的原始字节作为文件上传，另写一条 kind=email 的记录指向它。
 解析、检索、提取都在服务器上做，以后改解析方式不用重新收信。
@@ -230,9 +235,7 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
             if now != validity:
                 raise NotNow("文件夹刚被重建") from None
 
-    def upload(recs: list[dict], blobs: dict, mark: Mark | None) -> int:
-        if mark is None:
-            return client.upload(recs, blobs)["new"]
+    def upload(recs: list[dict], blobs: dict, mark: Mark) -> int:
         # 书签和这批记录在服务器上同时生效：要么都记下，要么都没记
         box = {"uidvalidity": validity, "last_uid": mark.done, **mark.more(), **({"lost": mark.lost} if mark.lost else {})}
         new = client.upload(recs, blobs, cursors={source: {"mailboxes": {**boxes, mailbox: box}}})["new"]
@@ -258,6 +261,18 @@ def sync_mailbox(imap, client: Client, source: str, mailbox: str, boxes: dict) -
 
     return drain(mark, what=mailbox, after=after, again=lambda uid: {u: u for u in search(str(uid))},
                  take=take, upload=upload, alive=alive, ledger=lambda: client.exchange([source]))
+
+
+def mail_source() -> str:
+    """来源编号，只认 MAIL_SOURCE。没写就停：不登录、不问书签、不送。照 IMAP_USER 拼的（没有它就是 mail:import）会跟着设置变，
+    那个编号收没收过、收了几封，都证明不了它就是这个邮箱原来的编号；拼错了，按原来的编号删掉的信又会收进来。"""
+    if source := os.environ.get("MAIL_SOURCE", "").strip():
+        return source
+    raise SystemExit("没有写 MAIL_SOURCE，没有收信。登录名会换，不能照它认是哪个邮箱。在 .env 里写明来源编号再来：\n"
+                     "  以前收过，换过邮箱地址、登录名，或者去掉过 IMAP_USER：MAIL_SOURCE 写原来的来源编号，以前删掉的、不准的才都还在，也从原来的地方接着收。\n"
+                     "    从没写过它的，原来的编号是 mail:<原来的 IMAP_USER>；local-helper status 列着收过的来源\n"
+                     f"  以前收过，这些从没换过：MAIL_SOURCE=mail:{os.environ.get('IMAP_USER', 'import')}\n"
+                     "  真是第一次收，或者是另一个邮箱：定一个没用过的，例如 mail:you@example.com，以后不改")
 
 
 def run_imap(client: Client, source: str) -> None:
@@ -312,8 +327,8 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] not in ("imap", "dir") or (argv[0] == "dir" and len(argv) != 2):
         print(__doc__)
         return 2
+    source = mail_source()
     client = Client(os.environ["LOCAL_HELPER_URL"], os.environ["LOCAL_HELPER_TOKEN"])
-    source = os.environ.get("MAIL_SOURCE") or f"mail:{os.environ.get('IMAP_USER', 'import')}"
     if argv[0] == "dir":
         print(f"新增 {import_dir(client, argv[1], source)} 封")
     else:

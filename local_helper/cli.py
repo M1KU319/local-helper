@@ -12,6 +12,7 @@
   local-helper model use 型号               换型号：什么活都用它。常驻服务不用重启；开着 ./ask、./do 的时候不换
   local-helper embed-check                  试一下配好的向量模型：通不通、几维、准不准、多快
   local-helper permission …                 每个来源准做什么、准给谁：list、allow、deny、revoke（docs/authorization.md）
+  local-helper confirm 来源 流 哪一样 编号   采集器停下来问的那一件，本人确认一次（docs/collector-contract.md 第 3 节）
   local-helper destination …                本机、局域网的一个地址背后是哪里：list、declare（docs/authorization.md）
   local-helper revoke 设备编号              吊销一台设备（采集端或秘书 App）：令牌、推送令牌作废，入口断开它的连接
   local-helper ask [-c 对话] 问题           问秘书一句（走本机接口 /v1/gateway/ask，回答边生成边打出来）
@@ -38,7 +39,7 @@ import httpx
 
 from dotenv import dotenv_values
 
-from . import auth, authorization, embedcheck, erase, gateway, models, query
+from . import auth, authorization, embedcheck, erase, gateway, ingest, models, query
 from .blobstore import BlobStore
 from .client import lines
 from .config import ROOT, Settings, home
@@ -243,6 +244,13 @@ def main(argv: list[str] | None = None) -> int:
     q = ds.add_parser("declare")
     q.add_argument("address", help="the address as configured, e.g. http://127.0.0.1:8080")
     q.add_argument("destination", help="where data sent there ends up: this-machine, lan:<name> or external:<host>")
+    p = sub.add_parser("confirm", help="采集器停下来问的那一件，本人确认一次：照它说的那一行原样写（docs/collector-contract.md 第 3 节）")
+    p.add_argument("source", help="来源编号")
+    p.add_argument("stream", help="哪一条流")
+    p.add_argument("claim", choices=ingest.CLAIMS, help="new-source 是另一个来源，不是改了名；new-stream 从头收这一条；device 同一个账户、这条流由这台设备（这个令牌）来写，别的先停；"
+                                                        "account 同一个账户、上游换了编号；library 以前用过的库又回来了。同一样只有最后一次的算数")
+    p.add_argument("code", help="编号：事实变了就不算数")
+    p.add_argument("--outside", action="append", default=[], metavar="来源", help="new-source：这个来源上的删除和不准管不到新的来源，知道。有几个写几次")
     p = sub.add_parser("revoke")
     p.add_argument("device_id")
     p = sub.add_parser("ask")
@@ -361,6 +369,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd in ("permission", "destination"):
             with pool.connection() as conn:
                 return permission(args, conn, s)
+        elif args.cmd == "confirm":
+            with pool.connection() as conn:
+                ingest.confirm(conn, args.source, args.stream, args.claim, args.code, args.outside)
+            print(f"确认了：{args.source} {args.stream} {args.claim}。采集器下一次跑的时候用，只管这一次")
         elif args.cmd == "revoke":
             with pool.connection() as conn:
                 print(auth.revoke_device(conn, args.device_id))
@@ -383,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         print(e, file=sys.stderr)
         return 1
     except ValueError as e:
-        if args.cmd not in ("permission", "destination"):
+        if args.cmd not in ("permission", "destination", "confirm"):
             raise
         print(e, file=sys.stderr)
         return 1
