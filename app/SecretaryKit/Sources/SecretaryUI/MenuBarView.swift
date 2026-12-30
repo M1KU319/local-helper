@@ -2,11 +2,13 @@
 import AppKit
 import SwiftUI
 import SecretaryCore
+import SecretaryCollect
 
-/// Mac 菜单栏里的小窗：连接状态、到点的提醒、最近的对话。
+/// Mac 菜单栏里的小窗：连接状态、还有几条没送、去写一条。
 public struct MenuBarView: View {
     @Environment(AppModel.self) private var model
-    @Environment(Router.self) private var router
+    @Environment(CollectHub.self) private var collect: CollectHub?
+    @Environment(\.collectFailure) private var collectFailure
     @Environment(\.openWindow) private var openWindow
 
     public init() {}
@@ -23,53 +25,17 @@ public struct MenuBarView: View {
             } else if !model.isPaired {
                 Text("还没配对。打开秘书，点“配对”。").font(.callout).foregroundStyle(.secondary)
             }
-            let due = model.reminders(now: Clock.nowMs).due
-            if !due.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("到点的提醒").font(.caption).foregroundStyle(.secondary)
-                    ForEach(due.prefix(3)) { r in
-                        Button {
-                            router.openReminders()
-                            show()
-                        } label: {
-                            Label(r.text, systemImage: "bell.fill").lineLimit(2).foregroundStyle(.red)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            if let collectFailure {
+                Text(collectFailure).font(.callout).foregroundStyle(.orange)
             }
-            if !model.conversations.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("最近的对话").font(.caption).foregroundStyle(.secondary)
-                    ForEach(model.conversations.prefix(5)) { c in
-                        Button {
-                            router.openConversation(c.id)
-                            show()
-                        } label: {
-                            HStack {
-                                Text(c.title).lineLimit(1)
-                                Spacer()
-                                if model.isRunning(c.id) {
-                                    ProgressView().controlSize(.mini)
-                                } else if model.cache.unread(in: c.id) > 0 {
-                                    Circle().fill(.tint).frame(width: 8, height: 8)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            if let collect {
+                Text(collect.status.summary).font(.callout).foregroundStyle(.secondary)
+                    .task { await collect.refresh() }
             }
             Divider()
             HStack {
-                Button("新对话") {
-                    router.newConversation()
-                    show()
-                }
-                .disabled(!model.isPaired)
+                Button("写一条") { show() }
                 Spacer()
-                Button("打开秘书") { show() }
                 Button("退出") { NSApplication.shared.terminate(nil) }
             }
         }

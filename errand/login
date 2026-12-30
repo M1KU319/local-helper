@@ -1,6 +1,0 @@
-#!/bin/sh
-# 难题问 Gemini 用的 agy，登录一次（docs/秘书.md「难题问 Gemini」）。登录只存在 data/agy 里，不进钥匙串，也不动你平时那份 ~/.gemini。
-echo "1. 照它说的登录：会打开浏览器，用你的 Google 账号。"
-echo "2. 登录好了，输入 /config，把 Enable Telemetry 关掉。"
-echo "3. 输入 /quit 退出，再到对话里说一声“登录好了”。"
-cd "$(dirname "$0")" && ERRAND_RUN=. exec ../.venv/bin/python expert.py login

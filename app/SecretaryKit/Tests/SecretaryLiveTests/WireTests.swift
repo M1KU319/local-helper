@@ -9,8 +9,8 @@ struct WireTests {
     struct Body: Encodable { var text: String }
 
     @Test func envelopeIsPaddedTo1024() throws {
-        let e = try Envelope(method: "POST", path: "/v1/messages", body: Body(text: "林晓雨/预算表"))
-        #expect(String(decoding: e.json, as: UTF8.self) == #"{"method":"POST","path":"/v1/messages","body":{"text":"林晓雨/预算表"}}"#)
+        let e = try Envelope(method: "POST", path: "/v1/batches", body: Body(text: "林晓雨/预算表"))
+        #expect(String(decoding: e.json, as: UTF8.self) == #"{"method":"POST","path":"/v1/batches","body":{"text":"林晓雨/预算表"}}"#)
         #expect(e.plaintext.count == 1024)
         #expect(e.plaintext.prefix(e.json.count) == e.json)
         #expect(e.plaintext.dropFirst(e.json.count).allSatisfy { $0 == 0x20 })
@@ -108,8 +108,8 @@ struct WireTests {
         #expect(try store.load() == nil)
         let key = P256.Signing.PrivateKey()
         try store.save(Identity(credentials: Credentials(deviceID: "dev_0123456789abcdef", url: "u", local: "l",
-                                                         ohttpKeys: Data([1]), pushKeys: [], clockOffsetMs: 5, pairedMs: 1),
-                                signingKey: .software(key), pushKey: nil))
+                                                         ohttpKeys: Data([1]), clockOffsetMs: 5, pairedMs: 1),
+                                signingKey: .software(key)))
         #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
         let loaded = try #require(try store.load())
         #expect(loaded.credentials.clockOffsetMs == 5)

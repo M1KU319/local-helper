@@ -8,10 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from conftest import ms, note
+from conftest import note, uid
 from late import Job, everywhere, stop
-from test_erase import fake_screenpipe, utc
-from test_screen_descriptions import shot
 
 from local_helper import erase, ingest
 from local_helper.erase import Scope
@@ -30,7 +28,8 @@ def put(env, raw: bytes) -> dict:
 
 
 def wipe(env, a: str, b: str, **kw) -> dict:
-    return erase.execute(env.pool, env.ctx.blobs, Scope(utc(a), utc(b), **kw), by="测试", screenpipe=fake_screenpipe([]))
+    return erase.execute(env.pool, env.ctx.blobs, Scope(datetime.fromisoformat(a).replace(tzinfo=timezone.utc),
+                      datetime.fromisoformat(b).replace(tzinfo=timezone.utc), **kw), by="测试")
 
 
 def left(env) -> dict:
@@ -67,7 +66,7 @@ def test_the_same_batch_sealed_again_in_another_month(env, monkeypatch):
     with env.pool.connection() as conn:
         assert ingest.clean_pending(conn, env.ctx.blobs) == 1
     assert inbox() == [now]
-    wipe(env, "2026-11-30T00:00:00", "2026-12-01T00:00:00", source="iphone:notes")
+    wipe(env, "2026-11-30T00:00:00", "2026-12-01T00:00:00", source="mac:manual")
     assert left(env) == {}
 
 
@@ -90,7 +89,7 @@ def test_a_batch_that_began_before_the_first_copy(env, monkeypatch):
     put(env, one)
     gate.go.set()
     second.done()
-    wipe(env, D + "00:00:00", "2026-12-02T00:00:00", source="iphone:notes")
+    wipe(env, D + "00:00:00", "2026-12-02T00:00:00", source="mac:manual")
     assert left(env) == {} and env.scalar("SELECT count(*) FROM batches WHERE new_records < record_count") == 1
 
 
@@ -108,17 +107,13 @@ def test_the_clock_went_back(env):
     env.w.upload([note("n1", "kd7"), note("n2", "别的", "2026-12-05T08:00:00")])
     with env.pool.connection() as conn:
         conn.execute("UPDATE batches SET received_at = received_at - interval '1 minute' WHERE record_count = 2")
-    wipe(env, D + "00:00:00", "2026-12-02T00:00:00", source="iphone:notes")
-    assert left(env) == {} and env.scalar("SELECT count(*) FROM records WHERE ext_id = 'n2' AND erased_by IS NULL") == 1
+    wipe(env, D + "00:00:00", "2026-12-02T00:00:00", source="mac:manual")
+    assert left(env) == {} and env.scalar("SELECT count(*) FROM records WHERE ext_id = %s AND erased_by IS NULL", uid("n2")) == 1
 
 
-def test_only_one_of_two_versions_is_refused(env):
-    """一批里同一帧有两版（同一个时刻发生，后来 App 名认得不一样了）：一版落在按 App 删过的窗里，一版没有。
-    回答里拒收一条、收下一条，和总账对得上。"""
-    wipe(env, D + "10:00:00", D + "10:10:00", app="WeChat")
-    a = {**shot(env, D + "10:01:00", "WeChat", "小王", "kd7"), "t_captured_ms": ms(D + "10:01:00")}
-    b = {**shot(env, D + "10:01:00", "Claude", "Claude", "公开"), "t_captured_ms": ms(D + "10:02:00")}
-    out = env.w.upload([a, b])
+def test_only_one_of_two_observations_is_refused(env):
+    wipe(env, D + "10:00:00", D + "10:10:00", source="mac:manual")
+    out = env.w.upload([note("n", "kd7", D + "10:01:00"), note("b", "保留", D + "10:10:00")])
     assert (out["records"], out["new"], out["refused"]) == (2, 1, 1)
-    assert env.scalar("SELECT string_agg(payload->>'app', ',') FROM records WHERE kind = 'screen.frame' AND erased_by IS NULL") == "Claude"
+    assert env.scalar("SELECT payload->>'text' FROM records WHERE kind = 'owner.note' AND erased_by IS NULL") == "保留"
     assert left(env) == {}

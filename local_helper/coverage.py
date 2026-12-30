@@ -1,16 +1,22 @@
-"""What the collectors read, what is missing, and what is held: the one place that answers this for every reader.
+"""What is held of each source and kind, what the records themselves say was observed or missed, and who delivered them.
 
-A collector states what it read in its own bookmark entry, under `observed`, next to `stuck`, `down` and `lost`, or by the name
-of the stream if several share one entry (docs/collector-contract.md section 6). Nothing here is inferred from the times of records
-or of deliveries: what no collector stated is None, and None is unknown, never empty and never complete.
+Version 5.5 takes in the pairs of capture.PAIRS only. Everything else is an older source: read and erased, never taken in again (`excluded`).
+A report tells what was recorded. How much there was, nobody stated: it gives no share of anything, and a time that is neither in `observed`
+nor in `gaps` is unknown, not empty. Nothing is inferred from the times of deliveries, from the content, or from another pair. What one device
+recorded says nothing about another one: ranges and gaps name their device, and those of two devices are never joined.
 
-The caller scopes the transaction first (authorization.as_reader), passes the pairs it may tell, and asks withheld() right before it
-hands the report over, with the ledger lock held. The caller's own credential must hold until that transaction ends: the API locks it
-before it asks (auth.lookup_token), a tool locks it when it finishes (operation_log.Lease.finish). Every number counts those pairs only, so
-none of them shows that something else exists. Stream names, positions, item ids and reasons are never returned.
+An older collector could state what it read in its own bookmark entry, under `observed`, next to `stuck`, `down` and `lost`, or by the name
+of the stream if several share one entry (docs/collector-contract.md). That is still read (`scans`). What it did not state is None,
+and None is unknown, never empty and never complete.
 
-A report may be about a part of the event time, start included, end excluded. Then the ranges and gaps are cut to it, and an item
-counts, with its files, only if its current version lies in it. Everything else describes the whole stream, whatever the part is.
+The caller scopes the transaction first (authorization.as_reader), passes the pairs it may tell, also those of capture.PAIRS that never
+delivered anything, and asks withheld() right before it hands the report over, with the ledger lock held. The caller's own credential must
+hold until that transaction ends (auth.lookup_token with lock). A report is about the pairs it was given: it adds none, and every number
+counts those only, so none of them shows that something else exists. Stream names, positions, item ids and content are never returned.
+
+A report may be about a part of the event time, start included, end excluded. Then ranges and gaps are cut to it, also those that began
+before it, and an item counts, with its files, only if its current version begins in it: so an item counts in one part, not in two.
+Everything else describes the whole stream, whatever the part is.
 """
 from __future__ import annotations
 
@@ -21,12 +27,15 @@ from typing import Any, Literal
 from psycopg import Connection
 from pydantic import PrivateAttr, TypeAdapter, ValidationError
 
-from . import authorization, ingest
+from . import authorization, capture, ingest
 from .contracts import Contract
 from .observed import Kind, Observed, Result, stated
 
 PAIRS = 100                                  # source and kind pairs in one report
-INDEXES = ("events_calendar", "search")      # the ones that find a record by its words or its time. Vectors never prove absence
+SPANS = 100                                  # ranges or gaps from records, for one pair: the newest. Ask about a shorter time for the others
+# Why nothing was observed (capture.REASONS). inactive: the collector ran, and the device was idle or locked. failed: nothing could be observed,
+# so what happened then is unknown
+CAUSES = {"idle": "inactive", "locked": "inactive", "offline": "failed", "restart": "failed", "unavailable": "failed", "clock": "failed"}
 
 _KIND = TypeAdapter(Kind)
 
@@ -58,23 +67,38 @@ class Scan(Contract):
     lost_items: int | None                   # `lost`. 0: the entry states none. A number is what the collector stated, not a proof. None: unknown how many
 
 
-class Index(Contract):
-    name: str
-    built: bool
-    indexed_through: int | None              # the newest of these records it has seen
-    waiting: int
-    failed: int
+class Recorded(Range):
+    """What the records of one device say."""
+    device: str
+
+
+class Gap(Recorded):
+    """A gap that a collector recorded (activity.gap). Both None: it gave no reason that is known here."""
+    reason: Literal["idle", "locked", "offline", "restart", "unavailable", "clock"] | None
+    cause: Literal["inactive", "failed"] | None
 
 
 class Coverage(Contract):
     source: str
     kind: str
+    # Of the whole stream, the first that applies. excluded: not one of capture.PAIRS, so nothing new is taken in, whatever is allowed.
+    # not_allowed: the user does not let it in now. unknown: allowed, and nothing is held or stated. Whether it ever started is not known.
+    # stated: nothing is held, but a collector stated what it read. recorded: something is held, which does not say that it is all there was.
+    # What was deleted at its source is still held, with its files, until it is erased here. It is in no other field but `state` and the files
+    state: Literal["excluded", "not_allowed", "unknown", "stated", "recorded"]
     collecting: bool | None                  # whether the user lets it in now. None: written on this Mac, not collected
-    scans: list[Scan]                        # empty: no collector stated anything
-    records: int                             # current items that are held, in the part that was asked for
+    records: int                             # current items that are held and begin in the part that was asked for
+    observed: list[Recorded]                 # when current items say something lasted, joined where those of one device touch. Without an end, or with none after
+    # the beginning: only in `records`. So a gap of no length is counted there, and is not in `gaps`
+    gaps: list[Gap]                          # the same for activity.gap, by reason. A time that is in both was recorded as both
+    left_out: int                            # older ranges or gaps in this part that did not fit (SPANS)
+    devices: list[str]                       # who delivered the current items. These four are about them only, in whatever part they begin
+    # The newest capture time of their current versions, by the clock of the device. The same content read again later makes no version: that is
+    # only noted in record_seen, and does not move this
+    captured: datetime | None
     received: datetime | None
     latest_event: datetime | None
-    indexes: list[Index]
+    scans: list[Scan]                        # empty: no collector stated anything
     files: int                               # what those items use, older versions included
     file_bytes: int
 
@@ -192,34 +216,45 @@ def known(conn: Connection) -> list[tuple[str, str]]:
     return sorted(pairs)
 
 
-# Which items and which files count, for this report and for the retention preview (retention.py): the pairs (p), their items (i), and each file
-# once per pair (f). A question about them comes after it. Its arguments: the sources, the kinds, start, end. THEIRS: a record r that is of the pair p
+# Which items and which files count, for this report and for the retention preview (retention.py): the pairs (p), the current version of every
+# item of theirs (held), the items that begin in the part that was asked for (i), and each file once per pair (f). A question about them comes
+# after it. Its arguments: the sources, the kinds, start, end. NULL is no bound. THEIRS: a record r that is of the pair p
 THEIRS = "r.source_id = p.source AND r.kind = p.kind AND r.erased_by IS NULL"
 SELECTED = (
     "WITH p(source, kind) AS (SELECT * FROM unnest(%s::text[], %s::text[])),"
-    # The items whose current version lies in the part that was asked for. It is chosen first: an older one there does not count again. NULL is no bound.
-    " i AS (SELECT p.source, p.kind, v.ext_id, v.gone FROM p CROSS JOIN LATERAL (SELECT DISTINCT ON (r.ext_id) r.ext_id, r.gone, r.t_event"
-    f" FROM records r WHERE {THEIRS} ORDER BY r.ext_id, r.t_captured DESC, r.seq DESC) v"
-    " WHERE v.t_event <@ tstzrange(%s::timestamptz, %s::timestamptz)),"
+    " part(span) AS (VALUES (tstzrange(%s::timestamptz, %s::timestamptz))),"
+    # The current version is chosen before the time is looked at: an older one there does not count again.
+    # lasted: from its beginning to its end, cut to the part. Empty outside of it, NULL without an end after the beginning
+    " held AS MATERIALIZED (SELECT p.source, p.kind, v.ext_id, v.gone, v.t_event, v.reason, v.device_id, v.t_captured, v.t_received,"
+    " CASE WHEN v.t_event_end > v.t_event THEN tstzrange(v.t_event, v.t_event_end) * part.span END AS lasted"
+    " FROM part CROSS JOIN p CROSS JOIN LATERAL (SELECT DISTINCT ON (r.ext_id) r.ext_id, r.gone, r.t_event, r.t_event_end,"
+    " r.device_id, r.t_captured, r.t_received,"
+    f" CASE WHEN r.kind = '{capture.GAP}' THEN r.payload->>'reason' END AS reason"
+    # A pre-upgrade copy may have been added after retirement. The file still counts toward storage.
+    f" FROM records r WHERE {THEIRS} ORDER BY r.ext_id,"
+    " (r.source_id = 'iphone:voice' AND r.kind = 'voice.memo' AND r.gone) DESC, r.t_captured DESC, r.seq DESC) v),"
+    " i AS (SELECT held.source, held.kind, held.ext_id, held.gone FROM held CROSS JOIN part WHERE held.t_event <@ part.span),"
     f" f AS (SELECT DISTINCT p.source, p.kind, b.sha256, b.byte_size FROM i p JOIN records r ON {THEIRS} AND r.ext_id = p.ext_id"
     " JOIN record_blobs x ON x.record_seq = r.seq JOIN blobs b ON b.sha256 = x.sha256)")
 # One statement, so one moment: a batch, with its bookmark and its files, is in every number of a report or in none. It does not hold the
 # transaction to that moment, so a permission that is withdrawn afterwards is still seen. The row without a source is the whole report.
+# kept: any version with content is held, also an older one of an item that was deleted at its source
 _COUNTED = SELECTED + (
-    " SELECT p.source, p.kind, s.cursor, coalesce(h.records, 0) AS records, t.received, t.latest_event,"
-    " (SELECT json_agg(x ORDER BY x.name) FROM (SELECT n.name, j.name IS NOT NULL AS built, w.indexed_through, w.waiting,"
-    f" (SELECT count(*) FROM projection_errors e JOIN records r ON r.seq = e.record_seq WHERE e.name = n.name AND {THEIRS}) AS failed"
-    " FROM unnest(%s::text[]) n(name) LEFT JOIN projections j ON j.name = n.name"
-    " CROSS JOIN LATERAL (SELECT max(r.seq) FILTER (WHERE r.seq <= j.cursor_seq) AS indexed_through,"
-    f" count(*) FILTER (WHERE r.seq > coalesce(j.cursor_seq, 0)) AS waiting FROM records r WHERE {THEIRS}) w) x) AS indexes,"
-    " coalesce(u.files, 0) AS files, coalesce(u.bytes, 0) AS bytes"
+    " SELECT p.source, p.kind, s.cursor, coalesce(h.records, 0) AS records, d.spans, coalesce(d.n, 0) AS all_spans,"
+    f" EXISTS (SELECT 1 FROM records r WHERE {THEIRS} AND NOT r.gone) AS kept,"
+    " t.devices, t.captured, t.received, t.latest_event, coalesce(u.files, 0) AS files, coalesce(u.bytes, 0) AS bytes"
     " FROM p LEFT JOIN sources s ON s.source_id = p.source"
     " LEFT JOIN (SELECT source, kind, count(*) AS records FROM i WHERE NOT gone GROUP BY source, kind) h ON h.source = p.source AND h.kind = p.kind"
+    " LEFT JOIN (SELECT source, kind, count(*) AS n,"
+    " json_agg(json_build_array(lower(span), upper(span), reason, device_id) ORDER BY span, reason, device_id) FILTER (WHERE newest <= %s::int) AS spans"
+    " FROM (SELECT source, kind, reason, device_id, span, row_number() OVER (PARTITION BY source, kind ORDER BY span DESC, reason, device_id) AS newest"
+    " FROM (SELECT source, kind, reason, device_id, unnest(range_agg(lasted)) AS span FROM held WHERE NOT gone AND NOT isempty(lasted)"
+    " GROUP BY source, kind, reason, device_id) joined) numbered GROUP BY source, kind) d ON d.source = p.source AND d.kind = p.kind"
     " LEFT JOIN (SELECT source, kind, count(*) AS files, sum(byte_size)::bigint AS bytes FROM f GROUP BY source, kind) u"
     " ON u.source = p.source AND u.kind = p.kind"
-    " CROSS JOIN LATERAL (SELECT max(r.t_received) AS received, max(r.t_event) AS latest_event FROM records r"
-    f" WHERE {THEIRS} AND NOT r.gone) t"
-    " UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, count(*), coalesce(sum(byte_size), 0)::bigint"
+    " LEFT JOIN (SELECT source, kind, array_agg(DISTINCT device_id ORDER BY device_id) AS devices, max(t_captured) AS captured,"
+    " max(t_received) AS received, max(t_event) AS latest_event FROM held WHERE NOT gone GROUP BY source, kind) t ON t.source = p.source AND t.kind = p.kind"
+    " UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, count(*), coalesce(sum(byte_size), 0)::bigint"
     " FROM (SELECT DISTINCT sha256, byte_size FROM f) once")
 
 
@@ -227,19 +262,32 @@ def report(conn: Connection, pairs: list[tuple[str, str]], rules: authorization.
            start: datetime | None = None, end: datetime | None = None, named: str | None = None) -> Report:
     """The first PAIRS of these. The caller has checked each one, or took them from known(), and start is before end.
     named: the source that was asked for, if the caller refuses one that is not there and so tells by this report that it is."""
+    pairs = list(dict.fromkeys(pairs))
     about, pairs = pairs[:PAIRS + 1], pairs[:PAIRS]
     counted = {(r["source"], r["kind"]): r for r in conn.execute(
-        _COUNTED, ([s for s, _ in pairs], [k for _, k in pairs], start, end, list(INDEXES)))}
-
-    def item(source: str, kind: str) -> Coverage:
-        r = counted[source, kind]
-        return Coverage(source=source, kind=kind, collecting=None if ingest.local_only(source, kind) else not rules.storing([source]),
-                        scans=[within(scan, start, end) for k, scan in scans(r["cursor"]) if k == kind], records=r["records"], received=r["received"],
-                        latest_event=r["latest_event"], indexes=[Index(**x) for x in r["indexes"]], files=r["files"], file_bytes=r["bytes"])
+        _COUNTED, ([s for s, _ in pairs], [k for _, k in pairs], start, end, SPANS))}
     whole = counted[None, None]
-    told = Report(as_of=rules.at, items=[item(*p) for p in pairs], files=whole["files"], file_bytes=whole["bytes"], truncated=len(about) > PAIRS)
+    told = Report(as_of=rules.at, items=[_item(counted[p], rules, start, end) for p in pairs], files=whole["files"], file_bytes=whole["bytes"],
+                  truncated=len(about) > PAIRS)
     told._sources = frozenset({named, *(s for s, _ in about)} - {None})
     return told
+
+
+def _item(r: dict, rules: authorization.Rules, start: datetime | None, end: datetime | None) -> Coverage:
+    """One pair, from its row of _COUNTED."""
+    source, kind = r["source"], r["kind"]
+    collecting = None if ingest.local_only(source, kind) else not rules.storing([source])
+    by_collector = [within(scan, start, end) for k, scan in scans(r["cursor"]) if k == kind]
+    spans = [(*(datetime.fromisoformat(x).astimezone(timezone.utc) for x in (a, b)), why, who) for a, b, why, who in r.get("spans") or ()]
+    gap = kind == capture.GAP
+    return Coverage(
+        source=source, kind=kind, collecting=collecting, scans=by_collector, records=r["records"],
+        state="excluded" if (source, kind) not in capture.PAIRS else "not_allowed" if not collecting
+        else "recorded" if r.get("kept") else "stated" if by_collector else "unknown",
+        observed=[] if gap else [Recorded(start=a, end=b, device=who) for a, b, _, who in spans],
+        gaps=[Gap(start=a, end=b, device=who, reason=why if why in CAUSES else None, cause=CAUSES.get(why)) for a, b, why, who in spans] if gap else [],
+        left_out=(r.get("all_spans") or 0) - len(spans), devices=r.get("devices") or [], captured=r.get("captured"), received=r["received"],
+        latest_event=r["latest_event"], files=r["files"], file_bytes=r["bytes"])
 
 
 def withheld(conn: Connection, told: Report, rules: authorization.Rules, device_id: str, since: int) -> Literal["scope_denied", "erased"] | None:
@@ -247,8 +295,8 @@ def withheld(conn: Connection, told: Report, rules: authorization.Rules, device_
 
     The caller holds the ledger lock and loaded the rules under it: decisions and erasures are recorded under that lock, so none comes between
     this answer and the end of the transaction. An approval that ran out left no decision, so each source is asked about at the time it is now.
-    since: erase.ledger_top() before anything was read. erase.wiped() does not see an erasure that took only the files of a record, and these
-    are counted here. Every erasure leaves its own record."""
+    since: erase.ledger_top() before anything was read. Every erasure leaves its own record, also one that took only the files of a record,
+    so any such record after it counts."""
     if any(rules.refusal(s, authorization.ACCESS, device_id) for s in told._sources):
         return "scope_denied"
     if conn.execute("SELECT 1 FROM public.records WHERE kind = %s AND seq > %s LIMIT 1", (ingest.ERASE, since)).fetchone():

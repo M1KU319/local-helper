@@ -1,9 +1,5 @@
--- local-helper 库表 v1
--- 结构：一条只增不改的日志（records）+ 多个由日志“投影”出来的专用存储。
--- 账本层（devices … tombstones）是唯一事实来源；投影层（ts_points、search_docs、
--- chunks、events）随时可以清空，从日志重放重建。
-
-CREATE EXTENSION IF NOT EXISTS vector;
+-- 新库沿用历史表名，便于统一校验、恢复、清理。只写账本，不生成投影。
+-- 历史向量表在新库中为空，以 PostgreSQL 内置数组保留列形状。旧库跳过已执行的迁移。
 
 -- ───────────────────────── 账本层 ─────────────────────────
 
@@ -142,26 +138,7 @@ CREATE TABLE ts_points (
 CREATE INDEX ts_points_series ON ts_points (series, key, t DESC);
 CREATE INDEX ts_points_record ON ts_points (record_seq);
 
--- 有 TimescaleDB 就把它变成按周自动分块、30 天后自动压缩的时序表；没有就是普通表。
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb') THEN
-    CREATE EXTENSION IF NOT EXISTS timescaledb;
-    PERFORM create_hypertable('ts_points', 't',
-                              chunk_time_interval => INTERVAL '7 days',
-                              if_not_exists => TRUE);
-    BEGIN
-      ALTER TABLE ts_points SET (timescaledb.compress,
-                                 timescaledb.compress_segmentby = 'series, key',
-                                 timescaledb.compress_orderby = 't DESC');
-      PERFORM add_compression_policy('ts_points', INTERVAL '30 days', if_not_exists => TRUE);
-    EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'ts_points: 压缩策略未启用：%', SQLERRM;
-    END;
-  ELSE
-    RAISE NOTICE 'timescaledb 不可用：ts_points 保持为普通表';
-  END IF;
-END $$;
+-- 新安装只保留恢复旧数据所需的空表，已有安装的扩展和数据不动。
 
 -- ───────────────────────── 投影层 2：全文检索 ─────────────────────────
 -- 词由程序切好（中文按单字 + 相邻两字，英文数字按词），不依赖数据库的分词和区域设置。
@@ -211,17 +188,16 @@ CREATE TABLE chunks (
   text        text NOT NULL,
   text_sha256 text NOT NULL,
   model       text NOT NULL,
-  embedding   vector(1536) NOT NULL
+  embedding   real[] NOT NULL
 );
-CREATE INDEX chunks_hnsw     ON chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX chunks_time     ON chunks (kind, t_event DESC);
 CREATE INDEX chunks_identity ON chunks (source_id, kind, ext_id);
 
--- 花钱算出来的向量按“文字指纹 + 模型”缓存；重建索引时不再付第二次钱。这张表不清空。
+-- 历史缓存，仅用于旧档案兼容。
 CREATE TABLE embed_cache (
   text_sha256 text NOT NULL,
   model       text NOT NULL,
-  embedding   vector(1536) NOT NULL,
+  embedding   real[] NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (text_sha256, model)
 );

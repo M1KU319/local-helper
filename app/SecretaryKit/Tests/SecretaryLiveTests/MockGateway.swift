@@ -11,6 +11,7 @@ final class MockGateway: @unchecked Sendable {
     enum Tamper { case none, swapChunks, dropFinal }
 
     let host = "g\(UUID().uuidString.prefix(8).lowercased()).test"
+    /// 以前的后台给的推送公钥：配对内容、hello 里还带着，App 不看。
     let macPush = P256.KeyAgreement.PrivateKey()
     private let lock = NSLock()
 
@@ -21,11 +22,15 @@ final class MockGateway: @unchecked Sendable {
     var forcedOuter: (status: Int, body: Data?)?
     var tamper = Tamper.none
     private(set) var devices: [String: P256.Signing.PublicKey] = [:]
-    private(set) var pushPubs: [String: String?] = [:]
-    private(set) var pushTokens: [String: [String: String]] = [:]
+    /// 每次配对的正文里有哪几样。
+    private(set) var pairFields: [Set<String>] = []
+    /// 你在 Mac 上彻底删了的：种类 → 编号。问 `/v1/memos` 时照它答。
+    var erased: [String: [String]] = [:]
+    /// 问 `/v1/memos` 回什么（加密层里面的状态行、回答）；nil 照常。
+    var memosAnswer: [[String: Any]]?
     private(set) var usedKeyIDs: [UInt8] = []
     private(set) var envelopes: [[String: Any]] = []
-    /// 收到的每批采集记录。
+    /// 收到的每批记录。
     private(set) var batches: [[[String: Any]]] = []
     /// 收下的文件、传到一半的（接口 3.7）。
     private(set) var files: [String: Data] = [:]
@@ -42,8 +47,6 @@ final class MockGateway: @unchecked Sendable {
     var neverEnds = false
     /// 回答停在半路，等测试放行。
     var hold: Hold?
-    /// `POST /v1/memos` 回什么（照例子写好的回答）。
-    var memosAnswer: [String: Any] = ["memos": []]
     /// 外层正文多少字节（最近一个）。
     private(set) var lastBodySize = 0
     private(set) var headers: [[String: String]] = []
@@ -162,7 +165,6 @@ final class MockGateway: @unchecked Sendable {
     private func route(_ envelope: [String: Any], keyID: String, base: String, signature: Data) -> [Any] {
         let method = envelope["method"] as! String, path = envelope["path"] as! String
         let body = envelope["body"] as! [String: Any]
-        let parts = path.split(separator: "/").map(String.init)
         if keyID == "pair" {
             guard method == "POST", path == "/v1/pair" else { return error(403, "forbidden", "配对请求只能调 /v1/pair。") }
             let code = body["code"] as! String
@@ -172,7 +174,7 @@ final class MockGateway: @unchecked Sendable {
             codes.remove(code)
             let id = "dev_" + (0..<8).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
             devices[id] = pub
-            pushPubs[id] = body["push_pub"] as? String
+            pairFields.append(Set(body.keys))
             return [["status": 201], ["device_id": id, "server_time_ms": nowMs, "protocol": 1]]
         }
         switch (method, path) {
@@ -181,27 +183,8 @@ final class MockGateway: @unchecked Sendable {
                     ["device_id": keyID, "protocols": [1], "server_version": "mock", "server_time_ms": nowMs,
                      "ohttp_keys": keyConfigs.base64EncodedString(),
                      "push_keys": [["k": 1, "pub": macPush.publicKey.x963Representation.base64EncodedString()]]]]
-        case ("GET", "/v1/sync"):
-            let after = Int(body["after"] as! String)!
-            guard after <= 2 else { return error(409, "cursor_reset", "游标比服务器最新的还大。") }
-            let items: [[String: Any]] = after == 0 ? [
-                ["seq": 1, "type": "conversation", "conversation": ["id": "c1", "title": "周五", "created_ms": 1]],
-                ["seq": 2, "type": "message", "message": Self.question],
-            ] : []
-            return [["status": 200], ["items": items, "cursor": items.isEmpty ? String(after) : "2", "more": false,
-                                      "freshness": ["secretary": ["last_received": "2026-12-09T10:00:00Z",
-                                                                  "last_event": "2026-12-09T09:59:00Z"],
-                                                    "mac:gateway": NSNull()]]]
-        case ("POST", "/v1/messages"):
-            if body["conversation_id"] as? String == "erased" {
-                return error(410, "erased", "这个对话已经彻底删了。")
-            }
-            if body["text"] as? String == "busy" {
-                return [["status": 409], ["error": "turn_running", "detail": "这个对话正在回答。", "turn": 2]]
-            }
-            return [["status": 200]] + Self.events
         case ("POST", "/v1/batches"):
-            // 采集的一批（3.6）：缺 source、kind、t_event_ms 的整批不收；引用的文件没有回 409 missing_blobs。
+            // 一批记录（3.6）：缺 source、kind、t_event_ms 的整批不收；引用的文件没有回 409 missing_blobs。
             let records = body["records"] as! [[String: Any]]
             guard records.allSatisfy({ $0["source"] is String && $0["kind"] is String && $0["t_event_ms"] is Int }) else {
                 return error(422, "bad_batch", "有一条缺 source、kind 或 t_event_ms。")
@@ -213,12 +196,15 @@ final class MockGateway: @unchecked Sendable {
             }
             batches.append(records)
             return [["status": 200], ["records": records.count, "new": records.count, "same": 0, "refused": 0]]
-        case ("POST", "/v1/memos"):
-            return [["status": 200], memosAnswer]
         case ("POST", "/v1/blobs/held"):
             let shas = body["sha256"] as! [String]
             return [["status": 200], ["held": shas.filter { files[$0] != nil }, "missing": shas.filter { files[$0] == nil },
                                       "partial": partial.filter { shas.contains($0.key) }.mapValues(\.count)]]
+        case ("POST", "/v1/memos") where memosAnswer != nil:
+            return memosAnswer!
+        case ("POST", "/v1/memos"):
+            let erased = Set(erased[body["kind"] as! String] ?? [])
+            return [["status": 200], ["memos": (body["ext_ids"] as! [String]).filter(erased.contains).map { ["ext_id": $0, "status": "erased"] }]]
         case ("PUT", _) where path.hasPrefix("/v1/blobs/sha256:") && putAnswer != nil:
             return putAnswer!
         case ("PUT", _) where path.hasPrefix("/v1/blobs/sha256:"):
@@ -243,153 +229,31 @@ final class MockGateway: @unchecked Sendable {
             }
             files[sha] = now
             return [["status": 201], ["status": "stored", "size": size]]
-        case ("PUT", "/v1/push-token"):
-            pushTokens[keyID] = body as? [String: String]
-            return [["status": 200], [String: Any]()]
-        case ("PATCH", _) where parts.count == 3 && parts[1] == "reminders":
-            var reminder: [String: Any] = ["id": parts[2], "conversation_id": "c1", "text": "打电话", "due_ms": 100,
-                                           "tz": "Europe/London", "status": "active", "created_ms": 1, "fired_ms": 50]
-            if let status = body["status"] { reminder["status"] = status }
-            if let reason = body["reason"] as? String { reminder["text"] = "打电话（\(reason)）" }
-            if body["skip"] == nil, let due = body["due_ms"] { reminder["due_ms"] = due; reminder["fired_ms"] = NSNull() }
-            if body["skip"] as? String == "next", body["due_ms"] as? Int == 100 {
-                reminder["repeat"] = ["text": "每天 08:00", "rule": "DTSTART:20261209T080000\nRRULE:FREQ=DAILY", "until_ms": NSNull()]
-                reminder["due_ms"] = 86_400_100
-                reminder["skipped_ms"] = 100
-            }
-            return [["status": 200], ["reminder": reminder]]
-        case ("PATCH", _) where parts.count == 3 && parts[1] == "memory":
-            guard parts[2] != "f404" else { return [["status": 404], ["error": "not_found", "detail": "没有这一条"]] }
-            var entry = Self.fact(parts[2], changed: nowMs)
-            guard body["seen"] as? String == "妈妈叫王芳" else {
-                return [["status": 409], ["error": "changed", "detail": "这一条在别处改过了", "memory": entry]]
-            }
-            if let line = body["line"] as? String {
-                entry.merge(["line": line, "origin": "edited", "values_filled": false]) { $1 }
-            } else {
-                entry.merge(["status": "removed", "removed_by": body["status"] == nil ? "app" : "undo"]) { $1 }
-            }
-            return [["status": 200], ["memory": entry]]
-        case ("GET", "/v1/memory"):
-            return [["status": 200], ["memory": [Self.fact("f1", changed: 1)], "freshness": [String: Any]()]]
-        case ("POST", "/v1/memory"):
-            var entry = Self.fact("f2", changed: nowMs)
-            entry.merge(["kind": body["kind"]!, "line": body["line"]!, "section": NSNull(), "origin": "written",
-                         "conversation_id": NSNull(), "turn": NSNull(), "values_filled": false]) { $1 }
-            return [["status": 200], ["memory": entry]]
-        case ("GET", "/v1/consent"):
-            return [["status": 200], ["topics": [Self.consent("health", "健康", true), Self.consent("money", "钱", false),
-                                                 Self.consent("status", "身份和居留", NSNull())], "freshness": [String: Any]()]]
-        case ("PUT", _) where parts.count == 3 && parts[1] == "consent":
-            guard parts[2] == "health" else { return [["status": 404], ["error": "not_found", "detail": "没有这一类"]] }
-            guard body.count == 1, let send = body["send"], send is NSNull || CFGetTypeID(send as CFTypeRef) == CFBooleanGetTypeID() else {
-                return [["status": 400], ["error": "bad_request", "detail": "send 只能是 true、false、null"]]
-            }
-            return [["status": 200], Self.consent("health", "健康", send)]
-        case ("PATCH", _) where parts.count == 3 && parts[1] == "corrections":
-            guard parts[2] != "k409" else { return [["status": 409], ["error": "changed", "detail": "改完以后这一条又被改过了，没有撤销"]] }
-            return [["status": 200], ["correction": ["id": parts[2], "action": "cancel", "line": "取消了提醒「打电话」（明天 09:00）",
-                                                     "status": body["status"] ?? "done", "reason": NSNull(),
-                                                     "conversation_id": "c1", "turn": 2, "created_ms": 1, "changed_ms": nowMs]]]
-        case ("PATCH", "/v1/learn/l2"):
-            var learn: [String: Any] = ["id": "l2", "about": "cloud", "line": "健康、钱", "status": "asked", "habit_id": NSNull(),
-                                        "message_id": "p2", "created_ms": 1, "changed_ms": 2]
-            guard body["seen"] as? String == "健康、钱" else {
-                return [["status": 409], ["error": "changed", "detail": "这张卡片换过了", "learn": learn,
-                                          "message": ["id": "p2", "conversation_id": "c1", "seq": 31, "role": "assistant", "proactive": true,
-                                                      "text": "发健康、钱吗？", "created_ms": 1, "device_id": NSNull(), "turn": NSNull(),
-                                                      "reason": "cloud", "reminder_id": NSNull(), "memo": NSNull(), "learn_id": "l2"]]]
-            }
-            learn["status"] = body["answer"]
-            return [["status": 200], ["learn": learn]]
-        case ("PATCH", _) where parts.count == 3 && parts[1] == "learn":
-            let edited = body["answer"] as? String == "edit"
-            return [["status": 200], ["learn": ["id": parts[2], "about": "habit", "line": edited ? body["line"]! : "邮件都用英文回",
-                                                "status": edited ? "edited" : body["answer"]!, "habit_id": "h4",
-                                                "message_id": "p1", "created_ms": 1, "changed_ms": nowMs]]]
-        case ("GET", _) where parts.count == 6 && parts[5] == "events":
-            let after = body["after"] as? Int ?? -1
-            return [["status": 200]] + Self.events.filter { ($0["n"] as? Int).map { $0 > after } ?? false }
-        case ("POST", _) where parts.count == 6 && parts[5] == "cancel":
-            return [["status": 200], ["turn": Self.turn(status: "failed")]]
-        case ("GET", _) where parts.count == 5 && parts[3] == "turns":
-            return [["status": 200], ["turn": Self.turn(status: "failed"), "seq": 7,
-                                      "record": ["question": "问", "outgoing": NSNull(), "cloud_called": false,
-                                                 "error": "本地模型没有响应", "error_code": "local_model"],
-                                      "explain": [["title": "查资料", "lines": ["还没查完"]]],
-                                      "freshness": [String: Any]()]]
-        case ("GET", "/v1/messages/c1/1/banner"):
-            return [["status": 200], ["title": "秘书", "body": "有一件事要跟你说", "freshness": [String: Any]()]]
-        case ("GET", "/v1/messages/p410/banner"):
-            return error(410, "erased", "这一条已经彻底删了。")
-        case ("GET", "/v1/decisions"):
-            return [["status": 200], ["decisions": [[
-                "id": "d1", "seq": 9, "created_ms": 1, "point": "time", "chose": "定成 12 月 23 日（星期三）15:00",
-                "basis": "said", "why": "你说“下周三下午”", "by": "code", "model": NSNull(), "prompt": NSNull(),
-                "conversation_id": "c1", "turn": 1, "reminder_id": body["reminder_id"] ?? NSNull(), "message_id": NSNull(),
-                "errand_id": NSNull(), "errand": NSNull(), "memo": NSNull(), "check_id": NSNull(), "refs": [[String: Any]](), "detail": [String: Any](), "count": 1,
-                "corrections": [[String: Any]](),
-            ]], "more": false, "week": ["from_ms": 1, "mine": [String: Any](), "mine_total": 0, "corrected": 0],
-                "freshness": [String: Any]()]]
         default:
             return error(404, "not_found", "没有这个接口。")
         }
-    }
-
-    static func consent(_ topic: String, _ name: String, _ send: Any) -> [String: Any] {
-        ["topic": topic, "name": name, "send": send, "changed_ms": send is NSNull ? NSNull() : 1 as Any,
-         "why": send is NSNull ? NSNull() : "你在 App 里改的" as Any]
     }
 
     private func error(_ status: Int, _ code: String, _ detail: String) -> [Any] {
         [["status": status], ["error": code, "detail": detail]]
     }
 
-    static func fact(_ id: String, changed: Int) -> [String: Any] {
-        ["id": id, "kind": "fact", "line": "妈妈叫王芳", "section": "家人和朋友", "status": "active", "replaced_by": NSNull(),
-         "removed_by": NSNull(), "origin": "said", "conversation_id": "c1", "turn": 1, "created_ms": 1, "changed_ms": changed,
-         "rule": NSNull(), "values_filled": true]
-    }
-
-    static var question: [String: Any] { ["id": "q1", "conversation_id": "c1", "seq": 2, "role": "user", "proactive": false,
-                                          "text": "你好", "created_ms": 2, "device_id": "dev_0000000000000000", "turn": 1,
-                                          "reason": NSNull(), "reminder_id": NSNull()] }
-
-    static func turn(status: String) -> [String: Any] {
-        ["conversation_id": "c1", "turn": 1, "question_message_id": "q1",
-         "answer_message_id": status == "done" ? "c1/1" : NSNull(), "status": status,
-         "error": status == "failed" ? "cancelled" : NSNull(), "error_code": status == "failed" ? "cancelled" : NSNull(),
-         "cloud_called": true, "started_ms": 2, "ended_ms": 9, "model": "m"]
-    }
-
-    static var events: [[String: Any]] { [
-        ["n": 0, "type": "accepted", "turn": 1, "message": question],
-        ["n": 1, "type": "stage", "stage": "search", "t_ms": 3],
-        ["n": 2, "type": "stage", "stage": "pseudonymize", "t_ms": 4],
-        ["n": 3, "type": "stage", "stage": "cloud", "t_ms": 5],
-        ["type": "ping"],
-        ["n": 4, "type": "delta", "text": "你好"],
-        ["n": 5, "type": "delta", "text": "，世界"],
-        ["n": 6, "type": "done", "turn": turn(status: "done"),
-         "message": ["id": "c1/1", "conversation_id": "c1", "seq": 9, "role": "assistant", "proactive": false,
-                     "text": "你好，世界。", "created_ms": 9, "device_id": NSNull(), "turn": 1],
-         "outgoing": ["model": "m", "messages": [["role": "user", "content": "<人物1> 你好"]]],
-         "took_ms": ["total": 7]],
-    ] }
-
     // MARK: - 回答（1.4、1.5）
 
-    /// 第 0 块放状态行（流式的连同 `accepted`），之后一行一块，最后一块是空的。
+    /// 一行一块，最后一块是空的。要调换两块的，把回答那一行拆成两块。
     private func respond(_ lines: [Any], recipient: HPKE.Recipient, enc: Data) -> Data {
-        let encoded = lines.map { Wire.line(try! JSONSerialization.data(withJSONObject: $0)) }
-        let chunks = encoded.count > 2 ? [encoded[0] + encoded[1]] + encoded.dropFirst(2) : encoded
+        var chunks = lines.map { Wire.line(try! JSONSerialization.data(withJSONObject: $0)) }
+        if tamper == .swapChunks {
+            let answer = chunks.removeLast()
+            chunks += [Data(answer.prefix(100)), Data(answer.dropFirst(100))]
+        }
         var response = try! OHTTPEncapsulation.StreamingResponse(context: recipient, encapsulatedKey: enc,
                                                                  mediaType: Wire.responseLabel, ciphersuite: Wire.suite)
         var sealed = chunks.map { try! response.encapsulate($0, final: false) }
         let nonce = sealed[0].prefix(32)
         sealed[0] = sealed[0].dropFirst(32)
         let final = try! response.encapsulate(Data(), final: true)
-        if tamper == .swapChunks, sealed.count >= 3 { sealed.swapAt(1, 2) }
+        if tamper == .swapChunks { sealed.swapAt(1, 2) }
         var body = Data(nonce)
         for s in sealed { body += VarInt.encode(UInt64(s.count)) + s }
         if tamper != .dropFinal { body += Data([0x00]) + final }

@@ -6,7 +6,7 @@ import SecretaryCore
 import SecretaryCollect
 
 /// 录音页（只有 iPhone）：一个大的录音按钮；下面是录音列表。
-/// 还没被 Mac 收下的可以放、可以删（先问一句）；传到 Mac 的，手机上的文件删了，列表里留一行（删它只删这一行）。
+/// 还没被 Mac 收下的可以放、可以删（先问一句）；传到 Mac 的，手机上的文件删了，列表里留一行（左滑删它，只删这一行）。
 struct VoiceView: View {
     @Environment(CollectHub.self) private var hub: CollectHub?
     @Environment(\.collectFailure) private var collectFailure
@@ -38,12 +38,16 @@ struct VoiceView: View {
                 if let problem = hub.voiceProblem {
                     Text(problem).font(.caption).foregroundStyle(.orange)
                 }
+                if hub.status.erasing > 0 {
+                    Text("有 \(hub.status.erasing) 段你在 Mac 上删过的录音，手机上还没删干净：不再列出来，也不再传，下次接着删。")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if let unchecked = hub.status.unchecked[.voice] {
+                    Text(unchecked).font(.caption).foregroundStyle(.orange)
+                }
                 ForEach(memos) { memo in
-                    NavigationLink(value: memo.id) {
-                        MemoRow(memo: memo, paired: hub.status.paired, playing: hub.player.playing == memo.id,
-                                canPlay: recorder.phase == .idle,
-                                play: { play(memo, hub) }, delete: { deleting = memo })
-                    }
+                    MemoRow(memo: memo, paired: hub.status.paired, playing: hub.player.playing == memo.id,
+                            canPlay: recorder.phase == .idle,
+                            play: { play(memo, hub) }, delete: { deleting = memo })
                     .swipeActions {
                         Button("删除") { deleting = memo }.tint(.red)
                     }
@@ -53,36 +57,36 @@ struct VoiceView: View {
             } footer: {
                 Text("传到 Mac 以后，手机上的录音就删了，这里只留一行（最近 50 条）。已经传到 Mac 的，要彻底删在 Mac 上做。")
             }
+            if hub.status.memosAside {
+                BrokenCopySection(what: "以前坏过的录音清单还放在旁边（memos.broken.json）。里面没有录音，旧版的可能有转出的文字，也可能有你在 Mac 上彻底删过的。",
+                                  note: "在这里删任何一段录音，或者有一段在 Mac 上彻底删了、这里跟着删的时候，它会一起删掉。",
+                                  warning: "旧版转出的文字可能只剩这一份：删了就没有了。手机上的录音、等着传的、Mac 上的不动。") {
+                    try await hub.dropBrokenMemos()
+                }
+            }
         }
         .navigationTitle("录音")
-        .navigationDestination(for: String.self) { MemoDetailView(id: $0) }
         .confirmationDialog("删掉这段录音？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { memo in
             Button(memo.rowOnly ? "只删这一行" : "删掉，不再传", role: .destructive) { delete(memo, hub) }
             Button("先不删", role: .cancel) {}
         } message: { memo in
-            Text(memo.deletingText)
+            // 删哪一段、哪种删法，放在旁边的坏清单都会整个删掉（`Collector.deleteVoiceMemo`）。
+            Text(memo.deletingText + (hub.status.memosAside
+                ? "\n以前坏过、放在旁边的录音清单也会一起全部删掉：里面可能有旧版转出的文字，删了就没有了。" : ""))
         }
-        // 在前台时每秒刷新一次（“传了多少”跟着走）；不问权限；退到后台就停。
-        // 转出的文字（接口 3.8）：页打开时问一次，页开着时每 15 秒问还在等的。
+        // 在前台时每秒刷新一次（“传了多少”跟着走）；退到后台就停。
         .task(id: phase) {
-            guard phase == .active else { return }
-            await hub.fetchTexts(opening: true)
-            var asked = ContinuousClock.now
             while phase == .active, !Task.isCancelled {
-                await hub.refresh(auth: false)
-                if ContinuousClock.now - asked >= .seconds(15) {
-                    await hub.fetchTexts(opening: false)
-                    asked = .now
-                }
+                await hub.refresh()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
         .errorAlert($failure)
-        .alert("删掉了", isPresented: $alsoOnMac) {
+        .alert("手机上的删掉了", isPresented: $alsoOnMac) {
             Button("好") {}
         } message: {
-            Text("这段已经传到 Mac 了，也一起去掉了。")
+            Text(VoiceMemo.retiredText)
         }
     }
 
@@ -198,12 +202,6 @@ private struct MemoRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(Fmt.short(memo.startMs)) · \(VoiceText.clock(memo.durationS))")
                 Text(memo.statusText(paired: paired)).font(.caption).foregroundStyle(VoiceText.color(memo))
-                if memo.deleting != true, let preview = memo.textPreview {
-                    Text(preview)
-                        .font(.callout)
-                        .lineLimit(3)
-                        .foregroundStyle(memo.text?.status == .done ? .primary : .secondary)
-                }
             }
             Spacer()
             if !memo.rowOnly {
@@ -213,41 +211,6 @@ private struct MemoRow: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("删除")
             }
-        }
-    }
-}
-
-/// 点开一条：录的时间、时长、状态，转出的全文按段列出，每段带从开始录算起的时间。
-private struct MemoDetailView: View {
-    @Environment(CollectHub.self) private var hub
-    let id: String
-
-    var body: some View {
-        if let memo = hub.status.memos.first(where: { $0.id == id }) {
-            List {
-                Section {
-                    LabeledContent("录的时间", value: Fmt.short(memo.startMs))
-                    LabeledContent("时长", value: VoiceText.clock(memo.durationS))
-                    Text(memo.statusText(paired: hub.status.paired)).font(.caption).foregroundStyle(VoiceText.color(memo))
-                }
-                Section("文字") {
-                    if memo.text?.status == .done, let segments = memo.text?.segments, !segments.isEmpty {
-                        ForEach(segments.indices, id: \.self) { i in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("\(VoiceText.clock(segments[i].start))–\(VoiceText.clock(segments[i].end))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Text(segments[i].text).textSelection(.enabled)
-                            }
-                        }
-                    } else {
-                        Text(memo.textPreview ?? "还没有文字：传到 Mac 以后在 Mac 上转").foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("口述备忘")
-        } else {
-            ContentUnavailableView("这条录音没了", systemImage: "waveform.slash")
         }
     }
 }

@@ -12,8 +12,6 @@ public enum Wire {
     public static let requestLabel = "application/x-lh-1 chunked request"
     /// 回答 `Export` 的标签。
     public static let responseLabel = "application/x-lh-1 chunked response"
-    /// 推送 HPKE `info`。
-    public static let pushInfo = Data("lh push 1".utf8)
     /// KEM P-256、HKDF-SHA256、AES-256-GCM。
     public static let suite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
     /// 请求明文补到这个数的整数倍。

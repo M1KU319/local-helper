@@ -6,6 +6,7 @@ the synthetic source, so each test can spoil exactly one fact. The SQL and pg_re
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import errno
 import hashlib
@@ -20,13 +21,17 @@ from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
+import psycopg
 import pytest
 import test_backup as tb
+from psycopg import sql
 
-from local_helper import backup, cli, ingest, rehearsal
+from local_helper import api, authorization, backup, cli, db, ingest, rehearsal
 from local_helper.backup import _fail
 from local_helper.blobstore import BlobStore, batch_key, blob_key
-from local_helper.projections.registry import REGISTRY
+from local_helper.config import Settings
+from local_helper.db import COLD, REHEARSAL, Quarantined
+from local_helper.secretary import server
 
 NOTE = ("synthetic", "note")
 OLD, NEW, RAIN = "酒店 CANARY_OLD_PLAN", "hotel CANARY_NEW_PLAN", "天气预报"
@@ -76,6 +81,7 @@ class Scratch:
         self.left_out: dict[str, int] = {}
         self.altered, self.append_only, self.late = 0, True, ()
         self.behind: dict[str, tuple[int, int, bool]] = {}
+        self.devices: dict[tuple, set[str]] = {}       # who wrote a record, where it was not dev_1
         self.calls: list[str] = []
         self.before: dict[str, object] = {}       # by call: something to do first
         self.docs: dict[tuple, tuple[int, str]] = {}
@@ -86,7 +92,7 @@ class Scratch:
         if name in self.before:
             self.before[name]()
 
-    def require_blank(self) -> None:
+    def require_blank(self, *, needs_vector: bool = True) -> None:
         self._called("require_blank")
         if self.filled:
             _fail("TARGET_DATABASE_OCCUPIED", "synthetic")
@@ -114,7 +120,9 @@ class Scratch:
         return rehearsal.Observed(
             self.left_out, self.altered, self.append_only, self.late,
             tuple(b.sha256 for b in self.snap.blobs if store.size(blob_key(b.sha256)) != b.byte_size), {bt.batch_sha256: why for bt, _, why, _ in judged if why},
-            {i: self.versions.get(i, ()) for i in identities}, self.cursors, self.grants)
+            {i: self.versions.get(i, ()) for i in identities}, self.cursors, self.grants,
+            {i: frozenset(self.devices.get(i, {"dev_1"} if i in self.versions else ())) for i in identities},
+            any(len([1 for _, erased, _ in versions if not erased]) > 1 for versions in self.versions.values()))
 
     def upload(self, store, batches) -> list[dict]:
         self._called("upload")
@@ -122,6 +130,9 @@ class Scratch:
         for _, name, raw in self.sent:
             if name in ledger.batches:
                 answers.append({"status": "duplicate", **ledger.answers.get(name, {})})
+                continue
+            if raw is None:
+                answers.append({"status": "missing"})
                 continue
             try:
                 take(ledger, raw)
@@ -142,11 +153,11 @@ class Scratch:
         for bt in self.snap.batches:       # the index comes from the files that were restored, not from the source
             for r in ingest.parse_batch(store.get_bytes(bt.object_key), 1 << 20).records:
                 self.docs[ingest.identity(r)] = max(self.docs.get(ingest.identity(r), (0, 0, "")), (r["t_captured"].timestamp(), r["t_event"].timestamp(), r["payload"]["body"]))
-        return {name: (self.snap.ledger_max_seq, 0, True) for name in rehearsal.DETERMINISTIC} | self.behind
+        return dict.fromkeys(rehearsal.INDEX_TABLES, True) | self.behind
 
     def search(self, wanted) -> list[tuple[str, str, str]]:
         self._called("search")
-        words = [wanted.q, *(alt for term, alt in self.snap.synonym_pairs if term == wanted.q)] if wanted.q else [""]
+        words = [wanted.q or ""]
         return [i for i, (_, at, body) in self.docs.items() if any(w in body for w in words)
                 and (wanted.t_from is None or at >= wanted.t_from.timestamp()) and (wanted.t_to is None or at < wanted.t_to.timestamp())]
 
@@ -201,8 +212,8 @@ class Desk:
             "records": [{"source": i[0], "kind": i[1], "ext_id": i[2], "versions": [{"seq": n, "erased": gone, "payload": body} for n, gone, body in rows]} for i, rows in self.versions.items()],
             "cursors": self.cursors, "grants": self.grants,
             "uploads": [{"device_id": "dev_1", "batch": [new, known], "answer": {"status": "stored", "records": 2, "new": 1, "same": 1, "refused": 0}}],
-            "searches": [{"q": "酒店", "hits": [[*NOTE, "trip"]]}, {"q": "火星", "hits": []}, {"from": "2025-12-01", "to": "2025-12-02", "hits": [[*NOTE, "rain"]]},
-                         {"q": "酒店", "from": "2025-12-02", "hits": [[*NOTE, "trip"]]}],
+            "searches": [{"q": "hotel", "hits": [[*NOTE, "trip"]]}, {"q": "火星", "hits": []}, {"from": "2025-12-01", "to": "2025-12-02", "hits": [[*NOTE, "rain"]]},
+                         {"q": "hotel", "from": "2025-12-02", "hits": [[*NOTE, "trip"]]}],
         }
 
     def rehearse(self, **overrides) -> rehearsal.RehearsalReport:
@@ -356,15 +367,13 @@ TRIP = (*NOTE, "trip")
     (spoil("altered", 2), "RECORD_FINGERPRINT_MISMATCH", "table:records"),
     (spoil("append_only", False), "LEDGER_NOT_APPEND_ONLY", "table:records"),
     (spoil("late", ("records.seq",)), "SEQUENCE_BEHIND", "sequence:records.seq"),
-    (spoil("behind/search", (7, 0, True)), "INDEX_NOT_REBUILT", "projection:search"),
-    (spoil("behind/chat", (120, 1, True)), "INDEX_NOT_REBUILT", "projection:chat"),
-    (spoil("behind/timeseries", (120, 0, False)), "INDEX_NOT_REBUILT", "projection:timeseries"),
+    (spoil("behind/records", False), "INDEX_NOT_REBUILT", "index:records"),
+    (spoil("behind/record_blobs", False), "INDEX_NOT_REBUILT", "index:record_blobs"),
+    (spoil("behind/batches", False), "INDEX_NOT_REBUILT", "index:batches"),
 ])
 def test_each_difference_is_reported_where_it_is(desk, change, code, place):
     desk.backup()
     change(desk.scratch)
-    if "consistent_point.ledger_max_seq" == place:
-        desk.scratch.behind = {name: (120, 0, True) for name in rehearsal.DETERMINISTIC}
     report = desk.rehearse()
     assert report.state == "mismatched" and (code, place) in found(report), report
     assert report.decisions_closed and desk.scratch.calls.count("shut") == 1 and "search" in desk.scratch.calls      # it goes on, so one run shows everything
@@ -451,7 +460,7 @@ def test_an_upload_that_the_bookmark_refuses_is_an_answer_like_any_other(desk, m
         return {"status": "stored", **known[name]}
     monkeypatch.setattr(ingest, "append_batch", append_batch)
     scratch = rehearsal.PostgresScratch(GOOD, live_dsn=LIVE)
-    monkeypatch.setattr(scratch, "_open", lambda: nullcontext(SimpleNamespace(transaction=lambda **_: nullcontext())))
+    monkeypatch.setattr(scratch, "_open", lambda: nullcontext(Idle()))
     desk.scratch.upload = scratch.upload
 
     refusals = ["BookmarkChanged", "BookmarkProtected"]
@@ -519,8 +528,7 @@ def test_a_replay_that_stores_twice_is_noticed(desk):
     desk.scratch.ledger.rows = [r for r in desk.scratch.ledger.rows if r["ext_id"] != "trip"]      # and a known version is stored again
     report = desk.rehearse()
     assert {("BATCH_TAKEN_AGAIN", f"batch:{known[:16]}"), ("UPLOAD_ANSWER_MISMATCH", "expectations.uploads[0]")} <= found(report)
-    with pytest.raises(ingest.BatchError):       # an empty batch would be stored, and sealed over the restored file
-        ingest.parse_batch(next(raw for _, sha, raw in desk.scratch.sent if sha == known), 1 << 20)
+    assert next(raw for _, sha, raw in desk.scratch.sent if sha == known) is None
 
 
 class Idle:
@@ -530,7 +538,10 @@ class Idle:
         return nullcontext()
 
     def execute(self, *_):
-        return []
+        return self
+
+    def fetchone(self):
+        return (1,)
 
 
 def through_ingest(desk: Desk, monkeypatch, connects: bool = True) -> list[str]:
@@ -1010,6 +1021,80 @@ def test_a_backup_of_an_unknown_version_is_refused_before_anything_is_written(de
     assert not list(desk.target.iterdir())
 
 
+# ───────────── History Without a Second Version ─────────────
+
+SAID, FIXED, OTHER = (f"00000000-0000-4000-8000-{n:012x}" for n in (1, 2, 3))
+SAID_AT, FIXED_AT = ("mac:manual", "owner.note", SAID), ("mac:manual", "owner.correction", FIXED)
+OWN = {SAID_AT: ((21, False, {"text": "CANARY said", "ref": "CANARY label"}),), FIXED_AT: ((22, False, {"text": "CANARY meant", "target": SAID}),)}
+HISTORY = "a record with an old and a new version, or a note with its correction"
+
+
+def owned(desk: Desk, **changes) -> dict:
+    """The expectations of a copy that holds a note and its correction, and no record with several versions."""
+    desk.versions = {(*NOTE, "erased-2"): ((2, True, {}),), **OWN}
+    desk.scratch = Scratch(desk)
+    desk.backup()
+    return {**desk.expected(), **changes}
+
+
+@pytest.mark.parametrize("source", ["mac:manual", "iphone:manual"])
+def test_a_note_and_its_correction_show_history_where_nothing_has_two_versions(desk, source):
+    owned(desk)
+    desk.scratch.versions = desk.versions = {(source, *i[1:]) if i in OWN else i: rows for i, rows in desk.versions.items()}
+    report = desk.rehearse()
+    assert (report.state, report.mismatches, report.error_code, report.compared["records"]) == ("matched", (), None, 3), report
+    quarantined(desk, report)
+
+
+@pytest.mark.parametrize("change", [
+    {FIXED_AT: None}, {SAID_AT: None},
+    {FIXED_AT: ((22, True, {}),)}, {SAID_AT: ((21, True, {}),)}, {SAID_AT: ((21, True, {"text": "x"}),)},                 # erased, also if the text is still claimed
+    {FIXED_AT: ((22, False, {"text": "x", "target": OTHER}),)}, {FIXED_AT: ((22, False, {"text": "x", "target": FIXED}),)},     # names another record, or itself
+    {FIXED_AT: ((22, False, {"text": "x"}),)}, {FIXED_AT: ((22, False, {"text": " ", "target": SAID}),)},
+    {FIXED_AT: ((22, False, {"text": "x", "target": SAID, "by": "model"}),)}, {SAID_AT: ((21, False, {"text": "x", "url": "x"}),)}, {SAID_AT: ((21, False, {"body": "x"}),)},
+    {FIXED_AT: None, ("iphone:manual", *FIXED_AT[1:]): OWN[FIXED_AT]}, {SAID_AT: None, ("iphone:manual", *SAID_AT[1:]): OWN[SAID_AT]},      # each in another source
+    {FIXED_AT: None, ("mac:manual", "chat.correction", FIXED): OWN[FIXED_AT]}, {SAID_AT: None, ("mac:manual", "note", SAID): OWN[SAID_AT]},
+    {SAID_AT: None, ("mac:manual", "owner.correction", SAID): ((21, False, {"text": "x", "target": OTHER}),)},            # a correction of a correction
+    {FIXED_AT: None, ("mac:manual", "owner.correction", "fix"): OWN[FIXED_AT]},
+    {i: None for i in OWN} | {("synthetic", *i[1:]): rows for i, rows in OWN.items()},                                 # a pair, of a source that is not taken in
+    {SAID_AT: ((23, True, {}), (21, False, {"text": "x"}))},
+], ids=str)
+def test_only_a_kept_note_and_its_own_correction_show_history(desk, change):
+    want = owned(desk)
+    rows = {i: versions for i, versions in {**desk.versions, **change}.items() if versions}
+    want["records"] = [{"source": i[0], "kind": i[1], "ext_id": i[2], "versions": [{"seq": n, "erased": erased, "payload": body} for n, erased, body in versions]}
+                       for i, versions in rows.items()]
+    report = desk.rehearse(expected=want)
+    refused(desk, report, "EXPECTATIONS_INCOMPLETE")
+    assert report.error_details["missing"] == [HISTORY] and not list(desk.target.iterdir())
+
+
+@pytest.mark.parametrize("devices", [{FIXED_AT: {"dev_2"}}, {SAID_AT: {"dev_2"}}, {SAID_AT: {"dev_1", "dev_2"}, FIXED_AT: {"dev_1", "dev_2"}}])
+def test_the_restored_rows_say_whether_one_device_wrote_both(desk, devices):
+    """Nothing in the expectations claims it, so nothing there can make it so."""
+    want = owned(desk)
+    desk.scratch.devices = devices
+    report = desk.rehearse(expected=want)
+    assert found(report) == {("CORRECTION_DEVICE_MISMATCH", "expectations.records[2]")} and report.state == "mismatched" and report.decisions_closed, report
+    quarantined(desk, report)
+
+
+@pytest.mark.parametrize("at, body", [(SAID_AT, {"text": "CANARY meant"}), (FIXED_AT, {"text": "CANARY meant", "target": OTHER})])
+def test_a_note_or_a_correction_that_came_back_changed_is_a_difference(desk, at, body):
+    want = owned(desk)
+    desk.scratch.versions[at] = ((desk.versions[at][0][0], False, body),)
+    assert found(desk.rehearse(expected=want)) == {("RECORD_VERSION_MISMATCH", f"expectations.records[{list(desk.versions).index(at)}].versions[0]")}
+
+
+def test_a_copy_with_old_versions_still_needs_one_of_them(desk):
+    """The pair stands in only where there is nothing else to show. Whether there is, the restored copy says."""
+    want = owned(desk)
+    desk.scratch.versions[TRIP] = ((7, False, {"body": NEW}), (3, False, {"body": OLD}))
+    report = desk.rehearse(expected=want)
+    assert found(report) == {("EXPECTATIONS_INCOMPLETE", "expectations.records")} and report.state == "mismatched" and report.decisions_closed, report
+    quarantined(desk, report)
+
+
 # ───────────── Interrupted Runs ─────────────
 
 @pytest.mark.parametrize("at", ["restore", "snapshot", "migrate", "observe", "upload", "rebuild", "search"])
@@ -1120,14 +1205,37 @@ def test_a_live_dsn_without_a_database_means_the_one_of_its_user():
         rehearsal.PostgresScratch("postgresql://x@127.0.0.1:5432/owner", live_dsn="postgresql://owner@127.0.0.1:5432")
 
 
+BLANK = {"objects": 0, "others": 0, "too_strong": False, "owned": True, "open_to_all": False, "vector": True, "markable": True, "text": None, "nspname": "extensions"}
+
+
 class Answers:
-    """A connection that gives one row to every statement."""
+    """A connection that gives one row to every statement. Only a comment on the schema public changes it, once that is committed."""
 
     def __init__(self, row):
-        self.row = row
+        self.row, self.new, self.ran, self.closed = row, {}, [], False
 
-    def execute(self, *_):
+    def execute(self, statement, *_):
+        self.ran.append(statement)
+        if isinstance(statement, sql.Composed):
+            assert statement.as_string(None).startswith("COMMENT ON SCHEMA public IS ")
+            self.new = {"text": next(x._obj for x in statement if isinstance(x, sql.Literal))}
         return self
+
+    def commit(self):
+        self.row.update(self.new)
+        self.new = {}
+
+    def rollback(self):
+        self.new = {}
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
     def fetchone(self):
         return self.row
@@ -1137,7 +1245,11 @@ class Answers:
 
 
 def scratch_with(monkeypatch, row) -> rehearsal.PostgresScratch:
+    """All its connections give the same row: a blank database, apart from what row says. It is changed in place."""
     scratch = rehearsal.PostgresScratch(GOOD, live_dsn=LIVE)
+    for name, value in BLANK.items():
+        row.setdefault(name, value)
+    monkeypatch.setattr(rehearsal.time, "sleep", lambda _: None)
     @contextmanager
     def connection():
         yield Answers(row)
@@ -1153,6 +1265,8 @@ def test_only_a_blank_isolated_database_is_accepted(monkeypatch, found_there, co
     scratch = scratch_with(monkeypatch, {"objects": 0, "others": 0, "too_strong": False, "owned": True, "open_to_all": False, "vector": True, **found_there})
     if code is None:
         return scratch.require_blank()
+    if code == "NOT_PREPARED":
+        scratch.require_blank(needs_vector=False)  # 新库转储在没有扩展的空目标也能恢复
     with pytest.raises(backup.BackupFailure) as failure:
         scratch.require_blank()
     assert failure.value.code == f"TARGET_DATABASE_{code}"
@@ -1172,6 +1286,7 @@ def test_the_dump_is_restored_in_one_transaction_and_only_there(monkeypatch, tmp
     scratch.restore(dump)
     command, env, wanted = ran[1]
     assert {"--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", "--dbname=scratch_db"} <= set(command) and command[-1] == str(dump)
+    assert "--no-comments" in command       # a comment of the dump would replace the mark
     assert {k: v for k, v in env.items() if k.startswith("PG")} == {"PGHOST": "127.0.0.1", "PGPORT": "5432", "PGUSER": "owner"}
     assert b"extensions" not in wanted and b"public_visible" in wanted and b"records" in wanted
     for codes, calls in (([0, 1], 2), ([1], 1)):
@@ -1185,79 +1300,165 @@ def test_the_dump_is_restored_in_one_transaction_and_only_there(monkeypatch, tmp
     assert failure.value.code == "DB_RESTORE_TOOL_UNAVAILABLE"
 
 
-def test_only_the_projectors_that_the_inventory_calls_model_free_run():
-    rows = re.findall(r"^\| `\w+` \| (`[^|]+) \| 确定性、无模型 \|", tb.DOC_PATH.read_text("utf-8"), re.M)
-    free = {name for row in rows for name in re.findall(r"`(\w+)`", row)}
-    assert set(rehearsal.DETERMINISTIC) == free <= {p.name for p in REGISTRY}
+# ───────────── The Mark of a Quarantined Database ─────────────
+
+@pytest.mark.parametrize("text, mark", [
+    (None, None), ("", None), ("standard public schema", None), (COLD, COLD), (f"kept\n{COLD}", COLD), (f"{COLD}\nadded later", COLD),
+    (REHEARSAL, REHEARSAL), (f"kept\n{REHEARSAL}", REHEARSAL), (f"{REHEARSAL}\nadded later", REHEARSAL), (f"{REHEARSAL}\n{COLD}", REHEARSAL), (f"{COLD}\n{REHEARSAL}", REHEARSAL),
+    (f"{COLD} ", REHEARSAL), (COLD.upper(), REHEARSAL), ("local-helper quarantine: lifted", REHEARSAL), (f"see {COLD}", REHEARSAL),
+])
+def test_only_the_exact_mark_allows_reconciling_and_a_doubtful_one_allows_nothing(text, mark):
+    assert db.quarantine(Answers({"text": text})) == mark
 
 
-class Projections:
-    """The table projections, as far as rebuild uses it, and stand-ins for run_all that do as much of the work as each test says."""
-
-    def __init__(self, top: int, indexed: bool):
-        self.top = top
-        self.rows = {p.name: self.row(p) for p in REGISTRY} if indexed else {}       # a full backup brings the finished rows along
-
-    def row(self, p, **changes) -> dict:
-        return {"name": p.name, "version": p.version, "cursor_seq": self.top, "errors": 0, "fine": True, **changes}
-
-    def transaction(self):
-        return nullcontext()
-
-    def execute(self, statement, args):
-        if statement == rehearsal._PROJECTED_SQL:
-            return [dict(self.rows[name]) for name in args[0] if name in self.rows]
-        assert statement == "UPDATE projections SET version = -1 WHERE name = %s"
-        for name in args:
-            if name in self.rows:
-                self.rows[name]["version"] = -1
-
-    def finish(self, projectors, **changes) -> None:
-        self.rows |= {p.name: self.row(p, **changes) for p in projectors}
-
-    def stop(self, projectors, *broken: str) -> None:
-        """All go through but these, and like run_all it notes the error before it raises."""
-        self.finish([p for p in projectors if p.name not in broken])
-        for p in projectors:
-            if p.name in broken:
-                self.rows[p.name] = {**self.rows.get(p.name, self.row(p, cursor_seq=0)), "fine": False}
-        raise RuntimeError("CANARY")
+def restoring(monkeypatch, row, returncode=1) -> tuple[rehearsal.PostgresScratch, list]:
+    """A target, and the comment on it at each start of pg_restore."""
+    ran = []
+    monkeypatch.setattr(shutil, "which", lambda name: f"/synthetic/{name}")
+    scratch = scratch_with(monkeypatch, row)
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: ran.append(row["text"]) or SimpleNamespace(returncode=0 if "--list" in command else returncode, stdout=b""))
+    return scratch, ran
 
 
-def fail(*_):
-    raise RuntimeError("CANARY")
+@pytest.mark.parametrize("before, marked", [(None, REHEARSAL), ("", REHEARSAL), ("it's \\ 'theirs'", f"it's \\ 'theirs'\n{REHEARSAL}"), (f"kept\n{REHEARSAL}", f"kept\n{REHEARSAL}")])
+def test_the_target_is_marked_before_the_restore_and_stays_so_whatever_comes_of_it(monkeypatch, tmp_path, before, marked):
+    row = {"text": before}
+    scratch, ran = restoring(monkeypatch, row)
+    for _ in range(2):       # it can be tried again, and is not marked twice
+        with pytest.raises(backup.BackupFailure, match="pg_restore"):
+            scratch.restore(tmp_path / "x")
+    assert ran == [marked] * 4 and row["text"] == marked
 
 
-ALL = rehearsal.DETERMINISTIC
+@pytest.mark.parametrize("row, code", [
+    ({"text": COLD}, "RESERVED"), ({"text": f"kept\n{COLD}"}, "RESERVED"), ({"text": COLD, "objects": 1}, "RESERVED"), ({"objects": 1}, "OCCUPIED"), ({"others": 1}, "IN_USE"),
+    ({"markable": False}, "NOT_PREPARED"), ({"markable": None}, "NOT_PREPARED"),
+])
+def test_a_target_that_is_not_for_a_rehearsal_is_neither_marked_nor_filled(monkeypatch, tmp_path, row, code):
+    scratch, ran = restoring(monkeypatch, row)
+    before = dict(row)
+    for refuse in (lambda: scratch.require_blank(needs_vector=False), lambda: scratch.restore(tmp_path / "x")):
+        with pytest.raises(backup.BackupFailure) as failure:
+            refuse()
+        assert failure.value.code == f"TARGET_DATABASE_{code}" and row == before and not ran
 
 
-@pytest.mark.parametrize("indexed", [True, False])
-@pytest.mark.parametrize("run, behind", [
-    (lambda table, projectors: table.finish(projectors), ()),
-    (fail, ALL),
-    (lambda table, projectors: {}, ALL),
-    (lambda table, projectors: table.finish(projectors[:3]), ALL[3:]),
-    (lambda table, projectors: (table.finish(projectors[:3]), fail()), ALL[3:]),
-    (lambda table, projectors: table.finish(projectors, cursor_seq=1), ALL),
-    (lambda table, projectors: table.stop(projectors, "search"), ("search",)),
-    (lambda table, projectors: (table.finish(projectors), fail()), ALL),       # an error that no row tells of
-], ids=["whole", "raises first", "does nothing", "only some", "only some, then raises", "only one batch", "one stops", "raises last"])
-def test_an_index_counts_only_if_this_run_rebuilt_it(desk, monkeypatch, indexed, run, behind):
-    """The old rows, cursors and search results of a full backup look like those of a finished rebuild."""
-    desk.backup(db_scope="full" if indexed else "authoritative")
-    if indexed:
-        desk.scratch.observe = lambda store, identities, left_out, real=desk.scratch.observe: real(store, identities, {*left_out, "search_docs", "projections"})
-    table, closed = Projections(desk.snapshot.ledger_max_seq, indexed), []
+def test_nothing_is_restored_beside_somebody_who_connected_before_the_mark(monkeypatch, tmp_path):
+    row = {}
+    scratch, ran = restoring(monkeypatch, row, returncode=0)
+    mark = rehearsal.mark_rehearsal
+    monkeypatch.setattr(rehearsal, "mark_rehearsal", lambda conn: (mark(conn), row.update(others=1)))
+    with pytest.raises(backup.BackupFailure) as failure:
+        scratch.restore(tmp_path / "x")
+    assert failure.value.code == "TARGET_DATABASE_IN_USE" and row["text"] == REHEARSAL and not ran
+    monkeypatch.setattr(rehearsal.time, "sleep", lambda _: row.update(others=0))       # one that is only slow to go is waited for
+    scratch.restore(tmp_path / "x")
+    assert len(ran) == 2
+
+
+class Opened(Exception):
+    """The guard let somebody in."""
+
+
+@pytest.fixture()
+def marked(monkeypatch):
+    """The configured database with this comment. What gets past the guard ends in Opened. Gives the list of its connections."""
+    def start(text: str | None) -> list[Answers]:
+        conns = []
+        def opened(*_, **__):
+            raise Opened
+        monkeypatch.setenv("LOCAL_HELPER_DSN", LIVE)
+        monkeypatch.setattr(psycopg, "connect", lambda *_, **__: conns.append(Answers({"text": text, "version": 0, 0: True})) or conns[-1])
+        monkeypatch.setattr(db, "ConnectionPool", opened)
+        monkeypatch.setattr(db, "_scripts", opened)
+        return conns
+    return start
+
+
+ISSUES = [["token", "--name", "x", "--platform", "macos"], ["permission", "allow", "mac:manual", "collect"], ["permission", "allow", "mac:manual", "access", "dev_1"],
+          ["retention", "--device", "dev_1"], ["secretary", "pair"], ["secretary", "devices"], ["secretary", "revoke", "dev_1"], ["secretary", "reset-keys"]]
+CLOSES = [["migrate"], ["revoke", "dev_1"], ["permission", "list"], ["permission", "deny", "mac:manual", "collect"], ["permission", "revoke", "mac:manual", "collect"],
+          ["erase", "rules"], ["erase", "recover", "--execute"], ["erase", "range", "--from", "2025-12-01", "--to", "2025-12-02", "--execute"]]
+
+
+@pytest.mark.parametrize("text, allowed", [(None, ISSUES + CLOSES), (COLD, CLOSES), (REHEARSAL, []), (f"{COLD}\n{REHEARSAL}", [])], ids=["unmarked", "cold", "rehearsal", "both"])
+def test_a_quarantined_database_opens_for_no_command_that_could_expose_it(marked, capsys, text, allowed):
+    for argv in ISSUES + CLOSES:
+        conns = marked(text)
+        if argv in allowed:
+            with pytest.raises(Opened):
+                cli.main(argv)
+            continue
+        assert cli.main(argv) == 1, argv
+        out, err = capsys.readouterr()
+        assert not out and len(err.splitlines()) == 1 and "什么都没动" in err
+        assert [c.ran for c in conns] == [[db._COMMENT]] and conns[0].closed, argv       # it was asked for the mark, and nothing else
+
+
+@pytest.mark.parametrize("text", [COLD, REHEARSAL])
+def test_neither_service_starts_on_a_quarantined_database(marked, tmp_path, text):
+    connections = marked(text)
+    with pytest.raises(Quarantined):
+        api.create_app(Settings(dsn=LIVE, blob_dir=str(tmp_path)))
+    sent = []
+    async def receive():
+        return {"type": "lifespan.startup"}
+    async def send(message):
+        sent.append(message["type"])
+    entrance = server.Entrance(Settings(dsn=LIVE, secretary_dir=str(tmp_path / "secretary"), pair_socket=str(tmp_path / "pair.sock")))
+    asyncio.run(entrance({"type": "lifespan"}, receive, send))
+    assert sent == ["lifespan.startup.failed"] and not (tmp_path / "secretary").exists() and not (tmp_path / "pair.sock").exists()
+    assert all(conn.closed for conn in connections)
+
+
+@pytest.mark.parametrize("cold", [False, True])
+def test_every_later_connection_of_a_pool_is_asked_too(monkeypatch, cold):
+    """The database was not up yet, or another one took its name while the service was running."""
+    pools = []
+    def down(*_, **__):
+        raise psycopg.OperationalError
+    monkeypatch.setattr(psycopg, "connect", down)
+    monkeypatch.setattr(db, "ConnectionPool", lambda *_, configure, **__: pools.append(configure) or SimpleNamespace(open=lambda **_: None))
+    db.make_pool(LIVE, cold=cold)
+    configure, = pools
+    for text, let_in in ((None, True), (COLD, cold), (REHEARSAL, False)):
+        conn = Answers({"text": text})
+        if let_in:
+            configure(conn)
+        else:
+            with pytest.raises(Quarantined):
+                configure(conn)
+        assert conn.closed is not let_in
+
+
+@pytest.mark.parametrize("mark, do, was, recorded", [
+    (COLD, "revoke", "deny", False), (COLD, "revoke", "allow", True), (COLD, "revoke", "revoke", True), (COLD, "revoke", None, True), (COLD, "deny", "allow", True), (None, "revoke", "deny", True),
+])
+def test_no_denial_is_withdrawn_before_the_recovery_is_reconciled(monkeypatch, capsys, mark, do, was, recorded):
+    """It may overrule an approval that would be in force again."""
+    key, done = ("*", "access", "*"), []
+    monkeypatch.setattr(authorization, "load", lambda _: authorization.Rules(None, {key: (was, None)} if was else {}))
+    monkeypatch.setattr(authorization, "decide", lambda _, *decision: done.append(decision))
+    conn = Answers({"text": mark})
+    conn.transaction = nullcontext
+    args = SimpleNamespace(do=do, source=key[0], activity=key[1], party=key[2])
+    if recorded:
+        assert cli.permission(args, conn) == 0 and done == [(*key, do, None)]
+    else:
+        with pytest.raises(ValueError, match="不能撤回一条拒绝"):
+            cli.permission(args, conn)
+        assert not done and not capsys.readouterr().out
+
+
+def test_the_rehearsal_itself_upgrades_only_its_own_kind(marked):
     scratch = rehearsal.PostgresScratch(GOOD, live_dsn=LIVE)
-    monkeypatch.setattr(scratch, "_open", lambda: nullcontext(table))
-    monkeypatch.setattr(rehearsal, "make_pool", lambda *_, **__: SimpleNamespace(close=lambda: closed.append(True)))
-    monkeypatch.setattr(rehearsal, "run_all", lambda pool, ctx, projectors: run(table, projectors))
-    fill = desk.scratch.rebuild
-    desk.scratch.rebuild = lambda store: (fill(store), scratch.rebuild(store))[1]       # the searches find everything, as in an old index
-    report = desk.rehearse()
-    assert found(report) == {("INDEX_NOT_REBUILT", f"projection:{name}") for name in behind}, report
-    assert report.state == ("mismatched" if behind else "matched") and report.decisions_closed and closed == [True]
-    quarantined(desk, report)
+    marked(REHEARSAL)
+    with pytest.raises(Opened):
+        scratch.migrate()
+    conns = marked(COLD)
+    with pytest.raises(Quarantined):
+        scratch.migrate()
+    assert [c.ran for c in conns] == [[db._COMMENT]]
 
 
 # ───────────── The Command ─────────────

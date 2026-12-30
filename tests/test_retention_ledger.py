@@ -12,11 +12,9 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from conftest import email_record
 from late import Job, settled
-from test_collector_contract import decide
 from test_coverage import KIND, OTHER, SOURCE, H, T, at, said, span
-from test_coverage_ledger import attached, reader, state, visit
+from test_coverage_ledger import attached, reader, seed, state, visit
 from testdb import CLOUD, DSN, LAN
 
 from local_helper import auth, authorization, cli, coverage, erase, retention
@@ -24,6 +22,28 @@ from local_helper.authorization import ACCESS, ALLOW, ANALYZE, ANY, COLLECT, HER
 from local_helper.blobstore import blob_key
 from local_helper.config import Settings
 from local_helper.erase import Scope
+
+
+def decide(env, source, activity, party, effect):
+    with env.pool.connection() as conn:
+        authorization.decide(conn, source, activity, party, effect)
+
+
+def email_record(_writer, raw: bytes):
+    digest = sha(raw)
+    return (item("email", digest, (raw, "original"), source="mail:test"),
+            {digest: (raw, "message/rfc822")})
+
+
+def seed_old_indexes(env):
+    """Only archived legacy rows, without calling any projector or model."""
+    with env.pool.connection() as conn:
+        conn.execute("INSERT INTO search_docs (source_id, kind, ext_id, seg, record_seq, t_event, body, tokens)"
+                     " SELECT source_id, kind, ext_id, 0, seq, t_event, 'synthetic', ''::tsvector FROM records"
+                     " WHERE NOT gone AND (source_id = 'mail:test' OR payload ? 'text') ORDER BY t_captured DESC, seq DESC ON CONFLICT DO NOTHING")
+        conn.execute("INSERT INTO chunks (source_id, kind, ext_id, record_seq, ordinal, t_event, text, text_sha256, space)"
+                     " SELECT source_id, kind, ext_id, record_seq, 0, t_event, 'synthetic', repeat('a', 64), 'legacy' FROM search_docs"
+                     " WHERE NOT EXISTS (SELECT FROM chunks WHERE chunks.record_seq = search_docs.record_seq)")
 
 
 def ask(env, **over) -> retention.Preview:
@@ -37,7 +57,7 @@ def plain(p: retention.Preview) -> dict:
 
 
 def deliver(env, *records: dict, files: tuple[bytes, ...] = ()) -> None:
-    env.w.upload(list(records), {sha(f): (f, "text/plain") for f in files})
+    seed(env, *records, blobs={sha(f): (f, "text/plain") for f in files})
 
 
 def sha(raw: bytes) -> str:
@@ -94,9 +114,9 @@ def test_a_shared_file_is_stored_once(env):
 def test_what_is_held_of_the_original(env):
     """A letter whose file is gone leaves its words in the index. Another one, never indexed, leaves nothing."""
     (first, one), (second, two) = (email_record(env.w, raw) for raw in (b"Subject: a\n\nsynthetic blue folder", b"Subject: b\n\nsynthetic red folder"))
-    env.w.upload([first], one)
-    env.project()
-    env.w.upload([second], two)
+    seed(env, first, blobs=one)
+    seed_old_indexes(env)
+    seed(env, second, blobs=two)
     note, kept, frame = b"attachment", b"kept", b"frame"
     deliver(env, attached("a", SOURCE, sha(note), sha(kept)), visit("b"), attached("gone", SOURCE, sha(note), gone=True), of_kind("screen.frame", "f", "mac:screen", sha(frame)),
             files=(note, kept, frame))
@@ -128,7 +148,7 @@ def test_an_item_that_is_a_file_needs_that_file(env, kind):
             item(kind, "earlier", here), item(kind, "here", here), item(kind, "here, once more"), item(kind, "here, without the other", here, gone),
             item(kind, "deleted there", hour=-1, gone=True), files=(raw, other, lost))
     deliver(env, item(kind, "earlier", **later), item(kind, "here, once more", here, **later), files=(raw,))
-    env.project()
+    seed_old_indexes(env)
     path(env, lost).unlink()
     p = ask(env)
     assert usage(p, SOURCE, kind).originals == retention.Originals(present=2, partial=1, derived_only=2, missing=3)
@@ -172,7 +192,7 @@ def test_what_stands_in_place_of_a_file_is_not_the_file(env, tmp_path, kind):
 def test_what_is_stated_is_about_the_streams_of_one_kind(env, lost, loss):
     """One source, two streams: the frames can be read, the recordings cannot. A loss without a number that holds is not a loss that was stated."""
     source, reach = "mac:screen", dict(reach_ms=T - 5 * H)
-    env.w.upload([of_kind("screen.frame", "f", source), of_kind("screen.layout", "l", source)], None, cursors={source: {
+    seed(env, of_kind("screen.frame", "f", source), of_kind("screen.layout", "l", source), cursors={source: {
         "frames": {"id": 1, "observed": said(kind="screen.frame", **reach)},
         "videos": {"id": 1, "observed": said(kind="screen.video", result="failed", read_ms=None, **reach), "lost": lost}}})
     got = {u.kind: (u.again.state, u.again.since, u.again.loss_stated) for u in ask(env, source=source).usage}
@@ -260,13 +280,13 @@ def test_nothing_shows_that_a_hidden_source_exists(env):
     """The same file, more records, its own statement, its own rows in the index. The preview is the same as before it arrived."""
     media, secret = b"m" * 5000, b"secret"
     state(env, records=[attached("a", SOURCE, sha(media), hour=-30)], blobs={sha(media): (media, "text/plain")})
-    env.project()
+    seed_old_indexes(env)
     for s in (OTHER, "mac:never-seen"):
         decide(env, s, ACCESS, reader(env), REVOKE)
     asked = [{}, dict(keep=[at(-10), at(5)]), dict(source=SOURCE, keep=[at(5)]), dict(start=at(-40), end=at(-20)), dict(kinds=["example.none"])]
     alone = [plain(ask(env, **q)) for q in asked]
     deliver(env, *(attached(f"h{n}", OTHER, sha(media), sha(secret), hour=-30) for n in range(4)), files=(media, secret))
-    env.project()
+    seed_old_indexes(env)
     assert [plain(ask(env, **q)) for q in asked] == alone
     refused = []
     for s in (OTHER, "mac:never-seen"):
@@ -285,7 +305,7 @@ def test_nothing_shows_that_a_hidden_source_exists(env):
 
 def test_what_models_wrote_needs_the_permission_to_analyze(env):
     deliver(env, visit("a"))
-    env.project()
+    seed_old_indexes(env)
     got = {d.name: d for d in ask(env).derived}
     assert got.keys() == {*retention.DERIVED, *retention.BY_MODEL}
     assert got["search_docs"].rows == env.scalar("SELECT count(*) FROM search_docs") and got["screen_summaries"].rows == 0
@@ -320,7 +340,7 @@ def test_a_batch_that_arrives_meanwhile_is_in_no_number(env, monkeypatch):
 
 @pytest.mark.parametrize("then", [
     lambda env: decide(env, SOURCE, ACCESS, reader(env), REVOKE), withdraw_analysis,
-    lambda env: erase.execute(env.pool, env.ctx.blobs, Scope(at(-31), at(-29), source=OTHER), by="test", screenpipe=None),
+    lambda env: erase.execute(env.pool, env.ctx.blobs, Scope(at(-31), at(-29), source=OTHER), by="test"),
 ], ids=["access withdrawn", "analysis withdrawn", "erased"])
 def test_a_change_meanwhile_withholds_the_preview(env, monkeypatch, then):
     deliver(env, visit("a"), visit("x", -30, source=OTHER))
@@ -335,7 +355,7 @@ def test_a_change_meanwhile_withholds_the_preview(env, monkeypatch, then):
 def test_analysis_that_is_withdrawn_in_part_withholds_nothing(env, monkeypatch, left):
     """What models wrote may be read while a model at any destination may still work on the source (authorization.Rules.analyzed)."""
     deliver(env, visit("a"), visit("x", source=OTHER))
-    env.project()
+    seed_old_indexes(env)
     control = plain(ask(env))
     assert {d["name"]: d["rows"] for d in control["derived"]}["chunks"] == env.scalar("SELECT count(*) FROM chunks") > 0
     between(env, monkeypatch, lambda: withdraw_analysis(env, left))
@@ -441,7 +461,12 @@ def for_an_hour(env, source: str, activity: str) -> None:
     approved = parties(env, activity)
     with env.pool.connection() as conn:
         for party in approved:
-            authorization.decide(conn, source, activity, party, ALLOW, authorization.load(conn).at + timedelta(hours=1))
+            expires = authorization.load(conn).at + timedelta(hours=1)
+            if activity == ANALYZE:  # 只模拟旧库尚未到期的决定。5.5 不再签发。
+                conn.execute("INSERT INTO permissions (source, activity, party, effect, expires) VALUES (%s, %s, %s, 'allow', %s)",
+                             (source, activity, party, expires))
+            else:
+                authorization.decide(conn, source, activity, party, ALLOW, expires)
 
 
 def time_passes(monkeypatch) -> None:
@@ -460,7 +485,7 @@ def test_an_approval_that_runs_out_meanwhile_withholds_what_rests_on_it(env, mon
     raw = b"synthetic"
     deliver(env, *(attached("a", s, sha(raw), hour=-30) for s in (OTHER, HIDDEN)), files=(raw,))
     state(env, records=[attached("a", SOURCE, sha(raw), hour=-30)], blobs={sha(raw): (raw, "text/plain")}, reach_ms=said()["tried_ms"] - 5 * 3_600_000)
-    env.project()
+    seed_old_indexes(env)
     decide(env, HIDDEN, ACCESS, reader(env), REVOKE)
     for_an_hour(env, source, activity)
     about = dict(source=SOURCE, keep=[at(5)])

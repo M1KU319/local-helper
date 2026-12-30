@@ -35,10 +35,10 @@ struct LinkTests {
     /// 存着的时差错了、两边的钟都对：hello 自己改回来。
     @Test func aWrongOffsetHeals() async throws {
         let c = try await paired(offset: 300_000)
-        await #expect(throws: SecretaryError.clockSkew) { try await c.sync(after: "0", limit: 1, wait: 0) }
+        await #expect(throws: SecretaryError.clockSkew) { try await c.upload([record(1)]) }
         _ = try await c.hello(mac)
         #expect(try abs(offset) < 1000)
-        _ = try await c.sync(after: "0", limit: 1, wait: 0)
+        _ = try await c.upload([record(1)])
     }
 
     /// 这台设备的钟真的差得多：只再试一次，还是说时间不对，存着的不动。没有时差可改的不再试。
@@ -70,13 +70,6 @@ struct LinkTests {
         #expect(try abs(offset - 30_000) < 1000)
     }
 
-    /// 按下发送的时刻折成 Mac 的时间再送。
-    @Test func writtenIsInTheMacsTime() async throws {
-        let c = try await paired(offset: 20_000)
-        _ = try? await collect(c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好", writtenMs: 1_000_000)))
-        let body = gateway.with { $0.envelopes.last!["body"] as! [String: Any] }
-        #expect(body["written_ms"] as? Int == 1_020_000)
-    }
 
     // MARK: 配对和忘掉配对交错
 
@@ -91,20 +84,20 @@ struct LinkTests {
         hold.open()
         await #expect(throws: SecretaryError.notPaired) { try await late.value }
         #expect(try store.load() == nil)
-        #expect(try await c.paired == false)
+        #expect(try await c.deviceID == nil)
     }
 
     // MARK: 取消
 
     /// 自己取消的（退到后台、忘掉配对）说取消了，不说断线。
-    @Test func aCancelledSyncSaysCancelled() async throws {
+    @Test func aCancelledUploadSaysCancelled() async throws {
         let c = try await paired()
         let hold = Hold()
         gateway.with { $0.hold = hold }
-        let sync = Task { try await c.sync(after: "0", limit: 10, wait: 0) }
+        let upload = Task { try await c.upload([record(1)]) }
         try await hold.arrived()
-        sync.cancel()
-        await #expect(throws: CancellationError.self) { _ = try await sync.value }
+        upload.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await upload.value }
         hold.open()
     }
 
@@ -114,13 +107,11 @@ struct LinkTests {
     @Test func redirectsAreNotFollowed() async throws {
         let c = try await paired(), other = MockGateway()
         gateway.with { $0.redirect = URL(string: other.url) }
-        await #expect(throws: SecretaryError.macUnreachable) { try await c.sync(after: "0", limit: 10, wait: 0) }
+        await #expect(throws: SecretaryError.macUnreachable) { try await c.upload([record(1)]) }
         await #expect(throws: SecretaryError.macUnreachable) {
             try await c.put(String(repeating: "a", count: 64), BlobChunk(source: "iphone:voice", offset: 0, size: 3, mime: "audio/aac", data: Data("abc".utf8)))
         }
-        await #expect(throws: SecretaryError.macUnreachable) {
-            try await collect(c.send(SendRequest(conversationID: "c1", messageID: "q1", text: "你好")))
-        }
+        await #expect(throws: SecretaryError.macUnreachable) { try await c.hello(mac) }
         #expect(other.with { $0.headers.count } == 0)
     }
 
@@ -128,14 +119,14 @@ struct LinkTests {
     @Test func anotherKindOfAnswerIsNotRead() async throws {
         let c = try await paired()
         gateway.with { $0.contentType = "text/html" }
-        await #expect(throws: SecretaryError.badResponse) { try await c.sync(after: "0", limit: 10, wait: 0) }
+        await #expect(throws: SecretaryError.badResponse) { try await c.upload([record(1)]) }
     }
 
     /// 外层 400 的正文没完没了：读够 4096 字节就不等了。
     @Test(.timeLimit(.minutes(1))) func anEndlessErrorIsCutShort() async throws {
         let c = try await paired()
         gateway.with { $0.forcedOuter = (400, Data(repeating: 0x20, count: 100_000)); $0.neverEnds = true }
-        await #expect(throws: SecretaryError.undecryptable) { try await c.sync(after: "0", limit: 10, wait: 0) }
+        await #expect(throws: SecretaryError.undecryptable) { try await c.upload([record(1)]) }
     }
 
     /// 数着给了几个字节的流。

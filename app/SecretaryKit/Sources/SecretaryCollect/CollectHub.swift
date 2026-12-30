@@ -5,41 +5,33 @@ import SecretaryCore
 import UIKit
 #endif
 
-/// 界面和系统事件接到采集上的一层：什么时候读、什么时候送，界面上显示什么。
+/// 界面和系统事件接到 `Collector` 上的一层：什么时候送，界面上显示什么。
 ///
-/// 什么时候读、送：App 启动和回到前台；定位满一块、有新到访；健康库有变化（系统在后台叫醒）；
-/// 系统的后台任务（iPhone 上见 `CollectHub+iOS.swift`）。
+/// 什么时候送：App 启动和回到前台；写了一条、录完一条；有新到访；系统的后台任务（iPhone 上见 `CollectHub+iOS.swift`）。
+/// 启动、连上 Mac、配好对、后台任务里送完一轮，再问一遍送过的有没有在 Mac 上彻底删了（`sync`）。
 @MainActor
 @Observable
 public final class CollectHub {
     public private(set) var status = CollectStatus.empty
-    /// 录音页最近一次取文字出的错（连不上之类）；取成了清掉。
-    public private(set) var textError: String?
 
-    /// 录音页上说的一句：还有没传上去的、取不到文字，并成一行，说一个原因（两样都有时说传的那个）。
-    /// 没配对时不说（每一行写着“配对以后才传”）。
+    /// 录音页上说的一句：还有没传上去的，是什么原因。没配对时不说（每一行写着“配对以后才传”）。
     public var voiceProblem: String? {
-        guard status.paired else { return nil }
-        let upload = status.memos.contains(where: \.waiting) ? status.uploadError : nil
-        switch (upload, textError) {
-        case let (upload?, _?): return "还没传上去，也取不到转出的文字：\(upload)"
-        case let (upload?, nil): return "还没传上去：\(upload)"
-        case let (nil, text?): return "取不到转出的文字：\(text)"
-        case (nil, nil): return nil
-        }
+        guard status.paired, status.memos.contains(where: \.waiting), let why = status.uploadError else { return nil }
+        return "还没传上去：\(why)"
     }
+
+    /// 手写页上说的一句，同上。
+    public var notesProblem: String? {
+        guard status.paired, status.notes.contains(where: { $0.state == .pending && $0.deleting != true }), let why = status.uploadError else { return nil }
+        return "还没送上去：\(why)"
+    }
+
     public let collector: Collector
     /// 录音页的录音器、播放器（只有 iPhone 版用）。
     public let recorder: VoiceRecorder
     public let player: VoicePlayer
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var brokenSeen = false
-    /// 找回录音以前先做完的：把删除通知里还没清完的录音清掉，不然会被当成还没传的找回来（`Launch.connect`）。
-    @ObservationIgnored public var beforeRecovery: () async -> Void = {}
-    /// 启动时再做的事（iPhone 上：盯健康库和日历的变化）。
-    @ObservationIgnored var onStart: (CollectHub) -> Void = { _ in }
-    /// 点了“允许”、系统的框答完以后再做的事（iPhone 上：健康库的后台叫醒要有了权限再登记一遍）。
-    @ObservationIgnored var onAsked: (CollectHub, CollectCategory) -> Void = { _, _ in }
 
     public init(collector: Collector, recorder: VoiceRecorder = VoiceRecorder(engine: FakeRecorderEngine()),
                 player: VoicePlayer = VoicePlayer(engine: FakePlayerEngine())) {
@@ -50,12 +42,20 @@ public final class CollectHub {
         player.recorder = recorder
     }
 
-    /// 打开以后调一次（在 App 的 `init` 里；那时打不开的，之后打开了再调）。先找回上次没收尾的录音。
+    /// Mac 版：只有手写的，不记到访、不录音。
+    public static func mac(root: URL, uploader: any BatchUploader) throws -> CollectHub {
+        CollectHub(collector: try Collector(root: root, sources: .init(), uploader: uploader, platform: .mac))
+    }
+
+    /// 打开以后调一次（在 App 的 `init` 里；那时打不开的，之后打开了再调）。先把上次做到一半的做完、找回没收尾的录音。
     public func start() {
-        onStart(self)
         listen()
         Task {
-            await beforeRecovery()
+            do {
+                try await collector.recoverNotes()
+            } catch {
+                print("手写的没理完，下次打开再理：\(CollectError.message(error))")
+            }
             do {
                 let recovered = try await collector.recoverVoice()
                 let problems = [("段上次的录音没能找回", recovered.failed), ("段要删的录音还是没删完，下次打开 App 接着删", recovered.undeleted)]
@@ -68,11 +68,16 @@ public final class CollectHub {
         }
     }
 
-    /// 读一遍四类，再送一遍。位置有了权限就开始收（用户可能刚在系统设置里改过）。
+    /// 照开关开始记到访（用户可能刚在系统设置里改过权限），再送一遍、问一遍。
     public func run() async {
-        await collector.sources.location?.start()
-        await collector.collectAll()
-        await collector.upload()
+        await collector.followSwitch()
+        await sync()
+    }
+
+    /// 送一轮，再问一遍送过的有没有在 Mac 上彻底删了。先送：问不问得成，都不挡着送。
+    public func sync() async {
+        await upload()
+        await collector.checkErased()
         await refresh()
     }
 
@@ -82,15 +87,16 @@ public final class CollectHub {
         await refresh()
     }
 
-    /// `auth: false`：权限不再问一遍（录音页每秒刷新，不用每次问健康库）。
-    public func refresh(auth: Bool = true) async {
-        var now = await collector.status(knownAuth: auth ? nil : status.categories.mapValues(\.auth))
+    public func refresh() async {
+        var now = await collector.status()
         now.memos.removeAll { collector.gone.contains($0.id) }
         if brokenSeen { now.broken = [] }
         status = now
+        // 正在放的那条在 Mac 上删过：文件没了，停下。
+        if let playing = player.playing, collector.gone.contains(playing) { player.stop() }
     }
 
-    /// 坏了的文件说过了，他点了“好”。
+    /// 坏了的文件说过了，你点了“好”。
     public func dismissBroken() {
         brokenSeen = true
         status.broken = []
@@ -98,7 +104,70 @@ public final class CollectHub {
             do {
                 try await collector.dismissBroken()
             } catch {
-                print("存不进采集的状态：\(error.localizedDescription)")      // 下次打开再说一遍
+                print("存不进状态：\(error.localizedDescription)")      // 下次打开再说一遍
+            }
+        }
+    }
+
+    // MARK: - 手写
+
+    /// 写一条记录。返回了就是存在这台设备上了；送另外叫，不用等它。
+    public func addNote(_ text: String, ref: String? = nil) async throws {
+        try await collector.addNote(text, ref: ref)
+        await refresh()
+        Task { await uploadInBackground() }
+    }
+
+    /// 更正以前的一条记录：另写一条，原来的不动。
+    public func addCorrection(_ text: String, of target: String) async throws {
+        try await collector.addCorrection(text, of: target)
+        await refresh()
+        Task { await uploadInBackground() }
+    }
+
+    /// 删一条手写的（`Collector.deleteNote`）：只动这台设备上的。`shown`：确认框照它写的。
+    /// 返回一份新的：框开着的时候变了，什么都没删，拿它再问一遍。
+    public func deleteNote(_ shown: NoteRemoval) async throws -> NoteRemoval? {
+        let result: Result<NoteRemoval?, any Error>
+        do { result = .success(try await collector.deleteNote(shown)) } catch { result = .failure(error) }
+        await refresh()
+        return try result.get()
+    }
+
+    /// 你点了删掉坏的那份手写清单（`Collector.dropBrokenNotes`）。
+    public func dropBrokenNotes() async throws {
+        let result: Result<Void, any Error>
+        do { result = .success(try await collector.dropBrokenNotes()) } catch { result = .failure(error) }
+        await refresh()
+        try result.get()
+    }
+
+    /// 同上，录音的清单（`Collector.dropBrokenMemos`）。
+    public func dropBrokenMemos() async throws {
+        let result: Result<Void, any Error>
+        do { result = .success(try await collector.dropBrokenMemos()) } catch { result = .failure(error) }
+        await refresh()
+        try result.get()
+    }
+
+    // MARK: - 到访
+
+    /// 打开、关上到访。打开时弹系统的权限框。
+    public func setVisits(_ on: Bool) async throws {
+        let result: Result<Void, any Error>
+        do { result = .success(try await collector.setVisits(on)) } catch { result = .failure(error) }
+        await refresh()
+        try result.get()
+    }
+
+    /// 收系统推来的到访：来一个写一个，不等上一次送完（送得慢的时候，后来的只在内存里，App 一被杀就没了）。
+    /// 写好了另起一个去送（在后台时向系统多要一点时间）；已经在送的，那一趟会把后写进发件箱的也带上。
+    func listen() {
+        guard let location = collector.sources.location, listening == nil else { return }
+        listening = Task {
+            for await visit in location.events {
+                guard await collector.record(visit) else { continue }
+                Task { await uploadInBackground() }
             }
         }
     }
@@ -120,32 +189,6 @@ public final class CollectHub {
         await refresh()
     }
 
-    /// 录音页取转出的文字（接口 3.8）：`opening` 页刚打开；不然是页开着时每 15 秒一次。
-    public func fetchTexts(opening: Bool) async {
-        do {
-            try await collector.fetchTexts(opening: opening)
-            textError = nil
-        } catch {
-            textError = SecretaryError.message(error)
-        }
-        await refresh(auth: false)
-    }
-
-    /// 在 Mac 上彻底删了这些备忘（同步里的删除通知）：录音页那一行、录音文件和缓存的文字删掉，正在放的停下。
-    /// 没删干净就说一句、抛错：编号由调的人留着，下次再来。
-    public func eraseMemos(_ ids: [String]) async throws {
-        var failure: (any Error)?
-        do {
-            try await collector.eraseMemos(ids)
-        } catch {
-            recorder.report("在 Mac 上删掉的录音，手机上没删干净，下次接着删：\(CollectError.message(error))")
-            failure = error
-        }
-        if let playing = player.playing, ids.contains(playing) { player.stop() }
-        await refresh(auth: false)
-        if let failure { throw failure }
-    }
-
     /// 能放的录音文件：还没传走的才有；录音器不闲着时不给（放会把录音的会话换掉，正在录的那段就坏了）。
     public func playable(_ id: String) async -> URL? {
         guard recorder.phase == .idle else { return nil }
@@ -163,34 +206,15 @@ public final class CollectHub {
     }
 
     /// 删一条录音（`Collector.deleteVoiceMemo`）。`shown`：点开确认框那一刻的样子。正在放的就先停掉；要告诉 Mac 的马上送。
-    /// 返回 true：框开着的时候已经传到 Mac 了，也一起去掉了。
+    /// 返回 true：框开着的时候已经传到 Mac 了，手机上的删了，告诉 Mac 的那一条在送（界面说一句 `VoiceMemo.retiredText`）。
     @discardableResult
     public func deleteMemo(_ shown: VoiceMemo) async throws -> Bool {
         if player.playing == shown.id { player.stop() }
         let result: Result<Bool, any Error>
         do { result = .success(try await collector.deleteVoiceMemo(shown)) } catch { result = .failure(error) }
-        await refresh(auth: false)
+        await refresh()
         if !shown.rowOnly { Task { await upload() } }
         return try result.get()
-    }
-
-    /// 点“允许”：弹系统的权限框，答完接着读。
-    public func request(_ category: CollectCategory) async throws {
-        try await collector.request(category)
-        onAsked(self, category)
-        await run()
-    }
-
-    /// 收系统推来的位置：来一个写一个，不等上一次送完（送得慢的时候，后来的只在内存里，App 一被杀就没了）。
-    /// 满一块、有到访就另起一个去送（在后台时向系统多要一点时间）；已经在送的，那一趟会把后写进发件箱的也带上。
-    func listen() {
-        guard let location = collector.sources.location, listening == nil else { return }
-        listening = Task {
-            for await event in location.events {
-                guard await collector.record(event) else { continue }
-                Task { await uploadInBackground() }
-            }
-        }
     }
 
     /// 马上（同步地）向系统要后台时间，做完调返回的那个。录音停下时用：不然停下以后 App 可能马上被挂起，

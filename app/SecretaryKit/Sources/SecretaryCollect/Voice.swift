@@ -5,7 +5,7 @@ import SecretaryCore
 import Synchronization
 
 /// 一条口述备忘（录音页录的）。录音文件先传到 Mac，再送一条 `voice.memo` 记录（docs/protocol.md 第 4 节）；
-/// Mac 收下记录才删手机上的文件，清单里留一行。
+/// Mac 收下记录才删手机上的文件，清单里留一行。旧版的清单里还存着转出的文字：读的时候跳过，下次存就没了。
 public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     public enum State: String, Codable, Sendable {
         /// 还没被 Mac 收下：可以放、可以删。
@@ -47,8 +47,7 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
     public var problem: String?
     /// 被打断后自动接着录的：接的是哪一条（上一条的编号）。
     public var continues: String?
-    /// Mac 上转出的文字：最后一次问 `POST /v1/memos` 的回答（接口 3.8），和清单存在一起。还没问过为 nil。
-    public var text: MemoText?
+
     /// 引用它的记录送出去过（回答可能丢了，Mac 可能已经收下）：手机上删掉时要送一条 `gone`。
     public var attempted = false
     /// 指纹对不上，从头重传过一次。
@@ -110,27 +109,24 @@ public struct VoiceMemo: Codable, Sendable, Hashable, Identifiable {
         return (marks + [state]).joined(separator: " · ")
     }
 
-    /// 列表里文字那一行：转好了是文字（列表里显示两三行），等着、没转成说一句；别的（没问过、手机上删了、不认识）不显示。
-    public var textPreview: String? {
-        switch text?.status {
-        case .waiting: "等着转成文字"
-        case .done: text?.text?.isEmpty == false ? text!.text! : "录音里没听到说话"
-        case .failed: "没转成文字"
-        case .gone, .erased, .unknown, nil: nil
-        }
-    }
-
     /// 删除确认框里的话：和删的时候实际做的一致（`Collector.deleteVoiceMemo`）。
     public var deletingText: String {
         guard deleting != true else { return "上次没删完，接着删。" }
         return switch state {
         case .uploaded: "这里删的只是列表里这一行。Mac 上的录音还在，要彻底删在 Mac 上做。"
-        case .pending where attempted:
-            "删了就不再传。这段的记录可能已经到了 Mac：会告诉 Mac 手机上删了，要彻底删在 Mac 上做。Mac 上传到一半的文件一天后自己清掉。"
-        case .pending: "删了就不再传，手机上的也没了。Mac 上传到一半的文件一天后自己清掉。"
-        case .quarantined: "删了就不再传，手机上的也没了。"
+        case .pending where attempted: "删了就不再传，手机上的也没了。这段可能已经到了 Mac：\(Self.retiring)Mac 上传到一半的文件一天后自己清掉。"
+        case .pending: "删了就不再传，手机上的也没了。"
+        case .quarantined where attempted: "Mac 没有收这段。删了就不再传，手机上的也没了。以前送的可能到过 Mac：\(Self.retiring)"
+        case .quarantined: "Mac 没有收这段。删了就不再传，手机上的也没了。"
         }
     }
+
+    /// 告诉 Mac“手机上删了”（记录里的 `gone`）能做到什么：只是不再列出来，不是彻底删。
+    static let retiring = "会告诉 Mac 手机上删了，Mac 就不再列出它；到了 Mac 的原件还在，要彻底删在 Mac 上做。重新配对以前送的，Mac 不认这句话。"
+
+    /// 确认框开着的时候这段传到了 Mac，照框里写的删了以后说的一句（`Collector.deleteVoiceMemo` 返回 true）。
+    public static let retiredText = "这段刚才已经传到 Mac 了。手机上的删了；“手机上删了”这句话在发件箱里，送到以后 Mac 就不再列出它。"
+        + "原件还在 Mac 上，要彻底删在 Mac 上做。"
 
     /// “41 KB”“2.4 MB”。
     public static func bytes(_ n: Int) -> String {
@@ -203,8 +199,8 @@ public struct VoiceStore: Sendable {
         return Double(file.length) / file.fileFormat.sampleRate
     }
 
-    /// 坏了放在一边的那份清单里有转出的文字：删录音时一起扔掉。
-    func dropBroken() throws { try JSONFile.remove([JSONFile.broken(listURL)]) }
+    /// 坏了放在一边的那份清单里有录音的编号，旧版的还有转出的文字：删录音时一起扔掉。录音文件不在里面，别的录音不受影响。
+    func dropBroken() throws { try JSONFile.remove(JSONFile.brokenCopies(listURL)) }
 
     func save(_ memos: [VoiceMemo]) throws {
         try JSONEncoder().encode(memos).write(to: listURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

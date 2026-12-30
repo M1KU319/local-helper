@@ -1,5 +1,5 @@
 # 秘书 App 的 Xcode 工程。生成：xcodegen generate（工程文件不进 git）。
-# 界面和逻辑都在 SecretaryKit 里；这里只有 iPhone、通知扩展、Mac 三个很薄的入口。
+# 界面和逻辑都在 SecretaryKit 里；这里只有 iPhone、Mac 两个很薄的入口。
 name: Secretary
 options:
   developmentLanguage: zh-Hans
@@ -36,7 +36,6 @@ targets:
         product: SecretaryUI
       - package: SecretaryKit
         product: SecretaryCollect
-      - target: Secretary-NotificationService
     settings:
       base:
         PRODUCT_NAME: Secretary
@@ -46,43 +45,19 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSCameraUsageDescription: 扫描 Mac 上显示的配对二维码。
-        # 采集（设置 → 采集）：系统权限框上的说明。
-        INFOPLIST_KEY_NSHealthShareUsageDescription: 读你的健康数据（步数、心率、睡眠、锻炼等），送到你自己的 Mac 上记下来。发不发给云端的 AI，由你在“发不发云端”里点。
-        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 记下你去过的地方和走过的路，送到你自己的 Mac 上。秘书回答时用到的，名字号码换成代号才发给云端。
-        INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: 锁屏和在后台时也记下你去过的地方和走过的路，送到你自己的 Mac 上。秘书回答时用到的，名字号码换成代号才发给云端。选“始终”才记得全。
-        INFOPLIST_KEY_NSMotionUsageDescription: 记下你什么时候在走路、跑步、骑车、坐车，送到你自己的 Mac 上。秘书回答时用到的，名字号码换成代号才发给云端。
-        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: 读你的日历（以前的和以后的日程），送到你自己的 Mac 上，让秘书知道你的安排。秘书回答时用到的，名字号码换成代号才发给云端。
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: 在“录音”页录口述备忘。录音只送到你自己的 Mac 上，在那里转成文字；传到以后手机上的就删了。
-        # 真机：共享钥匙串组的名字、后台模式；推送、钥匙串组、HealthKit 的 entitlements（要 Team）。
-        # 模拟器：连本机 127.0.0.1 的网络安全设置、后台模式；只带 HealthKit 的 entitlements（不要 Team）。
+        # 系统权限框上的说明。到访的开关默认关着，打开了才问定位。
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 你打开“记到访”以后，记下到了哪里、什么时候到、什么时候走，只送到你自己的 Mac 上。不记路线。
+        INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: 选“始终”，锁屏和没开 App 时系统才会报到访：到了哪里、什么时候到、什么时候走。只送到你自己的 Mac 上，不记路线。
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 在“录音”页录口述备忘。录音只送到你自己的 Mac 上；传到以后手机上的就删了。
+        # 真机：旧的共享钥匙串组的名字、后台模式；钥匙串组的 entitlements（要 Team）。
+        # 模拟器：连本机 127.0.0.1 的网络安全设置、后台模式；不带 entitlements。
         "INFOPLIST_FILE[sdk=iphoneos*]": Config/iOS.plist
         "INFOPLIST_FILE[sdk=iphonesimulator*]": Config/iOS-Simulator.plist
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Config/iOS.entitlements
-        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Config/iOS-Simulator.entitlements
       configs:
         Debug:
           INFOPLIST_KEY_CFBundleDisplayName: $(LH_TEST_NAME)
     scheme: {}
-  Secretary-NotificationService:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: Secretary/NotificationService
-    dependencies:
-      - package: SecretaryKit
-        product: SecretaryLive
-    settings:
-      base:
-        PRODUCT_NAME: SecretaryNotificationService
-        PRODUCT_BUNDLE_IDENTIFIER: $(LH_BUNDLE_ID).notifications
-        TARGETED_DEVICE_FAMILY: "1"
-        INFOPLIST_FILE: Config/NotificationService.plist
-        INFOPLIST_KEY_CFBundleDisplayName: 秘书通知
-        SKIP_INSTALL: YES
-        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Config/NotificationService.entitlements
-      configs:
-        Debug:
-          INFOPLIST_KEY_CFBundleDisplayName: $(LH_TEST_NAME)
   Secretary-macOS:
     type: application
     platform: macOS

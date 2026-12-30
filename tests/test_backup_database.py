@@ -21,12 +21,14 @@ from pathlib import Path
 import psycopg
 import pytest
 import testdb
-from conftest import ms
+from conftest import ms, note
 from psycopg.rows import dict_row
-from test_erase_sealed import put, wipe
+from test_erase_sealed import wipe
 from testdb import DSN
 
 from local_helper import authorization, backup, erase, handfile, ingest
+from local_helper.blobstore import blob_key
+from local_helper.client import UploadError
 
 STOP = "CREATE TRIGGER permissions_append_only BEFORE {when} ON permissions FOR EACH STATEMENT {only} EXECUTE FUNCTION decisions_append_only()"
 DROP = "DROP TRIGGER permissions_append_only ON permissions"
@@ -155,6 +157,25 @@ def test_the_dictionary_is_compared_with_the_mark_of_its_copy(desk):
         assert desk.current() == (True, "bk-4" if n >= 4 else "bk-0")
 
 
+def put(env, raw, *, legacy=False):
+    """Seed a pre-5.5 archive, including the original compressed batch. No 5.5 endpoint can admit these sources. legacy: nor this JSON."""
+    device = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    batch = ingest.parse_batch(raw, 1 << 20, legacy=legacy)
+    enc = erase.Encoder(env.ctx.blobs, outside=False)
+    try:
+        with env.pool.connection() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ingest.LEDGER_LOCK,))
+            result, files, mark = ingest._accept(conn, env.ctx.blobs, device, ingest.sha256_hex(raw), raw, batch,
+                                                datetime.now(timezone.utc), 1 << 20, False, enc)
+        enc.commit()
+        Path(mark).unlink(missing_ok=True)
+        with env.pool.connection() as conn:
+            erase.finish_files(conn, env.ctx.blobs, files)
+        return result
+    finally:
+        enc.close()
+
+
 @pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.zst", ".jsonl.gz"])
 def test_a_rewritten_batch_is_matched_version_by_version(env, monkeypatch, suffix):
     """The queries on real rows, written by ingest and emptied by an erase. test_backup.py has more cases, on a ledger in memory.
@@ -218,7 +239,10 @@ def test_a_rewritten_batch_is_matched_version_by_version(env, monkeypatch, suffi
     # Each later copy of the erased line is an exact repeat, so it has no row of its own either.
     for name, raw in raws.items():
         for data in files.values():
-            env.w.put_blob(data, "video/mp4")      # the file of a blackened video is dropped on arrival, and the next batch may need it again
+            sha = ingest.sha256_hex(data)
+            env.ctx.blobs.put_bytes(blob_key(sha), data)
+            with env.pool.connection() as conn:
+                ingest.register_blob(conn, sha, len(data), "video/mp4")      # the file of a blackened video is dropped on arrival, and the next batch may need it again
         assert put(env, raw)["refused"] == 0
         if name == "cut":
             wipe(env, "2026-12-01T09:00:00", "2026-12-01T10:00:00", source="mac:screen")
@@ -248,6 +272,203 @@ def test_a_rewritten_batch_is_matched_version_by_version(env, monkeypatch, suffi
                 found = problems({sha: pack(*keep)})
                 assert (found.pop(sha) is None) is sound, (name, keep)
                 assert set(found.values()) == {None}, (name, keep)       # the other batches are judged by their own rows
+
+
+def judged(conn, sha: str, archived: bytes) -> str | None:
+    """What a backup finds wrong with these bytes as the archive of this batch, by the record that its own snapshot has of it."""
+    snap = backup.PostgresSnapshotProvider(DSN)._read_snapshot(conn, datetime.now(timezone.utc))
+    (record,) = [b for b in snap.batches if b.batch_sha256 == sha]
+    (_, _, problem, _), = snap.check_batches([record], lambda _: archived)
+    return problem
+
+
+def test_a_batch_sealed_with_repeated_fields_outlives_the_erase_of_a_neighbour(env):
+    """Before 5.5 the last of two equal fields counted, in the header too, and an overwritten text could hold a raw lone surrogate.
+
+    What such a batch keeps after an erase is still proven, byte for byte as it was sealed. No upload of that form is accepted any more.
+    """
+    at = ms("2026-12-01T08:00:00")
+
+    def line(ext_id: str, text: str, event: int = at) -> bytes:
+        return ingest.canonical({"source": "iphone:notes", "kind": "note", "ext_id": ext_id, "t_event_ms": event, "payload": {"text": text}})
+
+    head = b'{"local_helper_batch":1,"created_ms":1,"created_ms":%d}' % at
+    twice = b'{"ext_id":"other","payload":{"text":"\xed\xa0\x80"},' + line("x", "kept")[1:]
+    raw = b"\n".join([head, twice, line("z", "erased", at + 3_600_000)]) + b"\n"
+    sha = ingest.sha256_hex(raw)
+    assert put(env, raw, legacy=True)["new"] == 2
+    assert env.scalar("SELECT t_captured FROM records WHERE ext_id = 'x' AND payload->>'text' = 'kept'") == ingest.ms_to_dt(at)
+
+    with psycopg.connect(DSN, row_factory=dict_row, autocommit=True) as conn:
+        def problem(archived: bytes) -> str | None:
+            with conn.transaction():
+                return judged(conn, sha, archived)
+
+        assert problem(raw) is None
+        wipe(env, "2026-12-01T09:00:00", "2026-12-01T10:00:00", source="iphone:notes")
+        key = env.scalar("SELECT object_key FROM batches WHERE batch_sha256 = %s", sha)
+        assert env.ctx.blobs.get_bytes(key) == head + b"\n" + twice + b"\n"
+        assert problem(head + b"\n" + twice + b"\n") is None
+        for changed in (twice.replace(b'"x"', b'"y"'), twice.replace(b"kept", b"changed"), twice[:-1] + b',"payload":{"text":"changed"}}',
+                        twice.replace(b"kept", b"\xed\xa0\x80")):
+            assert problem(head + b"\n" + changed + b"\n"), changed
+        assert problem(raw)       # the erased line is back
+
+    fine, new, before = b'{"local_helper_batch":1,"created_ms":%d}' % at, json.dumps(note("a", "synthetic")).encode(), env.scalar("SELECT count(*) FROM batches")
+    for sent, bad in ((raw, (1, "同一个对象里有重复字段")), (head + b"\n" + new, (1, "同一个对象里有重复字段")),
+                      (fine + b'\n{"payload":{},' + new[1:], (2, "同一个对象里有重复字段")),
+                      (fine + b'\n{"payload":{"text":"\xed\xa0\x80"},' + new[1:], (2, "不是 UTF-8"))):
+        with pytest.raises(UploadError) as e:
+            env.w.put_batch(sent, compress=False)
+        assert e.value.status == 422 and (e.value.body["bad"][0]["line"], e.value.body["bad"][0]["error"]) == bad
+    assert env.scalar("SELECT count(*) FROM batches") == before
+    assert env.w.put_batch(fine + b"\n" + new, compress=False)["status"] == "stored"
+
+
+AT = ms("2026-12-01T08:00:00")
+PLAIN = b'{"local_helper_batch":1,"created_ms":%d}\n' % AT
+TWICE = b'{"local_helper_batch":1,"created_ms":1,"created_ms":%d}\n' % AT      # the first time is overwritten
+
+
+def old_line(ext_id: str, hour: int = 0, hidden: bytes = b"") -> bytes:
+    """A note, so many hours after 08:00. hidden: the text of a first payload, which the second one overwrites."""
+    line = ingest.canonical({"source": "iphone:notes", "kind": "note", "ext_id": ext_id, "t_event_ms": AT + hour * 3_600_000, "payload": {"text": f"synthetic {ext_id}"}})
+    return (b'{"payload":{"text":"' + hidden + b'"},' + line[1:] if hidden else line) + b"\n"
+
+
+class Sealed:
+    """One batch of the archive: its bytes on disk, its receipt, and what a backup says about it."""
+
+    def __init__(self, env, head: bytes, *lines: bytes, suffix: str = ".jsonl"):
+        raw = ingest._compress(head + b"".join(lines), suffix)
+        self.env, self.suffix, self.sha = env, suffix, ingest.sha256_hex(raw)
+        assert put(env, raw, legacy=True)["new"] == len(lines)
+        self.key = env.scalar("SELECT object_key FROM batches WHERE batch_sha256 = %s", self.sha)
+
+    @property
+    def receipt(self) -> dict:
+        return self.env.scalar("SELECT receipt FROM batches WHERE batch_sha256 = %s", self.sha)
+
+    def raw(self) -> bytes:
+        return self.env.ctx.blobs.get_bytes(self.key)
+
+    def text(self) -> bytes:
+        return ingest._decompress(self.raw(), None)[0]
+
+    def change(self, old: bytes, new: bytes) -> None:
+        text = self.text()
+        assert text.count(old) == 1
+        self.env.ctx.blobs.put_bytes(self.key, ingest._compress(text.replace(old, new), self.suffix))
+
+    def problem(self, text: bytes | None = None) -> str | None:
+        """Of the file as it is, or if this were its content."""
+        with psycopg.connect(DSN, row_factory=dict_row) as conn:
+            return judged(conn, self.sha, self.raw() if text is None else ingest._compress(text, self.suffix))
+
+
+def erase_hour(env, hour: int) -> None:
+    wipe(env, f"2026-12-01T{8 + hour:02}:00:00", f"2026-12-01T{9 + hour:02}:00:00", source="iphone:notes")
+
+
+@pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.zst", ".jsonl.gz"])
+def test_an_overwritten_value_is_accepted_only_as_the_last_erase_left_it(env, suffix):
+    """The ledger never held an overwritten value, so only the hash of the bytes can show that nobody changed it. That goes for the header
+    when no record is left, too. Each erase vouches for its own result, and the receipt says otherwise what it always said."""
+    kept, later, gone = old_line("x", hidden=b"first"), old_line("y", 2), old_line("z", 1)
+    batch = Sealed(env, TWICE, kept, later, gone, suffix=suffix)
+    answer = batch.receipt
+    assert batch.problem() is None and answer == {"records": 3, "new": 3, "same": 0, "refused": 0}
+    assert batch.problem(TWICE + kept.replace(b"first", b"other") + later + gone)      # nothing is erased yet
+    before = TWICE + kept + later + gone
+    for hour, left in ((1, TWICE + kept + later), (2, TWICE + kept), (0, TWICE)):
+        erase_hour(env, hour)
+        assert batch.text() == left and batch.problem() is None
+        assert batch.receipt == {**answer, ingest.SEALED: ingest.sha256_hex(batch.raw())}
+        assert batch.problem(before)       # what the erase before left is no longer proof
+        changed = [left.replace(b'"created_ms":1,', b'"created_ms":2,'), left.replace(b'"created_ms":1,', b'"created_ms":1,"created_ms":2,')]
+        if kept in left:
+            changed += [left.replace(b"first", b"other"), left.replace(b'"first"', b'"\xed\xa0\x80"'), left.replace(kept, b'{"kind":"other",' + kept[1:])]
+        if later in left:
+            changed.append(left.replace(later, old_line("y", 2, hidden=b"added")))
+        for text in changed:
+            assert text != left and batch.problem(text), text
+        before = left
+
+
+@pytest.mark.parametrize("lost", ["never recorded", "of other bytes", "erase died"])
+def test_without_a_proof_only_a_rewrite_without_repeated_fields_is_accepted(env, monkeypatch, lost):
+    """Files that an earlier version rewrote, and those of an erase that died between the new file and its commit. Nothing vouches for them later
+    either, but the next erase still does its work."""
+    batches = {      # its lines, and whether the ledger alone can show that they are the ones it knows
+        "plain": (Sealed(env, PLAIN, old_line("a"), old_line("b", 1), old_line("c", 2)), True),
+        "line": (Sealed(env, PLAIN, old_line("d", hidden=b"first"), old_line("e", 1), old_line("f", 2)), False),
+        "header": (Sealed(env, TWICE, old_line("g", 1), old_line("h", 2)), False),
+    }
+    answers = {name: batch.receipt for name, (batch, _) in batches.items()}
+    kept = {"plain": PLAIN + old_line("a"), "line": PLAIN + old_line("d", hidden=b"first"), "header": TWICE}
+    if lost == "erase died":
+        def dies(*_):
+            raise OSError("synthetic")
+        with monkeypatch.context() as m:
+            m.setattr(erase, "_done", dies)
+            erase_hour(env, 1)
+        keys = [batch.key for batch, _ in batches.values()]
+        assert env.scalar("SELECT count(*) FROM erase_files WHERE done_at IS NULL AND key = ANY(%s)", keys) == 3
+        with env.pool.connection() as conn:
+            assert erase.finish_files(conn, env.ctx.blobs, keys) == []
+        assert env.scalar("SELECT count(*) FROM erase_files WHERE done_at IS NULL") == 0
+    else:
+        erase_hour(env, 1)
+        assert all(batch.problem() is None for batch, _ in batches.values())       # with the proof, all three
+        with env.pool.connection() as conn:
+            if lost == "never recorded":
+                conn.execute("UPDATE batches SET receipt = receipt - %s::text", (ingest.SEALED,))
+            else:
+                conn.execute("UPDATE batches SET receipt = receipt || jsonb_build_object(%s::text, repeat('f', 64))", (ingest.SEALED,))
+    unproven = {name: batch.receipt for name, (batch, _) in batches.items()}
+    assert lost == "of other bytes" or unproven == answers
+    for name, (batch, sound) in batches.items():
+        assert batch.text().startswith(kept[name]) and (batch.problem() is None) is sound, name
+    erase_hour(env, 2)
+    for name, (batch, sound) in batches.items():
+        assert batch.text() == kept[name] and batch.receipt == unproven[name], name
+        assert (batch.problem() is None) is sound, name
+
+
+@pytest.mark.parametrize("erased_before", [False, True])
+@pytest.mark.parametrize("old, new", [(b'"first"', b'"other"'), (b'"created_ms":1,', b'"created_ms":2,')])
+def test_an_erase_does_not_vouch_for_what_was_changed_before_it(env, erased_before, old, new):
+    batch = Sealed(env, TWICE, old_line("x", hidden=b"first"), old_line("y", 2), old_line("z", 1))
+    if erased_before:
+        erase_hour(env, 1)
+    known, authentic = batch.receipt, batch.text().replace(old_line("y", 2), b"")
+    assert (ingest.SEALED in known) is erased_before
+    batch.change(old, new)
+    erase_hour(env, 2)
+    assert batch.text() == authentic.replace(old, new) != authentic      # erased all the same
+    assert batch.receipt == known and batch.problem()
+    assert batch.problem(authentic)       # no erase ever left these bytes, so they are not proven either
+
+
+def test_a_current_batch_gives_the_same_answer_after_an_erase(env):
+    """The proof stays inside. A batch that 5.5 accepted needs none, and is not excused from any other check by having one."""
+    kept, gone = (json.dumps(note(x, f"synthetic {x}", f"2026-12-01T{t}:00:00")).encode() + b"\n" for x, t in (("a", "08"), ("b", "09")))
+    raw = PLAIN + kept + gone
+    sha, first = ingest.sha256_hex(raw), env.w.put_batch(raw, compress=False)
+    assert first == {"status": "stored", "records": 2, "new": 2, "same": 0, "refused": 0}
+    wipe(env, "2026-12-01T09:00:00", "2026-12-01T10:00:00", source="mac:manual")
+    assert env.scalar("SELECT receipt FROM batches WHERE batch_sha256 = %s", sha) == {
+        "records": 2, "new": 2, "same": 0, "refused": 0, ingest.SEALED: ingest.sha256_hex(PLAIN + kept)}
+    assert env.w.put_batch(raw, compress=False) == {**first, "status": "duplicate"}
+    twice, other = b'{"payload":{"text":"added"},' + kept[1:], kept.replace(b"synthetic a", b"synthetic c")
+    for proof in (*map(ingest.sha256_hex, (PLAIN + kept, PLAIN, raw, PLAIN + other)), None):
+        with env.pool.connection() as conn:
+            conn.execute("UPDATE batches SET receipt = receipt - %s::text || jsonb_strip_nulls(jsonb_build_object(%s::text, %s::text)) WHERE batch_sha256 = %s",
+                         (ingest.SEALED, ingest.SEALED, proof, sha))
+        with psycopg.connect(DSN, row_factory=dict_row) as conn:
+            assert judged(conn, sha, PLAIN + kept) is None
+            for text in (PLAIN, raw, PLAIN + other, PLAIN + twice, TWICE + kept):
+                assert judged(conn, sha, text), (proof, text)
 
 
 @pytest.mark.skipif(not (shutil.which("pg_dump") and shutil.which("pg_restore")), reason="PostgreSQL's client programs are not on PATH")

@@ -1,8 +1,8 @@
-"""配对的内容（docs/秘书接口.md 第 2.1 节）：一次性的码，加上这台 Mac 的公钥和地址，一行 JSON。
+"""配对的内容（docs/protocol.md，历史章节编号见该页的旧协议链接）：一次性的码，加上这台 Mac 的公钥和地址，一行 JSON。
 
 两处要它：命令 local-helper secretary pair（画成给 iPhone 扫的二维码），和 pair.sock：入口另听的一个 Unix 套接字，
 同一台 Mac 上的 App 连上来，写给它一行就关。谁连得上由文件系统管：目录 700、套接字 600，只有本用户。
-不做成 8091 上的接口：隧道来的请求也是从 127.0.0.1 进来的，做成接口等于公网上谁都能来要配对码。
+不做成 8091 上的接口：经隧道来的请求也是从 127.0.0.1 进来的，做成接口等于公网上谁都能来要配对码。
 """
 
 from __future__ import annotations
@@ -18,15 +18,18 @@ from ..config import Settings
 from . import wire
 from .keys import Keys
 
+# 配对码上的记号：这个码是配 App 的，不是 8090 上换令牌的。名字是老的，现在不准任何聊天；配好的设备能送什么只看 server.ACCEPTS
+SCOPE = "chat"
+MINUTES = 15
 log = logging.getLogger("local_helper.secretary")
 
 
 def invite(pool, s: Settings, keys: Keys) -> str:
-    """生成一个配对码（15 分钟、一次性、权限 chat），返回配对的那一行。"""
+    """生成一个配对码（15 分钟、一次性），返回配对的那一行。push_keys 永远是空的：推送去掉了，装着的 App 读这一行时还要有这一项。"""
     with pool.connection() as conn:
-        code, expires = auth.create_pair_code(conn, ["chat"], 15)
+        code, expires = auth.create_pair_code(conn, [SCOPE], MINUTES)
     return json.dumps({"lh_pair": 1, "url": s.secretary_url or "", "local": s.secretary_local_url, "code": code,
-                       "ohttp_keys": wire.b64(keys.ohttp_keys()), "push_keys": keys.push_keys(),
+                       "ohttp_keys": wire.b64(keys.ohttp_keys()), "push_keys": [],
                        "exp_ms": int(expires.timestamp() * 1000)}, ensure_ascii=False, separators=(",", ":"))
 
 

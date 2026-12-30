@@ -1,11 +1,10 @@
-"""秘书 App 和入口之间的字节格式（docs/秘书接口.md 第 1、2.1、4.3 节）。入口、参考客户端、测试向量都用这一份。
+"""配对的 App 和采集入口之间的字节格式（docs/protocol.md，历史章节编号见该页的旧协议链接）。入口、参考客户端、测试向量都用这一份。
 
   · 分块 OHTTP（draft-ietf-ohai-chunked-ohttp-08 第 4–6 节，建立在 RFC 9458 上）：封请求、解请求、分块加密回答、边收边解回答。
     对算法和标签通用：测试拿 RFC 9458 附录 A、草案附录 A 的例子（X25519、AES-128-GCM、BHTTP 的标签）对拍；
     lh-1 只用 P-256 / HKDF-SHA256 / AES-256-GCM 和下面的几个标签。
   · 设备签名：RFC 9421 的固定用法（三个头整条匹配正则、四行底稿、r‖s 共 64 字节）。
   · 里面的 JSON：请求信封补空格到 1024 字节的整数倍；回答每行连 \\n 补到 256 字节的整数倍。
-  · 推送：HPKE auth 模式，明文补到正好 1024 字节。
 """
 
 from __future__ import annotations
@@ -31,14 +30,13 @@ REQ_TYPE = "application/x-lh-1-req"
 RES_TYPE = "application/x-lh-1-res"
 REQ_LABEL = b"application/x-lh-1 chunked request"
 RES_LABEL = b"application/x-lh-1 chunked response"
-PUSH_INFO = b"lh push 1"
 TAG = "lh-1"
 
 KEM_P256, KEM_X25519, KDF_SHA256, AEAD_AES128, AEAD_AES256 = 0x0010, 0x0020, 0x0001, 0x0001, 0x0002
 LH1 = (KEM_P256, KDF_SHA256, AEAD_AES256)
 MAX_BODY = 1 << 20          # 外层正文最多 1 MiB
 REQ_HEAD = 73               # 请求正文：7 字节头 + 65 字节 enc + 1 字节 00（唯一的一块就是最后一块）
-REQ_BLOCK, LINE_BLOCK, PUSH_BYTES, CHUNK_MAX = 1024, 256, 1024, 16384
+REQ_BLOCK, LINE_BLOCK, CHUNK_MAX = 1024, 256, 16384
 NN = 12                     # AES-GCM 的 nonce 长度
 
 _KEMS = {KEM_P256: (KEMId.DHKEM_P256_HKDF_SHA256, 65), KEM_X25519: (KEMId.DHKEM_X25519_HKDF_SHA256, 32)}
@@ -63,6 +61,25 @@ def unb64(text: str) -> bytes:
 def dumps(obj) -> bytes:
     """JSON，UTF-8，中文不转义，不换行。"""
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _once(pairs: list[tuple[str, object]]) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("同一个键写了两次")
+    return out
+
+
+def _no_constant(_name: str):
+    raise ValueError("NaN、无穷大不是 JSON")
+
+
+def loads(data: bytes):
+    """收到的 JSON：哪一层都不许同一个键写两次（两头各认一个，查过的就不是存下的）。不对的都抛 ValueError，不抄收到的内容。"""
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_once, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        raise ValueError("不是合法的 JSON") from None
 
 
 # ───────────── 变长整数（RFC 9000 第 16 节）─────────────
@@ -97,10 +114,6 @@ def read_varint(buf: bytes | bytearray, pos: int) -> tuple[int, int]:
 
 def p256_private(raw: bytes) -> ec.EllipticCurvePrivateKey:
     return ec.derive_private_key(int.from_bytes(raw, "big"), ec.SECP256R1())
-
-
-def p256_raw(sk: ec.EllipticCurvePrivateKey) -> bytes:
-    return sk.private_numbers().private_value.to_bytes(32, "big")
 
 
 def p256_public(key: ec.EllipticCurvePrivateKey | ec.EllipticCurvePublicKey) -> bytes:
@@ -368,46 +381,3 @@ def signed_headers(body: bytes, sk: ec.EllipticCurvePrivateKey, keyid: str, crea
     return {"content-type": REQ_TYPE, "user-agent": "lh", "accept": "*/*", "accept-language": "en",
             "accept-encoding": "identity", "content-digest": digest, "signature-input": sig_input,
             "signature": f"lh=:{b64(sig)}:"}
-
-
-# ───────────── 推送（第 4.2、4.3 节）─────────────
-
-def _fit(text: str, n: int) -> str:
-    return text if len(text) <= n else text[:n - 1] + "…"
-
-
-def push_plaintext(type_: str, conversation_id: str, message_id: str, title: str, body: str, t_ms: int) -> bytes:
-    """正好 1024 字节：装不下就从 body 末尾按码位截短、加“…”。"""
-    title, body = _fit(title, 30), _fit(body, 200)
-    keep = len(body)
-    while True:
-        b = body if keep == len(body) else body[:keep] + "…"
-        raw = dumps({"v": 1, "type": type_, "conversation_id": conversation_id, "message_id": message_id,
-                     "title": title, "body": b, "t_ms": t_ms})
-        if len(raw) <= PUSH_BYTES:
-            return raw + b" " * (PUSH_BYTES - len(raw))
-        keep -= 1
-
-
-def seal_push(device_pub: bytes, mac_sk: ec.EllipticCurvePrivateKey, plaintext: bytes, *,
-              eks: bytes | None = None) -> tuple[bytes, bytes]:
-    """HPKE auth 模式：收件人是这台 iPhone 的推送公钥，发件人认证钥匙是 Mac 的推送发件私钥。返回（enc，密文）。"""
-    s = suite()
-    enc, ctx = s.create_sender_context(s.kem.deserialize_public_key(device_pub), info=PUSH_INFO,
-                                       sks=KEMKey.from_pyca_cryptography_key(mac_sk),
-                                       eks=hpke_keypair(KEM_P256, eks) if eks is not None else None)
-    return enc, ctx.seal(plaintext, b"")
-
-
-def open_push(device_sk: bytes, mac_pub: bytes, enc: bytes, ct: bytes) -> bytes:
-    """通知扩展那一半（参考客户端和测试用）。"""
-    s = suite()
-    ctx = s.create_recipient_context(enc, hpke_private(KEM_P256, device_sk), info=PUSH_INFO,
-                                     pks=s.kem.deserialize_public_key(mac_pub))
-    return ctx.open(ct, b"")
-
-
-def apns_payload(k: int, enc: bytes, ct: bytes) -> bytes:
-    """发给 Apple 的 JSON。aps.alert 是解不开时的占位字，Apple 看得到。"""
-    return dumps({"aps": {"alert": {"title": "秘书", "body": "有新消息"}, "mutable-content": 1, "sound": "default"},
-                  "lh": {"v": 1, "k": k, "e": b64(enc), "c": b64(ct)}})

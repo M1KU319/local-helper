@@ -176,19 +176,4 @@ public struct AudioMicrophone: MicrophoneSource {
         await AVAudioApplication.requestRecordPermission()
     }
 }
-
-extension CollectHub {
-    /// 联调时用（模拟器里不录真的声音）：把一个现成的 `.aac`（ADTS）当成刚录完的，走后面的全流程。时长从文件里读。
-    /// 先登记“在写”：复制到存进清单之间，打开 App 时的找回不会把它收走。
-    public func importRecording(_ url: URL) async throws {
-        let id = UUID().uuidString.lowercased()
-        let copy = collector.voice.recordingURL(id)
-        collector.voice.writing.insert(id)
-        try FileManager.default.copyItem(at: url, to: copy)
-        let end = Clock.nowMs
-        let duration = VoiceStore.duration(copy)
-        try await addRecording(id: id, file: copy, startMs: end - Int(duration * 1000), endMs: end, durationS: nil, stop: .user)
-        await uploadInBackground()
-    }
-}
 #endif

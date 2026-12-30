@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "local-helper": {
-      "command": ".venv/bin/python",
-      "args": ["-m", "dotenv", "-f", ".env", "run", "--", ".venv/bin/python", "-m", "local_helper.mcp_server"]
-    }
-  }
-}

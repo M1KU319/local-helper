@@ -21,6 +21,21 @@ extension Collector {
     func deleteVoiceMemo(_ id: String) throws -> Bool {
         try deleteVoiceMemo(#require(memos.first { $0.id == id }))
     }
+
+    /// 同上，手写的。
+    func deleteNote(_ id: String) throws {
+        let shown = try #require(NoteRemoval(id, in: notes))
+        let changed = try deleteNote(shown)
+        #expect(changed == nil)
+    }
+
+    /// 从这时起，存开关和计数的那一步先做这件事（抛错就是存不下）；nil 是好了。
+    func beforeSavingState(_ work: (@Sendable () throws -> Void)?) {
+        writeState = { state, url in
+            try work?()
+            try JSONEncoder().encode(state).write(to: url, options: .atomic)
+        }
+    }
 }
 
 /// 送记录的那一刻（Mac 收下以前）先做一件事的 Mac：仿“刚好在这时出事”“卡在路上”。
@@ -30,6 +45,8 @@ actor HookMac: BatchUploader {
     nonisolated let maxChunkBytes = 100_000
     var onUpload: @Sendable () async throws -> Void = {}
     var onPut: @Sendable () async throws -> Void = {}
+    /// 问有没有彻底删过时，拿 Mac 本来的回答改成什么、做什么。
+    var onAsk: @Sendable ([String]) async throws -> [String] = { $0 }
     /// 来过几批（没让它送到的也算）。
     private(set) var tried = 0
 
@@ -40,7 +57,10 @@ actor HookMac: BatchUploader {
     /// 每传一块文件以前先做的事。
     func beforePut(_ work: @escaping @Sendable () async throws -> Void) { onPut = work }
 
-    var paired: Bool { true }
+    /// Mac 答完有没有彻底删过、回答还在路上时做的事；返回的才是 App 收到的。
+    func afterAsk(_ work: @escaping @Sendable ([String]) async throws -> [String]) { onAsk = work }
+
+    var deviceID: String? { get async { await mac.deviceID } }
     func upload(_ records: [Data]) async throws -> BatchReceipt {
         tried += 1
         try await onUpload()
@@ -51,7 +71,9 @@ actor HookMac: BatchUploader {
         try await onPut()
         return try await mac.put(sha256, chunk)
     }
-    func memos(_ extIDs: [String]) async throws -> [MemoText] { try await mac.memos(extIDs) }
+    func erased(kind: String, among ids: [String]) async throws -> [String] {
+        try await onAsk(mac.erased(kind: kind, among: ids))
+    }
 }
 
 /// 这个文件改不了、删不掉（仿盘出错）；`false` 是好了。
@@ -62,8 +84,8 @@ func freeze(_ url: URL, _ on: Bool) throws {
 struct VoiceRecoveryTests {
     let dir = TempDir()
 
-    func collector(_ mac: FakeMac = FakeMac(maxChunkBytes: 1000), sources: Collector.Sources = .init()) throws -> Collector {
-        try Collector(root: dir.url, sources: sources, uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
+    func collector(_ mac: FakeMac = FakeMac(maxChunkBytes: 1000)) throws -> Collector {
+        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     @Test func adtsCutMidFrameStillReads() throws {
@@ -121,54 +143,88 @@ struct VoiceRecoveryTests {
         #expect(!FileManager.default.fileExists(atPath: c.voice.fileURL("e1").path))
     }
 
+    /// 录的时候钟往回拨了，结束比开始还早：结束照录了多久算，Mac 收得下。没往回拨的照原来的，不拿时长去改。
+    @Test func aClockSetBackDoesNotEndBeforeItStarts() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let c = try collector(mac)
+        try adts(c.voice.recordingURL("back"), seconds: 2)
+        let back = try await c.addVoiceMemo(id: "back", file: c.voice.recordingURL("back"), startMs: t0, endMs: t0 - 3_600_000)
+        #expect(back.durationS > 1.9 && back.endMs == t0 + Int((back.durationS * 1000).rounded()))
+        try adts(c.voice.recordingURL("given"), seconds: 1)
+        #expect(try await c.addVoiceMemo(id: "given", file: c.voice.recordingURL("given"), startMs: t0, endMs: t0 - 1, durationS: 7.25).endMs == t0 + 7250)
+        try adts(c.voice.recordingURL("fine"), seconds: 1)
+        #expect(try await c.addVoiceMemo(id: "fine", file: c.voice.recordingURL("fine"), startMs: t0, endMs: t0 + 9000).endMs == t0 + 9000)
+        await c.upload()
+        #expect(await mac.current[key(.voice, "voice.memo", "back")]?.tEventEndMs == back.endMs)
+    }
+
+    /// 没收尾、找回来的也一样：文件写着的“最后改过”比“建好”还早。
+    @Test func aRecoveredOneDoesNotEndBeforeItStarts() async throws {
+        let c = try collector()
+        let url = c.voice.recordingURL("killed")
+        try adts(url, seconds: 2, cut: 30)
+        // 有的文件系统会同步调整创建时间。直接把倒退的时间交给恢复流程使用的入队方法。
+        let memo = try await c.addVoiceMemo(id: "killed", file: url, startMs: t0,
+                                           endMs: t0 - 7_200_000, stop: .recovered)
+        #expect(memo.stop == .recovered && memo.attempted == false)
+        #expect(memo.startMs == t0 && memo.durationS > 1.5 && memo.endMs == t0 + Int((memo.durationS * 1000).rounded()))
+    }
+
+    /// 改过名、清单里却没有的：以前送没送过说不准，找回来算送过的；没收尾的一定没送过。
+    @Test func whatMayHaveBeenSentIsMarkedSo() async throws {
+        let c = try collector()
+        try adts(c.voice.fileURL("renamed"), seconds: 1)
+        try adts(c.voice.recordingURL("killed"), seconds: 1)
+        try await c.recoverVoice()
+        let memos = await c.status().memos
+        #expect(memos.first { $0.id == "renamed" }?.attempted == true && memos.first { $0.id == "killed" }?.attempted == false)
+    }
+
     /// 录音一条一批、排在别的类前面送。
     @Test func voiceGoesFirstAndAlone() async throws {
-        let health = FakeHealth(types: [hr], samples: (0..<5).map { FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0 - $0) })
         let mac = FakeMac(maxChunkBytes: 100_000)
-        let c = try collector(mac, sources: .init(health: health))
-        await c.collect(.health)
+        let c = try collector(mac)
+        try c.outbox.addVisits(0..<5)
         try adts(c.voice.recordingURL("v1"), seconds: 1)
         try await c.addVoiceMemo(id: "v1", file: c.voice.recordingURL("v1"), startMs: t0, endMs: t0 + 1000)
         await c.upload()
-        let order = await mac.received.map { try! JSONDecoder().decode(CollectRecord.self, from: $0).kind }
+        let order = await mac.kinds
         #expect(order.first == "voice.memo" && order.count == 6)
         #expect(await mac.batches.first == 1)
     }
 
     /// 录音的记录被 Mac 拒了（422）：只隔离这一条，别的照送；列表里写“没传上去”和原因。
     @Test func rejectedVoiceIsQuarantinedAloneOthersGoOn() async throws {
-        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
         let mac = FakeMac(maxChunkBytes: 100_000)
         await mac.reject(kind: "voice.memo")
-        let c = try collector(mac, sources: .init(health: health))
+        let c = try collector(mac)
         try adts(c.voice.recordingURL("q1"), seconds: 1)
         try await c.addVoiceMemo(id: "q1", file: c.voice.recordingURL("q1"), startMs: t0, endMs: t0 + 1000)
-        await c.collect(.health)
+        try c.outbox.addVisits(0..<1)
         await c.upload()
         let s = await c.status()
         let q = try #require(s.memos.first)
         #expect(q.state == .quarantined && q.problem == "Mac 不收：第 1 行：编的格式不对")
-        #expect(s.quarantined == 1 && s.categories[.health]?.pending == 0)
-        #expect(await mac.current.values.contains { $0.kind == "health.sample" })
+        #expect(s.quarantined == 1 && s.categories[.location]?.pending == 0)
+        #expect(await mac.kinds == ["location.visit"])
         #expect(await c.voiceFile("q1") != nil)
     }
 
     /// 传块时 Mac 看不懂这个请求（400，App 和 Mac 的版本不一样）、说 App 太旧（426）、没获准采集（403）：都不是录音的毛病。
     /// 录音留在手机上，不进隔离区，别的类照送；Mac 收得下以后接着传。
     @Test(arguments: [400, 426, 403]) func aRecordingWaitsWhenTheRequestIsAtFault(status: Int) async throws {
-        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
         let mac = FakeMac(maxChunkBytes: 100_000)
         await mac.refuseChunks(status)
-        let c = try collector(mac, sources: .init(health: health))
+        let c = try collector(mac)
         for id in ["b1", "b2"] {
             try adts(c.voice.recordingURL(id), seconds: 1)
             try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
         }
-        await c.collect(.health)
+        try c.outbox.addVisits(0..<1)
         await c.upload()
         var s = await c.status()
         #expect(s.memos.count == 2 && s.memos.allSatisfy(\.waiting) && s.quarantined == 0 && s.uploadError != nil)
-        #expect(s.categories[.health]?.pending == 0 && s.categories[.voice]?.pending == 2)
+        #expect(s.categories[.location]?.pending == 0 && s.categories[.voice]?.pending == 2)
         await mac.refuseChunks(nil)
         await c.upload()
         s = await c.status()
@@ -207,35 +263,19 @@ struct VoiceRecoveryTests {
         #expect(await mac.versionCount == 1)
     }
 
-    /// 定位点的最后一行写到一半（被杀）：跳过这一行，打开、送都不出错。
-    @Test func brokenLastTrackLineIsSkipped() async throws {
-        let mac = FakeMac()
-        do {
-            let c = try collector(mac, sources: .init(location: FakeLocation()))
-            _ = await c.record(.points([LocationPoint(tMs: t0, lat: 51.5, lon: -0.12, accuracyM: 5),
-                                        LocationPoint(tMs: t0 + 1000, lat: 51.5, lon: -0.12, accuracyM: 5)]))
-        }
-        let track = dir.url.appending(path: "collect/track.jsonl")
-        let handle = try FileHandle(forWritingTo: track)
-        try handle.seekToEnd()
-        try handle.write(contentsOf: Data(#"{"accuracy_m":5,"lat":51.5"#.utf8))
-        try handle.close()
-        let c = try collector(mac, sources: .init(location: FakeLocation()))
-        #expect(await c.status().trackPoints == 2)
-        await c.upload()
-        #expect(await c.status().uploadError == nil)
-        #expect(samples(await mac.current.values.first { $0.kind == "location.track" }).count == 2)
-    }
-
-    /// 录音页刷新不问权限（不每秒问一遍健康库）。
-    @Test @MainActor func refreshWithoutAskingAgain() async throws {
-        let health = FakeHealth(types: [hr])
-        let hub = CollectHub(collector: try collector(sources: .init(health: health)))
-        await hub.refresh()
-        let asked = await health.authCalls
-        for _ in 0..<5 { await hub.refresh(auth: false) }
-        #expect(await health.authCalls == asked)
-        #expect(hub.status.categories[.health]?.auth == .asked)
+    /// 旧版的清单里还存着转出的文字：打得开，那一行照旧；下次存的时候文字就没了。
+    @Test func theListOfAnOlderVersionIsRead() async throws {
+        let c = try collector()
+        try adts(c.voice.recordingURL("o"), seconds: 1)
+        try await c.addVoiceMemo(id: "o", file: c.voice.recordingURL("o"), startMs: t0, endMs: t0 + 1000)
+        let old = String(decoding: try Data(contentsOf: c.voice.listURL), as: UTF8.self)
+            .replacingOccurrences(of: "[{", with: #"[{"text":{"status":"done","text":"编的一句话"},"textAskedMs":1,"#)
+        try Data(old.utf8).write(to: c.voice.listURL)
+        let again = try collector(FakeMac(maxChunkBytes: 100_000)), s = await again.status()
+        #expect(s.broken.isEmpty && s.memos.map(\.id) == ["o"])
+        await again.upload()
+        #expect(await again.status().memos.first?.state == .uploaded)
+        #expect(try !String(decoding: Data(contentsOf: c.voice.listURL), as: UTF8.self).contains("编的一句话"))
     }
 }
 
@@ -243,8 +283,8 @@ struct VoiceRecoveryTests {
 struct VoiceRoundTwoTests {
     let dir = TempDir()
 
-    func collector(_ mac: FakeMac = FakeMac(maxChunkBytes: 100_000), sources: Collector.Sources = .init()) throws -> Collector {
-        try Collector(root: dir.url, sources: sources, uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
+    func collector(_ mac: FakeMac = FakeMac(maxChunkBytes: 100_000)) throws -> Collector {
+        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! })
     }
 
     /// 录音器正在写的文件，找回时跳过；存进清单以后不再算“在写”。
@@ -291,32 +331,29 @@ struct VoiceRoundTwoTests {
 
     /// 录音和别的类轮着送：一条录音、一批别的、再一条录音。
     @Test func voiceAndOthersTakeTurns() async throws {
-        let health = FakeHealth(types: [hr], samples: (0..<3).map { FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0 - $0) })
         let mac = FakeMac(maxChunkBytes: 100_000)
-        let c = try collector(mac, sources: .init(health: health))
+        let c = try collector(mac)
         for id in ["v1", "v2"] {
             try adts(c.voice.recordingURL(id), seconds: 1)
             try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
         }
-        await c.collect(.health)
+        try c.outbox.addVisits(0..<3)
         await c.upload()
-        let kinds = await mac.received.map { try! JSONDecoder().decode(CollectRecord.self, from: $0).kind }
-        #expect(kinds == ["voice.memo", "health.sample", "health.sample", "health.sample", "voice.memo"])
+        #expect(await mac.kinds == ["voice.memo", "location.visit", "location.visit", "location.visit", "voice.memo"])
         #expect(await mac.batches == [1, 3, 1])
     }
 
     /// 录音一直传不上去（Mac 回 500）：这一轮不再送录音，别的类照送；录音页看得到原因。
     @Test func aFailingVoiceDoesNotBlockOthers() async throws {
-        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
         let mac = FakeMac(maxChunkBytes: 100_000)
         await mac.breakChunks(true)
-        let c = try collector(mac, sources: .init(health: health))
+        let c = try collector(mac)
         try adts(c.voice.recordingURL("f1"), seconds: 1)
         try await c.addVoiceMemo(id: "f1", file: c.voice.recordingURL("f1"), startMs: t0, endMs: t0 + 1000)
-        await c.collect(.health)
+        try c.outbox.addVisits(0..<1)
         await c.upload()
         let s = await c.status()
-        #expect(s.categories[.health]?.pending == 0 && s.categories[.voice]?.pending == 1)
+        #expect(s.categories[.location]?.pending == 0 && s.categories[.voice]?.pending == 1)
         #expect(s.memos.first?.state == .pending && s.uploadError == "编的：Mac 那边出错了")
         await mac.breakChunks(false)
         await c.upload()
@@ -334,6 +371,20 @@ struct VoiceRoundTwoTests {
         #expect(m.rowOnly && m.deletingText.hasPrefix("这里删的只是列表里这一行"))
         m.deleting = true
         #expect(!m.rowOnly && m.statusText() == "正在删" && m.deletingText == "上次没删完，接着删。")
+    }
+
+    /// 确认框、删完以后那句：可能到过 Mac 的，说清楚只是告诉 Mac 手机上删了，原件还在 Mac 上；没送过的不多说。
+    @Test func theBoxDoesNotCallItErased() {
+        var m = VoiceMemo(id: "a", startMs: t0, endMs: t0, durationS: 1, tzOffsetMin: 0, sha256: "", size: 1)
+        #expect(m.deletingText == "删了就不再传，手机上的也没了。")
+        m.state = .quarantined
+        #expect(m.deletingText == "Mac 没有收这段。删了就不再传，手机上的也没了。")
+        m.attempted = true
+        for state in [VoiceMemo.State.pending, .quarantined] {
+            m.state = state
+            for part in ["会告诉 Mac 手机上删了", "要彻底删在 Mac 上做", "重新配对以前送的，Mac 不认"] { #expect(m.deletingText.contains(part)) }
+        }
+        for part in ["手机上的删了", "在发件箱里", "原件还在 Mac 上", "要彻底删在 Mac 上做"] { #expect(VoiceMemo.retiredText.contains(part)) }
     }
 }
 
@@ -510,8 +561,8 @@ struct VoiceQuarantineTests {
 struct VoiceRoundThreeTests {
     let dir = TempDir()
 
-    func collector(_ mac: any BatchUploader, sources: Collector.Sources = .init(), pause: Duration? = nil) throws -> Collector {
-        try Collector(root: dir.url, sources: sources, uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! },
+    func collector(_ mac: any BatchUploader, pause: Duration? = nil) throws -> Collector {
+        try Collector(root: dir.url, sources: .init(), uploader: mac, now: { t0 }, timeZone: { TimeZone(identifier: "UTC")! },
                       chunkPause: pause)
     }
 
@@ -520,57 +571,50 @@ struct VoiceRoundThreeTests {
         try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
     }
 
-    func kinds(_ mac: FakeMac) async -> [String] {
-        await mac.received.map { try! JSONDecoder().decode(CollectRecord.self, from: $0).kind }
-    }
 
     /// M2：录音这一条上一轮出错了：下一轮先送别的类。
     @Test func afterAFailedVoiceOthersGoFirst() async throws {
-        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
         let mac = FakeMac(maxChunkBytes: 100_000)
-        let c = try collector(mac, sources: .init(health: health))
+        let c = try collector(mac)
         try await memo(c, "v1")
-        await c.collect(.health)
+        try c.outbox.addVisits(0..<1)
         await mac.breakChunks(true)
         await c.upload()
-        #expect(await kinds(mac) == ["health.sample"])
-        await health.add([FakeHealth.quantity(hr, 61, unit: "count/min", atMs: t0 + 1)])
-        await c.collect(.health)
+        #expect(await mac.kinds == ["location.visit"])
+        try c.outbox.addVisits(1..<2)
         await mac.breakChunks(false)
         await c.upload()
-        #expect(await kinds(mac) == ["health.sample", "health.sample", "voice.memo"])
+        #expect(await mac.kinds == ["location.visit", "location.visit", "voice.memo"])
     }
 
     /// M2：送的时候时间到了被取消，也算没送成：下一轮先送别的类。
     @Test func afterACancelledVoiceOthersGoFirst() async throws {
-        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
         let mac = FakeMac(maxChunkBytes: 40)    // 静音的文件很小：一块 40 字节，好分成几块
-        let c = try collector(mac, sources: .init(health: health), pause: .milliseconds(100))
+        let c = try collector(mac, pause: .milliseconds(100))
         try await memo(c, "v1", seconds: 2)
-        await c.collect(.health)
+        try c.outbox.addVisits(0..<1)
         let round = Task { await c.upload() }
         while await mac.puts < 1 { try await Task.sleep(for: .milliseconds(5)) }
         round.cancel()
         await round.value
-        #expect(await kinds(mac).isEmpty)
+        #expect(await mac.kinds.isEmpty)
         await c.upload()
-        #expect(await kinds(mac) == ["health.sample", "voice.memo"])
+        #expect(await mac.kinds == ["location.visit", "voice.memo"])
     }
 
     /// 传文件那一步没成是这一条自己的事（太大，进了隔离区）：同一轮接着送下一条录音，别的类照送。
     @Test func aVoiceThatCannotSendItsFileDoesNotHoldTheNext() async throws {
-        let health = FakeHealth(types: [hr], samples: [FakeHealth.quantity(hr, 60, unit: "count/min", atMs: t0)])
         let mac = FakeMac(maxChunkBytes: 100_000)
-        let c = try collector(mac, sources: .init(health: health))
+        let c = try collector(mac)
         try await memo(c, "big", seconds: 3)
         try await memo(c, "small", seconds: 0.2)
         let small = try #require(await c.status().memos.first { $0.id == "small" })
         await mac.limitFiles(to: small.size)
-        await c.collect(.health)
+        try c.outbox.addVisits(0..<1)
         await c.upload()
         let memos = await c.status().memos
         #expect(memos.first { $0.id == "big" }?.state == .quarantined && memos.first { $0.id == "small" }?.state == .uploaded)
-        #expect(await Set(kinds(mac)) == ["health.sample", "voice.memo"])
+        #expect(await Set(mac.kinds) == ["location.visit", "voice.memo"])
     }
 
     /// 传到一半在手机上删了这一条：也是它自己的事，同一轮接着送下一条。
@@ -621,7 +665,7 @@ struct VoiceRoundThreeTests {
         #expect(await c.status().uploadError == nil)
     }
 
-    /// 连不上：和哪一条没关系，这一轮不再试下一条。传到一半断了，说的是录音，不是对话。
+    /// 连不上：和哪一条没关系，这一轮不再试下一条。
     @Test func aCutConnectionStopsTheRoundAndSaysSo() async throws {
         let mac = HookMac()
         let c = try collector(mac)
@@ -633,7 +677,7 @@ struct VoiceRoundThreeTests {
         #expect(await c.status().uploadError == "连接断了，没送完，下次接着送。")
         #expect(await c.status().memos.allSatisfy { $0.state == .pending })
         // 不是录音的一样。
-        _ = await c.record(.visit(Visit(arrivalMs: t0, departureMs: nil, lat: 1, lon: 2, accuracyM: 5)))
+        try c.outbox.addVisits(0..<1)
         try await c.deleteVoiceMemo("a")
         try await c.deleteVoiceMemo("b")
         await c.upload()
@@ -677,7 +721,7 @@ struct VoiceRecorderTests {
     /// 等清单里有 n 条，按时间先后返回。
     func waitForMemos(_ hub: CollectHub, _ n: Int = 1) async throws -> [VoiceMemo] {
         for _ in 0..<300 {
-            await hub.refresh(auth: false)
+            await hub.refresh()
             if hub.status.memos.count >= n { return hub.status.memos.reversed() }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -884,7 +928,7 @@ struct VoiceRecorderTests {
         player.finish()
         #expect(h.player.playing == nil && player.releases == 1)
         try await h.togglePlay("old")
-        await h.refresh(auth: false)
+        await h.refresh()
         try await h.deleteMemo(#require(h.status.memos.first))
         #expect(h.player.playing == nil && player.playingURL == nil && player.releases == 2)
     }

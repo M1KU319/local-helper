@@ -8,9 +8,8 @@ struct FakeMacTests {
     let mac = FakeMac()
 
     func record(_ title: String, at captured: Int, gone: Bool? = nil) -> CollectRecord {
-        CollectRecord(.calendar, kind: "calendar.event", extID: "e", tEventMs: 100, tEventEndMs: 200, tzOffsetMin: 60,
-                      tCapturedMs: captured, gone: gone, payload: ["title": .string(title)],
-                      blobs: nil)
+        CollectRecord(.location, kind: "location.visit", extID: "e", tEventMs: 100, tEventEndMs: 200, tzOffsetMin: 60,
+                      tCapturedMs: captured, gone: gone, payload: ["title": .string(title)])
     }
 
     func send(_ records: CollectRecord...) async throws {
@@ -91,21 +90,58 @@ struct FakeMacTests {
     @Test func oneNulRefusesTheWholeBatch() async throws {
         var bad = record("乙\0", at: 2)
         bad.extID = "f"
-        await #expect(throws: SecretaryError.api(status: 422, code: "bad_batch", detail: "第 2 行：字符串里有 \\u0000", turn: nil)) {
+        await #expect(throws: SecretaryError.api(status: 422, code: "bad_batch", detail: "第 2 行：字符串里有 \\u0000")) {
             _ = try await mac.upload([record("甲", at: 1).line(), bad.line()])
         }
         #expect(await mac.versionCount == 0)
     }
 
-    /// 照真的：0 字节的块不收；文字只答这台设备自己送的。
-    @Test func emptyChunksAndOtherDevices() async throws {
-        await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "data 是空的", turn: nil)) {
+    /// 照真的：0 字节的块不收。
+    @Test func emptyChunksAreRefused() async throws {
+        await #expect(throws: SecretaryError.api(status: 400, code: "bad_request", detail: "data 是空的")) {
             _ = try await mac.put("s", BlobChunk(source: "iphone:voice", offset: 0, size: 5, mime: VoiceMemo.mime, data: Data()))
         }
-        _ = try await mac.upload([CollectRecord(.voice, kind: "voice.memo", extID: "v", tEventMs: 1, tCapturedMs: 1, payload: [:]).line()])
-        #expect(try await mac.memos(["v"]).map(\.status) == [.waiting])
+    }
+
+    /// 在 Mac 上彻底删过的：再送来就扔，回答里算“拒收”，不算新的也不算没变。
+    @Test func erasedRecordsAreRefused() async throws {
+        try await send(record("甲", at: 1))
+        await mac.erase("e")
+        #expect(await mac.versionCount == 0)
+        let receipt = try await mac.upload([record("甲", at: 1).line()])
+        #expect(receipt.refused == 1 && receipt.new == 0 && receipt.same == 0)
+        #expect(await mac.versionCount == 0)
+    }
+
+    /// 手写的照约定查：多了字段、空的、太长、编号不是 UUID、标了 gone 的，整批不收。
+    @Test func manualRecordsFollowTheContract() async throws {
+        func manual(_ payload: JSONValue, kind: String = "owner.note", id: String = UUID().uuidString.lowercased(), gone: Bool? = nil) -> CollectRecord {
+            CollectRecord(.manual, kind: kind, extID: id, tEventMs: 1, tCapturedMs: 1, gone: gone, payload: payload)
+        }
+        func correction(_ target: String) -> CollectRecord { manual(["text": "x", "target": .string(target)], kind: "owner.correction") }
+        let longest = String(repeating: "长", count: 16_384), label = String(repeating: "签", count: 256)
+        let note = manual(["text": .string(longest), "ref": .string(label)])
+        try await send(note)
+        for bad in [manual(["text": .string(longest + "长")]), manual(["text": " \n\t"]), manual(["text": 1]), manual([:]),
+                    manual(["text": "x", "ref": .string(label + "签")]), manual(["text": "x", "title": "y"]),
+                    manual(["text": "x"], id: "不是编号"), manual(["text": "x"], gone: true),
+                    manual(["text": "x"], kind: "owner.correction"), correction("没有这一条"),
+                    manual(["text": "x", "target": .string(note.extID), "ref": "y"], kind: "owner.correction")] {
+            await #expect(throws: SecretaryError.self, "\(bad.kind) \(bad.payload)") { try await send(bad) }
+        }
+        #expect(await mac.versionCount == 1)
+
+        // 更正：同一台设备、同一个来源送过的才行；同一批里在它前面的也行。
+        try await send(correction(note.extID))
+        var other = correction(note.extID)
+        other.source = "mac:manual"
+        let fromMac = other
+        await #expect(throws: SecretaryError.self) { try await send(fromMac) }
         await mac.pairAgain()
-        #expect(try await mac.memos(["v"]).map(\.status) == [.unknown])
+        await #expect(throws: SecretaryError.self) { try await send(correction(note.extID)) }
+        let next = manual(["text": "x"])
+        _ = try await mac.upload([next.line(), correction(next.extID).line()])
+        #expect(await mac.versionCount == 4)
     }
 
     /// 只有时间、时区、附件的名字这些变了，也是变了。

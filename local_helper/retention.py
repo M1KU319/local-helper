@@ -43,7 +43,7 @@ NOTES = [      # the same words in every preview: none of them says that somethi
     "A sealed batch is one compressed file and can hold lines of several sources, so its size is not told. lines is their text before compression.",
     "derived is about the whole sources, whatever kind or time was asked for. Indexes, free space and the cache of vectors are not in it.",
     "What a scenario leaves out is an upper bound. A file stays while anything uses it, also something this device may not read.",
-    "again is what the collectors stated about the streams of this source and this kind, not about other kinds or the whole source. Whether the source still has one item, version or file is unknown, so no number says what could be fetched again.",
+    "again describes prior observations for this source and this kind only. A source marked excluded in coverage has no active collector. Whether the source still has one item, version or file is unknown, so no number says what could be fetched again.",
 ]
 CHANGED = "a permission or a record changed during the preview, so nothing is told: run it again"
 
@@ -73,7 +73,7 @@ class Originals(Contract):
 
 
 class Again(Contract):
-    """How far back the source goes for this kind, from the collectors' statements only (docs/collector-contract.md section 6). They are about streams
+    """How far back the source goes for this kind, from the collectors' statements only (docs/retention.md). They are about streams
     and times: here the streams that state this source and this kind. None is about one item, version or file, so nothing is concluded for these."""
     state: Literal["stated", "not_now", "unknown"]
     since: datetime | None                   # stated: the oldest event time that each of these streams says it reaches

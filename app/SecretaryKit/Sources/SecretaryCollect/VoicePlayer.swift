@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// 放录音的底层：真的在 iPhone 上用 AVAudioPlayer（`AudioPlayerEngine`），演示和测试用 `FakePlayerEngine`。
+/// 放录音的底层：真的在 iPhone 上用 AVAudioPlayer（`AudioPlayerEngine`），测试用 `FakePlayerEngine`。
 @MainActor
 public protocol PlayerEngine: AnyObject {
     /// 开会话，开始放；放完调 `onFinish`。
@@ -48,7 +48,7 @@ public final class VoicePlayer {
     }
 }
 
-/// 假的播放器：演示、测试用（不出声）。`finish()` 当作放完了；`interrupt()` 当作放着被打断（真的播放器也是按放完了说）。
+/// 假的播放器：测试用（不出声）。`finish()` 当作放完了；`interrupt()` 当作放着被打断（真的播放器也是按放完了说）。
 @MainActor
 public final class FakePlayerEngine: PlayerEngine {
     var onFinish: (@MainActor () -> Void)?
