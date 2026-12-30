@@ -118,7 +118,7 @@ class Report(Contract):
 
 def entries(cursor: Any) -> Iterator[dict]:
     """One entry per stream that holds `observed`, at any depth like `stuck`. A stream or a mailbox may itself be called `observed` or `past`:
-    what holds an `observed` of its own is such an entry, not a statement. Only in an entry of collectors/streams.py, known by its three
+    what holds an `observed` of its own is such an entry, not a statement. Only in a legacy stream entry, identified by three
     marks, `past` holds the libraries that were left, and what was read there says nothing about the present one. Such an entry is one stream."""
     if isinstance(cursor, dict):
         said = cursor.get("observed")

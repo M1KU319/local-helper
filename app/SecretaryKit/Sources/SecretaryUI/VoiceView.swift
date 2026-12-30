@@ -55,12 +55,12 @@ struct VoiceView: View {
             } header: {
                 Text("录音")
             } footer: {
-                Text("传到 Mac 以后，手机上的录音就删了，这里只留一行（最近 50 条）。已经传到 Mac 的，要彻底删在 Mac 上做。")
+                Text("传到 Mac 以后，手机上的录音就删了，这里只留一行（最近 50 条；存着旧版转写文字的，超出也留着）。已经传到 Mac 的，要彻底删在 Mac 上做。")
             }
             if hub.status.memosAside {
-                BrokenCopySection(what: "以前坏过的录音清单还放在旁边（memos.broken.json）。里面没有录音，旧版的可能有转出的文字，也可能有你在 Mac 上彻底删过的。",
-                                  note: "在这里删任何一段录音，或者有一段在 Mac 上彻底删了、这里跟着删的时候，它会一起删掉。",
-                                  warning: "旧版转出的文字可能只剩这一份：删了就没有了。手机上的录音、等着传的、Mac 上的不动。") {
+                BrokenCopySection(what: "以前坏过的录音清单还放在旁边（memos.broken.json，坏过几次的名字带编号），没核实过。里面没有录音，可能有旧版转写的文字，也可能还有你删过的、在 Mac 上彻底删过的。",
+                                  note: "不照它找回录音，也不上传。删录音的时候，里面认得出是同一段的一起去掉；别的、认不出来的原样留着，不替你删。",
+                                  warning: "坏过的录音清单，几份都会整份删掉。旧版转写的文字可能只剩在里面：删了就没有了。列表里的、手机上的录音、等着传的、Mac 上的不动。") {
                     try await hub.dropBrokenMemos()
                 }
             }
@@ -71,9 +71,7 @@ struct VoiceView: View {
             Button(memo.rowOnly ? "只删这一行" : "删掉，不再传", role: .destructive) { delete(memo, hub) }
             Button("先不删", role: .cancel) {}
         } message: { memo in
-            // 删哪一段、哪种删法，放在旁边的坏清单都会整个删掉（`Collector.deleteVoiceMemo`）。
-            Text(memo.deletingText + (hub.status.memosAside
-                ? "\n以前坏过、放在旁边的录音清单也会一起全部删掉：里面可能有旧版转出的文字，删了就没有了。" : ""))
+            Text(memo.deletingText + aside(hub))
         }
         // 在前台时每秒刷新一次（“传了多少”跟着走）；退到后台就停。
         .task(id: phase) {
@@ -86,9 +84,12 @@ struct VoiceView: View {
         .alert("手机上的删掉了", isPresented: $alsoOnMac) {
             Button("好") {}
         } message: {
-            Text(VoiceMemo.retiredText)
+            Text(VoiceMemo.retiredText + aside(hub))
         }
     }
+
+    /// 坏了的清单还在：删哪一段、哪种删法，都说一句里面可能还有（`VoiceMemo.asideText`）。
+    private func aside(_ hub: CollectHub) -> String { hub.status.memosAside ? "\n" + VoiceMemo.asideText : "" }
 
     private func play(_ memo: VoiceMemo, _ hub: CollectHub) {
         Task {

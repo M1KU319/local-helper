@@ -245,6 +245,17 @@ struct EraseMemoTests {
         #expect(try Data(contentsOf: cacheURL) == cache)
     }
 
+    /// 旧版记着删过的，只剩在坏了的录音清单里：认得出是它的去掉，别的录音的旧文字留着。
+    @Test func whatIsOnlyInTheBrokenListIsErasedToo() async throws {
+        let c = try collector(platform: .iphone), copy = dir.url.appending(path: "voice/memos.broken.json")
+        try Data(#"[{"id":"old-1","text":{"text":"编的，删过的"}},{"id":"别的","text":{"text":"编的，留着的"}}]"#.utf8).write(to: copy)
+        try Data(#"{"erasedMemos":["old-1"]}"#.utf8).write(to: cacheURL)
+        #expect(try await c.recoverVoice() == VoiceRecovery())
+        let left = try String(decoding: Data(contentsOf: copy), as: UTF8.self)
+        #expect(!left.contains("old-1") && !left.contains("删过的") && left.contains("留着的"))
+        #expect(await c.status().erasing == 0)
+    }
+
     /// 这次又有删不掉的：说一句，不找回、不传，没删过的照样找回、照传。下次打开删得掉了，就都没了。
     @Test @MainActor func theOlderOnesThatCannotBeRemovedYet() async throws {
         let mac = FakeMac(maxChunkBytes: 100_000), c = try collector(mac, platform: .iphone)

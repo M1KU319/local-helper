@@ -263,7 +263,7 @@ struct VoiceRecoveryTests {
         #expect(await mac.versionCount == 1)
     }
 
-    /// 旧版的清单里还存着转出的文字：打得开，那一行照旧；下次存的时候文字就没了。
+    /// 旧版的清单里还存着转写的文字：打得开，那一行照旧；这一段传上去以后文字还在那一行里，没有送给 Mac。
     @Test func theListOfAnOlderVersionIsRead() async throws {
         let c = try collector()
         try adts(c.voice.recordingURL("o"), seconds: 1)
@@ -271,11 +271,13 @@ struct VoiceRecoveryTests {
         let old = String(decoding: try Data(contentsOf: c.voice.listURL), as: UTF8.self)
             .replacingOccurrences(of: "[{", with: #"[{"text":{"status":"done","text":"编的一句话"},"textAskedMs":1,"#)
         try Data(old.utf8).write(to: c.voice.listURL)
-        let again = try collector(FakeMac(maxChunkBytes: 100_000)), s = await again.status()
+        let mac = FakeMac(maxChunkBytes: 100_000)
+        let again = try collector(mac), s = await again.status()
         #expect(s.broken.isEmpty && s.memos.map(\.id) == ["o"])
         await again.upload()
         #expect(await again.status().memos.first?.state == .uploaded)
-        #expect(try !String(decoding: Data(contentsOf: c.voice.listURL), as: UTF8.self).contains("编的一句话"))
+        #expect(try String(decoding: Data(contentsOf: c.voice.listURL), as: UTF8.self).contains(#""text":"编的一句话""#))
+        #expect(await mac.received.map { String(decoding: $0, as: UTF8.self) }.allSatisfy { !$0.contains("编的一句话") })
     }
 }
 
@@ -385,6 +387,7 @@ struct VoiceRoundTwoTests {
             for part in ["会告诉 Mac 手机上删了", "要彻底删在 Mac 上做", "重新配对以前送的，Mac 不认"] { #expect(m.deletingText.contains(part)) }
         }
         for part in ["手机上的删了", "在发件箱里", "原件还在 Mac 上", "要彻底删在 Mac 上做"] { #expect(VoiceMemo.retiredText.contains(part)) }
+        for part in ["不会整份删", "认不出来的原样留着", "可能还有这一段的编号和旧版转写的文字"] { #expect(VoiceMemo.asideText.contains(part)) }
     }
 }
 

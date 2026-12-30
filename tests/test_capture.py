@@ -199,15 +199,15 @@ class Ledger:
         self.n += 1
         return self.n
 
-    def has(self, *records: dict, device: str = "dev_a", erased: bool = False) -> "Ledger":
-        """不看能不能收，照样存下：以前的版本。erased：存下又删了。"""
+    def has(self, *records: dict, device: str = "dev_a", erased: bool = False, once: bool = False) -> "Ledger":
+        """不看能不能收，照样存下：以前的版本。erased：存下又删了。once：照现在的收件，除了到访和 gone 都只有一份内容。"""
         for r in records:
             start, end = (ingest.ms_to_dt(r[k]) if k in r else None for k in ("t_event_ms", "t_event_end_ms"))
             t, tz, gone = ingest.ms_to_dt(r.get("t_captured_ms", T)), r.get("tz_offset_min"), r.get("gone", False)
             content = self.fingerprint(Jsonb(r["payload"]), gone, start, end, tz, Jsonb(r.get("blobs", [])))
             h, n = self.history.setdefault(ingest.identity(r), ingest.History([])), self.number()
             said = ingest.Said(t, n, content, n, device, "synthetic")
-            noted, back = (True, None) if erased else h.add(said, self.number)
+            noted, back = (True, None) if erased else h.add(said, self.number, once and not gone and r["kind"] != capture.VISIT)
             assert back is None
             if noted and said.own:
                 self.rows.append({"source_id": r["source"], "kind": r["kind"], "ext_id": r["ext_id"], "device_id": device, "t_event": start, "t_event_end": end,
@@ -218,22 +218,26 @@ class Ledger:
         """收一批：能收才存。"""
         if refused(self, *records, device=device):
             return False
-        self.has(*records, device=device)
+        self.has(*records, device=device, once=True)
         return True
 
     def versions(self, r: dict) -> list[dict]:
         """这个编号没删的各版，当前的在最后。"""
         return sorted((x for x in self.rows if (x["source_id"], x["kind"], x["ext_id"]) == ingest.identity(r) and not x["erased"]), key=self.last)
 
-    def last(self, row: dict) -> tuple:
+    def times(self, row: dict) -> list[tuple]:
+        """这一版每次说是什么时候，从早到晚。"""
         said = [s for s in self.history[row["source_id"], row["kind"], row["ext_id"]].said if s.seq == row["seq"]]
-        return max((s.t, s.n) for s in said) if said else (row["t_captured"], row["seq"])
+        return sorted((s.t, s.n) for s in said) or [(row["t_captured"], row["seq"])]
+
+    def last(self, row: dict) -> tuple:
+        return self.times(row)[-1]
 
     def execute(self, sql, params):
         assert sql.startswith("SELECT") and "JOIN records r" in sql and "record_seen" in sql and sql.endswith("ORDER BY r.seq")
         self.asked += 1
         wanted = set(zip(*params))
-        self.found = [{**x, "last": self.last(x)[0]} for x in self.rows if (x["source_id"], x["kind"], x["ext_id"]) in wanted]
+        self.found = [{**x, "t_captured": self.times(x)[0][0], "last": self.last(x)[0]} for x in self.rows if (x["source_id"], x["kind"], x["ext_id"]) in wanted]
         return self
 
     def fetchall(self):
@@ -277,6 +281,28 @@ def test_one_id_keeps_one_content(r):
     assert refused(ledger, r) == refused(ledger, later) == refused(ledger, r, later) == []
     assert refused(ledger, moved) == refused(ledger, {**r, "tz_offset_min": -60}) == [0]
     assert refused(Ledger().has(note(1)), r, later, moved) == [2]
+
+
+@pytest.mark.parametrize("r", [note(3), voice(), interval(), gap(), correction()], ids=lambda r: r["kind"])
+def test_an_earlier_repeat_is_not_another_version(r):
+    """更早读到的同一份晚到：分几批、在一批里，都只有一版，还是第一次收下的那版。"""
+    said = [{**r, "t_captured_ms": T + t} for t in (9000, 3000, 6000, 1000, 9500, 3000)]
+    apart, together = Ledger().has(note(1)), Ledger().has(note(1))
+    assert all(apart.take(x) for x in said) and together.take(*said)
+    for ledger in (apart, together):
+        row, = ledger.versions(r)
+        assert row["t_captured"] == ingest.ms_to_dt(T + 9000)
+        assert [t for t, _ in ledger.times(row)] == [ingest.ms_to_dt(T + t) for t in (1000, 3000, 6000, 9000, 9500)]
+
+
+def test_mixed_old_versions_keep_their_order():
+    """对照：到访照旧分版。以前混进过两样内容的编号，先后有意义，也照旧分版，不去猜。"""
+    seen = Ledger()
+    assert seen.take(visit(t_captured_ms=T + 9)) and seen.take(visit(t_captured_ms=T + 5)) and len(seen.versions(visit())) == 2
+    one, two = voice(), voice(duration_s=1)
+    mixed = Ledger().has(one, {**two, "t_captured_ms": T + 8000})
+    assert mixed.take({**one, "t_captured_ms": T + 3000}) and mixed.take({**two, "t_captured_ms": T + 1000})
+    assert [x["t_captured"] for x in mixed.versions(one)] == [ingest.ms_to_dt(T + t) for t in (1000, 3000, 5000, 8000)]
 
 
 def test_changed_content_is_refused():
@@ -379,6 +405,15 @@ def test_a_repeated_voice_stays_an_exact_repeat_after_the_marker():
     assert ledger.take(voice()) and ledger.take(again) and [x["gone"] for x in ledger.versions(voice())] == [False, True]
 
 
+def test_an_earlier_voice_reading_stays_an_exact_repeat_after_the_marker():
+    """较早的一次晚到，没另存一版。撤回以后它原样再来也照收，比它还早的不收。"""
+    early = {**voice(), "t_captured_ms": T + 3000}
+    ledger = Ledger()
+    assert ledger.take(voice()) and ledger.take(early) and ledger.take(retired())
+    assert ledger.take(early) and ledger.take(voice()) and refused(ledger, {**voice(), "t_captured_ms": T + 2999}) == [0]
+    assert [x["gone"] for x in ledger.versions(voice())] == [False, True]
+
+
 def test_markers_do_not_pile_up():
     ledger = Ledger()
     assert ledger.take(retired()) and ledger.take(retired()) and ledger.take(retired(at=T + 9500)) and ledger.take(retired(at=T + 9200), retired())
@@ -422,7 +457,7 @@ def test_any_order_keeps_a_retired_voice_hidden():
             was = was or took and any("gone" in r for r in batch)
             rows = ledger.versions(voice())
             assert not was or rows[-1]["gone"]
-            assert sum(x["gone"] for x in rows) == was and len({x["content_sha256"] for x in rows if not x["gone"]}) <= 1 and len({x["device_id"] for x in rows}) <= 1
+            assert sum(x["gone"] for x in rows) == was and sum(not x["gone"] for x in rows) <= 1 and len({x["device_id"] for x in rows}) <= 1
         hidden += was and len(rows) > 1
     assert hidden > 100
 

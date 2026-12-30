@@ -422,7 +422,7 @@ def check_bookmarks(header: dict, kept: Mapping[str, Any], local: bool = False) 
     for s, cursor in cursors.items():
         had = _confirmations(kept.get(s))
         if any(k not in had or had[k] != v for k, v in _confirmations(cursor).items()):
-            why = f"批次头：{CONFIRMED} 只有 local-helper confirm 能写，采集端只能原样带着，或者去掉"
+            why = f"批次头：{CONFIRMED} 是旧版的本人确认标记，只能原样保留或去掉"
             raise BatchError(f"第 1 行：{why}", [{"line": 1, "error": why}])
     if bare := sorted(s for s, cursor in cursors.items() if s not in expected and not _carried(kept.get(s), cursor)):
         raise BookmarkProtected(bare)
@@ -724,18 +724,22 @@ class History:
     def _order(s: Said) -> tuple[datetime, int]:
         return s.t, s.n
 
-    def add(self, new: Said, number: Callable[[], int]) -> tuple[bool, tuple[Said, int] | None]:
+    def add(self, new: Said, number: Callable[[], int], once: bool = False) -> tuple[bool, tuple[Said, int] | None]:
         """来源又说了一次。new.n 比以前的都大，new.seq 先写成 new.n（自己是新的一版）。返回（记不记这一次，要补的一版）。
           1. 同一刻说过一样的：重传，不记；new.seq 改成那一版。
           2. 不晚于它的里头最新的那次一样：没变，new.seq 改成那一版。
           3. 别的：存成新的一版。它插在一次“没变”前面时，来源那时候是又变回去了，那一次也要成一版：换一个新的号（number），
-             和它原来等于的那一版的号一起返回，内容照那一版抄。同一刻后来又改了的不用补。"""
+             和它原来等于的那一版的号一起返回，内容照那一版抄。同一刻后来又改了的不用补。
+        once：这个编号只许有一份内容（capture.check_batch），比头一次还早的一样的也是没变，算头一次的那一版，不另存。
+          以前混进过别的内容的，先后有意义，还照上面三条。"""
         if old := self._at.get((new.t, new.content)):
             new.seq = old.seq
             return False, None
         self._at[new.t, new.content] = new
         i = bisect_right(self.said, self._order(new), key=self._order)
         before = self.said[i - 1] if i else None
+        if once and not before and {s.content for s in self.said} == {new.content}:
+            before = self.said[0]
         self.said.insert(i, new)
         if before and before.content == new.content:
             new.seq = before.seq
@@ -793,7 +797,9 @@ def _store(cur: Cursor, device_id: str, batch_sha: str, recs: list[dict], now: d
         if local and h.said:
             t = max(t, h.said[-1].t + timedelta(milliseconds=1))
         r["said"] = Said(t, n, c, n, device_id, batch_sha)
-        noted, back = h.add(r["said"], number)
+        # 采集端现在送的，除了到访都只有一份内容。撤回标记的先后由 capture 管；旧资料、本机写的照常分版
+        once = not local and not r["gone"] and r["kind"] != capture.VISIT and (r["source"], r["kind"]) in capture.PAIRS
+        noted, back = h.add(r["said"], number, once)
         r["new"] = noted and r["said"].own
         if not noted:
             unused.append(n)

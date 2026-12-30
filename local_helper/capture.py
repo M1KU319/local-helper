@@ -180,12 +180,13 @@ def check_batch(conn: Connection, device_id: str, records: list[dict]) -> None:
     here = {identity(r) for r in records}
     targets = {i: (r["source"], NOTE, r["payload"]["target"]) for i, r in enumerate(records) if r["kind"] == CORRECTION}
     kept: dict[tuple, list[dict]] = {}
-    # last：这一版最后一次说是什么时候（record_seen：又说了一遍、没变，不成一版）
+    # t_captured、last：这一版最早、最后一次说是什么时候（record_seen：又说了一遍、没变，不成一版；晚到的可以比存下的那次早）
     for row in conn.execute(
-            "SELECT r.source_id, r.kind, r.ext_id, r.device_id, r.t_event, r.t_event_end, r.tz_offset_min, r.t_captured, r.gone, r.content_sha256,"
+            "SELECT r.source_id, r.kind, r.ext_id, r.device_id, r.t_event, r.t_event_end, r.tz_offset_min, r.gone, r.content_sha256,"
             " r.erased_by IS NOT NULL AS erased,"
             " r.erased_by IS NOT NULL AND EXISTS (SELECT 1 FROM tombstones ts WHERE"
             " (ts.source_id,ts.kind,ts.ext_id) = (r.source_id,r.kind,r.ext_id)) AS banned,"
+            " least(r.t_captured, (SELECT min(w.t_captured) FROM record_seen w WHERE w.seq = r.seq)) AS t_captured,"
             " greatest(r.t_captured, (SELECT max(w.t_captured) FROM record_seen w WHERE w.seq = r.seq)) AS last"
             " FROM unnest(%s::text[], %s::text[], %s::text[]) i(s, k, x)"
             " JOIN records r ON r.source_id = i.s AND r.kind = i.k AND r.ext_id = i.x ORDER BY r.seq",

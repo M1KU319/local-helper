@@ -17,7 +17,7 @@ from local_helper.blobstore import blob_key
 from local_helper.client import Client, UploadError
 from local_helper.secretary import pairing, server
 from paired_client import ApiError, Client as App, OuterError
-from test_capture import T, correction, gap, interval, note, retired, uid, visit, voice
+from test_capture import T, but, correction, gap, interval, note, retired, uid, visit, voice
 
 
 def at(ms):
@@ -121,6 +121,122 @@ def test_immutable_claims_cross_device_and_replay(env):
     assert rows(env, ext_id=uid(1))[0]["payload"] == original["payload"]
     assert env.w.upload([correction(3, text="再改一次")])["new"] == 1
     assert {r["ext_id"] for r in rows(env, kind="owner.correction")} == {uid(2), uid(3)}
+
+
+def dated(client, created, *records):
+    """一批桌面记录，批次头写指定的创建时刻。返回（回执，实际发送的字节）。"""
+    raw = b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in ({"local_helper_batch": 1, "created_ms": created}, *records))
+    return client.put_batch(raw, compress=False), raw
+
+
+def counts(receipt):
+    return tuple(receipt[k] for k in ("records", "new", "same", "refused"))
+
+
+def test_delayed_older_batch_repeats_are_not_new_versions(env):
+    """没写 t_captured_ms 的原话和更正，按批次头定时刻。更早的一批晚到，带着同样两条和一条新的：只有新的入账。"""
+    said, fixed = "delayed-original-55137", "delayed-correction-55137"
+    first, fix, other = (but(r, "t_captured_ms", ...) for r in (note(1, said), correction(2, text=fixed), note(3, "不相干")))
+    fix["t_event_ms"], other["t_event_ms"] = T + 10, T + 20
+    sent = [dated(env.w, T + 2000, first, fix), dated(env.w, T + 1000, fix, first, other)]
+    assert [counts(out) for out, _ in sent] == [(2, 2, 0, 0), (3, 1, 2, 0)]
+    seqs = {r["ext_id"]: r["seq"] for r in rows(env)}
+    stored = {ingest.sha256_hex(raw): raw for _, raw in sent}
+
+    def unchanged():
+        detail = env.r.get(f"/v1/records/{seqs[uid(1)]}")
+        assert detail["corrections"] == [seqs[uid(2)]] and detail["effective_seq"] == seqs[uid(2)]
+        for n in (1, 2):      # 第一次收下的那一版原样留着
+            r = env.r.get(f"/v1/records/{seqs[uid(n)]}")
+            assert len(r["versions"]) == 1 and r["is_current"]
+            assert datetime.fromisoformat(r["t_captured"]) == at(T + 2000) and r["batch_sha256"] == ingest.sha256_hex(sent[0][1])
+        assert env.scalar("SELECT count(*) FROM records") == env.scalar("SELECT record_count FROM sources WHERE source_id = 'mac:manual'") == 3
+
+    unchanged()
+    # 早说的那次有据可查，批次原样封存
+    assert env.scalar("SELECT array_agg(seq ORDER BY seq) FROM record_seen WHERE batch_sha256 = %s AND t_captured = %s",
+                      ingest.sha256_hex(sent[1][1]), at(T + 1000)) == sorted([seqs[uid(1)], seqs[uid(2)]])
+    with env.pool.connection() as conn:
+        sealed = {b["batch_sha256"]: env.ctx.blobs.get_bytes(b["object_key"]) for b in conn.execute("SELECT batch_sha256, object_key FROM batches")}
+    assert sealed == stored
+    for out, raw in sent:      # 整批重送：第一次的回执
+        again = env.w.put_batch(raw, compress=False)
+        assert again["status"] == "duplicate" and counts(again) == counts(out)
+    for created in (T + 1500, T + 500, T + 3000):
+        assert counts(dated(env.w, created, first, fix)[0]) == (2, 0, 2, 0)
+    unchanged()
+    with pytest.raises(UploadError) as e:
+        dated(env.w, T + 400, other, but(first, "payload.text", "改了"))
+    assert e.value.status == 422
+    with pytest.raises(UploadError) as e:
+        dated(desktop(env, "macos"), T + 300, first)
+    assert e.value.status == 422
+    unchanged()
+    wipe(env, "mac:manual")
+    assert not everywhere(env, [said, fixed], env.ctx.blobs.root)
+    assert counts(dated(env.w, T + 200, fix, first, other)[0]) == (3, 0, 1, 2)
+    assert [r["ext_id"] for r in rows(env, source="mac:manual")] == [uid(3)]
+    assert not everywhere(env, [said, fixed], env.ctx.blobs.root)
+
+
+@pytest.mark.parametrize("together", [False, True], ids=["分批", "同批"])
+def test_earlier_readings_keep_one_version_of_every_immutable_pair(env, paired, together):
+    """写明了更早的 t_captured_ms 也一样，分几批、在一批里都只存一版。"""
+    phone, pairs = paired(), set()
+    for who, records in ((env.w, [interval(), gap(2, source="mac:activity"), note(3), correction(4, 3)]),
+                         (desktop(env, "windows"), [interval(5, source="windows:activity"), gap(6)]),
+                         (phone, [stored_audio(phone, 7), note(8, source="iphone:manual"), correction(9, 8, source="iphone:manual")])):
+        pairs |= {(r["source"], r["kind"]) for r in records}
+        readings = [[{**r, "t_captured_ms": T + t} for r in records] for t in (9000, 3000, 6000, 1000)]
+        n = len(records)
+        if together:
+            assert counts(who.upload(sum(readings, []))) == (4 * n, n, 3 * n, 0)
+        else:
+            assert [counts(who.upload(x)) for x in readings] == [(n, n, 0, 0)] + [(n, 0, n, 0)] * 3
+    assert pairs == {p for p in capture.PAIRS if p[1] != capture.VISIT}
+    assert env.scalar("SELECT count(*) FROM records") == len(pairs)
+    assert env.scalar("SELECT count(*) FROM records WHERE t_captured = %s", at(T + 9000)) == len(pairs)
+    assert env.scalar("SELECT count(*) FROM record_seen") == 3 * len(pairs)
+
+
+def test_repeats_do_not_reorder_corrections_of_the_same_moment(env):
+    """两条更正写着同一发生时刻，先后看采集时间。哪一条再说一遍，早说晚说，都不换位置。"""
+    first, second = ({**correction(n, text=f"第 {n} 条"), "t_captured_ms": T + 1000 * n} for n in (2, 3))
+    env.w.upload([note(), first, second])
+    seqs = {r["ext_id"]: r["seq"] for r in rows(env)}
+    order = [seqs[uid(2)], seqs[uid(3)]]
+    for r, t in ((first, 9000), (second, 500), (first, 400), (second, 9500), (first, 9900)):
+        assert counts(env.w.upload([{**r, "t_captured_ms": T + t}])) == (1, 0, 1, 0)
+        detail = env.r.get(f"/v1/records/{seqs[uid(1)]}")
+        assert detail["corrections"] == order and detail["effective_seq"] == order[-1]
+
+
+def test_earlier_voice_reading_then_marker_and_erasure(env, paired):
+    """录音较早的一次读到晚来，仍是一版。撤回以后两次原样重传都照收、都不露面，更早的新说法不收。彻底删除后全都拒收。"""
+    phone = paired()
+    late = stored_audio(phone)
+    early = {**late, "t_captured_ms": T + 3000}
+    assert [counts(phone.upload([r])) for r in (late, early)] == [(1, 1, 0, 0), (1, 0, 1, 0)]
+    assert len(env.r.get(f"/v1/records/{rows(env)[0]['seq']}")["versions"]) == 1
+    assert phone.upload([retired()])["new"] == 1
+    assert counts(phone.upload([early, late])) == (2, 0, 2, 0)
+    with pytest.raises(ApiError) as e:
+        phone.upload([{**late, "t_captured_ms": T + 2999}])
+    assert e.value.status == 422
+    assert not rows(env) and env.scalar("SELECT count(*) FROM records") == 2
+    wipe(env, "iphone:voice")
+    assert counts(phone.upload([late, early])) == (2, 0, 0, 2)
+    assert not env.scalar("SELECT count(*) FROM records WHERE erased_by IS NULL AND kind = 'voice.memo'")
+
+
+def test_visits_still_keep_every_version(env, paired):
+    """对照：到访会补全。更早说过的一次晚到，照旧另成一版，中间的变化不丢。旧种类的见 test_versions.py。"""
+    phone = paired()
+    stay = [visit(t_captured_ms=T + 900), visit(t_captured_ms=T + 300), visit(left=T + 120, t_captured_ms=T + 600)]
+    assert [phone.upload([r])["new"] for r in stay] == [1, 1, 1]
+    current, = rows(env, kind="location.visit")
+    assert "departure_ms" not in current["payload"]
+    assert len(env.r.get(f"/v1/records/{current['seq']}")["versions"]) == 3
 
 
 def test_mixed_batch_does_not_leak_or_seal_rejected_data(env, caplog):

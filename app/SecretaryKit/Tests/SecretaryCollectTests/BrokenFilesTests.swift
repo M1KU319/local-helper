@@ -157,7 +157,7 @@ struct BrokenFilesTests {
         #expect(await c.status().notes.map(\.state) == [.uploaded])
     }
 
-    /// 录音的清单也一样：坏了的那份里可能有旧版转出的文字，重开以后也说它还在。还没找回录音就点了删，等着传的照样认回来、传到。
+    /// 录音的清单也一样：坏了的那份里可能有旧版转写的文字，重开以后也说它还在。还没找回录音就点了删，等着传的照样认回来、传到。
     @Test func theOldVoiceCopyIsSaidToo() async throws {
         let mac = FakeMac(maxChunkBytes: 100_000), copy = file("voice/memos.broken.json")
         do { try await memo(try collector(mac), "w", seconds: 1) }
@@ -330,7 +330,7 @@ struct BrokenFilesTests {
         #expect(s.quarantined == 1 && s.refused == "口述备忘 1 条：录音的文件没了" && s.uploadError == nil)
     }
 
-    /// 认回来的在手机上删掉：送没送出去过不知道，补一条 gone；坏了的那份清单里可能有转出的文字（旧版存的），一起扔掉。
+    /// 认回来的在手机上删掉：送没送出去过不知道，补一条 gone。坏了的那份清单认不出来，里面可能有别的录音的旧文字：一个字节不动，一直说它还在。
     @Test func deletingARebuiltOne() async throws {
         let mac = FakeMac(maxChunkBytes: 100_000)
         do { try await memo(try collector(mac), "d", seconds: 1) }
@@ -338,24 +338,112 @@ struct BrokenFilesTests {
         let c = try collector(mac)
         try await c.recoverVoice()
         try await c.deleteVoiceMemo("d")
-        #expect(!FileManager.default.fileExists(atPath: file("voice/memos.broken.json").path))
+        #expect(try Data(contentsOf: file("voice/memos.broken.json")) == garbage)
+        #expect(await c.status().memosAside)
         await c.upload()
         #expect(await mac.current[key(.voice, "voice.memo", "d")]?.gone == true)
         #expect(await mac.versionCount == 1)
     }
 
-    /// 清单坏了以后，Mac 上彻底删了一条已经传过的：坏了的那份里可能有它的文字（旧版存的），不留。认回来以前先删的，也不会再回来。
+    /// 清单坏了以后，Mac 上彻底删了一条：录音、记录都删，认回来以前先删的也不会再回来。坏了的那份只剩半截，认不出来：原样留着，一直说。
     @Test func erasingAfterTheListBroke() async throws {
         let mac = FakeMac(maxChunkBytes: 100_000)
         do { try await memo(try collector(mac), "e", seconds: 1) }
-        try Data(#"[{"id":"e","text":{"text":"编的一句话"}"#.utf8).write(to: file("voice/memos.json"))
+        let half = Data(#"[{"id":"e","text":{"text":"编的一句话"}"#.utf8)
+        try half.write(to: file("voice/memos.json"))
         let c = try collector(mac)
         try await c.eraseMemos(["e"])
-        #expect(!FileManager.default.fileExists(atPath: file("voice/memos.broken.json").path))
+        #expect(try Data(contentsOf: file("voice/memos.broken.json")) == half)
+        var s = await c.status()
+        #expect(s.erasing == 0 && s.memosAside)
         #expect(try await c.recoverVoice() == VoiceRecovery())
         await c.upload()
-        #expect(await c.status().memos.isEmpty)
+        s = await c.status()
+        #expect(s.memos.isEmpty && s.memosAside)
         #expect(await mac.current.isEmpty)
         #expect(try c.voice.audioFiles().isEmpty)
+    }
+
+    /// 坏了两次，两份都认不出来：手机上删一段、Mac 上彻底删一段，那两段都没了，别的照传，两份坏的一个字节不动，说里面可能还有。
+    /// 不照它们找回、不送。你点了，两份才一起删，列表不动。
+    @Test func unreadableVoiceCopiesOutliveADeletion() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000), copies = [file("voice/memos.broken.json"), file("voice/memos.broken.2.json")]
+        let bad = [garbage, Data(#"[{"id":"erased","text":{"text":"编的一句话"}},{"id":"只在这里","text":{"text":"只剩这一份"#.utf8)]
+        do {
+            let c = try collector(mac)
+            for (i, id) in ["mine", "erased", "keep"].enumerated() { try await memo(c, id, seconds: Double(i) + 1) }
+        }
+        for data in bad {
+            try data.write(to: file("voice/memos.json"))
+            _ = try collector(mac)
+        }
+        let c = try collector(mac)
+        #expect(await c.status().broken == ["memos.broken.json", "memos.broken.2.json"])
+        #expect(try await Set(c.recoverVoice().found) == ["mine", "erased", "keep"])
+
+        try await c.deleteVoiceMemo("mine")
+        await mac.erase("erased")
+        await c.upload()
+        var s = await c.status()
+        #expect(s.memos.map(\.id) == ["keep"] && s.memos.map(\.state) == [.uploaded])
+        #expect(s.memosAside && s.erasing == 0 && s.pending == 0 && s.uploadError == nil)
+        #expect(s.refused == "口述备忘 1 条：你在 Mac 上删过，手机上的也删了；坏了放在旁边的那份清单认不出来，里面可能还有，没有动")
+        #expect(try copies.map { try Data(contentsOf: $0) } == bad)
+        #expect(try c.voice.audioFiles().isEmpty)
+        #expect(await Set(mac.current.keys.map(\.extID)) == ["mine", "keep"])
+        #expect(await mac.current[key(.voice, "voice.memo", "mine")]?.gone == true)
+
+        let again = try collector(mac)
+        #expect(try await again.recoverVoice() == VoiceRecovery())
+        #expect(await again.status().memosAside)
+        try await again.dropBrokenMemos()
+        s = await again.status()
+        #expect(!s.memosAside && s.memos.map(\.id) == ["keep"])
+        #expect(try JSONFile.brokenCopies(file("voice/memos.json")).isEmpty)
+    }
+
+    /// 坏了的那份认得出一条条的：删哪段只去掉哪段的，别的原样。认得出、却一时改不了的不算删干净，录音照样先删掉，改得了了接着去。
+    @Test func aReadableVoiceCopyLosesOnlyWhatWasDeleted() async throws {
+        let mac = FakeMac(maxChunkBytes: 100_000), copy = file("voice/memos.broken.json")
+        do {
+            let c = try collector(mac)
+            try await memo(c, "mine", seconds: 1)
+            try await memo(c, "erased", seconds: 2)
+        }
+        let old = Data((#"[{"id":"mine","text":{"status":"done","text":"编的甲"}},{"id":"erased","text":{"status":"done","text":"编的乙"}},"#
+            + #"{"id":"只在这里","text":{"status":"done","text":"编的丙","segments":[{"start":0.5,"end":2.25,"text":"编的丙"}]}}]"#).utf8)
+        try old.write(to: file("voice/memos.json"))
+        func rows(_ data: Data) throws -> [NSDictionary] { try #require(JSONSerialization.jsonObject(with: data) as? [NSDictionary]) }
+        let all = try rows(old), c = try collector(mac)
+        #expect(try await Set(c.recoverVoice().found) == ["mine", "erased"])
+        try await c.deleteVoiceMemo("mine")
+        #expect(try rows(Data(contentsOf: copy)) == Array(all[1...]))
+
+        try freeze(copy, true)
+        await #expect(throws: (any Error).self) { try await c.eraseMemos(["erased"]) }
+        var s = await c.status()
+        #expect(s.erasing == 1 && s.memos.isEmpty)
+        #expect(try c.voice.audioFiles().isEmpty)
+        try freeze(copy, false)
+        await c.upload()
+        s = await c.status()
+        #expect(s.erasing == 0 && s.uploadError == nil && s.memosAside)
+        #expect(try rows(Data(contentsOf: copy)) == [all[2]])
+    }
+
+    /// 坏了的那份这时读不了：里面有没有说不准，留着、一直说，不挡着删录音。
+    @Test func aVoiceCopyThatCannotBeOpenedDoesNotHoldADeletion() async throws {
+        let c = try collector(), copy = file("voice/memos.broken.json")
+        try await memo(c, "mine", seconds: 1)
+        try await memo(c, "erased", seconds: 2)
+        try garbage.write(to: copy)
+        try chmod("voice/memos.broken.json", 0o000)
+        try await c.deleteVoiceMemo("mine")
+        try await c.eraseMemos(["erased"])
+        let s = await c.status()
+        #expect(s.memos.isEmpty && s.pending == 0 && s.erasing == 0 && s.memosAside)
+        #expect(try c.voice.audioFiles().isEmpty)
+        try chmod("voice/memos.broken.json", 0o600)
+        #expect(try Data(contentsOf: copy) == garbage)
     }
 }

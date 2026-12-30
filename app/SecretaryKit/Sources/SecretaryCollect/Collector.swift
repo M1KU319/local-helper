@@ -291,15 +291,37 @@ public actor Collector {
     private func purgeAside(_ keys: Set<ManualNote.Key>) throws {
         for url in try JSONFile.brokenCopies(notesURL) {
             guard let rows = try Self.rows(url) else { continue }
-            let rest = rows.filter { Self.key(of: $0).map(keys.contains) != true }
-            if rest.isEmpty {
-                try JSONFile.remove([url])
-            } else if rest.count < rows.count {
-                try JSONSerialization.data(withJSONObject: rest)
-                    .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            }
+            try Self.drop(from: url, rows) { Self.key(of: $0).map(keys.contains) == true }
         }
         asideUnread = Self.hasUnread(notesURL)
+    }
+
+    /// 同上，录音的清单，照编号去掉。认不出的、这时读不了的原样留着，不挡着删录音：里面可能还有，界面上一直说（`CollectStatus.memosAside`），
+    /// 删不删由你点（`dropBrokenMemos`）。认得出、却改不了的抛错。
+    private func purgeAside(memos ids: Set<String>) throws {
+        for url in try JSONFile.brokenCopies(voice.listURL) {
+            guard let rows = try? Self.rows(url) else { continue }
+            try Self.drop(from: url, rows) { ($0["id"] as? String).map(ids.contains) == true }
+        }
+    }
+
+    /// 坏了的录音清单里有没有照编号认不出、读不了的。
+    private var memosUnread: Bool {
+        (try? JSONFile.brokenCopies(voice.listURL).allSatisfy { try Self.rows($0) != nil }) != true
+    }
+
+    /// 删了以后，坏了的清单里还有认不出的：说的那句后面接着说。
+    private static let mayRemain = "；坏了放在旁边的那份清单认不出来，里面可能还有，没有动"
+
+    /// 从这份清单（`rows` 是它的全部）里去掉这几行，别的一条不动；去完空了就把文件删掉。
+    private static func drop(from url: URL, _ rows: [[String: Any]], where isTheirs: ([String: Any]) -> Bool) throws {
+        let rest = rows.filter { !isTheirs($0) }
+        if rest.isEmpty {
+            try JSONFile.remove([url])
+        } else if rest.count < rows.count {
+            try JSONSerialization.data(withJSONObject: rest)
+                .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     /// 你点了“删掉坏的那份”、又确认过：放在旁边的整份删掉，认不认得出都删。列表里的、发件箱里的、Mac 上的不动。
@@ -308,7 +330,7 @@ public actor Collector {
         asideUnread = Self.hasUnread(notesURL)
     }
 
-    /// 同上，录音的清单。找回录音（`recoverVoice`）照的是发件箱和录音文件，不看它：什么时候删都行。
+    /// 同上，录音的清单，几份都删。找回录音（`recoverVoice`）照的是发件箱和录音文件，不看它：什么时候删都行。
     public func dropBrokenMemos() throws { try voice.dropBroken() }
 
     /// 打开 App 时把手写的做到一半的做完：要删的删完；清单里没有、发件箱和隔离区里有的认回来（清单坏过）；清单里等着送、
@@ -392,7 +414,7 @@ public actor Collector {
             // 你在 Mac 上删过它（或者删过那一段时间）：Mac 收到就扔，这里的也删，更正它的也是，不留一份。
             try forget([r.extID], r.kind)
             return refuse(.manual, 1, "你在 Mac 上删过，这台设备上的也删了"
-                          + (asideUnread ? "；坏了放在旁边的那份清单认不出来，里面可能还有，没有动" : ""))
+                          + (asideUnread ? Self.mayRemain : ""))
         }
         // 送的时候换了一次配对：说不准是哪台设备送的，不让更正它。
         let still = (try? await uploader.deviceID) == device
@@ -704,7 +726,7 @@ public actor Collector {
             if !erased.isEmpty {
                 // 你在 Mac 上彻底删过它（或者删过那一段时间）：Mac 收到就扔，手机上的录音、记录、那一行也删。
                 try eraseMemos(erased)
-                return refuse(.voice, erased.count, "你在 Mac 上删过，手机上的也删了")
+                return refuse(.voice, erased.count, "你在 Mac 上删过，手机上的也删了" + (memosUnread ? Self.mayRemain : ""))
             }
             do {
                 try finish(entry, [])
@@ -761,8 +783,8 @@ public actor Collector {
     @discardableResult
     public func deleteVoiceMemo(_ shown: VoiceMemo) throws -> Bool {
         guard !gone.contains(shown.id) else { return false }        // 删过了，或者 Mac 上刚彻底删了
-        try voice.dropBroken()
         let now = memos.firstIndex { $0.id == shown.id }
+        if now == nil { try purgeAside(memos: [shown.id]) }         // 这一行还在的，`unlist` 里去
         if shown.rowOnly {
             if now != nil { try unlist(shown.id) }
             return false
@@ -798,9 +820,10 @@ public actor Collector {
     }
 
     /// 清单里去掉这一行，它的文件先删（已经传到 Mac 的本来没有文件；断在 `delivered` 中间的还有）：
-    /// 不然下次打开 App 会把文件当成没收尾的录音找回来。
+    /// 不然下次打开 App 会把文件当成没收尾的录音找回来。坏了放在旁边的清单里认得出是它的也去掉。
     private func unlist(_ id: String) throws {
         try removeFile(id)
+        try purgeAside(memos: [id])
         let rest = memos.filter { $0.id != id }
         try voice.save(rest)
         memos = rest
@@ -812,7 +835,8 @@ public actor Collector {
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
     }
 
-    /// 这些备忘在 Mac 上彻底删过（送记录时 Mac 答“拒收”，或者问到的）：录音页那一行、手机上的录音文件（没收尾的也算）、发件箱和隔离区里的记录都删。
+    /// 这些备忘在 Mac 上彻底删过（送记录时 Mac 答“拒收”，或者问到的）：录音页那一行、手机上的录音文件（没收尾的也算）、发件箱和隔离区里的记录都删，
+    /// 坏了放在旁边的清单里认得出是它们的也去掉（`purgeAside`）；别的录音的一样不动。
     /// 不补 gone：Mac 上已经删了。先记下要删的是哪几条（`CollectState.erasing`），都删干净了才划掉：几样都试一遍，有一样没删掉就抛
     /// `eraseStuck`，下一轮、下次打开接着删，在那以前文件不会被当成没收尾的录音找回来。重复调没关系，列表里已经没有它也照样查一遍文件。
     func eraseMemos(_ ids: [String]) throws {
@@ -832,7 +856,7 @@ public actor Collector {
                 try FileManager.default.removeItem(at: entry.url)
             }
         }
-        attempt { try voice.dropBroken() }
+        attempt { try purgeAside(memos: Set(ids)) }
         attempt { try voice.save(memos) }
         if let failure { throw CollectError.eraseStuck(CollectError.message(failure)) }
         let left = Set(state.erasing ?? []).subtracting(ids)
@@ -868,7 +892,8 @@ public actor Collector {
         let files = try? voice.audioFiles().map(\.id), queued = try? voiceEntries().flatMap(\.ids)
         let here = Set(ids).intersection(memos.map(\.id) + (files ?? []) + (queued ?? []))
         if !here.isEmpty { try? eraseMemos(here.sorted()) }
-        oldErased = files != nil && queued != nil
+        let cleared = (try? purgeAside(memos: Set(ids))) != nil     // 只剩在坏了的清单里的
+        oldErased = files != nil && queued != nil && cleared
     }
 
     /// 还没被 Mac 收下、也不在删的录音文件（可以放）。
@@ -1072,7 +1097,8 @@ public actor Collector {
     }
 
     /// Mac 收下了这一批。先存清单（`uploaded`），再删录音文件：断在中间，清单说已经传到了，剩下的文件下次打开 App 时删
-    /// （`recoverVoice`）。最后只留最近 `keepUploaded` 条已经传到 Mac 的：文件还没删掉的不去掉，不然它会被当成没存过的找回来。
+    /// （`recoverVoice`）。最后只留最近 `keepUploaded` 条已经传到 Mac 的：文件还没删掉的不去掉，不然它会被当成没存过的找回来；
+    /// 有旧版转写文字的也不去掉，可能只剩这一份。
     private func delivered(_ records: [CollectRecord], at t: Int) throws {
         let ids = Set(records.filter { $0.kind == "voice.memo" && $0.gone != true }.map(\.extID))
         guard memos.contains(where: { ids.contains($0.id) }) else { return }
@@ -1085,7 +1111,7 @@ public actor Collector {
         for memo in memos where ids.contains(memo.id) { try removeFile(memo.id) }
         let done = memos.filter { $0.state == .uploaded && $0.deleting != true }
         guard done.count > VoiceStore.keepUploaded else { return }
-        let drop = Set(done.prefix(done.count - VoiceStore.keepUploaded).map(\.id))
+        let drop = Set(done.prefix(done.count - VoiceStore.keepUploaded).filter { !$0.holdsOldText }.map(\.id))
         memos.removeAll { drop.contains($0.id) && !FileManager.default.fileExists(atPath: voice.fileURL($0.id).path) }
         try voice.save(memos)
     }
@@ -1271,7 +1297,7 @@ public struct CollectStatus: Sendable, Hashable {
     public var broken: [String] = []
     /// 坏了放在旁边的手写清单还在：里面可能有列表里已经没有的话，也可能有你在 Mac 上彻底删过的。
     public var notesAside = false
-    /// 同上，录音的清单：里面没有录音，旧版的有转出的文字。
+    /// 同上，录音的清单：里面没有录音，旧版的可能有转写的文字，也可能还有删过的。没核实过，删录音时也不整份删。
     public var memosAside = false
     /// 在 Mac 上彻底删过、手机上还没删干净的录音有几段。
     public var erasing = 0
