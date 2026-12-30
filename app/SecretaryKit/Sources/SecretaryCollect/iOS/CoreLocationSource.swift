@@ -2,18 +2,13 @@
 import CoreLocation
 import Foundation
 
-/// 位置：到访、显著变化、移动时的连续点。要“始终”权限，锁屏、在后台也记。
-///
-/// 连续点用 `CLLocationUpdate.liveUpdates`：人不动时系统自动暂停，动起来自动接上；
-/// 拿着 `CLBackgroundActivitySession` 在后台也收得到，App 被系统杀掉后有新位置时系统在后台重新打开 App。
-/// 到访和显著变化（约 500 米）用 `CLLocationManager`，它们也会在 App 没开时叫醒 App。
+/// 到访：只用系统的 Visits（`startMonitoringVisits`），不要连续的定位点，也不要显著变化。
+/// 到了、走了各报一次，由系统自己判断；要“始终”权限，锁屏、App 没开时才报，系统会为它在后台叫醒 App。
 public final class CoreLocationSource: NSObject, LocationSource, CLLocationManagerDelegate, @unchecked Sendable {
-    public let events: AsyncStream<LocationEvent>
-    let continuation: AsyncStream<LocationEvent>.Continuation
+    public let events: AsyncStream<Visit>
+    let continuation: AsyncStream<Visit>.Continuation
     // 下面这些只在主线程上用。
     let manager: CLLocationManager
-    var session: CLBackgroundActivitySession?
-    var live: Task<Void, Never>?
     /// 等着用户答权限框的（点了两次就有两个）。
     var asking: [CheckedContinuation<Void, Never>] = []
 
@@ -61,29 +56,25 @@ public final class CoreLocationSource: NSObject, LocationSource, CLLocationManag
     /// 有权限就开始。重复调没关系。
     public func start() async {
         await MainActor.run {
-            guard [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus), live == nil else { return }
-            manager.allowsBackgroundLocationUpdates = true
-            manager.pausesLocationUpdatesAutomatically = true
+            manager.stopMonitoringSignificantLocationChanges()      // 旧版登记过，换了版本系统还记着
+            guard [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus) else { return }
             manager.startMonitoringVisits()
-            manager.startMonitoringSignificantLocationChanges()
-            session = CLBackgroundActivitySession()
-            let continuation = continuation
-            live = Task.detached {
-                await followLive({ CLLocationUpdate.liveUpdates().map { $0.location.flatMap(LocationPoint.init) } },
-                                 pause: { try await Task.sleep(for: .seconds(60)) }, yield: { continuation.yield($0) })
-            }
         }
     }
 
-    public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        continuation.yield(.points(locations.compactMap(LocationPoint.init)))
+    public func stop() async {
+        await MainActor.run {
+            manager.stopMonitoringVisits()
+            manager.stopMonitoringSignificantLocationChanges()
+        }
     }
 
     public func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
-        continuation.yield(.visit(Visit(
+        guard visit.horizontalAccuracy >= 0 else { return }     // 系统拿负数当“无效”：不知道在哪儿
+        continuation.yield(Visit(
             arrivalMs: visit.arrivalDate == .distantPast ? nil : visit.arrivalDate.ms,
             departureMs: visit.departureDate == .distantFuture ? nil : visit.departureDate.ms,
-            lat: visit.coordinate.latitude, lon: visit.coordinate.longitude, accuracyM: visit.horizontalAccuracy)))
+            lat: visit.coordinate.latitude, lon: visit.coordinate.longitude, accuracyM: visit.horizontalAccuracy))
     }
 
     public func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {

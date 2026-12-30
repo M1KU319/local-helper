@@ -1,14 +1,14 @@
 """Offline, isolated recovery rehearsal (Story #23, Epic #2): restore one protected backup into scratch targets and compare it.
 
 It answers one question: does this backup come back whole? It never touches the backup, the live archive or the live database, and its
-output is not a recovered system. Whatever the result, the output stays quarantined until #37 has compared it with the deletions and
+output is not a recovered system. Whatever the result, the output stays quarantined until the owner has reconciled it with the deletions and
 revocations made after the backup.
 
 What is reused, so that no rule exists twice:
 - Reading and proving the backup, the destination checks, the held directory, the inventory of each schema version and the snapshot of a
   database are those of ``backup.py`` (#22) and docs/backup-inventory.md (#21). There is no second manifest or parser here.
-- Batches are judged by ``backup.check_batches``, files by ``blobstore.present``, uploads by ``ingest.append_batch``, indexes are rebuilt by the
-  projectors, searches run through ``query``, and the restored decisions are closed with ``authorization.close_all``.
+- Batches are judged by ``backup.check_batches``, files by ``blobstore.present``, uploads by ``ingest.append_batch``, indexes are rebuilt by PostgreSQL,
+  searches run through ``query``, and the restored decisions are closed with ``authorization.close_all``.
 
 What it is compared with:
 - The manifest: every file, every blob and batch row, and all coordinates of the consistent point.
@@ -27,6 +27,9 @@ What it is compared with:
 
   files is complete. versions are all versions of the record, the newest first. grants has the rows of every table in their key's order, the last
   two tables only from schema 36 on, and devices includes the ones that the migrations register themselves (dev_erase, dev_gateway, dev_secretary).
+  records has to show history: a record with an old and a new version. What the owner writes since 5.5 never gets a second version, so where the
+  copy holds no such record, a kept owner.note and a kept owner.correction of the same source that names it as its target show it instead. That
+  one device wrote both is read from the restored rows. If the copy does hold a record with several versions, one of those is still needed.
   uploads are sent in this order; the answer to a refused one is only its status, such as BatchError or BookmarkChanged. Then all of them are
   sent once more, and one that was refused has to be refused again. Something new and something repeated have to be in uploads that are answered
   stored, in one or in two. A batch from before the backup may be there too, but it only gets its old answer again, as a duplicate.
@@ -43,14 +46,17 @@ Order of a run, and why:
 - The second alone proves nothing either. It has to be written before anybody can know that it was kept, and an error after it got its name
   leaves a whole result, perhaps a matched one, of a run that failed. So it counts only if the command reported the same. Both say so: the
   file itself, and the report of a run that could not confirm it. A published result is neither rewritten nor taken back.
+- Before the restore the target database is marked as a rehearsal, in the comment on its schema public (db.py). From then on no service, token,
+  pairing or grant of this program opens it, whatever becomes of the run, and nothing here takes the mark back. Whoever was connected before the
+  mark ends the run. A database that its owner marked for a real recovery is refused. To use a marked one for anything else, drop it.
 - Uploads are tried in a transaction that is always rolled back, under the restored decisions. Then those decisions are closed, also when the
-  run fails after the restore. The remaining steps only read or rebuild derived tables. Only the projectors that need no model run.
+  run fails after the restore. The remaining steps only read or reindex the primary data tables.
 - ingest marks and seals each batch before its transaction ends. Here that goes into a folder that only this run knows, beside the restored
   archive, which is only read. Nothing sweeps up afterwards: a sweep goes by names, and by then a name can be anybody's. What the uploads
   left lies in replay-*, on the same encrypted volume and quarantined like the rest.
 - A restore that fails can still have been committed. Only a database that is blank again shows that it left nothing. Otherwise nothing more is
   written to it, and the report says that it may hold open permissions. The same is said when the report itself could not be kept.
-- A full backup also holds finished indexes, so finding the right things proves no rebuild. Each projector has to have started over in this run.
+- A full backup also holds finished indexes, so finding the right things proves no rebuild. This run explicitly reindexes the primary data tables.
 - At the end the database and all files of the copy are read once more, which shows that the rehearsal itself left nothing in them. What
   somebody else has put there by then stays, and it is a mismatch.
 
@@ -58,7 +64,7 @@ Limits:
 - An upload also counts as the same what it says twice itself or what an upload before it said. One new record sent twice therefore gives new 1
   and same 1, without anything from the backup in it. That a record of the backup is repeated, once, is for the author of the expectations to see to.
 - It cannot see what was deleted or withdrawn after the backup. Its times do not include that step, so they are not the RTO of the inventory's §6.2.
-- The target database has to be empty, local, closed to PUBLIC and owned by an ordinary role, with the extension ``vector`` installed. That an
+- The target database has to be empty, local, closed to PUBLIC and owned by an ordinary role, with the vector extension installed when the backup requires it. That an
   address on this machine is not a tunnel to another one is for the operator to know.
 - No other program may write to the target folder. None can lose a file to the rehearsal, but one that changes a restored file is only noticed
   if it does so before the last reading.
@@ -90,21 +96,17 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 
-from . import authorization, backup, ingest, query
+from . import authorization, backup, capture, ingest, query
 from .backup import BackupFailure, BackupSources, DatabaseSnapshot, ProtectionConfig, VerifyIssue, _fail
 from .blobstore import BlobStore, present
 from .config import ROOT, Settings
-from .db import make_pool, migrate
+from .db import COLD, REHEARSAL, mark_rehearsal, migrate, quarantine
 from .errors import where
-from .projections import Ctx, request_replay, run_all
-from .projections.registry import REGISTRY
-
 REPORT, RESULT = "rehearsal.json", "rehearsal-result.json"       # that a run began, and how it ended
-# The projectors that need no model (docs/backup-inventory.md §6.2). The others would call one, so they never run here.
-DETERMINISTIC = ("timeseries", "screen_segments", "screen_video", "search", "events_jsonld", "events_calendar", "gateway_codes", "chat")
+INDEX_TABLES = ("records", "record_blobs", "batches")
 QUARANTINE = ("quarantined: do not start any service on this copy. It does not know what was deleted or withdrawn after the backup; "
-              "that comparison is #37, and it is still to be done.")
-NOT_RTO = "elapsed_seconds covers this rehearsal only. The step of #37 is missing, so it is not the RTO of docs/backup-inventory.md §6.2."
+              "the owner must reconcile it before enabling any access or intake.")
+NOT_RTO = "elapsed_seconds covers this rehearsal only. Later deletions and revocations still need reconciliation, so it is not the RTO of docs/backup-inventory.md §6.2."
 BEGUN = f"begun: how this run ended is in {RESULT}, if the command reported the same. Without that file it was cut off, or its result could not be kept."
 ALONE = f"result_file: {RESULT} alone proves nothing. It is written before the run can know that it was kept, so it counts only if the command reported the same."
 UNCONFIRMED = (f"result_unconfirmed: it is not known what {RESULT} holds now. There may be no such file, somebody else's, or a whole result of this run "
@@ -206,6 +208,26 @@ def _parse_expectations(doc: dict[str, Any]) -> Expectations:
     return Expectations(files, records, cursors, grants, tuple(uploads), tuple(searches))
 
 
+def _has_old_and_new(records: Mapping[Identity, tuple[tuple[int, bool, dict], ...]]) -> bool:
+    return any(sum(not erased for _, erased, _ in versions) > 1 for versions in records.values())
+
+
+def _corrections(records: Mapping[Identity, tuple[tuple[int, bool, dict], ...]]) -> dict[Identity, Identity]:
+    """Each kept correction whose note is kept here too, and that note. Both have to be what intake accepts today, by the rule of capture.py."""
+    def kept(identity: Identity) -> bool:
+        versions = records.get(identity, ())
+        if len(versions) != 1 or versions[0][1]:
+            return False
+        try:       # expectations give no time, and none is judged here
+            capture.validate({**dict(zip(("source", "kind", "ext_id"), identity)), "t_event_ms": 0, "payload": versions[0][2]})
+        except ValueError:
+            return False
+        return True
+
+    named = {i: (i[0], capture.NOTE, records[i][0][2]["target"]) for i in records if i[1] == capture.CORRECTION and kept(i)}
+    return {correction: note for correction, note in named.items() if kept(note)}
+
+
 def load_expectations(raw: bytes) -> Expectations:
     """Read the expectations and refuse them if a kind of evidence is missing: a comparison with nothing would always succeed."""
     try:
@@ -215,7 +237,7 @@ def load_expectations(raw: bytes) -> Expectations:
     stored = [u.answer for u in want.uploads if u.answer["status"] == "stored"]       # a duplicate only repeats the numbers of an earlier answer
     evidence = {
         "files": want.files,
-        "a record with an old and a new version": any(sum(not erased for _, erased, _ in versions) > 1 for versions in want.records.values()),
+        "a record with an old and a new version, or a note with its correction": _has_old_and_new(want.records) or _corrections(want.records),
         "cursors": want.cursors,
         "an upload that brings something new": any(answer["new"] for answer in stored),
         "an upload that repeats something known": any(answer["same"] for answer in stored),
@@ -244,22 +266,24 @@ class Observed:
     versions: Mapping[Identity, tuple[tuple[int, bool, dict], ...]]
     cursors: Mapping[str, Any]
     grants: Mapping[str, list[list[Any]]]
+    devices: Mapping[Identity, frozenset[str]]       # which devices wrote the versions
+    several_versions: bool                           # whether any record at all has more than one version that is not erased
 
 
 class ScratchDatabase(Protocol):
     """An explicitly chosen, empty database that this rehearsal may fill."""
 
-    def require_blank(self) -> None: ...
+    def require_blank(self, *, needs_vector: bool = True) -> None: ...
     def restore(self, dump: Path) -> None: ...
     def snapshot(self) -> DatabaseSnapshot: ...
     def migrate(self) -> list[int]: ...
     def observe(self, store: BlobStore, identities: Iterable[Identity], left_out: Iterable[str]) -> Observed: ...
-    def upload(self, store: BlobStore, batches: Iterable[tuple[str, str, bytes]]) -> list[dict[str, Any]]:
+    def upload(self, store: BlobStore, batches: Iterable[tuple[str, str, bytes | None]]) -> list[dict[str, Any]]:
         """Send (device, sha256, batch) one after the other and undo all of it in the database. Returns the answers. Files are for ``store`` to keep apart."""
     def shut(self) -> int:
         """Close every restored decision. Returns how many sources are open to anybody all the same."""
-    def rebuild(self, store: BlobStore) -> dict[str, tuple[int, int, bool]]:
-        """Build the derived tables that need no model again. By projector: how far it got, its errors, whether this run rebuilt it without stopping."""
+    def rebuild(self, store: BlobStore) -> dict[str, bool]:
+        """Reindex primary data in the scratch database. Never execute legacy projections."""
     def search(self, wanted: Search) -> list[Identity]: ...
 
 
@@ -277,6 +301,7 @@ _BLANK_SQL = (
     " has_database_privilege('public', current_database(), 'CONNECT') AS open_to_all,"
     " (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND usesysid IS NOT NULL) AS others,"
     " EXISTS (SELECT FROM pg_extension WHERE extname = 'vector') AS vector,"
+    " (SELECT pg_has_role(nspowner, 'USAGE') FROM pg_namespace WHERE nspname = 'public') AS markable,"
     " (SELECT count(*) FROM ("
     "  SELECT 'pg_class'::regclass::oid AS catalog, oid FROM pg_class WHERE relkind IN ('r', 'p', 'v', 'm', 'f', 'S')"
     "  UNION ALL SELECT 'pg_proc'::regclass::oid, oid FROM pg_proc"
@@ -306,10 +331,9 @@ _NUMBERS: Mapping[str, tuple[str, str]] = {
     "tool_grant_revision": ("'tool_grant_revision'", "SELECT greatest((SELECT max(revision) FROM tool_access), (SELECT max(revision) FROM tool_operations),"
                                                      " (SELECT max(revision) FROM tool_observations))"),
 }
-_VERSIONS_SQL = ("SELECT seq, erased_by IS NOT NULL AS erased, payload FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
+_VERSIONS_SQL = ("SELECT seq, erased_by IS NOT NULL AS erased, payload, device_id FROM records WHERE source_id = %s AND kind = %s AND ext_id = %s"
                  " ORDER BY t_captured DESC, seq DESC")
-_PROJECTED_SQL = ("SELECT p.name, p.version, p.cursor_seq, p.last_error IS NULL AS fine, (SELECT count(*) FROM projection_errors e WHERE e.name = p.name) AS errors"
-                  " FROM projections p WHERE p.name = ANY(%s)")
+_SEVERAL_SQL = "SELECT EXISTS (SELECT 1 FROM records WHERE erased_by IS NULL GROUP BY source_id, kind, ext_id HAVING count(*) > 1) AS several"
 
 
 def _scratch_params(dsn: str, live_dsn: str) -> dict[str, Any]:
@@ -379,9 +403,19 @@ class PostgresScratch:
             at = conn.execute("SELECT transaction_timestamp() AS at").fetchone()["at"]
             yield conn, backup.PostgresSnapshotProvider(self._dsn)._read_snapshot(conn, at)
 
-    def require_blank(self) -> None:
+    def require_blank(self, *, needs_vector: bool = True) -> None:
         with self._open() as conn:
-            found = conn.execute(_BLANK_SQL).fetchone()
+            self._require_blank(conn, needs_vector)
+
+    def _require_blank(self, conn: Any, needs_vector: bool) -> None:
+        for _ in range(20):       # a connection that was just closed, such as our own last one, is still listed for a moment
+            found, mark = conn.execute(_BLANK_SQL).fetchone(), quarantine(conn)
+            conn.rollback()       # within one transaction the list stays the same
+            if not found["others"]:
+                break
+            time.sleep(0.05)
+        if mark == COLD:
+            _fail("TARGET_DATABASE_RESERVED", "The target database is marked for a recovery by its owner; nothing was changed in it.")
         if found["objects"]:
             _fail("TARGET_DATABASE_OCCUPIED", "The target database is not empty; nothing was changed in it.", objects=found["objects"])
         if found["others"]:
@@ -389,7 +423,9 @@ class PostgresScratch:
         if found["too_strong"] or not found["owned"] or found["open_to_all"]:
             _fail("TARGET_DATABASE_NOT_ISOLATED", "The target database has to belong to an ordinary role that connects to it, and PUBLIC may not connect.",
                   superuser=found["too_strong"], owned=found["owned"], public_may_connect=found["open_to_all"])
-        if not found["vector"]:
+        if not found["markable"]:
+            _fail("TARGET_DATABASE_NOT_PREPARED", "The role has to own the schema public of the target database, to mark it as a rehearsal.")
+        if needs_vector and not found["vector"]:
             _fail("TARGET_DATABASE_NOT_PREPARED", "The extension vector is not installed in the target database.")
 
     def restore(self, dump: Path) -> None:
@@ -398,6 +434,10 @@ class PostgresScratch:
         if tool is None:
             _fail("DB_RESTORE_TOOL_UNAVAILABLE", "pg_restore is not available on PATH.", "database")
         with self._open() as conn:
+            self._require_blank(conn, False)       # again, because copying the files can take long
+            mark_rehearsal(conn)
+            conn.commit()
+            self._require_blank(conn, False)       # whoever connected before the mark is listed now, and whoever comes later finds it
             there = {r["nspname"] for r in conn.execute("SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace")}
         env = {k: v for k, v in os.environ.items() if not k.startswith("PG")} | {f"PG{k.upper()}": str(v) for k, v in self._params.items() if k != "dbname"}
         listed = subprocess.run([tool, "--list", str(dump)], stdin=subprocess.DEVNULL, capture_output=True, env=env)
@@ -414,7 +454,7 @@ class PostgresScratch:
             return snap
 
     def migrate(self) -> list[int]:
-        return migrate(self._dsn)
+        return migrate(self._dsn, REHEARSAL)
 
     def observe(self, store: BlobStore, identities: Iterable[Identity], left_out: Iterable[str]) -> Observed:
         def read(batch: backup.BatchRecord) -> bytes:
@@ -432,6 +472,7 @@ class PostgresScratch:
 
             used = [r["sha256"] for r in conn.execute("SELECT DISTINCT sha256 FROM record_blobs ORDER BY sha256")]
             there = present(conn, store, used)
+            rows = {i: conn.execute(_VERSIONS_SQL, i).fetchall() for i in identities}
             return Observed(
                 left_out={t: one(f"SELECT count(*) AS n FROM public.{t}") for t in left_out},       # names come from docs/backup-inventory.md
                 altered_records=one(_ALTERED_SQL),
@@ -440,15 +481,22 @@ class PostgresScratch:
                                    if one(f"SELECT coalesce(pg_sequence_last_value({sequence}::regclass), 0) < coalesce(({top}), 0) AS late")),
                 unlinked_blobs=tuple(sha for sha in used if sha not in there),
                 damaged_batches={bt.batch_sha256: problem for bt, _, problem, _ in snap.check_batches(snap.batches, read) if problem},
-                versions={i: tuple((r["seq"], r["erased"], r["payload"]) for r in conn.execute(_VERSIONS_SQL, i)) for i in identities},
+                versions={i: tuple((r["seq"], r["erased"], r["payload"]) for r in found) for i, found in rows.items()},
                 cursors={r["source_id"]: r["cursor"] for r in conn.execute("SELECT source_id, cursor FROM sources")},
                 grants={table: [[plain(v) for v in r.values()] for r in conn.execute(sql)] for table, sql in _GRANTS.items()},
+                devices={i: frozenset(r["device_id"] for r in found) for i, found in rows.items()},
+                several_versions=one(_SEVERAL_SQL),
             )
 
-    def upload(self, store: BlobStore, batches: Iterable[tuple[str, str, bytes]]) -> list[dict[str, Any]]:
+    def upload(self, store: BlobStore, batches: Iterable[tuple[str, str, bytes | None]]) -> list[dict[str, Any]]:
         answers: list[dict[str, Any]] = []
         with self._open() as conn, conn.transaction(force_rollback=True):
             for device_id, sha, raw in batches:
+                if raw is None:
+                    # Inventory check, including retired sources. No bypass of current intake for old records.
+                    seen = conn.execute("SELECT 1 FROM batches WHERE batch_sha256 = %s AND receipt IS NOT NULL", (sha,)).fetchone()
+                    answers.append({"status": "duplicate" if seen else "missing"})
+                    continue
                 try:
                     answers.append(ingest.append_batch(conn, store, device_id, sha, raw, Settings().max_batch_bytes))
                 except (authorization.NotAuthorized, ingest.MissingBlobs, ingest.BatchError, ingest.BookmarkChanged, psycopg.IntegrityError) as exc:
@@ -468,31 +516,20 @@ class PostgresScratch:
                     still_open |= {r["source_id"] for r in conn.execute("SELECT DISTINCT source_id FROM records")}
             return len(still_open)
 
-    def rebuild(self, store: BlobStore) -> dict[str, tuple[int, int, bool]]:
-        projectors = [p for p in REGISTRY if p.name in DETERMINISTIC]
+    def rebuild(self, store: BlobStore) -> dict[str, bool]:
+        result = {}
         with self._open() as conn:
-            for p in projectors:
-                request_replay(conn, p.name)
-        raised = False
-        pool = make_pool(self._dsn, max_size=2)
-        try:
-            run_all(pool, Ctx(blobs=store), projectors)
-        except Exception:       # its text can quote rows, so it is not passed on; the row of the projector that stopped says so, too
-            raised = True
-        finally:
-            pool.close()
-        with self._open() as conn:
-            rows = {r["name"]: r for r in conn.execute(_PROJECTED_SQL, (list(DETERMINISTIC),))}
-        # A full backup brings finished rows along. request_replay took their version away, and only the reset that starts a replay gives it back.
-        rebuilt = {p.name for p in projectors if (r := rows.get(p.name)) and r["fine"] and r["version"] == p.version}
-        if raised and len(rebuilt) == len(projectors):       # an error that no row tells of can concern any of them
-            rebuilt.clear()
-        return {name: (r["cursor_seq"], r["errors"], name in rebuilt) for name, r in rows.items()}
+            for name in INDEX_TABLES:
+                conn.execute(f"REINDEX TABLE public.{name}")
+                result[name] = conn.execute(
+                    "SELECT bool_or(indisunique AND (indisprimary OR indexrelid = to_regclass('public.record_blobs_same'))) AND bool_and(indisvalid AND indisready) AS valid"
+                    " FROM pg_index WHERE indrelid = %s::regclass", (f"public.{name}",)).fetchone()["valid"] is True
+        return result
 
     def search(self, wanted: Search) -> list[Identity]:
-        limits: dict[str, Any] = {"kinds": wanted.kinds, "source": wanted.source, "t_from": wanted.t_from, "t_to": wanted.t_to, "limit": len(wanted.hits) + 1}
+        limits: dict[str, Any] = {"kinds": wanted.kinds or None, "source": wanted.source, "t_from": wanted.t_from, "t_to": wanted.t_to, "limit": len(wanted.hits) + 1}
         with self._open() as conn:
-            rows = query.list_records(conn, **limits) if wanted.q is None else query.search(conn, None, wanted.q, mode="keyword", **limits)["results"]
+            rows = query.list_records(conn, q=wanted.q, **limits)
             return [(r["source"], r["kind"], r["ext_id"]) for r in rows]
 
 
@@ -564,6 +601,12 @@ def _compare_observed(want: Expectations, got: Observed) -> Iterator[VerifyIssue
     for i, (identity, versions) in enumerate(want.records.items()):
         yield from _compare("RECORD_VERSION_MISMATCH", f"expectations.records[{i}]", dict(enumerate(versions)), dict(enumerate(got.versions[identity])),
                             f"expectations.records[{i}].versions[{{}}]".format)
+    corrections = _corrections(want.records)
+    for i, identity in enumerate(want.records):
+        if (note := corrections.get(identity)) and not (len(got.devices[identity]) == 1 and got.devices[identity] == got.devices[note]):
+            yield VerifyIssue("CORRECTION_DEVICE_MISMATCH", f"expectations.records[{i}]", "The restored rows do not show that one device wrote this correction and its note.")
+    if got.several_versions and not _has_old_and_new(want.records):
+        yield VerifyIssue("EXPECTATIONS_INCOMPLETE", "expectations.records", "The restored copy has records with several versions, and the expectations hold none of them.")
     place = {source: i for i, source in enumerate(want.cursors)}
     yield from _compare("CURSOR_MISMATCH", "expectations.cursors", want.cursors, got.cursors, lambda source: f"expectations.cursors[{place[source]}]")
     for table, rows in want.grants.items():
@@ -710,8 +753,8 @@ def rehearse(
             issues.extend(_compare_observed(want, database.observe(store, tuple(want.records), required.tables_data_excluded)))
 
         with step("replay"):
-            # A batch taken in before is known by its hash alone. What is sent with it is no batch, so one that is not known is refused and not stored.
-            known = [(want.uploads[0].device_id, b["batch_sha256"], b"{") for b in inventory["batches"]]
+            # Verify the inventory by hash without replaying retired records through a new collection interface.
+            known = [(want.uploads[0].device_id, b["batch_sha256"], None) for b in inventory["batches"]]
             sent = [(u.device_id, hashlib.sha256(u.raw).hexdigest(), u.raw) for u in want.uploads]
             own = f"replay-{secrets.token_hex(8)}"
             with target.new_folder(own):
@@ -730,8 +773,8 @@ def rehearse(
             facts["decisions_closed"] = not still_open
 
         with step("index"):
-            issues.extend(_compare("INDEX_NOT_REBUILT", "projections", {name: (point["ledger_max_seq"], 0, True) for name in DETERMINISTIC},
-                                   database.rebuild(store), "projection:{}".format))
+            issues.extend(_compare("INDEX_NOT_REBUILT", "database indexes", dict.fromkeys(INDEX_TABLES, True),
+                                   database.rebuild(store), "index:{}".format))
 
         with step("search"):
             for i, wanted_search in enumerate(want.searches):
@@ -770,7 +813,10 @@ def rehearse(
                 if target.children("."):
                     _fail("TARGET_NOT_EMPTY", "The target folder is not empty; nothing was changed in it.", "verify")
                 backup._check_space(target, sum(a["stored_bytes"] for a in manifest["artifacts"]), backup.DEFAULT_SAFETY_MARGIN, backup.DEFAULT_MIN_OVERHEAD_BYTES, None, "verify")
-                database.require_blank()
+                # A complete legacy pg_dump may reference vector even when its tables are empty.
+                requirements = manifest["inventory"]["db_dump"].get("target_requirements", {})
+                needs_vector = "extension:vector" in requirements.get("blank_target_prerequisites", ["extension:vector"])
+                database.require_blank(needs_vector=needs_vector)
             with backup._destination_lock(target):
                 if target.children(".").keys() != {".lock"}:       # somebody else was quicker
                     _fail("TARGET_NOT_EMPTY", "The target folder is not empty any more; nothing was changed in it.", "verify")
@@ -782,7 +828,7 @@ def rehearse(
                 except (Exception, KeyboardInterrupt) as exc:
                     with suppress(Exception):
                         if held == "unknown":
-                            database.require_blank()
+                            database.require_blank(needs_vector=needs_vector)
                             held = "nothing"
                         elif held == "backup" and not facts["decisions_closed"]:
                             facts["decisions_closed"] = database.shut() == 0
@@ -810,11 +856,11 @@ def cli_main(argv: list[str] | None = None, *, repo_root: Path = ROOT,
     parser = argparse.ArgumentParser(
         prog="local-helper rehearse", description="Restore a verified backup into an empty folder and an empty database, and compare it with an expectations file "
         "(format: local_helper/rehearsal.py). Starts no service, calls no model and changes neither the backup nor live data. The result stays quarantined "
-        "until it has been compared with later deletions and revocations (#37).")
+        "and must never become the live archive.")
     parser.add_argument("--destination", required=True, help="where the backups are")
     parser.add_argument("--backup-id", help="which one; without it the current one")
     parser.add_argument("--target-dir", required=True, help="an existing, empty folder on an encrypted volume")
-    parser.add_argument("--target-dsn", required=True, help="an empty local database with the extension vector, closed to PUBLIC. Other programs can see this line: keep the password in a passfile")
+    parser.add_argument("--target-dsn", required=True, help="an empty local database closed to PUBLIC (install vector only when required by this backup). Other programs can see this line: keep the password in a passfile")
     parser.add_argument("--expectations", required=True, help="what the restored copy must hold, written independently of the backup")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)

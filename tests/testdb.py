@@ -38,16 +38,13 @@ from psycopg.rows import dict_row, tuple_row
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from local_helper import authorization  # noqa: E402
 from local_helper.config import PATHS, Settings, home  # noqa: E402
 from local_helper.db import SQL_DIR, migrate  # noqa: E402
 
 MARK = "local-helper test database"
 ROLE = "local_helper_test"         # 测试用的角色，密码同名：只在本机，只进得去测试库
 NAME = re.compile(r"local_helper_(test[a-z0-9_]*|e2e)")
-SERVICES = ("external:venue.example", "external:gmail.googleapis.com", "external:form.example.test", "external:forms.example.test")      # what the tests' external tools send to
-MODEL = "http://192.168.1.169:8080/v1"                       # the model address most tests give
-LAN, CLOUD = "lan:model", "external:generativelanguage.googleapis.com"      # where the tests' models are (approve)
+LAN, CLOUD = "lan:model", "external:legacy.example"
 LOCK = 727277       # 占库的咨询锁，两个键的那一种：（这个号，占着的进程号）。和总账、入口、记忆那三把（727274 到 727276，一个键）不在一个空间里
 AWAY = 727278       # 占着、可没有连着的另一个测试库：（这个号，那个库的 oid），锁在占着 DSN 的那条连接上（vacate）
 
@@ -82,9 +79,9 @@ def too_strong(conn: psycopg.Connection, role: str) -> str | None:
         " EXISTS (SELECT FROM pg_database WHERE datname = %(production)s AND has_database_privilege(%(role)s, oid, 'CONNECT'))",
         {"role": role, "production": production()}).fetchone()
     if boss:
-        return f"角色 {role} 是超级用户（或者能变成超级用户），哪个库都进得去。LOCAL_HELPER_TEST_DSN 里的用户和密码都写 {ROLE}，见 docs/mac.md 第 3 步"
+        return f"角色 {role} 是超级用户（或者能变成超级用户），哪个库都进得去。LOCAL_HELPER_TEST_DSN 里的用户和密码都写 {ROLE}，见 docs/mac.md 的隔离测试"
     if inside:
-        return f"角色 {role} 有权连 .env 里正式用的那个库。先收回：docs/mac.md 第 2 步的 REVOKE 那一条"
+        return f"角色 {role} 有权连 .env 里正式用的那个库。先收回：docs/mac.md 全新安装的 REVOKE 那一条"
     return None
 
 
@@ -293,35 +290,18 @@ def fresh(dsn: str) -> None:
     _built[dsn] = _Built(conn)
 
 
-def approve(dsn: str, *urls: str) -> None:
-    """Approve every source for every activity and device, at the model addresses most tests give and at urls.
-    For tests and evaluations that are about something else: tests/test_authorization.py starts without it."""
+def approve(dsn: str) -> None:
+    """Synthetic historical grants. Never applied to an unmarked database."""
+    verify(dsn)
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         rows = [("collect", "this-machine"), ("retain", "this-machine"), ("access", "*"),
-                *((a, at) for a in ("analyze", "disclose") for at in (LAN, CLOUD)), ("analyze", "this-machine"),
-                *(("disclose", at) for at in SERVICES)]
+                *((a, at) for a in ("analyze", "disclose") for at in (LAN, CLOUD)), ("analyze", "this-machine")]
         conn.cursor().executemany("INSERT INTO permissions (source, activity, party, effect) VALUES ('*', %s, %s, 'allow')", rows)
-    declare(dsn, MODEL, LAN)
-    declare(dsn, "http://127.0.0.1:11434/v1", "this-machine")          # and the embedding address
-    for url in urls:
-        with psycopg.connect(dsn, row_factory=dict_row) as conn:
-            if (at := authorization.load(conn).destination(url)).startswith("external:"):
-                conn.cursor().executemany("INSERT INTO permissions (source, activity, party, effect) VALUES ('*', %s, %s, 'allow')",
-                                          [("analyze", at), ("disclose", at)])
-                continue
-        declare(dsn, url, LAN)
 
 
 def known(conn: psycopg.Connection, source: str) -> None:
     """The archive has this source. For tests that write derived rows directly: an upload registers it otherwise, and reads return only known sources."""
     conn.execute("INSERT INTO sources (source_id) VALUES (%s) ON CONFLICT DO NOTHING", (source,))
-
-
-def declare(dsn: str, url: str, destination: str) -> str:
-    """A fake server on this machine stands for destination (LAN or CLOUD). Returns url, to use in place."""
-    with psycopg.connect(dsn, row_factory=dict_row) as conn:
-        authorization.declare(conn, url, destination)
-    return url
 
 
 @contextmanager
@@ -352,16 +332,16 @@ def admin(dsn: str, dbname: str = "postgres") -> psycopg.Connection:
 
 
 def create(dsn: str) -> None:
-    """没有这个库就建一个，归测试角色，装好 vector 扩展，打上标记；没有测试角色先建角色。已经有的库不动，也不替它打标记：不对的照样报错。
+    """没有这个库就建一个，归测试角色，打上标记；没有测试角色先建角色。已经有的库不动，也不替它打标记：不对的照样报错。
 
-    扩展要超级用户才能装，所以在这里装，装在 public 以外：清空 public 时它还在，升级脚本里的 CREATE EXTENSION IF NOT EXISTS 就什么都不用做。
+    新装测试库不安装扩展。旧备份演练需要的扩展由隔离测试环境提供。
     标记最后打：建到一半断了，那个库没有标记，谁都不会用它。"""
     d = conninfo_to_dict(dsn)
     name, user = d.get("dbname", ""), d.get("user")
     if not NAME.fullmatch(name) or name == production():
         raise NotATestDatabase(f"不建 {name}：测试库叫 local_helper_test…… 或 local_helper_e2e，不能是 .env 里正式用的那个。")
     if user != ROLE:
-        raise NotATestDatabase(f"不建 {name}：测试用 {ROLE} 这个角色，DSN 里写的是 {user}。用户和密码都写 {ROLE}，见 docs/mac.md 第 3 步。")
+        raise NotATestDatabase(f"不建 {name}：测试用 {ROLE} 这个角色，DSN 里写的是 {user}。用户和密码都写 {ROLE}，见 docs/mac.md 的隔离测试。")
     role, db = sql.Identifier(ROLE), sql.Identifier(name)
     with admin(dsn) as conn:
         if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ROLE,)).fetchone():
@@ -371,10 +351,6 @@ def create(dsn: str) -> None:
         if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
             conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(db, role))
             with admin(dsn, name) as new, new.transaction():
-                new.execute("CREATE SCHEMA extensions")
-                new.execute(sql.SQL("GRANT USAGE ON SCHEMA extensions TO {}").format(role))
-                new.execute("CREATE EXTENSION vector SCHEMA extensions")
-                new.execute(sql.SQL("ALTER DATABASE {} SET search_path = public, extensions").format(db))
                 new.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(db, sql.Literal(MARK)))
     verify(dsn)
 

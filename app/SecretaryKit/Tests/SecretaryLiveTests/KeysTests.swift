@@ -10,6 +10,7 @@ final class FakeKeychain: Keychain, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
     private var reading = errSecSuccess
+    private var seen: Set<String> = []
     private var left = Int.max
 
     private func name(_ q: [String: Any]) -> String {
@@ -17,6 +18,8 @@ final class FakeKeychain: Keychain, @unchecked Sendable {
     }
 
     var names: Set<String> { lock.withLock { Set(items.keys) } }
+    /// 读过的（读不出来的也算）。
+    var asked: Set<String> { lock.withLock { seen } }
     subscript(_ name: String) -> Data? {
         get { lock.withLock { items[name] } }
         set { lock.withLock { items[name] = newValue } }
@@ -36,6 +39,7 @@ final class FakeKeychain: Keychain, @unchecked Sendable {
 
     func read(_ query: [String: Any]) -> (OSStatus, Data?) {
         lock.withLock {
+            seen.insert(name(query))
             guard reading == errSecSuccess else { return (reading, nil) }
             guard let data = items[name(query)] else { return (errSecItemNotFound, nil) }
             return (errSecSuccess, data)
@@ -72,9 +76,13 @@ struct KeysTests {
     let gateway = MockGateway()
 
     func identity(_ id: String, at url: String = "u") -> Identity {
-        Identity(credentials: Credentials(deviceID: id, url: url, local: url, ohttpKeys: gateway.keyConfigs, pushKeys: [PushKey(k: 1, pub: id)],
-                                          clockOffsetMs: 0, pairedMs: 1),
-                 signingKey: .software(P256.Signing.PrivateKey()), pushKey: P256.KeyAgreement.PrivateKey())
+        Identity(credentials: Credentials(deviceID: id, url: url, local: url, ohttpKeys: gateway.keyConfigs, clockOffsetMs: 0, pairedMs: 1),
+                 signingKey: .software(P256.Signing.PrivateKey()))
+    }
+
+    /// 旧版在共享组里留下的几条。
+    func leaveOldItems() {
+        for name in ["push", "push.broken", "erased"] { keychain["team.shared/\(name)"] = Data("旧的".utf8) }
     }
 
     func signing(_ i: Identity?) -> Data? { i?.signingKey.publicKey.x963Representation }
@@ -89,18 +97,54 @@ struct KeysTests {
     // MARK: 钥匙串
 
     @Test func keychainRoundTrip() throws {
-        #expect(try store.load() == nil && store.pushSecrets() == nil)
+        #expect(try store.load() == nil)
         let first = identity("dev_1")
         try store.save(first)
-        #expect(keychain.names == ["own/identity", "team.shared/push"])
+        #expect(keychain.names == ["own/identity"])
         let loaded = try #require(try store.load())
         #expect(loaded.credentials == first.credentials && signing(loaded) == signing(first))
-        #expect(loaded.pushKey?.rawRepresentation == first.pushKey?.rawRepresentation)
-        let push = try #require(try store.pushSecrets())
-        #expect(push.key.rawRepresentation == first.pushKey?.rawRepresentation && push.macKeys == first.credentials.pushKeys)
         try store.delete()
         #expect(keychain.names.isEmpty)
         #expect(try store.load() == nil)
+    }
+
+    /// 旧版存的那份：里面还带着推送公钥，共享组里有推送私钥。照样读得出、不用重新配对；读的时候不动，下次存就只剩用得着的。
+    /// 旧版记着的删过的消息、对话的编号不跟着扔。
+    @Test func anOlderPairingGoesOn() throws {
+        let old = identity("dev_old")
+        try store.save(old)
+        let now = try #require(keychain["own/identity"])
+        var json = try #require(JSONSerialization.jsonObject(with: now) as? [String: Any])
+        var credentials = try #require(json["credentials"] as? [String: Any])
+        credentials["pushKeys"] = [["k": 1, "pub": "AAAA"]]
+        json["credentials"] = credentials
+        let stored = try JSONSerialization.data(withJSONObject: json)
+        keychain["own/identity"] = stored
+        leaveOldItems()
+
+        let loaded = try #require(try store.load())
+        #expect(loaded.credentials == old.credentials && signing(loaded) == signing(old))
+        #expect(keychain["own/identity"] == stored && keychain.names.count == 4)
+        try store.save(loaded)
+        #expect(keychain.names == ["own/identity", "team.shared/erased"])
+        let saved = try #require(keychain["own/identity"])
+        #expect(!String(decoding: saved, as: UTF8.self).contains("pushKeys"))
+        leaveOldItems()
+        try store.delete()
+        #expect(keychain.names == ["team.shared/erased"])
+    }
+
+    /// 旧版记着的、在 Mac 上彻底删过的消息和对话的编号：这一版不读也不删，好的、坏了的都一个字节不动。
+    @Test func theOlderErasedListIsLeftAlone() throws {
+        for stored in [Data(#"["msg_1","conv_2"]"#.utf8), Data("[坏了".utf8)] {
+            keychain["team.shared/erased"] = stored
+            try store.save(identity("dev_1"))
+            #expect(try store.load()?.credentials.deviceID == "dev_1")
+            try store.setAside()
+            try store.delete()
+            #expect(keychain.names == ["team.shared/erased"] && keychain["team.shared/erased"] == stored)
+        }
+        #expect(keychain.asked == ["own/identity"])
     }
 
     /// 换一份的时候停在哪一步：配对都还在，设备编号和签名钥匙总是配套的（全是旧的或全是新的）。
@@ -116,16 +160,23 @@ struct KeysTests {
             let left = try #require(try store.load())
             #expect(left.credentials.deviceID == (done ? "dev_new" : "dev_old"))
             #expect(signing(left) == signing(done ? new : old))
-            #expect(left.pushKey != nil)
             steps += 1
         }
         #expect(steps > 1)
     }
 
+    /// 旧版那几条删不掉（没有共享组的权限）：配对照样存得下、删得掉。
+    @Test func oldItemsThatCannotBeRemovedDoNotMatter() throws {
+        leaveOldItems()
+        keychain.stop(after: 1)
+        try store.save(identity("dev_new"))
+        #expect(try store.load()?.credentials.deviceID == "dev_new" && keychain.names.count == 4)
+    }
+
     /// 第一次配对停在半路：还是没配对，再配一次就好。
     @Test func stoppedWhilePairing() throws {
         let new = identity("dev_new")
-        keychain.stop(after: 1)
+        keychain.stop(after: 0)
         #expect(throws: KeychainError.self) { try store.save(new) }
         #expect(try store.load() == nil)
         keychain.stop(after: .max)
@@ -143,8 +194,8 @@ struct KeysTests {
         let c = client(store) { Issue.record("读不出来的时候生成了新钥匙") }
         #expect(c.atLaunch.pairing == nil && c.atLaunch.problem == .locked)
         let error = SecretaryError.keysUnreadable(.locked)
-        await #expect(throws: error) { try await c.paired }
-        await #expect(throws: error) { try await c.sync(after: "0", limit: 1, wait: 0) }
+        await #expect(throws: error) { try await c.deviceID }
+        await #expect(throws: error) { try await c.upload([record(1)]) }
         await #expect(throws: error) { _ = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: phone) }
         await #expect(throws: error) { try await c.forget() }
         await #expect(throws: error) { try await c.reopenKeys() }
@@ -153,21 +204,21 @@ struct KeysTests {
 
         keychain.answerReads(with: errSecSuccess)
         #expect(try await c.reopenKeys()?.deviceID == "dev_0123456789abcdef")
-        #expect(try await c.paired)
+        #expect(try await c.deviceID == "dev_0123456789abcdef")
         #expect(keychain["own/identity"] == before)
     }
 
-    /// 他点了“重新配对”，这一下其实读得出来了：用它，什么都不挪。
+    /// 你点了“重新配对”，这一下其实读得出来了：用它，什么都不挪。
     @Test func repairReadsOnceMore() async throws {
         try store.save(identity("dev_0123456789abcdef"))
         keychain.answerReads(with: errSecInteractionNotAllowed)
         let c = client(store)
         keychain.answerReads(with: errSecSuccess)
         #expect(try await c.setKeysAside()?.deviceID == "dev_0123456789abcdef")
-        #expect(keychain.names == ["own/identity", "team.shared/push"])
+        #expect(keychain.names == ["own/identity"])
     }
 
-    /// 真坏了：他点了才挪开、改名留着，再配一次；没点以前不动。忘掉配对时连放在一边的一起删。
+    /// 真坏了：你点了才挪开、改名留着，再配一次；没点以前不动。忘掉配对时连放在一边的一起删。
     @Test func brokenKeychainIsKeptAside() async throws {
         try store.save(identity("dev_old"))
         let bad = Data("{坏了".utf8)
@@ -176,8 +227,8 @@ struct KeysTests {
         #expect(c.atLaunch.problem == .broken)
         #expect(keychain["own/identity"] == bad)
         #expect(try await c.setKeysAside() == nil)
-        #expect(keychain["own/identity.broken"] == bad && keychain["own/identity"] == nil && keychain["team.shared/push.broken"] != nil)
-        #expect(try await !c.paired)
+        #expect(keychain["own/identity.broken"] == bad && keychain["own/identity"] == nil)
+        #expect(try await c.deviceID == nil)
         let pairing = try await c.pair(PairInvite(line: gateway.invite(), nowMs: Clock.nowMs), as: phone)
         #expect(try store.load()?.credentials.deviceID == pairing.deviceID)
         #expect(keychain["own/identity.broken"] == bad)
@@ -212,28 +263,6 @@ struct KeysTests {
         }
     }
 
-    // MARK: 删过的编号
-
-    /// 主 App 放一份，通知扩展读：整个换掉；忘掉配对就没了。读不出来要抛错，不当成什么都没删。
-    @Test func erasedIDsAreShared() throws {
-        #expect(try store.erasedIDs() == [])
-        try store.share(erased: ["m1", "c1"])
-        try store.share(erased: ["m2"])
-        #expect(try store.erasedIDs() == ["m2"] && keychain.names == ["team.shared/erased"])
-        keychain.answerReads(with: errSecInteractionNotAllowed)
-        #expect(throws: KeychainError.self) { try store.erasedIDs() }
-        keychain.answerReads(with: errSecSuccess)
-        try store.delete()
-        #expect(keychain.names.isEmpty)
-    }
-
-    /// 删了以后才到的推送：不写原来的字。别的照写。
-    @Test func aPushAboutSomethingErasedIsNotShown() {
-        let push = PushMessage(v: 1, type: "proactive", conversationID: "c1", messageID: "m1", title: "秘书", body: "带两盒牛奶", tMs: 1)
-        #expect(push.shown(erased: ["m1"]) == ("秘书", "这条已经删了") && push.shown(erased: ["c1"]) == ("秘书", "这条已经删了"))
-        #expect(push.shown(erased: ["m2"]) == ("秘书", "带两盒牛奶"))
-    }
-
     // MARK: 晚到的 hello
 
     /// hello 的回答还在路上，忘掉了配对：回来以后不把钥匙写回去。
@@ -265,10 +294,10 @@ struct KeysTests {
         for answer in [["status": "queued"], ["status": "partial"], ["status": ""]] {
             await #expect(throws: SecretaryError.outdated) { try await put(200, answer) }
         }
-        await #expect(throws: SecretaryError.api(status: 409, code: "offset_mismatch", detail: "编的", turn: nil)) {
+        await #expect(throws: SecretaryError.api(status: 409, code: "offset_mismatch", detail: "编的")) {
             try await put(409, ["error": "offset_mismatch", "detail": "编的"])
         }
-        await #expect(throws: SecretaryError.api(status: 409, code: "missing_blobs", detail: "编的", turn: nil)) {
+        await #expect(throws: SecretaryError.api(status: 409, code: "missing_blobs", detail: "编的")) {
             try await put(409, ["error": "missing_blobs", "detail": "编的"])
         }
         guard case .partial(received: 2) = try await put(200, ["status": "partial", "received": 2]) else { Issue.record("partial"); return }

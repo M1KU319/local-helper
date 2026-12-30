@@ -1,6 +1,6 @@
-"""What a collector states about its reading, under `observed` in its bookmark entry (docs/collector-contract.md section 6).
+"""What a collector states about its reading, under `observed` in its bookmark entry (docs/collector-contract.md).
 
-Data only: collectors/streams.py loads this on the reading side, coverage.py reports from it. No database, no server module.
+Historical data only. coverage.py reads these statements from older archives. No database, no server module.
 """
 from __future__ import annotations
 

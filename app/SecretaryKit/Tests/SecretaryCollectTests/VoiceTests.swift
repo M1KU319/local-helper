@@ -153,9 +153,10 @@ struct VoiceTests {
         #expect(try await c.addVoiceMemo(id: "z1", file: recording(c, "z1", bytes: 100), startMs: t0, endMs: t0 + 1, durationS: 1).tzOffsetMin == 0)
         zone.withLock { $0 = TimeZone(identifier: "Asia/Shanghai")! }
         #expect(try await c.addVoiceMemo(id: "z2", file: recording(c, "z2", bytes: 101), startMs: t0, endMs: t0 + 1, durationS: 1).tzOffsetMin == 480)
-        _ = await c.record(.visit(Visit(arrivalMs: t0, departureMs: nil, lat: 1, lon: 2, accuracyM: 5)))
-        let visit = try c.outbox.records(in: #require(c.outbox.entries().last))[0]
-        #expect(try JSONDecoder().decode(CollectRecord.self, from: visit).tzOffsetMin == 480)
+        try await c.setVisits(true)
+        _ = await c.record(visit(0))
+        try await c.addNote("编的")
+        for e in try c.outbox.entries().suffix(2) { #expect(try c.outbox.decoded(e)[0].tzOffsetMin == 480) }
     }
 
     /// 确认框开着的时候传完了：照框里写的“不再传”办，Mac 上最后是 gone，并且说得出“已经传到了”。
@@ -255,12 +256,7 @@ struct UploadVectorTests {
             maxChunkBytes = v["chunk"] as! Int
         }
 
-        var paired: Bool { true }
-
-        func memos(_ extIDs: [String]) async throws -> [MemoText] {
-            issues.append("例子里没有取文字这一步：\(extIDs)")
-            return []
-        }
+        var deviceID: String? { "dev_test0000000000" }
 
         func next(_ method: String, _ path: String, _ body: Any) throws -> [String: Any]? {
             let step = steps.removeFirst()
@@ -295,6 +291,11 @@ struct UploadVectorTests {
             let r = try next("POST", "/v1/batches", JSONSerialization.jsonObject(with: BatchBody.json(records)))!["body"] as! [String: Any]
             return BatchReceipt(records: r["records"] as! Int, new: r["new"] as! Int, same: r["same"] as! Int, refused: r["refused"] as! Int)
         }
+
+        func erased(kind: String, among ids: [String]) async throws -> [String] {
+            issues.append("送的时候问了有没有删过")
+            return []
+        }
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: file.path)))
@@ -310,8 +311,9 @@ struct UploadVectorTests {
                               timeZone: { TimeZone(identifier: "UTC")! })
         let id = r["ext_id"] as! String
         try Data(base64Encoded: f["base64"] as! String)!.write(to: c.voice.recordingURL(id))
-        let memo = try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: r["t_event_ms"] as! Int,
-                                            endMs: r["t_event_end_ms"] as! Int, durationS: (r["payload"] as! [String: Any])["duration_s"] as! Double)
+        let start = r["t_event_ms"] as! Int, end = r["t_event_end_ms"] as! Int
+        let seconds: Double = (r["payload"] as! [String: Any])["duration_s"] as! Double
+        let memo = try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: start, endMs: end, durationS: seconds)
         #expect(memo.sha256 == f["sha256"] as! String && memo.size == f["size"] as! Int)
         await c.upload()
         #expect(await uploader.issues == [])

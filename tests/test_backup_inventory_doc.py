@@ -10,9 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from local_helper import cjk
 from local_helper.config import PATHS
-from local_helper.projections.registry import REGISTRY
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_PATH = ROOT / "docs" / "backup-inventory.md"
@@ -222,45 +220,10 @@ def test_every_database_table_is_classified_once():
     validate_inventory_against_sql(text, SQL_DIR)
 
 
-def test_synonym_seed_controls_search_equivalence_offline():
-    """Verify 001_schema.sql seeds 28 synonyms and omitting them breaks '酒店' -> 'hotel' expansion."""
-    pairs = _extract_001_synonym_seed()
-    assert len(pairs) == 28
-    assert ("酒店", "hotel") in pairs
-
-    syn_map: dict[str, list[str]] = defaultdict(list)
-    for term, alt in pairs:
-        syn_map[cjk.normalize(term)].append(alt)
-
-    def doc_lexemes(doc_text: str) -> set[str]:
-        return {lex for lex, _ in cjk.positioned_tokens(doc_text)}
-
-    # Synthetic search-equivalence control corpus (#23)
-    hotel_en_doc = doc_lexemes("Confirmation for your hotel booking in Tokyo")
-    hotel_zh_doc = doc_lexemes("已完成酒店预订确认")
-    unrelated_doc = doc_lexemes("明日天气预报多云转晴")
-
-    # 1. Retained seed (restored DB preserves synonyms data): '酒店' expands to include 'hotel'
-    with_seed_tsq = cjk.build_tsquery("酒店", syn_map)
-    assert with_seed_tsq is not None
-    assert "'hotel'" in with_seed_tsq
-    assert "'酒店'" in with_seed_tsq
-    with_seed_terms = cjk.query_terms("酒店", syn_map)
-    assert "hotel" in with_seed_terms
-    assert any(t in hotel_en_doc for t in with_seed_terms)
-    assert "酒店" in hotel_zh_doc
-    assert not any(t in unrelated_doc for t in with_seed_terms)
-
-    # 2. Omitted seed (restored DB preserves schema_migrations so migrate() skips 001 -> 0 rows)
-    without_seed_tsq = cjk.build_tsquery("酒店", {})
-    assert without_seed_tsq == "(('酒店'))"
-    assert "'hotel'" not in without_seed_tsq
-    without_seed_terms = cjk.query_terms("酒店", {})
-    assert without_seed_terms == ["酒店"]
-    # Counterexample: '酒店' no longer expands to match 'hotel', while literal Chinese & negative control stay unchanged
-    assert not any(t in hotel_en_doc for t in without_seed_terms)
-    assert "酒店" in hotel_zh_doc
-    assert not any(t in unrelated_doc for t in without_seed_terms)
+def test_legacy_synonyms_are_preserved_in_the_inventory():
+    assert _extract_001_synonym_seed()
+    tables, _, _ = validate_inventory_against_sql(DOC_PATH.read_text())
+    assert "synonyms" in tables
 
 
 def test_wrong_class_controls_reject_auth_tables_and_synonyms_in_class_b(tmp_path):
@@ -346,12 +309,10 @@ def test_wrong_class_controls_reject_auth_tables_and_synonyms_in_class_b(tmp_pat
         validate_inventory_against_sql(syn_in_b, SQL_DIR)
 
 
-def test_every_config_path_and_projector_is_documented():
+def test_every_config_path_is_documented():
     text = DOC_PATH.read_text(encoding="utf-8")
     for env_var in PATHS:
         assert env_var in text, f"config path env var missing from backup inventory: {env_var}"
-    for projector in REGISTRY:
-        assert f"`{projector.name}`" in text, f"projector missing from backup inventory: {projector.name}"
 
 
 def test_secrets_are_isolated_from_ordinary_backups():

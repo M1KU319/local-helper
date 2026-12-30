@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_helper import archive_tools, authorization, cli, coverage, erase, ingest, retention
+from local_helper import authorization, cli, coverage, erase, ingest, retention
 from local_helper.authorization import ACCESS, ALLOW, ANALYZE, ANY, COLLECT, DENY, DISCLOSE, HERE, RETAIN, REVOKE, Rules
 from local_helper.blobstore import BlobStore, blob_key
 from local_helper.config import Settings
@@ -72,7 +72,7 @@ class Archive:
 
     def __init__(self, folder: Path, *items: Item, cursors=None, decisions=None):
         (folder / "tmp").mkdir(parents=True)
-        self.store, self.items, self.cursors, self.rules = BlobStore(str(folder)), list(items), cursors or {}, Rules(NOW, OPEN if decisions is None else decisions, {})
+        self.store, self.items, self.cursors, self.rules = BlobStore(str(folder)), list(items), cursors or {}, Rules(NOW, OPEN if decisions is None else decisions)
         self.asked: list[str] = []
         self.revoked, self.erased, self.then = False, False, None
         self.deliver(*items)
@@ -291,7 +291,7 @@ def test_a_change_of_the_content_at_the_same_length_is_not_seen(archive):
     a.file(b"letter").write_bytes(b"LETTER")
     p = ask(a)
     assert usage(p, ("mail:me", "email")).originals.present == 1 and any("not read" in n and "same length" in n for n in p.notes)
-    assert "looked up, not read" in (ROOT / "docs/retention.md").read_text(encoding="utf-8")
+    assert "只检查文件位置与长度，不读取文件内容" in (ROOT / "docs/retention.md").read_text(encoding="utf-8")
 
 
 def test_a_store_that_cannot_be_read_is_not_an_empty_one(archive):
@@ -345,11 +345,13 @@ def test_an_item_that_need_not_have_a_file_is_present_without_one(archive):
     assert [u.originals for u in ask(a).usage] == [retention.Originals(present=2, partial=1)] * len(pairs)
 
 
-def test_the_items_that_are_files_are_the_ones_of_the_protocol():
-    """docs/protocol.md section 4 gives each of them a file without a condition. A shared item, a frame and its elements may come without."""
-    page = (ROOT / "docs/protocol.md").read_text(encoding="utf-8")
-    rows = [[c.strip() for c in line.strip("|").split("|")] for line in page.split("\n## 4. ")[1].split("\n## 5. ")[0].splitlines() if line.startswith("| ")]
-    files = {k.strip("`"): row[-1] for row in rows for k in row[1:3] if k.strip("`") in {*retention.FILE_ONLY, "share", "screen.frame", "screen.elements"}}
+def test_historical_and_current_originals_match_the_inventory():
+    """Active recordings and legacy files must still be counted without re-enabling old ingestion."""
+    page = (ROOT / "docs/retention.md").read_text(encoding="utf-8").split("## 原件判定")[1]
+    rows = [[c.strip() for c in line.strip("|").split("|")] for line in page.splitlines() if line.startswith("| `")]
+    files = {kind.strip("`"): original for kind, mode, original in rows}
+    assert {kind.strip("`") for kind, mode, _ in rows if mode.endswith("必需")} == set(retention.FILE_ONLY)
+    assert {kind.strip("`") for kind, mode, _ in rows if mode == "必需"} == {"voice.memo"}
     assert {k: files[k] for k in retention.FILE_ONLY} == {"email": "整封邮件的原始字节", "photo": "原图", "screen.video": "MP4（`video/mp4`）", "screenshot": "原图", "voice.memo": "录音"}
     assert files.keys() - {*retention.FILE_ONLY} == {"share", "screen.frame", "screen.elements"}
 
@@ -426,7 +428,7 @@ def test_a_source_that_may_not_be_collected_gives_nothing_again(archive):
 def test_what_models_wrote_is_unknown_while_it_may_not_be_read(archive):
     a = archive(item(FRAME, "f1", -1))
     assert {d.name: (d.rows, d.content.bytes, d.content.basis) for d in ask(a).derived} == dict.fromkeys((*retention.DERIVED, *retention.BY_MODEL), (3, 30, "estimated"))
-    a.rules = Rules(NOW, {k: v for k, v in OPEN.items() if k[1] != ANALYZE}, {})
+    a.rules = Rules(NOW, {k: v for k, v in OPEN.items() if k[1] != ANALYZE})
     got = {d.name: (d.rows, d.content.bytes, d.content.basis) for d in ask(a).derived}
     assert {n for n, x in got.items() if x == (None, None, "unknown")} == set(retention.BY_MODEL)
 
@@ -513,7 +515,7 @@ def test_nothing_shows_that_a_hidden_source_exists(archive):
     a.deliver(*hidden)
     a.cursors[HIDDEN] = {"a": said(kind="example.secret")}
     for decisions in (OPEN, {**OPEN, (HIDDEN, ACCESS, DEVICE): (DENY, None)}, {**OPEN, (HIDDEN, ACCESS, ANY): (REVOKE, None)}, {**OPEN, (HIDDEN, ACCESS, DEVICE): (ALLOW, NOW)}):
-        a.rules = Rules(NOW, decisions, {})
+        a.rules = Rules(NOW, decisions)
         assert [ask(a, **q).model_dump_json() for q in asked] == alone
         refused = []
         for source in (HIDDEN, "mac:never-seen"):
@@ -521,7 +523,7 @@ def test_nothing_shows_that_a_hidden_source_exists(archive):
                 ask(a, source=source)
             refused.append(str(e.value))
         assert refused[0] == refused[1] and "mac:" not in refused[0]
-    a.rules = Rules(NOW, {**OPEN, (HIDDEN, ACCESS, DEVICE): (ALLOW, None)}, {})                                 # the control: once it may be read, all of it shows
+    a.rules = Rules(NOW, {**OPEN, (HIDDEN, ACCESS, DEVICE): (ALLOW, None)})                                 # the control: once it may be read, all of it shows
     p = ask(a, keep=[at(-10)])
     assert group(p, "all").references == 2 + 18 and left_out(p)[1] == ("screen_and_tool_since", 1, 0, 0)
 
@@ -537,11 +539,11 @@ def test_the_limits_are_stated_whether_or_not_they_apply(archive):
 # ───────────── until it is handed over ─────────────
 
 def deny(a: Archive) -> None:
-    a.rules = Rules(NOW, {**a.rules.decisions, (SCREEN, ACCESS, ANY): (DENY, None)}, {})
+    a.rules = Rules(NOW, {**a.rules.decisions, (SCREEN, ACCESS, ANY): (DENY, None)})
 
 
 def analyze(a: Archive) -> None:
-    a.rules = Rules(NOW, {**a.rules.decisions, (ANY, ANALYZE, HERE): (REVOKE, None)}, {})
+    a.rules = Rules(NOW, {**a.rules.decisions, (ANY, ANALYZE, HERE): (REVOKE, None)})
 
 
 @pytest.mark.parametrize("then", [deny, analyze, lambda a: setattr(a, "erased", True), lambda a: setattr(a, "revoked", True)],
@@ -582,10 +584,10 @@ def test_an_approval_that_runs_out_meanwhile_withholds_what_rests_on_it(archive,
     assert left_out(control)[-1] == ("everything_since", 1, 0, 0)
 
     def passes(**time) -> None:
-        a.then = lambda: setattr(a, "rules", Rules(NOW + timedelta(**time), a.rules.decisions, {}))
+        a.then = lambda: setattr(a, "rules", Rules(NOW + timedelta(**time), a.rules.decisions))
     passes(minutes=59)
     assert ask(a, **ABOUT) == control                             # it still holds
-    a.rules = Rules(NOW, a.rules.decisions, {})
+    a.rules = Rules(NOW, a.rules.decisions)
     passes(hours=1)
     if given:
         assert ask(a, **ABOUT) == control
@@ -610,7 +612,7 @@ def test_an_approval_that_runs_out_meanwhile_withholds_what_rests_on_it(archive,
 def test_a_decision_meanwhile_counts_by_what_it_changes_here(archive, decision, given):
     a = two_and_a_hidden_one(archive)
     control = ask(a, **ABOUT)
-    a.then = lambda: setattr(a, "rules", Rules(NOW, {**OPEN, **decision}, {}))
+    a.then = lambda: setattr(a, "rules", Rules(NOW, {**OPEN, **decision}))
     if given:
         assert ask(a, **ABOUT) == control
     else:
@@ -621,7 +623,7 @@ def test_a_decision_meanwhile_counts_by_what_it_changes_here(archive, decision, 
 def test_a_restriction_that_was_there_before_withholds_nothing(archive):
     """Analysis had run out, and the source was no longer collected, before anything was counted. Both are said, and the rest is told."""
     a = two_and_a_hidden_one(archive, decisions={**OPEN, (SCREEN, ANALYZE, HERE): (ALLOW, NOW), (SCREEN, COLLECT, HERE): (REVOKE, None)})
-    a.then = lambda: setattr(a, "rules", Rules(NOW + timedelta(hours=2), a.rules.decisions, {}))
+    a.then = lambda: setattr(a, "rules", Rules(NOW + timedelta(hours=2), a.rules.decisions))
     p = ask(a, **ABOUT)
     assert {d.name: d.rows for d in p.derived}["chunks"] is None and usage(p, FRAME).again.state == "not_now" and group(p, "all").files == 1
 
@@ -664,12 +666,9 @@ def test_the_derived_tables_are_the_ones_with_a_scoped_view():
 
 
 def test_no_tool_and_no_route_gives_it():
-    assert not [t.name for t in archive_tools.tools(None) if "retention" in t.name]
-    for name in ("api.py", "archive_tools.py", "mcp_server.py", "mcp_tools.py", "tool_api.py", "local_tools.py"):
-        assert "retention" not in (ROOT / "local_helper" / name).read_text(encoding="utf-8"), name
+    assert not (ROOT / "local_helper" / "archive_tools.py").exists()
+    assert "/v1/retention" not in (ROOT / "local_helper" / "api.py").read_text()
 
-
-# ───────────── the command ─────────────
 
 @pytest.fixture()
 def command(archive, monkeypatch, capsys):

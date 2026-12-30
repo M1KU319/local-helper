@@ -103,7 +103,7 @@ def test_what_counts_is_the_database_actually_connected_to(kept, monkeypatch):
     """DSN 里写着测试库的名字，连到的是另一个。"""
     monkeypatch.setattr(testdb, "NAME", re.compile("local_helper_test_written"))
     with pytest.raises(testdb.NotATestDatabase, match=f"连到的是库 {NAME}"):
-        testdb.reset(f"{DSN.rpartition('/')[0]}/local_helper_test_written?dbname={NAME}")
+        testdb.reset(f"{make_conninfo(DSN, dbname='local_helper_test_written')} dbname={NAME}")
 
 
 @pytest.mark.parametrize("name", ["local_helper", "local_helper_", "local_helper_prod", "local_helper_e2e2", "local_helper_testé", "postgres",
@@ -193,11 +193,12 @@ def test_create_makes_a_database_the_tests_can_clear_and_build_again(his):
     testdb.create(dsn)
     assert there() == (testdb.ROLE, testdb.MARK)
     try:
-        for _ in range(2):                                  # 清空以后 vector 还在，升级脚本从头再跑一遍
+        for _ in range(2):                                  # 无须安装向量扩展，清空以后升级脚本从头再跑一遍
             testdb.reset(dsn)
             assert migrate(dsn)[0] == 1
         with psycopg.connect(dsn) as c:
-            assert c.execute("SELECT extnamespace::regnamespace::text FROM pg_extension WHERE extname = 'vector'").fetchone() == ("extensions",)
+            assert c.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'").fetchone() is None
+            assert c.execute("SELECT pg_typeof(embedding)::text FROM (SELECT (NULL::chunks).embedding) q").fetchone() == ("real[]",)
     finally:
         testdb._held.pop(dsn).close()
     testdb.create(dsn)                                      # 已经有的不动
@@ -282,7 +283,7 @@ def test_a_database_someone_else_is_using_is_not_touched(kept):
         with pytest.raises(testdb.InUse, match=re.escape(busy) + ".*testdb.hold.*）。什么都没动"):
             testdb.reset(DSN)
         assert DSN not in testdb._held                      # 没占上，下一次还是要先占
-        for cmd in (["-O", "scripts/bench.py"], ["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_end_to_end.py"]):
+        for cmd in (["-O", "-c", "import sys; sys.path.insert(0, 'tests'); import testdb; testdb.reset(testdb.DSN)"], ["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_erase_sealed.py"]):
             r = run(*cmd)                                   # 和它同一个上级，也不行
             assert r.returncode == 1 and busy in r.stdout + r.stderr, r.stdout + r.stderr
 
@@ -314,7 +315,7 @@ def test_the_environment_of_the_terminal_does_not_leak_in(monkeypatch):
     monkeypatch.setenv("LOCAL_HELPER_TEST_DSN", DSN)
     testdb.forget_env()
     s = Settings.from_env()
-    assert (s.dsn, s.apns_team_id, s.screenpipe_url, s.screenpipe_token) == (DSN, None, "http://127.0.0.1:9", None)
+    assert (s.dsn, s.secretary_url, s.apns_key_file_sandbox) == (DSN, None, None)
     assert "正式的" not in os.environ.values() and os.environ["LOCAL_HELPER_TEST_DSN"] == DSN
 
 
@@ -330,27 +331,15 @@ def test_no_test_reaches_his_files():
 
 def test_pytest_stops_at_the_first_test(kept):
     with unmarked():
-        r = subprocess.run([sys.executable, "-O", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_end_to_end.py"], cwd=ROOT,
+        r = subprocess.run([sys.executable, "-O", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_erase_sealed.py"], cwd=ROOT,
                            env={**os.environ, "LOCAL_HELPER_TEST_DSN": DSN}, capture_output=True, text=True)
     assert r.returncode == 1 and "没有测试标记" in r.stdout and "1 error in" in r.stdout and "failed" not in r.stdout, r.stdout + r.stderr
 
 
-SCRIPTS = [["leak_eval.py", "--only", "c01"], ["inject_eval.py", "--part", "A", "--only", "a01"], ["public_eval.py", "--only", "d01"],
-           ["local_answer_eval.py"], ["local_answer_eval.py", "--keep"], ["words_eval.py"], ["expert_eval.py"], ["expert_ask_eval.py"],
-           ["errand_inject_eval.py", "--only", "a1"], ["bench.py"]]
-
-
-def test_every_script_that_writes_stops_before_it_does(kept, tmp_path):
-    """scripts/ 里会写库的，在没有标记的库上：没写、没清就退出。带 -O：assert 不算数。"""
-    nowhere = {f"LOCAL_HELPER_{k}": "http://127.0.0.1:9/v1" for k in ("VISION_URL", "EMBED_URL")}
+def test_reset_checks_are_active_in_optimized_python(kept):
     with unmarked():
-        running = [(cmd, subprocess.Popen([sys.executable, "-O", f"scripts/{cmd[0]}", *cmd[1:]], cwd=ROOT, stdout=subprocess.PIPE,
-                                          stderr=subprocess.STDOUT, text=True,
-                                          env={**os.environ, **nowhere, "LOCAL_HELPER_TEST_DSN": DSN, "TMPDIR": str(tmp_path)}))
-                   for cmd in SCRIPTS]
-        for cmd, p in running:
-            out = p.communicate()[0]
-            assert p.returncode == 1 and f"连到的是库 {NAME}，不是测试库：它没有测试标记" in out.splitlines()[-1], (cmd, out[-2000:])
+        r = run("-O", "-c", "import sys; sys.path.insert(0, 'tests'); import testdb; testdb.reset(testdb.DSN)")
+    assert r.returncode == 1 and "没有测试标记" in r.stderr
 
 
 def test_there_is_no_default_database(kept):
@@ -358,8 +347,7 @@ def test_there_is_no_default_database(kept):
     for dsn in ({}, {"LOCAL_HELPER_TEST_DSN": ""}):
         env = {k: v for k, v in os.environ.items() if k != "LOCAL_HELPER_TEST_DSN"} | dsn
         running = [(cmd, subprocess.Popen([sys.executable, *cmd], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env))
-                   for cmd in [["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], ["tests/testdb.py", "create", NAME],
-                               *([f"scripts/{c[0]}", *c[1:]] for c in SCRIPTS)]]
+                   for cmd in [["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], ["tests/testdb.py", "create", NAME]]]
         for cmd, p in running:
             out = p.communicate()[0]
             assert p.returncode != 0 and "没有设 LOCAL_HELPER_TEST_DSN" in out and " passed" not in out, (cmd, out[-2000:])
@@ -376,16 +364,10 @@ def sources(*folders: str) -> Iterator[tuple[str, str]]:
 
 def test_nothing_else_clears_or_drops_a_database():
     """清库、删库、建库、用超级用户连只在 testdb.py 里；断连接只断自己这个库的。"""
-    found = [(name, m[0]) for name, text in [*sources("tests", "scripts", "collectors", "errand", "app", "launchd", "local_helper"),
-                                             *((n, (ROOT / n).read_text()) for n in ("ask", "do"))]
+    found = [(name, m[0]) for name, text in sources("tests", "scripts", "collectors", "app", "launchd", "local_helper")
              for m in re.finditer(r"(?i)\b(?:(?:drop|create|alter)\s+(?:schema|database)|dropdb|createdb|truncate\s+\S+|delete\s+from\s+records|testdb\.admin)\b", text)
-             # 投影器清自己从总账算出来的表；028、036 里的是拦它的触发器，036 另外建放视图的 schema；test_authorization 试授权的两张表拦不拦得住
-             if not (m[0].startswith("TRUNCATE ") and name.startswith("local_helper/projections/"))
-             and (name, m[0]) not in {("local_helper/sql/028_append_only.sql", "TRUNCATE ON"), ("local_helper/sql/036_authorizations.sql", "TRUNCATE ON"),
-                                      ("local_helper/sql/036_authorizations.sql", "CREATE SCHEMA"), ("tests/test_authorization.py", "TRUNCATE {table")}
-             # 编的三个星期（life_clock.py）只动自己的那个 schema：拨过的钟
-             and not (m[0] == "TRUNCATE life.clock" or re.match(r" IF (?:NOT )?EXISTS life\b", text[m.end():]))
-             and not name == "tests/test_end_to_end.py"]                            # 那里试的是触发器拦不拦得住
+             if (name, m[0]) not in {("local_helper/sql/028_append_only.sql", "TRUNCATE ON"), ("local_helper/sql/036_authorizations.sql", "TRUNCATE ON"),
+                                      ("local_helper/sql/036_authorizations.sql", "CREATE SCHEMA"), ("tests/test_authorization.py", "TRUNCATE {table")}]
     assert found == []
     for name, text in sources("tests", "scripts", "collectors", "errand", "app", "local_helper"):
         for m in re.finditer(r"pg_(?:terminate|cancel)_backend\((.{0,120})", text, re.S):
@@ -397,8 +379,8 @@ def test_every_script_that_can_reach_a_database_goes_through_testdb_or_only_read
     reach = {name: text for name, text in sources("scripts")
              if re.search(r"psycopg|make_pool|create_app|open_app|LOCAL_HELPER_DSN|\bbuild\(tmp", text)}
     only_reads = {name for name, text in reach.items() if 'conn.execute("SET TRANSACTION READ ONLY")' in text}
-    assert only_reads == {f"scripts/{x}_stats.py" for x in ("name_scan", "names", "pseudonym")}
-    through = {name for name, text in reach.items() if re.search(r"^import (testdb|leak_eval|errand_stage)\b", text, re.M)}
+    assert not only_reads
+    through = {name for name, text in reach.items() if re.search(r"^import testdb\b", text, re.M)}
     assert set(reach) == only_reads | through
 
 

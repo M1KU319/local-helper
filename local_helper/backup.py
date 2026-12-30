@@ -25,7 +25,7 @@ Protection model:
      given and by the resolved path (``_in_sync_root``). A service that keeps its
      folder elsewhere, or was told to sync any other folder, is not detected.
   2. In quiet mode every writer and deletion worker is stopped until the backup
-     has finished (docs/backup-inventory.md §4.2). The queues that are checked
+     has finished (docs/backup-inventory.md §4). The queues that are checked
      show unfinished work, not whether something is still running.
 
 What a report of "verified" rests on:
@@ -33,6 +33,8 @@ What a report of "verified" rests on:
   later receives nothing, and the run stops. The volume probe alone goes by name, with the name checked again right after it.
 - Batches from which an erase may have removed lines are judged against the ledger inside the snapshot's transaction, with the
   erase's own rule and ingest's own parser (``check_batches``). Lines that never got a ledger row are only counted in a notice.
+  Repeated fields, which ingest accepted before 5.5, hide a value that the ledger never held. They are read only in the uploaded
+  bytes or in exactly those an erase recorded as its result (``ingest.SEALED``). In any other rewritten file they are damage.
 - What enforces the user's decisions (the scoped views, functions and triggers of migration 036) is read from the catalog in that
   transaction and must be exactly what ``_authorization_ddl`` lists. The migration number proves nothing. A view is known by what it
   reads and which setting limits it, not by its whole text, which PostgreSQL versions print differently.
@@ -111,15 +113,17 @@ from psycopg.types.json import Jsonb
 
 from . import handfile, ingest
 from .blobstore import BlobStore, NotAFile, blob_key, sync
-from .config import PATHS, ROOT, Settings
-from .db import SQL_DIR as DEFAULT_SQL_DIR
+from .config import FROM_SOURCE, PACKAGE_ROOT, PATHS, ROOT, Settings
+from .db import SQL_DIR as DEFAULT_SQL_DIR, quarantine
 from .errors import where
 
 BACKUP_FORMAT_VERSION = 1
 MANAGED_BY = "local_helper.backup"
 SUPPORTED_PROTECTION_MODE = "encrypted-volume"
 DUMP_STRATEGY = "full-schema-exclude-table-data"
-DEFAULT_INVENTORY_DOC = ROOT / "docs" / "backup-inventory.md"
+# Use the matching source tree in development, or the single contract shipped in the installed wheel, never that of a checkout it is started in.
+DEFAULT_INVENTORY_DOC = ((PACKAGE_ROOT / "docs") if FROM_SOURCE else
+                         (Path(sys.prefix) / "share" / "local-helper")) / "backup-inventory.md"
 DEFAULT_SAFETY_MARGIN = 1.25
 DEFAULT_MIN_OVERHEAD_BYTES = 64 * 1024
 HASH_CHUNK_BYTES = 1 << 20
@@ -573,6 +577,7 @@ class BatchRecord:
     byte_size: int
     received_lines: int | None = None     # record lines in the batch as uploaded. None: not known, which create refuses
     required_lines: int | None = None     # of those, lines no erase is allowed to have removed
+    sealed_sha256: str | None = field(default=None, repr=False)     # the archive as the last erase left it (erase._strip). None: nothing vouches for a rewrite
 
 
 @dataclass(frozen=True)
@@ -600,6 +605,7 @@ class DatabaseSnapshot:
     estimated_dump_bytes: int = 0
     guards: tuple[str, ...] = ()     # what enforces the decisions, as the catalog has it (_GUARDS_SQL)
     check_batches: Callable[..., Iterable[tuple[BatchRecord, str, str | None, bool]]] | None = field(default=None, repr=False, compare=False)     # check_batches on the open transaction
+    needs_vector: bool = True  # old snapshots require the extension, including empty legacy tables
 
 
 # required: records and record_seen each name one line of the batch's archive. erase._without_erased may drop a line only
@@ -611,7 +617,8 @@ _BATCHES_SQL = (
     " AND NOT EXISTS (SELECT 1 FROM records e WHERE e.erased_by IS NOT NULL AND e.source_id = r.source_id AND e.kind = r.kind"
     " AND e.ext_id = r.ext_id AND e.t_event = r.t_event) GROUP BY l.batch_sha256)"
     " SELECT b.batch_sha256, b.object_key, b.byte_size, coalesce(CAST(b.receipt->>'records' AS int), b.record_count) AS received,"
-    " coalesce(need.n, 0) AS required FROM batches b LEFT JOIN need ON need.batch_sha256 = b.batch_sha256 ORDER BY b.batch_sha256"
+    f" coalesce(need.n, 0) AS required, b.receipt->>'{ingest.SEALED}' AS sealed"
+    " FROM batches b LEFT JOIN need ON need.batch_sha256 = b.batch_sha256 ORDER BY b.batch_sha256"
 )
 
 
@@ -724,6 +731,8 @@ class PostgresSnapshotProvider:
         with closing(conn):       # which ends the transaction too. A rollback says nothing more, but fails on a lost connection and hides why
             with _from_db("consistent_point"):
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                if quarantine(conn):
+                    _fail("DB_QUARANTINED", "A recovery or rehearsal target cannot be used as a backup source.", "consistent_point")
                 snap_row = conn.execute("SELECT pg_export_snapshot() AS sid, transaction_timestamp() AS tx_ts").fetchone()
                 snapshot = self._read_snapshot(conn, snap_row["tx_ts"])
             plan = prepare(snapshot)
@@ -778,7 +787,7 @@ class PostgresSnapshotProvider:
 
         srcs = conn.execute("SELECT source_id, record_count, cursor FROM sources ORDER BY source_id").fetchall()
         blobs = tuple(BlobRecord(r["sha256"], int(r["byte_size"])) for r in conn.execute("SELECT sha256, byte_size FROM blobs ORDER BY sha256").fetchall())
-        batches = tuple(BatchRecord(r["batch_sha256"], r["object_key"], int(r["byte_size"]), int(r["received"]), int(r["required"]))
+        batches = tuple(BatchRecord(r["batch_sha256"], r["object_key"], int(r["byte_size"]), int(r["received"]), int(r["required"]), r["sealed"])
                         for r in conn.execute(_BATCHES_SQL).fetchall())
         synonyms = tuple((r["term"], r["alt"]) for r in conn.execute("SELECT term, alt FROM synonyms ORDER BY term, alt").fetchall())
         copy = conn.execute("SELECT text FROM dictionary_copy").fetchone()      # only its marks leave this function
@@ -793,6 +802,7 @@ class PostgresSnapshotProvider:
             synonyms, len(srcs), sources_cursors_digest(srcs),
             AuthBaseline(int(stats["devices"]), int(stats["rev_dev"]), int(stats["tokens"]), int(stats["rev_tok"]), int(stats["tool_access"]), perm_max, perm_cnt, dest_max, dest_cnt),
             blobs, batches, _format_utc(tx_ts), mem_vers, _marks(copy["text"]) if copy else None, int(stats["est_bytes"]), guards, partial(check_batches, conn),
+            needs_vector=conn.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'").fetchone() is not None,
         )
 
 
@@ -837,16 +847,16 @@ def _row_moment(row: Mapping[str, Any]) -> _Moment:
     return row["source_id"], row["kind"], row["ext_id"], row["t_event"]
 
 
-def _open_batch(raw: bytes, object_key: str) -> tuple[bytes, list[tuple[bytes, _Moment]]]:
+def _open_batch(raw: bytes, object_key: str, *, legacy: bool = False) -> tuple[bytes, list[tuple[bytes, _Moment]]]:
     """(header line or empty, record lines), read by ingest's own parsers, which alone decide which batch formats exist.
 
-    ValueError says what is wrong without quoting content.
+    legacy: a hash proves these bytes, so the header may repeat a field. ValueError says what is wrong without quoting content.
     """
     try:
         suffix, lines = ingest.batch_lines(raw)
         heads = [line for line, record in lines if record is None]
         if heads:
-            ingest.parse_batch(heads[0], len(heads[0]))
+            ingest.parse_batch(heads[0], len(heads[0]), legacy=legacy)
         found = [(line, (*ingest.identity(record), record["t_event"])) for line, record in lines if record is not None]
     except Exception:       # whatever the parser trips over, the file is not a readable batch
         raise ValueError("not a readable batch") from None
@@ -867,13 +877,13 @@ def _dropped_by_erase(conn: Any, moments: Iterable[_Moment]) -> set[_Moment]:
     return moments - {moment for _, moment in _open_batch(erase._without_erased(conn, raw), ".jsonl")[1]}
 
 
-def _live_versions(conn: Any, batch_sha: str, head: bytes, lines: list[bytes]) -> list[str]:
+def _live_versions(conn: Any, batch_sha: str, head: bytes, lines: list[bytes], *, legacy: bool) -> list[str]:
     """The content fingerprint of the live version that each of these lines is, by the ledger's own function. ValueError if one is none."""
     if not lines:
         return []
     try:
         body = b"\n".join([head, *lines])
-        records = ingest.parse_batch(body, len(body)).records
+        records = ingest.parse_batch(body, len(body), legacy=legacy).records
     except ingest.BatchError:
         raise ValueError("a surviving line is no longer a valid record") from None
     columns = [[r[name] for r in records] for name in ("source", "kind", "ext_id", "t_event", "t_event_end", "tz_offset_min", "t_captured", "gone")]
@@ -888,20 +898,25 @@ def _judge_batch(conn: Any, batch: BatchRecord, raw: bytes, own: list[Mapping[st
     """ValueError unless raw holds exactly what the ledger says may survive of this batch. own: the ledger's rows for its lines.
 
     Every line that an erase would drop by its identity and time must be a live version all the same. What an erase would leave must
-    be there. The upload itself needs no more than that, because its hash proves the content. A rewritten file has no recorded
-    hash, so there each line has to be a live version, each surviving row needs a line of its own version, and lines beyond the rows
+    be there. The upload itself needs no more than that, because its hash proves the content. In a rewritten file
+    each line has to be a live version, each surviving row needs a line of its own version, and lines beyond the rows
     can only be as many as arrived without getting one. Capture times are not compared: for what this Mac wrote itself, and for rows
     older than migration 024, the ledger lawfully holds another one than the line.
+
+    The hash that an erase recorded for its result only allows the reading of repeated fields, as the upload's own hash does. It
+    replaces none of these checks, and a file with another hash or without a record is read strictly.
     """
-    head, lines = _open_batch(raw, batch.object_key)
+    digest = hashlib.sha256(raw).hexdigest()
+    rewritten = digest != batch.batch_sha256
+    legacy = digest in (batch.batch_sha256, batch.sealed_sha256)
+    head, lines = _open_batch(raw, batch.object_key, legacy=legacy)
     received = batch.received_lines or 0
-    rewritten = hashlib.sha256(raw).hexdigest() != batch.batch_sha256
     if rewritten and len(lines) >= received:
         raise ValueError("content changed although no line was removed")
     live = [row for row in own if row["live"]]
     dropped = _dropped_by_erase(conn, {moment for _, moment in lines} | {_row_moment(row) for row in live})
     checked = [(line, moment) for line, moment in lines if rewritten or moment in dropped]
-    versions = _live_versions(conn, batch.batch_sha256, head, [line for line, _ in checked])
+    versions = _live_versions(conn, batch.batch_sha256, head, [line for line, _ in checked], legacy=legacy)
     if rewritten:
         found = Counter((moment, version) for (_, moment), version in zip(checked, versions))
         rows = Counter((_row_moment(row), row["content_sha256"]) for row in live)
@@ -1138,8 +1153,8 @@ def validate_destination(
         _fail("DESTINATION_UNAVAILABLE", "Chosen backup destination is not a directory.")
     if _in_sync_root(resolved):
         _fail("CLOUD_SYNC_DESTINATION_FORBIDDEN", "Resolved destination points into a cloud-synced directory.")
-    if _paths_overlap(resolved, repo_root):
-        _fail("REPO_DESTINATION_FORBIDDEN", "Backup destination must be outside the project working tree.")
+    if _paths_overlap(resolved, repo_root) or (not FROM_SOURCE and _paths_overlap(resolved, PACKAGE_ROOT)):
+        _fail("REPO_DESTINATION_FORBIDDEN", "Backup destination must be outside the project folder and the installed package.")
     if sources is not None:
         with _source_io("SOURCE_FILE_UNREADABLE", "A configured source path could not be looked up, so it is not known whether the destination overlaps it.", "preflight"):
             if any(p is not None and _paths_overlap(resolved, p) for p in (sources.blob_dir, sources.secretary_dir, sources.errand_dir, *sources.handfiles.values())):
@@ -1505,7 +1520,7 @@ class _PreparedHandfile:
 
 
 def _marks(text: str) -> tuple[int, ...]:
-    """Every version mark in a text, repeats included. handfile.versions gives a set, in which the same mark twice looks like one."""
+    """Every version mark in a text, repeats included: the same mark twice is two, so the text has no single version."""
     return tuple(int(m) for m in handfile.MARK.findall(text))
 
 
@@ -1513,7 +1528,7 @@ def _required_versions(snapshot: DatabaseSnapshot) -> dict[str, int]:
     """By slot, the version that the database says the file has reached, all from the snapshot's own transaction."""
     required = {slot: snapshot.memory_export_versions[kind] for slot, kind in MEMORY_EXPORT_KIND_FOR_SLOT.items() if kind in snapshot.memory_export_versions}
     if (marks := snapshot.dictionary_copy_marks) is not None:
-        if len(marks) != 1 or marks[0] > snapshot.ledger_max_seq:       # the same judgement as dictionary._version
+        if len(marks) != 1 or marks[0] > snapshot.ledger_max_seq:       # one mark, and none past the end of the ledger
             _fail("DICTIONARY_COPY_INVALID", "The database's copy of the dictionary has no single valid version mark, so the file cannot be compared with it.",
                   "consistent_point", retryable=True, slot="dictionary", marks_found=len(marks))
         required["dictionary"] = marks[0]
@@ -2232,10 +2247,10 @@ def _batch_rewrite_problem(raw: bytes, object_key: str, received: int, required:
     """Why a stored copy cannot be a batch rewritten by an erase, as far as that shows without the ledger; None when it can be.
 
     Which lines may survive was decided at creation (check_batches), and the manifest's hash holds the copy to those bytes. This
-    repeats what the copy itself can show: a format ingest accepts, fewer lines than received, and no fewer than required.
+    repeats what the copy itself can show: a format ingest accepts or once did, fewer lines than received, and no fewer than required.
     """
     try:
-        lines = _open_batch(raw, object_key)[1]
+        lines = _open_batch(raw, object_key, legacy=True)[1]
     except ValueError as exc:
         return str(exc)
     if len(lines) >= received:
@@ -3017,10 +3032,11 @@ def create_backup(
                                     "format": "pg_dump-custom", "dump_strategy": DUMP_STRATEGY, "schema_included": True,
                                     "tables_data_included": list(resolved.tables_to_backup), "tables_data_excluded": list(resolved.tables_data_excluded),
                                     "target_requirements": {
-                                        "blank_target_prerequisites": ["empty_database", "dedicated_non_superuser_role", "extension:vector"],
+                                        "blank_target_prerequisites": ["empty_database", "dedicated_non_superuser_role",
+                                                                      *(["extension:vector"] if snapshot.needs_vector else [])],
                                         "optional_extensions": ["timescaledb"],
                                         "same_version_preprovisioned_schema_required": False,
-                                        "restore_drill_scope": "deferred_to_issue_23",
+                                        "restore_drill_scope": "isolated_rehearsal",
                                     },
                                 },
                                 "blobs": [{"sha256": b.sha256, "byte_size": b.byte_size} for b in snapshot.blobs],

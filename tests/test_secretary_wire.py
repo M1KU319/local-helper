@@ -93,7 +93,7 @@ def test_python_vectors_are_reproducible():
 
 def test_python_vectors_decode():
     v = json.loads(PATH.read_text())
-    req, res, push = v["request"], v["response"], v["push"]
+    req, res = v["request"], v["response"]
     gw = wire.hpke_private(wire.KEM_P256, h(v["gateway"]["private_key"]))
     keys = wire.parse_ohttp_keys(h(v["gateway"]["key_config"]))
     assert len(h(v["gateway"]["key_config"])) == 76 and keys[0]["key_id"] == 1
@@ -123,15 +123,6 @@ def test_python_vectors_decode():
     text = b"".join(h(c) for c in res["chunks"])
     assert [json.loads(x) for x in text.split(b"\n")[:-1]] == [json.loads(x) for x in res["lines"]]
     assert all(len(x) % 256 == 255 for x in text.split(b"\n")[:-1])
-    # 推送：auth 模式，明文正好 1024 字节
-    mac = v["mac_push"]
-    p = wire.open_push(h(v["device"]["push_private_key"]), h(mac["public_key"]), h(push["enc"]), h(push["ciphertext"]))
-    assert p == h(push["plaintext"]) and len(p) == 1024 and len(h(push["ciphertext"])) == 1040
-    payload = json.loads(push["apns_payload"])
-    assert payload["lh"] == {"v": 1, "k": mac["k"], "e": wire.b64(h(push["enc"])), "c": wire.b64(h(push["ciphertext"]))}
-    assert payload["aps"]["alert"] == {"title": "秘书", "body": "有新消息"} and len(push["apns_payload"]) < 4096
-
-
 # ───────────── 往返、被改、补长度 ─────────────
 
 def lh1_pair():
@@ -194,7 +185,7 @@ def test_request_tampering_fails():
 
 def test_padding_sizes():
     for n in (1, 100, 1000, 1023, 1024, 1025, 3000):
-        env = {"method": "POST", "path": "/v1/messages", "body": {"text": "字" * n}}
+        env = {"method": "POST", "path": "/v1/batches", "body": {"records": [{"payload": {"text": "字" * n}}]}}
         raw = wire.dumps(env)
         padded = wire.pad_envelope(env)
         assert len(padded) % 1024 == 0 and padded.startswith(raw) and set(padded[len(raw):]) <= {0x20}
@@ -202,12 +193,13 @@ def test_padding_sizes():
         _, pub, _ = lh1_pair()
         body, _, _ = wire.seal_request(pub, 1, [padded])
         assert len(body) - 89 == len(padded)
-    exact = {"method": "GET", "path": "/v1/sync", "body": {"after": "0", "x": "y" * (1024 - 62)}}
+    exact = {"method": "POST", "path": "/v1/hello", "body": {"app_version": "1", "os_version": ""}}
+    exact["body"]["os_version"] = "y" * (1024 - len(wire.dumps(exact)))
     assert len(wire.dumps(exact)) == 1024 and wire.pad_envelope(exact) == wire.dumps(exact)    # 正好 1024：不补
     for n in (0, 200, 255, 256, 1000):
-        ln = wire.line({"type": "delta", "text": "a" * n})
+        ln = wire.line({"detail": "a" * n})
         assert len(ln) % 256 == 0 and ln.endswith(b"\n") and b"\n" not in ln[:-1]
-        assert json.loads(ln) == {"type": "delta", "text": "a" * n}
+        assert json.loads(ln) == {"detail": "a" * n}
 
 
 def test_varint_encodings():
@@ -231,23 +223,3 @@ def test_ohttp_keys_format():
     for bad in (data[:-1], data + b"\x00", wire.ohttp_keys([wire.key_config(1, pub1, algs=((1, 1),))])):
         with pytest.raises(ValueError):
             wire.parse_ohttp_keys(bad)
-
-
-def test_push_plaintext_is_always_1024_bytes():
-    for body in ("短", "长" * 500, "😀" * 300, "\u0001" * 200):
-        p = wire.push_plaintext("proactive", "c" * 36, "m" * 36, "秘书", body, 1796817600000)
-        assert len(p) == 1024
-        obj = json.loads(p)
-        assert len(obj["body"]) <= 200 and (obj["body"] == body or obj["body"].endswith("…"))
-    sk = ec.generate_private_key(ec.SECP256R1())
-    mac = ec.generate_private_key(ec.SECP256R1())
-    sizes = set()
-    for body in ("短", "长" * 500):
-        enc, ct = wire.seal_push(wire.p256_public(sk), mac, wire.push_plaintext("answer", "c", "m", "秘书", body, 0))
-        assert len(enc) == 65 and len(ct) == 1040
-        sizes.add(len(wire.apns_payload(1, enc, ct)))
-        assert wire.open_push(wire.p256_raw(sk), wire.p256_public(mac), enc, ct)[:1] == b"{"
-    assert len(sizes) == 1                              # Apple 看不出摘要长短
-    with pytest.raises(wire.Open):                      # 别的 Mac 推送钥匙发的：auth 模式解不开
-        enc, ct = wire.seal_push(wire.p256_public(sk), ec.generate_private_key(ec.SECP256R1()), b" " * 1024)
-        wire.open_push(wire.p256_raw(sk), wire.p256_public(mac), enc, ct)

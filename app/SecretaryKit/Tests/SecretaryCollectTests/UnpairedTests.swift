@@ -16,20 +16,19 @@ struct UnpairedTests {
         try await c.addVoiceMemo(id: id, file: c.voice.recordingURL(id), startMs: t0, endMs: t0 + 1000)
     }
 
-    /// 没配对时录的：不送、不问文字、不算“送出去过”，那一行写“配对以后才传”；配对以后照常送上去，记录和配对后录的一样。
+    /// 没配对时录的：不送、不算“送出去过”，那一行写“配对以后才传”；配对以后照常送上去，记录和配对后录的一样。
     @Test func recordedBeforePairingGoesUpAfterPairing() async throws {
         let mac = FakeMac(maxChunkBytes: 100_000)
         await mac.setPaired(false)
         let c = try collector(mac)
         try await memo(c, "before")
         await c.upload()
-        try await c.fetchTexts(opening: true)
         let s = await c.status()
         let m = try #require(s.memos.first)
         #expect(!s.paired && m.state == .pending && !m.attempted && s.uploadError == nil)
         #expect(m.statusText(paired: s.paired) == "配对以后才传 · \(VoiceMemo.bytes(m.size))")
-        let received = await mac.received, puts = await mac.puts, asks = await mac.memoAsks
-        #expect(received.isEmpty && puts == 0 && asks.isEmpty)
+        let received = await mac.received, puts = await mac.puts
+        #expect(received.isEmpty && puts == 0)
 
         await mac.setPaired(true)
         try await memo(c, "after")
@@ -85,10 +84,33 @@ struct UnpairedTests {
         try await memo(c, "w")
         let hub = CollectHub(collector: c)
         await hub.upload()
-        await hub.fetchTexts(opening: true)
         #expect(!hub.status.paired && hub.voiceProblem == nil)
         await mac.setPaired(true)
         await hub.upload()
         #expect(hub.status.paired && hub.status.memos.first?.state == .uploaded && hub.voiceProblem == nil)
+    }
+
+    /// 没配对时手写的、记下的到访：留着；忘掉配对也不删。配对以后照写的先后送。
+    @Test func whatYouWroteWaitsForPairing() async throws {
+        let mac = FakeMac()
+        await mac.setPaired(false)
+        do {
+            let c = try collector(mac)
+            let note = try await c.addNote("编的一条")
+            try await c.addCorrection("编的更正", of: note.id)
+            try c.outbox.addVisits(0..<1)
+            await c.upload()
+        }
+        let c = try collector(mac)
+        try await c.recoverNotes()
+        var s = await c.status()
+        #expect(!s.paired && s.pending == 3 && s.uploadError == nil && s.notes.allSatisfy { !$0.attempted })
+        #expect(s.notes.map { $0.statusText(paired: s.paired) } == ["配对以后才送", "配对以后才送"])
+        #expect(await mac.uploads == 0)
+        await mac.setPaired(true)
+        await c.upload()
+        s = await c.status()
+        #expect(s.pending == 0 && s.quarantined == 0 && s.notes.allSatisfy { $0.state == .uploaded })
+        #expect(await mac.kinds == ["owner.note", "owner.correction", "location.visit"])
     }
 }

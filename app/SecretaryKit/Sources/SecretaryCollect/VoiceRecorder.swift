@@ -13,7 +13,7 @@ public enum RecorderEvent: Sendable, Hashable {
     case failed
 }
 
-/// 录音器：真的在 iPhone 上用 AVAudioRecorder（`AudioRecorderEngine`），演示和测试用 `FakeRecorderEngine`。
+/// 录音器：真的在 iPhone 上用 AVAudioRecorder（`AudioRecorderEngine`），测试用 `FakeRecorderEngine`。
 @MainActor
 public protocol RecorderEngine: AnyObject {
     /// 第一次录音时系统会问。返回给没给麦克风。
@@ -336,13 +336,11 @@ public final class VoiceRecorder {
     }
 }
 
-/// 假的录音器：演示、测试用（不碰麦克风）。第一段从 `startAt` 秒开始计时，音量起伏；停下时写一段真的 ADTS 静音（时长对得上）。
+/// 假的录音器：测试用（不碰麦克风）。音量起伏；停下时写一段真的 ADTS 静音（时长对得上）。
 /// 测试可以 `interrupt()`、`endInterruption(mayResume:)`、`fail()`。
 @MainActor
 public final class FakeRecorderEngine: RecorderEngine {
-    let startAt: TimeInterval
     var began: Date?
-    var base: TimeInterval = 0
     var url: URL?
     var onEvent: (@MainActor (RecorderEvent) -> Void)?
     public private(set) var starts = 0
@@ -353,9 +351,7 @@ public final class FakeRecorderEngine: RecorderEngine {
     /// 这一段一帧都没写进去（刚开始就被打断）：停下时文件是空的。
     public var writeNothing = false
 
-    public init(startAt: TimeInterval = 0) {
-        self.startAt = startAt
-    }
+    public init() {}
 
     public func requestPermission() async -> Bool { permission }
 
@@ -367,7 +363,6 @@ public final class FakeRecorderEngine: RecorderEngine {
         starts += 1
         self.url = url
         self.onEvent = onEvent
-        base = starts == 1 ? startAt : 0
         began = Date()
     }
 
@@ -405,14 +400,14 @@ public final class FakeRecorderEngine: RecorderEngine {
     }
 
     public var currentTime: TimeInterval {
-        began.map { base + Date().timeIntervalSince($0) } ?? 0
+        began.map { Date().timeIntervalSince($0) } ?? 0
     }
 
     public var level: Double {
         began == nil ? 0 : 0.45 + 0.35 * sin(currentTime * 5)
     }
 
-    /// 一段 ADTS 的 AAC 静音（单声道 16 kHz，演示用小一点）。
+    /// 一段 ADTS 的 AAC 静音（单声道 16 kHz，文件小一点）。
     nonisolated static func writeSilence(seconds: TimeInterval, to url: URL) throws {
         let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000,
                                                                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000])

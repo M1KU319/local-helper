@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SecretaryCore
 
 /// `tests/vectors/lh1-swift.json`（1.8）：Swift 这边封好、签好的几条请求，给 pytest 走入口的全部检查、解密、比对。
 public enum SwiftVectors {
@@ -33,35 +34,25 @@ public enum SwiftVectors {
         var requests: [Request]
     }
 
-    struct SendBody: Encodable {
-        var conversationID, messageID, text: String
-        enum CodingKeys: String, CodingKey {
-            case text
-            case conversationID = "conversation_id"
-            case messageID = "message_id"
-        }
+    /// 一条手写的记录，照 docs/protocol.md 第 3 节。
+    static func note(_ text: String) -> Data {
+        let id = "0b8d2f4a-6c1e-4a3b-9d5f-7e2a4c6b8d0f"
+        return Data(#"{"ext_id":"\#(id)","kind":"owner.note","payload":{"text":"\#(text)"},"source":"iphone:manual","t_captured_ms":1796817600000,"t_event_ms":1796817600000,"tz_offset_min":0}"#.utf8)
     }
 
-    /// 三条：`POST /v1/messages`（中文问题）、`GET /v1/sync`、补齐前正好 1024 字节的一条。
+    /// 三条：`POST /v1/batches`（中文）、`POST /v1/hello`、补齐前正好 1024 字节的一条。
     /// `gatewayKeys` 是 `lh1-python.json` 里网关的 `key_config`。签名用软件钥匙（Secure Enclave 的私钥导不出来）。
     public static func make(gatewayKeys: Data, signing: P256.Signing.PrivateKey = .init()) throws -> Data {
         let gateway = try KeyConfig.parseList(gatewayKeys)[0]
-        let conversation = "6f1c2a9e-3b7d-4c5e-9a10-2d4e6f8a0b1c"
-        var envelopes = [
-            try Envelope(method: "POST", path: "/v1/messages",
-                         body: SendBody(conversationID: conversation, messageID: "0b8d2f4a-6c1e-4a3b-9d5f-7e2a4c6b8d0f",
-                                        text: "林晓雨要的预算表，我周三下午改到哪了？")),
-            try Envelope(method: "GET", path: "/v1/sync", body: SyncBody(after: "0", limit: 200, wait: 50)),
-        ]
-        // 第三条：问题的长度凑到信封正好 1024 字节。
-        var exact = try Envelope(method: "POST", path: "/v1/messages",
-                                 body: SendBody(conversationID: conversation, messageID: "1c9e3a5b-7d2f-4b4c-8e6a-0f3b5d7c9e1a",
-                                                text: ""))
-        exact = try Envelope(method: "POST", path: "/v1/messages",
-                             body: SendBody(conversationID: conversation, messageID: "1c9e3a5b-7d2f-4b4c-8e6a-0f3b5d7c9e1a",
-                                            text: String(repeating: "a", count: Wire.requestBlock - exact.json.count)))
+        func batch(_ text: String) -> Envelope { Envelope(method: "POST", path: "/v1/batches", json: BatchBody.json([note(text)])) }
+        // 第三条：字数凑到信封正好 1024 字节。
+        let exact = batch(String(repeating: "a", count: Wire.requestBlock - batch("").json.count))
         precondition(exact.json.count == Wire.requestBlock)
-        envelopes.append(exact)
+        let envelopes = [
+            batch("林晓雨要的预算表，周三下午改到第三页"),
+            try Envelope(method: "POST", path: "/v1/hello", body: HelloBody(appVersion: "0.1.0", osVersion: "26.0")),
+            exact,
+        ]
 
         let key = SigningKey.software(signing)
         let requests = try envelopes.map { envelope in

@@ -1493,7 +1493,7 @@ class ProtectedBackupTests(unittest.TestCase):
         self.assertEqual(db_dump["dump_strategy"], "full-schema-exclude-table-data")
         self.assertTrue(db_dump["schema_included"])
         self.assertFalse(db_dump["target_requirements"]["same_version_preprovisioned_schema_required"])
-        self.assertEqual(db_dump["target_requirements"]["restore_drill_scope"], "deferred_to_issue_23")
+        self.assertEqual(db_dump["target_requirements"]["restore_drill_scope"], "isolated_rehearsal")
         self.assertIn("extension:vector", db_dump["target_requirements"]["blank_target_prerequisites"])
 
         # Tampering db_dump.schema_included=False fails L1 verification!
@@ -2303,7 +2303,7 @@ class ProtectedBackupTests(unittest.TestCase):
             CREATE TABLE records (seq, source_id, kind, ext_id, t_event, batch_sha256, erased_by);
             CREATE TABLE record_seen (n, seq, batch_sha256);
             CREATE TABLE tombstones (source_id, kind, ext_id);
-            INSERT INTO batches VALUES ('b1', 'k1', 10, 4, '{"records": 5}'), ('b2', 'k2', 20, 2, '{}'), ('b3', 'k3', 30, 1, '{"records": 1}');
+            INSERT INTO batches VALUES ('b1', 'k1', 10, 4, '{"records": 5}'), ('b2', 'k2', 20, 2, '{}'), ('b3', 'k3', 30, 1, '{"records": 1, "sealed_sha256": "synthetic"}');
             INSERT INTO records VALUES
               (1, 's', 'k', 'live', 100, 'b1', NULL), (2, 's', 'k', 'gone', 100, 'b1', 9),
               (3, 's', 'k', 'video', 100, 'b1', 9), (4, 's', 'k', 'video', 100, 'b2', NULL),   -- replacement of an erased version: its line may be dropped
@@ -2312,7 +2312,7 @@ class ProtectedBackupTests(unittest.TestCase):
             INSERT INTO record_seen VALUES (7, 1, 'b2'), (8, 2, 'b2');                         -- said again: one live, one erased
             INSERT INTO tombstones VALUES ('s', 'k', 'banned');
         """)
-        self.assertEqual(db.execute(backup._BATCHES_SQL).fetchall(), [("b1", "k1", 10, 5, 1), ("b2", "k2", 20, 2, 2), ("b3", "k3", 30, 1, 0)])
+        self.assertEqual(db.execute(backup._BATCHES_SQL).fetchall(), [("b1", "k1", 10, 5, 1, None), ("b2", "k2", 20, 2, 2, None), ("b3", "k3", 30, 1, 0, "synthetic")])
 
     # ───────────── Migrations, seeds, platform probe ─────────────
 
@@ -4268,7 +4268,7 @@ class ProtectedBackupTests(unittest.TestCase):
 
             def _execute(sql: str, *_):
                 _reach(sql.split()[0])
-                return SimpleNamespace(fetchone=lambda: {"sid": "synthetic", "tx_ts": self.clock()})
+                return SimpleNamespace(fetchone=lambda: {"text": None, "sid": "synthetic", "tx_ts": self.clock()})
 
             def _read_snapshot(*_) -> backup.DatabaseSnapshot:
                 _reach("snapshot")

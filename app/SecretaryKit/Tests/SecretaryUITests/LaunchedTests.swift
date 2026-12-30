@@ -14,29 +14,25 @@ struct LaunchedTests {
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: root.appending(path: path).path)
     }
 
-    func open() -> Launched {
-        let fake = FakeSecretaryClient.demo(device: me, deviceID: nil, options: .init(pace: .zero, deltaPace: .zero))
-        let model = AppModel(client: fake, device: me, store: FileStore(directory: root), pairing: nil)
-        return Launched(model: model, router: Router(), screen: nil, fake: nil) { [root] in
-            CollectHub(collector: try Collector(root: root, sources: .init(), uploader: FakeMac(maxChunkBytes: 100_000)))
+    func open(_ mac: FakeMac = FakeMac(maxChunkBytes: 100_000), paired: Bool = false) -> Launched {
+        let pairing = Pairing(deviceID: "dev_test0000000000", url: "u", local: "l", pairedMs: 1)
+        let fake = FakeSecretaryClient(deviceID: paired ? pairing.deviceID : nil)
+        let model = AppModel(client: fake, device: me, pairing: paired ? pairing : nil)
+        return Launched(model: model, router: Router()) { [root] in
+            CollectHub(collector: try Collector(root: root, sources: .init(), uploader: mac))
         }
     }
 
-    /// 上次留下的一段没收尾的录音。
-    func leaveRecording() throws {
+    /// 存着的文件读不了：说一句；能读了再打开，照启动时那样先找回录音。打开过的不再开第二个。
+    @Test func opensOnceItCanBeRead() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
         _ = try Collector(root: root, sources: .init(), uploader: FakeMac())
         try FakeRecorderEngine.writeSilence(seconds: 1, to: root.appending(path: "voice/recording-old.aac"))
-    }
-
-    /// 采集的文件读不了：说一句；能读了再打开，照启动时那样先找回录音。打开过的不再开第二个。
-    @Test func collectOpensOnceItCanBeRead() async throws {
-        defer { try? FileManager.default.removeItem(at: root) }
-        try leaveRecording()
         try Data("[]".utf8).write(to: root.appending(path: "voice/memos.json"))
         try chmod("voice/memos.json", 0o000)
         let app = open()
         app.start()
-        #expect(app.collect == nil && app.collectFailure?.hasPrefix("采集打不开：") == true)
+        #expect(app.collect == nil && app.collectFailure?.hasPrefix("这台设备上存的记录打不开：") == true)
         await app.reopen()
         #expect(app.collect == nil)
 
@@ -50,32 +46,21 @@ struct LaunchedTests {
         #expect(app.collect === hub)
     }
 
-    /// 本机存的内容还没读出来：哪些录音在 Mac 上删了不知道，先不打开采集；读出来了，先清掉删了的，再找回。
-    @Test func collectWaitsForTheCache() async throws {
+    /// 连上了 Mac（hello 通了）：之前没送出去的马上送一轮，不用你点。
+    @Test func sendsWhenTheMacAnswers() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        try leaveRecording()
-        var cache = Cache()
-        _ = cache.apply(SyncPage(items: [.erased(seq: 1, Erased(memos: ["old"]))], cursor: "1", more: false, freshness: [:]))
-        try FileStore(directory: root).save(cache)
-        try FileManager.default.moveItem(at: root.appending(path: "voice/recording-old.aac"), to: root.appending(path: "voice/old.aac"))
-        try chmod("cache.json", 0o000)
-        let app = open()
-        app.start()
-        #expect(app.collect == nil && app.collectFailure != nil)
-
-        try chmod("cache.json", 0o600)
-        await app.reopen()
+        let mac = FakeMac()
+        await mac.set(.unreachable)
+        let app = open(mac, paired: true)
         let hub = try #require(app.collect)
-        for _ in 0..<500 where !app.model.cache.erasedMemos.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        await hub.refresh()
-        #expect(hub.status.memos.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "voice/old.aac").path))
-    }
+        try await hub.collector.addNote("编的：等连上再送")
+        await hub.upload()
+        #expect(hub.status.pending == 1 && hub.notesProblem != nil)
 
-    /// 坏了的文件各说一句：丢了什么、怎么补回来。
-    @Test func everyBrokenFileIsExplained() {
-        let text = RootView.broken(["cache.broken.json", "state.broken.json", "calendar.broken.json", "memos.broken.json"])
-        for part in ["对话", "健康和运动", "日历", "录音的清单", "memos.broken.json"] { #expect(text.contains(part)) }
-        #expect(!text.contains("开关"))
+        await mac.set(.accept)
+        app.model.setActive(true)
+        for _ in 0..<500 where hub.status.pending > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(hub.status.pending == 0 && hub.status.notes.first?.state == .uploaded && hub.notesProblem == nil)
+        app.model.setActive(false)
     }
 }

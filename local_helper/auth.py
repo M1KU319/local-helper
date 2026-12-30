@@ -9,7 +9,7 @@ from psycopg import Connection
 
 from .ingest import sha256_hex
 
-VALID_SCOPES = {"write", "read", "chat", "admin", "tools:read", "tools:write"}   # chat：问秘书（会把换了代号的问题和资料发给云端）
+VALID_SCOPES = {"write", "read", "chat"}   # chat 仅保留旧配对码的库内标志，不授予令牌权限
 
 
 def _check_scopes(scopes: list[str]) -> list[str]:
@@ -27,6 +27,8 @@ def create_device(conn: Connection, name: str, platform: str) -> str:
 
 
 def create_token(conn: Connection, device_id: str, scopes: list[str]) -> str:
+    if not set(scopes) <= {"read", "write"}:
+        raise ValueError("桌面令牌仅支持 read 和 write")
     token = "lh_" + secrets.token_urlsafe(32)
     conn.execute("INSERT INTO tokens (token_sha256, device_id, scopes) VALUES (%s, %s, %s)",
                  (sha256_hex(token.encode()), device_id, _check_scopes(scopes)))
@@ -41,25 +43,10 @@ def create_pair_code(conn: Connection, scopes: list[str], ttl_minutes: int = 15)
     return code, expires
 
 
-def redeem_pair_code(conn: Connection, code: str, name: str, platform: str) -> dict | None:
-    """用一次性配对码换设备编号和令牌。码不对、过期或用过，返回 None。"""
-    with conn.transaction():
-        row = conn.execute(
-            "SELECT scopes FROM pair_codes WHERE code_sha256 = %s AND used_at IS NULL"
-            " AND expires_at > now() FOR UPDATE", (sha256_hex(code.strip().encode()),)).fetchone()
-        if not row:
-            return None
-        conn.execute("UPDATE pair_codes SET used_at = now() WHERE code_sha256 = %s",
-                     (sha256_hex(code.strip().encode()),))
-        device_id = create_device(conn, name, platform)
-        token = create_token(conn, device_id, row["scopes"])
-        return {"device_id": device_id, "token": token, "scopes": row["scopes"]}
-
-
 def lookup_token(conn: Connection, token: str, *, lock: bool = False) -> dict | None:
     """lock：查到的，到这次事务结束都作数，正好这时来的吊销等它结束。先锁设备、再锁令牌，和 revoke_device 一样：反着会互相等死。"""
     return conn.execute(
-        "SELECT t.device_id, t.scopes FROM tokens t JOIN devices d USING (device_id)"
+        "SELECT t.device_id, t.scopes, d.platform FROM tokens t JOIN devices d USING (device_id)"
         " WHERE t.token_sha256 = %s AND t.revoked_at IS NULL AND d.revoked_at IS NULL" + (" FOR SHARE OF d, t" if lock else ""),
         (sha256_hex(token.encode()),)).fetchone()
 

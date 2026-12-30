@@ -2,17 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- 真机：推送私钥和 push_keys 放这个共享钥匙串组，通知扩展要读。前缀要签名的 Team 才有。 -->
+	<!-- 真机：旧版用的共享钥匙串组。这一版只删掉旧版留在里面的推送私钥，不读、不往里写。前缀要签名的 Team 才有。 -->
 	<key>LHSharedKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)$(LH_BUNDLE_ID).shared</string>
-	<!-- 推送令牌属于哪个环境，和签名里的 aps-environment 是同一个值（App.xcconfig）。 -->
-	<key>LHPushEnvironment</key>
-	<string>$(LH_APS_ENV)</string>
-	<!-- 采集：定位在后台也收；锁屏、切到后台接着录音；系统的后台任务（隔一阵读一遍、充电时把攒下的送完）。名字和代码里的一样。 -->
+	<!-- 锁屏、切到后台接着录音；系统的后台任务只把攒下的送到 Mac。名字和代码里的一样。到访由系统叫醒 App，不用后台定位。 -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
-		<string>location</string>
 		<string>fetch</string>
 		<string>processing</string>
 	</array>

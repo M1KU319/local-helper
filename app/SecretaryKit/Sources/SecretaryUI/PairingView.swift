@@ -4,14 +4,31 @@ import SecretaryCore
 import VisionKit
 #endif
 
-/// 配对。存着的钥匙读不出来时（不是没配对）说清楚，等它自己读出来；一直读不出来才由他自己点“重新配对”。
+/// 配对页，从手写页、设置页上点开；不配对也能接着写、接着录。
+struct PairingSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            PairingView()
+                .navigationTitle("配对")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关上") { dismiss() } }
+                }
+        }
+        #if os(macOS)
+        .frame(width: 520, height: 460)
+        #endif
+        .environment(\.locale, Fmt.locale)
+    }
+}
+
+/// 配对。存着的钥匙读不出来时（不是没配对）说清楚，等它自己读出来；一直读不出来才由你自己点“重新配对”。
 /// Mac 版点一下：跟同一台 Mac 上的后台要一份配对的内容，马上用掉。iPhone 扫 Mac 上的二维码；不支持手输配对码（带不了 Mac 的公钥）。
 struct PairingView: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
     @State private var scanning = false
-    #else
-    @Environment(Router.self) private var router
     #endif
     @State private var working = false
     @State private var failure: (any Error)?
@@ -54,10 +71,6 @@ struct PairingView: View {
                 pair { try await model.pair(line: code) }
             }
         }
-        #else
-        .task(id: router.pressPair) {
-            if router.pressPair { pair { try await model.pairHere() } }
-        }
         #endif
     }
 
@@ -74,7 +87,7 @@ struct PairingView: View {
         .disabled(working)
         #else
         Text("和秘书后台配对").font(.title2.bold())
-        Text("后台就在这台 Mac 上，点一下就配好。接着系统会问要不要允许通知，选允许。")
+        Text("后台就在这台 Mac 上，点一下就配好。")
         Button("配对") { pair { try await model.pairHere() } }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -89,7 +102,7 @@ struct PairingView: View {
         Text("原因：\(problem.text)。")
         Text("不是没配对，存着的没有动。能读了会自己接着用。")
         if model.keysStuck {
-            Text("一直这样，就重新配对：读不出来的那份改名留在这台设备上，不删；存的对话配好以后从 Mac 重新同步。")
+            Text("一直这样，就重新配对：读不出来的那份改名留在这台设备上，不删；没送的记录、录音也都留着，配好以后接着送。")
             Button("重新配对", action: repair)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -126,7 +139,6 @@ struct PairingView: View {
         Task {
             do {
                 try await how()
-                await SystemHooks.afterPairing(model)
             } catch {
                 failure = error
             }

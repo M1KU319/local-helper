@@ -2,20 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- 只给真机用（要签名的 Team）。模拟器用 iOS-Simulator.entitlements，只带 HealthKit。 -->
-	<key>aps-environment</key>
-	<string>$(LH_APS_ENV)</string>
+	<!-- 只给真机用（要签名的 Team）；模拟器不带 entitlements。 -->
+	<!-- 第一个是 App 自己的组，配对的钥匙在里面。第二个是旧版用的：只删掉旧版留在里面的推送私钥，不读、不往里写。 -->
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)$(LH_BUNDLE_ID)</string>
 		<string>$(AppIdentifierPrefix)$(LH_BUNDLE_ID).shared</string>
 	</array>
-	<!-- 采集：读健康数据、健康库变了在后台叫醒 App。不读临床记录（access 是空的）。 -->
-	<key>com.apple.developer.healthkit</key>
-	<true/>
-	<key>com.apple.developer.healthkit.access</key>
-	<array/>
-	<key>com.apple.developer.healthkit.background-delivery</key>
-	<true/>
 </dict>
 </plist>

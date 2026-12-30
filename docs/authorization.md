@@ -1,232 +1,157 @@
-# Authorization: what each source may be used for
+# 按来源决定权限
 
-Every source has five separate permissions. None of them implies another. Without a decision the answer is no.
+本人在服务器本地执行 `local-helper permission list`。命令读取环境变量，使用 `.env` 的方法见[运行说明](mac.md)。每一项授权分别决定，未决定即拒绝。任何允许都无法打开[白名单](5.5.md#收什么)以外的写入。
 
-| Activity | Allows | Decided for |
+| 活动 | 作用 | 撤回后的结果 |
 |---|---|---|
-| `collect` | accepting data from the source | this machine |
-| `retain` | keeping it: the ledger, the sealed batch, the files | this machine |
-| `analyze` | giving it to a model, embeddings included | the destination the model runs at |
-| `access` | returning it to a device | one device, or `*` for every device |
-| `disclose` | letting it leave this machine | the destination it goes to |
+| `collect` | 允许这个来源交付到本机 | 下一次交付被拒，包含重传 |
+| `retain` | 允许写入并保留 | 阻止新写入，历史资料按本人删除决定处理 |
+| `access` | 允许指定登记设备查看该来源 | 不能再通过本机接口获取记录、文件、覆盖或核对删除状态 |
 
-A model on another machine needs both `analyze` and `disclose` for that machine.
+设备上的系统权限和本地开关另行决定。撤销服务端授权无法远程抹掉离线设备、备份或手工副本。要立即停止设备观测，同时关设备开关、停止采集程序，核对未送队列。重新允许后待发项可能继续发送。
 
-The archive has nowhere to put data it may not keep, so an upload needs both `collect` and `retain`.
+## 最小授权示例
 
-## Destinations
-
-A destination is where the data really ends up, not the address it is sent to first.
-
-| Destination | Meaning |
-|---|---|
-| `this-machine` | a program on this Mac that passes nothing on |
-| `lan:<name>` | a machine on the local network, under a name you choose |
-| `external:<host>` | a service on the internet |
-
-- A public address is always `external:<host>`.
-- An address on this Mac (`127.0.0.1`, `localhost`) or on the local network is unknown until you declare what is behind it. Until then no approval applies to it.
-- If a local port forwards to another machine or to a cloud service, declare that machine or service.
-- Each address with its port is declared separately. `localhost:8080` and `127.0.0.1:8080` are two addresses.
-
-## Matrix
-
-What a request needs, by where the data goes:
-
-| Request | This machine | Approved LAN machine | External service |
-|---|---|---|---|
-| Accept an upload | `collect` + `retain` | – | – |
-| Tell a collector its bookmark, or accept a new one | `collect` + `retain`, and the source is not closed to the device (see below) | – | – |
-| Embeddings, screen descriptions, summaries, transcripts, name scan | `analyze` | `analyze` + `disclose` for that machine | `analyze` + `disclose` for that host |
-| Answer with a model | `analyze` | `analyze` + `disclose` for that machine | `analyze` + `disclose` for that host |
-| Call an external tool, such as Gmail or a website, after reading a source | – | `disclose` for that machine | `disclose` for that host |
-| Read through `/v1/*` or `/v1/tools` | `access` for the device | `access` for the device | `access` for the device |
-
-A collector continues at the bookmark the server keeps, so it is told the bookmark, count, and last times of a source it may deliver. It needs no `access` for that. The source is closed to its device, and the bookmark withheld, when one of these applies:
-
-- a `deny` for `access` covers the source and the device, also one for `*`
-- the `access` decision that applies was withdrawn or has expired, and it names the source or the device
-
-So `deny` or `revoke` for `access` with `*` as the device also stops the collector of that source. To hide a source from readers while it is still collected, decide `access` for each reading device, or allow the collector's device by name after a `revoke`. A `deny` for `*` cannot be excepted. Withdrawing a decision for `*` and `*` closes nothing by itself, because that is also how a general `deny` is lifted.
-
-An external tool states the address it sends to. In the App, every source used so far in that turn needs `disclose` there, including the assistant's own two (see Upgrading). A tool that states no address cannot be called once something personal was read. The user still confirms each action as before.
-
-An hour or day summary draws on several sources. It is written, embedded, and shown only if every one of them is permitted.
-
-## Which decision applies
-
-1. A `deny` in force always wins, whether it names the source or `*`.
-2. Otherwise the most specific decision applies: this source and this party, this source and `*`, `*` and this party, `*` and `*`.
-3. An approval that was revoked or has expired is not replaced by a general approval.
-
-A refusal gives its reason: `not_authorized`, `denied`, `expired`, `revoked`, or `undeclared_destination`.
-
-Decisions are read again at every check, so a change applies to the next request. Work already under way checks once more before it stores an answer. A request that has already left cannot be recalled.
-
-## Commands
-
-Only these commands record decisions. No HTTP route, tool, record, or model answer can. A recovery rehearsal (`local-helper rehearse`) refuses everything in the separate database it restores into. It cannot approve anything, and it does not touch the decisions of your archive.
-
-The assistant also reads your words for a wish to keep something on this Mac. That is its interpretation, not a decision:
-
-| | Your decision | The assistant's interpretation |
-|---|---|---|
-| Made by | the commands below | the local model, from what you write or say |
-| Stored in | `permissions` | the ledger, in the assistant's own records |
-| Applies to | the source, in every conversation | what you said there, that turn or conversation, and the private topics it names |
-| Can allow something | yes | no, it can only hold back |
-| Shown in a turn as | `stay: disclosure` | another reason, such as `stay: now` or `stay: scope` |
-
-If the assistant misses such a wish, your decisions still apply. To be certain that a source is never sent to a model or service elsewhere, use `deny` for `disclose`.
-
-Show the decisions, and where the configured models are:
-
-```bash
+```sh
+local-helper token --name notes --platform macos --scopes write
+local-helper permission allow mac:manual collect
+local-helper permission allow mac:manual retain
+local-helper token --name reader --platform macos --scopes read
+local-helper permission allow mac:manual access dev_reader
 local-helper permission list
 ```
 
-Accept and keep a source:
+把 `dev_reader` 换成实际只读设备编号。令牌仅显示一次，分开保管。`token` 每次新建设备，平台为 `macos` 或 `windows`。iPhone 和 Mac App 使用[配对](mac.md#iphone-与-mac-app)。重新登记或配对产生新的编号。新设备不能沿用原设备的写入身份或续写其更正。
 
-```bash
-local-helper permission allow iphone:notes collect
+`allow` 可加 `--until 2027-01-31T18:00:00+08:00`。按服务器数据库时钟判断到期。`deny` 明确禁止，`revoke` 撤回指定决定。匹配的任一明确禁止优先。其他决定按具体来源与设备、具体来源与所有设备、所有来源与具体设备、全部通配的顺序使用第一项，撤回或过期不回退到较宽的允许。`*` 需要在 shell 中加引号，范围也可能包含未来来源或设备，日常逐项决定。
+
+```sh
+local-helper permission revoke mac:manual access dev_reader
+local-helper permission deny mac:manual collect
+local-helper revoke dev_reader
 ```
 
-```bash
-local-helper permission allow iphone:notes retain
+`revoke` 使整台登记设备的凭据失效。配对设备也可用 `local-helper secretary revoke dev_id`。`secretary reset-keys` 影响全部配对设备，仅在需要轮换入口全部密钥时使用。历史 `analyze`、`disclose` 仅能拒绝和撤回，不再有相应的处理或外发入口。
+
+## After restoring a backup
+
+演练副本永不转正，没有程序能把它改成正式环境。正式恢复是本人控制的离线操作，5.5 没有自动开放功能。请在与运行环境隔离的空环境中执行。任何一步失败或无法核实，都保持离线。
+
+本节三段 SQL 只由本人执行。每段存成单独的文件，由数据库的所有者分三次运行，退出状态为 0 才继续。不加 `-1`，不放进同一个事务。`COLD_DSN` 指向恢复用的新库，不放密码。
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -v AUTOCOMMIT=on -d "$COLD_DSN" -f 其中一段.sql
 ```
 
-Let one device read it, or every device (`*`). `local-helper token` prints the id of a new device, and `local-helper secretary devices` lists the paired Apps:
+### 1. 标记空库
 
-```bash
-local-helper permission allow iphone:notes access dev_example
+先停止收件、配对入口、采集器、登录项和 LaunchAgent，保持入库、读取和签发新权限全部停用。再由管理员另建一个全新空库，撤销 PUBLIC 的连接权，归普通角色所有，不能是超级用户。在用的库和演练过的库都不能用。该角色须能管理 `public`，PostgreSQL 15 起的新库默认如此。旧备份需要的扩展在标记前装好。
+
+`public` 上原有的注释会保留。
+
+```sql
+-- MARK_COLD
+DO $$
+DECLARE was text := obj_description('public'::regnamespace, 'pg_namespace');
+BEGIN
+  IF was ILIKE '%local-helper quarantine:%' THEN
+    RAISE EXCEPTION 'this database is already marked: use a new, empty one';
+  END IF;
+  IF EXISTS (SELECT FROM pg_class WHERE oid >= 16384 AND relkind IN ('r', 'p', 'v', 'm', 'f', 'S')) THEN
+    RAISE EXCEPTION 'this database is not empty';
+  END IF;
+  EXECUTE format('COMMENT ON SCHEMA public IS %L', concat_ws(E'\n', nullif(was, ''), 'local-helper quarantine: cold restore'));
+END $$;
 ```
 
-Say what is behind an address, then approve that destination:
+### 2. 确认没有其他连接
 
-```bash
-local-helper destination declare http://127.0.0.1:8080 lan:model
+标记提交后、`pg_restore` 之前，单独执行这一段。标记只能拦住后来的连接。标记前就连上空库的服务仍可读写，恢复进来的资料会直接暴露给它。
+
+```sql
+-- CHECK_COLD
+DO $$
+DECLARE still_open bigint;
+BEGIN
+  IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+    RAISE EXCEPTION 'commit the mark first, then run this check on its own';
+  END IF;
+  IF (SELECT array_agg(line) FROM regexp_split_to_table(obj_description('public'::regnamespace, 'pg_namespace'), E'\n') AS line
+      WHERE line ILIKE '%local-helper quarantine:%') IS DISTINCT FROM ARRAY['local-helper quarantine: cold restore'] THEN
+    RAISE EXCEPTION 'this database has no clear mark of a cold restore: use a new, empty one';
+  END IF;
+  SELECT count(*) INTO still_open FROM pg_stat_activity
+    WHERE datname = current_database() AND pid <> pg_backend_pid() AND usesysid IS NOT NULL;
+  IF still_open > 0 THEN
+    RAISE EXCEPTION 'other connections to this database: %. Stop those services, then run this check again', still_open;
+  END IF;
+END $$;
 ```
 
-```bash
-local-helper permission allow iphone:notes analyze lan:model
+提示还有其他连接时，停掉对应的服务和终端，再执行一次，通过后才能恢复。不要用强行断开或修改权限代替停服务。标记缺失或不明确时，换一个新库从头开始。通过后直到取消标记，不启动任何服务。不识别标记的旧版程序始终不得连接这个库。
+
+### 3. 恢复与升级
+
+只用已通过校验的备份和与它匹配的依赖、原件及凭据，并核对备份点。先列出备份内容：
+
+```sh
+local-helper backup verify --destination "$BACKUP_DIR" --backup-id "$BACKUP_ID"
+DUMP="$BACKUP_DIR/verified/$BACKUP_ID/payload/db/snapshot.pgdump"
+pg_restore --list "$DUMP" > restore.list
+psql -X -d "$COLD_DSN" -c "SELECT nspname FROM pg_namespace"
 ```
 
-```bash
-local-helper permission allow iphone:notes disclose lan:model
+在 `restore.list` 中找到目标库已有的 schema，给它们的 `SCHEMA` 行行首加 `;`，例如 `public` 和预装扩展所在的 schema。其他行不动。然后恢复：
+
+```sh
+pg_restore --single-transaction --exit-on-error --no-owner --no-acl --no-comments \
+  --use-list=restore.list --dbname="$COLD_DSN" "$DUMP"
 ```
 
-Approve for a limited time, refuse, or withdraw:
+不能省略 `--no-comments`，否则备份里的注释可能冲掉标记。把 `payload/blobs`、`payload/inbox` 和手工文件复制到新的目录。`LOCAL_HELPER_DSN` 和[清单](backup-inventory.md#3-文件和路径)中的每个路径都要明确指向恢复副本，漏设的路径会落到项目默认位置。最后执行 `local-helper migrate`。
 
-```bash
-local-helper permission allow iphone:notes disclose external:api.example.com --until 2027-01-31T18:00
+035 备份没有逐项授权。在带标记的库中，`migrate` 会自动撤回升级时推算出的允许。036 备份会带回当年的允许，不能按今天的决定使用。
+
+### 4. 离线核对
+
+标记期间可以使用 `migrate` 和以下命令。签发令牌、配对、新增允许、备份和启动服务都会被拒绝。撤回一条拒绝也不行，以免较宽的允许重新生效。
+
+```sh
+local-helper permission list
+local-helper permission deny mac:manual collect
+local-helper permission revoke mac:manual access dev_reader
+local-helper revoke dev_reader
+local-helper erase recover
 ```
 
-```bash
-local-helper permission deny iphone:health disclose '*'
+按顺序核对，不能拿备份自身充作独立依据：
+
+1. **原件。** 用独立清单比对本人原话、更正、附件数量与指纹，以及每个来源的允许与拒绝集合。
+2. **删除。** 按[删除与收尾](删除.md)补做备份之后的每次删除，先预演再执行。检查原文、原件、旧副本及迟到补送，保留不含正文的删除依据。
+3. **录音撤回。** 没有命令行入口。只补正式环境已经收下，且批次指纹和原设备编号都已核实的撤回。先在隔离环境中参照[合成验收](../tests/test_cold_restore.py)验证，再原样补入。须在拒绝该来源、吊销该设备之前完成。无法核实或已被拒收时，保持 `iphone:voice` 关闭，不猜测设备，也不放宽旧授权。
+4. **拒绝与吊销。** 按来源、设备补齐备份之后的暂停、过期、撤权和吊销，再用 `permission list` 和 `devices` 表的 `revoked_at` 核对。旧密钥不可信时吊销旧设备。
+
+无法核实的来源，拒绝 `collect`、`retain` 和 `access`。无法核实的设备，直接吊销。没有全部完成就继续离线。
+
+### 5. 最后取消标记
+
+全部核对完，再单独执行。取消后，库中仍有效的允许立即生效。
+
+```sql
+-- LIFT_COLD
+DO $$
+DECLARE was text := obj_description('public'::regnamespace, 'pg_namespace');
+BEGIN
+  IF (SELECT array_agg(line) FROM regexp_split_to_table(was, E'\n') AS line WHERE line ILIKE '%local-helper quarantine:%')
+     IS DISTINCT FROM ARRAY['local-helper quarantine: cold restore'] THEN
+    RAISE EXCEPTION 'this database is not marked as a cold restore, and a rehearsal stays one';
+  END IF;
+  IF to_regclass('public.permissions') IS NULL THEN
+    RAISE EXCEPTION 'run local-helper migrate before lifting the cold restore mark';
+  END IF;
+  EXECUTE format('COMMENT ON SCHEMA public IS %L', (SELECT string_agg(line, E'\n' ORDER BY n)
+    FROM regexp_split_to_table(was, E'\n') WITH ORDINALITY AS t(line, n) WHERE line <> 'local-helper quarantine: cold restore'));
+END $$;
 ```
 
-```bash
-local-helper permission revoke iphone:notes analyze lan:model
-```
-
-`*` as the source means every source, including ones added later. An approval for `analyze` or `disclose` always names one destination.
-
-Decisions are added, never changed or removed. The newest one for the same source, activity, and party applies.
-
-## Upgrading
-
-The migration keeps what was already working on this Mac and approves nothing else.
-
-| | After the upgrade |
-|---|---|
-| Existing sources | still accepted, stored, and readable on the devices that could read them |
-| Local model, embeddings, transcripts, cloud, external tools | stopped until you declare the addresses and approve them |
-| New sources and newly paired devices | nothing until you approve them |
-
-The assistant's own records are two more sources: `mac:gateway` for conversations and `secretary` for reminders and remembered facts. A model needs `analyze` for both to answer in the App. If it runs on another machine, it also needs `disclose` for both.
-
-Upgrade the App, the collectors, and the server together. A file must now name its source: the header `Local-Helper-Source` on port 8090, the field `source` from the App. If one side is older, records without files still arrive, and nothing is lost:
-
-| Older side | What happens until it is upgraded |
-|---|---|
-| Collector | uploading a file gives `422`. The bookmark stays before it, and the upgraded collector continues there. A collector that does not know `denied` takes a withheld bookmark for a first run, but its batch with a new bookmark is refused, so the saved one is not lost |
-| App | uploading a recording gives `426`. The recording waits on the phone |
-| Server | it answers `400` to the new App. The recording waits on the phone |
-
-### Going back to the older version
-
-Older code does not know these tables. On an upgraded database it runs without checking any permission, so a source you have denied can be read again. To go back, restore the backup from before the upgrade together with the older version. Decisions and data recorded since then are not in that backup. The App has already deleted from its outbox what the Mac had accepted.
-
-### After restoring a backup
-
-Restore the complete dump of the database. A dump of the schema `public` alone lacks the views that apply the decisions, in `public_visible`, and every read then fails. The [backup inventory](backup-inventory.md) lists what a backup must hold.
-
-The backup holds the decisions as they were when it was made. A permission you withdrew later is open again, and an address may now lead somewhere else, above all on another Mac. A backup from before this version has no decisions: `local-helper migrate` then keeps every source readable where it was readable before.
-
-Before you start any service, close everything:
-
-```bash
-local-helper permission deny '*' access '*'
-```
-
-```bash
-local-helper permission deny '*' analyze '*'
-```
-
-```bash
-local-helper permission deny '*' disclose '*'
-```
-
-Compare `local-helper permission list` with what you want today. Enter the changes made after the backup, and declare each address again after checking what is behind it. Then open what remains:
-
-```bash
-local-helper permission revoke '*' access '*'
-```
-
-```bash
-local-helper permission revoke '*' analyze '*'
-```
-
-```bash
-local-helper permission revoke '*' disclose '*'
-```
-
-Decisions that name a source or a party apply again as listed. These steps replace an earlier decision for every source and every party (`*` and `*`), so record it again if you want to keep it. If you cannot check something, leave it closed.
-
-## What a refusal looks like
-
-| Where | Result |
-|---|---|
-| Batch or file upload | `403`, `{"error":"not_authorized","denied":[{"source","activity","party","reason"}]}`. Nothing is stored and the bookmark stays |
-| Asking for a bookmark (`/v1/exchange`) | `200`. The source is `null` and listed in `denied` with the reason, whether or not it has data. The other sources are answered. The saved bookmark stays as it is |
-| Collectors | the round stops at the refusal or the withheld bookmark, without trying item by item and without starting over. After you approve the source, the next round continues at the same bookmark |
-| App | only the refused category waits on the phone, and the App names it. The others are sent |
-| File upload, other reasons | no source named: `422`. File too large: `413`. The token may not write: `403` with `detail` instead of `error` |
-| `/v1/*` reads | the source is missing from results, counts, and freshness. A single record or file: `404` |
-| `/v1/tools` | the source is missing from lists. A direct request: `scope_denied` |
-| Background model work | the source is skipped. The worker's note in `/v1/status` says so |
-| Asking, no permission for the local model | the turn fails with `access_denied` |
-| Asking, no permission for the cloud | answered by the local model. The turn records `stay: disclosure` |
-| External tool | `local_only`. Nothing is sent, and the proposal is closed |
-
-## Limits
-
-- A declaration is your statement. The program cannot see what a local port does with the data it receives.
-- Refusing `retain` stops new data. It does not delete what is stored. See [erasure](删除.md).
-- Changing what may be embedded rebuilds the vector index.
-- A collector's `write` token can ask for the bookmark, count, and last times of every source that may be collected and is not closed to its device, also of one that another device delivers. After an approval for `*` and `*` is withdrawn, close a source to a collector by naming the source or the device.
-- A `write` token can ask whether a file with a known fingerprint is stored, whatever its source. The question names no source.
-- A collector already running keeps the position it was told before the decision. Its next batch with a bookmark is refused.
-- The App on port 8091 shows its own conversations, reminders, and memos to every paired device. `access` does not cover that.
-- Push notifications are encrypted for the paired iPhone. Apple receives only ciphertext, so no decision covers them.
-- Results from external tools connected by the agent host have no source in the ledger, so no decision covers them.
-- `./do`, and a host that connects an external MCP server itself, run outside the core. The core decides what their device may read and what `./do` gives to Gemini, but not what else they do with what they have read.
-- Notes and reminders written from several sources belong to the source `secretary`. Tracing them back and rebuilding them after a withdrawal is [local-helper issue 33](https://github.com/shabi640/local-helper/issues/33) and [issue 34](https://github.com/shabi640/local-helper/issues/34).
-
-## Check it
-
-```bash
-python -m pytest -q tests/test_authorization.py
-```
-
-The tests need the isolated database from the [offline verification guide](../README.md#offline-verification). They use synthetic data and fake models only.
+这一段会拒绝演练副本，不要手改注释绕过。之后仅重新开放本人明确批准的来源和设备。恢复本身不证明备份之后没有变化。无法确认哪些来源受影响时，全部保持关闭。

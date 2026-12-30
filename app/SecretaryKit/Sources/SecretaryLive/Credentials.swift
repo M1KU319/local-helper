@@ -1,9 +1,8 @@
-import CryptoKit
 import Foundation
 import SecretaryCore
 import Security
 
-/// 配对后本机要记住的（2.3）。
+/// 配对后本机要记住的（2.3）。旧版存的里面还有推送公钥，读的时候跳过，下次存就没了。
 public struct Credentials: Codable, Sendable, Hashable {
     public var deviceID: String
     /// 从外面连的地址（iPhone 真机用）。
@@ -12,8 +11,6 @@ public struct Credentials: Codable, Sendable, Hashable {
     public var local: String
     /// Mac 所有在用的网关公钥，`application/ohttp-keys` 的字节；用第一把。
     public var ohttpKeys: Data
-    /// Mac 所有在用的推送发件公钥，最新的在前。
-    public var pushKeys: [PushKey]
     /// 时差：Mac 的时间减本机的时间（毫秒）。只从 hello 和配对的回答里算。
     public var clockOffsetMs: Int
     public var pairedMs: Int
@@ -21,11 +18,10 @@ public struct Credentials: Codable, Sendable, Hashable {
     public var pairing: Pairing { Pairing(deviceID: deviceID, url: url, local: local, pairedMs: pairedMs) }
 }
 
-/// 一台设备的全部：配对信息、签名钥匙、推送私钥（只有 iPhone 有）。
+/// 一台设备的全部：配对信息、签名钥匙。
 public struct Identity: Sendable {
     public var credentials: Credentials
     public var signingKey: SigningKey
-    public var pushKey: P256.KeyAgreement.PrivateKey?
 }
 
 /// 存配对信息和钥匙的地方：iPhone 用钥匙串，Mac 版和命令行用文件，测试用文件或内存。
@@ -45,17 +41,19 @@ extension KeysProblem {
         switch error {
         case let e as KeychainError where e.status == errSecInteractionNotAllowed: self = .locked
         case is KeychainError, is CocoaError: self = .refused(error.localizedDescription)       // CocoaError：文件在，读不了
-        default: self = .broken         // 读到了：JSON、签名钥匙、推送私钥有一样解不开
+        default: self = .broken         // 读到了：JSON、签名钥匙有一样解不开
         }
     }
 }
 
 // MARK: - 钥匙串（iPhone）
 
-/// iPhone 版用的钥匙串（2.3），一共三条。一律 `AfterFirstUnlockThisDeviceOnly`、不同步到 iCloud。
-/// - `identity`，在主 App 自己的组：配对信息和签名钥匙。两样一条：设备编号和签它的钥匙总是配套的。
-/// - `push`，在共享组（通知扩展要读）：推送私钥和 `push_keys`。共享组要签名的 Team 才有；模拟器上不用组。
-/// - `erased`，也在共享组：彻底删了的消息、对话的编号，只有编号。通知扩展照它不写出删了以后才到的推送。
+/// iPhone 版用的钥匙串（2.3），只有一条 `identity`，在主 App 自己的组：配对信息和签名钥匙。两样一条：设备编号和签它的钥匙总是配套的。
+/// `AfterFirstUnlockThisDeviceOnly`、不同步到 iCloud。
+///
+/// 旧版在共享组里还有两条，都不读：
+/// - `push`，推送私钥：这一版不收推送，存的时候、忘掉配对时顺手删掉。
+/// - `erased`，在 Mac 上彻底删过的消息、对话的编号（没有录音的，也没有手写的）：这一版没有对应的东西，留着不动，坏了的也一样。
 public struct KeychainCredentialStore: CredentialStore {
     let service = "secretary"
     let sharedGroup: String?
@@ -70,7 +68,7 @@ public struct KeychainCredentialStore: CredentialStore {
         self.keychain = keychain
     }
 
-    /// 这个 App（或它的通知扩展）的：共享组从 Info.plist 的 `LHSharedKeychainGroup` 来，模拟器上不用组。
+    /// 这个 App 的。共享组只用来删旧版留下的推送私钥，不读、不往里写，从 Info.plist 的 `LHSharedKeychainGroup` 来；模拟器上不用组。
     public static func forThisApp() -> KeychainCredentialStore {
         #if targetEnvironment(simulator)
         KeychainCredentialStore(sharedGroup: nil)
@@ -85,58 +83,41 @@ public struct KeychainCredentialStore: CredentialStore {
         var signingKey: SigningKey.Stored
     }
 
-    /// 共享组里的那一条。
-    struct Shared: Codable {
-        var pushKey: Data
-        var macKeys: [PushKey]
-    }
-
-    static let own = "identity", shared = "push", erased = "erased"
+    static let own = "identity"
+    /// 旧版在共享组里的，用不着、要删的。
+    static let retired = ["push", "push.broken"]
 
     public func load() throws -> Identity? {
-        guard let own = try get(Own.self, Self.own, group: nil) else { return nil }
-        return Identity(credentials: own.credentials, signingKey: try SigningKey(own.signingKey),
-                        pushKey: try pushSecrets()?.key)
+        guard let own = try get(Own.self, Self.own) else { return nil }
+        return Identity(credentials: own.credentials, signingKey: try SigningKey(own.signingKey))
     }
 
-    /// 先写推送的那一条，最后写自己的：自己的那一条写成了才算配好对。断在中间，就还是没配对，再配一次。
     public func save(_ identity: Identity) throws {
-        if let push = identity.pushKey {
-            try put(Shared(pushKey: push.rawRepresentation, macKeys: identity.credentials.pushKeys), Self.shared, group: sharedGroup)
-        }
-        try put(Own(credentials: identity.credentials, signingKey: identity.signingKey.stored), Self.own, group: nil)
+        try put(Own(credentials: identity.credentials, signingKey: identity.signingKey.stored), Self.own)
+        dropRetired()
     }
 
-    /// 坏了放到一边的也删。先删自己的那一条：断在中间就是没配对，剩下的推送那一条下次配对时换掉。
+    /// 坏了放到一边的也删。
     public func delete() throws {
-        for (account, group) in [(Self.own, nil), (Self.shared, sharedGroup), (Self.aside(Self.own), nil), (Self.aside(Self.shared), sharedGroup),
-                                 (Self.erased, sharedGroup)] {
-            try check(keychain.delete(query(account, group: group)), orMissing: true)
+        for account in [Self.own, Self.aside(Self.own)] {
+            try check(keychain.delete(query(account)), orMissing: true)
         }
+        dropRetired()
     }
 
     public func setAside() throws {
-        for (account, group) in [(Self.own, nil), (Self.shared, sharedGroup)] {
-            try check(keychain.delete(query(Self.aside(account), group: group)), orMissing: true)
-            try check(keychain.update(query(account, group: group), [kSecAttrAccount as String: Self.aside(account)]), orMissing: true)
-        }
+        try check(keychain.delete(query(Self.aside(Self.own))), orMissing: true)
+        try check(keychain.update(query(Self.own), [kSecAttrAccount as String: Self.aside(Self.own)]), orMissing: true)
+    }
+
+    /// 删不掉（没有共享组的权限）也不碍事：配对不靠它们，下次再删。
+    private func dropRetired() {
+        for account in Self.retired { _ = keychain.delete(query(account, group: sharedGroup)) }
     }
 
     private static func aside(_ account: String) -> String { account + ".broken" }
 
-    /// 通知扩展读的：推送私钥和 Mac 的推送发件公钥。
-    public func pushSecrets() throws -> (key: P256.KeyAgreement.PrivateKey, macKeys: [PushKey])? {
-        guard let shared = try get(Shared.self, Self.shared, group: sharedGroup) else { return nil }
-        return (try P256.KeyAgreement.PrivateKey(rawRepresentation: shared.pushKey), shared.macKeys)
-    }
-
-    /// 彻底删了的消息、对话的编号：整个换成这些。
-    public func share(erased ids: Set<String>) throws { try put(ids, Self.erased, group: sharedGroup) }
-
-    /// 通知扩展读的。
-    public func erasedIDs() throws -> Set<String> { try get(Set<String>.self, Self.erased, group: sharedGroup) ?? [] }
-
-    private func query(_ account: String, group: String?) -> [String: Any] {
+    private func query(_ account: String, group: String? = nil) -> [String: Any] {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -148,17 +129,17 @@ public struct KeychainCredentialStore: CredentialStore {
     }
 
     /// 有就原地换掉，没有才新加：没有哪一刻是删了还没写上的。
-    private func put(_ value: some Encodable, _ account: String, group: String?) throws {
-        let q = query(account, group: group), data = try JSONEncoder().encode(value)
+    private func put(_ value: some Encodable, _ account: String) throws {
+        let q = query(account), data = try JSONEncoder().encode(value)
         let status = keychain.update(q, [kSecValueData as String: data])
         guard status == errSecItemNotFound else { return try check(status) }
         try check(keychain.add(q.merging([kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                                           kSecValueData as String: data]) { $1 }))
     }
 
-    private func get<T: Decodable>(_ type: T.Type, _ account: String, group: String?) throws -> T? {
-        let (status, data) = keychain.read(query(account, group: group).merging([kSecReturnData as String: true,
-                                                                                kSecMatchLimit as String: kSecMatchLimitOne]) { $1 })
+    private func get<T: Decodable>(_ type: T.Type, _ account: String) throws -> T? {
+        let (status, data) = keychain.read(query(account).merging([kSecReturnData as String: true,
+                                                                  kSecMatchLimit as String: kSecMatchLimitOne]) { $1 })
         if status == errSecItemNotFound { return nil }
         try check(status)
         return try JSONDecoder().decode(type, from: data ?? Data())
@@ -208,29 +189,30 @@ public struct FileCredentialStore: CredentialStore {
     struct Stored: Codable {
         var credentials: Credentials
         var signingKey: SigningKey.Stored
-        var pushKey: Data?
     }
 
     public func load() throws -> Identity? {
         guard let data = try JSONFile.read(url) else { return nil }
         let s = try JSONDecoder().decode(Stored.self, from: data)
-        return Identity(credentials: s.credentials, signingKey: try SigningKey(s.signingKey),
-                        pushKey: try s.pushKey.map { try .init(rawRepresentation: $0) })
+        return Identity(credentials: s.credentials, signingKey: try SigningKey(s.signingKey))
     }
 
     public func save(_ identity: Identity) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let data = try JSONEncoder().encode(Stored(credentials: identity.credentials,
-                                                   signingKey: identity.signingKey.stored,
-                                                   pushKey: identity.pushKey?.rawRepresentation))
+                                                   signingKey: identity.signingKey.stored))
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    public func delete() throws { try JSONFile.remove([url, JSONFile.broken(url)]) }
+    public func delete() throws { try JSONFile.remove([url] + JSONFile.brokenCopies(url)) }
 
-    public func setAside() throws { try JSONFile.setAside(url) }
+    /// 只留最近坏的一份：更早的钥匙没有用处。
+    public func setAside() throws {
+        try JSONFile.remove(JSONFile.brokenCopies(url))
+        try JSONFile.setAside(url)
+    }
 }
 
 /// 只在内存里（测试用）。

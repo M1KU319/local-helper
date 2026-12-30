@@ -2,6 +2,8 @@
 __pycache__/
 *.egg-info/
 .pytest_cache/
+.tmp_test_backup_*/
+.worktrees/
 build/
 dist/
 data/
@@ -10,22 +12,22 @@ data/
 # 用户自己记想法的地方，不进 git
 docs/我的想法.md
 
-# 每天的总结（投影器写的，随时可以重新生成）
+# 历史日记和个人文件始终不进版本库
 docs/总结/
 
-# 秘书网关的词典：你的真名、号码，用户自己改
+# 旧词典可能含姓名和号码
 docs/词典.md
-# 程序换这几个文件时先写的临时文件（handfile.py），断电会留下
+# 旧版写个人文件时遗留的临时文件
 docs/.*.tmp
 
-# 秘书的检查清单：用户用 Obsidian 改
+# 旧清单
 docs/检查清单.md
 
-# 秘书记住的事（关于你、你的习惯）：秘书照总账写，用户用 Obsidian 改
+# 旧版留下的个人资料
 docs/关于我.md
 docs/我的习惯.md
 
-# 只删图的规则：用户用 Obsidian 改
+# 手工删除规则
 docs/删除规则.md
 
 # Claude Code 本地指令、设置和工作目录

@@ -1,6 +1,0 @@
-{"timestamp":"2026-12-07T18:30:00.000+08:00","type":"session_meta","payload":{"cwd":"/synthetic/borealis/tools"}}
-{"timestamp":"2026-12-07T18:30:05.000+08:00","type":"event_msg","payload":{"type":"user_message","message":"Summarize this: [Pasted Content 2048 chars] Keep it short."}}
-{"timestamp":"2026-12-07T18:30:05.000+08:00","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Summarize this: [Pasted Content 2048 chars] Keep it short."},{"type":"input_image","image_url":"INVENTED-IMAGE"}]}}
-{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"There is nothing to summarize."}]}}
-{"timestamp":"2026-12-07 18:31","type":"response_item","payload":{"type":"message","content":[{"type":"input_text","text":"INVENTED-NO-ROLE"}]}}
-{"timestamp":"2026-12-07T18:32:00.000+08:00","type":"response_item","payload":{"type":"custom_tool_call_output","output":"INVENTED-ORPHAN-OUTPUT"}}

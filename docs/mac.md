@@ -1,319 +1,159 @@
-# 在 Mac 上运行采集与投影
+# 在 Mac 上运行 5.5
 
-首次安装或只使用本地 MCP，先看[当前上手指南](../README.zh-CN.md#在-macos-上快速上手)。下面补充完整采集环境的配置及早期部署记录。示例中的机器、服务状态和版本仅对应记录当时的环境。请按实际安装核对路径和权限。5.5 的新来源仍在[计划中](5.5.md)。
+Mac 保存总账、文件和授权。先只启动本机收件与回查。要用 App 时再启动配对入口。桌面活动、到访和主动输入各自选择，默认没有授权。
 
-测试需要隔离且可清空的 PostgreSQL 实例及专用角色。切勿复用保存个人记录的实例进行验证。
+## 升级前
 
-**1. 装 Python 和数据库**
+1. 停止旧采集器、任务和服务，检查登录项及已安装的 LaunchAgent。删除仓库中的程序不会卸载已经安装的程序。先保全设备上的原件、待发队列、旧手工文件、已批准的备份和密钥，保留旧程序版本。
+2. 用配套版本制作并校验完整备份，核对当时的授权、吊销、撤回、删除以及尚未收尾的工作。旧 wheel 若缺少备份清单，请使用对应版本的源码，显式配置旧文件和数据库路径，制作并验证备份后再迁移。旧库启用了扩展就保留相应扩展。数据库版本 035、036 有备份兼容检查。更早的库需先用配套版本核对。
+3. 保持原来的数据库、数据目录和手工文件路径。确认每个盘都已挂载。不要在找不到旧文件时用同名空目录代替。以前装的是 wheel 时，先按[相对路径从哪里算](#相对路径从哪里算)写明旧数据的绝对路径。先在隔离环境演练，核实[授权和恢复顺序](authorization.md#after-restoring-a-backup)。
+4. 服务停用时更新程序和依赖，执行下文的迁移。升级前已有的收件、保留和读取决定需要逐项核对，旧版的宽授权也要查。旧模型和旧采集器保持停用，旧客户端混合批次可能被拒绝。先更新服务，再逐台启用新版客户端。
+5. 保留旧 App 的安装标识和本地资料。从旧版升级后，到访开关会回到关闭，系统以前允许过定位也一样。要继续记录，请在 App 里重新打开。升级后先查看发件箱、被隔离的项目和旧版残留。停采来源不会被转换成文字记录。旧队列未核实前不要卸载 App、重置身份或清空目录。旧版 Swift 命令行客户端已停用，若用过，请另行保全其状态文件和相邻的待发队列（默认在 `~/Library/Application Support/SecretaryCLI/`，自定路径按原设置）。新版不会搬移或自动重发。
 
-需要 Python 3.11 或更新（Mac 自带的 `python3` 通常太旧），和带 pgvector 的 PostgreSQL。
+回退步骤见[5.5 设计](5.5.md#升级与回退)。旧版程序不得连接升级后的数据库。
 
-```bash
-brew install python@3.13 postgresql@18 pgvector
-brew services start postgresql@18      # 以后开机登录时自动启动
+## 全新安装
+
+用本人控制的私有目录、Python 3.11 或更新版本、PostgreSQL 和配套的命令行工具。以下命令在项目根目录执行。示例假设本机 PostgreSQL 已启动，当前管理角色可以建角色和库。数据库连接使用本机已有的安全认证方式。新装无需模型、向量扩展和外部服务账号。
+
+```sh
+umask 077
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+createuser --no-superuser --no-createdb --no-createrole local_helper
+createdb --owner=local_helper local_helper
+psql postgres -c "REVOKE CONNECT ON DATABASE local_helper FROM PUBLIC;"
+mkdir -p data/archive data/logs docs/总结
+cp -n .env.example .env
 ```
 
-> PostgreSQL 要装 18：Homebrew 里的 pgvector 1.0.0 只配 18 和 19，装 17 会找不到 `vector` 扩展。
-> 以后如果 `CREATE EXTENSION vector` 报错，运行 `brew list pgvector`，看它带的是哪几个版本的文件。
+先核对 `.env` 里的 `LOCAL_HELPER_DSN` 和数据路径。库与文件目录须专用。`docs/总结` 仅供删除时排查旧文件，新版不再生成日记。以下命令和其他文档假设已经在环境中提供了同一份配置。若只写了 `.env`，请在每条服务端命令前加 `python -m dotenv -f .env run --`。采集端单独配置地址和令牌。
 
-**2. 建数据库用户和库**
-
-Homebrew 装的 PostgreSQL，默认用你的 Mac 用户名就能登录：
-
-```bash
-psql postgres -c "CREATE ROLE local_helper LOGIN SUPERUSER PASSWORD 'local_helper';"
-createdb -O local_helper local_helper         # 正式用的库
-psql postgres -c "REVOKE CONNECT ON DATABASE local_helper FROM PUBLIC;"      # 只有 local_helper 和超级用户进得去，测试用的角色进不去
+```sh
+python -m dotenv -f .env run -- local-helper migrate
+python -m dotenv -f .env run -- local-helper permission list
+python -m dotenv -f .env run -- python -m uvicorn local_helper.api:create_app --factory --host 127.0.0.1 --port 8090 --no-access-log
 ```
 
-**3. 装项目，跑测试**
+`GET /healthz` 检查可用性。管理操作只在服务器命令行执行。不对公网开放 8090 或数据库。给另一台电脑使用时，只通过本人控制的可验证 HTTPS 连接，关闭代理的正文、查询串和凭据日志。
 
-```bash
-cd local-helper
-python3.13 -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-export LOCAL_HELPER_TEST_DSN=postgresql://local_helper_test:local_helper_test@127.0.0.1:5432/local_helper_test
-python tests/testdb.py create local_helper_test      # 跑测试用的角色和库（测试会清空它）
-python -m pytest -q                 # 全部通过才算装好（测试要用 ffmpeg，第 7 步装）
-```
+### 相对路径从哪里算
 
-下文说明早期共用实例的角色设计。测试和会写库的评测脚本每次都会清空目标库。新环境按[离线验证](../README.zh-CN.md#离线验证)建立独立实例。
+配置里的绝对路径始终照用。相对路径和没有设置的数据路径，按程序的装法决定从哪里算：
 
-测试用自己的角色 `local_helper_test`（密码同名）：不是超级用户，没有权限连正式库。拿着测试的 DSN、把库名写成正式的，数据库不让进。
-这台 Mac 的 PostgreSQL 不核对密码（Homebrew 的默认，`pg_hba.conf` 里本机都是 `trust`），隔开靠的是 DSN 里写的用户，所以测试的 DSN 里不写 `local_helper`。
-
-测试和脚本都从 `tests/testdb.py` 进。它一连上就核对实际连到的那个库、实际用的角色，六样都对才往下走，不对就报错退出，什么都不动：
-
-- 库名是 `local_helper_test……` 或 `local_helper_e2e`；
-- 不是 `.env` 里 `LOCAL_HELPER_DSN` 用的那个库；
-- 库上有测试标记。正式库永远不打；
-- 角色不是超级用户，也变不成超级用户；
-- 角色没有权限连正式库（第 2 步的 `REVOKE`）；
-- 库归这个角色。
-
-用哪个库只看 `LOCAL_HELPER_TEST_DSN`，没设就报错退出，没有默认的。一个库同一时间只归一个程序：第一次清库时占下，占到它结束（被杀也会放掉）；
-别人正占着就报错，写出是哪个进程，什么都不动。几个人同时跑，各用各的库。
-
-`testdb.py create 库名` 一步做完：没有测试角色先建角色，建库、归它，装 `vector` 扩展，打标记。建角色、装扩展要超级用户，它和 `psql postgres` 一样用你的 Mac 用户名登录。
-扩展装在单独的 `extensions` 里，清空 `public` 时还在。已经有的库它不动；不对的（没有标记、归别的角色）确定里面没有要留的东西，删掉重建：
-
-```bash
-dropdb local_helper_test && python tests/testdb.py create local_helper_test
-```
-
-**4. 写设置文件**
-
-```bash
-cp .env.example .env
-mkdir -p data/archive      # 文件库：程序不自己建，目录不在就报错
-```
-
-`.env` 里写的相对路径按项目目录算，不看在哪个目录里跑命令。里面已经写好数据库、文件库、向量模型（第 8 步的 Ollama）和看图模型（Windows 上的 Qwen，见 [模型接口.md](模型接口.md)）的地址。
-`.env` 不会被提交到 git（已经写在 `.gitignore` 里），密钥可以放这里。
-
-**5. 启动**
-
-每开一个终端窗口，先进项目目录，运行这两行，把设置读进来：
-
-```bash
-. .venv/bin/activate
-set -a; . ./.env; set +a
-```
-
-然后：
-
-```bash
-local-helper migrate                     # 建表（以后升级也跑这个）
-# 窗口一：收件和查询接口（这台 Mac 的 8080 被别的项目占着，所以用 8090）
-uvicorn --factory local_helper.api:create_app --host 127.0.0.1 --port 8090
-# 窗口二：投影器（把总账喂给全文、向量、时间序列、事件各个存储）
-local-helper project --watch
-# 随时看状态
-local-helper status
-```
-
-**6. 常驻运行（launchd）**
-
-接口、投影器、秘书 App 的入口、Screenpipe 搬运器做成四个 LaunchAgent：登录后自动启动，退出了自动重启，关掉终端也不停。第五个是连本地模型的转发，有连接时才起。
-配置的源文件在 `launchd/`，里面的 `@REPO@` 在装的时候换成项目目录。搬运器要先装好 Screenpipe（第 7 步）。
-
-装（在项目目录里运行）：
-
-```bash
-mkdir -p data/logs && for f in launchd/*.plist; do sed "s#@REPO@#$PWD#g" $f > ~/Library/LaunchAgents/${f#launchd/} && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/${f#launchd/}; done
-```
-
-卸：
-
-```bash
-for f in launchd/*.plist; do launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/${f#launchd/}; rm ~/Library/LaunchAgents/${f#launchd/}; done
-```
-
-| 任务 | 跑的是什么 | 日志 |
-|---|---|---|
-| `local-helper.api` | 接口，127.0.0.1:8090 | `data/logs/api.log` |
-| `local-helper.projector` | `local-helper project --watch`（含看图描述的后台活） | `data/logs/projector.log` |
-| `local-helper.screenpipe` | 搬运器 `python -m collectors.screenpipe` | `data/logs/screenpipe.log` |
-| `local-helper.secretary` | 秘书 App 的入口，127.0.0.1:8091（见 [秘书后台.md](秘书后台.md)） | `data/logs/secretary.log` |
-| `local-helper.model-relay` | 转发：127.0.0.1:18080 → Windows 那台的 8080，每个连接起一个系统的 `nc`（见“常驻任务怎么连 Windows 那台”） | 没有 |
-
-- 看一个任务的状态：`launchctl print gui/$(id -u)/local-helper.api | grep -E 'state|pid|last exit'`
-- 停一个 / 再启动：`launchctl bootout gui/$(id -u)/local-helper.api`，`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local-helper.api.plist`。停完要等它注销了再启动（`launchctl print gui/$(id -u)/local-helper.api` 报找不到），起早了报 `Bootstrap failed: 5`。
-- 改了代码后重启一个：`launchctl kickstart -k gui/$(id -u)/local-helper.api`
-- 这几个任务都直接启动 Python，由 python-dotenv（随 `uvicorn[standard]` 装上）读 `.env`，不经过 shell：
-  项目在“桌面”文件夹里，系统不让 launchd 启动的 `/bin/sh` 读桌面；Python 在这台 Mac 上已经有“桌面文件夹”权限。
-- 接口（读图）、投影器（看图描述取帧、缩图）和搬运器（读 MP4 的宽高）要调 Homebrew 的 ffmpeg / ffprobe：三个配置里都把 `PATH` 设成先找 `/opt/homebrew/bin`
-  （launchd 默认只给 `/usr/bin:/bin:/usr/sbin:/sbin`）。改了 `.plist` 要先 `bootout` 再 `bootstrap` 才生效，`kickstart` 不重读配置。
-- Cloudflare 隧道（`launchd/tunnel/`）不在上面那条命令里：等隧道建好再装，见 [秘书后台.md](秘书后台.md)。
-- 装的时候系统会通知“python can run in the background”（转发是 nc）。这些任务在“系统设置 → 通用 → 登录项与扩展”里，关掉开关就不再启动。
-
-**7. 屏幕记录：Screenpipe**
-
-截图、去掉没变的、识别文字都交给 [Screenpipe](https://github.com/screenpipe/screenpipe)（命令行版）。
-local-helper 这边只有一个很薄的搬运器（`collectors/screenpipe.py`），把 Screenpipe 库里用户的数据（帧、MP4 段、界面元素、界面事件、解析出的对话和文档）搬进总账。Screenpipe 只留 7 天，总账一直留。
-
-- 版本：命令行版 0.4.58，来自官方仓库的发布页 `cli-latest`（`screenpipe-0.4.58-aarch64-apple-darwin.tar.gz`，
-  SHA-256 和 GitHub 上标的一致，Developer ID 签名 `URFF7QHPUR`）。Homebrew 里的 screenpipe 是 0.2.13，已停用。
-- 许可证：Screenpipe Commercial License（源码公开，个人非商业用免费；官方编译好的版本另按 https://screenpi.pe/terms ）。
-
-装：
-
-```bash
-HOMEBREW_NO_ANALYTICS=1 brew install ffmpeg
-mkdir -p ~/.local/screenpipe && curl -L https://github.com/screenpipe/screenpipe/releases/download/cli-latest/screenpipe-0.4.58-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/screenpipe
-# Screenpipe 在自己旁边找 ffmpeg；找不到会自己去网上下载，所以指向 Homebrew 的
-ln -sf /opt/homebrew/bin/ffmpeg ~/.local/screenpipe/bin/ffmpeg && ln -sf /opt/homebrew/bin/ffprobe ~/.local/screenpipe/bin/ffprobe
-# 用它自带的命令装成 LaunchAgent（写 ~/Library/LaunchAgents/com.screenpipe.agent.plist 并启动）；改参数就再运行一次这条
-~/.local/screenpipe/bin/screenpipe service install --record-args "--disable-audio --disable-telemetry --language chinese --language english --video-quality max --retention-days 7 --retention-mode all --ignored-windows Passwords:: --ignored-windows Keychain:: --ignored-windows local-helper-test:: --ignored-windows 秘书::"
-```
-
-| 参数 | 作用 |
+| 装法和启动位置 | 从哪里算 |
 |---|---|
-| `--disable-audio`、`--disable-telemetry` | 只录屏幕，不录音；不发统计 |
-| `--language chinese --language english` | 识别中文和英文 |
-| `--video-quality max` | 截图按屏幕原尺寸存（2560×1440），压 MP4 用最高画质（HEVC `-q:v 85`）。默认 `balanced` 会缩到宽 1920 |
-| `--retention-days 7 --retention-mode all` | Screenpipe 那边全部只留 7 天：帧、字、界面元素、界面事件、解析、图都删（7 天是给搬运器补传的余量）。取值有 `media`（只删图）、`lean`（再删界面元素、界面事件）、`all`。2026-12-09 对账对平后从 `media` 改成 `all` |
-| `--ignored-windows Passwords::`、`Keychain::`、`local-helper-test::`、`秘书::` | 不录“密码”App、“钥匙串访问”，秘书办事的考卷、测试用的窗口（里面全是编的），和秘书 App 自己的窗口（为什么见 [screen-capture.md](screen-capture.md)「隐私」）。后两样万一录到了，搬运器也不搬。`App::` 只按 App 名匹配；参数里不能有空格（它按空格切参数） |
+| 源码或 `pip install -e` | 源码所在的项目目录，与启动位置无关 |
+| wheel，在项目根目录启动 | 这个项目目录 |
+| wheel，在其他任何位置启动，包括项目的子目录 | `~/Library/Application Support/local-helper` |
 
-- JPEG 压进 MP4（snapshot compaction）开着：截图放满 10 分钟后压成 MP4 段，删掉 JPEG，搬运器把 MP4 段搬进文件库。
-  Screenpipe 自己从 MP4 取帧要用 ffmpeg 的 `-vsync`，Homebrew 的 ffmpeg 9.1 没有这个参数，所以它的 `/frames/{编号}` 对压过的帧取不出图；
-  local-helper 自己调 ffmpeg 取，不靠它。
-- 命令行参数会写进 `~/.screenpipe/store.bin`（`settings` 里），去掉参数不会恢复默认。2026-12-08 22:11 打开压缩时，
-  先停 Screenpipe，把里面的 `"disableSnapshotCompaction": true` 改成 `false`，再运行上面那条 `service install`。
-  确认：日志里有 `snapshot compaction worker started` 和 `snapshot compaction encoder: hevc_videotoolbox (hardware)`。
-- 设了不录的窗口后，截图那一刻画面正在变，Screenpipe 会扣下这张截图，只存字（日志里是 `window-filtered screenshot withheld`）。
-  搬运器把这种帧照样搬进总账，只是没有图。
-- `/Applications` 里没有第三方密码管理器。装了 1Password、Bitwarden 等，就照样加一个 `--ignored-windows 名字::`。
-- 确认生效：日志里有 `Starting vision recording for monitor 1 (2560x1440)`（几号屏每次开机会变） 和 `local retention auto-enabled (7 days, mode=All)`；
-  `curl -H "Authorization: Bearer $SCREENPIPE_TOKEN" http://127.0.0.1:3030/retention/status` 返回 `"enabled":true,"retention_days":7,"mode":"all"`。
-  保留天数和方式不写进 `store.bin`：每次启动时按命令行参数设（启动 5 秒后它自己调 `/retention/configure`），改参数重装就生效。
-- 改保留方式之前先对账（`python -m collectors.screenpipe check`，见 [screen-capture.md](screen-capture.md) 第二节第 1 条），每张表都不缺再改。
+项目根目录指同时有本项目的 `pyproject.toml` 和 `local_helper/config.py` 的目录，程序不会往上级查找。那里的 `pyproject.toml` 读不懂时程序报错退出，不改用别的位置。备份目的地不能与按上表选定的目录重叠，wheel 还会拒绝 `site-packages`。整个虚拟环境都不适合作为备份目的地，重建环境会删除里面的资料。wheel 只用随它安装的备份清单和数据库迁移，不读项目目录里的。清单缺失时备份报错。
 
-把 Screenpipe 本机接口的令牌和 local-helper 的写令牌加到 `.env` 末尾，再装第 6 步的搬运器：
+项目根目录运行 `python -m uvicorn` 会优先导入当前源码。要明确运行虚拟环境里安装的 wheel，请用 `python -I -m uvicorn`，避免程序和管理命令版本不同。
 
-```bash
-~/.local/screenpipe/bin/screenpipe auth token          # Screenpipe 本机接口的令牌
-local-helper token --name screenpipe --scopes write     # local-helper 的写令牌
-# .env 里加这三行
-LOCAL_HELPER_URL=http://127.0.0.1:8090
-LOCAL_HELPER_TOKEN=lh_...
-SCREENPIPE_TOKEN=...
+脱离项目目录使用 wheel 时，最好把每个数据路径都写成绝对路径。使用默认位置则要先自己建目录，程序不会代建文件库：
+
+```sh
+umask 077
+mkdir -p ~/Library/Application\ Support/local-helper/{data/archive,docs/总结}
 ```
 
-屏幕记录要先获准才收得进来（每个来源都一样，见 [authorization.md](authorization.md)）：
+旧版 wheel 把相对路径和默认路径算到了 Python 的 `site-packages` 里。新版不会查找、搬移或删除那里的文件。升级、重建或删除虚拟环境之前：
 
-```bash
-local-helper permission allow mac:screen collect
-local-helper permission allow mac:screen retain
-local-helper permission allow mac:screen access '*'
+1. 停止服务，用旧环境的 Python 查出旧位置：`python -I -c "from local_helper.config import ROOT; print(ROOT)"`。
+2. 核对那里的 `data/` 和 `docs/`，以及配置里写过的其他相对路径。
+3. 把仍在用的路径在配置中写成现有文件的绝对路径：`LOCAL_HELPER_BLOB_DIR`、`LOCAL_HELPER_SECRETARY_DIR`、`LOCAL_HELPER_ERRAND_DIR`、`LOCAL_HELPER_DIARY_DIR`、`LOCAL_HELPER_DICTIONARY`、`LOCAL_HELPER_CHECKLIST`、`LOCAL_HELPER_ABOUT_ME`、`LOCAL_HELPER_HABITS`、`LOCAL_HELPER_ERASE_RULES`。写过相对路径的 `LOCAL_HELPER_PAIR_SOCKET` 和 `LOCAL_HELPER_APNS_KEY_FILE_*` 也要改。漏掉密钥目录会生成新的配对密钥，漏掉手工文件会让备份和删除核对不到它们。旧办事目录缺失时，待删任务会保留。请重新挂载或核对原路径后再执行清理。
+4. 数据若在虚拟环境里，重建或删除环境会一并删掉它。先完成并校验备份，再由本人移到环境之外，并更新上面的绝对路径。
+
+## 记录第一条文字
+
+在服务端按[授权说明](authorization.md)分别允许 `mac:manual` 的采集与保留，给这台 Mac 签发只写令牌。采集终端只需 `LOCAL_HELPER_URL` 和 `LOCAL_HELPER_TOKEN`。下面是 zsh 示例，令牌从隐藏输入读入。不要把它写入历史或放进项目文件。
+
+```sh
+export LOCAL_HELPER_URL=http://127.0.0.1:8090
+read -rs 'LOCAL_HELPER_TOKEN?写令牌 ' && export LOCAL_HELPER_TOKEN
+python -m collectors.manual note
+python -m collectors.manual correction 原记录的UUID
+unset LOCAL_HELPER_TOKEN
 ```
 
-启停：
+每次从标准输入读一段 UTF-8 正文，按 Control-D 结束。`note` 可加一个本人选择的标签参数，参数可能被其他进程看到，敏感信息写在正文里。成功后保留打印的编号。更正要用原设备登记，始终指向原编号。回查另用只读令牌和明确的查看授权，见[协议](protocol.md)。前台活动另见[桌面采集](desktop.md)。
 
-- 停：`launchctl bootout gui/$(id -u)/com.screenpipe.agent`
-- 启：`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.screenpipe.agent.plist`
-- 卸：`~/.local/screenpipe/bin/screenpipe service uninstall`
-- 看状态：`~/.local/screenpipe/bin/screenpipe status`；接口 `http://127.0.0.1:3030`（只听本机）
+## iPhone 与 Mac App
 
-数据放在 `~/.screenpipe/`：
+`Secretary` 是沿用的安装和配对标识。只收件，不提供助手、模型、消息推送或外部工具。
 
-| 位置 | 是什么 |
-|---|---|
-| `~/.screenpipe/data/data/<日期>/<毫秒>_m<显示器>.jpg` | 刚截的图（JPEG，2560×1440，质量 80），压进 MP4 后删 |
-| `~/.screenpipe/data/data/<日期>/compact_monitor_<显示器>_<毫秒>.mp4` | MP4 段（HEVC，一段 25–100 帧），7 天后删 |
-| `~/.screenpipe/storage/<编号>/index.sqlite` 和 `payloads/` | 数据库：每帧的时间、App、窗口、网址、文字、界面元素和位置、界面事件、解析出的对话（SQLite + Parquet），留 7 天。Screenpipe 运行时独占锁着它，别的程序只读也打不开，只能走它的 `/raw_sql` |
-| `~/.screenpipe/screenpipe.<日期>.0.log` | 日志 |
+- iPhone 使用本人配置的 HTTPS 地址 `LOCAL_HELPER_SECRETARY_URL`，路径是 `/lh`。只转发这个入口，关闭访问日志。Mac 使用本机地址 `LOCAL_HELPER_SECRETARY_LOCAL_URL`。
+- 在另一个终端使用同一配置，启动单个配对进程。密钥目录与档案文件分开，勿同步或提交。
 
-系统权限（只能自己在“系统设置 → 隐私与安全性”里打开），都给 `/Users/li/.local/screenpipe/bin/screenpipe`：
-
-| 权限 | 干什么用 | 没有会怎样 |
-|---|---|---|
-| 录屏与系统录音 | 截图 | 不截图；打开后它自己发现，不用重启 |
-| 辅助功能 | 直接从 App 里读字（比识别准），读窗口标题 | 只靠识别图里的字 |
-
-麦克风不用给（已关掉录音）。
-
-**8. 向量模型：Ollama**
-
-向量模型 `qwen3-embedding:0.6b`（639 MB，1024 维）用 Ollama 跑在这台 Mac 上，全部用 GPU。
-
-```bash
-HOMEBREW_NO_ANALYTICS=1 brew install ollama
-brew services start ollama          # 登录时自动启动，只听 127.0.0.1:11434
-ollama pull qwen3-embedding:0.6b
-local-helper embed-check            # 先读进 .env（第 5 步的两行）
+```sh
+python -m dotenv -f .env run -- python -m uvicorn local_helper.secretary.server:create_app --factory --host 127.0.0.1 --port 8091 --no-access-log --lifespan on
 ```
 
-- `.env` 里的 `LOCAL_HELPER_EMBED_URL`、`LOCAL_HELPER_EMBED_MODEL` 已在 `.env.example` 里写好。改了以后重启投影器和接口才生效。
-- 停：`brew services stop ollama`；启：`brew services start ollama`；看状态：`brew services info ollama`、`ollama ps`。
-- 日志 `/opt/homebrew/var/log/ollama.log`，模型文件在 `~/.ollama/models`。
-- 实测（2026-12-08）：小测验 4/4，每秒约 4,700 字；模型加载后约 0.9 GB，空闲 5 分钟卸载。详见 [local-embedding.md](local-embedding.md)。
+`local-helper secretary pair` 生成仅本人可见、一次有效的配对码，15 分钟后失效。`local-helper secretary devices` 核对设备编号。Mac 也可使用同一用户下的私有套接字。默认在 `~/Library/Application Support/bid.smarttally.secretary/pair.sock`。Debug 使用带 `.test` 后缀的独立目录，联调还要单独配置数据库、资料、密钥、端口和 `LOCAL_HELPER_PAIR_SOCKET`。
 
-**9. 语音转文字**
+iOS 18、macOS 15 起可构建。用 XcodeGen 在 `app/` 执行 `xcodegen generate`，打开生成的工程，分别选择 `Secretary-iOS` 或 `Secretary-macOS`。真机签名和系统授权由本人决定。只为要使用的功能开启权限。到访由系统报告，无法保证每次到离都能收到。录音须主动开始。
 
-口述备忘的录音在这台 Mac 上转成文字（sherpa-onnx + Qwen3-ASR-0.6B + Silero VAD，模型放 `data/models`）。装法、实测数字见 [语音转文字.md](语音转文字.md)。
+旧版演示、截图和自动配对、写入、删除的联调参数已移除。请停用旧脚本。带旧参数启动也会进入正常应用流程，不能当作隔离测试。以前的演示目录若用过真实定位或录音，请单独保全并核对。新版不会读取或清空那个目录。
 
-## Mac 睡着了会怎样
+App 配对成功后，会尝试把这台设备的待发记录送往刚配对的主机，重新配对也是如此。请先核对目标主机和待发内容。新登记不能改写旧登记的记录，也不能更正它们。独立运行的桌面活动采集器使用[绑定原登记的发件箱](desktop.md#重新登记和换令牌)。
 
-Mac 睡眠时，服务器也跟着停。
+配对不自动授权。按来源开启采集、保留。要让设备核对本人已在主机彻底删除的文字、更正和录音，还需对该设备明确授予对应来源的 `access`。断网、撤权、设备关机和隔离文件都可能使设备仍留有副本。只有设备完成核对才能确认本地结果。损坏后改名的清单不在核对范围内，见下文。
 
-- Screenpipe 的数据本来就存在本机（`~/.screenpipe`，留 7 天），搬运器醒来后从书签接着搬，不丢。搬运器停了 7 天以上，那头先删掉的就丢了：`lost` 里记着最多几行，秘书会说。
-- 断网、超时、那头 5xx，搬运器和邮件采集器都不退出，下一轮从原来的书签再来。令牌、密码、地址不对的，说明原因后退出。
-- 以后的 iPhone App 按协议先把数据存在手机上，服务器回来后再补传。
-- 邮件采集器下次运行时，从上次停下的地方接着收。
-- 有一封邮件、一帧屏幕怎么也收不进来：别的照收，每一轮再试它。`local-helper status` 里那个来源的 `stuck` 写着是哪一个、为什么。
-  一个也收不进来，写的是“从第几个起停住了、哪天起、为什么”。`stuck` 空的：那头现在有的都收了。
-  邮箱里有一个文件夹一打开、一问有哪些信就超时、断线（信最多的那个常这样）：也这样写着，重连以后接着收别的文件夹；重连不上才等下一轮。
-- 一直没收进来、那头又先删掉了的（Screenpipe 只留 7 天），找不回来：`lost` 写着丢了几个、最后一个是哪个、为什么没收成。
-  这两样秘书都在“秘书”对话里说（[秘书后台.md](秘书后台.md) 的系统检查）。
+忘掉配对不会清除旧版 `cache.json`、`unsent.json` 中的对话或待发送文字。主机上删除旧对话也不再同步清理这些本机副本，请单独核对。
 
-以后想换到一台一直开着的机器（迷你主机、NAS）：把数据库导出（`pg_dump`），
-连同 `data` 文件夹一起拷过去。代码一行不用改。
+旧版 iPhone 的 `cache.json` 里，只有 `erasedMemos` 指向已删录音。以前删过的消息或对话编号不影响手记和录音。文件存在却无法读取或格式损坏时，App 暂停找回和发送录音，保留本地文件并提示原因。文字、到访和不带录音的删除通知仍可提交。临时不可读可在解锁后重试。若文件损坏，先保全设备资料，核对完整副本和后续删除记录，再恢复该文件并重开 App。没有可核实的副本时，保持暂停，不能靠移除旧文件来恢复上传。
 
-## 常驻任务怎么连 Windows 那台
+旧版会把读不懂的 `cache.json` 改名为 `cache.broken.json`，再从空缓存开始，待删录音的编号可能只留在改名的那份里。只要它还在（名字带编号的也算），即使旁边有完好的新 `cache.json`，App 也按文件损坏处理：不读取它，不照它删除，暂停找回和发送录音。请按以下顺序处理：
 
-常驻任务（launchd 起的 Python）不直接连局域网，连本机的转发：`.env` 里 `LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080/v1`。
+1. 关掉 App，把设备资料连同这份文件私下保全。不要删除它，也不要卸载 App。
+2. 对照完整副本和主机上的删除记录，查清哪些录音已删。确认 `cache.json` 完好（没有就从核实过的副本恢复），且 `erasedMemos` 列全了这些编号。
+3. 核对完成后，把改名的文件移到 App 数据目录以外的私密位置留存，再重开 App。
 
-地址是本机的，资料其实到了 Windows 那台，所以要先说明，再按来源批准（分析和外发都要，见 [authorization.md](authorization.md)）：
+查不清时保持暂停，不能靠删除或移走这份文件来恢复上传。
 
-```bash
-local-helper destination declare http://127.0.0.1:18080 lan:windows
-local-helper permission allow mac:screen analyze lan:windows
-local-helper permission allow mac:screen disclose lan:windows
+旧版 iPhone 的录音清单 `voice/memos.json` 里，有些行还存着转写文字，可能是仅有的一份。App 把它原样留在所属录音的那一行，不再生成、显示、上传或重新获取。已传到 Mac 的录音只留最近 50 行，带转写文字的旧行超出也保留。删除一段录音时，那一行的文字一起删掉，其他行不变。修复前的 5.5 构建会在重写清单时丢掉这些文字，已经丢掉的无法从 App 找回。
+
+录音清单损坏时，App 把它改名为 `memos.broken.json`，再次损坏的名字带编号，如 `memos.broken.2.json`。App 不用这些文件找回录音，也不上传它们。里面可能有仅存的转写文字，也可能有已删录音的编号和文字，都没有核实过。
+
+- 删除录音，或在主机彻底删除后由手机跟着删除时，录音文件、待发记录和清单里的那一行照常删除。坏清单里只去掉能按编号认出的同一段，其他行不动。认不出或读不了的文件原样留下，不影响其他录音。
+- 只要还有这类文件，就不能认定手机上的内容已全部清除。录音页会一直提示。
+- 确认不再需要后，在录音页点“删掉坏的那份…”，一次删掉全部损坏的录音清单。
+
+## 备份与隔离演练
+
+收件时若突然停机，封存文件可能还在等核对。备份报告 `PENDING_QUEUE_NOT_CLEAN` 时，先核对各项数量。若有 `tmp_batch_marks`，按[删除与恢复](删除.md)检查待办和旧档案路径，确认后用 `local-helper erase recover --execute` 续做，再核对结果并重试备份。这条命令也会继续其他未完成的删除，不要手动清空临时目录。
+
+备份不自动启动。选择与项目、数据库和原件分离的受保护加密卷，确认剩余空间、保留周期和密钥恢复方式。停止写入与删除，核对所有手工文件。使用同一配置执行以下命令。变量由本人指定，DSN 不放密码。
+
+```sh
+local-helper backup create --mode quiet --db-scope full --destination "$BACKUP_DIR"
+local-helper backup verify --destination "$BACKUP_DIR"
+local-helper backup inspect --destination "$BACKUP_DIR"
+local-helper rehearse --destination "$BACKUP_DIR" --target-dir "$EMPTY_DIR" \
+  --target-dsn "$EMPTY_LOCAL_DSN" --expectations "$INDEPENDENT_EXPECTATIONS"
 ```
 
-转发是 `local-helper.model-relay`（`launchd/local-helper.model-relay.plist`，2026-12-20 装上，和第 6 步的任务一起装）：launchd 在 127.0.0.1:18080 听着，每来一个连接起一个系统自带的 `/usr/bin/nc`，接到 Windows 那台的 8080。
+`full` 包含旧派生表，便于回退。另有 `authoritative` 范围，核对[兼容清单](backup-inventory.md)后选用。`backup recover` 只处理备份发布中断。未查清中断位置前先用 `inspect`，不要覆盖现有备份。
 
-- 本机任何程序都能经 18080 连到模型接口（这个接口本来就不要密钥，局域网里谁都能连）。nc 不读写文件。
-- 升级 Python、重建 `.venv`、编译秘书 App 都不影响它。Windows 那台换了地址：改这个文件，`bootout` 再 `bootstrap`。
-- Windows 那台不在时，程序里还是报“连不上模型”，后台的活照旧等着重试。
-- 12-09 在本机用假接口试过（只连 127.0.0.1）：一个连接上连发 3 个请求只起一个 nc；流式回复逐条到；3 路同时流式各起一个 nc，互不等；8 MB 的请求体完整；客户端关掉连接 nc 就退出；对面不在时客户端直接报错。
+演练用独立加密卷上的空目录和隔离空库，数据库须在本机，撤销 PUBLIC 的连接权，其他程序不得连入。只在备份需要时安装旧扩展。预期文件由独立记录编写，结构见 [rehearsal.py](../local_helper/rehearsal.py) 顶部。核对文件指纹、历史版本、来源进度、授权、重传、时间和关键词结果。缺样本时报告未验证。不能拿备份清单自身充作独立预期。
 
-### 不走代理
+同时核对进程退出状态、`rehearsal.json` 和 `rehearsal-result.json`。即使匹配，也不得启用演练副本。正式恢复另起空环境，先按[恢复门槛](authorization.md#after-restoring-a-backup)对齐之后的删除和撤权。
 
-系统开着代理（VPN、Clash）时，连本机和局域网的客户端照样直连：模型、向量模型、8090、8091、Screenpipe，代码里都写着 `trust_env=False`。不写，httpx 连 `127.0.0.1` 也会走代理，真名和截图就明文交给了那个程序。
-走系统代理的只有两处：云端模型（必须是 `https`）和 Apple 的推送，代理只看到连的是哪台。`tests/test_direct.py` 查每一处，新加的没写就不过。
+## 隔离测试
 
-### 为什么不直连
+只在独立的、可丢弃的本机 PostgreSQL 实例中运行。不要指向正式实例、正式目录或设备。测试会清空专用测试库，并使用同名加上 `_rehearsal` 的第二个空库。示例用本机私有套接字，测试角色为 `local_helper_test`。设置实际的测试套接字和端口，确保当前系统用户有权限在这个临时实例创建库与测试角色。
 
-直连要过系统的“本地网络”权限（系统设置 → 隐私与安全性 → 本地网络 → Python）。权限开着也会断，和重启服务无关（2026-12-09 查系统日志，当天四次都对得上，合计 171 分钟；12-19 18:51 又断，到 12-20 05:31 装转发时还没好，10 小时 40 分钟）：
-
-- 怎么断的：管这个权限的系统服务 `nesessionmanager` 重算放行规则时卡住：日志里连着 `Will reinstall policies after 2000 milliseconds, retry 1` 到 `retry 5`，之后不再试。从这一刻起，内核把常驻 Python 发往 Windows 那台的连接丢掉（`tcp drop outgoing … reason: NECP`），程序里是 `No route to host`。12-09 它重算了 6 次，6 次都卡住。
-- 什么时候重算：系统收到“有 App 安装或更新”的通知（编译秘书 App 也算，编译完 1 秒内开始）；或者某些网络变化（06:57 那次没装 App，是配对设备用的隧道网卡 utun8 被拆掉）。
-- 怎么好的：`nesessionmanager` 闲下来会退出；下一次网络变化把它重新拉起来，这次不重算，就通了。网络不变就一直不通：四次分别断了 32、48、31、60 分钟，最后一次之前网络 6 小时没变过。断着时后台的活自己重试，问秘书会报本地模型连不上。
-- 只有常驻 Python 被丢。终端里起的程序不归这个权限管（苹果 TN3179）：同一时段终端里起的 Qwen Code 每隔几秒拉起一个 Python（Xcode 带的那个）连 Windows 那台，四段里分别通了 424、908、564、1,081 次，一次没丢。所以用 `curl` 或终端里的脚本测得通，不代表常驻任务直连得通。
-- Homebrew 的 Python 是临时签名：签名里的名字是 `Python-5555…`（拿程序的 UUID 拼的），程序包的名字是 `org.python.python`，允许的那一条记在后者名下；被丢时系统按进程查出前者、按 UUID 查出后者。苹果说临时签名的程序系统认不准（TN3179）。这可能是 Python 一直好不了的原因，没有证实。
-- nc 是系统程序（签名里有 `Platform identifier`）。这个权限的默认规则只管非系统程序（规则名就叫 `PathRuleDefaultNonSystemIdentifier`），内核按“是不是系统程序”放行。
-
-转发是在卡住的状态下装的，当场验证（2026-12-20）：装之前 6 分钟里，投影器的连接被丢 2 次，终端里起的 242 次全通。05:31 投影器改连转发，之后 4 分钟里 nc 连了 227 次、全通，没有一次被丢；投影器的进程不再出现在发往局域网的记录里；描述了 30 个片段，没有报错。
-
-“本地网络”里的 Python 可以关掉：常驻任务不再直连局域网，终端里起的不归它管。
-
-没选的办法：
-
-- 给常驻任务套一个自己签名的小 App（App 起 Python，权限记在 App 名下）：身份对上了，但还归这套放行规则管，卡住时会不会也断，查不到；每次重编还会触发一次重算。
-- 换 python.org 的 Python（`python-3.13.17-macos11.pkg`，71 MB，要管理员密码，重建 `.venv`）：同上，而且和 Homebrew 的 Python 程序包同名。
-- 在系统里放行这个地址（TN3179 的 `AllowedEthernetLocalNetworkAddresses`，要管理员密码、重启）：这个放行也由 `nesessionmanager` 装，卡住时还在不在，查不到。
-- 改 Homebrew 那个 Python 的签名：每次 `brew upgrade` 都被换回去。
-
-### 退回直连
-
-```bash
-sed -i '' 's#^LOCAL_HELPER_VISION_URL=http://127.0.0.1:18080#LOCAL_HELPER_VISION_URL=http://192.168.1.169:8080#' .env
-for s in api projector secretary; do launchctl kickstart -k gui/$(id -u)/local-helper.$s; done
-launchctl bootout gui/$(id -u)/local-helper.model-relay; rm ~/Library/LaunchAgents/local-helper.model-relay.plist
+```sh
+export LOCAL_HELPER_TEST_DSN="host=${TEST_SOCKET_DIR:?} port=${TEST_PORT:?} user=local_helper_test dbname=local_helper_test55"
+python tests/testdb.py create local_helper_test55
+python -m pytest -q
+(cd app/SecretaryKit && swift test)
 ```
 
-### 看内核放行还是丢了
+请先安装开发依赖及匹配数据库版本的 `pg_dump`、`pg_restore`。Swift 测试需要本机 Xcode 和锁定版本的依赖。桌面和 App 的合成测试不会证明真实设备的后台交付或授权行为，见[分层验收](5.5-验收.md)。
 
-发往模型接口的连接，按程序数（“连”后面是错误号，0 是通；“丢”是被丢）：
+## 启动模板
 
-```bash
-/usr/bin/log show --last 10m --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS ":8080] interface: en0"' | awk '/tcp (drop|connect) outgoing/ {k = ($0 ~ /drop/) ? "丢" : "连"; getline; p = match($0, /process: [^ ]+/) ? substr($0, RSTART + 9, RLENGTH - 9) : "?"; e = match($0, / error: [0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) : ""; print k, p, e}' | sort | uniq -c
-```
-
-今天丢了几次：
-
-```bash
-/usr/bin/log show --last 2h --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "tcp drop outgoing"' | grep -c ':8080'
-```
+`launchd/` 只保留本机收件与配对两个可选模板。先手动验证需要的入口，再按需将模板中的 `@REPO@` 替换为绝对路径并单独安装到 `~/Library/LaunchAgents`。确认 `data/logs` 仅本人可读。升级本身不安装登录项，也不会自动启用任何采集器。

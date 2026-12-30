@@ -1,138 +1,61 @@
 import SwiftUI
 import SecretaryCore
-#if os(iOS)
 import SecretaryCollect
-#endif
 
-/// 最外层。iPhone 一直是标签页：没配对时“对话”“提醒”“替你定的”三页是配对页，“录音”“设置”照常（录好的留在手机上，配对以后才传）。
-/// Mac 没配对就是配对页，配好了是侧栏加内容。
+/// 最外层。iPhone 三个标签页：手写、录音、设置；Mac 只有手写一页，设置另开一个窗口。
+/// 没配对也能写、能录：先留在这台设备上，配对以后才送。
 public struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
-    #if os(iOS)
     @Environment(CollectHub.self) private var collect: CollectHub?
-    #endif
 
     public init() {}
 
     public var body: some View {
-        Group {
-            #if os(iOS)
-            MainView()
-            #else
-            if model.isPaired {
-                MainView()
-            } else {
-                PairingView()
+        @Bindable var router = router
+        MainView()
+            .environment(\.locale, Fmt.locale)
+            .sheet(isPresented: $router.pairing) { PairingSheet() }
+            // 刚配好对：没配对时写的、录的，马上送上去（走发件箱原来的路），以前送过的也问一遍。忘掉了配对：每一行的状态跟着变。
+            .onChange(of: model.isPaired) { _, paired in
+                if paired { self.router.pairing = false }
+                if let collect { Task { await collect.sync() } }
             }
-            #endif
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                StorageProblem()
-                SetupProblem()
+            .alert("存的内容坏了", isPresented: Binding(get: { !brokenFiles.isEmpty }, set: { if !$0 { collect?.dismissBroken() } })) {
+                Button("好") {}
+            } message: {
+                Text(Self.broken(brokenFiles))
             }
-        }
-        .environment(\.locale, Fmt.locale)
-        // 在 Mac 上彻底删了：开着的是它就关掉、退回列表；正开着那个对话时说一句（不是普通的出错，不用重试）。
-        .onChange(of: model.erasures) { router.closeErased(model.cache) }
-        .alert("已经删了", isPresented: Binding(get: { model.erasure != nil }, set: { if !$0 { model.dismissErasure() } })) {
-            Button("好") {}
-        } message: {
-            Text(model.erasure?.text ?? "")
-        }
-        .alert("存的内容坏了", isPresented: Binding(get: { !brokenFiles.isEmpty }, set: { if !$0 { dismissBroken() } })) {
-            Button("好") {}
-        } message: {
-            Text(Self.broken(brokenFiles))
-        }
     }
 
-    /// 打开时发现坏了的：对话那几个，iPhone 上还有采集和录音的。
-    private var brokenFiles: [String] {
-        #if os(iOS)
-        model.brokenFiles + (collect?.status.broken ?? [])
-        #else
-        model.brokenFiles
-        #endif
-    }
-
-    private func dismissBroken() {
-        model.dismissBrokenFiles()
-        #if os(iOS)
-        collect?.dismissBroken()
-        #endif
-    }
+    private var brokenFiles: [String] { collect?.status.broken ?? [] }
 
     /// 打开时发现坏了的文件怎么说：各丢了什么、怎么补回来。
     static func broken(_ files: [String]) -> String {
         let what = files.map { file in
             switch file.split(separator: ".").first {
-            case "cache": "存的对话读不出来，正在从 Mac 重新取。"
-            case "unsent": "还没送到 Mac 的话读不出来：里面有的话要重新发。"
-            case "state": "采集读到了哪里的记录读不出来：健康和运动数据重新读一遍，Mac 上已经有的不会重复。"
-            case "calendar": "上次读到的日历读不出来：日程重新送一遍；最近删掉的日程，Mac 上可能还留着。"
+            case "state": "开关和计数读不出来：到访先当成关着，要记的话在设置里重新打开；发件箱里没送的照样送。"
+            case "notes": "手写的清单读不出来：还没送到 Mac 的从发件箱里认回来、接着送；送过的在 Mac 上都在，只是不在列表里了。"
             case "memos": "录音的清单读不出来：还没传到 Mac 的录音从文件里认回来、接着传；传过的在 Mac 上都在，只是不在列表里了。"
-            default: "这台设备的开关读不出来，通知要在设置里重新打开。"
+            default: "有一个文件读不出来。"
             }
         }
         return what.joined() + "坏的那份没有扔，改名放在旁边（\(files.joined(separator: "、"))）。"
     }
 }
 
-/// 存不进、读不出这台设备：最上面一直说着，好了就没了。
-struct StorageProblem: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if let problem = model.storageProblem {
-            Label(problem, systemImage: "externaldrive.badge.exclamationmark")
-                .font(.footnote)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                .background(.red.opacity(0.14))
-        }
-    }
-}
-
 #if os(iOS)
 struct MainView: View {
-    @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
-    @Environment(CollectHub.self) private var collect: CollectHub?
 
     var body: some View {
         @Bindable var router = router
         TabView(selection: $router.tab) {
-            Tab("对话", systemImage: "bubble.left.and.bubble.right", value: Router.Tab.chats) {
-                if model.isPaired {
-                    NavigationStack(path: $router.path) {
-                        ConversationListView()
-                            .navigationDestination(for: String.self) { ChatView(conversationID: $0) }
-                    }
-                } else {
-                    PairingView()
-                }
-            }
-            .badge(model.conversations.reduce(0) { $0 + model.cache.unread(in: $1.id) })
-            Tab("提醒", systemImage: "bell", value: Router.Tab.reminders) {
-                if model.isPaired {
-                    NavigationStack { RemindersView() }
-                } else {
-                    PairingView()
-                }
-            }
-            .badge(model.reminders(now: Clock.nowMs).due.count)
-            Tab("替你定的", systemImage: "list.bullet.clipboard", value: Router.Tab.decisions) {
-                if model.isPaired {
-                    NavigationStack(path: $router.decisionsPath) { DecisionsView() }
-                } else {
-                    PairingView()
-                }
+            Tab("手写", systemImage: "square.and.pencil", value: Router.Tab.notes) {
+                NavigationStack { NotesView() }
             }
             Tab("录音", systemImage: "mic", value: Router.Tab.voice) {
-                NavigationStack(path: $router.voicePath) { VoiceView() }
+                NavigationStack { VoiceView() }
             }
             Tab("设置", systemImage: "gearshape", value: Router.Tab.settings) {
                 NavigationStack(path: $router.settingsPath) {
@@ -140,74 +63,52 @@ struct MainView: View {
                         .navigationDestination(for: Router.SettingsPage.self) {
                             switch $0 {
                             case .collect: CollectView()
-                            case .consent: ConsentView()
                             }
                         }
                 }
             }
         }
-        .sheet(item: $router.detail) { TurnDetailView(key: $0) }
-        .sheet(item: $router.why) { WhySheet(query: $0) }
-        // 刚配好对：没配对时录的，马上送上去（走发件箱原来的路）。
-        .onChange(of: model.isPaired) { _, paired in
-            if paired, let collect { Task { await collect.upload() } }
-        }
     }
 }
 #else
 struct MainView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(Router.self) private var router
-
     var body: some View {
-        @Bindable var router = router
-        NavigationSplitView {
-            List(selection: $router.selection) {
-                Label("提醒", systemImage: "bell")
-                    .badge(model.reminders(now: Clock.nowMs).due.count)
-                    .tag(Router.Item.reminders)
-                Label("它替你定的", systemImage: "list.bullet.clipboard")
-                    .tag(Router.Item.decisions)
-                Label("记住的事", systemImage: "bookmark")
-                    .tag(Router.Item.memory)
-                Label("发不发云端", systemImage: "cloud")
-                    .tag(Router.Item.consent)
-                Section("对话") {
-                    ForEach(model.conversations) { c in
-                        ConversationRow(conversation: c).tag(Router.Item.conversation(c.id))
-                    }
+        NavigationStack {
+            NotesView()
+                .safeAreaInset(edge: .bottom) {
+                    ConnectionText().font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
                 }
-            }
-            .navigationSplitViewColumnWidth(min: 240, ideal: 280)
-            .safeAreaInset(edge: .bottom) {
-                ConnectionText().font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
-            }
-            .toolbar {
-                Button { router.newConversation() } label: { Label("新对话", systemImage: "square.and.pencil") }
-                    .keyboardShortcut("n")
-            }
-        } detail: {
-            switch router.selection {
-            case .reminders?:
-                RemindersView()
-            case .decisions?:
-                NavigationStack(path: $router.decisionsPath) { DecisionsView() }
-            case .memory?:
-                MemoryView()
-            case .consent?:
-                ConsentView()
-            case .conversation(let id)?:
-                ChatView(conversationID: id).id(id)
-            case nil:
-                ContentUnavailableView("选一个对话", systemImage: "bubble.left.and.bubble.right",
-                                       description: Text("或者点“新对话”问秘书。"))
-            }
         }
-        .sheet(item: $router.detail) { TurnDetailView(key: $0).frame(minWidth: 620, minHeight: 560) }
-        .sheet(item: $router.why) { WhySheet(query: $0) }
     }
 }
 #endif
+
+/// 没配对、钥匙读不出来：手写页和设置页上说一句，点开配对页。配好了就没有这一节。
+struct PairSection: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
+
+    var body: some View {
+        if !model.isPaired {
+            Section {
+                if model.keysProblem != nil {
+                    Text("配对的钥匙现在读不出来。写的、录的先留在这台设备上。").foregroundStyle(.orange)
+                } else {
+                    Text("还没和 Mac 配对。写的、录的先留在这台设备上，配对以后才送。")
+                }
+                Button(model.keysProblem != nil ? "看看怎么办…" : "配对…") {
+                    router.pairing = true
+                    #if os(macOS)
+                    openWindow(id: "main")      // 配对页开在主窗口上；从设置窗口点的时候它可能关着
+                    #endif
+                }
+            }
+        }
+    }
+}
 
 /// 连接状态，一行。
 struct ConnectionText: View {
@@ -254,6 +155,45 @@ extension NotedSection where Header == EmptyView {
     }
 }
 
+/// 坏过、改名放在旁边的清单还在（手写页、录音页共用）：一直说着，点了、再问一遍才整份删。
+struct BrokenCopySection: View {
+    /// 哪一份，里面可能有什么。
+    let what: String
+    /// 什么时候会动它。
+    let note: String
+    /// 确认框里说的：删了会没了什么，什么不动。
+    let warning: String
+    let drop: @MainActor () async throws -> Void
+    @State private var asking = false
+    @State private var failure: String?
+
+    var body: some View {
+        NotedSection(note: note) {
+            Text(what).font(.callout).foregroundStyle(.orange)
+            Button("删掉坏的那份…", role: .destructive) { asking = true }
+                .confirmationDialog("删掉坏的那份清单？", isPresented: $asking, titleVisibility: .visible) {
+                    Button("整份删掉", role: .destructive) { remove() }
+                    Button("先不删", role: .cancel) {}
+                } message: {
+                    Text(warning)
+                }
+                .errorAlert($failure)
+        } header: {
+            Text("坏了的清单")
+        }
+    }
+
+    private func remove() {
+        Task {
+            do {
+                try await drop()
+            } catch {
+                failure = "没删成：\(CollectError.message(error))"
+            }
+        }
+    }
+}
+
 extension View {
     /// 出错时弹一个框，说中文原因。
     func errorAlert(_ message: Binding<String?>) -> some View {
@@ -266,22 +206,9 @@ extension View {
     }
 }
 
-/// 截图用（启动参数 `-LHScrollBottom YES`）：长页面打开一秒后把最后一行滚到最上面，
-/// 看页面最底下的字能不能完整露出来、会不会被标签栏挡住。放在 `ScrollViewReader` 里，`id` 是最后一行的。
-struct ScrollForScreenshot<ID: Hashable & Sendable>: ViewModifier {
-    let proxy: ScrollViewProxy
-    let id: ID
-
-    func body(content: Content) -> some View {
-        content.task(id: id) {
-            guard UserDefaults.standard.bool(forKey: "LHScrollBottom") else { return }
-            try? await Task.sleep(for: .seconds(1))
-            proxy.scrollTo(id, anchor: .top)
-        }
-    }
-}
-
 public extension EnvironmentValues {
-    /// 采集打不开时的那句话（iPhone）。
+    /// 发件箱、手写、录音打不开时的那句话。
     @Entry var collectFailure: String? = nil
+    /// 旧版留下、这一版不用的文件（`FileStore.leftovers`）。
+    @Entry var leftoverFiles: [String] = []
 }

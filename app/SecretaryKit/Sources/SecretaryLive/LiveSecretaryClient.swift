@@ -4,6 +4,8 @@ import SecretaryCore
 
 /// 真的客户端：每个请求装进 JSON 信封（1.5），加密成一块给 Mac 的网关公钥（1.3），用设备钥匙签名（1.2），
 /// `POST` 到入口；回答一块块解开（1.4），按行交出来。
+/// 只用六个接口：`/v1/pair`、`/v1/hello`、`/v1/batches`、`/v1/blobs/held`、`/v1/blobs/sha256:<指纹>`，
+/// 和 `/v1/memos`（只问送过的有没有在 Mac 上彻底删了，不取别的）。
 public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
     /// 连哪个地址。
     public enum Endpoint: Sendable {
@@ -53,7 +55,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         }
     }
 
-    /// 不存缓存、不存 cookie；两次收到数据之间最多等 90 秒（长轮询 50 秒、流里每 15 秒一个 ping）。
+    /// 不存缓存、不存 cookie；两次收到数据之间最多等 90 秒。
     public static func session(configuration: URLSessionConfiguration = .ephemeral) -> URLSession {
         configuration.timeoutIntervalForRequest = 90
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -76,10 +78,8 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         }
         try readable()
         let signing = try newSigningKey()
-        let push: P256.KeyAgreement.PrivateKey? = device.platform == .ios ? P256.KeyAgreement.PrivateKey() : nil
         let body = PairBody(code: invite.code, name: device.name, platform: device.platform.rawValue,
                             signPub: signing.publicKey.x963Representation.base64EncodedString(),
-                            pushPub: push?.publicKey.x963Representation.base64EncodedString(),
                             appVersion: device.appVersion, osVersion: device.osVersion)
         let target = try address(endpoint == .local ? invite.local : invite.url)
         let sent = ContinuousClock.now, before = pairings
@@ -92,10 +92,9 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
             throw SecretaryError.noPairCode
         }
         let credentials = Credentials(deviceID: result.deviceID, url: invite.url, local: invite.local, ohttpKeys: keys,
-                                      pushKeys: invite.pushKeys,
                                       clockOffsetMs: offset(server: result.serverTimeMs, sent: sent) ?? 0,
                                       pairedMs: Clock.nowMs)
-        let identity = Identity(credentials: credentials, signingKey: signing, pushKey: push)
+        let identity = Identity(credentials: credentials, signingKey: signing)
         // 等回答的时候又点了忘掉配对，或者另一次先配好了：这一次的不写。
         guard before == pairings else { throw SecretaryError.notPaired }
         try store.save(identity)
@@ -122,10 +121,6 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         if let keys = hello.ohttpKeys.flatMap({ Data(base64Encoded: $0) }), keys != identity.credentials.ohttpKeys,
            (try? KeyConfig.parseList(keys)) != nil {
             identity.credentials.ohttpKeys = keys
-        }
-        if let push = hello.pushKeys, !push.isEmpty,
-           push.allSatisfy({ Data(base64Encoded: $0.pub).flatMap { try? P256.KeyAgreement.PublicKey(x963Representation: $0) } != nil }) {
-            identity.credentials.pushKeys = push
         }
         // 等回答的时候忘掉了配对、换了一次配对：这个是以前那台设备的，不写。
         guard self.identity?.credentials.deviceID == identity.credentials.deviceID else { throw SecretaryError.notPaired }
@@ -170,84 +165,7 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         if let problem { throw SecretaryError.keysUnreadable(problem) }
     }
 
-    // MARK: - 接口
-
-    public func sync(after cursor: String, limit: Int, wait: Int) async throws -> SyncPage {
-        try await call("GET", "/v1/sync", SyncBody(after: cursor, limit: limit, wait: wait))
-    }
-
-    public nonisolated func send(_ request: SendRequest) -> AsyncThrowingStream<TurnEvent, any Error> {
-        stream("POST", "/v1/messages") { try await self.onMacClock(request) }
-    }
-
-    public nonisolated func events(in conversationID: String, turn: Int, after n: Int?) -> AsyncThrowingStream<TurnEvent, any Error> {
-        stream("GET", "/v1/conversations/\(conversationID)/turns/\(turn)/events") { EventsBody(after: n ?? -1) }
-    }
-
-    public func cancel(in conversationID: String, turn: Int) async throws {
-        let _: JSONValue = try await call("POST", "/v1/conversations/\(conversationID)/turns/\(turn)/cancel", Empty())
-    }
-
-    public func detail(in conversationID: String, turn: Int) async throws -> TurnDetail {
-        try await call("GET", "/v1/conversations/\(conversationID)/turns/\(turn)", Empty())
-    }
-
-    public func banner(of messageID: String) async throws -> Banner {
-        try await call("GET", "/v1/messages/\(messageID)/banner", Empty())
-    }
-
-    public func decisions(_ query: DecisionQuery) async throws -> DecisionPage {
-        try await call("GET", "/v1/decisions", query)
-    }
-
-    public func update(reminder id: String, _ patch: ReminderPatch) async throws -> Reminder {
-        let result: ReminderResult = try await call("PATCH", "/v1/reminders/\(id)", patch)
-        return result.reminder
-    }
-
-    public func memory() async throws -> MemoryPage {
-        try await call("GET", "/v1/memory", Empty())
-    }
-
-    public func remember(_ kind: MemoryEntry.Kind, _ line: String) async throws -> MemoryEntry {
-        let result: MemoryResult = try await call("POST", "/v1/memory", MemoryAdd(kind: kind, line: line))
-        return result.memory
-    }
-
-    public func rewrite(memory id: String, _ line: String?, seen: String) async throws -> MemoryEntry {
-        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryLine(line: line, seen: seen))
-        return result.memory
-    }
-
-    public func undo(memory id: String, seen: String) async throws -> MemoryEntry {
-        let result: MemoryResult = try await call("PATCH", "/v1/memory/\(id)", MemoryUndo(seen: seen))
-        return result.memory
-    }
-
-    public func undo(correction id: String) async throws -> Correction {
-        let result: CorrectionResult = try await call("PATCH", "/v1/corrections/\(id)", CorrectionUndo())
-        return result.correction
-    }
-
-    public func answer(learn id: String, _ answer: LearnAnswer) async throws -> Learn {
-        let result: LearnResult = try await call("PATCH", "/v1/learn/\(id)", answer)
-        return result.learn
-    }
-
-    public func consents() async throws -> [Consent] {
-        let page: ConsentPage = try await call("GET", "/v1/consent", Empty())
-        return page.topics
-    }
-
-    public func choose(_ choice: Consent.Choice, consent topic: String) async throws -> Consent {
-        try await call("PUT", "/v1/consent/\(topic)", ConsentChange(choice))
-    }
-
-    public func registerPush(token: String, env: String) async throws {
-        let _: JSONValue = try await call("PUT", "/v1/push-token", PushTokenBody(token: token, env: env))
-    }
-
-    // MARK: - 采集
+    // MARK: - 送记录、传文件
 
     /// 入口的正文最多 1 MiB（1.1）：记录 1,000,000 字节，加上信封、补齐、外层的头，还在 1 MiB 以内。
     public nonisolated var maxBatchBytes: Int { 1_000_000 }
@@ -264,16 +182,11 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         try await call("POST", "/v1/blobs/held", HeldBody(sha256: sha256))
     }
 
-    public var paired: Bool {
+    public var deviceID: String? {
         get throws {
             try readable()
-            return identity != nil
+            return identity?.credentials.deviceID
         }
-    }
-
-    public func memos(_ extIDs: [String]) async throws -> [MemoText] {
-        let r: MemosAnswer = try await call("POST", "/v1/memos", MemosBody(extIDs: extIDs))
-        return r.memos
     }
 
     public func put(_ sha256: String, _ chunk: BlobChunk) async throws -> BlobPut {
@@ -287,6 +200,14 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
         }
     }
 
+    /// 种类总是写上：不写，Mac 照旧版 App 的意思办。
+    public func erased(kind: String, among ids: [String]) async throws -> [String] {
+        let r: MemosResult = try await call("POST", "/v1/memos", MemosBody(kind: kind, extIDs: ids))
+        // 少了 `memos` 是没答，不是“一条都没删”。
+        guard case .array(let memos)? = r.memos else { throw SecretaryError.outdated }
+        return memos.compactMap { $0["status"]?.string == "erased" ? $0["ext_id"]?.string : nil }
+    }
+
     // MARK: - 一个请求
 
     private func pairedIdentity() throws -> Identity {
@@ -297,13 +218,6 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
 
     private func prepare(_ method: String, _ path: String, _ body: some Encodable) throws -> Prepared {
         try prepare(Envelope(method: method, path: path, body: body))
-    }
-
-    /// 按下发送的时刻折成 Mac 的时间：两边的钟差多少，请求签名的时刻就补多少，这里也一样。
-    private func onMacClock(_ request: SendRequest) throws -> SendRequest {
-        var request = request
-        request.writtenMs += try pairedIdentity().credentials.clockOffsetMs
-        return request
     }
 
     private func prepare(_ envelope: Envelope) throws -> Prepared {
@@ -327,24 +241,6 @@ public actor LiveSecretaryClient: SecretaryClient, BatchUploader {
 
     private func call<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable) async throws -> T {
         try await call(prepare(method, path, body))
-    }
-
-    private nonisolated func stream<Body: Encodable & Sendable>(_ method: String, _ path: String, _ body: @escaping @Sendable () async throws -> Body)
-        -> AsyncThrowingStream<TurnEvent, any Error> {
-        AsyncThrowingStream<TurnEvent, any Error> { continuation in
-            let task = Task {
-                do {
-                    let prepared = try await self.prepare(method, path, body())
-                    for try await line in Self.lines(prepared, session: self.session) {
-                        continuation.yield(try JSONDecoder().decode(TurnEvent.self, from: line))
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 
     /// 发出去之前的一切：信封补齐、加密、签名。
@@ -476,30 +372,14 @@ final class StayHome: NSObject, URLSessionTaskDelegate {
 
 // MARK: - 请求和回答里的小对象
 
-struct Empty: Codable, Sendable {}
-
 struct PairBody: Encodable, Sendable {
-    var code, name, platform, signPub: String
-    var pushPub: String?
-    var appVersion, osVersion: String
+    var code, name, platform, signPub, appVersion, osVersion: String
 
     enum CodingKeys: String, CodingKey {
         case code, name, platform
         case signPub = "sign_pub"
-        case pushPub = "push_pub"
         case appVersion = "app_version"
         case osVersion = "os_version"
-    }
-
-    func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(code, forKey: .code)
-        try c.encode(name, forKey: .name)
-        try c.encode(platform, forKey: .platform)
-        try c.encode(signPub, forKey: .signPub)
-        try c.encode(pushPub, forKey: .pushPub)   // Mac 版写 null
-        try c.encode(appVersion, forKey: .appVersion)
-        try c.encode(osVersion, forKey: .osVersion)
     }
 }
 
@@ -524,62 +404,6 @@ struct HelloBody: Encodable, Sendable {
     }
 }
 
-struct SyncBody: Encodable, Sendable {
-    var after: String
-    var limit, wait: Int
-}
-
-struct EventsBody: Encodable, Sendable {
-    var after: Int
-}
-
-struct PushTokenBody: Encodable, Sendable {
-    var token, env: String
-}
-
-struct ReminderResult: Decodable {
-    var reminder: Reminder
-}
-
-struct MemoryAdd: Encodable, Sendable {
-    var kind: MemoryEntry.Kind
-    var line: String
-}
-
-struct MemoryLine: Encodable, Sendable {
-    var line: String?
-    var seen: String
-
-    enum CodingKeys: String, CodingKey { case line, seen }
-
-    func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(line, forKey: .line)          // 不用了写 null
-        try c.encode(seen, forKey: .seen)
-    }
-}
-
-struct MemoryUndo: Encodable, Sendable {
-    var status = "removed"
-    var seen: String
-}
-
-struct MemoryResult: Decodable {
-    var memory: MemoryEntry
-}
-
-struct CorrectionUndo: Encodable, Sendable {
-    var status = "undone"
-}
-
-struct CorrectionResult: Decodable {
-    var correction: Correction
-}
-
-struct LearnResult: Decodable {
-    var learn: Learn
-}
-
 struct StatusLine: Decodable {
     var status: Int
 }
@@ -587,29 +411,20 @@ struct StatusLine: Decodable {
 struct ErrorLine: Decodable {
     var error: String
     var detail: String
-    var turn: Int?
     /// `offset_mismatch`：Mac 已经收下的字节数。
     var received: Int?
     /// `missing_blobs`：Mac 还没有的文件。
     var missing: [String]?
-    /// `changed`：记住的事里你点的那一条现在的样子。
-    var memory: MemoryEntry?
-    /// `changed`：你点的那张问发不发云端的卡片，现在的那一问和那条消息。
-    var learn: Learn?
-    var message: Message?
 
     func error(status: Int) -> SecretaryError {
         if status == 409 {
             switch error {
             case "offset_mismatch": if let received { return .offsetMismatch(received: received) }
             case "missing_blobs": if let missing { return .missingBlobs(missing) }
-            case "changed":
-                if let memory { return .memoryChanged(memory) }
-                if let learn, let message { return .cardChanged(learn, message) }
             default: break
             }
         }
-        return .api(status: status, code: error, detail: detail, turn: turn)
+        return .api(status: status, code: error, detail: detail)
     }
 }
 
@@ -617,21 +432,24 @@ struct HeldBody: Encodable, Sendable {
     var sha256: [String]
 }
 
-struct MemosBody: Codable, Sendable {
+struct PutResult: Decodable {
+    var status: String
+    var received: Int?
+}
+
+struct MemosBody: Encodable, Sendable {
+    var kind: String
     var extIDs: [String]
 
     enum CodingKeys: String, CodingKey {
+        case kind
         case extIDs = "ext_ids"
     }
 }
 
-struct MemosAnswer: Codable, Sendable {
-    var memos: [MemoText]
-}
-
-struct PutResult: Decodable {
-    var status: String
-    var received: Int?
+/// 里面的一条条自己挑着读：有一条认不出，不连累别的。
+struct MemosResult: Decodable {
+    var memos: JSONValue?
 }
 
 struct Problem: Decodable {

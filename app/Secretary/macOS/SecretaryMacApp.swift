@@ -3,22 +3,13 @@ import SecretaryCore
 import SecretaryUI
 
 @main
-enum Main {
-    static func main() {
-        #if DEBUG
-        if MacShots.wanted { MacShots.run() }
-        #endif
-        SecretaryMacApp.main()
-    }
-}
-
 struct SecretaryMacApp: App {
     @State private var app: Launched
 
     init() {
         let app = Launch.make()
         app.start()
-        // Mac 版开着就一直同步，窗口关了也是（菜单栏常驻）。
+        // Mac 版开着就一直连着，窗口关了也是（菜单栏常驻）：写下的随时送得出去。
         app.model.setActive(true)
         _app = State(initialValue: app)
     }
@@ -27,27 +18,23 @@ struct SecretaryMacApp: App {
         // 装着用的叫「秘书」，测试构建叫 local-helper-test（Config/App.xcconfig）。
         Window(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as! String, id: "main") {
             RootView()
-                .environment(app.model)
-                .environment(app.router)
-                .frame(minWidth: 640, minHeight: 480)
-                .tellsWhenInView(app.model)
-                .task { await Launch.play(app) }
+                .modifier(AppEnvironment(app: app))
+                .frame(minWidth: 480, minHeight: 420)
+                .task { await app.reopen() }
         }
-        .defaultSize(width: 980, height: 680)
+        .defaultSize(width: 640, height: 680)
 
         Settings {
             SettingsView()
-                .environment(app.model)
-                .environment(app.router)
+                .modifier(AppEnvironment(app: app))
                 .frame(width: 520, height: 600)
         }
 
         MenuBarExtra {
             MenuBarView()
-                .environment(app.model)
-                .environment(app.router)
+                .modifier(AppEnvironment(app: app))
         } label: {
-            Image(systemName: "bubble.left.and.text.bubble.right")
+            Image(systemName: "square.and.pencil")
         }
         .menuBarExtraStyle(.window)
     }
