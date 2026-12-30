@@ -54,10 +54,33 @@ public struct ManualNote: Codable, Sendable, Hashable, Identifiable {
         self.tzOffsetMin = tzOffsetMin
     }
 
-    /// 照它的记录认回来（清单坏过）。
-    init?(_ r: CollectRecord) {
-        guard r.isAllowed, let kind = Kind(rawValue: r.kind), let text = r.payload["text"]?.string else { return nil }
-        self.init(id: r.extID, kind: kind, text: text, ref: r.payload["ref"]?.string, target: r.payload["target"]?.string,
+    /// 认是哪一条：种类和编号都要对上。Mac 照来源、种类、编号三样认，一条记录和一条更正可以是同一个编号；只比编号会动到另一条。
+    /// 来源不用放进来：一台设备上的手写只有一个来源，别的来源的记录认不成（`init?(_:on:)`）。
+    package struct Key: Hashable, Sendable {
+        var kind: Kind
+        var id: String
+
+        init(kind: Kind, id: String) {
+            self.kind = kind
+            self.id = id
+        }
+
+        /// 这条记录说的是哪一条；不是手写的、来源不是这台设备的，是 nil。
+        init?(_ r: CollectRecord, on platform: CollectPlatform) {
+            guard r.source == CollectCategory.manual.source(on: platform), let kind = Kind(rawValue: r.kind) else { return nil }
+            self.init(kind: kind, id: r.extID)
+        }
+    }
+
+    package var key: Key { Key(kind: kind, id: id) }
+
+    /// 更正的是哪一条：一定是一条记录，不会是编号碰巧一样的更正。
+    package var targetKey: Key? { kind == .correction ? target.map { Key(kind: .note, id: $0) } : nil }
+
+    /// 照它的记录认回来（清单坏过）。来源不是这台设备的不认。
+    init?(_ r: CollectRecord, on platform: CollectPlatform) {
+        guard let key = Key(r, on: platform), let text = r.payload["text"]?.string else { return nil }
+        self.init(id: key.id, kind: key.kind, text: text, ref: r.payload["ref"]?.string, target: r.payload["target"]?.string,
                   writtenMs: r.tEventMs, tzOffsetMin: r.tzOffsetMin ?? 0)
         attempted = true  // 从队列认回来，无论先送还是先修复清单，都无法断言从未送达。
     }
@@ -110,7 +133,7 @@ public struct ManualNote: Codable, Sendable, Hashable, Identifiable {
 
 /// 删一条手写的会动到什么。确认框照它写（`text`），删的时候也照它做（`Collector.deleteNote`）：
 /// 框开着的时候变了（送到了、又写了更正），就和点开时的不一样，要拿新的再问一遍。
-public struct NoteRemoval: Sendable, Hashable, Identifiable {
+public struct NoteRemoval: Sendable, Hashable {
     /// 这一条到没到过 Mac。
     public enum Reach: Sendable, Hashable {
         /// Mac 收下过。
@@ -121,8 +144,8 @@ public struct NoteRemoval: Sendable, Hashable, Identifiable {
         case never
     }
 
-    /// 要删的那一条。
-    public let id: String
+    /// 要删的那一条：点的是哪一行就是哪一条，种类和编号都要对上。
+    package let key: ManualNote.Key
     public let reach: Reach
     /// Mac 说过不收它。
     public let refused: Bool
@@ -132,16 +155,23 @@ public struct NoteRemoval: Sendable, Hashable, Identifiable {
     public let kept: Int
 
     /// 照清单现在的样子算；清单里没有这一条是 nil。
-    public init?(_ id: String, in notes: [ManualNote]) {
-        guard let note = notes.first(where: { $0.id == id }) else { return nil }
-        let corrections = notes.filter { $0.target == id && $0.state != .uploaded && $0.deleting != true }
+    package init?(_ key: ManualNote.Key, in notes: [ManualNote]) {
+        guard let note = notes.first(where: { $0.key == key }) else { return nil }
+        let corrections = notes.filter { $0.targetKey == key && $0.state != .uploaded && $0.deleting != true }
         // 自己送出去过的更正不跟着删：它可能到了 Mac。
         let along = note.reached ? [] : corrections.filter { !$0.attempted }.map(\.id)
-        self.id = id
+        self.key = key
         reach = note.state == .uploaded ? .onMac : note.attempted ? .maybe : .never
         refused = note.state == .quarantined
         dropped = Set(along)
         kept = corrections.filter { $0.state == .pending && !along.contains($0.id) }.count
+    }
+
+    /// 只凭编号找，单元测试用，界面上用不到：没有这个编号，或者记录和更正都是这个编号、分不清的，是 nil。
+    init?(_ id: String, in notes: [ManualNote]) {
+        let same = notes.filter { $0.id == id }
+        guard same.count == 1 else { return nil }
+        self.init(same[0].key, in: notes)
     }
 
     /// 确认框里的话。

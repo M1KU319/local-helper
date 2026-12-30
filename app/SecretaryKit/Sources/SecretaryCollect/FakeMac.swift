@@ -36,7 +36,7 @@ public actor FakeMac: BatchUploader {
     var corruptNext = 0
     var puts = 0
     var offlineAfterPuts: Int?
-    /// 下一批之前，Mac 那边的文件都没了（传完 7 天才送记录）。
+    /// 下一批之前，Mac 那边的文件都没了（传完超过 24 小时才送记录）。
     var dropFilesBeforeNextBatch = false
     /// 比这大的文件回 413。
     var maxFileBytes = 268_435_456
@@ -63,8 +63,8 @@ public actor FakeMac: BatchUploader {
     var device = 1
     /// 每条是哪一台设备先送的：编号归它，别的设备不能再用；更正只能更正同一台设备、同一个来源送的记录。
     var senders: [Key: String] = [:]
-    /// 在 Mac 上彻底删过的编号：再送来就扔，回答里算“拒收”。
-    var erased: Set<String> = []
+    /// 在 Mac 上彻底删过的编号，和是哪一种的（nil：测试没说，哪种都算）：再送来就扔，回答里算“拒收”。
+    private var erased: [(extID: String, kind: String?)] = []
     /// 彻底删过的里头，收到过的：问的时候照种类答（`erased(kind:among:)`）。
     private var erasedKeys: Set<Key> = []
     /// 问过的每一次：种类、编号。
@@ -103,7 +103,7 @@ public actor FakeMac: BatchUploader {
         corruptNext = times
     }
 
-    /// 测试用：下一批之前，Mac 那边的文件都没了（比如传完 7 天才送记录）。
+    /// 测试用：下一批之前，Mac 那边的文件都没了（比如传完超过 24 小时才送记录）。
     public func dropFilesBeforeNextBatch(_ on: Bool) {
         dropFilesBeforeNextBatch = on
     }
@@ -144,10 +144,10 @@ public actor FakeMac: BatchUploader {
         }
     }
 
-    /// 测试用：这一条在 Mac 上彻底删了。
-    public func erase(_ extID: String) {
-        erased.insert(extID)
-        for key in versions.keys where key.extID == extID {
+    /// 测试用：这一条在 Mac 上彻底删了。`kind`：只删这一种的，别的种类里编号一样的还在。
+    public func erase(_ extID: String, kind: String? = nil) {
+        erased.append((extID, kind))
+        for key in versions.keys where key.extID == extID && (kind == nil || key.kind == kind) {
             erasedKeys.insert(key)
             versions[key] = nil
             said[key] = nil
@@ -296,7 +296,7 @@ public actor FakeMac: BatchUploader {
         guard missing.isEmpty else { throw SecretaryError.missingBlobs(missing) }
         var new = 0, refused = 0
         for r in decoded {
-            if erased.contains(r.extID) {
+            if erased.contains(where: { $0.extID == r.extID && ($0.kind == nil || $0.kind == r.kind) }) {
                 refused += 1
                 continue
             }

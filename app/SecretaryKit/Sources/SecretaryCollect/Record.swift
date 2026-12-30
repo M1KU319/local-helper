@@ -139,13 +139,15 @@ public enum CollectError: Error, Sendable, Hashable {
     case badNote(String)
     /// 发件箱里有旧版的记录，挪不到一边去：不送，下次再挪。
     case retiredStuck
+    /// Mac 的回执对不上送去的条数：说不准收没收下，不算送到，也不算拒收（`Collector.deliver`）。
+    case badReceipt
     /// Mac 收下了，这台设备上没记下来（原因）：不是没送到，不用再写一条、再录一遍。
     case sentNotNoted(String)
     /// 在 Mac 上彻底删过的，这台设备上的还没删干净（原因）：编号记着，不再送、不再列出来，下次接着删。
     case eraseStuck(String)
     /// 旧版的 `cache.json` 在，这时读不了（原因）：不知道哪些录音在 Mac 上删过，录音都先不找回、不送（`Collector.eraseOld`）。
     case oldUnread(String)
-    /// 同上，读得到、内容坏了：再试也没用，要人来换。
+    /// 同上，读得到、内容坏了，或者旁边还有旧版改了名的那份（`cache.broken.json`）：再试也没用，要人来核对、来换。
     case oldBroken
 
     public var message: String {
@@ -154,12 +156,15 @@ public enum CollectError: Error, Sendable, Hashable {
         case .notListed: "发件箱里有一段录音，清单里没有它（清单坏过，或者刚删、还没清完），先不传。"
         case .badNote(let why): why
         case .retiredStuck: "旧版留下的记录挪不到一边去，没有送，下次再挪。"
+        case .badReceipt: "Mac 的回执和送去的条数对不上，说不准收没收下，都留在这台设备上，下次再送。"
         case .sentNotNoted(let why): "有一条已经送到 Mac，这台设备上没记下来，下次再对一遍，Mac 上不会多出一条：\(why)"
         case .eraseStuck(let why): "你在 Mac 上删过的，这台设备上还没删干净，下次接着删：\(why)"
         case .oldUnread(let why): "旧版留下的 cache.json 这时读不了，不知道哪些录音你在 Mac 上删过。录音都没动，先不传，读得了再接着传；"
             + "没收尾的要关掉 App 重开才找回。原因：\(why)"
-        case .oldBroken: "旧版留下的 cache.json 坏了，认不出哪些录音你在 Mac 上删过。录音都没动，先不传，没收尾的也先不找回。"
-            + "App 修不了这个文件，等着也不会好：要你把 App 数据目录里的这一份换成完好的，再关掉 App 重开。换好以前别删 App，录音只在这台设备上。"
+        case .oldBroken: "旧版留下的 cache.json 坏了，或者旁边还有以前坏过、改了名的 cache.broken.json（名字里也可能带编号），"
+            + "认不出哪些录音你在 Mac 上删过。录音都没动，先不传，没收尾的也先不找回。App 修不了，等着也不会好："
+            + "先把 App 数据目录里坏的那份私下存好，核对出删过哪些，换上完好的 cache.json，把改了名的移到别处留着，再关掉 App 重开。"
+            + "别靠删掉它来接着传。核对好以前也别删 App，录音只在这台设备上。"
         }
     }
 

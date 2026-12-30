@@ -25,7 +25,7 @@ import httpx
 import pytest
 
 from collectors import desktop, foreground
-from collectors.desktop import ASK_MS, DRIFT_MS, GRANT_MS, LIMIT_MS, SAVE_MS, SPAN_MS, Courier, Recorder, Spool, Stopped, connect, run
+from collectors.desktop import ASK_MS, DRIFT_MS, GRANT_MS, LIMIT_MS, SAVE_MS, SPAN_MS, Courier, Recorder, Spool, Stopped, connect, mark, run
 from collectors.foreground import APP, GAP, IDLE_MS, Unavailable
 from local_helper import capture, ingest
 from local_helper.authorization import ALLOW, ANY, COLLECT, DENY, HERE, RETAIN, Rules
@@ -186,6 +186,7 @@ class Desk:
 
     def __init__(self, folder: Path):
         self.folder, self.probe, self.clock = folder, FakeProbe(), FakeClock()
+        self.mark = mark(SOURCE, of(Server()))
         self.start()
 
     def start(self):
@@ -197,6 +198,8 @@ class Desk:
         self.spool.close()
 
     def see(self, now, ms=2000, wall=None):
+        """跳过服务器直接看一眼。真的要先问到准许才看，那时发件箱已经归了 device-a，这里照样先归它。"""
+        self.spool.bind(self.mark)
         self.clock.go(ms, wall)
         self.probe.now = now
         self.recorder.tick()
@@ -765,6 +768,164 @@ def test_an_answer_that_was_lost_is_sent_again_as_the_same(desk):
     assert "offline" not in {r["payload"].get("reason") for r in desk.records()}        # 问到了准许，只是没送成：照看
 
 
+# ───────────── 发件箱只归一次登记 ─────────────
+
+FOREIGN = "不是用这个令牌、为这个来源建的"
+UNOWNED = "没写归哪次登记"
+
+
+def everything(desk: Desk) -> tuple:
+    """发件箱里的每一样，连同文件的每个字节。"""
+    tables = [desk.spool.db.execute(f"SELECT * FROM {t}").fetchall() for t in ("pending", "state", "bound")]
+    return tables, (desk.folder / "spool.sqlite3").read_bytes()
+
+
+def refused(desk: Desk, ledger: Server, token: str, caplog, said: str = FOREIGN) -> str:
+    """用这个令牌来跑，因为 said 不开始：没问、没送、没看，发件箱一个字节都没动，话里没有令牌、记号和地址。"""
+    before, asked, calls, stored_ = everything(desk), desk.probe.asked, list(ledger.calls), dict(ledger.rows)
+    with pytest.raises(Stopped, match=said) as e:
+        desk.run(of(ledger, token), *ROUND)
+    assert (everything(desk), desk.probe.asked, ledger.calls, ledger.rows) == (before, asked, calls, stored_)
+    for secret in (token, "synthetic-a", mark(desk.probe.source, of(ledger, token)), *(m for _, m in before[0][2]), URL):
+        assert secret not in str(e.value) + caplog.text
+    return str(e.value)
+
+
+def test_a_new_registration_never_takes_over_what_waits(desk, caplog):
+    """原来的缺陷：A 没送完，重新登记成 B，用同一个 --spool，A 的两条就算成了 B 的。"""
+    ledger = Server()
+    desk.run(of(ledger, "synthetic-a"), None, None, READER, None, None)
+    kept = desk.records()
+    assert len(kept) == 2 and ledger.rows == {}
+    desk.crash()
+    desk.start()
+    assert "用回原来的令牌" in refused(desk, ledger, "synthetic-b", caplog)
+    desk.crash()
+    desk.start()                                        # 对照：用回原来的，照样送到，一条不少，编号和内容都没变
+    desk.run(of(ledger, "synthetic-a"), None, None, None)
+    assert [r for r in ledger.rows.values() if r["ext_id"] in {k["ext_id"] for k in kept}] == kept
+
+
+def only_open(desk, ledger):
+    desk.run(of(ledger, "synthetic-a"), None, None)
+    desk.spool.db.execute("DELETE FROM pending")
+    desk.recorder = Recorder(desk.probe, desk.clock, desk.spool)
+    desk.recorder.tick()
+    assert desk.records()[0]["payload"] == {"reason": "restart"}
+    desk.spool.db.execute("DELETE FROM pending")
+    assert desk.spool.left() == 0 and desk.spool.state()["open"]
+
+
+def set_aside(desk, ledger):
+    desk.run(of(ledger, "synthetic-a"), None, None, READER, None)
+    desk.spool.set_aside([desk.spool.waiting()[0][0]])
+    assert desk.spool.left() == 2 and len(desk.records()) == 1
+
+
+def all_sent(desk, ledger):
+    desk.run(of(ledger, "synthetic-a"), None, None, READER, None)
+    desk.spool.delete([n for n, _ in desk.spool.waiting()])
+    assert desk.spool.left() == 0 and desk.spool.state()["open"] is None and desk.spool.state()["last"]
+
+
+def only_granted(desk, ledger):
+    desk.run(of(ledger, "synthetic-a"), None)           # 停的时候才听到准许，一眼没看
+    assert desk.probe.asked == 0 and desk.spool.state()["last"] is None
+
+
+@pytest.mark.parametrize("left", [only_open, set_aside, all_sent, only_granted])
+def test_whatever_is_left_belongs_to_the_first_registration(desk, left, caplog):
+    """不只是没送的：正开着的一段、服务器不收的、最后看到几点，换了登记都不接着用。"""
+    ledger = Server()
+    left(desk, ledger)
+    desk.crash()
+    desk.start()
+    refused(desk, ledger, "synthetic-b", caplog)
+    desk.crash()
+    desk.start()
+    asked = desk.probe.asked
+    desk.run(of(ledger, "synthetic-a"), *ROUND)
+    assert desk.probe.asked > asked and len(desk.spool.waiting()) == desk.spool.left()          # 原来的接着用，不收的也再试过
+
+
+def test_the_same_token_for_another_source_is_refused(desk, caplog):
+    ledger = Server()
+    desk.run(of(ledger, "synthetic-a"), None, None, READER, None)
+    desk.probe.source = "windows:activity"
+    refused(desk, ledger, "synthetic-a", caplog)
+    desk.probe.source = SOURCE
+    desk.run(of(ledger, "synthetic-a"), None, None, None)
+    assert len(ledger.rows) >= 2
+
+
+@pytest.mark.parametrize("trouble", [401, 403, 404, 503, httpx.ConnectError("x"), "not allowed"])
+def test_an_empty_spool_is_nobodys_until_the_server_says_yes(desk, trouble):
+    """令牌抄错了、还没授权、连不上：空的发件箱不归它，改对了接着用同一个目录。"""
+    ledger = Server()
+    if trouble == "not allowed":
+        ledger.decide(DENY)
+    else:
+        ledger.down = trouble
+    try:
+        desk.run(of(ledger, "synthetic-typo"), *ROUND)
+    except Stopped as e:
+        assert FOREIGN not in str(e) and UNOWNED not in str(e)
+    assert desk.probe.asked == 0 and everything(desk)[0] == [[], [], []]
+    desk.crash()
+    desk.start()
+    ledger.down = None
+    ledger.decide(ALLOW)
+    desk.run(of(ledger, "synthetic-a"), None, None, READER, *ROUND)
+    assert ledger.rows and everything(desk)[0][2] == [(1, mark(SOURCE, of(ledger, "synthetic-a")))]
+
+
+@pytest.mark.parametrize("looks", [1, 2], ids=["open", "pending"])
+def test_what_belongs_to_nobody_known_is_not_sent(desk, looks, caplog):
+    """有东西却没写归谁：说不清是哪台设备看见的，不猜，也不归给来试的令牌。没有“原来的令牌”可用，不叫人去找。"""
+    for now in (EDITOR, READER)[:looks]:
+        desk.probe.now = now
+        desk.clock.go(2000)
+        desk.recorder.tick()
+    assert desk.spool.left() == looks - 1 and desk.spool.state()["open"]
+    for token in ("synthetic-a", "synthetic-b", "synthetic-a"):
+        said = refused(desk, Server(), token, caplog, UNOWNED)
+        assert "原来的令牌" not in said and "换一个新目录，旧的留着" in said and everything(desk)[0][2] == []
+
+
+def test_whose_it_is_is_stored_before_anything_is_looked_at(desk, monkeypatch):
+    ledger = Server()
+
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+    with monkeypatch.context() as m:
+        m.setattr(desk.spool, "bind", full)
+        with pytest.raises(sqlite3.OperationalError):
+            desk.run(of(ledger, "synthetic-a"), *ROUND)
+    assert desk.probe.asked == 0 and ledger.calls == ["POST"] and everything(desk)[0] == [[], [], []]
+
+
+def test_the_same_registration_at_another_address_goes_on(desk):
+    ledger = Server()
+    desk.run(of(ledger, "synthetic-a"), None, None, READER, None)
+    kept = {r["ext_id"] for r in desk.records()}
+    desk.crash()
+    desk.start()
+    desk.run(connect("https://archive.example.invalid", "synthetic-a", httpx.MockTransport(ledger.answer)), None, None, None)
+    assert kept and kept <= stored(ledger)
+
+
+def test_what_is_kept_about_the_registration_gives_nothing_away(desk, caplog):
+    ledger, token = Server(), "lh_synthetic-token-that-is-made-up"
+    caplog.set_level("DEBUG")
+    desk.run(of(ledger, token), None, None, READER, *ROUND)
+    (_, kept), = everything(desk)[0][2]
+    assert re.fullmatch(r"[0-9a-f]{64}", kept)
+    on_disk = b"".join(f.read_bytes() for f in desk.folder.iterdir())
+    for secret in (token, URL, "127.0.0.1", ingest.sha256_hex(token.encode()), ingest.sha256_hex(f"Bearer {token}".encode())):
+        assert secret.encode() not in on_disk           # 也不是服务器存的那个指纹：拿到发件箱，对不上服务器的令牌表
+    assert ledger.rows and kept not in json.dumps([*ledger.rows.values(), *desk.records()]) + caplog.text
+
+
 # ───────────── 准许：只听一种回答 ─────────────
 
 NOT_A_GRANT = {
@@ -1065,10 +1226,13 @@ def test_one_refused_record_does_not_hold_up_the_others(desk, caplog):
     desk.run(client, *[None] * 5)
     assert [r["payload"]["app"] for r in ledger.rows.values() if "app" in r["payload"]] == ["com.example.editor", "Reader.exe"]
     assert desk.spool.left() == 1 + len(desk.records()) and "com.example" not in caplog.text            # 不收的那条还在，只是不再送
+    (odd,), = desk.spool.db.execute("SELECT record FROM pending WHERE aside").fetchall()
     strict.clear()
     desk.crash()
-    desk.start()                                        # 下次启动再试一遍
-    desk.run(client, *[None] * 5)
+    desk.start()
+    refused(desk, ledger, "synthetic-b", caplog)        # 别的登记来，它还搁在一边
+    desk.run(client, *[None] * 5)                       # 原来的登记再启动，再试一遍：还是那一条，编号和内容都没变
+    assert json.loads(odd) in ledger.rows.values() and not desk.spool.db.execute("SELECT 1 FROM pending WHERE aside").fetchall()
     assert {r["payload"].get("app") for r in ledger.rows.values()} - {None} == {"com.example.editor", "com.example.odd", "Reader.exe"}
 
 
@@ -1094,7 +1258,7 @@ def test_an_upload_that_keeps_failing_is_said_once_and_collection_goes_on(desk, 
         return httpx.Response(503) if request.method == "PUT" else ledger.answer(request)
     desk.run(connect(URL, "device-a", httpx.MockTransport(answer)), None, None, READER, *ROUND * 4)
     assert [r["payload"]["app"] for r in desk.records()] == ["com.example.editor", "Reader.exe"]            # 问得到准许：没有断
-    assert sum("现在送不了" in r.getMessage() for r in caplog.records) == 1
+    assert sum("这次没有确认" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_long_backlog_goes_out_without_waiting(desk, monkeypatch):
@@ -1183,6 +1347,70 @@ def test_the_command_says_why_it_stopped(command, caplog):
     command.monkeypatch.setattr(desktop, "here", lambda: None)
     assert desktop.main(["--opt-in", "--spool", str(command.folder)]) == 1
     assert "只支持" in caplog.records[-1].getMessage()
+
+
+def test_a_lost_reply_then_a_withdrawn_grant_claims_nothing_about_the_archive(command, caplog):
+    """总账收下了，回答丢了，接着撤权：同一条两边都有，停下时不说它没送到。重新准许以后按原编号再送，总账里仍是一条，本机的才删。"""
+    caplog.set_level("INFO", "collectors.desktop")
+    ledger, accept = command.ledger, command.ledger.accept
+
+    class Switches(FakeProbe):
+        def sample(self):
+            self.now = EDITOR if self.asked < 5 else READER
+            return super().sample()
+    probe = Switches()
+    command.monkeypatch.setattr(desktop, "here", lambda: probe)
+
+    def lost(raw):
+        assert accept(raw).json()["new"] == 1
+        ledger.accept = accept
+        ledger.decide(DENY)
+        raise httpx.ReadTimeout("gone")
+    ledger.accept = lost
+
+    def waiting():
+        spool = Spool(str(command.folder))
+        rows, left = [r for _, r in spool.waiting()], spool.left()
+        spool.close()
+        assert len(rows) == left
+        return rows
+    args = ["--opt-in", "--spool", str(command.folder)]
+    assert desktop.main(args) == 1
+    (sent,), kept = ledger.rows.values(), waiting()
+    assert sent in kept and len(kept) > 1               # 两边都有的，和总账确实没有的，在发件箱里分不出来
+    assert caplog.records[-1].getMessage() == f"不再采集：本人没有准许采集或保留这个来源（docs/authorization.md）。发件箱有 {len(kept)} 条待处理记录"
+
+    ledger.decide(ALLOW)
+    ledger.before_put = lambda: command.handlers[desktop.signal.SIGTERM](15, None)          # 再送的那一批在路上时停：等它有了结果
+    command.monkeypatch.setattr(desktop, "Clock", lambda: CommandClock(T + 3600_000))
+    assert desktop.main(args) == 0
+    assert [r for r in ledger.rows.values() if r["ext_id"] == sent["ext_id"]] == [sent]
+    assert [r["same"] for r in ledger.receipts.values()] == [0, 1]                          # 真的又送了一次，总账认出是同一条
+    left = waiting()
+    assert stored(ledger) == {r["ext_id"] for r in kept} and not stored(ledger) & {r["ext_id"] for r in left}
+    assert caplog.records[-1].getMessage() == f"停了。发件箱有 {len(left)} 条待处理记录" and "没送到" not in caplog.text
+
+
+def test_the_command_keeps_the_old_queue_after_registering_again(command, tmp_path, caplog):
+    """docs/desktop.md 写的做法：旧目录留着，新令牌用新目录。旧令牌还有效，旧目录里的以后还能由它送。"""
+    def once(folder, token):
+        class Stops(FakeProbe):
+            def sample(self):
+                if self.asked == 5:
+                    command.handlers[desktop.signal.SIGTERM](15, None)
+                return super().sample()
+        command.monkeypatch.setattr(desktop, "here", Stops)
+        command.monkeypatch.setenv("LOCAL_HELPER_TOKEN", token)
+        return desktop.main(["--opt-in", "--spool", str(folder)])
+    assert once(command.folder, "synthetic-a") == 0 and command.ledger.rows == {}
+    calls, before = list(command.ledger.calls), (command.folder / "spool.sqlite3").read_bytes()
+    assert once(command.folder, "synthetic-b") == 1
+    said = caplog.records[-1].getMessage()
+    assert FOREIGN in said and said.endswith("。发件箱有 1 条待处理记录") and "synthetic" not in caplog.text
+    assert command.ledger.calls == calls and (command.folder / "spool.sqlite3").read_bytes() == before
+    assert once(tmp_path / "new", "synthetic-b") == 0 and command.ledger.rows == {}
+    command.monkeypatch.setattr(desktop, "Clock", lambda: CommandClock(T + 3600_000))
+    assert once(command.folder, "synthetic-a") == 0 and len(command.ledger.rows) == 1
 
 
 # ───────────── 探针：编的系统回答 ─────────────

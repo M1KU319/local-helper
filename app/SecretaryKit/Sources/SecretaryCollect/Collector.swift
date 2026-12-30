@@ -166,7 +166,7 @@ public actor Collector {
     public func addCorrection(_ text: String, of target: String, id: String = UUID().uuidString.lowercased()) async throws -> ManualNote {
         if let why = ManualNote.problem(text: text) { throw CollectError.badNote(why) }
         let device = try await uploader.deviceID
-        guard let original = notes.first(where: { $0.id == target }), original.canCorrect(on: device) else {
+        guard let original = notes.first(where: { $0.kind == .note && $0.id == target }), original.canCorrect(on: device) else {
             throw CollectError.badNote("这一条更正不了：它不在这台设备上了、Mac 没有收，或者是以前那次配对送的。可以另写一条记录。")
         }
         let t = now()
@@ -182,7 +182,7 @@ public actor Collector {
         do {
             try add([record], .manual)
         } catch {
-            do { try save(notes: notes.filter { $0.id != note.id }) } catch { return note }
+            do { try save(notes: notes.filter { $0.key != note.key }) } catch { return note }
             throw error
         }
         try? save()         // 只差计数没存下：这一条已经在发件箱里了
@@ -192,53 +192,61 @@ public actor Collector {
     /// 删一条，照确认框里说的办（`NoteRemoval.text`）：清单里这一行、还没送的记录都去掉。Mac 上的不动，也不告诉 Mac。
     /// 肯定没到过 Mac 的那一条，等着更正它的也跟着删；到过、说不准到没到过的，更正留着照样送。
     ///
-    /// `shown`：框里的字是照它写的。返回 nil：照框里说的删了，或者早就没有了。返回一份新的：框开着的时候变了，
-    /// 什么都没动，拿新的再问一遍。
+    /// `shown`：框里的字是照它写的。返回 nil：照框里说的删了，或者早就没有了（编号一样的另一种不算它）。
+    /// 返回一份新的：框开着的时候变了，什么都没动，拿新的再问一遍。
     @discardableResult
     public func deleteNote(_ shown: NoteRemoval) throws -> NoteRemoval? {
-        guard let now = NoteRemoval(shown.id, in: notes) else { return nil }
+        guard let now = NoteRemoval(shown.key, in: notes) else { return nil }
         guard now == shown else { return now }
-        try remove(notes: now.dropped.union([now.id]))
+        let along = now.dropped.map { ManualNote.Key(kind: .correction, id: $0) }
+        try remove(notes: Set(along + [now.key]))
         return nil
     }
 
     /// 标上“正在删”再删完。留着的更正，它更正的那一条这就不在列表里了：记下那一条是哪台设备送的，不知道就空着。
-    private func remove(notes ids: Set<String>) throws {
+    private func remove(notes keys: Set<ManualNote.Key>) throws {
         var marked = notes
         for i in marked.indices {
-            if ids.contains(marked[i].id) {
+            if keys.contains(marked[i].key) {
                 marked[i].deleting = true
-            } else if marked[i].state != .uploaded, let target = marked[i].target, ids.contains(target),
-                      let original = notes.first(where: { $0.id == target }) {
+            } else if marked[i].state != .uploaded, let target = marked[i].targetKey, keys.contains(target),
+                      let original = notes.first(where: { $0.key == target }) {
                 marked[i].targetDevice = original.device
             }
         }
         try save(notes: marked)
-        try finishRemoving(notes: ids)
+        try finishRemoving(notes: keys)
     }
 
     /// 标了“正在删”的删完：先删记录，再去掉坏了放在旁边的清单里的，最后去掉那一行。断在哪里都能再来。
     private func finishDeletingNotes() throws {
-        let ids = Set(notes.filter { $0.deleting == true }.map(\.id))
-        if !ids.isEmpty { try finishRemoving(notes: ids) }
+        let keys = Set(notes.filter { $0.deleting == true }.map(\.key))
+        if !keys.isEmpty { try finishRemoving(notes: keys) }
     }
 
-    private func finishRemoving(notes ids: Set<String>) throws {
-        for (entry, records) in try manualRecords() where !records.isEmpty && records.allSatisfy({ ids.contains($0.extID) }) {
-            try outbox.remove([entry])
+    private func finishRemoving(notes keys: Set<ManualNote.Key>) throws {
+        for (entry, records) in try manualRecords() where !records.isEmpty {
+            let isTheirs = records.allSatisfy { ManualNote.Key($0, on: platform).map(keys.contains) == true }
+            if isTheirs { try outbox.remove([entry]) }
         }
-        try purgeAside(ids)
-        try save(notes: notes.filter { !ids.contains($0.id) })
+        try purgeAside(keys)
+        try save(notes: notes.filter { !keys.contains($0.key) })
     }
 
-    /// 这几条在 Mac 上彻底删过：更正它们的也跟着删，不管送没送到。列表里、发件箱里、隔离区里的都删，不留一份。
-    private func erase(notes ids: Set<String>) throws {
-        func isAbout(_ target: String?) -> Bool { target.map(ids.contains) == true }
-        let listed = notes.filter { isAbout($0.target) }.map(\.id)
-        let queued = try manualRecords().flatMap(\.records).filter { isAbout($0.payload["target"]?.string) }.map(\.extID)
-        let aside = try JSONFile.brokenCopies(notesURL).flatMap { try Self.rows($0) ?? [] }
-            .filter { isAbout($0["target"] as? String) }.map { $0["id"] as! String }
-        try remove(notes: ids.union(listed).union(queued).union(aside))
+    /// 这一种里的这几条在 Mac 上彻底删过，这里的也删，列表里、发件箱里、隔离区里的都不留一份。删的是记录：更正它们的也跟着删，
+    /// 不管送没送到。删的是更正：只删那几条，编号碰巧一样的记录、更正那条记录的都不动。
+    private func erase(notes ids: Set<String>, _ kind: ManualNote.Kind) throws {
+        var keys = Set(ids.map { ManualNote.Key(kind: kind, id: $0) })
+        if kind == .note {
+            func isAbout(_ target: String?) -> Bool { target.map(ids.contains) == true }
+            let listed = notes.filter { isAbout($0.target) }.map(\.key)
+            let queued = try manualRecords().flatMap(\.records).filter { isAbout($0.payload["target"]?.string) }
+                .compactMap { ManualNote.Key($0, on: platform) }
+            let aside = try JSONFile.brokenCopies(notesURL).flatMap { try Self.rows($0) ?? [] }
+                .filter { isAbout($0["target"] as? String) }.compactMap { Self.key(of: $0) }
+            keys.formUnion((listed + queued + aside).filter { $0.kind == .correction })
+        }
+        try remove(notes: keys)
     }
 
     /// 发件箱和隔离区里手写的文件，和里面的记录（存坏了、读不出来的没有）。
@@ -257,24 +265,33 @@ public actor Collector {
         return rows
     }
 
+    /// 那份清单里的一行是哪一条。种类没了、不认识的是 nil：只有编号对得上不算数，不删它，不猜。
+    private static func key(of row: [String: Any]) -> ManualNote.Key? {
+        guard let id = row["id"] as? String, let name = row["kind"] as? String, let kind = ManualNote.Kind(rawValue: name) else { return nil }
+        return ManualNote.Key(kind: kind, id: id)
+    }
+
     /// 坏过、放在旁边的那份还在不在（看不了也算在：不说没有）。
     private static func hasCopy(_ list: URL) -> Bool { (try? JSONFile.brokenCopies(list).isEmpty) != true }
 
-    /// 有没有认不出的（读不了的也算）。
+    /// 有没有认不出的：整份认不出、里面有一行认不出是哪一条，读不了的也算。
     private static func hasUnread(_ list: URL) -> Bool {
         do {
-            return try JSONFile.brokenCopies(list).contains { try rows($0) == nil }
+            return try JSONFile.brokenCopies(list).contains { url in
+                guard let rows = try Self.rows(url) else { return true }
+                return rows.contains { Self.key(of: $0) == nil }
+            }
         } catch {
             return true
         }
     }
 
-    /// 从坏了放在旁边的清单里去掉这几条：认得出的照编号去掉，别的一条不动，去完空了就把文件删掉；认不出的整个不动。
+    /// 从坏了放在旁边的清单里去掉这几条：认得出的照种类和编号去掉，别的一条不动，去完空了就把文件删掉；认不出的不动。
     /// 剩下的那份还在，界面上就一直说（`CollectStatus.notesAside`），删不删由你点（`dropBrokenNotes`）。
-    private func purgeAside(_ ids: Set<String>) throws {
+    private func purgeAside(_ keys: Set<ManualNote.Key>) throws {
         for url in try JSONFile.brokenCopies(notesURL) {
             guard let rows = try Self.rows(url) else { continue }
-            let rest = rows.filter { !ids.contains($0["id"] as! String) }
+            let rest = rows.filter { Self.key(of: $0).map(keys.contains) != true }
             if rest.isEmpty {
                 try JSONFile.remove([url])
             } else if rest.count < rows.count {
@@ -295,15 +312,16 @@ public actor Collector {
     public func dropBrokenMemos() throws { try voice.dropBroken() }
 
     /// 打开 App 时把手写的做到一半的做完：要删的删完；清单里没有、发件箱和隔离区里有的认回来（清单坏过）；清单里等着送、
-    /// 发件箱里没有的补上（写到一半被杀）。
+    /// 发件箱里没有的补上（写到一半被杀）。来源不是这台设备的不认，文件原样留着。
     public func recoverNotes() throws {
         try finishDeletingNotes()
         let waiting = Set(try outbox.entries())
-        var queued = Set<String>(), found: [ManualNote] = []
+        var queued = Set<ManualNote.Key>(), found: [ManualNote] = []
         for (entry, records) in try manualRecords() {
             for r in records {
-                if waiting.contains(entry) { queued.insert(r.extID) }
-                guard !(notes + found).contains(where: { $0.id == r.extID }), var note = ManualNote(r) else { continue }
+                guard let key = ManualNote.Key(r, on: platform) else { continue }
+                if waiting.contains(entry) { queued.insert(key) }
+                guard !(notes + found).contains(where: { $0.key == key }), var note = ManualNote(r, on: platform) else { continue }
                 if !waiting.contains(entry) {
                     note.state = .quarantined
                     note.problem = "Mac 不收，原因没留下（清单坏过）"
@@ -312,7 +330,7 @@ public actor Collector {
             }
         }
         if !found.isEmpty { try save(notes: (notes + found).sorted { $0.writtenMs < $1.writtenMs }) }
-        for note in notes where note.state == .pending && !queued.contains(note.id) {
+        for note in notes where note.state == .pending && !queued.contains(note.key) {
             try outbox.add([note.record(on: platform, capturedMs: stamp())], .manual)
         }
     }
@@ -323,8 +341,8 @@ public actor Collector {
     }
 
     /// 改清单里的一条；已经删了的什么都不做。
-    private func update(note id: String, _ change: (inout ManualNote) -> Void) throws {
-        guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
+    private func update(note key: ManualNote.Key, _ change: (inout ManualNote) -> Void) throws {
+        guard let i = notes.firstIndex(where: { $0.key == key }) else { return }
         var changed = notes
         change(&changed[i])
         try save(notes: changed)
@@ -333,43 +351,46 @@ public actor Collector {
     /// 送一条手写的。正常返回：有了结果（Mac 收下了、放进了隔离区、已经删了），或者它更正的那一条还没送到，这一轮先不送。
     private func sendNote(_ entry: Outbox.Entry) async throws {
         let lines = try outbox.records(in: entry)
-        guard lines.count == 1, let r = try? JSONDecoder().decode(CollectRecord.self, from: lines[0]), let fresh = ManualNote(r) else {
+        let read = lines.first.flatMap { try? JSONDecoder().decode(CollectRecord.self, from: $0) }
+        guard lines.count == 1, let r = read, let fresh = ManualNote(r, on: platform) else {
+            let elsewhere = read.map { $0.isAllowed && $0.source != CollectCategory.manual.source(on: platform) } == true
             try outbox.quarantine([entry])
-            refuse(.manual, entry.count, "这台设备上存坏了，读不出来")
+            refuse(.manual, entry.count, elsewhere ? "写着的来源不是这台设备，没有送，原样留着" : "这台设备上存坏了，读不出来")
             return
         }
+        let key = fresh.key
         guard let device = try await uploader.deviceID else { throw SecretaryError.notPaired }
         guard FileManager.default.fileExists(atPath: entry.url.path) else { return }      // 刚才等的时候删了
-        if notes.contains(where: { $0.id == r.extID && $0.deleting == true }) { return }  // 要删、还没删完：不送，下次打开接着删
-        if !notes.contains(where: { $0.id == r.extID }) { try save(notes: (notes + [fresh]).sorted { $0.writtenMs < $1.writtenMs }) }
-        guard let before = notes.first(where: { $0.id == r.extID }) else { return }
-        if let target = r.payload["target"]?.string {
-            let original = notes.first { $0.id == target }
+        if notes.contains(where: { $0.key == key && $0.deleting == true }) { return }  // 要删、还没删完：不送，下次打开接着删
+        if !notes.contains(where: { $0.key == key }) { try save(notes: (notes + [fresh]).sorted { $0.writtenMs < $1.writtenMs }) }
+        guard let before = notes.first(where: { $0.key == key }) else { return }
+        if let target = fresh.targetKey {
+            let original = notes.first { $0.key == target }
             if original?.state == .pending { return }
             let sender = original == nil ? before.targetDevice : original?.device
             // 说不准是哪台设备送的（空着）：照送，由 Mac 认，不替它猜。
             let why = original?.state == .quarantined ? "它更正的那一条 Mac \(original?.attempted == true ? "这次" : "")没有收"
                 : sender != nil && sender != device ? "它更正的那一条是以前那次配对送的，Mac 不认是这台设备的" : nil
-            if let why { return try quarantine(note: r.extID, entry, why) }
+            if let why { return try quarantine(note: key, entry, why) }
         }
-        try update(note: r.extID) {
+        try update(note: key) {
             $0.device = !$0.attempted || $0.device == device ? device : nil
             $0.attempted = true
         }
         let receipt: BatchReceipt
         do {
-            receipt = try await uploader.upload(lines)
+            receipt = try await deliver(lines)
         } catch let error where Self.refusal(error) != nil || Self.isDenied(error) {
             // Mac 自己明确说这一次没收：回到送以前的样子。以前那次没等到回答的，照样说不准。
-            try update(note: r.extID) { ($0.attempted, $0.device) = (before.attempted, before.device) }
+            try update(note: key) { ($0.attempted, $0.device) = (before.attempted, before.device) }
             guard let why = Self.refusal(error) else { throw error }
-            return try quarantine(note: r.extID, entry, why + (before.attempted ? "（以前送的那次说不准到没到，它可能已经在 Mac 上）" : ""))
+            return try quarantine(note: key, entry, why + (before.attempted ? "（以前送的那次说不准到没到，它可能已经在 Mac 上）" : ""))
         }
         misses = 0
         state.uploadedMs[CollectCategory.manual.rawValue] = now()
         if receipt.refused > 0 {
             // 你在 Mac 上删过它（或者删过那一段时间）：Mac 收到就扔，这里的也删，更正它的也是，不留一份。
-            try forget([r.extID], .manual)
+            try forget([r.extID], r.kind)
             return refuse(.manual, 1, "你在 Mac 上删过，这台设备上的也删了"
                           + (asideUnread ? "；坏了放在旁边的那份清单认不出来，里面可能还有，没有动" : ""))
         }
@@ -377,7 +398,7 @@ public actor Collector {
         let still = (try? await uploader.deviceID) == device
         let t = now()
         var changed = notes
-        if let i = changed.firstIndex(where: { $0.id == r.extID }) {
+        if let i = changed.firstIndex(where: { $0.key == key }) {
             changed[i].state = .uploaded
             changed[i].uploadedMs = t
             changed[i].device = still ? device : nil
@@ -395,22 +416,22 @@ public actor Collector {
     }
 
     /// 先存清单，再挪记录：断在中间，原因已经写下了，下一轮再送一次、再挪。
-    private func quarantine(note id: String, _ entry: Outbox.Entry, _ why: String) throws {
-        try update(note: id) {
+    private func quarantine(note key: ManualNote.Key, _ entry: Outbox.Entry, _ why: String) throws {
+        try update(note: key) {
             $0.state = .quarantined
             $0.problem = why
         }
         try outbox.quarantine([entry])
-        if notes.contains(where: { $0.id == id }) { refuse(.manual, 1, why) }
+        if notes.contains(where: { $0.key == key }) { refuse(.manual, 1, why) }
     }
 
     /// 只留最近 `keepNotes` 条送到了的。还有更正等着送的那一条不去掉：列表上要看得到更正的是什么。
     private func trimNotes() throws {
         let done = notes.filter { $0.state == .uploaded && $0.deleting != true }
         guard done.count > Self.keepNotes else { return }
-        let needed = Set(notes.filter { $0.state == .pending }.compactMap(\.target))
-        let drop = Set(done.prefix(done.count - Self.keepNotes).map(\.id)).subtracting(needed)
-        if !drop.isEmpty { try save(notes: notes.filter { !drop.contains($0.id) }) }
+        let needed = Set(notes.filter { $0.state == .pending }.compactMap(\.targetKey))
+        let drop = Set(done.prefix(done.count - Self.keepNotes).map(\.key)).subtracting(needed)
+        if !drop.isEmpty { try save(notes: notes.filter { !drop.contains($0.key) }) }
     }
 
     // MARK: - 送
@@ -419,7 +440,8 @@ public actor Collector {
     /// 录音的记录也是一条一批，和别的轮着送：一条录音、一批别的、一条录音……谁也不一直挡着谁。
     ///
     /// 一条送不出去的不挡住后面的：Mac 永远收不了的（422 这类）找出是哪一条、放进隔离区；让 Mac 出错（500）的找出是哪一条、
-    /// 留着下次再试，这一轮跳过它。连不上、没配对这些和哪一条没关系，这一轮就停在这里，下次再送。
+    /// 留着下次再试，这一轮跳过它。到访的回执对不上：到访都留着，这一轮不再送，别的类照送。
+    /// 连不上、没配对这些和哪一条没关系，这一轮就停在这里，下次再送。
     public func upload() async {
         guard !uploading else { return }
         uploading = true        // 在第一个 await 以前占住：问配没配对的时候又来一次，也只送一遍
@@ -495,6 +517,10 @@ public actor Collector {
                         trouble = trouble ?? kept.error
                     } catch let error where Self.isDenied(error) {
                         denied.insert(batch[0].category)
+                    } catch CollectError.badReceipt {
+                        // 照发件箱现在的样子列：拆开送过的，留下的那个文件换了名字，也不能这一轮又送一遍。
+                        skipped.formUnion(try outbox.entries().filter { $0.category == .location }.map(\.name))
+                        trouble = trouble ?? CollectError.badReceipt
                     }
                 }
                 try? save()     // 只是计数：存不下也接着送，最后说一句
@@ -539,7 +565,7 @@ public actor Collector {
         }
         if ready.count > 1 {
             do {
-                _ = try await uploader.upload(ready.flatMap(\.lines))
+                _ = try await deliver(ready.flatMap(\.lines))
                 misses = 0
                 for r in ready { try finish(r.entry, []) }
                 return (names, first)
@@ -560,7 +586,7 @@ public actor Collector {
     /// 返回没送成的那几条和原因，别的 Mac 都收下了。和哪一条没关系的错原样抛。
     private func sift(_ lines: ArraySlice<Data>) async throws -> [(line: Data, error: any Error)] {
         do {
-            _ = try await uploader.upload(Array(lines))
+            _ = try await deliver(Array(lines))
             misses = 0
             return []
         } catch let error where Self.refusal(error) != nil || Self.isStuck(error) {
@@ -580,6 +606,16 @@ public actor Collector {
         if let last = refused.last { refuse(entry.category, refused.count, Self.refusal(last.error)!) }
         if refused.isEmpty, failed.count == entry.count { return entry.name }       // 一条都没送成：文件原样留着
         return try outbox.settle(entry, refused: refused.map(\.line), kept: failed.filter { Self.refusal($0.error) == nil }.map(\.line))
+    }
+
+    /// 送一批，送记录的都走这里。回执把这一批每一条的下落都说清了才算数：条数正好，三样都不是负的，加起来正好是这么多条。
+    /// 对不上的抛 `badReceipt`：说不准 Mac 收没收下、删没删过，这台设备上的都不动，下次再送。
+    private func deliver(_ records: [Data]) async throws -> BatchReceipt {
+        let receipt = try await uploader.upload(records), count = records.count
+        // 先看每一样都不超过剩下的，再减：多大的数都不会溢出。
+        guard receipt.records == count, (0...count).contains(receipt.new), (0...count - receipt.new).contains(receipt.same),
+              receipt.refused == count - receipt.new - receipt.same else { throw CollectError.badReceipt }
+        return receipt
     }
 
     /// Mac 永远收不了（重试也没用）的说法；别的错是 nil。只认加密层里面 Mac 自己答的。
@@ -657,11 +693,11 @@ public actor Collector {
         do {
             var receipt: BatchReceipt
             do {
-                receipt = try await uploader.upload(records)
+                receipt = try await deliver(records)
             } catch SecretaryError.missingBlobs(let missing) {
-                // 文件 Mac 那边没了（传完 7 天才送记录，或者本人删过）：重传，再送一次。
+                // 文件 Mac 那边没了（传完超过 24 小时才送记录，或者本人删过）：重传，再送一次。
                 guard try await sendFiles(missing) else { return }
-                receipt = try await uploader.upload(records)
+                receipt = try await deliver(records)
             }
             misses = 0
             let erased = receipt.refused > 0 ? decoded.filter { $0.gone != true }.map(\.extID) : []
@@ -808,6 +844,8 @@ public actor Collector {
     /// 只删录音，手写的、到访碰巧是同一个编号也不动。`cache.json` 本身不动；里面另有一份 `erased`，是删过的消息、对话，不看。
     /// 找回录音（`recoverVoice`）、送录音（`sendVoice`）都先过这里：不然没删干净的会被当成没收尾的找回来，或者又传到 Mac 上。
     /// 没有这个文件、里面没有这一样，就是没有要删的。文件在、却读不了或者坏了就抛错：不知道哪些是删过的，录音都不动、不找回、不送。
+    /// 旧版遇到坏的会改名成 `cache.broken.json`，再从空的开始，没删干净的编号可能只在那一份里。它还在就照坏了的办，
+    /// 不管新的 `cache.json` 在不在、完不完好；只看它在不在，不读、不照它删，等你核对好、移出去。
     /// 没删干净的不抛：编号已经记下（`CollectState.erasing`），不找回、不送，下一轮接着删，别的录音照常。
     private func eraseOld() throws {
         guard !oldErased else { return }
@@ -819,7 +857,9 @@ public actor Collector {
                 erasedMemos = fields.contains(.erasedMemos) ? try fields.decode([String].self, forKey: .erasedMemos) : []
             }
         }
-        let data: Data?, ids: [String]
+        let aside: [URL], data: Data?, ids: [String]
+        do { aside = try JSONFile.brokenCopies(cacheURL) } catch { throw CollectError.oldUnread(CollectError.message(error)) }
+        guard aside.isEmpty else { throw CollectError.oldBroken }
         do { data = try JSONFile.read(cacheURL) } catch { throw CollectError.oldUnread(CollectError.message(error)) }
         do { ids = try data.map { try JSONDecoder().decode(Old.self, from: $0) }?.erasedMemos ?? [] } catch { throw CollectError.oldBroken }
         guard !ids.isEmpty else { oldErased = true; return }
@@ -1081,7 +1121,7 @@ public actor Collector {
                     let answer = try await uploader.erased(kind: kind, among: asked)
                     guard try await uploader.deviceID == device else { return }     // 等的时候换了配对：不算，下次再问
                     let erased = Set(answer).intersection(asked)
-                    if !erased.isEmpty { try forget(erased, category) }
+                    if !erased.isEmpty { try forget(erased, kind) }
                 }
             } catch is CancellationError {
                 return
@@ -1106,7 +1146,7 @@ public actor Collector {
             let rows = notes.filter { $0.deleting != true }
             ids = rows.filter { $0.kind == manual && $0.reached }.map(\.id)
             // 更正还留着、它更正的那一条已经不在列表里了：那一条也问，它删了，更正也该删。
-            if manual == .note { ids += rows.compactMap(\.target).filter { target in !notes.contains { $0.id == target } } }
+            if manual == .note { ids += rows.compactMap(\.targetKey).filter { target in !notes.contains { $0.key == target } }.map(\.id) }
         } else {
             ids = memos.filter { ($0.state == .uploaded || $0.attempted) && $0.deleting != true }.map(\.id)
         }
@@ -1114,10 +1154,12 @@ public actor Collector {
         return ids.filter { UUID(uuidString: $0)?.uuidString.lowercased() == $0 && seen.insert($0).inserted }
     }
 
-    /// Mac 上彻底删过的这几条，这台设备上的也删。没删干净抛 `eraseStuck`：手写的那一行写着“正在删”，录音的编号记着，下次接着删。
-    private func forget(_ ids: Set<String>, _ category: CollectCategory) throws {
-        if category == .voice { return try eraseMemos(ids.sorted()) }
-        do { try erase(notes: ids) } catch { throw CollectError.eraseStuck(CollectError.message(error)) }
+    /// Mac 上彻底删过的、这一种里的这几条，这台设备上的也删；别的种类里编号一样的不动。
+    /// 没删干净抛 `eraseStuck`：手写的那一行写着“正在删”，录音的编号记着，下次接着删。
+    private func forget(_ ids: Set<String>, _ kind: String) throws {
+        if kind == "voice.memo" { return try eraseMemos(ids.sorted()) }
+        guard let manual = ManualNote.Kind(rawValue: kind) else { return }
+        do { try erase(notes: ids, manual) } catch { throw CollectError.eraseStuck(CollectError.message(error)) }
     }
 
     // MARK: - 状态

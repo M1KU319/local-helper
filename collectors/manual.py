@@ -6,7 +6,7 @@
 环境变量 LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN 都要写明，没有默认的，也不读 .env。令牌要有 write 权限，
 来源 mac:manual 要已经允许采集和保留（docs/authorization.md）。
 地址只能是 https（核对证书），或者这台 Mac 自己的 http（localhost、127.0.0.1、[::1]）；里面不能写用户名、密码、? 和 #。
-那头要转到别的地址去，不跟，算没收下。
+那头要转到别的地址去，不跟，算没收下。前一遍可能已经送到、再送才说不收的，不算没收下：说不知道，编号打出来。
 
 正文不从命令行参数收：别的进程看得见。去掉末尾一个换行，别的原样送。标签是自己认的一行字，写的是网址也不去取。
 记下的不能改，要改就写一条更正，原来那条还在；更正写错了，对着原来那条再写一条。只能更正同一台设备记的。
@@ -26,14 +26,19 @@ from uuid import uuid4
 import httpx
 
 from local_helper.capture import CORRECTION, MAX_TEXT, NOTE, validate
-from local_helper.client import Client, UploadError, temporary
+from local_helper.client import Client, UploadError, receipt_counts, temporary
 
 SOURCE = "mac:manual"
 MAX_BYTES = 4 * MAX_TEXT + 2        # 一个字最多 4 字节，末尾一个 \r\n
 WAITS = (1, 3)                      # 秒。没送到，隔这么久再送
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout)       # 没连上，正文肯定没送出去
 WHY = {401: "令牌不对", 403: "没有允许 mac:manual 采集、保留，或者令牌没有 write 权限",
        422: "总账不收。更正的话，编号要是这台设备记的、没删掉的一条"}
 MOVED = "那头要转到别的地址去，不跟：LOCAL_HELPER_URL 直接写最后那个地址"
+
+
+class Unsure(Exception):
+    """前面有一遍可能已经收下，再送时说不收：那只说这一遍。只带 HTTP 状态，不带回答的原文。"""
 
 
 def _loopback(host: str) -> bool:
@@ -79,15 +84,19 @@ def make(kind: str, raw: bytes, link: str | None, now: datetime) -> dict:
 
 
 def send(client: Client, record: dict) -> dict:
-    """没送到、回答丢在路上：同一条原样再送，总账认得，不会成两条。"""
-    for wait in WAITS:
+    """没送到、回答丢在路上：同一条原样再送，总账认得，不会成两条。
+    前面有一遍可能送到了，以后只有回执说了算；别的回答都是 Unsure。"""
+    maybe = False
+    for wait in (*WAITS, None):
         try:
             return client.upload([record])
         except (httpx.HTTPError, UploadError) as e:
-            if not temporary(e):
+            if wait is None or not temporary(e):
+                if maybe and isinstance(e, UploadError):
+                    raise Unsure(f"HTTP {e.status}") from None
                 raise
+            maybe = maybe or not isinstance(e, NOT_SENT)
         time.sleep(wait)
-    return client.upload([record])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,14 +120,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"没送：{e}", file=sys.stderr)
         return 1
     try:
-        answer = send(client, record)
-        got = {k: answer[k] for k in ("new", "same", "refused")}
+        got, why = receipt_counts(send(client, record), 1), "回执对不上"
+    except Unsure as e:
+        got, why = None, str(e)
     except UploadError as e:
         if not e.retryable:             # 回答的原文不打：地址写错了，那头可能把正文抄回来
             print(f"没收下（HTTP {e.status}）。{MOVED if 300 <= e.status < 400 else WHY.get(e.status, '')}", file=sys.stderr)
             return 1
         got, why = None, f"HTTP {e.status}"
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+    except (httpx.HTTPError, ValueError, RecursionError) as e:      # 后两样：回答不是 JSON，或者套得太深
         got, why = None, type(e).__name__
     if got is None:
         print(f"不知道收下没有（{why}），编号是 {record['ext_id']}。再运行一次会另记一条，先看看总账里有没有它", file=sys.stderr)

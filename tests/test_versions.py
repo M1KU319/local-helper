@@ -4,17 +4,19 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 import testdb
 import zstandard
-from conftest import ms
+from conftest import ms, note as owner_note
+from late import everywhere
 
-from local_helper import erase, ingest
+from local_helper import authorization, erase, ingest
 from local_helper.blobstore import blob_key
+from local_helper.client import UploadError
 from local_helper.ingest import ms_to_dt
 
 V = json.loads((Path(__file__).parent / "vectors" / "versions.json").read_text())
@@ -29,13 +31,18 @@ def note(key, text, t="2026-12-01T08:00:00", **extra):
     return {"source": "iphone:notes", "kind": "note", "ext_id": key, "t_event_ms": ms(t), "payload": {"text": text}, **extra}
 
 
+def keep(env, data: bytes) -> str:
+    """一个合成附件放进文件库并登记，返回指纹。"""
+    sha = hashlib.sha256(data).hexdigest()
+    env.ctx.blobs.put_bytes(blob_key(sha), data)
+    with env.pool.connection() as conn:
+        ingest.register_blob(conn, sha, len(data), None)
+    return sha
+
+
 def files(env):
     for sha, text in V["files"].items():
-        data = text.encode()
-        assert hashlib.sha256(data).hexdigest() == sha
-        env.ctx.blobs.put_bytes(blob_key(sha), data)
-        with env.pool.connection() as conn:
-            ingest.register_blob(conn, sha, len(data), None)
+        assert keep(env, text.encode()) == sha
 
 
 def legacy(env, rows, created_ms=None):
@@ -231,3 +238,120 @@ def test_upgrade_recomputes_every_fingerprint(env):
         receipt = conn.execute("SELECT receipt FROM upgrade.batches").fetchone()["receipt"]
     assert got == {**want, "d": "erased:999"}
     assert receipt == {"records": 5, "new": 3, "same": 2, "refused": 0}       # 以前没记下的回答，按登记的条数写
+
+
+# ───────────── 停采以后的旧资料（#132、#142）─────────────
+
+SCREEN, MAIL, PRIVATE = "mac:screen", "mail:me@example.invalid", "mail:private@example.invalid"
+
+
+def readable(env) -> dict[str, list]:
+    """只走查询接口拿得到的：编号 → 各版的（正文，附件字节），新的在前。删除记录本身不算。"""
+    out = {}
+    for head in env.r.get("/v1/records", limit=1000)["records"]:
+        if head["kind"] != ingest.ERASE:
+            each = [env.r.get(f"/v1/records/{v['seq']}") for v in env.r.get(f"/v1/records/{head['seq']}")["versions"]]
+            out[head["ext_id"]] = [(r["payload"], [env.http.get(f"/v1/blobs/sha256:{b['sha256']}", headers=env.r.headers).content for b in r["blobs"]])
+                                   for r in each]
+    return out
+
+
+def indexed(env) -> dict[str, set[str]]:
+    """旧派生表里照查看授权读得到的字。向量缓存没有授权视图，看整张表的文字指纹。"""
+    device = env.scalar("SELECT device_id FROM devices WHERE name = '测试设备'")
+    with env.pool.connection() as conn:
+        authorization.as_reader(conn, device)
+        return {t: {r["x"] for r in conn.execute(f"SELECT {c} AS x FROM {t}")} for t, c in (
+            ("search_docs", "body"), ("chunks", "text"), ("screen_summaries", "summary"), ("embed_cache", "text_sha256"))}
+
+
+@pytest.mark.parametrize("effect", [authorization.DENY, authorization.REVOKE])
+def test_retired_originals_stay_and_one_old_frame_is_really_erased(env, effect):
+    """旧截图、邮件、多版本笔记和本人以前的更正照原授权看得到；不给看的、以前删过的看不到；停采的来源送不进来。
+    真删一帧：原文、附件、检索、总结、向量，和看着它定的事、对那件事的更正都没了，别的一样不少。旧的外发授权原样留着，不放宽查看。"""
+    out, gone = "outword580231", "goneword580231"
+    digest = lambda text: hashlib.sha256(text.encode()).hexdigest()      # noqa: E731
+    corpus = {      # 编号：来源、种类、时刻、先后各版的（正文，附件）
+        "frame-gone": (SCREEN, "screen.frame", "07:25", [({"app": "合成", "text": gone}, b"\xff\xd8" + gone.encode())]),
+        "frame-near": (SCREEN, "screen.frame", "08:21", [({"app": "合成", "text": "邻帧"}, b"\xff\xd8near")]),
+        "frame-out": (SCREEN, "screen.frame", "08:25", [({"app": "合成", "text": out}, None), ({"app": "合成", "text": out}, b"\xff\xd8" + out.encode())]),
+        "frame-far": (SCREEN, "screen.frame", "09:25", [({"app": "合成", "text": "远帧"}, b"\xff\xd8far")]),
+        "mail-1": (MAIL, "email", "08:25", [({"subject": "合成邮件", "body": "正文"}, b"Subject: x\r\n\r\n\xff")]),
+        "mail-private": (PRIVATE, "email", "08:25", [({"subject": "不给看", "body": "不给看"}, b"Subject: private\r\n\r\n\xff")]),
+        "note-1": ("iphone:notes", "note", "08:25", [({"text": "第一版"}, None), ({"text": "第二版"}, None)]),
+    }
+
+    def send(*keys):
+        rows = [{"source": source, "kind": kind, "ext_id": key, "t_event_ms": ms(f"2026-12-01T{at}"), "t_captured_ms": ms("2026-12-02T08:00") + n,
+                 "payload": payload, "blobs": [{"sha256": keep(env, data), "role": "original"}] if data else []}
+                for key in keys for source, kind, at, said in [corpus[key]] for n, (payload, data) in enumerate(said)]
+        assert legacy(env, rows)["new"] == len(rows)
+        return rows
+
+    def wipe(at):
+        start, s = datetime.fromisoformat(f"2026-12-01T{at}+00:00"), env.http.app.state.settings
+        report = erase.execute(env.pool, env.ctx.blobs, erase.Scope(start, start + timedelta(minutes=1), source=SCREEN), by="测试",
+                               diary=Path(s.diary_dir), errands=Path(s.errand_dir), hand={"dictionary": Path(s.dictionary)})
+        assert report["seq"] and not report["errors"] and not any(report["pending"].values())
+
+    def statuses(rows):
+        paths = [p for r in rows for p in (f"/v1/records/{r['seq']}", *(f"/v1/blobs/sha256:{b['sha256']}" for b in r["blobs"]))]
+        return {env.http.get(p, headers=env.r.headers).status_code for p in paths}
+
+    sent = send(*corpus)
+    wipe("07:25")                                            # 以前就删过的
+    seq = {key: versions(env, key)[0]["seq"] for key in corpus if key != "frame-gone"}
+    for k, name, text in (("out", "合成甲", out), ("far", "合成乙", "以前改过")):       # 看着一帧定的事，和本人对它的更正
+        found = [{"kind": "screen.frame", "seq": seq[f"frame-{k}"], "t": f"2026-12-01T{corpus[f'frame-{k}'][2]}+00:00"}]
+        corpus[f"decision-{k}"] = ("secretary", "chat.decision", "10:00", [({"point": "name", "detail": {"name": name, "found": found}, "why": text}, None)])
+        corpus[f"correction-{k}"] = ("secretary", "chat.correction", "10:01", [({"decision_id": f"decision-{k}", "text": text}, None)])
+    sent += send("decision-out", "correction-out", "decision-far", "correction-far")
+
+    docs = [      # 以前的程序算出来的：出自哪条、种类、编号、时刻、字。第一段从邻帧开始，字里有要删的那一帧
+        ("frame-near", "screen.segment", "frame-near", "08:21", f"同段 {out}"), ("frame-far", "screen.segment", "frame-far", "09:25", "远段"),
+        ("frame-near", "screen.hour", "2026-12-01T08:00:00+00:00", "08:00", f"八点 {out}"),
+        ("frame-far", "screen.hour", "2026-12-01T09:00:00+00:00", "09:00", "九点"),
+        ("frame-near", "screen.day", "2026-12-01T00:00:00+00:00", "00:00", f"全天 {out}"),
+        ("mail-1", "email", "mail-1", "08:25", "邮件"), ("mail-private", "email", "mail-private", "08:25", "不给看"), ("note-1", "note", "note-1", "08:25", "笔记")]
+    with env.pool.connection() as conn:
+        for key, kind, ext_id, at, text in docs:
+            row = (corpus[key][0], kind, ext_id, seq[key], f"2026-12-01T{at}+00:00", text)
+            conn.execute("INSERT INTO search_docs (source_id, kind, ext_id, record_seq, t_event, body, seg, tokens)"
+                         " VALUES (%s, %s, %s, %s, %s, %s, 0, to_tsvector('simple', %s::text))", (*row, text))
+            # 新库的向量列是 real[]；留着向量扩展的旧库写入时自动转成 vector
+            conn.execute("INSERT INTO chunks (source_id, kind, ext_id, record_seq, t_event, text, ordinal, text_sha256, space, embedding)"
+                         " VALUES (%s, %s, %s, %s, %s, %s, 0, %s, 'legacy@2', %s::real[])", (*row, digest(text), [0.6, 0.8]))
+            conn.execute("INSERT INTO embed_cache (text_sha256, space, embedding) VALUES (%s, 'legacy@2', %s::real[])", (digest(text), [0.6, 0.8]))
+            if kind in ("screen.hour", "screen.day"):
+                conn.execute("INSERT INTO screen_summaries (source_id, level, t_start, t_end, day, tz_offset_min, seq, basis, summary, model, prompt, took_ms)"
+                             " VALUES (%s, %s, %s, %s::timestamptz + %s::interval, '2026-12-01', 0, %s, 'x', %s, 'm', 'p', 0)",
+                             (SCREEN, kind[7:], ext_id, ext_id, f"1 {kind[7:]}", seq[key], text))
+        for source in (SCREEN, PRIVATE):
+            conn.execute("INSERT INTO permissions (source, activity, party, effect) VALUES (%s, 'disclose', %s, 'allow')", (source, testdb.CLOUD))
+        authorization.decide(conn, PRIVATE, authorization.ACCESS, authorization.ANY, effect)
+
+    def expect(keys, texts, summaries):
+        assert readable(env) == {k: [(payload, [data] if data else []) for payload, data in reversed(corpus[k][3])] for k in keys}
+        assert indexed(env) == {"search_docs": texts, "chunks": texts, "screen_summaries": summaries, "embed_cache": {digest(x) for x in texts | {"不给看"}}}
+        assert statuses(versions(env, "mail-private")) == {404}      # 总账里还在，只是不给看
+
+    grants = lambda: env.scalar("SELECT array_agg(p::text ORDER BY seq) FROM permissions p")      # noqa: E731
+    decided, doomed = grants(), versions(env, "frame-out")
+    traces = [out, *(digest(x) for *_, x in docs if out in x)]
+    expect({"frame-near", "frame-out", "frame-far", "mail-1", "note-1", "decision-out", "correction-out", "decision-far", "correction-far"},
+           {f"同段 {out}", "远段", f"八点 {out}", "九点", f"全天 {out}", "邮件", "笔记"}, {f"八点 {out}", "九点", f"全天 {out}"})
+    assert statuses(doomed) == {200}
+    assert {"records.payload", "search_docs.body", "chunks.text", "screen_summaries.summary", "embed_cache.text_sha256",
+            blob_key(doomed[0]["blobs"][0]["sha256"])} <= everywhere(env, traces, env.ctx.blobs.root).keys()
+
+    wipe("08:25")
+    total = env.scalar("SELECT count(*) FROM records")
+    for r in sent:                                           # 停采来源的原样重送，删过的也在里面
+        with pytest.raises(UploadError) as e:
+            env.w.upload([r])
+        assert e.value.status == 422
+    assert env.scalar("SELECT count(*) FROM records") == total
+    expect({"frame-near", "frame-far", "mail-1", "note-1", "decision-far", "correction-far"}, {"远段", "九点", "邮件", "笔记"}, {"九点"})
+    assert statuses(doomed) == {404} and not everywhere(env, [*traces, gone], env.ctx.blobs.root)
+    assert grants() == decided
+    assert env.w.upload([owner_note("新", "现在还收的")])["new"] == 1

@@ -518,7 +518,7 @@ def append_batch(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: 
     if out["refused"]:
         log.warning("收件：这一批 %d 条里拒收、补删了 %d 条（本人删掉的，见 docs/删除.md）", out["records"], out["refused"])
     if not nested:
-        Path(mark).unlink(missing_ok=True)      # 提交了。后台活可能已经看到提交、先删了
+        Path(mark).unlink(missing_ok=True)      # 提交了。并行清理可能已先删掉标记
         erase.finish_files(conn, blobs, files)
         if out["refused"]:
             clean_pending(conn, blobs)
@@ -556,7 +556,7 @@ def _accept(conn: Connection, blobs: BlobStore, device_id: str, batch_sha: str, 
     files += more + erase.sweep(cur, shas)
     kept = [r for r in recs if r["seq"] not in gone]
     out = _receipt(cur, batch_sha, batch, kept, local)
-    # 原始字节最后封存：拒收的、补删的行去掉。事务没提交：留下的文件由后台活删掉（_seal）
+    # 原始字节最后封存：拒收的、补删的行去掉。事务没提交时由 clean_pending 清理遗留文件
     return out, files, _seal(blobs, key, raw if len(kept) == out["records"] else _compress(b"".join(
         x + b"\n" for x in ([batch.head] if batch.head else []) + [r["raw"] for r in kept]), batch.suffix))
 
@@ -589,7 +589,7 @@ _MARK = re.compile(r"batch-(\d{4})-(\d{2})-([0-9a-f]{64})(\.jsonl|\.jsonl\.zst|\
 def _seal(blobs: BlobStore, key: str, data: bytes) -> str:
     """封存一批（inbox/…）。在事务里、提交以前写（文件先于记录，不会“有记录、没文件”）；事务可能没提交（包在调用方的事务里、
     外层回滚了，或者进程中途死了），所以先在 tmp/ 里留一个标记，写明这个文件还没定。标记的名字就是封存文件的 key 换个写法，
-    后台活从名字算回 key（不看内容）。自己开的事务提交以后马上删标记；别的留给后台活（clean_pending）。返回标记的路径。"""
+    从名字算回 key（不看内容）。自己开的事务提交以后马上删标记。其他的由 clean_pending 核对。返回标记的路径。"""
     _, year, month, name = key.split("/")
     mark = os.path.join(blobs.tmp_dir(), f"{PENDING}{year}-{month}-{name}")
     with open(mark, "w", encoding="utf-8") as f:     # 空文件，有它就行
@@ -606,7 +606,7 @@ def _mark_key(name: str) -> tuple[str, str] | None:
 
 
 def clean_pending(conn: Connection, blobs: BlobStore) -> int:
-    """后台活（erase.RulesJob，每分钟）：tmp/ 里封存批次的标记。拿着 LEDGER_LOCK 看：写标记的事务都拿着这把锁，
+    """核对 tmp/ 里封存批次的标记（erase.recover 可续做）。拿着 LEDGER_LOCK 看：写标记的事务都拿着这把锁，
     拿到锁时它们都结束了。batches 里这一批封存的就是这个文件（提交了）：删标记；不是（没提交，或者同一批过了一个月才又送来、
     封存在新的那个月下面）：这个文件删掉，再删标记。
     只看 tmp/ 里的标记，不扫 inbox/。返回删了几个没提交的封存文件。
@@ -645,7 +645,7 @@ def append_records(conn: Connection, blobs: BlobStore, device_id: str, lines: li
             batch, batch_sha = parse_batch(raw, max_bytes), sha256_hex(raw)
             key = _append(cur, device_id, batch_sha, len(raw), batch, batch.records, datetime.now(timezone.utc), True)
             seqs += _receipt(cur, batch_sha, batch, batch.records, True)["seqs"]
-            _seal(blobs, key, raw)      # 包在调用方的事务里：标记留给后台活
+            _seal(blobs, key, raw)      # 包在调用方的事务里：标记留给 clean_pending
     return seqs
 
 

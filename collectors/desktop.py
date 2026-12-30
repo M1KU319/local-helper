@@ -4,7 +4,8 @@
   权限      用的系统接口按文档不要另外授权。总账要先准了这个来源的 collect 和 retain：先问，准了才看第一眼。一次准许最多管 1 分钟，
             到期前再问；问不到就不看，等问到了再接着，中间记成缺口。明说不准就退出
   回填      没有。没在跑的时候发生的事补不回来，记成缺口
-  身份      每一段一个新的 UUID，写下就不再改。来源是 mac:activity 或 windows:activity，哪一台设备看令牌
+  身份      每一段一个新的 UUID，写下就不再改。来源是 mac:activity 或 windows:activity，哪一台设备看令牌。发件箱只归头一次问到准许的
+            那个令牌和来源，换了就不开始：重新登记是另一台设备，不能替原来那台送
   时间      UTC 毫秒，整数。换应用的时刻按看见的那一刻算，最多晚一次采样
   长短      同一个应用一直在前台，满 5 分钟后第一次看到时记下一条，从那一刻接着开下一条，首尾相接。缺口不切
   送        环境变量 LOCAL_HELPER_URL、LOCAL_HELPER_TOKEN。先写进发件箱，问到准许才送，服务器逐条有了着落才删。不用书签
@@ -14,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import ipaddress
 import json
 import logging
@@ -33,7 +35,7 @@ import httpx
 
 from collectors.foreground import APP, GAP, Clock, Probe, Unavailable, here
 from local_helper.capture import app_name
-from local_helper.client import Client, UploadError, temporary
+from local_helper.client import Client, UploadError, receipt_counts, temporary
 from local_helper.errors import where
 
 log = logging.getLogger("collectors.desktop")
@@ -54,7 +56,7 @@ class Stopped(Exception):
 # ───────────── 发件箱 ─────────────
 
 class Spool:
-    """本人指定的目录里的一个 SQLite 文件：没送到的记录，和正开着的那一段。一个目录同一时间只归一个采集器，锁跟着进程走。"""
+    """本人指定的目录里的一个 SQLite 文件：待处理的记录，和正开着的那一段。一个目录同一时间只归一个采集器，锁跟着进程走。"""
 
     def __init__(self, folder: str) -> None:
         path = Path(folder)
@@ -79,11 +81,25 @@ class Spool:
             with self.db:
                 self.db.execute("CREATE TABLE IF NOT EXISTS pending (n INTEGER PRIMARY KEY AUTOINCREMENT, record TEXT NOT NULL, aside INTEGER NOT NULL DEFAULT 0)")
                 self.db.execute("CREATE TABLE IF NOT EXISTS state (one INTEGER PRIMARY KEY CHECK (one = 1), value TEXT NOT NULL)")
-                self.db.execute("UPDATE pending SET aside = 0 WHERE aside")         # 服务器不收的，每次启动再试一遍
+                self.db.execute("CREATE TABLE IF NOT EXISTS bound (one INTEGER PRIMARY KEY CHECK (one = 1), mark TEXT NOT NULL)")
         except sqlite3.Error as e:
             self.db.close()
             busy = getattr(e, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
             raise Stopped("另一个采集器正用着这个 --spool" if busy else f"发件箱读不了，没有动它：{type(e).__name__}") from None
+
+    def claim(self, mark: str) -> None:
+        """问、看、送以前先过这一关：发件箱归别的登记，或者里面有东西却不知道归谁，就停，里面的一样不动。空的谁都能用，这时还不归它。"""
+        owner = self.db.execute("SELECT mark FROM bound").fetchone()
+        if owner is None:
+            if self.left() or self.db.execute("SELECT 1 FROM state").fetchone():
+                raise Stopped("这个 --spool 里有东西，却没写归哪次登记，换哪个令牌都不能接着用，里面的没有动。换一个新目录，旧的留着（docs/desktop.md）")
+        elif owner != (mark,):
+            raise Stopped("这个 --spool 不是用这个令牌、为这个来源建的，里面的没有动。用回原来的令牌，或换一个新目录，旧的留着（docs/desktop.md）")
+        self.db.execute("UPDATE pending SET aside = 0 WHERE aside")                 # 服务器不收的，每次启动再试一遍
+
+    def bind(self, mark: str) -> None:
+        """服务器准了，从此只归它。已经有主的不改。"""
+        self.db.execute("INSERT OR IGNORE INTO bound VALUES (1, ?)", (mark,))
 
     def state(self) -> dict:
         row = self.db.execute("SELECT value FROM state").fetchone()
@@ -223,6 +239,12 @@ def connect(url: str, token: str, transport: httpx.BaseTransport | None = None) 
                                                  event_hooks={"response": [no_redirect]}, transport=transport))
 
 
+def mark(source: str, client: Client) -> str:
+    """发件箱归谁的记号：真正送出去的那个令牌和来源，加上用途一起取指纹。令牌是随机的 256 位，推不回去；也不等于服务器存的令牌指纹。
+    不含地址：同一个令牌换了地址，还是那次登记。"""
+    return hashlib.sha256(f"local-helper desktop spool 1\0{source}\0{client.headers['Authorization']}".encode()).hexdigest()
+
+
 def ask(client: Client, source: str) -> None:
     """正常返回 = 准许采集和保留。只认一种回答：{"sources": {这个来源: null}, "denied": []}，多一项少一项都不算。
     随便哪个会把请求原样送回来的服务，不能当成准许。"""
@@ -241,10 +263,7 @@ def _refusal(d: object, source: str) -> bool:
 
 def deliver(client: Client, records: list[dict]) -> None:
     """正常返回 = 这几条都有了着落。不说明还准不准：那只听 ask 的。"""
-    receipt = client.upload(records)
-    counts = [receipt.get(k) for k in ("records", "new", "same", "refused")] if isinstance(receipt, dict) else []
-    if not counts or receipt.get("status") not in ("stored", "duplicate") or any(type(n) is not int or n < 0 for n in counts) \
-            or not counts[0] == len(records) == sum(counts[1:]):
+    if receipt_counts(client.upload(records), len(records)) is None:
         raise Stopped("服务器的回执对不上送去的条数")
 
 
@@ -257,7 +276,8 @@ def final(e: Exception) -> str | None:
     if isinstance(e, UploadError):
         if e.status == 403 and isinstance(e.body, dict) and e.body.get("error") == "not_authorized":
             return "本人没有准许采集或保留这个来源（docs/authorization.md）"
-        return {401: "令牌无效或已作废，要重新配对", 403: "令牌已作废、不能写，或者登记的平台不符"}.get(e.status, f"服务器回答 HTTP {e.status}")
+        return {401: "令牌无效或已作废。重新登记以后要用新的 --spool，旧的留着（docs/desktop.md）",
+                403: "令牌已作废、不能写，或者登记的平台不符"}.get(e.status, f"服务器回答 HTTP {e.status}")
     return f"看不懂服务器的回答：{type(e).__name__}"
 
 
@@ -266,6 +286,8 @@ class Courier:
 
     def __init__(self, source: str, client: Client, spool: Spool, pool: Executor) -> None:
         self.source, self.client, self.spool, self.pool = source, client, spool, pool
+        self.mark = mark(source, client)
+        spool.claim(self.mark)
         self.asked, self.due = 0, 0
         self.until: int | None = None                   # 准许到单调时钟的几点。None：没有准许
         self.more = False                               # 问过了，还有没送的
@@ -298,6 +320,7 @@ class Courier:
     def _answered(self, e: BaseException | None) -> None:
         if e is None:
             if self.until is None:
+                self.spool.bind(self.mark)                              # 先存下归谁，再算准许：存不下就不看，也不送
                 log.info("服务器准许采集")
                 self.trouble = ""
             self.until, self.more = self.asked + GRANT_MS, True         # 从问的那一刻算：回答在路上耽搁多久，都不多给
@@ -315,7 +338,7 @@ class Courier:
             self.spool.set_aside(bad)
         else:
             self.more = False
-            self._later(e, "现在送不了，过会儿再试")
+            self._later(e, "这次没有确认，过会儿再试")
 
     def _later(self, e: BaseException, said: str) -> None:
         if why := final(e):
@@ -369,10 +392,10 @@ def main(argv: list[str] | None = None) -> int:
         spool = Spool(args.spool)
         with ThreadPoolExecutor(1) as pool:
             run(probe, Clock(), spool, client, pool, lambda: bool(asked))
-        log.info("停了。还没送到的 %d 条在发件箱里", spool.left())
+        log.info("停了。发件箱有 %d 条待处理记录", spool.left())
         return 0
     except Stopped as e:
-        log.error("不再采集：%s%s", e, f"。还没送到的 {spool.left()} 条在发件箱里" if spool else "")
+        log.error("不再采集：%s%s", e, f"。发件箱有 {spool.left()} 条待处理记录" if spool else "")
     except (OSError, AttributeError, sqlite3.Error) as e:       # 系统库里没有要用的函数、磁盘满了
         log.error("不再采集：%s", where(e))
     finally:

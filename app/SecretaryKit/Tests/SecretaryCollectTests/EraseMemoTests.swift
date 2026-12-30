@@ -345,17 +345,31 @@ struct EraseMemoTests {
         #expect(try recordings().isEmpty)
     }
 
+    /// 文件名和内容。
+    static let brokenOlderFiles: [[String: String]] = [
+        ["cache.json": #"{"erasedMemos":["old-1","old-c"#],
+        ["cache.json": ""],
+        ["cache.json": "[]"],
+        ["cache.json": #"{"erasedMemos":null}"#],
+        ["cache.json": #"{"erasedMemos":"old-1"}"#],
+        ["cache.json": #"{"erasedMemos":["old-1",2]}"#],
+        ["cache.broken.json": #"{"erasedMemos":["keep"]}"#],
+        ["cache.broken.json": #"{"erasedMemos":["keep"]}"#, "cache.json": "{}"],
+        ["cache.broken.json": #"{"erasedMemos":["keep"]}"#, "cache.json": #"{"erasedMemos":["old-1","old-cut"]}"#],
+    ]
+
     /// 旧文件坏了、认不出哪些是删过的：`start` 以前送、打开时找回，录音都不动、不传，两处都写着为什么；手写的、到访照送，坏的那份不碰。
-    /// 换成好的再打开：删过的删，别的照传。
-    @Test(arguments: [#"{"erasedMemos":["old-1","old-c"#, "", "[]", #"{"erasedMemos":null}"#, #"{"erasedMemos":"old-1"}"#, #"{"erasedMemos":["old-1",2]}"#]) @MainActor
-    func aBrokenOlderFileKeepsTheRecordingsHere(_ text: String) async throws {
+    /// 旧版改了名的那份（`cache.broken.json`）还在也一样，有没有新的 `cache.json`、新的完不完好都不算数；那份里写着 keep，也不照它删。
+    /// 换成好的、改了名的移到别处，再打开：删过的删，别的照传。
+    @Test(arguments: EraseMemoTests.brokenOlderFiles) @MainActor
+    func aBrokenOlderFileKeepsTheRecordingsHere(_ files: [String: String]) async throws {
         let mac = FakeMac(maxChunkBytes: 100_000), c = try collector(mac, platform: .iphone)
         try await memo(c, "old-1", seconds: 3)
         try await memo(c, "keep")
         try adts(c.voice.recordingURL("old-cut"), seconds: 2)
         let note = try await c.addNote("编的")
         try c.outbox.addVisits(0..<1)
-        try Data(text.utf8).write(to: cacheURL)
+        for (name, text) in files { try Data(text.utf8).write(to: dir.url.appending(path: name)) }
         let before = try recordings(), why = CollectError.oldBroken.message
 
         let hub = CollectHub(collector: c)
@@ -368,9 +382,15 @@ struct EraseMemoTests {
         #expect(await Set(mac.ids) == [note.id, visitID(0)])
         #expect(await mac.puts == 0)
         #expect(try recordings() == before)
-        #expect(try Data(contentsOf: cacheURL) == Data(text.utf8))
+        for (name, text) in files { #expect(try Data(contentsOf: dir.url.appending(path: name)) == Data(text.utf8)) }
+        #expect(FileManager.default.fileExists(atPath: cacheURL.path) == (files["cache.json"] != nil))
 
         try Data(#"{"erasedMemos":["old-1","old-cut"]}"#.utf8).write(to: cacheURL)
+        let elsewhere = TempDir(), copy = "cache.broken.json"
+        if files[copy] != nil {
+            try FileManager.default.createDirectory(at: elsewhere.url, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: dir.url.appending(path: copy), to: elsewhere.url.appending(path: copy))
+        }
         let fixed = try await opened(mac)
         #expect(fixed.status.memos.map(\.id) == ["keep"] && fixed.status.memos.map(\.state) == [.uploaded])
         #expect(fixed.recorder.failure == nil && fixed.status.uploadError == nil)
@@ -379,8 +399,9 @@ struct EraseMemoTests {
         #expect(try recordings().isEmpty)
     }
 
-    /// 旧文件坏着的时候，你在手机上删了一段以前送过的：“手机上删了”那一条里没有录音，照样告诉 Mac。
-    @Test func aBrokenOlderFileDoesNotHoldBackADeletion() async throws {
+    /// 旧文件坏着、或者改了名的那份还在的时候，你在手机上删了一段以前送过的：“手机上删了”那一条里没有录音，照样告诉 Mac。
+    @Test(arguments: ["cache.json", "cache.broken.json"])
+    func aBrokenOlderFileDoesNotHoldBackADeletion(_ name: String) async throws {
         let mac = FakeMac(maxChunkBytes: 100_000), c = try collector(mac)
         try await memo(c, "mine")
         await mac.set(.noEndpoint)
@@ -388,7 +409,7 @@ struct EraseMemoTests {
         let before = await mac.puts
         try #require(before > 0)  // 已经试过传文件。接下来只送删除，不再传文件
         await mac.set(.accept)
-        try Data(#"{"erasedMemos":["#.utf8).write(to: cacheURL)
+        try Data(#"{"erasedMemos":["#.utf8).write(to: dir.url.appending(path: name))
         let again = try collector(mac)
         try await again.deleteVoiceMemo("mine")
         await again.upload()

@@ -44,6 +44,17 @@ def storable(v: Any) -> Any:
     return [storable(x) for x in v] if isinstance(v, list) else v
 
 
+def receipt_counts(receipt: Any, sent: int) -> dict[str, int] | None:
+    """桌面回执（docs/protocol.md）说清了送去的 sent 条各是什么着落：返回 new、same、refused，都是整数。
+    缺一项、不是整数、加起来对不上：None，不知道收下没有。回执里别的内容不带出来，那头可能把正文抄回来。"""
+    if not isinstance(receipt, dict) or receipt.get("status") not in ("stored", "duplicate"):
+        return None
+    counts = {k: receipt.get(k) for k in ("new", "same", "refused")}
+    if any(type(n) is not int or n < 0 for n in (receipt.get("records"), *counts.values())):        # True 也不算 1
+        return None
+    return counts if receipt["records"] == sent == sum(counts.values()) else None
+
+
 class Client:
     def __init__(self, base_url: str = "", token: str = "", http: httpx.Client | None = None):
         self.http = http or httpx.Client(base_url=base_url, timeout=120, trust_env=False)

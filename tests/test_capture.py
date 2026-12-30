@@ -21,9 +21,10 @@ import httpx
 import pytest
 from psycopg.types.json import Jsonb
 
-from collectors import manual
+from collectors import desktop, manual
 from local_helper import capture, ingest
 from local_helper.capture import Refused, check_batch, validate
+from local_helper.client import receipt_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 T = 1_784_016_000_000
@@ -532,6 +533,90 @@ def test_failures_do_not_repeat_the_body(monkeypatch, capfd, answers, said):
     server = Server(monkeypatch, *answers)
     code, _, err = run(monkeypatch, capfd, SECRET.encode(), "note")
     assert code == 1 and said in err and not server.answers
+
+
+LOST, NO = httpx.ReadTimeout(SECRET), {"json": {"error": "not_authorized", "detail": SECRET}}
+
+
+@pytest.mark.parametrize("answers, why", [
+    ([LOST, httpx.Response(403, **NO)], "HTTP 403"),
+    ([httpx.Response(503, text=SECRET), httpx.Response(401, **NO)], "HTTP 401"),
+    ([httpx.ConnectError(SECRET), LOST, httpx.Response(403, **NO)], "HTTP 403"),
+    ([LOST, httpx.ConnectError(SECRET), httpx.Response(302, headers={"Location": "https://example.invalid/"})], "HTTP 302"),
+], ids=["回答丢了，撤权", "那头出错，令牌作废", "最后一遍才撤权", "转走"])
+def test_a_refusal_after_a_lost_answer_is_not_the_last_word(monkeypatch, capfd, answers, why):
+    """前一遍可能已经收下，后来说不收只说那一遍：不知道收下没有，编号要留着。"""
+    server = Server(monkeypatch, *answers)
+    code, out, err = run(monkeypatch, capfd, SECRET.encode(), "note")
+    assert (code, out, server.answers) == (1, "", [])
+    assert err == f"不知道收下没有（{why}），编号是 {server.sent['ext_id']}。再运行一次会另记一条，先看看总账里有没有它\n"
+
+
+@pytest.mark.parametrize("answers", [[httpx.Response(403, **NO)], [httpx.ConnectError(SECRET), httpx.Response(403, **NO)]], ids=["头一遍", "前一遍没连上"])
+def test_a_refusal_with_nothing_sent_before_it_is_final(monkeypatch, capfd, answers):
+    """对照：以前没有哪一遍可能送到，说不收就是没收下。"""
+    server = Server(monkeypatch, *answers)
+    code, out, err = run(monkeypatch, capfd, SECRET.encode(), "note")
+    assert (code, out, err, server.answers) == (1, "", f"没收下（HTTP 403）。{manual.WHY[403]}\n", [])
+
+
+@pytest.mark.parametrize("over, code", [({"new": 0, "same": 1}, 0), ({}, 0), ({"new": 0, "refused": 1}, 1)], ids=["已有", "新的", "删过的"])
+def test_a_receipt_after_a_lost_answer_still_counts(monkeypatch, capfd, over, code):
+    """对照：回执对得上，前面丢过回答也照它说的。"""
+    server = Server(monkeypatch, LOST, stored(**over))
+    got, out, err = run(monkeypatch, capfd, SECRET.encode(), "note")
+    assert got == code and json.loads(out) == {"ext_id": server.sent["ext_id"], "new": 1, "same": 0, "refused": 0, **over}
+    assert "不知道" not in err and ("没留下" in err) == bool(code)
+
+
+RECEIPT = {"status": "stored", "records": 1, "new": 1, "same": 0, "refused": 0}
+NO_RECEIPT = {
+    "一条也没说到": {"new": 0}, "多说了一条": {"same": 1}, "说的是两条": {"records": 2, "new": 2}, "条数不对": {"records": 2}, "一条都没有": {"records": 0, "new": 0},
+    "True 不是 1": {"new": True}, "False 不是 0": {"refused": False}, "条数是 True": {"records": True}, "小数": {"new": 1.0}, "负数": {"new": 2, "same": -1}, "空值": {"same": None},
+    "还没存": {"status": "pending"}, "状态是空值": {"status": None}, "状态不是字": {"status": ["stored"]}, "状态大写": {"status": "STORED"},
+    "数字写成字": {"new": "1"}, "抄回正文": {"new": SECRET}, "抄在 same": {"same": SECRET}, "抄在 refused": {"refused": [SECRET]}, "抄在条数": {"records": {SECRET: SECRET}}, "抄在状态": {"status": SECRET},
+}
+
+
+@pytest.mark.parametrize("reply", [*({**RECEIPT, **over} for over in NO_RECEIPT.values()), *({k: v for k, v in RECEIPT.items() if k != gone} for gone in RECEIPT),
+                                   {}, [RECEIPT], [], None, True, 1, SECRET],
+                         ids=[*NO_RECEIPT, *(f"没有 {k}" for k in RECEIPT), "空的", "外面套了一层", "空数组", "null", "true", "数字", "一句话"])
+def test_what_is_no_receipt_is_not_success(monkeypatch, capfd, reply):
+    """回执对不上：不知道收下没有。编号留着，不再送一遍，那头说的一个字都不打。桌面采集用同一条规则。"""
+    server = Server(monkeypatch, httpx.Response(200, content=json.dumps(reply)))
+    code, out, err = run(monkeypatch, capfd, SECRET.encode(), "note")
+    assert (code, out, len(server.batches), server.waits) == (1, "", 1, [])
+    assert err == f"不知道收下没有（回执对不上），编号是 {server.sent['ext_id']}。再运行一次会另记一条，先看看总账里有没有它\n"
+    assert receipt_counts(reply, 1) is None
+    server = Server(monkeypatch, httpx.Response(200, content=json.dumps(reply)))
+    with pytest.raises(desktop.Stopped, match="^服务器的回执对不上送去的条数$"):
+        desktop.deliver(manual.connect("http://127.0.0.1:1", "synthetic"), [note()])
+
+
+def test_an_answer_nested_too_deep_keeps_the_id(monkeypatch, capfd):
+    server = Server(monkeypatch, httpx.Response(200, text="[" * 200_000))
+    code, out, err = run(monkeypatch, capfd, SECRET.encode(), "note")
+    assert (code, out) == (1, "") and "不知道收下没有" in err and server.sent["ext_id"] in err
+
+
+@pytest.mark.parametrize("over, code", [
+    ({}, 0), ({"new": 0, "same": 1}, 0), ({"status": "duplicate"}, 0), ({"status": "duplicate", "new": 0, "same": 1}, 0),
+    ({"new": 0, "refused": 1}, 1), ({"status": "duplicate", "new": 0, "refused": 1}, 1), ({"note": SECRET}, 0),
+], ids=["新的", "已有", "整批来过", "整批来过，已有", "删过的", "整批来过，删过的", "多一项，不打"])
+def test_what_is_a_receipt(monkeypatch, capfd, over, code):
+    """对得上的照旧：打编号和三个数，删过的不是 0。"""
+    server = Server(monkeypatch, stored(**over))
+    got, out, err = run(monkeypatch, capfd, SECRET.encode(), "note")
+    counts = {k: {**RECEIPT, **over}[k] for k in ("new", "same", "refused")}
+    assert got == code and out == json.dumps({"ext_id": server.sent["ext_id"], **counts}) + "\n" and ("没留下" in err) == bool(code) == bool(err)
+    Server(monkeypatch, stored(**over))
+    desktop.deliver(manual.connect("http://127.0.0.1:1", "synthetic"), [note()])
+
+
+def test_a_receipt_counts_what_was_sent():
+    receipt = {"status": "stored", "records": 6, "new": 3, "same": 2, "refused": 1}
+    assert receipt_counts(receipt, 6) == {"new": 3, "same": 2, "refused": 1}
+    assert [receipt_counts(receipt, n) for n in (0, 1, 5, 7)] == [None] * 4 and receipt_counts({**receipt, "new": 2}, 6) is None
 
 
 @pytest.mark.parametrize("raw, argv", [

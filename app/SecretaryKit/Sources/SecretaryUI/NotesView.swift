@@ -44,10 +44,10 @@ private struct NotesList: View {
                 if let unchecked = hub.status.unchecked[.manual] {
                     Text(unchecked).font(.caption).foregroundStyle(.orange)
                 }
-                ForEach(notes) { note in
-                    NoteRow(note: note, original: notes.first { $0.id == note.target }, paired: hub.status.paired,
+                ForEach(notes, id: \.key) { note in
+                    NoteRow(note: note, original: notes.first { $0.key == note.targetKey }, paired: hub.status.paired,
                             canCorrect: note.canCorrect(on: hub.status.device),
-                            correct: { correcting = note }, delete: { deleting = NoteRemoval(note.id, in: hub.status.notes) })
+                            correct: { correcting = note }, delete: { deleting = NoteRemoval(note.key, in: hub.status.notes) })
                 }
             } header: {
                 Text("写过的")
@@ -116,7 +116,7 @@ private struct NotesList: View {
                 // 框开着的时候变了（送到了、又写了更正）：什么都没删，照现在的样子再问一遍。
                 if let now = try await hub.deleteNote(shown) { deleting = now }
             } catch {
-                let marked = hub.status.notes.contains { $0.id == shown.id && $0.deleting == true }
+                let marked = hub.status.notes.contains { $0.key == shown.key && $0.deleting == true }
                 failure = (marked ? "没删完，下次打开接着删：" : "没删成：") + CollectError.message(error)
             }
         }
